@@ -35,7 +35,7 @@ func buildSyntheticX0Fixtures(t *testing.T) (statePath string, st *store.State, 
 	quoteA := "Always verify database migrations on staging before promoting to production."
 	quoteB := "Keep weekly status briefs concise with explicit next owners."
 	quoteHot := "Never skip canary checks after schema changes."
-	quotePerson := "Alex Morgan coordinates the platform release calendar."
+	quotePerson := "Kappa Lumen coordinates the platform release calendar."
 	refA := entry.QuoteRefFor(quoteA)
 	refB := entry.QuoteRefFor(quoteB)
 	refHot := entry.QuoteRefFor(quoteHot)
@@ -59,9 +59,9 @@ func buildSyntheticX0Fixtures(t *testing.T) (statePath string, st *store.State, 
 		},
 		ActiveDays: []string{"2026-06-01", "2026-06-03", "2026-06-05", "2026-06-08", "2026-06-11"},
 		Contacts: map[string]*entry.Contact{
-			"person:alex_morgan": {
-				Person:       "person:alex_morgan",
-				Name:         "Alex Morgan",
+			"person:kappa_lumen": {
+				Person:       "person:kappa_lumen",
+				Name:         "Kappa Lumen",
 				Score:        100,
 				PortraitTier: entry.PortraitTierFocus,
 				Ties:         map[string]int{"dm": 5},
@@ -131,15 +131,15 @@ func buildSyntheticX0Fixtures(t *testing.T) (statePath string, st *store.State, 
 					{Source: entry.SrcAssistant, Ref: "chats/c6", Day: "2026-06-04", Who: entry.WhoSelf, QuoteRef: refA},
 				},
 			},
-			"pe-syn-alex-05": {
-				ID:     "pe-syn-alex-05",
+			"pe-syn-kappa-05": {
+				ID:     "pe-syn-kappa-05",
 				Facet:  entry.People,
 				Type:   "role",
 				Status: entry.Stable,
 				First:  "2026-06-01",
 				Last:   "2026-06-08",
-				Person: "person:alex_morgan",
-				Text:   "Alex Morgan coordinates the platform release calendar.",
+				Person: "person:kappa_lumen",
+				Text:   "Kappa Lumen coordinates the platform release calendar.",
 				Count:  1,
 				Evidence: []entry.Evidence{
 					{Source: entry.SrcAssistant, Ref: "chats/c7", Day: "2026-06-08", Who: entry.WhoSelf, QuoteRef: refPerson},

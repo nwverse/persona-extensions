@@ -178,7 +178,7 @@ func TestTwoTierSeedsConfirmedAndHypothesis(t *testing.T) {
 			{
 				ID:          "f-confirmed",
 				Kind:        "fact",
-				Text:        "当前处于从工程负责人转向产品独立建设者的转型期",
+				Text:        "当前处于从合成角色甲转向合成角色乙的转型期",
 				TrustLevel:  entry.SeedTrustUserConfirmed,
 				PortraitDim: entry.PortraitDimIdentityStage,
 				Confirmed:   "2026-11-01",
@@ -186,8 +186,8 @@ func TestTwoTierSeedsConfirmedAndHypothesis(t *testing.T) {
 			{
 				ID:           "pn-1",
 				Kind:         "person_note",
-				TargetPerson: "Morgan Lin",
-				Text:         "擅长前端架构评审，沟通偏好直接给结论",
+				TargetPerson: "Lumen Mockel",
+				Text:         "擅长辨认庭院花草，沟通偏好直接给结论",
 				TrustLevel:   entry.SeedTrustUserConfirmed,
 				Confirmed:    "2026-11-01",
 			},
@@ -265,7 +265,7 @@ func TestTwoTierSeedsConfirmedAndHypothesis(t *testing.T) {
 	if pn == nil || pn.Facet != entry.People || pn.Person == "" || pn.Status != entry.Stable {
 		t.Fatalf("person_note wrong: %+v", pn)
 	}
-	if ct := c.St.S.Contacts[pn.Person]; ct == nil || !ct.LocalOnly || !entry.IsFocusContact(ct) || ct.Name != "Morgan Lin" {
+	if ct := c.St.S.Contacts[pn.Person]; ct == nil || !ct.LocalOnly || !entry.IsFocusContact(ct) || ct.Name != "Lumen Mockel" {
 		t.Fatalf("person_note contact wrong: %+v", ct)
 	}
 

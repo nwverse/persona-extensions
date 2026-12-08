@@ -22,7 +22,7 @@ func makeSyntheticState(n int, day string) (*store.State, *profile.Summary, []Ex
 		Entries: make(map[string]*entry.Entry, n),
 		Types:   map[entry.Facet][]entry.TypeDef{},
 		Contacts: map[string]*entry.Contact{
-			"person:alice": {Person: "person:alice", Name: "Alice"},
+			"person:lazuli": {Person: "person:lazuli", Name: "Lazuli"},
 		},
 	}
 	facets := []entry.Facet{
@@ -235,7 +235,7 @@ func makeSyntheticV05Extra(day string) Extra {
 		Portrait: &entry.PortraitExportView{
 			GeneratedAt: day + "T08:00:00Z",
 			DataThrough: day,
-			BioOverview: "注重验证闭环与高自主度协作的工程师。",
+			BioOverview: "注重占位课题甲与花园整理的占位人物。",
 			Claims: []entry.PortraitExportClaim{
 				{
 					ID: "pt-cache-id", Dimension: entry.PortraitDimIdentityStage, Status: entry.PortraitStatusConfirmed,

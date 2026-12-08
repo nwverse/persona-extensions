@@ -73,7 +73,7 @@ func TestG15RecordingCorrectionStaysASR(t *testing.T) {
 		t.Fatalf("S11 self line authority = %q, want %q (recording's own direct statement)", ev.Authority, entry.AuthDirectSelfStatement)
 	}
 	if ch := entry.ChannelOf(ev, entry.UnitMeta{Kind: u.Entity}); ch != entry.ChannelASR {
-		t.Fatalf("G15 variant 1 channel = %q, want %q (authority=%q)", ch, entry.ChannelASR, ev.Authority)
+		t.Fatalf("speech-floor variant 1 channel = %q, want %q (authority=%q)", ch, entry.ChannelASR, ev.Authority)
 	}
 
 	// Variant 2: the extraction answer marks the observation as a correction
@@ -87,7 +87,7 @@ func TestG15RecordingCorrectionStaysASR(t *testing.T) {
 		t.Fatalf("S11 flagged-correction authority = %q, want %q", ev2.Authority, entry.AuthDirectSelfStatement)
 	}
 	if ch := entry.ChannelOf(ev2, entry.UnitMeta{Kind: "recordings"}); ch != entry.ChannelASR {
-		t.Fatalf("G15 variant 2 channel = %q, want %q", ch, entry.ChannelASR)
+		t.Fatalf("speech-floor variant 2 channel = %q, want %q", ch, entry.ChannelASR)
 	}
 
 	// Defense in depth: even a persisted wrong explicit channel cannot lift S11.

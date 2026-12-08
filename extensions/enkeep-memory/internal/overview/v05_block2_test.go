@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Synthetic de-identified fixtures only.
+// Synthetic fixtures only.
 
 type v05StubModel struct {
 	fn func(r model.Request) (any, error)

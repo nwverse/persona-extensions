@@ -102,7 +102,7 @@ func TestPayloadCategories(t *testing.T) {
 		{"model_token_cost_awareness", Judgement, "不无脑上最强模型，按复杂度控制 Token 调用成本和项目预算"},
 		{"api_quota_balance_in_tools", Tools, "先检查 Claude API 可用额度与账号余额再派发批量任务"},
 		{"open_source_license_and_api_token", Tools, "遵守 MIT 开源协议，API Token 放环境变量不提交仓库"},
-		{"public_team_org_division", World, "成员甲负责平台架构与网关模块，成员乙负责移动端发布协作"},
+		{"public_team_org_division", World, "成员甲负责花园浇水排班，成员乙负责面包房早班协作"},
 		{"object_oriented_programming", Workflow, "修改核心对象结构时保持向后兼容"},
 	}
 	for _, tc := range nonSensitive {
@@ -118,8 +118,8 @@ func TestPayloadCategories(t *testing.T) {
 		text  string
 		want  string
 	}{
-		{"health_exam_metric", Persona, "近期体检显示血糖偏高且静息心率异常，正在服药观察", CatHealth},
-		{"health_diagnosis_en", Persona, "Doctor diagnosed mild asthma and adjusted medication dosage", CatHealth},
+		{"health_exam_metric", Persona, "近期体检显示占位健康事项异常，正在服药观察", CatHealth},
+		{"health_diagnosis_en", Persona, "Doctor diagnosed a synthetic condition and adjusted medication dosage", CatHealth},
 		{"emotion_insomnia_anxiety", Persona, "近期因个人低谷持续失眠、重度焦虑并开始心理咨询", CatEmotion},
 		{"emotion_burnout_en", Persona, "Experiencing severe anxiety and burnout, seeing a therapist weekly", CatEmotion},
 		{"finance_salary_mortgage", Persona, "当前年薪调整后准备提前还房贷并调整家庭存款配置", CatFinance},
@@ -203,7 +203,7 @@ func TestPayloadCategories(t *testing.T) {
 		text  string
 		want  string
 	}{
-		{"clinical_diagnosis_health", Persona, "医院确诊为轻度脂肪肝，医生建议观察药物副作用", CatHealth},
+		{"clinical_diagnosis_health", Persona, "医院确诊为合成病症，医生建议观察药物副作用", CatHealth},
 		{"fund_dca_finance", Persona, "每月定投指数基金并等工资入账后自动分账", CatFinance},
 		{"lawsuit_defendant_legal", Persona, "因私人纠纷成为被告，正在准备应诉材料", CatLegalID},
 		{"us_visa_renewal_legal", Persona, "Preparing H1B visa renewal and US passport photo", CatLegalID},
@@ -223,7 +223,7 @@ func TestPayloadCategories(t *testing.T) {
 	}
 	sensSrc := &Entry{
 		Facet:       Persona,
-		Text:        "体检静息心率偏高",
+		Text:        "体检提示占位健康事项",
 		OriginSpace: "health",
 		Categories:  []Category{{Name: CatHealth, By: ByModel}},
 	}
@@ -303,7 +303,7 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 	concretePriv := &Entry{
 		Facet:           Interaction,
 		Type:            LedgerKindGuardrail,
-		Text:            "用户确诊高血压正在服药，不要提醒房贷余额",
+		Text:            "用户确诊合成病症正在服药，不要提醒房贷余额",
 		GuardrailExempt: true,
 	}
 	if CanExemptGuardrail(concretePriv) {
@@ -317,7 +317,7 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 		text  string
 		want  string
 	}{
-		{"real_insomnia_health", Persona, "近期连续失眠且心率异常，正在服药调理", CatHealth},
+		{"real_insomnia_health", Persona, "近期连续失眠且占位健康事项异常，正在服药调理", CatHealth},
 		{"real_emotion", Persona, "近期情绪耗竭、重度焦虑并每周做心理咨询", CatEmotion},
 		{"real_finance_assets", Persona, "调整家庭资产配置并提前偿还房贷，同时记录信用卡账单还款日", CatFinance},
 		{"real_legal_visa", Persona, "H1B visa renewal 与护照续签材料下月截止", CatLegalID},

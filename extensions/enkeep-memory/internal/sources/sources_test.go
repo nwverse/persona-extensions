@@ -757,7 +757,7 @@ func TestCountGetMinutesRecapMetaAndExcludesProjects(t *testing.T) {
 		"people/person-1": {
 			Kind:    "people",
 			ID:      "person-1",
-			Meta:    json.RawMessage(`{"id":"person-1","aliases":["Alex"]}`),
+			Meta:    json.RawMessage(`{"id":"person-1","aliases":["Kappa"]}`),
 			Summary: "Person summary read during speaker lookup",
 		},
 	}}

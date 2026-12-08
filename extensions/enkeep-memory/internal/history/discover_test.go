@@ -61,8 +61,8 @@ func TestRunDiscoverEndToEndShadowLoop(t *testing.T) {
 	metaA := KBMeta{ID: "dirty-a", Source: "openwechat", Messages: 3, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
 	kb.metas["dirty-a"] = metaA
 	kb.setChain("dirty-a", map[string][]string{
-		"2025-06-14": {"09:00 Alice: older imported day"},
-		"2025-06-15": {"09:00 Alice: newest imported day", "09:01 Bob: reply"},
+		"2025-06-14": {"09:00 Lazuli: older imported day"},
+		"2025-06-15": {"09:00 Lazuli: newest imported day", "09:01 Rho: reply"},
 	})
 	kb.metas["skip-c"] = KBMeta{ID: "skip-c", Source: "lark", Messages: 9, LastAt: time.Date(2025, 6, 10, 9, 0, 0, 0, time.UTC)}
 	kb.setChain("skip-c", map[string][]string{
@@ -217,7 +217,7 @@ func TestRunDiscoverSourcePreFilterStarvation(t *testing.T) {
 	kb.metas[inScope] = inMeta
 	kb.chats = append(kb.chats, KBChat{ID: inScope, Source: "openwechat", Updated: inMeta.LastAt})
 	kb.setChain(inScope, map[string][]string{
-		"2025-06-15": {"09:00 Alice: imported history"},
+		"2025-06-15": {"09:00 Lazuli: imported history"},
 	})
 
 	cfg := DiscoverConfig{

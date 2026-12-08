@@ -13,7 +13,7 @@ func TestLegalIDFalsePositive(t *testing.T) {
 		text string
 		want bool
 	}{
-		{"domestic_visa_card_payment", "user-b 的备用账号用 Google Play 付款，绑的是国内 visa 卡。", true},
+		{"domestic_visa_card_payment", "user-b 的备用账号用合成应用商店付款，绑的是国内 visa 卡。", true},
 		{"visa_card_suffix", "订阅用 visa 卡扣款", true},
 		{"complaint_not_lawsuit", "用户在拒绝一个面试后遭到对方告状，感到烦躁。", true},
 		{"real_visa_validity", "样例人物的签证仍在有效期内，出行安排要等 H1B 结果。", false},

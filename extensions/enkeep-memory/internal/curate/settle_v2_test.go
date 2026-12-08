@@ -24,7 +24,7 @@ import (
 )
 
 func wp14Run() *store.Run {
-	return &store.Run{ID: "wp14-test-run", Kind: "daily", Period: "2026-12-05", Counts: map[string]int{}}
+	return &store.Run{ID: "suite-a-test-run", Kind: "daily", Period: "2026-12-05", Counts: map[string]int{}}
 }
 
 func wp14Evidence(source, ref, day string, n int, who, role string, extra func(*entry.Evidence)) entry.Evidence {
@@ -94,10 +94,10 @@ func TestWP14SettleV2ModeResolution(t *testing.T) {
 
 func TestWP14ResolveEntrySlot(t *testing.T) {
 	// Structured subject+predicate is the contract key.
-	e := wp14LevelEntry("e-struct", "P7", entry.Candidate, entry.KindState,
+	e := wp14LevelEntry("e-struct", "synth-level-n", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth", "2026-12-04", 1, entry.WhoSelf, "user", nil))
 	res, ok := ResolveEntrySlot(e)
-	if !ok || res.Slot != "self|career.level" || !res.Core || res.Value != "P7" {
+	if !ok || res.Slot != "self|career.level" || !res.Core || res.Value != "synth-level-n" {
 		t.Fatalf("structured resolution wrong: ok=%v res=%+v", ok, res)
 	}
 	if res.Spec.Slot != "career.level" || res.Spec.Cardinality != settle.CardinalitySingle {
@@ -105,7 +105,7 @@ func TestWP14ResolveEntrySlot(t *testing.T) {
 	}
 
 	// A typed non-self namespace stays isolated (G12).
-	other := wp14LevelEntry("e-other", "P9", entry.Candidate, entry.KindState)
+	other := wp14LevelEntry("e-other", "synth-level-p", entry.Candidate, entry.KindState)
 	other.Subject = "person:synth-person"
 	res2, ok := ResolveEntrySlot(other)
 	if !ok || res2.Slot != "person:synth-person|career.level" || res2.Core {
@@ -124,7 +124,7 @@ func TestWP14ResolveEntrySlot(t *testing.T) {
 	w0 := &entry.Entry{
 		ID: "e-w0-text", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
-		Type: "fact", Text: "合成 W0 过渡条目：本人职级按公司口径为 P7",
+		Type: "fact", Text: "合成 W0 过渡条目：本人职级按公司口径为 synth-level-n",
 		Flags: []string{"seed:enkeep/w0", "portrait_dim:identity_stage"},
 		Seed:  &entry.SeedInfo{ID: "w0", Kind: "fact"},
 	}
@@ -147,9 +147,9 @@ func TestWP14ResolveEntrySlot(t *testing.T) {
 }
 
 func TestWP14CorrectionEventForVerdictKeysMatch(t *testing.T) {
-	e := wp14LevelEntry("e-mark", "P6", entry.Stable, "",
+	e := wp14LevelEntry("e-mark", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-mark", "2026-11-01", 3, entry.WhoSelf, "user",
-			func(ev *entry.Evidence) { ev.Quote = "合成原话：我的职级是 P6" }))
+			func(ev *entry.Evidence) { ev.Quote = "合成原话：我的职级是 synth-level-m" }))
 	at := "2026-12-05T09:00:00Z"
 	tomb, ok := CorrectionEventForVerdict(e, ActWrong, at, settle.CorrectionByTool)
 	if !ok {
@@ -158,7 +158,7 @@ func TestWP14CorrectionEventForVerdictKeysMatch(t *testing.T) {
 	if tomb.Type != settle.CorrectionTombstone || tomb.By != settle.CorrectionByTool || tomb.At != at {
 		t.Fatalf("tombstone header wrong: %+v", tomb)
 	}
-	if tomb.Slot != "self|career.level" || tomb.ValueFP != settle.Fingerprint("self|career.level", "P6") {
+	if tomb.Slot != "self|career.level" || tomb.ValueFP != settle.Fingerprint("self|career.level", "synth-level-m") {
 		t.Fatalf("tombstone keys wrong: slot=%s fp=%s", tomb.Slot, tomb.ValueFP)
 	}
 	if tomb.Ref.Ref != "chats/synth-mark" || tomb.Ref.Day != "2026-11-01" || tomb.Ref.N != 3 {
@@ -188,7 +188,7 @@ func TestWP14CorrectionEventForVerdictKeysMatch(t *testing.T) {
 func TestWP14OffIsNoop(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2Off
-	e := wp14LevelEntry("e-off", "P6", entry.Stable, "",
+	e := wp14LevelEntry("e-off", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-off", "2026-11-01", 1, entry.WhoSelf, "user", nil))
 	c.St.PutNewEntry(e)
 	run := wp14Run()
@@ -213,12 +213,12 @@ func TestWP14ShadowReportReadOnlyAndComplete(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2Shadow
 
-	old := wp14LevelEntry("e-wp14-old", "P6", entry.Stable, "",
+	old := wp14LevelEntry("e-suite-a-old", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-old", "2026-10-01", 1, entry.WhoSelf, "user", nil))
-	newv := wp14LevelEntry("e-wp14-new", "P7", entry.Candidate, entry.KindState,
+	newv := wp14LevelEntry("e-suite-a-new", "synth-level-n", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth-new", "2026-12-04", 2, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Chg = true }))
-	asr := wp14LevelEntry("e-wp14-asr", "P8", entry.Candidate, entry.KindState,
+	asr := wp14LevelEntry("e-suite-a-asr", "synth-level-o", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcRecording, "recordings/synth-rec", "2026-12-05", 1, entry.WhoSelf, "user", nil))
 	for _, e := range []*entry.Entry{old, newv, asr} {
 		c.St.PutNewEntry(e)
@@ -235,19 +235,19 @@ func TestWP14ShadowReportReadOnlyAndComplete(t *testing.T) {
 	if sr.Slot != "self|career.level" || !sr.Core || sr.Records != 3 {
 		t.Fatalf("slot report header wrong: %+v", sr)
 	}
-	if sr.OldCurrent == nil || sr.OldCurrent.EntryID != old.ID || sr.OldCurrent.Value != "P6" {
+	if sr.OldCurrent == nil || sr.OldCurrent.EntryID != old.ID || sr.OldCurrent.Value != "synth-level-m" {
 		t.Fatalf("OldCurrent wrong: %+v", sr.OldCurrent)
 	}
 	if !sr.Flipped || sr.Filled {
 		t.Fatalf("expected flipped not filled: flipped=%v filled=%v", sr.Flipped, sr.Filled)
 	}
-	if len(sr.NewCurrent) != 1 || sr.NewCurrent[0].Value != "P7" || sr.NewCurrent[0].RecordID != newv.ID {
+	if len(sr.NewCurrent) != 1 || sr.NewCurrent[0].Value != "synth-level-n" || sr.NewCurrent[0].RecordID != newv.ID {
 		t.Fatalf("NewCurrent wrong: %+v", sr.NewCurrent)
 	}
 	if len(sr.Closed) != 1 || sr.Closed[0].ID != old.ID || sr.Closed[0].ValidTo != "2026-12-04" {
 		t.Fatalf("Closed wrong: %+v", sr.Closed)
 	}
-	if len(sr.Disputed) != 1 || sr.Disputed[0].Value != "P8" || sr.Disputed[0].Reason != "lower_channel" {
+	if len(sr.Disputed) != 1 || sr.Disputed[0].Value != "synth-level-o" || sr.Disputed[0].Reason != "lower_channel" {
 		t.Fatalf("Disputed list wrong: %+v", sr.Disputed)
 	}
 	if rep.Totals.Flips != 1 || rep.Totals.Disputed != 1 || rep.Totals.Closed != 1 || rep.Totals.Dropped != 0 {
@@ -276,7 +276,7 @@ func TestWP14ShadowReportReadOnlyAndComplete(t *testing.T) {
 		t.Fatalf("shadow summary not written: %v", err)
 	}
 	s := string(b)
-	if !strings.Contains(s, "self|career.level") || !strings.Contains(s, settle.Fingerprint("self|career.level", "P6")) {
+	if !strings.Contains(s, "self|career.level") || !strings.Contains(s, settle.Fingerprint("self|career.level", "synth-level-m")) {
 		t.Fatal("summary must contain slot and old value fingerprint")
 	}
 	for _, banned := range []string{"合成", "chats/synth-old", "chats/synth-new", "recordings/synth-rec", "Quote"} {
@@ -300,9 +300,9 @@ func TestWP14OnAppliesDecisionAndRetiresW0Seed(t *testing.T) {
 	c.Cfg.SettleV2 = SettleV2On
 
 	w0 := &entry.Entry{
-		ID: "e-wp14-w0-seed", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
+		ID: "e-suite-a-w0-seed", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed, MemoryClass: entry.ClassCoreProfile,
-		Type: "fact", Text: "合成 W0 过渡职级条目", Subject: "self", Predicate: "career.level", Target: "P7",
+		Type: "fact", Text: "合成 W0 过渡职级条目", Subject: "self", Predicate: "career.level", Target: "synth-level-n",
 		First: "2026-12-01", Last: "2026-12-01",
 		Flags: []string{"seed:enkeep/w0-career", "portrait_dim:identity_stage"},
 		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "w0-career", Kind: "fact", Confirmed: "2026-12-01", Expiring: "role"},
@@ -310,11 +310,11 @@ func TestWP14OnAppliesDecisionAndRetiresW0Seed(t *testing.T) {
 			func(ev *entry.Evidence) { ev.Authority = entry.AuthUserConfirmedSeed; ev.Quote = "合成 W0 原话" })},
 		Verdicts: []entry.Verdict{{Mark: "right", At: "2026-12-01T00:00:00Z", By: "user"}},
 	}
-	reg := wp14LevelEntry("e-wp14-reg", "P7", entry.Candidate, entry.KindState,
+	reg := wp14LevelEntry("e-suite-a-reg", "synth-level-n", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth-reg", "2026-12-02", 1, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Chg = true }))
 	reg.Vt = &entry.ValidTime{F: "2026-12-02", P: entry.VTPrecDay, B: entry.VTBasisStated}
-	oldWrong := wp14LevelEntry("e-wp14-old-wrong", "P6", entry.Stable, "",
+	oldWrong := wp14LevelEntry("e-suite-a-old-wrong", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-oldwrong", "2026-10-01", 1, entry.WhoSelf, "user", nil))
 	for _, e := range []*entry.Entry{w0, reg, oldWrong} {
 		c.St.PutNewEntry(e)
@@ -328,19 +328,19 @@ func TestWP14OnAppliesDecisionAndRetiresW0Seed(t *testing.T) {
 		t.Fatalf("on report wrong: %+v", rep.Totals)
 	}
 	sr := rep.Slots[0]
-	if len(sr.NewCurrent) != 1 || sr.NewCurrent[0].Value != "P7" {
+	if len(sr.NewCurrent) != 1 || sr.NewCurrent[0].Value != "synth-level-n" {
 		t.Fatalf("on slot current wrong: %+v", sr.NewCurrent)
 	}
 	if len(sr.Closed) != 1 || sr.Closed[0].ID != oldWrong.ID || sr.Closed[0].ValidTo != "2026-12-01" {
 		t.Fatalf("on slot closure wrong: %+v", sr.Closed)
 	}
 
-	// The old wrong P6 interval is closed and the entry retired via COW/event path.
+	// The old wrong synth-level-m interval is closed and the entry retired via COW/event path.
 	gotOld := c.St.S.Entries[oldWrong.ID]
 	if gotOld.ValidTo != "2026-12-01" || gotOld.Status != entry.Retired {
 		t.Fatalf("old wrong entry not closed/retired: validTo=%q status=%s", gotOld.ValidTo, gotOld.Status)
 	}
-	// The regular P7 statement is promoted to stable as the adjudicated current.
+	// The regular synth-level-n statement is promoted to stable as the adjudicated current.
 	gotReg := c.St.S.Entries[reg.ID]
 	if gotReg.Status != entry.Stable {
 		t.Fatalf("regular current entry status = %s want stable", gotReg.Status)
@@ -382,9 +382,9 @@ func TestWP14OnRetainsW0SeedWithoutRegularEvidence(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
 	w0 := &entry.Entry{
-		ID: "e-wp14-w0-alone", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
+		ID: "e-suite-a-w0-alone", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
-		Subject: "self", Predicate: "career.level", Target: "P7",
+		Subject: "self", Predicate: "career.level", Target: "synth-level-n",
 		Seed: &entry.SeedInfo{ID: "w0-alone", Kind: "fact"},
 		Evidence: []entry.Evidence{wp14Evidence("seed", "seed/enkeep/w0-alone", "2026-12-01", 0, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Authority = entry.AuthUserConfirmedSeed })},
@@ -407,10 +407,10 @@ func TestWP14OnRetainsW0SeedWithoutRegularEvidence(t *testing.T) {
 func TestWP14OnSkipsUserOwnedClosure(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
-	pinned := wp14LevelEntry("e-pinned", "P6", entry.Stable, "",
+	pinned := wp14LevelEntry("e-pinned", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-pinned", "2026-10-01", 1, entry.WhoSelf, "user", nil))
 	pinned.Pinned = true
-	challenger := wp14LevelEntry("e-challenger", "P7", entry.Candidate, entry.KindState,
+	challenger := wp14LevelEntry("e-challenger", "synth-level-n", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth-challenger", "2026-12-04", 1, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Chg = true }))
 	for _, e := range []*entry.Entry{pinned, challenger} {
@@ -434,18 +434,18 @@ func TestWP14ShadowTombstoneDropsReplayedValue(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2Shadow
 	tomb := settle.CorrectionEvent{
-		ID: "ct-wp14-tomb", At: "2026-12-05T08:00:00Z", Type: settle.CorrectionTombstone,
-		Slot: "self|career.level", ValueFP: settle.Fingerprint("self|career.level", "P6"),
+		ID: "ct-suite-a-tomb", At: "2026-12-05T08:00:00Z", Type: settle.CorrectionTombstone,
+		Slot: "self|career.level", ValueFP: settle.Fingerprint("self|career.level", "synth-level-m"),
 		Ref: settle.CorrectionRef{Source: "S1", Ref: "chats/synth-wrong-line", Day: "2026-10-01", N: 3},
 		By:  settle.CorrectionByTool,
 	}
 	if err := store.AppendCorrection(c.St.Dir, tomb); err != nil {
 		t.Fatal(err)
 	}
-	wrong := wp14LevelEntry("e-wp14-wrong-line", "P6", entry.Stable, "",
+	wrong := wp14LevelEntry("e-suite-a-wrong-line", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-wrong-line", "2026-10-01", 3, entry.WhoSelf, "user", nil))
 	// Replayed old value under a new wording/coordinate (the G5/I-5 resurrection case).
-	replay := wp14LevelEntry("e-wp14-replay", "P6", entry.Candidate, entry.KindState,
+	replay := wp14LevelEntry("e-suite-a-replay", "synth-level-m", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth-replay-day2", "2026-12-05", 9, entry.WhoSelf, "user", nil))
 	for _, e := range []*entry.Entry{wrong, replay} {
 		c.St.PutNewEntry(e)
@@ -479,13 +479,13 @@ func TestWP14ShadowTombstoneDropsReplayedValue(t *testing.T) {
 
 func TestWP14MatchesFastFactCue(t *testing.T) {
 	yes := []string{
-		"我职级不是 P6，现在是 P7",
-		"我的职级改成 P8 了",
-		"我最近搬到成都了",
-		"我现在在上海工作",
-		"我的岗位调整为资深工程师",
-		"My career level is now P8",
-		"She said my city changed to Beijing", // English alt needs slot noun + phrase; "city changed to"
+		"我职级不是 synth-level-m，现在是 synth-level-n",
+		"我的职级改成 synth-level-o 了",
+		"我最近搬到合成海滨城了",
+		"我现在在合成山城工作",
+		"我的岗位调整为合成岗位乙",
+		"My career level is now synth-level-o",
+		"She said my city changed to synth-city", // English alt needs slot noun + phrase; "city changed to"
 	}
 	for _, line := range yes {
 		if !MatchesFastFactCue(line) {
@@ -506,21 +506,21 @@ func TestWP14MatchesFastFactCue(t *testing.T) {
 		}
 	}
 	// The rule cue and the fact cue are independent classifiers.
-	if matched, _ := MatchesFastCue("我职级不是 P6，现在是 P7", true, true); matched {
+	if matched, _ := MatchesFastCue("我职级不是 synth-level-m，现在是 synth-level-n", true, true); matched {
 		t.Fatal("the fact line is not a legacy base/expanded cue by construction")
 	}
 }
 
 func TestWP14FastFactCorrectionEvents(t *testing.T) {
 	base := &store.State{Entries: map[string]*entry.Entry{}}
-	baseOld := wp14LevelEntry("e-base-level", "P6", entry.Stable, "",
+	baseOld := wp14LevelEntry("e-base-level", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-base", "2026-11-01", 1, entry.WhoSelf, "user", nil))
 	base.Entries[baseOld.ID] = baseOld
 
 	staged := &store.State{Entries: map[string]*entry.Entry{}}
-	newE := wp14LevelEntry("e-fast-new-level", "P7", entry.Candidate, entry.KindState,
+	newE := wp14LevelEntry("e-fast-new-level", "synth-level-n", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth-fast-new", "2026-12-04", 2, entry.WhoSelf, "user",
-			func(ev *entry.Evidence) { ev.Chg = true; ev.Quote = "合成：我现在是 P7" }))
+			func(ev *entry.Evidence) { ev.Chg = true; ev.Quote = "合成：我现在是 synth-level-n" }))
 	staged.Entries[newE.ID] = newE
 
 	evs := FastFactCorrectionEvents(base, staged, "2026-12-05T08:00:00Z")
@@ -531,16 +531,16 @@ func TestWP14FastFactCorrectionEvents(t *testing.T) {
 	if ev.Type != settle.CorrectionCorrect || ev.By != settle.CorrectionByUser {
 		t.Fatalf("event type/by wrong: %+v", ev)
 	}
-	if ev.Slot != "self|career.level" || ev.NewValue != "P7" {
+	if ev.Slot != "self|career.level" || ev.NewValue != "synth-level-n" {
 		t.Fatalf("event slot/new value wrong: %+v", ev)
 	}
-	if ev.ValueFP != settle.Fingerprint("self|career.level", "P6") {
+	if ev.ValueFP != settle.Fingerprint("self|career.level", "synth-level-m") {
 		t.Fatalf("old value fp wrong: %s", ev.ValueFP)
 	}
 	if ev.Ref.Ref != "chats/synth-fast-new" || ev.Ref.Day != "2026-12-04" || ev.Ref.N != 2 {
 		t.Fatalf("event ref wrong: %+v", ev.Ref)
 	}
-	if !strings.Contains(ev.Quote, "P7") {
+	if !strings.Contains(ev.Quote, "synth-level-n") {
 		t.Fatalf("event quote should carry the short quote: %q", ev.Quote)
 	}
 	if reason := settle.ValidateCorrection(ev); reason != "" {
@@ -549,7 +549,7 @@ func TestWP14FastFactCorrectionEvents(t *testing.T) {
 
 	// Same value -> no correction.
 	same := &store.State{Entries: map[string]*entry.Entry{
-		"e-same": wp14LevelEntry("e-same", "P6", entry.Candidate, entry.KindState,
+		"e-same": wp14LevelEntry("e-same", "synth-level-m", entry.Candidate, entry.KindState,
 			wp14Evidence(entry.SrcChat, "chats/synth-same", "2026-12-04", 1, entry.WhoSelf, "user", nil)),
 	}}
 	if got := FastFactCorrectionEvents(base, same, "2026-12-05T08:00:00Z"); len(got) != 0 {
@@ -594,7 +594,7 @@ func TestWP14RunFastFactCueGatedByMode(t *testing.T) {
 		content := "# 2026-11-09\n\n" +
 			"- 09:00 我: 把磁盘清理一下\n" +
 			"- 09:01 助手: 要开始吗？\n" +
-			"- 09:02 我: 我职级不是 P6，现在是 P7\n"
+			"- 09:02 我: 我职级不是 synth-level-m，现在是 synth-level-n\n"
 		if err := os.WriteFile(day, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -659,8 +659,8 @@ func TestWP14RunFastFactCueGatedByMode(t *testing.T) {
 
 func wp14R1BaseState() *store.State {
 	base := &store.State{Entries: map[string]*entry.Entry{}}
-	old := wp14LevelEntry("e-r1-base-level", "P6", entry.Stable, "",
-		wp14Evidence(entry.SrcChat, "chats/r1-base", "2026-11-01", 1, entry.WhoSelf, "user", nil))
+	old := wp14LevelEntry("e-suite-b-base-level", "synth-level-m", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/suite-b-base", "2026-11-01", 1, entry.WhoSelf, "user", nil))
 	base.Entries[old.ID] = old
 	return base
 }
@@ -691,33 +691,33 @@ func TestWP14R1FastFactCorrectionGuards(t *testing.T) {
 		evs   []entry.Evidence
 		want  int
 	}{
-		{"c3 asr recording", "career.level", "P7", []entry.Evidence{
-			wp14R1SelfRow(entry.SrcRecording, "recordings/r1-rec", "2026-12-05", 1, nil)}, 0},
-		{"plain c2 without chg", "career.level", "P7", []entry.Evidence{
-			wp14R1SelfRow(entry.SrcChat, "chats/r1-c2", "2026-12-05", 1, nil)}, 0},
-		{"untrusted meta-dev session chg c2", "career.level", "P7", []entry.Evidence{
-			wp14R1SelfRow(entry.SrcChat, "chats/r1-meta", "2026-12-05", 1, func(ev *entry.Evidence) {
+		{"c3 asr recording", "career.level", "synth-level-n", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcRecording, "recordings/suite-b-rec", "2026-12-05", 1, nil)}, 0},
+		{"plain c2 without chg", "career.level", "synth-level-n", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-c2", "2026-12-05", 1, nil)}, 0},
+		{"untrusted meta-dev session chg c2", "career.level", "synth-level-n", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-meta", "2026-12-05", 1, func(ev *entry.Evidence) {
 				ev.SessionClass = entry.SessionMetaDev
 				ev.Chg = true
 			})}, 0},
-		{"c4 derived assistant row", "career.level", "P7", []entry.Evidence{
-			wp14Evidence(entry.SrcAssistant, "chats/r1-ai", "2026-12-05", 1, "", "assistant",
+		{"c4 derived assistant row", "career.level", "synth-level-n", []entry.Evidence{
+			wp14Evidence(entry.SrcAssistant, "chats/suite-b-ai", "2026-12-05", 1, "", "assistant",
 				func(ev *entry.Evidence) { ev.Authority = entry.AuthAIInferred })}, 0},
-		{"c2 with chg qualifies", "career.level", "P7", []entry.Evidence{
-			wp14R1SelfRow(entry.SrcChat, "chats/r1-chg", "2026-12-05", 2, func(ev *entry.Evidence) { ev.Chg = true })}, 1},
-		{"c1 direct correction qualifies", "career.level", "P8", []entry.Evidence{
-			wp14R1SelfRow(entry.SrcChat, "chats/r1-c1", "2026-12-05", 3,
+		{"c2 with chg qualifies", "career.level", "synth-level-n", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-chg", "2026-12-05", 2, func(ev *entry.Evidence) { ev.Chg = true })}, 1},
+		{"c1 direct correction qualifies", "career.level", "synth-level-o", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-c1", "2026-12-05", 3,
 				func(ev *entry.Evidence) { ev.Authority = entry.AuthDirectSelfCorrection })}, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			staged := wp14R1StagedSlot("e-r1-staged-"+tc.name, tc.slot, tc.value, tc.evs...)
+			staged := wp14R1StagedSlot("e-suite-b-staged-"+tc.name, tc.slot, tc.value, tc.evs...)
 			evs := FastFactCorrectionEvents(base, staged, now)
 			if len(evs) != tc.want {
 				t.Fatalf("want %d events got %d: %+v", tc.want, len(evs), evs)
 			}
 			if tc.want == 1 {
-				if evs[0].ValueFP != settle.Fingerprint("self|career.level", "P6") {
+				if evs[0].ValueFP != settle.Fingerprint("self|career.level", "synth-level-m") {
 					t.Fatalf("old value fingerprint wrong: %s", evs[0].ValueFP)
 				}
 				if evs[0].NewValue != tc.value || evs[0].Type != settle.CorrectionCorrect ||
@@ -734,13 +734,13 @@ func TestWP14R1FastFactCorrectionGuards(t *testing.T) {
 	// Multi core slot: a new alias value must not tombstone the old member.
 	multiBase := &store.State{Entries: map[string]*entry.Entry{}}
 	oldAlias := &entry.Entry{
-		ID: "e-r1-old-alias", Facet: entry.Persona, Subject: "self", Predicate: "identity.aliases",
+		ID: "e-suite-b-old-alias", Facet: entry.Persona, Subject: "self", Predicate: "identity.aliases",
 		Target: "合成旧别名", Status: entry.Stable,
-		Evidence: []entry.Evidence{wp14Evidence(entry.SrcChat, "chats/r1-alias-old", "2026-11-01", 1, entry.WhoSelf, "user", nil)},
+		Evidence: []entry.Evidence{wp14Evidence(entry.SrcChat, "chats/suite-b-alias-old", "2026-11-01", 1, entry.WhoSelf, "user", nil)},
 	}
 	multiBase.Entries[oldAlias.ID] = oldAlias
-	multiStaged := wp14R1StagedSlot("e-r1-new-alias", "identity.aliases", "合成新别名",
-		wp14R1SelfRow(entry.SrcChat, "chats/r1-alias-new", "2026-12-05", 1,
+	multiStaged := wp14R1StagedSlot("e-suite-b-new-alias", "identity.aliases", "合成新别名",
+		wp14R1SelfRow(entry.SrcChat, "chats/suite-b-alias-new", "2026-12-05", 1,
 			func(ev *entry.Evidence) { ev.Chg = true }))
 	if evs := FastFactCorrectionEvents(multiBase, multiStaged, now); len(evs) != 0 {
 		t.Fatalf("multi core slot must not emit correction events: %+v", evs)
@@ -748,8 +748,8 @@ func TestWP14R1FastFactCorrectionGuards(t *testing.T) {
 
 	// Stock entry already in base with no new evidence rows must not re-trigger.
 	stockStaged := &store.State{Entries: map[string]*entry.Entry{}}
-	stock := wp14LevelEntry("e-r1-base-level", "P6", entry.Stable, "",
-		wp14Evidence(entry.SrcChat, "chats/r1-base", "2026-11-01", 1, entry.WhoSelf, "user", nil))
+	stock := wp14LevelEntry("e-suite-b-base-level", "synth-level-m", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/suite-b-base", "2026-11-01", 1, entry.WhoSelf, "user", nil))
 	stockStaged.Entries[stock.ID] = stock
 	if evs := FastFactCorrectionEvents(base, stockStaged, now); len(evs) != 0 {
 		t.Fatalf("stock entry without new evidence must not trigger: %+v", evs)
@@ -761,8 +761,8 @@ func TestWP14R1FastFactCorrectionGuards(t *testing.T) {
 func TestWP14R1FastCorrectionModeGate(t *testing.T) {
 	const now = "2026-12-05T08:00:00Z"
 	base := wp14R1BaseState()
-	staged := wp14R1StagedSlot("e-r1-gate-new", "career.level", "P7",
-		wp14R1SelfRow(entry.SrcChat, "chats/r1-gate", "2026-12-05", 1,
+	staged := wp14R1StagedSlot("e-suite-b-gate-new", "career.level", "synth-level-n",
+		wp14R1SelfRow(entry.SrcChat, "chats/suite-b-gate", "2026-12-05", 1,
 			func(ev *entry.Evidence) { ev.Chg = true }))
 
 	cShadow, _ := newCurator(t, nil, "review")
@@ -805,7 +805,7 @@ func TestWP14R1AliasTableRemovesBareGenericWords(t *testing.T) {
 		"a nickname stuck since school",
 	}
 	for _, text := range bare {
-		e := &entry.Entry{ID: "e-r1-bare", Facet: entry.Persona, Text: text}
+		e := &entry.Entry{ID: "e-suite-b-bare", Facet: entry.Persona, Text: text}
 		if res, ok := ResolveEntrySlot(e); ok {
 			t.Errorf("bare generic text %q must not resolve a core slot, got %+v", text, res)
 		}
@@ -814,21 +814,21 @@ func TestWP14R1AliasTableRemovesBareGenericWords(t *testing.T) {
 		text string
 		slot string
 	}{
-		{"当前职级是 L4", "self|career.level"},
+		{"当前职级是 synth-level-c", "self|career.level"},
 		{"所在团队是合成推荐组", "self|career.team"},
 		{"现居合成海滨城", "self|loc.city"},
 		{"我的别名是合成小码", "self|identity.aliases"},
 		{"当前所在部门是合成平台部", "self|career.team"},
 	}
 	for _, tc := range precise {
-		e := &entry.Entry{ID: "e-r1-precise", Facet: entry.Persona, Text: tc.text}
+		e := &entry.Entry{ID: "e-suite-b-precise", Facet: entry.Persona, Text: tc.text}
 		res, ok := ResolveEntrySlot(e)
 		if !ok || res.Slot != tc.slot || !res.Core {
 			t.Errorf("precise text %q should resolve %s, got ok=%v res=%+v", tc.text, tc.slot, ok, res)
 		}
 	}
 	// Model-inferred readings never use the weak text alias.
-	inf := &entry.Entry{ID: "e-r1-inf", Facet: entry.Persona, Inferred: true, Text: "推断其职级可能是 P7"}
+	inf := &entry.Entry{ID: "e-suite-b-inf", Facet: entry.Persona, Inferred: true, Text: "推断其职级可能是 synth-level-n"}
 	if _, ok := ResolveEntrySlot(inf); ok {
 		t.Fatal("inferred entry must not bind a core slot via text alias")
 	}
@@ -839,21 +839,21 @@ func TestWP14R1AliasTableRemovesBareGenericWords(t *testing.T) {
 func TestWP14R1ClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
-	oldWrong := wp14LevelEntry("e-r1-day-old", "P6", entry.Stable, "",
-		wp14Evidence(entry.SrcChat, "chats/r1-day-old", "2026-10-01", 1, entry.WhoSelf, "user", nil))
+	oldWrong := wp14LevelEntry("e-suite-b-day-old", "synth-level-m", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/suite-b-day-old", "2026-10-01", 1, entry.WhoSelf, "user", nil))
 	w0 := &entry.Entry{
-		ID: "e-r1-day-w0", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
+		ID: "e-suite-b-day-w0", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed, MemoryClass: entry.ClassCoreProfile,
-		Type: "fact", Text: "合成 R1 W0 过渡职级", Subject: "self", Predicate: "career.level", Target: "P7",
+		Type: "fact", Text: "合成 R1 W0 过渡职级", Subject: "self", Predicate: "career.level", Target: "synth-level-n",
 		First: "2026-12-01", Last: "2026-12-01",
-		Flags: []string{"seed:enkeep/r1-w0", "portrait_dim:identity_stage"},
-		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "r1-w0", Kind: "fact", Confirmed: "2026-12-01", Expiring: "role"},
-		Evidence: []entry.Evidence{wp14Evidence("seed", "seed/enkeep/r1-w0", "2026-12-01", 0, entry.WhoSelf, "user",
+		Flags: []string{"seed:enkeep/suite-b-w0", "portrait_dim:identity_stage"},
+		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "suite-b-w0", Kind: "fact", Confirmed: "2026-12-01", Expiring: "role"},
+		Evidence: []entry.Evidence{wp14Evidence("seed", "seed/enkeep/suite-b-w0", "2026-12-01", 0, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Authority = entry.AuthUserConfirmedSeed })},
 		Verdicts: []entry.Verdict{{Mark: "right", At: "2026-12-01T00:00:00Z", By: "user"}},
 	}
-	reg := wp14LevelEntry("e-r1-day-reg", "P7", entry.Candidate, entry.KindState,
-		wp14Evidence(entry.SrcChat, "chats/r1-day-reg", "2026-12-02", 1, entry.WhoSelf, "user",
+	reg := wp14LevelEntry("e-suite-b-day-reg", "synth-level-n", entry.Candidate, entry.KindState,
+		wp14Evidence(entry.SrcChat, "chats/suite-b-day-reg", "2026-12-02", 1, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Chg = true }))
 	reg.Vt = &entry.ValidTime{F: "2026-12-02", P: entry.VTPrecDay, B: entry.VTBasisStated}
 	for _, e := range []*entry.Entry{oldWrong, w0, reg} {
@@ -914,14 +914,14 @@ func TestWP14R1ClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 func TestWP14R1RunSettleV2SkipsDeletedAndPreWrong(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
-	dead := wp14LevelEntry("e-r1-deleted", "P5", entry.Stable, "",
-		wp14Evidence(entry.SrcChat, "chats/r1-dead", "2026-10-01", 1, entry.WhoSelf, "user", nil))
+	dead := wp14LevelEntry("e-suite-b-deleted", "synth-level-l", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/suite-b-dead", "2026-10-01", 1, entry.WhoSelf, "user", nil))
 	dead.Deleted = true
-	preWrong := wp14LevelEntry("e-r1-prewrong", "P4", entry.Stable, "",
-		wp14Evidence(entry.SrcChat, "chats/r1-prewrong", "2026-10-02", 1, entry.WhoSelf, "user", nil))
+	preWrong := wp14LevelEntry("e-suite-b-prewrong", "synth-level-k", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/suite-b-prewrong", "2026-10-02", 1, entry.WhoSelf, "user", nil))
 	preWrong.Verdicts = []entry.Verdict{{Mark: ActWrong, At: "2026-11-01T00:00:00Z", By: "user"}}
-	live := wp14LevelEntry("e-r1-live", "P7", entry.Stable, entry.KindState,
-		wp14Evidence(entry.SrcChat, "chats/r1-live", "2026-12-04", 1, entry.WhoSelf, "user", nil))
+	live := wp14LevelEntry("e-suite-b-live", "synth-level-n", entry.Stable, entry.KindState,
+		wp14Evidence(entry.SrcChat, "chats/suite-b-live", "2026-12-04", 1, entry.WhoSelf, "user", nil))
 	for _, e := range []*entry.Entry{dead, preWrong, live} {
 		c.St.PutNewEntry(e)
 	}
@@ -933,7 +933,7 @@ func TestWP14R1RunSettleV2SkipsDeletedAndPreWrong(t *testing.T) {
 		t.Fatalf("only the live entry should be settled: %+v", rep.Slots)
 	}
 	sr := rep.Slots[0]
-	if len(sr.NewCurrent) != 1 || sr.NewCurrent[0].Value != "P7" {
+	if len(sr.NewCurrent) != 1 || sr.NewCurrent[0].Value != "synth-level-n" {
 		t.Fatalf("current wrong: %+v", sr.NewCurrent)
 	}
 	if len(sr.Closed) != 0 {
@@ -952,11 +952,11 @@ func TestWP14R1RunSettleV2SkipsDeletedAndPreWrong(t *testing.T) {
 func TestWP14R1SkippedUserOwnedCounted(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
-	pinned := wp14LevelEntry("e-r1-pinned", "P6", entry.Stable, "",
-		wp14Evidence(entry.SrcChat, "chats/r1-pinned", "2026-10-01", 1, entry.WhoSelf, "user", nil))
+	pinned := wp14LevelEntry("e-suite-b-pinned", "synth-level-m", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/suite-b-pinned", "2026-10-01", 1, entry.WhoSelf, "user", nil))
 	pinned.Pinned = true
-	challenger := wp14LevelEntry("e-r1-chall", "P7", entry.Candidate, entry.KindState,
-		wp14Evidence(entry.SrcChat, "chats/r1-chall", "2026-12-04", 1, entry.WhoSelf, "user",
+	challenger := wp14LevelEntry("e-suite-b-chall", "synth-level-n", entry.Candidate, entry.KindState,
+		wp14Evidence(entry.SrcChat, "chats/suite-b-chall", "2026-12-04", 1, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Chg = true }))
 	c.St.PutNewEntry(pinned)
 	c.St.PutNewEntry(challenger)

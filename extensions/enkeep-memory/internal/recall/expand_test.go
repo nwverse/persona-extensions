@@ -135,32 +135,32 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 		Entries: map[string]*entry.Entry{
 			"ops-fresh": {
 				ID: "ops-fresh", Facet: entry.Tools, Status: entry.Stable, Count: 2, Last: "2026-11-20",
-				Object: "orbitdb", Text: "orbitdb 升级前需刷新健康检查缓存",
+				Object: "synthdb", Text: "synthdb 升级前需刷新健康检查缓存",
 			},
 			"ops-stale": {
 				ID: "ops-stale", Facet: entry.Tools, Status: entry.Stable, Count: 2, Last: "2026-10-01",
-				Object: "orbitdb", Text: "orbitdb 旧脚本已废弃提示",
+				Object: "synthdb", Text: "synthdb 旧脚本已废弃提示",
 			},
 			"ep-expired": {
 				ID: "ep-expired", Facet: entry.World, Type: "status", Status: entry.Stable, Count: 1, Last: "2026-11-01",
-				Subject: "project:orbitdb", Text: "orbitdb PR #1234 卡在测试",
+				Subject: "project:synthdb", Text: "synthdb PR #1234 卡在测试",
 			},
 			"ep-recent": {
 				ID: "ep-recent", Facet: entry.World, Type: "status", Status: entry.Candidate, Count: 1, Last: "2026-11-22",
-				Subject: "orbitdb", Text: "orbitdb 正在灰度验证",
+				Subject: "synthdb", Text: "synthdb 正在灰度验证",
 			},
 			"w-about": {
 				ID: "w-about", Facet: entry.World, Predicate: "about", Status: entry.Stable, Count: 3, Last: "2026-11-25",
-				Subject: "orbitdb", Text: "orbitdb 关联某个文档",
+				Subject: "synthdb", Text: "synthdb 关联某个文档",
 			},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-sys-1":  {ID: "n-sys-1", Type: "system", Name: "orbitdb", Status: "active"},
-				"n-sys-2":  {ID: "n-sys-2", Type: "system", Name: "orbit", MergedInto: "n-sys-1", Status: "candidate"},
-				"n-p-1":    {ID: "n-p-1", Type: "person", Name: "林明远", Status: "active"},
-				"n-p-2":    {ID: "n-p-2", Type: "person", Name: "陈明", Status: "active"},
-				"n-task-1": {ID: "n-task-1", Type: "task", Name: "orbitdb task", Status: "archived"},
+				"n-sys-1":  {ID: "n-sys-1", Type: "system", Name: "synthdb", Status: "active"},
+				"n-sys-2":  {ID: "n-sys-2", Type: "system", Name: "synth", MergedInto: "n-sys-1", Status: "candidate"},
+				"n-p-1":    {ID: "n-p-1", Type: "person", Name: "乙壹贰", Status: "active"},
+				"n-p-2":    {ID: "n-p-2", Type: "person", Name: "甲壹", Status: "active"},
+				"n-task-1": {ID: "n-task-1", Type: "task", Name: "synthdb task", Status: "archived"},
 			},
 			Assertions: map[string]*store.Assertion{
 				"a-own":   {ID: "a-own", S: "n-p-1", P: "owns", O: "n-sys-2", Status: "active", ValidFrom: "2026-11-10"},
@@ -173,13 +173,13 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 		},
 	}
 
-	// Querying by the merged alias "orbit" resolves to canonical entity "orbitdb".
-	res := Search(st, Query{Text: "orbit"})
-	if len(res.Entities) != 1 || res.Entities[0].Name != "orbitdb" {
-		t.Fatalf("expected merged canonical entity orbitdb, got %+v", res.Entities)
+	// Querying by the merged alias "synth" resolves to canonical entity "synthdb".
+	res := Search(st, Query{Text: "synth"})
+	if len(res.Entities) != 1 || res.Entities[0].Name != "synthdb" {
+		t.Fatalf("expected merged canonical entity synthdb, got %+v", res.Entities)
 	}
-	if len(res.Entities[0].Skeleton) != 1 || res.Entities[0].Skeleton[0].From != "林明远" || res.Entities[0].Skeleton[0].To != "orbitdb" {
-		t.Errorf("expected owns edge resolved to canonical orbitdb, got %+v", res.Entities[0].Skeleton)
+	if len(res.Entities[0].Skeleton) != 1 || res.Entities[0].Skeleton[0].From != "乙壹贰" || res.Entities[0].Skeleton[0].To != "synthdb" {
+		t.Errorf("expected owns edge resolved to canonical synthdb, got %+v", res.Entities[0].Skeleton)
 	}
 	// Expired ephemeral (>= 14d) and stopped "about" world entries must be excluded; fresh ops ranks above 57d ops.
 	var hitIDs []string
@@ -197,10 +197,10 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 		t.Errorf("expected fresh ops_runbook to rank ahead of aged ops_runbook, got %+v", res.Entities[0].Rules)
 	}
 
-	// Querying 林明远 should deduplicate mirror collaborates_with edges and skip archived task node.
-	pRes := Search(st, Query{Text: "林明远"})
+	// Querying 乙壹贰 should deduplicate mirror collaborates_with edges and skip archived task node.
+	pRes := Search(st, Query{Text: "乙壹贰"})
 	if len(pRes.Entities) != 1 {
-		t.Fatalf("expected 林明远 entity context, got %+v", pRes.Entities)
+		t.Fatalf("expected 乙壹贰 entity context, got %+v", pRes.Entities)
 	}
 	collabCount := 0
 	for _, se := range pRes.Entities[0].Skeleton {

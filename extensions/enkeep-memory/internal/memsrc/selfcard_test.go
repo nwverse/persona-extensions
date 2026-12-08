@@ -36,16 +36,16 @@ func w2TestSlotInput(slot string, cvs ...settle.CurrentValue) SelfCardSlotInput 
 // with short synthetic English values and complete qual/source labels.
 func w2AllProjectedInputs() []SelfCardSlotInput {
 	values := map[string]string{
-		"identity.name":           "Ada Lovelace",
-		"identity.aliases":        "Addie, A. Lovelace",
-		"bio.birth_year":          "1990",
-		"bio.hometown":            "Northvale",
-		"edu.highest":             "MSc Computer Science",
+		"identity.name":           "Theta Fixturely",
+		"identity.aliases":        "Thetty, T. Fixturely",
+		"bio.birth_year":          "1901",
+		"bio.hometown":            "Synth Town A",
+		"edu.highest":             "synth-degree-a",
 		"career.employer":         "Northwind Labs",
-		"career.level":            "L7",
-		"career.role":             "Staff Engineer",
+		"career.level":            "synth-level-e",
+		"career.role":             "synth-role-a",
 		"career.team":             "Platform Atlas",
-		"loc.city":                "Riverton",
+		"loc.city":                "Synthville",
 		"lang.primary":            "English",
 		"work.primary_project":    "Atlas Map",
 		"contact.primary_channel": "encrypted chat",
@@ -109,7 +109,7 @@ func TestBuildSelfCardCapsAndLabels(t *testing.T) {
 		}
 	}
 	// The top line carries the projected name.
-	if !strings.Contains(card.Lines[0].Text, "Ada Lovelace") {
+	if !strings.Contains(card.Lines[0].Text, "Theta Fixturely") {
 		t.Fatalf("top self-card line = %q, want the name", card.Lines[0].Text)
 	}
 }
@@ -131,27 +131,27 @@ func TestBuildSelfCardExcludesDisputedAndUnconfirmed(t *testing.T) {
 	// A disputed challenger lives in Decision.Disputed and must never appear;
 	// a C3-only unconfirmed current is a candidate but must not project.
 	in := w2TestSlotInput("career.level",
-		w2TestCurrent("career.level", "L7", "confirmed caliber", "2026-11", entry.ChannelTyped, true),
+		w2TestCurrent("career.level", "synth-level-e", "confirmed caliber", "2026-11", entry.ChannelTyped, true),
 	)
-	in.Decision.Disputed = []settle.DisputedValue{{Slot: "self|career.level", Value: "L9-rumor", Reason: "fuse_not_met"}}
+	in.Decision.Disputed = []settle.DisputedValue{{Slot: "self|career.level", Value: "synth-level-g-rumor", Reason: "fuse_not_met"}}
 	asrOnly := w2TestSlotInput("loc.city",
-		w2TestCurrent("loc.city", "Mistville", "speech candidate", "2026-11", entry.ChannelASR, false),
+		w2TestCurrent("loc.city", "Synth ASR Town", "speech candidate", "2026-11", entry.ChannelASR, false),
 	)
 	card := BuildSelfCard([]SelfCardSlotInput{in, asrOnly}, "en")
 	if len(card.Lines) != 1 || card.Lines[0].Slot != "career.level" {
 		t.Fatalf("expected only the confirmed career.level line, got %+v", card.Lines)
 	}
-	if strings.Contains(card.Lines[0].Text, "L9-rumor") {
+	if strings.Contains(card.Lines[0].Text, "synth-level-g-rumor") {
 		t.Fatalf("disputed value leaked into self card: %q", card.Lines[0].Text)
 	}
-	if strings.Contains(card.Lines[0].Text, "Mistville") {
+	if strings.Contains(card.Lines[0].Text, "Synth ASR Town") {
 		t.Fatalf("unconfirmed ASR candidate leaked into self card")
 	}
 }
 
 func TestBuildSelfCardBirthYearAnchorNotDerived(t *testing.T) {
 	in := w2TestSlotInput("bio.birth_year",
-		w2TestCurrent("bio.birth_year", "1990", "stated birth year anchor", "1990", entry.ChannelConfirm, true),
+		w2TestCurrent("bio.birth_year", "1901", "stated birth year anchor", "1901", entry.ChannelConfirm, true),
 	)
 	card1 := BuildSelfCard([]SelfCardSlotInput{in}, "en")
 	card2 := BuildSelfCard([]SelfCardSlotInput{in}, "en")
@@ -159,7 +159,7 @@ func TestBuildSelfCardBirthYearAnchorNotDerived(t *testing.T) {
 		t.Fatalf("got %d lines", len(card1.Lines))
 	}
 	line := card1.Lines[0]
-	if !strings.Contains(line.Text, "1990") {
+	if !strings.Contains(line.Text, "1901") {
 		t.Fatalf("birth anchor missing from %q", line.Text)
 	}
 	// The card renders the anchor, never a derived age (36 for 2026).
@@ -227,15 +227,15 @@ func TestCoreCorrectionSignatureOnlyTracksC0C1(t *testing.T) {
 		return []SelfCardSlotInput{w2TestSlotInput("loc.city",
 			w2TestCurrent("loc.city", value, "q", "2026-11", ch, true))}
 	}
-	c2a := CoreCorrectionSignature(mk(entry.ChannelTyped, "Riverton"))
-	c2b := CoreCorrectionSignature(mk(entry.ChannelTyped, "Lakeview"))
+	c2a := CoreCorrectionSignature(mk(entry.ChannelTyped, "Synthville"))
+	c2b := CoreCorrectionSignature(mk(entry.ChannelTyped, "Synth Town B"))
 	if c2a != c2b {
 		t.Fatal("C2 typed value changes must not move the C0/C1 freeze signature")
 	}
-	if c1 := CoreCorrectionSignature(mk(entry.ChannelCorrect, "Lakeview")); c1 == c2a {
+	if c1 := CoreCorrectionSignature(mk(entry.ChannelCorrect, "Synth Town B")); c1 == c2a {
 		t.Fatal("a C1 correction must move the C0/C1 freeze signature")
 	}
-	if c0 := CoreCorrectionSignature(mk(entry.ChannelConfirm, "Riverton")); c0 == c2a {
+	if c0 := CoreCorrectionSignature(mk(entry.ChannelConfirm, "Synthville")); c0 == c2a {
 		t.Fatal("a C0 confirmation must move the C0/C1 freeze signature")
 	}
 }

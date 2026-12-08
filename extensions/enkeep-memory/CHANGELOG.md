@@ -1,5 +1,9 @@
 # enkeep-memory changelog
 
+## 0.7.11
+
+- Replace the example sentences in the daily and memory prompts and the tier-2 disambiguation prompt with neutral wording; prompt versions move to `daily/22` and `memory/3`, so days in the rerun plan (`rerun_range` or queued reruns) are read once more with `daily/22`.
+
 ## 0.7.10
 
 - **Add `applicability_merge` switch (`off` | `shadow`, default `off`), read-only shadow telemetry, and applicability-preserving scaffolding.**
@@ -199,7 +203,7 @@
   frequency, then no-object-anchor, then stable ID; remaining seats fill by the locked
   cascade; the ≤15 count, ≤1600 B rule segment, ≤8192 B outer cap and cross-carrier
   dedup invariants are preserved with floor-aware byte trimming and deterministic
-  `[硬]` tagging of hard-layer lines. Covered by new synthetic de-identified tests.
+  `[硬]` tagging of hard-layer lines. Covered by new synthetic tests.
 
 ## 0.7.4
 

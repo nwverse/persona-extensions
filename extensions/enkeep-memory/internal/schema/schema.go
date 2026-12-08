@@ -13,6 +13,8 @@ import (
 // the same chat-day is digested again only when the prompt actually changed (and raw answers stay comparable).
 const (
 	TriagePrompt = "triage/2"
+	// DailyPrompt daily/22 rewords two example sentences in the prompt with neutral ones; the
+	// rules are unchanged.
 	// DailyPrompt daily/21 adds the deterministic `provenance` birth-context block to the
 	// input and the RE2-5 scope discipline (scope names only places; space names go to the
 	// condition; S-codes never appear in output; unresolved deictics keep the words plus a
@@ -20,9 +22,10 @@ const (
 	// the main behavior (empty scope -> global default); the transitional
 	// entry.ScopeDefaulted marker records that default for daily/21+ answers. daily/20
 	// answers stay readable and replayable with their own version (DailyAtLeast).
-	DailyPrompt  = "daily/21"
+	DailyPrompt  = "daily/22"
 	WeeklyPrompt = "weekly/2"
-	MemoryPrompt = "memory/2"
+	// MemoryPrompt memory/3 rewords the example pair in the profile section with neutral ones.
+	MemoryPrompt = "memory/3"
 	SynthPrompt  = "synth/1"
 	// RewritePrompt asks once more for wording the daily checks rejected (language, the word for the user).
 	RewritePrompt = "rewrite/1"

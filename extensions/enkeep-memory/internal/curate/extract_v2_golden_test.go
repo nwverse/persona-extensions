@@ -1,6 +1,6 @@
 package curate
 
-// WP-1.3 extract contract v2 — 40 fully synthetic, de-identified golden units.
+// WP-1.3 extract contract v2 — 40 fully synthetic golden units.
 //
 // Every fixture here is invented: names use the "synth-" prefix or the Chinese
 // "合成" (synthetic) marker, sentences are fictional short phrases, and no real
@@ -190,27 +190,27 @@ func goldenCases() []goldenCase {
 		{
 			id: "G-A01", group: "A", title: "single-speaker on-the-spot repair keeps final wording only",
 			unit: gChatUnit("synth-a01", "dm",
-				gL(1, "我之前说职级是 P6……哎不对，是 P7，以这个为准")),
+				gL(1, "我之前说职级是 synth-level-m……哎不对，是 synth-level-n，以这个为准")),
 			obs: []map[string]any{gObs(map[string]any{
-				"text": "用户当前职业职级为 P7", "type": "role", "kind": "state", "chg": true,
-				"evidence": gEv(1, "不对，是 P7"),
+				"text": "用户当前职业职级为 synth-level-n", "type": "role", "kind": "state", "chg": true,
+				"evidence": gEv(1, "不对，是 synth-level-n"),
 			})},
-			marker: "用户当前职业职级为 P7", noMarker: "用户当前职业职级为 P6",
+			marker: "用户当前职业职级为 synth-level-n", noMarker: "用户当前职业职级为 synth-level-m",
 			wantKind: entry.KindState, wantChg: true,
 		},
 		{
-			id: "G-A02", group: "A", title: "multi-turn same-speaker correction chain P5>P6>P7",
+			id: "G-A02", group: "A", title: "multi-turn same-speaker correction chain synth-level-l>synth-level-m>synth-level-n",
 			unit: gChatUnit("synth-a02", "dm",
-				gL(1, "我现在职级是 P5"),
-				gL(2, "等等，上个月刚晋升，应该是 P6"),
-				gL(3, "不对，HR 系统里是 P7，以 P7 为准")),
+				gL(1, "我现在职级是 synth-level-l"),
+				gL(2, "等等，上个月刚晋升，应该是 synth-level-m"),
+				gL(3, "不对，HR 系统里是 synth-level-n，以 synth-level-n 为准")),
 			obs: []map[string]any{gObs(map[string]any{
-				"text": "用户当前职业职级为 P7", "type": "role", "kind": "state", "chg": true,
-				"evidence": gEv(3, "HR 系统里是 P7"),
+				"text": "用户当前职业职级为 synth-level-n", "type": "role", "kind": "state", "chg": true,
+				"evidence": gEv(3, "HR 系统里是 synth-level-n"),
 			})},
-			marker: "用户当前职业职级为 P7", wantKind: entry.KindState, wantChg: true,
+			marker: "用户当前职业职级为 synth-level-n", wantKind: entry.KindState, wantChg: true,
 			check: func(t *testing.T, c *Curator, _ *store.Run, _ *Unit) {
-				e := entryWith(c, "用户当前职业职级为 P7")
+				e := entryWith(c, "用户当前职业职级为 synth-level-n")
 				if e == nil || len(e.Evidence) != 1 || e.Evidence[0].N != 3 {
 					t.Fatalf("A02: final entry must cite line 3 only, got %+v", e)
 				}
@@ -494,18 +494,18 @@ func goldenCases() []goldenCase {
 		{
 			id: "G-C01", group: "C", title: "state + stated day precision: statement day != effective day (G7)",
 			unit: gChatUnit("synth-c01", "dm",
-				gL(1, "从 2027-03-01 起我调到合成市团队，职级定 P8")),
+				gL(1, "从 2027-03-01 起我调到合成市团队，职级定 synth-level-o")),
 			obs: []map[string]any{gObs(map[string]any{
-				"text": "用户职业职级为 P8 并调入合成市团队", "type": "role", "kind": "state",
+				"text": "用户职业职级为 synth-level-o 并调入合成市团队", "type": "role", "kind": "state",
 				"vt":       map[string]any{"f": "2027-03-01", "p": "day", "b": "stated"},
 				"qual":     "按公司职级口径",
 				"evidence": gEv(1, "从 2027-03-01 起我调到合成市团队"),
 			})},
-			marker: "用户职业职级为 P8 并调入合成市团队", wantKind: entry.KindState,
+			marker: "用户职业职级为 synth-level-o 并调入合成市团队", wantKind: entry.KindState,
 			wantVT:   &entry.ValidTime{F: "2027-03-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
 			wantQual: "按公司职级口径",
 			check: func(t *testing.T, c *Curator, _ *store.Run, _ *Unit) {
-				e := entryWith(c, "用户职业职级为 P8 并调入合成市团队")
+				e := entryWith(c, "用户职业职级为 synth-level-o 并调入合成市团队")
 				if e == nil || len(e.Evidence) == 0 || e.Evidence[0].Day != "2026-12-05" {
 					t.Fatalf("C01: evidence day must stay the statement day 2026-12-05, got %+v", e)
 				}

@@ -46,7 +46,7 @@ func newRun() *store.Run { return &store.Run{Counts: map[string]int{}} }
 // In a group, a bot that names the user is not a source either; a person who does is.
 func TestAssistantWordsNeverBecomeItems(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	owner := []string{"用户", "Sam Rivera"}
+	owner := []string{"用户", "Psi Synthex"}
 	u, d := mixedUnit()
 	out := schema.DailyOutput{Facts: []schema.Item{
 		item("用户的部署都先灰度", 2, "以后部署都先灰度"),
@@ -78,17 +78,17 @@ func TestAssistantWordsNeverBecomeItems(t *testing.T) {
 	// A group: a bot naming the user is no source; a colleague naming the user is.
 	c2, _ := newCurator(t, nil, "shadow")
 	lines := []string{
-		"10:00 CI Bot: @Sam Rivera 你的流水线失败了，已自动回滚", // 3
-		"10:01 Avery: @Sam Rivera 周五前把压测报告发出来",     // 4
+		"10:00 CI Bot: @Psi Synthex 你的流水线失败了，已自动回滚", // 3
+		"10:01 Quasar: @Psi Synthex 周五前把压测报告发出来",    // 4
 	}
 	ingestOne(t, c2, owner, lines, schema.DailyOutput{Facts: []schema.Item{
-		item("Sam 的流水线失败并已回滚", 3, "你的流水线失败了"),
-		item("Sam 周五前要发压测报告", 4, "周五前把压测报告发出来"),
+		item("Psi 的流水线失败并已回滚", 3, "你的流水线失败了"),
+		item("Psi 周五前要发压测报告", 4, "周五前把压测报告发出来"),
 	}})
-	if got := rejected(c2, "Sam 的流水线失败并已回滚"); got != verify.AssistantSource {
+	if got := rejected(c2, "Psi 的流水线失败并已回滚"); got != verify.AssistantSource {
 		t.Errorf("a bot naming the user: %q", got)
 	}
-	if !kept(c2, "Sam 周五前要发压测报告") {
-		t.Errorf("a colleague naming the user: %q", rejected(c2, "Sam 周五前要发压测报告"))
+	if !kept(c2, "Psi 周五前要发压测报告") {
+		t.Errorf("a colleague naming the user: %q", rejected(c2, "Psi 周五前要发压测报告"))
 	}
 }
