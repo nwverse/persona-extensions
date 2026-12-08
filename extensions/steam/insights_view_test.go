@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,8 +31,20 @@ func findComponentByKey(v wire.View, key string) *wire.Component {
 func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	dir := t.TempDir()
+	// The extension reads the clock from its background artwork jobs too, so
+	// the fixture time is shared state: every read and write holds mu.
+	var mu sync.Mutex
 	now := time.Date(2025, time.December, 10, 12, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	setNow := func(at time.Time) {
+		mu.Lock()
+		now = at
+		mu.Unlock()
+	}
 
 	setLibrary := func(games ...game) {
 		raw, err := json.Marshal(games)
@@ -46,7 +59,8 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 		game{AppID: thirdApp, Name: "Fixture Maze", PlaytimeForever: 0},
 	)
 
-	h := startInboxTestHost(t, f, &app{}, clock, dir, "en", `"discovery_tools_enabled":false`)
+	first := &app{}
+	h := startInboxTestHost(t, f, first, clock, dir, "en", `"discovery_tools_enabled":false`)
 
 	// Case A: Only 1 day observed (< 2 snapshots) — graceful fallback without trend chart, recent bar chart works.
 	for _, tc := range []struct {
@@ -92,7 +106,7 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 
 	// Record historical snapshots across dates.
 	advanceAndObserve := func(at time.Time, games ...game) {
-		now = at
+		setNow(at)
 		setLibrary(games...)
 		toolAnswer(t, h, playtimeRecapName, `{}`)
 	}
@@ -111,7 +125,7 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 		game{AppID: secondApp, Name: "Fixture Rally", PlaytimeForever: 60},
 		game{AppID: thirdApp, Name: "Fixture Maze"},
 	)
-	now = time.Date(2026, time.November, 27, 12, 0, 0, 0, time.UTC)
+	setNow(time.Date(2026, time.November, 27, 12, 0, 0, 0, time.UTC))
 	setLibrary(
 		game{AppID: firstApp, Name: "Fixture Quest", PlaytimeForever: 390},
 		game{AppID: secondApp, Name: "Fixture Rally", PlaytimeForever: 120},
@@ -120,7 +134,11 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 	mark(firstApp, BacklogCompleted)
 	mark(secondApp, BacklogPlaying)
 
-	// Restart process so everything reads from persisted stores cleanly.
+	// Restart process so everything reads from persisted stores cleanly. The
+	// first run's background jobs (artwork prewarm, cache writes) are stopped
+	// and waited for first, as on a real process exit, so they never run next
+	// to the second run on the same data directory.
+	first.work.close()
 	h = startInboxTestHost(t, f, &app{}, clock, dir, "en", `"discovery_tools_enabled":false`)
 
 	for _, tc := range []struct {
