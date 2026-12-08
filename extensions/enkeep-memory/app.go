@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
@@ -52,9 +53,12 @@ type app struct {
 	lastTrial    string       // the last trial's summary (dryrun_hub.go)
 	source       kbsrc.Source // tests can inject a source before init; production uses the hub
 	hubAPI       hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
-	hubLoc       *time.Location
-	hubCaps      []string // hub capabilities reported at initialize (read-only, memory-only)
-	rt           string // the assistant's runtime, cached (page_v4.go)
+	hubLoc        *time.Location
+	hubCaps       atomic.Pointer[[]string]                      // immutable snapshot of hub capabilities reported at initialize
+	wireAudit     atomic.Pointer[memsrc.WireApplicabilityAudit] // latest snapshot-scoped wire applicability audit
+	wireReader    memsrc.WireEntriesReader                      // nil in production (defaults to exitline.WireReadingFromEntries)
+	wireReaderKey string                                        // optional cache key paired with wireReader in tests
+	rt            string                                        // the assistant's runtime, cached (page_v4.go)
 	rtAt         time.Time
 	exitDir      string             // where the exit files are when not in the store's directory (the page subcommand)
 	route        *model.Route       // initial model route (runtime readers use currentRoute())
@@ -203,7 +207,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		a.hubLoc = hl
 	}
 	a.member = in.Hub.Role == "member"
-	a.hubCaps = slices.Clone(in.Hub.Capabilities)
+	a.setHubCapabilities(in.Hub.Capabilities)
 	// The knowledge base, and the user's Persona conversations (assistant.read; without the grant they are left out).
 	// The hub's other sources (agent sessions, cards, to-dos, "about me", memory) over its HTTP API with the
 	// extension's token; without one, none of them, each noted on the sources card.
@@ -634,8 +638,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
 	}
 	if wireApplicabilityChanged {
+		active, reincluded := a.wireApplicabilityFlags()
 		log.Printf("enkeep-memory: wire_applicability is now %t (active=%t, reincluded=%t)",
-			cfg.WireApplicabilityOn(), a.wireApplicabilityActive(), a.wireHubReincluded())
+			cfg.WireApplicabilityOn(), active, reincluded)
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")

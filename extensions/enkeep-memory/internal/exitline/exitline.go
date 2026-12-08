@@ -285,6 +285,29 @@ func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsCon
 	return settle.ReadClaimsMembers(members, ctx)
 }
 
+// EntriesReading bundles the applicability reading for one item backed by one
+// or more live entries with its per-entry corrections and whether per-entry
+// correction logs were actually loaded.
+type EntriesReading struct {
+	Reading        settle.ClaimsReading
+	Corrections    []settle.ClaimsCorrection
+	HasCorrections bool
+}
+
+// WireReadingFromEntries reads applicability for one wire item backed by live
+// entries through ReadingFromEntries. Any page-wide base.Corrections are
+// cleared so corrections are always per-entry. Until per-entry correction
+// wiring lands in this shared entry point, HasCorrections is false and
+// Corrections is nil.
+func WireReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsContext) EntriesReading {
+	base.Corrections = nil
+	return EntriesReading{
+		Reading:        ReadingFromEntries(id, entries, base),
+		Corrections:    nil,
+		HasCorrections: false,
+	}
+}
+
 // knownLeadingTags mirrors the standing prefix tags stripped before body normalization.
 var knownLeadingTags = []string{
 	"[防误判]",

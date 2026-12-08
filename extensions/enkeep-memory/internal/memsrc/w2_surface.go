@@ -440,7 +440,7 @@ func truncateGateDetail(s string, maxRunes int) string {
 // items come from the same cached base view as the legacy path, skipping both
 // the legacy promoted IDs and the W2 IDs (the W2 core segment reuses rule
 // candidate IDs that may also be promoted by the underlying view).
-func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *poolRoomView, p Params, w2 *W2Surface, hub bool) (Result, Counts, error) {
+func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *poolRoomView, p Params, w2 *W2Surface, hub bool, wireOpts *WireFoldOptions) (Result, Counts, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
@@ -496,15 +496,9 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 		return len(view.promotedIDs) > 0 && view.promotedIDs[id]
 	}
 
-	var wireOpts WireFoldOptions
-	if p.WireApplicability {
-		asOfDay, _ := resolveAsOf(p.AsOfDay)
-		wireOpts = WireFoldOptions{
-			Now:                 asOfDay,
-			HubReincluded:       p.WireHubReincluded,
-			ExpectedHubSystemID: p.WireSystemID,
-			BaseContext:         p.WireContext,
-		}
+	var wireState *wirePoolState
+	if wireOpts != nil {
+		wireState = buildW2WirePoolState(st, w2Items, base.items, view.baseEnd, skipBase, *wireOpts)
 	}
 
 	if from == nil || from.S {
@@ -520,13 +514,9 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 			}
 			it := w2Items[i]
 			ent := entryOf(st, it)
-			if p.WireApplicability {
-				var direct *entry.Entry
-				if st != nil {
-					direct = st.Entries[ent.ID]
-				}
+			if wireState != nil {
 				var keep bool
-				ent, keep = attachWireApplicability(st, ent, direct, it.backingIDs, wireOpts, p.WireAudit)
+				ent, keep = applyWirePoolState(ent, wireState)
 				if !keep {
 					continue
 				}
@@ -546,13 +536,9 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 				continue
 			}
 			ent := entryOfCompact(st, ci)
-			if p.WireApplicability {
-				var backingIDs []string
-				if ci.cx != nil {
-					backingIDs = ci.cx.backingIDs
-				}
+			if wireState != nil {
 				var keep bool
-				ent, keep = attachWireApplicability(st, ent, ci.e, backingIDs, wireOpts, p.WireAudit)
+				ent, keep = applyWirePoolState(ent, wireState)
 				if !keep {
 					continue
 				}
@@ -574,13 +560,9 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 				continue
 			}
 			ent := entryOfCompact(st, ci)
-			if p.WireApplicability {
-				var backingIDs []string
-				if ci.cx != nil {
-					backingIDs = ci.cx.backingIDs
-				}
+			if wireState != nil {
 				var keep bool
-				ent, keep = attachWireApplicability(st, ent, ci.e, backingIDs, wireOpts, p.WireAudit)
+				ent, keep = applyWirePoolState(ent, wireState)
 				if !keep {
 					continue
 				}
@@ -622,6 +604,13 @@ done:
 	}
 	if hub {
 		n.Withheld = view.counts.Withheld
+	}
+	if wireState != nil {
+		snapAudit := wireState.audit.Clone()
+		n.WireAudit = &snapAudit
+		if p.WireAudit != nil {
+			*p.WireAudit = snapAudit.Clone()
+		}
 	}
 	return res, n, nil
 }

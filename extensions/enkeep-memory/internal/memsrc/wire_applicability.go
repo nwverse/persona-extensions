@@ -1,8 +1,12 @@
 package memsrc
 
 import (
+	"fmt"
+	"hash/fnv"
 	"regexp"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -64,9 +68,18 @@ const (
 
 // Wire omission and degradation reason codes recorded on WireApplicabilityAudit.
 const (
+	// WireNoSendFold marks an entry omitted whole because settle.FoldForWire set NoSend.
+	WireNoSendFold = "fold_no_send"
 	// WireNoSendUserExclusionsOver32 marks an entry omitted whole from wire
 	// delivery because user-grade place exclusions exceed the Hub's 32-item limit.
 	WireNoSendUserExclusionsOver32 = "user_exclusions_over_32"
+	// WireNoSendExcludedWhereBounds marks an entry omitted whole because its where
+	// block failed Hub bounds or system-mapping validation while carrying active
+	// exclusions; degrading where to unstated would silently drop those exclusions.
+	WireNoSendExcludedWhereBounds = "excluded_where_bounds"
+	// WireNoSendEndDateUnderflow marks an entry omitted whole because subtracting
+	// one calendar day from its exclusive end date underflows before 0001-01-01.
+	WireNoSendEndDateUnderflow = "end_date_underflow"
 
 	WireDegradeInvalidTaskPlaceID    = "invalid_task_place_id"
 	WireDegradeInvalidProjectPlaceID = "invalid_project_place_id"
@@ -81,18 +94,42 @@ const (
 
 var wireWhenDateRe = regexp.MustCompile(`^[0-9]{4}(-[0-9]{2})?(-[0-9]{2})?$`)
 
-// WireApplicabilityAudit accumulates per-reason counters while folding entries
-// into wire applicability blocks for Hub delivery. All counters are additive
-// and readable by exit audits. Only entry IDs (never entry text) are recorded
-// for omitted entries.
+// WireReadingBase carries read-only deployment context shared across a page
+// (never per-entry corrections, which must come from the per-entry reader).
+type WireReadingBase struct {
+	KnownProjects  []string
+	MainSpaceNames []string
+	TodoClosed     map[string]string
+}
+
+func (b WireReadingBase) claimsContext(id string) settle.ClaimsContext {
+	return settle.ClaimsContext{
+		ID:             id,
+		KnownProjects:  b.KnownProjects,
+		MainSpaceNames: b.MainSpaceNames,
+		TodoClosed:     b.TodoClosed,
+	}
+}
+
+// WireEntriesReader loads one wire item's applicability reading together with
+// its per-entry correction log and reports whether per-entry corrections were
+// actually supplied. When nil, callers default to exitline.WireReadingFromEntries.
+type WireEntriesReader func(id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.EntriesReading
+
+// WireApplicabilityAudit holds snapshot-scoped, deduplicated counters produced
+// while folding a pool snapshot into wire applicability blocks for Hub delivery.
+// Only counts, reason codes, and omitted entry IDs (never entry text) are recorded.
 type WireApplicabilityAudit struct {
 	Evaluated               int            `json:"evaluated"`
 	Attached                int            `json:"attached"`
 	NoSend                  int            `json:"no_send"`
 	NoSendIDs               []string       `json:"no_send_ids,omitempty"`
+	NoSendReasons           map[string]int `json:"no_send_reasons,omitempty"`
 	UserExclusionsOver32    int            `json:"user_exclusions_over_32,omitempty"`
 	UserExclusionsOver32IDs []string       `json:"user_exclusions_over_32_ids,omitempty"`
 	NoBacking               int            `json:"no_backing,omitempty"`
+	InactiveNoCorrections   bool           `json:"inactive_no_corrections,omitempty"`
+	SkippedNoCorrections    int            `json:"skipped_no_corrections,omitempty"`
 	DegradedEntries         int            `json:"degraded_entries,omitempty"`
 	GroupsOver16            int            `json:"groups_over_16,omitempty"`
 	SystemMappingMismatch   int            `json:"system_mapping_mismatch,omitempty"`
@@ -102,7 +139,7 @@ type WireApplicabilityAudit struct {
 	Violations              map[string]int `json:"violations,omitempty"`
 }
 
-func (a *WireApplicabilityAudit) recordNoSend(entryID string) {
+func (a *WireApplicabilityAudit) recordNoSend(entryID, reason string) {
 	if a == nil {
 		return
 	}
@@ -110,6 +147,12 @@ func (a *WireApplicabilityAudit) recordNoSend(entryID string) {
 	id := strings.TrimSpace(entryID)
 	if id != "" && !slices.Contains(a.NoSendIDs, id) {
 		a.NoSendIDs = append(a.NoSendIDs, id)
+	}
+	if reason != "" {
+		if a.NoSendReasons == nil {
+			a.NoSendReasons = make(map[string]int)
+		}
+		a.NoSendReasons[reason]++
 	}
 }
 
@@ -210,6 +253,73 @@ func (a *WireApplicabilityAudit) TotalUnreadable() int {
 	return total
 }
 
+// FormatStatusSummary renders a compact, deterministic status summary containing
+// only counts, reason codes, and omitted entry IDs (never entry text).
+func (a *WireApplicabilityAudit) FormatStatusSummary() string {
+	if a == nil {
+		return "no snapshot evaluated yet"
+	}
+	if a.InactiveNoCorrections && a.Evaluated == 0 {
+		return fmt.Sprintf("inactive on wire (reader lacks per-entry corrections; skipped=%d, no_backing=%d)",
+			a.SkippedNoCorrections, a.NoBacking)
+	}
+	parts := []string{
+		fmt.Sprintf("evaluated=%d", a.Evaluated),
+		fmt.Sprintf("attached=%d", a.Attached),
+		fmt.Sprintf("no_send=%d", a.NoSend),
+		fmt.Sprintf("degraded=%d", a.DegradedEntries),
+	}
+	if a.NoBacking > 0 {
+		parts = append(parts, fmt.Sprintf("no_backing=%d", a.NoBacking))
+	}
+	if a.SkippedNoCorrections > 0 {
+		parts = append(parts, fmt.Sprintf("skipped_no_corrections=%d", a.SkippedNoCorrections))
+	}
+	if a.UserExclusionsOver32 > 0 {
+		parts = append(parts, fmt.Sprintf("user_exclusions_over_32=%d", a.UserExclusionsOver32))
+	}
+	if a.GroupsOver16 > 0 {
+		parts = append(parts, fmt.Sprintf("groups_over_16=%d", a.GroupsOver16))
+	}
+	if a.SystemMappingMismatch > 0 {
+		parts = append(parts, fmt.Sprintf("system_mapping_mismatch=%d", a.SystemMappingMismatch))
+	}
+	if s := formatAuditCountMap(a.NoSendReasons); s != "" {
+		parts = append(parts, "no_send_reasons="+s)
+	}
+	if s := formatAuditCountMap(a.DegradedReasons); s != "" {
+		parts = append(parts, "degraded_reasons="+s)
+	}
+	if len(a.NoSendIDs) > 0 {
+		parts = append(parts, "no_send_ids=["+strings.Join(a.NoSendIDs, ",")+"]")
+	}
+	if len(a.UserExclusionsOver32IDs) > 0 {
+		parts = append(parts, "user_exclusions_over_32_ids=["+strings.Join(a.UserExclusionsOver32IDs, ",")+"]")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatAuditCountMap(m map[string]int) string {
+	if len(m) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(m))
+	for k, v := range m {
+		if v > 0 {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	sort.Strings(keys)
+	items := make([]string, 0, len(keys))
+	for _, k := range keys {
+		items = append(items, k+":"+strconv.Itoa(m[k]))
+	}
+	return "{" + strings.Join(items, ",") + "}"
+}
+
 // Clone returns a deep copy of the audit counters.
 func (a *WireApplicabilityAudit) Clone() WireApplicabilityAudit {
 	if a == nil {
@@ -218,6 +328,12 @@ func (a *WireApplicabilityAudit) Clone() WireApplicabilityAudit {
 	out := *a
 	if len(a.NoSendIDs) > 0 {
 		out.NoSendIDs = slices.Clone(a.NoSendIDs)
+	}
+	if len(a.NoSendReasons) > 0 {
+		out.NoSendReasons = make(map[string]int, len(a.NoSendReasons))
+		for k, v := range a.NoSendReasons {
+			out.NoSendReasons[k] = v
+		}
 	}
 	if len(a.UserExclusionsOver32IDs) > 0 {
 		out.UserExclusionsOver32IDs = slices.Clone(a.UserExclusionsOver32IDs)
@@ -262,6 +378,12 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 			a.NoSendIDs = append(a.NoSendIDs, id)
 		}
 	}
+	for k, v := range other.NoSendReasons {
+		if a.NoSendReasons == nil {
+			a.NoSendReasons = make(map[string]int)
+		}
+		a.NoSendReasons[k] += v
+	}
 	a.UserExclusionsOver32 += other.UserExclusionsOver32
 	for _, id := range other.UserExclusionsOver32IDs {
 		if id != "" && !slices.Contains(a.UserExclusionsOver32IDs, id) {
@@ -269,6 +391,10 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 		}
 	}
 	a.NoBacking += other.NoBacking
+	if other.InactiveNoCorrections {
+		a.InactiveNoCorrections = true
+	}
+	a.SkippedNoCorrections += other.SkippedNoCorrections
 	a.DegradedEntries += other.DegradedEntries
 	a.GroupsOver16 += other.GroupsOver16
 	a.SystemMappingMismatch += other.SystemMappingMismatch
@@ -307,11 +433,20 @@ type WireFoldOptions struct {
 	// Driven by HubCapMemoryApplicabilityReincluded; false by default.
 	HubReincluded bool
 	// ExpectedHubSystemID, when non-empty, is compared against settle.HubSystemPersona.
-	// A mismatch is counted under SystemMappingMismatch and degrades where to bare unstated
-	// so entries fail open rather than being blocked by an unknown system id.
+	// A mismatch is counted under SystemMappingMismatch; entries carrying exclusions
+	// are omitted whole (NoSend), while entries without exclusions degrade where to
+	// bare unstated.
 	ExpectedHubSystemID string
-	// BaseContext supplies shared reading context (KnownProjects, MainSpaceNames, TodoClosed, Corrections).
-	BaseContext settle.ClaimsContext
+	// Base supplies read-only shared deployment context (KnownProjects, MainSpaceNames,
+	// TodoClosed); never carries page-wide corrections.
+	Base WireReadingBase
+	// Reader loads each item's applicability reading and per-entry corrections.
+	// Nil defaults to exitline.WireReadingFromEntries (HasCorrections=false until
+	// per-entry correction wiring lands).
+	Reader WireEntriesReader
+	// ReaderKey optionally identifies a deterministic non-nil Reader in the
+	// poolRoomView cache key so multi-page snapshot reads reuse one pool build.
+	ReaderKey string
 }
 
 // WireFoldResult is the output of folding one entry or reading for wire delivery.
@@ -337,15 +472,39 @@ func CheckWireSystemMapping(expectedHubSystemID string) bool {
 
 // wireApplicabilityCacheKey returns "" when wire applicability is disabled so
 // off-mode pool cache keys stay identical to the legacy path.
-func wireApplicabilityCacheKey(enabled, hubReincluded bool, expectedSystemID string) string {
+func wireApplicabilityCacheKey(enabled, hubReincluded bool, expectedSystemID string, base WireReadingBase, readerKey string) string {
 	if !enabled {
 		return ""
 	}
-	sys := strings.ToLower(strings.TrimSpace(expectedSystemID))
-	if hubReincluded {
-		return "1|r|" + sys
+	h := fnv.New64a()
+	writeStr := func(s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
 	}
-	return "1|0|" + sys
+	if hubReincluded {
+		writeStr("r")
+	} else {
+		writeStr("0")
+	}
+	writeStr(strings.ToLower(strings.TrimSpace(expectedSystemID)))
+	writeStr(readerKey)
+	for _, p := range base.KnownProjects {
+		writeStr("kp:" + p)
+	}
+	for _, s := range base.MainSpaceNames {
+		writeStr("ms:" + s)
+	}
+	if len(base.TodoClosed) > 0 {
+		ks := make([]string, 0, len(base.TodoClosed))
+		for k := range base.TodoClosed {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		for _, k := range ks {
+			writeStr("tc:" + k + "=" + base.TodoClosed[k])
+		}
+	}
+	return "wa:" + strconv.FormatUint(h.Sum64(), 16)
 }
 
 // WireEndDateInclusive converts the extension's half-open exclusive valid-time
@@ -399,13 +558,16 @@ func WireEndDateInclusive(raw string) (inclusive string, underflow bool, ok bool
 //     or user-grade place exclusions exceeding 32), or
 //   - defensively at the wire boundary when len(where.Excluded) > 32, or
 //   - subtracting one calendar day from an exclusive end date underflows before
-//     0001-01-01 (omitted rather than widening).
+//     0001-01-01 (omitted rather than widening), or
+//   - where fails Hub validation or system-mapping validation while carrying
+//     non-empty where.Excluded (conservative guard so exclusions are never
+//     silently swallowed by degrading where to unstated).
 //
 // Otherwise, exclusive when.end.date values are converted to inclusive Hub end
 // dates by subtracting one day at the wire boundary, and each dimension is
 // validated independently via ValidateWireTripleForHub. Any dimension outside
-// Hub bounds is degraded whole to explicit mode "unstated" and counted by reason
-// without altering valid sibling dimensions.
+// Hub bounds (with no exclusions on where) is degraded whole to explicit mode
+// "unstated" and counted by reason without altering valid sibling dimensions.
 func FoldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorrection, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
 	return foldReadingForWire(r.ID, r, corrections, opts, audit, true)
 }
@@ -435,10 +597,12 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 		slices.Contains(w.Violations, settle.FoldViolationUserExclusions)
 	if w.NoSend || len(w.Where.Excluded) > wirePlacesMax {
 		if audit != nil {
-			audit.recordNoSend(id)
+			reason := WireNoSendFold
 			if over32UserExclusions {
+				reason = WireNoSendUserExclusionsOver32
 				audit.recordUserExclusionsOver32(id)
 			}
+			audit.recordNoSend(id, reason)
 		}
 		return WireFoldResult{
 			NoSend: true,
@@ -456,7 +620,7 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 		inc, underflow, ok := WireEndDateInclusive(when.End.Date)
 		if underflow {
 			if audit != nil {
-				audit.recordNoSend(id)
+				audit.recordNoSend(id, WireNoSendEndDateUnderflow)
 			}
 			return WireFoldResult{
 				NoSend: true,
@@ -470,16 +634,33 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 
 	degraded := false
 	if !CheckWireSystemMapping(opts.ExpectedHubSystemID) {
-		degraded = true
 		if audit != nil {
 			audit.SystemMappingMismatch++
+		}
+		if where != nil && len(where.Excluded) > 0 {
+			if audit != nil {
+				audit.recordNoSend(id, WireNoSendExcludedWhereBounds)
+			}
+			return WireFoldResult{
+				NoSend: true,
+				Raw:    w,
+			}
+		}
+		degraded = true
+		if audit != nil {
 			audit.addDegraded(WireDegradeSystemMapping)
 		}
 		where = &settle.WireWhere{Mode: settle.WireModeUnstated}
 	}
 
-	var guardDegraded bool
-	where, who, when, guardDegraded = applyWireBoundaryGuard(where, who, when, audit)
+	var guardNoSend, guardDegraded bool
+	where, who, when, guardNoSend, guardDegraded = applyWireBoundaryGuard(id, where, who, when, audit)
+	if guardNoSend {
+		return WireFoldResult{
+			NoSend: true,
+			Raw:    w,
+		}
+	}
 	if guardDegraded {
 		degraded = true
 	}
@@ -499,12 +680,25 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 	}
 }
 
-// applyWireBoundaryGuard runs the Hub applicability validator and degrades any
-// failing dimension whole to explicit mode "unstated" (with zero place nodes
-// for where, zero executors for who, empty start/end for when), recording every
-// distinct reason code on audit.
-func applyWireBoundaryGuard(where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool) {
+// applyWireBoundaryGuard runs the Hub applicability validator. When where fails
+// validation while carrying non-empty exclusions, it omits the whole entry
+// (noSend=true) so active exclusions are never silently dropped by degrading to
+// unstated. Otherwise any failing dimension is degraded whole to explicit mode
+// "unstated" (with zero place nodes for where, zero executors for who, empty
+// start/end for when), recording every distinct reason code on audit.
+func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool, bool) {
 	whereReasons, whoReasons, whenReasons := ValidateWireTripleForHub(where, who, when)
+	if len(whereReasons) > 0 && where != nil && len(where.Excluded) > 0 {
+		if audit != nil {
+			reason := WireNoSendExcludedWhereBounds
+			if len(where.Excluded) > wirePlacesMax {
+				reason = WireNoSendUserExclusionsOver32
+				audit.recordUserExclusionsOver32(entryID)
+			}
+			audit.recordNoSend(entryID, reason)
+		}
+		return nil, nil, nil, true, false
+	}
 	degraded := false
 	if len(whereReasons) > 0 {
 		degraded = true
@@ -533,14 +727,20 @@ func applyWireBoundaryGuard(where *settle.WireWhere, who *settle.WireWho, when *
 		}
 		when = &settle.WireWhen{Mode: settle.WireModeUnstated}
 	}
-	return where, who, when, degraded
+	return where, who, when, false, degraded
 }
 
-// FoldEntriesForWire inspects backing entries' persisted-claims health for
-// audit reporting, reads their applicability through the single shared reader
-// exitline.ReadingFromEntries, and folds the result through settle.FoldForWire.
+// FoldEntriesForWire reads live backing entries' applicability and per-entry
+// corrections through opts.Reader (defaulting to exitline.WireReadingFromEntries)
+// and folds the result through settle.FoldForWire.
+//
 // When no live backing entries exist, it leaves the wire blocks nil without
 // marking NoSend so purely synthetic entries stay unaffected.
+//
+// When the shared reader reports HasCorrections=false (per-entry corrections not
+// yet wired), FoldEntriesForWire stays inert (nil blocks, NoSend=false) so
+// wire output remains byte-for-byte identical to off mode rather than emitting
+// entries without user exclusions.
 func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
 	var live []*entry.Entry
 	for _, e := range entries {
@@ -555,18 +755,38 @@ func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions,
 		return WireFoldResult{}
 	}
 
-	inspectedClaims := inspectEntriesClaimsHealth(live, audit)
+	reader := opts.Reader
+	if reader == nil {
+		reader = exitline.WireReadingFromEntries
+	}
+	er := reader(id, live, opts.Base.claimsContext(id))
+	if !er.HasCorrections {
+		if audit != nil {
+			audit.InactiveNoCorrections = true
+			audit.SkippedNoCorrections++
+		}
+		return WireFoldResult{}
+	}
 
-	ctx := opts.BaseContext
-	ctx.ID = id
-	reading := exitline.ReadingFromEntries(id, live, ctx)
-	return foldReadingForWire(id, reading, ctx.Corrections, opts, audit, !inspectedClaims)
+	inspectedClaims := inspectEntriesClaimsHealth(live, audit)
+	return foldReadingForWire(id, er.Reading, er.Corrections, opts, audit, !inspectedClaims)
 }
 
-// attachWireApplicability folds the backing entries for one emitted wire Entry
-// when wire applicability is enabled, populating Where/Who/When or returning
-// keep=false when the entry must not be delivered to the Hub.
-func attachWireApplicability(st *store.State, ent Entry, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, audit *WireApplicabilityAudit) (Entry, bool) {
+type wirePoolAttached struct {
+	where  *settle.WireWhere
+	who    *settle.WireWho
+	when   *settle.WireWhen
+	noSend bool
+}
+
+// wirePoolState holds the snapshot-scoped, deduplicated wire applicability
+// folding results and audit counts built once per pool snapshot.
+type wirePoolState struct {
+	byID  map[string]wirePoolAttached
+	audit WireApplicabilityAudit
+}
+
+func evalWirePoolItem(st *store.State, id string, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, byID map[string]wirePoolAttached, audit *WireApplicabilityAudit) {
 	var backing []*entry.Entry
 	if direct != nil {
 		backing = []*entry.Entry{direct}
@@ -574,18 +794,116 @@ func attachWireApplicability(st *store.State, ent Entry, direct *entry.Entry, ba
 		backing = backingEntriesOf(st, backingIDs)
 	}
 	if len(backing) == 0 {
-		if audit != nil {
-			audit.NoBacking++
+		audit.NoBacking++
+		return
+	}
+	res := FoldEntriesForWire(id, backing, opts, audit)
+	if res.NoSend {
+		byID[id] = wirePoolAttached{noSend: true}
+		return
+	}
+	if res.Where != nil || res.Who != nil || res.When != nil {
+		byID[id] = wirePoolAttached{
+			where: res.Where,
+			who:   res.Who,
+			when:  res.When,
 		}
+	}
+}
+
+// buildWirePoolState evaluates every unique item in a poolRoomView snapshot
+// exactly once so multi-page reads and repeated Hub requests share one
+// deduplicated audit and one folded map without recounting entries.
+func buildWirePoolState(st *store.State, standing []item, baseItems []compactItem, baseEnd int, promotedIDs map[string]bool, opts WireFoldOptions) *wirePoolState {
+	seen := make(map[string]bool, len(standing)+baseEnd)
+	byID := make(map[string]wirePoolAttached)
+	var audit WireApplicabilityAudit
+
+	for _, it := range standing {
+		id := it.id()
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		evalWirePoolItem(st, id, it.e, it.backingIDs, opts, byID, &audit)
+	}
+	for i := 0; i < baseEnd; i++ {
+		ci := baseItems[i]
+		id := ci.id()
+		if id == "" || seen[id] || (len(promotedIDs) > 0 && promotedIDs[id]) {
+			continue
+		}
+		seen[id] = true
+		var backingIDs []string
+		if ci.cx != nil {
+			backingIDs = ci.cx.backingIDs
+		}
+		evalWirePoolItem(st, id, ci.e, backingIDs, opts, byID, &audit)
+	}
+	if len(byID) == 0 {
+		byID = nil
+	}
+	return &wirePoolState{byID: byID, audit: audit}
+}
+
+// buildW2WirePoolState evaluates every unique item in a W2 surface + base pool
+// snapshot once, producing the same deduplicated audit semantics as buildWirePoolState.
+func buildW2WirePoolState(st *store.State, w2Items []item, baseItems []compactItem, baseEnd int, skipBase func(string) bool, opts WireFoldOptions) *wirePoolState {
+	seen := make(map[string]bool, len(w2Items)+baseEnd)
+	byID := make(map[string]wirePoolAttached)
+	var audit WireApplicabilityAudit
+
+	for _, it := range w2Items {
+		id := it.id()
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		var direct *entry.Entry
+		if st != nil {
+			direct = st.Entries[id]
+		}
+		evalWirePoolItem(st, id, direct, it.backingIDs, opts, byID, &audit)
+	}
+	for i := 0; i < baseEnd; i++ {
+		ci := baseItems[i]
+		id := ci.id()
+		if id == "" || seen[id] || (skipBase != nil && skipBase(id)) {
+			continue
+		}
+		seen[id] = true
+		var backingIDs []string
+		if ci.cx != nil {
+			backingIDs = ci.cx.backingIDs
+		}
+		evalWirePoolItem(st, id, ci.e, backingIDs, opts, byID, &audit)
+	}
+	if len(byID) == 0 {
+		byID = nil
+	}
+	return &wirePoolState{byID: byID, audit: audit}
+}
+
+func applyWirePoolState(ent Entry, ws *wirePoolState) (Entry, bool) {
+	if ws == nil || len(ws.byID) == 0 {
 		return ent, true
 	}
-	res := FoldEntriesForWire(ent.ID, backing, opts, audit)
-	if res.NoSend {
+	wa, ok := ws.byID[ent.ID]
+	if !ok {
+		return ent, true
+	}
+	if wa.noSend {
 		return Entry{}, false
 	}
-	ent.Where = res.Where
-	ent.Who = res.Who
-	ent.When = res.When
+	if wa.where != nil {
+		ent.Where = cloneWireWhere(*wa.where)
+	}
+	if wa.who != nil {
+		ent.Who = cloneWireWho(*wa.who)
+	}
+	if wa.when != nil {
+		ent.When = cloneWireWhen(*wa.when)
+	}
 	return ent, true
 }
 

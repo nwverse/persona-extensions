@@ -128,11 +128,18 @@ type Params struct {
 	// WireSystemID optionally specifies the Hub's current system id checked against
 	// settle.HubSystemPersona when WireApplicability is true. Wire-invisible (json:"-").
 	WireSystemID string `json:"-"`
-	// WireContext optionally supplies shared ClaimsContext (KnownProjects, MainSpaceNames,
-	// TodoClosed, Corrections) when WireApplicability is true. Wire-invisible (json:"-").
-	WireContext settle.ClaimsContext `json:"-"`
-	// WireAudit optionally collects per-reason fold, degradation, and claims-health counts
-	// when WireApplicability is true. Wire-invisible (json:"-").
+	// WireBase optionally supplies read-only shared deployment context (KnownProjects,
+	// MainSpaceNames, TodoClosed) without page-wide corrections. Wire-invisible (json:"-").
+	WireBase WireReadingBase `json:"-"`
+	// WireReader optionally supplies the per-entry reading + corrections loader when
+	// WireApplicability is true; nil defaults to exitline.WireReadingFromEntries.
+	// Wire-invisible (json:"-").
+	WireReader WireEntriesReader `json:"-"`
+	// WireReaderKey optionally identifies a deterministic non-nil WireReader in the
+	// snapshot pool cache key. Wire-invisible (json:"-").
+	WireReaderKey string `json:"-"`
+	// WireAudit optionally receives a copy of the snapshot-level deduplicated wire
+	// applicability audit when WireApplicability is true. Wire-invisible (json:"-").
 	WireAudit *WireApplicabilityAudit `json:"-"`
 }
 
@@ -911,7 +918,10 @@ var genericTypes = map[string]bool{"": true, "correction": true, "preference": t
 // rules and tagged by them now (Tags). For the hub's read (HubPageWith), Withheld counts the candidate and dormant
 // entries left out because the hub takes only active ones, and Capped the active ones past HubPoolMost; neither is
 // in Entries.
-type Counts struct{ Entries, Active, Standing, Backfilled, Withheld, Capped int }
+type Counts struct {
+	Entries, Active, Standing, Backfilled, Withheld, Capped int
+	WireAudit                                               *WireApplicabilityAudit
+}
 
 // HubPoolMost bounds the entries the hub's read is answered (HubPageWith). The hub follows at most 250 pages of 200
 // entries (50,000) and throws the whole read away past that (nwverse/persona server/internal/assistant
@@ -976,8 +986,26 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	limit := min(max(p.Limit, 1), MaxLimit)
 	asOfDay, _ := resolveAsOf(p.AsOfDay)
 	profile := NormalizeStandingProfile(p.StandingProfile)
-	wireAppKey := wireApplicabilityCacheKey(p.WireApplicability, p.WireHubReincluded, p.WireSystemID)
-	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay, p.ExtrasGen, from != nil, profile, p.UnifiedLine, p.UnifiedLineSession, wireAppKey)
+	w2Active := p.W2 != nil && len(p.W2.Entries) > 0
+	var wireOpts *WireFoldOptions
+	var poolWireOpts *WireFoldOptions
+	wireAppKey := ""
+	if p.WireApplicability {
+		wo := WireFoldOptions{
+			Now:                 asOfDay,
+			HubReincluded:       p.WireHubReincluded,
+			ExpectedHubSystemID: p.WireSystemID,
+			Base:                p.WireBase,
+			Reader:              p.WireReader,
+			ReaderKey:           p.WireReaderKey,
+		}
+		wireOpts = &wo
+		if !w2Active && (p.WireReader == nil || p.WireReaderKey != "") {
+			wireAppKey = wireApplicabilityCacheKey(true, p.WireHubReincluded, p.WireSystemID, p.WireBase, p.WireReaderKey)
+			poolWireOpts = wireOpts
+		}
+	}
+	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay, p.ExtrasGen, from != nil, profile, p.UnifiedLine, p.UnifiedLineSession, wireAppKey, poolWireOpts)
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
@@ -986,8 +1014,8 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	// WP-2 Wave-2 consumption surface: when the app supplies a compiled frozen
 	// self-card + core + atlas surface, emit it as the standing prefix. The
 	// default (p.W2 == nil) is the untouched legacy/core15 path.
-	if p.W2 != nil && len(p.W2.Entries) > 0 {
-		return pageWithW2(ctx, st, base, view, p, p.W2, hub)
+	if w2Active {
+		return pageWithW2(ctx, st, base, view, p, p.W2, hub, wireOpts)
 	}
 	// Every entry's categories and space are decided (Tags), so the page keeps the protocol's promise: tagged.
 	res := Result{Entries: []Entry{}, Tagged: true}
@@ -1026,13 +1054,11 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	if p.UnifiedLine {
 		recallUOpts = recallUnifiedLineOptions(asOfDay, p.UnifiedLineSession)
 	}
-	var wireOpts WireFoldOptions
-	if p.WireApplicability {
-		wireOpts = WireFoldOptions{
-			Now:                 asOfDay,
-			HubReincluded:       p.WireHubReincluded,
-			ExpectedHubSystemID: p.WireSystemID,
-			BaseContext:         p.WireContext,
+	var wireState *wirePoolState
+	if wireOpts != nil {
+		wireState = view.wireState
+		if wireState == nil {
+			wireState = buildWirePoolState(st, view.standing, base.items, view.baseEnd, view.promotedIDs, *wireOpts)
 		}
 	}
 	// Virtual sequence: [view.standing..., base.items[0..view.baseEnd) \ view.promotedIDs].
@@ -1050,9 +1076,9 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			}
 			it := view.standing[i]
 			ent := entryOf(st, it)
-			if p.WireApplicability {
+			if wireState != nil {
 				var keep bool
-				ent, keep = attachWireApplicability(st, ent, it.e, it.backingIDs, wireOpts, p.WireAudit)
+				ent, keep = applyWirePoolState(ent, wireState)
 				if !keep {
 					continue
 				}
@@ -1081,13 +1107,9 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			} else {
 				ent = entryOfCompact(st, ci)
 			}
-			if p.WireApplicability {
-				var backingIDs []string
-				if ci.cx != nil {
-					backingIDs = ci.cx.backingIDs
-				}
+			if wireState != nil {
 				var keep bool
-				ent, keep = attachWireApplicability(st, ent, ci.e, backingIDs, wireOpts, p.WireAudit)
+				ent, keep = applyWirePoolState(ent, wireState)
 				if !keep {
 					continue
 				}
@@ -1118,13 +1140,9 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			} else {
 				ent = entryOfCompact(st, ci)
 			}
-			if p.WireApplicability {
-				var backingIDs []string
-				if ci.cx != nil {
-					backingIDs = ci.cx.backingIDs
-				}
+			if wireState != nil {
 				var keep bool
-				ent, keep = attachWireApplicability(st, ent, ci.e, backingIDs, wireOpts, p.WireAudit)
+				ent, keep = applyWirePoolState(ent, wireState)
 				if !keep {
 					continue
 				}
@@ -1138,7 +1156,15 @@ done:
 	if !res.HasMore {
 		res.After = ""
 	}
-	return res, view.counts, nil
+	counts := view.counts
+	if wireState != nil {
+		snapAudit := wireState.audit.Clone()
+		counts.WireAudit = &snapAudit
+		if p.WireAudit != nil {
+			*p.WireAudit = snapAudit.Clone()
+		}
+	}
+	return res, counts, nil
 }
 
 // poolBaseKey identifies the room-independent non-standing compact base pool for a given *store.State.
@@ -1184,6 +1210,7 @@ type poolRoomView struct {
 	promotedIDs map[string]bool
 	baseEnd     int
 	counts      Counts
+	wireState   *wirePoolState
 }
 
 type poolFastKey struct {
@@ -1396,7 +1423,7 @@ func unifiedLineCacheKey(unifiedLine bool, session *settle.SessionFacts) string 
 	return "1|" + sessionCacheKey(session)
 }
 
-func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, session *settle.SessionFacts, wireAppKey string) (*poolBase, *poolRoomView) {
+func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, session *settle.SessionFacts, wireAppKey string, wireOpts *WireFoldOptions) (*poolBase, *poolRoomView) {
 	profile = NormalizeStandingProfile(profile)
 	unifiedKey := unifiedLineCacheKey(unifiedLine, session)
 	// For large immutable snapshots (> 64 entries):
@@ -1518,7 +1545,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			})
 		}
 
-		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile, unifiedLine, session, wireAppKey)
+		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile, unifiedLine, session, wireAppKey, wireOpts)
 
 		pagePoolCache.mu.Lock()
 		if pagePoolCache.gen == curGen {
@@ -1702,7 +1729,7 @@ func normalizeExtraEntry(st *store.State, x Extra, seenIDs map[string]bool) (Ent
 }
 
 // buildPoolRoomView computes the small room-specific standing overlay and exact Counts over a shared poolBase.
-func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts, wireAppKey string) *poolRoomView {
+func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts, wireAppKey string, wireOpts *WireFoldOptions) *poolRoomView {
 	profile = NormalizeStandingProfile(profile)
 	unifiedKey := unifiedLineCacheKey(unifiedLine, session)
 	views := collectV05Views(extras)
@@ -1860,6 +1887,10 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 	if len(promotedIDs) == 0 {
 		promotedIDs = nil
 	}
+	var wireState *wirePoolState
+	if wireOpts != nil {
+		wireState = buildWirePoolState(st, standingItems, base.items, baseEnd, promotedIDs, *wireOpts)
+	}
 	return &poolRoomView{
 		room:        room,
 		profile:     profile,
@@ -1869,6 +1900,7 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 		promotedIDs: promotedIDs,
 		baseEnd:     baseEnd,
 		counts:      n,
+		wireState:   wireState,
 	}
 }
 

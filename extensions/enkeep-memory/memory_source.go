@@ -196,6 +196,7 @@ func (a *app) invalidateMemoryCaches() {
 	a.w2FreezeMu.Lock()
 	a.w2FreezeCache = nil
 	a.w2FreezeMu.Unlock()
+	a.setWireApplicabilityAudit(nil)
 }
 
 func (a *app) liveDeltaGen() uint64 {
@@ -725,8 +726,13 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	p.AsOfDay = asOfDay
 	p.StandingProfile = a.standingProfile()
-	p.WireApplicability = a.wireApplicabilityActive()
-	p.WireHubReincluded = a.wireHubReincluded()
+	active, reincluded := a.wireApplicabilityFlags()
+	p.WireApplicability = active
+	p.WireHubReincluded = reincluded
+	if active && p.WireReader == nil && a.wireReader != nil {
+		p.WireReader = a.wireReader
+		p.WireReaderKey = a.wireReaderKey
+	}
 	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
 	p.ExtrasGen = extrasGen
 	if ctx != nil {
@@ -745,7 +751,11 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 			p.W2 = surface
 		}
 	}
-	return memsrc.HubPageWithContext(ctx, eff, snap.Profile, extras, p)
+	res, counts, err := memsrc.HubPageWithContext(ctx, eff, snap.Profile, extras, p)
+	if err == nil {
+		a.setWireApplicabilityAudit(counts.WireAudit)
+	}
+	return res, counts, err
 }
 
 // warmMemoryPoolForSnapshot builds the sorted memory.entries pool synchronously for snap if snap is still
@@ -765,16 +775,22 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if a.isClosed() || a.c.Live.Snapshot() != snap {
 		return
 	}
-	_, _, _ = memsrc.HubPageWith(eff, snap.Profile, extras, memsrc.Params{
+	active, reincluded := a.wireApplicabilityFlags()
+	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, memsrc.Params{
 		Contribution:      memorySourceID,
 		Limit:             1,
 		ResidentBytes:     residentBytes,
 		AsOfDay:           asOfDay,
 		ExtrasGen:         extrasGen,
 		StandingProfile:   a.standingProfile(),
-		WireApplicability: a.wireApplicabilityActive(),
-		WireHubReincluded: a.wireHubReincluded(),
+		WireApplicability: active,
+		WireHubReincluded: reincluded,
+		WireReader:        a.wireReader,
+		WireReaderKey:     a.wireReaderKey,
 	})
+	if err == nil {
+		a.setWireApplicabilityAudit(counts.WireAudit)
+	}
 }
 
 // warmMemoryPoolAsync schedules a singleflight background warm of the sorted memory.entries pool for the
@@ -881,6 +897,61 @@ func (a *app) selfcardAtlasEnabled() bool {
 	return a.cfg().SelfcardAtlasOn()
 }
 
+// setHubCapabilities publishes an immutable copy of the Hub handshake capability
+// list via atomic.Pointer so readers need no lock.
+func (a *app) setHubCapabilities(caps []string) {
+	if a == nil {
+		return
+	}
+	if len(caps) == 0 {
+		a.hubCaps.Store(nil)
+		return
+	}
+	cp := append([]string(nil), caps...)
+	a.hubCaps.Store(&cp)
+}
+
+// hubCapabilities returns the immutable capability slice recorded at initialize.
+func (a *app) hubCapabilities() []string {
+	if a == nil {
+		return nil
+	}
+	p := a.hubCaps.Load()
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// setWireApplicabilityAudit publishes an immutable snapshot of the latest pool
+// build's wire applicability audit via atomic.Pointer (nil clears it).
+func (a *app) setWireApplicabilityAudit(audit *memsrc.WireApplicabilityAudit) {
+	if a == nil {
+		return
+	}
+	if audit == nil {
+		a.wireAudit.Store(nil)
+		return
+	}
+	cp := audit.Clone()
+	a.wireAudit.Store(&cp)
+}
+
+// latestWireApplicabilityAudit returns a deep copy of the latest snapshot-level
+// wire applicability audit, or nil when wire applicability is off or no snapshot
+// has been evaluated yet.
+func (a *app) latestWireApplicabilityAudit() *memsrc.WireApplicabilityAudit {
+	if a == nil {
+		return nil
+	}
+	p := a.wireAudit.Load()
+	if p == nil {
+		return nil
+	}
+	cp := p.Clone()
+	return &cp
+}
+
 // wireApplicabilityEnabled resolves the wire_applicability switch through the
 // synchronized config accessor, returning false when nil or unset.
 func (a *app) wireApplicabilityEnabled() bool {
@@ -890,18 +961,52 @@ func (a *app) wireApplicabilityEnabled() bool {
 	return a.cfg().WireApplicabilityOn()
 }
 
+// wireApplicabilityFlags snapshots the extension switch and the Hub handshake
+// capabilities in a single read so one request never observes a torn
+// (active=false, reincluded=true) pair during concurrent config hot-reload.
+func (a *app) wireApplicabilityFlags() (active, reincluded bool) {
+	if a == nil || a.c == nil {
+		return false, false
+	}
+	if !a.cfg().WireApplicabilityOn() {
+		return false, false
+	}
+	caps := a.hubCapabilities()
+	if !memsrc.HubSupportsWireApplicability(caps) {
+		return false, false
+	}
+	return true, memsrc.HubSupportsWireReincluded(caps)
+}
+
 // wireApplicabilityActive reports whether memory.entries should attach folded
-// where/who/when blocks: requires both the extension switch and the Hub's
-// memory_applicability handshake capability.
+// where/who/when blocks.
 func (a *app) wireApplicabilityActive() bool {
-	return a.wireApplicabilityEnabled() && memsrc.HubSupportsWireApplicability(a.hubCaps)
+	active, _ := a.wireApplicabilityFlags()
+	return active
 }
 
 // wireHubReincluded reports whether where.reincluded may be emitted for the
-// current Hub: requires wireApplicabilityActive and the Hub's
-// memory_applicability_reincluded handshake capability.
+// current Hub.
 func (a *app) wireHubReincluded() bool {
-	return a.wireApplicabilityActive() && memsrc.HubSupportsWireReincluded(a.hubCaps)
+	_, reincluded := a.wireApplicabilityFlags()
+	return reincluded
+}
+
+// wireApplicabilityStatusLine formats the latest snapshot-scoped wire
+// applicability counts and omitted entry IDs (never entry text) for
+// enkeep_rerun_status. Returns "" when wire_applicability is off so default
+// status output stays unchanged.
+func (a *app) wireApplicabilityStatusLine() string {
+	if a == nil || a.c == nil || !a.cfg().WireApplicabilityOn() {
+		return ""
+	}
+	caps := a.hubCapabilities()
+	if !memsrc.HubSupportsWireApplicability(caps) {
+		return "Wire applicability: enabled, inactive (hub lacks memory_applicability capability)."
+	}
+	reincluded := memsrc.HubSupportsWireReincluded(caps)
+	audit := a.latestWireApplicabilityAudit()
+	return fmt.Sprintf("Wire applicability: active (reincluded=%t), %s.", reincluded, audit.FormatStatusSummary())
 }
 
 // w2SlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only
