@@ -25,9 +25,9 @@ Only three tools are registered:
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `enkeep_info_spaces` | `limit` (1–50, default 50), `cursor` | List active spaces visible to the token. Archived and deleted spaces are excluded by Enkeep. |
-| `enkeep_info_sessions` | `space_id?`, `updated_since?`, `limit` (1–50, default 50), `cursor` | List session metadata, title, channel and activity timestamps. No message body or summary is returned. `updated_since` accepts RFC 3339 input and is normalized to UTC `Z`. |
-| `enkeep_info_session_messages` | `session_id` (required), `limit` (1–50, default 20), `before` | Read one page of visible user and assistant text. The newest page is returned first and each page is chronological. |
+| `enkeepinfo_spaces` | `limit` (1–50, default 50), `cursor` | List active spaces visible to the token. Archived and deleted spaces are excluded by Enkeep. |
+| `enkeepinfo_sessions` | `space_id?`, `updated_since?`, `limit` (1–50, default 50), `cursor` | List session metadata, title, channel and activity timestamps. No message body or summary is returned. `updated_since` accepts RFC 3339 input and is normalized to UTC `Z`. |
+| `enkeepinfo_session_messages` | `session_id` (required), `limit` (1–50, default 20), `before` | Read one page of visible user and assistant text. The newest page is returned first and each page is chronological. |
 
 All tool arguments are decoded with unknown fields rejected. IDs must match the frozen opaque-ID shape (`[A-Za-z0-9][A-Za-z0-9_-]{0,127}`). Cursors are opaque base64url values of at most 512 characters.
 
