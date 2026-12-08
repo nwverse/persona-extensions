@@ -349,8 +349,8 @@ func TestMigrateV04Phase2MockHaiku(t *testing.T) {
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-sys-1": {ID: "n-sys-1", Type: "system", Name: "orbitdb", Status: "active"},
-				"n-sys-2": {ID: "n-sys-2", Type: "system", Name: "orbit", Status: "active"},
+				"n-sys-1": {ID: "n-sys-1", Type: "system", Name: "synthdb", Status: "active"},
+				"n-sys-2": {ID: "n-sys-2", Type: "system", Name: "synth", Status: "active"},
 			},
 			Assertions: map[string]*store.Assertion{},
 		},
@@ -365,7 +365,7 @@ func TestMigrateV04Phase2MockHaiku(t *testing.T) {
 				return model.Response{Text: `{"items":[{"id":"i-rule-ops","memory_class":"ops_runbook","reason":"remote build host"},{"id":"i-rule-univ","memory_class":"universal_contract","reason":"general evidence discipline"}]}`}, nil
 			default:
 				// Tier 2 graph disambiguation
-				return model.Response{Text: `{"pairs":[{"pair_id":0,"verdict":"same_entity","confidence":"high","reason":"short alias of orbitdb"}]}`}, nil
+				return model.Response{Text: `{"pairs":[{"pair_id":0,"verdict":"same_entity","confidence":"high","reason":"short alias of synthdb"}]}`}, nil
 			}
 		},
 	}
@@ -428,7 +428,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 			},
 			"p-health-real": {
 				ID: "p-health-real", Facet: entry.Persona, Grain: entry.Action,
-				Text: "近期体检提示静息心率偏高", Origin: entry.Behavior, Status: entry.Stable,
+				Text: "近期体检提示占位健康事项", Origin: entry.Behavior, Status: entry.Stable,
 				First: "2026-11-20", Last: today, Count: 2,
 				Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 			},
@@ -570,7 +570,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		Sensitive: []profile.SensitiveSection{
 			{Category: entry.CatHealth, Points: []profile.Point{{ID: "ov:runbook:rb1", Text: "在专用机上跑门禁"}}},
 			{Category: entry.CatEmotion, Points: []profile.Point{{ID: "ov:pattern:p1", Text: "执行语境直接推进到底"}}},
-			{Category: entry.CatFinance, Points: []profile.Point{{ID: "p-health-real", Text: "近期体检提示静息心率偏高"}}},
+			{Category: entry.CatFinance, Points: []profile.Point{{ID: "p-health-real", Text: "近期体检提示占位健康事项"}}},
 		},
 	}
 	renderProfileV04(st, ovH.Snapshot(), leakProf, leakSum)

@@ -46,14 +46,14 @@ func loadG16Cases(t *testing.T) []g16Case {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "golden", "history_cases.json"))
 	if err != nil {
-		t.Fatalf("read G16 golden fixture: %v", err)
+		t.Fatalf("read history golden fixture: %v", err)
 	}
 	var gf g16File
 	if err := json.Unmarshal(raw, &gf); err != nil {
-		t.Fatalf("parse G16 golden fixture: %v", err)
+		t.Fatalf("parse history golden fixture: %v", err)
 	}
 	if len(gf.Cases) < 7 {
-		t.Fatalf("G16 fixture has %d cases, want at least 7", len(gf.Cases))
+		t.Fatalf("history fixture has %d cases, want at least 7", len(gf.Cases))
 	}
 	return gf.Cases
 }
@@ -183,7 +183,7 @@ func TestG16DeterministicReplay(t *testing.T) {
 		}
 	}
 	if tc == nil {
-		t.Fatal("G16c case not found")
+		t.Fatal("stable-empty-slot history case not found")
 	}
 	d1 := Settle(tc.Input)
 	d2 := Settle(tc.Input)

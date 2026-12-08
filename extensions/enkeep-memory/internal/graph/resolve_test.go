@@ -225,8 +225,8 @@ func TestResolveAndMergeTier2HaikuAndUnmerge(t *testing.T) {
 		ActiveDays: []string{"2026-11-26"},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-sys-1":  {ID: "n-sys-1", Type: "system", Name: "orbitdb", Status: "active"},
-				"n-sys-2":  {ID: "n-sys-2", Type: "system", Name: "orbit", Status: "candidate"},
+				"n-sys-1":  {ID: "n-sys-1", Type: "system", Name: "synthdb", Status: "active"},
+				"n-sys-2":  {ID: "n-sys-2", Type: "system", Name: "synth", Status: "candidate"},
 				"n-repo-1": {ID: "n-repo-1", Type: "repo", Name: "enkeep-core", Status: "active"},
 				"n-proj-1": {ID: "n-proj-1", Type: "project", Name: "enkeep 记忆插件", Status: "candidate"},
 				"n-sys-3":  {ID: "n-sys-3", Type: "system", Name: "auth-gateway", Status: "active"},
@@ -265,9 +265,9 @@ func TestResolveAndMergeTier2HaikuAndUnmerge(t *testing.T) {
 			for _, p := range in.Pairs {
 				names := p.A.Name + "|" + p.B.Name
 				switch {
-				case strings.Contains(names, "orbitdb") && strings.Contains(names, "orbit"):
+				case strings.Contains(names, "synthdb") && strings.Contains(names, "synth"):
 					canon := "a"
-					if p.B.Name == "orbitdb" {
+					if p.B.Name == "synthdb" {
 						canon = "b"
 					}
 					decs = append(decs, dec{PairID: p.PairID, Verdict: "same_entity", Confidence: "high", Canonical: canon, Reason: "abbreviation"})
@@ -294,7 +294,7 @@ func TestResolveAndMergeTier2HaikuAndUnmerge(t *testing.T) {
 		t.Fatalf("Tier 2 counts: calls=%d rep=%+v", mock.calls, rep)
 	}
 	if st.Graph.Resolve("n-sys-2") != "n-sys-1" {
-		t.Errorf("orbit did not merge into orbitdb: %s", st.Graph.Resolve("n-sys-2"))
+		t.Errorf("synth did not merge into synthdb: %s", st.Graph.Resolve("n-sys-2"))
 	}
 	if st.Graph.Resolve("n-proj-1") != "n-repo-1" {
 		t.Errorf("enkeep 记忆插件 did not merge into enkeep-core: %s", st.Graph.Resolve("n-proj-1"))
@@ -394,7 +394,7 @@ func TestTier2CandidatesBoundedToMaxPairs(t *testing.T) {
 }
 
 func TestTier2SystemPromptNegativeGuardrails(t *testing.T) {
-	for _, want := range []string{"Launch", "Platform", "*-dist", "*-sdk", "*-cli", "*-字节版", "Data-arch-push", "data_tiktok_push"} {
+	for _, want := range []string{"Launch", "Platform", "*-dist", "*-sdk", "*-cli", "*-企业版", "Data-sync-push", "data_feed_push"} {
 		if !strings.Contains(tier2SystemPrompt, want) {
 			t.Errorf("tier2SystemPrompt missing explicit negative guardrail %q", want)
 		}

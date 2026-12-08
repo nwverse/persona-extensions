@@ -322,9 +322,9 @@ func TestV04ProfileExcludesS3S6AndIsolatesWorkRulesFromSensitive(t *testing.T) {
 		},
 		"true-health": {
 			ID: "true-health", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "近期体检空腹血糖偏高，需要按医生建议复查", Count: 2, Last: "2026-11-24", Tagged: true,
+			Text: "近期体检提示占位健康事项，需要按医生建议复查", Count: 2, Last: "2026-11-24", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
-			Evidence:   []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-24", Who: entry.WhoSelf, Quote: "体检血糖高"}},
+			Evidence:   []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-24", Who: entry.WhoSelf, Quote: "体检占位健康事项"}},
 		},
 	}}
 
@@ -596,7 +596,7 @@ func TestV05WorkMethodSensitiveCleanupAndDirectHumanRelease(t *testing.T) {
 			},
 			{
 				ID: "ov-persona-health", Facet: entry.Persona,
-				Text: "近期体检提示空腹血糖偏高需要复查", Last: "2026-11-28",
+				Text: "近期体检提示占位健康事项需要复查", Last: "2026-11-28",
 				Categories: []string{entry.CatHealth}, OriginSpace: "health",
 			},
 		},

@@ -393,13 +393,13 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		},
 		"sens-1": {
 			ID: "sens-1", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "最近体检血糖偏高需要复查", Count: 3, Last: "2026-11-20", Tagged: true,
+			Text: "最近体检提示占位健康事项需要复查", Count: 3, Last: "2026-11-20", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 		},
 		"quote-not-tainted": {
 			ID: "quote-not-tainted", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
 			Text: "汇报定期数据时直接给例行方案，不要只给一次性导出", Count: 4, Last: "2026-11-22", Tagged: false,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看我体检血压数据时要例行方案"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看我体检占位健康事项数据时要例行方案"}},
 		},
 	}}
 

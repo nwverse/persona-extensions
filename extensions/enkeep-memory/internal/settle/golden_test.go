@@ -163,13 +163,13 @@ func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
 	d1 := Settle(in1)
 
 	if len(d1.Current) != 1 || d1.Current[0].Value != "synth-level-c" || !d1.Current[0].Confirmed {
-		t.Fatalf("G5 phase1 current = %+v, want one confirmed synth-level-c", d1.Current)
+		t.Fatalf("case-15 phase1 current = %+v, want one confirmed synth-level-c", d1.Current)
 	}
 	if !hasDropped(d1, "case-15-old-typed", DropTombstone) {
-		t.Errorf("G5 phase1 old record not dropped tombstone: %+v", d1.Dropped)
+		t.Errorf("case-15 phase1 old record not dropped tombstone: %+v", d1.Dropped)
 	}
 	if !hasClosed(d1, "case-15-old-typed", "2026-12-05") {
-		t.Errorf("G5 phase1 closure = %+v, want case-15-old-typed -> 2026-12-05", d1.Closed)
+		t.Errorf("case-15 phase1 closure = %+v, want case-15-old-typed -> 2026-12-05", d1.Closed)
 	}
 
 	// Replay: the stored old answer is re-fed with a reworded quote/surface but
@@ -193,21 +193,21 @@ func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
 	d2 := Settle(in2)
 
 	if len(d2.Current) != 1 || d2.Current[0].Value != "synth-level-c" {
-		t.Fatalf("G5 replay current = %+v, want only synth-level-c", d2.Current)
+		t.Fatalf("case-15 replay current = %+v, want only synth-level-c", d2.Current)
 	}
 	if !hasDropped(d2, "case-15-replay-reworded", DropTombstone) {
-		t.Errorf("G5 replayed old answer must be dropped tombstone: %+v", d2.Dropped)
+		t.Errorf("case-15 replayed old answer must be dropped tombstone: %+v", d2.Dropped)
 	}
 	for _, dp := range d2.Disputed {
 		if dp.Value == "synth-level-b" {
-			t.Errorf("G5 old value synth-level-b must not even be disputed after tombstone: %+v", d2.Disputed)
+			t.Errorf("case-15 old value synth-level-b must not even be disputed after tombstone: %+v", d2.Disputed)
 		}
 	}
 	// Repeated replay is byte-identical.
 	b1 := mustMarshalDecision(t, d2)
 	b2 := mustMarshalDecision(t, Settle(in2))
 	if !bytes.Equal(b1, b2) {
-		t.Error("G5 repeated settlement produced different decision bytes")
+		t.Error("case-15 repeated settlement produced different decision bytes")
 	}
 }
 
@@ -223,18 +223,18 @@ func TestGolden_G8_BirthYearAnchorAge(t *testing.T) {
 		t.Fatalf("bio.birth_year spec = %+v, want single/stable/derive=age", spec)
 	}
 	birth := Record{
-		ID: "case-16-birth-year", Slot: "self|bio.birth_year", Value: "1990", Kind: entry.KindState,
+		ID: "case-16-birth-year", Slot: "self|bio.birth_year", Value: "1901", Kind: entry.KindState,
 		Evs: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/me", Day: "2020-01-01", Who: entry.WhoSelf, Authority: entry.AuthDirectSelfStatement}},
 	}
-	wantAge := map[string]string{"2026-01-01": "36", "2026-12-05": "36", "2027-01-01": "37", "2030-06-01": "40"}
+	wantAge := map[string]string{"2026-01-01": "125", "2026-12-05": "125", "2027-01-01": "126", "2030-06-01": "129"}
 	for asOf, want := range wantAge {
 		d := Settle(Input{Slot: "self|bio.birth_year", AsOf: asOf, Records: []Record{birth}})
-		if len(d.Current) != 1 || d.Current[0].Value != "1990" {
-			t.Fatalf("G8 asOf=%s current = %+v, want the single anchor 1990", asOf, d.Current)
+		if len(d.Current) != 1 || d.Current[0].Value != "1901" {
+			t.Fatalf("case-16 asOf=%s current = %+v, want the single anchor 1901", asOf, d.Current)
 		}
 		got, ok := DeriveValue(spec, birth, asOf)
 		if !ok || got != want {
-			t.Errorf("G8 age at %s = %q,%v want %q", asOf, got, ok, want)
+			t.Errorf("case-16 age at %s = %q,%v want %q", asOf, got, ok, want)
 		}
 	}
 
@@ -264,11 +264,11 @@ func TestGolden_G15_RecordingCorrectionStaysASR(t *testing.T) {
 		Quote: "synthetic transcript correction statement",
 	}
 	if got := ChannelOf(recEv, entry.UnitMeta{}); got != entry.ChannelASR {
-		t.Fatalf("G15 ChannelOf = %q, want asr (I-9 speech floor)", got)
+		t.Fatalf("case-17 ChannelOf = %q, want asr (I-9 speech floor)", got)
 	}
 	// The settle wrapper must agree with the entry implementation.
 	if got := ChannelOf(recEv, entry.UnitMeta{Kind: "recordings"}); got != entry.ChannelASR {
-		t.Fatalf("G15 meta-kind channel = %q, want asr", got)
+		t.Fatalf("case-17 meta-kind channel = %q, want asr", got)
 	}
 
 	old := Record{
@@ -281,10 +281,10 @@ func TestGolden_G15_RecordingCorrectionStaysASR(t *testing.T) {
 	}
 	d := Settle(Input{Slot: "self|career.level", AsOf: "2026-12-05", Records: []Record{old, chal}})
 	if len(d.Current) != 1 || d.Current[0].Value != "synth-level-b" {
-		t.Fatalf("G15 current = %+v, want synth-level-b unchanged", d.Current)
+		t.Fatalf("case-17 current = %+v, want synth-level-b unchanged", d.Current)
 	}
 	if len(d.Disputed) != 1 || d.Disputed[0].Value != "synth-level-c" || d.Disputed[0].Channel != entry.ChannelASR {
-		t.Fatalf("G15 disputed = %+v, want synth-level-c/asr", d.Disputed)
+		t.Fatalf("case-17 disputed = %+v, want synth-level-c/asr", d.Disputed)
 	}
 }
 
@@ -371,7 +371,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		b := mustMarshalDecision(t, Settle(in))
 		if !bytes.Equal(b, b1) {
-			t.Fatalf("G18 repeat %d decision bytes differ", i+1)
+			t.Fatalf("case-24 repeat %d decision bytes differ", i+1)
 		}
 	}
 
@@ -385,7 +385,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b := mustMarshalDecision(t, Settle(inRT)); !bytes.Equal(b, b1) {
-		t.Error("G18 JSON round-trip input produced different decision bytes")
+		t.Error("case-24 JSON round-trip input produced different decision bytes")
 	}
 
 	// Rule-table change that does not touch adjudication (self-card projection
@@ -393,7 +393,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	inRuleProjection := in
 	inRuleProjection.Spec = SlotSpec{Slot: in.Slot, Cardinality: CardinalitySingle, Stability: StabilityVolatile, ProjectToSelfCard: false}
 	if b := mustMarshalDecision(t, Settle(inRuleProjection)); !bytes.Equal(b, b1) {
-		t.Error("G18 projection-flag rule change altered settlement decision bytes")
+		t.Error("case-24 projection-flag rule change altered settlement decision bytes")
 	}
 
 	// A real adjudication rule change (single → multi cardinality) replays the
@@ -404,7 +404,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	dCard1 := Settle(inRuleCard)
 	bCard1 := mustMarshalDecision(t, dCard1)
 	if bCard2 := mustMarshalDecision(t, Settle(inRuleCard)); !bytes.Equal(bCard1, bCard2) {
-		t.Error("G18 cardinality rule variant not idempotent")
+		t.Error("case-24 cardinality rule variant not idempotent")
 	}
 	if len(dCard1.Current) < len(d1.Current) {
 		t.Fatalf("multi variant should coexist at least as many values: single=%d multi=%d", len(d1.Current), len(dCard1.Current))

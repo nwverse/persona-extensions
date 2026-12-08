@@ -238,7 +238,7 @@ func TestDigestAndExportResidentContract(t *testing.T) {
 	h := AbsorbSeed(s, "seed-r1", "rule", "给选项时用大白话写清取舍，不要只写内部代号", "global", PolarityCommunicate, "2026-11-01", "seed:notes/r1", true, false, nil, "2026-11-20")
 	hyp := AbsorbSeed(s, "seed-hyp", "rule", "假设规则未确认前绝不进入常驻", "global", PolarityAct, "", "seed:notes/hyp", true, true, nil, "2026-11-20")
 	sens := Record(s, ObservationEvent{
-		EntryID: "e-sens", Kind: KindRule, Text: "体检后追踪血压指标的私人规则", Day: "2026-11-18",
+		EntryID: "e-sens", Kind: KindRule, Text: "体检后追踪占位健康事项的私人规则", Day: "2026-11-18",
 		Origin: OriginSeedConfirmed, UserConfirmed: true, Categories: []string{entry.CatHealth},
 	}, "2026-11-20")
 	s.Rules[h.RuleID].CompactText = "选项用大白话写清取舍，禁内部代号"

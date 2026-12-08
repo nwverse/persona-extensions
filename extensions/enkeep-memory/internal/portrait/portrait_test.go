@@ -201,7 +201,7 @@ func syntheticPortraitState() *store.State {
 			},
 			"sens-health": {
 				ID: "sens-health", Facet: entry.Persona, Grain: entry.Class,
-				Text:   "近期体检空腹血糖偏高，正在规律复查并调整作息",
+				Text:   "近期体检提示占位健康事项，正在规律复查并调整作息",
 				Status: entry.Stable, Count: 2, Last: "2026-11-27",
 				Origin:      entry.Behavior,
 				OriginSpace: "health",
@@ -306,7 +306,7 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 		t.Fatal("BioOverview should be non-empty")
 	}
 	for _, forbidden := range []string{
-		"情绪耗竭", "陪家人", "空腹血糖", "指数基金",
+		"情绪耗竭", "陪家人", "占位健康事项", "指数基金",
 		"本机编译", "go test", "擅自合并 PR", "CI 门禁",
 		"低置信误抽", "自动调度总主管",
 		"清晨集中处理深度架构设计任务", "延迟做出不可逆决定",
@@ -402,7 +402,7 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		}
 		// Verify NONE of the sensitive 4 dimensions ever entered ANY model prompt!
 		for i, req := range fm.reqs {
-			for _, secret := range []string{"情绪耗竭", "陪家人", "空腹血糖", "指数基金", "清晨集中处理", "本机编译", "擅自合并 PR"} {
+			for _, secret := range []string{"情绪耗竭", "陪家人", "占位健康事项", "指数基金", "清晨集中处理", "本机编译", "擅自合并 PR"} {
 				if strings.Contains(req.User, secret) {
 					t.Errorf("request[%d] leaked %q into BioOverview synth prompt: %s", i, secret, req.User)
 				}

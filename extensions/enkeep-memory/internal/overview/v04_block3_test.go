@@ -360,7 +360,7 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 	healthChild := &entry.Entry{
 		ID: "child-health", Facet: entry.Persona, Grain: entry.Action,
-		Text: "体检血糖偏高需要复查", Status: entry.Stable, Origin: entry.Behavior,
+		Text: "体检提示占位健康事项需要复查", Status: entry.Stable, Origin: entry.Behavior,
 		OriginSpace: "health",
 		Categories:  []entry.Category{{Name: entry.CatHealth, By: entry.BySpaceDefault}},
 	}

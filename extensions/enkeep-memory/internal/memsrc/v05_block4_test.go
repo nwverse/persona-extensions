@@ -279,7 +279,7 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 		// Forbidden sensitive fact -> BLOCKED from standing!
 		"l0-sens-health": {
 			ID: "l0-sens-health", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "用户近期失眠需要调整晚间褪黑素剂量", Count: 5, Last: "2026-11-28", Tagged: true,
+			Text: "用户近期失眠需要调整晚间占位药物剂量", Count: 5, Last: "2026-11-28", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 		},
 		// Forbidden ephemeral -> BLOCKED from standing!

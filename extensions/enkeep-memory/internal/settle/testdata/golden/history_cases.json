@@ -150,9 +150,9 @@
           {
             "id": "hist-birth-asr",
             "slot": "self|bio.birth_year",
-            "value": "1990",
+            "value": "1901",
             "kind": "state",
-            "vt": {"f": "1990", "p": "year", "b": "event"},
+            "vt": {"f": "1901", "p": "year", "b": "event"},
             "evidence": [
               {"source": "S11", "ref": "recordings/synth-recording", "day": "2010-01-01", "n": 1, "speaker": "Me", "who": "self", "role": "user", "era": "history"}
             ]
@@ -161,7 +161,7 @@
       },
       "want": {
         "current": [
-          {"value": "1990", "era": "history", "confirmed": false, "single_asr": true}
+          {"value": "1901", "era": "history", "confirmed": false, "single_asr": true}
         ],
         "historical": [],
         "closed": [],

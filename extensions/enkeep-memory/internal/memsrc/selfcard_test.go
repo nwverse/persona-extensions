@@ -38,7 +38,7 @@ func w2AllProjectedInputs() []SelfCardSlotInput {
 	values := map[string]string{
 		"identity.name":           "Theta Fixturely",
 		"identity.aliases":        "Thetty, T. Fixturely",
-		"bio.birth_year":          "1990",
+		"bio.birth_year":          "1901",
 		"bio.hometown":            "Northvale",
 		"edu.highest":             "synth-degree-a",
 		"career.employer":         "Northwind Labs",
@@ -151,7 +151,7 @@ func TestBuildSelfCardExcludesDisputedAndUnconfirmed(t *testing.T) {
 
 func TestBuildSelfCardBirthYearAnchorNotDerived(t *testing.T) {
 	in := w2TestSlotInput("bio.birth_year",
-		w2TestCurrent("bio.birth_year", "1990", "stated birth year anchor", "1990", entry.ChannelConfirm, true),
+		w2TestCurrent("bio.birth_year", "1901", "stated birth year anchor", "1901", entry.ChannelConfirm, true),
 	)
 	card1 := BuildSelfCard([]SelfCardSlotInput{in}, "en")
 	card2 := BuildSelfCard([]SelfCardSlotInput{in}, "en")
@@ -159,7 +159,7 @@ func TestBuildSelfCardBirthYearAnchorNotDerived(t *testing.T) {
 		t.Fatalf("got %d lines", len(card1.Lines))
 	}
 	line := card1.Lines[0]
-	if !strings.Contains(line.Text, "1990") {
+	if !strings.Contains(line.Text, "1901") {
 		t.Fatalf("birth anchor missing from %q", line.Text)
 	}
 	// The card renders the anchor, never a derived age (36 for 2026).

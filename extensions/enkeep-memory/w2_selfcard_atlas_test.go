@@ -56,7 +56,7 @@ func w2CLIStateDir(t *testing.T, withQual bool) string {
 		},
 		"e-birth": {
 			ID: "e-birth", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "I was born in the year 1990", Target: "1990", Qual: "stated birth year anchor",
+			Text: "I was born in the year 1901", Target: "1901", Qual: "stated birth year anchor",
 			Flags: []string{"slot:bio.birth_year"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-birth", Day: "2026-11-02",
@@ -263,7 +263,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 		},
 		"e-birth": {
 			ID: "e-birth", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "I was born in 1990", Target: "1990", Qual: "stated birth year anchor",
+			Text: "I was born in 1901", Target: "1901", Qual: "stated birth year anchor",
 			Flags: []string{"slot:bio.birth_year"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-birth", Day: "2026-11-02",
@@ -282,7 +282,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	if !ok || !strings.Contains(nameLine, "Theta Fixturely") {
 		t.Fatalf("first W2 page missing projected name line: %v", w21)
 	}
-	if !strings.Contains(w21["w2:selfcard:bio.birth_year"], "1990") {
+	if !strings.Contains(w21["w2:selfcard:bio.birth_year"], "1901") {
 		t.Fatalf("birth anchor line missing: %q", w21["w2:selfcard:bio.birth_year"])
 	}
 	ledger, err := memsrc.LoadFreezeLedger(st.Dir)
@@ -545,7 +545,7 @@ func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	st.S.Entries = map[string]*entry.Entry{
 		"e-birth": {
 			ID: "e-birth", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "I was born in 1990", Target: "1990", Qual: "stated birth year anchor",
+			Text: "I was born in 1901", Target: "1901", Qual: "stated birth year anchor",
 			Flags: []string{"slot:bio.birth_year"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-birth", Day: "2026-11-02",

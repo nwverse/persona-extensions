@@ -258,7 +258,7 @@ func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 	cls := c.create(&entry.Entry{Facet: entry.Persona, Grain: entry.Class, Text: "用户注重长期规划"}, "t")
 	a1 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "做技术规划注重长期演进", Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-20", Who: entry.WhoSelf, Quote: "长期演进"}}}, "t")
 	a2 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "做产品路线注重长期复利", Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/2", Day: "2026-11-21", Who: entry.WhoSelf, Quote: "长期复利"}}}, "t")
-	a3 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "体检后重视长期服药与血糖管理", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}}, Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/3", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "体检血糖"}}}, "t")
+	a3 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "体检后重视长期服药与占位健康事项管理", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}}, Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/3", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "体检血糖"}}}, "t")
 	for _, id := range []string{a1, a2, a3} {
 		if err := c.File(id, cls.ID, "t"); err != nil {
 			t.Fatal(err)
@@ -267,7 +267,7 @@ func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 	if cls.IsSensitive() {
 		t.Errorf("1/3 sensitive member should not taint class: cats=%v", cls.Cats())
 	}
-	a4 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "定期复诊追踪血压指标", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}}, Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/4", Day: "2026-11-23", Who: entry.WhoSelf, Quote: "复诊血压"}}}, "t")
+	a4 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "定期复诊追踪占位健康事项指标", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}}, Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/4", Day: "2026-11-23", Who: entry.WhoSelf, Quote: "复诊血压"}}}, "t")
 	if err := c.File(a4, cls.ID, "t"); err != nil {
 		t.Fatal(err)
 	}
