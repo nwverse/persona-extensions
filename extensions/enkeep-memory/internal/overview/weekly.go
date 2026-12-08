@@ -61,9 +61,12 @@ type Runner struct {
 	Now   func() time.Time
 	Logf  func(format string, args ...any)
 	// ApplicabilityMerge is the configured applicability_merge switch (off,
-	// shadow, on); the environment overrides it. StateDir is where the periodic
-	// sidecars and the shadow snapshots go; empty writes none.
+	// shadow, on); the environment overrides it. ClaimsRead is the configured
+	// claims_read switch (off, shadow, on; ENKEEP_CLAIMS_READ overrides it).
+	// StateDir is where the periodic sidecars and the shadow snapshots go;
+	// empty writes none.
 	ApplicabilityMerge string
+	ClaimsRead         string
 	StateDir           string
 }
 

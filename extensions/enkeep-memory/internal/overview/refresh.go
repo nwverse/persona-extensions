@@ -8,9 +8,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// RefreshOptions controls applicability_merge handling during RefreshWithOptions.
+// RefreshOptions controls applicability_merge and claims_read handling during
+// RefreshWithOptions.
 type RefreshOptions struct {
 	ApplicabilityMerge string
+	ClaimsRead         string
 	// StateDir receives the periodic sidecars (on) and the shadow snapshot
 	// (shadow); empty writes nothing.
 	StateDir string
@@ -83,7 +85,9 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 		s.Refreshed = stamp(now)
 	}
 	if sx != nil {
-		snap := shadowSnapshot(st, s, startUsed, sx, "overview_refresh", "", stamp(now), "")
+		claimsMode := resolveClaimsRead(opts.ClaimsRead)
+		corrLog := loadOverviewCorrections(opts.StateDir, claimsMode)
+		snap := shadowSnapshotWithClaims(st, s, startUsed, sx, "overview_refresh", "", stamp(now), "", claimsMode, corrLog)
 		if err := writeOverviewShadow(opts.StateDir, snap, true); err != nil && opts.Logf != nil {
 			opts.Logf("enkeep-memory: overview: shadow snapshot: %v", err)
 		}
@@ -98,7 +102,7 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 // before gone; they are never promoted here (the weekly and monthly
 // counter-example review does that) and get no suggestion.
 func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions) bool {
-	r := &Runner{StateDir: opts.StateDir, Logf: opts.Logf, ApplicabilityMerge: ApplicabilityMergeOn}
+	r := &Runner{StateDir: opts.StateDir, Logf: opts.Logf, ApplicabilityMerge: ApplicabilityMergeOn, ClaimsRead: opts.ClaimsRead}
 	day := stampDay(now)
 	changed := false
 	var dead []string

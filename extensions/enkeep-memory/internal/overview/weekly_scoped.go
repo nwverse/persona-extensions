@@ -76,7 +76,9 @@ func (r *Runner) endPeriodic(st *store.State, s *State, run *Run, startUsed map[
 		if run.shadow == nil {
 			return
 		}
-		snap := shadowSnapshot(st, s, startUsed, run.shadow, pass, run.Period, run.At, cutoff)
+		claimsMode := r.claimsReadMode()
+		corrLog := loadOverviewCorrections(r.StateDir, claimsMode)
+		snap := shadowSnapshotWithClaims(st, s, startUsed, run.shadow, pass, run.Period, run.At, cutoff, claimsMode, corrLog)
 		if err := writeOverviewShadow(r.StateDir, snap, false); err != nil {
 			r.logf("enkeep-memory: overview: shadow snapshot: %v", err)
 		}
