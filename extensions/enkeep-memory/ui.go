@@ -108,7 +108,7 @@ func (a *app) home(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 		v = a.runPage(s)
 	default:
 		v = a.listPage(s)
-		v.Tabs = &wire.Tabs{Name: "tab", Value: s.Tab, Items: tabsFor(a.c.Cfg.Graph), Action: wire.Action{ID: "tab"}}
+		v.Tabs = &wire.Tabs{Name: "tab", Value: s.Tab, Items: tabsFor(a.cfg().Graph), Action: wire.Action{ID: "tab"}}
 		if n := len(a.pending()); n > 0 {
 			v.Tabs.Items[0].Badge = fmt.Sprint(n)
 		}
@@ -141,8 +141,8 @@ func (a *app) listPage(s page) *wire.View {
 		st, done := a.read()
 		defer done()
 		head := wire.Section{}
-		if c.Cfg.Shadow(st.Installed, time.Now()) {
-			head.Items = append(head.Items, secondary(fmt.Sprintf("影子期（前 %d 天）：只提议、不改知识库。点「对」「不对」帮它校准，各类提议的准确率够了再开自动合入。", c.Cfg.ShadowDays)))
+		if cfg := c.Config(); cfg.Shadow(st.Installed, time.Now()) {
+			head.Items = append(head.Items, secondary(fmt.Sprintf("影子期（前 %d 天）：只提议、不改知识库。点「对」「不对」帮它校准，各类提议的准确率够了再开自动合入。", cfg.ShadowDays)))
 		}
 		if p, ok := c.Live.Progress(); ok {
 			head.Items = append(head.Items, wire.Component{Type: wire.ComponentText, Text: progressText(p, time.Now()) + "。下面是上次整理完的结果，跑完会更新。", Tone: wire.ToneCaution})
@@ -696,7 +696,7 @@ func (a *app) health(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 		owner, _ = c.Src.Owner(ctx)
 	}
 	var names []string
-	for _, n := range append(append([]string{owner.Name}, owner.Aliases...), c.Cfg.OwnerAliases...) {
+	for _, n := range append(append([]string{owner.Name}, owner.Aliases...), c.Config().OwnerAliases...) {
 		if strings.TrimSpace(n) != "" {
 			names = append(names, n)
 		}

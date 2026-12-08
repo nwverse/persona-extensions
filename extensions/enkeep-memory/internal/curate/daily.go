@@ -186,7 +186,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	contacts, topics := c.contactSet(), c.topics(known)
 	// 1. Triage: one set of rules for every source.
-	cfg := c.Cfg.triage()
+	cfg := c.Config().triage()
 	decisions := make([]triage.Decision, len(units))
 	byRef := map[string]*Unit{}
 	for i := range units {
@@ -541,7 +541,7 @@ func (c *Curator) aiTriage(ctx context.Context, m model.Model, u *Unit, d *triag
 	for _, l := range head {
 		in.Lines = append(in.Lines, schema.MsgLine{N: l.N, Time: l.Time, Speaker: l.Speaker, Text: l.Body})
 	}
-	resp, err := m.Complete(ctx, model.Request{Step: "triage", Tier: tier(c.Cfg.DailyTier), System: prompts.Triage,
+	resp, err := m.Complete(ctx, model.Request{Step: "triage", Tier: tier(c.Config().DailyTier), System: prompts.Triage,
 		User: schema.Must(in), MaxTokens: 4000, Schema: prompts.TriageSchema})
 	if err != nil {
 		if errors.Is(err, model.ErrUnavailable) {
@@ -715,9 +715,10 @@ func (c *Curator) digestRequestWithLexicon(b *graph.Builder, u *Unit, d triage.D
 }
 
 func (c *Curator) digestRequestWithLexiconAndLedger(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, sharedLexicon, sharedLedger *string) (model.Request, string) {
+	cfg := c.Config()
 	lang := c.language()
 	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: u.Meta.Name, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
-		Types: b.Reg.Types, Predicates: b.Reg.List(), Language: lang, Graph: c.Cfg.Graph,
+		Types: b.Reg.Types, Predicates: b.Reg.List(), Language: lang, Graph: cfg.Graph,
 		Source: unitCode(u), Origin: string(unitOrigin(u.Ref)), UserWord: norm.UserWord(lang)}
 	// E2: tell the model where this unit was spoken, through the shared
 	// internal/provenance derivation used by the history lane too.
@@ -797,7 +798,7 @@ func (c *Curator) digestRequestWithLexiconAndLedger(b *graph.Builder, u *Unit, d
 	case lexicon != "":
 		userJSON = schema.Must(dailyInputWithLexicon{DailyInput: in, RecordingLexicon: lexicon})
 	}
-	return model.Request{Step: "daily", Tier: tier(c.Cfg.DailyTier), System: prompts.Daily,
+	return model.Request{Step: "daily", Tier: tier(cfg.DailyTier), System: prompts.Daily,
 		User: userJSON, MaxTokens: dailyMaxTokens, Schema: prompts.DailySchema}, key
 }
 
@@ -1124,7 +1125,7 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 	sort.Ints(done.Shown)
 	fix := func(in schema.RewriteInput) (schema.RewriteOutput, bool) {
 		run.Counts["rewrite_calls"]++
-		r, err := m.Complete(ctx, model.Request{Step: "rewrite", Tier: tier(c.Cfg.DailyTier), System: prompts.Rewrite,
+		r, err := m.Complete(ctx, model.Request{Step: "rewrite", Tier: tier(c.Config().DailyTier), System: prompts.Rewrite,
 			User: schema.Must(in), MaxTokens: rewriteMaxTokens, Schema: prompts.RewriteSchema})
 		var out schema.RewriteOutput
 		if err != nil || json.Unmarshal([]byte(r.Text), &out) != nil {
@@ -1338,7 +1339,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 		// fixWording); ingestObservations applies the G10 hard filter and projection.
 		c.ingestObservations(w, u, k, tier, out.Observations, owner, rewritten, done, run, v2)
 	}
-	if c.Cfg.Graph {
+	if c.Config().Graph {
 		c.ingestGraph(b, w, u, out, k, done, run)
 	}
 
@@ -1874,7 +1875,7 @@ func (c *Curator) Triage(ctx context.Context, day string) ([]triage.Decision, er
 	if err != nil {
 		return nil, err
 	}
-	cfg := c.Cfg.triage()
+	cfg := c.Config().triage()
 	contacts, topics := c.contactSet(), c.topics(c.knownEntities(ctx))
 	out := make([]triage.Decision, len(units))
 	for i := range units {
@@ -2227,7 +2228,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
 			PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
 			IsAdhocShell:       entry.IsAdhocIncidentShell(e),
-		}, uDay, c.Cfg.LedgerPolicy())
+		}, uDay, c.Config().LedgerPolicy())
 		if ar.RuleID == "" || ar.Tombstoned {
 			continue
 		}

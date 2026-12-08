@@ -300,7 +300,7 @@ func (a *app) weeklySend(ctx context.Context, week string, now time.Time, force 
 	if err != nil {
 		return "", err
 	}
-	lang := a.c.Cfg.Language
+	lang := a.cfg().Language
 	if lang == "" {
 		lang = a.c.Lang
 	}

@@ -221,9 +221,9 @@ func TestDailyFailureBackoffAndNonStarvation078(t *testing.T) {
 	hl.Enabled = true
 	hl.Mode = curate.HistoryModeShadow
 	hl.Windows = []string{"13:00-17:00"}
-	a.mu.Lock()
-	a.c.Cfg.HistoryLane = hl
-	a.mu.Unlock()
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane = hl
+	})
 	histDone := make(chan struct{})
 	var histOnce sync.Once
 	a.histSeams = &historyRunSeams{
@@ -262,9 +262,9 @@ func TestDailyFailureBackoffAndNonStarvation078(t *testing.T) {
 
 	// Disable history lane for the remaining backoff progression assertions.
 	hl.Enabled = false
-	a.mu.Lock()
-	a.c.Cfg.HistoryLane = hl
-	a.mu.Unlock()
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane = hl
+	})
 
 	// At +5m (total elapsed 5m): daily retries and fails (#2) -> backoff widens to 15m.
 	advance(time.Minute)

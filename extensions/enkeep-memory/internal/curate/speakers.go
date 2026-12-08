@@ -54,7 +54,7 @@ func (c *Curator) speakerOwner(ctx context.Context) speaker.Owner {
 		return w.owner
 	}
 	o, _ := c.Src.Owner(ctx)
-	w.owner, w.ownerAt = speaker.OwnerOf(o, c.Cfg.OwnerAliases), time.Now()
+	w.owner, w.ownerAt = speaker.OwnerOf(o, c.Config().OwnerAliases), time.Now()
 	return w.owner
 }
 

@@ -653,7 +653,7 @@ func settleV2EntryEligible(e *entry.Entry) bool {
 }
 
 func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, error) {
-	mode := c.Cfg.SettleV2Mode()
+	mode := c.Config().SettleV2Mode()
 	if mode == SettleV2Off {
 		return nil, nil
 	}
@@ -1242,7 +1242,7 @@ func qualifyingFastCorrectionRow(rows []entry.Evidence) *entry.Evidence {
 // persist in every mode by design (I-5).
 func (c *Curator) recordFastFactCorrections(base, staged *store.State, run *store.Run, nowRFC string) {
 	corrEvs := FastFactCorrectionEvents(base, staged, nowRFC)
-	switch c.Cfg.SettleV2Mode() {
+	switch c.Config().SettleV2Mode() {
 	case SettleV2On:
 		if len(corrEvs) == 0 {
 			return

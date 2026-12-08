@@ -100,7 +100,7 @@ func (c *Curator) propose(kind, title, detail, target string, ch Change, items [
 	c.St.S.NextProp++
 	p := &store.Proposal{ID: fmt.Sprintf("K-%04d", c.St.S.NextProp), Kind: kind, Risk: spec.Risk, Title: title, Detail: detail,
 		Target: target, Change: raw, Items: items, Evidence: ev, Key: key, Status: "pending", Created: c.today(),
-		Shadow: c.Cfg.Shadow(c.St.S.Installed, c.now())}
+		Shadow: c.Config().Shadow(c.St.S.Installed, c.now())}
 	if needs != "" {
 		p.Status, p.Needs = "blocked", needs
 	}
@@ -160,7 +160,7 @@ func nodeName(g *store.Graph, id string) string {
 // when it was first shown, so nothing lapses unseen). person_card uses in-place replacement when a newer card
 // arrives and never silently expires while no replacement card exists (v0.5 §3.2).
 func (c *Curator) expire() int {
-	cut := addDays(c.today(), -c.Cfg.ProposalExpiryDays)
+	cut := addDays(c.today(), -c.Config().ProposalExpiryDays)
 	needMutate := false
 	for _, p := range c.St.S.Proposals {
 		if p.Kind != "person_card" && (p.Status == "pending" || p.Status == "later") && p.Shown != "" && p.Shown <= cut {
@@ -789,7 +789,8 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 		c.St.Lock()
 	}
 	c.ReleaseProfiles()
-	if c.Cfg.Shadow(c.St.S.Installed, c.now()) || len(c.Cfg.AutoApplyKinds) == 0 {
+	cfg := c.Config()
+	if cfg.Shadow(c.St.S.Installed, c.now()) || len(cfg.AutoApplyKinds) == 0 {
 		if lockStore {
 			c.St.Unlock()
 		}
@@ -799,7 +800,7 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 	// Snapshot candidate proposal IDs so releasing c.St.Lock() between proposals is slice-safe.
 	ids := make([]string, 0, len(c.St.S.Proposals))
 	for _, p := range c.St.S.Proposals {
-		if p.Status == "pending" && !p.Shadow && p.Risk != "high" && slices.Contains(c.Cfg.AutoApplyKinds, p.Kind) {
+		if p.Status == "pending" && !p.Shadow && p.Risk != "high" && slices.Contains(cfg.AutoApplyKinds, p.Kind) {
 			ids = append(ids, p.ID)
 		}
 	}
@@ -832,8 +833,9 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 		if lockStore {
 			c.St.Lock()
 		}
+		cfg := c.Config()
 		p := c.St.S.Proposal(pid)
-		if p == nil || p.Status != "pending" || p.Shadow || p.Risk == "high" || !slices.Contains(c.Cfg.AutoApplyKinds, p.Kind) {
+		if p == nil || p.Status != "pending" || p.Shadow || p.Risk == "high" || !slices.Contains(cfg.AutoApplyKinds, p.Kind) {
 			if lockStore {
 				c.St.Unlock()
 			}
@@ -861,7 +863,7 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 			}
 		} else {
 			v := prec[p.Kind]
-			if v[1] < 10 || float64(v[0])/float64(v[1]) < c.Cfg.AutoApplyMinPrecision {
+			if v[1] < 10 || float64(v[0])/float64(v[1]) < cfg.AutoApplyMinPrecision {
 				if lockStore {
 					c.St.Unlock()
 				}

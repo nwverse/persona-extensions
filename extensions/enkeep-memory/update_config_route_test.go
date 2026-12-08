@@ -74,6 +74,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	}
 	cfg := curate.Defaults()
 	a := newApp()
+	t.Cleanup(a.Close)
 	a.hub = &ext.Hub{}
 	a.dataDir = dir
 	a.hubLoc = time.UTC
@@ -107,12 +108,16 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		if len(p.Models) > 0 {
 			cand = p.Models[0]
 		}
+		text := `{"ok":true}`
+		if p.Label == "daily" {
+			text = `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[{"facet":"interaction","type":"guardrail","text":"Always check soil moisture before watering synthetic plants","domain":"life","scope":"global","durable":true,"guardrail_exempt":true,"impact":{"moment":"every_turn","action":"check soil moisture before watering"},"evidence":[{"n":1,"quote":"Always check soil moisture before watering synthetic plants."}],"confidence":"high"}]}`
+		}
 		res := struct {
 			wire.ModelCompleteResult
 			Candidate string `json:"candidate,omitempty"`
 		}{
 			ModelCompleteResult: wire.ModelCompleteResult{
-				Text:       `{"ok":true}`,
+				Text:       text,
 				Model:      cand,
 				StopReason: "end_turn",
 			},
@@ -128,6 +133,8 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		St:        st,
 		Cfg:       cfg,
 		Loc:       time.UTC,
+		Live:      &curate.Live{},
+		Now:       func() time.Time { return time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC) },
 		Extension: "enkeep-memory",
 		Model:     model.Hub{Extension: "enkeep-memory", Route: initialRoute, RouteRef: a.routeRef, TestCall: mockCall},
 	}
@@ -231,36 +238,119 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		t.Fatalf("route stats calls after purpose->chain = %d, want 3", snap.Calls)
 	}
 
-	// Concurrent UpdateConfig + Complete + modelText + overviewRunner + historyLaneCaller race test.
+	// Seed synthetic source, live entry, overview handle, and initial snapshot for concurrent readers.
+	raceUpdated := time.Date(2026, 5, 1, 18, 0, 0, 0, time.UTC)
+	raceEntry, raceDetail := appSynthEntry("persona-synth-race", "Synth Race Chat", raceUpdated)
+	a.c.Src = &synthPriorPromptSource{
+		updated: raceUpdated,
+		entry:   raceEntry,
+		detail:  raceDetail,
+		dayRes: wire.KBDayResult{
+			Day: "2026-05-01",
+			Messages: []wire.KBDayMessage{
+				{N: 1, Text: "10:00 Me: Always check soil moisture before watering synthetic plants."},
+				{N: 2, Text: "10:01 Assistant: Noted, I will check soil moisture first."},
+			},
+		},
+	}
+	a.openOverview(dir)
+	st.Lock()
+	if st.S.Entries == nil {
+		st.S.Entries = map[string]*entry.Entry{}
+	}
+	st.S.Entries["e-synth-race-1"] = &entry.Entry{
+		ID:         "e-synth-race-1",
+		Facet:      entry.Interaction,
+		Grain:      entry.Action,
+		Type:       "guardrail",
+		Text:       "Always check soil moisture before watering synthetic plants",
+		Status:     entry.Candidate,
+		First:      "2026-05-01",
+		Last:       "2026-05-01",
+		ActiveDays: []string{"2026-05-01"},
+	}
+	a.c.Publish()
+	st.Unlock()
+	snap, err := a.snapshotState()
+	if err != nil {
+		t.Fatalf("snapshotState before race loop: %v", err)
+	}
+
+	// Concurrent UpdateConfig + main-package and internal/curate readers race test.
+	start := make(chan struct{})
 	var rwg sync.WaitGroup
 	for g := 0; g < 4; g++ {
 		rwg.Add(1)
 		go func(id int) {
 			defer rwg.Done()
-			for i := 0; i < 20; i++ {
+			<-start
+			for i := 0; i < 80; i++ {
 				_, _ = copiedModel.Complete(context.Background(), model.Request{Step: fmt.Sprintf("race-%d", id), User: "synth"})
 				_ = a.modelText()
 				_ = a.overviewRunner()
+				a.overviewRefresh(snap)
+				_ = a.standingProfile()
+				_ = a.selfcardAtlasEnabled()
+				_ = a.ledgerPolicy()
+				_ = a.overviewStandingMode()
+				_, _ = a.scheduleTimes()
+				_ = a.prefLang()
+				_ = a.portraitSnapshot(snap)
 				_ = a.historyLaneCaller(hlInherit)
+				a.noteHistoryDirty(wire.KBChangedEvent{Kind: "chats", ID: "synth-chat", What: "messages"}, "synth")
+				_ = a.c.CloneForIsolatedRun(st, nil)
 			}
 		}(g)
 	}
 	rwg.Add(1)
 	go func() {
 		defer rwg.Done()
-		configs := []string{
-			`{"model_route":"chain","model_long":"claude-sonnet-5-5","model_short":"claude-haiku-5-5","model_fallback":["synth-r1"]}`,
-			`{"model_route":"purpose"}`,
-			`{"model_route":"chain","model_long":"synth-long-alt","model_short":"synth-short-alt","model_fallback":["synth-r2"]}`,
+		<-start
+		for i := 0; i < 20; i++ {
+			a.overviewPortrait(context.Background(), snap)
 		}
-		for i := 0; i < 30; i++ {
+	}()
+	rwg.Add(1)
+	go func() {
+		defer rwg.Done()
+		<-start
+		for i := 0; i < 15; i++ {
+			_, _ = a.c.RunFast(context.Background())
+		}
+	}()
+	rwg.Add(1)
+	go func() {
+		defer rwg.Done()
+		<-start
+		for i := 0; i < 10; i++ {
+			day := fmt.Sprintf("2026-05-%02d", (i%5)+1)
+			_, _ = a.c.RunDaily(context.Background(), day, false)
+			_, _, _ = a.c.SyncPeopleProfiles(context.Background(), day, "")
+			st.Lock()
+			_ = a.c.RerunPlan()
+			_, _ = a.c.RunSettleV2(day, nil)
+			st.Unlock()
+		}
+	}()
+	rwg.Add(1)
+	go func() {
+		defer rwg.Done()
+		<-start
+		configs := []string{
+			`{"daily_at":"03:30","weekly_at":"05:30","standing_auto_promote":"shadow","overview_standing":"shadow","standing_profile":"legacy","settle_v2":"off","applicability_merge":"off","selfcard_atlas":false,"model_route":"chain","model_long":"claude-sonnet-5-5","model_short":"claude-haiku-5-5","model_fallback":["synth-r1"],"model_long_above":16000,"model_timeout":180,"history_lane":{"enabled":false,"mode":"shadow"}}`,
+			`{"daily_at":"04:00","weekly_at":"06:00","standing_auto_promote":"active","overview_standing":"single","standing_profile":"core15","settle_v2":"shadow","applicability_merge":"shadow","selfcard_atlas":true,"model_route":"purpose","history_lane":{"enabled":true,"mode":"shadow","sources":["synth"]}}`,
+			`{"daily_at":"04:15","weekly_at":"06:15","standing_auto_promote":"shadow","overview_standing":"direct","standing_profile":"legacy","settle_v2":"on","applicability_merge":"on","selfcard_atlas":false,"model_route":"chain","model_long":"synth-long-alt","model_short":"synth-short-alt","model_fallback":["synth-r2"],"model_long_above":12000,"model_timeout":120,"history_lane":{"enabled":false,"mode":"off"}}`,
+		}
+		for i := 0; i < 120; i++ {
 			if err := a.UpdateConfig(json.RawMessage(configs[i%len(configs)])); err != nil {
 				t.Errorf("concurrent UpdateConfig: %v", err)
 				return
 			}
 		}
 	}()
+	close(start)
 	rwg.Wait()
+	a.DrainPublish()
 	// After concurrent updates settle, historyLaneCaller must never retain a stale route paired with
 	// the latest generation: the mounted lane route must match the final currentRouteSnapshot().
 	finalRt, finalGen := a.currentRouteSnapshot()
@@ -275,6 +365,18 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	}
 	if a.histBundle == nil || !strings.HasSuffix(a.histBundle.sig, fmt.Sprintf("|route_gen=%d", finalGen)) {
 		t.Fatalf("final histBundle sig = %+v, want route_gen=%d", a.histBundle, finalGen)
+	}
+	// Verify final config via a.cfg() (never direct a.c.Cfg) and nil-receiver zero Config{}.
+	finalCfg := a.cfg()
+	if finalCfg.DailyAt != "04:15" || finalCfg.SettleV2 != curate.SettleV2On ||
+		finalCfg.ApplicabilityMerge != curate.ApplicabilityMergeShadow || !finalCfg.ApplicabilityMergeCoercedFromConfig {
+		t.Fatalf("unexpected final cfg after 120 updates: %+v", finalCfg)
+	}
+	if got := (*app)(nil).cfg(); !reflect.DeepEqual(got, curate.Config{}) {
+		t.Fatalf("(*app)(nil).cfg() = %+v, want zero curate.Config{}", got)
+	}
+	if got := (&app{}).cfg(); !reflect.DeepEqual(got, curate.Config{}) {
+		t.Fatalf("(&app{}).cfg() = %+v, want zero curate.Config{}", got)
 	}
 }
 
@@ -296,8 +398,10 @@ func (s *synthPriorPromptSource) Get(_ context.Context, kind, id string) (wire.K
 	return wire.KBDetail{}, kbsrc.ErrNotFound
 }
 func (s *synthPriorPromptSource) Day(_ context.Context, chat, day string) (wire.KBDayResult, error) {
-	if chat == s.entry.ID && day == s.day {
-		return s.dayRes, nil
+	if chat == s.entry.ID && (s.day == "" || day == s.day) {
+		res := s.dayRes
+		res.Day = day
+		return res, nil
 	}
 	return wire.KBDayResult{Day: day}, nil
 }
