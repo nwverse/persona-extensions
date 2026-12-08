@@ -727,7 +727,9 @@ func (d claimDays) normalize() claimDays {
 
 func (d claimDays) add(day int) claimDays { return append(d, [2]int{day, day}).normalize() }
 
-func (d claimDays) union(e claimDays) claimDays { return append(append(claimDays(nil), d...), e...).normalize() }
+func (d claimDays) union(e claimDays) claimDays {
+	return append(append(claimDays(nil), d...), e...).normalize()
+}
 
 func (d claimDays) remove(day int) claimDays {
 	var out claimDays
@@ -1560,4 +1562,3 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	g.ID = ClaimGroupID(k)
 	return &Claims{V: ClaimsVersion, Seen: ClaimsSeenDigest(e.Evidence), G: []ClaimGroup{g}}, nil
 }
-

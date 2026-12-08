@@ -1107,20 +1107,20 @@ func TestClaimsReadableForRefusesMalformedGroups(t *testing.T) {
 	alpha := func(c *Claims) *ClaimGroup { return c.Group("g1-fca40251e319362b") }
 	bogus := ClaimKey{Ss: "bogus"}
 	cases := map[string]func(c *Claims){
-		"day set not starting at 0":        func(c *Claims) { alpha(c).U[0].X[0].D = "2026-12-01:1" },
-		"touching runs":                    func(c *Claims) { alpha(c).U[0].X[1].D = "2026-12-01:0,1" },
-		"empty day set":                    func(c *Claims) { alpha(c).U[1].X[0].D = "" },
-		"change day not a unit day":        func(c *Claims) { alpha(c).U[0].C = "2026-12-02:0" },
-		"index out of range":               func(c *Claims) { alpha(c).U[1].X[0].I = 5 },
-		"indexes not ascending":            func(c *Claims) { u := &alpha(c).U[0]; u.X[0], u.X[1] = u.X[1], u.X[0] },
-		"coordinates not sorted":           func(c *Claims) { g := alpha(c); g.P[0], g.P[1] = g.P[1], g.P[0] },
-		"orphan coordinate":                func(c *Claims) { g := alpha(c); g.U = g.U[1:] },
-		"unit without coordinates":         func(c *Claims) { alpha(c).U[1].X = []ClaimUnitCoord{} },
-		"units not sorted":                 func(c *Claims) { g := alpha(c); g.U[0], g.U[1] = g.U[1], g.U[0] },
-		"unit reference not clean":         func(c *Claims) { alpha(c).U[1].R = "chats/synth-c2 " },
-		"coordinate not clean":             func(c *Claims) { alpha(c).P[0].RK = "Chats" },
-		"negative truncated count":         func(c *Claims) { alpha(c).Tr = -1 },
-		"key out of domain with its id":    func(c *Claims) { g := alpha(c); g.K = bogus; g.ID = ClaimGroupID(bogus) },
+		"day set not starting at 0":     func(c *Claims) { alpha(c).U[0].X[0].D = "2026-12-01:1" },
+		"touching runs":                 func(c *Claims) { alpha(c).U[0].X[1].D = "2026-12-01:0,1" },
+		"empty day set":                 func(c *Claims) { alpha(c).U[1].X[0].D = "" },
+		"change day not a unit day":     func(c *Claims) { alpha(c).U[0].C = "2026-12-02:0" },
+		"index out of range":            func(c *Claims) { alpha(c).U[1].X[0].I = 5 },
+		"indexes not ascending":         func(c *Claims) { u := &alpha(c).U[0]; u.X[0], u.X[1] = u.X[1], u.X[0] },
+		"coordinates not sorted":        func(c *Claims) { g := alpha(c); g.P[0], g.P[1] = g.P[1], g.P[0] },
+		"orphan coordinate":             func(c *Claims) { g := alpha(c); g.U = g.U[1:] },
+		"unit without coordinates":      func(c *Claims) { alpha(c).U[1].X = []ClaimUnitCoord{} },
+		"units not sorted":              func(c *Claims) { g := alpha(c); g.U[0], g.U[1] = g.U[1], g.U[0] },
+		"unit reference not clean":      func(c *Claims) { alpha(c).U[1].R = "chats/synth-c2 " },
+		"coordinate not clean":          func(c *Claims) { alpha(c).P[0].RK = "Chats" },
+		"negative truncated count":      func(c *Claims) { alpha(c).Tr = -1 },
+		"key out of domain with its id": func(c *Claims) { g := alpha(c); g.K = bogus; g.ID = ClaimGroupID(bogus) },
 	}
 	for name, mutate := range cases {
 		c := build()

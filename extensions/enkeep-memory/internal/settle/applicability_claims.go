@@ -345,7 +345,7 @@ func readEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsCon
 const ClaimsFallbackEntryFields = "legacy_freeze_refused"
 
 // ReadClaimsMembers reads a class or abstract entry from its live members
-//: the entry-level fields are not used; the entry's own
+// : the entry-level fields are not used; the entry's own
 // corrections act on every member group; a member's own user-grade
 // exclusions act on that member's groups only. Members are read two levels deep.
 func ReadClaimsMembers(members []ClaimsMember, ctx ClaimsContext) ClaimsReading {
@@ -1221,7 +1221,7 @@ func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hu
 }
 
 // claimLiveGroups drops the groups excluded everywhere in place or in actor
-//: the merged reading turns such a group into an unstated one,
+// : the merged reading turns such a group into an unstated one,
 // which the fold would otherwise send as unstated everywhere.
 func claimLiveGroups(r ClaimsReading) ClaimsReading {
 	out := r
@@ -1380,7 +1380,7 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 	all := replayApplicabilityCorrections(allEvents(corrections))
 	out := newWireNodeSet()
 	re := newWireNodeSet()
-	var lifted []WirePlace // exclusions sent only because of reincluded
+	var lifted []WirePlace              // exclusions sent only because of reincluded
 	belowOf := map[string][]WirePlace{} // exclusion -> the reincluded nodes under it
 	if user.placeExcludeAll && len(user.placeWidened) == 0 {
 		out.add(WirePlace{Kind: WirePlaceSystem, ID: HubSystemPersona}, "")
