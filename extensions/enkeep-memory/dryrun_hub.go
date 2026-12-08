@@ -33,7 +33,7 @@ func (a *app) dryRunDaily(ctx context.Context, day string) (string, error) {
 		return "", err
 	}
 	src := &kbsrc.DryRun{Source: a.c.Src}
-	c := a.c.CloneForIsolatedRun(st, src) // the health page shows the curator's own runs, not a trial's
+	c := a.c.CloneForIsolatedRun(st, src)                          // the health page shows the curator's own runs, not a trial's
 	c.UpdateConfig(func(cf *curate.Config) { cf.Mode = "review" }) // proposals only, whatever the real one is set to
 	started := time.Now()
 	run, err := c.RunDaily(ctx, day, true)
