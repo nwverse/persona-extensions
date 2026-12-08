@@ -51,7 +51,7 @@ attrs.pattern_hint：4–12 个字描述这个行为（如「先复述后评判�
 
 ### profile：他陈述的关于他自己的事实
 
-只记第一人称的明确陈述（「我下个月回北京」「我现在带三个人」），不从行为推断。attrs.domain 取一个：identity_location、career、business、relationship_family、health、finance、beliefs_practice、preferences、open_decision；attrs.key 写英文短键（如 current_city、team_role）；attrs.value 写他说的事实。他转述别人的情况不是他的画像。
+只记第一人称的明确陈述（「我下个月搬到另一座城市」「我现在负责一个小组」），不从行为推断。attrs.domain 取一个：identity_location、career、business、relationship_family、health、finance、beliefs_practice、preferences、open_decision；attrs.key 写英文短键（如 current_city、team_role）；attrs.value 写他说的事实。他转述别人的情况不是他的画像。
 
 ## 每条结论的字段
 

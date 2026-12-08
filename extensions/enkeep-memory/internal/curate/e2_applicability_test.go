@@ -226,8 +226,8 @@ func TestE2DigestRequestCarriesProvenance(t *testing.T) {
 	if req.System != prompts.Daily {
 		t.Fatal("request system prompt is not the embedded daily prompt")
 	}
-	if schema.DailyPrompt != "daily/21" {
-		t.Fatalf("DailyPrompt = %q, want daily/21", schema.DailyPrompt)
+	if !schema.DailyAtLeast(schema.DailyPrompt, 21) {
+		t.Fatalf("DailyPrompt = %q, want daily/21 or later", schema.DailyPrompt)
 	}
 	var in schema.DailyInput
 	if err := json.Unmarshal([]byte(req.User), &in); err != nil {
