@@ -438,40 +438,82 @@ func TestUnifiedLineTraceDropReasons(t *testing.T) {
 func TestUnifiedLineLedgerRawPolesWithSemicolonAndStrippedScope(t *testing.T) {
 	ClearPagePoolCache()
 	st := &store.State{Entries: map[string]*entry.Entry{}}
+	poles := []entry.LedgerPole{
+		{When: "清汤", Choice: "先撇浮油；再留半指缝"},
+		{When: "浓汤", Choice: "转最小火；盖严保温"},
+	}
 	extras := []Extra{{
-		LedgerItems: []entry.ResidentLedgerItem{{
-			ID:          "lr-semi-memsrc",
-			Kind:        entry.LedgerKindRule,
-			Scope:       "project:orchard-east",
-			Polarity:    "check",
-			Text:        "炖汤转小火后按汤型处理锅盖",
-			CompactText: "炖汤按汤型控盖",
-			Poles: []entry.LedgerPole{
-				{When: "清汤", Choice: "先撇浮油；再留半指缝"},
-				{When: "浓汤", Choice: "转最小火；盖严保温"},
+		LedgerItems: []entry.ResidentLedgerItem{
+			{
+				ID:             "lr-semi-standing",
+				Kind:           entry.LedgerKindRule,
+				Scope:          "global",
+				Polarity:       "check",
+				Text:           "炖汤转小火后按汤型处理锅盖",
+				CompactText:    "炖汤按汤型控盖",
+				Poles:          poles,
+				Status:         entry.LedgerStatusHard,
+				Origin:         "user_authored",
+				EvidenceCount:  2,
+				LastEvidenceAt: "2026-11-20",
+				UserEdited:     true,
 			},
-			Status:         entry.LedgerStatusHard,
-			Origin:         "user_authored",
-			EvidenceCount:  2,
-			LastEvidenceAt: "2026-11-20",
-			UserEdited:     true,
-		}},
+			{
+				ID:             "lr-semi-scoped",
+				Kind:           entry.LedgerKindRule,
+				Scope:          "project:orchard-east",
+				Polarity:       "check",
+				Text:           "果园育苗期按天气调整棚盖",
+				CompactText:    "育苗期按天气控盖",
+				Poles:          poles,
+				Status:         entry.LedgerStatusHard,
+				Origin:         "user_authored",
+				EvidenceCount:  2,
+				LastEvidenceAt: "2026-11-21",
+				UserEdited:     true,
+			},
+		},
 	}}
 
+	// Global standing rule carries raw structured Poles with embedded semicolons intact.
 	cands, _ := CompileResidentWithOptions(st, extras, MaxResidentBytes, CompileOptions{
 		AsOfDay:     "2026-12-01",
 		UnifiedLine: true,
 	})
-	if len(cands) != 1 {
-		t.Fatalf("expected 1 standing candidate, got %d: %+v", len(cands), cands)
+	if len(cands) != 1 || cands[0].ID != "lr-semi-standing" {
+		t.Fatalf("expected 1 global standing candidate lr-semi-standing, got %d: %+v", len(cands), cands)
 	}
-	got := cands[0].Text
-	if strings.Contains(got, "project:") {
-		t.Fatalf("internal project: scope prefix leaked into memsrc line: %q", got)
+	wantPoles := "清汤时→先撇浮油；再留半指缝；浓汤时→转最小火；盖严保温"
+	if !strings.Contains(cands[0].Text, wantPoles) {
+		t.Fatalf("memsrc standing line missing raw poles with semicolons %q: %q", wantPoles, cands[0].Text)
 	}
-	for _, want := range []string{"orchard-east", "清汤时→先撇浮油；再留半指缝；浓汤时→转最小火；盖严保温"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("memsrc unified line missing %q: %q", want, got)
+
+	// Project-scoped rule stays in on-demand recall, preserves embedded semicolons, and strips internal project: prefix.
+	page, _, err := PageWithContext(context.Background(), st, nil, extras, Params{
+		Limit:         50,
+		ResidentBytes: MaxResidentBytes,
+		AsOfDay:       "2026-12-01",
+		UnifiedLine:   true,
+	})
+	if err != nil {
+		t.Fatalf("PageWithContext unified: %v", err)
+	}
+	var scopedText string
+	for _, e := range page.Entries {
+		if e.ID == "lr-semi-scoped" {
+			scopedText = e.Text
+			break
+		}
+	}
+	if scopedText == "" {
+		t.Fatalf("expected project-scoped recall entry lr-semi-scoped in page, got %+v", page.Entries)
+	}
+	if strings.Contains(scopedText, "project:") {
+		t.Fatalf("internal project: scope prefix leaked into memsrc recall line: %q", scopedText)
+	}
+	for _, want := range []string{"orchard-east", wantPoles} {
+		if !strings.Contains(scopedText, want) {
+			t.Fatalf("memsrc recall line missing %q: %q", want, scopedText)
 		}
 	}
 }

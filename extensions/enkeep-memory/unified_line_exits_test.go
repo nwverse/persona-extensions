@@ -692,17 +692,18 @@ func TestEndToEndPersonFactProjectScopeCarriedAcrossProjectsUnifiedLine(t *testi
 	memsrc.ClearPagePoolCache()
 
 	coreE := &entry.Entry{
-		ID:          "e-core-orchard",
-		Facet:       entry.Workflow,
-		MemoryClass: entry.ClassCoreProfile,
-		Status:      entry.Stable,
-		Origin:      entry.Behavior,
-		Text:        "花房巡检记录统一按公历日期编号",
-		Choice:      "花房巡检记录统一按公历日期编号",
-		Count:       1,
-		First:       "2026-11-18",
-		Last:        "2026-11-18",
-		Scopes:      []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+		ID:             "e-core-orchard",
+		Facet:          entry.Workflow,
+		MemoryClass:    entry.ClassCoreProfile,
+		MemoryClassV06: entry.ClassCoreProfile,
+		Status:         entry.Stable,
+		Origin:         entry.Behavior,
+		Text:           "花房日常记录统一按公历日期编号",
+		Choice:         "花房日常记录统一按公历日期编号",
+		Count:          1,
+		First:          "2026-11-18",
+		Last:           "2026-11-18",
+		Scopes:         []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
 		Evidence: []entry.Evidence{{
 			Source:       entry.SrcAssistant,
 			Ref:          "chats/orchard-alpha-1",
@@ -752,7 +753,7 @@ func TestEndToEndPersonFactProjectScopeCarriedAcrossProjectsUnifiedLine(t *testi
 		Session: otherProjectSession,
 		Now:     "2026-12-01",
 	})
-	if l0Res.Dropped || !strings.Contains(l0Res.Text, "花房巡检记录统一按公历日期编号") {
+	if l0Res.Dropped || !strings.Contains(l0Res.Text, "花房日常记录统一按公历日期编号") {
 		t.Fatalf("expected person-fact entry carried into another project, got %+v", l0Res)
 	}
 	if l0Res.Cite || strings.Contains(l0Res.Text, "〔出自") || strings.Contains(l0Res.Text, "仅限") {
@@ -770,7 +771,7 @@ func TestEndToEndPersonFactProjectScopeCarriedAcrossProjectsUnifiedLine(t *testi
 			Kind:           ledger.KindRule,
 			Scope:          "global",
 			Polarity:       "check",
-			Text:           "花房巡检记录统一按公历日期编号",
+			Text:           "花房日常记录统一按公历日期编号",
 			Status:         ledger.StatusHard,
 			Origin:         "user_authored",
 			ConfirmedBy:    "user",
@@ -829,7 +830,7 @@ func TestEndToEndPersonFactProjectScopeCarriedAcrossProjectsUnifiedLine(t *testi
 	if !foundCoreStanding {
 		t.Fatalf("expected person-fact rule lr-core-orchard standing in another project, entries=%+v", page.Entries)
 	}
-	if !strings.Contains(coreText, "花房巡检记录统一按公历日期编号") {
+	if !strings.Contains(coreText, "花房日常记录统一按公历日期编号") {
 		t.Fatalf("unexpected person-fact standing text: %q", coreText)
 	}
 	if strings.Contains(coreText, "〔出自") || strings.Contains(coreText, "仅限") {
