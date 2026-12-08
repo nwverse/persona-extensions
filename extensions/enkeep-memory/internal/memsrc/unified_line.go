@@ -22,6 +22,8 @@ func mapUnifiedDropReason(reason string) string {
 	switch reason {
 	case exitline.DropOverBudget:
 		return entry.ExitReasonLineOverBudget
+	case exitline.DropEmptyBody:
+		return entry.ExitReasonEmptyBody
 	case string(settle.HideExpired):
 		return entry.ExitReasonApplicabilityExpired
 	case string(settle.HidePlaceMismatch):

@@ -3,6 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -825,5 +831,279 @@ func TestEndToEndPersonFactProjectScopeCarriedAcrossProjectsUnifiedLine(t *testi
 	}
 	if strings.Contains(coreText, "〔出自") || strings.Contains(coreText, "仅限") {
 		t.Fatalf("person-fact standing line must omit citation tail and project restriction: %q", coreText)
+	}
+}
+
+func TestEndToEndMultiMemberPersonFactCarriedAcrossProjectsUnifiedLine(t *testing.T) {
+	t.Setenv(curate.OverviewStandingEnv, "")
+	t.Setenv(overview.ApplicabilityMergeEnv, "")
+	overview.SetExitApplicabilityMerge(overview.ApplicabilityMergeOff)
+	t.Cleanup(func() { overview.SetExitApplicabilityMerge(overview.ApplicabilityMergeOff) })
+	memsrc.ClearPagePoolCache()
+
+	coreMember := &entry.Entry{
+		ID:             "e-mm-core",
+		Facet:          entry.Workflow,
+		MemoryClass:    entry.ClassCoreProfile,
+		MemoryClassV06: entry.ClassCoreProfile,
+		Status:         entry.Stable,
+		Origin:         entry.Behavior,
+		Text:           "果园育苗记录按播种批次编号",
+		Choice:         "果园育苗记录按播种批次编号",
+		Count:          1,
+		First:          "2026-11-18",
+		Last:           "2026-11-18",
+		Scopes:         []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/orchard-mm-1",
+			Day:          "2026-11-18",
+			Workspace:    "orchard-alpha",
+			SessionClass: entry.SessionDirectHuman,
+			Role:         "user",
+			N:            1,
+		}},
+	}
+	plainMemberA := &entry.Entry{
+		ID:     "e-mm-plain-a",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Text:   "果园育苗记录按播种批次编号",
+		Choice: "果园育苗记录按播种批次编号",
+		Count:  1,
+		First:  "2026-11-19",
+		Last:   "2026-11-19",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/orchard-mm-2",
+			Day:          "2026-11-19",
+			Workspace:    "orchard-alpha",
+			SessionClass: entry.SessionDirectHuman,
+			Role:         "user",
+			N:            1,
+		}},
+	}
+	// Identical to coreMember except without MemoryClass=ClassCoreProfile (negative control).
+	plainMemberB := &entry.Entry{
+		ID:     "e-mm-plain-b",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Text:   "果园施肥记录按园区编号",
+		Choice: "果园施肥记录按园区编号",
+		Count:  1,
+		First:  "2026-11-18",
+		Last:   "2026-11-18",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/orchard-mm-3",
+			Day:          "2026-11-18",
+			Workspace:    "orchard-alpha",
+			SessionClass: entry.SessionDirectHuman,
+			Role:         "user",
+			N:            1,
+		}},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{
+		coreMember.ID:   coreMember,
+		plainMemberA.ID: plainMemberA,
+		plainMemberB.ID: plainMemberB,
+	}}
+
+	ovH, err := overview.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("overview.Open: %v", err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:mm-person"] = &overview.Pattern{
+			ID:           "ov:mm-person",
+			Facet:        string(entry.Workflow),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "温室灌溉管线每周检查一次接口",
+			EvidenceIDs:  []string{plainMemberA.ID, coreMember.ID},
+			ScenesCount:  2,
+			SourcesCount: 2,
+			LastEvidence: "2026-11-19",
+		}
+		s.Patterns["ov:mm-plain"] = &overview.Pattern{
+			ID:           "ov:mm-plain",
+			Facet:        string(entry.Workflow),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "果园工具箱每月清点一次备件",
+			EvidenceIDs:  []string{plainMemberA.ID, plainMemberB.ID},
+			ScenesCount:  2,
+			SourcesCount: 2,
+			LastEvidence: "2026-11-19",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ovH.Update: %v", err)
+	}
+
+	pt := &portrait.Portrait{
+		Version:     portrait.CurrentVersion,
+		GeneratedAt: "2026-12-01T00:00:00Z",
+		DataThrough: "2026-11-30",
+		Sections: []portrait.DimensionSection{{
+			Dimension: entry.PortraitDimIdentityStage,
+			Group:     portrait.GroupGeneral,
+			Claims: []portrait.PortraitClaim{
+				{
+					ID:          "pc-mm-with-person",
+					Dimension:   entry.PortraitDimIdentityStage,
+					Text:        "果园育苗记录按播种批次编号",
+					Status:      entry.PortraitStatusConfirmed,
+					SourceKind:  portrait.SourceSelfStatement,
+					Confidence:  portrait.ConfidenceHigh,
+					EvidenceIDs: []string{plainMemberA.ID, coreMember.ID},
+					UpdatedAt:   "2026-11-19",
+				},
+				{
+					ID:          "pc-mm-without-person",
+					Dimension:   entry.PortraitDimIdentityStage,
+					Text:        "果园施肥记录按园区编号",
+					Status:      entry.PortraitStatusConfirmed,
+					SourceKind:  portrait.SourceSelfStatement,
+					Confidence:  portrait.ConfidenceHigh,
+					EvidenceIDs: []string{plainMemberA.ID, plainMemberB.ID},
+					UpdatedAt:   "2026-11-19",
+				},
+			},
+		}},
+	}
+
+	otherProjectSession := &settle.SessionFacts{
+		Place: settle.Place{System: settle.SystemPersona, Project: "library-gamma"},
+		Actor: settle.ActorWorker,
+		Now:   "2026-12-01",
+	}
+
+	a := &app{ov: ovH, portraitSnap: pt}
+	extras := a.buildExtrasWithUnifiedLine(st, false, "2026-12-01", true)
+	page, _, err := memsrc.PageWithContext(context.Background(), st, nil, extras, memsrc.Params{
+		Limit:              100,
+		ResidentBytes:      memsrc.MaxResidentBytes,
+		AsOfDay:            "2026-12-01",
+		UnifiedLine:        true,
+		UnifiedLineSession: otherProjectSession,
+	})
+	if err != nil {
+		t.Fatalf("PageWithContext multi-member person-fact: %v", err)
+	}
+
+	var portraitText, overviewText string
+	for _, e := range page.Entries {
+		if e.ID == "pc-mm-with-person" && e.Standing {
+			portraitText = e.Text
+		}
+		if e.ID == "ov:pattern:mm-person" && e.Standing {
+			overviewText = e.Text
+		}
+		if e.ID == "pc-mm-without-person" || e.ID == "ov:pattern:mm-plain" ||
+			strings.Contains(e.Text, "果园施肥记录按园区编号") || strings.Contains(e.Text, "果园工具箱每月清点一次备件") {
+			t.Fatalf("multi-member item without any person-fact member must be hidden in another project, got %+v", e)
+		}
+	}
+	if portraitText == "" {
+		t.Fatalf("expected multi-member portrait claim pc-mm-with-person standing in another project, entries=%+v", page.Entries)
+	}
+	if strings.Contains(portraitText, "〔出自") || strings.Contains(portraitText, "仅限") {
+		t.Fatalf("multi-member portrait person-fact line must omit citation tail and project restriction: %q", portraitText)
+	}
+	if overviewText == "" {
+		t.Fatalf("expected multi-member overview pattern ov:pattern:mm-person standing in another project, entries=%+v", page.Entries)
+	}
+	if strings.Contains(overviewText, "〔出自") || strings.Contains(overviewText, "仅限") {
+		t.Fatalf("multi-member overview person-fact line must omit citation tail and project restriction: %q", overviewText)
+	}
+
+	// Verify the negative controls are explicitly traced as Excluded / ExitReasonPlaceMismatch.
+	_, traces := memsrc.CompileResidentWithOptions(st, extras, memsrc.MaxResidentBytes, memsrc.CompileOptions{
+		AsOfDay:     "2026-12-01",
+		UnifiedLine: true,
+		UnifiedLineOptions: &exitline.Options{
+			Now:     "2026-12-01",
+			Session: otherProjectSession,
+		},
+	})
+	traceByID := make(map[string]entry.ExitTraceItem, len(traces))
+	for _, tr := range traces {
+		traceByID[tr.ID] = tr
+	}
+	for _, hiddenID := range []string{"pc-mm-without-person", "ov:pattern:mm-plain"} {
+		tr, ok := traceByID[hiddenID]
+		if !ok || tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != entry.ExitReasonPlaceMismatch {
+			t.Fatalf("expected %s traced as Excluded/%q, got ok=%v tr=%+v", hiddenID, entry.ExitReasonPlaceMismatch, ok, tr)
+		}
+	}
+}
+
+func TestExitReasonLabelsCoverAllEnumConstants(t *testing.T) {
+	dir := filepath.Join("internal", "entry")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", dir, err)
+	}
+	fset := token.NewFileSet()
+	found := make(map[string]string)
+	for _, de := range entries {
+		name := de.Name()
+		if de.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			t.Fatalf("ParseFile(%s): %v", name, err)
+		}
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for i, ident := range vs.Names {
+					if !strings.HasPrefix(ident.Name, "ExitReason") || i >= len(vs.Values) {
+						continue
+					}
+					lit, ok := vs.Values[i].(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						t.Fatalf("constant %s must be a string literal", ident.Name)
+					}
+					val, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatalf("Unquote(%s): %v", ident.Name, err)
+					}
+					found[ident.Name] = val
+				}
+			}
+		}
+	}
+	if len(found) < 16 {
+		t.Fatalf("expected at least 16 entry.ExitReason* constants discovered from AST, got %d: %+v", len(found), found)
+	}
+
+	zhTr := tr{en: false}
+	enTr := tr{en: true}
+	for constName, val := range found {
+		zh := strings.TrimSpace(zhTr.exitReasonLabel(val))
+		en := strings.TrimSpace(enTr.exitReasonLabel(val))
+		if zh == "" || zh == "—" || zh == val {
+			t.Fatalf("%s (%q) missing Chinese label in l10n.exitReasonLabel: got %q", constName, val, zh)
+		}
+		if en == "" || en == "—" || en == val {
+			t.Fatalf("%s (%q) missing English label in l10n.exitReasonLabel: got %q", constName, val, en)
+		}
+		if zh == en {
+			t.Fatalf("%s (%q) Chinese and English labels must differ: %q", constName, val, zh)
+		}
 	}
 }

@@ -420,6 +420,7 @@ func TestUnifiedLineTraceDropReasons(t *testing.T) {
 	// 3. Verify every exitline/settle drop reason maps cleanly into entry.ExitReason*.
 	reasonMap := map[string]string{
 		exitline.DropOverBudget:           entry.ExitReasonLineOverBudget,
+		exitline.DropEmptyBody:            entry.ExitReasonEmptyBody,
 		string(settle.HideExpired):        entry.ExitReasonApplicabilityExpired,
 		string(settle.HidePlaceMismatch):  entry.ExitReasonPlaceMismatch,
 		string(settle.HidePlaceCorrected): entry.ExitReasonPlaceCorrected,

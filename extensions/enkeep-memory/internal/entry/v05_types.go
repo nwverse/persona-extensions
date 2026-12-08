@@ -547,6 +547,7 @@ const (
 
 	ExitReasonBudgetFull           = "budget_full"
 	ExitReasonLineOverBudget       = "line_over_budget"
+	ExitReasonEmptyBody            = "empty_body"
 	ExitReasonSensitiveSceneGated  = "sensitive_scene_gated"
 	ExitReasonOpsRunbookRecallOnly = "ops_runbook_recall_only"
 	ExitReasonDemotedByCounter     = "demoted_by_counter"
