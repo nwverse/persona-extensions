@@ -263,6 +263,7 @@ func TestManifestDefaults(t *testing.T) {
 		"focus_people_limit":           float64(d.FocusPeopleLimit),
 		"people_portrait_dual_channel": d.PeoplePortraitDualChannel,
 		"standing_auto_promote":        d.StandingAutoPromote,
+		"wire_applicability":           d.WireApplicability,
 	}
 	if d.StandingAutoPromote != "shadow" {
 		t.Errorf("standing_auto_promote default %q, want shadow (I-3)", d.StandingAutoPromote)

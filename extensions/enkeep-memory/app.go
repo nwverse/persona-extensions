@@ -53,6 +53,8 @@ type app struct {
 	source       kbsrc.Source // tests can inject a source before init; production uses the hub
 	hubAPI       hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
 	hubLoc       *time.Location
+	hubBuild     int64    // hub build number reported at initialize (read-only, memory-only)
+	hubCaps      []string // hub capabilities reported at initialize (read-only, memory-only)
 	rt           string // the assistant's runtime, cached (page_v4.go)
 	rtAt         time.Time
 	exitDir      string             // where the exit files are when not in the store's directory (the page subcommand)
@@ -202,6 +204,8 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		a.hubLoc = hl
 	}
 	a.member = in.Hub.Role == "member"
+	a.hubBuild = in.Hub.Build
+	a.hubCaps = slices.Clone(in.Hub.Capabilities)
 	// The knowledge base, and the user's Persona conversations (assistant.read; without the grant they are left out).
 	// The hub's other sources (agent sessions, cards, to-dos, "about me", memory) over its HTTP API with the
 	// extension's token; without one, none of them, each noted on the sources card.
@@ -535,6 +539,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	settleV2Changed := old.SettleV2 != cfg.SettleV2
 	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
 	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
+	wireApplicabilityChanged := old.WireApplicability != cfg.WireApplicability
 	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
 		!slices.Equal(old.ModelPrimary, cfg.ModelPrimary) ||
 		old.ModelLong != cfg.ModelLong ||
@@ -557,6 +562,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.ApplicabilityMerge = cfg.ApplicabilityMerge
 		cf.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
 		cf.SelfcardAtlas = cfg.SelfcardAtlas
+		cf.WireApplicability = cfg.WireApplicability
 		cf.ModelRoute = cfg.ModelRoute
 		cf.ModelPrimary = nextPrimary
 		cf.ModelLong = cfg.ModelLong
@@ -596,7 +602,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		}
 	}
 	a.mu.Unlock()
-	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged {
+	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged || wireApplicabilityChanged {
 		a.invalidateMemoryCaches()
 	}
 	if modelRouteChanged {
@@ -628,6 +634,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if selfcardAtlasChanged {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
+	}
+	if wireApplicabilityChanged {
+		log.Printf("enkeep-memory: wire_applicability is now %t", cfg.WireApplicabilityOn())
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")

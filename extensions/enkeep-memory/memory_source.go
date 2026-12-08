@@ -725,6 +725,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	p.AsOfDay = asOfDay
 	p.StandingProfile = a.standingProfile()
+	p.WireApplicability = a.wireApplicabilityEnabled()
 	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
 	p.ExtrasGen = extrasGen
 	if ctx != nil {
@@ -764,12 +765,13 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		return
 	}
 	_, _, _ = memsrc.HubPageWith(eff, snap.Profile, extras, memsrc.Params{
-		Contribution:    memorySourceID,
-		Limit:           1,
-		ResidentBytes:   residentBytes,
-		AsOfDay:         asOfDay,
-		ExtrasGen:       extrasGen,
-		StandingProfile: a.standingProfile(),
+		Contribution:      memorySourceID,
+		Limit:             1,
+		ResidentBytes:     residentBytes,
+		AsOfDay:           asOfDay,
+		ExtrasGen:         extrasGen,
+		StandingProfile:   a.standingProfile(),
+		WireApplicability: a.wireApplicabilityEnabled(),
 	})
 }
 
@@ -875,6 +877,15 @@ func (a *app) selfcardAtlasEnabled() bool {
 		return false
 	}
 	return a.cfg().SelfcardAtlasOn()
+}
+
+// wireApplicabilityEnabled resolves the wire_applicability switch through the
+// synchronized config accessor, returning false when nil or unset.
+func (a *app) wireApplicabilityEnabled() bool {
+	if a == nil || a.c == nil {
+		return false
+	}
+	return a.cfg().WireApplicabilityOn()
 }
 
 // w2SlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only

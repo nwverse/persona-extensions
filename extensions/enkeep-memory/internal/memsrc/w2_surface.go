@@ -496,6 +496,17 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 		return len(view.promotedIDs) > 0 && view.promotedIDs[id]
 	}
 
+	var wireOpts WireFoldOptions
+	if p.WireApplicability {
+		asOfDay, _ := resolveAsOf(p.AsOfDay)
+		wireOpts = WireFoldOptions{
+			Now:                 asOfDay,
+			HubReincluded:       p.WireHubReincluded,
+			ExpectedHubSystemID: p.WireSystemID,
+			BaseContext:         p.WireContext,
+		}
+	}
+
 	if from == nil || from.S {
 		startStand := 0
 		if from != nil {
@@ -507,7 +518,20 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 					return Result{}, Counts{}, err
 				}
 			}
-			if !emit(entryOf(st, w2Items[i]), w2Items[i].key()) {
+			it := w2Items[i]
+			ent := entryOf(st, it)
+			if p.WireApplicability {
+				var direct *entry.Entry
+				if st != nil {
+					direct = st.Entries[ent.ID]
+				}
+				var keep bool
+				ent, keep = attachWireApplicability(st, ent, direct, it.backingIDs, wireOpts, p.WireAudit)
+				if !keep {
+					continue
+				}
+			}
+			if !emit(ent, it.key()) {
 				goto done
 			}
 		}
@@ -521,7 +545,19 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 			if skipBase(ci.id()) {
 				continue
 			}
-			if !emit(entryOfCompact(st, ci), ci.key()) {
+			ent := entryOfCompact(st, ci)
+			if p.WireApplicability {
+				var backingIDs []string
+				if ci.cx != nil {
+					backingIDs = ci.cx.backingIDs
+				}
+				var keep bool
+				ent, keep = attachWireApplicability(st, ent, ci.e, backingIDs, wireOpts, p.WireAudit)
+				if !keep {
+					continue
+				}
+			}
+			if !emit(ent, ci.key()) {
 				goto done
 			}
 		}
@@ -537,7 +573,19 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 			if skipBase(ci.id()) {
 				continue
 			}
-			if !emit(entryOfCompact(st, ci), ci.key()) {
+			ent := entryOfCompact(st, ci)
+			if p.WireApplicability {
+				var backingIDs []string
+				if ci.cx != nil {
+					backingIDs = ci.cx.backingIDs
+				}
+				var keep bool
+				ent, keep = attachWireApplicability(st, ent, ci.e, backingIDs, wireOpts, p.WireAudit)
+				if !keep {
+					continue
+				}
+			}
+			if !emit(ent, ci.key()) {
 				goto done
 			}
 		}
