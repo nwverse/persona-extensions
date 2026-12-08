@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	xnorm "golang.org/x/text/unicode/norm"
@@ -21,19 +22,23 @@ import (
 // computed at read time per group instead of being merged into one entry-level
 // value. It holds only pure data operations: types, normalization, the
 // canonical key and group id, the sighting digest, applying one observation
-// (the same function replays the event-log patch), forgetting one unit, and
-// merging two stores. Nothing here is wired into the curator yet; the
-// Entry.Claims field, the event-log patch fields and every caller belong to a
-// later change.
+// (the same function replays the event-log patch), forgetting one unit or one
+// day of a unit, and merging two stores. Nothing here is wired into the curator
+// yet; the Entry.Claims field, the event-log patch fields and every caller
+// belong to a later change.
 //
 // Layout (two layers per group):
-//   - p, the coordinate layer: distinct evidence coordinates with line counts
-//     and first/last days. Readings only ever look at p, and p always stays on
-//     the entry.
-//   - u, the unit layer: one record per unit (Evidence.Ref) with its sighting
-//     count and the coordinates it touched. Only forgetting and counting use it;
-//     a later version may move it out of the state file (Claims.UX) without
-//     changing any reading.
+//   - p, the coordinate layer: the distinct evidence coordinates, sorted.
+//   - u, the unit layer: one record per unit (Evidence.Ref) holding, for each
+//     coordinate the unit touched, the set of days it was seen there, and the
+//     set of days a sighting carried the change mark.
+//
+// Every write is a set insertion, so writes are idempotent and commute: the
+// same sighting applied twice, a batch applied in any order, and a merge with
+// itself all give the same bytes. Counts and days are derived from the sets:
+// a group's sightings are its truncated legacy count plus its distinct
+// (unit, day) pairs, and first and last days come from the day sets. The
+// readings need those days, so the unit layer always stays on the entry.
 
 // Claims format constants.
 const (
@@ -77,7 +82,9 @@ const (
 	// key value was out of its domain (see ClaimsSeenRejected).
 	ClaimsUnreadableRejected = "key_rejected"
 	// ClaimsUnreadableGroups: the groups are not in strict id order, repeat an
-	// id, or carry an id that is not the hash of their key.
+	// id, or a group fails the integrity check (claimGroupWellFormed: a key
+	// outside its domain or not hashing to the id, unsorted or orphan
+	// coordinates, a day set not in its unique form, ...). Nothing is repaired.
 	ClaimsUnreadableGroups = "groups_corrupt"
 )
 
@@ -100,36 +107,31 @@ var ErrClaimsNil = errors.New("claims: nil store")
 // does not know: it is never rewritten.
 var ErrClaimsVersion = errors.New("claims: store version not supported")
 
-// ErrClaimUnitsExternal is returned when an operation needs the unit layer
-// while it lives outside the state file (Claims.UX set and not loaded).
-var ErrClaimUnitsExternal = errors.New("claims: unit layer is externalized and not loaded")
-
 // Claims is the per-entry group store.
 type Claims struct {
 	V    int          `json:"v"`
 	Seen string       `json:"seen"`
 	G    []ClaimGroup `json:"g"`
-	// UX is reserved for the address of an externalized unit layer. v1 never
-	// writes it.
-	UX string `json:"ux,omitempty"`
 }
 
 // ClaimGroup is every sighting said the same way.
 type ClaimGroup struct {
 	ID string   `json:"id"`
 	K  ClaimKey `json:"k"`
-	// SN holds the original spelling of each K.Sc name (first seen), parallel
-	// to K.Sc; empty for a global. Omitted when every name equals its key form.
+	// SN holds the original spelling of each K.Sc name, parallel to K.Sc;
+	// empty for a global. Omitted when every name equals its key form. SN, Sit
+	// and Exc are the opening texts: of all sightings, the one whose texts sort
+	// first bytewise (so they do not depend on the order of writes).
 	SN  []string     `json:"sn,omitempty"`
 	Sit string       `json:"sit,omitempty"`
 	Exc string       `json:"exc,omitempty"`
 	P   []ClaimCoord `json:"p"`
 	U   []ClaimUnit  `json:"u"`
-	// Cg is the earliest unit Cg (derived; recomputed on forget).
-	Cg string `json:"cg,omitempty"`
 	// Tr counts legacy sightings truncated before the freeze (no unit known).
+	// It is written once by the freeze; a merge keeps the larger value.
 	Tr int `json:"tr,omitempty"`
-	// Dg marks a legacy group that lost a unit to forgetting.
+	// Dg marks a legacy group that lost a sighting to forgetting. It only
+	// ever turns on.
 	Dg bool `json:"dg,omitempty"`
 }
 
@@ -161,8 +163,8 @@ type ClaimKey struct {
 	C  string       `json:"c,omitempty"`
 }
 
-// ClaimCoord is one distinct evidence coordinate of a group. The fields up to
-// Era form the coordinate key; A, Z and L are its aggregates.
+// ClaimCoord is one distinct evidence coordinate of a group. A group's
+// coordinates are sorted by claimCoordSortKey.
 type ClaimCoord struct {
 	S   string `json:"s,omitempty"`
 	RK  string `json:"rk,omitempty"`
@@ -173,24 +175,28 @@ type ClaimCoord struct {
 	Au  string `json:"au,omitempty"`
 	Ro  string `json:"ro,omitempty"`
 	Era string `json:"era,omitempty"`
-	A   string `json:"a,omitempty"`
-	Z   string `json:"z,omitempty"`
-	L   int    `json:"l,omitempty"`
 }
 
 // ClaimUnit is one unit's share of a group.
 type ClaimUnit struct {
 	R string `json:"r"`
-	O int    `json:"o"`
-	// X lists [coordinate index, line count] pairs, ascending by index.
-	X  [][2]int `json:"x"`
-	A  string   `json:"a,omitempty"`
-	Z  string   `json:"z,omitempty"`
-	Cg string   `json:"cg,omitempty"`
+	// X lists, ascending by coordinate index, the days the unit was seen at
+	// each coordinate it touched (never empty).
+	X []ClaimUnitCoord `json:"x"`
+	// C is the day set of the unit's sightings that carried the change mark
+	// (a subset of the unit's days).
+	C string `json:"c,omitempty"`
+}
+
+// ClaimUnitCoord is one coordinate a unit touched and its day set.
+type ClaimUnitCoord struct {
+	I int    `json:"i"`
+	D string `json:"d"`
 }
 
 // ClaimObs is one sighting, and also the event-log increment that replays it.
-// K, SN, Sit and Exc are present only when the sighting opens its group.
+// K, SN, Sit and Exc are present when the sighting opens its group or its
+// texts become the group's opening texts.
 type ClaimObs struct {
 	G    string       `json:"g"`
 	K    *ClaimKey    `json:"k,omitempty"`
@@ -201,35 +207,6 @@ type ClaimObs struct {
 	Day  string       `json:"day"`
 	Cg   string       `json:"cg,omitempty"`
 	Rows []ClaimCoord `json:"rows"`
-}
-
-// ClaimUnitStore loads and stores the unit layer. The inline implementation
-// keeps it in Claims.G[].U; an externalized implementation can resolve
-// Claims.UX. Readings never need it: they use the coordinate layer only.
-type ClaimUnitStore interface {
-	// LoadUnits makes every group's U present in memory.
-	LoadUnits(c *Claims) error
-	// StoreUnits prepares c for persisting (inline: nothing to do).
-	StoreUnits(c *Claims) error
-}
-
-// InlineClaimUnits is the v1 unit store: units live inline.
-type InlineClaimUnits struct{}
-
-// LoadUnits implements ClaimUnitStore.
-func (InlineClaimUnits) LoadUnits(c *Claims) error {
-	if c != nil && c.UX != "" {
-		return ErrClaimUnitsExternal
-	}
-	return nil
-}
-
-// StoreUnits implements ClaimUnitStore.
-func (InlineClaimUnits) StoreUnits(c *Claims) error {
-	if c != nil && c.UX != "" {
-		return ErrClaimUnitsExternal
-	}
-	return nil
 }
 
 // NewClaims returns an empty v1 store.
@@ -304,15 +281,28 @@ func (c *Claims) ReadableFor(ev []Evidence) (bool, string) {
 	if c.Seen != ClaimsSeenDigest(ev) {
 		return false, ClaimsUnreadableSeen
 	}
-	for i, g := range c.G {
-		if i > 0 && c.G[i-1].ID >= g.ID {
-			return false, ClaimsUnreadableGroups
-		}
-		if g.ID != ClaimGroupID(g.K) {
-			return false, ClaimsUnreadableGroups
-		}
+	if !c.GroupsWellFormed() {
+		return false, ClaimsUnreadableGroups
 	}
 	return true, ""
+}
+
+// GroupsWellFormed reports whether every group passes the integrity check and
+// the groups are in strict id order (the group part of ReadableFor, for a
+// store read without its entry's evidence).
+func (c *Claims) GroupsWellFormed() bool {
+	if c == nil {
+		return false
+	}
+	for i, g := range c.G {
+		if i > 0 && c.G[i-1].ID >= g.ID {
+			return false
+		}
+		if !claimGroupWellFormed(g) {
+			return false
+		}
+	}
+	return true
 }
 
 // Reject marks the store after a refused sighting. The mark is sticky:
@@ -522,7 +512,7 @@ func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string, error) {
 }
 
 // CanonicalClaimKey is the canonical JSON of a normalized key, written by hand
-// so that no library's escaping choices reach the id (design 68 2.2): fields
+// so that no library's escaping choices reach the id: fields
 // in canonical order, empty values omitted, no white space; strings escaped
 // by writeClaimString.
 func CanonicalClaimKey(k ClaimKey) []byte {
@@ -612,7 +602,7 @@ func CanonicalClaimKey(k ClaimKey) []byte {
 	return b.Bytes()
 }
 
-// writeClaimString writes one JSON string by the escape table of design 68
+// writeClaimString writes one JSON string by the escape table below
 // 2.2: '"', '\\', newline, carriage return, tab, backspace and form feed as
 // short escapes; every other U+0000-U+001F as \u00xx in lower-case hex;
 // U+2028 and U+2029 as \u2028 and \u2029; a byte that is not valid UTF-8 as
@@ -676,24 +666,223 @@ func cleanClaimCoord(c ClaimCoord) ClaimCoord {
 	}
 }
 
-// coordKey drops the aggregates of a coordinate.
-func coordKey(c ClaimCoord) ClaimCoord {
-	c.A, c.Z, c.L = "", "", 0
-	return c
+// claimCoordSortKey orders a group's coordinates.
+func claimCoordSortKey(c ClaimCoord) string {
+	return strings.Join([]string{c.S, c.RK, c.T, c.Sp, c.Ws, c.Cls, c.Au, c.Ro, c.Era}, "\x1f")
+}
+
+// --- Day sets ---
+//
+// A day set is written "<first day>:<runs>": the first day as YYYY-MM-DD and
+// the days as runs of offsets from it, "a" for one day and "a-b" (a < b) for
+// consecutive days, comma separated. The form is unique: the first run starts
+// at 0, runs are ascending, and two runs are at least one day apart (touching
+// runs are merged). The empty set is "". Example: 2026-12-01, 12-02, 12-03 and
+// 12-06 are "2026-12-01:0-2,5".
+
+const claimDayLayout = "2006-01-02"
+
+// claimDayNum is the day number (days since 1970-01-01) of a calendar day;
+// ok is false for anything that is not a valid YYYY-MM-DD.
+func claimDayNum(s string) (int, bool) {
+	if len(s) != 10 {
+		return 0, false
+	}
+	t, err := time.Parse(claimDayLayout, s)
+	if err != nil || t.Format(claimDayLayout) != s {
+		return 0, false
+	}
+	return int(t.Unix() / 86400), true
+}
+
+func claimDayOf(n int) string {
+	return time.Unix(int64(n)*86400, 0).UTC().Format(claimDayLayout)
+}
+
+// claimMaxDayNum is 9999-12-31, the last day a day set may hold.
+var claimMaxDayNum, _ = claimDayNum("9999-12-31")
+
+// claimDays is a day set as sorted, disjoint, non-touching runs of day numbers.
+type claimDays [][2]int
+
+func (d claimDays) normalize() claimDays {
+	if len(d) == 0 {
+		return nil
+	}
+	in := append(claimDays(nil), d...)
+	sort.Slice(in, func(i, j int) bool { return in[i][0] < in[j][0] })
+	out := claimDays{in[0]}
+	for _, r := range in[1:] {
+		last := &out[len(out)-1]
+		if r[0] <= last[1]+1 {
+			if r[1] > last[1] {
+				last[1] = r[1]
+			}
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func (d claimDays) add(day int) claimDays { return append(d, [2]int{day, day}).normalize() }
+
+func (d claimDays) union(e claimDays) claimDays { return append(append(claimDays(nil), d...), e...).normalize() }
+
+func (d claimDays) remove(day int) claimDays {
+	var out claimDays
+	for _, r := range d {
+		switch {
+		case day < r[0] || day > r[1]:
+			out = append(out, r)
+		default:
+			if r[0] < day {
+				out = append(out, [2]int{r[0], day - 1})
+			}
+			if day < r[1] {
+				out = append(out, [2]int{day + 1, r[1]})
+			}
+		}
+	}
+	return out
+}
+
+func (d claimDays) has(day int) bool {
+	for _, r := range d {
+		if r[0] <= day && day <= r[1] {
+			return true
+		}
+	}
+	return false
+}
+
+func (d claimDays) count() int {
+	n := 0
+	for _, r := range d {
+		n += r[1] - r[0] + 1
+	}
+	return n
+}
+
+// subsetOf reports whether every day of d is in e.
+func (d claimDays) subsetOf(e claimDays) bool {
+	for _, r := range d {
+		ok := false
+		for _, q := range e {
+			if q[0] <= r[0] && r[1] <= q[1] {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (d claimDays) encode() string {
+	if len(d) == 0 {
+		return ""
+	}
+	base := d[0][0]
+	var b strings.Builder
+	b.WriteString(claimDayOf(base))
+	b.WriteByte(':')
+	for i, r := range d {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(r[0] - base))
+		if r[1] > r[0] {
+			b.WriteByte('-')
+			b.WriteString(strconv.Itoa(r[1] - base))
+		}
+	}
+	return b.String()
+}
+
+// claimOffset parses one canonical offset: decimal digits, no sign and no
+// leading zero (except "0").
+func claimOffset(s string) (int, bool) {
+	if s == "" || len(s) > 7 || (len(s) > 1 && s[0] == '0') {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	return n, true
+}
+
+// decodeClaimDays parses a day set in its unique form only: anything else
+// (a first run not at 0, unsorted, overlapping or touching runs, a run "a-a",
+// a non-calendar first day, a day past 9999-12-31) is refused, never repaired.
+func decodeClaimDays(s string) (claimDays, bool) {
+	if s == "" {
+		return nil, true
+	}
+	head, tail, ok := strings.Cut(s, ":")
+	if !ok || tail == "" {
+		return nil, false
+	}
+	base, ok := claimDayNum(head)
+	if !ok {
+		return nil, false
+	}
+	var out claimDays
+	prevEnd := -2
+	for i, run := range strings.Split(tail, ",") {
+		a, b := run, ""
+		ranged := false
+		if x, y, cut := strings.Cut(run, "-"); cut {
+			a, b, ranged = x, y, true
+		}
+		lo, ok := claimOffset(a)
+		if !ok {
+			return nil, false
+		}
+		hi := lo
+		if ranged {
+			if hi, ok = claimOffset(b); !ok || hi <= lo {
+				return nil, false
+			}
+		}
+		if (i == 0 && lo != 0) || (i > 0 && lo <= prevEnd+1) {
+			return nil, false
+		}
+		if base+hi > claimMaxDayNum {
+			return nil, false
+		}
+		out = append(out, [2]int{base + lo, base + hi})
+		prevEnd = hi
+	}
+	return out, true
+}
+
+// mustClaimDays decodes a day set a write path relies on; a malformed one
+// reads as empty (ReadableFor refuses such a store before any reading).
+func mustClaimDays(s string) claimDays {
+	d, _ := decodeClaimDays(s)
+	return d
 }
 
 // NewClaimObs builds one sighting from a raw key, the situation and exception
 // texts, the unit, the day, whether a line carried the change mark, and the
 // coordinates of its evidence lines (one per line; RK and T are filled here).
-// The key's condition digest is computed from sit and exc.
+// The key's condition digest is computed from sit and exc. The day must be a
+// calendar day (a date-time is cut to its date).
 func NewClaimObs(raw ClaimKey, sit, exc, unit, day string, chg bool, rows []ClaimCoord) (ClaimObs, error) {
 	unit = strings.TrimSpace(unit)
 	day = claimDay(day)
 	if unit == "" {
 		return ClaimObs{}, errors.New("claims: observation without a unit")
 	}
-	if day == "" {
-		return ClaimObs{}, errors.New("claims: observation without a day")
+	if _, ok := claimDayNum(day); !ok {
+		return ClaimObs{}, errors.New("claims: observation day is not a calendar day")
 	}
 	if len(rows) == 0 {
 		return ClaimObs{}, errors.New("claims: observation without evidence lines")
@@ -732,44 +921,78 @@ func (c *Claims) Group(id string) *ClaimGroup {
 	return nil
 }
 
-// Sightings is the group's sighting count: unit sightings plus truncated ones.
+// unitDays is the union of a unit's day sets.
+func unitDays(u ClaimUnit) claimDays {
+	var d claimDays
+	for _, x := range u.X {
+		d = d.union(mustClaimDays(x.D))
+	}
+	return d
+}
+
+// Sightings is the group's sighting count: the truncated legacy sightings plus
+// the distinct (unit, day) pairs. Every count of sightings goes through it.
 func (g *ClaimGroup) Sightings() int {
 	n := g.Tr
 	for _, u := range g.U {
-		n += u.O
+		n += unitDays(u).count()
 	}
 	return n
 }
 
-// Lines is the group's evidence line count.
-func (g *ClaimGroup) Lines() int {
-	n := 0
-	for _, p := range g.P {
-		n += p.L
+// groupDays is the union of every unit's days.
+func (g *ClaimGroup) groupDays() claimDays {
+	var d claimDays
+	for _, u := range g.U {
+		d = d.union(unitDays(u))
 	}
-	return n
+	return d
 }
 
-// LastDay is the latest coordinate day of the group ("" when it has none).
+// LastDay is the latest day the group was seen ("" when it has none).
 func (g *ClaimGroup) LastDay() string {
-	z := ""
-	for _, p := range g.P {
-		if p.Z > z {
-			z = p.Z
-		}
+	d := g.groupDays()
+	if len(d) == 0 {
+		return ""
 	}
-	return z
+	return claimDayOf(d[len(d)-1][1])
 }
 
-// FirstDay is the earliest coordinate day of the group ("" when it has none).
+// FirstDay is the earliest day the group was seen ("" when it has none).
 func (g *ClaimGroup) FirstDay() string {
-	a := ""
-	for _, p := range g.P {
-		if p.A != "" && (a == "" || p.A < a) {
-			a = p.A
+	d := g.groupDays()
+	if len(d) == 0 {
+		return ""
+	}
+	return claimDayOf(d[0][0])
+}
+
+// CoordDays are the first and last days coordinate i was seen ("" when none).
+func (g *ClaimGroup) CoordDays(i int) (string, string) {
+	var d claimDays
+	for _, u := range g.U {
+		for _, x := range u.X {
+			if x.I == i {
+				d = d.union(mustClaimDays(x.D))
+			}
 		}
 	}
-	return a
+	if len(d) == 0 {
+		return "", ""
+	}
+	return claimDayOf(d[0][0]), claimDayOf(d[len(d)-1][1])
+}
+
+// ChangeDay is the earliest day a sighting of the group carried the change
+// mark ("" when none did).
+func (g *ClaimGroup) ChangeDay() string {
+	best := ""
+	for _, u := range g.U {
+		if d := mustClaimDays(u.C); len(d) > 0 {
+			best = minDay(best, claimDayOf(d[0][0]))
+		}
+	}
+	return best
 }
 
 func minDay(a, b string) string {
@@ -784,25 +1007,107 @@ func minDay(a, b string) string {
 	return a
 }
 
-func maxDay(a, b string) string {
-	if b > a {
-		return b
-	}
-	return a
+// claimOpenLess reports whether opening texts a sort before b (situation,
+// exception, then the joined names).
+func claimOpenLess(aSN []string, aSit, aExc string, bSN []string, bSit, bExc string) bool {
+	ka := aSit + "\x1f" + aExc + "\x1f" + strings.Join(aSN, "\x1e")
+	kb := bSit + "\x1f" + bExc + "\x1f" + strings.Join(bSN, "\x1e")
+	return ka < kb
 }
 
-// Observe applies one sighting and returns the patch that replays it: the
-// opening fields are dropped when the group already exists.
-//
-// Observe and Apply accumulate: applying the same patch twice counts its
-// sighting and lines twice. They are not idempotent; the caller applies each
-// sighting at most once (the daily pass records the units it read before it
-// writes, and a replay starts from the stored state, design 68 3.5).
-func (c *Claims) Observe(o ClaimObs) (ClaimObs, error) {
-	if c == nil {
-		return ClaimObs{}, ErrClaimsNil
+func cloneNames(sn []string) []string {
+	if len(sn) == 0 {
+		return nil
 	}
-	if c.Group(o.G) != nil {
+	return append([]string(nil), sn...)
+}
+
+// ensureCoord returns the index of coordinate c, inserting it in sort order
+// and renumbering the units' indexes when it is new.
+func (g *ClaimGroup) ensureCoord(c ClaimCoord) int {
+	key := claimCoordSortKey(c)
+	i := sort.Search(len(g.P), func(i int) bool { return claimCoordSortKey(g.P[i]) >= key })
+	if i < len(g.P) && claimCoordSortKey(g.P[i]) == key {
+		return i
+	}
+	g.P = append(g.P, ClaimCoord{})
+	copy(g.P[i+1:], g.P[i:])
+	g.P[i] = c
+	for ui := range g.U {
+		for xi := range g.U[ui].X {
+			if g.U[ui].X[xi].I >= i {
+				g.U[ui].X[xi].I++
+			}
+		}
+	}
+	return i
+}
+
+// ensureUnit returns the index of unit ref, inserting it in sort order.
+func (g *ClaimGroup) ensureUnit(ref string) int {
+	i := sort.Search(len(g.U), func(i int) bool { return g.U[i].R >= ref })
+	if i == len(g.U) || g.U[i].R != ref {
+		g.U = append(g.U, ClaimUnit{})
+		copy(g.U[i+1:], g.U[i:])
+		g.U[i] = ClaimUnit{R: ref, X: []ClaimUnitCoord{}}
+	}
+	return i
+}
+
+// addUnitDays adds days to unit ui at coordinate ci.
+func (g *ClaimGroup) addUnitDays(ui, ci int, d claimDays) {
+	u := &g.U[ui]
+	xi := sort.Search(len(u.X), func(i int) bool { return u.X[i].I >= ci })
+	if xi == len(u.X) || u.X[xi].I != ci {
+		u.X = append(u.X, ClaimUnitCoord{})
+		copy(u.X[xi+1:], u.X[xi:])
+		u.X[xi] = ClaimUnitCoord{I: ci}
+	}
+	u.X[xi].D = mustClaimDays(u.X[xi].D).union(d).encode()
+}
+
+// addSighting inserts one sighting of unit ref on day at the coordinates rows.
+func (g *ClaimGroup) addSighting(ref string, day int, chg bool, rows []ClaimCoord) {
+	ui := g.ensureUnit(ref)
+	one := claimDays{{day, day}}
+	for _, r := range rows {
+		ci := g.ensureCoord(cleanClaimCoord(r))
+		g.addUnitDays(ui, ci, one)
+	}
+	if chg {
+		g.U[ui].C = mustClaimDays(g.U[ui].C).add(day).encode()
+	}
+}
+
+// claimWritable checks a store before a write.
+func claimWritable(c *Claims) error {
+	if c == nil {
+		return ErrClaimsNil
+	}
+	if c.V < 1 || c.V > ClaimsVersion {
+		return ErrClaimsVersion
+	}
+	return nil
+}
+
+// cleanObs trims the unit and cuts the days to their date.
+func cleanObs(o ClaimObs) ClaimObs {
+	o.R, o.Day, o.Cg = strings.TrimSpace(o.R), claimDay(o.Day), claimDay(o.Cg)
+	return o
+}
+
+// Observe applies one sighting and returns the patch that replays it (the
+// sighting with its unit and days cleaned): the opening fields are dropped
+// when the group exists and its opening texts already sort first.
+//
+// Writes are set insertions: observing the same sighting again changes
+// nothing, and the order of observations does not matter.
+func (c *Claims) Observe(o ClaimObs) (ClaimObs, error) {
+	if err := claimWritable(c); err != nil {
+		return ClaimObs{}, err
+	}
+	o = cleanObs(o)
+	if g := c.Group(o.G); g != nil && !claimOpenLess(o.SN, o.Sit, o.Exc, g.SN, g.Sit, g.Exc) {
 		o.K, o.SN, o.Sit, o.Exc = nil, nil, "", ""
 	}
 	if err := c.Apply(o); err != nil {
@@ -811,142 +1116,118 @@ func (c *Claims) Observe(o ClaimObs) (ClaimObs, error) {
 	return o, nil
 }
 
-// Apply replays one sighting patch (pure accumulation, see Observe). The unit
-// is trimmed and the days cut to their date before they are stored.
+// Apply replays one sighting patch (a set insertion, see Observe). The unit
+// is trimmed and the days cut to their date before they are stored; the day
+// must be a calendar day, and a change day, when present, is that day.
 func (c *Claims) Apply(o ClaimObs) error {
-	if c == nil {
-		return ErrClaimsNil
+	if err := claimWritable(c); err != nil {
+		return err
 	}
-	if c.V < 1 || c.V > ClaimsVersion {
-		return ErrClaimsVersion
-	}
-	if c.UX != "" {
-		return ErrClaimUnitsExternal
-	}
-	o.R, o.Day, o.Cg = strings.TrimSpace(o.R), claimDay(o.Day), claimDay(o.Cg)
+	o = cleanObs(o)
 	if o.R == "" || o.Day == "" || len(o.Rows) == 0 {
 		return errors.New("claims: incomplete observation patch")
 	}
-	g := c.Group(o.G)
-	if g == nil {
-		if o.K == nil {
-			return fmt.Errorf("claims: patch for unknown group %s carries no key", o.G)
-		}
+	day, ok := claimDayNum(o.Day)
+	if !ok {
+		return errors.New("claims: observation day is not a calendar day")
+	}
+	if o.Cg != "" && o.Cg != o.Day {
+		return errors.New("claims: change day differs from the observation day")
+	}
+	if o.K != nil {
 		if nk, _, err := NormalizeClaimKey(*o.K, ""); err != nil || ClaimGroupID(nk) != o.G {
 			return fmt.Errorf("claims: patch key for %s is not a normalized key in its domain", o.G)
 		}
 		if id := ClaimGroupID(*o.K); id != o.G {
 			return fmt.Errorf("claims: key hashes to %s, patch names %s", id, o.G)
 		}
-		ng := ClaimGroup{ID: o.G, K: *o.K, SN: o.SN, Sit: o.Sit, Exc: o.Exc, P: []ClaimCoord{}, U: []ClaimUnit{}}
+	}
+	g := c.Group(o.G)
+	if g == nil {
+		if o.K == nil {
+			return fmt.Errorf("claims: patch for unknown group %s carries no key", o.G)
+		}
+		ng := ClaimGroup{ID: o.G, K: cloneClaimKey(*o.K), SN: cloneNames(o.SN), Sit: o.Sit, Exc: o.Exc, P: []ClaimCoord{}, U: []ClaimUnit{}}
 		i := sort.Search(len(c.G), func(i int) bool { return c.G[i].ID >= o.G })
 		c.G = append(c.G, ClaimGroup{})
 		copy(c.G[i+1:], c.G[i:])
 		c.G[i] = ng
 		g = &c.G[i]
+	} else if o.K != nil && claimOpenLess(o.SN, o.Sit, o.Exc, g.SN, g.Sit, g.Exc) {
+		g.SN, g.Sit, g.Exc = cloneNames(o.SN), o.Sit, o.Exc
 	}
-
-	lines := map[int]int{}
-	for _, r := range o.Rows {
-		key := coordKey(cleanClaimCoord(r))
-		idx := -1
-		for i := range g.P {
-			if coordKey(g.P[i]) == key {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			nc := key
-			nc.A, nc.Z = o.Day, o.Day
-			g.P = append(g.P, nc)
-			idx = len(g.P) - 1
-		}
-		g.P[idx].L++
-		g.P[idx].A = minDay(g.P[idx].A, o.Day)
-		g.P[idx].Z = maxDay(g.P[idx].Z, o.Day)
-		lines[idx]++
-	}
-
-	ui := sort.Search(len(g.U), func(i int) bool { return g.U[i].R >= o.R })
-	if ui == len(g.U) || g.U[ui].R != o.R {
-		g.U = append(g.U, ClaimUnit{})
-		copy(g.U[ui+1:], g.U[ui:])
-		g.U[ui] = ClaimUnit{R: o.R, X: [][2]int{}}
-	}
-	u := &g.U[ui]
-	u.O++
-	u.A = minDay(u.A, o.Day)
-	u.Z = maxDay(u.Z, o.Day)
-	u.Cg = minDay(u.Cg, o.Cg)
-	u.X = addUnitLines(u.X, lines)
-	g.Cg = minDay(g.Cg, o.Cg)
+	g.addSighting(o.R, day, o.Cg != "", o.Rows)
 	return nil
 }
 
-func addUnitLines(x [][2]int, add map[int]int) [][2]int {
-	m := map[int]int{}
-	for _, p := range x {
-		m[p[0]] += p[1]
-	}
-	for i, n := range add {
-		m[i] += n
-	}
-	out := make([][2]int, 0, len(m))
-	for i, n := range m {
-		if n > 0 {
-			out = append(out, [2]int{i, n})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
-	return out
+// ForgetUnit removes every trace of one unit: its days leave the coordinates
+// they touched, coordinates no unit points at are dropped, and a group with no
+// unit and no truncated sighting is deleted. A legacy group that loses a
+// sighting is marked degraded. It equals ForgetDay for each of the unit's days.
+func (c *Claims) ForgetUnit(unit string) (bool, error) {
+	return c.forget(strings.TrimSpace(unit), 0, false)
 }
 
-// ForgetUnit removes every trace of one unit: its lines leave the coordinates
-// they touched, emptied coordinates are dropped, the remaining coordinates'
-// days are recomputed from the units still pointing at them, and a group with
-// no unit and no truncated sighting is deleted. A legacy group that loses a
-// unit is marked degraded.
-func (c *Claims) ForgetUnit(unit string) (bool, error) {
+// ForgetDay removes one day of one unit in every group: from each of the
+// unit's coordinate day sets and from its change days. A unit, coordinate or
+// group left empty is removed as by ForgetUnit.
+func (c *Claims) ForgetDay(unit, day string) (bool, error) {
+	n, ok := claimDayNum(claimDay(day))
+	if !ok {
+		return false, errors.New("claims: forget day is not a calendar day")
+	}
+	return c.forget(strings.TrimSpace(unit), n, true)
+}
+
+func (c *Claims) forget(unit string, day int, oneDay bool) (bool, error) {
 	if c == nil {
 		return false, nil
 	}
 	if c.V < 1 || c.V > ClaimsVersion {
 		return false, ErrClaimsVersion
 	}
-	if c.UX != "" {
-		return false, ErrClaimUnitsExternal
-	}
-	unit = strings.TrimSpace(unit)
 	changed := false
 	kept := c.G[:0]
 	for _, g := range c.G {
-		ui := -1
-		for i := range g.U {
-			if g.U[i].R == unit {
-				ui = i
-				break
-			}
+		ui := sort.Search(len(g.U), func(i int) bool { return g.U[i].R >= unit })
+		if ui == len(g.U) || g.U[ui].R != unit {
+			kept = append(kept, g)
+			continue
 		}
-		if ui < 0 {
+		touched := false
+		if oneDay {
+			u := g.U[ui]
+			nx := make([]ClaimUnitCoord, 0, len(u.X))
+			for _, x := range u.X {
+				d := mustClaimDays(x.D)
+				if d.has(day) {
+					touched = true
+					d = d.remove(day)
+				}
+				if len(d) > 0 {
+					nx = append(nx, ClaimUnitCoord{I: x.I, D: d.encode()})
+				}
+			}
+			if cd := mustClaimDays(u.C); cd.has(day) {
+				touched = true
+				u.C = cd.remove(day).encode()
+			}
+			u.X = nx
+			if len(nx) == 0 {
+				g.U = append(g.U[:ui:ui], g.U[ui+1:]...)
+			} else {
+				g.U[ui] = u
+			}
+		} else {
+			touched = true
+			g.U = append(g.U[:ui:ui], g.U[ui+1:]...)
+		}
+		if !touched {
 			kept = append(kept, g)
 			continue
 		}
 		changed = true
-		gone := g.U[ui]
-		g.U = append(g.U[:ui:ui], g.U[ui+1:]...)
-		touched := map[int]bool{}
-		for _, p := range gone.X {
-			if p[0] < 0 || p[0] >= len(g.P) || p[1] <= 0 {
-				continue // a malformed pair never adds lines back
-			}
-			g.P[p[0]].L -= p[1]
-			if g.P[p[0]].L < 0 {
-				g.P[p[0]].L = 0
-			}
-			touched[p[0]] = true
-		}
-		g = compactGroup(g, touched)
+		g = compactGroup(g)
 		if g.K.Ss == ClaimLegacy {
 			g.Dg = true
 		}
@@ -959,50 +1240,37 @@ func (c *Claims) ForgetUnit(unit string) (bool, error) {
 	return changed, nil
 }
 
-// compactGroup drops emptied coordinates and renumbers unit indexes. The days
-// of a coordinate that lost lines are narrowed to the span of the units still
-// pointing at it (never widened: a unit's span covers all its coordinates);
-// untouched coordinates keep their days. The group change day is recomputed.
-func compactGroup(g ClaimGroup, touched map[int]bool) ClaimGroup {
+// compactGroup drops the coordinates no unit points at and renumbers the
+// units' indexes (the coordinates keep their order).
+func compactGroup(g ClaimGroup) ClaimGroup {
+	used := make([]bool, len(g.P))
+	for _, u := range g.U {
+		for _, x := range u.X {
+			if x.I >= 0 && x.I < len(used) {
+				used[x.I] = true
+			}
+		}
+	}
 	remap := make([]int, len(g.P))
 	np := make([]ClaimCoord, 0, len(g.P))
 	for i, p := range g.P {
-		if p.L <= 0 {
+		if !used[i] {
 			remap[i] = -1
 			continue
 		}
 		remap[i] = len(np)
 		np = append(np, p)
 	}
-	spanA := make([]string, len(np))
-	spanZ := make([]string, len(np))
-	g.Cg = ""
 	for ui := range g.U {
 		u := &g.U[ui]
-		nx := make([][2]int, 0, len(u.X))
+		nx := make([]ClaimUnitCoord, 0, len(u.X))
 		for _, x := range u.X {
-			if x[0] < 0 || x[0] >= len(remap) || remap[x[0]] < 0 {
+			if x.I < 0 || x.I >= len(remap) || remap[x.I] < 0 {
 				continue
 			}
-			j := remap[x[0]]
-			nx = append(nx, [2]int{j, x[1]})
-			spanA[j] = minDay(spanA[j], u.A)
-			spanZ[j] = maxDay(spanZ[j], u.Z)
+			nx = append(nx, ClaimUnitCoord{I: remap[x.I], D: x.D})
 		}
 		u.X = nx
-		g.Cg = minDay(g.Cg, u.Cg)
-	}
-	for i, p := range g.P {
-		j := remap[i]
-		if j < 0 || !touched[i] {
-			continue
-		}
-		if spanA[j] != "" && spanA[j] > p.A {
-			np[j].A = spanA[j]
-		}
-		if spanZ[j] != "" && spanZ[j] < p.Z {
-			np[j].Z = spanZ[j]
-		}
 	}
 	g.P = np
 	return g
@@ -1011,15 +1279,12 @@ func compactGroup(g ClaimGroup, touched map[int]bool) ClaimGroup {
 func cloneGroup(g ClaimGroup) ClaimGroup {
 	out := g
 	out.K = cloneClaimKey(g.K)
-	out.SN = append([]string(nil), g.SN...)
-	if g.SN == nil {
-		out.SN = nil
-	}
+	out.SN = cloneNames(g.SN)
 	out.P = append([]ClaimCoord{}, g.P...)
 	out.U = make([]ClaimUnit, len(g.U))
 	for i, u := range g.U {
 		out.U[i] = u
-		out.U[i].X = append([][2]int{}, u.X...)
+		out.U[i].X = append([]ClaimUnitCoord{}, u.X...)
 	}
 	return out
 }
@@ -1044,7 +1309,7 @@ func (c *Claims) Clone() *Claims {
 	if c == nil {
 		return nil
 	}
-	out := &Claims{V: c.V, Seen: c.Seen, UX: c.UX, G: make([]ClaimGroup, len(c.G))}
+	out := &Claims{V: c.V, Seen: c.Seen, G: make([]ClaimGroup, len(c.G))}
 	for i, g := range c.G {
 		out.G[i] = cloneGroup(g)
 	}
@@ -1052,11 +1317,12 @@ func (c *Claims) Clone() *Claims {
 }
 
 // MergeClaims unions two stores (dedup merge of two entries). Groups merge by
-// id; within a group coordinates merge by key (b's new ones appended), units
-// by reference with their indexes remapped, Tr adds up and Dg is or-ed; the
-// opening texts and names come from a unless a has none. Groups are never
-// compared or folded across ids. The result's Seen is empty: the caller sets
-// it for the merged entry.
+// id; within a group coordinates and units are unioned and each unit's day
+// sets are unioned per coordinate, the opening texts that sort first win, Tr
+// keeps the larger value and Dg is or-ed. The merge is idempotent, commutative
+// and associative. Groups are never compared or folded across ids. The
+// result's Seen is empty (the caller sets it for the merged entry) unless
+// either store was rejected.
 func MergeClaims(a, b *Claims) (*Claims, error) {
 	for _, c := range []*Claims{a, b} {
 		if c == nil {
@@ -1064,9 +1330,6 @@ func MergeClaims(a, b *Claims) (*Claims, error) {
 		}
 		if c.V < 1 || c.V > ClaimsVersion {
 			return nil, fmt.Errorf("%w: cannot merge version %d", ErrClaimsVersion, c.V)
-		}
-		if c.UX != "" {
-			return nil, ErrClaimUnitsExternal
 		}
 	}
 	out := NewClaims()
@@ -1100,59 +1363,86 @@ func MergeClaims(a, b *Claims) (*Claims, error) {
 }
 
 func mergeGroupInto(g *ClaimGroup, b ClaimGroup) {
-	if g.Sit == "" && g.Exc == "" {
-		g.Sit, g.Exc = b.Sit, b.Exc
-	}
-	if g.SN == nil && b.SN != nil {
-		g.SN = append([]string(nil), b.SN...)
-	}
-	remap := make([]int, len(b.P))
-	for i, bp := range b.P {
-		key := coordKey(bp)
-		idx := -1
-		for j := range g.P {
-			if coordKey(g.P[j]) == key {
-				idx = j
-				break
-			}
-		}
-		if idx < 0 {
-			g.P = append(g.P, bp)
-			idx = len(g.P) - 1
-		} else {
-			g.P[idx].L += bp.L
-			g.P[idx].A = minDay(g.P[idx].A, bp.A)
-			g.P[idx].Z = maxDay(g.P[idx].Z, bp.Z)
-		}
-		remap[i] = idx
+	if claimOpenLess(b.SN, b.Sit, b.Exc, g.SN, g.Sit, g.Exc) {
+		g.SN, g.Sit, g.Exc = cloneNames(b.SN), b.Sit, b.Exc
 	}
 	for _, bu := range b.U {
-		add := map[int]int{}
+		ui := g.ensureUnit(bu.R)
 		for _, x := range bu.X {
-			if x[0] >= 0 && x[0] < len(remap) {
-				add[remap[x[0]]] += x[1]
+			if x.I < 0 || x.I >= len(b.P) {
+				continue
 			}
+			ci := g.ensureCoord(cleanClaimCoord(b.P[x.I]))
+			ui = g.ensureUnit(bu.R)
+			g.addUnitDays(ui, ci, mustClaimDays(x.D))
 		}
-		ui := sort.Search(len(g.U), func(i int) bool { return g.U[i].R >= bu.R })
-		if ui == len(g.U) || g.U[ui].R != bu.R {
-			g.U = append(g.U, ClaimUnit{})
-			copy(g.U[ui+1:], g.U[ui:])
-			g.U[ui] = ClaimUnit{R: bu.R, X: [][2]int{}}
+		if c := mustClaimDays(bu.C); len(c) > 0 {
+			g.U[ui].C = mustClaimDays(g.U[ui].C).union(c).encode()
 		}
-		u := &g.U[ui]
-		u.O += bu.O
-		u.A = minDay(u.A, bu.A)
-		u.Z = maxDay(u.Z, bu.Z)
-		u.Cg = minDay(u.Cg, bu.Cg)
-		u.X = addUnitLines(u.X, add)
 	}
-	g.Cg = minDay(g.Cg, b.Cg)
-	g.Tr += b.Tr
+	if b.Tr > g.Tr {
+		g.Tr = b.Tr
+	}
 	g.Dg = g.Dg || b.Dg
 }
 
+// claimGroupWellFormed is the integrity check of one stored group: the key is
+// a normalized key in its domain and hashes to the id; coordinates are clean,
+// strictly sorted and each one is pointed at; units are strictly sorted by a
+// non-empty reference, each with at least one coordinate, coordinate indexes
+// strictly ascending and in range, every day set non-empty and in its unique
+// form, and the change days a subset of the unit's days; Tr is not negative.
+func claimGroupWellFormed(g ClaimGroup) bool {
+	nk, _, err := NormalizeClaimKey(g.K, "")
+	if err != nil || ClaimGroupID(nk) != g.ID || g.ID != ClaimGroupID(g.K) {
+		return false
+	}
+	if g.Tr < 0 {
+		return false
+	}
+	for i, p := range g.P {
+		if cleanClaimCoord(p) != p {
+			return false
+		}
+		if i > 0 && claimCoordSortKey(g.P[i-1]) >= claimCoordSortKey(p) {
+			return false
+		}
+	}
+	used := make([]bool, len(g.P))
+	for i, u := range g.U {
+		if u.R == "" || strings.TrimSpace(u.R) != u.R || len(u.X) == 0 {
+			return false
+		}
+		if i > 0 && g.U[i-1].R >= u.R {
+			return false
+		}
+		var all claimDays
+		for j, x := range u.X {
+			if x.I < 0 || x.I >= len(g.P) || (j > 0 && u.X[j-1].I >= x.I) {
+				return false
+			}
+			d, ok := decodeClaimDays(x.D)
+			if !ok || len(d) == 0 {
+				return false
+			}
+			used[x.I] = true
+			all = all.union(d)
+		}
+		c, ok := decodeClaimDays(u.C)
+		if !ok || !c.subsetOf(all) {
+			return false
+		}
+	}
+	for _, ok := range used {
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // ClaimBornRowsOnly reports whether every evidence row of an entry comes from
-// the birth channel born (design 68 3.4): an about-me row has a unit ref under
+// the birth channel born: an about-me row has a unit ref under
 // "about/" (or no ref and source S7), a first-run answer a ref under
 // "onboarding/", a seed row a ref under "seed/" (or no ref and source "seed").
 // History-era rows are judged the same way: a history row passes only when it
@@ -1187,10 +1477,10 @@ func claimRowFromBorn(born string, e Evidence) bool {
 }
 
 // LegacyClaims freezes an entry's entry-level fields into one legacy group
-// (design 68 3.4). born is the host's raw birth channel (one of the
-// ClaimBorn* values, computed by the caller); it is written only when
-// ClaimBornRowsOnly holds for the entry's evidence and no sighting was
-// truncated. The result's Seen digests the entry's evidence. Entry.Count
+// born is the host's raw birth channel (one of the ClaimBorn* values,
+// computed by the caller); it is written only when ClaimBornRowsOnly holds for
+// the entry's evidence, no sighting was truncated and no row was skipped for a
+// missing unit or calendar day. The result's Seen digests the entry's evidence. Entry.Count
 // supplies the truncated sighting count.
 func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	if e == nil {
@@ -1226,25 +1516,22 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 		return nil, err
 	}
 
-	g := ClaimGroup{SN: names, Sit: e.Situation, Exc: e.Exception, P: []ClaimCoord{}, U: []ClaimUnit{}}
-	days := map[string]map[string]bool{}
+	g := ClaimGroup{SN: cloneNames(names), Sit: e.Situation, Exc: e.Exception, P: []ClaimCoord{}, U: []ClaimUnit{}}
 	liveDays := map[string]bool{}
 	allBorn := ClaimBornRowsOnly(born, e.Evidence)
-	skippedLive := false
+	skipped := false
 	for _, ev := range e.Evidence {
 		ref := strings.TrimSpace(ev.Ref)
 		day := claimDay(ev.Day)
-		live := ev.Era != EraHistory
-		if ref == "" || day == "" {
-			// A row without a unit or a day cannot be forgotten by unit. A
-			// live one may be in Count while no unit holds it: the group
-			// cannot prove it saw every sighting, so it keeps no channel.
-			if live {
-				skippedLive = true
-			}
+		dn, okDay := claimDayNum(day)
+		if ref == "" || !okDay {
+			// A row without a unit or a calendar day cannot be held by a
+			// unit. Whatever its era, the group cannot prove it saw every
+			// sighting, so it keeps no channel.
+			skipped = true
 			continue
 		}
-		if live {
+		if strings.TrimSpace(ev.Era) != EraHistory {
 			liveDays[ref+"\x1f"+day] = true
 		}
 		row := cleanClaimCoord(ClaimCoord{
@@ -1255,18 +1542,7 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 		if (row.Sp == "" && row.Ws == "") || k.R == ReachOneOff {
 			row.T = ref
 		}
-		cg := ""
-		if ev.Chg {
-			cg = day
-		}
-		applyLegacyRow(&g, ref, day, cg, row)
-		if days[ref] == nil {
-			days[ref] = map[string]bool{}
-		}
-		days[ref][day] = true
-	}
-	for i := range g.U {
-		g.U[i].O = len(days[g.U[i].R])
+		g.addSighting(ref, dn, ev.Chg, []ClaimCoord{row})
 	}
 	// Count holds the live (non-history) sightings only (curate's
 	// HistoryFreeOccurrences), so only live unit-days answer for it: a history
@@ -1274,7 +1550,7 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	if sum := len(liveDays); e.Count > sum {
 		g.Tr = e.Count - sum
 	}
-	if allBorn && g.Tr == 0 && !skippedLive {
+	if allBorn && g.Tr == 0 && !skipped {
 		k.B = born
 		k, _, _ = NormalizeClaimKey(k, firstDay)
 	} else {
@@ -1285,35 +1561,3 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	return &Claims{V: ClaimsVersion, Seen: ClaimsSeenDigest(e.Evidence), G: []ClaimGroup{g}}, nil
 }
 
-func applyLegacyRow(g *ClaimGroup, ref, day, cg string, row ClaimCoord) {
-	key := coordKey(row)
-	idx := -1
-	for i := range g.P {
-		if coordKey(g.P[i]) == key {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		nc := key
-		nc.A, nc.Z = day, day
-		g.P = append(g.P, nc)
-		idx = len(g.P) - 1
-	}
-	g.P[idx].L++
-	g.P[idx].A = minDay(g.P[idx].A, day)
-	g.P[idx].Z = maxDay(g.P[idx].Z, day)
-
-	ui := sort.Search(len(g.U), func(i int) bool { return g.U[i].R >= ref })
-	if ui == len(g.U) || g.U[ui].R != ref {
-		g.U = append(g.U, ClaimUnit{})
-		copy(g.U[ui+1:], g.U[ui:])
-		g.U[ui] = ClaimUnit{R: ref, X: [][2]int{}}
-	}
-	u := &g.U[ui]
-	u.A = minDay(u.A, day)
-	u.Z = maxDay(u.Z, day)
-	u.Cg = minDay(u.Cg, cg)
-	u.X = addUnitLines(u.X, map[int]int{idx: 1})
-	g.Cg = minDay(g.Cg, cg)
-}

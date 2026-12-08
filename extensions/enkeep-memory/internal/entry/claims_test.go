@@ -196,14 +196,13 @@ func sampleObservations(t *testing.T) []ClaimObs {
 
 const sampleClaimsJSON = `{"v":1,"seen":"","g":[
  {"id":"g1-261d9914bd528ae3","k":{"sc":[{"k":"global"}],"ss":"stated","d":true,"t":{"lt":true}},
-  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user","a":"2026-12-02","z":"2026-12-02","l":1}],
-  "u":[{"r":"chats/synth-main","o":1,"x":[[0,1]],"a":"2026-12-02","z":"2026-12-02"}]},
+  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user"}],
+  "u":[{"r":"chats/synth-main","x":[{"i":0,"d":"2026-12-02:0"}]}]},
  {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},"sn":["Project-Alpha"],
-  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-03","l":3},
-       {"s":"S1","rk":"chats","sp":"space-one","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-05","l":2}],
-  "u":[{"r":"chats/synth-c1","o":2,"x":[[0,2],[1,2]],"a":"2026-12-01","z":"2026-12-05","cg":"2026-12-01"},
-       {"r":"chats/synth-c2","o":1,"x":[[0,1]],"a":"2026-12-03","z":"2026-12-03"}],
-  "cg":"2026-12-01"}]}`
+  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user"},
+       {"s":"S1","rk":"chats","sp":"space-one","ws":"project-alpha","cls":"direct_human","ro":"user"}],
+  "u":[{"r":"chats/synth-c1","x":[{"i":0,"d":"2026-12-01:0"},{"i":1,"d":"2026-12-01:0,4"}],"c":"2026-12-01:0"},
+       {"r":"chats/synth-c2","x":[{"i":0,"d":"2026-12-03:0"}]}]}]}`
 
 func TestClaimsObserveShapeAndPatchReplay(t *testing.T) {
 	c := NewClaims()
@@ -249,10 +248,17 @@ func TestClaimsObserveShapeAndPatchReplay(t *testing.T) {
 	if mustJSON(t, r2) != mustJSON(t, c) {
 		t.Fatalf("replay through JSON differs")
 	}
-	// The group sighting count is the unit sightings, not the evidence lines.
+	// The group sighting count is the distinct (unit, day) pairs, not the
+	// evidence lines; days are derived from the day sets.
 	g := c.Group("g1-fca40251e319362b")
-	if g == nil || g.Sightings() != 3 || g.Lines() != 5 {
-		t.Fatalf("sightings/lines wrong: %+v", g)
+	if g == nil || g.Sightings() != 3 || g.FirstDay() != "2026-12-01" || g.LastDay() != "2026-12-05" || g.ChangeDay() != "2026-12-01" {
+		t.Fatalf("derived counts wrong: %+v", g)
+	}
+	if a, z := g.CoordDays(0); a != "2026-12-01" || z != "2026-12-03" {
+		t.Fatalf("coordinate 0 days: %s %s", a, z)
+	}
+	if a, z := g.CoordDays(1); a != "2026-12-01" || z != "2026-12-05" {
+		t.Fatalf("coordinate 1 days: %s %s", a, z)
 	}
 }
 
@@ -280,6 +286,21 @@ func TestClaimsApplyRejects(t *testing.T) {
 	}
 	if _, err := NewClaimObs(alphaKey, "", "", "chats/synth-c1", "", false, []ClaimCoord{userRow("", "x")}); err == nil {
 		t.Fatalf("an observation without a day must be refused")
+	}
+	for _, day := range []string{"2026-12", "2026-02-30", "soon"} {
+		if _, err := NewClaimObs(alphaKey, "", "", "chats/synth-c1", day, false, []ClaimCoord{userRow("", "x")}); err == nil {
+			t.Fatalf("an observation day %q that is not a calendar day must be refused", day)
+		}
+		bad := o
+		bad.Day = day
+		if err := NewClaims().Apply(bad); err == nil {
+			t.Fatalf("a patch day %q that is not a calendar day must be refused", day)
+		}
+	}
+	otherCg := o
+	otherCg.Cg = "2026-11-30"
+	if err := NewClaims().Apply(otherCg); err == nil {
+		t.Fatalf("a change day other than the observation day must be refused")
 	}
 }
 
@@ -317,11 +338,11 @@ func TestClaimsForgetUnit(t *testing.T) {
 	}
 	want := `{"v":1,"seen":"","g":[
  {"id":"g1-261d9914bd528ae3","k":{"sc":[{"k":"global"}],"ss":"stated","d":true,"t":{"lt":true}},
-  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user","a":"2026-12-02","z":"2026-12-02","l":1}],
-  "u":[{"r":"chats/synth-main","o":1,"x":[[0,1]],"a":"2026-12-02","z":"2026-12-02"}]},
+  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user"}],
+  "u":[{"r":"chats/synth-main","x":[{"i":0,"d":"2026-12-02:0"}]}]},
  {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},"sn":["Project-Alpha"],
-  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-03","z":"2026-12-03","l":1}],
-  "u":[{"r":"chats/synth-c2","o":1,"x":[[0,1]],"a":"2026-12-03","z":"2026-12-03"}]}]}`
+  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user"}],
+  "u":[{"r":"chats/synth-c2","x":[{"i":0,"d":"2026-12-03:0"}]}]}]}`
 	if got := mustJSON(t, c); got != compactJSON(t, want) {
 		t.Fatalf("after forget c1\n got %s\nwant %s", got, compactJSON(t, want))
 	}
@@ -384,13 +405,13 @@ func TestLegacyClaimsBornChannel(t *testing.T) {
 	}
 	want := `{"v":1,"seen":"` + ClaimsSeenDigest(e.Evidence) + `","g":[
  {"id":"g1-8a2574efd503dff8","k":{"sc":[{"k":"global"}],"ss":"legacy","b":"about_me","c":"813806c3269a3ce9"},"sit":"回复用户时",
-  "p":[{"s":"S7","rk":"about","t":"about/me","ro":"user","a":"2026-11-01","z":"2026-11-02","l":2}],
-  "u":[{"r":"about/me","o":2,"x":[[0,2]],"a":"2026-11-01","z":"2026-11-02"}]}]}`
+  "p":[{"s":"S7","rk":"about","t":"about/me","ro":"user"}],
+  "u":[{"r":"about/me","x":[{"i":0,"d":"2026-11-01:0-1"}]}]}]}`
 	if got := mustJSON(t, c); got != compactJSON(t, want) {
 		t.Fatalf("legacy\n got %s\nwant %s", got, compactJSON(t, want))
 	}
 
-	// Counter-example (review 12, point 1; review 13, point 4): an about-me
+	// Counter-example: an about-me
 	// host merged with a behaviour sighting in project W. Not every row is
 	// from the channel, so b stays empty and the group cannot read as a
 	// channel global.
@@ -413,8 +434,8 @@ func TestLegacyClaimsBornChannel(t *testing.T) {
 	if c4.G[0].K.B != "" {
 		t.Fatalf("rows from another channel must not grant it")
 	}
-	// A history-era behaviour row withholds the channel like any other row
-	// (review 14, point 4): it may be the row that brought the global.
+	// A history-era behaviour row withholds the channel like any other row:
+	// it may be the row that brought the global.
 	hist := legacySampleEntry(2) // Count holds live sightings only
 	hist.Evidence = append(hist.Evidence, Evidence{Source: "S1", Ref: "chats/synth-h", Day: "2026-11-06", Workspace: "project-w", SessionClass: SessionDirectHuman, Role: "user", Era: EraHistory})
 	c5, _ := LegacyClaims(hist, ClaimBornAboutMe)
@@ -485,7 +506,7 @@ func TestLegacyClaimsFields(t *testing.T) {
 	if g.K.C != ClaimCond("", "on release days") || g.Exc != "on release days" {
 		t.Fatalf("legacy cond: %+v", g)
 	}
-	if len(g.P) != 1 || g.P[0].T != "agents/synth-a9" || g.P[0].Era != EraHistory || g.U[0].Cg != "2026-11-03" || g.Cg != "2026-11-03" {
+	if len(g.P) != 1 || g.P[0].T != "agents/synth-a9" || g.P[0].Era != EraHistory || g.U[0].C != "2026-11-03:0" || g.ChangeDay() != "2026-11-03" {
 		t.Fatalf("legacy coordinates: %s", mustJSON(t, c))
 	}
 	if !reflect.DeepEqual(g.SN, []string{"Project-Beta"}) {
@@ -515,17 +536,18 @@ func TestMergeClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// b spells the scope in its key form, so its opening texts (no names)
+	// sort first and win, whichever side they come from.
 	want := `{"v":1,"seen":"","g":[
  {"id":"g1-261d9914bd528ae3","k":{"sc":[{"k":"global"}],"ss":"stated","d":true,"t":{"lt":true}},
-  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user","a":"2026-12-02","z":"2026-12-02","l":1}],
-  "u":[{"r":"chats/synth-main","o":1,"x":[[0,1]],"a":"2026-12-02","z":"2026-12-02"}]},
- {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},"sn":["Project-Alpha"],
-  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-03","l":3},
-       {"s":"S1","rk":"chats","sp":"space-one","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-01","l":1},
-       {"s":"S1","rk":"chats","sp":"space-two","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-03","z":"2026-12-03","l":1}],
-  "u":[{"r":"chats/synth-c1","o":1,"x":[[0,2],[1,1]],"a":"2026-12-01","z":"2026-12-01","cg":"2026-12-01"},
-       {"r":"chats/synth-c2","o":1,"x":[[0,1],[2,1]],"a":"2026-12-03","z":"2026-12-03"}],
-  "cg":"2026-12-01"}]}`
+  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user"}],
+  "u":[{"r":"chats/synth-main","x":[{"i":0,"d":"2026-12-02:0"}]}]},
+ {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},
+  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user"},
+       {"s":"S1","rk":"chats","sp":"space-one","ws":"project-alpha","cls":"direct_human","ro":"user"},
+       {"s":"S1","rk":"chats","sp":"space-two","ws":"project-alpha","cls":"direct_human","ro":"user"}],
+  "u":[{"r":"chats/synth-c1","x":[{"i":0,"d":"2026-12-01:0"},{"i":1,"d":"2026-12-01:0"}],"c":"2026-12-01:0"},
+       {"r":"chats/synth-c2","x":[{"i":0,"d":"2026-12-03:0"},{"i":2,"d":"2026-12-03:0"}]}]}]}`
 	if got := mustJSON(t, m); got != compactJSON(t, want) {
 		t.Fatalf("merge\n got %s\nwant %s", got, compactJSON(t, want))
 	}
@@ -561,27 +583,6 @@ func TestClaimsReadableFor(t *testing.T) {
 	var none *Claims
 	if ok, why := none.ReadableFor(ev); ok || why != ClaimsUnreadableAbsent {
 		t.Fatalf("absent: %v %q", ok, why)
-	}
-}
-
-func TestClaimUnitStoreInline(t *testing.T) {
-	var s ClaimUnitStore = InlineClaimUnits{}
-	c := NewClaims()
-	if err := s.LoadUnits(c); err != nil {
-		t.Fatalf("inline load: %v", err)
-	}
-	if err := s.StoreUnits(c); err != nil {
-		t.Fatalf("inline store: %v", err)
-	}
-	c.UX = "claims-v1/synth"
-	if err := s.LoadUnits(c); err == nil {
-		t.Fatalf("inline store cannot load an externalized unit layer")
-	}
-	if _, err := c.ForgetUnit("chats/synth-c1"); err == nil {
-		t.Fatalf("forget must refuse while the unit layer is not loaded")
-	}
-	if _, err := MergeClaims(c, NewClaims()); err == nil {
-		t.Fatalf("merge must refuse while the unit layer is not loaded")
 	}
 }
 
@@ -713,7 +714,7 @@ func TestClaimsApplyRefusesOutOfDomainKey(t *testing.T) {
 	}
 }
 
-// Format freeze (ruling 8.7 item 5): the ref kind is lower-cased, so two
+// Format freeze: the ref kind is lower-cased, so two
 // spellings of one reference prefix share a coordinate. The unit keeps its
 // own spelling.
 func TestClaimsRefKindLowerCaseSharesCoordinate(t *testing.T) {
@@ -729,9 +730,9 @@ func TestClaimsRefKindLowerCaseSharesCoordinate(t *testing.T) {
 	}
 	want := `{"v":1,"seen":"","g":[
  {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},"sn":["Project-Alpha"],
-  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-02","l":2}],
-  "u":[{"r":"Chats/synth-c7","o":1,"x":[[0,1]],"a":"2026-12-01","z":"2026-12-01"},
-       {"r":"chats/synth-c8","o":1,"x":[[0,1]],"a":"2026-12-02","z":"2026-12-02"}]}]}`
+  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user"}],
+  "u":[{"r":"Chats/synth-c7","x":[{"i":0,"d":"2026-12-01:0"}]},
+       {"r":"chats/synth-c8","x":[{"i":0,"d":"2026-12-02:0"}]}]}]}`
 	if got := mustJSON(t, c); got != compactJSON(t, want) {
 		t.Fatalf("ref kind case\n got %s\nwant %s", got, compactJSON(t, want))
 	}
@@ -744,12 +745,12 @@ func TestClaimsRefKindLowerCaseSharesCoordinate(t *testing.T) {
 	if err := c.Apply(o); err != nil {
 		t.Fatal(err)
 	}
-	if g := c.G[0]; len(g.P) != 1 || g.P[0].L != 3 || g.P[0].RK != "chats" {
+	if g := c.G[0]; len(g.P) != 1 || len(g.U) != 3 || g.P[0].RK != "chats" {
 		t.Fatalf("an upper-case patch kind must share the coordinate: %s", mustJSON(t, c))
 	}
 }
 
-// Review 70 M8: writes guard a nil store and an unknown version, and a patch
+// Write guards: writes guard a nil store and an unknown version, and a patch
 // is cleaned before it is stored, so its unit can be forgotten.
 func TestClaimsWriteGuards(t *testing.T) {
 	o, err := NewClaimObs(alphaKey, "", "", "chats/synth-c1", "2026-12-01", false, []ClaimCoord{userRow("", "project-alpha")})
@@ -771,6 +772,9 @@ func TestClaimsWriteGuards(t *testing.T) {
 		if _, err := c.ForgetUnit("chats/synth-c1"); !errors.Is(err, ErrClaimsVersion) {
 			t.Fatalf("forget on version %d: %v", v, err)
 		}
+		if _, err := c.ForgetDay("chats/synth-c1", "2026-12-01"); !errors.Is(err, ErrClaimsVersion) {
+			t.Fatalf("forget day on version %d: %v", v, err)
+		}
 		if _, err := MergeClaims(c, NewClaims()); !errors.Is(err, ErrClaimsVersion) {
 			t.Fatalf("merge of version %d: %v", v, err)
 		}
@@ -784,17 +788,22 @@ func TestClaimsWriteGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := c.G[0].U[0]
-	if u.R != "chats/synth-c1" || u.A != "2026-12-01" || u.Z != "2026-12-01" || u.Cg != "2026-12-01" || c.G[0].P[0].Z != "2026-12-01" {
+	if u.R != "chats/synth-c1" || len(u.X) != 1 || u.X[0].D != "2026-12-01:0" || u.C != "2026-12-01:0" {
 		t.Fatalf("the patch must be stored clean: %s", mustJSON(t, c))
 	}
 	if changed, err := c.ForgetUnit("chats/synth-c1"); err != nil || !changed || len(c.G) != 0 {
 		t.Fatalf("a cleaned unit is forgettable: %v %v %s", changed, err, mustJSON(t, c))
 	}
+	// Observe returns the cleaned patch, so the event log replays clean values.
+	p, err := NewClaims().Observe(dirty)
+	if err != nil || p.R != "chats/synth-c1" || p.Day != "2026-12-01" || p.Cg != "2026-12-01" {
+		t.Fatalf("observe must return the cleaned patch: %+v %v", p, err)
+	}
 }
 
-// Review 70 (forget guard): a malformed negative line pair never adds lines
-// back to a coordinate.
-func TestClaimsForgetIgnoresNegativeLines(t *testing.T) {
+// Forgetting skips a coordinate index out of range instead of touching
+// another coordinate.
+func TestClaimsForgetIgnoresBadIndexes(t *testing.T) {
 	c := NewClaims()
 	for _, in := range []struct{ unit, day string }{{"chats/synth-c1", "2026-12-01"}, {"chats/synth-c2", "2026-12-02"}} {
 		o, err := NewClaimObs(alphaKey, "", "", in.unit, in.day, false, []ClaimCoord{userRow("", "project-alpha")})
@@ -805,16 +814,16 @@ func TestClaimsForgetIgnoresNegativeLines(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c.G[0].U[0].X = [][2]int{{0, -2}}
+	c.G[0].U[0].X = []ClaimUnitCoord{{I: -2, D: "2026-12-01:0"}, {I: 7, D: "2026-12-01:0"}}
 	if _, err := c.ForgetUnit("chats/synth-c1"); err != nil {
 		t.Fatal(err)
 	}
-	if g := c.G[0]; len(g.P) != 1 || g.P[0].L != 2 || len(g.U) != 1 {
-		t.Fatalf("a negative pair must leave the line count as it was: %s", mustJSON(t, c))
+	if g := c.G[0]; len(g.P) != 1 || len(g.U) != 1 || g.U[0].R != "chats/synth-c2" {
+		t.Fatalf("a bad index must not touch another coordinate: %s", mustJSON(t, c))
 	}
 }
 
-// Review 70 M7: Count holds live sightings only, so only live unit-days
+// Live count: Count holds live sightings only, so only live unit-days
 // answer for it, and a live row the freeze cannot keep withholds the channel.
 func TestLegacyClaimsLiveCount(t *testing.T) {
 	// Two live about-me days, one truncated live sighting (Count 3), and a
@@ -825,8 +834,8 @@ func TestLegacyClaimsLiveCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := c.G[0]; g.Tr != 1 || g.K.B != "" || g.U[0].O != 3 {
-		t.Fatalf("history rows must not answer for Count: tr=%d b=%q o=%d", g.Tr, g.K.B, g.U[0].O)
+	if g := c.G[0]; g.Tr != 1 || g.K.B != "" || g.Sightings() != 4 {
+		t.Fatalf("history rows must not answer for Count: tr=%d b=%q sightings=%d", g.Tr, g.K.B, g.Sightings())
 	}
 	// An old about-me row without a ref, Count 0: nothing proves the group
 	// saw every sighting, so it keeps no channel.
@@ -838,5 +847,286 @@ func TestLegacyClaimsLiveCount(t *testing.T) {
 	}
 	if g := c2.G[0]; g.K.B != "" || len(g.P) != 0 {
 		t.Fatalf("a skipped live row must withhold the channel: %s", mustJSON(t, c2))
+	}
+	// A skipped history row withholds it too, and so does a row whose day is
+	// not a calendar day.
+	hist := legacySampleEntry(2)
+	hist.Evidence = append(hist.Evidence, Evidence{Source: SrcAbout, Day: "2020-01-01", Role: "user", Era: EraHistory})
+	c3, err := LegacyClaims(hist, ClaimBornAboutMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c3.G[0]; g.K.B != "" || g.Tr != 0 {
+		t.Fatalf("a skipped history row must withhold the channel: %s", mustJSON(t, c3))
+	}
+	month := legacySampleEntry(2)
+	month.Evidence[1].Day = "2026-11"
+	month.Count = 1
+	c4, err := LegacyClaims(month, ClaimBornAboutMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c4.G[0]; g.K.B != "" || g.Sightings() != 1 {
+		t.Fatalf("a row without a calendar day must withhold the channel: %s", mustJSON(t, c4))
+	}
+}
+
+// --- Day sets and the algebra of writes ---
+
+type daySetGolden struct {
+	Encode []struct {
+		Name string   `json:"name"`
+		Days []string `json:"days"`
+		Want string   `json:"want"`
+	} `json:"encode"`
+	Ops []struct {
+		Name   string `json:"name"`
+		From   string `json:"from"`
+		Add    string `json:"add"`
+		Remove string `json:"remove"`
+		Want   string `json:"want"`
+	} `json:"ops"`
+	Invalid []string `json:"invalid"`
+}
+
+func dayNum(t *testing.T, s string) int {
+	t.Helper()
+	n, ok := claimDayNum(s)
+	if !ok {
+		t.Fatalf("not a calendar day: %q", s)
+	}
+	return n
+}
+
+func TestClaimDaySetsGolden(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "claims", "day_sets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gf daySetGolden
+	if err := json.Unmarshal(raw, &gf); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range gf.Encode {
+		var d claimDays
+		if len(tc.Days) == 3 && tc.Days[1] == "..." {
+			for n := dayNum(t, tc.Days[0]); n <= dayNum(t, tc.Days[2]); n++ {
+				d = d.add(n)
+			}
+		} else {
+			for _, s := range tc.Days {
+				d = d.add(dayNum(t, s))
+			}
+		}
+		if got := d.encode(); got != tc.Want {
+			t.Fatalf("%s: encode %q, want %q", tc.Name, got, tc.Want)
+		}
+		back, ok := decodeClaimDays(tc.Want)
+		if !ok || back.encode() != tc.Want {
+			t.Fatalf("%s: %q does not decode to itself", tc.Name, tc.Want)
+		}
+	}
+	for _, tc := range gf.Ops {
+		d, ok := decodeClaimDays(tc.From)
+		if !ok {
+			t.Fatalf("%s: %q must decode", tc.Name, tc.From)
+		}
+		if tc.Add != "" {
+			d = d.add(dayNum(t, tc.Add))
+		} else {
+			d = d.remove(dayNum(t, tc.Remove))
+		}
+		if got := d.encode(); got != tc.Want {
+			t.Fatalf("%s: got %q, want %q", tc.Name, got, tc.Want)
+		}
+	}
+	for _, s := range gf.Invalid {
+		if _, ok := decodeClaimDays(s); ok {
+			t.Fatalf("%q is not in the unique form and must be refused", s)
+		}
+	}
+	if d, ok := decodeClaimDays(""); !ok || len(d) != 0 {
+		t.Fatalf("the empty set is the empty string")
+	}
+}
+
+func observeAll(t *testing.T, obs []ClaimObs) *Claims {
+	t.Helper()
+	c := NewClaims()
+	for _, o := range obs {
+		if _, err := c.Observe(o); err != nil {
+			t.Fatalf("Observe: %v", err)
+		}
+	}
+	return c
+}
+
+func mergeOK(t *testing.T, a, b *Claims) *Claims {
+	t.Helper()
+	m, err := MergeClaims(a, b)
+	if err != nil {
+		t.Fatalf("MergeClaims: %v", err)
+	}
+	return m
+}
+
+func permutations(n int) [][]int {
+	if n == 1 {
+		return [][]int{{0}}
+	}
+	var out [][]int
+	for _, p := range permutations(n - 1) {
+		for i := 0; i <= len(p); i++ {
+			q := append(append(append([]int{}, p[:i]...), n-1), p[i:]...)
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// Writes are idempotent and commute: these properties are what the day sets
+// are for.
+func TestClaimsWriteAlgebra(t *testing.T) {
+	obs := sampleObservations(t)
+	base := mustJSON(t, observeAll(t, obs))
+	if base != compactJSON(t, sampleClaimsJSON) {
+		t.Fatalf("base store differs from the sample")
+	}
+
+	// The same observation twice equals once.
+	twice := observeAll(t, append(append([]ClaimObs{}, obs...), obs...))
+	if got := mustJSON(t, twice); got != base {
+		t.Fatalf("observing twice\n got %s\nwant %s", got, base)
+	}
+	// Any order gives the same bytes.
+	for _, perm := range permutations(len(obs)) {
+		var order []ClaimObs
+		for _, i := range perm {
+			order = append(order, obs[i])
+		}
+		if got := mustJSON(t, observeAll(t, order)); got != base {
+			t.Fatalf("order %v\n got %s\nwant %s", perm, got, base)
+		}
+	}
+	// Merge with itself, both ways round, and in either grouping.
+	a := observeAll(t, obs[:2])
+	b := observeAll(t, obs[2:3])
+	c := observeAll(t, obs[3:])
+	if got := mustJSON(t, mergeOK(t, a, a)); got != mustJSON(t, a) {
+		t.Fatalf("Merge(a, a) != a\n got %s\nwant %s", got, mustJSON(t, a))
+	}
+	if ab, ba := mustJSON(t, mergeOK(t, a, b)), mustJSON(t, mergeOK(t, b, a)); ab != ba {
+		t.Fatalf("Merge(a, b) != Merge(b, a)\n%s\n%s", ab, ba)
+	}
+	left := mustJSON(t, mergeOK(t, mergeOK(t, a, b), c))
+	right := mustJSON(t, mergeOK(t, a, mergeOK(t, b, c)))
+	if left != right || left != base {
+		t.Fatalf("merge is not associative or not the union\n left %s\nright %s\n base %s", left, right, base)
+	}
+	// An overlapping merge (both sides saw unit c1 on 12-01) counts it once.
+	if got := mustJSON(t, mergeOK(t, observeAll(t, obs[:3]), observeAll(t, obs))); got != base {
+		t.Fatalf("overlapping merge\n got %s\nwant %s", got, base)
+	}
+}
+
+func TestClaimsForgetDay(t *testing.T) {
+	obs := sampleObservations(t)
+	c := observeAll(t, obs)
+	changed, err := c.ForgetDay("chats/synth-c1", "2026-12-01")
+	if err != nil || !changed {
+		t.Fatalf("forget day: %v %v", changed, err)
+	}
+	want := `{"v":1,"seen":"","g":[
+ {"id":"g1-261d9914bd528ae3","k":{"sc":[{"k":"global"}],"ss":"stated","d":true,"t":{"lt":true}},
+  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user"}],
+  "u":[{"r":"chats/synth-main","x":[{"i":0,"d":"2026-12-02:0"}]}]},
+ {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},"sn":["Project-Alpha"],
+  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user"},
+       {"s":"S1","rk":"chats","sp":"space-one","ws":"project-alpha","cls":"direct_human","ro":"user"}],
+  "u":[{"r":"chats/synth-c1","x":[{"i":1,"d":"2026-12-05:0"}]},
+       {"r":"chats/synth-c2","x":[{"i":0,"d":"2026-12-03:0"}]}]}]}`
+	if got := mustJSON(t, c); got != compactJSON(t, want) {
+		t.Fatalf("after forgetting 12-01 of c1\n got %s\nwant %s", got, compactJSON(t, want))
+	}
+	if g := c.Group("g1-fca40251e319362b"); g.Sightings() != 2 || g.ChangeDay() != "" || g.FirstDay() != "2026-12-03" {
+		t.Fatalf("derived values after forgetting a day: %+v", g)
+	}
+	// Observing the forgotten day again restores the store byte for byte.
+	if _, err := c.Observe(obs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustJSON(t, c); got != compactJSON(t, sampleClaimsJSON) {
+		t.Fatalf("forget then observe again\n got %s\nwant %s", got, compactJSON(t, sampleClaimsJSON))
+	}
+	// Forgetting a day the unit was not seen on changes nothing.
+	if changed, err := c.ForgetDay("chats/synth-c1", "2026-12-02"); err != nil || changed {
+		t.Fatalf("forgetting an absent day: %v %v", changed, err)
+	}
+	if _, err := c.ForgetDay("chats/synth-c1", "2026-12"); err == nil {
+		t.Fatalf("a forget day that is not a calendar day must be refused")
+	}
+	// ForgetUnit equals ForgetDay on each of the unit's days.
+	byUnit := observeAll(t, obs)
+	if _, err := byUnit.ForgetUnit("chats/synth-c1"); err != nil {
+		t.Fatal(err)
+	}
+	byDay := observeAll(t, obs)
+	for _, d := range []string{"2026-12-01", "2026-12-05"} {
+		if _, err := byDay.ForgetDay("chats/synth-c1", d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mustJSON(t, byUnit) != mustJSON(t, byDay) {
+		t.Fatalf("ForgetUnit != ForgetDay on every day\n%s\n%s", mustJSON(t, byUnit), mustJSON(t, byDay))
+	}
+	// A legacy group that loses one day is degraded, and keeps the others.
+	lc, err := LegacyClaims(legacySampleEntry(2), ClaimBornAboutMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lc.ForgetDay("about/me", "2026-11-01"); err != nil {
+		t.Fatal(err)
+	}
+	if g := lc.G[0]; !g.Dg || g.Sightings() != 1 || g.U[0].X[0].D != "2026-11-02:0" {
+		t.Fatalf("legacy forget day: %s", mustJSON(t, lc))
+	}
+}
+
+// The integrity check refuses any group that is not in its unique form; it
+// never repairs one.
+func TestClaimsReadableForRefusesMalformedGroups(t *testing.T) {
+	ev := []Evidence{{Source: "S1", Ref: "chats/synth-c1", Day: "2026-12-01"}}
+	build := func() *Claims {
+		c := observeAll(t, sampleObservations(t))
+		c.SetSeen(ev)
+		return c
+	}
+	if ok, why := build().ReadableFor(ev); !ok {
+		t.Fatalf("the sample store must be readable: %q", why)
+	}
+	alpha := func(c *Claims) *ClaimGroup { return c.Group("g1-fca40251e319362b") }
+	bogus := ClaimKey{Ss: "bogus"}
+	cases := map[string]func(c *Claims){
+		"day set not starting at 0":        func(c *Claims) { alpha(c).U[0].X[0].D = "2026-12-01:1" },
+		"touching runs":                    func(c *Claims) { alpha(c).U[0].X[1].D = "2026-12-01:0,1" },
+		"empty day set":                    func(c *Claims) { alpha(c).U[1].X[0].D = "" },
+		"change day not a unit day":        func(c *Claims) { alpha(c).U[0].C = "2026-12-02:0" },
+		"index out of range":               func(c *Claims) { alpha(c).U[1].X[0].I = 5 },
+		"indexes not ascending":            func(c *Claims) { u := &alpha(c).U[0]; u.X[0], u.X[1] = u.X[1], u.X[0] },
+		"coordinates not sorted":           func(c *Claims) { g := alpha(c); g.P[0], g.P[1] = g.P[1], g.P[0] },
+		"orphan coordinate":                func(c *Claims) { g := alpha(c); g.U = g.U[1:] },
+		"unit without coordinates":         func(c *Claims) { alpha(c).U[1].X = []ClaimUnitCoord{} },
+		"units not sorted":                 func(c *Claims) { g := alpha(c); g.U[0], g.U[1] = g.U[1], g.U[0] },
+		"unit reference not clean":         func(c *Claims) { alpha(c).U[1].R = "chats/synth-c2 " },
+		"coordinate not clean":             func(c *Claims) { alpha(c).P[0].RK = "Chats" },
+		"negative truncated count":         func(c *Claims) { alpha(c).Tr = -1 },
+		"key out of domain with its id":    func(c *Claims) { g := alpha(c); g.K = bogus; g.ID = ClaimGroupID(bogus) },
+	}
+	for name, mutate := range cases {
+		c := build()
+		mutate(c)
+		if ok, why := c.ReadableFor(ev); ok || why != ClaimsUnreadableGroups {
+			t.Fatalf("%s: readable %v %q", name, ok, why)
+		}
 	}
 }
