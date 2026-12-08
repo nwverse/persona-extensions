@@ -150,10 +150,10 @@ func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
 	}
 	corr := events[0]
 	slot := "self|career.level"
-	corr.ValueFP = Fingerprint(slot, "L3") // wire the real double-key fingerprint
+	corr.ValueFP = Fingerprint(slot, "synth-level-b") // wire the real double-key fingerprint
 
 	oldRec := Record{
-		ID: "g5-old-typed", Slot: slot, Value: "L3", Kind: entry.KindState,
+		ID: "g5-old-typed", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
 		Evs: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/synth-g5-old", Day: "2026-11-20", N: 8,
 			Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
@@ -162,8 +162,8 @@ func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
 	in1 := Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{oldRec}, Corrections: []CorrectionEvent{corr}}
 	d1 := Settle(in1)
 
-	if len(d1.Current) != 1 || d1.Current[0].Value != "L4" || !d1.Current[0].Confirmed {
-		t.Fatalf("G5 phase1 current = %+v, want one confirmed L4", d1.Current)
+	if len(d1.Current) != 1 || d1.Current[0].Value != "synth-level-c" || !d1.Current[0].Confirmed {
+		t.Fatalf("G5 phase1 current = %+v, want one confirmed synth-level-c", d1.Current)
 	}
 	if !hasDropped(d1, "g5-old-typed", DropTombstone) {
 		t.Errorf("G5 phase1 old record not dropped tombstone: %+v", d1.Dropped)
@@ -175,7 +175,7 @@ func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
 	// Replay: the stored old answer is re-fed with a reworded quote/surface but
 	// the same canonical slot value; the corrected new value is also present.
 	replayRec := Record{
-		ID: "g5-replay-reworded", Slot: slot, Value: "L3", Kind: entry.KindState,
+		ID: "g5-replay-reworded", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
 		Evs: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/synth-g5-old", Day: "2026-11-20", N: 8,
 			Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
@@ -183,7 +183,7 @@ func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
 		}},
 	}
 	newRec := Record{
-		ID: "g5-new-confirmed", Slot: slot, Value: "L4", Kind: entry.KindState,
+		ID: "g5-new-confirmed", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
 		Evs: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/synth-g5-correction-line", Day: "2026-12-05", N: 14,
 			Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection,
@@ -192,15 +192,15 @@ func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
 	in2 := Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{replayRec, newRec}, Corrections: []CorrectionEvent{corr}}
 	d2 := Settle(in2)
 
-	if len(d2.Current) != 1 || d2.Current[0].Value != "L4" {
-		t.Fatalf("G5 replay current = %+v, want only L4", d2.Current)
+	if len(d2.Current) != 1 || d2.Current[0].Value != "synth-level-c" {
+		t.Fatalf("G5 replay current = %+v, want only synth-level-c", d2.Current)
 	}
 	if !hasDropped(d2, "g5-replay-reworded", DropTombstone) {
 		t.Errorf("G5 replayed old answer must be dropped tombstone: %+v", d2.Dropped)
 	}
 	for _, dp := range d2.Disputed {
-		if dp.Value == "L3" {
-			t.Errorf("G5 old value L3 must not even be disputed after tombstone: %+v", d2.Disputed)
+		if dp.Value == "synth-level-b" {
+			t.Errorf("G5 old value synth-level-b must not even be disputed after tombstone: %+v", d2.Disputed)
 		}
 	}
 	// Repeated replay is byte-identical.
@@ -261,7 +261,7 @@ func TestGolden_G15_RecordingCorrectionStaysASR(t *testing.T) {
 	recEv := entry.Evidence{
 		Source: entry.SrcRecording, Ref: "recordings/synth-g15-rec", Day: "2026-12-05", N: 3,
 		Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection,
-		Quote: "synthetic transcript correction cue: not L3, it is L4",
+		Quote: "synthetic transcript correction cue: not synth-level-b, it is synth-level-c",
 	}
 	if got := ChannelOf(recEv, entry.UnitMeta{}); got != entry.ChannelASR {
 		t.Fatalf("G15 ChannelOf = %q, want asr (I-9 speech floor)", got)
@@ -272,19 +272,19 @@ func TestGolden_G15_RecordingCorrectionStaysASR(t *testing.T) {
 	}
 
 	old := Record{
-		ID: "g15-typed-current", Slot: "self|career.level", Value: "L3", Kind: entry.KindState,
+		ID: "g15-typed-current", Slot: "self|career.level", Value: "synth-level-b", Kind: entry.KindState,
 		Evs: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-g15-typed", Day: "2026-10-01", N: 8, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}},
 	}
 	chal := Record{
-		ID: "g15-rec-correction", Slot: "self|career.level", Value: "L4", Kind: entry.KindState,
+		ID: "g15-rec-correction", Slot: "self|career.level", Value: "synth-level-c", Kind: entry.KindState,
 		Evs: []entry.Evidence{recEv},
 	}
 	d := Settle(Input{Slot: "self|career.level", AsOf: "2026-12-05", Records: []Record{old, chal}})
-	if len(d.Current) != 1 || d.Current[0].Value != "L3" {
-		t.Fatalf("G15 current = %+v, want L3 unchanged", d.Current)
+	if len(d.Current) != 1 || d.Current[0].Value != "synth-level-b" {
+		t.Fatalf("G15 current = %+v, want synth-level-b unchanged", d.Current)
 	}
-	if len(d.Disputed) != 1 || d.Disputed[0].Value != "L4" || d.Disputed[0].Channel != entry.ChannelASR {
-		t.Fatalf("G15 disputed = %+v, want L4/asr", d.Disputed)
+	if len(d.Disputed) != 1 || d.Disputed[0].Value != "synth-level-c" || d.Disputed[0].Channel != entry.ChannelASR {
+		t.Fatalf("G15 disputed = %+v, want synth-level-c/asr", d.Disputed)
 	}
 }
 

@@ -91,18 +91,18 @@ func TestCanonicalSlotKeyAndFingerprint(t *testing.T) {
 	if CanonicalSlotKey(" Self | Career.Level ") != "self|career.level" {
 		t.Fatalf("canonical key = %q", CanonicalSlotKey(" Self | Career.Level "))
 	}
-	fp1 := Fingerprint("self|career.level", "L3")
-	fp2 := Fingerprint("self | career.level", "  l3 ")
+	fp1 := Fingerprint("self|career.level", "synth-level-b")
+	fp2 := Fingerprint("self | career.level", "  SYNTH-LEVEL-B ")
 	if fp1 != fp2 {
 		t.Fatalf("fingerprint not stable across normalization: %s vs %s", fp1, fp2)
 	}
 	if len(fp1) != 64 {
 		t.Fatalf("fingerprint length = %d, want 64 hex sha256", len(fp1))
 	}
-	if Fingerprint("self|career.level", "L4") == fp1 {
+	if Fingerprint("self|career.level", "synth-level-c") == fp1 {
 		t.Error("different value produced same fingerprint")
 	}
-	if Fingerprint("self|career.role", "L3") == fp1 {
+	if Fingerprint("self|career.role", "synth-level-b") == fp1 {
 		t.Error("different slot produced same fingerprint")
 	}
 	// The fingerprint is hex and deterministic across calls.

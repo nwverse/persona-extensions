@@ -42,8 +42,8 @@ func w2AllProjectedInputs() []SelfCardSlotInput {
 		"bio.hometown":            "Northvale",
 		"edu.highest":             "MSc Computer Science",
 		"career.employer":         "Northwind Labs",
-		"career.level":            "L7",
-		"career.role":             "Staff Engineer",
+		"career.level":            "synth-level-e",
+		"career.role":             "synth-role-a",
 		"career.team":             "Platform Atlas",
 		"loc.city":                "Riverton",
 		"lang.primary":            "English",
@@ -131,9 +131,9 @@ func TestBuildSelfCardExcludesDisputedAndUnconfirmed(t *testing.T) {
 	// A disputed challenger lives in Decision.Disputed and must never appear;
 	// a C3-only unconfirmed current is a candidate but must not project.
 	in := w2TestSlotInput("career.level",
-		w2TestCurrent("career.level", "L7", "confirmed caliber", "2026-11", entry.ChannelTyped, true),
+		w2TestCurrent("career.level", "synth-level-e", "confirmed caliber", "2026-11", entry.ChannelTyped, true),
 	)
-	in.Decision.Disputed = []settle.DisputedValue{{Slot: "self|career.level", Value: "L9-rumor", Reason: "fuse_not_met"}}
+	in.Decision.Disputed = []settle.DisputedValue{{Slot: "self|career.level", Value: "synth-level-g-rumor", Reason: "fuse_not_met"}}
 	asrOnly := w2TestSlotInput("loc.city",
 		w2TestCurrent("loc.city", "Mistville", "speech candidate", "2026-11", entry.ChannelASR, false),
 	)
@@ -141,7 +141,7 @@ func TestBuildSelfCardExcludesDisputedAndUnconfirmed(t *testing.T) {
 	if len(card.Lines) != 1 || card.Lines[0].Slot != "career.level" {
 		t.Fatalf("expected only the confirmed career.level line, got %+v", card.Lines)
 	}
-	if strings.Contains(card.Lines[0].Text, "L9-rumor") {
+	if strings.Contains(card.Lines[0].Text, "synth-level-g-rumor") {
 		t.Fatalf("disputed value leaked into self card: %q", card.Lines[0].Text)
 	}
 	if strings.Contains(card.Lines[0].Text, "Mistville") {

@@ -126,8 +126,8 @@ func TestExitGateFailureChecks(t *testing.T) {
 		surf := &W2Surface{
 			AsOf:          "2026-12-05",
 			SelfCard:      goodSelfCard,
-			Atlas:         &AtlasMap{Lines: []AtlasLine{{Section: "timeline", Text: "2026 handle evt-Zephyr-7"}}},
-			CoreValues:    []CoreSlotValue{{Slot: "career.level", Value: "Zephyr-7"}},
+			Atlas:         &AtlasMap{Lines: []AtlasLine{{Section: "timeline", Text: "2026 handle evt-synth-level-j"}}},
+			CoreValues:    []CoreSlotValue{{Slot: "career.level", Value: "synth-level-j"}},
 			ResidentBytes: 1000,
 		}
 		rep := RunExitGate(surf)

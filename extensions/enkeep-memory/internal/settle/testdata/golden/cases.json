@@ -10,7 +10,7 @@
           {
             "id": "g1-old-typed",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "qual": "synthetic placeholder",
             "evidence": [
@@ -20,7 +20,7 @@
           {
             "id": "g1-asr-wrong",
             "slot": "self|career.level",
-            "value": "L4",
+            "value": "synth-level-c",
             "kind": "state",
             "evidence": [
               {"source": "S11", "ref": "recordings/synth-g1-rec", "day": "2026-12-01", "n": 5, "who": "self", "role": "user", "authority": "direct_self_statement", "quote": "synthetic transcript homophone mishear"}
@@ -29,10 +29,10 @@
         ]
       },
       "want": {
-        "current_values": ["L3"],
+        "current_values": ["synth-level-b"],
         "current_confirmed": [true],
         "closed": [],
-        "disputed_values": ["L4"],
+        "disputed_values": ["synth-level-c"],
         "dropped": []
       }
     },
@@ -46,7 +46,7 @@
           {
             "id": "g2-old-typed",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "evidence": [
               {"source": "S1", "ref": "chats/synth-g2-typed", "day": "2026-10-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
@@ -55,7 +55,7 @@
           {
             "id": "g2-asr-a",
             "slot": "self|career.level",
-            "value": "L4",
+            "value": "synth-level-c",
             "kind": "state",
             "evidence": [
               {"source": "S11", "ref": "recordings/synth-g2-a", "day": "2026-11-05", "n": 2, "who": "self", "role": "user", "authority": "direct_self_statement"}
@@ -64,7 +64,7 @@
           {
             "id": "g2-asr-b",
             "slot": "self|career.level",
-            "value": "L4",
+            "value": "synth-level-c",
             "kind": "state",
             "evidence": [
               {"source": "S11", "ref": "recordings/synth-g2-b", "day": "2026-11-06", "n": 7, "who": "self", "role": "user", "authority": "direct_self_statement"}
@@ -73,10 +73,10 @@
         ]
       },
       "want": {
-        "current_values": ["L3"],
+        "current_values": ["synth-level-b"],
         "current_confirmed": [true],
         "closed": [],
-        "disputed_values": ["L4"],
+        "disputed_values": ["synth-level-c"],
         "dropped": []
       }
     },
@@ -90,7 +90,7 @@
           {
             "id": "g3a-old",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "evidence": [
               {"source": "S1", "ref": "chats/synth-g3a-old", "day": "2026-10-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
@@ -99,7 +99,7 @@
           {
             "id": "g3a-lone",
             "slot": "self|career.level",
-            "value": "L4",
+            "value": "synth-level-c",
             "kind": "state",
             "evidence": [
               {"source": "S1", "ref": "chats/synth-g3a-new", "day": "2026-12-01", "n": 4, "who": "self", "role": "user", "authority": "direct_self_statement", "quote": "synthetic bare restatement without change wording"}
@@ -108,10 +108,10 @@
         ]
       },
       "want": {
-        "current_values": ["L3"],
+        "current_values": ["synth-level-b"],
         "current_confirmed": [true],
         "closed": [],
-        "disputed_values": ["L4"],
+        "disputed_values": ["synth-level-c"],
         "dropped": []
       }
     },
@@ -125,7 +125,7 @@
           {
             "id": "g3b-old",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "vt": {"f": "2024-06", "p": "month", "b": "stated"},
             "evidence": [
@@ -135,17 +135,17 @@
           {
             "id": "g3b-change",
             "slot": "self|career.level",
-            "value": "L4",
+            "value": "synth-level-c",
             "kind": "state",
             "vt": {"f": "2026-12-01", "p": "day", "b": "stated"},
             "evidence": [
-              {"source": "S1", "ref": "chats/synth-g3b-change", "day": "2026-12-01", "n": 4, "who": "self", "role": "user", "authority": "direct_self_statement", "chg": true, "quote": "synthetic change wording: now at L4"}
+              {"source": "S1", "ref": "chats/synth-g3b-change", "day": "2026-12-01", "n": 4, "who": "self", "role": "user", "authority": "direct_self_statement", "chg": true, "quote": "synthetic change wording: now at synth-level-c"}
             ]
           }
         ]
       },
       "want": {
-        "current_values": ["L4"],
+        "current_values": ["synth-level-c"],
         "current_confirmed": [true],
         "closed": [{"id": "g3b-old", "valid_to": "2026-12-01"}],
         "disputed_values": [],
@@ -162,7 +162,7 @@
           {
             "id": "g4-old",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "evidence": [
               {"source": "S1", "ref": "chats/synth-g4-old", "day": "2026-09-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
@@ -171,7 +171,7 @@
           {
             "id": "g4-new-a",
             "slot": "self|career.level",
-            "value": "L4",
+            "value": "synth-level-c",
             "kind": "state",
             "evidence": [
               {"source": "S1", "ref": "chats/synth-g4-a", "day": "2026-11-10", "n": 3, "who": "self", "role": "user", "authority": "direct_self_statement"}
@@ -180,7 +180,7 @@
           {
             "id": "g4-new-b",
             "slot": "self|career.level",
-            "value": "L4",
+            "value": "synth-level-c",
             "kind": "state",
             "evidence": [
               {"source": "S1", "ref": "chats/synth-g4-b", "day": "2026-11-11", "n": 9, "who": "self", "role": "user", "authority": "direct_self_statement"}
@@ -189,7 +189,7 @@
         ]
       },
       "want": {
-        "current_values": ["L4"],
+        "current_values": ["synth-level-c"],
         "current_confirmed": [true],
         "closed": [{"id": "g4-old", "valid_to": "2026-11-10"}],
         "disputed_values": [],
@@ -206,7 +206,7 @@
           {
             "id": "g6-self-typed",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "evidence": [
               {"source": "S1", "ref": "chats/synth-g6-self", "day": "2026-09-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}
@@ -215,7 +215,7 @@
           {
             "id": "g6-topic-summary",
             "slot": "self|career.level",
-            "value": "L5",
+            "value": "synth-level-d",
             "kind": "state",
             "evidence": [
               {"source": "S9", "ref": "topics/synth-g6-topic", "day": "2026-12-02", "n": 1, "quote": "synthetic derived topic page summary"}
@@ -224,10 +224,10 @@
         ]
       },
       "want": {
-        "current_values": ["L3"],
+        "current_values": ["synth-level-b"],
         "current_confirmed": [true],
         "closed": [],
-        "disputed_values": ["L5"],
+        "disputed_values": ["synth-level-d"],
         "dropped": []
       }
     },
@@ -241,7 +241,7 @@
           {
             "id": "g7-old",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "vt": {"f": "2025-01", "t": "2026-03", "p": "month", "b": "stated"},
             "evidence": [
@@ -251,7 +251,7 @@
           {
             "id": "g7-new",
             "slot": "self|career.level",
-            "value": "L4",
+            "value": "synth-level-c",
             "kind": "state",
             "vt": {"f": "2026-03", "p": "month", "b": "stated"},
             "evidence": [
@@ -261,7 +261,7 @@
         ]
       },
       "want": {
-        "current_values": ["L3"],
+        "current_values": ["synth-level-b"],
         "current_confirmed": [true],
         "closed": [],
         "disputed_values": [],
@@ -278,7 +278,7 @@
           {
             "id": "g7-old",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "vt": {"f": "2025-01", "t": "2026-03", "p": "month", "b": "stated"},
             "evidence": [
@@ -288,7 +288,7 @@
           {
             "id": "g7-new",
             "slot": "self|career.level",
-            "value": "L4",
+            "value": "synth-level-c",
             "kind": "state",
             "vt": {"f": "2026-03", "p": "month", "b": "stated"},
             "evidence": [
@@ -298,7 +298,7 @@
         ]
       },
       "want": {
-        "current_values": ["L4"],
+        "current_values": ["synth-level-c"],
         "current_confirmed": [true],
         "closed": [],
         "disputed_values": [],
@@ -408,7 +408,7 @@
           {
             "id": "g11-unresolved",
             "slot": "self|career.level",
-            "value": "L9",
+            "value": "synth-level-g",
             "evidence": [
               {"source": "S8", "ref": "chats/synth-g11-group", "day": "2026-12-01", "n": 2, "role": "user"}
             ]
@@ -416,7 +416,7 @@
           {
             "id": "g11-other",
             "slot": "self|career.level",
-            "value": "L8",
+            "value": "synth-level-f",
             "evidence": [
               {"source": "S8", "ref": "chats/synth-g11-group", "day": "2026-12-01", "n": 5, "who": "person:synth-other", "role": "other", "reported": true, "authority": "reported_by_other"}
             ]
@@ -424,7 +424,7 @@
           {
             "id": "g11-dev",
             "slot": "self|career.level",
-            "value": "L7",
+            "value": "synth-level-e",
             "evidence": [
               {"source": "S1", "ref": "chats/persona-synth-g11-dev", "day": "2026-12-01", "n": 6, "who": "self", "role": "user", "session_class": "meta_dev", "authority": "direct_self_statement"}
             ]
@@ -432,7 +432,7 @@
           {
             "id": "g11-control",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "evidence": [
               {"source": "S1", "ref": "chats/persona-synth-g11-ok", "day": "2026-10-01", "n": 10, "who": "self", "role": "user", "authority": "direct_self_statement"}
@@ -441,7 +441,7 @@
         ]
       },
       "want": {
-        "current_values": ["L3"],
+        "current_values": ["synth-level-b"],
         "current_confirmed": [true],
         "closed": [],
         "disputed_values": [],
@@ -462,21 +462,21 @@
           {
             "id": "g12-self",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "evidence": [{"source": "S1", "ref": "chats/synth-g12-self", "day": "2026-10-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}]
           },
           {
             "id": "g12-team",
             "slot": "team|career.level",
-            "value": "L5",
+            "value": "synth-level-d",
             "kind": "state",
             "evidence": [{"source": "S1", "ref": "chats/synth-g12-team", "day": "2026-11-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}]
           }
         ]
       },
       "want": {
-        "current_values": ["L3"],
+        "current_values": ["synth-level-b"],
         "current_confirmed": [true],
         "closed": [],
         "disputed_values": [],
@@ -494,21 +494,21 @@
           {
             "id": "g12-self",
             "slot": "self|career.level",
-            "value": "L3",
+            "value": "synth-level-b",
             "kind": "state",
             "evidence": [{"source": "S1", "ref": "chats/synth-g12-self", "day": "2026-10-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}]
           },
           {
             "id": "g12-team",
             "slot": "team|career.level",
-            "value": "L5",
+            "value": "synth-level-d",
             "kind": "state",
             "evidence": [{"source": "S1", "ref": "chats/synth-g12-team", "day": "2026-11-01", "n": 8, "who": "self", "role": "user", "authority": "direct_self_statement"}]
           }
         ]
       },
       "want": {
-        "current_values": ["L5"],
+        "current_values": ["synth-level-d"],
         "current_confirmed": [true],
         "closed": [],
         "disputed_values": [],

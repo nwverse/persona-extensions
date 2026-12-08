@@ -11,7 +11,7 @@ import (
 // Evidence). It is written in the exact compact field order encoding/json emits for
 // the struct tags. The test pins the zero-migration guarantee: load → re-serialize
 // must be byte-for-byte identical (omitempty zero pollution).
-const legacyEntryJSON = `{"id":"e-synth-legacy-0001","facet":"world","grain":"action","type":"career.level","text":"合成示例：用户陈述自己的职级为高级工程师。","subject":"self","predicate":"career.level","target":"senior_engineer","domain":"work","scopes":[{"kind":"global"}],"impact":{"moment":"every_turn","action":"answer career questions"},"evidence":[{"source":"S8","ref":"chats/synth-chat-0001","day":"2026-11-20","n":7,"speaker":"我","who":"self","role":"user","quote":"我现在是高级工程师","session_class":"direct_human","authority":"direct_self_statement"}],"first":"2026-11-20","last":"2026-11-20","count":1,"status":"stable","origin":"behavior","flags":["durable"],"updated":"2026-11-20T09:30:00Z"}`
+const legacyEntryJSON = `{"id":"e-synth-legacy-0001","facet":"world","grain":"action","type":"career.level","text":"合成示例：用户陈述自己的职级为合成职级占位值。","subject":"self","predicate":"career.level","target":"synth-level-h","domain":"work","scopes":[{"kind":"global"}],"impact":{"moment":"every_turn","action":"answer career questions"},"evidence":[{"source":"S8","ref":"chats/synth-chat-0001","day":"2026-11-20","n":7,"speaker":"我","who":"self","role":"user","quote":"我现在是高级工程师","session_class":"direct_human","authority":"direct_self_statement"}],"first":"2026-11-20","last":"2026-11-20","count":1,"status":"stable","origin":"behavior","flags":["durable"],"updated":"2026-11-20T09:30:00Z"}`
 
 // legacyEvidenceJSON is a frozen old-shape Evidence row (an S11 recording row as
 // written before the channel fields existed).

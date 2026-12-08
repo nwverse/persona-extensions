@@ -12,7 +12,7 @@
           {
             "id": "hist-level-2015",
             "slot": "self|career.level",
-            "value": "Senior Engineer",
+            "value": "synth-level-h",
             "kind": "state",
             "vt": {"f": "2015", "p": "year", "b": "event"},
             "ctx": "",
@@ -25,7 +25,7 @@
       "want": {
         "current": [],
         "historical": [
-          {"value": "Senior Engineer", "era": "history", "confirmed": true, "single_asr": false}
+          {"value": "synth-level-h", "era": "history", "confirmed": true, "single_asr": false}
         ],
         "closed": [],
         "dropped": []
@@ -41,7 +41,7 @@
           {
             "id": "live-level-2024",
             "slot": "self|career.level",
-            "value": "Staff Engineer",
+            "value": "synth-level-i",
             "kind": "state",
             "vt": {"f": "2024-03", "p": "month", "b": "stated"},
             "evidence": [
@@ -51,7 +51,7 @@
           {
             "id": "hist-level-2015",
             "slot": "self|career.level",
-            "value": "Senior Engineer",
+            "value": "synth-level-h",
             "kind": "state",
             "vt": {"f": "2015", "p": "year", "b": "event"},
             "evidence": [
@@ -62,10 +62,10 @@
       },
       "want": {
         "current": [
-          {"value": "Staff Engineer", "era": "", "confirmed": true, "single_asr": false}
+          {"value": "synth-level-i", "era": "", "confirmed": true, "single_asr": false}
         ],
         "historical": [
-          {"value": "Senior Engineer", "era": "history", "confirmed": true, "single_asr": false}
+          {"value": "synth-level-h", "era": "history", "confirmed": true, "single_asr": false}
         ],
         "closed": [],
         "dropped": []

@@ -69,7 +69,7 @@ func TestExitGateCheck4CatchesMissingLabelInText(t *testing.T) {
 			Slot:        "career.level",
 			Qual:        "caliber",
 			SourceLabel: "typed · 2026-11",
-			Text:        "Career level: L7", // parenthesized suffix was clipped away
+			Text:        "Career level: synth-level-e", // parenthesized suffix was clipped away
 		}}},
 		Atlas: &AtlasMap{Lines: []AtlasLine{}},
 	}

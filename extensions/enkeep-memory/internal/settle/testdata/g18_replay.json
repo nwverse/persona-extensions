@@ -6,7 +6,7 @@
     {
       "id": "g18-old",
       "slot": "self|career.level",
-      "value": "L3",
+      "value": "synth-level-b",
       "kind": "state",
       "qual": "synthetic caliber",
       "vt": {"f": "2024-06", "p": "month", "b": "stated"},
@@ -17,7 +17,7 @@
     {
       "id": "g18-change",
       "slot": "self|career.level",
-      "value": "L4",
+      "value": "synth-level-c",
       "kind": "state",
       "vt": {"f": "2026-12-01", "p": "day", "b": "stated"},
       "evidence": [

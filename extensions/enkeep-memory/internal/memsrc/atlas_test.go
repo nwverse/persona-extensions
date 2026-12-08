@@ -38,7 +38,7 @@ func w2AtlasFullInput() AtlasInput {
 			{Name: "general-f", Count: 1},
 			{Name: "general-g", Count: 1},
 		},
-		SlotValues: []string{"Ada Lovelace", "1990", "Northwind Labs", "L7"},
+		SlotValues: []string{"Ada Lovelace", "1990", "Northwind Labs", "synth-level-e"},
 	}
 }
 

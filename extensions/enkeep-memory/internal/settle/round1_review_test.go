@@ -43,7 +43,7 @@ func r1ASRSelf(ref, day string, n int) entry.Evidence {
 func TestRound1_P01_CorrectionsSlotScoping(t *testing.T) {
 	slot := "self|career.level"
 	selfCurrent := Record{
-		ID: "p01-self-current", Slot: slot, Value: "L3", Kind: entry.KindState,
+		ID: "p01-self-current", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
 		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p01-self", "2026-10-01", 8, false)},
 	}
 	otherSlotCorrect := CorrectionEvent{
@@ -63,7 +63,7 @@ func TestRound1_P01_CorrectionsSlotScoping(t *testing.T) {
 		Records:     []Record{selfCurrent},
 		Corrections: []CorrectionEvent{otherSlotCorrect, crossNamespaceTomb},
 	})
-	if len(d.Current) != 1 || d.Current[0].Value != "L3" {
+	if len(d.Current) != 1 || d.Current[0].Value != "synth-level-b" {
 		t.Fatalf("cross-slot corrections leaked into current: %+v", d.Current)
 	}
 	for _, cv := range d.Current {
@@ -125,32 +125,32 @@ func TestRound1_P01_LaterTombstoneBlocksCorrectCandidate(t *testing.T) {
 func TestRound1_P01_AsOfFilterBeforeGrouping(t *testing.T) {
 	slot := "self|career.level"
 	seed := Record{
-		ID: "p01-asof-seed", Slot: slot, Value: "L3", Kind: entry.KindState,
+		ID: "p01-asof-seed", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
 		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p01-seed", "2026-09-01", 1, false)},
 	}
 	weakASR := Record{
-		ID: "p01-asof-weak", Slot: slot, Value: "L4", Kind: entry.KindState,
+		ID: "p01-asof-weak", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
 		Evs: []entry.Evidence{r1ASRSelf("recordings/synth-p01-weak", "2026-12-01", 2)},
 	}
 	staleStrong := Record{
-		ID: "p01-asof-stale", Slot: slot, Value: "L4", Kind: entry.KindState,
+		ID: "p01-asof-stale", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
 		// Future effective bound in the first sub-case; expired end in the second.
 		Vt:  &entry.ValidTime{F: "2027-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
 		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p01-future", "2026-12-02", 3, true)},
 	}
 	t.Run("future chg C2 excluded", func(t *testing.T) {
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{seed, weakASR, staleStrong}})
-		if len(d.Current) != 1 || d.Current[0].Value != "L3" {
+		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-b" {
 			t.Fatalf("future strong record polluted the current group: %+v", d.Current)
 		}
-		if len(d.Disputed) != 1 || d.Disputed[0].Value != "L4" || d.Disputed[0].Reason != "lower_channel" {
-			t.Fatalf("L4 should be a pure-C3 lower_channel challenger after time filter: %+v", d.Disputed)
+		if len(d.Disputed) != 1 || d.Disputed[0].Value != "synth-level-c" || d.Disputed[0].Reason != "lower_channel" {
+			t.Fatalf("synth-level-c should be a pure-C3 lower_channel challenger after time filter: %+v", d.Disputed)
 		}
 	})
 	t.Run("expired chg C2 excluded", func(t *testing.T) {
 		staleStrong.Vt = &entry.ValidTime{F: "2025-01", T: "2026-06", P: entry.VTPrecMonth, B: entry.VTBasisStated}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{seed, weakASR, staleStrong}})
-		if len(d.Current) != 1 || d.Current[0].Value != "L3" {
+		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-b" {
 			t.Fatalf("expired strong record polluted the current group: %+v", d.Current)
 		}
 		if len(d.Disputed) != 1 || d.Disputed[0].Reason != "lower_channel" {
@@ -167,10 +167,10 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 	slot := "self|career.level"
 
 	t.Run("later C1 corrects C0 seed", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-old", Slot: slot, Value: "L0", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
-		c1 := Record{ID: "p02-c1-new", Slot: slot, Value: "L4", Kind: entry.KindState, Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-p02-c1", "2026-12-05", 4)}}
+		c0 := Record{ID: "p02-c0-old", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
+		c1 := Record{ID: "p02-c1-new", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-p02-c1", "2026-12-05", 4)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c1}})
-		if len(d.Current) != 1 || d.Current[0].Value != "L4" {
+		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-c" {
 			t.Fatalf("later C1 must flip C0: %+v", d.Current)
 		}
 		if !hasClosed(d, "p02-c0-old", "2026-12-05") {
@@ -179,10 +179,10 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 	})
 
 	t.Run("same-period C1 corrects C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-same", Slot: slot, Value: "L0", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-12-01")}}
-		c1 := Record{ID: "p02-c1-same", Slot: slot, Value: "L4", Kind: entry.KindState, Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-p02-c1-same", "2026-12-01", 4)}}
+		c0 := Record{ID: "p02-c0-same", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-12-01")}}
+		c1 := Record{ID: "p02-c1-same", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-p02-c1-same", "2026-12-01", 4)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c1}})
-		if len(d.Current) != 1 || d.Current[0].Value != "L4" {
+		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-c" {
 			t.Fatalf("same-period C1 correction must override C0: %+v", d.Current)
 		}
 		if !hasClosed(d, "p02-c0-same", "2026-12-01") {
@@ -191,14 +191,14 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 	})
 
 	t.Run("later C2 chg succeeds C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-early", Slot: slot, Value: "L0", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
+		c0 := Record{ID: "p02-c0-early", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
 		c2 := Record{
-			ID: "p02-c2-chg-later", Slot: slot, Value: "L4", Kind: entry.KindState,
+			ID: "p02-c2-chg-later", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
 			Vt:  &entry.ValidTime{F: "2026-12-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
 			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-c2chg", "2026-12-01", 5, true)},
 		}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c2}})
-		if len(d.Current) != 1 || d.Current[0].Value != "L4" {
+		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-c" {
 			t.Fatalf("later C2+chg must succeed C0 by valid time: %+v", d.Current)
 		}
 		if !hasClosed(d, "p02-c0-early", "2026-12-01") {
@@ -207,11 +207,11 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 	})
 
 	t.Run("later dual independent C2 succeeds C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-dual", Slot: slot, Value: "L0", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
-		a := Record{ID: "p02-dual-a", Slot: slot, Value: "L4", Kind: entry.KindState, Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-dual-a", "2026-11-10", 1, false)}}
-		b := Record{ID: "p02-dual-b", Slot: slot, Value: "L4", Kind: entry.KindState, Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-dual-b", "2026-11-11", 2, false)}}
+		c0 := Record{ID: "p02-c0-dual", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
+		a := Record{ID: "p02-dual-a", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-dual-a", "2026-11-10", 1, false)}}
+		b := Record{ID: "p02-dual-b", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-dual-b", "2026-11-11", 2, false)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, a, b}})
-		if len(d.Current) != 1 || d.Current[0].Value != "L4" {
+		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-c" {
 			t.Fatalf("dual independent C2 later must flip C0: %+v", d.Current)
 		}
 		if !hasClosed(d, "p02-c0-dual", "2026-11-10") {
@@ -220,14 +220,14 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 	})
 
 	t.Run("same-period C2 chg blocked by C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-same2", Slot: slot, Value: "L0", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-12-01")}}
+		c0 := Record{ID: "p02-c0-same2", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-12-01")}}
 		c2 := Record{
-			ID: "p02-c2-chg-same", Slot: slot, Value: "L4", Kind: entry.KindState,
+			ID: "p02-c2-chg-same", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
 			Vt:  &entry.ValidTime{F: "2026-12-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
 			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-c2same", "2026-12-01", 5, true)},
 		}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c2}})
-		if len(d.Current) != 1 || d.Current[0].Value != "L0" {
+		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-a" {
 			t.Fatalf("same-period lower-tier C2 must not close C0: %+v", d.Current)
 		}
 		if len(d.Closed) != 0 {
@@ -239,10 +239,10 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 	})
 
 	t.Run("pure C3 never flips C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-asr", Slot: slot, Value: "L0", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
-		c3 := Record{ID: "p02-c3", Slot: slot, Value: "L4", Kind: entry.KindState, Evs: []entry.Evidence{r1ASRSelf("recordings/synth-p02-c3", "2026-12-01", 2)}}
+		c0 := Record{ID: "p02-c0-asr", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
+		c3 := Record{ID: "p02-c3", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1ASRSelf("recordings/synth-p02-c3", "2026-12-01", 2)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c3}})
-		if len(d.Current) != 1 || d.Current[0].Value != "L0" {
+		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-a" {
 			t.Fatalf("C3 must never close C0: %+v", d.Current)
 		}
 		if len(d.Disputed) != 1 || d.Disputed[0].Channel != entry.ChannelASR {
