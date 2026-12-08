@@ -1069,8 +1069,8 @@ func TestFoldExclusionsOverLimit(t *testing.T) {
 	}
 	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-ol", Corrections: cs}), cs, now15, true)
 	foldNoViolation(t, "35 exclusions", w)
-	if w.NoSend || len(w.Where.Excluded) != 32 || !hasReason(w.Inexact, FoldInexactTooManyExcluded) {
-		t.Fatalf("nosend=%v excluded=%d inexact=%v", w.NoSend, len(w.Where.Excluded), w.Inexact)
+	if w.NoSend || w.NoSendReason != "" || len(w.Where.Excluded) != 32 || !hasReason(w.Inexact, FoldInexactTooManyExcluded) {
+		t.Fatalf("nosend=%v reason=%q excluded=%d inexact=%v", w.NoSend, w.NoSendReason, len(w.Where.Excluded), w.Inexact)
 	}
 	ids := map[string]bool{}
 	for _, n := range w.Where.Excluded {
@@ -1093,21 +1093,34 @@ func TestFoldExclusionsOverLimit(t *testing.T) {
 	}
 	w32 := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-ol", Corrections: user32}), user32, now15, true)
 	foldNoViolation(t, "exact 32 user exclusions", w32)
-	if w32.NoSend || len(w32.Where.Excluded) != 32 || hasReason(w32.Inexact, FoldInexactTooManyExcluded) || len(w32.ReadingExcluded) != 0 {
-		t.Fatalf("exact 32 user exclusions must be sent: nosend=%v excluded=%d reading=%v inexact=%v",
-			w32.NoSend, len(w32.Where.Excluded), w32.ReadingExcluded, w32.Inexact)
+	if w32.NoSend || w32.NoSendReason != "" || len(w32.Where.Excluded) != 32 || hasReason(w32.Inexact, FoldInexactTooManyExcluded) || len(w32.ReadingExcluded) != 0 {
+		t.Fatalf("exact 32 user exclusions must be sent: nosend=%v reason=%q excluded=%d reading=%v inexact=%v",
+			w32.NoSend, w32.NoSendReason, len(w32.Where.Excluded), w32.ReadingExcluded, w32.Inexact)
 	}
 
 	user33 := append(append([]ClaimsCorrection{}, user32...), ClaimsCorrection{Event: notHere("u33", "project-u33")})
 	w2 := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-ol", Corrections: user33}), user33, now15, true)
-	if !w2.NoSend || w2.Where.Mode != "" || len(w2.Where.Excluded) != 0 ||
-		len(w2.ReadingExcluded) != 0 || len(w2.ReadingReincluded) != 0 || len(w2.ReincludedParents) != 0 ||
-		!hasViolation(w2, FoldViolationUserExclusions) || hasViolation(w2, FoldViolationNarrower) {
-		t.Fatalf("user-grade over 32 must set NoSend with cleared blocks and sidecars: nosend=%v where=%+v reading=%v/%v/%v violations=%v",
-			w2.NoSend, w2.Where, w2.ReadingExcluded, w2.ReadingReincluded, w2.ReincludedParents, w2.Violations)
+	foldNoViolation(t, "user-grade over 32 must have empty Violations", w2)
+	if !w2.NoSend || w2.NoSendReason != FoldNoSendUserExclusionsOver32 ||
+		w2.Where.Mode != "" || len(w2.Where.Excluded) != 0 ||
+		w2.Who.Mode != "" || w2.When.Mode != "" ||
+		len(w2.ReadingExcluded) != 0 || len(w2.ReadingReincluded) != 0 || len(w2.ReincludedParents) != 0 {
+		t.Fatalf("user-grade over 32 must set NoSend with reason %q, empty Violations, and cleared blocks/sidecars: nosend=%v reason=%q where=%+v who=%+v when=%+v reading=%v/%v/%v violations=%v",
+			FoldNoSendUserExclusionsOver32, w2.NoSend, w2.NoSendReason, w2.Where, w2.Who, w2.When, w2.ReadingExcluded, w2.ReadingReincluded, w2.ReincludedParents, w2.Violations)
 	}
 	if WireMatch(w2, sessProject("project-alpha", now15)) || WireCite(w2, sessProject("project-beta", now15)) {
 		t.Fatal("user_exclusions_over_32 NoSend block must carry nowhere")
+	}
+	rawNoSend, err := json.Marshal(w2)
+	if err != nil {
+		t.Fatalf("marshal NoSend block: %v", err)
+	}
+	var noSendKeys map[string]json.RawMessage
+	if err := json.Unmarshal(rawNoSend, &noSendKeys); err != nil {
+		t.Fatalf("unmarshal NoSend keys: %v", err)
+	}
+	if len(noSendKeys) != 3 || noSendKeys["where"] == nil || noSendKeys["who"] == nil || noSendKeys["when"] == nil {
+		t.Fatalf("NoSendReason must not serialize on the wire; got keys %v", noSendKeys)
 	}
 }
 
@@ -1172,7 +1185,7 @@ func TestFoldSkipsGroupsExcludedEverywhere(t *testing.T) {
 	r := ReadClaimsMembers(members, ClaimsContext{ID: "synth-ea"})
 	w := FoldForWire(r, nil, now15, true)
 	foldNoViolation(t, "member excluded everywhere", w)
-	if w.NoSend || w.Where.Mode != WireModeLimited || !reflect.DeepEqual(w.Where.Places, []WirePlace{{Kind: WirePlaceProject, ID: "project-beta", Name: "project-beta"}}) {
+	if w.NoSend || w.NoSendReason != "" || w.Where.Mode != WireModeLimited || !reflect.DeepEqual(w.Where.Places, []WirePlace{{Kind: WirePlaceProject, ID: "project-beta", Name: "project-beta"}}) {
 		t.Fatalf("fold %+v", w)
 	}
 	if WireMatch(w, sessProject("project-gamma", now15)) {
@@ -1181,11 +1194,22 @@ func TestFoldSkipsGroupsExcludedEverywhere(t *testing.T) {
 
 	entryAll := []ClaimsCorrection{{Event: all}}
 	w2 := FoldForWire(ReadClaims(m2, ClaimsContext{ID: "synth-ea", Corrections: entryAll}), entryAll, now15, true)
-	if !w2.NoSend || w2.Where.Mode != "" || WireMatch(w2, sessProject("project-beta", now15)) {
-		t.Fatalf("no group left: %+v", w2)
+	foldNoViolation(t, "place excluded everywhere", w2)
+	if !w2.NoSend || w2.NoSendReason != FoldNoSendExcludedEverywhere || w2.Where.Mode != "" || WireMatch(w2, sessProject("project-beta", now15)) {
+		t.Fatalf("place excluded everywhere: nosend=%v reason=%q fold=%+v", w2.NoSend, w2.NoSendReason, w2)
 	}
-	if w3 := FoldForWire(ClaimsReading{ID: "synth-empty"}, nil, now15, true); !w3.NoSend {
-		t.Fatalf("an entry without groups is not sent")
+
+	actorAll := []ClaimsCorrection{{Event: ApplicabilityCorrection{ID: "x-actor-all", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, All: true}}}
+	wActor := FoldForWire(ReadClaims(m2, ClaimsContext{ID: "synth-ea-actor", Corrections: actorAll}), actorAll, now15, true)
+	foldNoViolation(t, "actor excluded everywhere", wActor)
+	if !wActor.NoSend || wActor.NoSendReason != FoldNoSendExcludedEverywhere || wActor.Where.Mode != "" {
+		t.Fatalf("actor excluded everywhere: nosend=%v reason=%q fold=%+v", wActor.NoSend, wActor.NoSendReason, wActor)
+	}
+
+	w3 := FoldForWire(ClaimsReading{ID: "synth-empty"}, nil, now15, true)
+	foldNoViolation(t, "no groups", w3)
+	if !w3.NoSend || w3.NoSendReason != FoldNoSendNoGroups || w3.Where.Mode != "" {
+		t.Fatalf("entry without groups: nosend=%v reason=%q fold=%+v", w3.NoSend, w3.NoSendReason, w3)
 	}
 }
 
@@ -2830,6 +2854,9 @@ func TestFoldLegacyEntriesWithoutCorrectionsMatchBaselineJSON(t *testing.T) {
 				}
 				if w.NoSend {
 					t.Fatalf("%s (hubReinc=%v): NoSend = true, want false", tc.name, hubReinc)
+				}
+				if w.NoSendReason != "" {
+					t.Fatalf("%s (hubReinc=%v): NoSendReason = %q, want empty", tc.name, hubReinc, w.NoSendReason)
 				}
 				if len(w.Violations) != 0 {
 					t.Fatalf("%s (hubReinc=%v): Violations = %v, want empty", tc.name, hubReinc, w.Violations)

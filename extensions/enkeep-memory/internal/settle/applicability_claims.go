@@ -974,7 +974,8 @@ const (
 	FoldInexactCiteNodeWithoutSpace = "cite_node_without_space"
 )
 
-// Hard self-check violations: the fold must never produce these.
+// Hard self-check violations: the fold must never produce these (always empty
+// when the fold is correct).
 const (
 	FoldViolationOffLine       = "limited_place_off_every_limited_line"
 	FoldViolationReadingDirect = "reading_exclusion_where_direct_group_carries"
@@ -983,11 +984,22 @@ const (
 	// folded citation-tail decision disagrees with the per-group reading with
 	// no structural wire limitation to account for it.
 	FoldViolationCiteMismatch = "fold_cite_mismatch_at_some_session"
-	// FoldViolationUserExclusions: the user-grade exclusions alone exceed the
-	// Hub's 32. They are never cut; foldForWire omits the entry (NoSend=true,
-	// wire blocks and sidecars cleared) and surfaces this violation for exit
-	// audit counting.
-	FoldViolationUserExclusions = "user_exclusions_over_32"
+)
+
+// Reasons WireApplicability.NoSend is set (always non-empty when NoSend is
+// true, empty when NoSend is false). These are valid omission outcomes, not
+// self-check violations.
+const (
+	// FoldNoSendNoGroups: the reading has no groups to fold.
+	FoldNoSendNoGroups = "no_groups"
+	// FoldNoSendExcludedEverywhere: every group in the reading is excluded
+	// everywhere (in place or in actor, with no widening), leaving no live
+	// group to carry.
+	FoldNoSendExcludedEverywhere = "excluded_everywhere"
+	// FoldNoSendUserExclusionsOver32: the user-grade exclusions alone exceed
+	// the Hub's 32-node cap. They are never cut; foldForWire omits the entry
+	// with wire blocks and sidecars cleared.
+	FoldNoSendUserExclusionsOver32 = "user_exclusions_over_32"
 )
 
 // WirePlace is one node of the Hub place line.
@@ -1055,14 +1067,17 @@ type WireApplicability struct {
 	Deadlines []WireDeadline `json:"-"`
 	// Inexact lists why the fold differs from the per-group reading somewhere.
 	Inexact []string `json:"-"`
-	// Violations lists hard self-check failures (always empty when correct)
-	// and the unexpressible result FoldViolationUserExclusions.
+	// Violations lists hard self-check failures (always empty when the fold is
+	// correct). Omission reasons such as over-32 user exclusions are reported
+	// via NoSend and NoSendReason, never Violations.
 	Violations []string `json:"-"`
-	// NoSend is set when no group can be carried anywhere (none at all, or
-	// every group excluded everywhere) or when more than 32 user-grade
-	// exclusions cannot be sent without dropping user intent: the entry is not
-	// sent and the wire blocks are left empty.
+	// NoSend is set when the entry is not sent on the wire and all wire blocks
+	// and sidecars are left empty. NoSendReason gives the exact cause
+	// (FoldNoSend*) whenever NoSend is true, and is empty when NoSend is false.
 	NoSend bool `json:"-"`
+	// NoSendReason identifies why NoSend is true (one of the FoldNoSend*
+	// constants), or "" when NoSend is false. Never serialized on the wire.
+	NoSendReason string `json:"-"`
 	// ReadingExcluded lists the surviving nodes in Where.Excluded that came
 	// solely from reading-grade exclusions (sorted canonically). Every other
 	// node in Where.Excluded is user-grade. Never serialized on the wire.
@@ -1294,17 +1309,23 @@ func hasViolation(w WireApplicability, reason string) bool {
 
 func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hubReincluded bool) WireApplicability {
 	var w WireApplicability
+	if len(r.Groups) == 0 {
+		w.NoSend = true
+		w.NoSendReason = FoldNoSendNoGroups
+		return w
+	}
 	live := claimLiveGroups(r)
 	if len(live.Groups) == 0 {
 		w.NoSend = true
+		w.NoSendReason = FoldNoSendExcludedEverywhere
 		return w
 	}
 	foldWhere(&w, live, corrections, hubReincluded)
-	if hasViolation(w, FoldViolationUserExclusions) {
+	if w.NoSend {
 		// More than 32 user-grade exclusions cannot be expressed without
 		// dropping user-stated exclusions or downgrading to unstated: omit the
-		// entry from wire delivery and surface the violation for exit audit.
-		w.NoSend = true
+		// entry from wire delivery with wire blocks and sidecars cleared
+		// (Violations remains empty: this is not a self-check failure).
 		w.Where = WireWhere{}
 		w.Who = WireWho{}
 		w.When = WireWhen{}
@@ -1604,7 +1625,8 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 			readingList = dropWirePlaces(readingList, drop)
 		}
 		if len(excl) > wireMaxPlaces {
-			addViolation(w, FoldViolationUserExclusions)
+			w.NoSend = true
+			w.NoSendReason = FoldNoSendUserExclusionsOver32
 			return nil, nil
 		}
 	}
