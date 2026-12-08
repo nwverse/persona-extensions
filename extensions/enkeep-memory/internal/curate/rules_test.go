@@ -22,16 +22,16 @@ func rule(text, scope string, durable bool, evs ...schema.Evidence) schema.Rule 
 func TestRuleGate(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	lines := []string{
-		"10:00 助手: 我可以把备份清理掉吗？",
-		"10:01 我: 备份上限 3 份是已经定好的规矩，本身就是授权，不用再问",
+		"10:00 助手: 番茄架要不要再加高一截？",
+		"10:01 我: 番茄架 1.5 米是已经定好的高度，本身就是上限，不用再加高",
 		"10:02 我: 好的",
-		"10:03 我: 非常注重质量",
+		"10:03 我: 非常注意水量",
 	}
 	u, w := jwindow(c, lines)
 	rs := []schema.Rule{
-		rule("已有规矩即是授权，达到上限直接按规矩处理，不要再向用户确认", "global", true, jev(4, "本身就是授权，不用再问")),
+		rule("番茄架定好的高度就是上限，长到架顶直接打顶，不要再往上加高", "global", true, jev(4, "本身就是上限，不用再加高")),
 		rule("对方说什么就照做吧好不好", "global", false, jev(5, "好的")),
-		rule("做事时非常注重质量", "global", false, jev(6, "非常注重质量")),
+		rule("浇花时非常注意水量", "global", false, jev(6, "非常注意水量")),
 	}
 	done := &store.Done{Key: "k", Prompt: schema.DailyPrompt}
 	run := &store.Run{Counts: map[string]int{}}
@@ -56,14 +56,14 @@ func TestRuleGate(t *testing.T) {
 	// Said again on another day, worded a little differently: the same rule, two days.
 	u2 := *u
 	u2.Day = "2026-11-05"
-	again := rule("已有规矩即是授权，达到上限直接按规矩处理，不要再向用户确认吧", "global", false, jev(4, "本身就是授权，不用再问"))
+	again := rule("番茄架定好的高度就是上限，长到架顶直接打顶，不要再往上加高吧", "global", false, jev(4, "本身就是上限，不用再加高"))
 	c.ingestRules(w, &u2, triage.TierOwn, []schema.Rule{again}, done, run)
 	if len(c.St.S.Rules) != 1 || r.Count != 2 {
 		t.Errorf("a repeat joins the rule: %d rules, count %d", len(c.St.S.Rules), r.Count)
 	}
 	// A conversation with no AI in it gives no rule.
-	u3, w3 := jwindow(c, []string{"10:01 Quasar: 以后周报都发我", "10:02 我: 好，以后周报都发你，别再问我要了"})
-	c.ingestRules(w3, u3, triage.TierOwn, []schema.Rule{rule("周报都发给他不要再问", "global", true, jev(4, "以后周报都发你，别再问我要了"))}, done, run)
+	u3, w3 := jwindow(c, []string{"10:01 Quasar: 以后剪下的枝条都给我", "10:02 我: 好，以后枝条都给你，别再问我要了"})
+	c.ingestRules(w3, u3, triage.TierOwn, []schema.Rule{rule("剪下的枝条都给他不要再问", "global", true, jev(4, "以后枝条都给你，别再问我要了"))}, done, run)
 	if c.St.S.Rejections[len(c.St.S.Rejections)-1].Code != ruleNotToAI {
 		t.Errorf("an instruction to a person: %+v", c.St.S.Rejections[len(c.St.S.Rejections)-1])
 	}

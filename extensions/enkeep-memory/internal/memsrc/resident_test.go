@@ -54,8 +54,8 @@ func TestResidentQuotas(t *testing.T) {
 	}
 	// Alike lines: one.
 	dup := Resident([]Candidate{
-		{ID: "a", Kind: entry.KindRules, Bucket: BucketContract, L1: true, Score: 9, Text: "report the conclusion first, then the details"},
-		{ID: "b", Kind: entry.KindRules, Bucket: BucketContract, L1: true, Score: 8, Text: "report the conclusion first, then details"},
+		{ID: "a", Kind: entry.KindRules, Bucket: BucketContract, L1: true, Score: 9, Text: "rinse the jars first, then the lids"},
+		{ID: "b", Kind: entry.KindRules, Bucket: BucketContract, L1: true, Score: 8, Text: "rinse the jars first, then lids"},
 	})
 	if len(dup) != 1 || dup[0].ID != "a" {
 		t.Errorf("dedupe %v", dup)
@@ -123,7 +123,7 @@ func TestResidentHotSlotAndRanks(t *testing.T) {
 
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"pin-1":  {ID: "pin-1", Facet: entry.Judgement, Text: "用户置顶的核心原则", Status: entry.Stable, Pinned: true, Last: "2026-11-20", Tagged: true, Origin: entry.SelfReport},
-		"fh-1":   {ID: "fh-1", Facet: entry.Interaction, Type: "correction", Text: "热槽当日纠正甲，遇到线上变更先确认", Exception: "回滚操作除外", Status: entry.Candidate, Last: "2026-11-26", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-26"}},
+		"fh-1":   {ID: "fh-1", Facet: entry.Interaction, Type: "correction", Text: "热槽当日纠正甲，移栽幼苗前先浇透底土", Exception: "仙人掌盆栽除外", Status: entry.Candidate, Last: "2026-11-26", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-26"}},
 		"fh-2":   {ID: "fh-2", Facet: entry.Interaction, Type: "correction", Text: "热槽超限第三条不应入选", Status: entry.Candidate, Last: "2026-11-25", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-25"}},
 		"fh-old": {ID: "fh-old", Facet: entry.Interaction, Type: "correction", Text: "超过七天的旧热槽应过期退出", Status: entry.Candidate, Last: "2026-11-10", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-10"}},
 		"fh-abs": {ID: "fh-abs", Facet: entry.Interaction, Type: "correction", Text: "已被契约吸收的纠正应退出热槽", Status: entry.Candidate, Last: "2026-11-26", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-26"}},
@@ -170,7 +170,7 @@ func TestResidentHotSlotAndRanks(t *testing.T) {
 	if standingByID["pin-1"].Rank != rankHot || standingByID["fh-1"].Rank != rankHot-1 {
 		t.Errorf("hot ranks: pin=%d fh1=%d", standingByID["pin-1"].Rank, standingByID["fh-1"].Rank)
 	}
-	if !strings.Contains(standingByID["fh-1"].Text, "（例外：回滚操作除外）") {
+	if !strings.Contains(standingByID["fh-1"].Text, "（例外：仙人掌盆栽除外）") {
 		t.Errorf("hot slot lost exception: %q", standingByID["fh-1"].Text)
 	}
 	if _, ok := standingByID["fh-old"]; ok {
@@ -274,8 +274,8 @@ func TestResidentContractPolarityGroupAndHardCap(t *testing.T) {
 func TestUnabsorbedRuleHotSlotTransition(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	st := &store.State{Entries: map[string]*entry.Entry{
-		"i-new":   {ID: "i-new", Facet: entry.Interaction, Grain: entry.Abstract, Text: "汇报结论前先核对原始事实再回答", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
-		"i-plain": {ID: "i-plain", Facet: entry.Interaction, Grain: entry.Abstract, Text: "汇报结论前先核对原始事实再回答", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
+		"i-new":   {ID: "i-new", Facet: entry.Interaction, Grain: entry.Abstract, Text: "给新栽的树苗浇水前先按一按土壤再定水量", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
+		"i-plain": {ID: "i-plain", Facet: entry.Interaction, Grain: entry.Abstract, Text: "给新栽的树苗浇水前先按一按土壤再定水量", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
 		"i-old":   {ID: "i-old", Facet: entry.Interaction, Grain: entry.Abstract, Text: "早于 L1 检查点的旧规则不应进热槽", Status: entry.Stable, Count: 12, First: "2026-11-10", Last: "2026-11-15", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 		"t-ops":   {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "占位任务甲统一交给门禁机处理", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 	}}
@@ -326,7 +326,7 @@ func TestResidentPrincipleScoreOrderAndNoL0Spill(t *testing.T) {
 // Profile summaries never stand, even when profile-summary is passed to PageWith.
 func TestProfileSummaryNeverStands(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
-		"i-1": {ID: "i-1", Facet: entry.Interaction, Text: "concise replies", Status: entry.Stable, Count: 4, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior},
+		"i-1": {ID: "i-1", Facet: entry.Interaction, Text: "crisp pie crusts", Status: entry.Stable, Count: 4, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior},
 	}}
 	sum := profile.Build(st, time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC), "zh-Hans")
 	res, _, err := PageWith(st, sum, nil, Params{Contribution: "memory", Limit: 50, ResidentBytes: 4096})
@@ -342,12 +342,12 @@ func TestProfileSummaryNeverStands(t *testing.T) {
 
 // A rule's exception or principle's poles stay whole when the line is clipped.
 func TestResidentTextKeepsExceptionAndPoles(t *testing.T) {
-	e := &entry.Entry{Facet: entry.Interaction, Text: strings.Repeat("做完一轮不要停下等批准，", 12), Exception: "只有涉及线上、对外可见、删数据时才停"}
+	e := &entry.Entry{Facet: entry.Interaction, Text: strings.Repeat("每摘满一筐就搬去树荫下，", 12), Exception: "只有遇到雷阵雨、大风、冰雹时才停摘"}
 	line := ResidentText(e)
-	if !strings.HasSuffix(line, "（例外：只有涉及线上、对外可见、删数据时才停）") || len(line) > HotTextMost {
+	if !strings.HasSuffix(line, "（例外：只有遇到雷阵雨、大风、冰雹时才停摘）") || len(line) > HotTextMost {
 		t.Errorf("line %q (%d bytes, max %d)", line, len(line), HotTextMost)
 	}
-	e.Text = "做完一轮不要停下等批准，只有涉及线上、对外可见、删数据时才停。"
+	e.Text = "每摘满一筐就搬去树荫下，只有遇到雷阵雨、大风、冰雹时才停摘。"
 	if strings.Contains(ResidentText(e), "例外") {
 		t.Error("an exception already in the text is not said twice")
 	}
@@ -371,7 +371,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"s6-note": {
 			ID: "s6-note", Facet: entry.Interaction, Origin: entry.OriginAssistantNote, Status: entry.Stable,
-			Text: "助手自记：切勿说我改了目标", Count: 20, Last: "2026-11-25", Tagged: true,
+			Text: "助手自记：切勿把盐罐和糖罐放错", Count: 20, Last: "2026-11-25", Tagged: true,
 		},
 		"s6-legacy": {
 			ID: "s6-legacy", Facet: entry.Interaction, Origin: entry.Handwritten, Status: entry.Stable,
@@ -398,7 +398,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		},
 		"quote-not-tainted": {
 			ID: "quote-not-tainted", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "汇报定期数据时直接给例行方案，不要只给一次性导出", Count: 4, Last: "2026-11-22", Tagged: false,
+			Text: "记录果园浇水量时直接用每周表格，不要只记一次性总数", Count: 4, Last: "2026-11-22", Tagged: false,
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看我体检占位健康事项数据时要例行方案"}},
 		},
 	}}
@@ -428,7 +428,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 			Kind:   entry.KindUnderstanding,
 			L1Kind: BucketProfile,
 			Score:  125 - i,
-			Body:   fmt.Sprintf("用户处于核心成长阶段条目 %d，不要把理性分析风格等同于冷漠。", i),
+			Body:   fmt.Sprintf("园艺手记条目 %d，记下花圃里每株月季的花期与修剪时间。", i),
 			Last:   "2026-11-25",
 		})
 	}
@@ -501,8 +501,8 @@ func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"s1-prof": {
 			ID: "s1-prof", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "用户目前常不在电脑前，交付物需要直接发可读文档。", Count: 3, Last: "2026-11-25", Tagged: true,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "我经常不在电脑前"}},
+			Text: "用户周末常在社区菜园，种的番茄需要每天傍晚浇水。", Count: 3, Last: "2026-11-25", Tagged: true,
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "我周末常在菜园"}},
 		},
 		"s1-princ": {
 			ID: "s1-princ", Facet: entry.Judgement, Origin: entry.Behavior, Status: entry.Stable,
@@ -512,9 +512,9 @@ func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 		},
 		"s2-cont": {
 			ID: "s2-cont", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "结论先说人话并附直接建议，不抛开放选择题。", Count: 3, Last: "2026-11-25", Tagged: true,
+			Text: "腌黄瓜先用粗盐揉匀再装坛，坛口封严不进生水。", Count: 3, Last: "2026-11-25", Tagged: true,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
-			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/2", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "说人话直接给建议"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/2", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "先用粗盐揉匀再装坛"}},
 		},
 	}}
 
@@ -539,11 +539,11 @@ func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 // exception suffixes that merely repeat the body.
 func TestFormatResidentLineNoEllipsisAndDedupException(t *testing.T) {
 	// 1. Long Chinese contract exceeding ContractTextMost trims at a complete sentence boundary without "…".
-	longBody := "在多道菜的家宴准备中，先对齐菜单主菜与忌口清单，再按既定顺序连续备好全部配菜。" +
-		"备菜期间如果遇到调料替换的小决定，直接按常见家常做法处理并记下原因，不在中途停下来反复询问。" +
-		"每完成一道菜后用两句话说明已尝过的味道和下一道的安排，附上成品照片或食谱页码作为参考。" +
-		"若发现食材不新鲜或存在串味风险，立即停下说明现状和可选替代做法，等待主人拍板后再继续下锅。"
-	suffix := "（例外：涉及更换主菜或加辣时必须停下确认）"
+	longBody := "秋季整理花园时，先把枯枝落叶分成可以堆肥和不能堆肥的两类，再分别装进不同颜色的袋子。" +
+		"堆肥箱每隔一周翻动一次，表层太干时洒些清水，让整箱保持像拧干的海绵那样微微湿润的状态。" +
+		"球根类植物要在土壤结冻前种下，深度大约是球根高度的两到三倍，种完后再覆盖一层松针保温。" +
+		"工具棚里的锄头和铁锹用完后先擦掉泥土并抹一点油，再按标好的位置挂回墙上，方便下次取用。"
+	suffix := "（例外：连续下雨的日子不要翻动表层土壤）"
 	line := FormatResidentLine(longBody, suffix, ContractTextMost)
 	if line == "" || len(line) > ContractTextMost {
 		t.Fatalf("expected non-empty line <= %dB, got len=%d: %q", ContractTextMost, len(line), line)
@@ -556,8 +556,8 @@ func TestFormatResidentLineNoEllipsisAndDedupException(t *testing.T) {
 	}
 
 	// 2. Redundant exception suffix overlapping body (Jaccard >= 0.45 or core phrase repeat) is omitted.
-	dupBody := "在菜单或食材清点尚未完备时，帮厨只做现状梳理和问题拆解，不直接给出最终拍板结论。"
-	dupSuffix := "（例外：清点尚未完备时只做现状梳理，不直接给结论）"
+	dupBody := "在花苗数量还没清点完时，园丁只做分区标记和土壤松整，不直接开始成片栽种。"
+	dupSuffix := "（例外：花苗还没清点完时只做分区标记，不直接栽种）"
 	dedup := FormatResidentLine(dupBody, dupSuffix, ContractTextMost)
 	if strings.Contains(dedup, "例外") {
 		t.Fatalf("redundant exception suffix should be omitted, got %q", dedup)

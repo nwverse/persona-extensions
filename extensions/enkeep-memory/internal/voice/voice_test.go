@@ -18,7 +18,7 @@ func TestGhostWritten(t *testing.T) {
 			t.Errorf("not caught: %q", s)
 		}
 	}
-	for _, s := range []string{"这个 PR 先别合，CI 没跑", "Co-Authored-By: Lazuli <lazuli@example.com>", "我觉得 claude code 写得太啰嗦"} {
+	for _, s := range []string{"这锅果酱先别装，糖没化", "Co-Authored-By: Lazuli <lazuli@example.com>", "我觉得 claude code 的图标颜色太浅"} {
 		if GhostWritten(s) {
 			t.Errorf("false positive: %q", s)
 		}
@@ -107,7 +107,7 @@ func TestAgentThread(t *testing.T) {
 	if ls[2].Speaker != norm.Me {
 		t.Error("the input was changed")
 	}
-	plain := []norm.Line{{N: 1, Speaker: norm.Me, Body: "先别合，等 CI"}, {N: 2, Speaker: norm.Me, Body: "LGTM, but rename the flag"}}
+	plain := []norm.Line{{N: 1, Speaker: norm.Me, Body: "先别浇，等雨停"}, {N: 2, Speaker: norm.Me, Body: "LGTM, but rename the flag"}}
 	for _, l := range AgentThread(plain) {
 		if l.Speaker != norm.Me {
 			t.Errorf("a short comment of the user's was relabelled: %q", l.Body)
@@ -169,7 +169,7 @@ func TestRoleAndAgreement(t *testing.T) {
 			t.Errorf("agreement not caught: %q", s)
 		}
 	}
-	for _, s := range []string{"好，但先灰度", "以后先给结论", "对，以后都这样记"} {
+	for _, s := range []string{"好，但先灰度", "以后先浇根部", "对，以后都这样记"} {
 		if Agreement(s) {
 			t.Errorf("a statement taken for agreement: %q", s)
 		}
@@ -178,7 +178,7 @@ func TestRoleAndAgreement(t *testing.T) {
 
 // An assistant relaying the user ("用户要求你…") is not the user, whoever posted it; a product's users are not the user.
 func TestRelayed(t *testing.T) {
-	for _, s := range []string{"用户要求你先跑测试再提交", "按用户的交代，先做 iOS", "我替用户回复一下：可以", "以用户名义发出", "用户之前说过你不用问"} {
+	for _, s := range []string{"用户要求你先晒被子再出门", "按用户的交代，先做 iOS", "我替用户回复一下：可以", "以用户名义发出", "用户之前说过你不用浇"} {
 		if !Relayed(s) {
 			t.Errorf("not caught: %q", s)
 		}

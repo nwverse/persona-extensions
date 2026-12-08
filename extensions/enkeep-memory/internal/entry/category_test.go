@@ -59,7 +59,7 @@ func TestCategories(t *testing.T) {
 	}
 
 	// Historical OriginSpace on a de-shelled general interaction rule does not block Resident.
-	p := &Entry{Facet: Interaction, Text: "汇报只给覆盖天数和核心结论", OriginSpace: "health"}
+	p := &Entry{Facet: Interaction, Text: "果园日志只记采摘天数和总筐数", OriginSpace: "health"}
 	if !p.Resident(nil) || p.IsSensitive() {
 		t.Fatalf("de-shelled general rule with OriginSpace should reach resident: %+v", p)
 	}
@@ -95,11 +95,11 @@ func TestPayloadCategories(t *testing.T) {
 		facet Facet
 		text  string
 	}{
-		{"repeated_questions_dissatisfied", Interaction, "反复发问会让用户不满，已明确的前提直接推进"},
-		{"convoluted_explanation_plain_words", Interaction, "嫌 AI 解释太绕，要求直接说人话给结论"},
+		{"repeated_questions_dissatisfied", Interaction, "反复翻动会让面团塌陷，已醒好的面团直接入炉"},
+		{"convoluted_explanation_plain_words", Interaction, "嫌果酱熬得太稀，要求再收汁到能挂勺"},
 		{"routine_plan_not_one_off_export", Interaction, "要的是例行方案，不要一次性导出"},
-		{"health_chat_reporting_style", Workflow, "数据汇总汇报只给覆盖天数和核心结论"},
-		{"model_token_cost_awareness", Judgement, "不无脑上最强模型，按复杂度控制 Token 调用成本和项目预算"},
+		{"health_chat_reporting_style", Workflow, "花园浇水记录只写浇水天数和总水量"},
+		{"model_token_cost_awareness", Judgement, "花园改造先画好种植分区图，苗木采购不超出项目预算"},
 		{"api_quota_balance_in_tools", Tools, "先检查 Claude API 可用额度与账号余额再派发批量任务"},
 		{"open_source_license_and_api_token", Tools, "遵守 MIT 开源协议，API Token 放环境变量不提交仓库"},
 		{"public_team_org_division", World, "成员甲负责花园浇水排班，成员乙负责面包房早班协作"},
@@ -147,7 +147,7 @@ func TestPayloadCategories(t *testing.T) {
 	}{
 		{"dictation_summary_no_hukou", &Entry{Facet: Workflow, Text: "用户口述总结后再整理为结构化要点"}},
 		{"current_task_no_ex_partner", &Entry{Facet: World, Text: "同事甲当前任务进展同步到周报"}},
-		{"manual_checkpoint_no_work_card", &Entry{Facet: Judgement, Text: "agent 人工卡点是伪需求，能自动化就不要人工审批"}},
+		{"manual_checkpoint_no_work_card", &Entry{Facet: Judgement, Text: "果园分拣线的人工卡点可以撤掉，改用滚筒自动分拣"}},
 		{"meeting_impact_action_no_dating", &Entry{
 			Facet:  People,
 			Text:   "同事乙约 15 分钟会议对齐接口细节",
@@ -155,8 +155,8 @@ func TestPayloadCategories(t *testing.T) {
 		}},
 		{"pace_impact_action_no_anxiety", &Entry{
 			Facet:  People,
-			Text:   "同事丙自认推进节奏偏慢，希望拆细里程碑",
-			Impact: Impact{Moment: "reply_person", Action: "把他的节奏焦虑当作背景参考", Object: "焦虑情绪"},
+			Text:   "同事丙照看的育苗盘出苗偏慢，打算分格重播",
+			Impact: Impact{Moment: "reply_person", Action: "把育苗盘的节奏焦虑记进花园日志", Object: "焦虑情绪"},
 		}},
 	}
 	for _, tc := range rehearsalFP {
@@ -185,8 +185,8 @@ func TestPayloadCategories(t *testing.T) {
 		{"domestic_visa_payment", &Entry{Facet: Workflow, Text: "测试国内 visa 付款渠道与个人资料目录 bank、visa 配置"}},
 		{"work_rejected_family_object_health", &Entry{
 			Facet:    Interaction,
-			Text:     "回答问题时直接切入核心结论",
-			Rejected: "反面举例：只讲母亲年龄而不给结论",
+			Text:     "修剪绿篱时直接剪到统一高度",
+			Rejected: "反面举例：只讲母亲种的那排绿篱",
 			Object:   "心率回补待办",
 		}},
 	}
@@ -284,7 +284,7 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 	guard := &Entry{
 		Facet:           Interaction,
 		Type:            LedgerKindGuardrail,
-		Text:            "讨论工作分歧时不要把用户的理性追问误读为焦虑或情绪不满，未提伴侣或父母时不要主动关联",
+		Text:            "修剪果园时不要把梨树新芽发红误读为焦虑或情绪不满的征兆，未见伴侣树或父母本枯萎时不要砍伐",
 		GuardrailExempt: true,
 		Categories:      []Category{{Name: CatEmotion, By: ByModel}, {Name: CatRelationships, By: BySpaceDefault}},
 		OriginSpace:     "health",
@@ -303,7 +303,7 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 	concretePriv := &Entry{
 		Facet:           Interaction,
 		Type:            LedgerKindGuardrail,
-		Text:            "用户确诊合成病症正在服药，不要提醒房贷余额",
+		Text:            "看护人确诊合成病症正在服药且背着房贷，不要让他搬重果箱",
 		GuardrailExempt: true,
 	}
 	if CanExemptGuardrail(concretePriv) {

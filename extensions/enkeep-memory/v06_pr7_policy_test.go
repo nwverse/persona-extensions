@@ -17,9 +17,9 @@ import (
 // All fixtures are synthetic, neutral English examples with zero personal data.
 
 const (
-	pr7SchemeAText = "Verify primary records before reporting metrics"
-	pr7HotText     = "Never claim a fix is complete before checking test exit codes"
-	pr7LegacyText  = "Prefer short status lines over long narrative updates"
+	pr7SchemeAText = "Verify jar labels before stocking pantry shelves"
+	pr7HotText     = "Never call a jam batch set before checking the cold saucer"
+	pr7LegacyText  = "Prefer short garden rows over long winding flower beds"
 )
 
 func pr7Ev(day, src, ref string, auth entry.SpeakerAuthority) entry.Evidence {

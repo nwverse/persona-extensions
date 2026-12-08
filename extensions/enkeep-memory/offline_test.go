@@ -28,7 +28,7 @@ func TestOfflineRerun(t *testing.T) {
 			"message": map[string]any{"role": typ, "content": text}})
 		return string(b)
 	}
-	transcript := rec("user", "2026-11-03T18:00:00Z", "以后写周报先写结论，再写过程") + "\n" + rec("assistant", "2026-11-03T18:00:10Z", "明白") + "\n"
+	transcript := rec("user", "2026-11-03T18:00:00Z", "以后修剪月季先剪枯枝，再剪弱枝") + "\n" + rec("assistant", "2026-11-03T18:00:10Z", "明白") + "\n"
 	if err := os.MkdirAll(convs, 0o755); err != nil {
 		t.Fatal(err)
 	}

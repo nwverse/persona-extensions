@@ -144,7 +144,7 @@ func TestRunFastSkipsRefusedConversationAndAdvancesOthers078(t *testing.T) {
 			"persona-root-ok-1@" + day: {
 				Day: day,
 				Messages: []wire.KBDayMessage{
-					{N: 1, Text: "20:20 我: " + secretBody + " 我说过了，以后一律直接做，别再问我"},
+					{N: 1, Text: "20:20 我: " + secretBody + " 我说过了，以后一律先给月季浇透，别再施肥"},
 					{N: 2, Text: "20:21 助手: 收到，直接执行。"},
 				},
 			},
@@ -572,7 +572,7 @@ func TestRunDailyRetryBeforeSkip078(t *testing.T) {
 				"persona-rr2-refused@" + day: {
 					Day: day,
 					Messages: []wire.KBDayMessage{
-						{N: 1, Text: "18:05 我: 以后周报一律附指标基线。"},
+						{N: 1, Text: "18:05 我: 以后果酱罐一律贴熬制日期。"},
 						{N: 2, Text: "18:06 助手: 好的。"},
 					},
 				},

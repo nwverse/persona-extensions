@@ -140,9 +140,9 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 	wNew := synthTieredAction(entry.World, "status", "project-alpha migrated to Go 1.25.2", "", "", "", "chats/w2", asOf, entry.Candidate)
 	wNew.Subject = "project:alpha"
 	wNew.Flags = []string{"durable"}
-	pCls := synthTieredClass(entry.People, "style", "user-b prefers short updates", "", "", "", entry.Dormant, "2026-08-01", 2)
+	pCls := synthTieredClass(entry.People, "style", "user-b prefers tulips in the front bed", "", "", "", entry.Dormant, "2026-08-01", 2)
 	pCls.Person = "person:user-b"
-	pAct := synthTieredAction(entry.People, "style", "user-b asked for a concise status line", "", "", "", "chats/p1", asOf, entry.Candidate)
+	pAct := synthTieredAction(entry.People, "style", "user-b asked for tulip bulbs for the front bed", "", "", "", "chats/p1", asOf, entry.Candidate)
 	pAct.Person = "person:user-b"
 	pAct.Flags = []string{"durable"}
 
@@ -291,8 +291,8 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 		ids["coldPromoCls"] = coldPromoCls.ID
 
 		// 3. Cold class targeted by fuzzy sameClass hard-merge (Jaccard >= 0.85).
-		coldFuzzyCls := synthTieredClass(entry.Interaction, "reporting", "report summary conclusion first before detailed logs", "status updates", "conclusion first", "", entry.Candidate, "2026-10-20", 1)
-		fm1 := synthTieredAction(entry.Interaction, "reporting", "asked for summary conclusion before logs", "status updates", "conclusion first", "", "chats/fuz-1", "2026-10-20", entry.Candidate)
+		coldFuzzyCls := synthTieredClass(entry.Interaction, "reporting", "label jam jars with the boiling date before pantry shelving", "pantry shelving", "date labels first", "", entry.Candidate, "2026-10-20", 1)
+		fm1 := synthTieredAction(entry.Interaction, "reporting", "asked for jam jar date labels before shelving", "pantry shelving", "date labels first", "", "chats/fuz-1", "2026-10-20", entry.Candidate)
 		fm1.Parent = coldFuzzyCls.ID
 		coldFuzzyCls.Members = []string{fm1.ID}
 		recount(st.S, coldFuzzyCls)
@@ -333,7 +333,7 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 		aCounter := synthTieredAction(entry.Judgement, "priority", "did a large rewrite all at once instead of small steps", "scoping fixes", "big rewrite", "", "chats/rev-neg", day, entry.Candidate)
 		aCounter.Flags = []string{"durable"}
 		// c) Hot action whose model asks "new" with near-identical wording to coldFuzzyCls -> hard-merged!
-		aFuzzy := synthTieredAction(entry.Interaction, "reporting", "give summary conclusion first before detailed logs please", "status updates", "conclusion first", "", "chats/fuz-2", day, entry.Candidate)
+		aFuzzy := synthTieredAction(entry.Interaction, "reporting", "give jam jars the boiling date label before pantry shelving please", "pantry shelving", "date labels first", "", "chats/fuz-2", day, entry.Candidate)
 		aFuzzy.Flags = []string{"durable"}
 		// d) Hot action replacing coldReplaceCls -> invalidates coldReplaceCls + creates new class
 		aReplace := synthTieredAction(entry.Tools, "runtime", "build host upgraded to node 24 runtime", "building frontend", "use node 24", "build-host", "chats/rep-2", day, entry.Candidate)
@@ -390,14 +390,14 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 							break
 						}
 					}
-				case strings.Contains(txt, "give summary conclusion first"):
+				case strings.Contains(txt, "give jam jars the boiling date"):
 					// Propose a "new" class whose text has >= 0.85 bigram Jaccard with coldFuzzyCls to trigger hard-merge.
 					ds = append(ds, map[string]any{
 						"item": id, "action": "new", "reason": "new reporting class",
 						"new": map[string]any{
 							"key":  "k-fuzzy",
 							"type": "reporting",
-							"text": "report summary conclusion first before detailed log",
+							"text": "label jam jars with the boiling date before pantry shelf",
 						},
 					})
 				case strings.Contains(txt, "upgraded to node 24"):
@@ -549,7 +549,7 @@ func TestObserveAndRunDailyStreamingKeepsColdUnloaded(t *testing.T) {
 	st.S.ActiveDays = []string{"2026-08-01", day}
 	coldObs := synthTieredAction(entry.Interaction, "correction", "keep deployment checklists short", "", "", "", "chats/obs-1", "2026-08-01", entry.Dormant)
 	coldRet := synthTieredAction(entry.Interaction, "correction", "retired obsolete checklist rule", "", "", "", "chats/ret-1", "2026-08-01", entry.Retired)
-	hotKeep := synthTieredClass(entry.Interaction, "reporting", "state conclusions up front", "", "", "", entry.Stable, day, 3)
+	hotKeep := synthTieredClass(entry.Interaction, "reporting", "stack jam jars with labels facing out", "", "", "", entry.Stable, day, 3)
 	for _, e := range []*entry.Entry{coldObs, coldRet, hotKeep} {
 		st.S.Entries[e.ID] = e
 	}

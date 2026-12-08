@@ -158,8 +158,8 @@ func TestScopeDefaultedAtBirthIntegration(t *testing.T) {
 		Meta:   kbsrc.Meta{Kind: "assistant", Name: "Synth N1 Chat"},
 		Lines: []norm.Line{
 			e2Line(1, "Connect to synth-runner through the jump alias only."),
-			e2Line(2, "Always send a short summary before closing a ticket."),
-			e2Line(3, "Always list open risks at the top of a design note."),
+			e2Line(2, "Always rinse the jam pot before boiling a new batch."),
+			e2Line(3, "Always stack the heaviest crates at the bottom of a cellar shelf."),
 		},
 		Who: map[int]string{1: entry.WhoSelf, 2: entry.WhoSelf, 3: entry.WhoSelf},
 	}
@@ -184,25 +184,25 @@ func TestScopeDefaultedAtBirthIntegration(t *testing.T) {
     },
     {
       "facet": "interaction",
-      "text": "Send a short summary before closing a ticket.",
-      "situation": "Closing a support ticket",
-      "choice": "Send a short summary before closing a ticket",
+      "text": "Rinse the jam pot before boiling a new batch.",
+      "situation": "Boiling a batch of jam",
+      "choice": "Rinse the jam pot before boiling a new batch",
       "domain": "work",
       "confidence": "high",
       "scope": "以后",
-      "evidence": [{"n": 2, "quote": "send a short summary before closing a ticket"}],
-      "impact": {"moment": "report", "action": "Draft a brief status recap before closing any ticket"}
+      "evidence": [{"n": 2, "quote": "rinse the jam pot before boiling a new batch"}],
+      "impact": {"moment": "report", "action": "Scrub and rinse the jam pot before every new boil"}
     },
     {
       "facet": "interaction",
-      "text": "List open risks at the top of every design note.",
-      "situation": "Writing a design note",
-      "choice": "Put open risks at the top of the design note",
+      "text": "Stack the heaviest crates at the bottom of every cellar shelf.",
+      "situation": "Stocking a cellar shelf",
+      "choice": "Put the heaviest crates at the bottom of the cellar shelf",
       "domain": "work",
       "confidence": "high",
       "scope": "always",
-      "evidence": [{"n": 3, "quote": "list open risks at the top of a design note"}],
-      "impact": {"moment": "report", "action": "Surface unresolved risks first when drafting design notes"}
+      "evidence": [{"n": 3, "quote": "stack the heaviest crates at the bottom of a cellar shelf"}],
+      "impact": {"moment": "report", "action": "Place the heaviest crates lowest when stocking cellar shelves"}
     }
   ]
 }`
@@ -218,9 +218,9 @@ func TestScopeDefaultedAtBirthIntegration(t *testing.T) {
 		switch {
 		case e.Facet == entry.Tools:
 			gotTool = e
-		case e.Facet == entry.Interaction && e.Text == "Send a short summary before closing a ticket.":
+		case e.Facet == entry.Interaction && e.Text == "Rinse the jam pot before boiling a new batch.":
 			gotTimeProj = e
-		case e.Facet == entry.Interaction && e.Text == "List open risks at the top of every design note.":
+		case e.Facet == entry.Interaction && e.Text == "Stack the heaviest crates at the bottom of every cellar shelf.":
 			gotAlways = e
 		}
 	}
@@ -494,12 +494,12 @@ func TestScopeDefaultedPropagationScenarios(t *testing.T) {
 		s := c.St.S
 		m := &entry.Entry{
 			ID: "e2-card-m", Facet: entry.People, Grain: entry.Action, Person: "person:pa",
-			Text: "prefers brief mail", Status: entry.Stable, First: "2026-12-01", Last: "2026-12-01",
+			Text: "prefers quince jelly", Status: entry.Stable, First: "2026-12-01", Last: "2026-12-01",
 			Scopes: global, ScopeDefaulted: true,
 		}
 		line := &entry.Entry{
 			ID: "e2-card-line", Facet: entry.People, Grain: entry.Class, Person: "person:pa",
-			Text: "prefers brief mail", Status: entry.Stable, First: "2026-11-01", Last: "2026-12-01",
+			Text: "prefers quince jelly", Status: entry.Stable, First: "2026-11-01", Last: "2026-12-01",
 			Members: []string{m.ID}, Scopes: global, ScopeDefaulted: false, // explicit global host
 		}
 		s.Entries[m.ID], s.Entries[line.ID] = m, line

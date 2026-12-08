@@ -28,12 +28,12 @@ func TestV05FourSection16KBGuardrailFloorAndHardCap(t *testing.T) {
 	var ledger []entry.ResidentLedgerItem
 	// 6 anti-misread guardrails (must all stand in 16 KB Band 1A [界] even under heavy competition).
 	guardTexts := []string{
-		"不要把理性冷静的分析风格误读为冷漠或缺乏关心。",
-		"用户未主动提及私人情绪话题时不要擅自延伸心理揣测。",
-		"直接指出方案缺陷是高效协作，不代表否定合作态度。",
-		"提出反问是在核对依据，不是要求立刻推翻当前方案。",
-		"沉默或短回复表示认可推进，不要反复追问情绪状态。",
-		"讨论客观效率取舍时不要强行套用情感标签或鸡汤安抚。",
+		"不要把书脊褪色的旧版图书误当成需要报废的破损书。",
+		"温室没有开窗通风的阴雨天不要擅自给多肉植物补水。",
+		"面团表面出现细小裂口是正常发酵，不代表需要重新揉面。",
+		"砧板边缘的浅划痕只是刀具磨损，不是要立刻更换砧板。",
+		"雨后草坪局部发黄说明根部积水，不要反复追加肥料。",
+		"整理旧杂志时不要按封面颜色强行归类或随意拆分合订本。",
 	}
 	for i, gt := range guardTexts {
 		ledger = append(ledger, entry.ResidentLedgerItem{
@@ -51,18 +51,18 @@ func TestV05FourSection16KBGuardrailFloorAndHardCap(t *testing.T) {
 	}
 	// 12 genuinely distinct hard ledger rules across polarities -> at 4 KB <=3 [硬], at 16 KB <=10 [硬].
 	hardTexts := []string{
-		"回答事实问题前先查原始记录，禁止凭印象编造结论。",
-		"给用户展示多选项时用通俗大白话解释含义，禁用内部代号。",
-		"长耗时多步骤任务每隔关键里程碑主动同步真实进度。",
-		"已放行任务遇到常规报错自行排查替代路径，不把手工活甩回用户。",
-		"即时消息答复保持完整自洽，不要省略关键上下文或截断收尾。",
-		"评审方案时必须给出独立反方判断，禁止机械附和或维持现状。",
-		"发现前置假设不成立且伴随不可逆影响时立即暂停并给备选方案。",
-		"验收交付物必须逐条核对清单并附真实运行输出，未测项照实标明。",
-		"写作长文档前先对齐结构大纲与受众目标，再进入正文起草阶段。",
-		"拆解多人协同任务时显式指明每项负责人、截止节点与上下游依赖。",
-		"跨时区安排对齐会议时优先给出最早可行时段而非默认延后次日。",
-		"定位系统故障前先分类列出候选根因并核对历史基线，再动手修改。",
+		"给盆栽换土前先翻看养护记录，禁止凭印象估算浇水用量。",
+		"揉面时用三十度左右的温水化开酵母，禁止直接倒入滚烫开水。",
+		"长时间低温慢烤的整只南瓜每隔半小时转动一次烤盘方向。",
+		"借出的折梯归还后先擦净橡胶脚垫，再挂回工具棚北侧墙上。",
+		"装罐的果酱必须贴上完整标签，写明熬制日期与所用水果品种。",
+		"修剪月季时必须保留向外生长的芽点，禁止贴着主干把枝条剪平。",
+		"发现鸡蛋壳面有细裂纹且存放已久时立即挑出并换上新的一盒。",
+		"图书馆闭馆前必须逐排清点还书车，没来得及上架的书照实登记。",
+		"做三层蛋糕前先把全部蛋糕坯烤好放凉，再开始分层抹上奶油霜。",
+		"排社区菜园轮值表时写清每块菜地的浇水人、日期与所用工具。",
+		"冬季移栽幼苗时优先选在午后暖和的时段而非清晨结霜的低温时刻。",
+		"清理院子排水沟前先分段查看落叶堵塞的位置，再动手逐段疏通。",
 	}
 	pols := []string{"check", "act", "communicate", "route"}
 	for i, ht := range hardTexts {
@@ -240,17 +240,17 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 		// Covered explicitly by L1 CoveredIDs -> must NOT duplicate into standing.
 		"l0-covered-id": {
 			ID: "l0-covered-id", Facet: entry.Interaction, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "汇报进展时先给核心结论并附带真实命令输出", Count: 4, Last: "2026-11-28", Tagged: true,
+			Text: "收获番茄时先摘最红的一批并记下采摘的日期", Count: 4, Last: "2026-11-28", Tagged: true,
 		},
 		// Uncovered sovereign UserOwned rule -> MUST supplement Band 2 even though L1 contracts exist!
 		"l0-uncovered-sov": {
 			ID: "l0-uncovered-sov", Facet: entry.Interaction, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "涉及跨时区排期时优先给出最早可对齐窗口而非顺延次日", Count: 3, Last: "2026-11-28", Tagged: true,
+			Text: "给新到的图书贴标签时优先贴在书脊下方而非封底", Count: 3, Last: "2026-11-28", Tagged: true,
 		},
 		// Uncovered user-confirmed seed rule -> MUST supplement Band 2 even though L1 contracts exist!
 		"l0-uncovered-seed": {
 			ID: "l0-uncovered-seed", Facet: entry.Interaction, Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
-			Status: entry.Stable, Text: "给多选项决策卡片时把推荐项排第一并讲清收益成本", Count: 1, Last: "2026-11-27", Tagged: true,
+			Status: entry.Stable, Text: "给面包房价目牌排序时把招牌面包放第一行并写清配料", Count: 1, Last: "2026-11-27", Tagged: true,
 			Seed: &entry.SeedInfo{Kind: "rule", Hard: true},
 		},
 		// Hypothesis seed -> MUST NOT enter standing.
@@ -261,7 +261,7 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 		// Direct human S3 self-statement persona (IsUntrustedAgentOnly == false) -> ALLOWED to supplement Band 1B!
 		"l0-s3-human": {
 			ID: "l0-s3-human", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "用户当前主导占位课题甲并偏好结构化复盘", Count: 2, Last: "2026-11-28", Tagged: true,
+			Text: "用户当前主导占位课题甲并偏好周末打理社区菜园", Count: 2, Last: "2026-11-28", Tagged: true,
 			Evidence: []entry.Evidence{{Source: entry.SrcAgent, SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Day: "2026-11-28", Who: entry.WhoSelf}},
 		},
 		// Untrusted dispatched-task S3 persona (IsUntrustedAgentOnly == true) -> BLOCKED from standing!
@@ -290,26 +290,26 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 	}}
 
 	extras := []Extra{
-		// L1 Hard Contract covering l0-covered-id + asserting "do not push manual steps back to user".
+		// L1 Hard Contract covering l0-covered-id + asserting "keep going instead of stopping".
 		{
-			Entry:      Entry{ID: "ov:pattern:hard-auto", Facet: "interaction", Text: "已放行任务遇阻不要把手工步骤甩回给用户"},
+			Entry:      Entry{ID: "ov:pattern:hard-auto", Facet: "interaction", Text: "修剪绿篱碰到老枝时不要停下"},
 			Kind:       entry.KindRules,
 			L1Kind:     BucketContract,
 			Hard:       true,
 			Polarity:   "act",
 			Score:      140,
-			Body:       "已放行任务遇阻时不要停下，也不要把手工步骤甩回给用户，应自行排查替代路径。",
+			Body:       "修剪绿篱碰到粗硬的老枝时不要停下，换上粗齿锯继续推进到整排修完。",
 			CoveredIDs: []string{"l0-covered-id"},
 			Last:       "2026-11-29",
 		},
 		// Contradicting unconditional generic principle -> MUST be suppressed by ov:pattern:hard-auto!
 		{
-			Entry:     Entry{ID: "ov:pattern:contra-stop", Facet: "judgement", Text: "遇到卡点停下报告交给用户处理"},
+			Entry:     Entry{ID: "ov:pattern:contra-stop", Facet: "judgement", Text: "烤箱不热时先停下等店长"},
 			Kind:      entry.KindUnderstanding,
 			L1Kind:    BucketPrinciple,
 			Dimension: "decision",
 			Score:     135,
-			Body:      "遇到卡点时先停下来向用户报告并交给用户手工处理。",
+			Body:      "烤箱温度一直上不去时先停下手里的面团，等店长来检查。",
 			Last:      "2026-11-28",
 		},
 		// Conditionally reconciled principle with Poles -> MUST be allowed!
@@ -319,7 +319,7 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 			L1Kind:    BucketPrinciple,
 			Dimension: "decision",
 			Score:     120,
-			Body:      "涉及不可逆线上变更时→停下向用户确认；已放行常规工程任务遇阻时→自主绕过并继续推进。",
+			Body:      "枝条里藏着鸟巢时→停下等园丁长确认；只是普通老枝挡路时→换锯继续推进。",
 			Last:      "2026-11-28",
 		},
 		// Carrier Extra with ops ledger item, sensitive ledger item, proposed ledger item, demoted ledger item.
@@ -346,9 +346,9 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 			PersonPortraits: []entry.PersonPortraitExport{
 				{
 					Person: "person:p-lazuli", Name: "占位同事甲", PortraitTier: entry.PortraitTierFocus,
-					PortraitSummary: "技术扎实、偏重数据依据的协作伙伴。",
-					Inferred:        []string{"偏好先看指标和根因再讨论排期"},
-					UserEvals:       []string{"讨论架构时沟通很顺畅"},
+					PortraitSummary: "熟悉月季修剪、做事细致的园艺志愿者。",
+					Inferred:        []string{"偏好先查看土壤湿度再决定浇水"},
+					UserEvals:       []string{"一起整理花圃时配合很顺"},
 				},
 			},
 		},
@@ -469,11 +469,11 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 		Portrait: &entry.PortraitExportView{
 			GeneratedAt: "2026-11-30T08:00:00Z",
 			DataThrough: "2026-11-29",
-			BioOverview: "偏好先小样本验证再放大投入的工程实践者。",
+			BioOverview: "喜欢先在小块菜地试种再扩大种植面积的园艺爱好者。",
 			Claims: []entry.PortraitExportClaim{
 				{
 					ID: "pt-guard-1", Dimension: entry.PortraitDimGuardrails, Status: entry.PortraitStatusConfirmed,
-					Text: "不要把说话慢吞吞的方式误解为不耐烦。", GuardrailExempt: true, SourceKind: "seed_confirmed", UpdatedAt: "2026-11-29",
+					Text: "不要把月季叶片上的红斑误认为缺水。", GuardrailExempt: true, SourceKind: "seed_confirmed", UpdatedAt: "2026-11-29",
 				},
 				{
 					ID: "pt-ident-1", Dimension: entry.PortraitDimIdentityStage, Status: entry.PortraitStatusConfirmed,
@@ -481,23 +481,23 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 				},
 				{
 					ID: "pt-val-1", Dimension: entry.PortraitDimValuesBeliefs, Status: entry.PortraitStatusConfirmed,
-					Text: "看重可验证的事实依据而非表面共识。", SourceKind: "self_statement", UpdatedAt: "2026-11-29",
+					Text: "看重土壤实测数据而非邻居的种植传言。", SourceKind: "self_statement", UpdatedAt: "2026-11-29",
 				},
 				{
 					ID: "pt-emo-1", Dimension: entry.PortraitDimEmotionStress, Status: entry.PortraitStatusConfirmed,
-					Text: "高压周期更需要安静独处来恢复精力。", Categories: []string{entry.CatEmotion}, UpdatedAt: "2026-11-29",
+					Text: "连续阴雨的月份更愿意在温室里慢慢移栽。", Categories: []string{entry.CatEmotion}, UpdatedAt: "2026-11-29",
 				},
 				{
 					ID: "pt-rel-1", Dimension: entry.PortraitDimRelationshipsFamily, Status: entry.PortraitStatusConfirmed,
-					Text: "周末优先陪伴家人并减少工作消息打扰。", Categories: []string{entry.CatRelationships}, UpdatedAt: "2026-11-29",
+					Text: "周末优先陪邻居孩子去社区菜园浇水。", Categories: []string{entry.CatRelationships}, UpdatedAt: "2026-11-29",
 				},
 				{
 					ID: "pt-hlth-1", Dimension: entry.PortraitDimHealthLifestyle, Status: entry.PortraitStatusConfirmed,
-					Text: "保持每周三次耐力训练与固定睡眠窗口。", Categories: []string{entry.CatHealth}, OriginSpace: "health", UpdatedAt: "2026-11-29",
+					Text: "每周固定两个早晨沿河边散步一小时。", Categories: []string{entry.CatHealth}, OriginSpace: "health", UpdatedAt: "2026-11-29",
 				},
 				{
 					ID: "pt-fin-1", Dimension: entry.PortraitDimFinanceLegal, Status: entry.PortraitStatusConfirmed,
-					Text: "年底前完成个人报税材料与证件续期核对。", Categories: []string{entry.CatFinance, entry.CatLegalID}, UpdatedAt: "2026-11-29",
+					Text: "年底前整理菜园合作社的会费收据。", Categories: []string{entry.CatFinance, entry.CatLegalID}, UpdatedAt: "2026-11-29",
 				},
 				{
 					ID: "pt-prop-1", Dimension: entry.PortraitDimThinkingDecision, Status: entry.PortraitStatusProposed,
@@ -511,20 +511,20 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 				Name:             "占位同事甲",
 				Aliases:          []string{"Alpha", "小甲"},
 				PortraitTier:     entry.PortraitTierFocus,
-				PortraitSummary:  "偏数据驱动、习惯先对齐边界再给排期。",
-				Facts:            []string{"负责示例服务核心模块"},
-				Commitments:      []string{"周五前交付接口草案"},
-				Advice:           "提方案时先给量化指标和备选路径",
-				Inferred:         []string{"对模糊估算较为敏感，偏好明确里程碑"},
-				UserEvals:        []string{"技术判断稳健，合作体验很好"},
-				ReportedMentions: []string{"[转述 · 来自 占位同事乙 · 2026-11-25] 对代码质量标准要求很高"},
+				PortraitSummary:  "偏好先量土壤湿度、习惯先划好地块再播种。",
+				Facts:            []string{"负责社区菜园东侧地块"},
+				Commitments:      []string{"周五前送来一批番茄苗"},
+				Advice:           "换盆时先备好量杯和备用花盆",
+				Inferred:         []string{"对浇水时间记得很准，偏好固定日程"},
+				UserEvals:        []string{"修枝手法稳当，一起干活很顺"},
+				ReportedMentions: []string{"[转述 · 来自 占位同事乙 · 2026-11-25] 对种子品种要求很细"},
 				UpdatedAt:        "2026-11-29",
 			},
 			{
 				Person:          "person:p-std-2",
 				Name:            "占位同事乙",
 				PortraitTier:    entry.PortraitTierStandard,
-				Facts:           []string{"协作负责测试环境运维"},
+				Facts:           []string{"协助照看社区工具棚"},
 				PortraitSummary: "不应输出私密人物画像的非重点联系人。",
 				UserEvals:       []string{"不应泄露给 person:portrait"},
 				UpdatedAt:       "2026-11-28",
@@ -551,7 +551,7 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 			if strings.HasPrefix(e.ID, "person:") || strings.HasPrefix(e.ID, "portrait:cat:") {
 				t.Fatalf("privacy violation: %s stood in global standing: %+v", e.ID, e)
 			}
-			for _, sensText := range []string{"恢复精力", "陪伴家人", "耐力训练", "报税材料", "技术判断稳健", "对模糊估算"} {
+			for _, sensText := range []string{"温室里慢慢移栽", "陪邻居孩子", "沿河边散步", "会费收据", "修枝手法稳当", "浇水时间记得很准"} {
 				if strings.Contains(e.Text, sensText) {
 					t.Fatalf("privacy violation: sensitive/person text %q leaked into standing %s", sensText, e.ID)
 				}
@@ -570,7 +570,7 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 	if !slices.Equal(pp.Categories, []string{entry.CatRelationships}) {
 		t.Errorf("person:portrait Categories = %v, want [%s]", pp.Categories, entry.CatRelationships)
 	}
-	for _, wantSub := range []string{"偏数据驱动", "对模糊估算", "技术判断稳健", "转述 · 来自 占位同事乙"} {
+	for _, wantSub := range []string{"先量土壤湿度", "浇水时间记得很准", "修枝手法稳当", "转述 · 来自 占位同事乙"} {
 		if !strings.Contains(pp.Text, wantSub) {
 			t.Errorf("person:portrait missing %q in %q", wantSub, pp.Text)
 		}
@@ -588,12 +588,12 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 	if pf.Standing || len(pf.Categories) != 0 {
 		t.Errorf("person:fact must have Standing=false and empty Categories, got %+v", pf)
 	}
-	for _, wantSub := range []string{"示例服务核心模块", "接口草案", "量化指标"} {
+	for _, wantSub := range []string{"菜园东侧地块", "番茄苗", "量杯"} {
 		if !strings.Contains(pf.Text, wantSub) {
 			t.Errorf("person:fact missing objective detail %q in %q", wantSub, pf.Text)
 		}
 	}
-	for _, forbidden := range []string{"对模糊估算", "技术判断稳健", "转述 · 来自", "偏数据驱动"} {
+	for _, forbidden := range []string{"浇水时间记得很准", "修枝手法稳当", "转述 · 来自", "先量土壤湿度"} {
 		if strings.Contains(pf.Text, forbidden) {
 			t.Errorf("person:fact leaked subjective/private content %q: %q", forbidden, pf.Text)
 		}

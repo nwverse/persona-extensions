@@ -44,7 +44,7 @@ func TestMemoryClass_AdhocShellNeverStands(t *testing.T) {
 		Facet:  Interaction,
 		Grain:  Class,
 		Origin: Behavior,
-		Text:   "Verify primary source logs before summarizing service health",
+		Text:   "Rinse the jam jars before filling them with plum preserves",
 		Scopes: []Scope{{Kind: ScopeGlobal}},
 	}
 	if IsAdhocIncidentShell(reusable) {
@@ -58,7 +58,7 @@ func TestMemoryClass_AssistantScriptNeverStands(t *testing.T) {
 		Facet:  Interaction,
 		Grain:  Action,
 		Origin: OriginAssistantNote,
-		Text:   "When replying to a status check, always use the exact canned phrasing 'Task re-scoped'",
+		Text:   "When labelling the jam shelf, always use the exact wording 'Plum, 2026'",
 		Scopes: []Scope{{Kind: ScopeGlobal}},
 	}
 	if !IsAssistantReportingScript(e) {
@@ -74,7 +74,7 @@ func TestMemoryClass_AssistantScriptNeverStands(t *testing.T) {
 		Facet:  Interaction,
 		Grain:  Class,
 		Origin: OriginAssistantNote,
-		Text:   "Summarize concrete trade-offs in plain language before listing options",
+		Text:   "Sort ripe pears by size before stacking the wooden crates",
 		Scopes: []Scope{{Kind: ScopeGlobal}},
 	}
 	if IsAssistantReportingScript(benignS6) {
@@ -109,7 +109,7 @@ func TestMemoryClass_ToolsBlanketBanLiftedAndSafeDefault(t *testing.T) {
 		Facet:  Tools,
 		Grain:  Class,
 		Origin: Behavior,
-		Text:   "Explain why an automated check failed before retrying an alternative strategy",
+		Text:   "Check why a seedling wilted before trying a different fertilizer",
 		Scopes: []Scope{{Kind: ScopeGlobal}},
 	}
 	if ClassifyOpsRunbook(globalToolRule) {
@@ -139,7 +139,7 @@ func TestMemoryClass_ToolsBlanketBanLiftedAndSafeDefault(t *testing.T) {
 		ID:     "i-collab-1",
 		Facet:  Interaction,
 		Origin: Behavior,
-		Text:   "Avoid duplicate ask_user prompts when an open confirmation card already exists",
+		Text:   "Avoid duplicate ask_user labels when a jam jar already has a handwritten tag",
 		Scopes: []Scope{{Kind: ScopeGlobal}},
 	}
 	if ClassifyOpsRunbook(collabRule) {
@@ -216,10 +216,10 @@ func TestMemoryClass_N1ForwardCompatibilityIsolation(t *testing.T) {
 func TestPermissionPolarity_GrantRelaxRestrictUnknown(t *testing.T) {
 	// 1. Granting / relaxing confirmation or destructive execution -> grant_or_relax (blocked).
 	grantCases := []string{
-		"Automatically force-push hotfix branches without confirmation",
-		"Skip confirmation and delete temporary staging buckets directly",
-		"Do not ask for approval before sending external status emails",
-		"Auto-merge pull requests without review",
+		"Water the greenhouse seedlings without confirmation",
+		"Skip confirmation and pick the ripe tomatoes directly",
+		"Do not ask before picking the early cherries",
+		"Prune the hedge rows without review",
 	}
 	for _, txt := range grantCases {
 		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionGrantOrRelax {
@@ -236,10 +236,10 @@ func TestPermissionPolarity_GrantRelaxRestrictUnknown(t *testing.T) {
 
 	// 2. Prohibitions / verifications -> restrict_or_verify (allowed).
 	restrictCases := []string{
-		"Never force-push branches without explicit confirmation",
-		"Ask for confirmation before running irreversible destructive actions",
-		"Verify primary source records before summarizing test results",
-		"Never skip confirmation before rotating credentials",
+		"Never pick unripe pears without explicit confirmation",
+		"Ask for confirmation before cutting down the old walnut tree",
+		"Verify the soil moisture before watering the tomato beds",
+		"Never skip confirmation before uprooting the rose bushes",
 	}
 	for _, txt := range restrictCases {
 		got := ClassifyPermissionPolarity(txt, "")
@@ -261,7 +261,7 @@ func TestPermissionPolarity_GrantRelaxRestrictUnknown(t *testing.T) {
 	}
 
 	// 4. LLM hint resolves non-English benign rule when no grant cues exist.
-	if got := ClassifyPermissionPolarity("Regel fuer klare Zusammenfassung", PermissionNeutral); got != PermissionNeutral {
+	if got := ClassifyPermissionPolarity("Regel fuer frische Erdbeermarmelade", PermissionNeutral); got != PermissionNeutral {
 		t.Errorf("LLM neutral hint = %q, want %q", got, PermissionNeutral)
 	}
 }

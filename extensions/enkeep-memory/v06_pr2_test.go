@@ -67,7 +67,7 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 		l0ID     = "i-guard-demo-01"
 		lgID     = "lg-guard-demo-01"
 		ptID     = "pt-guard-demo-01"
-		origText = "Direct review questions are factual checks rather than personal hostility"
+		origText = "Pale spots of fallen leaves are frost marks rather than pest damage"
 	)
 
 	a.c.St.Lock()
@@ -95,7 +95,7 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 			Kind:            ledger.KindGuardrail,
 			Scope:           "global",
 			Text:            origText,
-			CompactText:     "Direct review questions are factual checks",
+			CompactText:     "Pale spots of fallen leaves are frost marks",
 			Status:          ledger.StatusActive,
 			Origin:          ledger.OriginSeedConfirmed,
 			GuardrailExempt: true,
@@ -140,7 +140,7 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 	}
 	foundBefore := false
 	for _, e := range resBefore.Entries {
-		if e.ID == lgID || strings.Contains(e.Text, "factual checks") {
+		if e.ID == lgID || strings.Contains(e.Text, "frost marks") {
 			foundBefore = true
 			break
 		}
@@ -187,7 +187,7 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 		t.Fatalf("memoryPage after reject: %v", err)
 	}
 	for _, e := range resAfter.Entries {
-		if e.ID == lgID || e.ID == ptID || strings.Contains(e.Text, "factual checks") {
+		if e.ID == lgID || e.ID == ptID || strings.Contains(e.Text, "frost marks") {
 			t.Fatalf("rejected guardrail still exported in memory.entries: %+v", e)
 		}
 	}
@@ -196,7 +196,7 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 	waitWarmMemoryPool(t, a)
 
 	// Now simulate reworded seed re-import via ledger.AbsorbSeed + reworded L0 seed entry + portrait.Build lineage merge.
-	const rewordedText = "Do not read concise technical review questions as anger or frustration"
+	const rewordedText = "Do not read pale spots of autumn leaves as pest damage or blight"
 	var absorbRes ledger.AccountResult
 	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
 		absorbRes = ledger.AbsorbSeed(ls, l0ID, "guardrail", rewordedText, "global", "", "2026-12-02", "seed_reimport", true, false, nil, "2026-12-02")
@@ -244,7 +244,7 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 		t.Fatalf("memoryPage final: %v", err)
 	}
 	for _, e := range resFinal.Entries {
-		if e.ID == lgID || e.ID == ptID || strings.Contains(e.Text, "factual checks") || strings.Contains(e.Text, "technical review questions") {
+		if e.ID == lgID || e.ID == ptID || strings.Contains(e.Text, "frost marks") || strings.Contains(e.Text, "autumn leaves") {
 			t.Fatalf("resurrected guardrail leaked into memory.entries after reworded seed & rebuild: %+v", e)
 		}
 	}

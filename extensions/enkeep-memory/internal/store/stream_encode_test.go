@@ -83,13 +83,13 @@ func buildFullSyntheticState() *State {
 			"j-1": {ID: "j-1", Claim: "prefer small PRs", Trigger: "review", Choice: "split PR", Rejected: "monolith", Why: "easier rollback", Dimension: "engineering", Evidence: []Evidence{{Chat: "chats/team-alpha", Day: "2026-11-28", N: 3, Quote: "split it"}}, Confidence: "high", Chat: "chats/team-alpha", Day: "2026-11-28", Prompt: "p1", Ruleset: "r1"},
 		},
 		Rules: map[string]*Rule{
-			"r-1": {ID: "r-1", Text: "lead with summary", Scope: "global", Hard: true, Durable: true, Why: "clarity", Evidence: []Evidence{{Chat: "chats/team-alpha", Day: "2026-11-28", N: 4, Quote: "summary first"}}, Days: []string{"2026-11-28"}, Count: 2, Status: "active", Pinned: true, FirstSeen: "2026-11-20", LastSeen: "2026-11-28"},
+			"r-1": {ID: "r-1", Text: "water roots first", Scope: "global", Hard: true, Durable: true, Why: "less runoff", Evidence: []Evidence{{Chat: "chats/team-alpha", Day: "2026-11-28", N: 4, Quote: "roots first"}}, Days: []string{"2026-11-28"}, Count: 2, Status: "active", Pinned: true, FirstSeen: "2026-11-20", LastSeen: "2026-11-28"},
 		},
 		Patterns: map[string]*Pattern{
 			"p-1": {ID: "p-1", Name: "canary-first", Dimension: "ops", Definition: "roll out in stages", Members: []string{"j-1"}, Days: []string{"2026-11-28"}, Weeks: []string{"2026-W48"}, Chats: []string{"chats/team-alpha"}, Count: 2, Status: "habitual", FirstSeen: "2026-11-20", LastSeen: "2026-11-28"},
 		},
 		Traits: map[string]*Trait{
-			"t-1": {ID: "t-1", Name: "pragmatic", Definition: "favors verifiable increments", Patterns: []string{"p-1"}, Status: "stable", FirstSeen: "2026-11-20", LastSeen: "2026-11-28"},
+			"t-1": {ID: "t-1", Name: "sun-facing", Definition: "pots face the south wall", Patterns: []string{"p-1"}, Status: "stable", FirstSeen: "2026-11-20", LastSeen: "2026-11-28"},
 		},
 		SeedsHash:    "sha256-seed-1",
 		NextPattern:  2,
@@ -137,12 +137,12 @@ func buildFullSyntheticState() *State {
 		},
 		PersonMerges:  []entry.PersonMerge{{ID: "pm-1", Persons: []string{"person:synth-1", "person:synth-2"}, Name: "user-a", At: "2026-11-20T00:00:00Z"}},
 		Rhythm:        map[string]*people.Rhythm{"person:synth-1": {Days: 5, ByUser: 3, ByThem: 2, UserGaps: []int{5}, TheirGaps: []int{10}}},
-		Corrections:   []entry.Correction{{ID: "cor-1", At: "2026-11-28T04:00:00Z", Day: "2026-11-28", Source: entry.SrcAssistant, Ref: "chats/c1", N: 1, Quote: "keep concise"}},
+		Corrections:   []entry.Correction{{ID: "cor-1", At: "2026-11-28T04:00:00Z", Day: "2026-11-28", Source: entry.SrcAssistant, Ref: "chats/c1", N: 1, Quote: "keep lids tight"}},
 		Digs:          []entry.Dig{{Day: "2026-11-28", Ref: "chats/team-alpha", Decision: "dig"}},
 		Sources:       map[string]*entry.SourceStatus{"S8/chat": {Code: entry.SrcChat, Name: "chat", Available: true, Units: 3, Lines: 100, Bytes: 4096}},
 		SpeakerChecks: []entry.SpeakerCheck{{Source: "chat", Ref: "chats/team-alpha", Day: "2026-11-28", N: 1, Who: "person:synth-1", Name: "user-a", Quote: "hi"}},
 		Switches:      map[string]entry.SwitchSetting{"K1": {Value: "on", By: "user", At: "2026-11-28T00:00:00Z"}},
-		Onboarding:    &entry.Onboarding{Shown: "2026-11-01", Use: "work", Musts: []string{"concise"}, Focus: []string{"project-alpha"}, At: "2026-11-01T00:00:00Z"},
+		Onboarding:    &entry.Onboarding{Shown: "2026-11-01", Use: "work", Musts: []string{"tight-lids"}, Focus: []string{"project-alpha"}, At: "2026-11-01T00:00:00Z"},
 		Exits:         &entry.Exits{Files: map[string]*entry.ExitFile{"A": {Hash: "h1", Bytes: 120}}, Waiting: map[string]string{"B": "H1"}, Warnings: []string{"none"}},
 		Readings:      []entry.Reading{{Code: "R1", Period: "2026-11-28", Value: 0.95, Num: 19, Den: 20, Measure: true, Note: "good"}},
 		ActiveDays:    []string{"2026-11-27", "2026-11-28"},
@@ -360,7 +360,7 @@ func TestEncodeStateStreamingNoValueSliceBoxing(t *testing.T) {
 		day := fmt.Sprintf("2026-11-%02d", (i%28)+1)
 		st.Digs = append(st.Digs, entry.Dig{Day: day, Ref: fmt.Sprintf("chats/room-%04d", i), Decision: "dig"})
 		st.Rejections = append(st.Rejections, Rejection{Key: fmt.Sprintf("k-%04d", i), Class: Fact, Code: "low_signal", Claim: "synthetic claim", Day: day})
-		st.Corrections = append(st.Corrections, entry.Correction{ID: fmt.Sprintf("c-%04d", i), Day: day, Source: entry.SrcAssistant, Ref: "chats/room-1", N: i, Quote: "keep concise"})
+		st.Corrections = append(st.Corrections, entry.Correction{ID: fmt.Sprintf("c-%04d", i), Day: day, Source: entry.SrcAssistant, Ref: "chats/room-1", N: i, Quote: "keep lids tight"})
 		st.Tombstones = append(st.Tombstones, entry.Tombstone{Facet: entry.World, Key: fmt.Sprintf("tomb-%04d", i), Text: "removed fact", At: "2026-11-28T00:00:00Z"})
 		if i < 200 {
 			st.Funnel[fmt.Sprintf("2026-%02d-%02d", (i/28)+1, (i%28)+1)] = Funnel{Chats: map[string]int{"admit": i}, Admitted: i}

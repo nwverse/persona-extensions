@@ -145,14 +145,14 @@ func TestApplicabilityMergeTightenedGate(t *testing.T) {
 	}
 	// About me, account-wide by its channel and saying global: a basis derived
 	// from the entry itself.
-	ab1 := global("ab1", entry.SrcAbout, "2026-11-12", "never fabricate measurements")
+	ab1 := global("ab1", entry.SrcAbout, "2026-11-12", "never prune frosted branches")
 	ab1.Origin = entry.SelfReport
 	ab1.Evidence[0].Ref = "about/me"
-	ab2 := global("ab2", entry.SrcAbout, "2026-11-13", "never invent numbers")
+	ab2 := global("ab2", entry.SrcAbout, "2026-11-13", "never water at noon")
 	ab2.Origin = entry.SelfReport
 	ab2.Evidence[0].Ref = "about/me"
 	// The same channel and scene, from an entry with no basis of its own.
-	an1 := global("an1", entry.SrcAbout, "2026-11-14", "never guess figures")
+	an1 := global("an1", entry.SrcAbout, "2026-11-14", "never mow wet grass")
 	an1.Evidence[0].Ref = "about/me"
 	// First-run answers, account-wide by their channel: a derived basis.
 	ob1 := global("ob1", "", "2026-11-12", "never paste secrets into chats")
@@ -170,14 +170,14 @@ func TestApplicabilityMergeTightenedGate(t *testing.T) {
 		e.Evidence[0].Ref = "seed/" + settlepkg.SystemPersona + "/" + id
 		return e
 	}
-	sd1 := seed("sd1", "2026-11-12", "answer in plain language")
-	sd2 := seed("sd2", "2026-11-14", "use plain language in replies")
+	sd1 := seed("sd1", "2026-11-12", "label jars in large letters")
+	sd2 := seed("sd2", "2026-11-14", "use large letters on jar labels")
 	// Stated-global behavior lines: unknown.
-	sg1 := global("sg1", entry.SrcAssistant, "2026-11-12", "always show evidence everywhere")
+	sg1 := global("sg1", entry.SrcAssistant, "2026-11-12", "always wear gloves everywhere")
 	sg1.OriginVersion = "daily/21@ruleset"
 	sg1.Evidence[0].SessionClass = entry.SessionDirectHuman
 	sg1.Evidence[0].Authority = entry.AuthDirectSelfStatement
-	sg2 := global("sg2", entry.SrcAssistant, "2026-11-14", "show evidence in every answer")
+	sg2 := global("sg2", entry.SrcAssistant, "2026-11-14", "wear gloves in every garden bed")
 	sg2.OriginVersion = "daily/21@ruleset"
 	// Behavior lines that claim to apply everywhere, in the user's own words,
 	// with nothing stored beside them: still unknown, the scene gate holds.
@@ -189,8 +189,8 @@ func TestApplicabilityMergeTightenedGate(t *testing.T) {
 		e.Evidence[0].Quote = "this applies everywhere, in every project and every chat"
 		return e
 	}
-	be1 := claim("be1", "2026-11-12", "confirm before deleting anything")
-	be2 := claim("be2", "2026-11-14", "ask before deleting files")
+	be1 := claim("be1", "2026-11-12", "rinse before juicing anything")
+	be2 := claim("be2", "2026-11-14", "wash apples before juicing")
 	cb1 := action("cb1", entry.Interaction, "ProjectBeta", entry.SrcAsk, "2026-11-22", "summarize risks before edits")
 
 	st := state(sb1, sb2, su1, ss1, sdg1, ab1, ab2, an1, ob1, ob2, sd1, sd2, sg1, sg2, be1, be2, cb1)
@@ -227,7 +227,7 @@ func TestApplicabilityMergeProfileCoreFactAndRuleClasses(t *testing.T) {
 	clearApplicabilityEnv(t)
 	f1 := selfFactEntry("pf1", "", "2026-11-10", "I volunteer at the neighborhood library")
 	fw := selfFactEntry("pfw", "ProjectAlpha", "2026-11-11", "I run the weekend bread stall")
-	r1 := action("pr1", entry.Persona, "ProjectAlpha", entry.SrcAssistant, "2026-11-12", "prefers short status notes")
+	r1 := action("pr1", entry.Persona, "ProjectAlpha", entry.SrcAssistant, "2026-11-12", "prefers small clay pots")
 	r1.Type = "habit"
 	st := state(f1, fw, r1)
 	fact := &Pattern{ID: "ov:pc-fact", Facet: string(entry.Persona), Kind: KindProfileCore, RuleType: "boundary", EvidenceIDs: []string{"pf1"}}

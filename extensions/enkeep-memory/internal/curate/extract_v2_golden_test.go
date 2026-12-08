@@ -268,17 +268,17 @@ func goldenCases() []goldenCase {
 		{
 			id: "G-A05", group: "A", title: "self-repaired standing interaction rule keeps final constraint",
 			unit: gChatUnit("synth-a05", "assistant",
-				gL(1, "以后汇报别写长摘要……算了，还是保留三段式，别改了"),
-				gLine{n: 2, speaker: "助手", body: "好的，汇报保留三段式"}),
+				gL(1, "以后包饺子别捏花边……算了，还是保留三褶边，别改了"),
+				gLine{n: 2, speaker: "助手", body: "好的，饺子保留三褶边"}),
 			obs: []map[string]any{gObs(map[string]any{
 				"facet": "interaction", "type": "rule",
-				"text": "工作汇报保留三段式结构", "situation": "向用户汇报工作结论",
-				"choice": "汇报时保留三段式结构",
-				"impact": gImpact("report", "汇报时按三段式组织内容", ""),
+				"text": "包饺子保留三褶边造型", "situation": "在厨房包饺子",
+				"choice": "包饺子时保留三褶边",
+				"impact": gImpact("report", "包饺子时按三褶边捏合", ""),
 				"kind":   "rule", "chg": true,
-				"evidence": gEv(1, "还是保留三段式"),
+				"evidence": gEv(1, "还是保留三褶边"),
 			})},
-			marker: "工作汇报保留三段式结构", wantKind: entry.KindRule, wantChg: true,
+			marker: "包饺子保留三褶边造型", wantKind: entry.KindRule, wantChg: true,
 		},
 		{
 			id: "G-A06", group: "A", title: "recording window name repair carries unc and stays ASR (I-9)",
@@ -425,14 +425,14 @@ func goldenCases() []goldenCase {
 		},
 		{
 			id: "G-B07", group: "B", title: "absent ctx defaults to real and keeps legacy behavior",
-			unit: gChatUnit("synth-b07", "dm", gL(1, "我习惯先列提纲再写正文")),
+			unit: gChatUnit("synth-b07", "dm", gL(1, "我习惯先洗菜再切菜下锅")),
 			obs: []map[string]any{gObs(map[string]any{
-				"text":     "用户习惯先列提纲再写正文",
-				"evidence": gEv(1, "先列提纲再写正文"),
+				"text":     "用户习惯先洗菜再切菜下锅",
+				"evidence": gEv(1, "先洗菜再切菜下锅"),
 			})},
-			marker: "用户习惯先列提纲再写正文",
+			marker: "用户习惯先洗菜再切菜下锅",
 			check: func(t *testing.T, c *Curator, _ *store.Run, _ *Unit) {
-				e := entryWith(c, "用户习惯先列提纲再写正文")
+				e := entryWith(c, "用户习惯先洗菜再切菜下锅")
 				if e == nil || e.Kind != "" {
 					t.Fatalf("B07: legacy-default entry must have empty kind, got %+v", e)
 				}
@@ -468,20 +468,20 @@ func goldenCases() []goldenCase {
 		{
 			id: "G-B10", group: "B", title: "mixed real+joke answer keeps only the real observation",
 			unit: gChatUnit("synth-b10", "dm",
-				gL(1, "我每天早上先跑合成巡检；哈哈，我还能把服务器笑醒")),
+				gL(1, "我每天早上先去合成菜园浇水；哈哈，我还能把番茄苗笑醒")),
 			obs: []map[string]any{
 				gObs(map[string]any{
-					"text": "用户每天早上先跑合成巡检", "ctx": "real",
-					"evidence": gEv(1, "每天早上先跑合成巡检"),
+					"text": "用户每天早上先去合成菜园浇水", "ctx": "real",
+					"evidence": gEv(1, "每天早上先去合成菜园浇水"),
 				}),
 				gObs(map[string]any{
-					"text": "用户开玩笑说能把服务器笑醒", "ctx": "joke",
-					"evidence": gEv(1, "把服务器笑醒"),
+					"text": "用户开玩笑说能把番茄苗笑醒", "ctx": "joke",
+					"evidence": gEv(1, "把番茄苗笑醒"),
 				}),
 			},
-			marker: "用户每天早上先跑合成巡检", rejectCode: obsNonRealContext, filterCount: 1,
+			marker: "用户每天早上先去合成菜园浇水", rejectCode: obsNonRealContext, filterCount: 1,
 			check: func(t *testing.T, c *Curator, _ *store.Run, _ *Unit) {
-				if entryWith(c, "用户开玩笑说能把服务器笑醒") != nil {
+				if entryWith(c, "用户开玩笑说能把番茄苗笑醒") != nil {
 					t.Fatal("B10: joke observation must not become an entry")
 				}
 				if len(c.St.S.Entries) != 1 {
@@ -536,28 +536,28 @@ func goldenCases() []goldenCase {
 		{
 			id: "G-C04", group: "C", title: "rule with yearly review date in vt.t",
 			unit: gChatUnit("synth-c04", "assistant",
-				gL(1, "以后每年 1 月复核一次这套合成汇报规矩")),
+				gL(1, "以后每年 1 月复核一次这套合成轮作说明")),
 			obs: []map[string]any{gObs(map[string]any{
 				"facet": "interaction", "type": "rule",
-				"text": "合成汇报规矩每年 1 月复核一次", "situation": "年度规矩复核",
-				"choice":   "每年 1 月复核合成汇报规矩",
-				"impact":   gImpact("report", "每年 1 月提醒并执行合成汇报规矩复核", ""),
+				"text": "合成轮作说明每年 1 月复核一次", "situation": "年度规矩复核",
+				"choice":   "每年 1 月复核合成轮作说明",
+				"impact":   gImpact("report", "每年 1 月提醒并执行合成轮作说明复核", ""),
 				"kind":     "rule",
 				"vt":       map[string]any{"t": "2027", "p": "year", "b": "stated"},
-				"evidence": gEv(1, "每年 1 月复核一次这套合成汇报规矩"),
+				"evidence": gEv(1, "每年 1 月复核一次这套合成轮作说明"),
 			})},
-			marker: "合成汇报规矩每年 1 月复核一次", wantKind: entry.KindRule,
+			marker: "合成轮作说明每年 1 月复核一次", wantKind: entry.KindRule,
 			wantVT: &entry.ValidTime{T: "2027", P: entry.VTPrecYear, B: entry.VTBasisStated},
 		},
 		{
 			id: "G-C05", group: "C", title: "trait with explicit change flag",
 			unit: gChatUnit("synth-c05", "dm",
-				gL(1, "我现在更看重先给结论再给依据，以前我是先铺过程")),
+				gL(1, "我现在更看重先给菜地施肥再播种，以前我是先撒种子")),
 			obs: []map[string]any{gObs(map[string]any{
-				"text": "用户偏好先给结论再给依据", "type": "preference", "kind": "trait", "chg": true,
-				"evidence": gEv(1, "更看重先给结论再给依据"),
+				"text": "用户偏好先给菜地施肥再播种", "type": "preference", "kind": "trait", "chg": true,
+				"evidence": gEv(1, "更看重先给菜地施肥再播种"),
 			})},
-			marker: "用户偏好先给结论再给依据", wantKind: entry.KindTrait, wantChg: true,
+			marker: "用户偏好先给菜地施肥再播种", wantKind: entry.KindTrait, wantChg: true,
 		},
 		{
 			id: "G-C06", group: "C", title: "relation with yearly interval start",
@@ -791,14 +791,14 @@ func goldenCases() []goldenCase {
 		// ===== Category E: backward compatibility and tolerance (6) ============
 		{
 			id: "G-E01", group: "E", title: "legacy answer without any v2 field ingests with zero new fields",
-			unit: gChatUnit("synth-e01", "dm", gL(1, "我习惯先列提纲再写正文")),
+			unit: gChatUnit("synth-e01", "dm", gL(1, "我习惯先洗菜再切菜下锅")),
 			obs: []map[string]any{gObs(map[string]any{
-				"text":     "旧版应答中的用户写作习惯",
-				"evidence": gEv(1, "先列提纲再写正文"),
+				"text":     "旧版应答中的用户厨房习惯",
+				"evidence": gEv(1, "先洗菜再切菜下锅"),
 			})},
-			marker: "旧版应答中的用户写作习惯",
+			marker: "旧版应答中的用户厨房习惯",
 			check: func(t *testing.T, c *Curator, _ *store.Run, _ *Unit) {
-				e := entryWith(c, "旧版应答中的用户写作习惯")
+				e := entryWith(c, "旧版应答中的用户厨房习惯")
 				if e == nil {
 					t.Fatal("E01: legacy entry missing")
 				}

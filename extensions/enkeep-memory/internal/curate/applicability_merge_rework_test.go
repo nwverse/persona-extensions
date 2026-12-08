@@ -224,7 +224,7 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 	// 1. Empty-scope SelfReport vs global-scope SelfReport.
 	aboutEmpty := &entry.Entry{
 		ID: "ab-empty", Facet: entry.Interaction, Grain: entry.Action,
-		Text: "Keep answers concise", Origin: entry.SelfReport,
+		Text: "Keep tomato stakes upright", Origin: entry.SelfReport,
 		Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
 	}
 	if EntryHasExplicitGlobal(aboutEmpty) {
@@ -233,7 +233,7 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 
 	aboutGlobalDefaulted := &entry.Entry{
 		ID: "ab-glob-def", Facet: entry.Interaction, Grain: entry.Action, Count: 1,
-		Text: "Keep answers concise", Origin: entry.SelfReport,
+		Text: "Keep tomato stakes upright", Origin: entry.SelfReport,
 		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 		Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
 	}
@@ -316,7 +316,7 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 			c.Cfg.Language = "en"
 			c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
 			c.Now = func() time.Time { return fixedNow }
-			const txt = "Keep answers crisp and direct"
+			const txt = "Keep tomato stakes tied and upright"
 			var id string
 			if birthFirst {
 				id = c.Observe(mkBirthEmpty("", txt), "r-obs")
@@ -513,7 +513,7 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 		rep, err := c.ImportSeeds(context.Background(), SeedFormat{
 			Source: settle.SystemPersona,
 			Items: []SeedItem{
-				{ID: "sg-1", Kind: "rule", Text: "Always attach verification evidence", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
+				{ID: "sg-1", Kind: "rule", Text: "Always label jam jars with the date", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
 				{ID: "sp-1", Kind: "rule", Text: "Use alpha staging checks", Scope: "project:ProjectAlpha", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
 			},
 		}, true, 0)
@@ -1701,7 +1701,7 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			}
 			c.St.S.Entries["pm-2"] = &entry.Entry{
 				ID: "pm-2", Facet: entry.People, Grain: entry.Action, Person: "person:kappa", Part: entry.PartFact,
-				Text: "Prefers brief status summaries", Status: entry.Stable, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Text: "Prefers pear trees along the fence", Status: entry.Stable, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 				First: "2026-11-12", Last: "2026-11-12", Count: 1,
 				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-11-12", Who: entry.WhoSelf, Role: "user"}},
@@ -1715,8 +1715,8 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			c.St.S.Entries[line.ID] = line
 			c.cardDerive(line)
 			run = &store.Run{ID: "cards-parity", Counts: map[string]int{}}
-			c.cardAdvice("person:kappa", []string{"person:kappa"}, "Keep release updates short and focused", run)
-			c.cardAdvice("person:kappa", []string{"person:kappa"}, "Send concise release checklists first", run)
+			c.cardAdvice("person:kappa", []string{"person:kappa"}, "Water the pear saplings at dusk daily", run)
+			c.cardAdvice("person:kappa", []string{"person:kappa"}, "Mulch the pear saplings before frost", run)
 			c.cardPortraitSummary("person:kappa", []string{"person:kappa"}, "Coordinates release ops across projects", run)
 			c.FlushShadowRun(run)
 			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
@@ -1905,7 +1905,7 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			if _, err := c.ImportSeeds(context.Background(), SeedFormat{
 				Source: settle.SystemPersona,
 				Items: []SeedItem{
-					{ID: "sg-p1", Kind: "rule", Text: "Always verify state before reporting", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
+					{ID: "sg-p1", Kind: "rule", Text: "Always sweep the bakery before closing", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
 					{ID: "sp-p1", Kind: "rule", Text: "Run alpha checks first", Scope: "project:ProjectAlpha", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
 				},
 			}, true, 0); err != nil {

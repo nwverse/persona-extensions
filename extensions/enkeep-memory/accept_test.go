@@ -212,9 +212,9 @@ func TestColdStartEmpty(t *testing.T) {
 				t.Fatal(err)
 			}
 			ob := filepath.Join(dir, "onboarding.json")
-			must, focus := "不要用英文缩写", "推进 project-x"
+			must, focus := "不要给湿草坪施肥", "推进 project-x"
 			if lang == "en" {
-				must, focus = "Never use abbreviations", "Push project-x"
+				must, focus = "Never fertilize wet lawns", "Push project-x"
 			}
 			if err := os.WriteFile(ob, []byte(`{"use":"work","musts":["`+must+`"],"focus":["`+focus+`"]}`), 0o600); err != nil {
 				t.Fatal(err)

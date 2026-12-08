@@ -23,8 +23,8 @@ var mixed = []string{
 	"09:02 我: 好", // 3
 	"09:03 助手: 另外建议每次改动都跑一遍全量测试，周五不上线", // 4: the assistant's proposal
 	"09:04 我: 对", // 5
-	"09:05 我: 以后给我汇报都先说结论，再说过程，别铺垫", // 6: the user's own rule
-	"09:06 助手: 好的，以后先给结论。",          // 7
+	"09:05 我: 以后给花浇水都先浇根部，再浇叶面，别过量", // 6: the user's own rule
+	"09:06 助手: 好的，以后先浇根部。",          // 7
 	"09:07 我: 下面这份可以直接转给她。文中的“我”是你，“你”是她。\n\n【一、眼下要做的事】\n你：先确认时间。\n【二、之后】\n你：再约见面。\n【三、注意】\n你：别着急。" + strings.Repeat("补充说明。", 40), // 8: pasted from the assistant
 }
 
@@ -52,7 +52,7 @@ func TestAssistantWordsNeverBecomeItems(t *testing.T) {
 		item("用户的部署都先灰度", 2, "以后部署都先灰度"),
 		{Claim: "用户同意每次改动都跑全量测试", Evidence: []schema.Evidence{{N: 4, Quote: "每次改动都跑一遍全量测试"}, {N: 5, Quote: "对"}}, Confidence: "high"},
 		item("用户要先确认时间再约见面", 8, "下面这份可以直接转给她"),
-		{Claim: "用户要求汇报先说结论", Evidence: []schema.Evidence{{N: 6, Quote: "先说结论，再说过程"}, {N: 7, Quote: "好的，以后先给结论"}}, Confidence: "high"},
+		{Claim: "用户要求浇花先浇根部", Evidence: []schema.Evidence{{N: 6, Quote: "先浇根部，再浇叶面"}, {N: 7, Quote: "好的，以后先浇根部"}}, Confidence: "high"},
 	}}
 	raw, _ := json.Marshal(out)
 	run := newRun()
@@ -64,7 +64,7 @@ func TestAssistantWordsNeverBecomeItems(t *testing.T) {
 	}
 	var kept0 bool
 	for _, it := range c.St.S.Items {
-		if it.Claim == "用户要求汇报先说结论" {
+		if it.Claim == "用户要求浇花先浇根部" {
 			kept0 = true
 			if len(it.Evidence) != 1 || it.Evidence[0].N != 6 || it.Evidence[0].Role != voice.RoleUser || it.Evidence[0].Chat != "chats/persona-mix" {
 				t.Errorf("evidence %+v", it.Evidence)
@@ -72,7 +72,7 @@ func TestAssistantWordsNeverBecomeItems(t *testing.T) {
 		}
 	}
 	if !kept0 {
-		t.Errorf("the user's own item was refused: %q", rejected(c, "用户要求汇报先说结论"))
+		t.Errorf("the user's own item was refused: %q", rejected(c, "用户要求浇花先浇根部"))
 	}
 
 	// A group: a bot naming the user is no source; a colleague naming the user is.

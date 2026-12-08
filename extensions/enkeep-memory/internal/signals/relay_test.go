@@ -20,7 +20,7 @@ func TestUserMsgsByRelay(t *testing.T) {
 		{Seq: 5, At: at, Kind: kUser, Text: "（占位主管经主对话转）## 用户原话\n- 「以后先浇花再出门」"},
 	}}
 	task := &session{Session: hubapi.Session{ID: "task", ByPersona: true}, Ref: "agents/m/task", start: day, end: day.AddDate(0, 0, 1), Items: []hubapi.Item{
-		{Seq: 1, At: at, Kind: kUser, Text: "## 用户原话\n- 「汇报只写结论」\n把占位服务升级"},
+		{Seq: 1, At: at, Kind: kUser, Text: "## 用户原话\n- 「果酱只放冰糖」\n把占位服务升级"},
 		{Seq: 2, At: at, Kind: kUser, Text: "主管：继续，按计划做"},
 	}}
 	g := &gathered{Sessions: []*session{own, task}}
@@ -28,9 +28,9 @@ func TestUserMsgsByRelay(t *testing.T) {
 	if len(ms) != 1 || ms[0].Text != "不是这个文件" {
 		t.Fatalf("without a ledger only the user's own words: %+v", ms)
 	}
-	g.Ledger = []string{"汇报只写结论", "不是这个文件"}
+	g.Ledger = []string{"果酱只放冰糖", "不是这个文件"}
 	ms = g.userMsgs()
-	if len(ms) != 2 || ms[1].Text != "汇报只写结论" || !ms[1].Relayed {
+	if len(ms) != 2 || ms[1].Text != "果酱只放冰糖" || !ms[1].Relayed {
 		t.Fatalf("a ledger-verified relayed quote counts once: %+v", ms)
 	}
 }

@@ -249,9 +249,9 @@ func TestRetierStreamingEqualsFullRetierAndRehydrate(t *testing.T) {
 		cls.Members = []string{m1.ID}
 		cls.Counters = []string{c1.ID}
 
-		coldPromo := synthColdEntry("i-promo", entry.Interaction, entry.Class, "keep summaries brief", entry.Dormant, "2026-08-01")
+		coldPromo := synthColdEntry("i-promo", entry.Interaction, entry.Class, "keep seed packets dry", entry.Dormant, "2026-08-01")
 		hotDemote := synthColdEntry("i-demote", entry.Interaction, entry.Class, "older rule becoming dormant", entry.Stable, "2026-08-01")
-		pCold := synthColdEntry("p-longtail", entry.People, entry.Action, "rho prefers written specs", entry.Dormant, "2026-08-01")
+		pCold := synthColdEntry("p-longtail", entry.People, entry.Action, "rho keeps bees by the pond", entry.Dormant, "2026-08-01")
 		pCold.Person = "person:rho"
 
 		for _, e := range []*entry.Entry{cls, m1, c1, coldPromo, hotDemote, pCold} {

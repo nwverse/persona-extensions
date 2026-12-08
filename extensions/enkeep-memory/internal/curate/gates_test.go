@@ -135,7 +135,7 @@ func TestItemsNeedTheUsersVoice(t *testing.T) {
 	owner := []string{"用户", "Psi Synthex", "Psi"}
 	lines := []string{
 		"10:00 Quasar: 支付网关下周三迁移到新集群",                                         // 3: someone else's statement
-		"10:01 我: 以后评审我都先看测试再看实现",                                             // 4: the user's own words
+		"10:01 我: 以后修车我都先查链条再查刹车",                                             // 4: the user's own words
 		"10:02 我: 修复登录超时问题 🤖 Generated with [Claude Code](https://x.example)", // 5: ghost-written
 		"10:03 Nebula: @Psi 周五前给 Atlas 二期排期",                                  // 6: names the user
 		"10:04 Cygnus: 用户说页面白屏，要尽快修",                                          // 7: "用户" is not the owner
@@ -147,7 +147,7 @@ func TestItemsNeedTheUsersVoice(t *testing.T) {
 			item("页面白屏要尽快修", 7, "页面白屏，要尽快修"),
 		},
 		Practices: []schema.Item{
-			item("用户评审时先看测试再看实现", 4, "先看测试再看实现"),
+			item("用户修车时先查链条再查刹车", 4, "先查链条再查刹车"),
 			item("登录超时问题已修复", 5, "修复登录超时问题"),
 		},
 	})
@@ -160,7 +160,7 @@ func TestItemsNeedTheUsersVoice(t *testing.T) {
 			t.Errorf("%s: rejected %q, want %q", claim, got, want)
 		}
 	}
-	for _, claim := range []string{"用户评审时先看测试再看实现", "Nebula 请 Psi 周五前给 Atlas 二期排期"} {
+	for _, claim := range []string{"用户修车时先查链条再查刹车", "Nebula 请 Psi 周五前给 Atlas 二期排期"} {
 		if !kept(c, claim) {
 			t.Errorf("kept: %s (rejections %+v)", claim, c.St.S.Rejections)
 		}

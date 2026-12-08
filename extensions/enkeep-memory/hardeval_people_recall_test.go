@@ -36,7 +36,7 @@ func peopleRecallFixture(people, fillers int) (*store.State, []peopleDeliveryCas
 		name := fmt.Sprintf("Contact-%02d", i)
 		alias := fmt.Sprintf("Alias-%02d", i)
 		factText := fmt.Sprintf("%s owns synthetic module-M%02d and handles release reviews.", name, i)
-		privateEval := fmt.Sprintf("PRIVATE_EVAL_%02d prefers candid feedback before large architecture reviews.", i)
+		privateEval := fmt.Sprintf("PRIVATE_EVAL_%02d grows tall sunflowers beside the old garden potting sheds.", i)
 		st.Contacts[personKey] = &entry.Contact{
 			Person: personKey, Name: name, Aliases: []string{alias}, Ties: map[string]int{"dm": 12 + i, "group": 4},
 			Score: 40 + i, PortraitTier: entry.PortraitTierFocus, First: "2026-10-01", Last: "2026-11-14",
