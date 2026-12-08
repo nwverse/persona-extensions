@@ -830,6 +830,32 @@ func applyEventPatch(s *store.State, e *entry.Entry, ev *entry.Event, p *entry.E
 	} else if len(p.EvAdd) > 0 {
 		e.Evidence = trimEvidence(append(e.Evidence, p.EvAdd...))
 	}
+	if p.ClSet != nil {
+		e.Claims = p.ClSet.Clone()
+	}
+	if len(p.ClForget) > 0 && e.Claims != nil {
+		for _, fg := range p.ClForget {
+			switch {
+			case fg.Era != "":
+				_, _ = e.Claims.ForgetEra(fg.Era)
+			case fg.R != "" && fg.Day != "":
+				_, _ = e.Claims.ForgetDay(fg.R, fg.Day)
+			case fg.R != "":
+				_, _ = e.Claims.ForgetUnit(fg.R)
+			}
+		}
+	}
+	if len(p.ClObs) > 0 {
+		if e.Claims == nil {
+			e.Claims = entry.NewClaims()
+		}
+		for _, obs := range p.ClObs {
+			_ = e.Claims.Apply(obs)
+		}
+	}
+	if (len(p.ClForget) > 0 || len(p.ClObs) > 0) && e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
+		e.Claims.SetSeen(e.Evidence)
+	}
 	if len(p.ObsScenesAdd) > 0 {
 		for _, sc := range p.ObsScenesAdd {
 			if sc != "" && !slices.Contains(e.ObservedSceneTypes, sc) {

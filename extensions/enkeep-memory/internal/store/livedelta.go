@@ -958,6 +958,14 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 
 // mergeOverlayEntry merges a Fast-Path sighting onto a cloned overlay entry without double-counting sightings.
 func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool) {
+	var prevClaims *entry.Claims
+	if old.Claims != nil {
+		prevClaims = old.Claims
+	} else if e.Claims != nil {
+		if lc, err := entry.LegacyClaims(old, entry.ClaimBirthChannel(old)); err == nil {
+			prevClaims = lc
+		}
+	}
 	seenOcc := map[string]bool{}
 	seenLines := map[string]bool{}
 	for _, ev := range old.Evidence {
@@ -1001,6 +1009,12 @@ func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool) {
 	old.MergeLeverage(e.Leverage)
 	if fastHot && entry.PassesBand0SecondaryGate(old) && day != "" {
 		entry.SetFastHot(old, day)
+	}
+	if prevClaims != nil && e.Claims != nil {
+		if merged, err := entry.MergeClaims(prevClaims, e.Claims); err == nil {
+			merged.SetSeen(old.Evidence)
+			old.Claims = merged
+		}
 	}
 }
 

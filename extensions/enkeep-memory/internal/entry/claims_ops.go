@@ -6,6 +6,26 @@ import (
 	"strings"
 )
 
+// ClaimBirthChannel returns the raw birth channel of e (one of the ClaimBorn*
+// constants, or "" for behavior and other origins).
+func ClaimBirthChannel(e *Entry) string {
+	if e == nil {
+		return ""
+	}
+	switch e.Origin {
+	case SelfReport:
+		return ClaimBornAboutMe
+	case FromOnboarding:
+		return ClaimBornOnboarding
+	case Seed:
+		if e.TrustLevel == SeedTrustUserConfirmed {
+			return ClaimBornSeedConfirmed
+		}
+		return ClaimBornSeedOther
+	}
+	return ""
+}
+
 // HasUnit reports whether any group in c holds sightings from unit.
 func (c *Claims) HasUnit(unit string) bool {
 	if c == nil {

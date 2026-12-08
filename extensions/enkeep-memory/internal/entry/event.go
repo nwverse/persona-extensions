@@ -8,6 +8,14 @@ import (
 // EventVersionV2 is the schema version for v2 delta/raw-JSON events (no base64 Data field).
 const EventVersionV2 = 2
 
+// ClaimForget is one claims-forgetting patch item: forget one unit (R), one
+// (unit, day) pair (R and Day), or one era (Era).
+type ClaimForget struct {
+	R   string `json:"r,omitempty"`
+	Day string `json:"day,omitempty"`
+	Era string `json:"era,omitempty"`
+}
+
 // EventPatch is the minimal semantic payload stored in Event.Patch for v2 events.
 // Nil pointer/slice fields indicate "unchanged".
 type EventPatch struct {
@@ -67,6 +75,11 @@ type EventPatch struct {
 	Domain        *string  `json:"domain,omitempty"`
 	SingleSource  *bool    `json:"single_source,omitempty"`
 
+	// Per-group claims updates (set insertion, unit/day/era forgetting, or full replacement for merge/freeze/migration).
+	ClObs    []ClaimObs    `json:"cl_obs,omitempty"`
+	ClForget []ClaimForget `json:"cl_forget,omitempty"`
+	ClSet    *Claims       `json:"cl_set,omitempty"`
+
 	// Recount instructs ReplayEntries to recompute derived counts/days/scopes after applying this patch.
 	Recount bool `json:"recount,omitempty"`
 	// KeepUpdated instructs ReplayEntries to leave Entry.Updated untouched instead of setting it to Event.At.
@@ -99,6 +112,7 @@ func (p *EventPatch) IsEmpty() bool {
 		p.Deleted == nil && p.Pinned == nil &&
 		p.Text == nil && p.Situation == nil && p.Default == nil && p.Type == nil &&
 		p.ReportedOnly == nil && p.Domain == nil && p.SingleSource == nil &&
+		len(p.ClObs) == 0 && len(p.ClForget) == 0 && p.ClSet == nil &&
 		!p.Recount && !p.KeepUpdated && p.Updated == ""
 }
 

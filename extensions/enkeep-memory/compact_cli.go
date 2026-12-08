@@ -458,6 +458,7 @@ func restFieldHash(e *entry.Entry) [16]byte {
 		Export             *entry.ExportText
 		GuardrailExempt    bool
 		TrustLevel         string
+		Claims             *entry.Claims
 	}
 	return hashJSON16(rest{
 		Facet: e.Facet, Grain: e.Grain, Choice: e.Choice, Rejected: e.Rejected, Why: e.Why,
@@ -468,7 +469,7 @@ func restFieldHash(e *entry.Entry) [16]byte {
 		Origin: e.Origin, OriginVersion: e.OriginVersion, MemoryClass: e.MemoryClass,
 		MemoryClassV06: e.MemoryClassV06, ObservedSceneTypes: e.ObservedSceneTypes, ObservedUserWeeks: e.ObservedUserWeeks,
 		Seed: e.Seed, User: e.User, Verdicts: e.Verdicts, Export: e.Export,
-		GuardrailExempt: e.GuardrailExempt, TrustLevel: e.TrustLevel,
+		GuardrailExempt: e.GuardrailExempt, TrustLevel: e.TrustLevel, Claims: e.Claims,
 	})
 }
 
@@ -824,6 +825,9 @@ func updateDigestFromPatch(tr *compactEntryDigest, ev *entry.Event, p *entry.Eve
 		tr.Updated = compactIntern(p.Updated)
 	} else if !p.KeepUpdated && ev.At != "" {
 		tr.Updated = compactIntern(ev.At)
+	}
+	if p.ClSet != nil || len(p.ClObs) > 0 || len(p.ClForget) > 0 {
+		tr.RestHash = hashJSON16(p)
 	}
 	tr.Live = !tr.Deleted && tr.Status != entry.Retired && tr.MergedInto == "" && tr.ValidTo == ""
 }

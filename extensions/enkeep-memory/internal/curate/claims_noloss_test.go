@@ -396,3 +396,186 @@ func TestStoreLegacyStateWithoutClaimsByteIdentical(t *testing.T) {
 		t.Fatalf("legacy state without claims changed across Open+Save:\nbefore=%s\nafter=%s", before, after)
 	}
 }
+
+func TestEventPatchClaimsReplayByteIdentical(t *testing.T) {
+	ev1 := entry.Evidence{
+		Source:       entry.SrcChat,
+		Ref:          "chats/garden-club",
+		Day:          "2026-12-01",
+		N:            1,
+		Seq:          1,
+		Speaker:      "gardener",
+		Who:          entry.WhoSelf,
+		Role:         "user",
+		Quote:        "mist greenhouse ferns before sunrise",
+		SessionClass: entry.SessionDirectHuman,
+		Authority:    entry.AuthDirectSelfStatement,
+		Workspace:    "garden-ws",
+		Space:        "greenhouse",
+	}
+	ev2 := entry.Evidence{
+		Source:       entry.SrcChat,
+		Ref:          "chats/library-desk",
+		Day:          "2026-12-02",
+		N:            2,
+		Seq:          1,
+		Speaker:      "librarian",
+		Who:          entry.WhoSelf,
+		Role:         "user",
+		Quote:        "file botanical charts by season",
+		SessionClass: entry.SessionDirectHuman,
+		Authority:    entry.AuthDirectSelfStatement,
+		Workspace:    "reading-ws",
+		Space:        "library",
+		Era:          entry.EraHistory,
+	}
+	ev3 := entry.Evidence{
+		Source:       entry.SrcChat,
+		Ref:          "chats/garden-club",
+		Day:          "2026-12-03",
+		N:            3,
+		Seq:          1,
+		Speaker:      "gardener",
+		Who:          entry.WhoSelf,
+		Role:         "user",
+		Quote:        "check potting bench before noon",
+		SessionClass: entry.SessionDirectHuman,
+		Authority:    entry.AuthDirectSelfStatement,
+		Workspace:    "garden-ws",
+		Space:        "greenhouse",
+	}
+
+	kGarden := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "Greenhouse"}}, Ss: entry.ClaimStated, D: true}
+	kLib := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "ReadingRoom"}}, Ss: entry.ClaimStated, D: true}
+	coordG := entry.ClaimCoord{S: entry.SrcChat, Sp: "greenhouse", Ws: "garden-ws", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}
+	coordL := entry.ClaimCoord{S: entry.SrcChat, Sp: "library", Ws: "reading-ws", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user", Era: entry.EraHistory}
+
+	o1, err := entry.NewClaimObs(kGarden, "", "", ev1.Ref, ev1.Day, false, []entry.ClaimCoord{coordG})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o2, err := entry.NewClaimObs(kLib, "", "", ev2.Ref, ev2.Day, false, []entry.ClaimCoord{coordL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o3, err := entry.NewClaimObs(kGarden, "", "", ev3.Ref, ev3.Day, false, []entry.ClaimCoord{coordG})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	direct := entry.NewClaims()
+	p1, err := direct.Observe(o1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct.SetSeen([]entry.Evidence{ev1})
+	baseEntry := &entry.Entry{
+		ID:       "e-patch-parity",
+		Facet:    entry.Interaction,
+		Grain:    entry.Action,
+		Text:     "mist greenhouse ferns before sunrise",
+		Status:   entry.Candidate,
+		Origin:   entry.Behavior,
+		First:    "2026-12-01",
+		Last:     "2026-12-01",
+		Count:    1,
+		Updated:  "2026-12-01T08:00:00Z",
+		Evidence: []entry.Evidence{ev1},
+		Claims:   direct.Clone(),
+	}
+
+	// Apply directly: observe o2, observe o3, forget day (garden-club, Dec 01), forget era history.
+	p2, err := direct.Observe(o2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p3, err := direct.Observe(o3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := direct.ForgetDay(ev1.Ref, ev1.Day); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := direct.ForgetEra(entry.EraHistory); err != nil {
+		t.Fatal(err)
+	}
+	direct.SetSeen([]entry.Evidence{ev3})
+
+	// Replay the exact same sequence through v2 EventPatch records.
+	evs := []entry.Event{
+		{
+			V:     entry.EventVersionV2,
+			At:    "2026-12-01T08:00:00Z",
+			Kind:  entry.EvCreate,
+			Entry: baseEntry.ID,
+			Patch: entry.MarshalPatch(&entry.EventPatch{Entry: baseEntry}),
+		},
+		{
+			V:     entry.EventVersionV2,
+			At:    "2026-12-02T08:00:00Z",
+			Kind:  entry.EvObserve,
+			Entry: baseEntry.ID,
+			Patch: entry.MarshalPatch(&entry.EventPatch{EvAdd: []entry.Evidence{ev2}, ClObs: []entry.ClaimObs{p2}}),
+		},
+		{
+			V:     entry.EventVersionV2,
+			At:    "2026-12-03T08:00:00Z",
+			Kind:  entry.EvObserve,
+			Entry: baseEntry.ID,
+			Patch: entry.MarshalPatch(&entry.EventPatch{EvAdd: []entry.Evidence{ev3}, ClObs: []entry.ClaimObs{p3}}),
+		},
+		{
+			V:     entry.EventVersionV2,
+			At:    "2026-12-04T08:00:00Z",
+			Kind:  entry.EvObserve,
+			Entry: baseEntry.ID,
+			Patch: entry.MarshalPatch(&entry.EventPatch{
+				EvSet:    []entry.Evidence{ev2, ev3},
+				ClForget: []entry.ClaimForget{{R: ev1.Ref, Day: ev1.Day}},
+			}),
+		},
+		{
+			V:     entry.EventVersionV2,
+			At:    "2026-12-05T08:00:00Z",
+			Kind:  entry.EvObserve,
+			Entry: baseEntry.ID,
+			Patch: entry.MarshalPatch(&entry.EventPatch{
+				EvSet:    []entry.Evidence{ev3},
+				ClForget: []entry.ClaimForget{{Era: entry.EraHistory}},
+			}),
+		},
+	}
+	replayed, err := ReplayEntries(evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertClaimsByteEqual(t, "EventPatch replay vs direct", replayed[baseEntry.ID].Claims, direct)
+	if ok, why := replayed[baseEntry.ID].Claims.ReadableFor(replayed[baseEntry.ID].Evidence); !ok {
+		t.Fatalf("replayed claims not readable: %s", why)
+	}
+
+	// Verify ClSet replaces Claims verbatim and IsEmpty handles all three fields.
+	if (&entry.EventPatch{ClObs: []entry.ClaimObs{p1}}).IsEmpty() {
+		t.Fatal("EventPatch with ClObs must not be empty")
+	}
+	if (&entry.EventPatch{ClForget: []entry.ClaimForget{{Era: entry.EraHistory}}}).IsEmpty() {
+		t.Fatal("EventPatch with ClForget must not be empty")
+	}
+	if (&entry.EventPatch{ClSet: direct}).IsEmpty() {
+		t.Fatal("EventPatch with ClSet must not be empty")
+	}
+	replaced := direct.Clone()
+	replaced.Reject()
+	evs = append(evs, entry.Event{
+		V:     entry.EventVersionV2,
+		At:    "2026-12-06T08:00:00Z",
+		Kind:  entry.EvObserve,
+		Entry: baseEntry.ID,
+		Patch: entry.MarshalPatch(&entry.EventPatch{ClSet: replaced}),
+	})
+	replayed2, err := ReplayEntries(evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertClaimsByteEqual(t, "EventPatch ClSet", replayed2[baseEntry.ID].Claims, replaced)
+}
