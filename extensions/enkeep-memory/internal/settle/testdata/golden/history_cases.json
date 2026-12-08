@@ -81,7 +81,7 @@
           {
             "id": "hist-edu-2012",
             "slot": "self|edu.highest",
-            "value": "Bachelor of Science",
+            "value": "synth-degree-b",
             "kind": "state",
             "vt": {"f": "2012", "p": "year", "b": "event"},
             "qual": "synthetic generic degree",
@@ -93,7 +93,7 @@
       },
       "want": {
         "current": [
-          {"value": "Bachelor of Science", "era": "history", "confirmed": true, "single_asr": false, "vt_f": "2012"}
+          {"value": "synth-degree-b", "era": "history", "confirmed": true, "single_asr": false, "vt_f": "2012"}
         ],
         "historical": [],
         "closed": [],

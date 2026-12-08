@@ -40,7 +40,7 @@ func w2AllProjectedInputs() []SelfCardSlotInput {
 		"identity.aliases":        "Addie, A. Lovelace",
 		"bio.birth_year":          "1990",
 		"bio.hometown":            "Northvale",
-		"edu.highest":             "MSc Computer Science",
+		"edu.highest":             "synth-degree-a",
 		"career.employer":         "Northwind Labs",
 		"career.level":            "synth-level-e",
 		"career.role":             "synth-role-a",

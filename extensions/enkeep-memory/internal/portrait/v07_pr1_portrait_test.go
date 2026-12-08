@@ -172,7 +172,7 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"id-en": {
 				ID: "id-en", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text: "Staff systems engineer focusing on storage reliability", Status: entry.Stable, Count: 3, Last: "2026-11-28",
+				Text: "Synth systems engineer focusing on storage reliability", Status: entry.Stable, Count: 3, Last: "2026-11-28",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-en-1", Day: "2026-11-28",
@@ -235,9 +235,9 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 			DimensionSummaries: map[string]string{"identity_stage": "Systems engineer."},
 		})
 		goodResp, _ := json.Marshal(synthOutput{
-			BioOverview: "A staff systems engineer focused on storage reliability. Enjoys exploring macroeconomics reading in spare time.",
+			BioOverview: "A synth systems engineer focused on storage reliability. Enjoys exploring macroeconomics reading in spare time.",
 			BioSentences: []BioSentence{
-				{Text: "A staff systems engineer focused on storage reliability.", ClaimIDs: []string{idClaimID}},
+				{Text: "A synth systems engineer focused on storage reliability.", ClaimIDs: []string{idClaimID}},
 				{Text: "Enjoys exploring macroeconomics reading in spare time.", ClaimIDs: []string{interestClaimID}},
 			},
 			DimensionSummaries: map[string]string{"identity_stage": "Focuses on storage reliability."},

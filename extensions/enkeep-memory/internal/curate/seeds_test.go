@@ -178,7 +178,7 @@ func TestTwoTierSeedsConfirmedAndHypothesis(t *testing.T) {
 			{
 				ID:          "f-confirmed",
 				Kind:        "fact",
-				Text:        "当前处于从工程负责人转向产品独立建设者的转型期",
+				Text:        "当前处于从合成角色甲转向合成角色乙的转型期",
 				TrustLevel:  entry.SeedTrustUserConfirmed,
 				PortraitDim: entry.PortraitDimIdentityStage,
 				Confirmed:   "2026-11-01",
