@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -50,11 +51,21 @@ func TestExitAuditIsReadOnlyAndReports(t *testing.T) {
 	if after := snapshotTree(t, dir); after != before {
 		t.Fatalf("the audit changed the state directory:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
-	if rep.Today != "2026-12-07" || len(rep.Exits) != 1 || rep.Exits[0].Name != exitAuditPerTurn || rep.Exits[0].Room != memsrc.ResidentBytes {
+	if rep.Today != "2026-12-07" || len(rep.Exits) < 2 || rep.Exits[0].Name != exitAuditPerTurn || rep.Exits[0].Room != memsrc.ResidentBytes {
 		t.Fatalf("report head: %+v", rep)
 	}
-	if rep.LinesChecked+rep.LinesUnchecked != rep.Exits[0].Lines {
-		t.Fatalf("lines %d != checked %d + unchecked %d", rep.Exits[0].Lines, rep.LinesChecked, rep.LinesUnchecked)
+	lines, instructions := 0, false
+	for _, x := range rep.Exits {
+		lines += x.Lines
+		if x.Name == exits.InstructionsPath && x.Room == exits.InstructionsMax {
+			instructions = true
+		}
+	}
+	if !instructions {
+		t.Fatalf("the instructions file is not audited: %+v", rep.Exits)
+	}
+	if rep.LinesChecked+rep.LinesUnchecked != lines {
+		t.Fatalf("lines %d != checked %d + unchecked %d", lines, rep.LinesChecked, rep.LinesUnchecked)
 	}
 	if rep.Log.Events != 1 || len(rep.Log.MissingGroups) != 1 || len(rep.Regression.Unverifiable) != 1 || rep.Pass {
 		t.Fatalf("log and regression: %+v %+v pass=%v", rep.Log, rep.Regression, rep.Pass)
@@ -96,7 +107,7 @@ func TestExitAuditListOption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Exits) != 1 || rep.Exits[0].Name != exitAuditPerTurn {
+	if len(rep.Exits) < 1 || rep.Exits[0].Name != exitAuditPerTurn {
 		t.Fatalf("core15 report: %+v", rep.Exits)
 	}
 	if after := snapshotTree(t, dir); after != before {

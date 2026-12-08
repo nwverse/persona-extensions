@@ -1,25 +1,28 @@
 package main
 
-// exit-audit: a read-only audit of the per-turn standing set against the three
-// applicability readings and the user's past applicability corrections. It is
-// separate from exit-gate: exit-gate checks the self-card surface and decides a
+// exit-audit: a read-only audit of the exits against the three applicability
+// readings and the user's past applicability corrections. It is separate
+// from exit-gate: exit-gate checks the self-card surface and decides a
 // deployment; exit-audit reports on the per-turn set the hub delivers now (or
-// on a candidate list) and on the applicability correction log. Nothing in
-// the state directory is written.
+// on a candidate list), on the exit files a compile would write, and on the
+// applicability correction log. Nothing in the state directory is written.
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
+	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
@@ -34,7 +37,8 @@ import (
 // is not at zero; main maps it to exit code 1.
 var ErrExitAuditFailed = errors.New("exit audit checks failed")
 
-// exitAuditPerTurn names the per-turn standing set in the report.
+// exitAuditPerTurn names the per-turn standing set in the report; the exit
+// files are named by their path.
 const exitAuditPerTurn = "per_turn"
 
 // exitAuditGroupOf maps an entry id to its same-text group key: the one the
@@ -151,9 +155,13 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		Now:              today,
 	}
 	perTurn := exitaudit.Exit{Name: exitAuditPerTurn, Facts: facts, Room: room, Lines: exitAuditLines(cands, entries)}
+	files, err := exitAuditFiles(st, today, lang)
+	if err != nil {
+		return nil, err
+	}
 	rep := exitaudit.Run(exitaudit.Input{
 		Today:     today,
-		Exits:     []exitaudit.Exit{perTurn},
+		Exits:     append([]exitaudit.Exit{perTurn}, files...),
 		Entries:   entries,
 		Log:       log,
 		LogIssues: issues,
@@ -211,6 +219,48 @@ func exitAuditExtras(st *store.State, dir, today, lang string) ([]memsrc.Extra, 
 		extras = append(extras, carrier)
 	}
 	return extras, nil
+}
+
+// exitAuditFiles are the exit files a compile would write now (Preview:
+// nothing is written and no model is called), each with the session it
+// serves: the assistant's instructions and context in the main conversation,
+// a project's block in that project, the skills at no known place.
+func exitAuditFiles(st *store.State, today, lang string) ([]exitaudit.Exit, error) {
+	var projects []entry.KBProject
+	if st.Exits != nil {
+		projects = st.Exits.Projects
+	}
+	at, err := time.ParseInLocation("2006-01-02", today, time.Local)
+	if err != nil {
+		return nil, fmt.Errorf("-today %q: %w", today, err)
+	}
+	at = at.Add(12 * time.Hour)
+	files, err := exits.Preview(context.Background(), st, exits.Options{Lang: lang, Loc: time.Local, Now: func() time.Time { return at }, Projects: projects})
+	if err != nil {
+		return nil, fmt.Errorf("preview exit files: %w", err)
+	}
+	out := make([]exitaudit.Exit, 0, len(files))
+	for _, f := range files {
+		x := exitaudit.Exit{Name: f.Path}
+		switch {
+		case f.Exit == "D":
+			slug := strings.TrimSuffix(path.Base(f.Path), ".md")
+			x.Facts = settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: slug}, Now: today}
+			x.Room = exits.ProjectMax
+		case f.Exit == "B":
+			x.Facts = settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, Now: today}
+		default:
+			x.Facts = settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: today}
+			if f.Path == exits.InstructionsPath {
+				x.Room = exits.InstructionsMax
+			}
+		}
+		for _, l := range f.Lines {
+			x.Lines = append(x.Lines, exitaudit.Line{ID: l.ID, Text: l.Text, Entries: []string{l.ID}})
+		}
+		out = append(out, x)
+	}
+	return out, nil
 }
 
 // exitAuditEntries are the live entries the audit may read: every hot entry,
