@@ -37,6 +37,9 @@ type Exit struct {
 	// (0 when the exit has none).
 	Room  int
 	Lines []Line
+	// QuoteList marks an exit that lists phrases the assistant must not
+	// quote: its lines are counted, not read or checked.
+	QuoteList bool
 }
 
 // LineStats are the unified line formatter's counts for the exits (whole
@@ -78,11 +81,33 @@ type Input struct {
 	GroupOf func(string) string
 	// LineStats are the line formatter's counts, nil when not provided.
 	LineStats *LineStats
+	// Skipped are exits that could not be built to be read; each counts as
+	// one unchecked line.
+	Skipped []Skipped
+	// PerTurn says which per-turn list was audited at which room.
+	PerTurn PerTurn
+	// NotSeen names what the exits take into account that this audit does
+	// not see, reported as given.
+	NotSeen []string
+}
+
+// Skipped is an exit that was not read, and why.
+type Skipped struct {
+	Name string `json:"name"`
+	Why  string `json:"why"`
+}
+
+// PerTurn is the per-turn list audited and the room it was compiled at.
+type PerTurn struct {
+	List string `json:"list"`
+	Room int    `json:"room"`
 }
 
 // Hard check names, in report order. A report passes only when every one
 // of them is zero.
 const (
+	CheckUnchecked        = "lines_unchecked"
+	CheckNothingChecked   = "no_line_checked"
 	CheckMismatch         = "applicability_mismatch"
 	CheckDangling         = "dangling_reference"
 	CheckExpired          = "expired"
@@ -98,13 +123,23 @@ type Report struct {
 	Today string `json:"today"`
 	Pass  bool   `json:"pass"`
 	// LinesChecked and LinesUnchecked count the exit lines read and those
-	// with nothing under them to read. ReadingsFit says every line of every
-	// exit was read and fits: no mismatch and no unchecked line.
+	// with nothing under them to read (a skipped exit counts as one).
+	// ReadingsFit says lines were read, every line of every exit was read,
+	// and each fits: no mismatch, no expired line, no unchecked line. An
+	// unchecked line fails the audit.
 	LinesChecked   int  `json:"lines_checked"`
 	LinesUnchecked int  `json:"lines_unchecked"`
 	ReadingsFit    bool `json:"readings_fit"`
+	// LinesWithoutEntry counts the lines resting on no curated entry (listed
+	// per exit); they are checked for dangling references only.
+	LinesWithoutEntry int `json:"lines_without_entry"`
 	// Failures are the hard checks that are not at zero, with their counts.
-	Failures   []Failure        `json:"failures"`
+	Failures []Failure `json:"failures"`
+	// PerTurn is the per-turn list audited and its room; Skipped the exits
+	// not read; NotSeen what the exits use that this audit does not see.
+	PerTurn    PerTurn          `json:"per_turn"`
+	Skipped    []Skipped        `json:"skipped"`
+	NotSeen    []string         `json:"not_seen"`
 	Exits      []ExitReport     `json:"exits"`
 	Log        LogReport        `json:"corrections_log"`
 	Regression RegressionReport `json:"regression"`
@@ -128,6 +163,9 @@ func Run(in Input) Report {
 		Exits:             make([]ExitReport, 0, len(in.Exits)),
 		LineStatsProvided: in.LineStats != nil,
 		LineStats:         in.LineStats,
+		PerTurn:           in.PerTurn,
+		Skipped:           append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
+		NotSeen:           append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
 	}
 	for _, x := range in.Exits {
 		rep.Exits = append(rep.Exits, a.exit(x))
@@ -139,23 +177,29 @@ func Run(in Input) Report {
 	for _, x := range rep.Exits {
 		rep.LinesChecked += x.Checked
 		rep.LinesUnchecked += len(x.Unchecked)
+		rep.LinesWithoutEntry += len(x.NoEntry)
 		counts[CheckMismatch] += len(x.Mismatch)
 		counts[CheckDangling] += len(x.Dangling) + len(x.DanglingMarked)
 		counts[CheckExpired] += len(x.Expired)
 		counts[CheckConditionDropped] += len(x.ConditionDropped)
+	}
+	rep.LinesUnchecked += len(in.Skipped)
+	counts[CheckUnchecked] = rep.LinesUnchecked
+	if rep.LinesChecked == 0 {
+		counts[CheckNothingChecked] = 1
 	}
 	counts[CheckLogUnreadable] = len(rep.Log.Unreadable)
 	counts[CheckGroupMissing] = len(rep.Log.MissingGroups)
 	counts[CheckRegression] = len(rep.Regression.Violations)
 	counts[CheckUnverifiable] = len(rep.Regression.Unverifiable)
 	rep.Failures = make([]Failure, 0)
-	for _, c := range []string{CheckMismatch, CheckDangling, CheckExpired, CheckConditionDropped, CheckLogUnreadable, CheckGroupMissing, CheckRegression, CheckUnverifiable} {
+	for _, c := range []string{CheckUnchecked, CheckNothingChecked, CheckMismatch, CheckDangling, CheckExpired, CheckConditionDropped, CheckLogUnreadable, CheckGroupMissing, CheckRegression, CheckUnverifiable} {
 		if n := counts[c]; n > 0 {
 			rep.Failures = append(rep.Failures, Failure{Check: c, Count: n})
 		}
 	}
 	rep.Pass = len(rep.Failures) == 0
-	rep.ReadingsFit = counts[CheckMismatch] == 0 && rep.LinesUnchecked == 0
+	rep.ReadingsFit = rep.LinesChecked > 0 && rep.LinesUnchecked == 0 && counts[CheckMismatch] == 0 && counts[CheckExpired] == 0
 	return rep
 }
 

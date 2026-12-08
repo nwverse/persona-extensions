@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
@@ -44,7 +45,7 @@ func buildExitAuditFixture(t *testing.T) string {
 func TestExitAuditIsReadOnlyAndReports(t *testing.T) {
 	dir := buildExitAuditFixture(t)
 	before := snapshotTree(t, dir)
-	rep, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07"})
+	rep, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,18 +55,24 @@ func TestExitAuditIsReadOnlyAndReports(t *testing.T) {
 	if rep.Today != "2026-12-07" || len(rep.Exits) < 2 || rep.Exits[0].Name != exitAuditPerTurn || rep.Exits[0].Room != memsrc.ResidentBytes {
 		t.Fatalf("report head: %+v", rep)
 	}
-	lines, instructions := 0, false
+	instructions := false
 	for _, x := range rep.Exits {
-		lines += x.Lines
 		if x.Name == exits.InstructionsPath && x.Room == exits.InstructionsMax {
 			instructions = true
+		}
+		if x.Name == exits.NeverQuotePath {
+			continue
+		}
+		// Every carried line is read, unchecked, or listed as resting on no entry.
+		if x.Lines != x.Checked+len(x.Unchecked)+len(x.NoEntry) {
+			t.Errorf("%s: lines %d != checked %d + unchecked %d + no entry %d", x.Name, x.Lines, x.Checked, len(x.Unchecked), len(x.NoEntry))
 		}
 	}
 	if !instructions {
 		t.Fatalf("the instructions file is not audited: %+v", rep.Exits)
 	}
-	if rep.LinesChecked+rep.LinesUnchecked != lines {
-		t.Fatalf("lines %d != checked %d + unchecked %d", lines, rep.LinesChecked, rep.LinesUnchecked)
+	if rep.PerTurn.List != memsrc.StandingProfileLegacy || rep.PerTurn.Room != memsrc.ResidentBytes || len(rep.NotSeen) == 0 || len(rep.Skipped) != 0 {
+		t.Fatalf("per turn %+v not seen %v skipped %v", rep.PerTurn, rep.NotSeen, rep.Skipped)
 	}
 	if rep.Log.Events != 1 || len(rep.Log.MissingGroups) != 1 || len(rep.Regression.Unverifiable) != 1 || rep.Pass {
 		t.Fatalf("log and regression: %+v %+v pass=%v", rep.Log, rep.Regression, rep.Pass)
@@ -74,7 +81,7 @@ func TestExitAuditIsReadOnlyAndReports(t *testing.T) {
 		t.Fatal("line stats reported without input")
 	}
 	// The state file path reads the same as its directory.
-	rep2, err := runExitAudit(exitAuditOpts{State: filepath.Join(dir, "state.json"), Today: "2026-12-07"})
+	rep2, err := runExitAudit(exitAuditOpts{State: filepath.Join(dir, "state.json"), Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +114,26 @@ func TestExitAuditListOption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Exits) < 1 || rep.Exits[0].Name != exitAuditPerTurn {
-		t.Fatalf("core15 report: %+v", rep.Exits)
+	// core15 is compiled at its own total budget when none is given.
+	if len(rep.Exits) < 1 || rep.Exits[0].Name != exitAuditPerTurn || rep.Exits[0].Room != memsrc.Core15TotalBudgetBytes ||
+		rep.PerTurn.List != memsrc.StandingProfileCore15 || rep.PerTurn.Room != memsrc.Core15TotalBudgetBytes {
+		t.Fatalf("core15 report: %+v %+v", rep.PerTurn, rep.Exits)
+	}
+	rep, err = runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", List: memsrc.StandingProfileCore15, ResidentBytes: 4096})
+	if err != nil || rep.PerTurn.Room != 4096 {
+		t.Fatalf("core15 at a given budget: %+v %v", rep, err)
+	}
+	// The legacy list's budget is the hub's and must be given; a negative
+	// one is refused for either list.
+	for _, o := range []exitAuditOpts{
+		{State: dir, Today: "2026-12-07"},
+		{State: dir, Today: "2026-12-07", List: memsrc.StandingProfileLegacy},
+		{State: dir, Today: "2026-12-07", ResidentBytes: -1},
+		{State: dir, Today: "2026-12-07", List: memsrc.StandingProfileCore15, ResidentBytes: -1},
+	} {
+		if _, err := runExitAudit(o); err == nil || !strings.Contains(err.Error(), "-resident-bytes") {
+			t.Errorf("%+v: %v", o, err)
+		}
 	}
 	if after := snapshotTree(t, dir); after != before {
 		t.Fatal("the core15 audit changed the state directory")
@@ -126,8 +151,11 @@ func TestExitAuditCmdArguments(t *testing.T) {
 	if err := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "stray"}); err == nil || !strings.Contains(err.Error(), "unexpected argument") {
 		t.Fatalf("stray argument: %v", err)
 	}
+	if err := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07"}); err == nil || !strings.Contains(err.Error(), "-resident-bytes") {
+		t.Fatalf("missing -resident-bytes: %v", err)
+	}
 	// The fixture's correction has no entry to hold on: the audit fails.
-	if err := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07"}); !errors.Is(err, ErrExitAuditFailed) {
+	if err := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", "1400"}); !errors.Is(err, ErrExitAuditFailed) {
 		t.Fatalf("failing audit: %v", err)
 	}
 }
@@ -142,16 +170,30 @@ func TestExitAuditLineStatsInput(t *testing.T) {
 		return p
 	}
 	ok := write(`{"Total":3,"Emitted":2,"OverBudgetDropped":1,"TailTrimmed":1,"TailDropped":0,"DroppedIDs":["synth-kitchen"]}`)
-	rep, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", LineStats: ok})
+	rep, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes, LineStats: ok})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !rep.LineStatsProvided || rep.LineStats.OverBudgetDropped != 1 || rep.LineStats.TailTrimmed != 1 || len(rep.LineStats.DroppedIDs) != 1 {
 		t.Fatalf("line stats: %+v", rep.LineStats)
 	}
-	for _, bad := range []string{`{"Total":1,"Bogus":2}`, `{"Total":1} {"Total":2}`, `not json`} {
-		if _, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", LineStats: write(bad)}); err == nil {
+	for _, bad := range []string{`{"Total":1,"Bogus":2}`, `{"Total":1} {"Total":2}`, `not json`, `null`, ` null `, `{"Total":1,"TailDropped":-1}`} {
+		if _, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes, LineStats: write(bad)}); err == nil {
 			t.Errorf("line stats %q accepted", bad)
 		}
+	}
+}
+
+func TestExitAuditKnownProjects(t *testing.T) {
+	st := &store.State{Exits: &entry.Exits{Projects: []entry.KBProject{
+		{ID: "kb-synth-1", Name: "Garden Beds", Aliases: []string{"beds", " "}},
+		{ID: "kb-synth-2", Name: " Library Shelves "},
+	}}}
+	got := strings.Join(exitAuditKnownProjects(st), "|")
+	if got != "kb-synth-1|Garden Beds|beds|kb-synth-2|Library Shelves" {
+		t.Fatalf("known projects: %q", got)
+	}
+	if exitAuditKnownProjects(&store.State{}) != nil {
+		t.Fatal("no exits state")
 	}
 }

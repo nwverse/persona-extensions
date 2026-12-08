@@ -128,7 +128,8 @@ type RegressionReport struct {
 	Probes  int `json:"probes"`
 	// Violations are readings that no longer give the user's answer.
 	Violations []RegressionFinding `json:"violations"`
-	// Unverifiable are answers whose group no live entry maps to.
+	// Unverifiable are answers that cannot be checked: their group has no
+	// live entry, their dimension is unknown, or they name no session.
 	Unverifiable []RegressionFinding `json:"unverifiable"`
 	// Expired are readings stopped by the entry's time, Undetermined those
 	// stopped in the other dimension first: the answer's own dimension could
@@ -149,14 +150,34 @@ type RegressionFinding struct {
 	Session *settle.SessionFacts `json:"session,omitempty"`
 	Expect  string               `json:"expect"`
 	Got     string               `json:"got,omitempty"`
+	// Why says why an unverifiable answer could not be checked.
+	Why string `json:"why,omitempty"`
 }
 
-// answer is one standard answer with the sessions it names.
+
+// answer is one standard answer with the sessions it names. why is set when
+// the answer cannot be checked at all.
 type answer struct {
 	ev     settle.ApplicabilityLogEvent
 	dim    settle.CorrectionDimension
 	probes []settle.SessionFacts
+	why    string
 }
+
+// Reasons an answer cannot be checked.
+const (
+	whyGroupGone        = "no live entry in the group"
+	whyUnknownDimension = "unknown dimension"
+	whyNoSession        = "names no session"
+)
+
+// Synthetic coordinates for the sessions an answer implies but does not
+// name: a project under a bare system, and a system other than the
+// assistant's own.
+const (
+	probeProject = "exit-audit-probe-project"
+	probeSystem  = "exit-audit-probe-system"
+)
 
 func (a *auditor) regression() RegressionReport {
 	r := RegressionReport{
@@ -184,11 +205,21 @@ func (a *auditor) regression() RegressionReport {
 		r.Answers += len(answers)
 		ids := a.groups[g]
 		for i, an := range answers {
-			if len(ids) == 0 {
+			base := RegressionFinding{Event: strings.TrimSpace(an.ev.ID), Group: g, Type: string(an.ev.Type), Expect: expectOf(an.ev.Type)}
+			why := an.why
+			if why == "" && len(ids) == 0 {
+				why = whyGroupGone
+			}
+			if why != "" {
+				if len(an.probes) == 0 {
+					f := base
+					f.Why = why
+					r.Unverifiable = append(r.Unverifiable, f)
+				}
 				for _, p := range an.probes {
-					r.Unverifiable = append(r.Unverifiable, RegressionFinding{
-						Event: strings.TrimSpace(an.ev.ID), Group: g, Type: string(an.ev.Type), Session: sessionCopy(p), Expect: expectOf(an.ev.Type),
-					})
+					f := base
+					f.Session, f.Why = sessionCopy(p), why
+					r.Unverifiable = append(r.Unverifiable, f)
 				}
 				continue
 			}
@@ -200,10 +231,8 @@ func (a *auditor) regression() RegressionReport {
 				for _, id := range ids {
 					r.Probes++
 					m := a.match(a.live(id), p)
-					f := RegressionFinding{
-						Event: strings.TrimSpace(an.ev.ID), Group: g, Entry: id, Type: string(an.ev.Type),
-						Session: sessionCopy(p), Expect: expectOf(an.ev.Type), Got: gotOf(m),
-					}
+					f := base
+					f.Entry, f.Session, f.Got = id, sessionCopy(p), gotOf(m)
 					switch verdict(an, m) {
 					case verdictViolation:
 						r.Violations = append(r.Violations, f)
@@ -228,13 +257,18 @@ const (
 
 // verdict judges one reading against an answer in the answer's own
 // dimension only. "Not applicable here" holds when that dimension stops the
-// entry here; "applies here too" holds unless that dimension stops it. A stop
-// for the entry's time is reported apart, and a stop in the other dimension
-// leaves the answer's own dimension unread.
+// entry here; "applies here too" holds when the entry is shown with that
+// dimension proven, and is undetermined when it is shown only because that
+// dimension could not be read at the session. A stop for the entry's time is
+// reported apart, and a stop in the other dimension leaves the answer's own
+// dimension unread.
 func verdict(an answer, m settle.MatchResult) string {
 	if m.Shown {
 		if an.ev.Type == settle.ApplicabilityNotHere {
 			return verdictViolation
+		}
+		if an.dim == settle.CorrectionDimensionPlace && m.PlaceUnverified || an.dim == settle.CorrectionDimensionActor && m.ActorUnverified {
+			return verdictUndetermined
 		}
 		return verdictHolds
 	}
@@ -280,9 +314,10 @@ func sameDimension(dim settle.CorrectionDimension, why settle.HideReason) bool {
 }
 
 // answers are the group's user events still in force, in file order, with
-// their sessions. Revoke chains resolve from the end as in the replay; a
-// reading revoke of a user event has no effect. Reading events are never an
-// answer.
+// their sessions. Revoke chains resolve as the replay resolves them
+// (settle.ApplicabilityLogRevoked); a reading revoke of a user event has no
+// effect. Reading events are never an answer. An answer whose dimension the
+// replay would ignore, or that names no session, is kept with why set.
 func (a *auditor) answers(idx []int, by map[string]settle.ApplicabilityLogBy) []answer {
 	var evs []settle.ApplicabilityLogEvent
 	for _, i := range idx {
@@ -292,7 +327,7 @@ func (a *auditor) answers(idx []int, by map[string]settle.ApplicabilityLogBy) []
 		}
 		evs = append(evs, ev)
 	}
-	revoked := revokedIndices(evs)
+	revoked := settle.ApplicabilityLogRevoked(evs)
 	var places []settle.Place
 	for _, ev := range evs {
 		if ev.Place != nil {
@@ -307,69 +342,62 @@ func (a *auditor) answers(idx []int, by map[string]settle.ApplicabilityLogBy) []
 		if ev.Type != settle.ApplicabilityNotHere && ev.Type != settle.ApplicabilityHereToo {
 			continue
 		}
-		dim := dimensionOf(ev)
-		out = append(out, answer{ev: ev, dim: dim, probes: a.probes(ev, dim, places)})
-	}
-	return out
-}
-
-// revokedIndices marks the events an effective revoke cancels, scanning from
-// the end so a revoked revoke cancels nothing (the replay's rule).
-func revokedIndices(evs []settle.ApplicabilityLogEvent) map[int]bool {
-	at := map[string][]int{}
-	for i, ev := range evs {
-		if id := strings.TrimSpace(ev.ID); id != "" {
-			at[id] = append(at[id], i)
-		}
-	}
-	revoked := map[int]bool{}
-	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Type != settle.ApplicabilityRevoke || revoked[i] {
+		dim, ok := settle.ApplicabilityLogDimension(ev)
+		if !ok {
+			out = append(out, answer{ev: ev, why: whyUnknownDimension})
 			continue
 		}
-		for _, t := range at[strings.TrimSpace(evs[i].Revokes)] {
-			if t < i {
-				revoked[t] = true
-			}
+		an := answer{ev: ev, dim: dim, probes: a.probes(ev, dim, places)}
+		if len(an.probes) == 0 {
+			an.why = whyNoSession
 		}
+		out = append(out, an)
 	}
-	return revoked
-}
-
-func dimensionOf(ev settle.ApplicabilityLogEvent) settle.CorrectionDimension {
-	switch settle.CorrectionDimension(strings.ToLower(strings.TrimSpace(string(ev.Dimension)))) {
-	case settle.CorrectionDimensionActor:
-		return settle.CorrectionDimensionActor
-	case settle.CorrectionDimensionPlace:
-		return settle.CorrectionDimensionPlace
-	}
-	if strings.TrimSpace(string(ev.Actor)) != "" {
-		return settle.CorrectionDimensionActor
-	}
-	return settle.CorrectionDimensionPlace
+	return out
 }
 
 // knownActors are the four actor roles, in a fixed order.
 var knownActors = []settle.ActorRole{settle.ActorMain, settle.ActorLeader, settle.ActorWorker, settle.ActorBackground}
 
-// mainSession is the user's main conversation with the actor left unknown.
-func (a *auditor) mainSession() settle.SessionFacts {
-	return settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Now: a.today}
+// mainSession is the user's main conversation in system with the actor left
+// unknown.
+func (a *auditor) mainSession(system string) settle.SessionFacts {
+	return settle.SessionFacts{Place: settle.Place{System: system}, MainConversation: true, Now: a.today}
+}
+
+// placeSessions are the sessions a named place stands for. A bare system is
+// read as its main conversation and as a project in it (a session at a
+// system alone has no place to judge by); any other place as itself.
+func (a *auditor) placeSessions(p settle.Place) []settle.SessionFacts {
+	if strings.TrimSpace(p.Space) == "" && strings.TrimSpace(p.Project) == "" && strings.TrimSpace(p.Task) == "" {
+		sys := strings.TrimSpace(p.System)
+		if sys == "" {
+			return nil
+		}
+		return []settle.SessionFacts{
+			a.mainSession(sys),
+			{Place: settle.Place{System: sys, Project: probeProject}, Now: a.today},
+		}
+	}
+	return []settle.SessionFacts{{Place: p, Now: a.today}}
 }
 
 // probes are the sessions an answer names, with the other dimension left
-// unknown so that it neither stops nor lets through: a place answer names
-// its place with no actor; a whole-dimension place answer names the main
-// conversation and every place the group's events name. An actor answer
-// names that actor at no known place; a whole-dimension one every actor.
+// unknown so that it neither stops nor lets through. A place answer names
+// its place; a whole-dimension place answer names the main conversation,
+// every place the group's events name and a project in another system. An
+// actor answer names that actor at no known place; a whole-dimension one
+// every actor.
 func (a *auditor) probes(ev settle.ApplicabilityLogEvent, dim settle.CorrectionDimension, places []settle.Place) []settle.SessionFacts {
 	var out []settle.SessionFacts
 	seen := map[string]bool{}
-	add := func(f settle.SessionFacts) {
-		k := sessionKey(f)
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, f)
+	add := func(fs ...settle.SessionFacts) {
+		for _, f := range fs {
+			k := sessionKey(f)
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, f)
+			}
 		}
 	}
 	if dim == settle.CorrectionDimensionActor {
@@ -379,18 +407,21 @@ func (a *auditor) probes(ev settle.ApplicabilityLogEvent, dim settle.CorrectionD
 			}
 			return out
 		}
-		add(settle.SessionFacts{Actor: settle.ActorRole(strings.ToLower(strings.TrimSpace(string(ev.Actor)))), Now: a.today})
-		return out
-	}
-	if ev.All {
-		add(a.mainSession())
-		for _, p := range places {
-			add(settle.SessionFacts{Place: p, Now: a.today})
+		if r := settle.ActorRole(strings.ToLower(strings.TrimSpace(string(ev.Actor)))); r != "" {
+			add(settle.SessionFacts{Actor: r, Now: a.today})
 		}
 		return out
 	}
+	if ev.All {
+		add(a.mainSession(settle.SystemPersona))
+		for _, p := range places {
+			add(a.placeSessions(p)...)
+		}
+		add(settle.SessionFacts{Place: settle.Place{System: probeSystem, Project: probeProject}, Now: a.today})
+		return out
+	}
 	if ev.Place != nil {
-		add(settle.SessionFacts{Place: *ev.Place, Now: a.today})
+		add(a.placeSessions(*ev.Place)...)
 	}
 	return out
 }
@@ -408,11 +439,13 @@ func sessionKey(f settle.SessionFacts) string {
 
 // supersededAt says whether a later answer of the opposite kind in the same
 // dimension reaches session p: the user changed their mind there. A
-// whole-dimension answer reaches every session; a place answer reaches its
-// place and every place under it; an actor answer reaches its actor.
+// whole-dimension answer reaches every session; a place answer reaches the
+// places it covers on the place line (settle.PlaceCovers), and a later
+// "applies here too" also reaches the main conversation of its system
+// (settle.PlaceSameLine); an actor answer reaches its actor.
 func supersededAt(later []answer, an answer, p settle.SessionFacts) bool {
 	for _, l := range later {
-		if l.dim != an.dim || l.ev.Type == an.ev.Type {
+		if l.why == whyUnknownDimension || l.dim != an.dim || l.ev.Type == an.ev.Type {
 			continue
 		}
 		if l.ev.All {
@@ -424,30 +457,17 @@ func supersededAt(later []answer, an answer, p settle.SessionFacts) bool {
 			}
 			continue
 		}
-		if l.ev.Place != nil && placeReaches(*l.ev.Place, p.Place) {
+		if l.ev.Place == nil {
+			continue
+		}
+		if settle.PlaceCovers(*l.ev.Place, p.Place) {
+			return true
+		}
+		// In the main conversation a later "applies here too" anywhere in its
+		// system lifts an earlier exclusion, as the match lifts it there.
+		if p.MainConversation && l.ev.Type == settle.ApplicabilityHereToo && settle.PlaceSameLine(*l.ev.Place, p.Place) {
 			return true
 		}
 	}
 	return false
-}
-
-// placeReaches says whether place l is p or lies above it on the place
-// line (system, space, project, task): every level l names, p names the same,
-// and l names no level below one it leaves open.
-func placeReaches(l, p settle.Place) bool {
-	lc := [4]string{strings.ToLower(strings.TrimSpace(l.System)), strings.TrimSpace(l.Space), strings.TrimSpace(l.Project), strings.TrimSpace(l.Task)}
-	pc := [4]string{strings.ToLower(strings.TrimSpace(p.System)), strings.TrimSpace(p.Space), strings.TrimSpace(p.Project), strings.TrimSpace(p.Task)}
-	if lc[0] == "" {
-		return false
-	}
-	open := false
-	for i := range lc {
-		switch {
-		case lc[i] == "":
-			open = true
-		case open || lc[i] != pc[i]:
-			return false
-		}
-	}
-	return true
 }

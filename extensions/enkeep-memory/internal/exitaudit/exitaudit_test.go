@@ -110,7 +110,7 @@ func TestRunPerTurnReadings(t *testing.T) {
 	if rep.LinesChecked != 3 || rep.LinesUnchecked != 1 || rep.ReadingsFit || rep.Pass {
 		t.Fatalf("summary: %d/%d fit=%v pass=%v", rep.LinesChecked, rep.LinesUnchecked, rep.ReadingsFit, rep.Pass)
 	}
-	if !hasFailure(rep, CheckMismatch, 1) || len(x.MemberDetail) != 0 {
+	if !hasFailure(rep, CheckMismatch, 1) || !hasFailure(rep, CheckUnchecked, 1) || len(x.MemberDetail) != 0 {
 		t.Fatalf("failures %+v detail %+v", rep.Failures, x.MemberDetail)
 	}
 	// The user's narrowing still holds: no regression.
@@ -130,12 +130,49 @@ func TestRunUncheckedLineKeepsReadingsFromFitting(t *testing.T) {
 	if !rep.Pass || !rep.ReadingsFit || rep.LinesChecked != 1 || rep.LinesUnchecked != 0 || len(rep.Failures) != 0 {
 		t.Fatalf("clean run: %+v", rep)
 	}
-	// One line with nothing under it: not a failure, but the readings can
-	// no longer be said to fit.
-	in.Exits = []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"), line("pc-synth-2", "Enjoys the kitchen radio."))}
+	// One line with nothing under it, and an empty line: both unchecked,
+	// the readings do not fit and the audit fails.
+	in.Exits = []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"), line("pc-synth-2", "Enjoys the kitchen radio."), line("synth-garden", " "))}
 	rep = Run(in)
-	if !rep.Pass || rep.ReadingsFit || rep.LinesUnchecked != 1 {
-		t.Fatalf("unchecked run: pass=%v fit=%v unchecked=%d", rep.Pass, rep.ReadingsFit, rep.LinesUnchecked)
+	if rep.Pass || rep.ReadingsFit || rep.LinesUnchecked != 2 || !hasFailure(rep, CheckUnchecked, 2) || rep.Exits[0].Lines != 3 {
+		t.Fatalf("unchecked run: pass=%v fit=%v unchecked=%d failures=%+v", rep.Pass, rep.ReadingsFit, rep.LinesUnchecked, rep.Failures)
+	}
+	// No line read at all: neither fits nor passes.
+	in.Exits = []Exit{perTurn()}
+	rep = Run(in)
+	if rep.Pass || rep.ReadingsFit || !hasFailure(rep, CheckNothingChecked, 1) {
+		t.Fatalf("empty run: pass=%v fit=%v failures=%+v", rep.Pass, rep.ReadingsFit, rep.Failures)
+	}
+	// An exit that could not be built counts as one unchecked line.
+	in.Exits = []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))}
+	in.Skipped = []Skipped{{Name: "exit_files", Why: "synthetic"}}
+	rep = Run(in)
+	if rep.Pass || rep.ReadingsFit || rep.LinesUnchecked != 1 || len(rep.Skipped) != 1 {
+		t.Fatalf("skipped run: %+v", rep)
+	}
+}
+
+// Lines resting on no entry are listed and checked for references only; a
+// never-quote list is counted and not read.
+func TestRunLinesWithoutEntryAndQuoteList(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	quotes := Exit{Name: "never_quote", QuoteList: true, Lines: []Line{{Text: "the shed is here"}, {Text: ""}}}
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Exits: []Exit{
+		perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"), Line{Text: "Kitchen tools are kept here."}),
+		quotes,
+	}})
+	x, q := rep.Exits[0], rep.Exits[1]
+	if x.Lines != 2 || x.Checked != 1 || len(x.Unchecked) != 0 || len(x.NoEntry) != 1 || rep.LinesWithoutEntry != 1 {
+		t.Fatalf("no-entry line: %+v", x)
+	}
+	if len(x.Dangling) != 1 || x.Dangling[0].Line != "Kitchen tools are kept here." || x.Dangling[0].Detail != "here" {
+		t.Fatalf("dangling: %+v", x.Dangling)
+	}
+	if q.Lines != 2 || q.Checked != 0 || len(q.Unchecked) != 0 || len(q.Dangling) != 0 || len(q.NoEntry) != 0 {
+		t.Fatalf("quote list: %+v", q)
+	}
+	if rep.LinesUnchecked != 0 || !hasFailure(rep, CheckDangling, 1) {
+		t.Fatalf("summary: %+v", rep)
 	}
 }
 
@@ -173,8 +210,8 @@ func TestRunExpiredLine(t *testing.T) {
 	if len(x.Expired) != 1 || x.Expired[0].Line != "synth-garden" || len(x.Mismatch) != 0 {
 		t.Fatalf("expired %+v mismatch %+v", x.Expired, x.Mismatch)
 	}
-	if !hasFailure(rep, CheckExpired, 1) || rep.Pass {
-		t.Fatalf("failures: %+v", rep.Failures)
+	if !hasFailure(rep, CheckExpired, 1) || rep.Pass || rep.ReadingsFit {
+		t.Fatalf("failures: %+v fit=%v", rep.Failures, rep.ReadingsFit)
 	}
 }
 
@@ -192,6 +229,13 @@ func TestDanglingPhrases(t *testing.T) {
 		{"Adhere to the library quiet hours.", "", false},
 		{"Somewhere in the kitchen there is a timer.", "", false},
 		{"Sweep the garden path.", "", false},
+		{"把花园工具放回本仓库（出处不明）。", "本仓库", true},
+		{"这边（出处不明）有一个厨房计时器。", "（出处不明）", true},
+		{"Water this repo first (Source Place Unspecified).", "this repo", true},
+		{"The shed key hangs by the door (SOURCE PLACE UNSPECIFIED).", "(source place unspecified)", true},
+		{"Bake on this machine only.", "this machine", false},
+		{"这台机器上的图书馆目录。", "这台机器", false},
+		{"Read the repository notes in the library.", "", false},
 	} {
 		p, marked := danglingPhrase(c.text)
 		if p != c.phrase || marked != c.marked {
@@ -316,8 +360,161 @@ func TestRegressionLaterAnswerSupersedes(t *testing.T) {
 	if rep.Regression.Answers != 2 || rep.Regression.Superseded != 1 || len(rep.Regression.Violations) != 0 {
 		t.Fatalf("superseded: %+v", rep.Regression)
 	}
-	if !placeReaches(root, alpha) || placeReaches(alpha, root) || placeReaches(settle.Place{System: settle.SystemPersona, Task: "t"}, alpha) {
-		t.Fatal("place reach")
+}
+
+// The user changing their mind at a place whose coordinates leave the space
+// out is a change of mind, not a regression.
+func TestRegressionChangeOfMindAtAProject(t *testing.T) {
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	deep := settle.Place{System: settle.SystemPersona, Space: "garden-shed", Project: "project-alpha", Task: "t1"}
+	for name, log := range map[string][]settle.ApplicabilityLogEvent{
+		"same project": {
+			placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, alpha),
+			placeEvent("ac-synth-2", "synth-garden", settle.ApplicabilityHereToo, alpha),
+		},
+		"everywhere then one project": {
+			func() settle.ApplicabilityLogEvent {
+				ev := synthEvent("ac-synth-1", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityNotHere)
+				ev.Dimension, ev.All = settle.CorrectionDimensionPlace, true
+				return ev
+			}(),
+			placeEvent("ac-synth-2", "synth-garden", settle.ApplicabilityHereToo, alpha),
+		},
+		"a task under the project": {
+			placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, deep),
+			placeEvent("ac-synth-2", "synth-garden", settle.ApplicabilityHereToo, alpha),
+		},
+	} {
+		garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+		rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: log})
+		g := rep.Regression
+		if g.Answers != 2 || g.Superseded < 1 || len(g.Violations) != 0 || len(g.Unverifiable) != 0 {
+			t.Errorf("%s: %+v", name, g)
+		}
+	}
+}
+
+// A revoked answer followed by the opposite answer: only the later one is a
+// standard answer.
+func TestRegressionRevokeThenOpposite(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	n := placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, alpha)
+	rv := synthEvent("ac-synth-2", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityRevoke)
+	rv.Revokes = "ac-synth-1"
+	h := placeEvent("ac-synth-3", "synth-garden", settle.ApplicabilityHereToo, alpha)
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{n, rv, h}})
+	g := rep.Regression
+	if g.Answers != 1 || g.Probes != 1 || g.Superseded != 0 || len(g.Violations) != 0 {
+		t.Fatalf("revoke then opposite: %+v", g)
+	}
+}
+
+// A place answer and an actor answer in one group are each read in their
+// own dimension.
+func TestRegressionBothDimensionsInOneGroup(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	worker := synthEvent("ac-synth-2", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityNotHere)
+	worker.Dimension, worker.Actor = settle.CorrectionDimensionActor, settle.ActorWorker
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{
+		placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, alpha), worker,
+	}})
+	g := rep.Regression
+	if g.Answers != 2 || g.Probes != 2 || len(g.Violations) != 0 || len(g.Undetermined) != 0 || len(g.Unverifiable) != 0 {
+		t.Fatalf("two dimensions: %+v", g)
+	}
+}
+
+// The sessions an answer implies but does not name are read too: a bare
+// system as its main conversation and a project in it, "everywhere" also in
+// another system.
+func TestRegressionProbes(t *testing.T) {
+	a := newAuditor(Input{Today: auditToday})
+	root := settle.Place{System: settle.SystemPersona}
+	got := a.probes(placeEvent("ac-synth-1", "g", settle.ApplicabilityHereToo, root), settle.CorrectionDimensionPlace, []settle.Place{root})
+	if len(got) != 2 || !got[0].MainConversation || got[0].Place.System != settle.SystemPersona ||
+		got[1].MainConversation || got[1].Place.Project != probeProject || got[1].Place.System != settle.SystemPersona {
+		t.Fatalf("bare system probes: %+v", got)
+	}
+	all := synthEvent("ac-synth-2", "g", settle.ApplicabilityByUser, settle.ApplicabilityHereToo)
+	all.Dimension, all.All = settle.CorrectionDimensionPlace, true
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	got = a.probes(all, settle.CorrectionDimensionPlace, []settle.Place{alpha})
+	if len(got) != 3 || !got[0].MainConversation || got[1].Place != alpha || got[2].Place.System != probeSystem || got[2].Place.Project != probeProject {
+		t.Fatalf("everywhere probes: %+v", got)
+	}
+}
+
+// An answer that names no session, or acts on a dimension the replay does
+// not know, cannot be checked: it is unverifiable, never a silent pass.
+func TestRegressionUncheckableAnswers(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	bare := synthEvent("ac-synth-1", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityNotHere)
+	bare.Dimension = settle.CorrectionDimensionPlace
+	odd := synthEvent("ac-synth-2", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityHereToo)
+	odd.Dimension = "weather"
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{bare, odd}})
+	u := rep.Regression.Unverifiable
+	if len(u) != 2 || u[0].Why != whyNoSession || u[1].Why != whyUnknownDimension || !hasFailure(rep, CheckUnverifiable, 2) {
+		t.Fatalf("uncheckable: %+v", u)
+	}
+}
+
+// A line resting on several entries is shown while one of them is; each
+// member's own reading is listed. When every member is stopped, so is the
+// line. Their conditions are checked on the line.
+func TestRunMembersPartlyAndWhollyHidden(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	library := synthEntry("synth-library", "Return library books on Fridays.")
+	kitchen := synthEntry("synth-kitchen", "Wipe the kitchen counter after baking.")
+	kitchen.Exception = "unless the oven is still on"
+	kitchen.Situations = []string{"when guests visit"}
+	in := Input{Today: auditToday, Entries: entriesOf(garden, library, kitchen), Exits: []Exit{perTurn(
+		line("lr-synth-1", "Tidy the garden and return the books.", "synth-garden", "synth-library"),
+		line("lr-synth-2", "Wipe the kitchen counter.", "synth-kitchen"),
+	)}}
+	in.Log = []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-library", settle.ApplicabilityByUser)}
+	x := Run(in).Exits[0]
+	if len(x.Mismatch) != 0 || len(x.MemberDetail) != 1 || x.MemberDetail[0].Detail != "synth-library:"+string(settle.HideActorCorrected) {
+		t.Fatalf("partly hidden: mismatch %+v detail %+v", x.Mismatch, x.MemberDetail)
+	}
+	if len(x.ConditionDropped) != 1 || x.ConditionDropped[0].Line != "lr-synth-2" || x.ConditionDropped[0].Entries[0] != "synth-kitchen" ||
+		x.ConditionDropped[0].Detail != "exception,situations" {
+		t.Fatalf("member conditions: %+v", x.ConditionDropped)
+	}
+	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-garden", settle.ApplicabilityByUser))
+	x = Run(in).Exits[0]
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "lr-synth-1" || x.Mismatch[0].Reason != string(settle.HideActorCorrected) {
+		t.Fatalf("wholly hidden: %+v", x.Mismatch)
+	}
+}
+
+// A class entry with members is read from its live members, not from its
+// own fields; one without a live member is unchecked.
+func TestRunClassEntryReadsItsMembers(t *testing.T) {
+	a := synthEntry("synth-kitchen-a", "Wipe the counter after baking.")
+	b := synthEntry("synth-kitchen-b", "Wipe the counter after slicing bread.")
+	class := synthEntry("synth-kitchen", "Wipe the kitchen counter after using it.")
+	class.Grain, class.Members = entry.Class, []string{"synth-kitchen-a", "synth-kitchen-b"}
+	gone := synthEntry("synth-garden", "Water the garden beds.")
+	gone.Grain, gone.Members = entry.Class, []string{"synth-garden-missing"}
+	in := Input{Today: auditToday, Entries: entriesOf(a, b, class, gone), Exits: []Exit{perTurn(
+		line("synth-kitchen", "Wipe the kitchen counter after using it.", "synth-kitchen"),
+		line("synth-garden", "Water the garden beds.", "synth-garden"),
+	)}}
+	in.Log = []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-kitchen-a", settle.ApplicabilityByUser)}
+	x := Run(in).Exits[0]
+	if x.Checked != 1 || len(x.Unchecked) != 1 || x.Unchecked[0] != "synth-garden" {
+		t.Fatalf("checked %d unchecked %v", x.Checked, x.Unchecked)
+	}
+	if len(x.Mismatch) != 0 || len(x.MemberDetail) != 1 || x.MemberDetail[0].Detail != "synth-kitchen-a:"+string(settle.HideActorCorrected) {
+		t.Fatalf("one member hidden: %+v %+v", x.Mismatch, x.MemberDetail)
+	}
+	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-kitchen-b", settle.ApplicabilityByUser))
+	x = Run(in).Exits[0]
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-kitchen" {
+		t.Fatalf("every member hidden: %+v", x.Mismatch)
 	}
 }
 
@@ -371,6 +568,10 @@ func TestVerdictReadsOnlyTheAnswersDimension(t *testing.T) {
 		{actor, settle.ApplicabilityNotHere, shown, verdictViolation},
 		{actor, settle.ApplicabilityHereToo, hid(settle.HideActorMismatch), verdictViolation},
 		{actor, settle.ApplicabilityHereToo, hid(settle.HidePlaceMismatch), verdictUndetermined},
+		{place, settle.ApplicabilityHereToo, settle.MatchResult{Shown: true, PlaceUnverified: true}, verdictUndetermined},
+		{place, settle.ApplicabilityHereToo, settle.MatchResult{Shown: true, ActorUnverified: true}, verdictHolds},
+		{actor, settle.ApplicabilityHereToo, settle.MatchResult{Shown: true, ActorUnverified: true}, verdictUndetermined},
+		{place, settle.ApplicabilityNotHere, settle.MatchResult{Shown: true, PlaceUnverified: true}, verdictViolation},
 	} {
 		if got := verdict(ans(c.dim, c.typ), c.m); got != c.want {
 			t.Errorf("%s %s %+v: got %s want %s", c.dim, c.typ, c.m, got, c.want)

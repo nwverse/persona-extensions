@@ -63,7 +63,7 @@ func exitAuditCmd(args []string) error {
 	fs.StringVar(&o.State, "state", "", "state directory containing state.json, or a state.json file (read only)")
 	fs.StringVar(&o.Today, "today", "", "as-of day YYYY-MM-DD (default: latest active day)")
 	fs.StringVar(&o.Lang, "lang", "zh-Hans", "language of the generated lines: zh-Hans or en")
-	fs.IntVar(&o.ResidentBytes, "resident-bytes", 0, "per-turn budget in bytes as configured (0: the extension default)")
+	fs.IntVar(&o.ResidentBytes, "resident-bytes", 0, "per-turn budget in bytes as configured on the hub (required with -list legacy; core15 defaults to its own total budget)")
 	fs.StringVar(&o.List, "list", memsrc.StandingProfileLegacy, "which per-turn list to audit: legacy (the live default) or core15")
 	fs.StringVar(&o.LineStats, "line-stats", "", "optional JSON file with the unified line formatter's counts")
 	if err := fs.Parse(args); err != nil {
@@ -101,10 +101,41 @@ func exitAuditAllocMode(list string) (string, error) {
 	return "", fmt.Errorf("-list %q: want %s or %s", list, memsrc.StandingProfileLegacy, memsrc.StandingProfileCore15)
 }
 
+// exitAuditRoom is the per-turn room to compile at. The legacy list is
+// compiled at the budget the hub is configured with, which the state does not
+// record: it must be given, never guessed. The core15 list has its own total
+// budget, used when none is given.
+func exitAuditRoom(mode string, n int) (int, error) {
+	switch {
+	case n < 0:
+		return 0, fmt.Errorf("-resident-bytes %d: must not be negative", n)
+	case n > 0:
+		return memsrc.ClampResidentBytes(n), nil
+	case mode == memsrc.StandingProfileCore15:
+		return memsrc.Core15TotalBudgetBytes, nil
+	}
+	return 0, fmt.Errorf("-resident-bytes is required with -list %s: give the per-turn budget the hub is configured with", memsrc.StandingProfileLegacy)
+}
+
+// exitAuditNotSeen is what the exits take into account that an offline
+// audit of the state does not see; the report lists it.
+var exitAuditNotSeen = []string{
+	"live_delta: the hub's in-session additions to the per-turn set",
+	"rulebook_dedupe: the hub's rulebook de-duplication",
+	"shared_tombstones: entries deleted through the hub's shared tombstones",
+	"main_space_names: the main conversation's configured space names",
+	"todo_closed: to-do close days, for lines that end with a to-do",
+	"worker_handoff: what the hub hands a worker",
+}
+
 // runExitAudit loads the state read-only, compiles the per-turn standing set,
 // reads the applicability correction log and runs the audit.
 func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	mode, err := exitAuditAllocMode(o.List)
+	if err != nil {
+		return nil, err
+	}
+	room, err := exitAuditRoom(mode, o.ResidentBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -140,14 +171,17 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	room := memsrc.ClampResidentBytes(o.ResidentBytes)
 	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, memsrc.CompileOptions{AsOfDay: today, AllocMode: mode})
 
 	log, issues, err := store.LoadApplicabilityCorrections(dir)
 	if err != nil {
 		return nil, fmt.Errorf("read applicability corrections: %w", err)
 	}
-	entries := exitAuditEntries(st, cands, log)
+	files, skipped, err := exitAuditFiles(st, today, lang)
+	if err != nil {
+		return nil, err
+	}
+	entries := exitAuditEntries(st, cands, files, log)
 	facts := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
@@ -155,18 +189,22 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		Now:              today,
 	}
 	perTurn := exitaudit.Exit{Name: exitAuditPerTurn, Facts: facts, Room: room, Lines: exitAuditLines(cands, entries)}
-	files, err := exitAuditFiles(st, today, lang)
-	if err != nil {
-		return nil, err
+	list := mode
+	if list == "" {
+		list = memsrc.StandingProfileLegacy
 	}
 	rep := exitaudit.Run(exitaudit.Input{
 		Today:     today,
 		Exits:     append([]exitaudit.Exit{perTurn}, files...),
 		Entries:   entries,
+		Base:      settle.ClaimsContext{KnownProjects: exitAuditKnownProjects(st)},
 		Log:       log,
 		LogIssues: issues,
 		GroupOf:   exitAuditGroupOf,
 		LineStats: stats,
+		Skipped:   skipped,
+		PerTurn:   exitaudit.PerTurn{List: list, Room: room},
+		NotSeen:   exitAuditNotSeen,
 	})
 	return &rep, nil
 }
@@ -225,23 +263,26 @@ func exitAuditExtras(st *store.State, dir, today, lang string) ([]memsrc.Extra, 
 // nothing is written and no model is called), each with the session it
 // serves: the assistant's instructions and context in the main conversation,
 // a project's block in that project, the skills at no known place.
-func exitAuditFiles(st *store.State, today, lang string) ([]exitaudit.Exit, error) {
+func exitAuditFiles(st *store.State, today, lang string) ([]exitaudit.Exit, []exitaudit.Skipped, error) {
 	var projects []entry.KBProject
 	if st.Exits != nil {
 		projects = st.Exits.Projects
 	}
 	at, err := time.ParseInLocation("2006-01-02", today, time.Local)
 	if err != nil {
-		return nil, fmt.Errorf("-today %q: %w", today, err)
+		return nil, nil, fmt.Errorf("-today %q: %w", today, err)
 	}
 	at = at.Add(12 * time.Hour)
 	files, err := exits.Preview(context.Background(), st, exits.Options{Lang: lang, Loc: time.Local, Now: func() time.Time { return at }, Projects: projects})
+	if errors.Is(err, exits.ErrPreviewPending) {
+		return nil, []exitaudit.Skipped{{Name: "exit_files", Why: err.Error()}}, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("preview exit files: %w", err)
+		return nil, nil, fmt.Errorf("preview exit files: %w", err)
 	}
 	out := make([]exitaudit.Exit, 0, len(files))
 	for _, f := range files {
-		x := exitaudit.Exit{Name: f.Path}
+		x := exitaudit.Exit{Name: f.Path, QuoteList: f.Path == exits.NeverQuotePath}
 		switch {
 		case f.Exit == "D":
 			slug := strings.TrimSuffix(path.Base(f.Path), ".md")
@@ -256,16 +297,21 @@ func exitAuditFiles(st *store.State, today, lang string) ([]exitaudit.Exit, erro
 			}
 		}
 		for _, l := range f.Lines {
-			x.Lines = append(x.Lines, exitaudit.Line{ID: l.ID, Text: l.Text, Entries: []string{l.ID}})
+			xl := exitaudit.Line{ID: l.ID, Text: l.Text}
+			if l.ID != "" {
+				xl.Entries = []string{l.ID}
+			}
+			x.Lines = append(x.Lines, xl)
 		}
 		out = append(out, x)
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 // exitAuditEntries are the live entries the audit may read: every hot entry,
-// plus the cold entries the lines and the log name.
-func exitAuditEntries(st *store.State, cands []memsrc.Candidate, log []settle.ApplicabilityLogEvent) map[string]*entry.Entry {
+// plus the cold entries the lines and the log name, and the cold members of
+// the class and abstract entries among them (two levels, as they are read).
+func exitAuditEntries(st *store.State, cands []memsrc.Candidate, files []exitaudit.Exit, log []settle.ApplicabilityLogEvent) map[string]*entry.Entry {
 	out := make(map[string]*entry.Entry, len(st.Entries))
 	for id, e := range st.Entries {
 		if e != nil {
@@ -290,8 +336,41 @@ func exitAuditEntries(st *store.State, cands []memsrc.Candidate, log []settle.Ap
 			want(id)
 		}
 	}
+	for _, x := range files {
+		for _, l := range x.Lines {
+			want(l.ID)
+		}
+	}
 	for _, ev := range log {
 		want(ev.Group)
+	}
+	for level := 0; level < 2; level++ {
+		var members []string
+		for _, e := range out {
+			if e.Grain == entry.Class || e.Grain == entry.Abstract {
+				members = append(members, e.Members...)
+			}
+		}
+		for _, id := range members {
+			want(id)
+		}
+	}
+	return out
+}
+
+// exitAuditKnownProjects are the knowledge-base projects' ids, names and
+// aliases: the project names an entry's scope may resolve to.
+func exitAuditKnownProjects(st *store.State) []string {
+	if st.Exits == nil {
+		return nil
+	}
+	var out []string
+	for _, p := range st.Exits.Projects {
+		for _, n := range append([]string{p.ID, p.Name}, p.Aliases...) {
+			if n = strings.TrimSpace(n); n != "" {
+				out = append(out, n)
+			}
+		}
 	}
 	return out
 }
@@ -313,8 +392,8 @@ func exitAuditLines(cands []memsrc.Candidate, entries map[string]*entry.Entry) [
 	return lines
 }
 
-// loadExitAuditLineStats reads the line formatter's counts. Unknown fields
-// and trailing data are refused.
+// loadExitAuditLineStats reads the line formatter's counts. A bare null,
+// unknown fields, negative counts and trailing data are refused.
 func loadExitAuditLineStats(path string) (*exitaudit.LineStats, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -322,12 +401,24 @@ func loadExitAuditLineStats(path string) (*exitaudit.LineStats, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	var s exitaudit.LineStats
-	if err := dec.Decode(&s); err != nil {
+	var p *exitaudit.LineStats
+	if err := dec.Decode(&p); err != nil {
 		return nil, fmt.Errorf("decode line stats: %w", err)
 	}
 	if err := applicabilityDecodeEnd(dec); err != nil {
 		return nil, fmt.Errorf("decode line stats: %w", err)
 	}
-	return &s, nil
+	if p == nil {
+		return nil, fmt.Errorf("decode line stats: null")
+	}
+	for name, n := range map[string]int{
+		"Total": p.Total, "Emitted": p.Emitted, "OverBudgetDropped": p.OverBudgetDropped, "Hidden": p.Hidden,
+		"EmptyDropped": p.EmptyDropped, "TailTrimmed": p.TailTrimmed, "TailDropped": p.TailDropped,
+		"MergedGroups": p.MergedGroups, "MergedItems": p.MergedItems, "FallbackCount": p.FallbackCount,
+	} {
+		if n < 0 {
+			return nil, fmt.Errorf("decode line stats: %s is negative (%d)", name, n)
+		}
+	}
+	return p, nil
 }
