@@ -30,11 +30,12 @@ package main
 // never entry bodies or anyone's words; unknown fields are rejected. The
 // command never opens corrections.jsonl and never writes state.json.
 //
-// When ENKEEP_CLAIMS_READ=on, main-conversation verification uses per-group
-// claims reading (settle.SelectClaimsCorrections, ReadEntryClaims/ReadClaimsMembers,
-// and MatchClaims). Verifying main-space exclusions against the main
-// conversation requires ENKEEP_CLAIMS_READ=on; when unset, off, or shadow the
-// legacy entry-level matcher runs unchanged.
+// When claims_read is "on" (via -claims-read on or ENKEEP_CLAIMS_READ=on),
+// main-conversation verification uses per-group claims reading
+// (settle.SelectClaimsCorrections, ReadEntryClaims/ReadClaimsMembers, and
+// MatchClaims). Verifying main-space exclusions against the main conversation
+// requires claims_read=on; when unset (default off), off, or shadow the legacy
+// entry-level matcher runs unchanged.
 
 import (
 	"bytes"
@@ -104,7 +105,7 @@ type applicabilityImportExpectRow struct {
 
 type applicabilityImportOpts struct {
 	StateDir     string
-	ConfigPath   string
+	ClaimsRead   string
 	InputPath    string
 	ExpectPath   string
 	DryRun       bool
@@ -160,9 +161,11 @@ type applicabilityImportMismatch struct {
 }
 
 type applicabilityImportReport struct {
-	Command string                        `json:"command"`
-	Mode    string                        `json:"mode"`
-	Day     string                        `json:"day"`
+	Command          string                        `json:"command"`
+	Mode             string                        `json:"mode"`
+	ClaimsRead       string                        `json:"claims_read,omitempty"`
+	ClaimsReadSource string                        `json:"claims_read_source,omitempty"`
+	Day              string                        `json:"day"`
 	Events  []applicabilityImportEventRow `json:"events"`
 	Pairs   []applicabilityImportPairRow  `json:"pairs"`
 	Written int                           `json:"written"`
@@ -181,7 +184,7 @@ func applicabilityImportCmd(args []string) error {
 	fs := flag.NewFlagSet("applicability-import", flag.ContinueOnError)
 	var o applicabilityImportOpts
 	fs.StringVar(&o.StateDir, "state", "", "extension data directory (state.json and the applicability logs)")
-	fs.StringVar(&o.ConfigPath, "config", "", "optional extension config JSON file (default: <state>/config.json when present; ENKEEP_CLAIMS_READ overrides)")
+	fs.StringVar(&o.ClaimsRead, "claims-read", "", "claims reading mode: off, shadow, or on (default: off; overrides ENKEEP_CLAIMS_READ)")
 	fs.StringVar(&o.InputPath, "in", "", "local input file: {\"events\":[...],\"pairs\":[...]}")
 	fs.StringVar(&o.ExpectPath, "expect", "", "optional expectation file: {\"entries\":[{\"entry\":...,\"main\":\"shown|hidden\",\"cite\":bool}]}")
 	fs.BoolVar(&o.Apply, "apply", false, "write the batch or the revoke (without it the command only reports)")
@@ -212,6 +215,10 @@ func applicabilityImportCmd(args []string) error {
 }
 
 func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportReport, error) {
+	claimsRead, claimsReadSource, err := resolveOfflineClaimsReadFlag(o.ClaimsRead, curate.ClaimsReadOff)
+	if err != nil {
+		return nil, err
+	}
 	dir := strings.TrimSpace(o.StateDir)
 	if dir == "" {
 		return nil, errors.New("-state is required (the extension data directory)")
@@ -302,9 +309,11 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	}
 
 	rep := &applicabilityImportReport{
-		Command:       "applicability-import",
-		Mode:          applicabilityImportMode(write, revoke != ""),
-		Day:           day,
+		Command:          "applicability-import",
+		Mode:             applicabilityImportMode(write, revoke != ""),
+		ClaimsRead:       claimsRead,
+		ClaimsReadSource: claimsReadSource,
+		Day:              day,
 		Events:        []applicabilityImportEventRow{},
 		Pairs:         []applicabilityImportPairRow{},
 		Entries:       []applicabilityImportEntryRow{},
@@ -367,10 +376,6 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		if row.Label != "" {
 			expectLabel[id] = row.Label
 		}
-	}
-	claimsRead, _, err := resolveOfflineClaimsRead(dir, o.ConfigPath)
-	if err != nil {
-		return nil, err
 	}
 	for id := range st.Entries {
 		if touched[settle.ApplicabilityGroupOf(id, settle.DefaultCorrectionGroupID)] {
@@ -475,26 +480,12 @@ func applicabilityImportMode(write, revoke bool) string {
 	return "write"
 }
 
-// applicabilityMainMatch is the reading an exit will make: take the entry's
-// group corrections from the log, compute the applicability, and match the
-// main conversation. When ENKEEP_CLAIMS_READ=on, per-group claims reading
-// (ReadEntryClaims / ReadClaimsMembers + MatchClaims) is used so main-space
-// exclusions and two-grade corrections match the switched exits; when off or
-// shadow, legacy entry-level matching runs byte-identically.
-func applicabilityMainMatch(e *entry.Entry, log []settle.ApplicabilityLogEvent, legacyGlobal bool, day string) applicabilityMainResult {
-	return applicabilityMainMatchInState(nil, e, log, legacyGlobal, day)
-}
-
-func applicabilityMainMatchInState(st *store.State, e *entry.Entry, log []settle.ApplicabilityLogEvent, legacyGlobal bool, day string) applicabilityMainResult {
-	return applicabilityMainMatchInStateWithMode(st, e, log, legacyGlobal, day, (curate.Config{}).ClaimsReadMode())
-}
-
-func applicabilityMainMatchInStateWithMode(st *store.State, e *entry.Entry, log []settle.ApplicabilityLogEvent, legacyGlobal bool, day, claimsRead string) applicabilityMainResult {
-	claimsIn := buildSharedClaimsInputFromLog(st, claimsRead, log, nil, nil)
-	idx := settle.NewApplicabilityCorrectionIndex(log)
-	return applicabilityMainMatchIndexed(e, claimsIn, idx, legacyGlobal, day, claimsRead)
-}
-
+// applicabilityMainMatchIndexed is the reading an exit will make: take the
+// entry's group corrections from the indexed log, compute the applicability,
+// and match the main conversation. When claimsRead is "on", per-group claims
+// reading (ReadEntryClaims / ReadClaimsMembers + MatchClaims) is used so
+// main-space exclusions and two-grade corrections match the switched exits;
+// when off or shadow, legacy entry-level matching runs byte-identically.
 func applicabilityMainMatchIndexed(e *entry.Entry, claimsIn sharedClaimsInput, idx *settle.ApplicabilityCorrectionIndex, legacyGlobal bool, day, claimsRead string) applicabilityMainResult {
 	mainSess := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},

@@ -47,16 +47,6 @@ func EntryLookup(st *State) func(string) *entry.Entry {
 	}
 }
 
-// SavedConfigFile is the non-secret runtime settings snapshot persisted in the
-// state directory so offline commands resolve saved settings through the same
-// config accessor as the daemon (with environment variables overriding).
-const SavedConfigFile = "config.json"
-
-// SavedConfigPath returns the saved settings path inside dir.
-func SavedConfigPath(dir string) string {
-	return filepath.Join(dir, SavedConfigFile)
-}
-
 // ApplicabilityCorrectionsFile is the applicability correction log inside the
 // state directory.
 const ApplicabilityCorrectionsFile = "applicability-corrections.jsonl"

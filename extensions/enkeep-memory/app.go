@@ -255,9 +255,6 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// §4.7); every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
 	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
-	if !a.readOnly && dir != "" {
-		saveRuntimeConfig(dir, cfg)
-	}
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.ensurePostWeeklyHooks()
 	a.openOverview(st.Dir) // before the first snapshot: its light refresh runs on every one
@@ -624,11 +621,6 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		}
 	}
 	a.mu.Unlock()
-	if !a.readOnly {
-		if dir := a.stateDir(); dir != "" {
-			saveRuntimeConfig(dir, cfg)
-		}
-	}
 	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged || wireApplicabilityChanged {
 		a.invalidateMemoryCaches()
 	}

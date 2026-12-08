@@ -296,24 +296,36 @@ func TestExitAuditCLIClaimsReadOnZeroContractMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runExitAudit(off): %v", err)
 	}
-	if offRep.ClaimsAudit != nil {
-		t.Fatalf("exit-audit under off must omit ClaimsAudit, got %+v", offRep.ClaimsAudit)
+	if offRep.ClaimsRead != curate.ClaimsReadOff || offRep.ClaimsReadSource != claimsReadSourceEnv {
+		t.Fatalf("exit-audit(off) mode/source = (%q, %q), want (off, env)", offRep.ClaimsRead, offRep.ClaimsReadSource)
+	}
+	if offRep.ClaimsAudit == nil || offRep.ClaimsAudit.Status != exitaudit.ClaimsAuditStatusNotApplicable || offRep.ClaimsAudit.Reason != "claims_read=off" {
+		t.Fatalf("exit-audit under off must report ClaimsAudit not_applicable (claims_read=off), got %+v", offRep.ClaimsAudit)
 	}
 	t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadShadow)
 	shadowRep, err := runExitAudit(opts)
 	if err != nil {
 		t.Fatalf("runExitAudit(shadow): %v", err)
 	}
-	if shadowRep.ClaimsAudit == nil || shadowRep.ClaimsAudit.TotalLiveEntries != 2 {
-		t.Fatalf("exit-audit under shadow must populate ClaimsAudit with 2 live entries, got %+v", shadowRep.ClaimsAudit)
+	if shadowRep.ClaimsRead != curate.ClaimsReadShadow || shadowRep.ClaimsReadSource != claimsReadSourceEnv {
+		t.Fatalf("exit-audit(shadow) mode/source = (%q, %q), want (shadow, env)", shadowRep.ClaimsRead, shadowRep.ClaimsReadSource)
+	}
+	if shadowRep.ClaimsAudit == nil || shadowRep.ClaimsAudit.Status != exitaudit.ClaimsAuditStatusNotApplicable || shadowRep.ClaimsAudit.Reason != "claims_read=shadow" || shadowRep.ClaimsAudit.TotalLiveEntries != 2 {
+		t.Fatalf("exit-audit under shadow must report ClaimsAudit not_applicable (claims_read=shadow) with 2 live entries, got %+v", shadowRep.ClaimsAudit)
 	}
 	shadowAuditJSON, _ := json.Marshal(shadowRep.ClaimsAudit)
 	if strings.Contains(string(shadowAuditJSON), "potting") {
 		t.Fatalf("exit-audit ClaimsAudit JSON leaked raw entry text: %s", shadowAuditJSON)
 	}
+	offWithoutClaims := *offRep
+	offWithoutClaims.ClaimsRead = ""
+	offWithoutClaims.ClaimsReadSource = ""
+	offWithoutClaims.ClaimsAudit = nil
 	shadowWithoutClaims := *shadowRep
+	shadowWithoutClaims.ClaimsRead = ""
+	shadowWithoutClaims.ClaimsReadSource = ""
 	shadowWithoutClaims.ClaimsAudit = nil
-	offB, _ := json.Marshal(offRep)
+	offB, _ := json.Marshal(&offWithoutClaims)
 	shadowB, _ := json.Marshal(&shadowWithoutClaims)
 	if string(offB) != string(shadowB) {
 		t.Fatalf("exit-audit shadow exit checks must be byte-identical to off:\noff:    %s\nshadow: %s", offB, shadowB)
@@ -327,15 +339,18 @@ func TestExitAuditCLIClaimsReadOnZeroContractMismatch(t *testing.T) {
 	if onRep.MembersContractMismatch != 0 {
 		t.Fatalf("exit-audit under claims_read=on must yield MembersContractMismatch == 0, got %d", onRep.MembersContractMismatch)
 	}
-	if onRep.ClaimsAudit == nil || onRep.ClaimsAudit.TotalLiveEntries != 2 {
-		t.Fatalf("exit-audit under on must populate ClaimsAudit with 2 live entries, got %+v", onRep.ClaimsAudit)
+	if onRep.ClaimsRead != curate.ClaimsReadOn || onRep.ClaimsReadSource != claimsReadSourceEnv {
+		t.Fatalf("exit-audit(on) mode/source = (%q, %q), want (on, env)", onRep.ClaimsRead, onRep.ClaimsReadSource)
+	}
+	if onRep.ClaimsAudit == nil || onRep.ClaimsAudit.Status != exitaudit.ClaimsAuditStatusEvaluated || onRep.ClaimsAudit.TotalLiveEntries != 2 {
+		t.Fatalf("exit-audit under on must populate evaluated ClaimsAudit with 2 live entries, got %+v", onRep.ClaimsAudit)
 	}
 }
 
 // TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime verifies that the W2
-// self-card slot projection (w2SlotInputsFromStateWithClaims) routes through
-// curate.EntryToSettleRecordWithClaims so claims_read=on honors per-group
-// valid-time bounds while off and shadow remain byte-identical.
+// self-card slot projection (w2SlotInputsFromStateWithSharedClaims) routes
+// through curate.EntryToSettleRecordWithClaimsSource so claims_read=on honors
+// per-group valid-time bounds while off and shadow remain byte-identical.
 func TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 	dir := t.TempDir()
 	mainRow := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
@@ -356,14 +371,14 @@ func TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 	)
 	st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
 
-	offIn := w2SlotInputsFromStateWithClaims(st, dir, "2026-12-15", curate.ClaimsReadOff)
-	shadowIn := w2SlotInputsFromStateWithClaims(st, dir, "2026-12-15", curate.ClaimsReadShadow)
+	offIn := w2SlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadOff, nil, nil, false), nil)
+	shadowIn := w2SlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadShadow, nil, nil, false), nil)
 	offB, _ := json.Marshal(offIn)
 	shadowB, _ := json.Marshal(shadowIn)
 	if string(offB) != string(shadowB) {
 		t.Fatalf("W2 slot inputs shadow must match off:\noff:    %s\nshadow: %s", offB, shadowB)
 	}
-	onIn := w2SlotInputsFromStateWithClaims(st, dir, "2026-12-15", curate.ClaimsReadOn)
+	onIn := w2SlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, false), nil)
 	res, ok := curate.ResolveEntrySlot(e)
 	if !ok || !res.Core {
 		t.Fatalf("precondition failed: entry %s must resolve to a core slot (ok=%v res=%+v)", e.ID, ok, res)
@@ -711,9 +726,9 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	// including profile:overview and profile:interaction with zero profile skips).
 	const wantBaseJSON = `{"entries":[` +
 		`{"id":"synth-wa-global","text":"Keep terracotta pots stacked by diameter","facet":"interaction","status":"active","standing":true,"rank":989,"subjects":["Keep","terracotta","pots","stacked","diameter"]},` +
+		`{"id":"synth-wa-proj","text":"Latch roof vents before evening misting","facet":"interaction","status":"active","standing":true,"rank":988,"subjects":["project-greenhouse","scope:project:project-greenhouse"]},` +
 		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：和 AI 协作：Keep terracotta pots stacked by diameter。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary"]},` +
-		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Keep terracotta pots stacked by diameter；Latch roof vents before evening misting。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction","project-greenhouse"]},` +
-		`{"id":"synth-wa-proj","text":"Latch roof vents before evening misting 原话：「Latch roof vents before evening misting」（2026-12-01）","facet":"interaction","status":"active","rank":750,"subjects":["project-greenhouse","scope:project:project-greenhouse"]}` +
+		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Keep terracotta pots stacked by diameter；Latch roof vents before evening misting。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction","project-greenhouse"]}` +
 		`],"tagged":true,"has_more":false}`
 
 	// Under claims_read=off (wire off or on) and claims_read=shadow (wire on + full caps),

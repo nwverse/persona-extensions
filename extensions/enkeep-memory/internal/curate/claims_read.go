@@ -62,25 +62,6 @@ func ReadStateEntryClaimsWithSource(
 	return rr.Reading, rr.Corrections
 }
 
-// ReadStateEntryClaims reads e through exitline.ReadingFromEntriesResolved
-// using the canonical hot+cold entry lookup (store.EntryLookup) and canonical
-// correction grouping (settle.DefaultCorrectionGroupID). Callers processing
-// many entries in one pass should build a single ClaimsSource with
-// BuildClaimsSource and call ReadStateEntryClaimsWithSource for O(1) lookup.
-func ReadStateEntryClaims(
-	st *store.State,
-	e *entry.Entry,
-	corrLog []settle.ApplicabilityLogEvent,
-	mainSpaceNames []string,
-	todoClosed map[string]string,
-) (settle.ClaimsReading, []settle.ClaimsCorrection) {
-	if e == nil {
-		return settle.ClaimsReading{}, nil
-	}
-	src := BuildClaimsSource(st, ClaimsReadOn, corrLog, nil, true, mainSpaceNames, todoClosed)
-	return ReadStateEntryClaimsWithSource(src, e)
-}
-
 func stateKnownProjects(st *store.State) []string {
 	if st == nil || st.Exits == nil {
 		return nil

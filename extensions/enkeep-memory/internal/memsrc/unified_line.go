@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -919,4 +920,19 @@ func AuditWireUnavailableDrops(st *store.State, extras []Extra, asOfDay string, 
 		byReason = nil
 	}
 	return total, byReason, ids
+}
+
+// AuditSynthesisDrops evaluates profile summaries and portrait views through
+// the exact same claims_read=on synthesis filter used by HubPageWith, returning
+// pure count- and ID-only telemetry for offline exit-audit reporting.
+func AuditSynthesisDrops(st *store.State, sum *profile.Summary, extras []Extra, asOfDay string, src *exitline.ClaimsSource) exitline.SynthesisFilterAudit {
+	var audit exitline.SynthesisFilterAudit
+	if st == nil || src == nil || !src.Active() {
+		return audit
+	}
+	tombstones := collectRejectedLineages(extras)
+	_ = profileItems(st, sum, extras, tombstones, asOfDay, src, &audit)
+	views := collectV05Views(extras)
+	_ = portraitPoolItemsWithAudit(st, views.portrait, nil, nil, false, exitline.Options{}, asOfDay, nil, src, false, &audit)
+	return audit
 }

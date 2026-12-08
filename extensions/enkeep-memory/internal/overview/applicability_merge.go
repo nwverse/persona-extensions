@@ -1034,8 +1034,6 @@ func shadowSnapshotWithClaims(st *store.State, s *State, startUsed map[string]bo
 	switch {
 	case includeMerge && includeClaims:
 		sourceSwitch = "applicability_merge+claims_read"
-	case includeMerge:
-		sourceSwitch = "applicability_merge"
 	case includeClaims:
 		sourceSwitch = "claims_read"
 	}

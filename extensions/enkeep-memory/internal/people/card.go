@@ -155,6 +155,10 @@ type Card struct {
 	LocalOnly         bool              `json:"local_only,omitempty"`       // plugin-local contact without a KB person yet
 	PortraitSummary   string            `json:"portrait_summary,omitempty"` // 2–4 sentence summary marked "for reference only"
 	PortraitSummaryID string            `json:"portrait_summary_id,omitempty"`
+	// PortraitSummarySuppressed marks that a cached synthesized PortraitSummary
+	// was omitted by claims_read=on synthesis filtering so BuildPortraitSummary
+	// does not silently regenerate a fallback summary.
+	PortraitSummarySuppressed bool `json:"-"`
 	Contact           *entry.Contact    `json:"contact,omitempty"` // dealings, summed over the persons
 	Rhythm            *Rhythm           `json:"rhythm,omitempty"`
 	Parts             map[string][]Line `json:"parts"`
@@ -790,6 +794,17 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 	if c.Name == "" && in.Names != nil {
 		c.Name = CanonicalName(in.Names(c.Person))
 	}
+	// Pass 1: filter non-summary/non-advice entries through the shared
+	// exitline synthesis rule and collect the card's full input entry set so
+	// synthesized PartPortraitSummary / PartAdvice entries without explicit
+	// Members fall back to checking every card input entry.
+	claimsSrc := peopleClaimsSource(in, coldByID)
+	var synthAudit *exitline.SynthesisFilterAudit
+	if in.ClaimsAudit != nil {
+		synthAudit = &exitline.SynthesisFilterAudit{}
+	}
+	var otherMatchedIDs []string
+	var deferred []*entry.Entry
 	for _, ie := range matched {
 		e := ie.e
 		if e.Facet == entry.People && e.Grain == entry.Action && e.Commitment == nil {
@@ -812,9 +827,61 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 			c.Hidden++
 			continue
 		}
-		if !peopleClaimsAllowsEntry(in, e, coldByID) {
-			c.Hidden++
+		if e.Part == PartAdvice || e.Part == PartPortraitSummary {
+			deferred = append(deferred, e)
 			continue
+		}
+		otherMatchedIDs = append(otherMatchedIDs, e.ID)
+		if claimsSrc != nil && claimsSrc.Active() {
+			if ok, _ := exitline.CheckSynthesisSources(claimsSrc, in.ClaimsBase, in.Today, exitline.SynthesisSourceSpec{
+				ItemID:    e.ID,
+				SourceIDs: []string{e.ID},
+			}, synthAudit); !ok {
+				c.Hidden++
+				continue
+			}
+		}
+		folded := e.Grain != entry.Action || e.Commitment != nil
+		if !folded && (e.Parent != "" || slices.Contains(e.Flags, Standalone)) {
+			continue // in a line already, or left alone
+		}
+		if !folded {
+			c.Pending++
+		}
+		l := lineOf(in, e, persons, coldByID)
+		l.Pending = !folded
+		c.Parts[l.Section] = append(c.Parts[l.Section], l)
+	}
+	// Pass 2: evaluate cached PartPortraitSummary and PartAdvice entries under
+	// the unified synthesis traceability rule:
+	//   - check e itself first (so direct exclusions on e always hold);
+	//   - user-authored/edited lines (e.User != nil) are NOT synthesized and emit;
+	//   - otherwise check e.Members, or fall back to otherMatchedIDs; if any
+	//     source is blocked or untraceable, omit whole summary/advice and
+	//     suppress fallback BuildPortraitSummary regeneration.
+	for _, e := range deferred {
+		if claimsSrc != nil && claimsSrc.Active() {
+			if okSelf, reasonSelf := exitline.EntryAllowedInSynthesis(claimsSrc, e, in.ClaimsBase, in.Today); !okSelf {
+				synthAudit.Record(reasonSelf, e.ID)
+				if e.Part == PartPortraitSummary {
+					c.PortraitSummarySuppressed = true
+				}
+				c.Hidden++
+				continue
+			}
+			userAuthored := e.User != nil && strings.TrimSpace(e.User.Text) != ""
+			if okSrc, _ := exitline.CheckSynthesisSources(claimsSrc, in.ClaimsBase, in.Today, exitline.SynthesisSourceSpec{
+				ItemID:           e.ID,
+				SourceIDs:        e.Members,
+				FallbackInputIDs: otherMatchedIDs,
+				UserAuthored:     userAuthored,
+			}, synthAudit); !okSrc {
+				if e.Part == PartPortraitSummary {
+					c.PortraitSummarySuppressed = true
+				}
+				c.Hidden++
+				continue
+			}
 		}
 		if e.Part == PartAdvice {
 			if e.Person == c.Person || c.Advice == "" {
@@ -829,16 +896,9 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 			}
 			continue
 		}
-		folded := e.Grain != entry.Action || e.Commitment != nil
-		if !folded && (e.Parent != "" || slices.Contains(e.Flags, Standalone)) {
-			continue // in a line already, or left alone
-		}
-		if !folded {
-			c.Pending++
-		}
-		l := lineOf(in, e, persons, coldByID)
-		l.Pending = !folded
-		c.Parts[l.Section] = append(c.Parts[l.Section], l)
+	}
+	if in.ClaimsAudit != nil && synthAudit != nil {
+		mergeSynthesisAuditIntoPeopleAudit(in.ClaimsAudit, synthAudit)
 	}
 	for _, sec := range Sections {
 		ls := c.Parts[sec]
@@ -861,18 +921,14 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 	return c
 }
 
-// peopleClaimsAllowsEntry checks whether e may enter a context-unaware person
-// summary card under claims_read=on. When claims_read is off/shadow (or
-// ClaimsSource is nil), every entry passes unchanged. When active, entries that
-// are excluded everywhere, expired / not yet started, or carry any user-grade
-// partial exclusion (where, who, or when) are excluded from the card and
-// recorded in in.ClaimsAudit (counts and entry IDs only, never raw text);
-// entries with only reading-grade restrictions remain allowed.
-func peopleClaimsAllowsEntry(in Input, e *entry.Entry, coldByID map[string]*entry.Entry) bool {
-	if e == nil || in.ClaimsSource == nil || !in.ClaimsSource.Active() {
-		return true
+// peopleClaimsSource wraps in.ClaimsSource with a lookup over in.Entries and
+// cold entries so exitline.CheckSynthesisSources resolves all card sources
+// through the shared O(1) index.
+func peopleClaimsSource(in Input, coldByID map[string]*entry.Entry) *exitline.ClaimsSource {
+	if in.ClaimsSource == nil || !in.ClaimsSource.Active() {
+		return nil
 	}
-	src := in.ClaimsSource.WithLookup(func(id string) *entry.Entry {
+	return in.ClaimsSource.WithLookup(func(id string) *entry.Entry {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			return nil
@@ -888,25 +944,18 @@ func peopleClaimsAllowsEntry(in Input, e *entry.Entry, coldByID map[string]*entr
 		}
 		return nil
 	})
-	rr := exitline.ReadingFromEntriesResolved(src, e.ID, []*entry.Entry{e}, in.ClaimsBase)
-	w := settle.FoldForWire(rr.Reading, rr.Corrections, in.Today, true)
-	if w.NoSend {
-		reason := w.NoSendReason
-		if reason == "" {
-			reason = settle.FoldNoSendExcludedEverywhere
+}
+
+func mergeSynthesisAuditIntoPeopleAudit(dst *ClaimsFilterAudit, src *exitline.SynthesisFilterAudit) {
+	if dst == nil || src == nil || src.Total == 0 {
+		return
+	}
+	for _, id := range src.ExcludedIDs {
+		if r := src.ReasonFor(id); r != "" {
+			dst.Record(r, id)
 		}
-		in.ClaimsAudit.Record(reason, e.ID)
-		return false
 	}
-	if exp, notYet := settle.ClaimsAllExpired(rr.Reading, rr.Corrections, in.Today); exp || notYet {
-		in.ClaimsAudit.Record(string(settle.HideExpired), e.ID)
-		return false
-	}
-	if hasPartial, reason := settle.ReadingHasUserPartialExclusion(rr.Reading, rr.Corrections, in.Today); hasPartial {
-		in.ClaimsAudit.Record(reason, e.ID)
-		return false
-	}
-	return true
+	sort.Strings(dst.ExcludedIDs)
 }
 
 // IsReportedEvidence reports whether ev is a third-party mention of the card's subject (not spoken by the subject
@@ -1460,7 +1509,7 @@ func EnsureReferenceOnly(text, lang string) string {
 // when a card has at least 3 live non-pending lines (or facts+collab+inferred lines) and no model-authored summary yet.
 // Never includes raw SecUserEval model labels.
 func BuildPortraitSummary(c *Card, lang string) string {
-	if c == nil {
+	if c == nil || c.PortraitSummarySuppressed {
 		return ""
 	}
 	if strings.TrimSpace(c.PortraitSummary) != "" {

@@ -9,7 +9,7 @@ package memsrc
 // inside the 12-minute correction-penetration budget (10-minute fast path +
 // 1-minute Hub cache).
 //
-// The decision logic is a pure state machine (FreezeLedger.Evaluate) so the
+// The decision logic is a pure state machine (FreezeLedger.EvaluateWithClaims) so the
 // cadence and the C0/C1 break are fully unit-testable; the ledger and the
 // frozen wire entries are persisted as small 0600 sidecars in the state
 // directory so a process restart keeps the same-day freeze. Missing sidecars
@@ -79,12 +79,6 @@ type FreezeDecision struct {
 	Reason  string `json:"reason"`
 }
 
-// Evaluate decides whether the resident surface must be (re)published now
-// without claims_read inputs (equivalent to off/shadow).
-func (l *FreezeLedger) Evaluate(day, coreSig string, correctionSeq int) FreezeDecision {
-	return l.EvaluateWithClaims(day, coreSig, correctionSeq, "", "")
-}
-
 // EvaluateWithClaims decides whether the resident surface must be (re)published
 // now, honoring effective claims_read mode and (when on) the applicability
 // correction log version:
@@ -116,11 +110,6 @@ func (l *FreezeLedger) EvaluateWithClaims(day, coreSig string, correctionSeq int
 		return FreezeDecision{Publish: true, Reason: FreezeReasonClaimsCorrection}
 	}
 	return FreezeDecision{Publish: false, Reason: FreezeReasonFrozenSameDay}
-}
-
-// Commit records a publication without claims_read inputs (off/shadow).
-func (l *FreezeLedger) Commit(day, coreSig, surfaceHash, nowRFC string, correctionSeq int, reason string) {
-	l.CommitWithClaims(day, coreSig, surfaceHash, nowRFC, correctionSeq, reason, "", "")
 }
 
 // CommitWithClaims records a publication including normalized claims_read

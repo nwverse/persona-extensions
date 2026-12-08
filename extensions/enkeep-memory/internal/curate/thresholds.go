@@ -234,31 +234,6 @@ func SettleWithMode(s *store.State, e *entry.Entry, t Tally, today, mode string)
 	return Settle(s, e, t, today)
 }
 
-// SettleWithClaims settles e using per-group claims expiry (settle.ClaimsAllExpired)
-// when claimsReadMode is "on": an entry retires for time expiry only when every
-// live claim group is past its end across every counting session. When
-// claimsReadMode is "off" or "shadow", it delegates unchanged to SettleWithMode
-// SettleWithClaims settles e using per-group claims reading when
-// claimsReadMode is "on" (delegating to SettleWithClaimsSource through the
-// shared exitline.ReadingFromEntriesResolved entry point). When
-// claimsReadMode is "off" or "shadow", SettleWithMode runs unchanged so
-// behavior stays byte-identical.
-func SettleWithClaims(
-	s *store.State,
-	e *entry.Entry,
-	t Tally,
-	today, mergeMode, claimsReadMode string,
-	corrLog []settle.ApplicabilityLogEvent,
-	mainSpaceNames []string,
-	todoClosed map[string]string,
-) (Decision, bool) {
-	if NormalizeClaimsRead(claimsReadMode) != ClaimsReadOn {
-		return SettleWithMode(s, e, t, today, mergeMode)
-	}
-	src := BuildClaimsSource(s, ClaimsReadOn, corrLog, nil, true, mainSpaceNames, todoClosed)
-	return SettleWithClaimsSource(s, e, t, today, mergeMode, src)
-}
-
 // SettleWithClaimsSource settles e using a pre-built ClaimsSource (carrying a
 // pass-level O(1) ApplicabilityCorrectionIndex and hot+cold entry lookup).
 func SettleWithClaimsSource(

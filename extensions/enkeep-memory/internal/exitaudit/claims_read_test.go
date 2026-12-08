@@ -88,16 +88,26 @@ func TestExitAuditClaimsReadOnZeroContractMismatch(t *testing.T) {
 	offIn := baseInput
 	offIn.ClaimsRead = exitline.ClaimsReadOff
 	offRep := Run(offIn)
+	if offRep.ClaimsRead != exitline.ClaimsReadOff {
+		t.Fatalf("offRep.ClaimsRead = %q, want off", offRep.ClaimsRead)
+	}
 
 	shadowIn := baseInput
 	shadowIn.ClaimsRead = exitline.ClaimsReadShadow
 	shadowRep := Run(shadowIn)
+	if shadowRep.ClaimsRead != exitline.ClaimsReadShadow {
+		t.Fatalf("shadowRep.ClaimsRead = %q, want shadow", shadowRep.ClaimsRead)
+	}
 
-	offJSON, err := json.Marshal(offRep)
+	offCmp := offRep
+	offCmp.ClaimsRead = ""
+	shadowCmp := shadowRep
+	shadowCmp.ClaimsRead = ""
+	offJSON, err := json.Marshal(offCmp)
 	if err != nil {
 		t.Fatalf("marshal off: %v", err)
 	}
-	shadowJSON, err := json.Marshal(shadowRep)
+	shadowJSON, err := json.Marshal(shadowCmp)
 	if err != nil {
 		t.Fatalf("marshal shadow: %v", err)
 	}

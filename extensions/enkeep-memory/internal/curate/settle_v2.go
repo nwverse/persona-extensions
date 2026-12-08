@@ -494,33 +494,6 @@ func EntryToSettleRecord(e *entry.Entry, res SlotResolution) settle.Record {
 	return rec
 }
 
-// EntryToSettleRecordWithClaims projects e onto a settle.Record using the
-// shared per-group time-window derivation (settle.ClaimsEffectiveValidTime,
-// identical to per-group retirement in thresholds.go) when claimsReadMode is
-// "on", overlaying e.ValidTo so slot closures written by applySettleClosure
-// and Invalidate are always honored.
-//
-// When claimsReadMode is "off", it returns EntryToSettleRecord(e, res)
-// byte-identically with vtMismatch=false. When claimsReadMode is "shadow", it
-// returns the byte-identical legacy record and sets vtMismatch=true whenever
-// the per-group derived valid-time bounds differ from entry-level e.Vt.
-func EntryToSettleRecordWithClaims(
-	st *store.State,
-	e *entry.Entry,
-	res SlotResolution,
-	today, claimsReadMode string,
-	corrLog []settle.ApplicabilityLogEvent,
-	mainSpaceNames []string,
-	todoClosed map[string]string,
-) (rec settle.Record, vtMismatch bool) {
-	mode := NormalizeClaimsRead(claimsReadMode)
-	if mode == ClaimsReadOff {
-		return EntryToSettleRecord(e, res), false
-	}
-	src := BuildClaimsSource(st, ClaimsReadOn, corrLog, nil, true, mainSpaceNames, todoClosed)
-	return EntryToSettleRecordWithClaimsSource(e, res, today, mode, src)
-}
-
 // EntryToSettleRecordWithClaimsSource projects e onto a settle.Record using a
 // pre-built ClaimsSource (carrying an O(1) ApplicabilityCorrectionIndex and
 // hot+cold entry lookup). When every claim group is excluded everywhere

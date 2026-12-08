@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -23,78 +21,51 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// loadOfflineConfig loads saved extension settings from an explicit -config
-// file or from <stateDir>/config.json (written by the daemon when non-default
-// settings are active), falling back to curate.Defaults() when absent.
-func loadOfflineConfig(stateDir, configPath string) (curate.Config, string, error) {
-	if p := strings.TrimSpace(configPath); p != "" {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return curate.Config{}, "", fmt.Errorf("read config %s: %w", p, err)
-		}
-		cfg, err := curate.ParseConfig(raw)
-		if err != nil {
-			return curate.Config{}, "", fmt.Errorf("parse config %s: %w", p, err)
-		}
-		return cfg, "config_file", nil
+// Offline claims_read resolution source labels reported in CLI output.
+const (
+	claimsReadSourceFlag    = "flag"
+	claimsReadSourceEnv     = "env"
+	claimsReadSourceDefault = "default"
+)
+
+func parseStrictClaimsReadMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case curate.ClaimsReadOff:
+		return curate.ClaimsReadOff, true
+	case curate.ClaimsReadShadow:
+		return curate.ClaimsReadShadow, true
+	case curate.ClaimsReadOn:
+		return curate.ClaimsReadOn, true
+	default:
+		return "", false
 	}
-	if dir := strings.TrimSpace(stateDir); dir != "" {
-		p := store.SavedConfigPath(dir)
-		raw, err := os.ReadFile(p)
-		if err == nil {
-			cfg, perr := curate.ParseConfig(raw)
-			if perr != nil {
-				return curate.Config{}, "", fmt.Errorf("parse saved config %s: %w", p, perr)
-			}
-			return cfg, "state_config", nil
-		}
-		if !os.IsNotExist(err) {
-			return curate.Config{}, "", fmt.Errorf("read saved config %s: %w", p, err)
-		}
-	}
-	return curate.Defaults(), "defaults", nil
 }
 
-// resolveOfflineClaimsRead resolves claims_read for offline commands through
-// the exact same Curator.Config().ClaimsReadMode() accessor used by the live
-// daemon ($ENKEEP_CLAIMS_READ > saved setting > "off").
-func resolveOfflineClaimsRead(stateDir, configPath string) (string, string, error) {
-	cfg, src, err := loadOfflineConfig(stateDir, configPath)
-	if err != nil {
-		return "", "", err
-	}
-	c := &curate.Curator{Cfg: cfg}
-	return c.Config().ClaimsReadMode(), src, nil
-}
-
-// saveRuntimeConfig persists the non-secret parsed runtime config snapshot to
-// <dir>/config.json (0600, atomic) whenever non-default claims/wire/selfcard
-// switches are active or a saved config file already exists, so offline
-// commands read the same saved settings as the daemon without creating extra
-// files on default-off installs.
-func saveRuntimeConfig(dir string, cfg curate.Config) {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return
-	}
-	path := store.SavedConfigPath(dir)
-	_, statErr := os.Stat(path)
-	exists := statErr == nil
-	hasSwitch := strings.TrimSpace(cfg.ClaimsRead) != "" && curate.NormalizeClaimsRead(cfg.ClaimsRead) != curate.ClaimsReadOff
-	if !exists && !hasSwitch && !cfg.WireApplicability && !cfg.SelfcardAtlas {
-		return
-	}
-	raw, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return
-	}
-	raw = append(raw, '\n')
-	if exists {
-		if prev, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(prev, raw) {
-			return
+// resolveOfflineClaimsReadFlag resolves the claims_read mode and its provenance
+// for offline commands with strict validation (no silent fallback on unknown
+// values): -claims-read flag > ENKEEP_CLAIMS_READ env > command default.
+func resolveOfflineClaimsReadFlag(flagVal, defaultMode string) (mode, source string, err error) {
+	if raw := strings.TrimSpace(flagVal); raw != "" {
+		m, ok := parseStrictClaimsReadMode(raw)
+		if !ok {
+			return "", "", fmt.Errorf("-claims-read %q: want %s, %s, or %s",
+				flagVal, curate.ClaimsReadOff, curate.ClaimsReadShadow, curate.ClaimsReadOn)
 		}
+		return m, claimsReadSourceFlag, nil
 	}
-	_ = writeFileAtomic0600(path, raw)
+	if raw := strings.TrimSpace(os.Getenv(curate.ClaimsReadEnv)); raw != "" {
+		m, ok := parseStrictClaimsReadMode(raw)
+		if !ok {
+			return "", "", fmt.Errorf("%s=%q: want %s, %s, or %s",
+				curate.ClaimsReadEnv, raw, curate.ClaimsReadOff, curate.ClaimsReadShadow, curate.ClaimsReadOn)
+		}
+		return m, claimsReadSourceEnv, nil
+	}
+	m, ok := parseStrictClaimsReadMode(defaultMode)
+	if !ok {
+		return "", "", fmt.Errorf("invalid default claims_read %q", defaultMode)
+	}
+	return m, claimsReadSourceDefault, nil
 }
 
 // offlineExitSources are the sidecars an offline command reads beside the
@@ -123,12 +94,8 @@ func loadOfflineExitSources(dir string) (offlineExitSources, error) {
 	return offlineExitSources{Overview: ovHolder.Snapshot(), Ledger: ls, Portrait: pt}, nil
 }
 
-// offlinePeopleInput is the people card input an offline command builds
-// from the state.
-func offlinePeopleInput(st *store.State, today string) people.Input {
-	return offlinePeopleInputWithClaims(st, today, sharedClaimsInput{}, nil)
-}
-
+// offlinePeopleInputWithClaims is the people card input an offline command
+// builds from the state.
 func offlinePeopleInputWithClaims(st *store.State, today string, claimsIn sharedClaimsInput, audit *people.ClaimsFilterAudit) people.Input {
 	return people.Input{
 		Entries:       st.Entries,
@@ -147,13 +114,9 @@ func offlinePeopleInputWithClaims(st *store.State, today string, claimsIn shared
 	}
 }
 
-// offlinePersonPortraits are the Focus people exports an offline compile
-// carries: none unless the state has contacts and the people switch is on.
-// idx is the caller's card index, or nil to build one only when needed.
-func offlinePersonPortraits(st *store.State, idx *people.CardIndex, today, lang string) []entry.PersonPortraitExport {
-	return offlinePersonPortraitsWithClaims(st, idx, today, lang, sharedClaimsInput{}, nil)
-}
-
+// offlinePersonPortraitsWithClaims are the Focus people exports an offline
+// compile carries: none unless the state has contacts and the people switch is
+// on. idx is the caller's card index, or nil to build one only when needed.
 func offlinePersonPortraitsWithClaims(st *store.State, idx *people.CardIndex, today, lang string, claimsIn sharedClaimsInput, audit *people.ClaimsFilterAudit) []entry.PersonPortraitExport {
 	if len(st.Contacts) == 0 || !entry.On(st.Switches, entry.K14People) {
 		return nil

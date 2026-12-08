@@ -85,9 +85,13 @@ type Input struct {
 	// ClaimsRead selects per-group claims reading ("on") vs legacy adapter
 	// ("off" / "shadow", default "off") for both the contract and wired exits.
 	ClaimsRead string
+	// ClaimsReadSource records where ClaimsRead came from ("flag", "env", or
+	// "default") for offline CLI reporting.
+	ClaimsReadSource string
 	// ClaimsAudit carries the read-only per-group claims health, wire-fold, and
-	// legacy-vs-claims comparison counts when computed by the caller (nil when
-	// claims_read is off). Pure counts and entry/event IDs; never raw text.
+	// legacy-vs-claims comparison counts (or explicit not_applicable / error
+	// status) reported alongside an exit audit. Pure counts and entry/event IDs;
+	// never raw text.
 	ClaimsAudit *ClaimsAuditReport
 	// WireAssumptions records the Hub capabilities assumed when recomputing
 	// wire applicability offline, nil when not provided.
@@ -99,34 +103,43 @@ type Input struct {
 	WireAudit *memsrc.WireApplicabilityAudit
 }
 
+// ClaimsAudit evaluation status values reported on ClaimsAuditReport.Status.
+const (
+	ClaimsAuditStatusEvaluated     = "evaluated"
+	ClaimsAuditStatusNotApplicable = "not_applicable"
+	ClaimsAuditStatusError         = "error"
+)
+
 // ClaimsAuditReport holds count- and ID-only claims storage health, fold, and
 // legacy-vs-claims comparison counters reported alongside an exit audit.
 type ClaimsAuditReport struct {
-	TotalLiveEntries                    int                 `json:"total_live_entries"`
+	Status                              string              `json:"status,omitempty"`
+	Reason                              string              `json:"reason,omitempty"`
+	TotalLiveEntries                    int                 `json:"total_live_entries,omitempty"`
 	HubSystemMismatch                   bool                `json:"hub_system_mismatch,omitempty"`
-	FoldInexactCount                    int                 `json:"fold_inexact_count"`
+	FoldInexactCount                    int                 `json:"fold_inexact_count,omitempty"`
 	FoldInexactByReason                 map[string]int      `json:"fold_inexact_by_reason,omitempty"`
-	UserExclusionsOver32Count           int                 `json:"user_exclusions_over_32_count"`
+	UserExclusionsOver32Count           int                 `json:"user_exclusions_over_32_count,omitempty"`
 	UserExclusionsOver32IDs             []string            `json:"user_exclusions_over_32_ids,omitempty"`
-	NoSendCount                         int                 `json:"no_send_count"`
+	NoSendCount                         int                 `json:"no_send_count,omitempty"`
 	NoSendIDs                           []string            `json:"no_send_ids,omitempty"`
-	GroupsOver16Count                   int                 `json:"groups_over_16_count"`
+	GroupsOver16Count                   int                 `json:"groups_over_16_count,omitempty"`
 	GroupsOver16IDs                     []string            `json:"groups_over_16_ids,omitempty"`
-	VersionOrSeenMismatchCount          int                 `json:"version_or_seen_mismatch_count"`
+	VersionOrSeenMismatchCount          int                 `json:"version_or_seen_mismatch_count,omitempty"`
 	VersionOrSeenMismatchIDs            []string            `json:"version_or_seen_mismatch_ids,omitempty"`
-	RejectedClaimsCount                 int                 `json:"rejected_claims_count"`
+	RejectedClaimsCount                 int                 `json:"rejected_claims_count,omitempty"`
 	RejectedClaimsIDs                   []string            `json:"rejected_claims_ids,omitempty"`
-	MalformedGroupsCount                int                 `json:"malformed_groups_count"`
+	MalformedGroupsCount                int                 `json:"malformed_groups_count,omitempty"`
 	MalformedGroupsIDs                  []string            `json:"malformed_groups_ids,omitempty"`
 	FallbackByReason                    map[string]int      `json:"fallback_by_reason,omitempty"`
-	MemberExclusionFoldDiffCount        int                 `json:"member_exclusion_fold_diff_count"`
+	MemberExclusionFoldDiffCount        int                 `json:"member_exclusion_fold_diff_count,omitempty"`
 	MemberExclusionFoldDiffIDs          []string            `json:"member_exclusion_fold_diff_ids,omitempty"`
 	MemberWidensDropped                 map[string][]string `json:"member_widens_dropped,omitempty"`
-	LegacyMainSpaceExclusionMissedCount int                 `json:"legacy_main_space_exclusion_missed_count"`
+	LegacyMainSpaceExclusionMissedCount int                 `json:"legacy_main_space_exclusion_missed_count,omitempty"`
 	LegacyMainSpaceExclusionMissedIDs   []string            `json:"legacy_main_space_exclusion_missed_ids,omitempty"`
-	ShownDiffCount                      int                 `json:"shown_diff_count"`
+	ShownDiffCount                      int                 `json:"shown_diff_count,omitempty"`
 	ShownDiffIDs                        []string            `json:"shown_diff_ids,omitempty"`
-	CiteDiffCount                       int                 `json:"cite_diff_count"`
+	CiteDiffCount                       int                 `json:"cite_diff_count,omitempty"`
 	CiteDiffIDs                         []string            `json:"cite_diff_ids,omitempty"`
 	SettleV2VtMismatchCount             int                 `json:"settle_v2_vt_mismatch_count,omitempty"`
 	SettleV2VtMismatchIDs               []string            `json:"settle_v2_vt_mismatch_ids,omitempty"`
@@ -136,6 +149,9 @@ type ClaimsAuditReport struct {
 	PersonCardFilteredCount             int                 `json:"person_card_filtered_count,omitempty"`
 	PersonCardFilteredByReason          map[string]int      `json:"person_card_filtered_by_reason,omitempty"`
 	PersonCardFilteredIDs               []string            `json:"person_card_filtered_ids,omitempty"`
+	SynthesisFilteredCount              int                 `json:"synthesis_filtered_count,omitempty"`
+	SynthesisFilteredByReason           map[string]int      `json:"synthesis_filtered_by_reason,omitempty"`
+	SynthesisFilteredIDs                []string            `json:"synthesis_filtered_ids,omitempty"`
 	WireUnavailableFilteredCount        int                 `json:"wire_unavailable_filtered_count,omitempty"`
 	WireUnavailableFilteredByReason     map[string]int      `json:"wire_unavailable_filtered_by_reason,omitempty"`
 	WireUnavailableFilteredIDs          []string            `json:"wire_unavailable_filtered_ids,omitempty"`
@@ -231,8 +247,10 @@ const (
 
 // Report is the audit's result.
 type Report struct {
-	Today string `json:"today"`
-	Pass  bool   `json:"pass"`
+	Today            string `json:"today"`
+	Pass             bool   `json:"pass"`
+	ClaimsRead       string `json:"claims_read,omitempty"`
+	ClaimsReadSource string `json:"claims_read_source,omitempty"`
 	// LinesChecked and LinesUnchecked count the exit lines read and those
 	// with nothing under them to read (a skipped exit counts as one).
 	// ReadingsFit says lines were read, every line of every exit was read,
@@ -264,7 +282,7 @@ type Report struct {
 	LineStatsProvided bool                 `json:"line_stats_provided"`
 	LineStats         *exitline.AuditStats `json:"line_stats"`
 	// ClaimsAudit reports per-group claims health, fold, and legacy-vs-claims
-	// comparison counts when provided by the caller (omitted when off).
+	// comparison counts (or explicit not_applicable / error status).
 	ClaimsAudit *ClaimsAuditReport `json:"claims_audit,omitempty"`
 	// WireAssumptions states the Hub capabilities assumed during offline wire
 	// boundary evaluation (omitted when not evaluated).
@@ -285,6 +303,8 @@ func Run(in Input) Report {
 	a := newAuditor(in)
 	rep := Report{
 		Today:             strings.TrimSpace(in.Today),
+		ClaimsRead:        strings.TrimSpace(in.ClaimsRead),
+		ClaimsReadSource:  strings.TrimSpace(in.ClaimsReadSource),
 		Exits:             make([]ExitReport, 0, len(in.Exits)),
 		LineStatsProvided: in.LineStats != nil,
 		LineStats:         in.LineStats,

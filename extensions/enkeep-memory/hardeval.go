@@ -1164,7 +1164,7 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, cutoff
 	}
 
 	if v05.IncludePeoplePortraits {
-		pp := exportPersonPortraitsFromState(daySt, asOf, v05.focusLimit(), v05.lang(), true)
+		pp := exportPersonPortraitsFromStateWithClaims(daySt, asOf, v05.focusLimit(), v05.lang(), true, sharedClaimsInput{}, nil)
 		if len(pp) > 0 {
 			carrier.PersonPortraits = pp
 			bundle.personPortraits = pp

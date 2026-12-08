@@ -1101,7 +1101,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			ent := entryOf(st, it)
 			if wireState != nil {
 				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState)
+				ent, keep = applyWirePoolState(ent, wireState, p.UnifiedLine)
 				if !keep {
 					continue
 				}
@@ -1132,7 +1132,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			}
 			if wireState != nil {
 				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState)
+				ent, keep = applyWirePoolState(ent, wireState, p.UnifiedLine)
 				if !keep {
 					continue
 				}
@@ -1165,7 +1165,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			}
 			if wireState != nil {
 				var keep bool
-				ent, keep = applyWirePoolState(ent, wireState)
+				ent, keep = applyWirePoolState(ent, wireState, p.UnifiedLine)
 				if !keep {
 					continue
 				}
@@ -1698,7 +1698,7 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 			flags: flags,
 		})
 	}
-	for _, pit := range profileItems(sum, tombstones) {
+	for _, pit := range profileItems(st, sum, extras, tombstones, asOfDay, claimsSrc, nil) {
 		addSynthetic(pit)
 	}
 	for _, x := range extras {
@@ -1809,7 +1809,7 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 		}
 
 		// Record any profile item IDs (typically <= 16) so later synthetic layers respect precedence.
-		for _, pit := range profileItems(sum, tombstones) {
+		for _, pit := range profileItems(st, sum, extras, tombstones, asOfDay, claimsSrc, nil) {
 			if id := pit.id(); id != "" {
 				taken[id] = true
 			}
@@ -2688,6 +2688,10 @@ func portraitPoolItemsWithUnified(st *store.State, views []*entry.PortraitExport
 }
 
 func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options, asOfDay string, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool) []item {
+	return portraitPoolItemsWithAudit(st, views, stand, seenIDs, unifiedLine, uOpts, asOfDay, session, claimsSrc, wireBacking, nil)
+}
+
+func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options, asOfDay string, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, synthAudit *exitline.SynthesisFilterAudit) []item {
 	if len(views) == 0 {
 		return nil
 	}
@@ -2695,9 +2699,13 @@ func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportV
 	localSeen := map[string]bool{}
 	day := ""
 	bioOverview := ""
+	var bioSentences []entry.PortraitBioSentence
 	dimClaims := map[string][]entry.PortraitExportClaim{}
+	claimByID := map[string]entry.PortraitExportClaim{}
 	var sensClaims []entry.PortraitExportClaim
 	seenClaimID := map[string]bool{}
+	effSrc := memsrcClaimsSource(st, claimsSrc)
+	synthActive := effSrc != nil && effSrc.Active()
 
 	for _, pv := range views {
 		if pv == nil {
@@ -2711,6 +2719,7 @@ func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportV
 		}
 		if bio := strings.TrimSpace(pv.BioOverview); bio != "" {
 			bioOverview = bio
+			bioSentences = pv.BioSentences
 		}
 		for _, cl := range pv.Claims {
 			if !strings.EqualFold(strings.TrimSpace(cl.Status), entry.PortraitStatusConfirmed) {
@@ -2726,6 +2735,9 @@ func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportV
 			}
 			if cid != "" {
 				seenClaimID[cid] = true
+			}
+			if rawID := strings.TrimSpace(cl.ID); rawID != "" {
+				claimByID[rawID] = cl
 			}
 			dim := strings.ToLower(strings.TrimSpace(cl.Dimension))
 			cats := portraitClaimCategories(cl)
@@ -2757,6 +2769,12 @@ func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportV
 			}
 			dimClaims[dim] = append(dimClaims[dim], cl)
 		}
+	}
+
+	// Unified synthesis filtering for portrait:overview under claims_read=on
+	// (applies regardless of whether wire_applicability is active).
+	if bioOverview != "" && synthActive {
+		bioOverview = filterPortraitBioOverview(effSrc, asOfDay, bioOverview, bioSentences, claimByID, dimClaims, synthAudit)
 	}
 
 	if bioOverview != "" && !seenIDs["portrait:overview"] && !localSeen["portrait:overview"] {
@@ -2797,6 +2815,11 @@ func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportV
 		var dimBacking []string
 		last := day
 		for _, cl := range cls {
+			if synthActive {
+				if ok, _ := portraitClaimAllowedInSynthesis(effSrc, asOfDay, cl, synthAudit); !ok {
+					continue
+				}
+			}
 			if unifiedLine && stand == nil {
 				if uText, keep := formatPortraitClaimRecallUnifiedWithSource(st, cl, uOpts, claimsSrc); keep {
 					parts = append(parts, strings.TrimRight(uText, "。.;；"))
@@ -3078,7 +3101,11 @@ func profileTextMatchesTombstone(text string, tombstones []entry.LineageTombston
 // summaries, and sensitive category summaries) are never standing (unified design §2.1): they stay in the recallable
 // pool for on-demand lookup and UI views, with sensitive summaries carrying their exact categories and origin_space.
 // Any point or overview sentence hitting a shared lineage rejection tombstone (v0.6 P0-8) is suppressed.
-func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []item {
+// When claims_read is active (regardless of wire_applicability), every point is filtered through the shared
+// exitline.CheckSynthesisSources rule, cached summary prose is deterministically rebuilt from kept points whenever
+// any point drops (or model overview may reflect untraceable Recent), and untraceable Recent highlights are omitted
+// and counted on synthAudit.
+func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombstones []entry.LineageTombstone, asOfDay string, claimsSrc *exitline.ClaimsSource, synthAudit *exitline.SynthesisFilterAudit) []item {
 	if sum == nil || sum.SourceCount == 0 {
 		return nil
 	}
@@ -3087,8 +3114,51 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 		day = sum.GeneratedAt[:10]
 	}
 
-	// Filter sections against shared lineage tombstones up front so rejected guardrails/rules never leak
-	// via cached profile:overview or profile:<facet> summaries.
+	effSrc := memsrcClaimsSource(st, claimsSrc)
+	synthActive := effSrc != nil && effSrc.Active()
+	var expandPatternID func(string) []string
+	if synthActive && len(extras) > 0 {
+		patternBacking := make(map[string][]string, len(extras)*2)
+		for _, x := range extras {
+			ids := mergeUniqueStrings(x.CoveredIDs, x.Evidence)
+			if len(ids) == 0 {
+				continue
+			}
+			eid := strings.TrimSpace(x.Entry.ID)
+			if eid != "" {
+				patternBacking[eid] = ids
+				if rest, ok := strings.CutPrefix(eid, "ov:pattern:"); ok && rest != "" {
+					patternBacking["ov:"+rest] = ids
+				}
+				if rest, ok := strings.CutPrefix(eid, "ov:guardrail:"); ok && rest != "" {
+					patternBacking["ov:"+rest] = ids
+				}
+				if rest, ok := strings.CutPrefix(eid, "ov:profile:"); ok && rest != "" {
+					patternBacking["ov:"+rest] = ids
+				}
+			}
+		}
+		if len(patternBacking) > 0 {
+			expandPatternID = func(id string) []string {
+				return patternBacking[strings.TrimSpace(id)]
+			}
+		}
+	}
+	allowPoint := func(pt profile.Point) bool {
+		if !synthActive {
+			return true
+		}
+		ok, _ := exitline.CheckSynthesisSources(effSrc, settle.ClaimsContext{}, asOfDay, exitline.SynthesisSourceSpec{
+			ItemID:            pt.ID,
+			SourceIDs:         []string{pt.ID},
+			ExpandCompositeID: expandPatternID,
+		}, synthAudit)
+		return ok
+	}
+
+	// Filter sections against shared lineage tombstones and claims synthesis rules
+	// up front so rejected or user-excluded entries never leak via cached
+	// profile:overview or profile:<facet> summaries.
 	type filteredSec struct {
 		sec     profile.Section
 		points  []profile.Point
@@ -3103,7 +3173,7 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 		var kept []profile.Point
 		dropped := false
 		for _, pt := range sec.Points {
-			if profilePointTombstoned(pt, tombstones) {
+			if profilePointTombstoned(pt, tombstones) || !allowPoint(pt) {
 				dropped = true
 				anyDropped = true
 				continue
@@ -3117,7 +3187,8 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 
 	var out []item
 	overviewText := strings.TrimSpace(sum.Overview)
-	if anyDropped || profileTextMatchesTombstone(overviewText, tombstones) {
+	modelRecentRebuild := synthActive && len(sum.Recent) > 0 && sum.Mode == profile.ModeModel
+	if anyDropped || modelRecentRebuild || profileTextMatchesTombstone(overviewText, tombstones) {
 		var rebuilt []string
 		for _, fs := range fsecs {
 			for i, pt := range fs.points {
@@ -3136,9 +3207,17 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 		}
 	}
 	var keptRecent []string
-	for _, r := range sum.Recent {
-		if !profileTextMatchesTombstone(r, tombstones) {
-			keptRecent = append(keptRecent, r)
+	if synthActive {
+		// profile.Summary.Recent carries plain strings without source entry IDs;
+		// under claims_read=on omit the Recent tail and record untraceable telemetry.
+		if len(sum.Recent) > 0 {
+			synthAudit.Record(exitline.SynthesisReasonUntraceable, "profile:overview:recent")
+		}
+	} else {
+		for _, r := range sum.Recent {
+			if !profileTextMatchesTombstone(r, tombstones) {
+				keptRecent = append(keptRecent, r)
+			}
 		}
 	}
 	if overviewText != "" {
@@ -3180,7 +3259,7 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 			continue
 		}
 		// One entry per facet, recalled on its own: the section's synthesized description; the points joined only when
-		// there is none (no model yet) or when a tombstoned point was filtered out of the cached summary.
+		// there is none (no model yet) or when a tombstoned/claims-filtered point was removed from the cached summary.
 		text := strings.TrimSpace(sec.Summary)
 		if text == "" || fs.dropped || profileTextMatchesTombstone(text, tombstones) {
 			var parts []string
@@ -3223,7 +3302,7 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 		var keptPts []profile.Point
 		sensDropped := false
 		for _, pt := range sens.Points {
-			if profilePointTombstoned(pt, tombstones) {
+			if profilePointTombstoned(pt, tombstones) || !allowPoint(pt) {
 				sensDropped = true
 				continue
 			}
@@ -3269,6 +3348,97 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 		out = append(out, item{x: &e, standing: e.Standing, rank: e.Rank, last: day})
 	}
 	return out
+}
+
+func portraitClaimAllowedInSynthesis(effSrc *exitline.ClaimsSource, asOfDay string, cl entry.PortraitExportClaim, synthAudit *exitline.SynthesisFilterAudit) (bool, string) {
+	userAuthored := cl.UserEdited || strings.EqualFold(strings.TrimSpace(cl.SourceKind), "user_edited")
+	return exitline.CheckSynthesisSources(effSrc, settle.ClaimsContext{}, asOfDay, exitline.SynthesisSourceSpec{
+		ItemID:       cl.ID,
+		SourceIDs:    cl.EvidenceIDs,
+		UserAuthored: userAuthored,
+	}, synthAudit)
+}
+
+func filterPortraitBioOverview(
+	effSrc *exitline.ClaimsSource,
+	asOfDay string,
+	bioOverview string,
+	bioSentences []entry.PortraitBioSentence,
+	claimByID map[string]entry.PortraitExportClaim,
+	dimClaims map[string][]entry.PortraitExportClaim,
+	synthAudit *exitline.SynthesisFilterAudit,
+) string {
+	// 1. Sentence-level traceability when BioSentences bindings are present.
+	if len(bioSentences) > 0 {
+		var kept []string
+		for _, bs := range bioSentences {
+			txt := strings.TrimSpace(bs.Text)
+			if txt == "" {
+				continue
+			}
+			if len(bs.ClaimIDs) == 0 {
+				synthAudit.Record(exitline.SynthesisReasonUntraceable, "portrait:overview")
+				continue
+			}
+			sentenceOK := true
+			for _, cid := range bs.ClaimIDs {
+				cl, ok := claimByID[strings.TrimSpace(cid)]
+				if !ok {
+					synthAudit.Record(exitline.SynthesisReasonUntraceable, "portrait:overview")
+					sentenceOK = false
+					break
+				}
+				if okCl, reasonCl := portraitClaimAllowedInSynthesis(effSrc, asOfDay, cl, nil); !okCl {
+					synthAudit.Record(reasonCl, "portrait:overview")
+					sentenceOK = false
+					break
+				}
+			}
+			if sentenceOK {
+				kept = append(kept, txt)
+			}
+		}
+		if len(kept) == 0 {
+			return ""
+		}
+		var b strings.Builder
+		for i, s := range kept {
+			if i > 0 {
+				prev := kept[i-1]
+				if !strings.HasSuffix(prev, "。") && !strings.HasSuffix(prev, "！") && !strings.HasSuffix(prev, "？") {
+					b.WriteByte(' ')
+				}
+			}
+			b.WriteString(s)
+		}
+		return b.String()
+	}
+
+	// 2. Paragraph-level fallback when BioSentences is absent: treat all
+	// confirmed general-dimension claims (excluding guardrails and sensitive)
+	// as the paragraph's generation input set.
+	bioGeneralDims := []string{
+		entry.PortraitDimIdentityStage,
+		entry.PortraitDimValuesBeliefs,
+		entry.PortraitDimThinkingDecision,
+		entry.PortraitDimCommunicationCognition,
+		entry.PortraitDimNonWorkInterests,
+	}
+	count := 0
+	for _, dim := range bioGeneralDims {
+		for _, cl := range dimClaims[dim] {
+			count++
+			if okCl, reasonCl := portraitClaimAllowedInSynthesis(effSrc, asOfDay, cl, nil); !okCl {
+				synthAudit.Record(reasonCl, "portrait:overview")
+				return ""
+			}
+		}
+	}
+	if count == 0 {
+		synthAudit.Record(exitline.SynthesisReasonUntraceable, "portrait:overview")
+		return ""
+	}
+	return bioOverview
 }
 
 func entryOfCompact(st *store.State, ci compactItem) Entry {

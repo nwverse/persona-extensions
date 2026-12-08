@@ -767,7 +767,7 @@ func TestFoldReadingForWireNoSend(t *testing.T) {
 	var audit WireApplicabilityAudit
 
 	// 1. Empty reading produces NoSend.
-	resEmpty := FoldReadingForWire(settle.ClaimsReading{ID: "synth-empty"}, nil, WireFoldOptions{Now: now}, &audit)
+	resEmpty := FoldResolvedReadingForWire("synth-empty", exitline.ResolvedReading{Reading: settle.ClaimsReading{ID: "synth-empty"}, PerEntryCorrections: true}, WireFoldOptions{Now: now}, &audit)
 	if !resEmpty.NoSend {
 		t.Fatalf("expected NoSend for empty reading, got %+v", resEmpty)
 	}
@@ -1140,7 +1140,7 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 		reading.Groups[0].App.Time.TodoEnd = &settle.TodoEndRef{TodoID: longTodoRef}
 
 		var audit WireApplicabilityAudit
-		res := FoldReadingForWire(reading, nil, WireFoldOptions{Now: now}, &audit)
+		res := FoldResolvedReadingForWire(eLongWhen.ID, exitline.ResolvedReading{Reading: reading, PerEntryCorrections: true}, WireFoldOptions{Now: now}, &audit)
 		if res.NoSend || !res.Degraded {
 			t.Fatalf("expected degraded attached result, got %+v", res)
 		}
@@ -1920,7 +1920,7 @@ func TestWireEndDateInclusiveConversion(t *testing.T) {
 		reading := exitline.ReadingFromEntries(e.ID, []*entry.Entry{e}, settle.ClaimsContext{ID: e.ID})
 		reading.Groups[0].App.Time.TodoEnd = &settle.TodoEndRef{TodoID: "todo-frost-09"}
 		var audit WireApplicabilityAudit
-		res := FoldReadingForWire(reading, nil, WireFoldOptions{Now: "2026-02-01"}, &audit)
+		res := FoldResolvedReadingForWire(e.ID, exitline.ResolvedReading{Reading: reading, PerEntryCorrections: true}, WireFoldOptions{Now: "2026-02-01"}, &audit)
 		if res.NoSend || res.Degraded || res.When == nil || res.When.End == nil {
 			t.Fatalf("unexpected result: %+v", res)
 		}
@@ -2207,7 +2207,7 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 
 		// Boundary check for blank/NBSP-only node in Excluded directly via finalizeFoldedWire.
 		var blankAudit WireApplicabilityAudit
-		resBlank := finalizeFoldedWire("e-excl-blank", settle.WireApplicability{
+		resBlank := finalizeFoldedWire("e-excl-blank", settle.ClaimsReading{}, nil, settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:     settle.WireModeAny,
 				Excluded: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "  \u00a0  "}},
@@ -2395,7 +2395,7 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 			settle.FoldViolationCiteMismatch,
 		} {
 			id := "e-viol-" + v
-			res := finalizeFoldedWire(id, settle.WireApplicability{
+			res := finalizeFoldedWire(id, settle.ClaimsReading{}, nil, settle.WireApplicability{
 				Where:      settle.WireWhere{Mode: settle.WireModeAny},
 				Who:        settle.WireWho{Mode: settle.WireModeUnstated},
 				When:       settle.WireWhen{Mode: settle.WireModeUnstated},
@@ -2414,7 +2414,7 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 
 		// Negative control: pure non-exclusion Inexact (including distinct cite_node_without_space
 		// and same_name_project_in_two_spaces) still emits and counts each reason separately.
-		resInexact := finalizeFoldedWire("e-inexact-ok", settle.WireApplicability{
+		resInexact := finalizeFoldedWire("e-inexact-ok", settle.ClaimsReading{}, nil, settle.WireApplicability{
 			Where:   settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceSystem, ID: "legacy-platform"}}},
 			Who:     settle.WireWho{Mode: settle.WireModeUnstated},
 			When:    settle.WireWhen{Mode: settle.WireModeUnstated},
@@ -2435,7 +2435,7 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 	// 7. Invalid calendar end date omits whole entry rather than widening time window.
 	t.Run("invalid_calendar_end_date_omits_without_widening", func(t *testing.T) {
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWire("e-bad-end-date", settle.WireApplicability{
+		res := finalizeFoldedWire("e-bad-end-date", settle.ClaimsReading{}, nil, settle.WireApplicability{
 			Where: settle.WireWhere{Mode: settle.WireModeAny},
 			Who:   settle.WireWho{Mode: settle.WireModeUnstated},
 			When:  settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{Date: "2026-02-30"}},

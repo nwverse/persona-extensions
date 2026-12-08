@@ -250,13 +250,9 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 	return res, err
 }
 
-// exportPersonPortraitsFromState builds Focus Roster dual-channel exports purely from a read-only state snapshot.
+// exportPersonPortraitsFromStateWithClaims builds Focus Roster dual-channel exports purely from a read-only state snapshot.
 // When dualChannel is false, private Channel 2 fields (PortraitSummary, Inferred, UserEvals, ReportedMentions)
 // are stripped so memsrc emits only objective Channel 1 (person:fact:<id>) items.
-func exportPersonPortraitsFromState(st *store.State, today string, focusLimit int, lang string, dualChannel bool) []entry.PersonPortraitExport {
-	return exportPersonPortraitsFromStateWithClaims(st, today, focusLimit, lang, dualChannel, sharedClaimsInput{}, nil)
-}
-
 func exportPersonPortraitsFromStateWithClaims(st *store.State, today string, focusLimit int, lang string, dualChannel bool, claimsIn sharedClaimsInput, audit *people.ClaimsFilterAudit) []entry.PersonPortraitExport {
 	if st == nil || len(st.Contacts) == 0 || !entry.On(st.Switches, entry.K14People) {
 		return nil
@@ -1402,47 +1398,14 @@ func w2YearPrefix(d string) string {
 	return d[:4]
 }
 
-// w2SlotInputsFromState runs the pure settler once per locked core slot over
-// the eligible slot-resolved entries, reusing curate.ResolveEntrySlot (the same
-// single resolver as the daily bridge and the correction writer) and
-// curate.EntryToSettleRecord. The correction log is shared across slots and
-// scoped inside settle.Settle.
-func w2SlotInputsFromState(st *store.State, dir, day string) []memsrc.SelfCardSlotInput {
-	return w2SlotInputsFromStateWithClaims(st, dir, day, curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv)))
-}
-
-func w2SlotInputsFromStateWithClaims(st *store.State, dir, day, claimsRead string) []memsrc.SelfCardSlotInput {
-	return w2SlotInputsFromStateWithLoader(st, dir, day, claimsRead, nil)
-}
-
-func w2SlotInputsFromStateWithLoader(
-	st *store.State,
-	dir, day, claimsRead string,
-	loadCorr func(string) ([]settle.ApplicabilityLogEvent, []settle.ApplicabilityLogIssue, bool, error),
-) []memsrc.SelfCardSlotInput {
-	mode := curate.NormalizeClaimsRead(claimsRead)
-	if mode != curate.ClaimsReadOn {
-		// Under both "off" and "shadow", self-card slot projection performs
-		// zero applicability-corrections.jsonl reads and zero extra claims
-		// computation (shadow valid-time comparison is already counted in
-		// RunSettleV2).
-		return w2SlotInputsFromStateWithSharedClaims(st, dir, day, sharedClaimsInput{Mode: curate.ClaimsReadOff})
-	}
-	var claimsIn sharedClaimsInput
-	if loadCorr == nil {
-		claimsIn = buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, false)
-	} else {
-		evs, _, ok, _ := loadCorr(dir)
-		if ok {
-			claimsIn = buildSharedClaimsInputFromLog(st, curate.ClaimsReadOn, evs, nil, nil)
-		} else {
-			claimsIn = sharedClaimsInput{Mode: curate.ClaimsReadOff}
-		}
-	}
-	return w2SlotInputsFromStateWithSharedClaims(st, dir, day, claimsIn)
-}
-
-func w2SlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, claimsIn sharedClaimsInput) []memsrc.SelfCardSlotInput {
+// w2SlotInputsFromStateWithSharedClaims runs the pure settler once per locked
+// core slot over the eligible slot-resolved entries, reusing
+// curate.ResolveEntrySlot (the same single resolver as the daily bridge and the
+// correction writer) and curate.EntryToSettleRecord*. Under claims_read=on,
+// entries failing exitline.CheckSynthesisSources (expired, NoSend, user-grade
+// partial exclusions, or pure-seed limited place scope) are omitted from the
+// synthesized self-card regardless of wire applicability, and recorded in audit.
+func w2SlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, claimsIn sharedClaimsInput, audit *exitline.SynthesisFilterAudit) []memsrc.SelfCardSlotInput {
 	corrections, _, _ := store.LoadCorrections(dir)
 	useClaims := claimsIn.Mode == curate.ClaimsReadOn && claimsIn.Source != nil && claimsIn.Source.Active()
 	type group struct {
@@ -1462,6 +1425,14 @@ func w2SlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, cla
 		res, ok := curate.ResolveEntrySlot(e)
 		if !ok || !res.Core {
 			continue
+		}
+		if useClaims {
+			if okSynth, _ := exitline.CheckSynthesisSources(claimsIn.Source, claimsIn.Base, day, exitline.SynthesisSourceSpec{
+				ItemID:    e.ID,
+				SourceIDs: []string{e.ID},
+			}, audit); !okSynth {
+				continue
+			}
 		}
 		g := groups[res.Slot]
 		if g == nil {
@@ -1859,7 +1830,7 @@ func (a *app) w2FrozenSurfaceWithClaims(st *store.State, day string, extras []me
 // durable freeze ledger/sidecar decision. The caller holds w2FreezeMu.
 func (a *app) compileAndFreezeW2SurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, dir string, corrSeq int, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.W2Surface, error) {
 	lang := a.prefLang()
-	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, day, claimsIn)
+	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, day, claimsIn, nil)
 	var ovSnap *overview.State
 	if a.ov != nil {
 		ovSnap = a.ov.Snapshot()

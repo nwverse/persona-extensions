@@ -120,9 +120,12 @@ func TestSettleWithClaimsPerGroupExpiryAndOffShadowByteIdentical(t *testing.T) {
 		Days: []string{"2026-12-01", "2026-12-02"},
 	}
 
+	srcOff := BuildClaimsSource(st, ClaimsReadOff, nil, nil, true, nil, nil)
+	srcShadow := BuildClaimsSource(st, ClaimsReadShadow, nil, nil, true, nil, nil)
+	srcOn := BuildClaimsSource(st, ClaimsReadOn, nil, nil, true, nil, nil)
 	baseOff, askOff := SettleWithMode(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn)
-	gotOff, gotAskOff := SettleWithClaims(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn, ClaimsReadOff, nil, nil, nil)
-	gotShadow, gotAskShadow := SettleWithClaims(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn, ClaimsReadShadow, nil, nil, nil)
+	gotOff, gotAskOff := SettleWithClaimsSource(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn, srcOff)
+	gotShadow, gotAskShadow := SettleWithClaimsSource(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn, srcShadow)
 	if gotOff != baseOff || gotAskOff != askOff {
 		t.Fatalf("off diverged from legacy SettleWithMode: got (%+v,%v) want (%+v,%v)", gotOff, gotAskOff, baseOff, askOff)
 	}
@@ -133,7 +136,7 @@ func TestSettleWithClaimsPerGroupExpiryAndOffShadowByteIdentical(t *testing.T) {
 		t.Fatalf("legacy settleScoped on expired e.Vt expected Retired, got %+v", baseOff)
 	}
 
-	gotOn, _ := SettleWithClaims(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn, ClaimsReadOn, nil, nil, nil)
+	gotOn, _ := SettleWithClaimsSource(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn, srcOn)
 	if gotOn.Status == entry.Retired {
 		t.Fatalf("claims_read=on must not retire entry while pantry group is still open: %+v", gotOn)
 	}
@@ -156,7 +159,7 @@ func TestSettleWithClaimsPerGroupExpiryAndOffShadowByteIdentical(t *testing.T) {
 		},
 	})
 	st.Entries[eExp.ID] = eExp
-	decExp, _ := SettleWithClaims(st, eExp, tally, "2026-12-15", ApplicabilityMergeOff, ClaimsReadOn, nil, nil, nil)
+	decExp, _ := SettleWithClaimsSource(st, eExp, tally, "2026-12-15", ApplicabilityMergeOff, BuildClaimsSource(st, ClaimsReadOn, nil, nil, true, nil, nil))
 	if decExp.Status != entry.Retired {
 		t.Fatalf("all claim groups expired must retire under claims_read=on, got %+v", decExp)
 	}
@@ -178,7 +181,7 @@ func TestSettleWithClaimsPerGroupExpiryAndOffShadowByteIdentical(t *testing.T) {
 		},
 	})
 	st.Entries[eFut.ID] = eFut
-	decFut, _ := SettleWithClaims(st, eFut, tally, "2026-12-15", ApplicabilityMergeOff, ClaimsReadOn, nil, nil, nil)
+	decFut, _ := SettleWithClaimsSource(st, eFut, tally, "2026-12-15", ApplicabilityMergeOff, BuildClaimsSource(st, ClaimsReadOn, nil, nil, true, nil, nil))
 	if decFut.Status != entry.Candidate {
 		t.Fatalf("future start must stay Candidate under claims_read=on, got %+v", decFut)
 	}
@@ -224,15 +227,16 @@ func TestEntryToSettleRecordWithClaimsDivergenceCases(t *testing.T) {
 		t.Fatal("ResolveEntrySlot failed on synthetic slot entry")
 	}
 	legacyA := EntryToSettleRecord(eReopened, resA)
-	offA, misOffA := EntryToSettleRecordWithClaims(st, eReopened, resA, "2026-12-15", ClaimsReadOff, nil, nil, nil)
+	srcA := BuildClaimsSource(st, ClaimsReadOn, nil, nil, true, nil, nil)
+	offA, misOffA := EntryToSettleRecordWithClaimsSource(eReopened, resA, "2026-12-15", ClaimsReadOff, srcA)
 	if misOffA || !reflect.DeepEqual(offA, legacyA) {
 		t.Fatalf("off must be byte-identical to EntryToSettleRecord: mis=%v rec=%+v want=%+v", misOffA, offA, legacyA)
 	}
-	shA, misShA := EntryToSettleRecordWithClaims(st, eReopened, resA, "2026-12-15", ClaimsReadShadow, nil, nil, nil)
+	shA, misShA := EntryToSettleRecordWithClaimsSource(eReopened, resA, "2026-12-15", ClaimsReadShadow, srcA)
 	if !misShA || !reflect.DeepEqual(shA, legacyA) {
 		t.Fatalf("shadow must keep legacy record and flag vtMismatch: mis=%v rec=%+v", misShA, shA)
 	}
-	onA, misOnA := EntryToSettleRecordWithClaims(st, eReopened, resA, "2026-12-15", ClaimsReadOn, nil, nil, nil)
+	onA, misOnA := EntryToSettleRecordWithClaimsSource(eReopened, resA, "2026-12-15", ClaimsReadOn, srcA)
 	if !misOnA || onA.Vt != nil {
 		t.Fatalf("claims_read=on reopened slot must derive open Vt (nil), got mis=%v vt=%+v", misOnA, onA.Vt)
 	}
@@ -276,15 +280,16 @@ func TestEntryToSettleRecordWithClaimsDivergenceCases(t *testing.T) {
 		t.Fatal("ResolveEntrySlot failed on case B")
 	}
 	legacyB := EntryToSettleRecord(eLaterEnd, resB)
-	offB, misOffB := EntryToSettleRecordWithClaims(st, eLaterEnd, resB, "2026-12-15", ClaimsReadOff, nil, nil, nil)
+	srcB := BuildClaimsSource(st, ClaimsReadOn, nil, nil, true, nil, nil)
+	offB, misOffB := EntryToSettleRecordWithClaimsSource(eLaterEnd, resB, "2026-12-15", ClaimsReadOff, srcB)
 	if misOffB || !reflect.DeepEqual(offB, legacyB) {
 		t.Fatalf("case B off must match legacy: mis=%v rec=%+v", misOffB, offB)
 	}
-	shB, misShB := EntryToSettleRecordWithClaims(st, eLaterEnd, resB, "2026-12-15", ClaimsReadShadow, nil, nil, nil)
+	shB, misShB := EntryToSettleRecordWithClaimsSource(eLaterEnd, resB, "2026-12-15", ClaimsReadShadow, srcB)
 	if !misShB || !reflect.DeepEqual(shB, legacyB) {
 		t.Fatalf("case B shadow must keep legacy and flag vtMismatch: mis=%v rec=%+v", misShB, shB)
 	}
-	onB, misOnB := EntryToSettleRecordWithClaims(st, eLaterEnd, resB, "2026-12-15", ClaimsReadOn, nil, nil, nil)
+	onB, misOnB := EntryToSettleRecordWithClaimsSource(eLaterEnd, resB, "2026-12-15", ClaimsReadOn, srcB)
 	if !misOnB || onB.Vt == nil || onB.Vt.T != "2026-12-10" {
 		t.Fatalf("case B claims_read=on must derive Vt.T=2026-12-10, got mis=%v vt=%+v", misOnB, onB.Vt)
 	}
@@ -315,7 +320,7 @@ func TestEntryToSettleRecordWithClaimsDivergenceCases(t *testing.T) {
 	eClosed := *eReopened
 	eClosed.ID = "synth-sv-closed"
 	eClosed.ValidTo = "2026-12-08"
-	onClosed, _ := EntryToSettleRecordWithClaims(st, &eClosed, resA, "2026-12-15", ClaimsReadOn, nil, nil, nil)
+	onClosed, _ := EntryToSettleRecordWithClaimsSource(&eClosed, resA, "2026-12-15", ClaimsReadOn, BuildClaimsSource(st, ClaimsReadOn, nil, nil, true, nil, nil))
 	if onClosed.Vt == nil || onClosed.Vt.T != "2026-12-08" {
 		t.Fatalf("slot closure e.ValidTo must override open claims under claims_read=on, got vt=%+v", onClosed.Vt)
 	}
@@ -381,7 +386,7 @@ func TestMergeWriteUnionsClaimsGroupsWithoutLoss(t *testing.T) {
 	// claims reading: group A stays open at project-greenhouse, group B holds at
 	// project-pantry before 2026-12-20 and expires after, and unrelated projects
 	// are hidden.
-	r, _ := ReadStateEntryClaims(st.S, merged, nil, nil, nil)
+	r, _ := ReadStateEntryClaimsWithSource(BuildClaimsSource(st.S, ClaimsReadOn, nil, nil, true, nil, nil), merged)
 	if len(r.Groups) != 2 {
 		t.Fatalf("merged reading groups = %d, want 2", len(r.Groups))
 	}
@@ -836,9 +841,10 @@ func TestAuditClaimsStateHandWrittenDiffIDs(t *testing.T) {
 	// 3. Class container with two members:
 	//    m1 (direct global + user NotHere project-compost) and
 	//    m2 (direct project-compost, no exclusion).
-	// At project-compost: MatchClaims shows via m2, whereas FoldForWire with
+	// At project-compost: MatchClaims shows via m2 (matching legacy Scopes=Global,
+	// so ShownDiff stays false on cls), whereas FoldForWire with
 	// hubReincluded=false carries Where.Excluded=[project-compost] (WireMatch=false).
-	// Expected in MemberExclusionFoldDiffIDs (and ShownDiffIDs via legacy vs claims).
+	// Expected in MemberExclusionFoldDiffIDs.
 	evM1 := []entry.Evidence{{
 		Source: "S1", Ref: "chats/synth-hd-m1", Day: "2026-12-01",
 		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
@@ -905,8 +911,8 @@ func TestAuditClaimsStateHandWrittenDiffIDs(t *testing.T) {
 	if sum.LegacyMainSpaceExclusionMissedCount != 1 || !reflect.DeepEqual(sum.LegacyMainSpaceExclusionMissedIDs, []string{"synth-hd-main"}) {
 		t.Fatalf("LegacyMainSpaceExclusionMissed = (%d, %v), want (1, [synth-hd-main])", sum.LegacyMainSpaceExclusionMissedCount, sum.LegacyMainSpaceExclusionMissedIDs)
 	}
-	if sum.ShownDiffCount != 2 || !reflect.DeepEqual(sum.ShownDiffIDs, []string{"synth-hd-cls", "synth-hd-main"}) {
-		t.Fatalf("ShownDiff = (%d, %v), want (2, [synth-hd-cls synth-hd-main])", sum.ShownDiffCount, sum.ShownDiffIDs)
+	if sum.ShownDiffCount != 1 || !reflect.DeepEqual(sum.ShownDiffIDs, []string{"synth-hd-main"}) {
+		t.Fatalf("ShownDiff = (%d, %v), want (1, [synth-hd-main])", sum.ShownDiffCount, sum.ShownDiffIDs)
 	}
 	if sum.CiteDiffCount != 1 || !reflect.DeepEqual(sum.CiteDiffIDs, []string{"synth-hd-cite"}) {
 		t.Fatalf("CiteDiff = (%d, %v), want (1, [synth-hd-cite])", sum.CiteDiffCount, sum.CiteDiffIDs)

@@ -193,10 +193,11 @@ func TestAppUpdateConfigNormalizedClaimsReadNoOpDoesNotInvalidateCache(t *testin
 	}
 }
 
-// TestAppShadowZeroDiskReadsAndZeroStatCalls verifies S4: under both "off" and
-// "shadow", correctionLogStat, buildSharedClaimsInputWithStat, memoryPageCtx,
-// and w2SlotInputsFromStateWithLoader perform ZERO os.Stat calls and ZERO
-// correction-log reads (with a positive control under "on").
+// TestAppShadowZeroDiskReadsAndZeroStatCalls verifies that under both "off"
+// and "shadow", correctionLogStat, buildSharedClaimsInputWithStat,
+// memoryPageCtx, and w2SlotInputsFromStateWithSharedClaims perform ZERO
+// os.Stat calls and ZERO correction-log reads (with a positive control under
+// "on").
 func TestAppShadowZeroDiskReadsAndZeroStatCalls(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
 	memsrc.ClearPagePoolCache()
@@ -228,11 +229,6 @@ func TestAppShadowZeroDiskReadsAndZeroStatCalls(t *testing.T) {
 		statCalls.Add(1)
 		return os.Stat(p)
 	}
-	var loaderCalls atomic.Int64
-	countingLoader := func(d string) ([]settle.ApplicabilityLogEvent, []settle.ApplicabilityLogIssue, bool, error) {
-		loaderCalls.Add(1)
-		return store.LoadApplicabilityCorrectionsStrict(d)
-	}
 
 	a := newApp()
 	t.Cleanup(a.Close)
@@ -243,31 +239,29 @@ func TestAppShadowZeroDiskReadsAndZeroStatCalls(t *testing.T) {
 
 	for _, mode := range []string{curate.ClaimsReadOff, curate.ClaimsReadShadow} {
 		statCalls.Store(0)
-		loaderCalls.Store(0)
 		if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"` + mode + `"}`)); err != nil {
 			t.Fatal(err)
 		}
 		if sz, mod := a.correctionLogStat(mode); sz != 0 || mod != 0 {
 			t.Fatalf("%s correctionLogStat = (%d, %d), want (0, 0)", mode, sz, mod)
 		}
-		_ = buildSharedClaimsInputWithStat(st.S, dir, mode, nil, nil, false, countingStat)
+		claimsIn := buildSharedClaimsInputWithStat(st.S, dir, mode, nil, nil, false, countingStat)
+		if claimsIn.CorrectionsLoaded {
+			t.Fatalf("mode %s loaded correction log unexpectedly", mode)
+		}
 		if _, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
 			Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15",
 		}); err != nil {
 			t.Fatalf("%s memoryPageCtx: %v", mode, err)
 		}
-		_ = w2SlotInputsFromStateWithLoader(st.S, dir, "2026-12-15", mode, countingLoader)
+		_ = w2SlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-15", claimsIn, nil)
 		if statCalls.Load() != 0 {
 			t.Fatalf("mode %s performed %d os.Stat calls on correction log, want 0", mode, statCalls.Load())
 		}
-		if loaderCalls.Load() != 0 {
-			t.Fatalf("mode %s invoked w2 correction loader %d times, want 0", mode, loaderCalls.Load())
-		}
 	}
 
-	// Positive control under "on": both stat and w2 loader are exercised.
+	// Positive control under "on": both stat and correction-log loading are exercised.
 	statCalls.Store(0)
-	loaderCalls.Store(0)
 	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"on"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -276,96 +270,412 @@ func TestAppShadowZeroDiskReadsAndZeroStatCalls(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("on memoryPageCtx: %v", err)
 	}
-	_ = w2SlotInputsFromStateWithLoader(st.S, dir, "2026-12-15", curate.ClaimsReadOn, countingLoader)
-	if statCalls.Load() == 0 || loaderCalls.Load() != 1 {
-		t.Fatalf("positive control under on failed: statCalls=%d loaderCalls=%d, want >0 and 1",
-			statCalls.Load(), loaderCalls.Load())
+	claimsOn := buildSharedClaimsInputWithStat(st.S, dir, curate.ClaimsReadOn, nil, nil, false, countingStat)
+	_ = w2SlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-15", claimsOn, nil)
+	if statCalls.Load() == 0 || !claimsOn.CorrectionsLoaded {
+		t.Fatalf("positive control under on failed: statCalls=%d correctionsLoaded=%v, want >0 and true",
+			statCalls.Load(), claimsOn.CorrectionsLoaded)
 	}
 }
 
-// TestOfflineCLIsHonorSavedConfigFileAndEnvOverride verifies R2: offline
-// commands read persisted <state-dir>/config.json (or explicit -config) via
-// the config accessor, and ENKEEP_CLAIMS_READ overrides the saved config.
-func TestOfflineCLIsHonorSavedConfigFileAndEnvOverride(t *testing.T) {
+// TestOfflineCLIsClaimsReadFlagEnvDefaultAndPrecedence verifies all four
+// offline commands (exit-audit, exit-gate, exits, applicability-import) across
+// all three claims_read sources (default, env, flag), flag-over-env precedence,
+// strict non-zero errors on unknown flag or env values, removal of -config /
+// <state-dir>/config.json persistence, and explicit claims_audit=not_applicable
+// when exit-audit runs under off or shadow.
+func TestOfflineCLIsClaimsReadFlagEnvDefaultAndPrecedence(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := synthGlobalRule(t, "synth-r2-1", "Store dry beans in glass jars", nil)
+	e := synthGlobalRule(t, "synth-cli-1", "Store dry beans in glass jars", nil)
 	st.S.Entries[e.ID] = e
 	st.S.ActiveDays = []string{"2026-12-15"}
 	if err := st.Save(); err != nil {
 		t.Fatal(err)
 	}
-
-	// Persist runtime config with claims_read=on.
-	cfgOn := curate.Defaults()
-	cfgOn.ClaimsRead = curate.ClaimsReadOn
-	saveRuntimeConfig(dir, cfgOn)
-	info, err := os.Stat(store.SavedConfigPath(dir))
-	if err != nil {
-		t.Fatalf("expected saved config at %s: %v", store.SavedConfigPath(dir), err)
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("saved config.json must be 0600, got %o", info.Mode().Perm())
-	}
-
-	// 1. With ENKEEP_CLAIMS_READ unset, offline CLIs inherit "on" from saved config.json.
-	t.Setenv(curate.ClaimsReadEnv, "")
-	mode, _, err := resolveOfflineClaimsRead(dir, "")
-	if err != nil || mode != curate.ClaimsReadOn {
-		t.Fatalf("resolveOfflineClaimsRead(saved on) = (%q, %v), want on", mode, err)
-	}
-	repSavedOn, err := runExitAudit(exitAuditOpts{
-		State: dir, Today: "2026-12-15", Lang: "en", ResidentBytes: 4096, List: memsrc.StandingProfileLegacy,
+	stateFile := filepath.Join(dir, "state.json")
+	inPath := writeSynthJSON(t, map[string]any{
+		"events": []map[string]any{{
+			"label":     "proj-excl",
+			"entry":     e.ID,
+			"type":      "not_applicable_here",
+			"dimension": "place",
+			"place":     map[string]any{"system": "persona", "project": "project-compost"},
+			"by":        "user",
+			"basis":     userBasis("chats/synth-cli-u1"),
+		}},
 	})
-	if err != nil {
-		t.Fatalf("runExitAudit(saved on): %v", err)
-	}
-	if repSavedOn.ClaimsAudit == nil {
-		t.Fatal("runExitAudit must read saved config.json claims_read=on and populate ClaimsAudit")
-	}
-	hasHistoryNotSeen := false
-	for _, ns := range repSavedOn.NotSeen {
-		if strings.HasPrefix(ns, "history_lane_projection:") {
-			hasHistoryNotSeen = true
-			break
+
+	captureCLI := func(t *testing.T, fn func() error) (stdoutStr, stderrStr string, runErr error) {
+		t.Helper()
+		outFile, err := os.CreateTemp(t.TempDir(), "stdout-*")
+		if err != nil {
+			t.Fatal(err)
 		}
+		errFile, err := os.CreateTemp(t.TempDir(), "stderr-*")
+		if err != nil {
+			outFile.Close()
+			t.Fatal(err)
+		}
+		origOut, origErr := os.Stdout, os.Stderr
+		os.Stdout, os.Stderr = outFile, errFile
+		runErr = fn()
+		os.Stdout, os.Stderr = origOut, origErr
+		_ = outFile.Close()
+		_ = errFile.Close()
+		outB, err := os.ReadFile(outFile.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		errB, err := os.ReadFile(errFile.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(outB), string(errB), runErr
 	}
-	if !hasHistoryNotSeen {
-		t.Fatalf("exit-audit NotSeen missing history_lane_projection (S7): %v", repSavedOn.NotSeen)
-	}
-	// exit-gate with saved config succeeds cleanly.
-	if _, err := runExitGateWithConfig(dir, "", "en", "2026-12-15"); err != nil {
-		t.Fatalf("runExitGateWithConfig(saved on): %v", err)
+	firstLine := func(s string) string {
+		line, _, _ := strings.Cut(strings.TrimRight(s, "\r\n"), "\n")
+		return line
 	}
 
-	// 2. Explicit -config file overrides <state-dir>/config.json when env unset.
-	altPath := filepath.Join(t.TempDir(), "custom-cfg.json")
-	if err := os.WriteFile(altPath, []byte(`{"claims_read":"shadow"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	modeAlt, _, err := resolveOfflineClaimsRead(dir, altPath)
-	if err != nil || modeAlt != curate.ClaimsReadShadow {
-		t.Fatalf("resolveOfflineClaimsRead(-config shadow) = (%q, %v), want shadow", modeAlt, err)
-	}
-
-	// 3. ENKEEP_CLAIMS_READ overrides saved config.json.
-	t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadOff)
-	modeEnv, _, err := resolveOfflineClaimsRead(dir, "")
-	if err != nil || modeEnv != curate.ClaimsReadOff {
-		t.Fatalf("resolveOfflineClaimsRead(env off over saved on) = (%q, %v), want off", modeEnv, err)
-	}
-	repEnvOff, err := runExitAudit(exitAuditOpts{
-		State: dir, Today: "2026-12-15", Lang: "en", ResidentBytes: 4096, List: memsrc.StandingProfileLegacy,
+	// 1. All 4 commands x 3 sources (default, env, flag) with hand-written expectations.
+	t.Run("exit_audit_three_sources", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			env         string
+			flagArgs    []string
+			wantMode    string
+			wantSource  string
+			wantStatus  string
+			wantReason  string
+			wantStderr1 string
+		}{
+			{
+				name:        "default_on",
+				env:         "",
+				wantMode:    "on",
+				wantSource:  "default",
+				wantStatus:  "evaluated",
+				wantReason:  "",
+				wantStderr1: "audited with claims_read=on (source: default)",
+			},
+			{
+				name:        "env_shadow",
+				env:         "shadow",
+				wantMode:    "shadow",
+				wantSource:  "env",
+				wantStatus:  "not_applicable",
+				wantReason:  "claims_read=shadow",
+				wantStderr1: "audited with claims_read=shadow (source: env)",
+			},
+			{
+				name:        "flag_off",
+				env:         "",
+				flagArgs:    []string{"-claims-read", "off"},
+				wantMode:    "off",
+				wantSource:  "flag",
+				wantStatus:  "not_applicable",
+				wantReason:  "claims_read=off",
+				wantStderr1: "audited with claims_read=off (source: flag)",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(curate.ClaimsReadEnv, tc.env)
+				args := append([]string{"-state", dir, "-today", "2026-12-15", "-lang", "en", "-resident-bytes", "4096"}, tc.flagArgs...)
+				outStr, errStr, err := captureCLI(t, func() error { return exitAuditCmd(args) })
+				if err != nil {
+					t.Fatalf("exitAuditCmd(%v): %v\nstderr=%s", args, err, errStr)
+				}
+				if got := firstLine(errStr); got != tc.wantStderr1 {
+					t.Fatalf("stderr first line = %q, want %q", got, tc.wantStderr1)
+				}
+				var rep exitaudit.Report
+				if err := json.Unmarshal([]byte(outStr), &rep); err != nil {
+					t.Fatalf("decode exit-audit JSON: %v\n%s", err, outStr)
+				}
+				if !rep.Pass || rep.ClaimsRead != tc.wantMode || rep.ClaimsReadSource != tc.wantSource {
+					t.Fatalf("exit-audit head = (pass=%v mode=%q source=%q), want (true, %q, %q)",
+						rep.Pass, rep.ClaimsRead, rep.ClaimsReadSource, tc.wantMode, tc.wantSource)
+				}
+				if rep.ClaimsAudit == nil || rep.ClaimsAudit.Status != tc.wantStatus || rep.ClaimsAudit.Reason != tc.wantReason {
+					t.Fatalf("exit-audit claims_audit = %+v, want status=%q reason=%q",
+						rep.ClaimsAudit, tc.wantStatus, tc.wantReason)
+				}
+				if tc.name == "default_on" {
+					hasHistoryNotSeen := false
+					for _, ns := range rep.NotSeen {
+						if strings.HasPrefix(ns, "history_lane_projection:") {
+							hasHistoryNotSeen = true
+							break
+						}
+					}
+					if !hasHistoryNotSeen {
+						t.Fatalf("exit-audit NotSeen missing history_lane_projection: %v", rep.NotSeen)
+					}
+				}
+				if tc.name == "flag_off" {
+					if !strings.Contains(outStr, `"claims_audit": {`) ||
+						!strings.Contains(outStr, `"status": "not_applicable"`) ||
+						!strings.Contains(outStr, `"reason": "claims_read=off"`) ||
+						strings.Contains(outStr, `"status": "evaluated"`) {
+						t.Fatalf("exit-audit -claims-read off JSON must explicitly report claims_audit not_applicable:\n%s", outStr)
+					}
+				}
+			})
+		}
 	})
-	if err != nil {
-		t.Fatalf("runExitAudit(env off): %v", err)
-	}
-	if repEnvOff.ClaimsAudit != nil {
-		t.Fatalf("ENKEEP_CLAIMS_READ=off must override saved on and omit ClaimsAudit, got %+v", repEnvOff.ClaimsAudit)
-	}
+
+	t.Run("exit_gate_three_sources", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			env         string
+			flagArgs    []string
+			wantMode    string
+			wantSource  string
+			wantStderr1 string
+		}{
+			{
+				name:        "default_on",
+				env:         "",
+				wantMode:    "on",
+				wantSource:  "default",
+				wantStderr1: "audited with claims_read=on (source: default)",
+			},
+			{
+				name:        "env_shadow",
+				env:         "shadow",
+				wantMode:    "shadow",
+				wantSource:  "env",
+				wantStderr1: "audited with claims_read=shadow (source: env)",
+			},
+			{
+				name:        "flag_off",
+				env:         "",
+				flagArgs:    []string{"-claims-read", "off"},
+				wantMode:    "off",
+				wantSource:  "flag",
+				wantStderr1: "audited with claims_read=off (source: flag)",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(curate.ClaimsReadEnv, tc.env)
+				args := append([]string{"-state", dir, "-lang", "en", "-today", "2026-12-15"}, tc.flagArgs...)
+				outStr, errStr, err := captureCLI(t, func() error { return exitGateCmd(args) })
+				if err != nil {
+					t.Fatalf("exitGateCmd(%v): %v\nstderr=%s", args, err, errStr)
+				}
+				if got := firstLine(errStr); got != tc.wantStderr1 {
+					t.Fatalf("stderr first line = %q, want %q", got, tc.wantStderr1)
+				}
+				var rep memsrc.ExitGateReport
+				if err := json.Unmarshal([]byte(outStr), &rep); err != nil {
+					t.Fatalf("decode exit-gate JSON: %v\n%s", err, outStr)
+				}
+				if !rep.Pass || rep.ClaimsRead != tc.wantMode || rep.ClaimsReadSource != tc.wantSource {
+					t.Fatalf("exit-gate head = (pass=%v mode=%q source=%q), want (true, %q, %q)",
+						rep.Pass, rep.ClaimsRead, rep.ClaimsReadSource, tc.wantMode, tc.wantSource)
+				}
+			})
+		}
+	})
+
+	t.Run("exits_three_sources", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			env         string
+			flagArgs    []string
+			wantStdout1 string
+		}{
+			{name: "default_off", env: "", wantStdout1: "claims_read: off (source: default)"},
+			{name: "env_shadow", env: "shadow", wantStdout1: "claims_read: shadow (source: env)"},
+			{name: "flag_on", env: "", flagArgs: []string{"-claims-read", "on"}, wantStdout1: "claims_read: on (source: flag)"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(curate.ClaimsReadEnv, tc.env)
+				outDir := filepath.Join(t.TempDir(), "out")
+				args := append([]string{"-state", stateFile, "-out", outDir, "-lang", "en"}, tc.flagArgs...)
+				outStr, errStr, err := captureCLI(t, func() error { return exitsCmd(args) })
+				if err != nil {
+					t.Fatalf("exitsCmd(%v): %v\nstderr=%s", args, err, errStr)
+				}
+				if got := firstLine(outStr); got != tc.wantStdout1 {
+					t.Fatalf("exits stdout first line = %q, want %q\nfull:\n%s", got, tc.wantStdout1, outStr)
+				}
+			})
+		}
+	})
+
+	t.Run("applicability_import_three_sources", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			env        string
+			flagArgs   []string
+			wantMode   string
+			wantSource string
+		}{
+			{name: "default_off", env: "", wantMode: "off", wantSource: "default"},
+			{name: "env_shadow", env: "shadow", wantMode: "shadow", wantSource: "env"},
+			{name: "flag_on", env: "", flagArgs: []string{"-claims-read", "on"}, wantMode: "on", wantSource: "flag"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(curate.ClaimsReadEnv, tc.env)
+				args := append([]string{"-state", dir, "-in", inPath, "-day", "2026-12-15"}, tc.flagArgs...)
+				outStr, errStr, err := captureCLI(t, func() error { return applicabilityImportCmd(args) })
+				if err != nil {
+					t.Fatalf("applicabilityImportCmd(%v): %v\nstderr=%s", args, err, errStr)
+				}
+				var rep applicabilityImportReport
+				if err := json.Unmarshal([]byte(outStr), &rep); err != nil {
+					t.Fatalf("decode applicability-import JSON: %v\n%s", err, outStr)
+				}
+				if rep.ClaimsRead != tc.wantMode || rep.ClaimsReadSource != tc.wantSource {
+					t.Fatalf("applicability-import mode/source = (%q, %q), want (%q, %q)",
+						rep.ClaimsRead, rep.ClaimsReadSource, tc.wantMode, tc.wantSource)
+				}
+			})
+		}
+	})
+
+	// 2. Flag overrides ENKEEP_CLAIMS_READ across all four commands.
+	t.Run("flag_overrides_env", func(t *testing.T) {
+		t.Setenv(curate.ClaimsReadEnv, "off")
+		outAudit, errAudit, err := captureCLI(t, func() error {
+			return exitAuditCmd([]string{"-state", dir, "-today", "2026-12-15", "-lang", "en", "-resident-bytes", "4096", "-claims-read", "on"})
+		})
+		if err != nil {
+			t.Fatalf("exitAuditCmd(flag over env): %v", err)
+		}
+		if got := firstLine(errAudit); got != "audited with claims_read=on (source: flag)" {
+			t.Fatalf("exit-audit stderr = %q, want audited with claims_read=on (source: flag)", got)
+		}
+		var auditRep exitaudit.Report
+		if err := json.Unmarshal([]byte(outAudit), &auditRep); err != nil {
+			t.Fatal(err)
+		}
+		if auditRep.ClaimsRead != "on" || auditRep.ClaimsReadSource != "flag" || auditRep.ClaimsAudit == nil || auditRep.ClaimsAudit.Status != "evaluated" {
+			t.Fatalf("exit-audit flag over env mismatch: mode=%q source=%q claims_audit=%+v", auditRep.ClaimsRead, auditRep.ClaimsReadSource, auditRep.ClaimsAudit)
+		}
+
+		outGate, errGate, err := captureCLI(t, func() error {
+			return exitGateCmd([]string{"-state", dir, "-lang", "en", "-today", "2026-12-15", "-claims-read", "on"})
+		})
+		if err != nil {
+			t.Fatalf("exitGateCmd(flag over env): %v", err)
+		}
+		if got := firstLine(errGate); got != "audited with claims_read=on (source: flag)" {
+			t.Fatalf("exit-gate stderr = %q, want audited with claims_read=on (source: flag)", got)
+		}
+		var gateRep memsrc.ExitGateReport
+		if err := json.Unmarshal([]byte(outGate), &gateRep); err != nil {
+			t.Fatal(err)
+		}
+		if gateRep.ClaimsRead != "on" || gateRep.ClaimsReadSource != "flag" {
+			t.Fatalf("exit-gate flag over env mismatch: mode=%q source=%q", gateRep.ClaimsRead, gateRep.ClaimsReadSource)
+		}
+
+		outExits, _, err := captureCLI(t, func() error {
+			return exitsCmd([]string{"-state", stateFile, "-out", filepath.Join(t.TempDir(), "out"), "-lang", "en", "-claims-read", "on"})
+		})
+		if err != nil {
+			t.Fatalf("exitsCmd(flag over env): %v", err)
+		}
+		if got := firstLine(outExits); got != "claims_read: on (source: flag)" {
+			t.Fatalf("exits stdout = %q, want claims_read: on (source: flag)", got)
+		}
+
+		outImp, _, err := captureCLI(t, func() error {
+			return applicabilityImportCmd([]string{"-state", dir, "-in", inPath, "-day", "2026-12-15", "-claims-read", "on"})
+		})
+		if err != nil {
+			t.Fatalf("applicabilityImportCmd(flag over env): %v", err)
+		}
+		var impRep applicabilityImportReport
+		if err := json.Unmarshal([]byte(outImp), &impRep); err != nil {
+			t.Fatal(err)
+		}
+		if impRep.ClaimsRead != "on" || impRep.ClaimsReadSource != "flag" {
+			t.Fatalf("applicability-import flag over env mismatch: mode=%q source=%q", impRep.ClaimsRead, impRep.ClaimsReadSource)
+		}
+	})
+
+	// 3. Unknown -claims-read flag value fails non-zero on all four commands.
+	t.Run("unknown_flag_value_errors", func(t *testing.T) {
+		t.Setenv(curate.ClaimsReadEnv, "")
+		if err := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-15", "-resident-bytes", "4096", "-claims-read", "bogus"}); err == nil || !strings.Contains(err.Error(), "-claims-read") {
+			t.Fatalf("exit-audit unknown flag = %v, want -claims-read error", err)
+		}
+		if err := exitGateCmd([]string{"-state", dir, "-lang", "en", "-today", "2026-12-15", "-claims-read", "bogus"}); err == nil || !strings.Contains(err.Error(), "-claims-read") {
+			t.Fatalf("exit-gate unknown flag = %v, want -claims-read error", err)
+		}
+		if err := exitsCmd([]string{"-state", stateFile, "-out", filepath.Join(t.TempDir(), "out"), "-claims-read", "bogus"}); err == nil || !strings.Contains(err.Error(), "-claims-read") {
+			t.Fatalf("exits unknown flag = %v, want -claims-read error", err)
+		}
+		if err := applicabilityImportCmd([]string{"-state", dir, "-in", inPath, "-claims-read", "bogus"}); err == nil || !strings.Contains(err.Error(), "-claims-read") {
+			t.Fatalf("applicability-import unknown flag = %v, want -claims-read error", err)
+		}
+	})
+
+	// 4. Unknown ENKEEP_CLAIMS_READ env value fails non-zero on all four commands.
+	t.Run("unknown_env_value_errors", func(t *testing.T) {
+		t.Setenv(curate.ClaimsReadEnv, "bogus")
+		if err := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-15", "-resident-bytes", "4096"}); err == nil || !strings.Contains(err.Error(), curate.ClaimsReadEnv) {
+			t.Fatalf("exit-audit unknown env = %v, want %s error", err, curate.ClaimsReadEnv)
+		}
+		if err := exitGateCmd([]string{"-state", dir, "-lang", "en", "-today", "2026-12-15"}); err == nil || !strings.Contains(err.Error(), curate.ClaimsReadEnv) {
+			t.Fatalf("exit-gate unknown env = %v, want %s error", err, curate.ClaimsReadEnv)
+		}
+		if err := exitsCmd([]string{"-state", stateFile, "-out", filepath.Join(t.TempDir(), "out")}); err == nil || !strings.Contains(err.Error(), curate.ClaimsReadEnv) {
+			t.Fatalf("exits unknown env = %v, want %s error", err, curate.ClaimsReadEnv)
+		}
+		if err := applicabilityImportCmd([]string{"-state", dir, "-in", inPath}); err == nil || !strings.Contains(err.Error(), curate.ClaimsReadEnv) {
+			t.Fatalf("applicability-import unknown env = %v, want %s error", err, curate.ClaimsReadEnv)
+		}
+	})
+
+	// 5. Removed -config flag is rejected on all four offline commands, and a
+	// stray config.json in the state directory is never read.
+	t.Run("no_saved_config_or_config_flag", func(t *testing.T) {
+		t.Setenv(curate.ClaimsReadEnv, "")
+		strayCfg := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(strayCfg, []byte(`{"claims_read":"off"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(strayCfg) })
+		rep, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-15", Lang: "en", ResidentBytes: 4096})
+		if err != nil {
+			t.Fatalf("runExitAudit with stray config.json: %v", err)
+		}
+		if rep.ClaimsRead != "on" || rep.ClaimsReadSource != "default" {
+			t.Fatalf("exit-audit must ignore stray config.json and default to (on, default), got (%q, %q)", rep.ClaimsRead, rep.ClaimsReadSource)
+		}
+		if _, _, err := captureCLI(t, func() error {
+			return exitAuditCmd([]string{"-state", dir, "-config", strayCfg, "-resident-bytes", "4096"})
+		}); err == nil {
+			t.Fatal("exit-audit must reject removed -config flag")
+		}
+		if _, _, err := captureCLI(t, func() error {
+			return exitGateCmd([]string{"-state", dir, "-config", strayCfg})
+		}); err == nil {
+			t.Fatal("exit-gate must reject removed -config flag")
+		}
+		if _, _, err := captureCLI(t, func() error {
+			return exitsCmd([]string{"-state", stateFile, "-out", filepath.Join(t.TempDir(), "out"), "-config", strayCfg})
+		}); err == nil {
+			t.Fatal("exits must reject removed -config flag")
+		}
+		if _, _, err := captureCLI(t, func() error {
+			return applicabilityImportCmd([]string{"-state", dir, "-in", inPath, "-config", strayCfg})
+		}); err == nil {
+			t.Fatal("applicability-import must reject removed -config flag")
+		}
+	})
 }
 
 // TestAppPersonPortraitsAndExitAuditEnforceCorrectionA verifies R3 + Correction A
@@ -1051,7 +1361,7 @@ func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 	}
 
 	const wantPortraitJSON = `{"generated_at":"2026-12-15T00:00:00Z","data_through":"2026-12-15","claims":[{"id":"pc:synth-lop","dimension":"identity_stage","text":"Label ceramic seed jars by harvest year","status":"confirmed","source_kind":"self_statement","confidence":"high","evidence_ids":["synth-lop-back"],"subjects":["我的画像","身份与转型处境","identity_stage"],"updated_at":"2026-12-10"}]}`
-	const wantLedgerJSON = `[{"id":"lr:synth-lop","kind":"rule","text":"Label ceramic seed jars by harvest year","status":"active","evidence_count":3,"covered_ids":["synth-lop-back"],"last_evidence_at":"2026-12-10","standing_disqualified":true,"rank_score":0.38333333333333336,"memory_class_v06":"workflow_policy"}]`
+	const wantLedgerJSON = `[{"id":"lr:synth-lop","kind":"rule","scope":"global","text":"Label ceramic seed jars by harvest year","status":"active","evidence_count":3,"covered_ids":["synth-lop-back"],"last_evidence_at":"2026-12-10","standing_disqualified":true,"rank_score":0.4458333333333333,"memory_class_v06":"universal_contract"}]`
 
 	for _, tc := range []struct {
 		name         string
@@ -1074,7 +1384,7 @@ func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 		{
 			name:    "unified_true",
 			unified: true,
-			wantOvJSON: `[{"Entry":{"id":"ov:pattern:synth-lop","text":"Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":950,"subjects":["Label","ceramic","seed","jars","harvest","year"]},"Last":"","Score":30,"Kind":"rules","Evidence":["synth-lop-back"],"L1Kind":"principle","Hard":false,"Polarity":"","Dimension":"","Group":"","Quotes":0,"Body":"Label ceramic seed jars by harvest year","Suffix":"","CoveredIDs":["synth-lop-back"],"Prefix":"跨事模式（和 AI 打交道）：","Situation":"","Exception":"","Poles":null,"ViolationCount":0,"GuardrailExempt":false,"LedgerItems":null,"Portrait":null,"PersonPortraits":null,"RejectedLineages":null}]`,
+			wantOvJSON: `[{"Entry":{"id":"ov:pattern:synth-lop","text":"跨事模式（和 AI 打交道）：Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":950,"subjects":["Label","ceramic","seed","jars","harvest","year"]},"Last":"","Score":30,"Kind":"rules","Evidence":["synth-lop-back"],"L1Kind":"principle","Hard":false,"Polarity":"","Dimension":"","Group":"","Quotes":0,"Body":"Label ceramic seed jars by harvest year","Suffix":"","CoveredIDs":["synth-lop-back"],"Prefix":"跨事模式（和 AI 打交道）：","Situation":"","Exception":"","Poles":null,"ViolationCount":0,"GuardrailExempt":false,"LedgerItems":null,"Portrait":null,"PersonPortraits":null,"RejectedLineages":null}]`,
 			wantPageJSON: `{"entries":[` +
 				`{"id":"pc:synth-lop","text":"[画]Label ceramic seed jars by harvest year","facet":"persona","status":"active","standing":true,"rank":989,"subjects":["我的画像","我是谁","身份","处境","关于我","portrait","identity","身份与转型处境","identity_stage"]},` +
 				`{"id":"portrait:identity_stage","text":"我的画像·身份与转型处境：Label ceramic seed jars by harvest year。","facet":"persona","status":"active","rank":985,"subjects":["我的画像","我是谁","身份","处境","关于我","portrait","identity","身份与转型处境","identity_stage"]},` +

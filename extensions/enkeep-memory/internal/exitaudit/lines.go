@@ -206,19 +206,102 @@ func (a *auditor) checkLine(r *ExitReport, l Line, f settle.SessionFacts) {
 }
 
 // membersReading reads a line independently from state according to the member
-// contract (without delegating to exitline): any member already covered by a
-// class/abstract container in tops is evaluated only under its container with
-// container exclusions intact, and members expand up to two levels deep.
+// contract (without delegating to exitline or settle.ContractTopEntries):
+// any leaf member already reached inside a class/abstract container in tops is
+// evaluated only under its container with container exclusions intact, while
+// containers and unreached entries stay top-level so 3-level chains are never
+// over-pruned.
 func (a *auditor) membersReading(id string, tops []*entry.Entry) settle.ClaimsReading {
 	ctx := a.in.Base
 	ctx.ID = id
 	ctx.Corrections = a.corrections(id)
-	contractTops := settle.ContractTopEntries(tops, a.live)
 	if a.useClaims {
 		ctx.MainSpaceNames = settle.NormalizeMainSpaceNames(ctx.MainSpaceNames)
-		return settle.ReadClaimsMembers(a.buildIndependentContractMembers(contractTops), ctx)
+		raw := a.buildIndependentContractMembers(tops)
+		return settle.ReadClaimsMembers(pruneReachedTopLeaves(raw), ctx)
 	}
+	contractTops := a.independentContractTops(tops)
 	return settle.ReadClaimsMembers(ContractMembers(contractTops, a.live, a.corrections, entry.ClaimBirthChannel), ctx)
+}
+
+// pruneReachedTopLeaves drops top-level leaf members that are already present
+// as leaf descendants (child.Entry != nil) inside another top-level container
+// member, without calling settle.ContractTopEntries. Containers themselves are
+// never dropped, so an outer container whose sub-container is empty at depth 2
+// can never hide that sub-container's own leaves.
+func pruneReachedTopLeaves(members []settle.ClaimsMember) []settle.ClaimsMember {
+	if len(members) < 2 {
+		return members
+	}
+	reachedLeaves := make(map[string]bool)
+	var collect func(ms []settle.ClaimsMember)
+	collect = func(ms []settle.ClaimsMember) {
+		for _, m := range ms {
+			if m.Entry != nil {
+				if id := strings.TrimSpace(m.Entry.ID); id != "" {
+					reachedLeaves[id] = true
+				}
+			}
+			if len(m.Members) > 0 {
+				collect(m.Members)
+			}
+		}
+	}
+	for _, m := range members {
+		if m.Entry == nil && len(m.Members) > 0 {
+			collect(m.Members)
+		}
+	}
+	if len(reachedLeaves) == 0 {
+		return members
+	}
+	out := make([]settle.ClaimsMember, 0, len(members))
+	for _, m := range members {
+		if m.Entry != nil && reachedLeaves[strings.TrimSpace(m.Entry.ID)] {
+			continue
+		}
+		out = append(out, m)
+	}
+	if len(out) == 0 {
+		return members
+	}
+	return out
+}
+
+func (a *auditor) independentContractTops(tops []*entry.Entry) []*entry.Entry {
+	if len(tops) < 2 {
+		return tops
+	}
+	coveredLeaf := make(map[string]bool)
+	for _, e := range tops {
+		if !hasMembers(e) {
+			continue
+		}
+		rootID := strings.TrimSpace(e.ID)
+		for _, mid := range e.Members {
+			mid = strings.TrimSpace(mid)
+			if mid == "" || mid == rootID {
+				continue
+			}
+			if child := a.live(mid); child != nil && !hasMembers(child) {
+				coveredLeaf[mid] = true
+			}
+		}
+	}
+	if len(coveredLeaf) == 0 {
+		return tops
+	}
+	out := make([]*entry.Entry, 0, len(tops))
+	for _, e := range tops {
+		if e == nil || coveredLeaf[strings.TrimSpace(e.ID)] {
+			continue
+		}
+		out = append(out, e)
+	}
+	if len(out) == 0 {
+		return tops
+	}
+	return out
 }
 
 // buildIndependentContractMembers builds the two-level contract member tree

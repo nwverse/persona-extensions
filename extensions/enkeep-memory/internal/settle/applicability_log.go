@@ -42,31 +42,12 @@ const MaxApplicabilityReasonRunes = 120
 const MaxApplicabilityLogLineBytes = 1 << 20
 
 // DefaultCorrectionGroupID is the single canonical group-key mapping shared by
-// applicability-correction writers and readers across exits, retirement, slot
-// settlement, overview promotion, and offline audits. Each entry is its own
-// group (split siblings such as "<id>-ap2" keep their own id).
-// DefaultCorrectionGroupID is the single canonical group-ID normalizer shared
-// across exits, offline CLIs, retirement, slot settlement, and overview
-// promotion: it trims whitespace and strips any trailing applicability-split
-// sibling suffix ("-ap<N>", N >= 1 without leading zero) so split siblings
-// inherit the same correction group.
+// applicability-correction writers and readers across exits, offline CLIs,
+// retirement, slot settlement, overview promotion, and offline audits. It trims
+// outer whitespace and keeps each entry's own ID intact (split siblings such as
+// "<id>-ap2" keep their own group ID).
 func DefaultCorrectionGroupID(id string) string {
-	id = strings.TrimSpace(id)
-	const suffix = "-ap"
-	idx := strings.LastIndex(id, suffix)
-	if idx <= 0 {
-		return id
-	}
-	num := id[idx+len(suffix):]
-	if len(num) == 0 || num[0] == '0' {
-		return id
-	}
-	for i := 0; i < len(num); i++ {
-		if num[i] < '0' || num[i] > '9' {
-			return id
-		}
-	}
-	return id[:idx]
+	return strings.TrimSpace(id)
 }
 
 // ApplicabilityLogBy is the grade of who recorded an event.

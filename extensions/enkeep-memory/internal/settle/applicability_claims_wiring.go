@@ -84,10 +84,11 @@ func EntryIsMemberContainer(e *entry.Entry) bool {
 }
 
 // ContractTopEntries prunes any entry in tops that is already covered as a
-// member (up to claimsMemberDepth levels deep) of a class/abstract container
-// present in tops. This prevents flattening a container together with its
-// members into one top-level list, which would evaluate the member a second
-// time without its container's exclusions.
+// direct live leaf member of a class/abstract container present in tops.
+// Sub-containers and grandchildren are never marked covered because
+// BuildContractMembers expands only one container level below a top container
+// (depth 1 -> depth 2), so a sub-container nested under a top container yields
+// zero groups if pruned from tops.
 func ContractTopEntries(tops []*entry.Entry, live func(string) *entry.Entry) []*entry.Entry {
 	if len(tops) < 2 {
 		return tops
@@ -109,30 +110,22 @@ func ContractTopEntries(tops []*entry.Entry, live func(string) *entry.Entry) []*
 		return topByID[id]
 	}
 	covered := make(map[string]bool)
-	var mark func(container *entry.Entry, depth int, path map[string]bool)
-	mark = func(container *entry.Entry, depth int, path map[string]bool) {
-		if !EntryIsMemberContainer(container) || depth >= claimsMemberDepth {
-			return
-		}
-		for _, rawID := range container.Members {
-			mid := strings.TrimSpace(rawID)
-			if mid == "" || path[mid] {
-				continue
-			}
-			covered[mid] = true
-			if child := resolve(mid); child != nil && EntryIsMemberContainer(child) && depth+1 < claimsMemberDepth {
-				path[mid] = true
-				mark(child, depth+1, path)
-				delete(path, mid)
-			}
-		}
-	}
 	for _, e := range tops {
 		if !EntryIsMemberContainer(e) {
 			continue
 		}
 		rootID := strings.TrimSpace(e.ID)
-		mark(e, 0, map[string]bool{rootID: true})
+		for _, rawID := range e.Members {
+			mid := strings.TrimSpace(rawID)
+			if mid == "" || mid == rootID {
+				continue
+			}
+			child := resolve(mid)
+			if child == nil || EntryIsMemberContainer(child) {
+				continue
+			}
+			covered[mid] = true
+		}
 	}
 	if len(covered) == 0 {
 		return tops
@@ -154,18 +147,70 @@ func ContractTopEntries(tops []*entry.Entry, live func(string) *entry.Entry) []*
 }
 
 // Machine-readable reasons returned by ReadingHasUserPartialExclusion when a
-// context-unaware exit omits an entry whose user-grade partial exclusions
-// cannot be enforced on the wire (or merged into a summary card).
+// context-unaware exit omits an entry whose user-grade partial exclusions or
+// pure-seed scope limits cannot be enforced on the wire (or merged into
+// synthesized text).
 const (
 	UserPartialExclusionWhere = "user_partial_exclusion_where"
 	UserPartialExclusionWho   = "user_partial_exclusion_who"
 	UserPartialExclusionWhen  = "user_partial_exclusion_when"
+	SeedLimitedScopeWhere     = "seed_limited_scope_where"
 )
+
+type claimRestrictionGrade uint8
+
+const (
+	claimGradeReading claimRestrictionGrade = iota
+	claimGradeUser
+	claimGradeSeedScope
+)
+
+type claimRestrictionDim uint8
+
+const (
+	claimDimWhere claimRestrictionDim = iota
+	claimDimWho
+	claimDimWhen
+)
+
+// claimGroupRestrictionGrade is the single shared classification for group-
+// carried restrictions across where, who, and when when wire enforcement is
+// unavailable (or before merging into synthesized summaries):
+//   - where: only pure seed groups (main's claimSeedOnly) trigger protection
+//     under the separate SeedLimitedScopeWhere reason so a project-scoped seed
+//     never widens to unlimited; direct, birth-channel, inferred, and legacy
+//     group place scopes stay wide (user-grade log exclusions are handled
+//     separately via By=user log replay).
+//   - who: group keys carry no actor exclusions (only correction log events do).
+//   - when: only directly stated non-seed groups (main's claimGroupDirect) and
+//     user-authored birth-channel groups (about_me / onboarding) count as
+//     user-grade time windows; inferred, seed, and legacy windows stay
+//     reading-grade.
+func claimGroupRestrictionGrade(g entry.ClaimGroup, dim claimRestrictionDim) claimRestrictionGrade {
+	switch dim {
+	case claimDimWhere:
+		if claimSeedOnly(g) {
+			return claimGradeSeedScope
+		}
+		return claimGradeReading
+	case claimDimWho:
+		return claimGradeReading
+	case claimDimWhen:
+		if claimGroupDirect(g) || g.K.B == entry.ClaimBornAboutMe || g.K.B == entry.ClaimBornOnboarding {
+			return claimGradeUser
+		}
+		return claimGradeReading
+	default:
+		return claimGradeReading
+	}
+}
 
 // ReadingHasUserPartialExclusion reports whether r (with its per-entry
 // corrections at moment now) carries an active user-grade partial exclusion in
-// where, who, or when. Entries carrying only reading-grade restrictions return
-// false so reading-derived bounds stay wide when wire enforcement is absent.
+// where, who, or when, or a pure-seed limited place scope (reported under the
+// separate SeedLimitedScopeWhere reason). Entries carrying only reading-grade
+// restrictions return false so reading-derived bounds stay wide when wire
+// enforcement is absent.
 func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrection, now string) (bool, string) {
 	live := claimLiveGroups(r)
 	if len(live.Groups) == 0 {
@@ -174,8 +219,9 @@ func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrect
 	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
 	all := replayApplicabilityCorrections(allEvents(corrections))
 
-	// 1. Where: any active user-grade place exclusion (in own log or inherited
-	// from a member container).
+	// 1. Where: any active user-grade place exclusion (own log or member-
+	// inherited), or a pure seed group limited to concrete places when no live
+	// group makes the reading unlimited.
 	if len(user.placeExcluded) > 0 || user.placeExcludeAll {
 		return true, UserPartialExclusionWhere
 	}
@@ -186,6 +232,8 @@ func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrect
 		}
 	}
 	readingOnlyPlaceAll := all.placeExcludeAll && !user.placeExcludeAll
+	anyUnlimitedPlace := false
+	hasSeedLimitedPlace := false
 	for _, g := range live.Groups {
 		if g.App.Place.ExcludeAll && !readingOnlyPlaceAll {
 			return true, UserPartialExclusionWhere
@@ -195,10 +243,20 @@ func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrect
 				return true, UserPartialExclusionWhere
 			}
 		}
+		if g.App.Place.Value == TriUnlimited {
+			anyUnlimitedPlace = true
+		} else if claimGroupRestrictionGrade(g.Group, claimDimWhere) == claimGradeSeedScope &&
+			g.App.Place.Value == TriLimited && len(g.App.Place.LimitedTo) > 0 {
+			hasSeedLimitedPlace = true
+		}
+	}
+	if hasSeedLimitedPlace && !anyUnlimitedPlace {
+		return true, SeedLimitedScopeWhere
 	}
 
-	// 2. Who: any active user-grade actor exclusion (in own log or inherited
-	// from a member container).
+	// 2. Who: any active user-grade actor exclusion (own log or member-
+	// inherited). Group keys carry no actor exclusions (claimGroupRestrictionGrade
+	// returns claimGradeReading for claimDimWho).
 	if len(user.actorExcluded) > 0 || user.actorExcludeAll {
 		return true, UserPartialExclusionWho
 	}
@@ -218,48 +276,65 @@ func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrect
 				return true, UserPartialExclusionWho
 			}
 		}
+		_ = claimGroupRestrictionGrade(g.Group, claimDimWho)
 	}
 
-	// 3. When: partial time exclusion across candidate sessions at now (some
-	// counting session is expired or not yet started while another is active)
-	// or a directly stated group bounded by an unresolved to-do close event.
+	// 3. When: only user-grade time groups (claimGroupRestrictionGrade(..., claimDimWhen)
+	// == claimGradeUser, i.e., main's claimGroupDirect plus about_me/onboarding
+	// birth channels) trigger UserPartialExclusionWhen, and only for the two
+	// cases the extension cannot decide locally:
+	//   (a) an unresolved to-do close event bound;
+	//   (b) differing effective windows across counting occasions while at least
+	//       one occasion remains active (single shared window is handled locally
+	//       by ClaimsAllExpired).
 	for _, g := range live.Groups {
-		if claimGroupDirect(g.Group) && g.App.Time.TodoEnd != nil && strings.TrimSpace(g.App.Time.TodoEnd.ResolvedAt) == "" {
+		if claimGroupRestrictionGrade(g.Group, claimDimWhen) == claimGradeUser &&
+			g.App.Time.TodoEnd != nil && strings.TrimSpace(g.App.Time.TodoEnd.ResolvedAt) == "" {
 			return true, UserPartialExclusionWhen
 		}
 	}
 	now = strings.TrimSpace(now)
-	if now != "" {
-		tp := TimePoint(now)
-		anyActive := false
-		anyInactive := false
-		for _, p := range claimCandidateSessions(live, corrections) {
-			for _, actor := range claimCheckActors() {
-				for _, f := range claimSessionsFor(p, actor, now) {
-					if !claimsShownIgnoringTime(live, f) {
-						continue
+	tp := TimePoint(now)
+	distinctWindows := make(map[string]bool)
+	hasUserBoundedWindow := false
+	anyActive := now == ""
+	for _, p := range claimCandidateSessions(live, corrections) {
+		for _, actor := range claimCheckActors() {
+			for _, f := range claimSessionsFor(p, actor, now) {
+				if !claimsShownIgnoringTime(live, f) {
+					continue
+				}
+				counts, _ := claimCounting(live, f)
+				wIdx, nIdx := claimTimeChoose(live, sessionPlaceNode(f), counts)
+				uw := WireWhen{Mode: WireModeUnstated}
+				if wIdx >= 0 && !(nIdx >= 0 && (now == "" || Valid(&entry.ValidTime{F: live.Groups[nIdx].Group.LastDay()}, tp))) {
+					if claimGroupRestrictionGrade(live.Groups[wIdx].Group, claimDimWhen) == claimGradeUser {
+						uw = wireWhenOf(live.Groups[wIdx].App.Time)
+						if uw.Mode == WireModeLimited {
+							hasUserBoundedWindow = true
+						}
 					}
-					ww := claimEffectiveWindowAt(live, f)
-					if ww.Mode != WireModeLimited {
-						anyActive = true
-						continue
-					}
-					endDate := ""
-					if ww.End != nil {
-						endDate = strings.TrimSpace(ww.End.Date)
-					}
-					wvt := &entry.ValidTime{F: strings.TrimSpace(ww.Start), T: endDate}
-					if Valid(wvt, tp) {
+				}
+				distinctWindows[wireWhenKey(uw)] = true
+				if now != "" {
+					if uw.Mode != WireModeLimited {
 						anyActive = true
 					} else {
-						anyInactive = true
+						endDate := ""
+						if uw.End != nil {
+							endDate = strings.TrimSpace(uw.End.Date)
+						}
+						wvt := &entry.ValidTime{F: strings.TrimSpace(uw.Start), T: endDate}
+						if Valid(wvt, tp) {
+							anyActive = true
+						}
 					}
 				}
 			}
 		}
-		if anyActive && anyInactive {
-			return true, UserPartialExclusionWhen
-		}
+	}
+	if hasUserBoundedWindow && len(distinctWindows) > 1 && anyActive {
+		return true, UserPartialExclusionWhen
 	}
 	return false, ""
 }
@@ -431,7 +506,7 @@ func sessionBlockedByUserActorExclusion(r ClaimsReading, corrections []ClaimsCor
 
 // BuildContractMembers constructs the two-level ClaimsMember tree for a line
 // or container resting on tops, shared by exitline, exitaudit.ContractMembers,
-// and curate.ReadStateEntryClaims so every reader obeys one exact contract:
+// and curate.ReadStateEntryClaimsWithSource so every reader obeys one exact contract:
 //   - class/abstract entries with members are read only from their live
 //     members (never from their own entry-level fields), up to two levels deep;
 //   - each member carries its own corrections from corrections(id);
