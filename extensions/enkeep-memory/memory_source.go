@@ -571,10 +571,10 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 			recallOnly := key.ovStanding == curate.OverviewStandingSingle
 			if unifiedLine {
 				extras = overview.ExitsWithOptions(ovSt, ov, overview.ExitOptions{
-					UnifiedLine:        true,
-					RecallOnly:         recallOnly,
-					UnifiedLineContext: claimsIn.Base,
-					ClaimsSource:       claimsIn.Source,
+					UnifiedLine:  true,
+					RecallOnly:   recallOnly,
+					ClaimsCtx:    claimsIn.Base,
+					ClaimsSource: claimsIn.Source,
 				})
 			} else if recallOnly {
 				// v0.7 single source: the overview's patterns stay in recall; they stand only through the ledger and
@@ -589,7 +589,7 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 		if led != nil {
 			pol := a.ledgerPolicy()
 			if unifiedLine {
-				lOpts := ledger.ExportOptions{UnifiedLine: true, UnifiedLineContext: claimsIn.Base, ClaimsSource: claimsIn.Source}
+				lOpts := ledger.ExportOptions{UnifiedLine: true, ClaimsCtx: claimsIn.Base, ClaimsSource: claimsIn.Source}
 				if includeAllLedger {
 					carrier.LedgerItems = led.ExportAllWithOptions(st, asOfDay, pol, lOpts)
 				} else {
@@ -607,7 +607,7 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 		if pt != nil {
 			var pv entry.PortraitExportView
 			if unifiedLine {
-				pv = pt.ExportViewWithOptions(st, portrait.ExportOptions{UnifiedLine: true, UnifiedLineContext: claimsIn.Base, ClaimsSource: claimsIn.Source})
+				pv = pt.ExportViewWithOptions(st, portrait.ExportOptions{UnifiedLine: true, ClaimsCtx: claimsIn.Base, ClaimsSource: claimsIn.Source})
 			} else {
 				pv = pt.ExportView()
 			}
