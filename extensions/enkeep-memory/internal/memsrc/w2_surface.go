@@ -440,7 +440,7 @@ func truncateGateDetail(s string, maxRunes int) string {
 // items come from the same cached base view as the legacy path, skipping both
 // the legacy promoted IDs and the W2 IDs (the W2 core segment reuses rule
 // candidate IDs that may also be promoted by the underlying view).
-func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *poolRoomView, p Params, w2 *W2Surface, hub bool, wireOpts *WireFoldOptions) (Result, Counts, error) {
+func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *poolRoomView, p Params, w2 *W2Surface, hub bool, wireOpts *WireFoldOptions, w2WireKey string) (Result, Counts, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
@@ -498,7 +498,14 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 
 	var wireState *wirePoolState
 	if wireOpts != nil {
-		wireState = buildW2WirePoolState(st, w2Items, base.items, view.baseEnd, skipBase, *wireOpts)
+		if w2WireKey != "" {
+			ck := w2WireCacheKey{w2Hash: w2SurfaceFingerprint(w2), wireAppKey: w2WireKey}
+			wireState = view.getOrBuildW2WireState(ck, func() *wirePoolState {
+				return buildW2WirePoolState(st, w2Items, base.items, view.baseEnd, skipBase, *wireOpts)
+			})
+		} else {
+			wireState = buildW2WirePoolState(st, w2Items, base.items, view.baseEnd, skipBase, *wireOpts)
+		}
 	}
 
 	if from == nil || from.S {

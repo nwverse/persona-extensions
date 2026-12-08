@@ -532,6 +532,8 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 	status := aBothCaps.wireApplicabilityStatusLine()
 	for _, wantSub := range []string{
 		"active (reincluded=true)",
+		"snapshot=",
+		"standard/legacy/",
 		"evaluated=3",
 		"attached=2",
 		"no_send=1",
@@ -847,5 +849,83 @@ func TestWireApplicabilitySingleReadSelfProofAgainstTornFlags(t *testing.T) {
 		if active != want || reincluded != want {
 			t.Fatalf("wireApplicabilityFlags() = (%v, %v), want (%v, %v)", active, reincluded, want, want)
 		}
+	}
+}
+
+// TestAppWireApplicabilityAuditTracksPoolsSeparatelyAndMonotonicSnapshots verifies
+// that distinct pools (for example, 4096B vs 16384B rooms) on the same snapshot
+// coexist with their pool identities in status output without oscillating, and
+// that a late audit write from an older snapshot sequence cannot overwrite a
+// newer snapshot's counts.
+func TestAppWireApplicabilityAuditTracksPoolsSeparatelyAndMonotonicSnapshots(t *testing.T) {
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	a := newWireApplicabilityTestApp(t, 4,
+		[]string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded},
+		testAppPerEntryWireReader(nil), "multi-pool")
+	if err := a.UpdateConfig(json.RawMessage(`{"wire_applicability":true}`)); err != nil {
+		t.Fatalf("UpdateConfig(true): %v", err)
+	}
+
+	// Read two distinct resident-byte pools on snapshot 1.
+	for _, room := range []int{4096, 16384} {
+		if _, _, err := a.memoryPage(memsrc.Params{
+			Contribution:  memorySourceID,
+			Limit:         20,
+			ResidentBytes: room,
+			AsOfDay:       "2026-08-15",
+		}); err != nil {
+			t.Fatalf("memoryPage(%dB): %v", room, err)
+		}
+	}
+	seq1, pools1 := a.latestWireApplicabilityPoolAudits()
+	if seq1 != 1 || len(pools1) != 2 {
+		t.Fatalf("expected snapshot=1 with 2 coexisting pools, got seq=%d pools=%+v", seq1, pools1)
+	}
+	status1 := a.wireApplicabilityStatusLine()
+	for _, want := range []string{"snapshot=1", "standard/legacy/4096B:", "standard/legacy/16384B:"} {
+		if !strings.Contains(status1, want) {
+			t.Errorf("status1 %q missing %q", status1, want)
+		}
+	}
+
+	// Publish snapshot 2 (add a 5th entry) and read once -> board advances to snapshot=2.
+	a.c.St.Lock()
+	a.c.St.S.Entries["e-botanical-extra"] = &entry.Entry{
+		ID:     "e-botanical-extra",
+		Facet:  entry.Workflow,
+		Text:   "Stack cedar stakes beside the south greenhouse door",
+		Status: entry.Stable,
+		Count:  1,
+		First:  "2026-08-01",
+		Last:   "2026-08-11",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAgent, Ref: "agent/orchard-alpha-extra", Day: "2026-08-11",
+			Workspace: "orchard-alpha", Space: "botanical",
+		}},
+	}
+	a.c.Publish()
+	a.c.St.Unlock()
+
+	if _, _, err := a.memoryPage(memsrc.Params{
+		Contribution:  memorySourceID,
+		Limit:         20,
+		ResidentBytes: 4096,
+		AsOfDay:       "2026-08-15",
+	}); err != nil {
+		t.Fatalf("memoryPage snapshot 2: %v", err)
+	}
+	seq2, pools2 := a.latestWireApplicabilityPoolAudits()
+	if seq2 != 2 || len(pools2) != 1 || pools2[0].Audit.Evaluated != 5 {
+		t.Fatalf("expected snapshot=2 with 1 pool Evaluated=5, got seq=%d pools=%+v", seq2, pools2)
+	}
+
+	// A stale late write from snapshot 1 must NOT overwrite snapshot 2.
+	a.recordWireApplicabilityAudit(1, "standard/legacy/4096B", &memsrc.WireApplicabilityAudit{Evaluated: 999, Attached: 999})
+	seqAfter, poolsAfter := a.latestWireApplicabilityPoolAudits()
+	if seqAfter != 2 || len(poolsAfter) != 1 || poolsAfter[0].Audit.Evaluated != 5 {
+		t.Fatalf("stale snapshot=1 write clobbered snapshot=2: seq=%d pools=%+v", seqAfter, poolsAfter)
 	}
 }

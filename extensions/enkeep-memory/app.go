@@ -54,8 +54,8 @@ type app struct {
 	source       kbsrc.Source // tests can inject a source before init; production uses the hub
 	hubAPI       hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
 	hubLoc        *time.Location
-	hubCaps       atomic.Pointer[[]string]                      // immutable snapshot of hub capabilities reported at initialize
-	wireAudit     atomic.Pointer[memsrc.WireApplicabilityAudit] // latest snapshot-scoped wire applicability audit
+	hubCaps       atomic.Pointer[[]string]        // immutable snapshot of hub capabilities reported at initialize
+	wireAudit     atomic.Pointer[wireAuditBoard]  // latest snapshot-scoped per-pool wire applicability audits
 	wireReader    memsrc.WireEntriesReader                      // immutable after construction; nil in production (defaults to exitline.ReadingFromEntriesResolved)
 	wireReaderKey string                                        // immutable after construction; optional cache key paired with wireReader in tests
 	rt            string                                        // the assistant's runtime, cached (page_v4.go)

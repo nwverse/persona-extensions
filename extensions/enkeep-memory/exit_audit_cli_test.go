@@ -372,3 +372,98 @@ func TestExitAuditWireApplicabilitySharedBoundaryAndHardCheck(t *testing.T) {
 		t.Fatalf("exitAuditCmd must return ErrExitAuditFailed on wire fold violation, got %v", err)
 	}
 }
+
+// TestExitAuditWireHubCapsAssumptionFlag verifies -wire-hub-caps parsing,
+// reporting of wire_assumptions in the audit JSON, and switching HubReincluded
+// behavior (triggering exclusion_not_expressible omission when reincluded is absent).
+func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := synthImportMainEntry("synth-garden")
+	e.Origin = entry.SelfReport
+	e.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+	e.Text = "Water the sunlit terracotta herbs before breakfast."
+	st.S.Entries[e.ID] = e
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	evs := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-05T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-garden",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Space: "botanical"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-excl", Day: "2026-12-05", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityHereToo,
+			Group:     "synth-garden",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Space: "botanical", Project: "orchard-alpha"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-reinc", Day: "2026-12-06", N: 1},
+		}),
+	}
+	if _, _, err := store.AppendApplicabilityCorrections(dir, evs); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Default assumes both capabilities (HubReincluded=true): entry attaches.
+	repBoth, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repBoth.WireAssumptions == nil || !repBoth.WireAssumptions.HubReincluded ||
+		!slices.Equal(repBoth.WireAssumptions.HubCapabilities, []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}) {
+		t.Fatalf("default WireAssumptions = %+v, want both caps + HubReincluded=true", repBoth.WireAssumptions)
+	}
+	if repBoth.WireAudit == nil || repBoth.WireAudit.NoSend != 0 || repBoth.WireAudit.Attached != 1 {
+		t.Fatalf("both caps WireAudit = %+v, want Attached=1 NoSend=0", repBoth.WireAudit)
+	}
+
+	// 2. memory_applicability ONLY (HubReincluded=false): exclusion_not_expressible omits whole entry.
+	repAppOnly, err := runExitAudit(exitAuditOpts{
+		State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes,
+		WireHubCaps: memsrc.HubCapMemoryApplicability,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repAppOnly.WireAssumptions == nil || repAppOnly.WireAssumptions.HubReincluded ||
+		!slices.Equal(repAppOnly.WireAssumptions.HubCapabilities, []string{memsrc.HubCapMemoryApplicability}) {
+		t.Fatalf("app-only WireAssumptions = %+v", repAppOnly.WireAssumptions)
+	}
+	if repAppOnly.WireAudit == nil || repAppOnly.WireAudit.NoSend != 1 ||
+		repAppOnly.WireAudit.NoSendReasons[memsrc.WireNoSendExclusionNotExpressible] != 1 {
+		t.Fatalf("app-only WireAudit = %+v, want NoSend=1 exclusion_not_expressible=1", repAppOnly.WireAudit)
+	}
+
+	// 3. none: assumes no wire applicability capability -> WireAudit is nil, assumptions record [].
+	repNone, err := runExitAudit(exitAuditOpts{
+		State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes,
+		WireHubCaps: "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repNone.WireAssumptions == nil || repNone.WireAssumptions.HubReincluded || len(repNone.WireAssumptions.HubCapabilities) != 0 {
+		t.Fatalf("none WireAssumptions = %+v, want empty caps", repNone.WireAssumptions)
+	}
+	if repNone.WireAudit != nil {
+		t.Fatalf("none WireAudit must be nil, got %+v", repNone.WireAudit)
+	}
+
+	// 4. Unknown capability token fails loudly.
+	if _, err := runExitAudit(exitAuditOpts{
+		State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes,
+		WireHubCaps: "bogus_cap",
+	}); err == nil || !strings.Contains(err.Error(), "-wire-hub-caps") {
+		t.Fatalf("expected -wire-hub-caps error for unknown cap, got %v", err)
+	}
+}

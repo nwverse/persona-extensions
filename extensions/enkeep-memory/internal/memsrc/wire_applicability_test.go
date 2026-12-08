@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -724,7 +725,7 @@ func TestValidateAndDegradeEveryHubRuleBound(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var audit WireApplicabilityAudit
-			gotWhere, gotWho, gotWhen, noSend, degraded := applyWireBoundaryGuard("e-bound-"+tc.name, tc.where, tc.who, tc.when, nil, false, &audit)
+			gotWhere, gotWho, gotWhen, noSend, degraded := applyWireBoundaryGuard("e-bound-"+tc.name, tc.where, tc.who, tc.when, nil, nil, &audit)
 			if noSend {
 				t.Fatalf("unexpected noSend=true for %s (audit=%+v)", tc.name, audit)
 			}
@@ -1624,6 +1625,89 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 	if audit.NoBacking != 1 || audit.Attached != 1 {
 		t.Errorf("W2 audit = %+v, want NoBacking=1 Attached=1", audit)
 	}
+
+	// Snapshot caching: multiple paginated and repeated requests on the same
+	// snapshot + W2Surface must build wirePoolState ONCE (zero per-request rebuild),
+	// and must rebuild cleanly when the snapshot changes.
+	eExtra := synthWireEntry(
+		"e-w2-orchard-2",
+		"Mulch raspberry canes with oak leaves in November",
+		entry.ScopeProject, "orchard-alpha",
+		[]entry.Evidence{{
+			Source:    entry.SrcAgent,
+			Ref:       "agent/orchard-alpha-w2-2",
+			Day:       "2026-08-11",
+			Workspace: "orchard-alpha",
+			Space:     "botanical",
+		}},
+	)
+	stMulti := &store.State{Entries: map[string]*entry.Entry{eBacked.ID: eBacked, eExtra.ID: eExtra}}
+	var readerCalls atomic.Int64
+	countingReader := func(src *exitline.ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
+		readerCalls.Add(1)
+		return testReadyWireReader()(src, id, entries, base)
+	}
+	after := ""
+	pages := 0
+	for {
+		resPage, countsPage, err := HubPageWith(stMulti, nil, nil, Params{
+			Contribution:      "memory",
+			Limit:             1,
+			After:             after,
+			AsOfDay:           now,
+			W2:                w2,
+			WireApplicability: true,
+			WireReader:        countingReader,
+			WireReaderKey:     "w2-cache-count",
+		})
+		if err != nil {
+			t.Fatalf("W2 page %d: %v", pages, err)
+		}
+		pages++
+		if countsPage.WireAudit == nil || countsPage.WireAudit.Evaluated != 2 || countsPage.WireAudit.Attached != 2 || countsPage.WireAudit.NoBacking != 1 {
+			t.Fatalf("W2 page %d audit = %+v, want Evaluated=2 Attached=2 NoBacking=1", pages, countsPage.WireAudit)
+		}
+		if !resPage.HasMore {
+			break
+		}
+		after = resPage.After
+	}
+	if pages != 3 {
+		t.Fatalf("W2 pages = %d, want 3 (1 selfcard + 2 backed)", pages)
+	}
+	// Repeat read of page 1 on the same snapshot must hit cache with zero extra reader calls.
+	if _, _, err := HubPageWith(stMulti, nil, nil, Params{
+		Contribution:      "memory",
+		Limit:             1,
+		AsOfDay:           now,
+		W2:                w2,
+		WireApplicability: true,
+		WireReader:        countingReader,
+		WireReaderKey:     "w2-cache-count",
+	}); err != nil {
+		t.Fatalf("W2 repeat page 1: %v", err)
+	}
+	if got := readerCalls.Load(); got != 2 {
+		t.Fatalf("W2 wire state rebuilt across requests: readerCalls = %d, want 2 (1 per unique backed item)", got)
+	}
+	// Switching to a new snapshot rebuilds once for the new snapshot.
+	stNext := &store.State{Entries: map[string]*entry.Entry{eBacked.ID: eBacked}}
+	if _, countsNext, err := HubPageWith(stNext, nil, nil, Params{
+		Contribution:      "memory",
+		Limit:             50,
+		AsOfDay:           now,
+		W2:                w2,
+		WireApplicability: true,
+		WireReader:        countingReader,
+		WireReaderKey:     "w2-cache-count",
+	}); err != nil {
+		t.Fatalf("W2 new snapshot: %v", err)
+	} else if countsNext.WireAudit == nil || countsNext.WireAudit.Evaluated != 1 {
+		t.Fatalf("W2 new snapshot audit = %+v, want Evaluated=1", countsNext.WireAudit)
+	}
+	if got := readerCalls.Load(); got != 3 {
+		t.Fatalf("W2 new snapshot readerCalls = %d, want 3 (+1 for new snapshot)", got)
+	}
 }
 
 func TestWireApplicabilityAuditCloneAndMerge(t *testing.T) {
@@ -2356,6 +2440,100 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 		if audit.NoSend != 1 || !reflect.DeepEqual(audit.NoSendIDs, []string{"e-bad-end-date"}) ||
 			audit.NoSendReasons[WireNoSendEndDateInvalid] != 1 {
 			t.Fatalf("unexpected audit for invalid end date: %+v", audit)
+		}
+	})
+
+	// 8. User-grade actor exclusion (actor_exclusion_not_expressible) routes through
+	// the single resolveWireWhereIssue disposal function and omits the whole entry
+	// (ID only, never text); reading-grade actor exclusion still emits and counts in Inexact.
+	t.Run("actor_exclusion_not_expressible_omits_whole_entry_and_reading_grade_emits", func(t *testing.T) {
+		eUserActor := makeGlobal("e-actor-user-excl", "Store brass watering nozzles inside the wooden cabinet")
+		eReadingActor := makeGlobal("e-actor-reading-excl", "Sweep dried thyme stems off the potting table")
+		csMap := map[string][]settle.ClaimsCorrection{
+			eUserActor.ID: {{
+				Event: settle.ApplicabilityCorrection{
+					ID:         "corr-actor-user",
+					At:         "2026-08-05",
+					Type:       settle.ApplicabilityNotHere,
+					Dimension:  settle.CorrectionDimensionActor,
+					Actor:      settle.ActorBackground,
+					DirectUser: true,
+				},
+			}},
+			eReadingActor.ID: {{
+				Event: settle.ApplicabilityCorrection{
+					ID:        "corr-actor-reading",
+					At:        "2026-08-05",
+					Type:      settle.ApplicabilityNotHere,
+					Dimension: settle.CorrectionDimensionActor,
+					Actor:     settle.ActorBackground,
+				},
+				Reading: true,
+			}},
+		}
+		st := &store.State{Entries: map[string]*entry.Entry{
+			eUserActor.ID:    eUserActor,
+			eReadingActor.ID: eReadingActor,
+		}}
+		var audit WireApplicabilityAudit
+		res, _, err := HubPageWith(st, nil, nil, Params{
+			Contribution:      "memory",
+			Limit:             50,
+			AsOfDay:           now,
+			WireApplicability: true,
+			WireHubReincluded: true,
+			WireReader:        testPerEntryWireReader(csMap),
+			WireAudit:         &audit,
+		})
+		if err != nil {
+			t.Fatalf("HubPageWith actor exclusion: %v", err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].ID != eReadingActor.ID {
+			t.Fatalf("expected only reading-grade entry %s on page, got %+v", eReadingActor.ID, res.Entries)
+		}
+		if audit.NoSend != 1 || audit.Attached != 1 ||
+			!reflect.DeepEqual(audit.NoSendIDs, []string{eUserActor.ID}) ||
+			audit.NoSendReasons[WireNoSendActorExclusionNotExpressible] != 1 ||
+			audit.Inexact[settle.FoldInexactActorExclusion] != 1 ||
+			audit.Inexact[settle.FoldInexactReadingActor] != 1 {
+			t.Fatalf("unexpected actor exclusion audit: %+v", audit)
+		}
+		rawAudit, _ := json.Marshal(audit)
+		if strings.Contains(string(rawAudit), "brass watering nozzles") {
+			t.Fatalf("audit JSON must never include omitted entry text: %s", string(rawAudit))
+		}
+	})
+
+	// 9. Portrait dimension backing slice is NOT allocated when wireBacking is false.
+	t.Run("portrait_dim_backing_gated_behind_wire_backing", func(t *testing.T) {
+		pv := []*entry.PortraitExportView{{
+			GeneratedAt: "2026-08-14T10:00:00Z",
+			Claims: []entry.PortraitExportClaim{{
+				ID:          "pc-gate-01",
+				Dimension:   entry.PortraitDimThinkingDecision,
+				Text:        "Checks cellar humidity before stacking crates",
+				Status:      entry.PortraitStatusConfirmed,
+				EvidenceIDs: []string{"e-backing-1"},
+				UpdatedAt:   "2026-08-10",
+			}},
+		}}
+		offItems := portraitPoolItemsWithUnified(&store.State{}, pv, nil, map[string]bool{}, false, exitline.Options{}, false)
+		onItems := portraitPoolItemsWithUnified(&store.State{}, pv, nil, map[string]bool{}, false, exitline.Options{}, true)
+		findDim := func(items []item) (item, bool) {
+			for _, it := range items {
+				if it.id() == "portrait:"+entry.PortraitDimThinkingDecision {
+					return it, true
+				}
+			}
+			return item{}, false
+		}
+		offDim, ok := findDim(offItems)
+		if !ok || offDim.backingIDs != nil {
+			t.Fatalf("wireBacking=false must leave portrait dim backingIDs nil, got ok=%v backing=%v", ok, offDim.backingIDs)
+		}
+		onDim, ok := findDim(onItems)
+		if !ok || !reflect.DeepEqual(onDim.backingIDs, []string{"e-backing-1"}) {
+			t.Fatalf("wireBacking=true must populate portrait dim backingIDs, got ok=%v backing=%v", ok, onDim.backingIDs)
 		}
 	})
 }

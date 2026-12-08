@@ -82,6 +82,10 @@ const (
 	// example, an exclusion with a reopened descendant when the Hub lacks the
 	// memory_applicability_reincluded capability).
 	WireNoSendExclusionNotExpressible = settle.FoldInexactExclusionDrop
+	// WireNoSendActorExclusionNotExpressible marks an entry omitted whole because
+	// folding dropped a user-grade actor exclusion that the Hub wire contract
+	// cannot express.
+	WireNoSendActorExclusionNotExpressible = settle.FoldInexactActorExclusion
 	// WireNoSendEndDateUnderflow marks an entry omitted whole because subtracting
 	// one calendar day from its exclusive end date underflows before 0001-01-01.
 	WireNoSendEndDateUnderflow = "end_date_underflow"
@@ -697,10 +701,16 @@ func finalizeFoldedWire(id string, w settle.WireApplicability, opts WireFoldOpti
 		}
 		extraWhereReasons = append(extraWhereReasons, WireDegradeSystemMapping)
 	}
-	hasDroppedExclusion := slices.Contains(w.Inexact, settle.FoldInexactExclusionDrop)
+	var droppedExclusionReasons []string
+	if slices.Contains(w.Inexact, settle.FoldInexactExclusionDrop) {
+		droppedExclusionReasons = append(droppedExclusionReasons, WireNoSendExclusionNotExpressible)
+	}
+	if slices.Contains(w.Inexact, settle.FoldInexactActorExclusion) {
+		droppedExclusionReasons = append(droppedExclusionReasons, WireNoSendActorExclusionNotExpressible)
+	}
 
 	var guardNoSend, degraded bool
-	where, who, when, guardNoSend, degraded = applyWireBoundaryGuard(id, where, who, when, extraWhereReasons, hasDroppedExclusion, audit)
+	where, who, when, guardNoSend, degraded = applyWireBoundaryGuard(id, where, who, when, extraWhereReasons, droppedExclusionReasons, audit)
 	if guardNoSend {
 		return WireFoldResult{
 			NoSend: true,
@@ -724,21 +734,22 @@ func finalizeFoldedWire(id string, w settle.WireApplicability, opts WireFoldOpti
 }
 
 // resolveWireWhereIssue is the single wire-boundary disposal function for all
-// where-dimension failures (Hub bounds/ID validation, places or reincluded over
-// 32, system-mapping mismatch, non-expressible dropped exclusions, and future
+// where-dimension failures and non-expressible dropped exclusions (Hub bounds
+// or ID validation, places or reincluded over 32, system-mapping mismatch,
+// dropped place exclusions, dropped user-grade actor exclusions, and future
 // node-ID alignment failures).
 //
 // If the entry carries active exclusions (len(where.Excluded) > 0) or folding
-// dropped a non-expressible exclusion (hasDroppedExclusion), the whole entry is
-// omitted (noSend=true) with reason counts and omitted entry ID recorded so
-// exclusions are never silently widened. Only entries without active or dropped
-// exclusions degrade where to explicit {"mode":"unstated"}.
-func resolveWireWhereIssue(entryID string, where *settle.WireWhere, reasons []string, hasDroppedExclusion bool, audit *WireApplicabilityAudit) (*settle.WireWhere, bool, bool) {
-	if len(reasons) == 0 && !hasDroppedExclusion {
+// dropped a non-expressible exclusion (len(droppedExclusionReasons) > 0), the
+// whole entry is omitted (noSend=true) with reason counts and omitted entry ID
+// recorded so exclusions are never silently widened. Only entries without active
+// or dropped exclusions degrade where to explicit {"mode":"unstated"}.
+func resolveWireWhereIssue(entryID string, where *settle.WireWhere, reasons []string, droppedExclusionReasons []string, audit *WireApplicabilityAudit) (*settle.WireWhere, bool, bool) {
+	if len(reasons) == 0 && len(droppedExclusionReasons) == 0 {
 		return where, false, false
 	}
 	hasActiveExclusion := where != nil && len(where.Excluded) > 0
-	if hasActiveExclusion || hasDroppedExclusion {
+	if hasActiveExclusion || len(droppedExclusionReasons) > 0 {
 		if audit != nil {
 			over32 := where != nil && len(where.Excluded) > wirePlacesMax
 			var noSendReasons []string
@@ -746,8 +757,10 @@ func resolveWireWhereIssue(entryID string, where *settle.WireWhere, reasons []st
 				audit.recordUserExclusionsOver32(entryID)
 				noSendReasons = append(noSendReasons, WireNoSendUserExclusionsOver32)
 			}
-			if hasDroppedExclusion {
-				noSendReasons = append(noSendReasons, WireNoSendExclusionNotExpressible)
+			for _, r := range droppedExclusionReasons {
+				if r != "" && !slices.Contains(noSendReasons, r) {
+					noSendReasons = append(noSendReasons, r)
+				}
 			}
 			if len(reasons) > 0 && !over32 {
 				noSendReasons = append(noSendReasons, WireNoSendExcludedWhereBounds)
@@ -768,9 +781,10 @@ func resolveWireWhereIssue(entryID string, where *settle.WireWhere, reasons []st
 }
 
 // applyWireBoundaryGuard runs the Hub applicability validator and dispatches
-// all where-dimension issues through resolveWireWhereIssue. Failing who or when
-// dimensions are degraded independently to explicit mode "unstated".
-func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, extraWhereReasons []string, hasDroppedExclusion bool, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool, bool) {
+// all where-dimension issues and dropped-exclusion checks through
+// resolveWireWhereIssue. Failing who or when dimensions are degraded
+// independently to explicit mode "unstated".
+func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, extraWhereReasons []string, droppedExclusionReasons []string, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool, bool) {
 	whereReasons, whoReasons, whenReasons := ValidateWireTripleForHub(where, who, when)
 	for _, r := range extraWhereReasons {
 		if r != "" && !slices.Contains(whereReasons, r) {
@@ -778,7 +792,7 @@ func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle
 		}
 	}
 	var whereNoSend, whereDegraded bool
-	where, whereNoSend, whereDegraded = resolveWireWhereIssue(entryID, where, whereReasons, hasDroppedExclusion, audit)
+	where, whereNoSend, whereDegraded = resolveWireWhereIssue(entryID, where, whereReasons, droppedExclusionReasons, audit)
 	if whereNoSend {
 		return nil, nil, nil, true, false
 	}
@@ -873,6 +887,86 @@ type wirePoolAttached struct {
 type wirePoolState struct {
 	byID  map[string]wirePoolAttached
 	audit WireApplicabilityAudit
+}
+
+type w2WireCacheKey struct {
+	w2Hash     [16]byte
+	wireAppKey string
+}
+
+type w2WireCacheEntry struct {
+	key   w2WireCacheKey
+	state *wirePoolState
+}
+
+func w2SurfaceFingerprint(w2 *W2Surface) [16]byte {
+	h := fnv.New128a()
+	if w2 != nil {
+		hashString(h, w2.AsOf)
+		hashInt(h, len(w2.Entries))
+		for i := range w2.Entries {
+			hashString(h, w2.Entries[i].ID)
+		}
+	}
+	var out [16]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func (v *poolRoomView) lookupW2WireState(ck w2WireCacheKey) (*wirePoolState, bool) {
+	if v == nil {
+		return nil, false
+	}
+	p := v.w2WireCache.Load()
+	if p == nil {
+		return nil, false
+	}
+	for i := range *p {
+		if (*p)[i].key == ck {
+			return (*p)[i].state, true
+		}
+	}
+	return nil, false
+}
+
+func (v *poolRoomView) getOrBuildW2WireState(ck w2WireCacheKey, build func() *wirePoolState) *wirePoolState {
+	if v == nil {
+		return build()
+	}
+	if ws, ok := v.lookupW2WireState(ck); ok {
+		return ws
+	}
+	return v.w2WireSF.Do(ck, func() *wirePoolState {
+		if ws, ok := v.lookupW2WireState(ck); ok {
+			return ws
+		}
+		ws := build()
+		for {
+			curPtr := v.w2WireCache.Load()
+			var cur []w2WireCacheEntry
+			if curPtr != nil {
+				cur = *curPtr
+				for i := range cur {
+					if cur[i].key == ck {
+						return cur[i].state
+					}
+				}
+			}
+			var next []w2WireCacheEntry
+			if len(cur) >= maxPoolCache {
+				next = make([]w2WireCacheEntry, len(cur))
+				copy(next, cur[1:])
+				next[len(next)-1] = w2WireCacheEntry{key: ck, state: ws}
+			} else {
+				next = make([]w2WireCacheEntry, len(cur)+1)
+				copy(next, cur)
+				next[len(cur)] = w2WireCacheEntry{key: ck, state: ws}
+			}
+			if v.w2WireCache.CompareAndSwap(curPtr, &next) {
+				return ws
+			}
+		}
+	})
 }
 
 func evalWirePoolItem(st *store.State, id string, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, byID map[string]wirePoolAttached, audit *WireApplicabilityAudit) {

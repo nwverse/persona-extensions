@@ -75,11 +75,21 @@ type Input struct {
 	// NotSeen names what the exits take into account that this audit does
 	// not see, reported as given.
 	NotSeen []string
+	// WireAssumptions records the Hub capabilities assumed when recomputing
+	// wire applicability offline, nil when not provided.
+	WireAssumptions *WireAssumptions
 	// WireAudit carries the snapshot-scoped wire applicability omission,
 	// degradation, and fold violation counts recomputed through the shared
 	// memsrc wire boundary, nil when omitted. Any non-zero fold violation
 	// count fails CheckWireFoldViolation.
 	WireAudit *memsrc.WireApplicabilityAudit
+}
+
+// WireAssumptions records which Hub handshake capabilities the offline
+// wire-boundary audit assumed.
+type WireAssumptions struct {
+	HubCapabilities []string `json:"hub_capabilities"`
+	HubReincluded   bool     `json:"hub_reincluded"`
 }
 
 // Skipped is an exit that was not read, and why.
@@ -144,6 +154,9 @@ type Report struct {
 	// caller had none.
 	LineStatsProvided bool                 `json:"line_stats_provided"`
 	LineStats         *exitline.AuditStats `json:"line_stats"`
+	// WireAssumptions states the Hub capabilities assumed during offline wire
+	// boundary evaluation (omitted when not evaluated).
+	WireAssumptions *WireAssumptions `json:"wire_assumptions,omitempty"`
 	// WireAudit holds the wire applicability omission, degradation, and fold
 	// self-check violation counts when recomputed offline.
 	WireAudit *memsrc.WireApplicabilityAudit `json:"wire_applicability,omitempty"`
@@ -166,6 +179,14 @@ func Run(in Input) Report {
 		PerTurn:           in.PerTurn,
 		Skipped:           append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
 		NotSeen:           append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
+	}
+	if in.WireAssumptions != nil {
+		caps := make([]string, len(in.WireAssumptions.HubCapabilities))
+		copy(caps, in.WireAssumptions.HubCapabilities)
+		rep.WireAssumptions = &WireAssumptions{
+			HubCapabilities: caps,
+			HubReincluded:   in.WireAssumptions.HubReincluded,
+		}
 	}
 	if in.WireAudit != nil {
 		cp := in.WireAudit.Clone()
