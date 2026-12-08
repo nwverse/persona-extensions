@@ -7,7 +7,7 @@
       "facet": "interaction",
       "grain": "class",
       "type": "collaboration",
-      "text": "Synthetic legacy rule: keep progress reports concise and evidence-first.",
+      "text": "Synthetic legacy rule: label the seed trays before the first frost.",
       "status": "stable",
       "first": "2026-11-10",
       "last": "2026-11-20",
@@ -20,7 +20,7 @@
         "kind": "rule",
         "confirmed": "2026-11-10",
         "imported": "2026-11-30T00:00:00Z",
-        "text": "Synthetic legacy rule: keep progress reports concise and evidence-first."
+        "text": "Synthetic legacy rule: label the seed trays before the first frost."
       },
       "scopes": [
         { "kind": "global" }

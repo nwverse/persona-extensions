@@ -14,9 +14,9 @@ const synthMixedContextAnswer = `{
   "observations": [
     {
       "facet": "persona", "type": "education",
-      "text": "The synthetic owner has a degree in engineering from a synthetic college.",
-      "kind": "state", "vt": {"f": "2010", "p": "year", "b": "event"}, "ctx": "real",
-      "evidence": [{"n": 1, "quote": "I have a degree in engineering.", "speaker": "Me"}]
+      "text": "The synthetic owner has a degree in Synthetic Studies from a synthetic college.",
+      "kind": "state", "vt": {"f": "1904", "p": "year", "b": "event"}, "ctx": "real",
+      "evidence": [{"n": 1, "quote": "I have a degree in Synthetic Studies.", "speaker": "Me"}]
     },
     {
       "facet": "persona", "type": "education",
@@ -55,7 +55,7 @@ func TestProjectUnitStampsEraAndFiltersNonReal(t *testing.T) {
 	if len(e.Evidence) != 1 || e.Evidence[0].Era != entry.EraHistory {
 		t.Fatalf("every projected evidence row must be era=history: %+v", e.Evidence)
 	}
-	if e.Kind != entry.KindState || e.Vt == nil || e.Vt.F != "2010" {
+	if e.Kind != entry.KindState || e.Vt == nil || e.Vt.F != "1904" {
 		t.Fatalf("v2 envelope not projected: kind=%q vt=%+v", e.Kind, e.Vt)
 	}
 	// Deterministic id across replays.
@@ -84,12 +84,12 @@ func TestResolveHistorySlotGuardsAndMapping(t *testing.T) {
 		t.Error("tools facet must not bind self core slots")
 	}
 	// Inferred readings are excluded.
-	inferred := &entry.Entry{Facet: entry.Persona, Inferred: true, Text: "has a degree in engineering"}
+	inferred := &entry.Entry{Facet: entry.Persona, Inferred: true, Text: "has a degree in Synthetic Studies"}
 	if _, _, ok := resolveHistorySlot(inferred); ok {
 		t.Error("inferred entries must not bind core slots via weak cues")
 	}
 	// Stable education slot.
-	edu := &entry.Entry{Facet: entry.Persona, Type: "education", Text: "has a degree in engineering"}
+	edu := &entry.Entry{Facet: entry.Persona, Type: "education", Text: "has a degree in Synthetic Studies"}
 	slot, spec, ok := resolveHistorySlot(edu)
 	if !ok || slot != "self|edu.highest" || spec.Stability != "stable" {
 		t.Fatalf("edu resolution = %q %+v ok=%v", slot, spec, ok)
@@ -114,12 +114,12 @@ func TestSettleProjectionI8AgainstPopulation(t *testing.T) {
 	answer := `{
       "observations": [
         {"facet":"world","type":"career.level",
-         "text":"In 2015 the synthetic owner held job level synth-level-h.",
-         "kind":"state","vt":{"f":"2015","p":"year","b":"event"},"ctx":"real",
-         "evidence":[{"n":1,"quote":"I was synth-level-h in 2015.","speaker":"Me"}]}
+         "text":"In 1906 the synthetic owner held job level synth-level-h.",
+         "kind":"state","vt":{"f":"1906","p":"year","b":"event"},"ctx":"real",
+         "evidence":[{"n":1,"quote":"I was synth-level-h in 1906.","speaker":"Me"}]}
       ]
     }`
-	item := QueueItem{Chat: "synth-chat", Day: "2015-06-01", Fingerprint: "fp"}
+	item := QueueItem{Chat: "synth-chat", Day: "1906-06-01", Fingerprint: "fp"}
 	p, err := ProjectUnit(item, answer, "2026-12-05T00:00:00Z")
 	if err != nil {
 		t.Fatal(err)

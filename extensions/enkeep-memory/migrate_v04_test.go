@@ -416,10 +416,10 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 			},
 			"j-t1-princ": {
 				ID: "j-t1-princ", Facet: entry.Judgement, Grain: entry.Class,
-				Text: "新方案先做小样本实证验证，再决定是否放大投入", Situation: "方案评估", Choice: "先小样本验证",
+				Text: "新品种先在一小块地里试种，再决定是否整片换种", Situation: "换种评估", Choice: "先小块地试种",
 				Origin: entry.Behavior, Status: entry.Stable, First: "2026-11-01", Last: today, Count: 5,
-				Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting, Principle: "先小样本实证再放大"},
-				Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "ask/1", Day: today, Who: entry.WhoSelf, Quote: "先小样本试试"}},
+				Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting, Principle: "先小块试种再整片换"},
+				Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "ask/1", Day: today, Who: entry.WhoSelf, Quote: "先种小块试试"}},
 			},
 			"s6-note": {
 				ID: "s6-note", Facet: entry.Interaction, Grain: entry.Action,

@@ -124,8 +124,8 @@ func TestStandingTagsShort(t *testing.T) {
 			t.Errorf("tag %q is %d bytes, want 5", tag, len(tag))
 		}
 	}
-	for _, s := range []string{"[原]先小样本验证", "【原则】先小样本验证", "【画像】先小样本验证", "[硬]先小样本验证"} {
-		if StripStandingTag(s) != "先小样本验证" {
+	for _, s := range []string{"[原]先小块地试种", "【原则】先小块地试种", "【画像】先小块地试种", "[硬]先小块地试种"} {
+		if StripStandingTag(s) != "先小块地试种" {
 			t.Errorf("StripStandingTag(%q) = %q", s, StripStandingTag(s))
 		}
 	}

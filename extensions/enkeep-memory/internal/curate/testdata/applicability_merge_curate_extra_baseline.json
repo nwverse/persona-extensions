@@ -249,9 +249,9 @@
       "id": "act-after",
       "grain": "action",
       "facet": "interaction",
-      "text": "Include concise status summary",
+      "text": "Label the tomato seedlings by row",
       "status": "candidate",
-      "parent": "i-1404f62ba4",
+      "parent": "i-c6ebcf61b3",
       "scopes": [
         {
           "kind": "project",
@@ -275,10 +275,10 @@
       }
     },
     {
-      "id": "i-1404f62ba4",
+      "id": "i-c6ebcf61b3",
       "grain": "class",
       "facet": "interaction",
-      "text": "Include concise status summary",
+      "text": "Label the tomato seedlings by row",
       "status": "candidate",
       "members": [
         "act-after"

@@ -103,11 +103,11 @@ func extraPortraitState() *store.State {
 			}},
 		}
 	}
-	a := mk("px-dup-a", "thinking", "Prefers checking primary sources before trusting a summary.", "", "2026-12-02", 5)
-	b := mk("px-dup-b", "thinking", "Prefers checking primary sources before trusting a summary.", "synth-work", "2026-12-01", 1)
-	c := mk("px-dup-c", "thinking", "Weighs reversibility first when choosing between options.", "synth-work", "2026-12-03", 4)
-	d := mk("px-dup-d", "thinking", "Weighs reversibility first when choosing between options.", "", "2026-11-30", 1)
-	g := mk("px-guard", "boundary", "Do not treat me as a people manager.", "synth-life", "2026-12-01", 2)
+	a := mk("px-dup-a", "thinking", "Checks the frost forecast before covering the seedlings.", "", "2026-12-02", 5)
+	b := mk("px-dup-b", "thinking", "Checks the frost forecast before covering the seedlings.", "synth-work", "2026-12-01", 1)
+	c := mk("px-dup-c", "thinking", "Weighs soil drainage first when choosing between raised beds.", "synth-work", "2026-12-03", 4)
+	d := mk("px-dup-d", "thinking", "Weighs soil drainage first when choosing between raised beds.", "", "2026-11-30", 1)
+	g := mk("px-guard", "boundary", "The library reading room opens at nine on weekday mornings.", "synth-life", "2026-12-01", 2)
 	g.GuardrailExempt = true
 	return &store.State{Entries: map[string]*entry.Entry{a.ID: a, b.ID: b, c.ID: c, d.ID: d, g.ID: g}}
 }
@@ -116,12 +116,12 @@ func extraPortraitLedger() []entry.ResidentLedgerItem {
 	return []entry.ResidentLedgerItem{
 		{
 			ID: "lgx-cog-1", Kind: entry.LedgerKindCognitivePattern, Status: entry.LedgerStatusActive,
-			Text:        "Thinks through the worst case before agreeing to a deadline.",
+			Text:        "Counts the seed packets twice before agreeing to a planting date.",
 			OriginSpace: "synth-work", EvidenceCount: 2, LastEvidenceAt: "2026-12-04",
 		},
 		{
 			ID: "lgx-guard-1", Kind: entry.LedgerKindGuardrail, Status: entry.LedgerStatusActive,
-			Text:            "Keep family logistics out of design reviews.",
+			Text:            "Baking pans stay on the lower pantry shelf beside the flour tins.",
 			GuardrailExempt: true, OriginSpace: "synth-life", EvidenceCount: 3, LastEvidenceAt: "2026-12-05",
 		},
 	}

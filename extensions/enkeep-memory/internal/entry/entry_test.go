@@ -60,21 +60,21 @@ func TestClassifyOpsRunbook(t *testing.T) {
 		e    *Entry
 	}{
 		{"nil", nil},
-		{"verify_first", &Entry{Facet: Interaction, Text: "下结论前先查原始证据，不要凭空猜测"}},
-		{"context_split", &Entry{Facet: Judgement, Text: "晴天直接在院子里晾被子，阴天先挪进阳光房"}},
+		{"verify_first", &Entry{Facet: Interaction, Text: "给盆栽换土前先看根系，不要直接拔出"}},
+		{"context_split", &Entry{Facet: Judgement, Text: "晴天直接在院子里晾被子，阴天先挪进玻璃棚"}},
 		{"concise_summary", &Entry{Facet: Interaction, Text: "整理菜谱卡片时先写一句主料，不要抄大段做法"}},
 		{"plain_language", &Entry{Facet: Interaction, Text: "用粗麻绳把番茄藤绑上竹竿，不要只绕一圈细线"}},
 		{"model_tier_principle", &Entry{Facet: Judgement, Text: "果酱装罐前先把玻璃瓶放进沸水里烫一遍"}},
 		{"world_fact_not_ops", &Entry{Facet: World, Text: "占位社区的 host-a 旁边有一家面包房"}},
 		{"people_not_ops", &Entry{Facet: People, Text: "同事负责维护 docker 镜像"}},
-		{"routine_export_methodology", &Entry{Facet: Interaction, Text: "需要的是例行方案，而不是一次性导出"}},
+		{"routine_export_methodology", &Entry{Facet: Interaction, Text: "要的是每季轮换的种植表，而不是一次性清单"}},
 		// v0.5 §2.5 tightened universal_contract cases (must NOT be misclassified as ops_runbook):
 		{"progress_reporting_general", &Entry{Facet: Interaction, Text: "占位示例：花园浇水的定时任务中定期查看水压，不让苗床积水"}},
 		{"authorized_execution_general", &Entry{Facet: Interaction, Text: "占位示例：果园采摘遇到能自行清理的落枝就顺手捡走再继续"}},
 		{"pr_review_goal_general", &Entry{Facet: Workflow, Text: "占位示例：审查合并 PR 时核对占位目标是否达成"}},
 		{"communication_guardrail", &Entry{Facet: Interaction, GuardrailExempt: true, Text: "面包房货架上的法棍按出炉时间从左往右摆放"}},
 		{"non_infra_object_scope", &Entry{Facet: Interaction, Scopes: []Scope{{Kind: ScopeObject, Name: "苗圃轮作"}}, Text: "苗圃每季轮换种植豆类和叶菜"}},
-		{"explicit_universal_contract", &Entry{Facet: Interaction, MemoryClass: ClassUniversalContract, Scopes: []Scope{{Kind: ScopeGlobal}}, Text: "结论必须基于一手核实，禁止猜测"}},
+		{"explicit_universal_contract", &Entry{Facet: Interaction, MemoryClass: ClassUniversalContract, Scopes: []Scope{{Kind: ScopeGlobal}}, Text: "苗床浇水必须先摸土壤湿度，禁止凭感觉"}},
 	}
 	for _, tc := range universalCases {
 		if ClassifyOpsRunbook(tc.e) {
@@ -88,7 +88,7 @@ func TestClassifyOpsRunbookLocalTerms(t *testing.T) {
 	t.Cleanup(func() { opsterms.Install(nil) })
 	text := &Entry{Facet: Interaction, Text: "check service-alpha queue before a release"}
 	scoped := &Entry{Facet: Interaction, Scopes: []Scope{{Kind: ScopeObject, Name: "lighthouse"}}, Text: "prefer the short alias"}
-	plain := &Entry{Facet: Interaction, Text: "summarize the conclusion before the details"}
+	plain := &Entry{Facet: Interaction, Text: "label the seed trays before the sowing"}
 	opsterms.Install(nil)
 	for _, e := range []*Entry{text, scoped, plain} {
 		if ClassifyOpsRunbook(e) {

@@ -129,11 +129,11 @@ func (m *extraBaselineModel) Complete(_ context.Context, r model.Request) (model
 		o := profileCoreOutput{}
 		if len(in.Items) > 0 {
 			o.Items = append(o.Items, profileCoreProposal{Kind: "identity",
-				Text: "Synthetic owner leads infrastructure work across teams", Members: []string{in.Items[0].ID}, Reason: "identity"})
+				Text: "Synthetic owner keeps the community orchard across seasons", Members: []string{in.Items[0].ID}, Reason: "identity"})
 		}
 		if len(in.Items) > 1 {
 			o.Items = append(o.Items, profileCoreProposal{Kind: "boundary",
-				Text: "Not a frontend specialist; do not frame answers that way", Members: []string{in.Items[1].ID}, Reason: "boundary"})
+				Text: "The potting shed stores seed trays rather than baking tins", Members: []string{in.Items[1].ID}, Reason: "boundary"})
 		}
 		out = o
 	case "overview_synth":
@@ -295,10 +295,10 @@ func extraBaselineWeeklyState() (*store.State, *State) {
 	ops.Count = 4
 	ops.Leverage = &entry.Leverage{Reach: entry.ReachProject, Horizon: entry.HorizonLasting}
 
-	pr1 := action("xp1", entry.Persona, "", entry.SrcAbout, "2026-11-10", "leads infrastructure work")
+	pr1 := action("xp1", entry.Persona, "", entry.SrcAbout, "2026-11-10", "keeps the community orchard")
 	pr1.Origin = entry.SelfReport
 	pr1.Type = "role"
-	pr2 := action("xp2", entry.Persona, "", entry.SrcAbout, "2026-11-10", "not a frontend specialist")
+	pr2 := action("xp2", entry.Persona, "", entry.SrcAbout, "2026-11-10", "stores seed trays on the potting shelf")
 	pr2.Origin = entry.SelfReport
 	pr2.Type = "boundary"
 

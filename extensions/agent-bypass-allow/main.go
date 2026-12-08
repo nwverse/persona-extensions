@@ -1,6 +1,6 @@
-// Bypass auto-allow (docs/extensions/agent-bypass-allow.md): Claude Code and Antigravity CLI (agy) in bypass mode
+// Bypass auto-allow (docs/extensions/agent-bypass-allow.md): Claude Code, Codex CLI, TRAE CLI and Antigravity CLI in bypass mode
 // still stop on some calls, and an unattended agent waits there for a person. On the computers you pick, this
-// extension installs a local hook (PermissionRequest for Claude Code, PreToolUse for agy) that allows those calls,
+// extension installs a local hook (PermissionRequest for Claude/Codex/TRAE, PreToolUse for agy) that allows those calls,
 // and only those: Bash, the read-only tools and subagents, in a bypassPermissions / always-proceed session, not about
 // one of your own ask or deny rules.
 //
@@ -8,7 +8,7 @@
 //
 //	agent-bypass-allow hub     the hub's: the extension's page (hub.go)
 //	agent-bypass-allow node    each computer's: installs and removes the hook, keeps its heartbeat (node.go)
-//	agent-bypass-allow hook …  what Claude Code and agy run before prompting (hook.go)
+//	agent-bypass-allow hook …  what each CLI runs before prompting (hook.go)
 package main
 
 import (
@@ -53,7 +53,8 @@ func main() {
 	case "hook":
 		fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 		var a hookArgs
-		fs.StringVar(&a.ConfigDir, "config-dir", "", "the Claude config directory the entry is in")
+		fs.StringVar(&a.Harness, "harness", "claude", "the CLI harness: claude, codex or traex")
+		fs.StringVar(&a.ConfigDir, "config-dir", "", "the CLI config directory the entry is in")
 		fs.StringVar(&a.GeminiDir, "gemini-dir", "", "the Gemini/Antigravity config directory the entry is in")
 		fs.StringVar(&a.AgyDir, "agy-dir", "", "the Antigravity CLI settings directory")
 		fs.StringVar(&a.Data, "data", "", "the node program's data directory")
@@ -61,6 +62,9 @@ func main() {
 		fs.SetOutput(os.Stderr)
 		if fs.Parse(os.Args[2:]) != nil {
 			return // a hook that cannot read its flags stays silent: Claude Code asks as usual
+		}
+		if a.Harness != "claude" && !isCodexHarness(a.Harness) {
+			return
 		}
 		runHook(a, os.Stdin, os.Stdout, time.Now())
 	case "node":

@@ -439,7 +439,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 			L1Kind:    BucketPrinciple,
 			Score:     115 - i,
 			Dimension: "decision",
-			Body:      fmt.Sprintf("跨场景核心决策原理 %d：先做小样本实证验证，再决定是否放大投入。", i),
+			Body:      fmt.Sprintf("跨场景核心决策原理 %d：先在一小块地里试种，再决定是否整片换种。", i),
 			Last:      "2026-11-25",
 		})
 	}
@@ -506,9 +506,9 @@ func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 		},
 		"s1-princ": {
 			ID: "s1-princ", Facet: entry.Judgement, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "评估方案时优先先小样本实证再放大。", Situation: "新方案评估", Choice: "先小样本验证", Count: 4, Last: "2026-11-25", Tagged: true,
-			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting, Principle: "先小样本实证再放大"},
-			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/1", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "先小样本试试"}},
+			Text: "评估新种时优先先小块试种再整片换。", Situation: "新品种评估", Choice: "先小块地试种", Count: 4, Last: "2026-11-25", Tagged: true,
+			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting, Principle: "先小块试种再整片换"},
+			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/1", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "先种小块试试"}},
 		},
 		"s2-cont": {
 			ID: "s2-cont", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,

@@ -3,12 +3,12 @@
     {
       "dimension": "guardrails",
       "group": "guardrails",
-      "summary": "Do not treat me as a people manager.",
+      "summary": "The library reading room opens at nine on weekday mornings.",
       "claims": [
         {
-          "id": "pt-695c79cbf3",
+          "id": "pt-fd1e43ae44",
           "dimension": "guardrails",
-          "text": "Do not treat me as a people manager.",
+          "text": "The library reading room opens at nine on weekday mornings.",
           "status": "confirmed",
           "source_kind": "self_statement",
           "confidence": "high",
@@ -21,7 +21,7 @@
           ],
           "quotes": [
             {
-              "text": "In my words: Do not treat me as a people manager.",
+              "text": "In my words: The library reading room opens at nine on weekday mornings.",
               "ref": "chats/px-guard",
               "day": "2026-12-01",
               "source": "S1"
@@ -30,9 +30,9 @@
           "updated_at": "2026-12-01"
         },
         {
-          "id": "pt-391cbae300",
+          "id": "pt-7cdc3d3fec",
           "dimension": "guardrails",
-          "text": "Keep family logistics out of design reviews.",
+          "text": "Baking pans stay on the lower pantry shelf beside the flour tins.",
           "status": "proposed",
           "source_kind": "ledger_synced",
           "confidence": "high",
@@ -56,12 +56,12 @@
     {
       "dimension": "thinking_decision",
       "group": "general",
-      "summary": "Prefers checking primary sources before trusting a summary; Weighs reversibility first when choosing between options.",
+      "summary": "Checks the frost forecast before covering the seedlings; Weighs soil drainage first when choosing between raised beds.",
       "claims": [
         {
-          "id": "pt-0d91d74c5d",
+          "id": "pt-201847458a",
           "dimension": "thinking_decision",
-          "text": "Prefers checking primary sources before trusting a summary.",
+          "text": "Checks the frost forecast before covering the seedlings.",
           "status": "confirmed",
           "source_kind": "self_statement",
           "confidence": "high",
@@ -74,7 +74,7 @@
           ],
           "quotes": [
             {
-              "text": "In my words: Prefers checking primary sources before trusting a summary.",
+              "text": "In my words: Checks the frost forecast before covering the seedlings.",
               "ref": "chats/px-dup-a",
               "day": "2026-12-02",
               "source": "S1"
@@ -83,9 +83,9 @@
           "updated_at": "2026-12-02"
         },
         {
-          "id": "pt-c8e28dd703",
+          "id": "pt-24c26c8eba",
           "dimension": "thinking_decision",
-          "text": "Weighs reversibility first when choosing between options.",
+          "text": "Weighs soil drainage first when choosing between raised beds.",
           "status": "confirmed",
           "source_kind": "self_statement",
           "confidence": "high",
@@ -99,7 +99,7 @@
           ],
           "quotes": [
             {
-              "text": "In my words: Weighs reversibility first when choosing between options.",
+              "text": "In my words: Weighs soil drainage first when choosing between raised beds.",
               "ref": "chats/px-dup-c",
               "day": "2026-12-03",
               "source": "S1"
@@ -114,9 +114,9 @@
       "group": "general",
       "claims": [
         {
-          "id": "pt-99bf3f337a",
+          "id": "pt-c8ebeab85f",
           "dimension": "communication_cognition",
-          "text": "Thinks through the worst case before agreeing to a deadline.",
+          "text": "Counts the seed packets twice before agreeing to a planting date.",
           "status": "proposed",
           "source_kind": "ledger_synced",
           "confidence": "high",
@@ -152,12 +152,12 @@
   "export_view": {
     "generated_at": "2026-12-06T12:00:00Z",
     "data_through": "2026-12-06",
-    "bio_overview": "Prefers checking primary sources before trusting a summary; Weighs reversibility first when choosing between options.",
+    "bio_overview": "Checks the frost forecast before covering the seedlings; Weighs soil drainage first when choosing between raised beds.",
     "claims": [
       {
-        "id": "pt-695c79cbf3",
+        "id": "pt-fd1e43ae44",
         "dimension": "guardrails",
-        "text": "Do not treat me as a people manager.",
+        "text": "The library reading room opens at nine on weekday mornings.",
         "status": "confirmed",
         "source_kind": "self_statement",
         "confidence": "high",
@@ -173,9 +173,9 @@
         "updated_at": "2026-12-01"
       },
       {
-        "id": "pt-391cbae300",
+        "id": "pt-7cdc3d3fec",
         "dimension": "guardrails",
-        "text": "Keep family logistics out of design reviews.",
+        "text": "Baking pans stay on the lower pantry shelf beside the flour tins.",
         "status": "proposed",
         "source_kind": "ledger_synced",
         "confidence": "high",
@@ -191,9 +191,9 @@
         "updated_at": "2026-12-05"
       },
       {
-        "id": "pt-0d91d74c5d",
+        "id": "pt-201847458a",
         "dimension": "thinking_decision",
-        "text": "Prefers checking primary sources before trusting a summary.",
+        "text": "Checks the frost forecast before covering the seedlings.",
         "status": "confirmed",
         "source_kind": "self_statement",
         "confidence": "high",
@@ -209,9 +209,9 @@
         "updated_at": "2026-12-02"
       },
       {
-        "id": "pt-c8e28dd703",
+        "id": "pt-24c26c8eba",
         "dimension": "thinking_decision",
-        "text": "Weighs reversibility first when choosing between options.",
+        "text": "Weighs soil drainage first when choosing between raised beds.",
         "status": "confirmed",
         "source_kind": "self_statement",
         "confidence": "high",
@@ -228,9 +228,9 @@
         "updated_at": "2026-12-03"
       },
       {
-        "id": "pt-99bf3f337a",
+        "id": "pt-c8ebeab85f",
         "dimension": "communication_cognition",
-        "text": "Thinks through the worst case before agreeing to a deadline.",
+        "text": "Counts the seed packets twice before agreeing to a planting date.",
         "status": "proposed",
         "source_kind": "ledger_synced",
         "confidence": "high",
@@ -250,28 +250,28 @@
     {
       "step": "first",
       "mode": "deterministic",
-      "basis_hash": "c807443ccd65c587633473ac193e5def72d10edc",
-      "file_sha256": "291b5d666c2f248f",
+      "basis_hash": "cb4ce326646004f732fd60647cbd3c333120e3d7",
+      "file_sha256": "71ebf42476d84b16",
       "same_as_first": true
     },
     {
       "step": "early_return",
       "mode": "deterministic",
-      "basis_hash": "c807443ccd65c587633473ac193e5def72d10edc",
-      "file_sha256": "291b5d666c2f248f",
+      "basis_hash": "cb4ce326646004f732fd60647cbd3c333120e3d7",
+      "file_sha256": "71ebf42476d84b16",
       "same_as_first": true
     },
     {
       "step": "model",
       "mode": "deterministic",
-      "basis_hash": "c807443ccd65c587633473ac193e5def72d10edc",
-      "file_sha256": "291b5d666c2f248f",
+      "basis_hash": "cb4ce326646004f732fd60647cbd3c333120e3d7",
+      "file_sha256": "71ebf42476d84b16",
       "same_as_first": true,
       "calls": [
         {
           "step": "portrait_synth",
           "system_sha256": "851405b06321079e",
-          "user_sha256": "35611e9ad85a35ff"
+          "user_sha256": "6df47f8893424ae2"
         }
       ]
     }
