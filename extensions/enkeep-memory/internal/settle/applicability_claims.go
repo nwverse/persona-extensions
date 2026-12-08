@@ -977,8 +977,9 @@ const (
 	// no structural wire limitation to account for it.
 	FoldViolationCiteMismatch = "fold_cite_mismatch_at_some_session"
 	// FoldViolationUserExclusions: the user-grade exclusions alone exceed the
-	// Hub's 32. They are never cut; the list is sent whole and the wiring
-	// decides (an unexpressible result, not a silent truncation).
+	// Hub's 32. They are never cut; foldForWire omits the entry (NoSend=true,
+	// wire blocks and sidecars cleared) and surfaces this violation for exit
+	// audit counting.
 	FoldViolationUserExclusions = "user_exclusions_over_32"
 )
 
@@ -1605,13 +1606,23 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 	// stays consistent with Where.Excluded and Where.Reincluded after any cap
 	// drops (no orphan reincluded nodes or dropped parents).
 	if len(reincluded) > 0 {
+		// Preserve each reincluded node's canonical WirePlace (including Name)
+		// from re so rebuilding from excl does not depend on excl sort order.
+		reByKey := make(map[string]WirePlace, len(reincluded))
+		for _, n := range reincluded {
+			reByKey[wirePlaceKey(n)] = n
+		}
 		keep := newWireNodeSet()
 		userReinc := map[string]bool{}
 		parentsOf := map[string]*wireNodeSet{}
 		for _, x := range excl {
 			for _, y := range belowOf[wirePlaceKey(x)] {
 				yk := wirePlaceKey(y.node)
-				keep.add(y.node, "")
+				node := y.node
+				if canon, ok := reByKey[yk]; ok {
+					node = canon
+				}
+				keep.add(node, "")
 				if y.user {
 					userReinc[yk] = true
 				}

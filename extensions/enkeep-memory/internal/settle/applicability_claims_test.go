@@ -2355,15 +2355,17 @@ func TestFoldSelfCheckTruncatedOver32StillCatchesUnrelatedCiteBugs(t *testing.T)
 		rows: []entry.ClaimCoord{{S: "S3", Cls: string(entry.SessionCodingAgent), Ro: "user"}},
 	})
 	rTask35 := ReadClaims(buildClaims(t, taskSpecs...), ClaimsContext{ID: "synth-tr-task"})
-	orig := wireUsedNodeFn
-	wireUsedNodeFn = func(p Place, mainRoots map[string]bool) (WirePlace, bool) {
-		if p.Task == "agents/synth-tr-task" {
-			return WirePlace{Kind: WirePlaceProject, ID: "project-aa", Name: "project-aa"}, true
+	wBadTask := func() WireApplicability {
+		orig := wireUsedNodeFn
+		wireUsedNodeFn = func(p Place, mainRoots map[string]bool) (WirePlace, bool) {
+			if p.Task == "agents/synth-tr-task" {
+				return WirePlace{Kind: WirePlaceProject, ID: "project-aa", Name: "project-aa"}, true
+			}
+			return orig(p, mainRoots)
 		}
-		return orig(p, mainRoots)
-	}
-	wBadTask := FoldForWire(rTask35, nil, now15, true)
-	wireUsedNodeFn = orig
+		defer func() { wireUsedNodeFn = orig }()
+		return FoldForWire(rTask35, nil, now15, true)
+	}()
 	if len(wBadTask.Where.Places) != 32 {
 		t.Fatalf("mangled task under >32 truncation expected 32 places, got %d", len(wBadTask.Where.Places))
 	}
@@ -2547,12 +2549,79 @@ func TestFoldSidecarMetadataAndWireJSONUnchanged(t *testing.T) {
 	if len(wSame.ReadingExcluded) != 0 {
 		t.Fatalf("wire node backed by user exclusion must not appear in ReadingExcluded: %+v", wSame.ReadingExcluded)
 	}
+
+	// 5. Combo: same wire node backed by both user and reading exclusions when
+	// total distinct exclusions exceed 32. The shared node ("project-z-shared")
+	// sorts after the pure reading exclusions so it would be cut first if
+	// misclassified as reading-grade; it must survive as user-grade while the
+	// finest pure reading node ("project-r02") is dropped.
+	var sameOver32 []ClaimsCorrection
+	for i := 1; i <= 30; i++ {
+		sameOver32 = append(sameOver32, ClaimsCorrection{Event: notHere(fmtID("su", i), fmtID("project-u", i))})
+	}
+	sameOver32 = append(sameOver32,
+		ClaimsCorrection{Event: placeEvent("su-shared", ApplicabilityNotHere, Place{System: SystemPersona, Space: "space-garden", Project: "project-z-shared"})},
+		ClaimsCorrection{Event: placeEvent("sr-shared", ApplicabilityNotHere, Place{System: SystemPersona, Space: "space-kitchen", Project: "project-z-shared"}), Reading: true},
+		ClaimsCorrection{Event: notHere("sr-01", "project-r01"), Reading: true},
+		ClaimsCorrection{Event: notHere("sr-02", "project-r02"), Reading: true},
+	)
+	wSameOver32 := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-sc-same32", Corrections: sameOver32}), sameOver32, now15, true)
+	foldNoViolation(t, "user+reading same node over 32", wSameOver32)
+	if wSameOver32.NoSend || len(wSameOver32.Where.Excluded) != 32 || !hasReason(wSameOver32.Inexact, FoldInexactTooManyExcluded) {
+		t.Fatalf("user+reading over 32: nosend=%v excluded=%d inexact=%v", wSameOver32.NoSend, len(wSameOver32.Where.Excluded), wSameOver32.Inexact)
+	}
+	sharedProjNode := WirePlace{Kind: WirePlaceProject, ID: "project-z-shared", Name: "project-z-shared"}
+	r01Node := WirePlace{Kind: WirePlaceProject, ID: "project-r01", Name: "project-r01"}
+	r02Node := WirePlace{Kind: WirePlaceProject, ID: "project-r02", Name: "project-r02"}
+	foundShared, foundR02 := false, false
+	for _, x := range wSameOver32.Where.Excluded {
+		if x == sharedProjNode {
+			foundShared = true
+		}
+		if x == r02Node {
+			foundR02 = true
+		}
+	}
+	if !foundShared || foundR02 {
+		t.Fatalf("shared user+reading node must survive over-32 cap and drop pure reading node instead: foundShared=%v foundR02=%v", foundShared, foundR02)
+	}
+	if !reflect.DeepEqual(wSameOver32.ReadingExcluded, []WirePlace{r01Node}) {
+		t.Fatalf("user+reading over 32 ReadingExcluded = %+v, want [%+v]", wSameOver32.ReadingExcluded, r01Node)
+	}
+	if WireMatch(wSameOver32, sessAt(Place{System: SystemPersona, Space: "space-garden", Project: "project-z-shared"}, ActorWorker, now15)) {
+		t.Fatal("wire must still exclude shared user+reading node under over-32 cap")
+	}
+
+	// 6. Case-differing reincluded nodes under two spaces whose sorted excl
+	// order reverses addExcl insertion order keep the Name from re consistently
+	// across Where.Reincluded and ReincludedParents.
+	caseCorr := []ClaimsCorrection{
+		{Event: placeEvent("u-ex-meadow", ApplicabilityNotHere, Place{System: SystemPersona, Space: "space-meadow"})},
+		{Event: placeEvent("u-re-mixed", ApplicabilityHereToo, Place{System: SystemPersona, Space: "space-meadow", Project: "Project-Mixed"})},
+		{Event: placeEvent("r-ex-garden", ApplicabilityNotHere, Place{System: SystemPersona, Space: "space-garden"}), Reading: true},
+		{Event: placeEvent("r-re-mixed", ApplicabilityHereToo, Place{System: SystemPersona, Space: "space-garden", Project: "project-mixed"}), Reading: true},
+	}
+	wCase := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-sc-case", Corrections: caseCorr}), caseCorr, now15, true)
+	foldNoViolation(t, "case-differing reincluded name", wCase)
+	mixedNode := WirePlace{Kind: WirePlaceProject, ID: "project-mixed", Name: "Project-Mixed"}
+	if !reflect.DeepEqual(wCase.Where.Reincluded, []WirePlace{mixedNode}) {
+		t.Fatalf("case-differing Where.Reincluded = %+v, want [%+v]", wCase.Where.Reincluded, mixedNode)
+	}
+	if len(wCase.ReadingReincluded) != 0 {
+		t.Fatalf("user-backed mixed reincluded node must not appear in ReadingReincluded: %+v", wCase.ReadingReincluded)
+	}
+	wantCaseParents := []WireReincludeParent{
+		{Node: mixedNode, Excluded: []WirePlace{gardenNode, meadowNode}},
+	}
+	if !reflect.DeepEqual(wCase.ReincludedParents, wantCaseParents) {
+		t.Fatalf("case-differing ReincludedParents = %+v, want %+v", wCase.ReincludedParents, wantCaseParents)
+	}
 }
 
-func TestClaimsMainSpaceExclusionKeepsDirectionSupervisorSession(t *testing.T) {
+func TestClaimsMainSpaceExclusionKeepsNonMainProjectSession(t *testing.T) {
 	c := buildClaims(t, obsSpec{
 		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
-		unit: "chats/synth-main-dir",
+		unit: "chats/synth-main-proj",
 		day:  "2026-12-01",
 		rows: []entry.ClaimCoord{mainRow()},
 	})
@@ -2562,9 +2631,9 @@ func TestClaimsMainSpaceExclusionKeepsDirectionSupervisorSession(t *testing.T) {
 		Type:  ApplicabilityNotHere,
 		Place: &Place{System: SystemPersona, Space: "main"},
 	}}}
-	r := ReadClaims(c, ClaimsContext{ID: "synth-dir-sup", Corrections: exclMain})
+	r := ReadClaims(c, ClaimsContext{ID: "synth-main-ex", Corrections: exclMain})
 	w := FoldForWire(r, exclMain, now15, true)
-	foldNoViolation(t, "main-space exclusion with direction supervisor session", w)
+	foldNoViolation(t, "main-space exclusion with non-main project session", w)
 
 	mainSess := sessMain(now15)
 	expectMatch(t, "main conversation hidden by main-space exclusion", r, mainSess, want{shown: false})
@@ -2572,17 +2641,200 @@ func TestClaimsMainSpaceExclusionKeepsDirectionSupervisorSession(t *testing.T) {
 		t.Fatal("wire must hide entry in main conversation when main space is excluded")
 	}
 
-	// A direction supervisor session under the main space has empty Space,
-	// its bound KB project slug, its task id, and MainConversation=false:
-	// main-space exclusion must not hide it on either per-group or wire match.
-	dirSess := SessionFacts{
-		Place:            Place{System: SystemPersona, Space: "", Project: "project-greenhouse", Task: "chats/synth-dir-1"},
+	// A non-main project-bound session with empty Space, its project slug,
+	// its task id, and MainConversation=false: main-space exclusion must not
+	// hide it on either per-group or wire match.
+	projSess := SessionFacts{
+		Place:            Place{System: SystemPersona, Space: "", Project: "project-greenhouse", Task: "chats/synth-proj-1"},
 		MainConversation: false,
 		Actor:            ActorLeader,
 		Now:              now15,
 	}
-	expectMatch(t, "direction supervisor session still carried", r, dirSess, want{shown: true, cite: false})
-	if !WireMatch(w, dirSess) {
-		t.Fatal("wire must still carry entry in direction supervisor session when only main space is excluded")
+	expectMatch(t, "non-main project session still carried", r, projSess, want{shown: true, cite: false})
+	if !WireMatch(w, projSess) {
+		t.Fatal("wire must still carry entry in non-main project session when only main space is excluded")
+	}
+}
+
+// TestFoldLegacyEntriesWithoutCorrectionsMatchBaselineJSON pins the exact
+// serialized wire JSON, NoSend, Violations, and Inexact outputs for legacy
+// entries (no stored Claims, no corrections) against baseline semantics.
+// Every wantJSON and wantInexact expectation is hand-written.
+func TestFoldLegacyEntriesWithoutCorrectionsMatchBaselineJSON(t *testing.T) {
+	cases := []struct {
+		name        string
+		entry       *entry.Entry
+		wantJSON    string
+		wantInexact []string
+	}{
+		{
+			name: "main_conversation_origin",
+			entry: &entry.Entry{
+				ID: "synth-leg-main", Count: 1, Origin: entry.Behavior,
+				Evidence: []entry.Evidence{{
+					Source: "S1", Ref: "chats/synth-leg-main-1", Day: "2026-12-01",
+					SessionClass: entry.SessionDirectHuman, Role: "user",
+				}},
+			},
+			wantJSON:    `{"where":{"mode":"unstated","places":[{"kind":"system","id":"persona"}]},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			wantInexact: nil,
+		},
+		{
+			name: "project_origin",
+			entry: &entry.Entry{
+				ID: "synth-leg-proj", Count: 1, Origin: entry.Behavior,
+				Evidence: []entry.Evidence{{
+					Source: "S1", Ref: "chats/synth-leg-proj-1", Day: "2026-12-01",
+					Workspace: "project-greenhouse", SessionClass: entry.SessionDirectHuman, Role: "user",
+				}},
+			},
+			wantJSON:    `{"where":{"mode":"unstated","places":[{"kind":"project","id":"project-greenhouse","name":"project-greenhouse"}]},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			wantInexact: nil,
+		},
+		{
+			name: "project_origin_in_space",
+			entry: &entry.Entry{
+				ID: "synth-leg-sp-proj", Count: 1, Origin: entry.Behavior,
+				Evidence: []entry.Evidence{{
+					Source: "S1", Ref: "chats/synth-leg-sp-1", Day: "2026-12-01",
+					Space: "space-garden", Workspace: "project-greenhouse", SessionClass: entry.SessionDirectHuman, Role: "user",
+				}},
+			},
+			wantJSON: `{"where":{"mode":"unstated","places":[{"kind":"project","id":"project-greenhouse","name":"project-greenhouse"}]},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			// Intentionally added vs baseline: the wire JSON is unchanged, and
+			// the citation self-check now reports that a project provenance node
+			// drops its space coordinate so a same-name project in another space
+			// suppresses the citation tail on the wire.
+			wantInexact: []string{FoldInexactSameNameProject},
+		},
+		{
+			name: "unlocated_agent_origin",
+			entry: &entry.Entry{
+				ID: "synth-leg-agent", Count: 1, Origin: entry.Behavior,
+				Evidence: []entry.Evidence{{
+					Source: "S3", Ref: "agents/synth-leg-agent-1", Day: "2026-12-01",
+					SessionClass: entry.SessionCodingAgent, Role: "user",
+				}},
+			},
+			wantJSON:    `{"where":{"mode":"unstated","places":[{"kind":"task","id":"agents/synth-leg-agent-1","name":"agents/synth-leg-agent-1"}]},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			wantInexact: nil,
+		},
+		{
+			name: "external_system_origin",
+			entry: &entry.Entry{
+				ID: "synth-leg-ext", Count: 1, Origin: entry.Behavior,
+				Evidence: []entry.Evidence{{
+					Source: "legacy-platform", Ref: "threads/synth-leg-ext-1", Day: "2026-12-01",
+					Workspace: "project-orchard", Role: "user",
+				}},
+			},
+			wantJSON: `{"where":{"mode":"unstated","places":[{"kind":"system","id":"legacy-platform"}]},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			// Intentionally added vs baseline: the wire JSON is unchanged (system
+			// node only), and foldWhere plus the citation self-check now record
+			// external_system_widened_inside because projecting an external origin
+			// with inner coordinates to the whole system suppresses tails across
+			// the rest of that external system.
+			wantInexact: []string{FoldInexactExternalInner},
+		},
+		{
+			name: "bare_seed",
+			entry: &entry.Entry{
+				ID: "synth-leg-seed", Count: 1, Origin: entry.Seed,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Seed:   &entry.SeedInfo{Source: SystemPersona, ID: "synth-leg-seed-1"},
+			},
+			wantJSON: `{"where":{"mode":"unstated"},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			// Intentionally added vs baseline: the wire JSON is unchanged (no
+			// representable wire place node, so places is omitted), and the new
+			// citation self-check records fold_cite_differs_at_some_session
+			// because empty places emits no wire tail while the reading wants one.
+			wantInexact: []string{FoldInexactCiteDiffers},
+		},
+		{
+			name: "global_scope_channel",
+			entry: &entry.Entry{
+				ID: "synth-leg-global", Count: 1, Origin: entry.SelfReport,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcAbout, Ref: "about/synth-leg-global-1", Day: "2026-12-01",
+					Role: "user",
+				}},
+			},
+			wantJSON:    `{"where":{"mode":"any"},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			wantInexact: nil,
+		},
+		{
+			name: "global_scope_legacy_default",
+			entry: &entry.Entry{
+				ID: "synth-leg-global-def", Count: 1, Origin: entry.Behavior,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{
+					Source: "S1", Ref: "chats/synth-leg-gdef-1", Day: "2026-12-01",
+					Workspace: "project-greenhouse", SessionClass: entry.SessionDirectHuman, Role: "user",
+				}},
+			},
+			wantJSON:    `{"where":{"mode":"unstated","places":[{"kind":"project","id":"project-greenhouse","name":"project-greenhouse"}]},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			wantInexact: nil,
+		},
+		{
+			name: "project_scope",
+			entry: &entry.Entry{
+				ID: "synth-leg-pscope", Count: 1, Origin: entry.Behavior,
+				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "Project-Pantry"}},
+				Evidence: []entry.Evidence{{
+					Source: "S1", Ref: "chats/synth-leg-ps-1", Day: "2026-12-01",
+					Workspace: "project-pantry", SessionClass: entry.SessionDirectHuman, Role: "user",
+				}},
+			},
+			wantJSON:    `{"where":{"mode":"limited","places":[{"kind":"project","id":"project-pantry","name":"Project-Pantry"}]},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			wantInexact: nil,
+		},
+		{
+			name: "person_fact",
+			entry: &entry.Entry{
+				ID: "synth-leg-person", Count: 1, Origin: entry.Behavior,
+				Facet:  entry.Persona,
+				Type:   "role",
+				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-greenhouse"}},
+				Evidence: []entry.Evidence{{
+					Source: "S1", Ref: "chats/synth-leg-pf-1", Day: "2026-12-01",
+					Workspace: "project-greenhouse", SessionClass: entry.SessionDirectHuman,
+					Who: entry.WhoSelf, Role: "user", Quote: "synth-quote",
+				}},
+			},
+			wantJSON:    `{"where":{"mode":"any"},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
+			wantInexact: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := ReadEntryClaims(tc.entry, nil, entry.ClaimBirthChannel(tc.entry), ClaimsContext{
+				ID:   tc.entry.ID,
+				Seed: tc.entry.Seed,
+			})
+			if r.Fallback != entry.ClaimsUnreadableAbsent {
+				t.Fatalf("%s: expected legacy fallback %q, got %q", tc.name, entry.ClaimsUnreadableAbsent, r.Fallback)
+			}
+			for _, hubReinc := range []bool{false, true} {
+				w := FoldForWire(r, nil, now15, hubReinc)
+				raw, err := json.Marshal(w)
+				if err != nil {
+					t.Fatalf("%s (hubReinc=%v): marshal: %v", tc.name, hubReinc, err)
+				}
+				if string(raw) != tc.wantJSON {
+					t.Fatalf("%s (hubReinc=%v): wire JSON mismatch\ngot:  %s\nwant: %s", tc.name, hubReinc, raw, tc.wantJSON)
+				}
+				if w.NoSend {
+					t.Fatalf("%s (hubReinc=%v): NoSend = true, want false", tc.name, hubReinc)
+				}
+				if len(w.Violations) != 0 {
+					t.Fatalf("%s (hubReinc=%v): Violations = %v, want empty", tc.name, hubReinc, w.Violations)
+				}
+				if !reflect.DeepEqual(w.Inexact, tc.wantInexact) {
+					t.Fatalf("%s (hubReinc=%v): Inexact = %v, want %v", tc.name, hubReinc, w.Inexact, tc.wantInexact)
+				}
+			}
+		})
 	}
 }
