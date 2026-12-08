@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import outbound
+from . import outbound, transport
 from .hooks import delivery_id
 from .real import UploadError, parse_markdown_rich_text
 from .wire import RpcError
@@ -279,6 +279,7 @@ class Connector:
             "actions.list": self.actions_list, "actions.describe": self.actions_describe, "actions.do": self.actions_do,
             "inbox.collect": self.inbox_collect, "inbox.reply": self.inbox_reply,
             "thread.page": self.thread_page, "thread.media": self.thread_media,
+            "outbound.prepare": self.outbound_prepare, "outbound.send": self.outbound_send,
             "archive.changes": self.archive_changes, "archive.media": self.archive_media,
             "login.step": self.login_step, "logout": self.logout,
         }
@@ -1154,6 +1155,14 @@ class Connector:
                 return {"text": done}
             return {"text": self._send(key, self.backend.create_chat(user), text, None, (), media, card)}
         raise RpcError("没有这个操作：%s" % name)
+
+    def outbound_prepare(self, p):
+        with self._session_lock:
+            return transport.prepare(self, p)
+
+    def outbound_send(self, p):
+        with self._session_lock:
+            return transport.send(self, p)
 
     def _send_once(self, key, chat, text, reply_to, mentions=()):
         self._need_signed_in()
