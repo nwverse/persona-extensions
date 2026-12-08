@@ -780,12 +780,10 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		return
 	}
 	active, reincluded := a.wireApplicabilityFlags()
-	// When selfcard_atlas is active, warmMemoryPoolForSnapshot builds the
-	// standard pool rather than the W2 surface served to the Hub, so skip wire
-	// folding and audit recording here to avoid listing a non-serving pool in
-	// enkeep_rerun_status.
+	// Keep WireApplicability intact so warm builds the wireBacking=true poolBase
+	// reused by the first real W2 read; only gate audit board publication when
+	// selfcard_atlas is active so status lists only Hub-serving pools.
 	w2Serving := a.selfcardAtlasEnabled() && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != ""
-	warmWire := active && !w2Serving
 	wp := memsrc.Params{
 		Contribution:      memorySourceID,
 		Limit:             1,
@@ -793,15 +791,15 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		AsOfDay:           asOfDay,
 		ExtrasGen:         extrasGen,
 		StandingProfile:   a.standingProfile(),
-		WireApplicability: warmWire,
-		WireHubReincluded: warmWire && reincluded,
+		WireApplicability: active,
+		WireHubReincluded: reincluded,
 	}
-	if warmWire && a.wireReader != nil {
+	if active && a.wireReader != nil {
 		wp.WireReader = a.wireReader
 		wp.WireReaderKey = a.wireReaderKey
 	}
 	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, wp)
-	if err == nil && warmWire && counts.WireAudit != nil {
+	if err == nil && active && !w2Serving && counts.WireAudit != nil {
 		a.recordWireApplicabilityAudit(auditEpoch, snap.Seq, wireApplicabilityPoolKey(wp), counts.WireAudit)
 	}
 }

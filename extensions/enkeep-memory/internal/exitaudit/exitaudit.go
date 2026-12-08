@@ -10,6 +10,7 @@
 package exitaudit
 
 import (
+	"errors"
 	"sort"
 	"strings"
 
@@ -101,6 +102,49 @@ type WireAssumptions struct {
 	Reason          string   `json:"reason,omitempty"`
 }
 
+// ResolveWireEvaluation is the single decision function mapping assumed Hub
+// capabilities, an optional wire-boundary audit, and an optional evaluation
+// error into canonical WireAssumptions status/reason, a cloned audit, and
+// whether the wire_not_evaluated hard check triggers.
+//
+// Exit-code invariant: exit-audit exits 0 (notEvaluated=false) ONLY when wire
+// applicability was actually evaluated (status="evaluated" with non-nil audit).
+// Both skipped runs (such as -wire-hub-caps none) and evaluation errors return
+// notEvaluated=true so callers checking only exit code never mistake a skipped
+// or errored wire check for a pass; JSON status/reason distinguishes "skipped"
+// from "error".
+func ResolveWireEvaluation(hubCaps []string, audit *memsrc.WireApplicabilityAudit, evalErr error) (*WireAssumptions, *memsrc.WireApplicabilityAudit, bool) {
+	caps := make([]string, len(hubCaps))
+	copy(caps, hubCaps)
+	hubActive := memsrc.HubSupportsWireApplicability(caps)
+	hubReincluded := hubActive && memsrc.HubSupportsWireReincluded(caps)
+	assumptions := &WireAssumptions{
+		HubCapabilities: caps,
+		HubReincluded:   hubReincluded,
+	}
+	if !hubActive {
+		assumptions.Status = WireStatusSkipped
+		assumptions.Reason = "hub lacks " + memsrc.HubCapMemoryApplicability + " capability"
+		return assumptions, nil, true
+	}
+	if evalErr != nil {
+		assumptions.Status = WireStatusError
+		assumptions.Reason = strings.TrimSpace(evalErr.Error())
+		if assumptions.Reason == "" {
+			assumptions.Reason = "wire boundary evaluation failed"
+		}
+		return assumptions, nil, true
+	}
+	if audit == nil {
+		assumptions.Status = WireStatusError
+		assumptions.Reason = "wire applicability audit unavailable"
+		return assumptions, nil, true
+	}
+	assumptions.Status = WireStatusEvaluated
+	cp := audit.Clone()
+	return assumptions, &cp, false
+}
+
 // Skipped is an exit that was not read, and why.
 type Skipped struct {
 	Name string `json:"name"`
@@ -190,17 +234,18 @@ func Run(in Input) Report {
 		Skipped:           append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
 		NotSeen:           append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
 	}
+	var wireNotEvaluated bool
 	if in.WireAssumptions != nil {
-		caps := make([]string, len(in.WireAssumptions.HubCapabilities))
-		copy(caps, in.WireAssumptions.HubCapabilities)
-		rep.WireAssumptions = &WireAssumptions{
-			HubCapabilities: caps,
-			HubReincluded:   in.WireAssumptions.HubReincluded,
-			Status:          strings.TrimSpace(in.WireAssumptions.Status),
-			Reason:          strings.TrimSpace(in.WireAssumptions.Reason),
+		var evalErr error
+		if strings.TrimSpace(in.WireAssumptions.Status) == WireStatusError {
+			msg := strings.TrimSpace(in.WireAssumptions.Reason)
+			if msg == "" {
+				msg = "wire boundary evaluation failed"
+			}
+			evalErr = errors.New(msg)
 		}
-	}
-	if in.WireAudit != nil {
+		rep.WireAssumptions, rep.WireAudit, wireNotEvaluated = ResolveWireEvaluation(in.WireAssumptions.HubCapabilities, in.WireAudit, evalErr)
+	} else if in.WireAudit != nil {
 		cp := in.WireAudit.Clone()
 		rep.WireAudit = &cp
 	}
@@ -230,39 +275,10 @@ func Run(in Input) Report {
 	counts[CheckGroupMissing] = len(rep.Log.MissingGroups)
 	counts[CheckRegression] = len(rep.Regression.Violations)
 	counts[CheckUnverifiable] = len(rep.Regression.Unverifiable)
-	if rep.WireAssumptions != nil {
-		switch rep.WireAssumptions.Status {
-		case WireStatusError:
-			if rep.WireAssumptions.Reason == "" {
-				rep.WireAssumptions.Reason = "wire boundary evaluation failed"
-			}
-			rep.WireAudit = nil
-			counts[CheckWireNotEvaluated] = 1
-		case WireStatusSkipped:
-			if rep.WireAssumptions.Reason == "" {
-				rep.WireAssumptions.Reason = "hub lacks " + memsrc.HubCapMemoryApplicability + " capability"
-			}
-			rep.WireAudit = nil
-		default:
-			if !memsrc.HubSupportsWireApplicability(rep.WireAssumptions.HubCapabilities) {
-				rep.WireAssumptions.Status = WireStatusSkipped
-				if rep.WireAssumptions.Reason == "" {
-					rep.WireAssumptions.Reason = "hub lacks " + memsrc.HubCapMemoryApplicability + " capability"
-				}
-				rep.WireAudit = nil
-			} else if in.WireAudit == nil {
-				rep.WireAssumptions.Status = WireStatusError
-				if rep.WireAssumptions.Reason == "" {
-					rep.WireAssumptions.Reason = "wire applicability audit unavailable"
-				}
-				counts[CheckWireNotEvaluated] = 1
-			} else {
-				rep.WireAssumptions.Status = WireStatusEvaluated
-				counts[CheckWireFoldViolation] = in.WireAudit.TotalViolations()
-			}
-		}
-	} else if in.WireAudit != nil {
-		counts[CheckWireFoldViolation] = in.WireAudit.TotalViolations()
+	if wireNotEvaluated {
+		counts[CheckWireNotEvaluated] = 1
+	} else if rep.WireAudit != nil {
+		counts[CheckWireFoldViolation] = rep.WireAudit.TotalViolations()
 	}
 	rep.Failures = make([]Failure, 0)
 	for _, c := range []string{CheckUnchecked, CheckNothingChecked, CheckMismatch, CheckDangling, CheckExpired, CheckConditionDropped, CheckLogUnreadable, CheckGroupMissing, CheckRegression, CheckUnverifiable, CheckWireFoldViolation, CheckWireNotEvaluated} {

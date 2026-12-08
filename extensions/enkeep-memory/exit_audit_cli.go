@@ -213,17 +213,11 @@ var exitAuditWireHubPage = func(st *store.State, extras []memsrc.Extra, p memsrc
 // the shared offline extras, the applicability correction log, and the assumed
 // Hub capability list.
 func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today string, room int, mode string, log []settle.ApplicabilityLogEvent, groupOf func(string) string, hubCaps []string) (*exitaudit.WireAssumptions, *memsrc.WireApplicabilityAudit) {
-	hubActive := memsrc.HubSupportsWireApplicability(hubCaps)
-	hubReincluded := hubActive && memsrc.HubSupportsWireReincluded(hubCaps)
-	assumptions := &exitaudit.WireAssumptions{
-		HubCapabilities: append([]string{}, hubCaps...),
-		HubReincluded:   hubReincluded,
+	if !memsrc.HubSupportsWireApplicability(hubCaps) {
+		assumptions, audit, _ := exitaudit.ResolveWireEvaluation(hubCaps, nil, nil)
+		return assumptions, audit
 	}
-	if !hubActive {
-		assumptions.Status = exitaudit.WireStatusSkipped
-		assumptions.Reason = "hub lacks " + memsrc.HubCapMemoryApplicability + " capability"
-		return assumptions, nil
-	}
+	hubReincluded := memsrc.HubSupportsWireReincluded(hubCaps)
 	selectCorrs := func(id string) []settle.ClaimsCorrection {
 		sel, _ := settle.SelectApplicabilityCorrections(log, id, groupOf)
 		if len(sel) == 0 {
@@ -277,18 +271,8 @@ func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today st
 		},
 		WireReader: reader,
 	})
-	if err != nil {
-		assumptions.Status = exitaudit.WireStatusError
-		assumptions.Reason = err.Error()
-		return assumptions, nil
-	}
-	if counts.WireAudit == nil {
-		assumptions.Status = exitaudit.WireStatusError
-		assumptions.Reason = "wire applicability audit unavailable"
-		return assumptions, nil
-	}
-	assumptions.Status = exitaudit.WireStatusEvaluated
-	return assumptions, counts.WireAudit
+	assumptions, audit, _ := exitaudit.ResolveWireEvaluation(hubCaps, counts.WireAudit, err)
+	return assumptions, audit
 }
 
 // runExitAudit loads the state read-only, compiles the per-turn standing set,

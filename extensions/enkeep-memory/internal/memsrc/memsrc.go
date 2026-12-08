@@ -1202,7 +1202,6 @@ type poolBaseKey struct {
 	tombstonesHash     [16]byte
 	unifiedKey         string
 	wireBacking        bool
-	wireAppKey         string
 }
 
 // poolBase holds the sorted, immutable non-standing compactItem slice shared across resident budgets.
@@ -1479,7 +1478,6 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 	bkey := makePoolBaseKey(st, sum, extras, asOfDay)
 	bkey.unifiedKey = unifiedKey
 	bkey.wireBacking = wireBacking
-	bkey.wireAppKey = wireAppKey
 	if hub {
 		bkey.hub, bkey.hubMost = true, hubPoolMost
 	}

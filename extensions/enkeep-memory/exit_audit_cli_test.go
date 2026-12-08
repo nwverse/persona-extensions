@@ -440,13 +440,20 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 		t.Fatalf("app-only WireAudit = %+v, want NoSend=1 exclusion_not_expressible=1", repAppOnly.WireAudit)
 	}
 
-	// 3. none: explicitly marks wire evaluation as skipped (not evaluated/passed), with nil WireAudit.
+	// 3. none: explicitly marks wire evaluation as skipped AND exits non-zero
+	// (wire_not_evaluated) so exit-code-only checks never mistake skipped for passed.
 	repNone, err := runExitAudit(exitAuditOpts{
 		State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes,
 		WireHubCaps: "none",
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if repNone.Pass {
+		t.Fatalf("none WireHubCaps must fail Pass (wire_not_evaluated), got %+v", repNone)
+	}
+	if len(repNone.Failures) != 1 || repNone.Failures[0] != (exitaudit.Failure{Check: exitaudit.CheckWireNotEvaluated, Count: 1}) {
+		t.Fatalf("none Failures = %+v, want single %s=1", repNone.Failures, exitaudit.CheckWireNotEvaluated)
 	}
 	if repNone.WireAssumptions == nil || repNone.WireAssumptions.HubReincluded || len(repNone.WireAssumptions.HubCapabilities) != 0 ||
 		repNone.WireAssumptions.Status != exitaudit.WireStatusSkipped ||
@@ -463,6 +470,16 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	if !strings.Contains(string(rawNone), `"status":"skipped"`) || strings.Contains(string(rawNone), `"wire_applicability"`) {
 		t.Fatalf("none report JSON must mark wire status=skipped and omit wire_applicability: %s", string(rawNone))
 	}
+	if cmdNoneErr := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", fmt.Sprintf("%d", memsrc.ResidentBytes), "-wire-hub-caps", "none"}); !errors.Is(cmdNoneErr, ErrExitAuditFailed) {
+		t.Fatalf("exitAuditCmd -wire-hub-caps none = %v, want ErrExitAuditFailed", cmdNoneErr)
+	}
+	// Verify CLI and direct ResolveWireEvaluation agree identically on skipped outcome.
+	directSkipAssump, directSkipAudit, directSkipNotEv := exitaudit.ResolveWireEvaluation([]string{}, nil, nil)
+	if !directSkipNotEv || directSkipAudit != nil ||
+		directSkipAssump.Status != repNone.WireAssumptions.Status ||
+		directSkipAssump.Reason != repNone.WireAssumptions.Reason {
+		t.Fatalf("CLI/ResolveWireEvaluation mismatch on skipped: cli=%+v direct=%+v", repNone.WireAssumptions, directSkipAssump)
+	}
 
 	// 4. Unknown capability token fails loudly.
 	if _, err := runExitAudit(exitAuditOpts{
@@ -473,11 +490,13 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	}
 
 	// 5. HubPageWith error during wire evaluation must fail the audit non-zero via
-	// wire_not_evaluated and record status="error" + reason (distinct from 0 violations).
+	// wire_not_evaluated and record status="error" + reason (distinct from skipped
+	// and from evaluated 0 violations), agreeing identically with ResolveWireEvaluation.
 	origHubPage := exitAuditWireHubPage
 	t.Cleanup(func() { exitAuditWireHubPage = origHubPage })
+	injectedErr := errors.New("simulated hub page read failure")
 	exitAuditWireHubPage = func(_ *store.State, _ []memsrc.Extra, _ memsrc.Params) (memsrc.Result, memsrc.Counts, error) {
-		return memsrc.Result{}, memsrc.Counts{}, errors.New("simulated hub page read failure")
+		return memsrc.Result{}, memsrc.Counts{}, injectedErr
 	}
 	repErr, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
 	if err != nil {
@@ -495,6 +514,14 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	}
 	if len(repErr.Failures) != 1 || repErr.Failures[0] != (exitaudit.Failure{Check: exitaudit.CheckWireNotEvaluated, Count: 1}) {
 		t.Fatalf("error Failures = %+v, want single %s=1", repErr.Failures, exitaudit.CheckWireNotEvaluated)
+	}
+	directErrAssump, directErrAudit, directErrNotEv := exitaudit.ResolveWireEvaluation(
+		[]string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}, nil, injectedErr,
+	)
+	if !directErrNotEv || directErrAudit != nil ||
+		directErrAssump.Status != repErr.WireAssumptions.Status ||
+		directErrAssump.Reason != repErr.WireAssumptions.Reason {
+		t.Fatalf("CLI/ResolveWireEvaluation mismatch on error: cli=%+v direct=%+v", repErr.WireAssumptions, directErrAssump)
 	}
 	cmdErr := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", fmt.Sprintf("%d", memsrc.ResidentBytes)})
 	if !errors.Is(cmdErr, ErrExitAuditFailed) {
