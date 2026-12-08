@@ -1012,12 +1012,11 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	if ferr != nil {
 		return removed, ferr
 	}
-	var (
-		saveErr      error
-		didCommit    bool
-		commitEpochs *commitEpochsGuard
-	)
-	if removed > 0 || stateChanged {
+	var saveErr error
+	if endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr == nil && endSeq > drainSeq {
+		drainSeq = endSeq
+	}
+	if removed > 0 || stateChanged || !c.trySkipZeroHitForgetLocked(clean, drainSeq) {
 		c.St.S.ForgetEpoch = nextForgetEpoch
 		if c.St.S.ForgottenSources == nil {
 			c.St.S.ForgottenSources = map[string]uint64{}
@@ -1025,41 +1024,20 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		for _, src := range clean {
 			c.St.S.ForgottenSources[src] = nextForgetEpoch
 		}
-		if endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr == nil && endSeq > drainSeq {
-			drainSeq = endSeq
+		stage1 := func() error {
+			if c.St.HasColdTier() {
+				// The cold generation without the source is committed before state.json shrinks: no crash can bring
+				// back from the old segments what was forgotten.
+				return c.St.RetierHeld()
+			}
+			return c.St.Save()
 		}
-		commitEpochs = c.prepareEpochsForCommitLocked(drainSeq)
-		didCommit = true
-	} else {
-		if endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr == nil && endSeq > drainSeq {
-			drainSeq = endSeq
-		}
-		commitEpochs, didCommit = c.prepareZeroHitForgetCommitLocked(clean, nextForgetEpoch, drainSeq)
-	}
-	if didCommit {
-		if c.St.HasColdTier() {
-			// The cold generation without the source is committed before state.json shrinks: no crash can bring
-			// back from the old segments what was forgotten.
-			saveErr = c.St.RetierHeld()
-		} else {
-			saveErr = c.St.Save()
-		}
-		if saveErr != nil {
-			commitEpochs.rollback()
-		} else {
-			c.Publish()
-			commitEpochs.finish()
-		}
+		_, saveErr = c.commitTwoPhaseLocked(stage1, drainSeq)
 	}
 	backupErr := c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)
 	})
 	err = errors.Join(saveErr, backupErr)
-	if didCommit && saveErr == nil && drainSeq > 0 {
-		if terr := c.truncateLiveDeltaAfterPublish(drainSeq); terr != nil {
-			err = errors.Join(err, terr)
-		}
-	}
 	releaseDone()
 	if removed > 0 || stateChanged {
 		memguard.Reclaim("forget")

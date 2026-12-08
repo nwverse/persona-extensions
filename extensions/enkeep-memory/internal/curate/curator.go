@@ -92,6 +92,12 @@ type Curator struct {
 	// state Save()+Publish() and before LiveDelta.TruncateThrough(drainSeq). Returning a non-nil error aborts
 	// truncation to simulate a process crash between primary persistence and LiveDelta truncation.
 	LiveDeltaBeforeTruncateHook func(drainSeq uint64) error
+	// BetweenCommitPhasesHook, when set (primarily for tests), runs strictly after Phase 1 Save/Retier+Publish
+	// (and live-delta truncation) and before Phase 2 acquires fastMu, while runMu and St.mu remain held.
+	BetweenCommitPhasesHook func()
+	// Phase2SaveHook, when set (primarily for tests), runs inside Phase 2 right before SaveHotStateOnly();
+	// returning a non-nil error simulates a Phase 2 save failure after Phase 1 has already committed.
+	Phase2SaveHook func() error
 
 	// runMu strictly serializes primary background write passes (RunDaily, RunWeekly, RunSynth, Forget, Revalidate,
 	// and LiveDelta drain commits) so releasing c.St.Lock() between weekly stages/batches never lets concurrent

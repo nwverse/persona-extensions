@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -653,6 +654,29 @@ type Store struct {
 	coldSaving bool
 	coldDirty  map[string]bool
 	lastRetier *ColdRetierReport
+
+	// ColdRetierHook, when set (primarily for tests), runs inside retierLocked and
+	// retierStreamingLocked right before writing cold segments so tests can observe
+	// or pause cold-tier re-tiering deterministically.
+	ColdRetierHook func()
+	retierCount    atomic.Int64
+	stateSaveCount atomic.Int64
+}
+
+// RetierCount returns how many cold-tier re-tier passes have started on this Store.
+func (s *Store) RetierCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.retierCount.Load()
+}
+
+// StateSaveCount returns how many atomic state.json writes have succeeded on this Store.
+func (s *Store) StateSaveCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.stateSaveCount.Load()
 }
 
 // LiveDelta returns the store's LiveDeltaLog, lazily initializing (and repairing any torn tail of)
@@ -893,6 +917,31 @@ func (s *Store) Save() error {
 			return nil // re-tiered: the smaller state.json is saved
 		}
 	}
+	return s.saveStateFileLocked()
+}
+
+// SaveHotStateOnly writes state.json through the same persistence path as Save() without ever
+// triggering a cold-tier re-tier. If a cold tier exists and is currently loaded in memory
+// (s.cold != nil && s.coldLoaded), s.S.Entries holds cold entries alongside hot ones, so
+// SaveHotStateOnly refuses to write and returns (false, nil) to keep the hot/cold partition intact.
+// Call with the store's lock held.
+func (s *Store) SaveHotStateOnly() (bool, error) {
+	if s == nil || s.S == nil {
+		return false, nil
+	}
+	if s.cold != nil && s.coldLoaded {
+		return false, nil
+	}
+	if s.Dir == "" {
+		return true, nil
+	}
+	if err := s.saveStateFileLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) saveStateFileLocked() error {
 	if err := s.FlushEvents(); err != nil {
 		return err
 	}
@@ -930,6 +979,7 @@ func (s *Store) Save() error {
 		saveErr = writeJSONAtomic(path, s.S)
 	}
 	if saveErr == nil {
+		s.stateSaveCount.Add(1)
 		s.markFastSeenSyncedAfterSaveLocked()
 		s.ensureClaimsWrittenMarkerLocked()
 	}

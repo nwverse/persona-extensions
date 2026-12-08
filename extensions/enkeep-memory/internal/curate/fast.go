@@ -567,8 +567,7 @@ func (c *Curator) tryDrainFastRun(day string, run *store.Run, usage *bufferedUsa
 	if err != nil {
 		return err
 	}
-	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
-	dirty := applied > 0 || commitEpochs.clearedPersisted
+	dirty := applied > 0
 	if pruneStale && len(c.St.S.FastSeen) > 0 {
 		for k := range c.St.S.FastSeen {
 			if !strings.HasSuffix(k, "@"+day) {
@@ -584,17 +583,12 @@ func (c *Curator) tryDrainFastRun(day string, run *store.Run, usage *bufferedUsa
 		c.St.S.Runs = append(c.St.S.Runs, run)
 		dirty = true
 	}
-	if !dirty && drainSeq == 0 {
-		commitEpochs.finish()
-		return nil
+	var stage1 func() error
+	if dirty || drainSeq > 0 {
+		stage1 = c.St.Save
 	}
-	if err := c.St.Save(); err != nil {
-		commitEpochs.rollback()
-		return err
-	}
-	c.Publish()
-	commitEpochs.finish()
-	return c.truncateLiveDeltaAfterPublish(drainSeq)
+	_, err = c.commitTwoPhaseLocked(stage1, drainSeq)
+	return err
 }
 
 // fastReads is how many conversations the fast path read today.

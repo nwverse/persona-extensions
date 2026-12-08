@@ -497,29 +497,25 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if dry {
 		return run, nil
 	}
-	// v0.7 D8 strict commit order: Drain LiveDelta -> Clear quiescent epoch tables under fastMu ->
-	// Re-tier/Save Primary State -> Publish -> Release fastMu -> Truncate LiveDelta.
+	// v0.7 D8 two-phase commit order:
+	// Phase 1 (without fastMu): Drain LiveDelta -> Re-tier/Save Primary State -> Publish -> Truncate LiveDelta.
+	// Phase 2 (under fastMu.TryLock): Clear quiescent epoch tables via SaveHotStateOnly -> Publish.
 	endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked()
 	if derr != nil {
 		return run, derr
 	}
 	drainSeq := max(pendingDrainSeq, endSeq)
-	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
-	switch {
-	case c.St.HasColdTier() && !c.St.ColdLoaded():
-		err = c.St.RetierStreaming("")
-	case !c.St.HasColdTier() && (store.ColdForced() || len(c.St.S.Entries) >= store.ColdTierMinEntries):
-		err = c.St.Retier("")
-	default:
-		err = c.St.Save()
+	stage1 := func() error {
+		switch {
+		case c.St.HasColdTier() && !c.St.ColdLoaded():
+			return c.St.RetierStreaming("")
+		case !c.St.HasColdTier() && (store.ColdForced() || len(c.St.S.Entries) >= store.ColdTierMinEntries):
+			return c.St.Retier("")
+		default:
+			return c.St.Save()
+		}
 	}
-	if err != nil {
-		commitEpochs.rollback()
-		return run, err
-	}
-	c.Publish()
-	commitEpochs.finish()
-	err = c.truncateLiveDeltaAfterPublish(drainSeq)
+	_, err = c.commitTwoPhaseLocked(stage1, drainSeq)
 	memguard.Reclaim("daily")
 	return run, err
 }

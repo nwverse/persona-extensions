@@ -290,136 +290,170 @@ func (c *Curator) effectiveAuthoritativeReadEpochsLocked() map[string]uint64 {
 	return out
 }
 
-type commitEpochsGuard struct {
-	c                *Curator
-	lockedFast       bool
-	clearedPersisted bool
-	prevForgotten    map[string]uint64
-	prevAuth         map[string]uint64
-	prevMemForgotten map[string]uint64
-	prevMemAuth      map[string]uint64
+// commitTwoPhaseLocked executes the two-phase primary commit sequence while the
+// caller holds runMu -> St.mu across both phases:
+//
+// Phase 1 (fastMu NOT held):
+//   - When stage1 != nil, invokes stage1() (Save or cold-tier re-tiering with
+//     ForgottenSources and AuthoritativeReadEpochs retained on disk), calls
+//     Publish(), and truncates live-delta through drainSeq.
+//   - Never holding fastMu during Phase 1 ensures concurrent RunFast passes never
+//     block behind cold-tier re-tiering.
+//
+// Phase 2 (still holding runMu -> St.mu; acquires fastMu via non-blocking TryLock):
+//   - Clears ForgottenSources and AuthoritativeReadEpochs when quiescent (no
+//     in-flight RunFast and no pending live-delta event newer than drainSeq) via
+//     a pure hot-state save (SaveHotStateOnly) + Publish(), never triggering
+//     cold-tier re-tiering.
+//   - If Phase 2 cannot clear (contended fastMu, newer pending event, cold still
+//     loaded, or Phase 2 save error), all four epoch maps remain intact on disk
+//     and in memory for a later commit without failing Phase 1.
+func (c *Curator) commitTwoPhaseLocked(stage1 func() error, drainSeq uint64) (committed bool, err error) {
+	if stage1 != nil {
+		if err := stage1(); err != nil {
+			return false, err
+		}
+		c.Publish()
+		if drainSeq > 0 {
+			if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
+				return true, err
+			}
+		}
+		committed = true
+	}
+	if c.BetweenCommitPhasesHook != nil {
+		c.BetweenCommitPhasesHook()
+	}
+	if c.clearEpochsPhase2Locked(drainSeq) {
+		committed = true
+	}
+	return committed, nil
 }
 
-// prepareEpochsForCommitLocked clears ForgottenSources and AuthoritativeReadEpochs
-// right before Save() + Publish() whenever no RunFast pass is in flight and no
-// live-delta event newer than drainedMaxSeq is pending. It uses non-blocking
-// fastMu.TryLock() (avoiding any lock-order inversion against RunFast's
-// fastMu -> St.mu) and keeps fastMu held through Publish() so no newly starting
-// RunFast can snapshot the pre-Publish view after the tables are cleared.
-// Callers MUST invoke finish() strictly after Publish() on success, or
-// rollback() if Save() fails.
-func (c *Curator) prepareEpochsForCommitLocked(drainedMaxSeq uint64) *commitEpochsGuard {
-	g := &commitEpochsGuard{c: c}
+// clearEpochsPhase2Locked performs Phase 2 of two-phase commit while the caller
+// holds runMu -> St.mu. Under non-blocking fastMu.TryLock() it verifies no
+// live-delta event newer than drainedMaxSeq is pending, clears persisted and
+// in-memory epoch tables (leaving ForgetEpoch monotonic), writes state.json via
+// SaveHotStateOnly() (which never re-tiers and refuses when cold is loaded),
+// and publishes before releasing fastMu. Returns true iff persisted tables were
+// cleared and saved to disk.
+func (c *Curator) clearEpochsPhase2Locked(drainedMaxSeq uint64) bool {
 	if c == nil || c.St == nil || c.St.S == nil {
-		return g
+		return false
 	}
+	hasPersisted := len(c.St.S.ForgottenSources) > 0 || len(c.St.S.AuthoritativeReadEpochs) > 0
 	c.forgetMu.Lock()
 	hasMem := len(c.forgottenEpoch) > 0 || len(c.authReadEpoch) > 0
 	c.forgetMu.Unlock()
-	if !hasMem && len(c.St.S.ForgottenSources) == 0 && len(c.St.S.AuthoritativeReadEpochs) == 0 {
-		return g
+	if !hasPersisted && !hasMem {
+		return false
 	}
 	if !c.fastMu.TryLock() {
-		return g
+		return false
 	}
 	if ld := c.St.LiveDelta(); ld != nil {
 		if _, latestSeq := ld.PendingUpTo(); latestSeq > drainedMaxSeq {
 			c.fastMu.Unlock()
-			return g
+			return false
 		}
 	}
-	g.lockedFast = true
-	g.prevForgotten = c.St.S.ForgottenSources
-	g.prevAuth = c.St.S.AuthoritativeReadEpochs
-	if len(g.prevForgotten) > 0 || len(g.prevAuth) > 0 {
-		g.clearedPersisted = true
+	if !hasPersisted {
+		// Only in-memory mirrors were set: clear them without rewriting state.json.
+		c.forgetMu.Lock()
+		c.forgottenEpoch = nil
+		c.authReadEpoch = nil
+		c.forgetMu.Unlock()
+		c.fastMu.Unlock()
+		return false
 	}
+	// Re-check cold-tier state fresh in Phase 2: if a cold tier exists and is still
+	// loaded (e.g. coldRefs > 0), skip Phase 2 so state.json never mixes cold entries
+	// into the hot partition; tables remain on disk for the next commit.
+	if c.St.HasColdTier() && c.St.ColdLoaded() {
+		c.fastMu.Unlock()
+		return false
+	}
+	prevForgotten := c.St.S.ForgottenSources
+	prevAuth := c.St.S.AuthoritativeReadEpochs
 	c.St.S.ForgottenSources = nil
 	c.St.S.AuthoritativeReadEpochs = nil
 	c.forgetMu.Lock()
-	g.prevMemForgotten = c.forgottenEpoch
-	g.prevMemAuth = c.authReadEpoch
+	prevMemForgotten := c.forgottenEpoch
+	prevMemAuth := c.authReadEpoch
 	c.forgottenEpoch = nil
 	c.authReadEpoch = nil
 	c.forgetMu.Unlock()
-	return g
-}
 
-func (g *commitEpochsGuard) finish() {
-	if g == nil || !g.lockedFast {
-		return
+	rollbackAll := func() {
+		c.St.S.ForgottenSources = prevForgotten
+		c.St.S.AuthoritativeReadEpochs = prevAuth
+		c.forgetMu.Lock()
+		c.forgottenEpoch = prevMemForgotten
+		c.authReadEpoch = prevMemAuth
+		c.forgetMu.Unlock()
 	}
-	g.lockedFast = false
-	g.c.fastMu.Unlock()
-}
 
-func (g *commitEpochsGuard) rollback() {
-	if g == nil || !g.lockedFast {
-		return
+	var (
+		saved bool
+		err   error
+	)
+	if c.Phase2SaveHook != nil {
+		err = c.Phase2SaveHook()
 	}
-	g.c.St.S.ForgottenSources = g.prevForgotten
-	g.c.St.S.AuthoritativeReadEpochs = g.prevAuth
-	g.c.forgetMu.Lock()
-	g.c.forgottenEpoch = g.prevMemForgotten
-	g.c.authReadEpoch = g.prevMemAuth
-	g.c.forgetMu.Unlock()
-	g.lockedFast = false
-	g.c.fastMu.Unlock()
-}
-
-// prepareZeroHitForgetCommitLocked decides whether a zero-hit ForgetSources
-// pass (removed == 0 && !stateChanged) may skip persisting ForgetEpoch and
-// ForgottenSources. Skipping persistence is safe ONLY when fastMu.TryLock()
-// succeeds AND no live-delta event newer than drainSeq is pending; otherwise an
-// in-flight RunFast or undrained event could survive a crash/restart and
-// resurrect the forgotten source if ForgottenSources existed only in memory.
-func (c *Curator) prepareZeroHitForgetCommitLocked(clean []string, nextForgetEpoch, drainSeq uint64) (guard *commitEpochsGuard, didCommit bool) {
-	if c == nil || c.St == nil || c.St.S == nil {
-		return &commitEpochsGuard{c: c}, false
+	if err == nil {
+		saved, err = c.St.SaveHotStateOnly()
 	}
-	if c.fastMu.TryLock() {
-		var latestSeq uint64
-		if ld := c.St.LiveDelta(); ld != nil {
-			_, latestSeq = ld.PendingUpTo()
-		}
-		if latestSeq <= drainSeq {
-			c.forgetMu.Lock()
-			prevMemForgotten := maps.Clone(c.forgottenEpoch)
-			prevMemAuth := maps.Clone(c.authReadEpoch)
-			for _, src := range clean {
-				if c.St.S.ForgottenSources[src] == 0 {
-					delete(c.forgottenEpoch, src)
-				}
-			}
-			if len(c.forgottenEpoch) == 0 {
-				c.forgottenEpoch = nil
-			}
-			c.forgetMu.Unlock()
-			if drainSeq > 0 {
-				return &commitEpochsGuard{
-					c:                c,
-					lockedFast:       true,
-					prevForgotten:    c.St.S.ForgottenSources,
-					prevAuth:         c.St.S.AuthoritativeReadEpochs,
-					prevMemForgotten: prevMemForgotten,
-					prevMemAuth:      prevMemAuth,
-				}, true
-			}
-			c.fastMu.Unlock()
-			return &commitEpochsGuard{c: c}, false
-		}
+	if err != nil {
+		rollbackAll()
 		c.fastMu.Unlock()
+		c.logf("claims epoch cleanup save failed: %v", err)
+		return false
 	}
-	// Contended (in-flight RunFast or newer pending event): persist ForgottenSources
-	// so a crash/restart before that event drains cannot resurrect the forgotten source.
-	c.St.S.ForgetEpoch = nextForgetEpoch
-	if c.St.S.ForgottenSources == nil {
-		c.St.S.ForgottenSources = map[string]uint64{}
+	if !saved {
+		rollbackAll()
+		c.fastMu.Unlock()
+		return false
 	}
+	c.Publish()
+	c.fastMu.Unlock()
+	return true
+}
+
+// trySkipZeroHitForgetLocked checks whether a zero-hit ForgetSources pass
+// (removed == 0 && !stateChanged) may skip writing state.json entirely.
+// Skipping persistence is safe ONLY when all three hold simultaneously:
+//  1. drainSeq == 0 (no live-delta events were drained into primary state),
+//  2. fastMu.TryLock() succeeds (no RunFast pass is in flight), and
+//  3. live-delta has no pending events (latestSeq == 0).
+//
+// When all three hold, purely in-memory forgottenEpoch entries added for clean
+// are dropped before releasing fastMu and true is returned with zero disk I/O.
+// Otherwise returns false so the caller persists ForgetEpoch + ForgottenSources
+// and runs the standard two-phase commit.
+func (c *Curator) trySkipZeroHitForgetLocked(clean []string, drainSeq uint64) bool {
+	if c == nil || c.St == nil || c.St.S == nil || drainSeq > 0 {
+		return false
+	}
+	if !c.fastMu.TryLock() {
+		return false
+	}
+	defer c.fastMu.Unlock()
+	if ld := c.St.LiveDelta(); ld != nil {
+		if _, latestSeq := ld.PendingUpTo(); latestSeq > 0 {
+			return false
+		}
+	}
+	c.forgetMu.Lock()
 	for _, src := range clean {
-		c.St.S.ForgottenSources[src] = nextForgetEpoch
+		if c.St.S.ForgottenSources[src] == 0 {
+			delete(c.forgottenEpoch, src)
+		}
 	}
-	return &commitEpochsGuard{c: c}, true
+	if len(c.forgottenEpoch) == 0 {
+		c.forgottenEpoch = nil
+	}
+	c.forgetMu.Unlock()
+	return true
 }
 
 // clearEpochsIfQuiescentLocked drops published ForgottenSources and
@@ -877,27 +911,22 @@ func (c *Curator) TruncateLiveDeltaAfterPublish(drainSeq uint64) error {
 	return c.truncateLiveDeltaAfterPublish(drainSeq)
 }
 
-// DrainAndCommitLiveDeltaLocked runs the strict v0.7 D8 commit sequence while holding c.runMu and c.St.Lock():
-// 1) Drain LiveDelta -> 2) Clear quiescent epoch tables under fastMu -> 3) Save primary state ->
-// 4) Publish snapshot -> 5) Release fastMu -> 6) Truncate LiveDelta through drainSeq.
+// DrainAndCommitLiveDeltaLocked runs the two-phase D8 commit sequence while holding c.runMu and c.St.Lock():
+// Phase 1 (without fastMu): Drain LiveDelta -> Save primary state -> Publish -> Truncate LiveDelta.
+// Phase 2 (under fastMu.TryLock): Clear quiescent epoch tables via SaveHotStateOnly -> Publish.
 func (c *Curator) DrainAndCommitLiveDeltaLocked(priorDrainSeq uint64) error {
 	endSeq, _, err := c.drainLiveDeltaKeepEpochsLocked()
 	if err != nil {
 		return err
 	}
 	drainSeq := max(priorDrainSeq, endSeq)
-	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
-	if err := c.St.Save(); err != nil {
-		commitEpochs.rollback()
-		return err
-	}
-	c.Publish()
-	commitEpochs.finish()
-	return c.truncateLiveDeltaAfterPublish(drainSeq)
+	_, err = c.commitTwoPhaseLocked(c.St.Save, drainSeq)
+	return err
 }
 
 // ReplayLiveDelta drains any pending (or crash-leftover) events in live-delta.jsonl under c.runMu + c.St.Lock(),
-// executing the strict D8 commit order: Drain -> Save -> Publish -> Truncate.
+// executing the two-phase commit sequence: Phase 1 (Drain -> Save -> Publish -> Truncate without fastMu),
+// followed by Phase 2 (quiescent epoch-table clear via SaveHotStateOnly -> Publish under fastMu.TryLock).
 // Safe to call at startup and after simulated crashes: already-applied EventIDs are 100% idempotent no-ops.
 func (c *Curator) ReplayLiveDelta(ctx context.Context) (int, error) {
 	if c == nil || c.St == nil {
@@ -917,21 +946,12 @@ func (c *Curator) ReplayLiveDelta(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
-	if drainSeq == 0 && !commitEpochs.clearedPersisted {
-		commitEpochs.finish()
-		return 0, nil
-	}
-	if err := c.St.Save(); err != nil {
-		commitEpochs.rollback()
-		return applied, err
-	}
-	c.Publish()
-	commitEpochs.finish()
+	var stage1 func() error
 	if drainSeq > 0 {
-		if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
-			return applied, err
-		}
+		stage1 = c.St.Save
+	}
+	if _, err := c.commitTwoPhaseLocked(stage1, drainSeq); err != nil {
+		return applied, err
 	}
 	return applied, nil
 }
@@ -957,23 +977,11 @@ func (c *Curator) TryDrainLiveDelta() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
-	if drainSeq == 0 && !commitEpochs.clearedPersisted {
-		commitEpochs.finish()
-		return false, nil
-	}
-	if err := c.St.Save(); err != nil {
-		commitEpochs.rollback()
-		return false, err
-	}
-	c.Publish()
-	commitEpochs.finish()
+	var stage1 func() error
 	if drainSeq > 0 {
-		if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
-			return true, err
-		}
+		stage1 = c.St.Save
 	}
-	return true, nil
+	return c.commitTwoPhaseLocked(stage1, drainSeq)
 }
 
 // TryLockPrimary non-blockingly acquires both c.runMu and c.St.Lock() in strict lock order (runMu -> St.mu).
