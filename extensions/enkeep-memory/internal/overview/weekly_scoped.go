@@ -275,7 +275,7 @@ func (r *Runner) settleScoped(st *store.State, run *Run, byID map[string]*Patter
 			}
 			continue
 		}
-		settleCandidateScoped(st, p, counters, exception, v.Overturned, v.Reason, end, cutoff, answered || len(local[pid]) == 0)
+		settleCandidateScopedWithClaims(st, p, counters, exception, v.Overturned, v.Reason, end, cutoff, answered || len(local[pid]) == 0, r.claimsReadMode(), loadOverviewCorrections(r.StateDir, r.claimsReadMode()))
 		p.UpdatedAt = now
 		if v.Overturned {
 			r.emit(run, "counter", st, periodicEmit{Pass: pass, Period: run.Period, Day: day, TargetID: p.ID,
@@ -295,8 +295,12 @@ const reasonOverturned = "overturned by counter-examples"
 // was not overturned is promoted (drifting, scoped or core, as legacy); an
 // overturned one stays a candidate (it is in no exit) with the reason kept.
 func settleCandidateScoped(st *store.State, p *Pattern, counters []string, exception string, overturned bool, reason, end, cutoff string, checked bool) {
+	settleCandidateScopedWithClaims(st, p, counters, exception, overturned, reason, end, cutoff, checked, resolveClaimsRead(""), nil)
+}
+
+func settleCandidateScopedWithClaims(st *store.State, p *Pattern, counters []string, exception string, overturned bool, reason, end, cutoff string, checked bool, claimsMode string, corrLog []settlepkg.ApplicabilityLogEvent) {
 	p.CounterIDs = counters
-	r.recountScopedFor(st, p, cutoff)
+	recountScopedWithClaims(st, p, cutoff, claimsMode, corrLog)
 	if p.Gate != "" {
 		p.Lifecycle = Candidate
 		return
