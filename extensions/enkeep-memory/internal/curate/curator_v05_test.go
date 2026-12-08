@@ -347,7 +347,7 @@ func TestRecordingUnitAttendeeResolutionAndAuthority(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("unit: ok=%v err=%v", ok, err)
 	}
-	foundSelf, foundAlex, foundJordan, foundUnattr := false, false, false, false
+	foundSelf, foundKappa, foundPhoton, foundUnattr := false, false, false, false
 	for _, l := range u.Lines {
 		switch {
 		case strings.Contains(l.Body, "strict file ownership"):
@@ -356,11 +356,11 @@ func TestRecordingUnitAttendeeResolutionAndAuthority(t *testing.T) {
 			}
 		case strings.Contains(l.Body, "index caching"):
 			if u.Who[l.N] == "person:p-kappa" && u.WhoAuthority[l.N] == entry.AuthReportedByOther && u.WhoReportedBy[l.N] == "Kappa Fauxley" {
-				foundAlex = true
+				foundKappa = true
 			}
 		case strings.Contains(l.Body, "benchmark script"):
-			if u.Who[l.N] == "person:attendee-jordanlee" && u.WhoAuthority[l.N] == entry.AuthReportedByOther && u.WhoReportedBy[l.N] == "Photon Sampleton" {
-				foundJordan = true
+			if u.Who[l.N] == "person:attendee-photonsampleton" && u.WhoAuthority[l.N] == entry.AuthReportedByOther && u.WhoReportedBy[l.N] == "Photon Sampleton" {
+				foundPhoton = true
 			}
 		case strings.Contains(l.Body, "fast CI passes"):
 			if u.Who[l.N] == "" && u.WhoAuthority[l.N] == entry.AuthReportedByOther && u.WhoReportedBy[l.N] == "recordings/rec-attr-1" {
@@ -368,9 +368,9 @@ func TestRecordingUnitAttendeeResolutionAndAuthority(t *testing.T) {
 			}
 		}
 	}
-	if !foundSelf || !foundAlex || !foundJordan || !foundUnattr {
+	if !foundSelf || !foundKappa || !foundPhoton || !foundUnattr {
 		t.Fatalf("attribution flags self=%v kappa=%v photon=%v unattr=%v; lines=%+v who=%v auth=%v by=%v",
-			foundSelf, foundAlex, foundJordan, foundUnattr, u.Lines, u.Who, u.WhoAuthority, u.WhoReportedBy)
+			foundSelf, foundKappa, foundPhoton, foundUnattr, u.Lines, u.Who, u.WhoAuthority, u.WhoReportedBy)
 	}
 }
 
