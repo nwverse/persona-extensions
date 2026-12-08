@@ -67,7 +67,7 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 			// Confirmed seed with zero quotes: EXEMPT from mandatory quote gate (stays confirmed).
 			"seed-conf-no-quote": {
 				ID: "seed-conf-no-quote", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text: "Leads core platform reliability initiatives", Status: entry.Stable, Count: 2, Last: "2026-11-20",
+				Text: "Keeps the community orchard watering rota", Status: entry.Stable, Count: 2, Last: "2026-11-20",
 				Origin: entry.Seed,
 			},
 			// User-edited claim with zero quotes: EXEMPT from mandatory quote gate (stays confirmed).
@@ -125,7 +125,7 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 			foundAbs = &c
 		case strings.Contains(c.Text, "staggered sowing"):
 			foundNoQuote = &c
-		case strings.Contains(c.Text, "core platform reliability"):
+		case strings.Contains(c.Text, "community orchard watering rota"):
 			foundSeed = &c
 		case strings.Contains(c.Shown(), "neat handwritten seed labels"):
 			foundUserEdit = &c
@@ -172,11 +172,11 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"id-en": {
 				ID: "id-en", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text: "Synth role holder focusing on storage reliability", Status: entry.Stable, Count: 3, Last: "2026-11-28",
+				Text: "Synth orchard keeper focusing on greenhouse irrigation", Status: entry.Stable, Count: 3, Last: "2026-11-28",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-en-1", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "I work as a synth role holder on storage reliability.",
+					Who: entry.WhoSelf, Role: "user", Quote: "I tend the greenhouse irrigation rota for the orchard.",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
@@ -212,7 +212,7 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 	var idClaimID, interestClaimID, sensClaimID string
 	for _, cl := range base.AllClaims() {
 		switch {
-		case strings.Contains(cl.Text, "role holder"):
+		case strings.Contains(cl.Text, "orchard keeper"):
 			idClaimID = cl.ID
 		case strings.Contains(cl.Text, "macroeconomics"):
 			interestClaimID = cl.ID
@@ -232,15 +232,15 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 			BioSentences: []BioSentence{
 				{Text: "Works as a professional macroeconomics analyst.", ClaimIDs: []string{interestClaimID}},
 			},
-			DimensionSummaries: map[string]string{"identity_stage": "Synth role holder."},
+			DimensionSummaries: map[string]string{"identity_stage": "Synth orchard keeper."},
 		})
 		goodResp, _ := json.Marshal(synthOutput{
-			BioOverview: "A synth role holder focused on storage reliability. Enjoys exploring macroeconomics reading in spare time.",
+			BioOverview: "A synth orchard keeper focused on greenhouse irrigation. Enjoys exploring macroeconomics reading in spare time.",
 			BioSentences: []BioSentence{
-				{Text: "A synth role holder focused on storage reliability.", ClaimIDs: []string{idClaimID}},
+				{Text: "A synth orchard keeper focused on greenhouse irrigation.", ClaimIDs: []string{idClaimID}},
 				{Text: "Enjoys exploring macroeconomics reading in spare time.", ClaimIDs: []string{interestClaimID}},
 			},
-			DimensionSummaries: map[string]string{"identity_stage": "Focuses on storage reliability."},
+			DimensionSummaries: map[string]string{"identity_stage": "Focuses on greenhouse irrigation."},
 		})
 		fm := &seqModel{resps: []string{string(badResp), string(goodResp)}}
 		got, err := Refresh(context.Background(), st, dir, RefreshOptions{Model: fm, Lang: "en", Now: now})

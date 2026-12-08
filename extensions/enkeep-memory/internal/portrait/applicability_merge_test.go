@@ -20,7 +20,7 @@ func TestApplicabilityMergePortraitPreservesGuardrailOriginSpace(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"pt-guard-1": {
 				ID: "pt-guard-1", Facet: entry.Persona, Grain: entry.Class, Type: "boundary",
-				Text:            "Do not bring unrelated side topics into technical architecture discussions.",
+				Text:            "Do not bring the compost schedule into seed swap meetings.",
 				Status:          entry.Stable,
 				Origin:          entry.SelfReport,
 				GuardrailExempt: true,
@@ -32,14 +32,14 @@ func TestApplicabilityMergePortraitPreservesGuardrailOriginSpace(t *testing.T) {
 					Source: entry.SrcAssistant, Ref: "chats/pt-1", Day: "2026-12-01",
 					Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
 					Space: "synth-life",
-					Quote: "Keep unrelated side topics out of technical architecture discussions.",
+					Quote: "Keep the compost schedule out of seed swap meetings.",
 				}},
 			},
 		},
 	}
 	ledgerItems := []entry.ResidentLedgerItem{{
 		ID: "lg-synth-1", Kind: entry.LedgerKindGuardrail, Status: entry.LedgerStatusActive,
-		Text: "Keep lifestyle reminders out of engineering reviews.", GuardrailExempt: true,
+		Text: "Keep pruning reminders out of harvest reviews.", GuardrailExempt: true,
 		OriginSpace: "synth-life", EvidenceCount: 2, LastEvidenceAt: "2026-12-04",
 		CoveredIDs: []string{"pt-guard-1"},
 	}}

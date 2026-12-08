@@ -46,7 +46,7 @@ func TestEventLexiconInventory(t *testing.T) {
 }
 
 func TestScanEventSignalsEnglishMilestones(t *testing.T) {
-	text := "In 2001 I graduated from a synthetic university with a degree, and in 2002 I joined Example Corp as placeholder role A; I got promoted in 2003 and moved to a new city in 2004."
+	text := "In 1901 I graduated from a synthetic university with a degree, and in 1902 I joined Example Corp as placeholder role A; I got promoted in 1903 and moved to a new city in 1904."
 	sig := ScanEventSignals(text)
 	if sig.HitCount == 0 {
 		t.Fatal("expected event word hits")
@@ -76,7 +76,7 @@ func TestScanEventSignalsEnglishMilestones(t *testing.T) {
 }
 
 func TestScanEventSignalsChineseMilestones(t *testing.T) {
-	text := "我2005年入职一家合成公司，2006年升职，2007年结婚，后来搬家到另一座城市定居。"
+	text := "我1905年入职一家合成公司，1906年升职，1907年结婚，后来搬家到另一座城市定居。"
 	sig := ScanEventSignals(text)
 	words := strings.Join(sig.HitWords, ",")
 	for _, want := range []string{"入职", "升职", "结婚", "搬家", "定居"} {

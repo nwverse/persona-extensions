@@ -17,9 +17,9 @@
       "kind": "rule",
       "scope": "global",
       "status": "active",
-      "text": "In chat channels when the user asks for an update, reply directly in-channel with full conclusions and evidence rather than pointing only to local files.",
-      "compact_text": "In chat channels, reply directly with full conclusions and evidence (except \u003e2 …",
-      "exception": "Attachments larger than 2 MB may be sent as a file link alongside the summary."
+      "text": "In the shared garden when a neighbor asks for seedlings, hand them over at the gate with labels rather than leaving them on the porch.",
+      "compact_text": "In the shared garden, hand seedlings over at the gate with labels (except \u003e2 kg…",
+      "exception": "Trays heavier than 2 kg may be left on the cart beside the shed."
     }
   ]
 }

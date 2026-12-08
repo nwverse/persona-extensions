@@ -121,8 +121,8 @@ func TestApplicabilityMergeLedgerBaselineGolden(t *testing.T) {
 			Kind:      KindRule,
 			Scope:     "global",
 			Status:    StatusActive,
-			Text:      "In chat channels when the user asks for an update, reply directly in-channel with full conclusions and evidence rather than pointing only to local files.",
-			Exception: "Attachments larger than 2 MB may be sent as a file link alongside the summary.",
+			Text:      "In the shared garden when a neighbor asks for seedlings, hand them over at the gate with labels rather than leaving them on the porch.",
+			Exception: "Trays heavier than 2 kg may be left on the cart beside the shed.",
 			Origin:    OriginUserAuthored,
 			FirstSeen: "2026-11-12", LastEvidenceAt: "2026-12-02",
 		}
@@ -130,7 +130,7 @@ func TestApplicabilityMergeLedgerBaselineGolden(t *testing.T) {
 			out := mapOutput{
 				Compacts: []mapCompact{
 					{RuleID: "lr-cond-1", CompactText: "Present a rollback plan first."},
-					{RuleID: "lr-cond-2", CompactText: "In chat channels, reply directly with full conclusions and evidence (except >2 MB files sent as link plus summary)."},
+					{RuleID: "lr-cond-2", CompactText: "In the shared garden, hand seedlings over at the gate with labels (except >2 kg trays left on the cart by the shed)."},
 				},
 			}
 			b, _ := json.Marshal(out)

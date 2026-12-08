@@ -181,7 +181,7 @@ func userRulesFor(a hookArgs, req hookInput) []string {
 
 func canonicalRuleTool(r string) string {
 	switch r {
-	case "command", "run_command":
+	case "command", "run_command", "exec_command", "shell":
 		return "Bash"
 	case "read_file", "view_file":
 		return "Read"
@@ -193,7 +193,7 @@ func canonicalRuleTool(r string) string {
 		return "LS"
 	case "write_file", "write_to_file", "edit_file", "replace_file_content":
 		return "Edit"
-	case "Task", "invoke_subagent":
+	case "Task", "invoke_subagent", "spawn_agent":
 		return "Agent"
 	}
 	return r
@@ -265,7 +265,7 @@ func ruleLiteral(r string) (lit string, all bool) {
 	r = strings.TrimSpace(r)
 	var inner string
 	var ok bool
-	for _, p := range []string{"Bash(", "command(", "run_command("} {
+	for _, p := range []string{"Bash(", "command(", "run_command(", "exec_command(", "shell("} {
 		if inner, ok = strings.CutPrefix(r, p); ok {
 			break
 		}

@@ -184,21 +184,21 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		// 1. curate: Observe + Merge + FlushShadowRun + Save.
 		a.c.St.Lock()
 		id1 := a.c.Observe(&entry.Entry{
-			Facet: entry.Interaction, Grain: entry.Action, Text: "Attach rollback notes before config edits",
+			Facet: entry.Interaction, Grain: entry.Action, Text: "Tie the bean poles before planting rows",
 			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
 			Leverage: &entry.Leverage{Reach: entry.ReachProject, Horizon: entry.HorizonWeeks},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/app-1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Attach rollback notes"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/app-1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Tie the bean poles"}},
 		}, "app-run-1")
 		a.c.Observe(&entry.Entry{
-			Facet: entry.Interaction, Grain: entry.Action, Text: "Attach rollback notes before config edits",
+			Facet: entry.Interaction, Grain: entry.Action, Text: "Tie the bean poles before planting rows",
 			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 			Leverage: &entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/app-2", Day: "2026-11-12", Workspace: "ProjectBeta", Who: entry.WhoSelf, Role: "user", Quote: "Attach rollback notes"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/app-2", Day: "2026-11-12", Workspace: "ProjectBeta", Who: entry.WhoSelf, Role: "user", Quote: "Tie the bean poles"}},
 		}, "app-run-1")
 		id2 := a.c.Observe(&entry.Entry{
-			Facet: entry.Interaction, Grain: entry.Action, Text: "Include rollback instructions for config edits",
+			Facet: entry.Interaction, Grain: entry.Action, Text: "Add twine to the bean poles for new rows",
 			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectGamma"}},
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/app-3", Day: "2026-11-14", Workspace: "ProjectGamma", Who: entry.WhoSelf, Role: "user"}},
@@ -210,21 +210,21 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		// Seed a guardrail entry for portrait and a contract entry for overview.
 		a.c.St.S.Entries["pe-guard-app"] = &entry.Entry{
 			ID: "pe-guard-app", Facet: entry.Persona, Grain: entry.Class, Type: "boundary",
-			Text:   "Do not bring unrelated side topics into technical architecture discussions.",
+			Text:   "Do not bring the compost schedule into seed swap meetings.",
 			Status: entry.Stable, Origin: entry.SelfReport, GuardrailExempt: true,
 			OriginSpace: "synth-life", Count: 2, First: "2026-11-10", Last: "2026-12-01",
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcAssistant, Ref: "chats/app-g1", Day: "2026-12-01",
 				Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
-				Space: "synth-life", Quote: "Keep unrelated side topics out of technical reviews.",
+				Space: "synth-life", Quote: "Keep the compost schedule out of seed swap reviews.",
 			}},
 		}
 		a.c.St.S.Entries["ov-act-app"] = &entry.Entry{
 			ID: "ov-act-app", Facet: entry.Interaction, Grain: entry.Action,
-			Text: "Show the diff before applying edits", Status: entry.Stable, Origin: entry.SelfReport,
+			Text: "Rinse the trowels before storing them", Status: entry.Stable, Origin: entry.SelfReport,
 			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
 			First:  "2026-11-10", Last: "2026-11-10", Count: 1,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/app-o1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "show the diff before applying"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/app-o1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "rinse the trowels before storing"}},
 		}
 		run := &store.Run{ID: "app-run-1", Counts: map[string]int{}}
 		a.c.FlushShadowRun(run)
@@ -247,8 +247,8 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		ls := ledger.NewState()
 		ls.Rules["lr-app-1"] = &ledger.LedgerRule{
 			ID: "lr-app-1", Kind: ledger.KindRule, Scope: "project:ProjectAlpha", Status: ledger.StatusActive,
-			Text:           "When modifying shared config files in ProjectAlpha, present a full rollback plan before making any edits.",
-			Exception:      "Emergency security patches may apply first and report after.",
+			Text:           "When moving shared seed trays in ProjectAlpha, check the full watering rota before making any changes.",
+			Exception:      "Frost warnings may move trays first and report after.",
 			Origin:         ledger.OriginUserAuthored,
 			FirstSeen:      "2026-11-10",
 			LastEvidenceAt: "2026-12-01",
@@ -273,7 +273,7 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 			Patterns: map[string]*overview.Pattern{
 				"ov:app-contract": {
 					ID: "ov:app-contract", Facet: string(entry.Interaction), Kind: overview.KindContract,
-					Lifecycle: overview.Core, Text: "Show the diff before applying edits",
+					Lifecycle: overview.Core, Text: "Rinse the trowels before storing them",
 					EvidenceIDs: []string{"ov-act-app"}, Created: "2026-11-11T00:00:00Z",
 				},
 			},
@@ -292,7 +292,7 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		// 4. portrait: Refresh (writes portrait shadow snapshot).
 		ledgerItems := []entry.ResidentLedgerItem{{
 			ID: "lg-app-guard", Kind: entry.LedgerKindGuardrail, Status: entry.LedgerStatusActive,
-			Text: "Keep lifestyle reminders out of engineering reviews.", GuardrailExempt: true,
+			Text: "Keep pruning reminders out of harvest reviews.", GuardrailExempt: true,
 			OriginSpace: "synth-life", EvidenceCount: 2, LastEvidenceAt: "2026-12-04",
 			CoveredIDs: []string{"pe-guard-app"},
 		}}

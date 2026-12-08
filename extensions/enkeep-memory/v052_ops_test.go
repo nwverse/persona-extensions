@@ -103,7 +103,7 @@ func TestPauseBackgroundAndEmptySchedule(t *testing.T) {
 		st.Lock()
 		st.S.Entries["e-online-1"] = &entry.Entry{
 			ID: "e-online-1", Facet: entry.Interaction, Grain: entry.Class,
-			Text: "keep online replies direct", Status: entry.Stable, Count: 3, Origin: entry.Behavior,
+			Text: "keep the shed key on the hook", Status: entry.Stable, Count: 3, Origin: entry.Behavior,
 			First: "2026-11-02", Last: "2026-11-04", ActiveDays: []string{"2026-11-02", "2026-11-03", "2026-11-04"},
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
 		}
