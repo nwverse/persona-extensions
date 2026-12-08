@@ -44,35 +44,49 @@ type Route struct {
 	legacyUntil time.Time // the hub turned "models" down: calls go the old way until then
 }
 
-// RouteRef holds a *Route that can be replaced atomically on configuration updates.
+type routeSnapshot struct {
+	route *Route
+	gen   uint64
+}
+
+// RouteRef holds a *Route and its monotonic generation as one atomic pair so concurrent readers can
+// snapshot a strictly matching (*Route, gen) without locking.
 // An in-flight call snapshots its *Route once at entry and stays unaffected by concurrent updates;
 // the next call reads the new *Route immediately.
 type RouteRef struct {
-	p   atomic.Pointer[Route]
-	gen atomic.Uint64
+	mu sync.Mutex
+	p  atomic.Pointer[routeSnapshot]
 }
 
-// NewRouteRef creates a RouteRef initialized with rt (which may be nil).
+// NewRouteRef creates a RouteRef initialized with rt (which may be nil) at generation 0.
 func NewRouteRef(rt *Route) *RouteRef {
 	ref := &RouteRef{}
-	ref.p.Store(rt)
+	ref.p.Store(&routeSnapshot{route: rt, gen: 0})
 	return ref
+}
+
+// Snapshot returns the active *Route and its matching generation from a single atomic load.
+func (r *RouteRef) Snapshot() (*Route, uint64) {
+	if r == nil {
+		return nil, 0
+	}
+	s := r.p.Load()
+	if s == nil {
+		return nil, 0
+	}
+	return s.route, s.gen
 }
 
 // Get returns the current *Route (may be nil).
 func (r *RouteRef) Get() *Route {
-	if r == nil {
-		return nil
-	}
-	return r.p.Load()
+	rt, _ := r.Snapshot()
+	return rt
 }
 
 // Gen returns the monotonic generation incremented on each Set call (0 before the first Set or when r is nil).
 func (r *RouteRef) Gen() uint64 {
-	if r == nil {
-		return 0
-	}
-	return r.gen.Load()
+	_, gen := r.Snapshot()
+	return gen
 }
 
 // Set atomically replaces the active *Route (nil switches back to legacy purpose routing) and advances Gen.
@@ -80,8 +94,13 @@ func (r *RouteRef) Set(rt *Route) {
 	if r == nil {
 		return
 	}
-	r.p.Store(rt)
-	r.gen.Add(1)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var nextGen uint64 = 1
+	if cur := r.p.Load(); cur != nil {
+		nextGen = cur.gen + 1
+	}
+	r.p.Store(&routeSnapshot{route: rt, gen: nextGen})
 }
 
 // legacyRetry is how long the route keeps sending calls the old way after a hub turned "models" down: a hub upgrade
@@ -589,7 +608,7 @@ type DayCost struct {
 	Rerun            Cost           `json:"rerun"`
 	Refusals         map[string]int `json:"refusals,omitempty"`          // step -> unanswered calls where a candidate refused
 	RefusedFallbacks map[string]int `json:"refused_fallbacks,omitempty"` // step -> calls where a candidate refused and a fallback answered
-	MissingPriorRaw  int            `json:"missing_prior_raw,omitempty"` // forced-rerun prior-prompt chunks re-sent because raw answer was missing
+	MissingRaw       int            `json:"missing_raw,omitempty"`       // forced-rerun Done chunks re-sent because raw answer was missing
 }
 
 // Cost is calls and tokens: per model the calls it answered with their input and output tokens; FellBack the calls
@@ -838,8 +857,8 @@ func appendCall(path string, c Call) {
 	_, _ = f.Write(append(b, '\n'))
 }
 
-// RecordMissingPriorRaw increments the day's missing_prior_raw counter and persists model-routes.json.
-func (s *Stats) RecordMissingPriorRaw(now time.Time, n int) {
+// RecordMissingRaw increments the day's missing_raw counter and persists model-routes.json.
+func (s *Stats) RecordMissingRaw(now time.Time, n int) {
 	if s == nil || n <= 0 {
 		return
 	}
@@ -861,7 +880,7 @@ func (s *Stats) RecordMissingPriorRaw(now time.Time, n int) {
 		d = &DayCost{}
 		s.c.Days[day] = d
 	}
-	d.MissingPriorRaw += n
+	d.MissingRaw += n
 	if len(s.c.Days) > costDays {
 		keys := make([]string, 0, len(s.c.Days))
 		for k := range s.c.Days {
@@ -901,8 +920,8 @@ func (s Counts) CostLines(day string) []string {
 		since = day
 	}
 	line0 := fmt.Sprintf("Cost %s: %s; of which reruns: %s.", day, d.All.Line(), d.Rerun.Line())
-	if d.MissingPriorRaw > 0 {
-		line0 = fmt.Sprintf("Cost %s: %s; of which reruns: %s; missing prior-prompt raw re-sent: %d.", day, d.All.Line(), d.Rerun.Line(), d.MissingPriorRaw)
+	if d.MissingRaw > 0 {
+		line0 = fmt.Sprintf("Cost %s: %s; of which reruns: %s; missing raw re-sent: %d.", day, d.All.Line(), d.Rerun.Line(), d.MissingRaw)
 	}
 	return []string{
 		line0,

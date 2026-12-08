@@ -155,14 +155,14 @@ func (h Hub) Complete(ctx context.Context, r Request) (Response, error) {
 	return h.waitHeld(ctx, r, h.once)
 }
 
-// RecordMissingPriorRaw records n forced-rerun prior-prompt chunks whose raw answer was missing on disk
+// RecordMissingRaw records n forced-rerun Done chunks whose raw answer was missing on disk
 // and had to be re-sent to the model, so the count appears in model-routes.json and CostLines.
-func (h Hub) RecordMissingPriorRaw(n int) {
+func (h Hub) RecordMissingRaw(n int) {
 	if n <= 0 {
 		return
 	}
 	if rt := h.activeRoute(); rt != nil && rt.Stats != nil {
-		rt.Stats.RecordMissingPriorRaw(rt.now(), n)
+		rt.Stats.RecordMissingRaw(rt.now(), n)
 	}
 }
 

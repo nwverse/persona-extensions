@@ -137,8 +137,8 @@ With no model set at all the route is off.
 - **`model-routes.json`** in the extension's data directory: the same counts, the last 50 calls, and per-day cost
   buckets (`days[YYYY-MM-DD]`), including per-step refusal counts (`refusals[step]` for unanswered calls where a
   candidate refused, and `refused_fallbacks[step]` for calls where a candidate refused and a later candidate answered)
-  and `missing_prior_raw` (forced-rerun prior-prompt chunks re-sent because their raw answer was missing on disk, also
-  surfaced in `CostLines`; omitted when zero).
+  and `missing_raw` (forced-rerun Done chunks — current or prior prompt — re-sent because their raw answer was missing
+  on disk, also surfaced in `CostLines`; omitted when zero).
 - **`model-calls.jsonl`** beside it: one line per call: time, step, estimate, size, each candidate's attempt with its
   reason, the hub's code and message and seconds (and the upstream's model name when it differs), the candidate that
   answered, whether it was a fallback, a note (candidates off, the user's own list) and why a call went the old way. It never

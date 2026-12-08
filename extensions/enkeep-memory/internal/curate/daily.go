@@ -310,11 +310,11 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		// (including from earlier prompt versions) and send only never-answered leaves to the model.
 		for _, p := range dailyParts(u, d) {
 			for _, wp := range c.dailyForcedPlan(u, p.d, p.part, known, priorDone) {
-				if wp.missingPriorRaw {
-					run.Counts["digest_prior_raw_missing"]++
+				if wp.missingRaw {
+					run.Counts["digest_raw_missing"]++
 				}
 				err = c.batch("daily", u, wp.d, wp.part, wp.depth, run, func(d triage.Decision, part string) error {
-					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, forcedLedger, wp.matchedKey)
+					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, forcedLedger, wp.matchedKey, wp.missingRaw)
 				})
 				if err != nil {
 					break
@@ -379,12 +379,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if m != nil && !dry {
 		c.clearPause()
 	}
-	if n := run.Counts["digest_prior_raw_missing"]; n > 0 {
-		run.Notes = append(run.Notes, fmt.Sprintf("强制重跑有 %d 个旧提示词块缺失原始答复，已按未读重新送模型", n))
-		c.logf("daily %s forced rerun: %d prior-prompt part(s) missing raw answer, re-sent to model", day, n)
+	if n := run.Counts["digest_raw_missing"]; n > 0 {
+		run.Notes = append(run.Notes, fmt.Sprintf("强制重跑有 %d 个已记录块缺失原始答复，已按未读重新送模型", n))
+		c.logf("daily %s forced rerun: %d done part(s) missing raw answer, re-sent to model", day, n)
 		if !dry {
-			if rec, ok := c.Model.(interface{ RecordMissingPriorRaw(int) }); ok {
-				rec.RecordMissingPriorRaw(n)
+			if rec, ok := c.Model.(interface{ RecordMissingRaw(int) }); ok {
+				rec.RecordMissingRaw(n)
 			}
 		}
 	}
@@ -842,16 +842,16 @@ func (c *Curator) dailyDoneKey(u *Unit, d triage.Decision, k *known) string {
 type forcedDayDone struct {
 	prompts        []string        // distinct prior daily prompt versions found on day, newest first
 	keys           map[string]bool // Done.Key set for day's daily records whose raw answer file is present
-	missingRawKeys map[string]bool // Done.Key set for day's prior-prompt daily records whose raw file is missing
+	missingRawKeys map[string]bool // Done.Key set for day's daily records (current or prior prompt) whose raw file is missing
 	ledgerDigest   string          // pre-Stage-2 ledger digest snapshot shared by prefetch and sequential pass
 }
 
 type dailyWorkPart struct {
-	d               triage.Decision
-	part            string
-	depth           int
-	matchedKey      string // non-empty when an existing Done key (current or prior prompt, with raw present) matches this part
-	missingPriorRaw bool   // true when a prior-prompt Done key existed for this part but its raw answer file was missing
+	d          triage.Decision
+	part       string
+	depth      int
+	matchedKey string // non-empty when an existing Done key (current or prior prompt, with raw present) matches this part
+	missingRaw bool   // true when a Done key (current or prior prompt) existed for this part but its raw answer file was missing
 }
 
 func dailyPromptVersion(prompt string) int {
@@ -872,8 +872,9 @@ func (c *Curator) hasRawFile(name string) bool {
 
 // buildForcedDayDone scans the store's Done set once for day, recording only key strings and distinct
 // prior prompt versions for Step=="daily". Done records whose raw answer file is missing on disk are
-// excluded from keys (and recorded in missingRawKeys when from a prior prompt) so forced reruns re-send
-// them to the model instead of silently skipping. Used exclusively when day is in State.ForceReruns.
+// excluded from keys and recorded in missingRawKeys (for both current and prior prompts) so forced reruns
+// re-send them to the model and count them instead of silently skipping. Used exclusively when day is in
+// State.ForceReruns.
 func (c *Curator) buildForcedDayDone(day string) (*forcedDayDone, error) {
 	fd := &forcedDayDone{
 		keys:           map[string]bool{},
@@ -892,8 +893,8 @@ func (c *Curator) buildForcedDayDone(day string) (*forcedDayDone, error) {
 			}
 			return nil
 		}
+		fd.missingRawKeys[d.Key] = true
 		if d.Prompt != "" && d.Prompt != schema.DailyPrompt {
-			fd.missingRawKeys[d.Key] = true
 			promptSet[d.Prompt] = true
 		}
 		return nil
@@ -1001,17 +1002,17 @@ func (c *Curator) dailyForcedPlan(u *Unit, d triage.Decision, part string, k *kn
 				p = fmt.Sprintf("%d-%d", w.items[0], w.items[len(w.items)-1])
 			}
 		}
-		missingPrior := false
+		missingRaw := false
 		if w.matchedKey == "" && len(prior.missingRawKeys) > 0 {
 			s := sigFor(w.items)
-			for _, prompt := range prior.prompts {
+			for _, prompt := range searchPrompts {
 				if prior.missingRawKeys[hash("daily", u.Ref, u.Day, s, prompt, lang)[:20]] {
-					missingPrior = true
+					missingRaw = true
 					break
 				}
 			}
 		}
-		out = append(out, dailyWorkPart{d: pd, part: p, depth: w.depth, matchedKey: w.matchedKey, missingPriorRaw: missingPrior})
+		out = append(out, dailyWorkPart{d: pd, part: p, depth: w.depth, matchedKey: w.matchedKey, missingRaw: missingRaw})
 	}
 	return out
 }
@@ -1068,10 +1069,11 @@ func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.B
 }
 
 func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string) error {
-	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, nil, "")
+	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, nil, "", false)
 }
 
-func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon, sharedLedger *string, matchedKey string) error {
+func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon, sharedLedger *string, matchedKey string, missingAlreadyCounted bool) error {
+	countedMissing := missingAlreadyCounted
 	if matchedKey != "" {
 		cached, doneOK, doneErr := c.St.DoneGet(matchedKey)
 		if doneErr != nil {
@@ -1082,8 +1084,9 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 				return nil
 			}
 			// Raw answer disappeared after index scan: treat as unmatched and fall through to the model.
-			if cached != nil && cached.Prompt != "" && cached.Prompt != schema.DailyPrompt {
-				run.Counts["digest_prior_raw_missing"]++
+			if !countedMissing {
+				run.Counts["digest_raw_missing"]++
+				countedMissing = true
 			}
 		}
 	}
@@ -1099,6 +1102,10 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 		if !slices.Contains(c.St.S.ForceReruns, u.Day) {
 			run.Counts["digest_unchanged"]++
 			return nil
+		}
+		// Forced rerun hit a current-prompt Done record whose raw answer is missing: count once and re-send.
+		if !countedMissing {
+			run.Counts["digest_raw_missing"]++
 		}
 	}
 	resp, err := m.Complete(ctx, req)

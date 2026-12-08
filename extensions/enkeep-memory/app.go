@@ -1254,12 +1254,15 @@ func (a *app) currentRoute() *model.Route {
 	return a.route
 }
 
-// currentRouteGen returns the monotonic generation of routeRef for cache invalidation (e.g. History Lane).
-func (a *app) currentRouteGen() uint64 {
-	if a == nil || a.routeRef == nil {
-		return 0
+// currentRouteSnapshot returns the active model route and its matching generation atomically.
+func (a *app) currentRouteSnapshot() (*model.Route, uint64) {
+	if a == nil {
+		return nil, 0
 	}
-	return a.routeRef.Gen()
+	if a.routeRef != nil {
+		return a.routeRef.Snapshot()
+	}
+	return a.route, 0
 }
 
 func (a *app) buildRoute(cfg curate.Config, dir string, loc *time.Location) *model.Route {

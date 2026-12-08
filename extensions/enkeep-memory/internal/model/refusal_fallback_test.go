@@ -307,11 +307,11 @@ func TestStatsDayRefusalsPersistAndOmitWhenZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), `"refusals"`) || strings.Contains(string(raw), `"refused_fallbacks"`) || strings.Contains(string(raw), `"missing_prior_raw"`) {
-		t.Fatalf("zero-refusal stats should omit refusal/missing_prior_raw keys:\n%s", string(raw))
+	if strings.Contains(string(raw), `"refusals"`) || strings.Contains(string(raw), `"refused_fallbacks"`) || strings.Contains(string(raw), `"missing_raw"`) {
+		t.Fatalf("zero-refusal stats should omit refusal/missing_raw keys:\n%s", string(raw))
 	}
-	if strings.Contains(rt.Stats.Snapshot().CostLines("2026-12-04")[0], "missing prior-prompt raw") {
-		t.Fatalf("zero missing_prior_raw should not appear in CostLines")
+	if strings.Contains(rt.Stats.Snapshot().CostLines("2026-12-04")[0], "missing raw re-sent") {
+		t.Fatalf("zero missing_raw should not appear in CostLines")
 	}
 
 	fRef := &fakeHub{answers: answers{"synth-short": fails(wire.ModelErrorCodeModelRefused, "declined")}}
@@ -320,14 +320,14 @@ func TestStatsDayRefusalsPersistAndOmitWhenZero(t *testing.T) {
 			t.Fatalf("%s: err=%v", step, err)
 		}
 	}
-	(Hub{Route: rt}).RecordMissingPriorRaw(2)
+	(Hub{Route: rt}).RecordMissingRaw(2)
 	reloaded := OpenStats(dir, now).Snapshot()
 	dc := reloaded.Days["2026-12-04"]
-	if dc == nil || dc.Refusals["signals_correct"] != 2 || dc.Refusals["daily"] != 1 || dc.MissingPriorRaw != 2 {
+	if dc == nil || dc.Refusals["signals_correct"] != 2 || dc.Refusals["daily"] != 1 || dc.MissingRaw != 2 {
 		t.Fatalf("reloaded day stats = %+v", dc)
 	}
-	if line0 := reloaded.CostLines("2026-12-04")[0]; !strings.Contains(line0, "missing prior-prompt raw re-sent: 2.") {
-		t.Fatalf("CostLines[0] = %q, want missing prior-prompt raw re-sent: 2", line0)
+	if line0 := reloaded.CostLines("2026-12-04")[0]; !strings.Contains(line0, "missing raw re-sent: 2.") {
+		t.Fatalf("CostLines[0] = %q, want missing raw re-sent: 2.", line0)
 	}
 }
 
@@ -509,5 +509,41 @@ func TestResolveSplitMatchesSplitOnRefusalTree(t *testing.T) {
 	want := []string{"1-10@d2:true", "11-15@d3:true", "16-20@d3:false", "21-40@d1:true"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("partial split leaves = %v, want %v", got, want)
+	}
+}
+
+// TestRouteRefSnapshotAlwaysPairedUnderConcurrentSet verifies that RouteRef.Snapshot returns a
+// strictly paired (*Route, gen) from a single atomic load with zero tearing under concurrent updates.
+func TestRouteRefSnapshotAlwaysPairedUnderConcurrentSet(t *testing.T) {
+	ref := NewRouteRef(&Route{Short: "synth-gen-0"})
+	const updates = 400
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	for r := 0; r < 6; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				rt, gen := ref.Snapshot()
+				want := fmt.Sprintf("synth-gen-%d", gen)
+				if rt == nil || rt.Short != want {
+					t.Errorf("torn snapshot: gen=%d route=%+v want Short=%q", gen, rt, want)
+					return
+				}
+				select {
+				case <-done:
+					return
+				default:
+				}
+			}
+		}()
+	}
+	for i := 1; i <= updates; i++ {
+		ref.Set(&Route{Short: fmt.Sprintf("synth-gen-%d", i)})
+	}
+	close(done)
+	wg.Wait()
+	if rt, gen := ref.Snapshot(); gen != updates || rt == nil || rt.Short != fmt.Sprintf("synth-gen-%d", updates) {
+		t.Fatalf("final snapshot = (%+v, %d), want gen %d", rt, gen, updates)
 	}
 }

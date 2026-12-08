@@ -251,7 +251,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		configs := []string{
 			`{"model_route":"chain","model_long":"claude-sonnet-5-5","model_short":"claude-haiku-5-5","model_fallback":["synth-r1"]}`,
 			`{"model_route":"purpose"}`,
-			`{"model_route":"chain","model_long":"synth-long-alt","model_short":"synth-short-alt","model_fallback":[]}`,
+			`{"model_route":"chain","model_long":"synth-long-alt","model_short":"synth-short-alt","model_fallback":["synth-r2"]}`,
 		}
 		for i := 0; i < 30; i++ {
 			if err := a.UpdateConfig(json.RawMessage(configs[i%len(configs)])); err != nil {
@@ -261,6 +261,21 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		}
 	}()
 	rwg.Wait()
+	// After concurrent updates settle, historyLaneCaller must never retain a stale route paired with
+	// the latest generation: the mounted lane route must match the final currentRouteSnapshot().
+	finalRt, finalGen := a.currentRouteSnapshot()
+	finalCaller := a.historyLaneCaller(hlInherit)
+	mcFinal, ok := finalCaller.(*history.ModelContractCaller)
+	if !ok {
+		t.Fatalf("final lane caller type = %T", finalCaller)
+	}
+	lhFinal, ok := mcFinal.Model.(model.Hub)
+	if !ok || lhFinal.Route != finalRt {
+		t.Fatalf("final lane Hub route = %p (%+v), want exact finalRoute %p at gen %d", lhFinal.Route, lhFinal.Route, finalRt, finalGen)
+	}
+	if a.histBundle == nil || !strings.HasSuffix(a.histBundle.sig, fmt.Sprintf("|route_gen=%d", finalGen)) {
+		t.Fatalf("final histBundle sig = %+v, want route_gen=%d", a.histBundle, finalGen)
+	}
 }
 
 type synthPriorPromptSource struct {

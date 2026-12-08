@@ -80,8 +80,8 @@ func historyLaneConfigSignature(hl curate.HistoryLaneConfig) string {
 // historyLaneCaller returns the mounted ContractCaller for hl, building the dedicated
 // model chain and independent limiter on first use or after a config change.
 func (a *app) historyLaneCaller(hl curate.HistoryLaneConfig) history.ContractCaller {
-	curRt := a.currentRoute()
-	sig := fmt.Sprintf("%s|route_gen=%d", historyLaneConfigSignature(hl), a.currentRouteGen())
+	curRt, routeGen := a.currentRouteSnapshot()
+	sig := fmt.Sprintf("%s|route_gen=%d", historyLaneConfigSignature(hl), routeGen)
 	a.histMu.Lock()
 	defer a.histMu.Unlock()
 	if a.histBundle != nil && a.histBundle.sig == sig {
