@@ -6,9 +6,9 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// I-8 history-era isolation (locked master plan §4.3 invariant I-8, G16,
-// Wave 3 WP-3.1). The H3 history executor stamps every evidence row of the
-// entries it produces with entry.EraHistory ("history"). Settlement of those
+// History-era evidence isolation at settlement time. The history executor
+// stamps every evidence row of the entries it produces with entry.EraHistory
+// ("history"). Settlement of those
 // records follows the SAME pure fuse/channel/time rules as the live lane, but
 // the era gate additionally enforces:
 //
@@ -26,7 +26,8 @@ import (
 //     through the identical adjudicateSingle/adjudicateMulti path so re-settling
 //     archived answers after a rule change stays zero-model and deterministic.
 //
-// The active-day and rule/trait frequency-promotion halves of I-8 live in the
+// The active-day and rule/trait frequency-promotion halves of history-era
+// isolation live in the
 // curate threshold/streaming predicates (internal/curate/thresholds.go and
 // streaming_daily.go); the settler only owns slot adjudication here.
 

@@ -18,22 +18,21 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
-// WP-3.1 H3 new-contract history executor (locked master plan §4.3 I-8,
-// §4.4 G16, §6 Wave 3 WP-3.1). It consumes the H0-H2 queue/sidecar
-// infrastructure (TypedQueue, MonthlyRawArchive, day fingerprints), applies
-// the lane dual rate limits (concurrency ≤2, RPM ≤8), the 240 MiB memory
-// yield and the daily-lane yield signal, runs the SAME WP-1.3 daily contract
-// and the SAME internal/settle pure settler, stamps every history evidence row
-// with era=history, and keeps extraction-done markers strictly separate from
-// queue collection/ack progress.
+// History-lane executor for the structured observation contract. It consumes
+// the queue/sidecar infrastructure (TypedQueue, MonthlyRawArchive, day
+// fingerprints), applies the lane dual rate limits (concurrency ≤2, RPM ≤8),
+// the 240 MiB memory yield and the daily-lane yield signal, runs the SAME daily
+// extraction contract and the SAME internal/settle pure settler, stamps every
+// history evidence row with era=history, and keeps extraction-done markers
+// strictly separate from queue collection/ack progress.
 //
 // The executor is a library engine over injected ports: KBReader reads day
 // content, ContractCaller performs the model call (production adapter wraps
 // model.Model), HistorySink persists entries/decisions into the extension
 // state (the app wiring adapts the curator/store), and SlotPopulationProvider
-// supplies the existing slot population so I-8 adjudicates against live
-// incumbents. The package never writes state.json itself and never implements
-// the H4 read-time write-back state machine: reads never mutate entries.
+// supplies the existing slot population so history-era isolation adjudicates
+// against live incumbents. The package never writes state.json itself and never
+// implements a read-time write-back state machine: reads never mutate entries.
 
 // RunMode is the safe operating mode of one executor run.
 type RunMode string
