@@ -239,10 +239,10 @@ func TestApplicabilityMergeCurateExtraBaselineGolden(t *testing.T) {
 		}
 		actAfter := &entry.Entry{
 			ID: "act-after", Facet: entry.Interaction, Grain: entry.Action, Type: "style",
-			Text: "Include concise status summary", Status: entry.Candidate, Origin: entry.Behavior,
+			Text: "Label the tomato seedlings by row", Status: entry.Candidate, Origin: entry.Behavior,
 			First: "2026-12-01", Last: "2026-12-01", Count: 1,
 			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/aw1", Day: "2026-12-01", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Include concise status summary"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/aw1", Day: "2026-12-01", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Label the tomato seedlings by row"}},
 		}
 		c.St.S.Entries[wrongCls.ID] = wrongCls
 		c.St.S.Entries[actAfter.ID] = actAfter

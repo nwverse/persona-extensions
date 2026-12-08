@@ -133,7 +133,7 @@ func (m *extraBaselineModel) Complete(_ context.Context, r model.Request) (model
 		}
 		if len(in.Items) > 1 {
 			o.Items = append(o.Items, profileCoreProposal{Kind: "boundary",
-				Text: "Not a frontend specialist; do not frame answers that way", Members: []string{in.Items[1].ID}, Reason: "boundary"})
+				Text: "Not a pastry chef; do not frame answers that way", Members: []string{in.Items[1].ID}, Reason: "boundary"})
 		}
 		out = o
 	case "overview_synth":
@@ -298,7 +298,7 @@ func extraBaselineWeeklyState() (*store.State, *State) {
 	pr1 := action("xp1", entry.Persona, "", entry.SrcAbout, "2026-11-10", "leads infrastructure work")
 	pr1.Origin = entry.SelfReport
 	pr1.Type = "role"
-	pr2 := action("xp2", entry.Persona, "", entry.SrcAbout, "2026-11-10", "not a frontend specialist")
+	pr2 := action("xp2", entry.Persona, "", entry.SrcAbout, "2026-11-10", "not a pastry chef")
 	pr2.Origin = entry.SelfReport
 	pr2.Type = "boundary"
 
