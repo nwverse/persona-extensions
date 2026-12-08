@@ -11,7 +11,7 @@ import (
 )
 
 func synthOverviewUnifiedFixture() (*State, *store.State) {
-	st := store.New()
+	st := &store.State{Entries: map[string]*entry.Entry{}}
 	st.Entries["ov-e-global"] = &entry.Entry{
 		ID:     "ov-e-global",
 		Facet:  entry.Workflow,
@@ -200,7 +200,7 @@ func TestExitStateForGuardrailInRestrictedSpaceUnderMergeOn(t *testing.T) {
 	SetExitApplicabilityMerge(ApplicabilityMergeOn)
 	t.Cleanup(func() { SetExitApplicabilityMerge(ApplicabilityMergeOff) })
 
-	st := store.New()
+	st := &store.State{Entries: map[string]*entry.Entry{}}
 	st.Entries["guard-restricted"] = &entry.Entry{
 		ID:              "guard-restricted",
 		Facet:           entry.Persona,

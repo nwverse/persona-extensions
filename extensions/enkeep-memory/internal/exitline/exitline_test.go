@@ -81,7 +81,7 @@ func TestFormatLinePartsAndOrder(t *testing.T) {
 		"刚移栽的幼苗盆除外",
 	)
 	e.Leverage = &entry.Leverage{Horizon: entry.HorizonWeeks}
-	e.Vt = &entry.ValidTime{F: "2026-11-01", T: "2026-12-31"}
+	e.Vt = &entry.ValidTime{F: "2026-11-20", T: "2026-12-31"}
 	r := ReadingFromEntry(e, settle.ClaimsContext{})
 
 	res := FormatLine(Item{
@@ -124,7 +124,7 @@ func TestFormatLinePartsAndOrder(t *testing.T) {
 	if !strings.HasSuffix(res.Text, "〕") {
 		t.Fatalf("citation tail must be last in %q", res.Text)
 	}
-	if !strings.Contains(res.Text, "2026-11-01至2026-12-31前") {
+	if !strings.Contains(res.Text, "2026-11-20至2026-12-31前") {
 		t.Fatalf("expected time window in %q", res.Text)
 	}
 	if !strings.Contains(res.Text, "短期（数周）") {

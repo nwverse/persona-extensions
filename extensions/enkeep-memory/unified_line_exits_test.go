@@ -15,7 +15,7 @@ import (
 
 func synthOverviewStateFixture(t *testing.T) (*store.State, *overview.Holder, *overview.State) {
 	t.Helper()
-	st := store.New()
+	st := &store.State{Entries: map[string]*entry.Entry{}}
 	st.Entries["e-guard-gh"] = &entry.Entry{
 		ID:              "e-guard-gh",
 		Facet:           entry.Persona,
@@ -179,7 +179,7 @@ func TestOverviewExitStateOffByteIdenticalAcrossLiveAndEvalEntries(t *testing.T)
 			cleanOv.Patterns[id] = p
 		}
 	}
-	daySt := store.New()
+	daySt := &store.State{Entries: map[string]*entry.Entry{}}
 	for id, e := range st.Entries {
 		if len(e.Cats()) == 0 && e.OriginSpace == "" {
 			daySt.Entries[id] = e

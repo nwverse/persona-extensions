@@ -227,10 +227,14 @@ func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsCon
 // knownLeadingTags mirrors the standing prefix tags stripped before body normalization.
 var knownLeadingTags = []string{
 	"[防误判]",
+	"[界]",
 	"[硬]",
 	"[原则]",
+	"[原]",
 	"[契约]",
+	"[契]",
 	"[画像]",
+	"[画]",
 	"[热]",
 }
 
@@ -1405,15 +1409,15 @@ func placeIsEmpty(p settle.Place) bool {
 func prefixPriority(p string) int {
 	t := strings.TrimSpace(p)
 	switch {
-	case strings.HasPrefix(t, "[防误判]"):
+	case strings.HasPrefix(t, "[防误判]"), strings.HasPrefix(t, "[界]"):
 		return 5
 	case strings.HasPrefix(t, "[硬]"):
 		return 4
-	case strings.HasPrefix(t, "[原则]"):
+	case strings.HasPrefix(t, "[原则]"), strings.HasPrefix(t, "[原]"):
 		return 3
-	case strings.HasPrefix(t, "[契约]"):
+	case strings.HasPrefix(t, "[契约]"), strings.HasPrefix(t, "[契]"):
 		return 2
-	case strings.HasPrefix(t, "[画像]"):
+	case strings.HasPrefix(t, "[画像]"), strings.HasPrefix(t, "[画]"):
 		return 1
 	case t != "":
 		return 0

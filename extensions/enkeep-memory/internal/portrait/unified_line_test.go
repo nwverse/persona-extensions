@@ -11,7 +11,7 @@ import (
 )
 
 func synthPortraitUnifiedFixture() (*Portrait, *store.State) {
-	st := store.New()
+	st := &store.State{Entries: map[string]*entry.Entry{}}
 	st.Entries["pt-e-global"] = &entry.Entry{
 		ID:     "pt-e-global",
 		Facet:  entry.Workflow,

@@ -13,7 +13,7 @@ import (
 )
 
 func synthUnifiedFixture() (*store.State, []Extra) {
-	st := store.New()
+	st := &store.State{Entries: map[string]*entry.Entry{}}
 	st.Entries["g-global"] = &entry.Entry{
 		ID:        "g-global",
 		Facet:     entry.Interaction,
@@ -136,12 +136,12 @@ func TestUnifiedLineOffByteIdentical(t *testing.T) {
 
 	// Page output with UnifiedLine=false must be byte-identical to default Params.
 	ClearPagePoolCache()
-	pLegacy, _, err := Page(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01"})
+	pLegacy, _, err := PageWithContext(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01"})
 	if err != nil {
 		t.Fatalf("legacy Page: %v", err)
 	}
 	ClearPagePoolCache()
-	pOff, _, err := Page(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01", UnifiedLine: false})
+	pOff, _, err := PageWithContext(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01", UnifiedLine: false})
 	if err != nil {
 		t.Fatalf("off Page: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestUnifiedLineOnFormattingMergeAndAudit(t *testing.T) {
 	longExc := st.Entries["g-global"].Exception
 
 	var audit exitline.AuditStats
-	cands, _ := CompileResidentWithOptions(st, extras, ResidentBytes, CompileOptions{
+	cands, _ := CompileResidentWithOptions(st, extras, MaxResidentBytes, CompileOptions{
 		AsOfDay:          "2026-12-01",
 		UnifiedLine:      true,
 		UnifiedLineAudit: &audit,
@@ -225,15 +225,15 @@ func TestUnifiedLinePageCacheIsolation(t *testing.T) {
 	ClearPagePoolCache()
 	st, extras := synthUnifiedFixture()
 
-	legacyPage, _, err := Page(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01", UnifiedLine: false})
+	legacyPage, _, err := PageWithContext(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01", UnifiedLine: false})
 	if err != nil {
 		t.Fatalf("legacy Page: %v", err)
 	}
-	unifiedPage, _, err := Page(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01", UnifiedLine: true})
+	unifiedPage, _, err := PageWithContext(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01", UnifiedLine: true})
 	if err != nil {
 		t.Fatalf("unified Page: %v", err)
 	}
-	sessPage, _, err := Page(context.Background(), st, nil, extras, Params{
+	sessPage, _, err := PageWithContext(context.Background(), st, nil, extras, Params{
 		Limit:       50,
 		AsOfDay:     "2026-12-01",
 		UnifiedLine: true,
@@ -247,7 +247,7 @@ func TestUnifiedLinePageCacheIsolation(t *testing.T) {
 		t.Fatalf("session Page: %v", err)
 	}
 	// Legacy page must remain identical even after unified pages were cached.
-	legacyAgain, _, err := Page(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01", UnifiedLine: false})
+	legacyAgain, _, err := PageWithContext(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01", UnifiedLine: false})
 	if err != nil {
 		t.Fatalf("legacy Page again: %v", err)
 	}

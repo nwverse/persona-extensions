@@ -11,7 +11,7 @@ import (
 )
 
 func synthLedgerUnifiedFixture() (*State, *store.State) {
-	st := store.New()
+	st := &store.State{Entries: map[string]*entry.Entry{}}
 	st.Entries["k-global"] = &entry.Entry{
 		ID:     "k-global",
 		Facet:  entry.Workflow,
