@@ -339,8 +339,8 @@ func TestLanguageCheck(t *testing.T) {
 // resident exits only once the user turns K22.<category> on. A money matter the model did not label is still
 // finance; identity papers are legal_id. Synthetic lines only.
 func TestCategoriesTagged(t *testing.T) {
-	u, d := d8unit("chats/persona-a1", "assistant", append(slices.Clone(d8persona), "10:07 我: 占位亲属甲最近住院，这周晚上都别排会")...)
-	fam := obs("persona", "用户的占位亲属甲住院，这周晚上不排会", 8, "这周晚上都别排会")
+	u, d := d8unit("chats/persona-a1", "assistant", append(slices.Clone(d8persona), "10:07 我: 占位家人甲最近住院，这周晚上都别排会")...)
+	fam := obs("persona", "用户的占位家人甲住院，这周晚上不排会", 8, "这周晚上都别排会")
 	fam.Sensitive, fam.Domain = entry.SensFamily, entry.Life
 	fam.Impact = schema.ObsImpact{Moment: "ask_user", Action: "这周安排日程时避开晚上"}
 	c, _ := newCurator(t, nil, "shadow")
@@ -601,8 +601,8 @@ func TestDailyRequest(t *testing.T) {
 // A day queued with force reuses the answers it has (same request, no model call) but runs the checks over them again
 // (0.2.0-beta.41): what an earlier check refused is kept now, its old rejection goes, and a day not forced is left.
 func TestReplayForced(t *testing.T) {
-	u, d := d8unit("chats/persona-a1", "assistant", append(slices.Clone(d8persona), "10:07 我: 占位亲属甲最近住院，这周晚上都别排会")...)
-	fam := obs("persona", "用户的占位亲属甲住院，这周晚上不排会", 8, "这周晚上都别排会")
+	u, d := d8unit("chats/persona-a1", "assistant", append(slices.Clone(d8persona), "10:07 我: 占位家人甲最近住院，这周晚上都别排会")...)
+	fam := obs("persona", "用户的占位家人甲住院，这周晚上不排会", 8, "这周晚上都别排会")
 	fam.Sensitive, fam.Domain = entry.SensFamily, entry.Life
 	fam.Impact = schema.ObsImpact{Moment: "ask_user", Action: "这周安排日程时避开晚上"}
 	text, _ := json.Marshal(schema.DailyOutput{Summary: []schema.Point{}, Observations: []schema.Observation{fam}})
