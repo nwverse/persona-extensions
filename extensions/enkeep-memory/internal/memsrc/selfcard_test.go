@@ -36,8 +36,8 @@ func w2TestSlotInput(slot string, cvs ...settle.CurrentValue) SelfCardSlotInput 
 // with short synthetic English values and complete qual/source labels.
 func w2AllProjectedInputs() []SelfCardSlotInput {
 	values := map[string]string{
-		"identity.name":           "Ada Lovelace",
-		"identity.aliases":        "Addie, A. Lovelace",
+		"identity.name":           "Theta Fixturely",
+		"identity.aliases":        "Thetty, T. Fixturely",
 		"bio.birth_year":          "1990",
 		"bio.hometown":            "Northvale",
 		"edu.highest":             "synth-degree-a",
@@ -109,7 +109,7 @@ func TestBuildSelfCardCapsAndLabels(t *testing.T) {
 		}
 	}
 	// The top line carries the projected name.
-	if !strings.Contains(card.Lines[0].Text, "Ada Lovelace") {
+	if !strings.Contains(card.Lines[0].Text, "Theta Fixturely") {
 		t.Fatalf("top self-card line = %q, want the name", card.Lines[0].Text)
 	}
 }

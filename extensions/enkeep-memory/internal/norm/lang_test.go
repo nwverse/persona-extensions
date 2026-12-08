@@ -21,7 +21,7 @@ func TestInLanguage(t *testing.T) {
 		{"zh-Hans", "The user wants every option spelled out", false},
 		{"zh-Hans", "ユーザーは選択肢を全部書いてほしい", false},
 		{"en", "The user wants every option spelled out, as in 「不要只写代号」", true},
-		{"en", "Ask Alex Park before merging into project-x", true},
+		{"en", "Ask Kappa Samplo before merging into project-x", true},
 		{"en", "用户要求给选项时写清楚每个选项是什么", false},
 		{"ja", "ユーザーは選択肢を全部書いてほしい", true},
 		{"ja", "用户要求给选项时写清楚", false},

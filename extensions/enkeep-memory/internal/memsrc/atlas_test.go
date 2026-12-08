@@ -15,7 +15,7 @@ func w2AtlasFullInput() AtlasInput {
 		},
 		Entities: []AtlasEntityDir{
 			{Name: "Riverton Library", Aliases: []string{"Library"}, Kind: "org"},
-			{Name: "Sam Chen", Aliases: []string{"Sam"}, Kind: "person"},
+			{Name: "Psi Fauxley", Aliases: []string{"Psi"}, Kind: "person"},
 			{Name: "Platform Atlas Team", Kind: "org"},
 			{Name: "Quiet Cafe", Aliases: []string{"Cafe"}, Kind: "entity"},
 		},
@@ -38,7 +38,7 @@ func w2AtlasFullInput() AtlasInput {
 			{Name: "general-f", Count: 1},
 			{Name: "general-g", Count: 1},
 		},
-		SlotValues: []string{"Ada Lovelace", "1990", "Northwind Labs", "synth-level-e"},
+		SlotValues: []string{"Theta Fixturely", "1990", "Northwind Labs", "synth-level-e"},
 	}
 }
 

@@ -168,10 +168,10 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-task-1":   {ID: "n-task-1", Type: "task", Name: "修 bug", Status: "active"},
-				"n-person-1": {ID: "n-person-1", Type: "person", Name: "person:张伟", Status: "active"},
-				"n-person-2": {ID: "n-person-2", Type: "person", Name: "张伟", Status: "active"},
-				"n-person-3": {ID: "n-person-3", Type: "person", Name: "赵子钦", Status: "active"},
-				"n-person-4": {ID: "n-person-4", Type: "person", Name: "子钦", Status: "active"},
+				"n-person-1": {ID: "n-person-1", Type: "person", Name: "person:丙万", Status: "active"},
+				"n-person-2": {ID: "n-person-2", Type: "person", Name: "丙万", Status: "active"},
+				"n-person-3": {ID: "n-person-3", Type: "person", Name: "己佰仟", Status: "active"},
+				"n-person-4": {ID: "n-person-4", Type: "person", Name: "佰仟", Status: "active"},
 			},
 			Assertions: map[string]*store.Assertion{
 				"a1": {ID: "a1", S: "n-person-2", P: "about", O: "n-task-1", Status: "active"},
@@ -397,7 +397,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		Version:    store.Version,
 		ActiveDays: []string{"2026-11-10", "2026-11-20", today},
 		Contacts: map[string]*entry.Contact{
-			"person:zzq": {Person: "person:zzq", Name: "赵子钦", Score: 50, First: "2026-11-01", Last: today},
+			"person:synth-pc": {Person: "person:synth-pc", Name: "己佰仟", Score: 50, First: "2026-11-01", Last: today},
 		},
 		Entries: map[string]*entry.Entry{
 			"i-t1-1": {
@@ -435,8 +435,8 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-p1": {ID: "n-p1", Type: "person", Name: "赵子钦", Status: "active"},
-				"n-p2": {ID: "n-p2", Type: "person", Name: "子钦", MergedInto: "n-p1", Status: "active"},
+				"n-p1": {ID: "n-p1", Type: "person", Name: "己佰仟", Status: "active"},
+				"n-p2": {ID: "n-p2", Type: "person", Name: "佰仟", MergedInto: "n-p1", Status: "active"},
 				"n-t1": {ID: "n-t1", Type: "task", Name: "一次性任务", Status: "archived"},
 			},
 			Assertions: map[string]*store.Assertion{

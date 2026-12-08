@@ -22,7 +22,7 @@ func makeSyntheticState(n int, day string) (*store.State, *profile.Summary, []Ex
 		Entries: make(map[string]*entry.Entry, n),
 		Types:   map[entry.Facet][]entry.TypeDef{},
 		Contacts: map[string]*entry.Contact{
-			"person:alice": {Person: "person:alice", Name: "Alice"},
+			"person:lazuli": {Person: "person:lazuli", Name: "Lazuli"},
 		},
 	}
 	facets := []entry.Facet{

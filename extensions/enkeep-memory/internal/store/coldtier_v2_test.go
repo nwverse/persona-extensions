@@ -49,7 +49,7 @@ func TestColdTierV2PersonIndexAndOnDemandCardParity(t *testing.T) {
 	st.S.ActiveDays = []string{"2026-09-01", coldAsOf}
 	st.S.Contacts["person:p-longtail"] = &entry.Contact{
 		Person:  "person:p-longtail",
-		Name:    "Alex Morgan",
+		Name:    "Kappa Lumen",
 		Aliases: []string{"alexm"},
 		Ties:    map[string]int{"dm": 2},
 		First:   "2026-09-01",

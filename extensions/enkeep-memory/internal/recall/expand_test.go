@@ -158,8 +158,8 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 			Nodes: map[string]*store.Node{
 				"n-sys-1":  {ID: "n-sys-1", Type: "system", Name: "orbitdb", Status: "active"},
 				"n-sys-2":  {ID: "n-sys-2", Type: "system", Name: "orbit", MergedInto: "n-sys-1", Status: "candidate"},
-				"n-p-1":    {ID: "n-p-1", Type: "person", Name: "林明远", Status: "active"},
-				"n-p-2":    {ID: "n-p-2", Type: "person", Name: "陈明", Status: "active"},
+				"n-p-1":    {ID: "n-p-1", Type: "person", Name: "乙壹贰", Status: "active"},
+				"n-p-2":    {ID: "n-p-2", Type: "person", Name: "甲壹", Status: "active"},
 				"n-task-1": {ID: "n-task-1", Type: "task", Name: "orbitdb task", Status: "archived"},
 			},
 			Assertions: map[string]*store.Assertion{
@@ -178,7 +178,7 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 	if len(res.Entities) != 1 || res.Entities[0].Name != "orbitdb" {
 		t.Fatalf("expected merged canonical entity orbitdb, got %+v", res.Entities)
 	}
-	if len(res.Entities[0].Skeleton) != 1 || res.Entities[0].Skeleton[0].From != "林明远" || res.Entities[0].Skeleton[0].To != "orbitdb" {
+	if len(res.Entities[0].Skeleton) != 1 || res.Entities[0].Skeleton[0].From != "乙壹贰" || res.Entities[0].Skeleton[0].To != "orbitdb" {
 		t.Errorf("expected owns edge resolved to canonical orbitdb, got %+v", res.Entities[0].Skeleton)
 	}
 	// Expired ephemeral (>= 14d) and stopped "about" world entries must be excluded; fresh ops ranks above 57d ops.
@@ -197,10 +197,10 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 		t.Errorf("expected fresh ops_runbook to rank ahead of aged ops_runbook, got %+v", res.Entities[0].Rules)
 	}
 
-	// Querying 林明远 should deduplicate mirror collaborates_with edges and skip archived task node.
-	pRes := Search(st, Query{Text: "林明远"})
+	// Querying 乙壹贰 should deduplicate mirror collaborates_with edges and skip archived task node.
+	pRes := Search(st, Query{Text: "乙壹贰"})
 	if len(pRes.Entities) != 1 {
-		t.Fatalf("expected 林明远 entity context, got %+v", pRes.Entities)
+		t.Fatalf("expected 乙壹贰 entity context, got %+v", pRes.Entities)
 	}
 	collabCount := 0
 	for _, se := range pRes.Entities[0].Skeleton {

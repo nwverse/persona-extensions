@@ -19,7 +19,7 @@ func TestPersistentWhitelistAndCanonicalName(t *testing.T) {
 
 	// CanonicalName strips leading type prefixes and collapses whitespace while keeping URLs intact.
 	cases := map[string]string{
-		"person:陈明":                  "陈明",
+		"person:甲壹":                  "甲壹",
 		"project: Alpha  Core ":      "Alpha Core",
 		"system:node-a":              "node-a",
 		"repo:acme-core":             "acme-core",
@@ -78,8 +78,8 @@ func TestPersistentWhitelistAndCanonicalName(t *testing.T) {
 
 func TestUndirectedCollaboratesWithAndStoppedPredicates(t *testing.T) {
 	b := newBuilder(t)
-	p1 := b.Seed("person", "people/p1", "陈明", nil)
-	p2 := b.Seed("person", "people/p2", "林明远", nil)
+	p1 := b.Seed("person", "people/p1", "甲壹", nil)
+	p2 := b.Seed("person", "people/p2", "乙壹贰", nil)
 	proj := b.Seed("project", "projects/a", "Alpha", nil)
 
 	// Stopped predicates about and same_circle are never written.
@@ -109,27 +109,27 @@ func TestResolveAndMergeTier1AndUnmerge(t *testing.T) {
 	st := &store.State{
 		ActiveDays: []string{"2026-11-26"},
 		Contacts: map[string]*entry.Contact{
-			"person:kb-1": {Person: "person:kb-1", Name: "陈明", Source: "lark", Score: 10},
-			"person:kb-2": {Person: "person:kb-2", Name: "林明远", Source: "lark", Score: 8},
-			"person:kb-3": {Person: "person:kb-3", Name: "张文博", Source: "lark", Score: 5},
-			"person:kb-4": {Person: "person:kb-4", Name: "李文博", Source: "lark", Score: 5},
-			"person:kb-5": {Person: "person:kb-5", Name: "孙一舟 Yizhou", Source: "lark", Score: 7},
+			"person:kb-1": {Person: "person:kb-1", Name: "甲壹", Source: "lark", Score: 10},
+			"person:kb-2": {Person: "person:kb-2", Name: "乙壹贰", Source: "lark", Score: 8},
+			"person:kb-3": {Person: "person:kb-3", Name: "丙叁肆", Source: "lark", Score: 5},
+			"person:kb-4": {Person: "person:kb-4", Name: "丁叁肆", Source: "lark", Score: 5},
+			"person:kb-5": {Person: "person:kb-5", Name: "戊伍陆 Synthwu", Source: "lark", Score: 7},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"me":        {ID: "me", Type: "person", Name: "我", Status: "active"},
-				"n-p-1":     {ID: "n-p-1", Type: "person", Name: "陈明", Refs: []string{"people/kb-1"}, Status: "active"},
-				"n-p-1-pre": {ID: "n-p-1-pre", Type: "person", Name: "person:陈明", Status: "candidate"},
-				"n-p-1-ext": {ID: "n-p-1-ext", Type: "person", Name: "陈明", Status: "candidate"},
-				"n-p-2":     {ID: "n-p-2", Type: "person", Name: "林明远", Refs: []string{"people/kb-2"}, Status: "active"},
-				"n-p-2-sh":  {ID: "n-p-2-sh", Type: "person", Name: "明远", Status: "candidate"},
-				// Bilingual contact anchor: "孙一舟 Yizhou" (reffed) + "孙一舟" (un-reffed) -> Tier 1 contact merge.
-				"n-p-5":    {ID: "n-p-5", Type: "person", Name: "孙一舟 Yizhou", Refs: []string{"people/kb-5"}, Status: "active"},
-				"n-p-5-cn": {ID: "n-p-5-cn", Type: "person", Name: "孙一舟", Status: "candidate"},
-				// Ambiguous 2-char suffix: both 张文博 and 李文博 exist -> must NOT merge 文博.
-				"n-p-3":    {ID: "n-p-3", Type: "person", Name: "张文博", Refs: []string{"people/kb-3"}, Status: "active"},
-				"n-p-4":    {ID: "n-p-4", Type: "person", Name: "李文博", Refs: []string{"people/kb-4"}, Status: "active"},
-				"n-p-amb":  {ID: "n-p-amb", Type: "person", Name: "文博", Status: "candidate"},
+				"n-p-1":     {ID: "n-p-1", Type: "person", Name: "甲壹", Refs: []string{"people/kb-1"}, Status: "active"},
+				"n-p-1-pre": {ID: "n-p-1-pre", Type: "person", Name: "person:甲壹", Status: "candidate"},
+				"n-p-1-ext": {ID: "n-p-1-ext", Type: "person", Name: "甲壹", Status: "candidate"},
+				"n-p-2":     {ID: "n-p-2", Type: "person", Name: "乙壹贰", Refs: []string{"people/kb-2"}, Status: "active"},
+				"n-p-2-sh":  {ID: "n-p-2-sh", Type: "person", Name: "壹贰", Status: "candidate"},
+				// Bilingual contact anchor: "戊伍陆 Synthwu" (reffed) + "戊伍陆" (un-reffed) -> Tier 1 contact merge.
+				"n-p-5":    {ID: "n-p-5", Type: "person", Name: "戊伍陆 Synthwu", Refs: []string{"people/kb-5"}, Status: "active"},
+				"n-p-5-cn": {ID: "n-p-5-cn", Type: "person", Name: "戊伍陆", Status: "candidate"},
+				// Ambiguous 2-char suffix: both 丙叁肆 and 丁叁肆 exist -> must NOT merge 叁肆.
+				"n-p-3":    {ID: "n-p-3", Type: "person", Name: "丙叁肆", Refs: []string{"people/kb-3"}, Status: "active"},
+				"n-p-4":    {ID: "n-p-4", Type: "person", Name: "丁叁肆", Refs: []string{"people/kb-4"}, Status: "active"},
+				"n-p-amb":  {ID: "n-p-amb", Type: "person", Name: "叁肆", Status: "candidate"},
 				"n-proj-1": {ID: "n-proj-1", Type: "project", Name: "alpha", Status: "active"},
 				"n-proj-2": {ID: "n-proj-2", Type: "project", Name: "project:Alpha", Status: "candidate"},
 				"n-task-1": {ID: "n-task-1", Type: "task", Name: "fix flaky test", Status: "active"},
@@ -167,19 +167,19 @@ func TestResolveAndMergeTier1AndUnmerge(t *testing.T) {
 		t.Errorf("PrefixedCleaned = %d, want 2", rep.PrefixedCleaned)
 	}
 	if st.Graph.Resolve("n-p-1-pre") != "n-p-1" || st.Graph.Resolve("n-p-1-ext") != "n-p-1" {
-		t.Errorf("陈明 variants did not merge into n-p-1: pre=%s ext=%s", st.Graph.Resolve("n-p-1-pre"), st.Graph.Resolve("n-p-1-ext"))
+		t.Errorf("甲壹 variants did not merge into n-p-1: pre=%s ext=%s", st.Graph.Resolve("n-p-1-pre"), st.Graph.Resolve("n-p-1-ext"))
 	}
 	if st.Graph.Resolve("n-proj-2") != "n-proj-1" {
 		t.Errorf("project:Alpha did not merge into alpha: %s", st.Graph.Resolve("n-proj-2"))
 	}
 	if st.Graph.Resolve("n-p-2-sh") != "n-p-2" {
-		t.Errorf("unique 2-char Chinese short name 明远 did not merge into 林明远: %s", st.Graph.Resolve("n-p-2-sh"))
+		t.Errorf("unique 2-char Chinese short name 壹贰 did not merge into 乙壹贰: %s", st.Graph.Resolve("n-p-2-sh"))
 	}
 	if st.Graph.Resolve("n-p-5-cn") != "n-p-5" || rep.Tier1ContactMerged < 1 {
 		t.Errorf("contact-anchored bilingual merge failed: resolved=%s contactMerged=%d", st.Graph.Resolve("n-p-5-cn"), rep.Tier1ContactMerged)
 	}
 	if st.Graph.Resolve("n-p-amb") != "n-p-amb" {
-		t.Errorf("ambiguous 2-char short name 文博 must NOT merge, got %s", st.Graph.Resolve("n-p-amb"))
+		t.Errorf("ambiguous 2-char short name 叁肆 must NOT merge, got %s", st.Graph.Resolve("n-p-amb"))
 	}
 
 	// Verify idempotence: a second run merges/archives/dedups nothing more.
@@ -321,11 +321,11 @@ func TestResolveAndMergeTier2HaikuAndUnmerge(t *testing.T) {
 func TestTier2CandidatesRejectsSharedNeighborsOnlyAndAllowsAliasEvidence(t *testing.T) {
 	g := &store.Graph{
 		Nodes: map[string]*store.Node{
-			"p-en": {ID: "p-en", Type: "person", Name: "Alice Wang", Status: "active"},
+			"p-en": {ID: "p-en", Type: "person", Name: "Lazuli Synthwell", Status: "active"},
 			"p-cn": {ID: "p-cn", Type: "person", Name: "李四", Status: "active"},
 			// Bilingual person with explicit alias evidence should still be admitted.
-			"p-bi-1": {ID: "p-bi-1", Type: "person", Name: "Bob Chen", Status: "active", Aliases: []store.Alias{{Name: "陈明远"}}},
-			"p-bi-2": {ID: "p-bi-2", Type: "person", Name: "陈明远", Status: "active"},
+			"p-bi-1": {ID: "p-bi-1", Type: "person", Name: "Rho Fauxley", Status: "active", Aliases: []store.Alias{{Name: "甲壹贰"}}},
+			"p-bi-2": {ID: "p-bi-2", Type: "person", Name: "甲壹贰", Status: "active"},
 		},
 		Assertions: map[string]*store.Assertion{},
 	}

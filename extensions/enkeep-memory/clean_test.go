@@ -41,7 +41,7 @@ func oldState(t *testing.T) (string, string, string, []byte) {
 		"# x\n\n- 09:00 我: 以后汇报都先说结论\n- 09:01 助手: 好的，以后先给结论。\n- 09:02 助手: 你之前说过部署都先灰度\n- 09:03 我: 好\n")
 	write(filepath.Join(kb, "chats/lark-grp/meta.json"), `{"id":"lark-grp","source":"lark","kind":"group","name":"G"}`)
 	write(filepath.Join(kb, "chats/lark-grp/messages/2026-11-06.md"),
-		"# x\n\n- 08:00 CI Bot: @demo-owner 构建失败\n- 08:05 我: 周五前我把压测报告发出来\n- 08:06 Avery: 下周迁移集群\n")
+		"# x\n\n- 08:00 CI Bot: @demo-owner 构建失败\n- 08:05 我: 周五前我把压测报告发出来\n- 08:06 Quasar: 下周迁移集群\n")
 
 	ev := func(chat string, n int, quote string) map[string]any {
 		return map[string]any{"day": "2026-11-06", "source": chat, "anchor": chat + "#" + itoa(n), "quote": quote, "speaker": "user"}
@@ -60,7 +60,7 @@ func oldState(t *testing.T) (string, string, string, []byte) {
 			"i-bot": map[string]any{"id": "i-bot", "claim": "用户的构建失败了", "status": "active", "evidence": []any{
 				map[string]any{"chat": "chats/lark-grp", "day": "2026-11-06", "n": 3, "speaker": "CI Bot", "quote": "构建失败"}}},
 			"i-others": map[string]any{"id": "i-others", "claim": "群里说下周迁移集群", "status": "active", "class": "fact", "evidence": []any{
-				map[string]any{"chat": "chats/lark-grp", "day": "2026-11-06", "n": 5, "speaker": "Avery", "quote": "下周迁移集群"}}},
+				map[string]any{"chat": "chats/lark-grp", "day": "2026-11-06", "n": 5, "speaker": "Quasar", "quote": "下周迁移集群"}}},
 			"i-own": map[string]any{"id": "i-own", "claim": "用户周五前发压测报告", "status": "active", "evidence": []any{
 				map[string]any{"chat": "chats/lark-grp", "day": "2026-11-06", "n": 4, "speaker": "我", "quote": "周五前我把压测报告发出来"}}},
 		},

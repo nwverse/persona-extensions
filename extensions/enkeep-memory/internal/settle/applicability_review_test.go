@@ -1224,7 +1224,7 @@ func TestReviewRE1F1ScopeProjectRequiresKnownProjects(t *testing.T) {
 		scopeName string
 	}{
 		{"dangling-reference", "this workspace"},
-		{"person-name", "Alice"},
+		{"person-name", "Lazuli"},
 		{"machine-name", "build-box-01"},
 	}
 	for _, tc := range unresolvedCases {

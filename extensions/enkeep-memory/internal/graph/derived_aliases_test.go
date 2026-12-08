@@ -21,51 +21,51 @@ func derivedTokensOf(list []entry.DerivedAlias) []string {
 func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 	st := &store.State{
 		Contacts: map[string]*entry.Contact{
-			"person:p1": {Name: "Alice Lin", Aliases: nil},
-			"person:p2": {Name: "David Cole", Aliases: nil},
+			"person:p1": {Name: "Lazuli Mockel", Aliases: nil},
+			"person:p2": {Name: "Vertex Stubley", Aliases: nil},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-p1": {
 					ID:     "n-p1",
 					Type:   "person",
-					Name:   "Alice Lin",
+					Name:   "Lazuli Mockel",
 					Status: "active",
 					Refs:   []string{"people/p1"},
 					Aliases: []store.Alias{
 						// Filter 1: NFKC + whitespace + case equal to own main name -> dropped
-						{Name: "  ＡＬＩＣＥ   Ｌｉｎ ", From: "extract"},
-						{Name: "alice lin", From: "extract"},
-						{Name: "person:Alice Lin", From: "v04_prefix_strip"},
+						{Name: "  ＬＡＺＵＬＩ   Ｍｏｃｋｅｌ ", From: "extract"},
+						{Name: "lazuli mockel", From: "extract"},
+						{Name: "person:Lazuli Mockel", From: "v04_prefix_strip"},
 						// Filter 2: single char, 2-letter Latin, pure digits, generic titles, paths -> dropped
-						{Name: "林", From: "extract"},
-						{Name: "Al", From: "extract"},
+						{Name: "乙", From: "extract"},
+						{Name: "Ka", From: "extract"},
 						{Name: "10086", From: "extract"},
 						{Name: "Manager", From: "extract"},
 						{Name: "老板", From: "extract"},
 						{Name: "同事", From: "extract"},
 						{Name: "org/lead", From: "extract"},
 						// Valid globally unique true aliases -> kept
-						{Name: "Alix", From: "extract", Evidence: &store.Evidence{Chat: "chats/team", Day: "2026-11-28", N: 4}},
-						{Name: "林星河", From: "owner"},
+						{Name: "Lazix", From: "extract", Evidence: &store.Evidence{Chat: "chats/team", Day: "2026-11-28", N: 4}},
+						{Name: "乙柒玖", From: "owner"},
 					},
 				},
 				// Merged node into n-p1 belongs to the SAME person -> does not self-collide, emits graph_merge.
 				"n-p1-merged": {
 					ID:         "n-p1-merged",
 					Type:       "person",
-					Name:       "Riven",
+					Name:       "Rhex",
 					Status:     "active",
 					MergedInto: "n-p1",
 				},
 				"n-p2": {
 					ID:     "n-p2",
 					Type:   "person",
-					Name:   "David Cole",
+					Name:   "Vertex Stubley",
 					Status: "active",
 					Refs:   []string{"people/p2"},
 					Aliases: []store.Alias{
-						{Name: "Davy", From: "extract"},
+						{Name: "Vex", From: "extract"},
 					},
 				},
 			},
@@ -79,7 +79,7 @@ func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 
 	p1 := got["person:p1"]
 	toks := derivedTokensOf(p1)
-	want := []string{"林星河", "Riven", "Alix"}
+	want := []string{"乙柒玖", "Rhex", "Lazix"}
 	if !slices.Equal(toks, want) {
 		t.Fatalf("person:p1 derived tokens = %v, want %v (full=%+v)", toks, want, p1)
 	}
@@ -87,7 +87,7 @@ func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 		t.Fatalf("unexpected From priority order: %+v", p1)
 	}
 	if p1[2].Evidence == "" {
-		t.Fatalf("expected non-empty Evidence on Alix: %+v", p1[2])
+		t.Fatalf("expected non-empty Evidence on Lazix: %+v", p1[2])
 	}
 
 	// Hard invariant: PersonDerivedAliasesFromGraph is strictly read-only and never touches Contact.Aliases.
@@ -99,68 +99,68 @@ func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 func TestPersonDerivedAliasesFromGraph_I7SubstringCollision(t *testing.T) {
 	st := &store.State{
 		Contacts: map[string]*entry.Contact{
-			"person:a":       {Name: "陈星宇"},
-			"person:b":       {Name: "张明远"},
-			"person:c":       {Name: "Daniel Park"},
-			"person:d":       {Name: "Max"},
-			"person:e":       {Name: "Li"},
-			"person:removed": {Name: "凌霄", Manual: "removed"},
+			"person:a":       {Name: "甲柒捌"},
+			"person:b":       {Name: "丙壹贰"},
+			"person:c":       {Name: "Chiron Samplo"},
+			"person:d":       {Name: "Omega"},
+			"person:e":       {Name: "La"},
+			"person:removed": {Name: "壬癸", Manual: "removed"},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-a": {
 					ID:     "n-a",
 					Type:   "person",
-					Name:   "陈星宇",
+					Name:   "甲柒捌",
 					Status: "active",
 					Refs:   []string{"people/a"},
 					Aliases: []store.Alias{
-						// I-7 forward CJK substring collision: "明远" is a substring of active contact "张明远" -> EXCLUDE
-						{Name: "明远", From: "extract"},
-						// I-7 forward CJK substring collision against another node's alias "小星辰" -> EXCLUDE
-						{Name: "星辰", From: "extract"},
-						// I-7 forward short English substring collision: "Dan" is a substring of "Daniel Park" -> EXCLUDE
-						{Name: "Dan", From: "extract"},
-						// I-7 reverse substring collision: "MaxCarter" contains active person "Max" -> EXCLUDE
-						{Name: "MaxCarter", From: "extract"},
+						// I-7 forward CJK substring collision: "壹贰" is a substring of active contact "丙壹贰" -> EXCLUDE
+						{Name: "壹贰", From: "extract"},
+						// I-7 forward CJK substring collision against another node's alias "小柒拾" -> EXCLUDE
+						{Name: "柒拾", From: "extract"},
+						// I-7 forward short English substring collision: "Chi" is a substring of "Chiron Samplo" -> EXCLUDE
+						{Name: "Chi", From: "extract"},
+						// I-7 reverse substring collision: "OmegaProxley" contains active person "Omega" -> EXCLUDE
+						{Name: "OmegaProxley", From: "extract"},
 						// Exact collision with another active node's alias "SharedNick" -> EXCLUDE
 						{Name: "SharedNick", From: "extract"},
-						// Non-substantive 2-letter contact "Li" must NOT falsely block unrelated valid alias "Alice" -> KEEP
-						{Name: "Alice", From: "extract"},
-						// Removed contact ("凌霄") and archived node ("Zed") must NOT block valid aliases -> KEEP
-						{Name: "凌霄", From: "extract"},
-						{Name: "Zed", From: "extract"},
+						// Non-substantive 2-letter contact "La" must NOT falsely block unrelated valid alias "Lazuli" -> KEEP
+						{Name: "Lazuli", From: "extract"},
+						// Removed contact ("壬癸") and archived node ("Zyx") must NOT block valid aliases -> KEEP
+						{Name: "壬癸", From: "extract"},
+						{Name: "Zyx", From: "extract"},
 					},
 				},
 				"n-b": {
 					ID:     "n-b",
 					Type:   "person",
-					Name:   "张明远",
+					Name:   "丙壹贰",
 					Status: "active",
 					Refs:   []string{"people/b"},
 					Aliases: []store.Alias{
-						{Name: "小星辰", From: "extract"},
+						{Name: "小柒拾", From: "extract"},
 						{Name: "SharedNick", From: "extract"},
 					},
 				},
 				"n-c": {
 					ID:     "n-c",
 					Type:   "person",
-					Name:   "Daniel Park",
+					Name:   "Chiron Samplo",
 					Status: "active",
 					Refs:   []string{"people/c"},
 				},
 				"n-d": {
 					ID:     "n-d",
 					Type:   "person",
-					Name:   "Max",
+					Name:   "Omega",
 					Status: "active",
 					Refs:   []string{"people/d"},
 				},
 				"n-archived": {
 					ID:     "n-archived",
 					Type:   "person",
-					Name:   "Zed",
+					Name:   "Zyx",
 					Status: "archived",
 				},
 			},
@@ -170,12 +170,12 @@ func TestPersonDerivedAliasesFromGraph_I7SubstringCollision(t *testing.T) {
 	got := PersonDerivedAliasesFromGraph(st)
 	toks := derivedTokensOf(got["person:a"])
 
-	for _, forbidden := range []string{"明远", "星辰", "Dan", "MaxCarter", "SharedNick"} {
+	for _, forbidden := range []string{"壹贰", "柒拾", "Chi", "OmegaProxley", "SharedNick"} {
 		if slices.Contains(toks, forbidden) {
 			t.Errorf("I-7 collision token %q leaked into person:a DerivedAliases: %v", forbidden, toks)
 		}
 	}
-	for _, required := range []string{"Alice", "凌霄", "Zed"} {
+	for _, required := range []string{"Lazuli", "壬癸", "Zyx"} {
 		if !slices.Contains(toks, required) {
 			t.Errorf("valid non-colliding token %q missing from person:a DerivedAliases: %v", required, toks)
 		}

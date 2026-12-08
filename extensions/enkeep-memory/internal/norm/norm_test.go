@@ -41,8 +41,8 @@ func TestMatch(t *testing.T) {
 }
 
 func TestParse(t *testing.T) {
-	l := Parse(7, "14:03 Avery Lin: the deploy is on Friday: confirmed")
-	if l.N != 7 || l.Time != "14:03" || l.Speaker != "Avery Lin" || l.Body != "the deploy is on Friday: confirmed" {
+	l := Parse(7, "14:03 Quasar Mockel: the deploy is on Friday: confirmed")
+	if l.N != 7 || l.Time != "14:03" || l.Speaker != "Quasar Mockel" || l.Body != "the deploy is on Friday: confirmed" {
 		t.Fatalf("%+v", l)
 	}
 	if l := Parse(3, "09:00 我: 收到"); l.Speaker != Me || l.Body != "收到" {

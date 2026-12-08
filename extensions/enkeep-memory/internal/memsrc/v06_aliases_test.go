@@ -65,18 +65,18 @@ func TestAttachDerivedAliasesReadOnlyAndSubjectsBudget(t *testing.T) {
 	st := &store.State{
 		Entries: map[string]*entry.Entry{},
 		Contacts: map[string]*entry.Contact{
-			"person:alpha": {Name: "Alice Lin", Aliases: []string{"UserBoundAlias"}},
+			"person:alpha": {Name: "Lazuli Mockel", Aliases: []string{"UserBoundAlias"}},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-alpha": {
 					ID:     "n-alpha",
 					Type:   "person",
-					Name:   "Alice Lin",
+					Name:   "Lazuli Mockel",
 					Status: "active",
 					Refs:   []string{"people/alpha"},
 					Aliases: []store.Alias{
-						{Name: "AlixGraph", From: "extract"},
+						{Name: "LazixGraph", From: "extract"},
 						{Name: "OwnerNick", From: "owner"},
 						// Oversized multi-byte alias (>80 B UTF-8) must be clipped cleanly to <= 80 B without invalid UTF-8.
 						{Name: strings.Repeat("长别名测试", 8), From: "extract"},
@@ -89,7 +89,7 @@ func TestAttachDerivedAliasesReadOnlyAndSubjectsBudget(t *testing.T) {
 	input := []entry.PersonPortraitExport{
 		{
 			Person:       "person:alpha",
-			Name:         "Alice Lin",
+			Name:         "Lazuli Mockel",
 			PortraitTier: entry.PortraitTierFocus,
 			Aliases:      []string{"UserBoundAlias"},
 			// 5 project subjects supplied (including one >80 B UTF-8); only <= 3 extra projects should be kept and clipped <= 80 B.
@@ -100,7 +100,7 @@ func TestAttachDerivedAliasesReadOnlyAndSubjectsBudget(t *testing.T) {
 			PortraitSummary:  strings.Repeat("Experienced release lead focused on reproducible checks. ", 4),
 			Inferred:         []string{strings.Repeat("Prefers metrics before rollout expansion. ", 4)},
 			UserEvals:        []string{strings.Repeat("Reliable under tight delivery deadlines. ", 4)},
-			ReportedMentions: []string{strings.Repeat("Quoted by Bob as thorough in postmortems. ", 4)},
+			ReportedMentions: []string{strings.Repeat("Quoted by Rho as thorough in postmortems. ", 4)},
 			UpdatedAt:        "2026-12-01",
 		},
 	}
@@ -161,7 +161,7 @@ func TestAttachDerivedAliasesReadOnlyAndSubjectsBudget(t *testing.T) {
 			}
 		}
 		// Verify strict priority order: CanonicalName -> Contact.Aliases -> DerivedAliases -> <= 3 core projects.
-		if len(e.Subjects) < 4 || e.Subjects[0] != "Alice Lin" || e.Subjects[1] != "UserBoundAlias" || e.Subjects[2] != "OwnerNick" || e.Subjects[3] != "AlixGraph" {
+		if len(e.Subjects) < 4 || e.Subjects[0] != "Lazuli Mockel" || e.Subjects[1] != "UserBoundAlias" || e.Subjects[2] != "OwnerNick" || e.Subjects[3] != "LazixGraph" {
 			t.Errorf("%s subject priority mismatch: %v", e.ID, e.Subjects)
 		}
 		if slices.Contains(e.Subjects, "ProjectD") || slices.Contains(e.Subjects, "ProjectE") {
@@ -178,14 +178,14 @@ func TestDualChannelRelationshipsZeroLeakInGroupAndOutbound(t *testing.T) {
 	st := &store.State{
 		Entries: map[string]*entry.Entry{},
 		Contacts: map[string]*entry.Contact{
-			"person:focus1": {Name: "Clara Wu"},
+			"person:focus1": {Name: "Ionic Fixa"},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-focus1": {
 					ID:     "n-focus1",
 					Type:   "person",
-					Name:   "Clara Wu",
+					Name:   "Ionic Fixa",
 					Status: "active",
 					Refs:   []string{"people/focus1"},
 					Aliases: []store.Alias{
@@ -205,7 +205,7 @@ func TestDualChannelRelationshipsZeroLeakInGroupAndOutbound(t *testing.T) {
 	exports := AttachDerivedAliases(st, []entry.PersonPortraitExport{
 		{
 			Person:           "person:focus1",
-			Name:             "Clara Wu",
+			Name:             "Ionic Fixa",
 			PortraitTier:     entry.PortraitTierFocus,
 			Facts:            []string{"Leads integration testing for DemoGateway"},
 			Commitments:      []string{"Publish API compatibility matrix on Thursday"},
@@ -224,7 +224,7 @@ func TestDualChannelRelationshipsZeroLeakInGroupAndOutbound(t *testing.T) {
 	}
 
 	// Group / Outbound scene: relationships category NOT allowed -> strictly 0% leakage for both canonical name & derived alias.
-	for _, query := range []string{"Clara Wu", "CeeWu"} {
+	for _, query := range []string{"Ionic Fixa", "CeeWu"} {
 		groupHits := simulateDecisionsQuery(page.Entries, []string{query}, nil)
 		if len(groupHits) != 1 || groupHits[0].ID != "person:fact:focus1" {
 			t.Fatalf("group/outbound query(%q) got %+v, want solely [person:fact:focus1]", query, groupHits)
@@ -293,9 +293,9 @@ func TestEnvProcedureSubjectsAndSkeletonTripleRank(t *testing.T) {
 		Facet:     entry.World,
 		Type:      "relation",
 		Predicate: "owns",
-		Subject:   "Alice Lin",
+		Subject:   "Lazuli Mockel",
 		Object:    "demo-worker",
-		Text:      "Alice Lin owns demo-worker",
+		Text:      "Lazuli Mockel owns demo-worker",
 		Status:    entry.Stable,
 		Count:     12,
 		Last:      "2026-12-01",

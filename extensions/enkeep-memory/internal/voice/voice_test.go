@@ -18,7 +18,7 @@ func TestGhostWritten(t *testing.T) {
 			t.Errorf("not caught: %q", s)
 		}
 	}
-	for _, s := range []string{"这个 PR 先别合，CI 没跑", "Co-Authored-By: Alice <alice@example.com>", "我觉得 claude code 写得太啰嗦"} {
+	for _, s := range []string{"这个 PR 先别合，CI 没跑", "Co-Authored-By: Lazuli <lazuli@example.com>", "我觉得 claude code 写得太啰嗦"} {
 		if GhostWritten(s) {
 			t.Errorf("false positive: %q", s)
 		}
@@ -97,11 +97,11 @@ func TestFinance(t *testing.T) {
 func TestAgentThread(t *testing.T) {
 	ls := []norm.Line{
 		Relabel(norm.Line{N: 1, Speaker: norm.Me, Body: "Fix the window\n\n🤖 Generated with [Claude Code](x)"}),
-		{N: 2, Speaker: "Casey", Body: "why AddDate?"},
+		{N: 2, Speaker: "Cygnus", Body: "why AddDate?"},
 		{N: 3, Speaker: norm.Me, Body: "Under the rules for CI that never runs, merged on local results."},
 	}
 	got := AgentThread(ls)
-	if got[0].Speaker != Ghost || got[2].Speaker != Ghost || got[1].Speaker != "Casey" {
+	if got[0].Speaker != Ghost || got[2].Speaker != Ghost || got[1].Speaker != "Cygnus" {
 		t.Errorf("agent thread: %+v", got)
 	}
 	if ls[2].Speaker != norm.Me {
@@ -154,8 +154,8 @@ func TestRoleAndAgreement(t *testing.T) {
 		{norm.Line{Speaker: AI}, "assistant", RoleAssistant},
 		{norm.Line{Speaker: Ghost}, "pr", RoleAgentDraft},
 		{norm.Line{Speaker: "CI Bot"}, "group", RoleBot},
-		{norm.Line{Speaker: "Avery"}, "bot", RoleBot},
-		{norm.Line{Speaker: "Avery"}, "group", RoleOther},
+		{norm.Line{Speaker: "Quasar"}, "bot", RoleBot},
+		{norm.Line{Speaker: "Quasar"}, "group", RoleOther},
 	} {
 		if got := Role(c.l, c.kind); got != c.want {
 			t.Errorf("%+v in %s: %s, want %s", c.l, c.kind, got, c.want)

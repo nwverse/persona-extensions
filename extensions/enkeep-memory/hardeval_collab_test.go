@@ -456,16 +456,16 @@ func TestSliceStateBeforeAndOverviewCheckpoint(t *testing.T) {
 func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 	st := &store.State{
 		Contacts: map[string]*entry.Contact{
-			"c-alice": {Person: "c-alice", Name: "Alice"},
+			"c-lazuli": {Person: "c-lazuli", Name: "Lazuli"},
 		},
 		Entries: map[string]*entry.Entry{
 			"w-proj": {
 				ID: "w-proj", Facet: entry.World, Object: "project-apollo",
-				Text: "Alice owns project-apollo", Status: entry.Stable, First: "2026-09-20", Last: "2026-09-20", Tagged: true,
+				Text: "Lazuli owns project-apollo", Status: entry.Stable, First: "2026-09-20", Last: "2026-09-20", Tagged: true,
 			},
-			"p-alice": {
-				ID: "p-alice", Facet: entry.People, Person: "c-alice",
-				Text: "Alice leads release engineering", Status: entry.Stable, First: "2026-09-10", Last: "2026-09-10", Tagged: true,
+			"p-lazuli": {
+				ID: "p-lazuli", Facet: entry.People, Person: "c-lazuli",
+				Text: "Lazuli leads release engineering", Status: entry.Stable, First: "2026-09-10", Last: "2026-09-10", Tagged: true,
 			},
 			"w-late": {
 				ID: "w-late", Facet: entry.World, Object: "project-future",
@@ -474,7 +474,7 @@ func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 		},
 	}
 	prior := buildCollabPriorEntities(st)
-	if !prior.hasPrior("project-apollo", "2026-11-10") || !prior.hasPrior("Alice", "2026-11-10") {
+	if !prior.hasPrior("project-apollo", "2026-11-10") || !prior.hasPrior("Lazuli", "2026-11-10") {
 		t.Fatalf("expected prior entities before 2026-11-10")
 	}
 	if prior.hasPrior("project-future", "2026-11-10") || prior.hasPrior("project-future", "2026-11-15") {
@@ -489,8 +489,8 @@ func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 		`{"type":"user","timestamp":"2026-11-10T01:01:00Z","message":{"content":"这个模块有哪些依赖需要升级？"}}`,
 		// Turn 4-6: Real correction mentioning prior entity "project-apollo" WITHOUT literal collabEntityCue words (must be kept!).
 		`{"type":"user","timestamp":"2026-11-10T02:00:00Z","message":{"content":"推进一下 project-apollo 的发布"}}`,
-		`{"type":"assistant","timestamp":"2026-11-10T02:00:05Z","message":{"content":[{"type":"text","text":"我先发给 Bob 确认"}]}}`,
-		`{"type":"user","timestamp":"2026-11-10T02:01:00Z","message":{"content":"不是，我说的是直接找 Alice"}}`,
+		`{"type":"assistant","timestamp":"2026-11-10T02:00:05Z","message":{"content":[{"type":"text","text":"我先发给 Rho 确认"}]}}`,
+		`{"type":"user","timestamp":"2026-11-10T02:01:00Z","message":{"content":"不是，我说的是直接找 Lazuli"}}`,
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(jsonl), 0o600); err != nil {
 		t.Fatal(err)
@@ -500,7 +500,7 @@ func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cs) != 1 || !strings.Contains(cs[0].Text, "Alice") || strings.Contains(cs[0].Text, "有哪些依赖") {
+	if len(cs) != 1 || !strings.Contains(cs[0].Text, "Lazuli") || strings.Contains(cs[0].Text, "有哪些依赖") {
 		t.Fatalf("expected only the real correction mentioning prior entity, got %+v", cs)
 	}
 }
@@ -633,7 +633,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-proj":  {ID: "n-proj", Type: "project", Name: "projz", Status: "active", Created: "2026-10-01"},
-				"n-owner": {ID: "n-owner", Type: "person", Name: "Lin", Status: "active", Created: "2026-10-01"},
+				"n-owner": {ID: "n-owner", Type: "person", Name: "Mockel", Status: "active", Created: "2026-10-01"},
 				"n-later": {ID: "n-later", Type: "person", Name: "FutureOwner", Status: "active", Created: "2026-11-25"},
 			},
 			Assertions: map[string]*store.Assertion{
@@ -643,7 +643,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 		},
 		Entries: map[string]*entry.Entry{
 			"w-projz": {
-				ID: "w-projz", Facet: entry.World, Text: "projz is owned by Lin and hosts longtask code",
+				ID: "w-projz", Facet: entry.World, Text: "projz is owned by Mockel and hosts longtask code",
 				Status: entry.Stable, Count: 3, First: "2026-10-02", Last: "2026-10-10", Tagged: true, Origin: entry.Behavior,
 				Object: "projz",
 			},
@@ -681,7 +681,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	if !strings.Contains(withEnt, "填全 cwd") {
 		t.Errorf("recallTwoLayer missing non-standing L1 rule: %q", withEnt)
 	}
-	if !strings.Contains(withEnt, "[实体骨架]") || !strings.Contains(withEnt, "Lin") {
+	if !strings.Contains(withEnt, "[实体骨架]") || !strings.Contains(withEnt, "Mockel") {
 		t.Errorf("recallTwoLayer missing Block 2 1-hop skeleton edge: %q", withEnt)
 	}
 	if strings.Contains(withEnt, "FutureOwner") || strings.Contains(withEnt, "未来才出现") {
@@ -708,7 +708,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	if !collabContainsEntity("检查 datastore 配置", "datastore") {
 		t.Error("exact whole-word entity datastore should match")
 	}
-	if !collabEphemeralFact.MatchString("Lin负责PR #13346") {
+	if !collabEphemeralFact.MatchString("Mockel负责PR #13346") {
 		t.Error("ephemeral PR ticket fact should be filtered")
 	}
 }

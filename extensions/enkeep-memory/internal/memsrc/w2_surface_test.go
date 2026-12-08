@@ -84,7 +84,7 @@ func TestExitGateFailureChecks(t *testing.T) {
 	// strengthened Check 4 verifies Text containment).
 	goodSelfCard := &SelfCard{Lines: []SelfCardLine{{
 		Slot: "identity.name", Qual: "caliber", SourceLabel: "typed · 2026-11",
-		Text: "Name: Ada (caliber; typed · 2026-11)",
+		Text: "Name: Theta (caliber; typed · 2026-11)",
 	}}}
 
 	t.Run("resident bytes over cap", func(t *testing.T) {
@@ -144,7 +144,7 @@ func TestExitGateFailureChecks(t *testing.T) {
 		surf := &W2Surface{
 			AsOf: "2026-12-05",
 			SelfCard: &SelfCard{Lines: []SelfCardLine{
-				{Slot: "identity.name", Qual: "caliber", SourceLabel: "typed · 2026-11", Text: "Name: Ada (caliber; typed · 2026-11)"},
+				{Slot: "identity.name", Qual: "caliber", SourceLabel: "typed · 2026-11", Text: "Name: Theta (caliber; typed · 2026-11)"},
 				{Slot: "career.level", Qual: "", SourceLabel: ""},
 			}},
 			Atlas:         &AtlasMap{Lines: []AtlasLine{}},

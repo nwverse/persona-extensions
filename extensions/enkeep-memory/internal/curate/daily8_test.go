@@ -19,7 +19,7 @@ import (
 
 // Placeholder people of the synthetic units below.
 func d8known() *known {
-	k := &known{people: map[string]string{"pa": "Alex Park", "pb": "Blair Chen", "pc": "Casey Moe"}, projects: map[string]string{"px": "project-x"},
+	k := &known{people: map[string]string{"pa": "Kappa Samplo", "pb": "Pulsar Fauxley", "pc": "Cygnus Mockby"}, projects: map[string]string{"px": "project-x"},
 		byName: map[string][]string{}}
 	for id, n := range k.people {
 		k.byName[norm.Q(n)] = append(k.byName[norm.Q(n)], "people/"+id)
@@ -50,7 +50,7 @@ func d8ingest(t *testing.T, c *Curator, u *Unit, d triage.Decision, out schema.D
 	text, _ := json.Marshal(out)
 	run := &store.Run{ID: "run-test", Counts: map[string]int{}}
 	done := &store.Done{Key: "k-" + u.Ref, Prompt: schema.DailyPrompt, Day: u.Day}
-	c.ingest(c.builder(u.Day, nil), u, d, []string{"Sam Rivera"}, d8known(), string(text), done, run, fix)
+	c.ingest(c.builder(u.Day, nil), u, d, []string{"Psi Synthex"}, d8known(), string(text), done, run, fix)
 	return run
 }
 
@@ -108,8 +108,8 @@ func TestImpactCheck(t *testing.T) {
 	noObject.Impact = schema.ObsImpact{Moment: "task_start", Action: "部署类任务开始时先排预发冒烟测试"}
 	dispatch := obs("workflow", "部署前先在预发跑冒烟测试再让用户确认上线", 4, "部署前先在预发跑一遍冒烟测试，再让我确认上线")
 	dispatch.Impact = schema.ObsImpact{Moment: "dispatch", Action: "派部署任务给 Agent 时要求先在预发跑冒烟测试"} // any agent task: no object needed
-	evalEvery := schema.Observation{Facet: "people", Person: "Alex Park", Part: "user_eval", Text: "用户认为 Alex Park 回复慢", Domain: entry.Work,
-		Confidence: "high", Impact: schema.ObsImpact{Moment: "every_turn", Action: "给 Alex Park 的事项预留更长的回复时间"},
+	evalEvery := schema.Observation{Facet: "people", Person: "Kappa Samplo", Part: "user_eval", Text: "用户认为 Kappa Samplo 回复慢", Domain: entry.Work,
+		Confidence: "high", Impact: schema.ObsImpact{Moment: "every_turn", Action: "给 Kappa Samplo 的事项预留更长的回复时间"},
 		Evidence: []schema.Evidence{{N: 6, Quote: "我最近在推进 project-x"}}}
 	run := d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{good, noMoment, badMoment, empty, emptyEn, same, noObject, evalEvery, dispatch}}, nil)
 	for text, want := range map[string]string{
@@ -150,7 +150,7 @@ func TestImpactCheck(t *testing.T) {
 func TestSelfOnly(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := d8unit("chats/grp", "group",
-		"09:00 Alex Park: 周报没必要写，浪费时间，先停一周",
+		"09:00 Kappa Samplo: 周报没必要写，浪费时间，先停一周",
 		"09:01 我: 好",
 		"09:02 我: 发版前一定要先灰度，拆开看分人群的数据再全量",
 		"09:03 助手: 以后每次发版都先跑全量回归",
@@ -435,29 +435,29 @@ func TestSecretsNotExtracted(t *testing.T) {
 func TestPeopleCards(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := d8unit("chats/grp", "group",
-		"09:00 Alex Park: 接口文档我今晚补齐，明天上午给你",
-		"09:01 Blair Chen: Alex Park 一般都很晚才回消息",
-		"09:02 我: Alex Park 做事很靠谱，就是回消息慢",
-		"09:03 Someone Else: Alex Park 在跟 project-x",
-		"09:04 Casey Moe: 收到",
+		"09:00 Kappa Samplo: 接口文档我今晚补齐，明天上午给你",
+		"09:01 Pulsar Fauxley: Kappa Samplo 一般都很晚才回消息",
+		"09:02 我: Kappa Samplo 做事很靠谱，就是回消息慢",
+		"09:03 Someone Else: Kappa Samplo 在跟 project-x",
+		"09:04 Cygnus Mockby: 收到",
 	)
 	card := func(part, text string, n int, q string) schema.Observation {
-		return schema.Observation{Facet: "people", Person: "Alex Park", Part: part, Type: "collaboration", Text: text, Domain: entry.Work, Confidence: "medium",
-			Impact:   schema.ObsImpact{Moment: "reply_person", Action: "回 Alex Park 的消息时先确认时间点再催", Object: "Alex Park"},
+		return schema.Observation{Facet: "people", Person: "Kappa Samplo", Part: part, Type: "collaboration", Text: text, Domain: entry.Work, Confidence: "medium",
+			Impact:   schema.ObsImpact{Moment: "reply_person", Action: "回 Kappa Samplo 的消息时先确认时间点再催", Object: "Kappa Samplo"},
 			Evidence: []schema.Evidence{{N: n, Quote: q}}}
 	}
-	commit := card("commitment", "Alex Park 答应明天上午给接口文档", 1, "接口文档我今晚补齐")
-	commit.Commitment = &schema.ObsCommitment{From: "Alex Park", To: "me", What: "补齐接口文档", Due: "2026-11-06"}
-	reported := card("inferred", "Alex Park 回消息偏晚", 2, "一般都很晚才回消息")
-	eval := card("user_eval", "用户评价 Alex Park 做事靠谱但回消息慢", 3, "做事很靠谱，就是回消息慢")
-	evalOther := card("user_eval", "Blair Chen 认为 Alex Park 回得晚", 2, "一般都很晚才回消息")
-	unresolved := card("fact", "Alex Park 在跟 project-x", 4, "Alex Park 在跟 project-x")
+	commit := card("commitment", "Kappa Samplo 答应明天上午给接口文档", 1, "接口文档我今晚补齐")
+	commit.Commitment = &schema.ObsCommitment{From: "Kappa Samplo", To: "me", What: "补齐接口文档", Due: "2026-11-06"}
+	reported := card("inferred", "Kappa Samplo 回消息偏晚", 2, "一般都很晚才回消息")
+	eval := card("user_eval", "用户评价 Kappa Samplo 做事靠谱但回消息慢", 3, "做事很靠谱，就是回消息慢")
+	evalOther := card("user_eval", "Pulsar Fauxley 认为 Kappa Samplo 回得晚", 2, "一般都很晚才回消息")
+	unresolved := card("fact", "Kappa Samplo 在跟 project-x", 4, "Kappa Samplo 在跟 project-x")
 	nobody := card("fact", "某人负责接口文档", 1, "接口文档我今晚补齐")
-	nobody.Person = "Dana Unknown"
+	nobody.Person = "Tau Unknown"
 	user := card("fact", "用户自己的事", 3, "做事很靠谱")
 	user.Person = "我"
 	badPromise := card("commitment", "用户答应补接口文档", 1, "接口文档我今晚补齐")
-	badPromise.Commitment = &schema.ObsCommitment{From: "me", To: "Alex Park", What: "补接口文档"}
+	badPromise.Commitment = &schema.ObsCommitment{From: "me", To: "Kappa Samplo", What: "补接口文档"}
 	d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{commit, reported, eval, evalOther, unresolved, nobody, user, badPromise}}, nil)
 	e := entryWith(c, commit.Text)
 	if e == nil || e.Person != "person:pa" || e.Commitment == nil || e.Commitment.From != "person:pa" || e.Commitment.To != entry.WhoSelf || e.Evidence[0].Reported {
@@ -531,7 +531,7 @@ func TestRevalidateOldAnswers(t *testing.T) {
 func TestDailyParts(t *testing.T) {
 	var lines []string
 	for i := 0; i < 600; i++ {
-		lines = append(lines, "10:00 Alex Park: "+strings.Repeat("项目进展汇报内容", 6))
+		lines = append(lines, "10:00 Kappa Samplo: "+strings.Repeat("项目进展汇报内容", 6))
 	}
 	u, d := d8unit("chats/big", "group", lines...)
 	parts := dailyParts(u, d)
@@ -574,7 +574,7 @@ func TestDailyParts(t *testing.T) {
 // attribution; a different language is a different call.
 func TestDailyRequest(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	u, d := d8unit("chats/grp", "group", "09:00 Alex Park: 接口文档我今晚补齐", "09:01 我: 好的，Blair Chen 也看一下")
+	u, d := d8unit("chats/grp", "group", "09:00 Kappa Samplo: 接口文档我今晚补齐", "09:01 我: 好的，Pulsar Fauxley 也看一下")
 	req, key := c.digestRequest(c.builder(u.Day, nil), u, d, nil, d8known())
 	var in schema.DailyInput
 	if err := json.Unmarshal([]byte(req.User), &in); err != nil {
@@ -588,7 +588,7 @@ func TestDailyRequest(t *testing.T) {
 	for _, e := range in.Known {
 		names[e.Name] = true
 	}
-	if !names["Alex Park"] || !names["Blair Chen"] || names["Casey Moe"] {
+	if !names["Kappa Samplo"] || !names["Pulsar Fauxley"] || names["Cygnus Mockby"] {
 		t.Errorf("known people are those who spoke or were named: %+v", in.Known)
 	}
 	c.Cfg.Language = "en"
@@ -607,7 +607,7 @@ func TestReplayForced(t *testing.T) {
 	fam.Impact = schema.ObsImpact{Moment: "ask_user", Action: "这周安排日程时避开晚上"}
 	text, _ := json.Marshal(schema.DailyOutput{Summary: []schema.Point{}, Observations: []schema.Observation{fam}})
 	c, _ := newCurator(t, nil, "shadow")
-	owner, k := []string{"Sam Rivera"}, d8known()
+	owner, k := []string{"Psi Synthex"}, d8known()
 	b := c.builder(u.Day, owner)
 	_, key := c.digestRequest(b, u, d, owner, k)
 	raw, err := c.St.PutRaw(key, text)

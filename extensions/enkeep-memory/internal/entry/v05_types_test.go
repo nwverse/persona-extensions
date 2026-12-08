@@ -420,7 +420,7 @@ func TestDefaultClockKindAndClockOf(t *testing.T) {
 			},
 			want: ClockDeclaration,
 		},
-		{"skeleton_predicate_world_is_clock_b", &Entry{Facet: World, Predicate: "owns", Text: "Alex owns service-a"}, ClockDeclaration},
+		{"skeleton_predicate_world_is_clock_b", &Entry{Facet: World, Predicate: "owns", Text: "Kappa owns service-a"}, ClockDeclaration},
 		{"ephemeral_world_is_clock_c", &Entry{Facet: World, Type: "status", Text: "PR #123 待合并"}, ClockEphemeral},
 	}
 	for _, tc := range entryCases {
@@ -445,7 +445,7 @@ func TestV043JSONBackwardCompatibility(t *testing.T) {
 				"ref": "agents/host-a/ses-1",
 				"day": "2026-11-28",
 				"seq": 12,
-				"speaker": "Alex",
+				"speaker": "Kappa",
 				"who": "self",
 				"role": "user",
 				"quote": "先说结论再展开"
@@ -495,7 +495,7 @@ func TestV043JSONBackwardCompatibility(t *testing.T) {
 
 	legacyContactJSON := `{
 		"person": "person:p1",
-		"name": "Alex",
+		"name": "Kappa",
 		"source": "lark",
 		"ties": {"dm": 5, "group": 12},
 		"score": 27,
@@ -528,14 +528,14 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 		Source:         SrcRecording,
 		Ref:            "recordings/rec-001",
 		Day:            "2026-11-29",
-		Speaker:        "Taylor",
+		Speaker:        "Vortex",
 		Who:            "person:p2",
 		Role:           "other",
-		Quote:          "Alex prefers reviewing designs before implementation",
+		Quote:          "Kappa prefers reviewing designs before implementation",
 		Reported:       true,
 		SessionClass:   SessionDirectHuman,
 		Authority:      AuthReportedByOther,
-		ReportedBy:     "Taylor",
+		ReportedBy:     "Vortex",
 		Workspace:      "project-alpha",
 		Space:          "health",
 		SourceRev:      "3|2|sha256:abc",
@@ -560,13 +560,13 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 	}
 	contact := Contact{
 		Person:       "person:p1",
-		Name:         "Alex",
+		Name:         "Kappa",
 		Ties:         map[string]int{"dm": 8},
 		Score:        24,
 		First:        "2026-09-01",
 		Last:         "2026-11-29",
 		PortraitTier: PortraitTierFocus,
-		Aliases:      []string{"Al", "A. Lin"},
+		Aliases:      []string{"Ka", "K. Mockel"},
 		LocalOnly:    true,
 	}
 	ledgerItem := ResidentLedgerItem{
@@ -604,17 +604,17 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 	}
 	personExport := PersonPortraitExport{
 		Person:           "person:p1",
-		Name:             "Alex",
-		Aliases:          []string{"Al"},
+		Name:             "Kappa",
+		Aliases:          []string{"Ka"},
 		PortraitTier:     PortraitTierFocus,
-		Subjects:         []string{"Alex", "Al"},
+		Subjects:         []string{"Kappa", "Ka"},
 		PortraitSummary:  "Leads Project Alpha delivery with structured milestone reviews.",
 		Facts:            []string{"Tech lead for Project Alpha"},
 		Commitments:      []string{"Deliver API spec by Friday"},
 		Advice:           "Bring clear options and trade-offs when aligning scope.",
 		Inferred:         []string{"Prefers concise written proposals before live syncs (for reference only)"},
 		UserEvals:        []string{"Very reliable on cross-team dependencies"},
-		ReportedMentions: []string{"[Reported by Taylor · recordings/rec-001 2026-11-29] Prefers design review first"},
+		ReportedMentions: []string{"[Reported by Vortex · recordings/rec-001 2026-11-29] Prefers design review first"},
 		UpdatedAt:        "2026-11-29",
 	}
 	trace := ExitTraceItem{
@@ -652,7 +652,7 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 		t.Errorf("Entry round-trip mismatch: %+v", ent2)
 	}
 	if len(ent2.Evidence) != 1 || ent2.Evidence[0].MinutesVersion != 2 || ent2.Evidence[0].SourceRev != "3|2|sha256:abc" ||
-		ent2.Evidence[0].Space != "health" || ent2.Evidence[0].ReportedBy != "Taylor" {
+		ent2.Evidence[0].Space != "health" || ent2.Evidence[0].ReportedBy != "Vortex" {
 		t.Errorf("Evidence round-trip mismatch: %+v", ent2.Evidence)
 	}
 

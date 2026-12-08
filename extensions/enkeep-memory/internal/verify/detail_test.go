@@ -57,7 +57,7 @@ func TestSupplyRejectsADetailNoLineNearHas(t *testing.T) {
 func TestSupplyTakesSpeakersAndKnownNames(t *testing.T) {
 	w := detailWindow()
 	ev := []store.Evidence{{Chat: w.Chat, Day: w.Day, N: 2, Speaker: "user-b", Quote: "加一个 attachment_days 配置就行"}}
-	if _, rej := w.Supply("user-b 提议加 attachment_days 配置，Avery 同意", ev, "Avery"); rej != "" {
+	if _, rej := w.Supply("user-b 提议加 attachment_days 配置，Quasar 同意", ev, "Quasar"); rej != "" {
 		t.Fatalf("Supply rejection = %q, want none", rej)
 	}
 }

@@ -243,10 +243,10 @@ func TestMergedGroupCard(t *testing.T) {
 
 func TestCardFiltersEphemeralHRNoiseAndConsumesGraphMerges(t *testing.T) {
 	in := cardFixture()
-	in.Contacts["person:p1"].Name = "person:陈明"
-	in.Contacts["person:p2"] = &entry.Contact{Person: "person:p2", Name: "明", Ties: map[string]int{TieGroup: 2}, Score: 2}
+	in.Contacts["person:p1"].Name = "person:甲壹"
+	in.Contacts["person:p2"] = &entry.Contact{Person: "person:p2", Name: "壹", Ties: map[string]int{TieGroup: 2}, Score: 2}
 	in.Contacts["person:hr"] = &entry.Contact{Person: "person:hr", Name: "HR", Ties: map[string]int{TieDM: 2}, Score: 6}
-	in.GraphMerges = []entry.PersonMerge{{ID: "graph:n-p-1", Persons: []string{"person:p1", "person:p2"}, Name: "陈明"}}
+	in.GraphMerges = []entry.PersonMerge{{ID: "graph:n-p-1", Persons: []string{"person:p1", "person:p2"}, Name: "甲壹"}}
 	in.Entries["ep-call"] = &entry.Entry{
 		ID: "ep-call", Facet: entry.People, Grain: entry.Class, Person: "person:p1", Part: entry.PartFact,
 		Text: "约 11-24 17:30 call 对齐发布", Count: 1, First: "2026-11-24", Last: "2026-11-24",
@@ -261,8 +261,8 @@ func TestCardFiltersEphemeralHRNoiseAndConsumesGraphMerges(t *testing.T) {
 	}
 
 	c := BuildCard(in, "person:p2")
-	if c.Name != "陈明" {
-		t.Errorf("canonical name = %q, want 陈明", c.Name)
+	if c.Name != "甲壹" {
+		t.Errorf("canonical name = %q, want 甲壹", c.Name)
 	}
 	if line(c, "ep-call") != nil {
 		t.Error("ephemeral call schedule should be filtered from durable card")
@@ -275,7 +275,7 @@ func TestCardFiltersEphemeralHRNoiseAndConsumesGraphMerges(t *testing.T) {
 	}
 	// Generic "HR" contact is filtered from Ranked and List; merged p1+p2 appears once.
 	list := List(in)
-	if len(list) != 1 || list[0].Name != "陈明" {
+	if len(list) != 1 || list[0].Name != "甲壹" {
 		t.Fatalf("List should exclude generic HR and merge p1+p2 once: %+v", list)
 	}
 }

@@ -29,8 +29,8 @@ func TestKBSourceAdapterWithFixture(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(chatDir, "meta.json"), []byte(meta), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	day14 := "- 09:00 Alice: Hello from the older day\n"
-	day15 := "- 09:00 Alice: Good morning\n- 09:01 Bob: Hello back\n"
+	day14 := "- 09:00 Lazuli: Hello from the older day\n"
+	day15 := "- 09:00 Lazuli: Good morning\n- 09:01 Rho: Hello back\n"
 	if err := os.WriteFile(filepath.Join(chatDir, "messages", "2025-06-14.md"), []byte(day14), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestKBSourceAdapterWithFixture(t *testing.T) {
 	if len(day.Messages) != 2 || day.Prev != "2025-06-14" {
 		t.Fatalf("day 06-15 = %+v", day)
 	}
-	if day.Messages[0].Text != "09:00 Alice: Good morning" {
+	if day.Messages[0].Text != "09:00 Lazuli: Good morning" {
 		t.Fatalf("first message text = %q", day.Messages[0].Text)
 	}
 	older, err := adapter.ReadDay(ctx, "eng-dm-1", "2025-06-14")

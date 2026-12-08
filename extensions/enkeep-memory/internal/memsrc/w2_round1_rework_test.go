@@ -96,7 +96,7 @@ func TestCompileW2SurfaceOuterByteCap(t *testing.T) {
 		}
 	}
 	slotIn := w2TestSlotInput("identity.name",
-		w2TestCurrent("identity.name", "Ada", "cal", "2026-11", entry.ChannelTyped, true))
+		w2TestCurrent("identity.name", "Theta", "cal", "2026-11", entry.ChannelTyped, true))
 	surf := CompileW2Surface(W2CompileInput{
 		AsOfDay:        "2026-12-05",
 		Lang:           "en",

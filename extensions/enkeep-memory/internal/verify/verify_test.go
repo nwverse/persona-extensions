@@ -9,12 +9,12 @@ import (
 )
 
 func window() *Window {
-	w := &Window{Chat: "chats/c", Day: "2026-11-03", Kind: "group", All: map[int]norm.Line{}, Shown: map[int]bool{}, Owner: []string{"Sam"}}
+	w := &Window{Chat: "chats/c", Day: "2026-11-03", Kind: "group", All: map[int]norm.Line{}, Shown: map[int]bool{}, Owner: []string{"Psi"}}
 	for _, l := range []norm.Line{
-		norm.Parse(3, "10:00 Avery: 发布窗口定了：下周三晚上八点"),
+		norm.Parse(3, "10:00 Quasar: 发布窗口定了：下周三晚上八点"),
 		norm.Parse(4, "10:01 构建机器人: nightly 构建成功，版本 1.2.3"),
-		norm.Parse(5, "10:02 Blake: 我来负责回滚预案"),
-		norm.Parse(6, "10:03 Casey: 这一行没有展示给模型"),
+		norm.Parse(5, "10:02 Nebula: 我来负责回滚预案"),
+		norm.Parse(6, "10:03 Cygnus: 这一行没有展示给模型"),
 	} {
 		w.All[l.N] = l
 		if l.N != 6 {
@@ -35,8 +35,8 @@ func TestEvidenceCodes(t *testing.T) {
 		{[]schema.Evidence{{N: 6, Quote: "没有展示给模型"}}, OutOfScope},
 		{[]schema.Evidence{{N: 3, Quote: "发布窗口改了"}}, QuoteNotFound},
 		{[]schema.Evidence{{N: 3, Quote: "我来负责回滚预案"}}, QuoteWrongLine},
-		{[]schema.Evidence{{N: 3, Quote: "发布窗口定了", Speaker: "Blake"}}, QuoteWrongSpeaker},
-		{[]schema.Evidence{{N: 3, Quote: "发布窗口定了", Speaker: "Avery"}}, ""},
+		{[]schema.Evidence{{N: 3, Quote: "发布窗口定了", Speaker: "Nebula"}}, QuoteWrongSpeaker},
+		{[]schema.Evidence{{N: 3, Quote: "发布窗口定了", Speaker: "Quasar"}}, ""},
 	}
 	for _, c := range cases {
 		if _, code, _ := w.Evidence(c.ev); code != c.code {
@@ -69,16 +69,16 @@ func TestItemFlags(t *testing.T) {
 
 func TestAssertionSpeakerBound(t *testing.T) {
 	w := window()
-	a := schema.Assertion{S: "Avery", P: "committed", O: "回滚预案", Evidence: []schema.Evidence{{N: 5, Quote: "我来负责回滚预案"}}, Confidence: "high"}
-	if _, rej, _ := w.Assertion(a, []string{"Avery"}, []string{"回滚预案"}, true); rej != SpeakerMismatch {
-		t.Errorf("Avery promising on Blake's line: %q", rej)
+	a := schema.Assertion{S: "Quasar", P: "committed", O: "回滚预案", Evidence: []schema.Evidence{{N: 5, Quote: "我来负责回滚预案"}}, Confidence: "high"}
+	if _, rej, _ := w.Assertion(a, []string{"Quasar"}, []string{"回滚预案"}, true); rej != SpeakerMismatch {
+		t.Errorf("Quasar promising on Nebula's line: %q", rej)
 	}
-	a.S = "Blake"
-	if _, rej, _ := w.Assertion(a, []string{"Blake"}, []string{"回滚预案"}, true); rej != "" {
-		t.Errorf("Blake on Blake's line: %q", rej)
+	a.S = "Nebula"
+	if _, rej, _ := w.Assertion(a, []string{"Nebula"}, []string{"回滚预案"}, true); rej != "" {
+		t.Errorf("Nebula on Nebula's line: %q", rej)
 	}
-	a2 := schema.Assertion{S: "Dana", P: "owns", O: "Kafka", Evidence: []schema.Evidence{{N: 3, Quote: "发布窗口定了"}}, Confidence: "high"}
-	if _, rej, _ := w.Assertion(a2, []string{"Dana"}, []string{"Kafka"}, true); rej != EntityNotInEvidence {
+	a2 := schema.Assertion{S: "Tau", P: "owns", O: "Kafka", Evidence: []schema.Evidence{{N: 3, Quote: "发布窗口定了"}}, Confidence: "high"}
+	if _, rej, _ := w.Assertion(a2, []string{"Tau"}, []string{"Kafka"}, true); rej != EntityNotInEvidence {
 		t.Errorf("neither end in the line: %q", rej)
 	}
 }
@@ -90,8 +90,8 @@ func TestOwnerNamedIgnoresGenericNames(t *testing.T) {
 	w := &Window{Chat: "chats/g", Day: "2026-11-03", Kind: "group", All: map[int]norm.Line{}, Shown: map[int]bool{},
 		Owner: []string{"用户", "我", "owner", "ownerq"}}
 	for _, l := range []norm.Line{
-		norm.Parse(3, "10:00 Avery: 用户反馈登录慢，我来跟进"),
-		norm.Parse(4, "10:01 Blake: the owner of the gateway is out"),
+		norm.Parse(3, "10:00 Quasar: 用户反馈登录慢，我来跟进"),
+		norm.Parse(4, "10:01 Nebula: the owner of the gateway is out"),
 	} {
 		w.All[l.N] = l
 		w.Shown[l.N] = true
@@ -107,7 +107,7 @@ func TestOwnerNamedIgnoresGenericNames(t *testing.T) {
 	if _, rej, _ := w.Assertion(a, []string{"我", "用户", "owner"}, []string{"Kafka"}, true); rej != EntityNotInEvidence {
 		t.Fatalf("the owner is not in a line that only says 用户: %q", rej)
 	}
-	w.All[5] = norm.Parse(5, "10:02 Casey: @ownerq 你看下")
+	w.All[5] = norm.Parse(5, "10:02 Cygnus: @ownerq 你看下")
 	w.Shown[5] = true
 	if !w.OwnerNamed() {
 		t.Fatal("an @-mention names the owner")

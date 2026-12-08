@@ -122,7 +122,7 @@ func TestV06EntryForwardCompatibleMemoryClassIsolation(t *testing.T) {
 
 func TestV06DerivedAliasAndLineageTombstone(t *testing.T) {
 	// PersonPortraitExport backward compatibility: legacy JSON without derived_aliases omits the key on re-marshal.
-	legacyPerson := `{"person":"person:p1","name":"Alice Carter","portrait_tier":"focus"}`
+	legacyPerson := `{"person":"person:p1","name":"Lazuli Proxley","portrait_tier":"focus"}`
 	var p PersonPortraitExport
 	if err := json.Unmarshal([]byte(legacyPerson), &p); err != nil {
 		t.Fatalf("unmarshal legacy PersonPortraitExport failed: %v", err)

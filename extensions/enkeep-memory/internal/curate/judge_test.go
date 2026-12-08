@@ -29,7 +29,7 @@ func jwindow(c *Curator, lines []string) (*Unit, *verify.Window) {
 		u.Lines = append(u.Lines, l)
 		shown[l.N] = true
 	}
-	return u, c.window(u, shown, []string{"Sam"})
+	return u, c.window(u, shown, []string{"Psi"})
 }
 
 func judgement(claim, trigger, choice, why string, evs ...schema.Evidence) schema.Judgement {
@@ -44,7 +44,7 @@ func jev(n int, q string) schema.Evidence { return schema.Evidence{N: n, Quote: 
 func TestJudgementGate(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	lines := []string{
-		"10:00 Avery: 整体涨了 20%，可以全量了",              // 3: someone else
+		"10:00 Quasar: 整体涨了 20%，可以全量了",             // 3: someone else
 		"10:01 我: 先看分人群的数据，整体涨可能是某一类用户拉的，拆开没问题再全量", // 4: the owner
 		"10:02 我: 好的", // 5: bare agreement
 		"10:03 我: 这个先放一放，今天先发 A",                // 6

@@ -176,7 +176,7 @@ func e2BaselineRosterState() *store.State {
 		// Active people card.
 		"e2b-person-card": mk(&entry.Entry{
 			ID: "e2b-person-card", Facet: entry.People, Grain: entry.Action,
-			Text: "Alex Park prefers mail summaries", Status: entry.Stable, Count: 1,
+			Text: "Kappa Samplo prefers mail summaries", Status: entry.Stable, Count: 1,
 			First: "2026-11-26", Last: "2026-11-27", Tagged: true, Origin: entry.Behavior,
 			Person: "person:pa", Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 		}),
@@ -209,7 +209,7 @@ func e2BaselineRosterState() *store.State {
 	return &store.State{
 		Entries: es,
 		Contacts: map[string]*entry.Contact{
-			"person:pa": {Person: "person:pa", Name: "Alex Park"},
+			"person:pa": {Person: "person:pa", Name: "Kappa Samplo"},
 		},
 	}
 }
