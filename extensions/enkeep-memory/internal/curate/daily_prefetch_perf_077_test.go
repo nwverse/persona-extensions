@@ -258,17 +258,46 @@ func (m *captureModel077) keys() []string {
 	return out
 }
 
-// runPrefetch077 drives c.prefetch with a metered sink over the store and captures log lines.
+// runPrefetch077 drives the bounded-window prefetch with a metered sink over the store, consumes
+// every undone part through Complete/Advance just like Stage 2, closes the window, and captures logs.
 func runPrefetch077(t *testing.T, c *Curator, day string, admitted []triage.Decision, byRef map[string]*Unit, k *known) []string {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	var logs []string
 	c.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
-	metered := &model.Metered{Usage: c.St, Day: day}
+	metered := &model.Metered{Model: c.Model, Usage: c.St, Day: day}
 	b := c.builder(day, nil)
-	pm := c.prefetch(context.Background(), day, metered, admitted, byRef, b, nil, k)
-	if pm == nil {
-		t.Fatal("prefetch returned nil model")
+	pw := c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, nil, k, nil, nil, nil, prefetchOpts{})
+	if pw == nil {
+		t.Fatal("newPrefetchWindow returned nil")
 	}
+	seq := 0
+	for _, d := range admitted {
+		u := byRef[d.Chat]
+		for _, p := range dailyParts(u, d) {
+			req, key := c.digestRequest(b, u, p.d, nil, k)
+			done, err := c.St.DoneHas(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done {
+				if err := pw.waitProducer(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := pw.Complete(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pw.Advance(seq)
+			seq++
+		}
+	}
+	if err := pw.waitProducer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
 	return logs
 }
 
@@ -323,8 +352,11 @@ func TestPrefetchRequestKeysEqualSequentialBuild077(t *testing.T) {
 		}
 	}
 	joined := strings.Join(logs, "\n")
-	if !strings.Contains(joined, "prefetch-build done") || !strings.Contains(joined, "prefetched ") {
-		t.Errorf("expected build-done and prefetched summary logs, got:\n%s", joined)
+	if !strings.Contains(joined, "prefetched ") {
+		t.Errorf("expected prefetched summary log, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "prefetch-build done") {
+		t.Errorf("batch prefetch-build done log must not be emitted by streaming window, got:\n%s", joined)
 	}
 }
 

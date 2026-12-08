@@ -1,5 +1,13 @@
 # enkeep-memory changelog
 
+## 0.7.19
+
+- **Bounded-window streaming prefetch for daily curation (`internal/curate`).**
+  - Replace upfront batch prefetch (`prefetchWithLexiconAndPrior`) with a single on-demand streaming window (`prefetchWindow`, `W = min(Workers, model.LimitConcurrent)`, result window `K = 2*W`) so live `model.Request` objects stay bounded to `<= W + 1` and completed unconsumed `model.Response` objects stay bounded to `<= K` regardless of the day's total admitted unit count (`Workers <= 1` continues using the direct sequential path with no configuration switch).
+  - Snapshot all Stage 2 request-building inputs (`Config`, language, graph registry types and predicates, per-unit provenance, recording lexicon, and the pre-Stage-2 ledger digest) on the main goroutine before launching background producer and worker goroutines, keeping request construction in one shared pure helper (`buildDigestRequest`), keeping `Store.Record` usage accounting and progress logging strictly on the main goroutine, and restricting background store access to `DoneHas` under `doneMu.RLock`.
+  - Advance and evict old window slots per part via `Advance(seq)` so refusal splits, wording rewrites, or live registry updates never stall the window head, and cancel/drain all background goroutines cleanly in `Close()` on early aborts (model unavailability, errors, background pause, or context cancellation) so wasted lookahead calls stay bounded by the window instead of running the whole day upfront.
+  - Keep on-disk artifacts (`state.json`, `done-index.jsonl`, `raw/`, `events.jsonl`) byte-for-byte identical to the single-threaded path, preserve the `prefetched %d of %d calls with %d workers in %.1fs` log prefix on `Close()`, and leave `requestKey`, global rate limiting, refusal binary splitting, prompt versions, ruleset versions, and manifest settings unchanged.
+
 ## 0.7.17
 
 - **Optional wire applicability triples on `memory.entries` behind capability- and reader-gated `wire_applicability` switch (default off).**
