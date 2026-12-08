@@ -930,6 +930,15 @@ func TestAppWireApplicabilityAuditTracksPoolsSeparatelyAndMonotonicSnapshots(t *
 		t.Fatalf("stale snapshot=1 write clobbered snapshot=2: seq=%d pools=%+v", seqAfter, poolsAfter)
 	}
 
+	// Cross-epoch older-snapshot write ({epoch: curEpoch+1, snapSeq: 1} against
+	// board {epoch: curEpoch, snapSeq: 2}) must ALSO be rejected because
+	// Snapshot.Seq is globally monotonic across epochs.
+	a.recordWireApplicabilityAudit(curEpoch+1, 1, "standard/legacy/4096B", &memsrc.WireApplicabilityAudit{Evaluated: 888, Attached: 888})
+	seqCross, poolsCross := a.latestWireApplicabilityPoolAudits()
+	if seqCross != 2 || len(poolsCross) != 1 || poolsCross[0].Audit.Evaluated != 5 || poolsCross[0].Audit.Attached != 5 {
+		t.Fatalf("cross-epoch older-snapshot write regressed board: seq=%d pools=%+v", seqCross, poolsCross)
+	}
+
 	// Mutating returned pool audits must NOT affect the stored immutable board.
 	poolsAfter[0].Audit.Evaluated = 777
 	poolsAfter[0].Audit.NoSendIDs = append(poolsAfter[0].Audit.NoSendIDs, "mutated-id")
@@ -945,5 +954,53 @@ func TestAppWireApplicabilityAuditTracksPoolsSeparatelyAndMonotonicSnapshots(t *
 	a.recordWireApplicabilityAudit(curEpoch, 2, "standard/legacy/4096B", &memsrc.WireApplicabilityAudit{Evaluated: 5, Attached: 5})
 	if latest := a.latestWireApplicabilityAudit(); latest != nil {
 		t.Fatalf("stale pre-clear epoch write resurrected cleared board: %+v", latest)
+	}
+
+	// Epoch read before a new Publish + clear: a write carrying (oldEpoch, newSeq=3)
+	// must be rejected, and the next real read must record snapshot 3 normally.
+	a.c.OnPublish = func(*store.State) { a.invalidateMemoryCaches() }
+	prePublishEpoch := a.wireAuditEpoch.Load()
+	a.c.St.Lock()
+	a.c.St.S.Entries["e-botanical-third"] = &entry.Entry{
+		ID:     "e-botanical-third",
+		Facet:  entry.Workflow,
+		Text:   "Label grafted quince scions in the east cold frame",
+		Status: entry.Stable,
+		Count:  1,
+		First:  "2026-08-01",
+		Last:   "2026-08-12",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAgent, Ref: "agent/orchard-alpha-third", Day: "2026-08-12",
+			Workspace: "orchard-alpha", Space: "botanical",
+		}},
+	}
+	a.c.Publish()
+	a.c.St.Unlock()
+
+	if snap3 := a.c.Live.Snapshot(); snap3 == nil || snap3.Seq != 3 {
+		t.Fatalf("expected published snapshot seq=3, got %+v", snap3)
+	}
+	if a.wireAuditEpoch.Load() <= prePublishEpoch {
+		t.Fatalf("expected OnPublish invalidation to bump wireAuditEpoch past %d, got %d", prePublishEpoch, a.wireAuditEpoch.Load())
+	}
+	if latest := a.latestWireApplicabilityAudit(); latest != nil {
+		t.Fatalf("expected cleared audit board immediately after Publish, got %+v", latest)
+	}
+	a.recordWireApplicabilityAudit(prePublishEpoch, 3, "standard/legacy/4096B", &memsrc.WireApplicabilityAudit{Evaluated: 666, Attached: 666})
+	if latest := a.latestWireApplicabilityAudit(); latest != nil {
+		t.Fatalf("old-epoch new-snapshot write must be rejected, got %+v", latest)
+	}
+	if _, _, err := a.memoryPage(memsrc.Params{
+		Contribution:  memorySourceID,
+		Limit:         20,
+		ResidentBytes: 4096,
+		AsOfDay:       "2026-08-15",
+	}); err != nil {
+		t.Fatalf("memoryPage snapshot 3: %v", err)
+	}
+	seq3, pools3 := a.latestWireApplicabilityPoolAudits()
+	if seq3 != 3 || len(pools3) != 1 || pools3[0].Pool != "standard/legacy/4096B" || pools3[0].SnapshotSeq != 3 || pools3[0].Audit.Evaluated != 6 || pools3[0].Audit.Attached != 6 {
+		t.Fatalf("expected snapshot=3 with 1 pool Evaluated=6 Attached=6, got seq=%d pools=%+v", seq3, pools3)
 	}
 }

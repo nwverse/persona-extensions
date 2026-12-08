@@ -712,6 +712,8 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 			return memsrc.Result{}, memsrc.Counts{}, err
 		}
 	}
+	// Order matters: load auditEpoch before Snapshot() and wireApplicabilityFlags() so concurrent Publish/UpdateConfig invalidations strictly outrank in-flight reads.
+	auditEpoch := a.wireAuditEpoch.Load()
 	snap := a.c.Live.Snapshot()
 	if snap == nil || snap.State == nil {
 		return memsrc.Result{}, memsrc.Counts{}, &ext.Error{Code: "not_ready", Message: "enkeep memory has not loaded its entries yet"}
@@ -726,7 +728,6 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	p.AsOfDay = asOfDay
 	p.StandingProfile = a.standingProfile()
-	auditEpoch := a.wireAuditEpoch.Load()
 	active, reincluded := a.wireApplicabilityFlags()
 	p.WireApplicability = active
 	p.WireHubReincluded = reincluded
@@ -765,6 +766,8 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if a == nil || st == nil || a.c == nil || a.c.Live == nil || a.isClosed() {
 		return
 	}
+	// Order matters: load auditEpoch before Snapshot() and wireApplicabilityFlags() so concurrent Publish/UpdateConfig invalidations strictly outrank in-flight reads.
+	auditEpoch := a.wireAuditEpoch.Load()
 	snap := a.c.Live.Snapshot()
 	if snap == nil || snap.State != st {
 		return
@@ -776,7 +779,6 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if a.isClosed() || a.c.Live.Snapshot() != snap {
 		return
 	}
-	auditEpoch := a.wireAuditEpoch.Load()
 	active, reincluded := a.wireApplicabilityFlags()
 	wp := memsrc.Params{
 		Contribution:      memorySourceID,
@@ -989,7 +991,8 @@ func (a *app) clearWireApplicabilityAudit() {
 
 // recordWireApplicabilityAudit publishes audit for (epoch, snapSeq, poolKey) via
 // a lock-free CAS loop. Older epochs (pre-invalidation/config-toggle reads) and
-// older snapshots (snapSeq < current) are strictly rejected so concurrent stale
+// older snapshots (snapSeq < current, checked unconditionally across epochs
+// because Snapshot.Seq is globally monotonic) are strictly rejected so stale
 // writes can never overwrite newer snapshot counts or resurrect cleared boards,
 // while distinct pools on the same snapshot coexist side-by-side.
 func (a *app) recordWireApplicabilityAudit(epoch, snapSeq uint64, poolKey string, audit *memsrc.WireApplicabilityAudit) {
@@ -1003,10 +1006,7 @@ func (a *app) recordWireApplicabilityAudit(epoch, snapSeq uint64, poolKey string
 	for {
 		cur := a.wireAudit.Load()
 		if cur != nil {
-			if epoch < cur.epoch {
-				return
-			}
-			if epoch == cur.epoch && snapSeq < cur.snapSeq {
+			if epoch < cur.epoch || snapSeq < cur.snapSeq {
 				return
 			}
 		}

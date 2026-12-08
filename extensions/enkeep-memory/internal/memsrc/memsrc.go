@@ -161,12 +161,12 @@ type Result struct {
 
 // Entry is one entry (wire.MemoryEntry).
 type Entry struct {
-	ID          string   `json:"id"`
-	Text        string   `json:"text"`
-	Facet       string   `json:"facet,omitempty"`
-	Status      string   `json:"status"`
-	OriginSpace string   `json:"origin_space,omitempty"`
-	Categories  []string `json:"categories,omitempty"`
+	ID          string            `json:"id"`
+	Text        string            `json:"text"`
+	Facet       string            `json:"facet,omitempty"`
+	Status      string            `json:"status"`
+	OriginSpace string            `json:"origin_space,omitempty"`
+	Categories  []string          `json:"categories,omitempty"`
 	Standing    bool              `json:"standing,omitempty"`
 	Rank        int               `json:"rank,omitempty"`
 	Subjects    []string          `json:"subjects,omitempty"`

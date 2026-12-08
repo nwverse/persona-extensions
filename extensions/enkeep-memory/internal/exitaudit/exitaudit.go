@@ -107,14 +107,14 @@ type PerTurn struct {
 // Hard check names, in report order. A report passes only when every one
 // of them is zero.
 const (
-	CheckUnchecked        = "lines_unchecked"
-	CheckNothingChecked   = "no_line_checked"
-	CheckMismatch         = "applicability_mismatch"
-	CheckDangling         = "dangling_reference"
-	CheckExpired          = "expired"
-	CheckConditionDropped = "condition_dropped"
-	CheckLogUnreadable    = "log_unreadable"
-	CheckGroupMissing     = "correction_group_missing"
+	CheckUnchecked         = "lines_unchecked"
+	CheckNothingChecked    = "no_line_checked"
+	CheckMismatch          = "applicability_mismatch"
+	CheckDangling          = "dangling_reference"
+	CheckExpired           = "expired"
+	CheckConditionDropped  = "condition_dropped"
+	CheckLogUnreadable     = "log_unreadable"
+	CheckGroupMissing      = "correction_group_missing"
 	CheckRegression        = "correction_regression"
 	CheckUnverifiable      = "correction_unverifiable"
 	CheckWireFoldViolation = "wire_fold_violation"
