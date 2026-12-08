@@ -1,5 +1,9 @@
 # enkeep-memory changelog
 
+## 0.7.11
+
+- Replace the example sentences in the daily and memory prompts and the tier-2 disambiguation prompt with neutral wording; prompt versions move to `daily/22` and `memory/3`, so days in the rerun plan (`rerun_range` or queued reruns) are read once more with `daily/22`.
+
 ## 0.7.10
 
 - **Add `applicability_merge` switch (`off` | `shadow`, default `off`), read-only shadow telemetry, and applicability-preserving scaffolding.**
