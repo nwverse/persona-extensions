@@ -21,7 +21,7 @@ func synthCorrectionEvent(id, typ string) settle.CorrectionEvent {
 		Type:    settle.CorrectionType(typ),
 		Slot:    "self|career.level",
 		ValueFP: settle.Fingerprint("self|career.level", "synth-level-m"),
-		Quote:   "合成短引文：我的职级是 synth-level-m",
+		Quote:   "合成短引文：纠正陈述",
 		Ref: settle.CorrectionRef{
 			Source: "S1",
 			Ref:    "chats/synth-correction-unit",

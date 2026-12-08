@@ -1,9 +1,9 @@
 {
-  "schema": "enkeep-settle-g16-history/1",
+  "schema": "enkeep-settle-case-27-history/1",
   "note": "Synthetic, de-identified Wave 3 G16 fixtures for invariant I-8. Every name and value is invented; no real person, project or event appears. History records carry evidence era=history and historical valid-time bounds.",
   "cases": [
     {
-      "id": "G16a-volatile-empty-slot-not-filled-by-history",
+      "id": "case-28-volatile-empty-slot-not-filled-by-history",
       "desc": "An empty volatile core slot (career.level) must NOT become current from a channel-qualified history claim; the historical interval is retained in Decision.Historical.",
       "input": {
         "slot": "self|career.level",
@@ -32,7 +32,7 @@
       }
     },
     {
-      "id": "G16b-volatile-live-current-unchanged-by-history",
+      "id": "case-29-volatile-live-current-unchanged-by-history",
       "desc": "A live volatile current stays exactly as adjudicated from non-history evidence; a stronger-looking history challenger is retained as historical and closes nothing.",
       "input": {
         "slot": "self|career.level",
@@ -203,7 +203,7 @@
         "slot": "self|career.employer",
         "as_of": "2026-12-05",
         "corrections": [
-          {"id": "ct-g16-1", "at": "2026-12-01T00:00:00Z", "type": "tombstone", "slot": "self|career.employer", "value_fp": "", "ref": {"source": "S8", "ref": "chats/synth-history-chat", "day": "2010-05-01", "n": 1}, "by": "user"}
+          {"id": "ct-case-27-1", "at": "2026-12-01T00:00:00Z", "type": "tombstone", "slot": "self|career.employer", "value_fp": "", "ref": {"source": "S8", "ref": "chats/synth-history-chat", "day": "2010-05-01", "n": 1}, "by": "user"}
         ],
         "records": [
           {

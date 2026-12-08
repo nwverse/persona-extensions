@@ -43,20 +43,20 @@ func r1ASRSelf(ref, day string, n int) entry.Evidence {
 func TestRound1_P01_CorrectionsSlotScoping(t *testing.T) {
 	slot := "self|career.level"
 	selfCurrent := Record{
-		ID: "p01-self-current", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
-		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p01-self", "2026-10-01", 8, false)},
+		ID: "case-19-self-current", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
+		Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-19-self", "2026-10-01", 8, false)},
 	}
 	otherSlotCorrect := CorrectionEvent{
-		ID: "p01-other-correct", At: "2026-12-05T10:00:00Z", Type: CorrectionCorrect,
+		ID: "case-19-other-correct", At: "2026-12-05T10:00:00Z", Type: CorrectionCorrect,
 		Slot: "self|career.role", ValueFP: Fingerprint("self|career.role", "ROLE-OLD"),
 		NewValue: "ROLE-X", By: CorrectionByUser,
-		Ref: CorrectionRef{Source: entry.SrcAssistant, Ref: "chats/synth-p01-role-corr", Day: "2026-12-05", N: 1},
+		Ref: CorrectionRef{Source: entry.SrcAssistant, Ref: "chats/synth-case-19-role-corr", Day: "2026-12-05", N: 1},
 	}
 	crossNamespaceTomb := CorrectionEvent{
-		ID: "p01-cross-tomb", At: "2026-12-05T11:00:00Z", Type: CorrectionTombstone,
+		ID: "case-19-cross-tomb", At: "2026-12-05T11:00:00Z", Type: CorrectionTombstone,
 		Slot: "team|career.level", ValueFP: "unrelated-fp", By: CorrectionByTool,
 		// Coordinate exactly matches the self current's evidence line.
-		Ref: CorrectionRef{Source: entry.SrcAssistant, Ref: "chats/synth-p01-self", Day: "2026-10-01", N: 8},
+		Ref: CorrectionRef{Source: entry.SrcAssistant, Ref: "chats/synth-case-19-self", Day: "2026-10-01", N: 8},
 	}
 	d := Settle(Input{
 		Slot: slot, AsOf: "2026-12-05",
@@ -76,7 +76,7 @@ func TestRound1_P01_CorrectionsSlotScoping(t *testing.T) {
 			t.Errorf("other-slot correct candidate appeared as dispute: %+v", d.Disputed)
 		}
 	}
-	if hasDropped(d, "p01-self-current", DropTombstone) || len(d.Dropped) != 0 {
+	if hasDropped(d, "case-19-self-current", DropTombstone) || len(d.Dropped) != 0 {
 		t.Fatalf("cross-namespace coordinate tombstone killed the self record: %+v", d.Dropped)
 	}
 }
@@ -87,18 +87,18 @@ func TestRound1_P01_CorrectionsSlotScoping(t *testing.T) {
 func TestRound1_P01_LaterTombstoneBlocksCorrectCandidate(t *testing.T) {
 	slot := "self|loc.city"
 	correctCity := CorrectionEvent{
-		ID: "p01-correct-city", At: "2026-12-05T10:00:00Z", Type: CorrectionCorrect, Slot: slot,
+		ID: "case-19-correct-city", At: "2026-12-05T10:00:00Z", Type: CorrectionCorrect, Slot: slot,
 		ValueFP: Fingerprint(slot, "CITY-OLD"), NewValue: "CITY-NEW", By: CorrectionByUser,
-		Ref: CorrectionRef{Source: entry.SrcAssistant, Ref: "chats/synth-p01-city-corr", Day: "2026-12-05", N: 10},
+		Ref: CorrectionRef{Source: entry.SrcAssistant, Ref: "chats/synth-case-19-city-corr", Day: "2026-12-05", N: 10},
 	}
 	tombNew := CorrectionEvent{
-		ID: "p01-tomb-new", At: "2026-12-06T09:00:00Z", Type: CorrectionTombstone, Slot: slot,
+		ID: "case-19-tomb-new", At: "2026-12-06T09:00:00Z", Type: CorrectionTombstone, Slot: slot,
 		ValueFP: Fingerprint(slot, "CITY-NEW"), By: CorrectionByUser,
-		Ref: CorrectionRef{Source: entry.SrcAssistant, Ref: "chats/synth-p01-city-tomb", Day: "2026-12-06", N: 1},
+		Ref: CorrectionRef{Source: entry.SrcAssistant, Ref: "chats/synth-case-19-city-tomb", Day: "2026-12-06", N: 1},
 	}
 	persistedNew := Record{
-		ID: "p01-city-new-rec", Slot: slot, Value: "CITY-NEW", Kind: entry.KindState,
-		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p01-city-new", "2026-12-05", 11, false)},
+		ID: "case-19-city-new-rec", Slot: slot, Value: "CITY-NEW", Kind: entry.KindState,
+		Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-19-city-new", "2026-12-05", 11, false)},
 	}
 	d := Settle(Input{
 		Slot: slot, AsOf: "2026-12-07",
@@ -110,10 +110,10 @@ func TestRound1_P01_LaterTombstoneBlocksCorrectCandidate(t *testing.T) {
 			t.Fatalf("later tombstone did not block the earlier correct's new value: %+v", d.Current)
 		}
 	}
-	if !hasDropped(d, "p01-city-new-rec", DropTombstone) {
+	if !hasDropped(d, "case-19-city-new-rec", DropTombstone) {
 		t.Errorf("persisted CITY-NEW record not tombstoned: %+v", d.Dropped)
 	}
-	if !hasDropped(d, "correction:p01-correct-city", DropTombstone) {
+	if !hasDropped(d, "correction:case-19-correct-city", DropTombstone) {
 		t.Errorf("earlier correct candidate not suppressed by later tombstone: %+v", d.Dropped)
 	}
 }
@@ -125,18 +125,18 @@ func TestRound1_P01_LaterTombstoneBlocksCorrectCandidate(t *testing.T) {
 func TestRound1_P01_AsOfFilterBeforeGrouping(t *testing.T) {
 	slot := "self|career.level"
 	seed := Record{
-		ID: "p01-asof-seed", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
-		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p01-seed", "2026-09-01", 1, false)},
+		ID: "case-19-asof-seed", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
+		Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-19-seed", "2026-09-01", 1, false)},
 	}
 	weakASR := Record{
-		ID: "p01-asof-weak", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
-		Evs: []entry.Evidence{r1ASRSelf("recordings/synth-p01-weak", "2026-12-01", 2)},
+		ID: "case-19-asof-weak", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
+		Evs: []entry.Evidence{r1ASRSelf("recordings/synth-case-19-weak", "2026-12-01", 2)},
 	}
 	staleStrong := Record{
-		ID: "p01-asof-stale", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
+		ID: "case-19-asof-stale", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
 		// Future effective bound in the first sub-case; expired end in the second.
 		Vt:  &entry.ValidTime{F: "2027-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
-		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p01-future", "2026-12-02", 3, true)},
+		Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-19-future", "2026-12-02", 3, true)},
 	}
 	t.Run("future chg C2 excluded", func(t *testing.T) {
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{seed, weakASR, staleStrong}})
@@ -167,64 +167,64 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 	slot := "self|career.level"
 
 	t.Run("later C1 corrects C0 seed", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-old", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
-		c1 := Record{ID: "p02-c1-new", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-p02-c1", "2026-12-05", 4)}}
+		c0 := Record{ID: "case-20-c0-old", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
+		c1 := Record{ID: "case-20-c1-new", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-case-20-c1", "2026-12-05", 4)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c1}})
 		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-c" {
 			t.Fatalf("later C1 must flip C0: %+v", d.Current)
 		}
-		if !hasClosed(d, "p02-c0-old", "2026-12-05") {
+		if !hasClosed(d, "case-20-c0-old", "2026-12-05") {
 			t.Fatalf("C0 interval closure missing: %+v", d.Closed)
 		}
 	})
 
 	t.Run("same-period C1 corrects C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-same", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-12-01")}}
-		c1 := Record{ID: "p02-c1-same", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-p02-c1-same", "2026-12-01", 4)}}
+		c0 := Record{ID: "case-20-c0-same", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-12-01")}}
+		c1 := Record{ID: "case-20-c1-same", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1CorrectionSelf("chats/synth-case-20-c1-same", "2026-12-01", 4)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c1}})
 		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-c" {
 			t.Fatalf("same-period C1 correction must override C0: %+v", d.Current)
 		}
-		if !hasClosed(d, "p02-c0-same", "2026-12-01") {
+		if !hasClosed(d, "case-20-c0-same", "2026-12-01") {
 			t.Fatalf("closure = %+v", d.Closed)
 		}
 	})
 
 	t.Run("later C2 chg succeeds C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-early", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
+		c0 := Record{ID: "case-20-c0-early", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
 		c2 := Record{
-			ID: "p02-c2-chg-later", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
+			ID: "case-20-c2-chg-later", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
 			Vt:  &entry.ValidTime{F: "2026-12-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-c2chg", "2026-12-01", 5, true)},
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-20-c2chg", "2026-12-01", 5, true)},
 		}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c2}})
 		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-c" {
 			t.Fatalf("later C2+chg must succeed C0 by valid time: %+v", d.Current)
 		}
-		if !hasClosed(d, "p02-c0-early", "2026-12-01") {
+		if !hasClosed(d, "case-20-c0-early", "2026-12-01") {
 			t.Fatalf("closure = %+v", d.Closed)
 		}
 	})
 
 	t.Run("later dual independent C2 succeeds C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-dual", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
-		a := Record{ID: "p02-dual-a", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-dual-a", "2026-11-10", 1, false)}}
-		b := Record{ID: "p02-dual-b", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-dual-b", "2026-11-11", 2, false)}}
+		c0 := Record{ID: "case-20-c0-dual", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
+		a := Record{ID: "case-20-dual-a", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-20-dual-a", "2026-11-10", 1, false)}}
+		b := Record{ID: "case-20-dual-b", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-20-dual-b", "2026-11-11", 2, false)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, a, b}})
 		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-c" {
 			t.Fatalf("dual independent C2 later must flip C0: %+v", d.Current)
 		}
-		if !hasClosed(d, "p02-c0-dual", "2026-11-10") {
+		if !hasClosed(d, "case-20-c0-dual", "2026-11-10") {
 			t.Fatalf("closure = %+v", d.Closed)
 		}
 	})
 
 	t.Run("same-period C2 chg blocked by C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-same2", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-12-01")}}
+		c0 := Record{ID: "case-20-c0-same2", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-12-01")}}
 		c2 := Record{
-			ID: "p02-c2-chg-same", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
+			ID: "case-20-c2-chg-same", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
 			Vt:  &entry.ValidTime{F: "2026-12-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p02-c2same", "2026-12-01", 5, true)},
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-20-c2same", "2026-12-01", 5, true)},
 		}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c2}})
 		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-a" {
@@ -239,8 +239,8 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 	})
 
 	t.Run("pure C3 never flips C0", func(t *testing.T) {
-		c0 := Record{ID: "p02-c0-asr", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
-		c3 := Record{ID: "p02-c3", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1ASRSelf("recordings/synth-p02-c3", "2026-12-01", 2)}}
+		c0 := Record{ID: "case-20-c0-asr", Slot: slot, Value: "synth-level-a", Kind: entry.KindState, Evs: []entry.Evidence{r1SeedC0("2026-09-01")}}
+		c3 := Record{ID: "case-20-c3", Slot: slot, Value: "synth-level-c", Kind: entry.KindState, Evs: []entry.Evidence{r1ASRSelf("recordings/synth-case-20-c3", "2026-12-01", 2)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{c0, c3}})
 		if len(d.Current) != 1 || d.Current[0].Value != "synth-level-a" {
 			t.Fatalf("C3 must never close C0: %+v", d.Current)
@@ -257,12 +257,12 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 func TestRound1_P03_WindowKeyIncludesDay(t *testing.T) {
 	slot := "self|career.role"
 	old := Record{
-		ID: "p03-old", Slot: slot, Value: "synth-role-a",
-		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p03-long", "2025-10-15", 3, false)},
+		ID: "case-21-old", Slot: slot, Value: "synth-role-a",
+		Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-21-long", "2025-10-15", 3, false)},
 	}
 	new := Record{
-		ID: "p03-new", Slot: slot, Value: "synth-role-b",
-		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p03-long", "2026-01-20", 5, false)},
+		ID: "case-21-new", Slot: slot, Value: "synth-role-b",
+		Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-21-long", "2026-01-20", 5, false)},
 	}
 	collapsed := collapseWindowRecasts([]Record{old, new})
 	if len(collapsed) != 2 {
@@ -278,7 +278,7 @@ func TestRound1_P03_WindowKeyIncludesDay(t *testing.T) {
 	if len(d.Current) != 1 || d.Current[0].Value != "synth-role-b" {
 		t.Fatalf("cross-day evolution settlement current = %+v", d.Current)
 	}
-	if !hasClosed(d, "p03-old", "2026-01-20") {
+	if !hasClosed(d, "case-21-old", "2026-01-20") {
 		t.Fatalf("early cross-day record must be closed via adjudication, got %+v", d.Closed)
 	}
 }
@@ -291,11 +291,11 @@ func TestRound1_P04_LifecycleGateInAdjudicate(t *testing.T) {
 	slot := "self|work.primary_project"
 
 	t.Run("event incumbent never closed", func(t *testing.T) {
-		evCur := Record{ID: "p04-event", Slot: slot, Value: "synth-event", Kind: entry.KindEvent,
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p04-event", "2026-09-01", 1, false)}}
-		evChal := Record{ID: "p04-event-chal", Slot: slot, Value: "synth-event-2", Kind: entry.KindState,
+		evCur := Record{ID: "case-22-event", Slot: slot, Value: "synth-event", Kind: entry.KindEvent,
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-22-event", "2026-09-01", 1, false)}}
+		evChal := Record{ID: "case-22-event-chal", Slot: slot, Value: "synth-event-2", Kind: entry.KindState,
 			Vt:  &entry.ValidTime{F: "2026-12-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p04-event-chal", "2026-12-01", 2, true)}}
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-22-event-chal", "2026-12-01", 2, true)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{evCur, evChal}})
 		if len(d.Closed) != 0 {
 			t.Fatalf("event interval must never be closed: %+v", d.Closed)
@@ -309,12 +309,12 @@ func TestRound1_P04_LifecycleGateInAdjudicate(t *testing.T) {
 	})
 
 	t.Run("plan incumbent never closed before deadline", func(t *testing.T) {
-		planCur := Record{ID: "p04-plan", Slot: slot, Value: "synth-plan", Kind: entry.KindPlan,
+		planCur := Record{ID: "case-22-plan", Slot: slot, Value: "synth-plan", Kind: entry.KindPlan,
 			Vt:  &entry.ValidTime{F: "2026-01", T: "2027-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p04-plan", "2026-01-10", 1, false)}}
-		planChal := Record{ID: "p04-plan-chal", Slot: slot, Value: "synth-plan-2", Kind: entry.KindState,
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-22-plan", "2026-01-10", 1, false)}}
+		planChal := Record{ID: "case-22-plan-chal", Slot: slot, Value: "synth-plan-2", Kind: entry.KindState,
 			Vt:  &entry.ValidTime{F: "2026-12-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p04-plan-chal", "2026-12-01", 2, true)}}
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-22-plan-chal", "2026-12-01", 2, true)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{planCur, planChal}})
 		if len(d.Closed) != 0 {
 			t.Fatalf("plan interval must not be closed by Succeed: %+v", d.Closed)
@@ -328,12 +328,12 @@ func TestRound1_P04_LifecycleGateInAdjudicate(t *testing.T) {
 	})
 
 	t.Run("trait without chg coexists, no closure", func(t *testing.T) {
-		traitCur := Record{ID: "p04-trait", Slot: slot, Value: "synth-trait-a", Kind: entry.KindTrait,
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p04-trait-a", "2026-09-01", 1, false)}}
-		b1 := Record{ID: "p04-trait-b1", Slot: slot, Value: "synth-trait-b", Kind: entry.KindTrait,
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p04-trait-b1", "2026-11-10", 1, false)}}
-		b2 := Record{ID: "p04-trait-b2", Slot: slot, Value: "synth-trait-b", Kind: entry.KindTrait,
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p04-trait-b2", "2026-11-11", 2, false)}}
+		traitCur := Record{ID: "case-22-trait", Slot: slot, Value: "synth-trait-a", Kind: entry.KindTrait,
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-22-trait-a", "2026-09-01", 1, false)}}
+		b1 := Record{ID: "case-22-trait-b1", Slot: slot, Value: "synth-trait-b", Kind: entry.KindTrait,
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-22-trait-b1", "2026-11-10", 1, false)}}
+		b2 := Record{ID: "case-22-trait-b2", Slot: slot, Value: "synth-trait-b", Kind: entry.KindTrait,
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-22-trait-b2", "2026-11-11", 2, false)}}
 		// The challenger passes fuse condition ④ (two independent C2 rows) but
 		// carries no change cue: trait policy says coexist.
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{traitCur, b1, b2}})
@@ -349,16 +349,16 @@ func TestRound1_P04_LifecycleGateInAdjudicate(t *testing.T) {
 	})
 
 	t.Run("trait with chg succeeds and closes", func(t *testing.T) {
-		traitCur := Record{ID: "p04-trait-chg-old", Slot: slot, Value: "synth-trait-a", Kind: entry.KindTrait,
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p04-trait-a2", "2026-09-01", 1, false)}}
-		traitChg := Record{ID: "p04-trait-chg-new", Slot: slot, Value: "synth-trait-c", Kind: entry.KindTrait,
+		traitCur := Record{ID: "case-22-trait-chg-old", Slot: slot, Value: "synth-trait-a", Kind: entry.KindTrait,
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-22-trait-a2", "2026-09-01", 1, false)}}
+		traitChg := Record{ID: "case-22-trait-chg-new", Slot: slot, Value: "synth-trait-c", Kind: entry.KindTrait,
 			Vt:  &entry.ValidTime{F: "2026-12-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
-			Evs: []entry.Evidence{r1TypedSelf("chats/synth-p04-trait-c", "2026-12-01", 3, true)}}
+			Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-22-trait-c", "2026-12-01", 3, true)}}
 		d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{traitCur, traitChg}})
 		if len(d.Current) != 1 || d.Current[0].Value != "synth-trait-c" {
 			t.Fatalf("chg trait should succeed: %+v", d.Current)
 		}
-		if !hasClosed(d, "p04-trait-chg-old", "2026-12-01") {
+		if !hasClosed(d, "case-22-trait-chg-old", "2026-12-01") {
 			t.Fatalf("chg trait closure missing: %+v", d.Closed)
 		}
 	})
@@ -371,19 +371,19 @@ func TestRound1_P1_AliasTombstoneFingerprint(t *testing.T) {
 	slot := "self|loc.city"
 	aliases := map[string]string{"synth-alias-city": "Synth Canonical City"}
 	tomb := CorrectionEvent{
-		ID: "p1-alias-tomb", At: "2026-12-05", Type: CorrectionTombstone, Slot: slot,
+		ID: "case-23-alias-tomb", At: "2026-12-05", Type: CorrectionTombstone, Slot: slot,
 		ValueFP: Fingerprint(slot, "Synth Canonical City"), By: CorrectionByUser,
-		Ref: CorrectionRef{Ref: "chats/synth-p1-mark", Day: "2026-12-05", N: 1},
+		Ref: CorrectionRef{Ref: "chats/synth-case-23-mark", Day: "2026-12-05", N: 1},
 	}
 	rec := Record{
-		ID: "p1-alias-rec", Slot: slot, Value: "synth-alias-city", Kind: entry.KindState,
-		Evs: []entry.Evidence{r1TypedSelf("chats/synth-p1-line", "2026-12-01", 2, false)},
+		ID: "case-23-alias-rec", Slot: slot, Value: "synth-alias-city", Kind: entry.KindState,
+		Evs: []entry.Evidence{r1TypedSelf("chats/synth-case-23-line", "2026-12-01", 2, false)},
 	}
 	d := Settle(Input{
 		Slot: slot, AsOf: "2026-12-05",
 		Records: []Record{rec}, Corrections: []CorrectionEvent{tomb}, EntityAliases: aliases,
 	})
-	if !hasDropped(d, "p1-alias-rec", DropTombstone) {
+	if !hasDropped(d, "case-23-alias-rec", DropTombstone) {
 		t.Fatalf("alias surface value must hit the canonical fingerprint tombstone: %+v", d.Dropped)
 	}
 }

@@ -44,7 +44,7 @@ type g16File struct {
 
 func loadG16Cases(t *testing.T) []g16Case {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "golden", "g16_history.json"))
+	raw, err := os.ReadFile(filepath.Join("testdata", "golden", "history_cases.json"))
 	if err != nil {
 		t.Fatalf("read G16 golden fixture: %v", err)
 	}
