@@ -407,7 +407,7 @@ func (c *Curator) applyLiveDeltaFastObserveLocked(ev store.LiveDeltaEvent, activ
 	if tombstoned(c.St.S, cand.Facet, cand.Text, cand.Person) {
 		return false
 	}
-	if existing := c.St.S.Entries[id]; existing != nil && (existing.Deleted || !existing.Live()) {
+	if existing := c.St.S.Entries[id]; existing != nil && (existing.Deleted || (!existing.Live() && !isExpiredRetired(existing))) {
 		return false
 	}
 	// Temporarily call observeIntoPrimary bypassing live-delta tombstone re-check ONLY for events already

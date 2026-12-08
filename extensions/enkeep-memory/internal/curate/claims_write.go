@@ -496,3 +496,42 @@ func (c *Curator) releaseClaimsReread() {
 	c.claimsReread.Release()
 	c.claimsReread = nil
 }
+
+// updateEntryClaimsAfterProposalEvidence initializes or updates e.Claims after
+// a confirmation proposal appends proposal/<id> evidence onto e.
+func updateEntryClaimsAfterProposalEvidence(e *entry.Entry) {
+	if e == nil || len(e.Evidence) == 0 {
+		return
+	}
+	if e.Claims == nil {
+		initNewEntryClaims(e)
+		return
+	}
+	if e.Claims.V < 1 || e.Claims.V > entry.ClaimsVersion {
+		return
+	}
+	obsList, rejected := buildClaimObservations(e)
+	if rejected {
+		e.Claims.Reject()
+		return
+	}
+	for _, obs := range obsList {
+		_, _ = e.Claims.Observe(obs)
+	}
+	e.Claims.SetSeen(e.Evidence)
+}
+
+func forgetClaimsUnits(c *entry.Claims, from func(ref string) bool) bool {
+	if c == nil || from == nil || c.V < 1 || c.V > entry.ClaimsVersion {
+		return false
+	}
+	changed := false
+	for _, u := range c.Units() {
+		if from(u) {
+			if ok, err := c.ForgetUnit(u); err == nil && ok {
+				changed = true
+			}
+		}
+	}
+	return changed
+}

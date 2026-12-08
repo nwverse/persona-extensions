@@ -1070,11 +1070,12 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 				}
 			}
 		}
-		if matched == 0 {
+		hasClaimMatch := e.Claims != nil && slices.ContainsFunc(e.Claims.Units(), from)
+		if matched == 0 && !hasClaimMatch {
 			continue
 		}
 		// Check whether the entry will be dropped completely BEFORE mutating (preserves published CoW snapshots!).
-		if matched == len(e.Evidence) && e.Grain == entry.Action && e.User == nil && e.Origin == entry.Behavior {
+		if matched > 0 && matched == len(e.Evidence) && e.Grain == entry.Action && e.User == nil && e.Origin == entry.Behavior {
 			dropped[id] = true
 			gone = append(gone, e.Text, e.Situation, e.Choice, e.Why)
 			delete(s.Entries, id)
@@ -1084,7 +1085,16 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 		e = c.mutateEntry(id)
 		n := len(e.Evidence)
 		scrub(e)
-		removed += n - len(e.Evidence)
+		claimsChanged := forgetClaimsUnits(e.Claims, from)
+		if e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
+			e.Claims.SetSeen(e.Evidence)
+		}
+		evRemoved := n - len(e.Evidence)
+		if evRemoved > 0 {
+			removed += evRemoved
+		} else if claimsChanged {
+			removed++
+		}
 		changed[id] = true
 		recountOwn(e)
 	}
@@ -1138,6 +1148,12 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 					}
 					if len(p.Entry.Evidence) != beforeEv {
 						mutated = true
+					}
+					if forgetClaimsUnits(p.Entry.Claims, from) {
+						mutated = true
+					}
+					if mutated && p.Entry.Claims != nil && p.Entry.Claims.V >= 1 && p.Entry.Claims.V <= entry.ClaimsVersion {
+						p.Entry.Claims.SetSeen(p.Entry.Evidence)
 					}
 					bm, bc := len(p.Entry.Members), len(p.Entry.Counters)
 					p.Entry.Members = deleteFuncNil(p.Entry.Members, func(x string) bool { return dropped[x] })
@@ -1210,6 +1226,23 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 					p.Parent = entry.StrPtr("")
 					mutated = true
 				}
+				if len(p.ClObs) > 0 {
+					n := len(p.ClObs)
+					p.ClObs = deleteFuncNil(p.ClObs, func(o entry.ClaimObs) bool { return from(o.R) })
+					if len(p.ClObs) != n {
+						mutated = true
+					}
+				}
+				if len(p.ClForget) > 0 {
+					n := len(p.ClForget)
+					p.ClForget = deleteFuncNil(p.ClForget, func(fg entry.ClaimForget) bool { return fg.R != "" && from(fg.R) })
+					if len(p.ClForget) != n {
+						mutated = true
+					}
+				}
+				if forgetClaimsUnits(p.ClSet, from) {
+					mutated = true
+				}
 			}
 			if mutated {
 				ev.Patch = entry.MarshalPatch(&p)
@@ -1226,6 +1259,10 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 		}
 		if !scrub(e) {
 			return false
+		}
+		forgetClaimsUnits(e.Claims, from)
+		if e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
+			e.Claims.SetSeen(e.Evidence)
 		}
 		e.Members = deleteFuncNil(e.Members, func(x string) bool { return dropped[x] })
 		e.Counters = deleteFuncNil(e.Counters, func(x string) bool { return dropped[x] })

@@ -592,22 +592,23 @@ func seedNew(source string, it SeedItem, f entry.Facet, sc []entry.Scope, cats [
 		flags = appendFlag(flags, "provenance:"+it.Provenance)
 	}
 	e := &entry.Entry{
-		Facet:         f,
-		Grain:         entry.Class,
-		Type:          typ,
-		Text:          it.Text,
-		Person:        personID,
-		Domain:        domain,
-		Scopes:        sc,
-		Impact:        entry.Impact{Moment: moment, Action: it.Text},
-		Status:        entry.Candidate,
-		StatusAt:      now,
-		Origin:        entry.Seed,
-		OriginVersion: SeedSensitivePrompt,
-		Updated:       now,
-		Flags:         flags,
-		TrustLevel:    trustLevel,
-		Clock:         entry.ClockEphemeral,
+		Facet:          f,
+		Grain:          entry.Class,
+		Type:           typ,
+		Text:           it.Text,
+		Person:         personID,
+		Domain:         domain,
+		Scopes:         sc,
+		ScopeDefaulted: strings.TrimSpace(it.Scope) == "" && hasGlobalScope(sc),
+		Impact:         entry.Impact{Moment: moment, Action: it.Text},
+		Status:         entry.Candidate,
+		StatusAt:       now,
+		Origin:         entry.Seed,
+		OriginVersion:  SeedSensitivePrompt,
+		Updated:        now,
+		Flags:          flags,
+		TrustLevel:     trustLevel,
+		Clock:          entry.ClockEphemeral,
 		Seed: &entry.SeedInfo{
 			Source:    source,
 			ID:        it.ID,
@@ -659,6 +660,7 @@ func seedNew(source string, it SeedItem, f entry.Facet, sc []entry.Scope, cats [
 		}}
 		e.Verdicts = []entry.Verdict{{Mark: "right", At: now, By: "user", Note: seedMark(source, it.ID)}}
 		recountOwn(e)
+		initNewEntryClaims(e)
 	}
 	e.ID = EntryID(f, entry.Class, it.Text, personID)
 	return e
@@ -668,8 +670,14 @@ func seedNew(source string, it SeedItem, f entry.Facet, sc []entry.Scope, cats [
 // (Shown); the seed's own text follows the source.
 func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats []string, trustLevel, now, today string) {
 	isHyp := trustLevel == entry.SeedTrustHypothesis
+	var claimsBase *entry.Claims
+	var claimsSkip bool
+	if !isHyp && (e.Claims != nil || len(e.Evidence) > 0) {
+		claimsBase, _, claimsSkip = prepareHostClaimsForMutation(e)
+	}
 	e.Text, e.Impact.Action = it.Text, it.Text
 	e.Scopes = sc
+	e.ScopeDefaulted = strings.TrimSpace(it.Scope) == "" && hasGlobalScope(sc)
 	e.TrustLevel = trustLevel
 	e.Seed.Text, e.Seed.Hard, e.Seed.Category, e.Seed.Confirmed = it.Text, it.Hard && !isHyp, it.Category, it.Confirmed
 	e.Seed.Effective, e.Seed.Expiring, e.Seed.Imported = it.Effective, it.Expiring, now
@@ -689,6 +697,7 @@ func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats
 		} else {
 			e.Clock = entry.ClockDeclaration
 		}
+		seedUnit := "seed/" + e.Seed.Source + "/" + it.ID
 		if len(e.Evidence) == 0 {
 			day := strings.TrimSpace(it.Confirmed)
 			if day == "" {
@@ -696,7 +705,7 @@ func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats
 			}
 			e.Evidence = []entry.Evidence{{
 				Source:    "seed",
-				Ref:       "seed/" + e.Seed.Source + "/" + it.ID,
+				Ref:       seedUnit,
 				Day:       day,
 				Who:       entry.WhoSelf,
 				Role:      voice.RoleUser,
@@ -704,6 +713,23 @@ func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats
 				Authority: entry.AuthUserConfirmedSeed,
 			}}
 			recountOwn(e)
+		}
+		if !claimsSkip {
+			if claimsBase == nil {
+				initNewEntryClaims(e)
+			} else {
+				_, _ = claimsBase.ForgetUnit(seedUnit)
+				obsList, rejected := buildClaimObservations(e)
+				if rejected {
+					claimsBase.Reject()
+				} else {
+					for _, obs := range obsList {
+						_, _ = claimsBase.Observe(obs)
+					}
+					claimsBase.SetSeen(e.Evidence)
+				}
+				e.Claims = claimsBase
+			}
 		}
 	}
 	e.Updated = now

@@ -2327,6 +2327,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 				if e.Clock == "" || e.Clock == entry.ClockEphemeral {
 					e.Clock = entry.ClockDeclaration
 				}
+				addedEv := false
 				if len(e.Evidence) == 0 {
 					e.Evidence = append(e.Evidence, entry.Evidence{
 						Source:    "seed",
@@ -2337,9 +2338,13 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 						Quote:     e.Shown(),
 						Authority: entry.AuthUserConfirmedSeed,
 					})
+					addedEv = true
 				}
 				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
 				recountOwn(e)
+				if addedEv {
+					updateEntryClaimsAfterProposalEvidence(e)
+				}
 				e.Updated = now
 				c.commitFullAt(entry.EvUser, e, p.ID, "portrait_fact confirmed", run, now)
 			}
@@ -2381,6 +2386,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 					e.GuardrailExempt = true
 					e.Flags = appendFlag(e.Flags, entry.FlagGuardrailExempt)
 				}
+				addedEv := false
 				if len(e.Evidence) == 0 {
 					e.Evidence = append(e.Evidence, entry.Evidence{
 						Source:    "seed",
@@ -2391,9 +2397,13 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 						Quote:     e.Shown(),
 						Authority: entry.AuthUserConfirmedSeed,
 					})
+					addedEv = true
 				}
 				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
 				recountOwn(e)
+				if addedEv {
+					updateEntryClaimsAfterProposalEvidence(e)
+				}
 				e.Updated = now
 				c.commitFullAt(entry.EvUser, e, p.ID, "guardrail confirmed", run, now)
 			}

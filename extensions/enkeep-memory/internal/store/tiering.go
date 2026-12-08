@@ -1016,12 +1016,39 @@ func (s *Store) ScrubColdArchivesWithQuotes(from func(ref string) bool, droppedD
 				return true
 			})
 			if len(e.Evidence) == before {
-				return line, true, nil
+				claimsChanged := false
+				if e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
+					for _, u := range e.Claims.Units() {
+						if from(u) {
+							if ok, ferr := e.Claims.ForgetUnit(u); ferr == nil && ok {
+								claimsChanged = true
+							}
+						}
+					}
+				}
+				if !claimsChanged {
+					return line, true, nil
+				}
+				e.Claims.SetSeen(e.Evidence)
+				removed++
+				b, merr := marshalCompactLine(&e)
+				if merr != nil {
+					return line, true, merr
+				}
+				return b, true, nil
 			}
 			removed += before - len(e.Evidence)
 			if len(e.Evidence) == 0 && e.Grain == entry.Action && e.User == nil && (e.Origin == entry.Behavior || e.Origin == "") {
 				extraGone = append(extraGone, e.Text, e.Situation, e.Choice, e.Why)
 				return nil, false, nil
+			}
+			if e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
+				for _, u := range e.Claims.Units() {
+					if from(u) {
+						_, _ = e.Claims.ForgetUnit(u)
+					}
+				}
+				e.Claims.SetSeen(e.Evidence)
 			}
 			b, merr := marshalCompactLine(&e)
 			if merr != nil {
