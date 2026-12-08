@@ -37,12 +37,12 @@ func TestApplicabilityMergeAppRunsOnAsShadow(t *testing.T) {
 		t.Fatal("a configuration on run as shadow was not counted")
 	}
 
-	e := &entry.Entry{ID: "ae1", Facet: entry.Persona, Grain: entry.Action, Text: "keeps a calm tone",
+	e := &entry.Entry{ID: "ae1", Facet: entry.Persona, Grain: entry.Action, Text: "keeps a tidy shed",
 		Status: entry.Stable, Origin: entry.Behavior, Tagged: true, First: "2026-11-10", Last: "2026-11-10", Count: 1,
-		Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "unit/ae1", Day: "2026-11-10", Quote: "quote keeps a calm tone"}}}
+		Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "unit/ae1", Day: "2026-11-10", Quote: "quote keeps a tidy shed"}}}
 	st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
 	p := &overview.Pattern{ID: "ov:ae", Facet: string(entry.Persona), Kind: overview.KindProfileCore,
-		Lifecycle: overview.Core, RuleType: "boundary", Text: "Keeps a calm tone",
+		Lifecycle: overview.Core, RuleType: "boundary", Text: "Keeps a tidy shed",
 		Categories: []string{entry.CatHealth}, EvidenceIDs: []string{"ae1"}}
 	overview.SetExitApplicabilityMerge(curate.ApplicabilityMergeOff)
 	off := overview.ExitClass(st, p)
@@ -284,7 +284,7 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		overview.SetExitApplicabilityMerge(mode)
 		ovExitPat := &overview.Pattern{
 			ID: "ov:app-exit", Facet: string(entry.Persona), Kind: overview.KindProfileCore,
-			Lifecycle: overview.Core, RuleType: "boundary", Text: "Keeps a calm tone",
+			Lifecycle: overview.Core, RuleType: "boundary", Text: "Keeps a tidy shed",
 			Categories: []string{entry.CatHealth}, EvidenceIDs: []string{"pe-guard-app"},
 		}
 		exitClass := overview.ExitClass(a.c.St.S, ovExitPat)

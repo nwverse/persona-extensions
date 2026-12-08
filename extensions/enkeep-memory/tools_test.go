@@ -338,7 +338,7 @@ func TestToolSplit(t *testing.T) {
 	for name, args := range map[string]any{
 		"enkeep_rerun":       map[string]any{"from": "2026-11-01", "to": "2026-11-03", "force": true},
 		"enkeep_resettle":    map[string]any{},
-		"enkeep_seed_import": map[string]any{"source": "notes", "items": []map[string]any{{"id": "s1", "kind": "rule", "text": "先给结论再给细节", "confirmed": "2026-11-01"}}},
+		"enkeep_seed_import": map[string]any{"source": "notes", "items": []map[string]any{{"id": "s1", "kind": "rule", "text": "先给葡萄剪枝再施肥", "confirmed": "2026-11-01"}}},
 		"enkeep_mark_wrong":  map[string]any{"ids": []string{"memory-extension:i-0000000001"}, "reason": "测试提示"},
 	} {
 		text, err := describe(name, args)
@@ -351,7 +351,7 @@ func TestToolSplit(t *testing.T) {
 				t.Errorf("rerun card: %q", text)
 			}
 		case "enkeep_seed_import":
-			if !strings.Contains(text, "导入 1 条种子") || !strings.Contains(text, "先给结论再给细节") {
+			if !strings.Contains(text, "导入 1 条种子") || !strings.Contains(text, "先给葡萄剪枝再施肥") {
 				t.Errorf("seed card: %q", text)
 			}
 		case "enkeep_mark_wrong":

@@ -21,9 +21,9 @@ func TestI3_HotSlotNoRecentViolationBypass(t *testing.T) {
 		}
 	}
 	extras := []Extra{{LedgerItems: []entry.ResidentLedgerItem{
-		item("lr-auto-shadow", "Verify primary records before reporting metrics.", "extracted", "violation_promoted", false),
-		item("lr-auto-active", "Never fabricate command output when a tool fails.", "extracted", "violation_promoted", true),
-		item("lr-user", "Ask before deleting files in a shared folder.", "extracted", "user_confirmed", false),
+		item("lr-auto-shadow", "Check the jam jar seals before stacking the shelf.", "extracted", "violation_promoted", false),
+		item("lr-auto-active", "Never prune apple trees when the bark is frozen.", "extracted", "violation_promoted", true),
+		item("lr-user", "Wear gloves when sorting thorny blackberry canes.", "extracted", "user_confirmed", false),
 	}}}
 	chosen, _ := CompileResident(&store.State{Entries: map[string]*entry.Entry{}}, extras, BudgetTier12K)
 	hot := map[string]bool{}

@@ -15,10 +15,10 @@ func TestMisfiledPersonType(t *testing.T) {
 		{"Datastore 网关", "system", "Datastore"},
 		{"alpha 平台", "system", "alpha"},
 		{"tools repo", "repo", "tools"},
-		{"陈明", "", ""},
-		{"Ruozhen Yang", "", ""},
-		{"Eric", "", ""},
-		{"Mercli", "", ""}, // ends in "cli" letters, but no separator: a name
+		{"甲壹", "", ""},
+		{"Xenon Mockwell", "", ""},
+		{"Epsi", "", ""},
+		{"Zorcli", "", ""}, // ends in "cli" letters, but no separator: a name
 		{"插件", "", ""},     // nothing left before the suffix
 	} {
 		typ, base := MisfiledPersonType(tc.name)
@@ -41,7 +41,7 @@ func TestResolveFixesMisfiledPersonNodes(t *testing.T) {
 					Aliases: []store.Alias{{Name: "enkeep-memory"}, {Name: "enkeep-memory 插件", From: "merge:n-person-3"}}},
 				"n-person-3": {ID: "n-person-3", Type: "person", Name: "enkeep-memory 插件", MergedInto: "n-person-2", Status: "candidate"},
 				"n-person-4": {ID: "n-person-4", Type: "person", Name: "foo-cli", Status: "candidate"},
-				"n-person-5": {ID: "n-person-5", Type: "person", Name: "陈明", Status: "active"},
+				"n-person-5": {ID: "n-person-5", Type: "person", Name: "甲壹", Status: "active"},
 				"n-person-6": {ID: "n-person-6", Type: "person", Name: "bar 平台", Refs: []string{"people/kb-6"}, Status: "active"},
 			},
 			Assertions: map[string]*store.Assertion{},

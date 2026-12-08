@@ -200,9 +200,9 @@ func TestWP15SelectCore15MixedPoolCaps(t *testing.T) {
 		c.RecentViol60d = 20 + i
 		cands = append(cands, c)
 	}
-	pin := wp15RuleCandidate("wp15-special-pin", "合成钉住硬边界：任何情况下先确认再执行不可逆操作。")
+	pin := wp15RuleCandidate("wp15-special-pin", "合成钉住硬边界：任何情况下先摘净果梗再小火熬果酱。")
 	pin.Pinned, pin.UserOwned = true, true
-	guard := wp15RuleCandidate("wp15-special-guard", GuardrailTag+"合成底线：涉及凭据或生产机器时遵守红线并停下汇报。")
+	guard := wp15RuleCandidate("wp15-special-guard", GuardrailTag+"合成底线：涉及高枝或旧木梯子时遵守红线并系安全绳。")
 	guard.Bucket, guard.GuardrailExempt = BucketGuardrail, true
 	hard := wp15RuleCandidate("wp15-special-hard", HardTag+"合成用户确认硬规则：交付前必须完成脱敏自扫。")
 	hard.Hard, hard.SeedConfirmed = true, true

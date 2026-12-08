@@ -173,7 +173,7 @@ func TestDailyFailureBackoffAndNonStarvation078(t *testing.T) {
 	st.Lock()
 	st.S.Entries["e-backoff-1"] = &entry.Entry{
 		ID: "e-backoff-1", Facet: entry.Interaction, Grain: entry.Class,
-		Text: "keep responses concise and verifiable", Status: entry.Stable, Count: 3, Origin: entry.Behavior,
+		Text: "prefer a crisp crust and evenly risen loaves", Status: entry.Stable, Count: 3, Origin: entry.Behavior,
 		First: "2026-12-01", Last: "2026-12-05", ActiveDays: []string{"2026-12-01", "2026-12-03", "2026-12-05"},
 		Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
 	}
@@ -361,7 +361,7 @@ func TestAppScheduledDailyRefusalRetriesThenAccepts078(t *testing.T) {
 				"persona-app-seg-1@" + day: {
 					Day: day,
 					Messages: []wire.KBDayMessage{
-						{N: 1, Text: "20:05 我: 以后复盘一律写根因。"},
+						{N: 1, Text: "20:05 我: 以后烤面包一律先预热烤箱。"},
 						{N: 2, Text: "20:06 助手: 明白。"},
 					},
 				},

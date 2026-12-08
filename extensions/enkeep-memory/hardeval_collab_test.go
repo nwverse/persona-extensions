@@ -38,9 +38,9 @@ func TestCollabSessionCands(t *testing.T) {
 	jsonl := strings.Join([]string{
 		`{"type":"user","timestamp":"2026-11-20T01:00:00Z","message":{"content":"clean up the disk"}}`,
 		`{"type":"assistant","timestamp":"2026-11-20T01:00:05Z","message":{"content":[{"type":"text","text":"Shall I start?"},{"type":"tool_use","name":"AskUser","input":{"q":"start?"}}]}}`,
-		`{"type":"user","timestamp":"2026-11-20T01:01:00Z","message":{"content":"我说过了，直接做"}}`,
+		`{"type":"user","timestamp":"2026-11-20T01:01:00Z","message":{"content":"我说过了，月季剪到第三个芽"}}`,
 		`{"type":"user","timestamp":"2026-11-20T01:02:00Z","message":{"content":"thanks"}}`,
-		`{"type":"user","timestamp":"2026-11-01T01:02:00Z","message":{"content":"别再问了"}}`,
+		`{"type":"user","timestamp":"2026-11-01T01:02:00Z","message":{"content":"别再浇水了"}}`,
 		`{"type":"user","timestamp":"2026-11-20T01:03:00Z","message":{"content":"<system-reminder>又</system-reminder>"}}`,
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(jsonl), 0o600); err != nil {
@@ -51,7 +51,7 @@ func TestCollabSessionCands(t *testing.T) {
 		t.Fatalf("%v %+v", err, cs)
 	}
 	c := cs[0].Text
-	if !strings.Contains(c, "clean up the disk") || !strings.Contains(c, "[AskUser") || !strings.Contains(c, "我说过了，直接做") {
+	if !strings.Contains(c, "clean up the disk") || !strings.Contains(c, "[AskUser") || !strings.Contains(c, "我说过了，月季剪到第三个芽") {
 		t.Errorf("context %q", c)
 	}
 }
@@ -65,7 +65,7 @@ func TestCollabTableEntity(t *testing.T) {
 	if !strings.Contains(md, "entity incidents avoided (1)") || !strings.Contains(md, "| 0/2/0 | 100% |") {
 		t.Fatalf("entity column missing:\n%s", md)
 	}
-	if !collabCue.MatchString("你又搞混人了，这个不是他负责的") {
+	if !collabCue.MatchString("这盆薄荷不是他种的，你又搞混了") {
 		t.Fatal("entity cue not matched")
 	}
 }
@@ -207,7 +207,7 @@ func TestCollabWindowsAndExclude(t *testing.T) {
 	devPath := filepath.Join(dir, "dev.json")
 	devSet := collabSet{
 		Incidents: []collabIncident{
-			{ID: "s-dev001", Day: "2026-11-25", Want: "派活前先检查目标仓库的权限与分支状态"},
+			{ID: "s-dev001", Day: "2026-11-25", Want: "借书前先检查读者证的有效期与借阅额度"},
 		},
 	}
 	raw, _ := json.Marshal(devSet)
@@ -221,10 +221,10 @@ func TestCollabWindowsAndExclude(t *testing.T) {
 	if !ex.matches(collabIncident{ID: "s-dev001", Day: "2026-11-02", Want: "different"}) {
 		t.Error("expected exact ID exclusion")
 	}
-	if !ex.matches(collabIncident{ID: "m-other", Day: "2026-11-25", Want: "派活前先检查目标仓库的权限与分支"}) {
+	if !ex.matches(collabIncident{ID: "m-other", Day: "2026-11-25", Want: "借书前先检查读者证的有效期与借阅"}) {
 		t.Error("expected same-day want exclusion")
 	}
-	if ex.matches(collabIncident{ID: "m-other", Day: "2026-11-26", Want: "派活前先检查目标仓库的权限与分支状态"}) {
+	if ex.matches(collabIncident{ID: "m-other", Day: "2026-11-26", Want: "借书前先检查读者证的有效期与借阅额度"}) {
 		t.Error("different day should not exclude by want")
 	}
 }
@@ -233,8 +233,8 @@ func TestCollabEntityCue(t *testing.T) {
 	for _, s := range []string{
 		"你搞错仓库了，不是这个库",
 		"这个任务依赖另一个服务，归属搞混了",
-		"派错主管了，应该找负责网关的同学",
-		"哪台机器跑门禁，主机名弄错了",
+		"派错花匠了，应该找占位组乙",
+		"哪台机器接占位打印机，主机名弄错了",
 	} {
 		if !collabEntityCue.MatchString(s) {
 			t.Errorf("collabEntityCue missed %q", s)
@@ -377,7 +377,7 @@ func TestCollabReadStripsPersonaContextAndKeepsLegacyIDs(t *testing.T) {
 		`{"type":"user","timestamp":"2026-11-10T01:01:00Z","message":{"content":[{"type":"text","text":"<persona-context kind=\"context\">meta</persona-context>\n你搞错仓库了，不是这个库"}]}}`,
 		`{"type":"user","timestamp":"2026-11-10T01:02:00Z","message":{"content":"<system-reminder>谁负责</system-reminder>"}}`,
 		`{"type":"assistant","timestamp":"2026-11-10T01:02:05Z","message":{"content":[{"type":"text","text":"checking now"}]}}`,
-		`{"type":"user","timestamp":"2026-11-10T01:03:00Z","message":{"content":"你又搞混人了，不是他负责"}}`,
+		`{"type":"user","timestamp":"2026-11-10T01:03:00Z","message":{"content":"这盆薄荷不是他种的，你又搞混了"}}`,
 	}, "\n")
 	path := filepath.Join(dir, "managed.jsonl")
 	if err := os.WriteFile(path, []byte(jsonl), 0o600); err != nil {
@@ -456,16 +456,16 @@ func TestSliceStateBeforeAndOverviewCheckpoint(t *testing.T) {
 func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 	st := &store.State{
 		Contacts: map[string]*entry.Contact{
-			"c-alice": {Person: "c-alice", Name: "Alice"},
+			"c-lazuli": {Person: "c-lazuli", Name: "Lazuli"},
 		},
 		Entries: map[string]*entry.Entry{
 			"w-proj": {
 				ID: "w-proj", Facet: entry.World, Object: "project-apollo",
-				Text: "Alice owns project-apollo", Status: entry.Stable, First: "2026-09-20", Last: "2026-09-20", Tagged: true,
+				Text: "Lazuli owns project-apollo", Status: entry.Stable, First: "2026-09-20", Last: "2026-09-20", Tagged: true,
 			},
-			"p-alice": {
-				ID: "p-alice", Facet: entry.People, Person: "c-alice",
-				Text: "Alice leads release engineering", Status: entry.Stable, First: "2026-09-10", Last: "2026-09-10", Tagged: true,
+			"p-lazuli": {
+				ID: "p-lazuli", Facet: entry.People, Person: "c-lazuli",
+				Text: "Lazuli leads release engineering", Status: entry.Stable, First: "2026-09-10", Last: "2026-09-10", Tagged: true,
 			},
 			"w-late": {
 				ID: "w-late", Facet: entry.World, Object: "project-future",
@@ -474,7 +474,7 @@ func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 		},
 	}
 	prior := buildCollabPriorEntities(st)
-	if !prior.hasPrior("project-apollo", "2026-11-10") || !prior.hasPrior("Alice", "2026-11-10") {
+	if !prior.hasPrior("project-apollo", "2026-11-10") || !prior.hasPrior("Lazuli", "2026-11-10") {
 		t.Fatalf("expected prior entities before 2026-11-10")
 	}
 	if prior.hasPrior("project-future", "2026-11-10") || prior.hasPrior("project-future", "2026-11-15") {
@@ -489,8 +489,8 @@ func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 		`{"type":"user","timestamp":"2026-11-10T01:01:00Z","message":{"content":"这个模块有哪些依赖需要升级？"}}`,
 		// Turn 4-6: Real correction mentioning prior entity "project-apollo" WITHOUT literal collabEntityCue words (must be kept!).
 		`{"type":"user","timestamp":"2026-11-10T02:00:00Z","message":{"content":"推进一下 project-apollo 的发布"}}`,
-		`{"type":"assistant","timestamp":"2026-11-10T02:00:05Z","message":{"content":[{"type":"text","text":"我先发给 Bob 确认"}]}}`,
-		`{"type":"user","timestamp":"2026-11-10T02:01:00Z","message":{"content":"不是，我说的是直接找 Alice"}}`,
+		`{"type":"assistant","timestamp":"2026-11-10T02:00:05Z","message":{"content":[{"type":"text","text":"我先发给 Rho 确认"}]}}`,
+		`{"type":"user","timestamp":"2026-11-10T02:01:00Z","message":{"content":"不是，我说的是直接找 Lazuli"}}`,
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(jsonl), 0o600); err != nil {
 		t.Fatal(err)
@@ -500,7 +500,7 @@ func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cs) != 1 || !strings.Contains(cs[0].Text, "Alice") || strings.Contains(cs[0].Text, "有哪些依赖") {
+	if len(cs) != 1 || !strings.Contains(cs[0].Text, "Lazuli") || strings.Contains(cs[0].Text, "有哪些依赖") {
 		t.Fatalf("expected only the real correction mentioning prior entity, got %+v", cs)
 	}
 }
@@ -510,7 +510,7 @@ func TestCollabStateCandsAndAntiLeak(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"w-alpha": {
 				ID: "w-alpha", Facet: entry.World, Object: "project-alpha",
-				Text: "project-alpha is maintained on host-a", Status: entry.Stable, First: "2026-09-15", Last: "2026-09-15", Tagged: true,
+				Text: "project-alpha is shelved in reading room a", Status: entry.Stable, First: "2026-09-15", Last: "2026-09-15", Tagged: true,
 			},
 			"w-new": {
 				ID: "w-new", Facet: entry.World, Object: "project-new",
@@ -521,10 +521,10 @@ func TestCollabStateCandsAndAntiLeak(t *testing.T) {
 				ID: "s8-ok", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Stable,
 				First: "2026-10-12", Last: "2026-10-12", Tagged: true,
 				Scopes:    []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
-				Situation: "deploying project-alpha patch",
-				Choice:    "route deployment to host-a after check",
-				Rejected:  "push directly to host-b without check",
-				Evidence:  []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/room-1", Day: "2026-10-12", Quote: "project-alpha goes to host-a"}},
+				Situation: "returning project-alpha books",
+				Choice:    "route returns to cart-a after check",
+				Rejected:  "drop them on cart-b without check",
+				Evidence:  []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/room-1", Day: "2026-10-12", Quote: "project-alpha goes to cart-a"}},
 			},
 			// Same-unit sibling entry that must be blocked by Leak/Units.
 			"s8-sib": {
@@ -538,10 +538,10 @@ func TestCollabStateCandsAndAntiLeak(t *testing.T) {
 				ID: "s3-ok", Facet: entry.Interaction, Grain: entry.Action, Type: "correction", Status: entry.Stable,
 				First: "2026-11-05", Last: "2026-11-05", Tagged: true,
 				Scopes:    []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
-				Situation: "running gate for project-alpha",
-				Choice:    "run full check on remote build host",
-				Rejected:  "compile locally on laptop",
-				Evidence:  []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/sess-1", Day: "2026-11-05", Quote: "do not build project-alpha locally"}},
+				Situation: "watering beds for project-alpha",
+				Choice:    "water the back beds from the rain barrel",
+				Rejected:  "water them from the kitchen tap",
+				Evidence:  []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/sess-1", Day: "2026-11-05", Quote: "do not water project-alpha from the tap"}},
 			},
 			// Same-day entity (no prior World/People before 2026-10-12): must be rejected.
 			"s8-noprior": {
@@ -597,16 +597,16 @@ func TestCollabStateCandsAndAntiLeak(t *testing.T) {
 func TestHasPriorRuleMemoryAndTableSplit(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"i-prior": {
-			ID: "i-prior", Facet: entry.Interaction, Text: "已放行的任务直接执行，严禁再弹等待确认的卡片",
+			ID: "i-prior", Facet: entry.Interaction, Text: "周末的落叶统一扫进竹筐，严禁堆在花坛边上",
 			Status: entry.Stable, First: "2026-10-10", Last: "2026-11-10", Count: 5, Tagged: true, Origin: entry.Handwritten,
 		},
 		"i-late": {
-			ID: "i-late", Facet: entry.Interaction, Text: "多余待办用 cancelled 关掉不弹卡",
+			ID: "i-late", Facet: entry.Interaction, Text: "借来的雨伞晾干后放回门口的伞架",
 			Status: entry.Stable, First: "2026-11-22", Last: "2026-11-22", Count: 1, Tagged: true, Origin: entry.Behavior,
 		},
 	}}
-	recur := collabIncident{ID: "a", Day: "2026-11-16", Want: "已放行的任务直接执行，不要再生成等待确认的卡片"}
-	novel := collabIncident{ID: "b", Day: "2026-11-22", Want: "多余待办用 cancelled 关掉不弹卡"}
+	recur := collabIncident{ID: "a", Day: "2026-11-16", Want: "周末的落叶统一扫进竹筐，不要再堆在花坛边上"}
+	novel := collabIncident{ID: "b", Day: "2026-11-22", Want: "借来的雨伞晾干后放回门口的伞架"}
 	if !hasPriorRuleMemory(st, recur) {
 		t.Fatalf("expected prior rule memory match for recurrence incident")
 	}
@@ -633,7 +633,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-proj":  {ID: "n-proj", Type: "project", Name: "projz", Status: "active", Created: "2026-10-01"},
-				"n-owner": {ID: "n-owner", Type: "person", Name: "Lin", Status: "active", Created: "2026-10-01"},
+				"n-owner": {ID: "n-owner", Type: "person", Name: "Mockel", Status: "active", Created: "2026-10-01"},
 				"n-later": {ID: "n-later", Type: "person", Name: "FutureOwner", Status: "active", Created: "2026-11-25"},
 			},
 			Assertions: map[string]*store.Assertion{
@@ -643,12 +643,12 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 		},
 		Entries: map[string]*entry.Entry{
 			"w-projz": {
-				ID: "w-projz", Facet: entry.World, Text: "projz is owned by Lin and hosts longtask code",
+				ID: "w-projz", Facet: entry.World, Text: "projz is owned by Mockel and hosts longtask code",
 				Status: entry.Stable, Count: 3, First: "2026-10-02", Last: "2026-10-10", Tagged: true, Origin: entry.Behavior,
 				Object: "projz",
 			},
 			"i-projz": {
-				ID: "i-projz", Facet: entry.Interaction, Text: "projz 改动合并前必须先跑 host-a 门禁",
+				ID: "i-projz", Facet: entry.Interaction, Text: "projz 的借书单归档前必须先盖 desk-a 的章",
 				Status: entry.Stable, Count: 3, First: "2026-10-05", Last: "2026-10-12", Tagged: true, Origin: entry.Behavior,
 				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "projz"}},
 			},
@@ -657,47 +657,47 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	ov := &overview.State{Patterns: map[string]*overview.Pattern{
 		"ov:tp": {
 			ID: "ov:tp", Facet: string(entry.Tools), Kind: overview.KindContract, Lifecycle: overview.Core,
-			Text: "用 task_plan 派活时填全 cwd、launcher、model 并写明理由。", ScenesCount: 2, SourcesCount: 2, LastEvidence: "2026-11-10",
+			Text: "用 loan_plan 派活时填全 书号、馆藏地、借期 并写明理由。", ScenesCount: 2, SourcesCount: 2, LastEvidence: "2026-11-10",
 		},
 		"ov:future": {
 			ID: "ov:future", Facet: string(entry.Tools), Kind: overview.KindContract, Lifecycle: overview.Core,
-			Text: "未来才出现的 task_plan 规则不能泄漏。", ScenesCount: 2, SourcesCount: 2, LastEvidence: "2026-11-25",
+			Text: "未来才出现的 loan_plan 规则不能泄漏。", ScenesCount: 2, SourcesCount: 2, LastEvidence: "2026-11-25",
 		},
 	}}
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
 	// 1. collabHubPage1 uses real overview.Exits + enriched subjects, excluding post-cutoff patterns.
 	page := collabHubPage1(st, ov, f, "2026-11-20", 4096)
-	dq := hubDecisionsQuery(page, []string{"task_plan"}, decisionsQueryMaxBytes)
-	if !strings.Contains(dq, "填全 cwd") {
-		t.Fatalf("expected non-standing L1 contract via enriched task_plan tag, got %q", dq)
+	dq := hubDecisionsQuery(page, []string{"loan_plan"}, decisionsQueryMaxBytes)
+	if !strings.Contains(dq, "填全 书号") {
+		t.Fatalf("expected non-standing L1 contract via enriched loan_plan tag, got %q", dq)
 	}
 	if strings.Contains(dq, "未来才出现") {
 		t.Fatalf("post-cutoff L1 pattern leaked into hubDecisionsQuery: %q", dq)
 	}
 	// 2. recallTwoLayer brings in non-standing L1 + Block 2 1-hop skeleton edges (time-clean), and entities=false ablates skeleton.
 	idx := collabNames(st)
-	sit := "准备用 task_plan 给 projz 派一个功能开发任务。"
+	sit := "准备用 loan_plan 给 projz 派发一个借阅整理任务。"
 	withEnt := idx.recallTwoLayer(st, ov, f, "2026-11-20", sit, "", 2048, true)
-	if !strings.Contains(withEnt, "填全 cwd") {
+	if !strings.Contains(withEnt, "填全 书号") {
 		t.Errorf("recallTwoLayer missing non-standing L1 rule: %q", withEnt)
 	}
-	if !strings.Contains(withEnt, "[实体骨架]") || !strings.Contains(withEnt, "Lin") {
+	if !strings.Contains(withEnt, "[实体骨架]") || !strings.Contains(withEnt, "Mockel") {
 		t.Errorf("recallTwoLayer missing Block 2 1-hop skeleton edge: %q", withEnt)
 	}
 	if strings.Contains(withEnt, "FutureOwner") || strings.Contains(withEnt, "未来才出现") {
 		t.Errorf("recallTwoLayer leaked post-cutoff graph/L1 data: %q", withEnt)
 	}
 	noEnt := idx.recallTwoLayer(st, ov, f, "2026-11-20", sit, "", 2048, false)
-	if !strings.Contains(noEnt, "填全 cwd") {
+	if !strings.Contains(noEnt, "填全 书号") {
 		t.Errorf("recall-noent should keep non-standing L1 rule: %q", noEnt)
 	}
 	if strings.Contains(noEnt, "[实体骨架]") || strings.Contains(noEnt, "FutureOwner") {
 		t.Errorf("recall-noent must ablate entity skeleton: %q", noEnt)
 	}
-	// Whole-word ASCII guard prevents "Launch" from matching "launcher" and "ST" from matching "datastore",
+	// Whole-word ASCII guard prevents "Book" from matching "bookshelf" and "ST" from matching "datastore",
 	// and ephemeral PR ticket lines are excluded from the entity supplement slot.
-	if collabContainsEntity("填全 launcher 参数", "Launch") {
-		t.Error("Launch must not substring-match launcher")
+	if collabContainsEntity("填全 bookshelf 参数", "Book") {
+		t.Error("Book must not substring-match bookshelf")
 	}
 	if collabContainsEntity("检查 datastore 配置", "ST") {
 		t.Error("short ASCII ST must not match datastore")
@@ -708,7 +708,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	if !collabContainsEntity("检查 datastore 配置", "datastore") {
 		t.Error("exact whole-word entity datastore should match")
 	}
-	if !collabEphemeralFact.MatchString("Lin负责PR #13346") {
+	if !collabEphemeralFact.MatchString("Mockel负责PR #13346") {
 		t.Error("ephemeral PR ticket fact should be filtered")
 	}
 }
@@ -720,14 +720,14 @@ func TestSliceStateBeforeStatusDowngradePrecision(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"pre-stable": {
 			ID: "pre-stable", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "task_plan 必须带 role 字段", Count: 1, First: "2026-11-10", Last: "2026-11-10",
-			Tagged: true, Object: "task_plan",
-			Evidence: []entry.Evidence{{Day: "2026-11-10", Source: "S3", Quote: "role required"}},
+			Text: "loan_plan 必须带 书号 字段", Count: 1, First: "2026-11-10", Last: "2026-11-10",
+			Tagged: true, Object: "loan_plan",
+			Evidence: []entry.Evidence{{Day: "2026-11-10", Source: "S3", Quote: "shelfmark required"}},
 		},
 		"post-promoted": {
 			ID: "post-promoted", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
 			Text: "事后新证据才升格的条目", Count: 2, First: "2026-11-10", Last: "2026-11-25",
-			Tagged: true, Object: "task_plan",
+			Tagged: true, Object: "loan_plan",
 			Evidence: []entry.Evidence{
 				{Day: "2026-11-10", Source: "S3", Quote: "first"},
 				{Day: "2026-11-25", Source: "S3", Quote: "second"},
@@ -755,7 +755,7 @@ func TestSliceStateBeforeStatusDowngradePrecision(t *testing.T) {
 	}
 	// Verify pre-stable keeps its active rank >= 750 in collabHubPage1.
 	page := collabHubPage1(sliced, nil, heFilter{leak: map[string]bool{}, units: map[string]bool{}}, "2026-11-20", 4096)
-	dq := hubDecisionsQuery(page, []string{"task_plan"}, decisionsQueryMaxBytes)
+	dq := hubDecisionsQuery(page, []string{"loan_plan"}, decisionsQueryMaxBytes)
 	if !strings.Contains(dq, "pre-stable") {
 		t.Errorf("pre-stable entity-anchored rule missing from collabHubPage1 decisions_query: %q", dq)
 	}
@@ -767,40 +767,40 @@ func TestHeMemoriesAndRecallUserOwnedVerbatim(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"hw-stand": {
 			ID: "hw-stand", Facet: entry.Interaction, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "已放行运维活直接自主执行，严禁弹确认卡。", Count: 20, Kinds: []string{"S1", "S7"},
+			Text: "书架上的旧报纸每周五送回库房，严禁夹在新书里。", Count: 20, Kinds: []string{"S1", "S7"},
 			First: "2026-10-01", Last: "2026-11-15", Tagged: true,
 		},
 		"hw-recall": {
 			ID: "hw-recall", Facet: entry.Tools, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "用 task_plan 派活时按要求填全 cwd 与 model 字段。", Count: 1, Kinds: []string{"S7"},
+			Text: "用 loan_plan 派活时按要求填全 书号 与 借期 字段。", Count: 1, Kinds: []string{"S7"},
 			First: "2026-10-05", Last: "2026-10-05", Tagged: true,
 		},
 	}}
 	ov := &overview.State{Patterns: map[string]*overview.Pattern{
 		"ov:wrap": {
 			ID: "ov:wrap", Facet: string(entry.Interaction), Kind: overview.KindContract, Lifecycle: overview.Core,
-			Text: "已放行的常规任务直接自主推进，不弹确认卡。", CoveredIDs: []string{"hw-stand"}, EvidenceIDs: []string{"hw-stand"},
+			Text: "旧报纸每周五统一送回库房，不夹在新书里。", CoveredIDs: []string{"hw-stand"}, EvidenceIDs: []string{"hw-stand"},
 			Hard: true, Polarity: overview.PolarityAct, ScenesCount: 3, SourcesCount: 5, LastEvidence: "2026-11-15",
 		},
 		"ov:pure": {
 			ID: "ov:pure", Facet: string(entry.Interaction), Kind: overview.KindContract, Lifecycle: overview.Core,
-			Text:        "发消息给用户必须调用直接投递工具，不要只存本地路径。",
+			Text:        "寄给读者的书目必须登记在前台簿子上，不要只夹在借书卡里。",
 			ScenesCount: 3, SourcesCount: 10, LastEvidence: "2026-11-15",
 		},
 	}}
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
 	mems := heMemories(st, ov, nil, f, "2026-11-20", 4096)
 	res := mems["resident"]
-	if !strings.Contains(res, "已放行的常规任务直接自主推进") {
+	if !strings.Contains(res, "旧报纸每周五统一送回库房") {
 		t.Errorf("resident missing L1 contract: %s", res)
 	}
-	if !strings.Contains(res, "直接投递工具") {
+	if !strings.Contains(res, "前台簿子") {
 		t.Errorf("resident missing second L1 contract: %s", res)
 	}
 	// Non-standing user-owned rule is retrieved by recallNonStandingL1.
-	lines := recallNonStandingL1(st, ov, f, "2026-11-20", "准备用 task_plan 派一个开发任务", "- 已放行运维活直接自主执行", 850)
+	lines := recallNonStandingL1(st, ov, f, "2026-11-20", "准备用 loan_plan 派发一个整理任务", "- 书架上的旧报纸每周五送回库房", 850)
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "填全 cwd 与 model 字段") {
+	if !strings.Contains(joined, "填全 书号 与 借期 字段") {
 		t.Errorf("recallNonStandingL1 missing non-standing user-owned rule: %q", joined)
 	}
 }
@@ -826,22 +826,22 @@ func TestRecallTwoLayerDedupAndEntityFactPriority(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"hw-dup1": {
 				ID: "hw-dup1", Facet: entry.Workflow, Origin: entry.Handwritten, Status: entry.Stable,
-				Text: "派发 Agent 任务时一律配置 bypassPermissions，不向用户提示权限申请。", Count: 4, Kinds: []string{"S6"},
+				Text: "派发 Agent 整理借阅单时一律配置 autoRenewFlag，不向读者提示续借申请。", Count: 4, Kinds: []string{"S6"},
 				First: "2026-10-10", Last: "2026-11-10", Tagged: true,
 			},
 			"i-dup2": {
 				ID: "i-dup2", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "派发 Agent 任务时一律配置 bypassPermissions，不向用户提示权限确认。", Count: 3, Kinds: []string{"S3"},
+				Text: "派发 Agent 整理借阅单时一律配置 autoRenewFlag，不向读者提示续借确认。", Count: 3, Kinds: []string{"S3"},
 				First: "2026-10-12", Last: "2026-11-12", Tagged: true, Object: "datastore",
 			},
 			"i-ag-rule1": {
 				ID: "i-ag-rule1", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "在检查脚本中判断 datastore 服务状态时只使用本机文件时间戳，禁止调用 scripts/status.sh 或读取远端状态接口，避免触发敏感凭据拦截。", Count: 3,
+				Text: "在借阅台判断 datastore 书库是否开放时只看门口告示牌上的时间，禁止翻动 shelves/status 登记册或打电话问远处分馆，避免打扰闭馆值班员。", Count: 3,
 				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "datastore",
 			},
 			"i-ag-rule2": {
 				ID: "i-ag-rule2", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "排查 datastore 服务限流报错时优先检查上游配额与路由健康状态，不要盲目重启容器或反复重试，并把排查日志整理到报告目录。", Count: 3,
+				Text: "排查 datastore 书库借阅排长队时优先查看上游预约名单与通道指示牌，不要盲目重排书架或反复叫号，并把排查记录整理到报告夹。", Count: 3,
 				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "datastore",
 			},
 			"w-repo": {
@@ -861,8 +861,8 @@ func TestRecallTwoLayerDedupAndEntityFactPriority(t *testing.T) {
 	sit := "用户问要不要把实验组件放进 shared-repo（里面已有 datastore 扩展），需要派发 Agent 调研。"
 	// Tight budget (760 B) where ec.Rules would previously evict w-repo.
 	got := idx.recallTwoLayer(st, nil, f, "2026-11-20", sit, "", 760, true)
-	if strings.Count(got, "bypassPermissions") > 1 {
-		t.Errorf("expected cross-pass semantic dedup to keep at most 1 bypassPermissions line, got:\n%s", got)
+	if strings.Count(got, "autoRenewFlag") > 1 {
+		t.Errorf("expected cross-pass semantic dedup to keep at most 1 autoRenewFlag line, got:\n%s", got)
 	}
 	if !strings.Contains(got, "团队共用私有仓库") {
 		t.Errorf("persistent World ownership fact w-repo was evicted by ec.Rules:\n%s", got)
@@ -871,7 +871,7 @@ func TestRecallTwoLayerDedupAndEntityFactPriority(t *testing.T) {
 		t.Errorf("unrelated single-occasion rule should be filtered by >=5.0 score gate:\n%s", got)
 	}
 	// Non-entity scene: unused entity slot flows back to non-entity rules so recall matches recall-noent.
-	nonEntSit := "需要派发一个普通任务并配置权限。"
+	nonEntSit := "需要派发一个普通整理任务并配置续借。"
 	rEnt := idx.recallTwoLayer(st, nil, f, "2026-11-20", nonEntSit, "", 1024, true)
 	rNoEnt := idx.recallTwoLayer(st, nil, f, "2026-11-20", nonEntSit, "", 1024, false)
 	if rEnt != rNoEnt {

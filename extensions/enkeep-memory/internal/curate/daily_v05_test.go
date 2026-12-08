@@ -19,7 +19,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// Synthetic de-identified fixtures only.
+// Synthetic fixtures only.
 
 // recordingMetaSource wraps a kbsrc.Source to serve custom recording meta.json (minutes_version / revision).
 type recordingMetaSource struct {
@@ -43,17 +43,17 @@ func TestDailyLedgerDigestInjectionAndMultiDayFeedback(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	k := d8known()
 	u0, d0 := d8unit("chats/persona-s1", "assistant",
-		"10:00 我: 汇报前一定要先核查原始日志，不要猜测",
-		"10:01 助手: 收到，后续先核查再汇报",
+		"10:00 我: 移栽前一定要先把苗床浇透，不要正午移栽",
+		"10:01 助手: 收到，后续先浇透苗床再移栽",
 	)
-	reqEmpty, _ := c.digestRequest(c.builder(u0.Day, nil), u0, d0, []string{"Sam Rivera"}, k)
+	reqEmpty, _ := c.digestRequest(c.builder(u0.Day, nil), u0, d0, []string{"Psi Synthex"}, k)
 	if strings.Contains(reqEmpty.User, `"ledger_digest"`) {
 		t.Fatalf("empty ledger should not add ledger_digest field: %s", reqEmpty.User)
 	}
 
 	// Day 1: initial rule observation ingested -> creates 1 ledger rule and persists ledger-state.json.
 	u1, d1 := d8unit("chats/persona-s1", "assistant",
-		"10:00 我: 做结论汇报前必须先核查原始状态，不能凭印象猜",
+		"10:00 我: 移栽番茄苗前必须先把苗床浇透，不能在正午移栽",
 		"10:01 助手: 明白了",
 	)
 	u1.Day = "2026-11-10"
@@ -65,17 +65,17 @@ func TestDailyLedgerDigestInjectionAndMultiDayFeedback(t *testing.T) {
 		"observations": [{
 			"facet": "interaction",
 			"type": "rule",
-			"text": "做结论汇报前必须先核查原始状态再汇报",
-			"situation": "汇报任务结论",
-			"choice": "先核查原始状态再汇报",
+			"text": "移栽番茄苗前必须先把苗床浇透，不要在正午移栽",
+			"situation": "移栽番茄苗",
+			"choice": "先把苗床浇透再移栽",
 			"domain": "work",
 			"confidence": "high",
-			"impact": {"moment": "report", "action": "汇报结论前先核查原始状态"},
-			"evidence": [{"n": 1, "quote": "必须先核查原始状态"}]
+			"impact": {"moment": "report", "action": "移栽番茄苗前先把苗床浇透"},
+			"evidence": [{"n": 1, "quote": "必须先把苗床浇透"}]
 		}]
 	}`
 	run1 := &store.Run{ID: "run-d1", Counts: map[string]int{}}
-	c.ingest(c.builder(u1.Day, nil), u1, d1, []string{"Sam Rivera"}, k, day1JSON,
+	c.ingest(c.builder(u1.Day, nil), u1, d1, []string{"Psi Synthex"}, k, day1JSON,
 		&store.Done{Key: "k-d1", Prompt: schema.DailyPrompt, Day: u1.Day}, run1, nil)
 
 	ls, err := ledger.LoadState(c.St.Dir)
@@ -89,13 +89,13 @@ func TestDailyLedgerDigestInjectionAndMultiDayFeedback(t *testing.T) {
 	for id := range ls.Rules {
 		ruleID = id
 	}
-	e1 := entryWith(c, "做结论汇报前必须先核查原始状态再汇报")
+	e1 := entryWith(c, "移栽番茄苗前必须先把苗床浇透，不要在正午移栽")
 	if e1 == nil || e1.LedgerRef != ruleID {
 		t.Fatalf("expected e.LedgerRef=%q backfilled, got %+v", ruleID, e1)
 	}
 
 	// Now digestRequest MUST inject ledger_digest containing ruleID.
-	reqPopulated, _ := c.digestRequest(c.builder("2026-11-12", nil), u0, d0, []string{"Sam Rivera"}, k)
+	reqPopulated, _ := c.digestRequest(c.builder("2026-11-12", nil), u0, d0, []string{"Psi Synthex"}, k)
 	if !strings.Contains(reqPopulated.User, `"ledger_digest"`) || !strings.Contains(reqPopulated.User, ruleID) {
 		t.Fatalf("populated ledger must inject ledger_digest with %s, got: %s", ruleID, reqPopulated.User)
 	}
@@ -111,16 +111,16 @@ func TestDailyLedgerDigestInjectionAndMultiDayFeedback(t *testing.T) {
 		{
 			day:   "2026-11-12",
 			ref:   "chats/persona-s2",
-			line:  "11:00 我: 你又没核查原始日志就直接下结论了，必须先核实",
-			quote: "没核查原始日志就直接下结论了",
-			text:  "每次下结论前都要先核查原始日志不能跳过",
+			line:  "11:00 我: 你又没浇透苗床就直接移栽了，必须先浇水",
+			quote: "没浇透苗床就直接移栽了",
+			text:  "每次移栽前都要先把苗床浇透不能跳过",
 		},
 		{
 			day:   "2026-11-15",
 			ref:   "chats/persona-s3",
-			line:  "12:00 我: 说过很多次不要直接猜，先看原始状态再汇报",
-			quote: "不要直接猜，先看原始状态再汇报",
-			text:  "禁止凭猜测汇报，必须先确认原始状态",
+			line:  "12:00 我: 说过很多次不要正午移栽，先浇透苗床再移栽",
+			quote: "不要正午移栽，先浇透苗床再移栽",
+			text:  "禁止在正午移栽幼苗，必须先浇透苗床",
 		},
 	} {
 		u, d := d8unit(tc.ref, "assistant", tc.line)
@@ -134,12 +134,12 @@ func TestDailyLedgerDigestInjectionAndMultiDayFeedback(t *testing.T) {
 				"facet":      "interaction",
 				"type":       "correction",
 				"text":       tc.text,
-				"situation":  "汇报结果",
-				"choice":     "先看原始状态再汇报",
-				"rejected":   "直接猜测",
+				"situation":  "移栽幼苗",
+				"choice":     "先浇透苗床再移栽",
+				"rejected":   "直接移栽",
 				"domain":     "work",
 				"confidence": "high",
-				"impact":     map[string]any{"moment": "report", "action": "先核查原始日志再汇报"},
+				"impact":     map[string]any{"moment": "report", "action": "移栽前先把苗床浇透"},
 				"evidence":   []map[string]any{{"n": 1, "quote": tc.quote}},
 				"ledger_ref": ruleID,
 				"ledger_rel": "violation",
@@ -147,7 +147,7 @@ func TestDailyLedgerDigestInjectionAndMultiDayFeedback(t *testing.T) {
 		}
 		raw, _ := json.Marshal(payload)
 		run := &store.Run{ID: "run-" + tc.day, Counts: map[string]int{}}
-		c.ingest(c.builder(u.Day, nil), u, d, []string{"Sam Rivera"}, k, string(raw),
+		c.ingest(c.builder(u.Day, nil), u, d, []string{"Psi Synthex"}, k, string(raw),
 			&store.Done{Key: "k-" + tc.day, Prompt: schema.DailyPrompt, Day: u.Day}, run, nil)
 		if run.Counts["answer_nonconforming"] != 0 {
 			t.Fatalf("day %s: daily/20 schema should accept ledger_ref/ledger_rel without answer_nonconforming, got %d (rejections=%+v)",
@@ -188,7 +188,7 @@ func TestDailyLedgerDigestInjectionAndMultiDayFeedback(t *testing.T) {
 func TestDailyFinanceMailRelaxationAndNonFinanceBlock(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	k := d8known()
-	owner := []string{"Sam Rivera"}
+	owner := []string{"Psi Synthex"}
 
 	// 1. Finance-triaged billing mail from automated noreply sender (no owner name in body).
 	uBill := &Unit{
@@ -375,10 +375,10 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 	idOldPeople := seedOld(&entry.Entry{
 		Facet: entry.People, Grain: entry.Action, Status: entry.Candidate, Origin: entry.Behavior,
 		Person: "person:pa", Part: entry.PartFact,
-		Text: "旧纪要误记：Alex Park 负责财务结算",
+		Text: "旧纪要误记：Kappa Samplo 负责财务结算",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcRecording, Ref: recRef, Day: "2026-11-10", N: 2,
-			SourceRev: revV1, MinutesVersion: 1, Quote: "Alex Park 负责财务结算",
+			SourceRev: revV1, MinutesVersion: 1, Quote: "Kappa Samplo 负责财务结算",
 		}},
 	})
 	// 3. Old world Candidate solely backed by v1, COVERED by v2 -> MUST stay live and upgrade to MinutesVersion 2.

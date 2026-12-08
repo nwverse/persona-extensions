@@ -41,14 +41,14 @@ func buildV06FixtureDir(t *testing.T) string {
 		Entries: map[string]*entry.Entry{
 			"i-a": {
 				ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Type: "correction", Origin: entry.Behavior,
-				Text: "Verify primary records before reporting metrics", Status: entry.Stable, Count: 3,
+				Text: "Verify jar labels before stocking pantry shelves", Status: entry.Stable, Count: 3,
 				First: "2026-10-05", Last: "2026-10-22", ActiveDays: []string{"2026-10-05", "2026-10-14", "2026-10-22"},
 				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, LedgerRef: "lr-prop-a", Updated: "2026-10-22T10:00:00Z",
 				Evidence: v06Evidence(),
 			},
 			"i-h": {
 				ID: "i-h", Facet: entry.Interaction, Grain: entry.Class, Type: "correction", Origin: entry.Behavior,
-				Text: "Never fabricate command outputs when tools fail", Status: entry.Stable, Count: 3,
+				Text: "Never fake jam labels when the printer fails", Status: entry.Stable, Count: 3,
 				First: "2026-10-05", Last: "2026-10-22", ActiveDays: []string{"2026-10-05", "2026-10-14", "2026-10-22"},
 				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, LedgerRef: "lr-hard-a", Updated: "2026-10-22T10:00:00Z",
 				Evidence: v06Evidence(),
@@ -73,12 +73,12 @@ func buildV06FixtureDir(t *testing.T) string {
 
 	ls := ledger.NewState()
 	ls.Rules["lr-prop-a"] = &ledger.LedgerRule{
-		ID: "lr-prop-a", Kind: ledger.KindRule, Scope: "global", Text: "Verify primary records before reporting metrics",
+		ID: "lr-prop-a", Kind: ledger.KindRule, Scope: "global", Text: "Verify jar labels before stocking pantry shelves",
 		Status: ledger.StatusProposed, Origin: ledger.OriginExtracted, EvidenceIDs: []string{"i-a"}, EvidenceCount: 3,
 		DistinctDays: []string{"2026-10-05"}, FirstSeen: "2026-10-05", LastEvidenceAt: "2026-10-22",
 	}
 	ls.Rules["lr-hard-a"] = &ledger.LedgerRule{
-		ID: "lr-hard-a", Kind: ledger.KindRule, Scope: "global", Text: "Never fabricate command outputs when tools fail",
+		ID: "lr-hard-a", Kind: ledger.KindRule, Scope: "global", Text: "Never fake jam labels when the printer fails",
 		Status: ledger.StatusActive, Origin: ledger.OriginExtracted, ConfirmedBy: "evidence_auto", ConfirmedAt: "2026-10-06",
 		EvidenceIDs: []string{"i-h"}, EvidenceCount: 4, DistinctDays: []string{"2026-10-05", "2026-10-06"},
 		ViolationCount: 2, ViolationDays: []string{"2026-10-20", "2026-10-22"},
@@ -86,7 +86,7 @@ func buildV06FixtureDir(t *testing.T) string {
 		RecentViol14d:   2, FirstSeen: "2026-10-05", LastEvidenceAt: "2026-10-22", LastViolationAt: "2026-10-22",
 	}
 	ls.Rules["lr-user-hard"] = &ledger.LedgerRule{
-		ID: "lr-user-hard", Kind: ledger.KindRule, Scope: "global", Text: "Ask before deleting shared files",
+		ID: "lr-user-hard", Kind: ledger.KindRule, Scope: "global", Text: "Never prune the shared hedges in spring",
 		Status: ledger.StatusHard, Origin: ledger.OriginUserAuthored, ConfirmedBy: "user", ConfirmedAt: "2026-09-01",
 		HardReason: ledger.HardUserConfirmed, DistinctDays: []string{"2026-09-01"}, FirstSeen: "2026-09-01", LastEvidenceAt: "2026-09-01",
 	}
@@ -271,7 +271,7 @@ func TestMigrateV06_RollbackLegacyReplay(t *testing.T) {
 			Day: "2026-10-24", Role: "user", Quote: "Keep it reversible"}},
 	}
 	stStore.S.Entries[newEntry.ID] = newEntry
-	edit := &entry.UserEdit{Text: "Verify primary records before reporting any metric", At: "2026-10-24T09:05:00Z"}
+	edit := &entry.UserEdit{Text: "Verify jar labels before stocking any pantry shelf", At: "2026-10-24T09:05:00Z"}
 	stStore.S.Entries["i-a"].User = edit
 	if err := stStore.Save(); err != nil {
 		t.Fatal(err)
@@ -398,7 +398,7 @@ func TestI3_StandingAutoPromoteSwitch(t *testing.T) {
 	build := func() *ledger.State {
 		s := ledger.NewState()
 		s.Rules["lr-prop-a"] = &ledger.LedgerRule{
-			ID: "lr-prop-a", Kind: ledger.KindRule, Scope: "global", Text: "Verify primary records before reporting metrics",
+			ID: "lr-prop-a", Kind: ledger.KindRule, Scope: "global", Text: "Verify jar labels before stocking pantry shelves",
 			Status: ledger.StatusProposed, Origin: ledger.OriginExtracted, EvidenceIDs: []string{"i-a"}, EvidenceCount: 3,
 			DistinctDays: []string{"2026-10-05"}, HydratedDays: []string{"2026-10-05", "2026-10-14", "2026-10-22"},
 			HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43"},
@@ -406,7 +406,7 @@ func TestI3_StandingAutoPromoteSwitch(t *testing.T) {
 			FirstSeen:          "2026-10-05", LastEvidenceAt: "2026-10-22",
 		}
 		s.Rules["lr-hard-a"] = &ledger.LedgerRule{
-			ID: "lr-hard-a", Kind: ledger.KindRule, Scope: "global", Text: "Never fabricate command outputs when tools fail",
+			ID: "lr-hard-a", Kind: ledger.KindRule, Scope: "global", Text: "Never fake jam labels when the printer fails",
 			Status: ledger.StatusActive, Origin: ledger.OriginExtracted, ConfirmedBy: "evidence_auto", EvidenceIDs: []string{"i-h"},
 			EvidenceCount: 4, DistinctDays: []string{"2026-10-05"}, HydratedDays: []string{"2026-10-05", "2026-10-14", "2026-10-22"},
 			HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43"},
@@ -416,7 +416,7 @@ func TestI3_StandingAutoPromoteSwitch(t *testing.T) {
 			RecentViol14d:   2, FirstSeen: "2026-10-05", LastEvidenceAt: "2026-10-22", LastViolationAt: "2026-10-22",
 		}
 		s.Rules["lr-hot"] = &ledger.LedgerRule{
-			ID: "lr-hot", Kind: ledger.KindRule, Scope: "global", Text: "Always summarize options in plain language before proposing changes",
+			ID: "lr-hot", Kind: ledger.KindRule, Scope: "global", Text: "Always sketch planting options in a structured chalk plan before digging",
 			Status: ledger.StatusProposed, Origin: ledger.OriginExtracted, EvidenceIDs: []string{"i-hot"}, EvidenceCount: 1,
 			DistinctDays: []string{"2026-10-22"}, HydratedDays: []string{"2026-10-22"}, HydratedWeeks: []string{"2026-W43"},
 			HydratedSceneTypes: []string{entry.SceneAssistantChat}, ViolationCount: 1, ViolationDays: []string{"2026-10-22"},

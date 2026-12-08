@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-info",
   "name": "Enkeep 信息获取",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "icon": "assets/icon.png",
   "description": "只读查询 Enkeep 中可访问的空间、会话元数据和少量可见消息：不提供侧栏、后台同步、写入、运行时控制或附件下载。访问令牌加密保存在 hub，只作为 Bearer 令牌发往你配置的 Enkeep 实例。",
   "publisher": "nwverse",
@@ -24,9 +24,9 @@
       "capabilities": ["status", "tools"],
       "hosts": [],
       "agent_tools": [
-        "enkeep_info_spaces",
-        "enkeep_info_sessions",
-        "enkeep_info_session_messages"
+        "enkeepinfo_spaces",
+        "enkeepinfo_sessions",
+        "enkeepinfo_session_messages"
       ]
     }]
   },

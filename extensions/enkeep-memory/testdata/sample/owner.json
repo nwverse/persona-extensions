@@ -1,13 +1,13 @@
 {
- "name": "Sam Rivera",
+ "name": "Psi Synthex",
  "aliases": [
-  "Sam",
-  "萨姆"
+  "Psi",
+  "普赛"
  ],
  "handles": [
   {
    "kind": "email",
-   "value": "sam@example.com"
+   "value": "psi@example.com"
   }
  ]
 }

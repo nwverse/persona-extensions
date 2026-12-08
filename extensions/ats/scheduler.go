@@ -131,6 +131,24 @@ func (q *Queue) Machines() []MachineSlot {
 	return q.machinesLocked()
 }
 
+func (q *Queue) machineOffline(name string) bool {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	machine, ok := q.machines[name]
+	return ok && !machine.Online
+}
+
+func (q *Queue) offlineRetryAlternates(t *Task, failedMachine string, now time.Time) []MachineSlot {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	cooling := q.coolingHookHostsLocked(now)
+	runtime := effectiveAgentType(t.AgentType)
+	scopeDegraded := taskUsesGlobalDefaultLauncher(t)
+	return slices.DeleteFunc(q.machinesLocked(), func(m MachineSlot) bool {
+		return !m.isHealthyAlternate(t.Machine, failedMachine, scopeDegraded) || m.FreeSlots() <= 0 || cooling[hookHost{m.Name, runtime}] || machineExcludedByRepoError(t, m.Name)
+	})
+}
+
 func (q *Queue) machinesLocked() []MachineSlot {
 	running := map[string]int{}
 	for _, t := range q.tasks {
@@ -463,15 +481,30 @@ func (q *Queue) coolingHookHostsLocked(now time.Time) map[hookHost]bool {
 	return cooling
 }
 
+func pickTaskMachineSlot(machines []MachineSlot, t *Task, tier string, cooling map[hookHost]bool, lastDispatched map[string]time.Time, launcherReady func(*Task, MachineSlot, string) bool) (int, string) {
+	scopeDegraded := taskUsesGlobalDefaultLauncher(t)
+	if t.FailureReason != "machine_offline" || len(t.Attempts) == 0 {
+		return pickMachineSlotWhere(machines, t, tier, cooling, lastDispatched, launcherReady, scopeDegraded, "")
+	}
+	failedMachine := t.Attempts[len(t.Attempts)-1].Machine
+	runtime := effectiveAgentType(t.AgentType)
+	alternate := func(m MachineSlot) bool {
+		return m.isHealthyAlternate(t.Machine, failedMachine, scopeDegraded) &&
+			!cooling[hookHost{m.Name, runtime}] &&
+			!machineExcludedByRepoError(t, m.Name) &&
+			(launcherReady == nil || launcherReady(t, m, tier))
+	}
+	if slices.ContainsFunc(machines, alternate) {
+		return pickMachineSlotWhere(machines, t, tier, cooling, lastDispatched, launcherReady, scopeDegraded, failedMachine)
+	}
+	return pickMachineSlotWhere(machines, t, tier, cooling, lastDispatched, launcherReady, scopeDegraded, "")
+}
+
 func pickMachineSlot(machines []MachineSlot, t *Task, cooling map[hookHost]bool, lastDispatched map[string]time.Time) (int, string) {
 	return pickTaskMachineSlot(machines, t, t.ModelTier, cooling, lastDispatched, nil)
 }
 
-func pickTaskMachineSlot(machines []MachineSlot, t *Task, tier string, cooling map[hookHost]bool, lastDispatched map[string]time.Time, launcherReady func(*Task, MachineSlot, string) bool) (int, string) {
-	return pickMachineSlotWhere(machines, t, tier, cooling, lastDispatched, launcherReady, taskUsesGlobalDefaultLauncher(t))
-}
-
-func pickMachineSlotWhere(machines []MachineSlot, t *Task, tier string, cooling map[hookHost]bool, lastDispatched map[string]time.Time, launcherReady func(*Task, MachineSlot, string) bool, scopeDegraded bool) (int, string) {
+func pickMachineSlotWhere(machines []MachineSlot, t *Task, tier string, cooling map[hookHost]bool, lastDispatched map[string]time.Time, launcherReady func(*Task, MachineSlot, string) bool, scopeDegraded bool, excludeMachine string) (int, string) {
 	reqName := strings.TrimSpace(t.Machine)
 	runtime := effectiveAgentType(t.AgentType)
 	bestIdx := -1
@@ -485,6 +518,9 @@ func pickMachineSlotWhere(machines []MachineSlot, t *Task, tier string, cooling 
 	foundReachable := false
 
 	for i, m := range machines {
+		if excludeMachine != "" && m.Name == excludeMachine {
+			continue
+		}
 		if !m.matches(reqName) {
 			continue
 		}

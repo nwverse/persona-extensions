@@ -46,7 +46,7 @@ var fastExpandedCue = regexp.MustCompile(`不要这样|下次直接|请改成|�
 // caps unchanged), and FastFactCorrectionEvents decides whether a durable
 // corrections.jsonl event is actually written from the digested entries.
 var fastFactCue = regexp.MustCompile(`(?i)` +
-	// explicit contrast correction: "不是 P6，现在是 P7" / "并非 A，而是 B"
+	// explicit contrast correction: "不是 A，现在是 B" / "并非 A，而是 B"
 	`(不是|并非|再也不是|已经不是)[^。！？!?\n]{0,24}(而是|现在|目前|如今|其实是|是)` +
 	// core slot noun + change verb
 	`|(职级|级别|职称|岗位|职位|职务|角色|雇主|就职公司|所在公司|任职公司|团队|部门|所在城市|居住城市|现居|城市|老家|家乡|籍贯|出生年份?|出生年月|最高学历|学历|学位|母语|主要语言|婚姻状态|婚姻状况|伴侣状态|子女|孩子|主要项目|核心项目|主项目|联系渠道|联系方式|常用联系方式|姓名|别名|昵称)` +

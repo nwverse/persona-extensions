@@ -7,7 +7,7 @@ import "testing"
 // occupy two of the 15 core-nucleus slots. The higher-priority (pinned /
 // earlier-sorted) carrier is kept.
 func TestSelectCore15CrossCarrierVerbatimDuplicate(t *testing.T) {
-	shared := "[界] Always confirm external sends with the owner first."
+	shared := "[界] Always rinse the jam jars before filling them."
 	cands := []Candidate{
 		{ID: "lr-dup-rule", Text: shared, Bucket: BucketGuardrail, GuardrailExempt: true, FromLedger: true, LedgerRef: "lr-shared"},
 		{ID: "i-dup-state", Text: shared, Bucket: BucketGuardrail, Pinned: true, UserOwned: true},
@@ -35,8 +35,8 @@ func TestSelectCore15CrossCarrierVerbatimDuplicate(t *testing.T) {
 // The dedup key normalizes leading tags and full/half-width punctuation so the
 // same wording with cosmetic differences still collapses.
 func TestCore15DedupBodyKeyNormalization(t *testing.T) {
-	a := core15DedupBodyKey("[界] 不要替我对外发消息。")
-	b := core15DedupBodyKey("不要替我对外发消息.")
+	a := core15DedupBodyKey("[界] 不要在雨天给番茄浇水。")
+	b := core15DedupBodyKey("不要在雨天给番茄浇水.")
 	if a != b {
 		t.Fatalf("normalized keys differ: %q vs %q", a, b)
 	}

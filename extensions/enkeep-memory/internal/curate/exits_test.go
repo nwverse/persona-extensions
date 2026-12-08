@@ -39,8 +39,8 @@ func TestDailyEndsWithSignalsAndExits(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow") // no model configured: triage and checks only, the exits still written
 	c.Hub = hubapi.None{}
 	c.St.S.Entries = map[string]*entry.Entry{"i-0000000001": {ID: "i-0000000001", Facet: entry.Interaction, Grain: entry.Class,
-		Text: "汇报时先给结论再给细节（占位）", Status: entry.Stable, Origin: entry.FromOnboarding, Count: 2,
-		Impact: entry.Impact{Moment: "report", Action: "先给结论"}}}
+		Text: "浇花时先浇根部再浇叶面（占位）", Status: entry.Stable, Origin: entry.FromOnboarding, Count: 2,
+		Impact: entry.Impact{Moment: "report", Action: "先浇根部"}}}
 	if _, err := c.RunDaily(context.Background(), "2026-11-03", true); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestDailyEndsWithSignalsAndExits(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(c.St.Dir, export.InstructionsPath))
-	if err != nil || !strings.Contains(string(b), "汇报时先给结论") {
+	if err != nil || !strings.Contains(string(b), "浇花时先浇根部") {
 		t.Fatalf("instructions: %v %q", err, b)
 	}
 	if c.St.S.Exits.Waiting["A"] != "H1" || c.St.S.Entries["i-0000000001"].Effective == "" || run.Counts["exit_files_written"] == 0 {

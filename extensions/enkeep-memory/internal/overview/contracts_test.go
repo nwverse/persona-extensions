@@ -121,8 +121,8 @@ func TestClusterCandidatesAndItemQuotes(t *testing.T) {
 				ids = append(ids, it.ID)
 			}
 			return synthOutput{Patterns: []synthProposal{{
-				Text: "用户在做判断前先核验一手状态", Situation: "下结论或排查问题", Choice: "先核验一手状态",
-				DefaultContrast: "凭印象直接判断", Dimension: "thinking", Members: ids, Reason: "same",
+				Text: "果园在采摘前先看一眼果皮成色", Situation: "采摘或分拣果子", Choice: "先看果皮成色",
+				DefaultContrast: "按日子直接开摘", Dimension: "thinking", Members: ids, Reason: "same",
 			}}}, nil
 		case "overview_counter":
 			var in counterInput
@@ -143,7 +143,7 @@ func TestClusterCandidatesAndItemQuotes(t *testing.T) {
 	if len(seenInput.Items) != 3 || seenInput.Items[0].Cluster != "dim:thinking" || len(seenInput.Items[0].Quotes) == 0 {
 		t.Fatalf("expected dim:thinking cluster with quotes, got %+v", seenInput.Items)
 	}
-	p := byText(s, "用户在做判断前先核验一手状态")
+	p := byText(s, "果园在采摘前先看一眼果皮成色")
 	if p == nil || p.Kind != KindPrinciple || p.Dimension != "thinking" || p.Lifecycle != Core {
 		t.Fatalf("unexpected principle %+v", p)
 	}
@@ -156,7 +156,7 @@ func TestSyncContracts(t *testing.T) {
 	makeRule := func(id, typ, text, exc, day, quote string, origin entry.Origin, count int) *entry.Entry {
 		return &entry.Entry{
 			ID: id, Facet: entry.Interaction, Grain: entry.Action, Type: typ,
-			Text: text, Exception: exc, Rejected: "stop and ask",
+			Text: text, Exception: exc, Rejected: "leave it on the cart",
 			Status: entry.Stable, Origin: origin, Tagged: true,
 			First: day, Last: day, Updated: day + "T00:00:00Z", Count: count,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
@@ -165,18 +165,18 @@ func TestSyncContracts(t *testing.T) {
 	}
 	// Two synonymous rules corrected on two days within 7 days: neither alone is Hard (1 day each, no hardCue),
 	// but merged into one L1 contract they span 2 days within 7 days -> Hard=true, ViolationCount=2.
-	r1 := makeRule("r-act-1", "correction", "已放行的事直接做", "", "2026-11-18", "放行了就直接做", entry.Behavior, 3)
-	r2 := makeRule("r-act-2", "correction", "不要反复弹确认卡", "涉及线上或删数据时停下问", "2026-11-20", "别再弹确认卡了", entry.Behavior, 2)
+	r1 := makeRule("r-act-1", "correction", "还回来的书直接上架", "", "2026-11-18", "还回来就直接上架", entry.Behavior, 3)
+	r2 := makeRule("r-act-2", "correction", "不要反复盖借阅章", "遇到破损或缺页的书先送修", "2026-11-20", "别再盖借阅章了", entry.Behavior, 2)
 	// User-owned (SelfReport) entry saying the same thing: must be recorded in CoveredIDs, never deleted.
-	rHand := makeRule("r-hand", "correction", "已授权任务直接推进", "", "2026-11-19", "授权过的直接推进", entry.SelfReport, 2)
+	rHand := makeRule("r-hand", "correction", "登记过的还书直接归架", "", "2026-11-19", "登记过的直接归架", entry.SelfReport, 2)
 	// Conflicting rule: must not be merged into the act contract.
-	rConf := makeRule("r-conf", "correction", "每次行动前都要先问", "", "2026-11-20", "动手前先问我", entry.Behavior, 2)
+	rConf := makeRule("r-conf", "correction", "每本还书上架前都要先翻检", "", "2026-11-20", "上架前先翻一遍", entry.Behavior, 2)
 	// Standalone hard rule (explicit ban cue + user confirmation, single source, single week): must still become a used hard contract.
-	rCheck := makeRule("r-check", "correction", "断言前先查真实状态", "", "2026-11-21", "以后一律先查真实状态再说", entry.Behavior, 2)
+	rCheck := makeRule("r-check", "correction", "浇水前先摸土壤湿度", "", "2026-11-21", "以后一律先摸土再浇水", entry.Behavior, 2)
 	rCheck.Verdicts = []entry.Verdict{{Mark: "right", By: "user"}}
 	// Single-day casual cue without user confirmation or repeat days: matches entry.Hard's cue so it enters
 	// contractCandidates, but L1 contractHard keeps it non-hard (violation_count==1).
-	rSoftCue := makeRule("r-soft-cue", "correction", "汇报简短一点", "", "2026-11-21", "以后不要写太长", entry.Behavior, 1)
+	rSoftCue := makeRule("r-soft-cue", "correction", "果酱标签写短一点", "", "2026-11-21", "以后不要把标签写满", entry.Behavior, 1)
 
 	st := state(r1, r2, rHand, rConf, rCheck, rSoftCue)
 	calls := 0
@@ -195,27 +195,27 @@ func TestSyncContracts(t *testing.T) {
 					Rules:       []string{idByText[r1.Text], idByText[r2.Text], idByText[rHand.Text], idByText[rConf.Text]},
 					Conflicting: []string{idByText[rConf.Text]},
 					Polarity:    PolarityAct,
-					Text:        "在已放行的任务上，助手直接推进不停下来问",
-					Situation:   "已放行的任务",
-					Choice:      "直接推进",
-					Exception:   "涉及线上或删数据时停下问",
+					Text:        "在已登记的还书上，馆员直接归架不再逐本翻检",
+					Situation:   "已登记的还书",
+					Choice:      "直接归架",
+					Exception:   "遇到破损或缺页的书先送修",
 					Reason:      "same act rule",
 				},
 				{
 					Rules:     []string{idByText[rCheck.Text]},
 					Polarity:  PolarityCheck,
-					Text:      "下结论前先核查真实状态再汇报",
-					Situation: "汇报状态或下结论",
-					Choice:    "先核查真实状态",
+					Text:      "给花圃浇水前先摸一摸土壤湿度再动手",
+					Situation: "给花圃浇水或施肥",
+					Choice:    "先摸土壤湿度",
 					Exception: "",
 					Reason:    "standalone hard check rule",
 				},
 				{
 					Rules:     []string{idByText[rSoftCue.Text]},
 					Polarity:  PolarityCommunicate,
-					Text:      "汇报时保持简短",
-					Situation: "汇报进度",
-					Choice:    "简短汇报",
+					Text:      "果酱标签保持简短",
+					Situation: "给果酱瓶贴标签",
+					Choice:    "简短标签",
 					Exception: "",
 					Reason:    "single-day casual cue",
 				},
@@ -242,14 +242,14 @@ func TestSyncContracts(t *testing.T) {
 		t.Fatalf("expected 1 contracts call, got %d", calls)
 	}
 
-	actP := byText(s, "在已放行的任务上，助手直接推进不停下来问")
+	actP := byText(s, "在已登记的还书上，馆员直接归架不再逐本翻检")
 	if actP == nil {
 		t.Fatalf("act contract missing: %+v", s.Patterns)
 	}
 	if actP.Kind != KindContract || actP.Polarity != PolarityAct || !actP.Hard || actP.ViolationCount != 3 || !actP.Rooted {
 		t.Fatalf("act contract fields wrong: %+v", actP)
 	}
-	if actP.Lifecycle != Scoped || actP.Exception != "涉及线上或删数据时停下问" {
+	if actP.Lifecycle != Scoped || actP.Exception != "遇到破损或缺页的书先送修" {
 		t.Fatalf("act contract lifecycle/exception wrong: %+v", actP)
 	}
 	if !slices.Contains(actP.CoveredIDs, "r-hand") {
@@ -262,11 +262,11 @@ func TestSyncContracts(t *testing.T) {
 		t.Fatalf("handwritten entry was mutated: %+v", rHand)
 	}
 
-	checkP := byText(s, "下结论前先核查真实状态再汇报")
+	checkP := byText(s, "给花圃浇水前先摸一摸土壤湿度再动手")
 	if checkP == nil || checkP.Polarity != PolarityCheck || !checkP.Hard || checkP.Lifecycle != Core {
 		t.Fatalf("standalone hard check contract wrong: %+v", checkP)
 	}
-	softP := byText(s, "汇报时保持简短")
+	softP := byText(s, "果酱标签保持简短")
 	if softP == nil || softP.Hard || softP.ViolationCount != 1 {
 		t.Fatalf("single-day casual cue should NOT be hard: %+v", softP)
 	}
@@ -301,12 +301,12 @@ func TestRootedNeverAutoClosedInMonthly(t *testing.T) {
 	// Hard contract bound to a project (2 days within 7d).
 	hc := &entry.Entry{
 		ID: "hc1", Facet: entry.Interaction, Grain: entry.Action, Type: "correction",
-		Text: "never guess state", Rejected: "guess", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
+		Text: "never pick unripe plums", Rejected: "unripe", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 		First: "2026-10-10", Last: "2026-10-12", Count: 2,
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "alpha"}},
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcAssistant, Ref: "chat/hc1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "以后一律不要猜状态"},
-			{Source: entry.SrcAssistant, Ref: "chat/hc2", Day: "2026-10-12", Who: entry.WhoSelf, Quote: "说了别猜状态"},
+			{Source: entry.SrcAssistant, Ref: "chat/hc1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "以后一律不要摘青李子"},
+			{Source: entry.SrcAssistant, Ref: "chat/hc2", Day: "2026-10-12", Who: entry.WhoSelf, Quote: "说了别摘青李子"},
 		},
 	}
 	st := state(w1, w2, w3, w4, hc)
@@ -314,7 +314,7 @@ func TestRootedNeverAutoClosedInMonthly(t *testing.T) {
 	p := &Pattern{ID: "ov:rootedp", Facet: string(entry.Judgement), Kind: KindPrinciple, Lifecycle: Core,
 		Text: "always verifies", DefaultContrast: "assumes", EvidenceIDs: []string{"w1", "w2", "w3", "w4"}}
 	c := &Pattern{ID: "ov:rootedhc", Facet: string(entry.Interaction), Kind: KindContract, Polarity: PolarityCheck,
-		Lifecycle: Core, Text: "never guess state", EvidenceIDs: []string{"hc1"}}
+		Lifecycle: Core, Text: "never pick unripe plums", EvidenceIDs: []string{"hc1"}}
 	recount(st, p, "")
 	recount(st, c, "")
 	s.Patterns[p.ID], s.Patterns[c.ID] = p, c
@@ -437,11 +437,11 @@ func TestEvidenceDimensionWinsOverModelGuess(t *testing.T) {
 // while honoring explicit ByUser labels and genuine payload disclosures; non-work facets (persona/world) still confine
 // restricted OriginSpace strictly.
 func TestTagsSubjectOwnership(t *testing.T) {
-	e1 := action("ts1", entry.Interaction, "alpha", entry.SrcAssistant, "2026-11-05", "stay within asked scope")
-	e2 := action("ts2", entry.Interaction, "beta", entry.SrcAsk, "2026-11-10", "do not expand scope unasked")
-	e3 := action("ts3", entry.Interaction, "gamma", entry.SrcAgent, "2026-11-15", "keep to the user's question")
+	e1 := action("ts1", entry.Interaction, "alpha", entry.SrcAssistant, "2026-11-05", "stay within the herb bed")
+	e2 := action("ts2", entry.Interaction, "beta", entry.SrcAsk, "2026-11-10", "do not dig past the fence")
+	e3 := action("ts3", entry.Interaction, "gamma", entry.SrcAgent, "2026-11-15", "keep to the marked rows")
 	e3.Categories = []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}}
-	p := &Pattern{ID: "ov:gen", Facet: string(entry.Interaction), Kind: KindContract, Text: "只做用户所问范围",
+	p := &Pattern{ID: "ov:gen", Facet: string(entry.Interaction), Kind: KindContract, Text: "只在标好的苗圃里翻土",
 		EvidenceIDs: []string{"ts1", "ts2", "ts3"}}
 	cats, space := tags(state(e1, e2, e3), p, p.EvidenceIDs)
 	if len(cats) != 0 || space != "" {
@@ -477,11 +477,11 @@ func TestTagsSubjectOwnership(t *testing.T) {
 func TestContractHardSingleDayMultiCueNotHard(t *testing.T) {
 	e := &entry.Entry{
 		ID: "c-1day", Facet: entry.Interaction, Grain: entry.Action, Type: "correction",
-		Text: "接受用户已给出的验证前提", Rejected: "反复质疑", Status: entry.Stable, Origin: entry.Behavior,
+		Text: "苹果装箱前先把表皮晾干", Rejected: "湿着装箱", Status: entry.Stable, Origin: entry.Behavior,
 		First: "2026-11-17", Last: "2026-11-17", Count: 2, Tagged: true,
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcAssistant, Ref: "u1", Day: "2026-11-17", Who: entry.WhoSelf, Quote: "以后不要再说没人验证过"},
-			{Source: entry.SrcAssistant, Ref: "u2", Day: "2026-11-17", Who: entry.WhoSelf, Quote: "别再重复质疑这个前提"},
+			{Source: entry.SrcAssistant, Ref: "u1", Day: "2026-11-17", Who: entry.WhoSelf, Quote: "以后不要再把湿苹果装箱"},
+			{Source: entry.SrcAssistant, Ref: "u2", Day: "2026-11-17", Who: entry.WhoSelf, Quote: "别再把没晾干的果子装箱"},
 		},
 	}
 	hard, viol := contractHard(state(e), []string{"c-1day"}, "")
@@ -523,9 +523,9 @@ func TestClusterCandidatesRoundRobin(t *testing.T) {
 // the core_owned priority cluster in clusterCandidates.
 func TestAbstractAndOwnedCandidatesIncluded(t *testing.T) {
 	tAbs := &entry.Entry{
-		ID: "t-abs", Facet: entry.Tools, Grain: entry.Abstract, Text: "offload heavy builds to dedicated gate host",
+		ID: "t-abs", Facet: entry.Tools, Grain: entry.Abstract, Text: "oil the garden shears before winter storage",
 		Status: entry.Stable, Origin: entry.Behavior, First: "2026-08-01", Last: "2026-11-20", Count: 50, Tagged: true,
-		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "a/1", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "重活上专用门禁机"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "a/1", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "园艺剪入冬前上油"}},
 	}
 	jOwned := action("j-owned", entry.Judgement, "alpha", entry.SrcAbout, "2026-10-01", "design from first principles")
 	jOwned.Origin = entry.SelfReport

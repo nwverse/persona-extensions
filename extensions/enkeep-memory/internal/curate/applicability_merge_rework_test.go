@@ -224,7 +224,7 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 	// 1. Empty-scope SelfReport vs global-scope SelfReport.
 	aboutEmpty := &entry.Entry{
 		ID: "ab-empty", Facet: entry.Interaction, Grain: entry.Action,
-		Text: "Keep answers concise", Origin: entry.SelfReport,
+		Text: "Keep tomato stakes upright", Origin: entry.SelfReport,
 		Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
 	}
 	if EntryHasExplicitGlobal(aboutEmpty) {
@@ -233,7 +233,7 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 
 	aboutGlobalDefaulted := &entry.Entry{
 		ID: "ab-glob-def", Facet: entry.Interaction, Grain: entry.Action, Count: 1,
-		Text: "Keep answers concise", Origin: entry.SelfReport,
+		Text: "Keep tomato stakes upright", Origin: entry.SelfReport,
 		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 		Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
 	}
@@ -316,7 +316,7 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 			c.Cfg.Language = "en"
 			c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
 			c.Now = func() time.Time { return fixedNow }
-			const txt = "Keep answers crisp and direct"
+			const txt = "Keep tomato stakes tied and upright"
 			var id string
 			if birthFirst {
 				id = c.Observe(mkBirthEmpty("", txt), "r-obs")
@@ -513,7 +513,7 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 		rep, err := c.ImportSeeds(context.Background(), SeedFormat{
 			Source: settle.SystemPersona,
 			Items: []SeedItem{
-				{ID: "sg-1", Kind: "rule", Text: "Always attach verification evidence", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
+				{ID: "sg-1", Kind: "rule", Text: "Always label jam jars with the date", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
 				{ID: "sp-1", Kind: "rule", Text: "Use alpha staging checks", Scope: "project:ProjectAlpha", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
 			},
 		}, true, 0)
@@ -705,15 +705,15 @@ func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
 	// 3. PersonFact is exempt from unresolved project name separation.
 	pfA := &entry.Entry{
 		ID: "pf-a", Facet: entry.Persona, Grain: entry.Action, Type: "role",
-		Text: "User leads infra team", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Text: "User holds placeholder role A", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "Alpha"}},
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", Quote: "I lead infra"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", Quote: "I hold placeholder role A"}},
 	}
 	pfB := &entry.Entry{
 		ID: "pf-b", Facet: entry.Persona, Grain: entry.Action, Type: "role",
-		Text: "User leads infra team", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Text: "User holds placeholder role A", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "Beta"}},
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf2", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", Quote: "I lead infra"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf2", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", Quote: "I hold placeholder role A"}},
 	}
 	if dPF := DecideApplicabilityMerge(pfA, pfB, ApplicabilityMergeOptions{}); !dPF.Merge {
 		t.Fatalf("PersonFact must be exempt from unresolved-name check, got %+v", dPF)
@@ -1693,21 +1693,21 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			c.Cfg.ApplicabilityMerge = cfgMode
 			c.Now = func() time.Time { return fixedNow }
 			c.St.S.Entries["pm-1"] = &entry.Entry{
-				ID: "pm-1", Facet: entry.People, Grain: entry.Action, Person: "person:alex", Part: entry.PartFact,
+				ID: "pm-1", Facet: entry.People, Grain: entry.Action, Person: "person:kappa", Part: entry.PartFact,
 				Text: "Owns release queue in ProjectAlpha", Status: entry.Stable, Origin: entry.Behavior,
 				First: "2026-11-10", Last: "2026-11-10", Count: 1,
 				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
 				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
 			}
 			c.St.S.Entries["pm-2"] = &entry.Entry{
-				ID: "pm-2", Facet: entry.People, Grain: entry.Action, Person: "person:alex", Part: entry.PartFact,
-				Text: "Prefers brief status summaries", Status: entry.Stable, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				ID: "pm-2", Facet: entry.People, Grain: entry.Action, Person: "person:kappa", Part: entry.PartFact,
+				Text: "Prefers pear trees along the fence", Status: entry.Stable, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 				First: "2026-11-12", Last: "2026-11-12", Count: 1,
 				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-11-12", Who: entry.WhoSelf, Role: "user"}},
 			}
 			line := &entry.Entry{
-				ID: "pl-1", Facet: entry.People, Grain: entry.Class, Person: "person:alex", Part: entry.PartFact,
+				ID: "pl-1", Facet: entry.People, Grain: entry.Class, Person: "person:kappa", Part: entry.PartFact,
 				Text: "Owns release ops for ProjectAlpha", Status: entry.Stable, Origin: entry.Behavior,
 				Members: []string{"pm-1", "pm-2"}, First: "2026-11-10", Last: "2026-11-12", Count: 2,
 				Flags: []string{people.FlagCard},
@@ -1715,9 +1715,9 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			c.St.S.Entries[line.ID] = line
 			c.cardDerive(line)
 			run = &store.Run{ID: "cards-parity", Counts: map[string]int{}}
-			c.cardAdvice("person:alex", []string{"person:alex"}, "Keep release updates short and focused", run)
-			c.cardAdvice("person:alex", []string{"person:alex"}, "Send concise release checklists first", run)
-			c.cardPortraitSummary("person:alex", []string{"person:alex"}, "Coordinates release ops across projects", run)
+			c.cardAdvice("person:kappa", []string{"person:kappa"}, "Water the pear saplings at dusk daily", run)
+			c.cardAdvice("person:kappa", []string{"person:kappa"}, "Mulch the pear saplings before frost", run)
+			c.cardPortraitSummary("person:kappa", []string{"person:kappa"}, "Coordinates release ops across projects", run)
 			c.FlushShadowRun(run)
 			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
 			snaps = readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
@@ -1905,7 +1905,7 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			if _, err := c.ImportSeeds(context.Background(), SeedFormat{
 				Source: settle.SystemPersona,
 				Items: []SeedItem{
-					{ID: "sg-p1", Kind: "rule", Text: "Always verify state before reporting", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
+					{ID: "sg-p1", Kind: "rule", Text: "Always sweep the bakery before closing", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
 					{ID: "sp-p1", Kind: "rule", Text: "Run alpha checks first", Scope: "project:ProjectAlpha", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
 				},
 			}, true, 0); err != nil {
