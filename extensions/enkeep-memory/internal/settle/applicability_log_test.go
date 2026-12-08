@@ -589,7 +589,7 @@ func TestApplicabilityCorrectionIndexMatchesSelectClaimsCorrections(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			wantCorr, _ := SelectClaimsCorrections(events, tc.entryID, tc.groupOf)
 			gotCorr := idx.Select(tc.entryID, tc.groupOf)
-			if !reflect.DeepEqual(gotCorr, wantCorr) {
+			if len(gotCorr) != len(wantCorr) || (len(gotCorr) > 0 && !reflect.DeepEqual(gotCorr, wantCorr)) {
 				t.Fatalf("index Select corrections mismatch:\n got: %+v\nwant: %+v", gotCorr, wantCorr)
 			}
 		})

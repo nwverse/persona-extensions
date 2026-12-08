@@ -599,25 +599,28 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 			coldMember.ID, st.S.Entries[coldMember.ID] != nil, st.S.ColdEntryByID(coldMember.ID) != nil)
 	}
 
-	// User correction targets base group "synth-uni-cold" (matching split sibling "synth-uni-cold-ap2").
-	corr := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+	// Part A: User project exclusion targets base group "synth-uni-cold"
+	// (matching split sibling "synth-uni-cold-ap2"), while the cold member's
+	// claim ended on 2026-12-10. All four readers resolve the cold member +
+	// split-sibling correction identically.
+	corrPartial := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 		At:        "2026-12-02T00:00:00Z",
 		Type:      settle.ApplicabilityNotHere,
 		Group:     "synth-uni-cold",
 		Dimension: settle.CorrectionDimensionPlace,
-		All:       true,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
 		By:        settle.ApplicabilityByUser,
 		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-cold", Day: "2026-12-02", N: 1},
 	})
-	corrLog := []settle.ApplicabilityLogEvent{corr}
+	corrLog := []settle.ApplicabilityLogEvent{corrPartial}
 	corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
 	src := BuildClaimsSource(st.S, ClaimsReadOn, corrLog, corrIdx, true, nil, nil)
 
-	// 1. Direct exitline reading resolves the cold member + split-sibling correction.
+	// 1. Direct exitline reading resolves the cold member + split-sibling exclusion.
 	rrExit := exitline.ReadingFromEntriesResolved(src, cls.ID, []*entry.Entry{cls}, settle.ClaimsContext{})
-	wfExit := settle.FoldForWire(rrExit.Reading, rrExit.Corrections, "2026-12-15", false)
-	if !wfExit.NoSend || wfExit.NoSendReason != settle.FoldNoSendExcludedEverywhere {
-		t.Fatalf("exitline FoldForWire(cls) = (NoSend=%v Reason=%q), want NoSend excluded_everywhere", wfExit.NoSend, wfExit.NoSendReason)
+	compostSess := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-compost"}, Actor: settle.ActorWorker, Now: "2026-12-05"}
+	if mr := settle.MatchClaims(rrExit.Reading, compostSess); mr.Shown || mr.Reason != settle.HidePlaceCorrected {
+		t.Fatalf("exitline MatchClaims(cls) at project-compost = %+v, want Shown=false place_corrected", mr)
 	}
 
 	// 2. ReadStateEntryClaimsWithSource delegates to the exact same path.
@@ -627,19 +630,42 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 	}
 
 	// 3. Retirement (SettleWithClaimsSource) sees the cold member's expired valid time (2026-12-10).
-	_, exp, _ := settle.ClaimsEffectiveValidTime(rrExit.Reading, rrExit.Corrections, "2026-12-15")
-	if !exp {
-		t.Fatal("precondition: expected cold member reading expired on 2026-12-15")
+	vt, exp, _ := settle.ClaimsEffectiveValidTime(rrExit.Reading, rrExit.Corrections, "2026-12-15")
+	if !exp || vt == nil || vt.T != "2026-12-10" {
+		t.Fatalf("precondition: expected cold member reading expired at 2026-12-10 on 2026-12-15, got vt=%+v exp=%v", vt, exp)
 	}
 	decRetire, _ := SettleWithClaimsSource(st.S, cls, Tally{}, "2026-12-15", "", src)
 	if decRetire.Status != entry.Retired {
 		t.Fatalf("SettleWithClaimsSource(cls) = %+v, want Status=Retired via cold member expiry", decRetire)
 	}
 
-	// 4. Slot settlement (EntryToSettleRecordWithClaimsSource) closes excluded-everywhere entry.
+	// 4. Slot settlement (EntryToSettleRecordWithClaimsSource) inherits the cold member's Vt.T.
 	rec, _ := EntryToSettleRecordWithClaimsSource(cls, SlotResolution{Core: true, Slot: "self|loc.city"}, "2026-12-15", ClaimsReadOn, src)
-	if rec.Vt == nil || rec.Vt.T == "" {
-		t.Fatalf("EntryToSettleRecordWithClaimsSource(cls) Vt.T is empty, want closed via cold member expiry/NoSend: %+v", rec)
+	if rec.Vt == nil || rec.Vt.T != "2026-12-10" {
+		t.Fatalf("EntryToSettleRecordWithClaimsSource(cls) Vt = %+v, want T=2026-12-10", rec.Vt)
+	}
+
+	// Part B: Excluding the base group everywhere (All=true) yields NoSend=true
+	// (excluded_everywhere) in exitline and closes the slot at today in settle_v2.
+	corrAll := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-03T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "synth-uni-cold",
+		Dimension: settle.CorrectionDimensionPlace,
+		All:       true,
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-cold-all", Day: "2026-12-03", N: 1},
+	})
+	corrAllLog := []settle.ApplicabilityLogEvent{corrAll}
+	srcAll := BuildClaimsSource(st.S, ClaimsReadOn, corrAllLog, settle.NewApplicabilityCorrectionIndex(corrAllLog), true, nil, nil)
+	rrAll := exitline.ReadingFromEntriesResolved(srcAll, cls.ID, []*entry.Entry{cls}, settle.ClaimsContext{})
+	wfAll := settle.FoldForWire(rrAll.Reading, rrAll.Corrections, "2026-12-05", false)
+	if !wfAll.NoSend || wfAll.NoSendReason != settle.FoldNoSendExcludedEverywhere {
+		t.Fatalf("exitline FoldForWire(cls, All=true) = (NoSend=%v Reason=%q), want NoSend excluded_everywhere", wfAll.NoSend, wfAll.NoSendReason)
+	}
+	recAll, _ := EntryToSettleRecordWithClaimsSource(cls, SlotResolution{Core: true, Slot: "self|loc.city"}, "2026-12-05", ClaimsReadOn, srcAll)
+	if recAll.Vt == nil || recAll.Vt.T != "2026-12-05" {
+		t.Fatalf("EntryToSettleRecordWithClaimsSource(cls, All=true) Vt = %+v, want T=2026-12-05", recAll.Vt)
 	}
 }
 

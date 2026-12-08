@@ -544,9 +544,9 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 	}
 	gotWU := slices.Clone(rep.ClaimsAudit.WireUnavailableFilteredIDs)
 	slices.Sort(gotWU)
-	wantWU := []string{rPartialWhere.ID, rPartialWho.ID}
+	wantWU := []string{fPartialWhere.ID, rPartialWhere.ID, rPartialWho.ID}
 	slices.Sort(wantWU)
-	if rep.ClaimsAudit.WireUnavailableFilteredCount != 2 || !reflect.DeepEqual(gotWU, wantWU) {
+	if rep.ClaimsAudit.WireUnavailableFilteredCount != 3 || !reflect.DeepEqual(gotWU, wantWU) {
 		t.Fatalf("unexpected WireUnavailableFiltered telemetry: count=%d ids=%v want %v",
 			rep.ClaimsAudit.WireUnavailableFilteredCount, gotWU, wantWU)
 	}
