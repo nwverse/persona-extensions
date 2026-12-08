@@ -172,6 +172,22 @@ func (c *Claims) UnitsOnDay(day string) []string {
 	return out
 }
 
+// ClaimUnitDays returns all sorted calendar days ("YYYY-MM-DD") present in u's
+// coordinate day sets.
+func ClaimUnitDays(u ClaimUnit) []string {
+	runs := unitDays(u)
+	if len(runs) == 0 {
+		return nil
+	}
+	var out []string
+	for _, r := range runs {
+		for dn := r[0]; dn <= r[1]; dn++ {
+			out = append(out, claimDayOf(dn))
+		}
+	}
+	return out
+}
+
 // intersect returns the sorted disjoint runs present in both d and e.
 func (d claimDays) intersect(e claimDays) claimDays {
 	if len(d) == 0 || len(e) == 0 {

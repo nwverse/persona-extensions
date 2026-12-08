@@ -213,3 +213,106 @@ func TestRunHistoryPurgeScrubsMixedClaimsEventsAndPeriodicSidecars(t *testing.T)
 		t.Fatalf("periodic-suggestions.jsonl lost live citation: %s", psText)
 	}
 }
+
+func TestRunHistoryPurgeFreezesUnfrozenMixedEntryAndEmitsClSetPatch(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unfrozenMixed := &entry.Entry{
+		ID:      "e-about-mixed-cli",
+		Facet:   entry.Persona,
+		Grain:   entry.Action,
+		Text:    "keep kitchen aprons hung beside the pantry door",
+		Origin:  entry.SelfReport,
+		Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Status:  entry.Stable,
+		Count:   1,
+		Updated: "2026-11-01T08:00:00Z",
+		Evidence: []entry.Evidence{
+			{
+				Source: entry.SrcAbout,
+				Ref:    "about/me",
+				Day:    "2026-11-01",
+				N:      1,
+				Who:    entry.WhoSelf,
+				Role:   "user",
+			},
+			{
+				Source: entry.SrcChat,
+				Ref:    "chats/synth-hist-cli",
+				Day:    "2015-06-01",
+				N:      2,
+				Who:    entry.WhoSelf,
+				Role:   "user",
+				Era:    entry.EraHistory,
+			},
+		},
+	}
+
+	st.Lock()
+	st.S.Entries[unfrozenMixed.ID] = unfrozenMixed
+	if err := st.AppendEvents(entry.Event{
+		V:     entry.EventVersionV2,
+		At:    unfrozenMixed.Updated,
+		Kind:  entry.EvCreate,
+		Entry: unfrozenMixed.ID,
+		Patch: entry.MarshalPatch(&entry.EventPatch{Entry: unfrozenMixed}),
+	}); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	rep, err := runHistoryPurge(dir, false)
+	if err != nil {
+		t.Fatalf("runHistoryPurge: %v", err)
+	}
+	if len(rep.Report.FrozenMixedIDs) != 1 || rep.Report.FrozenMixedIDs[0] != unfrozenMixed.ID {
+		t.Fatalf("expected FrozenMixedIDs=[%s], got %v", unfrozenMixed.ID, rep.Report.FrozenMixedIDs)
+	}
+
+	reopened, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reopened.S.Entries[unfrozenMixed.ID]
+	if got == nil || got.Claims == nil || len(got.Claims.G) != 1 {
+		t.Fatalf("expected frozen legacy Claims after purge, got %+v", got)
+	}
+	if !got.Claims.G[0].Dg || got.Claims.G[0].K.B != "" || got.Claims.G[0].K.Ss != entry.ClaimLegacy {
+		t.Fatalf("unexpected frozen group: %+v", got.Claims.G[0])
+	}
+
+	// Verify the appended event patch used ClSet (not ClForget) and replays byte-for-byte.
+	evs, err := reopened.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastEv := evs[len(evs)-1]
+	var patch entry.EventPatch
+	if err := json.Unmarshal(lastEv.Patch, &patch); err != nil {
+		t.Fatalf("unmarshal purge patch: %v", err)
+	}
+	if patch.ClSet == nil || len(patch.ClForget) != 0 {
+		t.Fatalf("frozen mixed purge patch must emit ClSet (not ClForget), got clSet=%v clForget=%v", patch.ClSet != nil, patch.ClForget)
+	}
+	replayed, err := curate.ReplayEntries(evs)
+	if err != nil {
+		t.Fatalf("ReplayEntries: %v", err)
+	}
+	wantC, _ := json.Marshal(got.Claims)
+	gotC, _ := json.Marshal(replayed[unfrozenMixed.ID].Claims)
+	if string(gotC) != string(wantC) {
+		t.Fatalf("replayed Claims mismatch:\ngot =%s\nwant=%s", gotC, wantC)
+	}
+	if ok, why := replayed[unfrozenMixed.ID].Claims.ReadableFor(replayed[unfrozenMixed.ID].Evidence); !ok {
+		t.Fatalf("replayed Claims not readable: %s", why)
+	}
+}

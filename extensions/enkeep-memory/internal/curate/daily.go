@@ -280,8 +280,16 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		m = c.prefetchWithLexicon(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon)
 	}
 	if !dry {
+		if preSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
+			c.logf("daily %s pre-digest live-delta drain: %v", day, derr)
+		} else if preSeq > pendingDrainSeq {
+			pendingDrainSeq = preSeq
+		}
 		c.beginDailyClaimsReread(day, schema.DailyPrompt, schema.Ruleset, run.ID)
 		defer c.releaseClaimsReread()
+		if m != nil && !modelDown {
+			c.forgetDroppedUnitsClaimsReread(day, decisions)
+		}
 	}
 	for _, d := range admitted {
 		if err := ctx.Err(); err != nil {

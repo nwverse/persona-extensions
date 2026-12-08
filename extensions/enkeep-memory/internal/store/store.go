@@ -437,6 +437,12 @@ type State struct {
 	// in-progress authoritative re-read round (round key -> sorted "<unit>@<day>" tokens). Cleared when
 	// the round finishes so quiescent state.json omits it.
 	ClaimsReread map[string][]string `json:"claims_reread,omitempty"`
+	// ForgetEpoch is a monotonic counter incremented on source-forget passes; ForgottenSources records
+	// each forgotten source prefix's latest epoch while live-delta drain may still observe events
+	// snapshotted before that forget. ForgottenSources is cleared once live-delta has no pending events
+	// and no fast-path pass is in flight, while ForgetEpoch stays monotonic.
+	ForgetEpoch      uint64            `json:"forget_epoch,omitempty"`
+	ForgottenSources map[string]uint64 `json:"forgotten_sources,omitempty"`
 
 	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
 	quotes *QuoteSidecar
@@ -592,11 +598,12 @@ type Store struct {
 	NoEvents bool
 
 	// Copy-on-Write snapshot generation: entries and shared read-only domains with gen <= publishedGen are immutable once published.
-	publishedGen uint64
-	graphGen     uint64
-	contactsGen  uint64
-	proposalsGen uint64
-	itemsGen     uint64
+	publishedGen        uint64
+	graphGen            uint64
+	contactsGen         uint64
+	proposalsGen        uint64
+	itemsGen            uint64
+	claimsMarkerWritten bool
 
 	// Event batching and rotation state (managed in events.go).
 	evBatchDepth   int
@@ -917,6 +924,7 @@ func (s *Store) Save() error {
 	}
 	if saveErr == nil {
 		s.markFastSeenSyncedAfterSaveLocked()
+		s.ensureClaimsWrittenMarkerLocked()
 	}
 	return saveErr
 }

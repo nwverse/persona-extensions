@@ -99,11 +99,18 @@ type Curator struct {
 	// Fast-Path (RunFast) and mark_wrong/restore append to live-delta.jsonl WITHOUT acquiring runMu (v0.7 D8).
 	runMu sync.Mutex
 	// fastMu serializes concurrent RunFast invocations against each other without ever contending on runMu.
-	fastMu       sync.Mutex
-	hooksMu      sync.RWMutex
-	pauseBg      atomic.Bool
-	pauseBgSet   atomic.Bool
-	claimsReread *claimsRereadPass
+	fastMu         sync.Mutex
+	forgetMu       sync.Mutex
+	forgetEpoch    uint64
+	forgottenEpoch map[string]uint64
+	hooksMu        sync.RWMutex
+	pauseBg        atomic.Bool
+	pauseBgSet     atomic.Bool
+	claimsReread   *claimsRereadPass
+	// fastObsSink captures per-sighting ClaimObs on isolated staging Curators during RunFast
+	// so LiveDeltaFastObserve carries strictly this fast sighting's observations rather than
+	// the whole cloned entry's historical groups.
+	fastObsSink map[string][]entry.ClaimObs
 }
 
 // SetLiveDeltaHooks installs LiveDelta change/tombstone/restore callbacks safely under hooksMu.

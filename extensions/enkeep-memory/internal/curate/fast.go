@@ -217,7 +217,9 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	day := now.In(c.loc()).Format("2006-01-02")
 	nowRFC := now.UTC().Format(time.RFC3339)
 
+	preMemForgetEpoch := c.memForgetEpoch()
 	base := c.snapshotForFast()
+	baseForgetEpoch := max(preMemForgetEpoch, base.ForgetEpoch)
 	effectiveSeen := maps.Clone(base.FastSeen)
 	if effectiveSeen == nil {
 		effectiveSeen = map[string]int{}
@@ -366,6 +368,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		for id, e := range stageSt.S.Entries {
 			prevUpdated[id] = e.Updated
 		}
+		stageC.fastObsSink = map[string][]entry.ClaimObs{}
 		obsBefore := run.Counts["obs_kept"]
 		for _, p := range dailyParts(u, d) {
 			if err := stageC.batch("daily", u, p.d, p.part, 0, run, func(d triage.Decision, part string) error {
@@ -407,12 +410,14 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				}
 			}
 			deltaBatch = append(deltaBatch, store.LiveDeltaEvent{
-				Kind:    store.LiveDeltaFastObserve,
-				At:      nowRFC,
-				Day:     day,
-				RunID:   run.ID,
-				Entry:   e,
-				FastHot: isFastHot,
+				Kind:            store.LiveDeltaFastObserve,
+				At:              nowRFC,
+				Day:             day,
+				RunID:           run.ID,
+				Entry:           e,
+				FastHot:         isFastHot,
+				BaseForgetEpoch: baseForgetEpoch,
+				ClaimObs:        stageC.fastObsSink[id],
 			})
 		}
 		n++

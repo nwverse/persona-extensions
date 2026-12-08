@@ -266,9 +266,14 @@ func runHistoryPurge(stateDir string, dryRun bool) (*historyPurgeReport, error) 
 	if perr != nil {
 		return nil, fmt.Errorf("purge history era: %w", perr)
 	}
-	// Record cl_forget(era=history) event patches for trimmed mixed entries so
-	// event replay matches post-purge state.json.
+	// Record claims patches for trimmed mixed entries so event replay matches
+	// post-purge state.json: freshly frozen legacy entries emit cl_set, while
+	// entries that already carried Claims emit cl_forget(era=history).
 	if len(pr.TrimmedMixedIDs) > 0 {
+		frozenSet := make(map[string]bool, len(pr.FrozenMixedIDs))
+		for _, id := range pr.FrozenMixedIDs {
+			frozenSet[id] = true
+		}
 		now := time.Now().UTC().Format(time.RFC3339)
 		var evs []entry.Event
 		for _, id := range pr.TrimmedMixedIDs {
@@ -277,8 +282,12 @@ func runHistoryPurge(stateDir string, dryRun bool) (*historyPurgeReport, error) 
 				continue
 			}
 			p := &entry.EventPatch{
-				ClForget:    []entry.ClaimForget{{Era: entry.EraHistory}},
 				KeepUpdated: true,
+			}
+			if frozenSet[id] && e.Claims != nil {
+				p.ClSet = e.Claims.Clone()
+			} else if e.Claims != nil {
+				p.ClForget = []entry.ClaimForget{{Era: entry.EraHistory}}
 			}
 			if len(e.Evidence) == 0 {
 				p.EvClear = true

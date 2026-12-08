@@ -826,6 +826,8 @@ func updateDigestFromPatch(tr *compactEntryDigest, ev *entry.Event, p *entry.Eve
 	} else if !p.KeepUpdated && ev.At != "" {
 		tr.Updated = compactIntern(ev.At)
 	}
+	// Any claims patch forces RestHash to diverge from the full entry's restFieldHash,
+	// conservatively emitting a full entry snapshot during compaction so Claims are never dropped.
 	if p.ClSet != nil || len(p.ClObs) > 0 || len(p.ClForget) > 0 {
 		tr.RestHash = hashJSON16(p)
 	}

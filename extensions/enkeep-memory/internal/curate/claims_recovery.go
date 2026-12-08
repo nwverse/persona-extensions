@@ -1,10 +1,10 @@
 package curate
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -27,36 +27,60 @@ type claimsRecoveryTrack struct {
 	sawClaims       bool
 	hasBaseline     bool
 	baselineMissing bool
+	hasEvBase       bool
 	claims          *entry.Claims
-	ev              []entry.Evidence
+	// ev keeps only the five digest fields (Source, Ref, Day, N, Seq) needed
+	// by ClaimsSeenDigest and 60-line tail trimming, avoiding retaining quotes
+	// or other payload fields in heap during recovery.
+	ev []entry.Evidence
+}
+
+func compactEvidenceStubs(src []entry.Evidence) []entry.Evidence {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]entry.Evidence, len(src))
+	for i, row := range src {
+		out[i] = entry.Evidence{
+			Source: row.Source,
+			Ref:    row.Ref,
+			Day:    row.Day,
+			N:      row.N,
+			Seq:    row.Seq,
+		}
+	}
+	return out
 }
 
 // NeedsClaimsRollbackRecovery reports whether st should scan the event log at
-// startup for rollback-stripped Claims. Because store.Save serializes all hot
-// entries through the same binary, an older binary rewriting state.json strips
-// Claims from every hot entry; once at least one hot entry carries Claims,
-// normal steady-state startups skip event-archive scanning with zero disk I/O.
-func NeedsClaimsRollbackRecovery(s *store.State) bool {
-	if s == nil || len(s.Entries) == 0 {
+// startup for rollback-stripped Claims. It exits immediately with zero event
+// I/O when state is empty, when any hot entry already carries Claims, or when
+// the state directory lacks the claims-written marker (meaning this state has
+// never persisted Claims yet).
+func NeedsClaimsRollbackRecovery(st *store.Store) bool {
+	if st == nil || st.S == nil || st.Dir == "" || len(st.S.Entries) == 0 {
 		return false
 	}
-	for _, e := range s.Entries {
+	for _, e := range st.S.Entries {
 		if e != nil && e.Claims != nil {
 			return false
 		}
 	}
-	return true
+	return store.HasClaimsWrittenMarker(st.Dir)
 }
 
-// RecoverClaimsFromEvents inspects archived and active event logs when any
-// entry in st.S.Entries lacks Claims. Entries that never recorded claims in
-// the event log are left untouched (Claims=nil). Entries whose events carry
-// claims records (full Entry.Claims or cl_obs/cl_forget/cl_set patches) are
-// rebuilt by replaying from their latest baseline and verified via
-// ReadableFor(e.Evidence). When the baseline was pruned by archive rotation
-// or an older binary modified evidence rows (causing seen_mismatch), recovery
+// RecoverClaimsFromEvents inspects archived and active event logs when hot
+// entries in st.S.Entries lack Claims. A fast first pass identifies only entry
+// IDs whose events carry Entry.Claims or cl_* patches without decoding
+// non-claims events; the second pass replays only those candidate IDs using
+// compact 5-field evidence stubs and verifies each result with
+// ReadableFor(e.Evidence). When the baseline was pruned by archive rotation or
+// an older binary modified evidence rows (causing seen_mismatch), recovery
 // falls back to entry.LegacyClaims (refrozen) or leaves Claims=nil (refused
 // when legacy dates are outside the key domain).
+//
+// Recovery covers hot entries only; cold-tier archive segments rewritten by an
+// older binary are not reconstructed here.
 //
 // Call with st.Lock() held. The caller persists st.Save() when Rebuilt > 0 or
 // Refrozen > 0.
@@ -87,7 +111,66 @@ func RecoverClaimsFromEvents(st *store.Store) (ClaimsRecoveryReport, error) {
 		return rep, nil
 	}
 
-	tracks := map[string]*claimsRecoveryTrack{}
+	// Pass 1: find only missing entry IDs that ever wrote Claims or cl_* patches,
+	// avoiding JSON decoding and track heap retention for legacy-only entries.
+	claimsNeedle := []byte(`"claims"`)
+	clPatchNeedle := []byte(`"cl_`)
+	candidates := map[string]bool{}
+	err = st.StreamEvents(func(ev *entry.Event) error {
+		rep.EventsRead++
+		if ev == nil || ev.Kind == entry.EvExport {
+			return nil
+		}
+		if ev.V < entry.EventVersionV2 {
+			if len(ev.Data) == 0 || !bytes.Contains(ev.Data, claimsNeedle) {
+				return nil
+			}
+			if ev.Entry != "" {
+				if missing[ev.Entry] {
+					candidates[ev.Entry] = true
+				}
+				return nil
+			}
+			var stub struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(ev.Data, &stub) == nil && missing[stub.ID] {
+				candidates[stub.ID] = true
+			}
+			return nil
+		}
+		if len(ev.Patch) == 0 {
+			return nil
+		}
+		if ev.Entry != "" && !missing[ev.Entry] {
+			return nil
+		}
+		if !bytes.Contains(ev.Patch, clPatchNeedle) && !bytes.Contains(ev.Patch, claimsNeedle) {
+			return nil
+		}
+		if ev.Entry != "" {
+			candidates[ev.Entry] = true
+			return nil
+		}
+		var stub struct {
+			Entry *struct {
+				ID string `json:"id"`
+			} `json:"entry"`
+		}
+		if json.Unmarshal(ev.Patch, &stub) == nil && stub.Entry != nil && missing[stub.Entry.ID] {
+			candidates[stub.Entry.ID] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return rep, err
+	}
+	if len(candidates) == 0 {
+		return rep, nil
+	}
+
+	// Pass 2: replay only candidate entries with compact 5-field evidence stubs.
+	tracks := make(map[string]*claimsRecoveryTrack, len(candidates))
 	trackOf := func(id string) *claimsRecoveryTrack {
 		tr := tracks[id]
 		if tr == nil {
@@ -98,20 +181,20 @@ func RecoverClaimsFromEvents(st *store.Store) (ClaimsRecoveryReport, error) {
 	}
 
 	err = st.StreamEvents(func(ev *entry.Event) error {
-		rep.EventsRead++
 		if ev == nil || ev.Kind == entry.EvExport {
 			return nil
 		}
 		if ev.V < entry.EventVersionV2 {
-			if len(ev.Data) == 0 || !missing[ev.Entry] {
+			if len(ev.Data) == 0 || (ev.Entry != "" && !candidates[ev.Entry]) {
 				return nil
 			}
 			var e entry.Entry
-			if json.Unmarshal(ev.Data, &e) != nil || e.ID == "" || !missing[e.ID] {
+			if json.Unmarshal(ev.Data, &e) != nil || e.ID == "" || !candidates[e.ID] {
 				return nil
 			}
 			tr := trackOf(e.ID)
-			tr.ev = slices.Clone(e.Evidence)
+			tr.ev = compactEvidenceStubs(e.Evidence)
+			tr.hasEvBase = true
 			if e.Claims != nil {
 				tr.sawClaims = true
 				tr.hasBaseline = true
@@ -124,8 +207,7 @@ func RecoverClaimsFromEvents(st *store.Store) (ClaimsRecoveryReport, error) {
 		if len(ev.Patch) == 0 {
 			return nil
 		}
-		// Quick skip: if ev.Entry is non-empty and not in missing, ignore without decoding Patch.
-		if ev.Entry != "" && !missing[ev.Entry] {
+		if ev.Entry != "" && !candidates[ev.Entry] {
 			return nil
 		}
 		var p entry.EventPatch
@@ -133,11 +215,12 @@ func RecoverClaimsFromEvents(st *store.Store) (ClaimsRecoveryReport, error) {
 			return nil
 		}
 		if p.Entry != nil {
-			if p.Entry.ID == "" || !missing[p.Entry.ID] {
+			if p.Entry.ID == "" || !candidates[p.Entry.ID] {
 				return nil
 			}
 			tr := trackOf(p.Entry.ID)
-			tr.ev = slices.Clone(p.Entry.Evidence)
+			tr.ev = compactEvidenceStubs(p.Entry.Evidence)
+			tr.hasEvBase = true
 			if p.Entry.Claims != nil {
 				tr.sawClaims = true
 				tr.hasBaseline = true
@@ -146,16 +229,18 @@ func RecoverClaimsFromEvents(st *store.Store) (ClaimsRecoveryReport, error) {
 			}
 			return nil
 		}
-		if !missing[ev.Entry] {
+		if !candidates[ev.Entry] {
 			return nil
 		}
 		tr := trackOf(ev.Entry)
 		if p.EvClear {
 			tr.ev = nil
+			tr.hasEvBase = true
 		} else if len(p.EvSet) > 0 {
-			tr.ev = slices.Clone(p.EvSet)
+			tr.ev = compactEvidenceStubs(p.EvSet)
+			tr.hasEvBase = true
 		} else if len(p.EvAdd) > 0 {
-			tr.ev = trimEvidence(append(tr.ev, p.EvAdd...))
+			tr.ev = trimEvidence(append(tr.ev, compactEvidenceStubs(p.EvAdd)...))
 		}
 		if p.ClSet != nil {
 			tr.sawClaims = true
@@ -190,8 +275,10 @@ func RecoverClaimsFromEvents(st *store.Store) (ClaimsRecoveryReport, error) {
 				tr.baselineMissing = true
 			}
 		}
-		if (len(p.ClForget) > 0 || len(p.ClObs) > 0) && tr.claims != nil && tr.claims.V >= 1 && tr.claims.V <= entry.ClaimsVersion {
-			tr.claims.SetSeen(tr.ev)
+		if tr.claims != nil && tr.claims.V >= 1 && tr.claims.V <= entry.ClaimsVersion {
+			if len(p.ClForget) > 0 || len(p.ClObs) > 0 || (p.ClSet != nil && tr.hasEvBase) {
+				tr.claims.SetSeen(tr.ev)
+			}
 		}
 		return nil
 	})

@@ -2,6 +2,7 @@ package curate
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -133,6 +134,92 @@ func (c *Curator) isTombstonedByLiveDelta(e *entry.Entry, id string) bool {
 	return store.IsEntrySuppressedByTombstones(e, id, snap.ActiveTombstones)
 }
 
+func (c *Curator) memForgetEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.forgetMu.Lock()
+	ep := c.forgetEpoch
+	c.forgetMu.Unlock()
+	return ep
+}
+
+func (c *Curator) recordForgetSourcesInMemory(prefixes []string, stateEpoch uint64) uint64 {
+	if c == nil {
+		return stateEpoch
+	}
+	c.forgetMu.Lock()
+	defer c.forgetMu.Unlock()
+	next := max(c.forgetEpoch, stateEpoch) + 1
+	c.forgetEpoch = next
+	if c.forgottenEpoch == nil {
+		c.forgottenEpoch = map[string]uint64{}
+	}
+	for _, src := range prefixes {
+		if src != "" {
+			c.forgottenEpoch[src] = next
+		}
+	}
+	return next
+}
+
+func (c *Curator) effectiveForgottenSourcesLocked() map[string]uint64 {
+	if c == nil {
+		return nil
+	}
+	var out map[string]uint64
+	if c.St != nil && c.St.S != nil && len(c.St.S.ForgottenSources) > 0 {
+		out = maps.Clone(c.St.S.ForgottenSources)
+	}
+	c.forgetMu.Lock()
+	if len(c.forgottenEpoch) > 0 {
+		if out == nil {
+			out = maps.Clone(c.forgottenEpoch)
+		} else {
+			for k, v := range c.forgottenEpoch {
+				if v > out[k] {
+					out[k] = v
+				}
+			}
+		}
+	}
+	c.forgetMu.Unlock()
+	return out
+}
+
+// clearForgottenSourcesIfQuiescentLocked drops ForgottenSources once all
+// pending live-delta events through drainedMaxSeq have been drained, no newer
+// events sit in live-delta.jsonl, and no RunFast pass is in flight holding an
+// older snapshot. ForgetEpoch stays intact to remain strictly monotonic.
+func (c *Curator) clearForgottenSourcesIfQuiescentLocked(drainedMaxSeq uint64) bool {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return false
+	}
+	c.forgetMu.Lock()
+	hasMem := len(c.forgottenEpoch) > 0
+	c.forgetMu.Unlock()
+	if !hasMem && len(c.St.S.ForgottenSources) == 0 {
+		return false
+	}
+	if ld := c.St.LiveDelta(); ld != nil {
+		if _, latestSeq := ld.PendingUpTo(); latestSeq > drainedMaxSeq {
+			return false
+		}
+	}
+	if !c.fastMu.TryLock() {
+		return false
+	}
+	c.fastMu.Unlock()
+	c.forgetMu.Lock()
+	c.forgottenEpoch = nil
+	c.forgetMu.Unlock()
+	if len(c.St.S.ForgottenSources) > 0 {
+		c.St.S.ForgottenSources = nil
+		return true
+	}
+	return false
+}
+
 // drainLiveDeltaLocked drains all pending LiveDelta events (up to maxSeq) into primary state c.St.S
 // in strict sequence order, checking EventID idempotency (c.St.S.AppliedLiveDelta) and tombstones so
 // already-applied events are skipped with 0 duplicate counts and wrong-marked entries can never resurrect.
@@ -141,12 +228,23 @@ func (c *Curator) isTombstonedByLiveDelta(e *entry.Entry, id string) bool {
 // Caller MUST NOT truncate LiveDelta before calling c.St.Save() and c.Publish(); call
 // truncateLiveDeltaAfterPublish(drainSeq) strictly AFTER Publish().
 func (c *Curator) drainLiveDeltaLocked() (drainSeq uint64, applied int, err error) {
+	return c.drainLiveDeltaWithOptionsLocked(true)
+}
+
+func (c *Curator) drainLiveDeltaKeepForgottenLocked() (drainSeq uint64, applied int, err error) {
+	return c.drainLiveDeltaWithOptionsLocked(false)
+}
+
+func (c *Curator) drainLiveDeltaWithOptionsLocked(allowClearForgotten bool) (drainSeq uint64, applied int, err error) {
 	if c == nil || c.St == nil || c.St.S == nil {
 		return 0, 0, nil
 	}
 	ld := c.St.LiveDelta()
 	events, maxSeq := ld.PendingUpTo()
 	if len(events) == 0 {
+		if allowClearForgotten {
+			c.clearForgottenSourcesIfQuiescentLocked(0)
+		}
 		return 0, 0, nil
 	}
 	if c.St.S.AppliedLiveDelta == nil {
@@ -234,6 +332,9 @@ func (c *Curator) drainLiveDeltaLocked() (drainSeq uint64, applied int, err erro
 		c.St.S.AppliedLiveDelta[ev.EventID] = at
 	}
 	store.PruneAppliedLiveDelta(c.St.S.AppliedLiveDelta)
+	if allowClearForgotten {
+		c.clearForgottenSourcesIfQuiescentLocked(maxSeq)
+	}
 	return maxSeq, applied, nil
 }
 
@@ -410,9 +511,28 @@ func (c *Curator) applyLiveDeltaFastObserveLocked(ev store.LiveDeltaEvent, activ
 	if existing := c.St.S.Entries[id]; existing != nil && (existing.Deleted || (!existing.Live() && !isExpiredRetired(existing))) {
 		return false
 	}
-	// Temporarily call observeIntoPrimary bypassing live-delta tombstone re-check ONLY for events already
-	// ordered ahead of a later mark_wrong in this drain; any active tombstone from earlier events was checked above.
-	obsID := c.observePrimaryLocked(cand, ev.RunID, false)
+	forgotten := c.effectiveForgottenSourcesLocked()
+	origEvLen := len(cand.Evidence)
+	origObsLen := len(ev.ClaimObs)
+	filteredObs := store.FilterClaimObsForForgotten(ev.ClaimObs, forgotten, ev.BaseForgetEpoch)
+	if len(forgotten) > 0 {
+		cand.Evidence = store.FilterEvidenceForForgotten(cand.Evidence, forgotten, ev.BaseForgetEpoch)
+		if (origObsLen > 0 && len(filteredObs) == 0) || (origEvLen > 0 && len(cand.Evidence) == 0 && len(filteredObs) == 0) {
+			return false
+		}
+	}
+	// Never union stale staging Entry.Claims onto primary state; only propagate a
+	// sticky key-rejection mark and insert strictly this sighting's observations.
+	if cand.Claims != nil && cand.Claims.Rejected() {
+		rej := entry.NewClaims()
+		rej.Reject()
+		cand.Claims = rej
+	} else {
+		cand.Claims = nil
+	}
+	// Temporarily call observePrimaryWithClaimsLocked bypassing live-delta tombstone re-check ONLY for events
+	// already ordered ahead of a later mark_wrong in this drain; any active tombstone from earlier events was checked above.
+	obsID := c.observePrimaryWithClaimsLocked(cand, ev.RunID, false, filteredObs, true)
 	if obsID == "" {
 		return false
 	}
@@ -500,19 +620,23 @@ func (c *Curator) ReplayLiveDelta(ctx context.Context) (int, error) {
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
+	hadForgotten := len(c.St.S.ForgottenSources) > 0
 	drainSeq, applied, err := c.drainLiveDeltaLocked()
 	if err != nil {
 		return 0, err
 	}
-	if drainSeq == 0 {
+	clearedForgotten := hadForgotten && len(c.St.S.ForgottenSources) == 0
+	if drainSeq == 0 && !clearedForgotten {
 		return 0, nil
 	}
 	if err := c.St.Save(); err != nil {
 		return applied, err
 	}
 	c.Publish()
-	if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
-		return applied, err
+	if drainSeq > 0 {
+		if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
+			return applied, err
+		}
 	}
 	return applied, nil
 }
@@ -534,19 +658,23 @@ func (c *Curator) TryDrainLiveDelta() (bool, error) {
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
+	hadForgotten := len(c.St.S.ForgottenSources) > 0
 	drainSeq, _, err := c.drainLiveDeltaLocked()
 	if err != nil {
 		return false, err
 	}
-	if drainSeq == 0 {
+	clearedForgotten := hadForgotten && len(c.St.S.ForgottenSources) == 0
+	if drainSeq == 0 && !clearedForgotten {
 		return false, nil
 	}
 	if err := c.St.Save(); err != nil {
 		return false, err
 	}
 	c.Publish()
-	if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
-		return true, err
+	if drainSeq > 0 {
+		if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
+			return true, err
+		}
 	}
 	return true, nil
 }

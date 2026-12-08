@@ -672,8 +672,8 @@ func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats
 	isHyp := trustLevel == entry.SeedTrustHypothesis
 	var claimsBase *entry.Claims
 	var claimsSkip bool
-	if !isHyp && (e.Claims != nil || len(e.Evidence) > 0) {
-		claimsBase, _, claimsSkip = prepareHostClaimsForMutation(e)
+	if !isHyp && (e.Claims != nil || len(e.Evidence) > 0 || e.Count > 0) {
+		claimsBase, _, claimsSkip = prepareHostClaimsForMutation(e, c.claimsReread)
 	}
 	e.Text, e.Impact.Action = it.Text, it.Text
 	e.Scopes = sc
@@ -715,11 +715,24 @@ func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats
 			recountOwn(e)
 		}
 		if !claimsSkip {
+			seedEv := filterEvidenceByUnit(e.Evidence, seedUnit)
 			if claimsBase == nil {
-				initNewEntryClaims(e)
+				obsList, rejected := buildClaimObservationsForEvidence(e, seedEv)
+				if rejected {
+					cl := entry.NewClaims()
+					cl.Reject()
+					e.Claims = cl
+				} else if len(obsList) > 0 {
+					cl := entry.NewClaims()
+					for _, obs := range obsList {
+						_, _ = cl.Observe(obs)
+					}
+					cl.SetSeen(e.Evidence)
+					e.Claims = cl
+				}
 			} else {
 				_, _ = claimsBase.ForgetUnit(seedUnit)
-				obsList, rejected := buildClaimObservations(e)
+				obsList, rejected := buildClaimObservationsForEvidence(e, seedEv)
 				if rejected {
 					claimsBase.Reject()
 				} else {

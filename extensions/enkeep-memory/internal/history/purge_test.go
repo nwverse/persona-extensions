@@ -172,3 +172,60 @@ func TestPurgeHistoryEraMixedStripsEraClaimsAndPreservesCount(t *testing.T) {
 		t.Fatalf("expected only live coord left in Claims, got %+v", mixed.Claims.G)
 	}
 }
+
+func TestPurgeHistoryEraFreezesUnfrozenMixedBirthEntry(t *testing.T) {
+	// About-me host carrying global scope plus an absorbed era=history behavior row
+	// (no Claims yet). Purging history rows MUST freeze legacy first and mark dg=true
+	// with empty b so remaining about/me rows cannot later freeze with b=about_me and widen.
+	mixedBirth := &entry.Entry{
+		ID:     "e-about-mixed-hist",
+		Facet:  entry.Persona,
+		Grain:  entry.Action,
+		Text:   "prefer morning sunlight on the herb shelf",
+		Origin: entry.SelfReport,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Status: entry.Stable,
+		Count:  1,
+		Evidence: []entry.Evidence{
+			{
+				Source: entry.SrcAbout,
+				Ref:    "about/me",
+				Day:    "2026-11-01",
+				N:      1,
+				Who:    entry.WhoSelf,
+				Role:   "user",
+			},
+			{
+				Source: entry.SrcChat,
+				Ref:    "chats/synth-hist-beh",
+				Day:    "2015-05-01",
+				N:      2,
+				Who:    entry.WhoSelf,
+				Role:   "user",
+				Era:    entry.EraHistory,
+			},
+		},
+	}
+
+	entries := map[string]*entry.Entry{mixedBirth.ID: mixedBirth}
+	rep := PurgeHistoryEraEntries(entries)
+	if rep.KeptMixed != 1 || rep.TrimmedMixedEvidence != 1 || rep.TrimmedMixedClaims != 1 {
+		t.Fatalf("unexpected mixed birth purge report: %+v", rep)
+	}
+	if len(rep.FrozenMixedIDs) != 1 || rep.FrozenMixedIDs[0] != mixedBirth.ID {
+		t.Fatalf("expected FrozenMixedIDs=[%s], got %v", mixedBirth.ID, rep.FrozenMixedIDs)
+	}
+	if len(mixedBirth.Evidence) != 1 || mixedBirth.Evidence[0].Ref != "about/me" {
+		t.Fatalf("expected only about/me row left, got %+v", mixedBirth.Evidence)
+	}
+	if mixedBirth.Claims == nil || len(mixedBirth.Claims.G) != 1 {
+		t.Fatalf("expected 1 frozen legacy group, got %+v", mixedBirth.Claims)
+	}
+	g := mixedBirth.Claims.G[0]
+	if g.K.Ss != entry.ClaimLegacy || !g.Dg || g.K.B != "" {
+		t.Fatalf("frozen legacy group must be ss=legacy, dg=true, b=\"\", got %+v", g)
+	}
+	if ok, why := mixedBirth.Claims.ReadableFor(mixedBirth.Evidence); !ok {
+		t.Fatalf("Claims not readable after freezing mixed birth entry: %s", why)
+	}
+}

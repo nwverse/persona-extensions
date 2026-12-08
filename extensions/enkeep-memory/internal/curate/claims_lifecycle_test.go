@@ -1,6 +1,7 @@
 package curate
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -36,8 +37,8 @@ func TestClaimsSeedNewUpdateAndConservativeLegacy(t *testing.T) {
 		t.Fatalf("expected 1 claim group on confirmed seed, got %+v", eEmpty.Claims)
 	}
 	gEmpty := eEmpty.Claims.G[0]
-	if gEmpty.K.Ss != entry.ClaimDefaulted || gEmpty.K.B != entry.ClaimBornSeedConfirmed || gEmpty.K.D {
-		t.Fatalf("empty seed key = %+v, want ss=defaulted b=seed_confirmed d=false", gEmpty.K)
+	if gEmpty.K.Ss != entry.ClaimDefaulted || gEmpty.K.B != entry.ClaimBornSeedConfirmed || !gEmpty.K.D {
+		t.Fatalf("empty seed key = %+v, want ss=defaulted b=seed_confirmed d=true", gEmpty.K)
 	}
 	if len(gEmpty.U) != 1 || gEmpty.U[0].R != "seed/persona/s-empty" {
 		t.Fatalf("seed unit ref = %+v, want seed/persona/s-empty", gEmpty.U)
@@ -46,7 +47,7 @@ func TestClaimsSeedNewUpdateAndConservativeLegacy(t *testing.T) {
 		t.Fatal("empty-scope seed group (ss=defaulted) must read as unknown (LegacyDefaultGlobal=true)")
 	}
 
-	// 2. Persona seed with explicit Scope="global" -> ss=stated, b=seed_confirmed, persona system -> unlimited.
+	// 2. Persona seed with explicit Scope="global" -> ss=stated, b=seed_confirmed, d=true -> unlimited.
 	scGlobal, _ := seedScopes("global")
 	itPersonaGlobal := SeedItem{
 		ID:        "s-global",
@@ -60,21 +61,21 @@ func TestClaimsSeedNewUpdateAndConservativeLegacy(t *testing.T) {
 		t.Fatal("explicit global seed must have ScopeDefaulted=false")
 	}
 	gGlobal := eGlobal.Claims.G[0]
-	if gGlobal.K.Ss != entry.ClaimStated || gGlobal.K.B != entry.ClaimBornSeedConfirmed || gGlobal.K.D {
-		t.Fatalf("explicit persona global seed key = %+v, want ss=stated b=seed_confirmed d=false", gGlobal.K)
+	if gGlobal.K.Ss != entry.ClaimStated || gGlobal.K.B != entry.ClaimBornSeedConfirmed || !gGlobal.K.D {
+		t.Fatalf("explicit persona global seed key = %+v, want ss=stated b=seed_confirmed d=true", gGlobal.K)
 	}
 	if settle.ClaimGroupLegacyDefaultGlobal(gGlobal) {
 		t.Fatal("explicit global persona confirmed seed must read as unlimited (LegacyDefaultGlobal=false)")
 	}
 
-	// 3. External-platform seed with explicit Scope="global" -> ss=stated, b=seed_confirmed, d=false -> unknown.
+	// 3. External-platform seed records raw d=true from its Who=self row and preserves seed/oldnotebook RK.
 	eExternal := seedNew("oldnotebook", itPersonaGlobal, entry.Interaction, scGlobal, nil, entry.SeedTrustUserConfirmed, "", now, today)
 	gExt := eExternal.Claims.G[0]
-	if gExt.K.D {
-		t.Fatalf("seed group must never set d=true (would bypass system check): %+v", gExt.K)
+	if gExt.K.Ss != entry.ClaimStated || gExt.K.B != entry.ClaimBornSeedConfirmed || !gExt.K.D {
+		t.Fatalf("external seed key = %+v, want ss=stated b=seed_confirmed d=true", gExt.K)
 	}
-	if !settle.ClaimGroupLegacyDefaultGlobal(gExt) {
-		t.Fatal("external-platform confirmed seed must stay unknown (LegacyDefaultGlobal=true)")
+	if len(gExt.P) != 1 || gExt.P[0].RK != "seed/oldnotebook" {
+		t.Fatalf("external seed coord RK = %+v, want seed/oldnotebook", gExt.P)
 	}
 
 	// 4. Legacy seed (Claims==nil, empty vs global indistinguishable) freezes as ss=legacy -> stays unknown.
@@ -349,45 +350,74 @@ func TestClaimsMigrateNeverDecreasesCount(t *testing.T) {
 func TestClaimsLiveDeltaDrainAndNightlyRereadOverride(t *testing.T) {
 	c, _ := newCurator(t, &stub.Model{}, "shadow")
 	c.Now = func() time.Time { return time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC) }
-	c.St.Lock()
 
-	// Daytime fast-path writes an entry carrying Claims into LiveDelta.
+	// Build a daytime fast-path event carrying strictly this fast sighting's ClaimObs (k1 = Pantry).
 	fastEntry := synthGardenObsEntry("check kitchen compost bin nightly", "chats/kitchen-notes", "2026-12-06", []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}, false, nil)
 	fastEntry.ID = EntryID(fastEntry.Facet, fastEntry.Grain, fastEntry.Text, "")
-	initNewEntryClaims(fastEntry)
+	fastObs := initNewEntryClaims(fastEntry)
+	if len(fastObs) != 1 {
+		t.Fatalf("expected 1 fast ClaimObs, got %d", len(fastObs))
+	}
 
-	ok := c.applyLiveDeltaFastObserveLocked(store.LiveDeltaEvent{
-		Seq:     1,
-		EventID: "ld-kitchen-1",
-		Kind:    store.LiveDeltaFastObserve,
-		At:      "2026-12-06T14:00:00Z",
-		Day:     "2026-12-06",
-		RunID:   "fast-1",
-		Entry:   fastEntry,
-	}, nil)
-	if !ok {
-		t.Fatal("applyLiveDeltaFastObserveLocked returned false")
+	// Append daytime fast event to live-delta.jsonl (exact production path before nightly run).
+	if _, _, err := c.St.LiveDelta().Append(store.LiveDeltaEvent{
+		Kind:     store.LiveDeltaFastObserve,
+		At:       "2026-12-06T14:00:00Z",
+		Day:      "2026-12-06",
+		RunID:    "fast-1",
+		Entry:    fastEntry.Clone(),
+		ClaimObs: fastObs,
+	}); err != nil {
+		t.Fatalf("LiveDelta Append: %v", err)
+	}
+
+	// Nightly authoritative pass in production order:
+	// 1) drain pending LiveDelta BEFORE beginDailyClaimsReread;
+	// 2) open reread round, forget (unit, day), insert authoritative k2 (Bakehouse+lt), finish round;
+	// 3) post-digest drain must NOT resurrect daytime k1.
+	c.St.Lock()
+	preSeq, _, err := c.drainLiveDeltaLocked()
+	if err != nil {
+		c.St.Unlock()
+		t.Fatalf("pre-digest drainLiveDeltaLocked: %v", err)
 	}
 	got := c.St.S.Entries[fastEntry.ID]
 	if got == nil || got.Claims == nil || !got.Claims.HasUnitDay("chats/kitchen-notes", "2026-12-06") {
-		t.Fatalf("fast-path drain did not persist Claims: %+v", got)
+		c.St.Unlock()
+		t.Fatalf("pre-digest drain did not persist daytime Claims: %+v", got)
 	}
 
-	// Nightly authoritative pass begins and runs forgetClaimsForUnitDayOnce on (chats/kitchen-notes, 2026-12-06).
 	c.beginDailyClaimsReread("2026-12-06", "daily/21", "rules/5", "daily-2026-12-06")
 	c.forgetClaimsForUnitDayOnce("chats/kitchen-notes", "2026-12-06")
 	if got = c.St.S.Entries[fastEntry.ID]; got.Claims.HasUnitDay("chats/kitchen-notes", "2026-12-06") {
+		c.St.Unlock()
 		t.Fatal("nightly authoritative pass did not forget daytime fast-path sighting")
 	}
 	if ok, why := got.Claims.ReadableFor(got.Evidence); !ok {
-		t.Fatalf("Claims must stay readable after nightly forget (preventing legacy fallback resurrection): %s", why)
+		c.St.Unlock()
+		t.Fatalf("Claims must stay readable after nightly forget: %s", why)
 	}
 
-	// Nightly authoritative pass inserts updated wording/scope for the same entry.
 	c.Observe(synthGardenObsEntry("check kitchen compost bin nightly", "chats/kitchen-notes", "2026-12-06", []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}, true, nil), "daily-2026-12-06")
 	// Second part of the same unit in the same round MUST NOT forget part 1's new group.
 	c.forgetClaimsForUnitDayOnce("chats/kitchen-notes", "2026-12-06")
 	c.finishClaimsReread()
+
+	// Post-digest drain (production order before consolidation/save) must stay idempotent and never bring back k1.
+	endSeq, _, err := c.drainLiveDeltaLocked()
+	if err != nil {
+		c.St.Unlock()
+		t.Fatalf("post-digest drainLiveDeltaLocked: %v", err)
+	}
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	if err := c.truncateLiveDeltaAfterPublish(max(preSeq, endSeq)); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
 	c.St.Unlock()
 
 	final := c.St.S.Entries[fastEntry.ID]
@@ -396,5 +426,370 @@ func TestClaimsLiveDeltaDrainAndNightlyRereadOverride(t *testing.T) {
 	}
 	if c.St.S.ClaimsReread != nil {
 		t.Fatalf("ClaimsReread must be cleared on finishClaimsReread, got %v", c.St.S.ClaimsReread)
+	}
+}
+
+func TestClaimsSeedUpdateAndProposalOnlyObserveOwnUnit(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Now = func() time.Time { return time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) }
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	// 1. Seed counterexample: behavior entry A (project:GreenhouseW) merges into Seed S (global),
+	//    then S is re-imported via updateSeed. A's unit MUST stay only in project:GreenhouseW and
+	//    NEVER be duplicated or widened into a global+stated+d group.
+	scGlobal, _ := seedScopes("global")
+	it := SeedItem{
+		ID:        "s-mix-1",
+		Kind:      "rule",
+		Text:      "check conservatory latch every evening",
+		Scope:     "global",
+		Confirmed: "2026-12-01",
+	}
+	seed := seedNew("persona", it, entry.Interaction, scGlobal, nil, entry.SeedTrustUserConfirmed, "", "2026-12-01T08:00:00Z", "2026-12-01")
+	c.St.S.Entries[seed.ID] = seed
+
+	behID := c.Observe(synthGardenObsEntry("lock conservatory latch at dusk", "chats/garden-w", "2026-12-02", []entry.Scope{{Kind: entry.ScopeProject, Name: "GreenhouseW"}}, false, nil), "r-beh")
+	if err := c.Merge(behID, seed.ID, "same conservatory habit", "r-merge"); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	c.updateSeed(c.St.S.Entries[seed.ID], it, scGlobal, nil, entry.SeedTrustUserConfirmed, "2026-12-07T10:00:00Z", "2026-12-07")
+
+	gotSeed := c.St.S.Entries[seed.ID]
+	if ok, why := gotSeed.Claims.ReadableFor(gotSeed.Evidence); !ok {
+		t.Fatalf("seed Claims not readable after updateSeed: %s", why)
+	}
+	behGroupMatches := 0
+	for _, g := range gotSeed.Claims.G {
+		hasBeh := false
+		for _, u := range g.U {
+			if u.R == "chats/garden-w" {
+				hasBeh = true
+			}
+		}
+		if hasBeh {
+			behGroupMatches++
+			if len(g.K.Sc) != 1 || g.K.Sc[0].K != entry.ScopeProject || g.K.Sc[0].N != "greenhousew" {
+				t.Fatalf("behavior unit widened or moved out of project:greenhousew on updateSeed: %+v", g.K)
+			}
+		}
+		if g.K.B == "" && g.K.D && g.K.Ss == entry.ClaimStated && len(g.K.Sc) == 1 && g.K.Sc[0].K == entry.ScopeGlobal {
+			t.Fatalf("unexpected widened global+stated+d behavior group on seed: %+v", g)
+		}
+	}
+	if behGroupMatches != 1 {
+		t.Fatalf("expected chats/garden-w in exactly 1 group, found in %d: %+v", behGroupMatches, gotSeed.Claims.G)
+	}
+
+	// 2. Unfrozen legacy seed (Claims == nil) holding both seed row and merged behavior row:
+	//    updateSeed must freeze legacy first, forget only seedUnit, and observe only seedUnit.
+	legacySeed := seedNew("persona", SeedItem{
+		ID:        "s-mix-legacy",
+		Kind:      "rule",
+		Text:      "sweep greenhouse flagstones on Fridays",
+		Scope:     "global",
+		Confirmed: "2026-11-10",
+	}, entry.Interaction, scGlobal, nil, entry.SeedTrustUserConfirmed, "", "2026-11-10T08:00:00Z", "2026-11-10")
+	legacySeed.Evidence = append(legacySeed.Evidence, entry.Evidence{
+		Source:       entry.SrcChat,
+		Ref:          "chats/garden-legacy-w",
+		Day:          "2026-11-12",
+		N:            2,
+		Who:          entry.WhoSelf,
+		Role:         "user",
+		SessionClass: entry.SessionDirectHuman,
+		Workspace:    "greenhouse-w",
+	})
+	legacySeed.Count = 2
+	legacySeed.Claims = nil
+	c.St.S.Entries[legacySeed.ID] = legacySeed
+
+	c.updateSeed(legacySeed, SeedItem{
+		ID:        "s-mix-legacy",
+		Kind:      "rule",
+		Text:      "sweep greenhouse flagstones on Fridays",
+		Scope:     "global",
+		Confirmed: "2026-11-10",
+	}, scGlobal, nil, entry.SeedTrustUserConfirmed, "2026-12-07T10:00:00Z", "2026-12-07")
+	if ok, why := legacySeed.Claims.ReadableFor(legacySeed.Evidence); !ok {
+		t.Fatalf("legacy seed Claims not readable after updateSeed: %s", why)
+	}
+	legacyBehGroups := 0
+	for _, g := range legacySeed.Claims.G {
+		for _, u := range g.U {
+			if u.R == "chats/garden-legacy-w" {
+				legacyBehGroups++
+				if g.K.Ss != entry.ClaimLegacy || !g.Dg || g.K.B != "" {
+					t.Fatalf("legacy behavior row must stay in degraded legacy group with empty b, got %+v", g)
+				}
+			}
+		}
+	}
+	if legacyBehGroups != 1 {
+		t.Fatalf("expected chats/garden-legacy-w in exactly 1 legacy group, got %d: %+v", legacyBehGroups, legacySeed.Claims.G)
+	}
+
+	// 3. Confirmation proposal on an unfrozen entry with prior Count > 0 must freeze legacy first.
+	propHost := &entry.Entry{
+		ID:     "e-prop-legacy-count",
+		Facet:  entry.Persona,
+		Grain:  entry.Class,
+		Text:   "keep kitchen knives on the cedar rack",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Status: entry.Candidate,
+		Origin: entry.Seed,
+		Count:  3,
+		Seed:   &entry.SeedInfo{Source: "persona", ID: "sp-count", Kind: "fact"},
+	}
+	c.St.S.Entries[propHost.ID] = propHost
+	if err := c.applyHighLeverage(&store.Proposal{ID: "K-cnt", Kind: "portrait_fact"}, Change{EntryID: propHost.ID}, "r-prop-cnt", false); err != nil {
+		t.Fatalf("applyHighLeverage: %v", err)
+	}
+	gotProp := c.St.S.Entries[propHost.ID]
+	if ok, why := gotProp.Claims.ReadableFor(gotProp.Evidence); !ok {
+		t.Fatalf("proposal host Claims not readable: %s", why)
+	}
+	var sawFrozenTr, sawProposalUnit bool
+	for _, g := range gotProp.Claims.G {
+		if g.K.Ss == entry.ClaimLegacy && g.Tr == 3 && g.K.B == "" {
+			sawFrozenTr = true
+		}
+		for _, u := range g.U {
+			if u.R == "proposal/K-cnt" {
+				sawProposalUnit = true
+			}
+		}
+	}
+	if !sawFrozenTr || !sawProposalUnit {
+		t.Fatalf("proposal confirmation must freeze prior Count into legacy group and add proposal unit: %+v", gotProp.Claims.G)
+	}
+}
+
+func TestClaimsLiveDeltaForgetEpochSkipsForgottenSourceAndClearsWhenQuiescent(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Now = func() time.Time { return time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC) }
+
+	// Seed primary state with an orchard entry and publish initial snapshot (ForgetEpoch == 0).
+	c.St.Lock()
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	orchardID := c.Observe(synthGardenObsEntry("prune orchard pear branches in winter", "chats/orchard-01", "2026-12-07", sc, false, nil), "r1")
+	keepID := c.Observe(synthGardenObsEntry("catalog library herbarium sheets", "chats/library-01", "2026-12-07", sc, false, nil), "r2")
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	snapBeforeForget := c.St.S.Entries[orchardID].Clone()
+	baseEpoch := c.St.S.ForgetEpoch
+	c.St.Unlock()
+
+	if baseEpoch != 0 {
+		t.Fatalf("initial ForgetEpoch = %d, want 0", baseEpoch)
+	}
+
+	// Build a fast-path event snapshotted BEFORE Forget("orchard") carrying orchard's Evidence + ClaimObs.
+	staleObs, rejected := buildClaimObservations(snapBeforeForget)
+	if rejected || len(staleObs) != 1 {
+		t.Fatalf("unexpected staleObs: len=%d rejected=%v", len(staleObs), rejected)
+	}
+	staleEv := store.LiveDeltaEvent{
+		Kind:            store.LiveDeltaFastObserve,
+		At:              "2026-12-07T11:00:00Z",
+		Day:             "2026-12-07",
+		RunID:           "fast-before-forget",
+		Entry:           snapBeforeForget,
+		BaseForgetEpoch: baseEpoch,
+		ClaimObs:        staleObs,
+	}
+
+	// User forgets "orchard" AFTER fast snapshot was taken and BEFORE fast event drains.
+	if _, err := c.Forget("orchard"); err != nil {
+		t.Fatalf("Forget(orchard): %v", err)
+	}
+	if c.St.S.ForgetEpoch != 1 {
+		t.Fatalf("ForgetEpoch after Forget(orchard) = %d, want 1", c.St.S.ForgetEpoch)
+	}
+	if c.St.S.ForgottenSources["orchard"] != 1 {
+		t.Fatalf("ForgottenSources after Forget(orchard) = %+v, want orchard:1", c.St.S.ForgottenSources)
+	}
+	if c.St.S.Entries[orchardID] != nil {
+		t.Fatal("orchard entry was not deleted by Forget")
+	}
+
+	// Fast-path finishes and appends the stale event to live-delta.jsonl.
+	if _, _, err := c.St.LiveDelta().Append(staleEv); err != nil {
+		t.Fatalf("LiveDelta Append stale event: %v", err)
+	}
+
+	// Overlay view must ALSO suppress the forgotten source before drain runs.
+	overlaid, _, _ := c.EffectiveState(c.St.S)
+	if overlaid.Entries[orchardID] != nil {
+		t.Fatalf("EffectiveState resurrected forgotten orchard entry: %+v", overlaid.Entries[orchardID])
+	}
+
+	// Drain live-delta via ReplayLiveDelta: must skip forgotten orchard AND clear ForgottenSources once quiescent.
+	if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+		t.Fatalf("ReplayLiveDelta: %v", err)
+	}
+	if c.St.S.Entries[orchardID] != nil {
+		t.Fatalf("ReplayLiveDelta resurrected forgotten orchard entry: %+v", c.St.S.Entries[orchardID])
+	}
+	if c.St.S.Entries[keepID] == nil {
+		t.Fatal("unrelated library entry was lost")
+	}
+	if len(c.St.S.ForgottenSources) != 0 {
+		t.Fatalf("ForgottenSources must be cleared once live-delta is empty, got %+v", c.St.S.ForgottenSources)
+	}
+	if c.St.S.ForgetEpoch != 1 {
+		t.Fatalf("ForgetEpoch must not regress after clearing ForgottenSources: got %d, want 1", c.St.S.ForgetEpoch)
+	}
+	rawState, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawState), `"forgotten_sources"`) {
+		t.Fatalf("quiescent state.json should omit forgotten_sources: %s", rawState)
+	}
+
+	// Next forget must advance ForgetEpoch monotonically to 2.
+	if _, err := c.Forget("library"); err != nil {
+		t.Fatalf("Forget(library): %v", err)
+	}
+	if c.St.S.ForgetEpoch != 2 {
+		t.Fatalf("ForgetEpoch after second forget = %d, want 2", c.St.S.ForgetEpoch)
+	}
+}
+
+func TestClaimsForgetKeepsEntryWhenSurvivingUnitOnlyInClaims(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	// Sighting 1 is library-keep (will rotate out of 60-line Evidence, surviving only in Claims).
+	// Sightings 2..61 are orchard-002..061 (all 60 surviving Evidence rows match "orchard").
+	id := c.Observe(synthGardenObsEntry("sterilize pruning shears between beds", "chats/library-keep", "2026-10-01", sc, false, nil), "r-1")
+	for i := 2; i <= 61; i++ {
+		month := 10
+		dayNum := i
+		if i > 31 {
+			month = 11
+			dayNum = i - 31
+		}
+		day := fmt.Sprintf("2026-%02d-%02d", month, dayNum)
+		ref := fmt.Sprintf("chats/orchard-%03d", i)
+		c.Observe(synthGardenObsEntry("sterilize pruning shears between beds", ref, day, sc, false, nil), fmt.Sprintf("r-%d", i))
+	}
+
+	// Also seed archive/entries-cold.jsonl with an Action entry whose surviving unit is only in Claims.
+	coldDir := filepath.Join(c.St.Dir, "archive")
+	if err := os.MkdirAll(coldDir, 0o700); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	coldClaims := entry.NewClaims()
+	oKeep, _ := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "Greenhouse"}}, Ss: entry.ClaimStated, D: true},
+		"", "", "chats/library-cold-keep", "2026-09-01", false, syntheticGardenCoord("greenhouse"),
+	)
+	oDrop, _ := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "Greenhouse"}}, Ss: entry.ClaimStated, D: true},
+		"", "", "chats/orchard-cold-drop", "2026-10-02", false, syntheticGardenCoord("greenhouse"),
+	)
+	_, _ = coldClaims.Observe(oKeep)
+	_, _ = coldClaims.Observe(oDrop)
+	coldEv := []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/orchard-cold-drop", Day: "2026-10-02", N: 1, Who: entry.WhoSelf, Role: "user"}}
+	coldClaims.SetSeen(coldEv)
+	coldLine, _ := json.Marshal(&entry.Entry{
+		ID:       "e-cold-keep-via-claims",
+		Facet:    entry.Interaction,
+		Grain:    entry.Action,
+		Text:     "cold entry surviving via claims unit",
+		Origin:   entry.Behavior,
+		Count:    61,
+		Evidence: coldEv,
+		Claims:   coldClaims,
+	})
+	coldPath := filepath.Join(coldDir, "entries-cold.jsonl")
+	if err := os.WriteFile(coldPath, append(coldLine, '\n'), 0o600); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.St.Unlock()
+
+	if _, err := c.Forget("orchard"); err != nil {
+		t.Fatalf("Forget(orchard): %v", err)
+	}
+
+	got := c.St.S.Entries[id]
+	if got == nil {
+		t.Fatal("entry with surviving trimmed-out Claims unit was wrongly deleted on Forget")
+	}
+	if len(got.Evidence) != 0 {
+		t.Fatalf("expected 0 surviving Evidence rows, got %d", len(got.Evidence))
+	}
+	if !got.Claims.HasUnit("chats/library-keep") || got.Claims.HasUnit("chats/orchard-002") {
+		t.Fatalf("Claims units unexpected after Forget: %v", got.Claims.Units())
+	}
+	if ok, why := got.Claims.ReadableFor(got.Evidence); !ok {
+		t.Fatalf("Claims not readable with empty Evidence after Forget: %s", why)
+	}
+	if got.Count != 61 {
+		t.Fatalf("Count dropped on Forget: got %d, want 61", got.Count)
+	}
+
+	// Verify cold archive entry also survived via its non-matching Claims unit.
+	rawCold, err := os.ReadFile(coldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strings.TrimSpace(string(rawCold))) == 0 {
+		t.Fatal("cold archive entry with surviving Claims unit was wrongly deleted")
+	}
+	var gotCold entry.Entry
+	if err := json.Unmarshal(rawCold, &gotCold); err != nil {
+		t.Fatal(err)
+	}
+	if !gotCold.Claims.HasUnit("chats/library-cold-keep") || gotCold.Claims.HasUnit("chats/orchard-cold-drop") {
+		t.Fatalf("cold archive Claims units unexpected: %v", gotCold.Claims.Units())
+	}
+	if ok, why := gotCold.Claims.ReadableFor(gotCold.Evidence); !ok {
+		t.Fatalf("cold archive Claims not readable: %s", why)
+	}
+}
+
+func TestClaimsMemberBackedBehaviorClassCountTracksSurvivingMembers(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	m1 := c.Observe(synthGardenObsEntry("mist orchid roots in the morning", "chats/orchard-m1", "2026-11-01", sc, false, nil), "r1")
+	m2 := c.Observe(synthGardenObsEntry("mist orchid roots with rainwater", "chats/library-m2", "2026-11-02", sc, false, nil), "r2")
+	cls := &entry.Entry{
+		ID:      "cls-orchid-mist",
+		Facet:   entry.Interaction,
+		Grain:   entry.Class,
+		Text:    "mist orchid roots gently",
+		Origin:  entry.Behavior,
+		Status:  entry.Stable,
+		Members: []string{m1, m2},
+	}
+	recount(c.St.S, cls)
+	c.St.S.Entries[cls.ID] = cls
+	if cls.Count != 2 {
+		c.St.Unlock()
+		t.Fatalf("initial member-backed Behavior class Count = %d, want 2", cls.Count)
+	}
+	c.St.Unlock()
+
+	if _, err := c.Forget("orchard"); err != nil {
+		t.Fatalf("Forget(orchard): %v", err)
+	}
+	gotCls := c.St.S.Entries[cls.ID]
+	if gotCls == nil || gotCls.Count != 1 || len(gotCls.Members) != 1 {
+		t.Fatalf("member-backed Behavior class should recount to 1 surviving member, got count=%d members=%v", gotCls.Count, gotCls.Members)
 	}
 }

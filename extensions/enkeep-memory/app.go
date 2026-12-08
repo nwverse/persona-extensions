@@ -244,7 +244,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.ensureLiveDeltaHooks()
 	st.Lock() // nothing runs yet: the health page's first snapshot
 	if !a.readOnly {
-		if curate.NeedsClaimsRollbackRecovery(st.S) {
+		if curate.NeedsClaimsRollbackRecovery(st) {
 			if recRep, rerr := curate.RecoverClaimsFromEvents(st); rerr != nil {
 				log.Printf("enkeep-memory: claims rollback recovery: %v", rerr)
 			} else if recRep.Rebuilt > 0 || recRep.Refrozen > 0 || recRep.Refused > 0 {

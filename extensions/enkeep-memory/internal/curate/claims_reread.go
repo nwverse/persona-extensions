@@ -94,10 +94,13 @@ func claimsRereadClear(st *store.State, roundKey string) {
 }
 
 func claimsRereadClearDay(st *store.State, day string) {
+	claimsRereadClearPrefix(st, "daily:"+claimRereadDay(day)+":")
+}
+
+func claimsRereadClearPrefix(st *store.State, prefix string) {
 	if st == nil || len(st.ClaimsReread) == 0 {
 		return
 	}
-	prefix := "daily:" + claimRereadDay(day) + ":"
 	for k := range st.ClaimsReread {
 		if strings.HasPrefix(k, prefix) {
 			delete(st.ClaimsReread, k)
@@ -106,6 +109,18 @@ func claimsRereadClearDay(st *store.State, day string) {
 	if len(st.ClaimsReread) == 0 {
 		st.ClaimsReread = nil
 	}
+}
+
+func splitClaimRereadToken(tok string) (unit, day string, ok bool) {
+	if len(tok) <= 11 || tok[len(tok)-11] != '@' {
+		return "", "", false
+	}
+	unit = tok[:len(tok)-11]
+	day = tok[len(tok)-10:]
+	if unit == "" || !claimRereadValidDay(day) {
+		return "", "", false
+	}
+	return unit, day, true
 }
 
 // claimUnitIndex is an ephemeral reverse index mapping a unit reference to the
@@ -318,6 +333,28 @@ func (p *claimsRereadPass) ForgetUnitDayOnce(unit, day string) (didForget bool, 
 
 	claimsRereadMark(p.st, p.roundKey, unit, day)
 	return true, affected, nil
+}
+
+// ForgetMarkedInClaims calls ForgetDay on cl for every (unit, day) pair already
+// marked forgotten in this round that appears in cl. When a legacy entry
+// (Claims == nil) is frozen mid-round after ForgetUnitDayOnce already ran for
+// that (unit, day), this ensures the newly frozen legacy group does not retain
+// sightings already forgotten in the current authoritative pass.
+func (p *claimsRereadPass) ForgetMarkedInClaims(cl *entry.Claims) {
+	if p == nil || p.st == nil || p.roundKey == "" || cl == nil {
+		return
+	}
+	toks := p.st.ClaimsReread[p.roundKey]
+	if len(toks) == 0 {
+		return
+	}
+	for _, tok := range toks {
+		unit, day, ok := splitClaimRereadToken(tok)
+		if !ok || !cl.HasUnitDay(unit, day) {
+			continue
+		}
+		_, _ = cl.ForgetDay(unit, day)
+	}
 }
 
 // RecordObserved updates the in-memory index after a new sighting is inserted

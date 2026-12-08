@@ -16,7 +16,7 @@ import (
 
 // memprofClaimsReport measures the live heap memory delta, serialized JSON
 // footprint, structural cardinality, and event-archive retention span for
-// per-group claims on a strictly read-only copy of a state directory.
+// per-group claims on an offline copy of a state directory.
 type memprofClaimsReport struct {
 	StateDir          string               `json:"state_dir"`
 	StateFileMiB      float64              `json:"state_file_mib"`
@@ -50,10 +50,10 @@ type memprofEventArchive struct {
 	NewestAt        string `json:"newest_at,omitempty"`
 }
 
-// runMemprofClaims opens stateDir strictly read-only (zero writes to stateDir),
-// measures the live heap delta attributable to Entry.Claims (freezing legacy
-// entries in memory when Claims is not yet populated), and inspects
-// events-archive/*.meta.json retention span.
+// runMemprofClaims measures the live heap delta attributable to Entry.Claims
+// (freezing legacy entries in memory when Claims is not yet populated) and
+// inspects events-archive/*.meta.json retention span. Always run against an
+// offline copy of a state directory, matching other memprof -state-dir modes.
 func runMemprofClaims(stateDir string, applyServeGuard bool) (*memprofClaimsReport, error) {
 	t0 := time.Now()
 	stateFile := filepath.Join(stateDir, "state.json")
@@ -77,7 +77,7 @@ func runMemprofClaims(stateDir string, applyServeGuard bool) (*memprofClaimsRepo
 
 	rep.Stages = append(rep.Stages, sampleMemprofStage("00_claims_baseline_empty", t0, true, "before store.Open"))
 
-	// Open strictly read-only: never Save, never Recover, never touch disk.
+	// Open without calling Save or rollback recovery; run only on a copied state directory.
 	st, err := store.Open(stateDir)
 	if err != nil {
 		return nil, fmt.Errorf("store.Open: %w", err)

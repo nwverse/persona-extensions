@@ -1,17 +1,24 @@
 package curate
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
 // memClaimsBank is a synthetic hot+cold claimsBank for verifying all four
@@ -548,5 +555,299 @@ func TestClaimsRereadSkipsFutureVersion(t *testing.T) {
 	if len(bank.hot["e-future"].G) != 1 {
 		t.Fatal("future-version store must remain untouched")
 	}
+	pass.Finish()
+}
+
+type funcModel func(ctx context.Context, r model.Request) (model.Response, error)
+
+func (f funcModel) Complete(ctx context.Context, r model.Request) (model.Response, error) {
+	return f(ctx, r)
+}
+
+func TestClaimsRevalidateBeginClearsStaleRoundMarker(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	id := c.Observe(synthGardenObsEntry("check garden hose brass fittings", "chats/garden-stale", "2026-12-01", sc, false, nil), "r1")
+	if id == "" {
+		t.Fatal("Observe failed")
+	}
+	// Simulate a leftover marker from an earlier failed revalidation run.
+	c.St.S.ClaimsReread = map[string][]string{
+		claimsRevalidateRoundKey("rules/5"): {"chats/garden-stale@2026-12-01"},
+	}
+
+	c.beginRevalidateClaimsReread("rules/5", "reval-2")
+	defer c.releaseClaimsReread()
+	if c.St.S.ClaimsReread != nil {
+		t.Fatalf("beginRevalidateClaimsReread did not clear stale marker: %v", c.St.S.ClaimsReread)
+	}
+	didForget, affected, err := c.claimsReread.ForgetUnitDayOnce("chats/garden-stale", "2026-12-01")
+	if err != nil {
+		t.Fatalf("ForgetUnitDayOnce: %v", err)
+	}
+	if !didForget || len(affected) != 1 || affected[0] != id {
+		t.Fatalf("expected fresh revalidation to forget stale unit, got didForget=%v affected=%v", didForget, affected)
+	}
+	c.finishClaimsReread()
+}
+
+func TestClaimsRereadTriageDropForgetsAndModelRefusalPreserves(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Cfg.Language = "en"
+	c.Now = func() time.Time { return time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC) }
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	// Part A: triage-dropped unit forgets existing Claims without freezing unfrozen legacy entries.
+	scPantry := []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}
+	dropID := c.Observe(synthGardenObsEntry("label glass preserve jars by harvest week", "chats/noise-drop", "2026-12-06", scPantry, false, nil), "fast-1")
+	legacyDrop := &entry.Entry{
+		ID:      "e-legacy-drop-unfrozen",
+		Facet:   entry.Interaction,
+		Grain:   entry.Action,
+		Text:    "legacy entry from noise-drop",
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Count:   1,
+		Updated: "2026-12-06T08:00:00Z",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcChat,
+			Ref:    "chats/noise-drop",
+			Day:    "2026-12-06",
+			N:      1,
+			Who:    entry.WhoSelf,
+			Role:   "user",
+		}},
+	}
+	c.St.S.Entries[legacyDrop.ID] = legacyDrop
+
+	// Part B setup: entry with prior group k1 (project:Pantry) on chats/persona-garden-refuse@2026-12-06.
+	refuseText := "Before watering greenhouse seedlings, check soil moisture first."
+	refuseID := c.Observe(synthGardenObsEntry(refuseText, "chats/persona-garden-refuse", "2026-12-06", scPantry, false, nil), "prev-run")
+	if refuseID == "" {
+		t.Fatal("initial Observe for refuse entry failed")
+	}
+
+	// Open authoritative round, forget triage-dropped unit, and run full-unit model refusal on persona-garden-refuse.
+	c.beginDailyClaimsReread("2026-12-06", "daily/21", "rules/5", "daily-refuse")
+	c.forgetDroppedUnitsClaimsReread("2026-12-06", []triage.Decision{
+		{Chat: "chats/noise-drop", Action: triage.Drop},
+		{Chat: "chats/persona-garden-refuse", Action: triage.Include},
+	})
+
+	// Triage-dropped unit was forgotten on entry with Claims (ReadableFor stays true), while legacy entry stayed nil.
+	if c.St.S.Entries[dropID].Claims.HasUnitDay("chats/noise-drop", "2026-12-06") {
+		t.Fatal("triage-dropped unit was not forgotten from Claims")
+	}
+	if ok, why := c.St.S.Entries[dropID].Claims.ReadableFor(c.St.S.Entries[dropID].Evidence); !ok {
+		t.Fatalf("Claims not readable after triage-drop forget: %s", why)
+	}
+	if c.St.S.Entries[legacyDrop.ID].Claims != nil {
+		t.Fatal("triage-drop must not freeze unfrozen legacy entries")
+	}
+
+	// Model refuses every batch of chats/persona-garden-refuse.
+	u := &Unit{
+		Ref:    "chats/persona-garden-refuse",
+		Entity: "chats",
+		Day:    "2026-12-06",
+		Meta:   kbsrc.Meta{ID: "persona-garden-refuse", Name: "Greenhouse Assistant", Kind: "assistant", Source: "persona"},
+		Lines: []norm.Line{
+			norm.Parse(1, "09:00 Gardener: Always check soil moisture first before watering greenhouse seedlings."),
+			norm.Parse(2, "09:01 Assistant: Noted, I will check soil moisture first."),
+		},
+		Who: map[int]string{1: entry.WhoSelf, 2: "person:assistant"},
+	}
+	dec := triage.Decision{
+		Chat:   u.Ref,
+		Action: triage.Include,
+		Tier:   triage.TierOwn,
+		Shown:  map[int]bool{1: true, 2: true},
+	}
+	owner := []string{"Gardener"}
+	b := c.builder(u.Day, owner)
+	runRefuse := &store.Run{ID: "daily-refuse", Counts: map[string]int{}}
+	refusing := funcModel(func(ctx context.Context, r model.Request) (model.Response, error) {
+		return model.Response{}, errDeclined
+	})
+	if err := c.batch("daily", u, dec, "", 0, runRefuse, func(d triage.Decision, part string) error {
+		return c.digest(context.Background(), refusing, b, u, d, part, owner, nil, runRefuse)
+	}); err != nil {
+		t.Fatalf("refused batch returned unexpected error: %v", err)
+	}
+	if runRefuse.Counts["daily_refused_skipped"] == 0 {
+		t.Fatalf("expected refused batch skip count > 0, got %+v", runRefuse.Counts)
+	}
+	// Prior k1 group MUST remain intact and (chats/persona-garden-refuse, 2026-12-06) MUST NOT be marked forgotten!
+	afterRefuse := c.St.S.Entries[refuseID]
+	if !afterRefuse.Claims.HasUnitDay("chats/persona-garden-refuse", "2026-12-06") {
+		t.Fatal("full-unit model refusal wrongly wiped prior Claims group")
+	}
+	if claimsRereadHas(c.St.S, c.claimsReread.roundKey, "chats/persona-garden-refuse", "2026-12-06") {
+		t.Fatal("full-unit model refusal must not mark (unit, day) as forgotten in ClaimsReread")
+	}
+	c.finishClaimsReread()
+
+	// Subsequent rerun succeeds: forget-then-insert runs once, replacing k1 (Pantry) with k2 (Bakehouse).
+	c.beginDailyClaimsReread("2026-12-06", "daily/21", "rules/5", "daily-rerun-ok")
+	runOK := &store.Run{ID: "daily-rerun-ok", Counts: map[string]int{}}
+	answerJSON := `{
+  "observations": [
+    {
+      "facet": "interaction",
+      "text": "Before watering greenhouse seedlings, check soil moisture first.",
+      "situation": "Watering greenhouse seedlings",
+      "choice": "Check soil moisture first",
+      "domain": "life",
+      "confidence": "high",
+      "scope": "Bakehouse",
+      "evidence": [
+        {"n": 1, "quote": "check soil moisture first before watering greenhouse seedlings"}
+      ],
+      "impact": {
+        "moment": "every_turn",
+        "action": "Check soil moisture before watering"
+      }
+    }
+  ]
+}`
+	succeeding := funcModel(func(ctx context.Context, r model.Request) (model.Response, error) {
+		return model.Response{Text: answerJSON}, nil
+	})
+	if err := c.batch("daily", u, dec, "", 0, runOK, func(d triage.Decision, part string) error {
+		return c.digest(context.Background(), succeeding, b, u, d, part, owner, nil, runOK)
+	}); err != nil {
+		t.Fatalf("succeeding rerun digest failed: %v", err)
+	}
+	// Calling ForgetUnitDayOnce a second time in the same round must be a no-op (forget happened once).
+	didForgetAgain, _, err := c.claimsReread.ForgetUnitDayOnce("chats/persona-garden-refuse", "2026-12-06")
+	if err != nil {
+		t.Fatalf("second ForgetUnitDayOnce: %v", err)
+	}
+	if didForgetAgain {
+		t.Fatal("second ForgetUnitDayOnce in the same round should be a no-op")
+	}
+	c.finishClaimsReread()
+
+	final := c.St.S.Entries[refuseID]
+	if ok, why := final.Claims.ReadableFor(final.Evidence); !ok {
+		t.Fatalf("Claims not readable after succeeding rerun: %s", why)
+	}
+	if len(final.Claims.G) != 1 || len(final.Claims.G[0].K.Sc) != 1 || final.Claims.G[0].K.Sc[0].N != "bakehouse" {
+		t.Fatalf("expected only Bakehouse group after rerun replaced Pantry, got %+v", final.Claims.G)
+	}
+}
+
+func TestClaimsDailyRereadOpenRoundCostSynthetic(t *testing.T) {
+	// Measure daily reread round-open latency and reverse-index heap overhead on
+	// a synthetic 5,000-entry store (hot + cold tiered segments, spread over 30 days).
+	const totalEntries = 5000
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	projects := []string{"Greenhouse", "ReadingRoom", "Pantry", "HerbBed", "ArchiveShelf"}
+	spaces := []string{"greenhouse", "library", "kitchen"}
+	targetDay := "2026-11-15"
+	expectedTargetEntries := 0
+	for i := 0; i < totalEntries; i++ {
+		day := fmt.Sprintf("2026-11-%02d", (i%30)+1)
+		ref := fmt.Sprintf("chats/%s-%03d", spaces[i%len(spaces)], i%120)
+		proj := projects[i%len(projects)]
+		cl := entry.NewClaims()
+		obs, oerr := entry.NewClaimObs(
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: proj}}, Ss: entry.ClaimStated, D: true},
+			"", "", ref, day, false, syntheticGardenCoord(spaces[i%len(spaces)]),
+		)
+		if oerr != nil {
+			st.Unlock()
+			t.Fatal(oerr)
+		}
+		if _, oerr = cl.Observe(obs); oerr != nil {
+			st.Unlock()
+			t.Fatal(oerr)
+		}
+		ev := []entry.Evidence{{Source: entry.SrcChat, Ref: ref, Day: day, N: 1, Who: entry.WhoSelf, Role: "user"}}
+		cl.SetSeen(ev)
+		status := entry.Stable
+		if i%4 != 0 {
+			status = entry.Dormant
+		}
+		e := &entry.Entry{
+			ID:       fmt.Sprintf("e-open-%04d", i),
+			Facet:    entry.Interaction,
+			Grain:    entry.Action,
+			Text:     fmt.Sprintf("synthetic checklist item %04d", i),
+			Status:   status,
+			Origin:   entry.Behavior,
+			First:    day,
+			Last:     day,
+			Count:    1,
+			Updated:  day + "T08:00:00Z",
+			Evidence: ev,
+			Claims:   cl,
+		}
+		store.InternEntry(e)
+		st.S.Entries[e.ID] = e
+		if day == targetDay {
+			expectedTargetEntries++
+		}
+	}
+	if err := st.Retier(""); err != nil {
+		st.Unlock()
+		t.Fatalf("Retier synthetic 5,000-entry store: %v", err)
+	}
+	st.Unlock()
+
+	reopened, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.Lock()
+	defer reopened.Unlock()
+	c := &Curator{St: reopened}
+
+	runtime.GC()
+	runtime.GC()
+	var msBefore, msAfter runtime.MemStats
+	runtime.ReadMemStats(&msBefore)
+
+	t0 := time.Now()
+	pass, err := newClaimsRereadPass(reopened.S, claimsDailyRoundKey(targetDay, "daily/21", "rules/5", false), targetDay, &curatorClaimsBank{c: c, runID: "synth-open"})
+	elapsed := time.Since(t0)
+	if err != nil {
+		t.Fatalf("newClaimsRereadPass: %v", err)
+	}
+
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&msAfter)
+
+	var heapDelta int64
+	if msAfter.HeapAlloc > msBefore.HeapAlloc {
+		heapDelta = int64(msAfter.HeapAlloc - msBefore.HeapAlloc)
+	}
+	indexedPairs := 0
+	for _, set := range pass.idx.byUnit {
+		indexedPairs += len(set)
+	}
+	t.Logf("daily reread open (total=%d hot=%d hasCold=%v targetDay=%s indexedUnits=%d indexedPairs=%d): elapsed=%s indexHeapDelta=%.1f KiB",
+		totalEntries, len(reopened.S.Entries), reopened.HasColdTier(), targetDay,
+		len(pass.idx.byUnit), indexedPairs, elapsed, float64(heapDelta)/1024)
+	if indexedPairs != expectedTargetEntries {
+		t.Fatalf("indexedPairs=%d want %d", indexedPairs, expectedTargetEntries)
+	}
+	if heapDelta > 4<<20 {
+		t.Fatalf("daily reread index heap delta exceeded 4 MiB: %.2f MiB", float64(heapDelta)/(1<<20))
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("daily reread open round exceeded 5s on synthetic 5,000-entry store: %s", elapsed)
+	}
+	runtime.KeepAlive(pass)
 	pass.Finish()
 }

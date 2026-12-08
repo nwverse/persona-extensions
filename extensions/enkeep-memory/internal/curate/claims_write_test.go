@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
 )
 
@@ -353,5 +354,335 @@ func TestClaimsTrim60KeepsAllUnitsAndNeverDecreasesCount(t *testing.T) {
 	}
 	if ok, why := e.Claims.ReadableFor(e.Evidence); !ok {
 		t.Fatalf("Claims not readable after 60-line trim: %s", why)
+	}
+}
+
+func TestClaimsBirthChannelAboutMeSetsDirectFromRows(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	aboutEntry := &entry.Entry{
+		Facet:         entry.Persona,
+		Grain:         entry.Action,
+		Text:          "prefer ceramic pots over plastic planters for indoor herbs",
+		Domain:        entry.Life,
+		Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Origin:        entry.SelfReport,
+		OriginVersion: "about/1",
+		Flags:         []string{flagDurable},
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcAbout,
+			Ref:          "about/me",
+			Day:          "2026-12-06",
+			N:            1,
+			Seq:          1,
+			Speaker:      "gardener",
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			Quote:        "prefer ceramic pots over plastic planters for indoor herbs",
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
+		}},
+	}
+	id := c.Observe(aboutEntry, "r-about")
+	if id == "" {
+		t.Fatal("Observe on about-me entry returned empty id")
+	}
+	got := c.St.S.Entries[id]
+	if got.Claims == nil || len(got.Claims.G) != 1 {
+		t.Fatalf("expected 1 claim group on about-me entry, got %+v", got.Claims)
+	}
+	g := got.Claims.G[0]
+	if g.K.B != entry.ClaimBornAboutMe {
+		t.Fatalf("expected b=%q, got %q", entry.ClaimBornAboutMe, g.K.B)
+	}
+	if !g.K.D {
+		t.Fatalf("about-me entry with direct self row must set d=true, got %+v", g.K)
+	}
+	if g.K.T == nil || !g.K.T.Lt {
+		t.Fatalf("durable about-me sighting must set t.lt=true, got %+v", g.K.T)
+	}
+	reading := settle.ReadEntryClaims(got, got.Claims, entry.ClaimBornAboutMe, settle.ClaimsContext{ID: id})
+	if len(reading.Groups) != 1 || !reading.Groups[0].Input.TimeUnlimitedStated {
+		t.Fatalf("direct durable about-me group must read as TimeUnlimitedStated=true, got %+v", reading.Groups)
+	}
+}
+
+func TestClaimsForcedRereadFreezesLegacyAndForgetsMarkedUnitDay(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	// Case 1: legacy entry (Claims == nil) holding U@D plus an earlier day U2@D2.
+	text1 := "cover tender lettuce beds before frost"
+	id1 := EntryID(entry.Interaction, entry.Action, text1, "")
+	c.St.S.Entries[id1] = &entry.Entry{
+		ID:            id1,
+		Facet:         entry.Interaction,
+		Grain:         entry.Action,
+		Text:          text1,
+		Domain:        entry.Life,
+		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}},
+		First:         "2026-12-01",
+		Last:          "2026-12-06",
+		Count:         2,
+		Status:        entry.Stable,
+		Origin:        entry.Behavior,
+		OriginVersion: "daily/20@rules/5",
+		Updated:       "2026-12-06T08:00:00Z",
+		Evidence: []entry.Evidence{
+			{
+				Source:       entry.SrcChat,
+				Ref:          "chats/garden-prev",
+				Day:          "2026-12-01",
+				N:            1,
+				Who:          entry.WhoSelf,
+				Role:         "user",
+				SessionClass: entry.SessionDirectHuman,
+				Space:        "greenhouse",
+			},
+			{
+				Source:       entry.SrcChat,
+				Ref:          "chats/garden-rerun",
+				Day:          "2026-12-06",
+				N:            2,
+				Who:          entry.WhoSelf,
+				Role:         "user",
+				SessionClass: entry.SessionDirectHuman,
+				Space:        "greenhouse",
+			},
+		},
+	}
+
+	// Case 2: legacy entry (Claims == nil) holding ONLY U@D with Count=1 (Tr=0).
+	text2 := "rinse terracotta saucers weekly"
+	id2 := EntryID(entry.Interaction, entry.Action, text2, "")
+	c.St.S.Entries[id2] = &entry.Entry{
+		ID:            id2,
+		Facet:         entry.Interaction,
+		Grain:         entry.Action,
+		Text:          text2,
+		Domain:        entry.Life,
+		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}},
+		First:         "2026-12-06",
+		Last:          "2026-12-06",
+		Count:         1,
+		Status:        entry.Stable,
+		Origin:        entry.Behavior,
+		OriginVersion: "daily/20@rules/5",
+		Updated:       "2026-12-06T08:00:00Z",
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcChat,
+			Ref:          "chats/garden-rerun",
+			Day:          "2026-12-06",
+			N:            3,
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			SessionClass: entry.SessionDirectHuman,
+			Space:        "greenhouse",
+		}},
+	}
+
+	c.St.S.ForceReruns = []string{"2026-12-06"}
+	c.beginDailyClaimsReread("2026-12-06", "daily/21", "rules/5", "daily-force-1")
+	c.forgetClaimsForUnitDayOnce("chats/garden-rerun", "2026-12-06")
+
+	// Re-observe both entries from chats/garden-rerun@2026-12-06 under changed scope Bakehouse.
+	newScope := []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}
+	c.Observe(synthGardenObsEntry(text1, "chats/garden-rerun", "2026-12-06", newScope, false, nil), "daily-force-1")
+	c.Observe(synthGardenObsEntry(text2, "chats/garden-rerun", "2026-12-06", newScope, false, nil), "daily-force-1")
+	c.finishClaimsReread()
+
+	got1 := c.St.S.Entries[id1]
+	if ok, why := got1.Claims.ReadableFor(got1.Evidence); !ok {
+		t.Fatalf("case 1 Claims not readable: %s", why)
+	}
+	if len(got1.Claims.G) != 2 {
+		t.Fatalf("case 1 expected 2 groups (degraded legacy + new Bakehouse), got %+v", got1.Claims.G)
+	}
+	rerunGroupCount := 0
+	var sawLegacyDegraded bool
+	for _, g := range got1.Claims.G {
+		hasRerun := false
+		for _, u := range g.U {
+			if u.R == "chats/garden-rerun" {
+				hasRerun = true
+			}
+		}
+		if g.K.Ss == entry.ClaimLegacy {
+			if !g.Dg {
+				t.Fatalf("case 1 legacy group must be marked dg=true, got %+v", g)
+			}
+			if hasRerun {
+				t.Fatalf("case 1 legacy group must not retain forgotten U@D: %+v", g)
+			}
+			sawLegacyDegraded = true
+		} else if hasRerun {
+			rerunGroupCount++
+			if len(g.K.Sc) != 1 || g.K.Sc[0].N != "bakehouse" {
+				t.Fatalf("case 1 new group expected bakehouse scope, got %+v", g.K)
+			}
+		}
+	}
+	if !sawLegacyDegraded || rerunGroupCount != 1 {
+		t.Fatalf("case 1 unexpected groups: sawLegacyDegraded=%v rerunGroupCount=%d groups=%+v", sawLegacyDegraded, rerunGroupCount, got1.Claims.G)
+	}
+
+	got2 := c.St.S.Entries[id2]
+	if ok, why := got2.Claims.ReadableFor(got2.Evidence); !ok {
+		t.Fatalf("case 2 Claims not readable: %s", why)
+	}
+	if len(got2.Claims.G) != 1 || got2.Claims.G[0].K.Ss == entry.ClaimLegacy || got2.Claims.G[0].K.Sc[0].N != "bakehouse" {
+		t.Fatalf("case 2 expected only new Bakehouse group (empty legacy group dropped), got %+v", got2.Claims.G)
+	}
+}
+
+func TestClaimsNonUnitSightingSyncsSeenAndReplaysIdentically(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "ReadingRoom"}}
+	id := c.Observe(synthGardenObsEntry("dust wooden bookshelves on Sundays", "chats/library-1", "2026-12-01", sc, false, nil), "r1")
+	if id == "" {
+		t.Fatal("initial Observe failed")
+	}
+
+	// Sighting with empty Ref cannot enter the unit layer, yet mutates Evidence.
+	noRef := &entry.Entry{
+		Facet:  entry.Interaction,
+		Grain:  entry.Action,
+		Text:   "dust wooden bookshelves on Sundays",
+		Scopes: sc,
+		Origin: entry.Behavior,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcChat,
+			Ref:    "",
+			Day:    "2026-12-02",
+			N:      1,
+			Who:    entry.WhoSelf,
+			Role:   "user",
+			Quote:  "dust wooden bookshelves on Sundays",
+		}},
+	}
+	c.Observe(noRef, "r2")
+
+	// Sighting with month-only Day also cannot enter the unit layer.
+	monthOnly := &entry.Entry{
+		Facet:  entry.Interaction,
+		Grain:  entry.Action,
+		Text:   "dust wooden bookshelves on Sundays",
+		Scopes: sc,
+		Origin: entry.Behavior,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcChat,
+			Ref:    "chats/library-month",
+			Day:    "2026-12",
+			N:      2,
+			Who:    entry.WhoSelf,
+			Role:   "user",
+			Quote:  "dust wooden bookshelves on Sundays",
+		}},
+	}
+	c.Observe(monthOnly, "r3")
+
+	got := c.St.S.Entries[id]
+	if ok, why := got.Claims.ReadableFor(got.Evidence); !ok {
+		t.Fatalf("Claims must stay readable after non-unit evidence rows: %s", why)
+	}
+	if len(got.Claims.G) != 1 || got.Claims.G[0].Sightings() != 1 {
+		t.Fatalf("non-unit rows must not create unit entries, got %+v", got.Claims.G)
+	}
+
+	evs, err := c.St.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := ReplayEntries(evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertClaimsByteEqual(t, "non-unit sighting replay", replayed[id].Claims, got.Claims)
+	if ok, why := replayed[id].Claims.ReadableFor(replayed[id].Evidence); !ok {
+		t.Fatalf("replayed Claims not readable after non-unit sighting: %s", why)
+	}
+
+	// Overlay path with a non-unit sighting must also resync Seen.
+	overlayEntry := got.Clone()
+	overlayEntry.Claims = nil
+	overlayEntry.Evidence = []entry.Evidence{{
+		Source: entry.SrcChat,
+		Ref:    "",
+		Day:    "2026-12-03",
+		N:      5,
+		Who:    entry.WhoSelf,
+		Role:   "user",
+	}}
+	snap := &store.LiveDeltaSnapshot{
+		Gen:    1,
+		MaxSeq: 1,
+		Events: []store.LiveDeltaEvent{{
+			Seq:     1,
+			EventID: "ld-nonunit-1",
+			Kind:    store.LiveDeltaFastObserve,
+			At:      "2026-12-03T10:00:00Z",
+			Day:     "2026-12-03",
+			Entry:   overlayEntry,
+		}},
+	}
+	overlaid, _, _ := store.ApplyLiveDeltaOverlay(&store.State{
+		Entries: map[string]*entry.Entry{id: got.Clone()},
+	}, snap)
+	ovGot := overlaid.Entries[id]
+	if ok, why := ovGot.Claims.ReadableFor(ovGot.Evidence); !ok {
+		t.Fatalf("overlay Claims not readable after non-unit sighting: %s", why)
+	}
+}
+
+func TestClaimsManualRetirementsNeverAcceptSightings(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+
+	// 1. Hypothesis rejected via rejectHighLeverage (Status=Retired, ValidTo="").
+	hypID := c.Observe(synthGardenObsEntry("prune lavender stems in late autumn", "chats/garden-h1", "2026-11-01", sc, false, nil), "r1")
+	hyp := c.St.S.Entries[hypID]
+	hyp.Status = entry.Candidate
+	chRaw, _ := json.Marshal(Change{EntryID: hypID})
+	c.rejectHighLeverage(&store.Proposal{ID: "P-hyp", Kind: "guardrail_new", Change: chRaw})
+	if c.St.S.Entries[hypID].Status != entry.Retired || c.St.S.Entries[hypID].ValidTo != "" {
+		t.Fatalf("expected hypothesis retired without ValidTo, got status=%s validTo=%q", c.St.S.Entries[hypID].Status, c.St.S.Entries[hypID].ValidTo)
+	}
+	if isExpiredRetired(c.St.S.Entries[hypID]) {
+		t.Fatal("manually rejected hypothesis must not match isExpiredRetired")
+	}
+	beforeHyp, _ := json.Marshal(c.St.S.Entries[hypID].Claims)
+	if got := c.Observe(synthGardenObsEntry("prune lavender stems in late autumn", "chats/garden-h2", "2026-12-06", sc, false, nil), "r2"); got != "" {
+		t.Fatalf("rejected hypothesis must return \"\", got %q", got)
+	}
+	afterHyp, _ := json.Marshal(c.St.S.Entries[hypID].Claims)
+	if string(beforeHyp) != string(afterHyp) {
+		t.Fatal("rejected hypothesis must not accept new claims")
+	}
+
+	// 2. W0 transitional seed retirement (Status=Retired, ValidTo set, flagSettleV2W0Retired).
+	w0ID := c.Observe(synthGardenObsEntry("store bulb crates in cool cellar", "chats/garden-w0", "2026-11-01", sc, false, nil), "r3")
+	w0 := c.St.S.Entries[w0ID]
+	w0.Status = entry.Retired
+	w0.ValidTo = "2026-12-01"
+	w0.Flags = append(w0.Flags, flagSettleV2W0Retired)
+	if isExpiredRetired(w0) {
+		t.Fatal("W0 transitional seed retirement must not match isExpiredRetired")
+	}
+	beforeW0, _ := json.Marshal(w0.Claims)
+	if got := c.Observe(synthGardenObsEntry("store bulb crates in cool cellar", "chats/garden-w0-2", "2026-12-06", sc, false, nil), "r4"); got != "" {
+		t.Fatalf("W0 retired entry must return \"\", got %q", got)
+	}
+	afterW0, _ := json.Marshal(c.St.S.Entries[w0ID].Claims)
+	if string(beforeW0) != string(afterW0) {
+		t.Fatal("W0 retired entry must not accept new claims")
 	}
 }

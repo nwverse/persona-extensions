@@ -30,6 +30,7 @@ type PurgeReport struct {
 	TrimmedMixedClaims   int      `json:"trimmed_mixed_claims,omitempty"`
 	PurgedIDs            []string `json:"purged_ids"`
 	TrimmedMixedIDs      []string `json:"trimmed_mixed_ids,omitempty"`
+	FrozenMixedIDs       []string `json:"frozen_mixed_ids,omitempty"`
 
 	// Preserved artifacts (not deleted by design).
 	PreservedRawMonths []string `json:"preserved_raw_months,omitempty"`
@@ -100,16 +101,29 @@ func PurgeHistoryEraEntries(entries map[string]*entry.Entry) PurgeReport {
 		}
 		if hasAnyHistoryEvidence(e) || hasAnyHistoryClaims(e) {
 			rep.KeptMixed++
+			frozeLegacy := false
+			if e.Claims == nil {
+				// Freeze pre-claims mixed entries BEFORE stripping history rows
+				// so a birth-channel host that absorbed a history-era behavior
+				// row cannot later freeze with only birth rows left and widen.
+				if lc, err := entry.LegacyClaims(e, entry.ClaimBirthChannel(e)); err == nil {
+					e.Claims = lc
+					frozeLegacy = true
+					rep.FrozenMixedIDs = append(rep.FrozenMixedIDs, id)
+				}
+			}
 			beforeEv := len(e.Evidence)
 			e.Evidence = slices.DeleteFunc(e.Evidence, func(ev entry.Evidence) bool {
 				return ev.Era == entry.EraHistory
 			})
 			evRemoved := beforeEv - len(e.Evidence)
 			rep.TrimmedMixedEvidence += evRemoved
-			claimsChanged := false
+			claimsChanged := frozeLegacy
 			if e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
 				if changed, err := e.Claims.ForgetEra(entry.EraHistory); err == nil && changed {
 					claimsChanged = true
+					rep.TrimmedMixedClaims++
+				} else if frozeLegacy {
 					rep.TrimmedMixedClaims++
 				}
 				if evRemoved > 0 || claimsChanged {
@@ -123,6 +137,7 @@ func PurgeHistoryEraEntries(entries map[string]*entry.Entry) PurgeReport {
 	}
 	sort.Strings(rep.PurgedIDs)
 	sort.Strings(rep.TrimmedMixedIDs)
+	sort.Strings(rep.FrozenMixedIDs)
 	for _, id := range rep.PurgedIDs {
 		delete(entries, id)
 	}

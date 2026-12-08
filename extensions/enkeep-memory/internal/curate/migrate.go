@@ -138,7 +138,7 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 			var claimsBase *entry.Claims
 			var claimsSkip bool
 			if old.Claims != nil {
-				claimsBase, _, claimsSkip = prepareHostClaimsForMutation(old)
+				claimsBase, _, claimsSkip = prepareHostClaimsForMutation(old, c.claimsReread)
 			}
 			prevCount := old.Count
 			mergeSighting(old, e, e.First)
