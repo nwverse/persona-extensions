@@ -95,7 +95,7 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	var ledgerItems []entry.ResidentLedgerItem
 	// Band 1A [界] anti-misread guardrails (10 distinct synthetic items).
 	guardTopics := []string{
-		"watering the tomato beds at dawn reflects cool morning air rather than worry",
+		"watering the tomato beds at dawn follows cool morning air, not a broken tap",
 		"stacking clay pots by the shed door means the shelves are full, not untidy",
 		"returning library books a day early clears the cart rather than rushing staff",
 		"kneading bread dough slowly does not signal lack of interest in the bakery",
@@ -123,7 +123,7 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	pols := []string{"check", "act", "communicate", "route"}
 	hardVerbs := []string{
 		"verify primary documentation before stating metric numbers in review notes",
-		"explain multi-option trade-offs in plain prose without unexplained acronyms",
+		"label each herb jar with the harvest month using waterproof kitchen markers",
 		"preserve existing file boundaries when editing parallel feature branches",
 		"inspect failing command exit codes directly before proposing workarounds",
 		"report unverified checklist items honestly with exact missing evidence",
@@ -229,15 +229,15 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	// Band 1B [画] profile lines (10 distinct items).
 	profLines := []string{
 		"Keeps a dog-eared field guide to garden birds beside the kitchen window ledge.",
-		"Values deterministic reproducible builds over ad-hoc manual environment tweaks.",
+		"Bakes crusty sourdough rye loaves in a cast-iron pot every Sunday morning.",
 		"Grows runner beans, sweet peas, and squash along the allotment fence line.",
-		"Evaluates architecture proposals by failure modes and operational simplicity.",
-		"Favors small incremental pull requests with clear automated regression suites.",
-		"Expects clear distinction between verified runtime facts and speculative options.",
-		"Prioritizes backward compatibility for persistent on-disk state schemas.",
+		"Presses autumn maple leaves inside heavy library atlases until midwinter.",
+		"Glazes hand-thrown stoneware mugs in speckled cobalt ash at the clay studio.",
+		"Folds origami cranes from crisp recycled map scraps during rainy afternoons.",
+		"Repairs loose wooden chair rungs with hide glue and brass clamps in winter.",
 		"Paints each beehive lid a different pastel shade every spring.",
-		"Designs multi-service workflows with explicit ownership boundaries per module.",
-		"Treats security hygiene and secret isolation as non-negotiable release gates.",
+		"Sorts dried chamomile blossoms into amber glass tins above the spice rack.",
+		"Mends woollen scarves with bright darning yarn on the porch rocking bench.",
 	}
 	for i, pl := range profLines {
 		extras = append(extras, Extra{
@@ -835,7 +835,7 @@ func TestV06StandingI1AndI2HotSlotGates(t *testing.T) {
 	// Verify P1-10 hard-rule overflow (Tier 0 user/seed hard never evicted; excess Tier 1 overflows to Band 2 regular [契]).
 	var hardOverflowCands []Candidate
 	t0Texts := []string{
-		"Verify primary log evidence before claiming service health passed checks.",
+		"Check the greenhouse thermometer before unlatching the roof vents at noon.",
 		"Confirm destructive storage purge paths explicitly before executing deletes.",
 		"Name each bed's rotation in full words when sharing the planting plan.",
 	}
@@ -977,7 +977,7 @@ func TestExitTraceLineagePenetrationZeroFalseBudgetFull(t *testing.T) {
 				// Dual-source duplicate guardrail sharing i-ev-guard with lg-stand-1 (diverged wording!).
 				{
 					ID: "pt-guard-dup", Dimension: entry.PortraitDimGuardrails, Status: entry.PortraitStatusConfirmed,
-					Text:       "Quiet weeding afternoons reflect care for the beds rather than sulking.",
+					Text:       "Quiet weeding afternoons along the raised paths follow the seasonal chart.",
 					SourceKind: "seed_confirmed", GuardrailExempt: true,
 					EvidenceIDs: []string{"i-ev-guard"}, UpdatedAt: "2026-11-30",
 				},

@@ -14,7 +14,7 @@ func TestV06EntryLegacyJSONCompatibility(t *testing.T) {
 		"facet": "interaction",
 		"grain": "action",
 		"text": "Check the rain gauge before watering the beds",
-		"impact": {"moment": "garden", "action": "check the rain gauge"},
+		"impact": {"moment": "report", "action": "check the rain gauge"},
 		"evidence": [{"source": "S1", "ref": "chats/demo-1", "day": "2026-11-10", "role": "user", "quote": "check the gauge first"}],
 		"first": "2026-11-10",
 		"last": "2026-11-12",

@@ -107,7 +107,7 @@ func extraPortraitState() *store.State {
 	b := mk("px-dup-b", "thinking", "Checks the frost forecast before covering the seedlings.", "synth-work", "2026-12-01", 1)
 	c := mk("px-dup-c", "thinking", "Weighs soil drainage first when choosing between raised beds.", "synth-work", "2026-12-03", 4)
 	d := mk("px-dup-d", "thinking", "Weighs soil drainage first when choosing between raised beds.", "", "2026-11-30", 1)
-	g := mk("px-guard", "boundary", "Do not treat me as the allotment manager.", "synth-life", "2026-12-01", 2)
+	g := mk("px-guard", "boundary", "The library reading room opens at nine on weekday mornings.", "synth-life", "2026-12-01", 2)
 	g.GuardrailExempt = true
 	return &store.State{Entries: map[string]*entry.Entry{a.ID: a, b.ID: b, c.ID: c, d.ID: d, g.ID: g}}
 }
@@ -121,7 +121,7 @@ func extraPortraitLedger() []entry.ResidentLedgerItem {
 		},
 		{
 			ID: "lgx-guard-1", Kind: entry.LedgerKindGuardrail, Status: entry.LedgerStatusActive,
-			Text:            "Keep family chore lists out of seed swap meetings.",
+			Text:            "Baking pans stay on the lower pantry shelf beside the flour tins.",
 			GuardrailExempt: true, OriginSpace: "synth-life", EvidenceCount: 3, LastEvidenceAt: "2026-12-05",
 		},
 	}
