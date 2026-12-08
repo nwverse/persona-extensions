@@ -302,8 +302,8 @@ func TestEndToEndBuildExtrasToPageUnifiedLine(t *testing.T) {
 			Choice:    "修剪果枝前先用酒精擦拭剪刀",
 			Situation: "晴天巡检花房时",
 			Exception: "暴雨天暂停外棚作业",
-			Count:     2,
-			First:     "2026-11-01",
+			Count:     1,
+			First:     "2026-11-18",
 			Last:      "2026-11-18",
 			Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Evidence: []entry.Evidence{{
@@ -621,10 +621,10 @@ func TestEndToEndBuildExtrasToPageUnifiedLine(t *testing.T) {
 				teaStandText = e.Text
 			}
 		} else {
-			if strings.Contains(e.Text, "烤盘清洗后擦干水渍再归位") {
+			if strings.HasPrefix(e.ID, "ov:") && strings.Contains(e.Text, "烤盘清洗后擦干水渍再归位") {
 				bakeryRecallText = e.Text
 			}
-			if strings.HasPrefix(e.ID, "portrait:") && strings.Contains(e.Text, "茶叶罐开封后当日标明开封日期") {
+			if e.ID == "portrait:values_beliefs" && strings.Contains(e.Text, "茶叶罐开封后当日标明开封日期") {
 				teaRecallText = e.Text
 			}
 		}
