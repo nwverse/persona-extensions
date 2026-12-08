@@ -279,6 +279,10 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if m != nil && !modelDown && c.Workers > 1 {
 		m = c.prefetchWithLexicon(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon)
 	}
+	if !dry {
+		c.beginDailyClaimsReread(day, schema.DailyPrompt, schema.Ruleset, run.ID)
+		defer c.releaseClaimsReread()
+	}
 	for _, d := range admitted {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -363,6 +367,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	// never overlaps with Stage 3 streaming consolidation or re-tiering (PR-X1b).
 	dropItems()
 	dropDone()
+	if !dry {
+		c.finishClaimsReread()
+	}
 	if c.St.HasColdTier() && !c.St.ColdLoaded() {
 		runtime.GC()
 	}
@@ -932,6 +939,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 	}
 	var hints dailyLedgerHints
 	_ = json.Unmarshal([]byte(text), &hints)
+	c.forgetClaimsForUnitDayOnce(u.Ref, u.Day)
 
 	standaloneRec := false
 	if recTrack == nil && isRecordingUnit(u) {

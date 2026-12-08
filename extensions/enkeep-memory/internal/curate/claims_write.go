@@ -1,0 +1,498 @@
+package curate
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+// isExpiredRetired reports whether e is retired strictly due to valid-time
+// expiry (not deleted, not marked wrong, not merged away, and carrying a
+// valid-time end bound via ValidTo or Vt.T).
+func isExpiredRetired(e *entry.Entry) bool {
+	if e == nil || e.Deleted || markedWrong(e) || e.MergedInto != "" {
+		return false
+	}
+	if e.Status != entry.Retired && strings.TrimSpace(e.ValidTo) == "" {
+		return false
+	}
+	return strings.TrimSpace(e.ValidTo) != "" || (e.Vt != nil && strings.TrimSpace(e.Vt.T) != "")
+}
+
+// claimScopeStatus returns the scope statement status for a fresh sighting e.
+func claimScopeStatus(e *entry.Entry) string {
+	if e == nil || !hasGlobalScope(e.Scopes) {
+		return entry.ClaimStated
+	}
+	if e.ScopeDefaulted {
+		return entry.ClaimDefaulted
+	}
+	if (e.Origin == "" || e.Origin == entry.Behavior) &&
+		strings.HasPrefix(strings.TrimSpace(e.OriginVersion), "daily/") &&
+		!originVersionDailyAtLeast(e.OriginVersion, 21) {
+		return entry.ClaimPre21
+	}
+	return entry.ClaimStated
+}
+
+func claimTimeFromEntry(e *entry.Entry, durable bool) *entry.ClaimTime {
+	if e == nil {
+		return nil
+	}
+	var t entry.ClaimTime
+	if e.Vt != nil {
+		t.F = strings.TrimSpace(e.Vt.F)
+		t.U = strings.TrimSpace(e.Vt.T)
+	} else {
+		t.F = strings.TrimSpace(e.ValidFrom)
+		t.U = strings.TrimSpace(e.ValidTo)
+	}
+	if e.Leverage != nil {
+		t.H = strings.TrimSpace(e.Leverage.Horizon)
+	}
+	t.Lt = durable
+	if t == (entry.ClaimTime{}) {
+		return nil
+	}
+	return &t
+}
+
+type claimEvidenceBucket struct {
+	ref string
+	day string
+	evs []entry.Evidence
+}
+
+// groupEvidenceForClaims groups valid (ref, calendar day) evidence rows in
+// deterministic sorted order. Rows missing ref or a valid calendar day are
+// skipped because they cannot be keyed in the unit layer.
+func groupEvidenceForClaims(ev []entry.Evidence) []claimEvidenceBucket {
+	if len(ev) == 0 {
+		return nil
+	}
+	byKey := map[string]*claimEvidenceBucket{}
+	var order []string
+	for _, row := range ev {
+		ref := strings.TrimSpace(row.Ref)
+		day := claimRereadDay(row.Day)
+		if ref == "" || !claimRereadValidDay(day) {
+			continue
+		}
+		key := ref + "\x00" + day
+		b := byKey[key]
+		if b == nil {
+			b = &claimEvidenceBucket{ref: ref, day: day}
+			byKey[key] = b
+			order = append(order, key)
+		}
+		b.evs = append(b.evs, row)
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	sort.Strings(order)
+	out := make([]claimEvidenceBucket, 0, len(order))
+	for _, k := range order {
+		out = append(out, *byKey[k])
+	}
+	return out
+}
+
+// buildClaimObservations converts an incoming sighting entry into one or more
+// ClaimObs records (one per distinct (unit, calendar day) bucket in e.Evidence).
+// It inspects e's own per-sighting fields (including per-sighting durable flag
+// in e.Flags for t.lt) BEFORE 60-line evidence trimming. If any key field is
+// outside its domain (ErrClaimKeyDomain), rejected=true is returned and no
+// observation is emitted.
+func buildClaimObservations(e *entry.Entry) (obs []entry.ClaimObs, rejected bool) {
+	if e == nil {
+		return nil, false
+	}
+	buckets := groupEvidenceForClaims(e.Evidence)
+	if len(buckets) == 0 {
+		return nil, false
+	}
+	ss := claimScopeStatus(e)
+	born := entry.ClaimBirthChannel(e)
+	durable := entry.IsDurableEntry(e)
+
+	base := entry.ClaimKey{
+		Ss: ss,
+		T:  claimTimeFromEntry(e, durable),
+	}
+	for _, sc := range e.Scopes {
+		base.Sc = append(base.Sc, entry.ClaimScope{K: sc.Kind, N: sc.Name})
+	}
+	if e.Leverage != nil {
+		base.R = e.Leverage.Reach
+	}
+
+	out := make([]entry.ClaimObs, 0, len(buckets))
+	for _, b := range buckets {
+		raw := base
+		if born != "" && entry.ClaimBornRowsOnly(born, b.evs) {
+			raw.B = born
+			raw.D = false
+		} else {
+			raw.B = ""
+			raw.D = slices.ContainsFunc(b.evs, evidenceIsDirectUser)
+		}
+		rows := make([]entry.ClaimCoord, 0, len(b.evs))
+		chg := false
+		for _, ev := range b.evs {
+			if ev.Chg {
+				chg = true
+			}
+			rows = append(rows, entry.ClaimCoord{
+				S:   ev.Source,
+				Sp:  ev.Space,
+				Ws:  ev.Workspace,
+				Cls: string(ev.SessionClass),
+				Au:  string(ev.Authority),
+				Ro:  ev.Role,
+				Era: ev.Era,
+			})
+		}
+		o, err := entry.NewClaimObs(raw, e.Situation, e.Exception, b.ref, b.day, chg, rows)
+		if err != nil {
+			if errors.Is(err, entry.ErrClaimKeyDomain) {
+				return nil, true
+			}
+			continue
+		}
+		out = append(out, o)
+	}
+	return out, false
+}
+
+// initNewEntryClaims populates e.Claims for a newly created entry carrying
+// evidence rows. Entries without evidence (e.g. member-only classes or
+// unconfirmed hypothesis seeds) keep Claims=nil.
+func initNewEntryClaims(e *entry.Entry) {
+	if e == nil || len(e.Evidence) == 0 {
+		return
+	}
+	if e.Claims != nil {
+		if e.Claims.V < 1 || e.Claims.V > entry.ClaimsVersion {
+			return
+		}
+		e.Claims.SetSeen(e.Evidence)
+		return
+	}
+	obsList, rejected := buildClaimObservations(e)
+	if rejected {
+		c := entry.NewClaims()
+		c.Reject()
+		e.Claims = c
+		return
+	}
+	if len(obsList) == 0 {
+		return
+	}
+	c := entry.NewClaims()
+	for _, obs := range obsList {
+		_, _ = c.Observe(obs)
+	}
+	c.SetSeen(e.Evidence)
+	e.Claims = c
+}
+
+// prepareHostClaimsForMutation captures or freezes old's pre-mutation Claims
+// BEFORE old.Evidence, old.Scopes, or old.Count are modified.
+// skip=true means old holds an unknown future version and must never be rewritten.
+func prepareHostClaimsForMutation(old *entry.Entry) (base *entry.Claims, froze bool, skip bool) {
+	if old == nil {
+		return nil, false, true
+	}
+	if old.Claims != nil {
+		if old.Claims.V < 1 || old.Claims.V > entry.ClaimsVersion {
+			return nil, false, true
+		}
+		return old.Claims, false, false
+	}
+	lc, err := entry.LegacyClaims(old, entry.ClaimBirthChannel(old))
+	if err != nil {
+		return nil, false, false
+	}
+	return lc, true, false
+}
+
+// finishSightingClaims applies incoming's sighting(s) onto base AFTER
+// old.Evidence has been updated/trimmed, updates Seen, installs old.Claims,
+// and returns the EventPatch payload (either incremental cl_obs or full cl_set).
+func finishSightingClaims(old, incoming *entry.Entry, base *entry.Claims, froze bool) (clObs []entry.ClaimObs, clSet *entry.Claims) {
+	if old == nil || incoming == nil {
+		return nil, nil
+	}
+	if incoming.Claims != nil {
+		if incoming.Claims.V < 1 || incoming.Claims.V > entry.ClaimsVersion {
+			return nil, nil
+		}
+		if base == nil {
+			return nil, nil
+		}
+		merged, err := entry.MergeClaims(base, incoming.Claims)
+		if err != nil {
+			return nil, nil
+		}
+		merged.SetSeen(old.Evidence)
+		old.Claims = merged
+		return nil, old.Claims.Clone()
+	}
+
+	obsList, rejected := buildClaimObservations(incoming)
+	if rejected {
+		if base == nil {
+			base = entry.NewClaims()
+		}
+		base.Reject()
+		old.Claims = base
+		return nil, old.Claims.Clone()
+	}
+	if len(obsList) == 0 {
+		return nil, nil
+	}
+	if base == nil {
+		return nil, nil
+	}
+	patches := make([]entry.ClaimObs, 0, len(obsList))
+	for _, obs := range obsList {
+		p, err := base.Observe(obs)
+		if err != nil {
+			continue
+		}
+		patches = append(patches, p)
+	}
+	base.SetSeen(old.Evidence)
+	old.Claims = base
+	if froze {
+		return nil, old.Claims.Clone()
+	}
+	return patches, nil
+}
+
+// mergeClaimsForEntryMerge unions from's Claims into into's pre-captured base
+// during Curator.Merge. Member-only classes with neither Claims nor Evidence
+// remain Claims=nil.
+func mergeClaimsForEntryMerge(into, from *entry.Entry, intoBase *entry.Claims, intoFroze, intoSkip bool) *entry.Claims {
+	if into == nil || from == nil || intoSkip {
+		return nil
+	}
+	if from.Claims != nil && (from.Claims.V < 1 || from.Claims.V > entry.ClaimsVersion) {
+		return nil
+	}
+	var fromClaims *entry.Claims
+	if from.Claims != nil {
+		fromClaims = from.Claims
+	} else if len(from.Evidence) > 0 {
+		if lc, err := entry.LegacyClaims(from, entry.ClaimBirthChannel(from)); err == nil {
+			fromClaims = lc
+		}
+	}
+	// If neither side has Claims or own Evidence (e.g. pure member-backed classes), keep Claims=nil.
+	if into.Claims == nil && fromClaims == nil && len(into.Evidence) == 0 && len(from.Evidence) == 0 {
+		return nil
+	}
+	if fromClaims == nil {
+		if into.Claims != nil {
+			into.Claims.SetSeen(into.Evidence)
+			return into.Claims.Clone()
+		}
+		return nil
+	}
+	if intoBase == nil {
+		if len(into.Evidence) == 0 {
+			intoBase = entry.NewClaims()
+		} else {
+			// Legacy freeze of into failed (out-of-domain date); leave Claims nil for legacy fallback.
+			return nil
+		}
+	}
+	merged, err := entry.MergeClaims(intoBase, fromClaims)
+	if err != nil {
+		return nil
+	}
+	merged.SetSeen(into.Evidence)
+	into.Claims = merged
+	return into.Claims.Clone()
+}
+
+// recordExpiredRetiredSighting appends a sighting's evidence and claims group
+// to an expired-retired entry without reviving it (Status, ValidTo, Scopes,
+// Flags, and Leverage remain unchanged).
+func (c *Curator) recordExpiredRetiredSighting(old, incoming *entry.Entry, now, run string) {
+	base, froze, skip := prepareHostClaimsForMutation(old)
+
+	prevEvLen := len(old.Evidence)
+	prevEv := slices.Clone(old.Evidence)
+	prevCount := old.Count
+	lines := map[string]bool{}
+	for _, ev := range old.Evidence {
+		lines[fmt.Sprintf("%s@%s#%d#%d", ev.Ref, ev.Day, ev.N, ev.Seq)] = true
+	}
+	for _, ev := range incoming.Evidence {
+		k := fmt.Sprintf("%s@%s#%d#%d", ev.Ref, ev.Day, ev.N, ev.Seq)
+		if !lines[k] {
+			lines[k] = true
+			old.Evidence = append(old.Evidence, ev)
+		}
+	}
+	old.Evidence = trimEvidence(old.Evidence)
+	old.Count = max(old.Count, len(HistoryFreeOccurrences(old)))
+
+	patch := &entry.EventPatch{}
+	if len(old.Evidence) >= prevEvLen && slices.Equal(old.Evidence[:prevEvLen], prevEv) {
+		if len(old.Evidence) > prevEvLen {
+			patch.EvAdd = slices.Clone(old.Evidence[prevEvLen:])
+		}
+	} else if len(old.Evidence) == 0 {
+		patch.EvClear = true
+	} else {
+		patch.EvSet = slices.Clone(old.Evidence)
+	}
+	if !skip {
+		patch.ClObs, patch.ClSet = finishSightingClaims(old, incoming, base, froze)
+	}
+	if old.Count != prevCount {
+		patch.Count = entry.IntPtr(old.Count)
+	}
+	if patch.IsEmpty() {
+		return
+	}
+	old.Updated = now
+	c.commitPatchAt(entry.EvObserve, old, "", "expired retired sighting", run, now, patch)
+	c.recordObservedForClaimsReread(old.ID, incoming.Evidence)
+}
+
+// curatorClaimsBank adapts Curator's hot+cold entry store to claimsBank for
+// authoritative day re-read passes.
+type curatorClaimsBank struct {
+	c     *Curator
+	runID string
+}
+
+func (b *curatorClaimsBank) RangeClaims(fn func(id string, cl *entry.Claims) error) error {
+	s := b.c.St.S
+	for id, e := range s.Entries {
+		if e != nil && e.Claims != nil {
+			if err := fn(id, e.Claims); err != nil {
+				return err
+			}
+		}
+	}
+	if b.c.St.HasColdTier() && !b.c.St.ColdLoaded() {
+		return s.StreamColdEntries(false, func(e *entry.Entry) error {
+			if e == nil || e.Claims == nil {
+				return nil
+			}
+			if _, inHot := s.Entries[e.ID]; inHot {
+				return nil
+			}
+			return fn(e.ID, e.Claims)
+		})
+	}
+	return nil
+}
+
+func (b *curatorClaimsBank) LoadClaims(id string) (*entry.Claims, error) {
+	s := b.c.St.S
+	if s.Entries[id] == nil && b.c.St.HasColdTier() && !b.c.St.ColdLoaded() {
+		if _, err := b.c.St.FaultInBatch(map[string]bool{id: true}); err != nil {
+			return nil, err
+		}
+		if e := s.Entries[id]; e != nil {
+			store.InternEntry(e)
+		}
+	}
+	if s.Entries[id] == nil {
+		return nil, nil
+	}
+	e := b.c.mutateEntry(id)
+	if e == nil {
+		return nil, nil
+	}
+	return e.Claims, nil
+}
+
+func (b *curatorClaimsBank) AfterForget(id, unit, day string, cl *entry.Claims) error {
+	e := b.c.St.S.Entries[id]
+	if e == nil {
+		return nil
+	}
+	cl.SetSeen(e.Evidence)
+	b.c.commitPatch(entry.EvObserve, e, "", "claims reread forget", b.runID, &entry.EventPatch{
+		ClForget:    []entry.ClaimForget{{R: unit, Day: day}},
+		KeepUpdated: true,
+	})
+	return nil
+}
+
+func (c *Curator) beginDailyClaimsReread(day, prompt, ruleset, runID string) {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return
+	}
+	forced := slices.Contains(c.St.S.ForceReruns, day)
+	roundKey := claimsDailyRoundKey(day, prompt, ruleset, forced)
+	pass, err := newClaimsRereadPass(c.St.S, roundKey, day, &curatorClaimsBank{c: c, runID: runID})
+	if err != nil {
+		c.logf("claims reread init (%s): %v", day, err)
+		return
+	}
+	c.claimsReread = pass
+}
+
+func (c *Curator) beginRevalidateClaimsReread(ruleset, runID string) {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return
+	}
+	roundKey := claimsRevalidateRoundKey(ruleset)
+	pass, err := newClaimsRereadPass(c.St.S, roundKey, "", &curatorClaimsBank{c: c, runID: runID})
+	if err != nil {
+		c.logf("claims reread init (revalidate): %v", err)
+		return
+	}
+	c.claimsReread = pass
+}
+
+func (c *Curator) forgetClaimsForUnitDayOnce(unit, day string) {
+	if c == nil || c.claimsReread == nil {
+		return
+	}
+	if _, _, err := c.claimsReread.ForgetUnitDayOnce(unit, day); err != nil {
+		c.logf("claims reread forget (%s, %s): %v", unit, day, err)
+	}
+}
+
+func (c *Curator) recordObservedForClaimsReread(id string, ev []entry.Evidence) {
+	if c == nil || c.claimsReread == nil || id == "" {
+		return
+	}
+	for _, row := range ev {
+		if ref := strings.TrimSpace(row.Ref); ref != "" {
+			if day := claimRereadDay(row.Day); claimRereadValidDay(day) {
+				c.claimsReread.RecordObserved(id, ref, day)
+			}
+		}
+	}
+}
+
+func (c *Curator) finishClaimsReread() {
+	if c == nil || c.claimsReread == nil {
+		return
+	}
+	c.claimsReread.Finish()
+	c.claimsReread = nil
+}
+
+func (c *Curator) releaseClaimsReread() {
+	if c == nil || c.claimsReread == nil {
+		return
+	}
+	c.claimsReread.Release()
+	c.claimsReread = nil
+}

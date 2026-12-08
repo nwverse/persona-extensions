@@ -1,0 +1,357 @@
+package curate
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
+)
+
+func synthGardenObsEntry(text, ref, day string, scopes []entry.Scope, durable bool, vt *entry.ValidTime) *entry.Entry {
+	var flags []string
+	if durable {
+		flags = []string{flagDurable}
+	}
+	return &entry.Entry{
+		Facet:         entry.Interaction,
+		Grain:         entry.Action,
+		Text:          text,
+		Domain:        entry.Life,
+		Scopes:        scopes,
+		Vt:            vt,
+		Origin:        entry.Behavior,
+		OriginVersion: "daily/21@rules/5",
+		Flags:         flags,
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcChat,
+			Ref:          ref,
+			Day:          day,
+			N:            1,
+			Seq:          1,
+			Speaker:      "gardener",
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			Quote:        text,
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
+			Workspace:    "garden-ws",
+			Space:        "greenhouse",
+		}},
+	}
+}
+
+func TestClaimsObservePerSightingDurableSplitsGroups(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	id1 := c.Observe(synthGardenObsEntry("close greenhouse vents before frost", "chats/garden-1", "2026-12-01", sc, true, nil), "r1")
+	id2 := c.Observe(synthGardenObsEntry("close greenhouse vents before frost", "chats/garden-2", "2026-12-02", sc, false, nil), "r2")
+	if id1 == "" || id1 != id2 {
+		t.Fatalf("expected merge into same entry, got id1=%q id2=%q", id1, id2)
+	}
+	e := c.St.S.Entries[id1]
+	if e.Claims == nil {
+		t.Fatal("expected Claims populated")
+	}
+	if ok, why := e.Claims.ReadableFor(e.Evidence); !ok {
+		t.Fatalf("Claims not readable: %s", why)
+	}
+	if len(e.Claims.G) != 2 {
+		t.Fatalf("expected 2 distinct groups (durable vs non-durable), got %d: %+v", len(e.Claims.G), e.Claims.G)
+	}
+	var sawLtTrue, sawLtFalse bool
+	for _, g := range e.Claims.G {
+		if g.K.T != nil && g.K.T.Lt {
+			sawLtTrue = true
+		} else {
+			sawLtFalse = true
+		}
+	}
+	if !sawLtTrue || !sawLtFalse {
+		t.Fatalf("expected one group with t.lt=true and one without, got %+v", e.Claims.G)
+	}
+
+	// Event replay must reproduce Claims byte-for-byte.
+	evs, err := c.St.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := ReplayEntries(evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertClaimsByteEqual(t, "durable split replay", replayed[id1].Claims, e.Claims)
+}
+
+func TestClaimsLegacyFreezeDurableFlagStaysConservativeUntilDirectDurableSighting(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	// Seed a legacy entry with durable flag and Claims == nil (pre-claims store).
+	text := "keep potting soil dry over winter"
+	id := EntryID(entry.Interaction, entry.Action, text, "")
+	legacy := &entry.Entry{
+		ID:            id,
+		Facet:         entry.Interaction,
+		Grain:         entry.Action,
+		Text:          text,
+		Domain:        entry.Life,
+		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}},
+		First:         "2026-11-01",
+		Last:          "2026-11-01",
+		Count:         1,
+		Status:        entry.Stable,
+		Origin:        entry.Behavior,
+		OriginVersion: "daily/20@rules/5",
+		Flags:         []string{flagDurable},
+		Updated:       "2026-11-01T08:00:00Z",
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcChat,
+			Ref:          "chats/garden-old",
+			Day:          "2026-11-01",
+			N:            1,
+			Speaker:      "gardener",
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			Quote:        text,
+			SessionClass: entry.SessionDirectHuman,
+			Authority:    entry.AuthDirectSelfStatement,
+			Workspace:    "garden-ws",
+			Space:        "greenhouse",
+		}},
+	}
+	c.St.S.Entries[id] = legacy
+
+	// 1. Verify legacy freeze alone produces a legacy group with t.lt == false and NOT time-unlimited.
+	frozen, err := entry.LegacyClaims(legacy, entry.ClaimBirthChannel(legacy))
+	if err != nil {
+		t.Fatalf("LegacyClaims: %v", err)
+	}
+	if len(frozen.G) != 1 || frozen.G[0].K.Ss != entry.ClaimLegacy || frozen.G[0].K.D {
+		t.Fatalf("unexpected frozen legacy group: %+v", frozen.G)
+	}
+	if frozen.G[0].K.T != nil && frozen.G[0].K.T.Lt {
+		t.Fatalf("legacy frozen group must NOT set t.lt=true from sticky durable flag: %+v", frozen.G[0].K.T)
+	}
+	rFrozen := settle.ReadEntryClaims(legacy, frozen, "", settle.ClaimsContext{ID: id})
+	if len(rFrozen.Groups) != 1 || rFrozen.Groups[0].Input.TimeUnlimitedStated {
+		t.Fatalf("legacy frozen group with durable flag must not read as TimeUnlimitedStated: %+v", rFrozen.Groups)
+	}
+
+	// 2. Subsequent direct durable sighting triggers legacy freeze + adds a new group with t.lt=true and d=true.
+	gotID := c.Observe(synthGardenObsEntry(text, "chats/garden-new", "2026-12-06", []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}, true, nil), "r1")
+	if gotID != id {
+		t.Fatalf("got id=%q want %q", gotID, id)
+	}
+	e := c.St.S.Entries[id]
+	if ok, why := e.Claims.ReadableFor(e.Evidence); !ok {
+		t.Fatalf("Claims not readable after freeze+observe: %s", why)
+	}
+	if len(e.Claims.G) != 2 {
+		t.Fatalf("expected 2 groups (1 legacy + 1 new direct durable), got %d", len(e.Claims.G))
+	}
+	rAfter := settle.ReadEntryClaims(e, e.Claims, "", settle.ClaimsContext{ID: id})
+	var legacyHasUnlimited, newHasUnlimited bool
+	for _, gr := range rAfter.Groups {
+		if gr.Group.K.Ss == entry.ClaimLegacy {
+			legacyHasUnlimited = gr.Input.TimeUnlimitedStated
+		} else {
+			if gr.Group.K.T == nil || !gr.Group.K.T.Lt || !gr.Group.K.D {
+				t.Fatalf("new group expected lt=true and d=true, got %+v", gr.Group.K)
+			}
+			newHasUnlimited = gr.Input.TimeUnlimitedStated
+		}
+	}
+	if legacyHasUnlimited {
+		t.Fatal("legacy group must not be TimeUnlimitedStated")
+	}
+	if !newHasUnlimited {
+		t.Fatal("new direct durable group must read as TimeUnlimitedStated")
+	}
+}
+
+func TestClaimsExpiredRetiredAcceptsSightingWithoutRevivingAndTombstonesDrop(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	expiredID := c.Observe(synthGardenObsEntry(
+		"water seed trays twice daily",
+		"chats/garden-spring",
+		"2026-11-01",
+		sc,
+		false,
+		&entry.ValidTime{F: "2026-11-01", T: "2026-12-01", P: entry.VTPrecDay, B: entry.VTBasisStated},
+	), "r1")
+	expEntry := c.St.S.Entries[expiredID]
+	expEntry.Status = entry.Retired
+	expEntry.ValidTo = "2026-12-01"
+
+	// New sighting with extended end date hits expired-retired entry:
+	// Observe returns "" (no revival), Status/ValidTo stay unchanged, Claims records the new group.
+	retID := c.Observe(synthGardenObsEntry(
+		"water seed trays twice daily",
+		"chats/garden-winter",
+		"2026-12-06",
+		sc,
+		false,
+		&entry.ValidTime{F: "2026-12-06", T: "2026-12-31", P: entry.VTPrecDay, B: entry.VTBasisStated},
+	), "r2")
+	if retID != "" {
+		t.Fatalf("expired-retired Observe must return \"\" (not revive), got %q", retID)
+	}
+	after := c.St.S.Entries[expiredID]
+	if after.Status != entry.Retired || after.ValidTo != "2026-12-01" || after.Live() {
+		t.Fatalf("expired-retired entry was revived: status=%s validTo=%q live=%v", after.Status, after.ValidTo, after.Live())
+	}
+	if after.Claims == nil || len(after.Claims.G) != 2 {
+		t.Fatalf("expected 2 groups on expired-retired entry, got %+v", after.Claims)
+	}
+	if !after.Claims.HasUnitDay("chats/garden-winter", "2026-12-06") {
+		t.Fatal("expired-retired entry did not record new sighting in Claims")
+	}
+	if ok, why := after.Claims.ReadableFor(after.Evidence); !ok {
+		t.Fatalf("expired-retired Claims not readable: %s", why)
+	}
+
+	// Deleted and marked-wrong tombstones MUST still drop completely.
+	delID := c.Observe(synthGardenObsEntry("remove wilted basil stems", "chats/garden-del", "2026-11-01", sc, false, nil), "r3")
+	c.St.S.Entries[delID].Deleted = true
+	delBefore, _ := json.Marshal(c.St.S.Entries[delID].Claims)
+	if got := c.Observe(synthGardenObsEntry("remove wilted basil stems", "chats/garden-del2", "2026-12-06", sc, false, nil), "r4"); got != "" {
+		t.Fatalf("deleted entry must return \"\", got %q", got)
+	}
+	delAfter, _ := json.Marshal(c.St.S.Entries[delID].Claims)
+	if string(delBefore) != string(delAfter) {
+		t.Fatal("deleted tombstone must not accept new claims")
+	}
+
+	wrongID := c.Observe(synthGardenObsEntry("label herb jars with chalk", "chats/kitchen-w1", "2026-11-01", sc, false, nil), "r5")
+	c.St.S.Entries[wrongID].Verdicts = append(c.St.S.Entries[wrongID].Verdicts, entry.Verdict{Mark: "wrong", At: "2026-11-02T00:00:00Z", By: "user"})
+	wrongBefore, _ := json.Marshal(c.St.S.Entries[wrongID].Claims)
+	if got := c.Observe(synthGardenObsEntry("label herb jars with chalk", "chats/kitchen-w2", "2026-12-06", sc, false, nil), "r6"); got != "" {
+		t.Fatalf("wrong-marked entry must return \"\", got %q", got)
+	}
+	wrongAfter, _ := json.Marshal(c.St.S.Entries[wrongID].Claims)
+	if string(wrongBefore) != string(wrongAfter) {
+		t.Fatal("wrong-marked tombstone must not accept new claims")
+	}
+}
+
+func TestClaimsRejectOutOfDomainKeyAndKeepSticky(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "ReadingRoom"}}
+	id := c.Observe(synthGardenObsEntry("stack library periodicals by month", "chats/library-1", "2026-12-01", sc, false, nil), "r1")
+	if id == "" {
+		t.Fatal("initial observe failed")
+	}
+	// Second sighting carries an out-of-domain date string ("next-friday").
+	bad := synthGardenObsEntry("stack library periodicals by month", "chats/library-2", "2026-12-02", sc, false, &entry.ValidTime{T: "next-friday"})
+	c.Observe(bad, "r2")
+
+	e := c.St.S.Entries[id]
+	if e.Claims == nil || !e.Claims.Rejected() {
+		t.Fatalf("expected Claims.Rejected()==true after out-of-domain date, got %+v", e.Claims)
+	}
+	if ok, why := e.Claims.ReadableFor(e.Evidence); ok || why != entry.ClaimsUnreadableRejected {
+		t.Fatalf("ReadableFor = (%v, %q), want (false, %q)", ok, why, entry.ClaimsUnreadableRejected)
+	}
+	if e.Claims.HasUnit("chats/library-2") {
+		t.Fatal("refused sighting must not join any group")
+	}
+
+	// Event replay preserves the sticky rejected mark.
+	evs, err := c.St.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := ReplayEntries(evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !replayed[id].Claims.Rejected() {
+		t.Fatal("replayed Claims lost sticky rejected mark")
+	}
+}
+
+func TestClaimsMergeUnionsBothEntriesAndReplaysIdentically(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	idA := c.Observe(synthGardenObsEntry("sort pantry jars by spice family", "chats/kitchen-a", "2026-12-01", []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}, false, nil), "r1")
+	idB := c.Observe(synthGardenObsEntry("group kitchen spice jars by type", "chats/kitchen-b", "2026-12-02", []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}, true, nil), "r2")
+	if err := c.Merge(idB, idA, "same pantry habit", "r3"); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	into := c.St.S.Entries[idA]
+	if into.Claims == nil || len(into.Claims.G) != 2 {
+		t.Fatalf("expected 2 merged groups on into, got %+v", into.Claims)
+	}
+	if ok, why := into.Claims.ReadableFor(into.Evidence); !ok {
+		t.Fatalf("merged Claims not readable: %s", why)
+	}
+	if !into.Claims.HasUnitDay("chats/kitchen-a", "2026-12-01") || !into.Claims.HasUnitDay("chats/kitchen-b", "2026-12-02") {
+		t.Fatal("merged Claims missing sightings from either entry")
+	}
+
+	evs, err := c.St.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := ReplayEntries(evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertClaimsByteEqual(t, "Merge replay", replayed[idA].Claims, into.Claims)
+}
+
+func TestClaimsTrim60KeepsAllUnitsAndNeverDecreasesCount(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	var id string
+	for i := 1; i <= 65; i++ {
+		month := 10
+		dayNum := i
+		if i > 31 {
+			month = 11
+			dayNum = i - 31
+		}
+		if dayNum > 30 {
+			month = 12
+			dayNum -= 30
+		}
+		day := fmt.Sprintf("2026-%02d-%02d", month, dayNum)
+		ref := fmt.Sprintf("chats/garden-%03d", i)
+		id = c.Observe(synthGardenObsEntry("record greenhouse humidity each morning", ref, day, sc, false, nil), "r-trim")
+	}
+	e := c.St.S.Entries[id]
+	if len(e.Evidence) != maxEvidence {
+		t.Fatalf("Evidence len = %d, want %d (trimmed)", len(e.Evidence), maxEvidence)
+	}
+	if e.Count != 65 {
+		t.Fatalf("Count dropped on 60-line trim: got %d, want 65", e.Count)
+	}
+	if e.Claims == nil || len(e.Claims.G) != 1 || e.Claims.G[0].Sightings() != 65 {
+		t.Fatalf("Claims lost sightings after 60-line trim: %+v", e.Claims)
+	}
+	if !e.Claims.HasUnit("chats/garden-001") || !e.Claims.HasUnit("chats/garden-065") {
+		t.Fatal("Claims must keep trimmed early unit alongside latest unit")
+	}
+	if ok, why := e.Claims.ReadableFor(e.Evidence); !ok {
+		t.Fatalf("Claims not readable after 60-line trim: %s", why)
+	}
+}
