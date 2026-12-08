@@ -366,6 +366,18 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	if a.histBundle == nil || !strings.HasSuffix(a.histBundle.sig, fmt.Sprintf("|route_gen=%d", finalGen)) {
 		t.Fatalf("final histBundle sig = %+v, want route_gen=%d", a.histBundle, finalGen)
 	}
+	// Verify final config via a.cfg() (never direct a.c.Cfg) and nil-receiver zero Config{}.
+	finalCfg := a.cfg()
+	if finalCfg.DailyAt != "04:15" || finalCfg.SettleV2 != curate.SettleV2On ||
+		finalCfg.ApplicabilityMerge != curate.ApplicabilityMergeShadow || !finalCfg.ApplicabilityMergeCoercedFromConfig {
+		t.Fatalf("unexpected final cfg after 120 updates: %+v", finalCfg)
+	}
+	if got := (*app)(nil).cfg(); !reflect.DeepEqual(got, curate.Config{}) {
+		t.Fatalf("(*app)(nil).cfg() = %+v, want zero curate.Config{}", got)
+	}
+	if got := (&app{}).cfg(); !reflect.DeepEqual(got, curate.Config{}) {
+		t.Fatalf("(&app{}).cfg() = %+v, want zero curate.Config{}", got)
+	}
 }
 
 type synthPriorPromptSource struct {

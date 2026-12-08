@@ -138,7 +138,7 @@ func drawAll(a *app, today string) (map[string]*wire.View, map[string]any) {
 	}
 	parts["f1"] = len(pickFacts(st, today))
 	counts["check"] = parts
-	lang := a.c.Cfg.Language
+	lang := a.cfg().Language
 	weekly := map[string]any{}
 	hubLoc := a.hubLoc
 	if hubLoc == nil {

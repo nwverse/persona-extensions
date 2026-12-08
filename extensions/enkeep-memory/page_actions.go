@@ -93,7 +93,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		toast, s.Open = t.s("跳过了；以后在「起步」里还能回答", "Skipped; you can still answer under Start"), ""
 	case act == "profile:refresh":
 		c.St.Lock()
-		lang := c.Cfg.Language
+		lang := c.Config().Language
 		if lang == "" {
 			lang = c.Lang
 		}
@@ -350,7 +350,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			if err := c.SetPersonFocus(who, personName(st, who, t), wantFocus); err != nil {
 				return false, err
 			}
-			people.RefreshFocusTiers(c.St.MutateContacts(), c.Cfg.FocusLimit(), a.localDay())
+			people.RefreshFocusTiers(c.St.MutateContacts(), c.Config().FocusLimit(), a.localDay())
 			return false, nil
 		})
 		if err == nil {
@@ -779,7 +779,7 @@ func (a *app) withdraw(ctx context.Context) {
 	c := a.c
 	s := c.St.S
 	// Keep profile-summary.json immediately consistent whenever an entry is withdrawn or marked wrong.
-	profLang := c.Cfg.Language
+	profLang := c.Config().Language
 	if profLang == "" {
 		profLang = c.Lang
 	}
@@ -810,7 +810,7 @@ func (a *app) withdraw(ctx context.Context) {
 		sub.Entries[id] = cp
 		return cp
 	}
-	lang := c.Cfg.Language
+	lang := c.Config().Language
 	if lang == "" {
 		lang = c.Lang
 	}

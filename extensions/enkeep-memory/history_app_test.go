@@ -216,7 +216,9 @@ func TestHistoryDirtyGatesAndDisabledZeroWrite(t *testing.T) {
 	}
 
 	// With an empty source list every source is allowed (the H0 default shape).
-	a.c.Cfg.HistoryLane.Sources = nil
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane.Sources = nil
+	})
 	a.noteHistoryDirty(ev("chats", "messages"), "any-source")
 	merged, _ = hs.DirtySet().Merged()
 	if rec := merged["gate-chat"]; rec.Source != "any-source" {

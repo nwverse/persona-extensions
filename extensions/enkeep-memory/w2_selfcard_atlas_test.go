@@ -275,7 +275,9 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	a.c.Publish()
 
 	// Switch on and read: the W2 surface is published and persisted.
-	a.c.Cfg.SelfcardAtlas = true
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.SelfcardAtlas = true
+	})
 	r1 := w2MemoryPage(t, a)
 	w21 := w2W2Texts(r1)
 	nameLine, ok := w21["w2:selfcard:identity.name"]

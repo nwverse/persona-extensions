@@ -1159,7 +1159,7 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 			// thresholds.Settle must not also move their status. rule/trait and
 			// non-slot ordinary entries keep the path below; off/shadow are
 			// byte-for-byte the old behavior.
-			if SettleV2ManagesEntry(e, c.Cfg.SettleV2Mode()) {
+			if SettleV2ManagesEntry(e, c.Config().SettleV2Mode()) {
 				run.Counts["settle_v2_legacy_promote_skipped"]++
 				continue
 			}
