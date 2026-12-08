@@ -539,8 +539,8 @@ func TestReadingFromEntriesUsesReadClaimsMembers(t *testing.T) {
 
 	got := ReadingFromEntries("combo", []*entry.Entry{aboutE, projE}, ctx)
 	want := settle.ReadClaimsMembers([]settle.ClaimsMember{
-		{Entry: aboutE, Born: entry.BirthChannelOf(aboutE)},
-		{Entry: projE, Born: entry.BirthChannelOf(projE)},
+		{Entry: aboutE, Born: entry.ClaimBirthChannel(aboutE)},
+		{Entry: projE, Born: entry.ClaimBirthChannel(projE)},
 	}, settle.ClaimsContext{ID: "combo", KnownProjects: []string{"greenhouse"}})
 
 	if len(got.Groups) != len(want.Groups) || len(got.Groups) != 2 {

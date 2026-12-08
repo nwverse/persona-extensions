@@ -248,7 +248,7 @@ func ReadingFromEntry(e *entry.Entry, base settle.ClaimsContext) settle.ClaimsRe
 // ReadingFromEntryWithClaims reads e through settle.ReadEntryClaims, using c
 // when trusted and falling back to the legacy freeze otherwise.
 func ReadingFromEntryWithClaims(e *entry.Entry, c *entry.Claims, base settle.ClaimsContext) settle.ClaimsReading {
-	return settle.ReadEntryClaims(e, c, entry.BirthChannelOf(e), ClaimsContextForEntry(e, base))
+	return settle.ReadEntryClaims(e, c, entry.ClaimBirthChannel(e), ClaimsContextForEntry(e, base))
 }
 
 // ReadingFromEntries adapts one or more live backing entries (for a class entry,
@@ -277,7 +277,7 @@ func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsCon
 	for _, e := range live {
 		members = append(members, settle.ClaimsMember{
 			Entry: e,
-			Born:  entry.BirthChannelOf(e),
+			Born:  entry.ClaimBirthChannel(e),
 		})
 	}
 	ctx := base

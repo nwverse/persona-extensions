@@ -8,11 +8,13 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ovmigrate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -679,5 +681,158 @@ func TestEndToEndBuildExtrasToPageUnifiedLine(t *testing.T) {
 		if !strings.Contains(teaRecallText, want) {
 			t.Fatalf("recall portrait tea entry missing %q: %q", want, teaRecallText)
 		}
+	}
+}
+
+func TestEndToEndPersonFactProjectScopeCarriedAcrossProjectsUnifiedLine(t *testing.T) {
+	t.Setenv(curate.OverviewStandingEnv, "")
+	t.Setenv(overview.ApplicabilityMergeEnv, "")
+	overview.SetExitApplicabilityMerge(overview.ApplicabilityMergeOff)
+	t.Cleanup(func() { overview.SetExitApplicabilityMerge(overview.ApplicabilityMergeOff) })
+	memsrc.ClearPagePoolCache()
+
+	coreE := &entry.Entry{
+		ID:          "e-core-orchard",
+		Facet:       entry.Workflow,
+		MemoryClass: entry.ClassCoreProfile,
+		Status:      entry.Stable,
+		Origin:      entry.Behavior,
+		Text:        "花房巡检记录统一按公历日期编号",
+		Choice:      "花房巡检记录统一按公历日期编号",
+		Count:       1,
+		First:       "2026-11-18",
+		Last:        "2026-11-18",
+		Scopes:      []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/orchard-alpha-1",
+			Day:          "2026-11-18",
+			Workspace:    "orchard-alpha",
+			SessionClass: entry.SessionDirectHuman,
+			Role:         "user",
+			N:            1,
+		}},
+	}
+	plainE := &entry.Entry{
+		ID:     "e-plain-orchard",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Text:   "南区果园采收前先核对果筐编号",
+		Choice: "南区果园采收前先核对果筐编号",
+		Count:  1,
+		First:  "2026-11-18",
+		Last:   "2026-11-18",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/orchard-alpha-2",
+			Day:          "2026-11-18",
+			Workspace:    "orchard-alpha",
+			SessionClass: entry.SessionDirectHuman,
+			Role:         "user",
+			N:            1,
+		}},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{
+		coreE.ID:  coreE,
+		plainE.ID: plainE,
+	}}
+
+	otherProjectSession := &settle.SessionFacts{
+		Place: settle.Place{System: settle.SystemPersona, Project: "library-gamma"},
+		Actor: settle.ActorWorker,
+		Now:   "2026-12-01",
+	}
+
+	// Single-entry L0 path: settle derives person-fact status from the entry itself even
+	// with zero ClaimsContext.PersonFact, carrying the entry into another project without
+	// adding an extraneous citation tail or project restriction.
+	l0Res := memsrc.ResidentTextUnified(coreE, "", settle.ClaimsContext{}, exitline.Options{
+		Session: otherProjectSession,
+		Now:     "2026-12-01",
+	})
+	if l0Res.Dropped || !strings.Contains(l0Res.Text, "花房巡检记录统一按公历日期编号") {
+		t.Fatalf("expected person-fact entry carried into another project, got %+v", l0Res)
+	}
+	if l0Res.Cite || strings.Contains(l0Res.Text, "〔出自") || strings.Contains(l0Res.Text, "仅限") {
+		t.Fatalf("person-fact entry in another project must not carry extraneous tail or place limit: %+v", l0Res)
+	}
+
+	// End-to-end buildExtrasWithUnifiedLine -> PageWithContext path in another project.
+	ledH, err := ledger.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("ledger.Open: %v", err)
+	}
+	if err := ledH.Update(func(s *ledger.State) (bool, error) {
+		s.Rules["lr-core-orchard"] = &ledger.LedgerRule{
+			ID:             "lr-core-orchard",
+			Kind:           ledger.KindRule,
+			Scope:          "global",
+			Polarity:       "check",
+			Text:           "花房巡检记录统一按公历日期编号",
+			Status:         ledger.StatusHard,
+			Origin:         "user_authored",
+			ConfirmedBy:    "user",
+			HardReason:     "user_confirmed",
+			UserEdited:     true,
+			EvidenceIDs:    []string{coreE.ID},
+			EvidenceCount:  1,
+			FirstSeen:      "2026-11-18",
+			LastEvidenceAt: "2026-11-18",
+		}
+		s.Rules["lr-plain-orchard"] = &ledger.LedgerRule{
+			ID:             "lr-plain-orchard",
+			Kind:           ledger.KindRule,
+			Scope:          "global",
+			Polarity:       "check",
+			Text:           "南区果园采收前先核对果筐编号",
+			Status:         ledger.StatusHard,
+			Origin:         "user_authored",
+			ConfirmedBy:    "user",
+			HardReason:     "user_confirmed",
+			UserEdited:     true,
+			EvidenceIDs:    []string{plainE.ID},
+			EvidenceCount:  1,
+			FirstSeen:      "2026-11-18",
+			LastEvidenceAt: "2026-11-18",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ledH.Update: %v", err)
+	}
+
+	a := &app{led: ledH}
+	extras := a.buildExtrasWithUnifiedLine(st, false, "2026-12-01", true)
+	page, _, err := memsrc.PageWithContext(context.Background(), st, nil, extras, memsrc.Params{
+		Limit:              100,
+		ResidentBytes:      memsrc.MaxResidentBytes,
+		AsOfDay:            "2026-12-01",
+		UnifiedLine:        true,
+		UnifiedLineSession: otherProjectSession,
+	})
+	if err != nil {
+		t.Fatalf("PageWithContext unified person-fact: %v", err)
+	}
+
+	var foundCoreStanding bool
+	var coreText string
+	for _, e := range page.Entries {
+		if e.ID == "lr-core-orchard" && e.Standing {
+			foundCoreStanding = true
+			coreText = e.Text
+		}
+		if e.ID == "lr-plain-orchard" || e.ID == plainE.ID {
+			t.Fatalf("ordinary project-scoped entry must be hidden in another project, got %+v", e)
+		}
+	}
+	if !foundCoreStanding {
+		t.Fatalf("expected person-fact rule lr-core-orchard standing in another project, entries=%+v", page.Entries)
+	}
+	if !strings.Contains(coreText, "花房巡检记录统一按公历日期编号") {
+		t.Fatalf("unexpected person-fact standing text: %q", coreText)
+	}
+	if strings.Contains(coreText, "〔出自") || strings.Contains(coreText, "仅限") {
+		t.Fatalf("person-fact standing line must omit citation tail and project restriction: %q", coreText)
 	}
 }
