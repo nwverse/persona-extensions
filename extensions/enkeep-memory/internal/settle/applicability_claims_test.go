@@ -2032,9 +2032,11 @@ func TestFoldSelfCheckCatchesPlantedCiteMismatch(t *testing.T) {
 }
 
 func TestFoldSelfCheckCiteLegitimateInexactCases(t *testing.T) {
-	// 1. Same-name project in another space loses a tail on the wire because
-	// wire project nodes carry no space: recorded as FoldInexactSameNameProject,
-	// not a violation.
+	// 1. A space-qualified project origin loses its space coordinate on the
+	// wire provenance node, so a hypothetical same-name project in another
+	// space suppresses the tail on the wire: recorded as
+	// FoldInexactCiteNodeWithoutSpace (not FoldInexactSameNameProject and not
+	// a violation).
 	cSpace := buildClaims(t, obsSpec{
 		key:  entry.ClaimKey{Ss: entry.ClaimStated},
 		unit: "chats/synth-ci1", day: "2026-12-01",
@@ -2042,9 +2044,9 @@ func TestFoldSelfCheckCiteLegitimateInexactCases(t *testing.T) {
 	})
 	rSpace := ReadClaims(cSpace, ClaimsContext{ID: "synth-ci-space"})
 	wSpace := FoldForWire(rSpace, nil, now15, true)
-	foldNoViolation(t, "same-name project in another space", wSpace)
-	if !hasReason(wSpace.Inexact, FoldInexactSameNameProject) {
-		t.Fatalf("expected %s, got %v", FoldInexactSameNameProject, wSpace.Inexact)
+	foldNoViolation(t, "space-qualified project origin without space on wire", wSpace)
+	if !reflect.DeepEqual(wSpace.Inexact, []string{FoldInexactCiteNodeWithoutSpace}) {
+		t.Fatalf("expected [%s], got %v", FoldInexactCiteNodeWithoutSpace, wSpace.Inexact)
 	}
 	otherKitchen := sessAt(Place{System: SystemPersona, Space: "space-kitchen", Project: "project-greenhouse"}, ActorWorker, now15)
 	expectMatch(t, "other space per-group cites", rSpace, otherKitchen, want{shown: true, cite: true})
@@ -2702,10 +2704,11 @@ func TestFoldLegacyEntriesWithoutCorrectionsMatchBaselineJSON(t *testing.T) {
 			},
 			wantJSON: `{"where":{"mode":"unstated","places":[{"kind":"project","id":"project-greenhouse","name":"project-greenhouse"}]},"who":{"mode":"unstated"},"when":{"mode":"unstated"}}`,
 			// Intentionally added vs baseline: the wire JSON is unchanged, and
-			// the citation self-check now reports that a project provenance node
-			// drops its space coordinate so a same-name project in another space
-			// suppresses the citation tail on the wire.
-			wantInexact: []string{FoldInexactSameNameProject},
+			// the citation self-check now reports cite_node_without_space
+			// because a wire project provenance node drops its space coordinate
+			// (distinct from same_name_project_in_two_spaces, which is reserved
+			// for two-space readings or carry/hide widening).
+			wantInexact: []string{FoldInexactCiteNodeWithoutSpace},
 		},
 		{
 			name: "unlocated_agent_origin",
@@ -2836,5 +2839,78 @@ func TestFoldLegacyEntriesWithoutCorrectionsMatchBaselineJSON(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFoldCiteNodeWithoutSpaceDistinctFromSameNameProject pins that
+// FoldInexactCiteNodeWithoutSpace (unstated provenance node omits space) and
+// FoldInexactSameNameProject (two spaces share one project name in the reading,
+// or carry/hide widening across spaces) are recorded independently without
+// conflating single-space unstated entries into same_name_project_in_two_spaces.
+func TestFoldCiteNodeWithoutSpaceDistinctFromSameNameProject(t *testing.T) {
+	// 1. Single-space unstated origin: records ONLY cite_node_without_space.
+	cSingleUnstated := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Ss: entry.ClaimStated},
+		unit: "chats/synth-sp-u1", day: "2026-12-01",
+		rows: []entry.ClaimCoord{{S: "S1", Sp: "space-garden", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+	})
+	wSingleUnstated := FoldForWire(ReadClaims(cSingleUnstated, ClaimsContext{ID: "synth-sp-u1"}), nil, now15, true)
+	foldNoViolation(t, "single-space unstated origin", wSingleUnstated)
+	if wSingleUnstated.NoSend || !reflect.DeepEqual(wSingleUnstated.Inexact, []string{FoldInexactCiteNodeWithoutSpace}) {
+		t.Fatalf("single-space unstated: nosend=%v inexact=%v, want [%s]", wSingleUnstated.NoSend, wSingleUnstated.Inexact, FoldInexactCiteNodeWithoutSpace)
+	}
+
+	// 2. Two spaces sharing one project name on a limited entry: records ONLY
+	// same_name_project_in_two_spaces (never cite_node_without_space).
+	cTwoSpacesLimited := buildClaims(t,
+		obsSpec{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true, R: entry.ReachProject},
+			unit: "chats/synth-sp-l1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Sp: "space-garden", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+		obsSpec{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true, R: entry.ReachProject},
+			unit: "chats/synth-sp-l2", day: "2026-12-02",
+			rows: []entry.ClaimCoord{{S: "S1", Sp: "space-kitchen", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	)
+	wTwoSpacesLimited := FoldForWire(ReadClaims(cTwoSpacesLimited, ClaimsContext{ID: "synth-sp-l"}), nil, now15, true)
+	foldNoViolation(t, "two-space limited same project", wTwoSpacesLimited)
+	if wTwoSpacesLimited.NoSend || wTwoSpacesLimited.Where.Mode != WireModeLimited || !reflect.DeepEqual(wTwoSpacesLimited.Inexact, []string{FoldInexactSameNameProject}) {
+		t.Fatalf("two-space limited: nosend=%v mode=%s inexact=%v, want [%s]", wTwoSpacesLimited.NoSend, wTwoSpacesLimited.Where.Mode, wTwoSpacesLimited.Inexact, FoldInexactSameNameProject)
+	}
+
+	// 3. Single-space limited entry (baseline carry/hide widening across
+	// spaces): records ONLY same_name_project_in_two_spaces.
+	cSingleLimited := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true, R: entry.ReachProject},
+		unit: "chats/synth-sp-l3", day: "2026-12-01",
+		rows: []entry.ClaimCoord{{S: "S1", Sp: "space-garden", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+	})
+	wSingleLimited := FoldForWire(ReadClaims(cSingleLimited, ClaimsContext{ID: "synth-sp-l3"}), nil, now15, true)
+	foldNoViolation(t, "single-space limited", wSingleLimited)
+	if wSingleLimited.NoSend || wSingleLimited.Where.Mode != WireModeLimited || !reflect.DeepEqual(wSingleLimited.Inexact, []string{FoldInexactSameNameProject}) {
+		t.Fatalf("single-space limited: nosend=%v mode=%s inexact=%v, want [%s]", wSingleLimited.NoSend, wSingleLimited.Where.Mode, wSingleLimited.Inexact, FoldInexactSameNameProject)
+	}
+
+	// 4. Two spaces sharing one project name on an unstated entry: genuinely
+	// triggers both reasons independently.
+	cTwoSpacesUnstated := buildClaims(t,
+		obsSpec{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated},
+			unit: "chats/synth-sp-u2", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Sp: "space-garden", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+		obsSpec{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated},
+			unit: "chats/synth-sp-u3", day: "2026-12-02",
+			rows: []entry.ClaimCoord{{S: "S1", Sp: "space-kitchen", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	)
+	wTwoSpacesUnstated := FoldForWire(ReadClaims(cTwoSpacesUnstated, ClaimsContext{ID: "synth-sp-u2"}), nil, now15, true)
+	foldNoViolation(t, "two-space unstated same project", wTwoSpacesUnstated)
+	wantBoth := []string{FoldInexactCiteNodeWithoutSpace, FoldInexactSameNameProject}
+	if wTwoSpacesUnstated.NoSend || !reflect.DeepEqual(wTwoSpacesUnstated.Inexact, wantBoth) {
+		t.Fatalf("two-space unstated: nosend=%v inexact=%v, want %v", wTwoSpacesUnstated.NoSend, wTwoSpacesUnstated.Inexact, wantBoth)
 	}
 }

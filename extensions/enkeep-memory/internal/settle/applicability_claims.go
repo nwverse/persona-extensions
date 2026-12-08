@@ -965,6 +965,13 @@ const (
 	// unstated group, a non-counting group sharing the single where block,
 	// or a bare seed origin with no representable wire place).
 	FoldInexactCiteDiffers = "fold_cite_differs_at_some_session"
+	// FoldInexactCiteNodeWithoutSpace: an unstated provenance citation node
+	// for a space-qualified project or task is sent on the wire without its
+	// space coordinate, so a hypothetical same-name project or task in another
+	// space would also suppress the citation tail on the wire (distinct from
+	// FoldInexactSameNameProject, which reports carry/hide widening or two
+	// spaces sharing one project name in the reading).
+	FoldInexactCiteNodeWithoutSpace = "cite_node_without_space"
 )
 
 // Hard self-check violations: the fold must never produce these.
@@ -2635,7 +2642,7 @@ func claimMissingCiteInexact(w *WireApplicability, r, live ClaimsReading, facts 
 		fNoSpace := f
 		fNoSpace.Place.Space = ""
 		if resNoSpace := MatchClaims(r, fNoSpace); resNoSpace.Shown && !resNoSpace.Cite {
-			return FoldInexactSameNameProject, true
+			return FoldInexactCiteNodeWithoutSpace, true
 		}
 	}
 	if sys := normCoord(p.System); sys != SystemPersona && w.Where.Mode == WireModeUnstated &&
