@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
@@ -164,7 +165,7 @@ const (
 func newApp() *app { return &app{} }
 
 func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
-	cfg, err := curate.ParseConfig(in.InitializeParams.Config)
+	cfg, err := parseAppConfig(in.InitializeParams.Config)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +233,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent, design v2
 		// §4.7); every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
+	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.ensurePostWeeklyHooks()
 	a.openOverview(st.Dir) // before the first snapshot: its light refresh runs on every one
@@ -497,7 +499,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	if a.c == nil {
 		return nil
 	}
-	cfg, err := curate.ParseConfig(raw)
+	cfg, err := parseAppConfig(raw)
 	if err != nil {
 		return err
 	}
@@ -529,6 +531,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	// it up; no exit cache keys on the mode because off preserves the old entry states.
 	settleV2Changed := a.c.Cfg.SettleV2 != cfg.SettleV2
 	a.c.Cfg.SettleV2 = cfg.SettleV2
+	applicabilityMergeChanged := a.c.Cfg.ApplicabilityMerge != cfg.ApplicabilityMerge
+	a.c.Cfg.ApplicabilityMerge = cfg.ApplicabilityMerge
+	a.c.Cfg.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
 	// WP-2: selfcard_atlas hot-applies as a plain boolean. Toggling it swaps the
 	// memory.entries standing prefix between the legacy/core15 surface and the
 	// frozen W2 self-card + atlas surface, so the memory caches must drop.
@@ -549,6 +554,17 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if settleV2Changed {
 		log.Printf("enkeep-memory: settle_v2 is now %s", cfg.SettleV2Mode())
+	}
+	if applicabilityMergeChanged {
+		// The cached portrait was built under the previous mode (guardrail source
+		// spaces differ between off and on), so drop it and the memory caches; the
+		// next read rebuilds under the new mode.
+		overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
+		a.portraitMu.Lock()
+		a.portraitSnap = nil
+		a.portraitMu.Unlock()
+		a.invalidateMemoryCaches()
+		log.Printf("enkeep-memory: applicability_merge is now %s", a.applicabilityMergeMode())
 	}
 	if selfcardAtlasChanged {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
@@ -1779,14 +1795,19 @@ func (a *app) seedPortraitAtStart(st *store.State, dir string) {
 		return
 	}
 	pt := portrait.Build(st, portrait.BuildOptions{
-		Now:              time.Now(),
-		Lang:             a.prefLang(),
-		DataThrough:      latestActiveDay(st),
-		LedgerItems:      a.ledgerResidentItems(st),
-		RejectedLineages: a.sharedRejectedLineages(),
+		Now:                time.Now(),
+		Lang:               a.prefLang(),
+		DataThrough:        latestActiveDay(st),
+		LedgerItems:        a.ledgerResidentItems(st),
+		RejectedLineages:   a.sharedRejectedLineages(),
+		ApplicabilityMerge: a.applicabilityMergeMode(),
 	})
 	if pt.ConfirmedCount > 0 || pt.ProposedCount > 0 || pt.SensitiveCount > 0 || pt.BioOverview != "" {
-		_ = portrait.Save(dir, pt)
+		if err := portrait.Save(dir, pt); err == nil {
+			if err := portrait.RecordShadowSnapshot(dir, pt, time.Now()); err != nil {
+				log.Printf("enkeep-memory: portrait shadow snapshot not written: %v", err)
+			}
+		}
 		a.setPortrait(pt)
 	}
 }
@@ -1822,17 +1843,77 @@ func (a *app) setPortrait(pt *portrait.Portrait) {
 	a.invalidateMemoryCaches()
 }
 
+// applicabilityMergeOnFolded counts the times the app read applicability_merge
+// on (configuration or environment) and ran it as shadow; the warning is
+// logged once per process.
+var (
+	applicabilityMergeOnFolded     atomic.Int64
+	applicabilityMergeOnFoldedWarn sync.Once
+)
+
+func noteApplicabilityMergeOnFolded() {
+	applicabilityMergeOnFolded.Add(1)
+	applicabilityMergeOnFoldedWarn.Do(func() {
+		log.Printf("enkeep-memory: applicability_merge=on (config) is not available yet; running shadow")
+	})
+}
+
+// parseAppConfig parses raw extension configuration and folds any configured
+// applicability_merge="on" to "shadow" in one shared place so app.init,
+// app.UpdateConfig, and app-layer tests all exercise the exact same clamping
+// path.
+func parseAppConfig(raw json.RawMessage) (curate.Config, error) {
+	cfg, err := curate.ParseConfig(raw)
+	if err != nil {
+		return curate.Config{}, err
+	}
+	cfg.ApplicabilityMerge, cfg.ApplicabilityMergeCoercedFromConfig = foldConfiguredApplicabilityMergeWithFlag(cfg.ApplicabilityMerge)
+	return cfg, nil
+}
+
+func foldConfiguredApplicabilityMergeWithFlag(raw string) (mode string, coerced bool) {
+	if curate.NormalizeApplicabilityMerge(raw) != curate.ApplicabilityMergeOn {
+		return raw, false
+	}
+	noteApplicabilityMergeOnFolded()
+	return curate.ApplicabilityMergeShadow, true
+}
+
+// foldConfiguredApplicabilityMerge runs a configured applicability_merge on as
+// shadow; any other value is kept as given.
+func foldConfiguredApplicabilityMerge(raw string) string {
+	mode, _ := foldConfiguredApplicabilityMergeWithFlag(raw)
+	return mode
+}
+
+// applicabilityMergeMode is the applicability_merge the app runs. on is not
+// open yet: the configured value was folded when it was parsed, and an on from
+// the environment is folded here too, so every package the app hands this
+// mode to gets shadow.
+func (a *app) applicabilityMergeMode() string {
+	mode := (curate.Config{}).ApplicabilityMergeMode()
+	if a != nil && a.c != nil {
+		mode = a.c.Cfg.ApplicabilityMergeMode()
+	}
+	if mode == curate.ApplicabilityMergeOn {
+		noteApplicabilityMergeOnFolded()
+		return curate.ApplicabilityMergeShadow
+	}
+	return mode
+}
+
 // portraitSnapshot returns the cached portrait.json snapshot or builds a deterministic in-memory view without blocking.
 func (a *app) portraitSnapshot(st *store.State) *portrait.Portrait {
 	if pt := a.portraitLoadedSnapshot(); pt != nil {
 		return pt
 	}
 	return portrait.Build(st, portrait.BuildOptions{
-		Now:              time.Now(),
-		Lang:             a.prefLang(),
-		DataThrough:      latestActiveDay(st),
-		LedgerItems:      a.ledgerResidentItems(st),
-		RejectedLineages: a.sharedRejectedLineages(),
+		Now:                time.Now(),
+		Lang:               a.prefLang(),
+		DataThrough:        latestActiveDay(st),
+		LedgerItems:        a.ledgerResidentItems(st),
+		RejectedLineages:   a.sharedRejectedLineages(),
+		ApplicabilityMerge: a.applicabilityMergeMode(),
 	})
 }
 
@@ -1847,11 +1928,12 @@ func (a *app) portraitRefreshLight(st *store.State) {
 		return
 	}
 	pt, err := portrait.Refresh(context.Background(), st, a.c.St.Dir, portrait.RefreshOptions{
-		Lang:             a.prefLang(),
-		DataThrough:      latestActiveDay(st),
-		LedgerItems:      ledItems,
-		RejectedLineages: a.sharedRejectedLineages(),
-		SkipModel:        true,
+		Lang:               a.prefLang(),
+		DataThrough:        latestActiveDay(st),
+		LedgerItems:        ledItems,
+		RejectedLineages:   a.sharedRejectedLineages(),
+		SkipModel:          true,
+		ApplicabilityMerge: a.applicabilityMergeMode(),
 	})
 	if err != nil {
 		log.Printf("enkeep-memory: portrait light refresh: %v", err)
@@ -1890,15 +1972,17 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	}
 	pol := a.ledgerPolicy()
 	res, err := ledger.Map(ctx, snap, ls, ledger.MapOptions{
-		Model:           m,
-		Tier:            model.Medium,
-		Lang:            a.prefLang(),
-		Now:             a.c.Now,
-		AsOfDay:         asOfDay,
-		Force:           force,
-		ReadOnlyEntries: true,
-		Policy:          &pol,
-		Logf:            a.logf,
+		Model:              m,
+		Tier:               model.Medium,
+		Lang:               a.prefLang(),
+		Now:                a.c.Now,
+		AsOfDay:            asOfDay,
+		Force:              force,
+		ReadOnlyEntries:    true,
+		Policy:             &pol,
+		Logf:               a.logf,
+		ApplicabilityMerge: a.applicabilityMergeMode(),
+		StateDir:           a.c.St.Dir,
 	})
 	if err != nil {
 		return res, err
@@ -1981,14 +2065,15 @@ func (a *app) runPostWeeklyPortraitRefresh(ctx context.Context, asOfDay string) 
 		a.c.St.Unlock()
 	}
 	pt, err := portrait.Refresh(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
-		Model:            a.c.Model,
-		Tier:             model.Medium,
-		Lang:             a.prefLang(),
-		DataThrough:      asOfDay,
-		LedgerItems:      a.ledgerResidentItems(st),
-		RejectedLineages: a.sharedRejectedLineages(),
-		Now:              a.c.Now,
-		Logf:             a.logf,
+		Model:              a.c.Model,
+		Tier:               model.Medium,
+		Lang:               a.prefLang(),
+		DataThrough:        asOfDay,
+		LedgerItems:        a.ledgerResidentItems(st),
+		RejectedLineages:   a.sharedRejectedLineages(),
+		Now:                a.c.Now,
+		Logf:               a.logf,
+		ApplicabilityMerge: a.applicabilityMergeMode(),
 	})
 	if err != nil {
 		log.Printf("enkeep-memory: weekly portrait refresh: %v", err)

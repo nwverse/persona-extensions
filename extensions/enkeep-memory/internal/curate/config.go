@@ -70,10 +70,20 @@ type Config struct {
 	// with COW-persisted closures. SettleV2Mode resolves the ENKEEP_SETTLE_V2
 	// environment override first (offline/shadow evaluation); unknown values
 	// normalize to off.
-	SettleV2     string `json:"settle_v2,omitempty"`
-	BackfillDays int    `json:"backfill_days"` // the first-run replay's reach in days (4.1); 0: none
-	RerunRange   string `json:"rerun_range"`   // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
-	StaleDays    int    `json:"stale_days"`    // 30
+	SettleV2 string `json:"settle_v2,omitempty"`
+	// ApplicabilityMerge controls the evidence-based applicability merge,
+	// non-mutating periodic passes, valid-time-only retirement, condition-
+	// preserving ledger compacts, and portrait guardrail origin retention
+	// ("off" | "shadow" | "on", default "off"). ENKEEP_APPLICABILITY_MERGE
+	// overrides this setting when non-empty; unknown values normalize to off.
+	ApplicabilityMerge string `json:"applicability_merge,omitempty"`
+	// ApplicabilityMergeCoercedFromConfig records in-memory that app-level
+	// config parsing folded a configured "on" value to "shadow" so curate can
+	// report config-source coercion warnings distinctly from env overrides.
+	ApplicabilityMergeCoercedFromConfig bool   `json:"-"`
+	BackfillDays                        int    `json:"backfill_days"` // the first-run replay's reach in days (4.1); 0: none
+	RerunRange                          string `json:"rerun_range"`   // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
+	StaleDays                           int    `json:"stale_days"`    // 30
 	// SelfcardAtlas is the WP-2 Wave-2 consumption-layer switch
 	// (persona-extension.json "selfcard_atlas"), a plain boolean defaulting
 	// to false. When false (the locked default) the memory.entries surface, the
@@ -211,6 +221,7 @@ func Defaults() Config {
 		StandingAutoPromote: ledger.StandingAutoPromoteShadow,
 		StandingProfile:     "legacy",
 		SettleV2:            SettleV2Off,
+		ApplicabilityMerge:  ApplicabilityMergeOff,
 		SelfcardAtlas:       false,
 		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",

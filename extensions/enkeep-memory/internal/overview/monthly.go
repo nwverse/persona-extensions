@@ -59,8 +59,12 @@ type (
 // patterns merged, every pattern through the gate put to its counter-examples again over the ninety days before end,
 // and lifecycles settled: drifting two months running → retired; project-bound and quiet for ninety days → era-closed.
 func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, end string) (*Run, error) {
+	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
+		return r.monthlyScoped(ctx, st, s, month, end)
+	}
 	run := &Run{Period: month, At: stamp(r.now()), Counts: map[string]int{}}
 	now := stamp(r.now())
+	r, startUsed := r.beginPeriodic(s, run, "")
 	var touched []string
 	// 1. Rescue: quiet classes seen often (principle facets).
 	for _, f := range PrincipleFacets {
@@ -145,6 +149,9 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 			recount(st, keep, "")
 			touched = union(touched, keep.ID)
 			run.Counts["merged"] += n
+			if run.shadow != nil {
+				run.shadow.avoided("monthly_merge", keep.ID)
+			}
 		}
 	}
 	// 3. Counter-search again for every pattern through the gate, then the month's lifecycle rules.
@@ -184,17 +191,24 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 			p.DriftMonths++
 			if p.DriftMonths >= driftRetire {
 				p.Lifecycle, p.Reason = Retired, fmt.Sprintf("drifting %d months running", p.DriftMonths)
+				if run.shadow != nil {
+					run.shadow.avoided("drift_retire", p.ID)
+				}
 			}
 		} else {
 			p.DriftMonths = 0
 		}
 		if p.Used() && !p.Rooted && p.LastEvidence < since && projectBound(st, p) {
 			p.Lifecycle, p.Reason = EraClosed, "its projects have been quiet for 90 days"
+			if run.shadow != nil {
+				run.shadow.avoided("era_close", p.ID)
+			}
 		}
 		if before[p.ID] != p.Lifecycle {
 			touched = union(touched, p.ID)
 		}
 	}
+	r.endPeriodic(st, s, run, startUsed, "overview_monthly", "", now)
 	for _, id := range touched {
 		if p := s.Patterns[id]; p != nil {
 			run.Counts["lifecycle_"+p.Lifecycle]++

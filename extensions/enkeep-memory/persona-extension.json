@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.7.9",
+  "version": "0.7.10",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -442,6 +442,16 @@
           "off",
           "shadow",
           "on"
+        ]
+      },
+      "applicability_merge": {
+        "type": "string",
+        "title": "规矩适用范围合并与周期旁路开关",
+        "description": "off（默认）：范围/杠杆合并、周跑月跑、通用门、退场、账本压缩句与画像守卫来源与改动前逐字节一致，回滚只需切回 off（旁路记录保留不删）。shadow：实际生效仍为旧逻辑、出口完全不变，只读比对新旧规则：脱敏差异逐行追加到状态目录 applicability-merge-shadow-curate.jsonl、applicability-merge-shadow-ledger.jsonl、applicability-merge-shadow-overview.jsonl 与 applicability-merge-shadow-portrait.jsonl；不改条目、事件日志、账本和补丁。on 暂未开放；配置或环境变量里写 on 按 shadow 处理。环境变量 ENKEEP_APPLICABILITY_MERGE=off|shadow 优先于本设置。 / Evidence-based applicability merge switch: off (default, byte-identical legacy behavior; rollback keeps sidecars) | shadow (legacy stays in effect and the exits are unchanged; read-only old-vs-new comparisons append sanitized snapshots to applicability-merge-shadow-curate.jsonl, applicability-merge-shadow-ledger.jsonl, applicability-merge-shadow-overview.jsonl, and applicability-merge-shadow-portrait.jsonl; entries, the event log, the ledger, and patches are not changed). on is not open yet: written in the configuration or ENKEEP_APPLICABILITY_MERGE, it runs as shadow. ENKEEP_APPLICABILITY_MERGE=off|shadow overrides this setting.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow"
         ]
       },
       "selfcard_atlas": {

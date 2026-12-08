@@ -27,16 +27,17 @@ var synthSchema json.RawMessage
 
 // RefreshOptions configures Refresh.
 type RefreshOptions struct {
-	Model            model.Model
-	Tier             model.Tier // defaults to model.Medium (Sonnet class)
-	Lang             string
-	DataThrough      string
-	LedgerItems      []entry.ResidentLedgerItem
-	RejectedLineages []entry.LineageTombstone
-	Now              func() time.Time
-	Logf             func(format string, args ...any)
-	SkipModel        bool
-	Force            bool
+	Model              model.Model
+	Tier               model.Tier // defaults to model.Medium (Sonnet class)
+	Lang               string
+	DataThrough        string
+	LedgerItems        []entry.ResidentLedgerItem
+	RejectedLineages   []entry.LineageTombstone
+	Now                func() time.Time
+	Logf               func(format string, args ...any)
+	SkipModel          bool
+	Force              bool
+	ApplicabilityMerge string
 }
 
 type synthInClaim struct {
@@ -84,24 +85,29 @@ func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions)
 	}
 
 	base := Build(st, BuildOptions{
-		Now:              now,
-		Lang:             o.Lang,
-		DataThrough:      o.DataThrough,
-		LedgerItems:      o.LedgerItems,
-		Existing:         existing,
-		RejectedLineages: o.RejectedLineages,
+		Now:                now,
+		Lang:               o.Lang,
+		DataThrough:        o.DataThrough,
+		LedgerItems:        o.LedgerItems,
+		Existing:           existing,
+		RejectedLineages:   o.RejectedLineages,
+		ApplicabilityMerge: o.ApplicabilityMerge,
 	})
 
 	needsHydrate := needsQuoteHydration(existing, base)
-	if !o.Force && !needsHydrate && existing != nil && existing.BasisHash == base.BasisHash {
-		if existing.Mode == ModeModel || o.SkipModel || o.Model == nil {
+	// A portrait saved under another applicability_merge mode keeps guardrail
+	// source spaces differently: it is rebuilt, never returned as is.
+	if existing == nil || existing.PreserveGuardrailOrigin == base.PreserveGuardrailOrigin {
+		if !o.Force && !needsHydrate && existing != nil && existing.BasisHash == base.BasisHash {
+			if existing.Mode == ModeModel || o.SkipModel || o.Model == nil {
+				return existing, nil
+			}
+		}
+		// A model portrait already merged with this very deterministic basis: nothing new to keep.
+		if !needsHydrate && existing != nil && existing.Mode == ModeModel && existing.DeterministicBasisHash == base.BasisHash &&
+			(o.SkipModel || o.Model == nil) {
 			return existing, nil
 		}
-	}
-	// A model portrait already merged with this very deterministic basis: nothing new to keep.
-	if !needsHydrate && existing != nil && existing.Mode == ModeModel && existing.DeterministicBasisHash == base.BasisHash &&
-		(o.SkipModel || o.Model == nil) {
-		return existing, nil
 	}
 
 	out := base
@@ -124,8 +130,14 @@ func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions)
 		out = preserveModelWithState(st, existing, base)
 	}
 
+	if out.PreserveGuardrailOrigin != base.PreserveGuardrailOrigin {
+		out.PreserveGuardrailOrigin = base.PreserveGuardrailOrigin // kept from a portrait saved under another mode
+	}
 	if err := Save(dir, out); err != nil {
 		return out, err
+	}
+	if err := RecordShadowSnapshot(dir, base, now); err != nil && o.Logf != nil {
+		o.Logf("portrait: shadow snapshot: %v", err)
 	}
 	return out, nil
 }

@@ -286,6 +286,12 @@ so a single `[界]` boundary layer cannot monopolize the 15 seats / 1600 B segme
 `≤15` count, `≤1600 B` rule segment, `≤8192 B` outer cap and cross-carrier dedup invariants
 are unchanged.
 
+## Applicability merge switch and shadow telemetry
+
+Since 0.7.10, `applicability_merge` (`ENKEEP_APPLICABILITY_MERGE`, default `off`, manifest enum `off` | `shadow`) enables read-only shadow comparison of applicability-preserving merge, settlement, overview gate, ledger compact, and portrait guardrail rules while keeping effective behavior and persisted state/events byte-identical to `off`. Setting `"on"` in configuration or `ENKEEP_APPLICABILITY_MERGE=on` is intentionally folded to `shadow` with a warning counter across `curate`, `ledger`, `overview`, and `portrait` (switching `shadow -> on` via `UpdateConfig` is a no-op that preserves caches); enabling `on` waits for follow-up per-reading storage and unified exit rendering packages.
+
+Under `shadow`, each package appends sanitized snapshots (`0o600`) to its own sidecar in the state directory without cross-package read-modify-write: `applicability-merge-shadow-curate.jsonl` (at most 64 `merge_diff` detail lines per `run_id` across all mid-run flushes for differing decisions, plus one `run_summary` line per flush tagged with 1-based `flush_seq` within `run_id`, `shadow_decision_panic`, and per-flush bounded signature histograms freed on flush; readers aggregating multi-flush runs sum additive counters across flushes with the same `run_id`, while `same_text_group_sig_upper_bound` / `same_text_group_sig_upper_bound_hist` apply within a single flush only), `applicability-merge-shadow-ledger.jsonl`, `applicability-merge-shadow-overview.jsonl`, and `applicability-merge-shadow-portrait.jsonl`. Rollback to `off` requires only flipping the switch back and retains existing sidecar files untouched.
+
 ## Development
 
 See the extension's [README](../../extensions/enkeep-memory/README.md) for the offline replay and acceptance tools.
