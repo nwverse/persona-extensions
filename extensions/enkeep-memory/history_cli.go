@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -265,8 +266,50 @@ func runHistoryPurge(stateDir string, dryRun bool) (*historyPurgeReport, error) 
 	if perr != nil {
 		return nil, fmt.Errorf("purge history era: %w", perr)
 	}
+	// Record cl_forget(era=history) event patches for trimmed mixed entries so
+	// event replay matches post-purge state.json.
+	if len(pr.TrimmedMixedIDs) > 0 {
+		now := time.Now().UTC().Format(time.RFC3339)
+		var evs []entry.Event
+		for _, id := range pr.TrimmedMixedIDs {
+			e := st.S.Entries[id]
+			if e == nil {
+				continue
+			}
+			p := &entry.EventPatch{
+				ClForget:    []entry.ClaimForget{{Era: entry.EraHistory}},
+				KeepUpdated: true,
+			}
+			if len(e.Evidence) == 0 {
+				p.EvClear = true
+			} else {
+				p.EvSet = slices.Clone(e.Evidence)
+			}
+			evs = append(evs, entry.Event{
+				V:      entry.EventVersionV2,
+				At:     now,
+				Run:    "history-purge",
+				Kind:   entry.EvObserve,
+				Entry:  id,
+				Detail: "history era purge",
+				Patch:  entry.MarshalPatch(p),
+			})
+		}
+		if len(evs) > 0 {
+			if aerr := st.AppendEvents(evs...); aerr != nil {
+				return nil, fmt.Errorf("append history purge events: %w", aerr)
+			}
+		}
+	}
+	droppedIDs := make(map[string]bool, len(pr.PurgedIDs))
+	for _, id := range pr.PurgedIDs {
+		droppedIDs[id] = true
+	}
+	if serr := curate.ScrubPeriodicSidecarsForHistoryPurge(dir, droppedIDs); serr != nil {
+		return nil, fmt.Errorf("scrub periodic sidecars: %w", serr)
+	}
 	rep.Report = pr
-	rep.Note = "purged all-history pilot entries; raw monthly archives and extract-done markers preserved; run with the extension stopped"
+	rep.Note = "purged all-history pilot entries, trimmed mixed-era history evidence/claims, and scrubbed periodic sidecars; raw monthly archives and extract-done markers preserved; run with the extension stopped"
 	return rep, nil
 }
 

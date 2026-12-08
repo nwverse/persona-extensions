@@ -123,3 +123,52 @@ func TestPurgeHistoryEraRequiresStore(t *testing.T) {
 		t.Fatal("nil store must return an error")
 	}
 }
+
+func TestPurgeHistoryEraMixedStripsEraClaimsAndPreservesCount(t *testing.T) {
+	mixed := synthPurgeEntry("mixed-claims", entry.EraHistory, "")
+	mixed.Count = 4
+	cl := entry.NewClaims()
+	k := entry.ClaimKey{
+		Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "Greenhouse"}},
+		Ss: entry.ClaimStated,
+		D:  true,
+	}
+	oHist, err := entry.NewClaimObs(k, "", "", mixed.Evidence[0].Ref, mixed.Evidence[0].Day, true, []entry.ClaimCoord{
+		{S: entry.SrcChat, Sp: "greenhouse", Cls: string(entry.SessionDirectHuman), Era: entry.EraHistory},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oLive, err := entry.NewClaimObs(k, "", "", mixed.Evidence[1].Ref, mixed.Evidence[1].Day, false, []entry.ClaimCoord{
+		{S: entry.SrcChat, Sp: "greenhouse", Cls: string(entry.SessionDirectHuman)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.Observe(oHist); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.Observe(oLive); err != nil {
+		t.Fatal(err)
+	}
+	cl.SetSeen(mixed.Evidence)
+	mixed.Claims = cl
+
+	entries := map[string]*entry.Entry{mixed.ID: mixed}
+	rep := PurgeHistoryEraEntries(entries)
+	if rep.KeptMixed != 1 || rep.TrimmedMixedEvidence != 1 || rep.TrimmedMixedClaims != 1 {
+		t.Fatalf("unexpected mixed purge report: %+v", rep)
+	}
+	if len(mixed.Evidence) != 1 || mixed.Evidence[0].Era != "" {
+		t.Fatalf("expected only live evidence row left, got %+v", mixed.Evidence)
+	}
+	if mixed.Count != 4 {
+		t.Fatalf("Count must not decrease on history era purge: got %d, want 4", mixed.Count)
+	}
+	if ok, why := mixed.Claims.ReadableFor(mixed.Evidence); !ok {
+		t.Fatalf("Claims not readable after history era purge: %s", why)
+	}
+	if len(mixed.Claims.G) != 1 || len(mixed.Claims.G[0].P) != 1 || mixed.Claims.G[0].P[0].Era != "" {
+		t.Fatalf("expected only live coord left in Claims, got %+v", mixed.Claims.G)
+	}
+}
