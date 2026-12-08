@@ -2392,6 +2392,7 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 			settle.FoldViolationNarrower,
 			settle.FoldViolationOffLine,
 			settle.FoldViolationReadingDirect,
+			settle.FoldViolationCiteMismatch,
 		} {
 			id := "e-viol-" + v
 			res := finalizeFoldedWire(id, settle.WireApplicability{
@@ -2407,7 +2408,7 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 				t.Errorf("violation %s not counted in Violations/NoSendReasons: %+v", v, audit)
 			}
 		}
-		if audit.NoSend != 3 || audit.Attached != 0 || len(audit.NoSendIDs) != 3 {
+		if audit.NoSend != 4 || audit.Attached != 0 || len(audit.NoSendIDs) != 4 {
 			t.Fatalf("violation audit summary mismatch: %+v", audit)
 		}
 
@@ -2422,7 +2423,7 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 		if resInexact.NoSend || resInexact.Where == nil {
 			t.Fatalf("pure non-exclusion Inexact must still emit, got %+v", resInexact)
 		}
-		if audit.Attached != 1 || audit.NoSend != 3 ||
+		if audit.Attached != 1 || audit.NoSend != 4 ||
 			audit.Inexact[settle.FoldInexactExternalInner] != 1 ||
 			audit.Inexact[settle.FoldInexactWider] != 1 ||
 			audit.Inexact[settle.FoldInexactCiteNodeWithoutSpace] != 1 ||
