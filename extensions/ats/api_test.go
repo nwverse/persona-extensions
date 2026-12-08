@@ -346,7 +346,12 @@ func TestTasksAndEvidencePreserveFullReplyAndExecutionMetadata(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				r.q, r.d.q, a = q, q, newATSApp(q)
+				// Acceptance runs in its own goroutine and onAccepted reads d.q under d.mu. Production never
+				// replaces d.q, but this reload does; exclude the swap from that callback so the reopen is race-free.
+				r.d.mu.Lock()
+				r.q, r.d.q = q, q
+				r.d.mu.Unlock()
+				a = newATSApp(q)
 			}
 			one := call(t, a, "GET", "/tasks/"+task.ID+"?view=full", "")
 			assertFields(taskOf(t, one), want)

@@ -40,7 +40,7 @@ const (
 	heartbeatFresh = 5 * time.Minute
 )
 
-// hookInput is the normalized permission request read from Claude Code or Antigravity CLI (agy).
+// hookInput is the normalized permission request read from Claude Code, Codex CLI, TRAE CLI or Antigravity CLI (agy).
 type hookInput struct {
 	HookEventName  string    `json:"hook_event_name"`
 	SessionID      string    `json:"session_id"`
@@ -64,6 +64,9 @@ type hookInput struct {
 // toolInput is what the hook reads of each allowed tool's input.
 type toolInput struct {
 	Command      string `json:"command"`       // Bash
+	Cmd          string `json:"cmd"`           // exec_command, shell
+	Workdir      string `json:"workdir"`       // exec_command, shell
+	Cwd          string `json:"cwd"`           // exec_command, shell
 	FilePath     string `json:"file_path"`     // Read
 	NotebookPath string `json:"notebook_path"` // NotebookRead
 	Path         string `json:"path"`          // Glob, Grep, LS
@@ -106,7 +109,8 @@ func (req hookInput) summary() string {
 
 // hookArgs are the flags the entry passes: where its files are.
 type hookArgs struct {
-	ConfigDir string // the Claude config directory the entry is in (its settings hold the user's rules)
+	Harness   string // claude (default), codex or traex; AGY is detected from its payload
+	ConfigDir string // the CLI config directory the entry is in (its settings hold the user's rules)
 	GeminiDir string // the Gemini/Antigravity config directory the entry is in
 	AgyDir    string // the Antigravity CLI settings directory
 	Data      string // the node program's data directory: heartbeat and audit log
@@ -114,7 +118,7 @@ type hookArgs struct {
 	getenv func(string) string // the hook's environment (assistant.go); nil is os.Getenv
 }
 
-// allowOutput is Claude Code's answer for a PermissionRequest that lets the call run.
+// allowOutput is Claude/Codex/TRAE's answer for a PermissionRequest that lets the call run.
 const allowOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`
 
 // runHook answers one permission request: in is what the agent wrote, out where the answer goes.
@@ -138,7 +142,7 @@ func runHook(a hookArgs, in io.Reader, out io.Writer, now time.Time) {
 	call := req.summary()
 	appendAudit(filepath.Join(a.Data, auditFile), auditEntry{
 		At: now.UTC().Format(time.RFC3339), Session: req.SessionID, Agent: req.AgentID, Cwd: cmp.Or(req.cmdCwd, req.Cwd), Tool: req.ToolName,
-		Command: redact(call), Length: utf8.RuneCountInString(call), ConfigDir: req.auditConfigDir(a),
+		Command: redact(call), Length: utf8.RuneCountInString(call), ConfigDir: req.auditConfigDir(a), Harness: req.auditHarness(a),
 		Note: redact(strings.Join(notes, "; ")),
 	})
 	if !req.isAgy {
@@ -186,7 +190,7 @@ func tellNode(input []byte) {
 // refuse says why the hook leaves req to Claude Code ("" lets it allow), and for an allowed Bash command, the
 // deletions and overwrites in it that went through and why (scratch targets, or the setting).
 func refuse(a hookArgs, req hookInput, now time.Time) (string, []string) {
-	if isAssistantWriteTool(req.ToolName) { // only ever with the assistant_writes setting (assistant.go)
+	if isAssistantWriteTool(req.ToolName) && !isCodexHarness(a.Harness) { // assistant.go; never Codex/TRAE
 		why, note := refuseAssistantWrite(a, req, readOptions(a.Data), now)
 		if why != "" {
 			return why, nil
@@ -250,6 +254,7 @@ type auditEntry struct {
 	Command   string `json:"command"`        // the call in one line (summary), redacted and cut
 	Length    int    `json:"length"`         // of the whole line, in characters
 	ConfigDir string `json:"config_dir,omitempty"`
+	Harness   string `json:"harness,omitempty"`
 	Note      string `json:"note,omitempty"` // the deletions and overwrites that went through, and why
 }
 
