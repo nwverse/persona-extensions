@@ -172,11 +172,11 @@ func TestClaimsForgetEraMixedAndPureGroups(t *testing.T) {
 
 func TestClaimsForgetEraLegacyDegradesAndKeepsTruncated(t *testing.T) {
 	e := &Entry{
-		ID:       "e-legacy-garden",
-		Facet:    Rule,
-		Grain:    Class,
-		Scopes:   []Scope{{Kind: ScopeProject, Name: "Greenhouse"}},
-		Count:    5, // 5 live sightings -> Tr = 5 - 0 = 5 when only history row is present in Evidence
+		ID:     "e-legacy-garden",
+		Facet:  Interaction,
+		Grain:  Class,
+		Scopes: []Scope{{Kind: ScopeProject, Name: "Greenhouse"}},
+		Count:  5, // 5 live sightings -> Tr = 5 - 0 = 5 when only history row is present in Evidence
 		Evidence: []Evidence{
 			{Source: SrcChat, Ref: "chats/old-greenhouse", Day: "2026-07-01", N: 1, Era: EraHistory},
 		},
