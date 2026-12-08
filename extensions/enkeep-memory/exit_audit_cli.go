@@ -201,6 +201,12 @@ func parseExitAuditWireHubCaps(raw string) ([]string, error) {
 	return caps, nil
 }
 
+// exitAuditWireHubPage calls memsrc.HubPageWith for offline wire-boundary
+// evaluation (overridable in tests to simulate page evaluation errors).
+var exitAuditWireHubPage = func(st *store.State, extras []memsrc.Extra, p memsrc.Params) (memsrc.Result, memsrc.Counts, error) {
+	return memsrc.HubPageWith(st, nil, extras, p)
+}
+
 // exitAuditWireApplicability recomputes wire-applicability omission, degradation,
 // and fold self-check violation counts offline through the exact same
 // memsrc.HubPageWith wire-boundary function used on the service path, reusing
@@ -214,6 +220,8 @@ func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today st
 		HubReincluded:   hubReincluded,
 	}
 	if !hubActive {
+		assumptions.Status = exitaudit.WireStatusSkipped
+		assumptions.Reason = "hub lacks " + memsrc.HubCapMemoryApplicability + " capability"
 		return assumptions, nil
 	}
 	selectCorrs := func(id string) []settle.ClaimsCorrection {
@@ -256,7 +264,7 @@ func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today st
 			PerEntryCorrections: true,
 		}
 	}
-	_, counts, err := memsrc.HubPageWith(st, nil, extras, memsrc.Params{
+	_, counts, err := exitAuditWireHubPage(st, extras, memsrc.Params{
 		Contribution:      memorySourceID,
 		Limit:             1,
 		ResidentBytes:     room,
@@ -270,8 +278,16 @@ func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today st
 		WireReader: reader,
 	})
 	if err != nil {
+		assumptions.Status = exitaudit.WireStatusError
+		assumptions.Reason = err.Error()
 		return assumptions, nil
 	}
+	if counts.WireAudit == nil {
+		assumptions.Status = exitaudit.WireStatusError
+		assumptions.Reason = "wire applicability audit unavailable"
+		return assumptions, nil
+	}
+	assumptions.Status = exitaudit.WireStatusEvaluated
 	return assumptions, counts.WireAudit
 }
 

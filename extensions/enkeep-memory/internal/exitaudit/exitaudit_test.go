@@ -799,4 +799,42 @@ func TestRunWireFoldViolationHardCheck(t *testing.T) {
 	if repFail.Pass || !hasFailure(repFail, CheckWireFoldViolation, 2) {
 		t.Fatalf("non-zero wire fold violations must fail %s: pass=%v failures=%+v", CheckWireFoldViolation, repFail.Pass, repFail.Failures)
 	}
+
+	// Wire evaluation error must fail the wire_not_evaluated hard check rather than
+	// silently passing with 0 violations, and must record status="error" + reason.
+	inErr := base
+	inErr.WireAssumptions = &WireAssumptions{
+		HubCapabilities: []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded},
+		HubReincluded:   true,
+		Status:          WireStatusError,
+		Reason:          "hub page evaluation failed",
+	}
+	repErr := Run(inErr)
+	if repErr.Pass || !hasFailure(repErr, CheckWireNotEvaluated, 1) || !hasFailure(repErr, CheckWireFoldViolation, 0) {
+		t.Fatalf("wire evaluation error must fail %s: pass=%v failures=%+v", CheckWireNotEvaluated, repErr.Pass, repErr.Failures)
+	}
+	if repErr.WireAssumptions == nil || repErr.WireAssumptions.Status != WireStatusError || repErr.WireAssumptions.Reason != "hub page evaluation failed" {
+		t.Fatalf("wire error assumptions = %+v, want status=error + reason", repErr.WireAssumptions)
+	}
+	if repErr.WireAudit != nil {
+		t.Fatalf("wire error report must leave WireAudit nil, got %+v", repErr.WireAudit)
+	}
+
+	// Explicitly skipped wire evaluation (e.g. -wire-hub-caps none) must be marked
+	// status="skipped" with a reason and nil WireAudit so it is distinguishable
+	// from an evaluated 0-violation pass.
+	inSkip := base
+	inSkip.WireAssumptions = &WireAssumptions{
+		HubCapabilities: []string{},
+		HubReincluded:   false,
+		Status:          WireStatusSkipped,
+		Reason:          "hub lacks memory_applicability capability",
+	}
+	repSkip := Run(inSkip)
+	if !repSkip.Pass || repSkip.WireAudit != nil {
+		t.Fatalf("skipped wire evaluation: pass=%v WireAudit=%+v, want pass=true WireAudit=nil", repSkip.Pass, repSkip.WireAudit)
+	}
+	if repSkip.WireAssumptions == nil || repSkip.WireAssumptions.Status != WireStatusSkipped || repSkip.WireAssumptions.Reason != "hub lacks memory_applicability capability" {
+		t.Fatalf("skipped wire assumptions = %+v, want status=skipped + reason", repSkip.WireAssumptions)
+	}
 }

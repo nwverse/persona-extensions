@@ -413,9 +413,10 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repBoth.WireAssumptions == nil || !repBoth.WireAssumptions.HubReincluded ||
+	if !repBoth.Pass || repBoth.WireAssumptions == nil || !repBoth.WireAssumptions.HubReincluded ||
+		repBoth.WireAssumptions.Status != exitaudit.WireStatusEvaluated || repBoth.WireAssumptions.Reason != "" ||
 		!slices.Equal(repBoth.WireAssumptions.HubCapabilities, []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}) {
-		t.Fatalf("default WireAssumptions = %+v, want both caps + HubReincluded=true", repBoth.WireAssumptions)
+		t.Fatalf("default WireAssumptions = %+v (pass=%v), want status=evaluated + both caps + HubReincluded=true", repBoth.WireAssumptions, repBoth.Pass)
 	}
 	if repBoth.WireAudit == nil || repBoth.WireAudit.NoSend != 0 || repBoth.WireAudit.Attached != 1 {
 		t.Fatalf("both caps WireAudit = %+v, want Attached=1 NoSend=0", repBoth.WireAudit)
@@ -429,16 +430,17 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repAppOnly.WireAssumptions == nil || repAppOnly.WireAssumptions.HubReincluded ||
+	if !repAppOnly.Pass || repAppOnly.WireAssumptions == nil || repAppOnly.WireAssumptions.HubReincluded ||
+		repAppOnly.WireAssumptions.Status != exitaudit.WireStatusEvaluated || repAppOnly.WireAssumptions.Reason != "" ||
 		!slices.Equal(repAppOnly.WireAssumptions.HubCapabilities, []string{memsrc.HubCapMemoryApplicability}) {
-		t.Fatalf("app-only WireAssumptions = %+v", repAppOnly.WireAssumptions)
+		t.Fatalf("app-only WireAssumptions = %+v (pass=%v)", repAppOnly.WireAssumptions, repAppOnly.Pass)
 	}
 	if repAppOnly.WireAudit == nil || repAppOnly.WireAudit.NoSend != 1 ||
 		repAppOnly.WireAudit.NoSendReasons[memsrc.WireNoSendExclusionNotExpressible] != 1 {
 		t.Fatalf("app-only WireAudit = %+v, want NoSend=1 exclusion_not_expressible=1", repAppOnly.WireAudit)
 	}
 
-	// 3. none: assumes no wire applicability capability -> WireAudit is nil, assumptions record [].
+	// 3. none: explicitly marks wire evaluation as skipped (not evaluated/passed), with nil WireAudit.
 	repNone, err := runExitAudit(exitAuditOpts{
 		State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes,
 		WireHubCaps: "none",
@@ -446,11 +448,20 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repNone.WireAssumptions == nil || repNone.WireAssumptions.HubReincluded || len(repNone.WireAssumptions.HubCapabilities) != 0 {
-		t.Fatalf("none WireAssumptions = %+v, want empty caps", repNone.WireAssumptions)
+	if repNone.WireAssumptions == nil || repNone.WireAssumptions.HubReincluded || len(repNone.WireAssumptions.HubCapabilities) != 0 ||
+		repNone.WireAssumptions.Status != exitaudit.WireStatusSkipped ||
+		repNone.WireAssumptions.Reason != "hub lacks memory_applicability capability" {
+		t.Fatalf("none WireAssumptions = %+v, want empty caps + status=skipped + reason", repNone.WireAssumptions)
 	}
 	if repNone.WireAudit != nil {
 		t.Fatalf("none WireAudit must be nil, got %+v", repNone.WireAudit)
+	}
+	rawNone, err := json.Marshal(repNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawNone), `"status":"skipped"`) || strings.Contains(string(rawNone), `"wire_applicability"`) {
+		t.Fatalf("none report JSON must mark wire status=skipped and omit wire_applicability: %s", string(rawNone))
 	}
 
 	// 4. Unknown capability token fails loudly.
@@ -459,5 +470,34 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 		WireHubCaps: "bogus_cap",
 	}); err == nil || !strings.Contains(err.Error(), "-wire-hub-caps") {
 		t.Fatalf("expected -wire-hub-caps error for unknown cap, got %v", err)
+	}
+
+	// 5. HubPageWith error during wire evaluation must fail the audit non-zero via
+	// wire_not_evaluated and record status="error" + reason (distinct from 0 violations).
+	origHubPage := exitAuditWireHubPage
+	t.Cleanup(func() { exitAuditWireHubPage = origHubPage })
+	exitAuditWireHubPage = func(_ *store.State, _ []memsrc.Extra, _ memsrc.Params) (memsrc.Result, memsrc.Counts, error) {
+		return memsrc.Result{}, memsrc.Counts{}, errors.New("simulated hub page read failure")
+	}
+	repErr, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repErr.Pass {
+		t.Fatalf("expected Pass=false when wire HubPageWith fails, got %+v", repErr)
+	}
+	if repErr.WireAudit != nil {
+		t.Fatalf("expected nil WireAudit when HubPageWith fails, got %+v", repErr.WireAudit)
+	}
+	if repErr.WireAssumptions == nil || repErr.WireAssumptions.Status != exitaudit.WireStatusError ||
+		repErr.WireAssumptions.Reason != "simulated hub page read failure" {
+		t.Fatalf("error WireAssumptions = %+v, want status=error + reason", repErr.WireAssumptions)
+	}
+	if len(repErr.Failures) != 1 || repErr.Failures[0] != (exitaudit.Failure{Check: exitaudit.CheckWireNotEvaluated, Count: 1}) {
+		t.Fatalf("error Failures = %+v, want single %s=1", repErr.Failures, exitaudit.CheckWireNotEvaluated)
+	}
+	cmdErr := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", fmt.Sprintf("%d", memsrc.ResidentBytes)})
+	if !errors.Is(cmdErr, ErrExitAuditFailed) {
+		t.Fatalf("exitAuditCmd when wire evaluation fails = %v, want ErrExitAuditFailed", cmdErr)
 	}
 }

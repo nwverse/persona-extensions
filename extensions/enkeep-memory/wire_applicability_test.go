@@ -1004,3 +1004,59 @@ func TestAppWireApplicabilityAuditTracksPoolsSeparatelyAndMonotonicSnapshots(t *
 		t.Fatalf("expected snapshot=3 with 1 pool Evaluated=6 Attached=6, got seq=%d pools=%+v", seq3, pools3)
 	}
 }
+
+// TestAppWireApplicabilityStatusExcludesNonServingPoolWhenW2Active verifies
+// that when selfcard_atlas (W2 surface) is enabled, warmMemoryPoolForSnapshot
+// does not record the non-serving standard pool onto the audit board, so
+// enkeep_rerun_status lists only the w2 pool actually served to the Hub.
+func TestAppWireApplicabilityStatusExcludesNonServingPoolWhenW2Active(t *testing.T) {
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	t.Setenv(curate.SelfcardAtlasEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	a := newWireApplicabilityTestApp(t, 4,
+		[]string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded},
+		testAppPerEntryWireReader(nil), "w2-status-only")
+	if err := a.UpdateConfig(json.RawMessage(`{"wire_applicability":true,"selfcard_atlas":true}`)); err != nil {
+		t.Fatalf("UpdateConfig(wire+w2): %v", err)
+	}
+
+	snap := a.c.Live.Snapshot()
+	if snap == nil || snap.State == nil {
+		t.Fatal("expected initial snapshot")
+	}
+
+	// Background warm must not record a non-serving standard pool while W2 is active.
+	a.warmMemoryPoolForSnapshot(snap.State)
+	if _, poolsBefore := a.latestWireApplicabilityPoolAudits(); len(poolsBefore) != 0 {
+		t.Fatalf("warm under W2 must not record non-serving pool, got %+v", poolsBefore)
+	}
+	if stBefore := a.wireApplicabilityStatusLine(); strings.Contains(stBefore, "standard/") || !strings.Contains(stBefore, "no snapshot evaluated yet") {
+		t.Fatalf("unexpected pre-serve status under W2: %q", stBefore)
+	}
+
+	// Real Hub page serves the W2 pool and records only w2/legacy/4096B.
+	if _, _, err := a.memoryPage(memsrc.Params{
+		Contribution:  memorySourceID,
+		Limit:         20,
+		ResidentBytes: 4096,
+		AsOfDay:       "2026-08-15",
+	}); err != nil {
+		t.Fatalf("memoryPage under W2: %v", err)
+	}
+	seqW2, poolsW2 := a.latestWireApplicabilityPoolAudits()
+	if seqW2 != 1 || len(poolsW2) != 1 || poolsW2[0].Pool != "w2/legacy/4096B" {
+		t.Fatalf("expected single serving pool w2/legacy/4096B on snapshot=1, got seq=%d pools=%+v", seqW2, poolsW2)
+	}
+
+	// A subsequent background warm still must not add standard/... beside w2/....
+	a.warmMemoryPoolForSnapshot(snap.State)
+	seqAfter, poolsAfter := a.latestWireApplicabilityPoolAudits()
+	if seqAfter != 1 || len(poolsAfter) != 1 || poolsAfter[0].Pool != "w2/legacy/4096B" {
+		t.Fatalf("post-serve warm leaked non-serving pool: seq=%d pools=%+v", seqAfter, poolsAfter)
+	}
+	stAfter := a.wireApplicabilityStatusLine()
+	if !strings.Contains(stAfter, "w2/legacy/4096B:") || strings.Contains(stAfter, "standard/") {
+		t.Fatalf("status under W2 must list only w2/legacy/4096B, got %q", stAfter)
+	}
+}
