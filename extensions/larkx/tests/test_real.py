@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 UPSTREAM = os.environ.get("LARKX_UPSTREAM", "")
 DEPS = os.environ.get("LARKX_DEPS", "")
 
-from larkx_persona.real import RealBackend, mute_state, parse_markdown_rich_text
+from larkx_persona.real import RealBackend, SendRejectedError, mute_state, parse_markdown_rich_text
 
 
 class OutboundMarkdownTest(unittest.TestCase):
@@ -669,6 +669,7 @@ class RealTest(unittest.TestCase):
         from larkx_persona.real import RealBackend
         backend = RealBackend(ROOT, self.home.name, "feishu")
         backend._client = mock_client = unittest.mock.Mock()
+        mock_client.is_thread_chat.return_value = False
         mock_client.send_msg.return_value = "m1"
         self.assertEqual(backend.send("6001", "@Example hi", None), "m1")
         mock_client.send_msg.assert_called_once_with("@Example hi", "6001", root_id=None)
@@ -676,8 +677,158 @@ class RealTest(unittest.TestCase):
         mock_client.send_msg.return_value = "m2"
         self.assertEqual(backend.send("6001", "thread reply", "9001", reply_in_thread=True), "m2")
         mock_client.send_msg.assert_called_once_with("thread reply", "6001", root_id="9001")
+        mock_client.send_msg.return_value = "-1"
+        with self.assertRaises(SendRejectedError):
+            backend.send("6001", "rejected plain", None)
         for method in ("create_chat", "search", "history", "chat_info", "user_name", "chat_members", "download"):
             self.assertTrue(callable(getattr(backend, method)), method)
+
+    def test_topic_group_new_topic_sets_is_thread_group_topic_across_all_send_paths(self):
+        from larkx_persona.real import RealBackend
+        from larkx.proto import lark_all_pb2 as L
+        ok_resp = self.P.PutMessageResponse()
+        ok_resp.message.id = "9100"
+        ok_pkt = self.P.Packet(status=0, payload=ok_resp.SerializeToString()).SerializeToString()
+
+        # 1) Plain text (no @mentions, no Markdown) starting a new topic in a topic group must bypass send_msg
+        #    and set PutMessageRequest.isThreadGroupTopic=True.
+        backend = RealBackend(ROOT, self.home.name, "feishu")
+        backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+        backend._client.is_thread_chat = lambda chat: True
+        backend._client.send_msg = mock.Mock(side_effect=AssertionError("send_msg must not be used for new topic in topic group"))
+        sent = []
+        backend._client._gateway_post = lambda packet: sent.append(packet) or ok_pkt
+        self.assertEqual(backend.send("6001", "plain topic body\nline 2", None), "9100")
+        self.assertEqual(len(sent), 1)
+        req = L.messages.PutMessageRequest.FromString(sent[0].payload)
+        self.assertEqual((req.type, req.chatId, req.rootId, req.parentId), (4, "6001", "", ""))
+        self.assertTrue(req.HasField("isThreadGroupTopic"))
+        self.assertTrue(req.isThreadGroupTopic)
+        self.assertFalse(req.HasField("isReplyInThread"))
+        self.assertEqual(req.content.richText.innerText, "plain topic body\nline 2")
+
+        # 2) Explicit @mention starting a new topic in a topic group sets isThreadGroupTopic=True and atUserIdList.
+        sent.clear()
+        self.assertEqual(
+            backend.send("6001", "@Bot hello topic", None, mentions=[{"id": "7002", "name": "Bot"}]),
+            "9100",
+        )
+        req = L.messages.PutMessageRequest.FromString(sent[0].payload)
+        self.assertEqual((req.type, list(req.atUserIdList)), (4, [7002]))
+        self.assertTrue(req.HasField("isThreadGroupTopic") and req.isThreadGroupTopic)
+        self.assertFalse(req.HasField("isReplyInThread"))
+
+        # 3) Markdown starting a new topic in a topic group sets isThreadGroupTopic=True on POST(2) and both fallbacks.
+        sent.clear()
+        rejected_pkt = self.P.Packet(status=1, payload=b"").SerializeToString()
+        replies = iter([rejected_pkt, rejected_pkt, ok_pkt])
+        backend._client._gateway_post = lambda packet: sent.append(packet) or next(replies)
+        self.assertEqual(backend.send("6001", "**bold** topic", None), "9100")
+        self.assertEqual(len(sent), 3)
+        self.assertEqual([L.messages.PutMessageRequest.FromString(p.payload).type for p in sent], [2, 4, 4])
+        for pkt in sent:
+            r = L.messages.PutMessageRequest.FromString(pkt.payload)
+            self.assertTrue(r.HasField("isThreadGroupTopic") and r.isThreadGroupTopic)
+            self.assertFalse(r.HasField("isReplyInThread"))
+            self.assertEqual((r.rootId, r.parentId), ("", ""))
+
+        # 4) Replying inside a topic group (root set) must NOT set isThreadGroupTopic or isReplyInThread.
+        sent.clear()
+        backend._client._gateway_post = lambda packet: sent.append(packet) or ok_pkt
+        self.assertEqual(backend.send("6001", "**bold** reply", "9001", reply_in_thread=True), "9100")
+        r = L.messages.PutMessageRequest.FromString(sent[0].payload)
+        self.assertEqual((r.rootId, r.parentId), ("9001", "9001"))
+        self.assertFalse(r.HasField("isThreadGroupTopic"))
+        self.assertFalse(r.HasField("isReplyInThread"))
+
+        # 5) Regular group (is_thread_chat=False) top-level rich message must NOT set isThreadGroupTopic.
+        sent.clear()
+        backend._client.is_thread_chat = lambda chat: False
+        self.assertEqual(backend.send("6001", "@Bot regular", None, mentions=[{"id": "7002", "name": "Bot"}]), "9100")
+        r = L.messages.PutMessageRequest.FromString(sent[0].payload)
+        self.assertFalse(r.HasField("isThreadGroupTopic"))
+
+    def test_explicit_gateway_rejection_raises_send_rejected_error_while_uncertain_stays_none(self):
+        from larkx_persona.real import RealBackend
+        from larkx.proto import lark_all_pb2 as L
+
+        class HttpErr(Exception):
+            def __init__(self, code, content=b""):
+                self.response = mock.Mock(status_code=code, content=content)
+
+        backend = RealBackend(ROOT, self.home.name, "feishu")
+        backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+        backend._client.is_thread_chat = lambda chat: False
+
+        # 1) Packet.status != 0 with LarkError payload must NOT crash with DecodeError; raises SendRejectedError.
+        lark_err = L.errors.LarkError(code=230001, type=1, message="topic flag required\nsecret-line")
+        err_pkt = self.P.Packet(status=1, payload=lark_err.SerializeToString()).SerializeToString()
+        backend._client._gateway_post = lambda packet: err_pkt
+        with self.assertRaises(SendRejectedError) as ctx:
+            backend.send("6001", "@Bot hi", None, mentions=[{"id": "7002", "name": "Bot"}])
+        self.assertEqual(ctx.exception.code, 230001)
+        self.assertEqual(ctx.exception.err_msg, "topic flag required secret-line")
+        self.assertIn("code=230001", str(ctx.exception))
+        self.assertNotIn("@Bot hi", str(ctx.exception))
+
+        # 2) HTTP 400 with JSON error extracts code/msg and never leaks unrelated JSON fields.
+        backend._client._gateway_post = mock.Mock(
+            side_effect=HttpErr(400, b'{"code": 99991663, "msg": "no permission", "token": "super-secret"}')
+        )
+        with self.assertRaises(SendRejectedError) as ctx:
+            backend.send("6001", "@Bot hi", None, mentions=[{"id": "7002", "name": "Bot"}])
+        self.assertEqual(ctx.exception.code, 99991663)
+        self.assertEqual(ctx.exception.err_msg, "no permission")
+        self.assertNotIn("super-secret", str(ctx.exception))
+
+        # 3) Negative message id with status=0 is an explicit refusal and never parses PutMessageResponse as LarkError.
+        neg_resp = self.P.PutMessageResponse()
+        neg_resp.message.id = "-1"
+        neg_pkt = self.P.Packet(status=0, payload=neg_resp.SerializeToString()).SerializeToString()
+        backend._client._gateway_post = lambda packet: neg_pkt
+        with self.assertRaises(SendRejectedError) as ctx:
+            backend.send("6001", "@Bot hi", None, mentions=[{"id": "7002", "name": "Bot"}])
+        self.assertIsNone(ctx.exception.code)
+        self.assertEqual(ctx.exception.err_msg, "")
+
+        # 4) Markdown where all 3 attempts are explicitly rejected raises SendRejectedError.
+        sent = []
+        replies = iter([err_pkt, err_pkt, err_pkt])
+        backend._client._gateway_post = lambda packet: sent.append(packet) or next(replies)
+        with self.assertRaises(SendRejectedError) as ctx:
+            backend.send("6001", "**bold** body", None)
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(ctx.exception.code, 230001)
+        self.assertNotIn("bold", str(ctx.exception))
+
+        # 5) Markdown where attempt 1 is rejected (400) and attempt 2 fails with 502 (uncertain) returns None
+        #    without attempting fallback 3 or raising SendRejectedError.
+        sent.clear()
+        calls = iter([HttpErr(400, b'{"code": 4001, "msg": "bad"}'), HttpErr(502, b"")])
+        def step_400_then_502(packet):
+            sent.append(packet)
+            raise next(calls)
+        backend._client._gateway_post = step_400_then_502
+        self.assertIsNone(backend.send("6001", "**bold**", None))
+        self.assertEqual(len(sent), 2)
+
+        # 6) Markdown where attempts 1 and 2 are rejected and attempt 3 returns empty msg_id (uncertain) returns None.
+        sent.clear()
+        empty_pkt = self.P.Packet(status=0, payload=self.P.PutMessageResponse().SerializeToString()).SerializeToString()
+        replies = iter([err_pkt, err_pkt, empty_pkt])
+        backend._client._gateway_post = lambda packet: sent.append(packet) or next(replies)
+        self.assertIsNone(backend.send("6001", "**bold**", None))
+        self.assertEqual(len(sent), 3)
+
+        # 7) Network/timeout exception propagates directly without fallback or SendRejectedError.
+        sent.clear()
+        def raise_timeout(packet):
+            sent.append(packet)
+            raise TimeoutError("gateway timed out")
+        backend._client._gateway_post = raise_timeout
+        with self.assertRaises(TimeoutError):
+            backend.send("6001", "**bold**", None)
+        self.assertEqual(len(sent), 1)
 
     def test_reply_in_thread_false_without_mentions_sends_quoted_reply_in_main_chat(self):
         from larkx_persona.real import RealBackend
@@ -955,12 +1106,52 @@ class RealTest(unittest.TestCase):
     def test_media_goes_into_a_topic_and_a_refused_one_is_not_sent(self):
         _, req = self.sent_media({"kind": "image", "key": "img_v3_example"}, root="m_root")
         self.assertEqual((req.rootId, req.parentId, req.isReplyInThread), ("m_root", "m_root", True))
+        self.assertFalse(req.HasField("isThreadGroupTopic"))
         _, req = self.sent_media({"kind": "image", "key": "img_v3_example"}, root="m_root", thread_chat=True)
         self.assertEqual((req.rootId, req.isReplyInThread), ("m_root", False))
-        for refused in ("-1", ""):
-            with self.subTest(refused=refused):
-                result, _ = self.sent_media({"kind": "image", "key": "img_v3_example"}, message_id=refused)
-                self.assertIsNone(result)
+        self.assertFalse(req.HasField("isThreadGroupTopic"))
+        # Starting a new topic in a topic group with a picture or file sets isThreadGroupTopic=True.
+        for item in (
+            {"kind": "image", "key": "img_v3_example"},
+            {"kind": "file", "key": "file_v3_example", "name": "report.pdf", "size": 10, "mime": "application/pdf"},
+        ):
+            with self.subTest(kind=item["kind"]):
+                _, req = self.sent_media(item, root=None, thread_chat=True)
+                self.assertTrue(req.HasField("isThreadGroupTopic") and req.isThreadGroupTopic)
+                self.assertFalse(req.HasField("isReplyInThread"))
+                self.assertEqual((req.rootId, req.parentId), ("", ""))
+        # Regular chat without root leaves isThreadGroupTopic unset.
+        _, req = self.sent_media({"kind": "image", "key": "img_v3_example"}, root=None, thread_chat=False)
+        self.assertFalse(req.HasField("isThreadGroupTopic"))
+        # Negative message id is an explicit rejection; empty id with status=0 stays uncertain (None).
+        with self.assertRaises(SendRejectedError):
+            self.sent_media({"kind": "image", "key": "img_v3_example"}, message_id="-1")
+        result, _ = self.sent_media({"kind": "image", "key": "img_v3_example"}, message_id="")
+        self.assertIsNone(result)
+
+        # Non-zero Packet.status and HTTP 4xx raise SendRejectedError; HTTP 5xx stays uncertain (None).
+        from larkx.proto import lark_all_pb2 as L
+        class HttpErr(Exception):
+            def __init__(self, code, content=b""):
+                self.response = mock.Mock(status_code=code, content=content)
+
+        backend = self.media_backend()
+        backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+        backend._client.is_thread_chat = lambda chat: False
+        err_pkt = self.P.Packet(
+            status=1,
+            payload=L.errors.LarkError(code=230002, message="media refused").SerializeToString(),
+        ).SerializeToString()
+        backend._client._gateway_post = lambda packet: err_pkt
+        with self.assertRaises(SendRejectedError) as ctx:
+            backend.send_media("6001", {"kind": "image", "key": "img_v3_example"}, None)
+        self.assertEqual((ctx.exception.code, ctx.exception.err_msg), (230002, "media refused"))
+        backend._client._gateway_post = mock.Mock(side_effect=HttpErr(403, b'{"code": 4031, "msg": "forbidden"}'))
+        with self.assertRaises(SendRejectedError) as ctx:
+            backend.send_media("6001", {"kind": "image", "key": "img_v3_example"}, None)
+        self.assertEqual((ctx.exception.code, ctx.exception.err_msg), (4031, "forbidden"))
+        backend._client._gateway_post = mock.Mock(side_effect=HttpErr(502, b""))
+        self.assertIsNone(backend.send_media("6001", {"kind": "image", "key": "img_v3_example"}, None))
 
     def test_credentials_go_through_the_hub_and_never_a_file(self):
         from larkx_persona.real import RealBackend
