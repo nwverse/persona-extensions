@@ -56,7 +56,9 @@ type app struct {
 	rt           string // the assistant's runtime, cached (page_v4.go)
 	rtAt         time.Time
 	exitDir      string             // where the exit files are when not in the store's directory (the page subcommand)
-	route        *model.Route       // the model route; nil: every call on the purpose's model (model_route "purpose")
+	route        *model.Route       // initial model route (runtime readers use currentRoute())
+	routeRef     *model.RouteRef    // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
+	routeStats   *model.Stats       // shared model-routes.json stats preserved across hot route rebuilds
 	recalls      *store.RecallLog   // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
 	marksMu      sync.Mutex         // the queued marks' file (marks.go)
 	rerunsMu     sync.Mutex         // the queued reruns' file (rerun_queue.go)
@@ -220,14 +222,12 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	}
 	// The model route (docs/model-routes.md): each call names its model and falls back by length; its counts are kept
 	// in model-routes.json beside the state and shown by enkeep_rerun_status.
-	route := cfg.Route()
-	if route != nil {
-		route.Stats = model.OpenStats(dir, time.Now())
-		route.Stats.Loc = loc // the cost lines' days are the hub's
-		route.Logf = func(f string, args ...any) { log.Printf(f, args...) }
-		a.route = route
-	}
-	a.c = &curate.Curator{Src: src, Model: model.Hub{H: hub, Extension: info.ID, Route: route}, St: st, Cfg: cfg, Loc: loc,
+	a.routeStats = model.OpenStats(dir, time.Now())
+	a.routeStats.Loc = loc // the cost lines' days are the hub's
+	route := a.buildRoute(cfg, dir, loc)
+	a.route = route
+	a.routeRef = model.NewRouteRef(route)
+	a.c = &curate.Curator{Src: src, Model: model.Hub{H: hub, Extension: info.ID, Route: route, RouteRef: a.routeRef}, St: st, Cfg: cfg, Loc: loc,
 		Lang: in.Hub.Locale, Extension: info.ID, Logf: func(f string, args ...any) { log.Printf(f, args...) }, Live: &curate.Live{},
 		Collect: collect, Hub: a.hubAPI, Cards: curate.PeopleCards{},
 		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent, design v2
@@ -550,9 +550,54 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	// frozen W2 self-card + atlas surface, so the memory caches must drop.
 	selfcardAtlasChanged := a.c.Cfg.SelfcardAtlas != cfg.SelfcardAtlas
 	a.c.Cfg.SelfcardAtlas = cfg.SelfcardAtlas
+	// Model route hot-apply: rebuild an immutable *model.Route sharing persistent routeStats and
+	// swap it atomically via routeRef so in-flight calls finish on their snapshotted route while
+	// the next call uses the updated settings without restarting the extension.
+	modelRouteChanged := a.c.Cfg.ModelRoute != cfg.ModelRoute ||
+		!slices.Equal(a.c.Cfg.ModelPrimary, cfg.ModelPrimary) ||
+		a.c.Cfg.ModelLong != cfg.ModelLong ||
+		a.c.Cfg.ModelShort != cfg.ModelShort ||
+		!slices.Equal(a.c.Cfg.ModelFallback, cfg.ModelFallback) ||
+		a.c.Cfg.ModelLongAbove != cfg.ModelLongAbove ||
+		a.c.Cfg.ModelTimeout != cfg.ModelTimeout
+	a.c.Cfg.ModelRoute = cfg.ModelRoute
+	a.c.Cfg.ModelPrimary = slices.Clone(cfg.ModelPrimary)
+	a.c.Cfg.ModelLong = cfg.ModelLong
+	a.c.Cfg.ModelShort = cfg.ModelShort
+	a.c.Cfg.ModelFallback = slices.Clone(cfg.ModelFallback)
+	a.c.Cfg.ModelLongAbove = cfg.ModelLongAbove
+	a.c.Cfg.ModelTimeout = cfg.ModelTimeout
+	if modelRouteChanged {
+		dir := a.dataDir
+		if dir == "" && a.c.St != nil {
+			dir = a.c.St.Dir
+		}
+		loc := a.c.Loc
+		if loc == nil {
+			loc = a.hubLoc
+		}
+		if a.routeStats == nil && a.route != nil && a.route.Stats != nil {
+			a.routeStats = a.route.Stats
+		}
+		nextRoute := a.buildRoute(cfg, dir, loc)
+		if a.routeRef != nil {
+			a.routeRef.Set(nextRoute)
+		} else {
+			a.routeRef = model.NewRouteRef(nextRoute)
+			if h, ok := a.c.Model.(model.Hub); ok {
+				h.Route = nextRoute
+				h.RouteRef = a.routeRef
+				a.c.Model = h
+			}
+		}
+	}
 	a.mu.Unlock()
 	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged {
 		a.invalidateMemoryCaches()
+	}
+	if modelRouteChanged {
+		log.Printf("enkeep-memory: model route updated (mode=%s, primary=%d, fallback=%d)",
+			cfg.ModelRoute, len(cfg.ModelPrimary), len(cfg.ModelFallback))
 	}
 	if promoteChanged {
 		log.Printf("enkeep-memory: standing_auto_promote is now %s", a.standingPromoteMode())
@@ -1134,15 +1179,19 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		if kind == "backfill" {
 			_, err = a.c.BackfillStep(ctx)
 		} else if kind == "daily" {
+			var run *store.Run
 			if scheduledDaily {
-				_, err = a.c.RunDailyWithPriorRefusals(ctx, period, false, a.dailyRefusalRetries(period))
+				run, err = a.c.RunDailyWithPriorRefusals(ctx, period, false, a.dailyRefusalRetries(period))
 			} else {
-				_, err = a.c.RunDaily(ctx, period, false)
+				run, err = a.c.RunDaily(ctx, period, false)
 			}
 			if err == nil {
 				a.c.St.Lock()
-				if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
-					a.c.St.S.Reruns = append(a.c.St.S.Reruns, key)
+				replayedPrior := run != nil && run.Counts["digest_replayed_prior_prompt"] > 0
+				if !replayedPrior {
+					if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
+						a.c.St.S.Reruns = append(a.c.St.S.Reruns, key)
+					}
 				}
 				// A day queued with force is done once its daily run completes.
 				a.c.St.S.ForceReruns = slices.DeleteFunc(a.c.St.S.ForceReruns, func(d string) bool { return d == period })
@@ -1205,13 +1254,50 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 	return true
 }
 
+// currentRoute returns the active model route safely for concurrent readers.
+func (a *app) currentRoute() *model.Route {
+	if a == nil {
+		return nil
+	}
+	if a.routeRef != nil {
+		return a.routeRef.Get()
+	}
+	return a.route
+}
+
+// currentRouteSnapshot returns the active model route and its matching generation atomically.
+func (a *app) currentRouteSnapshot() (*model.Route, uint64) {
+	if a == nil {
+		return nil, 0
+	}
+	if a.routeRef != nil {
+		return a.routeRef.Snapshot()
+	}
+	return a.route, 0
+}
+
+func (a *app) buildRoute(cfg curate.Config, dir string, loc *time.Location) *model.Route {
+	rt := cfg.Route()
+	if rt == nil {
+		return nil
+	}
+	if a.routeStats == nil && dir != "" {
+		a.routeStats = model.OpenStats(dir, time.Now())
+		a.routeStats.Loc = loc
+	}
+	rt.Stats = a.routeStats
+	rt.Logf = func(f string, args ...any) { log.Printf(f, args...) }
+	return rt
+}
+
 // costLine writes the cost of the calendar day period (in the hub's time zone), the total and the reruns' total
 // into the run log, as notes of the day's daily run (design v2 §4.7). The store's lock is held by the caller.
 func (a *app) costLine(period string) {
-	if a.route == nil || a.route.Stats == nil {
+	rt := a.currentRoute()
+	if rt == nil || rt.Stats == nil {
 		return
 	}
-	lines := a.route.Stats.Snapshot().CostLines(period)
+	lines := rt.Stats.Snapshot().CostLines(period)
 	for i := len(a.c.St.S.Runs) - 1; i >= 0; i-- {
 		if r := a.c.St.S.Runs[i]; r.Kind == "daily" && r.Period == period && !r.DryRun {
 			r.Notes = append(r.Notes, lines...)

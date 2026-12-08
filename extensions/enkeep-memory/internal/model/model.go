@@ -98,7 +98,8 @@ func refused(msg string) bool {
 type Hub struct {
 	H         *ext.Hub
 	Extension string
-	Route     *Route // nil, or without models: every call on the purpose's model, as before 0.2.0-beta.30
+	Route     *Route    // nil, or without models: every call on the purpose's model, as before 0.2.0-beta.30
+	RouteRef  *RouteRef // optional atomic route holder; when non-nil, read once per call instead of Route
 	// PauseBudget is how long one call waits in all for the hub's holds (model_paused, pause.go); 0:
 	// PauseBudgetDefault.
 	PauseBudget time.Duration
@@ -107,6 +108,8 @@ type Hub struct {
 	// Limit is the turn every call waits for (limit.go); nil: the process's shared limiter for calls to the hub, none
 	// for a test's own call.
 	Limit *Limiter
+	// TestCall overrides H.Call("model.complete", ...) for cross-package offline tests only; production code must leave it nil.
+	TestCall func(ctx context.Context, params, out any) error
 	// call makes one model.complete and decodes its result into out (tests replace it); nil: H.Call.
 	call func(ctx context.Context, params, out any) error
 	// now and sleep are the clock and the wait (tests replace them); nil: time.Now, a timer that ends with ctx.
@@ -137,6 +140,9 @@ func timeout(r Request) int {
 }
 
 func (h Hub) do(ctx context.Context, params, out any) error {
+	if h.TestCall != nil {
+		return h.TestCall(ctx, params, out)
+	}
 	if h.call != nil {
 		return h.call(ctx, params, out)
 	}
@@ -149,6 +155,24 @@ func (h Hub) Complete(ctx context.Context, r Request) (Response, error) {
 	return h.waitHeld(ctx, r, h.once)
 }
 
+// RecordMissingRaw records n forced-rerun Done chunks whose raw answer was missing on disk
+// and had to be re-sent to the model, so the count appears in model-routes.json and CostLines.
+func (h Hub) RecordMissingRaw(n int) {
+	if n <= 0 {
+		return
+	}
+	if rt := h.activeRoute(); rt != nil && rt.Stats != nil {
+		rt.Stats.RecordMissingRaw(rt.now(), n)
+	}
+}
+
+func (h Hub) activeRoute() *Route {
+	if h.RouteRef != nil {
+		return h.RouteRef.Get()
+	}
+	return h.Route
+}
+
 func (h Hub) once(ctx context.Context, r Request) (Response, error) {
 	if l := h.limiter(); l != nil {
 		release, err := l.Acquire(ctx)
@@ -157,10 +181,11 @@ func (h Hub) once(ctx context.Context, r Request) (Response, error) {
 		}
 		defer release()
 	}
-	if h.Route != nil && (h.Route.Enabled() || len(r.Models) > 0) {
-		return h.Route.complete(ctx, r, h.chained, h.legacy)
+	rt := h.activeRoute()
+	if rt != nil && (rt.Enabled() || len(r.Models) > 0) {
+		return rt.complete(ctx, r, h.chained, h.legacy)
 	}
-	if h.Route == nil && len(r.Models) > 0 {
+	if rt == nil && len(r.Models) > 0 {
 		// A call carrying its own candidate chain (for example the History Lane's
 		// dedicated model) without a configured route must still send "models"
 		// through model.complete instead of falling into the legacy purpose-model
@@ -176,7 +201,7 @@ func (h Hub) limiter() *Limiter {
 	if h.Limit != nil {
 		return h.Limit
 	}
-	if h.call == nil {
+	if h.call == nil && h.TestCall == nil {
 		return shared
 	}
 	return nil
@@ -196,10 +221,10 @@ func (h Hub) legacy(ctx context.Context, r Request) (Response, error) {
 			wire.ModelErrorCodeModelUnavailable, wire.ModelErrorCodeAssistantOffline:
 			return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, e.Message)
 		case wire.ModelErrorCodeModelRefused: // a hub that names a refusal with its own code
-			return Response{}, fmt.Errorf("%w: %s", ErrRefused, e.Message)
+			return Response{}, &RefusalError{Message: e.Message, Models: []string{"purpose"}}
 		case wire.ModelErrorCodeModelFailed:
 			if refused(e.Message) {
-				return Response{}, fmt.Errorf("%w: %s", ErrRefused, e.Message)
+				return Response{}, &RefusalError{Message: e.Message, Models: []string{"purpose"}}
 			}
 		case wire.ModelErrorCodeInvalidOutput:
 			// The reply did not match the schema after the hub's second try (a model that leaves a field out, say).
@@ -214,7 +239,7 @@ func (h Hub) legacy(ctx context.Context, r Request) (Response, error) {
 		return Response{}, err
 	}
 	if out.StopReason == "refusal" { // a hub that passes the upstream's stop reason through
-		return Response{}, fmt.Errorf("%w: stop_reason refusal", ErrRefused)
+		return Response{}, &RefusalError{Message: "stop_reason refusal", Models: []string{cmpOr(out.Model, "purpose")}}
 	}
 	return response(r, out), nil
 }

@@ -1,5 +1,18 @@
 # enkeep-memory changelog
 
+## 0.7.12
+
+- **Shared `model_fallback` chain, passthrough refusal continuation, and live route reload.**
+  - Add `model_fallback` (`[]string`, default `[]`, up to 8 model IDs, no deployment-specific IDs shipped) appended after `model_long`/`model_short` (deduplicated and capped at 8 candidates) on every step using the extension's candidate chain; when empty, the wire `models` list is byte-for-byte unchanged.
+  - When a candidate returns a normal response with `stop_reason: "refusal"` on any multi-candidate chain and later candidates remain, record the refusal attempt and continue through the remaining tail (stopping immediately when candidate lists are off, replaced by a custom purpose list, or already at the last candidate). Mixed chains where every attempt either refused or was `not_offered` (with at least one refusal) classify as `ErrRefused` rather than `ErrUnavailable`.
+  - Swap immutable `*model.Route` snapshots atomically through `model.RouteRef` on `UpdateConfig` while sharing persistent `routeStats`: in-flight attempts finish on the route they captured, the next call picks up the updated route immediately without restart, and `modelText`, `overviewRunner`, and History Lane's bundle cache (keyed by an atomic `(route, generation)` snapshot) reflect the live route safely under concurrent updates.
+- **Deterministic binary-split refusal recovery and content-free trace for `signals_correct`.**
+  - Extract shared binary-split refusal helpers (`model.SplitOnRefusal` and `model.ResolveSplit`) used by both `daily` and `signals_correct` while leaving `daily` refusal behavior unchanged.
+  - Snapshot `open_issues` before parallel `signals_correct` passes and split refused batches down to single candidates without repeating already-issued calls; single candidates that are still refused are never rephrased or bypassed and persist content-free metadata in `signals.json` keyed solely by `(session, seq, at)` (no bytes derived from message text, cleared on verdict, bounded to 90 days and 500 entries), with counts and records surfaced in `run.Counts` and `run.Refusals`.
+- **Cross-prompt forced-rerun backfill and per-day refusal observability.**
+  - For days queued with `enkeep_rerun` `force: true` only, Stage 2 builds a key-only per-day index (released after Stage 2), walks the shared binary-split tree preferring current-prompt coverage first and prior prompts newest-first, replays intact stored answers while keeping their original prompt provenance, snapshots the pre-Stage-2 ledger digest so replay does not invalidate prefetched requests, sends only never-answered leaves or missing-raw chunks to the model, and avoids stamping `day@<current-prompt>` into `State.Reruns` when prior-prompt answers were replayed. Normal daily runs, non-forced reruns, and `rerun_range` are unchanged.
+  - Count missing-raw re-sends (current or prior prompt) in `run.Counts["digest_raw_missing"]`, `run.Notes`, `model-routes.json` (`days[day].missing_raw`), and `CostLines`, alongside per-day per-step `refusals` and `refused_fallbacks` in `model-routes.json` (all omitted when zero).
+
 ## 0.7.11
 
 - Replace the example sentences in the daily and memory prompts and the tier-2 disambiguation prompt with neutral wording; prompt versions move to `daily/22` and `memory/3`, so days in the rerun plan (`rerun_range` or queued reruns) are read once more with `daily/22`.
