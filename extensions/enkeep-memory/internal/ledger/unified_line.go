@@ -13,10 +13,11 @@ import (
 // exports. Its zero value (UnifiedLine == false) runs the legacy export path
 // byte-identically.
 type ExportOptions struct {
-	UnifiedLine bool
-	LineOptions exitline.Options
-	ClaimsCtx   settle.ClaimsContext
-	Audit       *exitline.AuditStats
+	UnifiedLine  bool
+	LineOptions  exitline.Options
+	ClaimsCtx    settle.ClaimsContext
+	ClaimsSource *exitline.ClaimsSource
+	Audit        *exitline.AuditStats
 }
 
 // FormattedRule pairs one formatted exitline.LineResult with its winning
@@ -219,6 +220,10 @@ func rawLedgerPoles(ps []Pole) []entry.LedgerPole {
 }
 
 func ruleToExitItem(st *store.State, r *LedgerRule, ctx settle.ClaimsContext) exitline.Item {
+	return ruleToExitItemWithSource(st, r, ctx, nil)
+}
+
+func ruleToExitItemWithSource(st *store.State, r *LedgerRule, ctx settle.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
 	body := strings.TrimSpace(r.Text)
 	if body == "" {
 		body = strings.TrimSpace(r.EffectiveText())
@@ -239,8 +244,20 @@ func ruleToExitItem(st *store.State, r *LedgerRule, ctx settle.ClaimsContext) ex
 	}
 	backing := ledgerBackingEntries(st, r.BaseEvidenceIDs())
 	if len(backing) > 0 {
-		reading := exitline.ReadingFromEntries(r.ID, backing, ctx)
-		item.Reading = &reading
+		var effSrc *exitline.ClaimsSource
+		if st != nil {
+			effSrc = src.WithLookup(func(id string) *entry.Entry {
+				if e := st.Entries[id]; e != nil {
+					return e
+				}
+				return st.ColdEntryByID(id)
+			})
+		} else {
+			effSrc = src
+		}
+		res := exitline.ReadingFromEntriesResolved(effSrc, r.ID, backing, ctx)
+		item.Reading = &res.Reading
+		item.Corrections = res.Corrections
 	} else if sc := exitline.HumanScopeLabel(r.Scope); sc != "" {
 		item.Situation = sc
 	}
@@ -282,7 +299,7 @@ func formatFilteredUnified(s *State, st *store.State, asOf string, opts ExportOp
 	byID := make(map[string]*LedgerRule, len(rules))
 	for _, r := range rules {
 		byID[r.ID] = r
-		items = append(items, ruleToExitItem(st, r, opts.ClaimsCtx))
+		items = append(items, ruleToExitItemWithSource(st, r, opts.ClaimsCtx, opts.ClaimsSource))
 	}
 	results, stats := exitline.FormatLines(items, lineOpts)
 	if opts.Audit != nil {

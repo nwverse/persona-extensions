@@ -409,6 +409,10 @@ type ResidentOptions struct {
 	UnifiedLineContext settle.ClaimsContext
 	// UnifiedLineAudit, when non-nil and UnifiedLine is true, receives aggregated line audit stats.
 	UnifiedLineAudit *exitline.AuditStats
+	// ClaimsSource supplies per-entry claims resolution inputs (persisted
+	// Claims, two-level member lookup, per-entry corrections, main space names,
+	// closed to-dos) when claims_read is "on".
+	ClaimsSource *exitline.ClaimsSource
 }
 
 const (

@@ -521,6 +521,9 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 			if skipBase(ci.id()) {
 				continue
 			}
+			if ci.cx == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, w2.AsOf, p.UnifiedLineSession, p.ClaimsSource) {
+				continue
+			}
 			if !emit(entryOfCompact(st, ci), ci.key()) {
 				goto done
 			}
@@ -535,6 +538,9 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 			}
 			ci := base.items[i]
 			if skipBase(ci.id()) {
+				continue
+			}
+			if ci.cx == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, w2.AsOf, p.UnifiedLineSession, p.ClaimsSource) {
 				continue
 			}
 			if !emit(entryOfCompact(st, ci), ci.key()) {

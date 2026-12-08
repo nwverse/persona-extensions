@@ -17,14 +17,55 @@
 package exitline
 
 import (
+	"os"
+	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
+
+// ClaimsRead switch values and environment override for exitline.
+const (
+	ClaimsReadOff    = "off"
+	ClaimsReadShadow = "shadow"
+	ClaimsReadOn     = "on"
+	ClaimsReadEnv    = "ENKEEP_CLAIMS_READ"
+)
+
+var configuredClaimsRead atomic.Value
+
+// NormalizeClaimsRead canonicalizes raw into off | shadow | on (default off).
+func NormalizeClaimsRead(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ClaimsReadShadow:
+		return ClaimsReadShadow
+	case ClaimsReadOn:
+		return ClaimsReadOn
+	default:
+		return ClaimsReadOff
+	}
+}
+
+// SetClaimsRead records the process-wide configured claims_read mode for
+// exitline; ENKEEP_CLAIMS_READ overrides it.
+func SetClaimsRead(mode string) {
+	configuredClaimsRead.Store(NormalizeClaimsRead(mode))
+}
+
+// ClaimsReadMode resolves the effective claims_read mode as
+// $ENKEEP_CLAIMS_READ > SetClaimsRead > "off".
+func ClaimsReadMode() string {
+	if env := strings.TrimSpace(os.Getenv(ClaimsReadEnv)); env != "" {
+		return NormalizeClaimsRead(env)
+	}
+	v, _ := configuredClaimsRead.Load().(string)
+	return NormalizeClaimsRead(v)
+}
 
 // DropReason values reported on LineResult when a line is omitted.
 const (
@@ -184,21 +225,25 @@ type LineResult struct {
 	ActorUnverified bool
 	FallbackReasons []string
 	Inexact         []string
+	Violations      []string
 }
 
 // AuditStats summarizes unified line-formatting outcomes for exit audits.
 type AuditStats struct {
-	Total             int
-	Emitted           int
-	OverBudgetDropped int
-	Hidden            int
-	EmptyDropped      int
-	TailTrimmed       int
-	TailDropped       int
-	MergedGroups      int
-	MergedItems       int
-	FallbackCount     int
-	DroppedIDs        []string
+	Total                   int
+	Emitted                 int
+	OverBudgetDropped       int
+	Hidden                  int
+	EmptyDropped            int
+	TailTrimmed             int
+	TailDropped             int
+	MergedGroups            int
+	MergedItems             int
+	FallbackCount           int
+	DroppedIDs              []string
+	UserExclusionsOver32    int            `json:"user_exclusions_over_32,omitempty"`
+	UserExclusionsOver32IDs []string       `json:"user_exclusions_over_32_ids,omitempty"`
+	FoldInexactByReason     map[string]int `json:"fold_inexact_by_reason,omitempty"`
 }
 
 // Merge adds other's counters and dropped IDs into s.
@@ -219,6 +264,18 @@ func (s *AuditStats) Merge(other AuditStats) {
 	if len(other.DroppedIDs) > 0 {
 		s.DroppedIDs = append(s.DroppedIDs, other.DroppedIDs...)
 	}
+	s.UserExclusionsOver32 += other.UserExclusionsOver32
+	if len(other.UserExclusionsOver32IDs) > 0 {
+		s.UserExclusionsOver32IDs = append(s.UserExclusionsOver32IDs, other.UserExclusionsOver32IDs...)
+	}
+	if len(other.FoldInexactByReason) > 0 {
+		if s.FoldInexactByReason == nil {
+			s.FoldInexactByReason = map[string]int{}
+		}
+		for k, v := range other.FoldInexactByReason {
+			s.FoldInexactByReason[k] += v
+		}
+	}
 }
 
 // ClaimsContextForEntry fills entry-derived fields on a base settle.ClaimsContext
@@ -237,12 +294,92 @@ func ClaimsContextForEntry(e *entry.Entry, base settle.ClaimsContext) settle.Cla
 	return ctx
 }
 
-// ReadingFromEntry adapts a legacy entry.Entry into settle.ClaimsReading by
-// calling settle.ReadEntryClaims with nil persisted claims (freezing entry-level
-// fields through entry.LegacyClaims). Wiring later switches to
-// ReadingFromEntryWithClaims without changing formatting logic.
+// ClaimsSource supplies optional per-entry claims resolution inputs when
+// claims_read is "on": a state entry lookup for two-level member expansion,
+// the append-only applicability-corrections log, the same-text group key
+// function, deployment main space names, closed to-do dates, and the
+// configured claims_read mode.
+type ClaimsSource struct {
+	Mode              string
+	Lookup            func(id string) *entry.Entry
+	Corrections       []settle.ApplicabilityLogEvent
+	CorrectionsLoaded bool
+	GroupOf           func(id string) string
+	MainSpaceNames    []string
+	TodoClosed        map[string]string
+}
+
+// EffectiveMode resolves the claims_read mode for s as
+// $ENKEEP_CLAIMS_READ > s.Mode > SetClaimsRead > "off".
+func (s *ClaimsSource) EffectiveMode() string {
+	if env := strings.TrimSpace(os.Getenv(ClaimsReadEnv)); env != "" {
+		return NormalizeClaimsRead(env)
+	}
+	if s != nil && strings.TrimSpace(s.Mode) != "" {
+		return NormalizeClaimsRead(s.Mode)
+	}
+	return ClaimsReadMode()
+}
+
+// Active reports whether s resolves to claims_read "on".
+func (s *ClaimsSource) Active() bool {
+	return s.EffectiveMode() == ClaimsReadOn
+}
+
+// WithLookup returns a ClaimsSource carrying fn as Lookup when Lookup is unset.
+// When s is nil and ClaimsReadMode() is "on", it returns a minimal ClaimsSource
+// carrying Lookup so two-level member expansion still resolves live state
+// entries; when s is nil and claims_read is not "on", it returns nil.
+func (s *ClaimsSource) WithLookup(fn func(id string) *entry.Entry) *ClaimsSource {
+	if fn == nil {
+		return s
+	}
+	if s == nil {
+		if ClaimsReadMode() != ClaimsReadOn {
+			return nil
+		}
+		return &ClaimsSource{Lookup: fn}
+	}
+	if s.Lookup != nil {
+		return s
+	}
+	cp := *s
+	cp.Lookup = fn
+	return &cp
+}
+
+// ResolvedReading pairs a pure per-entry settle.ClaimsReading with the
+// per-entry two-grade correction slice selected for settle.FoldForWire and an
+// explicit boolean stating whether per-entry corrections were resolved.
+type ResolvedReading struct {
+	Reading settle.ClaimsReading
+	// Corrections holds the per-entry two-grade (user vs reading)
+	// applicability corrections selected for this entry/group (never a
+	// page-shared slice). Nil when PerEntryCorrections is false.
+	Corrections []settle.ClaimsCorrection
+	// PerEntryCorrections is true if and only if claims_read resolves to "on"
+	// and per-entry corrections were resolved from src (false when claims_read
+	// is "off" or "shadow", or when src is nil or !src.CorrectionsLoaded).
+	PerEntryCorrections bool
+}
+
+// ReadingFromEntry adapts e into settle.ClaimsReading. When claims_read is
+// "on", persisted e.Claims and normalized MainSpaceNames are used; when "off"
+// or "shadow", nil claims are passed (byte-identical legacy adapter).
 func ReadingFromEntry(e *entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
+	if ClaimsReadMode() == ClaimsReadOn {
+		ctx := base
+		ctx.MainSpaceNames = settle.NormalizeMainSpaceNames(base.MainSpaceNames)
+		return ReadingFromEntryWithClaims(e, entryClaims(e), ctx)
+	}
 	return ReadingFromEntryWithClaims(e, nil, base)
+}
+
+func entryClaims(e *entry.Entry) *entry.Claims {
+	if e == nil {
+		return nil
+	}
+	return e.Claims
 }
 
 // ReadingFromEntryWithClaims reads e through settle.ReadEntryClaims, using c
@@ -251,12 +388,24 @@ func ReadingFromEntryWithClaims(e *entry.Entry, c *entry.Claims, base settle.Cla
 	return settle.ReadEntryClaims(e, c, entry.ClaimBirthChannel(e), ClaimsContextForEntry(e, base))
 }
 
-// ReadingFromEntries adapts one or more live backing entries (for a class entry,
-// ledger rule, overview pattern, or portrait claim) into one settle.ClaimsReading:
-// a single live entry calls settle.ReadEntryClaims; multiple live entries delegate
-// to settle.ReadClaimsMembers so member widening, correction ordering, and depth
-// semantics match settle directly.
+// ReadingFromEntries adapts one or more live backing entries into one
+// settle.ClaimsReading, honoring the process claims_read mode while preserving
+// its existing signature for callers that do not pass a ClaimsSource.
 func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
+	return ReadingFromEntriesResolved(nil, id, entries, base).Reading
+}
+
+// ReadingFromEntriesResolved resolves one or more live backing entries into a
+// ResolvedReading:
+//   - claims_read == "off" or "shadow": runs the legacy entry adapter
+//     byte-identically with Corrections == nil and PerEntryCorrections == false.
+//   - claims_read == "on": reads persisted e.Claims, expands class/abstract
+//     live members two levels deep via settle.BuildContractMembers, uses
+//     settle.NormalizeMainSpaceNames, and when src != nil &&
+//     src.CorrectionsLoaded selects per-entry and per-member two-grade
+//     corrections via settle.SelectClaimsCorrections (setting
+//     PerEntryCorrections = true).
+func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ResolvedReading {
 	var live []*entry.Entry
 	for _, e := range entries {
 		if e != nil && e.Live() {
@@ -264,14 +413,108 @@ func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsCon
 		}
 	}
 	if len(live) == 0 {
-		return settle.ClaimsReading{ID: id}
+		return ResolvedReading{Reading: settle.ClaimsReading{ID: id}}
 	}
+	if src.EffectiveMode() != ClaimsReadOn {
+		return ResolvedReading{Reading: legacyReadingFromEntries(id, live, base)}
+	}
+
+	ctx := base
+	var mainNames []string
+	mainNames = append(mainNames, base.MainSpaceNames...)
+	if src != nil && len(src.MainSpaceNames) > 0 {
+		mainNames = append(mainNames, src.MainSpaceNames...)
+	}
+	ctx.MainSpaceNames = settle.NormalizeMainSpaceNames(mainNames)
+	if src != nil && len(src.TodoClosed) > 0 && len(ctx.TodoClosed) == 0 {
+		ctx.TodoClosed = src.TodoClosed
+	}
+
+	perEntryCorr := src != nil && src.CorrectionsLoaded
+	selectCorr := func(entryID string) []settle.ClaimsCorrection {
+		if !perEntryCorr {
+			return nil
+		}
+		cs, _ := settle.SelectClaimsCorrections(src.Corrections, entryID, src.GroupOf)
+		return cs
+	}
+	var liveFn func(string) *entry.Entry
+	if src != nil && src.Lookup != nil {
+		liveFn = func(entryID string) *entry.Entry {
+			m := src.Lookup(strings.TrimSpace(entryID))
+			if m == nil || !m.Live() {
+				return nil
+			}
+			return m
+		}
+	}
+
+	if len(live) == 1 && (strings.TrimSpace(id) == "" || strings.TrimSpace(id) == strings.TrimSpace(live[0].ID)) {
+		e := live[0]
+		corrTarget := strings.TrimSpace(e.ID)
+		if corrTarget == "" {
+			corrTarget = strings.TrimSpace(id)
+		}
+		var ownCorr []settle.ClaimsCorrection
+		if perEntryCorr {
+			ownCorr = selectCorr(corrTarget)
+			ctx.Corrections = ownCorr
+		}
+		entryCtx := ClaimsContextForEntry(e, ctx)
+		if id != "" {
+			entryCtx.ID = id
+		}
+		if settle.EntryIsMemberContainer(e) && liveFn != nil {
+			var tops []*entry.Entry
+			seen := map[string]bool{strings.TrimSpace(e.ID): true}
+			for _, mid := range e.Members {
+				mid = strings.TrimSpace(mid)
+				if mid == "" || seen[mid] {
+					continue
+				}
+				seen[mid] = true
+				if m := liveFn(mid); m != nil {
+					tops = append(tops, m)
+				}
+			}
+			// A class/abstract container is read exclusively from its live
+			// members (never from its own entry-level fields), matching the
+			// exitaudit contract even when every member is gone.
+			members := settle.BuildContractMembers(tops, liveFn, selectCorr, entry.ClaimBirthChannel, true)
+			return ResolvedReading{
+				Reading:             settle.ReadClaimsMembers(members, entryCtx),
+				Corrections:         ownCorr,
+				PerEntryCorrections: perEntryCorr,
+			}
+		}
+		return ResolvedReading{
+			Reading:             settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), entryCtx),
+			Corrections:         ownCorr,
+			PerEntryCorrections: perEntryCorr,
+		}
+	}
+
+	var ownCorr []settle.ClaimsCorrection
+	if perEntryCorr {
+		ownCorr = selectCorr(id)
+		ctx.Corrections = ownCorr
+	}
+	ctx.ID = id
+	members := settle.BuildContractMembers(live, liveFn, selectCorr, entry.ClaimBirthChannel, true)
+	return ResolvedReading{
+		Reading:             settle.ReadClaimsMembers(members, ctx),
+		Corrections:         ownCorr,
+		PerEntryCorrections: perEntryCorr,
+	}
+}
+
+func legacyReadingFromEntries(id string, live []*entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
 	if len(live) == 1 {
 		ctx := base
 		if id != "" {
 			ctx.ID = id
 		}
-		return ReadingFromEntry(live[0], ctx)
+		return ReadingFromEntryWithClaims(live[0], nil, ctx)
 	}
 	members := make([]settle.ClaimsMember, 0, len(live))
 	for _, e := range live {
@@ -412,6 +655,18 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 		if len(r.FallbackReasons) > 0 {
 			stats.FallbackCount++
 		}
+		if len(r.Inexact) > 0 {
+			if stats.FoldInexactByReason == nil {
+				stats.FoldInexactByReason = map[string]int{}
+			}
+			for _, reason := range r.Inexact {
+				stats.FoldInexactByReason[reason]++
+			}
+		}
+		if slices.Contains(r.Violations, settle.FoldViolationUserExclusions) {
+			stats.UserExclusionsOver32++
+			stats.UserExclusionsOver32IDs = append(stats.UserExclusionsOver32IDs, dropAuditIDs(r)...)
+		}
 		switch {
 		case !r.Dropped:
 			stats.Emitted++
@@ -445,6 +700,7 @@ type evaluatedItem struct {
 	actorUnverified bool
 	fallback        string
 	inexact         []string
+	violations      []string
 	variants        []conditionVariant
 }
 
@@ -487,6 +743,7 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 	}
 	res.FallbackReasons = collectFallbacks(evals)
 	res.Inexact = collectInexact(evals)
+	res.Violations = collectViolations(evals)
 
 	if len(active) == 0 {
 		res.Dropped = true
@@ -692,6 +949,7 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 	// Session-agnostic mode: fold via settle.FoldForWire.
 	wire := settle.FoldForWire(r, it.Corrections, opts.Now, opts.HubReincluded)
 	ev.inexact = append([]string(nil), wire.Inexact...)
+	ev.violations = append([]string(nil), wire.Violations...)
 	if wire.NoSend {
 		ev.hideReason = DropNoSend
 		if !opts.KeepHidden {
@@ -1708,6 +1966,22 @@ func collectInexact(evals []evaluatedItem) []string {
 			}
 			seen[r] = true
 			out = append(out, r)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func collectViolations(evals []evaluatedItem) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, ev := range evals {
+		for _, v := range ev.violations {
+			if v == "" || seen[v] {
+				continue
+			}
+			seen[v] = true
+			out = append(out, v)
 		}
 	}
 	sort.Strings(out)

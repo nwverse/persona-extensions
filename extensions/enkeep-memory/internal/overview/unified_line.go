@@ -25,11 +25,12 @@ func ExitStateFor(st *store.State, unifiedLine bool) *store.State {
 // ExitOptions configures optional unified exit-line behavior for overview
 // exits. Its zero value (UnifiedLine == false) runs the legacy path unchanged.
 type ExitOptions struct {
-	UnifiedLine bool
-	RecallOnly  bool
-	LineOptions exitline.Options
-	ClaimsCtx   settlepkg.ClaimsContext
-	Audit       *exitline.AuditStats
+	UnifiedLine  bool
+	RecallOnly   bool
+	LineOptions  exitline.Options
+	ClaimsCtx    settlepkg.ClaimsContext
+	ClaimsSource *exitline.ClaimsSource
+	Audit        *exitline.AuditStats
 }
 
 // FormattedPattern pairs one formatted exitline.LineResult with its winning
@@ -106,7 +107,7 @@ func FormatPatternLines(st *store.State, s *State, opts ExitOptions) []Formatted
 	byID := make(map[string]*Pattern, len(kept))
 	for _, p := range kept {
 		byID[p.ID] = p
-		items = append(items, patternToExitItem(st, p, patternPrefix(p, lineOpts.Lang), opts.ClaimsCtx))
+		items = append(items, patternToExitItemWithSource(st, p, patternPrefix(p, lineOpts.Lang), opts.ClaimsCtx, opts.ClaimsSource))
 	}
 	results, stats := exitline.FormatLines(items, lineOpts)
 	if opts.Audit != nil {
@@ -215,6 +216,10 @@ func patternExitPoles(ps []Pole) []exitline.Pole {
 }
 
 func patternToExitItem(st *store.State, p *Pattern, prefix string, ctx settlepkg.ClaimsContext) exitline.Item {
+	return patternToExitItemWithSource(st, p, prefix, ctx, nil)
+}
+
+func patternToExitItemWithSource(st *store.State, p *Pattern, prefix string, ctx settlepkg.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
 	item := exitline.Item{
 		ID:        p.ID,
 		Lane:      patternLane(st, p),
@@ -226,8 +231,20 @@ func patternToExitItem(st *store.State, p *Pattern, prefix string, ctx settlepkg
 		Poles:     patternExitPoles(p.Poles),
 	}
 	if backing := overviewBackingEntries(st, expandedCoveredIDs(st, p)); len(backing) > 0 {
-		reading := exitline.ReadingFromEntries(p.ID, backing, ctx)
-		item.Reading = &reading
+		var effSrc *exitline.ClaimsSource
+		if st != nil {
+			effSrc = src.WithLookup(func(id string) *entry.Entry {
+				if e := st.Entries[id]; e != nil {
+					return e
+				}
+				return st.ColdEntryByID(id)
+			})
+		} else {
+			effSrc = src
+		}
+		res := exitline.ReadingFromEntriesResolved(effSrc, p.ID, backing, ctx)
+		item.Reading = &res.Reading
+		item.Corrections = res.Corrections
 	}
 	return item
 }

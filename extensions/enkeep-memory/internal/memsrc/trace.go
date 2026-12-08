@@ -462,6 +462,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		UnifiedLineOptions: opts.UnifiedLineOptions,
 		UnifiedLineContext: opts.UnifiedLineContext,
 		UnifiedLineAudit:   opts.UnifiedLineAudit,
+		ClaimsSource:       opts.ClaimsSource,
 	}
 	if effOpts.AllocMode == "" {
 		effOpts.AllocMode = views.allocMode
@@ -598,7 +599,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		var expandedCov []string
 		if effOpts.UnifiedLine {
 			expandedCov = expandLineageIDs(st, r.CoveredIDs)
-			it := ledgerItemToExitItem(st, id, bucket, prefix, r, expandedCov, effOpts.UnifiedLineContext)
+			it := ledgerItemToExitItemWithSource(st, id, bucket, prefix, r, expandedCov, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 			if strings.TrimSpace(it.Body) == "" {
 				continue
 			}
@@ -821,7 +822,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				var line string
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItem(st, id, BucketGuardrail, GuardrailTag, cl, claimEvIDs, effOpts.UnifiedLineContext)
+					it := portraitClaimToExitItemWithSource(st, id, BucketGuardrail, GuardrailTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 					if strings.TrimSpace(it.Body) == "" {
 						continue
 					}
@@ -894,7 +895,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				var line string
 				prelimDropped := false
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItem(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext)
+					it := portraitClaimToExitItemWithSource(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 					if strings.TrimSpace(it.Body) == "" {
 						continue
 					}
@@ -953,7 +954,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				var line string
 				prelimDropped := false
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItem(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext)
+					it := portraitClaimToExitItemWithSource(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 					if strings.TrimSpace(it.Body) == "" {
 						continue
 					}
@@ -1104,7 +1105,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		var covIDs []string
 		if effOpts.UnifiedLine {
 			covIDs = expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
-			it := overviewExtraToExitItem(st, e.ID, bucket, prefix, x, covIDs, effOpts.UnifiedLineContext)
+			it := overviewExtraToExitItemWithSource(st, e.ID, bucket, prefix, x, covIDs, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 			if strings.TrimSpace(it.Body) == "" {
 				continue
 			}
@@ -1206,7 +1207,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		}
 		if ok {
 			if effOpts.UnifiedLine {
-				it := entryToExitItem(e, hc.Bucket, "", candidateIdentity(hc), effOpts.UnifiedLineContext)
+				it := entryToExitItemWithSource(st, e, hc.Bucket, "", candidateIdentity(hc), effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 				unifiedItems[itemLaneKey(e.ID, hc.Bucket)] = it
 				if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
 					hc.Text = line
@@ -1237,7 +1238,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					if c.Bucket == BucketGuardrail {
 						pfx = GuardrailTag
 					}
-					it := entryToExitItem(e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext)
+					it := entryToExitItemWithSource(st, e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 					unifiedItems[itemLaneKey(e.ID, c.Bucket)] = it
 					if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
 						c.Text = line
@@ -1268,7 +1269,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 							if c.Bucket == BucketGuardrail {
 								pfx = GuardrailTag
 							}
-							it := entryToExitItem(e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext)
+							it := entryToExitItemWithSource(st, e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 							unifiedItems[itemLaneKey(e.ID, c.Bucket)] = it
 							if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
 								c.Text = line
@@ -1299,6 +1300,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 
 	if effOpts.UnifiedLine {
 		cands = mergeUnifiedCandidates(cands, unifiedItems, effOpts, asOfDay, recordPre)
+	} else if effOpts.ClaimsSource.Active() {
+		cands = filterClaimsCandidates(st, cands, effOpts, asOfDay, recordPre)
 	}
 
 	chosen, resTraces := residentWithinWithTrace(cands, room, ResidentMostFor(room), wantTrace, effOpts)

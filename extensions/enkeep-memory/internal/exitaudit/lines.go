@@ -207,66 +207,41 @@ func (a *auditor) membersReading(id string, tops []*entry.Entry) settle.ClaimsRe
 	ctx := a.in.Base
 	ctx.ID = id
 	ctx.Corrections = a.corrections(id)
+	if a.useClaims {
+		ctx.MainSpaceNames = settle.NormalizeMainSpaceNames(ctx.MainSpaceNames)
+		return settle.ReadClaimsMembers(settle.BuildContractMembers(tops, a.live, a.corrections, entry.ClaimBirthChannel, true), ctx)
+	}
 	return settle.ReadClaimsMembers(ContractMembers(tops, a.live, a.corrections, entry.ClaimBirthChannel), ctx)
 }
 
-// memberDepth is how deep members are read, as settle reads them.
-const memberDepth = 2
-
 // ContractMembers builds the members settle.ReadClaimsMembers reads for a
-// line resting on the given live entries, as the claims contract has it: an
-// entry with members (a class or an abstract entry) is read only from its
-// live members, never from its own entry-level fields; members go two levels
-// deep; each member carries its own corrections, which settle replays on
-// that member alone before the line's own. A member without members carries
-// its entry and birth channel, so that settle reads its fields (and whether
-// it is a fact about the user's person) from the entry itself. live returns
-// a live entry by id (nil when it is gone); corrections an entry's own
-// corrections; born an entry's birth channel.
-//
-// This is the contract's one construction. The exits are to build their
-// members by calling it when they are wired to the readings; until then the
-// audit lists the lines where the exits' own reading differs
-// (ExitReport.ContractMismatch).
+// line resting on the given live entries by delegating to the shared
+// settle.BuildContractMembers implementation (two-level member expansion,
+// container fields omitted, per-member corrections preserved).
 func ContractMembers(tops []*entry.Entry, live func(string) *entry.Entry, corrections func(string) []settle.ClaimsCorrection, born func(*entry.Entry) string) []settle.ClaimsMember {
-	var member func(e *entry.Entry, depth int) settle.ClaimsMember
-	member = func(e *entry.Entry, depth int) settle.ClaimsMember {
-		m := settle.ClaimsMember{Corrections: corrections(e.ID)}
-		if !hasMembers(e) {
-			m.Entry, m.Born = e, born(e)
-			return m
-		}
-		// A container's own fields are not read: below the last level it
-		// stands for its live members, at the last level for nothing.
-		if depth < memberDepth {
-			seen := map[string]bool{}
-			for _, sid := range e.Members {
-				sid = strings.TrimSpace(sid)
-				if seen[sid] {
-					continue
-				}
-				seen[sid] = true
-				if se := live(sid); se != nil {
-					m.Members = append(m.Members, member(se, depth+1))
-				}
-			}
-		}
-		return m
-	}
-	out := make([]settle.ClaimsMember, 0, len(tops))
-	for _, e := range tops {
-		if e != nil {
-			out = append(out, member(e, 1))
-		}
-	}
-	return out
+	return settle.BuildContractMembers(tops, live, corrections, born, false)
 }
 
-// exitReading is the line read as the exits build it before they are wired
-// to the contract: a curated entry line through its own fields, a line on
-// one entry through that entry, a line on several through their entries side
-// by side, with no member nesting and no member corrections.
+// exitReading is the line read as the exits read it: when claims_read is on,
+// exits resolve members through exitline.ReadingFromEntriesResolved (the same
+// shared contract builder, bringing members_contract_mismatch to zero); when
+// off, the pre-wiring exit model is preserved byte-identically.
 func (a *auditor) exitReading(id string, self *entry.Entry, tops []*entry.Entry) settle.ClaimsReading {
+	if a.useClaims {
+		src := &exitline.ClaimsSource{
+			Mode:              exitline.ClaimsReadOn,
+			Lookup:            a.live,
+			Corrections:       a.in.Log,
+			CorrectionsLoaded: true,
+			GroupOf:           a.in.GroupOf,
+			MainSpaceNames:    a.in.Base.MainSpaceNames,
+			TodoClosed:        a.in.Base.TodoClosed,
+		}
+		if self != nil {
+			return exitline.ReadingFromEntriesResolved(src, id, []*entry.Entry{self}, a.in.Base).Reading
+		}
+		return exitline.ReadingFromEntriesResolved(src, id, tops, a.in.Base).Reading
+	}
 	if self != nil {
 		return a.reading(self)
 	}

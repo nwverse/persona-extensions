@@ -14,10 +14,11 @@ import (
 // exports. Its zero value (UnifiedLine == false) runs the legacy ExportView
 // path byte-identically.
 type ExportOptions struct {
-	UnifiedLine bool
-	LineOptions exitline.Options
-	ClaimsCtx   settle.ClaimsContext
-	Audit       *exitline.AuditStats
+	UnifiedLine  bool
+	LineOptions  exitline.Options
+	ClaimsCtx    settle.ClaimsContext
+	ClaimsSource *exitline.ClaimsSource
+	Audit        *exitline.AuditStats
 }
 
 // FormattedClaim pairs one formatted exitline.LineResult with its winning
@@ -100,7 +101,7 @@ func (p *Portrait) FormatViewLines(st *store.State, opts ExportOptions) []Format
 			}
 			lane := claimLane(spec)
 			byKey[lane+"\x1f"+cl.ID] = claimRecord{claim: cl, spec: spec}
-			items = append(items, claimToExitItem(st, spec, cl, opts.ClaimsCtx))
+			items = append(items, claimToExitItemWithSource(st, spec, cl, opts.ClaimsCtx, opts.ClaimsSource))
 		}
 	}
 	if len(items) == 0 {
@@ -151,6 +152,10 @@ func (p *Portrait) FormatViewLines(st *store.State, opts ExportOptions) []Format
 }
 
 func claimToExitItem(st *store.State, spec DimSpec, cl PortraitClaim, ctx settle.ClaimsContext) exitline.Item {
+	return claimToExitItemWithSource(st, spec, cl, ctx, nil)
+}
+
+func claimToExitItemWithSource(st *store.State, spec DimSpec, cl PortraitClaim, ctx settle.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
 	item := exitline.Item{
 		ID:       cl.ID,
 		Lane:     claimLane(spec),
@@ -158,8 +163,20 @@ func claimToExitItem(st *store.State, spec DimSpec, cl PortraitClaim, ctx settle
 		Body:     cleanLine(cl.Shown()),
 	}
 	if backing := portraitBackingEntries(st, cl.EvidenceIDs); len(backing) > 0 {
-		reading := exitline.ReadingFromEntries(cl.ID, backing, ctx)
-		item.Reading = &reading
+		var effSrc *exitline.ClaimsSource
+		if st != nil {
+			effSrc = src.WithLookup(func(id string) *entry.Entry {
+				if e := st.Entries[id]; e != nil {
+					return e
+				}
+				return st.ColdEntryByID(id)
+			})
+		} else {
+			effSrc = src
+		}
+		res := exitline.ReadingFromEntriesResolved(effSrc, cl.ID, backing, ctx)
+		item.Reading = &res.Reading
+		item.Corrections = res.Corrections
 	}
 	return item
 }

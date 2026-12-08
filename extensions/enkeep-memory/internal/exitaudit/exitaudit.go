@@ -74,6 +74,9 @@ type Input struct {
 	// NotSeen names what the exits take into account that this audit does
 	// not see, reported as given.
 	NotSeen []string
+	// ClaimsRead selects per-group claims reading ("on") vs legacy adapter
+	// ("off" / "shadow", default "off") for both the contract and wired exits.
+	ClaimsRead string
 }
 
 // Skipped is an exit that was not read, and why.
@@ -196,13 +199,15 @@ func Run(in Input) Report {
 
 // auditor holds the indexes one run shares.
 type auditor struct {
-	in     Input
-	today  string
-	groups map[string][]string // group key -> live entry ids, sorted
+	in        Input
+	today     string
+	useClaims bool
+	groups    map[string][]string // group key -> live entry ids, sorted
 }
 
 func newAuditor(in Input) *auditor {
-	a := &auditor{in: in, today: strings.TrimSpace(in.Today), groups: map[string][]string{}}
+	useClaims := exitline.NormalizeClaimsRead(in.ClaimsRead) == exitline.ClaimsReadOn
+	a := &auditor{in: in, today: strings.TrimSpace(in.Today), useClaims: useClaims, groups: map[string][]string{}}
 	ids := make([]string, 0, len(in.Entries))
 	for id, e := range in.Entries {
 		if e != nil && e.Live() {
@@ -230,8 +235,13 @@ func (a *auditor) live(id string) *entry.Entry {
 }
 
 // corrections are the entry's group corrections with their grade, as the
-// selection orders them (reading first, user last).
+// selection orders them. When claims_read is on, settle.SelectClaimsCorrections
+// preserves log order and exact grade; otherwise the legacy selector runs.
 func (a *auditor) corrections(id string) []settle.ClaimsCorrection {
+	if a.useClaims {
+		sel, _ := settle.SelectClaimsCorrections(a.in.Log, id, a.in.GroupOf)
+		return sel
+	}
 	sel, _ := settle.SelectApplicabilityCorrections(a.in.Log, id, a.in.GroupOf)
 	out := make([]settle.ClaimsCorrection, 0, len(sel))
 	for _, c := range sel {
@@ -240,14 +250,19 @@ func (a *auditor) corrections(id string) []settle.ClaimsCorrection {
 	return out
 }
 
-// reading reads one entry through the legacy-freeze path with its group
-// corrections.
+// reading reads one entry with its group corrections: persisted e.Claims when
+// claims_read is on, or legacy-freeze nil otherwise.
 func (a *auditor) reading(e *entry.Entry) settle.ClaimsReading {
 	ctx := a.in.Base
 	ctx.ID = e.ID
 	ctx.Seed = e.Seed
 	ctx.Corrections = a.corrections(e.ID)
-	return settle.ReadEntryClaims(e, nil, entry.ClaimBirthChannel(e), ctx)
+	var stored *entry.Claims
+	if a.useClaims {
+		stored = e.Claims
+		ctx.MainSpaceNames = settle.NormalizeMainSpaceNames(ctx.MainSpaceNames)
+	}
+	return settle.ReadEntryClaims(e, stored, entry.ClaimBirthChannel(e), ctx)
 }
 
 // match reads an entry at one session.
