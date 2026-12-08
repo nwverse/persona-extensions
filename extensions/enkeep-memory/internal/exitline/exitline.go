@@ -226,6 +226,7 @@ type LineResult struct {
 	FallbackReasons []string
 	Inexact         []string
 	Violations      []string
+	NoSendReasons   []string
 }
 
 // AuditStats summarizes unified line-formatting outcomes for exit audits.
@@ -663,7 +664,7 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 				stats.FoldInexactByReason[reason]++
 			}
 		}
-		if slices.Contains(r.Violations, settle.FoldViolationUserExclusions) {
+		if slices.Contains(r.NoSendReasons, settle.FoldNoSendUserExclusionsOver32) {
 			stats.UserExclusionsOver32++
 			stats.UserExclusionsOver32IDs = append(stats.UserExclusionsOver32IDs, dropAuditIDs(r)...)
 		}
@@ -701,6 +702,7 @@ type evaluatedItem struct {
 	fallback        string
 	inexact         []string
 	violations      []string
+	noSendReason    string
 	variants        []conditionVariant
 }
 
@@ -744,6 +746,7 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 	res.FallbackReasons = collectFallbacks(evals)
 	res.Inexact = collectInexact(evals)
 	res.Violations = collectViolations(evals)
+	res.NoSendReasons = collectNoSendReasons(evals)
 
 	if len(active) == 0 {
 		res.Dropped = true
@@ -950,6 +953,7 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 	wire := settle.FoldForWire(r, it.Corrections, opts.Now, opts.HubReincluded)
 	ev.inexact = append([]string(nil), wire.Inexact...)
 	ev.violations = append([]string(nil), wire.Violations...)
+	ev.noSendReason = wire.NoSendReason
 	if wire.NoSend {
 		ev.hideReason = DropNoSend
 		if !opts.KeepHidden {
@@ -1983,6 +1987,20 @@ func collectViolations(evals []evaluatedItem) []string {
 			seen[v] = true
 			out = append(out, v)
 		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func collectNoSendReasons(evals []evaluatedItem) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, ev := range evals {
+		if ev.noSendReason == "" || seen[ev.noSendReason] {
+			continue
+		}
+		seen[ev.noSendReason] = true
+		out = append(out, ev.noSendReason)
 	}
 	sort.Strings(out)
 	return out

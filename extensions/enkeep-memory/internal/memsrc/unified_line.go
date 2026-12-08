@@ -639,7 +639,15 @@ func claimsSourceCacheKey(src *exitline.ClaimsSource) string {
 			_, _ = h.Write([]byte{0})
 			_, _ = h.Write([]byte(ev.Type))
 			_, _ = h.Write([]byte{0})
-			_, _ = h.Write([]byte(ev.Target))
+			_, _ = h.Write([]byte(ev.Group))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(ev.Dimension))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(ev.Actor))
+			_, _ = h.Write([]byte{0})
+			if ev.All {
+				_, _ = h.Write([]byte{'1'})
+			}
 			_, _ = h.Write([]byte{0})
 			_, _ = h.Write([]byte(ev.Revokes))
 			_, _ = h.Write([]byte{0})
@@ -745,12 +753,10 @@ func claimsDropReason(res exitline.ResolvedReading, asOfDay string, sess *settle
 	}
 	w := settle.FoldForWire(res.Reading, res.Corrections, asOfDay, false)
 	if audit != nil {
-		for _, v := range w.Violations {
-			if v == settle.FoldViolationUserExclusions {
-				audit.UserExclusionsOver32++
-				if id != "" {
-					audit.UserExclusionsOver32IDs = append(audit.UserExclusionsOver32IDs, id)
-				}
+		if w.NoSendReason == settle.FoldNoSendUserExclusionsOver32 {
+			audit.UserExclusionsOver32++
+			if id != "" {
+				audit.UserExclusionsOver32IDs = append(audit.UserExclusionsOver32IDs, id)
 			}
 		}
 		if len(w.Inexact) > 0 {

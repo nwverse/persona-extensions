@@ -39,7 +39,7 @@ func TestClaimsEffectiveValidTimeAndAllExpired(t *testing.T) {
 	cBothEnd := buildClaims(t,
 		obsSpec{
 			key:  entry.ClaimKey{Sc: scProject("project-greenhouse"), Ss: entry.ClaimStated, T: &entry.ClaimTime{F: "2026-12-01", U: "2026-12-10"}},
-			unit: "chats/synth-ev2a", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-greenhouse")},
+			unit: "chats/synth-ev2a", day: "2026-11-28", rows: []entry.ClaimCoord{wsRow("project-greenhouse")},
 		},
 		obsSpec{
 			key:  entry.ClaimKey{Sc: scProject("project-pantry"), Ss: entry.ClaimStated, T: &entry.ClaimTime{F: "2026-12-05", U: "2026-12-20"}},
@@ -66,7 +66,7 @@ func TestClaimsEffectiveValidTimeAndAllExpired(t *testing.T) {
 	cDisjoint := buildClaims(t,
 		obsSpec{
 			key:  entry.ClaimKey{Sc: scProject("project-greenhouse"), Ss: entry.ClaimStated, T: &entry.ClaimTime{F: "2026-12-01", U: "2026-12-10"}},
-			unit: "chats/synth-ev3a", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-greenhouse")},
+			unit: "chats/synth-ev3a", day: "2026-11-28", rows: []entry.ClaimCoord{wsRow("project-greenhouse")},
 		},
 		obsSpec{
 			key:  entry.ClaimKey{Sc: scProject("project-pantry"), Ss: entry.ClaimStated, T: &entry.ClaimTime{F: "2026-12-20", U: "2026-12-30"}},

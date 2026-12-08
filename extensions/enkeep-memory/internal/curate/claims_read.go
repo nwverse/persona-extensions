@@ -265,7 +265,7 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 			sum.NoSendCount++
 			sum.NoSendIDs = append(sum.NoSendIDs, id)
 		}
-		if slices.Contains(d.Wire.Violations, settle.FoldViolationUserExclusions) {
+		if d.Wire.NoSendReason == settle.FoldNoSendUserExclusionsOver32 {
 			sum.UserExclusionsOver32Count++
 			sum.UserExclusionsOver32IDs = append(sum.UserExclusionsOver32IDs, id)
 		}
