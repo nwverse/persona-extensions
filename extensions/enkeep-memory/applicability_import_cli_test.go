@@ -82,16 +82,15 @@ func readingBasis(ref string) map[string]any {
 // synthImportInput is a synthetic one-off batch: narrowings, a reshaped
 // main-conversation rule, reading narrowings and two side-by-side pairs.
 func synthImportInput() map[string]any {
-	persona := map[string]any{"system": "persona"}
 	return map[string]any{
 		"events": []map[string]any{
-			{"label": "seed-narrow-a", "entry": "synth-60", "type": "not_applicable_here", "dimension": "place", "place": persona, "by": "user", "basis": userBasis("chats/synth-main-u1")},
-			{"label": "seed-narrow-b", "entry": "synth-69", "type": "not_applicable_here", "dimension": "place", "place": persona, "by": "user", "basis": userBasis("chats/synth-main-u2")},
+			{"label": "seed-narrow-a", "entry": "synth-60", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "user", "basis": userBasis("chats/synth-main-u1")},
+			{"label": "seed-narrow-b", "entry": "synth-69", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "user", "basis": userBasis("chats/synth-main-u2")},
 			{"label": "main-reshape", "entry": "synth-51", "type": "not_applicable_here", "dimension": "place", "all": true, "by": "user", "basis": userBasis("chats/synth-main-u3")},
 			{"label": "main-reshape", "entry": "synth-51", "type": "applies_here_too", "dimension": "place", "place": map[string]any{"system": "persona", "task": "chats/synth-task-51"}, "by": "user", "basis": userBasis("chats/synth-main-u3")},
 			{"label": "main-reshape", "entry": "synth-51", "type": "not_applicable_here", "dimension": "actor", "all": true, "by": "user", "basis": userBasis("chats/synth-main-u3")},
 			{"label": "main-reshape", "entry": "synth-51", "type": "applies_here_too", "dimension": "actor", "actor": "worker", "by": "user", "basis": userBasis("chats/synth-main-u3")},
-			{"label": "seed-reading-narrow", "entry": "synth-55", "type": "not_applicable_here", "dimension": "place", "place": persona, "by": "reading", "basis": readingBasis("draft/synth-row-55")},
+			{"label": "seed-reading-narrow", "entry": "synth-55", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-row-55")},
 			{"label": "worker-reading-a", "entry": "synth-62", "type": "not_applicable_here", "dimension": "actor", "actor": "worker", "by": "reading", "basis": readingBasis("draft/synth-row-62")},
 			{"label": "worker-reading-b", "entry": "synth-84", "type": "not_applicable_here", "dimension": "actor", "actor": "worker", "by": "reading", "basis": readingBasis("draft/synth-row-84")},
 		},
@@ -206,7 +205,7 @@ func TestApplicabilityImportDryRunWritesNothing(t *testing.T) {
 	if strings.Join(hidden, ",") != "synth-51,synth-55,synth-60,synth-69" {
 		t.Fatalf("shown_to_hidden = %v", hidden)
 	}
-	if r := applicabilityEntryRow(t, rep, "synth-60"); !r.Before.Shown || r.After.Shown || r.After.Reason != string(settle.HidePlaceCorrected) || !r.Changed {
+	if r := applicabilityEntryRow(t, rep, "synth-60"); !r.Before.Shown || r.After.Shown || r.After.Reason != string(settle.HideActorCorrected) || !r.Changed {
 		t.Fatalf("synth-60 row = %+v", r)
 	}
 	if r := applicabilityEntryRow(t, rep, "synth-51"); r.After.Shown || r.After.Reason != string(settle.HideActorCorrected) {
@@ -413,7 +412,7 @@ func TestApplicabilityImportRefusesWholeBatch(t *testing.T) {
 		"reading widens everywhere": func(in map[string]any) {
 			e := in["events"].([]map[string]any)[6]
 			e["type"] = "applies_here_too"
-			delete(e, "place")
+			delete(e, "actor")
 			e["all"] = true
 		},
 		"user said from a coding-session source": func(in map[string]any) {
@@ -426,7 +425,11 @@ func TestApplicabilityImportRefusesWholeBatch(t *testing.T) {
 			in["events"].([]map[string]any)[1]["basis"] = map[string]any{"kind": "user_said", "ref": "draft/synth-row-x", "day": "2026-12-06"}
 		},
 		"reading widens a whole system": func(in map[string]any) {
-			in["events"].([]map[string]any)[6]["type"] = "applies_here_too"
+			e := in["events"].([]map[string]any)[6]
+			e["type"] = "applies_here_too"
+			e["dimension"] = "place"
+			delete(e, "actor")
+			e["place"] = map[string]any{"system": "persona"}
 		},
 		"unknown entry": func(in map[string]any) {
 			in["events"].([]map[string]any)[0]["entry"] = "synth-not-in-state"
@@ -722,7 +725,7 @@ func TestApplicabilityImportRevokeOfRevoke(t *testing.T) {
 	if back.Written != 1 {
 		t.Fatalf("revoke of a revoke wrote %d lines", back.Written)
 	}
-	if r := applicabilityEntryRow(t, back, "synth-60"); r.After.Shown || r.After.Reason != string(settle.HidePlaceCorrected) {
+	if r := applicabilityEntryRow(t, back, "synth-60"); r.After.Shown || r.After.Reason != string(settle.HideActorCorrected) {
 		t.Fatalf("after revoking the revoke synth-60 must be hidden again: %+v", r)
 	}
 	// The pair file: a revoke of a pair revoke brings the pair back.
@@ -823,5 +826,52 @@ func TestApplicabilityImportLeavesShadowAndHistoryReadersUnchanged(t *testing.T)
 	}
 	if !bytes.Equal(hist1, hist2) {
 		t.Fatalf("the history slot settlement changed:\nbefore %s\nafter  %s", hist1, hist2)
+	}
+}
+
+// A place exclusion at a bare system root is how a "not applicable here" said
+// in the main conversation would have to be stored, and the input cannot tell
+// it from an explicit whole-system statement. Such a line is not imported yet:
+// the whole batch is refused with the reason and nothing is written. A place
+// exclusion at a concrete project still imports.
+func TestApplicabilityImportRefusesMainConversationPlaceExclusion(t *testing.T) {
+	fixedImportClock(t)
+	for name, by := range map[string]string{"user": "user", "reading": "reading"} {
+		t.Run(name, func(t *testing.T) {
+			dir := buildApplicabilityImportFixture(t)
+			before := snapshotTree(t, dir)
+			in := synthImportInput()
+			e := in["events"].([]map[string]any)[0]
+			e["dimension"] = "place"
+			delete(e, "actor")
+			e["place"] = map[string]any{"system": "persona", "space": " "}
+			if by == "reading" {
+				e["by"] = "reading"
+				e["basis"] = readingBasis("draft/synth-row-x")
+			}
+			_, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, in)})
+			if err == nil || !strings.Contains(err.Error(), "main-conversation place exclusions are not supported yet") {
+				t.Fatalf("want the batch refused with the reason, got %v", err)
+			}
+			if snapshotTree(t, dir) != before {
+				t.Fatal("a refused batch changed the state directory")
+			}
+		})
+	}
+
+	dir := buildApplicabilityImportFixture(t)
+	in := map[string]any{"events": []map[string]any{{
+		"entry": "synth-3", "type": "not_applicable_here", "dimension": "place",
+		"place": map[string]any{"system": "persona", "project": "project-alpha"}, "by": "user", "basis": userBasis("chats/synth-said-p1"),
+	}}}
+	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, in)})
+	if err != nil {
+		t.Fatalf("a project place exclusion must import: %v", err)
+	}
+	if rep.Written != 1 {
+		t.Fatalf("written %d, want 1", rep.Written)
+	}
+	if r := applicabilityEntryRow(t, rep, "synth-3"); !r.After.Shown || r.Changed {
+		t.Fatalf("a project exclusion must leave the main conversation as it was: %+v", r)
 	}
 }

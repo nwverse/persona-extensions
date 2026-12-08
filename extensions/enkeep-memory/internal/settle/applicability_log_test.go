@@ -56,7 +56,7 @@ func synthSameTextGroup(id string) string {
 // Format: the same event encodes to identical bytes twice, and every fixture line
 // survives decode -> encode byte for byte (fixed field order, compact JSON).
 func TestApplicabilityLogEncodeTwiceIdentical(t *testing.T) {
-	ev := synthUserNotHere("synth-g1", Place{System: "persona", Project: "project-alpha"}, "chats/synth-main-1")
+	ev := synthUserNotHere("synth-g1", Place{System: "persona", Project: "project-alpha"}, "chats/synth-said-1")
 	var b1, b2 bytes.Buffer
 	if err := EncodeApplicabilityLogEvent(&b1, ev); err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestApplicabilityLogEncodeTwiceIdentical(t *testing.T) {
 // Format: the id is derived from content only (not at), so a re-run of the same
 // fact dedups, while any content change gives a new id.
 func TestApplicabilityLogEventIDContentDerived(t *testing.T) {
-	a := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
+	a := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-said-1")
 	b := a
 	b.At = "2026-12-07T23:59:59Z"
 	b = FinalizeApplicabilityLogEvent(b)
@@ -176,7 +176,7 @@ func TestApplicabilityLogTolerantRead(t *testing.T) {
 // Format: values outside the three grades are refused, periodic lines are
 // refused on append, and each grade only accepts its own basis kinds.
 func TestApplicabilityLogRejectsUnknownGradesAndBases(t *testing.T) {
-	base := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
+	base := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-said-1")
 	for _, by := range []ApplicabilityLogBy{"tool", "system", "assistant", "User", ""} {
 		ev := base
 		ev.By = by
@@ -226,7 +226,7 @@ func TestApplicabilityLogRejectsUnknownGradesAndBases(t *testing.T) {
 
 // Format: the shape rules of one line.
 func TestApplicabilityLogShapeRules(t *testing.T) {
-	good := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
+	good := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-said-1")
 	mutate := func(f func(*ApplicabilityLogEvent)) ApplicabilityLogEvent {
 		ev := good
 		if ev.Place != nil {
@@ -291,9 +291,9 @@ func TestApplicabilityLogShapeRules(t *testing.T) {
 // narrowing wins over a later reading widening; user lines reach the replay as direct
 // statements.
 func TestSelectReadingBeforeUser(t *testing.T) {
-	user := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
+	user := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-said-1")
 	reading := synthReadingHereToo("synth-g1", Place{System: "persona", Project: "project-alpha"}, "draft/synth-row-1")
-	other := synthUserNotHere("synth-g9", Place{System: "persona"}, "chats/synth-main-9")
+	other := synthUserNotHere("synth-g9", Place{System: "persona"}, "chats/synth-said-9")
 	log := []ApplicabilityLogEvent{user, other, reading} // file order: user first
 
 	got, stats := SelectApplicabilityCorrections(log, "synth-g1", nil)
@@ -326,7 +326,7 @@ func TestSelectReadingBeforeUser(t *testing.T) {
 // Selection: periodic lines never reach the replay, and a reading revoke of a user line is
 // dropped (and counted) so the user line stays in force.
 func TestSelectSkipsPeriodicAndReadingRevokeOfUser(t *testing.T) {
-	user := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
+	user := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-said-1")
 	periodic := user
 	periodic.By = ApplicabilityByPeriodic
 	periodic.Basis = ApplicabilityBasis{Kind: BasisPeriodicSuggestion, Ref: "suggestions/synth-1", Day: "2026-12-06"}
@@ -370,11 +370,11 @@ func TestSelectSkipsPeriodicAndReadingRevokeOfUser(t *testing.T) {
 // Selection: a correction recorded on a group reaches every sibling of the group,
 // whether it was recorded through the original id or a split sibling id.
 func TestSelectSameTextGroupSiblings(t *testing.T) {
-	viaSibling := synthUserNotHere(ApplicabilityGroupOf("synth-g1-ap2", synthSameTextGroup), Place{System: "persona"}, "chats/synth-main-1")
+	viaSibling := synthUserNotHere(ApplicabilityGroupOf("synth-g1-ap2", synthSameTextGroup), Place{System: "persona"}, "chats/synth-said-1")
 	if viaSibling.Group != "synth-g1" {
 		t.Fatalf("group via sibling = %q", viaSibling.Group)
 	}
-	other := synthUserNotHere("synth-g10", Place{System: "persona"}, "chats/synth-main-10")
+	other := synthUserNotHere("synth-g10", Place{System: "persona"}, "chats/synth-said-10")
 	log := []ApplicabilityLogEvent{viaSibling, other}
 
 	ref, _ := SelectApplicabilityCorrections(log, "synth-g1", synthSameTextGroup)
@@ -433,11 +433,11 @@ func TestApplicabilityUserBasisRefusesCodingSessionAndDraft(t *testing.T) {
 // that is not in that spelling, an empty place next to all, a bare or padded
 // id and a day that is not a calendar day are refused.
 func TestApplicabilityLogCanonicalForm(t *testing.T) {
-	plain := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
+	plain := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-said-1")
 	padded := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
 		At: " 2026-12-06T09:00:00Z ", Type: ApplicabilityNotHere, Group: " synth-g1 ",
 		Dimension: " Place ", Place: &Place{System: " Persona "}, By: ApplicabilityByUser,
-		Reason: plain.Reason, Basis: ApplicabilityBasis{Kind: " user_said ", Source: " S1 ", Ref: " chats/synth-main-1 ", Day: " 2026-12-06 ", N: plain.Basis.N},
+		Reason: plain.Reason, Basis: ApplicabilityBasis{Kind: " user_said ", Source: " S1 ", Ref: " chats/synth-said-1 ", Day: " 2026-12-06 ", N: plain.Basis.N},
 	})
 	if padded.ID != plain.ID || padded.Group != "synth-g1" || padded.Place.System != "persona" {
 		t.Fatalf("finalize must normalize: %+v vs %+v", padded, plain)
@@ -491,7 +491,7 @@ func TestApplicabilityReadingCannotWidenBareSystem(t *testing.T) {
 	if r := ValidateApplicabilityLogAppend(synthReadingHereToo("synth-g1", Place{System: SystemPersona, Project: "project-alpha"}, "draft/synth-row-1")); r != "" {
 		t.Fatalf("reading widening a project refused: %s", r)
 	}
-	user := synthUserNotHere("synth-g1", Place{System: SystemPersona}, "chats/synth-main-1")
+	user := synthUserNotHere("synth-g1", Place{System: SystemPersona}, "chats/synth-said-1")
 	user.Type = ApplicabilityHereToo
 	if r := ValidateApplicabilityLogAppend(FinalizeApplicabilityLogEvent(user)); r != "" {
 		t.Fatalf("a user may widen a bare system root: %s", r)
@@ -507,7 +507,7 @@ func TestApplicabilityReadingCannotWidenBareSystem(t *testing.T) {
 // Selection: an id with stray spaces on a hand-made line still counts as the
 // user line a reading revoke points at.
 func TestSelectReadingRevokeOfPaddedUserID(t *testing.T) {
-	user := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
+	user := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-said-1")
 	user.ID = " " + user.ID + " "
 	rv := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
 		At: "2026-12-06T10:00:00Z", Type: ApplicabilityRevoke, Group: "synth-g1", Revokes: strings.TrimSpace(user.ID),

@@ -119,7 +119,7 @@ func TestApplicabilityAppendConcurrentNoLoss(t *testing.T) {
 		go func(w int) {
 			defer wg.Done()
 			for i := 0; i < per; i++ {
-				ev := synthApplicabilityEvent(fmt.Sprintf("synth-g-%02d-%02d", w, i), settle.Place{System: "persona"}, "chats/synth-main")
+				ev := synthApplicabilityEvent(fmt.Sprintf("synth-g-%02d-%02d", w, i), settle.Place{System: "persona"}, "chats/synth-said")
 				if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
 					errs <- err
 					return
@@ -160,7 +160,7 @@ func TestApplicabilityAppendTightensPermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-said-1")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestApplicabilityLoadMissingIsEmpty(t *testing.T) {
 // periodic line is never written.
 func TestApplicabilityAppendValidatesAndDedups(t *testing.T) {
 	dir := t.TempDir()
-	good := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	good := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-said-1")
 	bad := good
 	bad.Basis.Kind = settle.BasisDraftRuling // a user line backed by a draft reading
 	bad = settle.FinalizeApplicabilityLogEvent(bad)
@@ -247,7 +247,7 @@ func TestApplicabilityFilesLeaveFactCorrectionsUnchanged(t *testing.T) {
 	}
 	decisionBefore := settleOverLog()
 
-	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-said-1")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev, synthApplicabilityRevoke(ev, "relay/synth-1")}); err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestApplicabilityReplayFiveSteps(t *testing.T) {
 
 	// Step 2: One user "not applicable" at this system: hidden in the main
 	// conversation and in a project leader session, reason corrected.
-	narrow := synthApplicabilityEvent(settle.ApplicabilityGroupOf(original.ID, synthApplicabilityGroup), settle.Place{System: settle.SystemPersona}, "chats/synth-main-60")
+	narrow := synthApplicabilityEvent(settle.ApplicabilityGroupOf(original.ID, synthApplicabilityGroup), settle.Place{System: settle.SystemPersona}, "chats/synth-said-60")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{narrow}); err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +439,7 @@ func TestApplicabilityReplayFiveSteps(t *testing.T) {
 	// Step 5: The same narrowing recorded through the split sibling id hides the
 	// original id too (one group), while an unrelated entry stays carried.
 	dir5 := t.TempDir()
-	viaSibling := synthApplicabilityEvent(settle.ApplicabilityGroupOf(sibling.ID, synthApplicabilityGroup), settle.Place{System: settle.SystemPersona}, "chats/synth-main-60")
+	viaSibling := synthApplicabilityEvent(settle.ApplicabilityGroupOf(sibling.ID, synthApplicabilityGroup), settle.Place{System: settle.SystemPersona}, "chats/synth-said-60")
 	if viaSibling.ID != narrow.ID {
 		t.Fatalf("step 5: the same fact on the same group must have the same id")
 	}
@@ -496,7 +496,7 @@ func synthPairRevoke(t *testing.T, target string, by settle.ApplicabilityLogBy, 
 // file is left byte-identical.
 func TestApplicabilityAppendRefusesReadingRevokeOfUser(t *testing.T) {
 	dir := t.TempDir()
-	user := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	user := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-said-1")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{user}); err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ func TestApplicabilityAppendRefusesReadingRevokeOfUser(t *testing.T) {
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{synthReadingRevoke(user, "draft/synth-r1")}); err == nil {
 		t.Fatal("a reading revoke of a user line in the file must be refused")
 	}
-	user2 := synthApplicabilityEvent("synth-g2", settle.Place{System: "persona"}, "chats/synth-main-2")
+	user2 := synthApplicabilityEvent("synth-g2", settle.Place{System: "persona"}, "chats/synth-said-2")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{user2, synthReadingRevoke(user2, "draft/synth-r2")}); err == nil {
 		t.Fatal("a reading revoke of a user line earlier in the batch must be refused")
 	}
@@ -576,7 +576,7 @@ func TestApplicabilityPairsGradesAndRevokeChain(t *testing.T) {
 // bytes.
 func TestApplicabilityAppendAfterTornTail(t *testing.T) {
 	dir := t.TempDir()
-	first := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	first := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-said-1")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{first}); err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +589,7 @@ func TestApplicabilityAppendAfterTornTail(t *testing.T) {
 	}
 	_ = f.Close()
 
-	next := synthApplicabilityEvent("synth-g2", settle.Place{System: "persona"}, "chats/synth-main-2")
+	next := synthApplicabilityEvent("synth-g2", settle.Place{System: "persona"}, "chats/synth-said-2")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{next}); err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +609,7 @@ func TestApplicabilityAppendAfterTornTail(t *testing.T) {
 // its earlier bytes and the next append reads cleanly.
 func TestApplicabilityAppendFailedWriteIsCutBack(t *testing.T) {
 	dir := t.TempDir()
-	first := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	first := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-said-1")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{first}); err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +619,7 @@ func TestApplicabilityAppendFailedWriteIsCutBack(t *testing.T) {
 		n, _ := f.Write(b[:len(b)/2])
 		return n, fmt.Errorf("synthetic: device full")
 	}
-	next := synthApplicabilityEvent("synth-g2", settle.Place{System: "persona"}, "chats/synth-main-2")
+	next := synthApplicabilityEvent("synth-g2", settle.Place{System: "persona"}, "chats/synth-said-2")
 	written, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{next})
 	applicabilityAppendWrite = old
 	if err == nil || len(written) != 0 {
@@ -646,7 +646,7 @@ func TestApplicabilityAppendRefusesUnreadableFile(t *testing.T) {
 	if err := os.WriteFile(ApplicabilityCorrectionsPath(dir), long, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-said-1")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err == nil {
 		t.Fatal("an append over a file that cannot be read to its end must be refused")
 	}
@@ -658,7 +658,7 @@ func TestApplicabilityAppendRefusesUnreadableFile(t *testing.T) {
 // Store: many writers appending the same fact at once leave exactly one line.
 func TestApplicabilityAppendConcurrentSameID(t *testing.T) {
 	dir := t.TempDir()
-	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-said-1")
 	pair := synthPair(t, "synth-g2", "synth-g3")
 	const workers = 16
 	var wg sync.WaitGroup

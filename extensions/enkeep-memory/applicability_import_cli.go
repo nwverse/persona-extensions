@@ -20,6 +20,12 @@ package main
 //     undone by revoking it. A target that is already revoked writes nothing.
 //     Nothing is ever edited or removed.
 //
+// A place exclusion at a bare system root is refused: a "not applicable here"
+// said in the main conversation could only be stored that way today, the
+// replay would read it as every place of the system, and the input cannot tell
+// it from an explicit whole-system statement. Such lines are imported once the
+// unified reading is wired.
+//
 // The input carries entry ids, labels, event fields and basis pointers only,
 // never entry bodies or anyone's words; unknown fields are rejected. The
 // command never opens corrections.jsonl and never writes state.json.
@@ -578,6 +584,10 @@ func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing 
 			problems = append(problems, name+": "+reason)
 			continue
 		}
+		if applicabilityBareSystemExclusion(ev) {
+			problems = append(problems, name+": "+applicabilityMainPlaceExclusionRefusal)
+			continue
+		}
 		if ev.Type == settle.ApplicabilityRevoke {
 			targetBy, ok := byOf[ev.Revokes]
 			if !ok {
@@ -627,6 +637,25 @@ func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing 
 		return nil, nil, fmt.Errorf("input refused, nothing was written:\n  %s", strings.Join(problems, "\n  "))
 	}
 	return events, pairs, nil
+}
+
+// applicabilityMainPlaceExclusionRefusal is the reason a place exclusion at a
+// bare system root is refused. A "not applicable here" said in the main
+// conversation can only be spelled as the bare system root today, which the
+// replay reads as every place of the system, and the input has no mark that
+// tells such a line from an explicit whole-system statement. So neither is
+// imported until the unified reading is wired.
+const applicabilityMainPlaceExclusionRefusal = "main-conversation place exclusions are not supported yet; they will be imported once the unified reading is wired " +
+	"(a place exclusion at a bare system root cannot be told from one said in the main conversation)"
+
+// applicabilityBareSystemExclusion reports whether ev is a place-dimension
+// "not applicable here" whose place names only a system.
+func applicabilityBareSystemExclusion(ev settle.ApplicabilityLogEvent) bool {
+	if ev.Type != settle.ApplicabilityNotHere || ev.Dimension != settle.CorrectionDimensionPlace || ev.Place == nil {
+		return false
+	}
+	p := ev.Place
+	return strings.TrimSpace(p.Space) == "" && strings.TrimSpace(p.Project) == "" && strings.TrimSpace(p.Task) == ""
 }
 
 func applicabilityInputName(i int, label string) string {
