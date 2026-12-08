@@ -14,7 +14,7 @@ func w2AtlasFullInput() AtlasInput {
 			{Year: "2025", RawCount: 210, RecordCount: 58, Handles: []string{"i-2025-a"}},
 		},
 		Entities: []AtlasEntityDir{
-			{Name: "Riverton Library", Aliases: []string{"Library"}, Kind: "org"},
+			{Name: "Synthville Library", Aliases: []string{"Library"}, Kind: "org"},
 			{Name: "Psi Fauxley", Aliases: []string{"Psi"}, Kind: "person"},
 			{Name: "Platform Atlas Team", Kind: "org"},
 			{Name: "Quiet Cafe", Aliases: []string{"Cafe"}, Kind: "entity"},

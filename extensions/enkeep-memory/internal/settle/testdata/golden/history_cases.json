@@ -1,6 +1,6 @@
 {
   "schema": "enkeep-settle-case-27-history/1",
-  "note": "Synthetic, de-identified Wave 3 G16 fixtures for invariant I-8. Every name and value is invented; no real person, project or event appears. History records carry evidence era=history and historical valid-time bounds.",
+  "note": "Synthetic fixtures for invariant I-8. Every name and value is an invented placeholder. History records carry evidence era=history and historical valid-time bounds.",
   "cases": [
     {
       "id": "case-28-volatile-empty-slot-not-filled-by-history",
@@ -72,7 +72,7 @@
       }
     },
     {
-      "id": "G16c-stable-empty-slot-filled-by-history-with-date-mark",
+      "id": "case-30-stable-empty-slot-filled-by-history-with-date-mark",
       "desc": "An empty stable core slot (edu.highest) MAY be filled by a C2-qualified history claim; the current carries era=history and the historical valid-time mark.",
       "input": {
         "slot": "self|edu.highest",
@@ -101,7 +101,7 @@
       }
     },
     {
-      "id": "G16d-stable-slot-with-live-current-keeps-live",
+      "id": "case-31-stable-slot-with-live-current-keeps-live",
       "desc": "A stable slot already owned by live evidence keeps the present value; the history interval is retained but does not replace it.",
       "input": {
         "slot": "self|bio.hometown",
@@ -141,7 +141,7 @@
       }
     },
     {
-      "id": "G16e-stable-empty-single-asr-history-is-candidate-only",
+      "id": "case-32-stable-empty-single-asr-history-is-candidate-only",
       "desc": "A single C3 recording history row on an empty stable slot is represented as an unconfirmed candidate (Confirmed=false, SingleASR=true), never a self-card fill.",
       "input": {
         "slot": "self|bio.birth_year",
@@ -169,7 +169,7 @@
       }
     },
     {
-      "id": "G16f-non-real-history-context-dropped",
+      "id": "case-33-non-real-history-context-dropped",
       "desc": "A history-tagged observation carrying a non-real ctx (test) is dropped at the settlement entry exactly like the live lane.",
       "input": {
         "slot": "self|career.role",
@@ -197,7 +197,7 @@
       }
     },
     {
-      "id": "G16g-history-tombstone-still-applies",
+      "id": "case-34-history-tombstone-still-applies",
       "desc": "I-5 tombstones apply to history records too: a history value whose fingerprint is under an active tombstone is dropped.",
       "input": {
         "slot": "self|career.employer",

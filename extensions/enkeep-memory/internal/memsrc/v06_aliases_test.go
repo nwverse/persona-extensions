@@ -189,7 +189,7 @@ func TestDualChannelRelationshipsZeroLeakInGroupAndOutbound(t *testing.T) {
 					Status: "active",
 					Refs:   []string{"people/focus1"},
 					Aliases: []store.Alias{
-						{Name: "CeeWu", From: "extract"},
+						{Name: "IonFix", From: "extract"},
 					},
 				},
 			},
@@ -224,7 +224,7 @@ func TestDualChannelRelationshipsZeroLeakInGroupAndOutbound(t *testing.T) {
 	}
 
 	// Group / Outbound scene: relationships category NOT allowed -> strictly 0% leakage for both canonical name & derived alias.
-	for _, query := range []string{"Ionic Fixa", "CeeWu"} {
+	for _, query := range []string{"Ionic Fixa", "IonFix"} {
 		groupHits := simulateDecisionsQuery(page.Entries, []string{query}, nil)
 		if len(groupHits) != 1 || groupHits[0].ID != "person:fact:focus1" {
 			t.Fatalf("group/outbound query(%q) got %+v, want solely [person:fact:focus1]", query, groupHits)
@@ -240,9 +240,9 @@ func TestDualChannelRelationshipsZeroLeakInGroupAndOutbound(t *testing.T) {
 	}
 
 	// Private 1:1 scene (relationships allowed): querying by read-only DerivedAlias hits BOTH fact & portrait!
-	privHits := simulateDecisionsQuery(page.Entries, []string{"CeeWu"}, map[string]bool{entry.CatRelationships: true})
+	privHits := simulateDecisionsQuery(page.Entries, []string{"IonFix"}, map[string]bool{entry.CatRelationships: true})
 	if len(privHits) != 2 {
-		t.Fatalf("private 1:1 query(CeeWu) got %d hits, want 2: %+v", len(privHits), privHits)
+		t.Fatalf("private 1:1 query(IonFix) got %d hits, want 2: %+v", len(privHits), privHits)
 	}
 	var ids []string
 	for _, h := range privHits {
@@ -254,7 +254,7 @@ func TestDualChannelRelationshipsZeroLeakInGroupAndOutbound(t *testing.T) {
 		}
 	}
 	if !slices.Contains(ids, "person:fact:focus1") || !slices.Contains(ids, "person:portrait:focus1") {
-		t.Fatalf("private 1:1 query(CeeWu) ids = %v, want both fact and portrait", ids)
+		t.Fatalf("private 1:1 query(IonFix) ids = %v, want both fact and portrait", ids)
 	}
 }
 

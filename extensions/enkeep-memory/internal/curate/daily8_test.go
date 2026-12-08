@@ -56,7 +56,7 @@ func d8ingest(t *testing.T, c *Curator, u *Unit, d triage.Decision, out schema.D
 
 func obs(facet, text string, n int, quote string) schema.Observation {
 	return schema.Observation{Facet: facet, Text: text, Choice: text, Situation: "x", Domain: entry.Work, Confidence: "high",
-		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "给选项时附上每个选项的全称和取舍"},
+		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "给菜单时附上每道菜的全称和配料"},
 		Evidence: []schema.Evidence{{N: n, Quote: quote}}}
 }
 
@@ -79,8 +79,8 @@ func entryWith(c *Curator, text string) *entry.Entry {
 }
 
 var d8persona = []string{
-	"10:00 我: 以后给我选项的时候不要只写代号，每个选项写清楚是什么",
-	"10:01 助手: 好的，以后选项都写全称，并附上取舍",
+	"10:00 我: 以后给我菜单的时候不要只写编号，每道菜写清楚是什么",
+	"10:01 助手: 好的，以后菜单都写全称，并附上配料",
 	"10:02 我: 好",
 	"10:03 我: 部署前先在预发跑一遍冒烟测试，再让我确认上线",
 	"10:04 助手: 建议每次改动后都跑一遍全量测试",
@@ -93,16 +93,16 @@ var d8persona = []string{
 func TestImpactCheck(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := d8unit("chats/persona-a1", "assistant", d8persona...)
-	good := obs("interaction", "选项要写全称，不能只写代号", 1, "不要只写代号")
-	noMoment := obs("interaction", "选项不能只写代号一", 1, "不要只写代号")
+	good := obs("interaction", "菜单要写全称，不能只写编号", 1, "不要只写编号")
+	noMoment := obs("interaction", "菜单不能只写编号一", 1, "不要只写编号")
 	noMoment.Impact.Moment = ""
-	badMoment := obs("interaction", "选项不能只写代号二", 1, "不要只写代号")
+	badMoment := obs("interaction", "菜单不能只写编号二", 1, "不要只写编号")
 	badMoment.Impact.Moment = "whenever"
-	empty := obs("interaction", "选项不能只写代号三", 1, "不要只写代号")
+	empty := obs("interaction", "菜单不能只写编号三", 1, "不要只写编号")
 	empty.Impact.Action = "更好地理解用户的偏好"
-	emptyEn := obs("interaction", "选项不能只写代号四", 1, "不要只写代号")
+	emptyEn := obs("interaction", "菜单不能只写编号四", 1, "不要只写编号")
 	emptyEn.Impact.Action = "better understand the user"
-	same := obs("interaction", "选项不能只写代号五", 1, "不要只写代号")
+	same := obs("interaction", "菜单不能只写编号五", 1, "不要只写编号")
 	same.Impact.Action = same.Text
 	noObject := obs("workflow", "部署前先在预发跑冒烟测试再确认上线", 4, "部署前先在预发跑一遍冒烟测试")
 	noObject.Impact = schema.ObsImpact{Moment: "task_start", Action: "部署类任务开始时先排预发冒烟测试"}
@@ -193,12 +193,12 @@ func TestSelfOnly(t *testing.T) {
 // self-reported and start stable. The assistant's memory files are hand-written.
 func TestAboutMeAndMemoryFiles(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	u, d := d8unit(refAboutMe, "about", "09:00 我: 我在一家创业公司带平台组，做决定时先看数据，选项要写全称")
+	u, d := d8unit(refAboutMe, "about", "09:00 我: 我在一家创业公司带平台组，做决定时先看数据，菜单要写全称")
 	j := obs("judgement", "做决定时先看数据", 1, "做决定时先看数据")
 	w := obs("workflow", "做事先看数据再定", 1, "做决定时先看数据")
 	p := obs("persona", "用户在创业公司带平台组", 1, "带平台组")
 	p.Type = "role"
-	i := obs("interaction", "选项要写全称", 1, "选项要写全称")
+	i := obs("interaction", "菜单要写全称", 1, "菜单要写全称")
 	d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{j, w, p, i}}, nil)
 	if obsRejected(c, j.Text) != obsFacetNotAllowed || obsRejected(c, w.Text) != obsFacetNotAllowed {
 		t.Errorf("about/me gave ③④: %+v", c.St.S.Rejections)
@@ -210,9 +210,9 @@ func TestAboutMeAndMemoryFiles(t *testing.T) {
 		}
 	}
 	c2, _ := newCurator(t, nil, "shadow")
-	u2, d2 := d8unit("memory/feedback_options.md", "memory", "- 选项不能只写代号，要写出每个选项是什么")
-	m := obs("interaction", "选项不能只写代号", 1, "选项不能只写代号")
-	pS6 := obs("persona", "用户喜欢写代码", 1, "选项不能只写代号")
+	u2, d2 := d8unit("memory/feedback_menus.md", "memory", "- 菜单不能只写编号，要写出每道菜是什么")
+	m := obs("interaction", "菜单不能只写编号", 1, "菜单不能只写编号")
+	pS6 := obs("persona", "用户喜欢写代码", 1, "菜单不能只写编号")
 	pS6.Type = "preference"
 	d8ingest(t, c2, u2, d2, schema.DailyOutput{Observations: []schema.Observation{m, pS6}}, nil)
 	if obsRejected(c2, pS6.Text) != obsFacetNotAllowed {
@@ -258,7 +258,7 @@ func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 	cls := c.create(&entry.Entry{Facet: entry.Persona, Grain: entry.Class, Text: "用户注重长期规划"}, "t")
 	a1 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "做技术规划注重长期演进", Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-20", Who: entry.WhoSelf, Quote: "长期演进"}}}, "t")
 	a2 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "做产品路线注重长期复利", Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/2", Day: "2026-11-21", Who: entry.WhoSelf, Quote: "长期复利"}}}, "t")
-	a3 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "体检后重视长期服药与占位健康事项管理", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}}, Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/3", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "体检血糖"}}}, "t")
+	a3 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "体检后重视长期服药与占位健康事项管理", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}}, Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/3", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "占位体检指标"}}}, "t")
 	for _, id := range []string{a1, a2, a3} {
 		if err := c.File(id, cls.ID, "t"); err != nil {
 			t.Fatal(err)
@@ -267,7 +267,7 @@ func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 	if cls.IsSensitive() {
 		t.Errorf("1/3 sensitive member should not taint class: cats=%v", cls.Cats())
 	}
-	a4 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "定期复诊追踪占位健康事项指标", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}}, Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/4", Day: "2026-11-23", Who: entry.WhoSelf, Quote: "复诊血压"}}}, "t")
+	a4 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "定期复诊追踪占位健康事项指标", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}}, Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/4", Day: "2026-11-23", Who: entry.WhoSelf, Quote: "占位复诊指标"}}}, "t")
 	if err := c.File(a4, cls.ID, "t"); err != nil {
 		t.Fatal(err)
 	}
@@ -281,11 +281,11 @@ func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 func TestLanguageCheck(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := d8unit("chats/persona-a1", "assistant", d8persona...)
-	en := obs("interaction", "Options must spell out what each one is, not just a code", 1, "不要只写代号")
-	en.Choice, en.Situation = en.Text, "when offering options"
-	en.Impact.Action = "spells out every option with its trade-off"
-	first := obs("interaction", "我要求选项不要只写代号", 1, "不要只写代号")
-	owner := obs("interaction", "主人要求选项不要只写代号", 1, "不要只写代号")
+	en := obs("interaction", "Menus must spell out what each dish is, not just a number", 1, "不要只写编号")
+	en.Choice, en.Situation = en.Text, "when offering menus"
+	en.Impact.Action = "spells out every dish with its ingredients"
+	first := obs("interaction", "我要求菜单不要只写编号", 1, "不要只写编号")
+	owner := obs("interaction", "主人要求菜单不要只写编号", 1, "不要只写编号")
 	d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{en, first, owner}}, nil)
 	for text, want := range map[string]string{en.Text: obsLanguage, first.Text: obsSelfWord, owner.Text: obsSelfWord} {
 		if got := obsRejected(c, text); got != want {
@@ -314,7 +314,7 @@ func TestLanguageCheck(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("rewrite calls %d", calls)
 	}
-	if e := entryWith(c2, "用户要求选项不要只写代号"); e == nil || !slices.Contains(e.Flags, flagRewritten) {
+	if e := entryWith(c2, "用户要求菜单不要只写编号"); e == nil || !slices.Contains(e.Flags, flagRewritten) {
 		t.Errorf("rewritten: %+v", e)
 	}
 	if obsRejected(c2, en.Text) != obsLanguage {
@@ -323,11 +323,11 @@ func TestLanguageCheck(t *testing.T) {
 	// With English as the target, English wording passes, Chinese does not, and "the owner" does not.
 	c3, _ := newCurator(t, nil, "shadow")
 	c3.Cfg.Language = "en"
-	zh := obs("interaction", "选项要写全称，不能只写代号", 1, "不要只写代号")
+	zh := obs("interaction", "菜单要写全称，不能只写编号", 1, "不要只写编号")
 	own := en
-	own.Text = "The owner wants options spelled out"
+	own.Text = "The owner wants menus spelled out"
 	d8ingest(t, c3, u, d, schema.DailyOutput{Observations: []schema.Observation{en, zh, own}}, nil)
-	if e := entryWith(c3, en.Text); e == nil || e.Evidence[0].Quote != "不要只写代号" {
+	if e := entryWith(c3, en.Text); e == nil || e.Evidence[0].Quote != "不要只写编号" {
 		t.Errorf("English entry with its quote kept as said: %+v %+v", e, c3.St.S.Rejections)
 	}
 	if obsRejected(c3, zh.Text) != obsLanguage || obsRejected(c3, own.Text) != obsSelfWord {
@@ -339,8 +339,8 @@ func TestLanguageCheck(t *testing.T) {
 // resident exits only once the user turns K22.<category> on. A money matter the model did not label is still
 // finance; identity papers are legal_id. Synthetic lines only.
 func TestCategoriesTagged(t *testing.T) {
-	u, d := d8unit("chats/persona-a1", "assistant", append(slices.Clone(d8persona), "10:07 我: 最近家里老人住院，这周晚上都别排会")...)
-	fam := obs("persona", "用户家里老人住院，这周晚上不排会", 8, "这周晚上都别排会")
+	u, d := d8unit("chats/persona-a1", "assistant", append(slices.Clone(d8persona), "10:07 我: 占位亲属甲最近住院，这周晚上都别排会")...)
+	fam := obs("persona", "用户的占位亲属甲住院，这周晚上不排会", 8, "这周晚上都别排会")
 	fam.Sensitive, fam.Domain = entry.SensFamily, entry.Life
 	fam.Impact = schema.ObsImpact{Moment: "ask_user", Action: "这周安排日程时避开晚上"}
 	c, _ := newCurator(t, nil, "shadow")
@@ -507,7 +507,7 @@ func TestRevalidateOldAnswers(t *testing.T) {
 	q := string([]rune(mine.Body)[:6])
 	old := schema.DailyOutput{Summary: []schema.Point{}, Facts: []schema.Item{}, Mentions: []schema.Mention{}, Assertions: []schema.Assertion{},
 		Judgements: []schema.Judgement{{Claim: "x", Trigger: "y", Choice: "z", Dimension: "决策", Confidence: "high", Evidence: []schema.Evidence{{N: mine.N, Quote: q}}}},
-		Rules:      []schema.Rule{{Text: "以后选项都写全称不要只写代号", Scope: "global", Confidence: "high", Evidence: []schema.Evidence{{N: mine.N, Quote: q}}}}}
+		Rules:      []schema.Rule{{Text: "以后菜单都写全称不要只写编号", Scope: "global", Confidence: "high", Evidence: []schema.Evidence{{N: mine.N, Quote: q}}}}}
 	raw, _ := json.Marshal(old)
 	name, err := c.St.PutRaw("old-key", raw)
 	if err != nil {
@@ -601,8 +601,8 @@ func TestDailyRequest(t *testing.T) {
 // A day queued with force reuses the answers it has (same request, no model call) but runs the checks over them again
 // (0.2.0-beta.41): what an earlier check refused is kept now, its old rejection goes, and a day not forced is left.
 func TestReplayForced(t *testing.T) {
-	u, d := d8unit("chats/persona-a1", "assistant", append(slices.Clone(d8persona), "10:07 我: 最近家里老人住院，这周晚上都别排会")...)
-	fam := obs("persona", "用户家里老人住院，这周晚上不排会", 8, "这周晚上都别排会")
+	u, d := d8unit("chats/persona-a1", "assistant", append(slices.Clone(d8persona), "10:07 我: 占位亲属甲最近住院，这周晚上都别排会")...)
+	fam := obs("persona", "用户的占位亲属甲住院，这周晚上不排会", 8, "这周晚上都别排会")
 	fam.Sensitive, fam.Domain = entry.SensFamily, entry.Life
 	fam.Impact = schema.ObsImpact{Moment: "ask_user", Action: "这周安排日程时避开晚上"}
 	text, _ := json.Marshal(schema.DailyOutput{Summary: []schema.Point{}, Observations: []schema.Observation{fam}})

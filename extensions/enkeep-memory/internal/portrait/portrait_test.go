@@ -62,12 +62,12 @@ func syntheticPortraitState() *store.State {
 			// 2. General 5 dimensions (confirmed).
 			"id-1": {
 				ID: "id-1", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text:   "分布式系统架构师，目前负责平台中台演进",
+				Text:   "占位岗位甲，目前职责是占位模块演进",
 				Status: entry.Stable, Count: 4, Kinds: []string{"S1", "S3"}, Last: "2026-11-28",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAgent, Ref: "agents/host-a/ses-1", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "我目前负责平台中台演进",
+					Who: entry.WhoSelf, Role: "user", Quote: "我目前负责占位模块演进",
 					SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
@@ -114,12 +114,12 @@ func syntheticPortraitState() *store.State {
 			},
 			"life-1": {
 				ID: "life-1", Facet: entry.Persona, Grain: entry.Class, Type: "interests", Domain: entry.Life,
-				Text:   "业余喜欢阅读科普图书和周末山地徒步",
+				Text:   "业余偏好占位兴趣甲和周末占位活动乙",
 				Status: entry.Stable, Count: 2, Kinds: []string{"S1"}, Last: "2026-11-24",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-4", Day: "2026-11-24",
-					Who: entry.WhoSelf, Role: "user", Quote: "周末一般去山地徒步，平时看科普书",
+					Who: entry.WhoSelf, Role: "user", Quote: "周末一般做占位活动乙，平时做占位兴趣甲",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
@@ -174,7 +174,7 @@ func syntheticPortraitState() *store.State {
 			// 6. Ops runbook & ordinary AI collaboration rule: MUST NOT enter portrait or BioOverview.
 			"ops-rule": {
 				ID: "ops-rule", Facet: entry.Tools, Grain: entry.Class,
-				Text:   "禁止在本机编译，所有 go test 在专用构建机上跑门禁",
+				Text:   "图书目录每晚的定时任务归档前先备份配置",
 				Status: entry.Stable, Count: 8, Last: "2026-11-29",
 				Origin: entry.Behavior, MemoryClass: entry.ClassOpsRunbook,
 			},
@@ -307,7 +307,7 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 	}
 	for _, forbidden := range []string{
 		"情绪耗竭", "陪家人", "占位健康事项", "指数基金",
-		"本机编译", "go test", "擅自合并 PR", "CI 门禁",
+		"图书目录", "定时任务", "擅自合并 PR", "CI 门禁",
 		"低置信误抽", "自动调度总主管",
 		"清晨集中处理深度架构设计任务", "延迟做出不可逆决定",
 	} {
@@ -382,9 +382,9 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		fm := &seqModel{
 			resps: []string{
 				// Attempt 1: stray Cyrillic contamination ("област").
-				`{"bio_overview":"用户是分布式系统架构师，在系统област评审中看重可维护性与透明协作。","dimension_summaries":{"identity_stage":"负责平台中台演进。"}}`,
+				`{"bio_overview":"用户是占位岗位甲，在系统област评审中看重可维护性与透明协作。","dimension_summaries":{"identity_stage":"负责占位模块演进。"}}`,
 				// Attempt 2 (retry): clean Chinese.
-				`{"bio_overview":"用户是一位负责平台中台演进的分布式系统架构师。看重长期可维护性与透明协作，评审技术提案时注重模块边界、基准测试与小步灰度。偏好高密度书面表达与直奔主题的异步沟通节奏，业余喜欢阅读科普图书与山地徒步。","dimension_summaries":{"identity_stage":"负责平台中台架构演进。","values_beliefs":"看重长期可维护性与透明协作。"}}`,
+				`{"bio_overview":"用户是一位负责占位模块演进的占位岗位甲。看重长期可维护性与透明协作，评审技术提案时注重模块边界、基准测试与小步灰度。偏好高密度书面表达与直奔主题的异步沟通节奏，业余偏好占位兴趣甲与占位活动乙。","dimension_summaries":{"identity_stage":"负责占位模块演进。","values_beliefs":"看重长期可维护性与透明协作。"}}`,
 			},
 		}
 		p, err := Refresh(context.Background(), st, dir, RefreshOptions{Model: fm, Lang: "zh-Hans", Now: now})
@@ -402,7 +402,7 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		}
 		// Verify NONE of the sensitive 4 dimensions ever entered ANY model prompt!
 		for i, req := range fm.reqs {
-			for _, secret := range []string{"情绪耗竭", "陪家人", "占位健康事项", "指数基金", "清晨集中处理", "本机编译", "擅自合并 PR"} {
+			for _, secret := range []string{"情绪耗竭", "陪家人", "占位健康事项", "指数基金", "清晨集中处理", "图书目录", "擅自合并 PR"} {
 				if strings.Contains(req.User, secret) {
 					t.Errorf("request[%d] leaked %q into BioOverview synth prompt: %s", i, secret, req.User)
 				}
@@ -437,7 +437,7 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		dir := t.TempDir()
 		fm := &seqModel{
 			resps: []string{
-				`{"bio_overview":"用户要求所有 go test 在专用构建机上跑门禁，不要擅自合并 PR。","dimension_summaries":{}}`,
+				`{"bio_overview":"用户要求图书目录的定时任务归档前先备份配置，不要擅自合并 PR。","dimension_summaries":{}}`,
 				`{"bio_overview":"用户要求先运行 git rebase 并触发 CI 门禁。","dimension_summaries":{}}`,
 			},
 		}
@@ -445,7 +445,7 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.Mode != ModeDeterministic || strings.Contains(p.BioOverview, "go test") || strings.Contains(p.BioOverview, "CI 门禁") {
+		if p.Mode != ModeDeterministic || strings.Contains(p.BioOverview, "定时任务") || strings.Contains(p.BioOverview, "CI 门禁") {
 			t.Fatalf("ops bleed was not blocked: mode=%s bio=%q", p.Mode, p.BioOverview)
 		}
 	})
@@ -473,7 +473,7 @@ func TestPersistenceSmoothInitAtomicSaveAndUserDecisions(t *testing.T) {
 	// Edit one claim and reject another; verify Save + Load + Refresh preserves both T0 decisions.
 	var editID, rejectID string
 	for _, cl := range p.AllClaims() {
-		if strings.Contains(cl.Text, "科普图书") {
+		if strings.Contains(cl.Text, "占位兴趣甲") {
 			editID = cl.ID
 		}
 		if strings.Contains(cl.Text, "清晨集中处理") {
@@ -483,7 +483,7 @@ func TestPersistenceSmoothInitAtomicSaveAndUserDecisions(t *testing.T) {
 	if editID == "" || rejectID == "" {
 		t.Fatalf("missing test claims edit=%q reject=%q", editID, rejectID)
 	}
-	if !p.EditClaim(editID, "业余喜欢读科普图书与徒步（用户修订）", "2026-11-30T10:05:00Z") {
+	if !p.EditClaim(editID, "业余偏好占位兴趣甲与占位活动乙（用户修订）", "2026-11-30T10:05:00Z") {
 		t.Fatal("EditClaim failed")
 	}
 	if !p.RejectClaim(rejectID, "2026-11-30T10:06:00Z") {
@@ -517,7 +517,7 @@ func TestPersistenceSmoothInitAtomicSaveAndUserDecisions(t *testing.T) {
 		if ec.ID == rejectID {
 			t.Errorf("rejected claim %s leaked into ExportView", rejectID)
 		}
-		if ec.ID == editID && ec.Text == "业余喜欢读科普图书与徒步（用户修订）" {
+		if ec.ID == editID && ec.Text == "业余偏好占位兴趣甲与占位活动乙（用户修订）" {
 			foundEdited = true
 		}
 	}

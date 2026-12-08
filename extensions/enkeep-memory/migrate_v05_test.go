@@ -258,7 +258,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 			{
 				"id":          "s-hard-1",
 				"kind":        "rule",
-				"text":        "严禁在未通过远端全量门禁前声称已验证完成",
+				"text":        "严禁在未核对浇水记录前声称花园已打理完成",
 				"hard":        true,
 				"trust_level": entry.SeedTrustUserConfirmed,
 				"confirmed":   "2026-11-29",
@@ -427,7 +427,7 @@ func TestMigrateV05DryApplyIdempotentAndByteExactRollback(t *testing.T) {
 	}
 	hasHardSeed := false
 	for _, r := range ls.Rules {
-		if r.Status == ledger.StatusHard && strings.Contains(r.Text, "远端全量门禁") {
+		if r.Status == ledger.StatusHard && strings.Contains(r.Text, "核对浇水记录") {
 			hasHardSeed = true
 		}
 	}

@@ -39,13 +39,13 @@ func w2AllProjectedInputs() []SelfCardSlotInput {
 		"identity.name":           "Theta Fixturely",
 		"identity.aliases":        "Thetty, T. Fixturely",
 		"bio.birth_year":          "1901",
-		"bio.hometown":            "Northvale",
+		"bio.hometown":            "Synth Town A",
 		"edu.highest":             "synth-degree-a",
 		"career.employer":         "Northwind Labs",
 		"career.level":            "synth-level-e",
 		"career.role":             "synth-role-a",
 		"career.team":             "Platform Atlas",
-		"loc.city":                "Riverton",
+		"loc.city":                "Synthville",
 		"lang.primary":            "English",
 		"work.primary_project":    "Atlas Map",
 		"contact.primary_channel": "encrypted chat",
@@ -135,7 +135,7 @@ func TestBuildSelfCardExcludesDisputedAndUnconfirmed(t *testing.T) {
 	)
 	in.Decision.Disputed = []settle.DisputedValue{{Slot: "self|career.level", Value: "synth-level-g-rumor", Reason: "fuse_not_met"}}
 	asrOnly := w2TestSlotInput("loc.city",
-		w2TestCurrent("loc.city", "Mistville", "speech candidate", "2026-11", entry.ChannelASR, false),
+		w2TestCurrent("loc.city", "Synth ASR Town", "speech candidate", "2026-11", entry.ChannelASR, false),
 	)
 	card := BuildSelfCard([]SelfCardSlotInput{in, asrOnly}, "en")
 	if len(card.Lines) != 1 || card.Lines[0].Slot != "career.level" {
@@ -144,7 +144,7 @@ func TestBuildSelfCardExcludesDisputedAndUnconfirmed(t *testing.T) {
 	if strings.Contains(card.Lines[0].Text, "synth-level-g-rumor") {
 		t.Fatalf("disputed value leaked into self card: %q", card.Lines[0].Text)
 	}
-	if strings.Contains(card.Lines[0].Text, "Mistville") {
+	if strings.Contains(card.Lines[0].Text, "Synth ASR Town") {
 		t.Fatalf("unconfirmed ASR candidate leaked into self card")
 	}
 }
@@ -227,15 +227,15 @@ func TestCoreCorrectionSignatureOnlyTracksC0C1(t *testing.T) {
 		return []SelfCardSlotInput{w2TestSlotInput("loc.city",
 			w2TestCurrent("loc.city", value, "q", "2026-11", ch, true))}
 	}
-	c2a := CoreCorrectionSignature(mk(entry.ChannelTyped, "Riverton"))
-	c2b := CoreCorrectionSignature(mk(entry.ChannelTyped, "Lakeview"))
+	c2a := CoreCorrectionSignature(mk(entry.ChannelTyped, "Synthville"))
+	c2b := CoreCorrectionSignature(mk(entry.ChannelTyped, "Synth Town B"))
 	if c2a != c2b {
 		t.Fatal("C2 typed value changes must not move the C0/C1 freeze signature")
 	}
-	if c1 := CoreCorrectionSignature(mk(entry.ChannelCorrect, "Lakeview")); c1 == c2a {
+	if c1 := CoreCorrectionSignature(mk(entry.ChannelCorrect, "Synth Town B")); c1 == c2a {
 		t.Fatal("a C1 correction must move the C0/C1 freeze signature")
 	}
-	if c0 := CoreCorrectionSignature(mk(entry.ChannelConfirm, "Riverton")); c0 == c2a {
+	if c0 := CoreCorrectionSignature(mk(entry.ChannelConfirm, "Synthville")); c0 == c2a {
 		t.Fatal("a C0 confirmation must move the C0/C1 freeze signature")
 	}
 }

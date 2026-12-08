@@ -167,7 +167,7 @@ func TestSelectColdStreamingEqualsFull(t *testing.T) {
 		{Source: entry.SrcAssistant, Ref: "chats/h2", Day: "2026-11-30", N: 2, Who: entry.WhoSelf, Role: "user", Quote: "again do not push unverified"},
 	}
 
-	selfFactCand := synthColdEntry("u-selffact", entry.Persona, entry.Action, "works as systems architect", entry.Candidate, "2026-11-25")
+	selfFactCand := synthColdEntry("u-selffact", entry.Persona, entry.Action, "works in a synth role", entry.Candidate, "2026-11-25")
 	selfFactCand.Type = "role"
 	selfFactCand.Last = "2026-11-25"
 

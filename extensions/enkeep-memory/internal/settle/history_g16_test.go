@@ -178,7 +178,7 @@ func TestG16DeterministicReplay(t *testing.T) {
 	cases := loadG16Cases(t)
 	var tc *g16Case
 	for i := range cases {
-		if cases[i].ID == "G16c-stable-empty-slot-filled-by-history-with-date-mark" {
+		if cases[i].ID == "case-30-stable-empty-slot-filled-by-history-with-date-mark" {
 			tc = &cases[i]
 		}
 	}

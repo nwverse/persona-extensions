@@ -478,7 +478,7 @@ func TestConvsrcSpacePropagationThroughCurator(t *testing.T) {
 			{ID: "ext-fin-1", Title: "预算追踪", Updated: at, Origin: "extension", Space: "finance"},
 		},
 		turns: map[string][]convsrc.Turn{
-			"workout-20261128": {{At: at, User: true, Text: "今天做了 30 分钟有氧，心率控制稳定"}},
+			"workout-20261128": {{At: at, User: true, Text: "今天完成占位训练项目，占位指标稳定"}},
 			"ext-fin-1":        {{At: at, User: true, Text: "下月检查一下周期订阅账单"}},
 		},
 	}
@@ -509,7 +509,7 @@ func TestConvsrcSpacePropagationThroughCurator(t *testing.T) {
 	}
 
 	// Confirm downstream TagSpace hits BySpaceDefault for health and keeps sensitive entries out of global resident.
-	he := &entry.Entry{Facet: entry.World, Text: "完成有氧训练复盘"}
+	he := &entry.Entry{Facet: entry.World, Text: "完成占位训练复盘"}
 	he.TagSpace(hu.Meta.Space)
 	if he.OriginSpace != "health" || len(he.Categories) != 1 || he.Categories[0].Name != entry.CatHealth || he.Categories[0].By != entry.BySpaceDefault {
 		t.Fatalf("health TagSpace unexpected: origin=%q cats=%+v", he.OriginSpace, he.Categories)

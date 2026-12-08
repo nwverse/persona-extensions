@@ -178,12 +178,12 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 	pp := entry.PersonPortraitExport{
 		Person:         "person:p-lazuli",
 		Name:           "Lazuli Proxley",
-		DerivedAliases: []entry.DerivedAlias{{Token: "ACarter", From: "graph_extract", Evidence: "n-lazuli"}},
+		DerivedAliases: []entry.DerivedAlias{{Token: "LProxley", From: "graph_extract", Evidence: "n-lazuli"}},
 	}
-	if focusPersonMentionedWithMode("Sync release notes with ACarter before launch.", pp, evalModeLegacy) {
+	if focusPersonMentionedWithMode("Sync release notes with LProxley before launch.", pp, evalModeLegacy) {
 		t.Fatal("legacy mode must not match DerivedAliases")
 	}
-	if !focusPersonMentionedWithMode("Sync release notes with ACarter before launch.", pp, evalModeV06) {
+	if !focusPersonMentionedWithMode("Sync release notes with LProxley before launch.", pp, evalModeV06) {
 		t.Fatal("v06 mode must match read-only DerivedAliases")
 	}
 }

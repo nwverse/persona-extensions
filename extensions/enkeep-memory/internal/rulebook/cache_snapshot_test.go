@@ -23,25 +23,25 @@ func TestCacheActiveSnapshotReadOnlyAndInvalidation(t *testing.T) {
 		{
 			ID:     "e-superseded",
 			Type:   "rule",
-			Text:   "Old build policy superseded by newer head.",
+			Text:   "Old watering policy superseded by newer head.",
 			Status: "active",
 			Tags:   []string{"rulebook:lead-common"},
-			Rule:   &hubapi.LedgerRule{Rulebook: "lead-common", Key: "ci.build", Group: "ci"},
+			Rule:   &hubapi.LedgerRule{Rulebook: "lead-common", Key: "garden.water", Group: "garden"},
 		},
 		{
 			ID:         "e-active-head",
 			Type:       "rule",
-			Text:       "Offload heavy compilation to the remote build runner.",
+			Text:       "Water the seedlings before noon in summer.",
 			Supersedes: "e-superseded",
 			Status:     "active",
-			Tags:       []string{"rulebook:lead-common", "ci"},
-			ExtID:      "ext-ci-build",
+			Tags:       []string{"rulebook:lead-common", "garden"},
+			ExtID:      "ext-garden-water",
 			ExpiresAt:  &futureAt,
 			Rule: &hubapi.LedgerRule{
 				Rulebook:    "lead-common",
-				Key:         "ci.build",
-				Group:       "ci",
-				CompactText: "Use remote build runner for heavy compiles.",
+				Key:         "garden.water",
+				Group:       "garden",
+				CompactText: "Water seedlings before noon.",
 			},
 		},
 		{
@@ -77,8 +77,8 @@ func TestCacheActiveSnapshotReadOnlyAndInvalidation(t *testing.T) {
 		t.Fatal("expected Cache.Version to bump after SetEntries")
 	}
 	if len(snaps) != 1 || snaps[0].ID != "e-active-head" || snaps[0].Rulebook != "lead-common" ||
-		snaps[0].Key != "ci.build" || snaps[0].ExtID != "ext-ci-build" ||
-		snaps[0].CompactText != "Use remote build runner for heavy compiles." {
+		snaps[0].Key != "garden.water" || snaps[0].ExtID != "ext-garden-water" ||
+		snaps[0].CompactText != "Water seedlings before noon." {
 		t.Fatalf("unexpected ActiveSnapshot: %+v", snaps)
 	}
 

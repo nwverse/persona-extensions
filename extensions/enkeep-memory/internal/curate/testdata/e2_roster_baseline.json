@@ -142,12 +142,12 @@
     },
     {
       "id": "e2b-int-runtime",
-      "text": "use the dsh runtime for dispatched agent tasks",
+      "text": "use the shelfbot runtime for dispatched shelving tasks",
       "facet": "interaction",
       "status": "active",
       "rank": 750,
       "subjects": [
-        "dsh",
+        "shelfbot",
         "派活",
         "dispatch"
       ]

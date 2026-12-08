@@ -48,7 +48,7 @@ func TestSelfCardLongValuePreservesSuffixAndGatePasses(t *testing.T) {
 // deterministic semantic fallback in both languages.
 func TestSelfCardEmptyQualFallback(t *testing.T) {
 	in := w2TestSlotInput("loc.city",
-		w2TestCurrent("loc.city", "Riverton", "", "2026-11", entry.ChannelTyped, true))
+		w2TestCurrent("loc.city", "Synthville", "", "2026-11", entry.ChannelTyped, true))
 	en := BuildSelfCard([]SelfCardSlotInput{in}, "en")
 	if en.Lines[0].Qual != "current" {
 		t.Fatalf("en fallback qual = %q, want \"current\"; text=%q", en.Lines[0].Qual, en.Lines[0].Text)

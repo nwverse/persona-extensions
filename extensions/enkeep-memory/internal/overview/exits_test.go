@@ -64,7 +64,7 @@ func TestExitsWithStateAuthorityCoverageAndGuardrailExempt(t *testing.T) {
 	}
 	s.Patterns["ov:sens01"] = &Pattern{
 		ID: "ov:sens01", Facet: string(entry.Persona), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "近期失眠需要固定作息窗口", Categories: []string{entry.CatHealth},
+		Text: "占位健康事项需要固定作息窗口", Categories: []string{entry.CatHealth},
 		ScenesCount: 2, SourcesCount: 3, LastEvidence: "2026-11-28",
 	}
 	s.Patterns["ov:cont01"] = &Pattern{

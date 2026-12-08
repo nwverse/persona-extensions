@@ -85,10 +85,10 @@ func e2BaselineRosterState() *store.State {
 		// Concrete runtime scope.
 		"e2b-int-runtime": mk(&entry.Entry{
 			ID: "e2b-int-runtime", Facet: entry.Interaction, Grain: entry.Action,
-			Text: "use the dsh runtime for dispatched agent tasks", Status: entry.Stable, Count: 2,
+			Text: "use the shelfbot runtime for dispatched shelving tasks", Status: entry.Stable, Count: 2,
 			First: "2026-11-12", Last: "2026-11-18", Tagged: true, Origin: entry.Behavior,
-			Scopes: []entry.Scope{{Kind: entry.ScopeRuntime, Name: "dsh"}},
-			Impact: entry.Impact{Moment: "dispatch", Action: "use the dsh runtime", Object: "dsh"},
+			Scopes: []entry.Scope{{Kind: entry.ScopeRuntime, Name: "shelfbot"}},
+			Impact: entry.Impact{Moment: "dispatch", Action: "use the shelfbot runtime", Object: "shelfbot"},
 		}),
 		// 3. Active Judgement (standing:true via Band 3 Principle).
 		"e2b-judg-active": mk(&entry.Entry{

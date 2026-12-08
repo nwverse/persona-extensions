@@ -172,11 +172,11 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"id-en": {
 				ID: "id-en", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text: "Synth systems engineer focusing on storage reliability", Status: entry.Stable, Count: 3, Last: "2026-11-28",
+				Text: "Synth role holder focusing on storage reliability", Status: entry.Stable, Count: 3, Last: "2026-11-28",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-en-1", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "I work as a systems engineer on storage reliability.",
+					Who: entry.WhoSelf, Role: "user", Quote: "I work as a synth role holder on storage reliability.",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
@@ -202,7 +202,7 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 			},
 			"sens-en": {
 				ID: "sens-en", Facet: entry.Persona, Grain: entry.Class, Type: "health",
-				Text: "Tracks blood pressure weekly", Status: entry.Stable, Count: 2, Last: "2026-11-28",
+				Text: "Tracks a placeholder health item weekly", Status: entry.Stable, Count: 2, Last: "2026-11-28",
 				Origin: entry.Behavior, Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 			},
 		},
@@ -212,11 +212,11 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 	var idClaimID, interestClaimID, sensClaimID string
 	for _, cl := range base.AllClaims() {
 		switch {
-		case strings.Contains(cl.Text, "systems engineer"):
+		case strings.Contains(cl.Text, "role holder"):
 			idClaimID = cl.ID
 		case strings.Contains(cl.Text, "macroeconomics"):
 			interestClaimID = cl.ID
-		case strings.Contains(cl.Text, "blood pressure"):
+		case strings.Contains(cl.Text, "placeholder health item"):
 			sensClaimID = cl.ID
 		}
 	}
@@ -232,12 +232,12 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 			BioSentences: []BioSentence{
 				{Text: "Works as a professional macroeconomics analyst.", ClaimIDs: []string{interestClaimID}},
 			},
-			DimensionSummaries: map[string]string{"identity_stage": "Systems engineer."},
+			DimensionSummaries: map[string]string{"identity_stage": "Synth role holder."},
 		})
 		goodResp, _ := json.Marshal(synthOutput{
-			BioOverview: "A synth systems engineer focused on storage reliability. Enjoys exploring macroeconomics reading in spare time.",
+			BioOverview: "A synth role holder focused on storage reliability. Enjoys exploring macroeconomics reading in spare time.",
 			BioSentences: []BioSentence{
-				{Text: "A synth systems engineer focused on storage reliability.", ClaimIDs: []string{idClaimID}},
+				{Text: "A synth role holder focused on storage reliability.", ClaimIDs: []string{idClaimID}},
 				{Text: "Enjoys exploring macroeconomics reading in spare time.", ClaimIDs: []string{interestClaimID}},
 			},
 			DimensionSummaries: map[string]string{"identity_stage": "Focuses on storage reliability."},

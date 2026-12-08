@@ -139,7 +139,7 @@ func TestV06DerivedAliasAndLineageTombstone(t *testing.T) {
 	}
 
 	// Populated DerivedAliases round-trips cleanly without touching Aliases.
-	p.DerivedAliases = []DerivedAlias{{Token: "ACarter", From: "graph_extract", Evidence: "node:p1"}}
+	p.DerivedAliases = []DerivedAlias{{Token: "LProxley", From: "graph_extract", Evidence: "node:p1"}}
 	pb2, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestV06DerivedAliasAndLineageTombstone(t *testing.T) {
 	if err := json.Unmarshal(pb2, &p2); err != nil {
 		t.Fatal(err)
 	}
-	if len(p2.Aliases) != 0 || len(p2.DerivedAliases) != 1 || p2.DerivedAliases[0].Token != "ACarter" || p2.DerivedAliases[0].From != "graph_extract" {
+	if len(p2.Aliases) != 0 || len(p2.DerivedAliases) != 1 || p2.DerivedAliases[0].Token != "LProxley" || p2.DerivedAliases[0].From != "graph_extract" {
 		t.Fatalf("unexpected DerivedAliases round-trip: %+v", p2)
 	}
 

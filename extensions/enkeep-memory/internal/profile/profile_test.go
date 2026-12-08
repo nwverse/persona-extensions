@@ -72,7 +72,7 @@ func sampleState() *store.State {
 			},
 			"e-health": {
 				ID: "e-health", Facet: entry.Persona, Grain: entry.Action,
-				Text: "每周跑步三次控制心率", Status: entry.Stable, Count: 3, Kinds: []string{"S1"}, Last: "2026-11-23", Tagged: true, Origin: entry.Behavior,
+				Text: "每周做三次占位训练维持占位指标", Status: entry.Stable, Count: 3, Kinds: []string{"S1"}, Last: "2026-11-23", Tagged: true, Origin: entry.Behavior,
 				OriginSpace: "health", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 			},
 			"e-finance": {
@@ -105,7 +105,7 @@ func TestBuildSixFacetsAndPrivacyIsolation(t *testing.T) {
 		t.Fatalf("expected non-empty overview")
 	}
 	// Sensitive items and person eval/inferred must NEVER appear in general overview or sections.
-	for _, forbidden := range []string{"跑步", "心率", "定投", "内部评价", "推断性格", "候选条目"} {
+	for _, forbidden := range []string{"占位训练", "占位指标", "定投", "内部评价", "推断性格", "候选条目"} {
 		if strings.Contains(sum.Overview, forbidden) {
 			t.Errorf("overview leaked forbidden text %q: %s", forbidden, sum.Overview)
 		}
@@ -191,7 +191,7 @@ func TestRefreshSaveLoadAndModelFallback(t *testing.T) {
 	if fm.calls != 1 || sum.Mode != ModeModel {
 		t.Fatalf("calls=%d mode=%s", fm.calls, sum.Mode)
 	}
-	if strings.Contains(fm.seen, "跑步") || strings.Contains(fm.seen, "定投") {
+	if strings.Contains(fm.seen, "占位训练") || strings.Contains(fm.seen, "定投") {
 		t.Errorf("sensitive data leaked to model prompt: %s", fm.seen)
 	}
 

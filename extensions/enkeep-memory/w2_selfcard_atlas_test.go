@@ -561,7 +561,7 @@ func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w2SurfaceHasValue(first, "Riverton") {
+	if w2SurfaceHasValue(first, "Synthville") {
 		t.Fatal("initial surface must not contain the later city value")
 	}
 	ledger1, _ := memsrc.LoadFreezeLedger(st.Dir)
@@ -573,7 +573,7 @@ func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	// not a C0/C1 correction and writes no corrections.jsonl event.
 	st.S.Entries["e-city"] = &entry.Entry{
 		ID: "e-city", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-		Text: "I live in Riverton", Target: "Riverton", Qual: "typed self report",
+		Text: "I live in Synthville", Target: "Synthville", Qual: "typed self report",
 		Flags: []string{"slot:loc.city"},
 		Evidence: []entry.Evidence{{
 			Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-city", Day: "2026-11-05",
@@ -590,7 +590,7 @@ func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w2SurfaceHasValue(second, "Riverton") {
+	if w2SurfaceHasValue(second, "Synthville") {
 		t.Fatal("a same-day C2-only fluctuation must not break the frozen snapshot")
 	}
 	ledger2, _ := memsrc.LoadFreezeLedger(st.Dir)

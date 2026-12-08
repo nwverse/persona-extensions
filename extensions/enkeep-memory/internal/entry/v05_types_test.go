@@ -609,7 +609,7 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 		PortraitTier:     PortraitTierFocus,
 		Subjects:         []string{"Kappa", "Ka"},
 		PortraitSummary:  "Leads Project Alpha delivery with structured milestone reviews.",
-		Facts:            []string{"Tech lead for Project Alpha"},
+		Facts:            []string{"Synth role holder for Project Alpha"},
 		Commitments:      []string{"Deliver API spec by Friday"},
 		Advice:           "Bring clear options and trade-offs when aligning scope.",
 		Inferred:         []string{"Prefers concise written proposals before live syncs (for reference only)"},
