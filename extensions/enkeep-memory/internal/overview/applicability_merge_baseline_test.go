@@ -33,7 +33,7 @@ func (overviewBaselineStubModel) Complete(_ context.Context, r model.Request) (m
 		if len(in.Items) > 0 {
 			out.Items = []profileCoreProposal{{
 				Kind:    "identity",
-				Text:    "Synthetic owner works across distributed engineering projects",
+				Text:    "Synthetic owner keeps two beehives beside the allotment",
 				Members: []string{in.Items[0].ID},
 				Reason:  "synthetic profile core",
 			}}

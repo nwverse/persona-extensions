@@ -95,16 +95,16 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	var ledgerItems []entry.ResidentLedgerItem
 	// Band 1A [界] anti-misread guardrails (10 distinct synthetic items).
 	guardTopics := []string{
-		"direct analytical questions indicate verification rigor rather than frustration",
-		"short replies during active sprints indicate agreement to proceed cleanly",
-		"requesting primary source citations checks accuracy rather than rejecting proposals",
-		"framing trade-offs calmly does not signal lack of investment in the outcome",
-		"challenging an unverified assumption aims to strengthen the design quickly",
-		"skipping pleasantries during debugging keeps latency low without hostility",
-		"pausing a proposal for data evidence is disciplined scope control",
-		"preferring structured bullet deltas does not imply dissatisfaction",
-		"asking for fallback plans reflects operational readiness rather than pessimism",
-		"pointing out missing edge cases early prevents costly rework later",
+		"watering the tomato beds at dawn reflects cool morning air rather than worry",
+		"stacking clay pots by the shed door means the shelves are full, not untidy",
+		"returning library books a day early clears the cart rather than rushing staff",
+		"kneading bread dough slowly does not signal lack of interest in the bakery",
+		"moving the beehive two metres keeps the hedge path clear for walkers",
+		"leaving the greenhouse vents open on warm afternoons is not carelessness",
+		"sorting buttons into jars by colour is a craft kit, not a sewing business",
+		"labelling jam jars with plain dates does not imply distrust of neighbours",
+		"rinsing muddy boots at the outdoor tap protects the hallway rug, nothing more",
+		"feeding the pond fish twice a week follows the club guide, not a whim",
 	}
 	for i, gt := range guardTopics {
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
@@ -228,14 +228,14 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	extras := []Extra{{LedgerItems: ledgerItems}}
 	// Band 1B [画] profile lines (10 distinct items).
 	profLines := []string{
-		"Prefers concise root-cause engineering summaries anchored in concrete telemetry.",
+		"Keeps a dog-eared field guide to garden birds beside the kitchen window ledge.",
 		"Values deterministic reproducible builds over ad-hoc manual environment tweaks.",
-		"Works primarily across distributed systems, storage engines, and CLI tooling.",
+		"Grows runner beans, sweet peas, and squash along the allotment fence line.",
 		"Evaluates architecture proposals by failure modes and operational simplicity.",
 		"Favors small incremental pull requests with clear automated regression suites.",
 		"Expects clear distinction between verified runtime facts and speculative options.",
 		"Prioritizes backward compatibility for persistent on-disk state schemas.",
-		"Appreciates terse direct feedback loops during intense debugging sessions.",
+		"Paints each beehive lid a different pastel shade every spring.",
 		"Designs multi-service workflows with explicit ownership boundaries per module.",
 		"Treats security hygiene and secret isolation as non-negotiable release gates.",
 	}
@@ -784,7 +784,7 @@ func TestV06StandingI1AndI2HotSlotGates(t *testing.T) {
 			// Qualified user-confirmed rule -> MUST enter Band 2 permanent standing!
 			{
 				ID: "lr-qualified", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "communicate",
-				CompactText:          "Provide plain-language comparison tables when presenting architecture options.",
+				CompactText:          "Provide simple seed-spacing charts when presenting vegetable bed layouts.",
 				Status:               entry.LedgerStatusActive,
 				Origin:               "user_authored",
 				StandingDisqualified: false,
@@ -837,7 +837,7 @@ func TestV06StandingI1AndI2HotSlotGates(t *testing.T) {
 	t0Texts := []string{
 		"Verify primary log evidence before claiming service health passed checks.",
 		"Confirm destructive storage purge paths explicitly before executing deletes.",
-		"Explain architectural trade-offs plainly without undefined internal acronyms.",
+		"Name each bed's rotation in full words when sharing the planting plan.",
 	}
 	for i, txt := range t0Texts {
 		hardOverflowCands = append(hardOverflowCands, Candidate{
@@ -925,7 +925,7 @@ func TestExitTraceLineagePenetrationZeroFalseBudgetFull(t *testing.T) {
 		// L0 backing a standing [界] guardrail (different wording from both ledger & portrait).
 		"i-ev-guard": {
 			ID: "i-ev-guard", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
-			Text:  "Short objective feedback during design reviews does not signal personal frustration.",
+			Text:  "Brief notes on the greenhouse board do not mean the tomato crop has failed.",
 			Count: 5, Last: "2026-11-28", Tagged: true, GuardrailExempt: true, LedgerRef: "lg-stand-1",
 		},
 		// L0 linked by LedgerRef to standing [硬] rule (totally different wording -> low Jaccard!).
@@ -937,12 +937,12 @@ func TestExitTraceLineagePenetrationZeroFalseBudgetFull(t *testing.T) {
 		// Abstract L0 and its member L0 covered by standing [契] via sighting ID + 1-hop abstract->members.
 		"i-abs-cont": {
 			ID: "i-abs-cont", Facet: entry.Interaction, Grain: entry.Abstract, Origin: entry.Behavior, Status: entry.Stable,
-			Text:  "Keep progress reports anchored to original milestones.",
+			Text:  "Keep bakery proofing timers chalked beside the oven door.",
 			Count: 8, Last: "2026-11-29", Tagged: true, Members: []string{"i-mem-cont-1"},
 		},
 		"i-mem-cont-1": {
 			ID: "i-mem-cont-1", Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport, Status: entry.Stable,
-			Text:  "List every milestone status cleanly with evidence links.",
+			Text:  "Stamp each library cart slip with the return shelf letter.",
 			Count: 5, Last: "2026-11-28", Tagged: true,
 		},
 	}}
@@ -951,7 +951,7 @@ func TestExitTraceLineagePenetrationZeroFalseBudgetFull(t *testing.T) {
 		LedgerItems: []entry.ResidentLedgerItem{
 			{
 				ID: "lg-stand-1", Kind: entry.LedgerKindGuardrail, Scope: "global",
-				Text:   "Never interpret direct technical questioning as hostility.",
+				Text:   "Never read an empty bird feeder as neglect of the garden.",
 				Status: entry.LedgerStatusActive, Origin: "seed_confirmed", GuardrailExempt: true,
 				CoveredIDs: []string{"i-ev-guard@chats/p1@2026-11-28"}, EvidenceCount: 4, LastEvidenceAt: "2026-11-28",
 			},
@@ -964,7 +964,7 @@ func TestExitTraceLineagePenetrationZeroFalseBudgetFull(t *testing.T) {
 			},
 			{
 				ID: "lr-cont-stand", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "communicate",
-				CompactText: "Structure status updates around initial goals and verified outputs.",
+				CompactText: "File weekly pottery kiln logs by glaze batch and firing rack.",
 				Status:      entry.LedgerStatusActive, Origin: "seed_confirmed",
 				CoveredIDs: []string{"i-abs-cont@chats/p2@2026-11-29"}, EvidenceCount: 5, LastEvidenceAt: "2026-11-29",
 				PermissionPolarity: entry.PermissionNeutral,
@@ -977,7 +977,7 @@ func TestExitTraceLineagePenetrationZeroFalseBudgetFull(t *testing.T) {
 				// Dual-source duplicate guardrail sharing i-ev-guard with lg-stand-1 (diverged wording!).
 				{
 					ID: "pt-guard-dup", Dimension: entry.PortraitDimGuardrails, Status: entry.PortraitStatusConfirmed,
-					Text:       "Analytical bluntness reflects focus on correctness rather than anger.",
+					Text:       "Quiet weeding afternoons reflect care for the beds rather than sulking.",
 					SourceKind: "seed_confirmed", GuardrailExempt: true,
 					EvidenceIDs: []string{"i-ev-guard"}, UpdatedAt: "2026-11-30",
 				},
@@ -985,14 +985,14 @@ func TestExitTraceLineagePenetrationZeroFalseBudgetFull(t *testing.T) {
 				// from pre-trace budget_full to covered_by_standing!
 				{
 					ID: "pt-val-covered", Dimension: entry.PortraitDimValuesBeliefs, Status: entry.PortraitStatusConfirmed,
-					Text:        "Values rigorous empirical evidence over assumptions.",
+					Text:        "Values sourdough rye loaves over sweet pastry rolls.",
 					SourceKind:  "self_statement",
 					EvidenceIDs: []string{"lr-hard-stand", "i-ev-hard"}, UpdatedAt: "2026-11-30",
 				},
 				// Truly uncovered non-standing portrait dimension -> legitimately remains budget_full!
 				{
 					ID: "pt-val-uncovered", Dimension: entry.PortraitDimValuesBeliefs, Status: entry.PortraitStatusConfirmed,
-					Text:        "Enjoys long-distance cycling and minimalist industrial design aesthetics.",
+					Text:        "Keeps a hand-drawn map of the allotment plots pinned inside the shed.",
 					SourceKind:  "self_statement",
 					EvidenceIDs: []string{"i-unrelated-999"}, UpdatedAt: "2026-11-30",
 				},

@@ -370,7 +370,7 @@ func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 		id := fmt.Sprintf("cls-%02d", i)
 		e := &entry.Entry{
 			ID: id, Facet: entry.Judgement, Grain: entry.Class,
-			Text:   fmt.Sprintf("跨场景原则样本 %02d：先抽小样本实证再决定放大投入", i),
+			Text:   fmt.Sprintf("跨场景原则样本 %02d：先挑小块地试种再决定整片换种", i),
 			Status: entry.Stable, Origin: entry.Behavior,
 			First: "2026-10-01", Last: "2026-11-20", Count: 3,
 		}
@@ -387,7 +387,7 @@ func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 	st := state(entries...)
 
 	// 10-scene judgement principle must remain completely clean.
-	pj := &Pattern{ID: "ov:j10", Facet: string(entry.Judgement), Kind: KindPrinciple, Text: "先抽小样本实证再决定是否放大投入", EvidenceIDs: ids}
+	pj := &Pattern{ID: "ov:j10", Facet: string(entry.Judgement), Kind: KindPrinciple, Text: "先挑小块地试种再决定是否整片换种", EvidenceIDs: ids}
 	if cats, space := tags(st, pj, ids); len(cats) != 0 || space != "" {
 		t.Fatalf("judgement 10-scene principle contaminated: cats=%v space=%q", cats, space)
 	}
