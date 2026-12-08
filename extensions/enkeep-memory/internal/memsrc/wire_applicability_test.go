@@ -33,6 +33,23 @@ func synthWireEntry(id, text, scopeKind, scopeName string, ev []entry.Evidence) 
 	return e
 }
 
+func testPerEntryWireReader(byID map[string][]settle.ClaimsCorrection) WireEntriesReader {
+	return func(id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.EntriesReading {
+		cs := byID[id]
+		ctx := base
+		ctx.Corrections = cs
+		return exitline.EntriesReading{
+			Reading:        exitline.ReadingFromEntries(id, entries, ctx),
+			Corrections:    cs,
+			HasCorrections: true,
+		}
+	}
+}
+
+func testReadyWireReader() WireEntriesReader {
+	return testPerEntryWireReader(nil)
+}
+
 func TestFoldEntriesForWireDelegatesToSettleFoldForWire(t *testing.T) {
 	now := "2026-08-15"
 	projEntry := synthWireEntry(
@@ -72,17 +89,37 @@ func TestFoldEntriesForWireDelegatesToSettleFoldForWire(t *testing.T) {
 		}},
 	)
 
-	opts := WireFoldOptions{Now: now}
+	opts := WireFoldOptions{Now: now, Reader: testReadyWireReader()}
 	var audit WireApplicabilityAudit
 
 	for _, tc := range []struct {
-		name     string
-		e        *entry.Entry
-		wantMode string
+		name          string
+		e             *entry.Entry
+		wantWhereJSON string
+		wantWhoJSON   string
+		wantWhenJSON  string
 	}{
-		{"project_limited", projEntry, settle.WireModeLimited},
-		{"self_report_global", globalEntry, settle.WireModeAny},
-		{"unstated_with_origin", unstatedEntry, settle.WireModeUnstated},
+		{
+			name:          "project_limited",
+			e:             projEntry,
+			wantWhereJSON: `{"mode":"limited","places":[{"kind":"project","id":"orchard-alpha","name":"orchard-alpha"}]}`,
+			wantWhoJSON:   `{"mode":"unstated"}`,
+			wantWhenJSON:  `{"mode":"unstated"}`,
+		},
+		{
+			name:          "self_report_global",
+			e:             globalEntry,
+			wantWhereJSON: `{"mode":"any"}`,
+			wantWhoJSON:   `{"mode":"unstated"}`,
+			wantWhenJSON:  `{"mode":"unstated"}`,
+		},
+		{
+			name:          "unstated_with_origin",
+			e:             unstatedEntry,
+			wantWhereJSON: `{"mode":"unstated","places":[{"kind":"project","id":"bakery-north","name":"bakery-north"}]}`,
+			wantWhoJSON:   `{"mode":"unstated"}`,
+			wantWhenJSON:  `{"mode":"unstated"}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := FoldEntriesForWire(tc.e.ID, []*entry.Entry{tc.e}, opts, &audit)
@@ -92,27 +129,25 @@ func TestFoldEntriesForWireDelegatesToSettleFoldForWire(t *testing.T) {
 			if got.Where == nil || got.Who == nil || got.When == nil {
 				t.Fatalf("expected non-nil where/who/when blocks, got %+v", got)
 			}
-			// Must match direct settle.FoldForWire output using the single shared reader
-			// (comparing wire JSON so nil and empty omitempty slices match identically).
+			gotWhereJSON, _ := json.Marshal(got.Where)
+			gotWhoJSON, _ := json.Marshal(got.Who)
+			gotWhenJSON, _ := json.Marshal(got.When)
+			// Hardcoded wire expectations (non-tautological).
+			if string(gotWhereJSON) != tc.wantWhereJSON {
+				t.Errorf("where JSON mismatch:\n got=%s\nwant=%s", string(gotWhereJSON), tc.wantWhereJSON)
+			}
+			if string(gotWhoJSON) != tc.wantWhoJSON {
+				t.Errorf("who JSON mismatch:\n got=%s\nwant=%s", string(gotWhoJSON), tc.wantWhoJSON)
+			}
+			if string(gotWhenJSON) != tc.wantWhenJSON {
+				t.Errorf("when JSON mismatch:\n got=%s\nwant=%s", string(gotWhenJSON), tc.wantWhenJSON)
+			}
+			// Must also match direct settle.FoldForWire output using the shared reader.
 			directReading := exitline.ReadingFromEntries(tc.e.ID, []*entry.Entry{tc.e}, settle.ClaimsContext{ID: tc.e.ID})
 			wantWire := settle.FoldForWire(directReading, nil, now, false)
-			gotWhereJSON, _ := json.Marshal(got.Where)
-			wantWhereJSON, _ := json.Marshal(wantWire.Where)
-			if !bytes.Equal(gotWhereJSON, wantWhereJSON) {
-				t.Errorf("where JSON mismatch:\n got=%s\nwant=%s", string(gotWhereJSON), string(wantWhereJSON))
-			}
-			gotWhoJSON, _ := json.Marshal(got.Who)
-			wantWhoJSON, _ := json.Marshal(wantWire.Who)
-			if !bytes.Equal(gotWhoJSON, wantWhoJSON) {
-				t.Errorf("who JSON mismatch:\n got=%s\nwant=%s", string(gotWhoJSON), string(wantWhoJSON))
-			}
-			gotWhenJSON, _ := json.Marshal(got.When)
-			wantWhenJSON, _ := json.Marshal(wantWire.When)
-			if !bytes.Equal(gotWhenJSON, wantWhenJSON) {
-				t.Errorf("when JSON mismatch:\n got=%s\nwant=%s", string(gotWhenJSON), string(wantWhenJSON))
-			}
-			if got.Where.Mode != tc.wantMode {
-				t.Errorf("where.mode = %q, want %q", got.Where.Mode, tc.wantMode)
+			wantWhereDirect, _ := json.Marshal(wantWire.Where)
+			if !bytes.Equal(gotWhereJSON, wantWhereDirect) {
+				t.Errorf("where differs from settle.FoldForWire:\n got=%s\nwant=%s", string(gotWhereJSON), string(wantWhereDirect))
 			}
 			wErrs, whoErrs, whenErrs := ValidateWireTripleForHub(got.Where, got.Who, got.When)
 			if len(wErrs) > 0 || len(whoErrs) > 0 || len(whenErrs) > 0 {
@@ -689,7 +724,10 @@ func TestValidateAndDegradeEveryHubRuleBound(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var audit WireApplicabilityAudit
-			gotWhere, gotWho, gotWhen, degraded := applyWireBoundaryGuard(tc.where, tc.who, tc.when, &audit)
+			gotWhere, gotWho, gotWhen, noSend, degraded := applyWireBoundaryGuard("e-bound-"+tc.name, tc.where, tc.who, tc.when, nil, false, &audit)
+			if noSend {
+				t.Fatalf("unexpected noSend=true for %s (audit=%+v)", tc.name, audit)
+			}
 			if degraded != tc.wantDegraded {
 				t.Fatalf("degraded = %v, want %v (audit=%+v)", degraded, tc.wantDegraded, audit)
 			}
@@ -760,8 +798,8 @@ func TestFoldReadingForWireNoSend(t *testing.T) {
 		},
 	}}
 	resExcl := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
-		Now:         now,
-		BaseContext: settle.ClaimsContext{Corrections: excludeAll},
+		Now:    now,
+		Reader: testPerEntryWireReader(map[string][]settle.ClaimsCorrection{e.ID: excludeAll}),
 	}, &audit)
 	if !resExcl.NoSend {
 		t.Fatalf("expected NoSend when every group is excluded everywhere, got %+v", resExcl)
@@ -770,8 +808,8 @@ func TestFoldReadingForWireNoSend(t *testing.T) {
 		t.Errorf("NoSend result must leave wire blocks nil: %+v", resExcl)
 	}
 
-	if audit.Evaluated != 2 || audit.NoSend != 2 || audit.Attached != 0 {
-		t.Errorf("audit counts = %+v, want Evaluated=2 NoSend=2 Attached=0", audit)
+	if audit.Evaluated != 2 || audit.NoSend != 2 || audit.Attached != 0 || audit.NoSendReasons[WireNoSendFold] != 2 {
+		t.Errorf("audit counts = %+v, want Evaluated=2 NoSend=2 Attached=0 NoSendReasons[%s]=2", audit, WireNoSendFold)
 	}
 	wantIDs := []string{"synth-empty", "e-orchard-excluded-all"}
 	if !reflect.DeepEqual(audit.NoSendIDs, wantIDs) {
@@ -825,25 +863,32 @@ func TestFoldReadingForWireReincludedFlag(t *testing.T) {
 	}
 
 	var auditOff, auditOn WireApplicabilityAudit
+	reader := testPerEntryWireReader(map[string][]settle.ClaimsCorrection{e.ID: cs})
+	// When the Hub lacks memory_applicability_reincluded, settle drops the
+	// exclusion (exclusion_not_expressible), so the wire boundary omits the
+	// whole entry rather than delivering it without its exclusion.
 	resOff := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
 		Now:           now,
 		HubReincluded: false,
-		BaseContext:   settle.ClaimsContext{Corrections: cs},
+		Reader:        reader,
 	}, &auditOff)
-	if resOff.NoSend || resOff.Where == nil {
-		t.Fatalf("expected attached wire block with HubReincluded=false, got %+v", resOff)
+	if !resOff.NoSend || resOff.Where != nil || resOff.Who != nil || resOff.When != nil {
+		t.Fatalf("HubReincluded=false with dropped exclusion must omit whole entry, got %+v", resOff)
 	}
-	if len(resOff.Where.Reincluded) != 0 {
-		t.Errorf("HubReincluded=false must not emit reincluded: %+v", resOff.Where.Reincluded)
+	if auditOff.NoSend != 1 || auditOff.Attached != 0 || !reflect.DeepEqual(auditOff.NoSendIDs, []string{e.ID}) {
+		t.Errorf("auditOff omission mismatch: %+v", auditOff)
 	}
-	if auditOff.Inexact[settle.FoldInexactExclusionDrop] == 0 {
+	if auditOff.NoSendReasons[WireNoSendExclusionNotExpressible] != 1 {
+		t.Errorf("auditOff NoSendReasons = %+v, want %s=1", auditOff.NoSendReasons, WireNoSendExclusionNotExpressible)
+	}
+	if auditOff.Inexact[settle.FoldInexactExclusionDrop] != 1 {
 		t.Errorf("HubReincluded=false must count %s, got %+v", settle.FoldInexactExclusionDrop, auditOff.Inexact)
 	}
 
 	resOn := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
 		Now:           now,
 		HubReincluded: true,
-		BaseContext:   settle.ClaimsContext{Corrections: cs},
+		Reader:        reader,
 	}, &auditOn)
 	if resOn.NoSend || resOn.Where == nil {
 		t.Fatalf("expected attached wire block with HubReincluded=true, got %+v", resOn)
@@ -892,10 +937,21 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 			})
 		}
 
+		// Positive control: exactly 32 user-grade place exclusions attaches cleanly.
+		var audit32 WireApplicabilityAudit
+		res32 := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
+			Now:    now,
+			Reader: testPerEntryWireReader(map[string][]settle.ClaimsCorrection{e.ID: cs[:32]}),
+		}, &audit32)
+		if res32.NoSend || res32.Degraded || res32.Where == nil || len(res32.Where.Excluded) != 32 {
+			t.Fatalf("32 user exclusions must attach cleanly, got %+v (audit=%+v)", res32, audit32)
+		}
+
+		// 33 user-grade place exclusions omits the whole entry.
 		var audit WireApplicabilityAudit
 		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
-			Now:         now,
-			BaseContext: settle.ClaimsContext{Corrections: cs},
+			Now:    now,
+			Reader: testPerEntryWireReader(map[string][]settle.ClaimsCorrection{e.ID: cs}),
 		}, &audit)
 		if !res.NoSend || res.Degraded {
 			t.Fatalf("expected whole-entry NoSend (not degraded), got %+v", res)
@@ -915,10 +971,10 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 		if !reflect.DeepEqual(audit.UserExclusionsOver32IDs, []string{e.ID}) {
 			t.Errorf("audit.UserExclusionsOver32IDs = %v, want [%s]", audit.UserExclusionsOver32IDs, e.ID)
 		}
-		if audit.Violations[settle.FoldViolationUserExclusions] != 1 {
-			t.Errorf("expected FoldViolationUserExclusions=1, got %+v", audit.Violations)
+		if audit.Violations[settle.FoldViolationUserExclusions] != 1 || audit.NoSendReasons[WireNoSendUserExclusionsOver32] != 1 {
+			t.Errorf("expected FoldViolationUserExclusions=1 and NoSendReasons=1, got %+v", audit)
 		}
-		// Verify HubPageWith omits the entry completely while keeping valid siblings.
+		// Verify HubPageWith with per-entry reader omits ONLY e while keeping valid sibling eKeep.
 		eKeep := synthWireEntry(
 			"e-orchard-keep",
 			"Rinse grafting shears between rows",
@@ -933,26 +989,25 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 		)
 		st := &store.State{Entries: map[string]*entry.Entry{e.ID: e, eKeep.ID: eKeep}}
 		var pageAudit WireApplicabilityAudit
-		// Apply the 33 exclusions to the over-limit entry only by inspecting FoldEntriesForWire
-		// and a page where all entries share the exclusion list.
 		resPage, _, err := HubPageWith(st, nil, nil, Params{
 			Contribution:      "memory",
 			Limit:             50,
 			AsOfDay:           now,
 			WireApplicability: true,
-			WireContext:       settle.ClaimsContext{Corrections: cs},
+			WireReader:        testPerEntryWireReader(map[string][]settle.ClaimsCorrection{e.ID: cs}),
 			WireAudit:         &pageAudit,
 		})
 		if err != nil {
 			t.Fatalf("HubPageWith over-32 exclusions: %v", err)
 		}
-		for _, ent := range resPage.Entries {
-			if ent.ID == e.ID {
-				t.Fatalf("entry %s with >32 user exclusions must be omitted whole from HubPageWith", e.ID)
-			}
+		if len(resPage.Entries) != 1 || resPage.Entries[0].ID != eKeep.ID || resPage.Entries[0].Where == nil {
+			t.Fatalf("expected only %s with attached triple on page, got %+v", eKeep.ID, resPage.Entries)
 		}
-		if pageAudit.UserExclusionsOver32 != len(st.Entries) || pageAudit.NoSend != len(st.Entries) {
-			t.Errorf("pageAudit = %+v, want UserExclusionsOver32=%d NoSend=%d", pageAudit, len(st.Entries), len(st.Entries))
+		if pageAudit.Evaluated != 2 || pageAudit.Attached != 1 || pageAudit.UserExclusionsOver32 != 1 || pageAudit.NoSend != 1 {
+			t.Errorf("pageAudit = %+v, want Evaluated=2 Attached=1 UserExclusionsOver32=1 NoSend=1", pageAudit)
+		}
+		if !reflect.DeepEqual(pageAudit.NoSendIDs, []string{e.ID}) {
+			t.Errorf("pageAudit.NoSendIDs = %v, want [%s]", pageAudit.NoSendIDs, e.ID)
 		}
 		auditBytes, _ := json.Marshal(pageAudit)
 		if strings.Contains(string(auditBytes), e.Text) {
@@ -1019,8 +1074,9 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 		eLongTask.Vt = &entry.ValidTime{F: "2026-08-01", T: "2026-10-01"}
 
 		var audit WireApplicabilityAudit
+		readyOpts := WireFoldOptions{Now: now, Reader: testReadyWireReader()}
 		for _, okEntry := range []*entry.Entry{eSlash, eCJK} {
-			res := FoldEntriesForWire(okEntry.ID, []*entry.Entry{okEntry}, WireFoldOptions{Now: now}, &audit)
+			res := FoldEntriesForWire(okEntry.ID, []*entry.Entry{okEntry}, readyOpts, &audit)
 			if res.NoSend || res.Degraded {
 				t.Fatalf("%s: opaque place ID should pass without degrading, got %+v", okEntry.ID, res)
 			}
@@ -1031,7 +1087,7 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 		}
 
 		for _, bad := range []*entry.Entry{eLongTask, eLongProj} {
-			res := FoldEntriesForWire(bad.ID, []*entry.Entry{bad}, WireFoldOptions{Now: now}, &audit)
+			res := FoldEntriesForWire(bad.ID, []*entry.Entry{bad}, readyOpts, &audit)
 			if res.NoSend || !res.Degraded {
 				t.Fatalf("%s: expected degraded attached result, got %+v", bad.ID, res)
 			}
@@ -1117,6 +1173,7 @@ func TestFoldEntriesForWireAuditCounts(t *testing.T) {
 		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
 			Now:                 now,
 			ExpectedHubSystemID: "other-hub-system",
+			Reader:              testReadyWireReader(),
 		}, &audit)
 		if res.NoSend || !res.Degraded || res.Where == nil {
 			t.Fatalf("expected degraded fallback unstated where, got %+v", res)
@@ -1133,6 +1190,7 @@ func TestFoldEntriesForWireAuditCounts(t *testing.T) {
 		resOK := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
 			Now:                 now,
 			ExpectedHubSystemID: settle.HubSystemPersona,
+			Reader:              testReadyWireReader(),
 		}, &auditOK)
 		if resOK.Degraded || resOK.Where == nil || resOK.Where.Mode != settle.WireModeLimited {
 			t.Errorf("matching system id should keep limited mode, got %+v", resOK)
@@ -1176,10 +1234,11 @@ func TestFoldEntriesForWireAuditCounts(t *testing.T) {
 		}
 
 		// 16 groups: within threshold.
+		readyOpts := WireFoldOptions{Now: now, Reader: testReadyWireReader()}
 		e16 := synthWireEntry("e-16-groups", "Harvest early plums from terrace rows", entry.ScopeProject, "orchard-alpha", ev)
 		e16.Claims = makeClaimsWithN(16)
 		var audit16 WireApplicabilityAudit
-		FoldEntriesForWire(e16.ID, []*entry.Entry{e16}, WireFoldOptions{Now: now}, &audit16)
+		FoldEntriesForWire(e16.ID, []*entry.Entry{e16}, readyOpts, &audit16)
 		if audit16.GroupsOver16 != 0 || audit16.TotalUnreadable() != 0 {
 			t.Errorf("16 valid groups should not warn: %+v", audit16)
 		}
@@ -1188,7 +1247,7 @@ func TestFoldEntriesForWireAuditCounts(t *testing.T) {
 		e17 := synthWireEntry("e-17-groups", "Harvest late pears from terrace rows", entry.ScopeProject, "orchard-alpha", ev)
 		e17.Claims = makeClaimsWithN(17)
 		var audit17 WireApplicabilityAudit
-		FoldEntriesForWire(e17.ID, []*entry.Entry{e17}, WireFoldOptions{Now: now}, &audit17)
+		FoldEntriesForWire(e17.ID, []*entry.Entry{e17}, readyOpts, &audit17)
 		if audit17.GroupsOver16 != 1 || audit17.TotalUnreadable() != 0 {
 			t.Errorf("17 valid groups should count GroupsOver16=1 only: %+v", audit17)
 		}
@@ -1215,7 +1274,7 @@ func TestFoldEntriesForWireAuditCounts(t *testing.T) {
 
 		var auditBad WireApplicabilityAudit
 		for _, bad := range []*entry.Entry{eVer, eSeen, eRej, eCorrupt} {
-			FoldEntriesForWire(bad.ID, []*entry.Entry{bad}, WireFoldOptions{Now: now}, &auditBad)
+			FoldEntriesForWire(bad.ID, []*entry.Entry{bad}, readyOpts, &auditBad)
 		}
 		for _, wantReason := range []string{
 			entry.ClaimsUnreadableVersion,
@@ -1235,7 +1294,7 @@ func TestFoldEntriesForWireAuditCounts(t *testing.T) {
 	t.Run("external_system_inner_inexact_reason", func(t *testing.T) {
 		e := synthWireEntry(
 			"e-legacy-bench",
-			"Export botanical index archive in tab-separated tables",
+			"File dried seed packets in cedar index drawers",
 			entry.ScopeProject, "legacy-greenhouse",
 			[]entry.Evidence{{
 				Source:    "legacy-platform",
@@ -1245,7 +1304,7 @@ func TestFoldEntriesForWireAuditCounts(t *testing.T) {
 			}},
 		)
 		var audit WireApplicabilityAudit
-		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: now}, &audit)
+		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: now, Reader: testReadyWireReader()}, &audit)
 		if res.NoSend || res.Where == nil {
 			t.Fatalf("expected attached where block, got %+v", res)
 		}
@@ -1393,6 +1452,8 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 		AsOfDay:           now,
 		ExtrasGen:         1,
 		WireApplicability: true,
+		WireReader:        testReadyWireReader(),
+		WireReaderKey:     "test-ready",
 		WireAudit:         &audit,
 	})
 	if err != nil {
@@ -1439,8 +1500,8 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 			t.Errorf("pure synthetic %s must omit where/who/when, got %+v", synthID, ent)
 		}
 	}
-	if audit.Evaluated == 0 || audit.Attached == 0 || audit.NoBacking == 0 {
-		t.Errorf("expected non-zero Evaluated/Attached/NoBacking in audit, got %+v", audit)
+	if audit.NoBacking != 2 || audit.NoSend != 0 || audit.Attached != audit.Evaluated || audit.Evaluated+audit.NoBacking != len(resOn.Entries) {
+		t.Errorf("exact audit invariant mismatch: audit=%+v totalEntries=%d", audit, len(resOn.Entries))
 	}
 
 	// 3. NoSend entries are omitted when WireApplicability=true.
@@ -1454,6 +1515,10 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 			DirectUser: true,
 		},
 	}}
+	allExcludedMap := make(map[string][]settle.ClaimsCorrection, len(st.Entries))
+	for id := range st.Entries {
+		allExcludedMap[id] = excludeAll
+	}
 	var auditNoSend WireApplicabilityAudit
 	resNoSend, _, err := HubPageWith(st, nil, nil, Params{
 		Contribution:      "memory",
@@ -1461,7 +1526,8 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 		AsOfDay:           now,
 		ExtrasGen:         1,
 		WireApplicability: true,
-		WireContext:       settle.ClaimsContext{Corrections: excludeAll},
+		WireReader:        testPerEntryWireReader(allExcludedMap),
+		WireReaderKey:     "test-all-excluded",
 		WireAudit:         &auditNoSend,
 	})
 	if err != nil {
@@ -1538,6 +1604,8 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 		AsOfDay:           now,
 		W2:                w2,
 		WireApplicability: true,
+		WireReader:        testReadyWireReader(),
+		WireReaderKey:     "test-w2-ready",
 		WireAudit:         &audit,
 	})
 	if err != nil {
@@ -1732,7 +1800,7 @@ func TestWireEndDateInclusiveConversion(t *testing.T) {
 			e := synthWireEntry("e-time-"+tc.name, "Water terrace saplings", entry.ScopeProject, "orchard-alpha", baseEv)
 			e.Vt = tc.vt
 			var audit WireApplicabilityAudit
-			res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: "2026-02-01"}, &audit)
+			res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: "2026-02-01", Reader: testReadyWireReader()}, &audit)
 			if res.NoSend || res.Degraded || res.When == nil || res.When.End == nil {
 				t.Fatalf("unexpected fold result: %+v", res)
 			}
@@ -1751,12 +1819,12 @@ func TestWireEndDateInclusiveConversion(t *testing.T) {
 		e := synthWireEntry("e-time-underflow", "Ancient terrace log", entry.ScopeProject, "orchard-alpha", baseEv)
 		e.Vt = &entry.ValidTime{T: "0001"}
 		var audit WireApplicabilityAudit
-		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: "2026-02-01"}, &audit)
+		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: "2026-02-01", Reader: testReadyWireReader()}, &audit)
 		if !res.NoSend || res.Where != nil || res.When != nil {
 			t.Fatalf("underflow end date must omit entry whole without widening, got %+v", res)
 		}
-		if audit.NoSend != 1 || !reflect.DeepEqual(audit.NoSendIDs, []string{e.ID}) {
-			t.Errorf("audit = %+v, want NoSend=1 NoSendIDs=[%s]", audit, e.ID)
+		if audit.NoSend != 1 || !reflect.DeepEqual(audit.NoSendIDs, []string{e.ID}) || audit.NoSendReasons[WireNoSendEndDateUnderflow] != 1 {
+			t.Errorf("audit = %+v, want NoSend=1 NoSendIDs=[%s] NoSendReasons[%s]=1", audit, e.ID, WireNoSendEndDateUnderflow)
 		}
 	})
 
@@ -1790,7 +1858,7 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 		for _, rawSpace := range []string{"", "main"} {
 			e := synthWireEntry(
 				"e-main-origin-"+rawSpace,
-				"Prefer concise harvest checklists with dates up front",
+				"Sort harvested apples by variety in wooden orchard crates",
 				"", "",
 				[]entry.Evidence{{
 					Source:       entry.SrcAssistant,
@@ -1801,7 +1869,7 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 				}},
 			)
 			var audit WireApplicabilityAudit
-			res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: now}, &audit)
+			res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: now, Reader: testReadyWireReader()}, &audit)
 			if res.NoSend || res.Degraded || res.Where == nil {
 				t.Fatalf("space=%q: unexpected result: %+v", rawSpace, res)
 			}
@@ -1821,7 +1889,7 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 	t.Run("explicit_main_space_exclusion_emits_space_main", func(t *testing.T) {
 		e := synthWireEntry(
 			"e-main-excluded",
-			"Include full germination metrics table in daily report",
+			"Count sprouted tomato flats in the south greenhouse bench",
 			entry.ScopeGlobal, "",
 			[]entry.Evidence{{
 				Source: entry.SrcAbout,
@@ -1842,8 +1910,8 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 		}}
 		var audit WireApplicabilityAudit
 		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
-			Now:         now,
-			BaseContext: settle.ClaimsContext{Corrections: cs},
+			Now:    now,
+			Reader: testPerEntryWireReader(map[string][]settle.ClaimsCorrection{e.ID: cs}),
 		}, &audit)
 		if res.NoSend || res.Degraded || res.Where == nil {
 			t.Fatalf("unexpected result: %+v", res)
@@ -1856,7 +1924,7 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 	t.Run("explicit_main_space_exclusion_and_task_reinclusion", func(t *testing.T) {
 		e := synthWireEntry(
 			"e-main-excl-task-reinc",
-			"Include detailed soil moisture breakdown in main briefing",
+			"Check terracotta pot soil moisture on the east bench",
 			entry.ScopeGlobal, "",
 			[]entry.Evidence{{
 				Source: entry.SrcAbout,
@@ -1891,7 +1959,7 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
 			Now:           now,
 			HubReincluded: true,
-			BaseContext:   settle.ClaimsContext{Corrections: cs},
+			Reader:        testPerEntryWireReader(map[string][]settle.ClaimsCorrection{e.ID: cs}),
 		}, &audit)
 		if res.NoSend || res.Degraded || res.Where == nil {
 			t.Fatalf("unexpected result: %+v", res)
@@ -1907,7 +1975,7 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 	t.Run("exclude_all_then_reinclude_main_space_emits_space_main", func(t *testing.T) {
 		e := synthWireEntry(
 			"e-main-reincluded",
-			"Flag frost alerts in main briefing only",
+			"Spread fleece blankets over terrace seedlings before frost",
 			entry.ScopeGlobal, "",
 			[]entry.Evidence{{
 				Source: entry.SrcAbout,
@@ -1942,7 +2010,7 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
 			Now:           now,
 			HubReincluded: true,
-			BaseContext:   settle.ClaimsContext{Corrections: cs},
+			Reader:        testPerEntryWireReader(map[string][]settle.ClaimsCorrection{e.ID: cs}),
 		}, &audit)
 		if res.NoSend || res.Degraded || res.Where == nil {
 			t.Fatalf("unexpected result: %+v", res)
@@ -1954,4 +2022,550 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 			t.Errorf("where.places = %+v, want [{kind:space id:main}]", res.Where.Places)
 		}
 	})
+}
+
+// TestWireWhereExclusionSafetyAndViolationOmission pins the single wire-boundary
+// where-issue disposal path, non-expressible exclusion omission, fold self-check
+// violation omission (with non-blocking Inexact negative control), and invalid
+// calendar end-date omission.
+func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
+	ClearPagePoolCache()
+	now := "2026-08-15"
+	longProject := strings.Repeat("梨", 129)
+
+	makeGlobal := func(id, text string) *entry.Entry {
+		e := synthWireEntry(id, text, entry.ScopeGlobal, "", []entry.Evidence{{
+			Source: entry.SrcAbout,
+			Ref:    "about/" + id,
+			Day:    "2026-08-01",
+		}})
+		e.Origin = entry.SelfReport
+		return e
+	}
+
+	makeBadPlaceEntry := func(id, text string) *entry.Entry {
+		return synthWireEntry(id, text, entry.ScopeProject, longProject, []entry.Evidence{{
+			Source:    entry.SrcAgent,
+			Ref:       "agent/" + id,
+			Day:       "2026-08-10",
+			Workspace: longProject,
+			Space:     "botanical",
+		}})
+	}
+
+	// 1. Bad node in Excluded (>128 runes, control char, blank/whitespace) -> whole-entry NoSend, ID only.
+	t.Run("bad_excluded_node_omits_whole_entry_id_only", func(t *testing.T) {
+		eOver128 := makeGlobal("e-excl-over128", "Stack split birch firewood along the stone garden wall")
+		eCtrl := makeGlobal("e-excl-ctrl", "Sharpen pruning loppers on the whetstone before spring")
+		eKeep := makeGlobal("e-excl-keep", "Store terracotta saucers upright in the potting shed")
+
+		csMap := map[string][]settle.ClaimsCorrection{
+			eOver128.ID: {{
+				Event: settle.ApplicabilityCorrection{
+					ID:         "corr-excl-129",
+					At:         "2026-08-05",
+					Type:       settle.ApplicabilityNotHere,
+					Dimension:  settle.CorrectionDimensionPlace,
+					Place:      &settle.Place{System: settle.SystemPersona, Project: longProject},
+					DirectUser: true,
+				},
+			}},
+			eCtrl.ID: {{
+				Event: settle.ApplicabilityCorrection{
+					ID:         "corr-excl-ctrl",
+					At:         "2026-08-05",
+					Type:       settle.ApplicabilityNotHere,
+					Dimension:  settle.CorrectionDimensionPlace,
+					Place:      &settle.Place{System: settle.SystemPersona, Project: "orchard\x07bed"},
+					DirectUser: true,
+				},
+			}},
+		}
+		st := &store.State{Entries: map[string]*entry.Entry{
+			eOver128.ID: eOver128,
+			eCtrl.ID:    eCtrl,
+			eKeep.ID:    eKeep,
+		}}
+		var pageAudit WireApplicabilityAudit
+		res, _, err := HubPageWith(st, nil, nil, Params{
+			Contribution:      "memory",
+			Limit:             50,
+			AsOfDay:           now,
+			WireApplicability: true,
+			WireReader:        testPerEntryWireReader(csMap),
+			WireAudit:         &pageAudit,
+		})
+		if err != nil {
+			t.Fatalf("HubPageWith: %v", err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].ID != eKeep.ID {
+			t.Fatalf("expected only %s on page, got %+v", eKeep.ID, res.Entries)
+		}
+		if pageAudit.NoSend != 2 || pageAudit.Attached != 1 || pageAudit.DegradedEntries != 0 {
+			t.Fatalf("pageAudit = %+v, want NoSend=2 Attached=1 DegradedEntries=0", pageAudit)
+		}
+		if pageAudit.NoSendReasons[WireNoSendExcludedWhereBounds] != 2 {
+			t.Errorf("NoSendReasons = %+v, want %s=2", pageAudit.NoSendReasons, WireNoSendExcludedWhereBounds)
+		}
+		for _, wantID := range []string{eOver128.ID, eCtrl.ID} {
+			if !strings.Contains(strings.Join(pageAudit.NoSendIDs, ","), wantID) {
+				t.Errorf("NoSendIDs %v missing %s", pageAudit.NoSendIDs, wantID)
+			}
+		}
+		rawAudit, _ := json.Marshal(pageAudit)
+		for _, forbidden := range []string{"birch firewood", "pruning loppers"} {
+			if strings.Contains(string(rawAudit), forbidden) {
+				t.Fatalf("audit JSON must never include entry text (%q): %s", forbidden, string(rawAudit))
+			}
+		}
+
+		// Boundary check for blank/NBSP-only node in Excluded directly via finalizeFoldedWire.
+		var blankAudit WireApplicabilityAudit
+		resBlank := finalizeFoldedWire("e-excl-blank", settle.WireApplicability{
+			Where: settle.WireWhere{
+				Mode:     settle.WireModeAny,
+				Excluded: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "  \u00a0  "}},
+			},
+			Who:  settle.WireWho{Mode: settle.WireModeUnstated},
+			When: settle.WireWhen{Mode: settle.WireModeUnstated},
+		}, WireFoldOptions{Now: now}, &blankAudit)
+		if !resBlank.NoSend || resBlank.Where != nil || blankAudit.NoSend != 1 ||
+			!reflect.DeepEqual(blankAudit.NoSendIDs, []string{"e-excl-blank"}) ||
+			blankAudit.NoSendReasons[WireNoSendExcludedWhereBounds] != 1 {
+			t.Fatalf("blank Excluded node must omit whole entry, got res=%+v audit=%+v", resBlank, blankAudit)
+		}
+	})
+
+	// 2. Bad node in Places WITH non-empty Excluded -> whole-entry NoSend, ID only.
+	t.Run("bad_places_with_excluded_omits_whole_entry", func(t *testing.T) {
+		eBadWithExcl := makeBadPlaceEntry("e-places-bad-with-excl", "Oil brass hose fittings before winter storage")
+		cs := []settle.ClaimsCorrection{{
+			Event: settle.ApplicabilityCorrection{
+				ID:         "corr-excl-sub",
+				At:         "2026-08-11",
+				Type:       settle.ApplicabilityNotHere,
+				Dimension:  settle.CorrectionDimensionPlace,
+				Place:      &settle.Place{System: settle.SystemPersona, Space: "botanical", Project: "north-plot"},
+				DirectUser: true,
+			},
+		}}
+		st := &store.State{Entries: map[string]*entry.Entry{eBadWithExcl.ID: eBadWithExcl}}
+		var audit WireApplicabilityAudit
+		res, _, err := HubPageWith(st, nil, nil, Params{
+			Contribution:      "memory",
+			Limit:             50,
+			AsOfDay:           now,
+			WireApplicability: true,
+			WireReader:        testPerEntryWireReader(map[string][]settle.ClaimsCorrection{eBadWithExcl.ID: cs}),
+			WireAudit:         &audit,
+		})
+		if err != nil {
+			t.Fatalf("HubPageWith: %v", err)
+		}
+		if len(res.Entries) != 0 {
+			t.Fatalf("bad Places with active Excluded must omit entry from page, got %+v", res.Entries)
+		}
+		if audit.NoSend != 1 || audit.DegradedEntries != 0 ||
+			!reflect.DeepEqual(audit.NoSendIDs, []string{eBadWithExcl.ID}) ||
+			audit.NoSendReasons[WireNoSendExcludedWhereBounds] != 1 {
+			t.Fatalf("unexpected audit: %+v", audit)
+		}
+		rawAudit, _ := json.Marshal(audit)
+		if strings.Contains(string(rawAudit), "brass hose fittings") {
+			t.Fatalf("audit JSON must never include entry text: %s", string(rawAudit))
+		}
+	})
+
+	// 3. System-mapping mismatch WITH non-empty Excluded -> whole-entry NoSend, ID only.
+	t.Run("system_mapping_mismatch_with_excluded_omits_whole_entry", func(t *testing.T) {
+		eMapExcl := makeGlobal("e-map-mismatch-excl", "Tie climbing rose canes to cedar trellises in October")
+		cs := []settle.ClaimsCorrection{{
+			Event: settle.ApplicabilityCorrection{
+				ID:         "corr-excl-space",
+				At:         "2026-08-05",
+				Type:       settle.ApplicabilityNotHere,
+				Dimension:  settle.CorrectionDimensionPlace,
+				Place:      &settle.Place{System: settle.SystemPersona, Space: "botanical"},
+				DirectUser: true,
+			},
+		}}
+		st := &store.State{Entries: map[string]*entry.Entry{eMapExcl.ID: eMapExcl}}
+		var audit WireApplicabilityAudit
+		res, _, err := HubPageWith(st, nil, nil, Params{
+			Contribution:      "memory",
+			Limit:             50,
+			AsOfDay:           now,
+			WireApplicability: true,
+			WireSystemID:      "other-hub-system",
+			WireReader:        testPerEntryWireReader(map[string][]settle.ClaimsCorrection{eMapExcl.ID: cs}),
+			WireAudit:         &audit,
+		})
+		if err != nil {
+			t.Fatalf("HubPageWith: %v", err)
+		}
+		if len(res.Entries) != 0 {
+			t.Fatalf("system mismatch with active Excluded must omit entry from page, got %+v", res.Entries)
+		}
+		if audit.NoSend != 1 || audit.SystemMappingMismatch != 1 || audit.DegradedEntries != 0 ||
+			!reflect.DeepEqual(audit.NoSendIDs, []string{eMapExcl.ID}) ||
+			audit.NoSendReasons[WireNoSendExcludedWhereBounds] != 1 {
+			t.Fatalf("unexpected audit: %+v", audit)
+		}
+		rawAudit, _ := json.Marshal(audit)
+		if strings.Contains(string(rawAudit), "climbing rose canes") {
+			t.Fatalf("audit JSON must never include entry text: %s", string(rawAudit))
+		}
+	})
+
+	// 4. Negative control: SAME bad node in Places with NO Excluded -> degrades to bare unstated and emits.
+	t.Run("bad_places_without_excluded_degrades_and_emits", func(t *testing.T) {
+		eBadNoExcl := makeBadPlaceEntry("e-places-bad-no-excl", "Flush rainwater catch basin after autumn leaves fall")
+		st := &store.State{Entries: map[string]*entry.Entry{eBadNoExcl.ID: eBadNoExcl}}
+		var audit WireApplicabilityAudit
+		res, _, err := HubPageWith(st, nil, nil, Params{
+			Contribution:      "memory",
+			Limit:             50,
+			AsOfDay:           now,
+			WireApplicability: true,
+			WireReader:        testReadyWireReader(),
+			WireAudit:         &audit,
+		})
+		if err != nil {
+			t.Fatalf("HubPageWith: %v", err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].ID != eBadNoExcl.ID {
+			t.Fatalf("bad Places without exclusions must still emit, got %+v", res.Entries)
+		}
+		gotWhere, _ := json.Marshal(res.Entries[0].Where)
+		if string(gotWhere) != `{"mode":"unstated"}` {
+			t.Errorf("degraded where = %s, want {\"mode\":\"unstated\"}", string(gotWhere))
+		}
+		if audit.NoSend != 0 || audit.Attached != 1 || audit.DegradedEntries != 1 ||
+			audit.DegradedReasons[WireDegradeInvalidProjectPlaceID] != 1 {
+			t.Fatalf("unexpected audit: %+v", audit)
+		}
+	})
+
+	// 5. Non-expressible exclusion drop (HubReincluded=false with reopened descendant) omits entry from HubPageWith.
+	t.Run("exclusion_not_expressible_omits_whole_entry_on_page", func(t *testing.T) {
+		eDrop := makeGlobal("e-excl-drop", "Turn compost bins every second Saturday morning")
+		eClean := makeGlobal("e-excl-clean", "Sweep fallen petals from the brick courtyard path")
+		csMap := map[string][]settle.ClaimsCorrection{
+			eDrop.ID: {
+				{
+					Event: settle.ApplicabilityCorrection{
+						ID:         "corr-drop-excl",
+						At:         "2026-08-05",
+						Type:       settle.ApplicabilityNotHere,
+						Dimension:  settle.CorrectionDimensionPlace,
+						Place:      &settle.Place{System: settle.SystemPersona, Space: "botanical"},
+						DirectUser: true,
+					},
+				},
+				{
+					Event: settle.ApplicabilityCorrection{
+						ID:         "corr-drop-reinc",
+						At:         "2026-08-08",
+						Type:       settle.ApplicabilityHereToo,
+						Dimension:  settle.CorrectionDimensionPlace,
+						Place:      &settle.Place{System: settle.SystemPersona, Space: "botanical", Project: "orchard-alpha"},
+						DirectUser: true,
+					},
+				},
+			},
+		}
+		st := &store.State{Entries: map[string]*entry.Entry{eDrop.ID: eDrop, eClean.ID: eClean}}
+		var audit WireApplicabilityAudit
+		res, _, err := HubPageWith(st, nil, nil, Params{
+			Contribution:      "memory",
+			Limit:             50,
+			AsOfDay:           now,
+			WireApplicability: true,
+			WireHubReincluded: false,
+			WireReader:        testPerEntryWireReader(csMap),
+			WireAudit:         &audit,
+		})
+		if err != nil {
+			t.Fatalf("HubPageWith: %v", err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].ID != eClean.ID {
+			t.Fatalf("expected only %s on page, got %+v", eClean.ID, res.Entries)
+		}
+		if audit.NoSend != 1 || audit.Attached != 1 ||
+			!reflect.DeepEqual(audit.NoSendIDs, []string{eDrop.ID}) ||
+			audit.NoSendReasons[WireNoSendExclusionNotExpressible] != 1 ||
+			audit.Inexact[settle.FoldInexactExclusionDrop] != 1 {
+			t.Fatalf("unexpected audit: %+v", audit)
+		}
+	})
+
+	// 6. Fold self-check violations omit whole entry per kind, while pure non-exclusion Inexact still emits.
+	t.Run("fold_violations_omit_entry_and_pure_inexact_still_emits", func(t *testing.T) {
+		var audit WireApplicabilityAudit
+		for _, v := range []string{
+			settle.FoldViolationNarrower,
+			settle.FoldViolationOffLine,
+			settle.FoldViolationReadingDirect,
+		} {
+			id := "e-viol-" + v
+			res := finalizeFoldedWire(id, settle.WireApplicability{
+				Where:      settle.WireWhere{Mode: settle.WireModeAny},
+				Who:        settle.WireWho{Mode: settle.WireModeUnstated},
+				When:       settle.WireWhen{Mode: settle.WireModeUnstated},
+				Violations: []string{v},
+			}, WireFoldOptions{Now: now}, &audit)
+			if !res.NoSend || res.Where != nil || res.Who != nil || res.When != nil {
+				t.Fatalf("violation %s must omit whole entry, got %+v", v, res)
+			}
+			if audit.Violations[v] != 1 || audit.NoSendReasons[v] != 1 {
+				t.Errorf("violation %s not counted in Violations/NoSendReasons: %+v", v, audit)
+			}
+		}
+		if audit.NoSend != 3 || audit.Attached != 0 || len(audit.NoSendIDs) != 3 {
+			t.Fatalf("violation audit summary mismatch: %+v", audit)
+		}
+
+		// Negative control: pure non-exclusion Inexact still emits and counts in Inexact.
+		resInexact := finalizeFoldedWire("e-inexact-ok", settle.WireApplicability{
+			Where:   settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceSystem, ID: "legacy-platform"}}},
+			Who:     settle.WireWho{Mode: settle.WireModeUnstated},
+			When:    settle.WireWhen{Mode: settle.WireModeUnstated},
+			Inexact: []string{settle.FoldInexactExternalInner, settle.FoldInexactWider},
+		}, WireFoldOptions{Now: now}, &audit)
+		if resInexact.NoSend || resInexact.Where == nil {
+			t.Fatalf("pure non-exclusion Inexact must still emit, got %+v", resInexact)
+		}
+		if audit.Attached != 1 || audit.NoSend != 3 ||
+			audit.Inexact[settle.FoldInexactExternalInner] != 1 ||
+			audit.Inexact[settle.FoldInexactWider] != 1 {
+			t.Fatalf("unexpected audit after inexact control: %+v", audit)
+		}
+	})
+
+	// 7. Invalid calendar end date omits whole entry rather than widening time window.
+	t.Run("invalid_calendar_end_date_omits_without_widening", func(t *testing.T) {
+		var audit WireApplicabilityAudit
+		res := finalizeFoldedWire("e-bad-end-date", settle.WireApplicability{
+			Where: settle.WireWhere{Mode: settle.WireModeAny},
+			Who:   settle.WireWho{Mode: settle.WireModeUnstated},
+			When:  settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{Date: "2026-02-30"}},
+		}, WireFoldOptions{Now: now}, &audit)
+		if !res.NoSend || res.Where != nil || res.When != nil {
+			t.Fatalf("malformed end date must omit whole entry, got %+v", res)
+		}
+		if audit.NoSend != 1 || !reflect.DeepEqual(audit.NoSendIDs, []string{"e-bad-end-date"}) ||
+			audit.NoSendReasons[WireNoSendEndDateInvalid] != 1 {
+			t.Fatalf("unexpected audit for invalid end date: %+v", audit)
+		}
+	})
+}
+
+// TestWireReaderReadinessAndSnapshotDeduplicatedAudit verifies that:
+//   - the default reader (exitline.WireReadingFromEntries, HasCorrections=false)
+//     keeps FoldEntriesForWire inert without attaching triples;
+//   - multi-page HubPageWith reads on one snapshot evaluate each pool item once
+//     (never accumulating across pages or requests) and replace counts cleanly on
+//     a new snapshot.
+func TestWireReaderReadinessAndSnapshotDeduplicatedAudit(t *testing.T) {
+	ClearPagePoolCache()
+	now := "2026-08-15"
+
+	e0 := synthWireEntry("e-read-0", "Label dormant fig cuttings in sand trays", entry.ScopeProject, "orchard-alpha", []entry.Evidence{{
+		Source: entry.SrcAgent, Ref: "agent/orchard-alpha-0", Day: "2026-08-10", Workspace: "orchard-alpha", Space: "botanical",
+	}})
+	var inertAudit WireApplicabilityAudit
+	resInert := FoldEntriesForWire(e0.ID, []*entry.Entry{e0}, WireFoldOptions{Now: now}, &inertAudit)
+	if resInert.NoSend || resInert.Where != nil || resInert.Who != nil || resInert.When != nil {
+		t.Fatalf("default nil reader (HasCorrections=false) must stay inert, got %+v", resInert)
+	}
+	if !inertAudit.InactiveNoCorrections || inertAudit.SkippedNoCorrections != 1 || inertAudit.Evaluated != 0 {
+		t.Fatalf("unexpected inert audit: %+v", inertAudit)
+	}
+
+	makeState := func(n int) *store.State {
+		m := make(map[string]*entry.Entry, n)
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("e-snap-%02d", i)
+			m[id] = synthWireEntry(id, fmt.Sprintf("Inspect berry trellis wire %d", i), entry.ScopeProject, "orchard-alpha", []entry.Evidence{{
+				Source: entry.SrcAgent, Ref: fmt.Sprintf("agent/orchard-alpha-%02d", i), Day: "2026-08-10", Workspace: "orchard-alpha", Space: "botanical",
+			}})
+		}
+		return &store.State{Entries: m}
+	}
+
+	// Snapshot 1 (6 entries): read across 3 pages of Limit=2 -> every page reports deduplicated Evaluated=6.
+	st1 := makeState(6)
+	after := ""
+	pages := 0
+	for {
+		res, counts, err := HubPageWith(st1, nil, nil, Params{
+			Contribution:      "memory",
+			Limit:             2,
+			After:             after,
+			AsOfDay:           now,
+			WireApplicability: true,
+			WireReader:        testReadyWireReader(),
+			WireReaderKey:     "snap-dedupe",
+		})
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		pages++
+		if counts.WireAudit == nil || counts.WireAudit.Evaluated != 6 || counts.WireAudit.Attached != 6 {
+			t.Fatalf("page %d audit = %+v, want snapshot-dedup Evaluated=6 Attached=6", pages, counts.WireAudit)
+		}
+		if !res.HasMore {
+			break
+		}
+		after = res.After
+	}
+	if pages != 3 {
+		t.Fatalf("pages = %d, want 3", pages)
+	}
+
+	// Snapshot 2 (4 entries): counts replace cleanly to Evaluated=4 (never 6+4=10).
+	st2 := makeState(4)
+	_, counts2, err := HubPageWith(st2, nil, nil, Params{
+		Contribution:      "memory",
+		Limit:             2,
+		AsOfDay:           now,
+		WireApplicability: true,
+		WireReader:        testReadyWireReader(),
+		WireReaderKey:     "snap-dedupe",
+	})
+	if err != nil {
+		t.Fatalf("snapshot 2: %v", err)
+	}
+	if counts2.WireAudit == nil || counts2.WireAudit.Evaluated != 4 || counts2.WireAudit.Attached != 4 {
+		t.Fatalf("snapshot 2 audit = %+v, want Evaluated=4 Attached=4", counts2.WireAudit)
+	}
+}
+
+// TestWireApplicabilityHardcodedLiteralBaseline pins a representative 3-entry
+// synthetic page (plain fact, deadline entry, project-scoped rule) against a
+// hand-written legacy wire JSON literal so off-mode and inert-reader outputs are
+// verified against a fixed baseline rather than only against each other.
+func TestWireApplicabilityHardcodedLiteralBaseline(t *testing.T) {
+	ClearPagePoolCache()
+	now := "2026-08-15"
+
+	ePlain := &entry.Entry{
+		ID:     "e-base-01",
+		Facet:  entry.World,
+		Type:   "fact",
+		Text:   "Keep cedar watering cans under the north shed bench",
+		Status: entry.Stable,
+		Count:  1,
+		First:  "2026-08-01",
+		Last:   "2026-08-10",
+		Evidence: []entry.Evidence{{
+			Source:    entry.SrcAgent,
+			Ref:       "agent/shed-01",
+			Day:       "2026-08-10",
+			Workspace: "orchard-alpha",
+			Space:     "botanical",
+		}},
+	}
+	eDeadline := &entry.Entry{
+		ID:     "e-base-02",
+		Facet:  entry.World,
+		Type:   "fact",
+		Text:   "Cover tender plum grafts with straw before autumn frost",
+		Status: entry.Stable,
+		Count:  1,
+		First:  "2026-08-01",
+		Last:   "2026-08-11",
+		Vt:     &entry.ValidTime{F: "2026-08-01", T: "2026-10-01"},
+		Evidence: []entry.Evidence{{
+			Source:    entry.SrcAgent,
+			Ref:       "agent/shed-02",
+			Day:       "2026-08-11",
+			Workspace: "orchard-alpha",
+			Space:     "botanical",
+		}},
+	}
+	eProject := &entry.Entry{
+		ID:     "e-base-03",
+		Facet:  entry.Workflow,
+		Text:   "Check drip valves along south orchard terrace before sunrise",
+		Status: entry.Stable,
+		Count:  1,
+		First:  "2026-08-01",
+		Last:   "2026-08-12",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+		Evidence: []entry.Evidence{{
+			Source:    entry.SrcAgent,
+			Ref:       "agent/orchard-alpha-03",
+			Day:       "2026-08-12",
+			Workspace: "orchard-alpha",
+			Space:     "botanical",
+		}},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{
+		ePlain.ID:    ePlain,
+		eDeadline.ID: eDeadline,
+		eProject.ID:  eProject,
+	}}
+
+	const wantBaselineJSON = `{"entries":[` +
+		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha"]},` +
+		`{"id":"e-base-02","text":"Cover tender plum grafts with straw before autumn frost","facet":"world","status":"active","rank":234},` +
+		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234}` +
+		`],"tagged":true,"has_more":false}`
+
+	// Both switch-off and switch-on with the default non-correction reader must match the hardcoded literal byte-for-byte.
+	for _, tc := range []struct {
+		name   string
+		params Params
+	}{
+		{
+			name:   "switch_off",
+			params: Params{Contribution: "memory", Limit: 50, AsOfDay: now, WireApplicability: false},
+		},
+		{
+			name:   "switch_on_default_reader_without_corrections",
+			params: Params{Contribution: "memory", Limit: 50, AsOfDay: now, WireApplicability: true, WireHubReincluded: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, err := HubPageWith(st, nil, nil, tc.params)
+			if err != nil {
+				t.Fatalf("HubPageWith: %v", err)
+			}
+			gotRaw, err := json.Marshal(res)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if string(gotRaw) != wantBaselineJSON {
+				t.Fatalf("baseline JSON mismatch:\n got=%s\nwant=%s", string(gotRaw), wantBaselineJSON)
+			}
+		})
+	}
+
+	// Positive control: with a ready per-entry reader, triples attach (including inclusive end date 2026-09-30).
+	resOn, _, err := HubPageWith(st, nil, nil, Params{
+		Contribution:      "memory",
+		Limit:             50,
+		AsOfDay:           now,
+		WireApplicability: true,
+		WireHubReincluded: true,
+		WireReader:        testReadyWireReader(),
+		WireReaderKey:     "baseline-ready",
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith ready: %v", err)
+	}
+	byID := map[string]Entry{}
+	for _, ent := range resOn.Entries {
+		byID[ent.ID] = ent
+	}
+	if ent := byID["e-base-03"]; ent.Where == nil || ent.Where.Mode != settle.WireModeLimited || len(ent.Where.Places) != 1 || ent.Where.Places[0].ID != "orchard-alpha" {
+		t.Errorf("e-base-03 where = %+v, want limited project:orchard-alpha", ent.Where)
+	}
+	if ent := byID["e-base-02"]; ent.When == nil || ent.When.End == nil || ent.When.End.Date != "2026-09-30" {
+		t.Errorf("e-base-02 when = %+v, want inclusive end 2026-09-30", ent.When)
+	}
+	if ent := byID["e-base-01"]; ent.Where == nil || ent.Where.Mode != settle.WireModeUnstated {
+		t.Errorf("e-base-01 where = %+v, want unstated", ent.Where)
+	}
 }

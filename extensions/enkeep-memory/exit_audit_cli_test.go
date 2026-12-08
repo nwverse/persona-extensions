@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
@@ -283,5 +285,90 @@ func TestExitAuditPerTurnApplicabilityMergeOffAndOn(t *testing.T) {
 	}
 	if rep.Exits[0].Lines != 3 || rep.Exits[0].Checked != 2 || !slices.Equal(rep.Exits[0].Unchecked, []string{"lg-synth-frost"}) {
 		t.Fatalf("merge on, per turn: %+v", rep.Exits[0])
+	}
+}
+
+// TestExitAuditWireApplicabilitySharedBoundaryAndHardCheck verifies that
+// exit-audit recomputes wire applicability through the shared memsrc wire
+// boundary (reusing offline exit sources and correction logs), surfaces
+// omission/degradation/violation counts without entry text, and fails the
+// wire_fold_violation hard check when fold violations are non-zero.
+func TestExitAuditWireApplicabilitySharedBoundaryAndHardCheck(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eOver := synthImportMainEntry("synth-garden")
+	eOver.Origin = entry.SelfReport
+	eOver.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+	eOver.Text = "Water the sunlit terracotta herbs before breakfast."
+	st.S.Entries[eOver.ID] = eOver
+	st.S.Entries["synth-library"] = synthImportMainEntry("synth-library")
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clean run: WireAudit populated via shared wire boundary with zero violations.
+	repClean, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repClean.WireAudit == nil || repClean.WireAudit.Evaluated < 2 || repClean.WireAudit.TotalViolations() != 0 {
+		t.Fatalf("clean wire audit = %+v, want Evaluated>=2 Violations=0", repClean.WireAudit)
+	}
+
+	// Append 33 user-grade place exclusions for synth-garden: shared wire boundary
+	// records FoldViolationUserExclusions + NoSendIDs, failing wire_fold_violation.
+	var evs []settle.ApplicabilityLogEvent
+	for i := 0; i < 33; i++ {
+		evs = append(evs, settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-garden",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: fmt.Sprintf("plot-%02d", i)},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/synth-said-%02d", i), Day: "2026-12-06", N: 1},
+		}))
+	}
+	if _, _, err := store.AppendApplicabilityCorrections(dir, evs); err != nil {
+		t.Fatal(err)
+	}
+
+	before := snapshotTree(t, dir)
+	repFail, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := snapshotTree(t, dir); after != before {
+		t.Fatal("wire audit modified state directory")
+	}
+	if repFail.WireAudit == nil {
+		t.Fatal("expected WireAudit on report")
+	}
+	if repFail.WireAudit.NoSend < 1 || repFail.WireAudit.UserExclusionsOver32 != 1 ||
+		repFail.WireAudit.Violations[settle.FoldViolationUserExclusions] != 1 ||
+		!slices.Contains(repFail.WireAudit.NoSendIDs, "synth-garden") {
+		t.Fatalf("unexpected WireAudit counts: %+v", repFail.WireAudit)
+	}
+	wireJSON, _ := json.Marshal(repFail.WireAudit)
+	if strings.Contains(string(wireJSON), "terracotta herbs") {
+		t.Fatalf("WireAudit JSON must never carry entry text: %s", string(wireJSON))
+	}
+	if repFail.Pass {
+		t.Fatalf("report must fail on non-zero wire_fold_violation: %+v", repFail.Failures)
+	}
+	foundHard := false
+	for _, f := range repFail.Failures {
+		if f.Check == exitaudit.CheckWireFoldViolation && f.Count == 1 {
+			foundHard = true
+		}
+	}
+	if !foundHard {
+		t.Fatalf("missing %s=1 hard check failure: %+v", exitaudit.CheckWireFoldViolation, repFail.Failures)
+	}
+	if err := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", "1400"}); !errors.Is(err, ErrExitAuditFailed) {
+		t.Fatalf("exitAuditCmd must return ErrExitAuditFailed on wire fold violation, got %v", err)
 	}
 }

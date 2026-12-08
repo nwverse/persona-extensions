@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
@@ -74,6 +75,11 @@ type Input struct {
 	// NotSeen names what the exits take into account that this audit does
 	// not see, reported as given.
 	NotSeen []string
+	// WireAudit carries the snapshot-scoped wire applicability omission,
+	// degradation, and fold violation counts recomputed through the shared
+	// memsrc wire boundary, nil when omitted. Any non-zero fold violation
+	// count fails CheckWireFoldViolation.
+	WireAudit *memsrc.WireApplicabilityAudit
 }
 
 // Skipped is an exit that was not read, and why.
@@ -99,8 +105,9 @@ const (
 	CheckConditionDropped = "condition_dropped"
 	CheckLogUnreadable    = "log_unreadable"
 	CheckGroupMissing     = "correction_group_missing"
-	CheckRegression       = "correction_regression"
-	CheckUnverifiable     = "correction_unverifiable"
+	CheckRegression        = "correction_regression"
+	CheckUnverifiable      = "correction_unverifiable"
+	CheckWireFoldViolation = "wire_fold_violation"
 )
 
 // Report is the audit's result.
@@ -137,6 +144,9 @@ type Report struct {
 	// caller had none.
 	LineStatsProvided bool                 `json:"line_stats_provided"`
 	LineStats         *exitline.AuditStats `json:"line_stats"`
+	// WireAudit holds the wire applicability omission, degradation, and fold
+	// self-check violation counts when recomputed offline.
+	WireAudit *memsrc.WireApplicabilityAudit `json:"wire_applicability,omitempty"`
 }
 
 // Failure is one hard check that is not at zero.
@@ -156,6 +166,10 @@ func Run(in Input) Report {
 		PerTurn:           in.PerTurn,
 		Skipped:           append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
 		NotSeen:           append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
+	}
+	if in.WireAudit != nil {
+		cp := in.WireAudit.Clone()
+		rep.WireAudit = &cp
 	}
 	for _, x := range in.Exits {
 		rep.Exits = append(rep.Exits, a.exit(x))
@@ -183,8 +197,11 @@ func Run(in Input) Report {
 	counts[CheckGroupMissing] = len(rep.Log.MissingGroups)
 	counts[CheckRegression] = len(rep.Regression.Violations)
 	counts[CheckUnverifiable] = len(rep.Regression.Unverifiable)
+	if in.WireAudit != nil {
+		counts[CheckWireFoldViolation] = in.WireAudit.TotalViolations()
+	}
 	rep.Failures = make([]Failure, 0)
-	for _, c := range []string{CheckUnchecked, CheckNothingChecked, CheckMismatch, CheckDangling, CheckExpired, CheckConditionDropped, CheckLogUnreadable, CheckGroupMissing, CheckRegression, CheckUnverifiable} {
+	for _, c := range []string{CheckUnchecked, CheckNothingChecked, CheckMismatch, CheckDangling, CheckExpired, CheckConditionDropped, CheckLogUnreadable, CheckGroupMissing, CheckRegression, CheckUnverifiable, CheckWireFoldViolation} {
 		if n := counts[c]; n > 0 {
 			rep.Failures = append(rep.Failures, Failure{Check: c, Count: n})
 		}

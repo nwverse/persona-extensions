@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
@@ -740,5 +741,46 @@ func TestRunIsDeterministicAndPassesLineStats(t *testing.T) {
 	rep := Run(in)
 	if !rep.LineStatsProvided || rep.LineStats.OverBudgetDropped != 1 || rep.LineStats.DroppedIDs[0] != "synth-kitchen" {
 		t.Fatalf("line stats: %+v", rep.LineStats)
+	}
+}
+
+func TestRunWireFoldViolationHardCheck(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	base := Input{
+		Today:   auditToday,
+		Entries: entriesOf(garden),
+		Exits:   []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+	}
+
+	// Clean wire audit with zero fold violations passes and appears in JSON.
+	inClean := base
+	inClean.WireAudit = &memsrc.WireApplicabilityAudit{
+		Evaluated: 1,
+		Attached:  1,
+	}
+	repClean := Run(inClean)
+	if !repClean.Pass || repClean.WireAudit == nil || repClean.WireAudit.Evaluated != 1 || repClean.WireAudit.Attached != 1 {
+		t.Fatalf("clean wire audit should pass: %+v", repClean)
+	}
+	rawClean, err := json.Marshal(repClean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawClean), `"wire_applicability"`) {
+		t.Fatalf("report JSON missing wire_applicability: %s", string(rawClean))
+	}
+
+	// Non-zero fold self-check violations fail the wire_fold_violation hard check.
+	inFail := base
+	inFail.WireAudit = &memsrc.WireApplicabilityAudit{
+		Evaluated:  2,
+		Attached:   0,
+		NoSend:     2,
+		NoSendIDs:  []string{"synth-garden", "synth-shed"},
+		Violations: map[string]int{settle.FoldViolationNarrower: 1, settle.FoldViolationUserExclusions: 1},
+	}
+	repFail := Run(inFail)
+	if repFail.Pass || !hasFailure(repFail, CheckWireFoldViolation, 2) {
+		t.Fatalf("non-zero wire fold violations must fail %s: pass=%v failures=%+v", CheckWireFoldViolation, repFail.Pass, repFail.Failures)
 	}
 }

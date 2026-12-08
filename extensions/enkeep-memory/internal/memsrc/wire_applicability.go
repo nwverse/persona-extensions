@@ -77,9 +77,18 @@ const (
 	// block failed Hub bounds or system-mapping validation while carrying active
 	// exclusions; degrading where to unstated would silently drop those exclusions.
 	WireNoSendExcludedWhereBounds = "excluded_where_bounds"
+	// WireNoSendExclusionNotExpressible marks an entry omitted whole because
+	// folding dropped a place exclusion that the Hub could not express (for
+	// example, an exclusion with a reopened descendant when the Hub lacks the
+	// memory_applicability_reincluded capability).
+	WireNoSendExclusionNotExpressible = settle.FoldInexactExclusionDrop
 	// WireNoSendEndDateUnderflow marks an entry omitted whole because subtracting
 	// one calendar day from its exclusive end date underflows before 0001-01-01.
 	WireNoSendEndDateUnderflow = "end_date_underflow"
+	// WireNoSendEndDateInvalid marks an entry omitted whole because its exclusive
+	// end date is not a valid calendar date and cannot be converted safely without
+	// widening the entry's time window.
+	WireNoSendEndDateInvalid = "end_date_invalid"
 
 	WireDegradeInvalidTaskPlaceID    = "invalid_task_place_id"
 	WireDegradeInvalidProjectPlaceID = "invalid_project_place_id"
@@ -140,6 +149,14 @@ type WireApplicabilityAudit struct {
 }
 
 func (a *WireApplicabilityAudit) recordNoSend(entryID, reason string) {
+	if reason == "" {
+		a.recordNoSendReasons(entryID)
+		return
+	}
+	a.recordNoSendReasons(entryID, reason)
+}
+
+func (a *WireApplicabilityAudit) recordNoSendReasons(entryID string, reasons ...string) {
 	if a == nil {
 		return
 	}
@@ -148,7 +165,12 @@ func (a *WireApplicabilityAudit) recordNoSend(entryID, reason string) {
 	if id != "" && !slices.Contains(a.NoSendIDs, id) {
 		a.NoSendIDs = append(a.NoSendIDs, id)
 	}
-	if reason != "" {
+	seen := make(map[string]bool, len(reasons))
+	for _, reason := range reasons {
+		if reason == "" || seen[reason] {
+			continue
+		}
+		seen[reason] = true
 		if a.NoSendReasons == nil {
 			a.NoSendReasons = make(map[string]int)
 		}
@@ -289,6 +311,9 @@ func (a *WireApplicabilityAudit) FormatStatusSummary() string {
 	}
 	if s := formatAuditCountMap(a.DegradedReasons); s != "" {
 		parts = append(parts, "degraded_reasons="+s)
+	}
+	if s := formatAuditCountMap(a.Violations); s != "" {
+		parts = append(parts, "violations="+s)
 	}
 	if len(a.NoSendIDs) > 0 {
 		parts = append(parts, "no_send_ids=["+strings.Join(a.NoSendIDs, ",")+"]")
@@ -556,18 +581,25 @@ func WireEndDateInclusive(raw string) (inclusive string, underflow bool, ok bool
 // entry ID recorded on audit) applies when:
 //   - settle.FoldForWire sets NoSend (for example, all groups excluded everywhere
 //     or user-grade place exclusions exceeding 32), or
+//   - settle.FoldForWire reports any self-check violation (Violations non-empty;
+//     counted per violation kind with omitted entry ID recorded), or
 //   - defensively at the wire boundary when len(where.Excluded) > 32, or
 //   - subtracting one calendar day from an exclusive end date underflows before
-//     0001-01-01 (omitted rather than widening), or
+//     0001-01-01 or the end date is malformed/non-calendar (omitted rather than
+//     widening a time-bounded entry), or
+//   - settle.FoldForWire dropped a non-expressible exclusion (for example, when
+//     the Hub lacks memory_applicability_reincluded), or
 //   - where fails Hub validation or system-mapping validation while carrying
-//     non-empty where.Excluded (conservative guard so exclusions are never
-//     silently swallowed by degrading where to unstated).
+//     non-empty where.Excluded (handled by the single resolveWireWhereIssue
+//     disposal function so exclusions are never silently swallowed).
 //
-// Otherwise, exclusive when.end.date values are converted to inclusive Hub end
-// dates by subtracting one day at the wire boundary, and each dimension is
-// validated independently via ValidateWireTripleForHub. Any dimension outside
-// Hub bounds (with no exclusions on where) is degraded whole to explicit mode
-// "unstated" and counted by reason without altering valid sibling dimensions.
+// Entries that carry only non-exclusion-dropping Inexact notices still emit
+// normally and count on audit.Inexact. Exclusive when.end.date values are
+// converted to inclusive Hub end dates by subtracting one day at the wire
+// boundary, and each dimension is validated independently via
+// ValidateWireTripleForHub. Any dimension outside Hub bounds (with no active or
+// dropped exclusions on where) is degraded whole to explicit mode "unstated"
+// and counted by reason without altering valid sibling dimensions.
 func FoldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorrection, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
 	return foldReadingForWire(r.ID, r, corrections, opts, audit, true)
 }
@@ -584,6 +616,10 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 		}
 	}
 	w := settle.FoldForWire(r, corrections, opts.Now, opts.HubReincluded)
+	return finalizeFoldedWire(id, w, opts, audit)
+}
+
+func finalizeFoldedWire(id string, w settle.WireApplicability, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
 	if audit != nil {
 		for _, reason := range w.Inexact {
 			audit.addInexact(reason)
@@ -595,14 +631,24 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 
 	over32UserExclusions := len(w.Where.Excluded) > wirePlacesMax ||
 		slices.Contains(w.Violations, settle.FoldViolationUserExclusions)
-	if w.NoSend || len(w.Where.Excluded) > wirePlacesMax {
+	if w.NoSend || len(w.Violations) > 0 || over32UserExclusions {
 		if audit != nil {
-			reason := WireNoSendFold
-			if over32UserExclusions {
-				reason = WireNoSendUserExclusionsOver32
-				audit.recordUserExclusionsOver32(id)
+			var reasons []string
+			for _, v := range w.Violations {
+				if v != "" && !slices.Contains(reasons, v) {
+					reasons = append(reasons, v)
+				}
 			}
-			audit.recordNoSend(id, reason)
+			if over32UserExclusions {
+				audit.recordUserExclusionsOver32(id)
+				if !slices.Contains(reasons, WireNoSendUserExclusionsOver32) {
+					reasons = append(reasons, WireNoSendUserExclusionsOver32)
+				}
+			}
+			if len(reasons) == 0 {
+				reasons = append(reasons, WireNoSendFold)
+			}
+			audit.recordNoSendReasons(id, reasons...)
 		}
 		return WireFoldResult{
 			NoSend: true,
@@ -615,7 +661,9 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 	when := cloneWireWhen(w.When)
 
 	// Convert exclusive valid-time end date into the Hub's inclusive end date at
-	// the wire boundary without modifying settle.FoldForWire.
+	// the wire boundary without modifying settle.FoldForWire. Underflow and
+	// invalid calendar end dates omit the entry whole rather than widening its
+	// time window.
 	if when != nil && when.End != nil && strings.TrimSpace(when.End.Date) != "" {
 		inc, underflow, ok := WireEndDateInclusive(when.End.Date)
 		if underflow {
@@ -627,42 +675,34 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 				Raw:    w,
 			}
 		}
-		if ok {
-			when.End.Date = inc
-		}
-	}
-
-	degraded := false
-	if !CheckWireSystemMapping(opts.ExpectedHubSystemID) {
-		if audit != nil {
-			audit.SystemMappingMismatch++
-		}
-		if where != nil && len(where.Excluded) > 0 {
+		if !ok {
 			if audit != nil {
-				audit.recordNoSend(id, WireNoSendExcludedWhereBounds)
+				audit.recordNoSend(id, WireNoSendEndDateInvalid)
 			}
 			return WireFoldResult{
 				NoSend: true,
 				Raw:    w,
 			}
 		}
-		degraded = true
-		if audit != nil {
-			audit.addDegraded(WireDegradeSystemMapping)
-		}
-		where = &settle.WireWhere{Mode: settle.WireModeUnstated}
+		when.End.Date = inc
 	}
 
-	var guardNoSend, guardDegraded bool
-	where, who, when, guardNoSend, guardDegraded = applyWireBoundaryGuard(id, where, who, when, audit)
+	var extraWhereReasons []string
+	if !CheckWireSystemMapping(opts.ExpectedHubSystemID) {
+		if audit != nil {
+			audit.SystemMappingMismatch++
+		}
+		extraWhereReasons = append(extraWhereReasons, WireDegradeSystemMapping)
+	}
+	hasDroppedExclusion := slices.Contains(w.Inexact, settle.FoldInexactExclusionDrop)
+
+	var guardNoSend, degraded bool
+	where, who, when, guardNoSend, degraded = applyWireBoundaryGuard(id, where, who, when, extraWhereReasons, hasDroppedExclusion, audit)
 	if guardNoSend {
 		return WireFoldResult{
 			NoSend: true,
 			Raw:    w,
 		}
-	}
-	if guardDegraded {
-		degraded = true
 	}
 
 	if degraded && audit != nil {
@@ -680,35 +720,66 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 	}
 }
 
-// applyWireBoundaryGuard runs the Hub applicability validator. When where fails
-// validation while carrying non-empty exclusions, it omits the whole entry
-// (noSend=true) so active exclusions are never silently dropped by degrading to
-// unstated. Otherwise any failing dimension is degraded whole to explicit mode
-// "unstated" (with zero place nodes for where, zero executors for who, empty
-// start/end for when), recording every distinct reason code on audit.
-func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool, bool) {
-	whereReasons, whoReasons, whenReasons := ValidateWireTripleForHub(where, who, when)
-	if len(whereReasons) > 0 && where != nil && len(where.Excluded) > 0 {
+// resolveWireWhereIssue is the single wire-boundary disposal function for all
+// where-dimension failures (Hub bounds/ID validation, places or reincluded over
+// 32, system-mapping mismatch, non-expressible dropped exclusions, and future
+// node-ID alignment failures).
+//
+// If the entry carries active exclusions (len(where.Excluded) > 0) or folding
+// dropped a non-expressible exclusion (hasDroppedExclusion), the whole entry is
+// omitted (noSend=true) with reason counts and omitted entry ID recorded so
+// exclusions are never silently widened. Only entries without active or dropped
+// exclusions degrade where to explicit {"mode":"unstated"}.
+func resolveWireWhereIssue(entryID string, where *settle.WireWhere, reasons []string, hasDroppedExclusion bool, audit *WireApplicabilityAudit) (*settle.WireWhere, bool, bool) {
+	if len(reasons) == 0 && !hasDroppedExclusion {
+		return where, false, false
+	}
+	hasActiveExclusion := where != nil && len(where.Excluded) > 0
+	if hasActiveExclusion || hasDroppedExclusion {
 		if audit != nil {
-			reason := WireNoSendExcludedWhereBounds
-			if len(where.Excluded) > wirePlacesMax {
-				reason = WireNoSendUserExclusionsOver32
+			over32 := where != nil && len(where.Excluded) > wirePlacesMax
+			var noSendReasons []string
+			if over32 {
 				audit.recordUserExclusionsOver32(entryID)
+				noSendReasons = append(noSendReasons, WireNoSendUserExclusionsOver32)
 			}
-			audit.recordNoSend(entryID, reason)
+			if hasDroppedExclusion {
+				noSendReasons = append(noSendReasons, WireNoSendExclusionNotExpressible)
+			}
+			if len(reasons) > 0 && !over32 {
+				noSendReasons = append(noSendReasons, WireNoSendExcludedWhereBounds)
+			}
+			if len(noSendReasons) == 0 {
+				noSendReasons = append(noSendReasons, WireNoSendExcludedWhereBounds)
+			}
+			audit.recordNoSendReasons(entryID, noSendReasons...)
 		}
+		return nil, true, false
+	}
+	if audit != nil {
+		for _, reason := range reasons {
+			audit.addDegraded(reason)
+		}
+	}
+	return &settle.WireWhere{Mode: settle.WireModeUnstated}, false, true
+}
+
+// applyWireBoundaryGuard runs the Hub applicability validator and dispatches
+// all where-dimension issues through resolveWireWhereIssue. Failing who or when
+// dimensions are degraded independently to explicit mode "unstated".
+func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, extraWhereReasons []string, hasDroppedExclusion bool, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool, bool) {
+	whereReasons, whoReasons, whenReasons := ValidateWireTripleForHub(where, who, when)
+	for _, r := range extraWhereReasons {
+		if r != "" && !slices.Contains(whereReasons, r) {
+			whereReasons = append(whereReasons, r)
+		}
+	}
+	var whereNoSend, whereDegraded bool
+	where, whereNoSend, whereDegraded = resolveWireWhereIssue(entryID, where, whereReasons, hasDroppedExclusion, audit)
+	if whereNoSend {
 		return nil, nil, nil, true, false
 	}
-	degraded := false
-	if len(whereReasons) > 0 {
-		degraded = true
-		if audit != nil {
-			for _, reason := range whereReasons {
-				audit.addDegraded(reason)
-			}
-		}
-		where = &settle.WireWhere{Mode: settle.WireModeUnstated}
-	}
+	degraded := whereDegraded
 	if len(whoReasons) > 0 {
 		degraded = true
 		if audit != nil {

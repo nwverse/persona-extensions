@@ -141,12 +141,86 @@ func exitAuditNotSeenFor(stats *exitline.AuditStats, unifiedLine bool) []string 
 	return out
 }
 
+// exitAuditExtras assembles the shared offline per-turn extras once so both
+// per-turn candidate auditing and offline wire-applicability auditing read the
+// exact same projection.
+func exitAuditExtras(st *store.State, src offlineExitSources, today, lang string) []memsrc.Extra {
+	return offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
+}
+
+func exitAuditCandidatesWithExtras(st *store.State, extras []memsrc.Extra, today string, room int, mode string) []memsrc.Candidate {
+	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, memsrc.CompileOptions{AsOfDay: today, AllocMode: mode})
+	return cands
+}
+
 // exitAuditCandidates compiles the per-turn list the audit reads: the
 // extras every offline command shares, at the given room and list.
 func exitAuditCandidates(st *store.State, src offlineExitSources, today, lang string, room int, mode string) []memsrc.Candidate {
-	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
-	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, memsrc.CompileOptions{AsOfDay: today, AllocMode: mode})
-	return cands
+	return exitAuditCandidatesWithExtras(st, exitAuditExtras(st, src, today, lang), today, room, mode)
+}
+
+// exitAuditWireApplicability recomputes wire-applicability omission, degradation,
+// and fold self-check violation counts offline through the exact same
+// memsrc.HubPageWith wire-boundary function used on the service path, reusing
+// the shared offline extras and the applicability correction log.
+func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today string, room int, mode string, log []settle.ApplicabilityLogEvent, groupOf func(string) string) *memsrc.WireApplicabilityAudit {
+	selectCorrs := func(id string) []settle.ClaimsCorrection {
+		sel, _ := settle.SelectApplicabilityCorrections(log, id, groupOf)
+		if len(sel) == 0 {
+			return nil
+		}
+		out := make([]settle.ClaimsCorrection, 0, len(sel))
+		for _, c := range sel {
+			out = append(out, settle.ClaimsCorrection{Event: c, Reading: !c.DirectUser})
+		}
+		return out
+	}
+	reader := func(id string, backing []*entry.Entry, base settle.ClaimsContext) exitline.EntriesReading {
+		var corrs []settle.ClaimsCorrection
+		if len(backing) == 1 && backing[0] != nil {
+			corrs = selectCorrs(backing[0].ID)
+			if id != "" && id != backing[0].ID {
+				seen := make(map[string]bool, len(corrs))
+				for _, c := range corrs {
+					if c.Event.ID != "" {
+						seen[c.Event.ID] = true
+					}
+				}
+				for _, c := range selectCorrs(id) {
+					if c.Event.ID != "" && seen[c.Event.ID] {
+						continue
+					}
+					corrs = append(corrs, c)
+				}
+			}
+		} else {
+			corrs = selectCorrs(id)
+		}
+		ctx := base
+		ctx.Corrections = corrs
+		return exitline.EntriesReading{
+			Reading:        exitline.ReadingFromEntries(id, backing, ctx),
+			Corrections:    corrs,
+			HasCorrections: true,
+		}
+	}
+	_, counts, err := memsrc.HubPageWith(st, nil, extras, memsrc.Params{
+		Contribution:      memorySourceID,
+		Limit:             1,
+		ResidentBytes:     room,
+		AsOfDay:           today,
+		StandingProfile:   mode,
+		WireApplicability: true,
+		WireHubReincluded: true,
+		WireBase: memsrc.WireReadingBase{
+			KnownProjects: exitAuditKnownProjects(st),
+		},
+		WireReader: reader,
+	})
+	if err != nil {
+		return nil
+	}
+	return counts.WireAudit
 }
 
 // runExitAudit loads the state read-only, compiles the per-turn standing set,
@@ -192,7 +266,8 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	cands := exitAuditCandidates(st, src, today, lang, room, mode)
+	extras := exitAuditExtras(st, src, today, lang)
+	cands := exitAuditCandidatesWithExtras(st, extras, today, room, mode)
 
 	log, issues, err := store.LoadApplicabilityCorrections(dir)
 	if err != nil {
@@ -203,6 +278,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		return nil, err
 	}
 	entries := exitAuditEntries(st, cands, files, log)
+	wireAudit := exitAuditWireApplicability(st, extras, today, room, mode, log, exitAuditGroupOf)
 	facts := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
@@ -226,6 +302,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		Skipped:   skipped,
 		PerTurn:   exitaudit.PerTurn{List: list, Room: room},
 		NotSeen:   exitAuditNotSeenFor(stats, false),
+		WireAudit: wireAudit,
 	})
 	return &rep, nil
 }

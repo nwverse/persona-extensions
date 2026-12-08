@@ -56,8 +56,8 @@ type app struct {
 	hubLoc        *time.Location
 	hubCaps       atomic.Pointer[[]string]                      // immutable snapshot of hub capabilities reported at initialize
 	wireAudit     atomic.Pointer[memsrc.WireApplicabilityAudit] // latest snapshot-scoped wire applicability audit
-	wireReader    memsrc.WireEntriesReader                      // nil in production (defaults to exitline.WireReadingFromEntries)
-	wireReaderKey string                                        // optional cache key paired with wireReader in tests
+	wireReader    memsrc.WireEntriesReader                      // immutable after construction; nil in production (defaults to exitline.WireReadingFromEntries)
+	wireReaderKey string                                        // immutable after construction; optional cache key paired with wireReader in tests
 	rt            string                                        // the assistant's runtime, cached (page_v4.go)
 	rtAt         time.Time
 	exitDir      string             // where the exit files are when not in the store's directory (the page subcommand)
@@ -638,9 +638,12 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
 	}
 	if wireApplicabilityChanged {
-		active, reincluded := a.wireApplicabilityFlags()
+		enabled := cfg.WireApplicabilityOn()
+		caps := a.hubCapabilities()
+		active := enabled && memsrc.HubSupportsWireApplicability(caps)
+		reincluded := active && memsrc.HubSupportsWireReincluded(caps)
 		log.Printf("enkeep-memory: wire_applicability is now %t (active=%t, reincluded=%t)",
-			cfg.WireApplicabilityOn(), active, reincluded)
+			enabled, active, reincluded)
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")

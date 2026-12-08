@@ -323,7 +323,18 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 			},
 		})
 	}
+	cleanExclusion := []settle.ClaimsCorrection{{
+		Event: settle.ApplicabilityCorrection{
+			ID:         "corr-excl-storage",
+			At:         "2026-08-05",
+			Type:       settle.ApplicabilityNotHere,
+			Dimension:  settle.CorrectionDimensionPlace,
+			Place:      &settle.Place{System: settle.SystemPersona, Space: "storage"},
+			DirectUser: true,
+		},
+	}}
 	perEntryReader := testAppPerEntryWireReader(map[string][]settle.ClaimsCorrection{
+		"e-botanical-clean":  cleanExclusion,
 		"e-botanical-cap":    reincCorrections,
 		"e-botanical-over32": over32Corrections,
 	})
@@ -355,6 +366,22 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 			t.Fatalf("app.init: %v", err)
 		}
 		a.c.St.Lock()
+		a.c.St.S.Entries["e-botanical-clean"] = &entry.Entry{
+			ID:     "e-botanical-clean",
+			Facet:  entry.Workflow,
+			Text:   "Oil wooden spade handles before winter storage",
+			Status: entry.Stable,
+			Origin: entry.SelfReport,
+			Count:  1,
+			First:  "2026-08-01",
+			Last:   "2026-08-10",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAbout,
+				Ref:    "about/botanical-00",
+				Day:    "2026-08-01",
+			}},
+		}
 		a.c.St.S.Entries["e-botanical-cap"] = &entry.Entry{
 			ID:     "e-botanical-cap",
 			Facet:  entry.Workflow,
@@ -374,7 +401,7 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 		a.c.St.S.Entries["e-botanical-over32"] = &entry.Entry{
 			ID:     "e-botanical-over32",
 			Facet:  entry.Workflow,
-			Text:   "Secret botanical formula text that must never leak into audit status",
+			Text:   "Spread pine bark mulch three inches deep around berry bushes",
 			Status: entry.Stable,
 			Origin: entry.SelfReport,
 			Count:  1,
@@ -419,8 +446,8 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 		t.Fatalf("switch off must keep applicability inactive even with caps")
 	}
 	byIDOff, rawOff := readEntries(t, aOff)
-	if len(byIDOff) < 2 {
-		t.Fatalf("switch off should emit both entries, got %+v", byIDOff)
+	if len(byIDOff) != 3 {
+		t.Fatalf("switch off should emit all 3 entries, got %+v", byIDOff)
 	}
 	if bytes.Contains(rawOff, []byte(`"where":`)) || bytes.Contains(rawOff, []byte(`"who":`)) || bytes.Contains(rawOff, []byte(`"when":`)) {
 		t.Fatalf("switch off emitted applicability keys: %s", string(rawOff))
@@ -451,27 +478,39 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 	}
 
 	// 4. Switch on + Hub.Build==0 + memory_applicability ONLY:
-	// e-botanical-cap attached without reincluded; e-botanical-over32 omitted whole!
+	// - e-botanical-clean attaches with its plain exclusion [space:storage];
+	// - e-botanical-cap (excluded + reopened descendant) is omitted whole as exclusion_not_expressible;
+	// - e-botanical-over32 (33 user exclusions) is omitted whole as user_exclusions_over_32.
 	aCapOnly := initWith(t, 0, []string{memsrc.HubCapMemoryApplicability}, `{"wire_applicability":true}`)
 	byIDCapOnly, _ := readEntries(t, aCapOnly)
 	if _, leaked := byIDCapOnly["e-botanical-over32"]; leaked {
 		t.Fatalf("entry with 33 user exclusions must be omitted whole from page")
 	}
-	entCapOnly, ok := byIDCapOnly["e-botanical-cap"]
-	if !ok || entCapOnly.Where == nil || entCapOnly.Who == nil || entCapOnly.When == nil {
-		t.Fatalf("expected sibling e-botanical-cap attached: %+v", entCapOnly)
+	if _, leaked := byIDCapOnly["e-botanical-cap"]; leaked {
+		t.Fatalf("entry with non-expressible dropped exclusion must be omitted whole when Hub lacks reincluded cap")
 	}
-	if len(entCapOnly.Where.Reincluded) != 0 {
-		t.Errorf("without memory_applicability_reincluded, where.reincluded must stay empty: %+v", entCapOnly.Where)
+	entCleanCapOnly, ok := byIDCapOnly["e-botanical-clean"]
+	if !ok || entCleanCapOnly.Where == nil || len(entCleanCapOnly.Where.Excluded) != 1 || entCleanCapOnly.Where.Excluded[0].ID != "storage" {
+		t.Fatalf("expected sibling e-botanical-clean attached with [space:storage] exclusion: %+v", entCleanCapOnly)
+	}
+	auditCapOnly := aCapOnly.latestWireApplicabilityAudit()
+	if auditCapOnly == nil || auditCapOnly.Evaluated != 3 || auditCapOnly.Attached != 1 || auditCapOnly.NoSend != 2 ||
+		auditCapOnly.NoSendReasons[memsrc.WireNoSendExclusionNotExpressible] != 1 ||
+		auditCapOnly.NoSendReasons[memsrc.WireNoSendUserExclusionsOver32] != 1 {
+		t.Fatalf("unexpected cap-only audit: %+v", auditCapOnly)
 	}
 
 	// 5. Switch on + Hub.Build==0 + BOTH capabilities:
-	// e-botanical-cap carries excluded+reincluded; e-botanical-over32 omitted whole;
-	// latest audit and status line report counts + omitted ID and ZERO entry text!
+	// e-botanical-clean and e-botanical-cap (with excluded+reincluded) attach;
+	// e-botanical-over32 omitted whole; latest audit and status line report counts
+	// + omitted ID and ZERO entry text.
 	aBothCaps := initWith(t, 0, []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}, `{"wire_applicability":true}`)
 	byIDBoth, _ := readEntries(t, aBothCaps)
 	if _, leaked := byIDBoth["e-botanical-over32"]; leaked {
 		t.Fatalf("entry with 33 user exclusions must be omitted whole from page")
+	}
+	if entClean, ok := byIDBoth["e-botanical-clean"]; !ok || entClean.Where == nil || len(entClean.Where.Excluded) != 1 || entClean.Where.Excluded[0].ID != "storage" {
+		t.Fatalf("expected e-botanical-clean with [space:storage] exclusion, got %+v", entClean)
 	}
 	entBoth, ok := byIDBoth["e-botanical-cap"]
 	if !ok || entBoth.Where == nil || len(entBoth.Where.Excluded) != 1 || entBoth.Where.Excluded[0].ID != "botanical" {
@@ -481,7 +520,7 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 		t.Fatalf("expected reincluded [project:orchard-alpha] with both capabilities, got %+v", entBoth.Where)
 	}
 	audit := aBothCaps.latestWireApplicabilityAudit()
-	if audit == nil || audit.Evaluated != 2 || audit.Attached != 1 || audit.NoSend != 1 || audit.UserExclusionsOver32 != 1 {
+	if audit == nil || audit.Evaluated != 3 || audit.Attached != 2 || audit.NoSend != 1 || audit.UserExclusionsOver32 != 1 {
 		t.Fatalf("unexpected snapshot audit: %+v", audit)
 	}
 	if !slices.Equal(audit.NoSendIDs, []string{"e-botanical-over32"}) ||
@@ -491,8 +530,8 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 	status := aBothCaps.wireApplicabilityStatusLine()
 	for _, wantSub := range []string{
 		"active (reincluded=true)",
-		"evaluated=2",
-		"attached=1",
+		"evaluated=3",
+		"attached=2",
 		"no_send=1",
 		"user_exclusions_over_32=1",
 		"no_send_ids=[e-botanical-over32]",
@@ -501,8 +540,157 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 			t.Errorf("status line %q missing %q", status, wantSub)
 		}
 	}
-	if strings.Contains(status, "Secret botanical formula") {
+	if strings.Contains(status, "pine bark mulch") {
 		t.Fatalf("status line must NEVER contain entry text: %q", status)
+	}
+}
+
+// TestAppWireApplicabilityHardcodedBaselineAllFiveOffCombinations pins all five
+// non-emitting (switch, capabilities, reader-readiness) combinations against one
+// hand-written legacy wire JSON literal, plus a sixth positive control where all
+// three gates are satisfied and applicability triples attach.
+func TestAppWireApplicabilityHardcodedBaselineAllFiveOffCombinations(t *testing.T) {
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	const wantBaselineJSON = `{"entries":[` +
+		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha"]},` +
+		`{"id":"e-base-02","text":"Cover tender plum grafts with straw before autumn frost","facet":"world","status":"active","rank":234},` +
+		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234}` +
+		`],"tagged":true,"has_more":false}`
+
+	buildBaselineApp := func(t *testing.T, enabled bool, caps []string, reader memsrc.WireEntriesReader, readerKey string) *app {
+		t.Helper()
+		st, err := store.Open(t.TempDir())
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		a := newApp()
+		a.setHubCapabilities(caps)
+		a.wireReader = reader
+		a.wireReaderKey = readerKey
+		t.Cleanup(a.Close)
+		cfg := curate.Defaults()
+		cfg.WireApplicability = enabled
+		a.c = &curate.Curator{
+			St:   st,
+			Cfg:  cfg,
+			Loc:  time.UTC,
+			Live: &curate.Live{},
+			Lang: "zh-Hans",
+		}
+		st.Lock()
+		st.S.Entries["e-base-01"] = &entry.Entry{
+			ID:     "e-base-01",
+			Facet:  entry.World,
+			Type:   "fact",
+			Text:   "Keep cedar watering cans under the north shed bench",
+			Status: entry.Stable,
+			Count:  1,
+			First:  "2026-08-01",
+			Last:   "2026-08-10",
+			Evidence: []entry.Evidence{{
+				Source:    entry.SrcAgent,
+				Ref:       "agent/shed-01",
+				Day:       "2026-08-10",
+				Workspace: "orchard-alpha",
+				Space:     "botanical",
+			}},
+		}
+		st.S.Entries["e-base-02"] = &entry.Entry{
+			ID:     "e-base-02",
+			Facet:  entry.World,
+			Type:   "fact",
+			Text:   "Cover tender plum grafts with straw before autumn frost",
+			Status: entry.Stable,
+			Count:  1,
+			First:  "2026-08-01",
+			Last:   "2026-08-11",
+			Vt:     &entry.ValidTime{F: "2026-08-01", T: "2026-10-01"},
+			Evidence: []entry.Evidence{{
+				Source:    entry.SrcAgent,
+				Ref:       "agent/shed-02",
+				Day:       "2026-08-11",
+				Workspace: "orchard-alpha",
+				Space:     "botanical",
+			}},
+		}
+		st.S.Entries["e-base-03"] = &entry.Entry{
+			ID:     "e-base-03",
+			Facet:  entry.Workflow,
+			Text:   "Check drip valves along south orchard terrace before sunrise",
+			Status: entry.Stable,
+			Count:  1,
+			First:  "2026-08-01",
+			Last:   "2026-08-12",
+			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
+			Evidence: []entry.Evidence{{
+				Source:    entry.SrcAgent,
+				Ref:       "agent/orchard-alpha-03",
+				Day:       "2026-08-12",
+				Workspace: "orchard-alpha",
+				Space:     "botanical",
+			}},
+		}
+		a.c.Publish()
+		st.Unlock()
+		return a
+	}
+
+	bothCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	readyReader := testAppPerEntryWireReader(nil)
+
+	offCases := []struct {
+		name      string
+		enabled   bool
+		caps      []string
+		reader    memsrc.WireEntriesReader
+		readerKey string
+	}{
+		{"off_no_caps_ready_reader", false, nil, readyReader, "base-ready"},
+		{"off_both_caps_ready_reader", false, bothCaps, readyReader, "base-ready"},
+		{"on_no_caps_ready_reader", true, []string{"inbox_group"}, readyReader, "base-ready"},
+		{"on_reincluded_only_ready_reader", true, []string{memsrc.HubCapMemoryApplicabilityReincluded}, readyReader, "base-ready"},
+		{"on_both_caps_default_non_correction_reader", true, bothCaps, nil, ""},
+	}
+	for _, tc := range offCases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := buildBaselineApp(t, tc.enabled, tc.caps, tc.reader, tc.readerKey)
+			res, _, err := a.memoryPage(memsrc.Params{
+				Contribution: memorySourceID,
+				Limit:        50,
+				AsOfDay:      "2026-08-15",
+			})
+			if err != nil {
+				t.Fatalf("memoryPage: %v", err)
+			}
+			gotRaw, err := json.Marshal(res)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if string(gotRaw) != wantBaselineJSON {
+				t.Fatalf("%s JSON mismatch:\n got=%s\nwant=%s", tc.name, string(gotRaw), wantBaselineJSON)
+			}
+		})
+	}
+
+	// Positive control: all three gates true (switch on + Hub caps + ready per-entry reader) attaches triples.
+	aOn := buildBaselineApp(t, true, bothCaps, readyReader, "base-ready")
+	resOn, _, err := aOn.memoryPage(memsrc.Params{
+		Contribution: memorySourceID,
+		Limit:        50,
+		AsOfDay:      "2026-08-15",
+	})
+	if err != nil {
+		t.Fatalf("memoryPage on: %v", err)
+	}
+	if len(resOn.Entries) != 3 {
+		t.Fatalf("expected 3 entries, got %d", len(resOn.Entries))
+	}
+	for _, ent := range resOn.Entries {
+		if ent.Where == nil || ent.Who == nil || ent.When == nil {
+			t.Errorf("entry %s missing attached applicability triple: %+v", ent.ID, ent)
+		}
 	}
 }
 

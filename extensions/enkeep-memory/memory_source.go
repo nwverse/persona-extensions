@@ -776,7 +776,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		return
 	}
 	active, reincluded := a.wireApplicabilityFlags()
-	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, memsrc.Params{
+	wp := memsrc.Params{
 		Contribution:      memorySourceID,
 		Limit:             1,
 		ResidentBytes:     residentBytes,
@@ -785,9 +785,12 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		StandingProfile:   a.standingProfile(),
 		WireApplicability: active,
 		WireHubReincluded: reincluded,
-		WireReader:        a.wireReader,
-		WireReaderKey:     a.wireReaderKey,
-	})
+	}
+	if active && a.wireReader != nil {
+		wp.WireReader = a.wireReader
+		wp.WireReaderKey = a.wireReaderKey
+	}
+	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, wp)
 	if err == nil {
 		a.setWireApplicabilityAudit(counts.WireAudit)
 	}
