@@ -70,6 +70,12 @@ func (e *streamEncoder) writeInt(v int) error {
 	return err
 }
 
+func (e *streamEncoder) writeUint64(v uint64) error {
+	var scratch [24]byte
+	_, err := e.bw.Write(strconv.AppendUint(scratch[:0], v, 10))
+	return err
+}
+
 func (e *streamEncoder) writeValue(v any) error {
 	e.buf.Reset()
 	if err := e.enc.Encode(v); err != nil {
@@ -98,6 +104,16 @@ func writeIntField(e *streamEncoder, comma *bool, name string, v int, omitEmpty 
 		return err
 	}
 	return e.writeInt(v)
+}
+
+func writeUint64Field(e *streamEncoder, comma *bool, name string, v uint64, omitEmpty bool) error {
+	if omitEmpty && v == 0 {
+		return nil
+	}
+	if err := e.writeKey(comma, name); err != nil {
+		return err
+	}
+	return e.writeUint64(v)
 }
 
 func writeStringField(e *streamEncoder, comma *bool, name string, v string, omitEmpty bool) error {
@@ -526,6 +542,12 @@ func encodeStateStreaming(bw *bufio.Writer, s *State) error {
 		return err
 	}
 	if err := writeMapField(e, &comma, "claims_reread", s.ClaimsReread, true); err != nil {
+		return err
+	}
+	if err := writeUint64Field(e, &comma, "forget_epoch", s.ForgetEpoch, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, &comma, "forgotten_sources", s.ForgottenSources, true); err != nil {
 		return err
 	}
 

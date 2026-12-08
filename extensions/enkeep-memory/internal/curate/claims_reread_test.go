@@ -558,9 +558,9 @@ func TestClaimsRereadSkipsFutureVersion(t *testing.T) {
 	pass.Finish()
 }
 
-type funcModel func(ctx context.Context, r model.Request) (model.Response, error)
+type claimsTestFuncModel func(ctx context.Context, r model.Request) (model.Response, error)
 
-func (f funcModel) Complete(ctx context.Context, r model.Request) (model.Response, error) {
+func (f claimsTestFuncModel) Complete(ctx context.Context, r model.Request) (model.Response, error) {
 	return f(ctx, r)
 }
 
@@ -670,7 +670,7 @@ func TestClaimsRereadTriageDropForgetsAndModelRefusalPreserves(t *testing.T) {
 	owner := []string{"Gardener"}
 	b := c.builder(u.Day, owner)
 	runRefuse := &store.Run{ID: "daily-refuse", Counts: map[string]int{}}
-	refusing := funcModel(func(ctx context.Context, r model.Request) (model.Response, error) {
+	refusing := claimsTestFuncModel(func(ctx context.Context, r model.Request) (model.Response, error) {
 		return model.Response{}, errDeclined
 	})
 	if err := c.batch("daily", u, dec, "", 0, runRefuse, func(d triage.Decision, part string) error {
@@ -714,7 +714,7 @@ func TestClaimsRereadTriageDropForgetsAndModelRefusalPreserves(t *testing.T) {
     }
   ]
 }`
-	succeeding := funcModel(func(ctx context.Context, r model.Request) (model.Response, error) {
+	succeeding := claimsTestFuncModel(func(ctx context.Context, r model.Request) (model.Response, error) {
 		return model.Response{Text: answerJSON}, nil
 	})
 	if err := c.batch("daily", u, dec, "", 0, runOK, func(d triage.Decision, part string) error {
