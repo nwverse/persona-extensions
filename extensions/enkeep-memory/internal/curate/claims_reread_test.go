@@ -933,7 +933,7 @@ func TestClaimsPartialRefusalRestoresPreRoundGroupsAndCheckpointResume(t *testin
       ],
       "impact": {
         "moment": "every_turn",
-        "action": "Check soil moisture before watering seedling trays"
+        "action": "Remind the user to inspect compost dampness first when preparing irrigation"
       }
     }
   ]
@@ -1015,7 +1015,7 @@ func TestClaimsPartialRefusalRestoresPreRoundGroupsAndCheckpointResume(t *testin
       ],
       "impact": {
         "moment": "every_turn",
-        "action": "Check soil moisture before watering seedling trays"
+        "action": "Remind the user to inspect compost dampness first when preparing irrigation"
       }
     },
     {
@@ -1031,7 +1031,7 @@ func TestClaimsPartialRefusalRestoresPreRoundGroupsAndCheckpointResume(t *testin
       ],
       "impact": {
         "moment": "every_turn",
-        "action": "Wipe greenhouse glass panels before dawn"
+        "action": "Schedule a morning condensation cleaning step for the conservatory roof panes"
       }
     }
   ]
