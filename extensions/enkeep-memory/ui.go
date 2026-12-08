@@ -1142,6 +1142,18 @@ func (a *app) healthV05Section(st *store.State) (wire.Section, bool) {
 	// I-3: standing_auto_promote state and the rules shadow mode holds back.
 	if ls := a.ledgerSnapshot(); ls != nil {
 		items = append(items, a.shadowStatusRow(tr{}, ls))
+		if ls.MappedRefused > 0 {
+			sub := fmt.Sprintf("最近一次总账映射有 %d 批被模型拒答跳过，未推进签名，将在下次周级运行时自动重试。", ls.MappedRefused)
+			if ls.MappedAt != "" {
+				sub = fmt.Sprintf("最近一次总账映射（%s）有 %d 批被模型拒答跳过，未推进签名，将在下次周级运行时自动重试。", ls.MappedAt, ls.MappedRefused)
+			}
+			items = append(items, wire.Component{
+				Type:     wire.ComponentRow,
+				Title:    "总账映射拒答",
+				Subtitle: sub,
+				Badge:    &wire.Badge{Text: fmt.Sprintf("拒答 %d 批", ls.MappedRefused), Tone: wire.ToneCaution},
+			})
+		}
 	}
 	// I-8: Shared lineage tombstone & collateral hit observability on the health page.
 	tsHealth := a.tombstoneHealthSummary()

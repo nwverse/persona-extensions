@@ -280,7 +280,7 @@ func TestHealthPageShowsLedgerMapRefusedCount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run1 runLedgerMap error: %v", err)
 	}
-	if res1 == nil || res1.SkippedUnchanged || res1.Created != 0 {
+	if res1 == nil || res1.SkippedUnchanged || res1.Created != 0 || res1.Refused != 1 {
 		t.Fatalf("run1 unexpected result: %+v", res1)
 	}
 
@@ -314,7 +314,7 @@ func TestHealthPageShowsLedgerMapRefusedCount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run2 runLedgerMap error: %v", err)
 	}
-	if res2 == nil || res2.SkippedUnchanged || res2.Created != 4 {
+	if res2 == nil || res2.SkippedUnchanged || res2.Created != 4 || res2.Refused != 0 {
 		t.Fatalf("run2 unexpected result: %+v", res2)
 	}
 	hv2, err := a2.health(ctx, &ext.UIRequest{})

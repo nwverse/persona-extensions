@@ -144,8 +144,8 @@ func TestLedgerMapRefusedThenFormatSkipsBatchAndContinues(t *testing.T) {
 	if callNum != 2 {
 		t.Fatalf("callNum = %d, want 2 (batch 1 refused+format skipped, batch 2 mapped)", callNum)
 	}
-	if res.Created != 1 {
-		t.Fatalf("res.Created = %d, want 1", res.Created)
+	if res.Created != 1 || res.Refused != 1 || s.MappedRefused != 1 {
+		t.Fatalf("res.Created=%d res.Refused=%d s.MappedRefused=%d, want 1/1/1", res.Created, res.Refused, s.MappedRefused)
 	}
 	if s.MappedSig != "" {
 		t.Fatalf("s.MappedSig = %q after batch 1 refusal, want empty so skipped entries retry", s.MappedSig)
@@ -284,8 +284,8 @@ func TestLedgerMapRefusedDoesNotFreezeMappedSig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("run1 Map error: %v", err)
 			}
-			if *calls1 != 1 || res1.SkippedUnchanged || res1.Created != 0 {
-				t.Fatalf("run1 unexpected: calls=%d skipped=%v created=%d", *calls1, res1.SkippedUnchanged, res1.Created)
+			if *calls1 != 1 || res1.SkippedUnchanged || res1.Created != 0 || res1.Refused != 1 || s.MappedRefused != 1 {
+				t.Fatalf("run1 unexpected: calls=%d skipped=%v created=%d refused=%d stateRefused=%d", *calls1, res1.SkippedUnchanged, res1.Created, res1.Refused, s.MappedRefused)
 			}
 			if s.MappedSig != "" {
 				t.Fatalf("run1 advanced MappedSig to %q despite refused batch", s.MappedSig)
@@ -307,8 +307,8 @@ func TestLedgerMapRefusedDoesNotFreezeMappedSig(t *testing.T) {
 			if res2.SkippedUnchanged {
 				t.Fatal("run2 returned SkippedUnchanged=true after prior refusal")
 			}
-			if *calls2 != 1 || res2.Created != 6 {
-				t.Fatalf("run2 calls=%d created=%d, want 1/6", *calls2, res2.Created)
+			if *calls2 != 1 || res2.Created != 6 || res2.Refused != 0 || s.MappedRefused != 0 {
+				t.Fatalf("run2 calls=%d created=%d refused=%d stateRefused=%d, want 1/6/0/0", *calls2, res2.Created, res2.Refused, s.MappedRefused)
 			}
 			if s.MappedSig == "" {
 				t.Fatal("run2 did not advance MappedSig after clean mapping")

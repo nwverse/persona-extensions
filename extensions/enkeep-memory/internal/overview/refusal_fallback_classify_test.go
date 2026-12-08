@@ -157,20 +157,20 @@ func TestOverviewSynthRefusedThenFormatSkipsFacetAndContinues(t *testing.T) {
 func TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig(t *testing.T) {
 	makeRule := func(id, text, quote string) *entry.Entry {
 		return &entry.Entry{
-			ID:        id,
-			Facet:     entry.Interaction,
-			Grain:     entry.Action,
-			Type:      "correction",
-			Text:      text,
-			Status:    entry.Stable,
-			Origin:    entry.SelfReport,
-			Tagged:    true,
-			First:     "2026-11-18",
-			Last:      "2026-11-20",
-			Updated:   "2026-11-20T00:00:00Z",
-			Count:     3,
-			Leverage:  &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
-			Evidence:  []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chat/" + id, Day: "2026-11-19", Who: entry.WhoSelf, Role: "user", Quote: quote}},
+			ID:       id,
+			Facet:    entry.Interaction,
+			Grain:    entry.Action,
+			Type:     "correction",
+			Text:     text,
+			Status:   entry.Stable,
+			Origin:   entry.SelfReport,
+			Tagged:   true,
+			First:    "2026-11-18",
+			Last:     "2026-11-20",
+			Updated:  "2026-11-20T00:00:00Z",
+			Count:    3,
+			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chat/" + id, Day: "2026-11-19", Who: entry.WhoSelf, Role: "user", Quote: quote}},
 		}
 	}
 

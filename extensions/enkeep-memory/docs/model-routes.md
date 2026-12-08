@@ -45,9 +45,10 @@ When no candidate answers, the route applies one ordered classification rule:
 4. Chains where every candidate was `not_offered`, or where every candidate was `format`/`not_offered` with no refusal,
    fall back to the legacy purpose-model call.
 5. Otherwise, if **any** candidate in the unanswered chain refused—regardless of candidate order or whether other
-   candidates failed with `format`, `error`, `empty`, `timeout`, or `not_offered`—the route classifies the final error
-   as `*RefusalError` (`ErrRefused`, not `ErrUnavailable`), carrying per-candidate `Attempts` and a content-free
-   multi-candidate summary (`"<model>: <reason>; ..."`). Single-candidate refusal messages stay unchanged.
+   candidates failed with `format`, `error`, `empty`, `timeout`, `not_offered`, or other candidate-level error
+   codes—the route classifies the final error as `*RefusalError` (`ErrRefused`, not `ErrUnavailable`), carrying a
+   content-free multi-candidate summary (`"<model>: <reason>; ..."`, model IDs and failure codes only). Single-candidate
+   refusal messages stay byte-for-byte unchanged.
 
 ### Live configuration updates
 
