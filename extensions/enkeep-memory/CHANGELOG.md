@@ -1,11 +1,21 @@
 # enkeep-memory changelog
 
+## 0.7.17
+
+- **Optional wire applicability triples on `memory.entries` behind capability- and reader-gated `wire_applicability` switch (default off).**
+  - Add the `wire_applicability` boolean setting (`persona-extension.json`, default `false`, overridable via `ENKEEP_WIRE_APPLICABILITY=1|0`, hot-reloaded on `UpdateConfig` with pool cache-key isolation and atomic capability/audit snapshots read consistently per request). When off, when the hub does not advertise `memory_applicability` in `HubInfo.Capabilities`, or when the shared entries reader does not supply per-entry corrections (`HasCorrections=false`), `memory.entries` omits `where`/`who`/`when` and remains byte-for-byte identical to previous releases.
+  - Fold backing-entry applicability through `exitline.WireReadingFromEntries` and `settle.FoldForWire` (enabling `where.reincluded` only when the hub also advertises `memory_applicability_reincluded`, keeping pure synthetic summaries without backing entries unchanged), and convert exclusive valid-time end dates to inclusive hub end dates (`-1 day`) at the wire boundary.
+  - Enforce a single conservative wire-boundary disposal path: omit entries whole (recording counts, reason codes, and entry IDs only — never entry text) on `FoldForWire` `NoSend`, any fold self-check violation, `exclusion_not_expressible` when `where.reincluded` is unavailable, more than 32 user exclusions, end-date underflow or invalid end date, or any `where` validation/mapping failure while active exclusions are present; degrade only failing dimensions without active exclusions to explicit `{"mode":"unstated"}`.
+  - Compute snapshot-scoped deduplicated `WireApplicabilityAudit` once per pool snapshot, expose counts and omitted entry IDs in `enkeep_rerun_status` when enabled, and wire the same wire-boundary function into `enkeep-memory exit-audit` (reporting omission/degradation/violation counts and failing the `wire_fold_violation` hard check when any fold violation is non-zero).
+
 ## 0.7.16
 
-- **Optional wire applicability triples on `memory.entries` behind capability-gated `wire_applicability` switch (default off).**
-  - Add the `wire_applicability` boolean setting (`persona-extension.json`, default `false`, overridable via `ENKEEP_WIRE_APPLICABILITY=1|0`, hot-reloaded on `UpdateConfig` with pool cache-key isolation). When off, or when the hub does not advertise the `memory_applicability` handshake capability in `HubInfo.Capabilities`, `memory.entries` omits `where`/`who`/`when` and remains byte-for-byte identical to previous releases.
-  - Fold backing-entry applicability through the shared `exitline.ReadingFromEntries` reader and `settle.FoldForWire`, enabling `where.reincluded` only when the hub also advertises `memory_applicability_reincluded`, and keeping pure synthetic summaries without backing entries unchanged.
-  - Omit entries whole when folding marks `NoSend` or when user-grade place exclusions exceed 32 (recording omitted counts and entry IDs only, never text, on `WireApplicabilityAudit`), convert exclusive valid-time end dates to inclusive hub end dates (`-1 day`) at the wire boundary (including month-start, leap-year, year-start, month-precision, year-precision, and non-widening underflow omission), and validate each dimension independently against hub bounds (opaque 1..128-rune place IDs with no control characters, collection limits, closed enums, real calendar dates) degrading only failing dimensions to explicit `{"mode":"unstated"}` with per-reason audit counters.
+- **Read-only exit audit (`enkeep-memory exit-audit`).**
+  - Audit every exit line against the applicability readings through `settle.ReadEntryClaims` / `settle.ReadClaimsMembers` and `settle.MatchClaims`, reading entries with members by the claims contract and listing apart where the exits read them differently today; count dangling references, expired lines, dropped conditions and unchecked lines; measure the per-turn set against its room.
+  - Replay the user-grade applicability corrections still in force (after revocations and later opposite answers) by dimension, with probes for a bare system and for "everywhere", and report regressions with no model call.
+  - Add a read-only export `Preview` returning the files a compile would write with each line's entry id; compile output is unchanged.
+  - Assemble the per-turn extras for `exit-gate`, `exit-audit` and the review bundle through one shared offline function; take line-formatting counts as the shared formatter's `AuditStats`.
+  - Nothing in the state directory is written; no setting, prompt version or ruleset version changes.
 
 ## 0.7.15
 
