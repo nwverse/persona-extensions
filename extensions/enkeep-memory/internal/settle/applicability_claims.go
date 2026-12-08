@@ -848,10 +848,23 @@ func MatchClaims(r ClaimsReading, f SessionFacts) MatchResult {
 		return MatchResult{Shown: false, Reason: HidePlaceMismatch, Detail: "the entry has no readable group", Citations: []Citation{}}
 	}
 	sess := sessionPlaceNode(f)
-	counts, results := claimCounting(r, f)
+	bestIdx, best, firstHidden, counts, _ := claimWinningGroup(r, f)
+	if bestIdx < 0 {
+		return *firstHidden
+	}
+	if active, why := claimTimeActive(r, sess, f.Now, counts); !active {
+		return hiddenResult(best, HideExpired, why)
+	}
+	return best
+}
 
-	var best *MatchResult
-	var firstHidden *MatchResult
+// claimWinningGroup selects the best counting group at f using
+// claimResultBetter, returning its index (-1 when no group counts), its
+// pre-time MatchResult, the first hidden result when nothing counts, and the
+// per-group counting flags and pre-time results from claimCounting.
+func claimWinningGroup(r ClaimsReading, f SessionFacts) (bestIdx int, best MatchResult, firstHidden *MatchResult, counts []bool, results []MatchResult) {
+	counts, results = claimCounting(r, f)
+	bestIdx = -1
 	for i := range r.Groups {
 		res := results[i]
 		if !res.Shown {
@@ -868,24 +881,24 @@ func MatchClaims(r ClaimsReading, f SessionFacts) MatchResult {
 			}
 			continue
 		}
-		if best == nil || claimResultBetter(res, *best) {
-			b := res
-			best = &b
+		if bestIdx < 0 || claimResultBetter(res, best) {
+			bestIdx = i
+			best = res
 		}
 	}
-	if best == nil {
-		return *firstHidden
-	}
-	if active, why := claimTimeActive(r, sess, f.Now, counts); !active {
-		return hiddenResult(*best, HideExpired, why)
-	}
-	return *best
+	return bestIdx, best, firstHidden, counts, results
+}
+
+// claimResultUnverified counts the unverified dimensions of a match result
+// (the primary tier compared by claimResultBetter).
+func claimResultUnverified(res MatchResult) int {
+	return boolInt(res.PlaceUnverified) + boolInt(res.ActorUnverified)
 }
 
 // claimResultBetter prefers a verified result, then one without a tail.
 func claimResultBetter(a, b MatchResult) bool {
-	ua := boolInt(a.PlaceUnverified) + boolInt(a.ActorUnverified)
-	ub := boolInt(b.PlaceUnverified) + boolInt(b.ActorUnverified)
+	ua := claimResultUnverified(a)
+	ub := claimResultUnverified(b)
 	if ua != ub {
 		return ua < ub
 	}
@@ -1079,6 +1092,10 @@ func wireLimitNode(p Place) (node WirePlace, external, ok bool) {
 	}
 }
 
+// wireUsedNodeFn points to wireUsedNode; tests may replace it to verify that
+// self-check invariants catch projection bugs instead of self-witnessing them.
+var wireUsedNodeFn = wireUsedNode
+
 // wireUsedNode projects a said/used place for the citation rule: a main
 // origin to its system node, a located origin to its finest node (an external
 // one to its system node), an unlocated current-system origin to its task
@@ -1262,17 +1279,24 @@ func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hu
 	return w
 }
 
-// claimLiveGroups drops the groups excluded everywhere in place or in actor
-// : the merged reading turns such a group into an unstated one,
-// which the fold would otherwise send as unstated everywhere.
+func claimGroupLive(g ClaimGroupReading) bool {
+	if g.App.Place.ExcludeAll && len(g.App.Place.WidenedTo) == 0 {
+		return false
+	}
+	if g.App.Actor.ExcludeAll && len(g.App.Actor.WidenedTo) == 0 {
+		return false
+	}
+	return true
+}
+
+// claimLiveGroups drops the groups excluded everywhere in place or in actor:
+// the merged reading turns such a group into an unstated one, which the fold
+// would otherwise send as unstated everywhere.
 func claimLiveGroups(r ClaimsReading) ClaimsReading {
 	out := r
 	out.Groups = nil
 	for _, g := range r.Groups {
-		if g.App.Place.ExcludeAll && len(g.App.Place.WidenedTo) == 0 {
-			continue
-		}
-		if g.App.Actor.ExcludeAll && len(g.App.Actor.WidenedTo) == 0 {
+		if !claimGroupLive(g) {
 			continue
 		}
 		out.Groups = append(out.Groups, g)
@@ -1328,7 +1352,7 @@ func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrec
 		if a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a)) {
 			mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
 			for _, u := range a.Place.UsedAt {
-				if n, ok := wireUsedNode(u, mainRoots); ok {
+				if n, ok := wireUsedNodeFn(u, mainRoots); ok {
 					if sys := normCoord(u.System); sys != SystemPersona && (!wirePlaceEmptyBelowSystem(u) || !mainRoots[sys]) {
 						addInexact(w, FoldInexactExternalInner)
 					}
@@ -1642,13 +1666,17 @@ func foldWho(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrecti
 	places, actors := map[string]bool{}, map[string]bool{}
 	for _, g := range r.Groups {
 		p := string(g.App.Place.Value) + placeSetKey(g.App.Place.LimitedTo)
-		x := string(g.App.Actor.Value) + roleSetKey(g.App.Actor.LimitedTo)
+		x := claimActorKey(g.App)
 		seen[pa{p, x}] = true
 		places[p], actors[x] = true, true
 	}
 	if len(places) > 1 && len(actors) > 1 && len(seen) < len(places)*len(actors) {
 		addInexact(w, FoldInexactActorPlace)
 	}
+}
+
+func claimActorKey(a Applicability) string {
+	return string(a.Actor.Value) + roleSetKey(a.Actor.LimitedTo)
 }
 
 func placeSetKey(ps []Place) string {
@@ -2263,14 +2291,15 @@ func hubFinest(c [4]string) int {
 
 type liveWireFacts struct {
 	anyUnstated         bool
-	hasWirePlace        bool
-	exceedsMaxPlaces    bool
+	allPlaceKeys        map[string]bool
 	externalUsedSystems map[string]bool
 }
 
 func computeLiveWireFacts(live ClaimsReading) liveWireFacts {
-	f := liveWireFacts{externalUsedSystems: map[string]bool{}}
-	nodes := newWireNodeSet()
+	f := liveWireFacts{
+		allPlaceKeys:        map[string]bool{},
+		externalUsedSystems: map[string]bool{},
+	}
 	for _, g := range live.Groups {
 		a := g.App
 		switch {
@@ -2279,11 +2308,11 @@ func computeLiveWireFacts(live ClaimsReading) liveWireFacts {
 			f.anyUnstated = true
 		case a.Place.Value == TriLimited:
 			for _, l := range a.Place.LimitedTo {
-				if n, external, ok := wireLimitNode(l); ok {
-					nodes.add(n, "")
-					if external && !wirePlaceEmptyBelowSystem(l) {
-						f.externalUsedSystems[normCoord(l.System)] = true
-					}
+				if sys := normCoord(l.System); sys != "" && sys != SystemPersona && !wirePlaceEmptyBelowSystem(l) {
+					f.externalUsedSystems[sys] = true
+				}
+				if n, _, ok := wireLimitNode(l); ok {
+					f.allPlaceKeys[wirePlaceKey(n)] = true
 				}
 			}
 		default:
@@ -2292,18 +2321,107 @@ func computeLiveWireFacts(live ClaimsReading) liveWireFacts {
 		if a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a)) {
 			mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
 			for _, u := range a.Place.UsedAt {
-				if n, ok := wireUsedNode(u, mainRoots); ok {
-					nodes.add(n, "")
-					if sys := normCoord(u.System); sys != SystemPersona && (!wirePlaceEmptyBelowSystem(u) || !mainRoots[sys]) {
-						f.externalUsedSystems[sys] = true
-					}
+				if sys := normCoord(u.System); sys != "" && sys != SystemPersona && (!wirePlaceEmptyBelowSystem(u) || !mainRoots[sys]) {
+					f.externalUsedSystems[sys] = true
+				}
+				if n, ok := wireUsedNodeFn(u, mainRoots); ok {
+					f.allPlaceKeys[wirePlaceKey(n)] = true
 				}
 			}
 		}
 	}
-	f.hasWirePlace = len(nodes.order) > 0
-	f.exceedsMaxPlaces = len(nodes.order) > wireMaxPlaces
 	return f
+}
+
+// claimLiveOriginsAllUnrepresentable reports whether no live group carries a
+// place fact that can be projected onto a wire place node. It inspects the
+// reading's own place facts directly (usedPlaceNode and LimitedTo) without
+// calling wireUsedNode or wireLimitNode, so a projection bug that drops a
+// valid origin is caught rather than excused.
+func claimLiveOriginsAllUnrepresentable(live ClaimsReading) bool {
+	if len(live.Groups) == 0 {
+		return false
+	}
+	for _, g := range live.Groups {
+		a := g.App
+		if a.Place.Value == TriUnlimited {
+			return false
+		}
+		if a.Place.Value == TriLimited && !claimGroupSystemUnknown(a) {
+			for _, l := range a.Place.LimitedTo {
+				if normCoord(l.System) != "" {
+					return false
+				}
+			}
+		}
+		if a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a)) {
+			mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
+			for _, u := range a.Place.UsedAt {
+				un := usedPlaceNode(u, mainRoots)
+				if un.kind == placeKindSystemUnknown {
+					continue
+				}
+				if un.kind == placeKindUnlocated && un.coords[0] == SystemPersona {
+					continue
+				}
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// wireNodeCoversSession reports whether wire node n equals or is an ancestor
+// of hub session node sess under the Hub's provenance comparison.
+func wireNodeCoversSession(n WirePlace, sess hubPlaceNode) bool {
+	switch hubCompare(hubReferenceNode(n, HubSystemPersona), sess) {
+	case hubPlaceEqual, hubPlaceAncestor:
+		return true
+	}
+	return false
+}
+
+// wireWhereTruncated reports whether where.Places holds a full wireMaxPlaces
+// slice of distinct valid projected places while more than wireMaxPlaces
+// distinct places exist across live groups. A duplicate-padded or tampered
+// slice does not qualify.
+func wireWhereTruncated(where WireWhere, facts liveWireFacts) bool {
+	if len(facts.allPlaceKeys) <= wireMaxPlaces || len(where.Places) != wireMaxPlaces {
+		return false
+	}
+	seen := make(map[string]bool, len(where.Places))
+	for _, n := range where.Places {
+		k := wirePlaceKey(n)
+		if seen[k] || !facts.allPlaceKeys[k] {
+			return false
+		}
+		seen[k] = true
+	}
+	return true
+}
+
+// claimGroupTruncatedCover reports whether group g projects to a wire place
+// node that covers hubSess, so its omission from a full-cap where.Places slice
+// accounts for the extra citation tail via truncation.
+func claimGroupTruncatedCover(g ClaimGroupReading, hubSess hubPlaceNode) bool {
+	a := g.App
+	if a.Place.Value == TriLimited && !claimGroupSystemUnknown(a) {
+		for _, l := range a.Place.LimitedTo {
+			if n, _, ok := wireLimitNode(l); ok && wireNodeCoversSession(n, hubSess) {
+				return true
+			}
+		}
+		return false
+	}
+	if a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a)) {
+		mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
+		for _, u := range a.Place.UsedAt {
+			if n, ok := wireUsedNodeFn(u, mainRoots); ok && wireNodeCoversSession(n, hubSess) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // claimSelfCheckPlaces returns claimCandidateSessions plus each place named
@@ -2339,8 +2457,7 @@ func wirePlaceMatchesUnspaced(places []WirePlace, f SessionFacts) bool {
 		if n.Kind != WirePlaceProject && n.Kind != WirePlaceTask {
 			continue
 		}
-		switch hubCompare(hubReferenceNode(n, HubSystemPersona), sess) {
-		case hubPlaceEqual, hubPlaceAncestor:
+		if wireNodeCoversSession(n, sess) {
 			return true
 		}
 	}
@@ -2372,14 +2489,7 @@ func wireGroupSuppressesAt(g ClaimGroupReading, where WireWhere, f SessionFacts)
 	}
 	sess := hubSessionNode(f)
 	covers := func(n WirePlace) bool {
-		if !inPlaces[wirePlaceKey(n)] {
-			return false
-		}
-		switch hubCompare(hubReferenceNode(n, HubSystemPersona), sess) {
-		case hubPlaceEqual, hubPlaceAncestor:
-			return true
-		}
-		return false
+		return inPlaces[wirePlaceKey(n)] && wireNodeCoversSession(n, sess)
 	}
 	if a.Place.Value == TriLimited && !claimGroupSystemUnknown(a) {
 		for _, l := range a.Place.LimitedTo {
@@ -2391,12 +2501,28 @@ func wireGroupSuppressesAt(g ClaimGroupReading, where WireWhere, f SessionFacts)
 	if a.Place.Value == TriUnstated || (a.Place.Value == TriLimited && claimGroupSystemUnknown(a)) {
 		mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
 		for _, u := range a.Place.UsedAt {
-			if n, ok := wireUsedNode(u, mainRoots); ok && covers(n) {
+			if n, ok := wireUsedNodeFn(u, mainRoots); ok && covers(n) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// claimSuppressIsActorPlaceCoupled reports whether a suppressing group failed
+// to win at f because of actor-place coupling (either hidden by actor mismatch
+// or losing claimResultBetter on the actor-unverified dimension with a
+// distinct actor key from the winning group). Pure place-dimension unverified
+// losses stay out of this category and fall into the generic cite-differs
+// bucket.
+func claimSuppressIsActorPlaceCoupled(counted bool, app Applicability, res MatchResult, hasBest bool, bestActorKey string, bestRes MatchResult) bool {
+	if hasBest && claimActorKey(app) == bestActorKey {
+		return false
+	}
+	if counted {
+		return res.ActorUnverified && !bestRes.ActorUnverified
+	}
+	return !res.Shown && res.Reason == HideActorMismatch
 }
 
 // claimMissingCiteInexact checks whether a missing citation tail on the wire
@@ -2413,20 +2539,38 @@ func claimMissingCiteInexact(w *WireApplicability, r, live ClaimsReading, facts 
 		facts.externalUsedSystems[sys] && wirePlacesHasSystem(w.Where.Places, wireSystemID(sys)) {
 		return FoldInexactExternalInner, true
 	}
-	if w.Where.Mode == WireModeUnstated && len(w.Where.Places) == 0 && !facts.hasWirePlace {
+	if w.Where.Mode == WireModeUnstated && len(w.Where.Places) == 0 && claimLiveOriginsAllUnrepresentable(live) {
 		return "", true
 	}
-	// A live group that did not count at f (different actor, superseded,
-	// member exclusion, or reading-grade exclusion on an indirect group)
-	// shares the single wire where block and may suppress the tail here.
-	counts, _ := claimCounting(live, f)
-	for i, g := range live.Groups {
-		if counts[i] {
+	// A live group that did not win at f -- either because it did not count
+	// (different actor, superseded, member/reading exclusion) or because it
+	// counted in a worse unverified tier than the winner under
+	// claimResultBetter -- shares the single wire where block and may suppress
+	// the tail here. Same-tier counting groups are skipped.
+	bestIdx, bestRes, _, counts, results := claimWinningGroup(r, f)
+	bestUnverified := claimResultUnverified(bestRes)
+	var bestActorKey string
+	if bestIdx >= 0 {
+		bestActorKey = claimActorKey(r.Groups[bestIdx].App)
+	}
+	matched := false
+	for i, g := range r.Groups {
+		if !claimGroupLive(g) {
 			continue
 		}
-		if wireGroupSuppressesAt(g, w.Where, f) {
-			return "", true
+		if counts[i] && claimResultUnverified(results[i]) <= bestUnverified {
+			continue
 		}
+		if !wireGroupSuppressesAt(g, w.Where, f) {
+			continue
+		}
+		matched = true
+		if claimSuppressIsActorPlaceCoupled(counts[i], g.App, results[i], bestIdx >= 0, bestActorKey, bestRes) {
+			return FoldInexactActorPlace, true
+		}
+	}
+	if matched {
+		return "", true
 	}
 	return "", false
 }
@@ -2434,14 +2578,17 @@ func claimMissingCiteInexact(w *WireApplicability, r, live ClaimsReading, facts 
 // claimExtraCiteInexact checks whether an extra citation tail on the wire
 // (!wantCite && gotCite) is accounted for by a structural wire limitation:
 // every counting group that produced Cite=false at f must be explained.
-func claimExtraCiteInexact(w *WireApplicability, live ClaimsReading, facts liveWireFacts, f SessionFacts) bool {
+func claimExtraCiteInexact(w *WireApplicability, live ClaimsReading, facts liveWireFacts, f SessionFacts) (string, bool) {
 	if w.Where.Mode != WireModeUnstated {
-		return false
+		return "", false
 	}
-	truncated := facts.exceedsMaxPlaces && len(w.Where.Places) == wireMaxPlaces
+	truncated := wireWhereTruncated(w.Where, facts)
 	sess := sessionPlaceNode(f)
+	hubSess := hubSessionNode(f)
 	counts, results := claimCounting(live, f)
 	foundNoCite := false
+	usedTruncated := false
+	usedSysUnknown := false
 	for i, g := range live.Groups {
 		if !counts[i] || results[i].Cite {
 			continue
@@ -2450,36 +2597,52 @@ func claimExtraCiteInexact(w *WireApplicability, live ClaimsReading, facts liveW
 		a := g.App
 		switch a.Place.Value {
 		case TriUnlimited:
-			return false
+			return "", false
 		case TriLimited:
-			if truncated {
-				continue
-			}
 			if claimGroupSystemUnknown(a) {
 				if citationEvidencedHere(a.Place, sess) {
-					return false
+					if truncated && claimGroupTruncatedCover(g, hubSess) {
+						usedTruncated = true
+						continue
+					}
+					return "", false
 				}
+				usedSysUnknown = true
 				continue
 			}
-			if !facts.anyUnstated {
-				return false
+			if truncated && claimGroupTruncatedCover(g, hubSess) {
+				usedTruncated = true
+				continue
+			}
+			if !facts.anyUnstated && !truncated {
+				return "", false
 			}
 			for _, l := range a.Place.LimitedTo {
 				if placeCovers(explicitPlaceNode(l), sess) {
-					return false
+					return "", false
 				}
 			}
 		case TriUnstated:
-			if truncated {
+			if truncated && claimGroupTruncatedCover(g, hubSess) {
+				usedTruncated = true
 				continue
 			}
 			if len(a.Citations) == 0 && len(a.Place.UsedAt) == 0 {
 				continue
 			}
-			return false
+			return "", false
 		}
 	}
-	return foundNoCite
+	if !foundNoCite {
+		return "", false
+	}
+	if usedTruncated {
+		return FoldInexactTooManyPlaces, true
+	}
+	if usedSysUnknown {
+		return FoldInexactSystemUnknown, true
+	}
+	return "", true
 }
 
 // claimsFoldSelfCheck compares the fold with the per-group reading at every
@@ -2544,8 +2707,12 @@ func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, corrections []Cl
 							addViolation(w, FoldViolationCiteMismatch)
 						}
 					default:
-						if claimExtraCiteInexact(w, live, facts, f) {
-							citeInexact = true
+						if reason, ok := claimExtraCiteInexact(w, live, facts, f); ok {
+							if reason != "" {
+								addInexact(w, reason)
+							} else {
+								citeInexact = true
+							}
 						} else {
 							addViolation(w, FoldViolationCiteMismatch)
 						}

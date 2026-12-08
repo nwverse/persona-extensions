@@ -633,6 +633,70 @@ func TestFoldUsedPlaceProjection(t *testing.T) {
 			t.Fatalf("%s: %+v", tc.name, w.Where)
 		}
 	}
+
+	// Space + project + task widening on an unstated group must project to its
+	// finest node (the task), never promoted to the enclosing project.
+	widePlace := Place{System: SystemPersona, Space: "space-one", Project: "project-alpha", Task: "agents/synth-t12"}
+	gotNode, ok := wireUsedNode(widePlace, nil)
+	wantTaskNode := WirePlace{Kind: WirePlaceTask, ID: "agents/synth-t12", Name: "agents/synth-t12"}
+	if !ok || !reflect.DeepEqual(gotNode, wantTaskNode) {
+		t.Fatalf("wireUsedNode(space+project+task) = (%+v, %v), want (%+v, true)", gotNode, ok, wantTaskNode)
+	}
+	cWide := buildClaims(t, obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: "chats/synth-b1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-beta")}})
+	wideCorr := []ClaimsCorrection{{Event: ApplicabilityCorrection{
+		ID:    "w-task-proj-1",
+		At:    "2026-12-02T00:00:00Z",
+		Type:  ApplicabilityHereToo,
+		Place: &widePlace,
+	}}}
+	wWide := FoldForWire(ReadClaims(cWide, ClaimsContext{ID: "synth-proj-task", Corrections: wideCorr}), wideCorr, now15, false)
+	foldNoViolation(t, "space+project+task widening", wWide)
+	wantWidePlaces := []WirePlace{
+		{Kind: WirePlaceProject, ID: "project-beta", Name: "project-beta"},
+		wantTaskNode,
+	}
+	if wWide.Where.Mode != WireModeUnstated || !reflect.DeepEqual(wWide.Where.Places, wantWidePlaces) {
+		t.Fatalf("space+project+task widening: where=%+v, want %+v", wWide.Where, wantWidePlaces)
+	}
+}
+
+func TestFoldUnstatedExternalOriginMarksExternalInner(t *testing.T) {
+	cases := []struct {
+		name string
+		row  entry.ClaimCoord
+		unit string
+	}{
+		{
+			name: "located external origin",
+			row:  entry.ClaimCoord{S: "legacy-platform", Ws: "project-greenhouse"},
+			unit: "threads/synth-ext-1",
+		},
+		{
+			name: "bare non-main external origin",
+			row:  entry.ClaimCoord{S: "legacy-platform"},
+			unit: "threads/synth-ext-2",
+		},
+	}
+	wantPlaces := []WirePlace{{Kind: WirePlaceSystem, ID: "legacy-platform"}}
+	wantInexact := []string{FoldInexactExternalInner}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := buildClaims(t, obsSpec{
+				key:  entry.ClaimKey{Ss: entry.ClaimStated},
+				unit: tc.unit,
+				day:  "2026-12-01",
+				rows: []entry.ClaimCoord{tc.row},
+			})
+			w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-ext-inner"}), nil, now15, false)
+			foldNoViolation(t, tc.name, w)
+			if w.Where.Mode != WireModeUnstated || !reflect.DeepEqual(w.Where.Places, wantPlaces) {
+				t.Fatalf("%s: where=%+v, want unstated %+v", tc.name, w.Where, wantPlaces)
+			}
+			if !reflect.DeepEqual(w.Inexact, wantInexact) {
+				t.Fatalf("%s: inexact=%v, want %v", tc.name, w.Inexact, wantInexact)
+			}
+		})
+	}
 }
 
 func TestFoldUnstatedIncludesLimitNodes(t *testing.T) {
@@ -1981,7 +2045,8 @@ func TestFoldSelfCheckCiteLegitimateInexactCases(t *testing.T) {
 	}
 
 	// 3. Actor-coupled unstated provenance: different actors share one where
-	// block, recorded as inexact; planting an unrelated place is still caught.
+	// block, recorded as FoldInexactActorPlace (not generic CiteDiffers);
+	// planting an unrelated place is still caught.
 	cActor := buildClaims(t,
 		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, To: []string{"main"}}, unit: "chats/synth-ci3a", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-greenhouse")}},
 		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, To: []string{"worker"}}, unit: "chats/synth-ci3b", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-pantry")}},
@@ -1989,8 +2054,8 @@ func TestFoldSelfCheckCiteLegitimateInexactCases(t *testing.T) {
 	rActor := ReadClaims(cActor, ClaimsContext{ID: "synth-ci-actor"})
 	wActor := FoldForWire(rActor, nil, now15, true)
 	foldNoViolation(t, "actor-coupled unstated provenance", wActor)
-	if !hasReason(wActor.Inexact, FoldInexactCiteDiffers) {
-		t.Fatalf("expected %s, got %v", FoldInexactCiteDiffers, wActor.Inexact)
+	if !reflect.DeepEqual(wActor.Inexact, []string{FoldInexactActorPlace}) {
+		t.Fatalf("expected [%s], got %v", FoldInexactActorPlace, wActor.Inexact)
 	}
 	badActor := wActor
 	badActor.Violations, badActor.Inexact = nil, nil
@@ -2039,5 +2104,251 @@ func TestFoldSelfCheckCiteLegitimateInexactCases(t *testing.T) {
 	}
 	if !WireCite(wMix, sessProject("project-orchard", now15)) {
 		t.Fatal("wire unstated+limited must cite at orchard")
+	}
+}
+
+func TestFoldSelfCheckUnverifiedLoserActorPlaceCoupling(t *testing.T) {
+	// Counterexample 1: two unstated groups at different projects, one with
+	// unrestricted actor and one restricted to worker. At (project-pantry,
+	// empty actor), both count, the unrestricted group wins claimResultBetter
+	// (0 < 1 unverified) and wants a citation tail, while the worker group's
+	// pantry node suppresses the tail on the shared wire where block.
+	c1 := buildClaims(t,
+		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: "chats/synth-ul1a", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-greenhouse")}},
+		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, To: []string{"worker"}}, unit: "chats/synth-ul1b", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-pantry")}},
+	)
+	r1 := ReadClaims(c1, ClaimsContext{ID: "synth-ul-1"})
+	pantryUnknownActor := sessAt(Place{System: SystemPersona, Project: "project-pantry"}, "", now15)
+	got1 := expectMatch(t, "counterexample 1 empty-actor pantry cites", r1, pantryUnknownActor, want{shown: true, cite: true})
+	if got1.ActorUnverified || got1.PlaceUnverified {
+		t.Fatalf("counterexample 1 winner must be verified, got %+v", got1)
+	}
+	w1 := FoldForWire(r1, nil, now15, true)
+	foldNoViolation(t, "counterexample 1 clean fold", w1)
+	if !reflect.DeepEqual(w1.Inexact, []string{FoldInexactActorPlace}) {
+		t.Fatalf("counterexample 1 inexact = %v, want [%s]", w1.Inexact, FoldInexactActorPlace)
+	}
+	if WireCite(w1, pantryUnknownActor) {
+		t.Fatal("counterexample 1 wire suppresses tail at pantry")
+	}
+
+	// Reverse case 1a: replace pantry with project-cellar not in the reading;
+	// coupling cannot explain a bogus place, so FoldViolationCiteMismatch fires.
+	bad1a := w1
+	bad1a.Violations, bad1a.Inexact = nil, nil
+	bad1a.Where.Places = []WirePlace{
+		{Kind: WirePlaceProject, ID: "project-greenhouse", Name: "project-greenhouse"},
+		{Kind: WirePlaceProject, ID: "project-cellar", Name: "project-cellar"},
+	}
+	claimsFoldSelfCheck(&bad1a, r1, nil, now15)
+	if !hasReason(bad1a.Violations, FoldViolationCiteMismatch) {
+		t.Fatalf("counterexample 1 with bogus cellar node must fail: %v", bad1a.Violations)
+	}
+
+	// Reverse case 1b: drop greenhouse from wire places on the same shape.
+	bad1b := w1
+	bad1b.Violations, bad1b.Inexact = nil, nil
+	bad1b.Where.Places = []WirePlace{
+		{Kind: WirePlaceProject, ID: "project-pantry", Name: "project-pantry"},
+	}
+	claimsFoldSelfCheck(&bad1b, r1, nil, now15)
+	if !hasReason(bad1b.Violations, FoldViolationCiteMismatch) {
+		t.Fatalf("counterexample 1 missing greenhouse node must fail: %v", bad1b.Violations)
+	}
+
+	// Counterexample 2: one global worker-only group plus one unstated group
+	// observed at greenhouse. The fold emits where.mode=any (no tail), while
+	// at (main conversation, empty actor) the unstated group wins (0 < 1
+	// unverified) and wants a tail.
+	c2 := buildClaims(t,
+		obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, To: []string{"worker"}}, unit: "chats/synth-ul2a", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}},
+		obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: "chats/synth-ul2b", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-greenhouse")}},
+	)
+	r2 := ReadClaims(c2, ClaimsContext{ID: "synth-ul-2"})
+	mainUnknownActor := SessionFacts{Place: Place{System: SystemPersona}, MainConversation: true, Actor: "", Now: now15}
+	got2 := expectMatch(t, "counterexample 2 empty-actor main cites", r2, mainUnknownActor, want{shown: true, cite: true})
+	if got2.ActorUnverified || got2.PlaceUnverified {
+		t.Fatalf("counterexample 2 winner must be verified, got %+v", got2)
+	}
+	w2 := FoldForWire(r2, nil, now15, true)
+	foldNoViolation(t, "counterexample 2 clean fold", w2)
+	if w2.Where.Mode != WireModeAny {
+		t.Fatalf("counterexample 2 mode = %q, want %q", w2.Where.Mode, WireModeAny)
+	}
+	if !reflect.DeepEqual(w2.Inexact, []string{FoldInexactActorPlace}) {
+		t.Fatalf("counterexample 2 inexact = %v, want [%s]", w2.Inexact, FoldInexactActorPlace)
+	}
+	if WireCite(w2, mainUnknownActor) {
+		t.Fatal("counterexample 2 wire mode=any never cites")
+	}
+
+	// Reverse case 2: flip where.mode from any to unstated keeping only
+	// greenhouse; worker sessions at main lose the unlimited no-tail rule.
+	bad2 := w2
+	bad2.Violations, bad2.Inexact = nil, nil
+	bad2.Where = WireWhere{
+		Mode:   WireModeUnstated,
+		Places: []WirePlace{{Kind: WirePlaceProject, ID: "project-greenhouse", Name: "project-greenhouse"}},
+	}
+	claimsFoldSelfCheck(&bad2, r2, nil, now15)
+	if !hasReason(bad2.Violations, FoldViolationCiteMismatch) {
+		t.Fatalf("counterexample 2 flipped from any to unstated must fail: %v", bad2.Violations)
+	}
+
+	// Pure place-dimension unverified loss must not be classified as
+	// actor-place coupling (it stays in the fallback cite-differs bucket).
+	sameActorApp := Applicability{Actor: ActorApplicability{Value: TriUnstated}}
+	workerApp := Applicability{Actor: ActorApplicability{Value: TriLimited, LimitedTo: []ActorRole{ActorWorker}}}
+	if claimSuppressIsActorPlaceCoupled(true, workerApp, MatchResult{Shown: true, PlaceUnverified: true}, true, claimActorKey(sameActorApp), MatchResult{Shown: true}) {
+		t.Fatal("pure PlaceUnverified loss must not classify as FoldInexactActorPlace")
+	}
+	if !claimSuppressIsActorPlaceCoupled(true, workerApp, MatchResult{Shown: true, ActorUnverified: true}, true, claimActorKey(sameActorApp), MatchResult{Shown: true}) {
+		t.Fatal("ActorUnverified loss with distinct actor key must classify as FoldInexactActorPlace")
+	}
+}
+
+func TestFoldSelfCheckBareSeedIndependentOfProjection(t *testing.T) {
+	// Genuine bare current-system seed origin has no representable wire node
+	// and remains excused without violation.
+	bareSeed := &entry.Entry{
+		ID: "synth-bs-seed", Count: 1, Origin: entry.Seed,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Seed:   &entry.SeedInfo{Source: SystemPersona, ID: "synth-seed-bs"},
+	}
+	lc, err := entry.LegacyClaims(bareSeed, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wSeed := FoldForWire(ReadClaims(lc, ClaimsContext{ID: bareSeed.ID, Seed: bareSeed.Seed}), nil, now15, true)
+	foldNoViolation(t, "genuine bare seed", wSeed)
+	if wSeed.Where.Mode != WireModeUnstated || len(wSeed.Where.Places) != 0 || !reflect.DeepEqual(wSeed.Inexact, []string{FoldInexactCiteDiffers}) {
+		t.Fatalf("genuine bare seed: where=%+v inexact=%v", wSeed.Where, wSeed.Inexact)
+	}
+
+	// Inject a broken wireUsedNode that drops every used-at origin. The bare-
+	// seed check inspects the reading's own place facts directly rather than
+	// calling wireUsedNode, so concrete, main-root, and external origins must
+	// all trigger FoldViolationCiteMismatch instead of being silently excused.
+	orig := wireUsedNodeFn
+	wireUsedNodeFn = func(Place, map[string]bool) (WirePlace, bool) { return WirePlace{}, false }
+	defer func() { wireUsedNodeFn = orig }()
+
+	cases := []struct {
+		name string
+		spec obsSpec
+	}{
+		{
+			name: "concrete project origin",
+			spec: obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: "chats/synth-bs1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-greenhouse")}},
+		},
+		{
+			name: "main conversation root origin",
+			spec: obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: "chats/synth-bs2", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}},
+		},
+		{
+			name: "external system origin",
+			spec: obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: "threads/synth-bs3", day: "2026-12-01", rows: []entry.ClaimCoord{{S: "legacy-platform", Ws: "project-greenhouse"}}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := ReadClaims(buildClaims(t, tc.spec), ClaimsContext{ID: "synth-bs-broken"})
+			w := FoldForWire(r, nil, now15, true)
+			if len(w.Where.Places) != 0 {
+				t.Fatalf("%s: broken projection expected empty places, got %+v", tc.name, w.Where.Places)
+			}
+			if !hasReason(w.Violations, FoldViolationCiteMismatch) {
+				t.Fatalf("%s: broken projection must fail with %s, got violations=%v inexact=%v", tc.name, FoldViolationCiteMismatch, w.Violations, w.Inexact)
+			}
+		})
+	}
+}
+
+func TestFoldSelfCheckTruncatedOver32StillCatchesUnrelatedCiteBugs(t *testing.T) {
+	// Clean >32 unstated fold: 35 distinct projects truncate cleanly to 32
+	// places with FoldInexactTooManyPlaces and zero violations.
+	var specs []obsSpec
+	for i := 0; i < 35; i++ {
+		p := "project-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+		specs = append(specs, obsSpec{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated},
+			unit: "chats/synth-tr-" + p,
+			day:  "2026-12-01",
+			rows: []entry.ClaimCoord{wsRow(p)},
+		})
+	}
+	r35 := ReadClaims(buildClaims(t, specs...), ClaimsContext{ID: "synth-tr-35"})
+	w35 := FoldForWire(r35, nil, now15, true)
+	foldNoViolation(t, "clean 35-project unstated fold", w35)
+	if w35.Where.Mode != WireModeUnstated || len(w35.Where.Places) != 32 || !reflect.DeepEqual(w35.Inexact, []string{FoldInexactTooManyPlaces}) {
+		t.Fatalf("clean 35-project fold: mode=%s places=%d inexact=%v", w35.Where.Mode, len(w35.Where.Places), w35.Inexact)
+	}
+
+	// 1. Tampered full-cap slice with a duplicate node (still len 32, no
+	// bogus place name): one kept project loses its node without genuine
+	// truncation, so FoldViolationCiteMismatch must fire.
+	dup := w35
+	dup.Violations, dup.Inexact = nil, nil
+	dup.Where.Places = append([]WirePlace{}, w35.Where.Places...)
+	dup.Where.Places[0] = dup.Where.Places[1]
+	claimsFoldSelfCheck(&dup, r35, nil, now15)
+	if !hasReason(dup.Violations, FoldViolationCiteMismatch) {
+		t.Fatalf("duplicate-padded 32-place slice must fail with %s, got %v", FoldViolationCiteMismatch, dup.Violations)
+	}
+
+	// 2. Projection bug on a >32-place entry: an unlocated task origin maps to
+	// an already-present project ("project-aa") instead of its task id. No
+	// spurious place is introduced (so missing-cite checks see nothing wrong);
+	// only the extra-cite check at the task session sees the error, and the
+	// narrowed truncation check must still report FoldViolationCiteMismatch.
+	taskSpecs := append([]obsSpec{}, specs[:34]...)
+	taskSpecs = append(taskSpecs, obsSpec{
+		key:  entry.ClaimKey{Ss: entry.ClaimStated},
+		unit: "agents/synth-tr-task",
+		day:  "2026-12-10",
+		rows: []entry.ClaimCoord{{S: "S3", Cls: string(entry.SessionCodingAgent), Ro: "user"}},
+	})
+	rTask35 := ReadClaims(buildClaims(t, taskSpecs...), ClaimsContext{ID: "synth-tr-task"})
+	orig := wireUsedNodeFn
+	wireUsedNodeFn = func(p Place, mainRoots map[string]bool) (WirePlace, bool) {
+		if p.Task == "agents/synth-tr-task" {
+			return WirePlace{Kind: WirePlaceProject, ID: "project-aa", Name: "project-aa"}, true
+		}
+		return orig(p, mainRoots)
+	}
+	wBadTask := FoldForWire(rTask35, nil, now15, true)
+	wireUsedNodeFn = orig
+	if len(wBadTask.Where.Places) != 32 {
+		t.Fatalf("mangled task under >32 truncation expected 32 places, got %d", len(wBadTask.Where.Places))
+	}
+	if !hasReason(wBadTask.Violations, FoldViolationCiteMismatch) {
+		t.Fatalf("mangled task id under >32 truncation must fail with %s, got violations=%v inexact=%v", FoldViolationCiteMismatch, wBadTask.Violations, wBadTask.Inexact)
+	}
+
+	// 3. 35 projects plus an unlimited group: flipping mode from any to
+	// unstated with 32 valid project nodes is unrelated to truncation and must
+	// still report FoldViolationCiteMismatch.
+	specsWithAny := append([]obsSpec{}, specs...)
+	specsWithAny = append(specsWithAny, obsSpec{
+		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-tr-any",
+		day:  "2026-12-10",
+		rows: []entry.ClaimCoord{mainRow()},
+	})
+	rAny35 := ReadClaims(buildClaims(t, specsWithAny...), ClaimsContext{ID: "synth-tr-any"})
+	wAny35 := FoldForWire(rAny35, nil, now15, true)
+	foldNoViolation(t, "35 projects + unlimited clean fold", wAny35)
+	if wAny35.Where.Mode != WireModeAny {
+		t.Fatalf("35 projects + unlimited mode = %q, want %q", wAny35.Where.Mode, WireModeAny)
+	}
+	badAny := wAny35
+	badAny.Violations, badAny.Inexact = nil, nil
+	badAny.Where = WireWhere{
+		Mode:   WireModeUnstated,
+		Places: append([]WirePlace{}, w35.Where.Places...),
+	}
+	claimsFoldSelfCheck(&badAny, rAny35, nil, now15)
+	if !hasReason(badAny.Violations, FoldViolationCiteMismatch) {
+		t.Fatalf("unlimited group flipped to truncated unstated must fail with %s, got %v", FoldViolationCiteMismatch, badAny.Violations)
 	}
 }
