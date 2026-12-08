@@ -502,10 +502,26 @@ func TestRunMembersPartlyAndWhollyHidden(t *testing.T) {
 		x.ConditionDropped[0].Detail != "exception,situations" {
 		t.Fatalf("member conditions: %+v", x.ConditionDropped)
 	}
+	if len(x.ContractMismatch) != 0 {
+		t.Fatalf("partly hidden, contract mismatch: %+v", x.ContractMismatch)
+	}
 	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-garden", settle.ApplicabilityByUser))
-	x = Run(in).Exits[0]
+	rep := Run(in)
+	x = rep.Exits[0]
 	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "lr-synth-1" || x.Mismatch[0].Reason != string(settle.HideActorCorrected) {
 		t.Fatalf("wholly hidden: %+v", x.Mismatch)
+	}
+	// Read side by side without the members' own corrections, as the exits
+	// read it before they are wired to the contract, the line is shown: the
+	// difference is listed apart and does not fail the audit by itself.
+	want := "contract=hidden:" + string(settle.HideActorCorrected) + " exit=shown"
+	if len(x.ContractMismatch) != 1 || x.ContractMismatch[0].Line != "lr-synth-1" || x.ContractMismatch[0].Detail != want || rep.MembersContractMismatch != 1 {
+		t.Fatalf("contract mismatch: %+v", x.ContractMismatch)
+	}
+	for _, fl := range rep.Failures {
+		if fl.Check == "members_contract_mismatch" {
+			t.Fatalf("contract mismatch counted as a failure: %+v", rep.Failures)
+		}
 	}
 }
 
@@ -530,10 +546,70 @@ func TestRunClassEntryReadsItsMembers(t *testing.T) {
 	if len(x.Mismatch) != 0 || len(x.MemberDetail) != 1 || x.MemberDetail[0].Detail != "synth-kitchen-a:"+string(settle.HideActorCorrected) {
 		t.Fatalf("one member hidden: %+v %+v", x.Mismatch, x.MemberDetail)
 	}
+	if len(x.ContractMismatch) != 0 {
+		t.Fatalf("one member hidden, contract mismatch: %+v", x.ContractMismatch)
+	}
 	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-kitchen-b", settle.ApplicabilityByUser))
 	x = Run(in).Exits[0]
 	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-kitchen" {
 		t.Fatalf("every member hidden: %+v", x.Mismatch)
+	}
+	// The exits read the class entry from its own fields, which nobody
+	// corrected: shown there.
+	if len(x.ContractMismatch) != 1 || x.ContractMismatch[0].Detail != "contract=hidden:"+string(settle.HideActorCorrected)+" exit=shown" {
+		t.Fatalf("contract mismatch: %+v", x.ContractMismatch)
+	}
+}
+
+// An abstract entry is read through its class down to the class's actions;
+// the class's own fields are never read. When every action is excluded the
+// line is not let through, and a class whose members are all gone stands
+// for nothing.
+func TestRunAbstractReadsTwoLevels(t *testing.T) {
+	a := synthEntry("synth-shelf-a", "Shelve the returned library books by noon.")
+	b := synthEntry("synth-shelf-b", "Shelve the new library books by evening.")
+	class := synthEntry("synth-shelf", "Shelve library books the same day.")
+	class.Grain, class.Members = entry.Class, []string{"synth-shelf-a", "synth-shelf-b"}
+	abs := synthEntry("synth-tidy", "Keep the library tidy.")
+	abs.Grain, abs.Members = entry.Abstract, []string{"synth-shelf"}
+	hollow := synthEntry("synth-hollow", "Sort the kitchen drawers.")
+	hollow.Grain, hollow.Members = entry.Class, []string{"synth-drawer-gone"}
+	abs2 := synthEntry("synth-kitchen-tidy", "Keep the kitchen tidy.")
+	abs2.Grain, abs2.Members = entry.Abstract, []string{"synth-hollow"}
+	in := Input{Today: auditToday, Entries: entriesOf(a, b, class, abs, hollow, abs2), Exits: []Exit{perTurn(
+		line("synth-tidy", "Keep the library tidy.", "synth-tidy"),
+		line("synth-kitchen-tidy", "Keep the kitchen tidy.", "synth-kitchen-tidy"),
+	)}}
+	in.Log = []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-shelf-a", settle.ApplicabilityByUser)}
+	x := Run(in).Exits[0]
+	if x.Checked != 2 || len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-kitchen-tidy" || x.Mismatch[0].Reason != string(settle.HidePlaceMismatch) {
+		t.Fatalf("one action excluded: checked %d mismatch %+v", x.Checked, x.Mismatch)
+	}
+	if len(x.MemberDetail) != 1 || x.MemberDetail[0].Line != "synth-kitchen-tidy" {
+		t.Fatalf("member detail: %+v", x.MemberDetail)
+	}
+	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-shelf-b", settle.ApplicabilityByUser))
+	x = Run(in).Exits[0]
+	got := map[string]string{}
+	for _, m := range x.Mismatch {
+		got[m.Line] = m.Reason
+	}
+	if len(got) != 2 || got["synth-tidy"] != string(settle.HideActorCorrected) {
+		t.Fatalf("every action excluded: %+v", x.Mismatch)
+	}
+	detail := map[string]string{}
+	for _, d := range x.MemberDetail {
+		detail[d.Line] = d.Detail
+	}
+	if detail["synth-tidy"] != "synth-shelf:"+string(settle.HideActorCorrected) {
+		t.Fatalf("member detail: %+v", x.MemberDetail)
+	}
+	mism := map[string]string{}
+	for _, c := range x.ContractMismatch {
+		mism[c.Line] = c.Detail
+	}
+	if mism["synth-tidy"] != "contract=hidden:"+string(settle.HideActorCorrected)+" exit=shown" {
+		t.Fatalf("contract mismatch: %+v", x.ContractMismatch)
 	}
 }
 

@@ -133,6 +133,11 @@ type Report struct {
 	// LinesWithoutEntry counts the lines resting on no curated entry (listed
 	// per exit); they are checked for dangling references only.
 	LinesWithoutEntry int `json:"lines_without_entry"`
+	// MembersContractMismatch counts the lines whose reading by the claims
+	// contract differs from the exits' own (listed per exit). It is
+	// reported, not a failure, and is zero once the exits are wired to the
+	// contract.
+	MembersContractMismatch int `json:"members_contract_mismatch"`
 	// Failures are the hard checks that are not at zero, with their counts.
 	Failures []Failure `json:"failures"`
 	// PerTurn is the per-turn list audited and its room; Skipped the exits
@@ -178,6 +183,7 @@ func Run(in Input) Report {
 		rep.LinesChecked += x.Checked
 		rep.LinesUnchecked += len(x.Unchecked)
 		rep.LinesWithoutEntry += len(x.NoEntry)
+		rep.MembersContractMismatch += len(x.ContractMismatch)
 		counts[CheckMismatch] += len(x.Mismatch)
 		counts[CheckDangling] += len(x.Dangling) + len(x.DanglingMarked)
 		counts[CheckExpired] += len(x.Expired)

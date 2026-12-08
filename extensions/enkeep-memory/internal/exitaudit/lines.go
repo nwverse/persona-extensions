@@ -37,6 +37,12 @@ type ExitReport struct {
 	// resting on several, has a situation or an exception the line does not
 	// carry.
 	ConditionDropped []LineFinding `json:"condition_dropped"`
+	// ContractMismatch lists the lines read from members whose reading by
+	// the claims contract differs from the exits' own reading of them (an
+	// entry with members read from its own fields, members side by side
+	// without their corrections). Reported, not a failure: it falls to zero
+	// once the exits build their members as the contract does.
+	ContractMismatch []LineFinding `json:"members_contract_mismatch"`
 	// NoEntry lists the lines that rest on no curated entry (fixed hints,
 	// indexes, a project's relation skeleton, the contacts line): nothing is
 	// read for them, and they are checked for dangling references only.
@@ -62,6 +68,7 @@ func newExitReport(x Exit) ExitReport {
 		Dangling:         make([]LineFinding, 0),
 		DanglingMarked:   make([]LineFinding, 0),
 		ConditionDropped: make([]LineFinding, 0),
+		ContractMismatch: make([]LineFinding, 0),
 		NoEntry:          make([]string, 0),
 	}
 }
@@ -119,18 +126,30 @@ func liveIDs(a *auditor, ids []string) []string {
 	return out
 }
 
+// liveEntries are the live entries with the given ids, first seen first,
+// without repeats.
+func (a *auditor) liveEntries(ids []string) []*entry.Entry {
+	live := liveIDs(a, ids)
+	out := make([]*entry.Entry, 0, len(live))
+	for _, id := range live {
+		out = append(out, a.live(id))
+	}
+	return out
+}
+
 // hasMembers says whether an entry is read from its members: a class or an
 // abstract entry with members.
 func hasMembers(e *entry.Entry) bool {
 	return (e.Grain == entry.Class || e.Grain == entry.Abstract) && len(e.Members) > 0
 }
 
-// checkLine reads a line at the exit's session the way the exit reads it. A
-// line that is a curated entry without members is read through that entry.
-// A class or abstract entry with members, and any other line, is read from
-// the live entries under it with settle.ReadClaimsMembers (two levels deep,
-// as settle reads them); each member's own reading is listed beside it for
-// reference. A line with no live entry to read is unchecked.
+// checkLine reads a line at the exit's session as the claims contract reads
+// it. A line that is a curated entry without members is read through that
+// entry. A class or abstract entry with members, and any other line, is read
+// from the live entries under it with settle.ReadClaimsMembers, built by
+// ContractMembers; each member's own reading is listed beside it for
+// reference, and a line the exits read otherwise is listed apart. A line
+// with no live entry to read is unchecked.
 func (a *auditor) checkLine(r *ExitReport, l Line, f settle.SessionFacts) {
 	id := strings.TrimSpace(l.ID)
 	self := a.live(id)
@@ -151,11 +170,12 @@ func (a *auditor) checkLine(r *ExitReport, l Line, f settle.SessionFacts) {
 		return
 	}
 	r.Checked++
-	tops := make([]*entry.Entry, 0, len(ids))
-	for _, mid := range ids {
-		tops = append(tops, a.live(mid))
+	tops := a.liveEntries(ids)
+	contract := settle.MatchClaims(a.membersReading(id, tops), f)
+	judge(r, l, ids, contract)
+	if exit := settle.MatchClaims(a.exitReading(id, self, tops), f); exit.Shown != contract.Shown || exit.Reason != contract.Reason {
+		r.ContractMismatch = append(r.ContractMismatch, LineFinding{Line: l.ID, Entries: ids, Detail: "contract=" + gotOf(contract) + " exit=" + gotOf(exit)})
 	}
-	judge(r, l, ids, settle.MatchClaims(a.membersReading(id, tops), f))
 	if self != nil {
 		// The line is the entry's own text: its own conditions must be on it.
 		a.conditions(r, l, []*entry.Entry{self})
@@ -164,7 +184,14 @@ func (a *auditor) checkLine(r *ExitReport, l Line, f settle.SessionFacts) {
 	}
 	var alone []string
 	for _, m := range tops {
-		if res := a.match(m, f); !res.Shown {
+		var res settle.MatchResult
+		if hasMembers(m) {
+			// A member with members of its own is read from them, as a line.
+			res = settle.MatchClaims(a.membersReading(m.ID, a.liveEntries(m.Members)), f)
+		} else {
+			res = a.match(m, f)
+		}
+		if !res.Shown {
 			alone = append(alone, m.ID+":"+string(res.Reason))
 		}
 	}
@@ -173,34 +200,87 @@ func (a *auditor) checkLine(r *ExitReport, l Line, f settle.SessionFacts) {
 	}
 }
 
-// membersReading reads a line from its live members with
-// settle.ReadClaimsMembers, each member carrying its own entry: whether a
-// member is a fact about the user's person is settle's to read from that
-// entry, not set here.
+// membersReading reads a line from its live members as the contract reads
+// an entry with members (ContractMembers), with the line's own corrections
+// acting on every member.
 func (a *auditor) membersReading(id string, tops []*entry.Entry) settle.ClaimsReading {
 	ctx := a.in.Base
 	ctx.ID = id
 	ctx.Corrections = a.corrections(id)
-	members := make([]settle.ClaimsMember, 0, len(tops))
-	for _, m := range tops {
-		members = append(members, a.member(m, 1))
-	}
-	return settle.ReadClaimsMembers(members, ctx)
+	return settle.ReadClaimsMembers(ContractMembers(tops, a.live, a.corrections, bornOf), ctx)
 }
 
 // memberDepth is how deep members are read, as settle reads them.
 const memberDepth = 2
 
-// member is one live member with its own entry and corrections and, above
-// the last level, its live members.
-func (a *auditor) member(e *entry.Entry, depth int) settle.ClaimsMember {
-	m := settle.ClaimsMember{Entry: e, Born: bornOf(e), Corrections: a.corrections(e.ID)}
-	if depth < memberDepth {
-		for _, sid := range liveIDs(a, e.Members) {
-			m.Members = append(m.Members, a.member(a.live(sid), depth+1))
+// ContractMembers builds the members settle.ReadClaimsMembers reads for a
+// line resting on the given live entries, as the claims contract has it: an
+// entry with members (a class or an abstract entry) is read only from its
+// live members, never from its own entry-level fields; members go two levels
+// deep; each member carries its own corrections, which settle replays on
+// that member alone before the line's own. A member without members carries
+// its entry and birth channel, so that settle reads its fields (and whether
+// it is a fact about the user's person) from the entry itself. live returns
+// a live entry by id (nil when it is gone); corrections an entry's own
+// corrections; born an entry's birth channel.
+//
+// This is the contract's one construction. The exits are to build their
+// members by calling it when they are wired to the readings; until then the
+// audit lists the lines where the exits' own reading differs
+// (ExitReport.ContractMismatch).
+func ContractMembers(tops []*entry.Entry, live func(string) *entry.Entry, corrections func(string) []settle.ClaimsCorrection, born func(*entry.Entry) string) []settle.ClaimsMember {
+	var member func(e *entry.Entry, depth int) settle.ClaimsMember
+	member = func(e *entry.Entry, depth int) settle.ClaimsMember {
+		m := settle.ClaimsMember{Corrections: corrections(e.ID)}
+		if !hasMembers(e) {
+			m.Entry, m.Born = e, born(e)
+			return m
+		}
+		// A container's own fields are not read: below the last level it
+		// stands for its live members, at the last level for nothing.
+		if depth < memberDepth {
+			seen := map[string]bool{}
+			for _, sid := range e.Members {
+				sid = strings.TrimSpace(sid)
+				if seen[sid] {
+					continue
+				}
+				seen[sid] = true
+				if se := live(sid); se != nil {
+					m.Members = append(m.Members, member(se, depth+1))
+				}
+			}
+		}
+		return m
+	}
+	out := make([]settle.ClaimsMember, 0, len(tops))
+	for _, e := range tops {
+		if e != nil {
+			out = append(out, member(e, 1))
 		}
 	}
-	return m
+	return out
+}
+
+// exitReading is the line read as the exits build it before they are wired
+// to the contract: a curated entry line through its own fields, a line on
+// one entry through that entry, a line on several through their entries side
+// by side, with no member nesting and no member corrections.
+func (a *auditor) exitReading(id string, self *entry.Entry, tops []*entry.Entry) settle.ClaimsReading {
+	if self != nil {
+		return a.reading(self)
+	}
+	if len(tops) == 1 {
+		return a.reading(tops[0])
+	}
+	members := make([]settle.ClaimsMember, 0, len(tops))
+	for _, e := range tops {
+		members = append(members, settle.ClaimsMember{Entry: e, Born: bornOf(e)})
+	}
+	ctx := a.in.Base
+	ctx.ID = id
+	ctx.Corrections = a.corrections(id)
+	return settle.ReadClaimsMembers(members, ctx)
 }
 
 // judge files a line's reading: hidden for a place or actor reason is a
