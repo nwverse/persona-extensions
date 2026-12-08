@@ -157,27 +157,6 @@ func (s *AuditStats) Merge(other AuditStats) {
 	}
 }
 
-// BirthChannelOf maps an entry's persisted Origin and TrustLevel to the raw
-// birth channel expected by entry.LegacyClaims and settle.ReadEntryClaims.
-func BirthChannelOf(e *entry.Entry) string {
-	if e == nil {
-		return ""
-	}
-	switch e.Origin {
-	case entry.SelfReport:
-		return entry.ClaimBornAboutMe
-	case entry.FromOnboarding:
-		return entry.ClaimBornOnboarding
-	case entry.Seed:
-		if strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) {
-			return entry.ClaimBornSeedConfirmed
-		}
-		return entry.ClaimBornSeedOther
-	default:
-		return ""
-	}
-}
-
 // ClaimsContextForEntry fills entry-derived fields on a base settle.ClaimsContext.
 func ClaimsContextForEntry(e *entry.Entry, base settle.ClaimsContext) settle.ClaimsContext {
 	ctx := base
@@ -207,7 +186,7 @@ func ReadingFromEntry(e *entry.Entry, base settle.ClaimsContext) settle.ClaimsRe
 // ReadingFromEntryWithClaims reads e through settle.ReadEntryClaims, using c
 // when trusted and falling back to the legacy freeze otherwise.
 func ReadingFromEntryWithClaims(e *entry.Entry, c *entry.Claims, base settle.ClaimsContext) settle.ClaimsReading {
-	return settle.ReadEntryClaims(e, c, BirthChannelOf(e), ClaimsContextForEntry(e, base))
+	return settle.ReadEntryClaims(e, c, entry.BirthChannelOf(e), ClaimsContextForEntry(e, base))
 }
 
 // ReadingFromEntries adapts one or more live backing entries (for a class entry,
