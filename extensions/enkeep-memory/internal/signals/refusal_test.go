@@ -339,3 +339,142 @@ func TestSignalsRefusedRetentionBounds(t *testing.T) {
 		t.Fatal("entry c-0020 should have been retained")
 	}
 }
+
+// TestSignalsRefusedKeyExcludesMessageBody verifies that persisted refusal keys depend solely on
+// session, sequence number, and timestamp (never message text): identical text across sessions gets
+// distinct keys, while completely different text at the same (session, seq, at) gets the exact same key.
+func TestSignalsRefusedKeyExcludesMessageBody(t *testing.T) {
+	ts := at(10)
+	mSessA := msg{Session: "agents/synth-host/sess-a", Seq: 2, At: ts, Text: "不要再给薄荷多浇水"}
+	mSessB := msg{Session: "agents/synth-host/sess-b", Seq: 2, At: ts, Text: "不要再给薄荷多浇水"}
+	mDiffBody := msg{Session: "agents/synth-host/sess-a", Seq: 2, At: ts, Text: "完全不同的另一段虚构烘焙句子 987654"}
+
+	kA := refusedKey(mSessA)
+	kB := refusedKey(mSessB)
+	kDiff := refusedKey(mDiffBody)
+
+	if !strings.HasPrefix(kA, "r-") || kA == corrID(mSessA) {
+		t.Fatalf("unexpected refusedKey %q (corrID=%q)", kA, corrID(mSessA))
+	}
+	if kA == kB {
+		t.Fatalf("identical text in different sessions must produce different keys: %q", kA)
+	}
+	if kA != kDiff {
+		t.Fatalf("different text at same (session,seq,at) produced different keys: %q vs %q (key must not depend on body)", kA, kDiff)
+	}
+
+	// Verify end-to-end persisted signals.json stores refusedKey (r-*) and never corrID (c-*).
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	alwaysRefuse := &scriptedCorrectModel{
+		refuseIf: func([]string) error {
+			return &model.RefusalError{Message: "declined", Models: []string{"synth-short"}}
+		},
+	}
+	runOne := func(dir, sess, body string) RefusedCandidate {
+		st := &store.State{Entries: map[string]*entry.Entry{}}
+		if _, err := Run(context.Background(), st, day, Options{
+			Hub:   synthCorrectionHub(sess, body),
+			Model: alwaysRefuse,
+			Lang:  "zh-Hans",
+			Loc:   time.UTC,
+			Now:   func() time.Time { return at(30) },
+			Dir:   dir,
+		}); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		got, err := Refused(dir)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("Refused(%s) = %+v err=%v", dir, got, err)
+		}
+		return got[0]
+	}
+	rcA1 := runOne(dirA, "synth-sess-alpha", "不要再多放盐")
+	rcA2 := runOne(t.TempDir(), "synth-sess-alpha", "不要再忘记把花盆移到阳台东侧")
+	rcB1 := runOne(dirB, "synth-sess-beta", "不要再多放盐")
+
+	if rcA1.ID != rcA2.ID {
+		t.Fatalf("same (session,seq,at) with different bodies must have same persisted refused key: %q vs %q", rcA1.ID, rcA2.ID)
+	}
+	if rcA1.ID == rcB1.ID {
+		t.Fatalf("same body in different sessions must have different persisted refused keys: %q", rcA1.ID)
+	}
+}
+
+// TestSignalsCorrectParallelSplitUsesConsistentOpenIssuesSnapshot verifies that under Workers > 1,
+// split sub-batches of a refused batch see the same pre-pass open_issues snapshot as the initial
+// parallel batches (not issues created mid-loop by earlier batches).
+func TestSignalsCorrectParallelSplitUsesConsistentOpenIssuesSnapshot(t *testing.T) {
+	texts := make([]string, 10)
+	for i := 0; i < 8; i++ {
+		texts[i] = fmt.Sprintf("不要再给批0盆栽 %d 过量浇水", i+1)
+	}
+	texts[8] = "不要再给批1盆栽 9 过量浇水"
+	texts[9] = "不要再给批1盆栽 10 过量浇水"
+
+	dir := t.TempDir()
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	var mu sync.Mutex
+	var splitSeenIssues [][]string
+
+	mdl := &scriptedCorrectModel{}
+	wrapped := modelFunc(func(ctx context.Context, r model.Request) (model.Response, error) {
+		if r.Step == "signals_correct" {
+			var in struct {
+				OpenIssues []struct {
+					Key string `json:"key"`
+				} `json:"open_issues"`
+				Messages []struct {
+					I    int    `json:"i"`
+					Text string `json:"text"`
+				} `json:"messages"`
+			}
+			_ = json.Unmarshal([]byte(r.User), &in)
+			if len(in.Messages) == 2 && strings.Contains(in.Messages[0].Text, "批1") {
+				return model.Response{}, &model.RefusalError{Message: "declined batch 1", Models: []string{"synth-short"}}
+			}
+			if len(in.Messages) == 1 && strings.Contains(in.Messages[0].Text, "批1") {
+				keys := make([]string, len(in.OpenIssues))
+				for i, oi := range in.OpenIssues {
+					keys[i] = oi.Key
+				}
+				mu.Lock()
+				splitSeenIssues = append(splitSeenIssues, keys)
+				mu.Unlock()
+			}
+		}
+		return mdl.Complete(ctx, r)
+	})
+
+	res, err := Run(context.Background(), st, day, Options{
+		Hub:     synthCorrectionHub("synth-sess-par", texts...),
+		Model:   wrapped,
+		Lang:    "zh-Hans",
+		Loc:     time.UTC,
+		Now:     func() time.Time { return at(60) },
+		Dir:     dir,
+		Workers: 4,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Corrections != 10 || res.RefusedBatches != 1 || res.RefusedSkipped != 0 {
+		t.Fatalf("res = %+v, want 10 corrections and 1 split refusal", res)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(splitSeenIssues) != 2 {
+		t.Fatalf("expected 2 split sub-batch calls, got %d", len(splitSeenIssues))
+	}
+	for i, keys := range splitSeenIssues {
+		if len(keys) != 0 {
+			t.Fatalf("split sub-batch %d saw mutated open_issues %v, want empty pre-pass snapshot", i, keys)
+		}
+	}
+}
+
+type modelFunc func(ctx context.Context, r model.Request) (model.Response, error)
+
+func (f modelFunc) Complete(ctx context.Context, r model.Request) (model.Response, error) {
+	return f(ctx, r)
+}

@@ -253,6 +253,9 @@ func (a *app) overviewRefresh(st *store.State) {
 }
 
 func (a *app) overviewRunner() *overview.Runner {
+	a.mu.Lock()
+	modelLong, modelShort := a.c.Cfg.ModelLong, a.c.Cfg.ModelShort
+	a.mu.Unlock()
 	lang := a.c.Cfg.Language
 	if lang == "" {
 		lang = a.c.Lang
@@ -261,7 +264,7 @@ func (a *app) overviewRunner() *overview.Runner {
 	if a.c != nil && a.c.St != nil {
 		stateDir = a.c.St.Dir
 	}
-	return &overview.Runner{M: a.c.Model, Long: claudeOr(a.c.Cfg.ModelLong, overviewLong), Short: claudeOr(a.c.Cfg.ModelShort, overviewShort),
+	return &overview.Runner{M: a.c.Model, Long: claudeOr(modelLong, overviewLong), Short: claudeOr(modelShort, overviewShort),
 		Lang: lang, Now: a.c.Now, Logf: a.logf,
 		ApplicabilityMerge: a.applicabilityMergeMode(), StateDir: stateDir}
 }

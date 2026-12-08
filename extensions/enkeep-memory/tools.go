@@ -120,7 +120,9 @@ var writeTools = []tool{
 		"a model refusal/error, or after a switch changed what is kept); units and split sub-batches read before reuse " +
 		"their stored answers (including stored answers from earlier prompt versions, keeping their original prompt " +
 		"marker), which are checked again without a model call, and only never-answered leaves call the model (omit " +
-		"force to re-extract an older-prompt day with the newer prompt). Returns what was queued; enkeep_rerun_status " +
+		"force to re-extract an older-prompt day with the newer prompt). Clear rerun_range first for any target day " +
+		"covered by it: forced replays of earlier-prompt answers do not stamp the current prompt marker, so a leftover " +
+		"rerun_range would re-extract those days in full after restart. Returns what was queued; enkeep_rerun_status " +
 		"(coding Agents) shows progress.",
 		InputSchema: map[string]any{"type": "object", "required": []string{"from", "to"}, "properties": map[string]any{
 			"from":  map[string]any{"type": "string", "pattern": `^\d{4}-\d{2}-\d{2}$`, "description": "first day, YYYY-MM-DD"},

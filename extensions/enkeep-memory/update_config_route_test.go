@@ -16,20 +16,21 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// TestManifestModelFallbackSchema pins that persona-extension.json registers model_fallback with
-// empty default, no deployment-specific model IDs, and keeps version at 0.7.10.
+// TestManifestModelFallbackSchema verifies that persona-extension.json registers model_fallback with
+// empty default and valid item schema, without pinning a specific extension version string.
 func TestManifestModelFallbackSchema(t *testing.T) {
 	var m struct {
-		Version       string `json:"version"`
 		Configuration struct {
 			Properties map[string]struct {
 				Type     string `json:"type"`
@@ -46,9 +47,6 @@ func TestManifestModelFallbackSchema(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.7.10" {
-		t.Fatalf("manifest version = %q, want 0.7.10", m.Version)
-	}
 	prop, ok := m.Configuration.Properties["model_fallback"]
 	if !ok {
 		t.Fatal("manifest missing configuration.properties.model_fallback")
@@ -64,9 +62,10 @@ func TestManifestModelFallbackSchema(t *testing.T) {
 	}
 }
 
-// TestAppUpdateConfigModelRouteHotReload verifies Requirement B: UpdateConfig rebuilds the model
-// route without restart, leaves in-flight calls undisturbed, applies immediately on the next call,
-// updates modelText() and History Lane inheritance, preserves routeStats, and is race-safe.
+// TestAppUpdateConfigModelRouteHotReload verifies that UpdateConfig rebuilds the model route
+// without restart, leaves in-flight calls undisturbed, applies immediately on the next call,
+// updates modelText(), overviewRunner(), and History Lane bundle cache, preserves routeStats,
+// and is race-safe under concurrent readers.
 func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
@@ -75,6 +74,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	}
 	cfg := curate.Defaults()
 	a := newApp()
+	a.hub = &ext.Hub{}
 	a.dataDir = dir
 	a.hubLoc = time.UTC
 	a.routeStats = model.OpenStats(dir, time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC))
@@ -129,7 +129,17 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		Cfg:       cfg,
 		Loc:       time.UTC,
 		Extension: "enkeep-memory",
-		Model:     model.Hub{Extension: "enkeep-memory", Route: initialRoute, RouteRef: a.routeRef, Call: mockCall},
+		Model:     model.Hub{Extension: "enkeep-memory", Route: initialRoute, RouteRef: a.routeRef, TestCall: mockCall},
+	}
+
+	// Prime History Lane bundle with empty dedicated model (inherits main route) before UpdateConfig.
+	hlInherit := curate.DefaultHistoryLane()
+	hlInherit.Enabled = true
+	laneCallerBefore := a.historyLaneCaller(hlInherit)
+	if mc, ok := laneCallerBefore.(*history.ModelContractCaller); !ok {
+		t.Fatalf("lane caller type = %T", laneCallerBefore)
+	} else if lh, ok := mc.Model.(model.Hub); !ok || lh.Route != initialRoute {
+		t.Fatalf("initial lane Hub route = %+v, want initialRoute", mc.Model)
 	}
 
 	// Copy model value as rulebook/overview/Metered callers do: hot reload must apply to copies too.
@@ -173,6 +183,16 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	if txt := a.modelText(); !strings.Contains(txt, "; then synth-fb-1 → synth-fb-2.") {
 		t.Fatalf("modelText missing fallback after UpdateConfig:\n%s", txt)
 	}
+	// History Lane bundle cache invalidates on route generation change and picks up the new main route.
+	laneCallerAfter := a.historyLaneCaller(hlInherit)
+	if laneCallerAfter == laneCallerBefore {
+		t.Fatal("History Lane bundle was not rebuilt after main route UpdateConfig")
+	}
+	if mc, ok := laneCallerAfter.(*history.ModelContractCaller); !ok {
+		t.Fatalf("rebuilt lane caller type = %T", laneCallerAfter)
+	} else if lh, ok := mc.Model.(model.Hub); !ok || lh.Route == nil || !slices.Equal(lh.Route.Fallback, []string{"synth-fb-1", "synth-fb-2"}) {
+		t.Fatalf("rebuilt lane Hub route = %+v, want fallback [synth-fb-1 synth-fb-2]", mc.Model)
+	}
 	// Stats preserved across hot reload (both calls counted on the same Stats instance).
 	if snap := a.currentRoute().Stats.Snapshot(); snap.Calls != 2 {
 		t.Fatalf("route stats calls = %d, want 2", snap.Calls)
@@ -211,7 +231,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		t.Fatalf("route stats calls after purpose->chain = %d, want 3", snap.Calls)
 	}
 
-	// Concurrent UpdateConfig + Complete + modelText race test.
+	// Concurrent UpdateConfig + Complete + modelText + overviewRunner + historyLaneCaller race test.
 	var rwg sync.WaitGroup
 	for g := 0; g < 4; g++ {
 		rwg.Add(1)
@@ -220,6 +240,8 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 			for i := 0; i < 20; i++ {
 				_, _ = copiedModel.Complete(context.Background(), model.Request{Step: fmt.Sprintf("race-%d", id), User: "synth"})
 				_ = a.modelText()
+				_ = a.overviewRunner()
+				_ = a.historyLaneCaller(hlInherit)
 			}
 		}(g)
 	}
@@ -227,9 +249,9 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	go func() {
 		defer rwg.Done()
 		configs := []string{
-			`{"model_route":"chain","model_fallback":["synth-r1"]}`,
+			`{"model_route":"chain","model_long":"claude-sonnet-5-5","model_short":"claude-haiku-5-5","model_fallback":["synth-r1"]}`,
 			`{"model_route":"purpose"}`,
-			`{"model_route":"chain","model_fallback":[]}`,
+			`{"model_route":"chain","model_long":"synth-long-alt","model_short":"synth-short-alt","model_fallback":[]}`,
 		}
 		for i := 0; i < 30; i++ {
 			if err := a.UpdateConfig(json.RawMessage(configs[i%len(configs)])); err != nil {
@@ -350,7 +372,7 @@ func TestAppForcedRerunPriorPromptDoesNotStampNewPromptMarker(t *testing.T) {
 	a.hubLoc = time.UTC
 	c.Live = &curate.Live{}
 	c.Model = model.Hub{
-		Call: func(_ context.Context, params, out any) error {
+		TestCall: func(_ context.Context, params, out any) error {
 			b, _ := json.Marshal(params)
 			var p struct {
 				Label string `json:"label"`

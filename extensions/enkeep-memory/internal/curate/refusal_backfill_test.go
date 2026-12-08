@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
@@ -333,7 +336,7 @@ func buildBackfillFixture(t *testing.T, fallback []string) (*Curator, *model.Rou
 	c := &Curator{
 		Src:     kb,
 		Hub:     sigHub,
-		Model:   model.Hub{Extension: "enkeep-memory", Route: rt, Call: wireCall},
+		Model:   model.Hub{Extension: "enkeep-memory", Route: rt, TestCall: wireCall},
 		St:      st,
 		Cfg:     cfg,
 		Loc:     time.UTC,
@@ -402,7 +405,7 @@ func buildBackfillFixture(t *testing.T, fallback []string) (*Curator, *model.Rou
 	priorRoute := &model.Route{Short: "claude-haiku-5-5"}
 	priorRes, err := signals.Run(context.Background(), st.S, rerunDay, signals.Options{
 		Hub:   sigHub,
-		Model: model.Hub{Route: priorRoute, Call: wireCall},
+		Model: model.Hub{Route: priorRoute, TestCall: wireCall},
 		Lang:  "zh-Hans",
 		Loc:   time.UTC,
 		Now:   func() time.Time { return dayBase.Add(2 * time.Hour) },
@@ -425,26 +428,40 @@ func buildBackfillFixture(t *testing.T, fallback []string) (*Curator, *model.Rou
 	return c, rt, &dailyCalls, &mu, dir
 }
 
-// TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals pins all four conditions for D:
+// TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals verifies cross-prompt forced-rerun backfill:
 //  1. With model_fallback set: forced rerun of an older-prompt (daily/20) day on daily/21 replays
 //     all stored daily/20 units and split sub-batches with zero model calls (preserving daily/20
-//     provenance), calls the model ONLY for the single previously-refused leaf (lines 13..16), does
-//     not duplicate already-kept corrections, and re-judges + clears the previously-refused candidate.
-//  2. Control with empty model_fallback: still calls ONLY the single refused leaf (lines 13..16)
-//     with the exact pre-change single-model wire chain, skips it again, and leaves the refused
-//     correction trace intact without duplicating kept corrections.
+//     provenance), keeps prefetch cache hits when replay updates ledger-state.json, calls the model
+//     ONLY for the single previously-refused leaf (lines 13..16), does not duplicate already-kept
+//     corrections, and re-judges + clears the previously-refused candidate.
+//  2. Control with empty model_fallback: calls ONLY the single refused leaf (lines 13..16) exactly
+//     twice (prefetch + sequential batch) with the exact single baseline model, skips it again, and
+//     leaves the refused correction trace intact without duplicating kept corrections.
 //  3. Control without force: re-extracts the whole day with current schema.DailyPrompt (unchanged).
+//  4. Current-prompt split children beat an older-prompt whole parent.
+//  5. A prior-prompt Done key whose raw answer file is missing on disk is treated as unmatched,
+//     re-sent to the model, and counted in run.Counts, run.Notes, model-routes.json, and CostLines.
+//  6. Misaligned historical batch boundaries re-send the whole chunk cleanly without dropping lines.
 func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 	const rerunDay = "2026-05-15"
 
 	t.Run("with fallback model recovers only refused leaf and refused correction", func(t *testing.T) {
 		c, rt, dailyCalls, mu, dir := buildBackfillFixture(t, []string{"synth-fb"})
+		ledgerPath := filepath.Join(dir, ledger.File)
+		if _, err := os.Stat(ledgerPath); !os.IsNotExist(err) {
+			t.Fatalf("expected no ledger-state.json before Stage 2, got err=%v", err)
+		}
 		if _, err := c.QueueRerun(rerunDay, rerunDay, "2026-05-20", true); err != nil {
 			t.Fatalf("QueueRerun force: %v", err)
 		}
 		run, err := c.RunDaily(context.Background(), rerunDay, false)
 		if err != nil {
 			t.Fatalf("RunDaily: %v", err)
+		}
+		// Prove Stage 2 replay genuinely created/wrote ledger-state.json while the ledger snapshot kept
+		// prefetch request keys stable (exact single daily call below).
+		if fi, err := os.Stat(ledgerPath); err != nil || fi.Size() == 0 {
+			t.Fatalf("expected Stage 2 replay to write non-empty ledger-state.json, stat=%v err=%v", fi, err)
 		}
 
 		mu.Lock()
@@ -521,9 +538,9 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 		gotDaily := slices.Clone(*dailyCalls)
 		mu.Unlock()
 		// Prefetch calls the refused leaf once (fails), then sequential c.batch calls it once (refused & skipped).
-		// Both calls must be ONLY for the missing leaf [13 14 15 16] with exact single baseline model.
-		if len(gotDaily) == 0 {
-			t.Fatal("expected refused leaf to be retried")
+		// Pin exact call count = 2, both ONLY for the missing leaf [13 14 15 16] with exact single baseline model.
+		if len(gotDaily) != 2 {
+			t.Fatalf("control daily calls = %d (%+v), want exactly 2 (prefetch + sequential batch)", len(gotDaily), gotDaily)
 		}
 		for _, dc := range gotDaily {
 			if dc.chat != "chats/synth-beta" || !slices.Equal(dc.lines, []int{13, 14, 15, 16}) {
@@ -555,8 +572,8 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 			t.Fatalf("run.Refusals missing signals_correct skipped record: %+v", run.Refusals)
 		}
 		snap := rt.Stats.Snapshot()
-		if dc := snap.Days["2026-05-20"]; dc == nil || dc.Refusals["daily"] < 1 || dc.Refusals["signals_correct"] != 1 {
-			t.Fatalf("control day refusals = %+v", dc)
+		if dc := snap.Days["2026-05-20"]; dc == nil || dc.Refusals["daily"] != 2 || dc.Refusals["signals_correct"] != 1 {
+			t.Fatalf("control day refusals = %+v, want daily=2 signals_correct=1", dc)
 		}
 	})
 
@@ -572,6 +589,295 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 		mu.Unlock()
 		if len(gotDaily) != 2 || run.Counts["digest_replayed"] != 0 || run.Counts["digest_replayed_prior_prompt"] != 0 {
 			t.Fatalf("non-forced rerun: calls=%d (%+v) counts=%v, want 2 calls and 0 replayed", len(gotDaily), gotDaily, run.Counts)
+		}
+	})
+
+	t.Run("current prompt split children beat older prompt whole parent", func(t *testing.T) {
+		c, _, dailyCalls, mu, _ := buildBackfillFixture(t, []string{"synth-fb"})
+		// Reconstruct synth-beta messages to seed BOTH a daily/20 whole parent (1..16) AND newer daily/21
+		// split children (1..8 and 9..12), leaving 13..16 missing.
+		betaDay, err := c.Src.Day(context.Background(), "synth-beta", rerunDay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedBeta := func(prompt string, fromN, toN int, part, answer string) {
+			u := &Unit{Ref: "chats/synth-beta", Entity: "chats", Day: rerunDay, Meta: kbsrc.Meta{ID: "synth-beta", Kind: "assistant", Name: "synth-beta"}}
+			d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{}, Tier: triage.TierOwn}
+			for _, m := range betaDay.Messages {
+				l := voice.Relabel(norm.Parse(m.N, m.Text))
+				u.Lines = append(u.Lines, l)
+				if m.N >= fromN && m.N <= toN {
+					d.Shown[m.N] = true
+				}
+			}
+			sig := dailyLineSignature(u, d, nil, dailyKind(u))
+			key := hash("daily", u.Ref, rerunDay, sig, prompt, "zh-Hans")[:20]
+			rawPath, rerr := c.St.PutRaw(key, []byte(answer))
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			shown := make([]int, 0, toN-fromN+1)
+			for n := fromN; n <= toN; n++ {
+				shown = append(shown, n)
+			}
+			c.St.PutDone(&store.Done{
+				Key: key, Step: "daily", Chat: u.Ref, Day: rerunDay, At: "2026-05-16T04:00:00Z",
+				Raw: rawPath, Shown: shown, Prompt: prompt, Ruleset: schema.Ruleset, Part: part, Tier: triage.TierOwn,
+			})
+		}
+		oldParentAns, _ := json.Marshal(schema.DailyOutput{
+			Summary: []schema.Point{},
+			Observations: []schema.Observation{{
+				Facet:      "interaction",
+				Text:       "旧版本整块记录不该覆盖新版子块",
+				Situation:  "发酵面团",
+				Choice:     "旧版本整块记录",
+				Domain:     entry.Work,
+				Confidence: "high",
+				Impact:     schema.ObsImpact{Moment: "every_turn", Action: "按旧版本整块步骤提示发酵温度"},
+				Evidence:   []schema.Evidence{{N: 1, Quote: "烘焙步骤 1 保持室温发酵"}},
+			}},
+		})
+		newChildAns, _ := json.Marshal(schema.DailyOutput{
+			Summary: []schema.Point{},
+			Observations: []schema.Observation{{
+				Facet:      "interaction",
+				Text:       "新版子块记录优先于旧版整块",
+				Situation:  "发酵面团",
+				Choice:     "新版子块记录",
+				Domain:     entry.Work,
+				Confidence: "high",
+				Impact:     schema.ObsImpact{Moment: "every_turn", Action: "按新版子块步骤提示室温发酵"},
+				Evidence:   []schema.Evidence{{N: 1, Quote: "烘焙步骤 1 保持室温发酵"}},
+			}},
+		})
+		emptyAnswer := `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+		seedBeta("daily/20", 1, 16, "", string(oldParentAns))
+		seedBeta(schema.DailyPrompt, 1, 8, "1-8", string(newChildAns))
+		seedBeta(schema.DailyPrompt, 9, 12, "9-12", emptyAnswer)
+		if err := c.St.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := c.QueueRerun(rerunDay, rerunDay, "2026-05-20", true); err != nil {
+			t.Fatalf("QueueRerun force: %v", err)
+		}
+		run, err := c.RunDaily(context.Background(), rerunDay, false)
+		if err != nil {
+			t.Fatalf("RunDaily: %v", err)
+		}
+		mu.Lock()
+		gotDaily := slices.Clone(*dailyCalls)
+		mu.Unlock()
+		if len(gotDaily) != 1 || gotDaily[0].chat != "chats/synth-beta" || !slices.Equal(gotDaily[0].lines, []int{13, 14, 15, 16}) {
+			t.Fatalf("daily calls = %+v, want single call for chats/synth-beta [13 14 15 16]", gotDaily)
+		}
+		// synth-alpha replays daily/20 (1 prior_prompt); synth-beta 1-8 and 9-12 replay daily/21 (0 prior_prompt).
+		if run.Counts["digest_replayed"] != 3 || run.Counts["digest_replayed_prior_prompt"] != 1 || run.Counts["digested"] != 1 {
+			t.Fatalf("digest counts = %v, want replayed=3 prior_prompt=1 digested=1", run.Counts)
+		}
+		var sawNewChild, sawOldParent bool
+		for _, e := range c.St.S.Entries {
+			if e == nil {
+				continue
+			}
+			if e.Text == "新版子块记录优先于旧版整块" {
+				sawNewChild = true
+				if e.OriginVersion != schema.DailyPrompt+"@"+schema.Ruleset {
+					t.Fatalf("new child OriginVersion = %q, want %s@%s", e.OriginVersion, schema.DailyPrompt, schema.Ruleset)
+				}
+			}
+			if e.Text == "旧版本整块记录不该覆盖新版子块" {
+				sawOldParent = true
+			}
+		}
+		if !sawNewChild || sawOldParent {
+			t.Fatalf("expected current-prompt child (%v) and no older parent regression (%v)", sawNewChild, sawOldParent)
+		}
+	})
+
+	t.Run("missing raw file for prior-prompt done re-sends to model and counts in cost line", func(t *testing.T) {
+		c, rt, dailyCalls, mu, dir := buildBackfillFixture(t, []string{"synth-fb"})
+		// Delete synth-alpha's stored daily/20 raw answer file on disk while keeping its Done index record.
+		removed := 0
+		if err := c.St.RangeDone(func(d *store.Done) error {
+			if d != nil && d.Chat == "chats/synth-alpha" && d.Day == rerunDay {
+				if err := os.Remove(filepath.Join(dir, "raw", filepath.Base(d.Raw))); err != nil {
+					return err
+				}
+				removed++
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if removed != 1 {
+			t.Fatalf("expected to remove 1 raw file for synth-alpha, removed %d", removed)
+		}
+		if _, err := c.QueueRerun(rerunDay, rerunDay, "2026-05-20", true); err != nil {
+			t.Fatalf("QueueRerun force: %v", err)
+		}
+		run, err := c.RunDaily(context.Background(), rerunDay, false)
+		if err != nil {
+			t.Fatalf("RunDaily: %v", err)
+		}
+		mu.Lock()
+		gotDaily := slices.Clone(*dailyCalls)
+		mu.Unlock()
+		if len(gotDaily) != 2 {
+			t.Fatalf("daily calls = %d (%+v), want 2 (synth-alpha missing raw + synth-beta refused leaf)", len(gotDaily), gotDaily)
+		}
+		var sawAlpha, sawBetaLeaf bool
+		for _, dc := range gotDaily {
+			if dc.chat == "chats/synth-alpha" && slices.Equal(dc.lines, []int{1, 2, 3, 4, 5, 6}) {
+				sawAlpha = true
+			}
+			if dc.chat == "chats/synth-beta" && slices.Equal(dc.lines, []int{13, 14, 15, 16}) {
+				sawBetaLeaf = true
+			}
+		}
+		if !sawAlpha || !sawBetaLeaf {
+			t.Fatalf("expected both synth-alpha [1..6] and synth-beta [13..16], got %+v", gotDaily)
+		}
+		if run.Counts["digest_prior_raw_missing"] != 1 || run.Counts["digested"] != 2 || run.Counts["digest_replayed"] != 2 || run.Counts["digest_replayed_prior_prompt"] != 2 {
+			t.Fatalf("counts = %v, want prior_raw_missing=1 digested=2 replayed=2 prior_prompt=2", run.Counts)
+		}
+		if !slices.ContainsFunc(run.Notes, func(s string) bool { return strings.Contains(s, "缺失原始答复") }) {
+			t.Fatalf("run.Notes missing missing-raw notice: %v", run.Notes)
+		}
+		snap := rt.Stats.Snapshot()
+		if dc := snap.Days["2026-05-20"]; dc == nil || dc.MissingPriorRaw != 1 {
+			t.Fatalf("model-routes day missing_prior_raw = %+v, want 1", dc)
+		}
+		if line0 := snap.CostLines("2026-05-20")[0]; !strings.Contains(line0, "missing prior-prompt raw re-sent: 1.") {
+			t.Fatalf("CostLines[0] = %q, want missing prior-prompt raw re-sent: 1.", line0)
+		}
+	})
+
+	t.Run("changed batch boundary re-sends whole chunk cleanly", func(t *testing.T) {
+		const dayGamma = "2026-05-15"
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dayBase := time.Date(2026, 5, 15, 10, 0, 0, 0, time.UTC)
+		meta, _ := json.Marshal(map[string]any{"id": "synth-gamma", "source": "persona", "kind": "assistant", "name": "Synth Gamma Pottery", "mine": true})
+		eGamma := wire.KBEntry{Kind: "chats", ID: "synth-gamma", Name: "Synth Gamma Pottery", Updated: dayBase, Source: "persona", Extra: "assistant"}
+		dGamma := wire.KBDetail{Kind: "chats", ID: "synth-gamma", Meta: meta}
+		gammaMsgs := make([]wire.KBDayMessage, 12)
+		for i := 0; i < 12; i++ {
+			n := i + 1
+			if n%2 == 1 {
+				gammaMsgs[i] = wire.KBDayMessage{N: n, Text: fmt.Sprintf("14:%02d 我: 陶艺步骤 %d 保持匀速拉坯。", i, n)}
+			} else {
+				gammaMsgs[i] = wire.KBDayMessage{N: n, Text: fmt.Sprintf("14:%02d 助手: 收到陶艺步骤 %d。", i, n)}
+			}
+		}
+		kb := &synthBackfillKB{
+			day:     dayGamma,
+			entries: []wire.KBEntry{eGamma},
+			details: map[string]wire.KBDetail{"chats/synth-gamma": dGamma},
+			days:    map[string]wire.KBDayResult{"synth-gamma@" + dayGamma: {Day: dayGamma, Messages: gammaMsgs}},
+		}
+		// Seed daily/20 Done records under misaligned historical batch boundaries (1..5 and 6..12),
+		// which do not match any node in the binary split tree of 1..12 ({1..6, 7..12}, {1..3, 4..6, ...}).
+		for _, rng := range [][2]int{{1, 5}, {6, 12}} {
+			u := &Unit{Ref: "chats/synth-gamma", Entity: "chats", Day: dayGamma, Meta: kbsrc.Meta{ID: "synth-gamma", Kind: "assistant", Name: "synth-gamma"}}
+			d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{}, Tier: triage.TierOwn}
+			var shown []int
+			for _, m := range gammaMsgs {
+				u.Lines = append(u.Lines, voice.Relabel(norm.Parse(m.N, m.Text)))
+				if m.N >= rng[0] && m.N <= rng[1] {
+					d.Shown[m.N] = true
+					shown = append(shown, m.N)
+				}
+			}
+			sig := dailyLineSignature(u, d, nil, dailyKind(u))
+			key := hash("daily", u.Ref, dayGamma, sig, "daily/20", "zh-Hans")[:20]
+			rawPath, rerr := st.PutRaw(key, []byte(`{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`))
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			st.PutDone(&store.Done{
+				Key: key, Step: "daily", Chat: u.Ref, Day: dayGamma, At: "2026-05-16T03:30:00Z",
+				Raw: rawPath, Shown: shown, Prompt: "daily/20", Ruleset: schema.Ruleset, Part: fmt.Sprintf("%d-%d", rng[0], rng[1]), Tier: triage.TierOwn,
+			})
+		}
+		if err := st.Save(); err != nil {
+			t.Fatal(err)
+		}
+		cfg := Defaults()
+		cfg.Mode = "shadow"
+		cfg.Language = "zh-Hans"
+		cfg.AdmitAllBelowTokens = 0
+		cfg.Graph = false
+		var mu sync.Mutex
+		var calls [][]int
+		c := &Curator{
+			Src: kb,
+			Model: model.Hub{
+				Route: cfg.Route(),
+				TestCall: func(_ context.Context, params, out any) error {
+					b, _ := json.Marshal(params)
+					var p struct {
+						Label    string `json:"label"`
+						Messages []struct {
+							Content string `json:"content"`
+						} `json:"messages"`
+						Models []string `json:"models"`
+					}
+					_ = json.Unmarshal(b, &p)
+					if p.Label == "daily" && len(p.Messages) > 0 {
+						var in schema.DailyInput
+						_ = json.Unmarshal([]byte(p.Messages[0].Content), &in)
+						ns := make([]int, len(in.Lines))
+						for i, l := range in.Lines {
+							ns[i] = l.N
+						}
+						mu.Lock()
+						calls = append(calls, ns)
+						mu.Unlock()
+					}
+					cand := "claude-sonnet-5-5"
+					if len(p.Models) > 0 {
+						cand = p.Models[0]
+					}
+					res := struct {
+						wire.ModelCompleteResult
+						Candidate string `json:"candidate,omitempty"`
+					}{
+						ModelCompleteResult: wire.ModelCompleteResult{
+							Text: `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`, Model: cand, StopReason: "end_turn",
+						},
+						Candidate: cand,
+					}
+					rb, _ := json.Marshal(res)
+					return json.Unmarshal(rb, out)
+				},
+			},
+			St:      st,
+			Cfg:     cfg,
+			Loc:     time.UTC,
+			Now:     func() time.Time { return time.Date(2026, 5, 20, 5, 0, 0, 0, time.UTC) },
+			Workers: 4,
+		}
+		if _, err := c.QueueRerun(dayGamma, dayGamma, "2026-05-20", true); err != nil {
+			t.Fatal(err)
+		}
+		run, err := c.RunDaily(context.Background(), dayGamma, false)
+		if err != nil {
+			t.Fatalf("RunDaily gamma: %v", err)
+		}
+		mu.Lock()
+		gotCalls := slices.Clone(calls)
+		mu.Unlock()
+		wantLines := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+		if len(gotCalls) != 1 || !slices.Equal(gotCalls[0], wantLines) {
+			t.Fatalf("misaligned batch calls = %v, want single whole-chunk call %v", gotCalls, wantLines)
+		}
+		if run.Counts["digested"] != 1 || run.Counts["digest_replayed"] != 0 {
+			t.Fatalf("misaligned batch counts = %v, want digested=1 replayed=0", run.Counts)
 		}
 	})
 }

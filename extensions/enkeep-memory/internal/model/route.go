@@ -48,7 +48,8 @@ type Route struct {
 // An in-flight call snapshots its *Route once at entry and stays unaffected by concurrent updates;
 // the next call reads the new *Route immediately.
 type RouteRef struct {
-	p atomic.Pointer[Route]
+	p   atomic.Pointer[Route]
+	gen atomic.Uint64
 }
 
 // NewRouteRef creates a RouteRef initialized with rt (which may be nil).
@@ -66,12 +67,21 @@ func (r *RouteRef) Get() *Route {
 	return r.p.Load()
 }
 
-// Set atomically replaces the active *Route (nil switches back to legacy purpose routing).
+// Gen returns the monotonic generation incremented on each Set call (0 before the first Set or when r is nil).
+func (r *RouteRef) Gen() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.gen.Load()
+}
+
+// Set atomically replaces the active *Route (nil switches back to legacy purpose routing) and advances Gen.
 func (r *RouteRef) Set(rt *Route) {
 	if r == nil {
 		return
 	}
 	r.p.Store(rt)
+	r.gen.Add(1)
 }
 
 // legacyRetry is how long the route keeps sending calls the old way after a hub turned "models" down: a hub upgrade
@@ -579,6 +589,7 @@ type DayCost struct {
 	Rerun            Cost           `json:"rerun"`
 	Refusals         map[string]int `json:"refusals,omitempty"`          // step -> unanswered calls where a candidate refused
 	RefusedFallbacks map[string]int `json:"refused_fallbacks,omitempty"` // step -> calls where a candidate refused and a fallback answered
+	MissingPriorRaw  int            `json:"missing_prior_raw,omitempty"` // forced-rerun prior-prompt chunks re-sent because raw answer was missing
 }
 
 // Cost is calls and tokens: per model the calls it answered with their input and output tokens; FellBack the calls
@@ -827,6 +838,43 @@ func appendCall(path string, c Call) {
 	_, _ = f.Write(append(b, '\n'))
 }
 
+// RecordMissingPriorRaw increments the day's missing_prior_raw counter and persists model-routes.json.
+func (s *Stats) RecordMissingPriorRaw(now time.Time, n int) {
+	if s == nil || n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	loc := s.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	day := now.In(loc).Format("2006-01-02")
+	if s.c.Days == nil {
+		s.c.Days = map[string]*DayCost{}
+	}
+	if s.c.CostSince == "" {
+		s.c.CostSince = day
+	}
+	d := s.c.Days[day]
+	if d == nil {
+		d = &DayCost{}
+		s.c.Days[day] = d
+	}
+	d.MissingPriorRaw += n
+	if len(s.c.Days) > costDays {
+		keys := make([]string, 0, len(s.c.Days))
+		for k := range s.c.Days {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys[:len(keys)-costDays] {
+			delete(s.c.Days, k)
+		}
+	}
+	s.save()
+}
+
 // Snapshot is a copy of the counts, safe to read while calls go on.
 func (s *Stats) Snapshot() Counts {
 	s.mu.Lock()
@@ -848,8 +896,12 @@ func (s Counts) CostLines(day string) []string {
 	if since == "" {
 		since = day
 	}
+	line0 := fmt.Sprintf("Cost %s: %s; of which reruns: %s.", day, d.All.Line(), d.Rerun.Line())
+	if d.MissingPriorRaw > 0 {
+		line0 = fmt.Sprintf("Cost %s: %s; of which reruns: %s; missing prior-prompt raw re-sent: %d.", day, d.All.Line(), d.Rerun.Line(), d.MissingPriorRaw)
+	}
 	return []string{
-		fmt.Sprintf("Cost %s: %s; of which reruns: %s.", day, d.All.Line(), d.Rerun.Line()),
+		line0,
 		fmt.Sprintf("Cost since %s: %s.", since, s.Total.Line()),
 		fmt.Sprintf("Reruns since %s: %s.", since, s.Rerun.Line()),
 	}

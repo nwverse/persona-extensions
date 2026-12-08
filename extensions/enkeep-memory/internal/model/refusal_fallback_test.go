@@ -253,6 +253,28 @@ func TestRoutePassthroughRefusalContinuesChain(t *testing.T) {
 		}
 	})
 
+	t.Run("empty fallback: primary refused then short not_offered returns ErrRefused", func(t *testing.T) {
+		for _, mode := range []string{"hub_refused", "passthrough"} {
+			rt := &Route{
+				Primary: []string{"synth-p1"},
+				Short:   "synth-missing",
+				Stats:   OpenStats(t.TempDir(), time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)),
+			}
+			firstAns := fails(wire.ModelErrorCodeModelRefused, "declined")
+			if mode == "passthrough" {
+				firstAns = passthrough("synth-p1")
+			}
+			f := &fakeHub{answers: answers{"synth-p1": firstAns}}
+			_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), shortReq)
+			if !errors.Is(err, ErrRefused) || errors.Is(err, ErrUnavailable) {
+				t.Fatalf("%s: err = %v, want ErrRefused (not ErrUnavailable)", mode, err)
+			}
+			if got := RefusedModels(err); !slices.Equal(got, []string{"synth-p1", "synth-missing"}) {
+				t.Fatalf("%s: RefusedModels = %v, want [synth-p1 synth-missing]", mode, got)
+			}
+		}
+	})
+
 	t.Run("candidates off or custom list stops in one call", func(t *testing.T) {
 		for _, mode := range []string{"off", "custom"} {
 			rt := &Route{Short: "synth-a", Fallback: []string{"synth-b"}}
@@ -270,8 +292,9 @@ func TestRoutePassthroughRefusalContinuesChain(t *testing.T) {
 	})
 }
 
-// TestStatsDayRefusalsPersistAndOmitWhenZero verifies Requirement E: per-day per-step refusal counts
-// are persisted to model-routes.json, survive reload, and are omitted when zero.
+// TestStatsDayRefusalsPersistAndOmitWhenZero verifies that per-day per-step refusal counts and
+// missing-raw re-send counts are persisted to model-routes.json, survive reload, appear in CostLines
+// when non-zero, and are omitted when zero.
 func TestStatsDayRefusalsPersistAndOmitWhenZero(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
@@ -284,8 +307,11 @@ func TestStatsDayRefusalsPersistAndOmitWhenZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), `"refusals"`) || strings.Contains(string(raw), `"refused_fallbacks"`) {
-		t.Fatalf("zero-refusal stats should omit refusal keys:\n%s", string(raw))
+	if strings.Contains(string(raw), `"refusals"`) || strings.Contains(string(raw), `"refused_fallbacks"`) || strings.Contains(string(raw), `"missing_prior_raw"`) {
+		t.Fatalf("zero-refusal stats should omit refusal/missing_prior_raw keys:\n%s", string(raw))
+	}
+	if strings.Contains(rt.Stats.Snapshot().CostLines("2026-12-04")[0], "missing prior-prompt raw") {
+		t.Fatalf("zero missing_prior_raw should not appear in CostLines")
 	}
 
 	fRef := &fakeHub{answers: answers{"synth-short": fails(wire.ModelErrorCodeModelRefused, "declined")}}
@@ -294,20 +320,27 @@ func TestStatsDayRefusalsPersistAndOmitWhenZero(t *testing.T) {
 			t.Fatalf("%s: err=%v", step, err)
 		}
 	}
+	(Hub{Route: rt}).RecordMissingPriorRaw(2)
 	reloaded := OpenStats(dir, now).Snapshot()
 	dc := reloaded.Days["2026-12-04"]
-	if dc == nil || dc.Refusals["signals_correct"] != 2 || dc.Refusals["daily"] != 1 {
-		t.Fatalf("reloaded day refusals = %+v", dc)
+	if dc == nil || dc.Refusals["signals_correct"] != 2 || dc.Refusals["daily"] != 1 || dc.MissingPriorRaw != 2 {
+		t.Fatalf("reloaded day stats = %+v", dc)
+	}
+	if line0 := reloaded.CostLines("2026-12-04")[0]; !strings.Contains(line0, "missing prior-prompt raw re-sent: 2.") {
+		t.Fatalf("CostLines[0] = %q, want missing prior-prompt raw re-sent: 2", line0)
 	}
 }
 
-// TestRouteRefInFlightIsolationAndConcurrentSwap verifies Requirement B at the model layer:
-// swapping RouteRef mid-call does not affect an in-flight call, takes effect on the next call,
-// and is race-free under concurrent callers.
+// TestRouteRefInFlightIsolationAndConcurrentSwap verifies that swapping RouteRef mid-call does not
+// affect an in-flight call, advances Gen monotonically, takes effect on the next call, and is
+// race-free under concurrent callers.
 func TestRouteRefInFlightIsolationAndConcurrentSwap(t *testing.T) {
 	v1 := &Route{Short: "synth-v1"}
 	v2 := &Route{Short: "synth-v2", Fallback: []string{"synth-fb"}}
 	ref := NewRouteRef(v1)
+	if ref.Gen() != 0 {
+		t.Fatalf("initial Gen = %d, want 0", ref.Gen())
+	}
 
 	inV1 := make(chan struct{})
 	releaseV1 := make(chan struct{})
@@ -352,6 +385,9 @@ func TestRouteRefInFlightIsolationAndConcurrentSwap(t *testing.T) {
 
 	<-inV1
 	ref.Set(v2)
+	if ref.Gen() != 1 {
+		t.Fatalf("Gen after Set = %d, want 1", ref.Gen())
+	}
 
 	nextResp, err := hub.Complete(context.Background(), Request{Step: "after-swap", User: "synth"})
 	if err != nil || nextResp.Model != "synth-v2" {
@@ -475,4 +511,3 @@ func TestResolveSplitMatchesSplitOnRefusalTree(t *testing.T) {
 		t.Fatalf("partial split leaves = %v, want %v", got, want)
 	}
 }
-

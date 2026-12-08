@@ -310,6 +310,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		// (including from earlier prompt versions) and send only never-answered leaves to the model.
 		for _, p := range dailyParts(u, d) {
 			for _, wp := range c.dailyForcedPlan(u, p.d, p.part, known, priorDone) {
+				if wp.missingPriorRaw {
+					run.Counts["digest_prior_raw_missing"]++
+				}
 				err = c.batch("daily", u, wp.d, wp.part, wp.depth, run, func(d triage.Decision, part string) error {
 					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, forcedLedger, wp.matchedKey)
 				})
@@ -375,6 +378,15 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	if m != nil && !dry {
 		c.clearPause()
+	}
+	if n := run.Counts["digest_prior_raw_missing"]; n > 0 {
+		run.Notes = append(run.Notes, fmt.Sprintf("强制重跑有 %d 个旧提示词块缺失原始答复，已按未读重新送模型", n))
+		c.logf("daily %s forced rerun: %d prior-prompt part(s) missing raw answer, re-sent to model", day, n)
+		if !dry {
+			if rec, ok := c.Model.(interface{ RecordMissingPriorRaw(int) }); ok {
+				rec.RecordMissingPriorRaw(n)
+			}
+		}
 	}
 	// Release digest-only sidecars (Items + Done) and the key-only forced-rerun index immediately
 	// after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation (PR-X1b).
@@ -828,16 +840,18 @@ func (c *Curator) dailyDoneKey(u *Unit, d triage.Decision, k *known) string {
 // forcedDayDone indexes only the stored daily Done keys and prior prompt versions for one forced-rerun day
 // (never raw answer bodies or full Done structs) so heap stays minimal and is freed after Stage 2.
 type forcedDayDone struct {
-	prompts      []string        // distinct prior daily prompt versions found on day, newest first
-	keys         map[string]bool // Done.Key set for day's daily records across all prompts
-	ledgerDigest string          // pre-Stage-2 ledger digest snapshot shared by prefetch and sequential pass
+	prompts        []string        // distinct prior daily prompt versions found on day, newest first
+	keys           map[string]bool // Done.Key set for day's daily records whose raw answer file is present
+	missingRawKeys map[string]bool // Done.Key set for day's prior-prompt daily records whose raw file is missing
+	ledgerDigest   string          // pre-Stage-2 ledger digest snapshot shared by prefetch and sequential pass
 }
 
 type dailyWorkPart struct {
-	d          triage.Decision
-	part       string
-	depth      int
-	matchedKey string // non-empty when an existing Done key (current or prior prompt) matches this part
+	d               triage.Decision
+	part            string
+	depth           int
+	matchedKey      string // non-empty when an existing Done key (current or prior prompt, with raw present) matches this part
+	missingPriorRaw bool   // true when a prior-prompt Done key existed for this part but its raw answer file was missing
 }
 
 func dailyPromptVersion(prompt string) int {
@@ -848,17 +862,38 @@ func dailyPromptVersion(prompt string) int {
 	return n
 }
 
+func (c *Curator) hasRawFile(name string) bool {
+	if name == "" || c == nil || c.St == nil || c.St.Dir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(c.St.Dir, "raw", filepath.Base(name)))
+	return err == nil
+}
+
 // buildForcedDayDone scans the store's Done set once for day, recording only key strings and distinct
-// prior prompt versions for Step=="daily". Used exclusively when day is in State.ForceReruns.
+// prior prompt versions for Step=="daily". Done records whose raw answer file is missing on disk are
+// excluded from keys (and recorded in missingRawKeys when from a prior prompt) so forced reruns re-send
+// them to the model instead of silently skipping. Used exclusively when day is in State.ForceReruns.
 func (c *Curator) buildForcedDayDone(day string) (*forcedDayDone, error) {
-	fd := &forcedDayDone{keys: map[string]bool{}, ledgerDigest: c.ledgerDigest()}
+	fd := &forcedDayDone{
+		keys:           map[string]bool{},
+		missingRawKeys: map[string]bool{},
+		ledgerDigest:   c.ledgerDigest(),
+	}
 	promptSet := map[string]bool{}
 	err := c.St.RangeDone(func(d *store.Done) error {
 		if d == nil || d.Step != "daily" || d.Day != day || d.Key == "" {
 			return nil
 		}
-		fd.keys[d.Key] = true
+		if c.hasRawFile(d.Raw) {
+			fd.keys[d.Key] = true
+			if d.Prompt != "" && d.Prompt != schema.DailyPrompt {
+				promptSet[d.Prompt] = true
+			}
+			return nil
+		}
 		if d.Prompt != "" && d.Prompt != schema.DailyPrompt {
+			fd.missingRawKeys[d.Key] = true
 			promptSet[d.Prompt] = true
 		}
 		return nil
@@ -880,10 +915,12 @@ func (c *Curator) buildForcedDayDone(day string) (*forcedDayDone, error) {
 }
 
 // dailyForcedPlan resolves one dailyParts chunk against a forced-rerun day's key-only Done index using
-// the exact binary split tree shared with SplitOnRefusal (model.ResolveSplit). When prior is nil (normal
-// daily runs, non-forced reruns, rerun_range) it returns the single chunk unchanged.
+// the exact binary split tree shared with SplitOnRefusal (model.ResolveSplit). It resolves coverage under
+// schema.DailyPrompt across the whole split tree first, then resolves any still-unmatched subtrees against
+// prior prompts (newest first). When prior is nil (normal daily runs, non-forced reruns, rerun_range) it
+// returns the single chunk unchanged.
 func (c *Curator) dailyForcedPlan(u *Unit, d triage.Decision, part string, k *known, prior *forcedDayDone) []dailyWorkPart {
-	if prior == nil || len(prior.keys) == 0 {
+	if prior == nil || (len(prior.keys) == 0 && len(prior.missingRawKeys) == 0) {
 		return []dailyWorkPart{{d: d, part: part}}
 	}
 	lines := shownLines(d)
@@ -901,7 +938,7 @@ func (c *Curator) dailyForcedPlan(u *Unit, d triage.Decision, part string, k *kn
 			ordered = append(ordered, orderedSig{n: l.N, s: sb.String()})
 		}
 	}
-	matchFor := func(ns []int) (string, bool) {
+	sigFor := func(ns []int) string {
 		var sig strings.Builder
 		if len(ns) > 0 {
 			lo, hi := ns[0], ns[len(ns)-1]
@@ -911,39 +948,70 @@ func (c *Curator) dailyForcedPlan(u *Unit, d triage.Decision, part string, k *kn
 				}
 			}
 		}
-		s := sig.String()
-		if curKey := hash("daily", u.Ref, u.Day, s, schema.DailyPrompt, lang)[:20]; prior.keys[curKey] {
-			return curKey, true
-		}
-		for _, p := range prior.prompts {
-			if oldKey := hash("daily", u.Ref, u.Day, s, p, lang)[:20]; prior.keys[oldKey] {
-				return oldKey, true
+		return sig.String()
+	}
+	matchPrompt := func(ns []int, prompt string) (string, bool) {
+		key := hash("daily", u.Ref, u.Day, sigFor(ns), prompt, lang)[:20]
+		return key, prior.keys[key]
+	}
+	type plannedLeaf struct {
+		items      []int
+		depth      int
+		matchedKey string
+	}
+	work := []plannedLeaf{{items: lines, depth: 0}}
+	searchPrompts := make([]string, 0, 1+len(prior.prompts))
+	searchPrompts = append(searchPrompts, schema.DailyPrompt)
+	searchPrompts = append(searchPrompts, prior.prompts...)
+	for _, prompt := range searchPrompts {
+		next := make([]plannedLeaf, 0, len(work))
+		for _, w := range work {
+			if w.matchedKey != "" {
+				next = append(next, w)
+				continue
+			}
+			remDepth := maxRefusalDepth - w.depth
+			if remDepth <= 0 {
+				remDepth = -1
+			}
+			sub := model.ResolveSplit(w.items, model.SplitPolicy{MinBatch: minRefusedBatch, MaxDepth: remDepth}, func(ns []int) bool {
+				_, ok := matchPrompt(ns, prompt)
+				return ok
+			})
+			for _, lf := range sub {
+				mk := ""
+				if lf.Matched {
+					mk, _ = matchPrompt(lf.Items, prompt)
+				}
+				next = append(next, plannedLeaf{items: lf.Items, depth: w.depth + lf.Depth, matchedKey: mk})
 			}
 		}
-		return "", false
+		work = next
 	}
-	leaves := model.ResolveSplit(lines, model.SplitPolicy{MinBatch: minRefusedBatch, MaxDepth: maxRefusalDepth}, func(ns []int) bool {
-		_, ok := matchFor(ns)
-		return ok
-	})
-	out := make([]dailyWorkPart, 0, len(leaves))
-	for _, leaf := range leaves {
+	out := make([]dailyWorkPart, 0, len(work))
+	for _, w := range work {
 		pd := d
 		p := part
-		if leaf.Depth > 0 {
-			pd.Shown = make(map[int]bool, len(leaf.Items))
-			for _, n := range leaf.Items {
+		if w.depth > 0 {
+			pd.Shown = make(map[int]bool, len(w.items))
+			for _, n := range w.items {
 				pd.Shown[n] = true
 			}
-			if len(leaf.Items) > 0 {
-				p = fmt.Sprintf("%d-%d", leaf.Items[0], leaf.Items[len(leaf.Items)-1])
+			if len(w.items) > 0 {
+				p = fmt.Sprintf("%d-%d", w.items[0], w.items[len(w.items)-1])
 			}
 		}
-		mk := ""
-		if leaf.Matched {
-			mk, _ = matchFor(leaf.Items)
+		missingPrior := false
+		if w.matchedKey == "" && len(prior.missingRawKeys) > 0 {
+			s := sigFor(w.items)
+			for _, prompt := range prior.prompts {
+				if prior.missingRawKeys[hash("daily", u.Ref, u.Day, s, prompt, lang)[:20]] {
+					missingPrior = true
+					break
+				}
+			}
 		}
-		out = append(out, dailyWorkPart{d: pd, part: p, depth: leaf.Depth, matchedKey: mk})
+		out = append(out, dailyWorkPart{d: pd, part: p, depth: w.depth, matchedKey: w.matchedKey, missingPriorRaw: missingPrior})
 	}
 	return out
 }
@@ -1013,11 +1081,10 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 			if c.replayForcedWithTrack(b, u, d, owner, k, cached, run, recTrack) {
 				return nil
 			}
+			// Raw answer disappeared after index scan: treat as unmatched and fall through to the model.
 			if cached != nil && cached.Prompt != "" && cached.Prompt != schema.DailyPrompt {
-				run.Counts["digest_unchanged_prior_prompt"]++
+				run.Counts["digest_prior_raw_missing"]++
 			}
-			run.Counts["digest_unchanged"]++
-			return nil
 		}
 	}
 	req, key := c.digestRequestWithLexiconAndLedger(b, u, d, owner, k, sharedLexicon, sharedLedger)
@@ -1029,8 +1096,10 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 		if c.replayForcedWithTrack(b, u, d, owner, k, cached, run, recTrack) {
 			return nil
 		}
-		run.Counts["digest_unchanged"]++
-		return nil
+		if !slices.Contains(c.St.S.ForceReruns, u.Day) {
+			run.Counts["digest_unchanged"]++
+			return nil
+		}
 	}
 	resp, err := m.Complete(ctx, req)
 	if err != nil {

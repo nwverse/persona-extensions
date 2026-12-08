@@ -108,8 +108,8 @@ type Hub struct {
 	// Limit is the turn every call waits for (limit.go); nil: the process's shared limiter for calls to the hub, none
 	// for a test's own call.
 	Limit *Limiter
-	// Call overrides H.Call("model.complete", ...) for offline tests; nil uses H.Call.
-	Call func(ctx context.Context, params, out any) error
+	// TestCall overrides H.Call("model.complete", ...) for cross-package offline tests only; production code must leave it nil.
+	TestCall func(ctx context.Context, params, out any) error
 	// call makes one model.complete and decodes its result into out (tests replace it); nil: H.Call.
 	call func(ctx context.Context, params, out any) error
 	// now and sleep are the clock and the wait (tests replace them); nil: time.Now, a timer that ends with ctx.
@@ -140,8 +140,8 @@ func timeout(r Request) int {
 }
 
 func (h Hub) do(ctx context.Context, params, out any) error {
-	if h.Call != nil {
-		return h.Call(ctx, params, out)
+	if h.TestCall != nil {
+		return h.TestCall(ctx, params, out)
 	}
 	if h.call != nil {
 		return h.call(ctx, params, out)
@@ -153,6 +153,17 @@ func (h Hub) do(ctx context.Context, params, out any) error {
 // within PauseBudget (pause.go); past it the error is a *PausedError.
 func (h Hub) Complete(ctx context.Context, r Request) (Response, error) {
 	return h.waitHeld(ctx, r, h.once)
+}
+
+// RecordMissingPriorRaw records n forced-rerun prior-prompt chunks whose raw answer was missing on disk
+// and had to be re-sent to the model, so the count appears in model-routes.json and CostLines.
+func (h Hub) RecordMissingPriorRaw(n int) {
+	if n <= 0 {
+		return
+	}
+	if rt := h.activeRoute(); rt != nil && rt.Stats != nil {
+		rt.Stats.RecordMissingPriorRaw(rt.now(), n)
+	}
 }
 
 func (h Hub) activeRoute() *Route {
@@ -190,7 +201,7 @@ func (h Hub) limiter() *Limiter {
 	if h.Limit != nil {
 		return h.Limit
 	}
-	if h.call == nil && h.Call == nil {
+	if h.call == nil && h.TestCall == nil {
 		return shared
 	}
 	return nil

@@ -1176,7 +1176,7 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 			}
 			if err == nil {
 				a.c.St.Lock()
-				replayedPrior := run != nil && (run.Counts["digest_replayed_prior_prompt"] > 0 || run.Counts["digest_unchanged_prior_prompt"] > 0)
+				replayedPrior := run != nil && run.Counts["digest_replayed_prior_prompt"] > 0
 				if !replayedPrior {
 					if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
 						a.c.St.S.Reruns = append(a.c.St.S.Reruns, key)
@@ -1252,6 +1252,14 @@ func (a *app) currentRoute() *model.Route {
 		return a.routeRef.Get()
 	}
 	return a.route
+}
+
+// currentRouteGen returns the monotonic generation of routeRef for cache invalidation (e.g. History Lane).
+func (a *app) currentRouteGen() uint64 {
+	if a == nil || a.routeRef == nil {
+		return 0
+	}
+	return a.routeRef.Gen()
 }
 
 func (a *app) buildRoute(cfg curate.Config, dir string, loc *time.Location) *model.Route {

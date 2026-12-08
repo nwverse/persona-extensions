@@ -70,6 +70,12 @@ func corrID(m msg) string {
 	return "c-" + hash(m.Session, fmt.Sprint(m.Seq), m.At.UTC().Format(time.RFC3339), m.Text)[:10]
 }
 
+// refusedKey identifies a refused correction candidate using only metadata (session, seq, timestamp)
+// with zero bytes derived from m.Text, so the persisted refused key cannot be dictionary-inverted.
+func refusedKey(m msg) string {
+	return "r-" + hash(m.Session, fmt.Sprint(m.Seq), m.At.UTC().Format(time.RFC3339))[:10]
+}
+
 func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	msgs := g.userMsgs()
 	res.UserMsgs = len(msgs)
@@ -88,12 +94,13 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	var cand []msg
 	for _, m := range msgs {
 		id := corrID(m)
+		rk := refusedKey(m)
 		if i, ok := kept[id]; ok {
 			l.found = append(l.found, l.st.Corrections[i])
-			l.clearRefused(id)
+			l.clearRefused(rk)
 			continue
 		}
-		if l.isRefusedPending(id) || match(entry.SigCorrection, m.Text, l.sd.Words) != "" || shortReply(m) {
+		if l.isRefusedPending(rk) || match(entry.SigCorrection, m.Text, l.sd.Words) != "" || shortReply(m) {
 			cand = append(cand, m)
 		}
 	}
@@ -106,15 +113,24 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	for i := 0; i < len(cand); i += judgeBatch {
 		batches = append(batches, cand[i:min(i+judgeBatch, len(cand))])
 	}
-	// With Workers > 1 the initial batches are judged at once (each sees the open issues as the day began); kept in order.
+	// With Workers > 1 the initial batches are judged at once against a single pre-pass snapshot of open
+	// issues; any split sub-batches reuse that same snapshot so parallel batches see a consistent view.
 	answers := make([][]verdict, len(batches))
 	errs := make([]error, len(batches))
+	var parallelIssues []openIssue
 	if l.o.Workers > 1 {
-		parallel(ctx, l.o.Workers, len(batches), func(i int) { answers[i], errs[i] = l.judge(ctx, cat, batches[i]) })
+		parallelIssues = l.openIssuesSnapshot()
+		parallel(ctx, l.o.Workers, len(batches), func(i int) {
+			answers[i], errs[i] = l.judgeWithIssues(ctx, cat, parallelIssues, batches[i])
+		})
 	}
 	for bi, batch := range batches {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		issues := parallelIssues
+		if l.o.Workers <= 1 {
+			issues = l.openIssuesSnapshot()
 		}
 		first := true
 		err := model.SplitOnRefusal(batch, model.SplitPolicy{MinBatch: 1}, func(sub []msg) error {
@@ -128,13 +144,13 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				verdicts, jerr = l.judge(ctx, cat, sub)
+				verdicts, jerr = l.judgeWithIssues(ctx, cat, issues, sub)
 			}
 			if jerr != nil {
 				return jerr
 			}
 			for _, m := range sub {
-				l.clearRefused(corrID(m))
+				l.clearRefused(refusedKey(m))
 			}
 			for _, v := range verdicts {
 				if v.I < 0 || v.I >= len(sub) || !v.Correction {
@@ -197,11 +213,11 @@ func (l *ledger) recordRefused(m msg, err error, now string) {
 	if l.sd.Refused == nil {
 		l.sd.Refused = map[string]*RefusedCandidate{}
 	}
-	id := corrID(m)
+	rk := refusedKey(m)
 	models := model.RefusedModels(err)
 	reason := cut(verify.Redact(model.RefusalReason(err)), 160)
-	l.sd.Refused[id] = &RefusedCandidate{
-		ID:         id,
+	l.sd.Refused[rk] = &RefusedCandidate{
+		ID:         rk,
 		Day:        l.day,
 		Session:    m.Session,
 		Seq:        m.Seq,
@@ -211,7 +227,7 @@ func (l *ledger) recordRefused(m msg, err error, now string) {
 		RecordedAt: now,
 	}
 	l.o.logf("signals: correction judge refused single candidate %s (%s seq %d, models=%v): %s",
-		id, m.Session, m.Seq, models, reason)
+		rk, m.Session, m.Seq, models, reason)
 }
 
 func (l *ledger) refusalRecord(sub []msg, outcome model.SplitOutcome, err error) store.Refusal {
@@ -428,32 +444,45 @@ type verdict struct {
 	Sensitive  string `json:"sensitive"`
 }
 
+type openIssue struct {
+	Key  string `json:"key"`
+	Text string `json:"text"`
+}
+
+func (l *ledger) openIssuesSnapshot() []openIssue {
+	if l.sd == nil || len(l.sd.Issues) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(l.sd.Issues))
+	for k := range l.sd.Issues {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]openIssue, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, openIssue{Key: k, Text: l.sd.Issues[k].Text})
+	}
+	return out
+}
+
 func (l *ledger) judge(ctx context.Context, cat []catItem, batch []msg) ([]verdict, error) {
+	return l.judgeWithIssues(ctx, cat, l.openIssuesSnapshot(), batch)
+}
+
+func (l *ledger) judgeWithIssues(ctx context.Context, cat []catItem, issues []openIssue, batch []msg) ([]verdict, error) {
 	type inMsg struct {
 		I      int    `json:"i"`
 		Source string `json:"source"`
 		Prior  string `json:"prior"`
 		Text   string `json:"text"`
 	}
-	type issue struct {
-		Key  string `json:"key"`
-		Text string `json:"text"`
-	}
 	in := struct {
-		Language   string    `json:"language"`
-		UserWord   string    `json:"user_word"`
-		Catalogue  []catItem `json:"catalogue"`
-		OpenIssues []issue   `json:"open_issues"`
-		Messages   []inMsg   `json:"messages"`
-	}{Language: l.o.Lang, UserWord: norm.UserWord(l.o.Lang), Catalogue: cat}
-	keys := make([]string, 0, len(l.sd.Issues))
-	for k := range l.sd.Issues {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		in.OpenIssues = append(in.OpenIssues, issue{Key: k, Text: l.sd.Issues[k].Text})
-	}
+		Language   string      `json:"language"`
+		UserWord   string      `json:"user_word"`
+		Catalogue  []catItem   `json:"catalogue"`
+		OpenIssues []openIssue `json:"open_issues"`
+		Messages   []inMsg     `json:"messages"`
+	}{Language: l.o.Lang, UserWord: norm.UserWord(l.o.Lang), Catalogue: cat, OpenIssues: issues}
 	for i, m := range batch {
 		src := "chat"
 		if m.Card {

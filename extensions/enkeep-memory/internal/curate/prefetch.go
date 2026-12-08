@@ -74,8 +74,12 @@ func (c *Curator) prefetchWithLexiconAndPrior(ctx context.Context, day string, m
 	add := func(r model.Request, key string) {
 		// H1: point query through the byte-offset Done index; on a read error queue the
 		// call anyway — the sequential digest pass re-checks and reports the error.
-		if ok, err := c.St.DoneHas(key); err == nil && ok {
-			return
+		// On a forced rerun (prior != nil), dailyForcedPlan already filtered intact Done keys
+		// (including current prompt), so missing-raw Done records must still be prefetched.
+		if prior == nil {
+			if ok, err := c.St.DoneHas(key); err == nil && ok {
+				return
+			}
 		}
 		if rk := requestKey(r); !seen[rk] {
 			seen[rk] = true
@@ -99,10 +103,12 @@ func (c *Curator) prefetchWithLexiconAndPrior(ctx context.Context, day string, m
 					continue
 				}
 				// Cheap key first: already-done parts pay neither request construction nor JSON.
-				key := c.dailyDoneKey(u, wp.d, k)
-				if ok, err := c.St.DoneHas(key); err == nil && ok {
-					skippedDone++
-					continue
+				if prior == nil {
+					key := c.dailyDoneKey(u, wp.d, k)
+					if ok, err := c.St.DoneHas(key); err == nil && ok {
+						skippedDone++
+						continue
+					}
 				}
 				if sharedLexicon == nil && isRecordingUnit(u) {
 					lex := buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
