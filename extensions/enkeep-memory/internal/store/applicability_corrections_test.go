@@ -82,7 +82,7 @@ func seedFactCorrections(t *testing.T, dir string) ([]byte, []byte) {
 	t.Helper()
 	ev := settle.CorrectionEvent{
 		ID: "ct-synth-fact-1", At: "2026-12-05T08:00:00Z", Type: settle.CorrectionTombstone,
-		Slot: "self|career.level", ValueFP: settle.Fingerprint("self|career.level", "L1"),
+		Slot: "self|career.level", ValueFP: settle.Fingerprint("self|career.level", "synth-level-a"),
 		Ref: settle.CorrectionRef{Source: "S1", Ref: "chats/synth-fact-unit", Day: "2026-12-04", N: 2},
 		By:  settle.CorrectionByTool,
 	}
@@ -237,7 +237,7 @@ func TestApplicabilityFilesLeaveFactCorrectionsUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rec := settle.Record{ID: "e-synth-level", Slot: "self|career.level", Value: "L1",
+		rec := settle.Record{ID: "e-synth-level", Slot: "self|career.level", Value: "synth-level-a",
 			Evs: []entry.Evidence{{Source: "S1", Ref: "chats/synth-fact-unit", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}}}
 		b, err := json.Marshal(settle.Settle(settle.Input{Slot: "self|career.level", Records: []settle.Record{rec}, Corrections: events, AsOf: "2026-12-07"}))
 		if err != nil {

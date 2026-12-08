@@ -62,7 +62,7 @@ func buildApplicabilityImportFixture(t *testing.T) string {
 	}
 	if err := store.AppendCorrection(dir, settle.CorrectionEvent{
 		ID: "ct-synth-fact-1", At: "2026-12-05T08:00:00Z", Type: settle.CorrectionTombstone,
-		Slot: "self|career.level", ValueFP: settle.Fingerprint("self|career.level", "L1"),
+		Slot: "self|career.level", ValueFP: settle.Fingerprint("self|career.level", "synth-level-a"),
 		Ref: settle.CorrectionRef{Source: "S1", Ref: "chats/synth-fact-unit", Day: "2026-12-04", N: 2},
 		By:  settle.CorrectionByTool,
 	}); err != nil {
@@ -759,8 +759,8 @@ func TestApplicabilityImportLeavesShadowAndHistoryReadersUnchanged(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.S.Entries["synth-level-1"] = synthImportLevelEntry("synth-level-1", "L1", "chats/synth-fact-unit")
-	st.S.Entries["synth-level-2"] = synthImportLevelEntry("synth-level-2", "L2", "chats/synth-fact-unit-2")
+	st.S.Entries["synth-level-1"] = synthImportLevelEntry("synth-level-1", "synth-level-a", "chats/synth-fact-unit")
+	st.S.Entries["synth-level-2"] = synthImportLevelEntry("synth-level-2", "synth-level-b", "chats/synth-fact-unit-2")
 	if err := st.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -797,8 +797,8 @@ func TestApplicabilityImportLeavesShadowAndHistoryReadersUnchanged(t *testing.T)
 			population = append(population, st.S.Entries[id])
 		}
 		p := &history.UnitProjection{AsOf: "2026-12-07", Entries: []*entry.Entry{
-			synthImportLevelEntry("synth-hist-1", "L1", "chats/synth-fact-unit"),
-			synthImportLevelEntry("synth-hist-2", "L3", "chats/synth-hist-unit"),
+			synthImportLevelEntry("synth-hist-1", "synth-level-a", "chats/synth-fact-unit"),
+			synthImportLevelEntry("synth-hist-2", "synth-level-c", "chats/synth-hist-unit"),
 		}}
 		history.SettleUnitProjection(p, population, corrections, "2026-12-07", nil)
 		hist, _ = json.Marshal(p)
