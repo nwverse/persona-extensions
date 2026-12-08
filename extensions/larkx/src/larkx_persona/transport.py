@@ -38,7 +38,7 @@ def _text(p):
 def _option(c, p):
     target = p.get("target")
     if not isinstance(target, str) or not target or len(target) > 256 or target != target.strip() or any(ord(x) < 32 for x in target):
-        raise RpcError("An exact existing conversation id is required.", "invalid_params")
+        raise RpcError("An exact recipient or conversation id is required.", "invalid_params")
     if p.get("reply_to") or p.get("reply_in_thread"):
         raise RpcError("Quoted and thread replies are not supported by this transport.", "cannot_send")
     if not c._signed_in or not c._account_id:
@@ -46,12 +46,23 @@ def _option(c, p):
     # No create_chat, search, or cached-kind fallback: preflight must not create remote state or guess a destination.
     info = c.backend.outbound_chat(target)
     scope = info.get("scope")
+    dispatch = target
+    if scope == "unknown" and target.isdigit() and hasattr(c.backend, "outbound_user_dm"):
+        # A delegated recipient may be a user id. CheckP2PChatsExistByUser is
+        # read-only; never create a chat or infer one from message history.
+        dispatch = c.backend.outbound_user_dm(target)
+        if not dispatch or dispatch == target:
+            raise RpcError("No existing direct conversation could be verified for this recipient.", "cannot_send")
+        info = c.backend.outbound_chat(dispatch)
+        scope = info.get("scope")
     if scope not in ("owner_dm", "group"):
         raise RpcError("The destination could not be verified as an existing direct or group conversation.", "cannot_send")
-    binding = json.dumps([str(c._account_id), target, scope], separators=(",", ":"))
+    if dispatch != target and scope != "owner_dm":
+        raise RpcError("A user recipient resolves only to a verified direct conversation.", "cannot_send")
+    binding = json.dumps([str(c._account_id), target, dispatch, scope], separators=(",", ":"))
     return {"option_key": "owner:" + hashlib.sha256(binding.encode()).hexdigest(),
             "identity": "user", "label": "Feishu — your account", "chat_scope": scope,
-            "resolved_target": target, "resolved_name": info.get("name") or ""}
+            "resolved_target": dispatch, "resolved_name": info.get("name") or ""}
 
 
 def prepare(c, p):
@@ -65,7 +76,7 @@ def prepare(c, p):
         return {"supported": True, "options": [{"option_key": "owner:unavailable", "identity": "user",
                 "label": "Feishu — your account", "disabled": True, "chat_scope": "unknown",
                 "unavailable_reason": reason}]}
-    return {"supported": True, "options": [option], "canonical_target": p["target"]}
+    return {"supported": True, "options": [option], "canonical_target": option["resolved_target"]}
 
 
 def send(c, p):
@@ -80,7 +91,7 @@ def send(c, p):
     except Exception as e:
         return {"outcome": "refused" if isinstance(e, RpcError) else "unavailable",
                 "reason": str(e) if isinstance(e, RpcError) else "Could not verify the destination."}
-    if p.get("option_key") != option["option_key"] or p.get("resolved_target") != p["target"]:
+    if p.get("option_key") != option["option_key"] or p.get("resolved_target") != option["resolved_target"]:
         return {"outcome": "refused", "reason": "The approved sender or destination changed; prepare again."}
     fingerprint = hashlib.sha256(json.dumps([option["option_key"], text, mentions], sort_keys=True).encode()).hexdigest()
     # This namespace is separate from tool/channel sends. The existing SQLite claim survives process restarts.
@@ -94,7 +105,7 @@ def send(c, p):
             return {"outcome": "refused", "reason": "Request key was already used for another message."}
         return {"outcome": "already_delivered", "message_ref": saved["message_ref"]}
     try:
-        message = c.backend.send(p["target"], text, None, mentions=mentions)
+        message = c.backend.send(option["resolved_target"], text, None, mentions=mentions)
     except Exception as e:
         c._log("outbound send failed: %s" % type(e).__name__)
         message = None

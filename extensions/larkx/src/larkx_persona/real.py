@@ -1063,6 +1063,21 @@ class RealBackend:
             scope = "group"
         return {"scope": scope, "name": info.get("name") or ""}
 
+    def outbound_user_dm(self, user):
+        """Read-only lookup of the existing P2P chat for an exact user id.
+
+        CheckP2PChatsExistByUser must not create a chat. The caller verifies the
+        returned conversation independently through outbound_chat before use.
+        """
+        if not isinstance(user, str) or not user.isdigit() or int(user) <= 0:
+            return ""
+        resp = self._client.api("chats.CheckP2PChatsExistByUserRequest", {"chatterIds": [user]}) or {}
+        mapping = resp.get("chatterChatMap") or {}
+        if not isinstance(mapping, dict):
+            return ""
+        chat = str(mapping.get(user) or mapping.get(int(user)) or "")
+        return chat if chat.isdigit() and int(chat) > 0 else ""
+
     def is_thread_chat(self, chat):
         """Whether chat is a topic group, from LarkAgentX's per-chat cached mode (send asks the same)."""
         return bool(self._client.is_thread_chat(chat))

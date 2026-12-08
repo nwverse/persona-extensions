@@ -122,6 +122,43 @@ class TransportTest(unittest.TestCase):
             self.assertEqual(self.c.outbound_send(dict(req, mentions=mentions, text=text))["outcome"], "refused")
         self.assertEqual(self.backend.sent, [])
 
+    def test_user_recipient_resolves_to_existing_dm_without_creating_chat(self):
+        self.backend.outbound_chat.side_effect = lambda chat: {"scope": "unknown"} if chat == "6941" else {"scope": "owner_dm", "name": "Other account"}
+        self.backend.outbound_user_dm = mock.Mock(return_value="7300")
+        self.p["target"] = "6941"
+        prep = self.c.outbound_prepare(self.p)
+        opt = prep["options"][0]
+        self.assertEqual(prep["canonical_target"], "7300")
+        self.assertEqual((opt["resolved_target"], opt["chat_scope"]), ("7300", "owner_dm"))
+        self.backend.outbound_user_dm.assert_called_once_with("6941")
+        self.backend.create_chat.assert_not_called()
+        req = dict(self.p, option_key=opt["option_key"], resolved_target="7300", request_key="user-dm")
+        self.assertEqual(self.c.outbound_send(req)["outcome"], "sent")
+        self.assertEqual(self.backend.sent_calls[0]["chat"], "7300")
+
+    def test_user_recipient_without_dm_or_with_changed_mapping_never_sends(self):
+        self.backend.outbound_chat.side_effect = lambda chat: {"scope": "unknown"} if chat == "6941" else {"scope": "owner_dm"}
+        self.backend.outbound_user_dm = mock.Mock(return_value="")
+        self.p["target"] = "6941"
+        self.assertTrue(self.c.outbound_prepare(self.p)["options"][0]["disabled"])
+        self.backend.create_chat.assert_not_called()
+        self.backend.outbound_user_dm.return_value = "7300"
+        opt = self.c.outbound_prepare(self.p)["options"][0]
+        req = dict(self.p, option_key=opt["option_key"], resolved_target="7300", request_key="user-dm-change")
+        self.backend.outbound_user_dm.return_value = "7301"
+        self.assertEqual(self.c.outbound_send(req)["outcome"], "refused")
+        self.assertEqual(self.backend.sent, [])
+
+    def test_user_recipient_cannot_resolve_to_group(self):
+        self.backend.outbound_chat.side_effect = lambda chat: {"scope": "unknown"} if chat == "6941" else {"scope": "group"}
+        self.backend.outbound_user_dm = mock.Mock(return_value="7300")
+        self.p["target"] = "6941"
+        prep = self.c.outbound_prepare(self.p)
+        self.assertTrue(prep["options"][0]["disabled"])
+        req = dict(self.p, option_key="owner:unused", resolved_target="7300", request_key="user-group")
+        self.assertEqual(self.c.outbound_send(req)["outcome"], "refused")
+        self.assertEqual(self.backend.sent, [])
+
     def test_retry_and_changed_payload_do_not_send_twice(self):
         req = self.request()
         self.assertEqual(self.c.outbound_send(req), {"outcome": "sent", "message_ref": "m_new"})
@@ -212,3 +249,15 @@ class RealDestinationProofTest(unittest.TestCase):
                 backend._client.get_chat_info.return_value = info
                 self.assertEqual(backend.outbound_chat("6001")["scope"], expected)
         backend._client.create_chat.assert_not_called()
+
+    def test_user_dm_lookup_uses_read_only_chatter_chat_map(self):
+        backend = RealBackend("", "", "test")
+        backend._client = mock.Mock()
+        backend._client.api.return_value = {"chatterChatMap": {"6941": "7300"}}
+        self.assertEqual(backend.outbound_user_dm("6941"), "7300")
+        backend._client.api.assert_called_once_with("chats.CheckP2PChatsExistByUserRequest", {"chatterIds": ["6941"]})
+        for response in ({}, {"chatterChatMap": {}}, {"chatterChatMap": {"6941": ""}}, {"chatterChatMap": {"6941": "oc_group"}}):
+            backend._client.api.return_value = response
+            self.assertEqual(backend.outbound_user_dm("6941"), "")
+        for invalid in ("", "0", "-1", "abc", True):
+            self.assertEqual(backend.outbound_user_dm(invalid), "")
