@@ -725,7 +725,8 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	p.AsOfDay = asOfDay
 	p.StandingProfile = a.standingProfile()
-	p.WireApplicability = a.wireApplicabilityEnabled()
+	p.WireApplicability = a.wireApplicabilityActive()
+	p.WireHubReincluded = a.wireHubReincluded()
 	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
 	p.ExtrasGen = extrasGen
 	if ctx != nil {
@@ -771,7 +772,8 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		AsOfDay:           asOfDay,
 		ExtrasGen:         extrasGen,
 		StandingProfile:   a.standingProfile(),
-		WireApplicability: a.wireApplicabilityEnabled(),
+		WireApplicability: a.wireApplicabilityActive(),
+		WireHubReincluded: a.wireHubReincluded(),
 	})
 }
 
@@ -886,6 +888,20 @@ func (a *app) wireApplicabilityEnabled() bool {
 		return false
 	}
 	return a.cfg().WireApplicabilityOn()
+}
+
+// wireApplicabilityActive reports whether memory.entries should attach folded
+// where/who/when blocks: requires both the extension switch and the Hub's
+// memory_applicability handshake capability.
+func (a *app) wireApplicabilityActive() bool {
+	return a.wireApplicabilityEnabled() && memsrc.HubSupportsWireApplicability(a.hubCaps)
+}
+
+// wireHubReincluded reports whether where.reincluded may be emitted for the
+// current Hub: requires wireApplicabilityActive and the Hub's
+// memory_applicability_reincluded handshake capability.
+func (a *app) wireHubReincluded() bool {
+	return a.wireApplicabilityActive() && memsrc.HubSupportsWireReincluded(a.hubCaps)
 }
 
 // w2SlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only

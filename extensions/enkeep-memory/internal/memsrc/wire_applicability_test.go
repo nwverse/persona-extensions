@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -120,28 +119,28 @@ func TestFoldEntriesForWireDelegatesToSettleFoldForWire(t *testing.T) {
 	}
 }
 
-func TestWireEntryJSONContractAndOmitEmpty(t *testing.T) {
-	// 1. Nil applicability blocks must omit where/who/when completely.
+// TestWireEntryExactJSONLiteralAndTypes pins exact field names, omitempty rules,
+// and JSON value types (object / array / string) against hardcoded JSON literals
+// and a typed Hub wire mirror to prevent silent per-entry drops at decode time.
+func TestWireEntryExactJSONLiteralAndTypes(t *testing.T) {
+	// 1. Nil applicability blocks must serialize identically to the legacy literal.
 	plain := Entry{ID: "e-plain-01", Text: "Dry lavender stems in shaded shed", Status: "active"}
 	plainRaw, err := json.Marshal(plain)
 	if err != nil {
 		t.Fatalf("marshal plain entry: %v", err)
 	}
-	var plainMap map[string]any
-	if err := json.Unmarshal(plainRaw, &plainMap); err != nil {
-		t.Fatalf("unmarshal plain entry: %v", err)
-	}
-	for _, k := range []string{"where", "who", "when"} {
-		if _, ok := plainMap[k]; ok {
-			t.Errorf("plain entry JSON must omit %q: %s", k, string(plainRaw))
-		}
+	wantPlain := `{"id":"e-plain-01","text":"Dry lavender stems in shaded shed","status":"active"}`
+	if string(plainRaw) != wantPlain {
+		t.Fatalf("plain entry JSON mismatch:\n got=%s\nwant=%s", string(plainRaw), wantPlain)
 	}
 
-	// 2. Populated applicability triple must match the Hub schema JSON field names.
+	// 2. Full populated triple must match the hardcoded JSON literal byte-for-byte.
 	full := Entry{
-		ID:     "e-full-01",
-		Text:   "Inspect cellar barrels on Monday mornings",
-		Status: "active",
+		ID:       "e-full-01",
+		Text:     "Inspect cellar barrels on Monday mornings",
+		Status:   "active",
+		Standing: true,
+		Rank:     900,
 		Where: &settle.WireWhere{
 			Mode:       settle.WireModeLimited,
 			Places:     []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "orchard-alpha", Name: "Orchard Alpha"}},
@@ -167,32 +166,553 @@ func TestWireEntryJSONContractAndOmitEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal full entry: %v", err)
 	}
-	var fullMap map[string]any
-	if err := json.Unmarshal(fullRaw, &fullMap); err != nil {
-		t.Fatalf("unmarshal full entry: %v", err)
+	wantFull := `{"id":"e-full-01","text":"Inspect cellar barrels on Monday mornings","status":"active","standing":true,"rank":900,"where":{"mode":"limited","places":[{"kind":"project","id":"orchard-alpha","name":"Orchard Alpha"}],"excluded":[{"kind":"space","id":"botanical"}],"reincluded":[{"kind":"project","id":"orchard-alpha"}]},"who":{"mode":"limited","executors":["main","worker"]},"when":{"mode":"limited","start":"2026-08-01","end":{"date":"2026-12-31","event":"todo_closed","ref":"todo-harvest-7","label":"Close autumn harvest"}}}`
+	if string(fullRaw) != wantFull {
+		t.Fatalf("full entry JSON mismatch:\n got=%s\nwant=%s", string(fullRaw), wantFull)
 	}
-	whereObj := fullMap["where"].(map[string]any)
-	for _, k := range []string{"mode", "places", "excluded", "reincluded"} {
-		if _, ok := whereObj[k]; !ok {
-			t.Errorf("where missing %q: %s", k, string(fullRaw))
+
+	// 3. Degraded where emits explicit bare {"mode":"unstated"} (omitting places/excluded/reincluded)
+	// while valid sibling who/when keep their exact objects.
+	degraded := Entry{
+		ID:     "e-degraded-01",
+		Text:   "Check skylight latch in upper conservatory",
+		Status: "active",
+		Where:  &settle.WireWhere{Mode: settle.WireModeUnstated},
+		Who:    &settle.WireWho{Mode: settle.WireModeAny},
+		When:   &settle.WireWhen{Mode: settle.WireModeLimited, Start: "2026-08-01", End: &settle.WireWhenEnd{Date: "2026-09-30"}},
+	}
+	degradedRaw, err := json.Marshal(degraded)
+	if err != nil {
+		t.Fatalf("marshal degraded entry: %v", err)
+	}
+	wantDegraded := `{"id":"e-degraded-01","text":"Check skylight latch in upper conservatory","status":"active","where":{"mode":"unstated"},"who":{"mode":"any"},"when":{"mode":"limited","start":"2026-08-01","end":{"date":"2026-09-30"}}}`
+	if string(degradedRaw) != wantDegraded {
+		t.Fatalf("degraded entry JSON mismatch:\n got=%s\nwant=%s", string(degradedRaw), wantDegraded)
+	}
+
+	// 4. Pin every JSON value type (object vs array vs string) and verify typed decode
+	// against a strict local mirror of the Hub's MemoryEntry wire types.
+	var rawMap map[string]any
+	if err := json.Unmarshal(fullRaw, &rawMap); err != nil {
+		t.Fatalf("unmarshal fullRaw into map: %v", err)
+	}
+	whereObj, ok := rawMap["where"].(map[string]any)
+	if !ok {
+		t.Fatalf("where must be JSON object, got %T", rawMap["where"])
+	}
+	if _, ok := whereObj["mode"].(string); !ok {
+		t.Fatalf("where.mode must be JSON string, got %T", whereObj["mode"])
+	}
+	for _, listKey := range []string{"places", "excluded", "reincluded"} {
+		arr, ok := whereObj[listKey].([]any)
+		if !ok || len(arr) != 1 {
+			t.Fatalf("where.%s must be 1-element JSON array, got %T %v", listKey, whereObj[listKey], whereObj[listKey])
+		}
+		itemObj, ok := arr[0].(map[string]any)
+		if !ok {
+			t.Fatalf("where.%s[0] must be JSON object, got %T", listKey, arr[0])
+		}
+		if _, ok := itemObj["kind"].(string); !ok {
+			t.Fatalf("where.%s[0].kind must be JSON string, got %T", listKey, itemObj["kind"])
+		}
+		if _, ok := itemObj["id"].(string); !ok {
+			t.Fatalf("where.%s[0].id must be JSON string, got %T", listKey, itemObj["id"])
 		}
 	}
-	place0 := whereObj["places"].([]any)[0].(map[string]any)
-	for _, k := range []string{"kind", "id", "name"} {
-		if _, ok := place0[k]; !ok {
-			t.Errorf("where.places[0] missing %q: %s", k, string(fullRaw))
+	whoObj, ok := rawMap["who"].(map[string]any)
+	if !ok {
+		t.Fatalf("who must be JSON object, got %T", rawMap["who"])
+	}
+	if _, ok := whoObj["mode"].(string); !ok {
+		t.Fatalf("who.mode must be JSON string, got %T", whoObj["mode"])
+	}
+	execArr, ok := whoObj["executors"].([]any)
+	if !ok || len(execArr) != 2 {
+		t.Fatalf("who.executors must be 2-element JSON array, got %T", whoObj["executors"])
+	}
+	for i, v := range execArr {
+		if _, ok := v.(string); !ok {
+			t.Fatalf("who.executors[%d] must be JSON string, got %T", i, v)
 		}
 	}
-	whoObj := fullMap["who"].(map[string]any)
-	if whoObj["mode"] != "limited" || len(whoObj["executors"].([]any)) != 2 {
-		t.Errorf("unexpected who JSON: %s", string(fullRaw))
+	whenObj, ok := rawMap["when"].(map[string]any)
+	if !ok {
+		t.Fatalf("when must be JSON object, got %T", rawMap["when"])
 	}
-	whenObj := fullMap["when"].(map[string]any)
-	endObj := whenObj["end"].(map[string]any)
-	if whenObj["mode"] != "limited" || whenObj["start"] != "2026-08-01" ||
-		endObj["date"] != "2026-12-31" || endObj["event"] != "todo_closed" ||
-		endObj["ref"] != "todo-harvest-7" || endObj["label"] != "Close autumn harvest" {
-		t.Errorf("unexpected when JSON: %s", string(fullRaw))
+	if _, ok := whenObj["mode"].(string); !ok {
+		t.Fatalf("when.mode must be JSON string, got %T", whenObj["mode"])
+	}
+	if _, ok := whenObj["start"].(string); !ok {
+		t.Fatalf("when.start must be JSON string, got %T", whenObj["start"])
+	}
+	endObj, ok := whenObj["end"].(map[string]any)
+	if !ok {
+		t.Fatalf("when.end must be JSON object, got %T", whenObj["end"])
+	}
+	for _, k := range []string{"date", "event", "ref", "label"} {
+		if _, ok := endObj[k].(string); !ok {
+			t.Fatalf("when.end.%s must be JSON string, got %T", k, endObj[k])
+		}
+	}
+
+	// Mirror of Hub wire.MemoryEntry with DisallowUnknownFields to catch any field drift.
+	type hubPlaceRef struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+		Name string `json:"name,omitempty"`
+	}
+	type hubWhere struct {
+		Mode       string        `json:"mode"`
+		Places     []hubPlaceRef `json:"places,omitempty"`
+		Excluded   []hubPlaceRef `json:"excluded,omitempty"`
+		Reincluded []hubPlaceRef `json:"reincluded,omitempty"`
+	}
+	type hubWho struct {
+		Mode      string   `json:"mode"`
+		Executors []string `json:"executors,omitempty"`
+	}
+	type hubWhenEnd struct {
+		Date  string `json:"date,omitempty"`
+		Event string `json:"event,omitempty"`
+		Ref   string `json:"ref,omitempty"`
+		Label string `json:"label,omitempty"`
+	}
+	type hubWhen struct {
+		Mode  string      `json:"mode"`
+		Start string      `json:"start,omitempty"`
+		End   *hubWhenEnd `json:"end,omitempty"`
+	}
+	type hubMemoryEntry struct {
+		ID          string    `json:"id"`
+		Text        string    `json:"text"`
+		Facet       string    `json:"facet,omitempty"`
+		Status      string    `json:"status"`
+		OriginSpace string    `json:"origin_space,omitempty"`
+		Categories  []string  `json:"categories,omitempty"`
+		Standing    bool      `json:"standing,omitempty"`
+		Rank        int       `json:"rank,omitempty"`
+		Subjects    []string  `json:"subjects,omitempty"`
+		Where       *hubWhere `json:"where,omitempty"`
+		Who         *hubWho   `json:"who,omitempty"`
+		When        *hubWhen  `json:"when,omitempty"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(fullRaw))
+	dec.DisallowUnknownFields()
+	var decoded hubMemoryEntry
+	if err := dec.Decode(&decoded); err != nil {
+		t.Fatalf("strict Hub wire mirror rejected fullRaw: %v", err)
+	}
+	if decoded.Where == nil || decoded.Who == nil || decoded.When == nil || decoded.When.End == nil {
+		t.Fatalf("strict Hub wire mirror decoded nil block: %+v", decoded)
+	}
+}
+
+// TestValidateAndDegradeEveryHubRuleBound constructs out-of-bounds inputs for
+// every rule in the Hub Decode/Validate contract (and positive boundary controls)
+// and asserts hardcoded expected JSON outputs and distinct degradation reason codes.
+func TestValidateAndDegradeEveryHubRuleBound(t *testing.T) {
+	validWhere := func() *settle.WireWhere {
+		return &settle.WireWhere{
+			Mode:   settle.WireModeLimited,
+			Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "orchard-alpha", Name: "Orchard Alpha"}},
+		}
+	}
+	validWho := func() *settle.WireWho {
+		return &settle.WireWho{Mode: settle.WireModeLimited, Executors: []string{"main", "worker"}}
+	}
+	validWhen := func() *settle.WireWhen {
+		return &settle.WireWhen{
+			Mode:  settle.WireModeLimited,
+			Start: "2026-08-01",
+			End:   &settle.WireWhenEnd{Date: "2026-12-31"},
+		}
+	}
+	makeValidPlaces := func(n int) []settle.WirePlace {
+		ps := make([]settle.WirePlace, n)
+		for i := range ps {
+			ps[i] = settle.WirePlace{Kind: settle.WirePlaceProject, ID: fmt.Sprintf("plot-%02d", i)}
+		}
+		return ps
+	}
+
+	const (
+		validWhereJSON   = `{"mode":"limited","places":[{"kind":"project","id":"orchard-alpha","name":"Orchard Alpha"}]}`
+		validWhoJSON     = `{"mode":"limited","executors":["main","worker"]}`
+		validWhenJSON    = `{"mode":"limited","start":"2026-08-01","end":{"date":"2026-12-31"}}`
+		unstatedBareJSON = `{"mode":"unstated"}`
+	)
+
+	rune128 := strings.Repeat("梨", 128) // 128 multibyte runes (>128 bytes): valid by rune count
+	rune129 := strings.Repeat("梨", 129) // 129 multibyte runes: over 128-rune limit
+
+	cases := []struct {
+		name          string
+		where         *settle.WireWhere
+		who           *settle.WireWho
+		when          *settle.WireWhen
+		wantDegraded  bool
+		wantReasons   map[string]int
+		wantWhereJSON string
+		wantWhoJSON   string
+		wantWhenJSON  string
+	}{
+		// --- Positive boundary controls (opaque place IDs + max bounds) ---
+		{
+			name: "positive_exact_max_bounds_opaque_ids_rune128_year_month_day",
+			where: &settle.WireWhere{
+				Mode: settle.WireModeLimited,
+				Places: []settle.WirePlace{
+					{Kind: settle.WirePlaceProject, ID: rune128, Name: rune128},
+					{Kind: settle.WirePlaceProject, ID: "demo app", Name: "Demo App"},
+					{Kind: settle.WirePlaceProject, ID: "示例项目", Name: "示例项目"},
+					{Kind: settle.WirePlaceProject, ID: ".dotfiles-demo"},
+					{Kind: settle.WirePlaceProject, ID: "_draft-plot"},
+					{Kind: settle.WirePlaceProject, ID: "client@v2"},
+					{Kind: settle.WirePlaceProject, ID: "a+b#sandbox"},
+					{Kind: settle.WirePlaceTask, ID: "chats/c0ffee-0001"},
+					{Kind: settle.WirePlaceSystem, ID: "chat export"},
+				},
+				Excluded:   makeValidPlaces(32),
+				Reincluded: makeValidPlaces(32),
+			},
+			who: &settle.WireWho{Mode: settle.WireModeLimited, Executors: []string{"main", "leader", "worker", "background"}},
+			when: &settle.WireWhen{
+				Mode:  settle.WireModeLimited,
+				Start: "2026",
+				End:   &settle.WireWhenEnd{Date: "2026-12", Event: "todo_closed", Ref: rune128, Label: rune128},
+			},
+			wantDegraded: false,
+		},
+		// --- where.mode ---
+		{
+			name:          "where_invalid_mode",
+			where:         &settle.WireWhere{Mode: "everywhere"},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhereOtherBounds: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		// --- where collection limits (32 each) ---
+		{
+			name:          "where_places_over_32",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: makeValidPlaces(33)},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradePlacesOver32: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "where_reincluded_over_32",
+			where:         &settle.WireWhere{Mode: settle.WireModeAny, Reincluded: makeValidPlaces(33)},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeReincludedOver32: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		// --- place.kind ---
+		{
+			name:          "where_invalid_place_kind",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: "folder", ID: "orchard-alpha"}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhereOtherBounds: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		// --- place.id opaque string rejections (control chars, blank, >128 runes, invalid UTF-8) ---
+		{
+			name:          "where_invalid_task_id_control_char_unstated_drops_all_nodes",
+			where:         &settle.WireWhere{Mode: settle.WireModeUnstated, Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "orchard-alpha"}, {Kind: settle.WirePlaceTask, ID: "chats/line1\nline2"}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeInvalidTaskPlaceID: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "where_invalid_project_id_empty",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: ""}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeInvalidProjectPlaceID: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "where_invalid_project_id_whitespace_only",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "   \u00a0  "}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeInvalidProjectPlaceID: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "where_invalid_project_id_tab_control",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "orchard\talpha"}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeInvalidProjectPlaceID: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "where_invalid_project_id_nul_control",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "orchard\x00alpha"}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeInvalidProjectPlaceID: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "where_invalid_project_id_del_control",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "orchard\x7falpha"}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeInvalidProjectPlaceID: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "where_invalid_project_id_over_128_runes",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: rune129}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeInvalidProjectPlaceID: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "where_invalid_project_id_bad_utf8",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: string([]byte{0xff, 0xfe})}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeInvalidProjectPlaceID: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		// --- place.id: other (system/space) ---
+		{
+			name:          "where_invalid_system_id_control_char",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceSystem, ID: "chat\rexport"}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeInvalidOtherPlaceID: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		// --- place.name > 128 runes ---
+		{
+			name:          "where_place_name_over_128_runes",
+			where:         &settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "orchard-alpha", Name: rune129}}},
+			who:           validWho(),
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhereOtherBounds: 1},
+			wantWhereJSON: unstatedBareJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		// --- who rules ---
+		{
+			name:          "who_invalid_mode",
+			where:         validWhere(),
+			who:           &settle.WireWho{Mode: "all"},
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhoBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   unstatedBareJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "who_executors_over_4",
+			where:         validWhere(),
+			who:           &settle.WireWho{Mode: settle.WireModeLimited, Executors: []string{"main", "leader", "worker", "background", "main"}},
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhoBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   unstatedBareJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		{
+			name:          "who_unknown_executor",
+			where:         validWhere(),
+			who:           &settle.WireWho{Mode: settle.WireModeLimited, Executors: []string{"reviewer"}},
+			when:          validWhen(),
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhoBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   unstatedBareJSON,
+			wantWhenJSON:  validWhenJSON,
+		},
+		// --- when rules ---
+		{
+			name:          "when_invalid_mode",
+			where:         validWhere(),
+			who:           validWho(),
+			when:          &settle.WireWhen{Mode: "forever"},
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhenBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  unstatedBareJSON,
+		},
+		{
+			name:          "when_start_invalid_month",
+			where:         validWhere(),
+			who:           validWho(),
+			when:          &settle.WireWhen{Mode: settle.WireModeLimited, Start: "2026-13"},
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhenBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  unstatedBareJSON,
+		},
+		{
+			name:          "when_start_invalid_calendar_day",
+			where:         validWhere(),
+			who:           validWho(),
+			when:          &settle.WireWhen{Mode: settle.WireModeLimited, Start: "2026-02-30"},
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhenBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  unstatedBareJSON,
+		},
+		{
+			name:          "when_start_timestamp_rejected",
+			where:         validWhere(),
+			who:           validWho(),
+			when:          &settle.WireWhen{Mode: settle.WireModeLimited, Start: "2026-08-01T00:00:00Z"},
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhenBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  unstatedBareJSON,
+		},
+		{
+			name:          "when_end_empty",
+			where:         validWhere(),
+			who:           validWho(),
+			when:          &settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{}},
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhenBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  unstatedBareJSON,
+		},
+		{
+			name:          "when_end_invalid_non_leap_day",
+			where:         validWhere(),
+			who:           validWho(),
+			when:          &settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{Date: "2026-02-29"}},
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhenBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  unstatedBareJSON,
+		},
+		{
+			name:          "when_end_unknown_event",
+			where:         validWhere(),
+			who:           validWho(),
+			when:          &settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{Event: "project_closed"}},
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhenBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  unstatedBareJSON,
+		},
+		{
+			name:          "when_end_ref_over_128_runes",
+			where:         validWhere(),
+			who:           validWho(),
+			when:          &settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{Event: "todo_closed", Ref: rune129}},
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhenBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  unstatedBareJSON,
+		},
+		{
+			name:          "when_end_label_over_128_runes",
+			where:         validWhere(),
+			who:           validWho(),
+			when:          &settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{Event: "todo_closed", Label: rune129}},
+			wantDegraded:  true,
+			wantReasons:   map[string]int{WireDegradeWhenBounds: 1},
+			wantWhereJSON: validWhereJSON,
+			wantWhoJSON:   validWhoJSON,
+			wantWhenJSON:  unstatedBareJSON,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var audit WireApplicabilityAudit
+			gotWhere, gotWho, gotWhen, degraded := applyWireBoundaryGuard(tc.where, tc.who, tc.when, &audit)
+			if degraded != tc.wantDegraded {
+				t.Fatalf("degraded = %v, want %v (audit=%+v)", degraded, tc.wantDegraded, audit)
+			}
+			// Every emitted output MUST satisfy all mirrored Hub validation rules with zero errors.
+			wErrs, whoErrs, whenErrs := ValidateWireTripleForHub(gotWhere, gotWho, gotWhen)
+			if len(wErrs) > 0 || len(whoErrs) > 0 || len(whenErrs) > 0 {
+				t.Fatalf("guarded output still fails Hub validation: where=%v who=%v when=%v", wErrs, whoErrs, whenErrs)
+			}
+			if tc.wantReasons != nil && !reflect.DeepEqual(audit.DegradedReasons, tc.wantReasons) {
+				t.Errorf("DegradedReasons = %+v, want %+v", audit.DegradedReasons, tc.wantReasons)
+			}
+			if tc.wantWhereJSON != "" {
+				b, _ := json.Marshal(gotWhere)
+				if string(b) != tc.wantWhereJSON {
+					t.Errorf("where JSON = %s, want %s", string(b), tc.wantWhereJSON)
+				}
+			}
+			if tc.wantWhoJSON != "" {
+				b, _ := json.Marshal(gotWho)
+				if string(b) != tc.wantWhoJSON {
+					t.Errorf("who JSON = %s, want %s", string(b), tc.wantWhoJSON)
+				}
+			}
+			if tc.wantWhenJSON != "" {
+				b, _ := json.Marshal(gotWhen)
+				if string(b) != tc.wantWhenJSON {
+					t.Errorf("when JSON = %s, want %s", string(b), tc.wantWhenJSON)
+				}
+			}
+		})
 	}
 }
 
@@ -245,6 +765,18 @@ func TestFoldReadingForWireNoSend(t *testing.T) {
 
 	if audit.Evaluated != 2 || audit.NoSend != 2 || audit.Attached != 0 {
 		t.Errorf("audit counts = %+v, want Evaluated=2 NoSend=2 Attached=0", audit)
+	}
+	wantIDs := []string{"synth-empty", "e-orchard-excluded-all"}
+	if !reflect.DeepEqual(audit.NoSendIDs, wantIDs) {
+		t.Errorf("audit.NoSendIDs = %v, want %v", audit.NoSendIDs, wantIDs)
+	}
+	// Audit JSON must carry omitted entry IDs and never entry text.
+	auditRaw, err := json.Marshal(audit)
+	if err != nil {
+		t.Fatalf("marshal audit: %v", err)
+	}
+	if strings.Contains(string(auditRaw), "Prune winter dormant") {
+		t.Fatalf("audit JSON must never carry entry text: %s", string(auditRaw))
 	}
 }
 
@@ -323,7 +855,7 @@ func TestFoldReadingForWireReincludedFlag(t *testing.T) {
 func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 	now := "2026-08-15"
 
-	t.Run("user_exclusions_over_32_degrades_where_only_and_preserves_who_when", func(t *testing.T) {
+	t.Run("user_exclusions_over_32_omits_whole_entry_and_records_id_only", func(t *testing.T) {
 		e := synthWireEntry(
 			"e-orchard-many-excl",
 			"Check irrigation valves before dawn during harvest window",
@@ -337,8 +869,8 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 		e.Origin = entry.SelfReport
 		e.Vt = &entry.ValidTime{F: "2026-08-01", T: "2026-10-01"}
 
-		// Build 33 user-grade place exclusions so FoldForWire records FoldViolationUserExclusions
-		// and returns >32 exclusions.
+		// Build 33 user-grade place exclusions: must omit the whole entry rather
+		// than degrading where to unstated (which would violate direct user exclusions).
 		cs := make([]settle.ClaimsCorrection, 0, 33)
 		for i := 0; i < 33; i++ {
 			cs = append(cs, settle.ClaimsCorrection{
@@ -358,47 +890,82 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 			Now:         now,
 			BaseContext: settle.ClaimsContext{Corrections: cs},
 		}, &audit)
-		if res.NoSend || !res.Degraded {
-			t.Fatalf("expected degraded attached result, got %+v", res)
+		if !res.NoSend || res.Degraded {
+			t.Fatalf("expected whole-entry NoSend (not degraded), got %+v", res)
 		}
-		// where must be degraded whole to explicit unstated (not nil, not truncated).
-		if res.Where == nil || res.Where.Mode != settle.WireModeUnstated ||
-			len(res.Where.Places) != 0 || len(res.Where.Excluded) != 0 || len(res.Where.Reincluded) != 0 {
-			t.Errorf("where must degrade whole to explicit unstated, got %+v", res.Where)
+		if res.Where != nil || res.Who != nil || res.When != nil {
+			t.Errorf("NoSend result must leave wire blocks nil, got %+v", res)
 		}
-		// Valid who and when remain untouched.
-		if res.Who == nil {
-			t.Fatalf("who must remain non-nil")
+		if audit.NoSend != 1 || audit.Attached != 0 || audit.DegradedEntries != 0 {
+			t.Errorf("audit counts = %+v, want NoSend=1 Attached=0 DegradedEntries=0", audit)
 		}
-		if res.When == nil || res.When.Mode != settle.WireModeLimited || res.When.Start != "2026-08-01" ||
-			res.When.End == nil || res.When.End.Date != "2026-10-01" {
-			t.Errorf("valid when must be preserved untouched, got %+v", res.When)
+		if audit.UserExclusionsOver32 != 1 {
+			t.Errorf("audit.UserExclusionsOver32 = %d, want 1", audit.UserExclusionsOver32)
 		}
-		// Degraded output must pass Hub validation with zero errors.
-		if wErrs, whoErrs, whenErrs := ValidateWireTripleForHub(res.Where, res.Who, res.When); len(wErrs) > 0 || len(whoErrs) > 0 || len(whenErrs) > 0 {
-			t.Errorf("degraded triple must pass Hub validation, got where=%v who=%v when=%v", wErrs, whoErrs, whenErrs)
+		if !reflect.DeepEqual(audit.NoSendIDs, []string{e.ID}) {
+			t.Errorf("audit.NoSendIDs = %v, want [%s]", audit.NoSendIDs, e.ID)
 		}
-		if audit.DegradedEntries != 1 || audit.DegradedReasons[WireDegradeExcludedOver32] != 1 {
-			t.Errorf("expected DegradedEntries=1 and excluded_over_32=1, got %+v", audit)
+		if !reflect.DeepEqual(audit.UserExclusionsOver32IDs, []string{e.ID}) {
+			t.Errorf("audit.UserExclusionsOver32IDs = %v, want [%s]", audit.UserExclusionsOver32IDs, e.ID)
 		}
 		if audit.Violations[settle.FoldViolationUserExclusions] != 1 {
 			t.Errorf("expected FoldViolationUserExclusions=1, got %+v", audit.Violations)
 		}
+		// Verify HubPageWith omits the entry completely while keeping valid siblings.
+		eKeep := synthWireEntry(
+			"e-orchard-keep",
+			"Rinse grafting shears between rows",
+			entry.ScopeProject, "orchard-alpha",
+			[]entry.Evidence{{
+				Source:    entry.SrcAgent,
+				Ref:       "agent/orchard-alpha-keep",
+				Day:       "2026-08-10",
+				Workspace: "orchard-alpha",
+				Space:     "botanical",
+			}},
+		)
+		st := &store.State{Entries: map[string]*entry.Entry{e.ID: e, eKeep.ID: eKeep}}
+		var pageAudit WireApplicabilityAudit
+		// Apply the 33 exclusions to the over-limit entry only by inspecting FoldEntriesForWire
+		// and a page where all entries share the exclusion list.
+		resPage, _, err := HubPageWith(st, nil, nil, Params{
+			Contribution:      "memory",
+			Limit:             50,
+			AsOfDay:           now,
+			WireApplicability: true,
+			WireContext:       settle.ClaimsContext{Corrections: cs},
+			WireAudit:         &pageAudit,
+		})
+		if err != nil {
+			t.Fatalf("HubPageWith over-32 exclusions: %v", err)
+		}
+		for _, ent := range resPage.Entries {
+			if ent.ID == e.ID {
+				t.Fatalf("entry %s with >32 user exclusions must be omitted whole from HubPageWith", e.ID)
+			}
+		}
+		if pageAudit.UserExclusionsOver32 != len(st.Entries) || pageAudit.NoSend != len(st.Entries) {
+			t.Errorf("pageAudit = %+v, want UserExclusionsOver32=%d NoSend=%d", pageAudit, len(st.Entries), len(st.Entries))
+		}
+		auditBytes, _ := json.Marshal(pageAudit)
+		if strings.Contains(string(auditBytes), e.Text) {
+			t.Fatalf("pageAudit JSON must never include omitted entry text: %s", string(auditBytes))
+		}
 	})
 
-	t.Run("invalid_place_id_slash_and_non_ascii_degrade_where_only", func(t *testing.T) {
-		// Unlocated task ref containing '/' (e.g., "agent/terrace-9") and non-ASCII/spaced project name.
+	t.Run("opaque_place_ids_pass_and_control_or_over128_ids_degrade_where_only", func(t *testing.T) {
+		// Under opaque place ID rules, '/' and Chinese/space IDs pass Hub validation without degrading.
 		eSlash := synthWireEntry(
 			"e-slash-task",
 			"Check skylight latch in upper conservatory",
 			"", "",
 			[]entry.Evidence{{
 				Source: entry.SrcAgent,
-				Ref:    "agent/terrace-9",
+				Ref:    "agents/mac-orchard/terrace-9",
 				Day:    "2026-08-10",
 			}},
 		)
-		eSlash.Vt = &entry.ValidTime{F: "2026-08-01", T: "2026-09-30"}
+		eSlash.Vt = &entry.ValidTime{F: "2026-08-01", T: "2026-10-01"}
 
 		eCJK := synthWireEntry(
 			"e-cjk-project",
@@ -412,80 +979,83 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 				Space:     "botanical",
 			}},
 		)
-		eCJK.Vt = &entry.ValidTime{F: "2026-08-01", T: "2026-09-30"}
+		eCJK.Vt = &entry.ValidTime{F: "2026-08-01", T: "2026-10-01"}
 
-		eClean := synthWireEntry(
-			"e-clean-plot",
+		// Over-128-rune project ID -> degrades where only under invalid_project_place_id.
+		longProject := strings.Repeat("茶", 129)
+		eLongProj := synthWireEntry(
+			"e-long-project",
 			"Record rainwater barrel depth every evening",
-			entry.ScopeProject, "orchard-alpha",
+			entry.ScopeProject, longProject,
 			[]entry.Evidence{{
 				Source:    entry.SrcAgent,
 				Ref:       "agent/orchard-alpha-05",
 				Day:       "2026-08-10",
-				Workspace: "orchard-alpha",
+				Workspace: longProject,
 				Space:     "botanical",
 			}},
 		)
+		eLongProj.Vt = &entry.ValidTime{F: "2026-08-01", T: "2026-10-01"}
+
+		// Over-128-rune task ref -> degrades where only under invalid_task_place_id.
+		longTask := "chats/" + strings.Repeat("t", 125)
+		eLongTask := synthWireEntry(
+			"e-long-task",
+			"Inspect cedar roof gutter after autumn rain",
+			"", "",
+			[]entry.Evidence{{
+				Source: entry.SrcAgent,
+				Ref:    longTask,
+				Day:    "2026-08-10",
+			}},
+		)
+		eLongTask.Vt = &entry.ValidTime{F: "2026-08-01", T: "2026-10-01"}
 
 		var audit WireApplicabilityAudit
-		for _, bad := range []*entry.Entry{eSlash, eCJK} {
+		for _, okEntry := range []*entry.Entry{eSlash, eCJK} {
+			res := FoldEntriesForWire(okEntry.ID, []*entry.Entry{okEntry}, WireFoldOptions{Now: now}, &audit)
+			if res.NoSend || res.Degraded {
+				t.Fatalf("%s: opaque place ID should pass without degrading, got %+v", okEntry.ID, res)
+			}
+			// Exclusive end 2026-10-01 must convert to inclusive 2026-09-30.
+			if res.When == nil || res.When.End == nil || res.When.End.Date != "2026-09-30" {
+				t.Errorf("%s: when.end.date = %+v, want 2026-09-30", okEntry.ID, res.When)
+			}
+		}
+
+		for _, bad := range []*entry.Entry{eLongTask, eLongProj} {
 			res := FoldEntriesForWire(bad.ID, []*entry.Entry{bad}, WireFoldOptions{Now: now}, &audit)
 			if res.NoSend || !res.Degraded {
 				t.Fatalf("%s: expected degraded attached result, got %+v", bad.ID, res)
 			}
 			if res.Where == nil || res.Where.Mode != settle.WireModeUnstated || len(res.Where.Places) != 0 {
-				t.Errorf("%s: where must degrade whole to explicit unstated, got %+v", bad.ID, res.Where)
+				t.Errorf("%s: where must degrade whole to explicit bare unstated (no nodes), got %+v", bad.ID, res.Where)
 			}
-			// Sibling valid when block must survive degradation intact.
+			// Sibling valid when block must survive degradation intact (with inclusive end date).
 			if res.When == nil || res.When.Mode != settle.WireModeLimited || res.When.End == nil || res.When.End.Date != "2026-09-30" {
-				t.Errorf("%s: valid when block must survive where degradation, got %+v", bad.ID, res.When)
+				t.Errorf("%s: valid when block must survive where degradation with inclusive end 2026-09-30, got %+v", bad.ID, res.When)
 			}
 			if wErrs, whoErrs, whenErrs := ValidateWireTripleForHub(res.Where, res.Who, res.When); len(wErrs) > 0 || len(whoErrs) > 0 || len(whenErrs) > 0 {
 				t.Errorf("%s: degraded output failed Hub validation: where=%v who=%v when=%v", bad.ID, wErrs, whoErrs, whenErrs)
 			}
 		}
 
-		resClean := FoldEntriesForWire(eClean.ID, []*entry.Entry{eClean}, WireFoldOptions{Now: now}, &audit)
-		if resClean.Degraded || resClean.Where == nil || resClean.Where.Mode != settle.WireModeLimited {
-			t.Fatalf("clean entry should not degrade, got %+v", resClean)
+		// Audit must separate task vs project invalid place IDs and report exact degraded ratio (2/4).
+		if audit.Evaluated != 4 || audit.Attached != 4 || audit.DegradedEntries != 2 {
+			t.Fatalf("audit counts = %+v, want Evaluated=4 Attached=4 DegradedEntries=2", audit)
 		}
-
-		// Audit must expose exact degraded share: 2 degraded out of 3 evaluated.
-		if audit.Evaluated != 3 || audit.Attached != 3 || audit.DegradedEntries != 2 {
-			t.Fatalf("audit counts = %+v, want Evaluated=3 Attached=3 DegradedEntries=2", audit)
+		if audit.DegradedReasons[WireDegradeInvalidTaskPlaceID] != 1 {
+			t.Errorf("invalid_task_place_id = %d, want 1 (full=%+v)", audit.DegradedReasons[WireDegradeInvalidTaskPlaceID], audit.DegradedReasons)
 		}
-		if audit.DegradedReasons[WireDegradeInvalidPlaceID] != 2 {
-			t.Errorf("invalid_place_id count = %d, want 2 (full=%+v)", audit.DegradedReasons[WireDegradeInvalidPlaceID], audit.DegradedReasons)
+		if audit.DegradedReasons[WireDegradeInvalidProjectPlaceID] != 1 {
+			t.Errorf("invalid_project_place_id = %d, want 1 (full=%+v)", audit.DegradedReasons[WireDegradeInvalidProjectPlaceID], audit.DegradedReasons)
 		}
-		if math.Abs(audit.DegradedRatio()-(2.0/3.0)) > 1e-9 {
-			t.Errorf("DegradedRatio = %f, want 2/3", audit.DegradedRatio())
+		if math.Abs(audit.DegradedRatio()-0.5) > 1e-9 {
+			t.Errorf("DegradedRatio = %f, want 0.5", audit.DegradedRatio())
 		}
 	})
 
-	t.Run("who_and_when_bounds_degrade_independently_of_valid_where", func(t *testing.T) {
-		// Direct validator check for all three independent dimensions.
-		validWhere := &settle.WireWhere{
-			Mode:   settle.WireModeLimited,
-			Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "orchard-alpha", Name: "Orchard Alpha"}},
-		}
-		badWho := &settle.WireWho{Mode: settle.WireModeLimited, Executors: []string{"unknown_actor"}}
-		badWhen := &settle.WireWhen{
-			Mode:  settle.WireModeLimited,
-			Start: "2026-02-30",
-			End:   &settle.WireWhenEnd{},
-		}
-		wErrs, whoErrs, whenErrs := ValidateWireTripleForHub(validWhere, badWho, badWhen)
-		if len(wErrs) != 0 {
-			t.Errorf("valid where should produce 0 errors, got %v", wErrs)
-		}
-		if !slices.Equal(whoErrs, []string{WireDegradeWhoBounds}) {
-			t.Errorf("whoErrs = %v, want [%s]", whoErrs, WireDegradeWhoBounds)
-		}
-		if !slices.Equal(whenErrs, []string{WireDegradeWhenBounds}) {
-			t.Errorf("whenErrs = %v, want [%s]", whenErrs, WireDegradeWhenBounds)
-		}
-
-		// When a reading carries an over-128-rune todo ref, only when degrades to unstated while where stays limited.
+	t.Run("when_bounds_degrade_independently_of_valid_where_through_FoldReadingForWire", func(t *testing.T) {
 		longTodoRef := strings.Repeat("b", 130)
 		eLongWhen := synthWireEntry(
 			"e-long-todo-ref",
@@ -761,7 +1331,7 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 				CoveredIDs:     []string{"e-terrace-001"},
 				LastEvidenceAt: "2026-08-10",
 			}},
-			PortraitView: &entry.PortraitExportView{
+			Portrait: &entry.PortraitExportView{
 				GeneratedAt: "2026-08-14T10:00:00Z",
 				BioOverview: "Synthetic botanical steward.",
 				Claims: []entry.PortraitExportClaim{{
@@ -825,6 +1395,10 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 	byID := make(map[string]Entry, len(resOn.Entries))
 	for _, ent := range resOn.Entries {
 		byID[ent.ID] = ent
+		// Every emitted entry must pass Hub validation with zero errors.
+		if wErrs, whoErrs, whenErrs := ValidateWireTripleForHub(ent.Where, ent.Who, ent.When); len(wErrs) > 0 || len(whoErrs) > 0 || len(whenErrs) > 0 {
+			t.Errorf("emitted entry %s failed Hub validation: where=%v who=%v when=%v", ent.ID, wErrs, whoErrs, whenErrs)
+		}
 	}
 
 	// Curated limited entry carries limited where.
@@ -889,8 +1463,8 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 	if len(resNoSend.Entries) != 0 {
 		t.Errorf("all-excluded curated entries must be omitted when WireApplicability=true, got %d", len(resNoSend.Entries))
 	}
-	if auditNoSend.NoSend != len(st.Entries) {
-		t.Errorf("auditNoSend.NoSend = %d, want %d", auditNoSend.NoSend, len(st.Entries))
+	if auditNoSend.NoSend != len(st.Entries) || len(auditNoSend.NoSendIDs) != len(st.Entries) {
+		t.Errorf("auditNoSend = %+v, want NoSend=%d and %d unique NoSendIDs", auditNoSend, len(st.Entries), len(st.Entries))
 	}
 
 	// 4. Switching back to WireApplicability=false stays byte-identical to initial off output.
@@ -979,31 +1553,346 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 
 func TestWireApplicabilityAuditCloneAndMerge(t *testing.T) {
 	a := &WireApplicabilityAudit{
-		Evaluated:             3,
-		Attached:              2,
-		NoSend:                1,
-		DegradedEntries:       1,
-		GroupsOver16:          1,
-		SystemMappingMismatch: 1,
-		DegradedReasons:       map[string]int{WireDegradeInvalidPlaceID: 1},
-		UnreadableClaims:      map[string]int{entry.ClaimsUnreadableSeen: 1},
-		Inexact:               map[string]int{settle.FoldInexactExternalInner: 2},
-		Violations:            map[string]int{settle.FoldViolationUserExclusions: 1},
+		Evaluated:               3,
+		Attached:                2,
+		NoSend:                  1,
+		NoSendIDs:               []string{"e-omitted-1"},
+		UserExclusionsOver32:    1,
+		UserExclusionsOver32IDs: []string{"e-omitted-1"},
+		DegradedEntries:         1,
+		GroupsOver16:            1,
+		SystemMappingMismatch:   1,
+		DegradedReasons:         map[string]int{WireDegradeInvalidTaskPlaceID: 1},
+		UnreadableClaims:        map[string]int{entry.ClaimsUnreadableSeen: 1},
+		Inexact:                 map[string]int{settle.FoldInexactExternalInner: 2},
+		Violations:              map[string]int{settle.FoldViolationUserExclusions: 1},
 	}
 	cp := a.Clone()
 	cp.Inexact[settle.FoldInexactExternalInner] = 99
-	cp.DegradedReasons[WireDegradeInvalidPlaceID] = 88
-	if a.Inexact[settle.FoldInexactExternalInner] != 2 || a.DegradedReasons[WireDegradeInvalidPlaceID] != 1 {
-		t.Fatalf("Clone must deep-copy maps; original mutated: %+v", a)
+	cp.DegradedReasons[WireDegradeInvalidTaskPlaceID] = 88
+	cp.NoSendIDs[0] = "mutated"
+	cp.UserExclusionsOver32IDs[0] = "mutated"
+	if a.Inexact[settle.FoldInexactExternalInner] != 2 ||
+		a.DegradedReasons[WireDegradeInvalidTaskPlaceID] != 1 ||
+		a.NoSendIDs[0] != "e-omitted-1" ||
+		a.UserExclusionsOver32IDs[0] != "e-omitted-1" {
+		t.Fatalf("Clone must deep-copy maps and slices; original mutated: %+v", a)
 	}
 
+	b := &WireApplicabilityAudit{
+		Evaluated:               1,
+		NoSend:                  1,
+		NoSendIDs:               []string{"e-omitted-1", "e-omitted-2"},
+		UserExclusionsOver32:    1,
+		UserExclusionsOver32IDs: []string{"e-omitted-2"},
+	}
 	var merged WireApplicabilityAudit
 	merged.Merge(a)
-	merged.Merge(a)
-	if merged.Evaluated != 6 || merged.Attached != 4 || merged.NoSend != 2 ||
-		merged.DegradedEntries != 2 || merged.GroupsOver16 != 2 || merged.SystemMappingMismatch != 2 ||
-		merged.DegradedReasons[WireDegradeInvalidPlaceID] != 2 ||
-		merged.TotalInexact() != 4 || merged.TotalViolations() != 2 || merged.TotalUnreadable() != 2 {
+	merged.Merge(b)
+	if merged.Evaluated != 4 || merged.Attached != 2 || merged.NoSend != 2 ||
+		merged.UserExclusionsOver32 != 2 ||
+		!reflect.DeepEqual(merged.NoSendIDs, []string{"e-omitted-1", "e-omitted-2"}) ||
+		!reflect.DeepEqual(merged.UserExclusionsOver32IDs, []string{"e-omitted-1", "e-omitted-2"}) ||
+		merged.DegradedEntries != 1 || merged.GroupsOver16 != 1 || merged.SystemMappingMismatch != 1 ||
+		merged.DegradedReasons[WireDegradeInvalidTaskPlaceID] != 1 ||
+		merged.TotalInexact() != 2 || merged.TotalViolations() != 1 || merged.TotalUnreadable() != 1 {
 		t.Errorf("merged audit mismatch: %+v", merged)
 	}
+}
+
+func TestHubCapabilityHelpers(t *testing.T) {
+	cases := []struct {
+		name           string
+		caps           []string
+		wantApp        bool
+		wantReincluded bool
+	}{
+		{"nil_caps", nil, false, false},
+		{"unrelated_caps", []string{"inbox_group", "tool_views"}, false, false},
+		{"applicability_only", []string{"inbox_group", HubCapMemoryApplicability}, true, false},
+		{"reincluded_only", []string{HubCapMemoryApplicabilityReincluded}, false, true},
+		{"both_caps", []string{HubCapMemoryApplicability, HubCapMemoryApplicabilityReincluded}, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HubSupportsWireApplicability(tc.caps); got != tc.wantApp {
+				t.Errorf("HubSupportsWireApplicability(%v) = %v, want %v", tc.caps, got, tc.wantApp)
+			}
+			if got := HubSupportsWireReincluded(tc.caps); got != tc.wantReincluded {
+				t.Errorf("HubSupportsWireReincluded(%v) = %v, want %v", tc.caps, got, tc.wantReincluded)
+			}
+		})
+	}
+}
+
+// TestWireEndDateInclusiveConversion pins the exclusive-to-inclusive (-1 day)
+// conversion at the wire boundary across normal days, month starts (leap and
+// non-leap), year starts, month-only and year-only precisions, underflow
+// non-widening omission, and combined date + todo_closed ends.
+func TestWireEndDateInclusiveConversion(t *testing.T) {
+	unitCases := []struct {
+		name          string
+		raw           string
+		want          string
+		wantUnderflow bool
+		wantOK        bool
+	}{
+		{"empty", "", "", false, true},
+		{"normal_day", "2026-05-10", "2026-05-09", false, true},
+		{"month_start_non_leap_march", "2026-03-01", "2026-02-28", false, true},
+		{"month_start_leap_march", "2024-03-01", "2024-02-29", false, true},
+		{"month_start_may", "2026-05-01", "2026-04-30", false, true},
+		{"year_start", "2026-01-01", "2025-12-31", false, true},
+		{"month_precision_may", "2026-05", "2026-04-30", false, true},
+		{"month_precision_non_leap_march", "2026-03", "2026-02-28", false, true},
+		{"month_precision_leap_march", "2024-03", "2024-02-29", false, true},
+		{"month_precision_jan", "2026-01", "2025-12-31", false, true},
+		{"year_precision_2026", "2026", "2025-12-31", false, true},
+		{"year_precision_2025", "2025", "2024-12-31", false, true},
+		{"underflow_day", "0001-01-01", "", true, true},
+		{"underflow_month", "0001-01", "", true, true},
+		{"underflow_year", "0001", "", true, true},
+		{"underflow_zero_year", "0000", "", true, true},
+		{"malformed_calendar_day", "2026-02-30", "", false, false},
+		{"malformed_month", "2026-13", "", false, false},
+		{"malformed_timestamp", "2026-08-01T00:00:00Z", "", false, false},
+	}
+	for _, tc := range unitCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, underflow, ok := WireEndDateInclusive(tc.raw)
+			if got != tc.want || underflow != tc.wantUnderflow || ok != tc.wantOK {
+				t.Errorf("WireEndDateInclusive(%q) = (%q, underflow=%v, ok=%v), want (%q, underflow=%v, ok=%v)",
+					tc.raw, got, underflow, ok, tc.want, tc.wantUnderflow, tc.wantOK)
+			}
+		})
+	}
+
+	// Verify day-for-day parity between settle.Valid exclusive [F, T) and Hub
+	// inclusive [Start, End.Date] across month/year/leap boundaries.
+	parityCases := []struct {
+		exclusiveT string
+		lastValid  string
+		firstOut   string
+	}{
+		{"2026-03-01", "2026-02-28", "2026-03-01"},
+		{"2024-03-01", "2024-02-29", "2024-03-01"},
+		{"2026-01-01", "2025-12-31", "2026-01-01"},
+		{"2026-05", "2026-04-30", "2026-05-01"},
+		{"2026-01", "2025-12-31", "2026-01-01"},
+		{"2026", "2025-12-31", "2026-01-01"},
+	}
+	for _, pc := range parityCases {
+		inc, underflow, ok := WireEndDateInclusive(pc.exclusiveT)
+		if !ok || underflow {
+			t.Fatalf("WireEndDateInclusive(%q) failed: ok=%v underflow=%v", pc.exclusiveT, ok, underflow)
+		}
+		vt := &entry.ValidTime{T: pc.exclusiveT}
+		if !settle.Valid(vt, settle.TimePoint(pc.lastValid)) {
+			t.Fatalf("settle.Valid(%q, %q) = false, want true", pc.exclusiveT, pc.lastValid)
+		}
+		if settle.Valid(vt, settle.TimePoint(pc.firstOut)) {
+			t.Fatalf("settle.Valid(%q, %q) = true, want false", pc.exclusiveT, pc.firstOut)
+		}
+		if !(pc.lastValid <= inc) || (pc.firstOut <= inc) {
+			t.Errorf("inclusive %q disagrees with exclusive %q on (%q, %q)", inc, pc.exclusiveT, pc.lastValid, pc.firstOut)
+		}
+	}
+
+	// End-to-end FoldEntriesForWire checks: year/month/day, empty half-open window,
+	// underflow NoSend (never widens), and combined date + todo_closed event.
+	baseEv := []entry.Evidence{{
+		Source:    entry.SrcAgent,
+		Ref:       "agent/orchard-alpha-time",
+		Day:       "2026-01-10",
+		Workspace: "orchard-alpha",
+		Space:     "botanical",
+	}}
+	for _, tc := range []struct {
+		name      string
+		vt        *entry.ValidTime
+		wantStart string
+		wantEnd   string
+	}{
+		{"day_month_start", &entry.ValidTime{F: "2026-01-01", T: "2026-03-01"}, "2026-01-01", "2026-02-28"},
+		{"day_leap_march", &entry.ValidTime{F: "2024-01-01", T: "2024-03-01"}, "2024-01-01", "2024-02-29"},
+		{"day_year_start", &entry.ValidTime{F: "2025-06-01", T: "2026-01-01"}, "2025-06-01", "2025-12-31"},
+		{"month_precision", &entry.ValidTime{F: "2026-01", T: "2026-05"}, "2026-01", "2026-04-30"},
+		{"year_precision", &entry.ValidTime{F: "2025", T: "2026"}, "2025", "2025-12-31"},
+		{"empty_half_open_window_never_widens", &entry.ValidTime{F: "2026-05-10", T: "2026-05-10"}, "2026-05-10", "2026-05-09"},
+	} {
+		t.Run("fold_"+tc.name, func(t *testing.T) {
+			e := synthWireEntry("e-time-"+tc.name, "Water terrace saplings", entry.ScopeProject, "orchard-alpha", baseEv)
+			e.Vt = tc.vt
+			var audit WireApplicabilityAudit
+			res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: "2026-02-01"}, &audit)
+			if res.NoSend || res.Degraded || res.When == nil || res.When.End == nil {
+				t.Fatalf("unexpected fold result: %+v", res)
+			}
+			if res.When.Start != tc.wantStart || res.When.End.Date != tc.wantEnd {
+				t.Errorf("when = {Start:%q End:%q}, want {Start:%q End:%q}",
+					res.When.Start, res.When.End.Date, tc.wantStart, tc.wantEnd)
+			}
+			// settle.FoldForWire itself remains unmodified (still holds raw exclusive date).
+			if res.Raw.When.End == nil || res.Raw.When.End.Date != tc.vt.T {
+				t.Errorf("raw settle.FoldForWire end date = %+v, want untouched %q", res.Raw.When.End, tc.vt.T)
+			}
+		})
+	}
+
+	t.Run("underflow_year_0001_omits_entry_without_widening", func(t *testing.T) {
+		e := synthWireEntry("e-time-underflow", "Ancient terrace log", entry.ScopeProject, "orchard-alpha", baseEv)
+		e.Vt = &entry.ValidTime{T: "0001"}
+		var audit WireApplicabilityAudit
+		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: "2026-02-01"}, &audit)
+		if !res.NoSend || res.Where != nil || res.When != nil {
+			t.Fatalf("underflow end date must omit entry whole without widening, got %+v", res)
+		}
+		if audit.NoSend != 1 || !reflect.DeepEqual(audit.NoSendIDs, []string{e.ID}) {
+			t.Errorf("audit = %+v, want NoSend=1 NoSendIDs=[%s]", audit, e.ID)
+		}
+	})
+
+	t.Run("date_and_todo_closed_preserves_event_ref", func(t *testing.T) {
+		e := synthWireEntry("e-time-todo-combo", "Keep cloche closed until frost passes", entry.ScopeProject, "orchard-alpha", baseEv)
+		e.Vt = &entry.ValidTime{F: "2026-01-01", T: "2026-03-01"}
+		reading := exitline.ReadingFromEntries(e.ID, []*entry.Entry{e}, settle.ClaimsContext{ID: e.ID})
+		reading.Groups[0].App.Time.TodoEnd = &settle.TodoEndRef{TodoID: "todo-frost-09"}
+		var audit WireApplicabilityAudit
+		res := FoldReadingForWire(reading, nil, WireFoldOptions{Now: "2026-02-01"}, &audit)
+		if res.NoSend || res.Degraded || res.When == nil || res.When.End == nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if res.When.End.Date != "2026-02-28" || res.When.End.Event != "todo_closed" || res.When.End.Ref != "todo-frost-09" {
+			t.Errorf("when.end = %+v, want Date=2026-02-28 Event=todo_closed Ref=todo-frost-09", res.When.End)
+		}
+	})
+}
+
+// TestWireMainConversationFoldingContract pins the main-conversation wire place
+// geometry:
+//   - a main-conversation provenance origin emits the system root node
+//     {kind:"system", id:"persona"} (never {kind:"space", id:"main"}, which the
+//     Hub treats as a descendant of the main system root);
+//   - only explicit exclusion or reinclusion of the main space emits
+//     {kind:"space", id:"main"}.
+func TestWireMainConversationFoldingContract(t *testing.T) {
+	now := "2026-08-15"
+
+	t.Run("main_origin_emits_system_root_not_space_main", func(t *testing.T) {
+		for _, rawSpace := range []string{"", "main"} {
+			e := synthWireEntry(
+				"e-main-origin-"+rawSpace,
+				"Prefer concise harvest checklists with dates up front",
+				"", "",
+				[]entry.Evidence{{
+					Source:       entry.SrcAssistant,
+					Ref:          "chats/persona-main-01",
+					Day:          "2026-08-10",
+					Space:        rawSpace,
+					SessionClass: entry.SessionDirectHuman,
+				}},
+			)
+			var audit WireApplicabilityAudit
+			res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{Now: now}, &audit)
+			if res.NoSend || res.Degraded || res.Where == nil {
+				t.Fatalf("space=%q: unexpected result: %+v", rawSpace, res)
+			}
+			if res.Where.Mode != settle.WireModeUnstated {
+				t.Fatalf("space=%q: where.mode = %q, want %q", rawSpace, res.Where.Mode, settle.WireModeUnstated)
+			}
+			wantPlaces := []settle.WirePlace{{Kind: settle.WirePlaceSystem, ID: settle.HubSystemPersona}}
+			if !reflect.DeepEqual(res.Where.Places, wantPlaces) {
+				t.Errorf("space=%q: where.places = %+v, want %+v (must not emit space:main)", rawSpace, res.Where.Places, wantPlaces)
+			}
+			if len(res.Where.Excluded) != 0 || len(res.Where.Reincluded) != 0 {
+				t.Errorf("space=%q: unexpected excluded/reincluded: %+v", rawSpace, res.Where)
+			}
+		}
+	})
+
+	t.Run("explicit_main_space_exclusion_emits_space_main", func(t *testing.T) {
+		e := synthWireEntry(
+			"e-main-excluded",
+			"Include full germination metrics table in daily report",
+			entry.ScopeGlobal, "",
+			[]entry.Evidence{{
+				Source: entry.SrcAbout,
+				Ref:    "about/orchard-01",
+				Day:    "2026-08-01",
+			}},
+		)
+		e.Origin = entry.SelfReport
+		cs := []settle.ClaimsCorrection{{
+			Event: settle.ApplicabilityCorrection{
+				ID:         "corr-excl-main",
+				At:         "2026-08-05",
+				Type:       settle.ApplicabilityNotHere,
+				Dimension:  settle.CorrectionDimensionPlace,
+				Place:      &settle.Place{System: settle.SystemPersona, Space: "main"},
+				DirectUser: true,
+			},
+		}}
+		var audit WireApplicabilityAudit
+		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
+			Now:         now,
+			BaseContext: settle.ClaimsContext{Corrections: cs},
+		}, &audit)
+		if res.NoSend || res.Degraded || res.Where == nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if len(res.Where.Excluded) != 1 || res.Where.Excluded[0].Kind != settle.WirePlaceSpace || res.Where.Excluded[0].ID != "main" {
+			t.Errorf("where.excluded = %+v, want [{kind:space id:main}]", res.Where.Excluded)
+		}
+	})
+
+	t.Run("explicit_main_space_reinclusion_emits_space_main_when_hub_supports_reincluded", func(t *testing.T) {
+		e := synthWireEntry(
+			"e-main-reincluded",
+			"Flag frost alerts in main briefing only",
+			entry.ScopeGlobal, "",
+			[]entry.Evidence{{
+				Source: entry.SrcAbout,
+				Ref:    "about/orchard-02",
+				Day:    "2026-08-01",
+			}},
+		)
+		e.Origin = entry.SelfReport
+		cs := []settle.ClaimsCorrection{
+			{
+				Event: settle.ApplicabilityCorrection{
+					ID:         "corr-excl-sys",
+					At:         "2026-08-05",
+					Type:       settle.ApplicabilityNotHere,
+					Dimension:  settle.CorrectionDimensionPlace,
+					Place:      &settle.Place{System: settle.SystemPersona},
+					DirectUser: true,
+				},
+			},
+			{
+				Event: settle.ApplicabilityCorrection{
+					ID:         "corr-reinc-main",
+					At:         "2026-08-08",
+					Type:       settle.ApplicabilityHereToo,
+					Dimension:  settle.CorrectionDimensionPlace,
+					Place:      &settle.Place{System: settle.SystemPersona, Space: "main"},
+					DirectUser: true,
+				},
+			},
+		}
+		var audit WireApplicabilityAudit
+		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
+			Now:           now,
+			HubReincluded: true,
+			BaseContext:   settle.ClaimsContext{Corrections: cs},
+		}, &audit)
+		if res.NoSend || res.Degraded || res.Where == nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if len(res.Where.Excluded) != 1 || res.Where.Excluded[0].Kind != settle.WirePlaceSystem || res.Where.Excluded[0].ID != settle.HubSystemPersona {
+			t.Errorf("where.excluded = %+v, want [{kind:system id:persona}]", res.Where.Excluded)
+		}
+		if len(res.Where.Reincluded) != 1 || res.Where.Reincluded[0].Kind != settle.WirePlaceSpace || res.Where.Reincluded[0].ID != "main" {
+			t.Errorf("where.reincluded = %+v, want [{kind:space id:main}]", res.Where.Reincluded)
+		}
+	})
 }

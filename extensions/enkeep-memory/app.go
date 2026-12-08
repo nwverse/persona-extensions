@@ -53,7 +53,6 @@ type app struct {
 	source       kbsrc.Source // tests can inject a source before init; production uses the hub
 	hubAPI       hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
 	hubLoc       *time.Location
-	hubBuild     int64    // hub build number reported at initialize (read-only, memory-only)
 	hubCaps      []string // hub capabilities reported at initialize (read-only, memory-only)
 	rt           string // the assistant's runtime, cached (page_v4.go)
 	rtAt         time.Time
@@ -204,7 +203,6 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		a.hubLoc = hl
 	}
 	a.member = in.Hub.Role == "member"
-	a.hubBuild = in.Hub.Build
 	a.hubCaps = slices.Clone(in.Hub.Capabilities)
 	// The knowledge base, and the user's Persona conversations (assistant.read; without the grant they are left out).
 	// The hub's other sources (agent sessions, cards, to-dos, "about me", memory) over its HTTP API with the
@@ -636,7 +634,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
 	}
 	if wireApplicabilityChanged {
-		log.Printf("enkeep-memory: wire_applicability is now %t", cfg.WireApplicabilityOn())
+		log.Printf("enkeep-memory: wire_applicability is now %t (hub_supported=%t, reincluded=%t)",
+			cfg.WireApplicabilityOn(), memsrc.HubSupportsWireApplicability(a.hubCaps), memsrc.HubSupportsWireReincluded(a.hubCaps))
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")

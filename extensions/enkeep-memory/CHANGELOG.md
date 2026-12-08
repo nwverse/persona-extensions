@@ -1,5 +1,12 @@
 # enkeep-memory changelog
 
+## 0.7.16
+
+- **Optional wire applicability triples on `memory.entries` behind capability-gated `wire_applicability` switch (default off).**
+  - Add the `wire_applicability` boolean setting (`persona-extension.json`, default `false`, overridable via `ENKEEP_WIRE_APPLICABILITY=1|0`, hot-reloaded on `UpdateConfig` with pool cache-key isolation). When off, or when the hub does not advertise the `memory_applicability` handshake capability in `HubInfo.Capabilities`, `memory.entries` omits `where`/`who`/`when` and remains byte-for-byte identical to previous releases.
+  - Fold backing-entry applicability through the shared `exitline.ReadingFromEntries` reader and `settle.FoldForWire`, enabling `where.reincluded` only when the hub also advertises `memory_applicability_reincluded`, and keeping pure synthetic summaries without backing entries unchanged.
+  - Omit entries whole when folding marks `NoSend` or when user-grade place exclusions exceed 32 (recording omitted counts and entry IDs only, never text, on `WireApplicabilityAudit`), convert exclusive valid-time end dates to inclusive hub end dates (`-1 day`) at the wire boundary (including month-start, leap-year, year-start, month-precision, year-precision, and non-widening underflow omission), and validate each dimension independently against hub bounds (opaque 1..128-rune place IDs with no control characters, collection limits, closed enums, real calendar dates) degrading only failing dimensions to explicit `{"mode":"unstated"}` with per-reason audit counters.
+
 ## 0.7.15
 
 - **Unified exit-line formatting behind an internal switch (default off).**

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -13,9 +14,41 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Wire applicability audit thresholds and Hub memory.entries validation bounds
-// mirroring nwverse/persona commit 44cdc07592
-// (server/internal/assistant/memoryapp/applicability.go:17-175).
+// Hub handshake capability identifiers advertising wire applicability support
+// in wire.HubInfo.Capabilities.
+const (
+	// HubCapMemoryApplicability indicates the Hub accepts optional where/who/when
+	// applicability blocks on memory.entries items using opaque place IDs and
+	// per-dimension validation fallback.
+	HubCapMemoryApplicability = "memory_applicability"
+	// HubCapMemoryApplicabilityReincluded indicates the Hub evaluates
+	// where.reincluded alongside where.excluded.
+	HubCapMemoryApplicabilityReincluded = "memory_applicability_reincluded"
+)
+
+// HubSupportsWireApplicability reports whether the Hub advertised the
+// memory_applicability capability during initialize.
+func HubSupportsWireApplicability(caps []string) bool {
+	return slices.Contains(caps, HubCapMemoryApplicability)
+}
+
+// HubSupportsWireReincluded reports whether the Hub advertised the
+// memory_applicability_reincluded capability during initialize.
+func HubSupportsWireReincluded(caps []string) bool {
+	return slices.Contains(caps, HubCapMemoryApplicabilityReincluded)
+}
+
+// Wire applicability audit thresholds and Hub memory.entries validation bounds:
+//   - where.mode / who.mode / when.mode: closed enum {limited, any, unstated}
+//   - where.places / where.excluded / where.reincluded: each len <= 32
+//   - place.kind: closed enum {system, space, project, task}
+//   - place.id: opaque string; valid UTF-8, no control characters, non-empty
+//     after trim/collapse-whitespace/lowercase normalization, 1..128 runes
+//   - place.name: utf8.RuneCountInString <= 128
+//   - who.executors: len <= 4, each in closed enum {main, leader, worker, background}
+//   - when.start / when.end.date: empty or real calendar date matching YYYY, YYYY-MM, or YYYY-MM-DD
+//   - when.end (when non-nil): at least one of date or event set; event empty or "todo_closed";
+//     ref and label each utf8.RuneCountInString <= 128.
 const (
 	// WireClaimsGroupSoftLimit is the per-entry group count above which the
 	// wire applicability audit records an over-limit warning count.
@@ -23,41 +56,72 @@ const (
 
 	wirePlacesMax    = 32
 	wireExecutorsMax = 4
+	wirePlaceIDMax   = 128
 	wirePlaceNameMax = 128
 	wireWhenRefMax   = 128
 	wireWhenLabelMax = 128
 )
 
-// Wire degradation reason codes recorded when a folded dimension cannot pass
-// Hub validation or system-id alignment and is degraded to explicit unstated.
+// Wire omission and degradation reason codes recorded on WireApplicabilityAudit.
 const (
-	WireDegradeExcludedOver32   = "excluded_over_32"
-	WireDegradeInvalidPlaceID   = "invalid_place_id"
-	WireDegradePlacesOver32     = "places_over_32"
-	WireDegradeReincludedOver32 = "reincluded_over_32"
-	WireDegradeWhereOtherBounds = "where_other_bounds"
-	WireDegradeWhoBounds        = "who_bounds"
-	WireDegradeWhenBounds       = "when_bounds"
-	WireDegradeSystemMapping    = "system_mapping_mismatch"
+	// WireNoSendUserExclusionsOver32 marks an entry omitted whole from wire
+	// delivery because user-grade place exclusions exceed the Hub's 32-item limit.
+	WireNoSendUserExclusionsOver32 = "user_exclusions_over_32"
+
+	WireDegradeInvalidTaskPlaceID    = "invalid_task_place_id"
+	WireDegradeInvalidProjectPlaceID = "invalid_project_place_id"
+	WireDegradeInvalidOtherPlaceID   = "invalid_other_place_id"
+	WireDegradePlacesOver32          = "places_over_32"
+	WireDegradeReincludedOver32      = "reincluded_over_32"
+	WireDegradeWhereOtherBounds      = "where_other_bounds"
+	WireDegradeWhoBounds             = "who_bounds"
+	WireDegradeWhenBounds            = "when_bounds"
+	WireDegradeSystemMapping         = "system_mapping_mismatch"
 )
 
 var wireWhenDateRe = regexp.MustCompile(`^[0-9]{4}(-[0-9]{2})?(-[0-9]{2})?$`)
 
 // WireApplicabilityAudit accumulates per-reason counters while folding entries
 // into wire applicability blocks for Hub delivery. All counters are additive
-// and readable by exit audits.
+// and readable by exit audits. Only entry IDs (never entry text) are recorded
+// for omitted entries.
 type WireApplicabilityAudit struct {
-	Evaluated             int            `json:"evaluated"`
-	Attached              int            `json:"attached"`
-	NoSend                int            `json:"no_send"`
-	NoBacking             int            `json:"no_backing,omitempty"`
-	DegradedEntries       int            `json:"degraded_entries,omitempty"`
-	GroupsOver16          int            `json:"groups_over_16,omitempty"`
-	SystemMappingMismatch int            `json:"system_mapping_mismatch,omitempty"`
-	DegradedReasons       map[string]int `json:"degraded_reasons,omitempty"`
-	UnreadableClaims      map[string]int `json:"unreadable_claims,omitempty"`
-	Inexact               map[string]int `json:"inexact,omitempty"`
-	Violations            map[string]int `json:"violations,omitempty"`
+	Evaluated               int            `json:"evaluated"`
+	Attached                int            `json:"attached"`
+	NoSend                  int            `json:"no_send"`
+	NoSendIDs               []string       `json:"no_send_ids,omitempty"`
+	UserExclusionsOver32    int            `json:"user_exclusions_over_32,omitempty"`
+	UserExclusionsOver32IDs []string       `json:"user_exclusions_over_32_ids,omitempty"`
+	NoBacking               int            `json:"no_backing,omitempty"`
+	DegradedEntries         int            `json:"degraded_entries,omitempty"`
+	GroupsOver16            int            `json:"groups_over_16,omitempty"`
+	SystemMappingMismatch   int            `json:"system_mapping_mismatch,omitempty"`
+	DegradedReasons         map[string]int `json:"degraded_reasons,omitempty"`
+	UnreadableClaims        map[string]int `json:"unreadable_claims,omitempty"`
+	Inexact                 map[string]int `json:"inexact,omitempty"`
+	Violations              map[string]int `json:"violations,omitempty"`
+}
+
+func (a *WireApplicabilityAudit) recordNoSend(entryID string) {
+	if a == nil {
+		return
+	}
+	a.NoSend++
+	id := strings.TrimSpace(entryID)
+	if id != "" && !slices.Contains(a.NoSendIDs, id) {
+		a.NoSendIDs = append(a.NoSendIDs, id)
+	}
+}
+
+func (a *WireApplicabilityAudit) recordUserExclusionsOver32(entryID string) {
+	if a == nil {
+		return
+	}
+	a.UserExclusionsOver32++
+	id := strings.TrimSpace(entryID)
+	if id != "" && !slices.Contains(a.UserExclusionsOver32IDs, id) {
+		a.UserExclusionsOver32IDs = append(a.UserExclusionsOver32IDs, id)
+	}
 }
 
 func (a *WireApplicabilityAudit) addDegraded(reason string) {
@@ -152,6 +216,12 @@ func (a *WireApplicabilityAudit) Clone() WireApplicabilityAudit {
 		return WireApplicabilityAudit{}
 	}
 	out := *a
+	if len(a.NoSendIDs) > 0 {
+		out.NoSendIDs = slices.Clone(a.NoSendIDs)
+	}
+	if len(a.UserExclusionsOver32IDs) > 0 {
+		out.UserExclusionsOver32IDs = slices.Clone(a.UserExclusionsOver32IDs)
+	}
 	if len(a.DegradedReasons) > 0 {
 		out.DegradedReasons = make(map[string]int, len(a.DegradedReasons))
 		for k, v := range a.DegradedReasons {
@@ -179,7 +249,7 @@ func (a *WireApplicabilityAudit) Clone() WireApplicabilityAudit {
 	return out
 }
 
-// Merge adds all counters from other into a.
+// Merge adds all counters and omitted entry IDs from other into a.
 func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 	if a == nil || other == nil {
 		return
@@ -187,6 +257,17 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 	a.Evaluated += other.Evaluated
 	a.Attached += other.Attached
 	a.NoSend += other.NoSend
+	for _, id := range other.NoSendIDs {
+		if id != "" && !slices.Contains(a.NoSendIDs, id) {
+			a.NoSendIDs = append(a.NoSendIDs, id)
+		}
+	}
+	a.UserExclusionsOver32 += other.UserExclusionsOver32
+	for _, id := range other.UserExclusionsOver32IDs {
+		if id != "" && !slices.Contains(a.UserExclusionsOver32IDs, id) {
+			a.UserExclusionsOver32IDs = append(a.UserExclusionsOver32IDs, id)
+		}
+	}
 	a.NoBacking += other.NoBacking
 	a.DegradedEntries += other.DegradedEntries
 	a.GroupsOver16 += other.GroupsOver16
@@ -223,10 +304,10 @@ type WireFoldOptions struct {
 	// Now is the evaluation day (YYYY-MM-DD) passed to settle.FoldForWire.
 	Now string
 	// HubReincluded mirrors settle.FoldForWire's hubReincluded parameter.
-	// False by default until enabled for a Hub build that supports where.reincluded.
+	// Driven by HubCapMemoryApplicabilityReincluded; false by default.
 	HubReincluded bool
 	// ExpectedHubSystemID, when non-empty, is compared against settle.HubSystemPersona.
-	// A mismatch is counted under SystemMappingMismatch and degrades where to unstated
+	// A mismatch is counted under SystemMappingMismatch and degrades where to bare unstated
 	// so entries fail open rather than being blocked by an unknown system id.
 	ExpectedHubSystemID string
 	// BaseContext supplies shared reading context (KnownProjects, MainSpaceNames, TodoClosed, Corrections).
@@ -267,21 +348,73 @@ func wireApplicabilityCacheKey(enabled, hubReincluded bool, expectedSystemID str
 	return "1|0|" + sys
 }
 
-// FoldReadingForWire folds a precomputed settle.ClaimsReading into the Hub's
-// optional where/who/when blocks by delegating strictly to settle.FoldForWire.
-// When the folded result marks NoSend, no blocks are returned and NoSend is set
-// so callers omit the entry from wire delivery.
+// WireEndDateInclusive converts the extension's half-open exclusive valid-time
+// end date (YYYY, YYYY-MM, or YYYY-MM-DD) into the Hub's inclusive calendar end
+// date (YYYY-MM-DD) by subtracting one calendar day from the first excluded day:
+//   - YYYY-MM-DD: previous calendar day (handles month starts, leap years, and year starts)
+//   - YYYY-MM: day before YYYY-MM-01 (matches settle.Valid exclusive month semantics)
+//   - YYYY: day before YYYY-01-01 (matches settle.Valid exclusive year semantics)
 //
-// Each dimension (where, who, when) is validated independently against the Hub's
-// memory.entries schema rules via ValidateWireTripleForHub. Any dimension that
-// fails Hub validation is degraded whole to explicit mode "unstated" and counted
-// by reason, preventing silent entry drops on the Hub without altering valid
-// sibling dimensions or silently removing individual place nodes.
-func FoldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorrection, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
-	return foldReadingForWire(r, corrections, opts, audit, true)
+// Empty input returns ("", false, true). Malformed or non-calendar dates return
+// ("", false, false) so the boundary validator handles and counts them. Dates at
+// or before 0001-01-01 cannot subtract one day within positive 4-digit calendar
+// years and return ("", true, true) so the caller omits the entry rather than
+// widening its window.
+func WireEndDateInclusive(raw string) (inclusive string, underflow bool, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false, true
+	}
+	if !wireWhenDateRe.MatchString(s) {
+		return "", false, false
+	}
+	var layout string
+	switch len(s) {
+	case 10:
+		layout = "2006-01-02"
+	case 7:
+		layout = "2006-01"
+	case 4:
+		layout = "2006"
+	default:
+		return "", false, false
+	}
+	parsed, err := time.Parse(layout, s)
+	if err != nil {
+		return "", false, false
+	}
+	prev := parsed.AddDate(0, 0, -1)
+	if prev.Year() < 1 {
+		return "", true, true
+	}
+	return prev.Format("2006-01-02"), false, true
 }
 
-func foldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorrection, opts WireFoldOptions, audit *WireApplicabilityAudit, recordReadingFallback bool) WireFoldResult {
+// FoldReadingForWire folds a precomputed settle.ClaimsReading into the Hub's
+// optional where/who/when blocks by delegating strictly to settle.FoldForWire.
+//
+// Whole-entry omission (NoSend=true, entry not delivered to Hub, counted with
+// entry ID recorded on audit) applies when:
+//   - settle.FoldForWire sets NoSend (for example, all groups excluded everywhere
+//     or user-grade place exclusions exceeding 32), or
+//   - defensively at the wire boundary when len(where.Excluded) > 32, or
+//   - subtracting one calendar day from an exclusive end date underflows before
+//     0001-01-01 (omitted rather than widening).
+//
+// Otherwise, exclusive when.end.date values are converted to inclusive Hub end
+// dates by subtracting one day at the wire boundary, and each dimension is
+// validated independently via ValidateWireTripleForHub. Any dimension outside
+// Hub bounds is degraded whole to explicit mode "unstated" and counted by reason
+// without altering valid sibling dimensions.
+func FoldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorrection, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
+	return foldReadingForWire(r.ID, r, corrections, opts, audit, true)
+}
+
+func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, opts WireFoldOptions, audit *WireApplicabilityAudit, recordReadingFallback bool) WireFoldResult {
+	id := strings.TrimSpace(entryID)
+	if id == "" {
+		id = strings.TrimSpace(r.ID)
+	}
 	if audit != nil {
 		audit.Evaluated++
 		if recordReadingFallback && r.Fallback != "" && r.Fallback != entry.ClaimsUnreadableAbsent {
@@ -297,9 +430,15 @@ func foldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorre
 			audit.addViolation(violation)
 		}
 	}
-	if w.NoSend {
+
+	over32UserExclusions := len(w.Where.Excluded) > wirePlacesMax ||
+		slices.Contains(w.Violations, settle.FoldViolationUserExclusions)
+	if w.NoSend || len(w.Where.Excluded) > wirePlacesMax {
 		if audit != nil {
-			audit.NoSend++
+			audit.recordNoSend(id)
+			if over32UserExclusions {
+				audit.recordUserExclusionsOver32(id)
+			}
 		}
 		return WireFoldResult{
 			NoSend: true,
@@ -311,6 +450,24 @@ func foldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorre
 	who := cloneWireWho(w.Who)
 	when := cloneWireWhen(w.When)
 
+	// Convert exclusive valid-time end date into the Hub's inclusive end date at
+	// the wire boundary without modifying settle.FoldForWire.
+	if when != nil && when.End != nil && strings.TrimSpace(when.End.Date) != "" {
+		inc, underflow, ok := WireEndDateInclusive(when.End.Date)
+		if underflow {
+			if audit != nil {
+				audit.recordNoSend(id)
+			}
+			return WireFoldResult{
+				NoSend: true,
+				Raw:    w,
+			}
+		}
+		if ok {
+			when.End.Date = inc
+		}
+	}
+
 	degraded := false
 	if !CheckWireSystemMapping(opts.ExpectedHubSystemID) {
 		degraded = true
@@ -321,7 +478,34 @@ func foldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorre
 		where = &settle.WireWhere{Mode: settle.WireModeUnstated}
 	}
 
+	var guardDegraded bool
+	where, who, when, guardDegraded = applyWireBoundaryGuard(where, who, when, audit)
+	if guardDegraded {
+		degraded = true
+	}
+
+	if degraded && audit != nil {
+		audit.DegradedEntries++
+	}
+	if audit != nil {
+		audit.Attached++
+	}
+	return WireFoldResult{
+		Where:    where,
+		Who:      who,
+		When:     when,
+		Degraded: degraded,
+		Raw:      w,
+	}
+}
+
+// applyWireBoundaryGuard runs the Hub applicability validator and degrades any
+// failing dimension whole to explicit mode "unstated" (with zero place nodes
+// for where, zero executors for who, empty start/end for when), recording every
+// distinct reason code on audit.
+func applyWireBoundaryGuard(where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool) {
 	whereReasons, whoReasons, whenReasons := ValidateWireTripleForHub(where, who, when)
+	degraded := false
 	if len(whereReasons) > 0 {
 		degraded = true
 		if audit != nil {
@@ -349,20 +533,7 @@ func foldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorre
 		}
 		when = &settle.WireWhen{Mode: settle.WireModeUnstated}
 	}
-
-	if degraded && audit != nil {
-		audit.DegradedEntries++
-	}
-	if audit != nil {
-		audit.Attached++
-	}
-	return WireFoldResult{
-		Where:    where,
-		Who:      who,
-		When:     when,
-		Degraded: degraded,
-		Raw:      w,
-	}
+	return where, who, when, degraded
 }
 
 // FoldEntriesForWire inspects backing entries' persisted-claims health for
@@ -389,12 +560,12 @@ func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions,
 	ctx := opts.BaseContext
 	ctx.ID = id
 	reading := exitline.ReadingFromEntries(id, live, ctx)
-	return foldReadingForWire(reading, ctx.Corrections, opts, audit, !inspectedClaims)
+	return foldReadingForWire(id, reading, ctx.Corrections, opts, audit, !inspectedClaims)
 }
 
 // attachWireApplicability folds the backing entries for one emitted wire Entry
 // when wire applicability is enabled, populating Where/Who/When or returning
-// keep=false when settle.FoldForWire marks NoSend.
+// keep=false when the entry must not be delivered to the Hub.
 func attachWireApplicability(st *store.State, ent Entry, direct *entry.Entry, backingIDs []string, opts WireFoldOptions, audit *WireApplicabilityAudit) (Entry, bool) {
 	var backing []*entry.Entry
 	if direct != nil {
@@ -489,12 +660,23 @@ func cloneWireWhen(in settle.WireWhen) *settle.WireWhen {
 }
 
 // ValidateWireTripleForHub is the single Hub memory.entries applicability
-// validator in this module, mirroring nwverse/persona commit 44cdc07592
-// (server/internal/assistant/memoryapp/applicability.go:17-175).
+// validator in this module:
+//   - where: mode in {limited, any, unstated}; len(places)<=32, len(excluded)<=32,
+//     len(reincluded)<=32; each place has kind in {system, space, project, task},
+//     opaque id (valid UTF-8, no control characters, 1..128 runes after
+//     trim/collapse-whitespace/lowercase normalization, counted separately by
+//     task/project/other kind), and rune count of name <= 128.
+//   - who: mode in {limited, any, unstated}; len(executors)<=4; each executor
+//     in {main, leader, worker, background}.
+//   - when: mode in {limited, any, unstated}; start empty or a real calendar
+//     date in YYYY, YYYY-MM, or YYYY-MM-DD; when end != nil: end.date empty or
+//     a real calendar date, at least one of end.date or end.event set,
+//     end.event empty or "todo_closed", and rune counts of end.ref and
+//     end.label <= 128.
 //
-// Each dimension is validated independently and returns deduplicated
-// WireDegrade* reason codes when any Hub rule fails; empty slices indicate the
-// dimension satisfies every Hub entry-validation rule.
+// Each dimension is validated independently and returns deduplicated reason
+// codes when any Hub rule fails; empty slices indicate the dimension satisfies
+// every Hub entry-validation rule.
 func ValidateWireTripleForHub(where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen) (whereReasons, whoReasons, whenReasons []string) {
 	appendUnique := func(dst []string, reason string) []string {
 		if slices.Contains(dst, reason) {
@@ -510,7 +692,7 @@ func ValidateWireTripleForHub(where *settle.WireWhere, who *settle.WireWho, when
 			whereReasons = appendUnique(whereReasons, WireDegradePlacesOver32)
 		}
 		if len(where.Excluded) > wirePlacesMax {
-			whereReasons = appendUnique(whereReasons, WireDegradeExcludedOver32)
+			whereReasons = appendUnique(whereReasons, WireNoSendUserExclusionsOver32)
 		}
 		if len(where.Reincluded) > wirePlacesMax {
 			whereReasons = appendUnique(whereReasons, WireDegradeReincludedOver32)
@@ -520,8 +702,15 @@ func ValidateWireTripleForHub(where *settle.WireWhere, who *settle.WireWho, when
 				if !validWirePlaceKind(p.Kind) || utf8.RuneCountInString(p.Name) > wirePlaceNameMax {
 					whereReasons = appendUnique(whereReasons, WireDegradeWhereOtherBounds)
 				}
-				if !idRe.MatchString(p.ID) {
-					whereReasons = appendUnique(whereReasons, WireDegradeInvalidPlaceID)
+				if !validWirePlaceID(p.ID) {
+					switch p.Kind {
+					case settle.WirePlaceTask:
+						whereReasons = appendUnique(whereReasons, WireDegradeInvalidTaskPlaceID)
+					case settle.WirePlaceProject:
+						whereReasons = appendUnique(whereReasons, WireDegradeInvalidProjectPlaceID)
+					default:
+						whereReasons = appendUnique(whereReasons, WireDegradeInvalidOtherPlaceID)
+					}
 				}
 			}
 		}
@@ -552,6 +741,30 @@ func ValidateWireTripleForHub(where *settle.WireWhere, who *settle.WireWho, when
 		}
 	}
 	return whereReasons, whoReasons, whenReasons
+}
+
+// normalizeWirePlaceID mirrors Hub place-coordinate normalization: trim
+// outer whitespace, collapse inner whitespace runs to a single space, and
+// fold to lower case.
+func normalizeWirePlaceID(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// validWirePlaceID reports whether s is a valid opaque Hub place ID:
+// valid UTF-8, no control characters, non-empty after normalization, and
+// 1..128 runes.
+func validWirePlaceID(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	norm := normalizeWirePlaceID(s)
+	n := utf8.RuneCountInString(norm)
+	return n >= 1 && n <= wirePlaceIDMax
 }
 
 func validWireMode(m string) bool {

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.7.15",
+  "version": "0.7.16",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -463,7 +463,7 @@
       "wire_applicability": {
         "type": "boolean",
         "title": "交给平台的记忆附带适用范围",
-        "description": "false（默认）：交给平台的每条记忆不附带适用范围字段，行为与之前完全一致，关闭即回退。true：交给平台的每条记忆附带适用范围（在哪、谁在做、什么时候适用），供平台按当前会话核对；标明不发的条目不会发出，无法通过平台校验的维度按未说明降级并留计数供审计。环境变量 ENKEEP_WIRE_APPLICABILITY=1|0 优先于本设置。 / Attach optional applicability blocks (where, who, when) to each memory entry delivered to the hub: false (default, byte-identical legacy output; turning off rolls back immediately) | true (attaches folded where/who/when blocks, omits entries marked not to send, and degrades any dimension outside hub bounds to unstated with per-reason audit counts). ENKEEP_WIRE_APPLICABILITY=1|0 overrides this setting.",
+        "description": "false（默认）：交给平台的每条记忆不附带适用范围字段，行为与之前完全一致，关闭即回退。true：仅在平台握手声明支持 memory_applicability 能力时，才为交给平台的记忆附带适用范围（在哪、谁在做、什么时候适用；仅在平台声明支持 memory_applicability_reincluded 时附带 reincluded），在线边界将左闭右开截止日减一天转为平台含当日口径；标明不发或本人排除超过 32 条的条目整条不发并记编号审计，其余越界维度降级为未说明并按原因计数。环境变量 ENKEEP_WIRE_APPLICABILITY=1|0 优先于本设置。 / Attach optional applicability blocks (where, who, when) to memory entries delivered to the hub: false (default, byte-identical legacy output; turning off rolls back immediately) | true (emits blocks only when the hub advertises capability memory_applicability, enables where.reincluded only with memory_applicability_reincluded, converts exclusive end dates to inclusive hub dates at the wire boundary, omits entries marked no-send or with >32 user exclusions while recording omitted IDs, and degrades other out-of-bounds dimensions to unstated with per-reason counts). ENKEEP_WIRE_APPLICABILITY=1|0 overrides this setting.",
         "default": false
       },
       "fast_minutes": {
