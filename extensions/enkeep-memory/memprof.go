@@ -863,7 +863,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	// Stage 4: build extras + CompileResident (16K).
 	var extras []memsrc.Extra
 	if ov != nil {
-		extras = overview.Exits(ov)
+		extras = overview.ExitsWithState(overview.ExitStateFor(proj, false), ov)
 	}
 	asOfDay := latestActiveDay(proj)
 	var carrier memsrc.Extra
@@ -1277,7 +1277,7 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 
 	var extras []memsrc.Extra
 	if ov != nil {
-		extras = overview.Exits(ov)
+		extras = overview.ExitsWithState(overview.ExitStateFor(proj, false), ov)
 	}
 	var carrier memsrc.Extra
 	if led != nil {

@@ -1422,7 +1422,7 @@ func collabHubPage1WithV05(st *store.State, ov *overview.State, f heFilter, day 
 				cleanOv.Patterns[id] = p
 			}
 		}
-		extras = overview.Exits(cleanOv)
+		extras = overview.ExitsWithState(overview.ExitStateFor(daySt, false), cleanOv)
 	}
 	res, _, err := memsrc.PageWith(daySt, nil, extras, memsrc.Params{
 		Limit:         memsrc.MaxLimit,

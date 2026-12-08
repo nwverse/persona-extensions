@@ -96,6 +96,7 @@ type extrasCacheKey struct {
 	includeAllLedger bool
 	promoteMode      string // I-3 standing_auto_promote: shadow and active compile different extras
 	ovStanding       string // v0.7 overview_standing: single keeps overview patterns recall-only
+	ovWithState      bool   // true when overview.ExitStateFor supplies live state to overview exits
 	liveDeltaGen     uint64 // v0.7 D8: bumps on any LiveDelta append or truncation
 }
 
@@ -449,6 +450,7 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay str
 		includeAllLedger: includeAllLedger,
 		promoteMode:      a.standingPromoteMode(),
 		ovStanding:       a.overviewStandingMode(),
+		ovWithState:      overview.ExitStateFor(st, false) != nil,
 		liveDeltaGen:     a.liveDeltaGen(),
 	}
 	return key, ov, led, pt
@@ -496,12 +498,13 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string
 
 		var extras []memsrc.Extra
 		if ov != nil {
+			ovSt := overview.ExitStateFor(st, false)
 			if key.ovStanding == curate.OverviewStandingSingle {
 				// v0.7 single source: the overview's patterns stay in recall; they stand only through the ledger and
 				// the portrait they were handed to (migrate-v07).
-				extras = overview.ExitsRecallOnly(nil, ov)
+				extras = overview.ExitsRecallOnly(ovSt, ov)
 			} else {
-				extras = overview.Exits(ov)
+				extras = overview.ExitsWithState(ovSt, ov)
 			}
 		}
 		tombstones := a.sharedRejectedLineages()

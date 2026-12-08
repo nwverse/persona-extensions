@@ -25,11 +25,13 @@ import (
 	"unsafe"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -110,6 +112,12 @@ type Params struct {
 	// nil (the default, including selfcard_atlas=false) keeps the legacy path
 	// byte-identical. Wire-invisible (json:"-").
 	W2 *W2Surface `json:"-"`
+	// UnifiedLine switches standing line formatting onto the shared exitline formatter
+	// (false keeps the legacy path byte-identical). Wire-invisible (json:"-").
+	UnifiedLine bool `json:"-"`
+	// UnifiedLineSession optionally provides session facts when UnifiedLine is true.
+	// Wire-invisible (json:"-").
+	UnifiedLineSession *settle.SessionFacts `json:"-"`
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -941,7 +949,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	limit := min(max(p.Limit, 1), MaxLimit)
 	asOfDay, _ := resolveAsOf(p.AsOfDay)
 	profile := NormalizeStandingProfile(p.StandingProfile)
-	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay, p.ExtrasGen, from != nil, profile)
+	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay, p.ExtrasGen, from != nil, profile, p.UnifiedLine, p.UnifiedLineSession)
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
@@ -1076,6 +1084,7 @@ type poolBase struct {
 type poolRoomView struct {
 	room        int
 	profile     string // WP-1.5 standing profile ("legacy" | "core15"); views are cached per room AND profile
+	unifiedKey  string // "" for legacy formatting; non-empty when UnifiedLine is enabled
 	standing    []item
 	promotedIDs map[string]bool
 	baseEnd     int
@@ -1093,9 +1102,10 @@ type poolFastKey struct {
 	hubMost    int
 	asOfDay    string
 	profile    string
+	unifiedKey string
 }
 
-func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extrasGen uint64, hub bool, asOfDay, profile string) poolFastKey {
+func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extrasGen uint64, hub bool, asOfDay, profile, unifiedKey string) poolFastKey {
 	var ep *Extra
 	if len(extras) > 0 {
 		ep = unsafe.SliceData(extras)
@@ -1115,6 +1125,7 @@ func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extr
 		hubMost:    hm,
 		asOfDay:    asOfDay,
 		profile:    NormalizeStandingProfile(profile),
+		unifiedKey: unifiedKey,
 	}
 }
 
@@ -1215,10 +1226,11 @@ type poolBaseBuildKey struct {
 }
 
 type poolViewBuildKey struct {
-	st      *store.State
-	key     poolBaseKey
-	room    int
-	profile string
+	st         *store.State
+	key        poolBaseKey
+	room       int
+	profile    string
+	unifiedKey string
 }
 
 type poolPair struct {
@@ -1276,8 +1288,19 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	return poolState, standingState, skeletonGraph
 }
 
-func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string) (*poolBase, *poolRoomView) {
+func unifiedLineCacheKey(unifiedLine bool, session *settle.SessionFacts) string {
+	if !unifiedLine {
+		return ""
+	}
+	if session == nil {
+		return "1"
+	}
+	return "1|" + sessionCacheKey(session)
+}
+
+func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, session *settle.SessionFacts) (*poolBase, *poolRoomView) {
 	profile = NormalizeStandingProfile(profile)
+	unifiedKey := unifiedLineCacheKey(unifiedLine, session)
 	// For large immutable snapshots (> 64 entries):
 	//   - Continuation pages (After != "") and callers passing an immutable ExtrasGen take the O(1)
 	//     pointer/header fast path, skipping full FNV-128a hashing on pages 2..95 (and repeat reads);
@@ -1287,7 +1310,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 	useFast := recordFast && (extrasGen != 0 || continuation)
 	var fkey poolFastKey
 	if recordFast {
-		fkey = makePoolFastKey(st, sum, extras, extrasGen, hub, asOfDay, profile)
+		fkey = makePoolFastKey(st, sum, extras, extrasGen, hub, asOfDay, profile, unifiedKey)
 	}
 	if useFast {
 		pagePoolCache.mu.RLock()
@@ -1296,7 +1319,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				be := &pagePoolCache.bases[i]
 				if be.hasFastKey(fkey) {
 					for _, v := range be.views {
-						if v.room == room && v.profile == profile {
+						if v.room == room && v.profile == profile && v.unifiedKey == unifiedKey {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							poolFastPathHits.Add(1)
@@ -1323,7 +1346,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			be := &pagePoolCache.bases[i]
 			if be.base.key == bkey {
 				for _, v := range be.views {
-					if v.room == room && v.profile == profile {
+					if v.room == room && v.profile == profile && v.unifiedKey == unifiedKey {
 						base, view := be.base, v
 						needRecordFast := recordFast && !be.hasFastKey(fkey)
 						pagePoolCache.mu.RUnlock()
@@ -1350,7 +1373,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 
 	// Singleflight cold build OUTSIDE pagePoolCache.mu so concurrent cache hits never block
 	// and duplicate concurrent misses coalesce into one build.
-	pair := poolViewSF.Do(poolViewBuildKey{st: st, key: bkey, room: room, profile: profile}, func() poolPair {
+	pair := poolViewSF.Do(poolViewBuildKey{st: st, key: bkey, room: room, profile: profile, unifiedKey: unifiedKey}, func() poolPair {
 		// Re-check cache in case another singleflight build just installed it.
 		pagePoolCache.mu.RLock()
 		curGen := pagePoolCache.gen
@@ -1361,7 +1384,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				if be.base.key == bkey {
 					existingBase = be.base
 					for _, v := range be.views {
-						if v.room == room && v.profile == profile {
+						if v.room == room && v.profile == profile && v.unifiedKey == unifiedKey {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							return poolPair{base: base, view: view}
@@ -1395,7 +1418,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			})
 		}
 
-		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile)
+		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile, unifiedLine, session)
 
 		pagePoolCache.mu.Lock()
 		if pagePoolCache.gen == curGen {
@@ -1429,7 +1452,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			be := &pagePoolCache.bases[baseIdx]
 			foundView := false
 			for _, v := range be.views {
-				if v.room == room && v.profile == profile {
+				if v.room == room && v.profile == profile && v.unifiedKey == unifiedKey {
 					foundView = true
 					break
 				}
@@ -1568,11 +1591,12 @@ func normalizeExtraEntry(st *store.State, x Extra, seenIDs map[string]bool) (Ent
 }
 
 // buildPoolRoomView computes the small room-specific standing overlay and exact Counts over a shared poolBase.
-func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string) *poolRoomView {
+func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts) *poolRoomView {
 	profile = NormalizeStandingProfile(profile)
+	unifiedKey := unifiedLineCacheKey(unifiedLine, session)
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	stand := standingSet(st, extras, room, asOfDay, profile)
+	stand := standingSet(st, extras, room, asOfDay, profile, unifiedLine, session)
 
 	var standingItems []item
 	var promotedIDs map[string]bool
@@ -1728,6 +1752,7 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 	return &poolRoomView{
 		room:        room,
 		profile:     profile,
+		unifiedKey:  unifiedKey,
 		standing:    standingItems,
 		promotedIDs: promotedIDs,
 		baseEnd:     baseEnd,
@@ -3068,15 +3093,18 @@ var standingCache struct {
 }
 
 // standingSet is the standing set of st and the overview/v0.5 extras (Resident), by id.
-func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string) map[string]standing {
+func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string, unifiedLine bool, session *settle.SessionFacts) map[string]standing {
 	profile = NormalizeStandingProfile(profile)
 	asOf, _ := resolveAsOf(asOfDay)
+	unifiedKey := unifiedLineCacheKey(unifiedLine, session)
 	var kb strings.Builder
 	kb.WriteString(strconv.Itoa(room))
 	kb.WriteByte('|')
 	kb.WriteString(asOf)
 	kb.WriteByte('|')
 	kb.WriteString(profile)
+	kb.WriteByte('|')
+	kb.WriteString(unifiedKey)
 	kb.WriteByte('|')
 	kb.WriteString(strconv.Itoa(len(st.Entries)))
 	kb.WriteByte('|')
@@ -3105,7 +3133,7 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string, prof
 	if standingCache.st == st && standingCache.key == key {
 		return standingCache.set
 	}
-	set := workStandingSet(st, extras, room, asOf, profile)
+	set := workStandingSet(st, extras, room, asOf, profile, unifiedLine, session)
 	standingCache.st, standingCache.key, standingCache.set = st, key, set
 	return set
 }
@@ -3118,9 +3146,12 @@ func ResidentMostFor(room int) int {
 	return ResidentMost + (room-ResidentBytes)/120
 }
 
-func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string) map[string]standing {
+func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts) map[string]standing {
 	profile = NormalizeStandingProfile(profile)
-	opts := CompileOptions{AsOfDay: asOfDay}
+	opts := CompileOptions{AsOfDay: asOfDay, UnifiedLine: unifiedLine}
+	if unifiedLine && session != nil {
+		opts.UnifiedLineOptions = &exitline.Options{Session: session}
+	}
 	if profile == StandingProfileCore15 {
 		// The compileStandingWithOptions effective-options projection copies AllocMode (and the
 		// carrier-derived alloc mode) but not the newer StandingProfile field; the reserved

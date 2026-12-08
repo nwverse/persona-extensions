@@ -271,7 +271,11 @@ func (a *app) overviewExtras() []memsrc.Extra {
 	if a.ov == nil {
 		return nil
 	}
-	return overview.Exits(a.ov.Snapshot())
+	var st *store.State
+	if a.c != nil && a.c.Live != nil {
+		st, _ = a.snapshotState()
+	}
+	return overview.ExitsWithState(overview.ExitStateFor(st, false), a.ov.Snapshot())
 }
 
 // snapshotState is the last published state, read-only; an error before the first.
@@ -606,7 +610,11 @@ func (a *app) overviewStatusRange(from, to, query string) string {
 		fmt.Fprintf(&b, " (%s)", led.Err)
 	}
 	b.WriteString(".")
-	ex := overview.Exits(s)
+	var snapSt *store.State
+	if a.c != nil && a.c.Live != nil {
+		snapSt, _ = a.snapshotState()
+	}
+	ex := overview.ExitsWithState(overview.ExitStateFor(snapSt, false), s)
 	standing := 0
 	for _, x := range ex {
 		if x.Entry.Standing {

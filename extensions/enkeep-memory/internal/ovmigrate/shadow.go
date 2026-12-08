@@ -25,17 +25,18 @@ type CompileInput struct {
 	Rulebook []memsrc.RulebookRule
 	// SingleSource keeps every overview pattern recall-only (v0.7); false is the 0.6 standing set.
 	SingleSource bool
+	// UnifiedLine enables unified exit-line formatting when compiling shadow exits.
+	UnifiedLine bool
 }
 
 // Extras builds the memsrc extras of in.
 func Extras(in CompileInput) []memsrc.Extra {
 	var extras []memsrc.Extra
 	if in.Overview != nil {
-		if in.SingleSource {
-			extras = overview.ExitsRecallOnly(nil, in.Overview)
-		} else {
-			extras = overview.Exits(in.Overview)
-		}
+		extras = overview.ExitsWithOptions(in.St, in.Overview, overview.ExitOptions{
+			UnifiedLine: in.UnifiedLine,
+			RecallOnly:  in.SingleSource,
+		})
 	}
 	var carrier memsrc.Extra
 	if in.Ledger != nil {
