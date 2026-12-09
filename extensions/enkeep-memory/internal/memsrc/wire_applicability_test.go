@@ -2911,7 +2911,11 @@ func TestWireFoldChecksAllPartialExclusionDimensions(t *testing.T) {
 		Corrections:   corrs,
 	})
 	var audit WireApplicabilityAudit
-	res := FoldResolvedReadingForWire("synth-multi-dim", r, corrs, WireFoldOptions{Now: "2026-12-05"}, &audit)
+	res := FoldResolvedReadingForWire("synth-multi-dim", exitline.ResolvedReading{
+		Reading:             r,
+		Corrections:         corrs,
+		PerEntryCorrections: true,
+	}, WireFoldOptions{Now: "2026-12-05"}, &audit)
 	if !res.NoSend {
 		t.Fatalf("expected NoSend=true when second user-grade dimension (when) degrades, got NoSend=false where=%+v when=%+v", res.Where, res.When)
 	}
@@ -3048,7 +3052,10 @@ func TestWireDifferingDeadlinesClauseNeverTruncatesAndOmitsOnOverflow(t *testing
 
 	rOver := settle.ReadClaims(cOver, settle.ClaimsContext{ID: "synth-dl-over", KnownProjects: knownOver})
 	var overAudit WireApplicabilityAudit
-	foldRes := FoldResolvedReadingForWire("synth-dl-over", rOver, nil, WireFoldOptions{Now: asOf}, &overAudit)
+	foldRes := FoldResolvedReadingForWire("synth-dl-over", exitline.ResolvedReading{
+		Reading:             rOver,
+		PerEntryCorrections: true,
+	}, WireFoldOptions{Now: asOf}, &overAudit)
 	if !foldRes.NoSend {
 		t.Fatalf("expected NoSend=true when user-grade deadlines clause exceeds MaxText, got NoSend=false deadlines=%d", len(foldRes.Raw.Deadlines))
 	}
