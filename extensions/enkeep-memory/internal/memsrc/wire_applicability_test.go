@@ -3276,7 +3276,7 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 
 	t.Run("pure_seed_limited_scope_unaligned_omits_whole", func(t *testing.T) {
 		ev := []entry.Evidence{{
-			Source: "seed", Ref: "seed/proj-unmapped", Day: "2026-12-01",
+			Source: "seed", Ref: "seed/persona/proj-unmapped", Day: "2026-12-01",
 			Workspace: "unmapped-seed-proj",
 		}}
 		c := entry.NewClaims()
@@ -3286,8 +3286,8 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 				Ss: entry.ClaimStated,
 				B:  entry.ClaimBornSeedConfirmed,
 			},
-			"", "", "seed/proj-unmapped", "2026-12-01", false,
-			[]entry.ClaimCoord{{S: "seed", RK: "seed/proj", Ws: "unmapped-seed-proj"}},
+			"", "", "seed/persona/proj-unmapped", "2026-12-01", false,
+			[]entry.ClaimCoord{{S: "seed", RK: "seed/persona", Ws: "unmapped-seed-proj"}},
 		)
 		if err != nil {
 			t.Fatalf("NewClaimObs: %v", err)
@@ -3318,39 +3318,42 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 	})
 
 	t.Run("user_grade_partial_exclusion_narrowed_to_unaligned_limited_omits_whole", func(t *testing.T) {
-		ev := []entry.Evidence{
-			{Source: entry.SrcAssistant, Ref: "chats/persona-c1", Day: "2026-12-01", Workspace: "unmapped-keep-proj", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf},
-			{Source: entry.SrcAssistant, Ref: "chats/persona-c2", Day: "2026-12-01", Workspace: "dropped-proj", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf},
-		}
+		// Entry is limited to unmapped-keep-proj while user also explicitly excluded
+		// disjoint other-proj: FoldForWire emits limited [unmapped-keep-proj] with no
+		// Excluded node (since limited already excludes other-proj). When alignment
+		// degrades limited -> unstated, the post-guard ReadingUserPartialExclusionReasons
+		// check MUST omit the entry whole so it never widens into other-proj.
+		ev := []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/persona-c1", Day: "2026-12-01",
+			Workspace: "unmapped-keep-proj", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf,
+		}}
 		c := entry.NewClaims()
-		for _, proj := range []string{"unmapped-keep-proj", "dropped-proj"} {
-			obs, err := entry.NewClaimObs(
-				entry.ClaimKey{
-					Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: proj}},
-					Ss: entry.ClaimStated,
-					D:  true,
-				},
-				"", "", "chats/persona-"+proj, "2026-12-01", false,
-				[]entry.ClaimCoord{{S: entry.SrcAssistant, RK: "chats", Ws: proj, Cls: string(entry.SessionDirectHuman), Ro: "user"}},
-			)
-			if err != nil {
-				t.Fatalf("NewClaimObs %s: %v", proj, err)
-			}
-			if _, err := c.Observe(obs); err != nil {
-				t.Fatalf("Observe %s: %v", proj, err)
-			}
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{
+				Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "unmapped-keep-proj"}},
+				Ss: entry.ClaimStated,
+				D:  true,
+			},
+			"", "", "chats/persona-c1", "2026-12-01", false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, RK: "chats", Ws: "unmapped-keep-proj", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatalf("NewClaimObs: %v", err)
+		}
+		if _, err := c.Observe(obs); err != nil {
+			t.Fatalf("Observe: %v", err)
 		}
 		c.SetSeen(ev)
 		corrs := []settle.ClaimsCorrection{{
 			Event: settle.ApplicabilityCorrection{
-				ID: "u-drop-proj", At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+				ID: "u-excl-other-proj", At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
 				Dimension: settle.CorrectionDimensionPlace, DirectUser: true,
-				Place: &settle.Place{System: settle.SystemPersona, Project: "dropped-proj"},
+				Place: &settle.Place{System: settle.SystemPersona, Project: "other-proj"},
 			},
 		}}
 		r := settle.ReadClaims(c, settle.ClaimsContext{
 			ID:            "e-user-narrowed-unaligned",
-			KnownProjects: []string{"unmapped-keep-proj", "dropped-proj"},
+			KnownProjects: []string{"unmapped-keep-proj", "other-proj"},
 			Corrections:   corrs,
 		})
 
