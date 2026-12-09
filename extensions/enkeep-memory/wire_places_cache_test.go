@@ -1800,7 +1800,15 @@ func TestWirePlacesHubSessionPlacesCapabilityGateBatchingAndFallback(t *testing.
 		if rpcCalls.Load() != beforeReads {
 			t.Fatalf("memoryPage issued %d RPCs, want 0", rpcCalls.Load()-beforeReads)
 		}
-		ent, ok := findEntry(res.Entries, "e-seg")
+		var ent memsrc.Entry
+		ok := false
+		for _, cand := range res.Entries {
+			if cand.ID == "e-seg" {
+				ent = cand
+				ok = true
+				break
+			}
+		}
 		if !ok || ent.Where == nil || len(ent.Where.Excluded) != 1 || ent.Where.Excluded[0].ID != "conv-root-seg-from-corr" {
 			t.Fatalf("e-seg = (%+v, ok=%v), want excluded=[conv-root-seg-from-corr]", ent, ok)
 		}

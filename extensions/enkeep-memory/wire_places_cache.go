@@ -870,8 +870,10 @@ func collectSessionPlaceIDs(st *store.State, dir string) []string {
 				addRef(ev.Ref)
 			}
 			if e.Claims != nil {
-				for _, obs := range e.Claims.Obs {
-					addRef(obs.Unit)
+				for _, g := range e.Claims.G {
+					for _, u := range g.U {
+						addRef(u.R)
+					}
 				}
 			}
 		}

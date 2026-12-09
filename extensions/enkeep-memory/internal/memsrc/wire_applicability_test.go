@@ -3276,7 +3276,7 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 
 	t.Run("pure_seed_limited_scope_unaligned_omits_whole", func(t *testing.T) {
 		ev := []entry.Evidence{{
-			Source: entry.SrcSeed, Ref: "seed/proj-unmapped", Day: "2026-12-01",
+			Source: "seed", Ref: "seed/proj-unmapped", Day: "2026-12-01",
 			Workspace: "unmapped-seed-proj",
 		}}
 		c := entry.NewClaims()
@@ -3287,7 +3287,7 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 				B:  entry.ClaimBornSeedConfirmed,
 			},
 			"", "", "seed/proj-unmapped", "2026-12-01", false,
-			[]entry.ClaimCoord{{S: entry.SrcSeed, RK: "seed/proj", Ws: "unmapped-seed-proj"}},
+			[]entry.ClaimCoord{{S: "seed", RK: "seed/proj", Ws: "unmapped-seed-proj"}},
 		)
 		if err != nil {
 			t.Fatalf("NewClaimObs: %v", err)
