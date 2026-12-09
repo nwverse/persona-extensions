@@ -1,0 +1,588 @@
+package memsrc
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+func synthAppRuleEntry(t *testing.T, id, choice, sit, exc, lastDay string, key entry.ClaimKey, coord entry.ClaimCoord) *entry.Entry {
+	t.Helper()
+	e := &entry.Entry{
+		ID:        id,
+		Facet:     entry.Interaction,
+		Kind:      entry.KindRule,
+		Status:    entry.Stable,
+		Origin:    entry.SelfReport,
+		Text:      choice,
+		Choice:    choice,
+		Situation: sit,
+		Exception: exc,
+		Count:     3,
+		First:     "2026-08-01",
+		Last:      lastDay,
+		Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source:       coord.S,
+			Ref:          "chats/" + id,
+			Day:          lastDay,
+			Space:        coord.Sp,
+			Workspace:    coord.Ws,
+			SessionClass: entry.SessionClass(coord.Cls),
+			Role:         coord.Ro,
+			Who:          entry.WhoSelf,
+			Quote:        choice,
+		}},
+	}
+	e.Claims = buildMemsrcClaims(t, e, struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		key:  key,
+		unit: "chats/" + id,
+		day:  lastDay,
+		rows: []entry.ClaimCoord{coord},
+	})
+	return e
+}
+
+func synthAppClaimsSource(st *store.State, knownProjects []string, corrs []settle.ApplicabilityLogEvent, pairs []exitline.SideBySidePair) *exitline.ClaimsSource {
+	return &exitline.ClaimsSource{
+		Mode:              exitline.ClaimsReadOn,
+		Lookup:            store.EntryLookup(st),
+		Corrections:       corrs,
+		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex(corrs),
+		CorrectionsLoaded: true,
+		GroupOf:           settle.DefaultCorrectionGroupID,
+		KnownProjects:     knownProjects,
+		MainSpaceNames:    []string{"main"},
+		Pairs:             pairs,
+	}
+}
+
+func TestApplicabilityStandingSelectionAndIronLaws(t *testing.T) {
+	ClearPagePoolCache()
+	asOf := "2026-12-09"
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	legacyCoord := entry.ClaimCoord{S: "legacy-archive", RK: "notes", Ws: "old-shed", Ro: "user"}
+
+	// 1. Active unlimited workflow_policy entry older than 90 days (legacy 60-day quiet decay must NOT drop it).
+	oldWorkflow := synthAppRuleEntry(t, "synth-old-wf",
+		"Label ceramic glaze batches with kiln firing numbers before stacking shelves",
+		"when glazing studio test tiles", "", "2026-08-15",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		mainCoord,
+	)
+	oldWorkflow.MemoryClassV06 = entry.ClassWorkflowPolicy
+
+	// 2. Expired entry (valid until 2026-12-01 < 2026-12-09) -> omitted.
+	expiredRule := synthAppRuleEntry(t, "synth-expired",
+		"Cover citrus saplings with frost cloth during November cold snap",
+		"", "", "2026-11-20",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-01"}},
+		mainCoord,
+	)
+
+	// 3. Foreign-system-only entry (limited solely to legacy-archive) -> omitted from Persona standing.
+	foreignOnly := synthAppRuleEntry(t, "synth-foreign",
+		"Export weekly greenhouse temperature charts to legacy-archive CSV dropbox",
+		"", "", "2026-12-01",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeSystem, N: "legacy-archive"}}, Ss: entry.ClaimStated, D: true},
+		legacyCoord,
+	)
+
+	// 4. Core-profile entry backing a ledger rule -> eligible under applicability, excluded under legacy.
+	coreBacking := &entry.Entry{
+		ID: "synth-core-bk", Facet: entry.Persona, Type: "role", Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Runs a small botanical dye studio on Saturdays", Count: 2, First: "2026-11-01", Last: "2026-12-05",
+		Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/dye-studio", Day: "2026-11-01", Role: "user", Who: entry.WhoSelf, Quote: "Runs a small botanical dye studio on Saturdays"}},
+	}
+
+	// 5. Safety iron-law entries that MUST stay out of standing.
+	sensitiveEntry := &entry.Entry{
+		ID: "synth-sens", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Keep private clinic ledger notes strictly inside health space", Choice: "Keep private clinic ledger notes strictly inside health space",
+		Categories: []string{entry.CatHealth}, Count: 3, First: "2026-11-01", Last: "2026-12-05",
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-sens", Day: "2026-12-05", Role: "user", Who: entry.WhoSelf, Quote: "Keep private clinic ledger notes strictly inside health space"}},
+	}
+	adhocShell := &entry.Entry{
+		ID: "synth-adhoc", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Verified working on synth-kiln-host-42 after cycling breaker", Choice: "Verified working on synth-kiln-host-42 after cycling breaker",
+		Count: 2, First: "2026-12-01", Last: "2026-12-05",
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-adhoc", Day: "2026-12-05", Role: "user", Who: entry.WhoSelf, Quote: "Verified working on synth-kiln-host-42 after cycling breaker"}},
+	}
+	unconfirmedRelax := &entry.Entry{
+		ID: "synth-relax", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Can freely delete draft pottery catalog pages without asking", Choice: "Can freely delete draft pottery catalog pages without asking",
+		PermissionPolarity: entry.PermissionGrantOrRelax, Count: 3, First: "2026-11-01", Last: "2026-12-05",
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-relax", Day: "2026-12-05"}},
+	}
+
+	st := &store.State{Entries: map[string]*entry.Entry{
+		oldWorkflow.ID:      oldWorkflow,
+		expiredRule.ID:      expiredRule,
+		foreignOnly.ID:      foreignOnly,
+		coreBacking.ID:      coreBacking,
+		sensitiveEntry.ID:   sensitiveEntry,
+		adhocShell.ID:       adhocShell,
+		unconfirmedRelax.ID: unconfirmedRelax,
+	}}
+
+	// Ledger rule whose MemoryClassV06 was pre-marked ephemeral by legacy exporter, backed solely by coreBacking.
+	coreLedger := entry.ResidentLedgerItem{
+		ID:             "lr-synth-core",
+		Kind:           entry.LedgerKindRule,
+		Scope:          "global",
+		Polarity:       "communicate",
+		Text:           "Mention natural mordant ratios before suggesting dye bath temperatures",
+		Status:         entry.LedgerStatusActive,
+		Origin:         "user_authored",
+		UserEdited:     true,
+		EvidenceCount:  2,
+		CoveredIDs:     []string{coreBacking.ID},
+		LastEvidenceAt: "2026-12-05",
+		MemoryClassV06: string(entry.ClassEphemeral),
+	}
+	hypSeedLedger := entry.ResidentLedgerItem{
+		ID:             "lr-synth-hyp",
+		Kind:           entry.LedgerKindRule,
+		Scope:          "global",
+		Text:           "Hypothesis seed that must stay ui_only",
+		Status:         entry.LedgerStatusActive,
+		Origin:         "seed_hypothesis",
+		EvidenceCount:  1,
+		LastEvidenceAt: "2026-12-05",
+	}
+	extras := []Extra{{
+		LedgerItems: []entry.ResidentLedgerItem{coreLedger, hypSeedLedger},
+	}}
+
+	src := synthAppClaimsSource(st, nil, nil, nil)
+	cands, _ := CompileResidentWithOptions(st, extras, ApplicabilityMaxResidentBytes, CompileOptions{
+		AsOfDay:                 asOf,
+		StandingProfile:         StandingProfileApplicability,
+		UnifiedLine:             true,
+		WireApplicabilityActive: true,
+		ClaimsSource:            src,
+		UnifiedLineContext:      settle.ClaimsContext{MainSpaceNames: []string{"main"}},
+	})
+
+	got := map[string]string{}
+	for _, c := range cands {
+		got[c.ID] = c.Text
+	}
+	if _, ok := got[oldWorkflow.ID]; !ok {
+		t.Fatalf("old workflow_policy entry %s must remain standing under applicability (no 60d quiet decay); got IDs=%v", oldWorkflow.ID, mapKeys(got))
+	}
+	if _, ok := got[coreLedger.ID]; !ok {
+		t.Fatalf("core_profile-backed ledger rule %s must enter standing under applicability; got IDs=%v", coreLedger.ID, mapKeys(got))
+	}
+	for _, forbidden := range []string{expiredRule.ID, foreignOnly.ID, sensitiveEntry.ID, adhocShell.ID, unconfirmedRelax.ID, hypSeedLedger.ID} {
+		if _, ok := got[forbidden]; ok {
+			t.Fatalf("forbidden/excluded entry %s unexpectedly entered standing: %q", forbidden, got[forbidden])
+		}
+	}
+
+	// Verify legacy still excludes the ephemeral-tagged coreLedger.
+	legacyCands, _ := CompileResidentWithOptions(st, extras, MaxResidentBytes, CompileOptions{
+		AsOfDay:         asOf,
+		StandingProfile: StandingProfileLegacy,
+	})
+	for _, c := range legacyCands {
+		if c.ID == coreLedger.ID {
+			t.Fatalf("legacy profile must keep excluding ephemeral-classified %s", coreLedger.ID)
+		}
+	}
+}
+
+func TestApplicabilityStandingNeverTruncatesConditionsAndSideBySide(t *testing.T) {
+	ClearPagePoolCache()
+	asOf := "2026-12-09"
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	legacyCoord := entry.ClaimCoord{S: "legacy-archive", RK: "notes", Ws: "old-loft", Ro: "user"}
+
+	longBody := "Keep a complete inventory sheet of every experimental botanical pigment jar along with batch date and drying humidity reading"
+	longSit := "whenever preparing seasonal watercolor swatches for outdoor botanical field kits across coastal and highland trips"
+	longExc := "except single-day indoor test cards under five samples where a quick margin date suffices"
+
+	longRule := synthAppRuleEntry(t, "synth-long-cond", longBody, longSit, longExc, "2026-12-05",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		mainCoord,
+	)
+	partnerRule := synthAppRuleEntry(t, "synth-partner",
+		"Use minimal three-word tags when sketching quick garden layouts",
+		"", "", "2026-12-05",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		mainCoord,
+	)
+	unstatedLegacy := synthAppRuleEntry(t, "synth-unstated-ext",
+		"Store dried lavender bundles in cedar drawers away from south windows",
+		"", "", "2026-12-05",
+		entry.ClaimKey{Ss: entry.ClaimUnstated, D: true},
+		legacyCoord,
+	)
+	userExclRule := synthAppRuleEntry(t, "synth-user-excl",
+		"Measure soil acidity before planting highland blueberry cuttings",
+		"", "", "2026-12-05",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		mainCoord,
+	)
+
+	st := &store.State{Entries: map[string]*entry.Entry{
+		longRule.ID:       longRule,
+		partnerRule.ID:    partnerRule,
+		unstatedLegacy.ID: unstatedLegacy,
+		userExclRule.ID:   userExclRule,
+	}}
+
+	corrs := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     userExclRule.ID,
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/excl-1", Day: "2026-12-06", N: 1},
+		}),
+	}
+	pairs := []exitline.SideBySidePair{{
+		ID:     "ap-synth-01",
+		A:      longRule.ID,
+		B:      partnerRule.ID,
+		Reason: "boundary unstated between full catalog and quick sketches",
+	}}
+	src := synthAppClaimsSource(st, []string{"project-orchard"}, corrs, pairs)
+
+	// Wire active (Session == nil): full conditions + side-by-side note kept without truncation;
+	// unstated tail suppressed on wire because Hub renders it once; user-excluded entry stays because Hub enforces wire triple.
+	wireCands, _ := CompileResidentWithOptions(st, nil, ApplicabilityMaxResidentBytes, CompileOptions{
+		AsOfDay:                 asOf,
+		StandingProfile:         StandingProfileApplicability,
+		UnifiedLine:             true,
+		WireApplicabilityActive: true,
+		ClaimsSource:            src,
+		UnifiedLineContext:      settle.ClaimsContext{KnownProjects: []string{"project-orchard"}, MainSpaceNames: []string{"main"}},
+		UnifiedLineOptions:      &exitline.Options{Now: asOf, Lang: "en"},
+	})
+	wireByID := map[string]string{}
+	for _, c := range wireCands {
+		wireByID[c.ID] = c.Text
+	}
+	gotLong := wireByID[longRule.ID]
+	if gotLong == "" {
+		t.Fatalf("long rule %s missing from standing", longRule.ID)
+	}
+	if strings.Contains(gotLong, "…") {
+		t.Fatalf("applicability profile must never truncate line/conditions: %q", gotLong)
+	}
+	for _, want := range []string{longBody, longSit, longExc, "boundary unstated between full catalog and quick sketches"} {
+		if !strings.Contains(gotLong, want) {
+			t.Fatalf("long rule missing %q in %q", want, gotLong)
+		}
+	}
+	if gotUnstated := wireByID[unstatedLegacy.ID]; gotUnstated == "" {
+		t.Fatalf("unstated external entry %s missing", unstatedLegacy.ID)
+	} else if strings.Contains(gotUnstated, "legacy-archive") || strings.Contains(gotUnstated, "old-loft") {
+		t.Fatalf("wire_applicability=true should suppress duplicate unstated tail on wire: %q", gotUnstated)
+	}
+	if _, ok := wireByID[userExclRule.ID]; !ok {
+		t.Fatalf("with wire_applicability=true, %s should remain standing", userExclRule.ID)
+	}
+
+	// Wire unavailable (Session == nil): unstated tail renders in text, AND user-partial-excluded rule is omitted.
+	noWireCands, _ := CompileResidentWithOptions(st, nil, ApplicabilityMaxResidentBytes, CompileOptions{
+		AsOfDay:                 asOf,
+		StandingProfile:         StandingProfileApplicability,
+		UnifiedLine:             true,
+		WireApplicabilityActive: false,
+		ClaimsSource:            src,
+		UnifiedLineContext:      settle.ClaimsContext{KnownProjects: []string{"project-orchard"}, MainSpaceNames: []string{"main"}},
+		UnifiedLineOptions:      &exitline.Options{Now: asOf, Lang: "en"},
+	})
+	noWireByID := map[string]string{}
+	for _, c := range noWireCands {
+		noWireByID[c.ID] = c.Text
+	}
+	if _, ok := noWireByID[userExclRule.ID]; ok {
+		t.Fatalf("with claims_read=on and wire unavailable, user partial-exclusion entry %s must be omitted", userExclRule.ID)
+	}
+	if gotUnstated := noWireByID[unstatedLegacy.ID]; !strings.Contains(gotUnstated, "legacy-archive") {
+		t.Fatalf("without wire suppression, unstated external entry must carry citation tail: %q", gotUnstated)
+	}
+}
+
+func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.T) {
+	ClearPagePoolCache()
+	asOf := "2026-12-09"
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	shedCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-shed", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	orchardCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-orchard", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	extCoord := entry.ClaimCoord{S: "legacy-archive", RK: "notes", Ws: "old-barn", Ro: "user"}
+
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	// Build a synthetic pool exceeding 32768 bytes across all 3 evidence tiers:
+	//   - 42 evidence_here entries (~485 B each = ~20.4 KB)
+	//   - 15 no_evidence_here same-system entries (~485 B each = ~7.3 KB; cumulative ~27.7 KB < 32K)
+	//   - 15 no_evidence_here external-system entries (~485 B each = ~7.3 KB; cumulative ~35.0 KB > 32K)
+	//   - 20 primarily_elsewhere project-orchard entries (~485 B each = ~9.7 KB; total ~44.7 KB > 32K)
+	pad := strings.Repeat("synthetic-botanical-verification-clause ", 11)
+	var tier3IDs, tier2SameIDs, tier2ExtIDs, tier1IDs []string
+
+	for i := 0; i < 42; i++ {
+		id := fmt.Sprintf("synth-t3-%02d", i)
+		text := fmt.Sprintf("Evidence-here terrace rule %02d: %s", i, pad)
+		st.Entries[id] = synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			mainCoord,
+		)
+		tier3IDs = append(tier3IDs, id)
+	}
+	for i := 0; i < 15; i++ {
+		id := fmt.Sprintf("synth-t2s-%02d", i)
+		text := fmt.Sprintf("Unstated same-system rule %02d: %s", i, pad)
+		st.Entries[id] = synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
+			entry.ClaimKey{Ss: entry.ClaimUnstated, D: true},
+			shedCoord,
+		)
+		tier2SameIDs = append(tier2SameIDs, id)
+	}
+	for i := 0; i < 15; i++ {
+		id := fmt.Sprintf("synth-t2e-%02d", i)
+		text := fmt.Sprintf("Unstated external-system rule %02d: %s", i, pad)
+		st.Entries[id] = synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
+			entry.ClaimKey{Ss: entry.ClaimUnstated, D: true},
+			extCoord,
+		)
+		tier2ExtIDs = append(tier2ExtIDs, id)
+	}
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("synth-t1-%02d", i)
+		text := fmt.Sprintf("Orchard-only standing rule %02d: %s", i, pad)
+		e := synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-orchard"}}, Ss: entry.ClaimStated, D: true},
+			orchardCoord,
+		)
+		// Clear legacy Scopes to prove recall subject enrichment also reads Claims LimitedTo.
+		e.Scopes = nil
+		st.Entries[id] = e
+		tier1IDs = append(tier1IDs, id)
+	}
+
+	knownProjects := []string{"project-orchard", "project-shed"}
+	src := synthAppClaimsSource(st, knownProjects, nil, nil)
+
+	// 1. At 32768 B ceiling: exceeds legacy 16384 B, fits within 32768 B, and yields primarily_elsewhere FIRST.
+	var stats32K StandingYieldStats
+	cands32K, _ := CompileResidentWithOptions(st, nil, ApplicabilityMaxResidentBytes, CompileOptions{
+		AsOfDay:                 asOf,
+		StandingProfile:         StandingProfileApplicability,
+		UnifiedLine:             true,
+		WireApplicabilityActive: true,
+		ClaimsSource:            src,
+		UnifiedLineContext:      settle.ClaimsContext{KnownProjects: knownProjects, MainSpaceNames: []string{"main"}},
+		YieldStats:              &stats32K,
+	})
+	wire32K := StandingWireBytes(cands32K)
+	if wire32K <= MaxResidentBytes || wire32K > ApplicabilityMaxResidentBytes {
+		t.Fatalf("32K standing wire bytes = %d, want in (%d, %d]", wire32K, MaxResidentBytes, ApplicabilityMaxResidentBytes)
+	}
+	if stats32K.PrimarilyElsewhere != 20 {
+		t.Fatalf("32K PrimarilyElsewhere yielded = %d, want all 20 yielded before higher tiers (stats=%+v)", stats32K.PrimarilyElsewhere, stats32K)
+	}
+	if stats32K.EvidenceHere != 0 {
+		t.Fatalf("32K EvidenceHere yielded = %d, want 0 (stats=%+v)", stats32K.EvidenceHere, stats32K)
+	}
+	chosen32K := map[string]bool{}
+	for _, c := range cands32K {
+		chosen32K[c.ID] = true
+	}
+	for _, id := range tier3IDs {
+		if !chosen32K[id] {
+			t.Fatalf("evidence_here entry %s should not be yielded at 32K", id)
+		}
+	}
+	for _, id := range tier1IDs {
+		if chosen32K[id] {
+			t.Fatalf("primarily_elsewhere entry %s should have yielded before higher tiers", id)
+		}
+	}
+	// Within tier 2, any surviving tier-2 external-system entry requires ALL tier-2 same-system entries to survive.
+	keptT2Same, keptT2Ext := 0, 0
+	for _, id := range tier2SameIDs {
+		if chosen32K[id] {
+			keptT2Same++
+		}
+	}
+	for _, id := range tier2ExtIDs {
+		if chosen32K[id] {
+			keptT2Ext++
+		}
+	}
+	if keptT2Ext > 0 && keptT2Same < len(tier2SameIDs) {
+		t.Fatalf("external-system tier2 must yield before same-system tier2: keptSame=%d/%d keptExt=%d/%d",
+			keptT2Same, len(tier2SameIDs), keptT2Ext, len(tier2ExtIDs))
+	}
+	if stats32K.NoEvidenceHere != (len(tier2SameIDs)-keptT2Same)+(len(tier2ExtIDs)-keptT2Ext) {
+		t.Fatalf("NoEvidenceHere stat %d does not match evicted count", stats32K.NoEvidenceHere)
+	}
+
+	// 2. Verify live memory.entries (HubPageWith): declares StandingBytes=32768 AND keeps EVERY yielded
+	// primarily_elsewhere entry in non-standing recall (Standing=false) with project-orchard subjects intact!
+	res, _, err := HubPageWith(st, nil, nil, Params{
+		Contribution:      "memory",
+		Limit:             MaxLimit,
+		ResidentBytes:     ApplicabilityMaxResidentBytes,
+		AsOfDay:           asOf,
+		StandingProfile:   StandingProfileApplicability,
+		UnifiedLine:       true,
+		ClaimsSource:      src,
+		WireApplicability: true,
+		WireSource:        src,
+		WireBase:          WireReadingBase{KnownProjects: knownProjects, MainSpaceNames: []string{"main"}},
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith(applicability): %v", err)
+	}
+	if res.StandingBytes != ApplicabilityMaxResidentBytes {
+		t.Fatalf("res.StandingBytes = %d, want %d", res.StandingBytes, ApplicabilityMaxResidentBytes)
+	}
+	entriesByID := map[string]Entry{}
+	for _, e := range res.Entries {
+		entriesByID[e.ID] = e
+	}
+	for _, id := range tier1IDs {
+		ent, ok := entriesByID[id]
+		if !ok {
+			t.Fatalf("yielded primarily_elsewhere entry %s disappeared from memory.entries recall", id)
+		}
+		if ent.Standing {
+			t.Fatalf("yielded entry %s should have Standing=false in memory.entries", id)
+		}
+		if ent.Status != "active" {
+			t.Fatalf("yielded entry %s status = %q, want active", id, ent.Status)
+		}
+		if !slices.Contains(ent.Subjects, "project-orchard") || !slices.Contains(ent.Subjects, "scope:project:project-orchard") {
+			t.Fatalf("yielded entry %s missing project recall subjects: got %v", id, ent.Subjects)
+		}
+	}
+}
+
+func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
+	ClearPagePoolCache()
+	asOf := "2026-12-09"
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+
+	// 1 basic identity + 6 confirmed non-sensitive personal details (exceeding legacy 400B/350B caps)
+	// + 1 sensitive health_lifestyle claim that must NEVER enter standing.
+	pv := &entry.PortraitExportView{
+		GeneratedAt: "2026-12-08",
+		Claims: []entry.PortraitExportClaim{
+			{ID: "pc-id-1", Dimension: entry.PortraitDimIdentityStage, Text: "Synthetic botanical illustrator designing field handbooks", Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", UpdatedAt: "2026-12-05"},
+			{ID: "pc-comm-1", Dimension: entry.PortraitDimCommunicationCognition, Text: "Prefers concise bullet summaries with clear section dividers and explicit assumptions stated first", Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", UpdatedAt: "2026-12-05"},
+			{ID: "pc-comm-2", Dimension: entry.PortraitDimCommunicationCognition, Text: "Likes color-coded tables when comparing botanical drying schedules across humid coastal climates", Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", UpdatedAt: "2026-12-05"},
+			{ID: "pc-val-1", Dimension: entry.PortraitDimValuesBeliefs, Text: "Values reproducible botanical specimen labels over decorative studio posters", Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", UpdatedAt: "2026-12-05"},
+			{ID: "pc-think-1", Dimension: entry.PortraitDimThinkingDecision, Text: "Tests new ceramic kiln schedules on three small clay tiles before firing full batches", Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", UpdatedAt: "2026-12-05"},
+			{ID: "pc-int-1", Dimension: entry.PortraitDimNonWorkInterests, Text: "Collects vintage brass compasses and handmade linen sketchbooks on weekend hikes", Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", UpdatedAt: "2026-12-05"},
+			{ID: "pc-int-2", Dimension: entry.PortraitDimNonWorkInterests, Text: "Builds miniature wooden greenhouse models during winter evenings", Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", UpdatedAt: "2026-12-05"},
+			{ID: "pc-sens-1", Dimension: entry.PortraitDimHealthLifestyle, Text: "Sensitive synthetic pollen sleep note that must never enter standing", Status: entry.PortraitStatusConfirmed, SourceKind: "self_statement", Categories: []string{entry.CatHealth}, UpdatedAt: "2026-12-05"},
+		},
+	}
+	extras := []Extra{{Portrait: pv}}
+
+	// Before non-main entity recall is verified (default false): keep basic identity + all 6 personal details.
+	beforeCands, _ := CompileResidentWithOptions(st, extras, ApplicabilityMaxResidentBytes, CompileOptions{
+		AsOfDay:                     asOf,
+		StandingProfile:             StandingProfileApplicability,
+		UnifiedLine:                 true,
+		NonMainEntityRecallVerified: false,
+	})
+	beforeSet := map[string]bool{}
+	for _, c := range beforeCands {
+		beforeSet[c.ID] = true
+	}
+	for _, wantID := range []string{"portrait:claim:pc-id-1", "portrait:claim:pc-comm-1", "portrait:claim:pc-comm-2", "portrait:claim:pc-val-1", "portrait:claim:pc-think-1", "portrait:claim:pc-int-1", "portrait:claim:pc-int-2"} {
+		if !beforeSet[wantID] {
+			t.Fatalf("with NonMainEntityRecallVerified=false, %s must remain standing; got=%v", wantID, mapKeysBool(beforeSet))
+		}
+	}
+	if beforeSet["portrait:claim:pc-sens-1"] {
+		t.Fatal("sensitive portrait dimension claim must never enter standing")
+	}
+
+	// After non-main entity recall is verified (true): basic identity stays standing; 6 personal details move to recall_only.
+	afterCands, afterTraces := CompileResidentWithOptions(st, extras, ApplicabilityMaxResidentBytes, CompileOptions{
+		AsOfDay:                     asOf,
+		StandingProfile:             StandingProfileApplicability,
+		UnifiedLine:                 true,
+		NonMainEntityRecallVerified: true,
+	})
+	afterSet := map[string]bool{}
+	for _, c := range afterCands {
+		afterSet[c.ID] = true
+	}
+	if !afterSet["portrait:claim:pc-id-1"] {
+		t.Fatalf("basic identity must stay standing after verification; got=%v", mapKeysBool(afterSet))
+	}
+	for _, movedID := range []string{"portrait:claim:pc-comm-1", "portrait:claim:pc-comm-2", "portrait:claim:pc-val-1", "portrait:claim:pc-think-1", "portrait:claim:pc-int-1", "portrait:claim:pc-int-2"} {
+		if afterSet[movedID] {
+			t.Fatalf("personal detail %s should move out of standing when NonMainEntityRecallVerified=true", movedID)
+		}
+	}
+	traceByID := map[string]entry.ExitTraceItem{}
+	for _, tr := range afterTraces {
+		traceByID[tr.ID] = tr
+	}
+	if tr := traceByID["portrait:claim:pc-val-1"]; tr.Disposition != entry.ExitDispRecallOnly {
+		t.Fatalf("moved personal detail trace disposition = %q, want recall_only", tr.Disposition)
+	}
+
+	// Verify moved personal details remain available in non-standing recall (portrait:<dim>).
+	res, _, err := HubPageWith(st, nil, extras, Params{
+		Contribution:                "memory",
+		Limit:                       MaxLimit,
+		ResidentBytes:               ApplicabilityMaxResidentBytes,
+		AsOfDay:                     asOf,
+		StandingProfile:             StandingProfileApplicability,
+		UnifiedLine:                 true,
+		NonMainEntityRecallVerified: true,
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith(verified): %v", err)
+	}
+	foundValuesRecall := false
+	for _, e := range res.Entries {
+		if e.ID == "portrait:"+entry.PortraitDimValuesBeliefs && !e.Standing && strings.Contains(e.Text, "reproducible botanical specimen labels") {
+			foundValuesRecall = true
+		}
+	}
+	if !foundValuesRecall {
+		t.Fatalf("moved personal detail must remain in non-standing recall portrait:%s", entry.PortraitDimValuesBeliefs)
+	}
+}
+
+func mapKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func mapKeysBool(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}

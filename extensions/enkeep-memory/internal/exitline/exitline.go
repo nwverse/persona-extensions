@@ -290,12 +290,21 @@ func ClaimsContextForEntry(e *entry.Entry, base settle.ClaimsContext) settle.Cla
 	return ctx
 }
 
+// SideBySidePair records one active contradictory entry pair whose boundary is
+// unstated; both entries carry a side-by-side reminder in unified standing lines.
+type SideBySidePair struct {
+	A    string
+	B    string
+	Note string
+}
+
 // ClaimsSource supplies explicit per-entry claims resolution inputs when
 // claims_read is "on": the resolved mode for this request/pass snapshot, a
 // state entry lookup for two-level member expansion, the append-only
 // applicability-corrections log (plus an optional O(1) group-keyed index built
 // once per snapshot/pass), the same-text group key function, known project
-// names, deployment main space names, and closed to-do dates.
+// names, deployment main space names, closed to-do dates, and optional active
+// side-by-side contradiction pairs.
 type ClaimsSource struct {
 	Mode               string
 	Lookup             func(id string) *entry.Entry
@@ -307,6 +316,53 @@ type ClaimsSource struct {
 	KnownProjects      []string
 	MainSpaceNames     []string
 	TodoClosed         map[string]string
+	Pairs              []SideBySidePair
+	PairVersion        string
+}
+
+// SideBySideNoteFor returns the side-by-side contradiction reminder for id (or
+// any of its backingIDs) when matched by an active pair in s.Pairs, or "".
+func (s *ClaimsSource) SideBySideNoteFor(id string, backingIDs []string, lang string) string {
+	if s == nil || len(s.Pairs) == 0 {
+		return ""
+	}
+	groupOf := s.GroupOf
+	if groupOf == nil {
+		groupOf = settle.DefaultCorrectionGroupID
+	}
+	keys := make(map[string]bool, len(backingIDs)+2)
+	addKey := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		keys[raw] = true
+		if g := strings.TrimSpace(groupOf(raw)); g != "" {
+			keys[g] = true
+		}
+	}
+	addKey(id)
+	for _, bid := range backingIDs {
+		addKey(bid)
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	for _, p := range s.Pairs {
+		a := strings.TrimSpace(p.A)
+		b := strings.TrimSpace(p.B)
+		if (a != "" && (keys[a] || keys[strings.TrimSpace(groupOf(a))])) ||
+			(b != "" && (keys[b] || keys[strings.TrimSpace(groupOf(b))])) {
+			if note := strings.TrimSpace(p.Note); note != "" {
+				return note
+			}
+			if normalizeLang(lang) == "en" {
+				return "boundary unstated; follow the more reversible side"
+			}
+			return "分界没说过，按做错了更容易挽回的那条办"
+		}
+	}
+	return ""
 }
 
 // EffectiveMode returns the normalized claims_read mode explicitly carried on

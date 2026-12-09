@@ -1,0 +1,464 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+func buildRootApplicabilityClaims(t *testing.T, e *entry.Entry, key entry.ClaimKey, coord entry.ClaimCoord, day string) *entry.Claims {
+	t.Helper()
+	c := entry.NewClaims()
+	obs, err := entry.NewClaimObs(key, "", "", "chats/"+e.ID, day, false, []entry.ClaimCoord{coord})
+	if err != nil {
+		t.Fatalf("NewClaimObs(%s): %v", e.ID, err)
+	}
+	if err := c.Apply(obs); err != nil {
+		t.Fatalf("Apply(%s): %v", e.ID, err)
+	}
+	c.Seen = entry.ClaimsSeenDigest(e.Evidence)
+	return c
+}
+
+// buildLargeApplicabilityAuditFixture builds a synthetic state directory whose
+// applicability standing output exceeds 16384 B and 32768 B (forcing Tier-1
+// yielding at 32K and budget_skipped > 0 at 16K), plus a core_profile-only
+// ledger rule and an active side-by-side pair.
+func buildLargeApplicabilityAuditFixture(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.S.ActiveDays = []string{"2026-12-08", "2026-12-09"}
+	st.S.Exits = &store.Exits{
+		Projects: []entry.KBProject{
+			{ID: "project-orchard", Name: "Orchard"},
+			{ID: "project-shed", Name: "Shed"},
+		},
+	}
+
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	orchardCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-orchard", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	pad := strings.Repeat("botanical-catalog-check ", 16)
+
+	// 42 evidence_here main entries (~420 B each -> ~18 KB; fits well inside 32K, exceeds 16K).
+	for i := 0; i < 42; i++ {
+		id := fmt.Sprintf("synth-main-%02d", i)
+		text := fmt.Sprintf("Record ceramic glaze batch %02d before kiln loading: %s", i, pad)
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Choice: text, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-08",
+				SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		e.Claims = buildRootApplicabilityClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			mainCoord, "2026-12-08",
+		)
+		st.S.Entries[id] = e
+	}
+
+	// 45 primarily_elsewhere persona-project entries (~420 B each -> ~19 KB; combined ~37 KB > 32768 B).
+	// Under MainConversation=true these still match the main conversation (main governs persona projects)
+	// and yield FIRST (Tier 1) when total exceeds 32768 B!
+	for i := 0; i < 45; i++ {
+		id := fmt.Sprintf("synth-orch-%02d", i)
+		text := fmt.Sprintf("Orchard trellis pruning rule %02d for project-orchard: %s", i, pad)
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Choice: text, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-orchard"}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-08",
+				Workspace: "project-orchard", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		e.Claims = buildRootApplicabilityClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-orchard"}}, Ss: entry.ClaimStated, D: true},
+			orchardCoord, "2026-12-08",
+		)
+		st.S.Entries[id] = e
+	}
+
+	// Core-profile backing entry + ledger rule backed solely by core_profile.
+	coreEntry := &entry.Entry{
+		ID: "synth-core-bk", Facet: entry.Persona, Type: "role", Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Runs a weekend ceramic glaze test studio", Count: 2, First: "2026-11-01", Last: "2026-12-08",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAbout, Ref: "about/glaze-studio", Day: "2026-11-01",
+			Role: "user", Who: entry.WhoSelf, Quote: "Runs a weekend ceramic glaze test studio",
+		}},
+	}
+	coreEntry.Claims = buildRootApplicabilityClaims(t, coreEntry,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		entry.ClaimCoord{S: entry.SrcAbout, RK: "about", Ro: "user"}, "2026-11-01",
+	)
+	st.S.Entries[coreEntry.ID] = coreEntry
+
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	ls := &ledger.State{
+		Rules: map[string]*ledger.LedgerRule{
+			"lr-synth-core": {
+				ID:             "lr-synth-core",
+				Kind:           ledger.KindRule,
+				Scope:          "global",
+				Polarity:       ledger.PolarityCommunicate,
+				Text:           "Mention glaze cone ratings before proposing firing schedules",
+				Status:         ledger.StatusActive,
+				Origin:         ledger.OriginUserAuthored,
+				EvidenceCount:  2,
+				EvidenceIDs:    []string{coreEntry.ID},
+				LastEvidenceAt: "2026-12-08",
+				UserEdited:     true,
+			},
+		},
+	}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+
+	pt := &portrait.Portrait{
+		Version:     portrait.CurrentVersion,
+		GeneratedAt: "2026-12-08",
+		Sections: []portrait.DimensionSection{
+			{
+				Dimension: entry.PortraitDimIdentityStage,
+				Group:     portrait.GroupGeneral,
+				Claims: []portrait.PortraitClaim{{
+					ID: "pc-id-1", Dimension: entry.PortraitDimIdentityStage,
+					Text: "Ceramic glaze hobbyist keeping studio notebooks", Status: entry.PortraitStatusConfirmed,
+					SourceKind: portrait.SourceSelfStatement, EvidenceIDs: []string{coreEntry.ID}, UpdatedAt: "2026-12-08",
+				}},
+			},
+			{
+				Dimension: entry.PortraitDimNonWorkInterests,
+				Group:     portrait.GroupGeneral,
+				Claims: []portrait.PortraitClaim{{
+					ID: "pc-int-1", Dimension: entry.PortraitDimNonWorkInterests,
+					Text: "Collects stoneware bowls from coastal craft fairs", Status: entry.PortraitStatusConfirmed,
+					SourceKind: portrait.SourceSelfStatement, EvidenceIDs: []string{coreEntry.ID}, UpdatedAt: "2026-12-08",
+				}},
+			},
+		},
+	}
+	if err := portrait.Save(dir, pt); err != nil {
+		t.Fatal(err)
+	}
+
+	pair := store.FinalizeApplicabilityPairEvent(store.ApplicabilityPairEvent{
+		At:     "2026-12-08T10:00:00Z",
+		Type:   store.ApplicabilityPairType,
+		A:      "synth-main-00",
+		B:      "synth-main-01",
+		By:     settle.ApplicabilityByUser,
+		Reason: "boundary unstated between stoneware and porcelain batches",
+		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/pair-1", Day: "2026-12-08", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityPairs(dir, []store.ApplicabilityPairEvent{pair}); err != nil {
+		t.Fatal(err)
+	}
+
+	return dir
+}
+
+func TestLegacyDefaultsAndByteIdenticalUnselectedProfile(t *testing.T) {
+	t.Setenv(memsrc.StandingProfileEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	// 1. Defaults in curate.Defaults() and manifest remain legacy + 1400 B (max 32768 B).
+	defs := curate.Defaults()
+	if defs.StandingProfile != memsrc.StandingProfileLegacy || defs.ResidentBytes != memsrc.ResidentBytes {
+		t.Fatalf("curate.Defaults() = (profile=%q resident=%d), want (legacy, 1400)", defs.StandingProfile, defs.ResidentBytes)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(authorManifest, &manifest); err != nil {
+		t.Fatalf("parse manifest: %v", err)
+	}
+	props := manifest["configuration"].(map[string]any)["properties"].(map[string]any)
+	rb := props["resident_bytes"].(map[string]any)
+	if rb["default"] != float64(1400) || rb["maximum"] != float64(32768) {
+		t.Fatalf("manifest resident_bytes = (default=%v max=%v), want (1400, 32768)", rb["default"], rb["maximum"])
+	}
+	sp := props["standing_profile"].(map[string]any)
+	if sp["default"] != memsrc.StandingProfileLegacy {
+		t.Fatalf("manifest standing_profile default = %v, want legacy", sp["default"])
+	}
+	if desc, _ := sp["description"].(string); !strings.Contains(strings.ToLower(desc), "deprecated") {
+		t.Fatalf("standing_profile description must mark core15 deprecated: %q", desc)
+	}
+
+	// 2. When standing_profile is unset vs explicit "legacy", memory.entries and exit-audit JSON
+	// are byte-identical and omit all applicability-only per_turn fields.
+	dir := buildLargeApplicabilityAuditFixture(t)
+	st, err := readState(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyExtras := offlineExitExtras(st, src, nil, "2026-12-09", ledger.DefaultPolicy())
+	resEmpty, _, err := memsrc.HubPageWith(st, nil, legacyExtras, memsrc.Params{
+		Contribution: memorySourceID, Limit: 200, ResidentBytes: 4096, AsOfDay: "2026-12-09", StandingProfile: "",
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith(empty): %v", err)
+	}
+	resLegacy, _, err := memsrc.HubPageWith(st, nil, legacyExtras, memsrc.Params{
+		Contribution: memorySourceID, Limit: 200, ResidentBytes: 4096, AsOfDay: "2026-12-09", StandingProfile: memsrc.StandingProfileLegacy,
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith(legacy): %v", err)
+	}
+	if resEmpty.StandingBytes != 0 || resLegacy.StandingBytes != 0 {
+		t.Fatalf("legacy must not set StandingBytes: empty=%d legacy=%d", resEmpty.StandingBytes, resLegacy.StandingBytes)
+	}
+	jEmpty, _ := json.Marshal(resEmpty)
+	jLegacy, _ := json.Marshal(resLegacy)
+	if string(jEmpty) != string(jLegacy) {
+		t.Fatalf("empty profile vs legacy profile differ:\nempty:  %s\nlegacy: %s", jEmpty, jLegacy)
+	}
+	// Legacy must still exclude the core_profile-only ledger rule and non_work_interests portrait claim from standing.
+	for _, e := range resLegacy.Entries {
+		if e.Standing && (e.ID == "lr-synth-core" || e.ID == "portrait:claim:pc-int-1") {
+			t.Fatalf("legacy standing unexpectedly included %s", e.ID)
+		}
+	}
+
+	// 3. exit-audit -list legacy produces exact legacy per_turn JSON with zero new keys.
+	legacyAudit, err := runExitAudit(exitAuditOpts{
+		State:         dir,
+		Today:         "2026-12-09",
+		ResidentBytes: 4096,
+		List:          memsrc.StandingProfileLegacy,
+		ClaimsRead:    curate.ClaimsReadOff,
+	})
+	if err != nil {
+		t.Fatalf("runExitAudit(legacy): %v", err)
+	}
+	ptJSON, _ := json.Marshal(legacyAudit.PerTurn)
+	const wantLegacyPerTurn = `{"list":"legacy","room":4096}`
+	if string(ptJSON) != wantLegacyPerTurn {
+		t.Fatalf("legacy per_turn JSON = %s, want exact %s", ptJSON, wantLegacyPerTurn)
+	}
+
+	// 4. Default exits command (without -list) does NOT write standing-per-turn.md.
+	outDefault := t.TempDir()
+	if err := exitsCmd([]string{"-state", filepath.Join(dir, "state.json"), "-out", outDefault}); err != nil {
+		t.Fatalf("exitsCmd(default): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outDefault, "standing-per-turn.md")); !os.IsNotExist(err) {
+		t.Fatalf("default exits without -list must not write standing-per-turn.md (err=%v)", err)
+	}
+}
+
+func TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard(t *testing.T) {
+	memsrc.ClearPagePoolCache()
+	dir := buildLargeApplicabilityAuditFixture(t)
+
+	// 1. Hub ceiling matches target 32768 B: passes exit 0, reports exact 3-tier yield counts,
+	// and reports budget_skipped == 0 explicitly in JSON.
+	rep32K, err := runExitAudit(exitAuditOpts{
+		State:         dir,
+		Today:         "2026-12-09",
+		Lang:          "en",
+		ResidentBytes: 32768,
+		List:          memsrc.StandingProfileApplicability,
+		ClaimsRead:    curate.ClaimsReadOn,
+	})
+	if err != nil {
+		t.Fatalf("runExitAudit(applicability 32K): %v", err)
+	}
+	if !rep32K.Pass {
+		t.Fatalf("exit-audit applicability 32K failed: failures=%+v exits[0]=%+v", rep32K.Failures, rep32K.Exits[0])
+	}
+	if rep32K.PerTurn.List != memsrc.StandingProfileApplicability || rep32K.PerTurn.Room != 32768 || rep32K.PerTurn.TargetCeiling != 32768 {
+		t.Fatalf("per_turn header = %+v, want list=applicability room=32768 target=32768", rep32K.PerTurn)
+	}
+	if rep32K.PerTurn.WireBytes <= 16384 || rep32K.PerTurn.WireBytes > 32768 {
+		t.Fatalf("per_turn wire_bytes = %d, want in (16384, 32768]", rep32K.PerTurn.WireBytes)
+	}
+	if rep32K.PerTurn.YieldedByTier == nil {
+		t.Fatal("per_turn.yielded_by_tier must be populated for applicability")
+	}
+	if rep32K.PerTurn.YieldedByTier.PrimarilyElsewhere <= 0 || rep32K.PerTurn.YieldedByTier.NoEvidenceHere != 0 || rep32K.PerTurn.YieldedByTier.EvidenceHere != 0 {
+		t.Fatalf("unexpected yielded_by_tier at 32K: %+v (want primarily_elsewhere>0, no_evidence_here=0, evidence_here=0)", rep32K.PerTurn.YieldedByTier)
+	}
+	if rep32K.PerTurn.BudgetSkipped == nil || *rep32K.PerTurn.BudgetSkipped != 0 {
+		t.Fatalf("per_turn.budget_skipped = %v, want explicit 0", rep32K.PerTurn.BudgetSkipped)
+	}
+	raw32K, _ := json.Marshal(rep32K.PerTurn)
+	if !strings.Contains(string(raw32K), `"budget_skipped":0`) {
+		t.Fatalf("applicability per_turn JSON must serialize budget_skipped:0, got %s", raw32K)
+	}
+	if !rep32K.LineStatsProvided {
+		t.Fatal("applicability exit-audit must provide unified line formatter stats")
+	}
+
+	// 2. Hub ceiling is still 16384 B (< actual applicability output): MUST fail non-zero
+	// with per_turn_budget_skipped so hub tail-skipping never happens silently!
+	rep16K, err := runExitAudit(exitAuditOpts{
+		State:         dir,
+		Today:         "2026-12-09",
+		Lang:          "en",
+		ResidentBytes: 16384,
+		List:          memsrc.StandingProfileApplicability,
+		ClaimsRead:    curate.ClaimsReadOn,
+	})
+	if err != nil {
+		t.Fatalf("runExitAudit(applicability 16K): %v", err)
+	}
+	if rep16K.Pass {
+		t.Fatalf("exit-audit must FAIL when -resident-bytes (16384) < actual output (%d)", rep16K.PerTurn.WireBytes)
+	}
+	if rep16K.PerTurn.BudgetSkipped == nil || *rep16K.PerTurn.BudgetSkipped <= 0 {
+		t.Fatalf("per_turn.budget_skipped = %v, want > 0 at 16K room", rep16K.PerTurn.BudgetSkipped)
+	}
+	foundBudgetFail := false
+	for _, f := range rep16K.Failures {
+		if f.Check == exitaudit.CheckBudgetSkipped && f.Count == *rep16K.PerTurn.BudgetSkipped {
+			foundBudgetFail = true
+		}
+	}
+	if !foundBudgetFail {
+		t.Fatalf("failures %+v missing %s=%d", rep16K.Failures, exitaudit.CheckBudgetSkipped, *rep16K.PerTurn.BudgetSkipped)
+	}
+	cmdErr := exitAuditCmd([]string{
+		"-state", dir,
+		"-today", "2026-12-09",
+		"-lang", "en",
+		"-list", memsrc.StandingProfileApplicability,
+		"-resident-bytes", "16384",
+		"-claims-read", curate.ClaimsReadOn,
+	})
+	if !errors.Is(cmdErr, ErrExitAuditFailed) {
+		t.Fatalf("exitAuditCmd at mismatched 16K ceiling err = %v, want ErrExitAuditFailed", cmdErr)
+	}
+}
+
+func TestExitsCLIApplicabilityListAndUpdateConfigHotApply(t *testing.T) {
+	t.Setenv(memsrc.StandingProfileEnv, "")
+	memsrc.ClearPagePoolCache()
+	dir := buildLargeApplicabilityAuditFixture(t)
+
+	// 1. exits CLI with -list applicability -resident-bytes 32768 writes standing-per-turn.md up to 32K.
+	outApp := t.TempDir()
+	if err := exitsCmd([]string{
+		"-state", filepath.Join(dir, "state.json"),
+		"-out", outApp,
+		"-lang", "en",
+		"-today", "2026-12-09",
+		"-list", memsrc.StandingProfileApplicability,
+		"-resident-bytes", "32768",
+		"-claims-read", curate.ClaimsReadOn,
+	}); err != nil {
+		t.Fatalf("exitsCmd(applicability): %v", err)
+	}
+	standBytes, err := os.ReadFile(filepath.Join(outApp, "standing-per-turn.md"))
+	if err != nil {
+		t.Fatalf("read standing-per-turn.md: %v", err)
+	}
+	if len(standBytes) <= 16384 || len(standBytes) > 32768 {
+		t.Fatalf("standing-per-turn.md length = %d, want in (16384, 32768]", len(standBytes))
+	}
+	if !strings.Contains(string(standBytes), "Mention glaze cone ratings before proposing firing schedules") {
+		t.Fatal("standing-per-turn.md missing core_profile-backed ledger rule")
+	}
+	if !strings.Contains(string(standBytes), "boundary unstated between stoneware and porcelain batches") {
+		t.Fatal("standing-per-turn.md missing side-by-side pair note")
+	}
+
+	// 2. app.UpdateConfig hot-applies standing_profile=applicability + resident_bytes=32768
+	// and cleanly rolls back to legacy.
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledH, err := ledger.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt, err := portrait.LoadExisting(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &curate.Curator{
+		St:   st,
+		Cfg:  curate.Defaults(),
+		Loc:  time.UTC,
+		Live: &curate.Live{},
+	}
+	c.Publish()
+	a := &app{
+		c:            c,
+		dataDir:      dir,
+		led:          ledH,
+		portraitSnap: pt,
+	}
+
+	if err := a.UpdateConfig(json.RawMessage(`{"standing_profile":"applicability","resident_bytes":32768,"claims_read":"on"}`)); err != nil {
+		t.Fatalf("UpdateConfig(applicability): %v", err)
+	}
+	if a.standingProfile() != memsrc.StandingProfileApplicability || a.standingAllocMode() != memsrc.StandingProfileApplicability {
+		t.Fatalf("standing profile/alloc after UpdateConfig = (%q, %q)", a.standingProfile(), a.standingAllocMode())
+	}
+	if gotRB := a.cfg().ResidentBytes; gotRB != 32768 {
+		t.Fatalf("ResidentBytes after UpdateConfig = %d, want 32768", gotRB)
+	}
+	resApp, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, AsOfDay: "2026-12-09"})
+	if err != nil {
+		t.Fatalf("memoryPage(applicability): %v", err)
+	}
+	if resApp.StandingBytes != 32768 {
+		t.Fatalf("memoryPage(applicability) StandingBytes = %d, want 32768", resApp.StandingBytes)
+	}
+	foundCoreRule := false
+	for _, e := range resApp.Entries {
+		if e.ID == "lr-synth-core" && e.Standing {
+			foundCoreRule = true
+		}
+	}
+	if !foundCoreRule {
+		t.Fatal("live memoryPage(applicability) missing core_profile-backed standing ledger rule lr-synth-core")
+	}
+
+	// Roll back via UpdateConfig(legacy).
+	if err := a.UpdateConfig(json.RawMessage(`{"standing_profile":"legacy","resident_bytes":4096,"claims_read":"off"}`)); err != nil {
+		t.Fatalf("UpdateConfig(legacy): %v", err)
+	}
+	resBack, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, AsOfDay: "2026-12-09"})
+	if err != nil {
+		t.Fatalf("memoryPage(legacy rollback): %v", err)
+	}
+	if resBack.StandingBytes != 0 {
+		t.Fatalf("memoryPage(legacy rollback) StandingBytes = %d, want 0", resBack.StandingBytes)
+	}
+	for _, e := range resBack.Entries {
+		if e.ID == "lr-synth-core" && e.Standing {
+			t.Fatal("after rollback to legacy, core_profile-backed rule must return to legacy behavior")
+		}
+	}
+}

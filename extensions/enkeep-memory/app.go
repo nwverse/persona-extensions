@@ -633,6 +633,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &rawFields)
+	_, hasResidentBytes := rawFields["resident_bytes"]
 	wasPaused := a.c.BackgroundPaused()
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.mu.Lock()
@@ -641,6 +644,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	promoteChanged := old.StandingAutoPromote != cfg.StandingAutoPromote
 	ovStandingChanged := old.OverviewStanding != cfg.OverviewStanding
 	standingProfileChanged := old.StandingProfile != cfg.StandingProfile
+	residentBytesChanged := hasResidentBytes && old.ResidentBytes != cfg.ResidentBytes
 	settleV2Changed := old.SettleV2 != cfg.SettleV2
 	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
 	claimsReadChanged := old.ClaimsReadMode() != cfg.ClaimsReadMode()
@@ -655,6 +659,10 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		old.ModelTimeout != cfg.ModelTimeout
 	nextPrimary := slices.Clone(cfg.ModelPrimary)
 	nextFallback := slices.Clone(cfg.ModelFallback)
+	nextResidentBytes := old.ResidentBytes
+	if hasResidentBytes {
+		nextResidentBytes = cfg.ResidentBytes
+	}
 	// Update all hot-reloaded fields under Curator.cfgMu with pure field assignments only;
 	// slice fields are replaced wholesale (never mutated in place).
 	a.c.UpdateConfig(func(cf *curate.Config) {
@@ -664,6 +672,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.StandingAutoPromote = cfg.StandingAutoPromote
 		cf.OverviewStanding = cfg.OverviewStanding
 		cf.StandingProfile = cfg.StandingProfile
+		cf.ResidentBytes = nextResidentBytes
 		cf.SettleV2 = cfg.SettleV2
 		cf.ApplicabilityMerge = cfg.ApplicabilityMerge
 		cf.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
@@ -709,7 +718,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		}
 	}
 	a.mu.Unlock()
-	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged || wireApplicabilityChanged {
+	if promoteChanged || ovStandingChanged || standingProfileChanged || residentBytesChanged || selfcardAtlasChanged || wireApplicabilityChanged {
 		a.invalidateMemoryCaches()
 	}
 	if modelRouteChanged {
