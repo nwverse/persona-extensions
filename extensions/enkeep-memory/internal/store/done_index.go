@@ -584,6 +584,46 @@ func (s *Store) PutDone(d *Done) {
 	s.doneDirty[d.Key] = struct{}{}
 }
 
+// HasDirtyDone reports whether uncommitted Done overlay records are waiting to be flushed.
+func (s *Store) HasDirtyDone() bool {
+	if s == nil {
+		return false
+	}
+	s.doneMu.RLock()
+	n := len(s.doneDirty)
+	s.doneMu.RUnlock()
+	return n > 0
+}
+
+// DiscardDirtyDone drops uncommitted Done overlay records without flushing them to
+// done-index.jsonl. Callers aborting before state.json commits MUST invoke this before
+// releasing AcquireDone so done-index.jsonl never advances ahead of state.json.
+// For legacy inline stores (no separate done-index.jsonl), Done is persisted atomically
+// inside state.json itself, so this is a no-op. Call with the store's lock held.
+func (s *Store) DiscardDirtyDone() {
+	if s == nil || s.S == nil || !s.HasDoneIndex() {
+		return
+	}
+	s.doneMu.Lock()
+	for k := range s.doneDirty {
+		delete(s.S.Done, k)
+	}
+	s.doneDirty = map[string]struct{}{}
+	s.doneMu.Unlock()
+}
+
+// clearDirtyDoneLocked clears doneDirty after a legacy inline state.json write commits.
+func (s *Store) clearDirtyDoneLocked() {
+	if s == nil {
+		return
+	}
+	s.doneMu.Lock()
+	if len(s.doneDirty) > 0 {
+		s.doneDirty = map[string]struct{}{}
+	}
+	s.doneMu.Unlock()
+}
+
 // appendDoneLine encodes one Done record exactly like the atomic index writer
 // (HTML escaping off) and returns the JSON line including its trailing newline.
 func encodeDoneLine(d *Done, cutoffShown string) ([]byte, error) {
