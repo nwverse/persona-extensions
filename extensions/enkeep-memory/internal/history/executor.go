@@ -535,7 +535,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		}
 
 		// 2. Fresh contract extraction through the dual rate gate.
-		var prov string
+		var prov *schema.Provenance
 		if raw == "" {
 			if cfg.Model == nil {
 				oc.Status = "error"
