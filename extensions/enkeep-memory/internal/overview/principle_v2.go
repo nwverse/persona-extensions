@@ -79,11 +79,6 @@ const (
 	// phrasings so paraphrases of one scenario do not count as two sub-situations.
 	principleSubSituationDedupJaccard = 0.70
 
-	// Read-only holdout readiness bar (telemetry only; never gates live exits).
-	PrincipleV2HoldoutMinWeeks      = 2
-	PrincipleV2HoldoutMinQuestions  = 20
-	PrincipleV2HoldoutMinMarginNone = 0.15
-
 	// DefaultPrincipleV2ShadowTimeout bounds one shadow pass so it cannot stall
 	// or time out the live weekly or monthly pass.
 	DefaultPrincipleV2ShadowTimeout  = 3 * time.Minute
@@ -162,62 +157,40 @@ type PrincipleCandidateHint struct {
 	Reason   string   `json:"reason,omitempty"`
 }
 
-// PrincipleV2HoldoutReadiness is the read-only evaluation of the two-order
-// strict 2/2 holdout admission line. It is computed for shadow telemetry only
-// and never promotes patterns or mutates live exits.
-type PrincipleV2HoldoutReadiness struct {
-	QualifyingWeeks         int      `json:"qualifying_weeks"`
-	ConsecutiveWeeks        int      `json:"consecutive_weeks"`
-	CumulativeHardQuestions int      `json:"cumulative_hard_questions"`
-	OverviewHits            int      `json:"overview_hits"`
-	ScatterHits             int      `json:"scatter_hits"`
-	NoneHits                int      `json:"none_hits"`
-	OverviewRate            float64  `json:"overview_rate"`
-	ScatterRate             float64  `json:"scatter_rate"`
-	NoneRate                float64  `json:"none_rate"`
-	MarginOverNone          float64  `json:"margin_over_none"`
-	MarginOverScatter       float64  `json:"margin_over_scatter"`
-	MeetsWeeks              bool     `json:"meets_weeks"`
-	MeetsQuestions          bool     `json:"meets_questions"`
-	MeetsMarginOverNone     bool     `json:"meets_margin_over_none"`
-	MeetsMarginOverScatter  bool     `json:"meets_margin_over_scatter"`
-	Ready                   bool     `json:"ready"`
-	Reasons                 []string `json:"reasons,omitempty"`
-	Weeks                   []string `json:"weeks,omitempty"`
-}
-
 // PrincipleV2ShadowSnapshot is one append-only, content-free summary line
 // written to overview-principle-v2-shadow.jsonl. It contains only IDs, enum
-// labels, counts, and holdout rates — never pattern text or user quotes.
+// labels, counts, and read-only holdout readings -- never pattern text or user
+// quotes.
 type PrincipleV2ShadowSnapshot struct {
-	At                             string                      `json:"at"`
-	Pass                           string                      `json:"pass"` // "overview_weekly" | "overview_monthly"
-	Period                         string                      `json:"period"`
-	PromptVersion                  string                      `json:"prompt_version"`
-	Mode                           string                      `json:"mode"`
-	Status                         string                      `json:"status"` // "ok" | "error" | "timeout" | "skipped_deadline" | "panic"
-	ShadowCalls                    int                         `json:"shadow_calls"`
-	ShadowErrors                   int                         `json:"shadow_errors,omitempty"`
-	ShadowTimeouts                 int                         `json:"shadow_timeouts,omitempty"`
-	ShadowRefused                  int                         `json:"shadow_refused,omitempty"`
-	ShadowUnreadable               int                         `json:"shadow_unreadable,omitempty"`
-	Counts                         map[string]int              `json:"counts,omitempty"`
-	PrincipleUsedIDs               []string                    `json:"principle_used_ids,omitempty"`
-	PrincipleCandidateIDs          []string                    `json:"principle_candidate_ids,omitempty"`
-	ContractUsedIDs                []string                    `json:"contract_used_ids,omitempty"`
-	PrincipleCandidateHintEntryIDs []string                    `json:"principle_candidate_hint_entry_ids,omitempty"`
-	GuardBlocked                   map[string][]string         `json:"guard_blocked,omitempty"`
-	LegacyVsV2UsedDiffIDs          []string                    `json:"legacy_vs_v2_used_diff_ids,omitempty"`
-	HoldoutReadiness               PrincipleV2HoldoutReadiness `json:"holdout_readiness"`
+	At                             string                    `json:"at"`
+	Pass                           string                    `json:"pass"` // "overview_weekly" | "overview_monthly"
+	Period                         string                    `json:"period"`
+	PromptVersion                  string                    `json:"prompt_version"`
+	Mode                           string                    `json:"mode"`
+	Status                         string                    `json:"status"` // "ok" | "error" | "timeout" | "skipped_deadline" | "panic"
+	ShadowCalls                    int                       `json:"shadow_calls"`
+	ShadowErrors                   int                       `json:"shadow_errors,omitempty"`
+	ShadowTimeouts                 int                       `json:"shadow_timeouts,omitempty"`
+	ShadowRefused                  int                       `json:"shadow_refused,omitempty"`
+	ShadowUnreadable               int                       `json:"shadow_unreadable,omitempty"`
+	Counts                         map[string]int            `json:"counts,omitempty"`
+	PrincipleUsedIDs               []string                  `json:"principle_used_ids,omitempty"`
+	PrincipleCandidateIDs          []string                  `json:"principle_candidate_ids,omitempty"`
+	ContractUsedIDs                []string                  `json:"contract_used_ids,omitempty"`
+	PrincipleCandidateHintEntryIDs []string                  `json:"principle_candidate_hint_entry_ids,omitempty"`
+	GuardBlocked                   map[string][]string       `json:"guard_blocked,omitempty"`
+	LegacyVsV2UsedDiffIDs          []string                  `json:"legacy_vs_v2_used_diff_ids,omitempty"`
+	HoldoutReading                 PrincipleV2HoldoutReading `json:"holdout_reading"`
 }
 
 // PrincipleV2ShadowResult holds the in-memory output of a shadow pass on its
-// minimal scratch clone, used by shadow telemetry and unit tests.
+// minimal scratch clone, used by shadow telemetry, local review, and unit tests.
 type PrincipleV2ShadowResult struct {
 	Scratch             *State
 	Run                 *Run
 	PrincipleCandidates []PrincipleCandidateHint
 	Snapshot            PrincipleV2ShadowSnapshot
+	Review              PrincipleV2ReviewRecord
 	Err                 error
 }
 
@@ -405,6 +378,11 @@ func (r *Runner) recordShadowOutcome(liveRun *Run, res *PrincipleV2ShadowResult,
 	if err := appendSidecarJSONL(r.StateDir, PrincipleV2ShadowFile, res.Snapshot); err != nil {
 		r.logf("enkeep-memory: overview: principle_v2 shadow write: %v", err)
 	}
+	if res.Snapshot.Status == "ok" && len(res.Review.Items) > 0 {
+		if err := appendSidecarJSONL(r.StateDir, PrincipleV2ReviewFile, res.Review); err != nil {
+			r.logf("enkeep-memory: overview: principle_v2 review write: %v", err)
+		}
+	}
 }
 
 func (r *Runner) shadowRunnerCopy() *Runner {
@@ -457,6 +435,10 @@ func (r *Runner) runWeeklyPrincipleV2OnScratch(ctx context.Context, st *store.St
 			} else {
 				cands = candidatesInShard(st, f, sh.from, sh.until, cutoff, includeOldOwned, nil)
 			}
+			cands, dropped := filterNonS6UserQuoteCandidates(st, cands, cutoff)
+			if dropped > 0 {
+				run.Counts["synth_filtered_non_user_quote"] += dropped
+			}
 			run.Counts["items_"+string(f)] += len(cands)
 			if len(cands) < 3 {
 				continue
@@ -501,7 +483,10 @@ func (r *Runner) runWeeklyPrincipleV2OnScratch(ctx context.Context, st *store.St
 		}
 	}
 	run.Changed = touched
+	prevWeekIDs := prevShadowWeeklyPrincipleIDs(r.StateDir, week)
+	res.Review = sr.buildPrincipleV2ReviewRecord("overview_weekly", week, now, st, liveState, scratch, cutoff, prevWeekIDs)
 	res.Snapshot = buildPrincipleV2ShadowSnapshot("overview_weekly", week, now, "ok", liveState, scratch, run, res.PrincipleCandidates, 0, 0)
+	accumulateCheckCounts(res.Snapshot.Counts, res.Review)
 	return res
 }
 
@@ -518,6 +503,10 @@ func (r *Runner) runMonthlyPrincipleV2OnScratch(ctx context.Context, st *store.S
 		cands := candidates(st, f, addDays(end, -rescueDays), "", func(e *entry.Entry) bool {
 			return e.Status == entry.Dormant && e.Grain == entry.Class && e.Count >= rescueMinCount
 		})
+		cands, dropped := filterNonS6UserQuoteCandidates(st, cands, "")
+		if dropped > 0 {
+			run.Counts["synth_filtered_non_user_quote"] += dropped
+		}
 		run.Counts["rescue_items_"+string(f)] = len(cands)
 		if len(cands) < 3 {
 			continue
@@ -606,7 +595,9 @@ func (r *Runner) runMonthlyPrincipleV2OnScratch(ctx context.Context, st *store.S
 		}
 	}
 	run.Changed = touched
+	res.Review = sr.buildPrincipleV2ReviewRecord("overview_monthly", month, now, st, liveState, scratch, "", nil)
 	res.Snapshot = buildPrincipleV2ShadowSnapshot("overview_monthly", month, now, "ok", liveState, scratch, run, nil, 0, 0)
+	accumulateCheckCounts(res.Snapshot.Counts, res.Review)
 	return res
 }
 
@@ -651,7 +642,7 @@ func (r *Runner) synthesizePrincipleV2(ctx context.Context, st *store.State, s *
 					ID: id, Cluster: cl.label, Text: clip(c.e.Shown(), 160), Situation: clip(c.e.Situation, 80),
 					Choice: clip(c.e.Choice, 80), Rejected: clip(c.e.Rejected, 60),
 					Dimension: dim, Hint: hint, Principle: princ,
-					Quotes:   itemQuotes(st, c.e, cutoff, 2),
+					Quotes:   itemNonS6UserQuotes(st, c.e, cutoff, 2),
 					Projects: c.t.projects, Sources: c.t.groups,
 					Weeks: len(c.t.weeks), Evidence: len(c.t.sources), People: len(c.t.people),
 				})
@@ -1636,7 +1627,7 @@ func principleIsParaphrase(st *store.State, p *Pattern, live []string, cutoff st
 		}
 		visited[e.ID] = true
 		for _, ev := range e.Evidence {
-			if ev.Day == "" || (cutoff != "" && ev.Day >= cutoff) || !isUserQuote(st, ev) {
+			if !isPrincipleDirectUserQuote(st, ev, cutoff) {
 				continue
 			}
 			q := strings.TrimSpace(st.QuoteOf(ev))
@@ -1792,6 +1783,22 @@ func verifyContrastQuoteEntry(st *store.State, id, cutoff string, liveMembers []
 	return hasDirectUserQuote(st, e, cutoff)
 }
 
+func filterNonS6UserQuoteCandidates(st *store.State, cands []candidate, cutoff string) ([]candidate, int) {
+	if len(cands) == 0 {
+		return nil, 0
+	}
+	var out []candidate
+	dropped := 0
+	for _, c := range cands {
+		if hasDirectUserQuote(st, c.e, cutoff) {
+			out = append(out, c)
+		} else {
+			dropped++
+		}
+	}
+	return out, dropped
+}
+
 func hasDirectUserQuote(st *store.State, e *entry.Entry, cutoff string) bool {
 	if st == nil || e == nil {
 		return false
@@ -1804,20 +1811,7 @@ func hasDirectUserQuote(st *store.State, e *entry.Entry, cutoff string) bool {
 		}
 		visited[x.ID] = true
 		for _, ev := range x.Evidence {
-			if ev.Day == "" || (cutoff != "" && ev.Day >= cutoff) {
-				continue
-			}
-			if ev.Reported || ev.Who != entry.WhoSelf {
-				continue
-			}
-			switch ev.Role {
-			case "assistant", "agent_draft", "bot":
-				continue
-			}
-			if ev.Authority == entry.AuthAutomatedDispatch || ev.SessionClass == entry.SessionScheduled {
-				continue
-			}
-			if strings.TrimSpace(st.QuoteOf(ev)) != "" {
+			if isPrincipleDirectUserQuote(st, ev, cutoff) {
 				return true
 			}
 		}
@@ -1834,87 +1828,6 @@ func hasDirectUserQuote(st *store.State, e *entry.Entry, cutoff string) bool {
 		return false
 	}
 	return walk(e, 0)
-}
-
-// EvaluatePrincipleV2HoldoutReadiness computes read-only readiness metrics over
-// consecutive live weekly strict 2/2 hard-question holdout runs. It never
-// mutates patterns, lifecycles, or exits.
-func EvaluatePrincipleV2HoldoutReadiness(holdouts []Holdout) PrincipleV2HoldoutReadiness {
-	type wkHoldout struct {
-		h      Holdout
-		monday string
-	}
-	byWeek := map[string]wkHoldout{}
-	for _, h := range holdouts {
-		if h.Backtest || h.N <= 0 {
-			continue
-		}
-		if slices.ContainsFunc(h.Notes, func(n string) bool {
-			return strings.Contains(n, "fell back to unfiltered candidates")
-		}) {
-			continue
-		}
-		days, err := weekDays(h.Week)
-		if err != nil {
-			continue
-		}
-		byWeek[h.Week] = wkHoldout{h: h, monday: days[0]}
-	}
-	var valid []wkHoldout
-	for _, item := range byWeek {
-		valid = append(valid, item)
-	}
-	sort.Slice(valid, func(i, j int) bool { return valid[i].monday < valid[j].monday })
-
-	out := PrincipleV2HoldoutReadiness{
-		QualifyingWeeks: len(valid),
-	}
-	if len(valid) > 0 {
-		streak := []wkHoldout{valid[len(valid)-1]}
-		for i := len(valid) - 2; i >= 0; i-- {
-			if addDays(valid[i].monday, 7) == streak[0].monday {
-				streak = append([]wkHoldout{valid[i]}, streak...)
-			} else {
-				break
-			}
-		}
-		out.ConsecutiveWeeks = len(streak)
-		for _, item := range streak {
-			out.Weeks = append(out.Weeks, item.h.Week)
-			out.CumulativeHardQuestions += item.h.N
-			out.OverviewHits += item.h.Hits[ArmOverview]
-			out.ScatterHits += item.h.Hits[ArmScatter]
-			out.NoneHits += item.h.Hits[ArmNone]
-		}
-		if out.CumulativeHardQuestions > 0 {
-			denom := float64(out.CumulativeHardQuestions)
-			out.OverviewRate = float64(out.OverviewHits) / denom
-			out.ScatterRate = float64(out.ScatterHits) / denom
-			out.NoneRate = float64(out.NoneHits) / denom
-			out.MarginOverNone = out.OverviewRate - out.NoneRate
-			out.MarginOverScatter = out.OverviewRate - out.ScatterRate
-		}
-	}
-
-	const eps = 1e-9
-	out.MeetsWeeks = out.ConsecutiveWeeks >= PrincipleV2HoldoutMinWeeks
-	out.MeetsQuestions = out.CumulativeHardQuestions >= PrincipleV2HoldoutMinQuestions
-	out.MeetsMarginOverNone = out.CumulativeHardQuestions > 0 && out.MarginOverNone+eps >= PrincipleV2HoldoutMinMarginNone
-	out.MeetsMarginOverScatter = out.CumulativeHardQuestions > 0 && out.MarginOverScatter+eps >= 0
-	out.Ready = out.MeetsWeeks && out.MeetsQuestions && out.MeetsMarginOverNone && out.MeetsMarginOverScatter
-	if !out.MeetsWeeks {
-		out.Reasons = append(out.Reasons, "insufficient_consecutive_weeks")
-	}
-	if !out.MeetsQuestions {
-		out.Reasons = append(out.Reasons, "insufficient_hard_questions")
-	}
-	if !out.MeetsMarginOverNone {
-		out.Reasons = append(out.Reasons, "margin_over_none_below_threshold")
-	}
-	if !out.MeetsMarginOverScatter {
-		out.Reasons = append(out.Reasons, "below_scatter_baseline")
-	}
-	return out
 }
 
 func buildPrincipleV2ErrorSnapshot(pass, period, at, status string, liveState *State, calls, errs, timeouts, refused, unreadable int) PrincipleV2ShadowSnapshot {
@@ -1934,7 +1847,7 @@ func buildPrincipleV2ErrorSnapshot(pass, period, at, status string, liveState *S
 		ShadowTimeouts:   timeouts,
 		ShadowRefused:    refused,
 		ShadowUnreadable: unreadable,
-		HoldoutReadiness: EvaluatePrincipleV2HoldoutReadiness(holdouts),
+		HoldoutReading:   SummarizePrincipleV2HoldoutReading(holdouts),
 	}
 }
 
@@ -1972,7 +1885,7 @@ func buildPrincipleV2ShadowSnapshot(pass, period, at, status string, liveState, 
 		ShadowRefused:    refused,
 		ShadowUnreadable: unreadable,
 		Counts:           counts,
-		HoldoutReadiness: EvaluatePrincipleV2HoldoutReadiness(holdouts),
+		HoldoutReading:   SummarizePrincipleV2HoldoutReading(holdouts),
 	}
 	guardBlocked := map[string][]string{}
 	if scratch != nil {

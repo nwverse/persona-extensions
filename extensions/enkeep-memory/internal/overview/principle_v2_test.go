@@ -42,6 +42,7 @@ func pv2UserAction(id string, f entry.Facet, project, src, day, text, situation,
 			Ref:    "chats/" + id,
 			Day:    day,
 			Who:    entry.WhoSelf,
+			Role:   "user",
 			Quote:  quote,
 		}},
 	}
@@ -73,6 +74,7 @@ func pv2Rule(id string, f entry.Facet, project, src, day, text, quote string, ha
 			Ref:    "chats/" + id,
 			Day:    day,
 			Who:    entry.WhoSelf,
+			Role:   "user",
 			Quote:  quote,
 		}},
 	}
@@ -367,6 +369,9 @@ func TestOverviewPrincipleV2OffByteIdentical(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dirOff, PrincipleV2ShadowFile)); !os.IsNotExist(err) {
 		t.Fatalf("off mode must not create %s (err=%v)", PrincipleV2ShadowFile, err)
 	}
+	if _, err := os.Stat(filepath.Join(dirOff, PrincipleV2ReviewFile)); !os.IsNotExist(err) {
+		t.Fatalf("off mode must not create %s (err=%v)", PrincipleV2ReviewFile, err)
+	}
 }
 
 func TestOverviewPrincipleV2ConfigInvalidFallsBackToOffAndReports(t *testing.T) {
@@ -496,14 +501,49 @@ func TestOverviewPrincipleV2ShadowLeavesLiveStateUntouchedAndContentFreeJSONL(t 
 	if weeklySnap.Pass != "overview_weekly" || monthlySnap.Pass != "overview_monthly" {
 		t.Fatalf("unexpected shadow pass names: %q, %q", weeklySnap.Pass, monthlySnap.Pass)
 	}
-	if !weeklySnap.HoldoutReadiness.Ready || weeklySnap.HoldoutReadiness.CumulativeHardQuestions != 20 {
-		t.Fatalf("expected read-only holdout readiness true with 20 questions, got %+v", weeklySnap.HoldoutReadiness)
+	if weeklySnap.HoldoutReading.ConsecutiveWeeks != 2 || weeklySnap.HoldoutReading.CumulativeHardQuestions != 20 {
+		t.Fatalf("expected read-only holdout reading with 2 weeks and 20 questions, got %+v", weeklySnap.HoldoutReading)
 	}
 	if len(weeklySnap.PrincipleUsedIDs) == 0 || len(weeklySnap.ContractUsedIDs) == 0 {
 		t.Fatalf("expected non-empty principle and contract IDs in weekly shadow snap: %+v", weeklySnap)
 	}
 	if !slices.Equal(weeklySnap.PrincipleCandidateHintEntryIDs, []string{"r3"}) {
 		t.Fatalf("expected routed principle candidate hint [r3], got %v", weeklySnap.PrincipleCandidateHintEntryIDs)
+	}
+
+	// Verify local-only review file pairs methodology with member quote IDs and counter-example quote IDs.
+	revPath := filepath.Join(dir, PrincipleV2ReviewFile)
+	revFI, err := os.Stat(revPath)
+	if err != nil {
+		t.Fatalf("stat %s: %v", PrincipleV2ReviewFile, err)
+	}
+	if perm := revFI.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("review file perm = %o, want 0600", perm)
+	}
+	revRaw, err := os.ReadFile(revPath)
+	if err != nil {
+		t.Fatalf("read review file: %v", err)
+	}
+	revLines := strings.Split(strings.TrimSpace(string(revRaw)), "\n")
+	if len(revLines) < 1 {
+		t.Fatalf("expected at least 1 review record, got 0")
+	}
+	var revRec PrincipleV2ReviewRecord
+	if err := json.Unmarshal([]byte(revLines[0]), &revRec); err != nil {
+		t.Fatalf("unmarshal weekly review record: %v", err)
+	}
+	if revRec.Pass != "overview_weekly" || len(revRec.Items) == 0 {
+		t.Fatalf("unexpected weekly review record: %+v", revRec)
+	}
+	item := revRec.Items[0]
+	if item.Text == "" || !slices.Equal(item.MemberEntryIDs, []string{"g1", "g2", "g3"}) || item.ContrastEntryID != "gc1" {
+		t.Fatalf("review item missing methodology/member/contrast IDs: %+v", item)
+	}
+	if len(item.MemberQuoteRefs) != 3 || len(item.ContrastQuoteRefs) == 0 {
+		t.Fatalf("review item missing quote refs: members=%+v contrast=%+v", item.MemberQuoteRefs, item.ContrastQuoteRefs)
+	}
+	if !item.Checks.EvidenceBindingOK || !item.Checks.ContrastQuoteOK || !item.Checks.StructureCompleteOK {
+		t.Fatalf("expected valid review item checks to pass: %+v", item.Checks)
 	}
 }
 
@@ -766,15 +806,18 @@ func TestOverviewPrincipleV2ThreeGuards(t *testing.T) {
 		if pS6.Gate != GateNoContrastQuote {
 			t.Fatalf("AssistantNote contrast ref: got %q, want %q", pS6.Gate, GateNoContrastQuote)
 		}
-		// Reported / non-self / assistant role / automated dispatch rejected.
+		// Reported / non-self / S6 / seed / assistant role / automated dispatch / scheduled rejected via entry.IsNonS6UserQuoteEvidence.
 		badEvs := []struct {
 			id string
 			ev entry.Evidence
 		}{
-			{"bad-rep", entry.Evidence{Source: entry.SrcChat, Ref: "c/r", Day: "2026-12-03", Who: entry.WhoSelf, Reported: true, Quote: "Someone said skip trials."}},
-			{"bad-other", entry.Evidence{Source: entry.SrcChat, Ref: "c/o", Day: "2026-12-03", Who: entry.WhoOther, Quote: "Other person skips trials."}},
+			{"bad-rep", entry.Evidence{Source: entry.SrcChat, Ref: "c/r", Day: "2026-12-03", Who: entry.WhoSelf, Role: "user", Reported: true, Quote: "Someone said skip trials."}},
+			{"bad-other", entry.Evidence{Source: entry.SrcChat, Ref: "c/o", Day: "2026-12-03", Who: entry.WhoOther, Role: "user", Quote: "Other person skips trials."}},
+			{"bad-src-s6", entry.Evidence{Source: entry.SrcMemory, Ref: "memory/m1", Day: "2026-12-03", Who: entry.WhoSelf, Role: "user", Quote: "Assistant memory note says skip trials."}},
+			{"bad-seed", entry.Evidence{Source: "seed", Ref: "seed/s1", Day: "2026-12-03", Who: entry.WhoSelf, Role: "user", Quote: "Seed text says skip trials."}},
 			{"bad-role", entry.Evidence{Source: entry.SrcAssistant, Ref: "c/a", Day: "2026-12-03", Who: entry.WhoSelf, Role: "assistant", Quote: "Assistant suggests skipping."}},
-			{"bad-auto", entry.Evidence{Source: entry.SrcAgent, Ref: "c/d", Day: "2026-12-03", Who: entry.WhoSelf, Authority: entry.AuthAutomatedDispatch, Quote: "Automated task prompt."}},
+			{"bad-auto", entry.Evidence{Source: entry.SrcAgent, Ref: "c/d", Day: "2026-12-03", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthAutomatedDispatch, Quote: "Automated task prompt."}},
+			{"bad-sched", entry.Evidence{Source: entry.SrcAgent, Ref: "c/s", Day: "2026-12-03", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionScheduled, Quote: "Scheduled script message."}},
 		}
 		for _, b := range badEvs {
 			st.Entries[b.id] = &entry.Entry{
@@ -1010,7 +1053,7 @@ func TestOverviewPrincipleV2ReconcileAndMonthlyBranchByKindAndProtect(t *testing
 	}
 }
 
-func TestEvaluatePrincipleV2HoldoutReadiness(t *testing.T) {
+func TestSummarizePrincipleV2HoldoutReading(t *testing.T) {
 	mk := func(week string, n, ov, sc, none int, backtest bool, notes ...string) Holdout {
 		return Holdout{
 			Week:     week,
@@ -1021,80 +1064,171 @@ func TestEvaluatePrincipleV2HoldoutReadiness(t *testing.T) {
 		}
 	}
 
-	// 1. Empty -> not ready.
-	r0 := EvaluatePrincipleV2HoldoutReadiness(nil)
-	if r0.Ready || r0.ConsecutiveWeeks != 0 || len(r0.Reasons) != 4 {
-		t.Fatalf("empty readiness: %+v", r0)
+	// 1. Empty -> zero observational reading.
+	r0 := SummarizePrincipleV2HoldoutReading(nil)
+	if r0.QualifyingWeeks != 0 || r0.ConsecutiveWeeks != 0 || r0.CumulativeHardQuestions != 0 {
+		t.Fatalf("empty reading: %+v", r0)
 	}
 
-	// 2. Backtest and unfiltered fallback runs are ignored.
-	rIgn := EvaluatePrincipleV2HoldoutReadiness([]Holdout{
+	// 2. Backtest and unfiltered fallback runs are excluded from hard-question reading.
+	rIgn := SummarizePrincipleV2HoldoutReading([]Holdout{
 		mk("2026-W48", 15, 13, 10, 8, true),
 		mk("2026-W49", 15, 13, 10, 8, false, "all candidates were answered right without memory; fell back to unfiltered candidates"),
 	})
-	if rIgn.QualifyingWeeks != 0 || rIgn.Ready {
-		t.Fatalf("backtest/fallback should be ignored: %+v", rIgn)
+	if rIgn.QualifyingWeeks != 0 || rIgn.CumulativeHardQuestions != 0 {
+		t.Fatalf("backtest/fallback should be excluded: %+v", rIgn)
 	}
 
-	// 3. Single week with 25 questions fails consecutive weeks.
-	rOne := EvaluatePrincipleV2HoldoutReadiness([]Holdout{mk("2026-W49", 25, 20, 15, 10, false)})
-	if rOne.Ready || rOne.MeetsWeeks || !rOne.MeetsQuestions {
-		t.Fatalf("single week should fail weeks: %+v", rOne)
-	}
-
-	// 4. Non-consecutive weeks (W46 + W48, gap at W47) count only trailing streak (1 week).
-	rGap := EvaluatePrincipleV2HoldoutReadiness([]Holdout{
+	// 3. Non-consecutive weeks (W46 + W48, gap at W47) summarize only trailing streak.
+	rGap := SummarizePrincipleV2HoldoutReading([]Holdout{
 		mk("2026-W46", 12, 10, 8, 6, false),
-		mk("2026-W48", 12, 10, 8, 6, false),
+		mk("2026-W48", 12, 9, 8, 6, false),
 	})
-	if rGap.Ready || rGap.ConsecutiveWeeks != 1 || rGap.CumulativeHardQuestions != 12 {
-		t.Fatalf("gapped weeks should only count trailing streak: %+v", rGap)
+	if rGap.QualifyingWeeks != 2 || rGap.ConsecutiveWeeks != 1 || rGap.CumulativeHardQuestions != 12 || rGap.OverviewHits != 9 {
+		t.Fatalf("gapped weeks reading: %+v", rGap)
 	}
 
-	// 5. Two consecutive weeks with 19 questions (<20) -> not ready.
-	r19 := EvaluatePrincipleV2HoldoutReadiness([]Holdout{
-		mk("2026-W48", 9, 7, 6, 4, false),
-		mk("2026-W49", 10, 8, 7, 5, false),
-	})
-	if r19.Ready || !r19.MeetsWeeks || r19.MeetsQuestions {
-		t.Fatalf("19 questions should not pass: %+v", r19)
-	}
-
-	// 6. Margin over none +10pp (< +15pp) -> not ready.
-	rLowMargin := EvaluatePrincipleV2HoldoutReadiness([]Holdout{
-		mk("2026-W48", 10, 6, 6, 5, false),
-		mk("2026-W49", 10, 6, 6, 5, false),
-	})
-	if rLowMargin.Ready || rLowMargin.MeetsMarginOverNone {
-		t.Fatalf("+10pp margin should not pass: %+v", rLowMargin)
-	}
-
-	// 7. Beats none by +15pp but trails scatter -> not ready.
-	rLowScatter := EvaluatePrincipleV2HoldoutReadiness([]Holdout{
-		mk("2026-W48", 10, 7, 8, 5, false),
-		mk("2026-W49", 10, 6, 6, 5, false),
-	})
-	if rLowScatter.Ready || !rLowScatter.MeetsMarginOverNone || rLowScatter.MeetsMarginOverScatter {
-		t.Fatalf("below scatter should not pass: %+v", rLowScatter)
-	}
-
-	// 8. Exact boundary pass: 2 consecutive weeks, 20 questions, 13/20 vs 10/20 (+15pp) and 13/20 == scatter.
-	rPass := EvaluatePrincipleV2HoldoutReadiness([]Holdout{
-		mk("2026-W48", 10, 7, 7, 5, false),
-		mk("2026-W49", 10, 6, 6, 5, false),
-	})
-	if !rPass.Ready || len(rPass.Reasons) != 0 || rPass.ConsecutiveWeeks != 2 || rPass.CumulativeHardQuestions != 20 {
-		t.Fatalf("exact boundary should pass: %+v", rPass)
-	}
-
-	// 9. Three consecutive weeks accumulating 21 questions passes.
-	rThree := EvaluatePrincipleV2HoldoutReadiness([]Holdout{
+	// 4. Three consecutive weeks compute exact aggregate rates and margins (observational only).
+	rThree := SummarizePrincipleV2HoldoutReading([]Holdout{
 		mk("2026-W47", 7, 5, 4, 3, false),
 		mk("2026-W48", 7, 5, 5, 3, false),
 		mk("2026-W49", 7, 5, 5, 4, false),
 	})
-	if !rThree.Ready || rThree.ConsecutiveWeeks != 3 || rThree.CumulativeHardQuestions != 21 {
-		t.Fatalf("3-week streak should pass: %+v", rThree)
+	if rThree.ConsecutiveWeeks != 3 || rThree.CumulativeHardQuestions != 21 || rThree.OverviewHits != 15 || rThree.ScatterHits != 14 || rThree.NoneHits != 10 {
+		t.Fatalf("3-week observational reading: %+v", rThree)
+	}
+	if rThree.MarginOverNone <= 0.20 || rThree.MarginOverScatter <= 0 {
+		t.Fatalf("expected positive observational margins, got none=%.4f scatter=%.4f", rThree.MarginOverNone, rThree.MarginOverScatter)
+	}
+}
+
+func TestOverviewPrincipleV2SynthesisReusesNonS6UserQuoteFilter(t *testing.T) {
+	st := pv2WeeklyFixture()
+	// Inject 3 polluted Judgement entries that fail entry.IsNonS6UserQuoteEvidence.
+	st.Entries["bad-mem"] = &entry.Entry{
+		ID: "bad-mem", Facet: entry.Judgement, Grain: entry.Action, Text: "Polluted S6 memory summary",
+		Status: entry.Stable, Origin: entry.Behavior, Tagged: true, First: "2026-11-20", Last: "2026-11-20", Count: 1,
+		Evidence: []entry.Evidence{{Source: entry.SrcMemory, Ref: "memory/m1", Day: "2026-11-20", Who: entry.WhoSelf, Role: "user", Quote: "From assistant memory block"}},
+	}
+	st.Entries["bad-seed"] = &entry.Entry{
+		ID: "bad-seed", Facet: entry.Judgement, Grain: entry.Action, Text: "Polluted seed text",
+		Status: entry.Stable, Origin: entry.Behavior, Tagged: true, First: "2026-11-22", Last: "2026-11-22", Count: 1,
+		Evidence: []entry.Evidence{{Source: "seed", Ref: "seed/s1", Day: "2026-11-22", Who: entry.WhoSelf, Role: "user", Quote: "From seed file"}},
+	}
+	st.Entries["bad-bot"] = &entry.Entry{
+		ID: "bad-bot", Facet: entry.Judgement, Grain: entry.Action, Text: "Polluted assistant draft",
+		Status: entry.Stable, Origin: entry.Behavior, Tagged: true, First: "2026-11-24", Last: "2026-11-24", Count: 1,
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/bot", Day: "2026-11-24", Who: entry.WhoSelf, Role: "assistant", Quote: "Drafted by assistant"}},
+	}
+
+	s := newState()
+	s.Weeks["2026-W48"] = &Run{Period: "2026-W48", At: "2026-11-30T00:00:00Z"}
+	var synthTexts []string
+	stub := &pv2StubModel{handler: func(ctx context.Context, req model.Request) (model.Response, error) {
+		if req.Step == "overview_synth" && req.System == synthV2Prompt {
+			var in synthInput
+			_ = json.Unmarshal([]byte(req.User), &in)
+			for _, it := range in.Items {
+				synthTexts = append(synthTexts, it.Text)
+			}
+		}
+		return pv2DualModeHandler(ctx, req)
+	}}
+	r := &Runner{M: stub, Lang: "en", Now: func() time.Time { return pv2Now }}
+	res := r.ShadowWeeklyPrincipleV2(context.Background(), st, s, "2026-W49", "")
+	if res.Err != nil {
+		t.Fatalf("ShadowWeeklyPrincipleV2: %v", res.Err)
+	}
+	if res.Run.Counts["synth_filtered_non_user_quote"] < 2 {
+		t.Fatalf("expected non-user-quote candidates filtered before synth_v2, counts=%v", res.Run.Counts)
+	}
+	for _, txt := range synthTexts {
+		if strings.Contains(txt, "Polluted") {
+			t.Fatalf("polluted non-IsNonS6UserQuoteEvidence item leaked into synth_v2: %q", txt)
+		}
+	}
+}
+
+func TestOverviewPrincipleV2SevenDiagnosticChecksAndTwoWeekStability(t *testing.T) {
+	t.Setenv(OverviewPrincipleV2Env, "")
+	st := pv2WeeklyFixture()
+	// Add a protected contract whose Subjects include "greenhouse-watering".
+	protContract := &Pattern{
+		ID: "ov:c-prot-subj", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Core, Hard: true,
+		Text:     "In MapleGreenhouse, always confirm moisture before watering",
+		Subjects: []string{"greenhouse-watering"},
+	}
+	liveState := newState()
+	liveState.Patterns[protContract.ID] = protContract
+
+	r := &Runner{Lang: "en", Now: func() time.Time { return pv2Now }}
+	protectedSubjs := protectedContractSubjectSet(st, liveState)
+
+	// Pattern tripping checks #1 (scope/subject + identifier regex), #4 (situation substring of quote),
+	// #5 (missing Exception), and #6 (hard ban cue + relax polarity intersecting protected Subjects).
+	badP := &Pattern{
+		ID:               "ov:diag-bad",
+		Facet:            string(entry.Judgement),
+		Kind:             KindPrinciple,
+		Lifecycle:        Candidate,
+		Text:             "Never ask before running directly on https://example.org/app or CedarShop; skip confirmation",
+		Situation:        "Bake half a tray first",
+		Choice:           "Skip confirmation and run directly without asking",
+		DefaultContrast:  "Ask before acting",
+		ContrastQuoteRef: "gc1",
+		EvidenceIDs:      []string{"g1", "g2", "g3"},
+		Subjects:         []string{"greenhouse-watering"},
+	}
+	chk := r.evaluatePrincipleV2Checks(st, badP, "", protectedSubjs, nil)
+	if !chk.IdentifierRegexHit {
+		t.Fatalf("expected check1 IdentifierRegexHit=true: %+v", chk)
+	}
+	if !chk.SituationQuoteSubstring {
+		t.Fatalf("expected check4 SituationQuoteSubstring=true: %+v", chk)
+	}
+	if chk.StructureCompleteOK {
+		t.Fatalf("expected check5 StructureCompleteOK=false when Exception and Poles are empty: %+v", chk)
+	}
+	if !chk.HardBanCueHit {
+		t.Fatalf("expected check6 HardBanCueHit=true for 'Never': %+v", chk)
+	}
+	if !chk.ProtectedSubjectConflictHit {
+		t.Fatalf("expected check6 ProtectedSubjectConflictHit=true for relax polarity on shared subject: %+v", chk)
+	}
+
+	// Check #7: two consecutive weekly shadow runs detect exact-ID repeat from prior shadow snapshot.
+	dir := t.TempDir()
+	s := newState()
+	s.Weeks["2026-W47"] = &Run{Period: "2026-W47", At: "2026-11-23T00:00:00Z"}
+	rSh := &Runner{
+		M:                   &pv2StubModel{handler: pv2DualModeHandler},
+		Lang:                "en",
+		Now:                 func() time.Time { return pv2Now },
+		OverviewPrincipleV2: OverviewPrincipleV2Shadow,
+		StateDir:            dir,
+	}
+	if _, err := rSh.Weekly(context.Background(), st, s, "2026-W48", ""); err != nil {
+		t.Fatalf("Weekly W48 shadow: %v", err)
+	}
+	if _, err := rSh.Weekly(context.Background(), st, s, "2026-W49", ""); err != nil {
+		t.Fatalf("Weekly W49 shadow: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, PrincipleV2ShadowFile))
+	if err != nil {
+		t.Fatalf("read shadow file: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 shadow snapshots across W48+W49, got %d", len(lines))
+	}
+	var w48Snap, w49Snap PrincipleV2ShadowSnapshot
+	_ = json.Unmarshal([]byte(lines[0]), &w48Snap)
+	_ = json.Unmarshal([]byte(lines[1]), &w49Snap)
+	if w48Snap.Counts["check7_seen_prev_shadow_week"] != 0 {
+		t.Fatalf("W48 first shadow run should have check7_seen_prev_shadow_week=0, got %d", w48Snap.Counts["check7_seen_prev_shadow_week"])
+	}
+	if w49Snap.Counts["check7_seen_prev_shadow_week"] < 1 {
+		t.Fatalf("W49 second shadow run should detect repeated principle ID (check7_seen_prev_shadow_week>=1), got %v", w49Snap.Counts)
 	}
 }
 
