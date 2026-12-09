@@ -4,7 +4,7 @@ import os
 import sys
 import tempfile
 
-from .connector import ID, Connector, normalize_quoted_reply_target, normalize_retention_days
+from .connector import ID, Connector, normalize_guest_ids, normalize_quoted_reply_target, normalize_retention_days
 from .hooks import Hooks
 from .store import Store
 from .wire import Peer, RpcError
@@ -76,6 +76,9 @@ class Plugin:
                                        config.get("agent_prefix") or "")
             self.connector.inbox_triage_chats = frozenset(config.get("inbox_triage_chats") or ())
             self.connector.mention = config.get("agent_mention", True) is not False
+            self.connector.guest_dm_enabled = config.get("guest_dm_enabled", False) is True
+            self.connector.guest_dm_allowed_senders = normalize_guest_ids(config.get("guest_dm_allowed_senders"))
+            self.connector.guest_dm_allowed_chats = normalize_guest_ids(config.get("guest_dm_allowed_chats"))
             self.connector.topics = config.get("agent_group_topics", True) is not False
             self.connector.reply_in_thread = config.get("agent_reply_in_thread", True) is not False
             self.connector.quoted_reply_target = normalize_quoted_reply_target(config.get("agent_quoted_reply_target"))

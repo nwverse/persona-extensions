@@ -217,6 +217,11 @@ class Connector:
         self.suffix = suffix if len(suffix) >= AGENT_SUFFIX_LEAST else AGENT_SUFFIX
         # A fresh message from the signed-in user with a real AT element for that same account is also a request.
         self.mention = True
+        # Non-owner direct-chat requests are off by default. These lists only avoid reporting obviously inadmissible
+        # messages; the hub still owns guest policy and must reject a sender or chat that is not currently allowed.
+        self.guest_dm_enabled = False
+        self.guest_dm_allowed_senders = frozenset()
+        self.guest_dm_allowed_chats = frozenset()
         # A request (group or direct chat) carries its topic or reply-chain root as the channel message's thread: the
         # hub keeps one conversation per topic/chain (setting agent_group_topics).
         self.topics = True
@@ -402,6 +407,7 @@ class Connector:
         a restart handles nothing twice."""
         if self.on_message(m) and not self._maybe_hook(m):
             self._maybe_agent(m)
+            self._maybe_guest_dm(m)
 
     def _on_link(self, state):
         """The long connection went up, went down, or the session is over."""
@@ -503,6 +509,79 @@ class Connector:
         if request is None:
             return
         threading.Thread(target=self._hand_over, args=(m, request), daemon=True).start()
+
+    def _guest_request(self, m, me):
+        """The trigger and stripped request text from an allowed visitor, or None. The owner and their own chat never
+        take this path; display names are irrelevant because only stable sender and chat ids are matched."""
+        if not self.guest_dm_enabled or not self.guest_dm_allowed_senders or me == m.get("sender"):
+            return None
+        if str(m.get("chat_kind") or "").strip().lower() != "dm" or m.get("type") not in AGENT_TYPES:
+            return None
+        sender = str(m.get("sender") or "")
+        chat = str(m.get("chat") or "")
+        if not m.get("id") or not sender or not chat or sender not in self.guest_dm_allowed_senders:
+            return None
+        if self.guest_dm_allowed_chats and chat not in self.guest_dm_allowed_chats:
+            return None
+        if time.time() - (m.get("at") or 0) > AGENT_FRESH_SECONDS:
+            return None
+        # First version: no topic/reply-chain or quoted context. A zero root is the upstream empty value; a negative
+        # position is a topic reply even if a future decoder omits root.
+        if ((m.get("position") or 0) < 0 or m.get("in_topic")
+                or any(str(m.get(key) or "") not in ("", "0")
+                       for key in ("root", "parent", "topic_id", "thread_id"))):
+            return None
+        text = m.get("text") or ""
+        if text.rstrip().endswith(self.suffix) or self.store.claimed(HOOK_KEY + m["id"]):
+            return None
+        for source in _command_texts(m):
+            request = agent_request(source, self.prefix)
+            if request is not None:
+                return "agent", request
+        if self.mention:
+            request = mention_request(text, m.get("mentions"), me)
+            if request is not None:
+                return "mention", request
+        return None
+
+    def _maybe_guest_dm(self, m):
+        """Hands one live, fresh, allowlisted non-owner DM trigger to the hub. _on_live is the only caller, so history
+        catch-up cannot invoke it. Unlike the owner path this gathers no prior messages, members, quote or images."""
+        with self._lock:
+            me = self._account_id
+        if not me:
+            return
+        found = self._guest_request(m, me)
+        # A message from somebody else cannot be in the owner's one-member self-chat. If a push already verified that
+        # chat id, exclude it as well; never create or query a self-chat just to decide whether a DM may be a guest.
+        if found is None or self._own_chats.get(me) == m["chat"]:
+            return
+        trigger, request = found
+        message = {
+            "id": m["id"], "text": request or (AGENT_EMPTY % self.prefix),
+            "chat_id": m["chat"], "chat_kind": "direct", "owner": False,
+            "guest": {"version": 1, "sender_id": m["sender"], "chat_id": m["chat"],
+                      "trigger": trigger, "request_id": m["id"]},
+        }
+        threading.Thread(target=self._hand_over_guest, args=(m, message), daemon=True).start()
+
+    def _hand_over_guest(self, m, message):
+        for wait in AGENT_RETRY_SECONDS + [None]:
+            try:
+                self.hub.call(CHANNEL + "receive", {"contribution": ID, "message": message})
+            except Exception as e:
+                if wait is None:
+                    self._log("handing a guest request to the hub failed: %s" % type(e).__name__)
+                    return
+                time.sleep(wait)
+            else:
+                # Only a successful handover opens the local answer guard. The hub remains the authority on whether
+                # a turn may run; this row identifies the exact request and destination an answer may use.
+                try:
+                    self.store.register_guest_request(m["id"], m["chat"], m["sender"], m.get("at") or time.time())
+                except Exception as e:
+                    self._log("recording a guest request failed: %s" % type(e).__name__)
+                return
 
     def _hand_over(self, m, request):
         self._react(m["id"], REACT_ON_IT)
@@ -652,6 +731,13 @@ class Connector:
             if not signed_in:
                 raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
             return self._channel_out("channel:" + ref, self._own_chat(me), text, None)
+        guest = self.store.guest_request(p.get("reply_to") or "") if p.get("reply_to") else None
+        if guest is not None:
+            kept = self.store.message(guest["id"])
+            if (kept is None or kept["chat"] != guest["chat"] or kept["sender"] != guest["sender"]
+                    or kept["sender"] == me):
+                raise RpcError("访客请求与原消息不一致", CANNOT_SEND)
+            return self._guest_channel_send(p, ref, text, guest, signed_in)
         request = self.store.message(p.get("reply_to") or "") if p.get("reply_to") else None
         if not signed_in or request is None or request["sender"] != me or self._agent_request(request, me) is None:
             # Only an answer to one of the user's own /agent goes out: nothing in a chat they did not ask in.
@@ -672,6 +758,17 @@ class Connector:
             lambda: self._context_mentions(request, text), reply_in_thread=reply_in_thread,
         )
         self._react_done(request["id"])
+        return out
+
+    def _guest_channel_send(self, p, ref, text, guest, signed_in):
+        """A hub-authorized answer to a reported visitor request: text only, in that exact DM, quoted under the
+        request in the main stream. No mentions or topic routing are derived from owner context."""
+        if (not signed_in or p.get("kind") != "answer" or p.get("chat_id") not in (None, "", guest["chat"])
+                or p.get("chat") not in (None, "", guest["chat"]) or p.get("images")
+                or p.get("files") or p.get("mentions")):
+            raise RpcError("访客回复只能是回到原私聊请求的文本答案", CANNOT_SEND)
+        out = self._channel_out("channel:" + ref, guest["chat"], text, guest["id"], reply_in_thread=False)
+        self.store.mark_guest_answered(guest["id"])
         return out
 
     def _in_topic(self, request, root):
@@ -1700,6 +1797,15 @@ def _limit(args, default):
         return max(1, min(int(args.get("limit") or default), THREAD_MOST))
     except (TypeError, ValueError):
         return default
+
+
+def normalize_guest_ids(value):
+    """Stable sender/chat ids from an array setting; malformed or oversized saved config admits nobody extra."""
+    if not isinstance(value, (list, tuple)) or len(value) > 32:
+        return frozenset()
+    if not all(isinstance(item, str) for item in value):
+        return frozenset()
+    return frozenset(item.strip() for item in value if item.strip())
 
 
 def normalize_agent_prefix(value):
