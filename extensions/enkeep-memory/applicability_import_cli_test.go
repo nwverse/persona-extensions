@@ -882,13 +882,13 @@ func TestApplicabilityImportClaimsReadSwitch(t *testing.T) {
 	fixedImportClock(t)
 	dir := buildApplicabilityImportFixture(t)
 	in := map[string]any{"events": []map[string]any{{
-		"label": "main-space-excl",
-		"entry": "synth-51",
-		"type":  "not_applicable_here",
+		"label":     "main-space-excl",
+		"entry":     "synth-51",
+		"type":      "not_applicable_here",
 		"dimension": "place",
-		"place": map[string]any{"system": "persona", "space": "main"},
-		"by":    "user",
-		"basis": userBasis("chats/synth-main-u9"),
+		"place":     map[string]any{"system": "persona", "space": "main"},
+		"by":        "user",
+		"basis":     userBasis("chats/synth-main-u9"),
 	}}}
 	inPath := writeSynthJSON(t, in)
 

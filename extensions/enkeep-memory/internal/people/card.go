@@ -146,27 +146,27 @@ type Line struct {
 
 // Card is one person's card (or one merged group's).
 type Card struct {
-	Person            string            `json:"person"`                     // the card's key: the first person entry of a merge
-	Persons           []string          `json:"persons"`                    // every person entry it covers
-	Merge             string            `json:"merge,omitempty"`            // the plugin-side merge id, when several
-	Name              string            `json:"name"`                       // display name
-	Aliases           []string          `json:"aliases,omitempty"`          // bound aliases aggregated into this card
-	PortraitTier      string            `json:"portrait_tier,omitempty"`    // focus | standard | normal | excluded
-	LocalOnly         bool              `json:"local_only,omitempty"`       // plugin-local contact without a KB person yet
-	PortraitSummary   string            `json:"portrait_summary,omitempty"` // 2–4 sentence summary marked "for reference only"
-	PortraitSummaryID string            `json:"portrait_summary_id,omitempty"`
+	Person            string   `json:"person"`                     // the card's key: the first person entry of a merge
+	Persons           []string `json:"persons"`                    // every person entry it covers
+	Merge             string   `json:"merge,omitempty"`            // the plugin-side merge id, when several
+	Name              string   `json:"name"`                       // display name
+	Aliases           []string `json:"aliases,omitempty"`          // bound aliases aggregated into this card
+	PortraitTier      string   `json:"portrait_tier,omitempty"`    // focus | standard | normal | excluded
+	LocalOnly         bool     `json:"local_only,omitempty"`       // plugin-local contact without a KB person yet
+	PortraitSummary   string   `json:"portrait_summary,omitempty"` // 2–4 sentence summary marked "for reference only"
+	PortraitSummaryID string   `json:"portrait_summary_id,omitempty"`
 	// PortraitSummarySuppressed marks that a cached synthesized PortraitSummary
 	// was omitted by claims_read=on synthesis filtering so BuildPortraitSummary
 	// does not silently regenerate a fallback summary.
-	PortraitSummarySuppressed bool `json:"-"`
-	Contact           *entry.Contact    `json:"contact,omitempty"` // dealings, summed over the persons
-	Rhythm            *Rhythm           `json:"rhythm,omitempty"`
-	Parts             map[string][]Line `json:"parts"`
-	Advice            string            `json:"advice,omitempty"` // how to communicate with them: tips only, no evaluation
-	AdviceID          string            `json:"advice_id,omitempty"`
-	Actions           int               `json:"actions"` // action entries about them (the evidence before folding)
-	Pending           int               `json:"pending"` // actions not folded yet
-	Hidden            int               `json:"hidden"`  // lines left out by a switch (K13 category off, K15 off)
+	PortraitSummarySuppressed bool              `json:"-"`
+	Contact                   *entry.Contact    `json:"contact,omitempty"` // dealings, summed over the persons
+	Rhythm                    *Rhythm           `json:"rhythm,omitempty"`
+	Parts                     map[string][]Line `json:"parts"`
+	Advice                    string            `json:"advice,omitempty"` // how to communicate with them: tips only, no evaluation
+	AdviceID                  string            `json:"advice_id,omitempty"`
+	Actions                   int               `json:"actions"` // action entries about them (the evidence before folding)
+	Pending                   int               `json:"pending"` // actions not folded yet
+	Hidden                    int               `json:"hidden"`  // lines left out by a switch (K13 category off, K15 off)
 }
 
 // Count is the number of lines in a part.

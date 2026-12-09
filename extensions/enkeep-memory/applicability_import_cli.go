@@ -166,11 +166,11 @@ type applicabilityImportReport struct {
 	ClaimsRead       string                        `json:"claims_read,omitempty"`
 	ClaimsReadSource string                        `json:"claims_read_source,omitempty"`
 	Day              string                        `json:"day"`
-	Events  []applicabilityImportEventRow `json:"events"`
-	Pairs   []applicabilityImportPairRow  `json:"pairs"`
-	Written int                           `json:"written"`
-	Skipped int                           `json:"skipped"`
-	Entries []applicabilityImportEntryRow `json:"entries"`
+	Events           []applicabilityImportEventRow `json:"events"`
+	Pairs            []applicabilityImportPairRow  `json:"pairs"`
+	Written          int                           `json:"written"`
+	Skipped          int                           `json:"skipped"`
+	Entries          []applicabilityImportEntryRow `json:"entries"`
 	// ShownToHidden lists entries carried before and not after, so a reviewer
 	// can check that nothing outside the intended set stopped showing.
 	ShownToHidden []string                      `json:"shown_to_hidden"`
@@ -314,14 +314,14 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		ClaimsRead:       claimsRead,
 		ClaimsReadSource: claimsReadSource,
 		Day:              day,
-		Events:        []applicabilityImportEventRow{},
-		Pairs:         []applicabilityImportPairRow{},
-		Entries:       []applicabilityImportEntryRow{},
-		ShownToHidden: []string{},
-		Mismatches:    []applicabilityImportMismatch{},
-		LogIssues:     len(logIssues),
-		PairIssues:    len(pairIssues),
-		Notes:         notes,
+		Events:           []applicabilityImportEventRow{},
+		Pairs:            []applicabilityImportPairRow{},
+		Entries:          []applicabilityImportEntryRow{},
+		ShownToHidden:    []string{},
+		Mismatches:       []applicabilityImportMismatch{},
+		LogIssues:        len(logIssues),
+		PairIssues:       len(pairIssues),
+		Notes:            notes,
 	}
 	if o.LegacyGlobal {
 		rep.Notes = append(rep.Notes, "every global scope is read as the old default fill (unstated)")

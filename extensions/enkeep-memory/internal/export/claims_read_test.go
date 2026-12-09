@@ -275,11 +275,11 @@ func TestExportClaimsReadOffAndShadowByteIdenticalLiteral(t *testing.T) {
 				t.Fatalf("Compile(%s): %v", mode, err)
 			}
 			checks := map[string]string{
-				InstructionsPath:                                 wantInstructions,
+				InstructionsPath: wantInstructions,
 				filepath.Join(ProjectsDir, "project-compost.md"): wantCompost,
 				filepath.Join(ProjectsDir, "project-garden.md"):  wantGarden,
 				filepath.Join(SkillsDir, ToolsSkill, "SKILL.md"): wantSkill,
-				InboxContextPath:                                 wantInbox,
+				InboxContextPath: wantInbox,
 			}
 			for rel, want := range checks {
 				gotBytes, err := os.ReadFile(filepath.Join(dir, rel))
@@ -400,11 +400,11 @@ func TestExportClaimsReadOnEnforcesOccasionExclusionsAndSameDayFlush(t *testing.
 	}, "\n")
 
 	checks := map[string]string{
-		InstructionsPath:                                 wantInstructionsOn,
+		InstructionsPath: wantInstructionsOn,
 		filepath.Join(ProjectsDir, "project-compost.md"): wantCompostOn,
 		filepath.Join(ProjectsDir, "project-garden.md"):  wantGardenOn,
 		filepath.Join(SkillsDir, ToolsSkill, "SKILL.md"): wantSkillOn,
-		InboxContextPath:                                 wantInboxOn,
+		InboxContextPath: wantInboxOn,
 	}
 	for rel, want := range checks {
 		gotBytes, err := os.ReadFile(filepath.Join(dir, rel))

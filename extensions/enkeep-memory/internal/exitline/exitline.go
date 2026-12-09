@@ -211,17 +211,17 @@ type LineResult struct {
 
 // AuditStats summarizes unified line-formatting outcomes for exit audits.
 type AuditStats struct {
-	Total                   int
-	Emitted                 int
-	OverBudgetDropped       int
-	Hidden                  int
-	EmptyDropped            int
-	TailTrimmed             int
-	TailDropped             int
-	MergedGroups            int
-	MergedItems             int
-	FallbackCount           int
-	DroppedIDs              []string
+	Total                        int
+	Emitted                      int
+	OverBudgetDropped            int
+	Hidden                       int
+	EmptyDropped                 int
+	TailTrimmed                  int
+	TailDropped                  int
+	MergedGroups                 int
+	MergedItems                  int
+	FallbackCount                int
+	DroppedIDs                   []string
 	UserExclusionsOver32         int            `json:"user_exclusions_over_32,omitempty"`
 	UserExclusionsOver32IDs      []string       `json:"user_exclusions_over_32_ids,omitempty"`
 	FoldInexactByReason          map[string]int `json:"fold_inexact_by_reason,omitempty"`

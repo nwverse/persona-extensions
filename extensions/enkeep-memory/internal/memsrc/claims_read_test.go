@@ -689,15 +689,15 @@ func TestMemsrcProfileSummaryClaimsReadFiltersAllSynthesisAndOffShadowLiteral(t 
 
 // TestMemsrcGroupGradingAndWireDifferingDeadlinesEndToEnd verifies all six
 // group-grading cases end-to-end through HubPageWith and AuditWireUnavailableDrops:
-//   1. reading-grade actor exclusion only, wire unavailable -> emitted;
-//   2. inferred group partial expiry, empty log, wire unavailable -> emitted;
-//   3. direct groups with differing deadlines: wire unavailable -> omitted & counted;
-//      SAME entry with wire available -> emitted with widest when + per-place deadlines
-//      in condition clause (on both UnifiedLine=false and UnifiedLine=true);
-//   4. legacy project-scoped entry, wire unavailable -> emitted;
-//   5. pure seed limited to project, wire unavailable -> omitted & counted under
-//      separate seed_limited_scope_where reason; global seed -> emitted;
-//   6. direct group with place limit only, empty log, wire unavailable -> emitted.
+//  1. reading-grade actor exclusion only, wire unavailable -> emitted;
+//  2. inferred group partial expiry, empty log, wire unavailable -> emitted;
+//  3. direct groups with differing deadlines: wire unavailable -> omitted & counted;
+//     SAME entry with wire available -> emitted with widest when + per-place deadlines
+//     in condition clause (on both UnifiedLine=false and UnifiedLine=true);
+//  4. legacy project-scoped entry, wire unavailable -> emitted;
+//  5. pure seed limited to project, wire unavailable -> omitted & counted under
+//     separate seed_limited_scope_where reason; global seed -> emitted;
+//  6. direct group with place limit only, empty log, wire unavailable -> emitted.
 func TestMemsrcGroupGradingAndWireDifferingDeadlinesEndToEnd(t *testing.T) {
 	ClearPagePoolCache()
 	mainRow := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}

@@ -1376,8 +1376,8 @@ func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 		wantPageJSON string
 	}{
 		{
-			name:    "default_unified_false",
-			unified: false,
+			name:       "default_unified_false",
+			unified:    false,
 			wantOvJSON: `[{"Entry":{"id":"ov:pattern:synth-lop","text":"跨事模式（和 AI 打交道）：Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":950,"subjects":["Label","ceramic","seed","jars","harvest","year"]},"Last":"","Score":30,"Kind":"rules","Evidence":["synth-lop-back"],"L1Kind":"principle","Hard":false,"Polarity":"","Dimension":"","Group":"","Quotes":0,"Body":"Label ceramic seed jars by harvest year","Suffix":"","CoveredIDs":["synth-lop-back"],"Prefix":"","Situation":"","Exception":"","Poles":null,"ViolationCount":0,"GuardrailExempt":false,"LedgerItems":null,"Portrait":null,"PersonPortraits":null,"RejectedLineages":null}]`,
 			wantPageJSON: `{"entries":[` +
 				`{"id":"pc:synth-lop","text":"[画]Label ceramic seed jars by harvest year","facet":"persona","status":"active","standing":true,"rank":989,"subjects":["我的画像","我是谁","身份","处境","关于我","portrait","identity","身份与转型处境","identity_stage"]},` +
@@ -1388,8 +1388,8 @@ func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 				`],"tagged":true,"has_more":false}`,
 		},
 		{
-			name:    "unified_true",
-			unified: true,
+			name:       "unified_true",
+			unified:    true,
 			wantOvJSON: `[{"Entry":{"id":"ov:pattern:synth-lop","text":"跨事模式（和 AI 打交道）：Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":950,"subjects":["Label","ceramic","seed","jars","harvest","year"]},"Last":"","Score":30,"Kind":"rules","Evidence":["synth-lop-back"],"L1Kind":"principle","Hard":false,"Polarity":"","Dimension":"","Group":"","Quotes":0,"Body":"Label ceramic seed jars by harvest year","Suffix":"","CoveredIDs":["synth-lop-back"],"Prefix":"跨事模式（和 AI 打交道）：","Situation":"","Exception":"","Poles":null,"ViolationCount":0,"GuardrailExempt":false,"LedgerItems":null,"Portrait":null,"PersonPortraits":null,"RejectedLineages":null}]`,
 			wantPageJSON: `{"entries":[` +
 				`{"id":"pc:synth-lop","text":"[画]Label ceramic seed jars by harvest year〔出自persona / 2026-12-01 / chats/synth-synth-lop-back〕","facet":"persona","status":"active","standing":true,"rank":989,"subjects":["我的画像","我是谁","身份","处境","关于我","portrait","identity","身份与转型处境","identity_stage"]},` +
