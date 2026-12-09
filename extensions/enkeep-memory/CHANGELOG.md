@@ -1,5 +1,13 @@
 # enkeep-memory changelog
 
+## 0.7.26
+
+- **Add read-only `state-digest` and `state-digest-diff` offline CLI subcommands.**
+  - Add `enkeep-memory state-digest -state DIR -day YYYY-MM-DD -exec-day YYYY-MM-DD [-runs-since YYYY-MM-DD] -out FILE` to stream `state.json`, `signals.json`, and `model-routes.json` read-only with bounded per-element decoding (`8 MiB` hard cap, sharing the token-skipper helper with `compact_cli.go`) and emit a content-free verification digest containing hot-tier entry version stamps, `reruns`/`force_reruns` lists, canonical SHA-256 correction hashes (`corr-core-v1`), target-day rejections with hot-window comparability metadata (including a 1-day tiering margin), target-day signal refusals and integer `day_stats`, execution-day model-route summaries, run records from `-runs-since` onward, file metadata, and a `hashed` counter for non-allowlisted tokens and malformed structural strings replaced with short hashes.
+  - Enforce strict read-only and output-safety guards: reject symlinks and non-regular source files (including FIFOs) via `Lstat` + post-open `os.SameFile`, operate on resolved paths, reject parse errors without echoing file keys or tokens, require `-out` to lie outside the state directory and extension data root inside a private (`0700`, no group/other permission bits) parent directory, write exclusively with `O_CREATE|O_EXCL` (`0600`), and re-verify all three source files (`os.SameFile`, regular mode, size, and `ModTime`) before writing output.
+  - Add `enkeep-memory state-digest-diff -before FILE -after FILE` to verify header compatibility (`schema_version`, `hash_spec`, `tool_version`, `prompt_version`, `target_day`, `runs_since`), check zero-regression invariants (duplicate or missing correction IDs, `h_core` changes, non-empty `entry` modifications, `issue` clearing or empty-to-non-empty fills, hot-tier entry `origin_version` changes, and prompt-version stamping on older days based on the latest finished non-dry target-day run), emit informational deltas on stdout, and exit non-zero listing only IDs and rule names on stderr when any invariant fails.
+  - Run both subcommands under the minimum `128 MiB` / `GOGC=50` soft memory guardrail (`memguardConfigForArgs`, overridable via `ENKEEP_MEMORY_LIMIT_MIB`). No changes to the `serve` runtime path, extension settings, Hub tools, prompt versions, ruleset versions, persisted file formats, or the root marketplace catalog.
+
 ## 0.7.25
 
 - **Refresh illustrative examples in the memory and tier-2 disambiguation prompts.**

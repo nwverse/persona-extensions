@@ -1785,7 +1785,7 @@ func TestStateDigestToolVersionMatchesManifest(t *testing.T) {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
 	got := stateDigestToolVersion()
-	if m.Version == "" || got == "" || got == "unknown" || got != m.Version {
-		t.Fatalf("stateDigestToolVersion() = %q, manifest version = %q", got, m.Version)
+	if m.Version != "0.7.26" || got != "0.7.26" || got != m.Version {
+		t.Fatalf("stateDigestToolVersion() = %q, manifest version = %q, want 0.7.26", got, m.Version)
 	}
 }
