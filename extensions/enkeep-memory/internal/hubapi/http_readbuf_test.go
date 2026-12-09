@@ -871,6 +871,77 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("oversized_page_drops_buffer_and_next_small_page_matches_readall", func(t *testing.T) {
+		const (
+			capLimit  = 4 << 20
+			smallSize = 16 << 10
+		)
+		pSmall := bytes.Repeat([]byte{'s'}, smallSize)
+		oracleSmall, err := io.ReadAll(bytes.NewReader(pSmall))
+		if err != nil {
+			t.Fatalf("oracle io.ReadAll small: %v", err)
+		}
+
+		// Oversized first page is not retained; next small page matches io.ReadAll.
+		var buf []byte
+		pOver := bytes.Repeat([]byte{'o'}, capLimit+1024)
+		rawOver, err := readResponseBody(bytes.NewReader(pOver), &buf)
+		if err != nil || !bytes.Equal(rawOver, pOver) {
+			t.Fatalf("oversized first page err=%v len=%d", err, len(rawOver))
+		}
+		if buf != nil || cap(buf) != 0 {
+			t.Fatalf("oversized first page retained buf cap=%d (nil=%v), want nil / 0", cap(buf), buf == nil)
+		}
+
+		rawSmall, err := readResponseBody(bytes.NewReader(pSmall), &buf)
+		if err != nil || !bytes.Equal(rawSmall, pSmall) {
+			t.Fatalf("small page after oversized err=%v len=%d", err, len(rawSmall))
+		}
+		if cap(buf) != cap(oracleSmall) {
+			t.Fatalf("small page after oversized cap = %d, want %d (io.ReadAll capacity)", cap(buf), cap(oracleSmall))
+		}
+		ptrSmall := &rawSmall[0]
+
+		// Subsequent page within cap resumes normal backing-array reuse.
+		pTiny := bytes.Repeat([]byte{'t'}, 8<<10)
+		rawTiny, err := readResponseBody(bytes.NewReader(pTiny), &buf)
+		if err != nil || !bytes.Equal(rawTiny, pTiny) {
+			t.Fatalf("tiny page after small err=%v len=%d", err, len(rawTiny))
+		}
+		if cap(buf) != cap(oracleSmall) || &rawTiny[0] != ptrSmall {
+			t.Fatalf("tiny page cap=%d ptr=%p, want cap=%d ptr=%p", cap(buf), &rawTiny[0], cap(oracleSmall), ptrSmall)
+		}
+
+		// Exact capLimit page reuses the slice, while capLimit+1 drops the buffer.
+		exactBuf := make([]byte, 0, capLimit)
+		ptrExact := &exactBuf[:1][0]
+		pExact := bytes.Repeat([]byte{'e'}, capLimit)
+		rawExact, err := readResponseBody(bytes.NewReader(pExact), &exactBuf)
+		if err != nil || !bytes.Equal(rawExact, pExact) {
+			t.Fatalf("exact-limit page err=%v len=%d", err, len(rawExact))
+		}
+		if cap(exactBuf) != capLimit || &rawExact[0] != ptrExact {
+			t.Fatalf("exact-limit page cap=%d ptr=%p, want cap=%d ptr=%p", cap(exactBuf), &rawExact[0], capLimit, ptrExact)
+		}
+
+		pOverByOne := bytes.Repeat([]byte{'x'}, capLimit+1)
+		rawOverByOne, err := readResponseBody(bytes.NewReader(pOverByOne), &exactBuf)
+		if err != nil || !bytes.Equal(rawOverByOne, pOverByOne) {
+			t.Fatalf("over-by-one page err=%v len=%d", err, len(rawOverByOne))
+		}
+		if exactBuf != nil || cap(exactBuf) != 0 {
+			t.Fatalf("over-by-one page retained buf cap=%d (nil=%v), want nil / 0", cap(exactBuf), exactBuf == nil)
+		}
+
+		rawSmallAfterExact, err := readResponseBody(bytes.NewReader(pSmall), &exactBuf)
+		if err != nil || !bytes.Equal(rawSmallAfterExact, pSmall) {
+			t.Fatalf("small page after over-by-one err=%v len=%d", err, len(rawSmallAfterExact))
+		}
+		if cap(exactBuf) != cap(oracleSmall) {
+			t.Fatalf("small page after over-by-one cap = %d, want %d (io.ReadAll capacity)", cap(exactBuf), cap(oracleSmall))
+		}
+	})
 }
 
 type readStep struct {
