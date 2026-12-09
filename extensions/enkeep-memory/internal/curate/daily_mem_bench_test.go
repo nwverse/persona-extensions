@@ -197,15 +197,11 @@ func (m *benchSynthModel) Complete(ctx context.Context, r model.Request) (model.
 }
 
 type stageMemPeak struct {
-	vmHWM     uint64
 	vmRSS     uint64
 	heapInuse uint64
 }
 
-func (p *stageMemPeak) record(hwm, rss, heap uint64) {
-	if hwm > p.vmHWM {
-		p.vmHWM = hwm
-	}
+func (p *stageMemPeak) record(rss, heap uint64) {
 	if rss > p.vmRSS {
 		p.vmRSS = rss
 	}
@@ -236,10 +232,14 @@ func benchToMiB(bytes uint64) float64 {
 }
 
 // BenchmarkDailyThreeStageMemory runs one complete synthetic daily pass (950 units, 700 admitted,
-// 720 daily model calls, Workers=4) through Curator.RunDaily and reports per-stage VmHWM, VmRSS,
-// and HeapInuse peaks across Stage 1 (read+triage), Stage 2 (prefetch), and Stage 3 (digest),
-// plus overall process peaks. Intended for explicit manual invocation with -benchtime=1x; default
-// go test does not run benchmarks.
+// 720 daily model calls, Workers=4) covering read+triage, prefetch, and sequential digest through
+// Curator.RunDaily. It splits memory sampling at the "stage read+triage done:" boundary shared
+// identically by both batch and streaming implementations (no production hooks) and reports:
+//   - read_triage_{vmrss,heapinuse}_MiB (Stage 1: read + triage)
+//   - post_triage_{vmrss,heapinuse}_MiB (after triage: prefetch + sequential digest + post-digest)
+//   - total_vmhwm_MiB (single process-lifetime VmHWM peak) and total_{vmrss,heapinuse}_MiB
+//
+// Intended for explicit manual invocation with -benchtime=1x; default go test skips benchmarks.
 func BenchmarkDailyThreeStageMemory(b *testing.B) {
 	const (
 		day     = "2026-12-06"
@@ -248,13 +248,13 @@ func BenchmarkDailyThreeStageMemory(b *testing.B) {
 	now := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 
 	var (
-		lastS1    stageMemPeak
-		lastS2    stageMemPeak
-		lastS3    stageMemPeak
-		lastTotal stageMemPeak
-		lastUnits int
-		lastAdm   int
-		lastCalls int64
+		lastTriage     stageMemPeak
+		lastPostTriage stageMemPeak
+		lastTotal      stageMemPeak
+		lastTotalHWM   uint64
+		lastUnits      int
+		lastAdm        int
+		lastCalls      int64
 	)
 
 	runtime.GC()
@@ -278,26 +278,27 @@ func BenchmarkDailyThreeStageMemory(b *testing.B) {
 		cfg.BackfillDays = 0
 
 		var (
-			mu    sync.Mutex
-			stage int32 // 0 = read+triage, 1 = prefetch, 2 = digest
-			s1    stageMemPeak
-			s2    stageMemPeak
-			s3    stageMemPeak
-			total stageMemPeak
+			mu          sync.Mutex
+			phase       int32 // 0 = read+triage, 1 = post-triage (prefetch + digest)
+			sawBoundary atomic.Bool
+			triagePeak  stageMemPeak
+			postPeak    stageMemPeak
+			totalPeak   stageMemPeak
+			totalHWM    uint64
 		)
-		sample := func(stIdx int32) {
+		sample := func(ph int32) {
 			var ms runtime.MemStats
 			runtime.ReadMemStats(&ms)
 			hwm, rss := benchReadProcMemBytes()
 			mu.Lock()
-			total.record(hwm, rss, ms.HeapInuse)
-			switch stIdx {
-			case 0:
-				s1.record(hwm, rss, ms.HeapInuse)
-			case 1:
-				s2.record(hwm, rss, ms.HeapInuse)
-			default:
-				s3.record(hwm, rss, ms.HeapInuse)
+			if hwm > totalHWM {
+				totalHWM = hwm
+			}
+			totalPeak.record(rss, ms.HeapInuse)
+			if ph == 0 {
+				triagePeak.record(rss, ms.HeapInuse)
+			} else {
+				postPeak.record(rss, ms.HeapInuse)
 			}
 			mu.Unlock()
 		}
@@ -313,15 +314,11 @@ func BenchmarkDailyThreeStageMemory(b *testing.B) {
 			Workers: workers,
 			Logf: func(format string, args ...any) {
 				msg := fmt.Sprintf(format, args...)
-				switch {
-				case strings.Contains(msg, "stage read+triage done:"):
+				if strings.Contains(msg, "stage read+triage done:") {
 					sample(0)
-					atomic.StoreInt32(&stage, 1)
+					sawBoundary.Store(true)
+					atomic.StoreInt32(&phase, 1)
 					sample(1)
-				case strings.Contains(msg, "prefetched "):
-					sample(1)
-					atomic.StoreInt32(&stage, 2)
-					sample(2)
 				}
 			},
 		}
@@ -333,7 +330,7 @@ func BenchmarkDailyThreeStageMemory(b *testing.B) {
 			tk := time.NewTicker(5 * time.Millisecond)
 			defer tk.Stop()
 			for {
-				sample(atomic.LoadInt32(&stage))
+				sample(atomic.LoadInt32(&phase))
 				select {
 				case <-stopSample:
 					return
@@ -346,13 +343,17 @@ func BenchmarkDailyThreeStageMemory(b *testing.B) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		_, err = c.RunDaily(ctx, day, false)
 		cancel()
-		sample(atomic.LoadInt32(&stage))
+		sample(atomic.LoadInt32(&phase))
 		close(stopSample)
 		<-sampleDone
 
 		if err != nil {
 			_ = st.Close()
 			b.Fatalf("RunDaily: %v", err)
+		}
+		if !sawBoundary.Load() {
+			_ = st.Close()
+			b.Fatal("did not observe \"stage read+triage done:\" phase boundary log")
 		}
 		funnel := st.S.Funnel[day]
 		unitsTotal := 0
@@ -368,23 +369,17 @@ func BenchmarkDailyThreeStageMemory(b *testing.B) {
 				unitsTotal, admittedTotal, dailyCalls, benchTotalUnits, benchAdmittedUnits, benchDailyCalls)
 		}
 
-		lastS1, lastS2, lastS3, lastTotal = s1, s2, s3, total
+		lastTriage, lastPostTriage, lastTotal, lastTotalHWM = triagePeak, postPeak, totalPeak, totalHWM
 		lastUnits, lastAdm, lastCalls = unitsTotal, admittedTotal, dailyCalls
 	}
 
-	b.ReportMetric(benchToMiB(lastS1.vmHWM), "stage1_read_triage_vmhwm_MiB")
-	b.ReportMetric(benchToMiB(lastS1.vmRSS), "stage1_read_triage_vmrss_MiB")
-	b.ReportMetric(benchToMiB(lastS1.heapInuse), "stage1_read_triage_heapinuse_MiB")
+	b.ReportMetric(benchToMiB(lastTriage.vmRSS), "read_triage_vmrss_MiB")
+	b.ReportMetric(benchToMiB(lastTriage.heapInuse), "read_triage_heapinuse_MiB")
 
-	b.ReportMetric(benchToMiB(lastS2.vmHWM), "stage2_prefetch_vmhwm_MiB")
-	b.ReportMetric(benchToMiB(lastS2.vmRSS), "stage2_prefetch_vmrss_MiB")
-	b.ReportMetric(benchToMiB(lastS2.heapInuse), "stage2_prefetch_heapinuse_MiB")
+	b.ReportMetric(benchToMiB(lastPostTriage.vmRSS), "post_triage_vmrss_MiB")
+	b.ReportMetric(benchToMiB(lastPostTriage.heapInuse), "post_triage_heapinuse_MiB")
 
-	b.ReportMetric(benchToMiB(lastS3.vmHWM), "stage3_digest_vmhwm_MiB")
-	b.ReportMetric(benchToMiB(lastS3.vmRSS), "stage3_digest_vmrss_MiB")
-	b.ReportMetric(benchToMiB(lastS3.heapInuse), "stage3_digest_heapinuse_MiB")
-
-	b.ReportMetric(benchToMiB(lastTotal.vmHWM), "total_vmhwm_MiB")
+	b.ReportMetric(benchToMiB(lastTotalHWM), "total_vmhwm_MiB")
 	b.ReportMetric(benchToMiB(lastTotal.vmRSS), "total_vmrss_MiB")
 	b.ReportMetric(benchToMiB(lastTotal.heapInuse), "total_heapinuse_MiB")
 

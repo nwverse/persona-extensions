@@ -60,7 +60,7 @@ type Curator struct {
 	// Workers > 1: the daily pass makes up to this many model calls at once (curate/prefetch.go); 0 or 1: one at a time.
 	Workers int
 	// prefetchOpts overrides windowSize/probe in package-internal bounded-window tests;
-	// zero-valued in production (default K = 3*W, nil probe, no production writer).
+	// always zero-valued in production (written only by tests; default K = 3*W with internal watermark probe).
 	prefetchOpts prefetchOpts
 	// Hub is the hub beyond the knowledge base (agents, cards, to-dos, memory, the exits' readback); nil: none.
 	Hub hubapi.Hub

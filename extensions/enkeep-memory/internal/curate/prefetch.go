@@ -28,8 +28,10 @@ func requestKey(r model.Request) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// prefetchProbe records atomic live and peak watermarks for bounded-window tests.
-// Nil in production (no production reader) so normal runs pay zero probe overhead.
+// prefetchProbe records atomic live and peak watermarks for bounded-window observability.
+// Every prefetchWindow populates a probe (using an internal default when opts.probe is nil)
+// and emits the three peak watermarks at the end of its Close() summary log line; tests may
+// supply an external probe through prefetchOpts to assert live counters directly.
 type prefetchProbe struct {
 	liveReqs         atomic.Int64
 	maxLiveReqs      atomic.Int64
@@ -51,11 +53,12 @@ func recordWatermark(cur, peak *atomic.Int64, delta int64) {
 	}
 }
 
-// prefetchOpts carries optional window sizing and watermark probes for package-internal tests.
-// Always zero-valued in production (no production writer or reader; uses default K = 3*W and nil probe).
+// prefetchOpts carries optional window sizing and external watermark probes for package-internal
+// tests. Always zero-valued in production (written only by tests; production uses default K = 3*W
+// and an internal prefetchProbe logged on Close()).
 type prefetchOpts struct {
 	windowSize int            // <=0: default 3*W (12 at W=4)
-	probe      *prefetchProbe // nil in production
+	probe      *prefetchProbe // nil in production (uses internal probe logged on Close())
 }
 
 // prefetchSnap holds the pre-Stage-2 immutable snapshot taken on the main goroutine so background
@@ -187,6 +190,8 @@ func (c *Curator) newPrefetchWindow(ctx context.Context, day string, metered *mo
 		regTypes = slices.Clone(b.Reg.Types)
 		regPreds = b.Reg.List()
 	}
+	// RunDaily always passes a non-nil sharedLedger snapshot captured before Stage 2;
+	// the prior/c.ledgerDigest fallbacks exist only for direct newPrefetchWindow unit tests.
 	stageLedger := ""
 	if sharedLedger != nil {
 		stageLedger = *sharedLedger
@@ -225,6 +230,10 @@ func (c *Curator) newPrefetchWindow(ctx context.Context, day string, metered *mo
 		provByRef:        provByRef,
 	}
 
+	probe := opts.probe
+	if probe == nil {
+		probe = &prefetchProbe{}
+	}
 	pctx, pcancel := context.WithCancel(ctx)
 	now := time.Now()
 	p := &prefetchWindow{
@@ -234,7 +243,7 @@ func (c *Curator) newPrefetchWindow(ctx context.Context, day string, metered *mo
 		rawModel:    c.Model,
 		workers:     w,
 		winSize:     winSize,
-		probe:       opts.probe,
+		probe:       probe,
 		pctx:        pctx,
 		pcancel:     pcancel,
 		stopProduce: make(chan struct{}),
@@ -791,9 +800,12 @@ func (p *prefetchWindow) Close() {
 		elapsed := time.Since(p.startTime)
 		p.mu.Unlock()
 
-		// The prefix and first three arguments are stable for test hooks and log parsers.
-		p.c.logf("prefetched %d of %d calls with %d workers in %.1fs (skipped_done=%d)",
-			completed, attempted, p.workers, elapsed.Seconds(), skippedDone)
+		// The prefix and first five fields are preserved verbatim for existing test hooks and
+		// log parsers; the three integer peak watermarks are appended at the tail for production
+		// bound verification.
+		p.c.logf("prefetched %d of %d calls with %d workers in %.1fs (skipped_done=%d) max_live_reqs=%d max_buffered_resps=%d max_in_flight=%d",
+			completed, attempted, p.workers, elapsed.Seconds(), skippedDone,
+			p.probe.maxLiveReqs.Load(), p.probe.maxBufferedResps.Load(), p.probe.maxInFlight.Load())
 	})
 }
 

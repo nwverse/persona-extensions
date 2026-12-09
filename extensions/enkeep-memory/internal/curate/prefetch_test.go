@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -1005,7 +1007,8 @@ type dupKeyTrackingCarpentryModel struct {
 	calls       atomic.Int64
 	dailyCalls  atomic.Int64
 	perKeyCalls map[string]int
-	delay       time.Duration
+	pairBarrier bool
+	pairWait    map[string]chan struct{}
 }
 
 func (m *dupKeyTrackingCarpentryModel) Complete(ctx context.Context, r model.Request) (model.Response, error) {
@@ -1013,21 +1016,43 @@ func (m *dupKeyTrackingCarpentryModel) Complete(ctx context.Context, r model.Req
 	if r.Step != "daily" {
 		return model.Response{Text: `{}`, InTokens: 10, OutTokens: 5}, nil
 	}
-	if m.delay > 0 {
-		select {
-		case <-time.After(m.delay):
-		case <-ctx.Done():
-			return model.Response{}, ctx.Err()
-		}
-	}
 	m.dailyCalls.Add(1)
 	rk := requestKey(r)
+	var waitCh chan struct{}
+	var releaseCh chan struct{}
 	m.mu.Lock()
 	if m.perKeyCalls == nil {
 		m.perKeyCalls = map[string]int{}
 	}
 	m.perKeyCalls[rk]++
+	cnt := m.perKeyCalls[rk]
+	if m.pairBarrier {
+		if m.pairWait == nil {
+			m.pairWait = map[string]chan struct{}{}
+		}
+		switch cnt {
+		case 1:
+			waitCh = make(chan struct{})
+			m.pairWait[rk] = waitCh
+		case 2:
+			releaseCh = m.pairWait[rk]
+			delete(m.pairWait, rk)
+		}
+	}
 	m.mu.Unlock()
+
+	if releaseCh != nil {
+		close(releaseCh)
+	}
+	if waitCh != nil {
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return model.Response{}, ctx.Err()
+		case <-time.After(3 * time.Second):
+			return model.Response{}, fmt.Errorf("duplicate-key pair barrier timed out for %s", rk)
+		}
+	}
 
 	var in struct {
 		Chat string `json:"chat"`
@@ -1289,10 +1314,10 @@ func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 			return kb
 		}
 
-		runW := func(w int, delay time.Duration) (*Curator, *dupKeyTrackingCarpentryModel, *store.Run, *prefetchProbe) {
+		runW := func(w int, pairBarrier bool) (*Curator, *dupKeyTrackingCarpentryModel, *store.Run, *prefetchProbe) {
 			runCtx, runCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer runCancel()
-			m := &dupKeyTrackingCarpentryModel{delay: delay}
+			m := &dupKeyTrackingCarpentryModel{pairBarrier: pairBarrier}
 			c := newSynthPrefetchCurator(t, buildDupKB(), m, w)
 			var probe prefetchProbe
 			t.Cleanup(setTestPrefetchOpts(c, prefetchOpts{probe: &probe}))
@@ -1302,10 +1327,11 @@ func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 			}
 			return c, m, run, &probe
 		}
-		seqC, seqM, seqRun, _ := runW(1, 0)
-		// A small model delay ensures the W=4 producer enqueues the duplicate second occurrence
-		// into byKey[rk] while the first occurrence is still in flight.
-		parC, parM, parRun, parProbe := runW(4, 5*time.Millisecond)
+		seqC, seqM, seqRun, _ := runW(1, false)
+		// Paired barrier holds the first call of each duplicate requestKey until its adjacent
+		// duplicate slot is dispatched, deterministically forcing all 12 calls through prefetchWindow
+		// before the consumer marks Done on the first occurrence (no sleep-based timing).
+		parC, parM, parRun, parProbe := runW(4, true)
 
 		if seqRun.Counts["digested"] != 6 || seqRun.Counts["digest_unchanged"] != 6 {
 			t.Fatalf("W=1 counts digested=%d unchanged=%d, want 6 and 6", seqRun.Counts["digested"], seqRun.Counts["digest_unchanged"])
@@ -1319,8 +1345,8 @@ func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 		if parM.distinctDailyKeys() != 6 {
 			t.Fatalf("W=4 distinctDailyKeys=%d, want 6 (proving genuine duplicate requestKeys)", parM.distinctDailyKeys())
 		}
-		if got := parM.dailyCalls.Load(); got <= 6 || got > 12 {
-			t.Fatalf("W=4 dailyCalls=%d, want in (6, 12] so duplicate requestKeys actually entered prefetchWindow", got)
+		if got := parM.dailyCalls.Load(); got != 12 {
+			t.Fatalf("W=4 dailyCalls=%d, want exactly 12 (2 calls per each of 6 duplicate requestKeys)", got)
 		}
 		if parRun.Counts["model_calls"] != int(parM.calls.Load()) || totalUsageCalls(parC) != int(parM.calls.Load()) {
 			t.Fatalf("W=4 usage accounting mismatch: run=%d stub=%d usage=%d",
@@ -1691,8 +1717,14 @@ func TestPrefetchWindowDeadlockSharedLimiterContention(t *testing.T) {
 }
 
 type ledgerWriteMidPassStubModel struct {
-	calls      atomic.Int64
-	dailyCalls atomic.Int64
+	calls                atomic.Int64
+	dailyCalls           atomic.Int64
+	stateDir             string
+	checkMidPassTiming   bool
+	midPassVerifiedCount atomic.Int64
+	nonEmptyReqDigests   atomic.Int64
+	mu                   sync.Mutex
+	timingErrs           []string
 }
 
 func (m *ledgerWriteMidPassStubModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
@@ -1702,9 +1734,33 @@ func (m *ledgerWriteMidPassStubModel) Complete(_ context.Context, r model.Reques
 	}
 	m.dailyCalls.Add(1)
 	var in struct {
-		Chat string `json:"chat"`
+		Chat         string `json:"chat"`
+		LedgerDigest string `json:"ledger_digest"`
 	}
 	_ = json.Unmarshal([]byte(r.User), &in)
+	if in.LedgerDigest != "" {
+		m.nonEmptyReqDigests.Add(1)
+	}
+	if m.checkMidPassTiming && in.Chat != "chats/persona-garden-001" {
+		var errMsg string
+		fi, serr := os.Stat(filepath.Join(m.stateDir, ledger.File))
+		if serr != nil || fi.Size() == 0 {
+			errMsg = fmt.Sprintf("%s: ledger-state.json missing or empty at mid-pass call (stat err=%v)", in.Chat, serr)
+		} else if ls, lerr := ledger.LoadState(m.stateDir); lerr != nil {
+			errMsg = fmt.Sprintf("%s: ledger.LoadState: %v", in.Chat, lerr)
+		} else if liveDigest := ls.Digest(ledger.DefaultDigestMaxRules); liveDigest == "" {
+			errMsg = fmt.Sprintf("%s: on-disk ledger digest is empty at mid-pass call", in.Chat)
+		} else if in.LedgerDigest != "" {
+			errMsg = fmt.Sprintf("%s: request carried mid-pass ledger_digest %q instead of pre-Stage-2 empty snapshot", in.Chat, in.LedgerDigest)
+		} else {
+			m.midPassVerifiedCount.Add(1)
+		}
+		if errMsg != "" {
+			m.mu.Lock()
+			m.timingErrs = append(m.timingErrs, errMsg)
+			m.mu.Unlock()
+		}
+	}
 	if in.Chat == "chats/persona-garden-001" {
 		resp := `{
 			"summary": [],
@@ -1771,6 +1827,8 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 		m := &ledgerWriteMidPassStubModel{}
 		c := newSynthPrefetchCurator(t, buildKB(), m, w)
 		c.Cfg.Mode = "review"
+		m.stateDir = c.St.Dir
+		m.checkMidPassTiming = w == 1
 		var prefetchedLog string
 		c.Logf = func(format string, args ...any) {
 			if strings.HasPrefix(format, "prefetched ") {
@@ -1786,6 +1844,18 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 	c1, m1, _ := runW(1)
 	c4, m4, pfLog := runW(4)
 
+	if len(m1.timingErrs) > 0 {
+		t.Fatalf("W=1 mid-pass ledger snapshot timing errors:\n%s", strings.Join(m1.timingErrs, "\n"))
+	}
+	if got := m1.midPassVerifiedCount.Load(); got != 5 {
+		t.Fatalf("W=1 mid-pass ledger timing checks verified = %d, want 5 (units 2..6 after unit 1 wrote ledger-state.json)", got)
+	}
+	if got := m1.nonEmptyReqDigests.Load(); got != 0 {
+		t.Errorf("W=1 requests with non-empty ledger_digest = %d, want 0 (pre-Stage-2 empty snapshot)", got)
+	}
+	if got := m4.nonEmptyReqDigests.Load(); got != 0 {
+		t.Errorf("W=4 requests with non-empty ledger_digest = %d, want 0 (pre-Stage-2 empty snapshot)", got)
+	}
 	if liveDigest := c4.ledgerDigest(); liveDigest == "" {
 		t.Fatal("expected unit 1 to populate ledger-state.json mid-Stage-2")
 	}
@@ -1817,5 +1887,71 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 		}
 		t.Errorf("canonical state.json differs between Workers=1 and Workers=4 at byte %d:\n...%s\n...%s",
 			i, ca[max(0, i-120):min(len(ca), i+120)], cb[max(0, i-120):min(len(cb), i+120)])
+	}
+}
+
+// TestPrefetchWindowCloseSummaryLogFormat pins the exact literal format of the Close() summary
+// log line emitted with zero-valued Curator.prefetchOpts (production path), verifying the stable
+// prefix and the three appended integer peak watermarks.
+func TestPrefetchWindowCloseSummaryLogFormat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	const (
+		day     = "2026-12-06"
+		workers = 4
+	)
+	kb := buildSynthOrchardKB(t, day, "pottery-log", 10)
+	m := &earlyAbortStubModel{prefix: "pottery-log", delay: 2 * time.Millisecond}
+	c := newSynthPrefetchCurator(t, kb, m, workers)
+	// Leave c.prefetchOpts strictly zero-valued (production path; no test probe injected).
+
+	// Pre-mark 2 of the 10 units as Done so skipped_done=2 is deterministic.
+	units, _, err := c.unitsWithStats(ctx, day)
+	if err != nil {
+		t.Fatalf("unitsWithStats: %v", err)
+	}
+	k := &known{people: map[string]string{}, projects: map[string]string{}, byName: map[string][]string{}}
+	for i := 0; i < 2; i++ {
+		u := &units[i]
+		shown := make(map[int]bool, len(u.Lines))
+		for _, l := range u.Lines {
+			shown[l.N] = true
+		}
+		d := triage.Decision{Chat: u.Ref, Shown: shown, Tier: triage.TierOwn}
+		key := dailyDoneKeyWithLang(c.language(), u, d, k)
+		c.St.PutDone(&store.Done{Key: key, Step: "daily", Chat: u.Ref, Day: day})
+	}
+
+	var prefetchedLines []string
+	c.Logf = func(format string, args ...any) {
+		if strings.HasPrefix(format, "prefetched ") {
+			prefetchedLines = append(prefetchedLines, fmt.Sprintf(format, args...))
+		}
+	}
+
+	if _, err := c.RunDaily(ctx, day, false); err != nil {
+		t.Fatalf("RunDaily: %v", err)
+	}
+	if len(prefetchedLines) != 1 {
+		t.Fatalf("prefetched summary lines = %d (%v), want exactly 1", len(prefetchedLines), prefetchedLines)
+	}
+
+	re := regexp.MustCompile(`^prefetched 8 of 8 calls with 4 workers in [0-9]+\.[0-9]s \(skipped_done=2\) max_live_reqs=([0-9]+) max_buffered_resps=([0-9]+) max_in_flight=([0-9]+)$`)
+	matches := re.FindStringSubmatch(prefetchedLines[0])
+	if matches == nil {
+		t.Fatalf("prefetched summary log format mismatch:\n got=%q\nwant=%s", prefetchedLines[0], re.String())
+	}
+	maxLive, _ := strconv.Atoi(matches[1])
+	maxBuf, _ := strconv.Atoi(matches[2])
+	maxInFlight, _ := strconv.Atoi(matches[3])
+	if maxLive < 1 || maxLive > workers+1 {
+		t.Errorf("logged max_live_reqs = %d, want in [1, %d] (line=%q)", maxLive, workers+1, prefetchedLines[0])
+	}
+	if maxBuf < 1 || maxBuf > 3*workers {
+		t.Errorf("logged max_buffered_resps = %d, want in [1, %d] (line=%q)", maxBuf, 3*workers, prefetchedLines[0])
+	}
+	if maxInFlight < 1 || maxInFlight > workers {
+		t.Errorf("logged max_in_flight = %d, want in [1, %d] (line=%q)", maxInFlight, workers, prefetchedLines[0])
 	}
 }
