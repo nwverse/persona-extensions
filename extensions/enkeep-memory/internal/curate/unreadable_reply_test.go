@@ -1877,7 +1877,7 @@ func TestForcedDayOnlyUnparsedRawWithBoundedPrefetchWindow(t *testing.T) {
 		var in schema.DailyInput
 		_ = json.Unmarshal([]byte(userText), &in)
 		if in.Chat == "chats/orchard-pw-direct" {
-			return "", `{"summary":[],"facts":[{"claim":"温室苗床喷嘴按周维护","kind":"decision","moment":"task_start","impact":"清洗喷嘴","domain":"work","evidence":[{"n":1,"quote":"不存在于原文中的引文"}],"confidence":"high"}],"mentions":[],"assertions":[],"observations":[{"facet":"workflow","text":"温室苗床喷雾喷嘴每周清洗一次","situation":"温室每周维护","choice":"清洗苗床喷雾喷嘴","domain":"work","confidence":"high","impact":{"moment":"task_start","action":"按周清洗喷雾喷嘴"},"evidence":[{"n":1,"quote":"温室苗床喷雾喷嘴每周清洗一次"}]}]}`
+			return "", `{"summary":[],"facts":[{"claim":"温室苗床喷嘴按周维护","kind":"decision","moment":"every_turn","impact":"清洗喷嘴","domain":"work","evidence":[{"n":1,"quote":"不存在于原文中的引文"}],"confidence":"high"}],"mentions":[],"assertions":[],"observations":[{"facet":"workflow","text":"温室苗床喷雾喷嘴每周清洗一次","situation":"温室每周维护","choice":"清洗苗床喷雾喷嘴","domain":"work","confidence":"high","impact":{"moment":"every_turn","action":"按周清洗喷雾喷嘴"},"evidence":[{"n":1,"quote":"温室苗床喷雾喷嘴每周清洗一次"}]}]}`
 		}
 		if len(in.Lines) == 16 {
 			return modeTruncatedEmpty, ""
