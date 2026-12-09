@@ -38,6 +38,12 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
             patch = mock.patch.object(publisher.manifests, name, return_value=value)
             patch.start()
             self.addCleanup(patch.stop)
+        # The catalog phase loads the source translation registry; the synthetic world has only "demo".
+        demo_l10n = {"demo": {"en": {"name": "Demo", "description": "Synthetic English copy."},
+                               "ja": {"name": "デモ", "description": "合成の日本語コピー。"}}}
+        l10n_patch = mock.patch.object(publisher.catalog_l10n, "load_registry", return_value=demo_l10n)
+        l10n_patch.start()
+        self.addCleanup(l10n_patch.stop)
         self.server = fake_oci.FakeRegistry()
         self.candidate["packages"] = [self.registry_package(self.candidate["manifest"])]
         raw, _ = catalog.verified(self.catalog_path)
