@@ -215,7 +215,7 @@ func TestDailyKeyMatchesDigestRequestKey077(t *testing.T) {
 	for _, sh := range shapes {
 		for _, p := range dailyParts(sh.u, sh.d) {
 			partsChecked++
-			light := c.dailyDoneKey(sh.u, p.d, sh.k)
+			light := dailyDoneKeyWithLang(c.language(), sh.u, p.d, sh.k)
 			req, fullKey := c.digestRequest(b, sh.u, p.d, owner, sh.k)
 			if light != fullKey {
 				t.Errorf("key drift for %s part=%q: lightweight=%s digestRequest=%s", sh.u.Ref, p.part, light, fullKey)
@@ -258,17 +258,46 @@ func (m *captureModel077) keys() []string {
 	return out
 }
 
-// runPrefetch077 drives c.prefetch with a metered sink over the store and captures log lines.
+// runPrefetch077 drives the bounded-window prefetch with a metered sink over the store, consumes
+// every undone part through Complete/Advance just like Stage 2, closes the window, and captures logs.
 func runPrefetch077(t *testing.T, c *Curator, day string, admitted []triage.Decision, byRef map[string]*Unit, k *known) []string {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	var logs []string
 	c.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
-	metered := &model.Metered{Usage: c.St, Day: day}
+	metered := &model.Metered{Model: c.Model, Usage: c.St, Day: day}
 	b := c.builder(day, nil)
-	pm := c.prefetch(context.Background(), day, metered, admitted, byRef, b, nil, k)
-	if pm == nil {
-		t.Fatal("prefetch returned nil model")
+	pw := c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, nil, k, nil, nil, nil, prefetchOpts{})
+	if pw == nil {
+		t.Fatal("newPrefetchWindow returned nil")
 	}
+	seq := 0
+	for _, d := range admitted {
+		u := byRef[d.Chat]
+		for _, p := range dailyParts(u, d) {
+			req, key := c.digestRequest(b, u, p.d, nil, k)
+			done, err := c.St.DoneHas(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done {
+				if err := pw.waitProducer(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := pw.Complete(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pw.Advance(seq)
+			seq++
+		}
+	}
+	if err := pw.waitProducer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
 	return logs
 }
 
@@ -306,7 +335,7 @@ func TestPrefetchRequestKeysEqualSequentialBuild077(t *testing.T) {
 	}{{u1, d1}, {u2, d2}} {
 		for _, p := range dailyParts(pair.u, pair.d) {
 			req, key := c.digestRequest(b, pair.u, p.d, nil, k)
-			if c.dailyDoneKey(pair.u, p.d, k) != key {
+			if dailyDoneKeyWithLang(c.language(), pair.u, p.d, k) != key {
 				t.Fatalf("lightweight key drift for %s", pair.u.Ref)
 			}
 			rebuilt[requestKey(req)] = true
@@ -323,8 +352,11 @@ func TestPrefetchRequestKeysEqualSequentialBuild077(t *testing.T) {
 		}
 	}
 	joined := strings.Join(logs, "\n")
-	if !strings.Contains(joined, "prefetch-build done") || !strings.Contains(joined, "prefetched ") {
-		t.Errorf("expected build-done and prefetched summary logs, got:\n%s", joined)
+	if !strings.Contains(joined, "prefetched ") {
+		t.Errorf("expected prefetched summary log, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "prefetch-build done") {
+		t.Errorf("batch prefetch-build done log must not be emitted by streaming window, got:\n%s", joined)
 	}
 }
 
@@ -339,7 +371,7 @@ func TestPrefetchEarlyDoneHasSkips077(t *testing.T) {
 	k := d8known()
 	u, d := d8unit("chats/pf-done-077", "group",
 		"09:00 Kappa Samplo: 这条已经读过", "09:01 我: 好的")
-	key := c.dailyDoneKey(u, d, k)
+	key := dailyDoneKeyWithLang(c.language(), u, d, k)
 	c.St.PutDone(&store.Done{Key: key, Step: "daily", Chat: u.Ref, Day: u.Day})
 	admitted := []triage.Decision{d}
 	byRef := map[string]*Unit{d.Chat: u}

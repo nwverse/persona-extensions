@@ -971,7 +971,7 @@ func TestHistoricalAnswerUnparsedForcedRerunRecovery(t *testing.T) {
 		u := &units[i]
 		sp := specByRef[u.Ref]
 		dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
-		key := seedC.dailyDoneKey(u, dec, known)
+		key := dailyDoneKeyWithLang(seedC.language(), u, dec, known)
 		rawName, err := st.PutRaw(key, []byte(sp.rawContent))
 		if err != nil {
 			relDone()
@@ -1165,7 +1165,7 @@ func TestHistoricalUnparsedForcedRerunRespectsForget(t *testing.T) {
 	for i := range units {
 		u := &units[i]
 		dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
-		key := seedC.dailyDoneKey(u, dec, known)
+		key := dailyDoneKeyWithLang(seedC.language(), u, dec, known)
 		rawName, err := st.PutRaw(key, []byte(`{"summary":[{"text":"Truncated`))
 		if err != nil {
 			relDone()
@@ -1327,7 +1327,7 @@ func TestHistoricalUnparsedRecoveryPreservesNewRejectionsAndClearsChangedGranula
 		for i := range units {
 			u := &units[i]
 			dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
-			key := seedC.dailyDoneKey(u, dec, known)
+			key := dailyDoneKeyWithLang(seedC.language(), u, dec, known)
 			keysByRef[u.Ref] = key
 			rawName, err := st.PutRaw(key, []byte(""))
 			if err != nil {
@@ -1475,13 +1475,13 @@ func TestHistoricalUnparsedRecoveryPreservesNewRejectionsAndClearsChangedGranula
 		}
 		known := seedC.knownEntities(context.Background())
 		u0 := &units[0]
-		oldKey := seedC.dailyDoneKey(u0, triage.Decision{Chat: u0.Ref, Tier: triage.TierOwn, Shown: allShown}, known)
+		oldKey := dailyDoneKeyWithLang(seedC.language(), u0, triage.Decision{Chat: u0.Ref, Tier: triage.TierOwn, Shown: allShown}, known)
 
 		firstHalfShown := map[int]bool{}
 		for n := 1; n <= 8; n++ {
 			firstHalfShown[n] = true
 		}
-		firstHalfKey := seedC.dailyDoneKey(u0, triage.Decision{Chat: u0.Ref, Tier: triage.TierOwn, Shown: firstHalfShown}, known)
+		firstHalfKey := dailyDoneKeyWithLang(seedC.language(), u0, triage.Decision{Chat: u0.Ref, Tier: triage.TierOwn, Shown: firstHalfShown}, known)
 
 		st.Lock()
 		relDone, err := st.AcquireDone()
@@ -1799,7 +1799,7 @@ func TestForgottenSnapshotFilterKeepsUnforgottenAndSimilarPrefix(t *testing.T) {
 		for i := range units {
 			u := &units[i]
 			dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
-			key := seedC.dailyDoneKey(u, dec, known)
+			key := dailyDoneKeyWithLang(seedC.language(), u, dec, known)
 			rawName, err := st.PutRaw(key, []byte(`{"summary":[{"text":"Cut`))
 			if err != nil {
 				relDone()

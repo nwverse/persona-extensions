@@ -286,17 +286,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 	}
 	var priorDone *forcedDayDone
-	var forcedLedger *string
+	var stageLedger *string
 	if slices.Contains(c.St.S.ForceReruns, day) {
 		var ferr error
 		priorDone, ferr = c.buildForcedDayDone(day, forgottenAtStart)
 		if ferr != nil {
 			return nil, ferr
 		}
-		forcedLedger = &priorDone.ledgerDigest
-	}
-	if m != nil && !modelDown && c.Workers > 1 {
-		m = c.prefetchWithLexiconAndPrior(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, priorDone)
+		stageLedger = &priorDone.ledgerDigest
 	}
 	if !dry {
 		if preSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
@@ -310,7 +307,26 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			c.forgetDroppedUnitsClaimsReread(day, decisions)
 		}
 	}
-	for _, d := range admitted {
+	stageLang := c.language()
+	if m != nil && !modelDown && stageLedger == nil {
+		ld := c.ledgerDigest()
+		stageLedger = &ld
+	}
+	var pw *prefetchWindow
+	closePrefetch := func() {
+		if pw != nil {
+			pw.Close()
+			pw = nil
+			m = metered
+		}
+	}
+	if m != nil && !modelDown && c.Workers > 1 {
+		pw = c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, stageLedger, priorDone, c.prefetchOpts)
+		m = pw
+		defer closePrefetch()
+	}
+	partSeq := 0
+	for ui, d := range admitted {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -336,7 +352,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		// is split further. On a forced rerun, dailyForcedPlan walks the shared split tree to replay already-answered
 		// sub-parts (including from earlier prompt versions) and send only never-answered or unparseable leaves.
 		for _, p := range dailyParts(u, d) {
-			for _, wp := range c.dailyForcedPlan(u, p.d, p.part, known, priorDone) {
+			for _, wp := range dailyForcedPlanWithLang(stageLang, u, p.d, p.part, known, priorDone) {
 				if wp.missingRaw {
 					run.Counts["digest_raw_missing"]++
 				}
@@ -345,8 +361,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				}
 				wpSkippedBefore := countDailySkipped(run.Refusals)
 				err = c.batch("daily", u, wp.d, wp.part, wp.depth, run, func(d triage.Decision, part string) error {
-					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, forcedLedger, wp.matchedKey, wp.missingRaw, wp.unparsedRaw, &cachedParts)
+					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, stageLedger, wp.matchedKey, wp.missingRaw, wp.unparsedRaw, &cachedParts)
 				})
+				if pw != nil {
+					pw.Advance(partSeq)
+				}
+				partSeq++
 				if err != nil {
 					break
 				}
@@ -367,6 +387,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				// observed while the model was unavailable).
 				c.finishUnitClaimsReread(u.Ref, u.Day, true)
 			}
+			closePrefetch()
 			// A unit the model could not read: unavailable, or an error that held after every fallback model. The day
 			// is not done either way (0.2.0-beta.33): what was read is kept, the rest waits and the day runs again from
 			// where it stopped, as when the model is away. Counting the unit as an error and finishing the day would
@@ -401,9 +422,13 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				CommitRecordingUnit(c.St.S, recTrack.unit)
 			}
 		}
+		if pw != nil {
+			pw.noteUnitProgress(ui + 1)
+		}
 		live.progress(func(p *Progress) { p.Refused = countRefusalsOnly(run.Refusals) })
 		if !dry {
 			if c.BackgroundPaused() {
+				closePrefetch()
 				live.progress(func(p *Progress) { p.Paused = true })
 				if derr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); derr != nil {
 					return nil, derr
@@ -415,6 +440,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			}
 		}
 	}
+	closePrefetch()
 	if m != nil && modelDown {
 		// The model went away before every admitted unit was read (or before the rules' open cases were triaged): the
 		// day is not done. What was read is kept; the day runs again when the model is back, from where it stopped.
@@ -448,7 +474,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	// Release digest-only sidecars (Items + Done) and the key-only forced-rerun index immediately
 	// after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation (PR-X1b).
 	priorDone = nil
-	forcedLedger = nil
+	stageLedger = nil
 	dropItems()
 	dropDone()
 	if !dry {
@@ -778,17 +804,61 @@ func (c *Curator) digestRequestWithLexicon(b *graph.Builder, u *Unit, d triage.D
 	return c.digestRequestWithLexiconAndLedger(b, u, d, owner, k, sharedLexicon, nil)
 }
 
+// digestReqSnapshot captures the state-derived inputs needed to construct one daily model request
+// purely, so the sequential pass and the bounded-window prefetch producer share one single builder.
+type digestReqSnapshot struct {
+	cfg        Config
+	lang       string
+	regTypes   []string
+	regPreds   []schema.Predicate
+	provenance *schema.Provenance
+	ledger     string
+	lexicon    string
+}
+
 func (c *Curator) digestRequestWithLexiconAndLedger(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, sharedLexicon, sharedLedger *string) (model.Request, string) {
-	cfg := c.Config()
-	lang := c.language()
+	// Reuse the mtime+size-cached digest: every part of every admitted unit used to re-read and
+	// re-unmarshal ledger-state.json here, hundreds of times per daily pass.
+	// Stage 2 passes a pre-Stage-2 digest snapshot so earlier units (or concurrent fast passes)
+	// do not invalidate prefetched request keys in the same pass.
+	var digest string
+	if sharedLedger != nil {
+		digest = *sharedLedger
+	} else {
+		digest = c.ledgerDigest()
+	}
+	// The <=1 KiB entity lexicon is injected ONLY for recording (speech-to-text) units.
+	lexicon := ""
+	if isRecordingUnit(u) {
+		if sharedLexicon != nil {
+			lexicon = *sharedLexicon
+		} else {
+			lexicon = buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+		}
+	}
+	var regTypes []string
+	var regPreds []schema.Predicate
+	if b != nil && b.Reg != nil {
+		regTypes = b.Reg.Types
+		regPreds = b.Reg.List()
+	}
+	return buildDigestRequest(digestReqSnapshot{
+		cfg:        c.Config(),
+		lang:       c.language(),
+		regTypes:   regTypes,
+		regPreds:   regPreds,
+		provenance: unitProvenance(u, c.state()),
+		ledger:     digest,
+		lexicon:    lexicon,
+	}, u, d, owner, k)
+}
+
+func buildDigestRequest(snap digestReqSnapshot, u *Unit, d triage.Decision, owner []string, k *known) (model.Request, string) {
+	lang := snap.lang
 	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: u.Meta.Name, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
-		Types: b.Reg.Types, Predicates: b.Reg.List(), Language: lang, Graph: cfg.Graph,
+		Types: snap.regTypes, Predicates: snap.regPreds, Language: lang, Graph: snap.cfg.Graph,
 		Source: unitCode(u), Origin: string(unitOrigin(u.Ref)), UserWord: norm.UserWord(lang)}
-	// E2: tell the model where this unit was spoken, through the shared
-	// internal/provenance derivation used by the history lane too.
-	// unitProvenance returns nil when no birth-context dimension is identifiable,
-	// so the optional block is omitted rather than serialized as {}.
-	in.Provenance = unitProvenance(u, c.state())
+	in.Provenance = snap.provenance
 	if in.Kind == "" {
 		in.Kind = strings.TrimSuffix(u.Entity, "s")
 	}
@@ -808,11 +878,6 @@ func (c *Curator) digestRequestWithLexiconAndLedger(b *graph.Builder, u *Unit, d
 			bodies.WriteString(l.Body + "\n")
 		}
 	}
-	// Known entities: the people who spoke or are named in the lines (a card takes what others say of someone too),
-	// the projects of this chat, the chat itself. dailyKnownPeople canonicalizes the assembled body at most once;
-	// the previous loop called norm.Contains(text, name) per member, and each call re-ran full NFKC + rune
-	// filtering over the whole body — O(members*|body|) per request, once in the prefetch build and again in the
-	// sequential pass (the 0.7.7 daily build CPU hotspot on large group chats).
 	text := bodies.String()
 	in.Known = append(in.Known, dailyKnownPeople(u.Meta.People, k, speakers, text)...)
 	for _, pid := range u.Meta.Projects {
@@ -832,28 +897,8 @@ func (c *Curator) digestRequestWithLexiconAndLedger(b *graph.Builder, u *Unit, d
 	}
 	key := hash("daily", u.Ref, u.Day, sig.String(), schema.DailyPrompt, lang)[:20]
 	userJSON := schema.Must(in)
-	// Reuse the mtime+size-cached digest: every part of every admitted unit used to re-read and
-	// re-unmarshal ledger-state.json (~486 KiB) here, hundreds of times per daily pass.
-	// On a forced rerun, sharedLedger holds the pre-Stage-2 digest snapshot so replaying earlier units
-	// does not invalidate prefetch request keys for missing leaves in the same pass.
-	var digest string
-	if sharedLedger != nil {
-		digest = *sharedLedger
-	} else {
-		digest = c.ledgerDigest()
-	}
-	// WP-1.3 filter 3: the <=1 KiB entity lexicon is injected ONLY for recording
-	// (speech-to-text) units. chats/docs/meetings/events and every other unit get
-	// zero injection and zero added tokens; the builder is deterministic and
-	// pure over the persisted state.
-	lexicon := ""
-	if isRecordingUnit(u) {
-		if sharedLexicon != nil {
-			lexicon = *sharedLexicon
-		} else {
-			lexicon = buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
-		}
-	}
+	digest := snap.ledger
+	lexicon := snap.lexicon
 	switch {
 	case digest != "" && lexicon != "":
 		userJSON = schema.Must(dailyInputWithLedgerLexicon{DailyInput: in, LedgerDigest: digest, RecordingLexicon: lexicon})
@@ -862,7 +907,7 @@ func (c *Curator) digestRequestWithLexiconAndLedger(b *graph.Builder, u *Unit, d
 	case lexicon != "":
 		userJSON = schema.Must(dailyInputWithLexicon{DailyInput: in, RecordingLexicon: lexicon})
 	}
-	return model.Request{Step: "daily", Tier: tier(cfg.DailyTier), System: prompts.Daily,
+	return model.Request{Step: "daily", Tier: tier(snap.cfg.DailyTier), System: prompts.Daily,
 		User: userJSON, MaxTokens: dailyMaxTokens, Schema: prompts.DailySchema}, key
 }
 
@@ -893,12 +938,11 @@ func dailyLineSignature(u *Unit, d triage.Decision, k *known, kind string) strin
 	return sig.String()
 }
 
-// dailyDoneKey computes only the Done key of a daily part (the hash of ref, day, line signature
-// and prompt/language), without building the request JSON, ledger digest or lexicon. prefetch uses
-// it for the early DoneHas skip; the returned key is byte-identical to digestRequest's key
-// (covered by TestDailyKeyMatchesDigestRequestKey).
-func (c *Curator) dailyDoneKey(u *Unit, d triage.Decision, k *known) string {
-	lang := c.language()
+// dailyDoneKeyWithLang computes only the Done key of a daily part (the hash of ref, day, line
+// signature and prompt/language), without building the request JSON, ledger digest or lexicon.
+// prefetch uses it for the early DoneHas skip; the returned key is byte-identical to digestRequest's
+// key (covered by TestDailyKeyMatchesDigestRequestKey).
+func dailyDoneKeyWithLang(lang string, u *Unit, d triage.Decision, k *known) string {
 	return hash("daily", u.Ref, u.Day, dailyLineSignature(u, d, k, dailyKind(u)), schema.DailyPrompt, lang)[:20]
 }
 
@@ -1029,18 +1073,17 @@ func (c *Curator) buildForcedDayDone(day string, forgotten map[string]uint64) (*
 	return fd, nil
 }
 
-// dailyForcedPlan resolves one dailyParts chunk against a forced-rerun day's key-only Done index using
-// the exact binary split tree shared with SplitOn (model.ResolveSplit). It resolves coverage under
-// schema.DailyPrompt across the whole split tree first, then resolves any still-unmatched subtrees against
-// prior prompts (newest first). When prior is nil (normal daily runs, non-forced reruns, rerun_range) it
-// returns the single chunk unchanged.
-func (c *Curator) dailyForcedPlan(u *Unit, d triage.Decision, part string, k *known, prior *forcedDayDone) []dailyWorkPart {
+// dailyForcedPlanWithLang resolves one dailyParts chunk against a forced-rerun day's key-only Done
+// index using the exact binary split tree shared with SplitOn (model.ResolveSplit). It
+// resolves coverage under schema.DailyPrompt across the whole split tree first, then resolves any
+// still-unmatched subtrees against prior prompts (newest first). When prior is nil (normal daily
+// runs, non-forced reruns, rerun_range) it returns the single chunk unchanged.
+func dailyForcedPlanWithLang(lang string, u *Unit, d triage.Decision, part string, k *known, prior *forcedDayDone) []dailyWorkPart {
 	if prior == nil || (len(prior.keys) == 0 && len(prior.missingRawKeys) == 0 && len(prior.unparsedRawKeys) == 0) {
 		return []dailyWorkPart{{d: d, part: part}}
 	}
 	lines := shownLines(d)
 	kind := dailyKind(u)
-	lang := c.language()
 	type orderedSig struct {
 		n int
 		s string
