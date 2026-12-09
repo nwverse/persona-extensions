@@ -1,6 +1,6 @@
 package main
 
-// The switches page (design §8): K1…K17, each with its value, who set it (the user, or automatically and why) and
+// The switches page: K1…K17, each with its value, who set it (the user, or automatically and why) and
 // its default. K13 has one switch per sensitive category, which only the user turns on; K2 one per fork type; K16
 // one per message source.
 

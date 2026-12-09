@@ -14,7 +14,7 @@ import (
 
 // All fixtures in this file use strictly synthetic placeholders.
 
-// v0.5 §7.2(3)(4): Deep dimensions (thinking_style, decision_style, cares_about, how_to_collaborate),
+// Verify deep dimensions (thinking_style, decision_style, cares_about, how_to_collaborate),
 // PortraitSummary marked 仅供参考, mandatory [转述 · 来自 <SpeakerName>] across Card/PersonProfile/RenderProfile/Export,
 // and script-contamination filtering during applyCard.
 func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
@@ -148,8 +148,8 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 		t.Fatalf("reported inference in PersonProfile.Basis missing [转述 · 来自 person-beta]: %+v", prof.Inferences)
 	}
 
-	// Verify ExportPersonPortraits exposes Focus contact with alias in Subjects, PortraitSummary, and [转述 · 来自 person-beta].
-	exports := c.ExportPersonPortraits("2026-11-08", 25)
+	// Verify people.ExportPersonPortraitsWithIndex exposes Focus contact with alias in Subjects, PortraitSummary, and [转述 · 来自 person-beta].
+	exports := people.ExportPersonPortraitsWithIndex(people.NewCardIndex(c.cardInput("2026-11-08")), 25, c.language())
 	var gotExp *entry.PersonPortraitExport
 	for i := range exports {
 		if exports[i].Person == pA {
@@ -171,7 +171,7 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 	}
 }
 
-// v0.5 §7.2(2): RunCards and proposePeople process only Focus Roster contacts (Top 25 + manual added),
+// Verify RunCards and proposePeople process only Focus Roster contacts (Top 25 + manual added),
 // skip explicitly excluded high-score contacts, and skip LocalOnly contacts during KB writeback.
 func TestV05CardsFocusRosterGatingAndLocalOnlySkip(t *testing.T) {
 	c := lockedCurator(t)

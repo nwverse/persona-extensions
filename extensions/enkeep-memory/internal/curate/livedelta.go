@@ -14,13 +14,13 @@ import (
 
 // MarkWrongLiveDelta durably records a mark_wrong tombstone in live-delta.jsonl WITHOUT acquiring
 // c.runMu or c.St.Lock(), making extension local exits suppress the target and its lineage immediately
-// (< 1s) even while Daily/Weekly holds runMu (v0.7 D8).
+// (< 1s) even while Daily/Weekly holds runMu.
 func (c *Curator) MarkWrongLiveDelta(ids []string, markedBy, reason string, lineages ...entry.LineageTombstone) (store.LiveDeltaEvent, error) {
 	return c.appendTombstoneLiveDelta(store.LiveDeltaMarkWrong, ids, markedBy, reason, lineages...)
 }
 
 // RestoreLiveDelta durably records a symmetric restore event in live-delta.jsonl WITHOUT acquiring
-// c.runMu or c.St.Lock(), clearing any prior mark_wrong tombstone for the same lineage (v0.7 D8).
+// c.runMu or c.St.Lock(), clearing any prior mark_wrong tombstone for the same lineage.
 func (c *Curator) RestoreLiveDelta(ids []string, by, reason string, lineages ...entry.LineageTombstone) (store.LiveDeltaEvent, error) {
 	return c.appendTombstoneLiveDelta(store.LiveDeltaRestore, ids, by, reason, lineages...)
 }

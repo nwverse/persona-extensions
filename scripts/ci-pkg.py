@@ -16,8 +16,9 @@ Base selection, in order:
 The diff compares the base tree directly with HEAD and then includes tracked and
 untracked working-tree changes.  A head that is behind origin/main therefore also
 shows the reverse differences and falls back to the full gate.  If the base cannot
-be resolved, the diff cannot be read, or any changed path is not inside the selected
-extension, the safe choice is always the complete gate.
+be resolved, the diff cannot be read, or any changed path is outside the selected
+extension and its own guide at `docs/extensions/<ext_id>.md`, the safe choice is
+always the complete gate.  No other documentation path is accepted.
 """
 import os
 import re
@@ -99,6 +100,11 @@ def _path_kind(path, ext_id):
         if len(parts) >= 2 and parts[1] == ext_id:
             return "private"
         return "another extension"
+    # An extension release also updates its own guide.  Match the complete path,
+    # so README files, nested directories, other extensions and every other docs
+    # location remain shared and fail closed to the full gate.
+    if parts == ["docs", "extensions", f"{ext_id}.md"]:
+        return "private"
     return "shared repository path"
 
 
@@ -169,15 +175,21 @@ def decide(root, ext_id, explicit_base="", environ=None):
             base=sha,
             base_label=label,
             paths=paths,
-            reason="change is not confined to extensions/" + ext_id + " (" + "; ".join(fragments) + ")",
+            reason=f"change is not confined to extensions/{ext_id} or its own guide "
+            f"docs/extensions/{ext_id}.md (" + "; ".join(fragments) + ")",
         )
 
+    guide_path = f"docs/extensions/{ext_id}.md"
+    if guide_path in paths:
+        reason = f"all changed paths are inside extensions/{ext_id} or {guide_path}"
+    else:
+        reason = f"all changed paths are inside extensions/{ext_id}"
     return Decision(
         "pkg",
         base=sha,
         base_label=label,
         paths=paths,
-        reason="all changed paths are inside extensions/" + ext_id,
+        reason=reason,
     )
 
 

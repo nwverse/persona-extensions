@@ -249,7 +249,7 @@ func TestAgentsReadFoldedIncrementally(t *testing.T) {
 		t.Errorf("S3 volumes: %+v", st.Sources["S3/agents"])
 	}
 	if a := st.Sources["S3/agents"]; !a.Available || a.Waiting != "H3" {
-		t.Errorf("folds without error counts: S3 waits for H3: %+v", a)
+		t.Errorf("folds without error counts: S3 waits for hub fold metadata: %+v", a)
 	}
 	if strings.Join(st.ActiveDays, ",") != "2026-11-03,2026-11-04" {
 		t.Errorf("active days: %v", st.ActiveDays)
@@ -408,7 +408,7 @@ func TestSegment(t *testing.T) {
 	}
 }
 
-// Cards: a private card is never read; the assistant's card goes to asks/<day>; a range without H3 is noted.
+// Cards: a private card is never read; the assistant's card goes to asks/<day>; a range without hub paging is noted.
 func TestAsksAndPrivacy(t *testing.T) {
 	h := &hub{items: sessionItems()}
 	s := With(&kb{}, h, time.UTC)
@@ -727,7 +727,7 @@ func (r *richKB) Get(_ context.Context, kind, id string) (wire.KBDetail, error) 
 	return wire.KBDetail{}, kbsrc.ErrNotFound
 }
 
-// v0.5 audit P0-1/P0-2/P2-1: countGet counts Minutes/Recap/Meta bytes for recordings/docs/meetings/events
+// Verify countGet counts Minutes/Recap/Meta bytes for recordings/docs/meetings/events
 // while excluding projects/people lookups so knownEntities alias reads never inflate S8/projects.
 func TestCountGetMinutesRecapMetaAndExcludesProjects(t *testing.T) {
 	rk := &richKB{details: map[string]wire.KBDetail{

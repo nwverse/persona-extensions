@@ -136,7 +136,7 @@ func TestValidateCorrectionQuoteLimit(t *testing.T) {
 	}
 }
 
-// TestUntombstoneRevivesValue verifies the I-5 revocation path end to end: a
+// TestUntombstoneRevivesValue verifies the tombstone revocation path end to end: a
 // tombstone drops the matching record; a later untombstone removes the key and
 // the same C2 record fills the empty core slot again.
 func TestUntombstoneRevivesValue(t *testing.T) {
@@ -168,7 +168,7 @@ func TestUntombstoneRevivesValue(t *testing.T) {
 	}
 }
 
-// TestCoordinateTombstoneKey verifies the second I-5 key: a correction carrying
+// TestCoordinateTombstoneKey verifies the second invariant key: a correction carrying
 // the exact evidence coordinate (ref, day, n) drops the record even when the
 // value fingerprint differs (e.g. the value was re-normalized differently).
 func TestCoordinateTombstoneKey(t *testing.T) {

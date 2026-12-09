@@ -16,7 +16,7 @@ const (
 	// DailyPrompt daily/22 rewords two example sentences in the prompt with neutral ones; the
 	// rules are unchanged.
 	// DailyPrompt daily/21 adds the deterministic `provenance` birth-context block to the
-	// input and the RE2-5 scope discipline (scope names only places; space names go to the
+	// input and strict scope discipline (scope names only places; space names go to the
 	// condition; S-codes never appear in output; unresolved deictics keep the words plus a
 	// fixed language-matched note; time words go to durable/horizon). Scope WRITING keeps
 	// the main behavior (empty scope -> global default); the transitional
@@ -24,8 +24,9 @@ const (
 	// answers stay readable and replayable with their own version (DailyAtLeast).
 	DailyPrompt  = "daily/22"
 	WeeklyPrompt = "weekly/2"
+	// MemoryPrompt memory/4 refreshes illustrative examples in the prompt with neutral ones; the rules are unchanged.
 	// MemoryPrompt memory/3 rewords the example pair in the profile section with neutral ones.
-	MemoryPrompt = "memory/3"
+	MemoryPrompt = "memory/4"
 	SynthPrompt  = "synth/1"
 	// RewritePrompt asks once more for wording the daily checks rejected (language, the word for the user).
 	RewritePrompt = "rewrite/1"
@@ -367,7 +368,7 @@ type Conflict struct {
 	Reason string   `json:"reason"`
 }
 
-// MemoryInput is one admitted unit for the memory pass (design chapter 6): the user's own turns with a few lines of
+// MemoryInput is one admitted unit for the memory pass: the user's own turns with a few lines of
 // context around each, judged sentence by sentence.
 type MemoryInput struct {
 	Day          string        `json:"day"`

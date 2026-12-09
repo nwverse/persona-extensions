@@ -220,7 +220,7 @@ func TestSharedMemoryApplicabilityVectorsParity(t *testing.T) {
 			// lowercasing, or collapsing whitespace.
 			singleIdx := BuildWirePlaceIndex([]entry.KBProject{{ID: n.ID, Name: n.ID}}, nil, nil, nil)
 			var audit WireApplicabilityAudit
-			res := finalizeFoldedWireWithContext("e-vec-norm", settle.WireApplicability{
+			res := finalizeAlignedWire("e-vec-norm", settle.WireApplicability{
 				Where: settle.WireWhere{
 					Mode: settle.WireModeLimited,
 					Places: []settle.WirePlace{
@@ -306,7 +306,7 @@ func TestSharedMemoryApplicabilityVectorsParity(t *testing.T) {
 			t.Run(pv.Name, func(t *testing.T) {
 				facts := sessionFacts(t, pv.Session)
 				var audit WireApplicabilityAudit
-				res := finalizeFoldedWireWithContext("e-vec-prov", settle.WireApplicability{
+				res := finalizeAlignedWire("e-vec-prov", settle.WireApplicability{
 					Where: settle.WireWhere{
 						Mode:   settle.WireModeUnstated,
 						Places: extensionInternalPlacesForVectors(pv.Places),
@@ -349,7 +349,7 @@ func TestSharedMemoryApplicabilityVectorsParity(t *testing.T) {
 					Reincluded: extensionInternalPlacesForVectors(cv.Reincluded),
 				}
 				var audit WireApplicabilityAudit
-				res := finalizeFoldedWireWithContext("e-vec-cov", settle.WireApplicability{
+				res := finalizeAlignedWire("e-vec-cov", settle.WireApplicability{
 					Where: inWhere,
 					Who:   settle.WireWho{Mode: settle.WireModeUnstated},
 					When:  settle.WireWhen{Mode: settle.WireModeUnstated},

@@ -1810,8 +1810,8 @@ export interface SettingsCheckResult {
 export type HubRole = "center" | "member" | (string & {});
 export const HUB_ROLES = ["center", "member"] as const;
 
-export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | (string & {});
-export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded"] as const;
+export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | (string & {});
+export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places"] as const;
 
 /**
  * What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer
@@ -6077,6 +6077,11 @@ export interface ConnectorThreadMessage {
   media?: ConnectorThreadMedia[];
   reply_to?: ConnectorThreadQuote;
   edited?: boolean;
+  /**
+   * The source took this message back. Text and media are usually empty; show it as recalled and do not treat it as a
+   * new reply.
+   */
+  recalled?: boolean;
   url?: string;
   /** Empty for a message; review, code (a comment on a line), check (CI). */
   kind?: string;
@@ -6190,6 +6195,11 @@ export interface ConnectorInboxThing {
   sender?: string;
   preview_media?: ConnectorThreadMedia[];
   preview?: string;
+  /**
+   * The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the
+   * short display line. Without it the hub matches against preview.
+   */
+  last_text?: string;
   /** The thread as text, for triage, drafting and the AI twin. */
   context?: string;
   at?: string;
@@ -8905,6 +8915,49 @@ export interface AssistantConversationsResult {
 }
 
 /**
+ * assistant.session_places (assistant.read): resolve a bounded batch of known bare conversation or task-session ids
+ * without listing conversations.
+ */
+export interface AssistantSessionPlacesParams {
+  /**
+   * At most 200 raw ids. Empty ids are ignored and exact duplicates collapse; one result per remaining distinct id
+   * keeps first-seen order.
+   */
+  ids: string[];
+}
+
+/**
+ * A conversation or task-session id as assistant.session_places reads it. Opaque: never parsed.
+ */
+export type AssistantSessionPlaceID = string & { readonly __brand: "AssistantSessionPlaceID" };
+/** A AssistantSessionPlaceID from its raw string. */
+export function assistantSessionPlaceID(raw: string): AssistantSessionPlaceID {
+  return raw as AssistantSessionPlaceID;
+}
+
+export interface AssistantSessionPlace {
+  /** The requested id. */
+  id: AssistantSessionPlaceID;
+  /** The public logical conversation root; equal to id for an ordinary session. */
+  logical_id: AssistantSessionPlaceID;
+  /** False for an unknown id or a deleted/ambiguous logical mapping; the coordinate fields are then omitted. */
+  found: boolean;
+  /** The logical root is the main conversation. */
+  main?: boolean;
+  /**
+   * The non-main space slug; omitted for the main conversation and direction-leader conversations, whose space is
+   * empty.
+   */
+  space?: string;
+  /** The bound knowledge-base project slug of a direction-leader conversation. */
+  project?: string;
+}
+
+export interface AssistantSessionPlacesResult {
+  items: AssistantSessionPlace[];
+}
+
+/**
  * assistant.messages (assistant.read): one conversation's words in time order, paged by seq.
  */
 export interface AssistantMessagesParams {
@@ -10868,10 +10921,11 @@ export const MEMORY_APPLICABILITY_MODES = ["limited", "any", "unstated"] as cons
 /**
  * One level of the wide-to-narrow applicability line, with the hub's authoritative coordinate: system is the product
  * or platform (the current hub is persona); space is a space slug (the same vocabulary as origin_space); project is a
- * knowledge-base project slug (not a local repository or folder name); task is a bare conversation id for an ordinary
- * or direction-leader conversation, or a bare to-do id for a dispatched task hand-off (never a source ref such as
- * chats/<id> or agents/<machine>/<session>). The main conversation projects to the system root: positive provenance
- * and reach use {kind: system, id: persona}, which is equal at the main conversation and an ancestor in every lower
+ * knowledge-base project slug (not a local repository or folder name); task is the public logical-root conversation
+ * id (assistant.conversations' id, or assistant.session_places' logical_id) for an ordinary or direction-leader
+ * conversation, or a bare to-do id for a dispatched task hand-off (never a source ref such as chats/<id> or
+ * agents/<machine>/<session>). The main conversation projects to the system root: positive provenance and reach use
+ * {kind: system, id: persona}, which is equal at the main conversation and an ancestor in every lower
  * space/project/task, so no provenance tail is attached anywhere. {kind: space, id: main} is reserved for an explicit
  * exclusion or reinstatement of the main space: it covers the main conversation but does not cover a direction-leader
  * conversation whose space is empty and whose project/task identify its direction. An excluded main space therefore
@@ -12390,6 +12444,7 @@ export const CALLS: Record<string, Call> = {
   "model_channel.changed": { from: "program", params: "ModelChannelChangedEvent", event: true },
   "assistant.conversations": { from: "program", params: "AssistantConversationsParams", result: "AssistantConversationsResult" },
   "assistant.messages": { from: "program", params: "AssistantMessagesParams", result: "AssistantMessagesResult" },
+  "assistant.session_places": { from: "program", params: "AssistantSessionPlacesParams", result: "AssistantSessionPlacesResult" },
   "assistant.memory": { from: "program", params: "AssistantMemoryParams", result: "AssistantMemoryResult" },
   "assistant.entries.list": { from: "program", params: "AssistantEntriesParams", result: "AssistantEntriesResult" },
   "assistant.memory_deliveries.list": { from: "program", params: "AssistantMemoryDeliveriesParams", result: "AssistantMemoryDeliveriesResult" },

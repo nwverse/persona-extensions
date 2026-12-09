@@ -197,7 +197,7 @@ func TestSettleRootedAsksInsteadOfSleeping(t *testing.T) {
 	}
 }
 
-// v0.5 §2.4 & §7.2 item 3: Three-clock lifecycle tests (ClockGuardrail, ClockDeclaration, ClockEphemeral).
+// Three-clock lifecycle tests (ClockGuardrail, ClockDeclaration, ClockEphemeral).
 func TestSettleThreeClocks(t *testing.T) {
 	// Build 400 sequential active calendar days starting from 2025-01-01.
 	active400 := make([]string, 400)
@@ -282,7 +282,7 @@ func TestSettleThreeClocks(t *testing.T) {
 		Count:    1,
 		Last:     active400[5],
 		Leverage: &entry.Leverage{Reach: entry.ReachOneOff},
-		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/m1/s1", Day: active400[5], SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Who: entry.WhoSelf, Role: "user", Quote: "负责推荐与效率工具方向"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/m1/s1", Day: active400[5], SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Who: entry.WhoSelf, Role: "user", Quote: "负责合成职责甲方向"}},
 	}
 	if entry.IsUnreliableOneOff(decl) {
 		t.Error("ClockDeclaration direct self-statement must NOT be filtered by IsUnreliableOneOff")

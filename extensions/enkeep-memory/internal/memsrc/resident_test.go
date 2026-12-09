@@ -277,7 +277,7 @@ func TestUnabsorbedRuleHotSlotTransition(t *testing.T) {
 		"i-new":   {ID: "i-new", Facet: entry.Interaction, Grain: entry.Abstract, Text: "给新栽的树苗浇水前先按一按土壤再定水量", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 		"i-plain": {ID: "i-plain", Facet: entry.Interaction, Grain: entry.Abstract, Text: "给新栽的树苗浇水前先按一按土壤再定水量", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
 		"i-old":   {ID: "i-old", Facet: entry.Interaction, Grain: entry.Abstract, Text: "早于 L1 检查点的旧规则不应进热槽", Status: entry.Stable, Count: 12, First: "2026-11-10", Last: "2026-11-15", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
-		"t-ops":   {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "占位任务甲统一交给门禁机处理", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
+		"t-ops":   {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "占位任务甲统一交给测试机处理", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 	}}
 	if _, ok := UnabsorbedRuleHotCandidate(st, st.Entries["i-new"], nil, "2026-11-15", now); !ok {
 		t.Fatal("new durable high-count universal interaction rule after l1LatestDay should enter hot slot")
@@ -358,7 +358,7 @@ func TestResidentTextKeepsExceptionAndPoles(t *testing.T) {
 	}
 }
 
-// v0.4.0 §1.7: 4 KB three-section standing enforces balanced section budgets, <=3 【硬】 contracts,
+// Verify 4 KB three-section standing enforces balanced section budgets, <=3 【硬】 contracts,
 // 0 ops_runbook, 0 S6 assistant_note pass-through, 0 ephemeral, 0 sensitive; ops_runbooks stay in
 // on-demand recall with rank 840-940 (modulating by OpsRunbookWeight) and enriched tool/host Subjects;
 // backfill never scans raw ev.Quote.
@@ -379,7 +379,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		},
 		"ops-fresh": {
 			ID: "ops-fresh", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "在 build-host-01 上检查 docker 状态", Count: 15, Last: "2026-11-20", Tagged: true,
+			Text: "在 host-demo 上检查 docker 状态", Count: 15, Last: "2026-11-20", Tagged: true,
 			MemoryClass: entry.ClassOpsRunbook,
 		},
 		"ops-stale": {
@@ -399,7 +399,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		"quote-not-tainted": {
 			ID: "quote-not-tainted", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
 			Text: "记录果园浇水量时直接用每周表格，不要只记一次性总数", Count: 4, Last: "2026-11-22", Tagged: false,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看我体检占位健康事项数据时要例行方案"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看占位人物甲的体检占位健康事项数据时按例行方案"}},
 		},
 	}}
 
@@ -495,7 +495,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 	}
 }
 
-// v0.4.0 §1.7 Blank new-user cold start: 0 S6 handwritten notes, 0 L1 patterns, ONLY S1/S2 T1 behavior entries ->
+// Blank new-user cold start: 0 S6 handwritten notes, 0 L1 patterns, ONLY S1/S2 T1 behavior entries ->
 // all three standing sections (Profile, Principle, Contract) must populate non-empty.
 func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{

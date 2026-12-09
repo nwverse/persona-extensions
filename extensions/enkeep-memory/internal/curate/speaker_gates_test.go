@@ -62,9 +62,9 @@ func TestReleaseRules(t *testing.T) {
 	// A group: a project name (or its alias) in the line releases; a known person alone does not; neither does
 	// chatter about nothing of the user's.
 	ingestKind(t, c, "lark-grp-x", "lark", "group", []string{
-		"10:00 Quasar Mockel: Atlas 项目群里说对账模块归 Nebula 了", // names the project's alias
-		"10:01 Quasar Mockel: 结算服务下周起切到新机房",              // a known person, nothing of the user's
-		"10:02 Nebula: 楼下咖啡店换了新菜单",                       // chatter
+		"10:00 Quasar Mockel: Orchard 项目群里说对账模块归 Nebula 了", // names the project's alias
+		"10:01 Quasar Mockel: 结算服务下周起切到新机房",                // a known person, nothing of the user's
+		"10:02 Nebula: 楼下咖啡店换了新菜单",                         // chatter
 	}, schema.DailyOutput{Facts: []schema.Item{
 		fact("对账模块归 Nebula", "role", 3, "对账模块归 Nebula 了"),
 		fact("结算服务下周起切到新机房", "status", 4, "结算服务下周起切到新机房"),
@@ -80,10 +80,10 @@ func TestReleaseRules(t *testing.T) {
 	}
 	// K7.group off: the project branch closes, the direct chat stays.
 	c.St.S.Switches[entry.K7GroupByProject] = entry.SwitchSetting{Value: "off", By: "user"}
-	ingestKind(t, c, "lark-grp-y", "lark", "group", []string{"10:00 Quasar Mockel: Atlas 二期排到十二月"}, schema.DailyOutput{
-		Facts: []schema.Item{fact("Atlas 二期排到十二月", "status", 3, "Atlas 二期排到十二月")},
+	ingestKind(t, c, "lark-grp-y", "lark", "group", []string{"10:00 Quasar Mockel: Orchard 二期排到十二月"}, schema.DailyOutput{
+		Facts: []schema.Item{fact("Orchard 二期排到十二月", "status", 3, "Orchard 二期排到十二月")},
 	})
-	if kept(c, "Atlas 二期排到十二月") {
+	if kept(c, "Orchard 二期排到十二月") {
 		t.Error("K7.group off still released a group line by project name")
 	}
 	// A practice (④) is the user's own way: never released from someone else's words, even in a direct chat.
@@ -230,14 +230,14 @@ func TestGraphSessionsTypesAndSpeakers(t *testing.T) {
 		return u, c.window(u, shown, owner)
 	}
 	k := c.knownEntities(ctx)
-	var atlas string
+	var orchard string
 	for id, name := range k.projects {
-		if name == "Atlas" {
-			atlas = id
+		if name == "Orchard" {
+			orchard = id
 		}
 	}
 	b := c.builder("2026-11-03", owner)
-	u, w := mkUnit("lark-grp-s", []string{atlas}, "10:00 Quasar Mockel: 结算服务依赖这个群里说的 Billing 系统")
+	u, w := mkUnit("lark-grp-s", []string{orchard}, "10:00 Quasar Mockel: 结算服务依赖这个群里说的 Billing 系统")
 	c.ingestGraph(b, w, u, schema.DailyOutput{Assertions: []schema.Assertion{
 		{S: "chats/lark-grp-s", P: "depends_on", O: "Billing", Evidence: []schema.Evidence{{N: 3, Quote: "依赖这个群里说的 Billing 系统"}}, Confidence: "high"},
 	}}, k, &store.Done{Key: "k-s"}, run)
@@ -309,10 +309,10 @@ func hasType(ts []entry.TypeDef, name string) bool {
 func TestWorldWriteBackSingleSource(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	k := c.knownEntities(context.Background())
-	var atlas string
+	var orchard string
 	for id, name := range k.projects {
-		if name == "Atlas" {
-			atlas = id
+		if name == "Orchard" {
+			orchard = id
 		}
 	}
 	day := "2026-11-03"
@@ -320,13 +320,13 @@ func TestWorldWriteBackSingleSource(t *testing.T) {
 		return entry.Evidence{Source: entry.SrcChat, Ref: ref, Day: day, N: 3, Quote: q}
 	}
 	put := func(text string, evs ...entry.Evidence) *entry.Entry {
-		e := &entry.Entry{Facet: entry.World, Grain: entry.Action, Text: text, Subject: "project:" + atlas, Evidence: evs}
+		e := &entry.Entry{Facet: entry.World, Grain: entry.Action, Text: text, Subject: "project:" + orchard, Evidence: evs}
 		id := c.Observe(e, "")
 		return c.St.S.Entries[id]
 	}
-	one := put("Atlas 对账模块由 Nebula 负责", ev("chats/a", "对账模块由 Nebula 负责"))
-	two := put("Atlas 二期 12 月上线", ev("chats/a", "二期 12 月上线"), ev("chats/b", "Atlas 二期十二月上线"))
-	bare := put("Atlas 有个新需求", entry.Evidence{Source: entry.SrcChat, Ref: "chats/a", Day: day})
+	one := put("Orchard 对账模块由 Nebula 负责", ev("chats/a", "对账模块由 Nebula 负责"))
+	two := put("Orchard 二期 12 月上线", ev("chats/a", "二期 12 月上线"), ev("chats/b", "Orchard 二期十二月上线"))
+	bare := put("Orchard 有个新需求", entry.Evidence{Source: entry.SrcChat, Ref: "chats/a", Day: day})
 	run := &store.Run{Counts: map[string]int{}}
 	c.proposeWorld(context.Background(), []string{"2026-11-02", day, "2026-11-08"}, run)
 	if !one.SingleSource || two.SingleSource {

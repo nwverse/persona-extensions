@@ -32,3 +32,30 @@ func TestMeetingAudioFrameRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch: %+v", out)
 	}
 }
+
+func TestMeetingAudioProtocol2FrameRoundTrip(t *testing.T) {
+	in := MeetingAudioFrame{
+		Type:             MAFSpeakingEnd,
+		Protocol:         MeetingAudioProtocolV2,
+		MaxProtocol:      MeetingAudioProtocolV2,
+		UplinkSampleRate: 24000,
+		UplinkFrameMs:    20,
+		UtteranceID:      MeetingAudioUtteranceID("utt-42"),
+		Reason:           MAClearBargeIn,
+		Aborted:          true,
+		DurationMs:       640,
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var out MeetingAudioFrame
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if out.Type != MAFSpeakingEnd || out.Protocol != MeetingAudioProtocolV2 || out.MaxProtocol != MeetingAudioProtocolV2 ||
+		out.UplinkSampleRate != 24000 || out.UplinkFrameMs != 20 || out.UtteranceID != "utt-42" ||
+		out.Reason != MAClearBargeIn || !out.Aborted || out.DurationMs != 640 {
+		t.Fatalf("v2 round-trip mismatch: %+v", out)
+	}
+}

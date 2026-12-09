@@ -1,6 +1,6 @@
 package main
 
-// v0.5 four-phase dry-runnable, idempotent, byte-exact rollback migration (design §8):
+// v0.5 four-phase dry-runnable, idempotent, byte-exact rollback migration:
 //
 //	enkeep-memory migrate-v05 -state <dir> [-seed <seed.json>] [-dry] [-apply] [-rollback <backup-ts>] [-skip-llm]
 //
@@ -671,7 +671,7 @@ func RunMigrateV05Phase1(st *store.State, today string, focusLimit int) MigrateV
 		}
 	}
 
-	// 5. Expire legacy stale person_fact proposals (retired by v0.5 §5.2).
+	// 5. Expire legacy stale person_fact proposals (retired in v0.5).
 	for _, p := range st.Proposals {
 		if p == nil || p.Kind != "person_fact" {
 			continue
@@ -916,7 +916,7 @@ func runMigrateV05Phase3(
 	}
 
 	// 3.3 Compute Focus people dual-channel summaries.
-	pp := exportPersonPortraitsFromState(st, today, focusLimit, opts.Lang, true)
+	pp := exportPersonPortraitsFromStateWithClaims(st, today, focusLimit, opts.Lang, true, sharedClaimsInput{}, nil)
 	rep.FocusExported = len(pp)
 	for i, p := range pp {
 		if i >= 10 {

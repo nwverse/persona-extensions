@@ -8,13 +8,13 @@ import (
 	"time"
 )
 
-// H2 discovery layer (design doc "KB history -> enkeep-memory", §5.2): the read-only KB
+// History discovery layer: the read-only KB
 // abstraction, the nightly 1/7 rotation bucket and the cross-chat read budget. The concrete
 // adapter over internal/kbsrc lives in kb_adapter.go; tests use an in-memory fake. This
 // package never calls a model and never touches state.json.
 
 // ErrKBChatNotFound is returned by a KBReader when a chat or its metadata does not exist.
-// The package already has a generic ErrNotFound from the H1 digest-key log; the KB boundary
+// The package already has a generic ErrNotFound from the sidecar digest-key log; the KB boundary
 // keeps its own named sentinel so call sites read clearly.
 var ErrKBChatNotFound = errors.New("history: kb chat not found")
 
@@ -23,7 +23,7 @@ var ErrDayNotFound = errors.New("history: kb day not found")
 
 const (
 	// DefaultMaxKBGetsPerRun bounds the number of kb.get meta reads in one discovery round
-	// (design §5.2: at most 400 kb.get per night; one logical kb.list pass is always enough
+	// (at most 400 kb.get calls per night; one logical kb.list pass is always enough
 	// because the adapter pages internally).
 	DefaultMaxKBGetsPerRun = 400
 
@@ -54,7 +54,7 @@ type KBMeta struct {
 
 // KBMessage is one message row returned by kb.day. Text is the normalized row text the
 // curator later parses (speaker prefix included), so fingerprints stay aligned with the
-// content the H3 executor will consume.
+// content the history executor will consume.
 type KBMessage struct {
 	N    int
 	Text string
@@ -165,7 +165,7 @@ func SameInstant(t time.Time, stamped string) bool {
 }
 
 // RunBudget accumulates the read budget of one discovery round across all chats. A zero
-// Max* value means unlimited (the H0 config preserves 0 as "unlimited" through Normalize).
+// Max* value means unlimited (HistoryLaneConfig preserves 0 as "unlimited" through Normalize).
 // The counters count KB day reads actually processed: each read costs one kb.day RPC and the
 // canonical text bytes fingerprinted.
 type RunBudget struct {

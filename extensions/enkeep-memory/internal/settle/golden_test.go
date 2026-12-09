@@ -69,9 +69,7 @@ func decisionIDSet(d Decision) map[string]bool {
 }
 
 // TestGoldenTable runs every declarative synthetic golden case in
-// testdata/golden/cases.json. The case IDs name the locked W1 fixtures
-// G1, G2, G3 (two branches G3a/G3b), G4, G6, G7 (G7a/G7b), G9, G10, G11,
-// G12 (G12a/G12b) and G13.
+// testdata/golden/cases.json (case-01 through case-14).
 func TestGoldenTable(t *testing.T) {
 	cases := loadGoldenCases(t)
 	seen := map[string]bool{}
@@ -120,8 +118,8 @@ func TestGoldenTable(t *testing.T) {
 		})
 	}
 
-	// Coverage manifest: every declarative G id the task requires in the JSON
-	// fixture set must be present. G5/G8/G14/G15/G17/G18 have dedicated tests.
+	// Coverage manifest: every declarative case in the JSON fixture set must be present.
+	// Core tombstone, anchor, as-of/lifecycle, ASR, weak-evidence, and replay properties have dedicated tests.
 	required := []string{"case-01", "case-02", "case-03", "case-04", "case-05", "case-06", "case-07", "case-08", "case-09", "case-10", "case-11", "case-12", "case-13", "case-14"}
 	for _, id := range required {
 		if !seen[id] {
@@ -130,13 +128,13 @@ func TestGoldenTable(t *testing.T) {
 	}
 }
 
-// TestGolden_G5_CorrectionTombstoneNoResurrection covers G5 end to end with the
+// TestGolden_CorrectionTombstoneNoResurrection verifies correction tombstones end to end with the
 // synthetic event file testdata/correction_events.jsonl: a face-to-face C1
 // correction flips the slot, closes the old interval and writes the value
 // tombstone; replaying the old answer under a different surface wording but the
 // same canonical value is dropped at the entry and never resurrects the old
 // value.
-func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
+func TestGolden_CorrectionTombstoneNoResurrection(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "correction_events.jsonl"))
 	if err != nil {
 		t.Fatalf("read g5 fixture: %v", err)
@@ -211,10 +209,10 @@ func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
 	}
 }
 
-// TestGolden_G8_BirthYearAnchorAge covers G8: the birth year anchor stays the
+// TestGolden_BirthYearAnchorAge verifies that the birth year anchor stays the
 // single stored record across year boundaries while the generic age derivation
 // changes; no per-year records are created.
-func TestGolden_G8_BirthYearAnchorAge(t *testing.T) {
+func TestGolden_BirthYearAnchorAge(t *testing.T) {
 	spec, ok := CoreSlot("bio.birth_year")
 	if !ok {
 		t.Fatal("bio.birth_year missing from core table")
@@ -253,18 +251,18 @@ func TestGolden_G8_BirthYearAnchorAge(t *testing.T) {
 	}
 }
 
-// TestGolden_G15_RecordingCorrectionStaysASR covers G15 / invariant I-9: a
+// TestGolden_RecordingCorrectionStaysASR verifies the ASR speech floor: a
 // recording row carrying correction authority and "not A, but B" wording is
 // still derived as C3 asr and can never become C1; at settlement it cannot flip
 // an established typed current.
-func TestGolden_G15_RecordingCorrectionStaysASR(t *testing.T) {
+func TestGolden_RecordingCorrectionStaysASR(t *testing.T) {
 	recEv := entry.Evidence{
 		Source: entry.SrcRecording, Ref: "recordings/synth-case-17-rec", Day: "2026-12-05", N: 3,
 		Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection,
 		Quote: "synthetic transcript correction statement",
 	}
 	if got := ChannelOf(recEv, entry.UnitMeta{}); got != entry.ChannelASR {
-		t.Fatalf("case-17 ChannelOf = %q, want asr (I-9 speech floor)", got)
+		t.Fatalf("case-17 ChannelOf = %q, want asr (speech floor)", got)
 	}
 	// The settle wrapper must agree with the entry implementation.
 	if got := ChannelOf(recEv, entry.UnitMeta{Kind: "recordings"}); got != entry.ChannelASR {
@@ -288,12 +286,12 @@ func TestGolden_G15_RecordingCorrectionStaysASR(t *testing.T) {
 	}
 }
 
-// TestGolden_G17_PropertySingleWeakEvidence covers the G17 property: for every
+// TestGolden_PropertySingleWeakEvidence verifies that for every
 // one of the 15 locked core slots, any single C3 or C4 evidence row (eight
 // synthetic shapes) must not change the established confirmed current value.
 // For single slots the Current set stays exactly the seed; for the two multi
 // slots the seed stays confirmed and the weak challenger is never confirmed.
-func TestGolden_G17_PropertySingleWeakEvidence(t *testing.T) {
+func TestGolden_PropertySingleWeakEvidence(t *testing.T) {
 	variants := []struct {
 		name  string
 		value string
@@ -351,12 +349,12 @@ func TestGolden_G17_PropertySingleWeakEvidence(t *testing.T) {
 	}
 }
 
-// TestGolden_G18_IdempotentReplayZeroModel covers G18: repeated settlement of
+// TestGolden_IdempotentReplayZeroModel verifies that repeated settlement of
 // the frozen replay corpus is byte-identical, a JSON round-trip of the input
 // reproduces the decision, and replaying the same stored answers under a rule
 // table change stays deterministic with no model call (the package imports no
 // model/clock/IO core dependency; see TestPackagePurity).
-func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
+func TestGolden_IdempotentReplayZeroModel(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "replay_window.json"))
 	if err != nil {
 		t.Fatalf("read g18 fixture: %v", err)
@@ -389,7 +387,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	}
 
 	// Rule-table change that does not touch adjudication (self-card projection
-	// flag is a W2 projection concern): settlement output stays byte-identical.
+	// flag is a self-card surface concern): settlement output stays byte-identical.
 	inRuleProjection := in
 	inRuleProjection.Spec = SlotSpec{Slot: in.Slot, Cardinality: CardinalitySingle, Stability: StabilityVolatile, ProjectToSelfCard: false}
 	if b := mustMarshalDecision(t, Settle(inRuleProjection)); !bytes.Equal(b, b1) {
@@ -411,11 +409,11 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	}
 }
 
-// TestPackagePurity statically guards the WP-1.2 hard constraint: every
-// non-test Go file in the settle package imports only the standard library and
-// internal/entry — no os/net/time/exec and no model/curate packages. The codec
-// is allowed io/bufio/encoding-json. This is the machine-checked half of the
-// "zero I/O core, zero clock, zero model" promise (G18).
+// TestPackagePurity statically enforces the settle package's purity constraint:
+// every non-test Go file in the settle package imports only the standard library
+// and internal/entry — no os/net/time/exec and no model/curate packages. The
+// codec is allowed io/bufio/encoding-json. This is the machine-checked half of
+// the "zero I/O core, zero clock, zero model" guarantee.
 func TestPackagePurity(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {

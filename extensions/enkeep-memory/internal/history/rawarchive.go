@@ -19,7 +19,7 @@ import (
 
 // RawEntry is one historical raw model answer packed into a monthly archive. The Text is
 // the model response body (the same content the flat raw/<key> files hold for live days);
-// metadata lets H3/H4 replay or audit without touching the KB.
+// metadata lets the history executor replay or audit without touching the KB.
 type RawEntry struct {
 	Key  string `json:"key"`
 	Chat string `json:"chat,omitempty"`

@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Default H3 lane rate limits (locked master plan §3.4 / task contract):
+// Default history lane rate limits:
 // at most 2 concurrent model requests and at most 8 model requests per minute.
 // These are the lane's conservative DEFAULTS (curate.DefaultHistoryLane); the
 // configuration hard caps for the lane's own private limiter/gate are widened to

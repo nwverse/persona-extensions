@@ -170,7 +170,7 @@ func TestRecordingMinutesAttendeesSelfMarkersAndAuthority(t *testing.T) {
 			"决议：灰度发布推迟到下周三 (who: ua)",
 			"行动项：补充回滚手册 (who: person-b)",
 			"行动项：核对压测指标 (who: person-d)",
-			"决议：整体方案待下周复审",
+			"决议：整体方案待下周核对",
 		),
 	}
 	r := Resolve(u, owner)
@@ -226,7 +226,7 @@ func TestWeakOwner(t *testing.T) {
 	}
 }
 
-// Group chats: words in a quote block, a reply lead or a referenced message are not the sender's (design v2 §4.2).
+// Group chats: words in a quote block, a reply lead or a referenced message are not the sender's.
 func TestGroupOwnText(t *testing.T) {
 	body := "这个先别合\n- - - - - - - -\n「占位同事：今天就合进去吧」"
 	if own := GroupOwnText(body); own != "这个先别合" {

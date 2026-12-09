@@ -12,6 +12,10 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
+func finalizeAlignedWire(id string, w settle.WireApplicability, backing []*entry.Entry, exclDropUserGrade bool, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
+	return finalizeFoldedWireWithContext(id, settle.ClaimsReading{}, nil, w, backing, exclDropUserGrade, opts, audit)
+}
+
 func TestAlignWireWhereDeterministicFourKindsAndCoarsening(t *testing.T) {
 	now := "2026-08-15"
 	idx := BuildWirePlaceIndex(
@@ -39,7 +43,7 @@ func TestAlignWireWhereDeterministicFourKindsAndCoarsening(t *testing.T) {
 	// explicit {space:main}, and exact ID casing without trimming or lowercasing).
 	t.Run("system_and_space", func(t *testing.T) {
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-sys-space", settle.WireApplicability{
+		res := finalizeAlignedWire("e-sys-space", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:     settle.WireModeUnstated,
 				Places:   []settle.WirePlace{{Kind: settle.WirePlaceSystem, ID: "persona"}},
@@ -69,7 +73,7 @@ func TestAlignWireWhereDeterministicFourKindsAndCoarsening(t *testing.T) {
 		t.Run("raw_129_runes_with_outer_spaces_rejected_before_trim", func(t *testing.T) {
 			raw129 := "  " + strings.Repeat("a", 125) + "  " // 129 raw runes; would be 125 if trimmed
 			var audit WireApplicabilityAudit
-			res := finalizeFoldedWireWithContext("e-raw129", settle.WireApplicability{
+			res := finalizeAlignedWire("e-raw129", settle.WireApplicability{
 				Where: settle.WireWhere{
 					Mode:   settle.WireModeLimited,
 					Places: []settle.WirePlace{{Kind: settle.WirePlaceSpace, ID: raw129}},
@@ -88,7 +92,7 @@ func TestAlignWireWhereDeterministicFourKindsAndCoarsening(t *testing.T) {
 		t.Run("user_excluded_whitespace_only_and_control_char_no_send", func(t *testing.T) {
 			for _, badID := range []string{"   ", "  bad\nid  "} {
 				var audit WireApplicabilityAudit
-				res := finalizeFoldedWireWithContext("e-bad-user-excl", settle.WireApplicability{
+				res := finalizeAlignedWire("e-bad-user-excl", settle.WireApplicability{
 					Where: settle.WireWhere{
 						Mode:     settle.WireModeUnstated,
 						Excluded: []settle.WirePlace{{Kind: settle.WirePlaceSpace, ID: badID}},
@@ -108,7 +112,7 @@ func TestAlignWireWhereDeterministicFourKindsAndCoarsening(t *testing.T) {
 		t.Run("reading_excluded_whitespace_only_widens", func(t *testing.T) {
 			badRead := settle.WirePlace{Kind: settle.WirePlaceSpace, ID: "   "}
 			var audit WireApplicabilityAudit
-			res := finalizeFoldedWireWithContext("e-ws-read-excl", settle.WireApplicability{
+			res := finalizeAlignedWire("e-ws-read-excl", settle.WireApplicability{
 				Where: settle.WireWhere{
 					Mode:     settle.WireModeUnstated,
 					Excluded: []settle.WirePlace{badRead},
@@ -205,7 +209,7 @@ func TestAlignWireWhereDeterministicFourKindsAndCoarsening(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				var audit WireApplicabilityAudit
-				res := finalizeFoldedWireWithContext("e-task-"+tc.name, settle.WireApplicability{
+				res := finalizeAlignedWire("e-task-"+tc.name, settle.WireApplicability{
 					Where: settle.WireWhere{
 						Mode:   settle.WireModeLimited,
 						Places: []settle.WirePlace{{Kind: settle.WirePlaceTask, ID: tc.rawTaskID}},
@@ -365,7 +369,7 @@ func TestAlignWireWhereDeterministicFourKindsAndCoarsening(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				var audit WireApplicabilityAudit
-				res := finalizeFoldedWireWithContext("e-proj-"+tc.name, settle.WireApplicability{
+				res := finalizeAlignedWire("e-proj-"+tc.name, settle.WireApplicability{
 					Where: settle.WireWhere{
 						Mode:   settle.WireModeLimited,
 						Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: tc.rawProjectID}},
@@ -407,7 +411,7 @@ func TestResolveWireWhereIssueGradeSeparationAllSixUnalignedCases(t *testing.T) 
 	t.Run("limited_unaligned_with_reading_only_exclusion_widens_and_emits", func(t *testing.T) {
 		var audit WireApplicabilityAudit
 		excl := settle.WirePlace{Kind: settle.WirePlaceSpace, ID: "botanical"}
-		res := finalizeFoldedWireWithContext("e-lim-reading-excl", settle.WireApplicability{
+		res := finalizeAlignedWire("e-lim-reading-excl", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:     settle.WireModeLimited,
 				Places:   []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "unmapped-shed"}},
@@ -428,7 +432,7 @@ func TestResolveWireWhereIssueGradeSeparationAllSixUnalignedCases(t *testing.T) 
 	// 1b. limited positive place unaligned + USER-GRADE exclusion -> whole-entry NoSend (never breaks user-said).
 	t.Run("limited_unaligned_with_user_exclusion_omits_whole_entry", func(t *testing.T) {
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-lim-user-excl", settle.WireApplicability{
+		res := finalizeAlignedWire("e-lim-user-excl", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:     settle.WireModeLimited,
 				Places:   []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "unmapped-shed"}},
@@ -449,7 +453,7 @@ func TestResolveWireWhereIssueGradeSeparationAllSixUnalignedCases(t *testing.T) 
 	// 2. unstated provenance places unaligned -> preserved as-is, NOT degraded, NOT error.
 	t.Run("unstated_provenance_unaligned_retained_without_degrade", func(t *testing.T) {
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-prov-unaligned", settle.WireApplicability{
+		res := finalizeAlignedWire("e-prov-unaligned", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:   settle.WireModeUnstated,
 				Places: []settle.WirePlace{{Kind: settle.WirePlaceTask, ID: "asks/2026-08-10"}},
@@ -468,7 +472,7 @@ func TestResolveWireWhereIssueGradeSeparationAllSixUnalignedCases(t *testing.T) 
 	// 3. Excluded USER-GRADE unaligned -> whole-entry NoSend (unaligned_user_exclusion, ID only).
 	t.Run("excluded_user_grade_unaligned_omits_whole_entry", func(t *testing.T) {
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-excl-user-unaligned", settle.WireApplicability{
+		res := finalizeAlignedWire("e-excl-user-unaligned", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:     settle.WireModeAny,
 				Excluded: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "unmapped-barn"}},
@@ -488,7 +492,7 @@ func TestResolveWireWhereIssueGradeSeparationAllSixUnalignedCases(t *testing.T) 
 		var audit WireApplicabilityAudit
 		badReadExcl := settle.WirePlace{Kind: settle.WirePlaceProject, ID: "unmapped-barn"}
 		orphanReinc := settle.WirePlace{Kind: settle.WirePlaceTask, ID: "todos/todo-01"}
-		res := finalizeFoldedWireWithContext("e-excl-read-unaligned", settle.WireApplicability{
+		res := finalizeAlignedWire("e-excl-read-unaligned", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:       settle.WireModeLimited,
 				Places:     []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "orchard-alpha"}},
@@ -518,7 +522,7 @@ func TestResolveWireWhereIssueGradeSeparationAllSixUnalignedCases(t *testing.T) 
 		var audit WireApplicabilityAudit
 		parentExcl := settle.WirePlace{Kind: settle.WirePlaceSpace, ID: "botanical"}
 		badUserReinc := settle.WirePlace{Kind: settle.WirePlaceProject, ID: "unmapped-greenhouse"}
-		res := finalizeFoldedWireWithContext("e-reinc-user-unaligned", settle.WireApplicability{
+		res := finalizeAlignedWire("e-reinc-user-unaligned", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:       settle.WireModeAny,
 				Excluded:   []settle.WirePlace{parentExcl},
@@ -540,7 +544,7 @@ func TestResolveWireWhereIssueGradeSeparationAllSixUnalignedCases(t *testing.T) 
 		var audit WireApplicabilityAudit
 		parentRead := settle.WirePlace{Kind: settle.WirePlaceSpace, ID: "botanical"}
 		badReadReinc := settle.WirePlace{Kind: settle.WirePlaceProject, ID: "unmapped-greenhouse"}
-		res := finalizeFoldedWireWithContext("e-reinc-read-read-parent", settle.WireApplicability{
+		res := finalizeAlignedWire("e-reinc-read-read-parent", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:       settle.WireModeAny,
 				Excluded:   []settle.WirePlace{parentRead},
@@ -565,7 +569,7 @@ func TestResolveWireWhereIssueGradeSeparationAllSixUnalignedCases(t *testing.T) 
 		var audit WireApplicabilityAudit
 		parentUser := settle.WirePlace{Kind: settle.WirePlaceSpace, ID: "botanical"}
 		badReadReinc := settle.WirePlace{Kind: settle.WirePlaceProject, ID: "unmapped-greenhouse"}
-		res := finalizeFoldedWireWithContext("e-reinc-read-user-parent", settle.WireApplicability{
+		res := finalizeAlignedWire("e-reinc-read-user-parent", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:       settle.WireModeAny,
 				Excluded:   []settle.WirePlace{parentUser},
@@ -601,7 +605,7 @@ func TestResolveWireWhereIssueManyToOneAndFourCrossSetCollisions(t *testing.T) {
 		nRead := settle.WirePlace{Kind: settle.WirePlaceProject, ID: "orchard-wt"}
 		rRead := settle.WirePlace{Kind: settle.WirePlaceProject, ID: "orchard-alpha"}
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-merge-inherit", settle.WireApplicability{
+		res := finalizeAlignedWire("e-merge-inherit", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:       settle.WireModeAny,
 				Excluded:   []settle.WirePlace{nRead, nUser},
@@ -629,7 +633,7 @@ func TestResolveWireWhereIssueManyToOneAndFourCrossSetCollisions(t *testing.T) {
 
 	t.Run("collision_user_x_user_omits_whole_entry", func(t *testing.T) {
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-col-uu", settle.WireApplicability{
+		res := finalizeAlignedWire("e-col-uu", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:       settle.WireModeAny,
 				Excluded:   []settle.WirePlace{xNode},
@@ -647,7 +651,7 @@ func TestResolveWireWhereIssueManyToOneAndFourCrossSetCollisions(t *testing.T) {
 
 	t.Run("collision_user_x_reading_keeps_user_exclusion", func(t *testing.T) {
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-col-ur", settle.WireApplicability{
+		res := finalizeAlignedWire("e-col-ur", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:       settle.WireModeAny,
 				Excluded:   []settle.WirePlace{xNode},
@@ -668,7 +672,7 @@ func TestResolveWireWhereIssueManyToOneAndFourCrossSetCollisions(t *testing.T) {
 
 	t.Run("collision_reading_x_user_drops_reading_exclusion_and_orphan_r", func(t *testing.T) {
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-col-ru", settle.WireApplicability{
+		res := finalizeAlignedWire("e-col-ru", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:       settle.WireModeAny,
 				Excluded:   []settle.WirePlace{xNode},
@@ -689,7 +693,7 @@ func TestResolveWireWhereIssueManyToOneAndFourCrossSetCollisions(t *testing.T) {
 
 	t.Run("collision_reading_x_reading_drops_both", func(t *testing.T) {
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-col-rr", settle.WireApplicability{
+		res := finalizeAlignedWire("e-col-rr", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:       settle.WireModeAny,
 				Excluded:   []settle.WirePlace{xNode},
@@ -727,7 +731,7 @@ func TestResolveWireWhereIssuePreCheckAndDroppedExclusionsByGrade(t *testing.T) 
 		badRead := settle.WirePlace{Kind: settle.WirePlaceProject, ID: "bad\x07ctrl"}
 		goodUser := settle.WirePlace{Kind: settle.WirePlaceSpace, ID: "botanical"}
 		var auditRead WireApplicabilityAudit
-		resRead := finalizeFoldedWireWithContext("e-pre-read", settle.WireApplicability{
+		resRead := finalizeAlignedWire("e-pre-read", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:     settle.WireModeAny,
 				Excluded: []settle.WirePlace{badRead, goodUser},
@@ -745,7 +749,7 @@ func TestResolveWireWhereIssuePreCheckAndDroppedExclusionsByGrade(t *testing.T) 
 		}
 
 		var auditUser WireApplicabilityAudit
-		resUser := finalizeFoldedWireWithContext("e-pre-user", settle.WireApplicability{
+		resUser := finalizeAlignedWire("e-pre-user", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:     settle.WireModeAny,
 				Excluded: []settle.WirePlace{badRead, goodUser},
@@ -762,7 +766,7 @@ func TestResolveWireWhereIssuePreCheckAndDroppedExclusionsByGrade(t *testing.T) 
 	t.Run("system_mismatch_with_reading_only_exclusion_degrades_and_emits", func(t *testing.T) {
 		exclRead := settle.WirePlace{Kind: settle.WirePlaceSpace, ID: "botanical"}
 		var audit WireApplicabilityAudit
-		res := finalizeFoldedWireWithContext("e-sys-read-excl", settle.WireApplicability{
+		res := finalizeAlignedWire("e-sys-read-excl", settle.WireApplicability{
 			Where: settle.WireWhere{
 				Mode:     settle.WireModeAny,
 				Excluded: []settle.WirePlace{exclRead},
@@ -1009,7 +1013,7 @@ func TestAlignWireWhereEmptyIndexRejectsOfflineTruncatedConvID(t *testing.T) {
 		t.Run(idxCase.name, func(t *testing.T) {
 			t.Run("user_grade_exclusion_no_send", func(t *testing.T) {
 				var audit WireApplicabilityAudit
-				res := finalizeFoldedWireWithContext("e-trunc-user", settle.WireApplicability{
+				res := finalizeAlignedWire("e-trunc-user", settle.WireApplicability{
 					Where: settle.WireWhere{
 						Mode:     settle.WireModeUnstated,
 						Excluded: []settle.WirePlace{truncPlace},
@@ -1033,7 +1037,7 @@ func TestAlignWireWhereEmptyIndexRejectsOfflineTruncatedConvID(t *testing.T) {
 
 			t.Run("reading_grade_exclusion_dropped_and_emitted", func(t *testing.T) {
 				var audit WireApplicabilityAudit
-				res := finalizeFoldedWireWithContext("e-trunc-reading", settle.WireApplicability{
+				res := finalizeAlignedWire("e-trunc-reading", settle.WireApplicability{
 					Where: settle.WireWhere{
 						Mode:     settle.WireModeUnstated,
 						Excluded: []settle.WirePlace{truncPlace},
@@ -1052,7 +1056,7 @@ func TestAlignWireWhereEmptyIndexRejectsOfflineTruncatedConvID(t *testing.T) {
 
 			t.Run("limited_positive_degrades_to_unstated", func(t *testing.T) {
 				var audit WireApplicabilityAudit
-				res := finalizeFoldedWireWithContext("e-trunc-pos", settle.WireApplicability{
+				res := finalizeAlignedWire("e-trunc-pos", settle.WireApplicability{
 					Where: settle.WireWhere{
 						Mode:   settle.WireModeLimited,
 						Places: []settle.WirePlace{truncPlace},

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Lifecycle flags and deterministic decay windows (v0.4.0 §1.3).
+// Lifecycle flags and deterministic decay windows.
 const (
 	FlagEphemeral  = "ephemeral"
 	FlagOpsRunbook = "ops_runbook"
@@ -19,8 +19,8 @@ const (
 	OpsRunbookDormantDays = 60 // ops_runbook entries auto-transition to dormant after 60 days
 )
 
-// SkeletonPredicates are the structural relation predicates retained as the entity recall skeleton
-// (design §2.2, l0-leverage §13): ownership, assignment, dependencies, team membership, collaboration, role,
+// SkeletonPredicates are the structural relation predicates retained as the entity recall skeleton:
+// ownership, assignment, dependencies, team membership, collaboration, role,
 // and reporting structure.
 var SkeletonPredicates = map[string]bool{
 	"assigned":          true,
@@ -96,9 +96,9 @@ var (
 	genericNamelessSubjectRe = regexp.MustCompile(`^(?:对方|该同事|某同事|该候选人|候选人|某人|猎头|面试官)\s*(?:回复|表示|说|发来|提到|确认|询问|沟通过|反馈|答应|希望|计划)`)
 )
 
-// IsEphemeral reports whether e is a short-lived status/progress/schedule/PR/TODO entry (D2 in v0.4.0 §1.3)
+// IsEphemeral reports whether e is a short-lived status/progress/schedule/PR/TODO entry
 // that must exit active recall after 14 days and transition to dormant after 30 days.
-// ClockGuardrail and GuardrailExempt entries are never flagged ephemeral by content heuristics (v0.5 §2.4).
+// ClockGuardrail and GuardrailExempt entries are never flagged ephemeral by content heuristics.
 func IsEphemeral(e *Entry) bool {
 	if e == nil {
 		return false
@@ -154,7 +154,7 @@ func IsGenericPersonName(name string) bool {
 }
 
 // IsGenericPeopleNoise reports whether a People entry is generic HR/recruiting chitchat or lacks a concrete
-// named person (v0.4.0 §1.3 D1). Pinned entries, user-edited entries, and structured commitments are preserved.
+// named person. Pinned entries, user-edited entries, and structured commitments are preserved.
 func IsGenericPeopleNoise(e *Entry, contactName string) bool {
 	if e == nil || e.Facet != People || e.Pinned || e.User != nil || e.Commitment != nil {
 		return false
@@ -187,7 +187,7 @@ func IsGenericPeopleNoise(e *Entry, contactName string) bool {
 }
 
 // IsOpsRunbookEntry reports whether e is an environment/operational procedure subject to the 45d demote / 60d dormant
-// lifecycle (v0.4.0 §1.3 C, v0.6 §3.3). Honors MemoryClassV06 first (so workflow_policy with legacy MemoryClass=ops_runbook
+// lifecycle. Honors MemoryClassV06 first (so workflow_policy with legacy MemoryClass=ops_runbook
 // is not treated as an env_procedure in v0.6) and removes the blanket Tools-facet ban.
 func IsOpsRunbookEntry(e *Entry) bool {
 	if e == nil {
@@ -233,7 +233,7 @@ func entryLastDay(e *Entry) string {
 }
 
 // NeverDormant reports whether e is governed by Clock A (ClockGuardrail) and must never auto-transition to
-// Dormant from quiet days alone (v0.5 §2.4).
+// Dormant from quiet days alone.
 func NeverDormant(e *Entry) bool {
 	return ClockOf(e).NeverTimeDormant()
 }

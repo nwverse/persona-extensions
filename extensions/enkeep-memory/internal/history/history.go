@@ -1,13 +1,13 @@
-// Package history provides the H1 storage primitives for the History Lane sidecar
+// Package history provides storage primitives for the History Lane sidecar
 // directory (<enkeep data dir>/history/).
 //
-// The History Lane (design doc "KB history -> enkeep-memory", PR-H0/H1) keeps all of its
+// The History Lane keeps all of its
 // state in this sidecar tree so that it never grows state.json:
 //
 //   - dirty.jsonl / queue.jsonl: durable append-only JSONL logs (AppendOnlyLog / Queue),
-//     the persistent dirty-set and work queue of the later H2/H3 passes;
+//     the persistent dirty-set and work queue for discovery and execution passes;
 //   - watermark.json: per-chat KB watermarks (WatermarkStore), atomically rewritten;
-//   - dayfp/YYYY-MM.jsonl: per-day fingerprints (written by the H2 location layer on the
+//   - dayfp/YYYY-MM.jsonl: per-day fingerprints (written by the location layer on the
 //     same AppendOnlyLog primitive);
 //   - raw/YYYY-MM.jsonl.gz: historical raw model answers packed monthly as concatenated
 //     gzip members (MonthlyRawArchive), append-only without rewriting the month;
@@ -77,7 +77,7 @@ func (s *Store) Path(elem ...string) string {
 }
 
 // DirtyLog is the persistent kb.changed hint set (dirty chat ids), one JSON record per
-// append; the H2 layer merges repeated ids. The same instance is shared with DirtySet.
+// append; the discovery layer merges repeated ids. The same instance is shared with DirtySet.
 func (s *Store) DirtyLog() *AppendOnlyLog {
 	return s.dirtyLog
 }

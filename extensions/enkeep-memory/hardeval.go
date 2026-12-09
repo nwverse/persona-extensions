@@ -1,6 +1,6 @@
 package main
 
-// The hard evaluation (design l0-leverage §2, 0.2.0-beta.52): can the assistant tell how the user chooses, from what
+// The hard evaluation: can the assistant tell how the user chooses, from what
 // the extension keeps, where a model knowing nothing of the user cannot? Questions are drawn by this program from a
 // copy of the state (the user's real choices first seen after a cutoff: a situation, what they chose and what they
 // turned down), never written by hand or by a model playing anyone. Three kinds:
@@ -243,7 +243,7 @@ func heAsk(ctx context.Context, m model.Model, memory string, qs []heAsked) (map
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				if firstErr == nil && !errors.Is(err, model.ErrRefused) {
+				if _, ok := model.SplitCauseOf(err); !ok && firstErr == nil {
 					firstErr = err
 				}
 				return
@@ -799,7 +799,7 @@ func sliceLedgerBeforeAsOf(ls *ledger.State, fullSt *store.State, f heFilter, cu
 			cp.DistinctDays = distDays
 			// PromotionBasis carries full-history scene types and quote IDs that CollectRuleProvenance unions in:
 			// keep them only when the promotion it records happened before cutoff on data the slice still has.
-			// Otherwise keep just the method, so shadow still tells a 11-07 auto promotion from a legacy rule.
+			// Otherwise keep just the method, so shadow still tells a v0.6 auto promotion from a legacy rule.
 			if cp.PromotionBasis != nil {
 				if ca := heDay(r.ConfirmedAt); ca == "" || ca >= cutoff || daysStripped || len(cp.HydratedDays) < len(r.HydratedDays) {
 					cp.PromotionBasis = &ledger.PromotionBasis{Method: r.PromotionBasis.Method}
@@ -1099,7 +1099,7 @@ func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger,
 
 // buildHeV05DayBundle assembles the single-source time-clean state and memsrc.Extra slice (overview.Exits + carrier
 // carrying LedgerItems, Portrait, and Focus PersonPortraits) as of explicit asOfDay, 1:1 isomorphic to online
-// memory_source.go (v0.8 P0-11 / D4: zero extension-side sensitive pre-filtering; Hub visible() gates scenes).
+// memory_source.go (no extension-side sensitive pre-filtering; Hub visible() gates scenes).
 func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, cutoff, asOfDay string, v05 heV05Options) heV05DayBundle {
 	fullSt := v05.SourceState
 	if fullSt == nil {
@@ -1164,7 +1164,7 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, cutoff
 	}
 
 	if v05.IncludePeoplePortraits {
-		pp := exportPersonPortraitsFromState(daySt, asOf, v05.focusLimit(), v05.lang(), true)
+		pp := exportPersonPortraitsFromStateWithClaims(daySt, asOf, v05.focusLimit(), v05.lang(), true, sharedClaimsInput{}, nil)
 		if len(pp) > 0 {
 			carrier.PersonPortraits = pp
 			bundle.personPortraits = pp

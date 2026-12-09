@@ -57,7 +57,7 @@ func TestTypePacksAndLearning(t *testing.T) {
 func TestSessionLike(t *testing.T) {
 	for name, want := range map[string]bool{
 		"chats/lark-grp-1": true, "oc_1a2b3c4d5e": true, "persona-20261101": true, "0123456789abcdef": true,
-		"3f2a1b4c-1111-2222-3333-444455556666": true, "Atlas": false, "project-x": false, "Billing": false,
+		"3f2a1b4c-1111-2222-3333-444455556666": true, "Orchard": false, "project-x": false, "Billing": false,
 	} {
 		if got := SessionLike(name); got != want {
 			t.Errorf("%s: %v, want %v", name, got, want)

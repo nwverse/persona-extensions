@@ -24,7 +24,7 @@ import (
 //
 // Items are made as the hub's node makes them: the user's words, the agent's text, tool calls and results,
 // thoughts; with Fold, every run of tool calls, results and thoughts is one fold with its call count, the files
-// changed, and (simulating H3, unless FoldUnknown) its error count and tool names.
+// changed, and (simulating hub fold metadata, unless FoldUnknown) its error count and tool names.
 type Offline struct {
 	AgentsDir string // e.g. ~/.claude/projects
 	// AssistantDirs are the project directories (base names) of the assistant's own sessions: listed with
@@ -36,10 +36,11 @@ type Offline struct {
 	Machine       string // the machine id sessions are listed under (default "local")
 	// Since: transcripts last written before it are not opened (a replay's first day).
 	Since time.Time
-	// FoldUnknown simulates a hub without H3: folds carry no error count or tool names.
+	// FoldUnknown simulates a hub without fold-metadata support: folds carry no error count or tool names.
 	FoldUnknown bool
-	// HubNow answers as today's hub does, before H2 and H3: no memory (waiting for H2), the cards only the newest 500
-	// with a range asked answered partially (waiting for H3), folds without error counts or tool names.
+	// HubNow simulates a hub without memory-read, paging, or fold-metadata support: no memory (returns WaitingHub),
+	// cards limited to the newest 500 with ranged queries answered partially (returns WaitingHub), and folds without
+	// error counts or tool names.
 	HubNow bool
 
 	mu       sync.Mutex
@@ -150,7 +151,7 @@ func (o *Offline) load() error {
 	return nil
 }
 
-// Sessions lists the sessions with activity since since.
+// Sessions lists the sessions with activity at or after since.
 func (o *Offline) Sessions(_ context.Context, since time.Time) ([]Session, error) {
 	if err := o.load(); err != nil {
 		return nil, err
@@ -295,7 +296,7 @@ func (o *Offline) AboutMeTime() time.Time {
 	return info.ModTime()
 }
 
-// Memories reads the hand-written memory directory as H2 will give it: name, the frontmatter's description and type,
+// Memories reads the hand-written memory directory in the hub memory-read shape: name, the frontmatter's description and type,
 // created (the file's birth time where the system has one) and modified times, size, and the body when asked. The
 // index file MEMORY.md is a list of pointers, not a memory, and is left out. No directory: an empty list.
 func (o *Offline) Memories(_ context.Context, content bool) ([]MemoryFile, error) {
@@ -378,63 +379,178 @@ func (o *Offline) Notify(_ context.Context, title, body string) error {
 
 var _ Hub = (*Offline)(nil)
 
+// workFolder incrementally folds contiguous tool_use, tool_result, and thinking
+// items into single KindFold items without retaining raw work items in memory.
+// Both FoldWork and streaming HTTP pagination share this single state machine.
+type workFolder struct {
+	known    bool
+	out      []Item
+	open     bool
+	firstID  string
+	firstSeq int
+	firstAt  time.Time
+	fold     *Fold
+	seenFile map[string]bool
+	seenTool map[string]bool
+}
+
+func (w *workFolder) flush() {
+	if !w.open {
+		return
+	}
+	w.out = append(w.out, Item{
+		ID:   "fold:" + w.firstID,
+		Seq:  w.firstSeq,
+		At:   w.firstAt,
+		Kind: KindFold,
+		Fold: w.fold,
+	})
+	w.open = false
+	w.firstID = ""
+	w.firstSeq = 0
+	w.firstAt = time.Time{}
+	w.fold = nil
+	w.seenFile = nil
+	w.seenTool = nil
+}
+
+func (w *workFolder) openOrAdvance(id string, seq int, at time.Time) {
+	if !w.open {
+		w.open = true
+		w.firstID = id
+		w.firstSeq = seq
+		w.firstAt = at
+		w.fold = &Fold{From: seq, To: seq, Known: w.known}
+		w.seenFile = map[string]bool{}
+		w.seenTool = map[string]bool{}
+		return
+	}
+	w.fold.To = seq
+}
+
+func (w *workFolder) addToolUse(id string, seq int, at time.Time, tool string, input []byte) {
+	w.openOrAdvance(id, seq, at)
+	w.fold.Calls++
+	if p := editedFileBytes(tool, input); p != "" && !w.seenFile[p] {
+		w.seenFile[p] = true
+		w.fold.Files = append(w.fold.Files, p)
+	}
+	if w.known && tool != "" && !w.seenTool[tool] && len(w.fold.Tools) < 10 {
+		w.seenTool[tool] = true
+		w.fold.Tools = append(w.fold.Tools, tool)
+	}
+}
+
+func (w *workFolder) addToolResult(id string, seq int, at time.Time, isErr bool) {
+	w.openOrAdvance(id, seq, at)
+	if w.known && isErr {
+		w.fold.Errors++
+	}
+}
+
+func (w *workFolder) addThinking(id string, seq int, at time.Time) {
+	w.openOrAdvance(id, seq, at)
+}
+
+func (w *workFolder) addItem(it Item) {
+	switch it.Kind {
+	case KindToolUse:
+		var input []byte
+		if isEditWriteTool(it.Tool) && it.Text != "" {
+			input = []byte(it.Text)
+		}
+		w.addToolUse(it.ID, it.Seq, it.At, it.Tool, input)
+	case KindToolResult:
+		w.addToolResult(it.ID, it.Seq, it.At, it.Err)
+	case KindThinking:
+		w.addThinking(it.ID, it.Seq, it.At)
+	default:
+		w.flush()
+		w.out = append(w.out, it)
+	}
+}
+
+func (w *workFolder) finish() []Item {
+	w.flush()
+	return w.out
+}
+
 // FoldWork folds every run of tool calls, results and thoughts into one fold item, as the hub's fold_work=1 does:
 // the fold's seq is the run's first, through_seq its last; Calls counts the tool calls, Files the files an edit or
 // write touched; with known, Errors counts the failed results and Tools lists the tool names (≤10, in order).
 func FoldWork(items []Item, known bool) []Item {
-	var out []Item
-	var run []Item
-	flush := func() {
-		if len(run) == 0 {
-			return
-		}
-		f := &Fold{From: run[0].Seq, To: run[len(run)-1].Seq, Known: known}
-		seenFile, seenTool := map[string]bool{}, map[string]bool{}
-		for _, it := range run {
-			switch it.Kind {
-			case KindToolUse:
-				f.Calls++
-				if p := editedFile(it.Tool, it.Text); p != "" && !seenFile[p] {
-					seenFile[p] = true
-					f.Files = append(f.Files, p)
-				}
-				if known && it.Tool != "" && !seenTool[it.Tool] && len(f.Tools) < 10 {
-					seenTool[it.Tool] = true
-					f.Tools = append(f.Tools, it.Tool)
-				}
-			case KindToolResult:
-				if known && it.Err {
-					f.Errors++
-				}
-			}
-		}
-		out = append(out, Item{ID: "fold:" + run[0].ID, Seq: run[0].Seq, At: run[0].At, Kind: KindFold, Fold: f})
-		run = nil
-	}
+	w := workFolder{known: known}
 	for _, it := range items {
-		switch it.Kind {
-		case KindToolUse, KindToolResult, KindThinking:
-			run = append(run, it)
-		default:
-			flush()
-			out = append(out, it)
-		}
+		w.addItem(it)
 	}
-	flush()
-	return out
+	return w.finish()
 }
 
-// editedFile is the file a tool call writes (Edit, Write, MultiEdit, NotebookEdit and the like), or "".
-func editedFile(tool, input string) string {
-	t := strings.ToLower(tool)
-	if !strings.Contains(t, "edit") && !strings.Contains(t, "write") {
+// editWriteKeywords must contain ONLY lowercase ASCII letters ('a'..'z'); the
+// ASCII fast path in containsFoldASCII relies on `(b | 0x20) == lowerSub[j]`
+// matching solely lowercase ASCII letters and their uppercase counterparts.
+var editWriteKeywords = [...]string{"edit", "write"}
+
+// containsFoldASCII reports whether pure-ASCII s contains the lowercase ASCII
+// letter substring lowerSub without allocating a lowercased copy. All bytes of
+// lowerSub must be lowercase ASCII letters ('a'..'z').
+func containsFoldASCII(s, lowerSub string) bool {
+	n := len(lowerSub)
+	if len(s) < n {
+		return false
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			if (s[i+j] | 0x20) != lowerSub[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// isEditWriteTool reports whether tool is an edit/write tool whose input JSON
+// may carry a written file_path or notebook_path. Shared by editedFileBytes,
+// workFolder.addItem, and streaming HTTP folding so the predicate exists in one
+// place. Pure-ASCII names use the zero-allocation fast path; any name with a
+// byte >= 0x80 falls back to strings.ToLower + strings.Contains over the same
+// keyword list for strict Unicode case-folding equivalence (e.g. U+0130 -> 'i').
+func isEditWriteTool(tool string) bool {
+	for i := 0; i < len(tool); i++ {
+		if tool[i] >= 0x80 {
+			low := strings.ToLower(tool)
+			for _, kw := range editWriteKeywords {
+				if strings.Contains(low, kw) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	for _, kw := range editWriteKeywords {
+		if containsFoldASCII(tool, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// editedFileBytes extracts the written file path from raw tool_input JSON bytes
+// only for edit/write tools, avoiding string conversion on unrelated tools.
+func editedFileBytes(tool string, input []byte) string {
+	if len(input) == 0 || !isEditWriteTool(tool) {
 		return ""
 	}
 	var in struct {
 		Path     string `json:"file_path"`
 		Notebook string `json:"notebook_path"`
 	}
-	if json.Unmarshal([]byte(input), &in) != nil {
+	if json.Unmarshal(input, &in) != nil {
 		return ""
 	}
 	if in.Path != "" {

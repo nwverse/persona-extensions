@@ -8,8 +8,8 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// S6BackflowCandidate is one anonymous Option B-S6 backflow candidate (an S6 assistant_note entry on a behavioral
-// facet that passed all three hard conditions) listed in the migrate-v06 shadow promotion manifest (E-2).
+// S6BackflowCandidate is one anonymous S6 backflow candidate (an S6 assistant_note entry on a behavioral
+// facet that passed all three hard conditions) listed in the migrate-v06 shadow promotion manifest.
 type S6BackflowCandidate struct {
 	EntryID             string            `json:"entry_id"`
 	Facet               string            `json:"facet"`
@@ -49,6 +49,7 @@ func lastUserVerdictRight(e *entry.Entry) bool {
 	return false
 }
 
+// Intentional raw-field heuristic for S6 backflow manifest classification, not applicability admission.
 func entryIsGlobal(e *entry.Entry) bool {
 	if len(e.Scopes) == 0 {
 		return true
@@ -61,7 +62,7 @@ func entryIsGlobal(e *entry.Entry) bool {
 	return false
 }
 
-// S6BackflowManifest lists every Option B-S6 candidate under pol, sorted by entry ID.
+// S6BackflowManifest lists every corroborated S6 backflow candidate under pol, sorted by entry ID.
 func S6BackflowManifest(st *store.State, pol Policy) []S6BackflowCandidate {
 	var out []S6BackflowCandidate
 	for _, e := range CorroboratedS6CandidatesWithPolicy(st, pol) {
@@ -83,7 +84,7 @@ func S6BackflowManifest(st *store.State, pol Policy) []S6BackflowCandidate {
 }
 
 // RuleEvidenceDayCount returns how many distinct evidence days back r (legacy, hydrated and live backing entries).
-// A promotion candidate with at most one day is a single-day promotion, which the 11-07 gates must never produce.
+// A promotion candidate with at most one day is a single-day promotion, which the promotion gates must never produce.
 func RuleEvidenceDayCount(r *LedgerRule, st *store.State) int {
 	return len(CollectRuleProvenance(r, st).Days)
 }

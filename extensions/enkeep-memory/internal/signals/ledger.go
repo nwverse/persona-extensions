@@ -22,7 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
-// The correction ledger (design 5.1): the user's messages in S1, S2 and S3, screened by word lists, judged by the
+// The correction ledger: the user's messages in S1, S2 and S3, screened by word lists, judged by the
 // model (a correction of the AI? about which known entry, in any facet, or which new issue?). A correction later
 // than its entry's Effective time by more than RecurAfter is a recurrence. New issues of one kind seen ≥2 times in
 // ≥2 sessions become a ① entry; with K8 on it is stable at once and goes into exit A at the next compile. With no
@@ -45,10 +45,13 @@ type ledger struct {
 	found []entry.Correction // the day's corrections, kept before or now: the screen's correction signals
 	fresh map[string]bool    // corrections kept by this run
 	mems  map[string]time.Time
+
+	// Content-free diagnostic byte count of messages produced by g.userMsgs(). Never persisted.
+	userOwnBytes int
 }
 
 // shortCorrectionRunes: a reply of the user's to the AI this short goes to the correction judge whatever its words
-// (design v2 §4.4, "用户短句纠正单独抽一遍"): "？？？", "又来了", "不是这个" carry no word of the list, and were
+// (short-reply pass): "？？？", "又来了", "不是这个" carry no word of the list, and were
 // missed before 0.2.0-beta.38. A bare agreement ("好", "ok") is no correction and is not sent.
 const shortCorrectionRunes = 40
 
@@ -76,9 +79,20 @@ func refusedKey(m msg) string {
 	return "r-" + hash(m.Session, fmt.Sprint(m.Seq), m.At.UTC().Format(time.RFC3339))[:10]
 }
 
+// msgBytes sums the text and prior-context byte lengths of messages returned
+// by g.userMsgs() without duplicating message filtering logic.
+func msgBytes(msgs []msg) int {
+	total := 0
+	for _, m := range msgs {
+		total += len(m.Text) + len(m.Prior)
+	}
+	return total
+}
+
 func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	msgs := g.userMsgs()
 	res.UserMsgs = len(msgs)
+	l.userOwnBytes = msgBytes(msgs)
 	now := l.o.now().UTC().Format(time.RFC3339)
 	l.mems = map[string]time.Time{}
 	for _, m := range g.Memories {
@@ -133,7 +147,8 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 			issues = l.openIssuesSnapshot()
 		}
 		first := true
-		err := model.SplitOnRefusal(batch, model.SplitPolicy{MinBatch: 1}, func(sub []msg) error {
+		batchRefused, batchUnreadable := 0, 0
+		calls, err := model.SplitOn(batch, model.SplitPolicy{MinBatch: 1}, func(sub []msg) error {
 			var verdicts []verdict
 			var jerr error
 			if first && l.o.Workers > 1 {
@@ -163,14 +178,25 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 				}
 			}
 			return nil
-		}, func(sub []msg, outcome model.SplitOutcome, rerr error) {
-			res.RefusedBatches++
-			res.Refusals = append(res.Refusals, l.refusalRecord(sub, outcome, rerr))
+		}, func(sub []msg, cause string, outcome model.SplitOutcome, rerr error) {
+			if cause == model.SplitCauseUnreadable {
+				batchUnreadable++
+			} else {
+				batchRefused++
+				res.RefusedBatches++
+			}
+			res.Refusals = append(res.Refusals, l.failureRecord(sub, cause, outcome, rerr))
 			if outcome == model.SplitOutcomeSkipped && len(sub) == 1 {
-				res.RefusedSkipped++
-				l.recordRefused(sub[0], rerr, now)
+				if cause != model.SplitCauseUnreadable {
+					res.RefusedSkipped++
+				}
+				l.recordUnjudged(sub[0], cause, rerr, now)
 			}
 		})
+		if batchRefused > 0 || batchUnreadable > 0 {
+			res.SplitCalls += calls
+			l.o.logf("signals: correction judge split tree: calls=%d refused=%d unreadable=%d", calls, batchRefused, batchUnreadable)
+		}
 		if errors.Is(err, model.ErrPaused) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			// The hub held the model past the call's wait: the day's signals stop here and the day stays open; what
 			// was kept is kept (a correction is kept once, by its id) and the rest is judged on the next pass.
@@ -209,13 +235,17 @@ func (l *ledger) clearRefused(id string) {
 	}
 }
 
-func (l *ledger) recordRefused(m msg, err error, now string) {
+func (l *ledger) recordUnjudged(m msg, cause string, err error, now string) {
 	if l.sd.Refused == nil {
 		l.sd.Refused = map[string]*RefusedCandidate{}
 	}
 	rk := refusedKey(m)
-	models := model.RefusedModels(err)
-	reason := cut(verify.Redact(model.RefusalReason(err)), 160)
+	models := model.SplitModels(err)
+	reason := cut(verify.Redact(model.SplitReason(cause, err)), 160)
+	recCause := ""
+	if cause == model.SplitCauseUnreadable {
+		recCause = store.RefusalCauseUnreadable
+	}
 	l.sd.Refused[rk] = &RefusedCandidate{
 		ID:         rk,
 		Day:        l.day,
@@ -224,19 +254,23 @@ func (l *ledger) recordRefused(m msg, err error, now string) {
 		At:         m.At.UTC().Format(time.RFC3339),
 		Models:     models,
 		Reason:     reason,
+		Cause:      recCause,
 		RecordedAt: now,
 	}
-	l.o.logf("signals: correction judge refused single candidate %s (%s seq %d, models=%v): %s",
-		rk, m.Session, m.Seq, models, reason)
+	l.o.logf("signals: correction judge %s single candidate %s (%s seq %d, models=%v): %s",
+		cause, rk, m.Session, m.Seq, models, reason)
 }
 
-func (l *ledger) refusalRecord(sub []msg, outcome model.SplitOutcome, err error) store.Refusal {
-	reason := cut(verify.Redact(model.RefusalReason(err)), 160)
+func (l *ledger) failureRecord(sub []msg, cause string, outcome model.SplitOutcome, err error) store.Refusal {
+	reason := cut(verify.Redact(model.SplitReason(cause, err)), 160)
 	r := store.Refusal{
 		Step:   "signals_correct",
 		Day:    l.day,
 		Lines:  len(sub),
 		Reason: reason,
+	}
+	if cause == model.SplitCauseUnreadable {
+		r.Cause = store.RefusalCauseUnreadable
 	}
 	if outcome == model.SplitOutcomeSkipped {
 		r.Outcome = store.RefusalSkipped
@@ -349,7 +383,7 @@ func (l *ledger) merge(key string, members []string, text string) {
 		}
 	}
 	if filed > 1 {
-		return // two filed issues are two entries: merging them is the curator's (P3), not the ledger's
+		return // two filed issues are two entries: merging them belongs to the curator, not the ledger
 	}
 	into := l.sd.Issues[keep]
 	if into.Entry == "" && text != "" {
@@ -500,7 +534,14 @@ func (l *ledger) judgeWithIssues(ctx context.Context, cat []catItem, issues []op
 		Verdicts []verdict `json:"verdicts"`
 	}
 	if err := json.Unmarshal([]byte(resp.Text), &out); err != nil {
-		return nil, fmt.Errorf("answer: %w", err)
+		var models []string
+		if resp.Model != "" {
+			models = []string{resp.Model}
+		}
+		return nil, &model.UnreadableOutputError{
+			Message: "unparseable signals JSON: " + err.Error(),
+			Models:  models,
+		}
 	}
 	return out.Verdicts, nil
 }
@@ -559,7 +600,7 @@ func (l *ledger) keep(m msg, v verdict, cat []catItem) entry.Correction {
 }
 
 // effective is when an entry or a memory file took effect: the entry's Effective (set by the exits when it first went
-// out); a memory file's creation time from the hub (H2), else when the plugin first saw it.
+// out); a memory file's creation time from the hub memory-read RPC, else when the plugin first saw it.
 func (l *ledger) effective(target string) (time.Time, bool) {
 	if target == "" {
 		return time.Time{}, false

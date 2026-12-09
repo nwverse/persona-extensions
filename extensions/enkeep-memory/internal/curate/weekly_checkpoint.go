@@ -22,7 +22,7 @@ const (
 	WeeklyTotalStages       = 12
 )
 
-// The 12 stages of the checkpointed RunWeekly state machine (design §2.3.1), plus the 3 sub-stages of S12.
+// The 12 stages of the checkpointed RunWeekly state machine, plus the 3 sub-stages of S12.
 const (
 	StageS01ItemsAge          = "S01_items_age"
 	StageS02Consolidate       = "S02_consolidate"

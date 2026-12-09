@@ -1,6 +1,6 @@
 package ledger
 
-// v0.6 -> 0.5.4 lossless rollback of ledger-state.json (design §4.4.2, Opus N-1).
+// v0.6 -> 0.5.4 lossless rollback of ledger-state.json.
 //
 // The rollback runs while the 0.6 binary is still installed. It removes every v0.6-only omitempty field so a
 // 0.5.4 reader sees exactly the legacy fields it wrote itself, and it reverts every automatic v0.6 promotion

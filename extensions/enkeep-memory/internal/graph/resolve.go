@@ -258,7 +258,7 @@ func PersonMergesFromGraph(st *store.State) []entry.PersonMerge {
 }
 
 // genericDerivedAliasStop blocks common role/title/relationship tokens from being exported as
-// read-only person DerivedAliases (v0.6 P0-7 / I-7).
+// read-only person DerivedAliases.
 var genericDerivedAliasStop = map[string]bool{
 	"admin": true, "agent": true, "assistant": true, "boss": true, "ceo": true, "cfo": true,
 	"client": true, "colleague": true, "contact": true, "cto": true, "customer": true,
@@ -281,7 +281,7 @@ var genericDerivedAliasStop = map[string]bool{
 }
 
 // PersonDerivedAliasesFromGraph extracts read-only, ambiguity-filtered person aliases from active
-// person nodes in st.Graph (v0.6 P0-7, I-7). Returned tokens are keyed by person key ("person:<id>")
+// person nodes in st.Graph. Returned tokens are keyed by person key ("person:<id>")
 // and are intended solely for read-only memory.entries Subjects matching; callers must never copy
 // them into Contact.Aliases or feed them into card-merge expansion.
 //
@@ -289,7 +289,7 @@ var genericDerivedAliasStop = map[string]bool{
 //  1. Drop any candidate whose NFKC + stripped + lowercased form equals the person's own main name.
 //  2. Drop short/numeric/generic tokens (require >=2 Han runes or >=3 Latin letters, no pure digits,
 //     no generic role/title words).
-//  3. Global uniqueness + I-7 substring collision exclusion: drop any candidate that equals or has a
+//  3. Global uniqueness and substring collision exclusion: drop any candidate that equals or has a
 //     substring collision with any other active person's main name or alias (both forward containment
 //     strings.Contains(otherKey, candKey) and reverse containment strings.Contains(candKey, otherKey)
 //     for substantive other tokens).
@@ -444,7 +444,7 @@ func PersonDerivedAliasesFromGraph(st *store.State) map[string][]entry.DerivedAl
 		union("node:"+root, "contact:"+ck)
 	}
 
-	// 2. Build the global identity corpus per active entity (for Filter 3 + I-7 substring collision checks).
+	// 2. Build the global identity corpus per active entity (for Filter 3 substring collision checks).
 	// entityAllKeys holds every active entity's normalized names and aliases (used for forward containment
 	// checks: candKey inside another entity's name/alias).
 	// entitySubKeys holds substantive normalized tokens of each active entity (used for reverse containment
@@ -578,7 +578,7 @@ func PersonDerivedAliasesFromGraph(st *store.State) map[string][]entry.DerivedAl
 			if !passesDerivedAliasQuality(disp, candKey) {
 				return
 			}
-			// Filter 3 + I-7: global uniqueness and substring collision exclusion across all active people.
+			// Filter 3: global uniqueness and substring collision exclusion across all active people.
 			if collidesWithOther(myEntity, candKey) {
 				return
 			}
@@ -904,7 +904,7 @@ func mergeTier1Prefix(g *store.Graph, hadPrefix map[string]bool, prefixType map[
 		}
 	}
 
-	// 1b. Cross-type merges allowed by §1.5 Rule 1:
+	// 1b. Allowed cross-type merges:
 	// - chat with same-name person
 	// - node whose stripped prefix explicitly matched another node's type (e.g. "person:X" typed as other -> person X)
 	// - project/system/repo with same NormKey sharing >= 1 edge/neighbor
@@ -1542,11 +1542,11 @@ var tier2Schema = json.RawMessage(`{
 
 const tier2SystemPrompt = `You disambiguate candidate entity pairs in a personal knowledge graph.
 For each pair (a, b), decide whether they refer to the exact same real-world entity ("same_entity"), different entities ("distinct"), or cannot be determined ("uncertain").
-Only mark verdict="same_entity" with confidence="high" when clearly aliases, abbreviations, bilingual equivalents, or repo/project variants of the same entity (e.g. "atlas-gateway" and "atlas", "enkeep-memory" and "enkeep 记忆插件").
+Only mark verdict="same_entity" with confidence="high" when clearly aliases, abbreviations, bilingual equivalents, or repo/project variants of the same entity (e.g. "rose-planner" and "rose", "sourdough-starter" and "sourdough 酸面种助手").
 Hard negative rules (ALWAYS mark "distinct"):
 - Never merge generic/common words (e.g. "Launch", "Platform", "API", "Gateway", "Service", "System") into a specific project or system.
-- Never merge standalone distribution repos, sub-packages, SDK/CLI packages, or edition branches (e.g. "*-dist", "*-sdk", "*-cli", "*-企业版") into the main project.
-- Never merge differently named independent pipelines, tables, jobs, or services solely because they share the same owner or team (e.g. "Data-sync-push" and "data_feed_push").
+- Never merge standalone distribution repos, sub-packages, SDK/CLI packages, or edition branches (e.g. "*-dist", "*-sdk", "*-cli", "*-家庭版") into the main project.
+- Never merge differently named independent pipelines, tables, jobs, or services solely because they share the same owner or team (e.g. "seed-order-sync" and "seed_stock_sync").
 - Never merge distinct modules, distinct people with different full names, or a parent org with a child project.
 - Never merge two people based solely on shared neighbors or shared team/project membership; specifically, never guess that an English name and a Chinese name (or any two people without direct name, pinyin, or alias correspondence) are the same person.
 Set "canonical" to "a" or "b" indicating the cleaner, more complete name. Return JSON matching the schema.`

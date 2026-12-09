@@ -14,7 +14,7 @@ import (
 )
 
 // Pure synthetic English fixtures testing v0.8 B″-min cold format v2, person_index,
-// MemberSummary CoW safety, closure break, v1 compatibility, and min_reader_version (P0-10).
+// MemberSummary CoW safety, closure break, v1 compatibility, and min_reader_version.
 
 func TestColdTierV2ClosureBreaksMembersAndCountersKeepsParent(t *testing.T) {
 	st := &State{

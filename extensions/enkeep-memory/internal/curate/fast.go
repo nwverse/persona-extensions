@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
-// The correction & decision fast path (0.2.0-beta.52, expanded in v0.5 §6.4, lock-free LiveDelta in v0.7 D8/D12):
+// The correction & decision fast path (0.2.0-beta.52, expanded in v0.5, lock-free LiveDelta in v0.7):
 // a correction or direct user decision made in today's assistant conversations (S1) or direct-human agent
 // sessions (S3 SessionDirectHuman, plus direct non-relayed user corrections in active coding-agent S3 sessions)
 // is digested within minutes and appended to live-delta.jsonl WITHOUT acquiring c.runMu or blocking on c.St.Lock(),
@@ -29,16 +29,16 @@ import (
 var fastCue = regexp.MustCompile(`不是说|说过|说了.{0,6}(遍|次)|又(来|犯|是|这样)|别再|不要再|为什么还|怎么还|怎么又|第[二三四五六]遍|以后(都|一律|别|不要)|一律|直接(做|干|往下)|别(问|来问)我|不用问|搞错|错了|你他妈|脱裤子|(?i)\b(stop|don't|do not) (ask(ing)?|do that)\b|i (already )?told you|again\?`)
 
 // fastDecisionCue detects explicit direct user decisions and durable directives in SessionDirectHuman turns
-// (v0.5 §6.4: "就按这个定", "切换到", "设为", "记住以后", etc.).
+// (e.g., "就按这个定", "切换到", "设为", "记住以后").
 var fastDecisionCue = regexp.MustCompile(`就按(这个|这样|此)定|就这么定|定下来|切换到|切到|改成|改为|设为|设定为|记住(以后|下次)|从(今天|现在)起|以后都按|统一用|默认用|(?i)\b(let's go with|switch to|set it to|remember (this|from now on)|from now on)\b`)
 
-// fastExpandedCue holds the bounded calm-correction cue set governed by the v0.7 D12 / Dispute 6
+// fastExpandedCue holds the bounded calm-correction cue set governed by the
 // 7-day rolling precision circuit breaker: automatically disabled whenever trailing 7-day
 // obs_kept / fast_cue_hits < 30% (store.FastCueMinPrecision).
 var fastExpandedCue = regexp.MustCompile(`不要这样|下次直接|请改成|注意不要|(?i)\b(please )?(always|never) [a-z]+( [a-z]+){0,5} instead\b|\bplease don't\b|\bnext time,? (always|never|directly)\b`)
 
-// fastFactCue is the WP-1.4 fact-class correction trigger (master plan §6
-// WP-1.4 item 4). It is consulted ONLY when settle_v2 is shadow/on, so in the
+// fastFactCue detects fact-class corrections and direct core-slot updates.
+// It is consulted ONLY when settle_v2 is shadow/on, so in the
 // default off mode non-correction traffic pays no regex cost. The patterns are
 // high-precision change/contrast/current-state phrases bound to the locked core
 // slot vocabulary (career, identity, location, family, contact…); a hit only
@@ -57,7 +57,7 @@ var fastFactCue = regexp.MustCompile(`(?i)` +
 	`|(level|title|role|employer|company|team|department|city|hometown|birth year|education|degree|native language|primary language|marital status|partner status|dependents|children|primary project|contact channel|phone|email|name|alias|nickname)[^.\n]{0,16}(is now|now (at|in|a)|changed to|switched to|moved to|joined|left|not )`)
 
 // MatchesFastFactCue reports whether a self line carries a fact-class correction
-// or a direct current core-slot statement (WP-1.4 fast expansion).
+// or a direct current core-slot statement.
 func MatchesFastFactCue(body string) bool {
 	return fastFactCue.MatchString(body)
 }
@@ -202,7 +202,7 @@ func buildFastStagingStore(base *store.State, now time.Time) *store.Store {
 // RunFast looks at today's assistant conversations (S1) and direct-human/coding-agent sessions (S3)
 // past where it last stopped and digests those where the user corrected or directed the assistant.
 //
-// Concurrency (v0.7 D8): RunFast NEVER acquires c.runMu and NEVER blocks on c.St.Lock().
+// Concurrency: RunFast NEVER acquires c.runMu and NEVER blocks on c.St.Lock().
 // All extracted observations, Band 0 hot-slot tags (filtered by entry.PassesBand0SecondaryGate),
 // FastSeen cursors, and daily fast_cue_hits -> obs_kept telemetry are durably appended to
 // live-delta.jsonl so they are immediately visible on local exits even while Daily/Weekly holds runMu.
@@ -248,7 +248,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 
-	// Evaluate v0.7 D12 / Dispute 6 7-day rolling precision gate (< 30% auto-disables expanded cues).
+	// Evaluate the 7-day rolling precision gate (< 30% auto-disables expanded cues).
 	telemetry := mergeFastCueTelemetry(base.FastCueTelemetry, fsCue)
 	precReport := store.EvaluateFastCuePrecision(telemetry, day)
 	expandedEnabled := !precReport.ExpandedDisabled
@@ -301,7 +301,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		deltaBatch      []store.LiveDeltaEvent
 	)
 
-	// WP-1.4: the fact-class cue expansion and corrections.jsonl writing are
+	// The fact-class cue expansion and corrections.jsonl writing are
 	// active only under settle_v2 shadow/on. In off mode the per-line fact
 	// matcher is never consulted (short-circuit) and no correction events are
 	// derived, so regular non-correction traffic has zero added cost.
@@ -340,7 +340,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 						hitBase = true
 					}
 				}
-				// WP-1.4 fact-class correction/direct core-slot statement cue.
+				// Match fact-class correction or direct core-slot statement cues.
 				if factCueEnabled && MatchesFastFactCue(l.Body) {
 					hitFact = true
 					factCueHits++
@@ -385,7 +385,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 			expObsKeptTotal += obsDelta
 		}
 
-		// Apply Band 0 secondary gate (v0.7 D12 / Dispute 6): ONLY direct self-correction or durable=true
+		// Apply the Band 0 secondary gate: ONLY direct self-correction or durable=true
 		// excluding one_off, ephemeral, adhoc_shell, and grant_or_relax may receive fast_hot:<day>.
 		// Entries failing the gate still enter LiveDelta for recall visibility without taking a Band 0 slot.
 		touchedIDs := make([]string, 0, len(stageSt.S.Entries))
@@ -422,8 +422,8 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		n++
 	}
 
-	// WP-1.4 fact-class correction derivation + mode gate (see
-	// recordFastFactCorrections): only on persists to corrections.jsonl;
+	// Fact-class correction derivation and mode gate (see
+	// recordFastFactCorrections): only "on" persists to corrections.jsonl;
 	// shadow records the derived count as telemetry and never writes the
 	// authoritative log. The explicit mark-wrong/page verdict tombstones in
 	// marks.go are independent and persist in every mode.

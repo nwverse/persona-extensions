@@ -173,7 +173,7 @@ func TestSelectColdStreamingEqualsFull(t *testing.T) {
 
 	sidecarTarget := synthColdEntry("w-sidecar-keep", entry.Workflow, entry.Action, "old candidate kept by sidecar", entry.Candidate, "2026-08-01")
 	retiredEnt := synthColdEntry("p-retired", entry.People, entry.Action, "retired person fact", entry.Retired, "2026-08-01")
-	retiredEnt.Person = "person:lazuli"
+	retiredEnt.Person = "person:synthpol"
 	lowSigRecent := synthColdEntry("w-low-recent", entry.Workflow, entry.Action, "low signal recent action", entry.Candidate, "2026-11-29")
 	oldCand := synthColdEntry("w-old-cand", entry.Workflow, entry.Action, "old candidate action", entry.Candidate, "2026-08-05")
 

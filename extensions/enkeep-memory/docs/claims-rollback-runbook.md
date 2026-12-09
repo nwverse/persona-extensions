@@ -48,7 +48,7 @@ When a claims-aware binary starts in read-write mode (`!readOnly`), startup chec
 4. If `refrozen > 0` or `archive_truncated > 0`:
    - Entries counted in `refrozen` hold conservative `ss=legacy` groups (matching pre-claims read behavior without widening).
    - If finer per-group fidelity is needed for specific days, queue targeted day re-reads (`enkeep_rerun`), which execute the authoritative forget-then-insert day re-read contract.
-5. Before rollout, run `memprof -mode claims` on an offline copy of a state directory to record real-state claims heap and round-open footprint measurements:
+5. Before rollout, run `memprof -mode claims` on an offline copy of a state directory to record offline-copy claims heap and round-open footprint measurements:
    ```text
    enkeep-memory memprof -state-dir <copied-state-dir> -mode claims
    ```

@@ -2,9 +2,8 @@ package entry
 
 import "testing"
 
-// TestChannelOfTable is the WP-1.1 channel derivation table (master plan §4.3 and
-// the WP-1.1 task contract): all five channels C0–C4 plus explicit-value, unknown
-// and boundary cases. Every fixture is synthetic and desensitized.
+// TestChannelOfTable covers the full channel derivation matrix: all five
+// channels C0–C4 plus explicit-value, unknown, and boundary cases. Every fixture is synthetic.
 func TestChannelOfTable(t *testing.T) {
 	cases := []struct {
 		name string
@@ -31,7 +30,7 @@ func TestChannelOfTable(t *testing.T) {
 		{"C2 legacy self line with empty role", Evidence{Source: SrcChat, Ref: "chats/synth-chat-4", Day: "2026-12-05", Who: WhoSelf}, UnitMeta{}, ChannelTyped},
 		{"C2 about-me self report S7", Evidence{Source: SrcAbout, Ref: "about/me", Day: "2026-12-05", Who: WhoSelf, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelTyped},
 
-		// ---- C3 asr: recordings and adapter transcription, I-9 floor ----------
+		// ---- C3 asr: recordings and adapter transcription, speech floor --------
 		{"C3 S11 recording with correction authority clamped", Evidence{Source: SrcRecording, Ref: "recordings/synth-rec-1", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, Authority: AuthDirectSelfCorrection, Quote: "搞错了，不是甲，是乙"}, UnitMeta{}, ChannelASR},
 		{"C3 S11 explicit correct clamped to asr", Evidence{Source: SrcRecording, Ref: "recordings/synth-rec-2", Day: "2026-12-05", Ch: ChannelCorrect}, UnitMeta{}, ChannelASR},
 		{"C3 S11 explicit typed clamped to asr", Evidence{Source: SrcRecording, Ref: "recordings/synth-rec-3", Day: "2026-12-05", Ch: ChannelTyped, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelASR},
@@ -52,34 +51,34 @@ func TestChannelOfTable(t *testing.T) {
 		{"C4 zero evidence defaults conservative", Evidence{}, UnitMeta{}, ChannelDerived},
 		{"invalid explicit channel ignored, derivation proceeds", Evidence{Source: SrcChat, Ref: "chats/synth-chat-9", Day: "2026-12-05", Ch: Channel("not-a-channel"), Who: WhoSelf, Role: evidenceRoleUser}, UnitMeta{}, ChannelTyped},
 
-		// ---- Round-1 review checklist (PR #1678 rework): P0-1/P0-2/P0-3/P1 ----
-		// P0-1: a self-attributed line that is relayed or sits in a non-direct-human
+		// ---- channel clamping and source-floor checks ----
+		// A self-attributed line that is relayed or sits in a non-direct-human
 		// session must never reach C2/C1.
-		{"R1 P0-1 WhoSelf+Reported=true -> derived", Evidence{Source: SrcChat, Ref: "chats/synth-r1-g1", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, Reported: true}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-1 WhoSelf+SessionScheduled -> derived", Evidence{Source: SrcAssistant, Ref: "chats/persona-r1-cron", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionScheduled, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-1 WhoSelf+SessionMetaDev -> derived", Evidence{Source: SrcAssistant, Ref: "chats/persona-r1-dev", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionMetaDev, Authority: AuthDirectSelfCorrection}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-1 WhoSelf+SessionDispatchedTask -> derived", Evidence{Source: SrcAgent, Ref: "agents/synth-m/r1-d", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionDispatchedTask, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-1 WhoSelf+SessionCodingAgent -> derived", Evidence{Source: SrcAgent, Ref: "agents/synth-m/r1-c", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionCodingAgent, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-1 legacy SrcAgent empty class + WhoSelf -> derived", Evidence{Source: SrcAgent, Ref: "agents/synth-old/r1-1", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelDerived},
-		{"R1 control SrcAgent DirectHuman + WhoSelf -> typed", Evidence{Source: SrcAgent, Ref: "agents/synth-m/r1-h", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionDirectHuman, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelTyped},
-		{"R1 control SrcAgent DirectHuman correction -> correct", Evidence{Source: SrcAgent, Ref: "agents/synth-m/r1-h2", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionDirectHuman, Authority: AuthDirectSelfCorrection}, UnitMeta{}, ChannelCorrect},
-		// P0-2: S9 is not uniformly C0; derived KB pages are C4, identity rows stay C0.
-		{"R1 P0-2 SrcKB projects/... -> derived", Evidence{Source: SrcKB, Ref: "projects/synth-r1-project", Day: "2026-12-05"}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-2 SrcKB topics/... -> derived", Evidence{Source: SrcKB, Ref: "topics/synth-r1-topic", Day: "2026-12-05"}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-2 SrcKB people/... -> confirm", Evidence{Source: SrcKB, Ref: "people/synth-r1-person", Day: "2026-12-05"}, UnitMeta{}, ChannelConfirm},
-		{"R1 P0-2 SrcKB topics meta kind -> derived", Evidence{Source: SrcKB, Ref: "kb/synth-r1-topic", Day: "2026-12-05"}, UnitMeta{Kind: "topics"}, ChannelDerived},
-		// P0-3: explicit high channels are clamped back by the hard guards.
-		{"R1 P0-3 Reported + explicit confirm clamped -> derived", Evidence{Source: SrcChat, Ref: "chats/synth-r1-g2", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, Reported: true, Ch: ChannelConfirm}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-3 SessionMetaDev + explicit correct clamped -> derived", Evidence{Source: SrcAssistant, Ref: "chats/persona-r1-dev2", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionMetaDev, Ch: ChannelCorrect}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-3 topics ref + explicit confirm clamped -> derived", Evidence{Source: SrcKB, Ref: "topics/synth-r1-t2", Day: "2026-12-05", Ch: ChannelConfirm}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-3 recording + Reported -> derived", Evidence{Source: SrcRecording, Ref: "recordings/synth-r1-r", Day: "2026-12-05", Reported: true, Authority: AuthReportedByOther}, UnitMeta{}, ChannelDerived},
-		{"R1 P0-3 S11 + explicit confirm stays asr", Evidence{Source: SrcRecording, Ref: "recordings/synth-r1-r2", Day: "2026-12-05", Ch: ChannelConfirm}, UnitMeta{}, ChannelASR},
-		// P0-3② clarification: AuthUserConfirmedSeed stays C0 even on derived source codes.
-		{"R1 P0-3 seed authority on S6 memory source -> confirm", Evidence{Source: SrcMemory, Ref: "memory/synth-r1-seed.md", Day: "2026-12-05", Authority: AuthUserConfirmedSeed}, UnitMeta{}, ChannelConfirm},
-		{"R1 P0-3 seed authority on S12 ledger source -> confirm", Evidence{Source: SrcLedger, Ref: "ledger/2026-12-05", Day: "2026-12-05", Authority: AuthUserConfirmedSeed}, UnitMeta{}, ChannelConfirm},
-		// P1 channel-side: non-standard Ref recording units are still detected via meta kind aliases.
-		{"R1 P1 meta.Kind recording alias -> asr", Evidence{Source: SrcChat, Ref: "chats/synth-r1-voice", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser}, UnitMeta{Kind: "recording"}, ChannelASR},
-		{"R1 P1 meta.Kind recordings alias -> asr", Evidence{Source: SrcChat, Ref: "chats/synth-r1-voice2", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser}, UnitMeta{Kind: "recordings"}, ChannelASR},
+		{"WhoSelf+Reported=true -> derived", Evidence{Source: SrcChat, Ref: "chats/synth-ch-g1", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, Reported: true}, UnitMeta{}, ChannelDerived},
+		{"WhoSelf+SessionScheduled -> derived", Evidence{Source: SrcAssistant, Ref: "chats/persona-ch-cron", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionScheduled, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelDerived},
+		{"WhoSelf+SessionMetaDev -> derived", Evidence{Source: SrcAssistant, Ref: "chats/persona-ch-dev", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionMetaDev, Authority: AuthDirectSelfCorrection}, UnitMeta{}, ChannelDerived},
+		{"WhoSelf+SessionDispatchedTask -> derived", Evidence{Source: SrcAgent, Ref: "agents/synth-m/ch-d", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionDispatchedTask, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelDerived},
+		{"WhoSelf+SessionCodingAgent -> derived", Evidence{Source: SrcAgent, Ref: "agents/synth-m/ch-c", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionCodingAgent, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelDerived},
+		{"legacy SrcAgent empty class + WhoSelf -> derived", Evidence{Source: SrcAgent, Ref: "agents/synth-old/ch-1", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelDerived},
+		{"control SrcAgent DirectHuman + WhoSelf -> typed", Evidence{Source: SrcAgent, Ref: "agents/synth-m/ch-h", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionDirectHuman, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelTyped},
+		{"control SrcAgent DirectHuman correction -> correct", Evidence{Source: SrcAgent, Ref: "agents/synth-m/ch-h2", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionDirectHuman, Authority: AuthDirectSelfCorrection}, UnitMeta{}, ChannelCorrect},
+		// S9 is not uniformly C0; derived KB pages are C4, identity rows stay C0.
+		{"SrcKB projects/... -> derived", Evidence{Source: SrcKB, Ref: "projects/synth-ch-project", Day: "2026-12-05"}, UnitMeta{}, ChannelDerived},
+		{"SrcKB topics/... -> derived", Evidence{Source: SrcKB, Ref: "topics/synth-ch-topic", Day: "2026-12-05"}, UnitMeta{}, ChannelDerived},
+		{"SrcKB people/... -> confirm", Evidence{Source: SrcKB, Ref: "people/synth-ch-person", Day: "2026-12-05"}, UnitMeta{}, ChannelConfirm},
+		{"SrcKB topics meta kind -> derived", Evidence{Source: SrcKB, Ref: "kb/synth-ch-topic", Day: "2026-12-05"}, UnitMeta{Kind: "topics"}, ChannelDerived},
+		// Explicit high channels are clamped back by the hard guards.
+		{"Reported + explicit confirm clamped -> derived", Evidence{Source: SrcChat, Ref: "chats/synth-ch-g2", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, Reported: true, Ch: ChannelConfirm}, UnitMeta{}, ChannelDerived},
+		{"SessionMetaDev + explicit correct clamped -> derived", Evidence{Source: SrcAssistant, Ref: "chats/persona-ch-dev2", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, SessionClass: SessionMetaDev, Ch: ChannelCorrect}, UnitMeta{}, ChannelDerived},
+		{"topics ref + explicit confirm clamped -> derived", Evidence{Source: SrcKB, Ref: "topics/synth-ch-t2", Day: "2026-12-05", Ch: ChannelConfirm}, UnitMeta{}, ChannelDerived},
+		{"recording + Reported -> derived", Evidence{Source: SrcRecording, Ref: "recordings/synth-ch-r", Day: "2026-12-05", Reported: true, Authority: AuthReportedByOther}, UnitMeta{}, ChannelDerived},
+		{"S11 + explicit confirm stays asr", Evidence{Source: SrcRecording, Ref: "recordings/synth-ch-r2", Day: "2026-12-05", Ch: ChannelConfirm}, UnitMeta{}, ChannelASR},
+		// AuthUserConfirmedSeed stays C0 even on derived source codes.
+		{"seed authority on S6 memory source -> confirm", Evidence{Source: SrcMemory, Ref: "memory/synth-ch-seed.md", Day: "2026-12-05", Authority: AuthUserConfirmedSeed}, UnitMeta{}, ChannelConfirm},
+		{"seed authority on S12 ledger source -> confirm", Evidence{Source: SrcLedger, Ref: "ledger/2026-12-05", Day: "2026-12-05", Authority: AuthUserConfirmedSeed}, UnitMeta{}, ChannelConfirm},
+		// Non-standard Ref recording units are still detected via meta kind aliases.
+		{"meta.Kind recording alias -> asr", Evidence{Source: SrcChat, Ref: "chats/synth-ch-voice", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser}, UnitMeta{Kind: "recording"}, ChannelASR},
+		{"meta.Kind recordings alias -> asr", Evidence{Source: SrcChat, Ref: "chats/synth-ch-voice2", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser}, UnitMeta{Kind: "recordings"}, ChannelASR},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

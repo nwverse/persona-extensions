@@ -104,7 +104,7 @@ const (
 	HardSeedHard          = "seed_hard"
 )
 
-// PermissionPolarity constants classify whether a rule grants/relaxes or restricts/verifies permissions (v0.6 P1-2).
+// PermissionPolarity constants classify whether a rule grants/relaxes or restricts/verifies permissions.
 // Rules with PermissionGrantOrRelax (or unknown/empty polarity) must never auto-promote to standing or Band 0 hot slot.
 const (
 	PermissionGrantOrRelax     = entry.PermissionGrantOrRelax
@@ -117,13 +117,13 @@ func NormalizePermissionPolarity(s string) string {
 	return entry.NormalizePermissionPolarity(s)
 }
 
-// PromotionBasis method constants record how a rule attained standing eligibility (v0.6 P0-2 / N-1).
+// PromotionBasis method constants record how a rule attained standing eligibility.
 const (
 	PromotionMethod1107Strict  = "1107_strict"
 	PromotionMethod2w2sRelaxed = "2w2s_relaxed"
 	PromotionMethodUser        = "user"
 	PromotionMethodSeed        = "seed"
-	// PromotionMethodOverviewSynth records a rule migrated from an overview pattern that passed Scheme A on its own
+	// PromotionMethodOverviewSynth records a rule migrated from an overview pattern that passed standing eligibility on its own
 	// same-source leaf evidence (v0.7): not a new auto-promotion, so the shadow auto-promotion hold does not apply.
 	PromotionMethodOverviewSynth = "overview_synth"
 )
@@ -303,6 +303,7 @@ type State struct {
 	Rules            map[string]*LedgerRule   `json:"rules"`
 	MappedSig        string                   `json:"mapped_sig,omitempty"`
 	MappedAt         string                   `json:"mapped_at,omitempty"`
+	MappedRefused    int                      `json:"mapped_refused,omitempty"`
 	UpdatedAt        string                   `json:"updated_at,omitempty"`
 	RejectedLineages []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
 }
@@ -449,7 +450,7 @@ func sortRules(rules []*LedgerRule) {
 	})
 }
 
-// Digest bounds for daily/fast extraction context injection (v0.5 §2.3).
+// Digest bounds for daily/fast extraction context injection.
 const (
 	DefaultDigestMaxRules = 80
 	DefaultDigestMaxBytes = 3500
@@ -507,7 +508,7 @@ func (s *State) Digest(maxRules int) string {
 	return b.String()
 }
 
-// Hash returns a deterministic FNV-128a hash over the ledger's sorted rules for cache invalidation (v0.5 §6.3).
+// Hash returns a deterministic FNV-128a hash over the ledger's sorted rules for cache invalidation.
 func (s *State) Hash() [16]byte {
 	var out [16]byte
 	if s == nil || len(s.Rules) == 0 {

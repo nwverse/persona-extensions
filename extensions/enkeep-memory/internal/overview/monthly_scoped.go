@@ -2,7 +2,6 @@ package overview
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -67,8 +66,12 @@ func (r *Runner) monthlyScoped(ctx context.Context, st *store.State, s *State, m
 		}
 		var out mergeOutput
 		err := r.call(ctx, run, "merge", model.Medium, mergePrompt, mergeSchema, in, mergeMaxTok, &out)
-		if errors.Is(err, model.ErrRefused) {
-			run.Counts["merge_refused"]++
+		if cause, ok := model.SplitCauseOf(err); ok {
+			if cause == model.SplitCauseRefused {
+				run.Counts["merge_refused"]++
+			} else {
+				run.Counts["merge_unreadable"]++
+			}
 			continue
 		}
 		if err != nil {
@@ -111,7 +114,7 @@ func (r *Runner) monthlyScoped(ctx context.Context, st *store.State, s *State, m
 					Action: SuggestionScopeWidenReview, Reason: "categories or source space kept; widening needs review"})
 			}
 		} else {
-			recountScoped(st, p, "")
+			r.recountScopedFor(st, p, "")
 		}
 		if p.Gate == "" {
 			check = append(check, p.ID)
@@ -130,7 +133,7 @@ func (r *Runner) monthlyScoped(ctx context.Context, st *store.State, s *State, m
 	if err := r.counterSearch(ctx, st, s, run, check, end, "", now); err != nil {
 		return run, err
 	}
-	// 4. Global Reconciliation Pass at month end (v0.4.0 §1.4).
+	// 4. Global Reconciliation Pass at month end.
 	if recIDs, err := r.Reconcile(ctx, st, s, run, "", now); err != nil {
 		return run, err
 	} else {

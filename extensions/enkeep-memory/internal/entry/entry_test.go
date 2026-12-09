@@ -47,7 +47,7 @@ func TestClassifyOpsRunbook(t *testing.T) {
 		{"cli_git_pr", &Entry{Facet: Workflow, Text: "占位示例：gh pr list 对照 origin/main"}},
 		{"merge_script", &Entry{Facet: Workflow, Text: "图书目录先存草稿，核对后再用合并脚本归档"}},
 		{"draft_pr_squash_en", &Entry{Facet: Interaction, Text: "Placeholder example that mentions a squash merge"}},
-		{"quota_routing", &Entry{Facet: Interaction, Text: "API 限流或额度超过 90% 时自动分流"}},
+		{"quota_routing", &Entry{Facet: Interaction, Text: "占位示例：触发 API 限流时按规则退避或分流"}},
 	}
 	for _, tc := range opsCases {
 		if !ClassifyOpsRunbook(tc.e) {
@@ -68,7 +68,7 @@ func TestClassifyOpsRunbook(t *testing.T) {
 		{"world_fact_not_ops", &Entry{Facet: World, Text: "占位社区的 host-a 旁边有一家面包房"}},
 		{"people_not_ops", &Entry{Facet: People, Text: "同事负责维护 docker 镜像"}},
 		{"routine_export_methodology", &Entry{Facet: Interaction, Text: "要的是每季轮换的种植表，而不是一次性清单"}},
-		// v0.5 §2.5 tightened universal_contract cases (must NOT be misclassified as ops_runbook):
+		// Tightened universal_contract cases (must NOT be misclassified as ops_runbook):
 		{"progress_reporting_general", &Entry{Facet: Interaction, Text: "占位示例：花园浇水的定时任务中定期查看水压，不让苗床积水"}},
 		{"authorized_execution_general", &Entry{Facet: Interaction, Text: "占位示例：果园采摘遇到能自行清理的落枝就顺手捡走再继续"}},
 		{"pr_review_goal_general", &Entry{Facet: Workflow, Text: "占位示例：审查合并 PR 时核对占位目标是否达成"}},

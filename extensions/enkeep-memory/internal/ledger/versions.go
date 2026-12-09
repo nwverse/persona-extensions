@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// VersionsFile is the append-only entity version ledger beside ledger-state.json (v0.7 D6).
+// VersionsFile is the append-only entity version ledger beside ledger-state.json.
 //
 // Each line is one EntityVersion. Lines are only ever appended: a later wording, status or scope of the same entity
 // is a new line whose ValidFrom is the day it took effect, never a rewrite of an earlier line and never a back-dated

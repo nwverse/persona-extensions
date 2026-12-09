@@ -285,6 +285,7 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 	began := rt.now()
 	remChain := chain
 	var priorAttempts []Attempt
+	var priorHeld *PausedError
 	for {
 		stepBegan := rt.now()
 		out, err := call(ctx, rr, remChain)
@@ -295,6 +296,9 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 			for _, a := range out.Attempts {
 				iterAttempts = append(iterAttempts, failed(a))
 				before += a.Seconds
+			}
+			if h, ok := heldAttempts(out.Attempts, rt.now()); ok {
+				priorHeld = mergeHeld(priorHeld, h)
 			}
 			ans := Attempt{Model: out.Candidate, Secs: secs - before}
 			if ans.Secs < 0 {
@@ -321,8 +325,7 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 						continue
 					}
 				}
-				rt.done(ctx, began, r, est, size, allAttempts, "", false, note)
-				return Response{}, &RefusalError{Message: "stop_reason refusal", Models: attemptedModels(allAttempts)}
+				return rt.finishUnanswered(ctx, began, r, est, size, allAttempts, priorHeld, Response{}, false, false, note, legacy, nil, "stop_reason refusal")
 			}
 			resp := response(r, out.ModelCompleteResult)
 			if resp.Model == "" {
@@ -339,6 +342,9 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 		}
 		var iterAttempts []Attempt
 		var held *PausedError // a candidate the hub held: the call waits and is asked again (pause.go)
+		var keptResp Response
+		var hasKeptResp bool
+		var unreadableSingle bool
 		switch e.Code {
 		case wire.ModelErrorCodeInvalidParams:
 			if len(priorAttempts) == 0 && strings.Contains(e.Message, `"models"`) { // json: unknown field "models"
@@ -367,11 +373,11 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 			iterAttempts = []Attempt{{Model: m, Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
 			held, _ = pausedOf(e.Code, e.Message, e.Data, rt.now())
 			if e.Code == wire.ModelErrorCodeInvalidOutput {
-				if resp, ok := fromInvalidOutput(e.Data); ok { // the reply the hub returned anyway goes to the step's checks
+				if resp, ok := fromInvalidOutput(e.Data); ok {
 					resp.Model = cmpOr(resp.Model, m)
-					allAttempts := append(slices.Clone(priorAttempts), iterAttempts...)
-					rt.done(ctx, began, r, est, size, allAttempts, resp.Model, len(priorAttempts) > 0, "reply kept though it does not match", resp.InTokens, resp.OutTokens)
-					return resp, nil
+					keptResp, hasKeptResp = resp, true
+				} else {
+					unreadableSingle = true
 				}
 			}
 		}
@@ -379,37 +385,79 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 			iterAttempts = []Attempt{{Model: strings.Join(remChain, "|"), Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
 		}
 		attempts := append(slices.Clone(priorAttempts), iterAttempts...)
-		if held != nil {
-			// Held, not failed: no fallback to the old way or anything else; Hub.Complete waits and asks the chain again.
-			rt.held(began, r, est, size, attempts, held)
-			return Response{}, held
-		}
-		switch {
-		case every(attempts, ReasonNotOffered):
-			// None of the route's models is offered (another user's providers, say): the purpose's own model is.
-			return rt.old(ctx, r, est, size, legacy, "no route model offered", attempts...)
-		case onlyFormatOrNotOffered(attempts):
-			// No candidate matched the schema (the others were not offered): the reply the hub had is not in the data of
-			// model_candidates_failed, so the old call asks the purpose's model, whose reply comes back even when it does
-			// not match, for the step's own checks of each item, as before routes (0.2.0-beta.33; before, a chain with a
-			// candidate not offered and one not matching failed the call, and the unit went unread).
-			return rt.old(ctx, r, est, size, legacy, "no candidate matched the schema", attempts...)
-		}
-		rt.done(ctx, began, r, est, size, attempts, "", false, "")
-		last := attempts[len(attempts)-1]
-		if last.Reason == ReasonRefused || onlyRefusedOrNotOffered(attempts) {
-			msg := e.Message
-			if last.Reason != ReasonRefused {
-				msg = refusedAttemptMessage(attempts, msg)
-			}
-			return Response{}, &RefusalError{Message: msg, Models: attemptedModels(attempts)}
-		}
-		switch last.Reason {
-		case ReasonUnavailable, ReasonNotOffered:
-			return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, e.Message)
-		}
-		return Response{}, err
+		return rt.finishUnanswered(ctx, began, r, est, size, attempts, mergeHeld(priorHeld, held), keptResp, hasKeptResp, unreadableSingle, "", legacy, err, e.Message)
 	}
+}
+
+// finishUnanswered applies the single ordered classification rule when no candidate in the chain answered:
+//  1. Any candidate held by the hub (model_paused) -> wait/retry the whole chain (*PausedError).
+//  2. Single-candidate valid JSON object reply with no refusal anywhere in the chain -> hand to the step's checks.
+//     If any candidate in the chain refused, nonconforming replies are never handed over and stay format failures.
+//  3. Every candidate not offered -> legacy purpose model.
+//  4. Only format/not_offered failures (no refusal) where replies do not look truncated/non-JSON -> legacy purpose model.
+//     Truncated or non-JSON replies skip legacy fallback and classify directly as *UnreadableOutputError.
+//  5. Record attempts and stats; if any candidate refused (in any order, regardless of other failures) -> *RefusalError.
+//  6. Only format/not_offered failures (no refusal) -> *UnreadableOutputError.
+//  7. Last candidate unavailable/not_offered (with no refusal) -> ErrUnavailable.
+//  8. Otherwise -> original error.
+func (rt *Route) finishUnanswered(
+	ctx context.Context,
+	began time.Time,
+	r Request,
+	est int,
+	size string,
+	attempts []Attempt,
+	held *PausedError,
+	keptResp Response,
+	hasKeptResp bool,
+	unreadableSingle bool,
+	note string,
+	legacy func(context.Context, Request) (Response, error),
+	rawErr error,
+	fallbackMsg string,
+) (Response, error) {
+	switch {
+	case held != nil:
+		// Held, not failed: no fallback to the old way or anything else; Hub.Complete waits and asks the chain again.
+		rt.held(began, r, est, size, attempts, held)
+		return Response{}, held
+	case hasKeptResp && !hasAttemptReason(attempts, ReasonRefused):
+		// Single-candidate nonconforming valid JSON object with no refusal anywhere in the chain goes to the step's checks.
+		rt.done(ctx, began, r, est, size, attempts, keptResp.Model, false, "reply kept though it does not match", keptResp.InTokens, keptResp.OutTokens)
+		return keptResp, nil
+	case every(attempts, ReasonNotOffered):
+		// None of the route's models is offered (another user's providers, say): the purpose's own model is.
+		return rt.old(ctx, r, est, size, legacy, "no route model offered", attempts...)
+	case onlyFormatOrNotOffered(attempts) && !unreadableSingle && !attemptsLookUnreadable(attempts):
+		// No candidate matched the schema (the others were not offered), and none reported truncation or non-JSON:
+		// ask the purpose's model so a valid-JSON reply with missing/extra fields can still go to per-item checks.
+		return rt.old(ctx, r, est, size, legacy, "no candidate matched the schema", attempts...)
+	}
+	rt.done(ctx, began, r, est, size, attempts, "", false, note)
+	if hasAttemptReason(attempts, ReasonRefused) {
+		return Response{}, newRefusalError(attempts, fallbackMsg)
+	}
+	if onlyFormatOrNotOffered(attempts) {
+		return Response{}, newUnreadableOutputError(attempts, fallbackMsg)
+	}
+	switch attempts[len(attempts)-1].Reason {
+	case ReasonUnavailable, ReasonNotOffered:
+		return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, fallbackMsg)
+	}
+	return Response{}, rawErr
+}
+
+func mergeHeld(a, b *PausedError) *PausedError {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	if b.Until.After(a.Until) {
+		return b
+	}
+	return a
 }
 
 func contains(list []string, s string) bool {
@@ -445,31 +493,19 @@ func onlyFormatOrNotOffered(attempts []Attempt) bool {
 	return format
 }
 
-// onlyRefusedOrNotOffered: every candidate either refused or was not offered, and at least one refused.
-func onlyRefusedOrNotOffered(attempts []Attempt) bool {
-	ref := false
+// attemptsLookUnreadable reports whether any format-failed attempt carries one of the hub's
+// verbatim unreadable/truncation signals rather than a schema field mismatch on a valid JSON object.
+func attemptsLookUnreadable(attempts []Attempt) bool {
 	for _, a := range attempts {
-		switch a.Reason {
-		case ReasonRefused:
-			ref = true
-		case ReasonNotOffered:
-		default:
-			return false
+		if a.Reason != ReasonFormat {
+			continue
+		}
+		if strings.Contains(a.Message, "the reply has no JSON value") ||
+			strings.Contains(a.Message, "(the reply was cut off at max_tokens)") {
+			return true
 		}
 	}
-	return ref
-}
-
-func refusedAttemptMessage(attempts []Attempt, fallback string) string {
-	for i := len(attempts) - 1; i >= 0; i-- {
-		if attempts[i].Reason == ReasonRefused {
-			if attempts[i].Message != "" {
-				return attempts[i].Message
-			}
-			return "stop_reason refusal"
-		}
-	}
-	return fallback
+	return false
 }
 
 func hasAttemptReason(attempts []Attempt, want string) bool {
@@ -498,6 +534,8 @@ func (rt *Route) old(ctx context.Context, r Request, est int, size string, legac
 	switch {
 	case paused:
 		a.Reason, a.Code, a.Message = ReasonPaused, wire.ModelErrorCodeModelPaused, cut(p.Message, 160)
+	case errors.Is(err, ErrUnreadableOutput):
+		a.Reason, a.Message = ReasonFormat, cut(err.Error(), 160)
 	case err != nil:
 		a.Reason, a.Message = ReasonError, cut(err.Error(), 160)
 	}
@@ -594,7 +632,7 @@ type Counts struct {
 	Paused   int                    `json:"paused"`    // tries the hub held (model_paused): waited out and asked again
 	Models   map[string]*ModelCount `json:"models"`
 	Recent   []Call                 `json:"recent"` // the last recentCalls calls, oldest first
-	// The cost line (design v2 §4.7, 0.2.0-beta.38): calls and tokens per local day, in all and for the reruns
+	// The cost line: calls and tokens per local day, in all and for the reruns
 	// apart, and since CostSince.
 	CostSince string              `json:"cost_since,omitempty"`
 	Days      map[string]*DayCost `json:"days,omitempty"` // YYYY-MM-DD in the hub's time zone
@@ -608,6 +646,7 @@ type DayCost struct {
 	Rerun            Cost           `json:"rerun"`
 	Refusals         map[string]int `json:"refusals,omitempty"`          // step -> unanswered calls where a candidate refused
 	RefusedFallbacks map[string]int `json:"refused_fallbacks,omitempty"` // step -> calls where a candidate refused and a fallback answered
+	Unreadable       map[string]int `json:"unreadable,omitempty"`        // step -> unanswered calls where replies were unreadable/truncated
 	MissingRaw       int            `json:"missing_raw,omitempty"`       // forced-rerun Done chunks re-sent because raw answer was missing
 }
 
@@ -813,6 +852,11 @@ func (s *Stats) add(c Call) {
 				}
 				d.RefusedFallbacks[c.Step]++
 			}
+		} else if c.Step != "" && c.Answered == "" && onlyFormatOrNotOffered(c.Attempts) {
+			if d.Unreadable == nil {
+				d.Unreadable = map[string]int{}
+			}
+			d.Unreadable[c.Step]++
 		}
 		if len(n.Days) > costDays {
 			keys := make([]string, 0, len(n.Days))
@@ -909,7 +953,7 @@ func (s *Stats) Snapshot() Counts {
 }
 
 // CostLines are the cost lines for the status tool and the run log: the day asked for, the total since the first
-// counted day, and the reruns' total (design v2 §4.7).
+// counted day, and the reruns' total.
 func (s Counts) CostLines(day string) []string {
 	d := s.Days[day]
 	if d == nil {

@@ -27,7 +27,7 @@
         "id": "c2",
         "scopes": [ { "kind": "project", "name": "old-workspace-alpha" } ],
         "evidence": [
-          { "source": "legacy-archive", "ref": "archive/ws-c2", "day": "2026-11-18", "workspace": "old-workspace-alpha" }
+          { "source": "legacy-archive", "ref": "archive/legacy-ws-2", "day": "2026-11-18", "workspace": "old-workspace-alpha" }
         ]
       },
       "want": {

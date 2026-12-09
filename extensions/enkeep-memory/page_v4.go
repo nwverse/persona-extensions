@@ -1,6 +1,6 @@
 package main
 
-// The v4 pages (design §4.2, §4.3, §5.7, §6.1 G, §8, §9.3, §9.5; work package P7): the start card, the sources card,
+// The v4 pages: the start card, the sources card,
 // the exits' state, the first-run questions, the six facets and the people cards, the switches and the check page.
 // Everything is read from the last snapshot (a.read) and written only through the curator's entry API (UserAct,
 // Observe) or the fields the page owns (State.Onboarding, user switches, verdicts).
@@ -219,8 +219,8 @@ func kb(n int) string {
 	return fmt.Sprintf("%d B", n)
 }
 
-// sourcesSection is the sources card (§1.7, 4.2): is each source there, how much was read, why not, the speaker
-// attribution checks and whether chit-chat may teach people (K16); this week's reading of tool segments (3.1); and
+// sourcesSection is the sources card: is each source there, how much was read, why not, the speaker
+// attribution checks and whether chit-chat may teach people (K16); this week's reading of tool segments; and
 // the hint when the knowledge base does not know the user's accounts.
 func (a *app) sourcesSection(ctx context.Context, t tr, st *store.State) []wire.Section {
 	var rows []wire.Component
@@ -333,7 +333,7 @@ type facetCount struct{ Settled, Watching, SeenTwice int }
 
 // facetCounts counts each facet's live entries for the start card. A concrete action under a class is the class's
 // evidence, not an entry of its own here (the facet page lists it under its class), and dormant or shifting entries
-// are not on the start card: before 0.2.0-beta.38 both counted as "正在攒", so a facet showed 56 against 1411.
+// are not on the start card (counting them as "正在攒" inflated a facet's count).
 func facetCounts(st *store.State) map[entry.Facet]facetCount {
 	out := map[entry.Facet]facetCount{}
 	for _, e := range st.Entries {
@@ -430,7 +430,7 @@ func forksSeen(st *store.State, f entry.Facet) []forkSeen {
 	return out
 }
 
-// missingFor says, per facet, which source it lacks and what the user could connect (§1.7): a sentence, never a
+// missingFor says, per facet, which source it lacks and what the user could connect: a sentence, never a
 // push. "" when the facet has what it needs.
 func missingFor(t tr, st *store.State, f entry.Facet) string {
 	s1, s7, s8 := have(st, entry.SrcAssistant), have(st, entry.SrcAbout), have(st, entry.SrcChat)
@@ -557,7 +557,7 @@ func (a *app) startPage(ctx context.Context, t tr, st *store.State) []wire.Secti
 	return out
 }
 
-// portraitHeroSection is Hero Section 1 on the Start tab (v0.5 §4.4): "My Portrait (Who I am & guardrails)".
+// portraitHeroSection is Hero Section 1 on the Start tab: "My Portrait (Who I am & guardrails)".
 func (a *app) portraitHeroSection(t tr, st *store.State) wire.Section {
 	pt := a.portraitSnapshot(st)
 	sub := t.s("还没有生成「我是谁」综述：随着日常对话里的自述或确认画像线索，这里会自动长出来。",
@@ -596,7 +596,7 @@ func (a *app) portraitHeroSection(t tr, st *store.State) wire.Section {
 	}
 }
 
-// collabHeroSection is Hero Section 2 on the Start tab (v0.5 §4.4): Ledger, Periodic Overview, and Collaboration/Six-facet overview.
+// collabHeroSection is Hero Section 2 on the Start tab: Ledger, Periodic Overview, and Collaboration/Six-facet overview.
 func (a *app) collabHeroSection(t tr, st *store.State) wire.Section {
 	hard, active, _, _, promoteDue := ledgerCounts(a.ledgerSnapshot())
 	ledgerSub := t.f("硬规则 %d · 生效 %d · 违规待转硬 %d", "Hard %d · Active %d · Promote-hard due %d", hard, active, promoteDue)

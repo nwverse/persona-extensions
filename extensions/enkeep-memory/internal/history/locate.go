@@ -96,7 +96,7 @@ func LocateChat(
 		loc = time.UTC
 	}
 
-	// P0-5: a chat with no messages and no last_at has no day chain to walk; treat it as
+	// A chat with no messages and no last_at has no day chain to walk; treat it as
 	// fully scanned with a zero-value watermark instead of reading today and looping on
 	// StartMissing forever.
 	if meta.Messages == 0 && meta.LastAt.IsZero() {
@@ -232,7 +232,7 @@ func LocateChat(
 		case DayAppended:
 			res.AppendedDays++
 			// Changed content on a previously seen day always re-enters the queue with
-			// supersession of the older pending fingerprint; the H3 Done-key cache makes
+			// supersession of the older pending fingerprint; the history executor's Done-key cache makes
 			// unchanged units zero-model anyway.
 			added, superseded, err := enqueueDay(queue, meta, day, fpRec, cfg, batchID, now)
 			if err != nil {

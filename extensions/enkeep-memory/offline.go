@@ -48,7 +48,7 @@ func offline(args []string) error {
 	synth := fs.Bool("synth", false, "consolidate the entries after the days (catch up the filing, settle the statuses)")
 	consolidateOnly := fs.Bool("consolidate-only", false, "do not read the days again: on a state that has the entries already, run the consolidation day by day, and the weekly pass at every week's end and after the last day")
 	peopleOnly := fs.Bool("people-only", false, "do not read the days again: on a state that has the entries already, count the intersection list and the direct chats' rhythm over the days, run the card pass and propose the person pages (readout in people-cards.json)")
-	workers := fs.Int("workers", model.LimitConcurrent, "model calls at once in the daily pass (at most 4: the project's limit, design v2 §4.7)")
+	workers := fs.Int("workers", model.LimitConcurrent, "model calls at once in the daily pass (at most 4: the project's limit)")
 	cache := fs.String("cache", "", "answer cache directory (default: <state>/model-cache)")
 	week := fs.Bool("week", false, "run the weekly pass for the week of the last day afterwards")
 	mode := fs.String("mode", "review", "mode: shadow | review")
@@ -445,7 +445,7 @@ func units(ctx context.Context, src kbsrc.Source, st *store.Store) map[string][]
 	releaseDone, _ := st.AcquireDone()
 	defer releaseDone()
 	out := map[string][]exportLine{}
-	// PR-H1: stream the indexed Done set instead of loading the whole table.
+	// Stream the indexed Done set via the byte-offset index instead of loading the whole table.
 	_ = st.RangeDone(func(d *store.Done) error {
 		if d.Step != "daily" && d.Step != "memory" {
 			return nil

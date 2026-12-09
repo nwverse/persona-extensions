@@ -208,7 +208,7 @@ func TestSecretInterception(t *testing.T) {
 	svc := NewService(hub, sm, time.UTC)
 
 	secretCases := []UpsertRequest{
-		{Rulebook: "demo-handbook", Group: "ops", Text: "Use token sk-ant-abcdefghijklmnopqrstuvwx123456 for staging."},
+		{Rulebook: "demo-handbook", Group: "ops", Text: "Use token " + "sk-ant-" + strings.Repeat("x", 32) + " for staging."},
 		{Rulebook: "demo-handbook", Group: "ops", Text: "Keep logs clean.", Quote: "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456"},
 		{Rulebook: "demo-handbook", Group: "ops", Text: "Rotate keys.", ProvenanceNote: "password=superSecretValue99"},
 		{Rulebook: "demo-handbook", Group: "ops", Text: "SSH policy.", CompactText: "-----BEGIN OPENSSH PRIVATE KEY-----"},

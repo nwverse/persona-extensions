@@ -65,18 +65,18 @@ func TestAttachDerivedAliasesReadOnlyAndSubjectsBudget(t *testing.T) {
 	st := &store.State{
 		Entries: map[string]*entry.Entry{},
 		Contacts: map[string]*entry.Contact{
-			"person:alpha": {Name: "Lazuli Mockel", Aliases: []string{"UserBoundAlias"}},
+			"person:alpha": {Name: "SynthPol Mockel", Aliases: []string{"UserBoundAlias"}},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-alpha": {
 					ID:     "n-alpha",
 					Type:   "person",
-					Name:   "Lazuli Mockel",
+					Name:   "SynthPol Mockel",
 					Status: "active",
 					Refs:   []string{"people/alpha"},
 					Aliases: []store.Alias{
-						{Name: "LazixGraph", From: "extract"},
+						{Name: "SynthixGraph", From: "extract"},
 						{Name: "OwnerNick", From: "owner"},
 						// Oversized multi-byte alias (>80 B UTF-8) must be clipped cleanly to <= 80 B without invalid UTF-8.
 						{Name: strings.Repeat("长别名测试", 8), From: "extract"},
@@ -89,7 +89,7 @@ func TestAttachDerivedAliasesReadOnlyAndSubjectsBudget(t *testing.T) {
 	input := []entry.PersonPortraitExport{
 		{
 			Person:       "person:alpha",
-			Name:         "Lazuli Mockel",
+			Name:         "SynthPol Mockel",
 			PortraitTier: entry.PortraitTierFocus,
 			Aliases:      []string{"UserBoundAlias"},
 			// 5 project subjects supplied (including one >80 B UTF-8); only <= 3 extra projects should be kept and clipped <= 80 B.
@@ -161,7 +161,7 @@ func TestAttachDerivedAliasesReadOnlyAndSubjectsBudget(t *testing.T) {
 			}
 		}
 		// Verify strict priority order: CanonicalName -> Contact.Aliases -> DerivedAliases -> <= 3 core projects.
-		if len(e.Subjects) < 4 || e.Subjects[0] != "Lazuli Mockel" || e.Subjects[1] != "UserBoundAlias" || e.Subjects[2] != "OwnerNick" || e.Subjects[3] != "LazixGraph" {
+		if len(e.Subjects) < 4 || e.Subjects[0] != "SynthPol Mockel" || e.Subjects[1] != "UserBoundAlias" || e.Subjects[2] != "OwnerNick" || e.Subjects[3] != "SynthixGraph" {
 			t.Errorf("%s subject priority mismatch: %v", e.ID, e.Subjects)
 		}
 		if slices.Contains(e.Subjects, "ProjectD") || slices.Contains(e.Subjects, "ProjectE") {
@@ -293,9 +293,9 @@ func TestEnvProcedureSubjectsAndSkeletonTripleRank(t *testing.T) {
 		Facet:     entry.World,
 		Type:      "relation",
 		Predicate: "owns",
-		Subject:   "Lazuli Mockel",
+		Subject:   "SynthPol Mockel",
 		Object:    "demo-worker",
-		Text:      "Lazuli Mockel owns demo-worker",
+		Text:      "SynthPol Mockel owns demo-worker",
 		Status:    entry.Stable,
 		Count:     12,
 		Last:      "2026-12-01",

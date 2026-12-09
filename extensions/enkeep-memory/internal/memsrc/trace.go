@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Standing slot labels recorded in entry.ExitTraceItem.Slot (v0.5 §6.1, §6.2).
+// Standing slot labels recorded in entry.ExitTraceItem.Slot.
 const (
 	SlotBand0Hot       = "band0_hot"
 	SlotBand1Guardrail = "band1_guardrail"
@@ -24,7 +24,7 @@ const (
 	SlotBand3Principle = "band3_principle"
 )
 
-// Trace item kind labels recorded in entry.ExitTraceItem.Kind (v0.5 §6.1).
+// Trace item kind labels recorded in entry.ExitTraceItem.Kind.
 const (
 	TraceKindEntry          = "entry"
 	TraceKindLedgerRule     = "ledger_rule"
@@ -33,7 +33,7 @@ const (
 	TraceKindPersonPortrait = "person_portrait"
 )
 
-// Sub-budgets for Band 1B portrait standing slices (v0.5 §4.5).
+// Sub-budgets for Band 1B portrait standing slices.
 const (
 	portraitIdentityMaxItems = 4
 	portraitIdentityMaxBytes = 400
@@ -454,14 +454,16 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	views := collectV05Views(extras)
 
 	effOpts := CompileOptions{
-		AllocMode:          opts.AllocMode,
-		AsOfDay:            strings.TrimSpace(opts.AsOfDay),
-		HubRulebook:        append(slices.Clone(views.hubRulebook), opts.HubRulebook...),
-		Tombstones:         append(slices.Clone(views.tombstones), opts.Tombstones...),
-		UnifiedLine:        opts.UnifiedLine,
-		UnifiedLineOptions: opts.UnifiedLineOptions,
-		UnifiedLineContext: opts.UnifiedLineContext,
-		UnifiedLineAudit:   opts.UnifiedLineAudit,
+		AllocMode:               opts.AllocMode,
+		AsOfDay:                 strings.TrimSpace(opts.AsOfDay),
+		HubRulebook:             append(slices.Clone(views.hubRulebook), opts.HubRulebook...),
+		Tombstones:              append(slices.Clone(views.tombstones), opts.Tombstones...),
+		UnifiedLine:             opts.UnifiedLine,
+		UnifiedLineOptions:      opts.UnifiedLineOptions,
+		UnifiedLineContext:      opts.UnifiedLineContext,
+		UnifiedLineAudit:        opts.UnifiedLineAudit,
+		ClaimsSource:            opts.ClaimsSource,
+		WireApplicabilityActive: opts.WireApplicabilityActive,
 	}
 	if effOpts.AllocMode == "" {
 		effOpts.AllocMode = views.allocMode
@@ -596,9 +598,14 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		line := ""
 		prelimDropped := false
 		var expandedCov []string
+		readingIDs := slices.Clone(r.CoveredIDs)
 		if effOpts.UnifiedLine {
 			expandedCov = expandLineageIDs(st, r.CoveredIDs)
-			it := ledgerItemToExitItem(st, id, bucket, prefix, r, expandedCov, effOpts.UnifiedLineContext)
+			itemBacking := expandedCov
+			if effOpts.ClaimsSource.Active() {
+				itemBacking = readingIDs
+			}
+			it := ledgerItemToExitItemWithSource(st, id, bucket, prefix, r, itemBacking, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 			if strings.TrimSpace(it.Body) == "" {
 				continue
 			}
@@ -656,6 +663,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			Days:               max(1, r.EvidenceCount),
 			Last:               lastDay,
 			CoveredIDs:         expandedCov,
+			ReadingIDs:         readingIDs,
 			ViolationCount:     r.ViolationCount,
 			RecentViol14d:      r.RecentViol14d,
 			GuardrailExempt:    r.GuardrailExempt || bucket == BucketGuardrail,
@@ -670,9 +678,9 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			DemotedByConflict:  r.DemotedByConflict,
 		}
 		hotPermOK := effPermPol != entry.PermissionGrantOrRelax && (isUserOrSeed || entry.IsPermissionPolarityAllowedForAutoStanding(effPermPol))
-		// I-1 / I-2 / I-3: legacy StatusActive rules failing Scheme A (or proposed Band 0 hot-slot corrections)
+		// Legacy StatusActive rules failing strict promotion (or proposed Band 0 hot-slot corrections)
 		// carry StandingDisqualified=true so they never enter permanent standing, while still competing for
-		// Band 0 Hot Slot ONLY when HotSlotEligible=true and passing the full I-2 gate suite (including
+		// Band 0 Hot Slot ONLY when HotSlotEligible=true and passing the full hot-slot gate suite (including
 		// polarity, tombstone, and Hub rulebook dedup enforced inside residentWithinWithTrace).
 		if r.StandingDisqualified {
 			if r.HotSlotEligible && hotPermOK {
@@ -694,7 +702,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			}
 			continue
 		}
-		// P1-2: grant_or_relax rules without explicit user/seed confirmation never enter permanent standing.
+		// Rules with grant_or_relax polarity never enter permanent standing without explicit user/seed confirmation.
 		if !isUserOrSeed && effPermPol == entry.PermissionGrantOrRelax {
 			recordPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
@@ -729,7 +737,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				contractTxt = append(contractTxt, line)
 			}
-			// Band 0 Hot Slot (§6.2, I-2/I-3): the ledger's HotSlotEligible already applies the shadow switch; the
+			// Band 0 Hot Slot: the ledger's HotSlotEligible already applies the shadow switch; the
 			// RecentViol14d >= 2 shortcut is kept only for user/seed-confirmed rules, so in shadow mode an automatic
 			// rule never reaches Band 0 through its violation count alone.
 			confirmedHot := isUserOrSeed || r.HardReason == "user_confirmed" || r.HardReason == "seed_hard"
@@ -821,7 +829,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				var line string
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItem(st, id, BucketGuardrail, GuardrailTag, cl, claimEvIDs, effOpts.UnifiedLineContext)
+					it := portraitClaimToExitItemWithSource(st, id, BucketGuardrail, GuardrailTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 					if strings.TrimSpace(it.Body) == "" {
 						continue
 					}
@@ -888,13 +896,13 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				Subjects:    slices.Clone(cl.Subjects),
 				TraceKind:   traceKind,
 			}
-			// Only identity_stage (<=4 items, <=400 B) and communication_cognition (<=3 items, <=350 B) enter Band 1B (§4.5).
+			// Only identity_stage (<=4 items, <=400 B) and communication_cognition (<=3 items, <=350 B) enter Band 1B.
 			switch dim {
 			case entry.PortraitDimIdentityStage:
 				var line string
 				prelimDropped := false
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItem(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext)
+					it := portraitClaimToExitItemWithSource(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 					if strings.TrimSpace(it.Body) == "" {
 						continue
 					}
@@ -953,7 +961,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				var line string
 				prelimDropped := false
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItem(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext)
+					it := portraitClaimToExitItemWithSource(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 					if strings.TrimSpace(it.Body) == "" {
 						continue
 					}
@@ -1102,9 +1110,14 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		text := ""
 		prelimDropped := false
 		var covIDs []string
+		readingIDs := mergeUniqueStrings(x.CoveredIDs, x.Evidence)
 		if effOpts.UnifiedLine {
-			covIDs = expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
-			it := overviewExtraToExitItem(st, e.ID, bucket, prefix, x, covIDs, effOpts.UnifiedLineContext)
+			covIDs = expandLineageIDs(st, readingIDs)
+			itemBacking := covIDs
+			if effOpts.ClaimsSource.Active() {
+				itemBacking = readingIDs
+			}
+			it := overviewExtraToExitItemWithSource(st, e.ID, bucket, prefix, x, itemBacking, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 			if strings.TrimSpace(it.Body) == "" {
 				continue
 			}
@@ -1147,6 +1160,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			Days:            quotes,
 			Last:            x.Last,
 			Polarity:        x.Polarity,
+			ReadingIDs:      readingIDs,
 			Dimension:       x.Dimension,
 			Group:           x.Group,
 			CoveredIDs:      covIDs,
@@ -1184,7 +1198,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	}
 
 	// 5. Collect Band 0 Hot Slot, Band 1A Guardrail L0, uncovered high-priority sovereign/seed L0 fallback (L1 semantic
-	// coverage contract §6.1), and cold-start ordinary L0 candidates.
+	// coverage), and cold-start ordinary L0 candidates.
 	entryIDs := make([]string, 0, len(st.Entries))
 	for id := range st.Entries {
 		entryIDs = append(entryIDs, id)
@@ -1206,7 +1220,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		}
 		if ok {
 			if effOpts.UnifiedLine {
-				it := entryToExitItem(e, hc.Bucket, "", candidateIdentity(hc), effOpts.UnifiedLineContext)
+				it := entryToExitItemWithSource(st, e, hc.Bucket, "", candidateIdentity(hc), effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 				unifiedItems[itemLaneKey(e.ID, hc.Bucket)] = it
 				if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
 					hc.Text = line
@@ -1227,7 +1241,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		}
 
 		// High-priority sovereign / confirmed-seed / guardrail-exempt L0 entries are ALWAYS passed to ResidentWithin
-		// so L1 semantic coverage can verify whether they are actually covered and supplement uncovered ones (§6.1).
+		// so L1 semantic coverage can verify whether they are actually covered and supplement uncovered ones.
 		isGuard := entry.IsGuardrailExempt(e) && entry.CanExemptGuardrail(e)
 		isHighPri := entry.IsTrueUserOwned(e) || isSeedConfirmedEntry(e) || isGuard
 		if isHighPri {
@@ -1237,7 +1251,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					if c.Bucket == BucketGuardrail {
 						pfx = GuardrailTag
 					}
-					it := entryToExitItem(e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext)
+					it := entryToExitItemWithSource(st, e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 					unifiedItems[itemLaneKey(e.ID, c.Bucket)] = it
 					if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
 						c.Text = line
@@ -1268,7 +1282,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 							if c.Bucket == BucketGuardrail {
 								pfx = GuardrailTag
 							}
-							it := entryToExitItem(e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext)
+							it := entryToExitItemWithSource(st, e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 							unifiedItems[itemLaneKey(e.ID, c.Bucket)] = it
 							if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
 								c.Text = line
@@ -1299,6 +1313,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 
 	if effOpts.UnifiedLine {
 		cands = mergeUnifiedCandidates(cands, unifiedItems, effOpts, asOfDay, recordPre)
+	} else if effOpts.ClaimsSource.Active() {
+		cands = filterClaimsCandidates(st, cands, effOpts, asOfDay, recordPre)
 	}
 
 	chosen, resTraces := residentWithinWithTrace(cands, room, ResidentMostFor(room), wantTrace, effOpts)

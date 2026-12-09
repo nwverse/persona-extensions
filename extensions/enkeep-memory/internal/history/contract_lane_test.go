@@ -1,6 +1,6 @@
 package history
 
-// W3 wiring tests for the lane-specific contract adapter: the dedicated model id
+// History lane wiring tests for the lane-specific contract adapter: the dedicated model id
 // overrides the route chain via model.Request.Models, effort and the configurable
 // max tokens are carried through, and the zero ceiling falls back to the lane
 // default. The capture model is a synthetic double; no Hub or network is used.
@@ -35,7 +35,7 @@ func TestModelContractCallerLaneChainOverride(t *testing.T) {
 	caller := &ModelContractCaller{
 		Model:     cap,
 		MaxTokens: 16384,
-		LaneModel: "synth-lane-ssd-model",
+		LaneModel: "vendor/synth-lane-model",
 		Effort:    "low",
 	}
 	req := ContractRequest{Step: "daily", System: "sys", UserJSON: "{}", MaxTokens: 12000}
@@ -50,8 +50,8 @@ func TestModelContractCallerLaneChainOverride(t *testing.T) {
 		t.Fatalf("model calls = %d, want 1", len(cap.reqs))
 	}
 	got := cap.reqs[0]
-	if len(got.Models) != 1 || got.Models[0] != "synth-lane-ssd-model" {
-		t.Errorf("Models = %v, want [synth-lane-ssd-model] (lane override)", got.Models)
+	if len(got.Models) != 1 || got.Models[0] != "vendor/synth-lane-model" {
+		t.Errorf("Models = %v, want [vendor/synth-lane-model] (lane override)", got.Models)
 	}
 	if got.Effort != "low" {
 		t.Errorf("Effort = %q, want low", got.Effort)

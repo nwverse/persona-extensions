@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -19,7 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// The weekly merge of classes (design 5.0 step 3, 5.2, v0.5.2 §2.3.2): classes are opened one action at a time, so
+// The weekly merge of classes: classes are opened one action at a time, so
 // one kind of situation ends up split over classes worded differently, or opened around one event. Once a week each
 // facet's active (non-dormant) classes are grouped by type (people: by person), skipped when their deterministic
 // content signature in State.MergeGroupSigs has not changed since the last merge, and put to the model concurrently
@@ -46,7 +45,7 @@ var mergeRule = map[entry.Facet]string{
 const (
 	mergeBatch       = 80 // classes per call
 	mergeMaxTokens   = 6000
-	mergeCommitEvery = 5 // commit state + checkpoint every 5 batches (design §2.3.1–§2.3.2)
+	mergeCommitEvery = 5 // commit state + checkpoint every 5 batches
 )
 
 type (
@@ -130,7 +129,7 @@ func refreshMergeGroupSigsLocked(s *store.State, touched map[string]bool) {
 }
 
 // mergeGroupSig computes the deterministic SHA-256 content signature of a merge group's active non-dormant classes:
-// sha256(sorted(id + updated + text + situation + count)) per design §2.3.2.
+// sha256(sorted(id + updated + text + situation + count)).
 func mergeGroupSig(entries []*entry.Entry) string {
 	rows := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -388,6 +387,7 @@ func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today stri
 	}
 	workers := c.weeklyWorkers()
 	completed := 0
+	groupIncomplete := map[string]bool{}
 	for start := 0; start < len(plan.batches); start += mergeCommitEvery {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -425,12 +425,21 @@ func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today stri
 		if c.St.S.MergeGroupSigs == nil {
 			c.St.S.MergeGroupSigs = map[string]string{}
 		}
+		markIncomplete := func(gks []string) {
+			for _, gk := range gks {
+				groupIncomplete[gk] = true
+				delete(c.St.S.MergeGroupSigs, gk)
+			}
+		}
 		waveTouched := map[string]bool{}
 		var sigKeysToUpdate []string
 		for i, b := range wave {
 			res := results[i]
-			if errors.Is(res.err, model.ErrRefused) {
-				run.Counts["merge_refused"]++
+			if cause, ok := model.SplitCauseOf(res.err); ok {
+				if cause == model.SplitCauseRefused {
+					run.Counts["merge_refused"]++
+				}
+				markIncomplete(b.groupKeys)
 				if cp != nil {
 					for _, gk := range b.finalOf {
 						cp.AddMergeGroup(gk)
@@ -440,6 +449,7 @@ func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today stri
 				continue
 			}
 			if res.err != nil {
+				markIncomplete(b.groupKeys)
 				if waveErr == nil {
 					waveErr = res.err
 				}
@@ -448,6 +458,7 @@ func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today stri
 			run.Counts["merge_calls"]++
 			var out mergeOutput
 			if json.Unmarshal([]byte(extractJSON(res.resp.Text)), &out) != nil {
+				markIncomplete(b.groupKeys)
 				if cp != nil {
 					for _, gk := range b.finalOf {
 						cp.AddMergeGroup(gk)
@@ -481,7 +492,11 @@ func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today stri
 		} else if c.applicabilityMergeMode() == ApplicabilityMergeShadow {
 			c.flushShadowRun(run, nil)
 		}
+		// Do not advance MergeGroupSigs for any group with a skipped or failed batch in this run.
 		for _, gk := range sigKeysToUpdate {
+			if groupIncomplete[gk] {
+				continue
+			}
 			ids := plan.groupEntryIDs[gk]
 			surviving := make([]*entry.Entry, 0, len(ids))
 			for _, eid := range ids {

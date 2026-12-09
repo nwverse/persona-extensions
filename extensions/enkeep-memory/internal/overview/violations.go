@@ -10,7 +10,7 @@ import (
 )
 
 // ViolationStat summarizes one L1 collaboration contract's (or unabsorbed Fast-Path hot-slot entry's) correction
-// recurrences within a date window [from, to], alongside the rate per 100 ask/decision cards (unified design §3.2).
+// recurrences within a date window [from, to], alongside the rate per 100 ask/decision cards.
 type ViolationStat struct {
 	ID           string   `json:"id"`
 	Kind         string   `json:"kind"` // "contract" or "fast_hot"

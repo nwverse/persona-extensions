@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// WP-3.2 life-event vocabulary priority scanner (locked master plan §6
-// Wave 3 WP-3.2). This is a pure, deterministic, zero-model component:
+// Life-event vocabulary priority scanner. This is a pure, deterministic,
+// zero-model component:
 //
 //   - a curated table of generic, neutral milestone trigger words covering
 //     career/work, education, migration/location, family/relationship and life
@@ -17,7 +17,7 @@ import (
 //     by the four-level queue ranker (priority.go).
 //
 // The scanner NEVER produces memory entries and never calls a model. Its only
-// output is queue ordering signal for the H3 executor. Turning the WP-3.2
+// output is queue ordering signal for the history lane executor. Turning the
 // priority switch off returns the queue to the plain uniform sweep order.
 
 // Event word categories (generic, stable contract vocabulary).
@@ -312,7 +312,7 @@ func (w EventWord) matchCount(text string) int {
 	return countLatinSurface(text, w.Surface)
 }
 
-// ScanEventSignals runs the full deterministic WP-3.2 scan over one unit's
+// ScanEventSignals runs the full deterministic priority scan over one unit's
 // joined text. It is pure: same text always yields the same signals.
 func ScanEventSignals(text string) EventSignals {
 	sig := EventSignals{Hits: []EventHit{}, HitWords: []string{}}
@@ -382,7 +382,7 @@ func isCJKSurface(s string) bool {
 }
 
 // slotCueGroup binds one bare core slot name to its high-precision priority
-// cues. This table is queue-ordering signal only (WP-3.2): it never writes
+// cues. This table is queue-ordering signal only: it never writes
 // entries and never settles slots; the authoritative slot inference for
 // persisted entries stays in the curate/settle layer.
 type slotCueGroup struct {

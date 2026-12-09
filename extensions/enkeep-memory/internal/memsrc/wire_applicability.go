@@ -84,6 +84,11 @@ const (
 	// end date is not a valid calendar date and cannot be converted safely without
 	// widening the entry's time window.
 	WireNoSendEndDateInvalid = "end_date_invalid"
+	// WireNoSendDeadlinesClauseOverflow marks an entry omitted whole because its
+	// per-place differing-deadlines condition clause cannot fit within MaxText
+	// even after shortening body text; condition clauses are never truncated and
+	// user-grade differing deadlines are never emitted bare under the widest window.
+	WireNoSendDeadlinesClauseOverflow = "deadlines_clause_over_max_text"
 
 	WireDegradeInvalidTaskPlaceID    = "invalid_task_place_id"
 	WireDegradeInvalidProjectPlaceID = "invalid_project_place_id"
@@ -508,16 +513,20 @@ type WireFoldOptions struct {
 	// PlaceIndex optionally supplies the immutable deterministic coordinate
 	// alignment index for AlignWireWhereForHub (zero RPCs on hot path).
 	PlaceIndex *WirePlaceIndex
+	// UnifiedLine reports whether the caller already formats per-group deadlines
+	// through exitline (so the non-unified deadlines clause append does not run).
+	UnifiedLine bool
 }
 
 // WireFoldResult is the output of folding one entry or reading for wire delivery.
 type WireFoldResult struct {
-	Where    *settle.WireWhere
-	Who      *settle.WireWho
-	When     *settle.WireWhen
-	NoSend   bool
-	Degraded bool
-	Raw      settle.WireApplicability
+	Where         *settle.WireWhere
+	Who           *settle.WireWho
+	When          *settle.WireWhen
+	NoSend        bool
+	Degraded      bool
+	UserDeadlines bool
+	Raw           settle.WireApplicability
 }
 
 // CheckWireSystemMapping reports whether expectedHubSystemID matches the
@@ -533,7 +542,7 @@ func CheckWireSystemMapping(expectedHubSystemID string) bool {
 
 // wireApplicabilityCacheKey returns "" when wire applicability is disabled so
 // off-mode pool cache keys stay identical to the legacy path.
-func wireApplicabilityCacheKey(enabled, hubReincluded bool, expectedSystemID string, base WireReadingBase, readerKey string, placeIndexVersion string) string {
+func wireApplicabilityCacheKey(enabled, hubReincluded, unifiedLine bool, expectedSystemID string, base WireReadingBase, readerKey string, placeIndexVersion string) string {
 	if !enabled {
 		return ""
 	}
@@ -546,6 +555,11 @@ func wireApplicabilityCacheKey(enabled, hubReincluded bool, expectedSystemID str
 		writeStr("r")
 	} else {
 		writeStr("0")
+	}
+	if unifiedLine {
+		writeStr("u1")
+	} else {
+		writeStr("u0")
 	}
 	writeStr(strings.ToLower(strings.TrimSpace(expectedSystemID)))
 	writeStr(readerKey)
@@ -611,37 +625,6 @@ func WireEndDateInclusive(raw string) (inclusive string, underflow bool, ok bool
 	return prev.Format("2006-01-02"), false, true
 }
 
-// FoldReadingForWire folds a precomputed settle.ClaimsReading into the Hub's
-// optional where/who/when blocks by delegating strictly to settle.FoldForWire.
-//
-// Whole-entry omission (NoSend=true, entry not delivered to Hub, counted with
-// entry ID recorded on audit) applies when:
-//   - settle.FoldForWire sets NoSend (recording w.NoSendReason verbatim — e.g.
-//     no_groups, excluded_everywhere, user_exclusions_over_32 — and also
-//     counting user_exclusions_over_32 on UserExclusionsOver32/IDs), or
-//   - settle.FoldForWire reports any self-check violation (Violations non-empty;
-//     counted per violation kind with omitted entry ID recorded), or
-//   - subtracting one calendar day from an exclusive end date underflows before
-//     0001-01-01 or the end date is malformed/non-calendar (omitted rather than
-//     widening a time-bounded entry), or
-//   - settle.FoldForWire dropped a non-expressible place or user-grade actor
-//     exclusion (exclusion_not_expressible / actor_exclusion_not_expressible), or
-//   - where fails Hub validation or system-mapping validation while carrying
-//     non-empty where.Excluded (handled by the single resolveWireWhereIssue
-//     disposal function so exclusions are never silently swallowed).
-//
-// Entries that carry only non-exclusion-dropping Inexact notices still emit
-// normally and count on audit.Inexact. Exclusive when.end.date values are
-// converted to inclusive Hub end dates by subtracting one day at the wire
-// boundary, and each dimension is validated independently via
-// collectWireWhereBoundsIssues and validateWireWhoWhenForHub. Any dimension
-// outside Hub bounds (with no active or dropped exclusions on where) is
-// degraded whole to explicit mode "unstated" and counted by reason without
-// altering valid sibling dimensions.
-func FoldReadingForWire(r settle.ClaimsReading, corrections []settle.ClaimsCorrection, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
-	return foldReadingForWire(r.ID, r, corrections, nil, opts, audit, true)
-}
-
 func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, backing []*entry.Entry, opts WireFoldOptions, audit *WireApplicabilityAudit, recordReadingFallback bool) WireFoldResult {
 	id := strings.TrimSpace(entryID)
 	if id == "" {
@@ -658,7 +641,7 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 	if !w.NoSend && len(w.Violations) == 0 && slices.Contains(w.Inexact, settle.FoldInexactExclusionDrop) {
 		exclDropUserGrade = droppedPlaceExclusionIsUserGrade(r, corrections, opts, w)
 	}
-	return finalizeFoldedWireWithContext(id, w, backing, exclDropUserGrade, opts, audit)
+	return finalizeFoldedWireWithContext(id, r, corrections, w, backing, exclDropUserGrade, opts, audit)
 }
 
 // droppedPlaceExclusionIsUserGrade reports whether a FoldInexactExclusionDrop
@@ -699,7 +682,7 @@ func droppedPlaceExclusionIsUserGrade(r settle.ClaimsReading, corrections []sett
 	return false
 }
 
-func finalizeFoldedWireWithContext(id string, w settle.WireApplicability, backing []*entry.Entry, exclDropUserGrade bool, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
+func finalizeFoldedWireWithContext(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, w settle.WireApplicability, backing []*entry.Entry, exclDropUserGrade bool, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
 	if audit != nil {
 		for _, reason := range w.Inexact {
 			audit.addInexact(reason)
@@ -792,12 +775,76 @@ func finalizeFoldedWireWithContext(id string, w settle.WireApplicability, backin
 		issues.droppedUserExclusions = append(issues.droppedUserExclusions, WireNoSendActorExclusionNotExpressible)
 	}
 
-	var guardNoSend, degraded, alignDegraded bool
-	where, who, when, guardNoSend, degraded, alignDegraded = applyWireBoundaryGuardWithMeta(id, where, who, when, meta, issues, audit)
+	var guardNoSend, degraded, alignDegraded, whenDegraded bool
+	where, who, when, guardNoSend, degraded, alignDegraded, whenDegraded = applyWireBoundaryGuardWithMeta(id, where, who, when, meta, issues, audit)
 	if guardNoSend {
 		return WireFoldResult{
 			NoSend: true,
 			Raw:    w,
+		}
+	}
+	// Check EVERY user-grade partial exclusion dimension (where, who, when) and
+	// pure-seed limited place scope individually rather than stopping at the
+	// first hit: if ANY active dimension cannot be enforced by the attached wire
+	// block, omit whole and record every unenforced reason. When differing
+	// per-place deadlines are present (len(w.Deadlines) > 0), wire delivery
+	// sends the widest window on `when` and appends per-place deadlines in the
+	// condition clause unless `when` itself was degraded by Hub validation.
+	if partialReasons := settle.ReadingUserPartialExclusionReasons(r, corrections, opts.Now); len(partialReasons) > 0 {
+		var unenforced []string
+		for _, partialReason := range partialReasons {
+			enforced := true
+			switch partialReason {
+			case settle.UserPartialExclusionWhere:
+				enforced = where != nil && (len(where.Excluded) > 0 || where.Mode == settle.WireModeLimited)
+			case settle.SeedLimitedScopeWhere:
+				enforced = where != nil && where.Mode == settle.WireModeLimited
+			case settle.UserPartialExclusionWho:
+				enforced = who != nil && who.Mode == settle.WireModeLimited
+			case settle.UserPartialExclusionWhen:
+				if len(w.Deadlines) > 0 {
+					enforced = when != nil && !whenDegraded
+				} else {
+					enforced = when != nil && when.Mode == settle.WireModeLimited && !whenDegraded
+				}
+			}
+			if !enforced {
+				unenforced = append(unenforced, partialReason)
+			}
+		}
+		if len(unenforced) > 0 {
+			if audit != nil {
+				audit.recordNoSendReasons(id, unenforced...)
+			}
+			return WireFoldResult{
+				NoSend: true,
+				Raw:    w,
+			}
+		}
+	}
+
+	// Differing per-place deadlines on the non-unified wire path append a
+	// canonical condition clause to ent.Text in applyWirePoolState. Condition
+	// clauses are NEVER truncated: if the clause itself cannot fit within
+	// MaxText even after shortening body text, user-grade deadlines omit whole
+	// with WireNoSendDeadlinesClauseOverflow; reading-grade-only deadlines omit
+	// the clause and record an inexact reason.
+	userDeadlines := len(w.Deadlines) > 0 && settle.ReadingHasUserGradeDeadline(r)
+	if len(w.Deadlines) > 0 && !opts.UnifiedLine {
+		if clause := exitline.FormatWireDeadlinesClause(w.Deadlines, ""); clause != "" && utf8.RuneCountInString(clause) >= MaxText {
+			if userDeadlines {
+				if audit != nil {
+					audit.recordNoSend(id, WireNoSendDeadlinesClauseOverflow)
+				}
+				return WireFoldResult{
+					NoSend: true,
+					Raw:    w,
+				}
+			}
+			if audit != nil {
+				audit.addInexact(WireNoSendDeadlinesClauseOverflow)
+			}
+			w.Deadlines = nil
 		}
 	}
 
@@ -818,11 +865,12 @@ func finalizeFoldedWireWithContext(id string, w settle.WireApplicability, backin
 		audit.Attached++
 	}
 	return WireFoldResult{
-		Where:    where,
-		Who:      who,
-		When:     when,
-		Degraded: degraded,
-		Raw:      w,
+		Where:         where,
+		Who:           who,
+		When:          when,
+		Degraded:      degraded,
+		UserDeadlines: userDeadlines,
+		Raw:           w,
 	}
 }
 
@@ -1300,13 +1348,13 @@ func collectWireWhereBoundsIssues(where *settle.WireWhere, issues *wireWhereIssu
 // who/when validators, dispatching all where-dimension issues and
 // dropped-exclusion checks through resolveWireWhereIssue. Failing who or when
 // dimensions are degraded independently to explicit mode "unstated".
-func applyWireBoundaryGuardWithMeta(entryID string, where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, meta wireWhereGradeMeta, issues wireWhereIssues, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool, bool, bool) {
+func applyWireBoundaryGuardWithMeta(entryID string, where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, meta wireWhereGradeMeta, issues wireWhereIssues, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool, bool, bool, bool) {
 	collectWireWhereBoundsIssues(where, &issues)
 	whoReasons, whenReasons := validateWireWhoWhenForHub(who, when)
 	var whereNoSend, whereDegraded, alignDegraded bool
 	where, whereNoSend, whereDegraded, alignDegraded = resolveWireWhereIssue(entryID, where, meta, issues, audit)
 	if whereNoSend {
-		return nil, nil, nil, true, false, false
+		return nil, nil, nil, true, false, false, false
 	}
 	degraded := whereDegraded
 	if len(whoReasons) > 0 {
@@ -1318,7 +1366,8 @@ func applyWireBoundaryGuardWithMeta(entryID string, where *settle.WireWhere, who
 		}
 		who = &settle.WireWho{Mode: settle.WireModeUnstated}
 	}
-	if len(whenReasons) > 0 {
+	whenDegraded := len(whenReasons) > 0
+	if whenDegraded {
 		degraded = true
 		if audit != nil {
 			for _, reason := range whenReasons {
@@ -1327,7 +1376,7 @@ func applyWireBoundaryGuardWithMeta(entryID string, where *settle.WireWhere, who
 		}
 		when = &settle.WireWhen{Mode: settle.WireModeUnstated}
 	}
-	return where, who, when, false, degraded, alignDegraded
+	return where, who, when, false, degraded, alignDegraded, whenDegraded
 }
 
 // FoldResolvedReadingForWire folds a pre-resolved exitline.ResolvedReading for
@@ -1388,10 +1437,12 @@ func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions,
 }
 
 type wirePoolAttached struct {
-	where  *settle.WireWhere
-	who    *settle.WireWho
-	when   *settle.WireWhen
-	noSend bool
+	where         *settle.WireWhere
+	who           *settle.WireWho
+	when          *settle.WireWhen
+	deadlines     []settle.WireDeadline
+	userDeadlines bool
+	noSend        bool
 }
 
 // wirePoolState holds the snapshot-scoped, deduplicated wire applicability
@@ -1499,9 +1550,40 @@ func evalWirePoolItem(st *store.State, id string, direct *entry.Entry, backingID
 	}
 	if res.Where != nil || res.Who != nil || res.When != nil {
 		byID[id] = wirePoolAttached{
-			where: res.Where,
-			who:   res.Who,
-			when:  res.When,
+			where:         res.Where,
+			who:           res.Who,
+			when:          res.When,
+			deadlines:     slices.Clone(res.Raw.Deadlines),
+			userDeadlines: res.UserDeadlines,
+		}
+		return
+	}
+	// If claims_read=on and this item could not carry wire triples for any
+	// reason (e.g. a reader withheld per-entry corrections), never let an entry
+	// with user-grade exclusions go out bare without triples.
+	if opts.Source != nil && opts.Source.Active() {
+		rr := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, opts.Source), id, backing, opts.Base.claimsContext(id))
+		if rr.PerEntryCorrections {
+			if exp, notYet := settle.ClaimsAllExpired(rr.Reading, rr.Corrections, opts.Now); exp || notYet {
+				audit.recordNoSend(id, string(settle.HideExpired))
+				byID[id] = wirePoolAttached{noSend: true}
+				return
+			}
+			w := settle.FoldForWire(rr.Reading, rr.Corrections, opts.Now, opts.HubReincluded)
+			if w.NoSend {
+				reason := w.NoSendReason
+				if reason == "" {
+					reason = WireNoSendFold
+				}
+				audit.recordNoSend(id, reason)
+				byID[id] = wirePoolAttached{noSend: true}
+				return
+			}
+			if reasons := settle.ReadingUserPartialExclusionReasons(rr.Reading, rr.Corrections, opts.Now); len(reasons) > 0 {
+				audit.recordNoSendReasons(id, reasons...)
+				byID[id] = wirePoolAttached{noSend: true}
+				return
+			}
 		}
 	}
 }
@@ -1579,7 +1661,7 @@ func buildW2WirePoolState(st *store.State, w2Items []item, baseItems []compactIt
 	return &wirePoolState{byID: byID, audit: audit}
 }
 
-func applyWirePoolState(ent Entry, ws *wirePoolState) (Entry, bool) {
+func applyWirePoolState(ent Entry, ws *wirePoolState, unifiedLine bool) (Entry, bool) {
 	if ws == nil || len(ws.byID) == 0 {
 		return ent, true
 	}
@@ -1598,6 +1680,27 @@ func applyWirePoolState(ent Entry, ws *wirePoolState) (Entry, bool) {
 	}
 	if wa.when != nil {
 		ent.When = cloneWireWhen(*wa.when)
+	}
+	// When occasions carry differing deadlines (Raw.Deadlines non-empty) on the
+	// non-unified path, append the canonical per-place deadlines condition
+	// clause so the widest wire `when` block is paired with explicit per-place
+	// cutoff dates in ent.Text. Condition clauses are never truncated; only body
+	// text is shortened to fit MaxText, and user-grade clause overflow omits the
+	// entry whole (already guarded in finalizeFoldedWire and enforced defensively
+	// here). UnifiedLine already renders per-group deadlines.
+	if !unifiedLine && len(wa.deadlines) > 0 {
+		if clause := exitline.FormatWireDeadlinesClause(wa.deadlines, ""); clause != "" {
+			if !strings.Contains(ent.Text, clause) {
+				budget := MaxText - utf8.RuneCountInString(clause)
+				if budget <= 0 {
+					if wa.userDeadlines {
+						return Entry{}, false
+					}
+				} else {
+					ent.Text = clip(ent.Text, budget) + clause
+				}
+			}
+		}
 	}
 	return ent, true
 }

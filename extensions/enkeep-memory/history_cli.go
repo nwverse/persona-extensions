@@ -1,7 +1,7 @@
 package main
 
-// Controlled History Lane operations for stage-0 shadow / pilot acceptance and
-// one-click rollback (W3-App 收口). Every command prints structured JSON to stdout
+// Controlled History Lane operations for initial shadow / pilot acceptance and
+// one-click rollback for the history lane. Every command prints structured JSON to stdout
 // and never prints rule bodies, chat text or any raw answer: status reports only
 // counts and the non-sensitive configuration summary; purge reports deterministic
 // entry/evidence counts and the preserved artifacts; replay reports settlement
@@ -222,7 +222,7 @@ type historyPurgeReport struct {
 
 // historyPurgeCmd: enkeep-memory history-purge -state <data dir> [-dry-run]
 //
-// Removes the entries the H3 pilot/active lane wrote under era=history (every
+// Removes the entries the history executor pilot/active lane wrote under era=history (every
 // evidence row stamped history) via PurgeHistoryEra. The monthly raw archives and
 // extract-done markers are preserved by design so a pilot month can be re-settled
 // at zero model cost with history-replay. With -dry-run the same deterministic
@@ -341,7 +341,7 @@ type historyReplayReport struct {
 // historyReplayCmd: enkeep-memory history-replay -state <data dir> -month YYYY-MM [-dry-run] [-as-of YYYY-MM-DD]
 //
 // Re-projects and re-settles every archived raw answer of one month with ZERO model
-// calls (the archived WP-1.3 contract answers are the input). It never writes state;
+// calls (reusing the archived extraction answers as input). It never writes state;
 // the structured counts let an operator verify a rule/settlement change before a
 // pilot recommit. -dry-run is accepted for CLI consistency; replay is read-only by
 // design.

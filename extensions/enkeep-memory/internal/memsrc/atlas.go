@@ -1,6 +1,6 @@
 package memsrc
 
-// WP-2.2 value-free memory atlas (master plan §5.1, §6 WP-2.2, invariant I-7).
+// Value-free memory atlas.
 // The atlas is the lowest-ranked resident segment: a compact index of what the
 // library holds — per-year timeline skeleton (year + original/record counts +
 // event handles; sensitive categories as placeholders only), head entities and
@@ -8,11 +8,11 @@ package memsrc
 // rows (cluster name + count, never rule body), and exactly two data-fetch
 // usage lines.
 //
-// Iron invariant I-7: no atlas line may contain any core-slot current value,
+// Strict value-free guarantee: no atlas line may contain any core-slot current value,
 // including substring-level matches. The builder applies a deterministic
 // sanitizer (case-insensitive for ASCII) that redacts every matched slot value
 // and records the intercepted hits; entity directory rows that would carry a
-// slot value are dropped outright. The WP-2.4 gate independently re-scans the
+// slot value are dropped outright. The atlas gate independently re-scans the
 // final rendered lines with ScanSlotLeaks and requires zero hits. The map is
 // an index only: it never renders slot values, qualifiers or rule text.
 
@@ -41,7 +41,7 @@ const (
 	AtlasMaxProjects     = 12
 	atlasMaxClusterInput = 10
 
-	// AtlasRankBase is the top wire rank of the atlas band (below the W2 core
+	// AtlasRankBase is the top wire rank of the atlas band (below the self-card core
 	// band ending at 974).
 	AtlasRankBase = 973
 
@@ -80,7 +80,7 @@ type AtlasRuleCluster struct {
 
 // AtlasInput is the deterministic atlas source data. All fields are synthetic
 // or projected counts/handles; the builder never receives slot values except
-// through SlotValues (the I-7 defense set).
+// through SlotValues (the slot-value leak guard set).
 type AtlasInput struct {
 	Lang         string
 	Timeline     []AtlasTimelineRow
@@ -142,7 +142,7 @@ func hasASCIILetter(s string) bool {
 }
 
 // sortedSlotValues dedupes the defense set and orders values longest-first so
-// overlapping values (e.g. "North" and "Northwind") are redacted as the longer
+// overlapping values (e.g. "Synth" and "SynthOrg") are redacted as the longer
 // token first.
 func sortedSlotValues(values []string) []string {
 	seen := map[string]bool{}
@@ -193,7 +193,7 @@ func sanitizeAtlasLine(section, text string, values []string) (string, []LeakHit
 }
 
 // ScanSlotLeaks independently scans rendered lines for substring matches of
-// any slot value. It is the WP-2.4 gate's I-7 check (and is used by tests).
+// any slot value. It is the atlas gate's leak check (and is used by tests).
 // Hits are ordered by line index then defense-set order.
 func ScanSlotLeaks(lines []string, values []string) []LeakHit {
 	vs := sortedSlotValues(values)
@@ -249,7 +249,7 @@ func atlasKindLabel(kind string, zh bool) string {
 }
 
 // BuildAtlasMap renders the value-free memory map from deterministic inputs,
-// applies the I-7 sanitizer and enforces the 4 KB budget by tail truncation.
+// applies the slot-value filter and enforces the 4 KB budget by tail truncation.
 // The returned map's Lines are guaranteed free of slot values by construction;
 // BlockedLeaks records every intercepted attempt for observability/tests.
 func BuildAtlasMap(in AtlasInput) *AtlasMap {

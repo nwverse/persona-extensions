@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Deterministic tests for the H3 dual rate gate: concurrency ≤ cap and the
+// Deterministic tests for the history lane dual rate gate: concurrency ≤ cap and the
 // sliding 8/min RPM limit with an injected clock and fake sleep.
 
 type manualClock struct {

@@ -1,6 +1,6 @@
 package main
 
-// Rule & Guardrail Ledger page (v0.5 §2, §6.1, Open: "ledger" and Open: "lr:<ruleID>"):
+// Rule & Guardrail Ledger page (Open: "ledger" and Open: "lr:<ruleID>"):
 //   - Displays [硬] / [界] / [契] / [画] rules with evidence counts, ViolationCount, RecentViol14d,
 //     and live ExitTrace standing/excluded disposition;
 //   - Displays ExitTrace Top-20 non-standing important items with explicit exclusion reasons;
@@ -77,6 +77,9 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 		hard, active, proposed, demoted, promoteDue, len(cands))
 	if ls.MappedAt != "" {
 		meta += t.f(" · 最近映射 %s", " · last mapped %s", ls.MappedAt)
+	}
+	if ls.MappedRefused > 0 {
+		meta += t.f(" · 映射拒答 %d 批", " · map refused %d", ls.MappedRefused)
 	}
 	v.Sections = append(v.Sections, wire.Section{
 		Items: []wire.Component{

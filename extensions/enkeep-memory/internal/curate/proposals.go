@@ -51,7 +51,7 @@ var ProposalKinds = map[string]struct {
 	"rule_reconcile":    {"medium", "规则合并或反例降级", false},
 }
 
-// HighLeverageWeeklyCap bounds the weekly curated confirmation queue to 4 high-leverage Tier 2 kinds (v0.5 §3.2).
+// HighLeverageWeeklyCap bounds the weekly curated confirmation queue for the 4 high-leverage Tier 2 kinds.
 const HighLeverageWeeklyCap = 5
 
 // HighLeverageProposalKinds are the four Tier 2 confirmation kinds surfaced to the user for quick sign-off.
@@ -158,7 +158,7 @@ func nodeName(g *store.Graph, id string) string {
 
 // expire: a proposal shown and left alone for proposal_expiry_days lapses, and nothing changes (the clock starts
 // when it was first shown, so nothing lapses unseen). person_card uses in-place replacement when a newer card
-// arrives and never silently expires while no replacement card exists (v0.5 §3.2).
+// arrives and never silently expires while no replacement card exists.
 func (c *Curator) expire() int {
 	cut := addDays(c.today(), -c.Config().ProposalExpiryDays)
 	needMutate := false
@@ -773,12 +773,12 @@ func (c *Curator) recoverProposal(ctx context.Context, w *store.ProposalWAL) err
 }
 
 // autoApplySaveBatch controls how many WAL-protected proposals are batched per streaming state.json Save()
-// during autoApply (design §2.3.2: retains per-proposal WriteProposalWAL durability while cutting write amplification 90%).
+// during autoApply.
 const autoApplySaveBatch = 10
 
 // autoApply applies pending proposals of the kinds enabled in AutoApplyKinds, never high-risk ones, never in shadow
 // mode, and never while a kind's negative-feedback circuit breaker is tripped. Tier 1 safe writeback kinds
-// (person_card) bypass the v[1] < 10 cold-start deadlock (v0.5 §3.2) and instead enforce profile schema checks,
+// (person_card) bypass the v[1] < 10 cold-start deadlock and instead enforce profile schema checks,
 // hub release gating, WAL + readback + Undo, and the 2-undo circuit breaker.
 func (c *Curator) autoApply(ctx context.Context, run string, checkpoint bool) (applied int) {
 	return c.autoApplyWithLock(ctx, run, checkpoint, false)
@@ -1306,7 +1306,7 @@ func marshalBackupArray(array []json.RawMessage) json.RawMessage {
 	return append(out, ']')
 }
 
-// reconcileWorkers bounds concurrent kb.get RPCs during S08_reconcile (design §2.3.2).
+// reconcileWorkers bounds concurrent kb.get RPCs during S08_reconcile.
 const reconcileWorkers = 4
 
 // isReconcilableKBRef reports whether ref names a real knowledge-base entity backed by kb.get.
@@ -1532,7 +1532,7 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 		}
 	}
 	// A rejection is keyed by the call it came from, so it goes with that call's ledger entry; its claim is the
-	// model's reading of the source. PR-H1: the Done lookup goes through the byte-offset index.
+	// model's reading of the source; the Done lookup goes through the byte-offset index.
 	rejBefore := len(c.St.S.Rejections)
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
 		d, ok, derr := c.St.DoneGet(r.Key)
@@ -2071,7 +2071,7 @@ func (c *Curator) markCommitments(today string, run *store.Run) (due, overdue in
 	return len(d), len(o)
 }
 
-// ---- v0.5 Tier 1 auto-apply circuit breaker & Tier 2 high-leverage confirmations (design §3.2) --------------------
+// ---- v0.5 Tier 1 auto-apply circuit breaker & Tier 2 high-leverage confirmations --------------------
 
 const (
 	autoApplyBreakerPrefix      = "auto_apply.breaker."

@@ -1,7 +1,7 @@
 package curate
 
 // Regression tests and benchmarks for the 0.7.7 daily prefetch build-path CPU fix.
-// All fixtures are synthetic; no real chat content or names are used.
+// All fixtures are synthetic; synthetic chat only content or names are used.
 
 import (
 	"context"
@@ -45,11 +45,11 @@ func TestDailyKnownPeopleMatchesOldPredicate077(t *testing.T) {
 		{name: "王小明", speakerRaws: []string{"王小明"}, text: "今天的讨论纪要", wantIncluded: true},
 		// Speaker match is canonical: spaces and case are ignored by norm.Q.
 		{name: "王小明", speakerRaws: []string{"王 小明"}, text: "", wantIncluded: true},
-		{name: "Lazuli", speakerRaws: []string{"lazuli"}, text: "", wantIncluded: true},
+		{name: "SynthPol", speakerRaws: []string{"synthpol"}, text: "", wantIncluded: true},
 		// Body substring with Han characters, exact canonical form.
 		{name: "王小明", text: "王小明今天把接口文档补齐了", wantIncluded: true},
 		// NFKC: full-width Latin name in the member list matches half-width text.
-		{name: "Ｌａｚｕｌｉ", text: "Lazuli 的方案通过了评审", wantIncluded: true},
+		{name: "ＳｙｎｔｈＰｏｌ", text: "SynthPol 的方案通过了评审", wantIncluded: true},
 		// Case folding both sides.
 		{name: "Pulsar Fauxley", text: "pulsar fauxley 也看一下这份文档", wantIncluded: true},
 		// Punctuation inside/around the name is stripped by canonicalization.
@@ -133,11 +133,11 @@ func synthUnit077(ref, kind, day string, people []string, lines ...string) (*Uni
 // the serialized request: speaker hits, NFKC body hits, the single-rune exclusion and misses.
 func TestDigestRequestKnownNamesIntegration077(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	names := map[string]string{"p1": "王小明", "p2": "Ｌａｚｕｌｉ", "p3": "明", "p4": "路人乙"}
+	names := map[string]string{"p1": "王小明", "p2": "ＳｙｎｔｈＰｏｌ", "p3": "明", "p4": "路人乙"}
 	people := []string{"p1", "p2", "p3", "p4"}
 	u, d := synthUnit077("chats/synth-big-077", "group", "2026-12-05", people,
 		"09:00 王小明: 我先说一下今天的安排",
-		"09:01 我: Ｌａｚｕｌｉ 的方案通过评审了",
+		"09:01 我: ＳｙｎｔｈＰｏｌ 的方案通过评审了",
 		"09:02 我: 明天记得带电脑",
 		"09:03 我: 路人甲今天请假",
 	)
@@ -156,7 +156,7 @@ func TestDigestRequestKnownNamesIntegration077(t *testing.T) {
 			got[e.Name] = true
 		}
 	}
-	for _, want := range []string{"王小明", "Ｌａｚｕｌｉ"} {
+	for _, want := range []string{"王小明", "ＳｙｎｔｈＰｏｌ"} {
 		if !got[want] {
 			t.Errorf("expected known person %q in request Known: %+v", want, in.Known)
 		}
@@ -187,9 +187,9 @@ func TestDailyKeyMatchesDigestRequestKey077(t *testing.T) {
 	shapes := []shape{{u: u1, d: d1, k: d8known()}}
 
 	// NFKC / punctuation shape with a custom known table.
-	names := map[string]string{"p1": "王小明", "p2": "Ｌａｚｕｌｉ", "p3": "明"}
+	names := map[string]string{"p1": "王小明", "p2": "ＳｙｎｔｈＰｏｌ", "p3": "明"}
 	u2, d2 := synthUnit077("chats/synth-key", "group", "2026-12-05", []string{"p1", "p2", "p3"},
-		"09:00 王小明: 开始", "09:01 我: Ｌａｚｕｌｉ 和王·小明 都在", "09:02 我: 明天再说")
+		"09:00 王小明: 开始", "09:01 我: ＳｙｎｔｈＰｏｌ 和王·小明 都在", "09:02 我: 明天再说")
 	shapes = append(shapes, shape{u: u2, d: d2, k: &known{people: names, byName: map[string][]string{}}})
 
 	// Recording (speech-to-text) unit: the <=1 KiB lexicon injection path must keep the
@@ -215,7 +215,7 @@ func TestDailyKeyMatchesDigestRequestKey077(t *testing.T) {
 	for _, sh := range shapes {
 		for _, p := range dailyParts(sh.u, sh.d) {
 			partsChecked++
-			light := c.dailyDoneKey(sh.u, p.d, sh.k)
+			light := dailyDoneKeyWithLang(c.language(), sh.u, p.d, sh.k)
 			req, fullKey := c.digestRequest(b, sh.u, p.d, owner, sh.k)
 			if light != fullKey {
 				t.Errorf("key drift for %s part=%q: lightweight=%s digestRequest=%s", sh.u.Ref, p.part, light, fullKey)
@@ -258,17 +258,46 @@ func (m *captureModel077) keys() []string {
 	return out
 }
 
-// runPrefetch077 drives c.prefetch with a metered sink over the store and captures log lines.
+// runPrefetch077 drives the bounded-window prefetch with a metered sink over the store, consumes
+// every undone part through Complete/Advance just like Stage 2, closes the window, and captures logs.
 func runPrefetch077(t *testing.T, c *Curator, day string, admitted []triage.Decision, byRef map[string]*Unit, k *known) []string {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	var logs []string
 	c.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
-	metered := &model.Metered{Usage: c.St, Day: day}
+	metered := &model.Metered{Model: c.Model, Usage: c.St, Day: day}
 	b := c.builder(day, nil)
-	pm := c.prefetch(context.Background(), day, metered, admitted, byRef, b, nil, k)
-	if pm == nil {
-		t.Fatal("prefetch returned nil model")
+	pw := c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, nil, k, nil, nil, nil, prefetchOpts{})
+	if pw == nil {
+		t.Fatal("newPrefetchWindow returned nil")
 	}
+	seq := 0
+	for _, d := range admitted {
+		u := byRef[d.Chat]
+		for _, p := range dailyParts(u, d) {
+			req, key := c.digestRequest(b, u, p.d, nil, k)
+			done, err := c.St.DoneHas(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done {
+				if err := pw.waitProducer(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := pw.Complete(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pw.Advance(seq)
+			seq++
+		}
+	}
+	if err := pw.waitProducer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
 	return logs
 }
 
@@ -306,7 +335,7 @@ func TestPrefetchRequestKeysEqualSequentialBuild077(t *testing.T) {
 	}{{u1, d1}, {u2, d2}} {
 		for _, p := range dailyParts(pair.u, pair.d) {
 			req, key := c.digestRequest(b, pair.u, p.d, nil, k)
-			if c.dailyDoneKey(pair.u, p.d, k) != key {
+			if dailyDoneKeyWithLang(c.language(), pair.u, p.d, k) != key {
 				t.Fatalf("lightweight key drift for %s", pair.u.Ref)
 			}
 			rebuilt[requestKey(req)] = true
@@ -323,8 +352,11 @@ func TestPrefetchRequestKeysEqualSequentialBuild077(t *testing.T) {
 		}
 	}
 	joined := strings.Join(logs, "\n")
-	if !strings.Contains(joined, "prefetch-build done") || !strings.Contains(joined, "prefetched ") {
-		t.Errorf("expected build-done and prefetched summary logs, got:\n%s", joined)
+	if !strings.Contains(joined, "prefetched ") {
+		t.Errorf("expected prefetched summary log, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "prefetch-build done") {
+		t.Errorf("batch prefetch-build done log must not be emitted by streaming window, got:\n%s", joined)
 	}
 }
 
@@ -339,7 +371,7 @@ func TestPrefetchEarlyDoneHasSkips077(t *testing.T) {
 	k := d8known()
 	u, d := d8unit("chats/pf-done-077", "group",
 		"09:00 Kappa Samplo: 这条已经读过", "09:01 我: 好的")
-	key := c.dailyDoneKey(u, d, k)
+	key := dailyDoneKeyWithLang(c.language(), u, d, k)
 	c.St.PutDone(&store.Done{Key: key, Step: "daily", Chat: u.Ref, Day: u.Day})
 	admitted := []triage.Decision{d}
 	byRef := map[string]*Unit{d.Chat: u}

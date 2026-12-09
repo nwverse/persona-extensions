@@ -51,7 +51,7 @@ func (h *fakeHub) Memories(context.Context, bool) ([]hubapi.MemoryFile, error) {
 	return h.memories, nil
 }
 
-// Items folds like the hub: every run of tool calls and results is one fold with its counts (H3 known).
+// Items folds like the hub: every run of tool calls and results is one fold with its counts (fold metadata known).
 func (h *fakeHub) Items(_ context.Context, _, session string, q hubapi.ItemsQuery) ([]hubapi.Item, error) {
 	h.mu.Lock()
 	h.queries = append(h.queries, query{Session: session, Q: q})
@@ -187,7 +187,7 @@ func newState() *store.State {
 	return &store.State{Entries: map[string]*entry.Entry{}, Samples: map[string][]string{}}
 }
 
-// observe stands in for the curator's Observe (P3 owns the real one): keep by text, count sightings.
+// observe stands in for the curator's Observe: keep by text, count sightings.
 func observe(st *store.State) func(e *entry.Entry, run string) string {
 	return func(e *entry.Entry, _ string) string {
 		id := fmt.Sprintf("%c-%010x", e.Facet[0], len(e.Text)*7919+int(e.Text[0]))
@@ -450,7 +450,7 @@ func TestScreenEverySignal(t *testing.T) {
 	if got := signalsOf(screenOf(st, rows, true)); len(got) != 1 || got[0] != entry.SigRepeat {
 		t.Errorf("repeat: got %v", got)
 	}
-	// A fold without error counts (no H3) is "not known", never a signal and never "no errors".
+	// A fold without error counts (fold metadata absent) is "not known", never a signal and never "no errors".
 	h := &fakeHub{full: map[string][]hubapi.Item{"s1": items(0, [2]string{kToolUse, "x"}, [2]string{kToolResult, "ERR y"}, [2]string{kToolUse, "z"})}}
 	page, _ := h.Items(context.Background(), "m1", "s1", hubapi.ItemsQuery{Fold: true})
 	page[0].Fold.Known, page[0].Fold.Errors = false, 0
@@ -736,7 +736,7 @@ func TestMinedChecks(t *testing.T) {
 		"no object":       {Facet: "tools", Kind: "pitfall", Text: "占位条目文字比较长一点", Pitfall: "x", Seq: 2, Quote: "port 22"},
 		"not the user's":  {Facet: "workflow", Text: "处理占位事情时先跑检查", Seq: 1, Quote: "好的"},
 		"wrong language":  {Facet: "tools", Kind: "pitfall", Object: "host-a", Text: "port twenty two on host a is closed so use another way", Pitfall: "x", Seq: 2, Quote: "port 22"},
-		"secret":          {Facet: "tools", Kind: "approach", Object: "host-a", Text: "用 token sk-abcdefghijklmnopqrstuvwxyz0123456789 连 host-a", Seq: 2, Quote: "port 22"},
+		"secret":          {Facet: "tools", Kind: "approach", Object: "host-a", Text: strings.Join([]string{"用 token ", "sk-", "abcdefghijklmnopqrstuvwxyz", "0123456789", " 连 host-a"}, ""), Seq: 2, Quote: "port 22"},
 	} {
 		if e, _ := toEntry(&o, st, s, rec, m, shown); e != nil {
 			t.Errorf("%s: kept %+v", name, e)
@@ -796,7 +796,7 @@ func (h *historyFakeHub) History(context.Context, time.Time, time.Time) (hubapi.
 	return h.hist, h.histErr
 }
 
-// A3 regression: S4 gather merges sessions.history into the live session list, deduplicates by
+// S4 gather merges sessions.history into the live session list, deduplicates by
 // machine/session id, reads the history-only session's items and lets its user words reach the day's
 // messages (the friction/correction scan). A session present in both lists is scanned once.
 func TestGatherMergesHistorySessions(t *testing.T) {
@@ -857,7 +857,7 @@ func TestGatherMergesHistorySessions(t *testing.T) {
 	}
 }
 
-// A3 tolerance: when History fails, gather keeps the live sessions and records the gap in Missing instead
+// When History fails, gather keeps the live sessions and records the gap in Missing instead
 // of failing the whole S4 pass. A hub without History (the plain fakeHub) keeps working as before.
 func TestGatherHistoryFailureDegradesToLive(t *testing.T) {
 	fh := &fakeHub{

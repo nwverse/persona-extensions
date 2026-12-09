@@ -273,6 +273,9 @@ func clipRunes(s string, n int) string {
 // reachOf and horizonOf are the labels, or an estimate from the other fields for an entry read before daily/17 (and a
 // seed): a global scope reaches further than a project's, a class or an abstract entry further than one action, and
 // what the user said holds from now on lasts.
+// Intentional raw-field heuristics below (reachOf, horizonOf, global, Score,
+// ColdStartEligible, IsUnreliableOneOff) compute ranking/classification scores,
+// not applicability admission.
 func reachOf(e *Entry) int {
 	if e.Leverage != nil {
 		if i := slices.Index(Reaches, e.Leverage.Reach); i >= 0 {
@@ -418,7 +421,7 @@ func isoWeek(day string) string {
 	return fmt.Sprintf("%d-W%02d", y, w)
 }
 
-// Hard reports whether e carries a multi-day correction signal or explicit user pin for L1 reference (0.4.0 §2).
+// Hard reports whether e carries a multi-day correction signal or explicit user pin for L1 reference.
 // Single-day L0 anger/ban cue auto-promotion has been removed: an entry qualifies here only if explicitly Pinned or
 // corrected by the user's own lines on at least two distinct days within 7 days.
 func Hard(e *Entry) bool {
@@ -469,7 +472,7 @@ func CoveredBy(e *Entry) string {
 	return ""
 }
 
-// FlagFastHot marks a temporary hard contract extracted by the correction fast path (unified design §2.1):
+// FlagFastHot marks a temporary hard contract extracted by the correction fast path:
 // "fast_hot:YYYY-MM-DD". It enters the standing hot slot (TTL 7 days) until L1 contract aggregation absorbs it.
 const FlagFastHot = "fast_hot:"
 
@@ -516,7 +519,7 @@ func IsFastHot(e *Entry, now time.Time, ttlDays int) bool {
 }
 
 // ColdStartEligible reports whether e qualifies for L0 cold-start fallback when its standing bucket has no L1 entries
-// yet (unified design §2.1): reach >= cross_project and horizon == lasting with a principle (understanding) or hard/lasting
+// yet: reach >= cross_project and horizon == lasting with a principle (understanding) or hard/lasting
 // cross-project rule (rules).
 func ColdStartEligible(e *Entry) bool {
 	if e == nil {
@@ -542,7 +545,7 @@ const FlagLowConfidence = "LOW_CONFIDENCE"
 // LOW_CONFIDENCE, or a single unbacked/inferred one_off persona sighting (one vent about one day, not who the user is).
 // User-owned entries (IsTrueUserOwned) and Clock B direct user declarations (non-inferred entries with
 // ClockDeclaration, SelfFact, durable flag, confirmed seed trust, or direct user speaker authority) are never
-// suppressed by IsUnreliableOneOff (v0.5 §2.4, §4.3).
+// suppressed by IsUnreliableOneOff.
 func IsUnreliableOneOff(e *Entry) bool {
 	if e == nil || IsTrueUserOwned(e) {
 		return false

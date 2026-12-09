@@ -38,8 +38,8 @@ func writeH2Fixture(t *testing.T) string {
 		}
 	}
 	mkChat("h2-open-dm", "openwechat", "2025-06-15T10:00:00Z", map[string]string{
-		"2025-06-14": "- 09:00 Lazuli: Older imported message\n",
-		"2025-06-15": "- 09:00 Lazuli: Newer imported message\n- 09:01 Rho: Reply\n",
+		"2025-06-14": "- 09:00 SynthPol: Older imported message\n",
+		"2025-06-15": "- 09:00 SynthPol: Newer imported message\n- 09:01 Rho: Reply\n",
 	})
 	mkChat("h2-lark-dm", "lark", "2025-06-10T09:00:00Z", map[string]string{
 		"2025-06-10": "- 10:00 Comet: Out-of-scope source day\n",
@@ -215,7 +215,7 @@ func TestHistoryDirtyGatesAndDisabledZeroWrite(t *testing.T) {
 		t.Fatalf("only gate-chat may be present, got %+v", merged)
 	}
 
-	// With an empty source list every source is allowed (the H0 default shape).
+	// With an empty source list every source is allowed (the default history_lane shape).
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.HistoryLane.Sources = nil
 	})

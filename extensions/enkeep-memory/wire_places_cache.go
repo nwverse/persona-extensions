@@ -890,7 +890,7 @@ func (a *app) cancelWirePlacesRefresh() {
 	a.wirePlaces.saveMu.Unlock()
 }
 
-func (a *app) closeWirePlaces() {
+func (a *app) beginCloseWirePlaces() {
 	if a == nil {
 		return
 	}
@@ -906,9 +906,22 @@ func (a *app) closeWirePlaces() {
 	}
 	a.notifyWirePlacesDoneLocked()
 	a.wirePlaces.mu.Unlock()
+}
 
+func (a *app) waitWirePlacesSaveBarrier() {
+	if a == nil {
+		return
+	}
 	a.wirePlaces.saveMu.Lock()
 	a.wirePlaces.saveMu.Unlock()
+}
+
+func (a *app) closeWirePlaces() {
+	if a == nil {
+		return
+	}
+	a.beginCloseWirePlaces()
+	a.waitWirePlacesSaveBarrier()
 }
 
 func (a *app) waitWirePlaces() {

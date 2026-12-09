@@ -265,7 +265,7 @@ func TestS3S4AuthorityAndCronObserveGates(t *testing.T) {
 	}
 }
 
-// v0.5 §1.2–1.3 & §7.2 item 1: S3 authority stratification via SessionClass + entry.IsUntrustedAgentOnly.
+// Verify S3 authority stratification via SessionClass and entry.IsUntrustedAgentOnly.
 func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 
@@ -458,7 +458,7 @@ func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 	}
 }
 
-// v0.5 §1.3 & audit P0-3: PrecleanUnits strips supervisor conversation_send forwarding templates and patrol prompts.
+// Verify PrecleanUnits strips supervisor conversation_send forwarding templates and patrol prompts.
 func TestPrecleanStripsSupervisorForwardTemplates(t *testing.T) {
 	units := []Unit{
 		{
@@ -480,19 +480,19 @@ func TestPrecleanStripsSupervisorForwardTemplates(t *testing.T) {
 	}
 }
 
-// v0.5 §2.5: observe.go overrides false non-work modelCat labels (fiction relationships, wearable API health)
+// observe.go overrides false non-work modelCat labels (fiction relationships, sensor API quota)
 // and exempts pure GuardrailExempt entries from sensitive categorization.
 func TestObserveV05SensitivityOverridesAndGuardrailExempt(t *testing.T) {
 	if cats, ok := categoriesForFacet(entry.Persona, entry.SensFamily, "动漫角色设定：主角身高 178cm，设定中母亲早逝"); !ok || len(cats) != 0 {
 		t.Errorf("fictional character modelCat=family should be cleared, got %v (ok=%v)", cats, ok)
 	}
-	if cats, ok := categoriesForFacet(entry.World, entry.CatHealth, "健康设备同步脚本拉取心率时触发 API 配额限流接口报错"); !ok || len(cats) != 0 {
+	if cats, ok := categoriesForFacet(entry.World, entry.CatHealth, "占位穿戴传感器同步脚本拉取心率读数时触发 API 配额限流接口报错"); !ok || len(cats) != 0 {
 		t.Errorf("health-device API quota modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
 	}
 	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户业余喜欢修理旧自行车"); !ok || len(cats) != 0 {
 		t.Errorf("non-medical hobby modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
 	}
-	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户近期失眠且体检占位健康事项异常"); !ok || len(cats) != 1 || cats[0] != entry.CatHealth {
+	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户近期体检提示占位健康事项甲异常"); !ok || len(cats) != 1 || cats[0] != entry.CatHealth {
 		t.Errorf("genuine health payload should stay health, got %v (ok=%v)", cats, ok)
 	}
 

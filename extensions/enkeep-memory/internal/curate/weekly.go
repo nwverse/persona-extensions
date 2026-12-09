@@ -27,7 +27,7 @@ import (
 // PinsPerWeek bounds the new "record this" proposals a week makes: the limit is the user's attention, not money.
 const PinsPerWeek = 30
 
-// weeklyHeartbeatInterval controls the periodic runtime health heartbeat emitted during long weekly runs (design §2.4.3).
+// weeklyHeartbeatInterval controls the periodic runtime health heartbeat emitted during long weekly runs.
 const weeklyHeartbeatInterval = 5 * time.Minute
 
 // weeklyRunner coordinates stage/batch checkpoints, usage buffering, progress reporting, and telemetry heartbeats
@@ -88,7 +88,7 @@ func (w *weeklyRunner) currentStageProgress(fallback string) (stage, prog string
 	return stage, fmt.Sprintf("%d/%d", num, WeeklyTotalStages)
 }
 
-// commitLocked persists the current weekly state in strict atomic order (design §2.3.1 & v0.7 D8):
+// commitLocked persists the current weekly state in strict atomic order:
 // 1) drain LiveDelta (when publishing) -> 2) flush buffered model usage -> 3) FlushEvents ->
 // 4) streaming atomic Save state.json -> 5) atomic SaveWeeklyCheckpoint ->
 // 6) optional stage-boundary Publish -> 7) Truncate LiveDelta strictly after Publish.
@@ -159,7 +159,7 @@ func (w *weeklyRunner) pauseAtBoundary(stage string) error {
 	return ErrBackgroundPaused
 }
 
-// logHeartbeat emits one structured telemetry line per completed stage or every 5 minutes (design §2.4.3).
+// logHeartbeat emits one structured telemetry line per completed stage or every 5 minutes.
 func (w *weeklyRunner) logHeartbeat(stage string) {
 	if w.dry || w.c.Logf == nil {
 		return
@@ -222,7 +222,7 @@ func upsertRunLocked(runs []*store.Run, run *store.Run) []*store.Run {
 	return append(runs, run)
 }
 
-// RunWeekly executes the 12-stage + batch checkpoint weekly consolidation state machine (design §2.3):
+// RunWeekly executes the 12-stage + batch checkpoint weekly consolidation state machine:
 //
 //	S01_items_age -> S02_consolidate -> S03_merge_classes (every 5 batches) -> S04_lift_abstracts ->
 //	S05_review_impact (every 10 batches) -> S06_items_consolidate -> S07_graph_age -> S08_reconcile ->
@@ -1018,10 +1018,12 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 		}
 		resp, merr := m.Complete(ctx, model.Request{Step: "weekly", Tier: tier(c.Config().WeeklyTier), System: prompts.Weekly,
 			User: jobs[i].reqBody, MaxTokens: 4000, Schema: prompts.WeeklySchema})
-		if merr == nil && json.Unmarshal([]byte(resp.Text), &jobs[i].out) == nil {
-			jobs[i].rawResp = resp.Text
-		} else {
+		if merr != nil {
 			jobs[i].modelErr = merr
+		} else if uerr := json.Unmarshal([]byte(resp.Text), &jobs[i].out); uerr != nil {
+			jobs[i].modelErr = fmt.Errorf("answer not readable: %w", uerr)
+		} else {
+			jobs[i].rawResp = resp.Text
 		}
 	}
 
@@ -1337,7 +1339,7 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	run := &store.Run{ID: fmt.Sprintf("revalidate-%d", c.now().Unix()), Kind: "revalidate", Counts: map[string]int{}}
 	c.beginRevalidateClaimsReread(schema.Ruleset, run.ID)
 	defer c.releaseClaimsReread()
-	// PR-H1: stream the indexed Done set instead of the fully loaded map; each replayed
+	// Stream the indexed Done set via the byte-offset index instead of the fully loaded map; each replayed
 	// record's refreshed Ruleset is upserted through PutDone and flushed at release.
 	rangeErr := c.St.RangeDone(func(d *store.Done) error {
 		if d.Step != "daily" || d.Ruleset == schema.Ruleset {
@@ -1345,6 +1347,9 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 		}
 		raw, err := c.St.Raw(d.Raw)
 		if err != nil {
+			return nil
+		}
+		if _, perr := parseDailyOutput(raw); perr != nil {
 			return nil
 		}
 		kind, id, _ := strings.Cut(d.Chat, "/")

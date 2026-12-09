@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -17,7 +16,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// The L1 collaboration contract channel (v0.4.0 §1.3/§1.4):
+// The L1 collaboration contract channel (v0.4.0):
 //  1. Deterministically diverts ops_runbook entries (entry.ClassifyOpsRunbook) straight into KindOpsRunbook without
 //     consuming LLM tokens or crowding the universal contract prompt.
 //  2. Aggregates the remaining universal collaboration rules in bounded small batches (<= contractBatchSize per call)
@@ -83,14 +82,14 @@ type (
 	}
 )
 
-// isUserOwned delegates to entry.IsTrueUserOwned (0.4.0 §1.2 single source of truth): only genuinely user-sovereign
+// isUserOwned delegates to entry.IsTrueUserOwned (single source of truth): only genuinely user-sovereign
 // entries (SelfReport, FromOnboarding, Pinned, or non-empty User edit) qualify; S6 assistant notes never do.
 func isUserOwned(e *entry.Entry) bool {
 	return entry.IsTrueUserOwned(e)
 }
 
 // contractCandidates returns the live interaction/tools rules eligible for L1 contract or ops_runbook aggregation,
-// before cutoff ("" means all). Excludes S6 assistant notes and ephemeral entries (v0.4.0 §1.2/§1.3).
+// before cutoff ("" means all). Excludes S6 assistant notes and ephemeral entries.
 func contractCandidates(st *store.State, cutoff string) []*entry.Entry {
 	var ownedInter, ownedTools, inter, tools []*entry.Entry
 	for _, e := range st.Entries {
@@ -302,6 +301,7 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
 		return r.syncContractsScoped(ctx, st, s, run, cutoff, now)
 	}
+	skippedBatches := 0
 	rules := contractCandidates(st, cutoff)
 	run.Counts["contract_candidates"] = len(rules)
 	if len(rules) == 0 {
@@ -375,9 +375,15 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 
 		var out contractOutput
 		err := r.call(ctx, run, "contracts", model.Medium, contractsPrompt, contractsSchema, in, contractMaxTokens, &out)
-		if errors.Is(err, model.ErrRefused) {
-			run.Counts["contracts_refused"]++
-			run.Notes = append(run.Notes, fmt.Sprintf("contracts: the model declined batch %d", run.Counts["contract_batches"]))
+		if cause, ok := model.SplitCauseOf(err); ok {
+			skippedBatches++
+			if cause == model.SplitCauseRefused {
+				run.Counts["contracts_refused"]++
+				run.Notes = append(run.Notes, fmt.Sprintf("contracts: the model declined batch %d", run.Counts["contract_batches"]))
+			} else {
+				run.Counts["contracts_unreadable"]++
+				run.Notes = append(run.Notes, fmt.Sprintf("contracts: the model reply was unreadable for batch %d", run.Counts["contract_batches"]))
+			}
 			continue
 		}
 		if err != nil {
@@ -388,7 +394,8 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 		touched = union(touched, batchTouched...)
 	}
 
-	if cutoff == "" {
+	// Do not advance ContractsSig when any batch was skipped in this run.
+	if cutoff == "" && skippedBatches == 0 {
 		s.ContractsSig = sig
 	}
 	return touched, nil
@@ -396,7 +403,7 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 
 // applyContractProposals validates and writes the model's contract proposals into s.
 // Any proposal whose synthesized text still carries concrete host/tool/incident proper nouns is automatically
-// diverted to KindOpsRunbook with Hard=false (v0.4.0 §1.4).
+// diverted to KindOpsRunbook with Hard=false.
 func applyContractProposals(st *store.State, s *State, local map[string]*entry.Entry, localP map[string]*Pattern,
 	proposals []contractProposal, cutoff, now, lang string, run *Run) []string {
 	used := map[string]bool{}

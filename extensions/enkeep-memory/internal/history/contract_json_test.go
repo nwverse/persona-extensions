@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// P1-1 review fix: model answers may arrive wrapped in a markdown code fence
-// or with surrounding prose; parseContractObservations must extract the
-// outermost balanced JSON object.
+// Model answers may arrive wrapped in a markdown code fence or with surrounding
+// prose; parseContractObservations must extract the outermost balanced JSON
+// object.
 
 func TestExtractContractJSONFencesAndProse(t *testing.T) {
 	cases := []struct {

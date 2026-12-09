@@ -41,13 +41,13 @@ func w2AllProjectedInputs() []SelfCardSlotInput {
 		"bio.birth_year":          "1901",
 		"bio.hometown":            "Synth Town A",
 		"edu.highest":             "synth-degree-a",
-		"career.employer":         "Northwind Labs",
+		"career.employer":         "Synth Employer A",
 		"career.level":            "synth-level-e",
 		"career.role":             "synth-role-a",
-		"career.team":             "Platform Atlas",
+		"career.team":             "Synth Team A",
 		"loc.city":                "Synthville",
 		"lang.primary":            "English",
-		"work.primary_project":    "Atlas Map",
+		"work.primary_project":    "Synth Project A",
 		"contact.primary_channel": "encrypted chat",
 	}
 	inputs := make([]SelfCardSlotInput, 0, len(settle.CoreSlots))
@@ -162,8 +162,8 @@ func TestBuildSelfCardBirthYearAnchorNotDerived(t *testing.T) {
 	if !strings.Contains(line.Text, "1901") {
 		t.Fatalf("birth anchor missing from %q", line.Text)
 	}
-	// The card renders the anchor, never a derived age (36 for 2026).
-	if strings.Contains(line.Text, "36") || strings.Contains(line.Text, "age") {
+	// The card renders the anchor, never a derived age.
+	if strings.Contains(line.Text, "125") || strings.Contains(line.Text, "age") || strings.Contains(line.Text, "岁") {
 		t.Fatalf("self card must render the anchor not a derived age: %q", line.Text)
 	}
 	if card1.Lines[0].Text != card2.Lines[0].Text {
@@ -188,11 +188,10 @@ func TestBuildSelfCardBudgetAlwaysHolds(t *testing.T) {
 		t.Fatalf("byte cap violated: %d > %d", card.Bytes, SelfCardMaxBytes)
 	}
 	for _, l := range card.Lines {
-		// Round-1 P0-3 contract under adversarial inflation: the full caliber
-		// and source suffix must survive in Text (only the middle value is
-		// truncated). The per-line 240 B target bounds the value region when
-		// the suffix is normally sized; the segment caps above are the hard
-		// outer invariants.
+		// Under adversarial inflation, the full caliber and source suffix must
+		// survive in Text (only the middle value is truncated). The per-line 240 B
+		// target bounds the value region when the suffix is normally sized; the
+		// segment caps above remain the hard outer limits.
 		if !strings.Contains(l.Text, l.Qual) {
 			t.Errorf("line %s lost its full qualifier in Text (%d bytes)", l.Slot, len(l.Text))
 		}
@@ -219,9 +218,9 @@ func TestCoreSlotSignatureCoversNonProjectedSlots(t *testing.T) {
 	}
 }
 
-// Round-1 P0-2B: the narrow freeze signature tracks only C0/C1 currents; a
-// change between two ordinary C2 typed values must not move it, while a C1
-// correction or C0 confirmation must.
+// The narrow freeze signature tracks only C0/C1 currents; a change between
+// two ordinary C2 typed values must not move it, while a C1 correction or
+// C0 confirmation must.
 func TestCoreCorrectionSignatureOnlyTracksC0C1(t *testing.T) {
 	mk := func(ch entry.Channel, value string) []SelfCardSlotInput {
 		return []SelfCardSlotInput{w2TestSlotInput("loc.city",

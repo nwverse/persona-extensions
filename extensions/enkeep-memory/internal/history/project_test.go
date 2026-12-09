@@ -8,7 +8,7 @@ import (
 )
 
 // Projection tests: era stamping, non-real filtering, slot inference guards and
-// the I-8 population-aware settlement wiring.
+// population-aware settlement wiring.
 
 const synthMixedContextAnswer = `{
   "observations": [
@@ -109,7 +109,7 @@ func (f *fakePopulation) SlotPopulation(_ context.Context) ([]*entry.Entry, erro
 	return f.entries, nil
 }
 
-func TestSettleProjectionI8AgainstPopulation(t *testing.T) {
+func TestSettleProjectionInvariantAgainstPopulation(t *testing.T) {
 	// New history claim about a VOLATILE slot while a live current exists.
 	answer := `{
       "observations": [

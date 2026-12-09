@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -135,8 +134,8 @@ func profileCoreSignature(cands []candidate) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// SyncProfileCore synthesizes 4–6 A1 profile_core items (user identity/stage/constraints + anti-misread boundaries)
-// in a single Sonnet call from T0 and multi-week cross-scene T1 Persona facts (v0.4.0 §1.3 A1).
+// SyncProfileCore synthesizes 4–6 core profile items (user identity/stage/constraints + anti-misread boundaries)
+// in a single model call from T0 and multi-week cross-scene T1 Persona facts.
 func (r *Runner) SyncProfileCore(ctx context.Context, st *store.State, s *State, run *Run, cutoff, now string) ([]string, error) {
 	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
 		return r.syncProfileCoreScoped(ctx, st, s, run, cutoff, now)
@@ -181,9 +180,14 @@ func (r *Runner) SyncProfileCore(ctx context.Context, st *store.State, s *State,
 
 	var out profileCoreOutput
 	err := r.call(ctx, run, "profile_core", model.Medium, profileCorePrompt, profileCoreSchema, in, profileCoreMaxTokens, &out)
-	if errors.Is(err, model.ErrRefused) {
-		run.Counts["profile_core_refused"]++
-		run.Notes = append(run.Notes, "profile_core: the model declined")
+	if cause, ok := model.SplitCauseOf(err); ok {
+		if cause == model.SplitCauseRefused {
+			run.Counts["profile_core_refused"]++
+			run.Notes = append(run.Notes, "profile_core: the model declined")
+		} else {
+			run.Counts["profile_core_unreadable"]++
+			run.Notes = append(run.Notes, "profile_core: the model reply was unreadable")
+		}
 		return nil, nil
 	}
 	if err != nil {

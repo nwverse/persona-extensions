@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// Typed queue event kinds persisted in history/queue.jsonl over the H1 Queue primitive.
-// Every line is a QueueItem envelope; the Kind discriminates the lifecycle event. H2 only
+// Typed queue event kinds persisted in history/queue.jsonl over the Queue storage primitive.
+// Every line is a QueueItem envelope; the Kind discriminates the lifecycle event. Discovery only
 // produces "enqueued" events (plus the "superseded" skip written when a newer fingerprint
 // for the same (chat, day) replaces a pending one); the replay below understands all three
 // so the queue is a real event log from day one.
@@ -24,15 +24,16 @@ const (
 const SkipReasonSuperseded = "superseded"
 
 // Era labels stamped on every queued (chat, day) pair. The epoch boundary comes from
-// history_lane.history_horizon via DiscoverConfig; H4 owns the lifecycle semantics.
+// history_lane.history_horizon via DiscoverConfig; slot adjudication lives in internal/settle
+// (history_era.go) and the active-day and frequency-promotion halves live in internal/curate.
 const (
 	EraHistory = "history"
 	EraCurrent = "current"
 )
 
-// QueueItem is the typed queue envelope (design §5.1). The dedup identity is
+// QueueItem is the typed queue envelope. The dedup identity is
 // (Chat, Day, Fingerprint): the same content fingerprint already pending is never enqueued
-// twice. Batch groups the items discovered in one RunDiscover round (H3 batch finalization
+// twice. Batch groups the items discovered in one RunDiscover round (executor batch finalization
 // will use it).
 type QueueItem struct {
 	Chat        string `json:"chat"`
@@ -55,7 +56,7 @@ func QueueKey(chat, day, fingerprint string) string {
 	return chat + "\x00" + day + "\x00" + fingerprint
 }
 
-// TypedQueue wraps the H1 durable Queue JSONL with typed envelopes, idempotent enqueue,
+// TypedQueue wraps the durable Queue JSONL primitive with typed envelopes, idempotent enqueue,
 // newest-to-oldest scheduling, terminal Ack/Skip events, supersession and compaction.
 //
 // The folded pending state is cached in memory under mu and reused for O(1) dedup; the
@@ -71,12 +72,12 @@ type TypedQueue struct {
 	cacheMod  time.Time
 }
 
-// NewTypedQueue wraps an H1 Queue (typically Store.QueueLog()).
+// NewTypedQueue wraps a durable Queue (typically Store.QueueLog()).
 func NewTypedQueue(q *Queue) *TypedQueue {
 	return &TypedQueue{q: q}
 }
 
-// Queue returns the underlying H1 queue primitive.
+// Queue returns the underlying durable queue primitive.
 func (t *TypedQueue) Queue() *Queue { return t.q }
 
 // RepairTornTail self-heals a partial final append and drops the cached replay so the next
@@ -125,7 +126,7 @@ func (r *queueReplay) removeIndex(key string, it QueueItem) {
 
 // replayQueue streams the whole queue log and folds enqueue/ack/skip events. Acknowledged
 // or skipped keys leave the pending set; a later enqueue re-adds them. Empty/unknown kinds
-// are treated as enqueued so raw H1-era records remain readable.
+// are treated as enqueued so legacy raw queue records remain readable.
 func replayQueue(q *Queue) (*queueReplay, error) {
 	r := &queueReplay{
 		items:     map[string]QueueItem{},
@@ -271,9 +272,9 @@ func (t *TypedQueue) EventCounts() (QueueEventCounts, error) {
 	return c, nil
 }
 
-// DequeueBatch returns up to n pending items scheduled newest-day-first (design §5.1:
-// stable dequeue from newest day to oldest). Equal days keep enqueue order (stable sort).
-// n <= 0 returns all. Dequeue is a read-only view: the H3 executor claims items by
+// DequeueBatch returns up to n pending items scheduled newest-day-first
+// (stable sort from newest day to oldest). Equal days keep enqueue order.
+// n <= 0 returns all. Dequeue is a read-only view: the history executor claims items by
 // processing them and then calls Ack/Skip, so a crash between dequeue and ack leaves the
 // item pending for the next round.
 func (t *TypedQueue) DequeueBatch(n int) ([]QueueItem, error) {

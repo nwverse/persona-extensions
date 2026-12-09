@@ -12,14 +12,14 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
-// WP-3.1 answer projection: the raw WP-1.3 daily contract answer (archived
+// History answer projection: the raw daily model answer (archived
 // verbatim in the monthly gzip archive) is parsed leniently into history
 // entries and settle records. Every produced evidence row is stamped
-// entry.EraHistory (I-8). The projection is pure apart from the caller-supplied
+// entry.EraHistory. The projection is pure apart from the caller-supplied
 // timestamp and never calls a model or touches state.json; the executor and
 // the zero-model replay path share it.
 
-// contractObsWire is the subset of schema.Observation plus the WP-1.3 v2
+// contractObsWire is the subset of schema.Observation plus the v2 contract
 // envelope fields the history executor projects. Unknown fields are ignored;
 // per-observation decoding keeps one malformed item from sinking the batch.
 type contractObsWire struct {
@@ -52,7 +52,7 @@ type contractObsWire struct {
 		Speaker string `json:"speaker,omitempty"`
 	} `json:"evidence"`
 
-	// WP-1.3 contract v2 envelope.
+	// Contract v2 envelope fields.
 	Kind string          `json:"kind"`
 	Vt   *contractVTWire `json:"vt"`
 	Qual string          `json:"qual"`
@@ -165,7 +165,7 @@ func projectObservation(item QueueItem, idx int, o contractObsWire, nowRFC strin
 			Who:     who,
 			Role:    role,
 			Quote:   ce.Quote,
-			Era:     entry.EraHistory, // I-8: every history evidence row is stamped
+			Era:     entry.EraHistory, // stamp every history evidence row with EraHistory
 			Chg:     o.Chg,
 			Unc:     o.Unc,
 		}
@@ -423,6 +423,10 @@ func asOfDay(nowRFC string) string {
 // HistoryEntryToRecord projects one persisted/produced entry into a settle
 // Record, copying the evidence and valid-time block so settlement never aliases
 // the entry. It is the history-package counterpart of curate.EntryToSettleRecord.
+//
+// Intentional legacy valid-time reading: history-lane entries carry no
+// post-hoc applicability corrections; claims wiring for history projection is
+// tracked separately (listed in exit-audit not_seen).
 func HistoryEntryToRecord(e *entry.Entry, slot string, spec settle.SlotSpec) settle.Record {
 	rec := settle.Record{
 		ID:    e.ID,
@@ -446,7 +450,7 @@ func HistoryEntryToRecord(e *entry.Entry, slot string, spec settle.SlotSpec) set
 // projection's new records plus an optional existing population (live and
 // previously committed entries for the same slots). corrections is the shared
 // corrections.jsonl log scoped by the settler itself. asOf is the deterministic
-// settlement day (YYYY-MM-DD). The I-8 history rules inside settle enforce the
+// settlement day (YYYY-MM-DD). The history rules inside settle enforce the
 // era isolation for the stamped records.
 func SettleUnitProjection(p *UnitProjection, population []*entry.Entry, corrections []settle.CorrectionEvent, asOf string, aliases map[string]string) {
 	if p == nil {

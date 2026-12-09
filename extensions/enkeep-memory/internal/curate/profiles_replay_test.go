@@ -11,10 +11,9 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// TestProfileReplayReadout reads a copy of a replay's state (ENKEEP_PROFILE_STATE: its directory; skipped without
-// it) and reports, for the first ENKEEP_PROFILE_CARDS cards (default 10) of the intersection list, the profile each
-// would be written as: items per part, bytes, items cut to fit and items left out for having no source. Counts
-// only: no name and no text is printed. Nothing is written.
+// TestProfileReplayReadout reads a state directory supplied via ENKEEP_PROFILE_STATE (skipped when unset) and
+// reports, for the first ENKEEP_PROFILE_CARDS cards (default 10) of the intersection list, summary layout metrics:
+// items per part, bytes, items cut to fit, and items left out for having no source. Counts only; nothing is written.
 func TestProfileReplayReadout(t *testing.T) {
 	dir := os.Getenv("ENKEEP_PROFILE_STATE")
 	if dir == "" {

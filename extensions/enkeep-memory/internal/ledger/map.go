@@ -56,7 +56,7 @@ type MapOptions struct {
 	MaxTokens          int     // defaults to 12000
 	Force              bool    // ignore MappedSig unchanged check
 	ReadOnlyEntries    bool    // when true, never mutate st.Entries[*].LedgerRef; return updates in MapResult.LinkedRefs only
-	Policy             *Policy // nil uses DefaultPolicy() (shadow auto-promote + B-S6 gated)
+	Policy             *Policy // nil uses DefaultPolicy() (shadow auto-promote + gated S6 backflow)
 	Logf               func(format string, args ...any)
 	ApplicabilityMerge string // off (default) | shadow | on (app/env coerce "on" to shadow)
 	StateDir           string // state dir for applicability-merge-shadow-ledger.jsonl and periodic sidecars
@@ -71,12 +71,13 @@ type MapResult struct {
 	Merged             int
 	Compacted          int
 	Skipped            int
+	Refused            int // batches skipped due to model refusal in this map pass
 	ScriptContaminated int
 	Calls              int
 	SkippedUnchanged   bool
 	Proposals          []RuleProposal
 	LinkedRefs         map[string]string        // entry ID -> LedgerRule ID to sync back under store lock
-	ShadowManifest     *ShadowPromotionManifest // full 11-07 shadow/active audit manifest
+	ShadowManifest     *ShadowPromotionManifest // full shadow/active promotion audit manifest
 }
 
 type (
@@ -188,7 +189,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		pol = opt.Policy.Normalized()
 	}
 
-	// Queue 1 (P0-3 / N-1): Incremental re-hydration for already-mapped entries whose updated timestamp or
+	// Queue 1: Incremental re-hydration for already-mapped entries whose updated timestamp or
 	// backing days/weeks/scene-types outpaced the rule. Runs deterministically with 0 LLM calls and NEVER
 	// consumes the MaxCandidates (120) quota reserved for new unmapped entries.
 	res.Hydrated = hydrateAlreadyMappedEntries(st, s)
@@ -198,11 +199,12 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 	res.Candidates = len(cands)
 	needsCompact := hasRulesNeedingCompact(s)
 	sig := mapSignature(cands, s)
-	if !opt.Force && len(cands) == 0 && res.Hydrated == 0 && !needsCompact {
+	needsAutoPromote := hasPendingAutoPromotions(st, s, asOf, pol)
+	if !opt.Force && len(cands) == 0 && res.Hydrated == 0 && !needsCompact && !needsAutoPromote && s.MappedRefused == 0 {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
-	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && res.Hydrated == 0 && !needsCompact {
+	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && res.Hydrated == 0 && !needsCompact && !needsAutoPromote && s.MappedRefused == 0 {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
@@ -271,7 +273,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				shadowCol.flush(opt.StateDir, now(), opt.Logf)
 			}
 		}
-		finalizeMapState(st, s, sig, asOf, pol, res)
+		finalizeMapState(st, s, sig, asOf, pol, res, opt.Logf)
 		return res, nil
 	}
 	if mode == ApplicabilityMergeShadow {
@@ -331,11 +333,15 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				}
 				return ctxErr
 			}
-			if errors.Is(err, model.ErrRefused) {
-				if opt.Logf != nil {
-					opt.Logf("ledger map: model declined batch of %d candidates", len(batch))
+			if cause, ok := model.SplitCauseOf(err); ok {
+				if cause == model.SplitCauseRefused {
+					res.Refused++
+					if opt.Logf != nil {
+						opt.Logf("ledger map: model declined batch of %d candidates", len(batch))
+					}
+					return nil
 				}
-				return nil
+				err = fmt.Errorf("%w: %w", errUnreadableMapAnswer, err)
 			}
 			if errors.Is(err, errUnreadableMapAnswer) {
 				if len(batch) > 1 {
@@ -491,7 +497,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				continue
 			}
 			if mode == ApplicabilityMergeOn {
-				// P1-3: never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
+				// Never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
 				if len(mg.Poles) > 0 {
 					res.Proposals = append(res.Proposals, RuleProposal{
 						Kind:     PropRuleReconcile,
@@ -534,7 +540,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				scopedCompact, _ := ensureConditionPreservingCompact(fullBase, exBase, compactText)
 				shadowCol.recordFallback(keep.ID, compactText, scopedCompact)
 			}
-			// P1-3: never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
+			// Never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
 			if len(mg.Poles) > 0 {
 				res.Proposals = append(res.Proposals, RuleProposal{
 					Kind:     PropRuleReconcile,
@@ -613,13 +619,33 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			shadowCol.flush(opt.StateDir, now(), opt.Logf)
 		}
 	}
-	finalizeMapState(st, s, sig, asOf, pol, res)
+	finalizeMapState(st, s, sig, asOf, pol, res, opt.Logf)
 	return res, nil
 }
 
-func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, res *MapResult) {
+func countLiveHardRules(s *State) int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, r := range s.Rules {
+		if r != nil && r.MergedInto == "" && r.Status == StatusHard {
+			n++
+		}
+	}
+	return n
+}
+
+func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, res *MapResult, logf func(string, ...any)) {
 	RecomputeRecentViolations(s, asOf)
-	res.ShadowManifest = s.EvaluateAutoPromotions(st, asOf, pol)
+	hardBefore := countLiveHardRules(s)
+	var promoted, deferred int
+	res.ShadowManifest, promoted, deferred = s.EvaluateAutoPromotionsBounded(st, asOf, pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if logf != nil && pol.IsActive() {
+		promotedHard := countLiveHardRules(s) - hardBefore
+		logf("ledger map: auto-promotion promoted=%d hard=%d deferred=%d cap_total=%d cap_hard=%d",
+			promoted, promotedHard, deferred, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	}
 	if conflictProps := s.ResolveConflicts(st, asOf); len(conflictProps) > 0 {
 		res.Proposals = append(res.Proposals, conflictProps...)
 	}
@@ -632,15 +658,54 @@ func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, r
 			res.Proposals = append(res.Proposals, *prop)
 		}
 	}
-	s.MappedSig = sig
+	s.MappedRefused = res.Refused
+	// Do not advance MappedSig when any batch was skipped due to refusal in this run.
+	if res.Refused == 0 {
+		s.MappedSig = sig
+	}
 	s.MappedAt = asOf
 	s.UpdatedAt = asOf
+}
+
+// hasPendingAutoPromotions reports whether s currently holds any live rule eligible for automatic
+// standing promotion or hard escalation in active mode, so rules deferred by a bounded prior pass
+// are re-evaluated on the next pass even when no new evidence arrived.
+func hasPendingAutoPromotions(st *store.State, s *State, asOf string, pol Policy) bool {
+	if s == nil || !pol.IsActive() || len(s.Rules) == 0 {
+		return false
+	}
+	for _, r := range s.Rules {
+		if r == nil || r.MergedInto != "" || !r.Status.Live() {
+			continue
+		}
+		switch r.Status {
+		case StatusProposed:
+			if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
+				return true
+			}
+		case StatusActive:
+			if !MeetsHardViolationThreshold(r, asOf) {
+				continue
+			}
+			blocked, _ := s.IsRuleBlockedBySafetyGates(r, st)
+			if blocked {
+				continue
+			}
+			if IsUserOrSeedConfirmed(r) {
+				return true
+			}
+			if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hydrateAlreadyMappedEntries replaces the v0.5 permanent alreadyMapped skip (map.go:459): any already-mapped
 // L0 entry whose Updated timestamp or days/weeks/scene-types outpace its rule is deterministically re-hydrated
 // into HydratedDays/HydratedWeeks/HydratedSceneTypes (0 LLM calls, never consumes the 120 new-candidate quota,
-// and never mutates legacy DistinctDays or counts per N-1 & P0-3).
+// and never mutates legacy DistinctDays or counts).
 func hydrateAlreadyMappedEntries(st *store.State, s *State) int {
 	if st == nil || s == nil || len(s.Rules) == 0 {
 		return 0
@@ -853,7 +918,7 @@ func isLedgerEligibleEntry(e *entry.Entry) bool {
 	if e.Predicate != "" {
 		return false
 	}
-	// v0.6 §3.4.2(B)-5: open all four behavioral facets (Interaction, Judgement, Workflow, Tools)
+	// Open all four behavioral facets (Interaction, Judgement, Workflow, Tools)
 	// when classified as universal_contract or workflow_policy; env_procedure and ephemeral stay out.
 	if entry.IsWorkMethodFacet(e.Facet) {
 		mc := entry.ClassifyMemoryClassV06(e)

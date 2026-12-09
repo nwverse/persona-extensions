@@ -17,7 +17,7 @@ import (
 )
 
 // review reads a state directory (a replay's or a copy of the extension's) and writes what the acceptance checks
-// look at (design §9.3–9.5, §10.3): per facet the counts by grain and status and the top entries the user is shown
+// look at: per facet the counts by grain and status and the top entries the user is shown
 // (at most 10), the cards of the people dealt with most (at most 10), 30 attributed lines per source, a sample of
 // facts with their sources for checking, and a sample of exported entries for the empty-talk check. It reads only;
 // the samples are drawn with a fixed seed so a rerun gives the same lines.

@@ -594,7 +594,7 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// PR-H1: AcquireDone builds the byte-offset index but no longer bulk-loads records
+	// AcquireDone builds the byte-offset index without bulk-loading records
 	// into S.Done; the effective set is queried through DoneGet/DoneCount.
 	if n, cerr := re.DoneCount(); cerr != nil || n != 3 {
 		t.Fatalf("DoneCount = %d (err=%v), want 3 effective records", n, cerr)
@@ -616,7 +616,7 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 		}
 	}
 	if len(re.S.Done) != 0 {
-		t.Fatalf("H1 AcquireDone must not bulk-load Done into S.Done: len=%d", len(re.S.Done))
+		t.Fatalf("indexed AcquireDone must not bulk-load Done into S.Done: len=%d", len(re.S.Done))
 	}
 	// RestoreColdEntry restores cold merged entry on demand.
 	restored, err := re.RestoreColdEntry("e-cold-merged")

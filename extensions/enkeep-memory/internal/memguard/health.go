@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	// Alert thresholds from design §2.4.3.
+	// Memory and storage alert thresholds.
 	EventsWarnBytes  int64 = 32 * MiB
 	EventsAlertBytes int64 = 64 * MiB
 	StateWarnBytes   int64 = 110 * MiB
@@ -51,7 +51,7 @@ func TrackRSSHigh(sample RuntimeSample) (high bool, sustained time.Duration) {
 	return false, 0
 }
 
-// EvaluateHealth constructs RuntimeHealth from a RuntimeSample and storage byte sizes, evaluating all §2.4.3 thresholds.
+// EvaluateHealth constructs RuntimeHealth from a RuntimeSample and storage byte sizes, evaluating all configured thresholds.
 func EvaluateHealth(sample RuntimeSample, stateBytes, eventsActiveBytes int64, eventsArchiveCount int, eventsArchiveBytes int64) RuntimeHealth {
 	rh := RuntimeHealth{
 		Sample:             sample,

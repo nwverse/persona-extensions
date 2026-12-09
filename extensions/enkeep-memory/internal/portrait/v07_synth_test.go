@@ -18,7 +18,7 @@ func TestBuild_CarriesOverviewSynthClaims(t *testing.T) {
 		Dimension: entry.PortraitDimIdentityStage, Text: "Keeps the south greenhouse seed catalog", Status: entry.PortraitStatusConfirmed,
 		SourceKind: SourceOverviewSynth, Confidence: ConfidenceHigh, EvidenceIDs: []string{"i-pf"}, UpdatedAt: "2026-11-23"}
 	sec.Claims = append(sec.Claims, cl)
-	// The claim's backing entry has a direct user line, so the v0.7 mandatory quote gate (D14) keeps it confirmed.
+	// The claim's backing entry has a direct user line, so the mandatory quote gate keeps it confirmed.
 	st := &store.State{Entries: map[string]*entry.Entry{"i-pf": {ID: "i-pf", Facet: entry.Persona, Grain: entry.Class,
 		Text: "Keeps the south greenhouse seed catalog", Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-11-20", Role: "user",

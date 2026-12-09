@@ -1,6 +1,6 @@
 package entry
 
-// StripV06Fields reverts e to what a 0.5.4 reader expects (design §4.4.2, Opus N-1) and reports whether it changed:
+// StripV06Fields reverts e to what a 0.5.4 reader expects and reports whether it changed:
 //
 //   - memory_class_v06, observed_scene_types and observed_user_weeks are cleared;
 //   - an entry the v0.6 classifier put in env_procedure or workflow_policy (or whose legacy memory_class carries one

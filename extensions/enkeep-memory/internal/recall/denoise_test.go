@@ -9,9 +9,9 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Synthetic anonymized fixtures only.
+// synthetic fixtures only.
 
-// TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede verifies §6.4 & §7.2 (Block 4 test point 5):
+// TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede verifies recall denoising:
 //  1. Jaccard >= 0.60 near-duplicate folding keeps 1 representative preferring higher authority / recency.
 //  2. Weak relation triples (about, same_circle, stale passing edges, "X 和 self 合作", bare "X 和 Y 合作") are filtered.
 //  3. Generic entities ("记忆插件", "self", "用户", "同事") and pure hex short strings ("a1b2c3d4", "deadbeef") never trigger 1-hop expansion.
@@ -69,7 +69,7 @@ func TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede(t *testing
 			},
 			"strong-collab": {
 				ID: "strong-collab", Facet: entry.World, Predicate: "collaborates_with", Status: entry.Stable, Count: 3, Last: "2026-11-28",
-				Subject: "占位同事甲", Target: "占位同事乙", Text: "占位同事甲与占位同事乙共同负责示例服务灰度发布与容灾演练",
+				Subject: "占位同事甲", Target: "占位同事乙", Text: "占位同事甲与占位同事乙共同负责示例服务灰度发布与容灾预案",
 			},
 
 			// 3. Same-topic old fact vs newer decision.

@@ -227,7 +227,7 @@ func TestAboutMeAndMemoryFiles(t *testing.T) {
 	}
 }
 
-// Payload-First (0.4.0 §1.6): work-methodology rules do not inherit conversation/space sensitivity or model
+// Payload-First sensitivity (0.4.0): work-methodology rules do not inherit conversation/space sensitivity or model
 // tone/topic labels, and filing/merging avoids unconditional union contagion (<50% sensitive members do not taint).
 func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
@@ -367,13 +367,13 @@ func TestCategoriesTagged(t *testing.T) {
 	if !e.Named([]string{"relationships", "health"}) || e.Named(nil) || e.Named([]string{"health"}) {
 		t.Error("named categories")
 	}
-	money := obs("persona", "用户这个月工资到账后要还信用卡", 6, "推进 project-x")
+	money := obs("persona", "用户本月占位储蓄账户转账后自动扣款占位个人账单", 6, "推进 project-x")
 	c4, _ := newCurator(t, nil, "shadow")
 	d8ingest(t, c4, u, d, schema.DailyOutput{Observations: []schema.Observation{money}}, nil)
 	if e := entryWith(c4, money.Text); e == nil || !slices.Contains(e.Cats(), entry.CatFinance) {
 		t.Errorf("unlabelled money: %+v %+v", e, c4.St.S.Rejections)
 	}
-	if cats, ok := CategoriesOf("", "下周去办护照续签"); !ok || !slices.Equal(cats, []string{entry.CatLegalID}) {
+	if cats, ok := CategoriesOf("", "占位人物甲下周去办护照续签"); !ok || !slices.Equal(cats, []string{entry.CatLegalID}) {
 		t.Errorf("legal_id by words: %v %v", cats, ok)
 	}
 	if _, ok := CategoriesOf("gossip"); ok {

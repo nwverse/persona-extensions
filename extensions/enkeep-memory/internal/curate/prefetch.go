@@ -6,25 +6,18 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
-// prefetched answers a request it has already made with the answer it got, once; anything else goes to the model.
-// The daily pass with Workers > 1 makes every admitted unit's calls concurrently up front (prefetch), then runs its
-// usual sequential loop over this model: a request built the same way gets the answer made in advance, a request
-// that changed in the meantime (the memory call's known entries, after an earlier unit added one) is made live.
-type prefetched struct {
-	next model.Model
-	mu   sync.Mutex
-	got  map[string][]model.Response
-	hits int
-}
+var errPrefetchSkipped = errors.New("skipped")
 
 // requestKey is a request's identity: everything the model sees and the limits it is held to.
 func requestKey(r model.Request) string {
@@ -35,146 +28,789 @@ func requestKey(r model.Request) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (p *prefetched) Complete(ctx context.Context, r model.Request) (model.Response, error) {
-	k := requestKey(r)
-	p.mu.Lock()
-	if rs := p.got[k]; len(rs) > 0 {
-		p.got[k] = rs[1:]
-		p.hits++
-		p.mu.Unlock()
-		return rs[0], nil
-	}
-	p.mu.Unlock()
-	return p.next.Complete(ctx, r)
+// prefetchProbe records atomic live and peak watermarks for bounded-window observability.
+// Every prefetchWindow populates a probe (using an internal default when opts.probe is nil)
+// and emits the three peak watermarks at the end of its Close() summary log line; tests may
+// supply an external probe through prefetchOpts to assert live counters directly.
+type prefetchProbe struct {
+	liveReqs         atomic.Int64
+	maxLiveReqs      atomic.Int64
+	bufferedResps    atomic.Int64
+	maxBufferedResps atomic.Int64
+	inFlight         atomic.Int64
+	maxInFlight      atomic.Int64
 }
 
-// prefetch makes the digest and memory calls of every admitted unit not done before, at most c.Workers at once,
-// against c.Model directly. Each answer's usage is then recorded through metered, one at a time, so a call is
-// metered exactly once whether its answer is used or not; the returned model hands the answers out and meters
-// only the calls it has to make live.
+func recordWatermark(cur, peak *atomic.Int64, delta int64) {
+	v := cur.Add(delta)
+	if delta > 0 {
+		for {
+			old := peak.Load()
+			if v <= old || peak.CompareAndSwap(old, v) {
+				break
+			}
+		}
+	}
+}
+
+// prefetchOpts carries optional window sizing and external watermark probes for package-internal
+// tests. Always zero-valued in production (written only by tests; production uses default K = 3*W
+// and an internal prefetchProbe logged on Close()).
+type prefetchOpts struct {
+	windowSize int            // <=0: default 3*W (12 at W=4)
+	probe      *prefetchProbe // nil in production (uses internal probe logged on Close())
+}
+
+// prefetchSnap holds the pre-Stage-2 immutable snapshot taken on the main goroutine so background
+// producer and worker goroutines never touch c.St.S, c.Cfg, b.Reg, or ledger-state.json.
+type prefetchSnap struct {
+	cfg              Config
+	lang             string
+	regTypes         []string
+	regPreds         []schema.Predicate
+	stageLedger      string
+	recordingLexicon string
+	provByRef        map[string]*schema.Provenance
+}
+
+func (s prefetchSnap) reqSnapshotFor(u *Unit) digestReqSnapshot {
+	lex := ""
+	if isRecordingUnit(u) {
+		lex = s.recordingLexicon
+	}
+	return digestReqSnapshot{
+		cfg:        s.cfg,
+		lang:       s.lang,
+		regTypes:   s.regTypes,
+		regPreds:   s.regPreds,
+		provenance: s.provByRef[u.Ref],
+		ledger:     s.stageLedger,
+		lexicon:    lex,
+	}
+}
+
+type prefetchUsageRec struct {
+	step      string
+	inTokens  int
+	outTokens int
+}
+
+type prefetchSlot struct {
+	seq            int
+	rk             string
+	step           string
+	done           chan struct{}
+	resp           model.Response
+	err            error
+	finished       bool // protected by prefetchWindow.mu
+	evicted        bool // protected by prefetchWindow.mu
+	buffered       bool // protected by prefetchWindow.mu
+	creditReleased bool // protected by prefetchWindow.mu
+}
+
+type prefetchJob struct {
+	slot *prefetchSlot
+	req  model.Request
+}
+
+// prefetchWindow streams daily digest requests on demand behind a fixed worker pool and a bounded
+// slot window so live model.Request count stays <= W+1 and completed unconsumed model.Response
+// count stays <= K (default K = 3*W, 12 at W=4), independent of the day's total unit count N.
 //
-// The serial build loop first computes the lightweight Done key (line signature only) and asks the Done index;
-// a key already done skips the full digestRequest — JSON serialization, ledger digest and the requestKey hash —
-// entirely. Keys come from the same dailyDoneKey/digestRequest path the sequential pass uses, so a built request
-// still matches the key digestWithTrack looks up.
-func (c *Curator) prefetch(ctx context.Context, day string, metered *model.Metered, admitted []triage.Decision, byRef map[string]*Unit,
-	b *graph.Builder, owner []string, k *known) model.Model {
-	return c.prefetchWithLexicon(ctx, day, metered, admitted, byRef, b, owner, k, nil)
+// Complete, Advance, noteUnitProgress, and Close are called exclusively on the main Stage-2
+// goroutine; background producer and worker goroutines never read c.St.S, never call c.logf, and
+// never touch metered or store.Record.
+//
+// Duplicate request keys: in production RunDaily, requestKey hashes User JSON containing u.Ref
+// (Chat), u.Day, and disjoint line ranges from dailyParts, so identical keys do not arise unless
+// a source returns duplicate (kind, id) entries. If duplicate (Ref, Day, Lines) units ever enter
+// RunDaily, they also share the same Done key: the consumer hits Done on the second occurrence and
+// skips Complete, so Advance/Close evicts the extra prefetched slot and accounts its usage cleanly
+// on the main goroutine. When a consumer invokes Complete for repeated identical keys, byKey serves
+// matching slots in strict FIFO arrival order under mu.
+type prefetchWindow struct {
+	c        *Curator
+	day      string
+	next     *model.Metered
+	rawModel model.Model
+	workers  int
+	winSize  int
+	probe    *prefetchProbe
+
+	pctx        context.Context
+	pcancel     context.CancelFunc
+	stopProduce chan struct{}
+	stopOnce    sync.Once
+	down        atomic.Bool
+
+	credits chan struct{}    // cap = K (default 3*W); bounds total in-flight + buffered slots <= K
+	jobs    chan prefetchJob // unbuffered; bounds live model.Request count <= W+1
+
+	mu           sync.Mutex
+	window       []*prefetchSlot            // active slots in ascending seq order
+	byKey        map[string][]*prefetchSlot // FIFO queue of active slots per requestKey
+	consumerSeq  int                        // next partSeq expected by the consumer
+	producedSeq  int                        // highest partSeq decided by the producer (-1 initially)
+	producerDone bool
+	prodNotify   chan struct{} // closed and replaced whenever producedSeq/producerDone/closed changes
+	pendingUsage []prefetchUsageRec
+	closed       bool
+
+	startTime   time.Time
+	lastLog     time.Time
+	unitsTotal  int
+	skippedDone int
+	attempted   int
+	completed   int
+	hits        int
+
+	wg        sync.WaitGroup
+	closeOnce sync.Once
 }
 
-func (c *Curator) prefetchWithLexicon(ctx context.Context, day string, metered *model.Metered, admitted []triage.Decision, byRef map[string]*Unit,
-	b *graph.Builder, owner []string, k *known, sharedLexicon *string) model.Model {
-	return c.prefetchWithLexiconAndPrior(ctx, day, metered, admitted, byRef, b, owner, k, sharedLexicon, nil)
-}
+func (c *Curator) newPrefetchWindow(ctx context.Context, day string, metered *model.Metered,
+	admitted []triage.Decision, byRef map[string]*Unit, b *graph.Builder, owner []string, k *known,
+	sharedLexicon, sharedLedger *string, prior *forcedDayDone, opts prefetchOpts) *prefetchWindow {
+	w := c.Workers
+	if w > model.LimitConcurrent {
+		w = model.LimitConcurrent
+	}
+	if w < 1 {
+		w = 1
+	}
+	winSize := opts.windowSize
+	if winSize <= 0 {
+		winSize = 3 * w
+	}
 
-func (c *Curator) prefetchWithLexiconAndPrior(ctx context.Context, day string, metered *model.Metered, admitted []triage.Decision, byRef map[string]*Unit,
-	b *graph.Builder, owner []string, k *known, sharedLexicon *string, prior *forcedDayDone) model.Model {
-	var reqs []model.Request
-	seen := map[string]bool{}
-	add := func(r model.Request, key string) {
-		// H1: point query through the byte-offset Done index; on a read error queue the
-		// call anyway — the sequential digest pass re-checks and reports the error.
-		// On a forced rerun (prior != nil), dailyForcedPlan already filtered intact Done keys
-		// (including current prompt), so missing-raw Done records must still be prefetched.
-		if prior == nil {
-			if ok, err := c.St.DoneHas(key); err == nil && ok {
-				return
+	// Capture every immutable input on the main goroutine before launching background goroutines.
+	var regTypes []string
+	var regPreds []schema.Predicate
+	if b != nil && b.Reg != nil {
+		regTypes = slices.Clone(b.Reg.Types)
+		regPreds = b.Reg.List()
+	}
+	// RunDaily always passes a non-nil sharedLedger snapshot captured before Stage 2;
+	// the prior/c.ledgerDigest fallbacks exist only for direct newPrefetchWindow unit tests.
+	stageLedger := ""
+	if sharedLedger != nil {
+		stageLedger = *sharedLedger
+	} else if prior != nil {
+		stageLedger = prior.ledgerDigest
+	} else {
+		stageLedger = c.ledgerDigest()
+	}
+	recLex := ""
+	if sharedLexicon != nil {
+		recLex = *sharedLexicon
+	} else {
+		for _, d := range admitted {
+			if u := byRef[d.Chat]; u != nil && isRecordingUnit(u) {
+				recLex = buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+				break
 			}
 		}
-		if rk := requestKey(r); !seen[rk] {
-			seen[rk] = true
-			reqs = append(reqs, r)
-		}
 	}
-	var forcedLedger *string
-	if prior != nil {
-		forcedLedger = &prior.ledgerDigest
-	}
-	buildStart := time.Now()
-	lastProgress := buildStart
-	partsTotal, skippedDone := 0, 0
-	for ui, d := range admitted {
-		u := byRef[d.Chat]
-		for _, p := range dailyParts(u, d) {
-			for _, wp := range c.dailyForcedPlan(u, p.d, p.part, k, prior) {
-				partsTotal++
-				if wp.matchedKey != "" {
-					skippedDone++
-					continue
-				}
-				// Cheap key first: already-done parts pay neither request construction nor JSON.
-				if prior == nil {
-					key := c.dailyDoneKey(u, wp.d, k)
-					if ok, err := c.St.DoneHas(key); err == nil && ok {
-						skippedDone++
-						continue
-					}
-				}
-				if sharedLexicon == nil && isRecordingUnit(u) {
-					lex := buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
-					sharedLexicon = &lex
-				}
-				req, fullKey := c.digestRequestWithLexiconAndLedger(b, u, wp.d, owner, k, sharedLexicon, forcedLedger)
-				add(req, fullKey)
+	st := c.state()
+	provByRef := make(map[string]*schema.Provenance, len(admitted))
+	for _, d := range admitted {
+		if u := byRef[d.Chat]; u != nil {
+			if _, ok := provByRef[u.Ref]; !ok {
+				provByRef[u.Ref] = unitProvenance(u, st)
 			}
 		}
-		// Throttled, sanitized progress: counts and elapsed time only — never chat text or names.
-		if (ui+1)%prefetchProgressEveryUnits == 0 || time.Since(lastProgress) >= prefetchProgressInterval {
-			c.logf("daily %s prefetch-build progress units=%d/%d parts=%d built=%d skipped_done=%d elapsed=%.0fs",
-				day, ui+1, len(admitted), partsTotal, len(reqs), skippedDone, time.Since(buildStart).Seconds())
-			lastProgress = time.Now()
-		}
 	}
-	buildElapsed := time.Since(buildStart)
-	c.logf("daily %s prefetch-build done: units=%d parts=%d skipped_done=%d unique_calls=%d elapsed=%.1fs",
-		day, len(admitted), partsTotal, skippedDone, len(reqs), buildElapsed.Seconds())
-	type answer struct {
-		resp model.Response
-		err  error
+	snap := prefetchSnap{
+		cfg:              c.Config(),
+		lang:             c.language(),
+		regTypes:         regTypes,
+		regPreds:         regPreds,
+		stageLedger:      stageLedger,
+		recordingLexicon: recLex,
+		provByRef:        provByRef,
 	}
-	answers := make([]answer, len(reqs))
-	var down atomic.Bool
-	sem := make(chan struct{}, c.Workers)
-	var wg sync.WaitGroup
-	callStart := time.Now()
-	for i, r := range reqs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			if ctx.Err() != nil || down.Load() {
-				answers[i].err = errors.New("skipped")
-				return
-			}
-			resp, err := c.Model.Complete(ctx, r)
-			if errors.Is(err, model.ErrUnavailable) {
-				down.Store(true) // the live call in the sequential pass will say so; no point asking the rest
-			}
-			answers[i] = answer{resp, err}
-		}()
+
+	probe := opts.probe
+	if probe == nil {
+		probe = &prefetchProbe{}
 	}
-	wg.Wait()
-	callElapsed := time.Since(callStart)
-	p := &prefetched{next: metered, got: map[string][]model.Response{}}
-	before := metered.Calls
-	for i, a := range answers {
-		if a.err != nil {
-			continue // asked again live
-		}
-		metered.Calls++
-		metered.Usage.Record(metered.Day, reqs[i].Step, a.resp.InTokens, a.resp.OutTokens)
-		rk := requestKey(reqs[i])
-		p.got[rk] = append(p.got[rk], a.resp)
+	pctx, pcancel := context.WithCancel(ctx)
+	now := time.Now()
+	p := &prefetchWindow{
+		c:           c,
+		day:         day,
+		next:        metered,
+		rawModel:    c.Model,
+		workers:     w,
+		winSize:     winSize,
+		probe:       probe,
+		pctx:        pctx,
+		pcancel:     pcancel,
+		stopProduce: make(chan struct{}),
+		credits:     make(chan struct{}, winSize),
+		jobs:        make(chan prefetchJob),
+		byKey:       map[string][]*prefetchSlot{},
+		producedSeq: -1,
+		prodNotify:  make(chan struct{}),
+		startTime:   now,
+		lastLog:     now,
+		unitsTotal:  len(admitted),
 	}
-	// The prefix and first three arguments are stable for the prefetch test hook and log parsers;
-	// timing fields are appended.
-	c.logf("prefetched %d of %d calls with %d workers in %.1fs (build %.1fs)",
-		metered.Calls-before, len(reqs), c.Workers, callElapsed.Seconds(), buildElapsed.Seconds())
+
+	p.wg.Add(w)
+	for range w {
+		go p.runWorker()
+	}
+	p.wg.Add(1)
+	go p.runProducer(admitted, byRef, owner, k, prior, snap)
 	return p
 }
 
-// prefetchProgressEveryUnits and prefetchProgressInterval bound the build-loop progress log:
+func (p *prefetchWindow) incLiveReq() {
+	if p.probe != nil {
+		recordWatermark(&p.probe.liveReqs, &p.probe.maxLiveReqs, 1)
+	}
+}
+
+func (p *prefetchWindow) decLiveReq() {
+	if p.probe != nil {
+		recordWatermark(&p.probe.liveReqs, &p.probe.maxLiveReqs, -1)
+	}
+}
+
+func (p *prefetchWindow) incBufferedResp() {
+	if p.probe != nil {
+		recordWatermark(&p.probe.bufferedResps, &p.probe.maxBufferedResps, 1)
+	}
+}
+
+func (p *prefetchWindow) decBufferedResp() {
+	if p.probe != nil {
+		recordWatermark(&p.probe.bufferedResps, &p.probe.maxBufferedResps, -1)
+	}
+}
+
+func (p *prefetchWindow) incInFlight() {
+	if p.probe != nil {
+		recordWatermark(&p.probe.inFlight, &p.probe.maxInFlight, 1)
+	}
+}
+
+func (p *prefetchWindow) decInFlight() {
+	if p.probe != nil {
+		recordWatermark(&p.probe.inFlight, &p.probe.maxInFlight, -1)
+	}
+}
+
+func (p *prefetchWindow) triggerStopProduce() {
+	p.stopOnce.Do(func() { close(p.stopProduce) })
+}
+
+func (p *prefetchWindow) shouldStopProduce() bool {
+	if p.down.Load() || p.pctx.Err() != nil {
+		return true
+	}
+	select {
+	case <-p.stopProduce:
+		return true
+	default:
+		return false
+	}
+}
+
+// broadcastProdLocked wakes any consumer waiting on producer progress. Caller holds p.mu.
+func (p *prefetchWindow) broadcastProdLocked() {
+	close(p.prodNotify)
+	p.prodNotify = make(chan struct{})
+}
+
+// clearSlotRespLocked clears a buffered response and updates the probe before any credit release.
+// Caller holds p.mu.
+func (p *prefetchWindow) clearSlotRespLocked(s *prefetchSlot) {
+	if s.buffered {
+		s.buffered = false
+		s.resp = model.Response{}
+		p.decBufferedResp()
+	}
+}
+
+// releaseSlotCreditLocked returns a slot's single credit at most once. Caller holds p.mu.
+// The receive from p.credits cannot block because every active slot owns one token in p.credits.
+func (p *prefetchWindow) releaseSlotCreditLocked(s *prefetchSlot) {
+	if s.creditReleased {
+		return
+	}
+	s.creditReleased = true
+	<-p.credits
+}
+
+func (p *prefetchWindow) removeFromWindowLocked(target *prefetchSlot) {
+	for i, s := range p.window {
+		if s == target {
+			copy(p.window[i:], p.window[i+1:])
+			p.window[len(p.window)-1] = nil
+			p.window = p.window[:len(p.window)-1]
+			return
+		}
+	}
+}
+
+func (p *prefetchWindow) removeFromByKeyLocked(target *prefetchSlot) {
+	q := p.byKey[target.rk]
+	for i, s := range q {
+		if s == target {
+			copy(q[i:], q[i+1:])
+			q[len(q)-1] = nil
+			q = q[:len(q)-1]
+			if len(q) == 0 {
+				delete(p.byKey, target.rk)
+			} else {
+				p.byKey[target.rk] = q
+			}
+			return
+		}
+	}
+}
+
+func (p *prefetchWindow) abortUnsentSlot(s *prefetchSlot, err error) {
+	p.mu.Lock()
+	s.finished = true
+	s.err = err
+	if s.evicted || p.closed {
+		p.releaseSlotCreditLocked(s)
+	}
+	close(s.done)
+	p.mu.Unlock()
+}
+
+func (p *prefetchWindow) runProducer(admitted []triage.Decision, byRef map[string]*Unit, owner []string, k *known, prior *forcedDayDone, snap prefetchSnap) {
+	defer p.wg.Done()
+	defer func() {
+		close(p.jobs)
+		p.mu.Lock()
+		p.producerDone = true
+		p.broadcastProdLocked()
+		p.mu.Unlock()
+	}()
+	seq := 0
+	for _, d := range admitted {
+		u := byRef[d.Chat]
+		if u == nil {
+			continue
+		}
+		for _, part := range dailyParts(u, d) {
+			for _, wp := range dailyForcedPlanWithLang(snap.lang, u, part.d, part.part, k, prior) {
+				curSeq := seq
+				seq++
+
+				if p.shouldStopProduce() {
+					return
+				}
+
+				p.mu.Lock()
+				alreadyPassed := curSeq < p.consumerSeq
+				if alreadyPassed || wp.matchedKey != "" {
+					if wp.matchedKey != "" {
+						p.skippedDone++
+					}
+					if curSeq > p.producedSeq {
+						p.producedSeq = curSeq
+						p.broadcastProdLocked()
+					}
+					p.mu.Unlock()
+					continue
+				}
+				p.mu.Unlock()
+
+				// Cheap DoneHas / stored-raw check before taking a window credit or building request JSON.
+				// DoneHas reads s.S.Done / s.doneIdx under store.doneMu.RLock (and ensureDoneIndex
+				// may acquire the write lock if the index needs initial build or torn-tail repair,
+				// serialized against PutDone / flushDoneOverlayLocked). Reusing a valid raw/<key>.json
+				// left on disk by an interrupted throttle window avoids redundant daily model calls.
+				if prior == nil && p.c.St != nil {
+					key := dailyDoneKeyWithLang(snap.lang, u, wp.d, k)
+					if ok, err := p.c.St.DoneHas(key); (err == nil && ok) || p.c.hasValidRawDaily(key) {
+						p.mu.Lock()
+						p.skippedDone++
+						if curSeq > p.producedSeq {
+							p.producedSeq = curSeq
+							p.broadcastProdLocked()
+						}
+						p.mu.Unlock()
+						continue
+					}
+				}
+
+				select {
+				case p.credits <- struct{}{}:
+				case <-p.stopProduce:
+					return
+				case <-p.pctx.Done():
+					return
+				}
+
+				if p.shouldStopProduce() {
+					<-p.credits
+					return
+				}
+				p.mu.Lock()
+				if curSeq < p.consumerSeq || p.closed {
+					if curSeq > p.producedSeq {
+						p.producedSeq = curSeq
+						p.broadcastProdLocked()
+					}
+					closed := p.closed
+					p.mu.Unlock()
+					<-p.credits
+					if closed {
+						return
+					}
+					continue
+				}
+				p.mu.Unlock()
+
+				req, _ := buildDigestRequest(snap.reqSnapshotFor(u), u, wp.d, owner, k)
+				rk := requestKey(req)
+				p.incLiveReq()
+
+				slot := &prefetchSlot{
+					seq:  curSeq,
+					rk:   rk,
+					step: req.Step,
+					done: make(chan struct{}),
+				}
+				p.mu.Lock()
+				if curSeq < p.consumerSeq || p.closed {
+					if curSeq > p.producedSeq {
+						p.producedSeq = curSeq
+						p.broadcastProdLocked()
+					}
+					closed := p.closed
+					p.mu.Unlock()
+					req = model.Request{}
+					p.decLiveReq()
+					<-p.credits
+					if closed {
+						return
+					}
+					continue
+				}
+				p.window = append(p.window, slot)
+				p.byKey[rk] = append(p.byKey[rk], slot)
+				if curSeq > p.producedSeq {
+					p.producedSeq = curSeq
+					p.broadcastProdLocked()
+				}
+				p.mu.Unlock()
+
+				job := prefetchJob{slot: slot, req: req}
+				req = model.Request{}
+				select {
+				case p.jobs <- job:
+				case <-p.stopProduce:
+					job.req = model.Request{}
+					p.decLiveReq()
+					p.abortUnsentSlot(slot, errPrefetchSkipped)
+					return
+				case <-p.pctx.Done():
+					job.req = model.Request{}
+					p.decLiveReq()
+					p.abortUnsentSlot(slot, p.pctx.Err())
+					return
+				}
+			}
+		}
+	}
+}
+
+func (p *prefetchWindow) runWorker() {
+	defer p.wg.Done()
+	for job := range p.jobs {
+		s := job.slot
+		req := job.req
+		job.req = model.Request{}
+
+		p.mu.Lock()
+		skip := s.evicted || p.closed
+		p.mu.Unlock()
+		if skip || p.down.Load() || p.pctx.Err() != nil {
+			req = model.Request{}
+			p.decLiveReq()
+			err := p.pctx.Err()
+			if err == nil {
+				err = errPrefetchSkipped
+			}
+			p.finishSlot(s, model.Response{}, err, false)
+			continue
+		}
+
+		p.incInFlight()
+		resp, err := p.rawModel.Complete(p.pctx, req)
+		p.decInFlight()
+
+		req = model.Request{}
+		p.decLiveReq()
+
+		if errors.Is(err, model.ErrUnavailable) {
+			p.down.Store(true)
+			p.triggerStopProduce()
+		}
+		p.finishSlot(s, resp, err, true)
+	}
+}
+
+func (p *prefetchWindow) finishSlot(s *prefetchSlot, resp model.Response, err error, calledModel bool) {
+	p.mu.Lock()
+	if calledModel {
+		p.attempted++
+	}
+	s.finished = true
+	if s.evicted || p.closed {
+		if err == nil {
+			p.pendingUsage = append(p.pendingUsage, prefetchUsageRec{
+				step:      s.step,
+				inTokens:  resp.InTokens,
+				outTokens: resp.OutTokens,
+			})
+		}
+		resp = model.Response{}
+		s.err = err
+		p.releaseSlotCreditLocked(s)
+		close(s.done)
+		p.mu.Unlock()
+		return
+	}
+	s.err = err
+	if err == nil {
+		s.resp = resp
+		s.buffered = true
+		p.incBufferedResp()
+	}
+	close(s.done)
+	p.mu.Unlock()
+}
+
+// Complete serves a prefetched daily response when its requestKey matches an active window slot;
+// misses (refusal splits, rewrites, live registry changes, or failed prefetch calls) pass straight
+// through to the underlying metered model. Main goroutine only.
+func (p *prefetchWindow) Complete(ctx context.Context, r model.Request) (model.Response, error) {
+	p.drainPendingUsage()
+
+	if r.Step != "daily" {
+		return p.next.Complete(ctx, r)
+	}
+
+	for {
+		p.mu.Lock()
+		ready := p.closed || p.producerDone || p.producedSeq >= p.consumerSeq
+		notify := p.prodNotify
+		p.mu.Unlock()
+		if ready {
+			break
+		}
+		select {
+		case <-notify:
+		case <-ctx.Done():
+			return model.Response{}, ctx.Err()
+		}
+	}
+
+	rk := requestKey(r)
+	p.mu.Lock()
+	var s *prefetchSlot
+	if q := p.byKey[rk]; len(q) > 0 {
+		s = q[0]
+		if len(q) == 1 {
+			delete(p.byKey, rk)
+		} else {
+			p.byKey[rk] = q[1:]
+		}
+		p.removeFromWindowLocked(s)
+	}
+	p.mu.Unlock()
+
+	if s == nil {
+		return p.next.Complete(ctx, r)
+	}
+
+	select {
+	case <-s.done:
+	case <-ctx.Done():
+		p.mu.Lock()
+		if s.finished {
+			if s.err == nil {
+				p.pendingUsage = append(p.pendingUsage, prefetchUsageRec{
+					step:      s.step,
+					inTokens:  s.resp.InTokens,
+					outTokens: s.resp.OutTokens,
+				})
+			}
+			p.clearSlotRespLocked(s)
+			p.releaseSlotCreditLocked(s)
+		} else {
+			s.evicted = true
+		}
+		p.mu.Unlock()
+		p.drainPendingUsage()
+		return model.Response{}, ctx.Err()
+	}
+
+	p.mu.Lock()
+	resp, err := s.resp, s.err
+	p.clearSlotRespLocked(s)
+	p.releaseSlotCreditLocked(s)
+	if err == nil {
+		p.hits++
+	}
+	p.mu.Unlock()
+
+	if err != nil {
+		return p.next.Complete(ctx, r)
+	}
+	p.recordUsage(s.step, resp.InTokens, resp.OutTokens)
+	return resp, nil
+}
+
+// Advance notifies the window that the consumer finished part seq, evicting any unconsumed slots
+// with slot.seq <= seq so refusal splits, rewrites, or key misses never stall the window head.
+// Main goroutine only.
+func (p *prefetchWindow) Advance(seq int) {
+	var finishedUsage []prefetchUsageRec
+	p.mu.Lock()
+	if seq+1 > p.consumerSeq {
+		p.consumerSeq = seq + 1
+	}
+	kept := p.window[:0]
+	for _, s := range p.window {
+		if s.seq <= seq {
+			p.removeFromByKeyLocked(s)
+			if s.finished {
+				if s.err == nil {
+					finishedUsage = append(finishedUsage, prefetchUsageRec{
+						step:      s.step,
+						inTokens:  s.resp.InTokens,
+						outTokens: s.resp.OutTokens,
+					})
+				}
+				p.clearSlotRespLocked(s)
+				p.releaseSlotCreditLocked(s)
+			} else {
+				s.evicted = true
+			}
+		} else {
+			kept = append(kept, s)
+		}
+	}
+	for i := len(kept); i < len(p.window); i++ {
+		p.window[i] = nil
+	}
+	p.window = kept
+	p.mu.Unlock()
+
+	for _, rec := range finishedUsage {
+		p.recordUsage(rec.step, rec.inTokens, rec.outTokens)
+	}
+	p.drainPendingUsage()
+}
+
+// noteUnitProgress emits throttled streaming progress logs strictly on the main goroutine.
+func (p *prefetchWindow) noteUnitProgress(unitsDone int) {
+	if unitsDone%prefetchProgressEveryUnits != 0 && time.Since(p.lastLog) < prefetchProgressInterval {
+		return
+	}
+	p.mu.Lock()
+	completed := p.completed
+	skippedDone := p.skippedDone
+	elapsed := time.Since(p.startTime)
+	p.lastLog = time.Now()
+	p.mu.Unlock()
+	p.c.logf("daily %s prefetch progress units=%d/%d completed=%d skipped_done=%d elapsed=%.0fs",
+		p.day, unitsDone, p.unitsTotal, completed, skippedDone, elapsed.Seconds())
+}
+
+func (p *prefetchWindow) recordUsage(step string, inTokens, outTokens int) {
+	if p.next != nil {
+		p.next.Calls++
+		if p.next.Usage != nil {
+			p.next.Usage.Record(p.next.Day, step, inTokens, outTokens)
+		}
+	}
+	p.mu.Lock()
+	p.completed++
+	p.mu.Unlock()
+}
+
+func (p *prefetchWindow) drainPendingUsage() {
+	p.mu.Lock()
+	if len(p.pendingUsage) == 0 {
+		p.mu.Unlock()
+		return
+	}
+	recs := p.pendingUsage
+	p.pendingUsage = nil
+	p.mu.Unlock()
+	for _, rec := range recs {
+		p.recordUsage(rec.step, rec.inTokens, rec.outTokens)
+	}
+}
+
+// Close stops the producer and worker pool, waits for all background goroutines to exit, accounts
+// usage for any completed-but-unconsumed slots on the main goroutine, releases all buffered
+// references, and logs the stable summary line. Safe to call more than once.
+func (p *prefetchWindow) Close() {
+	if p == nil {
+		return
+	}
+	p.closeOnce.Do(func() {
+		p.mu.Lock()
+		p.closed = true
+		p.broadcastProdLocked()
+		p.mu.Unlock()
+
+		p.triggerStopProduce()
+		p.pcancel()
+		p.wg.Wait()
+
+		p.mu.Lock()
+		var leftoverUsage []prefetchUsageRec
+		for _, s := range p.window {
+			if s.finished && s.err == nil {
+				leftoverUsage = append(leftoverUsage, prefetchUsageRec{
+					step:      s.step,
+					inTokens:  s.resp.InTokens,
+					outTokens: s.resp.OutTokens,
+				})
+			}
+			p.clearSlotRespLocked(s)
+			p.releaseSlotCreditLocked(s)
+		}
+		p.window = nil
+		p.byKey = nil
+		leftoverUsage = append(leftoverUsage, p.pendingUsage...)
+		p.pendingUsage = nil
+		p.mu.Unlock()
+
+		for _, rec := range leftoverUsage {
+			p.recordUsage(rec.step, rec.inTokens, rec.outTokens)
+		}
+
+		p.mu.Lock()
+		completed := p.completed
+		attempted := p.attempted
+		skippedDone := p.skippedDone
+		elapsed := time.Since(p.startTime)
+		p.mu.Unlock()
+
+		// The prefix and first five fields are preserved verbatim for existing test hooks and
+		// log parsers; the three integer peak watermarks are appended at the tail for production
+		// bound verification.
+		p.c.logf("prefetched %d of %d calls with %d workers in %.1fs (skipped_done=%d) max_live_reqs=%d max_buffered_resps=%d max_in_flight=%d",
+			completed, attempted, p.workers, elapsed.Seconds(), skippedDone,
+			p.probe.maxLiveReqs.Load(), p.probe.maxBufferedResps.Load(), p.probe.maxInFlight.Load())
+	})
+}
+
+// prefetchProgressEveryUnits and prefetchProgressInterval bound streaming progress logs:
 // every 50 admitted units or at least every 15 seconds, whichever comes first at a unit boundary.
 const (
 	prefetchProgressEveryUnits = 50

@@ -1,7 +1,7 @@
 package store
 
-// corrections.jsonl is the WP-1.4 append-only correction/tombstone event log
-// (master plan §4.1). It is the authoritative event file, not a projection:
+// corrections.jsonl is the append-only correction/tombstone event log.
+// It is the authoritative event file, not a projection:
 // state rebuilds and re-runs replay it. This file owns only durable I/O and
 // locking; the event type, validation and JSONL codec live in internal/settle
 // (which imports only internal/entry, so store -> settle is acyclic).

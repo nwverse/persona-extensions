@@ -1,6 +1,6 @@
 package main
 
-// W3 app wiring tests (0.7.5): the mounted lane model bundle owns a private
+// History lane app wiring tests (0.7.5): the mounted lane model bundle owns a private
 // model.Limiter (never model.Shared), RunHistoryExecute maps the config onto the
 // engine and ports, the default-disabled app is a zero-op, shadow rounds write
 // only archive/done markers, and pilot rounds commit era=history entries that the
@@ -150,7 +150,7 @@ func TestRunHistoryExecuteDefaultOffIsZeroOp(t *testing.T) {
 	}
 }
 
-// newQueuedH2App builds the synthetic H2 fixture app (its KB fixture supplies the
+// newQueuedH2App builds a synthetic history lane fixture app (its KB fixture supplies the
 // day content for the queued chat) and enqueues exactly one history unit directly,
 // so the wiring tests exercise RunHistoryExecute without a discovery round.
 func newQueuedH2App(t *testing.T, mode string) (*app, *store.Store) {
@@ -250,7 +250,7 @@ func TestRunHistoryExecuteShadowWiring(t *testing.T) {
 // exactly it while preserving the raw archive and done marker.
 func TestRunHistoryExecutePilotCommitAndPurgeIntegration(t *testing.T) {
 	a, st := newQueuedH2App(t, curate.HistoryModePilot)
-	// Scope the pilot to the queued unit's month (the P1-1 fail-closed rule).
+	// Scope the pilot to the queued unit's month (fail-closed pilot scoping rule).
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.HistoryLane.PilotMonths = []string{"2025-06"}
 	})
@@ -391,25 +391,25 @@ func TestMaybeRunHistoryDisabledAndEnabledHook(t *testing.T) {
 	}
 }
 
-// TestHistoryLaneRouteIndependentForDedicatedModel is the P0-3 regression: a
+// TestHistoryLaneRouteIndependentForDedicatedModel verifies that a
 // dedicated lane model must get a fresh Route (independent candidate chain and
 // independent legacy-until state) even when the online Curator has no main
 // route; an empty lane model inherits the main route.
 func TestHistoryLaneRouteIndependentForDedicatedModel(t *testing.T) {
 	main := &model.Route{Primary: []string{"main-sonnet"}, Short: "main-haiku"}
 	hl := curate.DefaultHistoryLane()
-	hl.Model = "vendor/synth-ssd"
+	hl.Model = "vendor/synth-lane-model"
 
 	rt := historyLaneRoute(hl, main)
 	if rt == main {
 		t.Fatal("dedicated lane model must build an independent Route, not reuse the main route")
 	}
-	if len(rt.Primary) != 1 || rt.Primary[0] != "vendor/synth-ssd" {
-		t.Fatalf("lane route Primary = %v, want [vendor/synth-ssd]", rt.Primary)
+	if len(rt.Primary) != 1 || rt.Primary[0] != "vendor/synth-lane-model" {
+		t.Fatalf("lane route Primary = %v, want [vendor/synth-lane-model]", rt.Primary)
 	}
 	// A nil main route must still yield a usable lane route.
 	rtNilMain := historyLaneRoute(hl, nil)
-	if rtNilMain == nil || len(rtNilMain.Primary) != 1 || rtNilMain.Primary[0] != "vendor/synth-ssd" {
+	if rtNilMain == nil || len(rtNilMain.Primary) != 1 || rtNilMain.Primary[0] != "vendor/synth-lane-model" {
 		t.Fatalf("lane route with nil main = %+v", rtNilMain)
 	}
 	// No lane model: inherit the main route unchanged.
@@ -432,7 +432,7 @@ func TestHistoryLaneRouteIndependentForDedicatedModel(t *testing.T) {
 	if !ok {
 		t.Fatalf("lane model transport = %T, want model.Hub", mc.Model)
 	}
-	if laneHub.Route == nil || laneHub.Route != rt && laneHub.Route.Primary[0] != "vendor/synth-ssd" {
+	if laneHub.Route == nil || laneHub.Route != rt && laneHub.Route.Primary[0] != "vendor/synth-lane-model" {
 		t.Fatalf("lane Hub route not configured: %+v", laneHub.Route)
 	}
 	if laneHub.Route == a.route {
@@ -443,7 +443,7 @@ func TestHistoryLaneRouteIndependentForDedicatedModel(t *testing.T) {
 	}
 }
 
-// TestRunHistoryExecutePilotEmptyScopeRefused is the P1-1 runtime defense: an
+// TestRunHistoryExecutePilotEmptyScopeRefused verifies the runtime scope guard: an
 // enabled pilot with neither pilot_months nor pilot_chats must fail rather than
 // admit and commit the whole backlog.
 func TestRunHistoryExecutePilotEmptyScopeRefused(t *testing.T) {
