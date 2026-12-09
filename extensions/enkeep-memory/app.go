@@ -2184,8 +2184,8 @@ func (a *app) runPostWeeklyLedgerMap(ctx context.Context, asOfDay string) error 
 		return err
 	}
 	if res != nil && !res.SkippedUnchanged {
-		log.Printf("enkeep-memory: weekly ledger map: candidates=%d created=%d attached=%d merged=%d compacted=%d",
-			res.Candidates, res.Created, res.Attached, res.Merged, res.Compacted)
+		log.Printf("enkeep-memory: weekly ledger map: candidates=%d created=%d attached=%d merged=%d compacted=%d refused=%d",
+			res.Candidates, res.Created, res.Attached, res.Merged, res.Compacted, res.Refused)
 	}
 	return nil
 }

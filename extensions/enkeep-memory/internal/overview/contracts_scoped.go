@@ -26,6 +26,7 @@ var contractsScopedPrompt string
 // scoped contracts prompt, and applyContractProposalsScoped for the model's
 // proposals.
 func (r *Runner) syncContractsScoped(ctx context.Context, st *store.State, s *State, run *Run, cutoff, now string) ([]string, error) {
+	refusedBefore := run.Counts["contracts_refused"]
 	rules := contractCandidates(st, cutoff)
 	run.Counts["contract_candidates"] = len(rules)
 	if len(rules) == 0 {
@@ -112,7 +113,8 @@ func (r *Runner) syncContractsScoped(ctx context.Context, st *store.State, s *St
 		touched = union(touched, batchTouched...)
 	}
 
-	if cutoff == "" {
+	// Do not advance ContractsSig when any batch was skipped due to refusal in this run.
+	if cutoff == "" && run.Counts["contracts_refused"]-refusedBefore == 0 {
 		s.ContractsSig = sig
 	}
 	return touched, nil

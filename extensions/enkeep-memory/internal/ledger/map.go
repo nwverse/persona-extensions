@@ -71,6 +71,7 @@ type MapResult struct {
 	Merged             int
 	Compacted          int
 	Skipped            int
+	Refused            int // batches skipped due to model refusal in this map pass
 	ScriptContaminated int
 	Calls              int
 	SkippedUnchanged   bool
@@ -198,11 +199,11 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 	res.Candidates = len(cands)
 	needsCompact := hasRulesNeedingCompact(s)
 	sig := mapSignature(cands, s)
-	if !opt.Force && len(cands) == 0 && res.Hydrated == 0 && !needsCompact {
+	if !opt.Force && len(cands) == 0 && res.Hydrated == 0 && !needsCompact && s.MappedRefused == 0 {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
-	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && res.Hydrated == 0 && !needsCompact {
+	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && res.Hydrated == 0 && !needsCompact && s.MappedRefused == 0 {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
@@ -332,6 +333,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				return ctxErr
 			}
 			if errors.Is(err, model.ErrRefused) {
+				res.Refused++
 				if opt.Logf != nil {
 					opt.Logf("ledger map: model declined batch of %d candidates", len(batch))
 				}
@@ -632,7 +634,11 @@ func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, r
 			res.Proposals = append(res.Proposals, *prop)
 		}
 	}
-	s.MappedSig = sig
+	s.MappedRefused = res.Refused
+	// Do not advance MappedSig when any batch was skipped due to refusal in this run.
+	if res.Refused == 0 {
+		s.MappedSig = sig
+	}
 	s.MappedAt = asOf
 	s.UpdatedAt = asOf
 }

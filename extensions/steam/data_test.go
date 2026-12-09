@@ -33,6 +33,9 @@ type fakeSteam struct {
 	mu    sync.Mutex
 	paths map[string]http.HandlerFunc
 	hits  map[string]int
+	// artworkHits counts the asynchronous cover metadata lookups that share
+	// storeBrowsePath with explicit wishlist price and release reads.
+	artworkHits int
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -53,6 +56,9 @@ func newFakeSteam(t *testing.T, timeout time.Duration) *fakeSteam {
 		f.mu.Lock()
 		handler := f.paths[r.URL.Path]
 		f.hits[r.URL.Path]++
+		if r.URL.Path == storeBrowsePath && isArtworkLookup(r) {
+			f.artworkHits++
+		}
 		f.mu.Unlock()
 		if handler == nil {
 			if strings.HasPrefix(r.URL.Path, "/store_item_assets/steam/apps/") {
@@ -128,6 +134,19 @@ func (f *fakeSteam) hit(path string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.hits[path]
+}
+
+// dataHit counts reads that belong to the account/wishlist data flow. Cover
+// artwork prewarm uses the same StoreBrowse endpoint in the background and is
+// deliberately excluded when a test asserts that an explicit refresh happened.
+func (f *fakeSteam) dataHit(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	hits := f.hits[path]
+	if path == storeBrowsePath {
+		hits -= f.artworkHits
+	}
+	return hits
 }
 
 func isArtworkLookup(r *http.Request) bool {

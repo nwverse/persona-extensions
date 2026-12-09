@@ -302,6 +302,7 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
 		return r.syncContractsScoped(ctx, st, s, run, cutoff, now)
 	}
+	refusedBefore := run.Counts["contracts_refused"]
 	rules := contractCandidates(st, cutoff)
 	run.Counts["contract_candidates"] = len(rules)
 	if len(rules) == 0 {
@@ -388,7 +389,8 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 		touched = union(touched, batchTouched...)
 	}
 
-	if cutoff == "" {
+	// Do not advance ContractsSig when any batch was skipped due to refusal in this run.
+	if cutoff == "" && run.Counts["contracts_refused"]-refusedBefore == 0 {
 		s.ContractsSig = sig
 	}
 	return touched, nil
