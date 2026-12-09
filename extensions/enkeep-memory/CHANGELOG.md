@@ -1,5 +1,14 @@
 # enkeep-memory changelog
 
+## 0.7.27
+
+- **Bounded reusable HTTP response buffer for paginated session reads and integer-only `signals.Run` diagnostics (`internal/hubapi`, `internal/signals`).**
+  - Extract a shared `readResponseBody` helper and `HTTP.doBuf` path used by `HTTP.do` and `HTTP.items` while preserving the existing response size cap, route byte accounting, HTTP status mapping, client timeout, connection reuse, and full-page `json.Unmarshal` semantics and error messages.
+  - Reuse a single response byte slice across pages inside `HTTP.items` when the next page fits in the existing capacity (using a 1-byte EOF probe for exact-capacity fits), falling back to `io.ReadAll` when a page is larger and retaining at most one cross-page buffer up to `4 MiB` (`maxReusableResponseBytes`) for the duration of an `HTTP.items` call; pages exceeding `4 MiB` release the buffer immediately after decoding, and non-paged `HTTP.do` calls delegate directly to `io.ReadAll`.
+  - Add `RawBytes` and `MaxPageBytes` to `hubapi.ItemsPage` (recorded immediately after each completed page read) and emit three integer-only diagnostic log lines from `signals.Run` via `Options.Logf` (`signals diag gather:`, `signals diag ledger:`, `signals diag dig:`), computing `nofold_fold_bytes` outside the gather loop, `user_own_bytes` directly over `g.userMsgs()` in `ledger.run`, and sampling `runtime.ReadMemStats` and `/proc/self/status` `VmRSS` (`0` when unavailable) only at gather end and dig end without changing `signals.Result`, `signals.json`, `state.json`, or `run.Counts`.
+  - Pre-serialize synthetic HTTP responses once during setup in `BenchmarkSignalsRunMemory` so local mock-server allocations do not obscure client allocation behavior.
+  - Update `TestStateDigestToolVersionMatchesManifest` to compare `stateDigestToolVersion()` directly against the version read from `persona-extension.json`. Prompt versions, ruleset versions, manifest settings schema, and the root marketplace catalog are unchanged.
+
 ## 0.7.26
 
 - **Add read-only `state-digest` and `state-digest-diff` offline CLI subcommands.**

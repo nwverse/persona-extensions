@@ -55,6 +55,12 @@ type gathered struct {
 	Ledger    []string
 	FoldBytes int
 	Missing   []string
+
+	// Content-free pagination diagnostics populated only when o.Hub implements
+	// hubapi.ItemsPagedHub (0 means unavailable or zero pages read). Never persisted.
+	rawItemsBytes   int
+	maxSessRawBytes int
+	maxPageRawBytes int
 }
 
 // gather reads the day from the hub: the sessions active that day, each as a folded page (fold_work=1: words, and
@@ -127,7 +133,22 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			if c, ok := sd.Read[ref]; ok && c.Day < day {
 				q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context
 			}
-			items, err := o.Hub.Items(ctx, s.Machine, s.ID, q)
+			var items []hubapi.Item
+			var err error
+			if ph, ok := o.Hub.(hubapi.ItemsPagedHub); ok {
+				var p hubapi.ItemsPage
+				p, err = ph.ItemsPaged(ctx, s.Machine, s.ID, q)
+				items = p.Items
+				g.rawItemsBytes += p.RawBytes
+				if p.RawBytes > g.maxSessRawBytes {
+					g.maxSessRawBytes = p.RawBytes
+				}
+				if p.MaxPageBytes > g.maxPageRawBytes {
+					g.maxPageRawBytes = p.MaxPageBytes
+				}
+			} else {
+				items, err = o.Hub.Items(ctx, s.Machine, s.ID, q)
+			}
 			if missing("items "+s.ID, err) {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
@@ -346,6 +367,19 @@ func jsonItemsBytes(items []hubapi.Item) int {
 		}
 		// json.Encoder.Encode appends a single trailing '\n' beyond json.Marshal output.
 		total += buf.Len() - 1
+	}
+	return total
+}
+
+// nofoldFoldBytes returns the total JSON byte length (via jsonItemsBytes) of
+// gathered sessions that have no folded work stretches. It runs outside the
+// gather loop as a pure read-only pass over g.Sessions.
+func nofoldFoldBytes(sessions []*session) int {
+	total := 0
+	for _, s := range sessions {
+		if len(folds(s)) == 0 {
+			total += jsonItemsBytes(s.Items)
+		}
 	}
 	return total
 }

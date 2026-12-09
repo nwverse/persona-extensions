@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -113,10 +114,18 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 	stats := sd.day(day)
 	stats.FoldBytes, stats.Sessions, stats.Cards, stats.FoldsUnknown = g.FoldBytes, len(g.Sessions), len(g.Cards), g.foldsUnknown()
 	stats.Asks = g.asks()
+	if o.Logf != nil {
+		rssKiB, heapAllocKiB, heapInuseKiB := readDiagMemKiB()
+		o.logf("signals diag gather: sessions=%d fold_bytes=%d raw_items_bytes=%d max_sess_raw_bytes=%d max_page_raw_bytes=%d nofold_fold_bytes=%d vm_rss_kib=%d heap_alloc_kib=%d heap_inuse_kib=%d",
+			len(g.Sessions), g.FoldBytes, g.rawItemsBytes, g.maxSessRawBytes, g.maxPageRawBytes, nofoldFoldBytes(g.Sessions), rssKiB, heapAllocKiB, heapInuseKiB)
+	}
 
 	led := &ledger{o: &o, st: st, sd: sd, day: day}
 	if err := led.run(ctx, g, res); err != nil {
 		return nil, err
+	}
+	if o.Logf != nil {
+		o.logf("signals diag ledger: user_msgs=%d user_own_bytes=%d", res.UserMsgs, led.userOwnBytes)
 	}
 	stats.UserMsgs, stats.Screened = res.UserMsgs, res.Screened
 	stats.RefusedBatches, stats.RefusedSkipped = res.RefusedBatches, res.RefusedSkipped
@@ -132,7 +141,39 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 		return nil, err
 	}
 	stats.Segments, stats.SegmentBytes = res.Digs, res.SegmentBytes
+	if o.Logf != nil {
+		rssKiB, heapAllocKiB, heapInuseKiB := readDiagMemKiB()
+		o.logf("signals diag dig: digs=%d segment_bytes=%d vm_rss_kib=%d heap_alloc_kib=%d heap_inuse_kib=%d",
+			res.Digs, res.SegmentBytes, rssKiB, heapAllocKiB, heapInuseKiB)
+	}
 	return res, nil
+}
+
+// readVmRSSKiB reads VmRSS in KiB from /proc/self/status on Linux.
+// Returns 0 when unavailable (non-Linux platforms or read/parse error).
+func readVmRSSKiB() int64 {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		var kb int64
+		if _, err := fmt.Sscanf(line, "VmRSS:\t%d kB", &kb); err == nil {
+			return kb
+		}
+	}
+	return 0
+}
+
+// readDiagMemKiB samples current VmRSS (0 when unavailable) and Go heap
+// statistics in KiB. Invoked only at gather end and dig end, never in loops.
+func readDiagMemKiB() (vmRSSKiB, heapAllocKiB, heapInuseKiB uint64) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	if rss := readVmRSSKiB(); rss > 0 {
+		vmRSSKiB = uint64(rss)
+	}
+	return vmRSSKiB, ms.HeapAlloc / 1024, ms.HeapInuse / 1024
 }
 
 // side is what the package keeps beside the state (signals.json in the state directory): the open issues of the

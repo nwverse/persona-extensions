@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "steam",
   "name": "Steam",
-  "version": "0.3.33",
+  "version": "0.3.34",
   "icon": "assets/icon.png",
   "description": "Research Steam Store games, check public wishlist prices, and set local price targets. Add a personal Steam Web API key for read-only access to your library, recent playtime, achievements, and optional Friends Radar and gaming profile memory.",
   "publisher": "nwverse",
@@ -56,7 +56,7 @@
           "tier": "static",
           "entry": "index.html",
           "files": [
-            {"path": "app.js", "sha256": "b62c5f7b9f615a9bb71eeaa5247f9fb6b00c9c7f546c2dba58fd0f1f2e6147b5", "bytes": 49558},
+            {"path": "app.js", "sha256": "128f4214387be483dad383fe3bacd139413fbbae229924971997140162684bfb", "bytes": 40761},
             {"path": "assets/tiles/0m.webp", "sha256": "82b7f5e50199322e17fe52d524fb28017008fecba4a7ca846722291c9502b67f", "bytes": 992},
             {"path": "assets/tiles/0p.webp", "sha256": "b1f9ef1d9ec276203602708ef0d1658c3902bba7970b57f19fe6b2202a4d0b0b", "bytes": 1072},
             {"path": "assets/tiles/0s.webp", "sha256": "ed2b2f30899ed832d940ac54f63ebfdaf38b80d180c2e80f5765d5e822fb38d0", "bytes": 1018},
@@ -95,9 +95,9 @@
             {"path": "assets/tiles/9p.webp", "sha256": "e5282a36672c587ecc947f7fb5131e0ca7b23f8f735511a921bade78289b03a8", "bytes": 1276},
             {"path": "assets/tiles/9s.webp", "sha256": "b752183ca3a10566c87ea45016a271b3a82d13facb0034fe38e649e5313322b4", "bytes": 1238},
             {"path": "assets/tiles/back.webp", "sha256": "0a5faf9631bd7b89848ce8d6ebde6771b012e98c572ef1c59b5cc6efe74fb28e", "bytes": 1064},
-            {"path": "index.html", "sha256": "8fcd709e35c7027b762b07ff9ecc6160c15c8891e1cf7ca30e2cb702e1cd114f", "bytes": 4811},
+            {"path": "index.html", "sha256": "271aa112d932b04cfa6bab85510be67f866af3032989def5686de023c81f0b5b", "bytes": 9597},
             {"path": "solver.js", "sha256": "9c0e4d61d181c90a107b2d6c968f8e979d6d20d07cc406291b80e3a2cd5c7e25", "bytes": 18992},
-            {"path": "styles.css", "sha256": "e03ebe0ebff18e2785c84a2c148b87bdca9b4462a08ae79357abb75007f6b2f4", "bytes": 31527}
+            {"path": "styles.css", "sha256": "b475bd57763b4e0dbac2d00602bdf8f670bc61d88ee16aac4e8e4315bd8887cc", "bytes": 31840}
           ]
         }
       }
