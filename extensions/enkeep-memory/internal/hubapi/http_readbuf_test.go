@@ -570,7 +570,7 @@ func TestHTTPItemsStreamExceedingMaxResponseBytes(t *testing.T) {
 }
 
 func TestReadResponseBodyDeterministicReuse(t *testing.T) {
-	t.Run("known_content_length_reuses_capacity_and_backing_array", func(t *testing.T) {
+	t.Run("reuses_capacity_and_backing_array_for_same_or_smaller_pages", func(t *testing.T) {
 		sizes := []int{64 << 10, 64 << 10, 32 << 10, 64 << 10, 16 << 10}
 		var buf bytes.Buffer
 		var firstCap int
@@ -578,7 +578,7 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 
 		for i, sz := range sizes {
 			payload := bytes.Repeat([]byte{byte('a' + i)}, sz)
-			raw, err := readResponseBody(bytes.NewReader(payload), int64(len(payload)), &buf)
+			raw, err := readResponseBody(bytes.NewReader(payload), &buf)
 			if err != nil {
 				t.Fatalf("page %d readResponseBody: %v", i, err)
 			}
@@ -588,11 +588,8 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 			if i == 0 {
 				firstCap = buf.Cap()
 				firstPtr = &raw[0]
-				if firstCap < sz+bytes.MinRead {
-					t.Fatalf("page 0 cap = %d, want >= %d", firstCap, sz+bytes.MinRead)
-				}
-				if firstCap >= 2*sz {
-					t.Fatalf("page 0 cap = %d (>= 2*%d), pre-grow unexpectedly doubled", firstCap, sz)
+				if firstCap < sz {
+					t.Fatalf("page 0 cap = %d, want >= %d", firstCap, sz)
 				}
 				continue
 			}
@@ -605,10 +602,10 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 		}
 	})
 
-	t.Run("chunked_grows_only_on_larger_pages", func(t *testing.T) {
+	t.Run("grows_only_on_larger_pages_then_reuses", func(t *testing.T) {
 		var buf bytes.Buffer
 		p0 := bytes.Repeat([]byte{'a'}, 64<<10)
-		raw0, err := readResponseBody(bytes.NewReader(p0), -1, &buf)
+		raw0, err := readResponseBody(bytes.NewReader(p0), &buf)
 		if err != nil || !bytes.Equal(raw0, p0) {
 			t.Fatalf("page 0 err=%v len=%d", err, len(raw0))
 		}
@@ -617,7 +614,7 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 
 		for idx, sz := range []int{64 << 10, 32 << 10} {
 			payload := bytes.Repeat([]byte{byte('b' + idx)}, sz)
-			raw, err := readResponseBody(bytes.NewReader(payload), -1, &buf)
+			raw, err := readResponseBody(bytes.NewReader(payload), &buf)
 			if err != nil || !bytes.Equal(raw, payload) {
 				t.Fatalf("same/smaller page %d err=%v len=%d", idx+1, err, len(raw))
 			}
@@ -632,7 +629,7 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 		// Larger page exceeding cap1 forces growth once, then subsequent smaller pages reuse the new array.
 		bigSize := cap1 + (64 << 10)
 		pBig := bytes.Repeat([]byte{'x'}, bigSize)
-		rawBig, err := readResponseBody(bytes.NewReader(pBig), -1, &buf)
+		rawBig, err := readResponseBody(bytes.NewReader(pBig), &buf)
 		if err != nil || !bytes.Equal(rawBig, pBig) {
 			t.Fatalf("large page err=%v len=%d", err, len(rawBig))
 		}
@@ -643,7 +640,7 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 		}
 
 		pAfter := bytes.Repeat([]byte{'y'}, bigSize-(16<<10))
-		rawAfter, err := readResponseBody(bytes.NewReader(pAfter), -1, &buf)
+		rawAfter, err := readResponseBody(bytes.NewReader(pAfter), &buf)
 		if err != nil || !bytes.Equal(rawAfter, pAfter) {
 			t.Fatalf("post-growth page err=%v len=%d", err, len(rawAfter))
 		}
@@ -652,22 +649,6 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 		}
 		if &rawAfter[0] != ptrBig {
 			t.Fatalf("post-growth page backing array changed: got %p, want %p", &rawAfter[0], ptrBig)
-		}
-	})
-
-	t.Run("oversized_content_length_does_not_preallocate_past_cap", func(t *testing.T) {
-		origCap := maxResponseBytes
-		maxResponseBytes = 4096
-		t.Cleanup(func() { maxResponseBytes = origCap })
-
-		payload := bytes.Repeat([]byte{'k'}, 1024)
-		var buf bytes.Buffer
-		raw, err := readResponseBody(bytes.NewReader(payload), 1<<20, &buf)
-		if err != nil || !bytes.Equal(raw, payload) {
-			t.Fatalf("oversized Content-Length read err=%v len=%d", err, len(raw))
-		}
-		if buf.Cap() >= 1<<20 {
-			t.Fatalf("buf.Cap() = %d, must not preallocate past maxResponseBytes", buf.Cap())
 		}
 	})
 }

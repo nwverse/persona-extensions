@@ -73,17 +73,9 @@ func (h *HTTP) get(ctx context.Context, kind, path string, q url.Values, out any
 var maxResponseBytes int64 = 256 << 20
 
 // readResponseBody reads up to maxResponseBytes from body into buf, reusing
-// buf's backing array across calls. When contentLength is known and within the
-// cap, buf is pre-grown with bytes.MinRead headroom so bytes.Buffer.ReadFrom
-// does not trigger an extra doubling allocation while probing io.EOF.
-func readResponseBody(body io.Reader, contentLength int64, buf *bytes.Buffer) ([]byte, error) {
+// buf's backing array across calls while growing strictly with bytes received.
+func readResponseBody(body io.Reader, buf *bytes.Buffer) ([]byte, error) {
 	buf.Reset()
-	if contentLength > 0 && contentLength <= maxResponseBytes {
-		need := int(contentLength) + bytes.MinRead
-		if buf.Cap() < need {
-			buf.Grow(need)
-		}
-	}
 	if _, err := buf.ReadFrom(io.LimitReader(body, maxResponseBytes)); err != nil {
 		return nil, err
 	}
@@ -130,7 +122,7 @@ func (h *HTTP) doBuf(ctx context.Context, kind, method, path string, q url.Value
 		var local bytes.Buffer
 		buf = &local
 	}
-	raw, err := readResponseBody(resp.Body, resp.ContentLength, buf)
+	raw, err := readResponseBody(resp.Body, buf)
 	if err != nil {
 		return 0, err
 	}
