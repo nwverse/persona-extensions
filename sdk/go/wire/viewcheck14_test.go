@@ -451,3 +451,108 @@ func TestHasV14FeaturesNestedHolders(t *testing.T) {
 		})
 	}
 }
+
+func TestV14ExprFmtSinglePassNoRescanOrAmplification(t *testing.T) {
+	model := map[string]any{
+		"note":  "see {1}",
+		"other": "secret",
+	}
+	tests := []struct {
+		name string
+		expr string
+		want string
+	}{
+		{
+			name: "literal placeholder in substituted value",
+			expr: `{"$expr":["fmt","{0}: {1}",["get","note"],["get","other"]]}`,
+			want: "see {1}: secret",
+		},
+		{
+			name: "swapped placeholders",
+			expr: `{"$expr":["fmt","{0} {1}","{1}","{0}"]}`,
+			want: "{1} {0}",
+		},
+		{
+			name: "chained placeholders do not amplify exponentially",
+			expr: `{"$expr":["fmt","{0}{0}{0}{0}","{1}{1}{1}{1}","{2}{2}{2}{2}","{3}{3}{3}{3}","{4}{4}{4}{4}","0123456789"]}`,
+			want: strings.Repeat("{1}", 16),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := EvalExpr(json.RawMessage(tc.expr), model)
+			if err != nil {
+				t.Fatalf("EvalExpr failed: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q (len=%d), want %q (len=%d)", got, len(fmt.Sprint(got)), tc.want, len(tc.want))
+			}
+		})
+	}
+}
+
+func TestV14ExprStringOutputBoundsAndPercentOverflow(t *testing.T) {
+	t.Run("nested_fmt_amplification_rejected", func(t *testing.T) {
+		// Depth 5, 11 AST nodes, valid schema: 10^5 * 10 = 1 MB without an output cap.
+		expr := `{"$expr":["fmt","{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}",` +
+			`["fmt","{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}",` +
+			`["fmt","{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}",` +
+			`["fmt","{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}",` +
+			`["fmt","{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}","0123456789"]]]]]}`
+		if err := CheckExprNode(json.RawMessage(expr)); err != nil {
+			t.Fatalf("test setup: expression must be schema-valid: %v", err)
+		}
+		got, err := EvalExpr(json.RawMessage(expr), nil)
+		if err == nil {
+			t.Fatalf("expected nested fmt exceeding %d bytes to fail, got len=%d", DataModelBytesMost, len(fmt.Sprint(got)))
+		}
+	})
+
+	t.Run("unbounded_concat_rejected", func(t *testing.T) {
+		chunk := strings.Repeat("a", DataModelStringMost)
+		model := map[string]any{"s": chunk}
+		// Two nested concats yielding 20 * 2000 = 40,000 bytes (> DataModelBytesMost = 32,768).
+		ten := `["concat",["get","s"],["get","s"],["get","s"],["get","s"],["get","s"],["get","s"],["get","s"],["get","s"],["get","s"],["get","s"]]`
+		expr := `{"$expr":["concat",` + ten + `,` + ten + `]}`
+		if err := CheckExprNode(json.RawMessage(expr)); err != nil {
+			t.Fatalf("test setup: expression must be schema-valid: %v", err)
+		}
+		got, err := EvalExpr(json.RawMessage(expr), model)
+		if err == nil {
+			t.Fatalf("expected concat exceeding %d bytes to fail, got len=%d", DataModelBytesMost, len(fmt.Sprint(got)))
+		}
+	})
+
+	t.Run("fmt_placeholder_edge_cases", func(t *testing.T) {
+		// Verify exact single-pass placeholder matching: double-digit index, leading-zero literal, unclosed brace, unknown index.
+		expr := `{"$expr":["fmt","{0} {00} {10} {15} {x} { {0","a0","a1","a2","a3","a4","a5","a6","a7","a8","a9","a10"]}`
+		got, err := EvalExpr(json.RawMessage(expr), nil)
+		if err != nil {
+			t.Fatalf("EvalExpr failed: %v", err)
+		}
+		want := "a0 {00} a10 {15} {x} { {0"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("percent_overflow_returns_empty", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			expr string
+		}{
+			{"positive_overflow", `{"$expr":["percent",1e308,1]}`},
+			{"negative_overflow", `{"$expr":["percent",-1e308,2]}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := EvalExpr(json.RawMessage(tc.expr), nil)
+				if err != nil {
+					t.Fatalf("EvalExpr failed: %v", err)
+				}
+				if got != "" {
+					t.Fatalf("got %q, want empty string on percent overflow", got)
+				}
+			})
+		}
+	})
+}

@@ -1790,10 +1790,11 @@ const (
 	HubCapabilityReleaseEntities               = "release_entities"
 	HubCapabilityMemoryApplicability           = "memory_applicability"
 	HubCapabilityMemoryApplicabilityReincluded = "memory_applicability_reincluded"
+	HubCapabilityAssistantSessionPlaces        = "assistant_session_places"
 )
 
 // HubCapabilities are the values of HubCapability, in order.
-var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded"}
+var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places"}
 
 // InitializeParams: what the hub sends first. The extension is under extension; hubs before the rename (#1844) send
 // it as plugin, newer hubs send both.
@@ -5985,7 +5986,10 @@ type ConnectorThreadMessage struct {
 	Media   []ConnectorThreadMedia `json:"media,omitempty"`
 	ReplyTo *ConnectorThreadQuote  `json:"reply_to,omitempty"`
 	Edited  bool                   `json:"edited,omitempty"`
-	URL     string                 `json:"url,omitempty"`
+	// The source took this message back. Text and media are usually empty; show it as recalled and do not treat it as a
+	// new reply.
+	Recalled bool   `json:"recalled,omitempty"`
+	URL      string `json:"url,omitempty"`
 	// Empty for a message; review, code (a comment on a line), check (CI).
 	Kind string `json:"kind,omitempty"`
 	// approved, changes_requested, commented or dismissed.
@@ -6085,6 +6089,9 @@ type ConnectorInboxThing struct {
 	Sender       string                 `json:"sender,omitempty"`
 	PreviewMedia []ConnectorThreadMedia `json:"preview_media,omitempty"`
 	Preview      string                 `json:"preview,omitempty"`
+	// The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the short
+	// display line. Without it the hub matches against preview.
+	LastText string `json:"last_text,omitempty"`
 	// The thread as text, for triage, drafting and the AI twin.
 	Context string    `json:"context,omitempty"`
 	At      time.Time `json:"at,omitzero"`
@@ -8547,6 +8554,41 @@ type AssistantConversationsResult struct {
 	NextOffset *int                    `json:"next_offset,omitempty"`
 }
 
+// AssistantSessionPlacesParams: assistant.session_places (assistant.read): resolve a bounded batch of known bare
+// conversation or task-session ids without listing conversations.
+type AssistantSessionPlacesParams struct {
+	// At most 200 raw ids. Empty ids are ignored and exact duplicates collapse; one result per remaining distinct id
+	// keeps first-seen order.
+	Ids []string `json:"ids"`
+}
+
+// AssistantSessionPlaceID: A conversation or task-session id as assistant.session_places reads it. Opaque: never
+// parsed.
+type AssistantSessionPlaceID string
+
+// String returns the ID as it is on the wire.
+func (v AssistantSessionPlaceID) String() string { return string(v) }
+
+type AssistantSessionPlace struct {
+	// The requested id.
+	ID AssistantSessionPlaceID `json:"id"`
+	// The public logical conversation root; equal to id for an ordinary session.
+	LogicalID AssistantSessionPlaceID `json:"logical_id"`
+	// False for an unknown id or a deleted/ambiguous logical mapping; the coordinate fields are then omitted.
+	Found bool `json:"found"`
+	// The logical root is the main conversation.
+	Main bool `json:"main,omitempty"`
+	// The non-main space slug; omitted for the main conversation and direction-leader conversations, whose space is
+	// empty.
+	Space string `json:"space,omitempty"`
+	// The bound knowledge-base project slug of a direction-leader conversation.
+	Project string `json:"project,omitempty"`
+}
+
+type AssistantSessionPlacesResult struct {
+	Items []AssistantSessionPlace `json:"items"`
+}
+
 // AssistantMessagesParams: assistant.messages (assistant.read): one conversation's words in time order, paged by seq.
 type AssistantMessagesParams struct {
 	// The conversation (assistant.conversations' id).
@@ -10496,14 +10538,15 @@ var MemoryApplicabilityModes = []string{"limited", "any", "unstated"}
 
 // MemoryPlaceKind: one level of the wide-to-narrow applicability line, with the hub's authoritative coordinate:
 // system is the product or platform (the current hub is persona); space is a space slug (the same vocabulary as
-// origin_space); project is a knowledge-base project slug (not a local repository or folder name); task is a bare
-// conversation id for an ordinary or direction-leader conversation, or a bare to-do id for a dispatched task hand-off
-// (never a source ref such as chats/<id> or agents/<machine>/<session>). The main conversation projects to the system
-// root: positive provenance and reach use {kind: system, id: persona}, which is equal at the main conversation and an
-// ancestor in every lower space/project/task, so no provenance tail is attached anywhere. {kind: space, id: main} is
-// reserved for an explicit exclusion or reinstatement of the main space: it covers the main conversation but does not
-// cover a direction-leader conversation whose space is empty and whose project/task identify its direction. An
-// excluded main space therefore does not cascade to direction leaders.
+// origin_space); project is a knowledge-base project slug (not a local repository or folder name); task is the public
+// logical-root conversation id (assistant.conversations' id, or assistant.session_places' logical_id) for an ordinary
+// or direction-leader conversation, or a bare to-do id for a dispatched task hand-off (never a source ref such as
+// chats/<id> or agents/<machine>/<session>). The main conversation projects to the system root: positive provenance
+// and reach use {kind: system, id: persona}, which is equal at the main conversation and an ancestor in every lower
+// space/project/task, so no provenance tail is attached anywhere. {kind: space, id: main} is reserved for an explicit
+// exclusion or reinstatement of the main space: it covers the main conversation but does not cover a direction-leader
+// conversation whose space is empty and whose project/task identify its direction. An excluded main space therefore
+// does not cascade to direction leaders.
 // A value this side does not know keeps its raw string and is not Valid.
 type MemoryPlaceKind string
 
@@ -13024,6 +13067,9 @@ var newDef = map[string]func() any{
 	"AssistantConversationsParams":    func() any { return new(AssistantConversationsParams) },
 	"AssistantConversation":           func() any { return new(AssistantConversation) },
 	"AssistantConversationsResult":    func() any { return new(AssistantConversationsResult) },
+	"AssistantSessionPlacesParams":    func() any { return new(AssistantSessionPlacesParams) },
+	"AssistantSessionPlace":           func() any { return new(AssistantSessionPlace) },
+	"AssistantSessionPlacesResult":    func() any { return new(AssistantSessionPlacesResult) },
 	"AssistantMessagesParams":         func() any { return new(AssistantMessagesParams) },
 	"AssistantMessage":                func() any { return new(AssistantMessage) },
 	"AssistantMemoryParams":           func() any { return new(AssistantMemoryParams) },
@@ -13319,6 +13365,7 @@ var Calls = map[string]Call{
 	"model_channel.changed":            {Name: "model_channel.changed", From: "program", Params: "ModelChannelChangedEvent", Result: "", Event: true},
 	"assistant.conversations":          {Name: "assistant.conversations", From: "program", Params: "AssistantConversationsParams", Result: "AssistantConversationsResult"},
 	"assistant.messages":               {Name: "assistant.messages", From: "program", Params: "AssistantMessagesParams", Result: "AssistantMessagesResult"},
+	"assistant.session_places":         {Name: "assistant.session_places", From: "program", Params: "AssistantSessionPlacesParams", Result: "AssistantSessionPlacesResult"},
 	"assistant.memory":                 {Name: "assistant.memory", From: "program", Params: "AssistantMemoryParams", Result: "AssistantMemoryResult"},
 	"assistant.entries.list":           {Name: "assistant.entries.list", From: "program", Params: "AssistantEntriesParams", Result: "AssistantEntriesResult"},
 	"assistant.memory_deliveries.list": {Name: "assistant.memory_deliveries.list", From: "program", Params: "AssistantMemoryDeliveriesParams", Result: "AssistantMemoryDeliveriesResult"},
