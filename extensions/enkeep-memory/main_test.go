@@ -228,8 +228,8 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.7.22" {
-		t.Errorf("manifest version = %q, want 0.7.22", m.Version)
+	if m.Version != "0.7.26" {
+		t.Errorf("manifest version = %q, want 0.7.26", m.Version)
 	}
 	for _, wantScope := range []string{"assistant.entries.read", "assistant.entries.write"} {
 		if !slices.Contains(m.Permissions.Hub, wantScope) {
@@ -331,7 +331,7 @@ func TestMigrateCommand(t *testing.T) {
 }
 
 func TestMemguardConfigForArgs(t *testing.T) {
-	// Isolate from ambient CI runner env vars (e.g. GOMEMLIMIT=2048MiB on backfill slots).
+	// Isolate from ambient CI runner env vars (e.g. a GOMEMLIMIT set by the runner).
 	t.Setenv("GOMEMLIMIT", "")
 	t.Setenv("GOGC", "")
 	t.Setenv(memguard.EnvGOGC, "")
@@ -368,6 +368,25 @@ func TestMemguardConfigForArgs(t *testing.T) {
 		envBytes, envSrc := memguard.ComputeLimit(512, cfg.LimitMiB, 0)
 		if envBytes/memguard.MiB != 512 || envSrc != "env" {
 			t.Errorf("sub=%q with env=512 ComputeLimit = %dMiB (%s), want 512MiB (env)", sub, envBytes/memguard.MiB, envSrc)
+		}
+	}
+
+	// Read-only state digest subcommands use the minimum 128 MiB / GOGC=50 guardrail.
+	for _, sub := range []string{"state-digest", "state-digest-diff"} {
+		cfg := memguardConfigForArgs([]string{sub}, nil)
+		if cfg.LimitMiB != memguard.MinLimitMiB {
+			t.Errorf("sub=%q LimitMiB=%d, want %d", sub, cfg.LimitMiB, memguard.MinLimitMiB)
+		}
+		if cfg.GOGC != memguard.DefaultGOGC {
+			t.Errorf("sub=%q GOGC=%d, want %d", sub, cfg.GOGC, memguard.DefaultGOGC)
+		}
+		limBytes, src := memguard.ComputeLimit(0, cfg.LimitMiB, 0)
+		if limBytes/memguard.MiB != memguard.MinLimitMiB || src != "config" {
+			t.Errorf("sub=%q ComputeLimit = %dMiB (%s), want %dMiB (config)", sub, limBytes/memguard.MiB, src, memguard.MinLimitMiB)
+		}
+		envBytes, envSrc := memguard.ComputeLimit(256, cfg.LimitMiB, 0)
+		if envBytes/memguard.MiB != 256 || envSrc != "env" {
+			t.Errorf("sub=%q with env=256 ComputeLimit = %dMiB (%s), want 256MiB (env)", sub, envBytes/memguard.MiB, envSrc)
 		}
 	}
 }

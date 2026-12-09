@@ -24,6 +24,5 @@
 //     Closed{ID, ValidTo} for the orchestration layer to persist as the old
 //     interval's vt.t (I-4).
 //
-// All fixtures under testdata/ and all values used by the tests are synthetic
-// and desensitized.
+// All fixtures under testdata/ and all values used by the tests are synthetic.
 package settle

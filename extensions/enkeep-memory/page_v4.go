@@ -333,7 +333,7 @@ type facetCount struct{ Settled, Watching, SeenTwice int }
 
 // facetCounts counts each facet's live entries for the start card. A concrete action under a class is the class's
 // evidence, not an entry of its own here (the facet page lists it under its class), and dormant or shifting entries
-// are not on the start card: before 0.2.0-beta.38 both counted as "正在攒", so a facet showed 56 against 1411.
+// are not on the start card (counting them as "正在攒" inflated a facet's count).
 func facetCounts(st *store.State) map[entry.Facet]facetCount {
 	out := map[entry.Facet]facetCount{}
 	for _, e := range st.Entries {

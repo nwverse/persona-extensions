@@ -358,7 +358,7 @@ func TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 	e := &entry.Entry{
 		ID: "synth-w2-slot", Facet: entry.Persona, Type: "role", Kind: entry.KindState, Status: entry.Stable, Origin: entry.SelfReport,
 		Predicate: "self|career.level",
-		Text:      "Currently coordinating the greenhouse renovation", Choice: "Greenhouse Coordinator",
+		Text:      "Currently coordinating the greenhouse renovation", Choice: "synth-level-b",
 		Count: 2, First: "2026-12-01", Last: "2026-12-02",
 		// Legacy e.Vt is nil, but persisted Claims ended on 2026-12-10.
 		Evidence: []entry.Evidence{{

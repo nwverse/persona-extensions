@@ -277,7 +277,7 @@ func TestUnabsorbedRuleHotSlotTransition(t *testing.T) {
 		"i-new":   {ID: "i-new", Facet: entry.Interaction, Grain: entry.Abstract, Text: "给新栽的树苗浇水前先按一按土壤再定水量", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 		"i-plain": {ID: "i-plain", Facet: entry.Interaction, Grain: entry.Abstract, Text: "给新栽的树苗浇水前先按一按土壤再定水量", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
 		"i-old":   {ID: "i-old", Facet: entry.Interaction, Grain: entry.Abstract, Text: "早于 L1 检查点的旧规则不应进热槽", Status: entry.Stable, Count: 12, First: "2026-11-10", Last: "2026-11-15", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
-		"t-ops":   {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "占位任务甲统一交给门禁机处理", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
+		"t-ops":   {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "占位任务甲统一交给测试机处理", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 	}}
 	if _, ok := UnabsorbedRuleHotCandidate(st, st.Entries["i-new"], nil, "2026-11-15", now); !ok {
 		t.Fatal("new durable high-count universal interaction rule after l1LatestDay should enter hot slot")
@@ -379,7 +379,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		},
 		"ops-fresh": {
 			ID: "ops-fresh", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "在 build-host-01 上检查 docker 状态", Count: 15, Last: "2026-11-20", Tagged: true,
+			Text: "在 host-demo 上检查 docker 状态", Count: 15, Last: "2026-11-20", Tagged: true,
 			MemoryClass: entry.ClassOpsRunbook,
 		},
 		"ops-stale": {

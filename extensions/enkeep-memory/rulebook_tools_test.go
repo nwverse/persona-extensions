@@ -157,7 +157,7 @@ func TestRulebookMCPToolsDescribeDoOnceAndCacheInvalidation(t *testing.T) {
 		"args": map[string]any{
 			"rulebook": "demo-handbook",
 			"group":    "ops",
-			"text":     "Use token sk-ant-abcdefghijklmnopqrstuvwx123456 for staging.",
+			"text":     "Use token " + "sk-ant-" + strings.Repeat("x", 32) + " for staging.",
 		},
 	})); err == nil {
 		t.Fatal("describe upsert accepted a credential")
@@ -364,7 +364,7 @@ func TestRulebookImportToolBatchDescribeDoOnceAndLimits(t *testing.T) {
 		"args": map[string]any{
 			"rulebook": "demo-handbook",
 			"items": []map[string]any{
-				{"key": "ops.secret", "group": "ops", "text": "Use key sk-ant-abcdefghijklmnopqrstuvwx123456 directly."},
+				{"key": "ops.secret", "group": "ops", "text": "Use key " + "sk-ant-" + strings.Repeat("x", 32) + " directly."},
 			},
 		},
 	})); err == nil {

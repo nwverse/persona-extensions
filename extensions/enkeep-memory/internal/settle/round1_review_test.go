@@ -6,7 +6,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// Round-1 review regression helpers: all fixtures are synthetic and desensitized.
+// Round-1 review regression helpers: all fixtures are synthetic.
 
 func r1TypedSelf(ref, day string, n int, chg bool) entry.Evidence {
 	return entry.Evidence{

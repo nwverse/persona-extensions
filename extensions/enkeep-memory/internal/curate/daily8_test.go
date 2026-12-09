@@ -367,7 +367,7 @@ func TestCategoriesTagged(t *testing.T) {
 	if !e.Named([]string{"relationships", "health"}) || e.Named(nil) || e.Named([]string{"health"}) {
 		t.Error("named categories")
 	}
-	money := obs("persona", "用户这个月工资到账后要还信用卡", 6, "推进 project-x")
+	money := obs("persona", "用户本月占位储蓄账户转账后自动扣款占位个人账单", 6, "推进 project-x")
 	c4, _ := newCurator(t, nil, "shadow")
 	d8ingest(t, c4, u, d, schema.DailyOutput{Observations: []schema.Observation{money}}, nil)
 	if e := entryWith(c4, money.Text); e == nil || !slices.Contains(e.Cats(), entry.CatFinance) {

@@ -4,7 +4,7 @@ import "testing"
 
 // TestChannelOfTable is the WP-1.1 channel derivation table (master plan §4.3 and
 // the WP-1.1 task contract): all five channels C0–C4 plus explicit-value, unknown
-// and boundary cases. Every fixture is synthetic and desensitized.
+// and boundary cases. Every fixture is synthetic.
 func TestChannelOfTable(t *testing.T) {
 	cases := []struct {
 		name string

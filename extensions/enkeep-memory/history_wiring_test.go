@@ -398,18 +398,18 @@ func TestMaybeRunHistoryDisabledAndEnabledHook(t *testing.T) {
 func TestHistoryLaneRouteIndependentForDedicatedModel(t *testing.T) {
 	main := &model.Route{Primary: []string{"main-sonnet"}, Short: "main-haiku"}
 	hl := curate.DefaultHistoryLane()
-	hl.Model = "vendor/synth-ssd"
+	hl.Model = "vendor/synth-lane-model"
 
 	rt := historyLaneRoute(hl, main)
 	if rt == main {
 		t.Fatal("dedicated lane model must build an independent Route, not reuse the main route")
 	}
-	if len(rt.Primary) != 1 || rt.Primary[0] != "vendor/synth-ssd" {
-		t.Fatalf("lane route Primary = %v, want [vendor/synth-ssd]", rt.Primary)
+	if len(rt.Primary) != 1 || rt.Primary[0] != "vendor/synth-lane-model" {
+		t.Fatalf("lane route Primary = %v, want [vendor/synth-lane-model]", rt.Primary)
 	}
 	// A nil main route must still yield a usable lane route.
 	rtNilMain := historyLaneRoute(hl, nil)
-	if rtNilMain == nil || len(rtNilMain.Primary) != 1 || rtNilMain.Primary[0] != "vendor/synth-ssd" {
+	if rtNilMain == nil || len(rtNilMain.Primary) != 1 || rtNilMain.Primary[0] != "vendor/synth-lane-model" {
 		t.Fatalf("lane route with nil main = %+v", rtNilMain)
 	}
 	// No lane model: inherit the main route unchanged.
@@ -432,7 +432,7 @@ func TestHistoryLaneRouteIndependentForDedicatedModel(t *testing.T) {
 	if !ok {
 		t.Fatalf("lane model transport = %T, want model.Hub", mc.Model)
 	}
-	if laneHub.Route == nil || laneHub.Route != rt && laneHub.Route.Primary[0] != "vendor/synth-ssd" {
+	if laneHub.Route == nil || laneHub.Route != rt && laneHub.Route.Primary[0] != "vendor/synth-lane-model" {
 		t.Fatalf("lane Hub route not configured: %+v", laneHub.Route)
 	}
 	if laneHub.Route == a.route {

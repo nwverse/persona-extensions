@@ -77,7 +77,7 @@ func sampleState() *store.State {
 			},
 			"e-finance": {
 				ID: "e-finance", Facet: entry.Persona, Grain: entry.Action,
-				Text: "每月定投指数基金", Status: entry.Stable, Count: 2, Kinds: []string{"S1"}, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior,
+				Text: "每月按占位计划存一笔", Status: entry.Stable, Count: 2, Kinds: []string{"S1"}, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior,
 				Categories: []entry.Category{{Name: entry.CatFinance, By: entry.ByModel}},
 			},
 			"e-cand": {
@@ -105,7 +105,7 @@ func TestBuildSixFacetsAndPrivacyIsolation(t *testing.T) {
 		t.Fatalf("expected non-empty overview")
 	}
 	// Sensitive items and person eval/inferred must NEVER appear in general overview or sections.
-	for _, forbidden := range []string{"占位训练", "占位指标", "定投", "内部评价", "推断性格", "候选条目"} {
+	for _, forbidden := range []string{"占位训练", "占位指标", "占位计划", "内部评价", "推断性格", "候选条目"} {
 		if strings.Contains(sum.Overview, forbidden) {
 			t.Errorf("overview leaked forbidden text %q: %s", forbidden, sum.Overview)
 		}
@@ -191,7 +191,7 @@ func TestRefreshSaveLoadAndModelFallback(t *testing.T) {
 	if fm.calls != 1 || sum.Mode != ModeModel {
 		t.Fatalf("calls=%d mode=%s", fm.calls, sum.Mode)
 	}
-	if strings.Contains(fm.seen, "占位训练") || strings.Contains(fm.seen, "定投") {
+	if strings.Contains(fm.seen, "占位训练") || strings.Contains(fm.seen, "占位计划") {
 		t.Errorf("sensitive data leaked to model prompt: %s", fm.seen)
 	}
 
@@ -284,8 +284,8 @@ func TestRecentOnlyOwn(t *testing.T) {
 	}
 }
 
-// The synthesis has room for six coherent facets, the overview and the recent highlights in Chinese: a live reply ran
-// to 3,200 tokens and was cut off at the old bound of 1,600.
+// The synthesis needs enough output budget for six coherent facets, the overview, and the recent highlights in Chinese
+// without truncating before the JSON reply finishes.
 func TestSynthReplyBound(t *testing.T) {
 	fm := &fakeModel{resp: `{"overview":"o","sections":{},"recent":[]}`}
 	if _, err := Refresh(context.Background(), sampleState(), t.TempDir(), Options{Model: fm, Lang: "zh-Hans"}); err != nil {
@@ -365,12 +365,11 @@ func TestV04ProfileExcludesS3S6AndIsolatesWorkRulesFromSensitive(t *testing.T) {
 	}
 }
 
-// v0.4.0 rehearsal round 2: state.json persisted categories are the single source of truth for profile sensitive
-// sections — profile.Build must NEVER resurrect categories already cleared by Phase 2.2, and ops_runbook entries must
-// never enter profile:cat:*.
+// Persisted categories in state.json are the single source of truth for profile sensitive sections —
+// profile.Build must NEVER resurrect cleared categories, and ops_runbook entries must never enter profile:cat:*.
 func TestV04ProfileSensitiveSSOTNoResurrectionAndNoOpsRunbook(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
-		// Cleared by Phase 2.2 (Categories == nil): even if text contains a health/finance/legal keyword,
+		// Already cleared (Categories == nil): even if text contains a health/finance/legal keyword,
 		// profile.Build must NOT re-run PayloadCategories to resurrect it into Sensitive.
 		"released-fp-persona": {
 			ID: "released-fp-persona", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
@@ -398,7 +397,7 @@ func TestV04ProfileSensitiveSSOTNoResurrectionAndNoOpsRunbook(t *testing.T) {
 		// Genuine persisted sensitive entry (ByModel on non-work facet) stays isolated in Sensitive[finance].
 		"persisted-finance": {
 			ID: "persisted-finance", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "每月定投指数基金作为长期储蓄", Count: 2, Last: "2026-11-24", Tagged: true,
+			Text: "每月按占位计划存一笔作为占位储蓄", Count: 2, Last: "2026-11-24", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatFinance, By: entry.ByModel}},
 		},
 		// Work-methodology entry with explicit ByUser sensitive tag stays isolated in Sensitive[relationships].

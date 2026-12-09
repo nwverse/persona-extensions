@@ -151,9 +151,22 @@ func loadCompletedRunsStreaming(statePath string) (map[string]bool, bool, error)
 }
 
 func skipJSONValue(dec *json.Decoder) error {
+	return skipJSONValueWithObserver(dec, nil, nil)
+}
+
+func skipJSONValueWithObserver(dec *json.Decoder, beforeToken func(int64), afterToken func(int64) error) error {
+	start := dec.InputOffset()
+	if beforeToken != nil {
+		beforeToken(start)
+	}
 	tok, err := dec.Token()
 	if err != nil {
 		return err
+	}
+	if afterToken != nil {
+		if err := afterToken(start); err != nil {
+			return err
+		}
 	}
 	d, ok := tok.(json.Delim)
 	if !ok {
@@ -170,9 +183,18 @@ func skipJSONValue(dec *json.Decoder) error {
 	}
 	depth := 1
 	for depth > 0 {
+		tStart := dec.InputOffset()
+		if beforeToken != nil {
+			beforeToken(tStart)
+		}
 		t, err := dec.Token()
 		if err != nil {
 			return err
+		}
+		if afterToken != nil {
+			if err := afterToken(tStart); err != nil {
+				return err
+			}
 		}
 		if dd, ok := t.(json.Delim); ok {
 			switch dd {

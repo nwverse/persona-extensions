@@ -708,7 +708,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	if !collabContainsEntity("检查 datastore 配置", "datastore") {
 		t.Error("exact whole-word entity datastore should match")
 	}
-	if !collabEphemeralFact.MatchString("Mockel负责PR #13346") {
+	if !collabEphemeralFact.MatchString("Mockel负责PR #1") {
 		t.Error("ephemeral PR ticket fact should be filtered")
 	}
 }

@@ -48,7 +48,7 @@ type HistoryLaneConfig struct {
 	// Model is the history lane's dedicated model id (a candidate the Hub's model.complete
 	// "models" chain tries first and alone for lane calls). Empty string inherits the main
 	// route's Sonnet/Haiku chain. The public manifest ships no concrete deployment model
-	// id; the validated SSD candidate is supplied by deployment configuration.
+	// id; the dedicated history-lane model is supplied by deployment configuration.
 	Model string `json:"model"`
 	// Effort is the reasoning effort hint for the lane's model calls: "" (hub/channel
 	// default), "low" (the locked history-backfill default), "medium" or "high". The

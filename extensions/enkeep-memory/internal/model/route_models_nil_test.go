@@ -15,8 +15,8 @@ import (
 func TestHubNilRouteWithRequestModelsSendsChain(t *testing.T) {
 	f := &fakeHub{
 		answers: answers{
-			"vendor/synth-ssd": ok("vendor/synth-ssd"),
-			"":                 ok("purpose-model"),
+			"vendor/synth-lane-model": ok("vendor/synth-lane-model"),
+			"":                        ok("purpose-model"),
 		},
 	}
 	h := Hub{Route: nil, call: f.call}
@@ -26,7 +26,7 @@ func TestHubNilRouteWithRequestModelsSendsChain(t *testing.T) {
 		System:    "sys",
 		User:      "{}",
 		MaxTokens: 16384,
-		Models:    []string{"vendor/synth-ssd"},
+		Models:    []string{"vendor/synth-lane-model"},
 	}
 	resp, err := h.Complete(context.Background(), req)
 	if err != nil {
@@ -39,8 +39,8 @@ func TestHubNilRouteWithRequestModelsSendsChain(t *testing.T) {
 		t.Fatalf("model.complete calls = %d, want 1", len(f.calls))
 	}
 	gotModels := f.calls[0]
-	if len(gotModels) != 1 || gotModels[0] != "vendor/synth-ssd" {
-		t.Fatalf("wire models = %v, want [vendor/synth-ssd] (override must not be dropped by the legacy path)", gotModels)
+	if len(gotModels) != 1 || gotModels[0] != "vendor/synth-lane-model" {
+		t.Fatalf("wire models = %v, want [vendor/synth-lane-model] (override must not be dropped by the legacy path)", gotModels)
 	}
 }
 
@@ -50,10 +50,10 @@ func TestHubNilRouteWithRequestModelsSendsChain(t *testing.T) {
 func TestHubDedicatedLaneRouteChain(t *testing.T) {
 	f := &fakeHub{
 		answers: answers{
-			"vendor/synth-ssd": ok("vendor/synth-ssd"),
+			"vendor/synth-lane-model": ok("vendor/synth-lane-model"),
 		},
 	}
-	rt := &Route{Primary: []string{"vendor/synth-ssd"}}
+	rt := &Route{Primary: []string{"vendor/synth-lane-model"}}
 	h := Hub{Route: rt, call: f.call}
 	resp, err := h.Complete(context.Background(), Request{Step: "daily", Tier: Small, User: "{}", MaxTokens: 1024})
 	if err != nil {
@@ -62,8 +62,8 @@ func TestHubDedicatedLaneRouteChain(t *testing.T) {
 	if resp.Model == "" {
 		t.Fatal("response should report the answering model")
 	}
-	if len(f.calls) != 1 || len(f.calls[0]) != 1 || f.calls[0][0] != "vendor/synth-ssd" {
-		t.Fatalf("route chain calls = %v, want [[vendor/synth-ssd]]", f.calls)
+	if len(f.calls) != 1 || len(f.calls[0]) != 1 || f.calls[0][0] != "vendor/synth-lane-model" {
+		t.Fatalf("route chain calls = %v, want [[vendor/synth-lane-model]]", f.calls)
 	}
 	// The wire params type still carries the models field (compile-time guard
 	// that the chain path serializes ModelCompleteParams.Models).

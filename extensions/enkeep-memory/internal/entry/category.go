@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Categories (unified memory design v2 §3.2/§3.3b, domain spaces §3.6, user 11-22 05:44: "敏感空间也可以收集……
-// 但是信息使用的时候确实要按照场景去做分级"): everything is collected and tagged; what an exit may carry is decided by
+// Categories (unified memory design v2 §3.2/§3.3b, domain spaces §3.6; design decision: sensitive spaces may be
+// collected and use is graded by scene): everything is collected and tagged; what an exit may carry is decided by
 // the categories and the scene, not by leaving content out. A credential is not a category: it is never kept.
 //
 // An entry with no category is general. The enumeration is fixed in code (the scene rules depend on it).

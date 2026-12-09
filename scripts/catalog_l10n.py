@@ -7,9 +7,9 @@ English and Japanese name/description per official extension in ``catalog-l10n.j
 
 The hub reads an index entry's ``l10n`` with the same checks as a package's ``l10n/<language>.json``
 (``nwverse/persona`` ``server/internal/extension/l10n.go`` ``ParseTranslation``): a name of 1 to 40 Unicode
-runes after trimming and every other text within 2000 runes. Unknown keys are ignored by the hub, so the
-registry keeps exactly the marketplace fields the schema supports (``name`` and ``description``); localized
-tags are not part of that contract and the entry tags stay the canonical Chinese list.
+runes after trimming, at most 16 tags of 1 to 24 non-blank runes each, and every other text within 2000
+runes. Unknown keys are ignored by older hubs, so the registry keeps exactly the marketplace fields the
+contract supports (``name``, ``description``, and ``tags`` when the extension declares tags).
 
 Embedding follows the catalog's release shape: a plain entry gets top-level ``l10n``; an entry with
 compatibility ``releases`` gets the translations on its current release (``releases[0]``), which is the
@@ -22,6 +22,7 @@ Usage:
 """
 import copy
 import pathlib
+import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -33,6 +34,9 @@ REGISTRY = ROOT / "catalog-l10n.json"
 LANGS = ("en", "ja")
 NAME_MOST = 40
 TEXT_MOST = 2000  # Hub wire.StringMost
+TAGS_MOST = 16  # Hub marketTagMost
+TAG_LONGEST = 24  # Hub checkTags rune limit
+CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
 
 class L10nError(ValueError):
@@ -44,10 +48,31 @@ def _runes(value):
     return len(value)
 
 
+def check_tags(lang, tags, where):
+    if not isinstance(tags, list) or not 1 <= len(tags) <= TAGS_MOST:
+        raise L10nError(f"{where}: {lang}.tags must be an array of 1 to {TAGS_MOST} strings")
+    cleaned = []
+    seen = set()
+    for tag in tags:
+        if not isinstance(tag, str) or not tag.strip():
+            raise L10nError(f"{where}: {lang}.tags must contain only non-empty strings")
+        stripped = tag.strip()
+        if _runes(tag) > TAG_LONGEST or _runes(stripped) > TAG_LONGEST:
+            raise L10nError(f"{where}: {lang}.tags item exceeds {TAG_LONGEST} runes: {stripped!r}")
+        folded = stripped.lower()
+        if folded in seen:
+            raise L10nError(f"{where}: {lang}.tags contains duplicate tag: {stripped!r}")
+        if lang == "en" and CJK_RE.search(stripped):
+            raise L10nError(f"{where}: en.tags must not contain CJK characters: {stripped!r}")
+        seen.add(folded)
+        cleaned.append(stripped)
+    return cleaned
+
+
 def check_translation(lang, value, where):
     if not isinstance(value, dict):
         raise L10nError(f"{where}: {lang} translation must be an object")
-    extra = sorted(set(value) - {"name", "description"})
+    extra = sorted(set(value) - {"name", "description", "tags"})
     if extra:
         raise L10nError(f"{where}: {lang} has unsupported field(s): {', '.join(extra)}")
     name = value.get("name")
@@ -60,7 +85,10 @@ def check_translation(lang, value, where):
         raise L10nError(f"{where}: {lang}.description must be a non-empty string")
     if _runes(description) > TEXT_MOST:
         raise L10nError(f"{where}: {lang}.description exceeds {TEXT_MOST} runes")
-    return {"name": name.strip(), "description": description}
+    out = {"name": name.strip(), "description": description}
+    if "tags" in value:
+        out["tags"] = check_tags(lang, value["tags"], where)
+    return out
 
 
 def load_registry(path=REGISTRY):
@@ -124,6 +152,32 @@ def check_union(registry, source_ids, catalog_ids):
     return True
 
 
+def check_tag_coverage(registry, tagged_ids, untagged_ids=()):
+    """Every tagged extension must carry localized tags in every language; untagged extensions must omit them."""
+    tagged = set(tagged_ids)
+    untagged = set(untagged_ids) - tagged
+    missing = []
+    unexpected = []
+    for extension_id in sorted(tagged):
+        translations = registry.get(extension_id, {})
+        missing_langs = [lang for lang in LANGS if not translations.get(lang, {}).get("tags")]
+        if missing_langs:
+            missing.append(f"{extension_id} ({'/'.join(missing_langs)})")
+    for extension_id in sorted(untagged):
+        translations = registry.get(extension_id, {})
+        extra_langs = [lang for lang in LANGS if translations.get(lang, {}).get("tags")]
+        if extra_langs:
+            unexpected.append(f"{extension_id} ({'/'.join(extra_langs)})")
+    problems = []
+    if missing:
+        problems.append("missing localized tags for: " + ", ".join(missing))
+    if unexpected:
+        problems.append("localized tags present for untagged extension(s): " + ", ".join(unexpected))
+    if problems:
+        raise L10nError("; ".join(problems))
+    return True
+
+
 def catalog_diff_ids(registry, market_body):
     """Ids whose registry translations would change the signed catalog's current-release l10n.
 
@@ -171,8 +225,13 @@ def check():
     _, market = catalog.verified()
     catalog_ids = [entry["manifest"]["id"] for entry in market["extensions"]]
     check_union(registry, source_ids, catalog_ids)
+    tagged_ids = {eid for eid in source_ids if manifests.tags(eid)} | {
+        entry["manifest"]["id"] for entry in market["extensions"] if entry.get("tags")
+    }
+    untagged_ids = (set(source_ids) | set(catalog_ids)) - tagged_ids
+    check_tag_coverage(registry, tagged_ids, untagged_ids)
     print(f"catalog-l10n: ok ({len(registry)} extensions; {len(source_ids)} source ids, "
-          f"{len(catalog_ids)} signed catalog ids; en+ja name and description each)")
+          f"{len(catalog_ids)} signed catalog ids; {len(tagged_ids)} tagged; en+ja name, description and tags)")
     return 0
 
 

@@ -712,7 +712,7 @@ func TestRunSettleV2FailClosedOnCorruptCorrectionLog(t *testing.T) {
 	// Entry has legacy e.Vt == nil (open), while its Claims expired on 2026-12-10
 	// AND the first line of the correction log excludes it everywhere.
 	makeEntry := func() *entry.Entry {
-		e := synthClaimsEntry(t, "synth-sv2-fc", "Lives in Portland", ev, []struct {
+		e := synthClaimsEntry(t, "synth-sv2-fc", "Lives in synth-city-a", ev, []struct {
 			key  entry.ClaimKey
 			unit string
 			day  string

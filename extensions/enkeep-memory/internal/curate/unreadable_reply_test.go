@@ -1123,7 +1123,7 @@ func TestHistoricalAnswerUnparsedForcedRerunRecovery(t *testing.T) {
 	}
 }
 
-// TestHistoricalUnparsedForcedRerunRespectsForget verifies the real production forget guarantee:
+// TestHistoricalUnparsedForcedRerunRespectsForget verifies the forget guarantee:
 // after the KB deletes a forgotten source's content, Forget("orchard") scrubs only "orchard-*"
 // derived records (leaving unrelated "bakery-01" and similar-prefix "orchard2-01" intact), and
 // the transient ForgottenSources marker clears on quiescence, a subsequent forced rerun sends

@@ -29,13 +29,13 @@ func TestHubMainEntityMemorySectionMirror(t *testing.T) {
 		// Multi-subject match (Aurora + org/aurora-api via repo suffix) ranks first.
 		{ID: "e-multi-hit", Text: "Aurora <persona-context> canary runs on aurora-api before release", Status: "active", Rank: 800, Subjects: []string{"Aurora", "acme/aurora-api"}},
 		// Single CJK entity match.
-		{ID: "e-cjk-hit", Text: "星辰网关需要开启只读快照检查", Status: "active", Rank: 850, Subjects: []string{"星辰网关"}},
+		{ID: "e-cjk-hit", Text: "合成网关需要开启只读快照检查", Status: "active", Rank: 850, Subjects: []string{"合成网关"}},
 		// Tie-breaker test: same hitCount=1, same longestHit=6 ("aurora"), same Rank=820; earlier pool index has higher Hub order (len-1-idx) and wins.
 		{ID: "e-tie-first", Text: "Aurora alert routing rule A", Status: "active", Rank: 820, Subjects: []string{"Aurora"}},
 		{ID: "e-tie-second", Text: "Aurora alert routing rule B", Status: "active", Rank: 820, Subjects: []string{"Aurora"}},
 	}
 	standIDs, standTexts := standingIDsAndTextsFromPool(pool, nil, nil)
-	query := "Please inspect the project 任务 for Aurora using aurora-api and 星辰网关."
+	query := "Please inspect the project 任务 for Aurora using aurora-api and 合成网关."
 
 	sec, hits, used := hubMainEntityMemorySection(pool, nil, standIDs, standTexts, query, hubMainEntityMaxBytes)
 	if sec == "" {

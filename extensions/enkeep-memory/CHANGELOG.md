@@ -1,5 +1,31 @@
 # enkeep-memory changelog
 
+## 0.7.26
+
+- **Add read-only `state-digest` and `state-digest-diff` offline CLI subcommands.**
+  - Add `enkeep-memory state-digest -state DIR -day YYYY-MM-DD -exec-day YYYY-MM-DD [-runs-since YYYY-MM-DD] -out FILE` to stream `state.json`, `signals.json`, and `model-routes.json` read-only with bounded per-element decoding (`8 MiB` hard cap, sharing the token-skipper helper with `compact_cli.go`) and emit a content-free verification digest containing hot-tier entry version stamps, `reruns`/`force_reruns` lists, canonical SHA-256 correction hashes (`corr-core-v1`), target-day rejections with hot-window comparability metadata (including a 1-day tiering margin), target-day signal refusals and integer `day_stats`, execution-day model-route summaries, run records from `-runs-since` onward, file metadata, and a `hashed` counter for non-allowlisted tokens and malformed structural strings replaced with short hashes.
+  - Enforce strict read-only and output-safety guards: reject symlinks and non-regular source files (including FIFOs) via `Lstat` + post-open `os.SameFile`, operate on resolved paths, reject parse errors without echoing file keys or tokens, require `-out` to lie outside the state directory and extension data root inside a private (`0700`, no group/other permission bits) parent directory, write exclusively with `O_CREATE|O_EXCL` (`0600`), and re-verify all three source files (`os.SameFile`, regular mode, size, and `ModTime`) before writing output.
+  - Add `enkeep-memory state-digest-diff -before FILE -after FILE` to verify header compatibility (`schema_version`, `hash_spec`, `tool_version`, `prompt_version`, `target_day`, `runs_since`), check zero-regression invariants (duplicate or missing correction IDs, `h_core` changes, non-empty `entry` modifications, `issue` clearing or empty-to-non-empty fills, hot-tier entry `origin_version` changes, and prompt-version stamping on older days based on the latest finished non-dry target-day run), emit informational deltas on stdout, and exit non-zero listing only IDs and rule names on stderr when any invariant fails.
+  - Run both subcommands under the minimum `128 MiB` / `GOGC=50` soft memory guardrail (`memguardConfigForArgs`, overridable via `ENKEEP_MEMORY_LIMIT_MIB`). No changes to the `serve` runtime path, extension settings, Hub tools, prompt versions, ruleset versions, persisted file formats, or the root marketplace catalog.
+
+## 0.7.25
+
+- **Refresh illustrative examples in the memory and tier-2 disambiguation prompts.**
+  - Update illustrative examples in `internal/prompts/memory.md` (`memory/3` → `memory/4`) and `tier2SystemPrompt` (`internal/graph/resolve.go`), along with the prompt golden hash and tier-2 negative guardrail test literals; prompt rules are unchanged.
+  - No changes to runtime behavior, daily/overview/curate prompt versions, ruleset versions, manifest settings schema, or the root marketplace catalog.
+
+## 0.7.24
+
+- **Refine configuration descriptions, documentation, and changelog wording.**
+  - Update user-facing configuration titles and descriptions in `persona-extension.json`, the extension guide in `docs/extensions/enkeep-memory.md`, `README.md`, and historical entries in `CHANGELOG.md` to describe behavior in plain functional terms.
+  - No changes to setting keys, defaults, enum values, runtime behavior, prompt versions, ruleset versions, or the root marketplace catalog.
+
+## 0.7.23
+
+- **Refresh synthetic test fixtures, comments, and manifest descriptive copy.**
+  - Update test fixture strings, inline comments, and documentation wording to use consistent synthetic placeholders and neutral phrasing.
+  - Refine the `history_lane.model` configuration description in `persona-extension.json` without changing any setting keys, defaults, enum values, runtime behavior, prompt versions, ruleset versions, or the root marketplace catalog.
+
 ## 0.7.22
 
 - **Streaming cross-page work folding, incremental JSON byte counting, bounded dig shown retention, and post-digest reference cleanup (`internal/hubapi`, `internal/signals`, `internal/curate`).**
@@ -26,8 +52,8 @@
 - **Per-group applicability reading wired behind the transitional `claims_read` switch (default `off`).**
   - Add the `claims_read` setting (`off` | `shadow` | `on`, default `off`, overridable via `ENKEEP_CLAIMS_READ=off|shadow|on`, hot-reloaded on `UpdateConfig` with normalized change detection and single-snapshot request capture with no package-global mode mirrors; unknown runtime values normalize to `off`). Add explicit `-claims-read <off|shadow|on>` (flag > `ENKEEP_CLAIMS_READ` > command default, failing non-zero on unknown values across all offline commands including `review-bundle`) with `claims_read` / `claims_read_source` diagnostic provenance across `exit-audit`, `exit-gate`, `exits`, `applicability-import`, and `review-bundle` (`exit-audit` and `exit-gate` default to `on`, print `audited with claims_read=<mode> (source: <source>)` on stderr, and report `claims_audit.status="not_applicable"` with `reason="claims_read=<mode>"` when explicitly invoked with `off` or `shadow`; `exits`, `applicability-import`, and `review-bundle` default to `off`). Under `off` and `shadow`, all session/hub/static-exit payloads and persisted state (including durable self-card freeze keys and `off` overview shadow snapshots) remain byte-for-byte identical to prior releases, while offline diagnostic outputs intentionally include mode provenance (`exits` stdout `claims_read: <mode> (source: <source>)`, `review-bundle` `summary-v04.json` `claims_read` / `claims_read_source`, and `exit-audit` / `exit-gate` JSON fields + stderr line); `memory.entries` / self-card reads perform zero extra disk reads or `stat` calls under `shadow`, and background passes under `shadow` emit count- and ID-only telemetry (never raw entry text) with overview shadow snapshots tagged `source_switch: "claims_read"` separately from `applicability_merge`.
   - Implement `exitline.ReadingFromEntriesResolved` as the single reading entry point (using canonical `store.EntryLookup`, trimmed `settle.DefaultCorrectionGroupID` preserving `-ap<N>` split-sibling identity while `curate.SameTextGroupID` keeps `-ap<N>` stripping for `applicability_merge`, `settle.ContractTopEntries` pruning only direct live leaf overlaps while preserving sub-containers and grandchildren, `settle.BuildContractMembers` for 2-level live member expansion, and pass-scoped `O(1)` `settle.ApplicabilityCorrectionIndex` lookups), setting `PerEntryCorrections=true` iff `claims_read=on` and the correction log loaded cleanly. Wire `memsrc` (standing, recall, trace, self-card surface, and `wire_applicability`), static export files (`internal/export`: `instructions.md`, `projects/<slug>.md`, `skills/*.md`, `inbox/context.md`), person portrait cards (`internal/people`), KB person-page writeback and curator card/tip accessors (`curate/cards.go`, keeping the extension's own UI unfiltered), `overview`, `ledger`, `portrait`, `exitaudit` (pruning reached top leaves under `claims_read=on` while preserving raw baseline tops under `off`/`shadow`), `exit-gate`, `exits`, and `applicability-import` through this entry point.
-  - Enforce unified conservative omission on context-unaware and synthesized exits under `claims_read=on`: evaluate all three applicability dimensions (`where`/`who`/`when`) independently (`settle.ReadingUserPartialExclusionReasons`) using one shared group restriction-grade classification (`where`/`who` log user exclusions, pure-seed limited place scopes under `seed_limited_scope_where`, direct/`about_me`/`onboarding` unresolved to-do bounds, and differing user-grade `when` windows where at `now` some occasions are active and some are already inactive — differing windows all currently active emit normally; reading-grade-only restrictions emit normally); verify every active dimension at the wire boundary so any degraded user-grade dimension omits the entry whole; emit widest `when` plus an untruncated per-place deadlines text clause when wire applicability is active (shortening only body text to fit `MaxText`, and omitting user-grade clause overflows whole under `deadlines_clause_over_max_text`); and route all synthesized surfaces (`profile:*`, `portrait:*`, Wave-2 self-card slots, person portrait cards, KB person-page writeback, and curator card/tip accessors) through `exitline.CheckSynthesisSources` regardless of `wire_applicability`, omitting untraceable synthesized items (`profile.Summary.Recent`) under `synthesis_source_untraceable` and reporting unified `synthesis_filtered_*` telemetry in offline `exit-audit`.
-  - Make `applicability-corrections.jsonl` fail-closed across all exits and lifecycle passes (retirement, `settle_v2`, overview): align reader and writer on a 1 MiB max line length (`settle.MaxApplicabilityLogLineBytes`), reject partial prefixes on unreadable/malformed/truncated/oversized logs by skipping persistent KB person-page writeback proposals under `claims_read=on` (`people_writeback_skipped_log_unreadable`) while falling back read-only exits and lifecycle passes to `off` and withholding wire triples, surface sanitized count/stopped/reason status in `enkeep_rerun_status`, and fail the `log_unreadable` hard check in `exit-audit`.
+  - Enforce unified conservative omission on context-unaware and synthesized exits under `claims_read=on`: evaluate all three applicability dimensions (`where`/`who`/`when`) independently (`settle.ReadingUserPartialExclusionReasons`) using one shared group restriction-grade classification (`where`/`who` log user exclusions, pure-seed limited place scopes under `seed_limited_scope_where`, direct/`about_me`/`onboarding` unresolved to-do bounds, and differing user-grade `when` windows where at `now` some occasions are active and some are already inactive — differing windows all currently active emit normally; reading-grade-only restrictions emit normally); verify every active dimension at the wire boundary so any degraded user-grade dimension omits the entry whole; emit widest `when` plus an untruncated per-place deadlines text clause when wire applicability is active (shortening only body text to fit `MaxText`, and omitting user-grade clause overflows whole under `deadlines_clause_over_max_text`); and route all synthesized surfaces (`profile:*`, `portrait:*`, self-card slots, person portrait cards, KB person-page writeback, and curator card/tip accessors) through `exitline.CheckSynthesisSources` regardless of `wire_applicability`, omitting untraceable synthesized items (`profile.Summary.Recent`) under `synthesis_source_untraceable` and reporting unified `synthesis_filtered_*` telemetry in offline `exit-audit`.
+  - Make `applicability-corrections.jsonl` fail-closed across all exits and lifecycle passes (retirement, `settle_v2`, overview): align reader and writer on a 1 MiB max line length (`settle.MaxApplicabilityLogLineBytes`), reject partial prefixes on unreadable/malformed/truncated/oversized logs by skipping persistent KB person-page writeback proposals under `claims_read=on` (`people_writeback_skipped_log_unreadable`) while falling back read-only exits and lifecycle passes to `off` and withholding wire triples, surface count/stopped/reason status in `enkeep_rerun_status`, and fail the `log_unreadable` hard check in `exit-audit`.
   - Track normalized `claims_read` mode and correction-log version in memory cache keys (`extrasCacheKey`, person portraits cache, self-card freeze cache, `memsrc` pool/standing caches, wire pool keys) and in the durable daily self-card freeze ledger under `on` (keeping freeze keys under `off` and `shadow` and `overview` shadow snapshots under `off` byte-identical to prior releases). Wire per-group retirement (`curate/thresholds.go`), slot settlement (`curate/settle_v2.go`, self-card slot inputs), and overview promotion (`internal/overview`) through once-per-pass indexed lookups; deduplicate birth-channel checking onto `entry.ClaimBirthChannel` / `entry.ClaimBornRowsOnly`; add `settle.CheckHubSystemMapping` / `FoldForWireForHub`; and document `FoldForWire` `user_exclusions_over_32` omissions, `shadow` overhead, synthesis traceability, and `claims_read` + `wire_applicability` rollout guidance. Prompt versions, ruleset versions, and the root marketplace catalog are unchanged.
 
 ## 0.7.19
@@ -54,7 +80,7 @@
   - Add the `wire_applicability` boolean setting (`persona-extension.json`, default `false`, overridable via `ENKEEP_WIRE_APPLICABILITY=1|0`, hot-reloaded on `UpdateConfig` with pool cache-key isolation and atomic capability/audit snapshots read consistently per request). When off, when the hub does not advertise `memory_applicability` in `HubInfo.Capabilities`, or when `exitline.ReadingFromEntriesResolved` does not supply per-entry corrections (`PerEntryCorrections=false`), `memory.entries` omits `where`/`who`/`when` and remains byte-for-byte identical to previous releases.
   - Fold backing-entry applicability through `exitline.ReadingFromEntriesResolved` (`exitline.ClaimsSource` / `exitline.ResolvedReading`) and `settle.FoldForWire` (enabling `where.reincluded` only when the hub also advertises `memory_applicability_reincluded`, keeping pure synthetic summaries without backing entries unchanged), and convert exclusive valid-time end dates to inclusive hub end dates (`-1 day`) at the wire boundary.
   - Enforce a single conservative wire-boundary disposal path (`resolveWireWhereIssue`): omit entries whole (recording counts, reason codes, and entry IDs only — never entry text) on `FoldForWire` `NoSend` (recording `NoSendReason` verbatim, including `no_groups`, `excluded_everywhere`, and `user_exclusions_over_32`), any fold self-check violation, `exclusion_not_expressible` when `where.reincluded` is unavailable, user-grade `actor_exclusion_not_expressible`, end-date underflow or invalid end date, or any `where` validation/mapping failure while active exclusions are present; degrade only failing dimensions without active or dropped exclusions to explicit `{"mode":"unstated"}`.
-  - Compute snapshot-scoped deduplicated `WireApplicabilityAudit` once per pool snapshot on both standard and Wave-2 (`pageWithW2`) paths (gating per-dimension portrait backing slice allocation behind the switch), store per-pool audits with monotonic snapshot sequence numbers for Hub-serving pools in `enkeep_rerun_status` (preserving warm `poolBase` cache reuse under `selfcard_atlas`), and run the same wire-boundary function unconditionally in `enkeep-memory exit-audit` via one shared evaluation helper (`exitaudit.ResolveWireEvaluation`): `exit-audit` exits 0 only when wire evaluation actually ran and passed (both `-wire-hub-caps none` with `status="skipped"` and evaluation errors with `status="error"` fail `wire_not_evaluated` and exit non-zero, while `wire_fold_violation` fails solely on non-zero fold self-check violations rather than `NoSendReason` omissions; `exit-gate` checks the Wave-2 surface only).
+  - Compute snapshot-scoped deduplicated `WireApplicabilityAudit` once per pool snapshot on both standard and self-card/atlas (`pageWithW2`) paths (gating per-dimension portrait backing slice allocation behind the switch), store per-pool audits with monotonic snapshot sequence numbers for Hub-serving pools in `enkeep_rerun_status` (preserving warm `poolBase` cache reuse under `selfcard_atlas`), and run the same wire-boundary function unconditionally in `enkeep-memory exit-audit` via one shared evaluation helper (`exitaudit.ResolveWireEvaluation`): `exit-audit` exits 0 only when wire evaluation actually ran and passed (both `-wire-hub-caps none` with `status="skipped"` and evaluation errors with `status="error"` fail `wire_not_evaluated` and exit non-zero, while `wire_fold_violation` fails solely on non-zero fold self-check violations rather than `NoSendReason` omissions; `exit-gate` checks the self-card/atlas surface only).
 
 ## 0.7.16
 
@@ -104,7 +130,7 @@
 ## 0.7.10
 
 - **Add `applicability_merge` switch (`off` | `shadow`, default `off`), read-only shadow telemetry, and applicability-preserving scaffolding.**
-  - **Online scope & unreachable `on`**: After upgrading, default `off` behavior stays byte-identical to `0.7.9`; `shadow` executes legacy effective behavior byte-identically (zero `Entries`/`Flags`/`Events` drift) while writing bounded, sanitized per-run shadow snapshots across `curate`, `ledger`, `overview`, and `portrait`. `on` is intentionally unreachable from configuration and `ENKEEP_APPLICABILITY_MERGE`: both coerce `"on"` to `"shadow"` with warning counters and source-labeled logs across all four packages (`app.go` folds configured `"on"` at init and `UpdateConfig`, keeping `shadow -> on` a cache-preserving no-op; each package folds `ENKEEP_APPLICABILITY_MERGE=on`).
+  - **Online scope & unreachable `on`**: After upgrading, default `off` behavior stays byte-identical to `0.7.9`; `shadow` executes legacy effective behavior byte-identically (zero `Entries`/`Flags`/`Events` drift) while writing bounded, ID-, scope-, label- and count-only per-run shadow snapshots (no entry text) across `curate`, `ledger`, `overview`, and `portrait`. `on` is intentionally unreachable from configuration and `ENKEEP_APPLICABILITY_MERGE`: both coerce `"on"` to `"shadow"` with warning counters and source-labeled logs across all four packages (`app.go` folds configured `"on"` at init and `UpdateConfig`, keeping `shadow -> on` a cache-preserving no-op; each package folds `ENKEEP_APPLICABILITY_MERGE=on`).
   - **No split siblings or `applies:*` flags**: Writes and reads zero `applies:*` flags and creates no `-ap<N>` sibling entries (`SameTextGroupID` acts as an identity path). Live `EntryHasExplicitGlobal` computes explicit-global ground strictly from the three birth channels (`SelfReport`, `FromOnboarding`, and current-system confirmed non-defaulted `Seed`) with conservative evidence-channel verification (any cross-channel behavior evidence disqualifies birth-channel global to prevent forged-global widening on merge).
   - **Panic-safe, bounded shadow telemetry**: `curate` shadow input cloning, merge evaluation, signature tracking, and recording run inside panic-recovery boundaries reporting `shadow_decision_panic` in `run.Counts` and every `run_summary` line (evicted un-flushed collectors flush their `run_summary` and increment `ShadowEvictedPanicCount`). Per-flush signature tables are capped (2,048 groups × 16 signatures) and released on flush with histograms computed once at flush end. Only differing decisions write `merge_diff` detail lines, capped at **64 lines per `run_id`** across all mid-run flushes (tracked by a bounded 8-run budget table); each flush emits one `run_summary` line tagged with its 1-based `flush_seq` within `run_id` (when reading multi-flush runs, sum additive count fields such as `shadow_decisions_total`, `shadow_decisions_diff`, `shadow_detail_lines_written`, `shadow_detail_lines_dropped`, `shadow_decision_panic`, cell/reason/reach maps, and settle totals across flushes, noting that `same_text_group_sig_upper_bound` and its histogram are scoped to each individual flush). Each package appends to its own `0o600` sidecar (`applicability-merge-shadow-curate.jsonl`, `applicability-merge-shadow-ledger.jsonl`, `applicability-merge-shadow-overview.jsonl`, `applicability-merge-shadow-portrait.jsonl`).
   - **Scaffolding for follow-up packages**: Includes the pure 11-row `DecideApplicabilityMerge` decision engine, `accumulateScopesScoped`/`MergeLeverageScoped`, valid-time-only `settleScoped` with cold-tier streaming support, non-mutating periodic sidecars (`periodic-evidence.jsonl`, `periodic-suggestions.jsonl`, scrubbed by `ForgetSources`), condition-preserving ledger compacts (`map_scoped.md`), tightened overview universal gate (`contracts_scoped.md`, `gateScoped`, light refresh non-promotion), and portrait guardrail `OriginSpace` retention (with `on -> off` rollback rebuild).
@@ -130,7 +156,7 @@
   - **Unified `Workers == 1` and `Workers > 1` request keys**: sharing the pre-digest snapshot
     eliminates prefetch cache misses when an earlier unit in the same day shifts project weights
     across the 1 KiB lexicon cutoff, and intentionally aligns single-threaded (`Workers == 1`)
-    request keys with concurrent (`Workers > 1`) passes. Production Hub persisted keys (`Done`, raw
+    request keys with concurrent (`Workers > 1`) passes. Hub persisted keys (`Done`, raw
     response archives, recording cursors, `State.Reruns`) do not include the lexicon.
   - **Offline and evaluation cache note**: offline CLI and evaluation harnesses (`model.CLI`,
     `model.Pi`, `model.File` under `-cache` / `-model-dir`) key their on-disk response cache by the
@@ -185,7 +211,7 @@
 - **Avoid loading or rewriting `items-v3.json` when the daily read stage fails.**
   `RunDaily` now acquires the `Done` and `Items` sidecars only after `unitsWithStats` and the
   proportional/retry refusal guards pass, so read-stage failures (including `ErrAway`, transient
-  errors, RR-1 proportional refusal failures, and RR-2 refusal retries) never load `items-v3.json`
+  errors, proportional refusal failures, and refusal retries) never load `items-v3.json`
   into heap or rewrite it unchanged on deferred release.
 - Tests: new synthetic unit and integration tests covering `convsrc`/`kbsrc` error classification
   and `*ext.Error` chain preservation, code-only skip logging, fast-path partial-skip + cursor
@@ -273,23 +299,23 @@
 
 ## 0.7.5
 
-- **History Lane W3 app wiring and independent routing/limits.** The Wave 3 executor
+- **History Lane app wiring and independent routing/limits.** The history executor
   (`RunExecute`, `PurgeHistoryEra`, `ReplayArchiveMonth` from 0.7.4) is now mounted in
-  the production lifecycle. `history_lane` gains `mode` (`off|shadow|pilot|active`,
+  the runtime lifecycle. `history_lane` gains `mode` (`off|shadow|pilot|active`,
   default `shadow`), `model` (a dedicated lane model id that overrides the main
-  Sonnet/Haiku route chain for lane calls only; empty inherits the route), `effort`
+  route chain for lane calls only; empty inherits the route), `effort`
   (`""|low|medium|high`, default `low`) and `max_tokens` (default 16384, accepted
-  4096..32768 with an 8192 contract floor). The lane's concurrency/RPM hard caps are
-  widened from 4/20 to 8/60 while the conservative defaults stay 2/8, enabling the
-  validated staged ramp 2/8 → 3/12 → 4/20 without a code change. The lane mounts its own
+  4096..32768 with an 8192 safety floor). The lane's concurrency/RPM hard caps are
+  widened from 4/20 to 8/60 while the conservative defaults stay 2/8, allowing higher
+  concurrency and RPM settings without a code change. The lane mounts its own
   `model.Limiter` on a dedicated Hub transport and never uses the process-wide shared
   4/20 limiter; the online daily route is untouched. Scheduled rounds honor the
   low-peak windows, the per-night call budget, the daily-run/pause yield signal and the
   engine's 240 MiB memory yield; shadow mode only archives raw answers and writes
   extract-done markers (no state writes, no queue Ack), while pilot/active commit
-  era=history entries through the locked store path under the I-8 isolation. New
+  era=history entries through the locked store path with historical-era isolation. New
   `history-status`, `history-purge` (`-dry-run`) and `history-replay` (`-month`,
-  `-dry-run`, `-as-of`) CLI subcommands emit structured JSON for stage-0 acceptance and
+  `-dry-run`, `-as-of`) CLI subcommands emit structured JSON for observation and
   one-click rollback; purge preserves raw monthly archives and done markers.
 - **Core15 hard-rule floor (generic quota balance).** `SelectCore15` now guarantees
   deterministic seats for active hard rules — `status="hard"` ledger rules including
@@ -304,19 +330,19 @@
 
 ## 0.7.4
 
-- **Wave 2 consumption layer (`#1687`).** Adds the `selfcard_atlas` switch (default off). When enabled, the
-  resident first block is the frozen Wave-2 surface: a self card projected strictly from the WP-1.2 settler's
+- **Self-card and value-free atlas consumption layer (`#1687`).** Adds the `selfcard_atlas` switch (default off). When enabled, the
+  resident first block is the frozen self-card and atlas surface: a self card projected strictly from the deterministic settler's
   core-slot current values (≤12 lines / 1.2 KB, each line carrying a caliber qualifier and a channel/year-month
   source label; disputed and unconfirmed speech candidates excluded; the birth-year anchor rendered as-is), a
   value-free memory atlas (≤4 KB per-year timeline skeleton, entity/alias directory, project counts, ≤10
-  rule-cluster directory rows and two data-fetch guides; invariant I-7 enforced by build-time substring
-  sanitization and the exit gate), and the ≤15-rule core nucleus with cross-carrier duplicate removal. The
+  rule-cluster directory rows and two data-fetch guides; zero slot-value substrings enforced by build-time substring
+  filtering and the exit gate), and the ≤15-rule core nucleus with cross-carrier duplicate removal. The
   resident snapshot freezes once per day and breaks immediately on C0/C1 core corrections, with a mutex-protected
   process cache so concurrent pages compile once. The new `enkeep-memory exit-gate` CLI runs four deterministic
   hard checks (resident bytes ≤8192, resident rules ≤15, atlas slot-value leaks 0, self-card labels complete)
   with structured JSON and a non-zero exit. With the switch off, behavior is unchanged.
-- **Wave 3 History Lane executor (`#1688`).** Lands the H3 history executor, the event-priority word scan and
-  I-8 isolation on top of the H0–H2 queue/fingerprint/dedup foundation; the history lane stays disabled by
+- **History Lane executor (`#1688`).** Lands the history executor, the event-priority word scan and
+  historical-era isolation on top of the queue/fingerprint/dedup foundation; the history lane stays disabled by
   default (`history_lane.enabled=false`).
 
 ## 0.7.3
@@ -324,7 +350,7 @@
 - **Publishes the manifest changes merged after 0.7.2 under a new version.** `0.7.2` was pushed to the package
   registry by the run for `#1684`. `#1685` then changed the manifest's `configuration` and kept `0.7.2`, so the main
   publication refused it again (`new-version archive manifest differs from source`). `0.7.3` carries the same code as
-  the current source. What it adds over `0.7.2` is WP-1.4 (`#1685`): the `settle_v2` switch wiring, the corrections
+  the current source. What it adds over `0.7.2` is `#1685`: the `settle_v2` switch wiring, the corrections
   log and the shadow comparison.
 
 ## 0.7.2
@@ -333,27 +359,27 @@
   before `#1670` changed the manifest, and a pushed version cannot be replaced, so the main publication refused the
   changed `0.7.1` (`new-version archive manifest differs from source`). `0.7.2` carries the same code as the current
   source:
-  - **History Lane H0 + H1 (`#1670`).** The `history_lane` settings block (off by default, `shadow` on), its
+  - **History Lane configuration and storage primitives (`#1670`).** The `history_lane` settings block (off by default, `shadow` on), its
     validation and docs; a byte-offset index over `done-index.jsonl` so daily runs read Done records on demand
     instead of loading them all; streaming append upserts for Done records; and the `history/` sidecar primitives.
-  - **History Lane H2 (`#1672`).** Event-driven dirty set from `kb.changed`, KB discovery and reconciliation
+  - **History Lane discovery and dedup queue (`#1672`).** Event-driven dirty set from `kb.changed`, KB discovery and reconciliation
     planning, day fingerprints with `prev`-chain location and first-boot bootstrap, and a durable de-duplication
     queue. With `history_lane.enabled` off (the default), nothing changes.
 
 ## 0.7.1
 
-- **Hot/cold storage slimming (Scheme B″-min) and streaming cold-tier Daily consolidation (`PR-X1`, `PR-X1b`).**
+- **Hot/cold storage slimming and streaming cold-tier Daily consolidation.**
   Added read-only `MemberSummary` projections on hot parent entries to cut `Members`/`Counters` transitive hot
   closures, unified `people` hot boundaries with on-demand cold person lookup via the v2 `person_index` segment,
   replaced duplicated 4K/16K page pools with a shared compact pool (`compactItem` + per-room standing overlay),
   persisted `min_reader_version` for explicit downgrade safety (`tier-cold -rehydrate` clears it cleanly), and
   switched Daily consolidation and re-tiering to stream cold segments in bounded batches instead of loading the full
   cold tier into memory.
-- **Overview standing migration Policy propagation (`PR-X6` P1, `#1650`).** Propagated the active standing `Policy`
+- **Overview standing migration Policy propagation (`#1650`).** Propagated the active standing `Policy`
   into both `RunShadowStanding` and `syncOverviewSingleSource` migration calls (reading ledger policy outside the
   handler lock to preserve lock ordering), eliminating false `scheme_a_swallowed_new` diffs in shadow dual
   compilation.
-- **`memory.entries` and `RunFast` hot-path optimization (`PR-X6` P2).**
+- **`memory.entries` and `RunFast` hot-path optimization.**
   - `QuoteSidecar`: reused a single read-only file handle via `ReadAt`, throttled `os.Stat` checks to 1s on indexed
     hits, and added a bounded 4,096-entry (`< 1.5 MiB`) LRU cache.
   - `RunFast`: persisted cursor-only runs (`0` new observations) to an atomic `0600` `fast-seen.json` sidecar instead
@@ -362,32 +388,32 @@
   - Hub paging: added an O(1) fast-path cache key for `pagePoolView`, singleflight deduplication for cold pool /
     extras / person portraits builds, `ctx.Err()` cancellation checks inside paging loops, and snapshot-scoped
     backfill tag caching for untagged entries.
-- **Cleanup and offline evaluation hygiene (`PR-X0`, `PR-X2`, `PR-X3`/`X3b`, `PR-X4`, `PR-X5`).** Removed unshipped
-  dead paths (`E1-min`, `H5-min`, and literal DNF code) and added offline Hub/counterfactual evaluation mirrors with
+- **Cleanup and offline evaluation hygiene.** Removed unshipped
+  dead paths and added offline Hub/counterfactual evaluation mirrors with
   zero change to default runtime settings (`standing_auto_promote`, `resident_bytes`, `overview_standing=shadow`).
 
 ## 0.7.0
 
-- **Hot/cold storage tiering (Scheme B′) and memory reduction (`V7-5`).** Large states (`>= 20,000` entries or with
+- **Hot/cold storage tiering and memory reduction.** Large states (`>= 20,000` entries or with
   an existing cold generation) tier retired, dormant, and older/low-signal candidate entries with their evidence and
   digest bodies into SHA-256-verified append-only segments under `cold/` (`cold/manifest.json`), while keeping hot
   state, exit sidecars, and transitive references in `state.json` (which remains readable by `0.6.2`). Added
   streaming `state.json` decode with string interning, admission-first hub page pool construction, weekly compaction,
   offline peak memory fixes, and the `tier-cold` CLI (`-dry`, `-compact`, `-verify`, `-rehydrate`; disable with
   `ENKEEP_COLD_TIER=off`).
-- **Overview single-source foundation and 7-day shadow dual compilation (`V7-3`).** Added `migrate-v07` (`-dry` /
+- **Overview single-source foundation and 7-day shadow dual compilation.** Added `migrate-v07` (`-dry` /
   `-apply`), append-only `entity-versions.jsonl` (`ValidFrom` slicing), Depth-1 class-binding governance (never
   binding abstract nodes, committed-rule class quota), unified `CollectRuleProvenanceV07` day/week/scene accounting,
   and `overview_standing` defaulting to `shadow` (writing daily anonymous diffs to `shadow-standing/<day>.json`
   for 7-day review before cut-over to `single`).
-- **Lock-free LiveDelta concurrency closure and Band 0 secondary gate (`V7-4`).** `RunFast` appends extracted
+- **Lock-free LiveDelta concurrency closure and Band 0 secondary gate.** `RunFast` appends extracted
   observations, Band 0 hot-slot tags, and cursors to `live-delta.jsonl` without blocking on `runMu` or primary store
   locks, opportunistically draining when idle; added the Band 0 secondary admission gate.
-- **Correctness fixes (`V7-1`).** Improved quote hydration, secret rejection tombstones, and cache clearing across
+- **Correctness fixes.** Improved quote hydration, secret rejection tombstones, and cache clearing across
   updates and rollbacks.
-- **Offline evaluation and default-off recall foundations (`V7-0`, `PR-2a`).** Added `hardeval delivery-replay`,
+- **Offline evaluation and default-off recall foundations.** Added `hardeval delivery-replay`,
   `f1-audit`, CAR/oracle metrics, and `memprof` heap attribution; merged default-off `recall_e1_min` (`false`),
-  frozen `resident_hard_first` (`false`), and offline H5-min parity fixtures with Tier C unchanged and zero live
+  frozen `resident_hard_first` (`false`), and offline recall parity fixtures with Tier C unchanged and zero live
   recall behavior change by default.
 
 ## 0.6.2
@@ -403,7 +429,7 @@
   before each incident day; four leaks are closed: a rule first seen after the day no longer enters through an
   older supporting L0 entry (and its `first_seen` is never rewritten), undated scene types and the promotion basis
   are recounted from the sliced state, an evidence_auto promotion confirmed after the day is proposed on that day,
-  and a violation after the day no longer counts through a bare L0 ID older than the day. Production code paths are
+  and a violation after the day no longer counts through a bare L0 ID older than the day. Runtime code paths are
   unchanged by this part.
 
 ## 0.6.1
@@ -425,13 +451,13 @@
   active status. The online accounting path, the promotion engine (and so `migrate-v06` and the shadow manifest),
   the ledger page and the offline evaluator's day slices share the one criterion, and violations after the
   evaluation day never count toward its recency.
-- Includes the 0.6.0 PR-5 to PR-7 fixes (people delivery reads every page, collab recall over the hub's complete
+- Includes the 0.6.0 follow-up fixes (people delivery reads every page, collab recall over the hub's complete
   read, `-promote-mode` for offline exports, Band 0 ledger rules on memory.entries).
 
 ## 0.6.0
 
-- **Unified v0.6 memory architecture (PR-0 to PR-4).** Forward-compatible types and offline memory tiers,
-  the 11-07 tiered promotion engine with unified idempotent backfill, portrait lineage dedup with shared
+- **Unified v0.6 memory architecture.** Forward-compatible types and offline memory tiers,
+  the tiered promotion engine with unified idempotent backfill, portrait lineage dedup with shared
   rejection tombstones and read-only derived aliases, the elastic standing allocator with the managed-rulebook
   dedup gate, and ExitTrace lineage penetration.
 - **`standing_auto_promote` shadow switch (default `shadow`).** In shadow mode automatic standing promotion,
@@ -453,7 +479,7 @@
   so the hub runs a rulebook writer's call without a phone card. Hubs read manifests strictly, so the minimum hub
   build moves to one that knows `write_policies`.
 - **One `[硬]` tier per pass.** Automatic `[硬]` escalation applies only to rules that were already active when the
-  promotion pass began; a rule Scheme A promotes to standing in the same pass is listed in the shadow manifest as
+  promotion pass began; a rule automatically promoted to standing in the same pass is listed in the shadow manifest as
   blocked (`promoted_to_standing_this_pass`) and may escalate on a later pass. Shadow and active modes now list the
   same `[硬]` escalations.
 - **`hardeval people-delivery` follows the hub's recall path.** The people delivery check reads every
@@ -466,7 +492,7 @@
 - **Offline exports follow the configured promotion policy.** `hardeval collab-run`, `hardeval people-delivery` and
   `review-bundle` take `-promote-mode shadow|active` (default `ENKEEP_STANDING_AUTO_PROMOTE`, else `shadow`) and
   project the ledger with the day's state the way the resident exit does, instead of always using shadow without
-  state, which hid Scheme A standing and Band 0 `[热]` rules in active mode. Time-sliced evaluations drop hydrated
+  state, which hid automatically promoted standing and Band 0 `[热]` rules in active mode. Time-sliced evaluations drop hydrated
   and observed weeks at or after the cutoff. Portrait builds also pass the state to the ledger projection.
 - **Band 0 `[热]` ledger rules reach `memory.entries`.** A proposed rule the resident compiler admits to the hot
   slot (active mode only) is now marked standing on the page the hub reads; before, only active and hard ledger
@@ -555,7 +581,7 @@
 
 - **The hub reads the memory again.** `memory.entries` answers the hub only what it uses: the standing set and the
   active entries (candidate and dormant ones are dropped by the hub anyway), at most 25,000, cut in the page order past
-  that. With 50,192 entries the pool needed 251 pages of 200; the hub reads at most 250 and threw the whole read away,
+  that. Pools above the hub's 250-page limit (200 entries per page) caused the hub to discard the whole read,
   so no entry of this extension reached a conversation's standing memory or a recall. The standing set, its order and
   every answered entry are unchanged; `enkeep_rerun_status` reports how many entries were left out and why.
 
@@ -606,9 +632,9 @@
   - Adopted a three-section + hot-slot 4 KB standing layout with clean blank-user cold-start fallback, and enforced
     `state.json` as the single source of truth for profile sensitive sections—excluding `ops_runbook` entries and
     tightening cross-word regexes with gender-neutral wording.
-- **Production migration CLI and review-bundle exporter.**
+- **In-place migration CLI and review-bundle exporter.**
   - Added `migrate-v04` for reversible in-place migration (Phase 0 atomic SHA-256 backup & byte-exact `-rollback`,
-    Phase 1 deterministic clean, Phase 2 rate-limited Haiku resolution/audit/routing, Phase 3 L1 & profile rebuild)
+    Phase 1 deterministic clean, Phase 2 rate-limited small-tier resolution/audit/routing, Phase 3 L1 & profile rebuild)
     and `review-bundle` for exporting the 6-deliverable review package (PRs #1324, #1325, #1326, #1327, #1332, #1383,
     #1396).
 
@@ -678,8 +704,8 @@
   with over a hundred of them, which ones stood was decided by days of evidence and id: a complaint about slow replies
   stood while a cross-project rule seen on four days did not. Hard rules now score 90 to 99 by their own leverage.
   Times seen add at most 25 instead of 15, so a rule distilled from dozens of observations ranks above one seen seven
-  times. Rules take 60% of the room and the understanding 40% (the reverse before): in the collaboration evaluation
-  the rules side is what avoids mistakes. On the same snapshot at 4096 bytes, incidents avoided rise from 25% to 29%.
+  times. Rules take 60% of the room and the understanding 40% (the reverse before) so rules receive more standing budget
+  to prevent repeated mistakes.
 - **Collaboration evaluation diagnosis.** `hardeval collab-run` records per incident how often an arm was judged a
   wrong action or a needless ask; `hardeval collab-why` lists, for named incidents, the entries closest to what they
   needed, whether each stood or was in the scatter memory, and why not, plus (`-show`, `-diff`) the standing set of
@@ -708,8 +734,7 @@
 - **Collaboration evaluation: recall like a search, not every subject.** The recall arms weigh each name in an
   incident by how few entries it points at (a repository's own name over the platform's), and find a world fact by an
   identifier named only in its text. The first version matched every subject, and common names filled the recall
-  budget with unrelated rules. With it, the entity ablation goes the expected way on the baseline snapshot: without
-  the world and people entries, entity incidents avoided fall from 10% to 0% and wrong actions rise from 44% to 49%.
+  budget with unrelated rules; weighting by specificity keeps world and people entries in recall when relevant.
 
 ## 0.2.1
 
@@ -803,8 +828,8 @@ packs them highest rank first, so the old "thousands standing, newest first" put
 
 ## 0.2.0-beta.51 (pre-release)
 
-- **The profile synthesis is no longer cut off.** Its reply bound goes from 1,600 to 4,000 tokens: with a coherent
-  description per facet the live replies ran to 2,500–3,200 and were cut at the bound, so the summary fell back to
+- **The profile synthesis is no longer cut off.** Its reply bound goes from 1,600 to 4,000 tokens so coherent
+  per-facet descriptions fit within the output budget instead of truncating and falling back to
   the patterns strung together.
 
 ## 0.2.0-beta.50 (pre-release)
@@ -976,8 +1001,8 @@ to people and things, and carries none of the version planned as beta.42 before 
 
 ## 0.2.0-beta.41 (pre-release)
 
-- **Consolidation judges the facets at once.** The daily pass's filing step asked the model one batch at a time
-  (about 47 s each), the slowest serial stretch of a rerun day. With the daily pass's workers (4) the facets now have
+- **Consolidation judges the facets at once.** The daily pass's filing step previously asked the model one batch at a time,
+  making it the slowest serial stretch of a rerun day. With the daily pass's workers (4) the facets now have
   their calls out together; each facet's batches stay in order, and building a batch and applying its answer still
   take turns, so what is filed is the same. The process limiter still caps every model call at 4 at once and 20 a
   minute, with the scheduled daily and weekly passes ahead of the reruns.
@@ -997,7 +1022,7 @@ to people and things, and carries none of the version planned as beta.42 before 
   `enkeep_rerun_status` says what the last read found. An owner's "wrong" mark (`assistant.entries.changed`) makes the
   next read leave the entry out. The grant and the event are declared once the SDK's manifest schema (synced from
   persona #13106) lists them; until then the read answers "not granted", which is the same empty read.
-- **Every space is collected; categories decide use by scene** (unified memory design v2 §3.2, §3.3b, §8). The
+- **Every space is collected; categories decide use by scene.** The
   health space's sessions, cards and to-dos are read like any other; nothing is dropped for being sensitive any more
   (K13 decided what was collected; it now decides nothing and is off the page). Entries carry their source space
   (`origin_space`) and categories (`categories`: health, finance, relationships, emotion, legal_id, each with who
@@ -1151,8 +1176,8 @@ to people and things, and carries none of the version planned as beta.42 before 
 - **A chain with a candidate not offered and one not matching the schema** (`model_candidates_failed` with only
   `model_unavailable` and `invalid_output`) asks the purpose's model the old way, whose reply comes back even when it
   does not match, for the step's own checks of each item, as when every candidate did not match. Before, the call
-  failed and the unit went unread. Seen live: Gemini not offered, Haiku adding a `summary_placeholder` key to a
-  summary point. That key is the model's, not the schema's (every summary point is `{text, evidence}` with
+  failed and the unit went unread (for example, when one candidate is not offered and another adds an unexpected extra key to a
+  summary point). That extra key is not part of the schema (every summary point is `{text, evidence}` with
   `additionalProperties: false`); the daily prompt will say so with its next version, and the item checks already
   keep a point's text and evidence and drop the rest.
 - **`enkeep_rerun` takes `force: true`**: the days are read again even if they already carry the current prompt's
@@ -1242,8 +1267,8 @@ to people and things, and carries none of the version planned as beta.42 before 
 ## 0.2.0-beta.25 (pre-release)
 
 - **A unit an upstream turns down is split, not lost.** An OpenAI-style upstream answers some requests with HTTP 400
-  "the request was rejected as invalid" for what they contain (seen with a GPT model on a group chat: the whole unit
-  was lost for the day). That reply, and the hub's `model_refused` code, now count as a refusal: the unit is read
+  "the request was rejected as invalid" for what they contain (previously losing the whole unit
+  for the day). That reply, and the hub's `model_refused` code, now count as a refusal: the unit is read
   again in smaller parts, and a part refused at the smallest size is recorded as skipped, as for any refusal.
 
 ## 0.2.0-beta.24 (pre-release)
@@ -1258,14 +1283,13 @@ to people and things, and carries none of the version planned as beta.42 before 
 
 ## 0.2.0-beta.22 (pre-release)
 
-Ready for a GPT model on the knowledge-base purpose (tried with gpt-6-luna).
+Improved compatibility with GPT-style models on the knowledge-base purpose.
 
 - **An observation without its sentence is not lost.** A model that fills a judgement's or a way's fields
   (situation, choice, rejected, why; a machine's pitfall and fix) and leaves `text` out gets the sentence made of
   those fields, nothing added. `text` is no longer required by the daily schema, so the hub does not refuse the
   whole answer for it; an observation whose fields do not say enough is still a schema rejection. The prompt
-  (`daily/15`) says every observation has `text`, also when the fields are filled. On two replayed days gpt-6-luna
-  left `text` out of 35 of 172 answers.
+  (`daily/15`) says every observation has `text`, also when the fields are filled.
 - **A reply that does not match the schema is read, not dropped.** When the hub returns `invalid_output` after its
   second try, the reply it carries is taken and each item is checked on its own, as for any answer; before, the
   whole unit was lost for the day.

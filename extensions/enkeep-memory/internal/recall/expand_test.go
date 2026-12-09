@@ -26,18 +26,18 @@ func TestSearchOneHopEntityExpansion(t *testing.T) {
 			},
 			"t-dep": {
 				ID: "t-dep", Facet: entry.Tools, Status: entry.Stable, Count: 2, Last: "2026-11-19",
-				Text:   "极光鉴权库发版后要同步更新依赖锁文件",
-				Object: "极光鉴权库",
-				Impact: entry.Impact{Moment: "use_object", Action: "更新锁文件", Object: "极光鉴权库"},
+				Text:   "合成鉴权库发版后要同步更新依赖锁文件",
+				Object: "合成鉴权库",
+				Impact: entry.Impact{Moment: "use_object", Action: "更新锁文件", Object: "合成鉴权库"},
 				Evidence: []entry.Evidence{
-					{Source: "S1", Day: "2026-11-19", Who: entry.WhoSelf, Quote: "极光鉴权库发版记得更锁文件"},
+					{Source: "S1", Day: "2026-11-19", Who: entry.WhoSelf, Quote: "合成鉴权库发版记得更锁文件"},
 				},
 			},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-proj-1": {ID: "n-proj-1", Type: "project", Name: "示例服务", Status: "active"},
-				"n-proj-2": {ID: "n-proj-2", Type: "repo", Name: "极光鉴权库", Status: "active"},
+				"n-proj-2": {ID: "n-proj-2", Type: "repo", Name: "合成鉴权库", Status: "active"},
 				"n-pers-1": {ID: "n-pers-1", Type: "person", Name: "甲乙丙负责人", Status: "active"},
 				"n-top-1":  {ID: "n-top-1", Type: "topic", Name: "泛泛话题", Status: "active"},
 			},
@@ -67,12 +67,12 @@ func TestSearchOneHopEntityExpansion(t *testing.T) {
 		t.Fatalf("Deduplicated quotes = %+v, want 2", ec.Quotes)
 	}
 
-	// 1-hop neighbor entry (t-dep on 极光鉴权库) should appear in res.Hits with Hop=1.
+	// 1-hop neighbor entry (t-dep on 合成鉴权库) should appear in res.Hits with Hop=1.
 	var foundHop bool
 	for _, h := range res.Hits {
 		if h.ID == "t-dep" {
 			foundHop = true
-			if h.Hop != 1 || !strings.Contains(h.Via, "极光鉴权库") {
+			if h.Hop != 1 || !strings.Contains(h.Via, "合成鉴权库") {
 				t.Errorf("1-hop hit metadata wrong: %+v", h)
 			}
 			if !strings.Contains(Format(h), "1跳") {

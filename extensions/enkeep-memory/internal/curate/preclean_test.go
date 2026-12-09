@@ -492,7 +492,7 @@ func TestObserveV05SensitivityOverridesAndGuardrailExempt(t *testing.T) {
 	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户业余喜欢修理旧自行车"); !ok || len(cats) != 0 {
 		t.Errorf("non-medical hobby modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
 	}
-	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户近期失眠且体检占位健康事项异常"); !ok || len(cats) != 1 || cats[0] != entry.CatHealth {
+	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户近期体检提示占位健康事项甲异常"); !ok || len(cats) != 1 || cats[0] != entry.CatHealth {
 		t.Errorf("genuine health payload should stay health, got %v (ok=%v)", cats, ok)
 	}
 

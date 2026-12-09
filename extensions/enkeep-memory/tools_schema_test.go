@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// Gemini (Agy) refuses every request of a session whose tools have an empty string or nothing in an enum
-// ("enum[0]: cannot be empty", 2026-11-23, enkeep_seed_import's expiring), so no tool here declares one: a value the
+// Strict tool-schema providers refuse requests whose tools have an empty string or nothing in an enum
+// ("enum[0]: cannot be empty"), so no tool here declares one: a value the
 // caller may leave out is left out of the enum, and "" from older callers still imports as "no expiry".
 func TestToolSchemasHaveNoEmptyEnum(t *testing.T) {
 	var walk func(name, path string, v any)
