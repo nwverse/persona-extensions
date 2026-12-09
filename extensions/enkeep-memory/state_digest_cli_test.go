@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -71,17 +72,17 @@ func TestStateDigestReflectionGuards(t *testing.T) {
 	}
 
 	// 1. entry.Correction (minus Entry/Issue) <-> corrCorePayload, sorted by JSON key.
-	corrReal, _ := jsonFieldTags(reflect.TypeOf(entry.Correction{}))
+	corrActual, _ := jsonFieldTags(reflect.TypeOf(entry.Correction{}))
 	corrCore, corrOrder := jsonFieldTags(reflect.TypeOf(corrCorePayload{}))
-	delete(corrReal, "entry")
-	delete(corrReal, "issue")
-	if len(corrCore) != len(corrReal) {
-		t.Fatalf("corrCorePayload field count = %d, want %d", len(corrCore), len(corrReal))
+	delete(corrActual, "entry")
+	delete(corrActual, "issue")
+	if len(corrCore) != len(corrActual) {
+		t.Fatalf("corrCorePayload field count = %d, want %d", len(corrCore), len(corrActual))
 	}
 	if !slices.IsSorted(corrOrder) {
 		t.Fatalf("corrCorePayload JSON keys not sorted: %v", corrOrder)
 	}
-	for k, rf := range corrReal {
+	for k, rf := range corrActual {
 		cf, ok := corrCore[k]
 		if !ok {
 			t.Errorf("corrCorePayload missing JSON field %q from entry.Correction", k)
@@ -100,15 +101,15 @@ func TestStateDigestReflectionGuards(t *testing.T) {
 	}
 
 	// 2. entry.Verdict <-> verdictCorePayload, sorted by JSON key.
-	verReal, _ := jsonFieldTags(reflect.TypeOf(entry.Verdict{}))
+	verActual, _ := jsonFieldTags(reflect.TypeOf(entry.Verdict{}))
 	verCore, verOrder := jsonFieldTags(reflect.TypeOf(verdictCorePayload{}))
-	if len(verCore) != len(verReal) {
-		t.Fatalf("verdictCorePayload field count = %d, want %d", len(verCore), len(verReal))
+	if len(verCore) != len(verActual) {
+		t.Fatalf("verdictCorePayload field count = %d, want %d", len(verCore), len(verActual))
 	}
 	if !slices.IsSorted(verOrder) {
 		t.Fatalf("verdictCorePayload JSON keys not sorted: %v", verOrder)
 	}
-	for k, rf := range verReal {
+	for k, rf := range verActual {
 		cf, ok := verCore[k]
 		if !ok {
 			t.Errorf("verdictCorePayload missing JSON field %q from entry.Verdict", k)
@@ -120,16 +121,16 @@ func TestStateDigestReflectionGuards(t *testing.T) {
 	}
 
 	// 3. Whitelist stubs against entry.Entry, store.Run, store.Refusal.
-	checkWhitelist := func(stubName string, stubType, realType reflect.Type, overrides map[string]reflect.Type) {
+	checkWhitelist := func(stubName string, stubType, actualType reflect.Type, overrides map[string]reflect.Type) {
 		stubFields, _ := jsonFieldTags(stubType)
-		realFields, _ := jsonFieldTags(realType)
+		actualFields, _ := jsonFieldTags(actualType)
 		if len(stubFields) == 0 {
 			t.Fatalf("%s has 0 fields", stubName)
 		}
 		for k, sf := range stubFields {
-			rf, ok := realFields[k]
+			rf, ok := actualFields[k]
 			if !ok {
-				t.Errorf("%s JSON field %q missing on %v", stubName, k, realType)
+				t.Errorf("%s JSON field %q missing on %v", stubName, k, actualType)
 				continue
 			}
 			wantType := rf.Type
@@ -146,6 +147,26 @@ func TestStateDigestReflectionGuards(t *testing.T) {
 		"refusals": reflect.TypeOf([]stateDigestRefusalStub{}),
 	})
 	checkWhitelist("stateDigestRefusalStub", reflect.TypeOf(stateDigestRefusalStub{}), reflect.TypeOf(store.Refusal{}), nil)
+
+	// 4. signals.DayStats is embedded directly and must contain integer fields only.
+	dayStatsType := reflect.TypeOf(signals.DayStats{})
+	exportedDayStats := 0
+	for i := 0; i < dayStatsType.NumField(); i++ {
+		f := dayStatsType.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		exportedDayStats++
+		switch f.Type.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		default:
+			t.Errorf("signals.DayStats.%s has non-integer type %v; must not pass strings unfiltered", f.Name, f.Type)
+		}
+	}
+	if exportedDayStats == 0 {
+		t.Fatal("signals.DayStats has 0 exported fields")
+	}
 }
 
 func TestStateDigestCorrectionHashCanonicalAndExternal(t *testing.T) {
@@ -237,7 +258,7 @@ func TestStateDigestCorrectionHashCanonicalAndExternal(t *testing.T) {
 	}
 }
 
-func TestStateDigestZeroTextAndSanitization(t *testing.T) {
+func TestStateDigestZeroTextAndTokenHashing(t *testing.T) {
 	stateDir, _, outDir := makeTestDirs(t)
 	sentinels := []string{
 		"CANARY_ENTRY_ORCHARD_TEXT_01",
@@ -253,7 +274,7 @@ func TestStateDigestZeroTextAndSanitization(t *testing.T) {
 		"CANARY_REFUSAL_UNIT_MELON_11",
 		"CANARY_SIG_REASON_BERRY_12",
 		"CANARY_SIG_SESSION_KIWI_13",
-		"Library Secret Facet 14",
+		"Library Catalog Facet 14",
 		"Library Dynamic Count 15",
 	}
 
@@ -263,8 +284,8 @@ func TestStateDigestZeroTextAndSanitization(t *testing.T) {
 		"reruns":       []string{"2026-12-05@daily/20"},
 		"force_reruns": []string{},
 		"entries": map[string]any{
-			"e-orchard-1": map[string]any{
-				"id":             "e-orchard-1",
+			"w-10000001": map[string]any{
+				"id":             "w-10000001",
 				"facet":          "workflow",
 				"grain":          "action",
 				"text":           sentinels[0],
@@ -277,7 +298,7 @@ func TestStateDigestZeroTextAndSanitization(t *testing.T) {
 		},
 		"corrections": []map[string]any{
 			{
-				"id":     "c-orchard-1",
+				"id":     "c-10000001",
 				"at":     "2026-12-05T10:00:00Z",
 				"day":    "2026-12-05",
 				"source": "S1",
@@ -289,7 +310,7 @@ func TestStateDigestZeroTextAndSanitization(t *testing.T) {
 		},
 		"rejections": []map[string]any{
 			{
-				"key":   "k-orchard-1",
+				"key":   "a1b2c3d4e5f607182930",
 				"class": "obs:" + sentinels[13],
 				"code":  "SCHEMA",
 				"claim": sentinels[5],
@@ -298,7 +319,7 @@ func TestStateDigestZeroTextAndSanitization(t *testing.T) {
 		},
 		"runs": []map[string]any{
 			{
-				"id":       "run-2026-12-05-a",
+				"id":       "daily-2026-12-05-1796543210",
 				"kind":     "daily",
 				"period":   "2026-12-05",
 				"started":  "2026-12-06T11:30:00Z",
@@ -328,8 +349,8 @@ func TestStateDigestZeroTextAndSanitization(t *testing.T) {
 	}
 	sig := map[string]any{
 		"refused": map[string]any{
-			"r-orchard001": map[string]any{
-				"id":          "r-orchard001",
+			"r-10000001": map[string]any{
+				"id":          "r-10000001",
 				"day":         "2026-12-05",
 				"session":     sentinels[12],
 				"seq":         7,
@@ -371,15 +392,20 @@ func TestStateDigestZeroTextAndSanitization(t *testing.T) {
 		}
 	}
 
+	var rawMap map[string]any
+	if err := json.Unmarshal(rawOut, &rawMap); err != nil {
+		t.Fatalf("unmarshal digest map: %v", err)
+	}
+	hashedVal, ok := rawMap["hashed"].(float64)
+	if !ok || hashedVal < 2 {
+		t.Fatalf("hashed JSON field = %v (present=%v), want >= 2", rawMap["hashed"], ok)
+	}
 	var dg stateDigest
 	if err := json.Unmarshal(rawOut, &dg); err != nil {
 		t.Fatalf("unmarshal digest: %v", err)
 	}
-	if dg.Sanitized < 2 {
-		t.Fatalf("sanitized = %d, want >= 2 (facet class and dynamic count key)", dg.Sanitized)
-	}
 	if len(dg.Rejections) != 1 || !strings.HasPrefix(dg.Rejections[0].Class, "h:") {
-		t.Fatalf("expected sanitized rejection class with h: prefix, got %+v", dg.Rejections)
+		t.Fatalf("expected hashed rejection class with h: prefix, got %+v", dg.Rejections)
 	}
 	foundHashedCount := false
 	for k, v := range dg.Runs[0].Counts {
@@ -388,7 +414,271 @@ func TestStateDigestZeroTextAndSanitization(t *testing.T) {
 		}
 	}
 	if !foundHashedCount {
-		t.Fatalf("expected sanitized dynamic count key with value 2, got %+v", dg.Runs[0].Counts)
+		t.Fatalf("expected hashed dynamic count key with value 2, got %+v", dg.Runs[0].Counts)
+	}
+}
+
+func TestStateDigestUppercaseAndStructuredTokens(t *testing.T) {
+	stateDir, _, outDir := makeTestDirs(t)
+	const capWord = "Orchardwell"
+	const structBad = "Meadowcroft"
+	st := map[string]any{
+		"version":      store.Version,
+		"installed":    "2026-10-01T00:00:00Z",
+		"reruns":       []string{"2026-12-05@daily/20"},
+		"force_reruns": []string{},
+		"entries": map[string]any{
+			"w-1a2b3c4d5e": map[string]any{
+				"id":             "w-1a2b3c4d5e",
+				"origin_version": "daily/21@rules/5+history-h3",
+			},
+			"e-" + structBad: map[string]any{
+				"id":             "e-" + structBad,
+				"origin_version": "daily/20@rules/5",
+			},
+		},
+		"corrections": []map[string]any{
+			{
+				"id":     "c-1a2b3c4d5e",
+				"at":     "2026-12-05T10:00:00Z",
+				"day":    "2026-12-05",
+				"source": "S1",
+				"ref":    "chats/orchard",
+				"quote":  "pruning shears go in the top bin",
+			},
+			{
+				"id":     "c-" + structBad,
+				"at":     "2026-12-05T10:05:00Z",
+				"day":    "2026-12-05",
+				"source": "S1",
+				"ref":    "chats/orchard",
+				"quote":  "mulch bags go by the shed",
+			},
+		},
+		"rejections": []map[string]any{
+			{"key": "a1b2c3d4e5f60718293a", "class": "obs:" + capWord, "code": "SCHEMA", "day": "2026-12-05"},
+			{"key": "b1b2c3d4e5f60718293b", "class": "answer", "code": "FOO_BAR", "day": "2026-12-05"},
+		},
+		"runs": []map[string]any{
+			{
+				"id":       "daily-2026-12-05-1796543210",
+				"kind":     "daily",
+				"period":   "2026-12-05",
+				"started":  "2026-12-06T11:30:00Z",
+				"finished": "2026-12-06T11:45:00Z",
+				"counts": map[string]int{
+					"digested":                     1,
+					"obs_filtered_ctx:" + capWord:  2,
+					"triage_" + capWord:            3,
+				},
+				"refusals": []map[string]any{
+					{
+						"step":    "daily",
+						"day":     "2026-12-05",
+						"from":    1,
+						"to":      2,
+						"lines":   2,
+						"outcome": capWord,
+						"cause":   capWord,
+					},
+				},
+			},
+			{
+				"id":       "run-" + structBad,
+				"kind":     "daily",
+				"period":   "2026-12-05",
+				"started":  structBad + "-start",
+				"finished": structBad + "-end",
+				"refusals": []map[string]any{
+					{"step": "daily", "day": structBad + "-day", "from": 1, "to": 1, "lines": 1, "outcome": "skipped"},
+				},
+			},
+			{
+				"id":       "weekly-2026-W49-1796543220",
+				"kind":     "weekly",
+				"period":   structBad + "-period",
+				"started":  "2026-12-06T12:00:00Z",
+				"finished": "2026-12-06T12:05:00Z",
+			},
+		},
+	}
+	sig := map[string]any{
+		"refused": map[string]any{
+			"r-1a2b3c4d5e": map[string]any{
+				"id":    "r-1a2b3c4d5e",
+				"day":   "2026-12-05",
+				"cause": capWord,
+			},
+		},
+	}
+	routes := map[string]any{
+		"days": map[string]any{
+			"2026-12-09": map[string]any{
+				"rerun": map[string]any{
+					"calls": 1,
+					"models": map[string]any{
+						capWord: map[string]any{"calls": 1, "in": 100, "out": 20},
+					},
+				},
+			},
+		},
+	}
+	mustWriteSyntheticJSON(t, filepath.Join(stateDir, "state.json"), st)
+	mustWriteSyntheticJSON(t, filepath.Join(stateDir, "signals.json"), sig)
+	mustWriteSyntheticJSON(t, filepath.Join(stateDir, "model-routes.json"), routes)
+
+	out := filepath.Join(outDir, "tokens.json")
+	if err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", out}); err != nil {
+		t.Fatalf("state-digest: %v", err)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read out: %v", err)
+	}
+	text := string(raw)
+	for _, banned := range []string{capWord, structBad, "FOO_BAR", "+history-h3"} {
+		if strings.Contains(text, banned) {
+			t.Errorf("output leaked disallowed token %q", banned)
+		}
+	}
+
+	var dg stateDigest
+	if err := json.Unmarshal(raw, &dg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got := dg.Entries["w-1a2b3c4d5e"]; !strings.HasPrefix(got, "h:") {
+		t.Errorf("origin_version with '+' must be hashed, got %q", got)
+	}
+	if _, ok := dg.Entries["e-"+structBad]; ok {
+		t.Errorf("invalid entry ID leaked verbatim into entries map")
+	}
+	var sawSchema, sawHashedCode bool
+	for _, r := range dg.Rejections {
+		if r.Key == "a1b2c3d4e5f60718293a" {
+			if r.Code != "SCHEMA" {
+				t.Errorf("known verify.RejectCodes SCHEMA must be kept verbatim, got %q", r.Code)
+			} else {
+				sawSchema = true
+			}
+			if !strings.HasPrefix(r.Class, "h:") {
+				t.Errorf("obs:%s class must be hashed, got %q", capWord, r.Class)
+			}
+		}
+		if r.Key == "b1b2c3d4e5f60718293b" {
+			if !strings.HasPrefix(r.Code, "h:") {
+				t.Errorf("unknown uppercase code FOO_BAR must be hashed, got %q", r.Code)
+			} else {
+				sawHashedCode = true
+			}
+		}
+	}
+	if !sawSchema || !sawHashedCode {
+		t.Fatalf("missing expected rejection entries: %+v", dg.Rejections)
+	}
+	if len(dg.Signals.Refused) != 1 || !strings.HasPrefix(dg.Signals.Refused[0].Cause, "h:") {
+		t.Errorf("signal refused cause with uppercase must be hashed, got %+v", dg.Signals.Refused)
+	}
+	if dg.ModelRoutes.Rerun == nil || len(dg.ModelRoutes.Rerun.Models) != 1 {
+		t.Fatalf("expected 1 model entry, got %+v", dg.ModelRoutes.Rerun)
+	}
+	for mName := range dg.ModelRoutes.Rerun.Models {
+		if !strings.HasPrefix(mName, "h:") {
+			t.Errorf("uppercase model name must be hashed, got %q", mName)
+		}
+	}
+	var sawValidRun, sawHashedRun, sawHashedPeriod bool
+	for _, run := range dg.Runs {
+		switch {
+		case run.ID == "daily-2026-12-05-1796543210":
+			sawValidRun = true
+			if len(run.Refusals) != 1 || !strings.HasPrefix(run.Refusals[0].Outcome, "h:") || !strings.HasPrefix(run.Refusals[0].Cause, "h:") {
+				t.Errorf("uppercase refusal outcome/cause must be hashed: %+v", run.Refusals)
+			}
+			hashedCounts := 0
+			for k, v := range run.Counts {
+				if strings.HasPrefix(k, "h:") && (v == 2 || v == 3) {
+					hashedCounts++
+				}
+			}
+			if hashedCounts != 2 {
+				t.Errorf("expected 2 hashed uppercase count keys, got %+v", run.Counts)
+			}
+		case strings.HasPrefix(run.ID, "h:"):
+			sawHashedRun = true
+			if !strings.HasPrefix(run.Started, "h:") || !strings.HasPrefix(run.Finished, "h:") {
+				t.Errorf("invalid run timestamps must be hashed: started=%q finished=%q", run.Started, run.Finished)
+			}
+			if len(run.Refusals) != 1 || !strings.HasPrefix(run.Refusals[0].Day, "h:") {
+				t.Errorf("invalid refusal day must be hashed: %+v", run.Refusals)
+			}
+		case run.ID == "weekly-2026-W49-1796543220":
+			if !strings.HasPrefix(run.Period, "h:") {
+				t.Errorf("invalid run period must be hashed, got %q", run.Period)
+			} else {
+				sawHashedPeriod = true
+			}
+		}
+	}
+	if !sawValidRun || !sawHashedRun || !sawHashedPeriod {
+		t.Fatalf("unexpected runs after structural hashing: %+v", dg.Runs)
+	}
+	var sawValidCorr, sawHashedCorr bool
+	for _, c := range dg.Corrections {
+		if c.ID == "c-1a2b3c4d5e" {
+			sawValidCorr = true
+		}
+		if strings.HasPrefix(c.ID, "h:") {
+			sawHashedCorr = true
+		}
+	}
+	if !sawValidCorr || !sawHashedCorr {
+		t.Fatalf("expected 1 valid and 1 hashed correction ID, got %+v", dg.Corrections)
+	}
+}
+
+func TestStateDigestErrorNoFileTokenEcho(t *testing.T) {
+	cases := []struct {
+		name   string
+		file   string
+		raw    string
+		canary string
+	}{
+		{
+			name:   "trailing_string_token",
+			file:   "state.json",
+			raw:    `{"version":4} "CANARY_TRAIL_ORCHARD"`,
+			canary: "CANARY_TRAIL_ORCHARD",
+		},
+		{
+			name:   "unskippable_root_key",
+			file:   "state.json",
+			raw:    `{"version":4,"CANARY_ROOTKEY_ORCHARD":{"broken":`,
+			canary: "CANARY_ROOTKEY_ORCHARD",
+		},
+		{
+			name:   "bad_signals_refused_key",
+			file:   "signals.json",
+			raw:    `{"refused":{"CANARY_REFUSEDKEY_ORCHARD":"not-an-object"}}`,
+			canary: "CANARY_REFUSEDKEY_ORCHARD",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir, _, outDir := makeTestDirs(t)
+			if tc.file != "state.json" {
+				mustWriteSyntheticJSON(t, filepath.Join(stateDir, "state.json"), map[string]any{"version": store.Version})
+			}
+			if err := os.WriteFile(filepath.Join(stateDir, tc.file), []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", filepath.Join(outDir, tc.name+".json")})
+			if err == nil {
+				t.Fatalf("%s: expected error, got nil", tc.name)
+			}
+			if strings.Contains(err.Error(), tc.canary) {
+				t.Fatalf("%s: error echoed file token %q: %v", tc.name, tc.canary, err)
+			}
+		})
 	}
 }
 
@@ -400,31 +690,31 @@ func TestStateDigestAllFieldsNonEmpty(t *testing.T) {
 		"reruns":       []string{"2026-12-05@daily/20"},
 		"force_reruns": []string{"2026-12-05"},
 		"entries": map[string]any{
-			"e-garden-1": map[string]any{
-				"id":             "e-garden-1",
+			"w-20000001": map[string]any{
+				"id":             "w-20000001",
 				"origin_version": "daily/20@rules/5",
 				"text":           "prune roses in spring",
 			},
 		},
 		"corrections": []map[string]any{
 			{
-				"id":     "c-garden-1",
+				"id":     "c-20000001",
 				"at":     "2026-12-05T08:00:00Z",
 				"day":    "2026-12-05",
 				"source": "S1",
 				"ref":    "chats/garden",
 				"quote":  "water ferns at dawn",
-				"entry":  "e-garden-1",
+				"entry":  "w-20000001",
 				"issue":  "fern_schedule",
 			},
 		},
 		"rejections": []map[string]any{
-			{"key": "k-garden-1", "class": "answer", "code": "SCHEMA", "claim": "ignored text", "day": "2026-12-05"},
-			{"key": "k-other-day", "class": "fact", "code": "QUOTE_NOT_FOUND", "claim": "other", "day": "2026-12-04"},
+			{"key": "a1b2c3d4e5f607182931", "class": "answer", "code": "SCHEMA", "claim": "ignored text", "day": "2026-12-05"},
+			{"key": "a1b2c3d4e5f607182932", "class": "fact", "code": "QUOTE_NOT_FOUND", "claim": "other", "day": "2026-12-04"},
 		},
 		"runs": []map[string]any{
 			{
-				"id":       "run-garden-1",
+				"id":       "daily-2026-12-05-1796543211",
 				"kind":     "daily",
 				"period":   "2026-12-05",
 				"started":  "2026-12-06T11:30:00Z",
@@ -439,7 +729,7 @@ func TestStateDigestAllFieldsNonEmpty(t *testing.T) {
 	}
 	sig := map[string]any{
 		"refused": map[string]any{
-			"r-garden-1": map[string]any{"id": "r-garden-1", "day": "2026-12-05", "session": "s1", "seq": 1, "at": "2026-12-05T09:00:00Z", "cause": "unreadable", "recorded_at": "2026-12-06T11:40:00Z"},
+			"r-20000001": map[string]any{"id": "r-20000001", "day": "2026-12-05", "session": "s1", "seq": 1, "at": "2026-12-05T09:00:00Z", "cause": "unreadable", "recorded_at": "2026-12-06T11:40:00Z"},
 		},
 		"days": map[string]any{
 			"2026-12-05": map[string]any{"user_msgs": 20, "screened": 5, "refused_batches": 1, "refused_skipped": 1},
@@ -477,10 +767,10 @@ func TestStateDigestAllFieldsNonEmpty(t *testing.T) {
 	if dg.SchemaVersion != stateDigestSchemaVersion || dg.HashSpec != stateDigestHashSpec || dg.ToolVersion == "" || dg.PromptVersion != schema.DailyPrompt {
 		t.Fatalf("header incomplete: %+v", dg)
 	}
-	if dg.RejectionsHotWindowFrom != "2026-11-25" || !dg.RejectionsComparable {
-		t.Fatalf("hot window = %q comparable=%v, want 2026-11-25/true", dg.RejectionsHotWindowFrom, dg.RejectionsComparable)
+	if dg.RejectionsHotWindowFrom != "2026-11-26" || !dg.RejectionsComparable {
+		t.Fatalf("hot window = %q comparable=%v, want 2026-11-26/true", dg.RejectionsHotWindowFrom, dg.RejectionsComparable)
 	}
-	if dg.EntriesCount != 1 || dg.Entries["e-garden-1"] != "daily/20@rules/5" {
+	if dg.EntriesCount != 1 || dg.Entries["w-20000001"] != "daily/20@rules/5" {
 		t.Fatalf("entries = %d %+v", dg.EntriesCount, dg.Entries)
 	}
 	if !slices.Equal(dg.Reruns, []string{"2026-12-05@daily/20"}) || !slices.Equal(dg.ForceReruns, []string{"2026-12-05"}) {
@@ -489,16 +779,16 @@ func TestStateDigestAllFieldsNonEmpty(t *testing.T) {
 	if dg.CorrectionsCount != 1 || len(dg.Corrections) != 1 || dg.Corrections[0].HCore == "" || dg.Corrections[0].EntryEmpty || dg.Corrections[0].HEntry == "" || dg.Corrections[0].HIssue == "" {
 		t.Fatalf("corrections = %d %+v", dg.CorrectionsCount, dg.Corrections)
 	}
-	if len(dg.Rejections) != 1 || dg.Rejections[0] != (stateDigestRejection{Key: "k-garden-1", Class: "answer", Code: "SCHEMA"}) {
+	if len(dg.Rejections) != 1 || dg.Rejections[0] != (stateDigestRejection{Key: "a1b2c3d4e5f607182931", Class: "answer", Code: "SCHEMA"}) {
 		t.Fatalf("rejections = %+v", dg.Rejections)
 	}
-	if !dg.Signals.Present || len(dg.Signals.Refused) != 1 || dg.Signals.Refused[0] != (stateDigestSignalRefused{Key: "r-garden-1", Cause: "unreadable"}) || dg.Signals.DayStats == nil || dg.Signals.DayStats.UserMsgs != 20 {
+	if !dg.Signals.Present || len(dg.Signals.Refused) != 1 || dg.Signals.Refused[0] != (stateDigestSignalRefused{Key: "r-20000001", Cause: "unreadable"}) || dg.Signals.DayStats == nil || dg.Signals.DayStats.UserMsgs != 20 {
 		t.Fatalf("signals = %+v", dg.Signals)
 	}
 	if !dg.ModelRoutes.Present || dg.ModelRoutes.Rerun == nil || dg.ModelRoutes.Rerun.Calls != 4 || dg.ModelRoutes.Unreadable["daily"] != 2 || dg.ModelRoutes.MissingRaw != 1 {
 		t.Fatalf("model_routes = %+v", dg.ModelRoutes)
 	}
-	if len(dg.Runs) != 1 || dg.Runs[0].ID != "run-garden-1" || dg.Runs[0].Finished != "2026-12-06T11:42:00Z" || dg.Runs[0].Counts["digested"] != 4 || len(dg.Runs[0].Refusals) != 1 || dg.Runs[0].Refusals[0].Cause != "unreadable" {
+	if len(dg.Runs) != 1 || dg.Runs[0].ID != "daily-2026-12-05-1796543211" || dg.Runs[0].Finished != "2026-12-06T11:42:00Z" || dg.Runs[0].Counts["digested"] != 4 || len(dg.Runs[0].Refusals) != 1 || dg.Runs[0].Refusals[0].Cause != "unreadable" {
 		t.Fatalf("runs = %+v", dg.Runs)
 	}
 	if len(dg.Files) != 3 || !dg.Files[0].Present || dg.Files[0].Size <= 0 || dg.Files[0].MtimeUnixNs <= 0 {
@@ -522,7 +812,7 @@ func TestStateDigestBufferedBytesProbeAndElementLimit(t *testing.T) {
 	entries := map[string]any{}
 	const wantEntries = 500
 	for i := 0; i < wantEntries; i++ {
-		id := fmt.Sprintf("e-gh-%04d", i)
+		id := fmt.Sprintf("w-%08x", i+1)
 		entries[id] = map[string]any{
 			"id":             id,
 			"origin_version": "daily/20@rules/5",
@@ -533,7 +823,7 @@ func TestStateDigestBufferedBytesProbeAndElementLimit(t *testing.T) {
 	const wantCorrections = 200
 	for i := 0; i < wantCorrections; i++ {
 		corrections = append(corrections, map[string]any{
-			"id":     fmt.Sprintf("c-gh-%04d", i),
+			"id":     fmt.Sprintf("c-%08x", i+1),
 			"at":     "2026-12-05T10:00:00Z",
 			"day":    "2026-12-05",
 			"source": "S1",
@@ -550,7 +840,7 @@ func TestStateDigestBufferedBytesProbeAndElementLimit(t *testing.T) {
 		"corrections": corrections,
 		"runs": []map[string]any{
 			{
-				"id":       "run-gh-1",
+				"id":       "daily-2026-12-05-1796543212",
 				"kind":     "daily",
 				"period":   "2026-12-05",
 				"started":  "2026-12-06T11:30:00Z",
@@ -570,7 +860,7 @@ func TestStateDigestBufferedBytesProbeAndElementLimit(t *testing.T) {
 		t.Fatalf("test fixture state.json too small (%d bytes), want >= 3 MiB", fi.Size())
 	}
 
-	dg, maxBuffered, err := scanStateDigestFromDir(stateDir, "2026-12-05", "2026-12-09", "2026-12-05")
+	dg, peakElemBytes, err := scanStateDigestFromDir(stateDir, "2026-12-05", "2026-12-09", "2026-12-05")
 	if err != nil {
 		t.Fatalf("scanStateDigestFromDir: %v", err)
 	}
@@ -580,10 +870,53 @@ func TestStateDigestBufferedBytesProbeAndElementLimit(t *testing.T) {
 	if dg.CorrectionsCount != wantCorrections {
 		t.Fatalf("corrections_count = %d, want %d", dg.CorrectionsCount, wantCorrections)
 	}
-	// Max single element is ~125 KiB; bound is maxSingleElem + 128 KiB (~260 KiB), far below the >=3 MiB file.
-	const maxAllowedBuffered = 160*1024 + 128*1024
-	if maxBuffered > maxAllowedBuffered {
-		t.Fatalf("maxBuffered = %d bytes > limit %d bytes (file size = %d)", maxBuffered, maxAllowedBuffered, fi.Size())
+	// Two-sided clamp: probe must actually observe the ~120 KiB single element and stay below maxElem + 256 KiB.
+	minExpectedPeak := int64(len(chunk))
+	maxAllowedPeak := int64(len(chunk)) + 256*1024
+	if peakElemBytes < minExpectedPeak {
+		t.Fatalf("peakElementBytes = %d < min expected single element %d (probe failed to observe element reads)", peakElemBytes, minExpectedPeak)
+	}
+	if peakElemBytes > maxAllowedPeak {
+		t.Fatalf("peakElementBytes = %d > limit %d (file size = %d)", peakElemBytes, maxAllowedPeak, fi.Size())
+	}
+
+	// Counter-proof: decoding the entire >=3 MiB digests section in one shot must spike the probe past maxAllowedPeak.
+	fWhole, err := os.Open(statePath)
+	if err != nil {
+		t.Fatalf("open state.json for counter-proof: %v", err)
+	}
+	defer fWhole.Close()
+	wholeStream := newBoundedJSONStream(fWhole, stateDigestMaxElementBytes)
+	tok, err := wholeStream.nextToken()
+	if err != nil || tok != json.Delim('{') {
+		t.Fatalf("counter-proof root token: %v %v", tok, err)
+	}
+	decodedDigests := false
+	for wholeStream.more() {
+		kt, err := wholeStream.nextToken()
+		if err != nil {
+			t.Fatalf("counter-proof key: %v", err)
+		}
+		if kt == "digests" {
+			var whole json.RawMessage
+			if err := wholeStream.decodeElement(&whole); err != nil {
+				t.Fatalf("counter-proof decode digests: %v", err)
+			}
+			if int64(len(whole)) < 3<<20 {
+				t.Fatalf("counter-proof digests size = %d, want >= 3 MiB", len(whole))
+			}
+			decodedDigests = true
+			break
+		}
+		if err := wholeStream.skipValue(); err != nil {
+			t.Fatalf("counter-proof skip %v: %v", kt, err)
+		}
+	}
+	if !decodedDigests {
+		t.Fatal("counter-proof did not reach digests key")
+	}
+	if wholeStream.maxBuffered <= maxAllowedPeak {
+		t.Fatalf("counter-proof peak = %d <= %d; probe failed to detect whole-section decode", wholeStream.maxBuffered, maxAllowedPeak)
 	}
 
 	// Part B: 8 MiB hard per-element limit on decoded Run element and skipped token; no output file created.
@@ -682,7 +1015,42 @@ func TestStateDigestEdgeCasesNullMissingTypeTrailing(t *testing.T) {
 
 func TestStateDigestReadOnlyAndOutputSafety(t *testing.T) {
 	stateDir, extRoot, outDir := makeTestDirs(t)
+	stateFiles := []string{"state.json", "signals.json", "model-routes.json"}
 	mustWriteSyntheticJSON(t, filepath.Join(stateDir, "state.json"), map[string]any{"version": store.Version})
+	mustWriteSyntheticJSON(t, filepath.Join(stateDir, "signals.json"), map[string]any{"days": map[string]any{}})
+	mustWriteSyntheticJSON(t, filepath.Join(stateDir, "model-routes.json"), map[string]any{"days": map[string]any{}})
+
+	type fileSnap struct {
+		sha   [32]byte
+		size  int64
+		mtime time.Time
+	}
+	snapshotDir := func(dir string) (map[string]fileSnap, []string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir %s: %v", dir, err)
+		}
+		var names []string
+		snaps := map[string]fileSnap{}
+		for _, de := range entries {
+			names = append(names, de.Name())
+		}
+		slices.Sort(names)
+		for _, name := range stateFiles {
+			p := filepath.Join(dir, name)
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("read %s: %v", p, err)
+			}
+			fi, err := os.Stat(p)
+			if err != nil {
+				t.Fatalf("stat %s: %v", p, err)
+			}
+			snaps[name] = fileSnap{sha: sha256.Sum256(raw), size: fi.Size(), mtime: fi.ModTime()}
+		}
+		return snaps, names
+	}
+	beforeSnaps, beforeNames := snapshotDir(stateDir)
 
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(stateDir, 0o555); err != nil {
@@ -695,6 +1063,16 @@ func TestStateDigestReadOnlyAndOutputSafety(t *testing.T) {
 	outOK := filepath.Join(outDir, "ro-ok.json")
 	if err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", outOK}); err != nil {
 		t.Fatalf("read-only state dir scan failed: %v", err)
+	}
+	afterSnaps, afterNames := snapshotDir(stateDir)
+	if !slices.Equal(beforeNames, afterNames) {
+		t.Fatalf("state directory entries changed: before=%v after=%v", beforeNames, afterNames)
+	}
+	for _, name := range stateFiles {
+		b, a := beforeSnaps[name], afterSnaps[name]
+		if b.sha != a.sha || b.size != a.size || !b.mtime.Equal(a.mtime) {
+			t.Fatalf("%s modified during scan: before=(%x,%d,%v) after=(%x,%d,%v)", name, b.sha, b.size, b.mtime, a.sha, a.size, a.mtime)
+		}
 	}
 	if runtime.GOOS != "windows" {
 		fi, err := os.Stat(outOK)
@@ -719,8 +1097,8 @@ func TestStateDigestReadOnlyAndOutputSafety(t *testing.T) {
 		t.Fatal("expected error when -out is inside extension data root")
 	}
 
-	// Symlink parent pointing into extension data root must also be rejected.
 	if runtime.GOOS != "windows" {
+		// Symlink parent pointing into extension data root must be rejected.
 		linkDir := filepath.Join(outDir, "link-to-ext-root")
 		if err := os.Symlink(extRoot, linkDir); err != nil {
 			t.Fatalf("symlink: %v", err)
@@ -728,13 +1106,73 @@ func TestStateDigestReadOnlyAndOutputSafety(t *testing.T) {
 		if err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", filepath.Join(linkDir, "escape.json")}); err == nil {
 			t.Fatal("expected error when -out parent symlink points inside extension data root")
 		}
-		// Existing symlink at -out itself must also be rejected.
+		// Existing symlink at -out itself must be rejected.
 		dangling := filepath.Join(outDir, "dangling-link.json")
 		if err := os.Symlink(filepath.Join(outDir, "nonexistent-target.json"), dangling); err != nil {
 			t.Fatalf("symlink dangling: %v", err)
 		}
 		if err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", dangling}); err == nil {
 			t.Fatal("expected error when -out is an existing symlink")
+		}
+
+		// Output parent directory with any group or other permission bits must be rejected.
+		for _, mode := range []os.FileMode{0o755, 0o750, 0o705} {
+			wideDir := filepath.Join(t.TempDir(), fmt.Sprintf("wide-%04o", mode))
+			if err := os.MkdirAll(wideDir, 0o700); err != nil {
+				t.Fatalf("mkdir wideDir: %v", err)
+			}
+			if err := os.Chmod(wideDir, mode); err != nil {
+				t.Fatalf("chmod %04o: %v", mode, err)
+			}
+			outWide := filepath.Join(wideDir, "out.json")
+			if err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", outWide}); err == nil {
+				t.Fatalf("expected error for -out parent mode %04o", mode)
+			}
+			if _, serr := os.Lstat(outWide); !os.IsNotExist(serr) {
+				t.Fatalf("output file must not exist for wide parent mode %04o", mode)
+			}
+		}
+
+		// Symlink state.json pointing outside state directory must be rejected.
+		symStateDir, _, symOutDir := makeTestDirs(t)
+		outside := filepath.Join(t.TempDir(), "outside.json")
+		mustWriteSyntheticJSON(t, outside, map[string]any{"version": store.Version})
+		if err := os.Symlink(outside, filepath.Join(symStateDir, "state.json")); err != nil {
+			t.Fatalf("symlink state.json: %v", err)
+		}
+		symOut := filepath.Join(symOutDir, "sym.json")
+		if err := stateDigestCmd([]string{"-state", symStateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", symOut}); err == nil {
+			t.Fatal("expected error when state.json is a symlink")
+		}
+		if _, serr := os.Lstat(symOut); !os.IsNotExist(serr) {
+			t.Fatal("output file must not exist when state.json is a symlink")
+		}
+
+		// FIFO at state.json must fail quickly without blocking on open.
+		fifoStateDir, _, fifoOutDir := makeTestDirs(t)
+		fifoPath := filepath.Join(fifoStateDir, "state.json")
+		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		fifoOut := filepath.Join(fifoOutDir, "fifo.json")
+		done := make(chan error, 1)
+		go func() {
+			done <- stateDigestCmd([]string{"-state", fifoStateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", fifoOut})
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("expected error when state.json is a FIFO")
+			}
+		case <-time.After(1500 * time.Millisecond):
+			if wf, werr := os.OpenFile(fifoPath, os.O_WRONLY, 0); werr == nil {
+				_ = wf.Close()
+			}
+			<-done
+			t.Fatal("stateDigestCmd blocked on FIFO state.json instead of rejecting before open")
+		}
+		if _, serr := os.Lstat(fifoOut); !os.IsNotExist(serr) {
+			t.Fatal("output file must not exist when state.json is a FIFO")
 		}
 	}
 }
@@ -803,8 +1241,8 @@ func baseSyntheticDigest(day, execDay string) *stateDigest {
 		TargetDay:               day,
 		ExecDay:                 execDay,
 		RunsSince:               day,
-		RejectionsHotWindowFrom: "2026-11-25",
-		RejectionsComparable:    day >= "2026-11-25",
+		RejectionsHotWindowFrom: "2026-11-26",
+		RejectionsComparable:    day >= "2026-11-26",
 		Files: []stateDigestFileMeta{
 			{Name: "state.json", Present: true, Size: 1000, MtimeUnixNs: 100},
 			{Name: "signals.json", Present: true, Size: 200, MtimeUnixNs: 100},
@@ -946,6 +1384,75 @@ func TestStateDigestDiffAllRulesAndReports(t *testing.T) {
 		t.Fatalf("delta mismatch should report diff=1 without violation: %+v", repMis)
 	}
 
+	// 3b. Stamp rule counter-examples: prior>0 without stamp (OK), prior==0 with stamp (OK),
+	// and two finished runs where the latest finished run has prior==0 and stamped (OK).
+	for _, tc := range []struct {
+		name   string
+		mutate func(b, a *stateDigest)
+	}{
+		{
+			name: "prior_positive_without_stamp",
+			mutate: func(b, a *stateDigest) {
+				a.Runs = append(a.Runs, stateDigestRun{
+					ID:       "daily-2026-12-05-1796543301",
+					Kind:     "daily",
+					Period:   "2026-12-05",
+					Started:  "2026-12-09T18:10:00Z",
+					Finished: "2026-12-09T18:20:00Z",
+					Counts:   map[string]int{"digest_replayed_prior_prompt": 4, "digested": 1},
+				})
+			},
+		},
+		{
+			name: "prior_zero_with_stamp",
+			mutate: func(b, a *stateDigest) {
+				a.Reruns = append(a.Reruns, "2026-12-05@"+schema.DailyPrompt)
+				a.Runs = append(a.Runs, stateDigestRun{
+					ID:       "daily-2026-12-05-1796543302",
+					Kind:     "daily",
+					Period:   "2026-12-05",
+					Started:  "2026-12-09T18:10:00Z",
+					Finished: "2026-12-09T18:20:00Z",
+					Counts:   map[string]int{"digest_replayed_prior_prompt": 0, "digested": 3},
+				})
+			},
+		},
+		{
+			name: "two_runs_latest_finished_prior_zero_with_stamp",
+			mutate: func(b, a *stateDigest) {
+				a.Reruns = append(a.Reruns, "2026-12-05@"+schema.DailyPrompt)
+				a.Runs = append(a.Runs,
+					stateDigestRun{
+						ID:       "daily-2026-12-05-1796543303",
+						Kind:     "daily",
+						Period:   "2026-12-05",
+						Started:  "2026-12-09T18:05:00Z",
+						Finished: "2026-12-09T18:15:00Z",
+						Counts:   map[string]int{"digest_replayed_prior_prompt": 5, "digested": 1},
+					},
+					stateDigestRun{
+						ID:       "daily-2026-12-05-1796543304",
+						Kind:     "daily",
+						Period:   "2026-12-05",
+						Started:  "2026-12-09T18:20:00Z",
+						Finished: "2026-12-09T18:35:00Z",
+						Counts:   map[string]int{"digest_replayed_prior_prompt": 0, "digested": 5},
+					},
+				)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := baseSyntheticDigest("2026-12-05", "2026-12-09")
+			a := baseSyntheticDigest("2026-12-05", "2026-12-09")
+			tc.mutate(b, a)
+			r := diffStateDigests(b, a)
+			if !r.OK || len(r.Violations) != 0 {
+				t.Fatalf("%s: expected OK with 0 violations, got %+v", tc.name, r.Violations)
+			}
+		})
+	}
+
 	// 4. Every violation rule returns non-zero with exact (id, rule).
 	hasViolation := func(vs []stateDigestViolation, id, rule string) bool {
 		for _, v := range vs {
@@ -971,6 +1478,24 @@ func TestStateDigestDiffAllRulesAndReports(t *testing.T) {
 		{
 			name:     "hash_spec_mismatch",
 			mutate:   func(b, a *stateDigest) { a.HashSpec = "corr-core-v2" },
+			wantID:   "header",
+			wantRule: "metadata_mismatch",
+		},
+		{
+			name:     "target_day_mismatch",
+			mutate:   func(b, a *stateDigest) { a.TargetDay = "2026-12-06" },
+			wantID:   "header",
+			wantRule: "metadata_mismatch",
+		},
+		{
+			name:     "runs_since_mismatch",
+			mutate:   func(b, a *stateDigest) { a.RunsSince = "2026-12-04" },
+			wantID:   "header",
+			wantRule: "metadata_mismatch",
+		},
+		{
+			name:     "prompt_version_mismatch",
+			mutate:   func(b, a *stateDigest) { a.PromptVersion = "daily/20" },
 			wantID:   "header",
 			wantRule: "metadata_mismatch",
 		},
@@ -1058,6 +1583,32 @@ func TestStateDigestDiffAllRulesAndReports(t *testing.T) {
 			wantID:   "2026-12-05@" + schema.DailyPrompt,
 			wantRule: "stamp_on_prior_prompt_day",
 		},
+		{
+			name: "two_runs_latest_finished_prior_positive_with_stamp",
+			mutate: func(b, a *stateDigest) {
+				a.Reruns = append(a.Reruns, "2026-12-05@"+schema.DailyPrompt)
+				a.Runs = append(a.Runs,
+					stateDigestRun{
+						ID:       "daily-2026-12-05-1796543401",
+						Kind:     "daily",
+						Period:   "2026-12-05",
+						Started:  "2026-12-09T18:05:00Z",
+						Finished: "2026-12-09T18:15:00Z",
+						Counts:   map[string]int{"digest_replayed_prior_prompt": 0, "digested": 3},
+					},
+					stateDigestRun{
+						ID:       "daily-2026-12-05-1796543402",
+						Kind:     "daily",
+						Period:   "2026-12-05",
+						Started:  "2026-12-09T18:20:00Z",
+						Finished: "2026-12-09T18:35:00Z",
+						Counts:   map[string]int{"digest_replayed_prior_prompt": 3, "digested": 1},
+					},
+				)
+			},
+			wantID:   "2026-12-05@" + schema.DailyPrompt,
+			wantRule: "stamp_on_prior_prompt_day",
+		},
 	}
 
 	for _, tc := range violationCases {
@@ -1087,5 +1638,179 @@ func TestStateDigestDiffAllRulesAndReports(t *testing.T) {
 				t.Fatalf("%s: stderr %q missing (%q, %q)", tc.name, stderr.String(), tc.wantID, tc.wantRule)
 			}
 		})
+	}
+}
+
+func TestStateDigestHotWindowMarginAndBoundaries(t *testing.T) {
+	stateDir, _, _ := makeTestDirs(t)
+	mustWriteSyntheticJSON(t, filepath.Join(stateDir, "state.json"), map[string]any{"version": store.Version})
+
+	// exec-day 2026-12-09 with HotRejectionsDays=14 and 1-day safety margin -> window starts at 2026-11-26.
+	dgAtStart, _, err := scanStateDigestFromDir(stateDir, "2026-11-26", "2026-12-09", "2026-11-26")
+	if err != nil {
+		t.Fatalf("scan at window start: %v", err)
+	}
+	if dgAtStart.RejectionsHotWindowFrom != "2026-11-26" || !dgAtStart.RejectionsComparable {
+		t.Fatalf("at start: hot_from=%q comparable=%v, want 2026-11-26/true", dgAtStart.RejectionsHotWindowFrom, dgAtStart.RejectionsComparable)
+	}
+
+	dgBeforeStart, _, err := scanStateDigestFromDir(stateDir, "2026-11-25", "2026-12-09", "2026-11-25")
+	if err != nil {
+		t.Fatalf("scan before window start: %v", err)
+	}
+	if dgBeforeStart.RejectionsHotWindowFrom != "2026-11-26" || dgBeforeStart.RejectionsComparable {
+		t.Fatalf("before start: hot_from=%q comparable=%v, want 2026-11-26/false", dgBeforeStart.RejectionsHotWindowFrom, dgBeforeStart.RejectionsComparable)
+	}
+
+	// Different exec days across before/after pick the later hot window start and mark non-comparable if targetDay precedes it.
+	dgAfterNextDay, _, err := scanStateDigestFromDir(stateDir, "2026-11-26", "2026-12-10", "2026-11-26")
+	if err != nil {
+		t.Fatalf("scan next exec day: %v", err)
+	}
+	if dgAfterNextDay.RejectionsHotWindowFrom != "2026-11-27" || dgAfterNextDay.RejectionsComparable {
+		t.Fatalf("next exec day: hot_from=%q comparable=%v, want 2026-11-27/false", dgAfterNextDay.RejectionsHotWindowFrom, dgAfterNextDay.RejectionsComparable)
+	}
+	rep := diffStateDigests(dgAtStart, dgAfterNextDay)
+	if !rep.OK || rep.Rejections.Comparable || rep.Rejections.HotWindowFrom != "2026-11-27" {
+		t.Fatalf("cross-exec-day diff rejections = %+v, want comparable=false hot_window_from=2026-11-27", rep.Rejections)
+	}
+}
+
+func TestStateDigestCLIArgs(t *testing.T) {
+	stateDir, _, outDir := makeTestDirs(t)
+	statePath := filepath.Join(stateDir, "state.json")
+	mustWriteSyntheticJSON(t, statePath, map[string]any{"version": store.Version})
+
+	// 1. Bad -exec-day format.
+	for _, bad := range []string{"2026/12/09", "2026-13-01", "not-a-day"} {
+		out := filepath.Join(outDir, "bad-exec-"+strings.ReplaceAll(bad, "/", "_")+".json")
+		if err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", bad, "-out", out}); err == nil {
+			t.Fatalf("expected error for bad -exec-day %q", bad)
+		}
+		if _, serr := os.Lstat(out); !os.IsNotExist(serr) {
+			t.Fatalf("output file must not exist for bad -exec-day %q", bad)
+		}
+	}
+
+	// 2. Default -runs-since branch A: targetDay < execDay-1d -> runsSince == targetDay.
+	dgA, _, err := scanStateDigestFromDir(stateDir, "2026-12-05", "2026-12-09", "")
+	if err != nil {
+		t.Fatalf("runs-since branch A: %v", err)
+	}
+	if dgA.RunsSince != "2026-12-05" {
+		t.Fatalf("runs-since branch A = %q, want 2026-12-05", dgA.RunsSince)
+	}
+
+	// 3. Default -runs-since branch B: targetDay >= execDay-1d -> runsSince == execDay-1d.
+	dgB, _, err := scanStateDigestFromDir(stateDir, "2026-12-09", "2026-12-09", "")
+	if err != nil {
+		t.Fatalf("runs-since branch B: %v", err)
+	}
+	if dgB.RunsSince != "2026-12-08" {
+		t.Fatalf("runs-since branch B = %q, want 2026-12-08", dgB.RunsSince)
+	}
+
+	// 4. Extra positional arguments rejected on both commands.
+	if err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", filepath.Join(outDir, "pos.json"), "extra"}); err == nil {
+		t.Fatal("expected error for extra positional argument in state-digest")
+	}
+	var stdout, stderr bytes.Buffer
+	if err := stateDigestDiffCmdWithWriter([]string{"-before", statePath, "-after", statePath, "extra"}, &stdout, &stderr); err == nil {
+		t.Fatal("expected error for extra positional argument in state-digest-diff")
+	}
+
+	// 5. -state pointing to a regular file rather than a directory must fail.
+	if err := stateDigestCmd([]string{"-state", statePath, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", filepath.Join(outDir, "file-state.json")}); err == nil {
+		t.Fatal("expected error when -state is a file, not a directory")
+	}
+}
+
+func TestStateDigestScaleEntriesAndCorrections(t *testing.T) {
+	stateDir, _, outDir := makeTestDirs(t)
+	const wantEntries = 5000
+	const wantCorrections = 2000
+
+	entries := make(map[string]any, wantEntries)
+	for i := 0; i < wantEntries; i++ {
+		id := fmt.Sprintf("w-%08x", i+1)
+		entries[id] = map[string]any{
+			"id":             id,
+			"origin_version": "daily/20@rules/5",
+			"text":           fmt.Sprintf("orchard row %d trellis spacing note", i),
+		}
+	}
+	corrections := make([]map[string]any, 0, wantCorrections)
+	for i := 0; i < wantCorrections; i++ {
+		corrections = append(corrections, map[string]any{
+			"id":     fmt.Sprintf("c-%08x", i+1),
+			"at":     "2026-12-05T10:00:00Z",
+			"day":    "2026-12-05",
+			"source": "S1",
+			"ref":    "chats/orchard",
+			"quote":  fmt.Sprintf("crate %d needs cedar label", i),
+			"entry":  fmt.Sprintf("w-%08x", (i%wantEntries)+1),
+			"issue":  "crate_label_style",
+		})
+	}
+	st := map[string]any{
+		"version":     store.Version,
+		"installed":   "2026-10-01T00:00:00Z",
+		"entries":     entries,
+		"corrections": corrections,
+		"digests": map[string]any{
+			"chats/orchard@2026-12-05": map[string]any{
+				"chat":   "chats/orchard",
+				"day":    "2026-12-05",
+				"points": []map[string]any{{"text": strings.Repeat("pruning log entry; ", 2000)}},
+			},
+		},
+	}
+	mustWriteSyntheticJSON(t, filepath.Join(stateDir, "state.json"), st)
+
+	dg, peakElemBytes, err := scanStateDigestFromDir(stateDir, "2026-12-05", "2026-12-09", "2026-12-05")
+	if err != nil {
+		t.Fatalf("scale scan: %v", err)
+	}
+	if dg.EntriesCount != wantEntries || len(dg.Entries) != wantEntries {
+		t.Fatalf("entries_count=%d len=%d, want %d", dg.EntriesCount, len(dg.Entries), wantEntries)
+	}
+	if dg.CorrectionsCount != wantCorrections || len(dg.Corrections) != wantCorrections {
+		t.Fatalf("corrections_count=%d len=%d, want %d", dg.CorrectionsCount, len(dg.Corrections), wantCorrections)
+	}
+	if peakElemBytes > 512*1024 {
+		t.Fatalf("scale peakElementBytes = %d > 512 KiB", peakElemBytes)
+	}
+
+	out1 := filepath.Join(outDir, "scale-before.json")
+	out2 := filepath.Join(outDir, "scale-after.json")
+	if err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", out1}); err != nil {
+		t.Fatalf("scale cmd 1: %v", err)
+	}
+	if err := stateDigestCmd([]string{"-state", stateDir, "-day", "2026-12-05", "-exec-day", "2026-12-09", "-out", out2}); err != nil {
+		t.Fatalf("scale cmd 2: %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := stateDigestDiffCmdWithWriter([]string{"-before", out1, "-after", out2}, &stdout, &stderr); err != nil {
+		t.Fatalf("scale diff: %v (stderr=%s)", err, stderr.String())
+	}
+	var rep stateDigestDiffReport
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal scale diff: %v", err)
+	}
+	if !rep.OK || len(rep.Violations) != 0 {
+		t.Fatalf("scale diff unexpected violations: %+v", rep.Violations)
+	}
+}
+
+func TestStateDigestToolVersionMatchesManifest(t *testing.T) {
+	var m struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	got := stateDigestToolVersion()
+	if m.Version == "" || got == "" || got == "unknown" || got != m.Version {
+		t.Fatalf("stateDigestToolVersion() = %q, manifest version = %q", got, m.Version)
 	}
 }
