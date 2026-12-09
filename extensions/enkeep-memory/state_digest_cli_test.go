@@ -1784,8 +1784,11 @@ func TestStateDigestToolVersionMatchesManifest(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	got := stateDigestToolVersion()
-	if m.Version != "0.7.26" || got != "0.7.26" || got != m.Version {
-		t.Fatalf("stateDigestToolVersion() = %q, manifest version = %q, want 0.7.26", got, m.Version)
+	want := strings.TrimSpace(m.Version)
+	if want == "" {
+		t.Fatal("manifest version is empty")
+	}
+	if got := stateDigestToolVersion(); got != want {
+		t.Fatalf("stateDigestToolVersion() = %q, want manifest version %q", got, want)
 	}
 }
