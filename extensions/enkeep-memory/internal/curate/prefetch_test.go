@@ -387,6 +387,21 @@ func TestPrefetchWindowEarlyAbortBoundsCalls(t *testing.T) {
 	})
 }
 
+func canonicalJSONBytes(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		t.Fatalf("decode JSON: %v", err)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal canonical JSON: %v", err)
+	}
+	return out
+}
+
 func totalUsageCalls(c *Curator) int {
 	n := 0
 	for _, u := range c.St.S.Usage {
@@ -639,7 +654,10 @@ func TestPrefetchWindowByteIdenticalOnDiskArtifacts(t *testing.T) {
 	if a, b := outcome(t, seqC), outcome(t, parC); a != b {
 		t.Fatalf("outcome(W=4) != outcome(W=1)")
 	}
-	for _, rel := range []string{"state.json", "done-index.jsonl", "events.jsonl"} {
+	// done-index.jsonl and events.jsonl are compared raw byte-for-byte; state.json is streamed in
+	// Go map iteration order by store.encodeStateStream, so verify identical raw byte length plus
+	// byte-for-byte equality after key-sorted canonical JSON re-encoding (preserving all slice orders).
+	for _, rel := range []string{"done-index.jsonl", "events.jsonl"} {
 		a, err := os.ReadFile(filepath.Join(seqDir, rel))
 		if err != nil {
 			t.Fatalf("read seq %s: %v", rel, err)
@@ -659,6 +677,25 @@ func TestPrefetchWindowByteIdenticalOnDiskArtifacts(t *testing.T) {
 			t.Errorf("artifact %s differs between Workers=1 (%d bytes) and Workers=4 (%d bytes) at byte %d:\n...%s\n...%s",
 				rel, len(a), len(b), i, a[max(0, i-120):min(len(a), i+120)], b[max(0, i-120):min(len(b), i+120)])
 		}
+	}
+	seqState, err := os.ReadFile(filepath.Join(seqDir, "state.json"))
+	if err != nil {
+		t.Fatalf("read seq state.json: %v", err)
+	}
+	parState, err := os.ReadFile(filepath.Join(parDir, "state.json"))
+	if err != nil {
+		t.Fatalf("read par state.json: %v", err)
+	}
+	if len(seqState) == 0 || len(seqState) != len(parState) {
+		t.Fatalf("state.json raw length seq=%d par=%d", len(seqState), len(parState))
+	}
+	if ca, cb := canonicalJSONBytes(t, seqState), canonicalJSONBytes(t, parState); !bytes.Equal(ca, cb) {
+		i := 0
+		for i < len(ca) && i < len(cb) && ca[i] == cb[i] {
+			i++
+		}
+		t.Errorf("canonical state.json differs between Workers=1 and Workers=4 at byte %d:\n...%s\n...%s",
+			i, ca[max(0, i-120):min(len(ca), i+120)], cb[max(0, i-120):min(len(cb), i+120)])
 	}
 	seqRawEntries, err := os.ReadDir(filepath.Join(seqDir, "raw"))
 	if err != nil {
@@ -1454,12 +1491,15 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(b1, b4) {
+	if len(b1) == 0 || len(b1) != len(b4) {
+		t.Fatalf("state.json raw length W=1:%d W=4:%d", len(b1), len(b4))
+	}
+	if ca, cb := canonicalJSONBytes(t, b1), canonicalJSONBytes(t, b4); !bytes.Equal(ca, cb) {
 		i := 0
-		for i < len(b1) && i < len(b4) && b1[i] == b4[i] {
+		for i < len(ca) && i < len(cb) && ca[i] == cb[i] {
 			i++
 		}
-		t.Errorf("state.json differs between Workers=1 and Workers=4 at byte %d:\n...%s\n...%s",
-			i, b1[max(0, i-120):min(len(b1), i+120)], b4[max(0, i-120):min(len(b4), i+120)])
+		t.Errorf("canonical state.json differs between Workers=1 and Workers=4 at byte %d:\n...%s\n...%s",
+			i, ca[max(0, i-120):min(len(ca), i+120)], cb[max(0, i-120):min(len(cb), i+120)])
 	}
 }
