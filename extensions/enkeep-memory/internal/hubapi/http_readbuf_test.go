@@ -288,6 +288,17 @@ func TestHTTPItemsDecodeAndErrorParity(t *testing.T) {
 	}
 }
 
+func oracleReadInterruptedHTTP(t *testing.T, client *http.Client, rawURL string) error {
+	t.Helper()
+	resp, err := client.Get(rawURL)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	return err
+}
+
 func TestHTTPItemsMidReadErrorAndHTTPStatusParity(t *testing.T) {
 	page1 := []byte(`{"items":[{"id":"u1","seq":1,"ts":"2026-08-15T09:00:01Z","role":"user","kind":"text","text":"First orchard page"}],"more_after":true}`)
 
@@ -318,6 +329,13 @@ func TestHTTPItemsMidReadErrorAndHTTPStatusParity(t *testing.T) {
 		got, err := h.ItemsPaged(context.Background(), "m1", "s-neterr", ItemsQuery{Fold: true})
 		if err == nil {
 			t.Fatal("expected mid-read network error, got nil")
+		}
+		oracleErr := oracleReadInterruptedHTTP(t, srv.Client(), srv.URL+"/oracle-interrupted")
+		if oracleErr == nil {
+			t.Fatal("oracle expected mid-read network error, got nil")
+		}
+		if err.Error() != oracleErr.Error() {
+			t.Fatalf("interrupted stream error mismatch:\n got: %q\nwant: %q", err.Error(), oracleErr.Error())
 		}
 		if h.Read("items") != len(page1) {
 			t.Fatalf("h.Read(items) = %d, want %d (failed page must not be counted)", h.Read("items"), len(page1))
@@ -763,9 +781,62 @@ func TestHTTPItemsPageRawByteMetrics(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected mid-read network error on page 2")
 		}
+		oracleErr := oracleReadInterruptedHTTP(t, srv.Client(), srv.URL+"/oracle-interrupted")
+		if oracleErr == nil {
+			t.Fatal("oracle expected mid-read network error, got nil")
+		}
+		if err.Error() != oracleErr.Error() {
+			t.Fatalf("interrupted stream error mismatch:\n got: %q\nwant: %q", err.Error(), oracleErr.Error())
+		}
 		if got.RawBytes != len(p1) || got.MaxPageBytes != len(p1) || h.Read("items") != len(p1) {
 			t.Fatalf("got RawBytes=%d MaxPageBytes=%d h.Read=%d, want %d / %d / %d",
 				got.RawBytes, got.MaxPageBytes, h.Read("items"), len(p1), len(p1), len(p1))
 		}
 	})
+}
+
+func TestHTTPDoBufDeclaredContentLengthExceedingActualStream(t *testing.T) {
+	const declaredLen = 16 << 20
+	partial := bytes.Repeat([]byte{'x'}, 4096)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("ResponseWriter does not support Hijacker")
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(rw, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", declaredLen)
+		_, _ = rw.Write(partial)
+		_ = rw.Flush()
+		_ = conn.Close()
+	}))
+	t.Cleanup(srv.Close)
+
+	h := &HTTP{Base: srv.URL, Token: "tok-placeholder", Client: srv.Client()}
+	var buf bytes.Buffer
+	var out struct {
+		Items []hubItem `json:"items"`
+	}
+	n, err := h.doBuf(context.Background(), "items", http.MethodGet, "/api/v1/sessions/m1/s-inflated/items", nil, nil, &out, &buf)
+	if err == nil {
+		t.Fatal("expected mid-stream disconnect error, got nil")
+	}
+	oracleErr := oracleReadInterruptedHTTP(t, srv.Client(), srv.URL+"/api/v1/sessions/m1/s-inflated/items")
+	if oracleErr == nil {
+		t.Fatal("oracle expected mid-stream disconnect error, got nil")
+	}
+	if err.Error() != oracleErr.Error() {
+		t.Fatalf("error text mismatch:\n got: %q\nwant: %q", err.Error(), oracleErr.Error())
+	}
+	if n != 0 || h.Read("items") != 0 {
+		t.Fatalf("failed read counted bytes: n=%d h.Read=%d, want 0 / 0", n, h.Read("items"))
+	}
+	if maxCap := 2 * len(partial); buf.Cap() > maxCap {
+		t.Fatalf("buf.Cap() = %d, want <= %d (must grow by received bytes, not declared Content-Length %d)",
+			buf.Cap(), maxCap, declaredLen)
+	}
 }

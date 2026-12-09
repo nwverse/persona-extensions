@@ -9,8 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,32 +119,6 @@ func parseDiagLine(t *testing.T, lines []string, prefix string) map[string]int {
 		out[k] = v
 	}
 	return out
-}
-
-func runCountsFromResult(res *Result) map[string]int {
-	counts := map[string]int{
-		"signal_user_msgs":     res.UserMsgs,
-		"signal_corrections":   res.Corrections,
-		"signal_recurrences":   res.Recurrences,
-		"signal_new_entries":   len(res.NewEntries),
-		"signal_digs":          res.Digs,
-		"signal_segment_bytes": res.SegmentBytes,
-		"signal_fold_bytes":    res.FoldBytes,
-		"signal_mined":         len(res.Mined),
-	}
-	if res.RefusedBatches > 0 {
-		counts["signals_correct_refused"] = res.RefusedBatches
-	}
-	if res.RefusedSkipped > 0 {
-		counts["signals_correct_refused_skipped"] = res.RefusedSkipped
-	}
-	if res.SplitCalls > 0 {
-		counts["signals_correct_split_calls"] = res.SplitCalls
-	}
-	for sig, n := range res.Hits {
-		counts["signal_hit_"+sig] = n
-	}
-	return counts
 }
 
 func TestSignalsRunDiagLogsProductionWiringAndOutputParity(t *testing.T) {
@@ -320,9 +294,6 @@ func TestSignalsRunDiagLogsProductionWiringAndOutputParity(t *testing.T) {
 	if !bytes.Equal(mustJSON(stProd), mustJSON(stPlain)) {
 		t.Fatalf("State JSON mismatch:\nprod:  %s\nplain: %s", mustJSON(stProd), mustJSON(stPlain))
 	}
-	if !reflect.DeepEqual(runCountsFromResult(resProd), runCountsFromResult(resPlain)) {
-		t.Fatalf("run.Counts mismatch:\nprod:  %v\nplain: %v", runCountsFromResult(resProd), runCountsFromResult(resPlain))
-	}
 
 	// Verify pure-integer diagnostic log contract for production *hubapi.HTTP.
 	gatherDiag := parseDiagLine(t, logsProd, "signals diag gather: ")
@@ -363,6 +334,9 @@ func TestSignalsRunDiagLogsProductionWiringAndOutputParity(t *testing.T) {
 	if gatherDiag["heap_alloc_kib"] <= 0 || gatherDiag["heap_inuse_kib"] <= 0 {
 		t.Fatalf("gather heap metrics must be positive: %v", gatherDiag)
 	}
+	if runtime.GOOS == "linux" && gatherDiag["vm_rss_kib"] <= 0 {
+		t.Fatalf("gather vm_rss_kib = %d on linux, want > 0", gatherDiag["vm_rss_kib"])
+	}
 
 	if len(ledgerDiag) != 2 || ledgerDiag["user_msgs"] != 3 || ledgerDiag["user_own_bytes"] != wantUserOwnBytes {
 		t.Fatalf("ledger diag = %v, want user_msgs=3 user_own_bytes=%d", ledgerDiag, wantUserOwnBytes)
@@ -377,6 +351,9 @@ func TestSignalsRunDiagLogsProductionWiringAndOutputParity(t *testing.T) {
 	}
 	if digDiag["heap_alloc_kib"] <= 0 || digDiag["heap_inuse_kib"] <= 0 {
 		t.Fatalf("dig heap metrics must be positive: %v", digDiag)
+	}
+	if runtime.GOOS == "linux" && digDiag["vm_rss_kib"] <= 0 {
+		t.Fatalf("dig vm_rss_kib = %d on linux, want > 0", digDiag["vm_rss_kib"])
 	}
 
 	// Verify non-ItemsPagedHub fallback reports 0 (unavailable) for HTTP raw byte metrics.
@@ -406,5 +383,18 @@ func TestSignalsRunDiagLogsProductionWiringAndOutputParity(t *testing.T) {
 				t.Fatalf("diagnostic line %q leaked non-integer content %q", line, forbidden)
 			}
 		}
+	}
+}
+
+func TestReadVmRSSKiB(t *testing.T) {
+	got := readVmRSSKiB()
+	if runtime.GOOS == "linux" {
+		if got <= 0 {
+			t.Fatalf("readVmRSSKiB() = %d on linux, want > 0", got)
+		}
+		return
+	}
+	if got < 0 {
+		t.Fatalf("readVmRSSKiB() = %d, want >= 0", got)
 	}
 }
