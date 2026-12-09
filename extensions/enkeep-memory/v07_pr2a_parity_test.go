@@ -192,7 +192,7 @@ func TestCollabCarPreflightEndToEndSynthetic(t *testing.T) {
 		"r1": map[string][]string{"inc-1": {"Alpha", "canary"}},
 	})
 	attrPath := writeJSON("attr.json", map[string]any{
-		"schema": "dev58-attribution-v1",
+		"schema": "synth-attribution-v1",
 		"cases": map[string]any{
 			"inc-1": map[string]any{
 				"id":           "inc-1",

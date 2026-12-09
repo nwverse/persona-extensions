@@ -98,16 +98,16 @@ func TestClusterCandidatesAndItemQuotes(t *testing.T) {
 	}
 	e1 := makeItem("c1", "alpha", entry.SrcAssistant, "2026-11-09", "thinking", "verify-first", "check logs first", "先看日志再下结论")
 	e1.Evidence = append(e1.Evidence,
-		entry.Evidence{Source: entry.SrcAsk, Ref: "u/dup", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "先看日志再下结论"},
-		entry.Evidence{Source: entry.SrcAsk, Ref: "u/rep", Day: "2026-11-11", Who: entry.WhoSelf, Reported: true, Quote: "别人说他看日志"},
-		entry.Evidence{Source: entry.SrcAsk, Ref: "u/second", Day: "2026-11-12", Who: entry.WhoSelf, Quote: "拿真实输出说话"},
+		entry.Evidence{Source: entry.SrcAsk, Ref: "u/dup", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "先测土温再播种"},
+		entry.Evidence{Source: entry.SrcAsk, Ref: "u/rep", Day: "2026-11-11", Who: entry.WhoSelf, Reported: true, Quote: "别人说他测土温"},
+		entry.Evidence{Source: entry.SrcAsk, Ref: "u/second", Day: "2026-11-12", Who: entry.WhoSelf, Quote: "按温度计读数说话"},
 	)
-	e2 := makeItem("c2", "beta", entry.SrcAsk, "2026-11-12", "thinking", "verify-first", "inspect live state", "查一下线上实际状态")
-	e3 := makeItem("c3", "gamma", entry.SrcAgent, "2026-11-18", "thinking", "verify-first", "reproduce before fix", "先复现再改")
+	e2 := makeItem("c2", "beta", entry.SrcAsk, "2026-11-12", "thinking", "verify-first", "check soil meter", "先看土温计读数")
+	e3 := makeItem("c3", "gamma", entry.SrcAgent, "2026-11-18", "thinking", "verify-first", "test one plot first", "先试种一小块再整片播")
 	st := state(e1, e2, e3)
 
 	qs := itemQuotes(st, e1, "", 2)
-	if len(qs) != 2 || qs[0] != "先看日志再下结论" || qs[1] != "拿真实输出说话" {
+	if len(qs) != 2 || qs[0] != "先测土温再播种" || qs[1] != "按温度计读数说话" {
 		t.Fatalf("unexpected quotes %v", qs)
 	}
 

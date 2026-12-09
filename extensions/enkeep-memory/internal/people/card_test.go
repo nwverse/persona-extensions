@@ -249,11 +249,11 @@ func TestCardFiltersEphemeralHRNoiseAndConsumesGraphMerges(t *testing.T) {
 	in.GraphMerges = []entry.PersonMerge{{ID: "graph:n-p-1", Persons: []string{"person:p1", "person:p2"}, Name: "甲壹"}}
 	in.Entries["ep-call"] = &entry.Entry{
 		ID: "ep-call", Facet: entry.People, Grain: entry.Class, Person: "person:p1", Part: entry.PartFact,
-		Text: "约 11-24 17:30 call 对齐发布", Count: 1, First: "2026-11-24", Last: "2026-11-24",
+		Text: "约 01-02 10:00 call 核对果园排班", Count: 1, First: "2026-11-24", Last: "2026-11-24",
 	}
 	in.Entries["hr-noise"] = &entry.Entry{
 		ID: "hr-noise", Facet: entry.People, Grain: entry.Class, Person: "person:p1", Part: entry.PartFact,
-		Text: "和 HR 沟通了招聘进度和简历筛选", Count: 1, First: "2026-11-20", Last: "2026-11-20",
+		Text: "和 HR 沟通了果园暑期招聘进度和简历筛选", Count: 1, First: "2026-11-20", Last: "2026-11-20",
 	}
 	in.Entries["p2-fact"] = &entry.Entry{
 		ID: "p2-fact", Facet: entry.People, Grain: entry.Class, Person: "person:p2", Part: entry.PartFact, Type: "role",
@@ -309,12 +309,12 @@ func TestV05AliasAggregationReportedProvenanceAndDualExport(t *testing.T) {
 		// Fact filed under bound alias ("甲代号") reported by third party person-beta via AuthReportedByOther + ReportedBy!
 		"f-alias-reported": {
 			ID: "f-alias-reported", Facet: entry.People, Grain: entry.Class, Person: "甲代号",
-			Part: entry.PartFact, Type: "shared_focus", Text: "下季度牵头评测体系升级", Count: 1,
+			Part: entry.PartFact, Type: "shared_focus", Text: "下季度牵头果园灌溉改造", Count: 1,
 			First: "2026-11-26", Last: "2026-11-26",
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcChat, Ref: "chats/g2", Day: "2026-11-26", N: 5,
 				Who: "person:p2", Speaker: "person-beta", Authority: entry.AuthReportedByOther, ReportedBy: "person-beta",
-				Quote: "听说甲代号下季度要牵头评测体系升级",
+				Quote: "听说甲代号下季度要牵头果园灌溉改造",
 			}},
 		},
 		// Deep inferred dimension: decision_style (reported by person-beta).
@@ -359,7 +359,7 @@ func TestV05AliasAggregationReportedProvenanceAndDualExport(t *testing.T) {
 		"ps-1": {
 			ID: "ps-1", Facet: entry.People, Grain: entry.Abstract, Person: "person:p1",
 			Part: PartPortraitSummary, Inferred: true, Type: "portrait_summary",
-			Text: "project-x 社区花园浇水排班负责人，与用户在评测体系升级上有共同关注。挑果苗看重根系与嫁接记录，嫁接先削斜面再绑麻绳更容易成活。",
+			Text: "project-x 社区花园浇水排班负责人，与用户在果园灌溉改造上有共同关注。挑果苗看重根系与嫁接记录，嫁接先削斜面再绑麻绳更容易成活。",
 		},
 	}
 

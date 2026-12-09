@@ -1,6 +1,6 @@
 package curate
 
-// W3 History Lane configuration tests (0.7.5): the dedicated model/effort/max_tokens
+// History Lane configuration tests: the dedicated model/effort/max_tokens
 // fields, the widened private-limiter caps (8/60), the mode enum and the execution
 // gate. All fixtures use synthetic placeholder values.
 
@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 )
 
-func TestHistoryLaneW3Defaults(t *testing.T) {
+func TestHistoryLaneConfigDefaults(t *testing.T) {
 	h := DefaultHistoryLane()
 	if h.Mode != HistoryModeShadow {
 		t.Errorf("default mode = %q, want %q", h.Mode, HistoryModeShadow)
@@ -82,7 +82,7 @@ func TestHistoryExecutionEnabledGate(t *testing.T) {
 	}
 }
 
-func TestHistoryLaneW3ValidateEnumsAndModel(t *testing.T) {
+func TestHistoryLaneValidateEnumsAndModel(t *testing.T) {
 	base := DefaultHistoryLane()
 	goodModels := []string{
 		"synth-lane-model-2026",
@@ -151,7 +151,7 @@ func TestHistoryLaneW3ValidateEnumsAndModel(t *testing.T) {
 	}
 }
 
-func TestHistoryLaneW3NormalizeClampsNewFields(t *testing.T) {
+func TestHistoryLaneNormalizeClampsNewFields(t *testing.T) {
 	h := HistoryLaneConfig{
 		Mode:           "PILOT",
 		Model:          "  synth-lane-model-2026  ",
@@ -191,7 +191,7 @@ func TestHistoryLaneW3NormalizeClampsNewFields(t *testing.T) {
 	if badEffort.Effort != HistoryEffortLow {
 		t.Errorf("invalid effort normalize = %q, want low", badEffort.Effort)
 	}
-	// The staged ramp values the rollout plan uses are all accepted unchanged.
+	// Typical concurrency and RPM limit combinations are accepted unchanged.
 	for _, cc := range []int{2, 3, 4} {
 		for _, rpm := range []int{8, 12, 20} {
 			cfg := DefaultHistoryLane()
@@ -204,7 +204,7 @@ func TestHistoryLaneW3NormalizeClampsNewFields(t *testing.T) {
 	}
 }
 
-func TestHistoryLaneW3ParseConfigNewBlock(t *testing.T) {
+func TestHistoryLaneParseConfigNewBlock(t *testing.T) {
 	raw := []byte(`{"history_lane":{
 		"enabled":true,"mode":"active","model":"synth-provider/synth-lane-model",
 		"effort":"medium","max_tokens":20000,"max_concurrency":4,"max_rpm":20}}`)
@@ -216,9 +216,9 @@ func TestHistoryLaneW3ParseConfigNewBlock(t *testing.T) {
 	if !h.HistoryExecutionEnabled() || h.Mode != HistoryModeActive ||
 		h.Model != "synth-provider/synth-lane-model" || h.Effort != HistoryEffortMedium ||
 		h.MaxTokens != 20000 || h.MaxConcurrency != 4 || h.MaxRPM != 20 {
-		t.Fatalf("W3 block not parsed/normalized: %+v", h)
+		t.Fatalf("history_lane block not parsed/normalized: %+v", h)
 	}
-	// Omitted W3 fields take the locked defaults.
+	// Omitted history_lane fields take the default values.
 	def, err := ParseConfig([]byte(`{"history_lane":{"enabled":true}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -226,11 +226,11 @@ func TestHistoryLaneW3ParseConfigNewBlock(t *testing.T) {
 	dh := def.HistoryLane
 	if dh.Mode != HistoryModeShadow || dh.Effort != HistoryEffortLow ||
 		dh.MaxTokens != DefaultHistoryMaxTokens || dh.MaxConcurrency != 2 || dh.MaxRPM != 8 {
-		t.Fatalf("omitted W3 fields should default: %+v", dh)
+		t.Fatalf("omitted history_lane fields should default: %+v", dh)
 	}
 }
 
-// TestHistoryLanePilotScopeValidation is the P1-1 config-side regression: an
+// TestHistoryLanePilotScopeValidation checks the config-side guard: an
 // enabled pilot with no month/chat scope is refused (the engine would otherwise
 // admit the whole backlog), while shadow/active and a properly scoped pilot pass.
 func TestHistoryLanePilotScopeValidation(t *testing.T) {

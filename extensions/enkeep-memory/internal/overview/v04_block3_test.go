@@ -399,7 +399,7 @@ func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 	}
 
 	// KindOpsRunbook must always return cats=nil, space="" from tags() regardless of text or member tags.
-	pOps := &Pattern{ID: "ov:ops-clean", Facet: string(entry.Tools), Kind: KindOpsRunbook, Text: "运行心率回补脚本 run.sh", EvidenceIDs: ids}
+	pOps := &Pattern{ID: "ov:ops-clean", Facet: string(entry.Tools), Kind: KindOpsRunbook, Text: "运行温室滴灌巡检脚本 run.sh", EvidenceIDs: ids}
 	if cats, space := tags(st, pOps, ids); len(cats) != 0 || space != "" {
 		t.Fatalf("ops_runbook tags() must return nil, \"\", got cats=%v space=%q", cats, space)
 	}
@@ -487,9 +487,9 @@ func TestReconcileSinglePrincipleUpgradeAndCrossKindTension(t *testing.T) {
 	s := newState()
 	s.Patterns["ov:single"] = &Pattern{
 		ID: "ov:single", Facet: string(entry.Judgement), Kind: KindPrinciple, Lifecycle: Core,
-		Text:            "单次交付优先收窄核心范围，除非根因分散必须整体设计",
-		Exception:       "反复偏离或散点根因时推倒重做整体设计",
-		DefaultContrast: "每次都全量重构",
+		Text:            "单次修枝优先收窄单株范围，除非虫害蔓延必须整园重整",
+		Exception:       "多畦同时长虫时推倒重做整园排水与修枝",
+		DefaultContrast: "每次都全园翻修",
 		EvidenceIDs:     []string{"t1", "t2", "t3"}, ScenesCount: 3, SourcesCount: 3, UniqueQuotes: 3, ActiveWeeks: []string{"2026-W45", "2026-W46", "2026-W47"},
 	}
 	s.Patterns["ov:princ"] = &Pattern{
@@ -518,12 +518,12 @@ func TestReconcileSinglePrincipleUpgradeAndCrossKindTension(t *testing.T) {
 		return reconcileOutput{
 			Tensions: []reconcileTension{
 				{
-					Keep:  idBySub("收窄核心范围"),
+					Keep:  idBySub("收窄单株范围"),
 					Merge: []string{},
-					Text:  "按问题性质切换交付尺度：单次局部任务收窄核心，散点根因整体设计。",
+					Text:  "按园地情况切换修整尺度：单株局部修枝，多畦蔓延再整园重整。",
 					Poles: []Pole{
-						{When: "单次局部交付时", Choice: "收窄到最小核心闭环"},
-						{When: "反复偏离或根因分散时", Choice: "从底座整体重新设计"},
+						{When: "单株局部长歪时", Choice: "只修单株局部枝条"},
+						{When: "多畦反复长虫时", Choice: "重整整园排水与架面"},
 					},
 					Reason: "upgrade single principle into structured poles",
 				},

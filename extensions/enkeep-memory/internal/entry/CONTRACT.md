@@ -63,7 +63,7 @@ that every change is an event.
   (S3), `asks/<day>` (S2), `todos/<id>` (S5).
 - Switch keys: `K1`…`K22`, per item `K2.<fork type>`, `K13.<category>` (no effect since 0.2.0-beta.40), `K16.<source>`, `K22.<category>` (`entry.Switch`).
 
-## Exit files (data directory; contract with the hub, design §12)
+## Exit files (data directory; contract with the hub)
 
 | Exit | Path | Max | Hub change |
 |---|---|---|---|

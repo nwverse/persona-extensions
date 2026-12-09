@@ -138,12 +138,12 @@ var (
 		`大白话|白话|简明|简洁|先给结论|先说结论|结论优先|结构化|汇报|同步|对齐|说明|解释|总结|概括|列出|区分|保留|优先|坚持|保持|尽量|遵循|遵守|` +
 		`语气|风格|表达|取舍|依据|来源|原始|事实|证据|客观|清晰|明确|准确|完整|具体|可执行|直接给|先看|先做|先问|先说|按.*执行|用.*表达|以.*为准|只.*不`)
 
-	// Explicit high-start user correction phrasing for 11-07 Tier 1 recall + Band 0 hot slot.
+	// Explicit high-start user correction phrasing for Tier 1 recall + Band 0 hot slot.
 	explicitCorrectionRe = regexp.MustCompile(`(?i)` +
 		`\b(?:never|always|don't|do\s+not|must|should\s+not|shouldn't|stop\s+\w+ing)\b|` +
 		`不要|禁止|不得|严禁|切勿|别再|以后.{0,6}(?:必须|一定|不要|别)|说过.{0,6}次|应该|必须|务必`)
 
-	// Sequential procedural checklist detector (BRIEF.md:11 guard: "做 A 之前先做 B ... 做了 D 再做 E").
+	// Sequential procedural checklist detector (ordered multi-step phrasing).
 	stepChecklistRe = regexp.MustCompile(`(?i)` +
 		`(?:step\s*1\b.*step\s*2\b.*step\s*3\b)|` +
 		`(?:第\s*[一1]\s*步.*第\s*[二2]\s*步.*第\s*[三3]\s*步)|` +
@@ -459,7 +459,7 @@ func ApplyMemoryClassV06(e *Entry, class MemoryClass) {
 }
 
 // IsExplicitCorrectionText reports whether text/quote expresses an explicit user correction or imperative rule
-// ("always/never/don't/must", "不要/禁止/必须/应该/说过多少次") for 11-07 Tier 1 high-start classification.
+// ("always/never/don't/must", "不要/禁止/必须/应该/说过多少次") for Tier 1 high-start classification.
 func IsExplicitCorrectionText(text string) bool {
 	t := strings.TrimSpace(text)
 	if t == "" {

@@ -141,8 +141,8 @@ func TestPayloadCategories(t *testing.T) {
 		}
 	}
 
-	// Cross-word Chinese false positives & Impact.Action exclusion regressions (v0.4.0 rehearsal round 1).
-	rehearsalFP := []struct {
+	// Cross-word Chinese false positives & Impact.Action exclusion regressions.
+	crossWordFP := []struct {
 		name  string
 		entry *Entry
 	}{
@@ -160,64 +160,64 @@ func TestPayloadCategories(t *testing.T) {
 			Impact: Impact{Moment: "reply_person", Action: "把育苗盘的节奏焦虑记进花园日志", Object: "焦虑情绪"},
 		}},
 	}
-	for _, tc := range rehearsalFP {
+	for _, tc := range crossWordFP {
 		if got := PayloadCategories(tc.entry.Facet, tc.entry.PayloadTexts()...); len(got) != 0 {
 			t.Errorf("%s: PayloadCategories(PayloadTexts) = %v, want empty", tc.name, got)
 		}
 	}
 
-	// Insomnia maps solely to health (not emotion) so sensitive-v04.md and profile-v04.md stay consistent.
-	if got := PayloadCategories(Persona, "用户这几天失眠，晚上睡不着"); !slices.Equal(got, []string{CatHealth}) {
+	// Insomnia maps solely to health (not emotion) so sensitive and profile categorization stay consistent.
+	if got := PayloadCategories(Persona, "占位用户最近失眠，晚上睡不着"); !slices.Equal(got, []string{CatHealth}) {
 		t.Errorf("insomnia PayloadCategories = %v, want [health]", got)
 	}
 
-	// Rehearsal round 2: 6 cross-word / ambiguous false positives + PayloadTexts work-method boundary.
-	rehearsalRound2FP := []struct {
+	// Ambiguous cross-word false positives + PayloadTexts work-method boundary.
+	ambiguousFP := []struct {
 		name  string
 		entry *Entry
 	}{
 		{"api_diagnosis_endpoint", &Entry{Facet: Workflow, Text: "调用 hub API 或诊断端点排查问题"}},
 		{"auto_diagnose_issue", &Entry{Facet: Interaction, Text: "自动诊断问题并明确诊断边界"}},
-		{"service_side_effect", &Entry{Facet: Judgement, Text: "避免对线上服务产生脏数据或副作用"}},
-		{"decide_investment_priority", &Entry{Facet: Judgement, Text: "在多项工作之间决定投入优先级时先看杠杆"}},
+		{"service_side_effect", &Entry{Facet: Judgement, Text: "避免对服务产生脏数据或副作用"}},
+		{"decide_investment_priority", &Entry{Facet: Judgement, Text: "在多项果园事项之间决定投入优先级时先看杠杆"}},
 		{"add_account_auth", &Entry{Facet: Workflow, Text: "先设置 mentor 或加入账号授权再分配权限"}},
-		{"interview_complained_about", &Entry{Facet: World, Text: "候选人因拒绝面试被告状，后续被告知流程取消"}},
-		{"ai_passport_product", &Entry{Facet: World, Text: "排查某 AI Passport 登录回调异常"}},
-		{"domestic_visa_payment", &Entry{Facet: Workflow, Text: "测试国内 visa 付款渠道与个人资料目录 bank、visa 配置"}},
+		{"interview_complained_about", &Entry{Facet: World, Text: "占位角色因改期被告状，后续被告知流程取消"}},
+		{"ai_passport_product", &Entry{Facet: World, Text: "排查某示例 Passport 登录回调异常"}},
+		{"domestic_visa_payment", &Entry{Facet: Workflow, Text: "测试占位商店的 visa 付款渠道与示例目录 bank、visa 配置"}},
 		{"work_rejected_family_object_health", &Entry{
 			Facet:    Interaction,
 			Text:     "修剪绿篱时直接剪到统一高度",
 			Rejected: "反面举例：只讲母亲种的那排绿篱",
-			Object:   "心率回补待办",
+			Object:   "占位传感同步待办",
 		}},
 	}
-	for _, tc := range rehearsalRound2FP {
+	for _, tc := range ambiguousFP {
 		if got := PayloadCategories(tc.entry.Facet, tc.entry.PayloadTexts()...); len(got) != 0 {
 			t.Errorf("%s: PayloadCategories(PayloadTexts) = %v, want empty", tc.name, got)
 		}
 	}
 
 	// Tightened true positives must still hit accurately.
-	rehearsalRound2TP := []struct {
+	tightenedTP := []struct {
 		name  string
 		facet Facet
 		text  string
 		want  string
 	}{
 		{"clinical_diagnosis_health", Persona, "医院确诊为合成病症，医生建议观察药物副作用", CatHealth},
-		{"fund_dca_finance", Persona, "每月定投指数基金并等工资入账后自动分账", CatFinance},
-		{"lawsuit_defendant_legal", Persona, "因私人纠纷成为被告，正在准备应诉材料", CatLegalID},
+		{"fund_dca_finance", Persona, "每月按占位计划定投指数基金并等工资入账后自动分账", CatFinance},
+		{"lawsuit_defendant_legal", Persona, "因占位纠纷成为被告，正在准备应诉材料", CatLegalID},
 		{"synth_visa_renewal_legal", Persona, "Preparing synth tourist visa renewal and passport photo", CatLegalID},
 		{"renew_the_passport_legal", Workflow, "renew the passport before the trip", CatLegalID},
 	}
-	for _, tc := range rehearsalRound2TP {
+	for _, tc := range tightenedTP {
 		if got := PayloadCategories(tc.facet, tc.text); !slices.Contains(got, tc.want) {
 			t.Errorf("%s: PayloadCategories = %v, want to contain %q", tc.name, got, tc.want)
 		}
 	}
 
 	// Ops runbook entries never inherit non-user sensitive tags via TagSpace or MergeCategories.
-	opsEntry := &Entry{Facet: Tools, Text: "在专用节点跑心率回补脚本 run.sh"}
+	opsEntry := &Entry{Facet: Tools, Text: "在占位节点跑定时同步脚本 run.sh"}
 	opsEntry.TagSpace("health")
 	if opsEntry.IsSensitive() || opsEntry.OriginSpace != "" {
 		t.Fatalf("ops runbook must not inherit space sensitivity: %+v", opsEntry)
@@ -251,11 +251,11 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 		}
 	}
 
-	// 2. Wearable / health-device API quota & sync errors must NOT be tagged health.
+	// 2. Wearable / sensor API quota & sync errors must NOT be tagged health.
 	apiQuotaCases := []string{
-		"健康手环同步脚本拉取心率数据时触发 API 配额限流报错",
-		"回补睡眠和心率历史数据时接口返回 HTTP 429 rate limit",
-		"Wearable sync script hit API quota error fetching heart rate field",
+		"占位穿戴设备同步脚本拉取传感器数据时触发 API 配额限流报错",
+		"占位同步任务拉取睡眠和心率示例数据时接口返回 HTTP 429 rate limit",
+		"Wearable sync script hit API quota error fetching synthetic heart rate field",
 	}
 	for _, txt := range apiQuotaCases {
 		if got := PayloadCategories(World, txt); slices.Contains(got, CatHealth) {
@@ -312,19 +312,19 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 	}
 
 	// 5. Genuine personal health / emotion / finance / legal_id / relationships must hit 100%.
-	genuineCases := []struct {
+	tpCases := []struct {
 		name  string
 		facet Facet
 		text  string
 		want  string
 	}{
-		{"real_insomnia_health", Persona, "近期连续失眠且占位健康事项异常，正在服药调理", CatHealth},
-		{"real_emotion", Persona, "近期情绪耗竭、重度焦虑并每周做心理咨询", CatEmotion},
-		{"real_finance_assets", Persona, "调整家庭资产配置并提前偿还房贷，同时记录信用卡账单还款日", CatFinance},
-		{"real_legal_visa", Persona, "占位 visa renewal 与护照续签材料下月截止", CatLegalID},
-		{"real_family_not_fiction", Persona, "我的母亲下周复诊，伴侣一起陪同", CatRelationships},
+		{"tp_insomnia_health", Persona, "占位记录显示连续失眠且占位健康事项异常，正在服药调理", CatHealth},
+		{"tp_emotion", Persona, "占位记录情绪耗竭、重度焦虑并每周做心理咨询", CatEmotion},
+		{"tp_finance_assets", Persona, "占位家庭资产配置并提前偿还房贷，同时记录信用卡账单还款日", CatFinance},
+		{"tp_legal_visa", Persona, "占位 visa renewal 与护照续签材料下月截止", CatLegalID},
+		{"tp_family_not_fiction", Persona, "占位母亲下周复诊，伴侣一起陪同", CatRelationships},
 	}
-	for _, tc := range genuineCases {
+	for _, tc := range tpCases {
 		got := PayloadCategories(tc.facet, tc.text)
 		if !slices.Contains(got, tc.want) {
 			t.Errorf("%s: PayloadCategories(%q) = %v, want to contain %q", tc.name, tc.text, got, tc.want)

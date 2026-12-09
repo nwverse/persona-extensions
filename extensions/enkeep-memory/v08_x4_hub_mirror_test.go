@@ -268,7 +268,7 @@ func TestV08X4_CarPreflightAndDeliveryReplayArmV8Synthetic(t *testing.T) {
 		"inc-v8-1": "amber-kiln",
 	})
 	attrPath := writeJSON("attr.json", map[string]any{
-		"schema": "dev58-attribution-v1",
+		"schema": "synth-attribution-v1",
 		"cases": map[string]any{
 			"inc-v8-1": map[string]any{
 				"id":           "inc-v8-1",
