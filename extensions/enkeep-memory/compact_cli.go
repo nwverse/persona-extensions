@@ -309,7 +309,7 @@ type compactEntryDigest struct {
 }
 
 // compactVerifyState holds the lightweight verification projection per entry used during Pass 2 streaming replay
-// so verification never materializes 58k+ full *entry.Entry structs in RAM simultaneously.
+// so verification never materializes all full *entry.Entry structs in RAM simultaneously.
 type compactVerifyState struct {
 	Status     entry.Status
 	Deleted    bool
@@ -1184,7 +1184,7 @@ func compactEvents(dir string, dry, keepOrphanRuns bool) (*compactEventsReport, 
 		}
 	}
 
-	// Shrink Pass 1 tracker into a compact id -> [32]byte fingerprint map (~3.5 MiB for 58k entries)
+	// Shrink Pass 1 tracker into a compact id -> [32]byte fingerprint map
 	// and release all Pass 1 structures before Pass 2 streaming verification so the two never overlap in heap.
 	wantFP := make(map[string][32]byte, len(tracker))
 	for id, tr := range tracker {
@@ -2701,7 +2701,7 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 	itemColdCut := compactAddDaysStr(asOf, -store.HotInactiveItemDays)
 	inlineRunsFrom := max(0, runsTotal-store.HotRunReportsKeep)
 
-	// Pass 2: collect entry IDs referenced by hot entries (only ~1.5 MiB for 55k entries).
+	// Pass 2: collect entry IDs referenced by hot entries (IDs only, not full entry payloads).
 	var referenced map[string]struct{}
 	if hasEntries {
 		referenced, err = collectReferencedEntryIDsStreaming(statePath)

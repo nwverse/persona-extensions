@@ -10,7 +10,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Readings of facets ① and ② (design 9.2), over the two weeks ending on a day:
+// Readings of facets ① and ②, over the two weeks ending on a day:
 //
 //	R1        corrections per 100 user messages (den: user messages)
 //	R1.recur  recurrences: corrections after their entry took effect (den: corrections filed against an entry);
@@ -125,7 +125,7 @@ func periodDays(day string, n int) []string {
 	return out
 }
 
-// Volume is what the tool-segment reading cost over some days: the page's "read this week, segments dug" (3.1).
+// Volume is what the tool-segment reading cost over some days: the page's "read this week, segments dug".
 type Volume struct {
 	Days         int            `json:"days"`
 	FoldBytes    int            `json:"fold_bytes"`    // folded pages read

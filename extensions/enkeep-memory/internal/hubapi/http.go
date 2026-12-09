@@ -28,7 +28,7 @@ type HTTP struct {
 	// Paging is no longer set by hand: Interactions always asks with since / before and tells an older hub (which
 	// ignores them) by the cards it answers. Kept so callers that set it still compile.
 	Paging bool
-	// Call is the extension's RPC to the hub (ext.Hub.Call), for what is not an HTTP route: assistant.memory (H2).
+	// Call is the extension's RPC to the hub (ext.Hub.Call), for what is not an HTTP route: assistant.memory.
 	// Nil: those sources are missing.
 	Call func(ctx context.Context, method string, params, out any) error
 	// Bytes counts the response bytes read, by route kind (sessions, items, interactions, todos, decisions, about);
@@ -278,9 +278,9 @@ func spaceOf(assistant bool, space string) string {
 	return strings.TrimSpace(space)
 }
 
-// Sessions lists the sessions updated since since, in the paged list (limit, cursor), without subagents (their work
+// Sessions lists the sessions updated at or after since, in the paged list (limit, cursor), without subagents (their work
 // shows in the parent's items). Every space's sessions are listed, the health space's too (0.2.0-beta.40: collect
-// everything, tag it, decide by scene; design v2 §3.3b): each carries its space.
+// everything, tag it, decide by scene): each carries its space.
 func (h *HTTP) Sessions(ctx context.Context, since time.Time) ([]Session, error) {
 	q := url.Values{"limit": {"200"}}
 	var out []Session
@@ -358,7 +358,7 @@ type hubItem struct {
 	Fold *hubFold `json:"fold"`
 }
 
-// hubFold is proto.Fold. errors and tool_names come with H3: their presence is what Known says.
+// hubFold is proto.Fold. errors and tool_names require hub fold-metadata support: their presence is what Known says.
 type hubFold struct {
 	Items   int `json:"items"`
 	Tools   int `json:"tools"`
@@ -416,11 +416,11 @@ func (it hubItem) item() Item {
 	return out
 }
 
-// maxItemPages bounds pagination of a single session's items (v0.5 §1.4: raised from 200 to 500
+// maxItemPages bounds pagination of a single session's items (raised from 200 to 500
 // so long historical sessions paginate completely; reaching the cap marks ItemsPage.Truncated).
 var maxItemPages = 500
 
-// ItemsPage holds session items together with pagination diagnostics (v0.5 §1.4).
+// ItemsPage holds session items together with pagination diagnostics.
 type ItemsPage struct {
 	Items        []Item
 	Truncated    bool
@@ -712,8 +712,8 @@ func clip(s string, n int) string {
 // Interactions reads the cards (GET /api/v1/interactions/history). It asks with since, before / before_id and kind
 // and follows next_before / next_before_id until the hub gives no cursor: with an extension token a page may hold
 // fewer cards than asked, or none, because private and health cards the hub leaves out still take their place, so a
-// short page is not the end. A hub before H3 ignores the range and answers its newest ≤500: that is told by cards
-// outside the range, which are then dropped here, and the answer comes with *WaitingHub{"H3"}. The hub already
+// short page is not the end. A hub without paging support ignores the range and answers its newest ≤500: that is told
+// by cards outside the range, which are then dropped here, and the answer comes with a *WaitingHub error. The hub already
 // leaves out private and health cards for an extension's token; the checks here stay as a second guard.
 func (h *HTTP) Interactions(ctx context.Context, q InteractionsQuery) ([]Interaction, error) {
 	limit := 500
@@ -760,7 +760,7 @@ func (h *HTTP) Interactions(ctx context.Context, q InteractionsQuery) ([]Interac
 				outside := (!q.Since.IsZero() && x.At.Before(q.Since)) || (!q.Before.IsZero() && !x.At.Before(q.Before)) ||
 					(q.Kind != "" && x.Kind != q.Kind)
 				if outside {
-					old = true // the hub did not apply the range: a hub before H3
+					old = true // the hub did not apply the range: a hub without paging support
 					continue
 				}
 				if x.Private {
@@ -808,7 +808,7 @@ type hubTodo struct {
 	} `json:"spaces"`
 }
 
-// Todos lists the to-dos updated since since, every space's.
+// Todos lists the to-dos updated at or after since, every space's.
 func (h *HTTP) Todos(ctx context.Context, since time.Time) ([]Todo, error) {
 	var r struct {
 		Todos []hubTodo `json:"todos"`
@@ -885,9 +885,9 @@ func (h *HTTP) AboutMe(ctx context.Context) (string, error) {
 	return r.Notes, nil
 }
 
-// Memories reads the assistant's hand-written memory with the RPC assistant.memory (H2, scope
+// Memories reads the assistant's hand-written memory with the RPC assistant.memory (hub memory read, scope
 // assistant.memory.read): the metadata, and the text with content. A hub without the method, or before the
-// manifest declares the scope (it is declared once the hub that knows it is deployed), is *WaitingHub{"H2"}; the
+// manifest declares the scope (it is declared once the hub that knows it is deployed), returns a *WaitingHub error; the
 // assistant's computer away is ErrOffline (missing for now, not an empty memory); no memory at all is an empty list.
 func (h *HTTP) Memories(ctx context.Context, content bool) ([]MemoryFile, error) {
 	if h.Call == nil {
@@ -930,7 +930,7 @@ func memoryErr(err error) error {
 }
 
 // Adoptions reads back what the hub took of the data contributions (assistant.data_status, hub #5834/#5865: no
-// parameters, no permission, only the extension's own). A hub without the method waits for H1.
+// parameters, no permission, only the extension's own). A hub without the method returns a *WaitingHub error.
 func (h *HTTP) Adoptions(ctx context.Context) ([]Adoption, error) {
 	if h.Call == nil {
 		return nil, &WaitingHub{Change: "H1"}

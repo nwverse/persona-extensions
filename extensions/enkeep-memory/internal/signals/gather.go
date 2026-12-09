@@ -50,7 +50,7 @@ type gathered struct {
 	Cards      []hubapi.Interaction
 	Todos      []hubapi.Todo
 	Memories   []hubapi.MemoryFile
-	// Ledger are the quotes of the hub's ledger entries by the user (design v2 I1; none on a hub without it): what
+	// Ledger are the quotes of the hub's ledger entries by the user (empty on a hub without ledger support): what
 	// verifies the user's words relayed in a task prompt (userMsgs).
 	Ledger    []string
 	FoldBytes int
@@ -225,7 +225,7 @@ type msg struct {
 
 // userMsgs lists the day's messages by the user. Texts the hub marks as not the user's (injected, relayed,
 // Persona's own notices) come as notices and are not here. A user-role text that is not the user's either is left
-// out too (design v2 §4.2, 0.2.0-beta.38: the speaker in three values): every one in a session Persona started (a
+// out too (0.2.0-beta.38: the speaker in three values): every one in a session Persona started (a
 // task, a relay), and elsewhere one with a task prompt's or a relay's marks or a test probe's shape (internal/relay);
 // pasted material is taken out of what is left. The user's words such a text relays count only when the hub's ledger
 // has them by the user and they are not among the day's own messages already (Relayed: counted once).
@@ -326,7 +326,7 @@ func (g *gathered) asks() int {
 	return n
 }
 
-// foldsUnknown counts the day's folds without an error count (a hub without H3).
+// foldsUnknown counts the day's folds without an error count (a hub without fold-metadata support).
 func (g *gathered) foldsUnknown() int {
 	n := 0
 	for _, s := range g.Sessions {
