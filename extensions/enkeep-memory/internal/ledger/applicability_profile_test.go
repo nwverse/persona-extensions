@@ -21,7 +21,7 @@ func TestRuleMemoryClassV06PreservingCoreProfile(t *testing.T) {
 			Last:   "2026-12-01",
 			Evidence: []entry.Evidence{
 				{Source: entry.SrcAssistant, Ref: "chats/herb-1", Day: "2026-10-15", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: "Always check terrace herbarium moisture labels"},
-				{Source: entry.SrcAssistant, Ref: "chats/herb-2", Day: "2026-11-05", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf, Quote: "Always check terrace herbarium moisture labels"},
+				{Source: entry.SrcAgent, Ref: "agents/herb-2", Day: "2026-11-05", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf, Quote: "Always check terrace herbarium moisture labels"},
 				{Source: entry.SrcAssistant, Ref: "chats/herb-3", Day: "2026-12-01", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: "Always check terrace herbarium moisture labels"},
 			},
 		},
