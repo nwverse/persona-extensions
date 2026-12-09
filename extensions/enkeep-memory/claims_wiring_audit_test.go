@@ -47,7 +47,7 @@ func synthGlobalRule(t *testing.T, id, text string, timeBound *entry.ClaimTime) 
 	return e
 }
 
-// TestAppMidRequestHotReloadSingleSnapshotAndNoCachePoisoning verifies S1:
+// TestAppMidRequestHotReloadSingleSnapshotAndNoCachePoisoning verifies that
 // when claims_read is hot-reloaded mid-request right after the single entry
 // snapshot, the in-flight request (memoryPageCtx, exitTraces, and self-card
 // surface freeze) finishes consistently with its entry snapshot AND never
@@ -157,7 +157,7 @@ func TestAppMidRequestHotReloadSingleSnapshotAndNoCachePoisoning(t *testing.T) {
 	}
 }
 
-// TestAppUpdateConfigNormalizedClaimsReadNoOpDoesNotInvalidateCache verifies S3:
+// TestAppUpdateConfigNormalizedClaimsReadNoOpDoesNotInvalidateCache verifies that
 // updating claims_read from "" to "off" (or "OFF") is a normalized no-op and
 // MUST NOT bump memCacheGeneration.
 func TestAppUpdateConfigNormalizedClaimsReadNoOpDoesNotInvalidateCache(t *testing.T) {
@@ -684,12 +684,12 @@ func TestOfflineCLIsClaimsReadFlagEnvDefaultAndPrecedence(t *testing.T) {
 	})
 }
 
-// TestAppPersonPortraitsAndExitAuditEnforceCorrectionA verifies R3 + Correction A
+// TestAppPersonPortraitsAndExitAuditEnforceUserPartialExclusions verifies
 // end-to-end: under claims_read=on, person portrait cards omit entries carrying
 // user-grade partial exclusions regardless of wire_applicability, memory.entries
 // omits them when wire is unavailable and attaches wire triples when wire is
 // active, and exit-audit reports exact reason/ID telemetry with zero entry text.
-func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
+func TestAppPersonPortraitsAndExitAuditEnforceUserPartialExclusions(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
 	t.Setenv(curate.WireApplicabilityEnv, "")
 	memsrc.ClearPagePoolCache()
@@ -874,8 +874,8 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 	}
 }
 
-// TestCorrectionLogFailClosedFourCasesAndStatusAndAudit verifies R5 + Correction B
-// across all four correction-log shapes:
+// TestCorrectionLogFailClosedFourCasesAndStatusAndAudit verifies fail-closed
+// correction-log handling across all four correction-log shapes:
 //  1. normal valid log -> claims_read=on active, wire triples attached, status clean, exit-audit passes;
 //  2. middle bad JSON line -> fail-closed off (valid line 1 NOT applied!), zero wire triples,
 //     enkeep_rerun_status reports unreadable, exit-audit fails log_unreadable;
@@ -1018,7 +1018,7 @@ func TestCorrectionLogFailClosedFourCasesAndStatusAndAudit(t *testing.T) {
 	}
 }
 
-// TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral verifies R6 + C:
+// TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral verifies that:
 //   - off and shadow share the exact same pre-upgrade durable freeze ledger key
 //     (zero re-freeze under shadow, no claims fields persisted under off/shadow);
 //   - under claims_read=on, appending a user exclusion breaks same-day freeze

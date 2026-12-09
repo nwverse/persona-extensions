@@ -318,7 +318,7 @@ func TestW2FreezeLedgerClaimsModeAndCorrectionBreak(t *testing.T) {
 	}
 }
 
-func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples(t *testing.T) {
+func TestMemsrcOmitUserPartialExclusionWhenWireUnavailableOrNoTriples(t *testing.T) {
 	ClearPagePoolCache()
 	mainRow := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}
 	makeGlobal := func(id, text string) *entry.Entry {

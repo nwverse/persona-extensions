@@ -373,8 +373,8 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 	}
 }
 
-// TestOverviewRefreshFailClosedOnCorruptCorrectionLog verifies R5 + Correction B:
-// when applicability-corrections.jsonl has a corrupt line, overview promotion
+// TestOverviewRefreshFailClosedOnCorruptCorrectionLog verifies fail-closed overview
+// refresh: when applicability-corrections.jsonl has a corrupt line, overview promotion
 // under claims_read=on falls back fail-closed to off without using the partial
 // first half of the log.
 func TestOverviewRefreshFailClosedOnCorruptCorrectionLog(t *testing.T) {

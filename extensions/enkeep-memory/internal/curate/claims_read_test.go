@@ -554,7 +554,7 @@ func TestAuditClaimsStateCountersAndZeroRawText(t *testing.T) {
 	}
 }
 
-// TestCurateSplitSiblingAndColdMemberUnifiedJudgment verifies R4: a split
+// TestCurateSplitSiblingAndColdMemberUnifiedJudgment verifies that a split
 // sibling (<id>-ap2) with a user correction AND a class referencing a cold-tier
 // member produce the exact same judgment across exitline.ReadingFromEntriesResolved,
 // ReadStateEntryClaimsWithSource, SettleWithClaimsSource, and EntryToSettleRecordWithClaimsSource.
@@ -699,7 +699,7 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 	}
 }
 
-// TestRunSettleV2FailClosedOnCorruptCorrectionLog verifies R5 + Correction B:
+// TestRunSettleV2FailClosedOnCorruptCorrectionLog verifies fail-closed settlement:
 // when applicability-corrections.jsonl contains a corrupt middle line, RunSettleV2
 // falls back fail-closed to claims_read=off without applying the valid first half.
 func TestRunSettleV2FailClosedOnCorruptCorrectionLog(t *testing.T) {
