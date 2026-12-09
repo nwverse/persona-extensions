@@ -178,10 +178,10 @@ func TestHealthPageSeparatesRefusalAndUnreadableSections(t *testing.T) {
 	}
 	refJSON, _ := json.Marshal(refSec)
 	unrJSON, _ := json.Marshal(unrSec)
-	if !strings.Contains(string(refJSON), "Orchard Refused Chat") || strings.Contains(string(refJSON), "Bakery Truncated Chat") {
+	if !strings.Contains(string(refJSON), "Orchard Refused Chat") || strings.Contains(string(refJSON), "Bakery Truncated") {
 		t.Fatalf("refusal section mixed rows: %s", string(refJSON))
 	}
-	if !strings.Contains(string(unrJSON), "Bakery Truncated Chat") || strings.Contains(string(unrJSON), "Orchard Refused Chat") {
+	if !strings.Contains(string(unrJSON), "Bakery Truncated Ch…") || strings.Contains(string(unrJSON), "Orchard Refused") {
 		t.Fatalf("unreadable section mixed rows: %s", string(unrJSON))
 	}
 	if !strings.Contains(refSec.Footer, "跳过 1 批，摘要没读 4 行。") {
