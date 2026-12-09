@@ -44,6 +44,13 @@
 //	                                       one-click rollback of era=history pilot entries (raw archives/done kept)
 //	enkeep-memory history-replay -state DIR -month YYYY-MM [-dry-run] [-as-of YYYY-MM-DD]
 //	                                       zero-model re-settlement of one archived month
+//	enkeep-memory state-digest -state DIR -day YYYY-MM-DD -exec-day YYYY-MM-DD [-runs-since YYYY-MM-DD] -out FILE
+//	                                       stream a content-free verification digest from read-only state files
+//	                                       (128 MiB / GOGC=50 soft limit unless ENKEEP_MEMORY_LIMIT_MIB is set;
+//	                                        element buffer bounded, total digest memory scales with entries + corrections)
+//	enkeep-memory state-digest-diff -before FILE -after FILE
+//	                                       compare two state-digest files and check zero-regression invariants
+//	                                       (loads both digest files into memory; same soft limit and env override)
 package main
 
 import (
@@ -53,7 +60,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
@@ -101,6 +110,13 @@ func isServeArgs(args []string) bool {
 func memguardConfigForArgs(args []string, logf func(format string, args ...any)) memguard.Config {
 	if isServeArgs(args) {
 		return memguard.Config{Logf: logf}
+	}
+	if len(args) > 0 && (args[0] == "state-digest" || args[0] == "state-digest-diff") {
+		return memguard.Config{
+			LimitMiB: memguard.MinLimitMiB,
+			GOGC:     memguard.DefaultGOGC,
+			Logf:     logf,
+		}
 	}
 	return memguard.OfflineConfig(logf)
 }
@@ -150,6 +166,20 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "exit-audit" {
 		if err := exitAuditCmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory exit-audit:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "state-digest" {
+		if err := stateDigestCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory state-digest:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "state-digest-diff" {
+		if err := stateDigestDiffCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory state-digest-diff:", err)
 			os.Exit(1)
 		}
 		return
@@ -308,7 +338,14 @@ func main() {
 			a.readOnly = true
 		}
 	}
+	// Keep SIGINT/SIGTERM registered past ext.Main's own signal cleanup so a signal
+	// arriving while a.Close() drains within its total deadline does not terminate
+	// mid-flush; release masking immediately once a.Close() returns.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	ext.Main(program(a))
+	a.Close()
+	signal.Stop(sigCh)
 }
 
 func program(a *app) ext.Program {

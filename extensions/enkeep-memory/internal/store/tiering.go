@@ -266,6 +266,9 @@ func (s *Store) saveItemsSidecarLocked() error {
 	}
 	err := writeItemsSidecarAtomic(s.itemsSidecarPath(), s.S.Items)
 	s.invalidateItemsIndex()
+	if err == nil {
+		s.itemsSaveCount.Add(1)
+	}
 	return err
 }
 
@@ -1573,6 +1576,7 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	if err := writeItemsSidecarAtomic(s.itemsSidecarPath(), hotItems); err != nil {
 		return nil, fmt.Errorf("write items-v3.json: %w", err)
 	}
+	s.itemsSaveCount.Add(1)
 	s.invalidateItemsIndex()
 
 	// Write or update quotes-v3.jsonl sidecar (idempotent: zero disk writes when already tiered with no new inline quotes).

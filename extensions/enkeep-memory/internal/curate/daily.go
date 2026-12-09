@@ -43,6 +43,12 @@ var ErrDailyReadRefusedRetry = errors.New("daily read refused: retrying before a
 // (5m, then 15m) when read refusals occur before accepting partial skips on the next attempt (0.7.8).
 const DailyReadRefusalRetries = 2
 
+// dailyCheckpointInterval bounds how frequently Stage 2 unit digestion writes a full
+// state+items checkpoint. Units digested between checkpoints keep their raw answers on disk
+// and are flushed on the next interval boundary, stage completion, pause, model outage, or
+// context cancellation.
+const dailyCheckpointInterval = 60 * time.Second
+
 // RunDaily curates one day: every entity with material that day goes through the same triage, the admitted ones
 // are digested with citations, the answers are checked, and what passes becomes items and graph assertions. It is
 // idempotent: a unit whose admitted lines and prompt did not change since it was last digested is skipped.
@@ -142,6 +148,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	dropDone := func() {
 		if !doneReleased {
 			doneReleased = true
+			// Persistence ordering invariant: never flush uncommitted Done overlay records
+			// into done-index.jsonl if RunDaily exits before state.json commits them. Every
+			// committed path persists state.json strictly before flushing done-index.jsonl
+			// (clearing doneDirty); any remaining dirty keys belong to an uncommitted exit
+			// and must be discarded before releaseDone.
+			c.St.DiscardDirtyDone()
 			releaseDone()
 		}
 	}
@@ -287,6 +299,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		stageLedger = &priorDone.ledgerDigest
 	}
+	dirtyUnits := 0
 	if !dry {
 		if preSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
 			c.logf("daily %s pre-digest live-delta drain: %v", day, derr)
@@ -296,7 +309,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		c.beginDailyClaimsReread(day, schema.DailyPrompt, schema.Ruleset, run.ID)
 		defer c.releaseClaimsReread()
 		if m != nil && !modelDown {
+			droppedBefore := 0
+			if c.claimsReread != nil {
+				droppedBefore = len(c.St.S.ClaimsReread[c.claimsReread.roundKey])
+			}
 			c.forgetDroppedUnitsClaimsReread(day, decisions)
+			if c.claimsReread != nil && len(c.St.S.ClaimsReread[c.claimsReread.roundKey]) != droppedBefore {
+				dirtyUnits++
+			}
 		}
 	}
 	stageLang := c.language()
@@ -312,14 +332,30 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			m = metered
 		}
 	}
+	lastCheckpoint := c.now()
 	if m != nil && !modelDown && c.Workers > 1 {
 		pw = c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, stageLedger, priorDone, c.prefetchOpts)
 		m = pw
 		defer closePrefetch()
 	}
 	partSeq := 0
+	flushDailyCheckpoint := func() error {
+		if dry || (dirtyUnits == 0 && !c.St.HasDirtyDone()) {
+			return nil
+		}
+		if err := c.St.Save(); err != nil {
+			return err
+		}
+		dirtyUnits = 0
+		lastCheckpoint = c.now()
+		return nil
+	}
 	for ui, d := range admitted {
 		if err := ctx.Err(); err != nil {
+			closePrefetch()
+			if serr := flushDailyCheckpoint(); serr != nil {
+				c.logf("daily %s shutdown checkpoint save: %v", day, serr)
+			}
 			return nil, err
 		}
 		u := byRef[d.Chat]
@@ -334,8 +370,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			recTrack = c.beginRecordingDigest(ctx, u)
 		}
 		digestedBefore := run.Counts["digested"] + run.Counts["digest_replayed"]
+		refusalsBefore := len(run.Refusals)
+		rejectedBefore := run.Counts["rejected"]
 		skippedBefore := countDailySkipped(run.Refusals)
 		wasMarkedBefore := c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
+		hadBackupBefore := c.claimsReread != nil && claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
+		clearedUnparsedRej := 0
 		if !dry {
 			c.setActiveClaimsRereadUnit(u.Ref, u.Day)
 		}
@@ -363,7 +403,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 					break
 				}
 				if len(wp.staleKeys) > 0 && countDailySkipped(run.Refusals) == wpSkippedBefore {
-					c.clearUnparsedRejectionsForKeys(wp.staleKeys)
+					clearedUnparsedRej += c.clearUnparsedRejectionsForKeys(wp.staleKeys)
 				}
 			}
 			if err != nil {
@@ -378,8 +418,19 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				// forget-then-insert cleanly (including superseding any fast-path event
 				// observed while the model was unavailable).
 				c.finishUnitClaimsReread(u.Ref, u.Day, true)
+				if clearedUnparsedRej > 0 || (c.claimsReread != nil &&
+					(claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != wasMarkedBefore ||
+						claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != hadBackupBefore)) {
+					dirtyUnits++
+				}
 			}
 			closePrefetch()
+			if ctx.Err() != nil {
+				if serr := flushDailyCheckpoint(); serr != nil {
+					c.logf("daily %s shutdown checkpoint save: %v", day, serr)
+				}
+				return nil, ctx.Err()
+			}
 			// A unit the model could not read: unavailable, or an error that held after every fallback model. The day
 			// is not done either way (0.2.0-beta.33): what was read is kept, the rest waits and the day runs again from
 			// where it stopped, as when the model is away. Counting the unit as an error and finishing the day would
@@ -396,12 +447,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			}
 			continue
 		}
+		reingestedCached := false
 		if !dry {
 			hadSkipped := countDailySkipped(run.Refusals) > skippedBefore
 			if !hadSkipped && !wasMarkedBefore && len(cachedParts) > 0 && c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) {
 				for _, cp := range cachedParts {
 					if raw, rerr := c.St.Raw(cp.done.Raw); rerr == nil {
 						c.ingestWithTrack(b, u, cp.d, owner, known, string(raw), cp.done, run, c.storedRewrite(cp.done), recTrack)
+						reingestedCached = true
 					}
 				}
 			}
@@ -419,16 +472,39 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		live.progress(func(p *Progress) { p.Refused = countRefusalsOnly(run.Refusals) })
 		if !dry {
+			claimsMarkerChanged := c.claimsReread != nil &&
+				(claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != wasMarkedBefore ||
+					claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != hadBackupBefore)
+			unitMutated := run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore ||
+				len(run.Refusals) > refusalsBefore ||
+				run.Counts["rejected"] > rejectedBefore ||
+				clearedUnparsedRej > 0 ||
+				claimsMarkerChanged ||
+				reingestedCached ||
+				recTrack != nil
+			if unitMutated {
+				dirtyUnits++
+			}
 			if c.BackgroundPaused() {
 				closePrefetch()
 				live.progress(func(p *Progress) { p.Paused = true })
 				if derr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); derr != nil {
 					return nil, derr
 				}
+				dirtyUnits = 0
 				return nil, ErrBackgroundPaused
 			}
-			if err := c.St.Save(); err != nil { // checkpoint after every unit (no Publish -> do not truncate LiveDelta)
-				return nil, err
+			if dirtyUnits > 0 {
+				now := c.now()
+				if now.Before(lastCheckpoint) {
+					lastCheckpoint = now
+				}
+				if now.Sub(lastCheckpoint) >= dailyCheckpointInterval {
+					// Throttled checkpoint (no Publish -> do not truncate LiveDelta).
+					if err := flushDailyCheckpoint(); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 	}
@@ -472,6 +548,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	byRef = nil
 	admitted = nil
 	decisions = nil
+	// Flush any units digested since the last throttled checkpoint in strict state-before-done
+	// order before releasing the digest-only sidecars so Stage 3/4 crashes never lose Stage 2
+	// progress and dropDone sees an empty dirty Done overlay.
+	if err := flushDailyCheckpoint(); err != nil {
+		return nil, err
+	}
 	dropItems()
 	dropDone()
 	if !dry {
@@ -986,13 +1068,15 @@ func (c *Curator) clearRejectionsForKeys(keys []string) {
 	})
 }
 
-func (c *Curator) clearUnparsedRejectionsForKeys(keys []string) {
+func (c *Curator) clearUnparsedRejectionsForKeys(keys []string) int {
 	if len(keys) == 0 || c == nil || c.St == nil || c.St.S == nil || len(c.St.S.Rejections) == 0 {
-		return
+		return 0
 	}
+	before := len(c.St.S.Rejections)
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
 		return r.Class == "answer" && r.Code == verify.Schema && slices.Contains(keys, r.Key)
 	})
+	return before - len(c.St.S.Rejections)
 }
 
 func dailyPromptVersion(prompt string) int {
@@ -1009,6 +1093,32 @@ func (c *Curator) hasRawFile(name string) bool {
 	}
 	_, err := os.Stat(filepath.Join(c.St.Dir, "raw", filepath.Base(name)))
 	return err == nil
+}
+
+// loadValidRawDaily returns a previously stored, parseable raw daily answer for key so
+// crash recovery can replay units digested inside an uncommitted checkpoint window with
+// zero daily model calls (stored rewrites are reused when present; a unit whose previous
+// rewrite call failed may retry one rewrite call).
+func (c *Curator) loadValidRawDaily(key string) (rawName, text string, ok bool) {
+	if key == "" || c == nil || c.St == nil || c.St.Dir == "" {
+		return "", "", false
+	}
+	name := key + ".json"
+	raw, err := c.St.Raw(name)
+	if err != nil {
+		return "", "", false
+	}
+	if _, err := parseDailyOutput(raw); err != nil {
+		return "", "", false
+	}
+	return name, string(raw), true
+}
+
+// hasValidRawDaily reports whether a parseable raw daily answer for key already exists on disk.
+// Safe to call concurrently from the prefetch producer goroutine.
+func (c *Curator) hasValidRawDaily(key string) bool {
+	_, _, ok := c.loadValidRawDaily(key)
+	return ok
 }
 
 // buildForcedDayDone scans the store's Done set once for day, recording only key strings and distinct
@@ -1287,23 +1397,37 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 			}
 		}
 	}
-	resp, err := m.Complete(ctx, req)
-	if err != nil {
-		return err
-	}
-	if _, perr := parseDailyOutput([]byte(resp.Text)); perr != nil {
-		var models []string
-		if resp.Model != "" {
-			models = []string{resp.Model}
-		}
-		return &model.UnreadableOutputError{
-			Message: "unparseable daily JSON: " + perr.Error(),
-			Models:  models,
+	var (
+		raw       string
+		replyText string
+		reusedRaw bool
+	)
+	if !doneOK && !missingAlreadyCounted && !unparsedAlreadyCounted {
+		if name, text, ok := c.loadValidRawDaily(key); ok {
+			raw, replyText, reusedRaw = name, text, true
 		}
 	}
-	raw, err := c.St.PutRaw(key, []byte(resp.Text))
-	if err != nil {
-		return err
+	if !reusedRaw {
+		resp, err := m.Complete(ctx, req)
+		if err != nil {
+			return err
+		}
+		if _, perr := parseDailyOutput([]byte(resp.Text)); perr != nil {
+			var models []string
+			if resp.Model != "" {
+				models = []string{resp.Model}
+			}
+			return &model.UnreadableOutputError{
+				Message: "unparseable daily JSON: " + perr.Error(),
+				Models:  models,
+			}
+		}
+		var perr error
+		raw, perr = c.St.PutRaw(key, []byte(resp.Text))
+		if perr != nil {
+			return perr
+		}
+		replyText = resp.Text
 	}
 	done := &store.Done{Key: key, Step: "daily", Chat: u.Ref, Day: u.Day, At: c.now().UTC().Format(time.RFC3339), Raw: raw,
 		Prompt: schema.DailyPrompt, Ruleset: schema.Ruleset, Part: part, Tier: d.Tier}
@@ -1311,7 +1435,7 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 		done.Shown = append(done.Shown, n)
 	}
 	sort.Ints(done.Shown)
-	fix := func(in schema.RewriteInput) (schema.RewriteOutput, bool) {
+	liveFix := func(in schema.RewriteInput) (schema.RewriteOutput, bool) {
 		run.Counts["rewrite_calls"]++
 		r, err := m.Complete(ctx, model.Request{Step: "rewrite", Tier: tier(c.Config().DailyTier), System: prompts.Rewrite,
 			User: schema.Must(in), MaxTokens: rewriteMaxTokens, Schema: prompts.RewriteSchema})
@@ -1325,12 +1449,26 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 		}
 		return out, true
 	}
-	if slices.Contains(c.St.S.ForceReruns, u.Day) {
-		c.clearRejectionsForKeys([]string{key})
+	fix := liveFix
+	if reusedRaw {
+		stored := c.storedRewrite(done)
+		fix = func(in schema.RewriteInput) (schema.RewriteOutput, bool) {
+			if out, ok := stored(in); ok {
+				return out, true
+			}
+			return liveFix(in)
+		}
 	}
-	c.ingestWithTrack(b, u, d, owner, k, resp.Text, done, run, fix, recTrack)
+	// Clear prior rejections stamped with this exact part key before ingesting so
+	// re-processing after a post-state/pre-done crash never duplicates rejections while
+	// leaving every other unit's and part's rejections intact.
+	c.clearRejectionsForKeys([]string{key})
+	c.ingestWithTrack(b, u, d, owner, k, replyText, done, run, fix, recTrack)
 	c.St.PutDone(done)
 	run.Counts["digested"]++
+	if reusedRaw {
+		run.Counts["digest_raw_reused"]++
+	}
 	return nil
 }
 

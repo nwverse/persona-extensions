@@ -669,8 +669,15 @@ type Store struct {
 	// cold segments so tests can observe or pause cold-tier re-tiering deterministically.
 	// For tests only; callers must only set or clear this field when no commit or re-tier is in flight.
 	ColdRetierHook func()
-	retierCount    atomic.Int64
-	stateSaveCount atomic.Int64
+	// BeforeStateWriteHook, when set (tests only), runs inside saveStateFileLocked strictly after
+	// items-v3.json has been atomically written (when active) and right before state.json is written/renamed.
+	BeforeStateWriteHook func() error
+	// BeforeDoneFlushHook, when set (tests only), runs inside saveStateFileLocked strictly after
+	// state.json has been durably renamed and right before flushing done-index.jsonl.
+	BeforeDoneFlushHook func() error
+	retierCount         atomic.Int64
+	stateSaveCount      atomic.Int64
+	itemsSaveCount      atomic.Int64
 }
 
 // RetierCount returns how many cold-tier re-tier passes have started on this Store.
@@ -687,6 +694,14 @@ func (s *Store) StateSaveCount() int64 {
 		return 0
 	}
 	return s.stateSaveCount.Load()
+}
+
+// ItemsSaveCount returns how many atomic items-v3.json writes have succeeded on this Store.
+func (s *Store) ItemsSaveCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.itemsSaveCount.Load()
 }
 
 // LiveDelta returns the store's LiveDeltaLog, lazily initializing (and repairing any torn tail of)
@@ -951,6 +966,25 @@ func (s *Store) SaveHotStateOnly() (bool, error) {
 	return true, nil
 }
 
+// saveStateFileLocked persists state and sidecars in crash-recovery order:
+//  1. FlushEvents (append-only events.jsonl)
+//  2. externalizeInlineQuotesLocked (append-only quotes-v3.jsonl; must precede state.json QuoteRefs)
+//  3. saveItemsSidecarIfLoaded (atomic items-v3.json when sidecar is active)
+//  4. writeJSONAtomic(state.json) (atomic temp file, fsync, rename, SyncDir)
+//  5. saveDoneIndexIfLoaded (append-only done-index.jsonl) — strictly last, only after state.json commits.
+//
+// Ordering guarantee and scope: inside Save(), done-index.jsonl is only appended after state.json
+// commits on disk. Combined with daily Stage 2 calling DiscardDirtyDone() before releasing
+// AcquireDone() on uncommitted exits, done-index.jsonl does not advance ahead of state.json along
+// the daily curation path. (This is not yet a global store-wide invariant: other AcquireDone()
+// holders still flush dirty Done overlay records on outermost release if they return before an
+// outer Save().)
+//
+// If the process crashes before step 4 commits, uncommitted daily units stay absent from
+// done-index.jsonl and are safely re-processed on restart (reusing stored raw/<key>.json answers
+// for zero daily model calls; units whose prior rewrite call failed may retry one rewrite call).
+// If the process crashes between step 4 and step 5, re-processing those daily units on restart is
+// idempotent because items, entries, digests, ledger sightings, and per-key rejections deduplicate.
 func (s *Store) saveStateFileLocked() error {
 	if err := s.FlushEvents(); err != nil {
 		return err
@@ -958,8 +992,8 @@ func (s *Store) saveStateFileLocked() error {
 	path := filepath.Join(s.Dir, "state.json")
 	hasDone := s.HasDoneIndex()
 	hasItems := s.HasItemsSidecar()
-	if hasDone {
-		if err := s.saveDoneIndexIfLoaded(); err != nil {
+	if s.HasQuoteSidecar() {
+		if err := s.externalizeInlineQuotesLocked(); err != nil {
 			return err
 		}
 	}
@@ -968,8 +1002,8 @@ func (s *Store) saveStateFileLocked() error {
 			return err
 		}
 	}
-	if s.HasQuoteSidecar() {
-		if err := s.externalizeInlineQuotesLocked(); err != nil {
+	if s.BeforeStateWriteHook != nil {
+		if err := s.BeforeStateWriteHook(); err != nil {
 			return err
 		}
 	}
@@ -988,12 +1022,25 @@ func (s *Store) saveStateFileLocked() error {
 	} else {
 		saveErr = writeJSONAtomic(path, s.S)
 	}
-	if saveErr == nil {
-		s.stateSaveCount.Add(1)
-		s.markFastSeenSyncedAfterSaveLocked()
-		s.ensureClaimsWrittenMarkerLocked()
+	if saveErr != nil {
+		return saveErr
 	}
-	return saveErr
+	s.stateSaveCount.Add(1)
+	s.markFastSeenSyncedAfterSaveLocked()
+	s.ensureClaimsWrittenMarkerLocked()
+	if hasDone {
+		if s.BeforeDoneFlushHook != nil {
+			if err := s.BeforeDoneFlushHook(); err != nil {
+				return err
+			}
+		}
+		if err := s.saveDoneIndexIfLoaded(); err != nil {
+			return err
+		}
+	} else {
+		s.clearDirtyDoneLocked()
+	}
+	return nil
 }
 
 // EditBackups applies edit to the raw JSON of every automatic state backup and atomically writes changed results.

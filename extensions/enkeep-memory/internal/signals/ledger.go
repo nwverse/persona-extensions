@@ -45,6 +45,9 @@ type ledger struct {
 	found []entry.Correction // the day's corrections, kept before or now: the screen's correction signals
 	fresh map[string]bool    // corrections kept by this run
 	mems  map[string]time.Time
+
+	// Content-free diagnostic byte count of messages produced by g.userMsgs(). Never persisted.
+	userOwnBytes int
 }
 
 // shortCorrectionRunes: a reply of the user's to the AI this short goes to the correction judge whatever its words
@@ -76,9 +79,20 @@ func refusedKey(m msg) string {
 	return "r-" + hash(m.Session, fmt.Sprint(m.Seq), m.At.UTC().Format(time.RFC3339))[:10]
 }
 
+// msgBytes sums the text and prior-context byte lengths of messages returned
+// by g.userMsgs() without duplicating message filtering logic.
+func msgBytes(msgs []msg) int {
+	total := 0
+	for _, m := range msgs {
+		total += len(m.Text) + len(m.Prior)
+	}
+	return total
+}
+
 func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	msgs := g.userMsgs()
 	res.UserMsgs = len(msgs)
+	l.userOwnBytes = msgBytes(msgs)
 	now := l.o.now().UTC().Format(time.RFC3339)
 	l.mems = map[string]time.Time{}
 	for _, m := range g.Memories {

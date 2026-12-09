@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -277,15 +278,47 @@ func (s *benchSignalsServer) rawStats() (totalBytes, maxSessionBytes int64) {
 	return totalBytes, maxSessionBytes
 }
 
+type benchPackEntry struct {
+	off    int64
+	length int64
+}
+
 func newBenchSignalsServer(tb testing.TB, dayStart time.Time) *benchSignalsServer {
 	tb.Helper()
-	// Shared synthetic payload templates so the local test server generates
-	// pages lazily without inflating benchmark RSS.
+	// Pre-serialize every synthetic HTTP response once into a temporary pack file
+	// before BenchmarkSignalsRunMemory calls runtime.GC() and b.ResetTimer(), so
+	// the local test server replays bytes via io.NewSectionReader without
+	// allocating per-request json.Marshal buffers or inflating process live heap.
 	toolPad := strings.Repeat("orchard-bench-tool-payload-data-", 64)
 	heavyPad := strings.Repeat("orchard-heavy-tool-stream-payload-", 92)
 	plainPad := strings.Repeat("bakery-bench-folded-summary-line-", 150)
 	hitPad := strings.Repeat("carpentry-bench-session-notes-log-", 120)
 	segPad := strings.Repeat("greenhouse-bench-segment-output--", 50)
+
+	packPath := filepath.Join(tb.TempDir(), "bench-corpus.bin")
+	wf, err := os.Create(packPath)
+	if err != nil {
+		tb.Fatalf("create bench corpus pack: %v", err)
+	}
+	entries := make(map[string]benchPackEntry, 450)
+	var writeOff int64
+	addRaw := func(key string, raw []byte) {
+		n, werr := wf.Write(raw)
+		if werr != nil {
+			_ = wf.Close()
+			tb.Fatalf("write bench corpus entry %s: %v", key, werr)
+		}
+		entries[key] = benchPackEntry{off: writeOff, length: int64(n)}
+		writeOff += int64(n)
+	}
+	addJSON := func(key string, body any) {
+		raw, merr := json.Marshal(body)
+		if merr != nil {
+			_ = wf.Close()
+			tb.Fatalf("marshal bench corpus entry %s: %v", key, merr)
+		}
+		addRaw(key, raw)
+	}
 
 	// Session order: plain -> hit -> medium tool -> heavy tool, so heavy
 	// multi-page unfolded tool sessions run after g.Sessions is populated.
@@ -320,6 +353,20 @@ func newBenchSignalsServer(tb testing.TB, dayStart time.Time) *benchSignalsServe
 		addSess(fmt.Sprintf("s-heavy-%03d", i), fmt.Sprintf("Orchard Heavy Tool Bench %03d", i), idx)
 	}
 
+	for offset := 0; offset < len(sessionsList); offset += 200 {
+		end := min(offset+200, len(sessionsList))
+		hasMore := end < len(sessionsList)
+		nextCursor := ""
+		if hasMore {
+			nextCursor = strconv.Itoa(end)
+		}
+		addJSON(fmt.Sprintf("sessions:%d", offset), map[string]any{
+			"sessions":    sessionsList[offset:end],
+			"has_more":    hasMore,
+			"next_cursor": nextCursor,
+		})
+	}
+
 	cardsList := make([]map[string]any, 0, benchCardCount)
 	for i := 1; i <= benchCardCount; i++ {
 		at := dayStart.Add(time.Duration(10+i) * time.Minute).Format(time.RFC3339)
@@ -341,12 +388,218 @@ func newBenchSignalsServer(tb testing.TB, dayStart time.Time) *benchSignalsServe
 			},
 		})
 	}
+	addJSON("interactions:first", map[string]any{"interactions": cardsList})
+	addJSON("interactions:empty", map[string]any{"interactions": []any{}})
+	addJSON("todos", map[string]any{"todos": []any{}})
+	addJSON("items:empty", map[string]any{"items": []any{}, "more_after": false})
+
+	// Shared medium tool session pages (identical across all s-tool-* sessions).
+	toolTotal := benchToolPages * benchPageSize
+	for after := 0; after < toolTotal; after += benchPageSize {
+		startSeq := after + 1
+		endSeq := min(after+benchPageSize, toolTotal)
+		items := make([]map[string]any, 0, endSeq-startSeq+1)
+		for seq := startSeq; seq <= endSeq; seq++ {
+			ts := dayStart.Add(time.Duration(seq) * time.Millisecond).Format(time.RFC3339Nano)
+			switch {
+			case seq == 1:
+				items = append(items, map[string]any{
+					"id": "u1", "seq": seq, "ts": ts, "role": "user", "kind": "text",
+					"text": "Review orchard drip line notes.",
+				})
+			case seq == toolTotal:
+				items = append(items, map[string]any{
+					"id": "a-end", "seq": seq, "ts": ts, "role": "assistant", "kind": "text",
+					"text": "Drip line notes reviewed.",
+				})
+			case seq%2 == 0:
+				items = append(items, map[string]any{
+					"id": fmt.Sprintf("tu-%d", seq), "seq": seq, "ts": ts,
+					"role": "assistant", "kind": "tool_use", "tool_name": "Bash",
+					"tool_use_id": fmt.Sprintf("c-%d", seq),
+					"tool_input":  map[string]any{"cmd": "inspect-line", "pad": toolPad},
+				})
+			default:
+				items = append(items, map[string]any{
+					"id": fmt.Sprintf("tr-%d", seq), "seq": seq, "ts": ts,
+					"role": "user", "kind": "tool_result",
+					"tool_use_id": fmt.Sprintf("c-%d", seq-1), "text": toolPad,
+				})
+			}
+		}
+		addJSON(fmt.Sprintf("tool:%d", after), map[string]any{"items": items, "more_after": endSeq < toolTotal})
+	}
+
+	// Shared heavy tool session pages (identical across all s-heavy-* sessions).
+	heavyTotal := benchHeavyToolPages * benchPageSize
+	for after := 0; after < heavyTotal; after += benchPageSize {
+		startSeq := after + 1
+		endSeq := min(after+benchPageSize, heavyTotal)
+		items := make([]map[string]any, 0, endSeq-startSeq+1)
+		for seq := startSeq; seq <= endSeq; seq++ {
+			ts := dayStart.Add(time.Duration(seq) * time.Millisecond).Format(time.RFC3339Nano)
+			switch {
+			case seq == 1:
+				items = append(items, map[string]any{
+					"id": "hu1", "seq": seq, "ts": ts, "role": "user", "kind": "text",
+					"text": "Review heavy orchard harvest pipeline.",
+				})
+			case seq == 2:
+				items = append(items, map[string]any{
+					"id": "hth2", "seq": seq, "ts": ts, "role": "assistant", "kind": "thinking",
+					"text": "Planning heavy harvest check: " + heavyPad,
+				})
+			case seq == 3:
+				items = append(items, map[string]any{
+					"id": "he3", "seq": seq, "ts": ts, "role": "assistant", "kind": "tool_use",
+					"tool_name": "Edit", "tool_use_id": "hc-3",
+					"tool_input": map[string]any{"file_path": "/orchard/heavy.go", "pad": heavyPad},
+				})
+			case seq == 4:
+				items = append(items, map[string]any{
+					"id": "he4", "seq": seq, "ts": ts, "role": "assistant", "kind": "tool_use",
+					"tool_name": "Edit", "tool_use_id": "hc-4",
+					"text": `{"file_path":"/orchard/heavy-fallback.go"}`,
+				})
+			case seq == heavyTotal:
+				items = append(items, map[string]any{
+					"id": "ha-end", "seq": seq, "ts": ts, "role": "assistant", "kind": "text",
+					"text": "Heavy harvest pipeline reviewed.",
+				})
+			case seq%2 == 1:
+				items = append(items, map[string]any{
+					"id": fmt.Sprintf("htu-%d", seq), "seq": seq, "ts": ts,
+					"role": "assistant", "kind": "tool_use", "tool_name": "Bash",
+					"tool_use_id": fmt.Sprintf("hc-%d", seq),
+					"tool_input":  map[string]any{"cmd": "inspect-heavy", "pad": heavyPad},
+				})
+			default:
+				items = append(items, map[string]any{
+					"id": fmt.Sprintf("htr-%d", seq), "seq": seq, "ts": ts,
+					"role": "user", "kind": "tool_result",
+					"tool_use_id": fmt.Sprintf("hc-%d", seq-1), "text": heavyPad,
+				})
+			}
+		}
+		addJSON(fmt.Sprintf("heavy:%d", after), map[string]any{"items": items, "more_after": endSeq < heavyTotal})
+	}
+
+	// Ordinary folded sessions (s-plain-001..150).
+	for i := 1; i <= benchPlainSessions; i++ {
+		id := fmt.Sprintf("s-plain-%03d", i)
+		corrSess := id >= "s-plain-001" && id <= "s-plain-005"
+		items := make([]map[string]any, 0, 20)
+		for seq := 1; seq <= 20; seq++ {
+			ts := dayStart.Add(time.Duration(seq) * time.Second).Format(time.RFC3339)
+			role := "assistant"
+			txt := plainPad
+			if seq%2 == 1 {
+				role = "user"
+				if corrSess && seq == 3 {
+					txt = "No, that's wrong, never clamp the lathe guard without checking alignment. " + plainPad
+				}
+			}
+			items = append(items, map[string]any{
+				"id": fmt.Sprintf("%s-%d", id, seq), "seq": seq, "ts": ts,
+				"role": role, "kind": "text", "text": txt,
+			})
+		}
+		addJSON("plain:"+id, map[string]any{"items": items, "more_after": false})
+	}
+
+	// Hit+fold sessions (s-hit-001..025) and their 6 unfolded dig segments each.
+	buildSeg := func(id string, from, through int) map[string]any {
+		count := min(through-from+1, 30)
+		items := make([]map[string]any, 0, count)
+		for k := 0; k < count; k++ {
+			seq := from + k
+			ts := dayStart.Add(time.Duration(seq) * time.Second).Format(time.RFC3339)
+			if k%2 == 0 {
+				items = append(items, map[string]any{
+					"id": fmt.Sprintf("%s-tu-%d", id, seq), "seq": seq, "ts": ts,
+					"role": "assistant", "kind": "tool_use", "tool_name": "Bash",
+					"tool_use_id": fmt.Sprintf("c-%d", seq),
+					"tool_input":  map[string]any{"cmd": "check-greenhouse", "pad": segPad},
+				})
+			} else {
+				items = append(items, map[string]any{
+					"id": fmt.Sprintf("%s-tr-%d", id, seq), "seq": seq, "ts": ts,
+					"role": "user", "kind": "tool_result",
+					"tool_use_id": fmt.Sprintf("c-%d", seq-1), "text": segPad, "is_error": k == 1,
+				})
+			}
+		}
+		return map[string]any{"items": items, "more": false}
+	}
+	for i := 1; i <= benchHitSessions; i++ {
+		id := fmt.Sprintf("s-hit-%03d", i)
+		items := make([]map[string]any, 0, 18)
+		for f := 0; f < 6; f++ {
+			base := f*50 + 1
+			ts0 := dayStart.Add(time.Duration(base) * time.Second).Format(time.RFC3339)
+			ts1 := dayStart.Add(time.Duration(base+5) * time.Second).Format(time.RFC3339)
+			ts2 := dayStart.Add(time.Duration(base+45) * time.Second).Format(time.RFC3339)
+			userText := "Please check carpentry bench clamp again. " + hitPad
+			if f > 0 {
+				userText = "Continuing bench calibration step. " + hitPad
+			}
+			items = append(items,
+				map[string]any{
+					"id": fmt.Sprintf("%s-u-%d", id, base), "seq": base, "ts": ts0,
+					"role": "user", "kind": "text", "text": userText,
+				},
+				map[string]any{
+					"id": fmt.Sprintf("%s-f-%d", id, base+5), "seq": base + 5, "ts": ts1,
+					"role": "assistant", "kind": "fold",
+					"fold": map[string]any{
+						"items": 30, "tools": 3, "through_seq": base + 40,
+						"errors": 1, "tool_names": []string{"Bash", "Edit"},
+						"changes": []map[string]any{{"path": "/carpentry/bench.go"}},
+					},
+				},
+				map[string]any{
+					"id": fmt.Sprintf("%s-a-%d", id, base+45), "seq": base + 45, "ts": ts2,
+					"role": "assistant", "kind": "text", "text": "Bench clamp recalibrated. " + hitPad,
+				},
+			)
+			addJSON(fmt.Sprintf("seg:%s:%d:%d", id, base+5, base+40), buildSeg(id, base+5, base+40))
+		}
+		addJSON("hit:"+id, map[string]any{"items": items, "more_after": false})
+	}
+
+	if err := wf.Close(); err != nil {
+		tb.Fatalf("close bench corpus pack: %v", err)
+	}
+	rf, err := os.Open(packPath)
+	if err != nil {
+		tb.Fatalf("open bench corpus pack: %v", err)
+	}
+	tb.Cleanup(func() { _ = rf.Close() })
+
+	copyPool := sync.Pool{
+		New: func() any {
+			b := make([]byte, 32<<10)
+			return &b
+		},
+	}
 
 	bs := &benchSignalsServer{rawSess: map[string]int64{}}
-	writeGatherPage := func(w http.ResponseWriter, id string, body map[string]any) {
-		raw, _ := json.Marshal(body)
-		bs.addRawBytes(id, len(raw))
-		_, _ = w.Write(raw)
+	replayEntry := func(w http.ResponseWriter, key string) (int64, bool) {
+		e, ok := entries[key]
+		if !ok {
+			return 0, false
+		}
+		bp := copyPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(w, io.NewSectionReader(rf, e.off, e.length), *bp)
+		copyPool.Put(bp)
+		return e.length, true
+	}
+	replayGatherPage := func(w http.ResponseWriter, id, key string) {
+		n, ok := replayEntry(w, key)
+		if !ok {
+			n, _ = replayEntry(w, "items:empty")
+		}
+		bs.addRawBytes(id, int(n))
 	}
 
 	bs.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -356,29 +609,21 @@ func newBenchSignalsServer(tb testing.TB, dayStart time.Time) *benchSignalsServe
 			if c := r.URL.Query().Get("cursor"); c != "" {
 				offset, _ = strconv.Atoi(c)
 			}
-			end := min(offset+200, len(sessionsList))
-			hasMore := end < len(sessionsList)
-			nextCursor := ""
-			if hasMore {
-				nextCursor = strconv.Itoa(end)
+			if _, ok := replayEntry(w, fmt.Sprintf("sessions:%d", offset)); !ok {
+				_, _ = w.Write([]byte(`{"sessions":[],"has_more":false,"next_cursor":""}`))
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"sessions":    sessionsList[offset:end],
-				"has_more":    hasMore,
-				"next_cursor": nextCursor,
-			})
 			return
 
 		case r.URL.Path == "/api/v1/interactions/history":
 			if r.URL.Query().Get("before_id") != "" {
-				_ = json.NewEncoder(w).Encode(map[string]any{"interactions": []any{}})
+				_, _ = replayEntry(w, "interactions:empty")
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"interactions": cardsList})
+			_, _ = replayEntry(w, "interactions:first")
 			return
 
 		case r.URL.Path == "/api/v1/todos":
-			_ = json.NewEncoder(w).Encode(map[string]any{"todos": []any{}})
+			_, _ = replayEntry(w, "todos")
 			return
 
 		case strings.HasPrefix(r.URL.Path, "/api/v1/sessions/bench-host/") && strings.HasSuffix(r.URL.Path, "/items"):
@@ -387,192 +632,36 @@ func newBenchSignalsServer(tb testing.TB, dayStart time.Time) *benchSignalsServe
 			if throughStr := q.Get("through_seq"); throughStr != "" {
 				from, _ := strconv.Atoi(q.Get("from_seq"))
 				through, _ := strconv.Atoi(throughStr)
-				// Unfolded synthetic dig segment (up to 30 items).
-				count := min(through-from+1, 30)
-				items := make([]map[string]any, 0, count)
-				for k := 0; k < count; k++ {
-					seq := from + k
-					ts := dayStart.Add(time.Duration(seq) * time.Second).Format(time.RFC3339)
-					if k%2 == 0 {
-						items = append(items, map[string]any{
-							"id": fmt.Sprintf("%s-tu-%d", id, seq), "seq": seq, "ts": ts,
-							"role": "assistant", "kind": "tool_use", "tool_name": "Bash",
-							"tool_use_id": fmt.Sprintf("c-%d", seq),
-							"tool_input":  map[string]any{"cmd": "check-greenhouse", "pad": segPad},
-						})
-					} else {
-						items = append(items, map[string]any{
-							"id": fmt.Sprintf("%s-tr-%d", id, seq), "seq": seq, "ts": ts,
-							"role": "user", "kind": "tool_result",
-							"tool_use_id": fmt.Sprintf("c-%d", seq-1), "text": segPad, "is_error": k == 1,
-						})
-					}
+				if _, ok := replayEntry(w, fmt.Sprintf("seg:%s:%d:%d", id, from, through)); !ok {
+					_ = json.NewEncoder(w).Encode(buildSeg(id, from, through))
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "more": false})
 				return
 			}
 
 			after, _ := strconv.Atoi(q.Get("after_seq"))
 			switch {
 			case strings.HasPrefix(id, "s-tool-"):
-				total := benchToolPages * benchPageSize
-				startSeq := after + 1
-				endSeq := min(after+benchPageSize, total)
-				if startSeq > total {
-					writeGatherPage(w, id, map[string]any{"items": []any{}, "more_after": false})
-					return
-				}
-				items := make([]map[string]any, 0, endSeq-startSeq+1)
-				for seq := startSeq; seq <= endSeq; seq++ {
-					ts := dayStart.Add(time.Duration(seq) * time.Millisecond).Format(time.RFC3339Nano)
-					switch {
-					case seq == 1:
-						items = append(items, map[string]any{
-							"id": "u1", "seq": seq, "ts": ts, "role": "user", "kind": "text",
-							"text": "Review orchard drip line notes.",
-						})
-					case seq == total:
-						items = append(items, map[string]any{
-							"id": "a-end", "seq": seq, "ts": ts, "role": "assistant", "kind": "text",
-							"text": "Drip line notes reviewed.",
-						})
-					case seq%2 == 0:
-						items = append(items, map[string]any{
-							"id": fmt.Sprintf("tu-%d", seq), "seq": seq, "ts": ts,
-							"role": "assistant", "kind": "tool_use", "tool_name": "Bash",
-							"tool_use_id": fmt.Sprintf("c-%d", seq),
-							"tool_input":  map[string]any{"cmd": "inspect-line", "pad": toolPad},
-						})
-					default:
-						items = append(items, map[string]any{
-							"id": fmt.Sprintf("tr-%d", seq), "seq": seq, "ts": ts,
-							"role": "user", "kind": "tool_result",
-							"tool_use_id": fmt.Sprintf("c-%d", seq-1), "text": toolPad,
-						})
-					}
-				}
-				writeGatherPage(w, id, map[string]any{"items": items, "more_after": endSeq < total})
+				replayGatherPage(w, id, fmt.Sprintf("tool:%d", after))
 				return
 
 			case strings.HasPrefix(id, "s-heavy-"):
-				total := benchHeavyToolPages * benchPageSize
-				startSeq := after + 1
-				endSeq := min(after+benchPageSize, total)
-				if startSeq > total {
-					writeGatherPage(w, id, map[string]any{"items": []any{}, "more_after": false})
-					return
-				}
-				items := make([]map[string]any, 0, endSeq-startSeq+1)
-				for seq := startSeq; seq <= endSeq; seq++ {
-					ts := dayStart.Add(time.Duration(seq) * time.Millisecond).Format(time.RFC3339Nano)
-					switch {
-					case seq == 1:
-						items = append(items, map[string]any{
-							"id": "hu1", "seq": seq, "ts": ts, "role": "user", "kind": "text",
-							"text": "Review heavy orchard harvest pipeline.",
-						})
-					case seq == 2:
-						items = append(items, map[string]any{
-							"id": "hth2", "seq": seq, "ts": ts, "role": "assistant", "kind": "thinking",
-							"text": "Planning heavy harvest check: " + heavyPad,
-						})
-					case seq == 3:
-						items = append(items, map[string]any{
-							"id": "he3", "seq": seq, "ts": ts, "role": "assistant", "kind": "tool_use",
-							"tool_name": "Edit", "tool_use_id": "hc-3",
-							"tool_input": map[string]any{"file_path": "/orchard/heavy.go", "pad": heavyPad},
-						})
-					case seq == 4:
-						items = append(items, map[string]any{
-							"id": "he4", "seq": seq, "ts": ts, "role": "assistant", "kind": "tool_use",
-							"tool_name": "Edit", "tool_use_id": "hc-4",
-							"text": `{"file_path":"/orchard/heavy-fallback.go"}`,
-						})
-					case seq == total:
-						items = append(items, map[string]any{
-							"id": "ha-end", "seq": seq, "ts": ts, "role": "assistant", "kind": "text",
-							"text": "Heavy harvest pipeline reviewed.",
-						})
-					case seq%2 == 1:
-						items = append(items, map[string]any{
-							"id": fmt.Sprintf("htu-%d", seq), "seq": seq, "ts": ts,
-							"role": "assistant", "kind": "tool_use", "tool_name": "Bash",
-							"tool_use_id": fmt.Sprintf("hc-%d", seq),
-							"tool_input":  map[string]any{"cmd": "inspect-heavy", "pad": heavyPad},
-						})
-					default:
-						items = append(items, map[string]any{
-							"id": fmt.Sprintf("htr-%d", seq), "seq": seq, "ts": ts,
-							"role": "user", "kind": "tool_result",
-							"tool_use_id": fmt.Sprintf("hc-%d", seq-1), "text": heavyPad,
-						})
-					}
-				}
-				writeGatherPage(w, id, map[string]any{"items": items, "more_after": endSeq < total})
+				replayGatherPage(w, id, fmt.Sprintf("heavy:%d", after))
 				return
 
 			case strings.HasPrefix(id, "s-plain-"):
 				if after > 0 {
-					writeGatherPage(w, id, map[string]any{"items": []any{}, "more_after": false})
+					replayGatherPage(w, id, "items:empty")
 					return
 				}
-				corrSess := id >= "s-plain-001" && id <= "s-plain-005"
-				items := make([]map[string]any, 0, 20)
-				for seq := 1; seq <= 20; seq++ {
-					ts := dayStart.Add(time.Duration(seq) * time.Second).Format(time.RFC3339)
-					role := "assistant"
-					txt := plainPad
-					if seq%2 == 1 {
-						role = "user"
-						if corrSess && seq == 3 {
-							txt = "No, that's wrong, never clamp the lathe guard without checking alignment. " + plainPad
-						}
-					}
-					items = append(items, map[string]any{
-						"id": fmt.Sprintf("%s-%d", id, seq), "seq": seq, "ts": ts,
-						"role": role, "kind": "text", "text": txt,
-					})
-				}
-				writeGatherPage(w, id, map[string]any{"items": items, "more_after": false})
+				replayGatherPage(w, id, "plain:"+id)
 				return
 
 			case strings.HasPrefix(id, "s-hit-"):
 				if after > 0 {
-					writeGatherPage(w, id, map[string]any{"items": []any{}, "more_after": false})
+					replayGatherPage(w, id, "items:empty")
 					return
 				}
-				// 6 folds with errors plus folded context lines.
-				items := make([]map[string]any, 0, 18)
-				for f := 0; f < 6; f++ {
-					base := f*50 + 1
-					ts0 := dayStart.Add(time.Duration(base) * time.Second).Format(time.RFC3339)
-					ts1 := dayStart.Add(time.Duration(base+5) * time.Second).Format(time.RFC3339)
-					ts2 := dayStart.Add(time.Duration(base+45) * time.Second).Format(time.RFC3339)
-					userText := "Please check carpentry bench clamp again. " + hitPad
-					if f > 0 {
-						userText = "Continuing bench calibration step. " + hitPad
-					}
-					items = append(items,
-						map[string]any{
-							"id": fmt.Sprintf("%s-u-%d", id, base), "seq": base, "ts": ts0,
-							"role": "user", "kind": "text", "text": userText,
-						},
-						map[string]any{
-							"id": fmt.Sprintf("%s-f-%d", id, base+5), "seq": base + 5, "ts": ts1,
-							"role": "assistant", "kind": "fold",
-							"fold": map[string]any{
-								"items": 30, "tools": 3, "through_seq": base + 40,
-								"errors": 1, "tool_names": []string{"Bash", "Edit"},
-								"changes": []map[string]any{{"path": "/carpentry/bench.go"}},
-							},
-						},
-						map[string]any{
-							"id": fmt.Sprintf("%s-a-%d", id, base+45), "seq": base + 45, "ts": ts2,
-							"role": "assistant", "kind": "text", "text": "Bench clamp recalibrated. " + hitPad,
-						},
-					)
-				}
-				writeGatherPage(w, id, map[string]any{"items": items, "more_after": false})
+				replayGatherPage(w, id, "hit:"+id)
 				return
 			}
 		}
