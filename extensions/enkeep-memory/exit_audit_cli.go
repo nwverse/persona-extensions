@@ -710,18 +710,21 @@ func loadExitAuditLineStats(path string) (*exitline.AuditStats, error) {
 // unmerged ledger rules and exported overview exit IDs are registered.
 func exitAuditCarrierGroups(st *store.State, src offlineExitSources) map[string][]string {
 	out := map[string][]string{}
+	lookup := store.EntryLookup(st)
 	if src.Ledger != nil {
 		for _, r := range src.Ledger.Rules {
 			if r == nil || strings.TrimSpace(r.MergedInto) != "" || !r.Status.Live() {
 				continue
 			}
 			id := strings.TrimSpace(r.ID)
-			if id == "" || (st != nil && st.Entries[id] != nil) {
+			if id == "" || (lookup != nil && lookup(id) != nil) {
 				continue
 			}
-			if base := r.BaseEvidenceIDs(); len(base) > 0 {
-				out[id] = base
+			base := r.BaseEvidenceIDs()
+			if len(base) == 0 || src.Ledger.IsLineageTombstoned(r.ID, base, r.Text) {
+				continue
 			}
+			out[id] = base
 		}
 	}
 	if src.Overview != nil {
@@ -731,7 +734,7 @@ func exitAuditCarrierGroups(st *store.State, src offlineExitSources) map[string]
 				continue
 			}
 			exitID := overview.ExitID(ovSt, p)
-			if exitID == "" || (st != nil && st.Entries[exitID] != nil) {
+			if exitID == "" || (lookup != nil && lookup(exitID) != nil) {
 				continue
 			}
 			var backing []string

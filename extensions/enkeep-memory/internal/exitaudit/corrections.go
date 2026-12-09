@@ -117,7 +117,7 @@ func (a *auditor) log() LogReport {
 // system-root place exclusion (origin="import", not_applicable_here, place
 // naming only a system).
 func isImportedWholeSystemExclusion(ev settle.ApplicabilityLogEvent) bool {
-	if ev.Origin != settle.OriginImport || ev.Type != settle.ApplicabilityNotHere || ev.Dimension != settle.CorrectionDimensionPlace || ev.Place == nil {
+	if !strings.EqualFold(strings.TrimSpace(ev.Origin), settle.OriginImport) || ev.Type != settle.ApplicabilityNotHere || ev.Dimension != settle.CorrectionDimensionPlace || ev.Place == nil {
 		return false
 	}
 	p := ev.Place

@@ -570,8 +570,9 @@ func resolveImportTarget(id string, st, ovSt *store.State, src offlineExitSource
 	if id == "" {
 		return importTarget{skipReason: "missing"}
 	}
-	if st != nil {
-		if e := st.Entries[id]; e != nil {
+	lookup := store.EntryLookup(st)
+	if lookup != nil {
+		if e := lookup(id); e != nil {
 			if e.Live() {
 				return importTarget{id: id, kind: importTargetEntry, entry: e, backing: []*entry.Entry{e}}
 			}
@@ -643,7 +644,11 @@ func resolveImportTarget(id string, st, ovSt *store.State, src offlineExitSource
 			if !r.Status.Live() {
 				return importTarget{id: id, kind: importTargetLedger, skipReason: "inactive:" + string(r.Status)}
 			}
-			backing := liveEntriesByIDs(st, r.BaseEvidenceIDs())
+			baseIDs := r.BaseEvidenceIDs()
+			if src.Ledger.IsLineageTombstoned(r.ID, baseIDs, r.Text) {
+				return importTarget{id: id, kind: importTargetLedger, skipReason: "tombstoned"}
+			}
+			backing := liveEntriesByIDs(st, baseIDs)
 			if len(backing) == 0 {
 				return importTarget{id: id, kind: importTargetLedger, skipReason: "no_live_backing"}
 			}
@@ -661,8 +666,9 @@ func resolveEntryMergedInto(st *store.State, e *entry.Entry) string {
 	if cur == "" {
 		return ""
 	}
-	for hop := 0; hop < 5 && st != nil; hop++ {
-		next := st.Entries[cur]
+	lookup := store.EntryLookup(st)
+	for hop := 0; hop < 5 && lookup != nil; hop++ {
+		next := lookup(cur)
 		if next == nil || strings.TrimSpace(next.MergedInto) == "" || next.MergedInto == cur {
 			break
 		}
@@ -780,7 +786,8 @@ func resolveOverviewMergedInto(ovSt *store.State, s *overview.State, p *overview
 }
 
 func liveEntriesByIDs(st *store.State, idLists ...[]string) []*entry.Entry {
-	if st == nil {
+	lookup := store.EntryLookup(st)
+	if lookup == nil {
 		return nil
 	}
 	var out []*entry.Entry
@@ -792,7 +799,7 @@ func liveEntriesByIDs(st *store.State, idLists ...[]string) []*entry.Entry {
 				continue
 			}
 			seen[id] = true
-			if e := st.Entries[id]; e != nil && e.Live() {
+			if e := lookup(id); e != nil && e.Live() {
 				out = append(out, e)
 			}
 		}

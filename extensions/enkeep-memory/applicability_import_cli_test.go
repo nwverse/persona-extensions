@@ -1008,7 +1008,7 @@ func TestApplicabilityImportWholeSystemAndOriginPreservation(t *testing.T) {
 		Dimension: settle.CorrectionDimensionPlace,
 		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
 		By:        settle.ApplicabilityByUser,
-		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-main-u10", Day: "2026-12-06", N: 1},
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-main-u10", Day: "2026-12-06", N: 1},
 		Reason:    "synthetic project exclusion",
 	})
 	var wantNormalLine bytes.Buffer
@@ -1021,7 +1021,7 @@ func TestApplicabilityImportWholeSystemAndOriginPreservation(t *testing.T) {
 			{
 				"label": "normal-proj", "entry": "synth-3", "type": "not_applicable_here", "dimension": "place",
 				"place": map[string]any{"system": "persona", "project": "project-orchard"},
-				"by":    "user", "basis": userBasis("chats/synth-main-u10"), "reason": "synthetic project exclusion",
+				"by": "user", "basis": userBasis("chats/synth-main-u10"), "reason": "synthetic project exclusion",
 			},
 			{
 				"label": "whole-sys-user", "entry": "synth-60", "type": "not_applicable_here", "dimension": "place",
@@ -1123,6 +1123,15 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 		Text: "Demoted greenhouse valve rule.", Status: ledger.StatusDemoted,
 		EvidenceIDs: []string{"synth-ledger-ev"},
 	}
+	ls.Rules["lr-tombstone1"] = &ledger.LedgerRule{
+		ID: "lr-tombstone1", Kind: ledger.KindRule, Scope: "global",
+		Text: "Tombstoned greenhouse valve rule.", Status: ledger.StatusActive,
+		EvidenceIDs: []string{"synth-ledger-ev"},
+	}
+	ls.RejectedLineages = append(ls.RejectedLineages, entry.LineageTombstone{
+		LedgerRef: "lr-tombstone1",
+		Reason:    "rejected by user",
+	})
 	if err := ledger.SaveState(dir, ls); err != nil {
 		t.Fatal(err)
 	}
@@ -1222,7 +1231,7 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 		})
 	}
 
-	// Mixed batch: 2 active carriers + 10 inactive/merged/retired/missing targets.
+	// Mixed batch: 2 active carriers + 11 inactive/merged/retired/tombstoned/missing targets.
 	mixed := map[string]any{
 		"events": []map[string]any{
 			{"label": "ok-ledger", "entry": "lr-1122334455", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-lr-ok")},
@@ -1232,6 +1241,7 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 			{"label": "skip-lr-merged", "entry": "lr-merged1111", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s3")},
 			{"label": "skip-lr-retired", "entry": "lr-retired111", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s4")},
 			{"label": "skip-lr-demoted", "entry": "lr-demoted111", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s5")},
+			{"label": "skip-lr-tombstoned", "entry": "lr-tombstone1", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s5b")},
 			{"label": "skip-ov-merged", "entry": "ov:pattern:deadbeef01", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s6")},
 			{"label": "skip-ov-retired", "entry": "ov:pattern:deadbeef02", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s7")},
 			{"label": "skip-ov-eraclosed", "entry": "ov:pattern:deadbeef03", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s8")},
@@ -1252,7 +1262,7 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 	if err != nil {
 		t.Fatalf("mixed carrier import failed: %v", err)
 	}
-	if rep.Written != 2 || rep.Skipped != 10 || len(rep.Mismatches) != 0 {
+	if rep.Written != 2 || rep.Skipped != 11 || len(rep.Mismatches) != 0 {
 		t.Fatalf("mixed report = written:%d skipped:%d mismatches:%+v", rep.Written, rep.Skipped, rep.Mismatches)
 	}
 	wantSkipped := map[string]struct{ reason, mergedInto string }{
@@ -1261,6 +1271,7 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 		"lr-merged1111":         {"merged", "lr-1122334455"},
 		"lr-retired111":         {"retired", ""},
 		"lr-demoted111":         {"demoted", ""},
+		"lr-tombstone1":         {"tombstoned", ""},
 		"ov:pattern:deadbeef01": {"merged", "ov:pattern:aabbccdd11"},
 		"ov:pattern:deadbeef02": {"retired", ""},
 		"ov:pattern:deadbeef03": {"era_closed", ""},
@@ -1287,6 +1298,14 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 	gotGroups := []string{loaded[0].Group, loaded[1].Group}
 	if !slices.Equal(gotGroups, []string{"lr-1122334455", "ov:pattern:aabbccdd11"}) {
 		t.Fatalf("persisted groups = %v, want [lr-1122334455 ov:pattern:aabbccdd11] (must not rewrite skipped targets)", gotGroups)
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cg := exitAuditCarrierGroups(st.S, src)
+	if len(cg) != 2 || len(cg["lr-1122334455"]) == 0 || len(cg["ov:pattern:aabbccdd11"]) == 0 {
+		t.Fatalf("exitAuditCarrierGroups = %+v, want only active non-tombstoned lr-1122334455 and ov:pattern:aabbccdd11", cg)
 	}
 }
 
@@ -1336,8 +1355,8 @@ func TestApplicabilityImportCarrierProductionEndToEnd(t *testing.T) {
 	eLedger := &entry.Entry{
 		ID: "e-synth-ledger-1", Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
 		Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
-		Text:     "Always run valve dry-run checks before opening the greenhouse line.",
-		Count:    3, First: "2026-11-20", Last: "2026-12-06",
+		Text: "Always run valve dry-run checks before opening the greenhouse line.",
+		Count: 3, First: "2026-11-20", Last: "2026-12-06",
 		Evidence: ledgerEv,
 		Claims:   synthNonDirectClaims(t, "chats/synth-e2e-l1", "2026-12-06", ledgerEv),
 	}
@@ -1349,8 +1368,8 @@ func TestApplicabilityImportCarrierProductionEndToEnd(t *testing.T) {
 	eOv := &entry.Entry{
 		ID: "e-synth-ov-1", Facet: entry.Judgement, Grain: entry.Class, Kind: entry.KindTrait,
 		Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
-		Text:     "Prefer ceramic pots when repotting winter ferns.",
-		Count:    4, First: "2026-11-15", Last: "2026-12-06",
+		Text: "Prefer ceramic pots when repotting winter ferns.",
+		Count: 4, First: "2026-11-15", Last: "2026-12-06",
 		Evidence: ovEv,
 		Claims:   synthNonDirectClaims(t, "chats/synth-e2e-ov1", "2026-12-06", ovEv),
 	}
@@ -1362,8 +1381,8 @@ func TestApplicabilityImportCarrierProductionEndToEnd(t *testing.T) {
 	ePlain := &entry.Entry{
 		ID: "e-synth-plain-1", Facet: entry.Persona, Grain: entry.Class, Kind: entry.KindTrait,
 		Status: entry.Stable, Origin: entry.SelfReport, Pinned: true, Tagged: true,
-		Text:     "Keep greenhouse watering notes brief.",
-		Count:    2, First: "2026-12-01", Last: "2026-12-06",
+		Text: "Keep greenhouse watering notes brief.",
+		Count: 2, First: "2026-12-01", Last: "2026-12-06",
 		Evidence: plainEv,
 		Claims:   synthNonDirectClaims(t, "chats/synth-e2e-plain", "2026-12-06", plainEv),
 	}
