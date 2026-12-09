@@ -308,6 +308,8 @@ func (m *Metered) CallsCount() int {
 
 // fromInvalidOutput is the reply an invalid_output error carries (wire.ModelInvalidOutput), only when
 // the text is a complete, valid JSON object (e.g. missing or extra schema fields, not empty/truncated prose).
+// Markdown-fenced JSON (```json ... ```) is also rejected here because the hub already decodes valid
+// JSON replies into ModelCompleteResult.JSON before falling back to invalid_output.
 func fromInvalidOutput(data json.RawMessage) (Response, bool) {
 	var bad wire.ModelInvalidOutput
 	if json.Unmarshal(data, &bad) != nil {

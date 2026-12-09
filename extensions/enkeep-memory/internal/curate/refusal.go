@@ -36,7 +36,7 @@ func (c *Curator) batch(step string, u *Unit, d triage.Decision, part string, de
 	first := true
 	refusedInTree := 0
 	unreadableInTree := 0
-	calls, err := model.SplitOn(lines, model.SplitPolicy{MinBatch: minRefusedBatch, MaxDepth: maxDepth}, model.SplitCauseOf, func(ns []int) error {
+	calls, err := model.SplitOn(lines, model.SplitPolicy{MinBatch: minRefusedBatch, MaxDepth: maxDepth}, func(ns []int) error {
 		pd := d
 		p := part
 		if first {

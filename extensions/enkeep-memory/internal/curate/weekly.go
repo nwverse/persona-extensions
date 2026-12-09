@@ -1349,6 +1349,9 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 		if err != nil {
 			return nil
 		}
+		if _, perr := parseDailyOutput(raw); perr != nil {
+			return nil
+		}
 		kind, id, _ := strings.Cut(d.Chat, "/")
 		u, ok, err := c.unit(ctx, kind, wire.KBEntry{ID: id}, d.Day)
 		if err != nil || !ok {

@@ -331,9 +331,15 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 	if cause, ok := model.SplitCauseOf(err); ok {
 		if cause == model.SplitCauseRefused {
 			run.Counts["cards_refused"]++
+		} else {
+			run.Counts["cards_unreadable"]++
 		}
 		if len(items) == 1 {
-			c.standalone(items[0], cause, run)
+			if cause == model.SplitCauseRefused {
+				c.standalone(items[0], cause, run)
+			} else {
+				c.logf("cards %s %s: single item unreadable, left pending for next pass", key, items[0].ID)
+			}
 			return nil
 		}
 		half := len(items) / 2
@@ -378,13 +384,19 @@ func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key strin
 		c.St.Lock()
 		if cause == model.SplitCauseRefused {
 			run.Counts["cards_refused"]++
+		} else {
+			run.Counts["cards_unreadable"]++
 		}
 		if len(liveIDs) == 1 {
-			c.St.BeginEventBatch()
-			if e := c.St.S.Entries[liveIDs[0]]; e != nil && e.Live() {
-				c.standalone(e, cause, run)
+			if cause == model.SplitCauseRefused {
+				c.St.BeginEventBatch()
+				if e := c.St.S.Entries[liveIDs[0]]; e != nil && e.Live() {
+					c.standalone(e, cause, run)
+				}
+				_ = c.St.EndEventBatch()
+			} else {
+				c.logf("cards %s %s: single item unreadable, left pending for next pass", key, liveIDs[0])
 			}
-			_ = c.St.EndEventBatch()
 			c.St.Unlock()
 			return nil
 		}

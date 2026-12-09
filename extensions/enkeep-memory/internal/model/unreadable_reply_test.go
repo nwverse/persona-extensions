@@ -461,7 +461,7 @@ func TestSplitCauseOfAndSplitOnMixedCauses(t *testing.T) {
 	items := []int{1, 2, 3, 4}
 	var kept []int
 	var events []string
-	calls, err := SplitOn(items, SplitPolicy{MinBatch: 1}, SplitCauseOf, func(batch []int) error {
+	calls, err := SplitOn(items, SplitPolicy{MinBatch: 1}, func(batch []int) error {
 		if len(batch) == 4 {
 			return &UnreadableOutputError{Message: "cut off"}
 		}

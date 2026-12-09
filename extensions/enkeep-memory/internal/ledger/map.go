@@ -332,12 +332,15 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				}
 				return ctxErr
 			}
-			if errors.Is(err, model.ErrRefused) {
-				res.Refused++
-				if opt.Logf != nil {
-					opt.Logf("ledger map: model declined batch of %d candidates", len(batch))
+			if cause, ok := model.SplitCauseOf(err); ok {
+				if cause == model.SplitCauseRefused {
+					res.Refused++
+					if opt.Logf != nil {
+						opt.Logf("ledger map: model declined batch of %d candidates", len(batch))
+					}
+					return nil
 				}
-				return nil
+				err = fmt.Errorf("%w: %w", errUnreadableMapAnswer, err)
 			}
 			if errors.Is(err, errUnreadableMapAnswer) {
 				if len(batch) > 1 {
@@ -916,9 +919,6 @@ func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier,
 		})
 		res.Calls++
 		if err != nil {
-			if errors.Is(err, model.ErrUnreadableOutput) {
-				return mapOutput{}, contaminated, fmt.Errorf("%w: %w", errUnreadableMapAnswer, err)
-			}
 			return mapOutput{}, contaminated, err
 		}
 		out = mapOutput{}

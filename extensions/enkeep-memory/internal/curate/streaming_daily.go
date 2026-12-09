@@ -787,14 +787,20 @@ func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchI
 		j.lockState()
 		if cause == model.SplitCauseRefused {
 			run.Counts["consolidate_refused"]++
+		} else {
+			run.Counts["consolidate_unreadable"]++
 		}
 		if len(liveIDs) == 1 {
-			c.St.BeginEventBatch()
-			_ = c.St.FaultInClosure(liveIDs)
-			if a := c.St.S.Entries[liveIDs[0]]; a != nil && a.Live() {
-				c.standalone(a, cause, run)
+			if cause == model.SplitCauseRefused {
+				c.St.BeginEventBatch()
+				_ = c.St.FaultInClosure(liveIDs)
+				if a := c.St.S.Entries[liveIDs[0]]; a != nil && a.Live() {
+					c.standalone(a, cause, run)
+				}
+				_ = c.St.EndEventBatch()
+			} else {
+				c.logf("consolidate %s: single item unreadable, left pending for next pass", liveIDs[0])
 			}
-			_ = c.St.EndEventBatch()
 			j.unlockState()
 			return nil
 		}

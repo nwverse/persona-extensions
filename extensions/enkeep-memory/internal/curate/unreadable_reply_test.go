@@ -1701,142 +1701,165 @@ func TestRevalidateSkipsUnparseableRaw(t *testing.T) {
 // and similar-prefix sources ("orchard2-01") across normal daily runs and forced reruns.
 func TestForgottenSnapshotFilterKeepsUnforgottenAndSimilarPrefix(t *testing.T) {
 	const day = "2026-05-19"
-	dir := t.TempDir()
-	st, err := store.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	dayBase := time.Date(2026, 5, 19, 9, 0, 0, 0, time.UTC)
-	eForgotten, dForgotten := makeSyntheticOrchardChat("orchard-01", "Orchard Forgotten", dayBase)
-	eSimilar, dSimilar := makeSyntheticOrchardChat("orchard2-01", "Orchard Two Similar Prefix", dayBase)
-	eOther, dOther := makeSyntheticOrchardChat("bakery-01", "Bakery Unforgotten", dayBase)
-
-	kb := &synthBackfillKB{
-		day:     day,
-		entries: []wire.KBEntry{eForgotten, eSimilar, eOther},
-		details: map[string]wire.KBDetail{
-			"chats/orchard-01":  dForgotten,
-			"chats/orchard2-01": dSimilar,
-			"chats/bakery-01":   dOther,
-		},
-		days: map[string]wire.KBDayResult{
-			"orchard-01@" + day:  {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:00 我: 遗忘来源苹果园日志。"}, {N: 2, Text: "09:01 助手: 收到。"}}},
-			"orchard2-01@" + day: {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:05 我: 相似前缀二号果园日志。"}, {N: 2, Text: "09:06 助手: 收到。"}}},
-			"bakery-01@" + day:   {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:10 我: 未遗忘烘焙坊日志。"}, {N: 2, Text: "09:11 助手: 收到。"}}},
-		},
-	}
-
 	now := time.Date(2026, 5, 20, 4, 0, 0, 0, time.UTC)
-	cfg := Defaults()
-	cfg.Mode = "shadow"
-	cfg.Language = "zh-Hans"
-	cfg.AdmitAllBelowTokens = 0
-	cfg.Graph = false
-	cfg.ModelShort = "synth-primary"
-	cfg.ModelLong = "synth-primary"
+	wantKept := []string{"chats/bakery-01", "chats/orchard2-01"}
 
-	st.Lock()
-	st.S.ForgetEpoch = 1
-	st.S.ForgottenSources = map[string]uint64{"orchard": 1}
-	if err := st.Save(); err != nil {
-		st.Unlock()
-		t.Fatal(err)
-	}
-	st.Unlock()
-
-	var mu sync.Mutex
-	var called []string
-	rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(dir, now), Now: func() time.Time { return now }}
-	hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
-		if step == "daily" {
-			var in schema.DailyInput
-			_ = json.Unmarshal([]byte(userText), &in)
-			mu.Lock()
-			called = append(called, in.Chat)
-			mu.Unlock()
+	newFixture := func(t *testing.T) (*store.Store, *synthBackfillKB, Config, string) {
+		t.Helper()
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+		eForgotten, dForgotten := makeSyntheticOrchardChat("orchard-01", "Orchard Forgotten", dayBase)
+		eSimilar, dSimilar := makeSyntheticOrchardChat("orchard2-01", "Orchard Two Similar Prefix", dayBase)
+		eOther, dOther := makeSyntheticOrchardChat("bakery-01", "Bakery Unforgotten", dayBase)
+
+		kb := &synthBackfillKB{
+			day:     day,
+			entries: []wire.KBEntry{eForgotten, eSimilar, eOther},
+			details: map[string]wire.KBDetail{
+				"chats/orchard-01":  dForgotten,
+				"chats/orchard2-01": dSimilar,
+				"chats/bakery-01":   dOther,
+			},
+			days: map[string]wire.KBDayResult{
+				"orchard-01@" + day:  {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:00 我: 遗忘来源苹果园日志。"}, {N: 2, Text: "09:01 助手: 收到。"}}},
+				"orchard2-01@" + day: {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:05 我: 相似前缀二号果园日志。"}, {N: 2, Text: "09:06 助手: 收到。"}}},
+				"bakery-01@" + day:   {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:10 我: 未遗忘烘焙坊日志。"}, {N: 2, Text: "09:11 助手: 收到。"}}},
+			},
+		}
+		cfg := Defaults()
+		cfg.Mode = "shadow"
+		cfg.Language = "zh-Hans"
+		cfg.AdmitAllBelowTokens = 0
+		cfg.Graph = false
+		cfg.ModelShort = "synth-primary"
+		cfg.ModelLong = "synth-primary"
+		return st, kb, cfg, dir
+	}
+
+	t.Run("normal_daily", func(t *testing.T) {
+		st, kb, cfg, dir := newFixture(t)
+		st.Lock()
+		st.S.ForgetEpoch = 1
+		st.S.ForgottenSources = map[string]uint64{"orchard": 1}
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.Unlock()
+
+		var mu sync.Mutex
+		var called []string
+		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(dir, now), Now: func() time.Time { return now }}
+		hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
+			if step == "daily" {
+				var in schema.DailyInput
+				_ = json.Unmarshal([]byte(userText), &in)
+				mu.Lock()
+				called = append(called, in.Chat)
+				mu.Unlock()
+			}
+			return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+		})
+
+		c := &Curator{Src: kb, Model: hub, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }, Workers: 1}
+		run, err := c.RunDaily(context.Background(), day, false)
+		if err != nil {
+			t.Fatalf("normal RunDaily: %v", err)
+		}
+		mu.Lock()
+		got := slices.Clone(called)
+		mu.Unlock()
+		slices.Sort(got)
+		if !slices.Equal(got, wantKept) {
+			t.Fatalf("normal RunDaily called %v, want %v (must drop orchard-01 without harming bakery-01 or orchard2-01)", got, wantKept)
+		}
+		if run.Counts["digested"] != 2 {
+			t.Fatalf("normal RunDaily digested = %d, want 2", run.Counts["digested"])
+		}
 	})
 
-	c := &Curator{Src: kb, Model: hub, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }, Workers: 1}
-
-	// 1. Normal daily run: drops orchard-01, keeps both bakery-01 and orchard2-01.
-	run1, err := c.RunDaily(context.Background(), day, false)
-	if err != nil {
-		t.Fatalf("normal RunDaily: %v", err)
-	}
-	mu.Lock()
-	gotNormal := slices.Clone(called)
-	called = nil
-	mu.Unlock()
-	slices.Sort(gotNormal)
-	wantKept := []string{"chats/bakery-01", "chats/orchard2-01"}
-	if !slices.Equal(gotNormal, wantKept) {
-		t.Fatalf("normal RunDaily called %v, want %v (must drop orchard-01 without harming bakery-01 or orchard2-01)", gotNormal, wantKept)
-	}
-	if run1.Counts["digested"] != 2 {
-		t.Fatalf("normal RunDaily digested = %d, want 2", run1.Counts["digested"])
-	}
-
-	// 2. Forced rerun with handwritten unparseable raw for all three: still drops orchard-01 and recovers bakery-01 + orchard2-01.
-	seedC := &Curator{Src: kb, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
-	units, err := seedC.units(context.Background(), day)
-	if err != nil {
-		t.Fatal(err)
-	}
-	known := seedC.knownEntities(context.Background())
-	st.Lock()
-	relDone, err := st.AcquireDone()
-	if err != nil {
-		st.Unlock()
-		t.Fatal(err)
-	}
-	for i := range units {
-		u := &units[i]
-		dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
-		key := seedC.dailyDoneKey(u, dec, known)
-		rawName, err := st.PutRaw(key, []byte(`{"summary":[{"text":"Cut`))
+	t.Run("forced_rerun", func(t *testing.T) {
+		st, kb, cfg, dir := newFixture(t)
+		seedC := &Curator{Src: kb, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+		units, err := seedC.units(context.Background(), day)
 		if err != nil {
+			t.Fatal(err)
+		}
+		known := seedC.knownEntities(context.Background())
+		st.Lock()
+		relDone, err := st.AcquireDone()
+		if err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		for i := range units {
+			u := &units[i]
+			dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
+			key := seedC.dailyDoneKey(u, dec, known)
+			rawName, err := st.PutRaw(key, []byte(`{"summary":[{"text":"Cut`))
+			if err != nil {
+				relDone()
+				st.Unlock()
+				t.Fatal(err)
+			}
+			st.PutDone(&store.Done{
+				Key:     key,
+				Step:    "daily",
+				Chat:    u.Ref,
+				Day:     day,
+				At:      "2026-05-19T23:59:00Z",
+				Raw:     rawName,
+				Prompt:  schema.DailyPrompt,
+				Ruleset: schema.Ruleset,
+				Tier:    triage.TierOwn,
+				Shown:   []int{1, 2},
+			})
+		}
+		st.S.ForgetEpoch = 1
+		st.S.ForgottenSources = map[string]uint64{"orchard": 1}
+		if err := st.Save(); err != nil {
 			relDone()
 			st.Unlock()
 			t.Fatal(err)
 		}
-		st.PutDone(&store.Done{
-			Key:     key,
-			Step:    "daily",
-			Chat:    u.Ref,
-			Day:     day,
-			At:      "2026-05-19T23:59:00Z",
-			Raw:     rawName,
-			Prompt:  schema.DailyPrompt,
-			Ruleset: schema.Ruleset,
-			Tier:    triage.TierOwn,
-			Shown:   []int{1, 2},
-		})
-	}
-	if err := st.Save(); err != nil {
 		relDone()
 		st.Unlock()
-		t.Fatal(err)
-	}
-	relDone()
-	st.Unlock()
 
-	if _, err := c.QueueRerun(day, day, "2026-05-20", true); err != nil {
-		t.Fatal(err)
-	}
-	run2, err := c.RunDaily(context.Background(), day, false)
-	if err != nil {
-		t.Fatalf("forced RunDaily: %v", err)
-	}
-	mu.Lock()
-	gotForced := slices.Clone(called)
-	mu.Unlock()
-	slices.Sort(gotForced)
-	if !slices.Equal(gotForced, wantKept) {
-		t.Fatalf("forced RunDaily called %v, want %v", gotForced, wantKept)
-	}
-	if run2.Counts["digest_unparsed_requeued"] != 2 {
-		t.Fatalf("forced RunDaily digest_unparsed_requeued = %d, want 2", run2.Counts["digest_unparsed_requeued"])
-	}
+		var mu sync.Mutex
+		var called []string
+		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(dir, now), Now: func() time.Time { return now }}
+		hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
+			if step == "daily" {
+				var in schema.DailyInput
+				_ = json.Unmarshal([]byte(userText), &in)
+				mu.Lock()
+				called = append(called, in.Chat)
+				mu.Unlock()
+			}
+			return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+		})
+
+		c := &Curator{Src: kb, Model: hub, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }, Workers: 1}
+		if _, err := c.QueueRerun(day, day, "2026-05-20", true); err != nil {
+			t.Fatal(err)
+		}
+		run, err := c.RunDaily(context.Background(), day, false)
+		if err != nil {
+			t.Fatalf("forced RunDaily: %v", err)
+		}
+		mu.Lock()
+		got := slices.Clone(called)
+		mu.Unlock()
+		slices.Sort(got)
+		if !slices.Equal(got, wantKept) {
+			t.Fatalf("forced RunDaily called %v, want %v", got, wantKept)
+		}
+		if run.Counts["digest_unparsed_requeued"] != 2 {
+			t.Fatalf("forced RunDaily digest_unparsed_requeued = %d, want 2", run.Counts["digest_unparsed_requeued"])
+		}
+	})
 }

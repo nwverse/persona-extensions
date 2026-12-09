@@ -445,7 +445,7 @@ func TestSplitOnRefusal(t *testing.T) {
 	items := []int{1, 2, 3, 4, 5, 6, 7, 8}
 	var kept []int
 	var events []string
-	treeCalls, err := SplitOn(items, SplitPolicy{MinBatch: 1}, SplitCauseOf, func(batch []int) error {
+	treeCalls, err := SplitOn(items, SplitPolicy{MinBatch: 1}, func(batch []int) error {
 		if slices.Contains(batch, 6) {
 			return &RefusalError{Message: "declined", Models: []string{"synth-a"}}
 		}
@@ -470,7 +470,7 @@ func TestSplitOnRefusal(t *testing.T) {
 
 	// Non-splittable error aborts immediately without splitting.
 	calls := 0
-	treeCalls, err = SplitOn(items, SplitPolicy{MinBatch: 1}, SplitCauseOf, func([]int) error {
+	treeCalls, err = SplitOn(items, SplitPolicy{MinBatch: 1}, func([]int) error {
 		calls++
 		return ErrPaused
 	}, nil)

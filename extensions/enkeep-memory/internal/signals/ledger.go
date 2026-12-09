@@ -134,7 +134,7 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 		}
 		first := true
 		batchRefused, batchUnreadable := 0, 0
-		calls, err := model.SplitOn(batch, model.SplitPolicy{MinBatch: 1}, model.SplitCauseOf, func(sub []msg) error {
+		calls, err := model.SplitOn(batch, model.SplitPolicy{MinBatch: 1}, func(sub []msg) error {
 			var verdicts []verdict
 			var jerr error
 			if first && l.o.Workers > 1 {

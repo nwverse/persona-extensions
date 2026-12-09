@@ -243,7 +243,7 @@ func heAsk(ctx context.Context, m model.Model, memory string, qs []heAsked) (map
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				if firstErr == nil && !errors.Is(err, model.ErrRefused) {
+				if _, ok := model.SplitCauseOf(err); !ok && firstErr == nil {
 					firstErr = err
 				}
 				return

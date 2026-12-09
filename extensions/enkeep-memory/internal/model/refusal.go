@@ -203,20 +203,20 @@ func resolveSplit[T any](items []T, depth int, policy SplitPolicy, matched func(
 	return out, true
 }
 
-// SplitOn calls fn on items; when classify(err) reports a splittable cause (e.g. SplitCauseOf), it halves
-// items in order and retries each half until len(items) <= max(1, policy.MinBatch) or policy.MaxDepth is
-// reached. Every splittable failure is reported to onFailed (when non-nil) with its cause and SplitOutcomeSplit
-// before halving or SplitOutcomeSkipped when no further split is allowed. Returns the total number of fn calls
-// made across the split tree and any non-splittable error (which stops immediately).
+// SplitOn calls fn on items; when SplitCauseOf(err) reports a splittable cause (refusal or unreadable
+// output), it halves items in order and retries each half until len(items) <= max(1, policy.MinBatch) or
+// policy.MaxDepth is reached. Every splittable failure is reported to onFailed (when non-nil) with its
+// cause and SplitOutcomeSplit before halving or SplitOutcomeSkipped when no further split is allowed.
+// Returns the total number of fn calls made across the split tree and any non-splittable error (which
+// stops immediately).
 func SplitOn[T any](
 	items []T,
 	policy SplitPolicy,
-	classify func(error) (string, bool),
 	fn func(batch []T) error,
 	onFailed func(batch []T, cause string, outcome SplitOutcome, err error),
 ) (int, error) {
 	calls := 0
-	err := splitOn(items, 0, policy, classify, fn, onFailed, &calls)
+	err := splitOn(items, 0, policy, fn, onFailed, &calls)
 	return calls, err
 }
 
@@ -224,7 +224,6 @@ func splitOn[T any](
 	items []T,
 	depth int,
 	policy SplitPolicy,
-	classify func(error) (string, bool),
 	fn func(batch []T) error,
 	onFailed func(batch []T, cause string, outcome SplitOutcome, err error),
 	calls *int,
@@ -234,10 +233,7 @@ func splitOn[T any](
 	if err == nil {
 		return nil
 	}
-	cause, splittable := "", false
-	if classify != nil {
-		cause, splittable = classify(err)
-	}
+	cause, splittable := SplitCauseOf(err)
 	if !splittable {
 		return err
 	}
@@ -251,10 +247,10 @@ func splitOn[T any](
 		onFailed(items, cause, SplitOutcomeSplit, err)
 	}
 	left, right := Halve(items)
-	if err := splitOn(left, depth+1, policy, classify, fn, onFailed, calls); err != nil {
+	if err := splitOn(left, depth+1, policy, fn, onFailed, calls); err != nil {
 		return err
 	}
-	return splitOn(right, depth+1, policy, classify, fn, onFailed, calls)
+	return splitOn(right, depth+1, policy, fn, onFailed, calls)
 }
 
 func attemptedModels(attempts []Attempt) []string {

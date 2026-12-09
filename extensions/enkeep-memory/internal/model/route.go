@@ -493,18 +493,16 @@ func onlyFormatOrNotOffered(attempts []Attempt) bool {
 	return format
 }
 
-// attemptsLookUnreadable reports whether any format-failed attempt indicates truncation, empty output, or
-// non-JSON text rather than a schema field mismatch on a valid JSON object.
+// attemptsLookUnreadable reports whether any format-failed attempt carries one of the hub's
+// verbatim unreadable/truncation signals rather than a schema field mismatch on a valid JSON object.
 func attemptsLookUnreadable(attempts []Attempt) bool {
 	for _, a := range attempts {
 		if a.Reason != ReasonFormat {
 			continue
 		}
-		msg := strings.ToLower(a.Message)
-		for _, w := range []string{"no json", "cut off", "max_tokens", "not valid json", "invalid json", "invalid character", "unexpected end", "truncated", "empty"} {
-			if strings.Contains(msg, w) {
-				return true
-			}
+		if strings.Contains(a.Message, "the reply has no JSON value") ||
+			strings.Contains(a.Message, "(the reply was cut off at max_tokens)") {
+			return true
 		}
 	}
 	return false

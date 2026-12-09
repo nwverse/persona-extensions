@@ -351,7 +351,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 					break
 				}
 				if len(wp.staleKeys) > 0 && countDailySkipped(run.Refusals) == wpSkippedBefore {
-					c.clearRejectionsForKeys(wp.staleKeys)
+					c.clearUnparsedRejectionsForKeys(wp.staleKeys)
 				}
 			}
 			if err != nil {
@@ -942,6 +942,15 @@ func (c *Curator) clearRejectionsForKeys(keys []string) {
 	}
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
 		return slices.Contains(keys, r.Key)
+	})
+}
+
+func (c *Curator) clearUnparsedRejectionsForKeys(keys []string) {
+	if len(keys) == 0 || c == nil || c.St == nil || c.St.S == nil || len(c.St.S.Rejections) == 0 {
+		return
+	}
+	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
+		return r.Class == "answer" && r.Code == verify.Schema && slices.Contains(keys, r.Key)
 	})
 }
 
