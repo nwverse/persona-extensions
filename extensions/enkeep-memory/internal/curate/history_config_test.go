@@ -40,7 +40,7 @@ func TestParseHistoryWindow(t *testing.T) {
 		{"13:00-17:00", 780, 1020, true},
 		{" 09:05 - 09:10 ", 545, 550, true},
 		{"00:00-23:59", 0, 1439, true},
-		{"02:45-00:30", 0, 0, false}, // overnight ranges are not accepted in H0
+		{"02:45-00:30", 0, 0, false}, // overnight ranges are not accepted
 		{"24:00-25:00", 0, 0, false},
 		{"03:30", 0, 0, false},
 		{"", 0, 0, false},
@@ -143,8 +143,8 @@ func TestParseConfigHistoryLane(t *testing.T) {
 		t.Fatalf("omitted history_lane should take defaults: %+v", c.HistoryLane)
 	}
 	// Partial block overrides only given fields; numeric extremes are clamped.
-	// The W3 widens the lane's PRIVATE limiter caps to concurrency 8 / RPM 60
-	// (defaults stay 2 / 8); max_tokens below the 8192 contract floor is raised.
+	// The history lane widens the lane's PRIVATE limiter caps to concurrency 8 / RPM 60
+	// (defaults stay 2 / 8); max_tokens below the 8192 floor is raised.
 	raw := `{"history_lane":{"enabled":true,"shadow":false,"mode":"pilot",
 		"model":"synth-lane-model-2026","effort":"low","max_tokens":4096,
 		"history_horizon":"2026-03-01",

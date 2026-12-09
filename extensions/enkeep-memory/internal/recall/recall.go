@@ -6,7 +6,7 @@
 //
 // The pool is every live entry outside the sensitive categories, candidates and dormant ones too (ranked lower); a
 // people card's evaluation and inferred parts stay withheld by default and are returned only when the caller explicitly
-// opts in with IncludePrivatePeople=true AND names the "relationships" category (v0.5 §5.2). Nothing calls a model;
+// opts in with IncludePrivatePeople=true AND names the "relationships" category. Nothing calls a model;
 // the line is the entry's exit wording when it has one, else its own text. The query is not kept anywhere.
 package recall
 
@@ -32,7 +32,7 @@ const (
 	// MostBytes bounds the answer's lines together.
 	MostBytes = 4000
 
-	// v0.5 recall denoising constants (§6.4):
+	// v0.5 recall denoising constants:
 	recallNearDupJaccard    = 0.60
 	decisionSupersedeFactor = 0.40
 	weakPassingStaleDays    = 14
@@ -43,14 +43,14 @@ type Query struct {
 	Text   string
 	Facets []entry.Facet // empty: every facet
 	Limit  int
-	// Categories are the categories the asker names (scene 3, unified memory design v2 §3.3b): an entry in a category
+	// Categories are the categories the asker names (scene 3): an entry in a category
 	// is given only when every one of its categories is named. Empty: general entries only.
 	Categories []string
 	// Today (optional YYYY-MM-DD) overrides the reference date for ephemeral (14/30d), passing-edge (14d), and
 	// ops_runbook (45/60d) decay. When empty, Search falls back to the latest day in st.ActiveDays.
 	Today string
 	// IncludePrivatePeople opts into returning private people user_eval/inferred entries when Categories also names
-	// entry.CatRelationships (v0.5 §5.2). Default false preserves strict exclusion.
+	// entry.CatRelationships. Default false preserves strict exclusion.
 	IncludePrivatePeople bool
 }
 
@@ -135,7 +135,7 @@ func isSelfEndpoint(raw string) bool {
 }
 
 // isWeakRelationEntry reports whether e is a noisy or stale relation triple that should be suppressed in recall
-// (v0.5 §6.4: mirrors memsrc.IsWeakRelation plus bare "X 和 Y 合作" / "X 和 self 合作" noise triples).
+// (mirrors memsrc.IsWeakRelation plus bare "X 和 Y 合作" / "X 和 self 合作" noise triples).
 func isWeakRelationEntry(st *store.State, e *entry.Entry, today string) bool {
 	if e == nil || e.Facet != entry.World || strings.TrimSpace(e.Predicate) == "" {
 		return false
@@ -393,7 +393,7 @@ func entryAuthorityWeight(e *entry.Entry) int {
 }
 
 // isDecisionOrDurable reports whether e represents a decision or durable rule/declaration that should supersede
-// older facts on the same topic (v0.5 §6.4).
+// older facts on the same topic.
 func isDecisionOrDurable(e *entry.Entry, text string) bool {
 	if e == nil {
 		return false
@@ -438,7 +438,7 @@ func shareAnyTopicKey(a, b map[string]bool) bool {
 }
 
 // applyDecisionSupersedeDemotion applies a 0.4x score demotion to older facts when a strictly newer decision/durable
-// entry covers the same entity/topic (v0.5 §6.4: prevents stale parameters from outranking newer decisions).
+// entry covers the same entity/topic (preventing stale parameters from outranking newer decisions).
 func applyDecisionSupersedeDemotion(st *store.State, cs []searchCand) {
 	if len(cs) < 2 {
 		return
@@ -591,7 +591,7 @@ func preferDupWinner(a, b searchCand) bool {
 }
 
 // foldNearDuplicates collapses near-duplicate recall candidates (norm.Jaccard >= 0.60), retaining the higher-authority
-// and newer representative within each duplicate cluster (v0.5 §6.4).
+// and newer representative within each duplicate cluster.
 func foldNearDuplicates(cs []searchCand) []searchCand {
 	return foldNearDuplicatesLimit(cs, 0)
 }

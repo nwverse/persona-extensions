@@ -22,8 +22,8 @@ type fakeHub struct {
 	mu      sync.Mutex
 	queries []string // "<path>?<query>"
 	deny    map[string]string
-	errorsK bool // folds carry errors and tool_names (H3)
-	paged   bool // the history applies since / before and pages with a cursor (H3)
+	errorsK bool // folds carry errors and tool_names (hub fold metadata capability)
+	paged   bool // the history applies since / before and pages with a cursor (hub history paging capability)
 }
 
 func (f *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -197,7 +197,7 @@ func TestHTTPItemsFoldedAfter(t *testing.T) {
 	for _, it := range items {
 		if it.Kind == KindFold {
 			if it.Fold.Calls != 2 || it.Fold.To != 4 || len(it.Fold.Files) != 1 || it.Fold.Known {
-				t.Errorf("fold without H3: %+v", it.Fold)
+				t.Errorf("fold without hub fold metadata: %+v", it.Fold)
 			}
 		}
 	}
@@ -205,7 +205,7 @@ func TestHTTPItemsFoldedAfter(t *testing.T) {
 	items, _ = h.Items(context.Background(), "m1", "s-work", ItemsQuery{Fold: true})
 	for _, it := range items {
 		if it.Kind == KindFold && (!it.Fold.Known || it.Fold.Errors != 1 || len(it.Fold.Tools) != 2) {
-			t.Errorf("fold with H3: %+v", it.Fold)
+			t.Errorf("fold with hub fold metadata: %+v", it.Fold)
 		}
 	}
 	_, _ = h.Items(context.Background(), "m1", "s-work", ItemsQuery{From: 2, Through: 4})
@@ -223,7 +223,7 @@ func TestHTTPInteractionsFiltered(t *testing.T) {
 	cs, err := h.Interactions(context.Background(), InteractionsQuery{Since: since, Before: since.AddDate(0, 0, 1)})
 	var w *WaitingHub
 	if !errors.As(err, &w) || w.Change != "H3" {
-		t.Fatalf("a range without H3: want WaitingHub H3, got %v", err)
+		t.Fatalf("a range without hub paging: want WaitingHub H3, got %v", err)
 	}
 	if len(cs) != 2 || cs[0].Question != "which option?" || cs[1].Question != "health one" {
 		t.Fatalf("private and out-of-range cards must be dropped, the health space's kept: %+v", cs)
@@ -239,11 +239,11 @@ func TestHTTPInteractionsFiltered(t *testing.T) {
 	f.paged = true
 	cs, err = h.Interactions(context.Background(), InteractionsQuery{Since: since})
 	if err != nil || len(cs) != 1 || cs[0].Question != "which option?" {
-		t.Fatalf("with H3, pages are followed past an empty one to the end: %v %+v", err, cs)
+		t.Fatalf("with hub paging, pages are followed past an empty one to the end: %v %+v", err, cs)
 	}
 	q := f.asked("/api/v1/interactions/history")
 	if len(q) != 4 || q[2].Get("before_id") != "p2" || q[3].Get("before_id") != "p3" {
-		t.Errorf("with H3 the cursor is followed until there is none: %v", q)
+		t.Errorf("with hub paging the cursor is followed until there is none: %v", q)
 	}
 }
 
@@ -258,10 +258,10 @@ func TestHTTPScopesAndWaits(t *testing.T) {
 	}
 	var w *WaitingHub
 	if _, err := h.Memories(context.Background(), true); !errors.As(err, &w) || w.Change != "H2" {
-		t.Errorf("memories wait for H2: %v", err)
+		t.Errorf("memories wait for hub memory read (H2): %v", err)
 	}
 	if _, err := h.Adoptions(context.Background()); !errors.Is(err, ErrWaitingHub) {
-		t.Errorf("adoptions wait for H1: %v", err)
+		t.Errorf("adoptions wait for hub exit adoption: %v", err)
 	}
 }
 

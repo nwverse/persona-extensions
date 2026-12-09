@@ -40,26 +40,26 @@ func TestBackgroundGivesEntitiesOnly(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	owner := []string{"用户", "Psi"}
 	lines := []string{
-		"10:00 Quasar: Atlas 项目由 Nebula 负责，下周三上线", // 3
-		"10:01 Nebula: @Psi 上线后你来验收",              // 4
+		"10:00 Quasar: Orchard 项目由 Nebula 负责，下周三上线", // 3
+		"10:01 Nebula: @Psi 上线后你来验收",                // 4
 	}
 	out := schema.DailyOutput{
-		Summary:  []schema.Point{{Text: "Atlas 下周三上线", Evidence: []schema.Evidence{{N: 3, Quote: "下周三上线"}}}},
-		Facts:    []schema.Item{item("Psi 负责 Atlas 上线后的验收", 4, "上线后你来验收")},
-		Mentions: []schema.Mention{{Surface: "Atlas", Type: "project", N: 3}, {Surface: "Nebula", Type: "person", N: 3}},
+		Summary:  []schema.Point{{Text: "Orchard 下周三上线", Evidence: []schema.Evidence{{N: 3, Quote: "下周三上线"}}}},
+		Facts:    []schema.Item{item("Psi 负责 Orchard 上线后的验收", 4, "上线后你来验收")},
+		Mentions: []schema.Mention{{Surface: "Orchard", Type: "project", N: 3}, {Surface: "Nebula", Type: "person", N: 3}},
 		Assertions: []schema.Assertion{
-			{S: "Nebula", P: "owns", O: "Atlas", Evidence: []schema.Evidence{{N: 3, Quote: "Atlas 项目由 Nebula 负责"}}, Confidence: "high"},
-			{S: "Nebula", P: "committed", O: "Atlas 上线", Evidence: []schema.Evidence{{N: 3, Quote: "下周三上线"}}, Confidence: "high"},
+			{S: "Nebula", P: "owns", O: "Orchard", Evidence: []schema.Evidence{{N: 3, Quote: "Orchard 项目由 Nebula 负责"}}, Confidence: "high"},
+			{S: "Nebula", P: "committed", O: "Orchard 上线", Evidence: []schema.Evidence{{N: 3, Quote: "下周三上线"}}, Confidence: "high"},
 		},
 	}
 	run, dg := ingestTier(t, c, triage.TierBackground, owner, lines, out)
 	if dg == nil || len(dg.Points) != 0 || len(dg.Items) != 0 {
 		t.Fatalf("digest: %+v", dg)
 	}
-	if code := rejected(c, "Psi 负责 Atlas 上线后的验收"); code != verify.TierNotAllowed {
+	if code := rejected(c, "Psi 负责 Orchard 上线后的验收"); code != verify.TierNotAllowed {
 		t.Errorf("the item: %q", code)
 	}
-	if code := rejected(c, "Nebula committed Atlas 上线"); code != verify.TierNotAllowed {
+	if code := rejected(c, "Nebula committed Orchard 上线"); code != verify.TierNotAllowed {
 		t.Errorf("a commitment: %q", code)
 	}
 	owns := 0

@@ -113,7 +113,7 @@ func TestMeetsSchemeAV07_PassesOnBoundClassAndKeepsStrictMethod(t *testing.T) {
 	if ok, _, why := s.MeetsSchemeAV07(r, nil, "2026-11-30"); !ok {
 		t.Fatalf("stored basis must decide without state, blocked by %q", why)
 	}
-	// Unknown permission polarity still blocks (I-1 safety gates come first).
+	// Unknown permission polarity still blocks (safety gates come first).
 	r.PermissionPolarity = ""
 	r.Text = "Use the shared calendar"
 	if ok, _, _ := s.MeetsSchemeA(r, st, "2026-11-30"); ok {

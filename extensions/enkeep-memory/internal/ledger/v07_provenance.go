@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// v0.7 single-source governance (Opus final review §3 disputes 2 and 5, §4.1 D5–D7):
+// Single-source governance for v0.7 standing promotion:
 //
 //   - A rule never rests on an abstract umbrella entry. It may rest on up to MaxBoundClasses depth-1 classes, each of
 //     which passes the class/rule similarity threshold on its own (BindClasses); a class serves at most
@@ -373,7 +373,7 @@ func (s *State) MeetsSchemeAV07(r *LedgerRule, st *store.State, asOfDay string) 
 // (entry.IsNonS6UserQuoteEvidence) on correction entries, deduplicated by (day, norm.Q(quote)) (by (day, ref) when the
 // quote cannot be read), counted as distinct days within ViolationRouteWindowDays ending on asOfDay. It returns the
 // deduplicated events (all of them, for the rule's violation history), the distinct days in the window, and whether
-// the route passes. The route alone never makes a rule [硬]: Scheme A (I-1) still has to hold.
+// the route passes. The route alone never makes a rule [硬]: MeetsSchemeA still has to hold.
 func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events []SightingEvent, windowDays int, pass bool) {
 	leaves, _ := LeafEntriesV07(st, roots)
 	asOf := dayPrefix(asOfDay)

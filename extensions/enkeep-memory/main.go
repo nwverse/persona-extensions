@@ -60,7 +60,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
@@ -336,7 +338,14 @@ func main() {
 			a.readOnly = true
 		}
 	}
+	// Keep SIGINT/SIGTERM registered past ext.Main's own signal cleanup so a signal
+	// arriving while a.Close() drains within its total deadline does not terminate
+	// mid-flush; release masking immediately once a.Close() returns.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	ext.Main(program(a))
+	a.Close()
+	signal.Stop(sigCh)
 }
 
 func program(a *app) ext.Program {

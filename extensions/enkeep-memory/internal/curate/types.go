@@ -212,7 +212,7 @@ func (c *Curator) MergeTypes(f entry.Facet, into string, from ...string) error {
 }
 
 // ---------------------------------------------------------------------------
-// WP-1.3 extraction contract v2 (locked master plan §4.1–§4.3, §6): optional
+// Daily extraction schema v2: optional
 // structured fields on daily observations — kind / vt / qual / ctx / chg / unc —
 // plus the deterministic recording-unit lexicon injection.
 //
@@ -221,10 +221,10 @@ func (c *Curator) MergeTypes(f entry.Facet, into string, from ...string) error {
 // never fails the whole answer batch, so old model answers and already-cached
 // raw answers (which lack every field) deserialize and ingest exactly as before.
 // The new fields are projected onto entry.Entry / entry.Evidence only after the
-// existing observation checks pass; the settle_v2 wiring (WP-1.4) is untouched.
+// existing observation checks pass; the settle_v2 wiring is untouched.
 // ---------------------------------------------------------------------------
 
-// Context tags (master plan §4.3 filter 2 / invariant I-6 / G10). Only the five
+// Context tags. Only the five
 // non-real tags are hard-filtered before an Entry is written; "real" and an
 // absent/invalid tag default to the real context.
 const (
@@ -237,7 +237,7 @@ const (
 )
 
 // DefaultRecordingLexiconBytes is the hard budget for the recording-only entity
-// lexicon block injected into the daily extraction user message (§4.3 filter 3).
+// lexicon block injected into the daily extraction user message.
 const DefaultRecordingLexiconBytes = 1024
 
 // recordingLexSeparator joins lexicon terms; the Chinese enumeration comma is
@@ -275,7 +275,7 @@ type extractObsNorm struct {
 	Unc     bool             // a proper name/number in the value is transcription-uncertain
 }
 
-// parseExtractV2Observations extracts the optional WP-1.3 fields from a raw daily
+// parseExtractV2Observations extracts the optional v2 fields from a raw daily
 // answer, aligned by index with schema.DailyOutput.Observations (n is that
 // slice's length). It never returns an error: observations are decoded one by
 // one from raw messages so a single malformed item cannot sink the batch.
@@ -386,7 +386,7 @@ func normalizeExtractCtx(s string) string {
 }
 
 // ctxNonReal reports whether a normalized context token is one of the five
-// non-real contexts that must never become an Entry (G10 / I-6).
+// non-real contexts that must never become an Entry.
 func ctxNonReal(ctx string) bool {
 	switch ctx {
 	case extractCtxHypothetical, extractCtxQuote, extractCtxTest, extractCtxJoke, extractCtxFiction:

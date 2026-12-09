@@ -76,7 +76,7 @@ type MonthDayFP struct {
 
 // DayFPCache is a per-RunDiscover-run cache of monthly day-fingerprint logs: each month is
 // read from disk at most once (streamed into a (chat,day) -> latest map), torn tails are
-// repaired on first load (P1-1), and appends update the index synchronously so later days
+// repaired on first load, and appends update the index synchronously so later days
 // in the same run see the just-written fingerprint. A new run builds a fresh cache and
 // reloads the durable log, so cross-run state stays correct.
 type DayFPCache struct {

@@ -1,16 +1,16 @@
-// Package export compiles the entries into the exits (design §6) and writes them under the extension's data
-// directory, where the hub reads them once it has changes H1 (instructions and skills), H4 (agent project
-// context) and H5 (inbox context and never_quote). Until then the files are written all the same (cheap, and the
+// Package export compiles the entries into the exits and writes them under the extension's data
+// directory, where the hub reads them once it supports data-contribution exits (instructions and skills,
+// agent project context, and inbox context / never_quote). Until then the files are written all the same (cheap, and the
 // page shows what would go out) and each exit is marked waiting for its hub change.
 //
-// This file fixes the layout and the budgets; they are the contract with the hub (§12) and with the page.
+// This file fixes the layout and the budgets shared between the hub and the status page.
 package export
 
-// Paths, relative to the data directory. The manifest declares them with source "data" once the hub has H1/H4/H5.
+// Paths, relative to the data directory. The manifest declares them with source "data" once the hub supports data-contribution exits.
 const (
-	// Exit A: the per-turn block appended to the assistant's CLAUDE.md / AGENTS.md (H1, kind "instructions").
+	// Exit A: the per-turn block appended to the assistant's CLAUDE.md / AGENTS.md (kind "instructions").
 	InstructionsPath = "assistant/instructions.md"
-	// Exit B: skills (H1, skills with source "data"): one directory per skill, each with SKILL.md. Only look-up
+	// Exit B: skills (skills with source "data"): one directory per skill, each with SKILL.md. Only look-up
 	// handbooks stay skills (0.2.0-beta.37): the ways-of-working skills ("enkeep-ways-of-working-<slug>") were loaded
 	// no time at all; their entries go to exit A, exit D or enkeep_recall, and an upgrade removes the old directories
 	// (write drops every file no longer made).

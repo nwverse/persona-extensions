@@ -18,7 +18,7 @@ func TestGhostWritten(t *testing.T) {
 			t.Errorf("not caught: %q", s)
 		}
 	}
-	for _, s := range []string{"这锅果酱先别装，糖没化", "Co-Authored-By: Lazuli <lazuli@example.com>", "我觉得 claude code 的图标颜色太浅"} {
+	for _, s := range []string{"这锅果酱先别装，糖没化", "Co-Authored-By: SynthPol <synthpol@example.com>", "我觉得 claude code 的图标颜色太浅"} {
 		if GhostWritten(s) {
 			t.Errorf("false positive: %q", s)
 		}
@@ -128,9 +128,9 @@ func TestAgentThread(t *testing.T) {
 // An assistant's text the user pastes into a chat is not the user's: framed for passing on, or a structured
 // write-up. A long message the user dictated, without either, stays the user's.
 func TestPasted(t *testing.T) {
-	framed := "下面这份可以直接转给她。文中的“我”是你，“你”是她。" + strings.Repeat("先确认时间，再约见面。", 25)
-	structured := "【一、眼下要做的事】\n先确认时间。\n【二、之后】\n再约见面。\n【三、注意】\n别着急。" + strings.Repeat("补充。", 70)
-	dictated := "我的判断啊，这个东西思路上是在卖算力，只不过算力是一个目前无法存储的事情，" + strings.Repeat("所以要看波峰波谷和可用算力，", 15)
+	framed := "以下是整理好的果园浇水草稿，可直接参考。" + strings.Repeat("先检查滴灌水压，再按分区分批浇透。", 25)
+	structured := "【一、眼下要做的事】\n先检查滴灌管路。\n【二、之后】\n再补施基肥。\n【三、注意】\n阴天减半。" + strings.Repeat("补充。", 70)
+	dictated := "我的想法是，果园储水池的思路其实就是把雨季的水先蓄下来，只不过蓄水池容量有限，" + strings.Repeat("所以要看降雨波峰和各片果林的需水节奏，", 15)
 	for _, s := range []string{framed, structured} {
 		if !Pasted(s) {
 			t.Errorf("not caught: %.20s…", s)

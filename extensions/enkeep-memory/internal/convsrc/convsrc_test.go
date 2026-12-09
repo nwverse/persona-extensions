@@ -74,10 +74,7 @@ func source(t *testing.T) (kbsrc.Source, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loc, err := time.LoadLocation("America/Los_Angeles")
-	if err != nil {
-		t.Fatal(err)
-	}
+	loc := time.FixedZone("UTC-8", -8*3600)
 	return FromDir(fx, dir, map[string]string{session: "user", "ffffffff-0000": "user"}, loc), dir
 }
 
@@ -188,7 +185,7 @@ func snapshot(t *testing.T, dir string) string {
 }
 
 // A transcript is read only when its origin is admissible: plain tasks without a space, lark_agent, and unlisted
-// sessions are skipped, while channel and human-interactive spawned conversations are admitted (v0.5 P0-3).
+// sessions are skipped, while channel and human-interactive spawned conversations are admitted.
 func TestTranscriptsOnlyUserOpened(t *testing.T) {
 	_, dir := source(t)
 	loc := time.UTC

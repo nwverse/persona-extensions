@@ -202,7 +202,7 @@ func (c *compiler) render(p *plan, texts map[string]string) []file {
 			}
 			parts = append(parts, part{key: "general", heading: c.fw.ProjGen, lines: gen})
 		}
-		// T2 project block assembly (unified design §2.2): goal anchors, project-specific rules,
+		// T2 project block assembly: goal anchors, project-specific rules,
 		// 1-hop owners/dependencies skeleton, then tools/judgement/workflow/world.
 		var goalEntries, otherWorld []*entry.Entry
 		for _, e := range pr.parts["world"] {

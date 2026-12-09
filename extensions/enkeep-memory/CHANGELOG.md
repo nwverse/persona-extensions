@@ -1,5 +1,21 @@
 # enkeep-memory changelog
 
+## 0.7.29
+
+- **Clarify inline code comments, test names, assertion messages, and synthetic test fixtures.**
+  - Rewrite Go comments across `extensions/enkeep-memory` so they describe runtime behavior directly and stay aligned with adjacent code, with zero non-comment production code changes.
+  - Rename test functions, test files, test fixture identifiers, and assertion failure messages to describe tested behavior directly while keeping total test counts, assertion semantics, and CI-registered test names unchanged; switch offset-dependent `internal/convsrc` test zones to fixed UTC-8 and refresh synthetic test placeholders and documentation (`CHANGELOG.md`, `docs/claims-rollback-runbook.md`, `internal/entry/CONTRACT.md`).
+  - No changes to runtime behavior, manifest settings schema, prompt versions, ruleset versions, `sdk/`, persisted file formats, or the root marketplace catalog.
+
+## 0.7.28
+
+- **Throttle daily Stage 2 checkpoint saves, enforce state-before-done persistence ordering, and drain active checkpoints on shutdown (`internal/curate`, `internal/store`, `app.go`, `main.go`).**
+  - Replace unconditional per-unit `Store.Save()` in `Curator.RunDailyWithPriorRefusals` with a 60-second checkpoint interval (`dailyCheckpointInterval = 60 * time.Second`) triggered only when units mutate state (including digestion, replay, refusals, rejections, cleared stale unparsed rejections, claims reread marker/backup changes, cached re-ingestion, and recording tracks), while keeping mandatory checkpoints at Stage 2 end (before releasing `AcquireItems`/`AcquireDone`), background pause, model outage, and context cancellation (without recording `ModelPause`).
+  - Persist `events.jsonl`, `quotes-v3.jsonl`, `items-v3.json`, and atomic `state.json` strictly before appending `done-index.jsonl` inside `Store.saveStateFileLocked()`, and call `Store.DiscardDirtyDone()` before releasing `AcquireDone()` on uncommitted exits in daily Stage 2 so `done-index.jsonl` never advances ahead of `state.json` on the daily path.
+  - Reuse valid on-disk `raw/<key>.json` answers during daily crash recovery (and skip redundant prefetching in `prefetchWindow`) so re-processing uncommitted units issues zero daily model calls (stored rewrites are reused when present; a unit whose previous rewrite call failed may retry one rewrite call). Clear prior rejections scoped strictly to the re-ingested part key (`clearRejectionsForKeys([]string{key})`) so post-state/pre-done replay remains idempotent across items, entries, digests, rule ledger sightings, and rejections.
+  - Coordinate active background passes in `app.Close()` with `runCtx`/`runCancel`/`runWG`, `sync.Once`, and a shared 8-second total shutdown deadline (6-second active-run budget) across active passes, background workers, and store close, keeping `SIGINT`/`SIGTERM` masked across `ext.Main` return until `a.Close()` finishes and skipping store close on timeout so atomic `state.json` rename and state-before-done ordering preserve consistency.
+  - Prompt versions, ruleset versions, manifest settings schema, `sdk/`, persisted file formats, and the root marketplace catalog are unchanged.
+
 ## 0.7.27
 
 - **Bounded reusable HTTP response buffer for paginated session reads and integer-only `signals.Run` diagnostics (`internal/hubapi`, `internal/signals`).**
@@ -299,7 +315,7 @@
 - Tests: new `internal/history/memory_test.go` (VmRSS parsing with VmHWM
   ignored, sibling/malformed fields, reclaim-then-recover, still-over yield,
   30 s cooldown skipping repeat reclaim, concurrent gate, injected-sampler
-  purity, default wiring); `internal/curate/history_config_w3_test.go`
+  purity, default wiring); `internal/curate/history_config_lane_test.go`
   (default 240 tracking the engine constant, 128/1024 boundaries, invalid
   values, Normalize and ParseConfig); `history_wiring_test.go` (custom
   threshold passthrough in both directions and signature inclusion);

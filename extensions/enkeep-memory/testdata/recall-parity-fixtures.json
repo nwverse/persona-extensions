@@ -1,6 +1,6 @@
 {
   "schema": "v08-hub-parity-fixtures-v1",
-  "description": "Purely fictional, mechanism-derived cross-repo Hub parity fixtures covering cross-channel dedup, HC-3 turn dedup ledger, and HC-4 unified project matching (D1, G2-G4).",
+  "description": "Purely fictional, mechanism-derived cross-repo Hub parity fixtures covering cross-channel dedup, turn dedup ledger, and unified project matching.",
   "constants": {
     "entity_max_bytes": 1536,
     "leader_project_max_bytes": 1536,
@@ -202,7 +202,7 @@
     {
       "id": "F47_dedup_standing_vs_recall",
       "category": "cross_channel_dedup",
-      "description": "Standing entry matching recall tag is skipped in decisions_query under HC-3",
+      "description": "Standing entry matching recall tag is skipped in decisions_query under the turn dedup ledger",
       "pool": [
         {
           "id": "fx-047-s",
@@ -414,7 +414,7 @@
     {
       "id": "F51_dedup_rulebook_vs_recall",
       "category": "cross_channel_dedup",
-      "description": "Rule covered by leader managed rulebook seeds HC-3 ledger and is skipped in both leader project and recall",
+      "description": "Rule covered by leader managed rulebook seeds the turn dedup ledger and is skipped in both leader project and recall",
       "pool": [
         {
           "id": "fx-051-both",

@@ -1,21 +1,21 @@
 package curate
 
-// WP-1.4 wiring bridge (master plan §6 WP-1.4, locked final plan §4.1–§4.4):
+// Settle v2 wiring bridge:
 // the switchable orchestration layer between the persisted entry model and the
-// zero-I/O pure settler in internal/settle (WP-1.2) plus the WP-1.1 envelope
-// and WP-1.3 contract-v2 fields.
+// zero-I/O pure settler in internal/settle, using the entry envelope and
+// contract-v2 fields.
 //
 //   - Config.SettleV2Mode resolves off|shadow|on with ENKEEP_SETTLE_V2 env
 //     precedence; unknown values normalize to off (config.go holds the field).
 //   - ResolveEntrySlot is the single deterministic entry -> slot-key inference
 //     shared by the daily bridge, the fast correction detector and the
 //     mark-wrong tombstone writer, so the same entry always yields the same
-//     slot key and value fingerprint (invariant I-5).
+//     slot key and value fingerprint.
 //   - RunSettleV2 runs once per daily pass after consolidation: off is a total
 //     no-op; shadow only computes the old-vs-new StructuredReport and writes a
-//     sanitized latest summary; on persists the settler's closures and current
+//     content-free latest summary; on persists the settler's closures and current
 //     statuses through c.mutateEntry (COW + cold dirty tracking) and retires
-//     W0 transition seeds once the regular pipeline owns a core slot.
+//     bootstrap transition seeds once the regular pipeline owns a core slot.
 //
 // The package never calls a model and never reads the clock except for event
 // timestamps; settlement AsOf is the run's day so replay is deterministic.
@@ -47,11 +47,11 @@ const (
 	SettleV2On     = "on"
 	SettleV2Env    = "ENKEEP_SETTLE_V2"
 
-	// SettleShadowSummaryFile is the latest sanitized old-vs-new summary in the
+	// SettleShadowSummaryFile is the latest content-free old-vs-new summary in the
 	// state directory. It never contains quotes or evidence text.
 	SettleShadowSummaryFile = "settle-v2-shadow.json"
 
-	// flagSettleV2W0Retired marks a W0 transition seed retired by the v2 pass.
+	// flagSettleV2W0Retired marks a transition seed retired by the v2 pass.
 	flagSettleV2W0Retired = "settle_v2:w0_seed_retired"
 
 	// slotFlagPrefix is an explicit deterministic slot marker an entry may carry
@@ -135,9 +135,9 @@ type coreSlotAlias struct {
 // ("团队"/"城市"/"team"/"alias"…) are intentionally excluded: substring
 // matching them against ordinary opinion/portrait sentences ("团队周末一起
 // 去种树", "城市公园的梧桐落叶了") would drag a viewpoint into a fuse-protected
-// single-value core slot and let it collide with the real slot value (P0-3
-// round-1 review). It is the fallback inference for WP-1.3 envelope entries
-// and W0 transition seeds whose slot identity lives in their text/type rather
+// single-value core slot and let it collide with the actual slot value.
+// This table is the fallback inference for envelope entries and transition
+// seeds whose slot identity lives in their text/type rather
 // than in structured Subject/Predicate fields; the structured slot: flag and
 // Subject+Predicate paths in ResolveEntrySlot remain the primary routes.
 var coreSlotAliases = []coreSlotAlias{
@@ -175,7 +175,7 @@ var coreSlotAliases = []coreSlotAlias{
 
 // slotNamespace maps an Entry.Subject value to the settle namespace prefix.
 // Empty/self markers mean the user's own "self" core table; typed ids such as
-// "person:…" / "project:…" and bare names stay their own namespace (G12).
+// "person:…" / "project:…" and bare names stay in their own namespace.
 func slotNamespace(subject string) string {
 	s := strings.ToLower(strings.TrimSpace(subject))
 	switch s {
@@ -211,7 +211,7 @@ func finalizeSlotResolution(key string, e *entry.Entry) SlotResolution {
 	// Core-table membership is namespace-aware exactly like settle.SpecForSlot:
 	// the locked 15 rows are the user's "self" table; a "person:…|career.level"
 	// key must stay an isolated generic slot even though its bare attribute name
-	// happens to match a core row (G12).
+	// happens to match a core row.
 	ns, bare := "", canon
 	if i := strings.Index(canon, "|"); i >= 0 {
 		ns, bare = canon[:i], canon[i+1:]
@@ -233,9 +233,9 @@ func finalizeSlotResolution(key string, e *entry.Entry) SlotResolution {
 // by coincidental vocabulary (e.g. "编程语言"). It is the WEAK text fallback
 // only: explicit slot: flags and structured Subject/Predicate are resolved
 // before this function and bypass these guards. Pure opinions/evaluations and
-// model-inferred readings are excluded from weak alias guessing (P0-3
-// round-1 review) so a viewpoint sentence containing a generic attribute word
-// can never be dragged into a fuse-protected single-value core slot.
+// model-inferred readings are excluded from weak alias guessing so a viewpoint
+// sentence containing a generic attribute word can never be dragged into a
+// fuse-protected single-value core slot.
 func coreSlotHint(e *entry.Entry) (string, bool) {
 	if e.Facet != entry.Persona && e.Facet != entry.World {
 		return "", false
@@ -370,16 +370,16 @@ func NewCorrectionEventID(prefix string) string {
 // CorrectionEventForVerdict builds the corrections.jsonl event for a page/tool
 // verdict transition on one slot-identifiable entry:
 //   - ActWrong  -> CorrectionTombstone with ValueFP=Fingerprint(slot,value)
-//     and the primary evidence coordinate (the I-5 double key), By=tool;
+//     and the primary evidence coordinate (the double-key tombstone), By=tool;
 //   - ActRight  -> CorrectionUntombstone carrying the same two keys so the
 //     earlier tombstone is revoked in append order.
 //
 // Entries without a slot yield ok=false. Entries whose evidence lacks a
-// Ref/Day coordinate (e.g. imported W0 seeds) get a stable deterministic
-// fallback coordinate derived from the entry identity (P1 round-1 review), so
-// marking a seed core-slot entry wrong still persists the tombstone; the value
-// fingerprint remains the strong I-5 key and is identical across the paired
-// tombstone/untombstone.
+// Ref/Day coordinate (e.g. imported transition seeds) get a stable deterministic
+// fallback coordinate derived from the entry identity, so marking a seed
+// core-slot entry wrong still persists the tombstone; the value fingerprint
+// remains the strong key and is identical across the paired tombstone and
+// untombstone events.
 func CorrectionEventForVerdict(e *entry.Entry, mark, at string, by settle.CorrectionBy) (settle.CorrectionEvent, bool) {
 	res, ok := ResolveEntrySlot(e)
 	if !ok {
@@ -462,8 +462,8 @@ func fallbackVerdictCoord(e *entry.Entry, at string) settle.CorrectionRef {
 // adjudication never aliases persisted state. The legacy frozen ValidTo field
 // (which every exit and Entry.Live honor) is back-filled into the envelope
 // Vt.T when the new block lacks an end bound, so an interval closed by the
-// legacy/v2 path is time-excluded on every later settlement (P0-2 round-1:
-// without this, a closed entry re-entered as an open record and oscillated).
+// legacy/v2 path is time-excluded on every later settlement (without this,
+// a closed entry re-entered as an open record and oscillated).
 func EntryToSettleRecord(e *entry.Entry, res SlotResolution) settle.Record {
 	rec := settle.Record{
 		ID:    e.ID,
@@ -653,8 +653,8 @@ func legacySlotIncumbent(es []*entry.Entry) *entry.Entry {
 }
 
 // isW0TransitionSeed identifies a user-confirmed imported seed on a core slot:
-// the W0 stopgap entries (master plan §3.3) that the v2 pipeline retires once
-// regular extracted evidence deterministically owns the slot.
+// the bootstrap stopgap entries that the v2 pipeline retires once regular
+// extracted evidence deterministically owns the slot.
 func isW0TransitionSeed(e *entry.Entry) bool {
 	return e != nil && e.Origin == entry.Seed && e.Seed != nil &&
 		strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) &&
@@ -663,9 +663,9 @@ func isW0TransitionSeed(e *entry.Entry) bool {
 
 // regularSupportsCurrent reports whether at least one non-seed record in the
 // slot group asserts one of the adjudicated current values. This is the
-// "the regular pipeline recovered the slot" gate for W0 seed retirement: a
-// seed whose only support is itself stays in place (recovery failed -> retain,
-// master plan §3.3), and a stale closed challenger does not count.
+// "regular pipeline recovered the slot" gate for transition seed retirement: a
+// seed whose only support is itself stays in place (recovery failed -> retain),
+// and a stale closed challenger does not count.
 func regularSupportsCurrent(g *settleSlotGroup, d settle.Decision) bool {
 	current := map[string]bool{}
 	for _, cv := range d.Current {
@@ -686,16 +686,16 @@ func regularSupportsCurrent(g *settleSlotGroup, d settle.Decision) bool {
 	return false
 }
 
-// RunSettleV2 runs the WP-1.4 bridge over the current hot state. It is invoked
+// RunSettleV2 runs the settle_v2 bridge over the current hot state. It is invoked
 // from RunDaily after consolidation while the store lock and run mutex are held.
 // mode off returns (nil, nil) with zero side effects. shadow is strictly
 // read-only on entries; on applies decisions through the COW entry API. The
 // returned report is the structured ShadowReport; telemetry is merged into run.
-// settleV2EntryEligible reports whether an persisted entry may participate in
+// settleV2EntryEligible reports whether a persisted entry may participate in
 // the v2 settlement population. Historical counter-examples (deleted, last
-// verdict wrong, retired/merged/interval-ended) and W0 seeds already retired by
+// verdict wrong, retired/merged/interval-ended) and transition seeds already retired by
 // the v2 pass are excluded so they cannot be resurrected as current values on
-// a later run (P0-2 round-1). The correction-log tombstone path still drops
+// a later run. The correction-log tombstone path still drops
 // live replayed records that match an active double-key tombstone inside
 // settle.Settle.
 func settleV2EntryEligible(e *entry.Entry) bool {
@@ -713,7 +713,7 @@ func settleV2EntryEligible(e *entry.Entry) bool {
 	}
 	// Live() covers Deleted/Retired/MergedInto/ValidTo!="" and a last wrong
 	// verdict; the explicit checks above give precise intent and cover the
-	// W0-retired flag before status flips.
+	// retired-seed flag before status flips.
 	return e.Live()
 }
 
@@ -759,11 +759,11 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 
 	// Deterministic slot groups over the hot entry map (sorted IDs). Only
 	// currently-live entries are settlement candidates: Deleted entries,
-	// entries carrying a wrong verdict (pre-WP-1.4 counter-examples that may
+	// entries carrying a wrong verdict (legacy counter-examples that may
 	// have no corrections.jsonl event), Retired/merged/interval-ended rows and
-	// already-retired W0 seeds must never be re-adjudicated back into a current
-	// value (P0-2 round-1 resurrection guard). This mirrors the legacy
-	// settleSubset population guard.
+	// already-retired transition seeds must never be re-adjudicated back into a current
+	// value (resurrection guard). This mirrors the legacy settleSubset
+	// population guard.
 	groups := map[string]*settleSlotGroup{}
 	var slotOrder []string
 	for _, id := range sortedKeys(c.St.S.Entries) {
@@ -779,7 +779,7 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 		if !ok {
 			continue
 		}
-		// Population rule (WP-1.4): core-slot entries, or explicitly typed
+		// Population rule: core-slot entries, or explicitly typed
 		// state/event/plan entries; non-core untyped ordinary entries stay legacy.
 		if !res.Core && e.Kind != entry.KindState && e.Kind != entry.KindEvent && e.Kind != entry.KindPlan {
 			continue
@@ -921,8 +921,8 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day string, run *store.Run, rep *SettleV2Report) {
 	runID := "settle-v2-" + day
 
-	// 1. Closures implied by the fold and by active tombstones (I-4: intervals
-	//    end; records are never deleted).
+	// 1. Closures implied by the fold and by active tombstones (intervals end;
+	//    records are never deleted).
 	closedIDs := map[string]bool{}
 	for _, ci := range d.Closed {
 		closedIDs[ci.ID] = true
@@ -936,10 +936,10 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 
 	// 2. Current winners map to status. Promote every input record asserting
 	//    the same winning value (a value group can merge several entries, e.g.
-	//    the W0 seed and the regular line that now corroborates it). A C3-only
+	//    the transition seed and the regular line that now corroborates it). A C3-only
 	//    unconfirmed candidate stays Candidate (it must not reach the self card).
-	//    Records closed in step 1 or already carrying the W0-retired flag are
-	//    never promoted back (P0-2 round-1 oscillation guard).
+	//    Records closed in step 1 or already carrying the retired-seed flag are
+	//    never promoted back (oscillation guard).
 	for _, cv := range d.Current {
 		target := entry.Stable
 		if !cv.Confirmed {
@@ -964,10 +964,10 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 		}
 	}
 
-	// 3. W0 transition seed retirement: once the slot has a deterministic
+	// 3. Transition seed retirement: once the slot has a deterministic
 	//    current that regular (non-seed) evidence also asserts, the
-	//    user-confirmed W0 seed's transition job is done; close its interval at
-	//    the as-of day and keep the record (I-4). If regular evidence never
+	//    user-confirmed transition seed's bootstrap job is done; close its interval at
+	//    the as-of day and keep the record. If regular evidence never
 	//    corroborates the adjudicated value, the seed stays (recovery failed).
 	if len(d.Current) > 0 && regularSupportsCurrent(g, d) {
 		for _, e := range g.entries {
@@ -1005,7 +1005,7 @@ const (
 // ValidTo field (which Entry.Live() and every exit honor) and the envelope
 // Vt.T block (the settler's time slice reads only Vt), sets Status=retired and
 // records a v2 EvInvalid patch, so a closed entry is time-excluded and cannot
-// oscillate or be pulled back to Stable on the next run (P0-2 round-1).
+// oscillate or be pulled back to Stable on the next run.
 // User-pinned or user-edited entries are never auto-closed by the curator
 // (same guard as Curator.Invalidate); the skip is reported for telemetry.
 func (c *Curator) applySettleClosure(ci settle.ClosedInterval, runID, addFlag string) settleClosureStatus {
@@ -1061,7 +1061,7 @@ func (c *Curator) applySettleClosure(ci settle.ClosedInterval, runID, addFlag st
 	return settleClosureApplied
 }
 
-// --- sanitized on-disk shadow summary -------------------------------------
+// --- content-free on-disk shadow summary -------------------------------------
 
 type shadowSummaryValue struct {
 	Value     string `json:"value"` // truncated display only
@@ -1113,7 +1113,7 @@ func shadowDisplayValue(v string) string {
 	return string([]rune(v)[:shadowValueLimit]) + "…"
 }
 
-// WriteSettleShadowSummary writes the latest sanitized comparison to
+// WriteSettleShadowSummary writes the latest content-free comparison to
 // <dir>/settle-v2-shadow.json (0600, atomic rename). It deliberately omits
 // quotes, evidence text and source coordinates: the structured in-memory report
 // and corrections.jsonl carry those for the manual gate-1 review, while this
@@ -1190,7 +1190,7 @@ func WriteSettleShadowSummary(dir string, rep *SettleV2Report) error {
 // old value fingerprint and carries the new value as a replay claim; the
 // nightly settle replays the log and applies the fuse.
 //
-// Round-1 P0-1 guards (I-1/I-2/I-9):
+// Eligibility guards:
 //   - only core single-cardinality slots are considered (multi slots coexist
 //     and must not have an old member tombstoned by a new value);
 //   - only this run's new output is inspected: a brand-new staged entry id, or
@@ -1198,7 +1198,7 @@ func WriteSettleShadowSummary(dir string, rep *SettleV2Report) error {
 //     entries with no new evidence are ignored;
 //   - the backing row must be the user's own, in a trusted direct session,
 //     non-speech, and derive via entry.ChannelOf to C1 correct or a
-//     change-cued C2 typed row. C3 recordings (I-9 floor), C4 derived and
+//     change-cued C2 typed row. C3 recordings (ASR floor), C4 derived and
 //     untrusted-session rows, and a single non-chg C2 row never qualify.
 func FastFactCorrectionEvents(base, staged *store.State, nowRFC string) []settle.CorrectionEvent {
 	if base == nil || staged == nil {
@@ -1289,9 +1289,9 @@ func FastFactCorrectionEvents(base, staged *store.State, nowRFC string) []settle
 // qualifyingFastCorrectionRow returns the first newly-added evidence row that
 // is allowed to back a fast-path CorrectionCorrect event. ChannelOf is the
 // single channel authority: it floors recording/transcript rows to ChannelASR
-// (I-9, never C1) and caps relayed/AI/untrusted-session/derived locations to
-// ChannelDerived (I-1). A plain single C2 typed row without a change cue does
-// not meet the I-2 fuse and is rejected here.
+// (never C1) and caps relayed/AI/untrusted-session/derived locations to
+// ChannelDerived. A plain single C2 typed row without a change cue does
+// not satisfy the correction fuse and is rejected here.
 func qualifyingFastCorrectionRow(rows []entry.Evidence) *entry.Evidence {
 	for i := range rows {
 		ev := &rows[i]
@@ -1315,7 +1315,7 @@ func qualifyingFastCorrectionRow(rows []entry.Evidence) *entry.Evidence {
 }
 
 // recordFastFactCorrections derives fast fact correction events and applies
-// the settle_v2 mode gate (P0-1 round-1):
+// the settle_v2 mode gate:
 //   - on:   persist the events to corrections.jsonl (best-effort) and count
 //     them in run.Counts["fast_fact_corrections"];
 //   - shadow: never touch the authoritative log; record only the derived count
@@ -1324,7 +1324,7 @@ func qualifyingFastCorrectionRow(rows []entry.Evidence) *entry.Evidence {
 //   - off:  the caller does not invoke this (fact cue expansion is disabled).
 //
 // The explicit mark-wrong/page verdict events in marks.go bypass this gate and
-// persist in every mode by design (I-5).
+// persist in every mode by design.
 func (c *Curator) recordFastFactCorrections(base, staged *store.State, run *store.Run, nowRFC string) {
 	corrEvs := FastFactCorrectionEvents(base, staged, nowRFC)
 	switch c.Config().SettleV2Mode() {

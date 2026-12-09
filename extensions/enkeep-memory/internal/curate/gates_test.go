@@ -137,13 +137,13 @@ func TestItemsNeedTheUsersVoice(t *testing.T) {
 		"10:00 Quasar: 支付网关下周三迁移到新集群",                                         // 3: someone else's statement
 		"10:01 我: 以后修车我都先查链条再查刹车",                                             // 4: the user's own words
 		"10:02 我: 修复登录超时问题 🤖 Generated with [Claude Code](https://x.example)", // 5: ghost-written
-		"10:03 Nebula: @Psi 周五前给 Atlas 二期排期",                                  // 6: names the user
+		"10:03 Nebula: @Psi 周五前给 Orchard 二期排期",                                // 6: names the user
 		"10:04 Cygnus: 用户说页面白屏，要尽快修",                                          // 7: "用户" is not the owner
 	}
 	ingestOne(t, c, owner, lines, schema.DailyOutput{
 		Facts: []schema.Item{
 			item("支付网关下周三迁移到新集群", 3, "支付网关下周三迁移"),
-			item("Nebula 请 Psi 周五前给 Atlas 二期排期", 6, "周五前给 Atlas 二期排期"),
+			item("Nebula 请 Psi 周五前给 Orchard 二期排期", 6, "周五前给 Orchard 二期排期"),
 			item("页面白屏要尽快修", 7, "页面白屏，要尽快修"),
 		},
 		Practices: []schema.Item{
@@ -160,7 +160,7 @@ func TestItemsNeedTheUsersVoice(t *testing.T) {
 			t.Errorf("%s: rejected %q, want %q", claim, got, want)
 		}
 	}
-	for _, claim := range []string{"用户修车时先查链条再查刹车", "Nebula 请 Psi 周五前给 Atlas 二期排期"} {
+	for _, claim := range []string{"用户修车时先查链条再查刹车", "Nebula 请 Psi 周五前给 Orchard 二期排期"} {
 		if !kept(c, claim) {
 			t.Errorf("kept: %s (rejections %+v)", claim, c.St.S.Rejections)
 		}
@@ -218,8 +218,8 @@ func TestSingleSourceHighStaysCandidate(t *testing.T) {
 	ev := func(chat, day, q string) []store.Evidence {
 		return []store.Evidence{{Chat: chat, Day: day, N: 3, Speaker: norm.Me, Quote: q}}
 	}
-	fact := schema.Item{Claim: "Atlas 二期周五上线", Confidence: "high"}
-	id := c.keepItem(store.Fact, fact, ev("chats/lark-dm-1", "2026-11-03", "Atlas 二期周五上线"), nil, "2026-11-03")
+	fact := schema.Item{Claim: "Orchard 二期周五上线", Confidence: "high"}
+	id := c.keepItem(store.Fact, fact, ev("chats/lark-dm-1", "2026-11-03", "Orchard 二期周五上线"), nil, "2026-11-03")
 	if it := c.St.S.Items[id]; it.Status != "candidate" || it.Sources != 1 {
 		t.Fatalf("single source, high: %s, %d sources", it.Status, it.Sources)
 	}
@@ -280,13 +280,13 @@ func pinTargets(c *Curator) map[string]string {
 func TestPinsOnlyOnEntities(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	two := []string{"chats/lark-dm-1@2026-11-03", "chats/mail-mine@2026-11-04"}
-	seedItem(c, "i-proj", store.Fact, "Atlas 二期由用户负责", "projects/atlas", "active", "", two...)
+	seedItem(c, "i-proj", store.Fact, "Orchard 二期由用户负责", "projects/atlas", "active", "", two...)
 	seedItem(c, "i-name", store.Fact, "Nebula Fixa 负责支付网关", "Nebula Fixa", "active", "", two...)
 	seedItem(c, "i-chat", store.Fact, "发布窗口是周三", "chats/lark-dm-1", "active", "", two...)
 	seedItem(c, "i-none", store.Fact, "周会改到周二", "", "active", "", two...)
 	seedItem(c, "i-unknown", store.Fact, "Tau 换了组", "Tau", "active", "", two...)
 	seedItem(c, "i-noid", store.Fact, "某个项目暂停", "projects/nope", "active", "", two...)
-	seedItem(c, "i-practice", store.Practice, "Atlas 合代码前先提评审单", "projects/atlas", "established", "", two...)
+	seedItem(c, "i-practice", store.Practice, "Orchard 合代码前先提评审单", "projects/atlas", "established", "", two...)
 	days, _ := WeekDays("2026-W45")
 	c.proposePins(context.Background(), days, &store.Run{Counts: map[string]int{}})
 	got := pinTargets(c)
@@ -305,7 +305,7 @@ func TestPinsOnlyOnEntities(t *testing.T) {
 // is established only because it came up in two weeks of one chat.
 func TestSingleSourceNoPin(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
-	seedItem(c, "i-old", store.Fact, "Atlas 二期周五上线", "projects/atlas", "active", "", "chats/lark-dm-1@2026-11-03")
+	seedItem(c, "i-old", store.Fact, "Orchard 二期周五上线", "projects/atlas", "active", "", "chats/lark-dm-1@2026-11-03")
 	seedItem(c, "i-weeks", store.Practice, "用户发布前先跑冒烟测试", "projects/atlas", "established", "",
 		"chats/lark-dm-1@2026-10-28", "chats/lark-dm-1@2026-11-04")
 	seedItem(c, "i-mirror", store.Knowledge, "重试上限是 3 次", "projects/atlas", "active", "重试上限是 3 次",
@@ -324,12 +324,12 @@ func TestWeeklyOnlyThisWeek(t *testing.T) {
 	ctx := context.Background()
 	w44 := []string{"chats/lark-dm-1@2026-10-27", "chats/mail-mine@2026-10-29"}
 	w45 := []string{"chats/lark-dm-1@2026-11-03", "chats/mail-mine@2026-11-05"}
-	seedItem(c, "i-a44", store.Fact, "Atlas 二期的压测方案在周四前发群里", "", "candidate", "", w44[0])
-	seedItem(c, "i-b44", store.Fact, "Atlas 二期的压测方案在周四前发群里。", "", "candidate", "", w44[1])
-	seedItem(c, "i-pin44", store.Fact, "Atlas 二期由用户负责", "projects/atlas", "candidate", "", w44...)
+	seedItem(c, "i-a44", store.Fact, "Orchard 二期的负载测试方案在周四前发群里", "", "candidate", "", w44[0])
+	seedItem(c, "i-b44", store.Fact, "Orchard 二期的负载测试方案在周四前发群里。", "", "candidate", "", w44[1])
+	seedItem(c, "i-pin44", store.Fact, "Orchard 二期由用户负责", "projects/atlas", "candidate", "", w44...)
 	seedItem(c, "i-a45", store.Fact, "上线检查单由用户整理好再发", "", "candidate", "", w45[0])
 	seedItem(c, "i-b45", store.Fact, "上线检查单由用户整理好再发。", "", "candidate", "", w45[1])
-	seedItem(c, "i-pin45", store.Fact, "Atlas 三期由用户牵头", "projects/atlas", "candidate", "", w45...)
+	seedItem(c, "i-pin45", store.Fact, "Orchard 三期由用户牵头", "projects/atlas", "candidate", "", w45...)
 	before := map[string]store.Item{}
 	for _, id := range []string{"i-a45", "i-b45", "i-pin45"} {
 		before[id] = *c.St.S.Items[id]

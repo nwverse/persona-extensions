@@ -1,6 +1,6 @@
 package main
 
-// W3-App production mounting for the History Lane executor (Wave 3 收口接线).
+// Application wiring for the History Lane executor.
 //
 // This file connects the pure internal/history engine (RunExecute, the
 // PurgeHistoryEra rollback core and ReplayArchiveMonth) to the running extension
@@ -180,7 +180,7 @@ func (a *app) historyYieldCheck(_ context.Context) (bool, string) {
 
 // historySlotPopulation adapts *store.Store to the executor's SlotPopulationProvider:
 // the live entry map (online lane plus previously committed pilot/active history
-// entries) is read under the store lock so I-8 settles against real incumbents.
+// entries) is read under the store lock so settlement resolves against existing incumbents.
 type historySlotPopulation struct {
 	st *store.Store
 }
@@ -325,7 +325,7 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 		MemoryYieldMiB:       int64(hl.MemoryYieldMiB),
 		MemorySample:         memorySample,
 		MaxUnitsPerRun:       60,
-		EventPriorityEnabled: true, // Wave 3 four-level ranking (correction/conflict, vacancy, event lexicon)
+		EventPriorityEnabled: true, // four-level ranking (correction/conflict, vacancy, event lexicon)
 		Language:             a.historyLanguage(),
 		InWindow:             func(at time.Time) bool { return hl.InWindow(at, loc) },
 		YieldCheck:           a.historyYieldCheck,

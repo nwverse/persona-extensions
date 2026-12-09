@@ -12,7 +12,7 @@ import (
 )
 
 func TestV06LedgerLegacyJSONCompatibilityAndInvariants(t *testing.T) {
-	// P0-2 invariant: no new status enum values; existing HardViolationPromoted remains intact.
+	// Verify status enum stability: no new status enum values; existing HardViolationPromoted remains intact.
 	if len(RuleStatuses) != 5 {
 		t.Fatalf("RuleStatuses len = %d, want 5 (%v)", len(RuleStatuses), RuleStatuses)
 	}
@@ -84,7 +84,7 @@ func TestV06LedgerLegacyJSONCompatibilityAndInvariants(t *testing.T) {
 }
 
 func TestV06LedgerForwardCompatibleFieldIsolation(t *testing.T) {
-	// N-1: Hydrated* fields stay isolated from 0.5.4 DistinctDays so rolling back to 0.5.4
+	// Forward compatibility: Hydrated* fields stay isolated from 0.5.4 DistinctDays so rolling back to 0.5.4
 	// never triggers wider auto-promotion on subsequent Record() calls.
 	st := NewState()
 	st.Rules["lr-0123456789"] = &LedgerRule{
@@ -169,7 +169,7 @@ func TestV06LedgerForwardCompatibleFieldIsolation(t *testing.T) {
 	}
 }
 
-// TestLedgerResidualTriggersLoadSaveRoundtrip verifies Opus §6.3 P0-10 acceptance #5:
+// TestLedgerResidualTriggersLoadSaveRoundtrip verifies legacy triggers compatibility:
 // an older ledger-state.json carrying a residual "triggers" key loads cleanly via LoadState,
 // preserves every other rule field across SaveState/LoadState roundtrip with 0 loss, and omits "triggers".
 func TestLedgerResidualTriggersLoadSaveRoundtrip(t *testing.T) {

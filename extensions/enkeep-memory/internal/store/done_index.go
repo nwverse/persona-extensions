@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Done byte-offset index (PR-H1, design §5.6).
+// Done byte-offset index.
 //
 // AcquireDone used to stream done-index.jsonl together with every archive/done-*.jsonl.gz
 // segment into s.S.Done (a map[string]*Done) on every RunDaily; at 33k records the heap
@@ -584,6 +584,48 @@ func (s *Store) PutDone(d *Done) {
 	s.doneDirty[d.Key] = struct{}{}
 }
 
+// HasDirtyDone reports whether uncommitted Done overlay records are waiting to be flushed.
+func (s *Store) HasDirtyDone() bool {
+	if s == nil {
+		return false
+	}
+	s.doneMu.RLock()
+	n := len(s.doneDirty)
+	s.doneMu.RUnlock()
+	return n > 0
+}
+
+// DiscardDirtyDone drops all uncommitted Done overlay records across the store's shared
+// doneDirty set without flushing them to done-index.jsonl. Callers aborting before
+// state.json commits invoke this before releasing AcquireDone so done-index.jsonl does not
+// advance ahead of state.json. Because doneDirty is store-wide (not scoped per caller),
+// callers must hold Store.Lock() exclusively across their AcquireDone window (as daily
+// Stage 2 does). For legacy inline stores (no separate done-index.jsonl), Done is persisted
+// atomically inside state.json itself, so this is a no-op. Call with the store's lock held.
+func (s *Store) DiscardDirtyDone() {
+	if s == nil || s.S == nil || !s.HasDoneIndex() {
+		return
+	}
+	s.doneMu.Lock()
+	for k := range s.doneDirty {
+		delete(s.S.Done, k)
+	}
+	s.doneDirty = map[string]struct{}{}
+	s.doneMu.Unlock()
+}
+
+// clearDirtyDoneLocked clears doneDirty after a legacy inline state.json write commits.
+func (s *Store) clearDirtyDoneLocked() {
+	if s == nil {
+		return
+	}
+	s.doneMu.Lock()
+	if len(s.doneDirty) > 0 {
+		s.doneDirty = map[string]struct{}{}
+	}
+	s.doneMu.Unlock()
+}
+
 // appendDoneLine encodes one Done record exactly like the atomic index writer
 // (HTML escaping off) and returns the JSON line including its trailing newline.
 func encodeDoneLine(d *Done, cutoffShown string) ([]byte, error) {
@@ -762,7 +804,7 @@ func (s *Store) ScrubDoneByChat(match func(chat string) bool) (dropped []*Done, 
 	return dropped, hotRemovedLines, nil
 }
 
-// partitionDoneForCompact is the H1 streaming replacement for CompactState's old
+// partitionDoneForCompact is the streaming byte-offset-index replacement for CompactState's old
 // "iterate the fully loaded s.S.Done" Done partition. For a first compaction of a legacy
 // inline state (no done-index yet) the records are the inline s.S.Done map; for a tiered
 // store the effective hot set is read from the byte-offset index (latest span per key),

@@ -20,7 +20,7 @@ func splitNamespace(canonical string) (ns, bare string) {
 // Spec wins. Otherwise the static 15-row table applies only to bare attribute
 // keys and the "self" namespace (the core table is the user's self core table);
 // any other namespace (e.g. "team|career.level", "person:<id>|...") gets the
-// zero generic multi-value spec, preserving namespace isolation (G12).
+// zero generic multi-value spec, preserving namespace isolation.
 func SpecForSlot(slot string, explicit SlotSpec) SlotSpec {
 	if explicit.Slot != "" {
 		return explicit
@@ -36,7 +36,7 @@ func SpecForSlot(slot string, explicit SlotSpec) SlotSpec {
 }
 
 // IsSelfSlot reports whether the request targets the user's own slot, where
-// invariant I-6 (speaker/context binding) is enforced.
+// speaker/context attribution binding is enforced.
 func IsSelfSlot(slot string, spec SlotSpec) bool {
 	k := CanonicalSlotKey(slot)
 	if ns, _ := splitNamespace(k); ns != "" {
@@ -87,10 +87,10 @@ func buildTombstoneState(corrections []CorrectionEvent) tombstoneState {
 	return st
 }
 
-// hits reports whether rec matches an active tombstone by either key (I-5).
+// hits reports whether rec matches an active tombstone by either key.
 // The value key is checked for both the raw normalized value and the
 // entity-alias-normalized value, so an alias surface form cannot bypass a
-// fingerprint tombstone written under the canonical value (round-1 P1).
+// fingerprint tombstone written under the canonical value.
 // It returns the matched event index and true when hit.
 func (st tombstoneState) hit(slot string, rec Record, aliases map[string]string) (int, bool) {
 	if idx, ok := st.fpEvent[Fingerprint(slot, rec.Value)]; ok {
@@ -110,7 +110,7 @@ func (st tombstoneState) hit(slot string, rec Record, aliases map[string]string)
 // correctionsForSlot scopes the append-only correction log to one settlement
 // slot. A full corrections.jsonl is shared by every slot; without this filter
 // another slot's correct event would inject a C1 candidate here and a
-// cross-slot coordinate tombstone could kill this slot's line (round-1 P0-1).
+// cross-slot coordinate tombstone could kill this slot's line.
 // An event with an empty Slot is treated as unscoped and kept, matching
 // recordInSlot's convention.
 func correctionsForSlot(corrections []CorrectionEvent, slot string) []CorrectionEvent {
@@ -135,10 +135,9 @@ func eventDay(c CorrectionEvent) string {
 	return strings.TrimSpace(c.At)
 }
 
-// IsNonRealContext classifies the extraction context tag (I-6 / G10). The
-// locked English enum is authoritative; a few Chinese tokens are accepted as
-// deterministic aliases for synthetic/upstream fixtures. An empty tag means a
-// real utterance.
+// IsNonRealContext classifies the extraction context tag. The English enum is
+// authoritative; a few Chinese tokens are accepted as deterministic aliases
+// for synthetic/upstream fixtures. An empty tag means an ordinary utterance.
 func IsNonRealContext(ctx string) bool {
 	switch strings.ToLower(strings.TrimSpace(ctx)) {
 	case "hypothetical", "quote", "test", "joke", "fiction",
@@ -151,8 +150,8 @@ func IsNonRealContext(ctx string) bool {
 
 // isDerivedArtifact reports whether a C4 row is a derived artifact with known
 // provenance (topic/project page, assistant/agent line, AI inference, memory
-// note, tool segment or ledger row). Such rows are legitimate I-3 challengers
-// (G6) and flow into Disputed rather than the I-6 unbound entry rejection.
+// note, tool segment, or ledger row). Such rows are legitimate low-tier challengers
+// and flow into Disputed rather than the unbound-attribution entry rejection.
 func isDerivedArtifact(ev entry.Evidence) bool {
 	if ev.Authority == entry.AuthAIInferred || ev.Authority == entry.AuthAutomatedDispatch {
 		return true
@@ -172,7 +171,7 @@ func isDerivedArtifact(ev entry.Evidence) bool {
 }
 
 // unboundAttributionRow classifies one evidence row as an attribution-isolation
-// failure for a self slot (I-6 / G11): a non-direct-human or automated session,
+// failure for a self slot: a non-direct-human or automated session,
 // a resolved speaker who is not the user, explicitly relayed third-party
 // speech, or a user-role line whose speaker could not be resolved and which is
 // neither a structured C0 credential nor a known derived artifact.
@@ -396,26 +395,26 @@ func sortGroupsChronological(groups []*valueGroup) []*valueGroup {
 	return out
 }
 
-// canFlip evaluates the I-2 core single-slot fuse together with the I-3
-// channel-order and valid-time rules (round-1 P0-2 correction). It returns
-// the refusal reason when the challenger must not close the incumbent.
+// canFlip evaluates the core single-slot fuse together with channel-order and
+// valid-time rules. It returns the refusal reason when the challenger must not
+// close the incumbent.
 //
 // Order of checks:
 //  1. A pure C3/C4 challenger (no C0/C1/C2 row) can never close any current,
-//     regardless of date or count — the speech/derived floor (G1/G2/G6/G15).
-//  2. The I-2 four sufficient conditions must hold: one C0, one C1, one
-//     chg=true C2, or two independent (ref/day) evidences with at least one
-//     C2+ row.
-//  3. For a strictly lower channel tier than the incumbent, I-3 blocks a
-//     same-period contradiction; but a LATER effective interval succeeds by
-//     valid time (§4.2, e.g. a later C2+chg replacing an old C0 seed), and
-//     a direct C1 correction may override a same-period C0 credential.
+//     regardless of date or count (the speech/derived floor).
+//  2. One of the four sufficient fuse conditions must hold: one C0, one C1,
+//     one chg=true C2, or two independent (ref/day) evidences with at least
+//     one C2+ row.
+//  3. For a strictly lower channel tier than the incumbent, channel order
+//     blocks a same-period contradiction; however, a LATER effective interval
+//     succeeds by valid time (e.g. a later C2+chg replacing an old C0 seed),
+//     and a direct C1 correction may override a same-period C0 credential.
 func canFlip(challenger, incumbent *valueGroup) (bool, string) {
 	// 1. Pure speech/derived claims are permanent challengers only.
 	if !challenger.hasStrongRow {
 		return false, "lower_channel"
 	}
-	// 2. I-2 four sufficient conditions.
+	// 2. Four sufficient fuse conditions.
 	fuseOK := challenger.hasC0 || challenger.hasC1 || challenger.chgC2 ||
 		(len(challenger.indepCoords) >= 2) // hasStrongRow already guarantees a C2+ row
 	if !fuseOK {
@@ -431,8 +430,8 @@ func canFlip(challenger, incumbent *valueGroup) (bool, string) {
 	return true, ""
 }
 
-// groupAllowsSuccession wires the §4.2 six-kind lifecycle policy into the
-// single-slot fold (round-1 P0-4): closing the incumbent's interval is only
+// groupAllowsSuccession wires the six-kind lifecycle policy into the
+// single-slot fold: closing the incumbent's interval is only
 // allowed when CanSucceed permits the old kind to be succeeded by the
 // challenger. Event and plan intervals are never closed by a successor; a
 // trait without a change cue coexists. For traits the change cue may live on
@@ -487,7 +486,7 @@ func disputedFromGroup(slot string, g *valueGroup, reason string) DisputedValue 
 // correctionCandidates synthesizes C1-grade records from `correct` events that
 // carry a NewValue. They are authoritative correction claims replayed on every
 // settlement (the log is the event source); their channel is derived through
-// ChannelOf from the synthesized evidence, so I-1/I-9 still apply.
+// ChannelOf from the synthesized evidence, so channel-order and fuse rules still apply.
 func correctionCandidates(corrections []CorrectionEvent) []Record {
 	out := make([]Record, 0)
 	for _, c := range corrections {
@@ -519,7 +518,7 @@ func correctionCandidates(corrections []CorrectionEvent) []Record {
 	return out
 }
 
-// Settle is the pure settlement entry point (master plan §4.4). It is
+// Settle is the pure settlement entry point. It is
 // deterministic and performs no I/O, no model call and no clock read: all time
 // comes from in.AsOf. The same Input always yields byte-identical Decision
 // content (slices are sorted before return).
@@ -543,12 +542,12 @@ func Settle(in Input) Decision {
 	}
 	working := collapseWindowRecasts(scoped)
 
-	// 2. Scope the shared correction log to this slot first (P0-1), then replay
+	// 2. Scope the shared correction log to this slot first, then replay
 	//    it into active double-key tombstones in append order.
 	slotCorr := correctionsForSlot(in.Corrections, in.Slot)
 	ts := buildTombstoneState(slotCorr)
 
-	// 3. Entry filters (I-5, I-6, the uncertain single-ASR rule).
+	// 3. Entry filters (tombstone, non-real context, attribution binding, and uncertain single-ASR).
 	kept := make([]Record, 0, len(working)+len(slotCorr))
 	tombstoned := make([]Record, 0)
 	for _, rec := range working {
@@ -574,7 +573,7 @@ func Settle(in Input) Decision {
 
 	// 4. Correction `correct` events contribute their new value as C1 claims.
 	//    A candidate whose new value is itself under an active (e.g. later)
-	//    tombstone is suppressed and reported as a tombstone drop (P0-1).
+	//    tombstone is suppressed and reported as a tombstone drop.
 	for _, cand := range correctionCandidates(slotCorr) {
 		if _, hit := ts.hit(in.Slot, cand, in.EntityAliases); hit {
 			d.Dropped = append(d.Dropped, DroppedRecord{ID: cand.ID, Reason: DropTombstone})
@@ -583,10 +582,10 @@ func Settle(in Input) Decision {
 		kept = append(kept, cand)
 	}
 
-	// 5. Partition the I-8 history era first (Wave 3): records stamped
-	// era=history by the H3 executor are adjudicated separately under the
+	// 5. Partition history-era records first: records stamped
+	// era=history by the history executor are adjudicated separately under the
 	// history isolation policy (see history_era.go). The live lane then
-	// time-slices BEFORE grouping (P0-1): future (not yet effective) and
+	// time-slices BEFORE grouping: future (not yet effective) and
 	// expired records must not contribute their channel weight, independent
 	// coordinates, chg cue or representative to a current-as-of group.
 	normalKept, historyKept := partitionHistoryRecords(kept)
@@ -605,12 +604,12 @@ func Settle(in Input) Decision {
 		adjudicateMulti(in.Slot, live, &d)
 	}
 
-	// 6b. I-8 history-era adjudication: volatile history never becomes current;
+	// 6b. History-era adjudication: volatile history never becomes current;
 	//     stable empty slots may be filled with an era-stamped historical value.
 	adjudicateHistoryEra(&d, in.Slot, spec, historyKept, in.AsOf, in.EntityAliases)
 
 	// 7. Closures implied by active correction tombstones: the tombstoned
-	//    records' intervals end at the correcting event day (I-4/I-5). Indices
+	//    records' intervals end at the correcting event day. Indices
 	//    refer to the slot-scoped correction slice.
 	for _, rec := range tombstoned {
 		if idx, ok := ts.hit(in.Slot, rec, in.EntityAliases); ok && idx >= 0 && idx < len(slotCorr) {
@@ -632,8 +631,8 @@ func Settle(in Input) Decision {
 	return d
 }
 
-// adjudicateSingle runs the chronological claim fold with the I-2 fuse and I-3
-// channel guard for one-value (core single) slots.
+// adjudicateSingle runs the chronological claim fold with the single-slot fuse
+// and channel-order checks for one-value (core single) slots.
 func adjudicateSingle(slot string, live []*valueGroup, d *Decision) {
 	ordered := sortGroupsChronological(live)
 	var cur *valueGroup
@@ -666,7 +665,7 @@ func adjudicateSingle(slot string, live []*valueGroup, d *Decision) {
 			// The fuse passed but the incumbent kind's lifecycle policy forbids
 			// succession (event/plan never closed; trait without a change cue
 			// coexists): keep cur as Current and surface the newcomer as a
-			// lifecycle-refused challenger instead of writing Closed (P0-4).
+			// lifecycle-refused challenger instead of writing Closed.
 			d.Disputed = append(d.Disputed, disputedFromGroup(slot, g, "lifecycle_policy"))
 			continue
 		}
@@ -685,7 +684,7 @@ func adjudicateSingle(slot string, live []*valueGroup, d *Decision) {
 	}
 }
 
-// adjudicateMulti lets distinct values coexist (G13). C0/C1/C2 groups are
+// adjudicateMulti lets distinct values coexist. C0/C1/C2 groups are
 // confirmed currents; C3-only groups are SingleASR candidates; C4-only groups
 // are recorded as low-tier candidates in Disputed. No interval closures are
 // produced by coexistence.

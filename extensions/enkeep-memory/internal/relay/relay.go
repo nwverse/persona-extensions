@@ -129,7 +129,7 @@ func StripBoilerplate(text string) string {
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
-// Who a line is by, in three values (design v2 §4.2): the user's own words, the user's words relayed verbatim by
+// Who a line is by, in three values: the user's own words, the user's words relayed verbatim by
 // Persona or an agent and verified against what the user really said, or anyone else (an agent, Persona, a probe,
 // pasted material). What cannot be verified is never guessed: it is WhoAgent.
 const (

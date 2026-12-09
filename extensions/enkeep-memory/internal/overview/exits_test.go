@@ -9,7 +9,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// TestExitsWithStateAuthorityCoverageAndGuardrailExempt verifies Block 4 overview/exits.go alignment:
+// TestExitsWithStateAuthorityCoverageAndGuardrailExempt verifies module overview/exits.go alignment:
 //   - Uses entry.IsUntrustedAgentOnly: blocks Persona/ProfileCore backed solely by coding/dispatched S3 evidence,
 //     while allowing SessionDirectHuman S3 direct self-statements.
 //   - Pure interaction guardrails with GuardrailExempt route to memsrc.BucketGuardrail (ov:guardrail:*) and stay

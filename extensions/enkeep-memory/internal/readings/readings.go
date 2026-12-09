@@ -1,4 +1,4 @@
-// Package readings computes the readings of design §9.2 over the two weeks ending on a day, one or more per facet,
+// Package readings computes the two-week facet readings ending on a day, one or more per facet,
 // none standing in for another:
 //
 //	①  R1, R1.recur, R2         (internal/signals: the correction ledger)

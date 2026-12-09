@@ -1,6 +1,6 @@
 {
   "schema": "enkeep-settle-case-27-history/1",
-  "note": "Synthetic fixtures for invariant I-8. Every name and value is an invented placeholder. History records carry evidence era=history and historical valid-time bounds.",
+  "note": "Synthetic fixtures for history-era isolation at settlement. Every name and value is an invented placeholder. History records carry evidence era=history and historical valid-time bounds.",
   "cases": [
     {
       "id": "case-28-volatile-empty-slot-not-filled-by-history",
@@ -198,7 +198,7 @@
     },
     {
       "id": "case-34-history-tombstone-still-applies",
-      "desc": "I-5 tombstones apply to history records too: a history value whose fingerprint is under an active tombstone is dropped.",
+      "desc": "Tombstones apply to history records too: a history value whose fingerprint is under an active tombstone is dropped.",
       "input": {
         "slot": "self|career.employer",
         "as_of": "2026-12-05",

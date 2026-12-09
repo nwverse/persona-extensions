@@ -348,11 +348,11 @@ func TestExitAuditCLIClaimsReadOnZeroContractMismatch(t *testing.T) {
 	}
 }
 
-// TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime verifies that the W2
+// TestSelfCardSlotInputsClaimsReadOnUsesPerGroupValidTime verifies that the
 // self-card slot projection (w2SlotInputsFromStateWithSharedClaims) routes
 // through curate.EntryToSettleRecordWithClaimsSource so claims_read=on honors
 // per-group valid-time bounds while off and shadow remain byte-identical.
-func TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
+func TestSelfCardSlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 	dir := t.TempDir()
 	mainRow := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
 	e := &entry.Entry{
@@ -377,7 +377,7 @@ func TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 	offB, _ := json.Marshal(offIn)
 	shadowB, _ := json.Marshal(shadowIn)
 	if string(offB) != string(shadowB) {
-		t.Fatalf("W2 slot inputs shadow must match off:\noff:    %s\nshadow: %s", offB, shadowB)
+		t.Fatalf("self-card slot inputs under shadow must match off:\noff: %s\nshadow: %s", offB, shadowB)
 	}
 	onIn := w2SlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, false), nil)
 	res, ok := curate.ResolveEntrySlot(e)
@@ -390,7 +390,7 @@ func TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 				return len(in.Decision.Current)
 			}
 		}
-		t.Fatalf("slot %s not found in W2 slot inputs", res.Slot)
+		t.Fatalf("slot %s not found in self-card slot inputs", res.Slot)
 		return -1
 	}
 	if got := findCurrent(offIn); got != 1 {

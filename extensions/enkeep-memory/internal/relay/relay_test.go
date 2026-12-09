@@ -38,10 +38,10 @@ func TestSplitPaste(t *testing.T) {
 
 // Synthetic relay: a "用户原话" block with a lead-in, bracketed words, and an inline "用户说「…」".
 func TestQuotes(t *testing.T) {
-	text := "<persona-context>…</persona-context>\n用粗盐腌，直接晒。\n\n## 用户原话\n11-02 09:15，用户在占位卡片上定了两点：\n" +
-		"- 占位开关：「默认开」\n- 历史范围：「直接全补占位月份」\n\n## 顺序\n第 1 步……\n另外用户说「先浇花再出门」，照办。"
+	text := "<persona-context>…</persona-context>\n用粗盐腌，直接晒。\n\n## 用户原话\n占位记录定了两项果园安排：\n" +
+		"- 灌溉方式：「默认滴灌」\n- 施肥周期：「按占位季度轮换」\n\n## 顺序\n第 1 步……\n另外用户说「先浇花再出门」，照办。"
 	got := Quotes(text)
-	want := []string{"默认开", "直接全补占位月份", "先浇花再出门"}
+	want := []string{"默认滴灌", "按占位季度轮换", "先浇花再出门"}
 	if len(got) != len(want) {
 		t.Fatalf("Quotes = %q, want %q", got, want)
 	}

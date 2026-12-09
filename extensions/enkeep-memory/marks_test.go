@@ -1,10 +1,9 @@
 package main
 
-// WP-1.4 marks-path tests (package main): enkeep_mark_wrong writes the
+// Marks-path tests (package main): enkeep_mark_wrong writes the
 // double-key corrections.jsonl tombstone even with settle_v2=off; the page
 // mark-right action writes the matching untombstone; and replaying the old
-// slot value after the tombstone is dropped by the pure settler (I-5).
-// All data is synthetic placeholders.
+// slot value after the tombstone is dropped by the pure settler.
 
 import (
 	"context"
@@ -33,7 +32,7 @@ func wp14MarkedLevelEntry(id, value string) *entry.Entry {
 	}
 }
 
-func TestWP14MarkWrongWritesDoubleKeyTombstoneAndReplayDies(t *testing.T) {
+func TestMarkWrongWritesDoubleKeyTombstoneAndReplayDies(t *testing.T) {
 	a, st := toolApp(t)
 	const id = "i-suite-a-mark-level"
 	st.S.Entries[id] = wp14MarkedLevelEntry(id, "synth-level-m")
@@ -80,13 +79,13 @@ func TestWP14MarkWrongWritesDoubleKeyTombstoneAndReplayDies(t *testing.T) {
 		t.Fatalf("persisted event invalid: %s", reason)
 	}
 
-	// I-5 replay 1: same slot+value under a reworded/new coordinate hits the
+	// Replay 1: same slot+value under a reworded/new coordinate hits the
 	// value fingerprint and is dropped at settlement entry.
 	replayValue := settle.Record{
 		ID: "replay-reworded", Slot: "self|career.level", Value: "synth-level-m", Kind: entry.KindState,
 		Evs: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-replay-new", Day: "2026-12-05", N: 1, Who: entry.WhoSelf, Role: "user"}},
 	}
-	// I-5 replay 2: a different value on the SAME bad evidence coordinate hits
+	// Replay 2: a different value on the SAME bad evidence coordinate hits
 	// the coordinate double-key.
 	replayCoord := settle.Record{
 		ID: "replay-coord-key", Slot: "self|career.level", Value: "synth-level-p", Kind: entry.KindState,
@@ -110,7 +109,7 @@ func TestWP14MarkWrongWritesDoubleKeyTombstoneAndReplayDies(t *testing.T) {
 	}
 }
 
-func TestWP14PageMarkRightAppendsUntombstoneAndRevivesKey(t *testing.T) {
+func TestPageMarkRightAppendsUntombstoneAndRevivesKey(t *testing.T) {
 	a, st := toolApp(t)
 	const id = "i-suite-a-page-verdict"
 	st.S.Entries[id] = wp14MarkedLevelEntry(id, "synth-level-m")
@@ -172,7 +171,7 @@ func TestWP14PageMarkRightAppendsUntombstoneAndRevivesKey(t *testing.T) {
 	}
 }
 
-func TestWP14MarkWrongNonSlotEntryWritesNoCorrection(t *testing.T) {
+func TestMarkWrongNonSlotEntryWritesNoCorrection(t *testing.T) {
 	a, st := toolApp(t)
 	const id = "i-suite-a-plain-rule"
 	st.S.Entries[id] = &entry.Entry{
@@ -194,23 +193,23 @@ func TestWP14MarkWrongNonSlotEntryWritesNoCorrection(t *testing.T) {
 	}
 }
 
-// P1 round-1: an imported Seed core-slot entry whose evidence carries no
+// An imported Seed core-slot entry whose evidence carries no
 // Ref/Day coordinate must still produce a tombstone when enkeep_mark_wrong
 // marks it wrong, and the page mark-right action must append the matching
 // untombstone with the same deterministic fallback coordinate and value FP.
-func TestWP14R1MarkWrongSeedWithoutCoordWritesTombstoneAndUntombstone(t *testing.T) {
+func TestMarkWrongSeedWithoutCoordWritesTombstoneAndUntombstone(t *testing.T) {
 	a, st := toolApp(t)
 	const id = "i-suite-a-suite-b-seed-nocoord"
 	seed := &entry.Entry{
 		ID: id, Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
 		MemoryClass: entry.ClassCoreProfile, Type: "fact",
-		Text:    "合成 R1 W0 过渡职级条目（无聊天证据坐标）",
+		Text:    "合成过渡种子职级条目（无聊天证据坐标）",
 		Subject: "self", Predicate: "career.level", Target: "synth-level-n",
 		First: "2026-12-01", Last: "2026-12-01",
 		Flags: []string{"seed:enkeep/suite-b-nocoord", "portrait_dim:identity_stage"},
 		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "suite-b-nocoord", Kind: "fact", Confirmed: "2026-12-01"},
-		// Evidence row exists but carries no coordinate (the P1 shape).
+		// Evidence row exists but carries no coordinate.
 		Evidence: []entry.Evidence{{Source: "seed", Who: entry.WhoSelf, Role: "user",
 			Authority: entry.AuthUserConfirmedSeed, Quote: "合成 seed 原话"}},
 	}

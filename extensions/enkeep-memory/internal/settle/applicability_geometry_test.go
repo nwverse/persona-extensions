@@ -135,7 +135,7 @@ func TestPlaceGeometryTruthTable(t *testing.T) {
 		{"ev-main-root-vs-coarse-sess", evMainRoot, coarseSess, placeSysSame, placeRelAncestor},
 		{"explicit-sys-root-vs-coarse-sess", explicitSysRoot, coarseSess, placeSysSame, placeRelAncestor},
 
-		// --- Coarse / unlocated sessions & unlocated evidence (R4①/④) ---
+		// --- Coarse / unlocated sessions & unlocated evidence ---
 		{"coarse-vs-coarse", coarseSess, coarseSess, placeSysSame, placeRelUnknown},
 		{"coarse-vs-space-work", coarseSess, spaceWork, placeSysSame, placeRelUnknown},
 		{"coarse-vs-proj-alpha", coarseSess, projAlpha, placeSysSame, placeRelUnknown},

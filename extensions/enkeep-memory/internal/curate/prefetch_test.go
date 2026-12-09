@@ -313,7 +313,7 @@ func newSynthPrefetchCurator(t *testing.T, kb kbsrc.Source, m model.Model, worke
 	}
 }
 
-// TestPrefetchWindowEarlyAbortBoundsCalls verifies that early stage-2 aborts (model unavailable,
+// TestPrefetchWindowEarlyAbortBoundsCalls verifies that early initial aborts (model unavailable,
 // gateway error at part 18, or background pause at unit 5) cap total model calls to the bounded
 // window ahead of the consumer instead of running all N units up front.
 func TestPrefetchWindowEarlyAbortBoundsCalls(t *testing.T) {
@@ -808,7 +808,7 @@ func (m *learnPredicateStubModel) Complete(_ context.Context, r model.Request) (
 	}, nil
 }
 
-// TestPrefetchWindowRaceStateAndSave runs W=4, N=50 with real Store.Save after every unit,
+// TestPrefetchWindowRaceStateAndSave runs W=4, N=50 with on-disk Store.Save after every unit,
 // SeenSessions provenance, recording lexicon, and a mid-Stage-2 learned graph predicate that
 // mutates b.Reg.Predicates under -race.
 func TestPrefetchWindowRaceStateAndSave(t *testing.T) {

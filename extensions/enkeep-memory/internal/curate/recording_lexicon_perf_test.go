@@ -164,11 +164,8 @@ func recordingLexiconBaselineCases() []recordingLexiconBaselineCase {
 }
 
 // TestRecordingLexiconMatchesPreFixBaseline asserts byte-for-byte equality against
-// testdata/recording_lexicon_baseline.json, which was verified prior to merge against the
-// unmodified pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c
-// (verification commit 4e17fdce7c0a162ecee4c643c3afdb1ba2b537e1, CI run
-// persona-extensions-baseline_recording-lexicon-20261207-20261207T181207Z-tn4pcvgk;
-// temporary evidence branch deleted after merge).
+// testdata/recording_lexicon_baseline.json, captured against the unmodified
+// pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c.
 func TestRecordingLexiconMatchesPreFixBaseline(t *testing.T) {
 	baselinePath := filepath.Join("testdata", "recording_lexicon_baseline.json")
 	raw, err := os.ReadFile(baselinePath)

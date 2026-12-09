@@ -679,7 +679,7 @@ func TestApplicabilityMergeThresholdsAndShadowReport(t *testing.T) {
 }
 
 func TestApplicabilityMergeLegacyStateRoundTripAndNoEveryTurn(t *testing.T) {
-	// 1. Real store.Open + Save byte-for-byte state.json round-trip under off mode.
+	// 1. runtime store.Open + Save byte-for-byte state.json round-trip under off mode.
 	dir := t.TempDir()
 	st0, err := store.Open(dir)
 	if err != nil {

@@ -9,7 +9,7 @@ import (
 const (
 	// syntheticIDMaxLen mirrors the Hub memory_extension_wire ID ceiling (128 ASCII chars).
 	syntheticIDMaxLen = 128
-	// syntheticIDHashPrefix separates the sanitized kind prefix from the 64-bit hex digest.
+	// syntheticIDHashPrefix separates the content-free kind prefix from the 64-bit hex digest.
 	syntheticIDHashPrefix = ":h-"
 	// syntheticIDHashHexLen is 16 lowercase hex chars (64 bits of SHA-256).
 	syntheticIDHashHexLen = 16
@@ -21,14 +21,14 @@ func ValidID(id string) bool {
 	return idRe.MatchString(id)
 }
 
-// SyntheticID is the exported wrapper around syntheticID for cross-package callers (v0.7 D4).
+// SyntheticID is the exported wrapper around syntheticID for cross-package callers.
 func SyntheticID(kind, key string) string {
 	return syntheticID(kind, key)
 }
 
 // syntheticID generates a deterministic, Hub-compliant ASCII ID of the form "<kind>:h-<16-hex>"
 // that strictly satisfies ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ for arbitrary Unicode, punctuation,
-// empty, or overly long kind/key inputs (v0.7 P0-3 / D4).
+// empty, or overly long kind/key inputs.
 func syntheticID(kind, key string) string {
 	rawKind := strings.TrimSpace(kind)
 	rawKey := strings.TrimSpace(key)

@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Band 0 ([热]) secondary gate exclusion reasons (v0.7 D12 / Dispute 6).
+// Band 0 ([热]) secondary gate exclusion reasons.
 const (
 	Band0ExcludeInactive           = "inactive"
 	Band0ExcludeOneOff             = "one_off"
@@ -57,7 +57,7 @@ func IsDurableEntry(e *Entry) bool {
 	return hasFlagFold(e.Flags, "durable")
 }
 
-// Band0ExclusionReason evaluates the v0.7 D12 / Dispute 6 Band 0 ([热]) secondary gate for e.
+// Band0ExclusionReason evaluates the Band 0 ([热]) secondary gate for e.
 // Returns "" when e passes; otherwise returns a canonical Band0Exclude* reason.
 //
 // Admission contract:
@@ -92,7 +92,7 @@ func Band0ExclusionReason(e *Entry) string {
 	return ""
 }
 
-// PassesBand0SecondaryGate reports whether e satisfies the v0.7 Band 0 secondary gate (D12 / Dispute 6).
+// PassesBand0SecondaryGate reports whether e satisfies the Band 0 secondary gate.
 func PassesBand0SecondaryGate(e *Entry) bool {
 	return Band0ExclusionReason(e) == ""
 }

@@ -150,6 +150,18 @@ func claimsRereadBackupTake(st *store.State, roundKey, unit, day string) map[str
 	return byID
 }
 
+func claimsRereadBackupHas(st *store.State, roundKey, unit, day string) bool {
+	if st == nil || roundKey == "" || len(st.ClaimsRereadBackups) == 0 {
+		return false
+	}
+	byTok := st.ClaimsRereadBackups[roundKey]
+	if len(byTok) == 0 {
+		return false
+	}
+	_, ok := byTok[claimRereadToken(unit, day)]
+	return ok
+}
+
 func claimsRereadBackupDelete(st *store.State, roundKey, unit, day string) {
 	_ = claimsRereadBackupTake(st, roundKey, unit, day)
 }

@@ -1,13 +1,13 @@
 // Package ovmigrate hands the periodic overview's used patterns to the ledger and the portrait, so the overview stops
-// feeding the standing set directly (v0.7 single source; Opus final review §3 disputes 2 and 5, §4.1 D5–D7):
+// feeding the standing set directly (single-source standing):
 //
-//   - principle -> ledger rule Kind=principle; contract -> ledger rule Kind=rule, judged on two routes: Scheme A
-//     (11-07: >= 3 user ISO weeks, >= 2 scene types, >= 1 direct user line, all from the same leaf evidence) and the
-//     violation route to [硬] (the same-source correction days, deduplicated by (day, normalized quote), judged by
-//     ledger.MeetsHardViolationThreshold). The violation route alone never makes a rule stand (I-1); grant_or_relax
-//     rules never auto-promote. A pattern an existing rule already says (wording) or a standing-qualified rule already
-//     rests on (lineage) is carried by that rule. Permission polarity comes from the wording, else from the ledger
-//     rules over the same leaf evidence, else it stays unknown (blocked, reviewed).
+//   - principle -> ledger rule Kind=principle; contract -> ledger rule Kind=rule, judged on two routes: the
+//     corroboration gate (scheme_a: >= 3 user ISO weeks, >= 2 scene types, >= 1 direct user line, all from the same leaf
+//     evidence) and the violation route to [硬] (the same-source correction days, deduplicated by (day, normalized
+//     quote), judged by ledger.MeetsHardViolationThreshold). The violation route alone never makes a rule stand;
+//     grant_or_relax rules never auto-promote. A pattern an existing rule already says (wording) or a
+//     standing-qualified rule already rests on (lineage) is carried by that rule. Permission polarity comes from the
+//     wording, else from the ledger rules over the same leaf evidence, else it stays unknown (blocked, reviewed).
 //   - profile core, profile and pure boundary patterns -> portrait claims (identity_stage or guardrails), confirmed
 //     only when the same gate holds and at least one quote of the user's own is attached.
 //   - Every product carries Origin=overview_synth, and its first entity version is valid from the pattern's created
@@ -130,7 +130,7 @@ type Stats struct {
 	ClaimsProposed     int            `json:"claims_proposed"`
 	CoveredExisting    int            `json:"covered_by_existing"`
 	GrantOrRelaxHeld   int            `json:"grant_or_relax_held"`
-	ViolationOnly      int            `json:"violation_route_only"` // passes the violation route but not Scheme A: held (I-1)
+	ViolationOnly      int            `json:"violation_route_only"` // passes the violation route but not the corroboration gate: held
 	PolarityInherited  int            `json:"polarity_same_source"` // permission polarity taken from same-source ledger rules
 	PolarityUnknown    int            `json:"polarity_unknown"`     // still unknown: blocked from auto standing, reviewed
 	RebindRules        int            `json:"rebind_rules"`
@@ -351,8 +351,8 @@ func migrateRule(st *store.State, ls *ledger.State, p *overview.Pattern, o Outco
 	if o.Class == overview.ExitClassPrinciple {
 		kind = ledger.KindPrinciple
 	}
-	// Case A: an existing live rule already says it. The pattern stands only through that rule's own standing, so an
-	// I-1-blocked or grant_or_relax rule is never let through by the overview's lineage.
+	// Case A: an existing live rule already says it. The pattern stands only through that rule's own standing, so a
+	// rule blocked by the standing gate or grant_or_relax is never let through by the overview's lineage.
 	if cov := coveringRule(existing, kind, text); cov != nil {
 		o.Target = TargetCovered
 		o.CoveredBy = "wording"

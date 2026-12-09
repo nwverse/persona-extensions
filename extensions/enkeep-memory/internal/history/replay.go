@@ -9,7 +9,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
-// Zero-model replay (locked master plan §1.3/§6 W3 gate 3): because every
+// Zero-model replay: because every
 // raw contract answer is packed in the monthly archive and every projection is
 // deterministic, changing a settlement rule (the pure settler, the core slot
 // table input, aliases or corrections) and re-settling a pilot month costs

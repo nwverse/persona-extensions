@@ -227,7 +227,7 @@ func TestAboutMeAndMemoryFiles(t *testing.T) {
 	}
 }
 
-// Payload-First (0.4.0 §1.6): work-methodology rules do not inherit conversation/space sensitivity or model
+// Payload-First sensitivity (0.4.0): work-methodology rules do not inherit conversation/space sensitivity or model
 // tone/topic labels, and filing/merging avoids unconditional union contagion (<50% sensitive members do not taint).
 func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
@@ -373,7 +373,7 @@ func TestCategoriesTagged(t *testing.T) {
 	if e := entryWith(c4, money.Text); e == nil || !slices.Contains(e.Cats(), entry.CatFinance) {
 		t.Errorf("unlabelled money: %+v %+v", e, c4.St.S.Rejections)
 	}
-	if cats, ok := CategoriesOf("", "下周去办护照续签"); !ok || !slices.Equal(cats, []string{entry.CatLegalID}) {
+	if cats, ok := CategoriesOf("", "占位人物甲下周去办护照续签"); !ok || !slices.Equal(cats, []string{entry.CatLegalID}) {
 		t.Errorf("legal_id by words: %v %v", cats, ok)
 	}
 	if _, ok := CategoriesOf("gossip"); ok {

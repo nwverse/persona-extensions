@@ -55,8 +55,8 @@ const (
 	PerspCrossSource = "cross_source"
 )
 
-// Kinds of L1 patterns (v0.4.0 §1.3): profile core (A1), cognitive principles (A2), universal collaboration
-// contracts (B), and environment/tool ops runbooks (C).
+// Kinds of L1 patterns: profile core, cognitive principles, universal collaboration
+// contracts, and environment/tool ops runbooks.
 const (
 	KindProfileCore = "profile_core"
 	KindPrinciple   = "principle"
@@ -64,7 +64,7 @@ const (
 	KindOpsRunbook  = "ops_runbook"
 )
 
-// Contract polarities (unified design §1.3 step C): action direction of a collaboration contract so downstream
+// Contract polarities: action direction of a collaboration contract so downstream
 // standing selection can balance autonomous execution against verification and communication.
 const (
 	PolarityAct         = "act"

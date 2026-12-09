@@ -166,8 +166,8 @@ func TestMemoryClass_ToolsBlanketBanLiftedAndSafeDefault(t *testing.T) {
 	}
 }
 
-func TestMemoryClass_N1ForwardCompatibilityIsolation(t *testing.T) {
-	// N-1: workflow_policy and env_procedure MUST write to MemoryClassV06 while keeping legacy MemoryClass == ClassOpsRunbook.
+func TestMemoryClassForwardCompatibilityIsolation(t *testing.T) {
+	// Forward compatibility: workflow_policy and env_procedure MUST write to MemoryClassV06 while keeping legacy MemoryClass == ClassOpsRunbook.
 	for _, wantV06 := range []MemoryClass{ClassWorkflowPolicy, ClassEnvProcedure} {
 		e := &Entry{
 			ID:     "e-n1-" + string(wantV06),
@@ -181,7 +181,7 @@ func TestMemoryClass_N1ForwardCompatibilityIsolation(t *testing.T) {
 			t.Fatalf("MemoryClassV06 = %q, want %q", e.MemoryClassV06, wantV06)
 		}
 		if e.MemoryClass != ClassOpsRunbook {
-			t.Fatalf("N-1 violated for %q: legacy MemoryClass = %q, want %q", wantV06, e.MemoryClass, ClassOpsRunbook)
+			t.Fatalf("forward-compatibility violated for %q: legacy MemoryClass = %q, want %q", wantV06, e.MemoryClass, ClassOpsRunbook)
 		}
 		if e.EffectiveMemoryClass() != wantV06 {
 			t.Fatalf("EffectiveMemoryClass = %q, want %q", e.EffectiveMemoryClass(), wantV06)
@@ -394,7 +394,7 @@ func TestSceneTypeAndISOWeekProvenance(t *testing.T) {
 		{Source: SrcAsk, Ref: "asks/card-1", Day: "2026-10-12", Authority: AuthDirectSelfCorrection, Quote: "q2"},
 		{Source: SrcAgent, Ref: "agents/s1", Day: "2026-10-19", SessionClass: SessionDirectHuman, Role: "user", Quote: "q3"},
 		{Source: SrcAgent, Ref: "agents/s2", Day: "2026-10-20", SessionClass: SessionCodingAgent, Role: "user", Quote: "q4"},
-		{Source: SrcAgent, Ref: "agents/s3", Day: "2026-10-21", SessionClass: "", Role: "user", Quote: "q5"}, // I-4: empty session_class -> ""
+		{Source: SrcAgent, Ref: "agents/s3", Day: "2026-10-21", SessionClass: "", Role: "user", Quote: "q5"}, // empty session_class -> ""
 		{Source: SrcChat, Ref: "chats/team", Day: "2026-10-26", Role: "user", Quote: "q6"},
 		{Source: SrcRecording, Ref: "rec/m1", Day: "2026-11-02", Role: "user", Quote: "q7"},
 		{Source: SrcMemory, Ref: "memory/notes.md", Day: "2026-11-09", Role: "user", Quote: "s6-ignored"},
@@ -406,7 +406,7 @@ func TestSceneTypeAndISOWeekProvenance(t *testing.T) {
 		SceneDecisionCard,
 		SceneHumanSession,
 		SceneAgentWorkflow,
-		"", // conservative I-4
+		"", // empty session_class stays unset conservatively
 		SceneIMChat,
 		SceneMeetingOrDoc,
 		"", // S6 excluded

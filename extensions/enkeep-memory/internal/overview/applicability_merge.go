@@ -125,7 +125,7 @@ func (r *Runner) passClaimsSource(st *store.State) (string, *exitline.ClaimsSour
 
 // loadOverviewClaimsSource loads applicability-corrections.jsonl fail-closed
 // once per overview pass and builds an O(1) indexed ClaimsSource. On any read
-// error or malformed/truncated/stopped line, it logs a sanitized warning and
+// error or malformed/truncated/stopped line, it logs a content-free warning and
 // falls back to claims_read=off for this pass so promotion never acts on a
 // partial log.
 func loadOverviewClaimsSource(st *store.State, dir, claimsMode string, logf func(string, ...any)) (string, *exitline.ClaimsSource) {

@@ -111,7 +111,7 @@ func TestBuildAtlasMapSectionsAndCaps(t *testing.T) {
 	}
 }
 
-func TestAtlasI7InterceptsInjectedSlotValues(t *testing.T) {
+func TestAtlasInvariantInterceptsInjectedSlotValues(t *testing.T) {
 	in := w2AtlasFullInput()
 	// Deliberately inject core slot values into every dynamic section to prove
 	// the build-time cleaning and the independent zero-hit invariant.
@@ -127,9 +127,9 @@ func TestAtlasI7InterceptsInjectedSlotValues(t *testing.T) {
 	for i, l := range m.Lines {
 		texts[i] = l.Text
 	}
-	// The WP-2.4 gate's independent scan must find zero leaks in the final map.
+	// The exit gate's independent scan must find zero leaks in the final map.
 	if hits := ScanSlotLeaks(texts, in.SlotValues); len(hits) != 0 {
-		t.Fatalf("I-7 leak scan found %d hits: %+v", len(hits), hits)
+		t.Fatalf("slot-leak scan found %d hits: %+v", len(hits), hits)
 	}
 	joined := strings.Join(texts, "\n")
 	for _, banned := range []string{"Zephyr-7", "SynthOrg", "Acme", "ACME", "1901"} {
@@ -141,7 +141,7 @@ func TestAtlasI7InterceptsInjectedSlotValues(t *testing.T) {
 		t.Error("builder must record intercepted leaks for observability")
 	}
 	if !strings.Contains(joined, atlasRedaction) {
-		t.Error("expected redaction markers for sanitized lines")
+		t.Error("expected masking markers for filtered lines")
 	}
 	// The entity row that directly named a slot value is dropped, not rendered.
 	for _, l := range m.Lines {

@@ -56,7 +56,7 @@ type MapOptions struct {
 	MaxTokens          int     // defaults to 12000
 	Force              bool    // ignore MappedSig unchanged check
 	ReadOnlyEntries    bool    // when true, never mutate st.Entries[*].LedgerRef; return updates in MapResult.LinkedRefs only
-	Policy             *Policy // nil uses DefaultPolicy() (shadow auto-promote + B-S6 gated)
+	Policy             *Policy // nil uses DefaultPolicy() (shadow auto-promote + gated S6 backflow)
 	Logf               func(format string, args ...any)
 	ApplicabilityMerge string // off (default) | shadow | on (app/env coerce "on" to shadow)
 	StateDir           string // state dir for applicability-merge-shadow-ledger.jsonl and periodic sidecars
@@ -77,7 +77,7 @@ type MapResult struct {
 	SkippedUnchanged   bool
 	Proposals          []RuleProposal
 	LinkedRefs         map[string]string        // entry ID -> LedgerRule ID to sync back under store lock
-	ShadowManifest     *ShadowPromotionManifest // full 11-07 shadow/active audit manifest
+	ShadowManifest     *ShadowPromotionManifest // full shadow/active promotion audit manifest
 }
 
 type (
@@ -189,7 +189,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		pol = opt.Policy.Normalized()
 	}
 
-	// Queue 1 (P0-3 / N-1): Incremental re-hydration for already-mapped entries whose updated timestamp or
+	// Queue 1: Incremental re-hydration for already-mapped entries whose updated timestamp or
 	// backing days/weeks/scene-types outpaced the rule. Runs deterministically with 0 LLM calls and NEVER
 	// consumes the MaxCandidates (120) quota reserved for new unmapped entries.
 	res.Hydrated = hydrateAlreadyMappedEntries(st, s)
@@ -497,7 +497,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				continue
 			}
 			if mode == ApplicabilityMergeOn {
-				// P1-3: never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
+				// Never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
 				if len(mg.Poles) > 0 {
 					res.Proposals = append(res.Proposals, RuleProposal{
 						Kind:     PropRuleReconcile,
@@ -540,7 +540,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				scopedCompact, _ := ensureConditionPreservingCompact(fullBase, exBase, compactText)
 				shadowCol.recordFallback(keep.ID, compactText, scopedCompact)
 			}
-			// P1-3: never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
+			// Never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
 			if len(mg.Poles) > 0 {
 				res.Proposals = append(res.Proposals, RuleProposal{
 					Kind:     PropRuleReconcile,
@@ -685,7 +685,7 @@ func hasPendingAutoPromotions(st *store.State, s *State, asOf string, pol Policy
 // hydrateAlreadyMappedEntries replaces the v0.5 permanent alreadyMapped skip (map.go:459): any already-mapped
 // L0 entry whose Updated timestamp or days/weeks/scene-types outpace its rule is deterministically re-hydrated
 // into HydratedDays/HydratedWeeks/HydratedSceneTypes (0 LLM calls, never consumes the 120 new-candidate quota,
-// and never mutates legacy DistinctDays or counts per N-1 & P0-3).
+// and never mutates legacy DistinctDays or counts).
 func hydrateAlreadyMappedEntries(st *store.State, s *State) int {
 	if st == nil || s == nil || len(s.Rules) == 0 {
 		return 0
@@ -898,7 +898,7 @@ func isLedgerEligibleEntry(e *entry.Entry) bool {
 	if e.Predicate != "" {
 		return false
 	}
-	// v0.6 §3.4.2(B)-5: open all four behavioral facets (Interaction, Judgement, Workflow, Tools)
+	// Open all four behavioral facets (Interaction, Judgement, Workflow, Tools)
 	// when classified as universal_contract or workflow_policy; env_procedure and ephemeral stay out.
 	if entry.IsWorkMethodFacet(e.Facet) {
 		mc := entry.ClassifyMemoryClassV06(e)

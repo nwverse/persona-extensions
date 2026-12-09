@@ -7,7 +7,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 )
 
-// Pure synthetic neutral tests for Cache.ActiveSnapshot and Cache.Version (v0.6 P0-4, 12-01 V8①).
+// Synthetic tests for Cache.ActiveSnapshot and Cache.Version.
 func TestCacheActiveSnapshotReadOnlyAndInvalidation(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	c := NewCache(DefaultCacheTTL)

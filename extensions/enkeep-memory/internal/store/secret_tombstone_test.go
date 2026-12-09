@@ -23,7 +23,7 @@ func tombstoneFileSHA256(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func TestV07PR1SecretRedactionTombstoneAndPreIngest(t *testing.T) {
+func TestV07SecretRedactionTombstoneAndPreIngest(t *testing.T) {
 	dir := t.TempDir()
 	suspicious86 := "aB9kLm2Pq7Rs4Tu8Vw1Xy3Za6Bc0De5Fg9Hi2Jk4Mn7Op1Qr6St8Uv2Wx5Yz0Ab3Cd7Ef9Gh1Ij4Kl6Mn8OpQr"
 	legacyQuote := "webhook endpoint https://example.invalid/hooks/v2/" + suspicious86 + " configured"

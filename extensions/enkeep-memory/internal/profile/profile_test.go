@@ -44,11 +44,11 @@ func sampleState() *store.State {
 			},
 			"e-judge": {
 				ID: "e-judge", Facet: entry.Judgement, Grain: entry.Abstract,
-				Text: "上线变更优先小步灰度并保留回滚方案", Status: entry.Stable, Count: 6, Kinds: []string{"S1", "S8"}, Last: "2026-11-21", Tagged: true, Origin: entry.Behavior,
+				Text: "温室换季调温优先小步试调并保留回退方案", Status: entry.Stable, Count: 6, Kinds: []string{"S1", "S8"}, Last: "2026-11-21", Tagged: true, Origin: entry.Behavior,
 			},
 			"e-work": {
 				ID: "e-work", Facet: entry.Workflow, Grain: entry.Class, Object: "project-x",
-				Text: "排查故障时先查真实日志读数再改配置", Status: entry.Stable, Count: 4, Kinds: []string{"S1"}, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior,
+				Text: "排查灌溉异常时先查湿度表读数再调阀门", Status: entry.Stable, Count: 4, Kinds: []string{"S1"}, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior,
 			},
 			"e-world": {
 				ID: "e-world", Facet: entry.World, Grain: entry.Action, Object: "project-x",
@@ -235,7 +235,7 @@ func TestBuildWithCustomProvider(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	prov := mockOverviewProvider{
 		items: []CandidateItem{
-			{ID: "pat-1", Facet: entry.Judgement, Text: "架构选型优先插件化解耦而非侵入主分支", Last: "2026-11-24", Priority: 0, Weight: 10},
+			{ID: "pat-1", Facet: entry.Judgement, Text: "花棚搭建优先模块化拼装而非改动主架", Last: "2026-11-24", Priority: 0, Weight: 10},
 			{ID: "pat-2", Facet: entry.Workflow, Text: "换种前先小块试种再整片种", Last: "2026-11-24", Priority: 0, Weight: 9},
 			{ID: "pat-3", Facet: entry.Persona, Text: "关注温室长期保温", Last: "2026-11-24", Priority: 0, Weight: 8, Categories: []string{entry.CatHealth}, OriginSpace: "health"},
 		},
@@ -247,7 +247,7 @@ func TestBuildWithCustomProvider(t *testing.T) {
 	if sum.CoveredCount != 2 || len(sum.Sensitive) != 1 {
 		t.Fatalf("covered=%d sensitive=%d", sum.CoveredCount, len(sum.Sensitive))
 	}
-	if !strings.Contains(sum.Overview, "插件化解耦") || strings.Contains(sum.Overview, "长期保温") {
+	if !strings.Contains(sum.Overview, "模块化拼装") || strings.Contains(sum.Overview, "长期保温") {
 		t.Fatalf("unexpected overview: %q", sum.Overview)
 	}
 }
@@ -373,7 +373,7 @@ func TestV04ProfileSensitiveSSOTNoResurrectionAndNoOpsRunbook(t *testing.T) {
 		// profile.Build must NOT re-run PayloadCategories to resurrect it into Sensitive.
 		"released-fp-persona": {
 			ID: "released-fp-persona", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "关注系统心率回补任务的自动化监控指标", Count: 3, Last: "2026-11-24", Tagged: true,
+			Text: "关注占位演示心率监测的自动化看板指标", Count: 3, Last: "2026-11-24", Tagged: true,
 		},
 		// Work-methodology rule with cleared Categories + leftover OriginSpace: must stay general, never sensitive.
 		"released-fp-work": {
@@ -384,7 +384,7 @@ func TestV04ProfileSensitiveSSOTNoResurrectionAndNoOpsRunbook(t *testing.T) {
 		// Ops runbook (tools / script / ClassOpsRunbook) even with persisted sensitive tags must NEVER enter profile:cat:*.
 		"ops-tools-script": {
 			ID: "ops-tools-script", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "通过 run.sh 回补心率数据配额并检查 API 限流", Count: 3, Last: "2026-11-24", Tagged: true,
+			Text: "通过 sync.sh 同步传感器数据配额并检查 API 限流", Count: 3, Last: "2026-11-24", Tagged: true,
 			OriginSpace: "health",
 			Categories:  []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 		},
@@ -590,7 +590,7 @@ func TestV05WorkMethodSensitiveCleanupAndDirectHumanRelease(t *testing.T) {
 			},
 			{
 				ID: "ov-tool-health", Facet: entry.Tools,
-				Text: "同步脚本遇到 API 限流时按配额退避重试", Last: "2026-11-28",
+				Text: "传感器同步脚本遇到 API 限流时按配额退避重试", Last: "2026-11-28",
 				Categories: []string{entry.CatHealth}, OriginSpace: "health",
 			},
 			{

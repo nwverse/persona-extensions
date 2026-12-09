@@ -31,7 +31,7 @@ type PrecleanStats struct {
 
 var (
 	// supervisorForwardRe matches supervisor-to-supervisor conversation_send/a2a forwarding templates and
-	// scheduled/heartbeat patrol notices (v0.5 §1.3, audit P0-3). Purely structural, zero personal names.
+	// scheduled/heartbeat patrol notices. Purely structural, zero personal names.
 	supervisorForwardRe = regexp.MustCompile(`(?i)` +
 		`\[conversation_send\]|\bconversation_send\b.{0,32}(转发|发送|发给|同步|通知|转交|forward|relay)|` +
 		`\[a2a_send\]|\[supervisor[-_ ]?(forward|relay|patrol|handoff)\]|\[heartbeat\]|` +
@@ -48,7 +48,7 @@ var (
 )
 
 // IsSupervisorForwardPrompt reports whether text is a supervisor-to-supervisor conversation_send forwarding template
-// or heartbeat/patrol envelope that should be stripped before triage and L0 extraction (v0.5 §1.3).
+// or heartbeat/patrol envelope that should be stripped before triage and L0 extraction.
 func IsSupervisorForwardPrompt(text string) bool {
 	t := strings.TrimSpace(text)
 	if t == "" {
@@ -99,7 +99,7 @@ func unitWorkspace(u *Unit, st *store.State) string {
 }
 
 // ClassifyUnitSession deterministically classifies a unit's interaction SessionClass using universal structural
-// features only (never hardcoded personal workspace names; v0.5 §1.3).
+// features only (never hardcoded personal workspace names).
 func ClassifyUnitSession(u Unit, st *store.State) entry.SessionClass {
 	var seenByPersona bool
 	var seenClass entry.SessionClass
@@ -248,9 +248,9 @@ func IsScheduledUnit(u Unit) bool {
 }
 
 // PrecleanUnits deterministically strips Persona platform boilerplate, T3 cron/scheduled automation prompts, and
-// multi-session repeated S3 dispatch templates from units before they reach triage or L0 extraction models
-// (0.4.0 §1.2; unified design §1.3). Historical S3 templates from st.Entries (when st is non-nil) and same-day S3
-// verbatim repeats (>=3 sessions) are both stripped; exit-side TemplateOnly filtering remains as a secondary backstop.
+// multi-session repeated S3 dispatch templates from units before they reach triage or L0 extraction models.
+// Historical S3 templates from st.Entries (when st is non-nil) and same-day S3 verbatim repeats (>=3 sessions)
+// are both stripped; exit-side TemplateOnly filtering remains as a secondary backstop.
 func PrecleanUnits(units []Unit, st *store.State) ([]Unit, PrecleanStats) {
 	var stats PrecleanStats
 	tpl := map[string]bool{}

@@ -48,7 +48,7 @@ const (
 	Removed = "removed"
 )
 
-// Focus Roster defaults and bounds (v0.5 §5.2).
+// Focus Roster defaults and bounds.
 const (
 	DefaultFocusLimit = 25
 	MinFocusLimit     = 5
@@ -360,7 +360,7 @@ func AllNamesAndAliases(list map[string]*entry.Contact) []string {
 	return out
 }
 
-// ---- v0.5 Focus Roster & alias governance (§5.2) ---------------------------------------------------------------
+// ---- v0.5 Focus Roster & alias governance ---------------------------------------------------------------
 
 // NormalizeFocusLimit clamps a configured focus_people_limit into [MinFocusLimit, MaxFocusLimit],
 // defaulting non-positive values to DefaultFocusLimit.

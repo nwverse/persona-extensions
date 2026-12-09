@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// At most Concurrent turns at once and PerMinute turns a Window, whatever the callers ask (design v2 §4.7: ≤4, ≤20).
+// At most Concurrent turns at once and PerMinute turns a Window, whatever the callers ask.
 func TestLimiterBounds(t *testing.T) {
 	l := &Limiter{Concurrent: 4, PerMinute: 20, Window: 300 * time.Millisecond}
 	var cur, most, total int32

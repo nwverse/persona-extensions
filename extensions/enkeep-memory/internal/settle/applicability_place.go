@@ -1,7 +1,7 @@
 package settle
 
-// This file defines the place-line geometry primitives for the E1 applicability
-// library. Every place-matching consumer in the package - positive constraint
+// This file defines the place-line geometry primitives for applicability
+// matching. Every place-matching consumer in the package - positive constraint
 // matching, exclusion coverage and lift, per-session citation suppression,
 // unverified-place marking, and correction-replay ancestor overrides - calls
 // only this small set of primitives instead of re-deriving coordinate rules.
@@ -22,12 +22,12 @@ package settle
 //   - placeKindSystemRoot: known system top layer (a main-conversation session,
 //     true main-conversation evidence, or an explicit system-level constraint/
 //     exclusion/widening). Covers every node in the same system and ignores any
-//     main-space slug (ruling R4③).
+//     main-space slug.
 //   - placeKindUnlocated: known system, unknown sub-location (a non-main coarse
 //     session with system only, unlocated non-main evidence without ref, or a
 //     bare seed origin). Conflicts with any other system, is covered by the
 //     same system's SystemRoot, covers nothing, and is placeRelUnknown against
-//     same-system concrete or unlocated nodes (rulings R4①/④).
+//     same-system concrete or unlocated nodes.
 //   - placeKindConcrete: known system with at least one non-empty coordinate in
 //     levels 1..3.
 //
@@ -35,7 +35,7 @@ package settle
 //
 //  1. Conflict check: if any level i in {1, 2, 3} is non-empty on BOTH sides
 //     and ca[i] != cb[i], the relation is placeRelConflict. A level missing on
-//     one side never conflicts by itself (ruling R4②).
+//     one side never conflicts by itself.
 //  2. Coverage check: let la and lb be the finest non-empty levels (1..3).
 //     Node a covers b iff la <= lb AND cb[la] == ca[la] (with no conflict on
 //     any level). This bridges a missing middle Space (e.g. {persona, work,
@@ -121,10 +121,10 @@ func finestLevel(c [4]string) int {
 }
 
 // sessionPlaceNode projects SessionFacts onto a placeNode.
-//   - Empty system -> placeKindSystemUnknown (ruling R4⑤, even if MainConversation is set).
-//   - MainConversation -> placeKindSystemRoot (ruling R4③: checks system only;
-//     a configured main space slug never conflicts with business spaces).
-//   - Non-main with system only -> placeKindUnlocated (ruling R4④).
+//   - Empty system -> placeKindSystemUnknown (even if MainConversation is set).
+//   - MainConversation -> placeKindSystemRoot (checks system only; a
+//     configured main space slug never conflicts with business spaces).
+//   - Non-main with system only -> placeKindUnlocated.
 //   - Non-main with any space/project/task -> placeKindConcrete.
 func sessionPlaceNode(f SessionFacts) placeNode {
 	c := placeCoords(f.Place)
@@ -160,7 +160,7 @@ func explicitPlaceNode(p Place) placeNode {
 // suppression. A system-only origin acts as placeKindSystemRoot ONLY when its
 // system is recorded in mainRoots (from true main-conversation evidence or an
 // explicit system-level widening); otherwise it is placeKindUnlocated so
-// unlocated evidence and bare seed origins never suppress citations (ruling R4①).
+// unlocated evidence and bare seed origins never suppress citations.
 func usedPlaceNode(p Place, mainRoots map[string]bool) placeNode {
 	c := placeCoords(p)
 	if c[0] == "" {

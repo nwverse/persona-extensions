@@ -7,9 +7,9 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// WP-3.1 one-click pilot rollback (locked master plan §6 WP-3.1):
+// One-click history pilot rollback:
 // PurgeHistoryEra deterministically removes the entries (and their evidence
-// rows) the H3 pilot wrote under era=history. It NEVER touches the archived
+// rows) the history executor pilot wrote under era=history. It NEVER touches the archived
 // raw model answers in history/raw/YYYY-MM.jsonl.gz, the extract-done markers
 // or the queue log: those preserve the ability to re-settle the pilot months
 // with changed rules at zero model cost (the done marker replays the archive).
@@ -64,7 +64,7 @@ func hasAnyHistoryClaims(e *entry.Entry) bool {
 	return false
 }
 
-// entryAllHistoryEvidence is the history-package-local form of the I-8 pilot
+// entryAllHistoryEvidence is the history-package-local form of the pilot
 // shape predicate (the curate package exports its own copy for the threshold
 // path; the history package stays dependency-free of curate).
 func entryAllHistoryEvidence(e *entry.Entry) bool {

@@ -29,7 +29,7 @@ type HistoryLaneConfig struct {
 	// (full queue under the per-run budget and gates). Unknown values normalize to
 	// the conservative "shadow".
 	Mode string `json:"mode"`
-	// Shadow is the legacy H0/H2 observation flag. Discovery still carries it in its
+	// Shadow is the legacy history lane observation flag. Discovery still carries it in its
 	// report; execution mode is governed by Mode. Kept for backward-compatible saved
 	// configurations and the discovery shadow marker.
 	Shadow bool `json:"shadow"`
@@ -48,7 +48,7 @@ type HistoryLaneConfig struct {
 	// Model is the history lane's dedicated model id (a candidate the Hub's model.complete
 	// "models" chain tries first and alone for lane calls). Empty string inherits the main
 	// route's Sonnet/Haiku chain. The public manifest ships no concrete deployment model
-	// id; the dedicated history-lane model is supplied by deployment configuration.
+	// id; the dedicated history lane model is supplied by deployment configuration.
 	Model string `json:"model"`
 	// Effort is the reasoning effort hint for the lane's model calls: "" (hub/channel
 	// default), "low" (the locked history-backfill default), "medium" or "high". The
@@ -56,9 +56,9 @@ type HistoryLaneConfig struct {
 	// so the value is carried on model.Request and logged/validated but not yet sent on
 	// the wire; hub-side channel effort wiring applies it through the model channel.
 	Effort string `json:"effort"`
-	// MaxTokens is the per-answer output ceiling for the lane's WP-1.3 contract calls.
+	// MaxTokens is the per-answer output ceiling for the lane's structured extraction calls.
 	// Default 16384. The configuration acceptance range is 4096..32768; Normalize raises
-	// values below HistoryMaxTokensFloor (8192) to the contract safety floor and caps at
+	// values below HistoryMaxTokensFloor (8192) to the minimum safety floor and caps at
 	// HistoryMaxTokensMax.
 	MaxTokens int `json:"max_tokens"`
 	// MaxConcurrency is the lane's own model-call concurrency sub-limit (default 2).
@@ -113,9 +113,9 @@ const (
 	HistoryEffortMedium = "medium"
 	HistoryEffortHigh   = "high"
 
-	// MaxTokens defaults and bounds for the lane's WP-1.3 contract calls. The
-	// manifest accepts the outer 4096..32768 range; the structured daily contract
-	// needs at least 8192 output room, so Normalize raises smaller positive values
+	// MaxTokens defaults and bounds for the lane's structured extraction calls. The
+	// manifest accepts the outer 4096..32768 range; the structured daily response
+	// needs at least 8192 output tokens, so Normalize raises smaller positive values
 	// to HistoryMaxTokensFloor.
 	DefaultHistoryMaxTokens = 16384
 	HistoryMaxTokensMin     = 4096
@@ -130,7 +130,7 @@ const (
 	HistoryMemoryYieldMin = 128
 	HistoryMemoryYieldMax = 1024
 
-	// Default low-peak windows from the History Lane design (§5.4): after the 03:30 daily
+	// Default low-peak windows from the History Lane design: after the 03:30 daily
 	// run's buffer, and the afternoon low-peak block.
 	DefaultHistoryWindowNight   = "00:30-02:45"
 	DefaultHistoryWindowAfter   = "13:00-17:00"
@@ -210,7 +210,7 @@ func (h HistoryLaneConfig) HistoryExecutionEnabled() bool {
 	return h.Enabled && NormalizeHistoryMode(h.Mode) != HistoryModeOff
 }
 
-// DefaultHistoryLane returns the H0/W3 defaults. The horizon is intentionally empty: the
+// DefaultHistoryLane returns the default history lane configuration. The horizon is intentionally empty: the
 // mechanism is generic and the epoch date is a deployment decision, not a public default.
 func DefaultHistoryLane() HistoryLaneConfig {
 	return HistoryLaneConfig{
@@ -233,7 +233,7 @@ func DefaultHistoryLane() HistoryLaneConfig {
 }
 
 // ParseHistoryWindow parses one "HH:MM-HH:MM" low-peak window and returns the start and
-// end minutes since midnight. Overnight windows (end <= start) are rejected in H0; the
+// end minutes since midnight. Overnight windows (end <= start) are rejected; the
 // default windows are both same-day ranges.
 func ParseHistoryWindow(w string) (startMin, endMin int, ok bool) {
 	w = strings.TrimSpace(w)
@@ -460,7 +460,7 @@ func (h HistoryLaneConfig) Horizon() (time.Time, bool) {
 }
 
 // IsHistoryDay reports whether day (YYYY-MM-DD) is strictly before the configured
-// horizon. Per the History Lane design (§5.3/§5.7) and the manifest description, evidence
+// horizon. Per the History Lane design and the manifest description, evidence
 // dated earlier than the boundary is historical era; the horizon day itself is the first
 // day of the current real-time period and is NOT historical. With no horizon configured
 // it returns false: without an explicit boundary nothing is classified as historical era

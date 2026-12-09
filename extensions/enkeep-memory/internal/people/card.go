@@ -31,7 +31,7 @@ import (
 // exit (E). It carries no evaluation and no quote; it is model-made, so it is marked Inferred and follows K15.
 const PartAdvice = "advice"
 
-// PartPortraitSummary is a card's 2–4 sentence comprehensive portrait summary (v0.5 §5.2), always marked
+// PartPortraitSummary is a card's 2–4 sentence comprehensive portrait summary (v0.5), always marked
 // "for reference only" and gated by K15.
 const PartPortraitSummary = "portrait_summary"
 
@@ -1486,7 +1486,7 @@ func firstSource(l Line) string {
 	return ""
 }
 
-// ---- v0.5 PortraitSummary & dual-channel PersonPortraitExport (§5.2) ------------------------------------------
+// ---- v0.5 PortraitSummary & dual-channel PersonPortraitExport ------------------------------------------
 
 // EnsureReferenceOnly ensures a comprehensive person portrait summary explicitly carries the "仅供参考" /
 // "for reference only" qualifier so inferred portraits are never mistaken for confirmed facts.

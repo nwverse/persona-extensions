@@ -61,7 +61,7 @@ func isRecoverableBucket(bucket string) bool {
 	}
 }
 
-// classifySourceChannel maps a raw Done.Chat unit ref strictly to an anonymized source-channel bucket.
+// classifySourceChannel maps a raw Done.Chat unit ref strictly to an synthetic source-channel bucket.
 // Raw chat/session/person/project names are never returned.
 func classifySourceChannel(chat string) string {
 	c := strings.ToLower(strings.TrimSpace(chat))
@@ -373,7 +373,7 @@ func dayShift(day string, deltaDays int) string {
 	return t.AddDate(0, 0, deltaDays).Format("2006-01-02")
 }
 
-// f1MatchedRejection is strictly anonymized: only day, hashed key prefix, enum codes/classes/channels, and numeric scores.
+// f1MatchedRejection is strictly synthetic: only day, hashed key prefix, enum codes/classes/channels, and numeric scores.
 type f1MatchedRejection struct {
 	Day            string  `json:"day"`
 	KeyPrefix      string  `json:"key_prefix"`
@@ -390,7 +390,7 @@ type f1MatchedRejection struct {
 	SharedIdents   int     `json:"shared_idents"`
 }
 
-// f1AuditCaseReport holds anonymized pre-incident capture-loss diagnostics for one F1 incident.
+// f1AuditCaseReport holds synthetic pre-incident capture-loss diagnostics for one F1 incident.
 type f1AuditCaseReport struct {
 	ID                       string               `json:"id"`
 	Source                   string               `json:"source"`
@@ -447,7 +447,7 @@ func shortKeyPrefix(k string) string {
 }
 
 // hardevalF1Audit joins F1 (no-prior-memory) incidents against pre-incident rejections and done-index source units
-// by (day, key), emitting strictly anonymized IDs and category counts with zero quotes or real names.
+// by (day, key), emitting strictly synthetic IDs and category counts with zero quotes or real names.
 func hardevalF1Audit(args []string) error {
 	fs := flag.NewFlagSet("hardeval f1-audit", flag.ContinueOnError)
 	statePath := fs.String("state", "", "snapshot directory or path to state.json (read only)")

@@ -1018,7 +1018,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	prof = nil
 	_ = recordDrop("drop_sidecars_ledger_ov_pt_prof", 4)
 
-	// Auto-compact 14d digests cut (Scheme B' / P1-3).
+	// Auto-compact digests older than 14 days.
 	digOld := 0
 	if cutoff14d != "" {
 		for k, d := range st.S.Digests {
@@ -1126,7 +1126,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	savedEv := max(0.0, dEv.FreedHeapAllocMiB)
 	savedCold := max(0.0, dRet.FreedHeapAllocMiB) + max(0.0, dDorm.FreedHeapAllocMiB) + max(0.0, dCandOld.FreedHeapAllocMiB)
 	savedCompact := max(0.0, dDigOld.FreedHeapAllocMiB)
-	// Pool optimization (V7-5: 1-slot + admission-tier only) saves roughly half of 2-slot poolCache.
+	// Pool optimization (1-slot + admission-tier only) saves roughly half of 2-slot poolCache.
 	savedPoolHalf := max(0.0, dPool.FreedHeapAllocMiB) * 0.5
 	projLive := steadySample.HeapAllocMiB - savedEv - savedCold - savedCompact - savedPoolHalf
 	if projLive < 0 {
@@ -1175,7 +1175,7 @@ func hashStringSlice(xs []string) string {
 }
 
 // runMemprofDaily measures heap and OS peak memory across a strictly read-only, zero-model Daily consolidation
-// lifecycle matching production RunDaily (PR-X1b): AcquireDone -> AcquireItems during Digest, immediate release
+// lifecycle matching production RunDaily: AcquireDone -> AcquireItems during Digest, immediate release
 // of digest-only sidecars before Consolidation, bounded-batch Streaming Cold Pass (no AcquireCold), streaming
 // coldKeepIDs + SelectColdStreaming, and post-pass reclaim, while hot ReadProjection and 4K/16K page pool remain
 // live throughout (exact serve steady state).
@@ -1309,7 +1309,7 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 	record("01_prod_steady_pre_daily", true, fmt.Sprintf("hot=%d cold_disk=%d proj+4K/16K pool live", rep.HotEntries, rep.ColdEntriesOnDisk))
 
 	// Stage 2-3: RunDaily Stage 2 digest sidecar sequence (AcquireDone -> AcquireItems) while proj stays live,
-	// then release both digest-only sidecars right before Stage 3 consolidation (matching RunDaily PR-X1b).
+	// then release both digest-only sidecars right before Stage 3 consolidation (matching RunDaily).
 	st.Lock()
 	relDone, err := st.AcquireDone()
 	if err != nil {

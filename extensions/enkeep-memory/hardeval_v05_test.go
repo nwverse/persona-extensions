@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// All fixtures in this file are strictly synthetic anonymized placeholders.
+// All fixtures in this file are strictly synthetic placeholders.
 
 func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *portrait.Portrait) {
 	st := &store.State{

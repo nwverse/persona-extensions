@@ -76,8 +76,8 @@ func TestRunFast(t *testing.T) {
 	}
 }
 
-// A correction made on two days within a week, or explicitly Pinned, is Hard (0.4.0 §2: single-day anger/ban cue
-// no longer auto-promotes to Hard).
+// A correction made on two days within a week, or explicitly Pinned, is Hard
+// (a single-day anger/ban cue does not auto-promote to Hard).
 func TestHardRule(t *testing.T) {
 	ev := func(day, q string) entry.Evidence { return entry.Evidence{Who: entry.WhoSelf, Day: day, Quote: q} }
 	one := &entry.Entry{Facet: entry.Interaction, Type: "correction", Status: entry.Candidate, Evidence: []entry.Evidence{ev("2026-11-20", "please water the ferns at dusk")}}
@@ -205,7 +205,7 @@ func (f *fastTestHub) Items(_ context.Context, machine, session string, _ hubapi
 	return f.items[machine+"/"+session], nil
 }
 
-// v0.5 §6.4 & §7.2 item 6: RunFast covers SessionDirectHuman S3 sessions for direct user decisions and
+// RunFast covers SessionDirectHuman S3 sessions for direct user decisions and
 // corrections while skipping dispatched tasks (ByPersona) and relayed lines.
 func TestRunFastCoversSessionDirectHumanDecisionsAndCorrections(t *testing.T) {
 	dir := t.TempDir()
