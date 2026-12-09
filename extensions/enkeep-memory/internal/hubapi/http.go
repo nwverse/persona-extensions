@@ -72,14 +72,63 @@ func (h *HTTP) get(ctx context.Context, kind, path string, q url.Values, out any
 // maxResponseBytes caps a single hub HTTP response body (256 MiB in production).
 var maxResponseBytes int64 = 256 << 20
 
-// readResponseBody reads up to maxResponseBytes from body into buf, reusing
-// buf's backing array across calls while growing strictly with bytes received.
-func readResponseBody(body io.Reader, buf *bytes.Buffer) ([]byte, error) {
-	buf.Reset()
-	if _, err := buf.ReadFrom(io.LimitReader(body, maxResponseBytes)); err != nil {
-		return nil, err
+// readResponseBody reads up to maxResponseBytes from body. When buf is nil it
+// delegates directly to io.ReadAll. Otherwise it reads into *buf without
+// allocating when the response fits in cap(*buf), and falls back to io.ReadAll
+// when the response exceeds cap(*buf), keeping the returned slice in *buf for
+// subsequent pages.
+func readResponseBody(body io.Reader, buf *[]byte) ([]byte, error) {
+	r := io.LimitReader(body, maxResponseBytes)
+	if buf == nil {
+		return io.ReadAll(r)
 	}
-	return buf.Bytes(), nil
+	b := (*buf)[:0]
+	for len(b) < cap(b) {
+		n, err := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if err == io.EOF {
+			*buf = b
+			return b, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cap(b) == 0 {
+		raw, err := io.ReadAll(r)
+		if err != nil {
+			return nil, err
+		}
+		*buf = raw
+		return raw, nil
+	}
+	// len(b) == cap(b) > 0: probe one byte on the stack before falling back so
+	// an exact-capacity page returns b without allocating.
+	var probe [1]byte
+	for {
+		n, err := r.Read(probe[:])
+		if n == 0 && err == nil {
+			continue
+		}
+		if n == 0 && err == io.EOF {
+			*buf = b
+			return b, nil
+		}
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		*buf = nil // release old backing array once MultiReader finishes draining b
+		var src io.Reader = io.MultiReader(bytes.NewReader(b), bytes.NewReader(probe[:n]))
+		if err != io.EOF {
+			src = io.MultiReader(bytes.NewReader(b), bytes.NewReader(probe[:n]), r)
+		}
+		raw, rerr := io.ReadAll(src)
+		if rerr != nil {
+			return nil, rerr
+		}
+		*buf = raw
+		return raw, nil
+	}
 }
 
 func (h *HTTP) do(ctx context.Context, kind, method, path string, q url.Values, body any, out any) error {
@@ -87,7 +136,7 @@ func (h *HTTP) do(ctx context.Context, kind, method, path string, q url.Values, 
 	return err
 }
 
-func (h *HTTP) doBuf(ctx context.Context, kind, method, path string, q url.Values, body any, out any, buf *bytes.Buffer) (int, error) {
+func (h *HTTP) doBuf(ctx context.Context, kind, method, path string, q url.Values, body any, out any, buf *[]byte) (int, error) {
 	u := strings.TrimRight(h.Base, "/") + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -118,10 +167,6 @@ func (h *HTTP) doBuf(ctx context.Context, kind, method, path string, q url.Value
 		return 0, err
 	}
 	defer resp.Body.Close()
-	if buf == nil {
-		var local bytes.Buffer
-		buf = &local
-	}
 	raw, err := readResponseBody(resp.Body, buf)
 	if err != nil {
 		return 0, err
@@ -426,7 +471,7 @@ func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuer
 	// producing output byte-identical to folding all pages after pagination.
 	streamFold := q.Fold && q.Through == 0
 	var out []Item
-	var pageBuf bytes.Buffer
+	var pageBuf []byte
 	folder := workFolder{known: true}
 	pages := 0
 	rawBytes := 0

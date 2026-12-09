@@ -572,7 +572,7 @@ func TestHTTPItemsStreamExceedingMaxResponseBytes(t *testing.T) {
 func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 	t.Run("reuses_capacity_and_backing_array_for_same_or_smaller_pages", func(t *testing.T) {
 		sizes := []int{64 << 10, 64 << 10, 32 << 10, 64 << 10, 16 << 10}
-		var buf bytes.Buffer
+		var buf []byte
 		var firstCap int
 		var firstPtr *byte
 
@@ -590,15 +590,15 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 				if oerr != nil {
 					t.Fatalf("oracle io.ReadAll: %v", oerr)
 				}
-				firstCap = buf.Cap()
+				firstCap = cap(buf)
 				firstPtr = &raw[0]
 				if firstCap < sz || firstCap > cap(oracle0) {
 					t.Fatalf("page 0 cap = %d, want in [%d, %d] (io.ReadAll capacity)", firstCap, sz, cap(oracle0))
 				}
 				continue
 			}
-			if buf.Cap() != firstCap {
-				t.Fatalf("page %d cap = %d, want unchanged %d", i, buf.Cap(), firstCap)
+			if cap(buf) != firstCap {
+				t.Fatalf("page %d cap = %d, want unchanged %d", i, cap(buf), firstCap)
 			}
 			if &raw[0] != firstPtr {
 				t.Fatalf("page %d backing array changed: got %p, want %p", i, &raw[0], firstPtr)
@@ -607,13 +607,13 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 	})
 
 	t.Run("grows_only_on_larger_pages_then_reuses", func(t *testing.T) {
-		var buf bytes.Buffer
+		var buf []byte
 		p0 := bytes.Repeat([]byte{'a'}, 64<<10)
 		raw0, err := readResponseBody(bytes.NewReader(p0), &buf)
 		if err != nil || !bytes.Equal(raw0, p0) {
 			t.Fatalf("page 0 err=%v len=%d", err, len(raw0))
 		}
-		cap1 := buf.Cap()
+		cap1 := cap(buf)
 		ptr1 := &raw0[0]
 
 		for idx, sz := range []int{64 << 10, 32 << 10} {
@@ -622,8 +622,8 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 			if err != nil || !bytes.Equal(raw, payload) {
 				t.Fatalf("same/smaller page %d err=%v len=%d", idx+1, err, len(raw))
 			}
-			if buf.Cap() != cap1 {
-				t.Fatalf("same/smaller page %d cap = %d, want unchanged %d", idx+1, buf.Cap(), cap1)
+			if cap(buf) != cap1 {
+				t.Fatalf("same/smaller page %d cap = %d, want unchanged %d", idx+1, cap(buf), cap1)
 			}
 			if &raw[0] != ptr1 {
 				t.Fatalf("same/smaller page %d backing array changed: got %p, want %p", idx+1, &raw[0], ptr1)
@@ -637,7 +637,7 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 		if err != nil || !bytes.Equal(rawBig, pBig) {
 			t.Fatalf("large page err=%v len=%d", err, len(rawBig))
 		}
-		capBig := buf.Cap()
+		capBig := cap(buf)
 		ptrBig := &rawBig[0]
 		if capBig <= cap1 {
 			t.Fatalf("large page cap = %d, want > %d", capBig, cap1)
@@ -648,8 +648,8 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 		if err != nil || !bytes.Equal(rawAfter, pAfter) {
 			t.Fatalf("post-growth page err=%v len=%d", err, len(rawAfter))
 		}
-		if buf.Cap() != capBig {
-			t.Fatalf("post-growth page cap = %d, want unchanged %d", buf.Cap(), capBig)
+		if cap(buf) != capBig {
+			t.Fatalf("post-growth page cap = %d, want unchanged %d", cap(buf), capBig)
 		}
 		if &rawAfter[0] != ptrBig {
 			t.Fatalf("post-growth page backing array changed: got %p, want %p", &rawAfter[0], ptrBig)
@@ -657,7 +657,7 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 	})
 
 	t.Run("larger_power_of_two_page_matches_readall_capacity", func(t *testing.T) {
-		var buf bytes.Buffer
+		var buf []byte
 		pSmall := bytes.Repeat([]byte{'s'}, 16<<10)
 		rawSmall, err := readResponseBody(bytes.NewReader(pSmall), &buf)
 		if err != nil || !bytes.Equal(rawSmall, pSmall) {
@@ -669,30 +669,29 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 		if err != nil {
 			t.Fatalf("oracle io.ReadAll: %v", err)
 		}
-		if len(oracleRaw) != len(pPow2) || cap(oracleRaw) >= 2*len(pPow2) {
-			t.Fatalf("oracle io.ReadAll len=%d cap=%d, want len=%d cap<%d",
-				len(oracleRaw), cap(oracleRaw), len(pPow2), 2*len(pPow2))
+		if len(oracleRaw) != len(pPow2) {
+			t.Fatalf("oracle io.ReadAll len=%d, want %d", len(oracleRaw), len(pPow2))
 		}
 
 		rawPow2, err := readResponseBody(bytes.NewReader(pPow2), &buf)
 		if err != nil || !bytes.Equal(rawPow2, pPow2) {
 			t.Fatalf("power-of-two growth page err=%v len=%d", err, len(rawPow2))
 		}
-		if buf.Cap() > cap(oracleRaw) {
-			t.Fatalf("buf.Cap() = %d after %d-byte growth page, want <= %d (io.ReadAll capacity)",
-				buf.Cap(), len(pPow2), cap(oracleRaw))
+		if cap(buf) > cap(oracleRaw) {
+			t.Fatalf("cap(buf) = %d after %d-byte growth page, want <= %d (io.ReadAll capacity)",
+				cap(buf), len(pPow2), cap(oracleRaw))
 		}
 
 		// Subsequent exact-capacity page must reuse the backing array without reallocating.
 		ptrPow2 := &rawPow2[0]
-		capPow2 := buf.Cap()
+		capPow2 := cap(buf)
 		pExactCap := bytes.Repeat([]byte{'q'}, capPow2)
 		rawExact, err := readResponseBody(bytes.NewReader(pExactCap), &buf)
 		if err != nil || !bytes.Equal(rawExact, pExactCap) {
 			t.Fatalf("exact-cap repeat page err=%v len=%d", err, len(rawExact))
 		}
-		if buf.Cap() != capPow2 {
-			t.Fatalf("exact-cap repeat page cap = %d, want unchanged %d", buf.Cap(), capPow2)
+		if cap(buf) != capPow2 {
+			t.Fatalf("exact-cap repeat page cap = %d, want unchanged %d", cap(buf), capPow2)
 		}
 		if &rawExact[0] != ptrPow2 {
 			t.Fatalf("exact-cap repeat page backing array changed: got %p, want %p", &rawExact[0], ptrPow2)
@@ -708,11 +707,190 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 		if err != nil || !bytes.Equal(rawPlusOne, pPlusOne) {
 			t.Fatalf("plus-one growth page err=%v len=%d", err, len(rawPlusOne))
 		}
-		if buf.Cap() > cap(oraclePlusOne) {
-			t.Fatalf("buf.Cap() = %d after %d-byte growth page, want <= %d (io.ReadAll capacity)",
-				buf.Cap(), len(pPlusOne), cap(oraclePlusOne))
+		if cap(buf) > cap(oraclePlusOne) {
+			t.Fatalf("cap(buf) = %d after %d-byte growth page, want <= %d (io.ReadAll capacity)",
+				cap(buf), len(pPlusOne), cap(oraclePlusOne))
 		}
 	})
+
+	t.Run("nil_buf_matches_readall", func(t *testing.T) {
+		payload := bytes.Repeat([]byte{'n'}, 64<<10)
+		oracleRaw, err := io.ReadAll(bytes.NewReader(payload))
+		if err != nil {
+			t.Fatalf("oracle io.ReadAll: %v", err)
+		}
+		raw, err := readResponseBody(bytes.NewReader(payload), nil)
+		if err != nil || !bytes.Equal(raw, payload) {
+			t.Fatalf("nil buf readResponseBody err=%v len=%d", err, len(raw))
+		}
+		if cap(raw) != cap(oracleRaw) {
+			t.Fatalf("nil buf cap = %d, want %d (io.ReadAll capacity)", cap(raw), cap(oracleRaw))
+		}
+	})
+
+	t.Run("empty_body_matches_readall_and_preserves_buffer", func(t *testing.T) {
+		oracleEmpty, oerr := io.ReadAll(bytes.NewReader(nil))
+		if oerr != nil {
+			t.Fatalf("oracle io.ReadAll empty: %v", oerr)
+		}
+
+		// nil buffer with empty body
+		rawNil, err := readResponseBody(bytes.NewReader(nil), nil)
+		if err != nil || len(rawNil) != len(oracleEmpty) {
+			t.Fatalf("nil buf empty err=%v len=%d, want nil / %d", err, len(rawNil), len(oracleEmpty))
+		}
+
+		// fresh zero-cap buffer with empty body
+		var freshBuf []byte
+		rawFresh, err := readResponseBody(bytes.NewReader(nil), &freshBuf)
+		if err != nil || len(rawFresh) != len(oracleEmpty) || cap(freshBuf) > cap(oracleEmpty) {
+			t.Fatalf("fresh buf empty err=%v len=%d cap=%d, want nil / %d / <= %d",
+				err, len(rawFresh), cap(freshBuf), len(oracleEmpty), cap(oracleEmpty))
+		}
+
+		// pre-warmed buffer with empty body retains capacity and backing array for the next page
+		var buf []byte
+		pInit := bytes.Repeat([]byte{'e'}, 16<<10)
+		rawInit, err := readResponseBody(bytes.NewReader(pInit), &buf)
+		if err != nil || !bytes.Equal(rawInit, pInit) {
+			t.Fatalf("init page err=%v len=%d", err, len(rawInit))
+		}
+		capInit := cap(buf)
+		ptrInit := &rawInit[0]
+
+		rawEmpty, err := readResponseBody(bytes.NewReader(nil), &buf)
+		if err != nil || len(rawEmpty) != len(oracleEmpty) {
+			t.Fatalf("warm buf empty err=%v len=%d, want nil / %d", err, len(rawEmpty), len(oracleEmpty))
+		}
+		if cap(buf) != capInit {
+			t.Fatalf("warm buf empty cap = %d, want unchanged %d", cap(buf), capInit)
+		}
+
+		pNext := bytes.Repeat([]byte{'f'}, 8<<10)
+		rawNext, err := readResponseBody(bytes.NewReader(pNext), &buf)
+		if err != nil || !bytes.Equal(rawNext, pNext) {
+			t.Fatalf("post-empty page err=%v len=%d", err, len(rawNext))
+		}
+		if cap(buf) != capInit || &rawNext[0] != ptrInit {
+			t.Fatalf("post-empty page cap=%d ptr=%p, want cap=%d ptr=%p", cap(buf), &rawNext[0], capInit, ptrInit)
+		}
+	})
+
+	t.Run("probe_handles_empty_reads_and_single_byte_eof", func(t *testing.T) {
+		buf := make([]byte, 0, 8)
+		ptr0 := &buf[:1][0]
+
+		// Exact capacity with a (0, nil) read before (0, io.EOF) reuses the slice and matches io.ReadAll.
+		exactSteps := []readStep{
+			{data: []byte("abcdefgh"), err: nil},
+			{data: nil, err: nil},
+			{data: nil, err: io.EOF},
+		}
+		oracleExact, oerr := io.ReadAll(&scriptedReader{steps: exactSteps})
+		if oerr != nil {
+			t.Fatalf("oracle exact read: %v", oerr)
+		}
+		rawExact, err := readResponseBody(&scriptedReader{steps: exactSteps}, &buf)
+		if err != nil || !bytes.Equal(rawExact, oracleExact) {
+			t.Fatalf("exact scripted read err=%v got=%q want=%q", err, string(rawExact), string(oracleExact))
+		}
+		if cap(buf) != 8 || &rawExact[0] != ptr0 {
+			t.Fatalf("exact scripted read cap=%d ptr=%p, want cap=8 ptr=%p", cap(buf), &rawExact[0], ptr0)
+		}
+
+		// Capacity + 1 where the probe byte arrives together with io.EOF matches io.ReadAll.
+		plusOneSteps := []readStep{
+			{data: []byte("12345678"), err: nil},
+			{data: nil, err: nil},
+			{data: []byte("9"), err: io.EOF},
+		}
+		oraclePlusOne, oerr := io.ReadAll(&scriptedReader{steps: plusOneSteps})
+		if oerr != nil {
+			t.Fatalf("oracle plus-one EOF read: %v", oerr)
+		}
+		rawPlusOne, err := readResponseBody(&scriptedReader{steps: plusOneSteps}, &buf)
+		if err != nil || !bytes.Equal(rawPlusOne, oraclePlusOne) {
+			t.Fatalf("plus-one EOF scripted read err=%v got=%q want=%q", err, string(rawPlusOne), string(oraclePlusOne))
+		}
+	})
+
+	t.Run("mid_stream_disconnect_matches_readall_at_all_boundaries", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			steps       []readStep
+			expectClear bool
+		}{
+			{
+				name: "before_cap",
+				steps: []readStep{
+					{data: []byte("abcd"), err: nil},
+					{data: nil, err: io.ErrUnexpectedEOF},
+				},
+			},
+			{
+				name: "at_exact_cap_zero_byte_err",
+				steps: []readStep{
+					{data: []byte("abcdefgh"), err: nil},
+					{data: nil, err: io.ErrUnexpectedEOF},
+				},
+			},
+			{
+				name: "at_exact_cap_one_byte_with_err",
+				steps: []readStep{
+					{data: []byte("abcdefgh"), err: nil},
+					{data: []byte("9"), err: io.ErrUnexpectedEOF},
+				},
+			},
+			{
+				name: "after_cap_overflow",
+				steps: []readStep{
+					{data: []byte("abcdefgh"), err: nil},
+					{data: []byte("9"), err: nil},
+					{data: []byte("xyz"), err: io.ErrUnexpectedEOF},
+				},
+				expectClear: true,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, oracleErr := io.ReadAll(&scriptedReader{steps: tc.steps})
+				if oracleErr == nil {
+					t.Fatal("oracle expected disconnect error, got nil")
+				}
+				buf := make([]byte, 0, 8)
+				_, err := readResponseBody(&scriptedReader{steps: tc.steps}, &buf)
+				if err == nil {
+					t.Fatal("readResponseBody expected disconnect error, got nil")
+				}
+				if err.Error() != oracleErr.Error() || !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("error mismatch: got %q, want %q", err.Error(), oracleErr.Error())
+				}
+				if tc.expectClear && (buf != nil || cap(buf) != 0) {
+					t.Fatalf("overflow error left buf cap=%d (nil=%v), want nil / 0", cap(buf), buf == nil)
+				}
+			})
+		}
+	})
+}
+
+type readStep struct {
+	data []byte
+	err  error
+}
+
+type scriptedReader struct {
+	steps []readStep
+	idx   int
+}
+
+func (s *scriptedReader) Read(p []byte) (int, error) {
+	if s.idx >= len(s.steps) {
+		return 0, io.EOF
+	}
+	st := s.steps[s.idx]
+	s.idx++
+	n := copy(p, st.data)
+	return n, st.err
 }
 
 func TestHTTPItemsPageRawByteMetrics(t *testing.T) {
@@ -860,7 +1038,7 @@ func TestHTTPDoBufDeclaredContentLengthExceedingActualStream(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	h := &HTTP{Base: srv.URL, Token: "tok-placeholder", Client: srv.Client()}
-	var buf bytes.Buffer
+	var buf []byte
 	var out struct {
 		Items []hubItem `json:"items"`
 	}
@@ -878,8 +1056,8 @@ func TestHTTPDoBufDeclaredContentLengthExceedingActualStream(t *testing.T) {
 	if n != 0 || h.Read("items") != 0 {
 		t.Fatalf("failed read counted bytes: n=%d h.Read=%d, want 0 / 0", n, h.Read("items"))
 	}
-	if buf.Cap() != 0 {
-		t.Fatalf("buf.Cap() = %d after failed first page, want 0 (declared Content-Length %d)",
-			buf.Cap(), declaredLen)
+	if buf != nil || cap(buf) != 0 {
+		t.Fatalf("buf cap = %d (nil=%v) after failed first page, want nil / 0 (declared Content-Length %d)",
+			cap(buf), buf == nil, declaredLen)
 	}
 }
