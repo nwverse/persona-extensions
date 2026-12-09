@@ -1,5 +1,14 @@
 # enkeep-memory changelog
 
+## 0.7.32
+
+- **Collect class-member leaf provenance across hot and cold tiers and filter cold leaf summaries during cutoff slicing (`internal/ledger`, `hardeval_l1.go`).**
+  - Extract shared read-only hot-member and cold `MemberSummary.Ledger.Leaves` visitors (`visitClassMemberLeaves`, `visitHotClassMemberLeaves`, `visitColdClassMemberLeaves`, `isLiveClassLeafMember`, `quoteDedupKey`) in `internal/ledger/v07_provenance.go`, reused by `LeafEntriesV07`, `CollectLeafProvenanceV07`, `ViolationRouteV07`, `CollectRuleProvenance`, `HydrateFromEntry`, `HydrateRule`, and `needsRehydration`.
+  - When a `grain == "class"` backing entry carries no inline `Evidence`, aggregate genuine non-S6 direct user quotes from live non-abstract hot member entries and cold `MemberSummary.Ledger.Leaves` (skipping hot member IDs already present in `st.Entries`), deduplicating quotes across direct evidence, child members, and hot/cold tiers via the canonical `(day, ref, quote_hash)` key while keeping `grain == "abstract"` entries strictly 1-hop (no 2-hop drilldown), keeping `st == nil` fallback semantics unchanged, and failing closed with zero disk I/O when cold summaries are absent.
+  - Reuse the same class-member leaf visitor in `HydrateFromEntry`, `HydrateRule`, `hasDistinctCrossDomainEvents`, and `needsRehydration` (`internal/ledger/map.go`) so hydrated `nil`-state and live-state evaluations converge for class-backed rules.
+  - Filter `MemberSummary.Ledger.Leaves` strictly before `cutoff` in `sliceStateBeforeOpt` (`hardeval_l1.go`) without mutating source entries so time-sliced offline evaluations never observe post-cutoff cold leaf quotes.
+  - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.31
 
 - **Clarify inline comments, synthetic test fixtures, and descriptive UI/CLI wording.**
