@@ -827,6 +827,89 @@ func TestCircuitBreaker_TwoWithdrawalsIn14DaysRaisesThreshold(t *testing.T) {
 	}
 }
 
+// Tombstones without a resolvable ledger rule must not count toward any circuit-breaker sub-channel,
+// while continuing to block lineage resurrection; resolvable (including retired) rules still count
+// in their own (memory_class, origin) sub-channel and trip the breaker at threshold.
+func TestCircuitBreaker_IgnoresUnresolvedTombstonesPreservesLineageBlock(t *testing.T) {
+	s := NewState()
+	s.Rules["syn-rule-01"] = &LedgerRule{
+		ID:          "syn-rule-01",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginExtracted,
+		Text:        "Verify kiln vent clearance before firing stoneware",
+		Status:      StatusActive,
+		EvidenceIDs: []string{"syn-ev-rule-01"},
+	}
+	s.Rules["syn-rule-02"] = &LedgerRule{
+		ID:          "syn-rule-02",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginExtracted,
+		Text:        "Check orchard frost gauge before opening greenhouse vents",
+		Status:      StatusActive,
+		EvidenceIDs: []string{"syn-ev-rule-02"},
+	}
+	s.Rules["syn-rule-03"] = &LedgerRule{
+		ID:          "syn-rule-03",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginCorroboratedClue,
+		Text:        "Preserve dried pear slices in airtight stoneware crocks",
+		Status:      StatusActive,
+		EvidenceIDs: []string{"syn-ev-rule-03"},
+	}
+
+	// Unreferenced tombstones (empty LedgerRef and an unknown LedgerRef) plus 1 resolvable withdrawal.
+	s.RetireByLineage("", []string{"syn-ev-jar-01"}, "Count ceramic glaze jars by shelf row", "actor", "2026-04-10", "mark_wrong")
+	s.RetireByLineage("", []string{"syn-ev-jar-02"}, "Stack pear crates by harvest lot", "actor", "2026-04-11", "mark_wrong")
+	s.RetireByLineage("", []string{"syn-ev-jar-03"}, "Weigh sourdough starters before proofing", "actor", "2026-04-12", "mark_wrong")
+	s.RetireByLineage("syn-missing-99", []string{"syn-ev-jar-04"}, "Label apricot jam lids with batch stamp", "actor", "2026-04-12", "mark_wrong")
+	if !s.RetireRuleWithTombstone("syn-rule-01", "actor", "2026-04-13", "mark_wrong") {
+		t.Fatal("RetireRuleWithTombstone(syn-rule-01) returned false")
+	}
+
+	cb := s.CircuitBreakerFor(entry.ClassUniversalContract, OriginExtracted, "2026-04-15")
+	if cb.Withdrawals14d != 1 || cb.Tripped {
+		t.Fatalf("expected 1 withdrawal and untripped breaker after 1 resolvable rule withdrawal, got %+v", cb)
+	}
+	// Unreferenced tombstones must remain active for lineage resurrection blocking.
+	if !s.IsLineageTombstoned("", []string{"syn-ev-jar-01"}, "") {
+		t.Fatal("empty-ref tombstone lost evidence-ID lineage blocking")
+	}
+	if !s.IsLineageTombstoned("", nil, "Stack pear crates by harvest lot") {
+		t.Fatal("empty-ref tombstone lost text-fingerprint lineage blocking")
+	}
+	if !s.IsLineageTombstoned("syn-missing-99", []string{"syn-ev-jar-04"}, "") {
+		t.Fatal("unresolved-ref tombstone lost lineage blocking")
+	}
+
+	// A withdrawal in a different origin channel counts only in its own channel.
+	if !s.RetireRuleWithTombstone("syn-rule-03", "actor", "2026-04-14", "mark_wrong") {
+		t.Fatal("RetireRuleWithTombstone(syn-rule-03) returned false")
+	}
+	cbOther := s.CircuitBreakerFor(entry.ClassUniversalContract, OriginCorroboratedClue, "2026-04-15")
+	if cbOther.Withdrawals14d != 1 || cbOther.Tripped {
+		t.Fatalf("expected 1 withdrawal in corroborated_clue channel, got %+v", cbOther)
+	}
+	cbStillOne := s.CircuitBreakerFor(entry.ClassUniversalContract, OriginExtracted, "2026-04-15")
+	if cbStillOne.Withdrawals14d != 1 || cbStillOne.Tripped {
+		t.Fatalf("other-channel withdrawal polluted extracted channel: %+v", cbStillOne)
+	}
+
+	// A second withdrawal pointing to a resolvable rule in the same channel trips the breaker cleanly.
+	if !s.RetireRuleWithTombstone("syn-rule-02", "actor", "2026-04-14", "mark_wrong") {
+		t.Fatal("RetireRuleWithTombstone(syn-rule-02) returned false")
+	}
+	if s.Rules["syn-rule-01"].Status != StatusRetired || s.Rules["syn-rule-02"].Status != StatusRetired {
+		t.Fatalf("expected retired rules to remain in s.Rules for breaker resolution")
+	}
+	cbTripped := s.CircuitBreakerFor(entry.ClassUniversalContract, OriginExtracted, "2026-04-15")
+	if !cbTripped.Tripped || cbTripped.Withdrawals14d != 2 || cbTripped.ISOWeeksBoost != 1 || cbTripped.SceneTypesBoost != 1 {
+		t.Fatalf("expected tripped circuit breaker at 2 resolvable withdrawals, got %+v", cbTripped)
+	}
+}
+
 // P0-8: Shared lineage tombstones keyed by LedgerRef + sorted EvidenceIDs prevent resurrection
 // across Record, reworded AbsorbSeed re-imports, and ledger.Map until explicitly cleared.
 func TestSharedLineageTombstone_PreventsResurrection(t *testing.T) {
