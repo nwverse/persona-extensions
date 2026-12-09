@@ -273,7 +273,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				shadowCol.flush(opt.StateDir, now(), opt.Logf)
 			}
 		}
-		finalizeMapState(st, s, sig, asOf, pol, res)
+		finalizeMapState(st, s, sig, asOf, pol, res, opt.Logf)
 		return res, nil
 	}
 	if mode == ApplicabilityMergeShadow {
@@ -619,13 +619,33 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			shadowCol.flush(opt.StateDir, now(), opt.Logf)
 		}
 	}
-	finalizeMapState(st, s, sig, asOf, pol, res)
+	finalizeMapState(st, s, sig, asOf, pol, res, opt.Logf)
 	return res, nil
 }
 
-func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, res *MapResult) {
+func countLiveHardRules(s *State) int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, r := range s.Rules {
+		if r != nil && r.MergedInto == "" && r.Status == StatusHard {
+			n++
+		}
+	}
+	return n
+}
+
+func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, res *MapResult, logf func(string, ...any)) {
 	RecomputeRecentViolations(s, asOf)
-	res.ShadowManifest, _, _ = s.EvaluateAutoPromotionsBounded(st, asOf, pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	hardBefore := countLiveHardRules(s)
+	var promoted, deferred int
+	res.ShadowManifest, promoted, deferred = s.EvaluateAutoPromotionsBounded(st, asOf, pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if logf != nil && pol.IsActive() {
+		promotedHard := countLiveHardRules(s) - hardBefore
+		logf("ledger map: auto-promotion promoted=%d hard=%d deferred=%d cap_total=%d cap_hard=%d",
+			promoted, promotedHard, deferred, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	}
 	if conflictProps := s.ResolveConflicts(st, asOf); len(conflictProps) > 0 {
 		res.Proposals = append(res.Proposals, conflictProps...)
 	}

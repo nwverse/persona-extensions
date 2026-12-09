@@ -1383,6 +1383,11 @@ func makeShadowCandidate(s *State, r *LedgerRule, st *store.State, asOfDay, targ
 // Per-pass caps for batch auto-promotion re-evaluation passes (such as weekly mapping).
 // These caps govern batch re-evaluation only and do not apply to per-observation evidence
 // accounting, rule merges, offline migration, or explicit manifest application.
+// When more rules qualify than fit in one pass, candidates are selected in a fixed 5-key
+// deterministic order (with overflow deferred to later passes): (1) origin tier
+// (user-authored/edited/confirmed, then confirmed seed, then direct extracted/other,
+// then corroborated assistant-note clues), (2) restrict_or_verify polarity before other
+// polarities, (3) higher evidence count, (4) earliest first-seen day, and (5) rule ID ascending.
 const (
 	AutoPromoteMaxTotalPerPass = 5
 	AutoPromoteMaxHardPerPass  = 2
