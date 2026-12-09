@@ -18,7 +18,7 @@ top-level release is copied verbatim from the signed predecessor by the publishe
 here, or signed base continuity would fail.
 
 Usage:
-  python3 -I scripts/catalog_l10n.py check   validate the registry against every source extension
+  python3 -I scripts/catalog_l10n.py check   validate the registry against the source/catalog id union
 """
 import copy
 import pathlib
@@ -32,7 +32,7 @@ REGISTRY = ROOT / "catalog-l10n.json"
 # The task adds the two UI languages the issue asks for; zh-Hans is the canonical manifest text.
 LANGS = ("en", "ja")
 NAME_MOST = 40
-TEXT_MOST = 2000  # hub wire.StringMost
+TEXT_MOST = 2000  # Hub wire.StringMost
 
 
 class L10nError(ValueError):
@@ -146,7 +146,8 @@ def apply(body, registry):
     """Attach registry translations to each catalog entry's current release slot.
 
     Entries absent from the registry are left untouched so synthetic publisher tests and partial fixtures
-    keep working; production generation passes a registry whose coverage ``check_coverage`` verified.
+    keep working; production generation passes a registry whose coverage ``check_union`` (CLI) and
+    ``check_present`` (catalog phase) verified.
     Returns the ids that received translations.
     """
     applied = []
