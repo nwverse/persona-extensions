@@ -63,7 +63,7 @@ func TestHasScriptContamination(t *testing.T) {
 		text string
 		want bool
 	}{
-		// 0.4.3 real-world failure pattern: Cyrillic token bleed inside Chinese prose.
+		// Mixed-script pattern: Cyrillic token bleed inside Chinese prose.
 		{"zh_cyrillic_fused_word", "zh-Hans", "园丁在修剪月季枝条时不област跳过消毒步骤", true},
 		{"zh_cyrillic_word", "zh-Hans", "常用工具包括 Docker 与 область 监控脚本", true},
 		{"zh_cyrillic_homoglyph", "zh-Hans", "排查 аpi 限流错误时先看响应头", true}, // Cyrillic U+0430 'а'

@@ -24,8 +24,8 @@ import (
 // (default 16384, contract floor 8192).
 const HistoryDailyMaxTokens = 12000
 
-// HistoryLaneDefaultMaxTokens is the lane's own default answer ceiling (the validated
-// SSD/history-backfill parameter from the 2026-12-05 A/B decision).
+// HistoryLaneDefaultMaxTokens is the lane's own default answer ceiling for the
+// dedicated history-lane model.
 const HistoryLaneDefaultMaxTokens = 16384
 
 // ContractRequest is the rendered WP-1.3 daily contract handed to a

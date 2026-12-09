@@ -2,7 +2,7 @@ package curate
 
 // W3 History Lane configuration tests (0.7.5): the dedicated model/effort/max_tokens
 // fields, the widened private-limiter caps (8/60), the mode enum and the execution
-// gate. All values are synthetic; no deployment model id or personal data appears.
+// gate. All fixtures use synthetic placeholder values.
 
 import (
 	"fmt"
@@ -206,7 +206,7 @@ func TestHistoryLaneW3NormalizeClampsNewFields(t *testing.T) {
 
 func TestHistoryLaneW3ParseConfigNewBlock(t *testing.T) {
 	raw := []byte(`{"history_lane":{
-		"enabled":true,"mode":"active","model":"synth-provider/synth-ssd",
+		"enabled":true,"mode":"active","model":"synth-provider/synth-lane-model",
 		"effort":"medium","max_tokens":20000,"max_concurrency":4,"max_rpm":20}}`)
 	cfg, err := ParseConfig(raw)
 	if err != nil {
@@ -214,7 +214,7 @@ func TestHistoryLaneW3ParseConfigNewBlock(t *testing.T) {
 	}
 	h := cfg.HistoryLane
 	if !h.HistoryExecutionEnabled() || h.Mode != HistoryModeActive ||
-		h.Model != "synth-provider/synth-ssd" || h.Effort != HistoryEffortMedium ||
+		h.Model != "synth-provider/synth-lane-model" || h.Effort != HistoryEffortMedium ||
 		h.MaxTokens != 20000 || h.MaxConcurrency != 4 || h.MaxRPM != 20 {
 		t.Fatalf("W3 block not parsed/normalized: %+v", h)
 	}

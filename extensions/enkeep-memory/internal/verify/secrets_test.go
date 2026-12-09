@@ -42,7 +42,7 @@ func TestSecrets(t *testing.T) {
 		"api_key=${OPENAI_API_KEY}",
 		"password: <hub secret>",
 		"commit 3f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39 merged",
-		"session 067856ad-b6db-4705-b5db-19d314c66131",
+		"session 00000000-0000-4000-8000-000000000001",
 		"model-x via provider-x, max tokens: 6000",
 		"token: 120000",
 		"https://example.com/docs/setup",

@@ -28,13 +28,13 @@ func TestHubAdmitsSupervisorSpaceAndHealthTaskConversations(t *testing.T) {
 			{Seq: 1, At: at(11, 0), Role: "user", Text: "核对一下本月固定订阅周期"},
 			{Seq: 2, At: at(11, 1), Role: "assistant", Text: "已整理 4 项周期订阅。"},
 		},
-		"workout-20261110": {
-			{Seq: 1, At: at(12, 0), Role: "user", Text: "开始本次训练复盘任务，请按模板询问用户训练部位和体感"},
-			{Seq: 2, At: at(12, 1), Role: "assistant", Text: "今天练了什么？体感如何？"},
-			{Seq: 3, At: at(12, 2), Role: "user", Text: "今天跑了 5 公里，左膝有点紧，接下来两天改低强度恢复"},
+		"health-task-1": {
+			{Seq: 1, At: at(12, 0), Role: "user", Text: "开始本次训练复盘任务，请按模板询问占位训练记录"},
+			{Seq: 2, At: at(12, 1), Role: "assistant", Text: "占位训练记录如何？"},
+			{Seq: 3, At: at(12, 2), Role: "user", Text: "训练占位内容 A，后续改占位恢复方案"},
 		},
-		"workout-20261111": {
-			{Seq: 1, At: at(12, 10), Role: "user", Text: "开始本次训练复盘任务，请按模板询问用户训练部位和体感"},
+		"health-task-2": {
+			{Seq: 1, At: at(12, 10), Role: "user", Text: "开始本次训练复盘任务，请按模板询问占位训练记录"},
 			{Seq: 2, At: at(12, 11), Role: "assistant", Text: "等待用户回复。"},
 		},
 	}
@@ -47,8 +47,8 @@ func TestHubAdmitsSupervisorSpaceAndHealthTaskConversations(t *testing.T) {
 					{"id": "c-sup-human", "title": "占位岗位甲对话", "origin": "spawned", "updated": at(10, 2)},
 					{"id": "c-sup-relay", "title": "后台自动中继", "origin": "spawned", "updated": at(10, 8)},
 					{"id": "c-space-ext", "title": "空间讨论", "origin": "extension", "space": "finance", "updated": at(11, 2)},
-					{"id": "workout-20261110", "title": "SPACE:health 训练复盘", "origin": "task", "space": "health", "updated": at(12, 5)},
-					{"id": "workout-20261111", "title": "SPACE:health 无回复任务", "origin": "task", "space": "health", "updated": at(12, 12)},
+					{"id": "health-task-1", "title": "SPACE:health 训练占位复盘", "origin": "task", "space": "health", "updated": at(12, 5)},
+					{"id": "health-task-2", "title": "SPACE:health 无回复任务", "origin": "task", "space": "health", "updated": at(12, 12)},
 					{"id": "c-task-plain", "title": "常规巡检任务", "origin": "task", "updated": at(13, 0)},
 				},
 				"total": 7,
@@ -73,7 +73,7 @@ func TestHubAdmitsSupervisorSpaceAndHealthTaskConversations(t *testing.T) {
 		gotIDs = append(gotIDs, e.ID)
 	}
 	slices.Sort(gotIDs)
-	wantIDs := []string{"persona-c-main", "persona-c-space-ext", "persona-c-sup-human", "persona-workout-20261110"}
+	wantIDs := []string{"persona-c-main", "persona-c-space-ext", "persona-c-sup-human", "persona-health-task-1"}
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("admitted conversations = %v, want %v", gotIDs, wantIDs)
 	}
@@ -84,17 +84,17 @@ func TestHubAdmitsSupervisorSpaceAndHealthTaskConversations(t *testing.T) {
 	if sp := src.SpaceOf("persona-c-space-ext"); sp != "finance" {
 		t.Errorf("extension space = %q, want finance", sp)
 	}
-	if sp := src.SpaceOf("persona-workout-20261110"); sp != "health" {
-		t.Errorf("workout space = %q, want health", sp)
+	if sp := src.SpaceOf("persona-health-task-1"); sp != "health" {
+		t.Errorf("health task space = %q, want health", sp)
 	}
 
-	// Verify automated task launch prompt was stripped from workout-20261110 while keeping human input.
-	dayRes, err := src.Day(ctx, "persona-workout-20261110", "2026-11-10")
+	// Verify automated task launch prompt was stripped from health-task-1 while keeping human input.
+	dayRes, err := src.Day(ctx, "persona-health-task-1", "2026-11-10")
 	if err != nil {
-		t.Fatalf("Day(workout-20261110): %v", err)
+		t.Fatalf("Day(health-task-1): %v", err)
 	}
 	if len(dayRes.Messages) != 2 {
-		t.Fatalf("workout messages = %+v, want 2 (assistant question + human reply)", dayRes.Messages)
+		t.Fatalf("health task messages = %+v, want 2 (assistant question + human reply)", dayRes.Messages)
 	}
 }
 
@@ -127,7 +127,7 @@ func TestTranscriptsSpawnedExtensionAndSpaceTask(t *testing.T) {
 
 	const (
 		sidRelay  = "aaaa1111-0000-0000-0000-000000000001"
-		sidHealth = "workout-20261110"
+		sidHealth = "health-task-1"
 		sidExt    = "bbbb2222-0000-0000-0000-000000000002"
 	)
 	// Automated-only spawned transcript (no real human user input).
@@ -138,8 +138,8 @@ func TestTranscriptsSpawnedExtensionAndSpaceTask(t *testing.T) {
 	// Health space task transcript with real human reply.
 	writeRecs(sidHealth,
 		mkRec(sidHealth, "user", "2026-11-10T09:00:00Z", "开始本次训练复盘任务，请按模板询问"),
-		mkRec(sidHealth, "assistant", "2026-11-10T09:01:00Z", "今天训练状态如何？"),
-		mkRec(sidHealth, "user", "2026-11-10T09:02:00Z", "深蹲五组完成，睡眠质量比前两天好"),
+		mkRec(sidHealth, "assistant", "2026-11-10T09:01:00Z", "占位训练状态如何？"),
+		mkRec(sidHealth, "user", "2026-11-10T09:02:00Z", "训练占位内容 B 完成，状态按占位记录"),
 	)
 	// Extension space transcript.
 	writeRecs(sidExt,
@@ -169,11 +169,11 @@ func TestTranscriptsSpawnedExtensionAndSpaceTask(t *testing.T) {
 		gotIDs = append(gotIDs, e.ID)
 	}
 	slices.Sort(gotIDs)
-	wantIDs := []string{"persona-bbbb2222", "persona-workout-"}
+	wantIDs := []string{"persona-bbbb2222", "persona-health-t"}
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("transcripts admitted = %v, want %v", gotIDs, wantIDs)
 	}
-	if sp := src.SpaceOf("persona-workout-"); sp != "health" {
+	if sp := src.SpaceOf("persona-health-t"); sp != "health" {
 		t.Errorf("health task space = %q, want health", sp)
 	}
 	if sp := src.SpaceOf("persona-bbbb2222"); sp != "finance" {
@@ -187,7 +187,7 @@ func TestInferSpace(t *testing.T) {
 	}{
 		{"c-1", "SPACE:health 训练复盘", "health"},
 		{"c-2", "[space:finance] 月度对账", "finance"},
-		{"workout-20261130", "晨跑复盘", "health"},
+		{"workout-synth-1", "训练占位复盘", "health"},
 		{"c-3", "普通工作讨论", ""},
 	} {
 		if got := InferSpace(tc.id, tc.title); got != tc.want {

@@ -16,12 +16,12 @@ func w2AtlasFullInput() AtlasInput {
 		Entities: []AtlasEntityDir{
 			{Name: "Synthville Library", Aliases: []string{"Library"}, Kind: "org"},
 			{Name: "Psi Fauxley", Aliases: []string{"Psi"}, Kind: "person"},
-			{Name: "Platform Atlas Team", Kind: "org"},
+			{Name: "Synth Team A", Kind: "org"},
 			{Name: "Quiet Cafe", Aliases: []string{"Cafe"}, Kind: "entity"},
 		},
 		Projects: []AtlasProjectRow{
-			{Name: "Atlas Map", Active: 3, Archived: 1},
-			{Name: "Northwind Migration", Active: 1, Archived: 4},
+			{Name: "Synth Project A", Active: 3, Archived: 1},
+			{Name: "Synth Migration", Active: 1, Archived: 4},
 			{Name: "Reading Club", Active: 0, Archived: 2},
 		},
 		RuleClusters: []AtlasRuleCluster{
@@ -38,7 +38,7 @@ func w2AtlasFullInput() AtlasInput {
 			{Name: "general-f", Count: 1},
 			{Name: "general-g", Count: 1},
 		},
-		SlotValues: []string{"Theta Fixturely", "1901", "Northwind Labs", "synth-level-e"},
+		SlotValues: []string{"Theta Fixturely", "1901", "Synth Employer A", "synth-level-e"},
 	}
 }
 
@@ -115,11 +115,11 @@ func TestAtlasI7InterceptsInjectedSlotValues(t *testing.T) {
 	in := w2AtlasFullInput()
 	// Deliberately inject core slot values into every dynamic section to prove
 	// the build-time cleaning and the independent zero-hit invariant.
-	in.SlotValues = []string{"Zephyr-7", "Northwind", "Acme", "1901"}
+	in.SlotValues = []string{"Zephyr-7", "SynthOrg", "Acme", "1901"}
 	in.Entities = append(in.Entities, AtlasEntityDir{Name: "Zephyr-7", Aliases: []string{"Zephyr"}, Kind: "org"})
 	in.Timeline = append(in.Timeline, AtlasTimelineRow{Year: "2026", RawCount: 5, RecordCount: 2, Handles: []string{"evt-Zephyr-7-01"}})
-	in.Projects = append(in.Projects, AtlasProjectRow{Name: "Northwind", Active: 1})
-	in.RuleClusters = append(in.RuleClusters, AtlasRuleCluster{Name: "Northwind cluster", Count: 5})
+	in.Projects = append(in.Projects, AtlasProjectRow{Name: "SynthOrg", Active: 1})
+	in.RuleClusters = append(in.RuleClusters, AtlasRuleCluster{Name: "SynthOrg cluster", Count: 5})
 	in.Entities = append(in.Entities, AtlasEntityDir{Name: "ACME Corp", Kind: "org"})
 
 	m := BuildAtlasMap(in)
@@ -132,7 +132,7 @@ func TestAtlasI7InterceptsInjectedSlotValues(t *testing.T) {
 		t.Fatalf("I-7 leak scan found %d hits: %+v", len(hits), hits)
 	}
 	joined := strings.Join(texts, "\n")
-	for _, banned := range []string{"Zephyr-7", "Northwind", "Acme", "ACME", "1901"} {
+	for _, banned := range []string{"Zephyr-7", "SynthOrg", "Acme", "ACME", "1901"} {
 		if strings.Contains(joined, banned) {
 			t.Errorf("atlas output still contains slot value %q", banned)
 		}

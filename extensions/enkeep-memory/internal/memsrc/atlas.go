@@ -142,7 +142,7 @@ func hasASCIILetter(s string) bool {
 }
 
 // sortedSlotValues dedupes the defense set and orders values longest-first so
-// overlapping values (e.g. "North" and "Northwind") are redacted as the longer
+// overlapping values (e.g. "Synth" and "SynthOrg") are redacted as the longer
 // token first.
 func sortedSlotValues(values []string) []string {
 	seen := map[string]bool{}

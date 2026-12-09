@@ -1028,7 +1028,7 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 			"", "",
 			[]entry.Evidence{{
 				Source: entry.SrcAgent,
-				Ref:    "agents/mac-orchard/terrace-9",
+				Ref:    "agents/host-demo/terrace-9",
 				Day:    "2026-08-10",
 			}},
 		)

@@ -18,8 +18,8 @@ import (
 
 // Synthetic fixtures only.
 
-// Phase 1 demotes stable LOW_CONFIDENCE one-sighting persona misreads (never the user's own) and takes known legal_id
-// false positives (a Visa card payment, "被告状") off non-work entries, keeping real visas and user labels; idempotent.
+// Phase 1 demotes stable LOW_CONFIDENCE one-sighting persona misreads (never the user's own) and clears synthetic
+// legal_id false positives (a Visa card payment, "被告状") on non-work entries, keeping travel visas and user labels; idempotent.
 func TestMigrateV04Phase1LowConfidenceAndLegalIDFalsePositives(t *testing.T) {
 	today := "2026-11-27"
 	model := func(names ...string) []entry.Category {
@@ -42,7 +42,7 @@ func TestMigrateV04Phase1LowConfidenceAndLegalIDFalsePositives(t *testing.T) {
 			Origin: entry.Behavior, Evidence: ev, Text: "user-x 的备用账号用合成应用商店付款，绑的是国内 visa 卡。",
 			Categories: model(entry.CatLegalID)},
 		"u-visa": {ID: "u-visa", Facet: entry.Persona, Status: entry.Stable, Count: 1, Origin: entry.Behavior, Evidence: ev,
-			Text: "样例人物的签证仍在有效期内，出行安排要等 H1B 结果。", Categories: model(entry.CatLegalID)},
+			Text: "样例人物的旅游签证仍在有效期内，出行安排要等签证续签结果。", Categories: model(entry.CatLegalID)},
 		"u-user": {ID: "u-user", Facet: entry.Persona, Status: entry.Stable, Count: 2, Origin: entry.Behavior, Evidence: ev,
 			Text:       "用户被同事告状后整理了一份说明",
 			Categories: []entry.Category{{Name: entry.CatLegalID, By: entry.ByUser}}},

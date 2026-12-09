@@ -2,7 +2,7 @@ package main
 
 // End-to-end tests for the WP-2 Wave-2 consumption package:
 //   - the exit-gate CLI compiles the real state -> W2 surface and passes on
-//     synthetic sanitized fixtures, and returns the sentinel failure error
+//     synthetic fixtures, and returns the sentinel failure error
 //     (non-zero exit in main) when a hard check fails;
 //   - selfcard_atlas=false keeps the memory.entries surface free of W2 rows
 //     (zero behavior change);
@@ -448,15 +448,15 @@ func TestBuildW2AtlasProjectTaskCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{
-		{ID: "p-atlas", Name: "Atlas Map"},
+		{ID: "p-atlas", Name: "Synth Project A"},
 		{ID: "p-other", Name: "Other Project"},
 	}}
 	st.S.Graph = &store.Graph{Nodes: map[string]*store.Node{
-		"t-atlas-done":   {ID: "t-atlas-done", Type: "task", Name: "atlas done", Status: "active", Attrs: map[string]string{"project": "Atlas Map", "status": "done"}},
-		"t-atlas-open":   {ID: "t-atlas-open", Type: "task", Name: "atlas open", Status: "active", Attrs: map[string]string{"project": "Atlas Map", "status": "open"}},
+		"t-atlas-done":   {ID: "t-atlas-done", Type: "task", Name: "atlas done", Status: "active", Attrs: map[string]string{"project": "Synth Project A", "status": "done"}},
+		"t-atlas-open":   {ID: "t-atlas-open", Type: "task", Name: "atlas open", Status: "active", Attrs: map[string]string{"project": "Synth Project A", "status": "open"}},
 		"t-unattributed": {ID: "t-unattributed", Type: "task", Name: "no project attr", Status: "active", Attrs: map[string]string{}},
 		"t-other-open":   {ID: "t-other-open", Type: "task", Name: "other open", Status: "active", Attrs: map[string]string{"project": "Other Project", "status": "open"}},
-		"t-merged":       {ID: "t-merged", Type: "task", Name: "merged", Status: "active", MergedInto: "n-1", Attrs: map[string]string{"project": "Atlas Map", "status": "open"}},
+		"t-merged":       {ID: "t-merged", Type: "task", Name: "merged", Status: "active", MergedInto: "n-1", Attrs: map[string]string{"project": "Synth Project A", "status": "open"}},
 	}}
 
 	in := buildW2AtlasInput(st.S, nil, nil, "en")
@@ -464,12 +464,12 @@ func TestBuildW2AtlasProjectTaskCounts(t *testing.T) {
 	for _, p := range in.Projects {
 		counts[p.Name] = p
 	}
-	atlas, ok := counts["Atlas Map"]
+	atlas, ok := counts["Synth Project A"]
 	if !ok {
-		t.Fatalf("Atlas Map project row missing: %+v", in.Projects)
+		t.Fatalf("Synth Project A project row missing: %+v", in.Projects)
 	}
 	if atlas.Active != 1 || atlas.Archived != 1 {
-		t.Fatalf("Atlas Map counts = active %d archived %d, want 1/1 (unattributed/other/merged excluded)", atlas.Active, atlas.Archived)
+		t.Fatalf("Synth Project A counts = active %d archived %d, want 1/1 (unattributed/other/merged excluded)", atlas.Active, atlas.Archived)
 	}
 	other, ok := counts["Other Project"]
 	if !ok {

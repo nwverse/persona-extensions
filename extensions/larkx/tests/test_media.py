@@ -319,7 +319,7 @@ class ConnectorMediaTest(Files):
     def test_a_topic_reply_carries_the_picture_into_the_topic(self):
         self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
         self.c.on_message(message("m1", "g1", 1, kind="group", text="截图发一下"))
-        self.c.on_message(message("m2", "g1", 2, kind="group", text="在这", root="m1"))
+        self.c.on_message(message("m2", "g1", -3, kind="group", text="在这", root="m1", in_topic=True))
         args = {"chat": "g1", "text": "给", "image": self.image, "reply_to": "m2"}
         card = self.describe(args)
         self.assertEqual(card["action"]["visible"], "群『项目群』里的所有人")

@@ -2,9 +2,9 @@ package memsrc
 
 // WP-1.5 core15 standing-profile tests (final master plan §5.3 / §6 WP-1.5).
 //
-// Every fixture here is synthetic and sanitized: placeholder ids (wp15-*), generic tool/project
-// tokens (tool-synth-*, project-synth-*), and invented Chinese rule text. No real rule text, name,
-// account, host or path is used. The tests pin the locked contract:
+// Every fixture here is synthetic: placeholder ids (wp15-*), generic tool/project
+// tokens (tool-synth-*, project-synth-*), and invented Chinese rule text.
+// The tests pin the locked contract:
 //   - legacy profile stays the unchanged allocator and omits standing_bytes on the wire;
 //   - core15 applies the five-level priority cascade deterministically;
 //   - hard caps: <= 15 rules, <= 1600 B rule segment, <= 8192 B total, standing_bytes=8192;
@@ -204,7 +204,7 @@ func TestWP15SelectCore15MixedPoolCaps(t *testing.T) {
 	pin.Pinned, pin.UserOwned = true, true
 	guard := wp15RuleCandidate("wp15-special-guard", GuardrailTag+"合成底线：涉及高枝或旧木梯子时遵守红线并系安全绳。")
 	guard.Bucket, guard.GuardrailExempt = BucketGuardrail, true
-	hard := wp15RuleCandidate("wp15-special-hard", HardTag+"合成用户确认硬规则：交付前必须完成脱敏自扫。")
+	hard := wp15RuleCandidate("wp15-special-hard", HardTag+"合成用户确认硬规则：交付前把果篮称重贴签。")
 	hard.Hard, hard.SeedConfirmed = true, true
 	cands = append(cands, pin, guard, hard)
 

@@ -11,7 +11,7 @@ import (
 
 // All fixtures are synthetic, neutral English examples with zero personal data.
 //
-// Production shapes the PR-7 slice let through (v0.6.2 PR-9): an old L0 entry backing a rule written after the
+// Shapes an earlier slice let through: an old L0 entry backing a rule written after the
 // cutoff (4A), undated scene types and promotion basis from after the cutoff (4B), an evidence_auto promotion
 // confirmed after the cutoff (4C), and an old bare L0 ID carrying a post-cutoff violation (4D).
 
@@ -40,13 +40,13 @@ func TestPR9SliceDropsRuleFirstSeenAfterCutoff(t *testing.T) {
 	}}
 	ls := ledger.NewState()
 	ls.Rules["lr-late"] = &ledger.LedgerRule{
-		ID: "lr-late", Kind: ledger.KindRule, Scope: "global", Text: "Rule worded after the incident day",
+		ID: "lr-late", Kind: ledger.KindRule, Scope: "global", Text: "Rule worded after the cutoff day",
 		Status: ledger.StatusActive, Origin: ledger.OriginExtracted, ConfirmedBy: "evidence_auto", ConfirmedAt: "2026-11-25",
 		EvidenceIDs: []string{"i-old"}, EvidenceCount: 1, DistinctDays: []string{"2026-11-20"},
 		FirstSeen: "2026-11-20", LastEvidenceAt: "2026-11-20",
 	}
 	ls.Rules["lr-early"] = &ledger.LedgerRule{
-		ID: "lr-early", Kind: ledger.KindRule, Scope: "global", Text: "Rule worded before the incident day",
+		ID: "lr-early", Kind: ledger.KindRule, Scope: "global", Text: "Rule worded before the cutoff day",
 		Status: ledger.StatusProposed, Origin: ledger.OriginExtracted,
 		EvidenceIDs: []string{"i-old"}, EvidenceCount: 1, DistinctDays: []string{"2026-09-01"},
 		FirstSeen: "2026-09-01", LastEvidenceAt: "2026-09-01",
@@ -125,13 +125,13 @@ func TestPR9SliceRevertsPromotionConfirmedAfterCutoff(t *testing.T) {
 	}}
 	ls := ledger.NewState()
 	ls.Rules["lr-c"] = &ledger.LedgerRule{
-		ID: "lr-c", Kind: ledger.KindRule, Scope: "global", Text: "Promoted after the incident day",
+		ID: "lr-c", Kind: ledger.KindRule, Scope: "global", Text: "Promoted after the cutoff day",
 		Status: ledger.StatusActive, Origin: ledger.OriginExtracted, ConfirmedBy: "evidence_auto", ConfirmedAt: "2026-12-01",
 		EvidenceIDs: []string{"i-c"}, EvidenceCount: 1, DistinctDays: []string{"2026-10-01"},
 		FirstSeen: "2026-10-01", LastEvidenceAt: "2026-10-01",
 	}
 	ls.Rules["lr-c-early"] = &ledger.LedgerRule{
-		ID: "lr-c-early", Kind: ledger.KindRule, Scope: "global", Text: "Promoted before the incident day",
+		ID: "lr-c-early", Kind: ledger.KindRule, Scope: "global", Text: "Promoted before the cutoff day",
 		Status: ledger.StatusActive, Origin: ledger.OriginExtracted, ConfirmedBy: "evidence_auto", ConfirmedAt: "2026-10-20",
 		EvidenceIDs: []string{"i-c"}, EvidenceCount: 1, DistinctDays: []string{"2026-10-01"},
 		FirstSeen: "2026-10-01", LastEvidenceAt: "2026-10-01",

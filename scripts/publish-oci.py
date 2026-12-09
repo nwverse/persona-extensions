@@ -584,6 +584,9 @@ def catalog_phase(args, registry_factory=oci.Registry):
     # Source-owned en/ja marketplace copy must cover every generated entry before any network work.
     l10n_registry = catalog_l10n.load_registry()
     catalog_l10n.check_present(l10n_registry, ids)
+    tagged = ({e["manifest"]["id"] for e in current["extensions"] if e.get("tags")} if plan["mode"] == "bootstrap"
+              else {eid for eid in ids if manifests.tags(eid)})
+    catalog_l10n.check_tag_coverage(l10n_registry, tagged, ids - tagged)
     metadata = downloads.snapshot(ids)
     payload = generate_payload(plan, args.catalog, args.head_sha, registry_factory, metadata=metadata,
                                l10n_registry=l10n_registry)

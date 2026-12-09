@@ -282,7 +282,7 @@ func TestSettleThreeClocks(t *testing.T) {
 		Count:    1,
 		Last:     active400[5],
 		Leverage: &entry.Leverage{Reach: entry.ReachOneOff},
-		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/m1/s1", Day: active400[5], SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Who: entry.WhoSelf, Role: "user", Quote: "负责推荐与效率工具方向"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/m1/s1", Day: active400[5], SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Who: entry.WhoSelf, Role: "user", Quote: "负责合成职责甲方向"}},
 	}
 	if entry.IsUnreliableOneOff(decl) {
 		t.Error("ClockDeclaration direct self-statement must NOT be filtered by IsUnreliableOneOff")

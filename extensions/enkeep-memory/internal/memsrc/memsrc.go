@@ -930,11 +930,10 @@ type Counts struct {
 }
 
 // HubPoolMost bounds the entries the hub's read is answered (HubPageWith). The hub follows at most 250 pages of 200
-// entries (50,000) and throws the whole read away past that (nwverse/persona server/internal/assistant
+// entries and throws the whole read away past that (nwverse/persona server/internal/assistant
 // memory_extension_wire.go memoryExtensionMaxPages, extmgr/memory_sources.go): no entry at all then reaches a standing
-// channel or a recall. 25,000 is 125 pages, half of that bound, and about 1.5 times the active entries of the largest
-// production state when it was set (16,408 curated, 0.4.3); past it the lowest in the page order (standing first,
-// then rank, then newest) are left out, so the read always completes.
+// channel or a recall. 25,000 is 125 pages, half of that bound, leaving ample headroom for large active pools; past it
+// the lowest in the page order (standing first, then rank, then newest) are left out, so the read always completes.
 const HubPoolMost = 25000
 
 // hubPoolMost is the bound hubPool applies: HubPoolMost, smaller in tests.

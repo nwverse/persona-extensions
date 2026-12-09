@@ -326,8 +326,8 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 		{
 			LedgerItems: []entry.ResidentLedgerItem{
 				{
-					ID: "lr-ops-1", Kind: entry.LedgerKindRule, Scope: "runtime:build-host-01",
-					Text: "在 build-host-01 换打印纸前先检查纸盒", Status: entry.LedgerStatusActive,
+					ID: "lr-ops-1", Kind: entry.LedgerKindRule, Scope: "runtime:host-demo",
+					Text: "在 host-demo 换打印纸前先检查纸盒", Status: entry.LedgerStatusActive,
 				},
 				{
 					ID: "lr-sens-fin", Kind: entry.LedgerKindRule, Scope: "global",

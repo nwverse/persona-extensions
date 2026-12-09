@@ -36,7 +36,7 @@ import (
 //     dropped;
 //   - every category is collected and tagged (health, finance, relationships, emotion, legal_id: the model's label,
 //     money words, identity and legal words, the source space's default); the exits decide by category and scene
-//     (0.2.0-beta.40, user 11-22: "敏感空间也可以收集……信息使用的时候确实要按照场景去做分级");
+//     (design decision: sensitive spaces may be collected; use is graded by scene);
 //   - no credential is ever kept: an observation that carries one in its own words is dropped, a quote that carries
 //     one is kept with the credential cut out.
 

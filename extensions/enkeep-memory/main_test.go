@@ -228,8 +228,8 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.7.21" {
-		t.Errorf("manifest version = %q, want 0.7.21", m.Version)
+	if m.Version != "0.7.25" {
+		t.Errorf("manifest version = %q, want 0.7.25", m.Version)
 	}
 	for _, wantScope := range []string{"assistant.entries.read", "assistant.entries.write"} {
 		if !slices.Contains(m.Permissions.Hub, wantScope) {
@@ -331,7 +331,7 @@ func TestMigrateCommand(t *testing.T) {
 }
 
 func TestMemguardConfigForArgs(t *testing.T) {
-	// Isolate from ambient CI runner env vars (e.g. GOMEMLIMIT=2048MiB on backfill slots).
+	// Isolate from ambient CI runner env vars (e.g. a GOMEMLIMIT set by the runner).
 	t.Setenv("GOMEMLIMIT", "")
 	t.Setenv("GOGC", "")
 	t.Setenv(memguard.EnvGOGC, "")

@@ -194,7 +194,7 @@ func syntheticPortraitState() *store.State {
 			},
 			"sens-rel": {
 				ID: "sens-rel", Facet: entry.Persona, Grain: entry.Class,
-				Text:   "周末陪家人与配偶去果园摘梨",
+				Text:   "周末与占位亲友去果园摘梨",
 				Status: entry.Stable, Count: 2, Last: "2026-11-25",
 				Origin:     entry.Behavior,
 				Categories: []entry.Category{{Name: entry.CatRelationships, By: entry.ByModel}},
@@ -209,7 +209,7 @@ func syntheticPortraitState() *store.State {
 			},
 			"sens-fin": {
 				ID: "sens-fin", Facet: entry.Persona, Grain: entry.Class,
-				Text:   "每月定投指数基金并保留一年家庭应急储蓄",
+				Text:   "每月按占位计划存一笔",
 				Status: entry.Stable, Count: 2, Last: "2026-11-24",
 				Origin:     entry.Behavior,
 				Categories: []entry.Category{{Name: entry.CatFinance, By: entry.ByModel}},
@@ -306,7 +306,7 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 		t.Fatal("BioOverview should be non-empty")
 	}
 	for _, forbidden := range []string{
-		"情绪耗竭", "陪家人", "占位健康事项", "指数基金",
+		"情绪耗竭", "占位亲友", "占位健康事项", "占位计划",
 		"图书目录", "定时任务", "擅自修改花圃", "CI 门禁",
 		"低置信误抽", "占位岗位乙总负责人",
 		"清晨先打顶再浇水", "暂缓封罐装箱",
@@ -402,7 +402,7 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		}
 		// Verify NONE of the sensitive 4 dimensions ever entered ANY model prompt!
 		for i, req := range fm.reqs {
-			for _, secret := range []string{"情绪耗竭", "陪家人", "占位健康事项", "指数基金", "清晨先打顶", "图书目录", "擅自修改花圃"} {
+			for _, secret := range []string{"情绪耗竭", "占位亲友", "占位健康事项", "占位计划", "清晨先打顶", "图书目录", "擅自修改花圃"} {
 				if strings.Contains(req.User, secret) {
 					t.Errorf("request[%d] leaked %q into BioOverview synth prompt: %s", i, secret, req.User)
 				}

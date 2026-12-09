@@ -474,12 +474,12 @@ func TestConvsrcSpacePropagationThroughCurator(t *testing.T) {
 	at := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	reader := stubConvReader{
 		convs: []convsrc.Conversation{
-			{ID: "workout-20261128", Title: "SPACE:health 训练复盘", Updated: at, Origin: "task", Space: "health"},
+			{ID: "workout-synth-2", Title: "SPACE:health 训练占位复盘", Updated: at, Origin: "task", Space: "health"},
 			{ID: "ext-fin-1", Title: "预算追踪", Updated: at, Origin: "extension", Space: "finance"},
 		},
 		turns: map[string][]convsrc.Turn{
-			"workout-20261128": {{At: at, User: true, Text: "今天完成占位训练项目，占位指标稳定"}},
-			"ext-fin-1":        {{At: at, User: true, Text: "下月检查一下周期订阅账单"}},
+			"workout-synth-2": {{At: at, User: true, Text: "今天完成占位训练项目，占位指标稳定"}},
+			"ext-fin-1":       {{At: at, User: true, Text: "下月检查一下周期订阅账单"}},
 		},
 	}
 	withConv := convsrc.With(&syntheticKB{}, reader, time.UTC)
@@ -499,7 +499,7 @@ func TestConvsrcSpacePropagationThroughCurator(t *testing.T) {
 		byRef[u.Ref] = u
 	}
 
-	hu, ok := byRef["chats/persona-workout-20261128"]
+	hu, ok := byRef["chats/persona-workout-synth-2"]
 	if !ok || hu.Meta.Space != "health" {
 		t.Fatalf("health unit space = %q (ok=%v), want health", hu.Meta.Space, ok)
 	}

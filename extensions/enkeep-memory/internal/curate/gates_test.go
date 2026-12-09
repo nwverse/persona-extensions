@@ -176,19 +176,19 @@ func TestFinanceItemsDropped(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	owner := []string{"Psi"}
 	lines := []string{
-		"10:00 我: 工资到账了，这个月比上个月多",     // 3
-		"10:01 我: 信用卡这期我改成自动还款，以后都这样", // 4
+		"10:00 我: 占位储蓄账户本月按占位规则转账留档",  // 3
+		"10:01 我: 占位个人账单这期改为占位自动扣款规则", // 4
 		"10:02 我: 发布前我都会先跑一遍冒烟测试",     // 5
 	}
-	fSalary := item("用户本月工资比上月增加", 3, "工资到账了")
-	fSalary.About, fSalary.Kind, fSalary.Moment, fSalary.Impact, fSalary.ImpactObject, fSalary.Domain = "个人工资", "status", "kb_lookup", "查财务记录时知道本月薪资变化", "工资记录", entry.Life
-	fCard := item("用户把信用卡设为自动还款", 4, "改成自动还款")
-	fCard.About, fCard.Kind, fCard.Moment, fCard.Impact, fCard.ImpactObject, fCard.Domain = "信用卡", "decision", "kb_lookup", "查账单时知道该信用卡已开通自动还款", "信用卡账单", entry.Life
+	fSalary := item("用户按占位规则做储蓄转账留档", 3, "占位规则转账留档")
+	fSalary.About, fSalary.Kind, fSalary.Moment, fSalary.Impact, fSalary.ImpactObject, fSalary.Domain = "占位储蓄", "status", "kb_lookup", "查占位财务记录时知道本月储蓄转账状态", "占位储蓄记录", entry.Life
+	fCard := item("用户将占位个人账单设为占位自动扣款", 4, "改为占位自动扣款规则")
+	fCard.About, fCard.Kind, fCard.Moment, fCard.Impact, fCard.ImpactObject, fCard.Domain = "占位个人账单", "decision", "kb_lookup", "查占位账单时知道已设占位自动扣款", "占位个人账单", entry.Life
 	ingestOneAs(t, c, owner, lines, schema.DailyOutput{
 		Facts:     []schema.Item{fSalary, fCard},
 		Practices: []schema.Item{item("用户发布前先跑冒烟测试", 5, "先跑一遍冒烟测试")},
 	}, schema.DailyPrompt)
-	for _, claim := range []string{"用户本月工资比上月增加", "用户把信用卡设为自动还款"} {
+	for _, claim := range []string{"用户按占位规则做储蓄转账留档", "用户将占位个人账单设为占位自动扣款"} {
 		if got := rejected(c, claim); got == verify.PrivateFinance {
 			t.Errorf("%s: must no longer be hard-blocked by PRIVATE_FINANCE", claim)
 		}
@@ -427,18 +427,18 @@ func TestGroupNoiseIsNotTheUsers(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	owner := []string{"用户", "Psi Synthex", "Psi"}
 	lines := []string{
-		"10:00 Quasar: 招聘实习生，要求在读本科及以上，熟练使用 Excel、SQL，英语流利", // 3: posting
-		"10:01 Nebula: 超级宠粉日来袭，活动锁定每月8号，福袋59.9起",            // 4: shop campaign
-		"10:02 Cygnus: 内测有bug反馈排行榜，前十会发购物卡",                 // 5: giveaway
-		"10:03 Tau: 我核查了一下，评分根据延迟、重传等指标，每秒采样取最近5次均值",        // 6: a member's answer
-		"10:04 Quasar: @Psi 内测反馈排行榜前十有购物卡，你的问题我已转给测试",       // 7: names the user
+		"10:00 Quasar: 占位园艺志愿岗招募，要求熟悉育苗台账、按季盘点，能看懂播种表", // 3: posting
+		"10:01 Nebula: 占位商店每月占位日有活动，果篮套装占位价起",          // 4: shop campaign
+		"10:02 Cygnus: 占位试用期有反馈积分榜，前十名发占位果券",           // 5: giveaway
+		"10:03 Tau: 我核查了一下，灌水评分根据湿度、流量等指标，每秒采样取最近5次均值", // 6: a member's answer
+		"10:04 Quasar: @Psi 占位反馈积分榜前十有占位果券，你的问题我已转给测试", // 7: names the user
 	}
 	ingestOne(t, c, owner, lines, schema.DailyOutput{
-		Facts:     []schema.Item{item("该实习岗位要求在读本科及以上", 3, "要求在读本科及以上")},
-		Practices: []schema.Item{item("商店的宠粉日固定在每月8号", 4, "活动锁定每月8号"), item("内测设有bug反馈排行榜，前十发购物卡", 5, "bug反馈排行榜")},
-		Knowledge: []schema.Item{item("评分基于延迟、重传等指标，每秒采样取近5次均值", 6, "每秒采样取最近5次均值")},
+		Facts:     []schema.Item{item("该占位志愿岗要求熟悉育苗台账", 3, "要求熟悉育苗台账")},
+		Practices: []schema.Item{item("占位商店固定在每月占位日办活动", 4, "每月占位日有活动"), item("占位试用期设有反馈积分榜，前十发占位果券", 5, "反馈积分榜")},
+		Knowledge: []schema.Item{item("灌水评分基于湿度、流量等指标，每秒采样取近5次均值", 6, "每秒采样取最近5次均值")},
 	})
-	for _, claim := range []string{"该实习岗位要求在读本科及以上", "商店的宠粉日固定在每月8号", "内测设有bug反馈排行榜，前十发购物卡", "评分基于延迟、重传等指标，每秒采样取近5次均值"} {
+	for _, claim := range []string{"该占位志愿岗要求熟悉育苗台账", "占位商店固定在每月占位日办活动", "占位试用期设有反馈积分榜，前十发占位果券", "灌水评分基于湿度、流量等指标，每秒采样取近5次均值"} {
 		if got := rejected(c, claim); got != verify.NotAboutOwner || kept(c, claim) {
 			t.Errorf("%s: rejected %q, want %q", claim, got, verify.NotAboutOwner)
 		}

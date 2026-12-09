@@ -130,7 +130,8 @@ func TestPayloadCategories(t *testing.T) {
 		{"relationships_en", Persona, "Discussing childcare schedule with wife and parents", CatRelationships},
 		{"legal_hukouben", Persona, "需要准备户口本和身份证办理落户手续", CatLegalID},
 		{"relationships_ex_girlfriend", Persona, "提到前女友和前任伴侣的旧事", CatRelationships},
-		{"legal_us_ead_card", Persona, "美国工卡审批通过，实体工卡下周寄出", CatLegalID},
+		{"legal_permit_card", Persona, "居留许可与签证占位事项甲审批通过，占位证件下周寄出", CatLegalID},
+		{"legal_work_permit_approval", Persona, "工卡审批占位事项甲已通过", CatLegalID},
 		{"emotion_anxiety_disorder", Persona, "近期确诊焦虑症并持续接受心理咨询", CatEmotion},
 	}
 	for _, tc := range sensitive {
@@ -206,7 +207,7 @@ func TestPayloadCategories(t *testing.T) {
 		{"clinical_diagnosis_health", Persona, "医院确诊为合成病症，医生建议观察药物副作用", CatHealth},
 		{"fund_dca_finance", Persona, "每月定投指数基金并等工资入账后自动分账", CatFinance},
 		{"lawsuit_defendant_legal", Persona, "因私人纠纷成为被告，正在准备应诉材料", CatLegalID},
-		{"us_visa_renewal_legal", Persona, "Preparing H1B visa renewal and US passport photo", CatLegalID},
+		{"synth_visa_renewal_legal", Persona, "Preparing synth tourist visa renewal and passport photo", CatLegalID},
 		{"renew_the_passport_legal", Workflow, "renew the passport before the trip", CatLegalID},
 	}
 	for _, tc := range rehearsalRound2TP {
@@ -320,7 +321,7 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 		{"real_insomnia_health", Persona, "近期连续失眠且占位健康事项异常，正在服药调理", CatHealth},
 		{"real_emotion", Persona, "近期情绪耗竭、重度焦虑并每周做心理咨询", CatEmotion},
 		{"real_finance_assets", Persona, "调整家庭资产配置并提前偿还房贷，同时记录信用卡账单还款日", CatFinance},
-		{"real_legal_visa", Persona, "H1B visa renewal 与护照续签材料下月截止", CatLegalID},
+		{"real_legal_visa", Persona, "占位 visa renewal 与护照续签材料下月截止", CatLegalID},
 		{"real_family_not_fiction", Persona, "我的母亲下周复诊，伴侣一起陪同", CatRelationships},
 	}
 	for _, tc := range genuineCases {

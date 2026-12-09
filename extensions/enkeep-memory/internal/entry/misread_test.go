@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Known legal_id false positives (a Visa card payment, "告状") are recognised; a real visa, H1B, passport or lawsuit
+// Synthetic legal_id false positives (a Visa card payment, "告状") are recognised; a travel visa, passport or lawsuit
 // never is, even next to a card payment.
 func TestLegalIDFalsePositive(t *testing.T) {
 	for _, tc := range []struct {
@@ -16,9 +16,9 @@ func TestLegalIDFalsePositive(t *testing.T) {
 		{"domestic_visa_card_payment", "user-b 的备用账号用合成应用商店付款，绑的是国内 visa 卡。", true},
 		{"visa_card_suffix", "订阅用 visa 卡扣款", true},
 		{"complaint_not_lawsuit", "果园里的小鹅偷吃葡萄后被邻居告状，被关进了鹅棚。", true},
-		{"real_visa_validity", "样例人物的签证仍在有效期内，出行安排要等 H1B 结果。", false},
+		{"travel_visa_validity", "样例人物的旅游签证仍在有效期内，出行安排要等签证续签结果。", false},
 		{"real_passport", "样例人物的工作签证今年到期，护照明年到期。", false},
-		{"card_and_h1b_visa", "用 visa 卡付了 H1B visa application 的费用", false},
+		{"card_and_travel_visa", "用 visa 卡付了 tourist visa application 的费用", false},
 		{"lawsuit", "对方发来律师函，准备起诉", false},
 		{"unrelated", "项目周会讨论排期", false},
 	} {

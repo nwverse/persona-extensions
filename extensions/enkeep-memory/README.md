@@ -51,7 +51,7 @@ go build -o enkeep-memory .
   name; it refuses Anthropic models for that.
 
 Copy the data into a directory of its own, and delete the copy, the state and the cache when you are done: they hold
-real messages.
+copies of your messages.
 
 ## Cleaning a state written before source roles
 

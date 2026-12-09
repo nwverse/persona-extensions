@@ -245,8 +245,8 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 		FirstSeen: "2026-10-01",
 	}
 	ls.Rules["lr-ops"] = &ledger.LedgerRule{
-		ID: "lr-ops", Kind: ledger.KindRule, Scope: "runtime:build-host-01",
-		Text:      "在 build-host-01 换打印纸前必须清理纸屑。",
+		ID: "lr-ops", Kind: ledger.KindRule, Scope: "runtime:host-demo",
+		Text:      "在 host-demo 换打印纸前必须清理纸屑。",
 		Status:    ledger.StatusActive,
 		Origin:    ledger.OriginExtracted,
 		FirstSeen: "2026-10-10",
@@ -368,7 +368,7 @@ func TestHardEvalV05ResidentFourSectionsAndZeroPollution(t *testing.T) {
 		"会费收据",
 		"个人房贷月供",
 		"未确认假设种子",
-		"build-host-01",
+		"host-demo",
 		"人物画像（",
 		"人物客观信息（",
 		"占位岗位甲，常在周末照看社区果园",

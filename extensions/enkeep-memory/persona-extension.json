@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.7.21",
+  "version": "0.7.25",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -371,7 +371,7 @@
       "standing_auto_promote": {
         "type": "string",
         "title": "常驻自动晋升",
-        "description": "shadow（默认，影子模式）：账本规则自动晋升常驻、再犯自动升 [硬]、7 天热槽新规则三路都只记入影子晋升清单，不生效；active：通过全部安全闸的规则按 11-07 门槛自动生效。环境变量 ENKEEP_STANDING_AUTO_PROMOTE 优先",
+        "description": "shadow（默认，影子模式）：账本规则自动晋升常驻、再犯自动升 [硬]、7 天热槽新规则三路都只记入影子晋升清单，不生效；active：通过全部安全闸的规则按分层晋升门槛自动生效。环境变量 ENKEEP_STANDING_AUTO_PROMOTE 优先",
         "default": "shadow",
         "enum": [
           "shadow",
@@ -426,7 +426,7 @@
       "standing_profile": {
         "type": "string",
         "title": "常驻核档位",
-        "description": "legacy（默认）：沿用现有分带常驻选择、预算与输出，行为与旧版完全一致，切回即回滚。core15：按终审方案 WP-1.5 用确定性五级优先级挑选常驻核（钉住/亲手改过 → [界] 底线 → 用户确认的硬规则 → 无对象锚 → 近 60 天违反数），硬帽 15 条、规矩段 1600 B、整段 8192 B，并在应答中声明 standing_bytes=8192；未入选的现行规矩全部保留为非常驻并焊接 subjects（每条 ≤16 个、每个 ≤80 字符）供每轮实体召回。运行时可用环境变量 ENKEEP_STANDING_PROFILE=core15 覆盖",
+        "description": "legacy（默认）：沿用现有分带常驻选择、预算与输出，行为与旧版完全一致，切回即回滚。core15：用确定性五级优先级挑选常驻核（钉住/亲手改过 → [界] 底线 → 用户确认的硬规则 → 无对象锚 → 近 60 天违反数），硬帽 15 条、规矩段 1600 B、整段 8192 B，并在应答中声明 standing_bytes=8192；未入选的现行规矩全部保留为非常驻并焊接 subjects（每条 ≤16 个、每个 ≤80 字符）供每轮实体召回。运行时可用环境变量 ENKEEP_STANDING_PROFILE=core15 覆盖",
         "default": "legacy",
         "enum": [
           "legacy",
@@ -435,8 +435,8 @@
       },
       "settle_v2": {
         "type": "string",
-        "title": "新结算器开关（WP-1.4）",
-        "description": "off（默认）：完全沿用现有频次晋升与结算，条目状态与所有出口行为逐字节不变，回滚只需保持 off。shadow：旧结算器照常运行、现网条目与出口完全不变；同时只读运行 WP-1.2 纯函数结算器（核心槽保险丝、通道分级、双键墓碑、有效时间），每个日跑产出结构化新旧对照（run 遥测 + 状态目录 settle-v2-shadow.json 脱敏摘要，不含引文原文），供影子期人工逐条核查 disputed 与翻转。on：state/event/plan 类核心槽条目改由新结算器裁决当前值与关闭区间（经 COW 写入 ValidTo/Status，不再走频次晋升），同一核心槽已有确定性当前值后，W0 过渡 seed 条目自动置关闭时间并退出常驻（记录保留不删除）；rule/trait 规矩与特质仍走原晋升通道。enkeep_mark_wrong 标错与页面标对/取消标错在任何档位都向状态目录 corrections.jsonl 追加双键墓碑/撤销事件，重跑来源日旧值不复活（I-5）；shadow/on 下事实类纠正还会触发纠正快通道并写入 correct 事件。环境变量 ENKEEP_SETTLE_V2=off|shadow|on 优先于本设置（离线/影子评测用），未知值回落 off。 / WP-1.4 deterministic settler switch: off (default, zero behavior change) | shadow (read-only old-vs-new comparison report) | on (state/event/plan core slots adjudicated by the pure settler; rules and traits keep the legacy promotion). The append-only corrections.jsonl double-key tombstone log is written by mark-wrong and page verdict changes in every mode.",
+        "title": "新结算器开关",
+        "description": "off（默认）：完全沿用现有频次晋升与结算，条目状态与所有出口行为逐字节不变，回滚只需保持 off。shadow：旧结算器照常运行、常规条目与出口完全不变；同时只读运行确定性纯函数结算器（核心槽保险丝、通道分级、双键墓碑、有效时间），每个日跑产出结构化新旧对照（run 遥测 + 状态目录 settle-v2-shadow.json 按槽位的新旧取值摘要（取值截断显示，不含引文和证据原文）），供影子期逐条核查 disputed 与翻转。on：state/event/plan 类核心槽条目改由新结算器确定当前值与关闭区间（经 COW 写入 ValidTo/Status，不再走频次晋升），同一核心槽已有确定性当前值后，过渡 seed 条目自动置关闭时间并退出常驻（记录保留不删除）；rule/trait 规矩与特质仍走原晋升通道。enkeep_mark_wrong 标错与页面标对/取消标错在任何档位都向状态目录 corrections.jsonl 追加双键墓碑/撤销事件，重跑来源日旧值不复活；shadow/on 下事实类纠正还会触发纠正快通道并写入 correct 事件。环境变量 ENKEEP_SETTLE_V2=off|shadow|on 优先于本设置（离线/影子评测用），未知值回落 off。 / Deterministic settler switch: off (default, zero behavior change) | shadow (read-only old-vs-new comparison report) | on (state/event/plan core slots adjudicated by the pure settler; rules and traits keep the legacy promotion). The append-only corrections.jsonl double-key tombstone log is written by mark-wrong and page verdict changes in every mode.",
         "default": "off",
         "enum": [
           "off",
@@ -447,7 +447,7 @@
       "applicability_merge": {
         "type": "string",
         "title": "规矩适用范围合并与周期旁路开关",
-        "description": "off（默认）：范围/杠杆合并、周跑月跑、通用门、退场、账本压缩句与画像守卫来源与改动前逐字节一致，回滚只需切回 off（旁路记录保留不删）。shadow：实际生效仍为旧逻辑、出口完全不变，只读比对新旧规则：脱敏差异逐行追加到状态目录 applicability-merge-shadow-curate.jsonl、applicability-merge-shadow-ledger.jsonl、applicability-merge-shadow-overview.jsonl 与 applicability-merge-shadow-portrait.jsonl；不改条目、事件日志、账本和补丁。on 暂未开放；配置或环境变量里写 on 按 shadow 处理。环境变量 ENKEEP_APPLICABILITY_MERGE=off|shadow 优先于本设置。 / Evidence-based applicability merge switch: off (default, byte-identical legacy behavior; rollback keeps sidecars) | shadow (legacy stays in effect and the exits are unchanged; read-only old-vs-new comparisons append sanitized snapshots to applicability-merge-shadow-curate.jsonl, applicability-merge-shadow-ledger.jsonl, applicability-merge-shadow-overview.jsonl, and applicability-merge-shadow-portrait.jsonl; entries, the event log, the ledger, and patches are not changed). on is not open yet: written in the configuration or ENKEEP_APPLICABILITY_MERGE, it runs as shadow. ENKEEP_APPLICABILITY_MERGE=off|shadow overrides this setting.",
+        "description": "off（默认）：范围/杠杆合并、周跑月跑、通用门、退场、账本压缩句与画像守卫来源与改动前逐字节一致，回滚只需切回 off（旁路记录保留不删）。shadow：实际生效仍为旧逻辑、出口完全不变，只读比对新旧规则：不含原文的差异摘要逐行追加到状态目录 applicability-merge-shadow-curate.jsonl、applicability-merge-shadow-ledger.jsonl、applicability-merge-shadow-overview.jsonl 与 applicability-merge-shadow-portrait.jsonl；不改条目、事件日志、账本和补丁。on 暂未开放；配置或环境变量里写 on 按 shadow 处理。环境变量 ENKEEP_APPLICABILITY_MERGE=off|shadow 优先于本设置。 / Evidence-based applicability merge switch: off (default, byte-identical legacy behavior; rollback keeps sidecars) | shadow (legacy stays in effect and the exits are unchanged; read-only old-vs-new comparisons append ID-, scope-, label- and count-only snapshots (no entry text) to applicability-merge-shadow-curate.jsonl, applicability-merge-shadow-ledger.jsonl, applicability-merge-shadow-overview.jsonl, and applicability-merge-shadow-portrait.jsonl; entries, the event log, the ledger, and patches are not changed). on is not open yet: written in the configuration or ENKEEP_APPLICABILITY_MERGE, it runs as shadow. ENKEEP_APPLICABILITY_MERGE=off|shadow overrides this setting.",
         "default": "off",
         "enum": [
           "off",
@@ -457,7 +457,7 @@
       "claims_read": {
         "type": "string",
         "title": "按组读取适用范围",
-        "description": "off（默认）：沿用原来的适用范围读取方式，所有输出完全不变，切回即可恢复。shadow：现网输出与自我卡冻结键完全不变，只在后台按每轮一次索引比对按组读取与旧读法的差异并记录计数与编号（不含记忆正文）。on：所有出口（记忆条目、静态导出文件、人物卡、总账、总览、画像）、退场、槽位结算和晋升判定改按分组适用范围读取，并生效适用范围纠正日志；建议与 wire_applicability 同时开启，未开启或平台不支持时带本人部分排除的条目将从记忆条目和人物卡整条省略并记审计编号，纠正日志不可读时自动安全回退为 off。环境变量 ENKEEP_CLAIMS_READ=off|shadow|on 优先于本设置。 / Per-group applicability reading (transitional): off (default, byte-identical legacy behavior) | shadow (exits and self-card freeze keys unchanged; records count- and ID-only comparison telemetry without entry text) | on (reads persisted per-group applicability and corrections across all exits, static files, person cards, retirement, slot settlement, and promotion; recommended with wire_applicability—when wire triples are unavailable, entries carrying user-grade partial exclusions are omitted from memory.entries and person cards and counted by ID in audit, and an unreadable correction log falls back fail-closed to off). ENKEEP_CLAIMS_READ overrides this setting.",
+        "description": "off（默认）：沿用原来的适用范围读取方式，所有输出完全不变，切回即可恢复。shadow：常规输出与自我卡冻结键完全不变，只在后台按每轮一次索引比对按组读取与旧读法的差异并记录计数与编号（不含记忆正文）。on：所有出口（记忆条目、静态导出文件、人物卡、总账、总览、画像）、退场、槽位结算和晋升判定改按分组适用范围读取，并生效适用范围纠正日志；建议与 wire_applicability 同时开启，未开启或平台不支持时带本人部分排除的条目将从记忆条目和人物卡整条省略并记审计编号，纠正日志不可读时自动安全回退为 off。环境变量 ENKEEP_CLAIMS_READ=off|shadow|on 优先于本设置。 / Per-group applicability reading (transitional): off (default, byte-identical legacy behavior) | shadow (exits and self-card freeze keys unchanged; records count- and ID-only comparison telemetry without entry text) | on (reads persisted per-group applicability and corrections across all exits, static files, person cards, retirement, slot settlement, and promotion; recommended with wire_applicability—when wire triples are unavailable, entries carrying user-grade partial exclusions are omitted from memory.entries and person cards and counted by ID in audit, and an unreadable correction log falls back fail-closed to off). ENKEEP_CLAIMS_READ overrides this setting.",
         "default": "off",
         "enum": [
           "off",
@@ -467,8 +467,8 @@
       },
       "selfcard_atlas": {
         "type": "boolean",
-        "title": "自我卡与无值记忆地图（WP-2 消费层）",
-        "description": "false（默认）：记忆出口保持现有常驻选择与输出，行为零变化，回滚只需保持关闭。true：首块改为终审方案 Wave 2 的冻结三段——自我卡严格由 WP-1.2 结算器核心槽表中标记投射的当前槽值投影生成（≤12 行、≤1200 B，一槽一行，每行带口径限定语与通道+生效年月来源标签，disputed 与未确认转写候选不出现，出生年只渲染锚点不随年改写）；无值记忆地图作为低 rank 常驻条目（≤4 KB：按年时间线骨架含年份/原件量/记录量/事件句柄且敏感类别只露占位、头部实体与别名目录、项目名与状态计数、≤10 行规矩簇目录只放簇名与条数、2 行取数指引），地图任何行不含任何核心槽当前值（子串级清洗与出口审计双保险，不变量 I-7）；常驻集每天至多发布一次并随日跑更新，同一自然日无核心槽 C0/C1 纠正时复用冻结快照、不因次要条目波动重发，核心槽收到确认/纠正立即破冰重发。出口审计 CLI（enkeep-memory exit-gate）对常驻总字节 ≤8192、常驻规矩 ≤15、地图槽值泄漏 0、自我卡口径与来源标签缺漏 0 四项做确定性硬核查并输出结构化结果与非零退出码。建议在 standing_profile=core15 与 settle_v2=on 稳定后再开启。环境变量 ENKEEP_SELFCARD_ATLAS=1|0 优先于本设置（离线/门禁评测用）。 / WP-2 consumption layer switch (default false, zero behavior change): when on, the standing first block is the frozen self-card projected from settle core-slot currents, the value-free memory atlas (I-7 zero slot-value substring leaks), and the <=15-rule core nucleus; the resident snapshot freezes once per day and breaks immediately on C0/C1 core corrections; the exit-gate CLI enforces the four deterministic hard checks.",
+        "title": "自我卡与无值记忆地图",
+        "description": "false（默认）：记忆出口保持现有常驻选择与输出，行为零变化，回滚只需保持关闭。true：首块改为冻结三段——自我卡严格由结算器核心槽表中标记投射的当前槽值投影生成（≤12 行、≤1200 B，一槽一行，每行带口径限定语与通道+生效年月来源标签，disputed 与未确认转写候选不出现，出生年只渲染锚点不随年改写）；无值记忆地图作为低 rank 常驻条目（≤4 KB：按年时间线骨架含年份/原件量/记录量/事件句柄且敏感类别只露占位、头部实体与别名目录、项目名与状态计数、≤10 行规矩簇目录只放簇名与条数、2 行取数指引），地图任何行不含任何核心槽当前值（子串级过滤与出口审计双保险）；常驻集每天至多发布一次并随日跑更新，同一自然日无核心槽 C0/C1 纠正时复用冻结快照、不因次要条目波动重发，核心槽收到确认/纠正立即破冰重发。出口审计 CLI（enkeep-memory exit-gate）对常驻总字节 ≤8192、常驻规矩 ≤15、地图槽值外溢 0、自我卡口径与来源标签缺漏 0 四项做确定性硬核查并输出结构化结果与非零退出码。建议在 standing_profile=core15 与 settle_v2=on 稳定后再开启。环境变量 ENKEEP_SELFCARD_ATLAS=1|0 优先于本设置（离线评测用）。 / Self-card and value-free atlas consumption switch (default false, zero behavior change): when on, the standing first block is the frozen self-card projected from settle core-slot currents, the value-free memory atlas (zero slot-value substrings), and the <=15-rule core nucleus; the resident snapshot freezes once per day and breaks immediately on C0/C1 core corrections; the exit-gate CLI enforces the four deterministic hard checks.",
         "default": false
       },
       "wire_applicability": {
@@ -547,7 +547,7 @@
       "history_lane": {
         "type": "object",
         "title": "历史回补通道（History Lane）/ History backfill lane",
-        "description": "把知识库中较早的历史聊天（如导入的聊天记录）在低峰窗口定期自动消化进记忆的通道。0.7.5 起执行器已接入生产生命周期：默认 enabled=false、mode=shadow，升级后零执行、零后台开销；开启后严格联动低峰窗口、夜预算、日跑让路、实时 VmRSS 内存让出（默认 240 MiB，可用 memory_yield_mib 在 128..1024 调整；0.7.6 起采样当前驻留而非只升不降的终身峰值 VmHWM，超线时先做带 30 秒冷却的 GC 与归还内存复测）与 Wave 3 四级事件优先级。shadow 只落原始应答与 extract-done 标记、不写状态、不 Ack 队列；pilot/active 才经安全持久化写入带 era=history 隔离的条目。通道使用独立模型链与独立限流器，不与在线日跑共享。群聊是否进入知识库由上游知识库的选择/归档开关统一决定，这里不另设群聊白名单。 / Digests older KB chats in low-peak windows. Dark by default (enabled=false, mode=shadow); the executor, independent model chain and private limiter are wired in 0.7.5. In 0.7.6 the memory guard samples live VmRSS instead of the lifetime VmHWM, runs one throttled GC + FreeOSMemory recheck before yielding, and the yield line is configurable via memory_yield_mib (default 240 MiB, accepted 128..1024; 0 means the default).",
+        "description": "把知识库中较早的历史聊天（如导入的聊天记录）在低峰窗口定期自动消化进记忆的通道。0.7.5 起执行器已接入常规生命周期：默认 enabled=false、mode=shadow，升级后零执行、零后台开销；开启后严格联动低峰窗口、夜预算、日跑让路、实时 VmRSS 内存让出（默认 240 MiB，可用 memory_yield_mib 在 128..1024 调整；0.7.6 起采样当前驻留而非只升不降的终身峰值 VmHWM，超线时先做带 30 秒冷却的 GC 与归还内存复测）与四级事件优先级。shadow 只落原始应答与 extract-done 标记、不写状态、不 Ack 队列；pilot/active 才经安全持久化写入带 era=history 隔离的条目。通道使用独立模型链与独立限流器，不与在线日跑共享。群聊是否进入知识库由上游知识库的选择/归档开关统一决定，这里不另设群聊白名单。 / Digests older KB chats in low-peak windows. Dark by default (enabled=false, mode=shadow); the executor, independent model chain and private limiter are wired in 0.7.5. In 0.7.6 the memory guard samples live VmRSS instead of the lifetime VmHWM, runs one throttled GC + FreeOSMemory recheck before yielding, and the yield line is configurable via memory_yield_mib (default 240 MiB, accepted 128..1024; 0 means the default).",
         "default": {
           "enabled": false,
           "mode": "shadow",
@@ -580,7 +580,7 @@
           "mode": {
             "type": "string",
             "title": "通道运行模式 / Lane mode",
-            "description": "off：完全不执行；shadow（默认）：调用模型抽取、归档原始应答并写 extract-done 标记，但不写记忆状态、不 Ack 队列，用于阶段 0 影子验收；pilot：仅处理试点范围并写入状态、Ack 队列；active：处理整个队列（受每轮单位预算与全部让路门禁约束）。未知值按 shadow 处理。 / off|shadow (extract+archive only)|pilot (commit pilot scope)|active (full queue).",
+            "description": "off：完全不执行；shadow（默认）：调用模型抽取、归档原始应答并写 extract-done 标记，但不写记忆状态、不 Ack 队列，用于影子模式观察；pilot：仅处理试点范围并写入状态、Ack 队列；active：处理整个队列（受每轮单位预算与全部让路条件约束）。未知值按 shadow 处理。 / off|shadow (extract+archive only)|pilot (commit pilot scope)|active (full queue).",
             "default": "shadow",
             "enum": [
               "off",
@@ -592,13 +592,13 @@
           "shadow": {
             "type": "boolean",
             "title": "影子观察标记（旧字段）/ Legacy shadow flag",
-            "description": "H0/H2 遗留字段，发现报告仍携带该标记；执行模式以 mode 为准。默认 true。 / Legacy H0/H2 flag; execution mode is governed by mode.",
+            "description": "旧版兼容观察字段，发现报告仍携带该标记；执行模式以 mode 为准。默认 true。 / Legacy compatibility flag carried in discovery reports; execution mode is governed by mode.",
             "default": true
           },
           "model": {
             "type": "string",
             "title": "历史通道专用模型 ID / Lane model id",
-            "description": "历史通道专用模型候选 ID（Hub model.complete 的 models 链只走这一个模型，覆盖在线主路由的 Sonnet/Haiku 链；在线日跑不受影响）。留空表示继承主路由模型链。公开包不内置任何具体部署模型 ID；经影子 A/B 验收的 SSD 模型由部署配置填写，例如由运维在 Hub 配置中填入验收通过的模型 ID。字符限字母数字与 ._:/+-，最长 200。 / Dedicated model id for the lane; empty inherits the main route. No deployment-specific id is shipped.",
+            "description": "历史通道专用模型候选 ID（Hub model.complete 的 models 链只走这一个模型，覆盖在线主路由的 Sonnet/Haiku 链；在线日跑不受影响）。留空表示继承主路由模型链。公开包不内置具体模型 ID，历史通道专用模型由部署配置填写。字符限字母数字与 ._:/+-，最长 200。 / Dedicated model id for the lane; empty inherits the main route. No deployment-specific id is shipped.",
             "default": "",
             "maxLength": 200,
             "pattern": "^$|^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,198}[A-Za-z0-9]$|^[A-Za-z0-9]$"
@@ -606,7 +606,7 @@
           "effort": {
             "type": "string",
             "title": "推理深度 / Reasoning effort",
-            "description": "历史通道模型调用的推理深度提示：空串=Hub/模型通道默认；low（默认，A/B 验收建议）、medium、high。当前 model.complete wire 尚无逐调用 effort 字段，该值随请求校验与记录，Hub 侧通道 effort 配置生效。 / Effort hint (default low per the validated backfill parameters); carried on the extension request until the wire supports it.",
+            "description": "历史通道模型调用的推理深度提示：空串=Hub/模型通道默认；low（默认）、medium、high。当前 model.complete wire 尚无逐调用 effort 字段，该值随请求校验与记录，Hub 侧通道 effort 配置生效。 / Effort hint (default low); carried on the extension request until the wire supports it.",
             "default": "low",
             "enum": [
               "",
@@ -618,7 +618,7 @@
           "max_tokens": {
             "type": "integer",
             "title": "单次回答输出上限 / Max output tokens",
-            "description": "历史通道 WP-1.3 契约单次回答的输出 token 上限，默认 16384。表单接受 4096..32768；归一化时低于 8192 的正值会提升到 8192 的契约安全下限，高于 32768 钳到 32768；0/缺省取 16384。 / Per-call output ceiling; default 16384; accepted 4096..32768 with an 8192 contract floor after normalization.",
+            "description": "历史通道单次回答的输出 token 上限，默认 16384。表单接受 4096..32768；归一化时低于 8192 的正值会提升到 8192 的安全下限，高于 32768 钳到 32768；0/缺省取 16384。 / Per-call output ceiling; default 16384; accepted 4096..32768 with an 8192 safety floor after normalization.",
             "default": 16384,
             "minimum": 4096,
             "maximum": 32768
@@ -656,7 +656,7 @@
           "max_concurrency": {
             "type": "integer",
             "title": "历史通道子并发上限 / Lane concurrency",
-            "description": "历史通道私有限流器的并发上限，默认 2（锁定的保守值）；钳制在 1..8。通道使用独立 model.Limiter，不与在线日跑共享 4/20 全局限流；影子直连验证后可按 2→3→4 分档放大，最高 8。 / Private lane limiter concurrency; default 2, clamped 1..8 for staged ramp.",
+            "description": "历史通道私有限流器的并发上限，默认 2；钳制在 1..8。通道使用独立 model.Limiter，不与在线日跑共享 4/20 全局限流；可按负载分档调整，最高 8。 / Private lane limiter concurrency; default 2, clamped 1..8.",
             "default": 2,
             "minimum": 1,
             "maximum": 8
@@ -664,7 +664,7 @@
           "max_rpm": {
             "type": "integer",
             "title": "历史通道每分钟调用上限 / Lane RPM",
-            "description": "历史通道私有限流器的每分钟调用数上限，默认 8；钳制在 1..60。验证后可按 8→12→20 分档放大，最高 60；默认保守值不变。 / Private lane limiter calls-per-minute; default 8, clamped 1..60.",
+            "description": "历史通道私有限流器的每分钟调用数上限，默认 8；钳制在 1..60。可按负载分档调整，最高 60；默认保守值不变。 / Private lane limiter calls-per-minute; default 8, clamped 1..60.",
             "default": 8,
             "minimum": 1,
             "maximum": 60

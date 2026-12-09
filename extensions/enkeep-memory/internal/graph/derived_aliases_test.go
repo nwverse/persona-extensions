@@ -40,7 +40,7 @@ func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 						// Filter 2: single char, 2-letter Latin, pure digits, generic titles, paths -> dropped
 						{Name: "乙", From: "extract"},
 						{Name: "Ka", From: "extract"},
-						{Name: "10086", From: "extract"},
+						{Name: "12345", From: "extract"},
 						{Name: "Manager", From: "extract"},
 						{Name: "老板", From: "extract"},
 						{Name: "同事", From: "extract"},

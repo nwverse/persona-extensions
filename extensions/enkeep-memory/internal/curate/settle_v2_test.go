@@ -482,7 +482,7 @@ func TestWP14MatchesFastFactCue(t *testing.T) {
 		"我职级不是 synth-level-m，现在是 synth-level-n",
 		"我的职级改成 synth-level-o 了",
 		"我最近搬到合成海滨城了",
-		"我现在在合成山城工作",
+		"我现在在合成城市甲工作",
 		"我的岗位调整为合成岗位乙",
 		"My career level is now synth-level-o",
 		"She said my city changed to synth-city", // English alt needs slot noun + phrase; "city changed to"
@@ -815,10 +815,10 @@ func TestWP14R1AliasTableRemovesBareGenericWords(t *testing.T) {
 		slot string
 	}{
 		{"当前职级是 synth-level-c", "self|career.level"},
-		{"所在团队是合成推荐组", "self|career.team"},
+		{"所在团队是合成组甲", "self|career.team"},
 		{"现居合成海滨城", "self|loc.city"},
 		{"我的别名是合成小码", "self|identity.aliases"},
-		{"当前所在部门是合成平台部", "self|career.team"},
+		{"当前所在部门是合成部乙", "self|career.team"},
 	}
 	for _, tc := range precise {
 		e := &entry.Entry{ID: "e-suite-b-precise", Facet: entry.Persona, Text: tc.text}

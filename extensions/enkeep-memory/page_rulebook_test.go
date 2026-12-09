@@ -644,7 +644,7 @@ func TestRulebookFeedbackSecretConflictBudgetAnd409(t *testing.T) {
 		map[string]string{
 			"rulebook": "ops-policy",
 			"group":    "security",
-			"text":     "Configure token sk-ant-abcdefghijklmnopqrstuvwx123456 in worker env.",
+			"text":     "Configure token " + "sk-ant-" + strings.Repeat("x", 32) + " in worker env.",
 		},
 		"oui-sec-1",
 		"en",
