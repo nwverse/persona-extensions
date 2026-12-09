@@ -720,7 +720,9 @@ type CircuitBreakerStatus struct {
 }
 
 // CircuitBreakerFor inspects user withdrawals in s.RejectedLineages over the inclusive 14-day window ending
-// on asOfDay for the given (memClass, origin) sub-channel.
+// on asOfDay for the given (memClass, origin) sub-channel. Tombstones without a resolvable ledger rule
+// (empty or unknown LedgerRef) are skipped for circuit-breaker accounting while remaining active for
+// lineage resurrection blocking.
 func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay string) CircuitBreakerStatus {
 	mc := string(memClass)
 	if mc == "" {
@@ -753,15 +755,21 @@ func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay st
 		if d == "" || d < from || d > asOf {
 			continue
 		}
+		ref := strings.TrimSpace(ts.LedgerRef)
+		if ref == "" {
+			continue
+		}
+		r := s.Resolve(ref)
+		if r == nil {
+			continue
+		}
 		tsOrigin := OriginExtracted
+		if r.Origin != "" {
+			tsOrigin = r.Origin
+		}
 		tsClass := entry.ClassUniversalContract
-		if r := s.Rules[ts.LedgerRef]; r != nil {
-			if r.Origin != "" {
-				tsOrigin = r.Origin
-			}
-			if rmc := RuleMemoryClassV06(r, nil); rmc != "" && rmc != entry.ClassEphemeral {
-				tsClass = rmc
-			}
+		if rmc := RuleMemoryClassV06(r, nil); rmc != "" && rmc != entry.ClassEphemeral {
+			tsClass = rmc
 		}
 		if string(tsClass) == mc && tsOrigin == orig {
 			count++

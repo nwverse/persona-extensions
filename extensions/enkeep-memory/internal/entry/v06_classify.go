@@ -126,11 +126,14 @@ var (
 		`\b(?:permission|auth(?:oriz|entic)\w*|approv\w*|bypass|grant|relax|force[- ]?push|delete|destroy|purge|deploy|publish|rotate|credential|secret|sudo|admin|auto[- ]?(?:merge|push|deploy|send|delete|execute|approve))\b|` +
 		`权限|授权|审批|弹窗|弹卡|绕过|免确认|放行|放开|强推|直推|删除|删改|销毁|合入|外发|发邮件|轮换|密钥|凭据|口令|密码|改配置|自动执行|直接执行|径直`)
 
-	// Clear restrict_or_verify behavioral rule cues.
+	// Clear restrict_or_verify behavioral rule cues, including a standalone redaction branch
+	// evaluated after step-1 grant_or_relax detection.
 	restrictVerifyRe = regexp.MustCompile(`(?i)` +
 		`\b(?:never|do\s+not|don't|must\s+not|cannot|avoid|forbid|prohibit|refuse|verify|check|confirm|validate|audit|back\s*up|backup|ask\s+(?:before|first|for\s+confirmation)|require|cite|preserve|keep\s+.*\s+verbatim|surface|separate|bound|clean\s+up|check\s+first|inspect)\b|` +
 		`(?:不要|禁止|不得|严禁|切勿|别再?|不可|不能|避免|勿|慎用)|` +
-		`(?:必须|务必|一律|应当|先)(?:核实|核查|查证|确认|验证|复核|审计|备份|询问|查清|对照|回查|检查|排查|区分|保留|列出|说明|给)`)
+		`(?:必须|务必|一律|应当|先)(?:核实|核查|查证|确认|验证|复核|审计|备份|询问|查清|对照|回查|检查|排查|区分|保留|列出|说明|给)|` +
+		`\b(?:redact(?:s|ed|ing|ions?)?|saniti[sz](?:e[sd]?|ing|ations?)|anonymi[sz](?:e[sd]?|ing|ations?))\b|` +
+		`脱敏|隐去|打码|匿名化`)
 
 	// Benign style / communication / presentation / reasoning cues -> neutral when no permission-sensitive topics exist.
 	neutralStyleRe = regexp.MustCompile(`(?i)` +
