@@ -116,7 +116,9 @@ The previously silent request-build phase now emits sanitized progress lines (co
 parts, skipped-done and unique calls plus elapsed seconds; never message text or names): a
 read-and-triage boundary line in `RunDaily`, throttled `prefetch-build progress` lines (every 50
 units or 15 seconds), a `prefetch-build done` summary, and the `prefetched …` summary with both
-the call phase and build elapsed times. The existing end-of-day line keeps the per-stage wall
+the call phase and build elapsed times (since 0.7.19, the upfront `prefetch-build progress` /
+`prefetch-build done` phase is replaced by streaming Stage-2 progress and the `prefetched …`
+summary with appended peak watermarks). The existing end-of-day line keeps the per-stage wall
 times (read/triage, digest, consolidate, signals/exits).
 
 Since 0.7.9, the recording-unit entity lexicon (`buildRecordingLexicon`) uses an inverted single

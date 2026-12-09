@@ -1892,7 +1892,8 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 
 // TestPrefetchWindowCloseSummaryLogFormat pins the exact literal format of the Close() summary
 // log line emitted with zero-valued Curator.prefetchOpts (production path), verifying the stable
-// prefix and the three appended integer peak watermarks.
+// prefix and the three appended integer peak watermarks without timing-dependent pre-seeded Done
+// skips (skipped_done counting is covered deterministically by TestPrefetchEarlyDoneHasSkips077).
 func TestPrefetchWindowCloseSummaryLogFormat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1902,28 +1903,9 @@ func TestPrefetchWindowCloseSummaryLogFormat(t *testing.T) {
 		workers = 4
 	)
 	kb := buildSynthOrchardKB(t, day, "pottery-log", 10)
-	m := &earlyAbortStubModel{prefix: "pottery-log", delay: 10 * time.Millisecond}
+	m := &earlyAbortStubModel{prefix: "pottery-log"}
 	c := newSynthPrefetchCurator(t, kb, m, workers)
 	// Leave c.prefetchOpts strictly zero-valued (production path; no test probe injected).
-
-	// Pre-mark the last 2 units (indices 8..9) as Done so the producer scans them while
-	// earlier units are still in flight (consumerSeq <= 7 < 8), making skipped_done=2
-	// deterministic rather than racing with consumerSeq advancement on unit 0.
-	units, _, err := c.unitsWithStats(ctx, day)
-	if err != nil {
-		t.Fatalf("unitsWithStats: %v", err)
-	}
-	k := &known{people: map[string]string{}, projects: map[string]string{}, byName: map[string][]string{}}
-	for i := 8; i < 10; i++ {
-		u := &units[i]
-		shown := make(map[int]bool, len(u.Lines))
-		for _, l := range u.Lines {
-			shown[l.N] = true
-		}
-		d := triage.Decision{Chat: u.Ref, Shown: shown, Tier: triage.TierOwn}
-		key := dailyDoneKeyWithLang(c.language(), u, d, k)
-		c.St.PutDone(&store.Done{Key: key, Step: "daily", Chat: u.Ref, Day: day})
-	}
 
 	var prefetchedLines []string
 	c.Logf = func(format string, args ...any) {
@@ -1939,7 +1921,7 @@ func TestPrefetchWindowCloseSummaryLogFormat(t *testing.T) {
 		t.Fatalf("prefetched summary lines = %d (%v), want exactly 1", len(prefetchedLines), prefetchedLines)
 	}
 
-	re := regexp.MustCompile(`^prefetched 8 of 8 calls with 4 workers in [0-9]+\.[0-9]s \(skipped_done=2\) max_live_reqs=([0-9]+) max_buffered_resps=([0-9]+) max_in_flight=([0-9]+)$`)
+	re := regexp.MustCompile(`^prefetched 10 of 10 calls with 4 workers in [0-9]+\.[0-9]s \(skipped_done=0\) max_live_reqs=([0-9]+) max_buffered_resps=([0-9]+) max_in_flight=([0-9]+)$`)
 	matches := re.FindStringSubmatch(prefetchedLines[0])
 	if matches == nil {
 		t.Fatalf("prefetched summary log format mismatch:\n got=%q\nwant=%s", prefetchedLines[0], re.String())
