@@ -356,9 +356,16 @@ func expandEntryForHydration(st *store.State, root *entry.Entry) []*entry.Entry 
 // hasDistinctCrossDomainEvents reports whether items contain genuine cross-domain provenance across at least two
 // distinct events. Each canonical quote event (day, ref, norm.Q(quote)) collapses to a single primary domain (work
 // wins on legacy work+life splits) so one sentence split into work and life copies can never fabricate cross_domain.
-func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry) bool {
+// Direct class roots with no own Evidence draw domain events from live non-abstract hot and cold member leaves.
+func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry, classRoots []*entry.Entry) bool {
 	if len(items) == 0 {
 		return false
+	}
+	isClassRoot := map[string]bool{}
+	for _, c := range classRoots {
+		if c != nil && c.ID != "" {
+			isClassRoot[c.ID] = true
+		}
 	}
 	domainByEvent := map[string]string{}
 	record := func(eventKey, domain string) {
@@ -380,6 +387,24 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry) bool {
 			item.MemberSummary != nil && item.MemberSummary.Ledger != nil && item.MemberSummary.Ledger.Hydrate != nil {
 			for _, de := range item.MemberSummary.Ledger.Hydrate.DomainEvents {
 				record(de.Key, de.Domain)
+			}
+		}
+		if isClassRoot[item.ID] && item.Grain == entry.Class && len(item.Evidence) == 0 {
+			visitClassMemberLeaves(st, item, func(q classLeafQuote) bool {
+				if q.Domain != entry.Work && q.Domain != entry.Life {
+					return true
+				}
+				var key string
+				if q.QuoteHash != "" {
+					key = "q|" + q.Day + "|" + q.Ref + "|" + q.QuoteHash
+				} else {
+					key = "e|" + q.LeafID + "|" + q.Day + "|" + q.Ref
+				}
+				record(key, q.Domain)
+				return true
+			})
+			if len(item.Members) > 0 || item.MemberSummary != nil {
+				continue
 			}
 		}
 		if item.Domain != entry.Work && item.Domain != entry.Life {
@@ -481,6 +506,23 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			}
 		}
 	}
+	var classRoots []*entry.Entry
+	if e.Grain == entry.Class && len(e.Evidence) == 0 {
+		classRoots = []*entry.Entry{e}
+		visitClassMemberLeaves(st, e, func(q classLeafQuote) bool {
+			addDays = append(addDays, q.Day)
+			if w := entry.ISOWeekOfDay(q.Day); w != "" {
+				addWeeks = append(addWeeks, w)
+			}
+			if q.SceneType != "" {
+				addScenes = append(addScenes, q.SceneType)
+			}
+			if q.Workspace != "" {
+				workspaces[q.Workspace] = true
+			}
+			return true
+		})
+	}
 	if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
 		e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
 		h := e.MemberSummary.Ledger.Hydrate
@@ -493,7 +535,7 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			}
 		}
 	}
-	if hasDistinctCrossDomainEvents(st, expanded) {
+	if hasDistinctCrossDomainEvents(st, expanded, classRoots) {
 		addScenes = append(addScenes, entry.SceneCrossDomain)
 	}
 	if len(workspaces) >= 2 {
@@ -560,6 +602,7 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 	roots := backingEntriesForRule(r, st)
 	changed := false
 	var allExpanded []*entry.Entry
+	var classRoots []*entry.Entry
 	workspaces := map[string]bool{}
 	for _, e := range roots {
 		if HydrateFromEntry(r, st, e) {
@@ -575,6 +618,15 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 				}
 			}
 		}
+		if e.Grain == entry.Class && len(e.Evidence) == 0 {
+			classRoots = append(classRoots, e)
+			visitClassMemberLeaves(st, e, func(q classLeafQuote) bool {
+				if q.Workspace != "" {
+					workspaces[q.Workspace] = true
+				}
+				return true
+			})
+		}
 		if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
 			e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
 			for _, ws := range e.MemberSummary.Ledger.Hydrate.Workspaces {
@@ -585,7 +637,7 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 		}
 	}
 	if len(allExpanded) > 0 {
-		if hasDistinctCrossDomainEvents(st, allExpanded) {
+		if hasDistinctCrossDomainEvents(st, allExpanded, classRoots) {
 			if !slices.Contains(r.HydratedSceneTypes, entry.SceneCrossDomain) {
 				r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneCrossDomain)
 				changed = true
@@ -849,10 +901,12 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		p.HighStart = true
 	}
 
-	// Inspect backing entries in st (including 1-hop abstract->members).
+	// Inspect backing entries in st (1-hop abstract->members and 1-hop class->leaf quotes without 2-hop drilldown).
 	roots := backingEntriesForRule(r, st)
 	var allExpanded []*entry.Entry
+	var classRoots []*entry.Entry
 	workspaces := map[string]bool{}
+	seenQuoteKey := map[string]bool{}
 	for _, root := range roots {
 		if entry.IsAssistantNote(root.Origin) {
 			p.FromS6 = true
@@ -879,7 +933,14 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 					addPair(item.ID, dp)
 				}
 				if entry.IsNonS6UserQuoteEvidence(ev) {
-					p.NonS6UserQuotes++
+					qh := entry.QuoteNormHash(norm.Q(st.QuoteOf(ev)))
+					key := quoteDedupKey(ev.Day, ev.Ref, qh)
+					if key == "" || !seenQuoteKey[key] {
+						if key != "" {
+							seenQuoteKey[key] = true
+						}
+						p.NonS6UserQuotes++
+					}
 					if w := entry.ISOWeekOfDay(ev.Day); w != "" {
 						p.UserWeeks = addSortedUnique(p.UserWeeks, w)
 					}
@@ -903,6 +964,38 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 					workspaces[ws] = true
 				}
 			}
+		}
+		if root.Grain == entry.Class && len(root.Evidence) == 0 {
+			classRoots = append(classRoots, root)
+			visitClassMemberLeaves(st, root, func(q classLeafQuote) bool {
+				key := quoteDedupKey(q.Day, q.Ref, q.QuoteHash)
+				if key != "" {
+					if seenQuoteKey[key] {
+						return true
+					}
+					seenQuoteKey[key] = true
+				}
+				p.NonS6UserQuotes++
+				p.Days = addSortedUnique(p.Days, q.Day)
+				addPair(q.LeafID, q.Day)
+				if w := entry.ISOWeekOfDay(q.Day); w != "" {
+					p.UserWeeks = addSortedUnique(p.UserWeeks, w)
+				}
+				if q.SceneType != "" {
+					p.SceneTypes = addSortedUnique(p.SceneTypes, q.SceneType)
+				}
+				qid := q.LeafID
+				if q.QuoteRef != "" {
+					qid = q.QuoteRef
+				}
+				if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
+					p.QuoteIDs = addUnique(p.QuoteIDs, qid)
+				}
+				if q.Workspace != "" {
+					workspaces[q.Workspace] = true
+				}
+				return true
+			})
 		}
 		if root.Grain == entry.Abstract && len(root.Evidence) == 0 &&
 			root.MemberSummary != nil && root.MemberSummary.Ledger != nil && root.MemberSummary.Ledger.Hydrate != nil {
@@ -932,7 +1025,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		}
 	}
 	if len(allExpanded) > 0 {
-		if hasDistinctCrossDomainEvents(st, allExpanded) {
+		if hasDistinctCrossDomainEvents(st, allExpanded, classRoots) {
 			p.SceneTypes = addSortedUnique(p.SceneTypes, entry.SceneCrossDomain)
 		} else {
 			p.SceneTypes = slices.DeleteFunc(p.SceneTypes, func(sc string) bool {
