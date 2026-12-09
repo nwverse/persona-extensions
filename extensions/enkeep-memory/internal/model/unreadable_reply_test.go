@@ -387,7 +387,7 @@ func TestRouteUnreadableOutputClassificationAndNoLegacyFallback(t *testing.T) {
 		f := &fakeHub{answers: answers{
 			"synth-a": invalidOutputAnswer("$.observations: array must not be empty", `{"observations":[],"summary":[]}`),
 			"synth-b": invalidOutputAnswer("$.summary[0]: invalid character in field", `{"observations":[],"summary":[{}]}`),
-			"":        ok(`{"observations":[],"summary":[]}`),
+			"":        ok("legacy-purpose"),
 		}}
 		resp, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), Request{
 			Step:   "daily",
@@ -397,8 +397,8 @@ func TestRouteUnreadableOutputClassificationAndNoLegacyFallback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("schema mismatch with valid JSON fell into unreadable error instead of legacy fallback: %v", err)
 		}
-		if resp.Text != `{"observations":[],"summary":[]}` {
-			t.Fatalf("resp.Text = %q, want legacy valid JSON", resp.Text)
+		if resp.Model != "legacy-purpose" || resp.Text != `{"a":1}` {
+			t.Fatalf("resp = %+v, want legacy-purpose with {\"a\":1}", resp)
 		}
 		if joined(f.calls) != "[synth-a synth-b],[]" {
 			t.Fatalf("calls = %s, want [synth-a synth-b],[] (must fall back to legacy)", joined(f.calls))
