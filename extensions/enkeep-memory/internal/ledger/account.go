@@ -356,8 +356,12 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 
 	// 4. Unified tiered promotion engine (replaces legacy >=2 distinct-day auto-promotion).
 	// Shadow mode (default) blocks automatic standing promotion and automatic [硬] escalation.
-	// Per-observation in-place promotion fires only when this observation itself crosses the bar.
-	if pol.IsActive() {
+	// Per-observation in-place promotion applies only when a single direct observation itself
+	// crosses the bar; attaching an aggregate entry without direct inline evidence pulls in
+	// historical member leaves at once rather than representing a single new observation, so
+	// both standing promotion and hard escalation defer to bounded batch re-evaluation.
+	isAggregateWithoutInlineEvidence := hydrateEntry != nil && hydrateEntry.Grain == entry.Class && len(hydrateEntry.Evidence) == 0
+	if pol.IsActive() && !isAggregateWithoutInlineEvidence {
 		if r.Status == StatusProposed && !wasStandingEligible {
 			if ok, basis := s.standingPromotionEligible(r, st, asOf); ok {
 				r.Status = StatusActive

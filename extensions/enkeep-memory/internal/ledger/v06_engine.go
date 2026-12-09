@@ -390,7 +390,9 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry, classRo
 			}
 		}
 		if isClassRoot[item.ID] && item.Grain == entry.Class && len(item.Evidence) == 0 {
+			sawLeaf := false
 			visitClassMemberLeaves(st, item, func(q classLeafQuote) bool {
+				sawLeaf = true
 				if q.Domain != entry.Work && q.Domain != entry.Life {
 					return true
 				}
@@ -403,7 +405,7 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry, classRo
 				record(key, q.Domain)
 				return true
 			})
-			if len(item.Members) > 0 || item.MemberSummary != nil {
+			if sawLeaf {
 				continue
 			}
 		}

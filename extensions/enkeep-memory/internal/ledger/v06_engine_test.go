@@ -2629,3 +2629,131 @@ func TestClassBackedRuleColdTierRetierProjectionAndMap(t *testing.T) {
 		}
 	})
 }
+
+func TestAggregateEntryAttachmentDefersToBoundedBatchPromotion(t *testing.T) {
+	const asOf = "2026-11-10"
+	pol := activePolicy()
+
+	// 1. Creating a new rule from an unmapped aggregate entry (Class without inline Evidence)
+	// must NOT promote in-place, and must release under the per-pass cap on the next batch pass.
+	st := synthGardenHotState()
+	s := NewState()
+	cls := st.Entries["j-cls-garden"]
+	arNew := AccountFromEntryWithPolicy(s, st, cls, "", asOf, pol)
+	if arNew.RuleID == "" || !arNew.Created {
+		t.Fatalf("expected new rule creation from aggregate entry, got %+v", arNew)
+	}
+	rNew := s.Rules[arNew.RuleID]
+	if arNew.Promoted || rNew.Status != StatusProposed {
+		t.Fatalf("aggregate entry creation promoted in-place: promoted=%t status=%q", arNew.Promoted, rNew.Status)
+	}
+	if len(rNew.HydratedWeeks) != 3 {
+		t.Fatalf("expected aggregate entry leaves hydrated onto new rule, got weeks=%v", rNew.HydratedWeeks)
+	}
+
+	// 2. First-time attachment of an aggregate entry to an existing proposed rule must NOT promote in-place.
+	sAttach := NewState()
+	rAttach := synthGardenRule("lr-attach-agg", "j-seed-single")
+	rAttach.HydratedDays = []string{"2026-10-01"}
+	rAttach.HydratedWeeks = []string{"2026-W40"}
+	rAttach.HydratedSceneTypes = []string{entry.SceneAssistantChat}
+	sAttach.Rules[rAttach.ID] = rAttach
+	probe := *cls
+	probe.LedgerRef = rAttach.ID
+	arAttach := AccountFromEntryWithPolicy(sAttach, st, &probe, RelReinforce, asOf, pol)
+	if arAttach.Promoted || rAttach.Status != StatusProposed {
+		t.Fatalf("aggregate entry attach promoted in-place: promoted=%t status=%q", arAttach.Promoted, rAttach.Status)
+	}
+
+	// 3. First-time violation attachment of an aggregate entry to an active rule must NOT escalate in-place.
+	rHard := synthGardenRule("lr-attach-agg-hard", "j-seed-single")
+	rHard.Status = StatusActive
+	rHard.ViolationIDs = []string{"v-prev"}
+	rHard.ViolationCount = 1
+	rHard.ViolationDays = []string{"2026-11-02"}
+	rHard.ViolationEvents = []SightingEvent{{ID: "v-prev", Day: "2026-11-02", Quote: "forgot to rinse the spout"}}
+	rHard.RecentViol14d = 1
+	rHard.LastViolationAt = "2026-11-02"
+	sAttach.Rules[rHard.ID] = rHard
+	probeHard := *cls
+	probeHard.Type = "correction"
+	probeHard.Last = "2026-11-08"
+	probeHard.LedgerRef = rHard.ID
+	arHard := AccountFromEntryWithPolicy(sAttach, st, &probeHard, RelViolation, asOf, pol)
+	if arHard.Promoted || rHard.Status != StatusActive {
+		t.Fatalf("aggregate entry violation escalated in-place: promoted=%t status=%q", arHard.Promoted, rHard.Status)
+	}
+
+	// 4. Subsequent bounded batch pass promotes the deferred aggregate-backed rules strictly within the cap.
+	_, prom1, def1 := sAttach.EvaluateAutoPromotionsBounded(st, asOf, pol, 1, 1)
+	if prom1 != 1 || def1 != 1 {
+		t.Fatalf("bounded batch pass 1 mismatch: promoted=%d deferred=%d, want 1 / 1", prom1, def1)
+	}
+	_, prom2, def2 := sAttach.EvaluateAutoPromotionsBounded(st, asOf, pol, 1, 1)
+	if prom2 != 1 || def2 != 0 {
+		t.Fatalf("bounded batch pass 2 mismatch: promoted=%d deferred=%d, want 1 / 0", prom2, def2)
+	}
+	if rAttach.Status != StatusActive || rHard.Status != StatusHard {
+		t.Fatalf("expected both deferred rules promoted across two bounded passes: attach=%q hard=%q", rAttach.Status, rHard.Status)
+	}
+}
+
+func TestClassBackedRuleMissingColdSummaryPreservesCrossDomainFallback(t *testing.T) {
+	const asOf = "2026-11-10"
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			"j-act-work": {
+				ID:     "j-act-work",
+				Facet:  entry.Interaction,
+				Grain:  entry.Action,
+				Type:   "rule",
+				Text:   "Always rinse watering cans before storing dried herbs",
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				Domain: entry.Work,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				First:  "2026-10-05",
+				Last:   "2026-10-22",
+				Count:  3,
+				Evidence: []entry.Evidence{
+					{Source: entry.SrcAssistant, Ref: "chats/orchard-1", Day: "2026-10-05", Role: "user", Quote: "Rinse watering cans before storing thyme"},
+					{Source: entry.SrcAssistant, Ref: "chats/orchard-2", Day: "2026-10-14", Role: "user", Quote: "Wash cans before shelving rosemary"},
+					{Source: entry.SrcAssistant, Ref: "chats/orchard-3", Day: "2026-10-22", Role: "user", Quote: "Clean watering spouts before drying herbs"},
+				},
+			},
+			"j-cls-life-coldmiss": {
+				ID:            "j-cls-life-coldmiss",
+				Facet:         entry.Interaction,
+				Grain:         entry.Class,
+				Type:          "rule",
+				Text:          "Always rinse watering cans before storing dried herbs",
+				Status:        entry.Stable,
+				Origin:        entry.Behavior,
+				Domain:        entry.Life,
+				Members:       []string{"j-cold-missing-1"},
+				Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}},
+				First:         "2026-10-06",
+				Last:          "2026-10-20",
+				MemberSummary: nil,
+			},
+		},
+	}
+
+	s := NewState()
+	r := synthGardenRule("lr-cross-coldmiss", "j-act-work")
+	r.EvidenceIDs = []string{"j-act-work", "j-cls-life-coldmiss"}
+	s.Rules[r.ID] = r
+
+	HydrateRule(r, st)
+	provSt := CollectRuleProvenance(r, st)
+	provNil := CollectRuleProvenance(r, nil)
+	if !slices.Contains(provSt.SceneTypes, entry.SceneCrossDomain) || !slices.Contains(provNil.SceneTypes, entry.SceneCrossDomain) {
+		t.Fatalf("missing-summary class must preserve cross_domain fallback across st and nil: st=%v nil=%v",
+			provSt.SceneTypes, provNil.SceneTypes)
+	}
+	okSt, _, whySt := s.MeetsSchemeA(r, st, asOf)
+	okNil, _, whyNil := s.MeetsSchemeA(r, nil, asOf)
+	if !okSt || !okNil {
+		t.Fatalf("MeetsSchemeA mismatch with missing-summary cross_domain fallback: st=(%t,%q) nil=(%t,%q)", okSt, whySt, okNil, whyNil)
+	}
+}
