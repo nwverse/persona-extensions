@@ -242,9 +242,9 @@ func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
 	}
 }
 
-// N-1 dedicated test: HydrateFromEntry / HydrateState / Map never pollute legacy DistinctDays,
+// HydrateFromEntry / HydrateState / Map never pollute legacy DistinctDays,
 // so a simulated 0.5.4 reader continues seeing the exact pre-hydration single-day DistinctDays slice.
-func TestN1_HydrationNeverPollutesDistinctDays(t *testing.T) {
+func TestHydrationNeverPollutesDistinctDays(t *testing.T) {
 	st := &store.State{
 		Entries: map[string]*entry.Entry{
 			"i-multi": {
@@ -578,7 +578,7 @@ func TestShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 // (1) explicit switch AllowS6CorroboratedFourFacets controls 4-facet vs Interaction-only;
 // (2) non-S6 user quote is mandatory (0 non-S6 quotes = blocked);
 // (3) S6 reporting script & adhoc shell are blocked; shadow mode holds in manifest only.
-func TestOptionBS6_ThreeConditionGate(t *testing.T) {
+func TestS6BackflowThreeConditionGate(t *testing.T) {
 	st := &store.State{
 		Entries: map[string]*entry.Entry{
 			"j-s6-ok": {

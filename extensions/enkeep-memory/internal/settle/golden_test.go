@@ -118,8 +118,8 @@ func TestGoldenTable(t *testing.T) {
 		})
 	}
 
-	// Coverage manifest: every declarative G id the task requires in the JSON
-	// fixture set must be present. Core tombstone, anchor, ASR, weak-evidence, and replay properties have dedicated tests.
+	// Coverage manifest: every declarative case in the JSON fixture set must be present.
+	// Core tombstone, anchor, as-of/lifecycle, ASR, weak-evidence, and replay properties have dedicated tests.
 	required := []string{"case-01", "case-02", "case-03", "case-04", "case-05", "case-06", "case-07", "case-08", "case-09", "case-10", "case-11", "case-12", "case-13", "case-14"}
 	for _, id := range required {
 		if !seen[id] {

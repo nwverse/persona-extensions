@@ -74,10 +74,7 @@ func source(t *testing.T) (kbsrc.Source, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loc, err := time.LoadLocation("America/Los_Angeles")
-	if err != nil {
-		t.Fatal(err)
-	}
+	loc := time.FixedZone("UTC-8", -8*3600)
 	return FromDir(fx, dir, map[string]string{session: "user", "ffffffff-0000": "user"}, loc), dir
 }
 

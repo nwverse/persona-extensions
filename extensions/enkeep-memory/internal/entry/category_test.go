@@ -322,7 +322,7 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 		{"tp_emotion", Persona, "占位记录情绪耗竭、重度焦虑并每周做心理咨询", CatEmotion},
 		{"tp_finance_assets", Persona, "占位家庭资产配置并提前偿还房贷，同时记录信用卡账单还款日", CatFinance},
 		{"tp_legal_visa", Persona, "占位 visa renewal 与护照续签材料下月截止", CatLegalID},
-		{"tp_family_not_fiction", Persona, "占位样例：我的母亲下周复诊，伴侣一起陪同", CatRelationships},
+		{"tp_family_not_fiction", Persona, "占位人物甲的母亲下周复诊，占位伴侣陪同", CatRelationships},
 	}
 	for _, tc := range tpCases {
 		got := PayloadCategories(tc.facet, tc.text)

@@ -428,7 +428,7 @@ type ResidentLedgerItem struct {
 	UserEdited      bool         `json:"user_edited,omitempty"`       // T0 user-edited wording lock
 
 	// v0.6 standing qualification, Band 0 hot-slot, conflict, and ranking metadata (all omitempty).
-	StandingDisqualified bool    `json:"standing_disqualified,omitempty"` // legacy StatusActive failing multi-week qualification (stays recall/hot-slot only)
+	StandingDisqualified bool    `json:"standing_disqualified,omitempty"` // legacy StatusActive failing the automatic standing promotion gate (stays recall/hot-slot only)
 	HotSlotEligible      bool    `json:"hot_slot_eligible,omitempty"`     // 7-day Band 0 high-start correction passing all safety & shadow gates
 	RankScore            float64 `json:"rank_score,omitempty"`            // tie-breaking rank score (never a promotion threshold)
 	PermissionPolarity   string  `json:"permission_polarity,omitempty"`   // grant_or_relax | restrict_or_verify | neutral

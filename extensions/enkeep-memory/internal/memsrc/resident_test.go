@@ -399,7 +399,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		"quote-not-tainted": {
 			ID: "quote-not-tainted", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
 			Text: "记录果园浇水量时直接用每周表格，不要只记一次性总数", Count: 4, Last: "2026-11-22", Tagged: false,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看我体检占位健康事项数据时要例行方案"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看占位人物甲的体检占位健康事项数据时按例行方案"}},
 		},
 	}}
 

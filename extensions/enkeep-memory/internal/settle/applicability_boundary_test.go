@@ -9,9 +9,9 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// This file pins the E1 review findings M1-M6 and suggestions S1-S4 with
-// synthetic English inputs only. Every review "trigger input" is reproduced
-// and the post-ruling output is asserted.
+// This file verifies applicability boundary cases with synthetic English
+// inputs only, covering reach, corrections, place geometry, seed origins,
+// time bounds, actor normalization, and unverified marks.
 
 func reviewSession(place Place, main bool, actor ActorRole, now string) SessionFacts {
 	return SessionFacts{Place: place, MainConversation: main, Actor: actor, Now: now}
@@ -21,10 +21,10 @@ func reviewPersonaProject(project string) Place {
 	return Place{System: SystemPersona, Project: project}
 }
 
-// TestReviewM1ReachEveryTurnNeverWidensPlace pins ruling R1: the every_turn
+// TestReachEveryTurnNeverWidensPlace verifies that the every_turn
 // frequency reading and cross-project breadth never make Place unlimited;
 // unlimited has exactly three paths and always carries an empty LimitedTo.
-func TestReviewM1ReachEveryTurnNeverWidensPlace(t *testing.T) {
+func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 	// A: legacy default global + every_turn + legacy evidence: the default
 	// global protection must survive the frequency reading.
 	a := ComputeApplicability(ApplicabilityInput{
@@ -106,10 +106,10 @@ func TestReviewM1ReachEveryTurnNeverWidensPlace(t *testing.T) {
 	}
 }
 
-// TestReviewM2UnresolvedReachStaysUnstated pins ruling R2: a reach reading
+// TestUnresolvedReachStaysUnstated verifies that a reach reading
 // that cannot land on a concrete place/role keeps the dimension unstated with
 // a basis trace, instead of producing an empty limited set.
-func TestReviewM2UnresolvedReachStaysUnstated(t *testing.T) {
+func TestUnresolvedReachStaysUnstated(t *testing.T) {
 	// ReachProject with no workspace stamp.
 	p := ComputeApplicability(ApplicabilityInput{
 		ID:    "m2-place",
@@ -130,7 +130,7 @@ func TestReviewM2UnresolvedReachStaysUnstated(t *testing.T) {
 	}
 
 	// ReachOneOff with no unit ref resolves no task node AND must not
-	// masquerade as a main root to suppress citations (N5 Trigger A).
+	// masquerade as a main root to suppress citations.
 	oneOff := ComputeApplicability(ApplicabilityInput{
 		ID:       "m2-oneoff",
 		Reach:    entry.ReachOneOff,
@@ -159,10 +159,9 @@ func TestReviewM2UnresolvedReachStaysUnstated(t *testing.T) {
 	}
 }
 
-// TestReviewM3OrderedCorrectionStateMachine pins ruling R3 and the M3 fixes:
-// append-order override, revocation chains, limited-entry widening and the
-// actor dimension closed loop.
-func TestReviewM3OrderedCorrectionStateMachine(t *testing.T) {
+// TestOrderedCorrectionStateMachine verifies append-order override,
+// revocation chains, limited-entry widening, and the actor dimension closed loop.
+func TestOrderedCorrectionStateMachine(t *testing.T) {
 	alphaBase := func() ApplicabilityInput {
 		return ApplicabilityInput{
 			ID:            "m3-limited",
@@ -225,7 +224,7 @@ func TestReviewM3OrderedCorrectionStateMachine(t *testing.T) {
 		t.Errorf("M3.3 beta after later narrow: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
-	// 4. R3 order one: local B exclusion then direct global everywhere clears it.
+	// 4. Order one: local B exclusion then direct global everywhere clears it.
 	globalAfterLocal := ComputeApplicability(ApplicabilityInput{Corrections: []ApplicabilityCorrection{
 		{ID: "n1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace, Place: &beta},
 		{ID: "g1", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace, All: true, DirectUser: true},
@@ -240,7 +239,7 @@ func TestReviewM3OrderedCorrectionStateMachine(t *testing.T) {
 		t.Errorf("M3.4 C should show: %s", got.Reason)
 	}
 
-	// 5. R3 order two: direct global everywhere then local B exclusion persists.
+	// 5. Order two: direct global everywhere then local B exclusion persists.
 	localAfterGlobal := ComputeApplicability(ApplicabilityInput{Corrections: []ApplicabilityCorrection{
 		{ID: "g1", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace, All: true, DirectUser: true},
 		{ID: "n1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace, Place: &beta},
@@ -356,8 +355,8 @@ func TestReviewM3OrderedCorrectionStateMachine(t *testing.T) {
 	}
 }
 
-// TestReviewM4PlaceGeometry pins the geometry fixes and rulings R4①-⑤.
-func TestReviewM4PlaceGeometry(t *testing.T) {
+// TestPlaceGeometry verifies place containment, unlocated task coordinates, and root matching.
+func TestPlaceGeometry(t *testing.T) {
 	// 1. An unlocated S3 row keeps its unit task coordinate and must not
 	//    suppress the citation across the system like a main root.
 	unlocated := ComputeApplicability(ApplicabilityInput{
@@ -488,12 +487,12 @@ func TestReviewM4PlaceGeometry(t *testing.T) {
 	}
 }
 
-// TestReviewM5SeedOnlyOrigins pins ruling R5: seed-only entries keep their
+// TestSeedOnlyOrigins verifies that seed-only entries keep their
 // origin as system/citation, the seed and evidence spellings of one archive
 // share one system key, and case is normalized.
-func TestReviewM5SeedOnlyOrigins(t *testing.T) {
+func TestSeedOnlyOrigins(t *testing.T) {
 	// 1. Seed-only project scope must carry the seed system and stay isolated
-	//    from the persona main conversation (no leak), even without KnownProjects (RE1-F8).
+	//    from the persona main conversation, even without KnownProjects.
 	seedProject := ComputeApplicability(ApplicabilityInput{
 		ID:     "m5-1",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
@@ -556,8 +555,8 @@ func TestReviewM5SeedOnlyOrigins(t *testing.T) {
 	}
 }
 
-// TestReviewM6TimeValueAndAdapter pins ruling R6 and the M6 adapter fixes.
-func TestReviewM6TimeValueAndAdapter(t *testing.T) {
+// TestTimeValueAndAdapter verifies time-window tri-state values and entry adapter mapping.
+func TestTimeValueAndAdapter(t *testing.T) {
 	empty := ComputeApplicability(ApplicabilityInput{})
 	if empty.Time.Value != TriUnstated {
 		t.Errorf("M6 empty time value=%q want unstated", empty.Time.Value)
@@ -607,8 +606,8 @@ func TestReviewM6TimeValueAndAdapter(t *testing.T) {
 	}
 }
 
-// TestReviewS1ActorNormalizationAndUnknown pins S1 and ruling R7.
-func TestReviewS1ActorNormalizationAndUnknown(t *testing.T) {
+// TestActorNormalizationAndUnknown verifies actor whitespace/case normalization and empty-actor handling.
+func TestActorNormalizationAndUnknown(t *testing.T) {
 	app := ComputeApplicability(ApplicabilityInput{AddressedActors: []ActorRole{ActorWorker}})
 	for _, raw := range []ActorRole{" Worker ", "WORKER", "worker"} {
 		got := Match(app, reviewSession(Place{System: SystemPersona}, false, raw, "2026-12-06"))
@@ -621,7 +620,7 @@ func TestReviewS1ActorNormalizationAndUnknown(t *testing.T) {
 		t.Errorf("R7 empty actor: shown=%v unverified=%v want shown+mark", unknown.Shown, unknown.ActorUnverified)
 	}
 
-	// Normalized actor also hits Excluded (S1).
+	// Normalized actor also hits Excluded.
 	exclApp := ComputeApplicability(ApplicabilityInput{
 		Corrections: []ApplicabilityCorrection{{
 			ID: "ax1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, Actor: ActorWorker,
@@ -635,8 +634,8 @@ func TestReviewS1ActorNormalizationAndUnknown(t *testing.T) {
 	}
 }
 
-// TestReviewS3DeterministicDisplayAndCitationsCopy pins S3.
-func TestReviewS3DeterministicDisplayAndCitationsCopy(t *testing.T) {
+// TestDeterministicDisplayAndCitationsCopy verifies deterministic serialization and defensive citation copying.
+func TestDeterministicDisplayAndCitationsCopy(t *testing.T) {
 	mk := func(order []entry.Evidence) Applicability {
 		return ComputeApplicability(ApplicabilityInput{ID: "s3", Evidence: order})
 	}
@@ -665,8 +664,8 @@ func TestReviewS3DeterministicDisplayAndCitationsCopy(t *testing.T) {
 	}
 }
 
-// TestReviewS4BlindSpots covers the remaining S4-mandated gaps.
-func TestReviewS4BlindSpots(t *testing.T) {
+// TestApplicabilityEdgeCases covers multi-sighting, low-grade global widening, empty input, and person facts.
+func TestApplicabilityEdgeCases(t *testing.T) {
 	// Multiple non-correction sightings at distinct places never promote the
 	// unstated place value to unlimited.
 	multi := ComputeApplicability(ApplicabilityInput{
@@ -728,10 +727,10 @@ func containsString(ss []string, want string) bool {
 	return false
 }
 
-// TestReviewN1CoarseSessionChecksSystem pins N1 (ruling R4④): a non-main
-// coarse session (system only) must reject foreign-system constraints rather
+// TestCoarseSessionChecksSystem verifies that a non-main
+// coarse session (system only) rejects foreign-system constraints rather
 // than carrying them with PlaceUnverified.
-func TestReviewN1CoarseSessionChecksSystem(t *testing.T) {
+func TestCoarseSessionChecksSystem(t *testing.T) {
 	now := "2026-12-06"
 	foreign := ComputeApplicability(ApplicabilityInput{
 		ID:     "n1-foreign",
@@ -782,7 +781,7 @@ func TestReviewN1CoarseSessionChecksSystem(t *testing.T) {
 	}
 }
 
-// TestReviewN2CrossLayerCoverageAndMissingLayerUnverified pins N2:
+// TestCrossLayerCoverageAndMissingLayerUnverified verifies cross-layer matching:
 //   - Space:"life" never excludes or suppresses citations on a Space-omitting
 //     project session, and a Space:"work" positive limit carries with
 //     PlaceUnverified on a Space-omitting project session;
@@ -790,7 +789,7 @@ func TestReviewN1CoarseSessionChecksSystem(t *testing.T) {
 //     and hides a different concrete task;
 //   - a Project exclusion/evidence never excludes or suppresses citations on a
 //     Project-omitting task session.
-func TestReviewN2CrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
+func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	now := "2026-12-06"
 	projAlphaNoSpace := reviewSession(Place{System: SystemPersona, Project: "project-alpha"}, false, ActorMain, now)
 
@@ -898,11 +897,11 @@ func TestReviewN2CrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	}
 }
 
-// TestReviewN3CitationsIncludeWidenedPlaces pins N3 and ruling R8: active
+// TestCitationsIncludeWidenedPlaces verifies that active
 // "applies here too" places appear in structured Citations and CitationNote in
 // deterministic order, disappear on revoke, and pure correction-widened entries
 // with zero Evidence/Seed still produce citations.
-func TestReviewN3CitationsIncludeWidenedPlaces(t *testing.T) {
+func TestCitationsIncludeWidenedPlaces(t *testing.T) {
 	now := "2026-12-06"
 
 	// Trigger A: evidence at alpha + HereToo at beta -> gamma cites BOTH alpha and beta.
@@ -966,12 +965,12 @@ func TestReviewN3CitationsIncludeWidenedPlaces(t *testing.T) {
 	}
 }
 
-// TestReviewN5UnlocatedEvidenceSeedAndMainSpaces pins N5, R4①/③, and R5 minor
-// items: unlocated non-main evidence without Ref and Seed origins never act as
-// main roots; lowercase "s1" and custom MainSpaceNames work for main roots;
+// TestUnlocatedEvidenceSeedAndMainSpaces verifies unlocated evidence, seed origins,
+// and custom main spaces: unlocated non-main evidence without Ref and Seed origins
+// never act as main roots; lowercase "s1" and custom MainSpaceNames work for main roots;
 // legacy evidence + persona HereToo does not pollute scopeSystem; case-mixed
 // Seed.Source + Evidence.Ref deduplicate cleanly.
-func TestReviewN5UnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
+func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 	now := "2026-12-06"
 	beta := reviewSession(reviewPersonaProject("project-beta"), false, ActorMain, now)
 	mainSess := reviewSession(Place{System: SystemPersona}, true, ActorMain, now)
@@ -1024,7 +1023,7 @@ func TestReviewN5UnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		t.Errorf("N5 seed-only persona in beta: shown=%v cite=%v, want shown+cite", got.Shown, got.Cite)
 	}
 
-	// Lowercase "s1" and custom MainSpaceNames:["hq"] recognition (R4③).
+	// Lowercase "s1" and custom MainSpaceNames:["hq"] recognition.
 	customMain := ComputeApplicability(ApplicabilityInput{
 		ID:             "n5-custom-main",
 		MainSpaceNames: []string{"hq"},
@@ -1055,7 +1054,7 @@ func TestReviewN5UnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		t.Errorf("N5 Space=main under MainSpaceNames=[hq] must cite in beta: shown=%v cite=%v", got.Shown, got.Cite)
 	}
 
-	// M5 minor ②: legacy evidence + persona HereToo must NOT pollute scopeSystem.
+	// Legacy evidence + persona HereToo must NOT pollute scopeSystem.
 	legacyWidened := ComputeApplicability(ApplicabilityInput{
 		ID:     "m5-no-pollute",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
@@ -1077,7 +1076,7 @@ func TestReviewN5UnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		t.Errorf("M5 widened persona/project-alpha must show: %s", got.Reason)
 	}
 
-	// M5 minor ③: uppercase Seed.Source + lowercase Evidence seed ref deduplicates cleanly.
+	// Uppercase Seed.Source + lowercase Evidence seed ref deduplicates cleanly.
 	caseSeed := ComputeApplicability(ApplicabilityInput{
 		ID:   "m5-case-dedup",
 		Seed: &entry.SeedInfo{Source: "Legacy-Archive", ID: "r1", Confirmed: "2026-11-10"},
@@ -1090,9 +1089,9 @@ func TestReviewN5UnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 	}
 }
 
-// TestReviewN6UnverifiedMarksAndMinorFixes pins N6 (all three unverified marks)
-// plus the M6 empty TodoEndRef and ReachTaskKind minor items.
-func TestReviewN6UnverifiedMarksAndMinorFixes(t *testing.T) {
+// TestUnverifiedMarksAndAdapterBoundaries verifies all three unverified marks
+// plus empty TodoEndRef and ReachTaskKind adapter boundaries.
+func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 	now := "2026-12-06"
 	alpha := reviewSession(reviewPersonaProject("project-alpha"), false, ActorMain, now)
 
@@ -1190,7 +1189,7 @@ func TestReviewN6UnverifiedMarksAndMinorFixes(t *testing.T) {
 			got.Shown, got.ActorUnverified)
 	}
 
-	// M6 minor: empty &TodoEndRef{} does not mark Time as limited.
+	// Empty &TodoEndRef{} does not mark Time as limited.
 	emptyTodo := ComputeApplicability(ApplicabilityInput{
 		ID:      "m6-empty-todo",
 		TodoEnd: &TodoEndRef{TodoID: "  ", ResolvedAt: "  "},

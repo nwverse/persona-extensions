@@ -166,8 +166,8 @@ func TestMemoryClass_ToolsBlanketBanLiftedAndSafeDefault(t *testing.T) {
 	}
 }
 
-func TestMemoryClass_N1ForwardCompatibilityIsolation(t *testing.T) {
-	// N-1: workflow_policy and env_procedure MUST write to MemoryClassV06 while keeping legacy MemoryClass == ClassOpsRunbook.
+func TestMemoryClassForwardCompatibilityIsolation(t *testing.T) {
+	// Forward compatibility: workflow_policy and env_procedure MUST write to MemoryClassV06 while keeping legacy MemoryClass == ClassOpsRunbook.
 	for _, wantV06 := range []MemoryClass{ClassWorkflowPolicy, ClassEnvProcedure} {
 		e := &Entry{
 			ID:     "e-n1-" + string(wantV06),
