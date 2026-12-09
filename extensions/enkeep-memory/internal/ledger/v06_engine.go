@@ -1091,8 +1091,9 @@ func (s *State) meetsSchemeA(r *LedgerRule, st *store.State, asOfDay string, pre
 		return false, nil, fmt.Sprintf("scene_types_%d_below_%d", len(prov.SceneTypes), minScenes)
 	}
 
-	// Enforce 60-day quiet decay for workflow_policy.
-	if mc == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
+	// Enforce 60-day quiet decay for workflow_policy under legacy allocation;
+	// applicability profile removes category-based quiet decay in favor of valid-time readings.
+	if !preserveCoreProfile && mc == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
 		if age, ok := entry.AgeDays(prov.LatestActivityDay, asOfDay); ok && age >= WorkflowPolicyReviewDays {
 			return false, nil, "workflow_policy_expired"
 		}

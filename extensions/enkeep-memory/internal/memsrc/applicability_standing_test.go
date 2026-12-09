@@ -385,9 +385,25 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 	knownProjects := []string{"project-orchard", "project-shed"}
 	src := synthAppClaimsSource(st, knownProjects, nil, nil)
 
+	// Also add a project-scoped ledger rule (Tier 1 primarily_elsewhere) to verify yielded ledger
+	// rules also remain in entity-triggered recall with project subjects intact.
+	orchardLedger := entry.ResidentLedgerItem{
+		ID:             "lr-synth-orchard-1",
+		Kind:           entry.LedgerKindRule,
+		Scope:          "project:project-orchard",
+		Polarity:       "check",
+		Text:           "Orchard ledger guardrail: check graft tape tension on pear saplings: " + pad,
+		Status:         entry.LedgerStatusActive,
+		Origin:         "user_authored",
+		UserEdited:     true,
+		EvidenceCount:  2,
+		LastEvidenceAt: "2026-12-05",
+	}
+	extras := []Extra{{LedgerItems: []entry.ResidentLedgerItem{orchardLedger}}}
+
 	// 1. At 32768 B ceiling: exceeds legacy 16384 B, fits within 32768 B, and yields primarily_elsewhere FIRST.
 	var stats32K StandingYieldStats
-	cands32K, _ := CompileResidentWithOptions(st, nil, ApplicabilityMaxResidentBytes, CompileOptions{
+	cands32K, _ := CompileResidentWithOptions(st, extras, ApplicabilityMaxResidentBytes, CompileOptions{
 		AsOfDay:                 asOf,
 		StandingProfile:         StandingProfileApplicability,
 		UnifiedLine:             true,
@@ -400,8 +416,8 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 	if wire32K <= MaxResidentBytes || wire32K > ApplicabilityMaxResidentBytes {
 		t.Fatalf("32K standing wire bytes = %d, want in (%d, %d]", wire32K, MaxResidentBytes, ApplicabilityMaxResidentBytes)
 	}
-	if stats32K.PrimarilyElsewhere != 20 {
-		t.Fatalf("32K PrimarilyElsewhere yielded = %d, want all 20 yielded before higher tiers (stats=%+v)", stats32K.PrimarilyElsewhere, stats32K)
+	if stats32K.PrimarilyElsewhere != 21 {
+		t.Fatalf("32K PrimarilyElsewhere yielded = %d, want all 21 (20 entries + 1 scoped ledger rule) yielded before higher tiers (stats=%+v)", stats32K.PrimarilyElsewhere, stats32K)
 	}
 	if stats32K.EvidenceHere != 0 {
 		t.Fatalf("32K EvidenceHere yielded = %d, want 0 (stats=%+v)", stats32K.EvidenceHere, stats32K)
@@ -440,9 +456,43 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 		t.Fatalf("NoEvidenceHere stat %d does not match evicted count", stats32K.NoEvidenceHere)
 	}
 
-	// 2. Verify live memory.entries (HubPageWith): declares StandingBytes=32768 AND keeps EVERY yielded
-	// primarily_elsewhere entry in non-standing recall (Standing=false) with project-orchard subjects intact!
-	res, _, err := HubPageWith(st, nil, nil, Params{
+	// 2. At a tighter 22000 B ceiling: ALL 21 primarily_elsewhere + ALL 15 external-system no_evidence_here
+	// + some same-system no_evidence_here yield, while ALL 42 evidence_here (~20.4 KB) STILL survive!
+	var stats22K StandingYieldStats
+	cands22K, _ := CompileResidentWithOptions(st, extras, 22000, CompileOptions{
+		AsOfDay:                 asOf,
+		StandingProfile:         StandingProfileApplicability,
+		UnifiedLine:             true,
+		WireApplicabilityActive: true,
+		ClaimsSource:            src,
+		UnifiedLineContext:      settle.ClaimsContext{KnownProjects: knownProjects, MainSpaceNames: []string{"main"}},
+		YieldStats:              &stats22K,
+	})
+	if StandingWireBytes(cands22K) > 22000 {
+		t.Fatalf("22K standing wire bytes = %d, want <= 22000", StandingWireBytes(cands22K))
+	}
+	if stats22K.PrimarilyElsewhere != 21 || stats22K.NoEvidenceHere <= 15 || stats22K.EvidenceHere != 0 {
+		t.Fatalf("22K yield stats = %+v, want PrimarilyElsewhere=21 NoEvidenceHere>15 EvidenceHere=0", stats22K)
+	}
+	chosen22K := map[string]bool{}
+	for _, c := range cands22K {
+		chosen22K[c.ID] = true
+	}
+	for _, id := range tier2ExtIDs {
+		if chosen22K[id] {
+			t.Fatalf("external-system tier2 %s should have yielded before same-system tier2 at 22K", id)
+		}
+	}
+	for _, id := range tier3IDs {
+		if !chosen22K[id] {
+			t.Fatalf("evidence_here %s should survive at 22K while tier2 yields", id)
+		}
+	}
+
+	// 3. Verify live memory.entries (HubPageWith): declares StandingBytes=32768 AND keeps EVERY yielded
+	// primarily_elsewhere entry AND yielded project-scoped ledger rule in non-standing recall (Standing=false)
+	// with project-orchard subjects intact!
+	res, _, err := HubPageWith(st, nil, extras, Params{
 		Contribution:      "memory",
 		Limit:             MaxLimit,
 		ResidentBytes:     ApplicabilityMaxResidentBytes,
@@ -464,19 +514,19 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 	for _, e := range res.Entries {
 		entriesByID[e.ID] = e
 	}
-	for _, id := range tier1IDs {
+	for _, id := range append(slices.Clone(tier1IDs), orchardLedger.ID) {
 		ent, ok := entriesByID[id]
 		if !ok {
-			t.Fatalf("yielded primarily_elsewhere entry %s disappeared from memory.entries recall", id)
+			t.Fatalf("yielded primarily_elsewhere item %s disappeared from memory.entries recall", id)
 		}
 		if ent.Standing {
-			t.Fatalf("yielded entry %s should have Standing=false in memory.entries", id)
+			t.Fatalf("yielded item %s should have Standing=false in memory.entries", id)
 		}
 		if ent.Status != "active" {
-			t.Fatalf("yielded entry %s status = %q, want active", id, ent.Status)
+			t.Fatalf("yielded item %s status = %q, want active", id, ent.Status)
 		}
 		if !slices.Contains(ent.Subjects, "project-orchard") || !slices.Contains(ent.Subjects, "scope:project:project-orchard") {
-			t.Fatalf("yielded entry %s missing project recall subjects: got %v", id, ent.Subjects)
+			t.Fatalf("yielded item %s missing project recall subjects: got %v", id, ent.Subjects)
 		}
 	}
 }
@@ -484,7 +534,21 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 	ClearPagePoolCache()
 	asOf := "2026-12-09"
-	st := &store.State{Entries: map[string]*entry.Entry{}}
+	// Include both PortraitExportView claims AND standalone curated L0 Persona entries
+	// (one basic identity role entry + one personal-detail hobby entry) to verify the
+	// retention gate applies consistently across both carriers.
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"synth-l0-id": {
+			ID: "synth-l0-id", Facet: entry.Persona, Type: "role", Status: entry.Stable, Origin: entry.SelfReport,
+			Text: "Curates a synthetic coastal lighthouse archive", Count: 2, First: "2026-11-01", Last: "2026-12-05",
+			Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/lighthouse", Day: "2026-11-01", Role: "user", Who: entry.WhoSelf, Quote: "Curates a synthetic coastal lighthouse archive"}},
+		},
+		"synth-l0-detail": {
+			ID: "synth-l0-detail", Facet: entry.Persona, Type: "habit", Status: entry.Stable, Origin: entry.SelfReport,
+			Text: "Prefers sketching sea glass patterns with charcoal pencils on Sunday mornings", Count: 2, First: "2026-11-01", Last: "2026-12-05",
+			Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/charcoal", Day: "2026-11-01", Role: "user", Who: entry.WhoSelf, Quote: "Prefers sketching sea glass patterns with charcoal pencils on Sunday mornings"}},
+		},
+	}}
 
 	// 1 basic identity + 6 confirmed non-sensitive personal details (exceeding legacy 400B/350B caps)
 	// + 1 sensitive health_lifestyle claim that must NEVER enter standing.
@@ -514,7 +578,7 @@ func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 	for _, c := range beforeCands {
 		beforeSet[c.ID] = true
 	}
-	for _, wantID := range []string{"pc-id-1", "pc-comm-1", "pc-comm-2", "pc-val-1", "pc-think-1", "pc-int-1", "pc-int-2"} {
+	for _, wantID := range []string{"pc-id-1", "pc-comm-1", "pc-comm-2", "pc-val-1", "pc-think-1", "pc-int-1", "pc-int-2", "synth-l0-id", "synth-l0-detail"} {
 		if !beforeSet[wantID] {
 			t.Fatalf("with NonMainEntityRecallVerified=false, %s must remain standing; got=%v", wantID, mapKeysBool(beforeSet))
 		}
@@ -523,7 +587,7 @@ func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 		t.Fatal("sensitive portrait dimension claim must never enter standing")
 	}
 
-	// After non-main entity recall is verified (true): basic identity stays standing; 6 personal details move to recall_only.
+	// After non-main entity recall is verified (true): basic identity stays standing; personal details move to recall_only.
 	afterCands, afterTraces := CompileResidentWithOptions(st, extras, ApplicabilityMaxResidentBytes, CompileOptions{
 		AsOfDay:                     asOf,
 		StandingProfile:             StandingProfileApplicability,
@@ -534,10 +598,12 @@ func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 	for _, c := range afterCands {
 		afterSet[c.ID] = true
 	}
-	if !afterSet["pc-id-1"] {
-		t.Fatalf("basic identity must stay standing after verification; got=%v", mapKeysBool(afterSet))
+	for _, keepID := range []string{"pc-id-1", "synth-l0-id"} {
+		if !afterSet[keepID] {
+			t.Fatalf("basic identity %s must stay standing after verification; got=%v", keepID, mapKeysBool(afterSet))
+		}
 	}
-	for _, movedID := range []string{"pc-comm-1", "pc-comm-2", "pc-val-1", "pc-think-1", "pc-int-1", "pc-int-2"} {
+	for _, movedID := range []string{"pc-comm-1", "pc-comm-2", "pc-val-1", "pc-think-1", "pc-int-1", "pc-int-2", "synth-l0-detail"} {
 		if afterSet[movedID] {
 			t.Fatalf("personal detail %s should move out of standing when NonMainEntityRecallVerified=true", movedID)
 		}

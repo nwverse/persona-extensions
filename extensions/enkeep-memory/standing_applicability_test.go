@@ -357,6 +357,119 @@ func TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard(t *testing.T) {
 	if !errors.Is(cmdErr, ErrExitAuditFailed) {
 		t.Fatalf("exitAuditCmd at mismatched 16K ceiling err = %v, want ErrExitAuditFailed", cmdErr)
 	}
+
+	// 3. Small state whose applicability output fits within 16384 B passes at -resident-bytes 16384
+	// with budget_skipped == 0 (the guard fails strictly when actual output exceeds Hub's ceiling).
+	smallDir := t.TempDir()
+	smallStore, err := store.Open(smallDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallStore.S.ActiveDays = []string{"2026-12-09"}
+	smallEntry := &entry.Entry{
+		ID: "synth-small-1", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Use linen towels to dry stoneware cups", Choice: "Use linen towels to dry stoneware cups",
+		Count: 2, First: "2026-12-01", Last: "2026-12-08",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-small-1", Day: "2026-12-08",
+			SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: "Use linen towels to dry stoneware cups",
+		}},
+	}
+	smallEntry.Claims = buildRootApplicabilityClaims(t, smallEntry,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}, "2026-12-08",
+	)
+	smallStore.S.Entries[smallEntry.ID] = smallEntry
+	if err := smallStore.Save(); err != nil {
+		t.Fatal(err)
+	}
+	smallRep, err := runExitAudit(exitAuditOpts{
+		State:         smallDir,
+		Today:         "2026-12-09",
+		Lang:          "en",
+		ResidentBytes: 16384,
+		List:          memsrc.StandingProfileApplicability,
+		ClaimsRead:    curate.ClaimsReadOn,
+	})
+	if err != nil {
+		t.Fatalf("runExitAudit(small 16K): %v", err)
+	}
+	if !smallRep.Pass || smallRep.PerTurn.BudgetSkipped == nil || *smallRep.PerTurn.BudgetSkipped != 0 {
+		t.Fatalf("small applicability audit at 16K should pass with budget_skipped=0: pass=%v skipped=%v failures=%+v",
+			smallRep.Pass, smallRep.PerTurn.BudgetSkipped, smallRep.Failures)
+	}
+}
+
+func TestReviewBundleAndCLIValidationForApplicability(t *testing.T) {
+	memsrc.ClearPagePoolCache()
+	dir := buildLargeApplicabilityAuditFixture(t)
+
+	// 1. review-bundle supports -list applicability -resident-bytes 32768.
+	outBundle := t.TempDir()
+	if err := reviewBundleCmd([]string{
+		"-state", dir,
+		"-out", outBundle,
+		"-lang", "en",
+		"-today", "2026-12-09",
+		"-list", memsrc.StandingProfileApplicability,
+		"-resident-bytes", "32768",
+	}); err != nil {
+		t.Fatalf("reviewBundleCmd(applicability 32K): %v", err)
+	}
+	sumRaw, err := os.ReadFile(filepath.Join(outBundle, "summary-v04.json"))
+	if err != nil {
+		t.Fatalf("read summary-v04.json: %v", err)
+	}
+	var sum ReviewBundleSummary
+	if err := json.Unmarshal(sumRaw, &sum); err != nil {
+		t.Fatalf("unmarshal summary-v04.json: %v", err)
+	}
+	if sum.ResidentBytesLimit != 32768 || sum.ResidentBytesActual <= 16384 || sum.ResidentBytesActual > 32768 {
+		t.Fatalf("review-bundle applicability summary = (limit=%d actual=%d), want limit=32768 actual in (16384, 32768]",
+			sum.ResidentBytesLimit, sum.ResidentBytesActual)
+	}
+
+	// 2. CLI rejects unknown -list and negative -resident-bytes.
+	if err := exitsCmd([]string{"-state", filepath.Join(dir, "state.json"), "-out", t.TempDir(), "-list", "unknown"}); err == nil {
+		t.Fatal("exitsCmd accepted unknown -list")
+	}
+	if err := exitsCmd([]string{"-state", filepath.Join(dir, "state.json"), "-out", t.TempDir(), "-list", "applicability", "-resident-bytes", "-1"}); err == nil {
+		t.Fatal("exitsCmd accepted negative -resident-bytes")
+	}
+	if got, err := exitAuditRoom(memsrc.StandingProfileApplicability, 0); err != nil || got != 32768 {
+		t.Fatalf("exitAuditRoom(applicability, 0) = (%d, %v), want (32768, nil)", got, err)
+	}
+	if got, err := exitAuditRoom(memsrc.StandingProfileApplicability, 99999); err != nil || got != 32768 {
+		t.Fatalf("exitAuditRoom(applicability, 99999) = (%d, %v), want (32768, nil)", got, err)
+	}
+	if got, err := exitAuditRoom("", 32768); err != nil || got != 16384 {
+		t.Fatalf("exitAuditRoom(legacy, 32768) = (%d, %v), want (16384, nil)", got, err)
+	}
+
+	// 3. Deprecated core15 remains functional with its 8192 B / <=15 rules contract.
+	st, err := readState(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resCore, _, err := memsrc.HubPageWith(st, nil, nil, memsrc.Params{
+		Contribution: memorySourceID, Limit: 200, ResidentBytes: 8192, AsOfDay: "2026-12-09", StandingProfile: memsrc.StandingProfileCore15,
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith(core15): %v", err)
+	}
+	if resCore.StandingBytes != memsrc.Core15TotalBudgetBytes {
+		t.Fatalf("core15 StandingBytes = %d, want %d", resCore.StandingBytes, memsrc.Core15TotalBudgetBytes)
+	}
+	standCount := 0
+	for _, e := range resCore.Entries {
+		if e.Standing {
+			standCount++
+		}
+	}
+	if standCount > memsrc.Core15MaxRules {
+		t.Fatalf("core15 standing count = %d, want <= %d", standCount, memsrc.Core15MaxRules)
+	}
 }
 
 func TestExitsCLIApplicabilityListAndUpdateConfigHotApply(t *testing.T) {

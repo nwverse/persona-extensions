@@ -130,3 +130,50 @@ func TestRuleMemoryClassV06PreservingCoreProfile(t *testing.T) {
 			it.MemoryClassV06, it.StandingDisqualified, ok)
 	}
 }
+
+func TestApplicabilityPreservesOldWorkflowPolicyFromQuietDecay(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"synth-wf-old": {
+			ID:             "synth-wf-old",
+			Facet:          entry.Workflow,
+			Status:         entry.Stable,
+			Origin:         entry.Behavior,
+			MemoryClassV06: entry.ClassWorkflowPolicy,
+			Choice:         "Never skip rinsing glass beakers with distilled water before weighing",
+			Count:          3,
+			First:          "2026-07-01",
+			Last:           "2026-08-20",
+			Scopes:         []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/wf-1", Day: "2026-07-10", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: "Never skip rinsing glass beakers"},
+				{Source: entry.SrcAgent, Ref: "agents/wf-2", Day: "2026-08-01", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf, Quote: "Never skip rinsing glass beakers"},
+				{Source: entry.SrcAssistant, Ref: "chats/wf-3", Day: "2026-08-20", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: "Never skip rinsing glass beakers"},
+			},
+		},
+	}}
+	wfRule := &LedgerRule{
+		ID:             "lr-synth-wf-old",
+		Kind:           KindRule,
+		Scope:          "global",
+		Polarity:       PolarityCheck,
+		Text:           "Never skip rinsing glass beakers with distilled water before weighing",
+		Status:         StatusActive,
+		Origin:         OriginExtracted,
+		EvidenceCount:  3,
+		EvidenceIDs:    []string{"synth-wf-old"},
+		LastEvidenceAt: "2026-08-20",
+	}
+	s := &State{Rules: map[string]*LedgerRule{wfRule.ID: wfRule}}
+	pol := Policy{StandingAutoPromoteMode: StandingAutoPromoteActive}
+
+	// Legacy enforces 60-day quiet decay (2026-08-20 -> 2026-12-09 = 111d >= 60d -> disqualified).
+	legItems := s.ExportResidentWithOptions(st, "2026-12-09", pol, ExportOptions{UnifiedLine: false, PreserveCoreProfileClass: false})
+	if len(legItems) != 1 || !legItems[0].StandingDisqualified {
+		t.Fatalf("legacy old workflow_policy = %+v, want StandingDisqualified=true", legItems)
+	}
+	// Applicability removes category-based 60-day quiet decay -> remains qualified.
+	appItems := s.ExportResidentWithOptions(st, "2026-12-09", pol, ExportOptions{UnifiedLine: true, PreserveCoreProfileClass: true})
+	if len(appItems) != 1 || appItems[0].StandingDisqualified {
+		t.Fatalf("applicability old workflow_policy = %+v, want StandingDisqualified=false", appItems)
+	}
+}
