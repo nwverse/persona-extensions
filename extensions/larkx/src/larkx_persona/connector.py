@@ -1184,10 +1184,13 @@ class Connector:
         raise RpcError(_UNKNOWN_SEND)
 
     def _send(self, key, chat, text, reply_to, mentions=(), media=(), card=None):
-        root = None
+        root = reply_to or None
         if reply_to:
             quoted = self.store.message(reply_to) or {}
-            root = quoted.get("root") or reply_to
+            quoted_root = (quoted.get("root") or "").strip()
+            # A main-stream quote's root points to the earlier message, not to the topic to reply in.
+            if quoted_root not in ("", "0", reply_to) and self._in_topic(quoted, quoted_root):
+                root = quoted_root
         # Every file is uploaded before anything is sent: an upload that fails leaves the chat as it was, and the key
         # is given back so the same request may run again. An upload alone is seen by nobody.
         uploaded = []
