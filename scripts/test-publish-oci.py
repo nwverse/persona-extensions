@@ -262,8 +262,8 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
                          catalog.inventory_hash([catalog.entry_inventory(self.candidate)]))
 
     def test_metadata_only_refresh_reuses_packages_and_generates_new_payload(self):
-        demo_l10n = {"demo": {"en": {"name": "Demo", "description": "Synthetic English copy."},
-                               "ja": {"name": "デモ", "description": "合成の日本語コピー。"}}}
+        demo_l10n = {"demo": {"en": {"name": "Demo", "description": "Synthetic English copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "合成の日本語コピー。", "tags": ["デモ"]}}}
         # The signed catalog already carries the registry text, so the l10n drift signal is false and the
         # empty plan stays catalog_update_required=False; refresh_metadata still forces generation.
         self.candidate["l10n"] = copy.deepcopy(demo_l10n["demo"])
@@ -288,8 +288,8 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
     def test_l10n_registry_only_drift_empty_plan_still_generates_payload(self):
         # A registry-only translation change has no version entries or removed ids, but must still
         # regenerate the catalog; the plan flag is set as push() computes it.
-        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New English marketplace copy."},
-                               "ja": {"name": "デモ", "description": "新しい日本語の説明。"}}}
+        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New English marketplace copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "新しい日本語の説明。", "tags": ["デモ"]}}}
         self.body["extensions"] = [copy.deepcopy(self.candidate)]
         raw, _ = self.write_signed(self.body)
         plan = dict(self.plan, base_payload_sha256=oci.digest(raw), entries=[], removed_ids=[],
@@ -314,8 +314,8 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         # The empty version plan must really be empty: sign the candidate (the same 2.0.0 manifest the
         # source mocks return) so desired_entries() has no version difference. The only drift is the
         # registry translations absent from the signed catalog.
-        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New copy."},
-                               "ja": {"name": "デモ", "description": "新しい説明。"}}}
+        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "新しい説明。", "tags": ["デモ"]}}}
         self.body["extensions"] = [copy.deepcopy(self.candidate)]
         raw, _ = self.write_signed(self.body)
         _, raw_body = catalog.verified(self.catalog_path)
@@ -329,8 +329,8 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
     def test_push_plan_flag_includes_registry_l10n_drift_with_empty_versions(self):
         # push() itself must compute the l10n drift signal when the version plan is empty; it must not
         # construct a registry client because there are no package entries to publish or verify.
-        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New copy."},
-                               "ja": {"name": "デモ", "description": "新しい説明。"}}}
+        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "新しい説明。", "tags": ["デモ"]}}}
         self.body["extensions"] = [copy.deepcopy(self.candidate)]
         self.write_signed(self.body)
         output = self.directory / "push-l10n"
@@ -350,8 +350,8 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
     def test_downloads_failure_prevents_payload_output(self):
         args = self.args(plan=str(self.directory / "plan.json"), output=str(self.directory / "failed"), catalog=str(self.catalog_path))
         pathlib.Path(args.plan).write_bytes(catalog.encode(self.plan))
-        demo_l10n = {"demo": {"en": {"name": "Demo", "description": "Synthetic English copy."},
-                               "ja": {"name": "デモ", "description": "合成の日本語コピー。"}}}
+        demo_l10n = {"demo": {"en": {"name": "Demo", "description": "Synthetic English copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "合成の日本語コピー。", "tags": ["デモ"]}}}
         with mock.patch.object(publisher, "cutover_gate"), \
              mock.patch.object(publisher.catalog_l10n, "load_registry", return_value=demo_l10n), \
              mock.patch.object(publisher.downloads, "snapshot", side_effect=ValueError("synthetic unavailable")):

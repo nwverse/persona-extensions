@@ -24,8 +24,9 @@ const (
 	// answers stay readable and replayable with their own version (DailyAtLeast).
 	DailyPrompt  = "daily/22"
 	WeeklyPrompt = "weekly/2"
+	// MemoryPrompt memory/4 refreshes illustrative examples in the prompt with neutral ones; the rules are unchanged.
 	// MemoryPrompt memory/3 rewords the example pair in the profile section with neutral ones.
-	MemoryPrompt = "memory/3"
+	MemoryPrompt = "memory/4"
 	SynthPrompt  = "synth/1"
 	// RewritePrompt asks once more for wording the daily checks rejected (language, the word for the user).
 	RewritePrompt = "rewrite/1"

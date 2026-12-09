@@ -1,5 +1,11 @@
 # enkeep-memory changelog
 
+## 0.7.25
+
+- **Refresh illustrative examples in the memory and tier-2 disambiguation prompts.**
+  - Update illustrative examples in `internal/prompts/memory.md` (`memory/3` → `memory/4`) and `tier2SystemPrompt` (`internal/graph/resolve.go`), along with the prompt golden hash and tier-2 negative guardrail test literals; prompt rules are unchanged.
+  - No changes to runtime behavior, daily/overview/curate prompt versions, ruleset versions, manifest settings schema, or the root marketplace catalog.
+
 ## 0.7.24
 
 - **Refine configuration descriptions, documentation, and changelog wording.**

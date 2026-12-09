@@ -300,7 +300,7 @@ See the extension's [README](../../extensions/enkeep-memory/README.md) for the o
 
 ## Neutral prompt examples
 
-Since 0.7.11, the daily and memory prompts are `daily/22` and `memory/3`: only their example sentences changed, to neutral wording, together with the examples in the tier-2 disambiguation prompt. A day counts as rerun once per prompt version, so days in the rerun plan (the `rerun_range` setting plus days queued with `enkeep_rerun`) are read once more with `daily/22`; with an empty `rerun_range` and nothing queued, no extra days are read.
+Since 0.7.11, the daily and memory prompts are `daily/22` and `memory/3`: only their example sentences changed, to neutral wording, together with the examples in the tier-2 disambiguation prompt. A day counts as rerun once per prompt version, so days in the rerun plan (the `rerun_range` setting plus days queued with `enkeep_rerun`) are read once more with `daily/22`; with an empty `rerun_range` and nothing queued, no extra days are read. Since 0.7.25, the memory prompt is `memory/4` with refreshed illustrative examples alongside updated examples in the tier-2 disambiguation prompt; prompt rules, `daily/22`, and runtime behavior are unchanged.
 
 ## Refusal fallback, live route reload, and forced-rerun backfill
 
