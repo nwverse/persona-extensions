@@ -1,5 +1,14 @@
 # enkeep-memory changelog
 
+## 0.7.28
+
+- **Throttle daily Stage 2 checkpoint saves, enforce state-before-done persistence ordering, and drain active checkpoints on shutdown (`internal/curate`, `internal/store`, `app.go`, `main.go`).**
+  - Replace unconditional per-unit `Store.Save()` in `Curator.RunDailyWithPriorRefusals` with a 60-second checkpoint interval (`dailyCheckpointInterval = 60 * time.Second`) triggered only when units mutate state (including digestion, replay, refusals, rejections, cleared stale unparsed rejections, claims reread marker/backup changes, cached re-ingestion, and recording tracks), while keeping mandatory checkpoints at Stage 2 end (before releasing `AcquireItems`/`AcquireDone`), background pause, model outage, and context cancellation (without recording `ModelPause`).
+  - Persist `events.jsonl`, `quotes-v3.jsonl`, `items-v3.json`, and atomic `state.json` strictly before appending `done-index.jsonl` inside `Store.saveStateFileLocked()`, and call `Store.DiscardDirtyDone()` before releasing `AcquireDone()` on uncommitted exits in daily Stage 2 so `done-index.jsonl` never advances ahead of `state.json` on the daily path.
+  - Reuse valid on-disk `raw/<key>.json` answers during daily crash recovery (and skip redundant prefetching in `prefetchWindow`) so re-processing uncommitted units issues zero daily model calls (stored rewrites are reused when present; a unit whose previous rewrite call failed may retry one rewrite call). Clear prior rejections scoped strictly to the re-ingested part key (`clearRejectionsForKeys([]string{key})`) so post-state/pre-done replay remains idempotent across items, entries, digests, rule ledger sightings, and rejections.
+  - Coordinate active background passes in `app.Close()` with `runCtx`/`runCancel`/`runWG`, `sync.Once`, and a shared 8-second total shutdown deadline (6-second active-run budget) across active passes, background workers, and store close, keeping `SIGINT`/`SIGTERM` masked across `ext.Main` return until `a.Close()` finishes and skipping store close on timeout so atomic `state.json` rename and state-before-done ordering preserve consistency.
+  - Prompt versions, ruleset versions, manifest settings schema, `sdk/`, persisted file formats, and the root marketplace catalog are unchanged.
+
 ## 0.7.27
 
 - **Bounded reusable HTTP response buffer for paginated session reads and integer-only `signals.Run` diagnostics (`internal/hubapi`, `internal/signals`).**

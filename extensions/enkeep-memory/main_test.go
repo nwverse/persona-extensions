@@ -228,8 +228,8 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.7.27" {
-		t.Errorf("manifest version = %q, want 0.7.27", m.Version)
+	if m.Version != "0.7.28" {
+		t.Errorf("manifest version = %q, want 0.7.28", m.Version)
 	}
 	for _, wantScope := range []string{"assistant.entries.read", "assistant.entries.write"} {
 		if !slices.Contains(m.Permissions.Hub, wantScope) {
