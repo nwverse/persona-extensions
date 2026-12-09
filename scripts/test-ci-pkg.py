@@ -173,6 +173,55 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(decision.base, self.base)
         self.assertEqual(set(decision.paths), {"extensions/demo/app.go", "extensions/demo/new_test.go"})
 
+    def test_extension_and_own_guide_commit_selects_pkg(self):
+        self.commit_change("extensions/demo/app.go")
+        self.commit_change("docs/extensions/demo.md", "# Demo guide\n")
+        decision = self.decide()
+        self.assertEqual(decision.mode, "pkg", decision.reason)
+        self.assertEqual(set(decision.paths), {"extensions/demo/app.go", "docs/extensions/demo.md"})
+        self.assertIn("docs/extensions/demo.md", decision.reason)
+
+    def test_own_guide_only_commit_selects_pkg(self):
+        self.commit_change("docs/extensions/demo.md", "# Demo guide\n")
+        decision = self.decide()
+        self.assertEqual(decision.mode, "pkg", decision.reason)
+        self.assertEqual(decision.paths, ["docs/extensions/demo.md"])
+        self.assertIn("docs/extensions/demo.md", decision.reason)
+
+    def test_other_documentation_paths_fall_back_to_all(self):
+        cases = (
+            "docs/extensions/other.md",
+            "docs/extensions/README.md",
+            "docs/extensions/demo/nested.md",
+            "docs/extensions/demo.md/nested.md",
+            "docs/extensions/demo.markdown",
+            "docs/extensions/demo.md.bak",
+            "docs/extensions/DEMO.md",
+            "docs/demo.md",
+            "docs/releases.md",
+            "docs/README.md",
+        )
+        for path in cases:
+            with self.subTest(path=path):
+                repo = self.make_repo("ci-pkg-docs-shared-")
+                repo.write("extensions/demo/app.go", "package demo\n")
+                base = repo.commit("base")
+                repo.origin_main(base)
+                repo.write(path, "changed\n")
+                repo.commit("docs")
+                decision = ci_pkg.decide(repo.root, "demo", "", {})
+                self.assertEqual(decision.mode, "all", path)
+                self.assertIn(path, decision.reason)
+
+    def test_own_guide_does_not_excuse_another_documentation_change(self):
+        self.commit_change("docs/extensions/demo.md", "# Demo guide\n")
+        self.commit_change("docs/extensions/other.md", "# Other guide\n")
+        decision = self.decide()
+        self.assertEqual(decision.mode, "all")
+        self.assertIn("docs/extensions/other.md", decision.reason)
+        self.assertIn("shared repository path: docs/extensions/other.md", decision.reason)
+        self.assertNotIn("shared repository path: docs/extensions/demo.md", decision.reason)
+
     def test_shared_paths_always_fall_back_to_all(self):
         cases = (
             "scripts/ci.sh",
@@ -254,6 +303,42 @@ class DecisionTests(unittest.TestCase):
         for path in ("../escape", "/absolute", "extensions/demo/../other", "extensions//demo"):
             self.assertNotEqual(ci_pkg._path_kind(path, "demo"), "private", path)
 
+    def test_path_classification_allows_only_the_exact_own_guide(self):
+        self.assertEqual(ci_pkg._path_kind("docs/extensions/demo.md", "demo"), "private")
+        self.assertEqual(ci_pkg._path_kind("docs/extensions/a.b.md", "a.b"), "private")
+
+        shared_docs = (
+            ("docs/extensions/other.md", "demo"),
+            ("docs/extensions/demo.md", "other"),
+            ("docs/extensions/README.md", "demo"),
+            ("docs/extensions/demo/nested.md", "demo"),
+            ("docs/extensions/demo.md/nested.md", "demo"),
+            ("docs/extensions/demo.markdown", "demo"),
+            ("docs/extensions/demo.md.bak", "demo"),
+            ("docs/extensions/DEMO.md", "demo"),
+            ("docs/demo.md", "demo"),
+            ("docs/releases.md", "demo"),
+            ("docs/README.md", "demo"),
+            ("docs/extensions/demo.md/extra", "demo"),
+        )
+        for path, ext_id in shared_docs:
+            with self.subTest(path=path, ext_id=ext_id):
+                self.assertEqual(ci_pkg._path_kind(path, ext_id), "shared repository path")
+
+        invalid = (
+            "",
+            "/absolute",
+            ".",
+            "..",
+            "docs//extensions/demo.md",
+            "docs/./extensions/demo.md",
+            "docs/../extensions/demo.md",
+            "docs/extensions/demo.md/",
+        )
+        for path in invalid:
+            with self.subTest(path=path):
+                self.assertEqual(ci_pkg._path_kind(path, "demo"), "invalid path")
+
 
 class RouterProcessTests(unittest.TestCase):
     def setUp(self):
@@ -294,6 +379,24 @@ class RouterProcessTests(unittest.TestCase):
         self.assertIn("== pkg scope", result.stdout)
         self.assertEqual(self.args_file.read_text().splitlines(), ["pkg", "demo"])
 
+    def test_own_guide_only_change_execs_ci_sh_pkg(self):
+        self.repo.write("docs/extensions/demo.md", "# Demo guide\n")
+        self.repo.commit("guide")
+        result = self.invoke("demo", "--base", self.base)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("all changed paths are inside extensions/demo or docs/extensions/demo.md", result.stdout)
+        self.assertNotIn("full-gate fallback required", result.stdout)
+        self.assertEqual(self.args_file.read_text().splitlines(), ["pkg", "demo"])
+
+    def test_other_extension_guide_execs_full_ci(self):
+        self.repo.write("docs/extensions/other.md", "# Other guide\n")
+        self.repo.commit("other guide")
+        result = self.invoke("demo", "--base", self.base)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("full-gate fallback required", result.stdout)
+        self.assertIn("docs/extensions/other.md", result.stdout)
+        self.assertEqual(self.args_file.read_text(), "")
+
     def test_shared_change_execs_ci_sh_without_arguments(self):
         self.repo.write("scripts/shared-policy.py", "changed\n")
         self.repo.commit("shared")
@@ -321,6 +424,8 @@ class CiScriptSelectionTests(unittest.TestCase):
         self.bin.mkdir()
         self.log = self.root / "commands.log"
         shutil.copy2(ROOT / "scripts" / "ci.sh", self.scripts / "ci.sh")
+        shutil.copy2(ROOT / "scripts" / "ci-pkg.py", self.scripts / "ci-pkg.py")
+        shutil.copy2(ROOT / "scripts" / "ci-pkg.sh", self.scripts / "ci-pkg.sh")
 
         for name in PYTHON_STEPS:
             body = (
@@ -429,6 +534,58 @@ class CiScriptSelectionTests(unittest.TestCase):
         self.assertEqual([x for x in lines if x.startswith("package:")], ["package:alpha"])
         self.assertNotIn("python-extension:pyext", lines)
         self.assertFalse(any("TestFoldNearDuplicates" in x for x in lines))
+
+    def test_guide_only_router_change_still_runs_repository_wide_checks_in_pkg_mode(self):
+        git_home = self.root / "git-home"
+        git_home.mkdir()
+        git_env = {
+            **self.env,
+            "HOME": str(git_home),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_AUTHOR_NAME": "CI Test",
+            "GIT_AUTHOR_EMAIL": "ci-test@example.invalid",
+            "GIT_COMMITTER_NAME": "CI Test",
+            "GIT_COMMITTER_EMAIL": "ci-test@example.invalid",
+        }
+        run(["git", "init", "-q", "-b", "main", self.root], self.root, git_env)
+        run(["git", "add", "-A"], self.root, git_env)
+        run(["git", "commit", "-q", "-m", "base"], self.root, git_env)
+        base = run(["git", "rev-parse", "HEAD"], self.root, git_env).stdout.strip()
+
+        guide = self.root / "docs" / "extensions" / "alpha.md"
+        guide.parent.mkdir(parents=True)
+        guide.write_text("# Alpha guide\n", encoding="utf-8")
+        run(["git", "add", "-A"], self.root, git_env)
+        run(["git", "commit", "-q", "-m", "guide"], self.root, git_env)
+
+        result = run(
+            ["bash", "scripts/ci-pkg.sh", "alpha", "--base", base],
+            self.root,
+            git_env,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("selected extension: alpha", result.stdout)
+        self.assertIn("all changed paths are inside extensions/alpha or docs/extensions/alpha.md", result.stdout)
+        self.assertIn("== docs", result.stdout)
+        self.assertIn("== layout", result.stdout)
+        self.assertIn("== manifests", result.stdout)
+        self.assertIn("ci pkg alpha: ok", result.stdout)
+
+        lines = self.lines()
+        self.assert_global_checks(lines)
+        joined = "\n".join(lines)
+        for name in (
+            "check-docs.py",
+            "test-docs.py",
+            "check-layout.py",
+            "test-layout.py",
+            "test-ci-pkg.py",
+        ):
+            self.assertIn("python:" + name, joined)
+        self.assertIn("manifest:check", lines)
+        self.assertEqual([x for x in lines if x.startswith("package:")], ["package:alpha"])
 
     def test_pkg_python_extension_runs_unittest_and_package_only(self):
         result = self.run_ci("pkg", "pyext")
