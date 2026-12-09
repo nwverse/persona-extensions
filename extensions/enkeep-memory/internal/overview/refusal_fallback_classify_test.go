@@ -214,8 +214,9 @@ func TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig(t *testing.T) {
 				UpdatedAt: stamp(now),
 			}
 
-			makeRunner := func(refuse bool) (*Runner, *int) {
+			makeRunner := func(refuse bool) (*Runner, *int, *[]string) {
 				calls := 0
+				var seenRuleTexts []string
 				rt := &model.Route{
 					Long:  "synth-unused-long",
 					Short: "synth-unused-short",
@@ -262,6 +263,7 @@ func TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig(t *testing.T) {
 						var rids []string
 						for _, rl := range in.Rules {
 							rids = append(rids, rl.ID)
+							seenRuleTexts = append(seenRuleTexts, rl.Text)
 						}
 						replyObj := contractOutput{
 							Contracts: []contractProposal{{
@@ -298,10 +300,10 @@ func TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig(t *testing.T) {
 					Now:                func() time.Time { return now },
 					ApplicabilityMerge: tc.mode,
 				}
-				return r, &calls
+				return r, &calls, &seenRuleTexts
 			}
 
-			r1, calls1 := makeRunner(true)
+			r1, calls1, _ := makeRunner(true)
 			run1 := &Run{Period: "2026-W47", At: stamp(now), Counts: map[string]int{}}
 			if _, err := r1.SyncContracts(context.Background(), st, s, run1, "", stamp(now)); err != nil {
 				t.Fatalf("run1 SyncContracts error: %v", err)
@@ -313,8 +315,8 @@ func TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig(t *testing.T) {
 				t.Fatalf("run1 advanced ContractsSig to %q despite refused batch", s.ContractsSig)
 			}
 
-			// Run 2 on unchanged state MUST NOT skip unchanged and MUST send the contract batch.
-			r2, calls2 := makeRunner(false)
+			// Run 2 on unchanged state MUST NOT skip unchanged and MUST send all 4 rules in the batch.
+			r2, calls2, seen2 := makeRunner(false)
 			run2 := &Run{Period: "2026-W48", At: stamp(now), Counts: map[string]int{}}
 			if _, err := r2.SyncContracts(context.Background(), st, s, run2, "", stamp(now)); err != nil {
 				t.Fatalf("run2 SyncContracts error: %v", err)
@@ -325,12 +327,26 @@ func TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig(t *testing.T) {
 			if *calls2 != 1 || run2.Counts["contract_batches"] != 1 || run2.Counts["contracts_refused"] != 0 {
 				t.Fatalf("run2 calls=%d counts=%v, want calls=1 contract_batches=1 contracts_refused=0", *calls2, run2.Counts)
 			}
+			wantRuleTexts := []string{
+				"Check soil moisture before opening orchard drip valves",
+				"Label every sourdough starter jar with flour ratio and date",
+				"Vent brick pottery kilns overnight before lifting shelves",
+				"Weigh harvested apples by wooden crate before cellar shelving",
+			}
+			if len(*seen2) != 4 {
+				t.Fatalf("run2 sent %d rules (%v), want 4", len(*seen2), *seen2)
+			}
+			for _, want := range wantRuleTexts {
+				if !slices.Contains(*seen2, want) {
+					t.Fatalf("run2 model input missing rule %q; saw %v", want, *seen2)
+				}
+			}
 			if s.ContractsSig == "" {
 				t.Fatal("run2 did not advance ContractsSig after clean pass")
 			}
 
 			// Run 3 on unchanged state after a clean pass MUST skip unchanged with 0 calls.
-			r3, calls3 := makeRunner(false)
+			r3, calls3, _ := makeRunner(false)
 			run3 := &Run{Period: "2026-W49", At: stamp(now), Counts: map[string]int{}}
 			if _, err := r3.SyncContracts(context.Background(), st, s, run3, "", stamp(now)); err != nil {
 				t.Fatalf("run3 SyncContracts error: %v", err)

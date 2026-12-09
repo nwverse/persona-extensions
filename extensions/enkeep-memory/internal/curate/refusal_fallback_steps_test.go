@@ -572,10 +572,14 @@ func TestMergeChunkedLargeGroupRefusedDoesNotFreezeGroupSig(t *testing.T) {
 				Now:      func() time.Time { return now },
 			}
 			var run2Calls int
+			var sawRefusedChunk bool
 			var mu sync.Mutex
-			hub2 := makeRefusedThenFormatHub(t, rt2, func(_ string, _ string, _ []string) synthChainOutcome {
+			hub2 := makeRefusedThenFormatHub(t, rt2, func(_ string, userText string, _ []string) synthChainOutcome {
 				mu.Lock()
 				run2Calls++
+				if strings.Contains(userText, tc.firstMarker) {
+					sawRefusedChunk = true
+				}
 				mu.Unlock()
 				return synthChainOutcome{replyJSON: `{"kinds":[]}`}
 			})
@@ -588,6 +592,9 @@ func TestMergeChunkedLargeGroupRefusedDoesNotFreezeGroupSig(t *testing.T) {
 			}
 			if run2Calls != tc.wantChunks || run2.Counts["merge_calls"] != tc.wantChunks {
 				t.Fatalf("run2 calls=%d merge_calls=%d, want %d", run2Calls, run2.Counts["merge_calls"], tc.wantChunks)
+			}
+			if !sawRefusedChunk {
+				t.Fatalf("run2 model inputs never contained previously refused chunk marker %q", tc.firstMarker)
 			}
 			if c.St.S.MergeGroupSigs[tc.groupKey] == "" {
 				t.Fatalf("run2 did not persist MergeGroupSigs[%q] after all chunks succeeded", tc.groupKey)

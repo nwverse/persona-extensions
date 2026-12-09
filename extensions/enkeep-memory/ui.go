@@ -1143,9 +1143,9 @@ func (a *app) healthV05Section(st *store.State) (wire.Section, bool) {
 	if ls := a.ledgerSnapshot(); ls != nil {
 		items = append(items, a.shadowStatusRow(tr{}, ls))
 		if ls.MappedRefused > 0 {
-			sub := fmt.Sprintf("最近一次总账映射有 %d 批被模型拒答跳过，未推进签名，将在下次周级运行时自动重试。", ls.MappedRefused)
+			sub := fmt.Sprintf("最近一次总账映射有 %d 批被模型拒答、未能处理，将在下次每周整理时重试。", ls.MappedRefused)
 			if ls.MappedAt != "" {
-				sub = fmt.Sprintf("最近一次总账映射（%s）有 %d 批被模型拒答跳过，未推进签名，将在下次周级运行时自动重试。", ls.MappedAt, ls.MappedRefused)
+				sub = fmt.Sprintf("最近一次总账映射（%s）有 %d 批被模型拒答、未能处理，将在下次每周整理时重试。", ls.MappedAt, ls.MappedRefused)
 			}
 			items = append(items, wire.Component{
 				Type:     wire.ComponentRow,

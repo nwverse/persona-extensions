@@ -303,7 +303,7 @@ func TestHealthPageShowsLedgerMapRefusedCount(t *testing.T) {
 		t.Fatalf("health view 1 failed CheckView: %v", err)
 	}
 	hb1, _ := json.Marshal(hv1)
-	for _, want := range []string{"总账映射拒答", "拒答 1 批"} {
+	for _, want := range []string{"总账映射拒答", "拒答 1 批", "最近一次总账映射（2026-11-20）有 1 批被模型拒答、未能处理，将在下次每周整理时重试。"} {
 		if !strings.Contains(string(hb1), want) {
 			t.Errorf("health page after refused ledger map missing %q: %s", want, string(hb1))
 		}
