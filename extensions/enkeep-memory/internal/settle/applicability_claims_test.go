@@ -959,7 +959,7 @@ func TestWireMatchCollapsesInnerWhiteSpace(t *testing.T) {
 	}
 }
 
-// --- Review follow-ups ---
+// --- Correction lift and exclusion edge cases ---
 
 func sessAt(p Place, actor ActorRole, now string) SessionFacts {
 	return SessionFacts{Place: p, Actor: actor, Now: now}
@@ -1419,7 +1419,7 @@ func TestFoldWidenThenExcludeAncestor(t *testing.T) {
 	}
 }
 
-// --- Incremental review findings ---
+// --- Window folding and actor isolation edge cases ---
 
 func shownAt(r ClaimsReading, f SessionFacts) bool { return MatchClaims(r, f).Shown }
 

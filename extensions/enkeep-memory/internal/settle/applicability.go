@@ -96,12 +96,12 @@ type Place struct {
 	Task    string `json:"task,omitempty"`
 }
 
-// TodoEndRef is the reserved "until a to-do closes" time end (design 3.2/3.3;
-// E5 supplies the close event). E1 only holds the reference slot: the package
-// never subscribes to events or reads to-dos. ResolvedAt is the close date
-// (YYYY-MM-DD) supplied later by the event/daily-read path; empty means the
-// reference is unresolved and the end is unknown, so it must not expire the
-// entry.
+// TodoEndRef is the reserved "until a to-do closes" time end (the event
+// integration supplies the close event). This package only holds the reference
+// slot: it never subscribes to events or reads to-dos. ResolvedAt is the close
+// date (YYYY-MM-DD) supplied later by the event/daily-read path; empty means
+// the reference is unresolved and the end is unknown, so it must not expire
+// the entry.
 type TodoEndRef struct {
 	TodoID     string `json:"todo_id"`
 	ResolvedAt string `json:"resolved_at,omitempty"`
@@ -135,8 +135,7 @@ type ApplicabilityInput struct {
 	// (curate.scopesOf before the applicability redesign). Such a global is
 	// not an explicit "everywhere" claim: it reads as unstated, while the
 	// evidence/seed origins still record where the entry was said. The
-	// persisted entry does not record this
-	// distinction; the adapter supplies it (E1 open point U1, owned by E6).
+	// persisted entry does not record this distinction; the adapter supplies it.
 	LegacyDefaultGlobal bool `json:"legacy_default_global,omitempty"`
 
 	// PersonFact marks a fact about the user themselves (entry.SelfFact or a
@@ -157,8 +156,8 @@ type ApplicabilityInput struct {
 	//   3. Seed != nil (the entry comes from an imported seed archive whose
 	//      project:<name> scope is structured provenance). Known trade-off of
 	//      (3): if a seed entry later merges a model-authored fallback
-	//      ScopeProject, that name is also treated as resolved; offline E6
-	//      reconciliation audits this rather than E1.
+	//      ScopeProject, that name is also treated as resolved; offline
+	//      reconciliation audits this rather than ComputeApplicability.
 	//
 	// Any ScopeProject name that satisfies none of (1)-(3) does not bind a
 	// limit, stays unstated, and records "scope_name_unresolved_to_condition"
@@ -432,7 +431,7 @@ func ActorFromSessionClass(source string, c entry.SessionClass) (ActorRole, bool
 }
 
 // ComputeApplicability derives the three applicability readings from one
-// entry projection. It is the E1 pure calculation: no I/O, no model, no
+// entry projection. It is a pure calculation: no I/O, no model, no
 // clock. The result is deterministic for a given input; output order never
 // depends on evidence row order.
 func ComputeApplicability(in ApplicabilityInput) Applicability {
@@ -882,7 +881,7 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 // Parameters:
 //   - legacyDefaultGlobal: must be true when the entry's global scope is the
 //     old default fill rather than an explicit claim (persisted entries do not
-//     record that distinction; owned by E6).
+//     record that distinction; supplied by the caller/reconciliation layer).
 //   - corrections: the entry's applicability correction events in append order.
 //   - knownProjects: caller-supplied known project/workspace names used to
 //     verify entry.ScopeProject entries alongside code-stamped
@@ -890,7 +889,7 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 //     A ScopeProject binds when its normalized name is in knownProjects, equals
 //     any Evidence[i].Workspace on the entry, or the entry has Seed != nil
 //     (known trade-off: a fallback ScopeProject merged onto a seed entry also
-//     binds; audited offline in E6). Passing nil/empty still resolves evidence
+//     binds; audited offline during reconciliation). Passing nil/empty still resolves evidence
 //     workspaces and seed scopes while leaving unverified fallback strings
 //     unstated.
 //

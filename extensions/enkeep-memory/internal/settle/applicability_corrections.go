@@ -4,13 +4,12 @@ import (
 	"strings"
 )
 
-// This file is the E1 applicability correction replay. It is the pure,
+// This file implements applicability correction replay. It is the pure,
 // append-order state machine behind ComputeApplicability: correction events
 // are replayed in log order with revocation chains resolved first, mirroring
 // the tombstone replay in settle.go (buildTombstoneState) rather than
-// accumulating independent slices. The persisted JSONL codec and the two new
-// correction event kinds are owned by the later E6 package; this type is the
-// deterministic input E1 computes over.
+// accumulating independent slices. Persisted JSONL codecs live outside this
+// package; this type is the deterministic input ComputeApplicability folds.
 
 // CorrectionDimension selects which applicability dimension a correction
 // event targets. Every correction must name one dimension; events without an
@@ -65,7 +64,7 @@ type ApplicabilityCorrection struct {
 }
 
 // widenedPlaceRecord keeps the active widened place along with the event
-// metadata needed to emit deterministic R8 provenance citations.
+// metadata needed to emit deterministic provenance citations.
 type widenedPlaceRecord struct {
 	place Place
 	at    string
@@ -100,7 +99,7 @@ func newCorrectionState() correctionState {
 	}
 }
 
-// cleanPlace normalizes the system key (lower-cased per R5) and trims display
+// cleanPlace normalizes the system key (lower-cased) and trims display
 // whitespace on the remaining coordinates while preserving their casing.
 func cleanPlace(p Place) Place {
 	return Place{
@@ -115,7 +114,7 @@ func cleanPlace(p Place) Place {
 // infers it from the event's target fields when Dimension is empty
 // (compatibility with callers that omit Dimension). A non-empty unrecognized
 // Dimension returns ("", false) so the event is ignored rather than defaulting
-// to a place exclusion (RE1-F2).
+// to a place exclusion.
 func correctionDimension(e ApplicabilityCorrection) (CorrectionDimension, bool) {
 	if raw := normCoord(string(e.Dimension)); raw != "" {
 		switch raw {
@@ -174,7 +173,7 @@ func resolveRevokedIndices(events []ApplicabilityCorrection) map[int]bool {
 }
 
 // replayApplicabilityCorrections folds the active events in append order.
-// Later events override earlier ones in the same dimension (ruling R3):
+// Later events override earlier ones in the same dimension:
 //   - a concrete HereToo lifts prior NotHere exclusions at the same target or
 //     any target covered by it, and joins the active widened set;
 //   - a concrete NotHere removes prior HereToo widens at the same target or any
@@ -200,7 +199,7 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 		}
 		dim, ok := correctionDimension(e)
 		if !ok {
-			// RE1-F2: an explicit but unrecognized dimension must not default
+			// An explicit but unrecognized dimension must not default
 			// to place or actor; ignore the event and record the basis trace.
 			st.basis = append(st.basis, "correction_dimension_unknown")
 			continue

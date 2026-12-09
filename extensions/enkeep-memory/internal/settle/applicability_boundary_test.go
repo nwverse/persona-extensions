@@ -28,12 +28,12 @@ func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 	// A: legacy default global + every_turn + legacy evidence: the default
 	// global protection must survive the frequency reading.
 	a := ComputeApplicability(ApplicabilityInput{
-		ID:                  "m1-a",
+		ID:                  "every-turn-legacy-default",
 		Scopes:              []entry.Scope{{Kind: entry.ScopeGlobal}},
 		LegacyDefaultGlobal: true,
 		Reach:               entry.ReachEveryTurn,
 		Evidence: []entry.Evidence{{
-			Source: "legacy-archive", Ref: "archive/m1-a", Day: "2026-11-20",
+			Source: "legacy-archive", Ref: "archive/legacy-default", Day: "2026-11-20",
 		}},
 	})
 	if a.Place.Value != TriUnstated {
@@ -49,12 +49,12 @@ func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 
 	// B: explicit project scope + every_turn must stay project-limited.
 	b := ComputeApplicability(ApplicabilityInput{
-		ID:            "m1-b",
+		ID:            "every-turn-project-limited",
 		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
 		KnownProjects: []string{"project-alpha"},
 		Reach:         entry.ReachEveryTurn,
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/m1-b", Day: "2026-12-01",
+			Source: entry.SrcAssistant, Ref: "chats/project-limited", Day: "2026-12-01",
 			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Workspace: "project-alpha",
 		}},
 	})
@@ -68,12 +68,12 @@ func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 		t.Errorf("project-limited entry in alpha should show: %s", got.Detail)
 	}
 	if got := Match(b, reviewSession(Place{System: "legacy-platform", Project: "project-alpha"}, false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("cross-system same project name should mismatch: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("every_turn project-limited cross-system same project name should mismatch: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
 	// C: explicit non-default global + every_turn is unlimited with empty set.
 	c := ComputeApplicability(ApplicabilityInput{
-		ID:     "m1-c",
+		ID:     "every-turn-explicit-global",
 		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 		Reach:  entry.ReachEveryTurn,
 	})
@@ -87,12 +87,12 @@ func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 	// D: person fact with imported workspace + project reach: unlimited and
 	// no binding nodes; the workspace survives only in UsedAt.
 	d := ComputeApplicability(ApplicabilityInput{
-		ID:         "m1-d",
+		ID:         "person-fact-workspace",
 		PersonFact: true,
 		Scopes:     []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		Reach:      entry.ReachProject,
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/m1-d", Day: "2026-11-12", Workspace: "old-ws",
+			Source: entry.SrcAssistant, Ref: "chats/person-fact-ws", Day: "2026-11-12", Workspace: "old-ws",
 		}},
 	})
 	if d.Place.Value != TriUnlimited || len(d.Place.LimitedTo) != 0 {
@@ -112,7 +112,7 @@ func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 func TestUnresolvedReachStaysUnstated(t *testing.T) {
 	// ReachProject with no workspace stamp.
 	p := ComputeApplicability(ApplicabilityInput{
-		ID:    "m2-place",
+		ID:    "reach-project-no-ws",
 		Reach: entry.ReachProject,
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/1", Day: "2026-12-01",
@@ -132,7 +132,7 @@ func TestUnresolvedReachStaysUnstated(t *testing.T) {
 	// ReachOneOff with no unit ref resolves no task node AND must not
 	// masquerade as a main root to suppress citations.
 	oneOff := ComputeApplicability(ApplicabilityInput{
-		ID:       "m2-oneoff",
+		ID:       "reach-oneoff-no-ref",
 		Reach:    entry.ReachOneOff,
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Day: "2026-12-01"}},
 	})
@@ -144,14 +144,14 @@ func TestUnresolvedReachStaysUnstated(t *testing.T) {
 	}
 
 	// Cross-project is basis-only.
-	cross := ComputeApplicability(ApplicabilityInput{ID: "m2-cross", Reach: entry.ReachCrossProject})
+	cross := ComputeApplicability(ApplicabilityInput{ID: "reach-cross-project", Reach: entry.ReachCrossProject})
 	if cross.Place.Value != TriUnstated || !containsString(cross.Place.Basis, "reach_cross_project_claim") {
 		t.Errorf("cross-project reach: value=%q basis=%v", cross.Place.Value, cross.Place.Basis)
 	}
 
 	// Blank addressed actors normalize to no role limit.
 	actors := ComputeApplicability(ApplicabilityInput{
-		ID:              "m2-actor",
+		ID:              "blank-addressed-actors",
 		AddressedActors: []ActorRole{"", "  "},
 	})
 	if actors.Actor.Value != TriUnstated || len(actors.Actor.LimitedTo) != 0 {
@@ -164,11 +164,11 @@ func TestUnresolvedReachStaysUnstated(t *testing.T) {
 func TestOrderedCorrectionStateMachine(t *testing.T) {
 	alphaBase := func() ApplicabilityInput {
 		return ApplicabilityInput{
-			ID:            "m3-limited",
+			ID:            "alpha-limited-base",
 			Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
 			KnownProjects: []string{"project-alpha"},
 			Evidence: []entry.Evidence{{
-				Source: entry.SrcAssistant, Ref: "chats/m3", Day: "2026-12-01", Workspace: "project-alpha",
+				Source: entry.SrcAssistant, Ref: "chats/alpha-base", Day: "2026-12-01", Workspace: "project-alpha",
 			}},
 		}
 	}
@@ -360,7 +360,7 @@ func TestPlaceGeometry(t *testing.T) {
 	// 1. An unlocated S3 row keeps its unit task coordinate and must not
 	//    suppress the citation across the system like a main root.
 	unlocated := ComputeApplicability(ApplicabilityInput{
-		ID: "m4-1",
+		ID: "place-unlocated-s3",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAgent, Ref: "agents/1", Day: "2026-12-02", SessionClass: entry.SessionDispatchedTask,
 		}},
@@ -376,9 +376,9 @@ func TestPlaceGeometry(t *testing.T) {
 	// 2. Space bridge: evidence with Space+Project matches sessions that omit
 	//    Space (project-only or a task under the project) -> no citation.
 	spaced := ComputeApplicability(ApplicabilityInput{
-		ID: "m4-2",
+		ID: "place-work-spaced",
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/m4-2", Day: "2026-12-01",
+			Source: entry.SrcAssistant, Ref: "chats/work-spaced", Day: "2026-12-01",
 			Space: "work", Workspace: "project-alpha",
 		}},
 	})
@@ -419,10 +419,10 @@ func TestPlaceGeometry(t *testing.T) {
 	// 4. Main conversation carrying a configured space name still matches a
 	//    constraint that names a business space (main checks system only).
 	mainSpaceApp := ComputeApplicability(ApplicabilityInput{
-		ID:    "m4-4",
+		ID:    "place-main-space-check",
 		Reach: entry.ReachProject,
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/m4-4", Day: "2026-12-01",
+			Source: entry.SrcAssistant, Ref: "chats/main-space-check", Day: "2026-12-01",
 			Space: "work", Workspace: "project-alpha",
 		}},
 		MainSpaceNames: []string{"main"},
@@ -452,7 +452,7 @@ func TestPlaceGeometry(t *testing.T) {
 
 	// 7. A constraint with an empty system is unknown: no exclusion, mark.
 	unknownConstraint := ComputeApplicability(ApplicabilityInput{
-		ID:            "m4-7",
+		ID:            "place-empty-system-constraint",
 		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		KnownProjects: []string{"old-ws"},
 	})
@@ -469,11 +469,11 @@ func TestPlaceGeometry(t *testing.T) {
 		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
 		KnownProjects: []string{"project-alpha"},
 		Evidence: []entry.Evidence{{
-			Source: "legacy-archive", Ref: "archive/m4-8", Day: "2026-11-18", Workspace: "project-alpha",
+			Source: "legacy-archive", Ref: "archive/legacy-cross-proj", Day: "2026-11-18", Workspace: "project-alpha",
 		}},
 	})
 	if got := Match(cross, reviewSession(reviewPersonaProject("project-alpha"), false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("cross-system same project name should mismatch: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("place-geometry cross-system same project name should mismatch: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
 	// 9. Both sides name different spaces at the same project: conflict.
@@ -494,7 +494,7 @@ func TestSeedOnlyOrigins(t *testing.T) {
 	// 1. Seed-only project scope must carry the seed system and stay isolated
 	//    from the persona main conversation, even without KnownProjects.
 	seedProject := ComputeApplicability(ApplicabilityInput{
-		ID:     "m5-1",
+		ID:     "seed-project-scope",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		Seed:   &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
 	})
@@ -507,7 +507,7 @@ func TestSeedOnlyOrigins(t *testing.T) {
 
 	// 2. Seed-only legacy global default: unstated but with the origin citation.
 	seedGlobal := ComputeApplicability(ApplicabilityInput{
-		ID:                  "m5-2",
+		ID:                  "seed-legacy-global",
 		Scopes:              []entry.Scope{{Kind: entry.ScopeGlobal}},
 		LegacyDefaultGlobal: true,
 		Seed:                &entry.SeedInfo{Source: "legacy-archive", ID: "r2", Kind: "rule", Confirmed: "2026-11-10"},
@@ -526,7 +526,7 @@ func TestSeedOnlyOrigins(t *testing.T) {
 	// 3. seed/<origin> ref and <origin> source spellings unify to one key;
 	//    no "seed:" prefix may appear in the JSON output.
 	unified := ComputeApplicability(ApplicabilityInput{
-		ID:     "m5-3",
+		ID:     "seed-unified-system",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		Seed:   &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
 		Evidence: []entry.Evidence{
@@ -547,7 +547,7 @@ func TestSeedOnlyOrigins(t *testing.T) {
 
 	// 4. Seed source case is normalized.
 	seedCase := ComputeApplicability(ApplicabilityInput{
-		ID:   "m5-4",
+		ID:   "seed-case-normalized",
 		Seed: &entry.SeedInfo{Source: "Legacy-Archive", ID: "r3", Confirmed: "2026-11-10"},
 	})
 	if len(seedCase.Citations) != 1 || seedCase.Citations[0].System != "legacy-archive" {
@@ -637,7 +637,7 @@ func TestActorNormalizationAndUnknown(t *testing.T) {
 // TestDeterministicDisplayAndCitationsCopy verifies deterministic serialization and defensive citation copying.
 func TestDeterministicDisplayAndCitationsCopy(t *testing.T) {
 	mk := func(order []entry.Evidence) Applicability {
-		return ComputeApplicability(ApplicabilityInput{ID: "s3", Evidence: order})
+		return ComputeApplicability(ApplicabilityInput{ID: "det-display", Evidence: order})
 	}
 	evUpperFirst := []entry.Evidence{
 		{Source: entry.SrcAssistant, Ref: "chats/a", Day: "2026-12-01", Workspace: "Project-Alpha"},
@@ -651,7 +651,7 @@ func TestDeterministicDisplayAndCitationsCopy(t *testing.T) {
 	}
 
 	app := ComputeApplicability(ApplicabilityInput{
-		ID:       "s3-copy",
+		ID:       "det-citations-copy",
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/c", Day: "2026-12-01", Workspace: "project-alpha"}},
 	})
 	got := Match(app, reviewSession(reviewPersonaProject("project-alpha"), false, ActorMain, "2026-12-06"))
@@ -669,7 +669,7 @@ func TestApplicabilityEdgeCases(t *testing.T) {
 	// Multiple non-correction sightings at distinct places never promote the
 	// unstated place value to unlimited.
 	multi := ComputeApplicability(ApplicabilityInput{
-		ID: "s4-multi",
+		ID: "multi-project-unstated",
 		Evidence: []entry.Evidence{
 			{Source: entry.SrcAssistant, Ref: "chats/1", Day: "2026-12-01", Workspace: "project-alpha"},
 			{Source: entry.SrcAssistant, Ref: "chats/2", Day: "2026-12-02", Workspace: "project-beta"},
@@ -733,10 +733,10 @@ func containsString(ss []string, want string) bool {
 func TestCoarseSessionChecksSystem(t *testing.T) {
 	now := "2026-12-06"
 	foreign := ComputeApplicability(ApplicabilityInput{
-		ID:     "n1-foreign",
+		ID:     "coarse-foreign-scope",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		Evidence: []entry.Evidence{{
-			Source: "legacy-archive", Ref: "archive/n1", Day: "2026-11-10", Workspace: "old-ws",
+			Source: "legacy-archive", Ref: "archive/coarse-foreign", Day: "2026-11-10", Workspace: "old-ws",
 		}},
 	})
 	coarsePersona := reviewSession(Place{System: SystemPersona}, false, ActorBackground, now)
@@ -748,11 +748,11 @@ func TestCoarseSessionChecksSystem(t *testing.T) {
 
 	// Same-system concrete constraint: carry + PlaceUnverified.
 	sameSys := ComputeApplicability(ApplicabilityInput{
-		ID:            "n1-same",
+		ID:            "coarse-same-sys",
 		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
 		KnownProjects: []string{"project-alpha"},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/n1", Day: "2026-12-01", Workspace: "project-alpha",
+			Source: entry.SrcAssistant, Ref: "chats/coarse-same", Day: "2026-12-01", Workspace: "project-alpha",
 		}},
 	})
 	gotSame := Match(sameSys, coarsePersona)
@@ -763,11 +763,11 @@ func TestCoarseSessionChecksSystem(t *testing.T) {
 
 	// Explicit system-level constraint in the same system matches directly (verified).
 	widenedToRoot := ComputeApplicability(ApplicabilityInput{
-		ID:            "n1-root",
+		ID:            "coarse-widened-root",
 		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
 		KnownProjects: []string{"project-alpha"},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/n1r", Day: "2026-12-01", Workspace: "project-alpha",
+			Source: entry.SrcAssistant, Ref: "chats/coarse-root", Day: "2026-12-01", Workspace: "project-alpha",
 		}},
 		Corrections: []ApplicabilityCorrection{{
 			ID: "w1", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace,
@@ -796,7 +796,7 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	// 1. NotHere(Space: "life") vs {persona, project-alpha} (omits Space):
 	//    must NOT hide, and must mark PlaceUnverified.
 	lifeExcl := ComputeApplicability(ApplicabilityInput{
-		ID: "n2-life-excl",
+		ID: "space-life-excluded",
 		Corrections: []ApplicabilityCorrection{{
 			ID: "n1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace,
 			Place: &Place{System: SystemPersona, Space: "life"},
@@ -819,9 +819,9 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	// 2. Evidence at Space:"life" vs {persona, project-alpha} (omits Space):
 	//    must NOT suppress citation.
 	lifeEv := ComputeApplicability(ApplicabilityInput{
-		ID: "n2-life-ev",
+		ID: "space-life-evidence",
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/n2-life", Day: "2026-12-01", Space: "life",
+			Source: entry.SrcAssistant, Ref: "chats/space-life", Day: "2026-12-01", Space: "life",
 		}},
 	})
 	gotLifeEv := Match(lifeEv, projAlphaNoSpace)
@@ -832,7 +832,7 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	// 3. Limited to Space:"work" vs {persona, project-alpha} (omits Space):
 	//    same system, no conflict, session omits Space -> carry + PlaceUnverified.
 	workLimited := ComputeApplicability(ApplicabilityInput{
-		ID: "n2-work-limited",
+		ID: "space-work-limited",
 		Corrections: []ApplicabilityCorrection{
 			{ID: "na", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace, All: true},
 			{ID: "hw", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace, Place: &Place{System: SystemPersona, Space: "work"}},
@@ -855,7 +855,7 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	//    - vs {persona, Project: "project-beta", Task: "chats/other"}: conflict -> HidePlaceMismatch.
 	//    - vs {persona, Project: "project-beta", Task: "agents/1"}: exact task -> shown + verified.
 	oneOffTask := ComputeApplicability(ApplicabilityInput{
-		ID:    "n2-oneoff",
+		ID:    "space-oneoff-task",
 		Reach: entry.ReachOneOff,
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAgent, Ref: "agents/1", Day: "2026-12-02", SessionClass: entry.SessionDispatchedTask,
@@ -881,7 +881,7 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	//    must NOT exclude (marks PlaceUnverified) and must NOT suppress citation.
 	unrelatedTask := reviewSession(Place{System: SystemPersona, Task: "agents/unrelated"}, false, ActorWorker, now)
 	projExcl := ComputeApplicability(ApplicabilityInput{
-		ID: "n2-proj-excl",
+		ID: "space-proj-excluded",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/a", Day: "2026-12-01", Workspace: "project-alpha",
 		}},
@@ -906,9 +906,9 @@ func TestCitationsIncludeWidenedPlaces(t *testing.T) {
 
 	// Trigger A: evidence at alpha + HereToo at beta -> gamma cites BOTH alpha and beta.
 	withWiden := ComputeApplicability(ApplicabilityInput{
-		ID: "n3-a",
+		ID: "widen-with-evidence",
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/n3-a", Day: "2026-12-01", Workspace: "project-alpha",
+			Source: entry.SrcAssistant, Ref: "chats/widen-ev", Day: "2026-12-01", Workspace: "project-alpha",
 		}},
 		Corrections: []ApplicabilityCorrection{{
 			ID: "w1", At: "2026-12-06", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace,
@@ -931,7 +931,7 @@ func TestCitationsIncludeWidenedPlaces(t *testing.T) {
 
 	// Trigger B: pure correction widen with zero Evidence and zero Seed.
 	pureWiden := ComputeApplicability(ApplicabilityInput{
-		ID: "n3-b",
+		ID: "widen-correction-only",
 		Corrections: []ApplicabilityCorrection{{
 			ID: "w1", At: "2026-12-06", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace,
 			Place: &Place{System: SystemPersona, Project: "project-alpha"},
@@ -977,7 +977,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 
 	// Trigger A: non-main S3 with no Space, Workspace, or Ref -> never suppresses citations.
 	s3Bare := ComputeApplicability(ApplicabilityInput{
-		ID:       "n5-a-s3",
+		ID:       "main-root-s3-bare",
 		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Day: "2026-12-01"}},
 	})
 	if len(s3Bare.Place.MainRootSystems) != 0 {
@@ -997,10 +997,10 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 	// Trigger B: Seed with Source:"persona" + concrete Evidence at project-alpha:
 	// Seed must NOT synthesize a bare system root that suppresses beta's citation.
 	seedWithEv := ComputeApplicability(ApplicabilityInput{
-		ID:   "n5-b",
+		ID:   "main-root-seed-with-ev",
 		Seed: &entry.SeedInfo{Source: SystemPersona, ID: "r1", Confirmed: "2026-11-10"},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/n5-b", Day: "2026-12-01", Workspace: "project-alpha",
+			Source: entry.SrcAssistant, Ref: "chats/seed-with-ev", Day: "2026-12-01", Workspace: "project-alpha",
 		}},
 	})
 	if len(seedWithEv.Place.MainRootSystems) != 0 {
@@ -1016,7 +1016,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 
 	// Seed-only from Source:"persona" is still NOT a main root.
 	seedOnlyPersona := ComputeApplicability(ApplicabilityInput{
-		ID:   "n5-seed-only-persona",
+		ID:   "seed-only-persona",
 		Seed: &entry.SeedInfo{Source: SystemPersona, ID: "r2", Confirmed: "2026-11-10"},
 	})
 	if got := Match(seedOnlyPersona, beta); !got.Shown || !got.Cite {
@@ -1025,7 +1025,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 
 	// Lowercase "s1" and custom MainSpaceNames:["hq"] recognition.
 	customMain := ComputeApplicability(ApplicabilityInput{
-		ID:             "n5-custom-main",
+		ID:             "custom-main-space",
 		MainSpaceNames: []string{"hq"},
 		Evidence: []entry.Evidence{{
 			Source: "s1", Ref: "chats/hq-1", Day: "2026-12-01",
@@ -1040,7 +1040,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 	}
 	// Under MainSpaceNames:["hq"], Space:"main" is NOT a main space.
 	notMainUnderCustom := ComputeApplicability(ApplicabilityInput{
-		ID:             "n5-not-main-under-custom",
+		ID:             "not-main-under-custom",
 		MainSpaceNames: []string{"hq"},
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/main-1", Day: "2026-12-01",
@@ -1056,7 +1056,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 
 	// Legacy evidence + persona HereToo must NOT pollute scopeSystem.
 	legacyWidened := ComputeApplicability(ApplicabilityInput{
-		ID:     "m5-no-pollute",
+		ID:     "legacy-scope-no-pollute",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		Evidence: []entry.Evidence{{
 			Source: "legacy-archive", Ref: "archive/np", Day: "2026-11-10", Workspace: "old-ws",
@@ -1078,7 +1078,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 
 	// Uppercase Seed.Source + lowercase Evidence seed ref deduplicates cleanly.
 	caseSeed := ComputeApplicability(ApplicabilityInput{
-		ID:   "m5-case-dedup",
+		ID:   "seed-case-dedup",
 		Seed: &entry.SeedInfo{Source: "Legacy-Archive", ID: "r1", Confirmed: "2026-11-10"},
 		Evidence: []entry.Evidence{{
 			Source: "seed", Ref: "seed/legacy-archive/r1", Day: "2026-11-10",
@@ -1097,7 +1097,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 
 	// Trigger A: completely empty source/ref evidence -> SystemUnknown + PlaceUnverified + Cite.
 	emptyEv := ComputeApplicability(ApplicabilityInput{
-		ID:       "n6-a",
+		ID:       "unverified-empty-ev",
 		Evidence: []entry.Evidence{{Source: "", Ref: "", Day: "2026-12-01"}},
 	})
 	if !emptyEv.Place.SystemUnknown {
@@ -1130,7 +1130,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 
 	// Trigger B: unstated entry with same-system local exclusion + coarse session -> PlaceUnverified=true.
 	localExcl := ComputeApplicability(ApplicabilityInput{
-		ID: "n6-b",
+		ID: "unverified-local-excl",
 		Corrections: []ApplicabilityCorrection{{
 			ID: "nb1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace,
 			Place: &Place{System: SystemPersona, Project: "project-beta"},
@@ -1144,7 +1144,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 	}
 	// Foreign local exclusion + coarse persona session -> confirmed not excluded (PlaceUnverified=false).
 	foreignExcl := ComputeApplicability(ApplicabilityInput{
-		ID: "n6-b-foreign",
+		ID: "unverified-foreign-excl",
 		Corrections: []ApplicabilityCorrection{{
 			ID: "nf1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace,
 			Place: &Place{System: "legacy-archive", Project: "old-ws"},
@@ -1157,7 +1157,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 
 	// Trigger C: unstated actor with Excluded role + empty session Actor -> ActorUnverified=true.
 	actorExcl := ComputeApplicability(ApplicabilityInput{
-		ID: "n6-c",
+		ID: "unverified-actor-excl",
 		Corrections: []ApplicabilityCorrection{{
 			ID: "nc1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, Actor: ActorWorker,
 		}},
@@ -1191,7 +1191,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 
 	// Empty &TodoEndRef{} does not mark Time as limited.
 	emptyTodo := ComputeApplicability(ApplicabilityInput{
-		ID:      "m6-empty-todo",
+		ID:      "empty-todo-ref",
 		TodoEnd: &TodoEndRef{TodoID: "  ", ResolvedAt: "  "},
 	})
 	if emptyTodo.Time.Value != TriUnstated || emptyTodo.Time.TodoEnd != nil {
@@ -1229,11 +1229,11 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			app := ComputeApplicability(ApplicabilityInput{
-				ID:            "re1-f1-" + tc.name,
+				ID:            "unresolved-scope-" + tc.name,
 				Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: tc.scopeName}},
 				KnownProjects: known,
 				Evidence: []entry.Evidence{{
-					Source: entry.SrcAssistant, Ref: "chats/re1-f1-" + tc.name, Day: "2026-12-01",
+					Source: entry.SrcAssistant, Ref: "chats/unresolved-scope-" + tc.name, Day: "2026-12-01",
 					Space: "work", Workspace: "project-alpha",
 				}},
 			})
@@ -1261,10 +1261,10 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 	// Nil KnownProjects still binds when the ScopeProject name matches
 	// a code-stamped Evidence.Workspace on this entry.
 	nilListBackedByEv := ComputeApplicability(ApplicabilityInput{
-		ID:     "re1-f1-nil-list",
+		ID:     "scope-nil-list-backed",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/re1-f1-nil", Day: "2026-12-01", Workspace: "Project-Alpha",
+			Source: entry.SrcAssistant, Ref: "chats/scope-nil-backed", Day: "2026-12-01", Workspace: "Project-Alpha",
 		}},
 	})
 	if nilListBackedByEv.Place.Value != TriLimited || !containsPlace(nilListBackedByEv.Place.LimitedTo, Place{System: SystemPersona, Project: "project-alpha"}) {
@@ -1280,10 +1280,10 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 
 	// Nil KnownProjects with NO matching evidence Workspace and NO Seed stays unstated.
 	nilListUnbacked := ComputeApplicability(ApplicabilityInput{
-		ID:     "re1-f8-nil-unbacked",
+		ID:     "scope-nil-list-unbacked",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-beta"}},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/re1-f8-unbacked", Day: "2026-12-01",
+			Source: entry.SrcAssistant, Ref: "chats/scope-nil-unbacked", Day: "2026-12-01",
 		}},
 	})
 	if nilListUnbacked.Place.Value != TriUnstated || !containsString(nilListUnbacked.Place.Basis, "scope_name_unresolved_to_condition") {
@@ -1307,44 +1307,44 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 	}
 
 	// Legacy evidence workspace with nil KnownProjects stays limited and hidden in main.
-	c2NilList := ComputeApplicability(ApplicabilityInput{
+	legacyWSNilList := ComputeApplicability(ApplicabilityInput{
 		ID:     "legacy-ws-nil-known",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-workspace-alpha"}},
 		Evidence: []entry.Evidence{{
-			Source: "legacy-archive", Ref: "archive/ws-c2", Day: "2026-11-18", Workspace: "old-workspace-alpha",
+			Source: "legacy-archive", Ref: "archive/legacy-ws-2", Day: "2026-11-18", Workspace: "old-workspace-alpha",
 		}},
 	})
-	if c2NilList.Place.Value != TriLimited || !containsPlace(c2NilList.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-workspace-alpha"}) {
+	if legacyWSNilList.Place.Value != TriLimited || !containsPlace(legacyWSNilList.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-workspace-alpha"}) {
 		t.Fatalf("legacy evidence workspace nil KnownProjects: value=%q limited=%+v, want limited(legacy-archive/old-workspace-alpha)",
-			c2NilList.Place.Value, c2NilList.Place.LimitedTo)
+			legacyWSNilList.Place.Value, legacyWSNilList.Place.LimitedTo)
 	}
-	if got := Match(c2NilList, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
+	if got := Match(legacyWSNilList, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
 		t.Errorf("legacy evidence workspace nil KnownProjects in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
 	}
 
 	// Imported legacy seed with current-system-only KnownProjects (no legacy workspace names)
 	// MUST stay limited and hidden in the main conversation because Seed != nil.
-	m5OnlyCurrentKnown := ComputeApplicability(ApplicabilityInput{
+	legacySeedCurrentKnown := ComputeApplicability(ApplicabilityInput{
 		ID:            "legacy-seed-current-only",
 		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		KnownProjects: []string{"project-alpha", "project-beta"},
 		Seed:          &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
 	})
-	if m5OnlyCurrentKnown.Place.Value != TriLimited || !containsPlace(m5OnlyCurrentKnown.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-ws"}) {
+	if legacySeedCurrentKnown.Place.Value != TriLimited || !containsPlace(legacySeedCurrentKnown.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-ws"}) {
 		t.Fatalf("legacy seed with current-only KnownProjects: value=%q limited=%+v",
-			m5OnlyCurrentKnown.Place.Value, m5OnlyCurrentKnown.Place.LimitedTo)
+			legacySeedCurrentKnown.Place.Value, legacySeedCurrentKnown.Place.LimitedTo)
 	}
-	if got := Match(m5OnlyCurrentKnown, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
+	if got := Match(legacySeedCurrentKnown, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
 		t.Errorf("legacy seed with current-only KnownProjects in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
 	}
 
 	// Known project name (case-insensitive) continues to bind as limited.
 	knownApp := ComputeApplicability(ApplicabilityInput{
-		ID:            "re1-f1-known",
+		ID:            "scope-known-case",
 		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
 		KnownProjects: []string{"Project-Alpha"},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/re1-f1-known", Day: "2026-12-01",
+			Source: entry.SrcAssistant, Ref: "chats/scope-known", Day: "2026-12-01",
 		}},
 	})
 	if knownApp.Place.Value != TriLimited || !containsPlace(knownApp.Place.LimitedTo, Place{System: SystemPersona, Project: "project-alpha"}) {
@@ -1359,14 +1359,14 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 
 	// Mixed scopes: unresolved string is ignored while known project binds.
 	mixed := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f1-mixed",
+		ID: "scope-mixed-known",
 		Scopes: []entry.Scope{
 			{Kind: entry.ScopeProject, Name: "this workspace"},
 			{Kind: entry.ScopeProject, Name: "project-alpha"},
 		},
 		KnownProjects: known,
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/re1-f1-mix", Day: "2026-12-01", Workspace: "project-alpha",
+			Source: entry.SrcAssistant, Ref: "chats/scope-mixed", Day: "2026-12-01", Workspace: "project-alpha",
 		}},
 	})
 	if mixed.Place.Value != TriLimited || len(mixed.Place.LimitedTo) != 1 || mixed.Place.LimitedTo[0].Project != "project-alpha" {
@@ -1380,9 +1380,9 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 	// binds when KnownProjects names it and stays unstated when nil; a scope
 	// backed by Evidence.Workspace binds even when KnownProjects is nil.
 	eUnbacked := &entry.Entry{
-		ID:       "re1-f1-entry-unbacked",
+		ID:       "scope-entry-unbacked",
 		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/re1-f1-e", Day: "2026-12-01"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/scope-entry-u", Day: "2026-12-01"}},
 	}
 	if fromWithList := ComputeApplicability(ApplicabilityFromEntry(eUnbacked, false, nil, known)); fromWithList.Place.Value != TriLimited {
 		t.Errorf("adapter with KnownProjects: value=%q want limited", fromWithList.Place.Value)
@@ -1391,9 +1391,9 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 		t.Errorf("adapter unbacked with nil KnownProjects: value=%q want unstated", fromNilList.Place.Value)
 	}
 	eBacked := &entry.Entry{
-		ID:       "re1-f8-entry-backed",
+		ID:       "scope-entry-backed",
 		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/re1-f8-e", Day: "2026-12-01", Workspace: "project-alpha"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/scope-entry-b", Day: "2026-12-01", Workspace: "project-alpha"}},
 	}
 	if fromBackedNil := ComputeApplicability(ApplicabilityFromEntry(eBacked, false, nil, nil)); fromBackedNil.Place.Value != TriLimited {
 		t.Errorf("adapter workspace-backed with nil KnownProjects: value=%q want limited", fromBackedNil.Place.Value)

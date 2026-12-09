@@ -1,7 +1,7 @@
 package settle
 
-// This file defines the place-line geometry primitives for the E1 applicability
-// library. Every place-matching consumer in the package - positive constraint
+// This file defines the place-line geometry primitives for applicability
+// matching. Every place-matching consumer in the package - positive constraint
 // matching, exclusion coverage and lift, per-session citation suppression,
 // unverified-place marking, and correction-replay ancestor overrides - calls
 // only this small set of primitives instead of re-deriving coordinate rules.
