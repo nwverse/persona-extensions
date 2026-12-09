@@ -78,6 +78,9 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 	if ls.MappedAt != "" {
 		meta += t.f(" · 最近映射 %s", " · last mapped %s", ls.MappedAt)
 	}
+	if ls.MappedRefused > 0 {
+		meta += t.f(" · 映射拒答 %d 批", " · map refused %d", ls.MappedRefused)
+	}
 	v.Sections = append(v.Sections, wire.Section{
 		Items: []wire.Component{
 			secondary(meta),

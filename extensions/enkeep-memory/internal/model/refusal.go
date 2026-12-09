@@ -2,11 +2,12 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
 
-// RefusalError wraps ErrRefused with the candidate models attempted before the call failed.
+// RefusalError wraps ErrRefused with the candidate models tried before the call failed.
 type RefusalError struct {
 	Message string
 	Models  []string
@@ -28,6 +29,24 @@ func RefusedModels(err error) []string {
 		return nil
 	}
 	return slices.Clone(re.Models)
+}
+
+func newRefusalError(attempts []Attempt, fallback string) *RefusalError {
+	return &RefusalError{
+		Message: refusalChainMessage(attempts, fallback),
+		Models:  attemptedModels(attempts),
+	}
+}
+
+func refusalChainMessage(attempts []Attempt, fallback string) string {
+	if len(attempts) <= 1 {
+		return fallback
+	}
+	parts := make([]string, 0, len(attempts))
+	for _, a := range attempts {
+		parts = append(parts, fmt.Sprintf("%s: %s", cmpOr(strings.TrimSpace(a.Model), "unknown"), cmpOr(strings.TrimSpace(a.Reason), ReasonError)))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // RefusalReason strips the common refusal and RPC prefixes from err, leaving only the short hub reason.

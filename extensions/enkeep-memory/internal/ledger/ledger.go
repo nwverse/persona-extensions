@@ -303,6 +303,7 @@ type State struct {
 	Rules            map[string]*LedgerRule   `json:"rules"`
 	MappedSig        string                   `json:"mapped_sig,omitempty"`
 	MappedAt         string                   `json:"mapped_at,omitempty"`
+	MappedRefused    int                      `json:"mapped_refused,omitempty"`
 	UpdatedAt        string                   `json:"updated_at,omitempty"`
 	RejectedLineages []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
 }

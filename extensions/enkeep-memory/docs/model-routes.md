@@ -23,18 +23,32 @@ The chain of a call is (deduplicated, capped at 8 candidates — the hub's limit
    shipped in the public package; operators configure model ids offered by their hub providers. When `model_fallback` is
    empty, the candidate list (`models`) sent to the hub is byte-for-byte unchanged.
 
-### Passthrough refusals (`stop_reason: "refusal"`) and mixed refusal/not-offered chains
+### Passthrough refusals (`stop_reason: "refusal"`) and mixed refusal chains
 
 Some upstreams return a normal response carrying `stop_reason: "refusal"` instead of an error, so the hub returns that
 candidate as if it succeeded. When that happens on any multi-candidate chain (whether from `model_primary`,
 `model_fallback`, or a caller-supplied chain such as Overview) and further candidates remain after the refusing
 candidate, the route records the refusal attempt and sends a follow-up `model.complete` call with the remaining tail of
 the chain. When the user switched candidate lists off or replaced the list on the purpose, or when the refusing
-candidate was already the last in the chain, the route stops immediately and returns a refusal to the caller.
+candidate was already the last in the chain, the route stops immediately and classifies the unanswered call through the
+same ordered rule below.
 
-When every attempted candidate in a call either refused or was `not_offered` (and at least one refused), the route
-classifies the final error as a refusal (`ErrRefused`, allowing callers to split/skip and record a refusal trace) rather
-than `ErrUnavailable`, even when the last candidate in the chain was `not_offered`.
+When no candidate answers, the route applies one ordered classification rule:
+
+1. Context cancellation, transport errors, and hub-level unavailability (`assistant_offline`, `permission_denied`,
+   `unknown_method`, `unsupported`) return immediately as cancellation/transport errors or `ErrUnavailable`.
+2. If any candidate in the call was held by the hub (`model_paused`, in any order including across passthrough refusal
+   continuations), the route returns `*PausedError` (`ErrPaused` and `ErrUnavailable`) so `Hub.Complete` waits out the
+   hold and retries the whole chain.
+3. A single-candidate `invalid_output` reply is handed to the step for per-item checks only when no candidate in the
+   chain refused; if an earlier candidate refused, the trailing `invalid_output` remains a `format` failure.
+4. Chains where every candidate was `not_offered`, or where every candidate was `format`/`not_offered` with no refusal,
+   fall back to the legacy purpose-model call.
+5. Otherwise, if **any** candidate in the unanswered chain refused—regardless of candidate order or whether other
+   candidates failed with `format`, `error`, `empty`, `timeout`, `not_offered`, or other candidate-level error
+   codes—the route classifies the final error as `*RefusalError` (`ErrRefused`, not `ErrUnavailable`), carrying a
+   content-free multi-candidate summary (`"<model>: <reason>; ..."`, model IDs and failure codes only). Single-candidate
+   refusal messages stay byte-for-byte unchanged.
 
 ### Live configuration updates
 
