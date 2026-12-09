@@ -325,7 +325,7 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 						continue
 					}
 				}
-				return rt.finishUnanswered(ctx, began, r, est, size, allAttempts, priorHeld, Response{}, false, note, legacy, nil, "stop_reason refusal")
+				return rt.finishUnanswered(ctx, began, r, est, size, allAttempts, priorHeld, Response{}, false, false, note, legacy, nil, "stop_reason refusal")
 			}
 			resp := response(r, out.ModelCompleteResult)
 			if resp.Model == "" {
