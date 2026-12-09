@@ -431,8 +431,10 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 		a.histMu.Lock()
 		a.histLastDiscover = time.Now()
 		a.histMu.Unlock()
-		if _, derr := a.RunHistoryDiscover(ctx); derr != nil {
+		if drep, derr := a.RunHistoryDiscover(ctx); derr != nil {
 			log.Printf("enkeep-memory history: scheduled discovery: %v", derr)
+		} else if drep != nil {
+			log.Printf("enkeep-memory history: %s", drep.SummaryLine())
 		}
 	}
 

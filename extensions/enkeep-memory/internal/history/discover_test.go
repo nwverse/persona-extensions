@@ -507,3 +507,298 @@ func TestRunDiscoverRepairsTornDirtyTail(t *testing.T) {
 		t.Fatalf("unexpected counts after repair: dirty=%d listed=%d", rep.DirtyIDs, rep.ListedChats)
 	}
 }
+
+func TestRunDiscoverCrossSourceFairnessAndNoAbortOnTruncate(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	store := h2TestStore(t)
+	kb := newFakeKB()
+
+	// Source "alpha" has one dirty 20-day chat that would have exhausted the round budget
+	// and aborted discovery under the old lexicographic ordering; "beta", "gamma", and
+	// lexicographically last "zeta" each have an unscanned 2-day chat.
+	alphaDays := map[string][]string{}
+	for d := 1; d <= 20; d++ {
+		day := time.Date(2025, 5, d, 9, 0, 0, 0, time.UTC).Format(DayLayout)
+		alphaDays[day] = []string{"09:00 Miller: flour sack " + strconv.Itoa(d)}
+	}
+	alphaLast := time.Date(2025, 5, 20, 9, 0, 0, 0, time.UTC)
+	kb.chats = append(kb.chats, KBChat{ID: "alpha-long", Source: "alpha", Updated: alphaLast})
+	kb.metas["alpha-long"] = KBMeta{ID: "alpha-long", Source: "alpha", Messages: 20, LastAt: alphaLast}
+	kb.setChain("alpha-long", alphaDays)
+	if err := store.DirtySet().Append(DirtyRecord{Chat: "alpha-long", SeenAt: now.Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, src := range []string{"beta", "gamma", "zeta"} {
+		id := src + "-1"
+		last := time.Date(2025, 6, 2, 10, 0, 0, 0, time.UTC)
+		kb.chats = append(kb.chats, KBChat{ID: id, Source: src, Updated: last})
+		kb.metas[id] = KBMeta{ID: id, Source: src, Messages: 2, LastAt: last}
+		kb.setChain(id, map[string][]string{
+			"2025-06-01": {"10:00 Grower: " + src + " apple crate one"},
+			"2025-06-02": {"10:00 Grower: " + src + " apple crate two"},
+		})
+	}
+
+	cfg := DiscoverConfig{
+		Now:             now,
+		DayLoc:          time.UTC,
+		Horizon:         "2026-03-01",
+		MaxDaysPerNight: 16,
+		BatchID:         "fair-round",
+		SourceAllowed:   allowAllSources,
+	}
+	rep, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg})
+	if err != nil {
+		t.Fatalf("RunDiscover: %v", err)
+	}
+
+	// alpha-long receives a fair 16/4=4 day slice and truncates WITHOUT aborting the round;
+	// beta, gamma, and zeta are all scanned and enqueued in the very same round.
+	if rep.ChatsChecked != 4 || rep.ChatsLocated != 4 || rep.ChatsTruncated != 1 || !rep.BudgetTruncated {
+		t.Fatalf("round outcomes = checked:%d located:%d trunc:%d budgetTrunc:%v, want 4/4/1/true",
+			rep.ChatsChecked, rep.ChatsLocated, rep.ChatsTruncated, rep.BudgetTruncated)
+	}
+	if rep.DaysProcessed != 10 || rep.Enqueued != 10 {
+		t.Fatalf("days=%d enqueued=%d, want 10/10", rep.DaysProcessed, rep.Enqueued)
+	}
+	wantBySource := map[string]SourceDiscoverStats{
+		"alpha": {Checked: 1, Located: 1, Enqueued: 4, Truncated: 1},
+		"beta":  {Checked: 1, Located: 1, Enqueued: 2, Truncated: 0},
+		"gamma": {Checked: 1, Located: 1, Enqueued: 2, Truncated: 0},
+		"zeta":  {Checked: 1, Located: 1, Enqueued: 2, Truncated: 0},
+	}
+	for src, want := range wantBySource {
+		if got := rep.BySource[src]; got != want {
+			t.Errorf("BySource[%q] = %+v, want %+v", src, got, want)
+		}
+	}
+
+	summary := rep.SummaryLine()
+	wantSub := "by_source=[alpha:checked=1/enq=4/trunc=1,beta:checked=1/enq=2/trunc=0,gamma:checked=1/enq=2/trunc=0,zeta:checked=1/enq=2/trunc=0]"
+	if !strings.Contains(summary, wantSub) {
+		t.Fatalf("SummaryLine() = %q, missing %q", summary, wantSub)
+	}
+	for _, forbidden := range []string{"alpha-long", "zeta-1", "flour sack", "apple crate"} {
+		if strings.Contains(summary, forbidden) {
+			t.Fatalf("SummaryLine() leaked forbidden token %q: %q", forbidden, summary)
+		}
+	}
+}
+
+func TestRunDiscoverSourceRotationWhenBudgetSmallerThanSources(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	store := h2TestStore(t)
+	kb := newFakeKB()
+
+	// Four sources, two unscanned 1-day chats each, with MaxDaysPerNight=2 (< 4 sources).
+	day := time.Date(2025, 6, 10, 9, 0, 0, 0, time.UTC)
+	for _, src := range []string{"alpha", "beta", "gamma", "zeta"} {
+		for n := 1; n <= 2; n++ {
+			id := src + "-chat-" + strconv.Itoa(n)
+			kb.chats = append(kb.chats, KBChat{ID: id, Source: src, Updated: day})
+			kb.metas[id] = KBMeta{ID: id, Source: src, Messages: 1, LastAt: day}
+			kb.setChain(id, map[string][]string{"2025-06-10": {"09:00 Weaver: loom thread " + id}})
+		}
+	}
+
+	cfg1 := DiscoverConfig{Now: t0, DayLoc: time.UTC, Horizon: "2026-03-01", MaxDaysPerNight: 2, BatchID: "rot-1", SourceAllowed: allowAllSources}
+	rep1, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg1})
+	if err != nil {
+		t.Fatalf("round 1: %v", err)
+	}
+	if rep1.DaysProcessed != 2 || !rep1.BudgetTruncated {
+		t.Fatalf("round 1 budget mismatch: days=%d trunc=%v", rep1.DaysProcessed, rep1.BudgetTruncated)
+	}
+	if rep1.BySource["alpha"].Enqueued != 1 || rep1.BySource["beta"].Enqueued != 1 {
+		t.Fatalf("round 1 should serve alpha and beta first: %+v", rep1.BySource)
+	}
+	if rep1.BySource["gamma"].Enqueued != 0 || rep1.BySource["zeta"].Enqueued != 0 {
+		t.Fatalf("round 1 should leave gamma and zeta for round 2: %+v", rep1.BySource)
+	}
+
+	// Round 2: gamma and zeta have never been served (zero sourceLastChecked), so they
+	// must rotate ahead of alpha and beta even though alpha/beta still have unscanned chats.
+	cfg2 := cfg1
+	cfg2.Now = t0.Add(10 * time.Minute)
+	cfg2.BatchID = "rot-2"
+	rep2, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg2})
+	if err != nil {
+		t.Fatalf("round 2: %v", err)
+	}
+	if rep2.DaysProcessed != 2 || rep2.BySource["gamma"].Enqueued != 1 || rep2.BySource["zeta"].Enqueued != 1 {
+		t.Fatalf("round 2 must rotate to gamma and zeta first: %+v", rep2.BySource)
+	}
+	if rep2.BySource["alpha"].Enqueued != 0 || rep2.BySource["beta"].Enqueued != 0 {
+		t.Fatalf("round 2 should not re-pick alpha/beta before gamma/zeta: %+v", rep2.BySource)
+	}
+}
+
+func TestRunDiscoverWithinSourceOldestCheckedFirst(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	store := h2TestStore(t)
+	kb := newFakeKB()
+
+	// Three chats in the same source "bakery":
+	//   - bakery-a-hot: already checked 5m ago, dirty with 1 new message (sorts FIRST by ID alone)
+	//   - bakery-b-resume: truncated 2h ago with ResumeDay
+	//   - bakery-z-unscanned: never checked (empty CheckedAt; sorts LAST by ID alone)
+	day1 := time.Date(2025, 6, 1, 8, 0, 0, 0, time.UTC)
+	day2 := time.Date(2025, 6, 2, 8, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		id   string
+		last time.Time
+		days map[string][]string
+	}{
+		{"bakery-a-hot", day2, map[string][]string{"2025-06-01": {"08:00 Baker: loaf 1"}, "2025-06-02": {"08:00 Baker: loaf 2"}}},
+		{"bakery-b-resume", day2, map[string][]string{"2025-06-01": {"08:00 Baker: rye 1"}, "2025-06-02": {"08:00 Baker: rye 2"}}},
+		{"bakery-z-unscanned", day1, map[string][]string{"2025-06-01": {"08:00 Baker: tart 1"}}},
+	} {
+		kb.chats = append(kb.chats, KBChat{ID: c.id, Source: "bakery", Updated: c.last})
+		kb.metas[c.id] = KBMeta{ID: c.id, Source: "bakery", Messages: int64(len(c.days)), LastAt: c.last}
+		kb.setChain(c.id, c.days)
+	}
+	if err := store.Watermarks().Save(map[string]ChatWatermark{
+		"bakery-a-hot": {
+			Source:        "bakery",
+			Messages:      1,
+			LastAt:        day1.Format(time.RFC3339Nano),
+			CheckedAt:     t0.Add(-5 * time.Minute).Format(time.RFC3339Nano),
+			Scanned:       true,
+			FullScannedAt: t0.Add(-5 * time.Minute).Format(time.RFC3339Nano),
+		},
+		"bakery-b-resume": {
+			Source:       "bakery",
+			Messages:     0,
+			CheckedAt:    t0.Add(-2 * time.Hour).Format(time.RFC3339Nano),
+			Scanned:      false,
+			ResumeDay:    "2025-06-01",
+			ScanMessages: 2,
+			ScanLastAt:   day2.Format(time.RFC3339Nano),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DirtySet().Append(DirtyRecord{Chat: "bakery-a-hot", SeenAt: t0.Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run 3 rounds with MaxKBGets=1: order must be unscanned -> older resume -> recent hot.
+	wantOrder := []string{"bakery-z-unscanned", "bakery-b-resume", "bakery-a-hot"}
+	for i, wantID := range wantOrder {
+		before := len(kb.getCallsSnapshot())
+		cfg := DiscoverConfig{
+			Now:           t0.Add(time.Duration(i) * 10 * time.Minute),
+			DayLoc:        time.UTC,
+			MaxKBGets:     1,
+			BatchID:       "within-" + strconv.Itoa(i),
+			SourceAllowed: allowAllSources,
+		}
+		if _, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg}); err != nil {
+			t.Fatalf("round %d: %v", i+1, err)
+		}
+		got := kb.getCallsSnapshot()[before:]
+		if len(got) != 1 || got[0] != wantID {
+			t.Fatalf("round %d kb.get = %v, want [%s]", i+1, got, wantID)
+		}
+	}
+}
+
+func TestRunDiscoverPeriodicFullReconcileAndNoUpgradeHerd(t *testing.T) {
+	tDay0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	store := h2TestStore(t)
+	kb := newFakeKB()
+
+	// Pick a deterministic synthetic chat id that lands in tonight's 7-day AND 28-day buckets.
+	wantMetaBucket := NightBucket(tDay0, RotationBuckets)
+	wantFullBucket := NightBucket(tDay0, DefaultFullReconcileDays)
+	var id string
+	for i := 0; i < 10000; i++ {
+		cand := "cellar-chat-" + strconv.Itoa(i)
+		if StableBucket(cand, RotationBuckets) == wantMetaBucket &&
+			StableBucket(cand, DefaultFullReconcileDays) == wantFullBucket {
+			id = cand
+			break
+		}
+	}
+	if id == "" {
+		t.Fatal("failed to find synthetic id matching both rotation buckets")
+	}
+
+	lastAt := time.Date(2025, 5, 4, 10, 0, 0, 0, time.UTC)
+	kb.chats = []KBChat{{ID: id, Source: "cellar", Updated: lastAt}}
+	kb.metas[id] = KBMeta{ID: id, Source: "cellar", Messages: 4, LastAt: lastAt}
+	kb.setChain(id, map[string][]string{
+		"2025-05-01": {"10:00 Vintner: oak barrel 1"},
+		"2025-05-02": {"10:00 Vintner: oak barrel 2"},
+		"2025-05-03": {"10:00 Vintner: oak barrel 3"},
+		"2025-05-04": {"10:00 Vintner: oak barrel 4"},
+	})
+
+	// Seed dayfp via an initial scan, then replace watermark with a legacy Scanned record
+	// (empty FullScannedAt, CheckedAt 1 day before tDay0) to test upgrade behavior.
+	tInit := tDay0.Add(-24 * time.Hour)
+	initCfg := DiscoverConfig{Now: tInit, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "init", SourceAllowed: allowAllSources}
+	if _, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: initCfg}); err != nil {
+		t.Fatalf("init discover: %v", err)
+	}
+	legacyChecked := tInit.UTC().Format(time.RFC3339Nano)
+	if err := store.Watermarks().Save(map[string]ChatWatermark{
+		id: {
+			Source:    "cellar",
+			Messages:  4,
+			LastAt:    lastAt.Format(time.RFC3339Nano),
+			CheckedAt: legacyChecked,
+			Scanned:   true,
+			// FullScannedAt intentionally empty (legacy schema).
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Edit oldest day in place (same line count and LastAt unchanged).
+	kb.addDay(id, "2025-05-01", []string{"10:00 Vintner: oak barrel 1 revised"}, "")
+
+	// 1. Upgrade day (1 day after legacy CheckedAt): must NOT herd into a full scan, and
+	// the weekly meta-check must pin FullScannedAt to legacyChecked rather than bumping it.
+	cfg0 := DiscoverConfig{Now: tDay0, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "upgrade-day", SourceAllowed: allowAllSources}
+	rep0, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg0})
+	if err != nil {
+		t.Fatalf("upgrade-day discover: %v", err)
+	}
+	if rep0.ChatsChecked != 1 || rep0.ChatsUnchanged != 1 || rep0.ChatsLocated != 0 || rep0.DaysProcessed != 0 || rep0.Enqueued != 0 {
+		t.Fatalf("legacy recent watermark must not trigger full-reconcile herd: %+v", rep0)
+	}
+	wms, _ := store.Watermarks().Load()
+	if wms[id].FullScannedAt != legacyChecked {
+		t.Fatalf("meta-check must preserve legacy FullScannedAt=%q, got %q", legacyChecked, wms[id].FullScannedAt)
+	}
+
+	// 2. 28 days later (same 28-day bucket): full-reconcile becomes due, walks all 4 days,
+	// catches the in-place edit on 2025-05-01, and stamps FullScannedAt = tDay28.
+	tDay28 := tDay0.Add(28 * 24 * time.Hour)
+	cfg28 := DiscoverConfig{Now: tDay28, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "reconcile-day28", SourceAllowed: allowAllSources}
+	rep28, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg28})
+	if err != nil {
+		t.Fatalf("day-28 discover: %v", err)
+	}
+	if rep28.ChatsLocated != 1 || rep28.DaysProcessed != 4 || rep28.AppendedDays != 1 || rep28.Enqueued != 1 {
+		t.Fatalf("day-28 full reconcile must catch in-place edit: %+v", rep28)
+	}
+	wms, _ = store.Watermarks().Load()
+	if wms[id].FullScannedAt != tDay28.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("FullScannedAt after day-28 reconcile = %q, want %q", wms[id].FullScannedAt, tDay28.UTC().Format(time.RFC3339Nano))
+	}
+
+	// 3. 10 minutes later on the same UTC day: must NOT repeat the full walk.
+	cfgLater := cfg28
+	cfgLater.Now = tDay28.Add(10 * time.Minute)
+	cfgLater.BatchID = "reconcile-same-day-repeat"
+	repLater, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfgLater})
+	if err != nil {
+		t.Fatalf("same-day repeat discover: %v", err)
+	}
+	if repLater.ChatsLocated != 0 || repLater.DaysProcessed != 0 || repLater.Enqueued != 0 {
+		t.Fatalf("same-day repeat must not re-run full reconcile: %+v", repLater)
+	}
+}

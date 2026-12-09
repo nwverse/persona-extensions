@@ -3,8 +3,14 @@ package history
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
+
+// IncrementalUnchangedStop is the number of consecutive unchanged days strictly older
+// than the prior watermark day required before an incremental rescan stops early (once
+// the chat's total message-count delta since priorWM is accounted for).
+const IncrementalUnchangedStop = 2
 
 // DayClassification is the result of comparing a scanned day's fingerprint with the latest
 // record in history/dayfp/YYYY-MM.jsonl.
@@ -43,10 +49,14 @@ type ChatLocateResult struct {
 	Enqueued      int
 	Superseded    int
 
-	// Complete is true only when the whole reachable prev chain was walked to its end
-	// against the current meta snapshot and every fingerprint/queue write for the chat is
-	// durable.
+	// Complete is true when the walk finished cleanly against the current meta snapshot
+	// (either reaching the oldest day or early-stopping during an incremental rescan) and
+	// every fingerprint/queue write for the chat is durable.
 	Complete bool
+	// EarlyStopped is true when an incremental rescan stopped before page.Prev == "" after
+	// crossing priorWM.LastAt's day, accounting for the total message-count delta, and
+	// observing IncrementalUnchangedStop consecutive unchanged days.
+	EarlyStopped bool
 	// SnapshotMoved is true when the chain finished against an older scan snapshot while
 	// current meta already moved at the top: the old snapshot is watermarked as scanned but
 	// Complete stays false so the caller keeps the dirty hint and the next round covers the
@@ -65,14 +75,18 @@ type ChatLocateResult struct {
 	WM ChatWatermark
 }
 
-// LocateChat walks one chat's day chain. It resumes from priorWM.ResumeDay when a previous
-// round truncated the same meta snapshot; otherwise it starts at meta.LastAt's day and
-// walks kb.day prev links newest-to-oldest, fingerprinting every day, classifying against
-// the run's monthly DayFPCache, applying first-boot coverage bootstrap and enqueuing
-// new/changed (chat, day) pairs (superseding older fingerprints of the same day).
+// LocateChat walks one chat's day chain with incremental early-stop enabled for already-
+// scanned chats. It resumes from priorWM.ResumeDay when a previous round truncated the
+// walk; otherwise it starts at meta.LastAt's day and walks kb.day prev links newest-to-
+// oldest, fingerprinting every day, classifying against the run's monthly DayFPCache,
+// applying first-boot coverage bootstrap and enqueuing new/changed (chat, day) pairs
+// (superseding older fingerprints of the same day).
 //
-// Budget truncation persists a resume checkpoint (never advancing Messages/LastAt); a
-// completed chain advances the watermark only when the scan snapshot is the current meta.
+// For an already-scanned chat whose meta moved, incremental early-stop terminates once the
+// walk has crossed priorWM.LastAt's calendar day, accumulated message-count deltas across
+// new/appended days match the total meta.Messages delta since priorWM, and observed
+// IncrementalUnchangedStop consecutive unchanged days strictly before the watermark day.
+// Budget truncation persists a resume checkpoint (never advancing Messages/LastAt).
 // Write ordering per changed day: the queue envelope (with supersede) is made durable
 // first, then the new fingerprint record is appended; a crash between the two self-heals
 // on retry via the fingerprint classification and idempotent/superseding queue operations.
@@ -89,11 +103,54 @@ func LocateChat(
 	batchID string,
 	now time.Time,
 ) (*ChatLocateResult, error) {
+	return locateChat(ctx, reader, queue, cfg, meta, priorWM, covered, budget, fp, batchID, now, false)
+}
+
+// LocateChatFull walks one chat's entire prev chain with incremental early-stop disabled,
+// used by periodic full-chain reconciliation to detect in-place edits whose message count
+// and last_at did not change.
+func LocateChatFull(
+	ctx context.Context,
+	reader KBReader,
+	queue *TypedQueue,
+	cfg DiscoverConfig,
+	meta KBMeta,
+	priorWM ChatWatermark,
+	covered CoveredFunc,
+	budget *RunBudget,
+	fp *DayFPCache,
+	batchID string,
+	now time.Time,
+) (*ChatLocateResult, error) {
+	return locateChat(ctx, reader, queue, cfg, meta, priorWM, covered, budget, fp, batchID, now, true)
+}
+
+func locateChat(
+	ctx context.Context,
+	reader KBReader,
+	queue *TypedQueue,
+	cfg DiscoverConfig,
+	meta KBMeta,
+	priorWM ChatWatermark,
+	covered CoveredFunc,
+	budget *RunBudget,
+	fp *DayFPCache,
+	batchID string,
+	now time.Time,
+	fullScan bool,
+) (*ChatLocateResult, error) {
 	res := &ChatLocateResult{Chat: meta.ID, WM: priorWM}
 	nowRFC := now.UTC().Format(time.RFC3339Nano)
 	loc := cfg.DayLoc
 	if loc == nil {
 		loc = time.UTC
+	}
+
+	// Preserve the prior full-scan baseline across incremental early-stops and resumed
+	// walks; legacy Scanned watermarks without FullScannedAt fall back to CheckedAt.
+	priorFullScannedAt := strings.TrimSpace(priorWM.FullScannedAt)
+	if priorFullScannedAt == "" && priorWM.Scanned {
+		priorFullScannedAt = strings.TrimSpace(priorWM.CheckedAt)
 	}
 
 	// A chat with no messages and no last_at has no day chain to walk; treat it as
@@ -102,9 +159,10 @@ func LocateChat(
 	if meta.Messages == 0 && meta.LastAt.IsZero() {
 		res.Complete = true
 		res.WM = ChatWatermark{
-			Source:    meta.Source,
-			CheckedAt: nowRFC,
-			Scanned:   true,
+			Source:        meta.Source,
+			CheckedAt:     nowRFC,
+			Scanned:       true,
+			FullScannedAt: nowRFC,
 		}
 		return res, nil
 	}
@@ -118,11 +176,14 @@ func LocateChat(
 	// watermarked and the new top is picked up on the next round.
 	scanMessages := meta.Messages
 	scanLastAt := formatInstant(meta.LastAt)
+	var observedDelta int64
+	effectiveFullScan := fullScan || priorWM.ResumeFullScan
 	day := ""
 	if priorWM.ResumeDay != "" && ValidDay(priorWM.ResumeDay) {
 		day = priorWM.ResumeDay
 		scanMessages = priorWM.ScanMessages
 		scanLastAt = priorWM.ScanLastAt
+		observedDelta = priorWM.ScanAccountedDelta
 	} else {
 		start := meta.LastAt.In(loc)
 		if start.IsZero() {
@@ -137,6 +198,17 @@ func LocateChat(
 	if !ValidDay(day) {
 		return res, errors.New("history: invalid start day " + day)
 	}
+
+	// Incremental early-stop is active only when this is not a full-chain reconcile pass
+	// and a prior completed scan established a watermark calendar day.
+	wmDay := ""
+	if !effectiveFullScan && (priorWM.Scanned || priorWM.ResumeDay != "") {
+		if wmTime, ok := parseWatermarkTime(priorWM.LastAt); ok {
+			wmDay = wmTime.In(loc).Format(DayLayout)
+		}
+	}
+	expectedDelta := scanMessages - priorWM.Messages
+	consecutiveUnchangedAfterWM := 0
 
 	visited := map[string]bool{}
 	var resumeNext string
@@ -200,8 +272,13 @@ func LocateChat(
 		switch class {
 		case DayUnchanged:
 			res.UnchangedDays++
+			if wmDay != "" && day < wmDay {
+				consecutiveUnchangedAfterWM++
+			}
 		case DayNew:
 			res.NewDays++
+			observedDelta += int64(fpRec.Lines)
+			consecutiveUnchangedAfterWM = 0
 			coveredDay := false
 			if covered != nil {
 				coveredDay, err = covered(meta.ID, day)
@@ -231,6 +308,8 @@ func LocateChat(
 			res.Superseded += superseded
 		case DayAppended:
 			res.AppendedDays++
+			observedDelta += int64(fpRec.Lines - prev.Lines)
+			consecutiveUnchangedAfterWM = 0
 			// Changed content on a previously seen day always re-enters the queue with
 			// supersession of the older pending fingerprint; the history executor's Done-key cache makes
 			// unchanged units zero-model anyway.
@@ -251,6 +330,16 @@ func LocateChat(
 			res.Complete = true
 			break
 		}
+		// Early-stop only once strictly past the prior watermark day, consecutive unchanged
+		// days reach IncrementalUnchangedStop, AND the cumulative message-count delta seen
+		// across new/appended days accounts for the chat's total meta.Messages growth.
+		if wmDay != "" && day < wmDay &&
+			consecutiveUnchangedAfterWM >= IncrementalUnchangedStop &&
+			observedDelta == expectedDelta {
+			res.EarlyStopped = true
+			res.Complete = true
+			break
+		}
 		day = page.Prev
 	}
 
@@ -258,14 +347,17 @@ func LocateChat(
 		// Never advance Messages/LastAt: keep the last committed watermark values and store
 		// the resume checkpoint plus the scan snapshot for next round.
 		res.WM = ChatWatermark{
-			Source:       meta.Source,
-			CheckedAt:    nowRFC,
-			Messages:     priorWM.Messages,
-			LastAt:       priorWM.LastAt,
-			Scanned:      false,
-			ResumeDay:    resumeNext,
-			ScanMessages: scanMessages,
-			ScanLastAt:   scanLastAt,
+			Source:             meta.Source,
+			CheckedAt:          nowRFC,
+			Messages:           priorWM.Messages,
+			LastAt:             priorWM.LastAt,
+			Scanned:            false,
+			FullScannedAt:      priorFullScannedAt,
+			ResumeDay:          resumeNext,
+			ResumeFullScan:     effectiveFullScan,
+			ScanMessages:       scanMessages,
+			ScanLastAt:         scanLastAt,
+			ScanAccountedDelta: observedDelta,
 		}
 		return res, nil
 	}
@@ -275,18 +367,24 @@ func LocateChat(
 		return res, nil
 	}
 
-	// The chain reached its oldest day. The walk covered the snapshot recorded when the scan
-	// started (possibly across several resume rounds). If current meta still matches that
-	// snapshot, advance the watermark to current meta and clear resume state.
+	fullScannedAt := priorFullScannedAt
+	if !res.EarlyStopped {
+		fullScannedAt = nowRFC
+	}
+
+	// The walk finished (either reaching the oldest day or early-stopping once the delta
+	// was accounted for). If current meta still matches the scan snapshot, advance the
+	// watermark and clear resume state.
 	snapshotCurrent := meta.Messages == scanMessages && SameInstant(meta.LastAt, scanLastAt)
 	if snapshotCurrent {
 		res.Complete = true
 		res.WM = ChatWatermark{
-			Source:    meta.Source,
-			CheckedAt: nowRFC,
-			Messages:  meta.Messages,
-			LastAt:    formatInstant(meta.LastAt),
-			Scanned:   true,
+			Source:        meta.Source,
+			CheckedAt:     nowRFC,
+			Messages:      meta.Messages,
+			LastAt:        formatInstant(meta.LastAt),
+			Scanned:       true,
+			FullScannedAt: fullScannedAt,
 		}
 		return res, nil
 	}
@@ -300,11 +398,12 @@ func LocateChat(
 	res.SnapshotMoved = true
 	res.Complete = false
 	res.WM = ChatWatermark{
-		Source:    meta.Source,
-		CheckedAt: nowRFC,
-		Messages:  scanMessages,
-		LastAt:    scanLastAt,
-		Scanned:   true,
+		Source:        meta.Source,
+		CheckedAt:     nowRFC,
+		Messages:      scanMessages,
+		LastAt:        scanLastAt,
+		Scanned:       true,
+		FullScannedAt: fullScannedAt,
 	}
 	return res, nil
 }

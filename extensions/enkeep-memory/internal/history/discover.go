@@ -21,8 +21,11 @@ type DiscoverConfig struct {
 
 	// MaxKBGets caps kb.get meta reads in this round (default DefaultMaxKBGetsPerRun).
 	MaxKBGets int
-	// BucketMod is the rotation width (default RotationBuckets=7).
+	// BucketMod is the rotation width for routine metadata checks (default RotationBuckets=7).
 	BucketMod int
+	// FullReconcileDays is the periodic full-chain reconciliation cadence in UTC days
+	// (default DefaultFullReconcileDays=28).
+	FullReconcileDays int
 	// MaxBytesPerNight / MaxDaysPerNight bound the prev-chain walk; 0 means unlimited.
 	MaxBytesPerNight int
 	MaxDaysPerNight  int
@@ -50,6 +53,9 @@ func (c DiscoverConfig) WithDefaults() DiscoverConfig {
 	}
 	if c.BucketMod <= 0 {
 		c.BucketMod = RotationBuckets
+	}
+	if c.FullReconcileDays <= 0 {
+		c.FullReconcileDays = DefaultFullReconcileDays
 	}
 	if c.BatchID == "" {
 		c.BatchID = "batch-" + c.Now.UTC().Format("20060102T150405Z")
@@ -148,31 +154,91 @@ type DiscoverReport struct {
 	DirtyCompacted int `json:"dirty_compacted"`
 	DirtyRemaining int `json:"dirty_remaining"`
 	QueuePending   int `json:"queue_pending"`
+
+	// BySource aggregates checked, located, enqueued, and truncated counts per normalized
+	// source id (never chat ids or message text).
+	BySource map[string]SourceDiscoverStats `json:"by_source,omitempty"`
 }
 
-const maxReportErrors = 20
+// SourceDiscoverStats summarizes one discovery round's outcomes for a single KB source.
+type SourceDiscoverStats struct {
+	Checked   int `json:"checked"`
+	Located   int `json:"located"`
+	Enqueued  int `json:"enqueued"`
+	Truncated int `json:"truncated"`
+}
 
-// plannedChat is one candidate after reconciliation planning. Priority orders the bounded
-// meta-read pass: 0 dirty hints / resumable chats first, then first-seen/last-at-changed
-// chats, then rotation-only chats; ties break by chat id for a deterministic round.
+// SummaryLine returns a single-line, privacy-safe summary of the discovery round
+// containing round totals and per-source checked/enqueued/truncated counts (never chat
+// identifiers or message content).
+func (r *DiscoverReport) SummaryLine() string {
+	if r == nil {
+		return "discover done (nil report)"
+	}
+	bySrc := "none"
+	if len(r.BySource) > 0 {
+		keys := make([]string, 0, len(r.BySource))
+		for k := range r.BySource {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			st := r.BySource[k]
+			parts = append(parts, fmt.Sprintf("%s:checked=%d/enq=%d/trunc=%d", k, st.Checked, st.Enqueued, st.Truncated))
+		}
+		bySrc = strings.Join(parts, ",")
+	}
+	return fmt.Sprintf(
+		"discover done listed=%d candidates=%d gets=%d checked=%d located=%d days=%d enqueued=%d truncated=%d budget_truncated=%t queue_pending=%d by_source=[%s]",
+		r.ListedChats, r.Candidates, r.KBGets, r.ChatsChecked, r.ChatsLocated,
+		r.DaysProcessed, r.Enqueued, r.ChatsTruncated, r.BudgetTruncated, r.QueuePending, bySrc,
+	)
+}
+
+const (
+	maxReportErrors = 20
+
+	// planTierActive covers never-scanned, incomplete, resumable, dirty, and list-changed chats.
+	planTierActive = 0
+	// planTierFullReconcile covers scanned chats due for periodic 28-day full-chain reconciliation
+	// (or resuming an interrupted full-chain reconciliation).
+	planTierFullReconcile = 1
+	// planTierRotationMeta covers scanned chats in tonight's weekly metadata-check bucket.
+	planTierRotationMeta = 2
+
+	// minPerRoundChatShares ensures that even when only one source has pending work, a single
+	// long chat cannot consume the entire round's day budget when other chats are waiting.
+	minPerRoundChatShares = 4
+)
+
+// plannedChat is one candidate after reconciliation planning. Candidates are grouped into
+// three work tiers, interleaved round-robin across sources (least-recently-served source
+// first), and ordered oldest-checked-first within each source.
 type plannedChat struct {
-	id       string
-	priority int
+	id            string
+	source        string
+	tier          int
+	fullReconcile bool
+	sortTime      time.Time
 }
 
 // RunDiscover runs one history discovery and reconciliation round:
 //
 //  1. self-heal torn sidecar tails and load the merged dirty set + watermarks;
 //  2. one full kb.list kind=chats pass; list-source allow-list filtering happens here with
-//     zero kb.get calls (preventing budget starvation), and candidates are planned from dirty hits,
-//     watermark changes, resume checkpoints and the stable 1/7 rotation bucket;
+//     zero kb.get calls (preventing budget starvation), and candidates are grouped into three
+//     tiers (active work -> 28-day full-chain reconciliation -> 7-day routine metadata check),
+//     interleaved round-robin across sources (least-recently-served source first) and ordered
+//     oldest-checked-first within each source;
 //  3. bounded kb.get meta reads (≤ MaxKBGets) with strict authoritative source filtering
 //     and lightweight skip watermarks for out-of-scope sources;
-//  4. for growth/first-seen/resume chats, LocateChat walks the prev chain with the
-//     byte/day budget and a run-scoped monthly fingerprint cache, writing fingerprints and
-//     typed queue items with resume checkpoints on truncation;
-//  5. persist watermarks (advanced only for fully scanned chats), compact consumed dirty ids
-//     under the scan-start SeenAt snapshot, report.
+//  4. for growth/first-seen/resume/full-reconcile chats, locateChat walks the prev chain with
+//     a per-chat fair day slice of the round budget and a run-scoped monthly fingerprint cache,
+//     writing fingerprints and typed queue items with resume checkpoints on truncation without
+//     aborting other sources in the same round;
+//  5. persist watermarks (advanced only after clean completion or incremental early-stop),
+//     compact consumed dirty ids under the scan-start SeenAt snapshot, report.
 //
 // Fatal setup/list/watermark errors return a non-nil error (the report may be partial);
 // per-chat errors are counted in the report and do not abort the round.
@@ -244,24 +310,64 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 	}
 
 	bucket := cfg.Bucket()
+	fullBucket := NightBucket(now, cfg.FullReconcileDays)
 	rep.RotationBucket = bucket
 	planned := map[string]*plannedChat{}
 	// consumed collects chat ids the round reconciled or resolved as out-of-scope/gone;
 	// their dirty hints are compacted against the scan-start SeenAt snapshot. Declared
 	// before planning so list-level source skips can mark consumption too.
 	consumed := map[string]bool{}
-	addPlanned := func(id string, priority int) {
+	planSource := func(id string) string {
+		if c, ok := listed[id]; ok && strings.TrimSpace(c.Source) != "" {
+			return normalizeSourceKey(c.Source)
+		}
+		if wm, ok := wms[id]; ok && strings.TrimSpace(wm.Source) != "" {
+			return normalizeSourceKey(wm.Source)
+		}
+		if dr, ok := dirtyMap[id]; ok && strings.TrimSpace(dr.Source) != "" {
+			return normalizeSourceKey(dr.Source)
+		}
+		return ""
+	}
+	sortTimeFor := func(id string, tier int) time.Time {
+		wm, hasWM := wms[id]
+		if !hasWM {
+			return time.Time{}
+		}
+		if tier == planTierFullReconcile {
+			if t, ok := parseWatermarkTime(lastFullScannedAt(wm)); ok {
+				return t
+			}
+			return time.Time{}
+		}
+		if t, ok := parseWatermarkTime(wm.CheckedAt); ok {
+			return t
+		}
+		return time.Time{}
+	}
+	addPlanned := func(id string, tier int, fullReconcile bool) {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			return
 		}
 		p, ok := planned[id]
 		if !ok {
-			p = &plannedChat{id: id, priority: priority}
+			p = &plannedChat{
+				id:            id,
+				source:        planSource(id),
+				tier:          tier,
+				fullReconcile: fullReconcile,
+				sortTime:      sortTimeFor(id, tier),
+			}
 			planned[id] = p
+			return
 		}
-		if priority < p.priority {
-			p.priority = priority
+		if fullReconcile {
+			p.fullReconcile = true
+		}
+		if tier < p.tier {
+			p.tier = tier
+			p.sortTime = sortTimeFor(id, tier)
 		}
 	}
 	// markSourceSkip records a lightweight watermark for an out-of-scope source: only
@@ -296,28 +402,22 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 			consumed[c.ID] = true
 			continue
 		}
-		if inBucket {
-			addPlanned(c.ID, 2)
-		}
 		wm, hasWM := wms[c.ID]
-		if hasWM && !wm.Scanned && wm.ResumeDay == "" {
-			// A lightweight source-skip marker whose source is now allowed (or an empty
-			// source under an allow-all matcher): re-admit for a meta read so opening the
-			// allow-list automatically brings the chat back.
-			addPlanned(c.ID, 1)
-		}
-		if wm.ResumeDay != "" {
-			// A budget-truncated chain must resume even if meta looks unchanged.
-			addPlanned(c.ID, 0)
-		}
+		inFullBucket := StableBucket(c.ID, cfg.FullReconcileDays) == fullBucket
+		fullDue := isFullReconcileDue(wm, hasWM, now, cfg.FullReconcileDays, inFullBucket)
+		_, isDirty := dirtyMap[c.ID]
+		active := !hasWM ||
+			(!wm.Scanned && wm.ResumeDay == "") ||
+			(wm.ResumeDay != "" && !wm.ResumeFullScan) ||
+			listLastAtChanged(c.Updated, wm.LastAt) ||
+			isDirty
 		switch {
-		case !hasWM:
-			addPlanned(c.ID, 1)
-		case listLastAtChanged(c.Updated, wm.LastAt):
-			addPlanned(c.ID, 1)
-		}
-		if _, isDirty := dirtyMap[c.ID]; isDirty {
-			addPlanned(c.ID, 0)
+		case active:
+			addPlanned(c.ID, planTierActive, fullDue)
+		case fullDue:
+			addPlanned(c.ID, planTierFullReconcile, true)
+		case inBucket:
+			addPlanned(c.ID, planTierRotationMeta, false)
 		}
 	}
 	for id := range dirtyMap {
@@ -326,29 +426,52 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		} else {
 			rep.DirtyNotListed++
 		}
-		// Every dirty id is a priority-0 candidate unless planning already filtered it by
+		// Every dirty id is an active-tier candidate unless planning already filtered it by
 		// source; dirty ids absent from the listing are still meta-read directly (and
 		// resolved as not-found or source-filtered after kb.get).
 		if sourceFiltered[id] {
 			continue
 		}
-		addPlanned(id, 0)
+		addPlanned(id, planTierActive, false)
 	}
 
-	ordered := make([]*plannedChat, 0, len(planned))
-	for _, p := range planned {
-		ordered = append(ordered, p)
-	}
-	sort.SliceStable(ordered, func(i, j int) bool {
-		if ordered[i].priority != ordered[j].priority {
-			return ordered[i].priority < ordered[j].priority
+	// Track each source's latest reconciled CheckedAt so least-recently-served (and never-
+	// reconciled) sources rotate to the front across rounds even under tight budgets.
+	sourceLastChecked := map[string]time.Time{}
+	for id, wm := range wms {
+		if sourceFiltered[id] || (!wm.Scanned && wm.ResumeDay == "") {
+			continue
 		}
-		return ordered[i].id < ordered[j].id
-	})
+		checked, ok := parseWatermarkTime(wm.CheckedAt)
+		if !ok {
+			continue
+		}
+		src := normalizeSourceKey(wm.Source)
+		if src == "" {
+			src = planSource(id)
+		}
+		if prev, exists := sourceLastChecked[src]; !exists || checked.After(prev) {
+			sourceLastChecked[src] = checked
+		}
+	}
+
+	ordered := orderPlannedChats(planned, sourceLastChecked)
 	rep.Candidates = len(ordered)
 	if len(ordered) > cfg.MaxKBGets {
 		rep.DeferredGetBudget = len(ordered) - cfg.MaxKBGets
 		ordered = ordered[:cfg.MaxKBGets]
+	}
+
+	// Track remaining candidates per tier and source so each LocateChat call receives a
+	// fair day slice within its tier without letting Tier-2 meta checks shrink Tier-0 slices.
+	var tierChats [3]int
+	var tierSrcCounts [3]map[string]int
+	for t := range tierSrcCounts {
+		tierSrcCounts[t] = map[string]int{}
+	}
+	for _, p := range ordered {
+		tierChats[p.tier]++
+		tierSrcCounts[p.tier][p.source]++
 	}
 
 	// 3+4. Meta reads and location.
@@ -357,6 +480,17 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		if err := ctx.Err(); err != nil {
 			return rep, err
 		}
+		if !budget.DayAllowed() {
+			budget.Truncated = true
+			break
+		}
+		curTierSources := len(tierSrcCounts[p.tier])
+		curTierChats := tierChats[p.tier]
+		tierChats[p.tier]--
+		if tierSrcCounts[p.tier][p.source]--; tierSrcCounts[p.tier][p.source] <= 0 {
+			delete(tierSrcCounts[p.tier], p.source)
+		}
+
 		meta, gerr := deps.KB.GetChatMeta(ctx, p.id)
 		rep.KBGets++
 		if gerr != nil {
@@ -380,26 +514,52 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 			continue
 		}
 		rep.ChatsChecked++
+		srcKey := normalizeSourceKey(meta.Source)
+		if srcKey == "" {
+			srcKey = "unknown"
+		}
+		if rep.BySource == nil {
+			rep.BySource = map[string]SourceDiscoverStats{}
+		}
+		srcStats := rep.BySource[srcKey]
+		srcStats.Checked++
+		rep.BySource[srcKey] = srcStats
+
 		wm, hasWM := wms[p.id]
 		// Any non-scanned record must go through location; a Scanned=false
 		// lightweight marker or checkpoint must never be mistaken for an unchanged chat.
 		lastChanged := !meta.LastAt.IsZero() && !SameInstant(meta.LastAt, wm.LastAt)
-		needsLocate := !hasWM || !wm.Scanned || wm.ResumeDay != "" || meta.Messages != wm.Messages || lastChanged
+		fullScan := p.fullReconcile || wm.ResumeFullScan
+		needsLocate := fullScan || !hasWM || !wm.Scanned || wm.ResumeDay != "" || meta.Messages != wm.Messages || lastChanged
 		if !needsLocate {
 			rep.ChatsUnchanged++
 			wms[p.id] = ChatWatermark{
-				Source:    meta.Source,
-				Messages:  meta.Messages,
-				LastAt:    formatInstant(meta.LastAt),
-				CheckedAt: nowRFC,
-				Scanned:   true,
+				Source:        meta.Source,
+				Messages:      meta.Messages,
+				LastAt:        formatInstant(meta.LastAt),
+				CheckedAt:     nowRFC,
+				Scanned:       true,
+				FullScannedAt: lastFullScannedAt(wm),
 			}
 			consumed[p.id] = true
 			continue
 		}
 
+		chatBudget := &RunBudget{}
+		if budget.MaxDays > 0 {
+			chatBudget.MaxDays = chatDaySlice(budget.MaxDays-budget.Days, curTierSources, curTierChats)
+		}
+		if budget.MaxBytes > 0 {
+			chatBudget.MaxBytes = budget.MaxBytes - budget.Bytes
+		}
+
 		rep.ChatsLocated++
-		res, lerr := LocateChat(ctx, deps.KB, queue, cfg, meta, wm, deps.Covered, budget, fpCache, cfg.BatchID, now)
+		srcStats.Located++
+		rep.BySource[srcKey] = srcStats
+
+		res, lerr := locateChat(ctx, deps.KB, queue, cfg, meta, wm, deps.Covered, chatBudget, fpCache, cfg.BatchID, now, fullScan)
+		budget.Days += chatBudget.Days
+		budget.Bytes += chatBudget.Bytes
 		if lerr != nil {
 			addError("locate chat %q: %v", p.id, lerr)
 			continue
@@ -410,10 +570,13 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		rep.BootstrapSkipped += res.BootstrapSkip
 		rep.Enqueued += res.Enqueued
 		rep.SupersededDays += res.Superseded
+		srcStats.Enqueued += res.Enqueued
 		if res.Truncated {
 			rep.ChatsTruncated++
 			rep.BudgetTruncated = true
+			srcStats.Truncated++
 		}
+		rep.BySource[srcKey] = srcStats
 		if res.StartMissing {
 			rep.ChatsStartMissing++
 		}
@@ -424,15 +587,13 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		// unchanged prior record).
 		wms[p.id] = res.WM
 		if res.Complete && !res.StartMissing && !res.ChainGap {
-			// Red line: the watermark is advanced only after the whole prev chain was
-			// scanned and every fingerprint/queue write is durable (LocateChat fsyncs).
+			// Invariant: the watermark is advanced only after the walk finished cleanly
+			// and every fingerprint/queue write is durable (LocateChat fsyncs).
 			consumed[p.id] = true
 		}
-		if res.Truncated {
-			// Budget exhausted mid-chain: stop the round; the resume checkpoint in wms and
-			// the retained dirty hint drive convergence next round.
-			break
-		}
+		// A single chat hitting its per-chat day slice saves ResumeDay and yields to the
+		// next source/chat rather than aborting the whole round; the round stops only when
+		// the run-level budget is exhausted (checked at the top of the next iteration).
 	}
 	// Budget counters are run-global and authoritative (LocateChat adds each processed day).
 	rep.BytesRead = budget.Bytes
@@ -478,4 +639,112 @@ func listLastAtChanged(listUpdated time.Time, stampedLastAt string) bool {
 		return true
 	}
 	return !SameInstant(listUpdated, stampedLastAt)
+}
+
+// lastFullScannedAt returns the timestamp of the chat's last completed full-chain walk.
+// Legacy Scanned records written before FullScannedAt existed fall back to CheckedAt
+// because earlier builds always walked the full chain.
+func lastFullScannedAt(wm ChatWatermark) string {
+	if s := strings.TrimSpace(wm.FullScannedAt); s != "" {
+		return s
+	}
+	if wm.Scanned {
+		return strings.TrimSpace(wm.CheckedAt)
+	}
+	return ""
+}
+
+// isFullReconcileDue reports whether a chat should enter periodic full-chain reconciliation
+// in this round (either continuing an interrupted full reconcile or landing in tonight's
+// full-reconcile bucket once at least fullDays UTC calendar days have elapsed since its
+// last completed full walk).
+func isFullReconcileDue(wm ChatWatermark, hasWM bool, now time.Time, fullDays int, inFullBucket bool) bool {
+	if !hasWM || fullDays <= 0 {
+		return false
+	}
+	if wm.ResumeDay != "" && wm.ResumeFullScan {
+		return true
+	}
+	if !wm.Scanned || wm.ResumeDay != "" || !inFullBucket {
+		return false
+	}
+	lastFull, ok := parseWatermarkTime(lastFullScannedAt(wm))
+	if !ok {
+		return true
+	}
+	return utcDayNumber(now)-utcDayNumber(lastFull) >= int64(fullDays)
+}
+
+// orderPlannedChats arranges candidates by work tier (active -> full-reconcile -> weekly
+// metadata check), interleaving round-robin across sources within each tier (least-recently-
+// served source first, tie-breaking by source name) and ordering oldest-checked-first within
+// each source (never-checked first, tie-breaking by chat id).
+func orderPlannedChats(planned map[string]*plannedChat, sourceLastChecked map[string]time.Time) []*plannedChat {
+	var byTier [3]map[string][]*plannedChat
+	for _, p := range planned {
+		t := p.tier
+		if t < 0 || t >= len(byTier) {
+			t = planTierRotationMeta
+		}
+		if byTier[t] == nil {
+			byTier[t] = map[string][]*plannedChat{}
+		}
+		byTier[t][p.source] = append(byTier[t][p.source], p)
+	}
+
+	out := make([]*plannedChat, 0, len(planned))
+	for t := range byTier {
+		groups := byTier[t]
+		if len(groups) == 0 {
+			continue
+		}
+		sources := make([]string, 0, len(groups))
+		for src, list := range groups {
+			sort.Slice(list, func(i, j int) bool {
+				if !list[i].sortTime.Equal(list[j].sortTime) {
+					return list[i].sortTime.Before(list[j].sortTime)
+				}
+				return list[i].id < list[j].id
+			})
+			sources = append(sources, src)
+		}
+		sort.Slice(sources, func(i, j int) bool {
+			ti := sourceLastChecked[sources[i]]
+			tj := sourceLastChecked[sources[j]]
+			if !ti.Equal(tj) {
+				return ti.Before(tj)
+			}
+			return sources[i] < sources[j]
+		})
+		for idx := 0; ; idx++ {
+			added := false
+			for _, src := range sources {
+				list := groups[src]
+				if idx < len(list) {
+					out = append(out, list[idx])
+					added = true
+				}
+			}
+			if !added {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// chatDaySlice returns the day budget granted to one LocateChat call so every remaining
+// source gets a turn and no single chat can consume the entire round's day budget.
+func chatDaySlice(remainingDays, remainingSources, remainingChats int) int {
+	if remainingDays <= 0 {
+		return 0
+	}
+	shares := remainingSources
+	if singleSourceShares := min(remainingChats, minPerRoundChatShares); singleSourceShares > shares {
+		shares = singleSourceShares
+	}
+	if shares <= 1 {
+		return remainingDays
+	}
+	return max(1, remainingDays/shares)
 }

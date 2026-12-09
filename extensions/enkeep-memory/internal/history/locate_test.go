@@ -401,3 +401,226 @@ func TestLocateChatPropagatesReadError(t *testing.T) {
 		t.Fatal("expected day read error to propagate")
 	}
 }
+
+func TestLocateChatIncrementalEarlyStopAfterWatermark(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	const id = "orchard-journal"
+	days := map[string][]string{
+		"2025-05-01": {"09:00 Keeper: pruned pear row 1"},
+		"2025-05-02": {"09:00 Keeper: pruned pear row 2"},
+		"2025-05-03": {"09:00 Keeper: pruned pear row 3"},
+		"2025-05-04": {"09:00 Keeper: pruned pear row 4"},
+		"2025-05-05": {"09:00 Keeper: pruned pear row 5"},
+		"2025-05-06": {"09:00 Keeper: pruned pear row 6"},
+		"2025-05-07": {"09:00 Keeper: pruned pear row 7"},
+		"2025-05-08": {"09:00 Keeper: pruned pear row 8"},
+		"2025-05-09": {"09:00 Keeper: pruned pear row 9"},
+		"2025-05-10": {"09:00 Keeper: pruned pear row 10"},
+	}
+	kb.setChain(id, days)
+	metaV1 := KBMeta{ID: id, Source: "orchard", Messages: 10, LastAt: time.Date(2025, 5, 10, 9, 0, 0, 0, time.UTC)}
+	kb.metas[id] = metaV1
+
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	r1 := locateRound(t, kb, store, q, h2Cfg(t0), metaV1, ChatWatermark{}, nil, 0, t0)
+	if !r1.Complete || r1.EarlyStopped || r1.DaysScan != 10 || r1.WM.FullScannedAt == "" {
+		t.Fatalf("initial full scan mismatch: %+v", r1)
+	}
+	origFullAt := r1.WM.FullScannedAt
+	callsBefore := len(kb.dayCallsSnapshot())
+
+	// One new day arrives with 1 message; incremental rescan should read only the new day,
+	// the watermark day (05-10), and IncrementalUnchangedStop (2) unchanged days before it.
+	t1 := t0.Add(time.Hour)
+	metaV2 := KBMeta{ID: id, Source: "orchard", Messages: 11, LastAt: time.Date(2025, 5, 11, 9, 0, 0, 0, time.UTC)}
+	kb.metas[id] = metaV2
+	kb.addDay(id, "2025-05-11", []string{"09:00 Keeper: pruned pear row 11"}, "2025-05-10")
+
+	r2 := locateRound(t, kb, store, q, h2Cfg(t1), metaV2, r1.WM, nil, 0, t1)
+	if !r2.Complete || !r2.EarlyStopped {
+		t.Fatalf("incremental rescan must complete via early-stop: %+v", r2)
+	}
+	if r2.DaysScan != 4 || r2.NewDays != 1 || r2.UnchangedDays != 3 || r2.Enqueued != 1 {
+		t.Fatalf("incremental counts = %+v, want DaysScan=4 New=1 Unchanged=3 Enqueued=1", r2)
+	}
+	if !r2.WM.Scanned || r2.WM.Messages != 11 || r2.WM.FullScannedAt != origFullAt {
+		t.Fatalf("incremental watermark must advance meta while preserving FullScannedAt=%q: %+v", origFullAt, r2.WM)
+	}
+	wantR2Calls := []string{
+		id + "/2025-05-11",
+		id + "/2025-05-10",
+		id + "/2025-05-09",
+		id + "/2025-05-08",
+	}
+	gotR2Calls := kb.dayCallsSnapshot()[callsBefore:]
+	if !slices.Equal(gotR2Calls, wantR2Calls) {
+		t.Fatalf("incremental calls = %v, want %v", gotR2Calls, wantR2Calls)
+	}
+}
+
+func TestLocateChatSameRoundNewMessageAndOldBackfill(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	const id = "kiln-log"
+	kb.setChain(id, map[string][]string{
+		"2025-05-01": {"09:00 Potter: clay batch 1"},
+		"2025-05-02": {"09:00 Potter: clay batch 2"},
+		"2025-05-03": {"09:00 Potter: clay batch 3"},
+		"2025-05-04": {"09:00 Potter: clay batch 4"},
+		"2025-05-05": {"09:00 Potter: clay batch 5"},
+		"2025-05-06": {"09:00 Potter: clay batch 6"},
+		"2025-05-07": {"09:00 Potter: clay batch 7"},
+		"2025-05-08": {"09:00 Potter: clay batch 8"},
+		"2025-05-09": {"09:00 Potter: clay batch 9"},
+		"2025-05-10": {"09:00 Potter: clay batch 10"},
+	})
+	metaV1 := KBMeta{ID: id, Source: "pottery", Messages: 10, LastAt: time.Date(2025, 5, 10, 9, 0, 0, 0, time.UTC)}
+	kb.metas[id] = metaV1
+
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	r1 := locateRound(t, kb, store, q, h2Cfg(t0), metaV1, ChatWatermark{}, nil, 0, t0)
+	if !r1.Complete || r1.DaysScan != 10 {
+		t.Fatalf("initial scan mismatch: %+v", r1)
+	}
+	callsBefore := len(kb.dayCallsSnapshot())
+
+	// Same round: +1 message on new top day 05-11 AND +2 backfilled messages on old day 05-04.
+	// Total message delta is +3; after seeing only +1 at the top, early-stop must NOT trigger
+	// until 05-04 is discovered and brings observedDelta to +3, then early-stop skips 05-01.
+	t1 := t0.Add(time.Hour)
+	metaV2 := KBMeta{ID: id, Source: "pottery", Messages: 13, LastAt: time.Date(2025, 5, 11, 9, 0, 0, 0, time.UTC)}
+	kb.metas[id] = metaV2
+	kb.addDay(id, "2025-05-11", []string{"09:00 Potter: clay batch 11"}, "2025-05-10")
+	kb.addDay(id, "2025-05-04", []string{
+		"09:00 Potter: clay batch 4",
+		"10:00 Potter: backfilled glaze note A",
+		"11:00 Potter: backfilled glaze note B",
+	}, "2025-05-03")
+
+	r2 := locateRound(t, kb, store, q, h2Cfg(t1), metaV2, r1.WM, nil, 0, t1)
+	if !r2.Complete || !r2.EarlyStopped {
+		t.Fatalf("same-round backfill scan should catch backfill then early-stop before 05-01: %+v", r2)
+	}
+	if r2.DaysScan != 10 || r2.NewDays != 1 || r2.AppendedDays != 1 || r2.Enqueued != 2 || r2.Superseded != 1 {
+		t.Fatalf("same-round backfill counts = %+v, want DaysScan=10 New=1 Appended=1 Enqueued=2 Superseded=1", r2)
+	}
+	gotR2Calls := kb.dayCallsSnapshot()[callsBefore:]
+	wantR2Calls := []string{
+		id + "/2025-05-11", id + "/2025-05-10", id + "/2025-05-09",
+		id + "/2025-05-08", id + "/2025-05-07", id + "/2025-05-06",
+		id + "/2025-05-05", id + "/2025-05-04", id + "/2025-05-03",
+		id + "/2025-05-02",
+	}
+	if !slices.Equal(gotR2Calls, wantR2Calls) {
+		t.Fatalf("same-round backfill calls = %v, want %v", gotR2Calls, wantR2Calls)
+	}
+
+	// Verify both the new day and the updated old-day fingerprint are queued.
+	pending, err := q.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 11 {
+		t.Fatalf("pending = %d, want 11 (10 original + 05-11, with 05-04 superseded)", len(pending))
+	}
+	fpCache := NewDayFPCache(store)
+	latestOld, ok, err := fpCache.Latest(id, "2025-05-04")
+	if err != nil || !ok || latestOld.Lines != 3 {
+		t.Fatalf("backfilled day 05-04 fingerprint wrong: ok=%v err=%v rec=%+v", ok, err, latestOld)
+	}
+	foundNew, foundUpdatedOld := false, false
+	for _, it := range pending {
+		if it.Day == "2025-05-11" {
+			foundNew = true
+		}
+		if it.Day == "2025-05-04" && it.Fingerprint == latestOld.Fingerprint {
+			foundUpdatedOld = true
+		}
+	}
+	if !foundNew || !foundUpdatedOld {
+		t.Fatalf("expected both new day (05-11=%v) and updated backfill (05-04=%v) in queue", foundNew, foundUpdatedOld)
+	}
+}
+
+func TestLocateChatPureOldBackfillWithoutLastAtChange(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	const id = "bakery-archive"
+	kb.setChain(id, map[string][]string{
+		"2025-05-01": {"08:00 Baker: sourdough starter day 1"},
+		"2025-05-02": {"08:00 Baker: sourdough starter day 2"},
+		"2025-05-03": {"08:00 Baker: sourdough starter day 3"},
+		"2025-05-04": {"08:00 Baker: sourdough starter day 4"},
+		"2025-05-05": {"08:00 Baker: sourdough starter day 5"},
+		"2025-05-06": {"08:00 Baker: sourdough starter day 6"},
+		"2025-05-07": {"08:00 Baker: sourdough starter day 7"},
+		"2025-05-08": {"08:00 Baker: sourdough starter day 8"},
+	})
+	metaV1 := KBMeta{ID: id, Source: "bakery", Messages: 8, LastAt: time.Date(2025, 5, 8, 8, 0, 0, 0, time.UTC)}
+	kb.metas[id] = metaV1
+
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	r1 := locateRound(t, kb, store, q, h2Cfg(t0), metaV1, ChatWatermark{}, nil, 0, t0)
+	if !r1.Complete {
+		t.Fatalf("initial scan incomplete: %+v", r1)
+	}
+
+	// Pure historical backfill on 05-03 (+2 messages) with meta.LastAt unchanged.
+	metaV2 := metaV1
+	metaV2.Messages = 10
+	kb.metas[id] = metaV2
+	kb.addDay(id, "2025-05-03", []string{
+		"08:00 Baker: sourdough starter day 3",
+		"09:00 Baker: imported oven temp",
+		"10:00 Baker: imported crust note",
+	}, "2025-05-02")
+
+	t1 := t0.Add(time.Hour)
+	r2 := locateRound(t, kb, store, q, h2Cfg(t1), metaV2, r1.WM, nil, 0, t1)
+	if !r2.Complete || r2.AppendedDays != 1 || r2.Enqueued != 1 || r2.Superseded != 1 {
+		t.Fatalf("pure old backfill must be discovered: %+v", r2)
+	}
+}
+
+func TestLocateChatFullScanCatchesInPlaceEdit(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	const id = "apiary-notes"
+	kb.setChain(id, map[string][]string{
+		"2025-05-01": {"08:00 Apiarist: hive one inspection"},
+		"2025-05-02": {"08:00 Apiarist: hive two inspection"},
+		"2025-05-03": {"08:00 Apiarist: hive three inspection"},
+		"2025-05-04": {"08:00 Apiarist: hive four inspection"},
+		"2025-05-05": {"08:00 Apiarist: hive five inspection"},
+		"2025-05-06": {"08:00 Apiarist: hive six inspection"},
+	})
+	meta := KBMeta{ID: id, Source: "apiary", Messages: 6, LastAt: time.Date(2025, 5, 6, 8, 0, 0, 0, time.UTC)}
+	kb.metas[id] = meta
+
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	r1 := locateRound(t, kb, store, q, h2Cfg(t0), meta, ChatWatermark{}, nil, 0, t0)
+	if !r1.Complete {
+		t.Fatalf("initial scan incomplete: %+v", r1)
+	}
+
+	// Edit oldest day in place without changing message count or LastAt.
+	kb.addDay(id, "2025-05-01", []string{"08:00 Apiarist: hive one inspection corrected"}, "")
+	t1 := t0.Add(28 * 24 * time.Hour)
+	budget := &RunBudget{}
+	fp := NewDayFPCache(store)
+	rFull, err := LocateChatFull(context.Background(), kb, q, h2Cfg(t1), meta, r1.WM, nil, budget, fp, "full-batch", t1)
+	if err != nil {
+		t.Fatalf("LocateChatFull: %v", err)
+	}
+	if !rFull.Complete || rFull.EarlyStopped || rFull.DaysScan != 6 || rFull.AppendedDays != 1 || rFull.Enqueued != 1 {
+		t.Fatalf("LocateChatFull mismatch: %+v", rFull)
+	}
+	if rFull.WM.FullScannedAt != t1.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("FullScannedAt = %q, want %q", rFull.WM.FullScannedAt, t1.UTC().Format(time.RFC3339Nano))
+	}
+}
