@@ -60,7 +60,8 @@ class CoverageUnionTests(unittest.TestCase):
                 "ja": {"name": name, "description": "短い説明。"}}
 
     def test_deleted_source_id_still_in_signed_catalog_is_allowed_and_required(self):
-        # Finding #7: a removal PR deletes extensions/gone while the signed catalog still lists it.
+        # A source id deleted in a removal PR can still be listed by the signed catalog during the
+        # transition until the next catalog-update PR drops it.
         registry = {"keep": self.entry(), "gone": self.entry(name="Gone")}
         self.assertTrue(catalog_l10n.check_union(registry, ["keep"], ["keep", "gone"]))
 

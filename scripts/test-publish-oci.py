@@ -286,8 +286,8 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         self.assertFalse(any(c[0] in ("POST", "PUT", "DELETE") for c in self.server.calls))
 
     def test_l10n_registry_only_drift_empty_plan_still_generates_payload(self):
-        # Review #1772 finding 1: with empty version entries and removed_ids, a catalog-l10n.json-only
-        # change must flip catalog_update_required and reach generate_payload, embedding the new l10n.
+        # A registry-only translation change has no version entries or removed ids, but must still
+        # regenerate the catalog; the plan flag is set as push() computes it.
         demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New English marketplace copy."},
                                "ja": {"name": "デモ", "description": "新しい日本語の説明。"}}}
         self.body["extensions"] = [copy.deepcopy(self.candidate)]
@@ -311,14 +311,41 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         self.assertEqual(result["extensions"][0]["downloads"], 9)
 
     def test_validate_plan_rejects_l10n_drift_signal_mismatch(self):
-        # The plan flag must be recomputed with the same registry drift in validate_plan.
+        # The empty version plan must really be empty: sign the candidate (the same 2.0.0 manifest the
+        # source mocks return) so desired_entries() has no version difference. The only drift is the
+        # registry translations absent from the signed catalog.
         demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New copy."},
                                "ja": {"name": "デモ", "description": "新しい説明。"}}}
-        raw, body = catalog.verified(self.catalog_path)
-        plan = dict(self.plan, entries=[], removed_ids=[], catalog_update_required=False)
+        self.body["extensions"] = [copy.deepcopy(self.candidate)]
+        raw, _ = self.write_signed(self.body)
+        _, raw_body = catalog.verified(self.catalog_path)
         with mock.patch.object(publisher.catalog_l10n, "load_registry", return_value=demo_l10n):
+            self.assertEqual(publisher.desired_entries(raw_body, "versions"), [])
+            plan = dict(self.plan, base_payload_sha256=oci.digest(raw), entries=[], removed_ids=[],
+                        catalog_update_required=False)
             with self.assertRaisesRegex(ValueError, "catalog-update signal"):
-                publisher.validate_plan(plan, raw, body, SHA)
+                publisher.validate_plan(plan, raw, raw_body, SHA)
+
+    def test_push_plan_flag_includes_registry_l10n_drift_with_empty_versions(self):
+        # push() itself must compute the l10n drift signal when the version plan is empty; it must not
+        # construct a registry client because there are no package entries to publish or verify.
+        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New copy."},
+                               "ja": {"name": "デモ", "description": "新しい説明。"}}}
+        self.body["extensions"] = [copy.deepcopy(self.candidate)]
+        self.write_signed(self.body)
+        output = self.directory / "push-l10n"
+        args = self.args(mode="versions", output=str(output), catalog=str(self.catalog_path))
+        env = {**os.environ, "GHCR_TOKEN": "synthetic-token", "GITHUB_ACTOR": "synthetic-user"}
+        with mock.patch.object(publisher, "cutover_gate"), \
+             mock.patch.object(publisher.catalog_l10n, "load_registry", return_value=demo_l10n), \
+             mock.patch.object(publisher.oci, "Registry") as registry_cls, \
+             mock.patch.dict(os.environ, env, clear=True):
+            publisher.push(args)
+        plan = catalog.loads((output / "plan.json").read_bytes())
+        self.assertEqual(plan["entries"], [])
+        self.assertEqual(plan["removed_ids"], [])
+        self.assertIs(plan["catalog_update_required"], True)
+        registry_cls.assert_not_called()
 
     def test_downloads_failure_prevents_payload_output(self):
         args = self.args(plan=str(self.directory / "plan.json"), output=str(self.directory / "failed"), catalog=str(self.catalog_path))

@@ -128,7 +128,7 @@ def catalog_diff_ids(registry, market_body):
     """Ids whose registry translations would change the signed catalog's current-release l10n.
 
     Mirrors :func:`apply` slot routing: a plain entry compares its top-level ``l10n``; an entry with
-    compatibility releases compares ``releases[0].l10n``, the release a current hub selects.
+    compatibility releases compares ``releases[0].l10n``, the release a current Hub selects.
     """
     changed = []
     for entry in market_body.get("extensions", []):
