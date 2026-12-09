@@ -72,11 +72,16 @@ func (h *HTTP) get(ctx context.Context, kind, path string, q url.Values, out any
 // maxResponseBytes caps a single hub HTTP response body (256 MiB in production).
 var maxResponseBytes int64 = 256 << 20
 
+// maxReusableResponseBytes caps the response slice capacity retained across
+// pages inside HTTP.items. Oversized pages are decoded and released rather than
+// pinned for subsequent pages.
+const maxReusableResponseBytes = 4 << 20
+
 // readResponseBody reads up to maxResponseBytes from body. When buf is nil it
 // delegates directly to io.ReadAll. Otherwise it reads into *buf without
 // allocating when the response fits in cap(*buf), and falls back to io.ReadAll
-// when the response exceeds cap(*buf), keeping the returned slice in *buf for
-// subsequent pages.
+// when the response exceeds cap(*buf), retaining the returned slice in *buf
+// only while its capacity is within maxReusableResponseBytes.
 func readResponseBody(body io.Reader, buf *[]byte) ([]byte, error) {
 	r := io.LimitReader(body, maxResponseBytes)
 	if buf == nil {
@@ -94,41 +99,42 @@ func readResponseBody(body io.Reader, buf *[]byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if cap(b) == 0 {
-		raw, err := io.ReadAll(r)
-		if err != nil {
-			return nil, err
+	src := r
+	if cap(b) > 0 {
+		// len(b) == cap(b) > 0: probe one byte before falling back so an
+		// exact-capacity page returns b without allocating.
+		var probe [1]byte
+		for {
+			n, err := r.Read(probe[:])
+			if n == 0 && err == nil {
+				continue
+			}
+			if n == 0 && err == io.EOF {
+				*buf = b
+				return b, nil
+			}
+			if err != nil && err != io.EOF {
+				return nil, err
+			}
+			*buf = nil // release old backing array once MultiReader finishes draining b
+			if err == io.EOF {
+				src = io.MultiReader(bytes.NewReader(b), bytes.NewReader(probe[:n]))
+			} else {
+				src = io.MultiReader(bytes.NewReader(b), bytes.NewReader(probe[:n]), r)
+			}
+			break
 		}
-		*buf = raw
-		return raw, nil
 	}
-	// len(b) == cap(b) > 0: probe one byte on the stack before falling back so
-	// an exact-capacity page returns b without allocating.
-	var probe [1]byte
-	for {
-		n, err := r.Read(probe[:])
-		if n == 0 && err == nil {
-			continue
-		}
-		if n == 0 && err == io.EOF {
-			*buf = b
-			return b, nil
-		}
-		if err != nil && err != io.EOF {
-			return nil, err
-		}
-		*buf = nil // release old backing array once MultiReader finishes draining b
-		var src io.Reader = io.MultiReader(bytes.NewReader(b), bytes.NewReader(probe[:n]))
-		if err != io.EOF {
-			src = io.MultiReader(bytes.NewReader(b), bytes.NewReader(probe[:n]), r)
-		}
-		raw, rerr := io.ReadAll(src)
-		if rerr != nil {
-			return nil, rerr
-		}
-		*buf = raw
-		return raw, nil
+	raw, err := io.ReadAll(src)
+	if err != nil {
+		return nil, err
 	}
+	if cap(raw) <= maxReusableResponseBytes {
+		*buf = raw
+	} else {
+		*buf = nil
+	}
+	return raw, nil
 }
 
 func (h *HTTP) do(ctx context.Context, kind, method, path string, q url.Values, body any, out any) error {
