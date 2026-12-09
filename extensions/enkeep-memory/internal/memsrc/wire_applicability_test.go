@@ -3277,7 +3277,6 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 	t.Run("pure_seed_limited_scope_unaligned_omits_whole", func(t *testing.T) {
 		ev := []entry.Evidence{{
 			Source: "seed", Ref: "seed/persona/proj-unmapped", Day: "2026-12-01",
-			Workspace: "unmapped-seed-proj",
 		}}
 		c := entry.NewClaims()
 		obs, err := entry.NewClaimObs(
@@ -3287,7 +3286,7 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 				B:  entry.ClaimBornSeedConfirmed,
 			},
 			"", "", "seed/persona/proj-unmapped", "2026-12-01", false,
-			[]entry.ClaimCoord{{S: "seed", Ws: "unmapped-seed-proj"}},
+			[]entry.ClaimCoord{{S: "seed", RK: "seed/persona", T: "seed/persona/proj-unmapped"}},
 		)
 		if err != nil {
 			t.Fatalf("NewClaimObs: %v", err)
@@ -3312,6 +3311,9 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 		}
 		if audit.NoSend != 1 || audit.NoSendReasons[settle.SeedLimitedScopeWhere] != 1 {
 			t.Fatalf("audit = %+v, want NoSend=1 reason=%s", audit, settle.SeedLimitedScopeWhere)
+		}
+		if audit.Inexact[settle.FoldInexactSystemUnknown] != 0 {
+			t.Fatalf("unexpected system_unknown_sent_unstated in audit = %+v", audit)
 		}
 		if audit.AlignedNoSend != 1 || !slices.Equal(audit.AlignedNoSendIDs, []string{"e-seed-unaligned"}) {
 			t.Fatalf("audit alignment omission = %+v, want AlignedNoSend=1 ID=[e-seed-unaligned]", audit)
@@ -3366,8 +3368,8 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 		if !res.NoSend {
 			t.Fatalf("user-grade limited scope with aligned user exclusion and unaligned positive project must omit whole, got res=%+v audit=%+v", res, audit)
 		}
-		if audit.NoSend != 1 || audit.NoSendReasons[WireDegradeUnalignedProject] != 1 {
-			t.Fatalf("audit = %+v, want NoSend=1 reason=%s", audit, WireDegradeUnalignedProject)
+		if audit.NoSend != 1 || audit.NoSendReasons[WireNoSendExcludedWhereBounds] != 1 {
+			t.Fatalf("audit = %+v, want NoSend=1 reason=%s", audit, WireNoSendExcludedWhereBounds)
 		}
 		if audit.AlignedNoSend != 1 || !slices.Equal(audit.AlignedNoSendIDs, []string{"e-user-limited-unaligned"}) {
 			t.Fatalf("audit alignment omission = %+v, want AlignedNoSend=1 ID=[e-user-limited-unaligned]", audit)
