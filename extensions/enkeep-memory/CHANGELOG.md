@@ -1,5 +1,11 @@
 # enkeep-memory changelog
 
+## 0.7.31
+
+- **Clarify inline comments, synthetic test fixtures, and descriptive UI/CLI wording.**
+  - Rewrite comments and synthetic test fixtures across `extensions/enkeep-memory` entrypoints, `internal/hubapi`, `internal/signals`, and supporting packages, and use descriptive labels in ledger UI text, CLI help/report wording, and settle reason messages.
+  - No changes to runtime behavior, CLI flags, persisted formats, manifest settings schema, prompt versions, ruleset versions, `sdk/`, or the root marketplace catalog.
+
 ## 0.7.30
 
 - **Tighten ledger circuit-breaker resolution, add guarded redaction polarity cues, and bound weekly auto-promotions (`internal/ledger`, `internal/entry`).**
