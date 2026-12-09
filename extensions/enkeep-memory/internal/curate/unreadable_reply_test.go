@@ -1863,3 +1863,238 @@ func TestForgottenSnapshotFilterKeepsUnforgottenAndSimilarPrefix(t *testing.T) {
 		}
 	})
 }
+
+// TestForcedDayOnlyUnparsedRawWithBoundedPrefetchWindow verifies the combination of bounded-window
+// streaming prefetch (Workers > 1) and a forced-rerun day whose ONLY stored Done records have
+// unparseable raw files (keys empty, missingRawKeys empty, unparsedRawKeys non-empty):
+//   - dailyForcedPlanWithLang must not early-return; producer prefetches both bad-raw chunks with
+//     skipped_done=0 and stays partSeq-aligned with the consumer.
+//   - Direct recovery preserves new fact rejections and clears old answer/schema rejections.
+//   - Split recovery (16 -> 1-8 + 9-16) clears old-granularity answer/schema rejections.
+//   - A follow-up forced rerun with Workers > 1 skips all 3 recovered parts (0 calls, skipped_done=3).
+func TestForcedDayOnlyUnparsedRawWithBoundedPrefetchWindow(t *testing.T) {
+	const day = "2026-05-22"
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dayBase := time.Date(2026, 5, 22, 9, 0, 0, 0, time.UTC)
+
+	eDirect, dDirect := makeSyntheticOrchardChat("orchard-pw-direct", "Orchard Window Direct", dayBase)
+	eSplit, dSplit := makeSyntheticOrchardChat("orchard-pw-split", "Orchard Window Split", dayBase)
+
+	splitMsgs := make([]wire.KBDayMessage, 16)
+	splitShown := map[int]bool{}
+	splitShownList := make([]int, 16)
+	for i := 0; i < 16; i++ {
+		n := i + 1
+		splitShown[n] = true
+		splitShownList[i] = n
+		if n%2 == 1 {
+			splitMsgs[i] = wire.KBDayMessage{N: n, Text: fmt.Sprintf("10:%02d 我: 第 %d 号果园雨水阀巡检记录。", i, n)}
+		} else {
+			splitMsgs[i] = wire.KBDayMessage{N: n, Text: fmt.Sprintf("10:%02d 助手: 已记录第 %d 号阀门。", i, n)}
+		}
+	}
+
+	kb := &synthBackfillKB{
+		day:     day,
+		entries: []wire.KBEntry{eDirect, eSplit},
+		details: map[string]wire.KBDetail{
+			"chats/orchard-pw-direct": dDirect,
+			"chats/orchard-pw-split":  dSplit,
+		},
+		days: map[string]wire.KBDayResult{
+			"orchard-pw-direct@" + day: {Day: day, Messages: []wire.KBDayMessage{
+				{N: 1, Text: "09:00 我: 温室苗床喷雾喷嘴每周清洗一次。"},
+				{N: 2, Text: "09:01 助手: 好的，已记下。"},
+			}},
+			"orchard-pw-split@" + day: {Day: day, Messages: splitMsgs},
+		},
+	}
+
+	now := time.Date(2026, 5, 23, 4, 0, 0, 0, time.UTC)
+	cfg := Defaults()
+	cfg.Mode = "shadow"
+	cfg.Language = "zh-Hans"
+	cfg.AdmitAllBelowTokens = 0
+	cfg.Graph = false
+	cfg.ModelShort = "synth-primary"
+	cfg.ModelLong = "synth-primary"
+
+	seedC := &Curator{Src: kb, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+	units, err := seedC.units(context.Background(), day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := seedC.knownEntities(context.Background())
+
+	var keyDirect, keySplitAll string
+	st.Lock()
+	relDone, err := st.AcquireDone()
+	if err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	for i := range units {
+		u := &units[i]
+		var dec triage.Decision
+		var shown []int
+		var badRaw string
+		if u.Ref == "chats/orchard-pw-direct" {
+			dec = triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
+			shown = []int{1, 2}
+			badRaw = ""
+		} else {
+			dec = triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: splitShown}
+			shown = splitShownList
+			badRaw = `{"summary":[{"text":"Truncated`
+		}
+		key := dailyDoneKeyWithLang(seedC.language(), u, dec, known)
+		if u.Ref == "chats/orchard-pw-direct" {
+			keyDirect = key
+		} else {
+			keySplitAll = key
+		}
+		rawName, err := st.PutRaw(key, []byte(badRaw))
+		if err != nil {
+			relDone()
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.PutDone(&store.Done{
+			Key:     key,
+			Step:    "daily",
+			Chat:    u.Ref,
+			Day:     day,
+			At:      "2026-05-22T23:59:00Z",
+			Raw:     rawName,
+			Prompt:  schema.DailyPrompt,
+			Ruleset: schema.Ruleset,
+			Tier:    triage.TierOwn,
+			Shown:   shown,
+		})
+		st.S.Rejections = append(st.S.Rejections, store.Rejection{
+			Key:   key,
+			Class: "answer",
+			Code:  verify.Schema,
+			Day:   day,
+		})
+	}
+	if err := st.Save(); err != nil {
+		relDone()
+		st.Unlock()
+		t.Fatal(err)
+	}
+	relDone()
+	st.Unlock()
+
+	var mu sync.Mutex
+	var dailyCalls int
+	var logs []string
+	rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(dir, now), Now: func() time.Time { return now }}
+	hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
+		if step != "daily" {
+			return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+		}
+		mu.Lock()
+		dailyCalls++
+		mu.Unlock()
+		var in schema.DailyInput
+		_ = json.Unmarshal([]byte(userText), &in)
+		if in.Chat == "chats/orchard-pw-direct" {
+			return "", `{"summary":[],"facts":[{"claim":"温室苗床喷嘴按周维护","kind":"decision","moment":"task_start","impact":"清洗喷嘴","domain":"work","evidence":[{"n":1,"quote":"不存在于原文中的引文"}],"confidence":"high"}],"mentions":[],"assertions":[],"observations":[{"facet":"workflow","text":"温室苗床喷雾喷嘴每周清洗一次","situation":"温室每周维护","choice":"清洗苗床喷雾喷嘴","domain":"work","confidence":"high","impact":{"moment":"task_start","action":"按周清洗喷雾喷嘴"},"evidence":[{"n":1,"quote":"温室苗床喷雾喷嘴每周清洗一次"}]}]}`
+		}
+		if len(in.Lines) == 16 {
+			return modeTruncatedEmpty, ""
+		}
+		return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+	})
+
+	c := &Curator{
+		Src:     kb,
+		Model:   hub,
+		St:      st,
+		Cfg:     cfg,
+		Loc:     time.UTC,
+		Now:     func() time.Time { return now },
+		Workers: 4,
+		Logf: func(format string, args ...any) {
+			mu.Lock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		},
+	}
+
+	if _, err := c.QueueRerun(day, day, "2026-05-23", true); err != nil {
+		t.Fatal(err)
+	}
+	run1, err := c.RunDaily(context.Background(), day, false)
+	if err != nil {
+		t.Fatalf("forced RunDaily with bounded prefetch: %v", err)
+	}
+	if run1.Counts["digest_unparsed_requeued"] != 2 || run1.Counts["digested"] != 3 ||
+		run1.Counts["digest_replayed"] != 0 || run1.Counts["daily_split_calls"] != 3 {
+		t.Fatalf("run1 counts = %v, want unparsed_requeued=2 digested=3 replayed=0 split_calls=3", run1.Counts)
+	}
+	mu.Lock()
+	run1Logs := slices.Clone(logs)
+	logs = nil
+	dailyCalls = 0
+	mu.Unlock()
+	if !slices.ContainsFunc(run1Logs, func(s string) bool { return strings.Contains(s, "prefetched ") && strings.Contains(s, "(skipped_done=0)") }) {
+		t.Fatalf("run1 logs missing bounded prefetch summary with skipped_done=0: %v", run1Logs)
+	}
+
+	// Verify old answer/schema rejections for BOTH keys are cleared while keyDirect's new fact rejection stays.
+	var directRejs, splitOldRejs []store.Rejection
+	for _, r := range st.S.Rejections {
+		if r.Class == "answer" && r.Code == verify.Schema {
+			t.Fatalf("stale answer/schema rejection survived bounded-window recovery: %+v", r)
+		}
+		switch r.Key {
+		case keyDirect:
+			directRejs = append(directRejs, r)
+		case keySplitAll:
+			splitOldRejs = append(splitOldRejs, r)
+		}
+	}
+	if len(splitOldRejs) != 0 {
+		t.Fatalf("old-granularity keySplitAll rejection not cleared: %+v", splitOldRejs)
+	}
+	st.Lock()
+	relDone2, err := st.AcquireDone()
+	if err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	doneDirect, okDirect, errDirect := st.DoneGet(keyDirect)
+	relDone2()
+	st.Unlock()
+	if errDirect != nil || !okDirect || doneDirect == nil || doneDirect.Reject != 1 {
+		t.Fatalf("DoneGet(keyDirect) = (%+v, %v, %v), want Reject=1", doneDirect, okDirect, errDirect)
+	}
+	if len(directRejs) != 1 || directRejs[0].Class != store.Fact || directRejs[0].Code != verify.QuoteNotFound {
+		t.Fatalf("keyDirect rejections = %+v, want 1 preserved fact/%s rejection", directRejs, verify.QuoteNotFound)
+	}
+
+	// Second forced rerun with Workers=4 must replay all 3 recovered parts with 0 model calls and skipped_done=3.
+	if _, err := c.QueueRerun(day, day, "2026-05-24", true); err != nil {
+		t.Fatal(err)
+	}
+	run2, err := c.RunDaily(context.Background(), day, false)
+	if err != nil {
+		t.Fatalf("second forced RunDaily: %v", err)
+	}
+	mu.Lock()
+	run2Calls := dailyCalls
+	run2Logs := slices.Clone(logs)
+	mu.Unlock()
+	if run2Calls != 0 || run2.Counts["digest_replayed"] != 3 || run2.Counts["digest_unparsed_requeued"] != 0 {
+		t.Fatalf("run2 calls=%d counts=%v, want 0 calls and digest_replayed=3 unparsed_requeued=0", run2Calls, run2.Counts)
+	}
+	if !slices.ContainsFunc(run2Logs, func(s string) bool { return strings.Contains(s, "prefetched ") && strings.Contains(s, "(skipped_done=3)") }) {
+		t.Fatalf("run2 logs missing bounded prefetch summary with skipped_done=3: %v", run2Logs)
+	}
+}
