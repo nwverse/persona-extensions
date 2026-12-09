@@ -2,6 +2,7 @@ package curate
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1228,5 +1229,202 @@ func TestCuratePeopleWritebackAndAccessorsClaimsReadFilteringAndOffShadowLiteral
 				t.Fatalf("claims_read=on PersonCards summary for pUser = %q, want user-authored summary", sm.PortraitSummary)
 			}
 		}
+	}
+}
+
+// TestProposePeopleSkipsKBWritebackOnCorruptCorrectionLogUnderOn verifies that
+// under claims_read=on, an unreadable or corrupt applicability-corrections.jsonl
+// causes KB person-page writeback (proposePeopleWithKnown) to skip proposals for
+// that pass (recording a sanitized count while leaving prior KB writes intact),
+// rather than falling back to unfiltered off writeback. Under off and shadow,
+// writeback is unaffected; once the log is readable again under on, writeback
+// resumes with filtering active.
+func TestProposePeopleSkipsKBWritebackOnCorruptCorrectionLogUnderOn(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+	const (
+		today = "2026-12-15"
+		pID   = "p-wb-corrupt"
+		pKey  = "person:" + pID
+		tgt   = "people/" + pID
+	)
+	const (
+		priorAppliedJSON = `{"facts":[{"text":"Synthetic prior KB greenhouse note","sources":["chats/synth-prior/messages/2026-11-20.md"]}]}`
+		wantOffJSON      = `{"facts":[{"text":"Synthetic greenhouse catalog lead","sources":["chats/synth-wbc-1/messages/2026-12-01.md"]},{"text":"Synthetic cellar key holder","sources":["chats/synth-wbc-2/messages/2026-12-02.md"]}]}`
+		wantOnJSON       = `{"facts":[{"text":"Synthetic greenhouse catalog lead","sources":["chats/synth-wbc-1/messages/2026-12-01.md"]}]}`
+	)
+
+	validEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-04T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "act-wbc-excl",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-wbc-excl", Day: "2026-12-04", N: 1},
+	})
+	validLine, err := json.Marshal(validEv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corruptLogBody := string(validLine) + "\n{broken-json-line\n"
+	validLogBody := string(validLine) + "\n"
+
+	makeFixture := func(mode, logBody string) (*Curator, *store.Run, *[]string) {
+		t.Helper()
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.S.Switches = map[string]entry.SwitchSetting{
+			entry.K14People:   {Value: "on"},
+			entry.K15Inferred: {Value: "on"},
+		}
+		st.S.Contacts[pKey] = &entry.Contact{
+			Person: pKey, Name: "Synth Contact Zeta", PortraitTier: entry.PortraitTierFocus,
+			Ties: map[string]int{people.TieDM: 5}, Score: 12, First: "2026-12-01", Last: "2026-12-10",
+		}
+		st.S.Applied = []*store.Applied{{
+			ID: "A-0001", Proposal: "P-0001", Run: "run-prior", At: "2026-11-20T00:00:00Z",
+			Kind: "person_card", Entity: tgt, After: json.RawMessage(priorAppliedJSON),
+		}}
+
+		makeFact := func(id, text, ref, day, parent string) *entry.Entry {
+			ev := []entry.Evidence{{
+				Source: entry.SrcChat, Ref: ref, Day: day, N: 1,
+				Who: pKey, Speaker: "Synth Contact Zeta", Quote: text,
+			}}
+			e := synthClaimsEntry(t, id, text, ev, []struct {
+				key  entry.ClaimKey
+				unit string
+				day  string
+				rows []entry.ClaimCoord
+			}{{
+				key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+				unit: ref, day: day,
+				rows: []entry.ClaimCoord{{S: entry.SrcChat, RK: "chats", Ro: "user"}},
+			}})
+			e.Facet = entry.People
+			e.Grain = entry.Action
+			e.Person = pKey
+			e.Part = entry.PartFact
+			e.Type = "role"
+			e.Parent = parent
+			e.First, e.Last = day, day
+			return e
+		}
+
+		eKeep := makeFact("act-wbc-keep", "Synthetic greenhouse catalog lead", "chats/synth-wbc-1", "2026-12-01", "cls-wbc-a-keep")
+		eExcl := makeFact("act-wbc-excl", "Synthetic cellar key holder", "chats/synth-wbc-2", "2026-12-02", "cls-wbc-b-excl")
+		cKeep := &entry.Entry{
+			ID: "cls-wbc-a-keep", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+			Person: pKey, Part: entry.PartFact, Type: "role", Text: eKeep.Text,
+			Members: []string{eKeep.ID}, Count: 1, First: "2026-12-01", Last: "2026-12-01",
+		}
+		cExcl := &entry.Entry{
+			ID: "cls-wbc-b-excl", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+			Person: pKey, Part: entry.PartFact, Type: "role", Text: eExcl.Text,
+			Members: []string{eExcl.ID}, Count: 1, First: "2026-12-02", Last: "2026-12-02",
+		}
+		for _, e := range []*entry.Entry{eKeep, eExcl, cKeep, cExcl} {
+			st.S.Entries[e.ID] = e
+		}
+		if err := os.WriteFile(filepath.Join(dir, store.ApplicabilityCorrectionsFile), []byte(logBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var logs []string
+		cfg := Defaults()
+		cfg.ClaimsRead = mode
+		c := &Curator{
+			St:   st,
+			Cfg:  cfg,
+			Loc:  time.UTC,
+			Now:  func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+			Logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+		}
+		run := &store.Run{ID: "run-wbc-" + mode, Counts: map[string]int{}}
+		return c, run, &logs
+	}
+
+	knownMap := &known{people: map[string]string{pID: "Synth Contact Zeta"}}
+
+	// 1. claims_read=on + corrupt correction log -> skip KB person-page writeback
+	//    entirely: 0 proposals, reason count == 1, prior KB page content untouched.
+	cOnCorrupt, runOnCorrupt, logsOnCorrupt := makeFixture(ClaimsReadOn, corruptLogBody)
+	cOnCorrupt.proposePeopleWithKnown(today, knownMap, nil, runOnCorrupt)
+	if len(cOnCorrupt.St.S.Proposals) != 0 {
+		t.Fatalf("claims_read=on with corrupt log must emit 0 person_card proposals, got %d (%+v)", len(cOnCorrupt.St.S.Proposals), cOnCorrupt.St.S.Proposals)
+	}
+	if runOnCorrupt.Counts["proposal_person_card"] != 0 {
+		t.Fatalf("claims_read=on with corrupt log proposal_person_card = %d, want 0", runOnCorrupt.Counts["proposal_person_card"])
+	}
+	if runOnCorrupt.Counts["people_writeback_skipped_log_unreadable"] != 1 {
+		t.Fatalf("claims_read=on with corrupt log people_writeback_skipped_log_unreadable = %d, want 1 (counts=%+v)", runOnCorrupt.Counts["people_writeback_skipped_log_unreadable"], runOnCorrupt.Counts)
+	}
+	if len(cOnCorrupt.St.S.Applied) != 1 || string(cOnCorrupt.St.S.Applied[0].After) != priorAppliedJSON {
+		t.Fatalf("claims_read=on with corrupt log mutated prior KB Applied record: %+v", cOnCorrupt.St.S.Applied)
+	}
+	for _, msg := range *logsOnCorrupt {
+		if strings.Contains(msg, "Synthetic cellar key holder") || strings.Contains(msg, "Synthetic greenhouse catalog lead") {
+			t.Fatalf("writeback skip log exposed raw entry text: %q", msg)
+		}
+	}
+	// Read accessors keep existing conservative fallback under the same corrupt log.
+	if cardFallback := cOnCorrupt.PersonCard(pKey, today); cardFallback == nil || len(cardFallback.Parts[people.SecFacts]) != 2 {
+		t.Fatalf("PersonCard fallback on corrupt log unexpected: %+v", cardFallback)
+	}
+
+	// 2. claims_read=off and claims_read=shadow with the same corrupt log are
+	//    unaffected and emit identical unfiltered proposals matching wantOffJSON.
+	var offPropsRaw []byte
+	for _, mode := range []string{ClaimsReadOff, ClaimsReadShadow} {
+		c, run, _ := makeFixture(mode, corruptLogBody)
+		c.proposePeopleWithKnown(today, knownMap, nil, run)
+		if len(c.St.S.Proposals) != 1 || run.Counts["proposal_person_card"] != 1 {
+			t.Fatalf("mode=%s with corrupt log must emit 1 proposal, got len=%d counts=%+v", mode, len(c.St.S.Proposals), run.Counts)
+		}
+		if run.Counts["people_writeback_skipped_log_unreadable"] != 0 {
+			t.Fatalf("mode=%s must not set people_writeback_skipped_log_unreadable, counts=%+v", mode, run.Counts)
+		}
+		var ch Change
+		if err := json.Unmarshal(c.St.S.Proposals[0].Change, &ch); err != nil {
+			t.Fatal(err)
+		}
+		gotJSON, err := json.Marshal(ch.Profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(gotJSON) != wantOffJSON {
+			t.Fatalf("mode=%s profile mismatch:\ngot:  %s\nwant: %s", mode, gotJSON, wantOffJSON)
+		}
+		propsRaw, _ := json.Marshal(c.St.S.Proposals)
+		if mode == ClaimsReadOff {
+			offPropsRaw = propsRaw
+		} else if string(propsRaw) != string(offPropsRaw) {
+			t.Fatalf("shadow proposals diverged from off:\nshadow: %s\noff:    %s", propsRaw, offPropsRaw)
+		}
+	}
+
+	// 3. Recovery: once the log is valid again under claims_read=on, writeback
+	//    resumes and emits only the non-excluded fact.
+	cOnValid, runOnValid, _ := makeFixture(ClaimsReadOn, validLogBody)
+	cOnValid.proposePeopleWithKnown(today, knownMap, nil, runOnValid)
+	if len(cOnValid.St.S.Proposals) != 1 || runOnValid.Counts["proposal_person_card"] != 1 {
+		t.Fatalf("claims_read=on with valid log must emit 1 proposal, got len=%d counts=%+v", len(cOnValid.St.S.Proposals), runOnValid.Counts)
+	}
+	if runOnValid.Counts["people_writeback_skipped_log_unreadable"] != 0 {
+		t.Fatalf("claims_read=on with valid log must not skip writeback, counts=%+v", runOnValid.Counts)
+	}
+	var chOn Change
+	if err := json.Unmarshal(cOnValid.St.S.Proposals[0].Change, &chOn); err != nil {
+		t.Fatal(err)
+	}
+	gotOnJSON, err := json.Marshal(chOn.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotOnJSON) != wantOnJSON {
+		t.Fatalf("claims_read=on valid log profile mismatch:\ngot:  %s\nwant: %s", gotOnJSON, wantOnJSON)
 	}
 }

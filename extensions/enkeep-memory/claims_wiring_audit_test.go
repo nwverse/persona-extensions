@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -1740,14 +1741,88 @@ func TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiter
 }
 
 // TestUIPeopleCardInputUnfilteredUnderClaimsReadOn verifies that the extension's
-// own UI helper peopleCardInput intentionally leaves ClaimsSource nil even when
-// claims_read=on so the user always sees their full own data in the UI.
+// own UI (peopleCardInput, cardPage, and peopleTab) intentionally remains
+// unfiltered under claims_read=on so the user always sees their full own data
+// including facts carrying user-grade partial exclusions, while outward curator
+// accessors (PersonCard) on the same state filter them out.
 func TestUIPeopleCardInputUnfilteredUnderClaimsReadOn(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	const (
+		today = "2026-12-15"
+		pUI   = "person:p-ui-own"
+	)
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.S.ActiveDays = []string{today}
+	st.S.Switches = map[string]entry.SwitchSetting{
+		entry.K14People:   {Value: "on"},
+		entry.K15Inferred: {Value: "on"},
+	}
+	st.S.Contacts[pUI] = &entry.Contact{
+		Person: pUI, Name: "Synth Contact UI Own", PortraitTier: entry.PortraitTierFocus,
+		Ties: map[string]int{people.TieDM: 5}, Score: 12, First: "2026-12-01", Last: "2026-12-10",
+	}
+
+	makeUIFact := func(id, text, ref, day, parent string) *entry.Entry {
+		ev := []entry.Evidence{{
+			Source: entry.SrcChat, Ref: ref, Day: day, N: 1,
+			Who: pUI, Speaker: "Synth Contact UI Own", Quote: text,
+		}}
+		e := &entry.Entry{
+			ID: id, Facet: entry.People, Grain: entry.Action, Status: entry.Stable,
+			Origin: entry.Behavior, Person: pUI, Part: entry.PartFact, Type: "role",
+			Text: text, Parent: parent, Count: 1, First: day, Last: day, Evidence: ev,
+		}
+		e.Claims = buildAppClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			[]entry.ClaimCoord{{S: entry.SrcChat, RK: "chats", Ro: "user"}},
+		)
+		return e
+	}
+
+	const (
+		keptFactText = "Synthetic UI kept greenhouse fact"
+		exclFactText = "Synthetic UI user-excluded cellar fact"
+		summaryText  = "Synthetic UI portrait summary"
+	)
+	eKeep := makeUIFact("act-ui-keep", keptFactText, "chats/synth-ui-1", "2026-12-01", "cls-ui-a-keep")
+	eExcl := makeUIFact("act-ui-excl", exclFactText, "chats/synth-ui-2", "2026-12-02", "cls-ui-b-excl")
+	cKeep := &entry.Entry{
+		ID: "cls-ui-a-keep", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+		Person: pUI, Part: entry.PartFact, Type: "role", Text: keptFactText,
+		Members: []string{eKeep.ID}, Count: 1, First: "2026-12-01", Last: "2026-12-01",
+	}
+	cExcl := &entry.Entry{
+		ID: "cls-ui-b-excl", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+		Person: pUI, Part: entry.PartFact, Type: "role", Text: exclFactText,
+		Members: []string{eExcl.ID}, Count: 1, First: "2026-12-02", Last: "2026-12-02",
+	}
+	eSum := &entry.Entry{
+		ID: "sum-ui-a", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+		Person: pUI, Part: people.PartPortraitSummary, Text: summaryText,
+		Count: 1, First: "2026-12-03", Last: "2026-12-03",
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-ui-sum", Day: "2026-12-03", Who: pUI}},
+	}
+	for _, e := range []*entry.Entry{eKeep, eExcl, cKeep, cExcl, eSum} {
+		st.S.Entries[e.ID] = e
+	}
+
+	evExcl := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-04T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     eExcl.ID,
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-ui-excl", Day: "2026-12-04", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{evExcl}); err != nil {
+		t.Fatal(err)
+	}
+
 	a := newApp()
 	t.Cleanup(a.Close)
 	a.dataDir = dir
@@ -1757,9 +1832,53 @@ func TestUIPeopleCardInputUnfilteredUnderClaimsReadOn(t *testing.T) {
 		St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{},
 		Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
 	}
-	in := a.peopleCardInput(st.S, "2026-12-15")
+
+	in := a.peopleCardInput(st.S, today)
 	if in.ClaimsSource != nil {
 		t.Fatalf("UI peopleCardInput must remain unfiltered (ClaimsSource == nil) under claims_read=on, got %+v", in.ClaimsSource)
+	}
+	// Direct card build from UI input preserves both the kept and user-excluded facts plus summary.
+	uiCard := people.BuildCard(in, pUI)
+	var uiFactTexts []string
+	for _, l := range uiCard.Parts[people.SecFacts] {
+		uiFactTexts = append(uiFactTexts, l.Text)
+	}
+	if !slices.Equal(uiFactTexts, []string{keptFactText, exclFactText}) {
+		t.Fatalf("UI BuildCard under claims_read=on facts = %v, want [%q, %q]", uiFactTexts, keptFactText, exclFactText)
+	}
+	if uiCard.PortraitSummary != summaryText+"（仅供参考）。" {
+		t.Fatalf("UI BuildCard PortraitSummary = %q, want %q", uiCard.PortraitSummary, summaryText+"（仅供参考）。")
+	}
+
+	// Rendered UI cardPage and peopleTab both retain the user-excluded fact and full item count.
+	view := a.cardPage(trOf("en"), st.S, page{Tab: tabPeople, Open: "card:" + pUI}, pUI)
+	viewJSON, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(viewJSON), keptFactText) || !strings.Contains(string(viewJSON), exclFactText) || !strings.Contains(string(viewJSON), summaryText) {
+		t.Fatalf("UI cardPage under claims_read=on must display kept fact, user-excluded fact, and summary; got: %s", viewJSON)
+	}
+	secs, _ := a.peopleTab(trOf("en"), st.S, page{Tab: tabPeople})
+	secsJSON, err := json.Marshal(secs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(secsJSON), summaryText) || !strings.Contains(string(secsJSON), "2 items") {
+		t.Fatalf("UI peopleTab under claims_read=on must retain summary and unfiltered item count (2 items); got: %s", secsJSON)
+	}
+
+	// Positive contrast: outward curator PersonCard on the same state/config filters out the user-excluded fact and untraced summary.
+	outCard := a.c.PersonCard(pUI, today)
+	var outFactTexts []string
+	for _, l := range outCard.Parts[people.SecFacts] {
+		outFactTexts = append(outFactTexts, l.Text)
+	}
+	if !slices.Equal(outFactTexts, []string{keptFactText}) {
+		t.Fatalf("outward PersonCard under claims_read=on facts = %v, want [%q]", outFactTexts, keptFactText)
+	}
+	if outCard.PortraitSummary != "" {
+		t.Fatalf("outward PersonCard under claims_read=on PortraitSummary = %q, want empty", outCard.PortraitSummary)
 	}
 }
 
