@@ -404,7 +404,7 @@ func TestRelationProblems(t *testing.T) {
 		{rel("user-b mentors user-a", "person:b", "mentors", "person:a", "好的师父", "person:a", "other"), "courtesy"},
 		{rel("user-b mentors user-a", "person:b", "mentors", "person:a", "thanks boss!", "person:a", "other"), "courtesy"},
 		{rel("user-b owns tool-x", "person:b", "owns", "tool-x", "我来负责 tool-x", "person:b", "other"), ""},
-		{rel("user-b mentors user-a", "person:b", "mentors", "person:a", "师父，这个接口的设计我按你说的改成分页了", "person:a", "other"), ""},
+		{rel("user-b mentors user-a", "person:b", "mentors", "person:a", "师父，这片果树的修枝图谱我按你说的改成三层分枝了", "person:a", "other"), ""},
 	}
 	for _, x := range cases {
 		if got := RelationProblem(x.e); got != x.want {

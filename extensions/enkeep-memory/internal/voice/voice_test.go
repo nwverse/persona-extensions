@@ -18,7 +18,7 @@ func TestGhostWritten(t *testing.T) {
 			t.Errorf("not caught: %q", s)
 		}
 	}
-	for _, s := range []string{"这锅果酱先别装，糖没化", "Co-Authored-By: Lazuli <lazuli@example.com>", "我觉得 claude code 的图标颜色太浅"} {
+	for _, s := range []string{"这锅果酱先别装，糖没化", "Co-Authored-By: SynthPol <synthpol@example.com>", "我觉得 claude code 的图标颜色太浅"} {
 		if GhostWritten(s) {
 			t.Errorf("false positive: %q", s)
 		}

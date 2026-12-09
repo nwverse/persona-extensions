@@ -47,7 +47,7 @@ func TestClassifyOpsRunbook(t *testing.T) {
 		{"cli_git_pr", &Entry{Facet: Workflow, Text: "占位示例：gh pr list 对照 origin/main"}},
 		{"merge_script", &Entry{Facet: Workflow, Text: "图书目录先存草稿，核对后再用合并脚本归档"}},
 		{"draft_pr_squash_en", &Entry{Facet: Interaction, Text: "Placeholder example that mentions a squash merge"}},
-		{"quota_routing", &Entry{Facet: Interaction, Text: "API 限流或额度超过 90% 时自动分流"}},
+		{"quota_routing", &Entry{Facet: Interaction, Text: "占位示例：触发 API 限流时按规则退避或分流"}},
 	}
 	for _, tc := range opsCases {
 		if !ClassifyOpsRunbook(tc.e) {

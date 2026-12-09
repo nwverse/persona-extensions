@@ -21,7 +21,7 @@ func derivedTokensOf(list []entry.DerivedAlias) []string {
 func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 	st := &store.State{
 		Contacts: map[string]*entry.Contact{
-			"person:p1": {Name: "Lazuli Mockel", Aliases: nil},
+			"person:p1": {Name: "SynthPol Mockel", Aliases: nil},
 			"person:p2": {Name: "Vertex Stubley", Aliases: nil},
 		},
 		Graph: &store.Graph{
@@ -29,14 +29,14 @@ func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 				"n-p1": {
 					ID:     "n-p1",
 					Type:   "person",
-					Name:   "Lazuli Mockel",
+					Name:   "SynthPol Mockel",
 					Status: "active",
 					Refs:   []string{"people/p1"},
 					Aliases: []store.Alias{
 						// Filter 1: NFKC + whitespace + case equal to own main name -> dropped
-						{Name: "  ＬＡＺＵＬＩ   Ｍｏｃｋｅｌ ", From: "extract"},
-						{Name: "lazuli mockel", From: "extract"},
-						{Name: "person:Lazuli Mockel", From: "v04_prefix_strip"},
+						{Name: "  ＳＹＮＴＨＰＯＬ   Ｍｏｃｋｅｌ ", From: "extract"},
+						{Name: "synthpol mockel", From: "extract"},
+						{Name: "person:SynthPol Mockel", From: "v04_prefix_strip"},
 						// Filter 2: single char, 2-letter Latin, pure digits, generic titles, paths -> dropped
 						{Name: "乙", From: "extract"},
 						{Name: "Ka", From: "extract"},
@@ -46,7 +46,7 @@ func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 						{Name: "同事", From: "extract"},
 						{Name: "org/lead", From: "extract"},
 						// Valid globally unique true aliases -> kept
-						{Name: "Lazix", From: "extract", Evidence: &store.Evidence{Chat: "chats/team", Day: "2026-11-28", N: 4}},
+						{Name: "Synthix", From: "extract", Evidence: &store.Evidence{Chat: "chats/team", Day: "2026-11-28", N: 4}},
 						{Name: "乙柒玖", From: "owner"},
 					},
 				},
@@ -79,7 +79,7 @@ func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 
 	p1 := got["person:p1"]
 	toks := derivedTokensOf(p1)
-	want := []string{"乙柒玖", "Rhex", "Lazix"}
+	want := []string{"乙柒玖", "Rhex", "Synthix"}
 	if !slices.Equal(toks, want) {
 		t.Fatalf("person:p1 derived tokens = %v, want %v (full=%+v)", toks, want, p1)
 	}
@@ -87,7 +87,7 @@ func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 		t.Fatalf("unexpected From priority order: %+v", p1)
 	}
 	if p1[2].Evidence == "" {
-		t.Fatalf("expected non-empty Evidence on Lazix: %+v", p1[2])
+		t.Fatalf("expected non-empty Evidence on Synthix: %+v", p1[2])
 	}
 
 	// Hard invariant: PersonDerivedAliasesFromGraph is strictly read-only and never touches Contact.Aliases.
@@ -103,7 +103,7 @@ func TestPersonDerivedAliasesFromGraph_I7SubstringCollision(t *testing.T) {
 			"person:b":       {Name: "丙壹贰"},
 			"person:c":       {Name: "Chiron Samplo"},
 			"person:d":       {Name: "Omega"},
-			"person:e":       {Name: "La"},
+			"person:e":       {Name: "Sy"},
 			"person:removed": {Name: "壬癸", Manual: "removed"},
 		},
 		Graph: &store.Graph{
@@ -125,8 +125,8 @@ func TestPersonDerivedAliasesFromGraph_I7SubstringCollision(t *testing.T) {
 						{Name: "OmegaProxley", From: "extract"},
 						// Exact collision with another active node's alias "SharedNick" -> EXCLUDE
 						{Name: "SharedNick", From: "extract"},
-						// Non-substantive 2-letter contact "La" must NOT falsely block unrelated valid alias "Lazuli" -> KEEP
-						{Name: "Lazuli", From: "extract"},
+						// Non-substantive 2-letter contact "Sy" must NOT falsely block unrelated valid alias "SynthPol" -> KEEP
+						{Name: "SynthPol", From: "extract"},
 						// Removed contact ("壬癸") and archived node ("Zyx") must NOT block valid aliases -> KEEP
 						{Name: "壬癸", From: "extract"},
 						{Name: "Zyx", From: "extract"},
@@ -175,7 +175,7 @@ func TestPersonDerivedAliasesFromGraph_I7SubstringCollision(t *testing.T) {
 			t.Errorf("I-7 collision token %q leaked into person:a DerivedAliases: %v", forbidden, toks)
 		}
 	}
-	for _, required := range []string{"Lazuli", "壬癸", "Zyx"} {
+	for _, required := range []string{"SynthPol", "壬癸", "Zyx"} {
 		if !slices.Contains(toks, required) {
 			t.Errorf("valid non-colliding token %q missing from person:a DerivedAliases: %v", required, toks)
 		}

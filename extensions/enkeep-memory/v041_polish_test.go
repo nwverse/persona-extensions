@@ -32,19 +32,19 @@ func TestMigrateV04Phase1LowConfidenceAndLegalIDFalsePositives(t *testing.T) {
 	ev := []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/x", Day: "2026-09-21", Who: entry.WhoSelf, Quote: "q"}}
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"u-low": {ID: "u-low", Facet: entry.Persona, Status: entry.Stable, Count: 1, Origin: entry.Behavior, Evidence: ev,
-			Text: "用户在谢绝一批苹果订单后遭到对方告状，并回头翻看了今年果园的采摘时间。", Flags: []string{entry.FlagLowConfidence, "standalone"},
+			Text: "合成角色甲在果园评比中被同行告状，后来复盘了本季采摘记录。", Flags: []string{entry.FlagLowConfidence, "standalone"},
 			Leverage: &entry.Leverage{Reach: entry.ReachOneOff}, Categories: model(entry.CatEmotion, entry.CatLegalID)},
 		"u-self": {ID: "u-self", Facet: entry.Persona, Status: entry.Stable, Count: 1, Origin: entry.SelfReport, Evidence: ev,
 			Text: "用户最近在准备一次果酱市集", Flags: []string{entry.FlagLowConfidence}},
 		"u-twice": {ID: "u-twice", Facet: entry.Persona, Status: entry.Stable, Count: 3, Origin: entry.Behavior, Evidence: ev,
 			Text: "用户以凌晨为喂鱼时段", Flags: []string{entry.FlagLowConfidence}},
 		"p-visa": {ID: "p-visa", Facet: entry.People, Person: "person:x", Part: entry.PartFact, Status: entry.Stable, Count: 1,
-			Origin: entry.Behavior, Evidence: ev, Text: "user-x 的备用账号用合成应用商店付款，绑的是国内 visa 卡。",
+			Origin: entry.Behavior, Evidence: ev, Text: "user-x 的合成账号用测试商城结算，绑的是一张测试 visa 卡。",
 			Categories: model(entry.CatLegalID)},
 		"u-visa": {ID: "u-visa", Facet: entry.Persona, Status: entry.Stable, Count: 1, Origin: entry.Behavior, Evidence: ev,
-			Text: "样例人物的旅游签证仍在有效期内，出行安排要等签证续签结果。", Categories: model(entry.CatLegalID)},
+			Text: "合成样例人物的旅游签证仍在有效期内，出行安排要等签证续签结果。", Categories: model(entry.CatLegalID)},
 		"u-user": {ID: "u-user", Facet: entry.Persona, Status: entry.Stable, Count: 2, Origin: entry.Behavior, Evidence: ev,
-			Text:       "用户被同事告状后整理了一份说明",
+			Text:       "合成角色乙被邻棚同行告状后整理了一份说明",
 			Categories: []entry.Category{{Name: entry.CatLegalID, By: entry.ByUser}}},
 	}}
 	rep, err := RunMigrateV04Phase1(context.Background(), st, today)

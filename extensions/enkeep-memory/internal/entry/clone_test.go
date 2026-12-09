@@ -23,7 +23,7 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		Object:     "deployment pipeline",
 		Pitfall:    "skipping rollback verification",
 		Fix:        "verify rollback script first",
-		Person:     "person:lazuli",
+		Person:     "person:synthpol",
 		Part:       PartCommitment,
 		Commitment: &Commitment{
 			From: WhoSelf,
@@ -32,7 +32,7 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 			Due:  "2026-11-20",
 			Done: "",
 		},
-		Subject:         "person:lazuli",
+		Subject:         "person:synthpol",
 		Predicate:       "owns",
 		Target:          "service:alpha",
 		Inferred:        true,
@@ -107,7 +107,7 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 			Overview: &MemberOverviewSummary{
 				Sources:  []MemberOverviewSource{{Day: "2026-11-01", Ref: "chats/team-1", Group: "messages", QuoteHash: "0123456789abcdef"}},
 				Projects: []MemberDayTag{{Name: "project-alpha", MinDay: "2026-11-01"}},
-				People:   []MemberDayTag{{Name: "person:lazuli", MinDay: "2026-11-01"}},
+				People:   []MemberDayTag{{Name: "person:synthpol", MinDay: "2026-11-01"}},
 				CorrDays: []string{"2026-11-01"},
 				CueDays:  []string{"2026-11-01"},
 				CorrRefs: []string{"chats/team-1@2026-11-01"},

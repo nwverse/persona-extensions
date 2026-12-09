@@ -9,7 +9,7 @@ import (
 
 func TestCanonicalDayLinesNormalization(t *testing.T) {
 	page := KBDay{Messages: []KBMessage{
-		{N: 1, Text: "- 09:00 Lazuli: hi  \r\n- 09:01 Rho: hello\r\n"},
+		{N: 1, Text: "- 09:00 SynthPol: hi  \r\n- 09:01 Rho: hello\r\n"},
 		{N: 2, Text: "  trailing spaces   "},
 		{N: 3, Text: "\r\n"},
 		{N: 4, Text: "second line\n  indented continuation"},
@@ -31,9 +31,9 @@ func TestCanonicalDayLinesNormalization(t *testing.T) {
 
 func TestFingerprintDayStableAndSensitive(t *testing.T) {
 	now := time.Date(2026, 12, 5, 1, 0, 0, 0, time.UTC)
-	linesA := []string{"09:00 Lazuli: hello", "09:01 Rho: hi"}
+	linesA := []string{"09:00 SynthPol: hello", "09:01 Rho: hi"}
 	fpA := FingerprintDay("chat-a", "2025-06-15", linesA, now)
-	fpA2 := FingerprintDay("chat-a", "2025-06-15", []string{"09:00 Lazuli: hello", "09:01 Rho: hi"}, now.Add(time.Hour))
+	fpA2 := FingerprintDay("chat-a", "2025-06-15", []string{"09:00 SynthPol: hello", "09:01 Rho: hi"}, now.Add(time.Hour))
 	if fpA.Fingerprint != fpA2.Fingerprint {
 		t.Fatal("fingerprint must be independent of ComputedAt")
 	}
@@ -50,17 +50,17 @@ func TestFingerprintDayStableAndSensitive(t *testing.T) {
 		t.Fatal("identical canonical text must hash identically")
 	}
 	// A tail append changes the fingerprint.
-	appended := FingerprintDay("chat-a", "2025-06-15", append(append([]string{}, linesA...), "09:02 Lazuli: more"), now)
+	appended := FingerprintDay("chat-a", "2025-06-15", append(append([]string{}, linesA...), "09:02 SynthPol: more"), now)
 	if appended.Fingerprint == fpA.Fingerprint {
 		t.Fatal("added line must change fingerprint")
 	}
 	// A middle insertion changes the fingerprint even if old lines survive.
-	inserted := FingerprintDay("chat-a", "2025-06-15", []string{"09:00 Lazuli: hello", "09:00:30 Comet: inserted", "09:01 Rho: hi"}, now)
+	inserted := FingerprintDay("chat-a", "2025-06-15", []string{"09:00 SynthPol: hello", "09:00:30 Comet: inserted", "09:01 Rho: hi"}, now)
 	if inserted.Fingerprint == fpA.Fingerprint {
 		t.Fatal("middle insertion must change fingerprint")
 	}
 	// A text edit changes the fingerprint.
-	edited := FingerprintDay("chat-a", "2025-06-15", []string{"09:00 Lazuli: hello edited", "09:01 Rho: hi"}, now)
+	edited := FingerprintDay("chat-a", "2025-06-15", []string{"09:00 SynthPol: hello edited", "09:01 Rho: hi"}, now)
 	if edited.Fingerprint == fpA.Fingerprint {
 		t.Fatal("edited text must change fingerprint")
 	}
@@ -68,8 +68,8 @@ func TestFingerprintDayStableAndSensitive(t *testing.T) {
 
 func TestStableBucketAndNightBucket(t *testing.T) {
 	// Stable: same id always maps to the same bucket; distribution spreads a sample.
-	b1 := StableBucket("openwechat.lazuli", 7)
-	b2 := StableBucket("openwechat.lazuli", 7)
+	b1 := StableBucket("openwechat.synthpol", 7)
+	b2 := StableBucket("openwechat.synthpol", 7)
 	if b1 != b2 || b1 < 0 || b1 >= 7 {
 		t.Fatalf("stable bucket = %d/%d", b1, b2)
 	}

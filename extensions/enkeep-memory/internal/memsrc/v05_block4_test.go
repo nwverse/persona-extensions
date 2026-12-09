@@ -345,7 +345,7 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 			},
 			PersonPortraits: []entry.PersonPortraitExport{
 				{
-					Person: "person:p-lazuli", Name: "占位同事甲", PortraitTier: entry.PortraitTierFocus,
+					Person: "person:p-synthpol", Name: "占位同事甲", PortraitTier: entry.PortraitTierFocus,
 					PortraitSummary: "熟悉月季修剪、做事细致的园艺志愿者。",
 					Inferred:        []string{"偏好先查看土壤湿度再决定浇水"},
 					UserEvals:       []string{"一起整理花圃时配合很顺"},
@@ -388,7 +388,7 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 	// Verify zero pollution iron law.
 	for _, forbidden := range []string{
 		"l0-seed-hyp", "l0-s3-untrusted", "l0-ops", "l0-sens-health", "l0-ephemeral",
-		"lr-ops-1", "lr-sens-fin", "lr-proposed", "lr-demoted", "person:portrait:p-lazuli", "person:fact:p-lazuli",
+		"lr-ops-1", "lr-sens-fin", "lr-proposed", "lr-demoted", "person:portrait:p-synthpol", "person:fact:p-synthpol",
 	} {
 		if _, ok := stood[forbidden]; ok {
 			t.Errorf("forbidden item %s leaked into global standing", forbidden)
@@ -445,7 +445,7 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 	expectTrace("lr-demoted", entry.ExitDispExcluded, entry.ExitReasonDemotedByCounter, "", "")
 	expectTrace("l0-s3-untrusted", entry.ExitDispExcluded, entry.ExitReasonUntrustedAgentOnly, "", "")
 	expectTrace("l0-ephemeral", entry.ExitDispExcluded, entry.ExitReasonEphemeralExpired, "", "")
-	expectTrace("person:portrait:p-lazuli", entry.ExitDispRecallOnly, entry.ExitReasonSensitiveSceneGated, "", "")
+	expectTrace("person:portrait:p-synthpol", entry.ExitDispRecallOnly, entry.ExitReasonSensitiveSceneGated, "", "")
 
 	topExcl := TopExcludedTraces(traces, 5)
 	if len(topExcl) == 0 || len(topExcl) > 5 {

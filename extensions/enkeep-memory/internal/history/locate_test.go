@@ -46,8 +46,8 @@ func TestLocateChatNewDaysBootstrapAndEra(t *testing.T) {
 	meta := KBMeta{ID: "chat-a", Source: "openwechat", Messages: 3, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
 	kb.metas["chat-a"] = meta
 	kb.setChain("chat-a", map[string][]string{
-		"2025-06-14": {"09:00 Lazuli: older imported day"},
-		"2025-06-15": {"09:00 Lazuli: newest imported day", "09:01 Rho: reply"},
+		"2025-06-14": {"09:00 SynthPol: older imported day"},
+		"2025-06-15": {"09:00 SynthPol: newest imported day", "09:01 Rho: reply"},
 	})
 	store := h2TestStore(t)
 	q := NewTypedQueue(store.QueueLog())
@@ -102,7 +102,7 @@ func TestLocateChatSecondScanUnchanged(t *testing.T) {
 	meta := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 2, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
 	kb.metas["chat-a"] = meta
 	kb.setChain("chat-a", map[string][]string{
-		"2025-06-15": {"09:00 Lazuli: hello", "09:01 Rho: hi"},
+		"2025-06-15": {"09:00 SynthPol: hello", "09:01 Rho: hi"},
 	})
 	store := h2TestStore(t)
 	q := NewTypedQueue(store.QueueLog())
@@ -135,7 +135,7 @@ func TestLocateChatAppendedDaySupersedesOldPending(t *testing.T) {
 	meta := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 2, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
 	kb.metas["chat-a"] = meta
 	kb.setChain("chat-a", map[string][]string{
-		"2025-06-15": {"09:00 Lazuli: hello", "09:01 Rho: hi"},
+		"2025-06-15": {"09:00 SynthPol: hello", "09:01 Rho: hi"},
 	})
 	store := h2TestStore(t)
 	q := NewTypedQueue(store.QueueLog())
@@ -148,7 +148,7 @@ func TestLocateChatAppendedDaySupersedesOldPending(t *testing.T) {
 	// A new message is appended to the same day file (OWC tail-append semantics).
 	meta.Messages = 3
 	kb.metas["chat-a"] = meta
-	kb.addDay("chat-a", "2025-06-15", []string{"09:00 Lazuli: hello", "09:01 Rho: hi", "09:02 Lazuli: one more"}, "")
+	kb.addDay("chat-a", "2025-06-15", []string{"09:00 SynthPol: hello", "09:01 Rho: hi", "09:02 SynthPol: one more"}, "")
 	second := locateRound(t, kb, store, q, cfg, meta, first.WM, nil, 0, now)
 	if second.AppendedDays != 1 || second.Enqueued != 1 || second.Superseded != 1 {
 		t.Fatalf("appended scan: %+v", second)

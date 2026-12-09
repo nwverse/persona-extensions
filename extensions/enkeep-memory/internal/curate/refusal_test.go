@@ -123,7 +123,7 @@ func TestDailyRefusalKeepsTheRest(t *testing.T) {
 	if run.Counts["digested"] == 0 || run.Counts["digest_errors"] != 0 {
 		t.Errorf("the other units: %v", run.Counts)
 	}
-	for _, s := range []string{"## 模型拒答", "chats/lark-grp-atlas", "Atlas 项目群", "5–7（3 行）", "ai: the model declined to answer", "跳过", "拆小重试"} {
+	for _, s := range []string{"## 模型拒答", "chats/lark-grp-atlas", "Orchard 项目群", "5–7（3 行）", "ai: the model declined to answer", "跳过", "拆小重试"} {
 		if !strings.Contains(run.Report, s) {
 			t.Errorf("the report does not say %q:\n%s", s, run.Report)
 		}

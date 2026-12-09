@@ -492,7 +492,7 @@ func TestE2HistoryInputProvenanceMatchesArchiveRow(t *testing.T) {
 	deps := ExecDeps{KB: NewKBSourceAdapter(fx)}
 	item := QueueItem{Chat: "eng-e2", Day: "2026-06-01", Source: "synth-mail"}
 	day := KBDay{Day: "2026-06-01", Messages: []KBMessage{
-		{N: 1, Text: "09:00 Lazuli: Synthetic line about the rollback rule"},
+		{N: 1, Text: "09:00 SynthPol: Synthetic line about the rollback rule"},
 	}}
 	prov := archiveProvenance(context.Background(), deps, item, day)
 	wantProv := &schema.Provenance{
@@ -546,7 +546,7 @@ func TestE2HistoryInputProvenanceMatchesArchiveRow(t *testing.T) {
 func TestE2HistoryBuildDailyInputLegacyJSONWithoutProvenance(t *testing.T) {
 	item := QueueItem{Chat: "synth-chat-001", Day: "2026-06-01"}
 	day := KBDay{Day: "2026-06-01", Messages: []KBMessage{
-		{N: 1, Text: "09:00 Lazuli: Synthetic line"},
+		{N: 1, Text: "09:00 SynthPol: Synthetic line"},
 	}}
 	in := BuildDailyInput(item, day, "dm", "en", nil)
 	if in.Provenance != nil {
@@ -563,7 +563,7 @@ func TestE2HistoryBuildDailyInputLegacyJSONWithoutProvenance(t *testing.T) {
 	if _, ok := decoded["provenance"]; ok {
 		t.Fatalf("legacy history input must omit provenance: %s", raw)
 	}
-	want := `{"day":"2026-06-01","chat":"synth-chat-001","chat_name":"synth-chat-001","kind":"dm","owner_names":null,"lines":[{"n":1,"time":"09:00","speaker":"Lazuli","text":"Synthetic line"}],"known_entities":null,"node_types":null,"predicates":null,"language":"en","graph":false,"user_word":"the user"}`
+	want := `{"day":"2026-06-01","chat":"synth-chat-001","chat_name":"synth-chat-001","kind":"dm","owner_names":null,"lines":[{"n":1,"time":"09:00","speaker":"SynthPol","text":"Synthetic line"}],"known_entities":null,"node_types":null,"predicates":null,"language":"en","graph":false,"user_word":"the user"}`
 	if string(raw) != want {
 		t.Fatalf("legacy BuildDailyInput JSON changed:\n got %s\nwant %s", raw, want)
 	}

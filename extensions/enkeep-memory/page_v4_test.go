@@ -204,7 +204,7 @@ func TestOnboarding(t *testing.T) {
 		t.Errorf("self-reported entries are not shown apart: %s", facet)
 	}
 	// Edit: one ask out, use and focus in (the knowledge base's project found by name).
-	act(t, a, op, "ob:save", map[string]string{"use": "work", "musts": "不要在雨天修剪月季", "focus": "Atlas 上线\nproject-x 迁移"}, "zh-Hans")
+	act(t, a, op, "ob:save", map[string]string{"use": "work", "musts": "不要在雨天修剪月季", "focus": "Orchard 上线\nproject-x 迁移"}, "zh-Hans")
 	ob = a.c.St.S.Onboarding
 	if ob.Use != entry.Work || len(ob.Musts) != 1 || len(ob.Focus) != 2 {
 		t.Fatalf("the edit is not kept: %+v", ob)
@@ -212,9 +212,9 @@ func TestOnboarding(t *testing.T) {
 	if !a.c.St.S.Entries[first].Deleted {
 		t.Errorf("an ask taken out of the answer stays in effect")
 	}
-	atlas := a.c.St.S.Entries[curate.EntryID(entry.Persona, entry.Action, "正在推进：Atlas 上线", "")]
-	if atlas == nil || atlas.Object != "project:atlas" {
-		t.Errorf("a focus naming a project is not tied to it: %+v", atlas)
+	orchard := a.c.St.S.Entries[curate.EntryID(entry.Persona, entry.Action, "正在推进：Orchard 上线", "")]
+	if orchard == nil || orchard.Object != "project:atlas" {
+		t.Errorf("a focus naming a project is not tied to it: %+v", orchard)
 	}
 	if x := a.c.St.S.Entries[curate.EntryID(entry.Persona, entry.Action, "正在推进：project-x 迁移", "")]; x == nil || x.Object != "" {
 		t.Errorf("a focus with no project is not kept as something in progress: %+v", x)
@@ -418,9 +418,9 @@ func TestWeeklyReport(t *testing.T) {
 	ids := seed(a)
 	h := &notifyHub{}
 	a.hubAPI = h
-	la, _ := time.LoadLocation("America/Los_Angeles")
-	a.hubLoc = la
-	// Monday 01:00 UTC is still Sunday in Los Angeles: the week before is W45 there (W46 in UTC).
+	chi, _ := time.LoadLocation("America/Chicago")
+	a.hubLoc = chi
+	// Monday 01:00 UTC is still Sunday in Chicago: the week before is W45 there (W46 in UTC).
 	now := time.Date(2026, 11, 16, 1, 0, 0, 0, time.UTC)
 	a.c.St.S.Runs = append(a.c.St.S.Runs, &store.Run{ID: "w45", Kind: "weekly", Period: "2026-W45", Finished: "x"})
 	// Nothing took effect in W45: no push.
@@ -433,7 +433,7 @@ func TestWeeklyReport(t *testing.T) {
 	if led := loadLedger(a.c.St.Dir); led.Week != "2026-W45" || led.Pushed {
 		t.Fatalf("ledger: %+v", led)
 	}
-	// W46 ran too; something took effect in it (by Los Angeles days), and English is the target language.
+	// W46 ran too; something took effect in it (by Chicago days), and English is the target language.
 	a.c.Lang = "en"
 	a.c.St.S.Runs = append(a.c.St.S.Runs, &store.Run{ID: "w46", Kind: "weekly", Period: "2026-W46", Finished: "x"})
 	a.c.St.S.Entries[ids["ask"]].Effective = "2026-11-12T20:00:00Z"
@@ -475,7 +475,7 @@ func TestWeeklyReport(t *testing.T) {
 	// Chinese, by build: the cards note only once.
 	led := loadLedger(a.c.St.Dir)
 	days, _ := curate.WeekDays("2026-W46")
-	rep := buildWeekly(a.c.St.S, "2026-W46", days, "2026-11-23", "zh-Hans", la, led)
+	rep := buildWeekly(a.c.St.S, "2026-W46", days, "2026-11-23", "zh-Hans", chi, led)
 	if !strings.Contains(rep.Body, "新生效的 1 条") || strings.Contains(rep.Body, "画像卡会怎么用") {
 		t.Errorf("Chinese report: %s", rep.Body)
 	}
@@ -506,7 +506,7 @@ func TestWriteShowcase(t *testing.T) {
 
 // A line that starts with a year or another number is not a list item: only a real list marker is stripped.
 func TestLinesKeepsLeadingNumbers(t *testing.T) {
-	if got := lines("2026 年上线 Atlas", 3); len(got) != 1 || got[0] != "2026 年上线 Atlas" {
+	if got := lines("2026 年上线 Orchard", 3); len(got) != 1 || got[0] != "2026 年上线 Orchard" {
 		t.Fatalf("a year was stripped: %q", got)
 	}
 	got := lines("1. first\n2、second\n3) third\n- fourth\n• fifth", 0)

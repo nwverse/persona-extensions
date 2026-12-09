@@ -16,8 +16,8 @@ func TestHubAdmitsSupervisorSpaceAndHealthTaskConversations(t *testing.T) {
 	at := func(h, m int) time.Time { return time.Date(2026, 11, 10, h, m, 0, 0, time.UTC) }
 	msgsByID := map[string][]wire.AssistantMessage{
 		"c-sup-human": {
-			{Seq: 1, At: at(10, 0), Role: "user", Text: "本周先优先完成覆盖率补齐，长尾等案例够了再看"},
-			{Seq: 2, At: at(10, 1), Role: "assistant", Text: "收到，按这个优先级排期。"},
+			{Seq: 1, At: at(10, 0), Role: "user", Text: "本周先优先完成果园修枝排期，长尾苗圃等天气稳了再看"},
+			{Seq: 2, At: at(10, 1), Role: "assistant", Text: "收到，按这个顺序排期。"},
 		},
 		"c-sup-relay": {
 			{Seq: 1, At: at(10, 5), Role: "user", Text: "（占位主管经主对话转）自动同步日报"},

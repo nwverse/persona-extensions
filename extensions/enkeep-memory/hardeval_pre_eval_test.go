@@ -176,14 +176,14 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 
 	// Verify read-only DerivedAliases matching is enabled in v06 mode while legacy keeps Name/Aliases only.
 	pp := entry.PersonPortraitExport{
-		Person:         "person:p-lazuli",
-		Name:           "Lazuli Proxley",
-		DerivedAliases: []entry.DerivedAlias{{Token: "LProxley", From: "graph_extract", Evidence: "n-lazuli"}},
+		Person:         "person:p-synthpol",
+		Name:           "SynthPol Proxley",
+		DerivedAliases: []entry.DerivedAlias{{Token: "SProxley", From: "graph_extract", Evidence: "n-synthpol"}},
 	}
-	if focusPersonMentionedWithMode("Sync release notes with LProxley before launch.", pp, evalModeLegacy) {
+	if focusPersonMentionedWithMode("Sync release notes with SProxley before launch.", pp, evalModeLegacy) {
 		t.Fatal("legacy mode must not match DerivedAliases")
 	}
-	if !focusPersonMentionedWithMode("Sync release notes with LProxley before launch.", pp, evalModeV06) {
+	if !focusPersonMentionedWithMode("Sync release notes with SProxley before launch.", pp, evalModeV06) {
 		t.Fatal("v06 mode must match read-only DerivedAliases")
 	}
 }

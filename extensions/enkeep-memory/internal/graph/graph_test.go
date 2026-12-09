@@ -59,12 +59,12 @@ func TestMergeUndoAndOwner(t *testing.T) {
 	if _, ok := b.Resolve("周会", "meeting", "", nil); ok {
 		t.Fatal("a generic word never becomes a node")
 	}
-	x := b.Seed("project", "projects/x", "Atlas", nil)
-	y, _ := b.Resolve("Atlas", "project", "", nil)
+	x := b.Seed("project", "projects/x", "Orchard", nil)
+	y, _ := b.Resolve("Orchard", "project", "", nil)
 	if x != y {
 		t.Fatal("a name resolves to the seeded node")
 	}
-	z := b.newNode("project", "Atlas", "candidate")
+	z := b.newNode("project", "Orchard", "candidate")
 	if len(b.SameNameCandidates()) != 1 {
 		t.Fatal("same-name nodes are merge candidates")
 	}

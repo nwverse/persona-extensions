@@ -92,7 +92,7 @@ func TestHealthPageDuringARun(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := viewText(t, a)
-	for _, s := range []string{"分拣 2026-11-03", "模型拒答 2026-11-03", "Atlas 项目群", "5–7（3 行）", "跳过（这几行没读）", "拆小重试"} {
+	for _, s := range []string{"分拣 2026-11-03", "模型拒答 2026-11-03", "Orchard 项目群", "5–7（3 行）", "跳过（这几行没读）", "拆小重试"} {
 		if !strings.Contains(page, s) {
 			t.Errorf("after the run the page does not show %q: %s", s, page)
 		}
