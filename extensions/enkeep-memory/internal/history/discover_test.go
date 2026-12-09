@@ -617,7 +617,7 @@ func TestRunDiscoverSourceRotationWhenBudgetSmallerThanSources(t *testing.T) {
 		t.Fatalf("round 1 should leave gamma and zeta for round 2: %+v", rep1.BySource)
 	}
 
-	// Round 2: gamma and zeta have never been served (zero sourceLastChecked), so they
+	// On the second pass, gamma and zeta have never been served (zero sourceLastChecked), so they
 	// must rotate ahead of alpha and beta even though alpha/beta still have unscanned chats.
 	cfg2 := cfg1
 	cfg2.Now = t0.Add(10 * time.Minute)
