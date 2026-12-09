@@ -169,6 +169,12 @@ type app struct {
 	// Optional test hooks (nil in production).
 	statCorrectionLog     func(string) (os.FileInfo, error)
 	onAfterClaimsSnapshot func()
+	// Shutdown coordination for active background curation passes (daily/weekly/backfill/synth/overview).
+	closeOnce    sync.Once
+	runClosed    bool               // protected by a.mu; rejects new passes once Close begins
+	runCancel    context.CancelFunc // protected by a.mu; cancels active pass started by start()
+	runWG        sync.WaitGroup     // tracks active pass goroutine started by start()
+	shutdownWait time.Duration      // defaults to shutdownRunWaitDefault; overridable in tests
 }
 
 type claimsLogHealthSnapshot struct {
@@ -182,6 +188,7 @@ const (
 	kbForgottenDebounceDefault    = 5 * time.Second
 	publishRefreshDebounceDefault = 50 * time.Millisecond
 	idleReclaimDelayDefault       = 30 * time.Second
+	shutdownRunWaitDefault        = 4 * time.Second
 )
 
 func newApp() *app { return &app{} }
@@ -324,67 +331,110 @@ func (a *app) Stop() {
 	a.Close()
 }
 
-// Close stops pending timers and waits gracefully for all async publish/warm/forget/flush workers so shutdown
-// and tests never leak goroutines or race with temporary directory cleanup.
+func (a *app) shutdownWaitDuration() time.Duration {
+	if a != nil && a.shutdownWait > 0 {
+		return a.shutdownWait
+	}
+	return shutdownRunWaitDefault
+}
+
+func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// Close stops pending timers, cancels any active background curation pass so it can flush its final
+// checkpoint within a bounded grace window, and waits for background workers before closing the store.
+// If an active pass does not exit within the grace window (for example, an unresponsive model call),
+// Close returns without closing the store underneath the live goroutine; atomic rename of state.json
+// and state-before-done persistence ordering guarantee the on-disk state remains consistent on exit.
 func (a *app) Close() {
 	if a == nil {
 		return
 	}
-	a.pubMu.Lock()
-	a.pubClosed = true
-	if a.pubTimer != nil {
-		a.pubTimer.Stop()
-		a.pubTimer = nil
-	}
-	a.pubLatest = nil
-	a.pubDirty = false
-	a.warmPending = nil
-	a.notifyPubWaitersLocked()
-	a.pubMu.Unlock()
+	a.closeOnce.Do(func() {
+		a.mu.Lock()
+		a.runClosed = true
+		cancelRun := a.runCancel
+		a.runCancel = nil
+		a.mu.Unlock()
+		if cancelRun != nil {
+			cancelRun()
+		}
 
-	a.forgetMu.Lock()
-	if a.forgetTimer != nil {
-		a.forgetTimer.Stop()
-		a.forgetTimer = nil
-	}
-	clear(a.pendingForget)
-	a.forgetMu.Unlock()
+		a.pubMu.Lock()
+		a.pubClosed = true
+		if a.pubTimer != nil {
+			a.pubTimer.Stop()
+			a.pubTimer = nil
+		}
+		a.pubLatest = nil
+		a.pubDirty = false
+		a.warmPending = nil
+		a.notifyPubWaitersLocked()
+		a.pubMu.Unlock()
 
-	a.idleReclaimMu.Lock()
-	a.idleReclaimClosed = true
-	if a.idleReclaimTimer != nil {
-		a.idleReclaimTimer.Stop()
-		a.idleReclaimTimer = nil
-	}
-	a.idleReclaimMu.Unlock()
+		a.forgetMu.Lock()
+		if a.forgetTimer != nil {
+			a.forgetTimer.Stop()
+			a.forgetTimer = nil
+		}
+		clear(a.pendingForget)
+		a.forgetMu.Unlock()
 
-	a.rbJobsMu.Lock()
-	a.rbJobsClosed = true
-	if a.rbJobsCancel != nil {
-		a.rbJobsCancel()
-		a.rbJobsCancel = nil
-	}
-	a.rbJobsMu.Unlock()
+		a.idleReclaimMu.Lock()
+		a.idleReclaimClosed = true
+		if a.idleReclaimTimer != nil {
+			a.idleReclaimTimer.Stop()
+			a.idleReclaimTimer = nil
+		}
+		a.idleReclaimMu.Unlock()
 
-	a.deltaDrainMu.Lock()
-	a.deltaDrainClosed = true
-	if a.deltaCloseCh != nil {
-		close(a.deltaCloseCh)
-		a.deltaCloseCh = nil
-	}
-	a.deltaDrainMu.Unlock()
+		a.rbJobsMu.Lock()
+		a.rbJobsClosed = true
+		if a.rbJobsCancel != nil {
+			a.rbJobsCancel()
+			a.rbJobsCancel = nil
+		}
+		a.rbJobsMu.Unlock()
 
-	a.pubWG.Wait()
-	a.warmWG.Wait()
-	a.forgetWG.Wait()
-	a.shownWG.Wait()
-	a.dirtyWG.Wait()
-	a.idleReclaimWG.Wait()
-	a.rbJobsWG.Wait()
-	a.deltaDrainWG.Wait()
-	if a.c != nil && a.c.St != nil {
-		_ = a.c.St.Close()
-	}
+		a.deltaDrainMu.Lock()
+		a.deltaDrainClosed = true
+		if a.deltaCloseCh != nil {
+			close(a.deltaCloseCh)
+			a.deltaCloseCh = nil
+		}
+		a.deltaDrainMu.Unlock()
+
+		wait := a.shutdownWaitDuration()
+		if !waitGroupWithTimeout(&a.runWG, wait) {
+			log.Printf("enkeep-memory: shutdown timed out waiting %s for active background run; skipping store close", wait)
+			return
+		}
+
+		a.pubWG.Wait()
+		a.warmWG.Wait()
+		a.forgetWG.Wait()
+		a.shownWG.Wait()
+		a.dirtyWG.Wait()
+		a.idleReclaimWG.Wait()
+		a.rbJobsWG.Wait()
+		a.deltaDrainWG.Wait()
+		if a.c != nil && a.c.St != nil {
+			_ = a.c.St.Close()
+		}
+	})
 }
 
 // cancelIdleReclaim stops any pending one-shot idle reclaim timer when new write activity starts.
@@ -1178,11 +1228,14 @@ func (a *app) ran(kind, period string) bool {
 // start runs a pass in the background; one at a time.
 func (a *app) start(ctx context.Context, kind, period string) bool {
 	a.mu.Lock()
-	if a.running != "" {
+	if a.runClosed || a.running != "" {
 		a.mu.Unlock()
 		return false
 	}
+	runCtx, runCancel := context.WithCancel(ctx)
 	a.running = kind + " " + period
+	a.runCancel = runCancel
+	a.runWG.Add(1)
 	if kind == "daily" {
 		a.tried = append(a.tried, period)
 	}
@@ -1210,21 +1263,28 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 	scheduledDaily := kind == "daily" && period == yesterday && !a.ran("daily", period)
 	rerun := kind == "backfill" || kind == "synth" || kind == "daily" && period != yesterday
 	if rerun {
-		ctx = model.WithPriority(model.WithClass(ctx, model.ClassRerun), model.PriorityLow)
+		runCtx = model.WithPriority(model.WithClass(runCtx, model.ClassRerun), model.PriorityLow)
 	}
 	prompt := map[string]string{"daily": schema.DailyPrompt, "backfill": schema.DailyPrompt, "weekly": schema.WeeklyPrompt, "synth": schema.SynthPrompt,
 		kindOverview: overview.Prompt, kindOverviewMonth: overview.Prompt, kindBacktest: overview.Prompt, kindAudit: overview.Prompt}[kind]
 	log.Printf("enkeep-memory: %s %s starts (prompt=%s ruleset=%s)", kind, period, prompt, schema.Ruleset)
 	go func() {
+		defer a.runWG.Done()
+		defer func() {
+			runCancel()
+			a.mu.Lock()
+			a.runCancel = nil
+			a.mu.Unlock()
+		}()
 		var err error
 		if kind == "backfill" {
-			_, err = a.c.BackfillStep(ctx)
+			_, err = a.c.BackfillStep(runCtx)
 		} else if kind == "daily" {
 			var run *store.Run
 			if scheduledDaily {
-				run, err = a.c.RunDailyWithPriorRefusals(ctx, period, false, a.dailyRefusalRetries(period))
+				run, err = a.c.RunDailyWithPriorRefusals(runCtx, period, false, a.dailyRefusalRetries(period))
 			} else {
-				run, err = a.c.RunDaily(ctx, period, false)
+				run, err = a.c.RunDaily(runCtx, period, false)
 			}
 			if err == nil {
 				a.c.St.Lock()
@@ -1247,12 +1307,12 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 				}
 			}
 		} else if kind == "synth" {
-			_, err = a.c.RunSynth(ctx, period, false)
+			_, err = a.c.RunSynth(runCtx, period, false)
 		} else if strings.HasPrefix(kind, kindOverview) {
-			err = a.runOverview(ctx, kind, period)
+			err = a.runOverview(runCtx, kind, period)
 		} else {
 			a.ensurePostWeeklyHooks()
-			_, err = a.c.RunWeekly(ctx, period, false)
+			_, err = a.c.RunWeekly(runCtx, period, false)
 		}
 		rawErr := err
 		a.finishRun(func() {
@@ -1286,10 +1346,12 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 				log.Printf("enkeep-memory %s %s: %v", kind, period, err)
 			}
 		})
-		a.badge()
-		if a.hub != nil {
-			_ = a.hub.Invalidate("enkeep-memory")
-			_ = a.hub.Invalidate("enkeep-memory-today")
+		if !a.isClosed() {
+			a.badge()
+			if a.hub != nil {
+				_ = a.hub.Invalidate("enkeep-memory")
+				_ = a.hub.Invalidate("enkeep-memory-today")
+			}
 		}
 	}()
 	return true
@@ -1419,13 +1481,13 @@ func (a *app) flushPendingShown() {
 func (a *app) finishRun(fn func()) {
 	for {
 		a.mu.Lock()
-		if len(a.pendingShown) > 0 && a.c != nil && a.c.St != nil {
+		if !a.runClosed && len(a.pendingShown) > 0 && a.c != nil && a.c.St != nil {
 			ids := a.takePendingShownLocked()
 			a.mu.Unlock()
 			a.c.MarkShown(ids)
 			continue
 		}
-		if len(a.pendingDirtyRecordings) > 0 && a.c != nil && a.c.St != nil {
+		if !a.runClosed && len(a.pendingDirtyRecordings) > 0 && a.c != nil && a.c.St != nil {
 			dirty := a.takePendingDirtyLocked()
 			a.mu.Unlock()
 			a.persistDirtyRecordings(dirty)

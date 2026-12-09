@@ -1,0 +1,395 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+type shutdownSynthKB struct {
+	entries []wire.KBEntry
+	details map[string]wire.KBDetail
+	days    map[string]wire.KBDayResult
+}
+
+func (s *shutdownSynthKB) List(_ context.Context, kind string) ([]wire.KBEntry, error) {
+	if kind == "chats" {
+		return s.entries, nil
+	}
+	return nil, nil
+}
+
+func (s *shutdownSynthKB) Get(_ context.Context, kind, id string) (wire.KBDetail, error) {
+	if d, ok := s.details[kind+"/"+id]; ok {
+		return d, nil
+	}
+	return wire.KBDetail{}, kbsrc.ErrNotFound
+}
+
+func (s *shutdownSynthKB) Day(_ context.Context, chat, day string) (wire.KBDayResult, error) {
+	if r, ok := s.days[chat+"@"+day]; ok {
+		return r, nil
+	}
+	return wire.KBDayResult{Day: day}, nil
+}
+
+func (s *shutdownSynthKB) Recent(context.Context, time.Time, time.Time) ([]wire.KBEntry, error) {
+	return s.entries, nil
+}
+
+func (s *shutdownSynthKB) Update(context.Context, wire.KBUpdateParams) (map[string]json.RawMessage, error) {
+	return nil, nil
+}
+
+func (s *shutdownSynthKB) Owner(context.Context) (wire.KBOwner, error) {
+	return wire.KBOwner{Name: "Harbor Keeper"}, nil
+}
+
+func buildShutdownSynthKB(t *testing.T, day string, count int) *shutdownSynthKB {
+	t.Helper()
+	dayBase, err := time.Parse("2006-01-02", day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dayBase = dayBase.Add(9 * time.Hour)
+	kb := &shutdownSynthKB{
+		entries: make([]wire.KBEntry, 0, count),
+		details: make(map[string]wire.KBDetail, count),
+		days:    make(map[string]wire.KBDayResult, count),
+	}
+	for i := 1; i <= count; i++ {
+		id := fmt.Sprintf("harbor-bay-%03d", i)
+		name := fmt.Sprintf("Harbor Bay %03d", i)
+		meta, err := json.Marshal(map[string]any{
+			"id":     id,
+			"source": "synth",
+			"kind":   "dm",
+			"name":   name,
+			"mine":   true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		kb.entries = append(kb.entries, wire.KBEntry{
+			Kind: "chats", ID: id, Name: name, Updated: dayBase, Source: "synth", Extra: "dm",
+		})
+		kb.details["chats/"+id] = wire.KBDetail{Kind: "chats", ID: id, Meta: meta}
+		kb.days[id+"@"+day] = wire.KBDayResult{
+			Day: day,
+			Messages: []wire.KBDayMessage{
+				{
+					N: 1,
+					Text: fmt.Sprintf("09:00 %s: Decided to verify signal lamps before night watch at bay %03d.",
+						norm.Me, i),
+				},
+				{
+					N:    2,
+					Text: fmt.Sprintf("09:02 Dock Warden: Recorded bay %03d lamp checklist.", i),
+				},
+			},
+		}
+	}
+	return kb
+}
+
+type shutdownSynthClock struct {
+	mu  sync.Mutex
+	cur time.Time
+}
+
+func (c *shutdownSynthClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cur
+}
+
+func (c *shutdownSynthClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.cur = c.cur.Add(d)
+	c.mu.Unlock()
+}
+
+type shutdownSynthModel struct {
+	clock          *shutdownSynthClock
+	advancePerCall time.Duration
+	onUnit         func(ctx context.Context, idx int) error
+}
+
+func (m *shutdownSynthModel) Complete(ctx context.Context, req model.Request) (model.Response, error) {
+	if req.Step != "daily" {
+		return model.Response{Text: `{}`, InTokens: 10, OutTokens: 5}, nil
+	}
+	var in schema.DailyInput
+	if err := json.Unmarshal([]byte(req.User), &in); err != nil {
+		return model.Response{}, err
+	}
+	rawIdx := strings.TrimPrefix(in.Chat, "chats/harbor-bay-")
+	idx, _ := strconv.Atoi(rawIdx)
+	if m.onUnit != nil {
+		if err := m.onUnit(ctx, idx); err != nil {
+			return model.Response{}, err
+		}
+	}
+	if m.clock != nil && m.advancePerCall > 0 {
+		m.clock.Advance(m.advancePerCall)
+	}
+	quote := fmt.Sprintf("Decided to verify signal lamps before night watch at bay %03d", idx)
+	out := struct {
+		Summary      []schema.Point       `json:"summary"`
+		Facts        []schema.Item        `json:"facts"`
+		Mentions     []schema.Mention     `json:"mentions"`
+		Assertions   []schema.Assertion   `json:"assertions"`
+		Observations []schema.Observation `json:"observations"`
+	}{
+		Summary: []schema.Point{{
+			Text:     fmt.Sprintf("Signal lamp check confirmed for bay %03d", idx),
+			Evidence: []schema.Evidence{{N: 1, Quote: quote}},
+		}},
+		Facts: []schema.Item{{
+			Claim:        fmt.Sprintf("The user decided to verify signal lamps before night watch at bay %03d", idx),
+			About:        fmt.Sprintf("Harbor Bay %03d", idx),
+			Kind:         "decision",
+			Moment:       "task_start",
+			Impact:       fmt.Sprintf("Remind night watch crew to inspect lamp batteries at bay %03d", idx),
+			ImpactObject: fmt.Sprintf("bay %03d night watch", idx),
+			Domain:       "work",
+			Confidence:   "high",
+			Evidence:     []schema.Evidence{{N: 1, Quote: quote}},
+		}},
+		Mentions:     []schema.Mention{},
+		Assertions:   []schema.Assertion{},
+		Observations: []schema.Observation{},
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return model.Response{}, err
+	}
+	return model.Response{Text: string(b), InTokens: 100, OutTokens: 60}, nil
+}
+
+func newShutdownTestApp(t *testing.T, dir string, kb kbsrc.Source, mdl model.Model, clock *shutdownSynthClock) (*app, *store.Store) {
+	t.Helper()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Now = clock.Now
+	st.Lock()
+	st.S.Installed = clock.Now().UTC().Format(time.RFC3339)
+	st.S.Done["seed-harbor-done"] = &store.Done{
+		Key: "seed-harbor-done", Step: "daily", Chat: "chats/harbor-seed", Day: "2026-11-28",
+		At: clock.Now().UTC().Format(time.RFC3339), Raw: "seed-harbor-done.json",
+		Prompt: schema.DailyPrompt, Ruleset: schema.Ruleset,
+	}
+	st.S.Items["i-harbor-seed"] = &store.Item{
+		ID: "i-harbor-seed", Class: store.Fact, Claim: "Seed harbor bay item",
+		Status: "candidate", FirstSeen: "2026-11-28", LastSeen: "2026-11-28",
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := st.CompactState("2026-11-30", false); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	cfg := curate.Defaults()
+	cfg.Mode = "shadow"
+	cfg.Language = "en"
+	cfg.Graph = true
+	cfg.Tiers = true
+	cfg.AdmitAllBelowTokens = 0
+
+	c := &curate.Curator{
+		Src:     kb,
+		Model:   mdl,
+		St:      st,
+		Cfg:     cfg,
+		Loc:     time.UTC,
+		Lang:    "en",
+		Now:     clock.Now,
+		Workers: 1,
+	}
+	a := newApp()
+	a.c = c
+	a.dataDir = dir
+	return a, st
+}
+
+// TestAppCloseCancelsAndFlushesActiveDailyCheckpoint verifies that calling app.Close() while a
+// daily run is inside its 60s checkpoint throttle window cancels the active run, waits for the
+// final state+items+done checkpoint flush, and leaves the on-disk store consistent without ModelPause.
+func TestAppCloseCancelsAndFlushesActiveDailyCheckpoint(t *testing.T) {
+	const day = "2026-12-06"
+	dir := t.TempDir()
+	clock := &shutdownSynthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
+	kb := buildShutdownSynthKB(t, day, 5)
+
+	reachedUnit3 := make(chan struct{})
+	var reachOnce sync.Once
+	mdl := &shutdownSynthModel{
+		clock:          clock,
+		advancePerCall: 5 * time.Second, // stays strictly under 60s throttle window
+		onUnit: func(ctx context.Context, idx int) error {
+			if idx == 3 {
+				reachOnce.Do(func() { close(reachedUnit3) })
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		},
+	}
+
+	a, st := newShutdownTestApp(t, dir, kb, mdl, clock)
+	stateBefore := st.StateSaveCount()
+
+	if !a.start(context.Background(), "daily", day) {
+		t.Fatal("expected a.start to launch daily pass")
+	}
+
+	safety := time.NewTimer(30 * time.Second)
+	defer safety.Stop()
+	select {
+	case <-reachedUnit3:
+	case <-safety.C:
+		t.Fatal("timed out waiting for daily pass to reach unit 3")
+	}
+
+	// Units 1..2 completed inside the 60s window; no checkpoint has been flushed yet.
+	if got := st.StateSaveCount() - stateBefore; got != 0 {
+		t.Fatalf("state saves before Close = %d, want 0", got)
+	}
+
+	// Close must cancel the active run, wait for its final checkpoint save, and close the store.
+	a.Close()
+	// Repeated Close calls must remain safe and idempotent.
+	a.Close()
+
+	if got := st.StateSaveCount() - stateBefore; got != 1 {
+		t.Fatalf("state saves after Close = %d, want 1", got)
+	}
+	if a.start(context.Background(), "daily", day) {
+		t.Fatal("expected a.start to reject new passes after Close")
+	}
+
+	re, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer re.Close()
+	if re.S.ModelPause != nil {
+		t.Fatalf("unexpected ModelPause persisted on graceful shutdown: %+v", re.S.ModelPause)
+	}
+	if len(re.S.Digests) != 2 {
+		t.Fatalf("persisted Digests = %d, want 2", len(re.S.Digests))
+	}
+	if dc, derr := re.DoneCount(); derr != nil || dc != 3 { // 1 seed + 2 flushed units
+		t.Fatalf("persisted DoneCount = %d (err=%v), want 3", dc, derr)
+	}
+	if len(re.S.Entries) != 2 {
+		t.Fatalf("persisted Entries = %d, want 2", len(re.S.Entries))
+	}
+}
+
+// TestAppCloseBoundedWaitWhenRunIgnoresCancel verifies that app.Close() honors its bounded
+// shutdown grace window when an active model call ignores context cancellation, returning
+// cleanly without panicking or closing the store underneath the live goroutine.
+func TestAppCloseBoundedWaitWhenRunIgnoresCancel(t *testing.T) {
+	const day = "2026-12-06"
+	dir := t.TempDir()
+	clock := &shutdownSynthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
+	kb := buildShutdownSynthKB(t, day, 2)
+
+	enteredModel := make(chan struct{})
+	unblockModel := make(chan struct{})
+	var enterOnce sync.Once
+	mdl := &shutdownSynthModel{
+		clock: clock,
+		onUnit: func(_ context.Context, idx int) error {
+			if idx == 1 {
+				enterOnce.Do(func() { close(enteredModel) })
+				<-unblockModel
+				return context.Canceled
+			}
+			return nil
+		},
+	}
+
+	a, st := newShutdownTestApp(t, dir, kb, mdl, clock)
+	a.shutdownWait = 150 * time.Millisecond
+	t.Cleanup(func() {
+		select {
+		case <-unblockModel:
+		default:
+			close(unblockModel)
+		}
+		a.runWG.Wait()
+		_ = st.Close()
+	})
+
+	if !a.start(context.Background(), "daily", day) {
+		t.Fatal("expected a.start to launch daily pass")
+	}
+
+	safety := time.NewTimer(30 * time.Second)
+	defer safety.Stop()
+	select {
+	case <-enteredModel:
+	case <-safety.C:
+		t.Fatal("timed out waiting for daily pass to enter model call")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		a.Close()
+		close(closed)
+	}()
+
+	closeDeadline := time.NewTimer(10 * time.Second)
+	defer closeDeadline.Stop()
+	select {
+	case <-closed:
+	case <-closeDeadline.C:
+		t.Fatal("app.Close() did not return within bounded grace window")
+	}
+
+	// Release the stuck model call and ensure the goroutine unwinds cleanly without panicking
+	// (confirming Close did not close st underneath it), and on-disk state stays consistent.
+	close(unblockModel)
+	unwindDone := make(chan struct{})
+	go func() {
+		a.runWG.Wait()
+		close(unwindDone)
+	}()
+	unwindDeadline := time.NewTimer(30 * time.Second)
+	defer unwindDeadline.Stop()
+	select {
+	case <-unwindDone:
+	case <-unwindDeadline.C:
+		t.Fatal("background run goroutine did not unwind after unblocking")
+	}
+
+	re, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer re.Close()
+	if dc, derr := re.DoneCount(); derr != nil || dc != 1 { // seed only; done-index never leads state
+		t.Fatalf("reopened DoneCount = %d (err=%v), want 1", dc, derr)
+	}
+}
