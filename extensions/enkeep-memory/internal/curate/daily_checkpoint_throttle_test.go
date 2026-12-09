@@ -65,6 +65,45 @@ func (s *synthMeadowKB) Owner(context.Context) (wire.KBOwner, error) {
 	return wire.KBOwner{Name: "Meadow Keeper"}, nil
 }
 
+var meadowUnitTopics = []struct {
+	place   string
+	subject string
+	detail  string
+}{
+	{"Amber Windmill", "windmill brass gear", "lubricate bronze bearings"},
+	{"Cobalt Lighthouse", "lighthouse prism lens", "polish quartz mirrors"},
+	{"Cedar Boathouse", "boathouse timber latch", "tighten copper bolts"},
+	{"Granite Pier", "granite mooring bollard", "coil hemp hawser"},
+	{"Birch Orchard", "orchard trellis wire", "prune apple branches"},
+	{"Silver Observatory", "telescope dome shutter", "calibrate star chart"},
+	{"Maple Foundry", "foundry clay crucible", "inspect bellows valve"},
+	{"Willow Greenhouse", "greenhouse mist nozzle", "measure soil moisture"},
+	{"Ochre Belltower", "belltower iron clapper", "check chiming pulley"},
+	{"Quartz Quarry", "quarry winch cable", "grease hoist drum"},
+	{"Alder Bakery", "bakery brick hearth", "stack seasoned oak"},
+	{"Slate Dockyard", "dockyard drydock gate", "drain ballast tank"},
+	{"Juniper Apiary", "apiary cedar hive", "scrape honeycomb frame"},
+	{"Copper Tannery", "tannery oak vat", "strain bark infusion"},
+	{"Pebble Ferry", "ferry rudder chain", "verify lifeboat oar"},
+	{"Thistle Loom", "weaving shuttle bobbin", "tension linen warp"},
+	{"Basalt Viaduct", "viaduct stone arch", "clear drainage culvert"},
+	{"Clover Millpond", "millpond sluice paddle", "oil wooden axle"},
+	{"Garnet Glassworks", "glassworks annealing kiln", "sweep silica sand"},
+	{"Spruce Shipyard", "shipyard keel block", "caulk pine planking"},
+	{"Saffron Spicehouse", "spicehouse mortar pestle", "seal ceramic jar"},
+	{"Linden Cistern", "cistern limestone filter", "flush intake screen"},
+	{"Flint Forge", "forge anvil hardy", "temper carbon chisel"},
+	{"Hazel Smokehouse", "smokehouse alder rack", "regulate flue damper"},
+}
+
+func meadowTopic(idx int) struct {
+	place   string
+	subject string
+	detail  string
+} {
+	return meadowUnitTopics[(idx-1)%len(meadowUnitTopics)]
+}
+
 func buildSynthMeadowKB(t *testing.T, day string, count int) *synthMeadowKB {
 	t.Helper()
 	dayBase, err := time.Parse("2006-01-02", day)
@@ -78,8 +117,9 @@ func buildSynthMeadowKB(t *testing.T, day string, count int) *synthMeadowKB {
 		days:    make(map[string]wire.KBDayResult, count),
 	}
 	for i := 1; i <= count; i++ {
+		topic := meadowTopic(i)
 		id := fmt.Sprintf("meadow-cove-%03d", i)
-		name := fmt.Sprintf("Lantern Cove %03d", i)
+		name := fmt.Sprintf("%s %03d", topic.place, i)
 		meta, err := json.Marshal(map[string]any{
 			"id":     id,
 			"source": "synth",
@@ -104,12 +144,12 @@ func buildSynthMeadowKB(t *testing.T, day string, count int) *synthMeadowKB {
 			Messages: []wire.KBDayMessage{
 				{
 					N: 1,
-					Text: fmt.Sprintf("09:00 %s: Decided to inspect lantern batteries before dusk patrol in cove %03d and log every test.",
-						norm.Me, i),
+					Text: fmt.Sprintf("09:00 %s: Decided to %s for %s at station %03d.",
+						norm.Me, topic.detail, topic.subject, i),
 				},
 				{
 					N:    2,
-					Text: fmt.Sprintf("09:02 Harbor Scout: Noted cove %03d lantern patrol checklist.", i),
+					Text: fmt.Sprintf("09:02 Harbor Scout: Noted %s station %03d note.", topic.place, i),
 				},
 			},
 		}
@@ -172,15 +212,16 @@ func (m *synthMeadowModel) Complete(ctx context.Context, req model.Request) (mod
 	}
 	m.dailyCalls.Add(1)
 
-	quote := fmt.Sprintf("Decided to inspect lantern batteries before dusk patrol in cove %03d", idx)
+	topic := meadowTopic(idx)
+	quote := fmt.Sprintf("Decided to %s for %s at station %03d", topic.detail, topic.subject, idx)
 	facts := []schema.Item{
 		{
-			Claim:        fmt.Sprintf("The user decided to inspect lantern batteries before dusk patrol in cove %03d", idx),
-			About:        fmt.Sprintf("Lantern Cove %03d", idx),
+			Claim:        quote,
+			About:        fmt.Sprintf("%s %03d", topic.place, idx),
 			Kind:         "decision",
 			Moment:       "task_start",
-			Impact:       fmt.Sprintf("Remind patrol dispatch to verify spare battery packs for cove %03d", idx),
-			ImpactObject: fmt.Sprintf("cove %03d patrol", idx),
+			Impact:       fmt.Sprintf("Prepare workshop tools for %s maintenance at station %03d", topic.place, idx),
+			ImpactObject: fmt.Sprintf("%s %03d", topic.place, idx),
 			Domain:       "work",
 			Confidence:   "high",
 			Evidence:     []schema.Evidence{{N: 1, Quote: quote}},
@@ -188,12 +229,12 @@ func (m *synthMeadowModel) Complete(ctx context.Context, req model.Request) (mod
 	}
 	if m.withRejectedFact {
 		facts = append(facts, schema.Item{
-			Claim:        fmt.Sprintf("Fabricated ungrounded lantern schedule claim for cove %03d", idx),
-			About:        fmt.Sprintf("Lantern Cove %03d", idx),
+			Claim:        fmt.Sprintf("Fabricated ungrounded claim for %s station %03d", topic.place, idx),
+			About:        fmt.Sprintf("%s %03d", topic.place, idx),
 			Kind:         "decision",
 			Moment:       "task_start",
-			Impact:       "Skip ungrounded dispatch step",
-			ImpactObject: "lantern patrol",
+			Impact:       "Skip ungrounded workshop dispatch step",
+			ImpactObject: topic.place,
 			Domain:       "work",
 			Confidence:   "high",
 			Evidence:     []schema.Evidence{{N: 99, Quote: "nonexistent quote for synthetic rejection test"}},
@@ -203,17 +244,17 @@ func (m *synthMeadowModel) Complete(ctx context.Context, req model.Request) (mod
 		{
 			Facet:      "workflow",
 			Type:       "guardrail",
-			Text:       fmt.Sprintf("Always inspect lantern batteries before dusk patrol in cove %03d and log every test", idx),
-			Situation:  fmt.Sprintf("Starting dusk patrol in cove %03d", idx),
-			Choice:     fmt.Sprintf("Inspect lantern batteries and log every test in cove %03d", idx),
+			Text:       fmt.Sprintf("Always %s for %s at %s station %03d", topic.detail, topic.subject, topic.place, idx),
+			Situation:  fmt.Sprintf("Servicing %s at %s station %03d", topic.subject, topic.place, idx),
+			Choice:     fmt.Sprintf("%s for %s at %s", topic.detail, topic.subject, topic.place),
 			Domain:     "work",
 			Scope:      "global",
 			Durable:    true,
 			Confidence: "high",
 			Impact: schema.ObsImpact{
 				Moment: "task_start",
-				Action: fmt.Sprintf("Prompt battery verification checklist before starting dusk patrol in cove %03d", idx),
-				Object: fmt.Sprintf("cove %03d lantern patrol", idx),
+				Action: fmt.Sprintf("Remind workshop crew with maintenance checklist for %s unit %03d", topic.place, idx),
+				Object: fmt.Sprintf("%s %03d", topic.place, idx),
 			},
 			Evidence: []schema.Evidence{{N: 1, Quote: quote}},
 		},
@@ -226,7 +267,7 @@ func (m *synthMeadowModel) Complete(ctx context.Context, req model.Request) (mod
 		Observations []schema.Observation `json:"observations"`
 	}{
 		Summary: []schema.Point{{
-			Text:     fmt.Sprintf("Battery patrol checklist confirmed for cove %03d", idx),
+			Text:     fmt.Sprintf("Maintenance plan confirmed for %s station %03d", topic.place, idx),
 			Evidence: []schema.Evidence{{N: 1, Quote: quote}},
 		}},
 		Facts:        facts,

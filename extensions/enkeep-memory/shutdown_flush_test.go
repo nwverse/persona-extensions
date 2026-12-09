@@ -58,6 +58,26 @@ func (s *shutdownSynthKB) Owner(context.Context) (wire.KBOwner, error) {
 	return wire.KBOwner{Name: "Harbor Keeper"}, nil
 }
 
+var harborBayTopics = []struct {
+	place   string
+	subject string
+	detail  string
+}{
+	{"Amber Pier", "brass beacon lamp", "inspect glass shade"},
+	{"Cobalt Jetty", "iron winch brake", "tighten anchor pin"},
+	{"Cedar Slipway", "oak cradle beam", "replace timber wedge"},
+	{"Granite Quay", "bronze mooring ring", "coil canvas line"},
+	{"Silver Breakwater", "copper tide gauge", "clean brass float"},
+}
+
+func harborTopic(idx int) struct {
+	place   string
+	subject string
+	detail  string
+} {
+	return harborBayTopics[(idx-1)%len(harborBayTopics)]
+}
+
 func buildShutdownSynthKB(t *testing.T, day string, count int) *shutdownSynthKB {
 	t.Helper()
 	dayBase, err := time.Parse("2006-01-02", day)
@@ -71,8 +91,9 @@ func buildShutdownSynthKB(t *testing.T, day string, count int) *shutdownSynthKB 
 		days:    make(map[string]wire.KBDayResult, count),
 	}
 	for i := 1; i <= count; i++ {
+		topic := harborTopic(i)
 		id := fmt.Sprintf("harbor-bay-%03d", i)
-		name := fmt.Sprintf("Harbor Bay %03d", i)
+		name := fmt.Sprintf("%s %03d", topic.place, i)
 		meta, err := json.Marshal(map[string]any{
 			"id":     id,
 			"source": "synth",
@@ -92,12 +113,12 @@ func buildShutdownSynthKB(t *testing.T, day string, count int) *shutdownSynthKB 
 			Messages: []wire.KBDayMessage{
 				{
 					N: 1,
-					Text: fmt.Sprintf("09:00 %s: Decided to verify signal lamps before night watch at bay %03d.",
-						norm.Me, i),
+					Text: fmt.Sprintf("09:00 %s: Decided to %s for %s at bay %03d.",
+						norm.Me, topic.detail, topic.subject, i),
 				},
 				{
 					N:    2,
-					Text: fmt.Sprintf("09:02 Dock Warden: Recorded bay %03d lamp checklist.", i),
+					Text: fmt.Sprintf("09:02 Dock Warden: Recorded %s bay %03d checklist.", topic.place, i),
 				},
 			},
 		}
@@ -146,7 +167,8 @@ func (m *shutdownSynthModel) Complete(ctx context.Context, req model.Request) (m
 	if m.clock != nil && m.advancePerCall > 0 {
 		m.clock.Advance(m.advancePerCall)
 	}
-	quote := fmt.Sprintf("Decided to verify signal lamps before night watch at bay %03d", idx)
+	topic := harborTopic(idx)
+	quote := fmt.Sprintf("Decided to %s for %s at bay %03d", topic.detail, topic.subject, idx)
 	out := struct {
 		Summary      []schema.Point       `json:"summary"`
 		Facts        []schema.Item        `json:"facts"`
@@ -155,16 +177,16 @@ func (m *shutdownSynthModel) Complete(ctx context.Context, req model.Request) (m
 		Observations []schema.Observation `json:"observations"`
 	}{
 		Summary: []schema.Point{{
-			Text:     fmt.Sprintf("Signal lamp check confirmed for bay %03d", idx),
+			Text:     fmt.Sprintf("Maintenance check confirmed for %s bay %03d", topic.place, idx),
 			Evidence: []schema.Evidence{{N: 1, Quote: quote}},
 		}},
 		Facts: []schema.Item{{
-			Claim:        fmt.Sprintf("The user decided to verify signal lamps before night watch at bay %03d", idx),
-			About:        fmt.Sprintf("Harbor Bay %03d", idx),
+			Claim:        quote,
+			About:        fmt.Sprintf("%s %03d", topic.place, idx),
 			Kind:         "decision",
 			Moment:       "task_start",
-			Impact:       fmt.Sprintf("Remind night watch crew to inspect lamp batteries at bay %03d", idx),
-			ImpactObject: fmt.Sprintf("bay %03d night watch", idx),
+			Impact:       fmt.Sprintf("Prepare dockside checklist for %s equipment at bay %03d", topic.place, idx),
+			ImpactObject: fmt.Sprintf("%s %03d", topic.place, idx),
 			Domain:       "work",
 			Confidence:   "high",
 			Evidence:     []schema.Evidence{{N: 1, Quote: quote}},
