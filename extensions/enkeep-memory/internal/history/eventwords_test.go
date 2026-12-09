@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// WP-3.2 deterministic scanner and four-level ranking tests. All text is
+// the contract deterministic scanner and four-level ranking tests. All text is
 // synthetic and generic; no personal names or real events.
 
 func TestEventLexiconInventory(t *testing.T) {

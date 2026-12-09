@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Categories (unified memory design v2 §3.2/§3.3b, domain spaces §3.6; design decision: sensitive spaces may be
+// Categories (unified memory design v2 section/section, domain spaces section; design decision: sensitive spaces may be
 // collected and use is graded by scene): everything is collected and tagged; what an exit may carry is decided by
 // the categories and the scene, not by leaving content out. A credential is not a category: it is never kept.
 //
@@ -50,7 +50,7 @@ func CategoryOf(label string) string {
 
 // Cats are the entry's categories: Categories, and the legacy single Sensitive label (entries before 0.2.0-beta.40).
 // Pure interaction guardrails with GuardrailExempt=true return only explicit user-authored categories (nil by default)
-// so meta-constraints stay general and are never evicted from the resident guardrail slot (v0.5 §2.5, §4.2).
+// so meta-constraints stay general and are never evicted from the resident guardrail slot (v0.5 section, section).
 func (e *Entry) Cats() []string {
 	exempt := IsGuardrailExempt(e)
 	var out []string
@@ -100,7 +100,7 @@ func (e *Entry) RemoveCategory(name, by string) bool {
 
 // IsWorkMethodFacet reports whether f is one of the four work-methodology facets (interaction, tools, workflow,
 // judgement) that do not inherit conversation or space sensitivity unless their own payload discloses personal
-// privacy (0.4.0 §1.6).
+// privacy (0.4.0 section).
 func IsWorkMethodFacet(f Facet) bool {
 	switch f {
 	case Interaction, Tools, Workflow, Judgement:
@@ -110,7 +110,7 @@ func IsWorkMethodFacet(f Facet) bool {
 }
 
 var (
-	// Payload-First category detectors (0.4.0 §1.6). Each matches only genuine personal privacy disclosures in the
+	// Payload-First category detectors (0.4.0 section). Each matches only genuine personal privacy disclosures in the
 	// entry's own payload, excluding work-interaction frustration words, data/export workflows, model/token costs,
 	// open-source licenses/API tokens, and public org structure.
 	payloadHealthRe = regexp.MustCompile(`(?i)` +
@@ -145,7 +145,7 @@ var (
 	payloadEngCostCtxRe    = regexp.MustCompile(`(?i)模型|算力|token|api|claude|gpt|openai|anthropic|gemini|quota|云服务|aws|gcp|azure|调用成本|工程成本|项目预算|配额`)
 	payloadWorkVerifyCtxRe = regexp.MustCompile(`(?i)核实|核对|查证|查原始|原始记录|一手来源|口径|凭空猜测|不要猜测|先查再答|复核|校验|对账流程|规矩|原则|方法论|\b(verify|verification|fact[- ]check|source of truth)\b`)
 
-	// v0.5 §2.5 negative guards preventing false-positive sensitivity labels on fictional character profiles
+	// v0.5 section negative guards preventing false-positive sensitivity labels on fictional character profiles
 	// (e.g., anime/novel character height or family lore) and wearable/health-device API quota or sync errors.
 	fictionContextRe = regexp.MustCompile(`(?i)` +
 		`角色|人设|设定集?|剧本|小说|动画|动漫|漫画|番剧|剧情|主角|配角|反派|世界观|台词|立绘|同人|` +
@@ -162,7 +162,7 @@ var (
 		`\b(diagnos(is|ed)|symptom|prescription|medication|dosage|lab result|medical record|hospitaliz\w*|surgery|pregnan\w*|illness|chronic disease|insomnia|allergy|clinic|doctor'?s? visit|follow-up visit)\b`)
 
 	// Personal-cue confirmations used when vetting non-work modelCat labels (health / relationships) so cultural,
-	// reading, or tooling entries are not misclassified into sensitive sections (v0.5 §2.5).
+	// reading, or tooling entries are not misclassified into sensitive sections (v0.5 section).
 	personalRelationshipCueRe = regexp.MustCompile(`(?i)` +
 		`家里(老人|长辈|亲人|人)|家中(老人|长辈|亲人)|长辈|亲人|祖父母|爷爷|奶奶|外公|外婆|兄弟姐妹|哥哥|姐姐|弟弟|妹妹|` +
 		`伴侣|配偶|家人|家庭|父母|子女|感情|恋爱|婚姻|离婚|分手|婆媳|相亲|对象|约会|亲戚|闺蜜|死党|` +
@@ -230,7 +230,7 @@ func LegalIDFalsePositive(texts ...string) bool {
 }
 
 // IsFictionContext reports whether texts describe fictional characters/creative works (anime, novels, scripts,
-// character height/lore) without explicitly referring to the user's own family/partner (v0.5 §2.5).
+// character height/lore) without explicitly referring to the user's own family/partner (v0.5 section).
 func IsFictionContext(texts ...string) bool {
 	hit := false
 	for _, raw := range texts {
@@ -248,7 +248,7 @@ func IsFictionContext(texts ...string) bool {
 	return hit
 }
 
-// IsAPIQuotaContext reports whether texts describe API quotas, rate limits, or sync/integration errors (v0.5 §2.5).
+// IsAPIQuotaContext reports whether texts describe API quotas, rate limits, or sync/integration errors (v0.5 section).
 func IsAPIQuotaContext(texts ...string) bool {
 	for _, raw := range texts {
 		if t := strings.TrimSpace(raw); t != "" && apiQuotaCtxRe.MatchString(t) {
@@ -288,7 +288,7 @@ func HasPersonalRelationshipCue(texts ...string) bool {
 	return false
 }
 
-// CanExemptGuardrail reports whether e is eligible for pure-interaction guardrail exemption (v0.5 §2.5, §4.2):
+// CanExemptGuardrail reports whether e is eligible for pure-interaction guardrail exemption (v0.5 section, section):
 // meta-constraints on how the AI should avoid misreading the user, carrying no concrete private event, diagnosis,
 // financial figure, or legal-ID disclosure.
 func CanExemptGuardrail(e *Entry) bool {
@@ -362,7 +362,7 @@ func PayloadCategories(facet Facet, texts ...string) []string {
 }
 
 // MergeCategories folds user-authored categories and Payload-First supported categories from `from` into e.
-// Unconditional union contagion from one sighting/member is removed (0.4.0 §1.6): work-methodology facets never
+// Unconditional union contagion from one sighting/member is removed (0.4.0 section): work-methodology facets never
 // inherit model/space sensitivity or OriginSpace from another sighting unless e's own payload discloses it.
 func (e *Entry) MergeCategories(from *Entry) {
 	if from == nil {
@@ -407,7 +407,7 @@ func (e *Entry) MergeCategories(from *Entry) {
 }
 
 // SpaceDefaults are the default categories of a space, by slug. The hub does not tell an extension a space's
-// default categories yet; the health space's is fixed by its slug (domain spaces §3.6.4 keeps the slug).
+// default categories yet; the health space's is fixed by its slug (domain spaces section keeps the slug).
 func SpaceDefaults(space string) []string {
 	if strings.TrimSpace(space) == "health" {
 		return []string{CatHealth}
@@ -417,7 +417,7 @@ func SpaceDefaults(space string) []string {
 
 // TagSpace sets the entry's source space, when it has none, and adds the space's default categories.
 // Work-methodology facets (interaction, tools, workflow, judgement) do not inherit space sensitivity or space
-// confinement unless their own payload directly discloses personal privacy (0.4.0 §1.6).
+// confinement unless their own payload directly discloses personal privacy (0.4.0 section).
 func (e *Entry) TagSpace(space string) {
 	space = strings.TrimSpace(space)
 	if space == "" || IsOpsRunbookEntry(e) || IsGuardrailExempt(e) {
@@ -445,7 +445,7 @@ func (e *Entry) TagSpace(space string) {
 }
 
 // Resident says whether the entry may reach the resident exits (the assistant's instruction block, the agents'
-// rules, the profile and project files): the strict side of scene 2 (unified memory design v2 §3.3b, §8; 0.4.0 §1.6).
+// rules, the profile and project files): the strict side of scene 2.
 // A general entry may; one with categories only when the user widened every one of them (K22.<category> on), or when
 // the user wrote it about themself (about me). Restricted-space facts (world/people) stay confined to their space,
 // while de-shelled general work-methodology rules (interaction/tools/workflow/judgement with no sensitive payload) are

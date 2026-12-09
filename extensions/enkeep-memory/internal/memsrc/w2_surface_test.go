@@ -21,7 +21,7 @@ func w2TestCoreCandidates(n int) []Candidate {
 	return out
 }
 
-func TestCompileW2SurfaceAndExitGatePass(t *testing.T) {
+func TestCompileSelfCardSurfaceAndExitGatePass(t *testing.T) {
 	surf := CompileW2Surface(W2CompileInput{
 		AsOfDay:        "2026-12-05",
 		Lang:           "en",
@@ -43,7 +43,7 @@ func TestCompileW2SurfaceAndExitGatePass(t *testing.T) {
 			t.Fatalf("entries not rank-descending at %d: %d < %d", i, surf.Entries[i-1].Rank, surf.Entries[i].Rank)
 		}
 		if !surf.Entries[i].Standing {
-			t.Fatalf("W2 entry %s not marked standing", surf.Entries[i].ID)
+			t.Fatalf("self-card/atlas entry %s not marked standing", surf.Entries[i].ID)
 		}
 	}
 	if got := surf.Entries[0].ID; got != "w2:selfcard:identity.name" {
@@ -170,7 +170,7 @@ func gateCheck(rep ExitGateReport, id string) *GateCheck {
 	return nil
 }
 
-func TestPageWithW2PaginationAndOrder(t *testing.T) {
+func TestPageWithSelfCardPaginationAndOrder(t *testing.T) {
 	stStore, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestPageWithW2PaginationAndOrder(t *testing.T) {
 		CoreCandidates: w2TestCoreCandidates(5),
 	})
 
-	// First page with a small limit: only the top W2 standing entries.
+	// First page with a small limit: only the top self-card/atlas standing entries.
 	res, _, err := HubPageWithContext(context.Background(), st, nil, nil, Params{
 		Contribution: "memory", Limit: 5, AsOfDay: "2026-12-05", W2: surf,
 	})
@@ -195,15 +195,15 @@ func TestPageWithW2PaginationAndOrder(t *testing.T) {
 		t.Fatalf("first page = %d entries hasMore=%t after=%q", len(res.Entries), res.HasMore, res.After)
 	}
 	if res.StandingBytes != Core15TotalBudgetBytes {
-		t.Fatalf("W2 page must declare standing_bytes=%d, got %d", Core15TotalBudgetBytes, res.StandingBytes)
+		t.Fatalf("self-card/atlas page must declare standing_bytes=%d, got %d", Core15TotalBudgetBytes, res.StandingBytes)
 	}
 	for _, e := range res.Entries {
 		if !e.Standing {
-			t.Fatalf("W2 page entry %s not standing", e.ID)
+			t.Fatalf("self-card/atlas page entry %s not standing", e.ID)
 		}
 	}
 
-	// Walk all pages with the cursor; every W2 entry must appear exactly once.
+	// Walk all pages with the cursor; every self-card/atlas entry must appear exactly once.
 	// Seed the seen set with the first page already fetched above.
 	seen := map[string]bool{}
 	for _, e := range res.Entries {
@@ -241,12 +241,12 @@ func TestPageWithW2PaginationAndOrder(t *testing.T) {
 		}
 	}
 
-	// Nil W2 keeps the legacy path working on the same empty state.
+	// Nil self-card/atlas keeps the legacy path working on the same empty state.
 	legacy, _, err := HubPageWithContext(context.Background(), st, nil, nil, Params{
 		Contribution: "memory", Limit: 500, AsOfDay: "2026-12-05",
 	})
 	if err != nil {
-		t.Fatalf("legacy path with nil W2 failed: %v", err)
+		t.Fatalf("legacy path with nil self-card/atlas failed: %v", err)
 	}
 	if legacy.StandingBytes != 0 {
 		t.Fatalf("legacy profile must leave standing_bytes unset, got %d", legacy.StandingBytes)

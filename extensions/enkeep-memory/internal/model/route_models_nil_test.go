@@ -1,6 +1,6 @@
 package model
 
-// P0-3 regression: a Hub with no configured Route but a Request carrying its own
+// check regression: a Hub with no configured Route but a Request carrying its own
 // candidate chain (the History Lane dedicated model) must send "models" through
 // model.complete instead of falling into the legacy purpose-model path and
 // silently dropping the override. The fakeHub call seam captures the wire params.

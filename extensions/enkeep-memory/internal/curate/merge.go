@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// The weekly merge of classes (design 5.0 step 3, 5.2, v0.5.2 §2.3.2): classes are opened one action at a time, so
+// The weekly merge of classes: classes are opened one action at a time, so
 // one kind of situation ends up split over classes worded differently, or opened around one event. Once a week each
 // facet's active (non-dormant) classes are grouped by type (people: by person), skipped when their deterministic
 // content signature in State.MergeGroupSigs has not changed since the last merge, and put to the model concurrently
@@ -45,7 +45,7 @@ var mergeRule = map[entry.Facet]string{
 const (
 	mergeBatch       = 80 // classes per call
 	mergeMaxTokens   = 6000
-	mergeCommitEvery = 5 // commit state + checkpoint every 5 batches (design §2.3.1–§2.3.2)
+	mergeCommitEvery = 5 // commit state + checkpoint every 5 batches
 )
 
 type (
@@ -129,7 +129,7 @@ func refreshMergeGroupSigsLocked(s *store.State, touched map[string]bool) {
 }
 
 // mergeGroupSig computes the deterministic SHA-256 content signature of a merge group's active non-dormant classes:
-// sha256(sorted(id + updated + text + situation + count)) per design §2.3.2.
+// sha256(sorted(id + updated + text + situation + count)) per design section.
 func mergeGroupSig(entries []*entry.Entry) string {
 	rows := make([]string, 0, len(entries))
 	for _, e := range entries {

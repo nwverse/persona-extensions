@@ -17,10 +17,10 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// TestV08X4_HC3_TurnLedgerConcurrent8WayRace verifies Opus P0-6 / HC-3:
+// TestV08HubParity_TurnLedgerConcurrent8WayRace verifies Opus check / hub-parity:
 // 8 concurrent decisions_query calls on the same session under -race produce 0 duplicate IDs
 // while every call retains the full 3,072 B budget.
-func TestV08X4_HC3_TurnLedgerConcurrent8WayRace(t *testing.T) {
+func TestV08HubParity_TurnLedgerConcurrent8WayRace(t *testing.T) {
 	pool := make([]memsrc.Entry, 0, 24)
 	for i := 1; i <= 24; i++ {
 		pool = append(pool, memsrc.Entry{
@@ -88,8 +88,8 @@ func TestV08X4_HC3_TurnLedgerConcurrent8WayRace(t *testing.T) {
 	}
 }
 
-// TestV08X4_HC3_TurnLedgerLRUEviction1024 verifies the 1,024-session in-process LRU cap (Opus §3.4 / HC-3).
-func TestV08X4_HC3_TurnLedgerLRUEviction1024(t *testing.T) {
+// TestV08HubParity_TurnLedgerLRUEviction1024 verifies the 1,024-session in-process LRU cap (design contract / hub-parity).
+func TestV08HubParity_TurnLedgerLRUEviction1024(t *testing.T) {
 	led := newHubTurnRecallLedger(hubTurnLedgerMaxSessions)
 	for i := 0; i < hubTurnLedgerMaxSessions; i++ {
 		sess := fmt.Sprintf("sess-%04d", i)
@@ -123,9 +123,9 @@ func TestV08X4_HC3_TurnLedgerLRUEviction1024(t *testing.T) {
 	}
 }
 
-// TestV08X4_HC3_IntraCallSameTextDedup verifies that two distinct entry IDs sharing identical normalized text
+// TestV08HubParity_IntraCallSameTextDedup verifies that two distinct entry IDs sharing identical normalized text
 // within the same single decisions_query call are deduplicated before spending budget (strictly 0 duplicates).
-func TestV08X4_HC3_IntraCallSameTextDedup(t *testing.T) {
+func TestV08HubParity_IntraCallSameTextDedup(t *testing.T) {
 	pool := []memsrc.Entry{
 		{ID: "dup-a", Text: "Calibrate estuary tide gauge every dawn", Status: "active", Rank: 880, Subjects: []string{"estuary"}},
 		{ID: "dup-b", Text: "  Calibrate   estuary tide gauge every dawn ", Status: "active", Rank: 860, Subjects: []string{"estuary"}},
@@ -142,8 +142,8 @@ func TestV08X4_HC3_IntraCallSameTextDedup(t *testing.T) {
 	}
 }
 
-// TestV08X4_HC4_EntryProjectMatchAndResolveRecallProject directly tests HC-4 contract invariants.
-func TestV08X4_HC4_EntryProjectMatchAndResolveRecallProject(t *testing.T) {
+// TestV08HubParity_EntryProjectMatchAndResolveRecallProject directly tests hub-parity contract invariants.
+func TestV08HubParity_EntryProjectMatchAndResolveRecallProject(t *testing.T) {
 	cases := []struct {
 		name     string
 		subjects []string
@@ -328,13 +328,13 @@ func TestV08X4_CarPreflightAndDeliveryReplayArmV8Synthetic(t *testing.T) {
 	if rm.ArmV8VsArm0Delta == nil || rm.ArmV8VsArm0Delta.WithinTurnDupDropped != rm.Arm0WithinTurnDups.Total {
 		t.Fatalf("unexpected Arm-V8 vs Arm-0 delta: %+v", rm.ArmV8VsArm0Delta)
 	}
-	// Verify other-project entry t-other-proj was excluded from Arm-V8 recall via HC-4 project-map!
+	// Verify other-project entry t-other-proj was excluded from Arm-V8 recall via hub-parity project-map!
 	rawV8Mem, err := os.ReadFile(filepath.Join(carOut, "armv8-r0-memories.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(rawV8Mem), "t-other-proj") {
-		t.Fatalf("Arm-V8 failed HC-4 exclusion of other-project entry t-other-proj: %s", rawV8Mem)
+		t.Fatalf("Arm-V8 failed hub-parity exclusion of other-project entry t-other-proj: %s", rawV8Mem)
 	}
 
 	// 2. Run hardeval delivery-replay -arm-v8.

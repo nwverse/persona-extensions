@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Done byte-offset index (PR-H1, design §5.6).
+// Done byte-offset index (PR-hub-exit-support, design section).
 //
 // AcquireDone used to stream done-index.jsonl together with every archive/done-*.jsonl.gz
 // segment into s.S.Done (a map[string]*Done) on every RunDaily; at 33k records the heap
@@ -762,7 +762,7 @@ func (s *Store) ScrubDoneByChat(match func(chat string) bool) (dropped []*Done, 
 	return dropped, hotRemovedLines, nil
 }
 
-// partitionDoneForCompact is the H1 streaming replacement for CompactState's old
+// partitionDoneForCompact is the hub-exit-support streaming replacement for CompactState's old
 // "iterate the fully loaded s.S.Done" Done partition. For a first compaction of a legacy
 // inline state (no done-index yet) the records are the inline s.S.Done map; for a tiered
 // store the effective hot set is read from the byte-offset index (latest span per key),

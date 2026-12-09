@@ -6,11 +6,11 @@ import (
 	"testing"
 )
 
-// TestEraFieldCompatibility pins the Wave 3 addition (Evidence.Era +
+// TestEraFieldCompatibility pins the history-lane addition (Evidence.Era +
 // EraHistory) to the zero-migration promise: a legacy state.json Entry/Evidence
 // fragment that has no "era" key loads with Era="" and re-serializes
 // byte-for-byte identical (the new field is omitempty and sits after the
-// WP-1.1 fields). The frozen legacy constants live in envelope_json_test.go
+// the contract fields). The frozen legacy constants live in envelope_json_test.go
 // (same package test binary).
 func TestEraFieldLegacyStateByteStable(t *testing.T) {
 	for name, legacy := range map[string]string{

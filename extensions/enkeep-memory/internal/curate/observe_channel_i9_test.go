@@ -54,7 +54,7 @@ func deriveOneEvidence(t *testing.T, u *Unit, quote string, isCorrection bool) e
 	return got[0]
 }
 
-// TestG15RecordingCorrectionStaysASR is the locked G15 fixture plus invariant I-9:
+// TestG15RecordingCorrectionStaysASR is the locked G15 fixture plus invariant invariant:
 // a recording (S11) owner line with an obvious correction must never receive the
 // highest "direct self correction" authority, and ChannelOf must classify it as C3
 // asr in both trigger variants (regex cue and explicit correction flag).
@@ -67,7 +67,7 @@ func TestG15RecordingCorrectionStaysASR(t *testing.T) {
 		t.Fatalf("evidence source = %q, want %q", ev.Source, entry.SrcRecording)
 	}
 	if ev.Authority == entry.AuthDirectSelfCorrection {
-		t.Fatalf("I-9 violated: S11 recording correction line got %q", ev.Authority)
+		t.Fatalf("invariant violated: S11 recording correction line got %q", ev.Authority)
 	}
 	if ev.Authority != entry.AuthDirectSelfStatement {
 		t.Fatalf("S11 self line authority = %q, want %q (recording's own direct statement)", ev.Authority, entry.AuthDirectSelfStatement)
@@ -81,7 +81,7 @@ func TestG15RecordingCorrectionStaysASR(t *testing.T) {
 	// "not A, but B" line that does not match fastCue.
 	ev2 := deriveOneEvidence(t, g15RecordingUnit(), synthG15PlainCorrection, true)
 	if ev2.Authority == entry.AuthDirectSelfCorrection {
-		t.Fatalf("I-9 violated via isCorrection: S11 recording got %q", ev2.Authority)
+		t.Fatalf("invariant violated via isCorrection: S11 recording got %q", ev2.Authority)
 	}
 	if ev2.Authority != entry.AuthDirectSelfStatement {
 		t.Fatalf("S11 flagged-correction authority = %q, want %q", ev2.Authority, entry.AuthDirectSelfStatement)
@@ -93,11 +93,11 @@ func TestG15RecordingCorrectionStaysASR(t *testing.T) {
 	// Defense in depth: even a persisted wrong explicit channel cannot lift S11.
 	ev2.Ch = entry.ChannelCorrect
 	if ch := entry.ChannelOf(ev2, entry.UnitMeta{Kind: "recordings"}); ch != entry.ChannelASR {
-		t.Fatalf("S11 with explicit ch=correct channel = %q, want asr (I-9 floor)", ch)
+		t.Fatalf("S11 with explicit ch=correct channel = %q, want asr (invariant floor)", ch)
 	}
 }
 
-// TestTypedChatCorrectionStillReachesCorrectChannel is the control for the I-9 fix:
+// TestTypedChatCorrectionStillReachesCorrectChannel is the control for the invariant fix:
 // the same correction wording on a non-recording direct-human chat must still earn
 // AuthDirectSelfCorrection and derive C1 correct, so the fix is source-specific and
 // does not weaken the legitimate C1 path.

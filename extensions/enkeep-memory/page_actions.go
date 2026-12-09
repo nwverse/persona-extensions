@@ -195,7 +195,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			return true, nil
 		})
 		if err == nil {
-			// Path A (v0.6 P0-8): synchronously write shared tombstone, retire & counter-mark matching ledger rules,
+			// Path A (v0.6 check): synchronously write shared tombstone, retire & counter-mark matching ledger rules,
 			// and invalidate memory caches so rejected claims never resurrect from ledger sync.
 			today := a.localDay()
 			a.syncLedgerRejection(rejRef, rejEvIDs, rejText, "portrait_reject", today, "portrait_rejected", "portrait_reject:"+id+"@"+today)
@@ -313,7 +313,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		})
 		if err == nil {
 			if verb == "retire" {
-				// Path B (v0.6 P0-8): synchronously write shared tombstone into portrait and reject matching claims.
+				// Path B (v0.6 check): synchronously write shared tombstone into portrait and reject matching claims.
 				a.syncPortraitRejection(retiredRef, retiredEvIDs, retiredText, "ledger_retire", time.Now().UTC().Format(time.RFC3339), "ledger_retired")
 			} else if restoredRetired {
 				_ = a.mutatePortrait(func(_ *store.State, pt *portrait.Portrait, _ string) (bool, error) {
@@ -545,7 +545,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 				a.invalidateMemoryCaches()
 				a.warmMemoryPoolAsync()
 				a.scheduleLiveDeltaDrain()
-				// WP-1.4: the verdict is durably queued via LiveDelta; mirror the
+				// the contract: the verdict is durably queued via LiveDelta; mirror the
 				// double-key correction events from the current entries (slot,
 				// value and evidence coordinates are unchanged by the verdict).
 				a.syncCorrectionVerdictIDs(wrongIDs, curate.ActWrong)
@@ -562,7 +562,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			}
 		}
 		n := 0
-		// WP-1.4: ids whose verdict actually changed in this commit, used to
+		// the contract: ids whose verdict actually changed in this commit, used to
 		// append the matching corrections.jsonl tombstone/untombstone events.
 		var changedWrongIDs, changedRightIDs []string
 		err = write(func(st *store.State) (bool, error) {
@@ -614,7 +614,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			if values != nil && slices.ContainsFunc(mapValues(values), func(v string) bool { return v == "wrong" || v == "unsupported" }) {
 				toast = t.s("记成不对：已撤出出口，留作反例", "Marked wrong: withdrawn from the exits and kept as a counter-example")
 			}
-			// WP-1.4 I-5: sync double-key correction events for the verdict
+			// the contract invariant: sync double-key correction events for the verdict
 			// transitions just committed (wrong -> tombstone, right -> untombstone).
 			a.syncCorrectionVerdictIDs(changedWrongIDs, curate.ActWrong)
 			a.syncCorrectionVerdictIDs(changedRightIDs, curate.ActRight)

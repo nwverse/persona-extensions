@@ -31,7 +31,7 @@ type SecretScanReport struct {
 
 // RedactExistingSecrets scans existing quotes-v3.jsonl and inline evidence quotes for credentials using
 // redact.SecretReason and records append-only redaction tombstones in quote-redactions.jsonl without ever
-// modifying quotes-v3.jsonl or state.json in place (v0.7 D15 / P1-8).
+// modifying quotes-v3.jsonl or state.json in place (v0.7 D15 / check).
 // When dryRun is true, no files are written and NewTombstones reports how many tombstones would be added.
 func (s *Store) RedactExistingSecrets(now time.Time, dryRun bool) (SecretScanReport, error) {
 	rep := SecretScanReport{

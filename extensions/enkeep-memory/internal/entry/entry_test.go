@@ -68,7 +68,7 @@ func TestClassifyOpsRunbook(t *testing.T) {
 		{"world_fact_not_ops", &Entry{Facet: World, Text: "占位社区的 host-a 旁边有一家面包房"}},
 		{"people_not_ops", &Entry{Facet: People, Text: "同事负责维护 docker 镜像"}},
 		{"routine_export_methodology", &Entry{Facet: Interaction, Text: "要的是每季轮换的种植表，而不是一次性清单"}},
-		// v0.5 §2.5 tightened universal_contract cases (must NOT be misclassified as ops_runbook):
+		// v0.5 section tightened universal_contract cases (must NOT be misclassified as ops_runbook):
 		{"progress_reporting_general", &Entry{Facet: Interaction, Text: "占位示例：花园浇水的定时任务中定期查看水压，不让苗床积水"}},
 		{"authorized_execution_general", &Entry{Facet: Interaction, Text: "占位示例：果园采摘遇到能自行清理的落枝就顺手捡走再继续"}},
 		{"pr_review_goal_general", &Entry{Facet: Workflow, Text: "占位示例：审查合并 PR 时核对占位目标是否达成"}},

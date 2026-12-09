@@ -91,7 +91,7 @@ func procRSSBytes() (rss, hwm uint64) {
 
 func mb(b uint64) float64 { return float64(b) / (1024 * 1024) }
 
-// loadDoneFullMapLegacy is the pre-H1 AcquireDone hot-file loader: every JSONL record is
+// loadDoneFullMapLegacy is the pre-hub-exit-support AcquireDone hot-file loader: every JSONL record is
 // decoded into a map[string]*Done and kept live. It exists only as the comparison
 // baseline for the scale probe.
 func loadDoneFullMapLegacy(path string) (map[string]*Done, error) {
@@ -110,7 +110,7 @@ func loadDoneFullMapLegacy(path string) (map[string]*Done, error) {
 }
 
 // TestDoneIndex150kScale is the always-on scale correctness + bounded-heap test for the
-// H1 offset index. The strict memory thresholds apply to the non-race build; under -race
+// hub-exit-support offset index. The strict memory thresholds apply to the non-race build; under -race
 // the detector inflates allocations and the gate runs the non-race limit probes separately.
 func TestDoneIndex150kScale(t *testing.T) {
 	dir, keys := writeScaleDoneIndex(t, doneScaleN)

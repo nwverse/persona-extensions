@@ -286,7 +286,7 @@ func TestV05StartPortraitLedgerPeoplePagesBothLanguages(t *testing.T) {
 		t.Errorf("alias search did not match user-a: %s", searchZH)
 	}
 
-	// Card 7-block structure & Block 7 reported attribution.
+	// Card 7-block structure & module reported attribution.
 	_, cardFolded := render(t, a, page{Tab: tabPeople, Open: "card:person:lark-u2"}, "zh-Hans")
 	for _, want := range []string{
 		"人物档案与写回状态",

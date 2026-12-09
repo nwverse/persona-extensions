@@ -9,7 +9,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-func TestV07PR1ClearPagePoolCacheClearsAllSnapshotCaches(t *testing.T) {
+func TestV07ClearPagePoolCacheClearsAllSnapshotCaches(t *testing.T) {
 	ClearPagePoolCache()
 	if p, s, g := CacheRetained(); p || s || g {
 		t.Fatalf("expected empty caches after initial clear, got pool=%v standing=%v skel=%v", p, s, g)

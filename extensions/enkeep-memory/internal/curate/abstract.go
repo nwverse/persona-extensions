@@ -24,7 +24,7 @@ const (
 	abstractMaxTokens = 6000
 	reviewBatch       = 15
 	reviewMaxTokens   = 4000
-	reviewCommitEvery = 10 // commit state + checkpoint every 10 review batches (design §2.3.1–§2.3.2)
+	reviewCommitEvery = 10 // commit state + checkpoint every 10 review batches
 	minAbstractClass  = 3  // member classes an abstract entry rests on
 	minSituations     = 2  // kinds of situation it governs
 	minAbstractDays   = 2  // active days its members span
@@ -524,7 +524,7 @@ func (c *Curator) reviewPure(ctx context.Context, m model.Model, reqBody string)
 	return got, 1, 0, nil
 }
 
-// exitFacets are the facets whose class and abstract entries go into exits A and B (§6): ⑤ and ⑤′ go to the
+// exitFacets are the facets whose class and abstract entries go into exits A and B: ⑤ and ⑤′ go to the
 // knowledge base and the inbox instead.
 var exitFacets = []entry.Facet{entry.Interaction, entry.Tools, entry.Judgement, entry.Workflow, entry.Persona}
 

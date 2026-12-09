@@ -27,17 +27,17 @@ type Record struct {
 	// Qual is the caliber qualifier rendered with the slot value.
 	Qual string `json:"qual,omitempty"`
 	// Ctx is the extraction context tag: ""/real means a real utterance;
-	// hypothetical|quote|test|joke|fiction are non-real and dropped (I-6/G10).
+	// hypothetical|quote|test|joke|fiction are non-real and dropped (invariant/G10).
 	Ctx string `json:"ctx,omitempty"`
 	// Meta is the unit-level context ChannelOf needs (kind + transcription mark).
 	Meta entry.UnitMeta `json:"meta,omitempty"`
 	// Evs are the evidence lines anchoring the assertion. Channels are derived
 	// per row through entry.ChannelOf; caller-supplied trust labels never raise
-	// the channel (I-1).
+	// the channel.
 	Evs []entry.Evidence `json:"evidence"`
 }
 
-// Input is the single settlement request (master plan §4.4).
+// Input is the single settlement request.
 type Input struct {
 	// Slot is the fully-qualified slot being settled, e.g. "self|career.level".
 	Slot string `json:"slot"`
@@ -57,20 +57,20 @@ type Input struct {
 	EntityAliases map[string]string `json:"entity_aliases,omitempty"`
 }
 
-// DropReason is the strict enumeration of Decision.Dropped reasons (§4.4).
+// DropReason is the strict enumeration of Decision.Dropped reasons.
 type DropReason string
 
 const (
-	DropTombstone  DropReason = "tombstone"   // I-5 double-key tombstone hit
-	DropNonReal    DropReason = "non_real"    // I-6 hypothetical/quote/test/joke/fiction
-	DropUnbound    DropReason = "unbound"     // I-6 unresolved/other speaker/non-direct session on a self slot
+	DropTombstone  DropReason = "tombstone"   // invariant double-key tombstone hit
+	DropNonReal    DropReason = "non_real"    // invariant hypothetical/quote/test/joke/fiction
+	DropUnbound    DropReason = "unbound"     // invariant unresolved/other speaker/non-direct session on a self slot
 	DropLowChannel DropReason = "low_channel" // C4 derived-only claim that may not fill a slot
 	DropUncertain  DropReason = "uncertain"   // single unc=true C3 row must not write a slot alone
 )
 
 // ClosedInterval records one interval succession the orchestrator must persist:
 // the old record ID gets Vt.T = ValidTo (the successor's valid-from). Records
-// are never deleted (I-4).
+// are never deleted.
 type ClosedInterval struct {
 	ID      string `json:"id"`
 	ValidTo string `json:"valid_to"`
@@ -147,14 +147,14 @@ type DroppedRecord struct {
 	Reason DropReason `json:"reason"`
 }
 
-// Decision is the pure settlement result (§4.4). All slices are non-nil and
+// Decision is the pure settlement result. All slices are non-nil and
 // deterministically ordered so repeated settlement and replay are byte-identical.
 type Decision struct {
 	Current  []CurrentValue   `json:"current"`
 	Closed   []ClosedInterval `json:"closed"`
 	Disputed []DisputedValue  `json:"disputed"`
 	Dropped  []DroppedRecord  `json:"dropped"`
-	// Historical holds I-8 history-era interval views that must not become the
+	// Historical holds invariant history-era interval views that must not become the
 	// present current (volatile slots, or stable slots already owned by live
 	// evidence). Stable empty-slot history fills are promoted into Current with
 	// Era=entry.EraHistory and are not duplicated here.
@@ -214,7 +214,7 @@ func canonicalValueKey(value string) string {
 	return strings.ToLower(NormalizeValue(value, nil))
 }
 
-// Fingerprint is the I-5 value tombstone key: a deterministic hash of the
+// Fingerprint is the invariant value tombstone key: a deterministic hash of the
 // normalized slot key plus the normalized value. The domain separator makes
 // cross-field collisions impossible. It is stable across re-wordings that keep
 // the same canonical slot value (G5: replayed old answer with changed wording

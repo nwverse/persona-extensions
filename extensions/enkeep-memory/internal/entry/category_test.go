@@ -34,7 +34,7 @@ func TestCategories(t *testing.T) {
 		t.Fatal("both on")
 	}
 
-	// Payload-First (0.4.0 §1.6): restricted-space facts (World/People/Persona) still inherit space defaults and
+	// Payload-First (0.4.0 section): restricted-space facts (World/People/Persona) still inherit space defaults and
 	// confinement, while de-shelled work-methodology rules (Interaction/Tools/Workflow/Judgement) do not.
 	wFact := &Entry{Facet: World, Text: "占位体检记录存放在健康空间"}
 	wFact.TagSpace("health")
@@ -89,7 +89,7 @@ func TestCategories(t *testing.T) {
 }
 
 func TestPayloadCategories(t *testing.T) {
-	// Sanitized false-positive regression cases (0.4.0 §1.6): work methodology & AI interaction tone must return empty.
+	// content-free false-positive regression cases (0.4.0 section): work methodology & AI interaction tone must return empty.
 	nonSensitive := []struct {
 		name  string
 		facet Facet
@@ -234,7 +234,7 @@ func TestPayloadCategories(t *testing.T) {
 	}
 }
 
-// v0.5 §2.5 & §7.2 item 4 sensitivity regression suite (100% synthetic placeholder texts).
+// v0.5 section & section item 4 sensitivity regression suite (100% synthetic placeholder texts).
 func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 	// 1. Fictional character height/lore must NOT be tagged relationships.
 	fictionCases := []string{

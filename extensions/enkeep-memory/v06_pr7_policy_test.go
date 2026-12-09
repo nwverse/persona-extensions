@@ -28,7 +28,7 @@ func pr7Ev(day, src, ref string, auth entry.SpeakerAuthority) entry.Evidence {
 
 // pr7Fixture holds three rules: a Scheme A promotion written by migrate-v06 -promote active (three ISO weeks, two
 // scene types, user quotes), a Day-1 user correction eligible for the Band 0 hot slot, and a legacy evidence_auto
-// rule that fails Scheme A (one week) and must stay out of permanent standing under every policy (I-1).
+// rule that fails Scheme A (one week) and must stay out of permanent standing under every policy.
 func pr7Fixture() (*store.State, *ledger.State) {
 	st := &store.State{
 		ActiveDays: []string{"2026-10-05", "2026-10-14", "2026-10-22", "2026-10-25", "2026-10-27"},
@@ -102,7 +102,7 @@ func pr7Items(items []entry.ResidentLedgerItem) map[string]entry.ResidentLedgerI
 // The offline slice (collab-run, people-delivery) must project the ledger under the requested policy with the
 // day's state, exactly as memory_source.go does online: active admits Scheme A standing and Band 0 hot-slot
 // rules, shadow holds both back, and a legacy rule failing Scheme A stays out of standing in both.
-func TestPR7DayBundleHonoursPromoteMode(t *testing.T) {
+func TestDayBundleHonoursPromoteMode(t *testing.T) {
 	st, ls := pr7Fixture()
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
 	const day = "2026-10-28"
@@ -117,7 +117,7 @@ func TestPR7DayBundleHonoursPromoteMode(t *testing.T) {
 		t.Fatalf("active: Day-1 correction within 7 days must be hot-slot eligible, got present=%v %+v", ok, hot)
 	}
 	if lg, ok := active["lr-legacy"]; !ok || !lg.StandingDisqualified {
-		t.Fatalf("active: legacy rule failing Scheme A must stay out of standing (I-1), got present=%v %+v", ok, lg)
+		t.Fatalf("active: legacy rule failing Scheme A must stay out of standing, got present=%v %+v", ok, lg)
 	}
 
 	for _, mode := range []string{"shadow", ""} {
@@ -144,7 +144,7 @@ func TestPR7DayBundleHonoursPromoteMode(t *testing.T) {
 
 // Slicing before the third ISO week must not let that week (carried undated in hydrated and observed week sets)
 // promote the rule early, and a correction first seen after the cutoff never enters the hot slot.
-func TestPR7DayBundleActiveHasNoFutureLeak(t *testing.T) {
+func TestDayBundleActiveHasNoFutureLeak(t *testing.T) {
 	st, ls := pr7Fixture()
 	st.Entries["i-sa"].ObservedUserWeeks = []string{"2026-W41", "2026-W42", "2026-W43"}
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
@@ -157,7 +157,7 @@ func TestPR7DayBundleActiveHasNoFutureLeak(t *testing.T) {
 	}
 }
 
-func TestPR7ResolvePromoteMode(t *testing.T) {
+func TestResolvePromoteMode(t *testing.T) {
 	t.Setenv(curate.StandingAutoPromoteEnv, "")
 	if m, err := resolvePromoteMode(""); err != nil || m != ledger.StandingAutoPromoteShadow {
 		t.Fatalf("default = %q, %v; want shadow", m, err)
@@ -193,7 +193,7 @@ func pr7WriteStateDir(t *testing.T) string {
 
 // review-bundle renders resident-v04.md under the requested policy: the Scheme A rule and the [热] hot-slot rule
 // appear only in active mode, and the legacy rule failing Scheme A never reaches standing.
-func TestPR7ReviewBundleHonoursPromoteMode(t *testing.T) {
+func TestReviewBundleHonoursPromoteMode(t *testing.T) {
 	dir := pr7WriteStateDir(t)
 	read := func(mode string) string {
 		out := t.TempDir()
@@ -235,7 +235,7 @@ func TestPR7ReviewBundleHonoursPromoteMode(t *testing.T) {
 
 // memory.entries (PageWith and the hub's HubPageWith) marks a proposed Band 0 hot-slot rule as standing in active mode,
 // as compileStanding chose it; in shadow mode the ledger never marks it hot, so it stays a plain candidate.
-func TestPR7HubPageCarriesHotSlotRule(t *testing.T) {
+func TestHubPageCarriesHotSlotRule(t *testing.T) {
 	st, ls := pr7Fixture()
 	standing := func(mode string, hub bool) map[string]bool {
 		extras := []memsrc.Extra{{LedgerItems: ls.ExportResidentWithPolicy(st, "", ledgerPolicyFor(mode))}}

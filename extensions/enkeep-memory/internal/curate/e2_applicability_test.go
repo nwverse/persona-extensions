@@ -1,11 +1,11 @@
 package curate
 
 // E2 (applicability redesign, package E2 "extraction carries provenance") tests
-// for the RE2-1 mechanism after the strong-model review. Every fixture here is
+// for the review-check mechanism after the strong-model review. Every fixture here is
 // fully synthetic: English invented sentences, "synth-" ids
 // and placeholder names. The tests are offline and make zero model calls.
 //
-// RE2-1 keeps the scope WRITING byte-identical to main (an empty model scope is
+// review-check keeps the scope WRITING byte-identical to main (an empty model scope is
 // still filled with [global] by scopesOf) and adds the transitional
 // Entry.ScopeDefaulted truth marker, set only for daily/21+ answers whose
 // model scope names no place. The roster byte-baseline with the expanded
@@ -50,7 +50,7 @@ func e2ProvenanceUnit() (*Unit, triage.Decision) {
 	return u, d
 }
 
-// TestE2ScopesOfDefaultGlobalMatchesMain pins the RE2-1 decision: scope writing
+// TestE2ScopesOfDefaultGlobalMatchesMain pins the review-check decision: scope writing
 // is unchanged from main, so an empty/blank scope (or a time-only token that
 // globalScope still classifies as global) fills [ScopeGlobal], with the
 // Tools+object anchor preserved. The truth marker is tested separately.
@@ -162,7 +162,7 @@ func TestE2UnitProvenanceSharedSource(t *testing.T) {
 	if p := unitProvenance(empty, &store.State{}); p != nil {
 		t.Fatalf("empty unit must yield nil provenance, got %+v", p)
 	}
-	// Empty ref with Kind=="segments" is identifiable -> S4 / coding_agent (RE2-2).
+	// Empty ref with Kind=="segments" is identifiable -> S4 / coding_agent.
 	seg := &Unit{Ref: "", Meta: kbsrc.Meta{Kind: "segments"}}
 	if p := unitProvenance(seg, &store.State{}); p == nil || p.System != entry.SrcTools || p.SessionClass != string(entry.SessionCodingAgent) {
 		t.Fatalf("segments kind with empty ref = %+v, want S4 / coding_agent", p)
@@ -174,7 +174,7 @@ func TestE2UnitProvenanceSharedSource(t *testing.T) {
 	}
 }
 
-// TestE2UnitCodeMatchesMain pins RE2-11: unitCode must return the exact same
+// TestE2UnitCodeMatchesMain pins review-check: unitCode must return the exact same
 // value as origin/main for every branch, including empty ref with kind=segments,
 // bare IDs without a slash, leading spaces, and unknown prefixes.
 func TestE2UnitCodeMatchesMain(t *testing.T) {
@@ -254,7 +254,7 @@ func TestE2DigestRequestCarriesProvenance(t *testing.T) {
 }
 
 // TestE2CheckObservationDefaultsEmptyScopeToGlobal drives one scope-less
-// observation through checkObservation: under RE2-1 the entry keeps the main
+// observation through checkObservation: under review-check the entry keeps the main
 // global default (Scopes == [global]); the transition marker is attached later
 // by ingestObservations from the answer's prompt version (covered by
 // TestE2ReplayPromptVersionMarkerAndOrigin).
@@ -301,7 +301,7 @@ func TestE2CheckObservationDefaultsEmptyScopeToGlobal(t *testing.T) {
 	}
 }
 
-// TestE2ReplayPromptVersionMarkerAndOrigin pins the RE2-5/RE2-1 replay
+// TestE2ReplayPromptVersionMarkerAndOrigin pins the review-check/review-check replay
 // contract: the same scope-less answer replayed as daily/20 keeps the legacy
 // OriginVersion and never sets ScopeDefaulted (byte-stable legacy entries),
 // while a daily/21 ingestion sets the marker and labels the entry with the
@@ -380,7 +380,7 @@ func TestE2ReplayPromptVersionMarkerAndOrigin(t *testing.T) {
 	}
 }
 
-// TestE2RosterMarkerInvisibleToWire proves the RE2-1 transition marker does
+// TestE2RosterMarkerInvisibleToWire proves the review-check transition marker does
 // not change any byte of the Hub roster: rendering the expanded baseline
 // state with every global-scope party marked defaulted yields the identical
 // wire Result as the same state without markers (the marker is internal state

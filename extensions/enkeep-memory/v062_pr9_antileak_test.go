@@ -34,7 +34,7 @@ func pr9Filter() heFilter { return heFilter{leak: map[string]bool{}, units: map[
 
 // 4A: a rule first seen after the cutoff is dropped even though its supporting L0 is months older, and a kept
 // rule's FirstSeen is never rewritten to its oldest L0 day.
-func TestPR9SliceDropsRuleFirstSeenAfterCutoff(t *testing.T) {
+func TestSliceDropsRuleFirstSeenAfterCutoff(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"i-old": pr9Entry("i-old", "2026-03-10", pr7Ev("2026-03-10", entry.SrcAssistant, "chats/a", entry.AuthDirectSelfStatement)),
 	}}
@@ -66,7 +66,7 @@ func TestPR9SliceDropsRuleFirstSeenAfterCutoff(t *testing.T) {
 
 // 4B: undated scene types and the promotion basis written over the full history are dropped and recounted from
 // the sliced state, so post-cutoff scenes cannot carry Scheme A's two-scene gate.
-func TestPR9SliceRecountsSceneTypesBeforeCutoff(t *testing.T) {
+func TestSliceRecountsSceneTypesBeforeCutoff(t *testing.T) {
 	e := pr9Entry("i-sc", "2026-10-05",
 		pr7Ev("2026-10-05", entry.SrcAssistant, "chats/a", entry.AuthDirectSelfStatement),
 		pr7Ev("2026-10-14", entry.SrcAssistant, "chats/b", entry.AuthDirectSelfStatement),
@@ -119,7 +119,7 @@ func TestPR9SliceRecountsSceneTypesBeforeCutoff(t *testing.T) {
 
 // 4C: an evidence_auto promotion confirmed on or after the cutoff had not happened yet on the day: the slice
 // returns the rule to proposed even though its known evidence predates the cutoff.
-func TestPR9SliceRevertsPromotionConfirmedAfterCutoff(t *testing.T) {
+func TestSliceRevertsPromotionConfirmedAfterCutoff(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"i-c": pr9Entry("i-c", "2026-10-01", pr7Ev("2026-10-01", entry.SrcAssistant, "chats/a", entry.AuthDirectSelfStatement)),
 	}}
@@ -150,7 +150,7 @@ func TestPR9SliceRevertsPromotionConfirmedAfterCutoff(t *testing.T) {
 
 // 4D: a bare L0 violation ID is dated by its violation event, not by the L0's first day: an old L0 carrying a
 // post-cutoff violation is dropped with it, so the count and [硬] read as on the day.
-func TestPR9SliceDropsViolationIDsByEventDay(t *testing.T) {
+func TestSliceDropsViolationIDsByEventDay(t *testing.T) {
 	ev := func(id string) entry.Evidence {
 		return pr7Ev("2026-04-01", entry.SrcAssistant, "chats/"+id, entry.AuthDirectSelfCorrection)
 	}

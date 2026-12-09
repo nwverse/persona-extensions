@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Pure synthetic English integration tests for v0.8 PR-X1 (B″-min):
+// Pure synthetic English integration tests for v0.8 v0.8-slice (B″-min):
 //   - MemberSummary + person_index + tightened sidecar keep preserve 100% byte-identical exits
 //     (including longtail_person_cards) across shadow and active modes.
 //   - Concurrent warmMemoryPoolAsync, ensureLedger, ledgerSnapshot, and memoryPage pass under -race.

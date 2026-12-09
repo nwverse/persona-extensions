@@ -12,7 +12,7 @@ import (
 // ExportResident projects all active and hard ledger rules into the Stage 0 frozen
 // []entry.ResidentLedgerItem view for downstream memsrc compilation with zero circular imports.
 // Proposed (including TrustLevel="hypothesis" seeds), demoted, retired, tombstoned, and merged rules are excluded.
-// Legacy StatusActive rules failing Scheme A remain StatusActive for recall/hot-slot with StandingDisqualified=true (I-1).
+// Legacy StatusActive rules failing Scheme A remain StatusActive for recall/hot-slot with StandingDisqualified=true.
 func ExportResident(s *State) []entry.ResidentLedgerItem {
 	return s.ExportResident()
 }
@@ -30,7 +30,7 @@ func (s *State) ExportResidentAsOf(asOfDay string) []entry.ResidentLedgerItem {
 
 // ExportResidentWithPolicy returns active/hard (and in active mode, 7-day Band 0 hot-slot) rules projected as
 // []entry.ResidentLedgerItem under pol. Legacy StatusActive rules failing Scheme A are exported with
-// StandingDisqualified=true so they stay in recall while being excluded from permanent standing (I-1).
+// StandingDisqualified=true so they stay in recall while being excluded from permanent standing.
 func (s *State) ExportResidentWithPolicy(st *store.State, asOfDay string, pol Policy) []entry.ResidentLedgerItem {
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
@@ -56,7 +56,7 @@ func (s *State) ExportResidentWithPolicy(st *store.State, asOfDay string, pol Po
 	})
 }
 
-// ExportStandingAsOf returns ONLY rules qualified for permanent standing under I-1 & I-3
+// ExportStandingAsOf returns ONLY rules qualified for permanent standing under invariant & invariant
 // (user/seed-confirmed or Scheme A passing; excluding legacy non-qualifying StatusActive rules,
 // tombstoned rules, grant_or_relax rules, and shadow-held auto-promotions).
 func (s *State) ExportStandingAsOf(st *store.State, asOfDay string, pol Policy) []entry.ResidentLedgerItem {

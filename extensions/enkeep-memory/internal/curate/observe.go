@@ -52,7 +52,7 @@ const (
 	obsLanguage        = "LANGUAGE"              // the wording is not mainly in the target language, even rewritten
 	obsSelfWord        = "SELF_WORD"             // the wording calls the user "I", "我", "owner"… even rewritten
 	obsCronPrompt      = "CRON_PROMPT"           // automated cron/scheduled/batch-patrol prompt (T3 noise)
-	obsNonRealContext  = "NON_REAL_CONTEXT"      // WP-1.3 G10/I-6: ctx is hypothetical|quote|test|joke|fiction; raw answer kept, no Entry
+	obsNonRealContext  = "NON_REAL_CONTEXT"      // the contract G10/invariant: ctx is hypothetical|quote|test|joke|fiction; raw answer kept, no Entry
 )
 
 // ObsRejectCodes lists the codes of this file in report order.
@@ -100,7 +100,7 @@ func dailyParts(u *Unit, d triage.Decision) []struct {
 		return []part{{d, ""}}
 	}
 	// Cores of at most dailyBatchTokens − 2×dailyOverlapTokens, each read with up to dailyOverlapTokens of the lines
-	// before and after it (design v2 §4.4, daily/16): a correction, a step or an answer that falls on a cut keeps the
+	// before and after it: a correction, a step or an answer that falls on a cut keeps the
 	// words around it. A part is named by its core's range.
 	core := dailyBatchTokens - 2*dailyOverlapTokens
 	weight := func(n int) int { l := byN[n]; return norm.Tokens(l.Speaker+": "+l.Body) + 4 }
@@ -175,7 +175,7 @@ func unitOrigin(ref string) entry.Origin {
 	return entry.Behavior
 }
 
-// unitSource is a unit's source code (design §3). The prefix->code table is the
+// unitSource is a unit's source code. The prefix->code table is the
 // single shared provenance.SystemCodeStrict; this legacy reader keeps its
 // original loose fallback (empty/unknown reference -> S8) so every existing
 // caller and test sees an unchanged return value.
@@ -350,7 +350,7 @@ func (c *Curator) attributeEvidence(u *Unit, k *known, w *verify.Window, ev []st
 		l := w.All[e.N]
 		who := whoOf(u, k, l, w.Kind)
 		if speaker.QuotedIn(w.Kind, l.Body, e.Quote) {
-			who = "" // in a quoted mail or a group's quote block: not the sender's words (design v2 §4.2)
+			who = "" // in a quoted mail or a group's quote block: not the sender's words
 		}
 		out = append(out, obsEvidence{Evidence: e, who: who})
 	}
@@ -441,7 +441,7 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 		case e.Speaker == srcs.SpeakerPersona || e.Speaker == srcs.SpeakerTest:
 			x.Authority = entry.AuthAutomatedDispatch
 		case e.who == entry.WhoSelf && (e.Role == voice.RoleUser || e.Role == ""):
-			// I-9 (WP-1.1, master plan §4.3): a recording unit (source S11) is
+			// invariant (the contract, the design contract): a recording unit (source S11) is
 			// speech-to-text. Even a first-person line carrying an explicit correction
 			// mark or a correction cue ("not A, but B", "搞错了") must never receive the
 			// highest AuthDirectSelfCorrection level: it stays AuthDirectSelfStatement
@@ -451,7 +451,7 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 			// assigns only AuthDirectSelfStatement to recording self lines, so this
 			// branch is the single remaining upgrade path.
 			//
-			// Round-1 P1 defense: isRecordingUnit detects recording units by every
+			// pass P1 defense: isRecordingUnit detects recording units by every
 			// available signal — the S11 source / standard "recordings/" Ref, the KB
 			// entity kind and the adapter meta kind aliases — so a recording unit with
 			// a non-standard Ref that unitCode() maps to another source code cannot
@@ -561,7 +561,7 @@ func wordingCheck(fields map[string]*string, lang string, owner []string) string
 // dropped).
 type rewriter func(in schema.RewriteInput) (schema.RewriteOutput, bool)
 
-// categoriesForFacet implements Payload-First sensitivity classification (v0.4/v0.5 §2.5).
+// categoriesForFacet implements Payload-First sensitivity classification (v0.4/v0.5 section).
 // For work-methodology facets (interaction, tools, workflow, judgement), a model label is accepted only when the
 // entry's own payload texts match entry.PayloadCategories, preventing tone- or topic-based false positives.
 // For world/people/persona, a valid model label is vetted against negative guards (fictional character context,
@@ -786,7 +786,7 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		}
 	}
 	if o.IsSoftwareSpec && f != entry.Tools {
-		// v0.5 §1.3: software/prompt/agent specs flagged by daily/20 are never kept as user persona/workflow/interaction.
+		// v0.5 section: software/prompt/agent specs flagged by daily/20 are never kept as user persona/workflow/interaction.
 		return bad(obsFacetNotAllowed)
 	}
 	origin := unitOrigin(u.Ref)
@@ -799,11 +799,11 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 	case origin == entry.SelfReport && f != entry.Interaction && f != entry.Tools && f != entry.Persona:
 		return bad(obsFacetNotAllowed) // what the user says about how they choose is not how they choose (4.1, 4.3)
 	case entry.IsAssistantNote(origin) && (f == entry.Persona || f == entry.Judgement):
-		// S6 assistant notes are T2 clues for tools/workflow/interaction only, never persona or judgement (0.4.0 §1.2).
+		// S6 assistant notes are T2 clues for tools/workflow/interaction only, never persona or judgement (0.4.0 section).
 		return bad(obsFacetNotAllowed)
 	case isAgentOrTools && (sessionCls == entry.SessionDispatchedTask || sessionCls == entry.SessionMetaDev) &&
 		(f == entry.Persona || f == entry.Workflow || f == entry.People || f == entry.Judgement):
-		// v0.5 §1.3: dispatched tasks and meta-dev sessions 100% block supervisor hallucination and software-spec bleed.
+		// v0.5 section: dispatched tasks and meta-dev sessions 100% block supervisor hallucination and software-spec bleed.
 		return bad(obsFacetNotAllowed)
 	case isAgentOrTools && sessionCls != entry.SessionDirectHuman && (f == entry.Persona || f == entry.Workflow || f == entry.People):
 		// Coding-agent / tool-segment sessions may never write persona, workflow, or people cards;
@@ -1009,7 +1009,7 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		e.GuardrailExempt = true
 		e.Flags = appendFlag(e.Flags, entry.FlagGuardrailExempt)
 	}
-	// Payload-First (v0.4/v0.5 §2.5): inspect only the entry's own payload fields, never raw Evidence quotes.
+	// Payload-First (v0.4/v0.5 section): inspect only the entry's own payload fields, never raw Evidence quotes.
 	cats, ok := categoriesForFacet(f, o.Sensitive, e.PayloadTexts()...)
 	if !ok {
 		return bad(verify.Schema)
@@ -1079,7 +1079,7 @@ func isMetaDevSoftwareSpec(o schema.Observation) bool {
 // whose wording is not mainly in the target language, or speaks of the user as "I", "owner" or by name, are asked
 // for once more (fix, one call for the answer); the rewritten wording replaces the old in out. It returns which were
 // rewritten ("f<i>" for facts, "o<i>" for observations). Whatever is still wrong is rejected by the checks after.
-// v2 carries the WP-1.3 context tags: observations explicitly tagged non-real
+// v2 carries the the contract context tags: observations explicitly tagged non-real
 // are filtered by G10 before entry conversion, so they are never sent to the
 // wording-rewrite model (no wasted call, no rewrite_calls pollution).
 func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewriter, run *store.Run, v2 []extractObsNorm) map[string]bool {
@@ -1277,7 +1277,7 @@ func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier s
 		if i < len(v2) {
 			nv = v2[i]
 		}
-		// WP-1.3 G10 / invariant I-6 hard filter: an observation explicitly tagged
+		// the contract G10 / invariant invariant hard filter: an observation explicitly tagged
 		// hypothetical|quote|test|joke|fiction is kept in the raw stored answer for
 		// audit (PutRaw happens before ingest) but never reaches checkObservation,
 		// so no Entry is built or updated. Absent/invalid ctx defaults to real.
@@ -1307,7 +1307,7 @@ func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier s
 			// Keep the answer's own prompt version so replaying an older stored
 			// answer is not relabeled with the current prompt.
 			r.e.OriginVersion = entryOriginVersion(done.Prompt)
-			// RE2-10 transition marker: computed after scopesOf so the marker is
+			// review-check transition marker: computed after scopesOf so the marker is
 			// true iff the entry actually carries ScopeGlobal and a daily/21+
 			// answer stated no place (empty or "always"); older replays stay false.
 			r.e.ScopeDefaulted = scopeDefaultedAtBirth(done.Prompt, o.Scope, r.e.Scopes)
@@ -1420,10 +1420,10 @@ func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, 
 		run.Counts["obs_tombstoned"]++
 		return
 	}
-	// WP-1.3 passthrough on the update path: when the observation merged into an
+	// the contract passthrough on the update path: when the observation merged into an
 	// existing entry (same facet/grain/text/person), the sighting merge appends
 	// evidence but does not own envelope conflict resolution (the settle_v2
-	// switch and Succeed/fuse logic are WP-1.4). Fill kind/vt/qual only where
+	// switch and Succeed/fuse logic are the contract). Fill kind/vt/qual only where
 	// the stored entry still lacks them, so the contract fields reach updated
 	// entries too; an existing envelope is never overwritten here. The
 	// observation-level chg/unc flags travel with the appended evidence rows.
@@ -1432,9 +1432,9 @@ func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, 
 	run.Counts["obs:"+facet]++
 }
 
-// fillExtractV2Envelope back-fills missing WP-1.3 envelope fields on a stored
+// fillExtractV2Envelope back-fills missing the contract envelope fields on a stored
 // entry after a sighting merge. It is conservative first-writer-wins and never
-// changes an existing kind/vt/qual (that is settlement semantics, WP-1.4).
+// changes an existing kind/vt/qual (that is settlement semantics, the contract).
 //
 // Every write goes through c.mutateEntry (store.MutateEntry): when a COW
 // snapshot has been published and the entry belongs to a published generation

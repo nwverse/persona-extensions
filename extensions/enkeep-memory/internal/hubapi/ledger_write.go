@@ -11,7 +11,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/ext"
 )
 
-// RPC methods and hub scope for managed rulebook access (design §6.1, interface I6).
+// RPC methods and hub scope for managed rulebook access.
 //
 // assistant.entries.write is declared in persona-extension.json (requires Hub SDK synced from
 // nwverse/persona@77592e9cd2 or later). On older hubs without these RPCs, or before the owner
@@ -134,7 +134,7 @@ type LedgerWithdrawResult struct {
 	HeadID string      `json:"head_id,omitempty"`
 }
 
-// RulebookClient is the Hub RPC surface for managed rulebook operations (design §6.1).
+// RulebookClient is the Hub RPC surface for managed rulebook operations.
 type RulebookClient interface {
 	Rulebooks(ctx context.Context) ([]RulebookConfig, error)
 	LedgerRaw(ctx context.Context, q LedgerQuery) ([]LedgerEntry, error)

@@ -11,7 +11,7 @@ const (
 	dedupOtherQuote = "Stop restarting the service without asking first."
 )
 
-// seedRule is a seed-confirmed active rule, so I-1 passes and only the violation threshold decides [硬].
+// seedRule is a seed-confirmed active rule, so invariant passes and only the violation threshold decides [硬].
 func seedRule(id string) *LedgerRule {
 	return &LedgerRule{
 		ID: id, Kind: KindRule, Scope: "global",

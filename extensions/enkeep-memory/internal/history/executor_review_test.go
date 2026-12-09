@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// P0-3 review fixes:
+// check review fixes:
 //  1. Shadow rounds must make cumulative progress across a large backlog
 //     (done-marker filtering) and the later pilot/active transition must reuse
 //     archived answers with zero model calls.
@@ -50,7 +50,7 @@ func shadowConfig() ExecConfig {
 	return cfg
 }
 
-// TestShadowRoundsCoverBacklogWithoutDuplicates reproduces the W3 gate's
+// TestShadowRoundsCoverBacklogWithoutDuplicates reproduces the history-lane gate's
 // >=200-unit shadow accumulation requirement at a smaller scale: 120 pending
 // units, 50 per round, three shadow rounds must cover all 120 exactly once
 // with exactly 120 model calls. A subsequent active phase reuses the archives

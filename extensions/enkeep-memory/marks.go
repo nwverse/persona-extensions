@@ -160,7 +160,7 @@ func (a *app) applyMarks(ctx context.Context) {
 	}
 }
 
-// --- WP-1.4 corrections.jsonl double-key verdict events (I-5) ---------------
+// --- the contract corrections.jsonl double-key verdict events ---------------
 
 // appendCorrectionEvents durably appends correction events to the state
 // directory's corrections.jsonl. Failures are logged only: the mark/verdict
@@ -183,7 +183,7 @@ func (a *app) appendCorrectionEvents(evs []settle.CorrectionEvent) {
 // from markWrongAndSyncLineageLocked with the primary lock held (tool, queued
 // marks and Hub mark-wrong paths all funnel through it). By is tool because the
 // assistant/tool records the mark; the event carries ValueFP and the primary
-// evidence coordinate so replayed old values never resurrect (I-5).
+// evidence coordinate so replayed old values never resurrect.
 func (a *app) syncCorrectionTombstonesForEntries(entries []*entry.Entry) {
 	if len(entries) == 0 {
 		return

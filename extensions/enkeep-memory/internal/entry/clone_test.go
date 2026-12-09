@@ -287,7 +287,7 @@ func TestEventPatchMarshalAndEmpty(t *testing.T) {
 	}
 }
 
-// TestEntryResidualTriggersJSONRoundtrip verifies Opus §6.3 P0-10 acceptance #5:
+// TestEntryResidualTriggersJSONRoundtrip verifies design contract check acceptance #5:
 // an older state JSON entry carrying a residual "triggers" key unmarshals cleanly via encoding/json
 // without losing any other field and omits "triggers" on re-serialization.
 func TestEntryResidualTriggersJSONRoundtrip(t *testing.T) {

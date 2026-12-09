@@ -28,7 +28,7 @@ const (
 	ApplicabilityMergeOff = "off"
 	// ApplicabilityMergeShadow executes the legacy path as effective while
 	// computing the new applicability-preserving path read-only and appending
-	// sanitized per-run snapshots to applicability-merge-shadow-curate.jsonl.
+	// content-free per-run snapshots to applicability-merge-shadow-curate.jsonl.
 	ApplicabilityMergeShadow = "shadow"
 	// ApplicabilityMergeOn is retained for unit tests that pass mode directly;
 	// runtime configuration and ENKEEP_APPLICABILITY_MERGE coerce "on" to
@@ -227,7 +227,7 @@ type PeriodicSuggestionRecord struct {
 }
 
 // CurateShadowSnapshot is one append-only snapshot line in
-// applicability-merge-shadow-curate.jsonl (sanitized: IDs, scopes, enum labels,
+// applicability-merge-shadow-curate.jsonl (content-free: IDs, scopes, enum labels,
 // and bounded per-flush/per-run counts only). Detail lines ("merge_diff") are
 // capped per run across all flushes; each flush appends one "run_summary" line
 // tagged with its 1-based flush_seq within run_id.

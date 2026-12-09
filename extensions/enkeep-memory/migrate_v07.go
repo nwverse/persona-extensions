@@ -1,6 +1,6 @@
 package main
 
-// v0.7 overview single-source migration (Opus final review §3 disputes 2 and 5, §4.1 D5–D7, §4.3 V7-3):
+// v0.7 overview single-source migration (Opus final review section disputes 2 and 5, section D5–D7, section V7-3):
 //
 //	enkeep-memory migrate-v07 -state <dir> [-dry | -apply] [-today YYYY-MM-DD] [-report <file>]
 //	                          [-resident-bytes 4096,16384] [-rulebook <file>] [-promote shadow|active]
@@ -9,7 +9,7 @@ package main
 //   - -dry (default) never writes inside -state: it copies the state to a temporary directory, hands every used
 //     overview pattern to copies of the ledger and the portrait (internal/ovmigrate), compiles the 0.6 and the
 //     single-source standing sets side by side for each budget, and reports the invariants (overview lines standing
-//     directly, I-1 bypass, Scheme A rules covered away, rules resting on abstract entries, day/week accounting,
+//  directly, invariant bypass, Scheme A rules covered away, rules resting on abstract entries, day/week accounting,
 //     back-dated versions, grant_or_relax auto standing), the line-by-line anonymous diff, the high-violation patterns'
 //     carry-over, the class threshold calibration on the ledger's own abstract-bound rules, and the SHA-256 of every
 //     file under -state before and after (it must not change).

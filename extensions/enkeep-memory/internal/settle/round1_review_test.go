@@ -6,7 +6,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// Round-1 review regression helpers: all fixtures are synthetic.
+// follow-up check regression helpers: all fixtures are synthetic.
 
 func r1TypedSelf(ref, day string, n int, chg bool) entry.Evidence {
 	return entry.Evidence{
@@ -36,11 +36,11 @@ func r1ASRSelf(ref, day string, n int) entry.Evidence {
 	}
 }
 
-// TestRound1_P01_CorrectionsSlotScoping locks the cross-slot isolation fix:
+// TestCorrectionsSlotScoping locks the cross-slot isolation fix:
 // corrections.jsonl is shared by every slot, so a correct event for another
 // slot must not inject a candidate here and a coordinate tombstone raised on
 // another namespace must not kill this slot's matching line.
-func TestRound1_P01_CorrectionsSlotScoping(t *testing.T) {
+func TestCorrectionsSlotScoping(t *testing.T) {
 	slot := "self|career.level"
 	selfCurrent := Record{
 		ID: "case-19-self-current", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
@@ -81,10 +81,10 @@ func TestRound1_P01_CorrectionsSlotScoping(t *testing.T) {
 	}
 }
 
-// TestRound1_P01_LaterTombstoneBlocksCorrectCandidate verifies that a later
+// TestLaterTombstoneBlocksCorrectCandidate verifies that a later
 // tombstone targeting the NewValue of an earlier correct event suppresses the
 // synthesized C1 candidate (and drops a persisted record of that value).
-func TestRound1_P01_LaterTombstoneBlocksCorrectCandidate(t *testing.T) {
+func TestLaterTombstoneBlocksCorrectCandidate(t *testing.T) {
 	slot := "self|loc.city"
 	correctCity := CorrectionEvent{
 		ID: "case-19-correct-city", At: "2026-12-05T10:00:00Z", Type: CorrectionCorrect, Slot: slot,
@@ -118,11 +118,11 @@ func TestRound1_P01_LaterTombstoneBlocksCorrectCandidate(t *testing.T) {
 	}
 }
 
-// TestRound1_P01_AsOfFilterBeforeGrouping verifies the ordering fix: a future
+// TestAsOfFilterBeforeGrouping verifies the ordering fix: a future
 // (not yet effective) or expired strong record sharing a value group with a
 // live weak C3 row must not contribute its C2/chg/independent evidence to the
 // current-as-of group and flip the slot.
-func TestRound1_P01_AsOfFilterBeforeGrouping(t *testing.T) {
+func TestAsOfFilterBeforeGrouping(t *testing.T) {
 	slot := "self|career.level"
 	seed := Record{
 		ID: "case-19-asof-seed", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
@@ -159,11 +159,11 @@ func TestRound1_P01_AsOfFilterBeforeGrouping(t *testing.T) {
 	})
 }
 
-// TestRound1_P02_ChannelOrderVsFuse locks the corrected I-2/I-3 relationship:
-// pure C3/C4 always blocked; a later-effective I-2-qualified challenger may
+// TestChannelOrderVsFuse locks the corrected invariant/invariant relationship:
+// pure C3/C4 always blocked; a later-effective invariant-qualified challenger may
 // succeed even against a C0 incumbent; a same-period C1 may correct C0; but a
 // same-period lower-tier C2+chg against C0 is still blocked.
-func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
+func TestChannelOrderVsFuse(t *testing.T) {
 	slot := "self|career.level"
 
 	t.Run("later C1 corrects C0 seed", func(t *testing.T) {
@@ -251,10 +251,10 @@ func TestRound1_P02_ChannelOrderVsFuse(t *testing.T) {
 	})
 }
 
-// TestRound1_P03_WindowKeyIncludesDay verifies the window key includes the
+// TestWindowKeyIncludesDay verifies the window key includes the
 // evidence day: the same long-lived chat Ref across days holds normal
 // evolution records and must not be folded as one in-window recast chain.
-func TestRound1_P03_WindowKeyIncludesDay(t *testing.T) {
+func TestWindowKeyIncludesDay(t *testing.T) {
 	slot := "self|career.role"
 	old := Record{
 		ID: "case-21-old", Slot: slot, Value: "synth-role-a",
@@ -283,11 +283,11 @@ func TestRound1_P03_WindowKeyIncludesDay(t *testing.T) {
 	}
 }
 
-// TestRound1_P04_LifecycleGateInAdjudicate verifies CanSucceed is wired into
+// TestLifecycleGateInAdjudicate verifies CanSucceed is wired into
 // the single-slot fold: event/plan incumbents are never closed, and a trait
 // without a change cue coexists as a lifecycle-refused challenger; a trait with
 // a change cue does succeed.
-func TestRound1_P04_LifecycleGateInAdjudicate(t *testing.T) {
+func TestLifecycleGateInAdjudicate(t *testing.T) {
 	slot := "self|work.primary_project"
 
 	t.Run("event incumbent never closed", func(t *testing.T) {
@@ -364,10 +364,10 @@ func TestRound1_P04_LifecycleGateInAdjudicate(t *testing.T) {
 	})
 }
 
-// TestRound1_P1_AliasTombstoneFingerprint verifies the P1 alignment: a
+// TestAliasTombstoneFingerprint verifies the P1 alignment: a
 // fingerprint tombstone written under the canonical alias target also hits a
 // record whose raw value is the alias surface form.
-func TestRound1_P1_AliasTombstoneFingerprint(t *testing.T) {
+func TestAliasTombstoneFingerprint(t *testing.T) {
 	slot := "self|loc.city"
 	aliases := map[string]string{"synth-alias-city": "Synth Canonical City"}
 	tomb := CorrectionEvent{

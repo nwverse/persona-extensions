@@ -74,7 +74,7 @@ func resolveApplicabilityMerge(configured string) string {
 }
 
 // LedgerShadowSnapshot is one append-only per-run snapshot line in
-// applicability-merge-shadow-ledger.jsonl (sanitized: rule IDs, counts, and
+// applicability-merge-shadow-ledger.jsonl (content-free: rule IDs, counts, and
 // byte deltas only; never read-modify-written across runs or packages).
 type LedgerShadowSnapshot struct {
 	Timestamp                   string   `json:"timestamp"`

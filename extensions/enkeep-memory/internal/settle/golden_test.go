@@ -69,7 +69,7 @@ func decisionIDSet(d Decision) map[string]bool {
 }
 
 // TestGoldenTable runs every declarative synthetic golden case in
-// testdata/golden/cases.json. The case IDs name the locked W1 fixtures
+// testdata/golden/cases.json. The case IDs name the locked core-lane fixtures
 // G1, G2, G3 (two branches G3a/G3b), G4, G6, G7 (G7a/G7b), G9, G10, G11,
 // G12 (G12a/G12b) and G13.
 func TestGoldenTable(t *testing.T) {
@@ -253,7 +253,7 @@ func TestGolden_G8_BirthYearAnchorAge(t *testing.T) {
 	}
 }
 
-// TestGolden_G15_RecordingCorrectionStaysASR covers G15 / invariant I-9: a
+// TestGolden_G15_RecordingCorrectionStaysASR covers G15 / invariant invariant: a
 // recording row carrying correction authority and "not A, but B" wording is
 // still derived as C3 asr and can never become C1; at settlement it cannot flip
 // an established typed current.
@@ -264,7 +264,7 @@ func TestGolden_G15_RecordingCorrectionStaysASR(t *testing.T) {
 		Quote: "synthetic transcript correction statement",
 	}
 	if got := ChannelOf(recEv, entry.UnitMeta{}); got != entry.ChannelASR {
-		t.Fatalf("case-17 ChannelOf = %q, want asr (I-9 speech floor)", got)
+		t.Fatalf("case-17 ChannelOf = %q, want asr (invariant speech floor)", got)
 	}
 	// The settle wrapper must agree with the entry implementation.
 	if got := ChannelOf(recEv, entry.UnitMeta{Kind: "recordings"}); got != entry.ChannelASR {
@@ -389,7 +389,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	}
 
 	// Rule-table change that does not touch adjudication (self-card projection
-	// flag is a W2 projection concern): settlement output stays byte-identical.
+	// flag is a self-card/atlas projection concern): settlement output stays byte-identical.
 	inRuleProjection := in
 	inRuleProjection.Spec = SlotSpec{Slot: in.Slot, Cardinality: CardinalitySingle, Stability: StabilityVolatile, ProjectToSelfCard: false}
 	if b := mustMarshalDecision(t, Settle(inRuleProjection)); !bytes.Equal(b, b1) {
@@ -411,11 +411,11 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	}
 }
 
-// TestPackagePurity statically guards the WP-1.2 hard constraint: every
+// TestPackagePurity statically guards the the contract hard constraint: every
 // non-test Go file in the settle package imports only the standard library and
 // internal/entry — no os/net/time/exec and no model/curate packages. The codec
 // is allowed io/bufio/encoding-json. This is the machine-checked half of the
-// "zero I/O core, zero clock, zero model" promise (G18).
+// "zero I/O core, zero clock, zero model" promise (guard).
 func TestPackagePurity(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {

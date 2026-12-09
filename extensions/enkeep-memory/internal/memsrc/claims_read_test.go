@@ -258,7 +258,7 @@ func TestMemsrcCorrectionsVersionAndKnownProjectsIsolateCache(t *testing.T) {
 	}
 }
 
-func TestW2FreezeLedgerClaimsModeAndCorrectionBreak(t *testing.T) {
+func TestSelfCardFreezeLedgerClaimsModeAndCorrectionBreak(t *testing.T) {
 	// 1. Pre-upgrade legacy ledger JSON has no claims fields; both "off" and
 	// "shadow" MUST reuse it without re-freezing (and CommitWithClaims under
 	// off/shadow MUST omit claims JSON keys so output stays byte-identical to main).

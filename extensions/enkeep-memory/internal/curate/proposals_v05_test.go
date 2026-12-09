@@ -14,7 +14,7 @@ import (
 
 // Synthetic fixtures only.
 
-// Block 2 core test 3 (design §7.2): Tier 1 person_card safe auto-writeback works immediately after shadow mode
+// module core test 3: Tier 1 person_card safe auto-writeback works immediately after shadow mode
 // without hitting the legacy v[1] < 10 cold-start deadlock, with WAL + ReadProfile readback + Undo, and trips the
 // negative-feedback circuit breaker after 2 consecutive Undos (pausing further auto-apply until explicitly reset).
 func TestTier1PersonCardAutoWritebackAndCircuitBreaker(t *testing.T) {

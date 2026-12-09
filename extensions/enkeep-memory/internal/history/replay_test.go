@@ -130,7 +130,7 @@ func TestReplayRuleChangeAliasZeroModel(t *testing.T) {
 	}
 }
 
-// TestReplayArchiveMonthEntryIDsAlignWithExecute (P1-2) verifies that
+// TestReplayArchiveMonthEntryIDsAlignWithExecute verifies that
 // ReplayArchiveMonth reconstructs the original queue fingerprint from the
 // extract-done index, so replayed Entry IDs are byte-identical to the
 // original RunExecute projection.

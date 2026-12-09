@@ -172,7 +172,7 @@ func initialSessionClass(se hubapi.Session) entry.SessionClass {
 }
 
 // ClassifyAgentSession classifies an S3 agent session using universal, structural signals only
-// (never hardcoded personal workspace or account names; v0.5 §1.3).
+// (never hardcoded personal workspace or account names; v0.5 section).
 func ClassifyAgentSession(se hubapi.Session, items []hubapi.Item) entry.SessionClass {
 	if agentScheduledTitleRe.MatchString(strings.TrimSpace(se.Title)) {
 		return entry.SessionScheduled
@@ -611,7 +611,7 @@ func relayQuotes(it hubapi.Item, byPersona bool) []string {
 	return nil
 }
 
-// foldText is a stretch of work in one line: calls, tool names and errors (when the hub gives them, H3; otherwise
+// foldText is a stretch of work in one line: calls, tool names and errors (when the hub gives them, history-executor; otherwise
 // said to be unknown, never "0"), the files changed, and the seq range a dig can open.
 func foldText(f *hubapi.Fold) string {
 	if f == nil {

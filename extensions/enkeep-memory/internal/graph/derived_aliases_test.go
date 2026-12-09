@@ -96,7 +96,7 @@ func TestPersonDerivedAliasesFromGraph_Filters(t *testing.T) {
 	}
 }
 
-func TestPersonDerivedAliasesFromGraph_I7SubstringCollision(t *testing.T) {
+func TestPersonDerivedAliasesFromGraph_InvariantSubstringCollision(t *testing.T) {
 	st := &store.State{
 		Contacts: map[string]*entry.Contact{
 			"person:a":       {Name: "甲柒捌"},
@@ -115,13 +115,13 @@ func TestPersonDerivedAliasesFromGraph_I7SubstringCollision(t *testing.T) {
 					Status: "active",
 					Refs:   []string{"people/a"},
 					Aliases: []store.Alias{
-						// I-7 forward CJK substring collision: "壹贰" is a substring of active contact "丙壹贰" -> EXCLUDE
+						// invariant forward CJK substring collision: "壹贰" is a substring of active contact "丙壹贰" -> EXCLUDE
 						{Name: "壹贰", From: "extract"},
-						// I-7 forward CJK substring collision against another node's alias "小柒拾" -> EXCLUDE
+						// invariant forward CJK substring collision against another node's alias "小柒拾" -> EXCLUDE
 						{Name: "柒拾", From: "extract"},
-						// I-7 forward short English substring collision: "Chi" is a substring of "Chiron Samplo" -> EXCLUDE
+						// invariant forward short English substring collision: "Chi" is a substring of "Chiron Samplo" -> EXCLUDE
 						{Name: "Chi", From: "extract"},
-						// I-7 reverse substring collision: "OmegaProxley" contains active person "Omega" -> EXCLUDE
+						// invariant reverse substring collision: "OmegaProxley" contains active person "Omega" -> EXCLUDE
 						{Name: "OmegaProxley", From: "extract"},
 						// Exact collision with another active node's alias "SharedNick" -> EXCLUDE
 						{Name: "SharedNick", From: "extract"},
@@ -172,7 +172,7 @@ func TestPersonDerivedAliasesFromGraph_I7SubstringCollision(t *testing.T) {
 
 	for _, forbidden := range []string{"壹贰", "柒拾", "Chi", "OmegaProxley", "SharedNick"} {
 		if slices.Contains(toks, forbidden) {
-			t.Errorf("I-7 collision token %q leaked into person:a DerivedAliases: %v", forbidden, toks)
+			t.Errorf("invariant collision token %q leaked into person:a DerivedAliases: %v", forbidden, toks)
 		}
 	}
 	for _, required := range []string{"SynthPol", "壬癸", "Zyx"} {

@@ -25,7 +25,7 @@ func primaryLine(rec Record) (entry.Evidence, bool) {
 // windowKey identifies one "same unit, same day, same speaker, same slot"
 // recast chain inside an extraction window (G9 / 整理期过滤 1). Day is part of
 // the key: one long-lived chat unit (same Ref) spans many days, and normal
-// cross-day evolution must not be folded as an in-window recast (round-1 P0-3).
+// cross-day evolution must not be folded as an in-window recast.
 type windowKey struct {
 	slot string
 	ref  string
@@ -34,7 +34,7 @@ type windowKey struct {
 }
 
 // collapseWindowRecasts implements the deterministic in-window final-word
-// normalization (G9): when the same speaker recasts the same slot inside one
+// normalization (guard): when the same speaker recasts the same slot inside one
 // unit on the same day (same evidence Ref and Day), only the record anchored
 // on the latest line number survives; earlier recast records are folded away
 // without becoming disputes. Records without evidence rows are always kept.
@@ -74,7 +74,7 @@ func collapseWindowRecasts(recs []Record) []Record {
 	return out
 }
 
-// coordKey is the I-5 evidence-coordinate tombstone key (ref, day, n).
+// coordKey is the invariant evidence-coordinate tombstone key (ref, day, n).
 type coordKey struct {
 	ref string
 	day string

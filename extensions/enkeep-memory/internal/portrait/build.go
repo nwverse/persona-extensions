@@ -27,7 +27,7 @@ type BuildOptions struct {
 	LedgerItems []entry.ResidentLedgerItem
 	// Existing optionally carries user confirmations, rejections, and edits across rebuilds.
 	Existing *Portrait
-	// RejectedLineages optionally supplies shared lineage rejection tombstones from ledger-state.json (v0.6 P0-8).
+	// RejectedLineages optionally supplies shared lineage rejection tombstones from ledger-state.json (v0.6 check).
 	RejectedLineages []entry.LineageTombstone
 	// ExtraEntries optionally supplies streaming-discovered cold candidate entries without copying st.Entries.
 	ExtraEntries []*entry.Entry
@@ -107,7 +107,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 		}
 	}
 
-	// Seed shared lineage rejection tombstones from Existing and external ledger tombstones (v0.6 P0-8).
+	// Seed shared lineage rejection tombstones from Existing and external ledger tombstones (v0.6 check).
 	if opts.Existing != nil {
 		p.MergeTombstones(opts.Existing.RejectedLineages)
 	}
@@ -192,7 +192,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 		}
 	}
 
-	// 2. Sync guardrails and cognitive patterns from ledger projections (v0.5 §4.3, v0.7 D14 quote hydration).
+	// 2. Sync guardrails and cognitive patterns from ledger projections (v0.5 section, v0.7 D14 quote hydration).
 	for _, lr := range opts.LedgerItems {
 		cl, prio, wt, ok := claimFromLedgerItemWithOrigin(st, lr, lang, preserveOrigin)
 		if !ok {
@@ -294,7 +294,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 			if norm.Q(cl.Shown()) == "" {
 				continue
 			}
-			// 4-level lineage & semantic deduplication (v0.6 P0-8):
+			// 4-level lineage & semantic deduplication (v0.6 check):
 			//   Level 1: Exact LedgerRef match
 			//   Level 2: Shared base EvidenceIDs >= 50% overlap
 			//   Level 3: Exact normalized text match
@@ -441,7 +441,7 @@ func enforceTombstoneOnClaim(cl PortraitClaim, p *Portrait) PortraitClaim {
 				})
 			} else if len(evIDs) > 0 {
 				// Enrich matching same-origin tombstone with merged base EvidenceIDs without expanding across
-				// distinct LedgerRef origins (preserves I-8 collateral boundaries).
+				// distinct LedgerRef origins (preserves invariant collateral boundaries).
 				for i := range p.RejectedLineages {
 					cur := &p.RejectedLineages[i]
 					if cur.LedgerRef != "" && ref != "" && cur.LedgerRef != ref {
@@ -544,7 +544,7 @@ func crossOverlapEligible(a, b string) bool {
 	return utf8.RuneCountInString(qa) >= 6 && utf8.RuneCountInString(qb) >= 6
 }
 
-// claimMatchLevel classifies duplicate claims in the same dimension into four levels (v0.6 P0-8):
+// claimMatchLevel classifies duplicate claims in the same dimension into four levels (v0.6 check):
 //
 //	1: exact LedgerRef match
 //	2: shared base EvidenceIDs >= 50% overlap (|A∩B| / min(|A|,|B|) >= 0.50)
@@ -576,7 +576,7 @@ func claimMatchLevel(a, b PortraitClaim) int {
 	return 0
 }
 
-// mergeExistingDecision applies a prior user decision to cur with strict negation-first semantics (v0.6 P0-8):
+// mergeExistingDecision applies a prior user decision to cur with strict negation-first semantics (v0.6 check):
 // once either side is rejected, the merged result ALWAYS stays rejected and can never resurrect.
 func mergeExistingDecision(cur, prev PortraitClaim) PortraitClaim {
 	if cur.Status == entry.PortraitStatusRejected || prev.Status == entry.PortraitStatusRejected {
@@ -612,7 +612,7 @@ func mergeExistingDecision(cur, prev PortraitClaim) PortraitClaim {
 	return cur
 }
 
-// mergeDuplicateClaims merges two duplicate claims under strict 4-tier negation-first rules (v0.6 P0-8):
+// mergeDuplicateClaims merges two duplicate claims under strict 4-tier negation-first rules (v0.6 check):
 //  1. Negation-first: if either side is rejected, merged status is unconditionally rejected.
 //  2. User-edit wins: SourceUserEdited / UserEdit wording takes precedence over generated wording.
 //  3. Confirmed > Proposed: confirmed status and wording beat proposed.
@@ -723,7 +723,7 @@ var (
 		`\b(go\s+test|go\s+build|go\s+vet|git\s+(push|rebase|merge|checkout)|docker|kubectl|ssh\s+|scp\s+|rsync\s+|` +
 		`mcp\s+server|memory\.entries|kb\.update|decisions_query|send_message|run_command|draft\s+pr|squash\s+merge|ci\s+gate)\b`)
 
-	// Fiction & API-quota false-positive guards (v0.5 §2.5) so non-private entries aren't misrouted to sensitive dims.
+	// Fiction & API-quota false-positive guards (v0.5 section) so non-private entries aren't misrouted to sensitive dims.
 	fictionCtxRe = regexp.MustCompile(`(?i)角色|人设|设定|剧本|小说|动画|漫画|剧情|主角|配角|身高\s*\d{3}|世界观|\b(character|fictional|novel|anime|manga|plot|protagonist)\b`)
 	apiQuotaRe   = regexp.MustCompile(`(?i)配额|限流|rate\s*limit|回补|拉取|同步脚本|API|接口|字段|webhook|token`)
 
@@ -1145,7 +1145,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 		return PortraitClaim{}, 0, 0, false
 	}
 
-	// Determine Status, SourceKind, Confidence, Priority according to v0.5 §4.3.
+	// Determine Status, SourceKind, Confidence, Priority according to v0.5 section.
 	directSelf := hasDirectSelfStatement(e)
 	isSeedHyp := e.Origin == entry.Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustHypothesis)
 	isSeedConf := e.Origin == entry.Seed && !isSeedHyp
@@ -1186,7 +1186,7 @@ func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, pres
 		sourceKind = SourceSelfStatement
 		confidence = ConfidenceHigh
 	case directSelf && !e.Inferred:
-		// Key v0.5 rule (§4.3): a single high-confidence direct self-statement (AuthDirectSelfStatement)
+		// Key v0.5 rule: a single high-confidence direct self-statement (AuthDirectSelfStatement)
 		// is NOT killed by entry.IsUnreliableOneOff; it enters "proposed" awaiting 1-click confirmation
 		// unless corroborated across >=2 sightings/days or explicitly marked durable / SelfFact.
 		days := distinctDaysOf(e)

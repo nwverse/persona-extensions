@@ -1,6 +1,6 @@
 package memsrc
 
-// WP-1.5 core15 standing-profile tests (final master plan §5.3 / §6 WP-1.5).
+// the contract core15 standing-profile tests (final the design contract / section the contract).
 //
 // Every fixture here is synthetic: placeholder ids (wp15-*), generic tool/project
 // tokens (tool-synth-*, project-synth-*), and invented Chinese rule text.
@@ -60,7 +60,7 @@ func wp15SubjectsCompliant(t *testing.T, subs []string) {
 	}
 }
 
-func TestWP15NormalizeStandingProfile(t *testing.T) {
+func TestNormalizeStandingProfile(t *testing.T) {
 	cases := map[string]string{
 		"":         StandingProfileLegacy,
 		"legacy":   StandingProfileLegacy,
@@ -87,9 +87,9 @@ func TestWP15NormalizeStandingProfile(t *testing.T) {
 	}
 }
 
-// TestWP15SelectCore15PriorityCascade pins the exact §5.3 ordering on one candidate per priority
+// TestSelectCore15PriorityCascade pins the exact section ordering on one candidate per priority
 // class, fed in a shuffled input order.
-func TestWP15SelectCore15PriorityCascade(t *testing.T) {
+func TestSelectCore15PriorityCascade(t *testing.T) {
 	cands := []Candidate{
 		wp15RuleCandidate("c-plain", "合成普通无锚规矩 theta"),
 		func() Candidate {
@@ -159,9 +159,9 @@ func TestWP15SelectCore15PriorityCascade(t *testing.T) {
 	}
 }
 
-// TestWP15SelectCore15CountCapAndViolationOrder uses 30 short rules with distinct 60-day violation
+// TestSelectCore15CountCapAndViolationOrder uses 30 short rules with distinct 60-day violation
 // counts: the 15-cap binds and the top-15 by violation count survive in descending order.
-func TestWP15SelectCore15CountCapAndViolationOrder(t *testing.T) {
+func TestSelectCore15CountCapAndViolationOrder(t *testing.T) {
 	cands := make([]Candidate, 0, 30)
 	for i := 0; i < 30; i++ {
 		c := wp15RuleCandidate(fmt.Sprintf("wp15-short-%02d", i), fmt.Sprintf("合成短规矩%02d", i))
@@ -181,10 +181,10 @@ func TestWP15SelectCore15CountCapAndViolationOrder(t *testing.T) {
 	}
 }
 
-// TestWP15SelectCore15MixedPoolCaps feeds 39 mixed synthetic rules (pinned, [界], hard-confirmed,
+// TestSelectCore15MixedPoolCaps feeds 39 mixed synthetic rules (pinned, [界], hard-confirmed,
 // anchored with high violations, unanchored with varied counts and long texts) and verifies every
 // hard cap plus survival of the priority specials and deterministic repeat results.
-func TestWP15SelectCore15MixedPoolCaps(t *testing.T) {
+func TestSelectCore15MixedPoolCaps(t *testing.T) {
 	cands := make([]Candidate, 0, 40)
 	for i := 0; i < 36; i++ {
 		c := wp15RuleCandidate(fmt.Sprintf("wp15-mix-%02d", i),
@@ -249,9 +249,9 @@ func TestWP15SelectCore15MixedPoolCaps(t *testing.T) {
 	}
 }
 
-// TestWP15SelectCore15SingleOversizeLine proves the byte invariants hold even when one head line is
+// TestSelectCore15SingleOversizeLine proves the byte invariants hold even when one head line is
 // larger than the segment budget (the selector clips it UTF-8-safely instead of emptying the set).
-func TestWP15SelectCore15SingleOversizeLine(t *testing.T) {
+func TestSelectCore15SingleOversizeLine(t *testing.T) {
 	big := wp15RuleCandidate("wp15-big", strings.Repeat("界", 400)) // 1200 bytes of CJK
 	got := SelectCore15([]Candidate{big})
 	if len(got) != 1 {
@@ -265,9 +265,9 @@ func TestWP15SelectCore15SingleOversizeLine(t *testing.T) {
 	}
 }
 
-// TestWP15WeldSubjectsContract checks the 16 x 80 wire limits, dedup, order preservation, empties and
+// TestWeldSubjectsContract checks the 16 x 80 wire limits, dedup, order preservation, empties and
 // UTF-8-safe truncation.
-func TestWP15WeldSubjectsContract(t *testing.T) {
+func TestWeldSubjectsContract(t *testing.T) {
 	raw := [][]string{
 		{"tool-alpha", "project-omega", "person-alias-x", "  ", "", "tool-alpha", "Tool-Alpha"},
 		{strings.Repeat("字", 30)}, // 90 bytes -> clipped to <= 80
@@ -308,11 +308,11 @@ func TestWP15WeldSubjectsContract(t *testing.T) {
 	}
 }
 
-// TestWP15WeldSubjectsProjectScopeReservation is the P1 review regression: 16 ordinary terms ahead of
-// one H1 "scope:project:<slug>" marker must not crowd the project scope tag out of the 16-slot wire
+// TestWeldSubjectsProjectScopeReservation is the P1 review regression: 16 ordinary terms ahead of
+// one hub-exit-support "scope:project:<slug>" marker must not crowd the project scope tag out of the 16-slot wire
 // list. The welder reserves the final slot for the scope marker (same contract as
 // collectBoundedSubjects): 15 ordinary terms + the scope tag survive, order preserved.
-func TestWP15WeldSubjectsProjectScopeReservation(t *testing.T) {
+func TestWeldSubjectsProjectScopeReservation(t *testing.T) {
 	ordinary := make([]string, 16)
 	for i := 0; i < 16; i++ {
 		ordinary[i] = fmt.Sprintf("scope-ordinary-synth-%02d", i)
@@ -373,9 +373,9 @@ func TestWP15WeldSubjectsProjectScopeReservation(t *testing.T) {
 	}
 }
 
-// TestWP15ResidentOptionsBranch verifies the profile reaches the selector through both the typed
+// TestResidentOptionsBranch verifies the profile reaches the selector through both the typed
 // option and the AllocMode channel used by the production page path, and that traces are emitted.
-func TestWP15ResidentOptionsBranch(t *testing.T) {
+func TestResidentOptionsBranch(t *testing.T) {
 	cands := []Candidate{
 		wp15RuleCandidate("o-pin", "合成钉住规矩"),
 	}
@@ -450,11 +450,11 @@ func wp15WireState() *store.State {
 	return &store.State{Entries: es}
 }
 
-// TestWP15HubPageCore15Wire is the end-to-end wire contract through HubPageWithContext:
+// TestHubPageCore15Wire is the end-to-end wire contract through HubPageWithContext:
 // standing_bytes=8192 serializes, exactly the deterministic 15 unanchored rules stand in priority/rank
 // order, every subject is compliant, and anchored/non-selected rules are retained with standing=false
 // and their object terms welded into subjects.
-func TestWP15HubPageCore15Wire(t *testing.T) {
+func TestHubPageCore15Wire(t *testing.T) {
 	oldMost := hubPoolMost
 	hubPoolMost = HubPoolMost
 	t.Cleanup(func() { hubPoolMost = oldMost })
@@ -551,10 +551,10 @@ func TestWP15HubPageCore15Wire(t *testing.T) {
 	}
 }
 
-// TestWP15HubPageLegacyWireUnchanged is the backward-compatibility regression: the default and
+// TestHubPageLegacyWireUnchanged is the backward-compatibility regression: the default and
 // explicit legacy profiles omit standing_bytes and produce identical JSON for the same state, and
 // the legacy path still selects its own standing set (the core15 branch is not taken).
-func TestWP15HubPageLegacyWireUnchanged(t *testing.T) {
+func TestHubPageLegacyWireUnchanged(t *testing.T) {
 	oldMost := hubPoolMost
 	hubPoolMost = HubPoolMost
 	t.Cleanup(func() { hubPoolMost = oldMost })

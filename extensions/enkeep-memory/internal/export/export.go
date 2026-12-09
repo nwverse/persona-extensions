@@ -223,7 +223,7 @@ func (c *compiler) mutateEntry(id string) *entry.Entry {
 	return c.st.Entries[id]
 }
 
-// Compile turns the entries into the exit files (§6), writes what changed, records State.Exits, Entry.Export and
+// Compile turns the entries into the exit files, writes what changed, records State.Exits, Entry.Export and
 // Entry.Effective, and reads back what the hub took. Call it with the store's lock held.
 func Compile(ctx context.Context, st *store.State, o Options) (*Report, error) {
 	c := &compiler{o: o, st: st, fw: fixed(o.Lang),
@@ -907,7 +907,7 @@ func (c *compiler) write(files []file) error {
 		}
 		if f.path == InstructionsPath && prev != nil && onDisk && sameDay(prev.Written, today, c.loc()) && !subset(f.ids, prev.Entries) &&
 			!c.stale(prev.Entries) {
-			next.Files[f.path] = prev // once a day (H1 restarts the assistant on a change); withdrawals are not held back
+			next.Files[f.path] = prev // once a day (hub-exit-support restarts the assistant on a change); withdrawals are not held back
 			c.rep.Deferred = true
 			c.rep.Files[f.path] = FileReport{Exit: f.exit, Bytes: prev.Bytes, Entries: len(prev.Entries)}
 			continue
@@ -1016,7 +1016,7 @@ var exitOf = map[string]string{"instructions": "A", "skills": "B", "project_cont
 
 var exitLabel = map[string]string{"A": "每轮说明块", "B": "技能", "D": "Agent 项目背景", "E": "收件箱"}
 
-// readback asks the hub what it took (H1/H4/H5). Until it can say, every exit waits for its hub change; once it can,
+// readback asks the hub what it took (hub-exit-support/H4/H5). Until it can say, every exit waits for its hub change; once it can,
 // a version not taken 24 hours after it was written, a cut version, or a refusal is a warning on the page and in the
 // weekly report (6.4).
 func (c *compiler) readback(ctx context.Context) {

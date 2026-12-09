@@ -127,7 +127,7 @@ func LoadApplicabilityCorrectionsStrict(dir string) ([]settle.ApplicabilityLogEv
 	return events, nil, true, nil
 }
 
-// FormatApplicabilityLogIssues returns sanitized issue counts and a short first
+// FormatApplicabilityLogIssues returns content-free issue counts and a short first
 // reason suitable for status lines and reports (never carrying entry text).
 func FormatApplicabilityLogIssues(issues []settle.ApplicabilityLogIssue, err error) (count int, stopped bool, reason string) {
 	count = len(issues)

@@ -308,7 +308,7 @@ type Unit struct {
 	// OwnerLast: groups only; how many days before Day the owner last wrote in it, within the lookback (activity_days,
 	// or engaged_days with tiers); 0: not within it.
 	OwnerLast int
-	// v0.5 P0-1 recording revision tracking and speaker epistemic provenance.
+	// v0.5 check recording revision tracking and speaker epistemic provenance.
 	PrevRev       string                         // previous S11/<id> cursor signature (empty on first read)
 	CurrRev       string                         // current recording version signature (revision|minutes_version|writer_sum|updated)
 	WhoAuthority  map[int]entry.SpeakerAuthority // line number → speaker epistemic authority
@@ -468,7 +468,7 @@ func (c *Curator) unitsWhereForKinds(ctx context.Context, day string, kinds []st
 }
 
 // unitsWhereForKindsWithStats reads the day's units for kinds, skipping individual units whose read the
-// platform explicitly refused (kbsrc.ErrReadRefused) with a sanitized log line and returning the skip count.
+// platform explicitly refused (kbsrc.ErrReadRefused) with a content-free log line and returning the skip count.
 // Transient network, timeout, offline, and unexpected errors still fail the read.
 func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool) ([]Unit, int, error) {
 	start, err := time.ParseInLocation("2006-01-02", day, c.loc())
@@ -533,7 +533,7 @@ func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, k
 }
 
 // readRefusedCode returns only a fixed protocol error code (never platform message text, titles,
-// or conversation bodies) for sanitized read-refusal skip logs.
+// or conversation bodies) for content-free read-refusal skip logs.
 func readRefusedCode(err error) string {
 	var e *ext.Error
 	if errors.As(err, &e) {
@@ -581,7 +581,7 @@ func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day str
 	if kind != "chats" && !srcs.DayKind(kind) {
 		// A document, meeting, or event: render its summary/recent plus structured meta.json fields
 		// (title, at, where, url, projects, signals, note, content) so single-file KB items with empty
-		// d.Summary/d.Recent are never silently dropped (v0.5 P0-2).
+		// d.Summary/d.Recent are never silently dropped (v0.5 check).
 		rendered := extractMetaEntityLines(d, c.loc())
 		for i, l := range rendered {
 			u.Lines = append(u.Lines, norm.Line{N: i + 1, Body: l})
@@ -774,7 +774,7 @@ func (c *Curator) isRecordingDirty(id string) bool {
 // scanRecordingUnits scans kb.list("recordings") merged with State.DirtyRecordings and compares each recording's
 // version signature against State.Cursors["S11/<id>"]. Any valid recording with a missing cursor, changed revision
 // signature, or DirtyRecordings flag is admitted under its original StartedAt date (falling back to day), regardless
-// of whether StartedAt falls on day (v0.5 P0-1, covering rewritten historical minutes without waiting for Hub changes).
+// of whether StartedAt falls on day (v0.5 check, covering rewritten historical minutes without waiting for Hub changes).
 func (c *Curator) scanRecordingUnits(ctx context.Context, day string, keep func(kind, id string) bool, seenRecs map[string]bool) ([]Unit, error) {
 	if !c.recordingsEnabled() {
 		return nil, nil
@@ -909,7 +909,7 @@ func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay
 }
 
 // RecordingVersionSig parses a recording's meta.json (and minutes.json fallback) into the canonical version
-// signature "revision|minutes_version|writer_sum|updated" plus its integer minutes_version (v0.5 P0-1).
+// signature "revision|minutes_version|writer_sum|updated" plus its integer minutes_version (v0.5 check).
 func RecordingVersionSig(d wire.KBDetail) (sig string, minutesVersion int) {
 	var m struct {
 		Revision       int64           `json:"revision"`
@@ -1227,7 +1227,7 @@ func renderRecapLines(rec recordingRecapDoc) []string {
 }
 
 // extractMetaEntityLines renders docs, meetings, and events from d.Summary/d.Recent and/or d.Meta JSON fields
-// (title, at, where, url, projects, signals, note, content) with a 12,000-rune safety cap (v0.5 P0-2).
+// (title, at, where, url, projects, signals, note, content) with a 12,000-rune safety cap (v0.5 check).
 func extractMetaEntityLines(d wire.KBDetail, loc *time.Location) []string {
 	var m struct {
 		Title    string   `json:"title"`

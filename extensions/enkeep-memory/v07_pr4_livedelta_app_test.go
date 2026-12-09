@@ -73,11 +73,11 @@ func makeV07PR4AppFixture(t *testing.T, id, name, day string, lines ...string) *
 	return fx
 }
 
-// TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResurrection verifies end-to-end:
+// TestV07App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResurrection verifies end-to-end:
 // while Daily holds runMu + St.Lock(), calling enkeep_mark_wrong suppresses the entry and its linked
 // ledger/portrait lineage across memory.entries, exitTraces (CompileResident), Curator.Read, and recall
 // in < 1s; and once Daily completes (even after attempting to re-observe the same text), 0 resurrection occurs.
-func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResurrection(t *testing.T) {
+func TestV07App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResurrection(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -311,10 +311,10 @@ func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResu
 	}
 }
 
-// TestV07PR4App_ConcurrentFastPathDuringDailyImmediatelyVisibleInMemoryPage verifies that app.fast(ctx)
+// TestV07App_ConcurrentFastPathDuringDailyImmediatelyVisibleInMemoryPage verifies that app.fast(ctx)
 // runs concurrently even while a.running == "daily ..." and Daily holds runMu + St.Lock(), surfacing the
 // new direct self-correction in memory.entries Band 0 immediately, then draining cleanly with 0 duplicate counts.
-func TestV07PR4App_ConcurrentFastPathDuringDailyImmediatelyVisibleInMemoryPage(t *testing.T) {
+func TestV07App_ConcurrentFastPathDuringDailyImmediatelyVisibleInMemoryPage(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {

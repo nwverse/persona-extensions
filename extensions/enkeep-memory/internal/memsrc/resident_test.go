@@ -358,7 +358,7 @@ func TestResidentTextKeepsExceptionAndPoles(t *testing.T) {
 	}
 }
 
-// v0.4.0 §1.7: 4 KB three-section standing enforces balanced section budgets, <=3 【硬】 contracts,
+// v0.4.0 section: 4 KB three-section standing enforces balanced section budgets, <=3 【硬】 contracts,
 // 0 ops_runbook, 0 S6 assistant_note pass-through, 0 ephemeral, 0 sensitive; ops_runbooks stay in
 // on-demand recall with rank 840-940 (modulating by OpsRunbookWeight) and enriched tool/host Subjects;
 // backfill never scans raw ev.Quote.
@@ -495,7 +495,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 	}
 }
 
-// v0.4.0 §1.7 Blank new-user cold start: 0 S6 handwritten notes, 0 L1 patterns, ONLY S1/S2 T1 behavior entries ->
+// v0.4.0 section Blank new-user cold start: 0 S6 handwritten notes, 0 L1 patterns, ONLY S1/S2 T1 behavior entries ->
 // all three standing sections (Profile, Principle, Contract) must populate non-empty.
 func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{

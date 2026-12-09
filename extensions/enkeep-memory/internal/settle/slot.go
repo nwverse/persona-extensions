@@ -5,13 +5,13 @@ import (
 	"strings"
 )
 
-// Cardinality is the slot's value multiplicity (master plan §4.1 core slot table).
+// Cardinality is the slot's value multiplicity.
 type Cardinality string
 
 const (
-	// CardinalitySingle is a one-value slot protected by the core flip fuse (I-2).
+	// CardinalitySingle is a one-value slot protected by the core flip fuse.
 	CardinalitySingle Cardinality = "single"
-	// CardinalityMulti is a set slot whose values coexist and never overwrite each other (G13).
+	// CardinalityMulti is a set slot whose values coexist and never overwrite each other (guard).
 	CardinalityMulti Cardinality = "multi"
 )
 
@@ -25,7 +25,7 @@ const (
 	StabilityVolatile Stability = "volatile"
 )
 
-// SlotSpec is one row of the static core slot table (master plan §4.1): five
+// SlotSpec is one row of the static core slot table: five
 // columns — slot name, cardinality, stability, self-card projection, and the
 // optional on-demand derive function name. A zero SlotSpec means "not in the
 // table": a generic multi-value slot that is neither projected to the self card
@@ -38,7 +38,7 @@ type SlotSpec struct {
 	Derive            string      `json:"derive,omitempty"`
 }
 
-// CoreSlots is the locked initial 15-row core slot table (master plan §4.1).
+// CoreSlots is the locked initial 15-row core slot table.
 // It is static contract data: changing the table only requires re-settlement
 // (zero model calls). The order is the locked document order.
 var CoreSlots = []SlotSpec{
@@ -89,7 +89,7 @@ func (s SlotSpec) IsCore() bool {
 }
 
 // IsSingle reports the single-value cardinality (the fuse-protected shape).
-// A zero cardinality defaults to multi per the §4.1 rule for off-table slots.
+// A zero cardinality defaults to multi per the section rule for off-table slots.
 func (s SlotSpec) IsSingle() bool {
 	return s.Cardinality == CardinalitySingle
 }
@@ -153,7 +153,7 @@ func yearOf(date string) (int, bool) {
 
 // deriveAge implements derive="age": asOf year minus the birth year stored as
 // the slot's anchor value (bio.birth_year). The self card renders the anchor,
-// not the derived age; no per-year records are produced (G8).
+// not the derived age; no per-year records are produced (guard).
 func deriveAge(current Record, asOf string) (string, bool) {
 	birth, err := strconv.Atoi(strings.TrimSpace(current.Value))
 	if err != nil || birth < 1900 || birth > 2200 {

@@ -72,7 +72,7 @@ func TestRooted(t *testing.T) {
 	}
 }
 
-// 0.4.0 §2: single-day anger/ban cue L0 auto-promotion is removed; Hard requires either an explicit user Pin
+// 0.4.0 section: single-day anger/ban cue L0 auto-promotion is removed; Hard requires either an explicit user Pin
 // or multi-day user corrections within 7 days, and hard rules still score by their own leverage without a 90+ floor.
 func TestHardRulesScoreByLeverageWithoutFloor(t *testing.T) {
 	ev := func(day, quote string) Evidence { return Evidence{Who: WhoSelf, Day: day, Quote: quote} }
@@ -136,7 +136,7 @@ func TestFastHotAndColdStart(t *testing.T) {
 	}
 }
 
-// v0.5 §2.4 & §4.3: Clock B direct user self-declarations must NOT be suppressed by IsUnreliableOneOff,
+// v0.5 section & section: Clock B direct user self-declarations must NOT be suppressed by IsUnreliableOneOff,
 // while LOW_CONFIDENCE and unbacked/inferred one-off persona guesses remain blocked.
 func TestIsUnreliableOneOffRespectsClockBDeclarations(t *testing.T) {
 	directSelf := &Entry{

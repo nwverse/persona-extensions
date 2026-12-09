@@ -433,7 +433,7 @@ func TestEvidenceDimensionWinsOverModelGuess(t *testing.T) {
 	}
 }
 
-// Tags follow v0.4.0 §1.6 Payload-First: work-methodology facets ignore non-payload ByModel/OriginSpace contagion
+// Tags follow v0.4.0 section Payload-First: work-methodology facets ignore non-payload ByModel/OriginSpace contagion
 // while honoring explicit ByUser labels and genuine payload disclosures; non-work facets (persona/world) still confine
 // restricted OriginSpace strictly.
 func TestTagsSubjectOwnership(t *testing.T) {

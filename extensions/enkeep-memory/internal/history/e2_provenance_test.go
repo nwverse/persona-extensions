@@ -120,7 +120,7 @@ func TestE2RawEntryProvenanceAndPromptRoundTrip(t *testing.T) {
 	}
 }
 
-// TestE2ExtractDoneRecordPromptRoundTrip pins RE2-13: pre-E2 extract-done lines
+// TestE2ExtractDoneRecordPromptRoundTrip pins review-check: pre-E2 extract-done lines
 // decode with Prompt=="" and re-marshal byte-for-byte unchanged, while new
 // records persist Prompt.
 func TestE2ExtractDoneRecordPromptRoundTrip(t *testing.T) {
@@ -159,7 +159,7 @@ func TestE2ExtractDoneRecordPromptRoundTrip(t *testing.T) {
 	}
 }
 
-// TestE2HistoryFreshExtractAndModeTransitionReplayPrompt pins RE2-13 / E2-N4:
+// TestE2HistoryFreshExtractAndModeTransitionReplayPrompt pins review-check / review-check:
 //   - fresh extraction writes schema.DailyPrompt on BOTH RawEntry and ExtractDoneRecord;
 //   - mode-transition replay (shadow -> pilot, 0 model calls) preserves the
 //     original record's Prompt ("" for pre-E2 shadow records; "daily/20" for
@@ -287,7 +287,7 @@ func TestE2HistoryFreshExtractAndModeTransitionReplayPrompt(t *testing.T) {
 
 // TestE2ProvenanceSystemCodeStrict pins the ONE shared ref-prefix -> source
 // code table (internal/provenance.SystemCodeStrict) together with SplitRef on
-// the history lane (RE2-2 / RE2-11): bare chat IDs normalize in SplitRef, never
+// the history lane: bare chat IDs normalize in SplitRef, never
 // inside SystemCodeStrict; empty/blank refs and unknown prefixes return "".
 func TestE2ProvenanceSystemCodeStrict(t *testing.T) {
 	cases := []struct {
@@ -334,7 +334,7 @@ func TestE2ArchiveProvenanceFallbackFakeKB(t *testing.T) {
 	}
 }
 
-// TestE2ArchiveProvenanceAdapterEdges pins E2-N3 / RE2-2 / RE2-12 on the
+// TestE2ArchiveProvenanceAdapterEdges pins review-check / review-check / review-check on the
 // history adapter path: empty/unknown refs omit the block, prefixed refs split
 // (kind, id) for meta lookup, by_persona applies only to agents, and S1 chats
 // run the shared CheckS1Lines check (leaving SessionClass empty when no lines
@@ -461,7 +461,7 @@ func TestE2ArchiveProvenanceAdapterEdges(t *testing.T) {
 	}
 }
 
-// TestE2HistoryInputProvenanceMatchesArchiveRow verifies the RE2-3 wiring for
+// TestE2HistoryInputProvenanceMatchesArchiveRow verifies the review-check wiring for
 // the history lane: the model input carries the same provenance block as the
 // archive row, AND a non-empty QueueItem.Source stays unchanged as the top-level
 // contract `source` while `provenance.system` carries the normalized S-code.

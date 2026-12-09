@@ -289,7 +289,7 @@ func pageAllFromApp(t *testing.T, a *app) []memsrc.Entry {
 }
 
 func TestV08X0_SingleSourceIsomorphism_BundleVsServe(t *testing.T) {
-	// Setting a bogus env var must have ZERO effect (P0-11 / D4: zero env var dual-track).
+	// Setting a bogus env var must have ZERO effect (check / D4: zero env var dual-track).
 	t.Setenv("ENKEEP_AS_OF_DAY", "2020-01-01")
 
 	statePath, st, ls, pt, ov := buildSyntheticX0Fixtures(t)

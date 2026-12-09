@@ -78,7 +78,7 @@ func TestStoreMissingInitAndAtomicRoundTrip(t *testing.T) {
 	}
 }
 
-// Block 2 core test 1 (updated for v0.6 I-3): across 5 distinct days, repeated corrections referencing ledger_ref
+// module core test 1 (updated for v0.6 invariant): across 5 distinct days, repeated corrections referencing ledger_ref
 // fold into 1 LedgerRule (EvidenceCount=5, ViolationCount=3, 0 fragmentation), do NOT auto-promote on day 2
 // (legacy >=2-day auto-promotion replaced by 11-07 Scheme A), and emit rule_promote_hard once RecentViol14d >= 2.
 func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
@@ -103,7 +103,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		t.Fatalf("day 1 status = %s, want proposed", s.Rules[r1.RuleID].Status)
 	}
 
-	// Day 2: reinforce via ledger_ref -> distinct days == 2 -> MUST stay proposed (I-3: old >=2d rule removed).
+	// Day 2: reinforce via ledger_ref -> distinct days == 2 -> MUST stay proposed (invariant: old >=2d rule removed).
 	r2 := Record(s, ObservationEvent{
 		EntryID:   "e-day2",
 		LedgerRef: r1.RuleID,

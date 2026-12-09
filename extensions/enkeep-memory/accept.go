@@ -1,6 +1,6 @@
 package main
 
-// The accept subcommand works out, from one state directory, what the acceptance checks of design §9 read:
+// The accept subcommand works out, from one state directory, what the acceptance checks of design section read:
 //
 //   - the readings R1…R8, R4.<fork type>, F1 and U1…U8 (internal/readings), stored in State.Readings with -save;
 //   - the empty-talk check (9.4): 30 entries of exits A and B (≥4 per facet that has them), each put the fixed

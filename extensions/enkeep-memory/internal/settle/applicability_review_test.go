@@ -1206,14 +1206,14 @@ func TestReviewN6UnverifiedMarksAndMinorFixes(t *testing.T) {
 	}
 }
 
-// TestReviewRE1F1ScopeProjectRequiresKnownProjects pins RE1-F1 and RE1-F8:
+// TestScopeProjectRequiresKnownProjects pins RE1-F1 and RE1-F8:
 // entry.ScopeProject binds a place limit when its normalized name matches
 // KnownProjects, matches a code-stamped Evidence.Workspace on the entry, or
 // the entry comes from an imported Seed (Seed != nil). Unresolved references,
 // person names, machine names, and unbacked names with nil KnownProjects stay
 // unstated (shown without note in their origin project; shown with citation
 // in other projects).
-func TestReviewRE1F1ScopeProjectRequiresKnownProjects(t *testing.T) {
+func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 	now := "2026-12-06"
 	known := []string{"project-alpha", "project-beta"}
 	alphaSess := reviewSession(Place{System: SystemPersona, Space: "work", Project: "project-alpha"}, false, ActorLeader, now)
@@ -1402,10 +1402,10 @@ func TestReviewRE1F1ScopeProjectRequiresKnownProjects(t *testing.T) {
 	}
 }
 
-// TestReviewRE1F2UnknownCorrectionDimensionIgnored pins RE1-F2 (final review
+// TestUnknownCorrectionDimensionIgnored pins RE1-F2 (final review
 // 9.3 #2): a non-empty unrecognized Dimension is ignored with basis code
 // "correction_dimension_unknown" rather than defaulting to a place exclusion.
-func TestReviewRE1F2UnknownCorrectionDimensionIgnored(t *testing.T) {
+func TestUnknownCorrectionDimensionIgnored(t *testing.T) {
 	now := "2026-12-06"
 	beta := reviewPersonaProject("project-beta")
 	betaSess := reviewSession(beta, false, ActorMain, now)
@@ -1477,11 +1477,11 @@ func TestReviewRE1F2UnknownCorrectionDimensionIgnored(t *testing.T) {
 	}
 }
 
-// TestReviewRE1F3GlobalExcludeThenWidenShowsInMain pins RE1-F3 (final review
+// TestGlobalExcludeThenWidenShowsInMain pins RE1-F3 (final review
 // 9.4 #1): ExcludeAll followed by a concrete HereToo at project B lifts via
 // placeSameLine, so the main conversation shows the entry consistently with a
 // normal project-B limited entry.
-func TestReviewRE1F3GlobalExcludeThenWidenShowsInMain(t *testing.T) {
+func TestGlobalExcludeThenWidenShowsInMain(t *testing.T) {
 	now := "2026-12-06"
 	beta := reviewPersonaProject("project-beta")
 	gamma := reviewPersonaProject("project-gamma")
@@ -1515,10 +1515,10 @@ func TestReviewRE1F3GlobalExcludeThenWidenShowsInMain(t *testing.T) {
 	}
 }
 
-// TestReviewRE1F4ActorFromSessionClassOnlyS1DirectHumanIsMain pins RE1-F4
+// TestActorFromSessionClassOnlyS1DirectHumanIsMain pins RE1-F4
 // (final review 9.4 #2): only S1 direct_human maps to ActorMain; interactive
 // S3 direct_human sessions must not be recorded as main conversation.
-func TestReviewRE1F4ActorFromSessionClassOnlyS1DirectHumanIsMain(t *testing.T) {
+func TestActorFromSessionClassOnlyS1DirectHumanIsMain(t *testing.T) {
 	cases := []struct {
 		source string
 		class  entry.SessionClass
@@ -1568,10 +1568,10 @@ func TestReviewRE1F4ActorFromSessionClassOnlyS1DirectHumanIsMain(t *testing.T) {
 	}
 }
 
-// TestReviewRE1F6AddressedActorsKnownRolesOnly pins RE1-F6 (final review
+// TestAddressedActorsKnownRolesOnly pins RE1-F6 (final review
 // 9.4 #4): AddressedActors accepts only main/leader/worker/background;
 // unrecognized tokens record a basis code and never turn into exclusions.
-func TestReviewRE1F6AddressedActorsKnownRolesOnly(t *testing.T) {
+func TestAddressedActorsKnownRolesOnly(t *testing.T) {
 	now := "2026-12-06"
 
 	// Only unrecognized actor role -> stays unstated and shown for all 4 roles.
@@ -1621,11 +1621,11 @@ func TestReviewRE1F6AddressedActorsKnownRolesOnly(t *testing.T) {
 	}
 }
 
-// TestReviewRE1F9UnknownSessionActorTreatedAsEmpty pins RE1-F9 (incremental
+// TestUnknownSessionActorTreatedAsEmpty pins RE1-F9 (incremental
 // review 10.2): an unrecognized SessionFacts.Actor (outside main/leader/
 // worker/background, such as "assistant") is treated as empty/unknown so it
 // carries with ActorUnverified instead of hiding with actor_mismatch.
-func TestReviewRE1F9UnknownSessionActorTreatedAsEmpty(t *testing.T) {
+func TestUnknownSessionActorTreatedAsEmpty(t *testing.T) {
 	now := "2026-12-06"
 	unknownSess := reviewSession(Place{System: SystemPersona}, false, "assistant", now)
 

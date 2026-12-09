@@ -102,7 +102,7 @@ func TestGenericPeopleNoise(t *testing.T) {
 	}
 }
 
-func TestIsOpsRunbookEntryIntegratesBlock1Classifier(t *testing.T) {
+func TestIsOpsRunbookEntryIntegratesLayerClassifier(t *testing.T) {
 	byClass := &Entry{ID: "c1", Facet: Interaction, MemoryClass: ClassOpsRunbook, Text: "generic text", Last: "2026-09-01"}
 	if !IsOpsRunbookEntry(byClass) || !ShouldDormantOpsRunbook(byClass, "2026-11-27") {
 		t.Fatalf("expected MemoryClass=ClassOpsRunbook to integrate with OpsRunbook decay")

@@ -268,7 +268,7 @@ func hasUserSensitiveCategory(e *entry.Entry, cats []string) bool {
 }
 
 // entryCategories returns the sensitive categories of e using state.json's persisted categories as the single source
-// of truth (v0.4.0 §1.6 + v0.5 §2.5/§4.1):
+// of truth (v0.4.0 section + v0.5 section/section):
 //   - Ops runbook entries (entry.IsOpsRunbookEntry) and anti-misread guardrails (entry.IsGuardrailExempt) NEVER enter
 //     profile:cat:* sensitive sections.
 //   - Never re-runs entry.PayloadCategories from scratch to resurrect categories already cleared by Phase 1/2.2.
@@ -355,7 +355,7 @@ func own(e *entry.Entry) bool {
 }
 
 // eligible says whether an entry may enter the profile summary at all (general or sensitive).
-// Excludes S6 assistant notes, ephemeral status/meeting chatter, and S3/S4-only persona hallucinations (v0.4.0 §1.2/§1.3).
+// Excludes S6 assistant notes, ephemeral status/meeting chatter, and S3/S4-only persona hallucinations (v0.4.0 section/section).
 func eligible(st *store.State, e *entry.Entry) bool {
 	if e == nil || !e.Live() || !export.Stable(e) {
 		return false

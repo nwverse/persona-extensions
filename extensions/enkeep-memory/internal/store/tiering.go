@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	// Hot retention windows for state.json cold/hot tiering (design §2.2.3, tightened in 0.5.2 PR 3/PR 4).
+	// Hot retention windows for state.json cold/hot tiering.
 	HotDigestsDays          = 14
 	HotRejectionsDays       = 14
 	HotDigsSkipDays         = 30
@@ -559,7 +559,7 @@ func writeItemsSidecarAtomic(path string, items map[string]*Item) error {
 	return nil
 }
 
-// AcquireDone activates the Done sidecar for a run. Since PR-H1 it no longer bulk-loads
+// AcquireDone activates the Done sidecar for a run. Since PR-hub-exit-support it no longer bulk-loads
 // done-index.jsonl plus every archive segment into s.S.Done: a key->byte-offset index
 // (done_index.go) serves point queries through DoneGet and full scans through RangeDone,
 // keeping heap bounded at 150k+ records. s.S.Done stays the small overlay of records
@@ -622,7 +622,7 @@ func internDone(d *Done) {
 	d.Tier = internStr(d.Tier)
 }
 
-// saveDoneIndexIfLoaded persists overlay Done writes at Save() checkpoints. Under the H1
+// saveDoneIndexIfLoaded persists overlay Done writes at Save() checkpoints. Under the hub-exit-support
 // index the durable path is an append-only upsert log (flushDoneOverlayLocked); the
 // de-duplicated, Shown-stripped sorted rewrite is CompactState's job.
 func (s *Store) saveDoneIndexIfLoaded() error {
@@ -1305,7 +1305,7 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	}
 
 	// 2. Done (all moved out of state.json -> done-index.jsonl; >30d strip Shown; >90d -> archive/done-YYYY-MM.jsonl.gz).
-	// PR-H1: the partition streams the byte-offset index instead of the fully loaded map.
+	// PR-hub-exit-support: the partition streams the byte-offset index instead of the fully loaded map.
 	coldDoneByMonth, hotDone, err := s.partitionDoneForCompact(doneShownCut, doneArchCut, hadDoneIndex, inlineDoneKeys, rep)
 	if err != nil {
 		return nil, err
@@ -1565,7 +1565,7 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	}); err != nil {
 		return nil, fmt.Errorf("write done-index.jsonl: %w", err)
 	}
-	// The atomic rename changed identity/size; drop the H1 offset index so the next
+	// The atomic rename changed identity/size; drop the hub-exit-support offset index so the next
 	// AcquireDone rebuilds spans and archive keys from the new layout.
 	s.invalidateDoneIndex()
 
@@ -1637,9 +1637,9 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	} else {
 		st.Items = map[string]*Item{}
 	}
-	// PR-R1 P0-2: done-index.jsonl and the monthly archives were just rewritten and the
+	// PR-R1 check: done-index.jsonl and the monthly archives were just rewritten and the
 	// offset index invalidated. Never re-materialize the whole hot partition into
-	// st.Done (that would put the full table back on the heap and defeat H1), and drop
+	// st.Done (that would put the full table back on the heap and defeat hub-exit-support), and drop
 	// the overlay/dirty set so the Save() below cannot append dirty keys as duplicate
 	// lines. The nested AcquireDone release (doneRefs still > 0 here) must not flush a
 	// stale overlay either; the outer acquisition's release sees an empty dirty set.

@@ -77,7 +77,7 @@ func TestHistoryEraPredicates(t *testing.T) {
 
 // TestThresholdSettleHistoryRuleNotPromoted is the end-to-end predicate at
 // the status decision boundary: a history-only rule with three recurrence
-// days that would clear the stable threshold stays Candidate with the I-8
+// days that would clear the stable threshold stays Candidate with the invariant
 // reason; the same evidence without the era stamp promotes to Stable.
 func TestThresholdSettleHistoryRuleNotPromoted(t *testing.T) {
 	histEv := []entry.Evidence{
@@ -135,14 +135,14 @@ func TestThresholdSettleHistoryRuleNotPromoted(t *testing.T) {
 	}
 	d2, _ := Settle(&store.State{}, liveRule, liveTally, "2026-12-05")
 	if strings.Contains(d2.Why, "I-8") {
-		t.Fatalf("live rule must not be blocked by the I-8 gate: %q", d2.Why)
+		t.Fatalf("live rule must not be blocked by the invariant gate: %q", d2.Why)
 	}
 	if d2.Status != entry.Stable {
 		t.Fatalf("live control rule status = %s why=%q, want stable via frequency", d2.Status, d2.Why)
 	}
 }
 
-// TestNoteActiveDaysHistoryAware pins the active-day half of I-8: the
+// TestNoteActiveDaysHistoryAware pins the active-day half of invariant: the
 // streaming active-day fold adds live occurrence days but never history days.
 func TestNoteActiveDaysHistoryAware(t *testing.T) {
 	s := &store.State{
@@ -193,9 +193,9 @@ func containsDay(days []string, want string) bool {
 	return false
 }
 
-// TestI8P01NonStreamingNoteActiveDays verifies the legacy (non-streaming)
-// Curator.noteActiveDays path also excludes era=history days (P0-1).
-func TestI8P01NonStreamingNoteActiveDays(t *testing.T) {
+// TestHistoryEraNonStreamingNoteActiveDays verifies the legacy (non-streaming)
+// Curator.noteActiveDays path also excludes era=history days.
+func TestHistoryEraNonStreamingNoteActiveDays(t *testing.T) {
 	s := &store.State{
 		Entries: map[string]*entry.Entry{
 			"e-hist": {
@@ -224,9 +224,9 @@ func TestI8P01NonStreamingNoteActiveDays(t *testing.T) {
 	}
 }
 
-// TestI8P01TallyExcludesHistoryOccurrences covers mixed rule/trait entries and
-// Class/Abstract aggregation over history members (P0-1).
-func TestI8P01TallyExcludesHistoryOccurrences(t *testing.T) {
+// TestHistoryEraTallyExcludesHistoryOccurrences covers mixed rule/trait entries and
+// Class/Abstract aggregation over history members.
+func TestHistoryEraTallyExcludesHistoryOccurrences(t *testing.T) {
 	mixedRule := &entry.Entry{
 		ID: "e-mixed-rule", Facet: entry.Interaction, Grain: entry.Action,
 		Kind: entry.KindRule, Status: entry.Candidate, Origin: entry.Behavior,
@@ -310,10 +310,10 @@ func TestI8P01TallyExcludesHistoryOccurrences(t *testing.T) {
 	}
 }
 
-// TestI8P01PureHistoryBlocksAllLegacyShortcuts verifies the broad gate blocks
+// TestHistoryEraPureHistoryBlocksAllLegacyShortcuts verifies the broad gate blocks
 // pure-history entries regardless of which legacy promotion shortcut would
 // otherwise fire (SelfFact/PersonFact/durable/oneShot/frequency).
-func TestI8P01PureHistoryBlocksAllLegacyShortcuts(t *testing.T) {
+func TestHistoryEraPureHistoryBlocksAllLegacyShortcuts(t *testing.T) {
 	histQuote := func(day string) entry.Evidence {
 		e := synthHistoryEvidence(day)
 		e.Quote = "synthetic historical statement carrying enough words"

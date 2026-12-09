@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
+func TestV07HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	st := &store.State{
 		Entries: map[string]*entry.Entry{
@@ -166,7 +166,7 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 	}
 }
 
-func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
+func TestV07BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 	now := func() time.Time { return time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC) }
 	st := &store.State{
 		Entries: map[string]*entry.Entry{

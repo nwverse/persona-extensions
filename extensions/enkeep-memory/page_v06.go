@@ -1,6 +1,6 @@
 package main
 
-// v0.6 light UI (design §4.3 PR-4): the promotion basis of a rule, distinct badges for user/seed [硬] and
+// v0.6 light UI: the promotion basis of a rule, distinct badges for user/seed [硬] and
 // [硬·再犯升格] (violation_promoted) with a one-tap step-down, and the standing_auto_promote shadow-mode state.
 
 import (

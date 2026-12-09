@@ -10,7 +10,7 @@ import (
 )
 
 // DigestKeyRecord is one cold historical Digest idempotency key kept outside state.json
-// (design §5.6: historical Digest keys move to monthly cold segments plus an
+// (design section: historical Digest keys move to monthly cold segments plus an
 // out-of-heap ordered key file so idempotency still holds as the key set grows to 100k).
 type DigestKeyRecord struct {
 	Key      string `json:"key"`

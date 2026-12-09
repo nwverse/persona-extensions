@@ -13,7 +13,7 @@ import (
 
 // All fixtures in this file are strictly synthetic placeholders.
 
-// TestV05FourSection16KBGuardrailFloorAndHardCap verifies §6.2 & §7.2 (Block 4 test point 1):
+// TestV05FourSection16KBGuardrailFloorAndHardCap verifies section & section (module test point 1):
 //   - Band 1A [界] anti-misread guardrails hold a guaranteed floor and are never crowded out by principles/contracts/profile trivia.
 //   - Band 1B [画] stays capped at <=1,200 B / <=7 lines at 16 KB (preventing trivia bloat).
 //   - Band 2 [硬] relaxes from <=3 at 4 KB to <=10 at 16 KB, prioritizing user_confirmed/seed_hard > ViolationCount > RecentViol14d.
@@ -395,7 +395,7 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 		}
 	}
 
-	// Verify ExitTrace completeness (§7.2 Block 4 test point 2).
+	// Verify ExitTrace completeness (section module test point 2).
 	traceByID := map[string]entry.ExitTraceItem{}
 	for _, tr := range traces {
 		traceByID[tr.ID] = tr
@@ -458,7 +458,7 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 	}
 }
 
-// TestV05DualChannelPrivateExportsAndPrivacyIronLaw verifies §5.2, §4.5 & §7.2 (Block 4 test point 3):
+// TestV05DualChannelPrivateExportsAndPrivacyIronLaw verifies section, section & section (module test point 3):
 //   - person:portrait:<id> is 100% Standing=false and Categories=["relationships"], carrying summary/inferred/evals/reported.
 //   - person:fact:<id> is 100% Standing=false, Categories=nil, strictly excluding user_eval/inferred/reported_mentions.
 //   - portrait:cat:<cat>:<id> for all 4 sensitive portrait dimensions is 100% Standing=false with exact sensitive Categories.

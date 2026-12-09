@@ -7,7 +7,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// Round-1 review P0-3A: a very long slot value is truncated in the middle while
+// follow-up check check: a very long slot value is truncated in the middle while
 // the full qual and source labels survive in the rendered Text, and Check 4
 // passes on the compiled surface.
 func TestSelfCardLongValuePreservesSuffixAndGatePasses(t *testing.T) {
@@ -44,7 +44,7 @@ func TestSelfCardLongValuePreservesSuffixAndGatePasses(t *testing.T) {
 	}
 }
 
-// Round-1 review P0-3B: an empty Qual on a confirmed current gets the
+// follow-up check check: an empty Qual on a confirmed current gets the
 // deterministic semantic fallback in both languages.
 func TestSelfCardEmptyQualFallback(t *testing.T) {
 	in := w2TestSlotInput("loc.city",
@@ -59,7 +59,7 @@ func TestSelfCardEmptyQualFallback(t *testing.T) {
 	}
 }
 
-// Round-1 review P0-3A backstop: structured label fields present but absent
+// follow-up check check backstop: structured label fields present but absent
 // from the rendered Text (the old whole-line truncation defect) must fail
 // Check 4 with a source_label_in_text detail.
 func TestExitGateCheck4CatchesMissingLabelInText(t *testing.T) {
@@ -83,10 +83,10 @@ func TestExitGateCheck4CatchesMissingLabelInText(t *testing.T) {
 	}
 }
 
-// Round-1 review P1-1: CompileW2Surface enforces the 8192 B outer cap by
+// follow-up check check: CompileW2Surface enforces the 8192 B outer cap by
 // trimming low-priority core tails when oversized candidates are supplied
 // directly; the self card and the two atlas tool guides survive.
-func TestCompileW2SurfaceOuterByteCap(t *testing.T) {
+func TestCompileSelfCardSurfaceOuterByteCap(t *testing.T) {
 	cands := make([]Candidate, 15)
 	for i := range cands {
 		cands[i] = Candidate{

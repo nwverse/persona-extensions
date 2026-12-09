@@ -23,7 +23,7 @@ func shadowPolicy() Policy {
 	return DefaultPolicy()
 }
 
-// P0-3 + N-1: Three-path (daily Record, HydrateFromEntry, weekly S12b Map) out-of-order replay
+// check + N-1: Three-path (daily Record, HydrateFromEntry, weekly S12b Map) out-of-order replay
 // run twice in different permutations must remain 100% idempotent with zero double-counting,
 // abstract->members 1-hop penetration, zero pollution of legacy DistinctDays, and isolated re-hydration
 // quota that does not consume MaxCandidates.
@@ -300,10 +300,10 @@ func TestN1_HydrationNeverPollutesDistinctDays(t *testing.T) {
 	}
 }
 
-// I-1: Existing StatusActive evidence_auto rules failing Scheme A stay StatusActive (recall layer)
+// invariant: Existing StatusActive evidence_auto rules failing Scheme A stay StatusActive (recall layer)
 // but are excluded from permanent standing and MUST NOT escalate to [硬] (HardViolationPromoted),
 // whereas Scheme-A qualifying and user/seed-confirmed active rules DO escalate to [硬].
-func TestI1_LegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
+func TestLegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 	s := NewState()
 	// 1. Legacy active rule failing Scheme A (only 1 week, 1 scene type) with 3 recent violations.
 	s.Rules["lr-legacy-weak"] = &LedgerRule{
@@ -369,12 +369,12 @@ func TestI1_LegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 	pol := activePolicy()
 	manifest := s.EvaluateAutoPromotions(nil, "2026-11-12", pol)
 
-	// Legacy weak rule MUST remain StatusActive (recall layer), MUST NOT become StatusHard, and MUST appear in I-1 lists.
+	// Legacy weak rule MUST remain StatusActive (recall layer), MUST NOT become StatusHard, and MUST appear in invariant lists.
 	if s.Rules["lr-legacy-weak"].Status != StatusActive {
-		t.Fatalf("I-1 violated: non-qualifying legacy active rule changed status to %q", s.Rules["lr-legacy-weak"].Status)
+		t.Fatalf("invariant violated: non-qualifying legacy active rule changed status to %q", s.Rules["lr-legacy-weak"].Status)
 	}
 	if s.StandingQualified(s.Rules["lr-legacy-weak"], nil, "2026-11-12", pol) {
-		t.Fatal("I-1 violated: non-qualifying legacy active rule passed StandingQualified")
+		t.Fatal("invariant violated: non-qualifying legacy active rule passed StandingQualified")
 	}
 	if len(manifest.LegacyNonQualifying) != 1 || manifest.LegacyNonQualifying[0].RuleID != "lr-legacy-weak" || !manifest.LegacyNonQualifying[0].LegacyNonQualifying {
 		t.Fatalf("expected lr-legacy-weak in LegacyNonQualifying, got %+v", manifest.LegacyNonQualifying)
@@ -412,7 +412,7 @@ func TestI1_LegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 		t.Fatal("lr-legacy-weak must stay in ExportResidentWithPolicy for recall layer")
 	}
 
-	// P1-10: SelectHardRules prioritizes T0 user/seed hard rules and overflows excess violation_promoted cleanly.
+	// check: SelectHardRules prioritizes T0 user/seed hard rules and overflows excess violation_promoted cleanly.
 	t0Hard := &LedgerRule{ID: "lr-t0", Status: StatusHard, HardReason: HardSeedHard, RecentViol14d: 0}
 	vHigh := &LedgerRule{ID: "lr-vh", Status: StatusHard, HardReason: HardViolationPromoted, RecentViol14d: 4, ViolationCount: 5, ViolationDays: []string{"2026-11-01", "2026-11-10"}}
 	vLow := &LedgerRule{ID: "lr-vl", Status: StatusHard, HardReason: HardViolationPromoted, RecentViol14d: 2, ViolationCount: 2, ViolationDays: []string{"2026-11-05", "2026-11-08"}}
@@ -425,9 +425,9 @@ func TestI1_LegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 	}
 }
 
-// I-2: Band 0 Hot Slot (7-day TTL) enforces the exact same safety gates as permanent standing:
+// invariant: Band 0 Hot Slot (7-day TTL) enforces the exact same safety gates as permanent standing:
 // grant_or_relax, unknown polarity, S6 reporting scripts, adhoc incident shells, tombstones, and >7d expiry all blocked.
-func TestI2_Band0HotSlotEnforcesAllSafetyGates(t *testing.T) {
+func TestBand0HotSlotEnforcesAllSafetyGates(t *testing.T) {
 	pol := activePolicy()
 	asOf := "2026-11-15"
 
@@ -481,15 +481,15 @@ func TestI2_Band0HotSlotEnforcesAllSafetyGates(t *testing.T) {
 		{"expired_gt_7d", expired},
 	} {
 		if s.HotSlotEligible(tc.r, nil, asOf, pol) {
-			t.Errorf("I-2 violated: %s must NEVER enter Band 0 hot slot", tc.name)
+			t.Errorf("invariant violated: %s must NEVER enter Band 0 hot slot", tc.name)
 		}
 	}
 }
 
-// I-3: Shadow mode (default) simultaneously blocks standing auto-promotion, [硬] escalation, and Band 0
+// invariant: Shadow mode (default) simultaneously blocks standing auto-promotion, [硬] escalation, and Band 0
 // new rules from taking live standing effect while outputting the full ShadowPromotionManifest;
 // legacy >=2 distinct-day auto-promotion is completely replaced and never fires.
-func TestI3_ShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
+func TestShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 	// 1. Legacy >=2 distinct days in the same week MUST NOT auto-promote even in active mode.
 	sLegacy := NewState()
 	for _, d := range []string{"2026-11-09", "2026-11-10", "2026-11-11"} {
@@ -501,7 +501,7 @@ func TestI3_ShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 	}
 	for _, r := range sLegacy.Rules {
 		if r.Status != StatusProposed {
-			t.Fatalf("I-3 violated: 3 days in 1 week promoted to %q (legacy >=2d logic must be completely gone)", r.Status)
+			t.Fatalf("invariant violated: 3 days in 1 week promoted to %q (legacy >=2d logic must be completely gone)", r.Status)
 		}
 	}
 
@@ -638,7 +638,7 @@ func TestOptionBS6_ThreeConditionGate(t *testing.T) {
 	}
 }
 
-// P1-2: Grant/relax permission rule never auto-promotes even after 5 ISO weeks across 3 SceneTypes in active mode.
+// check: Grant/relax permission rule never auto-promotes even after 5 ISO weeks across 3 SceneTypes in active mode.
 func TestMemoryClass_GrantPermissionNeverAutoPromotes(t *testing.T) {
 	s := NewState()
 	pol := activePolicy()
@@ -684,7 +684,7 @@ func TestMemoryClass_GrantPermissionNeverAutoPromotes(t *testing.T) {
 	}
 }
 
-// P1-7: Cold start with zero S6 and zero seeds: Day-1 direct user correction immediately enters
+// check: Cold start with zero S6 and zero seeds: Day-1 direct user correction immediately enters
 // Recall + Band 0 Hot Slot (7-day TTL) with zero single-day permanent standing, then naturally
 // promotes to permanent standing once it spans >=3 ISO weeks and >=2 SceneTypes.
 func TestColdStart_ZeroS6HotSlotImmediate(t *testing.T) {
@@ -740,7 +740,7 @@ func TestColdStart_ZeroS6HotSlotImmediate(t *testing.T) {
 	}
 }
 
-// P1-3: 11-07 conflict resolution lets the newer, higher-confidence rule win (SupersedesRuleID),
+// check: 11-07 conflict resolution lets the newer, higher-confidence rule win (SupersedesRuleID),
 // demotes the loser's RankScore by 0.5x, NEVER auto-rewrites Poles, and emits PropRuleReconcile.
 func TestConflictResolution_1107NewerHigherConfidenceWinsNoPolesRewrite(t *testing.T) {
 	s := NewState()
@@ -779,14 +779,14 @@ func TestConflictResolution_1107NewerHigherConfidenceWinsNoPolesRewrite(t *testi
 		t.Fatalf("loser RankScore not demoted by 0.5x: before=%.3f after=%.3f", beforeLoserScore, afterLoserScore)
 	}
 	if len(newer.Poles) != 0 || len(older.Poles) != 0 {
-		t.Fatalf("P1-3 violated: 0-LLM conflict resolution must NEVER auto-rewrite Poles: newer=%+v older=%+v", newer.Poles, older.Poles)
+		t.Fatalf("check violated: 0-LLM conflict resolution must NEVER auto-rewrite Poles: newer=%+v older=%+v", newer.Poles, older.Poles)
 	}
 	if !hasProposalKind(props, PropRuleReconcile) {
 		t.Fatalf("expected PropRuleReconcile proposal, got %+v", props)
 	}
 }
 
-// §3.4.2(C)-4: 2 user withdrawals in the same (MemoryClass, Origin) sub-channel within 14 days
+// section: 2 user withdrawals in the same (MemoryClass, Origin) sub-channel within 14 days
 // automatically trip the circuit breaker and raise Scheme A thresholds (+1 ISO week, +1 SceneType).
 func TestCircuitBreaker_TwoWithdrawalsIn14DaysRaisesThreshold(t *testing.T) {
 	s := NewState()
@@ -827,7 +827,7 @@ func TestCircuitBreaker_TwoWithdrawalsIn14DaysRaisesThreshold(t *testing.T) {
 	}
 }
 
-// P0-8: Shared lineage tombstones keyed by LedgerRef + sorted EvidenceIDs prevent resurrection
+// check: Shared lineage tombstones keyed by LedgerRef + sorted EvidenceIDs prevent resurrection
 // across Record, reworded AbsorbSeed re-imports, and ledger.Map until explicitly cleared.
 func TestSharedLineageTombstone_PreventsResurrection(t *testing.T) {
 	s := NewState()
@@ -951,10 +951,10 @@ func TestHardEscalation_OneTierPerPassShadowActiveParity(t *testing.T) {
 	}
 }
 
-// I-1 with the cumulative violation branch (ViolationCount >= 3 across >= 2 days, none in the last 14 days, the latest
+// invariant with the cumulative violation branch (ViolationCount >= 3 across >= 2 days, none in the last 14 days, the latest
 // 45 days ago, inside the 60-day recency window): a legacy evidence_auto rule that fails Scheme A is blocked and never
 // reaches standing or [硬]; a seed-confirmed rule escalates.
-func TestI1_AllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
+func TestAllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
 	s := NewState()
 	old := []SightingEvent{{ID: "o1", Day: "2026-03-20"}, {ID: "o2", Day: "2026-03-30"}, {ID: "o3", Day: "2026-03-31"}}
 	s.Rules["lr-legacy-old"] = &LedgerRule{
@@ -996,10 +996,10 @@ func TestI1_AllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
 	pol := activePolicy()
 	m := s.EvaluateAutoPromotions(nil, "2026-05-15", pol)
 	if got := s.Rules["lr-legacy-old"]; got.Status != StatusActive || got.HardReason != "" {
-		t.Fatalf("I-1 violated: legacy evidence_auto failing Scheme A became status=%q reason=%q", got.Status, got.HardReason)
+		t.Fatalf("invariant violated: legacy evidence_auto failing Scheme A became status=%q reason=%q", got.Status, got.HardReason)
 	}
 	if s.StandingQualified(s.Rules["lr-legacy-old"], nil, "2026-05-15", pol) {
-		t.Fatal("I-1 violated: legacy evidence_auto failing Scheme A qualified for standing")
+		t.Fatal("invariant violated: legacy evidence_auto failing Scheme A qualified for standing")
 	}
 	var blocked []string
 	for _, c := range m.BlockedHardCandidates {

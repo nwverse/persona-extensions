@@ -827,7 +827,7 @@ func markedWrong(e *entry.Entry) bool {
 	return n > 0 && e.Verdicts[n-1].Mark == ActWrong
 }
 
-// afterWrong files an action the model matched with an entry marked wrong (design v2 §4.5): the wrong entry is a
+// afterWrong files an action the model matched with an entry marked wrong: the wrong entry is a
 // counter-example, so new evidence of the same meaning never adds up on it and never brings it back. The action
 // starts an entry of its own instead, carrying flagOnceWrong, and has to earn its status from its own evidence; an
 // entry of that kind already started beside the same wrong one takes it.
@@ -999,7 +999,7 @@ func (c *Curator) noteActiveDays(day string) {
 	}
 	for _, e := range s.Entries {
 		if e.Grain == entry.Action && e.First <= day {
-			// I-8 (Wave 3): era=history evidence days never enter the global
+			// invariant (history-lane): era=history evidence days never enter the global
 			// active-day set, including on the non-streaming consolidation path.
 			for _, o := range HistoryFreeOccurrences(e) {
 				if o.day <= day {
@@ -1179,7 +1179,7 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 			if e == nil || e.Grain != g || !e.Live() || e.Status == entry.Retired {
 				continue
 			}
-			// WP-1.4 settle_v2=on: core-slot state/event/plan entries are
+			// the contract settle_v2=on: core-slot state/event/plan entries are
 			// adjudicated by the pure settler in RunSettleV2 (after this
 			// consolidation), so the legacy frequency/dormancy promotion in
 			// thresholds.Settle must not also move their status. rule/trait and

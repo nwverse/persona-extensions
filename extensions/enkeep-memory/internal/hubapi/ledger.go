@@ -11,7 +11,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/ext"
 )
 
-// The hub's entry ledger (unified memory design v2 §5.1, appendix D interface I1, persona #13106): one append-only
+// The hub's entry ledger: one append-only
 // list of entries the user said, relayed or confirmed, and what agents and extensions published.
 //
 // The extension reads it with the RPC assistant.entries.list (grant assistant.entries.read): params {limit ≤200,

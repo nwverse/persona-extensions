@@ -1,19 +1,19 @@
 package memsrc
 
-// WP-2 consumption surface and WP-2.4 exit gate (master plan §5.1, §6
-// WP-2.1..WP-2.4). CompileW2Surface is the single deterministic assembly of the
-// Wave-2 first block from three already-computed pure projections:
+// the contract consumption surface and the contract exit gate (the design contract, section
+// the contract..the contract). CompileW2Surface is the single deterministic assembly of the
+// self-card/atlas first block from three already-computed pure projections:
 //
 //   - SelfCard  : BuildSelfCard over settle.Decision per projected core slot;
-//   - Atlas     : BuildAtlasMap over the value-free library skeleton (I-7);
-//   - CoreRules : the WP-1.5 SelectCore15 output (<=15 rules, 1600 B segment).
+//  - Atlas: BuildAtlasMap over the value-free library skeleton;
+//  - CoreRules: the the contract SelectCore15 output (<=15 rules, 1600 B segment).
 //
 // The assembled wire Entries carry the locked rank order self card (1000..989)
 // > core nucleus (988..974) > atlas (973 downward), all Standing=true, and the
 // whole surface is capped by construction at well under the 8192 B outer
-// limit. RunExitGate evaluates the four deterministic hard checks of WP-2.4.
+// limit. RunExitGate evaluates the four deterministic hard checks of the contract.
 // pageWithW2 is the memory.entries page path used only when the app passes a
-// compiled W2Surface on Params; a nil W2 keeps the legacy path byte-identical.
+// compiled W2Surface on Params; a nil self-card/atlas keeps the legacy path byte-identical.
 
 import (
 	"context"
@@ -30,12 +30,12 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// W2 rank bands (see selfcard.go / atlas.go for the top bands).
+// self-card/atlas rank bands (see selfcard.go / atlas.go for the top bands).
 const (
 	// W2CoreRankBase starts the core-nucleus band at 988 (15 lines -> 988..974).
 	W2CoreRankBase = 988
 
-	// Gate limits (WP-2.4 locked thresholds).
+	// Gate limits (the contract locked thresholds).
 	GateResidentBytesLimit = 8192
 	GateResidentRulesLimit = Core15MaxRules // 15
 	GateAtlasLeakLimit     = 0
@@ -43,7 +43,7 @@ const (
 	GateFailureDetailsMax  = 50
 )
 
-// W2 segment identifiers used in reports/tests.
+// self-card/atlas segment identifiers used in reports/tests.
 const (
 	W2SegmentSelfCard = "selfcard"
 	W2SegmentCore     = "core"
@@ -51,13 +51,13 @@ const (
 )
 
 // CoreSlotValue is one adjudicated confirmed current core-slot value and its
-// bare slot name; it is the I-7 leak-defense set with provenance for reports.
+// bare slot name; it is the invariant leak-defense set with provenance for reports.
 type CoreSlotValue struct {
 	Slot  string `json:"slot"`
 	Value string `json:"value"`
 }
 
-// W2Surface is the compiled Wave-2 first block.
+// W2Surface is the compiled self-card/atlas first block.
 type W2Surface struct {
 	AsOf       string          `json:"as_of"`
 	Lang       string          `json:"lang"`
@@ -83,7 +83,7 @@ type W2CompileInput struct {
 	CoreCandidates []Candidate
 }
 
-// CompileW2Surface assembles the W2 first block. It never performs I/O.
+// CompileW2Surface assembles the self-card/atlas first block. It never performs I/O.
 func CompileW2Surface(in W2CompileInput) *W2Surface {
 	lang := strings.TrimSpace(in.Lang)
 	if lang == "" {
@@ -91,7 +91,7 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 	}
 	card := BuildSelfCard(in.SlotInputs, lang)
 
-	// The I-7 defense set is EVERY confirmed current core value (all 15 rows,
+	// The invariant defense set is EVERY confirmed current core value (all 15 rows,
 	// including the non-projected sensitive family slots), not just the ones
 	// rendered on the self card.
 	coreValues := make([]CoreSlotValue, 0, len(in.SlotInputs))
@@ -169,7 +169,7 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 	entries = append(entries, coreEntries...)
 	entries = append(entries, atlasEntries...)
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Rank > entries[j].Rank })
-	// P1-1: deterministic outer 8192 B backstop. The per-segment caps
+	// check: deterministic outer 8192 B backstop. The per-segment caps
 	// (self 1200, core 1600 via SelectCore15, atlas 4096) already keep the
 	// normal assembly under the limit; this trims lowest-priority tails if a
 	// future input ever exceeds the outer cap: atlas non-tool rows first
@@ -207,7 +207,7 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 	return surf
 }
 
-// w2AtlasEntrySection parses the section tag from a W2 atlas entry ID of the
+// w2AtlasEntrySection parses the section tag from a self-card/atlas atlas entry ID of the
 // form "w2:atlas:<section>:<nn>".
 func w2AtlasEntrySection(id string) string {
 	rest, ok := strings.CutPrefix(id, "w2:atlas:")
@@ -218,7 +218,7 @@ func w2AtlasEntrySection(id string) string {
 	return section
 }
 
-// enforceW2OuterCap trims rank-sorted W2 entries from the lowest-priority tail
+// enforceW2OuterCap trims rank-sorted self-card/atlas entries from the lowest-priority tail
 // until the wire measure is at most GateResidentBytesLimit. Removal order:
 // atlas non-tool rows (newest/lowest atlas ranks first), then core rows, then
 // any remaining atlas rows (including the two tool guides), then self-card
@@ -285,7 +285,7 @@ type GateCheck struct {
 	Failures []string `json:"failures,omitempty"`
 }
 
-// ExitGateReport is the structured WP-2.4 audit result. Pass is true iff all
+// ExitGateReport is the structured the contract audit result. Pass is true iff all
 // four hard checks pass.
 type ExitGateReport struct {
 	Schema               string      `json:"schema"`
@@ -328,11 +328,11 @@ func capFailureDetails(in []string) []string {
 	return out
 }
 
-// RunExitGate evaluates the four WP-2.4 deterministic hard checks against a
-// compiled W2 surface:
+// RunExitGate evaluates the four the contract deterministic hard checks against a
+// compiled self-card/atlas surface:
 //  1. total resident bytes <= 8192;
 //  2. resident rule count <= 15;
-//  3. atlas substring leaks of any core slot current value == 0 (I-7);
+//  3. atlas substring leaks of any core slot current value == 0;
 //  4. every self-card line carries qual and source label (missing == 0).
 func RunExitGate(surf *W2Surface) ExitGateReport {
 	rep := ExitGateReport{
@@ -373,7 +373,7 @@ func RunExitGate(surf *W2Surface) ExitGateReport {
 	}
 	rep.Checks = append(rep.Checks, rc)
 
-	// Check 3: I-7 atlas slot-value leaks.
+	// Check 3: invariant atlas slot-value leaks.
 	leaks := scanCoreValueLeaks(surf.Atlas, surf.CoreValues)
 	rep.MapSlotValueLeaks = len(leaks)
 	lc := GateCheck{ID: "atlas_slot_leaks", Name: "atlas substring leaks of core slot values == 0", Limit: GateAtlasLeakLimit, Actual: len(leaks)}
@@ -397,7 +397,7 @@ func RunExitGate(surf *W2Surface) ExitGateReport {
 			absent = append(absent, "qual")
 		} else if !strings.Contains(l.Text, strings.TrimSpace(l.Qual)) {
 			// The structured field is present but the rendered wire line lost
-			// it to truncation (round-1 P0-3A backstop).
+			// it to truncation (pass check backstop).
 			absent = append(absent, "qual_in_text")
 		}
 		if strings.TrimSpace(l.SourceLabel) == "" {
@@ -438,9 +438,9 @@ func truncateGateDetail(s string, maxRunes int) string {
 }
 
 // pageWithW2 serves a memory.entries page whose standing prefix is the frozen
-// W2 surface instead of the allocator-selected standing set. Non-standing pool
+// self-card/atlas surface instead of the allocator-selected standing set. Non-standing pool
 // items come from the same cached base view as the legacy path, skipping both
-// the legacy promoted IDs and the W2 IDs (the W2 core segment reuses rule
+// the legacy promoted IDs and the self-card/atlas IDs (the self-card/atlas core segment reuses rule
 // candidate IDs that may also be promoted by the underlying view).
 func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *poolRoomView, p Params, w2 *W2Surface, hub bool, wireOpts *WireFoldOptions, w2WireKey string) (Result, Counts, error) {
 	if ctx != nil {

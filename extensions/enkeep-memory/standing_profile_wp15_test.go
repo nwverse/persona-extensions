@@ -1,6 +1,6 @@
 package main
 
-// WP-1.5 standing_profile switch wiring tests (round-1 P0 rework). The manifest declares the
+// the contract standing_profile switch wiring tests (pass P0 rework). The manifest declares the
 // switch (default legacy, enum legacy|core15); curate.Config carries the saved value and
 // app.UpdateConfig hot-applies it; the resolver precedence is ENKEEP_STANDING_PROFILE env >
 // a.c.Cfg.StandingProfile > legacy, nil-safe. All values here are synthetic.
@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 )
 
-func TestWP15StandingProfileResolver(t *testing.T) {
+func TestStandingProfileResolver(t *testing.T) {
 	a := &app{}
 
 	t.Setenv(memsrc.StandingProfileEnv, "")
@@ -43,9 +43,9 @@ func TestWP15StandingProfileResolver(t *testing.T) {
 	}
 }
 
-// TestWP15StandingProfileConfigPrecedence proves the Persona settings value alone (no env) drives
-// the resolver — the P0 broken-link regression the round-1 review required.
-func TestWP15StandingProfileConfigPrecedence(t *testing.T) {
+// TestStandingProfileConfigPrecedence proves the Persona settings value alone (no env) drives
+// the resolver — the P0 broken-link regression the follow-up check required.
+func TestStandingProfileConfigPrecedence(t *testing.T) {
 	t.Setenv(memsrc.StandingProfileEnv, "")
 
 	// Nil Curator is safe and falls back to legacy.
@@ -75,10 +75,10 @@ func TestWP15StandingProfileConfigPrecedence(t *testing.T) {
 	}
 }
 
-// TestWP15UpdateConfigAppliesStandingProfile exercises the config.changed hot-apply path used by
+// TestUpdateConfigAppliesStandingProfile exercises the config.changed hot-apply path used by
 // the Persona settings page: the parsed standing_profile is copied onto the live Curator config and
 // the resolver immediately reports the new profile.
-func TestWP15UpdateConfigAppliesStandingProfile(t *testing.T) {
+func TestUpdateConfigAppliesStandingProfile(t *testing.T) {
 	t.Setenv(memsrc.StandingProfileEnv, "")
 	a := &app{c: &curate.Curator{}}
 
@@ -107,7 +107,7 @@ func TestWP15UpdateConfigAppliesStandingProfile(t *testing.T) {
 	}
 }
 
-func TestWP15ManifestStandingProfileSwitch(t *testing.T) {
+func TestManifestStandingProfileSwitch(t *testing.T) {
 	var m map[string]any
 	if err := json.Unmarshal(authorManifest, &m); err != nil {
 		t.Fatalf("parse embedded manifest: %v", err)

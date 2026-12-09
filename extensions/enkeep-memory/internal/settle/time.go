@@ -9,7 +9,7 @@ import (
 // TimePoint is a caller-supplied current moment for pure settlement. It is a
 // date string at one of the three locked precisions: "YYYY", "YYYY-MM" or
 // "YYYY-MM-DD". The package never reads the system clock: every "now" enters
-// through AsOf/TimePoint (master plan §4.2, task hard constraint).
+// through AsOf/TimePoint.
 type TimePoint string
 
 // Date precision ranks used for comparison. Larger = finer.
@@ -106,7 +106,7 @@ func compareDateKeys(a, b string, prec int) int {
 	return 0
 }
 
-// Valid reports whether the valid-time block vt covers t under the §4.2
+// Valid reports whether the valid-time block vt covers t under the section
 // half-open interval rule: F empty or F <= t, and T empty or t < T.
 // Comparison is performed at vt.P precision (day/month/year); when P is empty
 // or "unknown" the finest precision carried by F/T/t is used. A nil vt means
@@ -140,7 +140,7 @@ type View struct {
 // AsOf returns the records whose valid-time block covers t. It is the single
 // time-derived read every exit uses for "what holds now" (t = now) or
 // "what held in that year" (t = a historical point). It applies the identical
-// primitive to all six EntryKind values (G14).
+// primitive to all six EntryKind values (guard).
 func AsOf(records []Record, t string) View {
 	tp := TimePoint(t)
 	v := View{AsOf: tp, Records: make([]Record, 0, len(records))}
@@ -167,10 +167,10 @@ func recordHasChangeCue(r *Record) bool {
 }
 
 // CanSucceed reports whether the lifecycle policy of old.Kind permits a
-// same-slot interval succession by new (master plan §4.2 table):
+// same-slot interval succession by new:
 //
 //   - state:      a new same-slot value may succeed the old interval once the
-//     I-2 fuse has passed (the fuse is evaluated by Settle);
+//  invariant fuse has passed (the fuse is evaluated by Settle);
 //   - rule:       a new rule succeeds the reviewed/expiring old rule;
 //   - relation:   a new relation interval succeeds the ended one;
 //   - trait:      coexists unless the new wording carries chg=true;
@@ -204,13 +204,13 @@ func cloneValidTime(vt *entry.ValidTime) *entry.ValidTime {
 	return &cp
 }
 
-// Succeed is the pure interval-succession primitive (I-4): it returns a copy
+// Succeed is the pure interval-succession primitive: it returns a copy
 // of old whose Vt.T is written to new.Vt.F — the old record is never deleted
 // or mutated. When the old kind's lifecycle policy forbids succession (event,
 // plan, or a trait without a change cue), the old record is returned unchanged.
 // If new carries no valid-from bound, no end is written.
 //
-// The caller (Settle) is responsible for the I-2 fuse decision; Succeed only
+// The caller (Settle) is responsible for the invariant fuse decision; Succeed only
 // implements the mechanical, kind-policy-aware interval write.
 func Succeed(old, new *Record) *Record {
 	if old == nil {

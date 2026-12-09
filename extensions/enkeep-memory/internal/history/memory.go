@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// W3 memory/yield discipline (locked master plan §6 W3 gate 4 and §7.3 red
+// history-lane memory/yield discipline (the design contract history-lane gate 4 and section red
 // lines): the history lane runs only as a low-priority background pass. Before
 // the run and before every unit it samples the process's CURRENT resident
 // memory; when the live RSS exceeds MemoryYieldMiB (locked 240 MiB default) it
@@ -28,7 +28,7 @@ import (
 // FreeOSMemory reclamation and re-samples once before declaring pressure.
 
 // DefaultMemoryYieldMiB is the hard yield line for the history executor. The
-// W3 gate target is a nightly peak ≤220 MiB; 240 MiB is the explicit
+// history-lane gate target is a nightly peak ≤220 MiB; 240 MiB is the explicit
 // "active yield" threshold from the task contract.
 const DefaultMemoryYieldMiB int64 = 240
 

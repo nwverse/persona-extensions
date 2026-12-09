@@ -14,7 +14,7 @@ import (
 
 // All fixtures in this file use strictly synthetic placeholders.
 
-// v0.5 §7.2(3)(4): Deep dimensions (thinking_style, decision_style, cares_about, how_to_collaborate),
+// v0.5 section(4): Deep dimensions (thinking_style, decision_style, cares_about, how_to_collaborate),
 // PortraitSummary marked 仅供参考, mandatory [转述 · 来自 <SpeakerName>] across Card/PersonProfile/RenderProfile/Export,
 // and script-contamination filtering during applyCard.
 func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
@@ -171,7 +171,7 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 	}
 }
 
-// v0.5 §7.2(2): RunCards and proposePeople process only Focus Roster contacts (Top 25 + manual added),
+// v0.5 section: RunCards and proposePeople process only Focus Roster contacts (Top 25 + manual added),
 // skip explicitly excluded high-score contacts, and skip LocalOnly contacts during KB writeback.
 func TestV05CardsFocusRosterGatingAndLocalOnlySkip(t *testing.T) {
 	c := lockedCurator(t)

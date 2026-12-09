@@ -2,7 +2,7 @@ package entry
 
 import "strings"
 
-// Switches (design §8). Every default is a design-time default, not read back from any user's data. A key with a
+// Switches. Every default is a design-time default, not read back from any user's data. A key with a
 // suffix is per item: "K2.<fork type>", "K13.<category>", "K16.<source>", "K22.<category>".
 const (
 	K1PerTurnBlock   = "K1" // exit A as a whole: on
@@ -29,9 +29,9 @@ const (
 	K18NamesIndex     = "K18" // exit A ⑤: names of the people dealt with most and the busiest projects: on
 	K19ProjectGeneral = "K19" // exit D: each project block starts with exit A's first rules for working with the user: on
 	K20PersonaSession = "K20" // a session Persona started: every user-role line is Persona's (off: only the first): on
-	// 0.2.0-beta.38 (unified memory design v2 §11.2, the user's call: on by default).
+	// 0.2.0-beta.38.
 	K21Seeds = "K21" // seeds (the user's own confirmed profile from elsewhere) as a source: on
-	// 0.2.0-beta.40 (unified memory design v2 §3.3b, §8): per category, K22.<category>: entries in the category may
+	// 0.2.0-beta.40: per category, K22.<category>: entries in the category may
 	// reach the resident exits. All off; only the user turns one on. A new key, so that a K13 the user turned on to
 	// have a category collected never opens the resident exits by itself.
 	K22Resident = "K22"

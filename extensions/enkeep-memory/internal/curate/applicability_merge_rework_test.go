@@ -656,12 +656,12 @@ func (f stubModelFunc) Complete(ctx context.Context, r model.Request) (model.Res
 	return f(ctx, r)
 }
 
-// TestDecideApplicabilityMergeFiveSceneProperty verifies finalized §5.7 #1:
+// TestDecideApplicabilityMergeFiveSceneProperty verifies finalized section #1:
 //   - unresolved-name counterexample (Alpha in main vs defaulted global in W) is kept separate;
 //   - cross-system unresolved-name counterexample (both Alpha, different systems) is kept separate;
 //   - PersonFact is exempt from unresolved-name separation;
 //   - across all 11 table rows and 6 scenes, for both KnownProjects=nil and
-//     KnownProjects=["Alpha","W1","W2"], whenever DecideApplicabilityMerge
+//  KnownProjects=["Alpha","core-lane","self-card/atlas"], whenever DecideApplicabilityMerge
 //     approves a merge (with KnownProjects=nil), the merged candidate matches
 //     neither wider nor narrower than wider(A, B) at every scene.
 func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
@@ -680,7 +680,7 @@ func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
 	)
 	defInW := mkEntry("def-in-w", entry.Behavior,
 		[]entry.Scope{{Kind: entry.ScopeGlobal}}, true,
-		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/w1", Day: "2026-12-02", Space: "work", Workspace: "W1", Who: entry.WhoSelf, Role: "user"}},
+		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/ws1", Day: "2026-12-02", Space: "work", Workspace: "WS1", Who: entry.WhoSelf, Role: "user"}},
 	)
 	d1 := DecideApplicabilityMerge(alphaUnresMain, defInW, ApplicabilityMergeOptions{})
 	d1Rev := DecideApplicabilityMerge(defInW, alphaUnresMain, ApplicabilityMergeOptions{})
@@ -694,7 +694,7 @@ func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
 	// 2. Direct counterexample 2: both carry unresolved Alpha, but evidence on DIFFERENT systems -> KEPT SEPARATE.
 	alphaSys2 := mkEntry("unres-alpha-sys2", entry.Behavior,
 		[]entry.Scope{{Kind: entry.ScopeProject, Name: "Alpha"}}, false,
-		[]entry.Evidence{{Source: "feishu", Ref: "feishu/c1", Day: "2026-12-02", Space: "work", Workspace: "W1", Who: entry.WhoSelf, Role: "user"}},
+		[]entry.Evidence{{Source: "feishu", Ref: "feishu/c1", Day: "2026-12-02", Space: "work", Workspace: "WS1", Who: entry.WhoSelf, Role: "user"}},
 	)
 	d2 := DecideApplicabilityMerge(alphaUnresMain, alphaSys2, ApplicabilityMergeOptions{})
 	d2Rev := DecideApplicabilityMerge(alphaSys2, alphaUnresMain, ApplicabilityMergeOptions{})
@@ -720,26 +720,26 @@ func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
 	}
 
 	// 4. Exhaustive 6-scene property test across all 11 table rows + unresolved pairs,
-	//    checked under BOTH KnownProjects=nil AND KnownProjects=["Alpha","W1","W2"].
+	//  checked under BOTH KnownProjects=nil AND KnownProjects=["Alpha","WS1","WS2"].
 	unlimited := mkEntry("p-unl", entry.SelfReport,
 		[]entry.Scope{{Kind: entry.ScopeGlobal}}, false,
 		[]entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement}},
 	)
-	limW1 := mkEntry("p-lim-w1", entry.Behavior,
-		[]entry.Scope{{Kind: entry.ScopeProject, Name: "W1"}}, false,
-		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/lw1", Day: "2026-12-01", Space: "work", Workspace: "W1", Who: entry.WhoSelf, Role: "user"}},
+	limW1 := mkEntry("p-lim-ws1", entry.Behavior,
+		[]entry.Scope{{Kind: entry.ScopeProject, Name: "WS1"}}, false,
+		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/lws1", Day: "2026-12-01", Space: "work", Workspace: "WS1", Who: entry.WhoSelf, Role: "user"}},
 	)
-	limW2 := mkEntry("p-lim-w2", entry.Behavior,
-		[]entry.Scope{{Kind: entry.ScopeProject, Name: "W2"}}, false,
-		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/lw2", Day: "2026-12-02", Space: "work", Workspace: "W2", Who: entry.WhoSelf, Role: "user"}},
+	limW2 := mkEntry("p-lim-ws2", entry.Behavior,
+		[]entry.Scope{{Kind: entry.ScopeProject, Name: "WS2"}}, false,
+		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/lws2", Day: "2026-12-02", Space: "work", Workspace: "WS2", Who: entry.WhoSelf, Role: "user"}},
 	)
-	unstW1 := mkEntry("p-unst-w1", entry.Behavior,
+	unstW1 := mkEntry("p-unst-ws1", entry.Behavior,
 		[]entry.Scope{{Kind: entry.ScopeGlobal}}, true,
-		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/uw1", Day: "2026-12-01", Space: "work", Workspace: "W1", Who: entry.WhoSelf, Role: "user"}},
+		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/uws1", Day: "2026-12-01", Space: "work", Workspace: "WS1", Who: entry.WhoSelf, Role: "user"}},
 	)
-	unstW2 := mkEntry("p-unst-w2", entry.Behavior,
+	unstW2 := mkEntry("p-unst-ws2", entry.Behavior,
 		[]entry.Scope{{Kind: entry.ScopeGlobal}}, true,
-		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/uw2", Day: "2026-12-02", Space: "work", Workspace: "W2", Who: entry.WhoSelf, Role: "user"}},
+		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/uws2", Day: "2026-12-02", Space: "work", Workspace: "WS2", Who: entry.WhoSelf, Role: "user"}},
 	)
 	unstMain := mkEntry("p-unst-main", entry.Behavior,
 		[]entry.Scope{{Kind: entry.ScopeGlobal}}, true,
@@ -749,9 +749,9 @@ func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
 		[]entry.Scope{{Kind: entry.ScopeGlobal}}, true,
 		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/un1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}},
 	)
-	alphaUnresW1 := mkEntry("unres-alpha-w1", entry.Behavior,
+	alphaUnresW1 := mkEntry("unres-alpha-ws1", entry.Behavior,
 		[]entry.Scope{{Kind: entry.ScopeProject, Name: "Alpha"}}, false,
-		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/aw1", Day: "2026-12-02", Space: "work", Workspace: "W1", Who: entry.WhoSelf, Role: "user"}},
+		[]entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/aws1", Day: "2026-12-02", Space: "work", Workspace: "WS1", Who: entry.WhoSelf, Role: "user"}},
 	)
 
 	scenes := []struct {
@@ -760,11 +760,11 @@ func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
 		isMain bool
 	}{
 		{"main_dialogue", settle.Place{System: settle.SystemPersona}, true},
-		{"W1", settle.Place{System: settle.SystemPersona, Space: "work", Project: "W1"}, false},
-		{"W2", settle.Place{System: settle.SystemPersona, Space: "work", Project: "W2"}, false},
+		{"WS1", settle.Place{System: settle.SystemPersona, Space: "work", Project: "WS1"}, false},
+		{"WS2", settle.Place{System: settle.SystemPersona, Space: "work", Project: "WS2"}, false},
 		{"Alpha", settle.Place{System: settle.SystemPersona, Space: "work", Project: "Alpha"}, false},
-		{"sibling_workspace", settle.Place{System: settle.SystemPersona, Space: "work", Project: "W3"}, false},
-		{"other_system", settle.Place{System: "feishu", Space: "work", Project: "W1"}, false},
+		{"sibling_workspace", settle.Place{System: settle.SystemPersona, Space: "work", Project: "WS3"}, false},
+		{"other_system", settle.Place{System: "feishu", Space: "work", Project: "WS1"}, false},
 	}
 	// matchRank orders visibility strength: hidden(0) < shown+citation(1) < shown-no-citation(2).
 	matchRank := func(m settle.MatchResult) int {
@@ -797,7 +797,7 @@ func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
 		{"unresolved_alpha_and_default_w", alphaUnresMain, defInW},
 	}
 
-	catalogs := [][]string{nil, {"Alpha", "W1", "W2"}}
+	catalogs := [][]string{nil, {"Alpha", "WS1", "WS2"}}
 	for _, p := range pairs {
 		dec := DecideApplicabilityMerge(p.a, p.b, ApplicabilityMergeOptions{})
 		if !dec.Merge {

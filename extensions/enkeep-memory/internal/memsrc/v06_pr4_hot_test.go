@@ -7,10 +7,10 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// I-3: an automatic (evidence_auto / violation_promoted) ledger rule never reaches Band 0 through its 14-day violation
+// invariant: an automatic (evidence_auto / violation_promoted) ledger rule never reaches Band 0 through its 14-day violation
 // count alone; only the ledger's HotSlotEligible (which applies the shadow switch) or a user/seed confirmation admits it.
 // Synthetic, neutral English fixtures only.
-func TestI3_HotSlotNoRecentViolationBypass(t *testing.T) {
+func TestHotSlotNoRecentViolationBypass(t *testing.T) {
 	item := func(id, text, origin, hardReason string, hotEligible bool) entry.ResidentLedgerItem {
 		return entry.ResidentLedgerItem{
 			ID: id, Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",

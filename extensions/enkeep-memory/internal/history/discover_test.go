@@ -54,7 +54,7 @@ func TestRunDiscoverEndToEndShadowLoop(t *testing.T) {
 	kb.chats = []KBChat{
 		{ID: "dirty-a", Source: "openwechat", Updated: time.Date(2025, 6, 15, 23, 0, 0, 0, time.UTC)},
 		// skip-c carries its disallowed source on the LIST row: it must be filtered at
-		// planning with zero kb.get (P0-1).
+		// planning with zero kb.get.
 		{ID: "skip-c", Source: "lark", Updated: time.Date(2025, 6, 10, 23, 0, 0, 0, time.UTC)},
 		{ID: rotID, Source: "openwechat", Updated: now.Add(-time.Hour)},
 	}
@@ -196,7 +196,7 @@ func TestRunDiscoverEndToEndShadowLoop(t *testing.T) {
 	}
 }
 
-// TestRunDiscoverSourcePreFilterStarvation is the P0-1 production regression: with a
+// TestRunDiscoverSourcePreFilterStarvation is the check production regression: with a
 // restrictive source allow-list and hundreds of out-of-scope listed chats, the in-scope
 // dirty chat must be located and enqueued while the out-of-scope chats cost zero kb.get
 // and get lightweight skip watermarks instead of occupying the 400-get cap forever.
@@ -372,7 +372,7 @@ func TestRunDiscoverGetBudgetDefersCandidates(t *testing.T) {
 	}
 }
 
-// TestRunDiscoverBudgetResumeThreeRounds is the P0-2 end-to-end regression: the same fixed
+// TestRunDiscoverBudgetResumeThreeRounds is the check end-to-end regression: the same fixed
 // MaxDaysPerNight=2 budget is kept for three rounds (no lifting); the resume checkpoint in
 // watermark.json drives 2+2+1 day scans to full convergence, the dirty hint survives until
 // completion, and the watermark only advances on the final round.

@@ -21,7 +21,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
-// Seeds (unified memory design v2 §11.2; seed-import design): the user's own profile and rules confirmed elsewhere
+// Seeds: the user's own profile and rules confirmed elsewhere
 // (another assistant's memory, a notes file, a profile platform) imported as a source of their own. A user with none
 // does nothing and has none: this source is then simply empty. The source's switch (K21) is on by default, the
 // user's call.
@@ -47,7 +47,7 @@ type SeedFormat struct {
 	Items  []SeedItem `json:"items"`
 }
 
-// SeedItem is one item of the general format (v0.5 two-tier controlled seed protocol, design §3.1).
+// SeedItem is one item of the general format (v0.5 two-tier controlled seed protocol, design section).
 type SeedItem struct {
 	ID   string `json:"id"`   // the item's id at the source (an import of the same source again updates it)
 	Kind string `json:"kind"` // rule | guardrail | preference | fact | person_note
@@ -122,7 +122,7 @@ const (
 )
 
 // seedLabelRules maps a seed's explicit source category label for non-work facets (persona/world).
-// Payload sensitivity is handled uniformly by entry.PayloadCategories (0.4.0 §1.6).
+// Payload sensitivity is handled uniformly by entry.PayloadCategories (0.4.0 section).
 var seedLabelRules = []struct {
 	cat   string
 	label *regexp.Regexp
@@ -134,7 +134,7 @@ var seedLabelRules = []struct {
 	{entry.CatLegalID, regexp.MustCompile(`(?i)证件|法律|legal|identity`)},
 }
 
-// seedCats computes an imported seed's categories under Payload-First (0.4.0 §1.6): always applies
+// seedCats computes an imported seed's categories under Payload-First (0.4.0 section): always applies
 // entry.PayloadCategories(facet, it.Text); source sensitive/category labels are added only for non-work facets.
 func seedCats(facet entry.Facet, it SeedItem) []string {
 	var out []string
@@ -457,7 +457,7 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 }
 
 // resolveSeedPerson finds an existing contact matching target (by ID or name) or creates a LocalOnly Focus contact
-// when apply is true (v0.5 §3.1 person_note support).
+// when apply is true (v0.5 section person_note support).
 func resolveSeedPerson(s *store.State, target, day string, apply bool) string {
 	target = strings.TrimSpace(target)
 	if target == "" {

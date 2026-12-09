@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-// CorrectionType is the correction-log event type (master plan §4.1).
+// CorrectionType is the correction-log event type.
 type CorrectionType string
 
 const (
@@ -40,7 +40,7 @@ type CorrectionRef struct {
 	N      int    `json:"n,omitempty"`
 }
 
-// CorrectionEvent is one append-only line of corrections.jsonl (§4.1). It is
+// CorrectionEvent is one append-only line of corrections.jsonl. It is
 // the authoritative event log, not a projection: rebuilding state replays it.
 type CorrectionEvent struct {
 	ID       string         `json:"id"`
@@ -54,7 +54,7 @@ type CorrectionEvent struct {
 	By       CorrectionBy   `json:"by"`
 }
 
-// MaxCorrectionQuoteRunes is the locked short-quote limit (§4.1).
+// MaxCorrectionQuoteRunes is the locked short-quote limit.
 const MaxCorrectionQuoteRunes = 120
 
 // DecodeIssue reports one unreadable or invalid JSONL line. The decoder is
@@ -72,7 +72,7 @@ func (e DecodeIssue) Error() string {
 
 // EncodeCorrection writes one event as a single compact JSON line followed by
 // '\n'. Struct field order is fixed by declaration, so encoding the same event
-// twice yields identical bytes (G18).
+// twice yields identical bytes (guard).
 func EncodeCorrection(w io.Writer, ev CorrectionEvent) error {
 	b, err := json.Marshal(ev)
 	if err != nil {

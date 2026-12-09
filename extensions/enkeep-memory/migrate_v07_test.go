@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 )
 
-// All fixtures below are synthetic, neutral English placeholders with zero personal or production data.
+// All fixtures below are synthetic, neutral English placeholders with synthetic placeholders only.
 
 // buildV07FixtureDir is the v0.6 fixture plus an overview state with a used contract, principle and profile pattern.
 func buildV07FixtureDir(t *testing.T) string {

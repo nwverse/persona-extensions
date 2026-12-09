@@ -188,7 +188,7 @@ func TestBuildSelfCardBudgetAlwaysHolds(t *testing.T) {
 		t.Fatalf("byte cap violated: %d > %d", card.Bytes, SelfCardMaxBytes)
 	}
 	for _, l := range card.Lines {
-		// Round-1 P0-3 contract under adversarial inflation: the full caliber
+		// pass check contract under adversarial inflation: the full caliber
 		// and source suffix must survive in Text (only the middle value is
 		// truncated). The per-line 240 B target bounds the value region when
 		// the suffix is normally sized; the segment caps above are the hard
@@ -219,7 +219,7 @@ func TestCoreSlotSignatureCoversNonProjectedSlots(t *testing.T) {
 	}
 }
 
-// Round-1 P0-2B: the narrow freeze signature tracks only C0/C1 currents; a
+// pass check: the narrow freeze signature tracks only C0/C1 currents; a
 // change between two ordinary C2 typed values must not move it, while a C1
 // correction or C0 confirmation must.
 func TestCoreCorrectionSignatureOnlyTracksC0C1(t *testing.T) {

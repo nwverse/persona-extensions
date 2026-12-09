@@ -56,7 +56,7 @@ func waitWarmMemoryPool(t *testing.T, a *app) {
 	}
 }
 
-// TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge verifies v0.6 P0-8:
+// TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge verifies v0.6 check:
 // rejecting a portrait claim via UI Path A synchronously retires & counter-marks the matching
 // ledger rule, increments memCache.gen, drops the guardrail from memory.entries, and prevents
 // resurrection even after reworded seed re-import (ledger.AbsorbSeed) and portrait.Build lineage merge.
@@ -250,7 +250,7 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 	}
 }
 
-// TestDerivedAliasNeverMergesCards verifies v0.6 P0-7 hard isolation:
+// TestDerivedAliasNeverMergesCards verifies v0.6 check hard isolation:
 // graph-derived aliases NEVER enter Contact.Aliases, NEVER cause people.NewCardIndex / expandAliasGroup
 // to merge two contacts' cards (even when a graph alias collides with another contact's name),
 // and only ambiguity-filtered read-only DerivedAliases are surfaced in memory.entries Subjects.
@@ -587,7 +587,7 @@ func TestFourBidirectionalWritebackPathsAndCacheInvalidation(t *testing.T) {
 	}
 }
 
-// TestHealthPageTombstoneCollateralObservabilityI8 verifies I-8 observability on the health page:
+// TestHealthPageTombstoneCollateralObservabilityI8 verifies invariant observability on the health page:
 //   - 0 collateral hits -> positive badge "正常 (连坐 0)" and no [ALERT] line.
 //   - >0 collateral hits (shared EvidenceID hitting a non-origin rule & claim) -> danger badge
 //     "告警 · 连坐 N" and [ALERT] warning naming the collateral IDs, passing wire.CheckView.

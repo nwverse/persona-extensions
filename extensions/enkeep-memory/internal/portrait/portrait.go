@@ -1,5 +1,5 @@
 // Package portrait builds, synthesizes, persists, and exports the user's 10-dimension "Who I Am" self-portrait
-// (v0.5 §4, portrait.json).
+// (v0.5 section, portrait.json).
 //
 // Architectural invariants:
 //   - Strictly separates 10 canonical dimensions into three groups:
@@ -214,7 +214,7 @@ type BioSentence struct {
 	ClaimIDs []string `json:"claim_ids"`
 }
 
-// PortraitClaim is one structured claim inside one of the 10 portrait dimensions (v0.5 §4.2).
+// PortraitClaim is one structured claim inside one of the 10 portrait dimensions (v0.5 section).
 type PortraitClaim struct {
 	ID              string          `json:"id"`
 	Dimension       string          `json:"dimension"`
@@ -230,7 +230,7 @@ type PortraitClaim struct {
 	Quotes          []PortraitQuote `json:"quotes,omitempty"`
 	UserEdit        *entry.UserEdit `json:"user_edit,omitempty"`
 	UpdatedAt       string          `json:"updated_at"`
-	// LedgerRef links this claim to its backing ledger rule ID (v0.6 P0-8; omitempty for 0.5.4 compatibility).
+	// LedgerRef links this claim to its backing ledger rule ID (v0.6 check; omitempty for 0.5.4 compatibility).
 	LedgerRef string `json:"ledger_ref,omitempty"`
 }
 
@@ -484,7 +484,7 @@ func (p *Portrait) ConfirmClaim(id, now string) bool {
 }
 
 // RejectClaim marks a claim rejected so it does not surface in exits or BioOverview, records a shared
-// lineage tombstone (v0.6 P0-8) so it cannot resurrect across rewordings or rebuilds, and rejects any
+// lineage tombstone (v0.6 check) so it cannot resurrect across rewordings or rebuilds, and rejects any
 // sibling claims in p sharing that lineage.
 func (p *Portrait) RejectClaim(id, now string) bool {
 	if p == nil || id == "" {
@@ -584,7 +584,7 @@ func (p *Portrait) FindClaim(id string) (PortraitClaim, bool) {
 	return PortraitClaim{}, false
 }
 
-// --- Shared Lineage Tombstone Helpers (v0.6 P0-8 & I-8) ---
+// --- Shared Lineage Tombstone Helpers (v0.6 check & invariant) ---
 
 func isLedgerRuleID(id string) bool {
 	s := strings.TrimSpace(id)
@@ -707,7 +707,7 @@ func (p *Portrait) AddLineageTombstone(ts entry.LineageTombstone) bool {
 	}
 	for i := range p.RejectedLineages {
 		cur := p.RejectedLineages[i]
-		// Preserve distinct explicit LedgerRef origins separately so I-8 collateral accounting stays exact.
+		// Preserve distinct explicit LedgerRef origins separately so invariant collateral accounting stays exact.
 		if cur.LedgerRef != "" && c.LedgerRef != "" && cur.LedgerRef != c.LedgerRef {
 			continue
 		}
@@ -838,7 +838,7 @@ func (p *Portrait) RejectByLineage(ledgerRef string, evidenceIDs []string, text,
 				cl.UpdatedAt = at
 			}
 			// Enrich same-origin tombstone with this claim's full backing L0 IDs so reworded rebuilds never resurrect,
-			// while avoiding transitive expansion across distinct LedgerRef origins (preserves I-8 collateral isolation).
+			// while avoiding transitive expansion across distinct LedgerRef origins (preserves invariant collateral isolation).
 			clRef := ClaimLedgerRef(*cl)
 			if cBase := ClaimBaseEvidenceIDs(*cl); len(cBase) > 0 && (clRef == "" || ts.LedgerRef == "" || clRef == ts.LedgerRef) {
 				p.AddLineageTombstone(entry.LineageTombstone{
@@ -861,7 +861,7 @@ func (p *Portrait) RejectByLineage(ledgerRef string, evidenceIDs []string, text,
 }
 
 // ComputeCollateralClaimIDs returns sorted IDs of non-origin portrait claims matched solely via shared
-// EvidenceID tombstones (v0.6 I-8 collateral observability).
+// EvidenceID tombstones (v0.6 invariant collateral observability).
 func (p *Portrait) ComputeCollateralClaimIDs(extraTombstones []entry.LineageTombstone) []string {
 	if p == nil {
 		return nil

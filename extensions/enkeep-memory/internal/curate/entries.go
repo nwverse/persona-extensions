@@ -174,7 +174,7 @@ func unifySinglePrimaryDomain(s *store.State, e *entry.Entry) {
 // overlapSame: the bigram likeness above which two observations on the same line are one.
 const overlapSame = 0.6
 
-// blockedUntrustedAgentAuthority enforces the v0.5 §1.2–1.3 storage-entry gate using entry.IsUntrustedAgentOnly:
+// blockedUntrustedAgentAuthority enforces the v0.5 section storage-entry gate using entry.IsUntrustedAgentOnly:
 //   - SessionDirectHuman S3 entries with AuthDirectSelfStatement/AuthDirectSelfCorrection are allowed into
 //     Persona/Workflow/Judgement/People;
 //   - SessionDispatchedTask, SessionMetaDev, and SessionScheduled are 100% blocked from Persona/Workflow/People/Judgement;
@@ -524,7 +524,7 @@ func mergeSighting(old, e *entry.Entry, day string) {
 			old.Evidence = append(old.Evidence, ev)
 		}
 	}
-	// I-4: persist ObservedSceneTypes and ObservedUserWeeks monotonically BEFORE trimEvidence(maxEvidence=60)
+	// invariant: persist ObservedSceneTypes and ObservedUserWeeks monotonically BEFORE trimEvidence(maxEvidence=60)
 	// so old high-frequency rules never lose cross-week/cross-scene provenance when older evidence lines rotate out.
 	entry.AccumulateObservedProvenance(old, e.Evidence)
 	for _, sc := range e.ObservedSceneTypes {
@@ -578,7 +578,7 @@ func occurrences(e *entry.Entry) []occurrence {
 // recountOwn sets an entry's counts from its own evidence (an action, or a hand-written entry before anything is
 // filed under it). Count is kept when it is higher: evidence is trimmed, sightings are not forgotten.
 //
-// I-8 (Wave 3): occurrences anchored only by era=history evidence are excluded
+// invariant (history-lane): occurrences anchored only by era=history evidence are excluded
 // from the active-day/session/frequency tally so the one-pass historical
 // backfill cannot promote rules/traits or move the live active-day math.
 func recountOwn(e *entry.Entry) {
@@ -638,7 +638,7 @@ func unionScopes(a, b []entry.Scope) []entry.Scope {
 func tally(s *store.State, e *entry.Entry) Tally {
 	var t Tally
 	addFor := func(x *entry.Entry) {
-		// I-8: history-era evidence never contributes to frequency/active-day
+		// invariant: history-era evidence never contributes to frequency/active-day
 		// tallies for rules, traits or aggregated classes.
 		for _, o := range HistoryFreeOccurrences(x) {
 			if !slices.Contains(t.For, o) {
@@ -1416,7 +1416,7 @@ func (c *Curator) setStatusWithPatch(e *entry.Entry, to entry.Status, why, run s
 }
 
 // reconcileMemberCategories recomputes a class/abstract entry's non-user categories without unconditional union
-// contagion (0.4.0 §1.6): a category applies only when (a) the user tagged it (ByUser), (b) k's own payload
+// contagion (0.4.0 section): a category applies only when (a) the user tagged it (ByUser), (b) k's own payload
 // matches entry.PayloadCategories, or (c) at least 50% of live members carry that category in their own payload
 // (or ByUser / space default for non-work facets). Work-methodology facets do not inherit OriginSpace from members.
 func reconcileMemberCategories(s *store.State, k *entry.Entry) {
@@ -1920,7 +1920,7 @@ func (c *Curator) create(e *entry.Entry, run string) *entry.Entry {
 }
 
 // userTouched: the user genuinely authored, edited, pinned, deleted or confirmed it (T0), or imported it as a Seed.
-// S6 assistant notes (OriginAssistantNote / legacy Handwritten) no longer hold userTouched privilege (0.4.0 §1.2, §2).
+// S6 assistant notes (OriginAssistantNote / legacy Handwritten) no longer hold userTouched privilege (0.4.0 section, section).
 func userTouched(e *entry.Entry) bool {
 	return entry.IsTrueUserOwned(e) || e.Deleted || userConfirmed(e) || e.Origin == entry.Seed
 }

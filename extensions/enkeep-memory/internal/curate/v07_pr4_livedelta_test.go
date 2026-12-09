@@ -136,7 +136,7 @@ func makeV07PR4Fixture(t *testing.T, chats ...v07PR4ChatSpec) (*kbsrc.Fixture, s
 //   - Daily attempts to re-observe the same entry during digestion -> Observe skips it;
 //   - Daily finishes with strict Drain -> Save -> Publish -> Truncate -> 0 resurrection in primary state & ledger;
 //   - Symmetric restore via LiveDelta re-enables immediately and persists cleanly on replay.
-func TestV07PR4_ConcurrentMarkWrongWhileDailyHoldsRunMu(t *testing.T) {
+func TestV07ConcurrentMarkWrongWhileDailyHoldsRunMu(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -324,7 +324,7 @@ func TestV07PR4_ConcurrentMarkWrongWhileDailyHoldsRunMu(t *testing.T) {
 //   - Fast correction is immediately visible via overlay (Band 0 [热] + recall);
 //   - After Daily/Weekly commits & drains LiveDelta (even when Daily digests the same line),
 //     entry Count == 1, 0 duplicate evidence lines, and live-delta.jsonl is truncated.
-func TestV07PR4_ConcurrentFastWithDailyAndWeekly(t *testing.T) {
+func TestV07ConcurrentFastWithDailyAndWeekly(t *testing.T) {
 	t.Run("fast_concurrent_with_daily_immediate_visibility_and_zero_double_count", func(t *testing.T) {
 		dir := t.TempDir()
 		st, err := store.Open(dir)
@@ -590,7 +590,7 @@ func TestV07PR4_ConcurrentFastWithDailyAndWeekly(t *testing.T) {
 //   - 0 duplicate counts;
 //   - 0 resurrection of marked-wrong entries;
 //   - live-delta.jsonl is cleanly truncated on replay.
-func TestV07PR4_CrashBeforeTruncateReplayIdempotency(t *testing.T) {
+func TestV07CrashBeforeTruncateReplayIdempotency(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -766,7 +766,7 @@ func TestV07PR4_CrashBeforeTruncateReplayIdempotency(t *testing.T) {
 }
 
 // Test 4: Band 0 secondary gate (D12) + 7-day rolling fast_cue_hits -> obs_kept < 30% auto-retraction (Dispute 6).
-func TestV07PR4_Band0SecondaryGateAndFastCuePrecisionBreaker(t *testing.T) {
+func TestV07Band0SecondaryGateAndFastCuePrecisionBreaker(t *testing.T) {
 	t.Run("band0_secondary_gate_and_4_slot_protection", func(t *testing.T) {
 		day := "2026-12-02"
 		mkEntry := func(id, typ, text string, auth entry.SpeakerAuthority, memClass entry.MemoryClass, flags ...string) *entry.Entry {

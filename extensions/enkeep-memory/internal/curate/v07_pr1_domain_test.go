@@ -10,7 +10,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
-func TestV07PR1DomainDeterministicInferenceAndInvalidEnumRejection(t *testing.T) {
+func TestV07DomainDeterministicInferenceAndInvalidEnumRejection(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	c.Cfg.Language = "en"
 
@@ -94,7 +94,7 @@ func TestV07PR1DomainDeterministicInferenceAndInvalidEnumRejection(t *testing.T)
 	}
 }
 
-func TestV07PR1SinglePrimaryDomainNoWorkLifeSplit(t *testing.T) {
+func TestV07SinglePrimaryDomainNoWorkLifeSplit(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	c.Cfg.Language = "en"
 

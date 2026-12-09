@@ -71,7 +71,7 @@ func TestFullCycleHistoricalBootstrapSharding(t *testing.T) {
 			"j-mar-3": mkJudge("j-mar-3", "2026-04-05", "gamma", "跨模块改动必须先冻结协议", "跨模块先冻结协议"),
 			"j-nov-1": mkJudge("j-nov-1", "2026-11-01", "alpha", "上线前必须验证可回滚路径", "上线先看回滚方案"),
 			"j-nov-2": mkJudge("j-nov-2", "2026-11-10", "beta", "高风险变更必须保留回滚脚本", "先留回滚脚本"),
-			"j-nov-3": mkJudge("j-nov-3", "2026-11-18", "gamma", "发布前先演练失败恢复步骤", "先演练回滚恢复"),
+			"j-nov-3": mkJudge("j-nov-3", "2026-11-18", "gamma", "发布前先预演失败恢复步骤", "先预演回滚恢复"),
 		},
 	}
 

@@ -6,7 +6,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// TestValidPrecision covers the §4.2 half-open rule and the three precisions,
+// TestValidPrecision covers the section half-open rule and the three precisions,
 // including the G7 month-precision boundary semantics.
 func TestValidPrecision(t *testing.T) {
 	cases := []struct {
@@ -85,7 +85,7 @@ func TestAsOfKindAgnostic_G14(t *testing.T) {
 }
 
 // TestSucceedLifecyclePolicies_G14 verifies the six-kind lifecycle table from
-// §4.2: the same mechanical interval write is gated by each kind's policy.
+// section: the same mechanical interval write is gated by each kind's policy.
 func TestSucceedLifecyclePolicies_G14(t *testing.T) {
 	old := &Record{ID: "g14-old", Value: "synth-old", Kind: entry.KindState,
 		Vt: &entry.ValidTime{F: "2020-01", T: "", P: "month"}}
@@ -124,7 +124,7 @@ func TestSucceedLifecyclePolicies_G14(t *testing.T) {
 					t.Fatalf("Succeed unexpectedly wrote T=%q for kind %s", got.Vt.T, tc.oldKind)
 				}
 			}
-			// Input must not be mutated (I-4 purity).
+			// Input must not be mutated (invariant purity).
 			if old.Vt.T != "" {
 				t.Fatal("Succeed mutated the original record")
 			}

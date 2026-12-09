@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// All fixtures below are synthetic, neutral English placeholders with zero personal or production data.
+// All fixtures below are synthetic, neutral English placeholders with synthetic placeholders only.
 
 const v06FixtureToday = "2026-10-25"
 
@@ -373,9 +373,9 @@ func TestMigrateV06Cmd_Flags(t *testing.T) {
 	}
 }
 
-// I-3: standing_auto_promote resolves env > setting > shadow, and shadow blocks all three paths through the policy
+// invariant: standing_auto_promote resolves env > setting > shadow, and shadow blocks all three paths through the policy
 // the runtime hands to the ledger; active releases them.
-func TestI3_StandingAutoPromoteSwitch(t *testing.T) {
+func TestStandingAutoPromoteSwitch(t *testing.T) {
 	t.Setenv(curate.StandingAutoPromoteEnv, "")
 	cfg := curate.Defaults()
 	if cfg.StandingAutoPromote != ledger.StandingAutoPromoteShadow || cfg.LedgerPolicy().IsActive() {

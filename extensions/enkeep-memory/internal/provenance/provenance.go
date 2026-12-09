@@ -40,7 +40,7 @@ var (
 
 // SystemCodeStrict maps a prefixed unit reference ("<kind>/<id>") and optional
 // metadata kind to the entry source code (entry.Src*). It is the single shared
-// prefix -> code table across both lanes (RE2-2 / RE2-11).
+// prefix -> code table across both lanes.
 //
 // Bare IDs (no slash) are NOT auto-prefixed here: bare queue chat ID
 // normalization belongs solely to SplitRef on the history lane so that legacy
@@ -150,7 +150,7 @@ func IsScheduledMeta(ref, kind, name string) bool {
 }
 
 // S1LineCheck reports the result of running the S1 all-cron line check on a
-// unit's lines (RE2-12).
+// unit's lines.
 type S1LineCheck uint8
 
 const (
@@ -183,7 +183,7 @@ func CheckS1Lines(bodies []string) S1LineCheck {
 
 // SessionClassInput carries the metadata (and optional caller-supplied S1 line
 // check and live SeenSession facts) for the single shared session-class
-// derivation moved from curate/preclean.go (RE2-12).
+// derivation moved from curate/preclean.go.
 type SessionClassInput struct {
 	Ref           string
 	Kind          string
@@ -237,7 +237,7 @@ func SessionClassMeta(in SessionClassInput) (cls entry.SessionClass, needsAgentL
 // Input is the channel-neutral set of birth-context facts a channel supplies.
 // When SessionClassProvided is true, the caller already ran its classifier
 // (even if the result is ""); Derive only normalizes SessionClass and never
-// re-runs SessionClassMeta (RE2-12).
+// re-runs SessionClassMeta.
 type Input struct {
 	Ref                  string
 	Kind                 string // kbsrc.Meta.Kind

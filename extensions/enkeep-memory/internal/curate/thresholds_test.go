@@ -197,7 +197,7 @@ func TestSettleRootedAsksInsteadOfSleeping(t *testing.T) {
 	}
 }
 
-// v0.5 §2.4 & §7.2 item 3: Three-clock lifecycle tests (ClockGuardrail, ClockDeclaration, ClockEphemeral).
+// v0.5 section & section item 3: Three-clock lifecycle tests (ClockGuardrail, ClockDeclaration, ClockEphemeral).
 func TestSettleThreeClocks(t *testing.T) {
 	// Build 400 sequential active calendar days starting from 2025-01-01.
 	active400 := make([]string, 400)

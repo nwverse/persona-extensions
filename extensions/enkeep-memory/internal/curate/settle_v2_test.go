@@ -1,8 +1,8 @@
 package curate
 
-// WP-1.4 wiring tests: the settle_v2 three-state switch, the entry->settle
+// the contract wiring tests: the settle_v2 three-state switch, the entry->settle
 // bridge and slot inference, shadow read-only comparison, on-mode application
-// with W0 seed retirement, I-5 tombstone replay, the fact fast-cue expansion
+// with transitional-seed seed retirement, invariant tombstone replay, the fact fast-cue expansion
 // and the fast correction-event derivation. All fixtures are synthetic and
 // offline; no model calls except the stub fast-path trigger test.
 
@@ -47,7 +47,7 @@ func wp14LevelEntry(id, value string, status entry.Status, kind entry.EntryKind,
 
 // --- configuration ---------------------------------------------------------
 
-func TestWP14SettleV2ModeResolution(t *testing.T) {
+func TestSettleV2ModeResolution(t *testing.T) {
 	if got := NormalizeSettleV2(""); got != SettleV2Off {
 		t.Fatalf("empty normalize = %q want off", got)
 	}
@@ -92,7 +92,7 @@ func TestWP14SettleV2ModeResolution(t *testing.T) {
 
 // --- slot inference ---------------------------------------------------------
 
-func TestWP14ResolveEntrySlot(t *testing.T) {
+func TestResolveEntrySlot(t *testing.T) {
 	// Structured subject+predicate is the contract key.
 	e := wp14LevelEntry("e-struct", "synth-level-n", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth", "2026-12-04", 1, entry.WhoSelf, "user", nil))
@@ -104,7 +104,7 @@ func TestWP14ResolveEntrySlot(t *testing.T) {
 		t.Fatalf("core spec wrong: %+v", res.Spec)
 	}
 
-	// A typed non-self namespace stays isolated (G12).
+	// A typed non-self namespace stays isolated (guard).
 	other := wp14LevelEntry("e-other", "synth-level-p", entry.Candidate, entry.KindState)
 	other.Subject = "person:synth-person"
 	res2, ok := ResolveEntrySlot(other)
@@ -120,17 +120,17 @@ func TestWP14ResolveEntrySlot(t *testing.T) {
 		t.Fatalf("slot flag resolution wrong: ok=%v res=%+v", ok, res3)
 	}
 
-	// Text/type alias fallback maps a W0-style text-only seed to the core slot.
+	// Text/type alias fallback maps a transitional-seed-style text-only seed to the core slot.
 	w0 := &entry.Entry{
 		ID: "e-w0-text", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
-		Type: "fact", Text: "合成 W0 过渡条目：本人职级按公司口径为 synth-level-n",
+		Type: "fact", Text: "合成种子过渡条目：本人职级按公司口径为 synth-level-n",
 		Flags: []string{"seed:enkeep/w0", "portrait_dim:identity_stage"},
 		Seed:  &entry.SeedInfo{ID: "w0", Kind: "fact"},
 	}
 	res4, ok := ResolveEntrySlot(w0)
 	if !ok || res4.Slot != "self|career.level" || !res4.Core {
-		t.Fatalf("W0 alias resolution wrong: ok=%v res=%+v", ok, res4)
+		t.Fatalf("transitional-seed alias resolution wrong: ok=%v res=%+v", ok, res4)
 	}
 
 	// A work-method facet with coincidental vocabulary is not pulled into self slots.
@@ -146,7 +146,7 @@ func TestWP14ResolveEntrySlot(t *testing.T) {
 	}
 }
 
-func TestWP14CorrectionEventForVerdictKeysMatch(t *testing.T) {
+func TestCorrectionEventForVerdictKeysMatch(t *testing.T) {
 	e := wp14LevelEntry("e-mark", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-mark", "2026-11-01", 3, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Quote = "合成原话：我的职级是 synth-level-m" }))
@@ -185,7 +185,7 @@ func TestWP14CorrectionEventForVerdictKeysMatch(t *testing.T) {
 
 // --- off mode: total no-op --------------------------------------------------
 
-func TestWP14OffIsNoop(t *testing.T) {
+func TestOffIsNoop(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2Off
 	e := wp14LevelEntry("e-off", "synth-level-m", entry.Stable, "",
@@ -209,7 +209,7 @@ func TestWP14OffIsNoop(t *testing.T) {
 
 // --- shadow mode: read-only full comparison --------------------------------
 
-func TestWP14ShadowReportReadOnlyAndComplete(t *testing.T) {
+func TestShadowReportReadOnlyAndComplete(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2Shadow
 
@@ -269,7 +269,7 @@ func TestWP14ShadowReportReadOnlyAndComplete(t *testing.T) {
 	if got := c.St.S.Entries[newv.ID]; got.Status != entry.Candidate {
 		t.Fatalf("shadow mutated new entry status: %s", got.Status)
 	}
-	// Sanitized summary exists, carries fingerprints but no quotes/coordinates/text.
+	// content-free summary exists, carries fingerprints but no quotes/coordinates/text.
 	summaryPath := filepath.Join(c.St.Dir, SettleShadowSummaryFile)
 	b, err := os.ReadFile(summaryPath)
 	if err != nil {
@@ -293,21 +293,21 @@ func TestWP14ShadowReportReadOnlyAndComplete(t *testing.T) {
 	}
 }
 
-// --- on mode: adjudication + closures + W0 retirement ----------------------
+// --- on mode: adjudication + closures + transitional-seed retirement ----------------------
 
-func TestWP14OnAppliesDecisionAndRetiresW0Seed(t *testing.T) {
+func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
 
 	w0 := &entry.Entry{
 		ID: "e-suite-a-w0-seed", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed, MemoryClass: entry.ClassCoreProfile,
-		Type: "fact", Text: "合成 W0 过渡职级条目", Subject: "self", Predicate: "career.level", Target: "synth-level-n",
+		Type: "fact", Text: "合成种子过渡职级条目", Subject: "self", Predicate: "career.level", Target: "synth-level-n",
 		First: "2026-12-01", Last: "2026-12-01",
 		Flags: []string{"seed:enkeep/w0-career", "portrait_dim:identity_stage"},
 		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "w0-career", Kind: "fact", Confirmed: "2026-12-01", Expiring: "role"},
 		Evidence: []entry.Evidence{wp14Evidence("seed", "seed/enkeep/w0-career", "2026-12-01", 0, entry.WhoSelf, "user",
-			func(ev *entry.Evidence) { ev.Authority = entry.AuthUserConfirmedSeed; ev.Quote = "合成 W0 原话" })},
+			func(ev *entry.Evidence) { ev.Authority = entry.AuthUserConfirmedSeed; ev.Quote = "合成种子原话" })},
 		Verdicts: []entry.Verdict{{Mark: "right", At: "2026-12-01T00:00:00Z", By: "user"}},
 	}
 	reg := wp14LevelEntry("e-suite-a-reg", "synth-level-n", entry.Candidate, entry.KindState,
@@ -345,16 +345,16 @@ func TestWP14OnAppliesDecisionAndRetiresW0Seed(t *testing.T) {
 	if gotReg.Status != entry.Stable {
 		t.Fatalf("regular current entry status = %s want stable", gotReg.Status)
 	}
-	// The W0 transition seed is retired at the as-of day but kept (I-4).
+	// The transitional-seed transition seed is retired at the as-of day but kept.
 	gotW0 := c.St.S.Entries[w0.ID]
 	if gotW0 == nil {
-		t.Fatal("W0 seed must be retained, not deleted")
+		t.Fatal("transitional-seed seed must be retained, not deleted")
 	}
 	if gotW0.ValidTo != "2026-12-05" || gotW0.Status != entry.Retired {
-		t.Fatalf("W0 seed not retired at as-of: validTo=%q status=%s", gotW0.ValidTo, gotW0.Status)
+		t.Fatalf("transitional-seed seed not retired at as-of: validTo=%q status=%s", gotW0.ValidTo, gotW0.Status)
 	}
 	if !slices.Contains(gotW0.Flags, flagSettleV2W0Retired) {
-		t.Fatalf("W0 seed missing retirement flag: %v", gotW0.Flags)
+		t.Fatalf("transitional-seed seed missing retirement flag: %v", gotW0.Flags)
 	}
 	if run.Counts["settle_v2_w0_seed_retired"] != 1 || run.Counts["settle_v2_applied_closed"] != 1 {
 		t.Fatalf("on telemetry wrong: w0=%d closed=%d counts=%v",
@@ -370,15 +370,15 @@ func TestWP14OnAppliesDecisionAndRetiresW0Seed(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	if re := reopened.S.Entries[w0.ID]; re == nil || re.Status != entry.Retired || re.ValidTo != "2026-12-05" {
-		t.Fatalf("W0 retirement did not persist: %+v", re)
+		t.Fatalf("transitional-seed retirement did not persist: %+v", re)
 	}
 	if re := reopened.S.Entries[oldWrong.ID]; re == nil || re.Status != entry.Retired || re.ValidTo != "2026-12-01" {
 		t.Fatalf("old closure did not persist: %+v", re)
 	}
 }
 
-// W0 seeds stay when no regular record supports the slot (recovery failed -> retain).
-func TestWP14OnRetainsW0SeedWithoutRegularEvidence(t *testing.T) {
+// transitional-seed seeds stay when no regular record supports the slot (recovery failed -> retain).
+func TestOnRetainsSeedWithoutRegularEvidence(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
 	w0 := &entry.Entry{
@@ -396,15 +396,15 @@ func TestWP14OnRetainsW0SeedWithoutRegularEvidence(t *testing.T) {
 	}
 	got := c.St.S.Entries[w0.ID]
 	if got.Status == entry.Retired || got.ValidTo != "" {
-		t.Fatalf("W0 seed without regular support must be retained: status=%s validTo=%q", got.Status, got.ValidTo)
+		t.Fatalf("transitional-seed seed without regular support must be retained: status=%s validTo=%q", got.Status, got.ValidTo)
 	}
 	if run.Counts["settle_v2_w0_seed_retired"] != 0 {
-		t.Fatalf("no W0 retirement expected, counts=%v", run.Counts)
+		t.Fatalf("no transitional-seed retirement expected, counts=%v", run.Counts)
 	}
 }
 
 // User-pinned entries are never auto-closed by the v2 applier.
-func TestWP14OnSkipsUserOwnedClosure(t *testing.T) {
+func TestOnSkipsUserOwnedClosure(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
 	pinned := wp14LevelEntry("e-pinned", "synth-level-m", entry.Stable, "",
@@ -428,9 +428,9 @@ func TestWP14OnSkipsUserOwnedClosure(t *testing.T) {
 	}
 }
 
-// --- I-5 tombstone replay through the bridge -------------------------------
+// --- invariant tombstone replay through the bridge -------------------------------
 
-func TestWP14ShadowTombstoneDropsReplayedValue(t *testing.T) {
+func TestShadowTombstoneDropsReplayedValue(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2Shadow
 	tomb := settle.CorrectionEvent{
@@ -444,7 +444,7 @@ func TestWP14ShadowTombstoneDropsReplayedValue(t *testing.T) {
 	}
 	wrong := wp14LevelEntry("e-suite-a-wrong-line", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-wrong-line", "2026-10-01", 3, entry.WhoSelf, "user", nil))
-	// Replayed old value under a new wording/coordinate (the G5/I-5 resurrection case).
+	// Replayed old value under a new wording/coordinate (the G5/invariant resurrection case).
 	replay := wp14LevelEntry("e-suite-a-replay", "synth-level-m", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth-replay-day2", "2026-12-05", 9, entry.WhoSelf, "user", nil))
 	for _, e := range []*entry.Entry{wrong, replay} {
@@ -477,7 +477,7 @@ func TestWP14ShadowTombstoneDropsReplayedValue(t *testing.T) {
 
 // --- fast fact cue ----------------------------------------------------------
 
-func TestWP14MatchesFastFactCue(t *testing.T) {
+func TestMatchesFastFactCue(t *testing.T) {
 	yes := []string{
 		"我职级不是 synth-level-m，现在是 synth-level-n",
 		"我的职级改成 synth-level-o 了",
@@ -511,7 +511,7 @@ func TestWP14MatchesFastFactCue(t *testing.T) {
 	}
 }
 
-func TestWP14FastFactCorrectionEvents(t *testing.T) {
+func TestFastFactCorrectionEvents(t *testing.T) {
 	base := &store.State{Entries: map[string]*entry.Entry{}}
 	baseOld := wp14LevelEntry("e-base-level", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-base", "2026-11-01", 1, entry.WhoSelf, "user", nil))
@@ -575,7 +575,7 @@ func TestWP14FastFactCorrectionEvents(t *testing.T) {
 
 // RunFast integration: the fact-cue line admits the unit only when settle_v2
 // is active; in off mode the same line is invisible to the fast trigger.
-func TestWP14RunFastFactCueGatedByMode(t *testing.T) {
+func TestRunFastFactCueGatedByMode(t *testing.T) {
 	build := func(t *testing.T, mode string) (*Curator, *store.Store, *stub.Model) {
 		t.Helper()
 		dir := t.TempDir()
@@ -636,14 +636,14 @@ func TestWP14RunFastFactCueGatedByMode(t *testing.T) {
 	if seen["chats/persona-1@2026-11-09"] < 3 {
 		t.Fatalf("fact unit cursor not advanced: %v", seen)
 	}
-	// P0-1 round-1: shadow must never persist fast-derived CorrectionCorrect
+	// check pass: shadow must never persist fast-derived CorrectionCorrect
 	// events to the authoritative corrections.jsonl.
 	if _, err := os.Stat(filepath.Join(stShadow.Dir, store.CorrectionsFile)); !os.IsNotExist(err) {
 		t.Fatalf("shadow RunFast must not write corrections.jsonl, stat err=%v", err)
 	}
 	// The shadow telemetry key is recorded on the fast run when it is persisted
 	// (the minimal stub fixture may keep no observations and thus not append the
-	// run to S.Runs; the mode-gate unit test TestWP14R1FastCorrectionModeGate
+	// run to S.Runs; the mode-gate unit test TestFastCorrectionModeGate
 	// asserts the key is set on the run passed by RunFast). If a fast run is
 	// present, its shadow count must be zero for this empty-base fixture.
 	for _, r := range stShadow.S.Runs {
@@ -655,7 +655,7 @@ func TestWP14RunFastFactCueGatedByMode(t *testing.T) {
 	}
 }
 
-// --- Round-1 review rework regressions (P0-1/P0-2/P0-3) -------------------
+// --- follow-up check rework regressions -------------------
 
 func wp14R1BaseState() *store.State {
 	base := &store.State{Entries: map[string]*entry.Entry{}}
@@ -678,10 +678,10 @@ func wp14R1SelfRow(src, ref, day string, n int, mod func(*entry.Evidence)) entry
 	return wp14Evidence(src, ref, day, n, entry.WhoSelf, "user", mod)
 }
 
-// P0-1: FastFactCorrectionEvents must enforce the channel/fuse/single-slot/
+// check: FastFactCorrectionEvents must enforce the channel/fuse/single-slot/
 // new-output guards so C3 ASR, plain C2, untrusted sessions, C4 derived,
 // multi slots and stock entries never produce a CorrectionCorrect.
-func TestWP14R1FastFactCorrectionGuards(t *testing.T) {
+func TestFastFactCorrectionGuards(t *testing.T) {
 	const now = "2026-12-05T08:00:00Z"
 	base := wp14R1BaseState()
 	cases := []struct {
@@ -756,9 +756,9 @@ func TestWP14R1FastFactCorrectionGuards(t *testing.T) {
 	}
 }
 
-// P0-1 mode gate: shadow records telemetry but never writes corrections.jsonl;
+// check mode gate: shadow records telemetry but never writes corrections.jsonl;
 // on persists the derived event and counts it.
-func TestWP14R1FastCorrectionModeGate(t *testing.T) {
+func TestFastCorrectionModeGate(t *testing.T) {
 	const now = "2026-12-05T08:00:00Z"
 	base := wp14R1BaseState()
 	staged := wp14R1StagedSlot("e-suite-b-gate-new", "career.level", "synth-level-n",
@@ -789,9 +789,9 @@ func TestWP14R1FastCorrectionModeGate(t *testing.T) {
 	}
 }
 
-// P0-3: bare generic words must not bind ordinary opinion sentences to core
+// check: bare generic words must not bind ordinary opinion sentences to core
 // slots; high-precision attribute phrases still resolve.
-func TestWP14R1AliasTableRemovesBareGenericWords(t *testing.T) {
+func TestAliasTableRemovesBareGenericWords(t *testing.T) {
 	bare := []string{
 		"苗圃团队按地块分工，每人照看三垄菜畦",
 		"海边城市的果园四月开始疏花，五月套袋",
@@ -836,7 +836,7 @@ func TestWP14R1AliasTableRemovesBareGenericWords(t *testing.T) {
 
 // P0-2①: closures sync e.Vt.T and a second day neither oscillates nor
 // re-closes the retired entries.
-func TestWP14R1ClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
+func TestClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
 	oldWrong := wp14LevelEntry("e-suite-b-day-old", "synth-level-m", entry.Stable, "",
@@ -844,7 +844,7 @@ func TestWP14R1ClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	w0 := &entry.Entry{
 		ID: "e-suite-b-day-w0", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed, MemoryClass: entry.ClassCoreProfile,
-		Type: "fact", Text: "合成 R1 W0 过渡职级", Subject: "self", Predicate: "career.level", Target: "synth-level-n",
+		Type: "fact", Text: "合成过渡种子职级", Subject: "self", Predicate: "career.level", Target: "synth-level-n",
 		First: "2026-12-01", Last: "2026-12-01",
 		Flags: []string{"seed:enkeep/suite-b-w0", "portrait_dim:identity_stage"},
 		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "suite-b-w0", Kind: "fact", Confirmed: "2026-12-01", Expiring: "role"},
@@ -874,10 +874,10 @@ func TestWP14R1ClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	}
 	gotW0 := c.St.S.Entries[w0.ID]
 	if gotW0.Vt == nil || gotW0.Vt.T != "2026-12-05" {
-		t.Fatalf("W0 retirement must sync Vt.T=2026-12-05, got Vt=%+v", gotW0.Vt)
+		t.Fatalf("transitional-seed retirement must sync Vt.T=2026-12-05, got Vt=%+v", gotW0.Vt)
 	}
 	if gotW0.Status != entry.Retired || !slices.Contains(gotW0.Flags, flagSettleV2W0Retired) {
-		t.Fatalf("W0 seed not retired/flagged: status=%s flags=%v", gotW0.Status, gotW0.Flags)
+		t.Fatalf("transitional-seed seed not retired/flagged: status=%s flags=%v", gotW0.Status, gotW0.Flags)
 	}
 	if gotReg := c.St.S.Entries[reg.ID]; gotReg.Status != entry.Stable {
 		t.Fatalf("regular current should be stable after day1: %s", gotReg.Status)
@@ -899,7 +899,7 @@ func TestWP14R1ClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 		t.Fatalf("old entry oscillated: status=%s vt=%+v", got.Status, got.Vt)
 	}
 	if got := c.St.S.Entries[w0.ID]; got.Status != entry.Retired || got.Vt.T != "2026-12-05" {
-		t.Fatalf("W0 seed oscillated: status=%s vt=%+v", got.Status, got.Vt)
+		t.Fatalf("transitional-seed seed oscillated: status=%s vt=%+v", got.Status, got.Vt)
 	}
 	if got := c.St.S.Entries[reg.ID]; got.Status != entry.Stable {
 		t.Fatalf("regular current must stay stable: %s", got.Status)
@@ -909,9 +909,9 @@ func TestWP14R1ClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	}
 }
 
-// P0-2②: Deleted entries and pre-WP-1.4 wrong-verdict counter-examples (no
+// P0-2②: Deleted entries and pre-the contract wrong-verdict counter-examples (no
 // corrections.jsonl event) are never resurrected by RunSettleV2.
-func TestWP14R1RunSettleV2SkipsDeletedAndPreWrong(t *testing.T) {
+func TestRunSettleV2SkipsDeletedAndPreWrong(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
 	dead := wp14LevelEntry("e-suite-b-deleted", "synth-level-l", entry.Stable, "",
@@ -949,7 +949,7 @@ func TestWP14R1RunSettleV2SkipsDeletedAndPreWrong(t *testing.T) {
 
 // P0-2③: a skipped user-owned closure accumulates in both the report total
 // and the run telemetry exactly once.
-func TestWP14R1SkippedUserOwnedCounted(t *testing.T) {
+func TestSkippedUserOwnedCounted(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
 	pinned := wp14LevelEntry("e-suite-b-pinned", "synth-level-m", entry.Stable, "",

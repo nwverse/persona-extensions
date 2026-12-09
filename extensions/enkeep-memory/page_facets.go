@@ -1098,7 +1098,7 @@ func (a *app) peopleManagePage(t tr, st *store.State) *wire.View {
 	return v
 }
 
-// formatReportedAttribution formats the mandatory v0.5 §5.2 attribution tag:
+// formatReportedAttribution formats the mandatory v0.5 section attribution tag:
 // "[转述 · 来自 <说话人> · <来源> <日期>]" (EN: "[Reported · from <Speaker> · <Source> <Date>]").
 func formatReportedAttribution(t tr, st *store.State, e *entry.Entry) string {
 	if e == nil {
@@ -1198,7 +1198,7 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 	}
 	v := &wire.View{Title: title}
 
-	// ---- Block 1: Head card ----
+	// ---- module: Head card ----
 	var head []wire.Component
 	focusLimit := people.DefaultFocusLimit
 	if a.c != nil {
@@ -1272,7 +1272,7 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 	)
 	v.Sections = append(v.Sections, wire.Section{Title: t.s("人物档案与写回状态", "Profile & KB writeback status"), Items: head})
 
-	// ---- Block 2: Comprehensive 2–4 sentence portrait summary ----
+	// ---- module: Comprehensive 2–4 sentence portrait summary ----
 	summary := ""
 	if card != nil {
 		summary = strings.TrimSpace(card.PortraitSummary)
@@ -1301,7 +1301,7 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 	budget := maxCardRows
 	var reported []*entry.Entry
 
-	// Helper to collect rows for a slice of parts while separating ReportedOnly entries into Block 7.
+	// Helper to collect rows for a slice of parts while separating ReportedOnly entries into module.
 	collectPartRows := func(part string) []wire.Component {
 		var items []wire.Component
 		if part == entry.PartInferred && !entry.On(st.Switches, entry.K15Inferred) {
@@ -1357,13 +1357,13 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 		return items
 	}
 
-	// ---- Block 3: Facts, identity, relation & shared focus ----
+	// ---- module: Facts, identity, relation & shared focus ----
 	v.Sections = append(v.Sections, wire.Section{
 		Title: t.s("事实 · 身份关系与共同事项", "Facts · identity, relation & shared focus"),
 		Items: collectPartRows(entry.PartFact),
 	})
 
-	// ---- Block 4: Communication & decision style (Inferred profile · for reference only) ----
+	// ---- module: Communication & decision style (Inferred profile · for reference only) ----
 	v.Sections = append(v.Sections, wire.Section{
 		Title: t.s("推断的侧写 · 沟通与决策风格（仅供参考）", "Inferred profile · communication & decision style (for reference only)"),
 		Footer: t.s("一律标「仅供参考」并附证据数；不构成客观定论，也不直接发给对方。",
@@ -1371,13 +1371,13 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 		Items: collectPartRows(entry.PartInferred),
 	})
 
-	// ---- Block 5: My own words about them ----
+	// ---- module: My own words about them ----
 	v.Sections = append(v.Sections, wire.Section{
 		Title: t.s("我的原话评价", "What you said about them (your words)"),
 		Items: collectPartRows(entry.PartUserEval),
 	})
 
-	// ---- Block 6: Bidirectional commitments ----
+	// ---- module: Bidirectional commitments ----
 	v.Sections = append(v.Sections, wire.Section{
 		Title: t.s("双向承诺", "Commitments"),
 		Footer: t.s("到期前进周报；过期没完成证据的标「可能逾期」，不自动关。",
@@ -1385,7 +1385,7 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 		Items: collectPartRows(entry.PartCommitment),
 	})
 
-	// ---- Block 7: Independent reported-mentions section (mandatory speaker/source/date attribution) ----
+	// ---- module: Independent reported-mentions section (mandatory speaker/source/date attribution) ----
 	if len(reported) > 0 && s.Show != "reported" {
 		p := s
 		p.Show = "reported"

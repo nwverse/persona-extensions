@@ -6,7 +6,7 @@ import (
 )
 
 // TestCoreSlotTableLocked15 verifies the static table is exactly the locked
-// initial 15 rows of master plan §4.1 with the exact names, cardinalities and
+// initial 15 rows of the design contract with the exact names, cardinalities and
 // declared derivations.
 func TestCoreSlotTableLocked15(t *testing.T) {
 	want := []SlotSpec{
@@ -85,7 +85,7 @@ func TestSpecForSlotNamespaceAndZero(t *testing.T) {
 }
 
 // TestCanonicalSlotKeyAndFingerprint verifies normalization stability and the
-// I-5 value fingerprint: same canonical slot/value (whitespace/case/separator
+// invariant value fingerprint: same canonical slot/value (whitespace/case/separator
 // variants) hash equal; different slots or values differ.
 func TestCanonicalSlotKeyAndFingerprint(t *testing.T) {
 	if CanonicalSlotKey(" Self | Career.Level ") != "self|career.level" {

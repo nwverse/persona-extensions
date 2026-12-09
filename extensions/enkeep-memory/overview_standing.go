@@ -1,6 +1,6 @@
 package main
 
-// v0.7 single-source standing (Opus final §3 dispute 2, §4.1 D5): the overview stops feeding the standing set directly.
+// v0.7 single-source standing (Opus final section dispute 2, section D5): the overview stops feeding the standing set directly.
 // overview_standing (curate.OverviewStanding*) picks what the live memory source serves; this file holds the daily
 // shadow diff that every completed daily run writes in shadow and single mode, and the weekly hand-over of new
 // overview patterns to the ledger and the portrait in single mode. Both are deterministic: 0 model calls.

@@ -1,6 +1,6 @@
 package main
 
-// v0.6 idempotent migration, shadow promotion manifest and true lossless rollback (design §4.3 PR-4, §4.4.2, Opus N-1):
+// v0.6 idempotent migration, shadow promotion manifest and true lossless rollback:
 //
 //	enkeep-memory migrate-v06 -state <dir> [-dry [-out-dir <dir>] | -apply | -rollback]
 //	                          [-promote shadow|active] [-today YYYY-MM-DD] [-manifest <file>] [-report <file>]
@@ -22,7 +22,7 @@ package main
 // ledger and would write it back.
 //
 // -dry and -apply both write the ShadowPromotionManifest (-manifest): Scheme A standing candidates with their
-// PromotionBasis (ISO weeks, scene types, non-S6 quote count, from_s6), Option B-S6 backflow candidates, I-1 legacy
+// PromotionBasis (ISO weeks, scene types, non-S6 quote count, from_s6), Option B-S6 backflow candidates, invariant legacy
 // evidence_auto rules that fail Scheme A, [硬] escalation candidates (passed and blocked), and the Stage A summary.
 // The manifest carries anonymous IDs and counts only, never rule or quote text.
 
@@ -47,7 +47,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Stage A pre-registered hard limits (design §3.4.2(D), Option B-S6 enabled).
+// Stage A pre-registered hard limits, Option B-S6 enabled).
 const (
 	StageAMaxNewStanding = 35
 	migrateV06ManifestV  = "enkeep-v06-shadow-manifest/1"

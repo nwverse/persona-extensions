@@ -674,7 +674,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	if strings.Contains(dq, "未来才出现") {
 		t.Fatalf("post-cutoff L1 pattern leaked into hubDecisionsQuery: %q", dq)
 	}
-	// 2. recallTwoLayer brings in non-standing L1 + Block 2 1-hop skeleton edges (time-clean), and entities=false ablates skeleton.
+	// 2. recallTwoLayer brings in non-standing L1 + module 1-hop skeleton edges (time-clean), and entities=false ablates skeleton.
 	idx := collabNames(st)
 	sit := "准备用 loan_plan 给 projz 派发一个借阅整理任务。"
 	withEnt := idx.recallTwoLayer(st, ov, f, "2026-11-20", sit, "", 2048, true)
@@ -682,7 +682,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 		t.Errorf("recallTwoLayer missing non-standing L1 rule: %q", withEnt)
 	}
 	if !strings.Contains(withEnt, "[实体骨架]") || !strings.Contains(withEnt, "Mockel") {
-		t.Errorf("recallTwoLayer missing Block 2 1-hop skeleton edge: %q", withEnt)
+		t.Errorf("recallTwoLayer missing module 1-hop skeleton edge: %q", withEnt)
 	}
 	if strings.Contains(withEnt, "FutureOwner") || strings.Contains(withEnt, "未来才出现") {
 		t.Errorf("recallTwoLayer leaked post-cutoff graph/L1 data: %q", withEnt)

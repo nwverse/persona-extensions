@@ -6,7 +6,7 @@ import (
 )
 
 // rewriteJSONLAtomic replaces a JSONL file with the given raw lines (each written with a
-// trailing newline) via temp file + fsync + rename + directory sync. It is used by the H2
+// trailing newline) via temp file + fsync + rename + directory sync. It is used by the history-discovery
 // compaction paths (dirty-set consumption and queue compaction); the append-only logs' own
 // AppendLine path keeps using O_APPEND and never rewrites. Callers must serialize rewrites
 // against their own typed append mutex so no append lands on the old inode after rename.

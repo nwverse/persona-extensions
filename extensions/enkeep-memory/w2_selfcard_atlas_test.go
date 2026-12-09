@@ -1,10 +1,10 @@
 package main
 
-// End-to-end tests for the WP-2 Wave-2 consumption package:
-//   - the exit-gate CLI compiles the real state -> W2 surface and passes on
+// End-to-end tests for the the contract self-card/atlas consumption package:
+//  - the exit-gate CLI compiles the full state -> self-card/atlas surface and passes on
 //     synthetic fixtures, and returns the sentinel failure error
 //     (non-zero exit in main) when a hard check fails;
-//   - selfcard_atlas=false keeps the memory.entries surface free of W2 rows
+//  - selfcard_atlas=false keeps the memory.entries surface free of self-card/atlas rows
 //     (zero behavior change);
 //   - selfcard_atlas=true emits the frozen surface, reuses it across same-day
 //     minor state changes (publish count stays 1), and breaks the freeze on a
@@ -32,7 +32,7 @@ import (
 
 // w2CLIStateDir writes a synthetic two-slot core state into a fresh temp state
 // directory and returns it. When withQual is false the slot entries carry no
-// caliber qualifier, which makes WP-2.4 check 4 fail.
+// caliber qualifier, which makes the contract check 4 fail.
 func w2CLIStateDir(t *testing.T, withQual bool) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -116,7 +116,7 @@ func TestExitGateCLIHappyPath(t *testing.T) {
 	}
 }
 
-// TestExitGateCLIEmptyQualGetsFallback verifies the P0-3B semantic fallback:
+// TestExitGateCLIEmptyQualGetsFallback verifies the check semantic fallback:
 // a real legacy slot entry without an explicit Qual no longer fails the gate
 // through the pipeline — BuildSelfCard fills the deterministic "current"
 // caliber (English surface), and the rendered line keeps the source label.
@@ -227,7 +227,7 @@ func w2W2Texts(r memsrc.Result) map[string]string {
 	return out
 }
 
-func TestSelfcardAtlasOffHasNoW2Surface(t *testing.T) {
+func TestSelfcardAtlasOffHasNoSelfCardSurface(t *testing.T) {
 	t.Setenv(curate.SelfcardAtlasEnv, "")
 	a, st := toolApp(t)
 	if a.selfcardAtlasEnabled() {
@@ -243,7 +243,7 @@ func TestSelfcardAtlasOffHasNoW2Surface(t *testing.T) {
 	r := w2MemoryPage(t, a)
 	for _, e := range r.Entries {
 		if strings.HasPrefix(e.ID, "w2:") {
-			t.Fatalf("W2 row %s served while selfcard_atlas is off", e.ID)
+			t.Fatalf("self-card/atlas row %s served while selfcard_atlas is off", e.ID)
 		}
 	}
 }
@@ -274,7 +274,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	a.c.Live = &curate.Live{}
 	a.c.Publish()
 
-	// Switch on and read: the W2 surface is published and persisted.
+	// Switch on and read: the self-card/atlas surface is published and persisted.
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.SelfcardAtlas = true
 	})
@@ -282,7 +282,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	w21 := w2W2Texts(r1)
 	nameLine, ok := w21["w2:selfcard:identity.name"]
 	if !ok || !strings.Contains(nameLine, "Theta Fixturely") {
-		t.Fatalf("first W2 page missing projected name line: %v", w21)
+		t.Fatalf("first self-card/atlas page missing projected name line: %v", w21)
 	}
 	if !strings.Contains(w21["w2:selfcard:bio.birth_year"], "1901") {
 		t.Fatalf("birth anchor line missing: %q", w21["w2:selfcard:bio.birth_year"])
@@ -296,7 +296,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	}
 
 	// A minor non-core entry fluctuates the state; the same-day freeze must
-	// reuse the exact frozen W2 entries and not increment the publish count.
+	// reuse the exact frozen self-card/atlas entries and not increment the publish count.
 	st.S.Entries["i-minor"] = &entry.Entry{
 		ID: "i-minor", Facet: entry.Interaction, Text: "prefer rinsing each jar with hot water",
 		Status: entry.Stable, Count: 2, Origin: entry.Behavior,
@@ -305,7 +305,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	r2 := w2MemoryPage(t, a)
 	w22 := w2W2Texts(r2)
 	if len(w22) != len(w21) {
-		t.Fatalf("frozen W2 row count changed: %d -> %d", len(w21), len(w22))
+		t.Fatalf("frozen self-card/atlas row count changed: %d -> %d", len(w21), len(w22))
 	}
 	for id, text := range w21 {
 		if w22[id] != text {
@@ -324,7 +324,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	// the re-settled self card carries the new value. toolApp fixes the curator
 	// clock at 2026-11-09 UTC, so serviceAsOfDay is 2026-11-08; the correction
 	// must be dated on/before that as-of day or the time-slice filter treats it
-	// as a future claim (master plan §4.2).
+	// as a future claim.
 	ev := settle.CorrectionEvent{
 		ID:       "ct-w2-test-1",
 		At:       "2026-11-05T12:00:00Z",
@@ -369,11 +369,11 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	}
 }
 
-// TestW2SlotProjectionCorrectionReplay isolates the adapter -> pure settler ->
+// TestSelfCardSlotProjectionCorrectionReplay isolates the adapter -> pure settler ->
 // self-card projection chain with a C1 correct event: the old value is
 // tombstoned by its fingerprint and the event's new value becomes the confirmed
 // current projected onto the self card.
-func TestW2SlotProjectionCorrectionReplay(t *testing.T) {
+func TestSelfCardSlotProjectionCorrectionReplay(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -438,10 +438,10 @@ func TestW2SlotProjectionCorrectionReplay(t *testing.T) {
 	}
 }
 
-// TestBuildW2AtlasProjectTaskCounts is the round-1 P0-1 regression: task nodes
+// TestBuildSelfCardAtlasProjectTaskCounts is the pass check regression: task nodes
 // without an explicit project attribute must not be counted into every project,
 // and tasks attributed to another project must not leak across rows.
-func TestBuildW2AtlasProjectTaskCounts(t *testing.T) {
+func TestBuildSelfCardAtlasProjectTaskCounts(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -480,10 +480,10 @@ func TestBuildW2AtlasProjectTaskCounts(t *testing.T) {
 	}
 }
 
-// TestW2FreezeConcurrentPagesSinglePublish is the round-1 P0-2A regression:
-// concurrent memory.entries-style W2 builds must serialize on the freeze lock,
+// TestSelfCardFreezeConcurrentPagesSinglePublish is the pass check regression:
+// concurrent memory.entries-style self-card/atlas builds must serialize on the freeze lock,
 // share one cached surface and persist the freeze ledger exactly once.
-func TestW2FreezeConcurrentPagesSinglePublish(t *testing.T) {
+func TestSelfCardFreezeConcurrentPagesSinglePublish(t *testing.T) {
 	t.Setenv(curate.SelfcardAtlasEnv, "")
 	a, st := toolApp(t)
 	st.S.Entries = map[string]*entry.Entry{
@@ -536,12 +536,12 @@ func TestW2FreezeConcurrentPagesSinglePublish(t *testing.T) {
 	}
 }
 
-// TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot is the round-1 P0-2B
+// TestSelfCardFreezeSameDayLowChannelFluctuationKeepsSnapshot is the pass check
 // regression: an intraday C2 typed fill of a previously empty core slot does
 // not advance the correction sequence or move the C0/C1 signature; even after
 // a cache invalidation forces a rebuild, the durable same-day freeze is reused
 // and the new low-channel value is not served.
-func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
+func TestSelfCardFreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	t.Setenv(curate.SelfcardAtlasEnv, "")
 	a, st := toolApp(t)
 	st.S.Entries = map[string]*entry.Entry{

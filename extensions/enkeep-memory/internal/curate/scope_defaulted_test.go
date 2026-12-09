@@ -68,7 +68,7 @@ func TestScopeDefaultedAtBirth(t *testing.T) {
 }
 
 func TestScopeDefaultedTimeWordsOverlapOnlyGlobalScope(t *testing.T) {
-	// Per RE2-10, the table holds only words that globalScope maps to ScopeGlobal
+	// Per review-check, the table holds only words that globalScope maps to ScopeGlobal
 	// even though they denote time (currently solely "always").
 	if !reflect.DeepEqual(scopeDefaultedTimeWords, []string{"always"}) {
 		t.Fatalf("scopeDefaultedTimeWords = %v, want [always]", scopeDefaultedTimeWords)
@@ -85,7 +85,7 @@ func TestScopeDefaultedTimeWordsOverlapOnlyGlobalScope(t *testing.T) {
 	}
 }
 
-// TestAccumulateScopesWithDefaultedInvariants pins all three RE2-10 rules on the
+// TestAccumulateScopesWithDefaultedInvariants pins all three review-check rules on the
 // single unified scope+marker accumulation helper (positive and negative cases),
 // and verifies the resulting scope union is byte-identical to repeated unionScopes.
 func TestAccumulateScopesWithDefaultedInvariants(t *testing.T) {
@@ -248,7 +248,7 @@ func TestScopeDefaultedAtBirthIntegration(t *testing.T) {
 }
 
 // TestScopeDefaultedPropagationScenarios pins the five concrete propagation
-// scenarios required by RE2-10 / E2-N2:
+// scenarios required by review-check / review-check:
 //  1. Merge + recount: explicit-global memberless class merged into a class with
 //     a defaulted-global member keeps ScopeDefaulted=false after recount.
 //  2. File into explicit-global class: filing a defaulted-global action into an

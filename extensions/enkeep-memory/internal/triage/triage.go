@@ -27,7 +27,7 @@ const (
 	AI         = "ai" // the rules cannot tell: ask the model
 )
 
-// Rule ids, as in docs/design.md §3.
+// Rule ids, as in docs/design.md section.
 const (
 	RPin       = "R0_pinned"
 	RBlock     = "R1_blocked"
@@ -127,7 +127,7 @@ var (
 	mailAddr    = regexp.MustCompile(`[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})`)
 	defaultBulk = []string{"mailchimp.com", "sendgrid.net", "mailgun.org", "amazonses.com", "list-manage.com", "substack.com", "medium.com", "linkedin.com", "facebookmail.com", "twitter.com", "x.com", "quora.com", "pinterest.com"}
 
-	// P0-2 event placeholder / routine recurring meeting patterns (no note/content -> DigestOnly).
+	// check event placeholder / routine recurring meeting patterns (no note/content -> DigestOnly).
 	eventPlaceholderRe = regexp.MustCompile(`(?i)^\s*(?:` +
 		`focus(\s+time|\s+block)?|hold|busy|block(ed)?|tentative|lunch|dinner|break|ooo|out\s+of\s+office|pto|vacation|leave|` +
 		`(daily|weekly|bi-?weekly|monthly|team|staff|all[- ]hands)?\s*(standup|stand-up|sync|check[- ]?in|meeting|catch[- ]?up|huddle)|` +
@@ -136,7 +136,7 @@ var (
 		`)\s*$`)
 	eventOneOnOneRe = regexp.MustCompile(`(?i)(?:1\s*[:/on-]\s*1|one[- ]on[- ]one|一对一|\b(?:with|w/|sync\s+with)\s+[\p{L}][\p{L}\p{N}._-]{1,24}|(?:与|和)\s*[\p{L}][\p{L}\p{N}._-]{1,20}\s*(?:1[:/]1|对齐|沟通|讨论|复盘|评审|面谈|sync))`)
 
-	// P1-1 finance/billing mail channel vs spam/OTP/logistics guards.
+	// check finance/billing mail channel vs spam/OTP/logistics guards.
 	mailOTPRe = regexp.MustCompile(`(?i)验证码|动态码|校验码|安全码|一次性密码|登录验证|手机验证|邮箱验证|` +
 		`\b(?:verification|security|login|sign[- ]?in|one[- ]?time|auth(?:entication)?|pass)\s*code\b|\botp\b|\b2fa\b|` +
 		`\byour\s+(?:security\s+|verification\s+|login\s+)?code\s+is\b|\bcode\s+expires\s+in\b`)
@@ -445,7 +445,7 @@ func userBulkDomain(m kbsrc.Meta, lines []norm.Line, extra []string) bool {
 
 // isFinanceBillingMail identifies structured bank, credit card, bill, invoice, statement, payment, or recurring
 // subscription cycle notifications (even from noreply/alerts/notifications addresses), while strictly excluding
-// OTP/verification codes, promotional marketing, and pure shipping/logistics notifications (v0.5 P1-1).
+// OTP/verification codes, promotional marketing, and pure shipping/logistics notifications (v0.5 check).
 func isFinanceBillingMail(m kbsrc.Meta, lines []norm.Line) bool {
 	var senderB, bodyB strings.Builder
 	senderB.WriteString(m.ID)
@@ -540,7 +540,7 @@ func isViewedOnlyDoc(signals []string) bool {
 
 // eventHasSubstance decides whether a normal calendar event carries real attendee/project context or non-empty
 // note/content worth daily inclusion (TierEngaged), while keeping pure placeholders and empty routine syncs in
-// DigestOnly (v0.5 P0-2).
+// DigestOnly (v0.5 check).
 func eventHasSubstance(c Chat, lines []norm.Line) (bool, string) {
 	m := c.Meta
 	if meaningfulText(m.Note) || meaningfulText(m.Content) || hasLabeledLine(lines, "备注：", "正文：") {

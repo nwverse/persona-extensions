@@ -70,11 +70,11 @@ func isUserQuote(st *store.State, ev entry.Evidence) bool {
 var contractHardCue = regexp.MustCompile(`以后(都|一律|别|不要|不许)|一律|永远不|绝不|再也不|别再|不要再|不许|他妈|我操|傻逼|[？?]{3,}|(?i)\bnever (do|ask)|\bstop (doing|asking)`)
 
 // properNounShellRe catches concrete single-incident hardware/software/external-product proper nouns that should
-// not leak into de-shelled universal principles or universal collaboration contracts (v0.4.0 §1.4).
+// not leak into de-shelled universal principles or universal collaboration contracts (v0.4.0 section).
 var properNounShellRe = regexp.MustCompile(`(?i)\b(thunderbolt|sonoma|sequoia|ventura|feishu[-_]cli|discord|slack|telegram|whatsapp|notion|linear|jira|github\s+actions|docker\s+hub|homebrew)\b`)
 
 // hasProperNounOrOps reports whether any of texts names a concrete host, tool, CLI command, API, repository,
-// platform-specific workflow mechanism, or single-incident hardware/software shell (v0.4.0 §1.3/§1.4).
+// platform-specific workflow mechanism, or single-incident hardware/software shell (v0.4.0 section/section).
 func hasProperNounOrOps(texts ...string) bool {
 	joined := strings.TrimSpace(strings.Join(texts, " "))
 	if joined == "" {
@@ -593,7 +593,7 @@ func applyScopedWithClaims(st *store.State, p *Pattern, live []string, full, sco
 	p.Gate = gateScopedWithClaims(st, p, live, scoped, claimsMode, claimsSrc)
 }
 
-// tags are the categories and the source space a pattern carries (v0.4.0 §1.6 Payload-First):
+// tags are the categories and the source space a pattern carries (v0.4.0 section Payload-First):
 //   - A pattern's own payload (Text/Situation/Choice/Exception) is checked via entry.PayloadCategories.
 //   - Only top-level evidence ids are inspected (never recursively walking 2 levels of e.Members), preventing a single
 //     sensitive child action under a broad Class from contaminating a universal L1 principle or profile_core.

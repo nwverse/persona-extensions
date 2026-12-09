@@ -12,7 +12,7 @@ import (
 )
 
 // Synthetic seeds only (work-type placeholders): what an import keeps, merges and leaves out, and that a seed starts
-// a candidate and goes out only once the user's own records bear it out (design v2 §11.2).
+// a candidate and goes out only once the user's own records bear it out.
 func TestSeedImport(t *testing.T) {
 	m := &funcModel{answer: func(step string, in map[string]any) any {
 		var out []any
@@ -136,7 +136,7 @@ func TestParseSeedsTakesAnEmptyExpiring(t *testing.T) {
 	}
 }
 
-// Block 2 core test 2 (design §7.2): two-tier controlled seed import.
+// module core test 2: two-tier controlled seed import.
 //   - user_confirmed guardrail/rule immediately enter ledger-state.json as Active/Hard and ExportResident(),
 //     and pure guardrails receive GuardrailExempt=true;
 //   - hypothesis seeds stay Candidate / StatusProposed with 0 resident injection until user confirmation,

@@ -1,6 +1,6 @@
 package main
 
-// The hard evaluation (design l0-leverage §2, 0.2.0-beta.52): can the assistant tell how the user chooses, from what
+// The hard evaluation: can the assistant tell how the user chooses, from what
 // the extension keeps, where a model knowing nothing of the user cannot? Questions are drawn by this program from a
 // copy of the state (the user's real choices first seen after a cutoff: a situation, what they chose and what they
 // turned down), never written by hand or by a model playing anyone. Three kinds:
@@ -1099,7 +1099,7 @@ func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger,
 
 // buildHeV05DayBundle assembles the single-source time-clean state and memsrc.Extra slice (overview.Exits + carrier
 // carrying LedgerItems, Portrait, and Focus PersonPortraits) as of explicit asOfDay, 1:1 isomorphic to online
-// memory_source.go (v0.8 P0-11 / D4: zero extension-side sensitive pre-filtering; Hub visible() gates scenes).
+// memory_source.go (v0.8 check / D4: zero extension-side sensitive pre-filtering; Hub visible() gates scenes).
 func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, cutoff, asOfDay string, v05 heV05Options) heV05DayBundle {
 	fullSt := v05.SourceState
 	if fullSt == nil {

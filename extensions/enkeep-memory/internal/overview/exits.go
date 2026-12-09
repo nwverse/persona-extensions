@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// The exit (unified design §2.1): the used L1 principles and collaboration contracts go to the hub through the
+// The exit (unified design section): the used L1 principles and collaboration contracts go to the hub through the
 // extension's own memory source, memory.entries, beside the curated entries; the connector and the memory source keep
 // their ids.
 //
@@ -41,7 +41,7 @@ func independentQuotes(p *Pattern) int {
 	return p.SourcesCount
 }
 
-// Score ranks a used L1 pattern within its standing bucket by multi-dimensional leverage (unified design §2.1):
+// Score ranks a used L1 pattern within its standing bucket by multi-dimensional leverage (unified design section):
 //   - Hard contract:     80 + min(20, viol*4) + min(24, scenes*6) + min(16, quotes*2) + owned(12+min(18,cov*3)) + check(6);
 //     capped at 70 when confined to a single scene and not user-owned (keeps narrow incidents in entity recall).
 //   - Regular contract:  lifecycle(core:30 / scoped:24) + min(24, scenes*6) + min(20, quotes*2) + min(16, weeks*4)
@@ -222,7 +222,7 @@ func contractGroup(p *Pattern) string {
 
 // patternIdent matches high-specificity ASCII tool, command, host, service, or repo names inside an L1 pattern text
 // (e.g. task_plan, agent_start, todo_complete, a host or service name) so on-demand recall and decisions_query
-// can reach non-standing L1 contracts and principles by concrete tool/entity tags (unified design §2.2).
+// can reach non-standing L1 contracts and principles by concrete tool/entity tags (unified design section).
 var patternIdent = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_.-]{2,}`)
 
 var patternIdentStop = map[string]bool{
@@ -252,7 +252,7 @@ var patternOccasions = []patternOccasionRule{
 // EnrichSubjects builds up to memsrc.MaxSubjects recallable subjects for an L1 pattern by preserving its existing
 // Subjects and deterministically adding high-specificity tool/entity identifiers and occasion words present in its
 // text/exception. This keeps the ~60 non-standing L1 contracts and principles reachable via decisions_query and
-// contextual recall without re-running L1 models (unified design §2.2).
+// contextual recall without re-running L1 models (unified design section).
 func EnrichSubjects(p *Pattern) []string {
 	if p == nil {
 		return nil
@@ -312,7 +312,7 @@ func EnrichSubjects(p *Pattern) []string {
 
 // patternIsUntrustedAgentOnly reports whether p (when backed by live entries in st) rests exclusively on
 // untrusted coding/dispatched/meta-dev agent evidence as determined by the single v0.5 authority truth
-// entry.IsUntrustedAgentOnly (v0.5 §1.3). Patterns backed by SessionDirectHuman or direct self-statements pass.
+// entry.IsUntrustedAgentOnly (v0.5 section). Patterns backed by SessionDirectHuman or direct self-statements pass.
 func patternIsUntrustedAgentOnly(st *store.State, p *Pattern) bool {
 	if st == nil || p == nil || len(p.EvidenceIDs) == 0 {
 		return false
@@ -362,7 +362,7 @@ func exitIsGuardrailExempt(st *store.State, p *Pattern) bool {
 	})
 }
 
-// expandedCoveredIDs builds the complete L1 semantic coverage set for p (v0.5 §6.1 #1):
+// expandedCoveredIDs builds the complete L1 semantic coverage set for p (v0.5 section #1):
 // p.CoveredIDs + p.EvidenceIDs + live member L0 IDs of class/abstract evidence entries when st is provided.
 func expandedCoveredIDs(st *store.State, p *Pattern) []string {
 	if p == nil {
@@ -539,7 +539,7 @@ func ExitID(st *store.State, p *Pattern) string {
 	return ""
 }
 
-// ExitsRecallOnly is ExitsWithState for the v0.7 single source (Opus final §3 dispute 2): every used pattern stays in
+// ExitsRecallOnly is ExitsWithState for the v0.7 single source (Opus final section dispute 2): every used pattern stays in
 // on-demand recall with its rank, subjects and coverage, but none is a standing candidate (Kind "" and no L1 kind), so
 // Band 3 and every other band take the overview's content only through the ledger and the portrait.
 func ExitsRecallOnly(st *store.State, s *State) []memsrc.Extra {

@@ -1,7 +1,7 @@
 package curate
 
 // Regression tests and benchmarks for the 0.7.7 daily prefetch build-path CPU fix.
-// All fixtures are synthetic; no real chat content or names are used.
+// All fixtures are synthetic; synthetic chat only content or names are used.
 
 import (
 	"context"

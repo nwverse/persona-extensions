@@ -523,7 +523,7 @@ func loadTagPlanFromRun(runDir, cacheDir, memoriesPath, tagPlanPath, mdl string,
 	return plan, hits, misses, nil
 }
 
-// deliveryReplayCaseReport holds per-incident 0-model replay diagnostics (strictly anonymized: no raw quotes or tags).
+// deliveryReplayCaseReport holds per-incident 0-model replay diagnostics (strictly synthetic: no raw quotes or tags).
 type deliveryReplayCaseReport struct {
 	ID                  string                  `json:"id"`
 	Day                 string                  `json:"day"`
@@ -779,7 +779,7 @@ func loadBaselineReplayDelivered(path, bk string) (map[string]bool, string, erro
 	return out, "baseline_replay:" + filepath.Base(path), nil
 }
 
-// isAttributionCategorySpec reports whether s is an anonymized category descriptor
+// isAttributionCategorySpec reports whether s is an synthetic category descriptor
 // (e.g. "L0:behavior/stable", "L0:assistant_note/stable", "ledger:proposed") rather than
 // a concrete snapshot entry/rule ID.
 func isAttributionCategorySpec(s string) bool {
@@ -1127,7 +1127,7 @@ func loadExplicitTargetsFile(path string) (map[string][]string, error) {
 
 // hardevalDeliveryReplay executes a 0-model-call replay of hubRecall using cached collabQueryPlan tags,
 // emitting per-incident admission, term matches, window rank, truncation byte offsets, Tier C shares,
-// Inbox 1 KiB Tier C occupancy, and displacement counts vs baseline (Opus P0-1 / §3 dispute 3 / §4.3 V7-0).
+// Inbox 1 KiB Tier C occupancy, and displacement counts vs baseline (Opus check / section dispute 3 / section V7-0).
 func hardevalDeliveryReplay(args []string) error {
 	fs := flag.NewFlagSet("hardeval delivery-replay", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
@@ -1799,7 +1799,7 @@ func hardevalDeliveryReplay(args []string) error {
 			sum.DeliveryMetrics = &dm
 		}
 
-		// Evaluate V7-2 0-model gate criteria (Opus §3 dispute 3 & §4.4).
+		// Evaluate V7-2 0-model gate criteria (design contract dispute 3 & section).
 		inboxTierCMax := max(sum.InboxAllMaxTierC, sum.InboxNonStandingMaxTierC)
 		sum.GateChecks["min_delivered"] = sum.DeliveredRepeat0Count >= *gateMinDel
 		sum.GateChecks["max_displacement"] = sum.DisplacementCount <= *gateMaxDisp

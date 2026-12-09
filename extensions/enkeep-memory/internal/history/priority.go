@@ -2,7 +2,7 @@ package history
 
 import "sort"
 
-// WP-3.2 four-level queue priority (locked master plan §6 Wave 3 WP-3.2 and
+// the contract four-level queue priority (the design contract history-lane the contract and
 // the task's ordering contract). The ranker is pure and stable:
 //
 //	① correction / conflict related units   (highest)
@@ -10,7 +10,7 @@ import "sort"
 //	③ life-event lexicon hits
 //	④ uniform sweep (the stable baseline order)
 //
-// The WP-3.2 independent switch (ExecConfig.EventPriorityEnabled) gates the
+// The the contract independent switch (ExecConfig.EventPriorityEnabled) gates the
 // whole ordering: when off, RankQueueItems returns the baseline order unchanged
 // ("关闭即退回纯匀速次序"). Ties inside one tier keep the caller's baseline
 // order (the queue's stable dequeue order), so the sweep stays fair and
@@ -114,8 +114,8 @@ func RankQueueDetailed(items []QueueItem, signal func(QueueItem) QueuePrioritySi
 
 // BaselineQueueOrder returns the queue's stable uniform sweep order: pending
 // items newest-day-first with enqueue order as the tie-break, matching
-// TypedQueue.DequeueBatch's documented scheduling view. The H3 executor uses
-// this as the input to the priority ranker and as the fallback when the WP-3.2
+// TypedQueue.DequeueBatch's documented scheduling view. The history-executor executor uses
+// this as the input to the priority ranker and as the fallback when the the contract
 // switch is off.
 func BaselineQueueOrder(q *TypedQueue, n int) ([]QueueItem, error) {
 	return q.DequeueBatch(n)

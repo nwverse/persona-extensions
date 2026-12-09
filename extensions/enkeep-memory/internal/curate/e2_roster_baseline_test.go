@@ -1,7 +1,7 @@
 package curate
 
 // E2 roster byte-baseline recording test (persistent baseline branch off
-// origin/main). It builds one mixed synthetic state covering the RE2-1 / RE2-14
+// origin/main). It builds one mixed synthetic state covering the review-check / review-check
 // sample matrix — including an active Persona entry and curated entries that
 // enter standing:true across old explicit global, default-global, Class, and
 // >60-day old Workflow — and renders the production HubPageWith roster. The
@@ -33,7 +33,7 @@ func e2BaselineExtras() []memsrc.Extra {
 	}}
 }
 
-// e2BaselineRosterState builds the mixed population required by RE2-1 / RE2-14:
+// e2BaselineRosterState builds the mixed population required by review-check / review-check:
 // old explicit global, defaulted-style global (plain global on main), concrete
 // project/runtime/object scopes, legacy empty-scope Workflow without Object,
 // active entries across all six facets (including active Persona), >60-day old
@@ -131,7 +131,7 @@ func e2BaselineRosterState() *store.State {
 			Impact:   entry.Impact{Moment: "task_start", Action: "run full verification suite"},
 		}),
 		// 5. >60-day old legacy nil-scope Workflow without Object (standing:true via Band 3;
-		// pins the exact E2-M3 nil-scope vs global-scope v0.6 classification boundary).
+		// pins the exact review-check nil-scope vs global-scope v0.6 classification boundary).
 		"e2b-wf-old-null-scope": mk(&entry.Entry{
 			ID: "e2b-wf-old-null-scope", Facet: entry.Workflow, Grain: entry.Action,
 			Text: "archive quarterly design notes in the shared handbook", Status: entry.Stable, Count: 4,
@@ -224,7 +224,7 @@ func TestE2RosterBaselineGolden(t *testing.T) {
 	for _, e := range res.Entries {
 		byID[e.ID] = e
 	}
-	// Verify RE2-14 population requirements: active Persona + >=4 curated standing
+	// Verify review-check population requirements: active Persona + >=4 curated standing
 	// entries (old explicit global, default-global, Class, >60d old Workflow) + ledger,
 	// while >60d global Workflow decays out of standing and Candidate/Dormant stay filtered.
 	wantStanding := []string{

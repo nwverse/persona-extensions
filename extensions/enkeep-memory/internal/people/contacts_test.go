@@ -135,7 +135,7 @@ func keys(m map[string]*entry.Contact) []string {
 	return out
 }
 
-// v0.5 §7.2(2): Given 500 synthetic contacts, FocusRoster & RefreshFocusTiers automatically pick Top N (default 25)
+// v0.5 section: Given 500 synthetic contacts, FocusRoster & RefreshFocusTiers automatically pick Top N (default 25)
 // plus manually added contacts, while honoring manual excluded/removed overrides even on high-score contacts.
 func TestV05FocusRosterTopNAndManualOverrides500Contacts(t *testing.T) {
 	today := "2026-11-30"
@@ -195,7 +195,7 @@ func TestV05FocusRosterTopNAndManualOverrides500Contacts(t *testing.T) {
 	}
 }
 
-// v0.5 §7.2(2): Alias binding, local-only Focus contacts, unambiguous mention resolution, and ambiguity rejection.
+// v0.5 section: Alias binding, local-only Focus contacts, unambiguous mention resolution, and ambiguity rejection.
 func TestV05AliasBindingAndResolution(t *testing.T) {
 	list := map[string]*entry.Contact{
 		"person:p1": {Person: "person:p1", Name: "person-alpha", Ties: map[string]int{TieDM: 5}, Score: 15, Last: "2026-11-28"},

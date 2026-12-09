@@ -540,7 +540,7 @@ func TestMergeClasses(t *testing.T) {
 	}
 }
 
-// An entry marked wrong is a counter-example (design v2 §4.5): new evidence of the same meaning does not add up on it
+// An entry marked wrong is a counter-example: new evidence of the same meaning does not add up on it
 // and does not bring it back; it starts an entry of its own, marked "once wrong", and the next one joins that entry.
 func TestWrongIsACounterExample(t *testing.T) {
 	c := lockedCurator(t)

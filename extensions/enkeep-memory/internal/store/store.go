@@ -351,7 +351,7 @@ type Usage struct {
 type State struct {
 	Version int `json:"version"`
 	// MinReaderVersion is the minimum store reader version required to interpret this state.json
-	// safely (P0-10). Written by v0.8+ cold tiering (CurrentReaderVersion) and cleared on rehydrate;
+	// safely. Written by v0.8+ cold tiering (CurrentReaderVersion) and cleared on rehydrate;
 	// readers whose CurrentReaderVersion < MinReaderVersion fail explicitly instead of silently degrading.
 	MinReaderVersion int `json:"min_reader_version,omitempty"`
 	// SourceClean is what the one-off clean of a state written before source roles did (Version 1 → 2).
@@ -558,7 +558,7 @@ type SeenSession struct {
 }
 
 // HasReadIssue reports whether this session recorded a read error, page truncation, or an empty-content read
-// without any dated items (v0.5 §1.4 observability).
+// without any dated items (v0.5 section observability).
 func (s *SeenSession) HasReadIssue() bool {
 	if s == nil {
 		return false
@@ -648,7 +648,7 @@ type Store struct {
 	liveDeltaMu sync.Mutex
 	liveDelta   *LiveDeltaLog
 
-	// Lightweight atomic fast-seen.json sidecar (v0.8 PR-X6 P2-B); guarded solely by its own leaf mutex.
+	// Lightweight atomic fast-seen.json sidecar (v0.8 v0.8-slice P2-B); guarded solely by its own leaf mutex.
 	fastSeenInitMu sync.Mutex
 	fastSeen       *fastSeenStore
 
@@ -1304,7 +1304,7 @@ func (s *State) Proposal(id string) *Proposal {
 // an agent's or a bot's words. A state of an older version is cleaned once when the extension starts (SourceClean).
 const Version = 2
 
-// CurrentReaderVersion is the highest state.json min_reader_version this binary understands (P0-10).
+// CurrentReaderVersion is the highest state.json min_reader_version this binary understands.
 // v2 introduces B″-min MemberSummary projections and cold format v2 person_index.
 const CurrentReaderVersion = 2
 

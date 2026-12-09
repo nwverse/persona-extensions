@@ -265,7 +265,7 @@ func TestS3S4AuthorityAndCronObserveGates(t *testing.T) {
 	}
 }
 
-// v0.5 §1.2–1.3 & §7.2 item 1: S3 authority stratification via SessionClass + entry.IsUntrustedAgentOnly.
+// v0.5 section & section item 1: S3 authority stratification via SessionClass + entry.IsUntrustedAgentOnly.
 func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 
@@ -458,7 +458,7 @@ func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 	}
 }
 
-// v0.5 §1.3 & audit P0-3: PrecleanUnits strips supervisor conversation_send forwarding templates and patrol prompts.
+// v0.5 section & audit check: PrecleanUnits strips supervisor conversation_send forwarding templates and patrol prompts.
 func TestPrecleanStripsSupervisorForwardTemplates(t *testing.T) {
 	units := []Unit{
 		{

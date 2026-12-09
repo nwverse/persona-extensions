@@ -41,7 +41,7 @@ func collectPatterns(v any, out *[]string) {
 	}
 }
 
-// TestManifestPatternsCompile guards P0-1 (round-1 review): every regex in the shipped
+// TestManifestPatternsCompile guards check (follow-up check): every regex in the shipped
 // manifest configuration schema must compile with Go's RE2 engine. The hub's Python form
 // checker silently skips patterns it cannot compile, so a typo like the misplaced group
 // parenthesis in history_lane.windows.items.pattern would otherwise ship undetected.

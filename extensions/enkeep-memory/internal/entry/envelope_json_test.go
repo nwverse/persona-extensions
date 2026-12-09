@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// legacyEntryJSON is a frozen, synthetic pre-WP-1.1 state.json Entry fragment: it
-// carries none of the WP-1.1 envelope keys (kind/vt/qual on Entry; ch/chg/unc on
+// legacyEntryJSON is a frozen, synthetic pre-the contract state.json Entry fragment: it
+// carries none of the the contract envelope keys (kind/vt/qual on Entry; ch/chg/unc on
 // Evidence). It is written in the exact compact field order encoding/json emits for
 // the struct tags. The test pins the zero-migration guarantee: load → re-serialize
 // must be byte-for-byte identical (omitempty zero pollution).
@@ -53,7 +53,7 @@ func TestLegacyEvidenceJSONRoundTripByteStable(t *testing.T) {
 }
 
 // TestEnvelopeNewFieldsJSONShape pins the final contract names and omitempty behavior
-// for the WP-1.1 fields: populated records emit the locked keys/values; records
+// for the the contract fields: populated records emit the locked keys/values; records
 // without them emit none of the new keys.
 func TestEnvelopeNewFieldsJSONShape(t *testing.T) {
 	e := Entry{

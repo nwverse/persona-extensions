@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// DirtyRecord is one durable kb.changed hint appended to history/dirty.jsonl (design §5.2).
+// DirtyRecord is one durable kb.changed hint appended to history/dirty.jsonl.
 // The event payload only carries {kind, id, what}; Source is populated when the event itself
 // carries a source hint (future/extended payloads) and is empty for the current Hub events,
 // in which case the discovery layer resolves the authoritative source from kb metadata.
@@ -19,7 +19,7 @@ type DirtyRecord struct {
 	SeenAt string `json:"seen_at"`
 }
 
-// DirtySet is the typed, concurrency-safe view over the H1 DirtyLog primitive
+// DirtySet is the typed, concurrency-safe view over the hub-exit-support DirtyLog primitive
 // (history/dirty.jsonl). Every hint is appended as one DirtyRecord; Merged collapses repeated
 // ids (the Hub already coalesces identical event triples, but restarts and repeated bursts
 // still append duplicates); Compact removes the ids a reconciliation round has consumed and
@@ -29,7 +29,7 @@ type DirtySet struct {
 	mu  sync.Mutex
 }
 
-// NewDirtySet wraps an H1 AppendOnlyLog rooted at dirty.jsonl.
+// NewDirtySet wraps an hub-exit-support AppendOnlyLog rooted at dirty.jsonl.
 func NewDirtySet(log *AppendOnlyLog) *DirtySet {
 	return &DirtySet{log: log}
 }

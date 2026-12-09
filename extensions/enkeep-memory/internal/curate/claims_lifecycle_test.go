@@ -1542,12 +1542,12 @@ func TestClaimsPartialRefusalRestoresPriorRoundAuthoritativeEpoch(t *testing.T) 
 	scBakehouse := []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}
 	scPantry := []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}
 
-	// Publish initial snapshot (ForgetEpoch == 0) before Round 1.
+	// Publish initial snapshot (ForgetEpoch == 0) before pass.
 	c.St.Lock()
 	c.Publish()
 	c.St.Unlock()
 
-	// Build an in-flight fast event snapshotted BEFORE Round 1 (BaseForgetEpoch == 0, scope=Pantry).
+	// Build an in-flight fast event snapshotted BEFORE pass (BaseForgetEpoch == 0, scope=Pantry).
 	staleEvEntry := synthGardenObsEntry(text, unitRef, day, scPantry, false, nil)
 	staleEvEntry.Evidence[0].N = 9
 	staleEvEntry.ID = EntryID(staleEvEntry.Facet, staleEvEntry.Grain, staleEvEntry.Text, staleEvEntry.Person)
@@ -1565,7 +1565,7 @@ func TestClaimsPartialRefusalRestoresPriorRoundAuthoritativeEpoch(t *testing.T) 
 		ClaimObs:        staleObs,
 	}
 
-	// Round 1 records AuthoritativeReadEpochs[tok] = 1 (retained because fastMu is held by in-flight RunFast).
+	// pass records AuthoritativeReadEpochs[tok] = 1 (retained because fastMu is held by in-flight RunFast).
 	c.St.Lock()
 	c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-r1")
 	c.forgetClaimsForUnitDayOnce(unitRef, day)
@@ -1574,23 +1574,23 @@ func TestClaimsPartialRefusalRestoresPriorRoundAuthoritativeEpoch(t *testing.T) 
 	c.finishClaimsReread()
 	if got := c.St.S.AuthoritativeReadEpochs[tok]; got != 1 {
 		c.St.Unlock()
-		t.Fatalf("Round 1 AuthoritativeReadEpochs[%s] = %d, want 1", tok, got)
+		t.Fatalf("pass AuthoritativeReadEpochs[%s] = %d, want 1", tok, got)
 	}
 
-	// Round 2 (forced rerun) advances AuthoritativeReadEpochs[tok] to 2, then hits partial refusal.
-	// Undoing Round 2 MUST restore Round 1's epoch (1), NOT delete the token!
+	// pass (forced rerun) advances AuthoritativeReadEpochs[tok] to 2, then hits partial refusal.
+	// Undoing pass MUST restore pass's epoch (1), NOT delete the token!
 	c.St.S.ForceReruns = []string{day}
 	c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-r2")
 	c.forgetClaimsForUnitDayOnce(unitRef, day)
 	if got := c.St.S.AuthoritativeReadEpochs[tok]; got != 2 {
 		c.St.Unlock()
-		t.Fatalf("Round 2 AuthoritativeReadEpochs[%s] = %d, want 2", tok, got)
+		t.Fatalf("pass AuthoritativeReadEpochs[%s] = %d, want 2", tok, got)
 	}
 	c.finishUnitClaimsReread(unitRef, day, true)
 	c.finishClaimsReread()
 	if got := c.St.S.AuthoritativeReadEpochs[tok]; got != 1 {
 		c.St.Unlock()
-		t.Fatalf("undoing Round 2 must restore Round 1 epoch=1 (not delete), got %d", got)
+		t.Fatalf("undoing pass must restore pass epoch=1 (not delete), got %d", got)
 	}
 	if err := c.St.Save(); err != nil {
 		c.St.Unlock()
@@ -1599,7 +1599,7 @@ func TestClaimsPartialRefusalRestoresPriorRoundAuthoritativeEpoch(t *testing.T) 
 	c.Publish()
 	c.St.Unlock()
 
-	// The pre-Round-1 fast event (BaseForgetEpoch == 0) now arrives and drains:
+	// The pre-pass fast event (BaseForgetEpoch == 0) now arrives and drains:
 	// restored epoch 1 > 0 MUST still block stale Pantry while retaining its evidence row.
 	if _, _, err := c.St.LiveDelta().Append(staleEv); err != nil {
 		t.Fatalf("LiveDelta Append: %v", err)
@@ -1609,7 +1609,7 @@ func TestClaimsPartialRefusalRestoresPriorRoundAuthoritativeEpoch(t *testing.T) 
 	}
 	got := c.St.S.Entries[id]
 	if len(got.Claims.G) != 1 || got.Claims.G[0].K.Sc[0].N != "bakehouse" {
-		t.Fatalf("pre-Round-1 fast event leaked past Round 2 partial-refusal undo: %+v", got.Claims.G)
+		t.Fatalf("pre-pass fast event leaked past pass partial-refusal undo: %+v", got.Claims.G)
 	}
 	if ok, why := got.Claims.ReadableFor(got.Evidence); !ok {
 		t.Fatalf("Claims not readable after stale fast event: %s", why)

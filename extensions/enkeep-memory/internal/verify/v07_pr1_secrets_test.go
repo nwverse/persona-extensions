@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestV07PR1SecretsEntropyAndPrefixes(t *testing.T) {
+func TestV07SecretsEntropyAndPrefixes(t *testing.T) {
 	// Synthetic 86-character high-entropy base64url strings (64 random bytes encoded as 86 chars),
 	// including embedded after URL/path slashes so slash separators never mask the token.
 	suspicious86Standalone := "aB9kLm2Pq7Rs4Tu8Vw1Xy3Za6Bc0De5Fg9Hi2Jk4Mn7Op1Qr6St8Uv2Wx5Yz0Ab3Cd7Ef9Gh1Ij4Kl6Mn8OpQr"

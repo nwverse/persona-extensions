@@ -668,22 +668,22 @@ func TestClaimsManualRetirementsNeverAcceptSightings(t *testing.T) {
 		t.Fatal("rejected hypothesis must not accept new claims")
 	}
 
-	// 2. W0 transitional seed retirement (Status=Retired, ValidTo set, flagSettleV2W0Retired).
+	// 2. transitional-seed transitional seed retirement (Status=Retired, ValidTo set, flagSettleV2W0Retired).
 	w0ID := c.Observe(synthGardenObsEntry("store bulb crates in cool cellar", "chats/garden-w0", "2026-11-01", sc, false, nil), "r3")
 	w0 := c.St.S.Entries[w0ID]
 	w0.Status = entry.Retired
 	w0.ValidTo = "2026-12-01"
 	w0.Flags = append(w0.Flags, flagSettleV2W0Retired)
 	if isExpiredRetired(w0) {
-		t.Fatal("W0 transitional seed retirement must not match isExpiredRetired")
+		t.Fatal("transitional-seed transitional seed retirement must not match isExpiredRetired")
 	}
 	beforeW0, _ := json.Marshal(w0.Claims)
 	if got := c.Observe(synthGardenObsEntry("store bulb crates in cool cellar", "chats/garden-w0-2", "2026-12-06", sc, false, nil), "r4"); got != "" {
-		t.Fatalf("W0 retired entry must return \"\", got %q", got)
+		t.Fatalf("transitional-seed retired entry must return \"\", got %q", got)
 	}
 	afterW0, _ := json.Marshal(c.St.S.Entries[w0ID].Claims)
 	if string(beforeW0) != string(afterW0) {
-		t.Fatal("W0 retired entry must not accept new claims")
+		t.Fatal("transitional-seed retired entry must not accept new claims")
 	}
 }
 

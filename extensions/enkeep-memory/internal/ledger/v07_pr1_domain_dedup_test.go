@@ -8,7 +8,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-func TestV07PR1CrossDomainRequiresDistinctEventsAndDedupesViolations(t *testing.T) {
+func TestV07CrossDomainRequiresDistinctEventsAndDedupesViolations(t *testing.T) {
 	const sharedQuote = "Never skip verification before merging code"
 	const sharedDay = "2026-11-15"
 	const sharedRef = "agents/host-a/ses-1"

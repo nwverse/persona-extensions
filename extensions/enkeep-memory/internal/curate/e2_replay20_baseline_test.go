@@ -8,7 +8,7 @@ package curate
 //   3. one graph Assertion (exercising ingestGraph and relationEntry).
 //
 // The golden snapshot of all produced entries is recorded on origin/main BEFORE
-// E2 and byte-compared on the E2 branch, pinning RE2-5 / RE2-14. Fully
+// E2 and byte-compared on the E2 branch, pinning review-check / review-check. Fully
 // synthetic English data, offline, zero model calls.
 
 import (

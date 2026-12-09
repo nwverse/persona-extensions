@@ -93,7 +93,7 @@ type Unit struct {
 	Tags    []string
 	Members []Person // the unit's own members (meta.people), the user's own person entries included or not
 	// Attendees are attendee display names from recording minutes (minutes.json.attendees), used to supplement
-	// Members when meta.people is absent or incomplete (v0.5 P0-1).
+	// Members when meta.people is absent or incomplete (v0.5 check).
 	Attendees []string
 	// Minutes is optional raw minutes.json for a recording, parsed for attendees when Attendees is empty.
 	Minutes json.RawMessage
@@ -329,7 +329,7 @@ func Quoted(body, quote string) bool {
 	return ok
 }
 
-// Group chats (design v2 §4.2, 0.2.0-beta.38): a message that replies to or quotes another carries the other's words
+// Group chats: a message that replies to or quotes another carries the other's words
 // in a quote block: "> …" lines, the part after a "- - - -" separator (a WeChat reference), a "回复 X：…" / "引用 X：…"
 // / "Reply to X: …" lead, a forwarded chat record. Only the rest is the sender's own.
 var (

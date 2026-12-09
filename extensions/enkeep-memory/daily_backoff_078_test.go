@@ -317,9 +317,9 @@ func TestDailyFailureBackoffAndNonStarvation078(t *testing.T) {
 	}
 }
 
-// TestAppScheduledDailyRefusalRetriesThenAccepts078 verifies RR-2 end-to-end through app.tick():
+// TestAppScheduledDailyRefusalRetriesThenAccepts078 verifies refusal-rule end-to-end through app.tick():
 // the first 2 scheduled daily attempts with a refused conversation fail and back off 5m and 15m;
-// the 3rd attempt accepts the skip, completes the day, clears backoff, and reports honest RR-3 wording
+// the 3rd attempt accepts the skip, completes the day, clears backoff, and reports honest refusal-rule wording
 // in enkeep_rerun_status. A second subtest verifies mid-retry recovery reads all conversations with 0 skips.
 func TestAppScheduledDailyRefusalRetriesThenAccepts078(t *testing.T) {
 	const day = "2026-12-06"
@@ -405,7 +405,7 @@ func TestAppScheduledDailyRefusalRetriesThenAccepts078(t *testing.T) {
 			t.Fatalf("attempt 2 backoff = (%v, %d, %v), want fails=2 wait=15m", next, fails, ok)
 		}
 
-		// Attempt 3 (t+20m): accepts skip, finishes day, clears backoff, and surfaces RR-3 honest status.
+		// Attempt 3 (t+20m): accepts skip, finishes day, clears backoff, and surfaces refusal-rule honest status.
 		advance(15 * time.Minute)
 		a.tick(t.Context())
 		waitUntilIdle(t, a, 10*time.Second)
@@ -457,7 +457,7 @@ func TestAppScheduledDailyRefusalRetriesThenAccepts078(t *testing.T) {
 
 // TestDailyBackoffExclusionsResetAndWeeklyDeferral078 covers: ErrAway/ModelPause and
 // pause_background exclusions from dailyBackoff, UpdateConfig clearing backoff on daily_at change
-// or unpause, weekly staying deferred while yesterday's daily is in backoff, and RR-4 rerun days
+// or unpause, weekly staying deferred while yesterday's daily is in backoff, and refusal-rule rerun days
 // not recording daily backoff or retry-after error text.
 func TestDailyBackoffExclusionsResetAndWeeklyDeferral078(t *testing.T) {
 	// Monday 2026-12-07 06:00 UTC -> both daily (03:30) and Monday weekly (05:30) are due.
@@ -619,13 +619,13 @@ func TestDailyBackoffExclusionsResetAndWeeklyDeferral078(t *testing.T) {
 		}
 		waitUntilIdle(t, a, 10*time.Second)
 		if _, fails, ok := a.dailyBackoffUntil(pastDay); ok || fails != 0 {
-			t.Fatalf("RR-4: rerun day %s must not enter dailyBackoff, got ok=%v fails=%d", pastDay, ok, fails)
+			t.Fatalf("refusal-rule: rerun day %s must not enter dailyBackoff, got ok=%v fails=%d", pastDay, ok, fails)
 		}
 		a.mu.Lock()
 		lastErr := a.lastErr
 		a.mu.Unlock()
 		if strings.Contains(lastErr, "后重试") {
-			t.Fatalf("RR-4: rerun day lastErr must not promise retry-after backoff: %q", lastErr)
+			t.Fatalf("refusal-rule: rerun day lastErr must not promise retry-after backoff: %q", lastErr)
 		}
 	})
 }

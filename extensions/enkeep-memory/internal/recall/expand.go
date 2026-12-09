@@ -67,7 +67,7 @@ var skelCache struct {
 }
 
 // ClearSkeletonCache drops the cached 1-hop skeleton graph index so old *store.Graph snapshots
-// become eligible for GC immediately when caches are invalidated (v0.7 PR-1 / PR-0 §4.2 fix).
+// become eligible for GC immediately when caches are invalidated (v0.7 PR-1 / PR-0 section fix).
 func ClearSkeletonCache() {
 	skelCache.mu.Lock()
 	skelCache.idx = nil
@@ -319,7 +319,7 @@ type matchedEntity struct {
 }
 
 // genericEntityStop lists generic common nouns, pronouns, broad roles, and short ASCII tokens that must never trigger
-// 1-hop entity expansion (v0.5 §6.4: prevents false fan-out from "记忆插件", "self", "用户", pronouns, or hex IDs).
+// 1-hop entity expansion (v0.5 section: prevents false fan-out from "记忆插件", "self", "用户", pronouns, or hex IDs).
 var genericEntityStop = map[string]bool{
 	// Generic Chinese nouns, pronouns, and roles.
 	"文档": true, "系统": true, "模型": true, "任务": true, "测试": true, "配置": true, "工具": true,
@@ -368,7 +368,7 @@ var genericEntityStop = map[string]bool{
 }
 
 // isHexOrIDToken reports whether normalized token nq is a pure numeric string, a pure hexadecimal hash/ID token,
-// or an internal prefixed ID (which must never trigger 1-hop graph expansion, v0.5 §6.4).
+// or an internal prefixed ID (which must never trigger 1-hop graph expansion, v0.5 section).
 func isHexOrIDToken(nq string) bool {
 	if nq == "" {
 		return false

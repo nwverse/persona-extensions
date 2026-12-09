@@ -1,6 +1,6 @@
 package curate
 
-// Round-1 line-review rework tests for Draft PR #1682 (WP-1.3, base d88c7a77).
+// pass line-review rework tests for Draft PR #1682 (the contract, base d88c7a77).
 // All fixtures are fully synthetic and offline; no model calls.
 
 import (
@@ -15,12 +15,12 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
-// TestWP13R1FillEnvelopeRoutesThroughMutateCOW covers P0-1:
+// TestFillEnvelopeRoutesThroughMutateCOW covers check:
 // fillExtractV2Envelope must write through c.mutateEntry (store.MutateEntry) so
 // the Copy-on-Write generation clone and the cold-tier dirty mark are honored.
 // With a published snapshot generation, the original published pointer must not
 // be mutated in place, and the persisted ValidTime must be a private copy.
-func TestWP13R1FillEnvelopeRoutesThroughMutateCOW(t *testing.T) {
+func TestFillEnvelopeRoutesThroughMutateCOW(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	id := "entry-synth-r1-cow"
 	e0 := &entry.Entry{
@@ -76,12 +76,12 @@ func TestWP13R1FillEnvelopeRoutesThroughMutateCOW(t *testing.T) {
 	}
 }
 
-// TestWP13R1NonRealQuoteSkipsRewriteCall covers P0-2A: an English/self-worded
+// TestNonRealQuoteSkipsRewriteCall covers check: an English/self-worded
 // observation tagged ctx="quote" would fail the zh-Hans wording check and
 // previously triggered a rewrite model call inside fixWording before the G10
 // filter ran. Now fixWording skips NonReal items: the counting rewriter must
 // be invoked zero times, the G10 counter increments, and no Entry is written.
-func TestWP13R1NonRealQuoteSkipsRewriteCall(t *testing.T) {
+func TestNonRealQuoteSkipsRewriteCall(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	u, d := buildGoldenUnit(gChatUnit("synth-r1-quote", "dm",
 		gLine{n: 1, speaker: "我", body: `合成转述块："This is a quoted line from someone else"`}))
@@ -125,9 +125,9 @@ func TestWP13R1NonRealQuoteSkipsRewriteCall(t *testing.T) {
 	}
 }
 
-// TestWP13R1IngestObservationsNilV2Safe covers P0-2B: a nil/short v2 slice
+// TestIngestObservationsNilV2Safe covers check: a nil/short v2 slice
 // must not panic at any indexed access, and real observations still ingest.
-func TestWP13R1IngestObservationsNilV2Safe(t *testing.T) {
+func TestIngestObservationsNilV2Safe(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	u, d := buildGoldenUnit(gChatUnit("synth-r1-nil", "dm", gL(1, "合成 R1 安全条目台词")))
 	w := c.window(u, d.Shown, nil)
@@ -153,10 +153,10 @@ func TestWP13R1IngestObservationsNilV2Safe(t *testing.T) {
 	c.ingestObservations(w, u, goldenV2Known(), triage.TierOwn, obs, []string{"合成Owner"}, nil, done2, run2, []extractObsNorm{})
 }
 
-// TestWP13R1LexiconWholeTermsOnly covers P1: under every budget the packed
+// TestLexiconWholeTermsOnly covers P1: under every budget the packed
 // lexicon is within the byte cap, valid UTF-8, and every separator item is a
 // complete input term — never a truncated half word.
-func TestWP13R1LexiconWholeTermsOnly(t *testing.T) {
+func TestLexiconWholeTermsOnly(t *testing.T) {
 	st := &store.State{Contacts: map[string]*entry.Contact{}}
 	st.Contacts["person:synth-r1-lx-1"] = &entry.Contact{Person: "person:synth-r1-lx-1", Name: "合成阿尔法", Score: 3}
 	st.Contacts["person:synth-r1-lx-2"] = &entry.Contact{Person: "person:synth-r1-lx-2", Name: "合成贝塔", Score: 3}

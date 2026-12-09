@@ -69,7 +69,7 @@ const (
 	// It carries no UserOwned privilege; migrate-v04 rewrites it to OriginAssistantNote.
 	Handwritten Origin = "handwritten"
 	// Seed is the user's own profile or rules confirmed elsewhere (another memory, a notes file), imported
-	// (enkeep_seed_import, unified memory design v2 §11.2). Unlike the others it starts a candidate: it reaches the
+	// (enkeep_seed_import, unified memory design v2 section). Unlike the others it starts a candidate: it reaches the
 	// exits only once the user's own records bear it out (an action filed under it), and never while K21 is off.
 	Seed Origin = "seed"
 )
@@ -79,7 +79,7 @@ func IsAssistantNote(o Origin) bool {
 	return o == OriginAssistantNote || o == Handwritten
 }
 
-// MemoryClass classifies an entry's architectural role, lifecycle and exit routing (0.4.0 §1.3).
+// MemoryClass classifies an entry's architectural role, lifecycle and exit routing (0.4.0 section).
 type MemoryClass string
 
 const (
@@ -159,14 +159,14 @@ type Scope struct {
 	Name string `json:"name,omitempty"`
 }
 
-// Source codes (design §3). Evidence carries one; the sources card lists them.
+// Source codes. Evidence carries one; the sources card lists them.
 const (
 	SrcAssistant = "S1"  // the user's chats with the assistant (assistant.read)
 	SrcAsk       = "S2"  // ask_user questions and answers (agents.read interactions)
 	SrcAgent     = "S3"  // other agents' sessions: text and folded work (agents.read items, fold_work=1)
 	SrcTools     = "S4"  // a dug segment of tool calls and results, from S3 or the assistant's own session
 	SrcTodo      = "S5"  // to-dos and their decisions (todos.read)
-	SrcMemory    = "S6"  // the assistant's hand-written memory (H2)
+	SrcMemory    = "S6"  // the assistant's hand-written memory (history-discovery)
 	SrcAbout     = "S7"  // "about me" (assistant.ask, NotesEffective)
 	SrcChat      = "S8"  // connected message sources: chats, mail, code, docs, meetings, events (kb.read)
 	SrcKB        = "S9"  // the knowledge base's people, projects, relations and kb.owner
@@ -203,12 +203,12 @@ type Evidence struct {
 	Space          string           `json:"space,omitempty"`
 	SourceRev      string           `json:"source_rev,omitempty"`
 	MinutesVersion int              `json:"minutes_version,omitempty"`
-	// WP-1.1 channel/envelope provenance (locked master plan §4.1, §4.3), all optional
+	// the contract channel/envelope provenance, all optional
 	// with omitempty so legacy evidence rows round-trip unchanged.
 	// Ch is the five-level channel (ChannelConfirm…ChannelDerived). It is normally left
 	// empty and derived purely from Source plus authority/unit metadata by ChannelOf;
 	// it is persisted only when a source adapter has more exact channel information.
-	// The I-9 speech floor in ChannelOf keeps S11 recordings on ChannelASR even when a
+	// The invariant speech floor in ChannelOf keeps S11 recordings on ChannelASR even when a
 	// stale or wrong explicit value is present.
 	Ch Channel `json:"ch,omitempty"`
 	// Chg marks that the line expresses a change from one value to another.
@@ -217,9 +217,9 @@ type Evidence struct {
 	// speech transcription; such a row must not fill a core slot alone.
 	Unc bool `json:"unc,omitempty"`
 	// Era is the provenance epoch stamp of this evidence line (locked master
-	// plan §4.1, invariant I-8, Wave 3 WP-3.1). Empty means the live daily
+	// plan section, invariant invariant, history-lane the contract). Empty means the live daily
 	// lane; EraHistory ("history") is stamped on every evidence row produced by
-	// the H3 history executor from the one-pass 6-7 year backfill. History-era
+	// the history-executor history executor from the one-pass 6-7 year backfill. History-era
 	// evidence is isolated: it never counts toward active days and never joins
 	// rule/trait frequency promotion; volatile core slots are never turned by
 	// it, while stable empty slots may be filled with a historical date mark.
@@ -228,8 +228,8 @@ type Evidence struct {
 	Era string `json:"era,omitempty"`
 }
 
-// Era labels the evidence epoch (master plan §4.1 / I-8). The empty string is
-// the default live-lane era; EraHistory marks the Wave 3 historical backfill.
+// Era labels the evidence epoch. The empty string is
+// the default live-lane era; EraHistory marks the history-lane historical backfill.
 const EraHistory = "history"
 
 // HasQuote reports whether ev carries a quote either inline or externalized in quotes-v3.jsonl.
@@ -255,7 +255,7 @@ type Impact struct {
 	Object string `json:"object,omitempty"` // the person, project, machine, tool or kind of task
 }
 
-// Moments an impact may name: each maps to an exit (§6).
+// Moments an impact may name: each maps to an exit.
 var Moments = []string{
 	"every_turn",   // exit A
 	"ask_user",     // exit A, F: when asking the user
@@ -303,11 +303,11 @@ type ExportText struct {
 	Withheld bool `json:"withheld,omitempty"`
 }
 
-// EntryKind is the WP-1.1 envelope kind of an Entry (locked master plan §4.1,
+// EntryKind is the the contract envelope kind of an Entry (the design contract,
 // 2026-12-05 final master plan). The empty value is a legacy entry: it carries none
 // of the new envelope fields and every existing behavior stays byte-for-byte
 // unchanged. The six kinds share one ValidTime structure and differ only in lifecycle
-// policy (master plan §4.2).
+// policy.
 type EntryKind string
 
 const (
@@ -327,8 +327,8 @@ func (k EntryKind) Valid() bool {
 	return slices.Contains(EntryKinds, k)
 }
 
-// ValidTime is the all-kind valid-time block of the WP-1.1 envelope (master plan
-// §4.2): one structure, one set of primitives for every EntryKind, with no
+// ValidTime is the all-kind valid-time block of the the contract envelope (master plan
+// section): one structure, one set of primitives for every EntryKind, with no
 // rank-specific or age-specific fields. F and T are the inclusive start and the
 // exclusive end, each written at one of three precisions: "YYYY", "YYYY-MM" or
 // "YYYY-MM-DD"; an empty bound means open. The observation time stays the evidence
@@ -369,11 +369,11 @@ type Entry struct {
 	// Text is the body in the target language. Quotes in Evidence stay as said.
 	Text string `json:"text"`
 
-	// WP-1.1 envelope (master plan §4.1): optional kind, the all-kind valid-time block
+	// the contract envelope: optional kind, the all-kind valid-time block
 	// and the caliber qualifier kept verbatim for slot rendering. Every field is
 	// omitempty so legacy state files load and re-serialize byte-for-byte identical and
 	// old entries keep their exact behavior. The Evidence.Era field arrived with the
-	// Wave 3 stamping executor (WP-3.1, invariant I-8); see EraHistory.
+	// history-lane stamping executor; see EraHistory.
 	Kind EntryKind  `json:"kind,omitempty"`
 	Vt   *ValidTime `json:"vt,omitempty"`
 	Qual string     `json:"qual,omitempty"`
@@ -455,7 +455,7 @@ type Entry struct {
 
 	Origin        Origin      `json:"origin"`
 	OriginVersion string      `json:"origin_version,omitempty"` // prompt@ruleset, or the memory file's hash
-	MemoryClass   MemoryClass `json:"memory_class,omitempty"`   // 0.4.0 §1.3 architectural class
+	MemoryClass   MemoryClass `json:"memory_class,omitempty"`   // 0.4.0 section architectural class
 	Seed          *SeedInfo   `json:"seed,omitempty"`           // Origin Seed: where it came from
 
 	User       *UserEdit   `json:"user,omitempty"`
@@ -518,7 +518,7 @@ func (e *Entry) Live() bool {
 	return true
 }
 
-// IsTrueUserOwned is the single source of truth for T0 user-sovereign entries (0.4.0 §1.2):
+// IsTrueUserOwned is the single source of truth for T0 user-sovereign entries (0.4.0 section):
 // SelfReport ("about me"), FromOnboarding, Pinned, or a non-empty user edit.
 // S6 assistant notes (OriginAssistantNote and legacy Handwritten) are never user-owned.
 func IsTrueUserOwned(e *Entry) bool {
@@ -564,7 +564,7 @@ var (
 	// It holds no deployment-specific or personal names: a deployment's own hosts, private services and internal
 	// tools come exclusively from its runtime ops term list (internal/opsterms), consulted beside these patterns.
 	// Generic collaboration/dispatch verbs (ask_user, todo_create, decisions_query, etc.) are intentionally excluded
-	// so cross-project interaction contracts are not misclassified as environment runbooks (v0.6 P0-4/P1-1/P1-8).
+	// so cross-project interaction contracts are not misclassified as environment runbooks (v0.6 check/check/check).
 	opsRunbookInfraRe = regexp.MustCompile(`(?i)` +
 		`localhost:\d+|127\.0\.0\.1|\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b` +
 		`|\b(wsl2?|vps|nas|ec2|s3|rds|k8s|kubernetes|nginx|caddy|systemd|vpn|wireguard|cdn|` +
@@ -577,7 +577,7 @@ var (
 
 	// opsRunbookZHRe detects Chinese concrete environment/deployment/CI/script/quota/platform-mechanism runbooks.
 	// Generic collaboration rules (progress reporting, authorized execution, PR/milestone governance) are excluded so
-	// they pass cleanly into ClassUniversalContract (v0.5 §2.5, v0.6 §3.3).
+	// they pass cleanly into ClassUniversalContract (v0.5 section, v0.6 section).
 	opsRunbookZHRe = regexp.MustCompile(`(?i)` +
 		`部署到|部署脚本|放\s*VPS|CI\s*门禁|门禁脚本|门禁机|构建机|测试机|预发机|定时脚本|端口转发|跳板机|容器镜像|镜像升级|` +
 		`轮换密钥|API\s*限流|额度.{0,8}分流|改配置前.{0,6}备份|工作树|推分支|拉取仓库|环境变量|` +
@@ -602,7 +602,7 @@ func isConcreteInfraScopeName(name string) bool {
 		opsScopeInfraRe.MatchString(n)
 }
 
-// ClassifyOpsRunbook deterministically reports whether e is a Class C environment/tool procedure (v0.5 §2.5, v0.6 §3.3):
+// ClassifyOpsRunbook deterministically reports whether e is a Class C environment/tool procedure (v0.5 section, v0.6 section):
 // an entry explicitly tagged ClassEnvProcedure or ClassOpsRunbook (when not refined to another v0.6 class such as
 // workflow_policy or universal_contract), or any non-world/non-people entry whose own text or concrete infra object
 // scope binds to specific hosts, CLI commands, flags, scripts, APIs, or deployment-configured opsterms.
@@ -649,7 +649,7 @@ func ClassifyOpsRunbook(e *Entry) bool {
 		}
 	}
 	// Lift blanket Tools ban ONLY for explicitly global or cross-project rules with zero concrete infra bindings;
-	// unclassified Tools entries default safely to env_procedure/ops_runbook (v0.6 P0-4/P1-1).
+	// unclassified Tools entries default safely to env_procedure/ops_runbook (v0.6 check/check).
 	if e.Facet == Tools {
 		crossProject := e.Leverage != nil && (e.Leverage.Reach == ReachCrossProject || e.Leverage.Reach == ReachEveryTurn)
 		return !(hasGlobal || crossProject)

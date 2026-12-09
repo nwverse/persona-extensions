@@ -1,6 +1,6 @@
 package main
 
-// Rule & Guardrail Ledger page (v0.5 §2, §6.1, Open: "ledger" and Open: "lr:<ruleID>"):
+// Rule & Guardrail Ledger page (v0.5 section, section, Open: "ledger" and Open: "lr:<ruleID>"):
 //   - Displays [硬] / [界] / [契] / [画] rules with evidence counts, ViolationCount, RecentViol14d,
 //     and live ExitTrace standing/excluded disposition;
 //   - Displays ExitTrace Top-20 non-standing important items with explicit exclusion reasons;

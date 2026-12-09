@@ -18,7 +18,7 @@ func (e *Entry) EffectiveMemoryClass() MemoryClass {
 	return e.MemoryClass
 }
 
-// DerivedAlias is a read-only alias derived from the entity graph (v0.6 P0-7).
+// DerivedAlias is a read-only alias derived from the entity graph (v0.6 check).
 // It is used solely for memory.entries Subjects matching and must never be written to
 // Contact.Aliases or passed into card-merge expansion.
 type DerivedAlias struct {
@@ -27,7 +27,7 @@ type DerivedAlias struct {
 	Evidence string `json:"evidence,omitempty"` // source node ID or evidence reference
 }
 
-// LineageTombstone records a shared rejection tombstone keyed by rule and evidence lineage (v0.6 P0-8)
+// LineageTombstone records a shared rejection tombstone keyed by rule and evidence lineage (v0.6 check)
 // so rejected portrait claims and retired ledger rules never resurrect across rewording, seed imports, or merges.
 type LineageTombstone struct {
 	LedgerRef       string   `json:"ledger_ref,omitempty"`
