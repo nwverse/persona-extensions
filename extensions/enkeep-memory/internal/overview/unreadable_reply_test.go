@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,8 +134,19 @@ func TestOverviewStepsHandleUnreadableOutputWithoutAdvancingContractsSig(t *test
 		if run.Counts["synth_refused"] != 0 {
 			t.Fatalf("synth_refused = %d, want 0 (unreadable must not increment refusal count)", run.Counts["synth_refused"])
 		}
+		if run.Counts["synth_unreadable"] != 1 {
+			t.Fatalf("synth_unreadable = %d, want 1", run.Counts["synth_unreadable"])
+		}
 		if !slices.Contains(synthFacets, string(entry.Judgement)) || !slices.Contains(synthFacets, string(entry.Workflow)) {
 			t.Fatalf("synthFacets = %v, want both judgement and workflow", synthFacets)
+		}
+		zhSec := Section(s, run, "zh-Hans")
+		if !strings.Contains(zhSec, "本次有 1 个批次／分面因回复不可解析已跳过，可手动重跑该周期总览补齐。") {
+			t.Fatalf("zh weekly Section missing unreadable skip notice:\n%s", zhSec)
+		}
+		enSec := Section(s, run, "en")
+		if !strings.Contains(enSec, "1 batch(es)/facet(s) were skipped due to unreadable model replies; run the periodic overview manually to retry.") {
+			t.Fatalf("en weekly Section missing unreadable skip notice:\n%s", enSec)
 		}
 	})
 
@@ -275,8 +287,8 @@ func TestOverviewStepsHandleUnreadableOutputWithoutAdvancingContractsSig(t *test
 			if _, err := r1.SyncContracts(context.Background(), st, s, run1, "", stamp(now)); err != nil {
 				t.Fatalf("run1 SyncContracts error: %v", err)
 			}
-			if *calls1 != 1 || run1.Counts["contracts_refused"] != 0 || run1.Counts["contract_batches"] != 1 {
-				t.Fatalf("run1 calls=%d counts=%v, want calls=1 contracts_refused=0 contract_batches=1", *calls1, run1.Counts)
+			if *calls1 != 1 || run1.Counts["contracts_refused"] != 0 || run1.Counts["contracts_unreadable"] != 1 || run1.Counts["contract_batches"] != 1 {
+				t.Fatalf("run1 calls=%d counts=%v, want calls=1 contracts_refused=0 contracts_unreadable=1 contract_batches=1", *calls1, run1.Counts)
 			}
 			if s.ContractsSig != "" {
 				t.Fatalf("run1 advanced ContractsSig to %q despite unreadable batch", s.ContractsSig)
@@ -290,6 +302,113 @@ func TestOverviewStepsHandleUnreadableOutputWithoutAdvancingContractsSig(t *test
 			}
 			if *calls2 != 1 || len(*seen2) != 4 || s.ContractsSig == "" {
 				t.Fatalf("run2 calls=%d seen=%d sig=%q, want calls=1 seen=4 non-empty sig", *calls2, len(*seen2), s.ContractsSig)
+			}
+		})
+	}
+
+	for _, mode := range []string{ApplicabilityMergeOff, ApplicabilityMergeOn} {
+		t.Run("monthly_merge_skips_unreadable_facet_counts_and_renders_report_notice_"+mode, func(t *testing.T) {
+			st := state()
+			s := newState()
+			s.Patterns["ov:j1"] = &Pattern{ID: "ov:j1", Facet: string(entry.Judgement), Text: "Inspect orchard gravel trenches before rain", Lifecycle: Core, Created: stamp(now), UpdatedAt: stamp(now)}
+			s.Patterns["ov:j2"] = &Pattern{ID: "ov:j2", Facet: string(entry.Judgement), Text: "Check raised-bed drainage channels before rain", Lifecycle: Core, Created: stamp(now), UpdatedAt: stamp(now)}
+			s.Patterns["ov:w1"] = &Pattern{ID: "ov:w1", Facet: string(entry.Workflow), Text: "Warm stone hearth gradually before loading rye", Lifecycle: Core, Created: stamp(now), UpdatedAt: stamp(now)}
+			s.Patterns["ov:w2"] = &Pattern{ID: "ov:w2", Facet: string(entry.Workflow), Text: "Preheat deck brick slowly before baking loaves", Lifecycle: Core, Created: stamp(now), UpdatedAt: stamp(now)}
+
+			rt := &model.Route{
+				Long:  "synth-unused-long",
+				Short: "synth-unused-short",
+				Stats: model.OpenStats(t.TempDir(), now),
+				Now:   func() time.Time { return now },
+			}
+			var mergeFacets []string
+			hub := model.Hub{
+				Route: rt,
+				TestCall: func(_ context.Context, params, out any) error {
+					b, _ := json.Marshal(params)
+					var p struct {
+						Label    string `json:"label"`
+						Messages []struct {
+							Content string `json:"content"`
+						} `json:"messages"`
+						Models []string `json:"models"`
+					}
+					_ = json.Unmarshal(b, &p)
+					userText := ""
+					if len(p.Messages) > 0 {
+						userText = p.Messages[0].Content
+					}
+					if p.Label == "overview_merge" {
+						var in mergeInput
+						_ = json.Unmarshal([]byte(userText), &in)
+						mergeFacets = append(mergeFacets, in.Facet)
+						if in.Facet == string(entry.Judgement) {
+							data, _ := json.Marshal(wire.ModelInvalidOutput{
+								Problem: "the reply has no JSON value (the reply was cut off at max_tokens)",
+								Text:    "",
+							})
+							return &ext.Error{
+								Code:    wire.ModelErrorCodeInvalidOutput,
+								Message: "model.complete: the reply has no JSON value (the reply was cut off at max_tokens)",
+								Data:    data,
+							}
+						}
+					}
+					reply := `{"groups":[]}`
+					if p.Label == "overview_counter" {
+						reply = `{"verdicts":[]}`
+					}
+					res := struct {
+						wire.ModelCompleteResult
+						Candidate string `json:"candidate,omitempty"`
+					}{
+						ModelCompleteResult: wire.ModelCompleteResult{
+							Text:       reply,
+							JSON:       json.RawMessage(reply),
+							Model:      p.Models[0],
+							StopReason: "end_turn",
+						},
+						Candidate: p.Models[0],
+					}
+					rb, _ := json.Marshal(res)
+					return json.Unmarshal(rb, out)
+				},
+			}
+
+			r := &Runner{
+				M:                  hub,
+				Long:               "synth-long",
+				Short:              "synth-short",
+				Lang:               "en",
+				Now:                func() time.Time { return now },
+				ApplicabilityMerge: mode,
+			}
+			run, err := r.Monthly(context.Background(), st, s, "2026-11", "2026-12-01")
+			if err != nil {
+				t.Fatalf("Monthly aborted on unreadable judgement facet: %v", err)
+			}
+			if run.Counts["merge_refused"] != 0 || run.Counts["merge_unreadable"] != 1 {
+				t.Fatalf("monthly counts = %v, want merge_refused=0 merge_unreadable=1", run.Counts)
+			}
+			if !slices.Contains(mergeFacets, string(entry.Judgement)) || !slices.Contains(mergeFacets, string(entry.Workflow)) {
+				t.Fatalf("mergeFacets = %v, want both judgement and workflow", mergeFacets)
+			}
+			zhSec := Section(s, run, "zh-Hans")
+			if !strings.Contains(zhSec, "本次有 1 个批次／分面因回复不可解析已跳过，可手动重跑该周期总览补齐。") {
+				t.Fatalf("zh monthly Section missing unreadable skip notice:\n%s", zhSec)
+			}
+			enSec := Section(s, run, "en")
+			if !strings.Contains(enSec, "1 batch(es)/facet(s) were skipped due to unreadable model replies; run the periodic overview manually to retry.") {
+				t.Fatalf("en monthly Section missing unreadable skip notice:\n%s", enSec)
+			}
+
+			// Negative control: refusal-only run must NOT emit the unreadable skip notice.
+			refRun := &Run{Period: "2026-11", Calls: 2, Counts: map[string]int{"merge_refused": 1}}
+			if sec := Section(s, refRun, "zh-Hans"); strings.Contains(sec, "回复不可解析") {
+				t.Fatalf("refusal-only Section wrongly showed unreadable notice:\n%s", sec)
+			}
+			if sec := Section(s, refRun, "en"); strings.Contains(sec, "unreadable model replies") {
+				t.Fatalf("refusal-only EN Section wrongly showed unreadable notice:\n%s", sec)
 			}
 		})
 	}

@@ -2043,7 +2043,9 @@ func TestForcedDayOnlyUnparsedRawWithBoundedPrefetchWindow(t *testing.T) {
 	logs = nil
 	dailyCalls = 0
 	mu.Unlock()
-	if !slices.ContainsFunc(run1Logs, func(s string) bool { return strings.Contains(s, "prefetched ") && strings.Contains(s, "(skipped_done=0)") }) {
+	if !slices.ContainsFunc(run1Logs, func(s string) bool {
+		return strings.Contains(s, "prefetched ") && strings.Contains(s, "(skipped_done=0)")
+	}) {
 		t.Fatalf("run1 logs missing bounded prefetch summary with skipped_done=0: %v", run1Logs)
 	}
 
@@ -2094,7 +2096,9 @@ func TestForcedDayOnlyUnparsedRawWithBoundedPrefetchWindow(t *testing.T) {
 	if run2Calls != 0 || run2.Counts["digest_replayed"] != 3 || run2.Counts["digest_unparsed_requeued"] != 0 {
 		t.Fatalf("run2 calls=%d counts=%v, want 0 calls and digest_replayed=3 unparsed_requeued=0", run2Calls, run2.Counts)
 	}
-	if !slices.ContainsFunc(run2Logs, func(s string) bool { return strings.Contains(s, "prefetched ") && strings.Contains(s, "(skipped_done=3)") }) {
+	if !slices.ContainsFunc(run2Logs, func(s string) bool {
+		return strings.Contains(s, "prefetched ") && strings.Contains(s, "(skipped_done=3)")
+	}) {
 		t.Fatalf("run2 logs missing bounded prefetch summary with skipped_done=3: %v", run2Logs)
 	}
 }

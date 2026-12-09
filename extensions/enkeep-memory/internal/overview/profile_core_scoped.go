@@ -73,6 +73,7 @@ func (r *Runner) syncProfileCoreScoped(ctx context.Context, st *store.State, s *
 			run.Counts["profile_core_refused"]++
 			run.Notes = append(run.Notes, "profile_core: the model declined")
 		} else {
+			run.Counts["profile_core_unreadable"]++
 			run.Notes = append(run.Notes, "profile_core: the model reply was unreadable")
 		}
 		return nil, nil

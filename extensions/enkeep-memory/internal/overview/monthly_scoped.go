@@ -69,6 +69,8 @@ func (r *Runner) monthlyScoped(ctx context.Context, st *store.State, s *State, m
 		if cause, ok := model.SplitCauseOf(err); ok {
 			if cause == model.SplitCauseRefused {
 				run.Counts["merge_refused"]++
+			} else {
+				run.Counts["merge_unreadable"]++
 			}
 			continue
 		}

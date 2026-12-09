@@ -101,6 +101,8 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 		if cause, ok := model.SplitCauseOf(err); ok {
 			if cause == model.SplitCauseRefused {
 				run.Counts["merge_refused"]++
+			} else {
+				run.Counts["merge_unreadable"]++
 			}
 			continue
 		}

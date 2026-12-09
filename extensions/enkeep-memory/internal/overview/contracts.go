@@ -381,6 +381,7 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 				run.Counts["contracts_refused"]++
 				run.Notes = append(run.Notes, fmt.Sprintf("contracts: the model declined batch %d", run.Counts["contract_batches"]))
 			} else {
+				run.Counts["contracts_unreadable"]++
 				run.Notes = append(run.Notes, fmt.Sprintf("contracts: the model reply was unreadable for batch %d", run.Counts["contract_batches"]))
 			}
 			continue

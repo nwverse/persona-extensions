@@ -495,6 +495,7 @@ func (r *Runner) synthesize(ctx context.Context, st *store.State, s *State, run 
 				run.Counts["synth_refused"]++
 				run.Notes = append(run.Notes, fmt.Sprintf("%s: the model declined a batch", f))
 			} else {
+				run.Counts["synth_unreadable"]++
 				run.Notes = append(run.Notes, fmt.Sprintf("%s: the model reply was unreadable", f))
 			}
 			continue
@@ -836,6 +837,8 @@ func (r *Runner) counterBatch(ctx context.Context, st *store.State, run *Run, ps
 		if cause, ok := model.SplitCauseOf(err); ok {
 			if cause == model.SplitCauseRefused {
 				run.Counts["counter_refused"]++
+			} else {
+				run.Counts["counter_unreadable"]++
 			}
 			out = counterOutput{}
 		} else if err != nil {

@@ -138,6 +138,7 @@ func (r *Runner) synthesizeScoped(ctx context.Context, st *store.State, s *State
 				run.Counts["synth_refused"]++
 				run.Notes = append(run.Notes, fmt.Sprintf("%s: the model declined a batch", f))
 			} else {
+				run.Counts["synth_unreadable"]++
 				run.Notes = append(run.Notes, fmt.Sprintf("%s: the model reply was unreadable", f))
 			}
 			continue
