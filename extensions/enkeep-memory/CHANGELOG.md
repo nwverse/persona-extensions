@@ -1,5 +1,12 @@
 # enkeep-memory changelog
 
+## 0.7.29
+
+- **Clarify inline code comments, test names, assertion messages, and synthetic test fixtures.**
+  - Rewrite Go comments across `extensions/enkeep-memory` so they describe runtime behavior directly and stay aligned with adjacent code, with zero non-comment production code changes.
+  - Rename test functions, test files, test fixture identifiers, and assertion failure messages to describe tested behavior directly while keeping total test counts, assertion semantics, and CI-registered test names unchanged; switch offset-dependent `internal/convsrc` test zones to fixed UTC-8 and refresh synthetic test placeholders and documentation (`CHANGELOG.md`, `docs/claims-rollback-runbook.md`, `internal/entry/CONTRACT.md`).
+  - No changes to runtime behavior, manifest settings schema, prompt versions, ruleset versions, `sdk/`, persisted file formats, or the root marketplace catalog.
+
 ## 0.7.28
 
 - **Throttle daily Stage 2 checkpoint saves, enforce state-before-done persistence ordering, and drain active checkpoints on shutdown (`internal/curate`, `internal/store`, `app.go`, `main.go`).**
