@@ -463,3 +463,37 @@ func TestReadingHasUserPartialExclusionGroupGradingCases(t *testing.T) {
 		t.Fatalf("seed time window = (%v, %q), want (false, empty)", ok, reason)
 	}
 }
+
+func TestReadingHasUserPartialExclusionWhenActiveAllAndTodoEnd(t *testing.T) {
+	// 1. Two direct groups with differing windows (one open, one ending 2026-12-20):
+	//    - at now=2026-12-05, ALL counting occasions are active locally -> (false, "");
+	//    - at now=2026-12-25, one occasion is active and one is expired -> (true, user_partial_exclusion_when).
+	cDiffActive := buildClaims(t,
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scProject("project-compost"), Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-wa-1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-compost")},
+		},
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scProject("project-garden"), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-20"}},
+			unit: "chats/synth-wa-2", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-garden")},
+		},
+	)
+	rDiffActive := ReadClaims(cDiffActive, ClaimsContext{ID: "synth-wa-diff", KnownProjects: []string{"project-compost", "project-garden"}})
+	if ok, reason := ReadingHasUserPartialExclusion(rDiffActive, nil, "2026-12-05"); ok || reason != "" {
+		t.Fatalf("differing windows all currently active at 2026-12-05 = (%v, %q), want (false, empty)", ok, reason)
+	}
+	if ok, reason := ReadingHasUserPartialExclusion(rDiffActive, nil, "2026-12-25"); !ok || reason != UserPartialExclusionWhen {
+		t.Fatalf("differing windows mixed active/expired at 2026-12-25 = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWhen)
+	}
+
+	// 2. Direct group bounded by an unresolved to-do close event -> extension
+	// cannot decide locally -> (true, user_partial_exclusion_when).
+	cTodo := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{Todo: "todo-synth-open-1"}},
+		unit: "chats/synth-wa-todo", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()},
+	})
+	rTodo := ReadClaims(cTodo, ClaimsContext{ID: "synth-wa-todo"})
+	if ok, reason := ReadingHasUserPartialExclusion(rTodo, nil, "2026-12-05"); !ok || reason != UserPartialExclusionWhen {
+		t.Fatalf("direct unresolved to-do bound = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWhen)
+	}
+}

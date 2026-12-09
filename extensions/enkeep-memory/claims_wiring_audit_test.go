@@ -1738,3 +1738,27 @@ func TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiter
 		}
 	}
 }
+
+// TestUIPeopleCardInputUnfilteredUnderClaimsReadOn verifies that the extension's
+// own UI helper peopleCardInput intentionally leaves ClaimsSource nil even when
+// claims_read=on so the user always sees their full own data in the UI.
+func TestUIPeopleCardInputUnfilteredUnderClaimsReadOn(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp()
+	t.Cleanup(a.Close)
+	a.dataDir = dir
+	cfg := curate.Defaults()
+	cfg.ClaimsRead = curate.ClaimsReadOn
+	a.c = &curate.Curator{
+		St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{},
+		Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+	}
+	in := a.peopleCardInput(st.S, "2026-12-15")
+	if in.ClaimsSource != nil {
+		t.Fatalf("UI peopleCardInput must remain unfiltered (ClaimsSource == nil) under claims_read=on, got %+v", in.ClaimsSource)
+	}
+}

@@ -5,11 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -987,5 +991,242 @@ func TestSettleSubsetShadowCountsClaimsReadSettleDiffAndOffOmitsKey(t *testing.T
 	cOn.settleSubset("2026-12-15", runOn, map[string]bool{idOn: true})
 	if got := cOn.St.S.Entries[idOn].Status; got != entry.Retired {
 		t.Fatalf("on status = %q, want Retired", got)
+	}
+}
+
+// TestCuratePeopleWritebackAndAccessorsClaimsReadFilteringAndOffShadowLiteral
+// verifies that KB person-page writeback (proposePeopleWithKnown) and curator
+// card/tip accessors (PersonCards, PersonCard, PersonTip):
+//   - stay byte-identical to hand-written literals under claims_read=off and shadow;
+//   - under claims_read=on, share the unified claims/synthesis filter so
+//     user-partially-excluded facts and untraced summary/advice lines are omitted
+//     and counted, while kept facts and user-authored summaries continue to emit.
+func TestCuratePeopleWritebackAndAccessorsClaimsReadFilteringAndOffShadowLiteral(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+	const (
+		today = "2026-12-15"
+		pWB   = "person:p-wb-filter"
+		pUser = "person:p-wb-user"
+	)
+
+	makeFixture := func(mode string) (*Curator, *store.Run) {
+		t.Helper()
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.S.Switches = map[string]bool{
+			entry.K14People:   true,
+			entry.K15Inferred: true,
+		}
+		st.S.Contacts[pWB] = &entry.Contact{
+			Person: pWB, Name: "Synth Contact Delta", PortraitTier: entry.PortraitTierFocus,
+			Ties: map[string]int{people.TieDM: 5}, Score: 12, First: "2026-12-01", Last: "2026-12-10",
+		}
+		st.S.Contacts[pUser] = &entry.Contact{
+			Person: pUser, Name: "Synth Contact Epsilon", PortraitTier: entry.PortraitTierFocus,
+			Ties: map[string]int{people.TieDM: 4}, Score: 10, First: "2026-12-01", Last: "2026-12-10",
+		}
+
+		makeDirectPersonAct := func(id, person, text, ref, day, parent string) *entry.Entry {
+			ev := []entry.Evidence{{
+				Source: entry.SrcChat, Ref: ref, Day: day, N: 1,
+				Who: person, Speaker: st.S.Contacts[person].Name, Quote: text,
+			}}
+			e := synthClaimsEntry(t, id, text, ev, []struct {
+				key  entry.ClaimKey
+				unit string
+				day  string
+				rows []entry.ClaimCoord
+			}{{
+				key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+				unit: ref, day: day,
+				rows: []entry.ClaimCoord{{S: entry.SrcChat, RK: "chats", Ro: "user"}},
+			}})
+			e.Facet = entry.People
+			e.Grain = entry.Action
+			e.Person = person
+			e.Part = entry.PartFact
+			e.Type = "role"
+			e.Parent = parent
+			e.First, e.Last = day, day
+			return e
+		}
+
+		eKeep := makeDirectPersonAct("act-wb-keep", pWB, "Synthetic greenhouse catalog lead", "chats/synth-wb-1", "2026-12-01", "cls-wb-a-keep")
+		eExcl := makeDirectPersonAct("act-wb-excl", pWB, "Synthetic cellar key holder", "chats/synth-wb-2", "2026-12-02", "cls-wb-b-excl")
+		cKeep := &entry.Entry{
+			ID: "cls-wb-a-keep", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+			Person: pWB, Part: entry.PartFact, Type: "role", Text: eKeep.Text,
+			Members: []string{eKeep.ID}, Count: 1, First: "2026-12-01", Last: "2026-12-01",
+		}
+		cExcl := &entry.Entry{
+			ID: "cls-wb-b-excl", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+			Person: pWB, Part: entry.PartFact, Type: "role", Text: eExcl.Text,
+			Members: []string{eExcl.ID}, Count: 1, First: "2026-12-02", Last: "2026-12-02",
+		}
+		eSumUntraced := &entry.Entry{
+			ID: "sum-wb-a", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+			Person: pWB, Part: people.PartPortraitSummary, Text: "Synthetic untraced portrait summary",
+			Count: 1, First: "2026-12-03", Last: "2026-12-03",
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-wb-sum", Day: "2026-12-03", Who: pWB}},
+		}
+		eAdvUntraced := &entry.Entry{
+			ID: "adv-wb-a", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+			Person: pWB, Part: people.PartAdvice, Text: "Synthetic untraced advice tip",
+			Count: 1, First: "2026-12-03", Last: "2026-12-03",
+		}
+
+		eKeepB := makeDirectPersonAct("act-wb-b-keep", pUser, "Synthetic nursery tool steward", "chats/synth-wb-b1", "2026-12-01", "cls-wb-c-keep")
+		cKeepB := &entry.Entry{
+			ID: "cls-wb-c-keep", Facet: entry.People, Grain: entry.Class, Status: entry.Stable,
+			Person: pUser, Part: entry.PartFact, Type: "role", Text: eKeepB.Text,
+			Members: []string{eKeepB.ID}, Count: 1, First: "2026-12-01", Last: "2026-12-01",
+		}
+		eSumUser := makeDirectPersonAct("sum-wb-user", pUser, "Synthetic user authored summary", "chats/synth-wb-user", "2026-12-03", "")
+		eSumUser.Grain = entry.Class
+		eSumUser.Part = people.PartPortraitSummary
+		eSumUser.User = &entry.UserEdit{Text: "Synthetic user authored summary", At: "2026-12-03"}
+
+		for _, e := range []*entry.Entry{eKeep, eExcl, cKeep, cExcl, eSumUntraced, eAdvUntraced, eKeepB, cKeepB, eSumUser} {
+			st.S.Entries[e.ID] = e
+		}
+
+		evExcl := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-04T00:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     eExcl.ID,
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-wb-excl", Day: "2026-12-04", N: 1},
+		})
+		if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{evExcl}); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := Defaults()
+		cfg.ClaimsRead = mode
+		c := &Curator{
+			St:  st,
+			Cfg: cfg,
+			Loc: time.UTC,
+			Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+		}
+		run := &store.Run{ID: "run-wb-" + mode, Counts: map[string]int{}}
+		return c, run
+	}
+
+	knownMap := &known{people: map[string]string{
+		"p-wb-filter": "Synth Contact Delta",
+		"p-wb-user":   "Synth Contact Epsilon",
+	}}
+
+	profileByTarget := func(t *testing.T, c *Curator) map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		for _, pr := range c.St.S.Proposals {
+			if pr.Kind != "person_card" {
+				continue
+			}
+			var ch Change
+			if err := json.Unmarshal(pr.Change, &ch); err != nil {
+				t.Fatalf("unmarshal proposal change %s: %v", pr.Target, err)
+			}
+			b, err := json.Marshal(ch.Profile)
+			if err != nil {
+				t.Fatalf("marshal profile %s: %v", pr.Target, err)
+			}
+			out[pr.Target] = string(b)
+		}
+		return out
+	}
+
+	const wantOffWBProfileJSON = `{"facts":[{"text":"Synthetic greenhouse catalog lead","sources":["chats/synth-wb-1/messages/2026-12-01.md"]},{"text":"Synthetic cellar key holder","sources":["chats/synth-wb-2/messages/2026-12-02.md"]}],"inferences":[{"text":"Synthetic untraced portrait summary（仅供参考）。","basis":"综合画像摘要（仅供参考）","sources":["chats/synth-wb-sum/messages/2026-12-03.md"]}]}`
+	const wantUserProfileJSON = `{"facts":[{"text":"Synthetic nursery tool steward","sources":["chats/synth-wb-b1/messages/2026-12-01.md"]}],"inferences":[{"text":"Synthetic user authored summary（仅供参考）。","basis":"综合画像摘要（仅供参考）","sources":["chats/synth-wb-user/messages/2026-12-03.md"]}]}`
+	const wantOnWBProfileJSON = `{"facts":[{"text":"Synthetic greenhouse catalog lead","sources":["chats/synth-wb-1/messages/2026-12-01.md"]}]}`
+
+	var offPropsRaw []byte
+	for _, mode := range []string{ClaimsReadOff, ClaimsReadShadow} {
+		c, run := makeFixture(mode)
+		c.proposePeopleWithKnown(today, knownMap, nil, run)
+		profs := profileByTarget(t, c)
+		if profs["people/p-wb-filter"] != wantOffWBProfileJSON {
+			t.Fatalf("mode=%s people/p-wb-filter profile mismatch:\ngot:  %s\nwant: %s", mode, profs["people/p-wb-filter"], wantOffWBProfileJSON)
+		}
+		if profs["people/p-wb-user"] != wantUserProfileJSON {
+			t.Fatalf("mode=%s people/p-wb-user profile mismatch:\ngot:  %s\nwant: %s", mode, profs["people/p-wb-user"], wantUserProfileJSON)
+		}
+		if _, exists := run.Counts["people_claims_filtered"]; exists {
+			t.Fatalf("mode=%s must not set people_claims_filtered, got %+v", mode, run.Counts)
+		}
+		card := c.PersonCard(pWB, today)
+		if len(card.Parts[people.SecFacts]) != 2 || card.PortraitSummary != "Synthetic untraced portrait summary（仅供参考）。" || card.Advice != "Synthetic untraced advice tip" {
+			t.Fatalf("mode=%s PersonCard(pWB) unexpected: facts=%d summary=%q advice=%q", mode, len(card.Parts[people.SecFacts]), card.PortraitSummary, card.Advice)
+		}
+		if tip := c.PersonTip(pWB); tip != "Synthetic untraced advice tip" {
+			t.Fatalf("mode=%s PersonTip(pWB) = %q, want %q", mode, tip, "Synthetic untraced advice tip")
+		}
+		propsRaw, _ := json.Marshal(c.St.S.Proposals)
+		if mode == ClaimsReadOff {
+			offPropsRaw = propsRaw
+		} else if string(propsRaw) != string(offPropsRaw) {
+			t.Fatalf("shadow persisted proposals diverged from off:\nshadow: %s\noff:    %s", propsRaw, offPropsRaw)
+		}
+	}
+
+	// Under claims_read=on: KB writeback, PersonCard, PersonCards, and PersonTip
+	// all apply the unified claims/synthesis filter.
+	cOn, runOn := makeFixture(ClaimsReadOn)
+	cOn.proposePeopleWithKnown(today, knownMap, nil, runOn)
+	profsOn := profileByTarget(t, cOn)
+	if profsOn["people/p-wb-filter"] != wantOnWBProfileJSON {
+		t.Fatalf("claims_read=on people/p-wb-filter profile mismatch:\ngot:  %s\nwant: %s", profsOn["people/p-wb-filter"], wantOnWBProfileJSON)
+	}
+	if profsOn["people/p-wb-user"] != wantUserProfileJSON {
+		t.Fatalf("claims_read=on people/p-wb-user must keep user-authored summary:\ngot:  %s\nwant: %s", profsOn["people/p-wb-user"], wantUserProfileJSON)
+	}
+	if runOn.Counts["people_claims_filtered"] == 0 {
+		t.Fatalf("claims_read=on must record people_claims_filtered > 0, counts=%+v", runOn.Counts)
+	}
+	// Verify KB profile JSON carries zero reference to the excluded fact or untraced summary.
+	if strings.Contains(profsOn["people/p-wb-filter"], "Synthetic cellar key holder") || strings.Contains(profsOn["people/p-wb-filter"], "Synthetic untraced") {
+		t.Fatalf("claims_read=on KB profile surfaced filtered text: %s", profsOn["people/p-wb-filter"])
+	}
+	var kbProp kbsrc.PersonProfile
+	if err := json.Unmarshal([]byte(profsOn["people/p-wb-filter"]), &kbProp); err != nil {
+		t.Fatal(err)
+	}
+	if len(kbProp.Facts) != 1 || len(kbProp.Inferences) != 0 {
+		t.Fatalf("claims_read=on decoded KB profile = %+v, want 1 fact 0 inferences", kbProp)
+	}
+
+	cardOn := cOn.PersonCard(pWB, today)
+	var factTexts []string
+	for _, l := range cardOn.Parts[people.SecFacts] {
+		factTexts = append(factTexts, l.Text)
+	}
+	if !slices.Equal(factTexts, []string{"Synthetic greenhouse catalog lead"}) {
+		t.Fatalf("claims_read=on PersonCard(pWB) facts = %v, want [Synthetic greenhouse catalog lead]", factTexts)
+	}
+	if cardOn.PortraitSummary != "" || cardOn.Advice != "" {
+		t.Fatalf("claims_read=on PersonCard(pWB) must omit filtered summary/advice, got summary=%q advice=%q", cardOn.PortraitSummary, cardOn.Advice)
+	}
+	if tipOn := cOn.PersonTip(pWB); tipOn != "" {
+		t.Fatalf("claims_read=on PersonTip(pWB) = %q, want empty", tipOn)
+	}
+	cardsOn := cOn.PersonCards(today)
+	for _, sm := range cardsOn {
+		if sm.Person == pWB {
+			if sm.PortraitSummary != "" || sm.Advice || sm.Counts[people.SecFacts] != 1 {
+				t.Fatalf("claims_read=on PersonCards summary for pWB = %+v, want 1 fact, empty summary, advice=false", sm)
+			}
+		}
+		if sm.Person == pUser {
+			if sm.PortraitSummary != "Synthetic user authored summary（仅供参考）。" {
+				t.Fatalf("claims_read=on PersonCards summary for pUser = %q, want user-authored summary", sm.PortraitSummary)
+			}
+		}
 	}
 }

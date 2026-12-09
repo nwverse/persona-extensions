@@ -233,3 +233,50 @@ func TestExitAuditIndependentContractCatchesThreeLevelOverPruning(t *testing.T) 
 			repOK.MembersContractMismatch, repOK.Exits)
 	}
 }
+
+// TestExitAuditOffShadowDoesNotPruneTopLeavesLiteral pins the pre-wiring
+// contract behavior under claims_read=off (and shadow): when tops lists both a
+// class C and its leaf L ([C, L]) and C carries a user exclusion, off/shadow do
+// NOT prune L from tops, matching the baseline report JSON byte-for-byte.
+func TestExitAuditOffShadowDoesNotPruneTopLeavesLiteral(t *testing.T) {
+	leaf := synthEntry("synth-tl-leaf", "Keep watering cans upright after use.")
+	cls := synthEntry("synth-tl-cls", "Watering can storage rule.")
+	cls.Grain = entry.Class
+	cls.Members = []string{leaf.ID}
+
+	ev := actorMainNarrowing("ev-tl-cls-main", cls.ID, settle.ApplicabilityByUser)
+	baseIn := Input{
+		Today:   auditToday,
+		Exits:   []Exit{perTurn(line("ov-tl-both", cls.Text, cls.ID, leaf.ID))},
+		Entries: entriesOf(leaf, cls),
+		Log:     []settle.ApplicabilityLogEvent{ev},
+		GroupOf: settle.DefaultCorrectionGroupID,
+		PerTurn: PerTurn{List: "legacy", Room: 1400},
+	}
+
+	const wantBaselineJSON = `{"today":"2026-12-07","pass":true,"lines_checked":1,"lines_unchecked":0,"readings_fit":true,"lines_without_entry":0,"members_contract_mismatch":0,"failures":[],"per_turn":{"list":"legacy","room":1400},"skipped":[],"not_seen":[],"exits":[{"name":"per_turn","lines":1,"bytes":27,"room":1400,"checked":1,"unchecked":[],"mismatch":[],"member_detail":[{"line":"ov-tl-both","entries":["synth-tl-cls","synth-tl-leaf"],"detail":"synth-tl-cls:actor_corrected"}],"expired":[],"dangling":[],"dangling_marked":[],"condition_dropped":[],"members_contract_mismatch":[],"no_entry":[]}],"corrections_log":{"events":1,"unreadable":[],"stopped":false,"user":1,"reading":0,"periodic":0,"reading_revokes_of_user":0,"missing_groups":[],"user_not_main":[],"supervisor_relayed":[]},"regression":{"answers":1,"probes":1,"violations":[],"unverifiable":[],"expired":[],"undetermined":[],"superseded":0},"line_stats_provided":false,"line_stats":null}`
+
+	for _, mode := range []string{"", exitline.ClaimsReadOff, exitline.ClaimsReadShadow} {
+		in := baseIn
+		in.ClaimsRead = mode
+		rep := Run(in)
+		cmp := rep
+		cmp.ClaimsRead = ""
+		gotJSON, err := json.Marshal(cmp)
+		if err != nil {
+			t.Fatalf("marshal mode=%q: %v", mode, err)
+		}
+		if string(gotJSON) != wantBaselineJSON {
+			t.Fatalf("exitaudit mode=%q diverged from baseline literal:\ngot:  %s\nwant: %s", mode, gotJSON, wantBaselineJSON)
+		}
+	}
+
+	// Under claims_read=on, leaf L is pruned under its parent class C so C's
+	// user exclusion applies to the line.
+	onIn := baseIn
+	onIn.ClaimsRead = exitline.ClaimsReadOn
+	onRep := Run(onIn)
+	if onRep.Pass || !hasFailure(onRep, CheckMismatch, 1) {
+		t.Fatalf("claims_read=on must prune leaf under excluded class C: pass=%v failures=%+v", onRep.Pass, onRep.Failures)
+	}
+}
