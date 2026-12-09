@@ -185,10 +185,10 @@ func hasDerivedTaint(ev Evidence, src, ref, kind string) bool {
 // and credential ranking in order:
 //
 //  1. Hard structural guards run BEFORE any explicit channel or authority:
-//  - Speech floor: a recording/transcript row is always C3 asr; if it also
+//     - Speech floor: a recording/transcript row is always C3 asr; if it also
 //     carries a derived taint (relayed, AI/automated, untrusted session, derived
 //     location) it is C4 derived. It can never be lifted to C0/C1/C2.
-//  - Derived ceiling: any row with a derived taint is C4 derived; an
+//     - Derived ceiling: any row with a derived taint is C4 derived; an
 //     explicit ev.Ch cannot raise it.
 //  2. Explicit channel — a valid ev.Ch persisted by a source adapter with more exact
 //     information is honored only for structurally clean rows.

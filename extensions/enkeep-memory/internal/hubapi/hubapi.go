@@ -16,10 +16,10 @@
 // The hub's manifest check knows a closed list of scopes (hub extension/perm.go): listing one it does not know fails
 // the install. These go into persona-extension.json when the hub ships them, not before:
 //
-//  - hub memory read: "assistant.memory.read" in permissions.hub (read the assistant's hand-written memory; Memories here then
+//   - hub memory read: "assistant.memory.read" in permissions.hub (read the assistant's hand-written memory; Memories here then
 //     calls the extension RPC assistant.memory with {include_content}).
 //
-//  - hub data contributions (instructions/skills, agent project context, inbox context), under contributes:
+//   - hub data contributions (instructions/skills, agent project context, inbox context), under contributes:
 //
 //     "assistant": [{"id": "enkeep-memory", "source": "data", "instructions": "assistant/instructions.md",
 //     "skills": "assistant/skills"}],

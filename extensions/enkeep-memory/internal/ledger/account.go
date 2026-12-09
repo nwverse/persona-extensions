@@ -84,9 +84,9 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 }
 
 // RecordWithPolicy deterministically accounts ev into s as of asOfDay under pol:
-//  - Checks shared lineage tombstones first so rejected lineages never resurrect;
-//  - Canonicalizes event identity to (L0_ID, day, ref) with legacy bare-ID dedup so 3-path cross-replay never double-counts;
-//  - Replaces the legacy >=2 distinct-day auto-promotion with the tiered qualification and [硬] engine gated by pol.
+//   - Checks shared lineage tombstones first so rejected lineages never resurrect;
+//   - Canonicalizes event identity to (L0_ID, day, ref) with legacy bare-ID dedup so 3-path cross-replay never double-counts;
+//   - Replaces the legacy >=2 distinct-day auto-promotion with the tiered qualification and [硬] engine gated by pol.
 func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
 	var res AccountResult
 	if s == nil {

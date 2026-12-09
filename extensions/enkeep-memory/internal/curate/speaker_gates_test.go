@@ -63,8 +63,8 @@ func TestReleaseRules(t *testing.T) {
 	// chatter about nothing of the user's.
 	ingestKind(t, c, "lark-grp-x", "lark", "group", []string{
 		"10:00 Quasar Mockel: Orchard 项目群里说对账模块归 Nebula 了", // names the project's alias
-		"10:01 Quasar Mockel: 结算服务下周起切到新机房",              // a known person, nothing of the user's
-		"10:02 Nebula: 楼下咖啡店换了新菜单",                       // chatter
+		"10:01 Quasar Mockel: 结算服务下周起切到新机房",                // a known person, nothing of the user's
+		"10:02 Nebula: 楼下咖啡店换了新菜单",                         // chatter
 	}, schema.DailyOutput{Facts: []schema.Item{
 		fact("对账模块归 Nebula", "role", 3, "对账模块归 Nebula 了"),
 		fact("结算服务下周起切到新机房", "status", 4, "结算服务下周起切到新机房"),
