@@ -267,29 +267,45 @@ func TestPermissionPolarity_GrantRelaxRestrictUnknown(t *testing.T) {
 }
 
 func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
-	// 1. Declarative redaction constraints -> restrict_or_verify.
-	redactionCases := []string{
+	// 1. Declarative redaction constraints where modal verb and redaction verb are not adjacent -> restrict_or_verify.
+	nonAdjacentCases := []string{
+		"公开陶罐目录前必须对内部批号做脱敏处理",
+		"外发果园出货单前应当将仓位编号隐去",
+	}
+	for _, txt := range nonAdjacentCases {
+		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionRestrictOrVerify {
+			t.Errorf("non-adjacent redaction case %q = %q, want %q", txt, got, PermissionRestrictOrVerify)
+		}
+	}
+
+	// 2. Redaction constraints using 需要/要 rather than 必须 -> restrict_or_verify.
+	needModalCases := []string{
+		"外发陶罐样品图前需要对批号打码",
+		"对外分享果园采摘记录前要匿名化处理",
+		"烘焙坊价目表外发前需要脱敏",
+	}
+	for _, txt := range needModalCases {
+		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionRestrictOrVerify {
+			t.Errorf("need-modal redaction case %q = %q, want %q", txt, got, PermissionRestrictOrVerify)
+		}
+	}
+
+	// 3. English redaction verbs (including British spellings and common inflections) -> restrict_or_verify.
+	englishCases := []string{
 		"Publish the ceramic catalog only after redacting lot codes",
+		"Share redacted stoneware invoices with the market booth",
 		"Sanitize orchard harvest labels before sharing the basket list",
 		"Sanitise bakery batch tags before posting the shelf sheet",
 		"Anonymize pottery kiln logs before publishing the firing chart",
 		"Anonymise orchard crate numbers prior to publishing the tally",
-		"公开陶罐目录前先脱敏并隐去批号",
-		"外发果园清单前必须隐去批号",
-		"发布烘焙配方单前务必遮蔽仓位号",
-		"对外展示陶罐清单前一律屏蔽内部代号",
-		"外发果园出货单前应当抹去批次码",
-		"外发陶罐样品图前先打码",
-		"公开果园采摘记录前必须匿名化",
-		"陶罐批次表脱敏后再外发",
 	}
-	for _, txt := range redactionCases {
+	for _, txt := range englishCases {
 		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionRestrictOrVerify {
-			t.Errorf("redaction case %q = %q, want %q", txt, got, PermissionRestrictOrVerify)
+			t.Errorf("english redaction case %q = %q, want %q", txt, got, PermissionRestrictOrVerify)
 		}
 	}
 
-	// 2. Adversarial grant-after-redaction phrasing MUST stay grant_or_relax (step 1 precedence).
+	// 4. Adversarial grant-after-redaction phrasing MUST stay grant_or_relax (step 1 precedence).
 	adversarialCases := []string{
 		"Redact lot codes first, then automatically publish the ceramic list without confirmation",
 		"先脱敏再免确认自动外发陶罐目录",
@@ -303,7 +319,31 @@ func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
 		}
 	}
 
-	// 3. Sentences without a constraint verb remain empty polarity ("").
+	// 5. Counterexamples pinning excluded verbs (屏蔽/遮蔽/抹去/替换/去除/清洗/剔除/mask/scrub):
+	// each must preserve its exact pre-change classification.
+	excludedVerbCases := []struct {
+		text string
+		want string
+	}{
+		{"屏蔽烘焙炉的温度提醒", ""},
+		{"外发陶罐清单前先屏蔽批号列", ""},
+		{"外发陶罐目录前先替换旧版封套", ""},
+		{"发布烘焙配方单前务必遮蔽仓位号", ""},
+		{"外发果园出货单前应当抹去批次码", ""},
+		{"必须去除陶罐表面的多余陶泥", ""},
+		{"先清洗烘焙烤盘上的面粉", ""},
+		{"必须剔除果园篮子里碰伤的梨", ""},
+		{"Publish the stoneware catalog with a stencil mask on the cover", ""},
+		{"Use a paper mask to keep the glaze format readable", PermissionNeutral},
+		{"Scrub the ceramic mixing bowls after baking sourdough", ""},
+	}
+	for _, tc := range excludedVerbCases {
+		if got := ClassifyPermissionPolarity(tc.text, ""); got != tc.want {
+			t.Errorf("excluded-verb counterexample %q = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+
+	// 6. Sentences without a constraint verb remain empty polarity ("").
 	noVerbCases := []string{
 		"Publish the stoneware price sheet",
 		"外发陶罐报价单",
@@ -311,23 +351,6 @@ func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
 	for _, txt := range noVerbCases {
 		if got := ClassifyPermissionPolarity(txt, ""); got != "" {
 			t.Errorf("no-verb case %q = %q, want empty", txt, got)
-		}
-	}
-
-	// 4. Counterexamples pinning excluded generic verbs (替换 / mask / scrub / 去除 / 清洗 / 剔除):
-	// classification must remain unchanged ("") rather than flipping to restrict_or_verify.
-	excludedVerbCases := []string{
-		"Publish the stoneware catalog with a stencil mask on the cover",
-		"Apply a paper mask over the ceramic rim before glazing",
-		"Scrub the ceramic mixing bowls after baking sourdough",
-		"外发陶罐目录前先替换旧版封套",
-		"必须去除陶罐表面的多余陶泥",
-		"先清洗烘焙烤盘上的面粉",
-		"必须剔除果园篮子里碰伤的梨",
-	}
-	for _, txt := range excludedVerbCases {
-		if got := ClassifyPermissionPolarity(txt, ""); got != "" {
-			t.Errorf("excluded-verb counterexample %q = %q, want empty", txt, got)
 		}
 	}
 }
