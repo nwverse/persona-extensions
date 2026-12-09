@@ -4792,8 +4792,8 @@ func collabCarPreflight(args []string) error {
 	sliceByFlag := fs.String("slice-by", sliceByFirstSeen, "entry temporal slicing field: first_seen | ingested_at")
 	exportDaySlicesDir := fs.String("export-day-slices", "", "optional directory to export per-day sliced snapshot dirs for offline serve parity verification")
 	verifyServeBin := fs.String("verify-serve-bin", "", "optional path to enkeep-memory binary for live offline serve -as-of JSON-RPC isomorphism verification")
-	armV8Flag := fs.Bool("arm-v8", false, "also run v0.8 mirror Arm-V8 (HC-3 turn dedup + HC-4 H1 project match) alongside Arm-0")
-	projectMapPath := fs.String("project-map", "", "optional JSON mapping incident_id -> explicit project slug for HC-4 recall evaluation")
+	armV8Flag := fs.Bool("arm-v8", false, "also run v0.8 mirror Arm-V8 (turn dedup + project match) alongside Arm-0")
+	projectMapPath := fs.String("project-map", "", "optional JSON mapping incident_id -> explicit project slug for project recall evaluation")
 	outDir := fs.String("out", "", "output directory for exported Arm-0 memories and preflight-report.json")
 	promoteModeFlag := addPromoteModeFlag(fs)
 	if err := fs.Parse(args); err != nil {

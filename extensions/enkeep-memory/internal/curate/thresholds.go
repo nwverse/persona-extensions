@@ -104,7 +104,7 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	// blocked here; their tally already excludes history occurrences via
 	// HistoryFreeOccurrences.
 	if EntryAllHistoryEvidence(e) {
-		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the I-8 settler path"}, false
+		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the history-era settler path"}, false
 	}
 	clock := entry.ClockOf(e)
 	recent := recentDays(s, today, recentActiveDays)
@@ -276,7 +276,7 @@ func settleScoped(s *store.State, e *entry.Entry, t Tally, today string) (Decisi
 		return Decision{e.Status, "not live"}, false
 	}
 	if EntryAllHistoryEvidence(e) {
-		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the I-8 settler path"}, false
+		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the history-era settler path"}, false
 	}
 
 	if today != "" {
