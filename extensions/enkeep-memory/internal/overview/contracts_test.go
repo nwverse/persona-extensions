@@ -96,7 +96,7 @@ func TestClusterCandidatesAndItemQuotes(t *testing.T) {
 		e.Leverage = &entry.Leverage{Dimension: dim, Hint: hint, Principle: "verify before claiming"}
 		return e
 	}
-	e1 := makeItem("c1", "alpha", entry.SrcAssistant, "2026-11-09", "thinking", "verify-first", "check logs first", "先看日志再下结论")
+	e1 := makeItem("c1", "alpha", entry.SrcAssistant, "2026-11-09", "thinking", "verify-first", "check soil temp first", "先测土温再播种")
 	e1.Evidence = append(e1.Evidence,
 		entry.Evidence{Source: entry.SrcAsk, Ref: "u/dup", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "先测土温再播种"},
 		entry.Evidence{Source: entry.SrcAsk, Ref: "u/rep", Day: "2026-11-11", Who: entry.WhoSelf, Reported: true, Quote: "别人说他测土温"},
