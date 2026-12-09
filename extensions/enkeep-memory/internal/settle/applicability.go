@@ -9,16 +9,15 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// E1 applicability library (standing applicability design, sections 3.1-3.3 and
-// the E1 work-package row, plus the E1 review rulings R1-R8). It turns one
-// learned entry's persisted evidence into the three applicability readings -
-// where (place), who is doing (actor), when (time) - and Match checks those
-// readings against one current session's facts.
+// Standing applicability library. It turns one learned entry's persisted
+// evidence into the three applicability readings - where (place), who is
+// doing (actor), when (time) - and Match checks those readings against one
+// current session's facts.
 //
-// Governing principle (review ruling): exclusion needs evidence, and removing
-// a provenance tail also needs evidence; when something is unknown the library
-// neither excludes nor suppresses the citation, and marks the uncertainty in
-// the result.
+// Governing principle: exclusion needs evidence, and removing a provenance
+// tail also needs evidence; when something is unknown the library neither
+// excludes nor suppresses the citation, and marks the uncertainty in the
+// result.
 //
 // Hard constraints:
 //
@@ -38,7 +37,7 @@ import (
 
 // TriState is the three-valued reading of one applicability dimension. The
 // third value is a first-class outcome: "nothing in the evidence says" must
-// never be defaulted to "everywhere" (design 3.3, 3.5 row 1; ruling R2).
+// never be defaulted to "everywhere".
 type TriState string
 
 const (
@@ -110,7 +109,7 @@ type TodoEndRef struct {
 
 // Citation is one provenance coordinate returned for the line-end source note
 // and for audit. It is built from an evidence row, a seed origin, or an active
-// "applies here too" correction (ruling R8).
+// "applies here too" correction.
 type Citation struct {
 	System string `json:"system,omitempty"`
 	Place  Place  `json:"place"`
@@ -134,25 +133,24 @@ type ApplicabilityInput struct {
 	// LegacyDefaultGlobal reports that a Scope{Kind:entry.ScopeGlobal} was
 	// written by the old "no scope written -> global" default fill
 	// (curate.scopesOf before the applicability redesign). Such a global is
-	// not an explicit "everywhere" claim: per design 3.5 row 1 and ruling R1
-	// it reads as unstated, while the evidence/seed origins still record
-	// where the entry was said. The persisted entry does not record this
+	// not an explicit "everywhere" claim: it reads as unstated, while the
+	// evidence/seed origins still record where the entry was said. The
+	// persisted entry does not record this
 	// distinction; the adapter supplies it (E1 open point U1, owned by E6).
 	LegacyDefaultGlobal bool `json:"legacy_default_global,omitempty"`
 
 	// PersonFact marks a fact about the user themselves (entry.SelfFact or a
 	// core-profile entry). Facts follow the person: their place is inherently
-	// unlimited and an imported workspace marker stays citation only
-	// (design 3.3, ruling R1).
+	// unlimited and an imported workspace marker stays citation only.
 	PersonFact bool `json:"person_fact,omitempty"`
 
-	// KnownProjects lists the caller's known project/workspace names (just like
-	// MainSpaceNames, supplied by the caller rather than hard-coded; RE1-F1,
-	// RE1-F8). Persisted entry.ScopeProject historically acted as a fallback
-	// bucket for any non-global/runtime/object scope text (unresolved
-	// references such as "this workspace", person names, machine names, or
-	// conversation labels). A ScopeProject therefore binds a place limit when
-	// its normalized name satisfies any of three resolution paths (RE1-F8):
+	// KnownProjects lists the caller's known project/workspace names (supplied
+	// by the caller rather than hard-coded, like MainSpaceNames). Persisted
+	// entry.ScopeProject historically acted as a fallback bucket for any
+	// non-global/runtime/object scope text (unresolved references such as
+	// "this workspace", person names, machine names, or conversation labels).
+	// A ScopeProject therefore binds a place limit when its normalized name
+	// satisfies any of three resolution paths:
 	//   1. it matches KnownProjects (normalized via normCoord);
 	//   2. it matches any Evidence[i].Workspace on this entry (code-stamped,
 	//      normalized via the same normCoord); or
@@ -171,7 +169,7 @@ type ApplicabilityInput struct {
 	KnownProjects []string `json:"known_projects,omitempty"`
 
 	// MainSpaceNames lists the space slugs that denote the main conversation
-	// space in the caller's deployment (ruling R4③: not hard-coded). The
+	// space in the caller's deployment (supplied rather than hard-coded). The
 	// unstamped empty space always counts as the main/default origin; when
 	// the list is empty the library uses ["main"].
 	MainSpaceNames []string `json:"main_space_names,omitempty"`
@@ -181,16 +179,15 @@ type ApplicabilityInput struct {
 	// evidence only: ReachOneOff/ReachProject bind a place only when they
 	// resolve to concrete coordinates; ReachCrossProject/ReachEveryTurn are
 	// frequency/breadth readings recorded in Basis and never raise the place
-	// value to unlimited (ruling R1). Horizon is rough duration wording and
-	// never produces a computed deadline.
+	// value to unlimited. Horizon is rough duration wording and never produces
+	// a computed deadline.
 	Reach   string `json:"reach,omitempty"`
 	Horizon string `json:"horizon,omitempty"`
 
 	// TimeUnlimitedStated is true only when the user directly stated the rule
-	// holds long-term ("from now on", "always") for the time dimension
-	// (ruling R6). The model-read Horizon=="lasting" does not set it. It
-	// defaults to false; the E2/E6 wiring supplies the direct-statement
-	// signal.
+	// holds long-term ("from now on", "always") for the time dimension.
+	// The model-read Horizon=="lasting" does not set it. It defaults to false;
+	// upstream extraction/wiring supplies the direct-statement signal.
 	TimeUnlimitedStated bool `json:"time_unlimited_stated,omitempty"`
 
 	// Vt is the entry envelope valid-time block. The time dimension reuses the
@@ -198,9 +195,9 @@ type ApplicabilityInput struct {
 	Vt *entry.ValidTime `json:"vt,omitempty"`
 
 	// Seed mirrors entry.Entry.Seed: the import archive's origin and expiry
-	// markers (design 3.5 row 7, ruling R5). Seed.Source is itself a system
-	// origin and citation when the entry has no evidence covering that system
-	// (hypothesis seed imports). Seed.Effective seeds the valid-from bound;
+	// markers. Seed.Source is itself a system origin and citation when the
+	// entry has no evidence covering that system (hypothesis seed imports).
+	// Seed.Effective seeds the valid-from bound;
 	// Seed.Expiring ("recent"/"role") is a rough marker kept as basis only.
 	Seed *entry.SeedInfo `json:"seed,omitempty"`
 
@@ -208,12 +205,12 @@ type ApplicabilityInput struct {
 	TodoEnd *TodoEndRef `json:"todo_end,omitempty"`
 
 	// AddressedActors is the sentence's explicit "who this is for" reading
-	// after the reference is resolved (design 3.2; ruling R2). Only the four
-	// known roles (main, leader, worker, background) bind a limit; blank
-	// entries are skipped, and unrecognized non-empty values are recorded in
-	// Basis ("addressed_actor_unknown") without binding a limit (RE1-F6).
-	// Supplied by later package wiring (E2/E6); ApplicabilityFromEntry leaves
-	// this field unset (RE1-F5).
+	// after the reference is resolved. Only the four known roles (main,
+	// leader, worker, background) bind a limit; blank entries are skipped, and
+	// unrecognized non-empty values are recorded in Basis
+	// ("addressed_actor_unknown") without binding a limit. Supplied by
+	// upstream extraction/wiring; ApplicabilityFromEntry leaves this field
+	// unset.
 	AddressedActors []ActorRole `json:"addressed_actors,omitempty"`
 
 	// Evidence mirrors entry.Entry.Evidence. Source/Ref classify the system
@@ -245,7 +242,7 @@ type PlaceApplicability struct {
 	// explicit system-level "applies here too" widening). System-only entries
 	// in UsedAt whose system is NOT in MainRootSystems are unlocated origins
 	// (e.g. non-main evidence without ref, or bare seed origins) and never
-	// suppress citations as system roots (ruling R4①).
+	// suppress citations as system roots.
 	MainRootSystems []string `json:"main_root_systems,omitempty"`
 	// NotApplicableAt is the active set of places corrected as not
 	// applicable (revoked/overridden events removed). These are hard
@@ -260,8 +257,8 @@ type PlaceApplicability struct {
 	// ExcludeAll is true, Value is never TriUnlimited.
 	ExcludeAll bool `json:"exclude_all,omitempty"`
 	// SystemUnknown marks that a constraint, evidence row, citation, or active
-	// correction place carries no usable system key (ruling R4⑤): such nodes
-	// neither exclude nor suppress citations and the uncertainty is surfaced.
+	// correction place carries no usable system key: such nodes neither
+	// exclude nor suppress citations and the uncertainty is surfaced.
 	SystemUnknown bool `json:"system_unknown,omitempty"`
 	// Basis lists deterministic evidence codes behind the reading (audit).
 	Basis []string `json:"basis"`
@@ -278,8 +275,7 @@ type ActorApplicability struct {
 	Basis      []string    `json:"basis"`
 }
 
-// TimeApplicability is the computed when reading (design 3.2/3.3, 3.5 row 5,
-// ruling R6).
+// TimeApplicability is the computed time-dimension reading.
 type TimeApplicability struct {
 	// Value is the three-way time reading: limited when an interval bound or
 	// a non-empty to-do reference exists; unlimited only when
@@ -317,9 +313,9 @@ type Applicability struct {
 // SystemOfSource classifies the top-level system an evidence/seed origin
 // belongs to from its persisted source code and unit-ref prefix (design 3.1:
 // the system dimension is only recoverable from the source prefix today;
-// ruling R5: seed/<origin> refs and a seed Source of the same origin map to
-// one key, and all keys are lower-cased). It is a pure function: the same
-// (source, ref) always yields the same key.
+// seed/<origin> refs and a seed Source of the same origin map to one key, and
+// all keys are lower-cased. It is a pure function: the same (source, ref)
+// always yields the same key.
 func SystemOfSource(source, ref string) string {
 	src := strings.TrimSpace(source)
 	rf := strings.TrimSpace(ref)
@@ -413,8 +409,7 @@ func seedCitation(seed *entry.SeedInfo) Citation {
 //   - SessionDirectHuman maps to ActorMain ONLY when source is S1
 //     (entry.SrcAssistant, case-insensitive). Interactive S3 coding-agent
 //     sessions also carry SessionDirectHuman (entry/v05_types.go) and are not
-//     the main conversation, so non-S1 direct_human returns ("", false)
-//     (RE1-F4).
+//     the main conversation, so non-S1 direct_human returns ("", false).
 //   - SessionCodingAgent / SessionDispatchedTask / SessionMetaDev map to
 //     ActorWorker.
 //   - SessionScheduled maps to ActorBackground.
@@ -463,7 +458,7 @@ func ComputeApplicability(in ApplicabilityInput) Applicability {
 }
 
 // knownProjectNameSet builds the normalized set of caller-verified project or
-// workspace names (RE1-F1/RE1-F8).
+// workspace names.
 func knownProjectNameSet(names []string) map[string]bool {
 	out := map[string]bool{}
 	for _, n := range names {
@@ -476,7 +471,7 @@ func knownProjectNameSet(names []string) map[string]bool {
 
 // evidenceWorkspaceSet builds the normalized set of code-stamped Workspace
 // coordinates present on an entry's evidence rows, using the same normCoord
-// normalization as knownProjectNameSet (RE1-F8).
+// normalization as knownProjectNameSet.
 func evidenceWorkspaceSet(evs []entry.Evidence) map[string]bool {
 	out := map[string]bool{}
 	for _, ev := range evs {
@@ -506,7 +501,7 @@ func mainSpaceNameSet(names []string) map[string]bool {
 // isMainConversationEvidence reports whether an evidence row is a main
 // dialogue origin: an S1 assistant chat (case-insensitive) in a direct-human
 // session with no workspace stamp and a space that is either unstamped or one
-// of the caller-configured main space names (ruling R4③).
+// of the caller-configured main space names.
 func isMainConversationEvidence(ev entry.Evidence, mainNames map[string]bool) bool {
 	if !strings.EqualFold(strings.TrimSpace(ev.Source), entry.SrcAssistant) {
 		return false
@@ -539,7 +534,7 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 
 	// Origin places from evidence and (only when not already covered by
 	// evidence) the seed source. These alone derive scopeSystem; correction
-	// targets never pollute scopeSystem (ruling R5).
+	// targets never pollute scopeSystem.
 	origins := make([]Place, 0, len(in.Evidence)+1)
 	evSystems := map[string]bool{}
 	mainRoots := map[string]bool{}
@@ -560,7 +555,7 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 	}
 	if seedSys := seedOriginSystem(in.Seed); seedSys != "" && !evSystems[seedSys] {
 		// Seed origin is NOT main-conversation evidence, so it never joins
-		// mainRoots (ruling R4①/R5).
+		// mainRoots.
 		origins = append(origins, Place{System: seedSys})
 		evSystems[seedSys] = true
 	} else if in.Seed != nil && seedSys == "" && strings.TrimSpace(in.Seed.ID) != "" {
@@ -594,7 +589,7 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 		case entry.ScopeGlobal:
 			if in.LegacyDefaultGlobal {
 				// Old default fill: indistinguishable from "nothing written"
-				// at the persisted layer; do not declare unlimited (R1/U1).
+				// at the persisted layer; do not declare unlimited.
 				basis = append(basis, "legacy_default_global_is_unstated")
 			} else {
 				baseUnlimited = true
@@ -608,9 +603,9 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 			normName := normCoord(name)
 			resolved := knownProjects[normName] || evWorkspaces[normName] || in.Seed != nil
 			if !resolved {
-				// RE1-F1 / RE1-F8: legacy scopesOf falls back to ScopeProject
-				// for any non-global/runtime/object text (unresolved
-				// references, person names, machine names). Only names backed
+				// Legacy scopesOf falls back to ScopeProject for any
+				// non-global/runtime/object text (unresolved references,
+				// person names, machine names). Only names backed
 				// by KnownProjects, a code-stamped Evidence.Workspace on this
 				// entry, or an imported Seed archive bind; all others stay in
 				// the condition sentence with place unstated.
@@ -620,7 +615,7 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 			node := Place{System: scopeSystem, Project: name}
 			if in.PersonFact {
 				// A self fact follows the person; the imported workspace is
-				// citation only (design 3.3, R1).
+				// citation only.
 				used = append(used, node)
 				basis = append(basis, "person_fact_scope_as_citation")
 			} else {
@@ -663,7 +658,7 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 		basis = append(basis, "reach_task_kind_to_condition_sentence")
 	case entry.ReachProject:
 		// "Within one project": bind to the distinct project coordinates on
-		// the evidence rows. R2: rows without a workspace resolve no node.
+		// the evidence rows; rows without a workspace resolve no node.
 		basis = append(basis, "reach_project")
 		if !in.PersonFact {
 			seen := map[string]bool{}
@@ -681,11 +676,11 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 			}
 		}
 	case entry.ReachCrossProject:
-		// Breadth/frequency reading only (R1): recorded, never a bound.
+		// Breadth/frequency reading only: recorded in Basis, never a bound.
 		basis = append(basis, "reach_cross_project_claim")
 	case entry.ReachEveryTurn:
 		// "Every turn" is the extraction's trigger-frequency reading, not a
-		// place claim (R1): basis only, never unlimited.
+		// place claim: recorded in Basis only, never unlimited.
 		basis = append(basis, "reach_every_turn_frequency_only")
 	}
 
@@ -709,8 +704,8 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 	switch {
 	case p.ExcludeAll:
 		// An active global negation overrides prior Unlimited and base
-		// bindings so Unlimited+ExcludeAll is impossible (ruling R3). Only
-		// concrete widens appended AFTER the global negation survive.
+		// bindings so Unlimited+ExcludeAll is impossible. Only concrete
+		// widens appended AFTER the global negation survive.
 		if len(p.WidenedTo) > 0 {
 			p.Value = TriLimited
 			p.LimitedTo = dedupPlaces(p.WidenedTo)
@@ -719,11 +714,11 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 			p.LimitedTo = []Place{}
 		}
 	case baseUnlimited:
-		// R1 invariant: an unlimited reading carries no binding nodes.
+		// An unlimited reading carries no binding nodes.
 		p.Value = TriUnlimited
 		p.LimitedTo = []Place{}
 	case len(baseNodes) > 0:
-		// R2: limited only when at least one concrete binding node resolved.
+		// Limited only when at least one concrete binding node resolved.
 		p.Value = TriLimited
 		merged := make([]Place, 0, len(baseNodes)+len(p.WidenedTo))
 		merged = append(merged, baseNodes...)
@@ -785,8 +780,8 @@ func computeActor(in ApplicabilityInput, corr correctionState) ActorApplicabilit
 	switch {
 	case a.ExcludeAll:
 		// Active global actor negation overrides prior Unlimited and base
-		// addressees so Unlimited+ExcludeAll is impossible (ruling R3). Only
-		// concrete actor widens appended after the global negation survive.
+		// addressees so Unlimited+ExcludeAll is impossible. Only concrete
+		// actor widens appended after the global negation survive.
 		if len(a.WidenedTo) > 0 {
 			a.Value = TriLimited
 			a.LimitedTo = sortedUniqueRoles(a.WidenedTo)
@@ -799,7 +794,7 @@ func computeActor(in ApplicabilityInput, corr correctionState) ActorApplicabilit
 		a.LimitedTo = []ActorRole{}
 		a.Basis = append(a.Basis, "direct_user_all_actors_correction")
 	case len(baseRoles) > 0:
-		// R3: active actor correction widens join the allowed role set.
+		// Active actor correction widens join the allowed role set.
 		merged := make([]ActorRole, 0, len(baseRoles)+len(a.WidenedTo))
 		merged = append(merged, baseRoles...)
 		merged = append(merged, a.WidenedTo...)
@@ -863,7 +858,7 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 		t.Vt = nil
 	} else {
 		// Keep the supplied precision (possibly empty); settle.Valid derives
-		// precision from the bounds itself (S2: no duplicate precision logic).
+		// precision from the bounds itself (no duplicate precision logic).
 		t.Vt = eff
 	}
 
@@ -891,7 +886,7 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 //   - corrections: the entry's applicability correction events in append order.
 //   - knownProjects: caller-supplied known project/workspace names used to
 //     verify entry.ScopeProject entries alongside code-stamped
-//     Evidence.Workspace coordinates and imported Seed entries (RE1-F1/RE1-F8).
+//     Evidence.Workspace coordinates and imported Seed entries.
 //     A ScopeProject binds when its normalized name is in knownProjects, equals
 //     any Evidence[i].Workspace on the entry, or the entry has Seed != nil
 //     (known trade-off: a fallback ScopeProject merged onto a seed entry also
@@ -899,13 +894,13 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 //     workspaces and seed scopes while leaving unverified fallback strings
 //     unstated.
 //
-// Fields left unset by this adapter (supplied by later E2/E5/E6 wiring;
-// RE1-F5): AddressedActors, TodoEnd, TimeUnlimitedStated, MainSpaceNames.
+// Fields left unset by this adapter (supplied by upstream orchestration
+// wiring): AddressedActors, TodoEnd, TimeUnlimitedStated, MainSpaceNames.
 //
 // A nil entry yields a safe empty input (preserving caller flags/corrections/
-// knownProjects) instead of panicking (M6). Legacy entries without the
-// envelope Vt block but with older ValidFrom/ValidTo fields are projected into
-// a ValidTime so their expiry is still honored (M6).
+// knownProjects) instead of panicking. Legacy entries without the envelope Vt
+// block but with older ValidFrom/ValidTo fields are projected into a ValidTime
+// so their expiry is still honored.
 func ApplicabilityFromEntry(e *entry.Entry, legacyDefaultGlobal bool, corrections []ApplicabilityCorrection, knownProjects []string) ApplicabilityInput {
 	in := ApplicabilityInput{
 		LegacyDefaultGlobal: legacyDefaultGlobal,
@@ -956,7 +951,7 @@ func evidencePlace(ev entry.Evidence) Place {
 }
 
 // evidenceOriginPlace projects one evidence row onto the growth/citation place
-// set and reports whether the row is a true main-conversation origin (ruling R4①):
+// set and reports whether the row is a true main-conversation origin:
 //
 //   - an explicit main-conversation origin (S1 + direct_human + unstamped or
 //     configured main space + no workspace) returns (Place{System: sys}, true);
@@ -1093,7 +1088,7 @@ func normalizeActorRole(r ActorRole) ActorRole {
 }
 
 // isKnownActorRole reports whether r (after normalization) is one of the four
-// locked actor roles (main, leader, worker, background; RE1-F6).
+// locked actor roles (main, leader, worker, background).
 func isKnownActorRole(r ActorRole) bool {
 	switch normalizeActorRole(r) {
 	case ActorMain, ActorLeader, ActorWorker, ActorBackground:
@@ -1116,7 +1111,7 @@ func placeEmpty(p Place) bool {
 
 // placeDisplayLess gives a deterministic order among case/whitespace variants
 // of the same canonical place so the chosen display value never depends on
-// input slice order (S3).
+// input slice order.
 func placeDisplayLess(a, b Place) bool {
 	ka := strings.Join([]string{a.System, a.Space, a.Project, a.Task}, "\x1f")
 	kb := strings.Join([]string{b.System, b.Space, b.Project, b.Task}, "\x1f")

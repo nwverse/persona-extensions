@@ -233,9 +233,9 @@ func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
 	if mres.Candidates != 1 || mres.Created != 1 {
 		t.Fatalf("re-hydration must not consume MaxCandidates=1 quota: cands=%d created=%d", mres.Candidates, mres.Created)
 	}
-	// N-1: legacy DistinctDays on re-hydrated rules MUST stay untouched!
+	// Forward compatibility: legacy DistinctDays on re-hydrated rules MUST stay untouched!
 	if !slices.Equal(sQ.Rules["lr-m1"].DistinctDays, []string{"2026-10-05"}) {
-		t.Fatalf("N-1 violated: lr-m1 DistinctDays mutated to %v", sQ.Rules["lr-m1"].DistinctDays)
+		t.Fatalf("forward-compatibility violated: lr-m1 DistinctDays mutated to %v", sQ.Rules["lr-m1"].DistinctDays)
 	}
 	if len(sQ.Rules["lr-m1"].HydratedDays) != 3 || len(sQ.Rules["lr-m1"].HydratedWeeks) != 3 {
 		t.Fatalf("lr-m1 hydration incomplete: days=%v weeks=%v", sQ.Rules["lr-m1"].HydratedDays, sQ.Rules["lr-m1"].HydratedWeeks)
@@ -274,7 +274,7 @@ func TestHydrationNeverPollutesDistinctDays(t *testing.T) {
 
 	r := s.Rules["lr-n1"]
 	if !slices.Equal(r.DistinctDays, []string{"2026-10-01"}) {
-		t.Fatalf("N-1 violated: DistinctDays polluted to %v", r.DistinctDays)
+		t.Fatalf("forward-compatibility violated: DistinctDays polluted to %v", r.DistinctDays)
 	}
 	if r.EvidenceCount != 1 || r.ViolationCount != 0 {
 		t.Fatalf("hydration must never increment counts: ev=%d viol=%d", r.EvidenceCount, r.ViolationCount)

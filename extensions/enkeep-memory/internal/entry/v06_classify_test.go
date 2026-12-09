@@ -181,7 +181,7 @@ func TestMemoryClassForwardCompatibilityIsolation(t *testing.T) {
 			t.Fatalf("MemoryClassV06 = %q, want %q", e.MemoryClassV06, wantV06)
 		}
 		if e.MemoryClass != ClassOpsRunbook {
-			t.Fatalf("N-1 violated for %q: legacy MemoryClass = %q, want %q", wantV06, e.MemoryClass, ClassOpsRunbook)
+			t.Fatalf("forward-compatibility violated for %q: legacy MemoryClass = %q, want %q", wantV06, e.MemoryClass, ClassOpsRunbook)
 		}
 		if e.EffectiveMemoryClass() != wantV06 {
 			t.Fatalf("EffectiveMemoryClass = %q, want %q", e.EffectiveMemoryClass(), wantV06)

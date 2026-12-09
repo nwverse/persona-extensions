@@ -785,7 +785,7 @@ func TestCitationTailBySessionLine(t *testing.T) {
 	cSess := SessionFacts{Place: Place{System: SystemPersona, Project: "project-gamma"}, Now: now}
 	gotC := Match(appWiden, cSess)
 	if !gotC.Shown || !gotC.Cite || !strings.Contains(gotC.CitationNote, "project-alpha") || !strings.Contains(gotC.CitationNote, "project-beta") {
-		t.Errorf("⑥ C after B widen (R8): shown=%v cite=%v note=%q want both alpha and beta", gotC.Shown, gotC.Cite, gotC.CitationNote)
+		t.Errorf("⑥ C after B widen: shown=%v cite=%v note=%q want both alpha and beta", gotC.Shown, gotC.Cite, gotC.CitationNote)
 	}
 
 	revoked := widenB

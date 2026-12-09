@@ -56,7 +56,7 @@ func TestV06EntryLegacyJSONCompatibility(t *testing.T) {
 }
 
 func TestV06EntryForwardCompatibleMemoryClassIsolation(t *testing.T) {
-	// N-1: v0.6 writes refined classification to MemoryClassV06 while keeping MemoryClass=ClassOpsRunbook
+	// Forward compatibility: v0.6 writes refined classification to MemoryClassV06 while keeping MemoryClass=ClassOpsRunbook
 	// so a 0.5.4 reader never loses ops_runbook gating on rollback.
 	e := &Entry{
 		ID:                 "t-env-proc-1",

@@ -84,7 +84,7 @@ func TestV06LedgerLegacyJSONCompatibilityAndInvariants(t *testing.T) {
 }
 
 func TestV06LedgerForwardCompatibleFieldIsolation(t *testing.T) {
-	// N-1: Hydrated* fields stay isolated from 0.5.4 DistinctDays so rolling back to 0.5.4
+	// Forward compatibility: Hydrated* fields stay isolated from 0.5.4 DistinctDays so rolling back to 0.5.4
 	// never triggers wider auto-promotion on subsequent Record() calls.
 	st := NewState()
 	st.Rules["lr-0123456789"] = &LedgerRule{

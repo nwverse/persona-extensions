@@ -37,14 +37,14 @@ func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 		}},
 	})
 	if a.Place.Value != TriUnstated {
-		t.Fatalf("M1-A value=%q, want unstated (basis=%v)", a.Place.Value, a.Place.Basis)
+		t.Fatalf("legacy default global with every_turn: value=%q, want unstated (basis=%v)", a.Place.Value, a.Place.Basis)
 	}
 	if !containsString(a.Place.Basis, "reach_every_turn_frequency_only") {
-		t.Errorf("M1-A basis=%v missing frequency-only trace", a.Place.Basis)
+		t.Errorf("legacy default global with every_turn: basis=%v missing frequency-only trace", a.Place.Basis)
 	}
 	got := Match(a, reviewSession(Place{System: SystemPersona}, true, ActorMain, "2026-12-06"))
 	if !got.Shown || !got.Cite || !strings.Contains(got.CitationNote, "legacy-archive") {
-		t.Errorf("M1-A main match: shown=%v cite=%v note=%q reason=%q", got.Shown, got.Cite, got.CitationNote, got.Reason)
+		t.Errorf("legacy default global with every_turn in main: shown=%v cite=%v note=%q reason=%q", got.Shown, got.Cite, got.CitationNote, got.Reason)
 	}
 
 	// B: explicit project scope + every_turn must stay project-limited.
@@ -59,16 +59,16 @@ func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 		}},
 	})
 	if b.Place.Value != TriLimited || len(b.Place.LimitedTo) != 1 {
-		t.Fatalf("M1-B value=%q limited=%+v, want limited with one node", b.Place.Value, b.Place.LimitedTo)
+		t.Fatalf("explicit project scope with every_turn: value=%q limited=%+v, want limited with one node", b.Place.Value, b.Place.LimitedTo)
 	}
 	if got := Match(b, reviewSession(reviewPersonaProject("project-beta"), false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("M1-B beta: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
+		t.Errorf("project-limited entry in beta: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
 	}
 	if got := Match(b, reviewSession(reviewPersonaProject("project-alpha"), false, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M1-B alpha should show: %s", got.Detail)
+		t.Errorf("project-limited entry in alpha should show: %s", got.Detail)
 	}
 	if got := Match(b, reviewSession(Place{System: "legacy-platform", Project: "project-alpha"}, false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("M1-B cross-system same project name: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("cross-system same project name should mismatch: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
 	// C: explicit non-default global + every_turn is unlimited with empty set.
@@ -78,10 +78,10 @@ func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 		Reach:  entry.ReachEveryTurn,
 	})
 	if c.Place.Value != TriUnlimited || len(c.Place.LimitedTo) != 0 {
-		t.Fatalf("M1-C value=%q limited=%+v, want unlimited with empty LimitedTo", c.Place.Value, c.Place.LimitedTo)
+		t.Fatalf("explicit global with every_turn: value=%q limited=%+v, want unlimited with empty LimitedTo", c.Place.Value, c.Place.LimitedTo)
 	}
 	if got := Match(c, reviewSession(reviewPersonaProject("project-beta"), false, ActorMain, "2026-12-06")); !got.Shown || got.Cite {
-		t.Errorf("M1-C unlimited: shown=%v cite=%v", got.Shown, got.Cite)
+		t.Errorf("explicit global unlimited in beta: shown=%v cite=%v", got.Shown, got.Cite)
 	}
 
 	// D: person fact with imported workspace + project reach: unlimited and
@@ -96,13 +96,13 @@ func TestReachEveryTurnNeverWidensPlace(t *testing.T) {
 		}},
 	})
 	if d.Place.Value != TriUnlimited || len(d.Place.LimitedTo) != 0 {
-		t.Fatalf("M1-D value=%q limited=%+v", d.Place.Value, d.Place.LimitedTo)
+		t.Fatalf("person fact with project scope: value=%q limited=%+v, want unlimited with empty LimitedTo", d.Place.Value, d.Place.LimitedTo)
 	}
 	if !containsPlace(d.Place.UsedAt, Place{System: SystemPersona, Project: "old-ws"}) {
-		t.Errorf("M1-D UsedAt=%+v missing old-ws citation", d.Place.UsedAt)
+		t.Errorf("person fact UsedAt=%+v missing old-ws citation", d.Place.UsedAt)
 	}
 	if got := Match(d, reviewSession(Place{System: SystemPersona}, true, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M1-D person fact should show in main: %s", got.Reason)
+		t.Errorf("person fact should show in main: %s", got.Reason)
 	}
 }
 
@@ -119,14 +119,14 @@ func TestUnresolvedReachStaysUnstated(t *testing.T) {
 		}},
 	})
 	if p.Place.Value != TriUnstated || len(p.Place.LimitedTo) != 0 {
-		t.Fatalf("M2 place value=%q limited=%+v, want unstated/empty", p.Place.Value, p.Place.LimitedTo)
+		t.Fatalf("unresolved project reach: place value=%q limited=%+v, want unstated/empty", p.Place.Value, p.Place.LimitedTo)
 	}
 	if !containsString(p.Place.Basis, "reach_project") {
-		t.Errorf("M2 basis=%v missing reach_project", p.Place.Basis)
+		t.Errorf("unresolved project reach: basis=%v missing reach_project", p.Place.Basis)
 	}
 	got := Match(p, reviewSession(reviewPersonaProject("project-beta"), false, ActorMain, "2026-12-06"))
 	if !got.Shown || !got.Cite || !strings.Contains(got.CitationNote, "chats/1") {
-		t.Errorf("M2 unresolved reach must show with citation: shown=%v cite=%v note=%q", got.Shown, got.Cite, got.CitationNote)
+		t.Errorf("unresolved project reach must show with citation: shown=%v cite=%v note=%q", got.Shown, got.Cite, got.CitationNote)
 	}
 
 	// ReachOneOff with no unit ref resolves no task node AND must not
@@ -137,16 +137,16 @@ func TestUnresolvedReachStaysUnstated(t *testing.T) {
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Day: "2026-12-01"}},
 	})
 	if oneOff.Place.Value != TriUnstated {
-		t.Errorf("M2 one-off value=%q, want unstated", oneOff.Place.Value)
+		t.Errorf("unresolved one-off reach: value=%q, want unstated", oneOff.Place.Value)
 	}
 	if gotOneOff := Match(oneOff, reviewSession(reviewPersonaProject("project-beta"), false, ActorMain, "2026-12-06")); !gotOneOff.Shown || !gotOneOff.Cite {
-		t.Errorf("M2/N5 unlocated S1 without ref must cite in beta: shown=%v cite=%v note=%q", gotOneOff.Shown, gotOneOff.Cite, gotOneOff.CitationNote)
+		t.Errorf("unlocated S1 evidence without ref must cite in beta: shown=%v cite=%v note=%q", gotOneOff.Shown, gotOneOff.Cite, gotOneOff.CitationNote)
 	}
 
 	// Cross-project is basis-only.
 	cross := ComputeApplicability(ApplicabilityInput{ID: "m2-cross", Reach: entry.ReachCrossProject})
 	if cross.Place.Value != TriUnstated || !containsString(cross.Place.Basis, "reach_cross_project_claim") {
-		t.Errorf("M2 cross value=%q basis=%v", cross.Place.Value, cross.Place.Basis)
+		t.Errorf("cross-project reach: value=%q basis=%v", cross.Place.Value, cross.Place.Basis)
 	}
 
 	// Blank addressed actors normalize to no role limit.
@@ -155,7 +155,7 @@ func TestUnresolvedReachStaysUnstated(t *testing.T) {
 		AddressedActors: []ActorRole{"", "  "},
 	})
 	if actors.Actor.Value != TriUnstated || len(actors.Actor.LimitedTo) != 0 {
-		t.Fatalf("M2 actor value=%q limited=%+v", actors.Actor.Value, actors.Actor.LimitedTo)
+		t.Fatalf("blank addressed actors: value=%q limited=%+v, want unstated/empty", actors.Actor.Value, actors.Actor.LimitedTo)
 	}
 }
 
@@ -183,10 +183,10 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 	}}
 	wApp := ComputeApplicability(widen)
 	if wApp.Place.Value != TriLimited || !containsPlace(wApp.Place.LimitedTo, beta) {
-		t.Fatalf("M3.1 limited=%+v want alpha+beta", wApp.Place.LimitedTo)
+		t.Fatalf("HereToo on limited entry: LimitedTo=%+v want alpha+beta", wApp.Place.LimitedTo)
 	}
 	if got := Match(wApp, reviewSession(beta, false, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.1 beta must be widened in: %s %s", got.Reason, got.Detail)
+		t.Errorf("widened project beta should show: %s %s", got.Reason, got.Detail)
 	}
 	// Revoking the widen restores the hide.
 	widenRevoked := widen
@@ -194,10 +194,10 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		ApplicabilityCorrection{ID: "w2", Type: ApplicabilityRevoke, Revokes: "w1"})
 	wrApp := ComputeApplicability(widenRevoked)
 	if containsPlace(wrApp.Place.LimitedTo, beta) {
-		t.Fatalf("M3.1 after revoke LimitedTo=%+v still has beta", wrApp.Place.LimitedTo)
+		t.Fatalf("after revoking HereToo, LimitedTo=%+v still contains beta", wrApp.Place.LimitedTo)
 	}
 	if got := Match(wrApp, reviewSession(beta, false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("M3.1 beta after revoke: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
+		t.Errorf("beta after revoking HereToo: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
 	}
 
 	// 2. Same target: narrow then widen -> later widen lifts exclusion.
@@ -206,10 +206,10 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		{ID: "h1", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace, Place: &beta},
 	}})
 	if len(orderNW.Place.NotApplicableAt) != 0 {
-		t.Errorf("M3.2 narrow-then-widen exclusions=%+v want empty", orderNW.Place.NotApplicableAt)
+		t.Errorf("narrow-then-widen exclusions=%+v want empty", orderNW.Place.NotApplicableAt)
 	}
 	if got := Match(orderNW, reviewSession(beta, false, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.2 beta should show after later widen: %s", got.Reason)
+		t.Errorf("beta should show after later widen: %s", got.Reason)
 	}
 
 	// 3. Same target: widen then narrow -> later narrow excludes.
@@ -218,10 +218,10 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		{ID: "n1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace, Place: &beta},
 	}})
 	if !containsPlace(orderWN.Place.NotApplicableAt, beta) {
-		t.Errorf("M3.3 exclusions=%+v want beta", orderWN.Place.NotApplicableAt)
+		t.Errorf("widen-then-narrow exclusions=%+v want beta", orderWN.Place.NotApplicableAt)
 	}
 	if got := Match(orderWN, reviewSession(beta, false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceCorrected {
-		t.Errorf("M3.3 beta after later narrow: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("beta after later narrow: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
 	// 4. Order one: local B exclusion then direct global everywhere clears it.
@@ -230,13 +230,13 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		{ID: "g1", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace, All: true, DirectUser: true},
 	}})
 	if globalAfterLocal.Place.Value != TriUnlimited || len(globalAfterLocal.Place.NotApplicableAt) != 0 {
-		t.Fatalf("M3.4 value=%q exclusions=%+v want unlimited/empty", globalAfterLocal.Place.Value, globalAfterLocal.Place.NotApplicableAt)
+		t.Fatalf("global widen after local exclusion: value=%q exclusions=%+v want unlimited/empty", globalAfterLocal.Place.Value, globalAfterLocal.Place.NotApplicableAt)
 	}
 	if got := Match(globalAfterLocal, reviewSession(beta, false, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.4 B must be cleared by later global widen: %s", got.Reason)
+		t.Errorf("beta exclusion should be cleared by later global widen: %s", got.Reason)
 	}
 	if got := Match(globalAfterLocal, reviewSession(gamma, false, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.4 C should show: %s", got.Reason)
+		t.Errorf("gamma should show after global widen: %s", got.Reason)
 	}
 
 	// 5. Order two: direct global everywhere then local B exclusion persists.
@@ -245,13 +245,13 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		{ID: "n1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace, Place: &beta},
 	}})
 	if localAfterGlobal.Place.Value != TriUnlimited || !containsPlace(localAfterGlobal.Place.NotApplicableAt, beta) {
-		t.Fatalf("M3.5 value=%q exclusions=%+v want unlimited with B excluded", localAfterGlobal.Place.Value, localAfterGlobal.Place.NotApplicableAt)
+		t.Fatalf("local exclusion after global widen: value=%q exclusions=%+v want unlimited with beta excluded", localAfterGlobal.Place.Value, localAfterGlobal.Place.NotApplicableAt)
 	}
 	if got := Match(localAfterGlobal, reviewSession(beta, false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceCorrected {
-		t.Errorf("M3.5 B must stay excluded: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("beta should stay excluded after later local narrow: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 	if got := Match(localAfterGlobal, reviewSession(gamma, false, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.5 C should show: %s", got.Reason)
+		t.Errorf("gamma should remain shown after local beta exclusion: %s", got.Reason)
 	}
 
 	// 6. Revoke a narrow correction restores the place.
@@ -260,10 +260,10 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		{ID: "r1", Type: ApplicabilityRevoke, Revokes: "n1"},
 	}})
 	if len(revokedNarrow.Place.NotApplicableAt) != 0 {
-		t.Errorf("M3.6 exclusions=%+v want empty after revoke", revokedNarrow.Place.NotApplicableAt)
+		t.Errorf("after revoking narrow exclusion, exclusions=%+v want empty", revokedNarrow.Place.NotApplicableAt)
 	}
 	if got := Match(revokedNarrow, reviewSession(beta, false, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.6 beta should show after revoke: %s", got.Reason)
+		t.Errorf("beta should show after revoking exclusion: %s", got.Reason)
 	}
 
 	// 7. Revoke of a revoke restores the original exclusion.
@@ -273,10 +273,10 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		{ID: "r2", Type: ApplicabilityRevoke, Revokes: "r1"},
 	}})
 	if !containsPlace(revokeOfRevoke.Place.NotApplicableAt, beta) {
-		t.Errorf("M3.7 exclusions=%+v want beta restored", revokeOfRevoke.Place.NotApplicableAt)
+		t.Errorf("revoke-of-revoke exclusions=%+v want beta restored", revokeOfRevoke.Place.NotApplicableAt)
 	}
 	if got := Match(revokeOfRevoke, reviewSession(beta, false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceCorrected {
-		t.Errorf("M3.7 beta should be excluded again: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("beta should be excluded again after revoke-of-revoke: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
 	// 8. A revoke written before its target has no effect.
@@ -285,7 +285,7 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		{ID: "n1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace, Place: &beta},
 	}})
 	if !containsPlace(earlyRevoke.Place.NotApplicableAt, beta) {
-		t.Errorf("M3.8 early revoke must not cancel later event: exclusions=%+v", earlyRevoke.Place.NotApplicableAt)
+		t.Errorf("early revoke must not cancel later exclusion: exclusions=%+v", earlyRevoke.Place.NotApplicableAt)
 	}
 
 	// 9. Actor dimension: HereToo widens a worker-limited entry to leader.
@@ -296,10 +296,10 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		}},
 	})
 	if actorApp.Actor.Value != TriLimited || !roleIn(ActorLeader, actorApp.Actor.LimitedTo) || !roleIn(ActorWorker, actorApp.Actor.LimitedTo) {
-		t.Fatalf("M3.9 actor limited=%+v want worker+leader", actorApp.Actor.LimitedTo)
+		t.Fatalf("actor HereToo widening: LimitedTo=%+v want worker+leader", actorApp.Actor.LimitedTo)
 	}
 	if got := Match(actorApp, reviewSession(Place{System: SystemPersona}, false, ActorLeader, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.9 leader session should show: %s", got.Detail)
+		t.Errorf("leader session should show after actor widen: %s", got.Detail)
 	}
 
 	// 10. Actor same-target order overrides.
@@ -308,20 +308,20 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		{ID: "ah1", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionActor, Actor: ActorLeader},
 	}})
 	if roleIn(ActorLeader, actorNW.Actor.Excluded) {
-		t.Errorf("M3.10 narrow-then-widen actor excluded=%+v", actorNW.Actor.Excluded)
+		t.Errorf("actor narrow-then-widen should clear leader exclusion: excluded=%+v", actorNW.Actor.Excluded)
 	}
 	if got := Match(actorNW, reviewSession(Place{System: SystemPersona}, false, ActorLeader, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.10 leader should show after widen: %s", got.Reason)
+		t.Errorf("leader should show after actor narrow-then-widen: %s", got.Reason)
 	}
 	actorWN := ComputeApplicability(ApplicabilityInput{Corrections: []ApplicabilityCorrection{
 		{ID: "ah1", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionActor, Actor: ActorLeader},
 		{ID: "an1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, Actor: ActorLeader},
 	}})
 	if !roleIn(ActorLeader, actorWN.Actor.Excluded) {
-		t.Errorf("M3.10 widen-then-narrow actor excluded=%+v want leader", actorWN.Actor.Excluded)
+		t.Errorf("actor widen-then-narrow excluded=%+v want leader", actorWN.Actor.Excluded)
 	}
 	if got := Match(actorWN, reviewSession(Place{System: SystemPersona}, false, ActorLeader, "2026-12-06")); got.Shown || got.Reason != HideActorCorrected {
-		t.Errorf("M3.10 leader after narrow: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("leader after actor widen-then-narrow: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
 	// 11. Direct global actor widening is unlimited with empty role set.
@@ -332,10 +332,10 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		}},
 	})
 	if actorGlobal.Actor.Value != TriUnlimited || len(actorGlobal.Actor.LimitedTo) != 0 {
-		t.Fatalf("M3.11 actor value=%q limited=%+v", actorGlobal.Actor.Value, actorGlobal.Actor.LimitedTo)
+		t.Fatalf("direct global actor widen: value=%q limited=%+v, want unlimited/empty", actorGlobal.Actor.Value, actorGlobal.Actor.LimitedTo)
 	}
 	if got := Match(actorGlobal, reviewSession(Place{System: SystemPersona}, false, ActorLeader, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.11 any actor should show: %s", got.Reason)
+		t.Errorf("leader should show under unlimited actor: %s", got.Reason)
 	}
 
 	// 12. Global place narrow followed by a concrete widen lifts the global
@@ -345,13 +345,13 @@ func TestOrderedCorrectionStateMachine(t *testing.T) {
 		{ID: "hb", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace, Place: &beta},
 	}})
 	if !globalNarrowLocalWiden.Place.ExcludeAll || !containsPlace(globalNarrowLocalWiden.Place.WidenedTo, beta) {
-		t.Fatalf("M3.12 ExcludeAll=%v widened=%+v", globalNarrowLocalWiden.Place.ExcludeAll, globalNarrowLocalWiden.Place.WidenedTo)
+		t.Fatalf("global narrow then local widen: ExcludeAll=%v widened=%+v", globalNarrowLocalWiden.Place.ExcludeAll, globalNarrowLocalWiden.Place.WidenedTo)
 	}
 	if got := Match(globalNarrowLocalWiden, reviewSession(beta, false, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M3.12 B should be lifted by later widen: %s", got.Reason)
+		t.Errorf("beta should be lifted by later local widen: %s", got.Reason)
 	}
 	if got := Match(globalNarrowLocalWiden, reviewSession(gamma, false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceCorrected {
-		t.Errorf("M3.12 C must stay globally excluded: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("gamma should stay globally excluded: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 }
 
@@ -366,11 +366,11 @@ func TestPlaceGeometry(t *testing.T) {
 		}},
 	})
 	if len(unlocated.Place.UsedAt) != 1 || unlocated.Place.UsedAt[0].Task != "agents/1" {
-		t.Fatalf("M4.1 UsedAt=%+v want task coordinate agents/1", unlocated.Place.UsedAt)
+		t.Fatalf("unlocated agent row UsedAt=%+v want task coordinate agents/1", unlocated.Place.UsedAt)
 	}
 	got := Match(unlocated, reviewSession(reviewPersonaProject("project-beta"), false, ActorWorker, "2026-12-06"))
 	if !got.Shown || !got.Cite {
-		t.Fatalf("M4.1 unlocated agent evidence must cite: shown=%v cite=%v", got.Shown, got.Cite)
+		t.Fatalf("unlocated agent evidence must cite: shown=%v cite=%v", got.Shown, got.Cite)
 	}
 
 	// 2. Space bridge: evidence with Space+Project matches sessions that omit
@@ -389,12 +389,12 @@ func TestPlaceGeometry(t *testing.T) {
 	} {
 		got := Match(spaced, sess)
 		if !got.Shown || got.Cite {
-			t.Errorf("M4.2 %s: shown=%v cite=%v note=%q want evidenced here", name, got.Shown, got.Cite, got.CitationNote)
+			t.Errorf("space-bridged match %s: shown=%v cite=%v note=%q want evidenced here", name, got.Shown, got.Cite, got.CitationNote)
 		}
 	}
 	gotOther := Match(spaced, reviewSession(reviewPersonaProject("project-beta"), false, ActorMain, "2026-12-06"))
 	if !gotOther.Shown || !gotOther.Cite || !strings.Contains(gotOther.CitationNote, "project-alpha") {
-		t.Errorf("M4.2 beta: shown=%v cite=%v note=%q", gotOther.Shown, gotOther.Cite, gotOther.CitationNote)
+		t.Errorf("space-bridged evidence in beta: shown=%v cite=%v note=%q", gotOther.Shown, gotOther.Cite, gotOther.CitationNote)
 	}
 
 	// 3. A space+project correction exclusion covers a lower task whose session
@@ -409,11 +409,11 @@ func TestPlaceGeometry(t *testing.T) {
 	} {
 		got := Match(excl, sess)
 		if got.Shown || got.Reason != HidePlaceCorrected {
-			t.Errorf("M4.3 exclusion must cover descendants: shown=%v reason=%q", got.Shown, got.Reason)
+			t.Errorf("space+project exclusion must cover descendant tasks: shown=%v reason=%q", got.Shown, got.Reason)
 		}
 	}
 	if got := Match(excl, reviewSession(reviewPersonaProject("project-beta"), false, ActorMain, "2026-12-06")); !got.Shown {
-		t.Errorf("M4.3 unrelated project should show: %s", got.Reason)
+		t.Errorf("unrelated project beta should show despite alpha exclusion: %s", got.Reason)
 	}
 
 	// 4. Main conversation carrying a configured space name still matches a
@@ -428,26 +428,26 @@ func TestPlaceGeometry(t *testing.T) {
 		MainSpaceNames: []string{"main"},
 	})
 	if !containsPlace(mainSpaceApp.Place.LimitedTo, Place{System: SystemPersona, Space: "work", Project: "project-alpha"}) {
-		t.Fatalf("M4.4 LimitedTo=%+v want space+project node", mainSpaceApp.Place.LimitedTo)
+		t.Fatalf("main-space constraint LimitedTo=%+v want space+project node", mainSpaceApp.Place.LimitedTo)
 	}
 	mainWithSpace := reviewSession(Place{System: SystemPersona, Space: "main"}, true, ActorMain, "2026-12-06")
 	if got := Match(mainSpaceApp, mainWithSpace); !got.Shown {
-		t.Errorf("M4.4 main with space=main must match same-system constraint: %s", got.Detail)
+		t.Errorf("main conversation with space=main must match same-system constraint: %s", got.Detail)
 	}
 
 	// 5. A non-main system-only coarse session against a concrete constraint is
-	//    carried with place_unverified (R4④), not treated as the system root.
+	//    carried with place_unverified, not treated as a system root.
 	coarse := reviewSession(Place{System: SystemPersona}, false, ActorBackground, "2026-12-06")
 	gotCoarse := Match(mainSpaceApp, coarse)
 	if !gotCoarse.Shown || !gotCoarse.PlaceUnverified {
-		t.Errorf("M4.5 coarse session: shown=%v unverified=%v want shown+mark", gotCoarse.Shown, gotCoarse.PlaceUnverified)
+		t.Errorf("non-main coarse session against concrete constraint: shown=%v unverified=%v want shown+mark", gotCoarse.Shown, gotCoarse.PlaceUnverified)
 	}
 
-	// 6. Empty session system: unknown -> carry + mark (R4⑤).
+	// 6. Empty session system is unknown and carries with place_unverified.
 	emptySys := reviewSession(Place{}, false, ActorMain, "2026-12-06")
 	gotEmpty := Match(mainSpaceApp, emptySys)
 	if !gotEmpty.Shown || !gotEmpty.PlaceUnverified {
-		t.Errorf("M4.6 empty session system: shown=%v unverified=%v", gotEmpty.Shown, gotEmpty.PlaceUnverified)
+		t.Errorf("empty session system against concrete constraint: shown=%v unverified=%v", gotEmpty.Shown, gotEmpty.PlaceUnverified)
 	}
 
 	// 7. A constraint with an empty system is unknown: no exclusion, mark.
@@ -457,11 +457,11 @@ func TestPlaceGeometry(t *testing.T) {
 		KnownProjects: []string{"old-ws"},
 	})
 	if !unknownConstraint.Place.SystemUnknown {
-		t.Fatal("M4.7 expected Place.SystemUnknown for empty-system scope")
+		t.Fatal("expected Place.SystemUnknown for empty-system scope")
 	}
 	gotUC := Match(unknownConstraint, reviewSession(reviewPersonaProject("project-alpha"), false, ActorMain, "2026-12-06"))
 	if !gotUC.Shown || !gotUC.PlaceUnverified {
-		t.Errorf("M4.7 empty-system constraint: shown=%v unverified=%v", gotUC.Shown, gotUC.PlaceUnverified)
+		t.Errorf("empty-system constraint match: shown=%v unverified=%v", gotUC.Shown, gotUC.PlaceUnverified)
 	}
 
 	// 8. Cross-system same project name stays a hard mismatch.
@@ -473,7 +473,7 @@ func TestPlaceGeometry(t *testing.T) {
 		}},
 	})
 	if got := Match(cross, reviewSession(reviewPersonaProject("project-alpha"), false, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("M4.8 cross-system same name: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("cross-system same project name should mismatch: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
 	// 9. Both sides name different spaces at the same project: conflict.
@@ -483,7 +483,7 @@ func TestPlaceGeometry(t *testing.T) {
 	}}})
 	conflictSess := reviewSession(Place{System: SystemPersona, Space: "life", Project: "project-alpha"}, false, ActorMain, "2026-12-06")
 	if got := Match(spaceConflict, conflictSess); !got.Shown {
-		t.Errorf("M4.9 different named spaces must not be excluded: %s", got.Reason)
+		t.Errorf("different named spaces at same project must not exclude: %s", got.Reason)
 	}
 }
 
@@ -499,10 +499,10 @@ func TestSeedOnlyOrigins(t *testing.T) {
 		Seed:   &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
 	})
 	if len(seedProject.Place.LimitedTo) != 1 || seedProject.Place.LimitedTo[0].System != "legacy-archive" {
-		t.Fatalf("M5.1 LimitedTo=%+v want legacy-archive/old-ws", seedProject.Place.LimitedTo)
+		t.Fatalf("seed-only project scope: LimitedTo=%+v want legacy-archive/old-ws", seedProject.Place.LimitedTo)
 	}
 	if got := Match(seedProject, reviewSession(Place{System: SystemPersona}, true, ActorMain, "2026-12-06")); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("M5.1 seed-only old workspace in main: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("seed-only old workspace in main: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
 	// 2. Seed-only legacy global default: unstated but with the origin citation.
@@ -513,14 +513,14 @@ func TestSeedOnlyOrigins(t *testing.T) {
 		Seed:                &entry.SeedInfo{Source: "legacy-archive", ID: "r2", Kind: "rule", Confirmed: "2026-11-10"},
 	})
 	if seedGlobal.Place.Value != TriUnstated || len(seedGlobal.Citations) != 1 {
-		t.Fatalf("M5.2 value=%q citations=%+v", seedGlobal.Place.Value, seedGlobal.Citations)
+		t.Fatalf("seed-only legacy global: value=%q citations=%+v", seedGlobal.Place.Value, seedGlobal.Citations)
 	}
 	if seedGlobal.Citations[0].System != "legacy-archive" {
-		t.Errorf("M5.2 citation system=%q want legacy-archive", seedGlobal.Citations[0].System)
+		t.Errorf("seed-only legacy global citation system=%q want legacy-archive", seedGlobal.Citations[0].System)
 	}
 	got := Match(seedGlobal, reviewSession(Place{System: SystemPersona}, true, ActorMain, "2026-12-06"))
 	if !got.Shown || !got.Cite || !strings.Contains(got.CitationNote, "legacy-archive") {
-		t.Errorf("M5.2 main match: shown=%v cite=%v note=%q", got.Shown, got.Cite, got.CitationNote)
+		t.Errorf("seed-only legacy global in main: shown=%v cite=%v note=%q", got.Shown, got.Cite, got.CitationNote)
 	}
 
 	// 3. seed/<origin> ref and <origin> source spellings unify to one key;
@@ -539,10 +539,10 @@ func TestSeedOnlyOrigins(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(b), "seed:") {
-		t.Errorf("M5.3 output still contains split seed: key: %s", b)
+		t.Errorf("unified seed output still contains split seed: key: %s", b)
 	}
 	if !containsPlace(unified.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-ws"}) {
-		t.Errorf("M5.3 LimitedTo=%+v want unified legacy-archive node", unified.Place.LimitedTo)
+		t.Errorf("unified seed LimitedTo=%+v want legacy-archive node", unified.Place.LimitedTo)
 	}
 
 	// 4. Seed source case is normalized.
@@ -551,7 +551,7 @@ func TestSeedOnlyOrigins(t *testing.T) {
 		Seed: &entry.SeedInfo{Source: "Legacy-Archive", ID: "r3", Confirmed: "2026-11-10"},
 	})
 	if len(seedCase.Citations) != 1 || seedCase.Citations[0].System != "legacy-archive" {
-		t.Errorf("M5.4 citation=%+v want normalized legacy-archive", seedCase.Citations)
+		t.Errorf("seed source case normalization: citations=%+v want legacy-archive", seedCase.Citations)
 	}
 }
 
@@ -559,50 +559,50 @@ func TestSeedOnlyOrigins(t *testing.T) {
 func TestTimeValueAndAdapter(t *testing.T) {
 	empty := ComputeApplicability(ApplicabilityInput{})
 	if empty.Time.Value != TriUnstated {
-		t.Errorf("M6 empty time value=%q want unstated", empty.Time.Value)
+		t.Errorf("empty input time value=%q want unstated", empty.Time.Value)
 	}
 	withEnd := ComputeApplicability(ApplicabilityInput{Vt: &entry.ValidTime{T: "2026-11-30", P: entry.VTPrecDay}})
 	if withEnd.Time.Value != TriLimited {
-		t.Errorf("M6 vt end value=%q want limited", withEnd.Time.Value)
+		t.Errorf("valid-time end bound value=%q want limited", withEnd.Time.Value)
 	}
 	withTodo := ComputeApplicability(ApplicabilityInput{TodoEnd: &TodoEndRef{TodoID: "t1"}})
 	if withTodo.Time.Value != TriLimited {
-		t.Errorf("M6 todo ref value=%q want limited", withTodo.Time.Value)
+		t.Errorf("todo end-ref time value=%q want limited", withTodo.Time.Value)
 	}
 	lastingOnly := ComputeApplicability(ApplicabilityInput{Horizon: entry.HorizonLasting})
 	if lastingOnly.Time.Value != TriUnstated || lastingOnly.Time.RoughHorizon != entry.HorizonLasting {
-		t.Errorf("M6 model lasting must not unlimited: value=%q horizon=%q", lastingOnly.Time.Value, lastingOnly.Time.RoughHorizon)
+		t.Errorf("model lasting horizon must stay unstated: value=%q horizon=%q", lastingOnly.Time.Value, lastingOnly.Time.RoughHorizon)
 	}
 	directLong := ComputeApplicability(ApplicabilityInput{TimeUnlimitedStated: true, Horizon: entry.HorizonLasting})
 	if directLong.Time.Value != TriUnlimited {
-		t.Errorf("M6 direct long-term value=%q want unlimited", directLong.Time.Value)
+		t.Errorf("explicitly stated long-term value=%q want unlimited", directLong.Time.Value)
 	}
 	// Unlimited time never expires even far in the future.
 	if got := Match(directLong, reviewSession(Place{System: SystemPersona}, true, ActorMain, "2099-01-01")); !got.Shown {
-		t.Errorf("M6 unlimited time must not expire: %s", got.Reason)
+		t.Errorf("unlimited time must not expire: %s", got.Reason)
 	}
 
 	// Nil entry adapter is safe and yields a computable empty input.
 	nilIn := ApplicabilityFromEntry(nil, true, nil, nil)
 	nilApp := ComputeApplicability(nilIn)
 	if nilApp.Place.Value != TriUnstated || nilApp.Actor.Value != TriUnstated || nilApp.Time.Value != TriUnstated {
-		t.Fatalf("M6 nil adapter produced non-unstated readings: %+v %+v %+v", nilApp.Place.Value, nilApp.Actor.Value, nilApp.Time.Value)
+		t.Fatalf("nil entry adapter produced non-unstated readings: %+v %+v %+v", nilApp.Place.Value, nilApp.Actor.Value, nilApp.Time.Value)
 	}
 
 	// Legacy entry with only the old ValidTo field still expires.
 	oldValidTo := ApplicabilityFromEntry(&entry.Entry{ID: "old", ValidTo: "2026-11-30"}, false, nil, nil)
 	if oldValidTo.Vt == nil || oldValidTo.Vt.T != "2026-11-30" {
-		t.Fatalf("M6 old ValidTo not projected: %+v", oldValidTo.Vt)
+		t.Fatalf("legacy ValidTo not projected into Vt: %+v", oldValidTo.Vt)
 	}
 	oldApp := ComputeApplicability(oldValidTo)
 	if got := Match(oldApp, reviewSession(Place{System: SystemPersona}, true, ActorMain, "2026-12-06")); got.Shown || got.Reason != HideExpired {
-		t.Errorf("M6 old ValidTo expiry: shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("legacy ValidTo expiry check: shown=%v reason=%q", got.Shown, got.Reason)
 	}
 
 	// Valid-from in the future: the start bound is not yet covered.
 	futureFrom := ComputeApplicability(ApplicabilityInput{Vt: &entry.ValidTime{F: "2026-12-31", P: entry.VTPrecDay}})
 	if got := Match(futureFrom, reviewSession(Place{System: SystemPersona}, true, ActorMain, "2026-12-06")); got.Shown || got.Reason != HideExpired {
-		t.Errorf("M6 future F: shown=%v reason=%q want expired", got.Shown, got.Reason)
+		t.Errorf("future valid-from bound: shown=%v reason=%q want expired", got.Shown, got.Reason)
 	}
 }
 
@@ -612,12 +612,12 @@ func TestActorNormalizationAndUnknown(t *testing.T) {
 	for _, raw := range []ActorRole{" Worker ", "WORKER", "worker"} {
 		got := Match(app, reviewSession(Place{System: SystemPersona}, false, raw, "2026-12-06"))
 		if !got.Shown {
-			t.Errorf("S1 actor %q normalized should match worker: %s", raw, got.Detail)
+			t.Errorf("normalized actor %q should match worker: %s", raw, got.Detail)
 		}
 	}
 	unknown := Match(app, reviewSession(Place{System: SystemPersona}, false, "", "2026-12-06"))
 	if !unknown.Shown || !unknown.ActorUnverified {
-		t.Errorf("R7 empty actor: shown=%v unverified=%v want shown+mark", unknown.Shown, unknown.ActorUnverified)
+		t.Errorf("empty session actor: shown=%v unverified=%v want shown+mark", unknown.Shown, unknown.ActorUnverified)
 	}
 
 	// Normalized actor also hits Excluded.
@@ -629,7 +629,7 @@ func TestActorNormalizationAndUnknown(t *testing.T) {
 	for _, raw := range []ActorRole{" Worker ", "WORKER"} {
 		got := Match(exclApp, reviewSession(Place{System: SystemPersona}, false, raw, "2026-12-06"))
 		if got.Shown || got.Reason != HideActorCorrected {
-			t.Errorf("S1 excluded actor %q: shown=%v reason=%q want actor_corrected", raw, got.Shown, got.Reason)
+			t.Errorf("excluded normalized actor %q: shown=%v reason=%q want actor_corrected", raw, got.Shown, got.Reason)
 		}
 	}
 }
@@ -647,7 +647,7 @@ func TestDeterministicDisplayAndCitationsCopy(t *testing.T) {
 	b1, _ := json.Marshal(mk(evUpperFirst))
 	b2, _ := json.Marshal(mk(evLowerFirst))
 	if !bytes.Equal(b1, b2) {
-		t.Fatalf("S3 casing/order changed bytes:\n%s\n%s", b1, b2)
+		t.Fatalf("evidence casing/order changed serialized bytes:\n%s\n%s", b1, b2)
 	}
 
 	app := ComputeApplicability(ApplicabilityInput{
@@ -656,11 +656,11 @@ func TestDeterministicDisplayAndCitationsCopy(t *testing.T) {
 	})
 	got := Match(app, reviewSession(reviewPersonaProject("project-alpha"), false, ActorMain, "2026-12-06"))
 	if len(got.Citations) != 1 {
-		t.Fatalf("S3 citations len=%d", len(got.Citations))
+		t.Fatalf("defensive copy check: citations len=%d, want 1", len(got.Citations))
 	}
 	got.Citations[0].Ref = "MUTATED-BY-CALLER"
 	if app.Citations[0].Ref == "MUTATED-BY-CALLER" {
-		t.Fatal("S3 MatchResult.Citations aliases the Applicability citations slice")
+		t.Fatal("MatchResult.Citations aliases the Applicability citations slice")
 	}
 }
 
@@ -677,7 +677,7 @@ func TestApplicabilityEdgeCases(t *testing.T) {
 		},
 	})
 	if multi.Place.Value != TriUnstated || len(multi.Place.UsedAt) != 3 {
-		t.Fatalf("S4 multi-sighting value=%q used=%+v", multi.Place.Value, multi.Place.UsedAt)
+		t.Fatalf("multi-sighting without corrections: value=%q used=%+v", multi.Place.Value, multi.Place.UsedAt)
 	}
 
 	// All:true without DirectUser must not promote a limited or unstated read.
@@ -687,13 +687,13 @@ func TestApplicabilityEdgeCases(t *testing.T) {
 		Corrections:   []ApplicabilityCorrection{{ID: "g", Type: ApplicabilityHereToo, All: true}},
 	})
 	if lowGradeGlobal.Place.Value != TriLimited || containsString(lowGradeGlobal.Place.Basis, "place_global_here_too_not_direct") == false {
-		t.Errorf("S4 low-grade global on limited: value=%q basis=%v", lowGradeGlobal.Place.Value, lowGradeGlobal.Place.Basis)
+		t.Errorf("low-grade global widen on limited entry: value=%q basis=%v", lowGradeGlobal.Place.Value, lowGradeGlobal.Place.Basis)
 	}
 	lowGradeUnstated := ComputeApplicability(ApplicabilityInput{
 		Corrections: []ApplicabilityCorrection{{ID: "g", Type: ApplicabilityHereToo, All: true}},
 	})
 	if lowGradeUnstated.Place.Value != TriUnstated {
-		t.Errorf("S4 low-grade global on unstated: value=%q want unstated", lowGradeUnstated.Place.Value)
+		t.Errorf("low-grade global widen on unstated entry: value=%q want unstated", lowGradeUnstated.Place.Value)
 	}
 
 	// Completely empty input computes and matches without panic and is stable.
@@ -704,17 +704,17 @@ func TestApplicabilityEdgeCases(t *testing.T) {
 	}
 	emptyMatch := Match(emptyApp, SessionFacts{Now: "2026-12-06"})
 	if !emptyMatch.Shown || emptyMatch.Cite || len(emptyMatch.Citations) != 0 {
-		t.Errorf("S4 empty match: %+v", emptyMatch)
+		t.Errorf("empty input match result: %+v", emptyMatch)
 	}
 	eb2, _ := json.Marshal(ComputeApplicability(ApplicabilityInput{}))
 	if !bytes.Equal(eb, eb2) {
-		t.Fatal("S4 empty input not byte-stable")
+		t.Fatal("empty input serialization is not byte-stable")
 	}
 
 	// Person fact with no evidence still gets the unlimited place reading.
 	personOnly := ComputeApplicability(ApplicabilityInput{PersonFact: true})
 	if personOnly.Place.Value != TriUnlimited {
-		t.Errorf("S4 person-only value=%q want unlimited", personOnly.Place.Value)
+		t.Errorf("person-only fact place value=%q want unlimited", personOnly.Place.Value)
 	}
 }
 
@@ -742,7 +742,7 @@ func TestCoarseSessionChecksSystem(t *testing.T) {
 	coarsePersona := reviewSession(Place{System: SystemPersona}, false, ActorBackground, now)
 	got := Match(foreign, coarsePersona)
 	if got.Shown || got.Reason != HidePlaceMismatch {
-		t.Fatalf("N1 coarse persona vs foreign constraint: shown=%v reason=%q unverified=%v, want hidden place_mismatch",
+		t.Fatalf("coarse persona session vs foreign constraint: shown=%v reason=%q unverified=%v, want hidden place_mismatch",
 			got.Shown, got.Reason, got.PlaceUnverified)
 	}
 
@@ -757,7 +757,7 @@ func TestCoarseSessionChecksSystem(t *testing.T) {
 	})
 	gotSame := Match(sameSys, coarsePersona)
 	if !gotSame.Shown || !gotSame.PlaceUnverified {
-		t.Errorf("N1 coarse persona vs same-system project: shown=%v unverified=%v want shown+unverified",
+		t.Errorf("coarse persona session vs same-system project: shown=%v unverified=%v want shown+unverified",
 			gotSame.Shown, gotSame.PlaceUnverified)
 	}
 
@@ -776,7 +776,7 @@ func TestCoarseSessionChecksSystem(t *testing.T) {
 	})
 	gotRoot := Match(widenedToRoot, coarsePersona)
 	if !gotRoot.Shown || gotRoot.PlaceUnverified {
-		t.Errorf("N1 coarse persona vs explicit persona root: shown=%v unverified=%v want shown+verified",
+		t.Errorf("coarse persona session vs explicit persona root: shown=%v unverified=%v want shown+verified",
 			gotRoot.Shown, gotRoot.PlaceUnverified)
 	}
 }
@@ -804,16 +804,16 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	})
 	gotLifeExcl := Match(lifeExcl, projAlphaNoSpace)
 	if !gotLifeExcl.Shown || !gotLifeExcl.PlaceUnverified {
-		t.Errorf("N2-A1 NotHere(life) vs alpha(no space): shown=%v unverified=%v reason=%q, want shown+unverified",
+		t.Errorf("NotHere(life) vs project-alpha omitting space: shown=%v unverified=%v reason=%q, want shown+unverified",
 			gotLifeExcl.Shown, gotLifeExcl.PlaceUnverified, gotLifeExcl.Reason)
 	}
 	// With explicit Space:"work", conflict proves not excluded (PlaceUnverified=false).
 	if gotWork := Match(lifeExcl, reviewSession(Place{System: SystemPersona, Space: "work", Project: "project-alpha"}, false, ActorMain, now)); !gotWork.Shown || gotWork.PlaceUnverified {
-		t.Errorf("N2-A1 NotHere(life) vs work/alpha: shown=%v unverified=%v want shown+verified", gotWork.Shown, gotWork.PlaceUnverified)
+		t.Errorf("NotHere(life) vs work/project-alpha: shown=%v unverified=%v want shown+verified", gotWork.Shown, gotWork.PlaceUnverified)
 	}
 	// With explicit Space:"life", excluded.
 	if gotLife := Match(lifeExcl, reviewSession(Place{System: SystemPersona, Space: "life", Project: "project-alpha"}, false, ActorMain, now)); gotLife.Shown || gotLife.Reason != HidePlaceCorrected {
-		t.Errorf("N2-A1 NotHere(life) vs life/alpha: shown=%v reason=%q want place_corrected", gotLife.Shown, gotLife.Reason)
+		t.Errorf("NotHere(life) vs life/project-alpha: shown=%v reason=%q want place_corrected", gotLife.Shown, gotLife.Reason)
 	}
 
 	// 2. Evidence at Space:"life" vs {persona, project-alpha} (omits Space):
@@ -826,7 +826,7 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	})
 	gotLifeEv := Match(lifeEv, projAlphaNoSpace)
 	if !gotLifeEv.Shown || !gotLifeEv.Cite {
-		t.Errorf("N2-A2 life evidence vs alpha(no space): shown=%v cite=%v, want shown+cite", gotLifeEv.Shown, gotLifeEv.Cite)
+		t.Errorf("life-space evidence vs project-alpha omitting space: shown=%v cite=%v, want shown+cite", gotLifeEv.Shown, gotLifeEv.Cite)
 	}
 
 	// 3. Limited to Space:"work" vs {persona, project-alpha} (omits Space):
@@ -840,14 +840,14 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	})
 	gotWorkLim := Match(workLimited, projAlphaNoSpace)
 	if !gotWorkLim.Shown || !gotWorkLim.PlaceUnverified {
-		t.Errorf("N2-A3 limited(work) vs alpha(no space): shown=%v unverified=%v reason=%q, want shown+unverified",
+		t.Errorf("space-limited(work) vs project-alpha omitting space: shown=%v unverified=%v reason=%q, want shown+unverified",
 			gotWorkLim.Shown, gotWorkLim.PlaceUnverified, gotWorkLim.Reason)
 	}
 	if gotWorkExact := Match(workLimited, reviewSession(Place{System: SystemPersona, Space: "work", Project: "project-alpha"}, false, ActorMain, now)); !gotWorkExact.Shown || gotWorkExact.PlaceUnverified {
-		t.Errorf("N2-A3 limited(work) vs work/alpha: shown=%v unverified=%v want shown+verified", gotWorkExact.Shown, gotWorkExact.PlaceUnverified)
+		t.Errorf("space-limited(work) vs work/project-alpha: shown=%v unverified=%v want shown+verified", gotWorkExact.Shown, gotWorkExact.PlaceUnverified)
 	}
 	if gotLifeMismatch := Match(workLimited, reviewSession(Place{System: SystemPersona, Space: "life", Project: "project-alpha"}, false, ActorMain, now)); gotLifeMismatch.Shown {
-		t.Errorf("N2-A3 limited(work) vs life/alpha: shown=%v want hidden", gotLifeMismatch.Shown)
+		t.Errorf("space-limited(work) vs life/project-alpha: shown=%v want hidden", gotLifeMismatch.Shown)
 	}
 
 	// 4. ReachOneOff without Workspace ({persona, Task: "agents/1"}):
@@ -863,17 +863,17 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	})
 	gotBetaNoTask := Match(oneOffTask, reviewSession(Place{System: SystemPersona, Project: "project-beta"}, false, ActorWorker, now))
 	if !gotBetaNoTask.Shown || !gotBetaNoTask.PlaceUnverified {
-		t.Errorf("N2-B1 oneoff(agents/1) vs beta(no task): shown=%v unverified=%v reason=%q, want shown+unverified",
+		t.Errorf("one-off task(agents/1) vs project-beta omitting task: shown=%v unverified=%v reason=%q, want shown+unverified",
 			gotBetaNoTask.Shown, gotBetaNoTask.PlaceUnverified, gotBetaNoTask.Reason)
 	}
 	gotBetaOtherTask := Match(oneOffTask, reviewSession(Place{System: SystemPersona, Project: "project-beta", Task: "chats/other"}, false, ActorWorker, now))
 	if gotBetaOtherTask.Shown || gotBetaOtherTask.Reason != HidePlaceMismatch {
-		t.Errorf("N2-B1 oneoff(agents/1) vs beta/other-task: shown=%v reason=%q, want place_mismatch",
+		t.Errorf("one-off task(agents/1) vs project-beta/chats/other: shown=%v reason=%q, want place_mismatch",
 			gotBetaOtherTask.Shown, gotBetaOtherTask.Reason)
 	}
 	gotSameTask := Match(oneOffTask, reviewSession(Place{System: SystemPersona, Project: "project-beta", Task: "agents/1"}, false, ActorWorker, now))
 	if !gotSameTask.Shown || gotSameTask.PlaceUnverified {
-		t.Errorf("N2-B1 oneoff(agents/1) vs beta/agents/1: shown=%v unverified=%v, want shown+verified",
+		t.Errorf("one-off task(agents/1) vs project-beta/agents/1: shown=%v unverified=%v, want shown+verified",
 			gotSameTask.Shown, gotSameTask.PlaceUnverified)
 	}
 
@@ -892,7 +892,7 @@ func TestCrossLayerCoverageAndMissingLayerUnverified(t *testing.T) {
 	})
 	gotTask := Match(projExcl, unrelatedTask)
 	if !gotTask.Shown || !gotTask.PlaceUnverified || !gotTask.Cite {
-		t.Errorf("N2-B2 alpha excl+evidence vs unprojected task: shown=%v unverified=%v cite=%v reason=%q, want shown+unverified+cite",
+		t.Errorf("project-alpha exclusion+evidence vs task omitting project: shown=%v unverified=%v cite=%v reason=%q, want shown+unverified+cite",
 			gotTask.Shown, gotTask.PlaceUnverified, gotTask.Cite, gotTask.Reason)
 	}
 }
@@ -916,17 +916,17 @@ func TestCitationsIncludeWidenedPlaces(t *testing.T) {
 		}},
 	})
 	if len(withWiden.Citations) != 2 {
-		t.Fatalf("N3-A Citations len=%d (%+v), want 2 (evidence + correction)", len(withWiden.Citations), withWiden.Citations)
+		t.Fatalf("evidence plus HereToo widen: Citations len=%d (%+v), want 2", len(withWiden.Citations), withWiden.Citations)
 	}
 	gotGamma := Match(withWiden, reviewSession(reviewPersonaProject("project-gamma"), false, ActorMain, now))
 	if !gotGamma.Shown || !gotGamma.Cite {
-		t.Fatalf("N3-A gamma: shown=%v cite=%v", gotGamma.Shown, gotGamma.Cite)
+		t.Fatalf("widened entry in gamma: shown=%v cite=%v", gotGamma.Shown, gotGamma.Cite)
 	}
 	if !strings.Contains(gotGamma.CitationNote, "project-alpha") || !strings.Contains(gotGamma.CitationNote, "project-beta") {
-		t.Errorf("N3-A gamma note=%q must list both project-alpha and project-beta", gotGamma.CitationNote)
+		t.Errorf("widened entry gamma note=%q must list both project-alpha and project-beta", gotGamma.CitationNote)
 	}
 	if len(gotGamma.Citations) != 2 {
-		t.Errorf("N3-A gamma structured citations len=%d, want 2", len(gotGamma.Citations))
+		t.Errorf("widened entry gamma structured citations len=%d, want 2", len(gotGamma.Citations))
 	}
 
 	// Trigger B: pure correction widen with zero Evidence and zero Seed.
@@ -938,16 +938,16 @@ func TestCitationsIncludeWidenedPlaces(t *testing.T) {
 		}},
 	})
 	if len(pureWiden.Citations) != 1 || pureWiden.Citations[0].Source != SourceCorrection {
-		t.Fatalf("N3-B pure widen citations=%+v, want 1 correction citation", pureWiden.Citations)
+		t.Fatalf("pure correction widen citations=%+v, want 1 correction citation", pureWiden.Citations)
 	}
 	gotBeta := Match(pureWiden, reviewSession(reviewPersonaProject("project-beta"), false, ActorMain, now))
 	if !gotBeta.Shown || !gotBeta.Cite || !strings.Contains(gotBeta.CitationNote, "project-alpha") {
-		t.Errorf("N3-B pure widen in beta: shown=%v cite=%v note=%q, want shown+cite(project-alpha)",
+		t.Errorf("pure correction widen in beta: shown=%v cite=%v note=%q, want shown+cite(project-alpha)",
 			gotBeta.Shown, gotBeta.Cite, gotBeta.CitationNote)
 	}
 	gotAlpha := Match(pureWiden, reviewSession(reviewPersonaProject("project-alpha"), false, ActorMain, now))
 	if !gotAlpha.Shown || gotAlpha.Cite || gotAlpha.CiteReason != CiteReasonEvidencedHere {
-		t.Errorf("N3-B pure widen in alpha: shown=%v cite=%v reason=%q, want evidenced_here",
+		t.Errorf("pure correction widen in alpha: shown=%v cite=%v reason=%q, want evidenced_here",
 			gotAlpha.Shown, gotAlpha.Cite, gotAlpha.CiteReason)
 	}
 
@@ -960,7 +960,7 @@ func TestCitationsIncludeWidenedPlaces(t *testing.T) {
 	}
 	gotManual := Match(manual, reviewSession(reviewPersonaProject("project-beta"), false, ActorMain, now))
 	if !gotManual.Shown || !gotManual.Cite || !strings.Contains(gotManual.CitationNote, "project-alpha") || len(gotManual.Citations) != 1 {
-		t.Errorf("N3-fallback manual UsedAt: shown=%v cite=%v note=%q citations=%+v",
+		t.Errorf("manual UsedAt citation fallback: shown=%v cite=%v note=%q citations=%+v",
 			gotManual.Shown, gotManual.Cite, gotManual.CitationNote, gotManual.Citations)
 	}
 }
@@ -981,7 +981,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Day: "2026-12-01"}},
 	})
 	if len(s3Bare.Place.MainRootSystems) != 0 {
-		t.Fatalf("N5-A S3 bare must not set MainRootSystems: %+v", s3Bare.Place.MainRootSystems)
+		t.Fatalf("unlocated S3 evidence must not set MainRootSystems: %+v", s3Bare.Place.MainRootSystems)
 	}
 	for name, sess := range map[string]SessionFacts{
 		"beta":   beta,
@@ -990,7 +990,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 	} {
 		got := Match(s3Bare, sess)
 		if !got.Shown || !got.Cite {
-			t.Errorf("N5-A S3 bare in %s: shown=%v cite=%v, want shown+cite", name, got.Shown, got.Cite)
+			t.Errorf("unlocated S3 evidence in %s: shown=%v cite=%v, want shown+cite", name, got.Shown, got.Cite)
 		}
 	}
 
@@ -1004,14 +1004,14 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		}},
 	})
 	if len(seedWithEv.Place.MainRootSystems) != 0 {
-		t.Errorf("N5-B MainRootSystems=%+v want empty", seedWithEv.Place.MainRootSystems)
+		t.Errorf("persona seed with concrete evidence: MainRootSystems=%+v want empty", seedWithEv.Place.MainRootSystems)
 	}
 	if len(seedWithEv.Place.UsedAt) != 1 || seedWithEv.Place.UsedAt[0].Project != "project-alpha" {
-		t.Errorf("N5-B UsedAt=%+v want only project-alpha (no bare system root)", seedWithEv.Place.UsedAt)
+		t.Errorf("persona seed with concrete evidence: UsedAt=%+v want only project-alpha (no bare system root)", seedWithEv.Place.UsedAt)
 	}
 	gotBeta := Match(seedWithEv, beta)
 	if !gotBeta.Shown || !gotBeta.Cite || !strings.Contains(gotBeta.CitationNote, "project-alpha") {
-		t.Errorf("N5-B beta: shown=%v cite=%v note=%q, want shown+cite(project-alpha)", gotBeta.Shown, gotBeta.Cite, gotBeta.CitationNote)
+		t.Errorf("persona seed with concrete evidence in beta: shown=%v cite=%v note=%q, want shown+cite(project-alpha)", gotBeta.Shown, gotBeta.Cite, gotBeta.CitationNote)
 	}
 
 	// Seed-only from Source:"persona" is still NOT a main root.
@@ -1020,7 +1020,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		Seed: &entry.SeedInfo{Source: SystemPersona, ID: "r2", Confirmed: "2026-11-10"},
 	})
 	if got := Match(seedOnlyPersona, beta); !got.Shown || !got.Cite {
-		t.Errorf("N5 seed-only persona in beta: shown=%v cite=%v, want shown+cite", got.Shown, got.Cite)
+		t.Errorf("seed-only persona entry in beta: shown=%v cite=%v, want shown+cite", got.Shown, got.Cite)
 	}
 
 	// Lowercase "s1" and custom MainSpaceNames:["hq"] recognition.
@@ -1033,10 +1033,10 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		}},
 	})
 	if !containsString(customMain.Place.MainRootSystems, SystemPersona) {
-		t.Fatalf("N5 custom main space hq with lowercase s1: MainRootSystems=%+v, want [persona]", customMain.Place.MainRootSystems)
+		t.Fatalf("custom main space hq with lowercase s1: MainRootSystems=%+v, want [persona]", customMain.Place.MainRootSystems)
 	}
 	if got := Match(customMain, beta); !got.Shown || got.Cite || got.CiteReason != CiteReasonEvidencedHere {
-		t.Errorf("N5 custom main root should suppress citation in beta: shown=%v cite=%v reason=%q", got.Shown, got.Cite, got.CiteReason)
+		t.Errorf("custom main root should suppress citation in beta: shown=%v cite=%v reason=%q", got.Shown, got.Cite, got.CiteReason)
 	}
 	// Under MainSpaceNames:["hq"], Space:"main" is NOT a main space.
 	notMainUnderCustom := ComputeApplicability(ApplicabilityInput{
@@ -1048,10 +1048,10 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		}},
 	})
 	if len(notMainUnderCustom.Place.MainRootSystems) != 0 {
-		t.Errorf("N5 Space=main under MainSpaceNames=[hq] must not be main root: %+v", notMainUnderCustom.Place.MainRootSystems)
+		t.Errorf("Space=main under MainSpaceNames=[hq] must not be a main root: %+v", notMainUnderCustom.Place.MainRootSystems)
 	}
 	if got := Match(notMainUnderCustom, beta); !got.Shown || !got.Cite {
-		t.Errorf("N5 Space=main under MainSpaceNames=[hq] must cite in beta: shown=%v cite=%v", got.Shown, got.Cite)
+		t.Errorf("Space=main under MainSpaceNames=[hq] must cite in beta: shown=%v cite=%v", got.Shown, got.Cite)
 	}
 
 	// Legacy evidence + persona HereToo must NOT pollute scopeSystem.
@@ -1067,13 +1067,13 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		}},
 	})
 	if !containsPlace(legacyWidened.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-ws"}) {
-		t.Fatalf("M5 scopeSystem polluted: LimitedTo=%+v, want legacy-archive/old-ws", legacyWidened.Place.LimitedTo)
+		t.Fatalf("legacy scopeSystem polluted by persona HereToo: LimitedTo=%+v, want legacy-archive/old-ws", legacyWidened.Place.LimitedTo)
 	}
 	if got := Match(legacyWidened, reviewSession(Place{System: SystemPersona, Project: "old-ws"}, false, ActorMain, now)); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("M5 persona/old-ws must stay hidden (old-ws kept legacy-archive system): shown=%v reason=%q", got.Shown, got.Reason)
+		t.Errorf("persona/old-ws must stay hidden (old-ws kept legacy-archive system): shown=%v reason=%q", got.Shown, got.Reason)
 	}
 	if got := Match(legacyWidened, reviewSession(reviewPersonaProject("project-alpha"), false, ActorMain, now)); !got.Shown {
-		t.Errorf("M5 widened persona/project-alpha must show: %s", got.Reason)
+		t.Errorf("widened persona/project-alpha must show: %s", got.Reason)
 	}
 
 	// Uppercase Seed.Source + lowercase Evidence seed ref deduplicates cleanly.
@@ -1085,7 +1085,7 @@ func TestUnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 		}},
 	})
 	if len(caseSeed.Citations) != 1 {
-		t.Errorf("M5 case-mixed seed+evidence citations len=%d (%+v), want 1", len(caseSeed.Citations), caseSeed.Citations)
+		t.Errorf("case-mixed seed+evidence citations len=%d (%+v), want 1", len(caseSeed.Citations), caseSeed.Citations)
 	}
 }
 
@@ -1101,11 +1101,11 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 		Evidence: []entry.Evidence{{Source: "", Ref: "", Day: "2026-12-01"}},
 	})
 	if !emptyEv.Place.SystemUnknown {
-		t.Fatal("N6-A expected Place.SystemUnknown=true for empty-source evidence")
+		t.Fatal("expected Place.SystemUnknown=true for empty-source evidence")
 	}
 	gotA := Match(emptyEv, alpha)
 	if !gotA.Shown || !gotA.PlaceUnverified || !gotA.Cite || !strings.Contains(gotA.CitationNote, SystemUnknown) {
-		t.Errorf("N6-A match: shown=%v unverified=%v cite=%v note=%q, want shown+unverified+cite(unknown-system)",
+		t.Errorf("empty-source evidence match: shown=%v unverified=%v cite=%v note=%q, want shown+unverified+cite(unknown-system)",
 			gotA.Shown, gotA.PlaceUnverified, gotA.Cite, gotA.CitationNote)
 	}
 
@@ -1116,7 +1116,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 		}},
 	})
 	if !emptyPlaceCorr.Place.SystemUnknown {
-		t.Error("N6-A2 expected SystemUnknown=true for active empty Place{} correction")
+		t.Error("expected SystemUnknown=true for active empty Place{} correction")
 	}
 	revokedEmptyCorr := ComputeApplicability(ApplicabilityInput{
 		Corrections: []ApplicabilityCorrection{
@@ -1125,7 +1125,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 		},
 	})
 	if revokedEmptyCorr.Place.SystemUnknown {
-		t.Error("N6-A2 revoking empty Place{} correction must clear SystemUnknown")
+		t.Error("revoking empty Place{} correction must clear SystemUnknown")
 	}
 
 	// Trigger B: unstated entry with same-system local exclusion + coarse session -> PlaceUnverified=true.
@@ -1139,7 +1139,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 	coarse := reviewSession(Place{System: SystemPersona}, false, ActorBackground, now)
 	gotB := Match(localExcl, coarse)
 	if !gotB.Shown || !gotB.PlaceUnverified {
-		t.Errorf("N6-B coarse session vs same-system local exclusion: shown=%v unverified=%v, want shown+unverified",
+		t.Errorf("coarse session vs same-system local exclusion: shown=%v unverified=%v, want shown+unverified",
 			gotB.Shown, gotB.PlaceUnverified)
 	}
 	// Foreign local exclusion + coarse persona session -> confirmed not excluded (PlaceUnverified=false).
@@ -1151,7 +1151,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 		}},
 	})
 	if gotBF := Match(foreignExcl, coarse); !gotBF.Shown || gotBF.PlaceUnverified {
-		t.Errorf("N6-B coarse persona vs foreign exclusion: shown=%v unverified=%v, want shown+verified",
+		t.Errorf("coarse persona session vs foreign exclusion: shown=%v unverified=%v, want shown+verified",
 			gotBF.Shown, gotBF.PlaceUnverified)
 	}
 
@@ -1165,7 +1165,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 	emptyActorSess := reviewSession(Place{System: SystemPersona}, false, "", now)
 	gotC := Match(actorExcl, emptyActorSess)
 	if !gotC.Shown || !gotC.ActorUnverified {
-		t.Errorf("N6-C empty actor vs Actor.Excluded: shown=%v actor_unverified=%v, want shown+actor_unverified",
+		t.Errorf("empty session actor vs Actor.Excluded: shown=%v actor_unverified=%v, want shown+actor_unverified",
 			gotC.Shown, gotC.ActorUnverified)
 	}
 	// Actor ExcludeAll with NO WidenedTo hides even when session Actor is empty,
@@ -1176,7 +1176,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 		}},
 	})
 	if got := Match(actorExclAll, emptyActorSess); got.Shown || got.Reason != HideActorCorrected {
-		t.Errorf("N6-C2 empty actor vs ExcludeAll(no lift): shown=%v reason=%q want actor_corrected", got.Shown, got.Reason)
+		t.Errorf("empty session actor vs ExcludeAll without lift: shown=%v reason=%q want actor_corrected", got.Shown, got.Reason)
 	}
 	actorExclAllLift := ComputeApplicability(ApplicabilityInput{
 		Corrections: []ApplicabilityCorrection{
@@ -1185,7 +1185,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 		},
 	})
 	if got := Match(actorExclAllLift, emptyActorSess); !got.Shown || !got.ActorUnverified {
-		t.Errorf("N6-C3 empty actor vs ExcludeAll+lift: shown=%v actor_unverified=%v want shown+actor_unverified",
+		t.Errorf("empty session actor vs ExcludeAll with lift: shown=%v actor_unverified=%v want shown+actor_unverified",
 			got.Shown, got.ActorUnverified)
 	}
 
@@ -1195,7 +1195,7 @@ func TestUnverifiedMarksAndAdapterBoundaries(t *testing.T) {
 		TodoEnd: &TodoEndRef{TodoID: "  ", ResolvedAt: "  "},
 	})
 	if emptyTodo.Time.Value != TriUnstated || emptyTodo.Time.TodoEnd != nil {
-		t.Errorf("M6 empty TodoEndRef: value=%q todo=%+v, want unstated/nil", emptyTodo.Time.Value, emptyTodo.Time.TodoEnd)
+		t.Errorf("empty TodoEndRef: value=%q todo=%+v, want unstated/nil", emptyTodo.Time.Value, emptyTodo.Time.TodoEnd)
 	}
 
 	// ReachTaskKind stays unstated with basis trace.

@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// TestColdTierSettleSubsetStreamingModes verifies M1 & S2:
+// TestColdTierSettleSubsetStreamingModes verifies streaming settle over cold-tier stores:
 //   - under direct unit-test applicability_merge=on, partial settleSubset
 //     followed by full settleSubsetStreaming over a cold-tier Store never flips
 //     status or widens scopes;
@@ -173,7 +173,7 @@ func TestColdTierSettleSubsetStreamingModes(t *testing.T) {
 		}
 	}
 
-	// 2. Shadow mode: full streaming settle emits non-zero snapshot (quiet dormancy + S2 class scope diff)
+	// 2. Shadow mode: full streaming settle emits non-zero snapshot (quiet dormancy + class scope diff)
 	//    and repeating it does NOT accumulate counts.
 	{
 		c := setupColdCurator(ApplicabilityMergeShadow)
@@ -1255,11 +1255,11 @@ func TestShadowBoundedMemoryAndDiskDetailCap(t *testing.T) {
 	}
 }
 
-// TestSettleScopedS3StableFallbackAndExpiryGap verifies S3:
+// TestSettleScopedStableFallbackAndExpiryGap verifies scoped settle status transitions:
 //   - removing supporting evidence or detaching members drops Stable -> Candidate under direct on mode;
 //   - after valid-time expiry -> Retired: a different-Text new entry takes effect cleanly, while
 //     same-Text reactivation with a later end date is dropped by Observe (documented follow-up gap).
-func TestSettleScopedS3StableFallbackAndExpiryGap(t *testing.T) {
+func TestSettleScopedStableFallbackAndExpiryGap(t *testing.T) {
 	t.Setenv(ApplicabilityMergeEnv, "")
 	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
@@ -1291,7 +1291,7 @@ func TestSettleScopedS3StableFallbackAndExpiryGap(t *testing.T) {
 	c.forgetEntries(func(ref string) bool { return ref == "chats/fb2" })
 	c.settleAll("2026-12-06", &store.Run{ID: "r-fb", Counts: map[string]int{}})
 	if got := c.St.S.Entries["cls-fb"].Status; got != entry.Candidate {
-		t.Fatalf("S3: stable class after forgetting member evidence stayed %q, want candidate", got)
+		t.Fatalf("stable class after forgetting member evidence stayed %q, want candidate", got)
 	}
 
 	// 2. Valid-time expiry -> Retired: different-Text new entry succeeds; same-Text sighting is dropped (known gap).
@@ -1326,13 +1326,13 @@ func TestSettleScopedS3StableFallbackAndExpiryGap(t *testing.T) {
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/exp3", Day: "2026-12-06", Who: entry.WhoSelf, Role: "user"}},
 	}, "r-exp5")
 	if idSameDrop != "" {
-		t.Fatalf("expected documented S3 gap (same-Text post-Retired Observe drop), got %q", idSameDrop)
+		t.Fatalf("expected documented expiry gap (same-Text post-Retired Observe drop), got %q", idSameDrop)
 	}
 }
 
-// TestCurateSecondaryFixesS8S11S13 verifies recountWithMode, S8 sidecar forget
-// scrubbing, S11 text-only weekly suggestion, and S13 depth-2 citations.
-func TestCurateSecondaryFixesS8S11S13(t *testing.T) {
+// TestCurateScopedRecountSidecarScrubAndCitations verifies recountWithMode,
+// sidecar forget scrubbing, text-only weekly suggestion, and depth-2 citations.
+func TestCurateScopedRecountSidecarScrubAndCitations(t *testing.T) {
 	t.Setenv(ApplicabilityMergeEnv, "")
 	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
@@ -1365,7 +1365,7 @@ func TestCurateSecondaryFixesS8S11S13(t *testing.T) {
 		}
 	}
 
-	// 2. S8: ForgetSources scrubs periodic-evidence.jsonl and periodic-suggestions.jsonl;
+	// 2. ForgetSources scrubs periodic-evidence.jsonl and periodic-suggestions.jsonl;
 	//    provenance is capped at 20 with provenance_total.
 	{
 		c, _ := newCurator(t, nil, "shadow")
@@ -1404,11 +1404,11 @@ func TestCurateSecondaryFixesS8S11S13(t *testing.T) {
 		evsAfter := readJSONLLines[PeriodicEvidenceRecord](t, filepath.Join(c.St.Dir, PeriodicEvidenceFile))
 		sugsAfter := readJSONLLines[PeriodicSuggestionRecord](t, filepath.Join(c.St.Dir, PeriodicSuggestionsFile))
 		if len(evsAfter) != 1 || evsAfter[0].ID != "pev-cap" || len(sugsAfter) != 0 {
-			t.Fatalf("S8: forgotten sidecar records not scrubbed: evs=%+v sugs=%+v", evsAfter, sugsAfter)
+			t.Fatalf("forgotten sidecar records not scrubbed: evs=%+v sugs=%+v", evsAfter, sugsAfter)
 		}
 	}
 
-	// 3. S11: applyMerges under direct on mode emits suggestion when ONLY k.Text changes.
+	// 3. applyMerges under direct on mode emits suggestion when ONLY k.Text changes.
 	{
 		c, _ := newCurator(t, nil, "shadow")
 		c.Cfg.Language = "en"
@@ -1428,14 +1428,14 @@ func TestCurateSecondaryFixesS8S11S13(t *testing.T) {
 			Reason:    "clearer phrasing",
 		}}, "2026-12-06", run)
 		if run.Counts["periodic_merge_suggestions"] != 1 {
-			t.Fatalf("S11: text-only change did not emit periodic suggestion: %+v", run.Counts)
+			t.Fatalf("text-only merge change did not emit periodic suggestion: %+v", run.Counts)
 		}
 		if c.St.S.Entries[k.ID].Text != "Old class wording" {
-			t.Fatalf("S11: on mode mutated text: %q", c.St.S.Entries[k.ID].Text)
+			t.Fatalf("applicability-merge on mode mutated class text in place: %q", c.St.S.Entries[k.ID].Text)
 		}
 	}
 
-	// 4. S13: collectEntryCitations walks Abstract -> Class -> Action (depth 2).
+	// 4. collectEntryCitations walks Abstract -> Class -> Action (depth 2).
 	{
 		st := &store.State{Entries: map[string]*entry.Entry{
 			"act-d2": {
@@ -1453,7 +1453,7 @@ func TestCurateSecondaryFixesS8S11S13(t *testing.T) {
 		}}
 		cites := collectEntryCitations(st, st.Entries["abs-d0"])
 		if len(cites) != 1 || cites[0].Ref != "chats/d2" {
-			t.Fatalf("S13: collectEntryCitations did not reach action depth: %+v", cites)
+			t.Fatalf("collectEntryCitations did not reach action depth: %+v", cites)
 		}
 	}
 }
