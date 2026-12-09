@@ -7,7 +7,6 @@ package overview
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -134,9 +133,13 @@ func (r *Runner) synthesizeScoped(ctx context.Context, st *store.State, s *State
 		}
 		var out synthOutput
 		err := r.call(ctx, run, "synth", model.Medium, synthScopedPrompt, synthSchema, in, synthMaxTokens, &out)
-		if errors.Is(err, model.ErrRefused) {
-			run.Counts["synth_refused"]++
-			run.Notes = append(run.Notes, fmt.Sprintf("%s: the model declined a batch", f))
+		if cause, ok := model.SplitCauseOf(err); ok {
+			if cause == model.SplitCauseRefused {
+				run.Counts["synth_refused"]++
+				run.Notes = append(run.Notes, fmt.Sprintf("%s: the model declined a batch", f))
+			} else {
+				run.Notes = append(run.Notes, fmt.Sprintf("%s: the model reply was unreadable", f))
+			}
 			continue
 		}
 		if err != nil {

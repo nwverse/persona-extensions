@@ -79,24 +79,53 @@ func (c *Curator) dailyReport(day string, run *store.Run, f store.Funnel) string
 	return b.String()
 }
 
-// writeRefusals lists the batches the model declined: each with the hub's reason and what became of it, and the
-// lines that were not read in the end. One line each, naming the unit by its ref (forgetting a source scrubs it).
+// writeRefusals lists the batches the model declined or answered unreadably, separated into two sections:
+// each with the hub's reason and what became of it, and the lines that were not read in the end. One line each,
+// naming the unit by its ref (forgetting a source scrubs it).
 func writeRefusals(b *strings.Builder, run *store.Run) {
 	if len(run.Refusals) == 0 {
 		return
 	}
-	skipped := 0
+	var refused, unreadable []store.Refusal
 	for _, r := range run.Refusals {
-		if r.Outcome == store.RefusalSkipped {
-			skipped++
+		if r.IsUnreadable() {
+			unreadable = append(unreadable, r)
+		} else {
+			refused = append(refused, r)
 		}
 	}
-	fmt.Fprintf(b, "\n## 模型拒答\n\n拒答 %d 批，拆小以后仍被拒、跳过 %d 批（摘要没读 %d 行）。\n\n",
-		len(run.Refusals), skipped, run.Counts["daily_refused_lines"])
-	b.WriteString("| 来源 | 步骤 | 行 | 原因 | 结果 |\n| --- | --- | --- | --- | --- |\n")
-	for _, r := range run.Refusals {
-		fmt.Fprintf(b, "| 「%s」%s | %s | %d–%d（%d 行） | %s | %s |\n", cell(r.Name), r.Unit, StepLabel(r.Step), r.From, r.To, r.Lines,
-			cell(r.Reason), RefusalOutcome(r.Outcome))
+	if len(refused) > 0 {
+		skipped := 0
+		for _, r := range refused {
+			if r.Outcome == store.RefusalSkipped {
+				skipped++
+			}
+		}
+		fmt.Fprintf(b, "\n## 模型拒答\n\n拒答 %d 批，拆小以后仍被拒、跳过 %d 批（摘要没读 %d 行）。\n\n",
+			len(refused), skipped, run.Counts["daily_refused_lines"])
+		b.WriteString("| 来源 | 步骤 | 行 | 原因 | 结果 |\n| --- | --- | --- | --- | --- |\n")
+		for _, r := range refused {
+			fmt.Fprintf(b, "| 「%s」%s | %s | %d–%d（%d 行） | %s | %s |\n", cell(r.Name), r.Unit, StepLabel(r.Step), r.From, r.To, r.Lines,
+				cell(r.Reason), RefusalOutcome(r.Outcome))
+		}
+	}
+	if len(unreadable) > 0 {
+		skipped, lines := 0, 0
+		for _, r := range unreadable {
+			if r.Outcome == store.RefusalSkipped {
+				skipped++
+				if r.Step == "daily" {
+					lines += r.Lines
+				}
+			}
+		}
+		fmt.Fprintf(b, "\n## 回复截断或不可解析\n\n回复截断或不可解析 %d 批，拆小以后仍不可解析、跳过 %d 批（摘要没读 %d 行）。\n\n",
+			len(unreadable), skipped, lines)
+		b.WriteString("| 来源 | 步骤 | 行 | 原因 | 结果 |\n| --- | --- | --- | --- | --- |\n")
+		for _, r := range unreadable {
+			fmt.Fprintf(b, "| 「%s」%s | %s | %d–%d（%d 行） | %s | %s |\n", cell(r.Name), r.Unit, StepLabel(r.Step), r.From, r.To, r.Lines,
+				cell(r.Reason), RefusalOutcome(r.Outcome))
+		}
 	}
 }
 

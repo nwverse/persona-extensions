@@ -51,6 +51,9 @@ func (c *Curator) afterDaily(ctx context.Context, m model.Model, day string, run
 		if res.RefusedSkipped > 0 {
 			run.Counts["signals_correct_refused_skipped"] = res.RefusedSkipped
 		}
+		if res.SplitCalls > 0 {
+			run.Counts["signals_correct_split_calls"] = res.SplitCalls
+		}
 		if len(res.Refusals) > 0 {
 			run.Refusals = append(run.Refusals, res.Refusals...)
 		}

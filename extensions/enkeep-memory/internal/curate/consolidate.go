@@ -617,13 +617,15 @@ func (j *consJudge) judgeIDs(ctx context.Context, f entry.Facet, batchIDs []stri
 	j.unlockState()
 	resp, err := j.m.Complete(ctx, model.Request{Step: "consolidate", Tier: model.Small, System: consolidatePrompt, User: string(body),
 		MaxTokens: consolidateMaxTokens, Schema: consolidateSchema})
-	if errors.Is(err, model.ErrRefused) {
+	if cause, ok := model.SplitCauseOf(err); ok {
 		j.lockState()
-		run.Counts["consolidate_refused"]++
+		if cause == model.SplitCauseRefused {
+			run.Counts["consolidate_refused"]++
+		}
 		if len(liveIDs) == 1 {
 			c.St.BeginEventBatch()
 			if a := c.St.S.Entries[liveIDs[0]]; a != nil && a.Live() {
-				c.standalone(a, "refused", run)
+				c.standalone(a, cause, run)
 			}
 			_ = c.St.EndEventBatch()
 			j.unlockState()

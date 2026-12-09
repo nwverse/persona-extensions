@@ -333,3 +333,54 @@ func TestRouteUnreadableOutputClassificationAndNoLegacyFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestSplitCauseOfAndSplitOnMixedCauses(t *testing.T) {
+	if cause, ok := SplitCauseOf(&RefusalError{Message: "declined", Models: []string{"synth-a"}}); !ok || cause != SplitCauseRefused {
+		t.Fatalf("SplitCauseOf(RefusalError) = (%q, %v), want (%q, true)", cause, ok, SplitCauseRefused)
+	}
+	ue := &UnreadableOutputError{Message: "cut off", Models: []string{"synth-a", "synth-b"}}
+	if cause, ok := SplitCauseOf(ue); !ok || cause != SplitCauseUnreadable {
+		t.Fatalf("SplitCauseOf(UnreadableOutputError) = (%q, %v), want (%q, true)", cause, ok, SplitCauseUnreadable)
+	}
+	if !errors.Is(ue, ErrUnreadableOutput) || errors.Is(ue, ErrRefused) || errors.Is(ue, ErrUnavailable) {
+		t.Fatalf("UnreadableOutputError sentinel mismatch: %v", ue)
+	}
+	if got := SplitModels(ue); !slices.Equal(got, []string{"synth-a", "synth-b"}) {
+		t.Fatalf("SplitModels = %v, want [synth-a synth-b]", got)
+	}
+	if got := SplitReason(SplitCauseUnreadable, &UnreadableOutputError{}); got != "回复截断或不可解析" {
+		t.Fatalf("empty SplitReason(unreadable) = %q, want %q", got, "回复截断或不可解析")
+	}
+	if cause, ok := SplitCauseOf(ErrUnavailable); ok || cause != "" {
+		t.Fatalf("SplitCauseOf(ErrUnavailable) = (%q, %v), want (\"\", false)", cause, ok)
+	}
+
+	items := []int{1, 2, 3, 4}
+	var kept []int
+	var events []string
+	calls, err := SplitOn(items, SplitPolicy{MinBatch: 1}, SplitCauseOf, func(batch []int) error {
+		if len(batch) == 4 {
+			return &UnreadableOutputError{Message: "cut off"}
+		}
+		if slices.Contains(batch, 3) {
+			return &RefusalError{Message: "declined"}
+		}
+		kept = append(kept, batch...)
+		return nil
+	}, func(batch []int, cause string, outcome SplitOutcome, _ error) {
+		events = append(events, cause+":"+string(outcome))
+	})
+	if err != nil {
+		t.Fatalf("SplitOn mixed: %v", err)
+	}
+	if calls != 5 {
+		t.Fatalf("calls = %d, want 5", calls)
+	}
+	if !slices.Equal(kept, []int{1, 2, 4}) {
+		t.Fatalf("kept = %v, want [1 2 4]", kept)
+	}
+	wantEvents := []string{"unreadable:split", "refused:split", "refused:skipped"}
+	if !slices.Equal(events, wantEvents) {
+		t.Fatalf("events = %v, want %v", events, wantEvents)
+	}
+}

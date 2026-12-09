@@ -58,6 +58,12 @@ func TestOverviewStepsHandleUnreadableOutputWithoutAdvancingContractsSig(t *test
 					Models []string `json:"models"`
 				}
 				_ = json.Unmarshal(b, &p)
+				if len(p.Models) == 0 {
+					return &ext.Error{
+						Code:    wire.ModelErrorCodeModelFailed,
+						Message: "unexpected legacy fallback for truncated reply",
+					}
+				}
 				userText := ""
 				if len(p.Messages) > 0 {
 					userText = p.Messages[0].Content
@@ -197,6 +203,12 @@ func TestOverviewStepsHandleUnreadableOutputWithoutAdvancingContractsSig(t *test
 							Models []string `json:"models"`
 						}
 						_ = json.Unmarshal(b, &p)
+						if len(p.Models) == 0 {
+							return &ext.Error{
+								Code:    wire.ModelErrorCodeModelFailed,
+								Message: "unexpected legacy fallback for truncated reply",
+							}
+						}
 						if unreadable {
 							data, _ := json.Marshal(struct {
 								Attempts []wireAttempt `json:"attempts"`

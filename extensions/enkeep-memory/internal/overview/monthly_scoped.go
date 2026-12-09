@@ -2,7 +2,6 @@ package overview
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -67,8 +66,10 @@ func (r *Runner) monthlyScoped(ctx context.Context, st *store.State, s *State, m
 		}
 		var out mergeOutput
 		err := r.call(ctx, run, "merge", model.Medium, mergePrompt, mergeSchema, in, mergeMaxTok, &out)
-		if errors.Is(err, model.ErrRefused) {
-			run.Counts["merge_refused"]++
+		if cause, ok := model.SplitCauseOf(err); ok {
+			if cause == model.SplitCauseRefused {
+				run.Counts["merge_refused"]++
+			}
 			continue
 		}
 		if err != nil {

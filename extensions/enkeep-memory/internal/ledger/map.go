@@ -916,6 +916,9 @@ func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier,
 		})
 		res.Calls++
 		if err != nil {
+			if errors.Is(err, model.ErrUnreadableOutput) {
+				return mapOutput{}, contaminated, fmt.Errorf("%w: %w", errUnreadableMapAnswer, err)
+			}
 			return mapOutput{}, contaminated, err
 		}
 		out = mapOutput{}
