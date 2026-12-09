@@ -799,7 +799,7 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 		}
 		cardJSON, _ := json.Marshal(cards[0])
 		if strings.Contains(string(cardJSON), "compost bed schedules") {
-			t.Fatalf("wireOn=%v: person card leaked user-partial-excluded text: %s", wireOn, cardJSON)
+			t.Fatalf("wireOn=%v: person card surfaced user-partial-excluded text: %s", wireOn, cardJSON)
 		}
 		if !strings.Contains(string(cardJSON), "Lead seed archivist") || !strings.Contains(string(cardJSON), "winter saffron bulbs") {
 			t.Fatalf("wireOn=%v: person card dropped allowed/reading-only facts: %s", wireOn, cardJSON)
@@ -818,10 +818,10 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 		}
 		if !wireOn {
 			if _, ok := byID[rPartialWhere.ID]; ok {
-				t.Fatalf("wireOn=false leaked user place partial exclusion rule %s", rPartialWhere.ID)
+				t.Fatalf("wireOn=false surfaced user place partial exclusion rule %s", rPartialWhere.ID)
 			}
 			if _, ok := byID[rPartialWho.ID]; ok {
-				t.Fatalf("wireOn=false leaked user actor partial exclusion rule %s", rPartialWho.ID)
+				t.Fatalf("wireOn=false surfaced user actor partial exclusion rule %s", rPartialWho.ID)
 			}
 			if _, ok := byID[rKeep.ID]; !ok {
 				t.Fatalf("wireOn=false dropped unexcluded rule %s", rKeep.ID)
@@ -833,8 +833,8 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 				t.Fatalf("wireOn=true must emit %s with Where exclusion triple, got ok=%v ent=%+v", rPartialWhere.ID, ok, entW)
 			}
 			// Actor exclusion is non-expressible on Hub wire -> conservatively omitted even with wireOn=true.
-			if _, leaked := byID[rPartialWho.ID]; leaked {
-				t.Fatalf("wireOn=true leaked non-expressible user actor exclusion %s", rPartialWho.ID)
+			if _, surfaced := byID[rPartialWho.ID]; surfaced {
+				t.Fatalf("wireOn=true surfaced non-expressible user actor exclusion %s", rPartialWho.ID)
 			}
 		}
 	}
@@ -868,7 +868,7 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 	caJSON, _ := json.Marshal(rep.ClaimsAudit)
 	for _, forbidden := range []string{"compost bed", "greenhouse gauges", "saffron", "archivist"} {
 		if strings.Contains(string(caJSON), forbidden) {
-			t.Fatalf("ClaimsAudit JSON leaked raw text %q: %s", forbidden, caJSON)
+			t.Fatalf("ClaimsAudit JSON exposed raw text %q: %s", forbidden, caJSON)
 		}
 	}
 }
@@ -1149,7 +1149,7 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	foundKeep := false
 	for _, ent := range resOnAfter.Entries {
 		if ent.ID == rExcl.ID || strings.Contains(ent.Text, "Oil copper watering spouts monthly") {
-			t.Fatalf("same-day user exclusion under on did not take effect on W2 surface (including profile:*): leaked %+v", ent)
+			t.Fatalf("same-day user exclusion under on did not take effect on W2 surface (including profile:*): surfaced %+v", ent)
 		}
 		if ent.ID == rKeep.ID && strings.Contains(ent.Text, "Keep potting bench swept at dusk") {
 			foundKeep = true
@@ -1201,7 +1201,7 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	}
 }
 
-// TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries verifies R8:
+// TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries verifies that
 // under claims_read=shadow, memory.entries output matches a hand-written literal
 // baseline (exact IDs, content, no wire triples) and is byte-identical to off,
 // even when persisted Claims and applicability-corrections.jsonl carry active
@@ -1613,7 +1613,7 @@ func TestPortraitOverviewAndDimClaimsReadSynthesisFilteringAndOffShadowLiteral(t
 		}
 		for _, wireOn := range []bool{false, true} {
 			if txt, ok := runOverview(curate.ClaimsReadOn, wireOn); ok {
-				t.Fatalf("on(wire=%v): untraced portrait:overview over general dim with excluded claim leaked: %q", wireOn, txt)
+				t.Fatalf("on(wire=%v): untraced portrait:overview over general dim with excluded claim surfaced: %q", wireOn, txt)
 			}
 		}
 	})
@@ -1733,8 +1733,8 @@ func TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiter
 		if _, ok := onSlots["w2:selfcard:career.level"]; !ok || !strings.Contains(onSlots["w2:selfcard:career.level"], "synthetic-level-keep") {
 			t.Fatalf("on(wire=%v) self-card dropped unrelated slotKeep: %+v", wireOn, onSlots)
 		}
-		if txt, leaked := onSlots["w2:selfcard:loc.city"]; leaked {
-			t.Fatalf("on(wire=%v) self-card leaked user-partially-excluded slot loc.city: %q", wireOn, txt)
+		if txt, surfaced := onSlots["w2:selfcard:loc.city"]; surfaced {
+			t.Fatalf("on(wire=%v) self-card surfaced user-partially-excluded slot loc.city: %q", wireOn, txt)
 		}
 	}
 }
@@ -1760,5 +1760,92 @@ func TestUIPeopleCardInputUnfilteredUnderClaimsReadOn(t *testing.T) {
 	in := a.peopleCardInput(st.S, "2026-12-15")
 	if in.ClaimsSource != nil {
 		t.Fatalf("UI peopleCardInput must remain unfiltered (ClaimsSource == nil) under claims_read=on, got %+v", in.ClaimsSource)
+	}
+}
+
+// TestOfflineDiagnosticOutputsModeProvenanceLiterals pins the intentional
+// mode/source provenance fields added to offline diagnostic outputs under
+// default off mode:
+//   - exits stdout first line: "claims_read: off (source: default)";
+//   - review-bundle summary-v04.json fields: "claims_read": "off" and
+//     "claims_read_source": "default" (and invalid ENKEEP_CLAIMS_READ errors).
+func TestOfflineDiagnosticOutputsModeProvenanceLiterals(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := synthGlobalRule(t, "synth-diag-1", "Label watering cans by greenhouse bay", nil)
+	st.S.Entries[e.ID] = e
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	stateFile := filepath.Join(dir, "state.json")
+
+	// 1. exits CLI stdout includes exact mode provenance line under default off.
+	exitsOutDir := filepath.Join(t.TempDir(), "exits-out")
+	outFile, err := os.CreateTemp(t.TempDir(), "exits-stdout-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origOut := os.Stdout
+	os.Stdout = outFile
+	runErr := exitsCmd([]string{"-state", stateFile, "-out", exitsOutDir, "-lang", "en"})
+	os.Stdout = origOut
+	_ = outFile.Close()
+	if runErr != nil {
+		t.Fatalf("exitsCmd: %v", runErr)
+	}
+	outBytes, err := os.ReadFile(outFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outStr := string(outBytes)
+	gotFirstLine, _, _ := strings.Cut(strings.TrimRight(outStr, "\r\n"), "\n")
+	const wantExitsFirstLine = "claims_read: off (source: default)"
+	if gotFirstLine != wantExitsFirstLine {
+		t.Fatalf("exits stdout first line = %q, want %q\nfull:\n%s", gotFirstLine, wantExitsFirstLine, outStr)
+	}
+
+	// 2. review-bundle summary-v04.json includes exact claims_read and
+	// claims_read_source provenance fields under default off.
+	rbOutDir := filepath.Join(t.TempDir(), "rb-out")
+	sum, err := GenerateReviewBundle(dir, rbOutDir, "en", 4096, "2026-12-15")
+	if err != nil {
+		t.Fatalf("GenerateReviewBundle: %v", err)
+	}
+	if sum.ClaimsRead != "off" || sum.ClaimsReadSource != "default" {
+		t.Fatalf("ReviewBundleSummary = (claims_read=%q source=%q), want (off, default)", sum.ClaimsRead, sum.ClaimsReadSource)
+	}
+	rawSum, err := os.ReadFile(filepath.Join(rbOutDir, "summary-v04.json"))
+	if err != nil {
+		t.Fatalf("read summary-v04.json: %v", err)
+	}
+	var sumMap map[string]any
+	if err := json.Unmarshal(rawSum, &sumMap); err != nil {
+		t.Fatalf("unmarshal summary-v04.json: %v", err)
+	}
+	provJSON, err := json.Marshal(struct {
+		ClaimsRead       any `json:"claims_read"`
+		ClaimsReadSource any `json:"claims_read_source"`
+	}{
+		ClaimsRead:       sumMap["claims_read"],
+		ClaimsReadSource: sumMap["claims_read_source"],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantSummaryProvenanceJSON = `{"claims_read":"off","claims_read_source":"default"}`
+	if string(provJSON) != wantSummaryProvenanceJSON {
+		t.Fatalf("summary-v04.json provenance = %s, want %s\nfull:\n%s", provJSON, wantSummaryProvenanceJSON, rawSum)
+	}
+
+	// 3. Invalid ENKEEP_CLAIMS_READ fails review-bundle non-zero (unlike online
+	// runtime which normalizes unknown values to off).
+	t.Setenv(curate.ClaimsReadEnv, "invalid_mode")
+	if _, err := GenerateReviewBundle(dir, filepath.Join(t.TempDir(), "rb-bad"), "en", 4096, "2026-12-15"); err == nil || !strings.Contains(err.Error(), curate.ClaimsReadEnv) {
+		t.Fatalf("GenerateReviewBundle with invalid env = %v, want %s error", err, curate.ClaimsReadEnv)
 	}
 }

@@ -1751,16 +1751,6 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 	return exp
 }
 
-// ExportPersonPortraits builds dual-channel entry.PersonPortraitExport views for the Focus Roster
-// (deduplicated by merged card key) for downstream consumption by internal/memsrc.
-func ExportPersonPortraits(in Input, focusLimit int, lang string) []entry.PersonPortraitExport {
-	roster := FocusRoster(in.Contacts, focusLimit, in.Today)
-	if len(roster) == 0 {
-		return nil
-	}
-	return ExportPersonPortraitsWithIndex(NewCardIndex(in), focusLimit, lang)
-}
-
 // ExportPersonPortraitsWithIndex builds dual-channel Focus Roster exports reusing a pre-built CardIndex.
 func ExportPersonPortraitsWithIndex(idx *CardIndex, focusLimit int, lang string) []entry.PersonPortraitExport {
 	if idx == nil {

@@ -184,7 +184,7 @@ func (c *compiler) render(p *plan, texts map[string]string) []file {
 			// The rules for working with the user that hold everywhere, ahead of the project's own: an agent does not
 			// read the assistant's CLAUDE.md (0.2.0-beta.37). At most three lines, from exit A's first.
 			// Under claims_read=on, also check each general rule against this project's occasion so a
-			// user-grade project exclusion never leaks into the excluded project's file.
+			// user-grade project exclusion never surfaces in the excluded project's file.
 			genEntries := p.a["interaction"]
 			if c.claimsActive() {
 				ref := projRef{slug: slug, name: pr.name, aliases: pr.aliases}

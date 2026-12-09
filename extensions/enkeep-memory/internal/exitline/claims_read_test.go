@@ -79,7 +79,7 @@ func TestReadingFromEntriesResolvedPerEntryCorrectionsAndModes(t *testing.T) {
 	baseReadingA := ReadingFromEntries(entryA.ID, []*entry.Entry{entryA}, settle.ClaimsContext{})
 
 	// 1. Off and shadow modes: PerEntryCorrections MUST be false, Corrections
-	// MUST be nil, page-wide base.Corrections MUST be cleared (never leaked),
+	// MUST be nil, page-wide base.Corrections MUST be cleared (never carried through),
 	// and Reading MUST be identical to legacy ReadingFromEntries.
 	injectedBase := settle.ClaimsContext{
 		Corrections: []settle.ClaimsCorrection{{
@@ -106,12 +106,12 @@ func TestReadingFromEntriesResolvedPerEntryCorrectionsAndModes(t *testing.T) {
 			t.Fatalf("mode %s: Corrections = %+v, want nil", mode, res.Corrections)
 		}
 		if !reflect.DeepEqual(res.Reading, baseReadingA) {
-			t.Fatalf("mode %s: Reading diverged from legacy baseline (or leaked base.Corrections)", mode)
+			t.Fatalf("mode %s: Reading diverged from legacy baseline (or carried base.Corrections)", mode)
 		}
 	}
 
 	// 2. On mode with CorrectionsLoaded=false: PerEntryCorrections MUST remain
-	// false and base.Corrections MUST not leak into Reading.
+	// false and base.Corrections MUST not surface in Reading.
 	srcNoCorr := &ClaimsSource{
 		Mode:              ClaimsReadOn,
 		Lookup:            lookup,
@@ -123,7 +123,7 @@ func TestReadingFromEntriesResolvedPerEntryCorrectionsAndModes(t *testing.T) {
 	}
 	pantryCheck := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-pantry"}, Actor: settle.ActorWorker, Now: "2026-12-15"}
 	if mr := settle.MatchClaims(resNoCorr.Reading, pantryCheck); !mr.Shown {
-		t.Fatalf("CorrectionsLoaded=false leaked injected base.Corrections into Reading: %+v", mr)
+		t.Fatalf("CorrectionsLoaded=false carried injected base.Corrections into Reading: %+v", mr)
 	}
 
 	// 3. On mode with CorrectionsLoaded=true: PerEntryCorrections MUST be true,
@@ -234,7 +234,7 @@ func TestFormatLinesAuditStatsZeroRawText(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), sentinel) {
-		t.Fatalf("AuditStats JSON leaked raw text: %s", raw)
+		t.Fatalf("AuditStats JSON exposed raw text: %s", raw)
 	}
 }
 

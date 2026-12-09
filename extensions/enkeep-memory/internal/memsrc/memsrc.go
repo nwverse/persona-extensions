@@ -1015,11 +1015,12 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			Source:              wireSrc,
 			Reader:              p.WireReader,
 			ReaderKey:           wireReaderKey,
+			UnifiedLine:         p.UnifiedLine,
 		}
 		wireOpts = &wo
 		cacheable := p.WireReader == nil || wireReaderKey != ""
 		if cacheable {
-			ck := wireApplicabilityCacheKey(true, p.WireHubReincluded, p.WireSystemID, p.WireBase, wireReaderKey)
+			ck := wireApplicabilityCacheKey(true, p.WireHubReincluded, p.UnifiedLine, p.WireSystemID, p.WireBase, wireReaderKey)
 			if w2Active {
 				w2WireKey = ck
 			} else {
@@ -3157,7 +3158,7 @@ func profileItems(st *store.State, sum *profile.Summary, extras []Extra, tombsto
 	}
 
 	// Filter sections against shared lineage tombstones and claims synthesis rules
-	// up front so rejected or user-excluded entries never leak via cached
+	// up front so rejected or user-excluded entries never surface via cached
 	// profile:overview or profile:<facet> summaries.
 	type filteredSec struct {
 		sec     profile.Section

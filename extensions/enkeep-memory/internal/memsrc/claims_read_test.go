@@ -453,7 +453,7 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 	}
 	for _, omitted := range []string{eWhere.ID, eWhere2.ID, eWho.ID, eWhen.ID} {
 		if gotNoWire[omitted] {
-			t.Fatalf("no-wire under claims_read=on leaked user partial exclusion entry %s", omitted)
+			t.Fatalf("no-wire under claims_read=on surfaced user partial exclusion entry %s", omitted)
 		}
 	}
 
@@ -495,8 +495,8 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 	for _, it := range resPartialTriples.Entries {
 		gotPartial[it.ID] = it
 	}
-	if _, leaked := gotPartial[eWhere.ID]; leaked {
-		t.Fatalf("item without wire triples carrying user partial exclusion (%s) leaked onto memory.entries", eWhere.ID)
+	if _, surfaced := gotPartial[eWhere.ID]; surfaced {
+		t.Fatalf("item without wire triples carrying user partial exclusion (%s) surfaced onto memory.entries", eWhere.ID)
 	}
 	if gotPartial[eWhere2.ID].Where == nil || len(gotPartial[eWhere2.ID].Where.Excluded) != 1 || gotPartial[eWhere2.ID].Where.Excluded[0].ID != "project-shed" {
 		t.Fatalf("wire-active item eWhere2 must carry Where exclusion triple for project-shed, got %+v", gotPartial[eWhere2.ID].Where)
@@ -506,7 +506,7 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 	}
 	auditJSON, _ := json.Marshal(countsPartial.WireAudit)
 	if strings.Contains(string(auditJSON), "bonsai") {
-		t.Fatalf("WireAudit leaked raw text: %s", auditJSON)
+		t.Fatalf("WireAudit exposed raw text: %s", auditJSON)
 	}
 }
 
@@ -547,7 +547,7 @@ func TestMemsrcProfileSummaryClaimsReadFiltersAllSynthesisAndOffShadowLiteral(t 
 	eKeep := makeRule("synth-prof-keep", "Keep brass trowels clean after potting", entry.Interaction, nil, "")
 	eUserExcl := makeRule("synth-prof-uexcl", "Water cedar benches only at dawn", entry.Interaction, nil, "")
 	eReadExcl := makeRule("synth-prof-rexcl", "Label zinc seed trays in pencil", entry.Interaction, nil, "")
-	eSensExcl := makeRule("synth-prof-sexcl", "Take pollen tablets before pruning", entry.Persona, []entry.Category{{Name: entry.CatHealth, By: entry.ByUser}}, "health")
+	eSensExcl := makeRule("synth-prof-sexcl", "Synthetic sensitive placeholder alpha", entry.Persona, []entry.Category{{Name: entry.CatHealth, By: entry.ByUser}}, "health")
 
 	st := &store.State{Entries: map[string]*entry.Entry{
 		eKeep.ID:     eKeep,
@@ -576,7 +576,7 @@ func TestMemsrcProfileSummaryClaimsReadFiltersAllSynthesisAndOffShadowLiteral(t 
 		Sensitive: []profile.SensitiveSection{{
 			Category:    entry.CatHealth,
 			OriginSpace: "health",
-			Summary:     "Take pollen tablets before pruning。",
+			Summary:     "Synthetic sensitive placeholder alpha。",
 			Points: []profile.Point{
 				{ID: eSensExcl.ID, Text: eSensExcl.Text, Last: "2026-12-12"},
 			},
@@ -652,7 +652,7 @@ func TestMemsrcProfileSummaryClaimsReadFiltersAllSynthesisAndOffShadowLiteral(t 
 	wantOffProfiles := map[string]string{
 		"profile:overview":    "用户侧写汇总（我是怎样的人）：和 AI 协作：Keep brass trowels clean after potting；Water cedar benches only at dawn。 近况：Untraceable compost recent highlight",
 		"profile:interaction": "用户侧写·和AI交互：Keep brass trowels clean after potting；Water cedar benches only at dawn；Label zinc seed trays in pencil。",
-		"profile:cat:health":  "用户侧写（敏感分类 health）：Take pollen tablets before pruning。",
+		"profile:cat:health":  "用户侧写（敏感分类 health）：Synthetic sensitive placeholder alpha。",
 	}
 	if got := profileTextMap(resOff); !reflect.DeepEqual(got, wantOffProfiles) {
 		t.Fatalf("off profile items mismatch:\n got=%+v\nwant=%+v", got, wantOffProfiles)
@@ -918,7 +918,7 @@ func TestMemsrcGroupGradingAndWireDifferingDeadlinesEndToEnd(t *testing.T) {
 	}
 	for _, wantOmitted := range []string{eDirectDiffWhen.ID, eSeedProj.ID} {
 		if gotNoWire[wantOmitted] {
-			t.Fatalf("wire=false leaked entry %s that MUST be omitted (got=%+v)", wantOmitted, gotNoWire)
+			t.Fatalf("wire=false surfaced entry %s that MUST be omitted (got=%+v)", wantOmitted, gotNoWire)
 		}
 	}
 	wuTotal, wuByReason, wuIDs := AuditWireUnavailableDrops(st, nil, "2026-12-15", srcOn)

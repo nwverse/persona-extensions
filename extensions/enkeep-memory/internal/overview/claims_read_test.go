@@ -316,7 +316,7 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), sentinel) {
-		t.Fatalf("OverviewShadowSnapshot JSON leaked raw entry text: %s", raw)
+		t.Fatalf("OverviewShadowSnapshot JSON exposed raw entry text: %s", raw)
 	}
 	for _, forbiddenJSON := range []string{`"new_patterns_blocked"`, `"existing_used_patterns_flagged"`, `"new_patterns_blocked_by_legacy_bypass"`, `"new_patterns_blocked_by_source_class"`} {
 		if strings.Contains(string(raw), forbiddenJSON) {
@@ -366,7 +366,7 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 		t.Fatalf("expected %s under applicability_merge=off + claims_read=shadow: %v", OverviewShadowFile, err)
 	}
 	if strings.Contains(string(shadowRaw), sentinel) {
-		t.Fatalf("overview shadow file leaked raw entry text: %s", shadowRaw)
+		t.Fatalf("overview shadow file exposed raw entry text: %s", shadowRaw)
 	}
 	if !strings.Contains(string(shadowRaw), widenEv.ID) {
 		t.Fatalf("overview shadow file missing dropped widening event ID %s: %s", widenEv.ID, shadowRaw)

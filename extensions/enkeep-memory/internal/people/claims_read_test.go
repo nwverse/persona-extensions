@@ -140,8 +140,8 @@ func TestPeopleCardsClaimsReadOffAndShadowByteIdenticalAndOnOmitsUserExclusions(
 		GroupOf:           settle.DefaultCorrectionGroupID,
 	}
 
-	expOff := ExportPersonPortraits(inOff, 5, "en")
-	expShadow := ExportPersonPortraits(inShadow, 5, "en")
+	expOff := ExportPersonPortraitsWithIndex(NewCardIndex(inOff), 5, "en")
+	expShadow := ExportPersonPortraitsWithIndex(NewCardIndex(inShadow), 5, "en")
 	bOff, err := json.Marshal(expOff)
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +186,7 @@ func TestPeopleCardsClaimsReadOffAndShadowByteIdenticalAndOnOmitsUserExclusions(
 		KnownProjects:     []string{"project-compost", "project-garden"},
 	}
 	inOn.ClaimsAudit = audit
-	expOn := ExportPersonPortraits(inOn, 5, "en")
+	expOn := ExportPersonPortraitsWithIndex(NewCardIndex(inOn), 5, "en")
 	if len(expOn) != 1 {
 		t.Fatalf("expected 1 person portrait under on, got %d", len(expOn))
 	}
@@ -204,7 +204,7 @@ func TestPeopleCardsClaimsReadOffAndShadowByteIdenticalAndOnOmitsUserExclusions(
 		"Organizes winter bulb exchange",
 	} {
 		if strings.Contains(gotCardText, forbidden) {
-			t.Fatalf("claims_read=on person portrait leaked excluded entry %q:\n%s", forbidden, gotCardText)
+			t.Fatalf("claims_read=on person portrait surfaced excluded entry %q:\n%s", forbidden, gotCardText)
 		}
 	}
 	// Allowed texts (unexcluded + reading-grade-only) MUST remain present.
@@ -238,7 +238,7 @@ func TestPeopleCardsClaimsReadOffAndShadowByteIdenticalAndOnOmitsUserExclusions(
 	auditJSON, _ := json.Marshal(audit)
 	for _, forbidden := range []string{"orchard", "compost", "alpine", "dahlia", "bulb"} {
 		if strings.Contains(string(auditJSON), forbidden) {
-			t.Fatalf("ClaimsFilterAudit leaked raw text %q: %s", forbidden, auditJSON)
+			t.Fatalf("ClaimsFilterAudit exposed raw text %q: %s", forbidden, auditJSON)
 		}
 	}
 }
@@ -293,7 +293,7 @@ func TestPeopleCardSynthesizedSummaryAndAdviceRespectSourceTraceability(t *testi
 	// excluded fact; user-authored lines are NOT synthesized and emit normally.
 	p3Excl := makeEntry("p3-excl", "person:p3", entry.PartFact, "projects", "Handles south compost shifts")
 	p3Sum := makeEntry("p3-sum", "person:p3", PartPortraitSummary, "", "Old generated summary")
-	p3Sum.User = &entry.UserEdit{Text: "User written profile note for Mei", At: "2026-12-05T00:00:00Z"}
+	p3Sum.User = &entry.UserEdit{Text: "User written profile note for Synth Contact Gamma", At: "2026-12-05T00:00:00Z"}
 	p3Adv := makeEntry("p3-adv", "person:p3", PartAdvice, "", "Old generated advice")
 	p3Adv.User = &entry.UserEdit{Text: "User written reminder to keep replies brief", At: "2026-12-05T00:00:00Z"}
 
@@ -303,9 +303,9 @@ func TestPeopleCardSynthesizedSummaryAndAdviceRespectSourceTraceability(t *testi
 		p3Excl.ID: p3Excl, p3Sum.ID: p3Sum, p3Adv.ID: p3Adv,
 	}
 	contacts := map[string]*entry.Contact{
-		"person:p1": {Person: "person:p1", Name: "Lin One", Score: 30, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
-		"person:p2": {Person: "person:p2", Name: "Lin Two", Score: 20, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
-		"person:p3": {Person: "person:p3", Name: "Mei Three", Score: 10, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
+		"person:p1": {Person: "person:p1", Name: "Synth Contact Alpha", Score: 30, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
+		"person:p2": {Person: "person:p2", Name: "Synth Contact Beta", Score: 20, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
+		"person:p3": {Person: "person:p3", Name: "Synth Contact Gamma", Score: 10, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
 	}
 	log := []settle.ApplicabilityLogEvent{
 		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
@@ -340,8 +340,8 @@ func TestPeopleCardSynthesizedSummaryAndAdviceRespectSourceTraceability(t *testi
 		CorrectionIndex: corrIdx, CorrectionsLoaded: true, GroupOf: settle.DefaultCorrectionGroupID,
 	}
 
-	expOff := ExportPersonPortraits(inOff, 5, "en")
-	expShadow := ExportPersonPortraits(inShadow, 5, "en")
+	expOff := ExportPersonPortraitsWithIndex(NewCardIndex(inOff), 5, "en")
+	expShadow := ExportPersonPortraitsWithIndex(NewCardIndex(inShadow), 5, "en")
 	bOff, _ := json.Marshal(expOff)
 	bShadow, _ := json.Marshal(expShadow)
 	if string(bOff) != string(bShadow) {
@@ -370,18 +370,18 @@ func TestPeopleCardSynthesizedSummaryAndAdviceRespectSourceTraceability(t *testi
 		KnownProjects: []string{"project-compost"},
 	}
 	inOn.ClaimsAudit = audit
-	expOn := ExportPersonPortraits(inOn, 5, "en")
+	expOn := ExportPersonPortraitsWithIndex(NewCardIndex(inOn), 5, "en")
 	byPersonOn := map[string]entry.PersonPortraitExport{}
 	for _, ex := range expOn {
 		byPersonOn[ex.Person] = ex
 	}
 	if p1 := byPersonOn["person:p1"]; p1.PortraitSummary != "" || p1.Advice != "" {
-		t.Fatalf("claims_read=on p1 synthesized summary/advice with excluded member leaked: summary=%q advice=%q", p1.PortraitSummary, p1.Advice)
+		t.Fatalf("claims_read=on p1 synthesized summary/advice with excluded member surfaced: summary=%q advice=%q", p1.PortraitSummary, p1.Advice)
 	}
 	if p2 := byPersonOn["person:p2"]; p2.PortraitSummary != "" || p2.Advice != "" {
-		t.Fatalf("claims_read=on p2 untraced summary/advice over card with excluded fact leaked: summary=%q advice=%q", p2.PortraitSummary, p2.Advice)
+		t.Fatalf("claims_read=on p2 untraced summary/advice over card with excluded fact surfaced: summary=%q advice=%q", p2.PortraitSummary, p2.Advice)
 	}
-	if p3 := byPersonOn["person:p3"]; p3.PortraitSummary != "User written profile note for Mei（仅供参考）。" || p3.Advice != "User written reminder to keep replies brief" {
+	if p3 := byPersonOn["person:p3"]; p3.PortraitSummary != "User written profile note for Synth Contact Gamma（仅供参考）。" || p3.Advice != "User written reminder to keep replies brief" {
 		t.Fatalf("claims_read=on p3 user-authored summary/advice must emit normally, got summary=%q advice=%q", p3.PortraitSummary, p3.Advice)
 	}
 	if len(byPersonOn["person:p3"].Facts) != 0 {

@@ -48,7 +48,7 @@ func buildAppClaims(t *testing.T, e *entry.Entry, key entry.ClaimKey, rows []ent
 // claims_read via app.UpdateConfig (off -> shadow -> on -> off) updates every
 // wired exit, clears cached portrait/memory views, keeps off and shadow
 // byte-identical, responds immediately to applicability-corrections.jsonl
-// appends without restart, and never leaks raw text in claims audit output.
+// appends without restart, and never exposes raw text in claims audit output.
 func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
 	defer func() {
@@ -222,7 +222,7 @@ func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 		t.Fatalf("marshal AuditClaimsState: %v", err)
 	}
 	if strings.Contains(string(auditJSON), sentinel) {
-		t.Fatalf("AuditClaimsState JSON leaked raw entry text: %s", auditJSON)
+		t.Fatalf("AuditClaimsState JSON exposed raw entry text: %s", auditJSON)
 	}
 	if auditSum.TotalLiveEntries != 2 {
 		t.Fatalf("AuditClaimsState.TotalLiveEntries = %d, want 2", auditSum.TotalLiveEntries)
@@ -316,7 +316,7 @@ func TestExitAuditCLIClaimsReadOnZeroContractMismatch(t *testing.T) {
 	}
 	shadowAuditJSON, _ := json.Marshal(shadowRep.ClaimsAudit)
 	if strings.Contains(string(shadowAuditJSON), "potting") {
-		t.Fatalf("exit-audit ClaimsAudit JSON leaked raw entry text: %s", shadowAuditJSON)
+		t.Fatalf("exit-audit ClaimsAudit JSON exposed raw entry text: %s", shadowAuditJSON)
 	}
 	offWithoutClaims := *offRep
 	offWithoutClaims.ClaimsRead = ""

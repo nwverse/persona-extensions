@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -267,6 +268,7 @@ func (c *Curator) buildCardRequestLocked(key string, persons []string, items []*
 	if in.Deleted == nil {
 		in.Deleted = []string{}
 	}
+	// Internal card curation pass reads the full unfiltered state (not an exit).
 	card := people.BuildCard(c.cardInput(today), key)
 	existingLines := cardLines(s, persons)
 	if ct := card.Contact; ct != nil {
@@ -678,6 +680,7 @@ func (c *Curator) applyCard(key string, persons []string, out cardOutput, lineID
 		}
 		if ps == "" {
 			// Deterministic fallback for Focus contacts with >=3 live lines so portrait_summary stays populated.
+			// Internal card curation pass reads the full unfiltered state (exits filter at read/writeback).
 			rebuilt := people.BuildCard(c.cardInput(today), key)
 			ps = people.BuildPortraitSummary(rebuilt, c.language())
 		}
@@ -976,6 +979,37 @@ func (c *Curator) cardInput(today string) people.Input {
 	return in
 }
 
+// cardInputWithClaims attaches the shared claims/synthesis filter source to
+// cardInput when claims_read=on, routing KB person-page writeback and outward
+// card/tip accessors through people.BuildCard's unified exitline.CheckSynthesisSources
+// gate. Under off and shadow it performs zero disk reads and returns cardInput
+// unchanged. On a corrupt or unreadable correction log it falls back fail-closed
+// to off without applying a partial prefix.
+func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAudit) people.Input {
+	in := c.cardInput(today)
+	if c.Config().ClaimsReadMode() != ClaimsReadOn {
+		return in
+	}
+	s := c.St.S
+	var loaded []settle.ApplicabilityLogEvent
+	var corrIdx *settle.ApplicabilityCorrectionIndex
+	if c.St != nil && strings.TrimSpace(c.St.Dir) != "" {
+		evs, issues, ok, lerr := store.LoadApplicabilityCorrectionsStrict(c.St.Dir)
+		if !ok {
+			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, lerr)
+			c.logf("people cards: applicability-corrections.jsonl unreadable (issues=%d stopped=%t reason=%s); falling back to claims_read=off", cnt, stopped, reason)
+			return in
+		}
+		loaded = evs
+		corrIdx = settle.NewApplicabilityCorrectionIndex(evs)
+	}
+	src := BuildClaimsSource(s, ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+	in.ClaimsSource = src
+	in.ClaimsBase = settle.ClaimsContext{KnownProjects: src.KnownProjects, MainSpaceNames: src.MainSpaceNames}
+	in.ClaimsAudit = audit
+	return in
+}
+
 // SetPersonFocus promotes a contact into the Focus Roster (focus=true) or explicitly excludes it (focus=false).
 // Call it with the store's lock held.
 func (c *Curator) SetPersonFocus(person, name string, focus bool) error {
@@ -1071,12 +1105,14 @@ func (c *Curator) CreateLocalPerson(name string, aliases []string) (string, erro
 
 // PersonCards lists the cards in the intersection list's order, merged groups once. Call it with the store's lock
 // held.
-func (c *Curator) PersonCards(today string) []people.Summary { return people.List(c.cardInput(today)) }
+func (c *Curator) PersonCards(today string) []people.Summary {
+	return people.List(c.cardInputWithClaims(today, nil))
+}
 
 // PersonCard is one person's card (the merged group's when they are in one): the five parts, the counts and the
 // tip for the inbox, kept apart from the evaluation and inferred lines. Call it with the store's lock held.
 func (c *Curator) PersonCard(person, today string) *people.Card {
-	return people.BuildCard(c.cardInput(today), person)
+	return people.BuildCard(c.cardInputWithClaims(today, nil), person)
 }
 
 // PersonTip is the tip on how to communicate with a person, for the inbox exit (E): no evaluation, no quote, empty
@@ -1086,7 +1122,7 @@ func (c *Curator) PersonTip(person string) string {
 	if !entry.On(s.Switches, entry.K14People) || !entry.On(s.Switches, entry.K15Inferred) {
 		return ""
 	}
-	return people.BuildCard(c.cardInput(c.today()), person).Advice
+	return people.BuildCard(c.cardInputWithClaims(c.today(), nil), person).Advice
 }
 
 // SetContact is the user adding a person to the intersection list or taking one off (people.Added, people.Removed,
@@ -1336,7 +1372,8 @@ func (c *Curator) proposePeopleWithKnown(today string, k *known, loadKnown func(
 		return
 	}
 	seen := map[string]bool{}
-	in := c.cardInput(today)
+	var claimsAudit people.ClaimsFilterAudit
+	in := c.cardInputWithClaims(today, &claimsAudit)
 	if loader := s.NewColdPersonLoader(); loader != nil {
 		defer loader.Close()
 		in.ColdForPerson = loader.ForPerson
@@ -1413,6 +1450,10 @@ func (c *Curator) proposePeopleWithKnown(today string, k *known, loadKnown func(
 				}
 			}
 		}
+	}
+	if claimsAudit.Total > 0 {
+		run.Counts["people_claims_filtered"] += claimsAudit.Total
+		c.logf("propose people claims_read filtered=%d reasons=%v ids=%v", claimsAudit.Total, claimsAudit.ByReason, claimsAudit.ExcludedIDs)
 	}
 }
 

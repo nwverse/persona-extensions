@@ -12,7 +12,7 @@ import (
 // SynthesisReasonUntraceable is recorded when a synthesized text item under
 // claims_read=on has neither recorded source entry IDs nor a verifiable
 // generation input set (and is not explicitly user-authored), so it is omitted
-// rather than risking an exclusion leak.
+// rather than risking an exclusion bypass.
 const SynthesisReasonUntraceable = "synthesis_source_untraceable"
 
 // SynthesisFilterAudit collects pure count- and ID-only telemetry (never raw

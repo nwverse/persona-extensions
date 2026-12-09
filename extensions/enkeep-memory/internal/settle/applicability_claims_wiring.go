@@ -3,6 +3,7 @@ package settle
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -208,23 +209,64 @@ func claimGroupRestrictionGrade(g entry.ClaimGroup, dim claimRestrictionDim) cla
 // ReadingHasUserPartialExclusion reports whether r (with its per-entry
 // corrections at moment now) carries an active user-grade partial exclusion in
 // where, who, or when, or a pure-seed limited place scope (reported under the
-// separate SeedLimitedScopeWhere reason). Entries carrying only reading-grade
-// restrictions return false so reading-derived bounds stay wide when wire
-// enforcement is absent.
+// separate SeedLimitedScopeWhere reason), returning the first reason code.
+// Use ReadingUserPartialExclusionReasons when every active dimension must be
+// checked individually (e.g., at the wire boundary where one dimension may be
+// enforced while another degrades).
 func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrection, now string) (bool, string) {
+	reasons := ReadingUserPartialExclusionReasons(r, corrections, now)
+	if len(reasons) == 0 {
+		return false, ""
+	}
+	return true, reasons[0]
+}
+
+// ReadingHasUserGradeDeadline reports whether any live group in r carries a
+// user-grade bounded time window (direct statement, about_me, or onboarding).
+func ReadingHasUserGradeDeadline(r ClaimsReading) bool {
+	live := claimLiveGroups(r)
+	for _, g := range live.Groups {
+		if claimGroupRestrictionGrade(g.Group, claimDimWhen) == claimGradeUser &&
+			g.App.Time.Value == TriLimited {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadingUserPartialExclusionReasons evaluates all three applicability
+// dimensions (where, who, when) independently and returns every active
+// user-grade partial exclusion or pure-seed limited place scope reason code
+// in deterministic order without stopping at the first hit:
+//   - where: any active user-grade place exclusion (own log or member-inherited),
+//     plus a separate SeedLimitedScopeWhere when a pure seed group is limited
+//     to concrete places and no live group makes place unlimited;
+//   - who: any active user-grade actor exclusion (own log or member-inherited);
+//   - when: any user-grade group (direct statement, about_me, or onboarding)
+//     carrying an unresolved to-do close event bound, OR differing effective
+//     user-grade windows at `now` where at least one counting occasion is
+//     currently active AND at least one counting occasion is currently inactive
+//     (differing windows that are all currently active at `now` can be decided
+//     locally by the extension and emit normally).
+func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCorrection, now string) []string {
 	live := claimLiveGroups(r)
 	if len(live.Groups) == 0 {
-		return false, ""
+		return nil
 	}
 	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
 	all := replayApplicabilityCorrections(allEvents(corrections))
 
-	// 1. Where: any active user-grade place exclusion (own log or member-
-	// inherited), or a pure seed group limited to concrete places when no live
-	// group makes the reading unlimited.
-	if len(user.placeExcluded) > 0 || user.placeExcludeAll {
-		return true, UserPartialExclusionWhere
+	var reasons []string
+	addReason := func(reason string) {
+		if reason != "" && !slices.Contains(reasons, reason) {
+			reasons = append(reasons, reason)
+		}
 	}
+
+	// 1. Where: any active user-grade place exclusion (own log or member-
+	// inherited), plus pure seed group limited to concrete places when no live
+	// group makes the reading unlimited.
+	hasUserWhere := len(user.placeExcluded) > 0 || user.placeExcludeAll
 	readingOnlyPlaces := make(map[string]bool)
 	for k := range all.placeExcluded {
 		if _, isUser := user.placeExcluded[k]; !isUser {
@@ -236,11 +278,11 @@ func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrect
 	hasSeedLimitedPlace := false
 	for _, g := range live.Groups {
 		if g.App.Place.ExcludeAll && !readingOnlyPlaceAll {
-			return true, UserPartialExclusionWhere
+			hasUserWhere = true
 		}
 		for _, p := range g.App.Place.NotApplicableAt {
 			if !readingOnlyPlaces[placeKey(cleanPlace(p))] {
-				return true, UserPartialExclusionWhere
+				hasUserWhere = true
 			}
 		}
 		if g.App.Place.Value == TriUnlimited {
@@ -250,16 +292,16 @@ func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrect
 			hasSeedLimitedPlace = true
 		}
 	}
+	if hasUserWhere {
+		addReason(UserPartialExclusionWhere)
+	}
 	if hasSeedLimitedPlace && !anyUnlimitedPlace {
-		return true, SeedLimitedScopeWhere
+		addReason(SeedLimitedScopeWhere)
 	}
 
 	// 2. Who: any active user-grade actor exclusion (own log or member-
-	// inherited). Group keys carry no actor exclusions (claimGroupRestrictionGrade
-	// returns claimGradeReading for claimDimWho).
-	if len(user.actorExcluded) > 0 || user.actorExcludeAll {
-		return true, UserPartialExclusionWho
-	}
+	// inherited). Group keys carry no actor exclusions.
+	hasUserWho := len(user.actorExcluded) > 0 || user.actorExcludeAll
 	readingOnlyActors := make(map[ActorRole]bool)
 	for role := range all.actorExcluded {
 		if !user.actorExcluded[role] {
@@ -269,74 +311,84 @@ func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrect
 	readingOnlyActorAll := all.actorExcludeAll && !user.actorExcludeAll
 	for _, g := range live.Groups {
 		if g.App.Actor.ExcludeAll && !readingOnlyActorAll {
-			return true, UserPartialExclusionWho
+			hasUserWho = true
 		}
 		for _, role := range g.App.Actor.Excluded {
 			if !readingOnlyActors[role] {
-				return true, UserPartialExclusionWho
+				hasUserWho = true
 			}
 		}
-		_ = claimGroupRestrictionGrade(g.Group, claimDimWho)
+	}
+	if hasUserWho {
+		addReason(UserPartialExclusionWho)
 	}
 
 	// 3. When: only user-grade time groups (claimGroupRestrictionGrade(..., claimDimWhen)
 	// == claimGradeUser, i.e., main's claimGroupDirect plus about_me/onboarding
 	// birth channels) trigger UserPartialExclusionWhen, and only for the two
-	// cases the extension cannot decide locally:
+	// cases the extension cannot decide locally at `now`:
 	//   (a) an unresolved to-do close event bound;
-	//   (b) differing effective windows across counting occasions while at least
-	//       one occasion remains active (single shared window is handled locally
-	//       by ClaimsAllExpired).
+	//   (b) at `now`, at least one counting occasion is currently active AND at
+	//       least one counting occasion is currently inactive under user-grade
+	//       time bounds (when all occasions are currently active, the entry
+	//       applies everywhere right now and emits normally; when all are
+	//       inactive, ClaimsAllExpired handles it locally).
+	hasUserWhen := false
 	for _, g := range live.Groups {
 		if claimGroupRestrictionGrade(g.Group, claimDimWhen) == claimGradeUser &&
 			g.App.Time.TodoEnd != nil && strings.TrimSpace(g.App.Time.TodoEnd.ResolvedAt) == "" {
-			return true, UserPartialExclusionWhen
+			hasUserWhen = true
+			break
 		}
 	}
 	now = strings.TrimSpace(now)
-	tp := TimePoint(now)
-	distinctWindows := make(map[string]bool)
-	hasUserBoundedWindow := false
-	anyActive := now == ""
-	for _, p := range claimCandidateSessions(live, corrections) {
-		for _, actor := range claimCheckActors() {
-			for _, f := range claimSessionsFor(p, actor, now) {
-				if !claimsShownIgnoringTime(live, f) {
-					continue
-				}
-				counts, _ := claimCounting(live, f)
-				wIdx, nIdx := claimTimeChoose(live, sessionPlaceNode(f), counts)
-				uw := WireWhen{Mode: WireModeUnstated}
-				if wIdx >= 0 && !(nIdx >= 0 && (now == "" || Valid(&entry.ValidTime{F: live.Groups[nIdx].Group.LastDay()}, tp))) {
-					if claimGroupRestrictionGrade(live.Groups[wIdx].Group, claimDimWhen) == claimGradeUser {
-						uw = wireWhenOf(live.Groups[wIdx].App.Time)
-						if uw.Mode == WireModeLimited {
-							hasUserBoundedWindow = true
+	if !hasUserWhen && now != "" {
+		tp := TimePoint(now)
+		hasUserBoundedWindow := false
+		anyActive := false
+		anyInactive := false
+		for _, p := range claimCandidateSessions(live, corrections) {
+			for _, actor := range claimCheckActors() {
+				for _, f := range claimSessionsFor(p, actor, now) {
+					if !claimsShownIgnoringTime(live, f) {
+						continue
+					}
+					counts, _ := claimCounting(live, f)
+					wIdx, nIdx := claimTimeChoose(live, sessionPlaceNode(f), counts)
+					uw := WireWhen{Mode: WireModeUnstated}
+					if wIdx >= 0 && !(nIdx >= 0 && Valid(&entry.ValidTime{F: live.Groups[nIdx].Group.LastDay()}, tp)) {
+						if claimGroupRestrictionGrade(live.Groups[wIdx].Group, claimDimWhen) == claimGradeUser {
+							uw = wireWhenOf(live.Groups[wIdx].App.Time)
+							if uw.Mode == WireModeLimited {
+								hasUserBoundedWindow = true
+							}
 						}
 					}
-				}
-				distinctWindows[wireWhenKey(uw)] = true
-				if now != "" {
-					if uw.Mode != WireModeLimited {
-						anyActive = true
-					} else {
+					active := true
+					if uw.Mode == WireModeLimited {
 						endDate := ""
 						if uw.End != nil {
 							endDate = strings.TrimSpace(uw.End.Date)
 						}
 						wvt := &entry.ValidTime{F: strings.TrimSpace(uw.Start), T: endDate}
-						if Valid(wvt, tp) {
-							anyActive = true
-						}
+						active = Valid(wvt, tp)
+					}
+					if active {
+						anyActive = true
+					} else {
+						anyInactive = true
 					}
 				}
 			}
 		}
+		if hasUserBoundedWindow && anyActive && anyInactive {
+			hasUserWhen = true
+		}
 	}
-	if hasUserBoundedWindow && len(distinctWindows) > 1 && anyActive {
-		return true, UserPartialExclusionWhen
+	if hasUserWhen {
+		addReason(UserPartialExclusionWhen)
 	}
-	return false, ""
+	return reasons
 }
 
 // ExportAllowsReadingAtSession evaluates a claims reading for an occasion-aware
