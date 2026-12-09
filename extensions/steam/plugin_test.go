@@ -717,7 +717,7 @@ func TestDeclarativeViews(t *testing.T) {
 	viewAnswer(t, h, nav)
 	beforeRefresh := map[string]int{}
 	for _, path := range []string{playerPath, ownedPath, recentPath, wishlistPath, storeBrowsePath} {
-		beforeRefresh[path] = f.hit(path)
+		beforeRefresh[path] = f.dataHit(path)
 	}
 	f.reply(storeBrowsePath, 429, f.key)
 	v = act(t, h, nav, v, "refresh", nil)
@@ -727,8 +727,8 @@ func TestDeclarativeViews(t *testing.T) {
 		t.Fatal("refresh reflected a secret from an upstream error")
 	}
 	for path, before := range beforeRefresh {
-		if f.hit(path) != before+1 {
-			t.Errorf("%s was not explicitly refreshed", path)
+		if after := f.dataHit(path); after != before+1 {
+			t.Errorf("%s was not explicitly refreshed: got %d data requests, want exactly %d", path, after-before, 1)
 		}
 	}
 	v = act(t, h, nav, libView, "search", map[string]string{"q": f.key})
