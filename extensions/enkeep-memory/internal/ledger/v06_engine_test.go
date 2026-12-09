@@ -1204,6 +1204,67 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 	}
 }
 
+// EvaluateAutoPromotionsBounded reports exact promoted and deferred counts, updates State.UpdatedAt
+// only when at least one promotion occurred, and performs zero mutations in shadow mode.
+func TestEvaluateAutoPromotionsBounded_CountsShadowAndUpdatedAt(t *testing.T) {
+	build := func() *State {
+		s := NewState()
+		s.UpdatedAt = "2026-04-01"
+		for i, txt := range []string{
+			"Verify kiln chimney draft before igniting stoneware",
+			"Check greenhouse misting nozzles before noon",
+			"Verify cider press oak slats before crushing apples",
+			"Check apricot drying racks before closing barn shutters",
+			"Verify beeswax seal temperature before corking honey jars",
+			"Check walnut harvest baskets before weighing sacks",
+		} {
+			id := "syn-bnd-0" + string(rune('1'+i))
+			s.Rules[id] = &LedgerRule{
+				ID:                 id,
+				Kind:               KindRule,
+				Scope:              "global",
+				Text:               txt,
+				Status:             StatusProposed,
+				Origin:             OriginExtracted,
+				EvidenceIDs:        []string{"syn-ev-" + id},
+				EvidenceCount:      4,
+				DistinctDays:       []string{"2026-03-01", "2026-04-06", "2026-04-13"},
+				HydratedDays:       []string{"2026-03-01", "2026-04-06", "2026-04-13"},
+				HydratedWeeks:      []string{"2026-W13", "2026-W14", "2026-W15"},
+				HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
+				FirstSeen:          "2026-03-01",
+				LastEvidenceAt:     "2026-04-13",
+			}
+		}
+		return s
+	}
+
+	// Shadow mode: zero mutations, zero promoted/deferred, UpdatedAt untouched, full manifest reported.
+	sShadow := build()
+	mShadow, promShadow, defShadow := sShadow.EvaluateAutoPromotionsBounded(nil, "2026-04-20", shadowPolicy(), AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if promShadow != 0 || defShadow != 0 || len(mShadow.StandingCandidates) != 6 || sShadow.UpdatedAt != "2026-04-01" {
+		t.Fatalf("shadow bounded unexpected: prom=%d def=%d cands=%d updated=%q",
+			promShadow, defShadow, len(mShadow.StandingCandidates), sShadow.UpdatedAt)
+	}
+
+	// Active mode: pass 1 promotes 5 and defers 1; pass 2 promotes 1 and defers 0; pass 3 is a no-op with unchanged UpdatedAt.
+	sActive := build()
+	pol := activePolicy()
+	m1, p1, d1 := sActive.EvaluateAutoPromotionsBounded(nil, "2026-04-20", pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if p1 != 5 || d1 != 1 || len(m1.StandingCandidates) != 6 || sActive.UpdatedAt != "2026-04-20" {
+		t.Fatalf("active pass 1 unexpected: prom=%d def=%d cands=%d updated=%q",
+			p1, d1, len(m1.StandingCandidates), sActive.UpdatedAt)
+	}
+	_, p2, d2 := sActive.EvaluateAutoPromotionsBounded(nil, "2026-04-21", pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if p2 != 1 || d2 != 0 || sActive.UpdatedAt != "2026-04-21" {
+		t.Fatalf("active pass 2 unexpected: prom=%d def=%d updated=%q", p2, d2, sActive.UpdatedAt)
+	}
+	_, p3, d3 := sActive.EvaluateAutoPromotionsBounded(nil, "2026-04-22", pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if p3 != 0 || d3 != 0 || sActive.UpdatedAt != "2026-04-21" {
+		t.Fatalf("active pass 3 no-op mutated state: prom=%d def=%d updated=%q", p3, d3, sActive.UpdatedAt)
+	}
+}
+
 // P0-8: Shared lineage tombstones keyed by LedgerRef + sorted EvidenceIDs prevent resurrection
 // across Record, reworded AbsorbSeed re-imports, and ledger.Map until explicitly cleared.
 func TestSharedLineageTombstone_PreventsResurrection(t *testing.T) {

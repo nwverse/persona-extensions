@@ -199,11 +199,12 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 	res.Candidates = len(cands)
 	needsCompact := hasRulesNeedingCompact(s)
 	sig := mapSignature(cands, s)
-	if !opt.Force && len(cands) == 0 && res.Hydrated == 0 && !needsCompact && s.MappedRefused == 0 {
+	needsAutoPromote := hasPendingAutoPromotions(st, s, asOf, pol)
+	if !opt.Force && len(cands) == 0 && res.Hydrated == 0 && !needsCompact && !needsAutoPromote && s.MappedRefused == 0 {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
-	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && res.Hydrated == 0 && !needsCompact && s.MappedRefused == 0 {
+	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && res.Hydrated == 0 && !needsCompact && !needsAutoPromote && s.MappedRefused == 0 {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
@@ -624,7 +625,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 
 func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, res *MapResult) {
 	RecomputeRecentViolations(s, asOf)
-	res.ShadowManifest = s.EvaluateAutoPromotions(st, asOf, pol)
+	res.ShadowManifest, _, _ = s.EvaluateAutoPromotionsBounded(st, asOf, pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
 	if conflictProps := s.ResolveConflicts(st, asOf); len(conflictProps) > 0 {
 		res.Proposals = append(res.Proposals, conflictProps...)
 	}
@@ -644,6 +645,41 @@ func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, r
 	}
 	s.MappedAt = asOf
 	s.UpdatedAt = asOf
+}
+
+// hasPendingAutoPromotions reports whether s currently holds any live rule eligible for automatic
+// standing promotion or hard escalation in active mode, so rules deferred by a bounded prior pass
+// are re-evaluated on the next pass even when no new evidence arrived.
+func hasPendingAutoPromotions(st *store.State, s *State, asOf string, pol Policy) bool {
+	if s == nil || !pol.IsActive() || len(s.Rules) == 0 {
+		return false
+	}
+	for _, r := range s.Rules {
+		if r == nil || r.MergedInto != "" || !r.Status.Live() {
+			continue
+		}
+		switch r.Status {
+		case StatusProposed:
+			if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
+				return true
+			}
+		case StatusActive:
+			if !MeetsHardViolationThreshold(r, asOf) {
+				continue
+			}
+			blocked, _ := s.IsRuleBlockedBySafetyGates(r, st)
+			if blocked {
+				continue
+			}
+			if IsUserOrSeedConfirmed(r) {
+				return true
+			}
+			if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hydrateAlreadyMappedEntries replaces the v0.5 permanent alreadyMapped skip (map.go:459): any already-mapped

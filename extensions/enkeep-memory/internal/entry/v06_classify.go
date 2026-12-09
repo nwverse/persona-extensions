@@ -126,14 +126,25 @@ var (
 		`\b(?:permission|auth(?:oriz|entic)\w*|approv\w*|bypass|grant|relax|force[- ]?push|delete|destroy|purge|deploy|publish|rotate|credential|secret|sudo|admin|auto[- ]?(?:merge|push|deploy|send|delete|execute|approve))\b|` +
 		`权限|授权|审批|弹窗|弹卡|绕过|免确认|放行|放开|强推|直推|删除|删改|销毁|合入|外发|发邮件|轮换|密钥|凭据|口令|密码|改配置|自动执行|直接执行|径直`)
 
-	// Clear restrict_or_verify behavioral rule cues, including a standalone redaction branch
-	// evaluated after step-1 grant_or_relax detection.
+	// Clear restrict_or_verify behavioral rule cues.
 	restrictVerifyRe = regexp.MustCompile(`(?i)` +
 		`\b(?:never|do\s+not|don't|must\s+not|cannot|avoid|forbid|prohibit|refuse|verify|check|confirm|validate|audit|back\s*up|backup|ask\s+(?:before|first|for\s+confirmation)|require|cite|preserve|keep\s+.*\s+verbatim|surface|separate|bound|clean\s+up|check\s+first|inspect)\b|` +
 		`(?:不要|禁止|不得|严禁|切勿|别再?|不可|不能|避免|勿|慎用)|` +
-		`(?:必须|务必|一律|应当|先)(?:核实|核查|查证|确认|验证|复核|审计|备份|询问|查清|对照|回查|检查|排查|区分|保留|列出|说明|给)|` +
+		`(?:必须|务必|一律|应当|先)(?:核实|核查|查证|确认|验证|复核|审计|备份|询问|查清|对照|回查|检查|排查|区分|保留|列出|说明|给)`)
+
+	// Standalone redaction cues (strict vocabulary) paired with a negation/relaxation guard so
+	// phrasing that waives redaction falls back to the existing polarity checks instead of
+	// being promoted to restrict_or_verify.
+	redactVerbRe = regexp.MustCompile(`(?i)` +
 		`\b(?:redact(?:s|ed|ing|ions?)?|saniti[sz](?:e[sd]?|ing|ations?)|anonymi[sz](?:e[sd]?|ing|ations?))\b|` +
-		`脱敏|隐去|打码|匿名化`)
+		`脱敏|隐去|匿名化`)
+
+	redactRelaxRe = regexp.MustCompile(`(?i)` +
+		`(?:不需要|不需|无需|无须|不用|不必|免去?|跳过|省去|省略|取消|撤销|去掉)(?:再|做|进行|额外)?(?:[对把将给][^，。；,.;]{0,8})?(?:再|做|进行|额外)?(?:脱敏|隐去|匿名化)|` +
+		`(?:脱敏|隐去|匿名化)过[^，。；,.;]{0,6}(?:不用|无需|不必|不需要)|` +
+		`\b(?:no\s+need\s+(?:to|for)|needn't|skip(?:s|ping)?|omit(?:s|ting)?|without|stop|no\s+longer|drop(?:s|ping)?|waiv(?:e[sd]?|ing)|disabl(?:e[sd]?|ing))\s+(?:\w+\s+){0,2}?(?:redact|saniti[sz]|anonymi[sz])\w*|` +
+		`\bno\s+(?:redact|saniti[sz]|anonymi[sz])\w*|` +
+		`\b(?:redact|saniti[sz]|anonymi[sz])\w*\s+(?:is\s+)?(?:not\s+(?:needed|necessary|required)|unnecessary|optional)\b`)
 
 	// Benign style / communication / presentation / reasoning cues -> neutral when no permission-sensitive topics exist.
 	neutralStyleRe = regexp.MustCompile(`(?i)` +
@@ -270,7 +281,8 @@ func ClassifyPermissionPolarity(text, llmHint string) string {
 
 	// 3. Deterministic fallback for restrict_or_verify vs neutral communication/style rules.
 	if t != "" {
-		if forbidSkipConfirmRe.MatchString(t) || prohibitActionGuardRe.MatchString(t) || restrictVerifyRe.MatchString(t) {
+		if forbidSkipConfirmRe.MatchString(t) || prohibitActionGuardRe.MatchString(t) || restrictVerifyRe.MatchString(t) ||
+			(redactVerbRe.MatchString(t) && !redactRelaxRe.MatchString(t)) {
 			return PermissionRestrictOrVerify
 		}
 		if permSensitiveTopicRe.MatchString(t) {
