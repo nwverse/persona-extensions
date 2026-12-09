@@ -391,9 +391,13 @@ def push(args):
     output = pathlib.Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
     removed = sorted({e["manifest"]["id"] for e in body["extensions"]} - set(manifests.ids())) if args.mode == "versions" else []
+    # A catalog-l10n.json-only copy change has no version entries, but it still must regenerate and
+    # re-sign the catalog; the same drift recomputation in validate_plan keeps the plan signal honest.
+    l10n_changed = bool(catalog_l10n.catalog_diff_ids(catalog_l10n.load_registry(), body))
     plan = {"repository_id": CLEANED_REPOSITORY_ID, "head_sha": args.head_sha, "mode": args.mode,
             "base_payload_sha256": oci.digest(original), "entries": [], "release_receipts": [],
-            "removed_ids": removed, "catalog_update_required": bool(entries or removed)}
+            "removed_ids": removed,
+            "catalog_update_required": bool(entries or removed or l10n_changed)}
     for entry in entries:
         m = entry["manifest"]
         registry = oci.Registry(oci.repository(m["id"]), token, username)
@@ -439,8 +443,13 @@ def validate_plan(plan, original, body, head_sha):
         raise ValueError("unknown publication plan mode")
     expected = desired_entries(body, plan["mode"])
     removed = sorted({e["manifest"]["id"] for e in body["extensions"]} - set(manifests.ids())) if plan["mode"] == "versions" else []
-    if plan.get("removed_ids") != removed or plan.get("catalog_update_required") is not bool(expected or removed):
-        raise ValueError("plan deletion inventory or catalog-update signal differs from trusted checkout")
+    if plan.get("removed_ids") != removed:
+        raise ValueError("plan deletion inventory differs from trusted checkout")
+    # Recompute the registry drift exactly as push() did when it wrote catalog_update_required, so a
+    # translation-only change cannot be routed through the unchanged-catalog no-op path.
+    l10n_changed = bool(catalog_l10n.catalog_diff_ids(catalog_l10n.load_registry(), body))
+    if plan.get("catalog_update_required") is not bool(expected or removed or l10n_changed):
+        raise ValueError("plan catalog-update signal differs from trusted checkout")
     entries = plan["entries"]
     if len(entries) != len(expected):
         raise ValueError("plan is incomplete")

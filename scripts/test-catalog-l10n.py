@@ -31,15 +31,14 @@ class RealRegistryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.registry = catalog_l10n.load_registry()
-
-    def test_registry_covers_every_source_extension(self):
-        catalog_l10n.check_coverage(self.registry, manifests.ids())
-
-    def test_registry_covers_every_signed_catalog_entry(self):
         _, market = catalog.verified()
-        catalog_ids = [entry["manifest"]["id"] for entry in market["extensions"]]
-        self.assertGreaterEqual(len(catalog_ids), 100)
-        catalog_l10n.check_present(self.registry, catalog_ids)
+        cls.catalog_ids = [entry["manifest"]["id"] for entry in market["extensions"]]
+
+    def test_registry_covers_source_and_signed_catalog_union(self):
+        self.assertGreaterEqual(len(self.catalog_ids), 100)
+        # The union rule allows the registry to hold ids present on either side (a deleted source id can
+        # still be in the signed catalog; a merged new source can await cataloging).
+        catalog_l10n.check_union(self.registry, manifests.ids(), self.catalog_ids)
 
     def test_every_translation_meets_the_hub_contract(self):
         # load_registry already enforces the ParseTranslation limits; assert the content shape too.
@@ -52,6 +51,61 @@ class RealRegistryTests(unittest.TestCase):
                 self.assertLessEqual(len(text["description"]), catalog_l10n.TEXT_MOST, (extension_id, lang))
                 # Marketplace copy stays short: names are product names, descriptions one or two sentences.
                 self.assertLessEqual(len(text["description"]), 600, (extension_id, lang, text["description"]))
+
+
+class CoverageUnionTests(unittest.TestCase):
+    @staticmethod
+    def entry(name="Keep", desc="Short copy."):
+        return {"en": {"name": name, "description": desc},
+                "ja": {"name": name, "description": "短い説明。"}}
+
+    def test_deleted_source_id_still_in_signed_catalog_is_allowed_and_required(self):
+        # Finding #7: a removal PR deletes extensions/gone while the signed catalog still lists it.
+        registry = {"keep": self.entry(), "gone": self.entry(name="Gone")}
+        self.assertTrue(catalog_l10n.check_union(registry, ["keep"], ["keep", "gone"]))
+
+    def test_new_source_id_not_yet_cataloged_is_allowed_and_required(self):
+        registry = {"keep": self.entry(), "new": self.entry(name="New")}
+        self.assertTrue(catalog_l10n.check_union(registry, ["keep", "new"], ["keep"]))
+
+    def test_missing_union_id_fails(self):
+        registry = {"keep": self.entry()}
+        with self.assertRaisesRegex(catalog_l10n.L10nError, "missing catalog l10n for: gone"):
+            catalog_l10n.check_union(registry, ["keep"], ["keep", "gone"])
+
+    def test_id_outside_both_sets_is_rejected(self):
+        registry = {"keep": self.entry(), "rogue": self.entry(name="Rogue")}
+        with self.assertRaisesRegex(catalog_l10n.L10nError, "outside the source tree and signed catalog"):
+            catalog_l10n.check_union(registry, ["keep"], ["keep"])
+
+
+class DiffTests(unittest.TestCase):
+    @staticmethod
+    def registry(eid="demo"):
+        return {eid: {"en": {"name": "Demo EN", "description": "English short copy."},
+                      "ja": {"name": "デモ", "description": "日本語の短い説明。"}}}
+
+    def test_plain_entry_drifts_until_applied(self):
+        body = plain_body()
+        registry = self.registry()
+        self.assertEqual(catalog_l10n.catalog_diff_ids(registry, body), ["demo"])
+        catalog_l10n.apply(body, registry)
+        self.assertEqual(catalog_l10n.catalog_diff_ids(registry, body), [])
+
+    def test_fallback_entry_compares_current_release_slot(self):
+        body = plain_body()
+        body["extensions"][0]["releases"] = [{
+            "manifest": {"manifest_version": 1, "id": "demo", "name": "Demo", "version": "2.0.0",
+                         "engines": {"persona": ">=202601010000"}},
+            "packages": [package()],
+        }]
+        registry = self.registry()
+        self.assertEqual(catalog_l10n.catalog_diff_ids(registry, body), ["demo"])
+        catalog_l10n.apply(body, registry)
+        self.assertEqual(catalog_l10n.catalog_diff_ids(registry, body), [])
+        # The retained baseline top-level release must not gain registry text.
+        self.assertNotIn("l10n", body["extensions"][0])
+        self.assertEqual(body["extensions"][0]["releases"][0]["l10n"], registry["demo"])
 
 
 class ApplyTests(unittest.TestCase):
@@ -84,12 +138,6 @@ class ApplyTests(unittest.TestCase):
         body = plain_body()
         self.assertEqual(catalog_l10n.apply(body, {"other": self.registry["demo"]}), [])
         self.assertNotIn("l10n", body["extensions"][0])
-
-    def test_coverage_reports_missing_and_unknown(self):
-        with self.assertRaisesRegex(catalog_l10n.L10nError, "missing catalog l10n for: demo"):
-            catalog_l10n.check_coverage({}, ["demo"])
-        with self.assertRaisesRegex(catalog_l10n.L10nError, "unknown extension id"):
-            catalog_l10n.check_coverage({"demo": {}}, ["other"])
 
 
 class RegistryParsingTests(unittest.TestCase):

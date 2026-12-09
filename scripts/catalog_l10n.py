@@ -93,21 +93,6 @@ def load_registry(path=REGISTRY):
     return registry
 
 
-def check_coverage(registry, extension_ids):
-    """Every official source extension must have en/ja copy; no registry id may be unknown."""
-    ids = set(extension_ids)
-    missing = sorted(ids - set(registry))
-    unknown = sorted(set(registry) - ids)
-    problems = []
-    if missing:
-        problems.append("missing catalog l10n for: " + ", ".join(missing))
-    if unknown:
-        problems.append("catalog l10n for unknown extension id(s): " + ", ".join(unknown))
-    if problems:
-        raise L10nError("; ".join(problems))
-    return True
-
-
 def check_present(registry, extension_ids):
     """Every given id (for example the signed catalog's entries) must have translations; extra registry
     ids are allowed because merged sources can wait for the next catalog generation."""
@@ -115,6 +100,46 @@ def check_present(registry, extension_ids):
     if missing:
         raise L10nError("missing catalog l10n for: " + ", ".join(missing))
     return True
+
+
+def check_union(registry, source_ids, catalog_ids):
+    """Transition-safe coverage for extension additions and removals.
+
+    A registry id may be any id in the union of the current source tree and the signed catalog: a source
+    directory deleted in a removal PR can still be present in the signed catalog until the next
+    catalog-update PR, and a merged new source can wait for its first catalog generation. Every id in
+    that union must carry translations; ids outside the union are rejected.
+    """
+    allowed = set(source_ids) | set(catalog_ids)
+    missing = sorted(allowed - set(registry))
+    unknown = sorted(set(registry) - allowed)
+    problems = []
+    if missing:
+        problems.append("missing catalog l10n for: " + ", ".join(missing))
+    if unknown:
+        problems.append("catalog l10n for id(s) outside the source tree and signed catalog: "
+                        + ", ".join(unknown))
+    if problems:
+        raise L10nError("; ".join(problems))
+    return True
+
+
+def catalog_diff_ids(registry, market_body):
+    """Ids whose registry translations would change the signed catalog's current-release l10n.
+
+    Mirrors :func:`apply` slot routing: a plain entry compares its top-level ``l10n``; an entry with
+    compatibility releases compares ``releases[0].l10n``, the release a current hub selects.
+    """
+    changed = []
+    for entry in market_body.get("extensions", []):
+        extension_id = entry.get("manifest", {}).get("id")
+        translations = registry.get(extension_id) if isinstance(registry, dict) else None
+        if translations is None:
+            continue
+        current = catalog.current_release(entry)
+        if translations != current.get("l10n"):
+            changed.append(extension_id)
+    return changed
 
 
 def apply(body, registry):
@@ -141,12 +166,12 @@ def check():
     import manifest as manifests
 
     registry = load_registry()
-    check_coverage(registry, manifests.ids())
-    # The committed signed catalog is the current published set; every one of its entries must be covered too.
+    source_ids = manifests.ids()
     _, market = catalog.verified()
     catalog_ids = [entry["manifest"]["id"] for entry in market["extensions"]]
-    check_present(registry, catalog_ids)
-    print(f"catalog-l10n: ok ({len(registry)} extensions, en+ja name and description each)")
+    check_union(registry, source_ids, catalog_ids)
+    print(f"catalog-l10n: ok ({len(registry)} extensions; {len(source_ids)} source ids, "
+          f"{len(catalog_ids)} signed catalog ids; en+ja name and description each)")
     return 0
 
 
