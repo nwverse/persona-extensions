@@ -549,7 +549,7 @@ func TestAuditClaimsStateCountersAndZeroRawText(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), sentinel) {
-		t.Fatalf("ClaimsAuditSummary JSON leaked raw entry text: %s", raw)
+		t.Fatalf("ClaimsAuditSummary JSON exposed raw entry text: %s", raw)
 	}
 }
 
@@ -1016,9 +1016,9 @@ func TestCuratePeopleWritebackAndAccessorsClaimsReadFilteringAndOffShadowLiteral
 		if err != nil {
 			t.Fatal(err)
 		}
-		st.S.Switches = map[string]bool{
-			entry.K14People:   true,
-			entry.K15Inferred: true,
+		st.S.Switches = map[string]entry.SwitchSetting{
+			entry.K14People:   {Value: "on"},
+			entry.K15Inferred: {Value: "on"},
 		}
 		st.S.Contacts[pWB] = &entry.Contact{
 			Person: pWB, Name: "Synth Contact Delta", PortraitTier: entry.PortraitTierFocus,
