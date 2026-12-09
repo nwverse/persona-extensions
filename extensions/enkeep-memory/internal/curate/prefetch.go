@@ -426,7 +426,7 @@ func (p *prefetchWindow) runProducer(admitted []triage.Decision, byRef map[strin
 				// DoneHas reads s.S.Done / s.doneIdx under store.doneMu.RLock (and ensureDoneIndex
 				// may acquire the write lock if the index needs initial build or torn-tail repair,
 				// serialized against PutDone / flushDoneOverlayLocked). Reusing a valid raw/<key>.json
-				// left on disk by an interrupted throttle window also avoids redundant model calls.
+				// left on disk by an interrupted throttle window avoids redundant daily model calls.
 				if prior == nil && p.c.St != nil {
 					key := dailyDoneKeyWithLang(snap.lang, u, wp.d, k)
 					if ok, err := p.c.St.DoneHas(key); (err == nil && ok) || p.c.hasValidRawDaily(key) {

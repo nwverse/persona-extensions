@@ -15,12 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -590,120 +593,247 @@ func TestDailyCrashInThrottleWindowRecoversWithoutLossOrModelCalls(t *testing.T)
 
 // TestDailyPostStatePreDoneCrashIsIdempotent pins the narrow crash window where
 // items-v3.json and state.json have committed on disk but done-index.jsonl has not yet
-// been appended. Re-running the same units must leave item counts, entry observation
-// counts, rule ledger sightings, digests, and rejections strictly un-doubled.
+// been appended. Re-running the same units (under both Workers=1 and Workers=4) must
+// leave item counts, entry observation counts, rule ledger sightings, digests, and
+// rejections strictly un-doubled.
 func TestDailyPostStatePreDoneCrashIsIdempotent(t *testing.T) {
 	const (
 		day    = "2026-12-06"
 		totalN = 4
 	)
-	dir := t.TempDir()
-	clock := &synthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
-	kb := buildSynthMeadowKB(t, day, totalN)
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers_%d", workers), func(t *testing.T) {
+			dir := t.TempDir()
+			clock := &synthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
+			kb := buildSynthMeadowKB(t, day, totalN)
 
-	// Advance 35s per unit so unit 2 crosses the 60s checkpoint threshold and triggers Save().
-	mdl1 := &synthMeadowModel{withRejectedFact: true, clock: clock, advancePerCall: 35 * time.Second}
-	c1 := openTieredMeadowCurator(t, dir, kb, mdl1, clock, 1, true)
+			// Advance 35s per unit so unit 2 crosses the 60s checkpoint threshold and triggers Save().
+			mdl1 := &synthMeadowModel{withRejectedFact: true, clock: clock, advancePerCall: 35 * time.Second}
+			c1 := openTieredMeadowCurator(t, dir, kb, mdl1, clock, 1, true)
 
-	errPreDoneCrash := errors.New("simulated crash after state.json rename and before done-index append")
-	c1.St.BeforeDoneFlushHook = func() error {
-		return errPreDoneCrash
-	}
-	_, err := c1.RunDaily(context.Background(), day, false)
-	if !errors.Is(err, errPreDoneCrash) {
-		t.Fatalf("first RunDaily err = %v, want %v", err, errPreDoneCrash)
-	}
+			errPreDoneCrash := errors.New("simulated crash after state.json rename and before done-index append")
+			c1.St.BeforeDoneFlushHook = func() error {
+				return errPreDoneCrash
+			}
+			_, err := c1.RunDaily(context.Background(), day, false)
+			if !errors.Is(err, errPreDoneCrash) {
+				t.Fatalf("first RunDaily err = %v, want %v", err, errPreDoneCrash)
+			}
 
-	// Verify disk right after the simulated crash: units 1..2 are in state.json & items-v3.json
-	// & ledger-state.json, yet absent from done-index.jsonl.
-	mid, err := store.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(mid.S.Digests) != 2 {
-		t.Fatalf("post-crash state.json Digests = %d, want 2", len(mid.S.Digests))
-	}
-	if len(mid.S.Rejections) != 2 {
-		t.Fatalf("post-crash state.json Rejections = %d, want 2", len(mid.S.Rejections))
-	}
-	if dc, derr := mid.DoneCount(); derr != nil || dc != 1 { // only seed-meadow-done
-		t.Fatalf("post-crash DoneCount = %d (err=%v), want 1", dc, derr)
-	}
-	_ = mid.Close()
+			// Verify disk right after the simulated crash: units 1..2 are in state.json & items-v3.json
+			// & ledger-state.json, yet absent from done-index.jsonl.
+			mid, err := store.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(mid.S.Digests) != 2 {
+				t.Fatalf("post-crash state.json Digests = %d, want 2", len(mid.S.Digests))
+			}
+			if len(mid.S.Rejections) != 2 {
+				t.Fatalf("post-crash state.json Rejections = %d, want 2", len(mid.S.Rejections))
+			}
+			if dc, derr := mid.DoneCount(); derr != nil || dc != 1 { // only seed-meadow-done
+				t.Fatalf("post-crash DoneCount = %d (err=%v), want 1", dc, derr)
+			}
+			_ = mid.Close()
 
-	// Reopen cleanly and finish the day: units 1..2 are re-processed from raw/<key>.json
-	// on top of the already-persisted state.json, and units 3..4 run fresh.
-	clock2 := &synthClock{cur: time.Date(2026, 12, 7, 4, 15, 0, 0, time.UTC)}
-	mdl2 := &synthMeadowModel{withRejectedFact: true, clock: clock2, advancePerCall: 5 * time.Second}
-	c2 := openTieredMeadowCurator(t, dir, kb, mdl2, clock2, 1, false)
+			// Reopen cleanly and finish the day: units 1..2 are re-processed from raw/<key>.json
+			// on top of the already-persisted state.json (skipped by prefetch under Workers=4),
+			// and units 3..4 run fresh.
+			clock2 := &synthClock{cur: time.Date(2026, 12, 7, 4, 15, 0, 0, time.UTC)}
+			mdl2 := &synthMeadowModel{withRejectedFact: true, clock: clock2, advancePerCall: 5 * time.Second}
+			c2 := openTieredMeadowCurator(t, dir, kb, mdl2, clock2, workers, false)
 
-	run2, err := c2.RunDaily(context.Background(), day, false)
-	if err != nil {
-		t.Fatalf("recovery RunDaily failed: %v", err)
-	}
-	if run2.Counts["digested"] != totalN || run2.Counts["digest_raw_reused"] != 2 {
-		t.Fatalf("recovery counts = %v, want digested=%d digest_raw_reused=2", run2.Counts, totalN)
-	}
-	if got := mdl2.dailyCalls.Load(); got != 2 {
-		t.Fatalf("recovery daily model calls = %d, want 2 (units 3..4 only)", got)
-	}
+			run2, err := c2.RunDaily(context.Background(), day, false)
+			if err != nil {
+				t.Fatalf("recovery RunDaily failed: %v", err)
+			}
+			if run2.Counts["digested"] != totalN || run2.Counts["digest_raw_reused"] != 2 {
+				t.Fatalf("recovery counts = %v, want digested=%d digest_raw_reused=2", run2.Counts, totalN)
+			}
+			if got := mdl2.dailyCalls.Load(); got != 2 {
+				t.Fatalf("recovery daily model calls = %d, want 2 (units 3..4 only)", got)
+			}
 
-	// Reopen from disk and check every persisted domain for zero loss and zero duplication.
-	re, err := store.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer re.Close()
+			// Reopen from disk and check every persisted domain for zero loss and zero duplication.
+			re, err := store.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer re.Close()
 
-	// 1. Items (items-v3.json): exact count and 1 evidence row per item.
-	items := loadAllSidecarItems(t, re)
-	if len(items) != totalN+1 {
-		t.Fatalf("items count = %d, want %d", len(items), totalN+1)
-	}
-	for id, it := range items {
-		if id == "i-meadow-seed" {
-			continue
-		}
-		if len(it.Evidence) != 1 || len(it.Days) != 1 {
-			t.Errorf("item %s duplicated: len(Evidence)=%d len(Days)=%d, want 1/1", id, len(it.Evidence), len(it.Days))
-		}
-	}
+			// 1. Items (items-v3.json): exact count and 1 evidence row per item.
+			items := loadAllSidecarItems(t, re)
+			if len(items) != totalN+1 {
+				t.Fatalf("items count = %d, want %d", len(items), totalN+1)
+			}
+			for id, it := range items {
+				if id == "i-meadow-seed" {
+					continue
+				}
+				if len(it.Evidence) != 1 || len(it.Days) != 1 {
+					t.Errorf("item %s duplicated: len(Evidence)=%d len(Days)=%d, want 1/1", id, len(it.Evidence), len(it.Days))
+				}
+			}
 
-	// 2. Entries (state.json): exact count, observation Count == 1, len(Evidence) == 1.
-	if len(re.S.Entries) != 2*totalN {
-		t.Fatalf("entries count = %d, want %d", len(re.S.Entries), 2*totalN)
-	}
-	for id, e := range re.S.Entries {
-		if e.Count != 1 || len(e.Evidence) != 1 {
-			t.Errorf("entry %s duplicated: Count=%d len(Evidence)=%d, want 1/1", id, e.Count, len(e.Evidence))
-		}
-	}
+			// 2. Entries (state.json): exact count, observation Count == 1, len(Evidence) == 1.
+			if len(re.S.Entries) != 2*totalN {
+				t.Fatalf("entries count = %d, want %d", len(re.S.Entries), 2*totalN)
+			}
+			for id, e := range re.S.Entries {
+				if e.Count != 1 || len(e.Evidence) != 1 {
+					t.Errorf("entry %s duplicated: Count=%d len(Evidence)=%d, want 1/1", id, e.Count, len(e.Evidence))
+				}
+			}
 
-	// 3. Rule ledger (ledger-state.json): exact rule count, EvidenceCount == 1, len(EvidenceIDs) == 1.
-	ls, err := ledger.LoadState(dir)
-	if err != nil {
-		t.Fatalf("load ledger-state.json: %v", err)
-	}
-	if len(ls.Rules) != totalN {
-		t.Fatalf("ledger rules count = %d, want %d", len(ls.Rules), totalN)
-	}
-	for id, r := range ls.Rules {
-		if r.EvidenceCount != 1 || len(r.EvidenceIDs) != 1 {
-			t.Errorf("ledger rule %s duplicated: EvidenceCount=%d len(EvidenceIDs)=%d, want 1/1", id, r.EvidenceCount, len(r.EvidenceIDs))
-		}
-	}
+			// 3. Rule ledger (ledger-state.json): exact rule count, EvidenceCount == 1, len(EvidenceIDs) == 1.
+			ls, err := ledger.LoadState(dir)
+			if err != nil {
+				t.Fatalf("load ledger-state.json: %v", err)
+			}
+			if len(ls.Rules) != totalN {
+				t.Fatalf("ledger rules count = %d, want %d", len(ls.Rules), totalN)
+			}
+			for id, r := range ls.Rules {
+				if r.EvidenceCount != 1 || len(r.EvidenceIDs) != 1 {
+					t.Errorf("ledger rule %s duplicated: EvidenceCount=%d len(EvidenceIDs)=%d, want 1/1", id, r.EvidenceCount, len(r.EvidenceIDs))
+				}
+			}
 
-	// 4. Rejections (state.json): exactly 1 per unit (not doubled for replayed units 1..2).
-	if len(re.S.Rejections) != totalN {
-		t.Fatalf("rejections count = %d, want %d (%+v)", len(re.S.Rejections), totalN, re.S.Rejections)
-	}
+			// 4. Rejections (state.json): exactly 1 per unit (not doubled for replayed units 1..2).
+			if len(re.S.Rejections) != totalN {
+				t.Fatalf("rejections count = %d, want %d (%+v)", len(re.S.Rejections), totalN, re.S.Rejections)
+			}
 
-	// 5. Digests and Done index: exact counts.
-	if len(re.S.Digests) != totalN {
-		t.Fatalf("digests count = %d, want %d", len(re.S.Digests), totalN)
+			// 5. Digests and Done index: exact counts.
+			if len(re.S.Digests) != totalN {
+				t.Fatalf("digests count = %d, want %d", len(re.S.Digests), totalN)
+			}
+			if dc, derr := re.DoneCount(); derr != nil || dc != totalN+1 {
+				t.Fatalf("done count = %d (err=%v), want %d", dc, derr, totalN+1)
+			}
+		})
 	}
-	if dc, derr := re.DoneCount(); derr != nil || dc != totalN+1 {
-		t.Fatalf("done count = %d (err=%v), want %d", dc, derr, totalN+1)
+}
+
+// TestDailyPostItemsPreStateCrashRecoversWithoutLossOrDuplication pins the crash window where
+// items-v3.json has been atomically written on disk but state.json has not yet been written/renamed
+// (and done-index.jsonl has not been appended). Restarting and finishing the day (under Workers=1
+// and Workers=4) must leave items, item evidence counts, entry counts, ledger sightings, rejections,
+// digests, and done records strictly un-doubled and complete.
+func TestDailyPostItemsPreStateCrashRecoversWithoutLossOrDuplication(t *testing.T) {
+	const (
+		day    = "2026-12-06"
+		totalN = 4
+	)
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprintf("workers_%d", workers), func(t *testing.T) {
+			dir := t.TempDir()
+			clock := &synthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
+			kb := buildSynthMeadowKB(t, day, totalN)
+
+			// Advance 35s per unit so unit 2 crosses the 60s checkpoint threshold and triggers Save().
+			mdl1 := &synthMeadowModel{withRejectedFact: true, clock: clock, advancePerCall: 35 * time.Second}
+			c1 := openTieredMeadowCurator(t, dir, kb, mdl1, clock, 1, true)
+
+			errPreStateCrash := errors.New("simulated crash after items-v3.json write and before state.json rename")
+			hookCalled := false
+			c1.St.BeforeStateWriteHook = func() error {
+				hookCalled = true
+				return errPreStateCrash
+			}
+			_, err := c1.RunDaily(context.Background(), day, false)
+			if !hookCalled {
+				t.Fatal("BeforeStateWriteHook was not called")
+			}
+			if !errors.Is(err, errPreStateCrash) {
+				t.Fatalf("first RunDaily err = %v, want %v", err, errPreStateCrash)
+			}
+
+			// Verify disk right after the simulated crash: items-v3.json already contains
+			// units 1..2's items, while state.json and done-index.jsonl have not advanced.
+			mid, err := store.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			midItems := loadAllSidecarItems(t, mid)
+			if len(midItems) != 3 { // seed + units 1..2
+				t.Fatalf("post-crash items-v3.json count = %d, want 3", len(midItems))
+			}
+			if len(mid.S.Entries) != 0 || len(mid.S.Digests) != 0 || len(mid.S.Rejections) != 0 {
+				t.Fatalf("post-crash state.json unexpectedly advanced: entries=%d digests=%d rejections=%d",
+					len(mid.S.Entries), len(mid.S.Digests), len(mid.S.Rejections))
+			}
+			if dc, derr := mid.DoneCount(); derr != nil || dc != 1 { // seed only
+				t.Fatalf("post-crash DoneCount = %d (err=%v), want 1", dc, derr)
+			}
+			_ = mid.Close()
+
+			// Reopen cleanly and finish the day: units 1..2 reuse raw/<key>.json with zero daily
+			// model calls on top of the already-written items-v3.json, and units 3..4 run fresh.
+			clock2 := &synthClock{cur: time.Date(2026, 12, 7, 4, 15, 0, 0, time.UTC)}
+			mdl2 := &synthMeadowModel{withRejectedFact: true, clock: clock2, advancePerCall: 5 * time.Second}
+			c2 := openTieredMeadowCurator(t, dir, kb, mdl2, clock2, workers, false)
+
+			run2, err := c2.RunDaily(context.Background(), day, false)
+			if err != nil {
+				t.Fatalf("recovery RunDaily failed: %v", err)
+			}
+			if run2.Counts["digested"] != totalN || run2.Counts["digest_raw_reused"] != 2 {
+				t.Fatalf("recovery counts = %v, want digested=%d digest_raw_reused=2", run2.Counts, totalN)
+			}
+			if got := mdl2.dailyCalls.Load(); got != 2 {
+				t.Fatalf("recovery daily model calls = %d, want 2 (units 3..4 only)", got)
+			}
+
+			re, err := store.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer re.Close()
+
+			items := loadAllSidecarItems(t, re)
+			if len(items) != totalN+1 {
+				t.Fatalf("final items count = %d, want %d", len(items), totalN+1)
+			}
+			for id, it := range items {
+				if id == "i-meadow-seed" {
+					continue
+				}
+				if len(it.Evidence) != 1 || len(it.Days) != 1 {
+					t.Errorf("item %s duplicated: len(Evidence)=%d len(Days)=%d, want 1/1", id, len(it.Evidence), len(it.Days))
+				}
+			}
+			if len(re.S.Entries) != 2*totalN {
+				t.Fatalf("final entries count = %d, want %d", len(re.S.Entries), 2*totalN)
+			}
+			for id, e := range re.S.Entries {
+				if e.Count != 1 || len(e.Evidence) != 1 {
+					t.Errorf("entry %s duplicated: Count=%d len(Evidence)=%d, want 1/1", id, e.Count, len(e.Evidence))
+				}
+			}
+			ls, err := ledger.LoadState(dir)
+			if err != nil {
+				t.Fatalf("load ledger-state.json: %v", err)
+			}
+			if len(ls.Rules) != totalN {
+				t.Fatalf("final ledger rules count = %d, want %d", len(ls.Rules), totalN)
+			}
+			for id, r := range ls.Rules {
+				if r.EvidenceCount != 1 || len(r.EvidenceIDs) != 1 {
+					t.Errorf("ledger rule %s duplicated: EvidenceCount=%d len(EvidenceIDs)=%d, want 1/1", id, r.EvidenceCount, len(r.EvidenceIDs))
+				}
+			}
+			if len(re.S.Rejections) != totalN {
+				t.Fatalf("final rejections count = %d, want %d (%+v)", len(re.S.Rejections), totalN, re.S.Rejections)
+			}
+			if len(re.S.Digests) != totalN {
+				t.Fatalf("final digests count = %d, want %d", len(re.S.Digests), totalN)
+			}
+			if dc, derr := re.DoneCount(); derr != nil || dc != totalN+1 {
+				t.Fatalf("final done count = %d (err=%v), want %d", dc, derr, totalN+1)
+			}
+		})
 	}
 }
 
@@ -878,4 +1008,175 @@ func TestDailyContextCancelFlushesDirtyCheckpointWithoutModelPause(t *testing.T)
 			}
 		})
 	}
+}
+
+// TestDailyDirtyDetectionFlushesClearedRejectionsAndClaimsMarkerOnCancel verifies that
+// units whose only Stage 2 state mutation is clearing a claims reread backup/marker or
+// removing stale unparsed rejections still mark dirtyUnits so cancellation flushes them.
+func TestDailyDirtyDetectionFlushesClearedRejectionsAndClaimsMarkerOnCancel(t *testing.T) {
+	const day = "2026-12-06"
+
+	t.Run("claims_backup_cleared_on_unchanged_unit", func(t *testing.T) {
+		dir := t.TempDir()
+		clock := &synthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
+
+		// Seed unit 1 as completed so the next pass hits digest_unchanged (0 digested, 0 dirty Done).
+		kb1 := buildSynthMeadowKB(t, day, 1)
+		cSeed := openTieredMeadowCurator(t, dir, kb1, &synthMeadowModel{clock: clock}, clock, 1, true)
+		if _, err := cSeed.RunDaily(context.Background(), day, false); err != nil {
+			t.Fatalf("seed RunDaily failed: %v", err)
+		}
+
+		// Plant a pre-existing claims reread backup for unit 1 under the exact daily round key.
+		roundKey := claimsDailyRoundKey(day, schema.DailyPrompt, schema.Ruleset, false)
+		tok := claimRereadToken("chats/meadow-cove-001", day)
+		cSeed.St.Lock()
+		cSeed.St.S.ClaimsRereadBackups = map[string]map[string]map[string]*entry.Claims{
+			roundKey: {
+				tok: {"e-synth-backup": entry.NewClaims()},
+			},
+		}
+		if err := cSeed.St.Save(); err != nil {
+			cSeed.St.Unlock()
+			t.Fatal(err)
+		}
+		cSeed.St.Unlock()
+
+		// Run a 2-unit pass: unit 1 is unchanged except CommitUnit clears its claims backup;
+		// unit 2 cancels immediately inside the 60s throttle window.
+		kb2 := buildSynthMeadowKB(t, day, 2)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		mdl := &synthMeadowModel{
+			clock:          clock,
+			advancePerCall: 5 * time.Second,
+			onBeforeUnit: func(_ context.Context, idx int) error {
+				if idx == 2 {
+					cancel()
+					return context.Canceled
+				}
+				return nil
+			},
+		}
+		c := openTieredMeadowCurator(t, dir, kb2, mdl, clock, 1, false)
+		stateBefore := c.St.StateSaveCount()
+
+		_, err := c.RunDaily(ctx, day, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("RunDaily err = %v, want context.Canceled", err)
+		}
+		if got := c.St.StateSaveCount() - stateBefore; got != 1 {
+			t.Fatalf("shutdown state saves after claims backup change = %d, want 1", got)
+		}
+
+		re, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer re.Close()
+		if claimsRereadBackupHas(re.S, roundKey, "chats/meadow-cove-001", day) {
+			t.Fatal("stale claims reread backup remained on disk after cancel flush")
+		}
+	})
+
+	t.Run("cleared_unparsed_rejection", func(t *testing.T) {
+		dir := t.TempDir()
+		clock := &synthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
+		kb := buildSynthMeadowKB(t, day, 2)
+		c := openTieredMeadowCurator(t, dir, kb, &synthMeadowModel{clock: clock}, clock, 1, true)
+
+		// Unit check: clearUnparsedRejectionsForKeys returns the exact count of removed rows.
+		c.St.Lock()
+		c.St.S.Rejections = []store.Rejection{
+			{Key: "stale-unparsed-k1", Class: "answer", Code: verify.Schema, Claim: "bad json", Day: day},
+			{Key: "keep-fact-k1", Class: "fact", Code: verify.QuoteNotFound, Claim: "keep me", Day: day},
+		}
+		if removed := c.clearUnparsedRejectionsForKeys([]string{"no-match"}); removed != 0 {
+			c.St.Unlock()
+			t.Fatalf("clearUnparsedRejectionsForKeys(no-match) = %d, want 0", removed)
+		}
+		if removed := c.clearUnparsedRejectionsForKeys([]string{"stale-unparsed-k1"}); removed != 1 {
+			c.St.Unlock()
+			t.Fatalf("clearUnparsedRejectionsForKeys(stale-unparsed-k1) = %d, want 1", removed)
+		}
+		if len(c.St.S.Rejections) != 1 || c.St.S.Rejections[0].Key != "keep-fact-k1" {
+			c.St.Unlock()
+			t.Fatalf("unexpected remaining rejections: %+v", c.St.S.Rejections)
+		}
+		c.St.S.Rejections = nil
+		c.St.Unlock()
+
+		// End-to-end check: forced rerun clears a prior-prompt unparseable rejection on unit 1,
+		// then unit 2 cancels inside the 60s window; reopened disk state must not retain it.
+		u1 := Unit{
+			Ref:  "chats/meadow-cove-001",
+			Day:  day,
+			Meta: kbsrc.Meta{Kind: "dm"},
+			Lines: []norm.Line{
+				norm.Parse(1, kb.days["meadow-cove-001@"+day].Messages[0].Text),
+				norm.Parse(2, kb.days["meadow-cove-001@"+day].Messages[1].Text),
+			},
+		}
+		sig1 := dailyLineSignature(&u1, triage.Decision{Shown: map[int]bool{1: true, 2: true}}, nil, dailyKind(&u1))
+		priorKey := hash("daily", u1.Ref, day, sig1, "daily/21", "en")[:20]
+
+		c.St.Lock()
+		relDone, err := c.St.AcquireDone()
+		if err != nil {
+			c.St.Unlock()
+			t.Fatal(err)
+		}
+		rawName, err := c.St.PutRaw(priorKey, []byte("not-valid-json"))
+		if err != nil {
+			relDone()
+			c.St.Unlock()
+			t.Fatal(err)
+		}
+		c.St.PutDone(&store.Done{
+			Key: priorKey, Step: "daily", Chat: u1.Ref, Day: day,
+			At: clock.Now().UTC().Format(time.RFC3339), Raw: rawName,
+			Prompt: "daily/21", Ruleset: schema.Ruleset,
+		})
+		c.St.S.ForceReruns = []string{day}
+		c.St.S.Rejections = []store.Rejection{
+			{Key: priorKey, Class: "answer", Code: verify.Schema, Claim: "truncated prior answer", Day: day},
+		}
+		if err := c.St.Save(); err != nil {
+			relDone()
+			c.St.Unlock()
+			t.Fatal(err)
+		}
+		relDone()
+		c.St.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		mdl := &synthMeadowModel{
+			clock:          clock,
+			advancePerCall: 5 * time.Second,
+			onBeforeUnit: func(_ context.Context, idx int) error {
+				if idx == 2 {
+					cancel()
+					return context.Canceled
+				}
+				return nil
+			},
+		}
+		c2 := openTieredMeadowCurator(t, dir, kb, mdl, clock, 1, false)
+		_, err = c2.RunDaily(ctx, day, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("RunDaily err = %v, want context.Canceled", err)
+		}
+
+		re, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer re.Close()
+		for _, r := range re.S.Rejections {
+			if r.Key == priorKey {
+				t.Fatalf("stale unparsed rejection %+v remained on disk after cancel flush", r)
+			}
+		}
+	})
 }

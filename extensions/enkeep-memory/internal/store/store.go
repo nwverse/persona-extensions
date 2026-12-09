@@ -669,6 +669,9 @@ type Store struct {
 	// cold segments so tests can observe or pause cold-tier re-tiering deterministically.
 	// For tests only; callers must only set or clear this field when no commit or re-tier is in flight.
 	ColdRetierHook func()
+	// BeforeStateWriteHook, when set (tests only), runs inside saveStateFileLocked strictly after
+	// items-v3.json has been atomically written (when active) and right before state.json is written/renamed.
+	BeforeStateWriteHook func() error
 	// BeforeDoneFlushHook, when set (tests only), runs inside saveStateFileLocked strictly after
 	// state.json has been durably renamed and right before flushing done-index.jsonl.
 	BeforeDoneFlushHook func() error
@@ -963,18 +966,25 @@ func (s *Store) SaveHotStateOnly() (bool, error) {
 	return true, nil
 }
 
-// saveStateFileLocked persists state and sidecars in strict crash-recovery order:
+// saveStateFileLocked persists state and sidecars in crash-recovery order:
 //  1. FlushEvents (append-only events.jsonl)
 //  2. externalizeInlineQuotesLocked (append-only quotes-v3.jsonl; must precede state.json QuoteRefs)
 //  3. saveItemsSidecarIfLoaded (atomic items-v3.json when sidecar is active)
 //  4. writeJSONAtomic(state.json) (atomic temp file, fsync, rename, SyncDir)
 //  5. saveDoneIndexIfLoaded (append-only done-index.jsonl) — strictly last, only after state.json commits.
 //
-// Ordering invariant: done-index.jsonl MUST NEVER advance ahead of state.json (or items-v3.json).
-// If the process crashes before step 4 commits, uncommitted units are absent from done-index.jsonl
-// and are safely re-processed on restart (reusing stored raw answers when present). If the process
-// crashes between step 4 and step 5, re-processing those units on restart is idempotent because
-// items, entries, digests, ledger sightings, and per-key rejections deduplicate cleanly.
+// Ordering guarantee and scope: inside Save(), done-index.jsonl is only appended after state.json
+// commits on disk. Combined with daily Stage 2 calling DiscardDirtyDone() before releasing
+// AcquireDone() on uncommitted exits, done-index.jsonl does not advance ahead of state.json along
+// the daily curation path. (This is not yet a global store-wide invariant: other AcquireDone()
+// holders still flush dirty Done overlay records on outermost release if they return before an
+// outer Save().)
+//
+// If the process crashes before step 4 commits, uncommitted daily units stay absent from
+// done-index.jsonl and are safely re-processed on restart (reusing stored raw/<key>.json answers
+// for zero daily model calls; units whose prior rewrite call failed may retry one rewrite call).
+// If the process crashes between step 4 and step 5, re-processing those daily units on restart is
+// idempotent because items, entries, digests, ledger sightings, and per-key rejections deduplicate.
 func (s *Store) saveStateFileLocked() error {
 	if err := s.FlushEvents(); err != nil {
 		return err
@@ -989,6 +999,11 @@ func (s *Store) saveStateFileLocked() error {
 	}
 	if hasItems {
 		if err := s.saveItemsSidecarIfLoaded(); err != nil {
+			return err
+		}
+	}
+	if s.BeforeStateWriteHook != nil {
+		if err := s.BeforeStateWriteHook(); err != nil {
 			return err
 		}
 	}

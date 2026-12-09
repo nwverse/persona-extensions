@@ -415,3 +415,76 @@ func TestAppCloseBoundedWaitWhenRunIgnoresCancel(t *testing.T) {
 		t.Fatalf("reopened DoneCount = %d (err=%v), want 1", dc, derr)
 	}
 }
+
+// TestAppCloseTotalDeadlineBoundsStuckNonRunWorkers verifies that app.Close() enforces its
+// shared total shutdown deadline across non-run background workers as well, returning promptly
+// without closing the store underneath a live worker so callers can release signal masking and exit.
+func TestAppCloseTotalDeadlineBoundsStuckNonRunWorkers(t *testing.T) {
+	const day = "2026-12-06"
+	dir := t.TempDir()
+	clock := &shutdownSynthClock{cur: time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)}
+	kb := buildShutdownSynthKB(t, day, 1)
+	mdl := &shutdownSynthModel{clock: clock}
+
+	a, st := newShutdownTestApp(t, dir, kb, mdl, clock)
+	a.shutdownWait = 150 * time.Millisecond
+
+	workerEntered := make(chan struct{})
+	unblockWorker := make(chan struct{})
+	a.forgetWG.Add(1)
+	go func() {
+		defer a.forgetWG.Done()
+		close(workerEntered)
+		<-unblockWorker
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-unblockWorker:
+		default:
+			close(unblockWorker)
+		}
+		a.forgetWG.Wait()
+		_ = st.Close()
+	})
+
+	safety := time.NewTimer(30 * time.Second)
+	defer safety.Stop()
+	select {
+	case <-workerEntered:
+	case <-safety.C:
+		t.Fatal("timed out waiting for synthetic background worker to start")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		a.Close()
+		close(closed)
+	}()
+
+	closeDeadline := time.NewTimer(10 * time.Second)
+	defer closeDeadline.Stop()
+	select {
+	case <-closed:
+	case <-closeDeadline.C:
+		t.Fatal("app.Close() did not return within total shutdown deadline when a background worker hung")
+	}
+
+	// Store must still be intact and usable while the stuck worker unwinds (Close skipped st.Close()).
+	if dc, derr := st.DoneCount(); derr != nil || dc != 1 {
+		t.Fatalf("store unexpectedly broken after bounded Close timeout: DoneCount=%d err=%v", dc, derr)
+	}
+
+	close(unblockWorker)
+	workerDone := make(chan struct{})
+	go func() {
+		a.forgetWG.Wait()
+		close(workerDone)
+	}()
+	unwindDeadline := time.NewTimer(30 * time.Second)
+	defer unwindDeadline.Stop()
+	select {
+	case <-workerDone:
+	case <-unwindDeadline.C:
+		t.Fatal("background worker did not exit after unblocking")
+	}
+}

@@ -595,11 +595,13 @@ func (s *Store) HasDirtyDone() bool {
 	return n > 0
 }
 
-// DiscardDirtyDone drops uncommitted Done overlay records without flushing them to
-// done-index.jsonl. Callers aborting before state.json commits MUST invoke this before
-// releasing AcquireDone so done-index.jsonl never advances ahead of state.json.
-// For legacy inline stores (no separate done-index.jsonl), Done is persisted atomically
-// inside state.json itself, so this is a no-op. Call with the store's lock held.
+// DiscardDirtyDone drops all uncommitted Done overlay records across the store's shared
+// doneDirty set without flushing them to done-index.jsonl. Callers aborting before
+// state.json commits invoke this before releasing AcquireDone so done-index.jsonl does not
+// advance ahead of state.json. Because doneDirty is store-wide (not scoped per caller),
+// callers must hold Store.Lock() exclusively across their AcquireDone window (as daily
+// Stage 2 does). For legacy inline stores (no separate done-index.jsonl), Done is persisted
+// atomically inside state.json itself, so this is a no-op. Call with the store's lock held.
 func (s *Store) DiscardDirtyDone() {
 	if s == nil || s.S == nil || !s.HasDoneIndex() {
 		return

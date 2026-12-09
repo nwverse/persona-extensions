@@ -339,12 +339,13 @@ func main() {
 		}
 	}
 	// Keep SIGINT/SIGTERM registered past ext.Main's own signal cleanup so a signal
-	// arriving while a.Close() flushes the final checkpoint does not terminate mid-flush.
+	// arriving while a.Close() drains within its total deadline does not terminate
+	// mid-flush; release masking immediately once a.Close() returns.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
 	ext.Main(program(a))
 	a.Close()
+	signal.Stop(sigCh)
 }
 
 func program(a *app) ext.Program {

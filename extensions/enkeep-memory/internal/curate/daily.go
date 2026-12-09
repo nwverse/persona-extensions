@@ -299,6 +299,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		stageLedger = &priorDone.ledgerDigest
 	}
+	dirtyUnits := 0
 	if !dry {
 		if preSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
 			c.logf("daily %s pre-digest live-delta drain: %v", day, derr)
@@ -308,7 +309,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		c.beginDailyClaimsReread(day, schema.DailyPrompt, schema.Ruleset, run.ID)
 		defer c.releaseClaimsReread()
 		if m != nil && !modelDown {
+			droppedBefore := 0
+			if c.claimsReread != nil {
+				droppedBefore = len(c.St.S.ClaimsReread[c.claimsReread.roundKey])
+			}
 			c.forgetDroppedUnitsClaimsReread(day, decisions)
+			if c.claimsReread != nil && len(c.St.S.ClaimsReread[c.claimsReread.roundKey]) != droppedBefore {
+				dirtyUnits++
+			}
 		}
 	}
 	stageLang := c.language()
@@ -331,7 +339,6 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		defer closePrefetch()
 	}
 	partSeq := 0
-	dirtyUnits := 0
 	flushDailyCheckpoint := func() error {
 		if dry || (dirtyUnits == 0 && !c.St.HasDirtyDone()) {
 			return nil
@@ -367,6 +374,8 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		rejectedBefore := run.Counts["rejected"]
 		skippedBefore := countDailySkipped(run.Refusals)
 		wasMarkedBefore := c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
+		hadBackupBefore := c.claimsReread != nil && claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
+		clearedUnparsedRej := 0
 		if !dry {
 			c.setActiveClaimsRereadUnit(u.Ref, u.Day)
 		}
@@ -394,7 +403,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 					break
 				}
 				if len(wp.staleKeys) > 0 && countDailySkipped(run.Refusals) == wpSkippedBefore {
-					c.clearUnparsedRejectionsForKeys(wp.staleKeys)
+					clearedUnparsedRej += c.clearUnparsedRejectionsForKeys(wp.staleKeys)
 				}
 			}
 			if err != nil {
@@ -409,6 +418,11 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				// forget-then-insert cleanly (including superseding any fast-path event
 				// observed while the model was unavailable).
 				c.finishUnitClaimsReread(u.Ref, u.Day, true)
+				if clearedUnparsedRej > 0 || (c.claimsReread != nil &&
+					(claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != wasMarkedBefore ||
+						claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != hadBackupBefore)) {
+					dirtyUnits++
+				}
 			}
 			closePrefetch()
 			if ctx.Err() != nil {
@@ -458,9 +472,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		live.progress(func(p *Progress) { p.Refused = countRefusalsOnly(run.Refusals) })
 		if !dry {
+			claimsMarkerChanged := c.claimsReread != nil &&
+				(claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != wasMarkedBefore ||
+					claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != hadBackupBefore)
 			unitMutated := run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore ||
 				len(run.Refusals) > refusalsBefore ||
 				run.Counts["rejected"] > rejectedBefore ||
+				clearedUnparsedRej > 0 ||
+				claimsMarkerChanged ||
 				reingestedCached ||
 				recTrack != nil
 			if unitMutated {
@@ -1049,13 +1068,15 @@ func (c *Curator) clearRejectionsForKeys(keys []string) {
 	})
 }
 
-func (c *Curator) clearUnparsedRejectionsForKeys(keys []string) {
+func (c *Curator) clearUnparsedRejectionsForKeys(keys []string) int {
 	if len(keys) == 0 || c == nil || c.St == nil || c.St.S == nil || len(c.St.S.Rejections) == 0 {
-		return
+		return 0
 	}
+	before := len(c.St.S.Rejections)
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
 		return r.Class == "answer" && r.Code == verify.Schema && slices.Contains(keys, r.Key)
 	})
+	return before - len(c.St.S.Rejections)
 }
 
 func dailyPromptVersion(prompt string) int {
@@ -1075,8 +1096,9 @@ func (c *Curator) hasRawFile(name string) bool {
 }
 
 // loadValidRawDaily returns a previously stored, parseable raw daily answer for key so
-// crash recovery can replay units digested inside an uncommitted checkpoint window without
-// issuing another model call.
+// crash recovery can replay units digested inside an uncommitted checkpoint window with
+// zero daily model calls (stored rewrites are reused when present; a unit whose previous
+// rewrite call failed may retry one rewrite call).
 func (c *Curator) loadValidRawDaily(key string) (rawName, text string, ok bool) {
 	if key == "" || c == nil || c.St == nil || c.St.Dir == "" {
 		return "", "", false

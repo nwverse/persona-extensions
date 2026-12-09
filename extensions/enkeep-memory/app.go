@@ -170,11 +170,12 @@ type app struct {
 	statCorrectionLog     func(string) (os.FileInfo, error)
 	onAfterClaimsSnapshot func()
 	// Shutdown coordination for active background curation passes (daily/weekly/backfill/synth/overview).
-	closeOnce    sync.Once
-	runClosed    bool               // protected by a.mu; rejects new passes once Close begins
-	runCancel    context.CancelFunc // protected by a.mu; cancels active pass started by start()
-	runWG        sync.WaitGroup     // tracks active pass goroutine started by start()
-	shutdownWait time.Duration      // defaults to shutdownRunWaitDefault; overridable in tests
+	closeOnce       sync.Once
+	runClosed       bool               // protected by a.mu; rejects new passes once Close begins
+	runCancel       context.CancelFunc // protected by a.mu; cancels active pass started by start()
+	runWG           sync.WaitGroup     // tracks active pass goroutine started by start()
+	shutdownWait    time.Duration      // total Close() deadline; defaults to shutdownTotalWaitDefault in prod
+	shutdownRunWait time.Duration      // active-run slice of Close() deadline; defaults to shutdownRunWaitDefault
 }
 
 type claimsLogHealthSnapshot struct {
@@ -188,7 +189,13 @@ const (
 	kbForgottenDebounceDefault    = 5 * time.Second
 	publishRefreshDebounceDefault = 50 * time.Millisecond
 	idleReclaimDelayDefault       = 30 * time.Second
-	shutdownRunWaitDefault        = 4 * time.Second
+	// shutdownTotalWaitDefault bounds the entire Close() drain (active run, background
+	// workers, and store close) beneath the host's ~10s two-stage stop window (stdin EOF,
+	// termination signal, then forced kill) so shutdown flushes cleanly without hanging.
+	shutdownTotalWaitDefault = 8 * time.Second
+	// shutdownRunWaitDefault caps the share of shutdownTotalWaitDefault spent waiting for
+	// an active background pass to flush its final checkpoint, leaving headroom for workers.
+	shutdownRunWaitDefault = 6 * time.Second
 )
 
 func newApp() *app { return &app{} }
@@ -331,17 +338,31 @@ func (a *app) Stop() {
 	a.Close()
 }
 
-func (a *app) shutdownWaitDuration() time.Duration {
+func (a *app) shutdownTotalWaitDuration() time.Duration {
 	if a != nil && a.shutdownWait > 0 {
 		return a.shutdownWait
 	}
-	return shutdownRunWaitDefault
+	return shutdownTotalWaitDefault
 }
 
-func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
+func (a *app) shutdownRunWaitDuration(totalWait time.Duration) time.Duration {
+	w := shutdownRunWaitDefault
+	if a != nil && a.shutdownRunWait > 0 {
+		w = a.shutdownRunWait
+	}
+	if w > totalWait {
+		w = totalWait
+	}
+	return w
+}
+
+func runWithTimeout(fn func(), timeout time.Duration) bool {
+	if timeout <= 0 {
+		return false
+	}
 	done := make(chan struct{})
 	go func() {
-		wg.Wait()
+		fn()
 		close(done)
 	}()
 	timer := time.NewTimer(timeout)
@@ -355,15 +376,19 @@ func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
 }
 
 // Close stops pending timers, cancels any active background curation pass so it can flush its final
-// checkpoint within a bounded grace window, and waits for background workers before closing the store.
-// If an active pass does not exit within the grace window (for example, an unresponsive model call),
-// Close returns without closing the store underneath the live goroutine; atomic rename of state.json
-// and state-before-done persistence ordering guarantee the on-disk state remains consistent on exit.
+// checkpoint, and drains background workers plus store close within a single shared total deadline
+// (shutdownTotalWaitDefault). If either the active pass or any background worker exceeds its budget,
+// Close returns without closing the store underneath the live goroutine so the caller can release
+// signal masking and exit; atomic rename of state.json and daily state-before-done ordering keep
+// on-disk state consistent on exit.
 func (a *app) Close() {
 	if a == nil {
 		return
 	}
 	a.closeOnce.Do(func() {
+		totalWait := a.shutdownTotalWaitDuration()
+		deadline := time.Now().Add(totalWait)
+
 		a.mu.Lock()
 		a.runClosed = true
 		cancelRun := a.runCancel
@@ -417,22 +442,35 @@ func (a *app) Close() {
 		}
 		a.deltaDrainMu.Unlock()
 
-		wait := a.shutdownWaitDuration()
-		if !waitGroupWithTimeout(&a.runWG, wait) {
-			log.Printf("enkeep-memory: shutdown timed out waiting %s for active background run; skipping store close", wait)
+		runBudget := a.shutdownRunWaitDuration(totalWait)
+		if rem := time.Until(deadline); runBudget > rem {
+			runBudget = rem
+		}
+		if !runWithTimeout(a.runWG.Wait, runBudget) {
+			log.Printf("enkeep-memory: shutdown timed out waiting %s for active background run; skipping store close", runBudget)
 			return
 		}
 
-		a.pubWG.Wait()
-		a.warmWG.Wait()
-		a.forgetWG.Wait()
-		a.shownWG.Wait()
-		a.dirtyWG.Wait()
-		a.idleReclaimWG.Wait()
-		a.rbJobsWG.Wait()
-		a.deltaDrainWG.Wait()
+		if !runWithTimeout(func() {
+			a.pubWG.Wait()
+			a.warmWG.Wait()
+			a.forgetWG.Wait()
+			a.shownWG.Wait()
+			a.dirtyWG.Wait()
+			a.idleReclaimWG.Wait()
+			a.rbJobsWG.Wait()
+			a.deltaDrainWG.Wait()
+		}, time.Until(deadline)) {
+			log.Printf("enkeep-memory: shutdown timed out waiting for background workers within %s total deadline; skipping store close", totalWait)
+			return
+		}
+
 		if a.c != nil && a.c.St != nil {
-			_ = a.c.St.Close()
+			st := a.c.St
+			if !runWithTimeout(func() { _ = st.Close() }, time.Until(deadline)) {
+				log.Printf("enkeep-memory: shutdown timed out closing store within %s total deadline", totalWait)
+				return
+			}
 		}
 	})
 }
