@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,8 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -69,7 +72,7 @@ func TestWirePlacesSidecarRoundTripCorruptAndExpiry(t *testing.T) {
 			"conv-space-1":  {Space: "Botanical", Project: ""},
 		},
 		Sessions: map[string]memsrc.WireSessionPlace{
-			"mac-north/sess-1": {Found: true, Space: "Botanical", Project: "Orchard-Alpha", TodoID: "todo-prune-9"},
+			"sess-1": {Found: true, LogicalID: "conv-root-9", Main: false, Space: "Botanical", Project: "Orchard-Alpha"},
 		},
 	}
 	if err := saveWirePlacesSidecar(dir, orig); err != nil {
@@ -82,7 +85,7 @@ func TestWirePlacesSidecarRoundTripCorruptAndExpiry(t *testing.T) {
 	if got.Conversations["conv-leader-1"].Project != "Orchard-Alpha" || got.Conversations["conv-leader-1"].Space != "" {
 		t.Fatalf("conv-leader-1 = %+v", got.Conversations["conv-leader-1"])
 	}
-	if got.Conversations["conv-space-1"].Space != "Botanical" || got.Sessions["mac-north/sess-1"].TodoID != "todo-prune-9" {
+	if got.Conversations["conv-space-1"].Space != "Botanical" || got.Sessions["sess-1"].LogicalID != "conv-root-9" || got.Sessions["sess-1"].Project != "Orchard-Alpha" {
 		t.Fatalf("round-trip mismatch: %+v", got)
 	}
 
@@ -144,8 +147,8 @@ func TestWirePlacesSidecarRoundTripCorruptAndExpiry(t *testing.T) {
 // degrade to unstated per the single grade-aware disposal function.
 func TestDefaultUnavailableSessionPlacesFetcherConservativePath(t *testing.T) {
 	t.Setenv(curate.WireApplicabilityEnv, "")
-	if _, err := (unavailableWireSessionPlacesFetcher{}).FetchSessionPlaces(context.Background(), []WireSessionPlacesQuery{
-		{MachineID: "mac-north", SessionID: "sess-1"},
+	if _, err := (unavailableWireSessionPlacesFetcher{}).FetchSessionPlaces(context.Background(), []string{
+		"sess-1",
 	}); !errors.Is(err, ErrWireSessionPlacesUnavailable) {
 		t.Fatalf("default fetcher err = %v, want ErrWireSessionPlacesUnavailable", err)
 	}
@@ -162,7 +165,7 @@ func TestDefaultUnavailableSessionPlacesFetcherConservativePath(t *testing.T) {
 				Type:       settle.ApplicabilityNotHere,
 				Dimension:  settle.CorrectionDimensionPlace,
 				DirectUser: true,
-				Place:      &settle.Place{System: settle.SystemPersona, Task: "agents/mac-north/sess-1"},
+				Place:      &settle.Place{System: settle.SystemPersona, Task: "agents/node-north/sess-1"},
 			},
 		}},
 		"e-sess-user-reinc": {
@@ -183,7 +186,7 @@ func TestDefaultUnavailableSessionPlacesFetcherConservativePath(t *testing.T) {
 					Type:       settle.ApplicabilityHereToo,
 					Dimension:  settle.CorrectionDimensionPlace,
 					DirectUser: true,
-					Place:      &settle.Place{System: settle.SystemPersona, Project: "orchard-alpha", Task: "agents/mac-north/sess-2"},
+					Place:      &settle.Place{System: settle.SystemPersona, Project: "orchard-alpha", Task: "agents/node-north/sess-2"},
 				},
 			},
 		},
@@ -222,7 +225,7 @@ func TestDefaultUnavailableSessionPlacesFetcherConservativePath(t *testing.T) {
 		First: "2026-08-01", Last: "2026-08-10",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAgent, Ref: "agents/mac-north/sess-1", Day: "2026-08-10", Workspace: "orchard-alpha",
+			Source: entry.SrcAgent, Ref: "agents/node-north/sess-1", Day: "2026-08-10", Workspace: "orchard-alpha",
 		}},
 	}
 	st.S.Entries["e-sess-user-reinc"] = &entry.Entry{
@@ -231,7 +234,7 @@ func TestDefaultUnavailableSessionPlacesFetcherConservativePath(t *testing.T) {
 		First: "2026-08-01", Last: "2026-08-10",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-alpha"}},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAgent, Ref: "agents/mac-north/sess-2", Day: "2026-08-10", Workspace: "orchard-alpha",
+			Source: entry.SrcAgent, Ref: "agents/node-north/sess-2", Day: "2026-08-10", Workspace: "orchard-alpha",
 		}},
 	}
 	st.S.Entries["e-sess-proj-excl"] = &entry.Entry{
@@ -239,7 +242,7 @@ func TestDefaultUnavailableSessionPlacesFetcherConservativePath(t *testing.T) {
 		Text:  "Check cider press seal ring before pressing",
 		First: "2026-08-01", Last: "2026-08-10",
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAgent, Ref: "agents/mac-north/sess-3", Day: "2026-08-10", Workspace: "unlisted-worktree",
+			Source: entry.SrcAgent, Ref: "agents/node-north/sess-3", Day: "2026-08-10", Workspace: "unlisted-worktree",
 		}},
 	}
 	st.S.Entries["e-sess-limited-pos"] = &entry.Entry{
@@ -248,7 +251,7 @@ func TestDefaultUnavailableSessionPlacesFetcherConservativePath(t *testing.T) {
 		First: "2026-08-01", Last: "2026-08-10",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "unlisted-worktree"}},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAgent, Ref: "agents/mac-north/sess-4", Day: "2026-08-10", Workspace: "unlisted-worktree",
+			Source: entry.SrcAgent, Ref: "agents/node-north/sess-4", Day: "2026-08-10", Workspace: "unlisted-worktree",
 		}},
 	}
 	a.openWirePlaces(st.Dir, st.S)
@@ -356,7 +359,7 @@ func TestWirePlacesKBChangedSingleflightRefreshAndRaceSafety(t *testing.T) {
 			}
 		}
 		return []entry.KBProject{
-			{ID: "orchard-alpha", Name: "Orchard Alpha", Dirs: []string{"mac-north:/work/orchard-wt"}},
+			{ID: "orchard-alpha", Name: "Orchard Alpha", Dirs: []string{"node-north:/work/orchard-wt"}},
 		}, nil
 	}
 	a.wirePlaces.fetchConvs = func(context.Context) ([]convsrc.ConversationPlace, error) {
@@ -505,7 +508,7 @@ func TestWirePlacesKBChangedSingleflightRefreshAndRaceSafety(t *testing.T) {
 	// A daily Publish() updating st.Exits.Projects replaces liveProjects cleanly.
 	st.Lock()
 	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{
-		{ID: "bakery-north", Name: "Bakery North", Dirs: []string{"mac-north:/work/bakery-wt"}},
+		{ID: "bakery-north", Name: "Bakery North", Dirs: []string{"node-north:/work/bakery-wt"}},
 	}}
 	a.c.Publish()
 	st.Unlock()
@@ -531,7 +534,7 @@ func (failingPartialKBSource) Get(_ context.Context, _, id string) (wire.KBDetai
 		return wire.KBDetail{
 			Kind: "projects",
 			ID:   "orchard-alpha",
-			Meta: json.RawMessage(`{"id":"orchard-alpha","dirs":["mac-north:/work/orchard-wt"]}`),
+			Meta: json.RawMessage(`{"id":"orchard-alpha","dirs":["node-north:/work/orchard-wt"]}`),
 		}, nil
 	}
 	return wire.KBDetail{}, errors.New("simulated hub offline mid-list")
@@ -801,7 +804,7 @@ type gatedWireSessionFetcher struct {
 	calls   atomic.Int32
 }
 
-func (g *gatedWireSessionFetcher) FetchSessionPlaces(ctx context.Context, _ []WireSessionPlacesQuery) (map[string]memsrc.WireSessionPlace, error) {
+func (g *gatedWireSessionFetcher) FetchSessionPlaces(ctx context.Context, _ []string) (map[string]memsrc.WireSessionPlace, error) {
 	g.calls.Add(1)
 	if g.entered != nil {
 		g.once.Do(func() { close(g.entered) })
@@ -936,7 +939,7 @@ func TestWirePlacesRefreshDoesNotRevertNewerPublishProjects(t *testing.T) {
 
 	st.Lock()
 	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{
-		{ID: "orchard-alpha", Name: "Orchard Alpha", Dirs: []string{"mac-north:/work/orchard-wt"}},
+		{ID: "orchard-alpha", Name: "Orchard Alpha", Dirs: []string{"node-north:/work/orchard-wt"}},
 	}}
 	// One live agent-evidence entry ensures executeWirePlacesRefresh invokes
 	// sessionFetcher strictly after Live.Snapshot() and before wirePlaces.mu.Lock().
@@ -944,7 +947,7 @@ func TestWirePlacesRefreshDoesNotRevertNewerPublishProjects(t *testing.T) {
 		ID: "e-agent-gate", Facet: entry.Workflow, Status: entry.Stable, Count: 1,
 		Text:  "Check orchard ladders before autumn harvest",
 		First: "2026-08-01", Last: "2026-08-10",
-		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/mac-north/sess-gate", Day: "2026-08-10"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/node-north/sess-gate", Day: "2026-08-10"}},
 	}
 	a.openWirePlaces(st.Dir, st.S)
 	a.wirePlaces.mu.Lock()
@@ -965,7 +968,7 @@ func TestWirePlacesRefreshDoesNotRevertNewerPublishProjects(t *testing.T) {
 	// Publish newer project table P1 while background refresh holds stale P0.
 	st.Lock()
 	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{
-		{ID: "bakery-north", Name: "Bakery North", Dirs: []string{"mac-north:/work/bakery-wt"}},
+		{ID: "bakery-north", Name: "Bakery North", Dirs: []string{"node-north:/work/bakery-wt"}},
 	}}
 	a.c.Publish()
 	st.Unlock()
@@ -1042,7 +1045,7 @@ func TestWirePlacesRefreshVsConfigHotReload(t *testing.T) {
 		// unnecessary index rebuilds; turning the switch on syncs them immediately.
 		st.S.Exits = &entry.Exits{Projects: []entry.KBProject{
 			{ID: "orchard-alpha", Name: "Orchard Alpha"},
-			{ID: "bakery-north", Name: "Bakery North", Dirs: []string{"mac-north:/work/bakery-hot"}},
+			{ID: "bakery-north", Name: "Bakery North", Dirs: []string{"node-north:/work/bakery-hot"}},
 		}}
 		a.c.Publish()
 		st.Unlock()
@@ -1230,7 +1233,7 @@ func TestWirePlacesRefreshVsCloseShutdown(t *testing.T) {
 
 	st.Lock()
 	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{
-		{ID: "orchard-alpha", Name: "Orchard Alpha", Dirs: []string{"mac-north:/work/orchard-wt"}},
+		{ID: "orchard-alpha", Name: "Orchard Alpha", Dirs: []string{"node-north:/work/orchard-wt"}},
 	}}
 	a.openWirePlaces(st.Dir, st.S)
 	st.Unlock()
@@ -1332,7 +1335,7 @@ func TestWirePlacesZeroHubCallsWhenInactive(t *testing.T) {
 				ID: "e-inactive-agent", Facet: entry.Workflow, Status: entry.Stable, Count: 1,
 				Text:  "Sweep orchard barn floor after harvest",
 				First: "2026-08-01", Last: "2026-08-10",
-				Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/mac-north/sess-inactive", Day: "2026-08-10"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/node-north/sess-inactive", Day: "2026-08-10"}},
 			}
 			a.openWirePlaces(st.Dir, st.S)
 			a.c.Publish()
@@ -1523,5 +1526,402 @@ func TestWirePlacesCancelWaitsForInFlightSaveBarrier(t *testing.T) {
 			a.closeWirePlaces()
 			return nil
 		})
+	})
+}
+
+// TestAppCloseBoundedByShutdownBudgetWhenSidecarWriteHangs verifies that when
+// a sidecar write blocks longer than the app's shutdown budget:
+//   - a.Close() returns within the configured shutdownWait budget;
+//   - the pre-existing valid wire-places-cache.json remains intact (atomic temp-file + rename);
+//   - store close is skipped on timeout per the bounded shutdown contract.
+func TestAppCloseBoundedByShutdownBudgetWhenSidecarWriteHangs(t *testing.T) {
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	dir := t.TempDir()
+	prior := &wirePlacesSidecar{
+		Version:   wirePlacesCacheVersion,
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		Conversations: map[string]memsrc.WireConversationPlace{
+			"conv-prior": {Space: "botanical"},
+		},
+	}
+	if err := saveWirePlacesSidecar(dir, prior); err != nil {
+		t.Fatalf("seed prior sidecar: %v", err)
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	saveEntered := make(chan struct{})
+	saveRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(saveRelease) }) }
+	t.Cleanup(func() {
+		unblock()
+		_ = st.Close()
+	})
+
+	a := newApp()
+	a.dataDir = dir
+	a.shutdownWait = 120 * time.Millisecond
+	a.shutdownRunWait = 60 * time.Millisecond
+	a.setHubCapabilities([]string{wire.HubCapabilityMemoryApplicability})
+	cfg := curate.Defaults()
+	cfg.WireApplicability = true
+	a.c = &curate.Curator{
+		St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}, Lang: "zh-Hans",
+	}
+	a.wirePlaces.fetchConvs = func(context.Context) ([]convsrc.ConversationPlace, error) {
+		return []convsrc.ConversationPlace{{ID: "conv-hang", Space: "botanical"}}, nil
+	}
+	a.wirePlaces.saveSidecar = func(d string, sc *wirePlacesSidecar) error {
+		close(saveEntered)
+		<-saveRelease
+		return saveWirePlacesSidecar(d, sc)
+	}
+
+	st.Lock()
+	a.openWirePlaces(st.Dir, st.S)
+	a.wirePlaces.mu.Lock()
+	a.wirePlaces.lastRefresh = time.Now().UTC()
+	a.wirePlaces.mu.Unlock()
+	a.c.Publish()
+	st.Unlock()
+	a.DrainPublish()
+
+	a.scheduleWirePlacesRefresh("test-hang", false)
+	select {
+	case <-saveEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh did not reach saveSidecar")
+	}
+
+	start := time.Now()
+	a.Close()
+	elapsed := time.Since(start)
+	if elapsed > 700*time.Millisecond {
+		t.Fatalf("Close() took %s, want return within bounded shutdownWait (%s)", elapsed, a.shutdownWait)
+	}
+
+	// Prior valid sidecar must remain completely readable (no partial write).
+	got, err := loadWirePlacesSidecar(dir)
+	if err != nil {
+		t.Fatalf("prior sidecar corrupted after timed-out Close: %v", err)
+	}
+	if got.Conversations["conv-prior"].Space != "botanical" {
+		t.Fatalf("prior sidecar content changed unexpectedly: %+v", got)
+	}
+
+	// Unblock hung writer so the worker goroutine exits cleanly before TempDir cleanup.
+	unblock()
+	a.waitWirePlaces()
+}
+
+// TestWirePlacesHubSessionPlacesCapabilityGateBatchingAndFallback tests the
+// real ext.Hub -> assistant.session_places wiring through exttest.Start with
+// full SDK wire-schema validation across four paths:
+//  1. Capability advertised: collects both chats/persona- (entries + corrections)
+//     and agents/ bare IDs, batches at <= 200, remaps logical_id (coarsened with
+//     logical_root reason), counts unresolved external coding-agent sessions,
+//     and makes zero RPCs on memory.entries reads.
+//  2. Capability absent: zero assistant.session_places RPCs; fallback preserves
+//     full conversation IDs and conservatively rejects 8-hex truncated IDs.
+//  3. Hub returns unknown_method: silent fallback, existing cached sessions kept.
+//  4. Hub returns transient error: fails refresh without wiping existing cache.
+func TestWirePlacesHubSessionPlacesCapabilityGateBatchingAndFallback(t *testing.T) {
+	t.Setenv(curate.WireApplicabilityEnv, "")
+
+	startFakeHub := func(t *testing.T, answers map[string]func(json.RawMessage) (any, error)) *ext.Hub {
+		t.Helper()
+		var mu sync.Mutex
+		var hub *ext.Hub
+		prog := ext.Program{
+			ID:       "enkeep-memory",
+			Version:  "0.7.33",
+			Manifest: manifest,
+			Init: func(_ context.Context, _ *ext.Init, h *ext.Hub) (map[string]any, error) {
+				mu.Lock()
+				hub = h
+				mu.Unlock()
+				return nil, nil
+			},
+		}
+		h := exttest.Start(t, manifest, exttest.Serve(t, prog))
+		for m, fn := range answers {
+			h.Answer(m, fn)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return hub
+	}
+
+	t.Run("capability_on_batches_200_remaps_logical_root_and_zero_hotpath_rpcs", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		var batchSizes []int
+		var seenIDs []string
+		var rpcCalls atomic.Int32
+
+		hub := startFakeHub(t, map[string]func(json.RawMessage) (any, error){
+			"assistant.conversations": func(json.RawMessage) (any, error) {
+				return wire.AssistantConversationsResult{Items: []wire.AssistantConversation{}}, nil
+			},
+			"assistant.session_places": func(raw json.RawMessage) (any, error) {
+				rpcCalls.Add(1)
+				var p wire.AssistantSessionPlacesParams
+				if err := json.Unmarshal(raw, &p); err != nil {
+					t.Fatal(err)
+				}
+				mu.Lock()
+				batchSizes = append(batchSizes, len(p.Ids))
+				seenIDs = append(seenIDs, p.Ids...)
+				mu.Unlock()
+				items := make([]wire.AssistantSessionPlace, 0, len(p.Ids))
+				for _, id := range p.Ids {
+					switch id {
+					case "seg-from-entry", "seg-from-corr":
+						items = append(items, wire.AssistantSessionPlace{
+							ID:        wire.AssistantSessionPlaceID(id),
+							LogicalID: wire.AssistantSessionPlaceID("conv-root-" + id),
+							Found:     true,
+							Space:     "botanical",
+						})
+					case "task-agent-known":
+						items = append(items, wire.AssistantSessionPlace{
+							ID:        wire.AssistantSessionPlaceID(id),
+							LogicalID: wire.AssistantSessionPlaceID("conv-task-root"),
+							Found:     true,
+							Project:   "orchard-alpha",
+						})
+					default:
+						items = append(items, wire.AssistantSessionPlace{
+							ID:        wire.AssistantSessionPlaceID(id),
+							LogicalID: wire.AssistantSessionPlaceID(id),
+							Found:     false,
+						})
+					}
+				}
+				return wire.AssistantSessionPlacesResult{Items: items}, nil
+			},
+		})
+
+		// Seed 202 entries plus 1 correction target (205 distinct bare IDs total across both prefixes).
+		st.Lock()
+		st.S.Exits = &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}}
+		st.S.Entries["e-seg"] = &entry.Entry{
+			ID: "e-seg", Facet: entry.Workflow, Status: entry.Stable, Count: 1,
+			Text: "Label cedar cuttings before misting", First: "2026-08-01", Last: "2026-08-10",
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/persona-seg-from-entry", Day: "2026-08-10"},
+				{Source: entry.SrcAgent, Ref: "agents/node-north/task-agent-known", Day: "2026-08-10"},
+				{Source: entry.SrcAgent, Ref: "agents/node-north/coding-agent-ext", Day: "2026-08-10"},
+			},
+		}
+		for i := 0; i < 201; i++ {
+			id := fmt.Sprintf("e-bulk-%03d", i)
+			st.S.Entries[id] = &entry.Entry{
+				ID: id, Facet: entry.Workflow, Status: entry.Stable, Count: 1,
+				Text: fmt.Sprintf("Bulk rule %d", i), First: "2026-08-01", Last: "2026-08-10",
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/persona-bulk-%03d", i), Day: "2026-08-10"}},
+			}
+		}
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.Unlock()
+
+		// Add an applicability correction whose Task target is only in the correction log.
+		corrEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-08-12T10:00:00Z", Type: settle.ApplicabilityNotHere,
+			Group: "e-seg", Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Task: "chats/persona-seg-from-corr"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/persona-seg-from-corr", Day: "2026-08-12", N: 1},
+		})
+		if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{corrEv}); err != nil {
+			t.Fatal(err)
+		}
+
+		a := newApp()
+		a.dataDir = dir
+		a.hub = hub
+		a.setHubCapabilities([]string{
+			wire.HubCapabilityMemoryApplicability,
+			wire.HubCapabilityMemoryApplicabilityReincluded,
+			wire.HubCapabilityAssistantSessionPlaces,
+		})
+		byID := map[string][]settle.ClaimsCorrection{
+			"e-seg": {{
+				Event: settle.ApplicabilityCorrection{
+					ID: "c-seg-corr", At: "2026-08-12", Type: settle.ApplicabilityNotHere,
+					Dimension: settle.CorrectionDimensionPlace, DirectUser: true,
+					Place: &settle.Place{System: settle.SystemPersona, Task: "chats/persona-seg-from-corr"},
+				},
+			}},
+		}
+		a.wireReader = testAppPerEntryWireReader(byID)
+		a.wireReaderKey = "hub-session-places-cap-on"
+		t.Cleanup(a.Close)
+
+		cfg := curate.Defaults()
+		cfg.WireApplicability = true
+		a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}, Lang: "zh-Hans"}
+		st.Lock()
+		a.openWirePlaces(st.Dir, st.S)
+		a.c.Publish()
+		st.Unlock()
+		a.scheduleWirePlacesRefresh("test-cap-on", false)
+		a.drainWirePlaces()
+
+		mu.Lock()
+		gotBatches := slices.Clone(batchSizes)
+		gotIDs := slices.Clone(seenIDs)
+		mu.Unlock()
+		if !slices.Equal(gotBatches, []int{200, 5}) {
+			t.Fatalf("batchSizes = %v, want [200 5]", gotBatches)
+		}
+		for _, wantID := range []string{"seg-from-entry", "seg-from-corr", "task-agent-known", "coding-agent-ext"} {
+			if !slices.Contains(gotIDs, wantID) {
+				t.Fatalf("assistant.session_places missing %q", wantID)
+			}
+		}
+
+		// Hot-path memory.entries read must issue ZERO RPCs and emit logical_id.
+		beforeReads := rpcCalls.Load()
+		res, counts, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 250, AsOfDay: "2026-08-15"})
+		if err != nil {
+			t.Fatalf("memoryPage: %v", err)
+		}
+		if rpcCalls.Load() != beforeReads {
+			t.Fatalf("memoryPage issued %d RPCs, want 0", rpcCalls.Load()-beforeReads)
+		}
+		ent, ok := findEntry(res.Entries, "e-seg")
+		if !ok || ent.Where == nil || len(ent.Where.Excluded) != 1 || ent.Where.Excluded[0].ID != "conv-root-seg-from-corr" {
+			t.Fatalf("e-seg = (%+v, ok=%v), want excluded=[conv-root-seg-from-corr]", ent, ok)
+		}
+		if counts.WireAudit == nil || counts.WireAudit.AlignedCoarsenedReasons[memsrc.WireCoarsenLogicalRoot] != 1 {
+			t.Fatalf("WireAudit = %+v, want logical_root=1", counts.WireAudit)
+		}
+	})
+
+	t.Run("capability_absent_issues_zero_session_places_rpcs", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sessionCalls atomic.Int32
+		hub := startFakeHub(t, map[string]func(json.RawMessage) (any, error){
+			"assistant.conversations": func(json.RawMessage) (any, error) {
+				return wire.AssistantConversationsResult{Items: []wire.AssistantConversation{}}, nil
+			},
+			"assistant.session_places": func(json.RawMessage) (any, error) {
+				sessionCalls.Add(1)
+				return wire.AssistantSessionPlacesResult{}, nil
+			},
+		})
+		st.Lock()
+		st.S.Entries["e-cap-off"] = &entry.Entry{
+			ID: "e-cap-off", Facet: entry.Workflow, Status: entry.Stable, Count: 1,
+			Text: "Inspect shed gutters", First: "2026-08-01", Last: "2026-08-10",
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/persona-conv-legacy-1", Day: "2026-08-10"}},
+		}
+		st.Unlock()
+
+		a := newApp()
+		a.dataDir = dir
+		a.hub = hub
+		a.setHubCapabilities([]string{wire.HubCapabilityMemoryApplicability}) // NO assistant_session_places
+		t.Cleanup(a.Close)
+
+		cfg := curate.Defaults()
+		cfg.WireApplicability = true
+		a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}, Lang: "zh-Hans"}
+		st.Lock()
+		a.openWirePlaces(st.Dir, st.S)
+		a.c.Publish()
+		st.Unlock()
+		a.scheduleWirePlacesRefresh("test-no-cap", false)
+		a.drainWirePlaces()
+
+		if sessionCalls.Load() != 0 {
+			t.Fatalf("sessionCalls = %d without assistant_session_places capability, want 0", sessionCalls.Load())
+		}
+	})
+
+	t.Run("unknown_method_and_transient_error_preserve_existing_cache", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{name: "unknown_method_silent_fallback", err: &ext.Error{Code: wire.ErrorCodeUnknownMethod, Message: "unknown method"}},
+			{name: "transient_error_keeps_cache", err: &ext.Error{Code: "internal_error", Message: "logical index unavailable"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				seed := &wirePlacesSidecar{
+					Version:   wirePlacesCacheVersion,
+					UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+					Sessions: map[string]memsrc.WireSessionPlace{
+						"seg-cached": {Found: true, LogicalID: "conv-cached-root", Space: "botanical"},
+					},
+				}
+				if err := saveWirePlacesSidecar(dir, seed); err != nil {
+					t.Fatal(err)
+				}
+				st, err := store.Open(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				hub := startFakeHub(t, map[string]func(json.RawMessage) (any, error){
+					"assistant.conversations": func(json.RawMessage) (any, error) {
+						return wire.AssistantConversationsResult{Items: []wire.AssistantConversation{}}, nil
+					},
+					"assistant.session_places": func(json.RawMessage) (any, error) {
+						return nil, tc.err
+					},
+				})
+				st.Lock()
+				st.S.Entries["e-keep"] = &entry.Entry{
+					ID: "e-keep", Facet: entry.Workflow, Status: entry.Stable, Count: 1,
+					Text: "Check garden gate", First: "2026-08-01", Last: "2026-08-10",
+					Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/persona-seg-cached", Day: "2026-08-10"}},
+				}
+				st.Unlock()
+
+				a := newApp()
+				a.dataDir = dir
+				a.hub = hub
+				a.setHubCapabilities([]string{
+					wire.HubCapabilityMemoryApplicability,
+					wire.HubCapabilityAssistantSessionPlaces,
+				})
+				t.Cleanup(a.Close)
+
+				cfg := curate.Defaults()
+				cfg.WireApplicability = true
+				a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}, Lang: "zh-Hans"}
+				st.Lock()
+				a.openWirePlaces(st.Dir, st.S)
+				a.c.Publish()
+				st.Unlock()
+				a.scheduleWirePlacesRefresh("test-err-keep", false)
+				a.drainWirePlaces()
+
+				idx := a.wirePlaceIndexSnapshot()
+				if idx == nil || idx.Sessions["seg-cached"].LogicalID != "conv-cached-root" {
+					t.Fatalf("existing cached session lost on %s: idx=%+v", tc.name, idx)
+				}
+				onDisk, err := loadWirePlacesSidecar(dir)
+				if err != nil || onDisk.Sessions["seg-cached"].LogicalID != "conv-cached-root" {
+					t.Fatalf("on-disk cached session lost on %s: err=%v sc=%+v", tc.name, err, onDisk)
+				}
+			})
+		}
 	})
 }

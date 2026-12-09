@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -443,6 +444,149 @@ func TestHubConversationPlacesNoOriginSpaceFallbackAndPageLimitError(t *testing.
 		}
 		if pages != maxConversationPlacePages || len(places) != maxConversationPlacePages {
 			t.Fatalf("pages=%d len(places)=%d, want %d", pages, len(places), maxConversationPlacePages)
+		}
+	})
+}
+
+func TestHubSessionPlacesBatchingDedupeAndErrors(t *testing.T) {
+	t.Run("batches_at_200_dedupes_and_preserves_verbatim_fields", func(t *testing.T) {
+		var batchSizes []int
+		var firstBatch []string
+		hub := hubFor(t, map[string]func(json.RawMessage) (any, error){
+			"assistant.session_places": func(raw json.RawMessage) (any, error) {
+				var p wire.AssistantSessionPlacesParams
+				if err := json.Unmarshal(raw, &p); err != nil {
+					t.Fatal(err)
+				}
+				batchSizes = append(batchSizes, len(p.Ids))
+				if len(batchSizes) == 1 {
+					firstBatch = slices.Clone(p.Ids)
+				}
+				items := make([]wire.AssistantSessionPlace, 0, len(p.Ids))
+				for _, id := range p.Ids {
+					switch id {
+					case "seg-child-01":
+						items = append(items, wire.AssistantSessionPlace{
+							ID:        wire.AssistantSessionPlaceID(id),
+							LogicalID: wire.AssistantSessionPlaceID("Conv-Root-01"),
+							Found:     true,
+							Space:     "Botanical",
+						})
+					case "conv-main-01":
+						items = append(items, wire.AssistantSessionPlace{
+							ID:        wire.AssistantSessionPlaceID(id),
+							LogicalID: wire.AssistantSessionPlaceID(id),
+							Found:     true,
+							Main:      true,
+						})
+					case "conv-leader-01":
+						items = append(items, wire.AssistantSessionPlace{
+							ID:        wire.AssistantSessionPlaceID(id),
+							LogicalID: wire.AssistantSessionPlaceID(id),
+							Found:     true,
+							Project:   "Orchard-Alpha",
+						})
+					default:
+						items = append(items, wire.AssistantSessionPlace{
+							ID:        wire.AssistantSessionPlaceID(id),
+							LogicalID: wire.AssistantSessionPlaceID(id),
+							Found:     false,
+						})
+					}
+				}
+				return wire.AssistantSessionPlacesResult{Items: items}, nil
+			},
+		})
+
+		ids := []string{"", "   ", "seg-child-01", "conv-main-01", "seg-child-01", "conv-leader-01"}
+		for i := 0; i < 202; i++ {
+			ids = append(ids, fmt.Sprintf("extra-id-%03d", i))
+		}
+		got, err := (Hub{H: hub}).SessionPlaces(context.Background(), ids)
+		if err != nil {
+			t.Fatalf("SessionPlaces: %v", err)
+		}
+		if !slices.Equal(batchSizes, []int{200, 5}) {
+			t.Fatalf("batchSizes = %v, want [200 5]", batchSizes)
+		}
+		if len(firstBatch) != 200 || firstBatch[0] != "seg-child-01" || firstBatch[1] != "conv-main-01" || firstBatch[2] != "conv-leader-01" {
+			t.Fatalf("firstBatch prefix = %v", firstBatch[:min(5, len(firstBatch))])
+		}
+		if len(got) != 205 {
+			t.Fatalf("len(got) = %d, want 205", len(got))
+		}
+		wantHead := []SessionPlace{
+			{ID: "seg-child-01", LogicalID: "Conv-Root-01", Found: true, Space: "Botanical"},
+			{ID: "conv-main-01", LogicalID: "conv-main-01", Found: true, Main: true},
+			{ID: "conv-leader-01", LogicalID: "conv-leader-01", Found: true, Project: "Orchard-Alpha"},
+		}
+		if !slices.Equal(got[:3], wantHead) {
+			t.Fatalf("got[:3] = %+v, want %+v", got[:3], wantHead)
+		}
+		if got[3].Found || got[3].Space != "" || got[3].Project != "" || got[3].Main {
+			t.Fatalf("unknown id = %+v, want Found=false with empty coordinates", got[3])
+		}
+	})
+
+	t.Run("empty_or_blank_ids_issue_zero_rpcs", func(t *testing.T) {
+		calls := 0
+		hub := hubFor(t, map[string]func(json.RawMessage) (any, error){
+			"assistant.session_places": func(json.RawMessage) (any, error) {
+				calls++
+				return wire.AssistantSessionPlacesResult{}, nil
+			},
+		})
+		got, err := (Hub{H: hub}).SessionPlaces(context.Background(), []string{"", " \t "})
+		if err != nil {
+			t.Fatalf("SessionPlaces blank: %v", err)
+		}
+		if calls != 0 || len(got) != 0 {
+			t.Fatalf("calls=%d len(got)=%d, want 0", calls, len(got))
+		}
+	})
+
+	t.Run("unknown_method_maps_to_ErrNoAccess", func(t *testing.T) {
+		hub := hubFor(t, map[string]func(json.RawMessage) (any, error){
+			"assistant.session_places": func(json.RawMessage) (any, error) {
+				return nil, &ext.Error{Code: wire.ErrorCodeUnknownMethod, Message: "unknown method"}
+			},
+		})
+		if _, err := (Hub{H: hub}).SessionPlaces(context.Background(), []string{"conv-1"}); !errors.Is(err, ErrNoAccess) {
+			t.Fatalf("err = %v, want ErrNoAccess", err)
+		}
+	})
+
+	t.Run("transient_error_on_second_batch_aborts_without_partial_success", func(t *testing.T) {
+		calls := 0
+		hub := hubFor(t, map[string]func(json.RawMessage) (any, error){
+			"assistant.session_places": func(raw json.RawMessage) (any, error) {
+				calls++
+				if calls == 2 {
+					return nil, &ext.Error{Code: "internal_error", Message: "logical index busy"}
+				}
+				var p wire.AssistantSessionPlacesParams
+				_ = json.Unmarshal(raw, &p)
+				items := make([]wire.AssistantSessionPlace, 0, len(p.Ids))
+				for _, id := range p.Ids {
+					items = append(items, wire.AssistantSessionPlace{
+						ID:        wire.AssistantSessionPlaceID(id),
+						LogicalID: wire.AssistantSessionPlaceID(id),
+						Found:     true,
+					})
+				}
+				return wire.AssistantSessionPlacesResult{Items: items}, nil
+			},
+		})
+		ids := make([]string, 205)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("conv-t-%03d", i)
+		}
+		got, err := (Hub{H: hub}).SessionPlaces(context.Background(), ids)
+		if err == nil || errors.Is(err, ErrNoAccess) {
+			t.Fatalf("err = %v, want non-ErrNoAccess transient error", err)
+		}
+		if got != nil || calls != 2 {
+			t.Fatalf("got=%v calls=%d, want nil result and 2 calls", len(got), calls)
 		}
 	})
 }

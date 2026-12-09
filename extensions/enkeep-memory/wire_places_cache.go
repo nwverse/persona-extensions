@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 const (
@@ -33,31 +34,55 @@ const (
 	wirePlacesRefreshTimeout = 30 * time.Second
 )
 
-// ErrWireSessionPlacesUnavailable is returned by the default read-only
-// WireSessionPlacesFetcher until the hub exposes a batch session-places RPC.
+// ErrWireSessionPlacesUnavailable is returned when the hub does not advertise
+// assistant_session_places or rejects assistant.session_places with an
+// access/unsupported error, signaling silent fallback without failing refresh.
 var ErrWireSessionPlacesUnavailable = errors.New("hub session places lookup unavailable")
 
-// WireSessionPlacesQuery identifies one agent session whose authoritative hub
-// coordinates are requested for wire node-ID alignment.
-type WireSessionPlacesQuery struct {
-	MachineID string
-	SessionID string
-	Cwd       string
-}
-
-// WireSessionPlacesFetcher is the read-only extension point for batch-resolving
-// agent session coordinates from the hub. Production defaults to
-// unavailableWireSessionPlacesFetcher until the hub's batch RPC lands; entries
-// requiring session coordinates flow through resolveWireWhereIssue on the
-// conservative path rather than reconstructing mappings via secondary routes.
+// WireSessionPlacesFetcher resolves a batch of bare conversation or
+// task-session IDs through assistant.session_places. Production wires
+// hubWireSessionPlacesFetcher whenever the hub advertises
+// assistant_session_places and falls back silently to
+// unavailableWireSessionPlacesFetcher otherwise.
 type WireSessionPlacesFetcher interface {
-	FetchSessionPlaces(ctx context.Context, queries []WireSessionPlacesQuery) (map[string]memsrc.WireSessionPlace, error)
+	FetchSessionPlaces(ctx context.Context, ids []string) (map[string]memsrc.WireSessionPlace, error)
 }
 
 type unavailableWireSessionPlacesFetcher struct{}
 
-func (unavailableWireSessionPlacesFetcher) FetchSessionPlaces(context.Context, []WireSessionPlacesQuery) (map[string]memsrc.WireSessionPlace, error) {
+func (unavailableWireSessionPlacesFetcher) FetchSessionPlaces(context.Context, []string) (map[string]memsrc.WireSessionPlace, error) {
 	return nil, ErrWireSessionPlacesUnavailable
+}
+
+type hubWireSessionPlacesFetcher struct {
+	hub *ext.Hub
+}
+
+func (f hubWireSessionPlacesFetcher) FetchSessionPlaces(ctx context.Context, ids []string) (map[string]memsrc.WireSessionPlace, error) {
+	if f.hub == nil {
+		return nil, ErrWireSessionPlacesUnavailable
+	}
+	items, err := convsrc.Hub{H: f.hub}.SessionPlaces(ctx, ids)
+	if err != nil {
+		if errors.Is(err, convsrc.ErrNoAccess) {
+			return nil, ErrWireSessionPlacesUnavailable
+		}
+		return nil, err
+	}
+	out := make(map[string]memsrc.WireSessionPlace, len(items))
+	for _, it := range items {
+		if it.ID == "" {
+			continue
+		}
+		out[it.ID] = memsrc.WireSessionPlace{
+			Found:     it.Found,
+			LogicalID: it.LogicalID,
+			Main:      it.Main,
+			Space:     it.Space,
+			Project:   it.Project,
+		}
+	}
+	return out, nil
 }
 
 func isUnavailableWireSessionPlacesFetcher(f WireSessionPlacesFetcher) bool {
@@ -267,10 +292,11 @@ func loadWirePlacesSidecarStatusAt(dir string, now time.Time) (*wirePlacesSideca
 				continue
 			}
 			clean.Sessions[k] = memsrc.WireSessionPlace{
-				Found:   v.Found,
-				Space:   v.Space,
-				Project: v.Project,
-				TodoID:  v.TodoID,
+				Found:     v.Found,
+				LogicalID: v.LogicalID,
+				Main:      v.Main,
+				Space:     v.Space,
+				Project:   v.Project,
 			}
 		}
 	}
@@ -366,6 +392,9 @@ func (a *app) wirePlacesDir() string {
 func (a *app) wireSessionPlacesFetcherLocked() WireSessionPlacesFetcher {
 	if a.wirePlaces.sessionFetcher != nil {
 		return a.wirePlaces.sessionFetcher
+	}
+	if a.hub != nil && a.hubSupportsSessionPlaces() {
+		return hubWireSessionPlacesFetcher{hub: a.hub}
 	}
 	return unavailableWireSessionPlacesFetcher{}
 }
@@ -657,7 +686,7 @@ func (a *app) executeWirePlacesRefresh(
 	}
 
 	var fallbackProjects []entry.KBProject
-	var sessionQueries []WireSessionPlacesQuery
+	var sessionIDs []string
 	wantSessions := needConvs && !isUnavailableWireSessionPlacesFetcher(sessionFetcher)
 	if (wantSessions || startProjGen == 0) && a.c != nil && a.c.Live != nil {
 		if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
@@ -665,15 +694,15 @@ func (a *app) executeWirePlacesRefresh(
 				fallbackProjects = cloneKBProjects(snap.State.Exits.Projects)
 			}
 			if wantSessions {
-				sessionQueries = collectAgentSessionQueriesFromState(snap.State)
+				sessionIDs = collectSessionPlaceIDs(snap.State, a.wirePlacesDir())
 			}
 		}
 	}
 
 	var sessionPlaces map[string]memsrc.WireSessionPlace
 	sessionsLoaded := false
-	if wantSessions && len(sessionQueries) > 0 {
-		got, err := sessionFetcher.FetchSessionPlaces(ctx, sessionQueries)
+	if wantSessions && len(sessionIDs) > 0 {
+		got, err := sessionFetcher.FetchSessionPlaces(ctx, sessionIDs)
 		if err != nil {
 			if ctx.Err() == nil && !errors.Is(err, ErrWireSessionPlacesUnavailable) {
 				a.logf("enkeep-memory: wire places session refresh: %v", err)
@@ -796,42 +825,67 @@ func (a *app) executeWirePlacesRefresh(
 	}
 }
 
-func collectAgentSessionQueriesFromState(st *store.State) []WireSessionPlacesQuery {
-	if st == nil || len(st.Entries) == 0 {
-		return nil
+func extractBareSessionPlaceID(ref string) string {
+	ref = strings.TrimSpace(ref)
+	switch {
+	case strings.HasPrefix(ref, "chats/persona-"):
+		id := strings.TrimPrefix(ref, "chats/persona-")
+		if strings.TrimSpace(id) == "" {
+			return ""
+		}
+		return id
+	case strings.HasPrefix(ref, "agents/"):
+		rest := strings.TrimPrefix(ref, "agents/")
+		machine, session, ok := strings.Cut(rest, "/")
+		if !ok || strings.TrimSpace(machine) == "" || strings.TrimSpace(session) == "" {
+			return ""
+		}
+		return session
+	default:
+		return ""
 	}
+}
+
+// collectSessionPlaceIDs gathers deduplicated bare assistant conversation IDs
+// (from chats/persona-<id>) and bare agent session IDs (from
+// agents/<machine>/<session>) across live entries, claims observations, and
+// applicability correction targets for bounded assistant.session_places lookup.
+func collectSessionPlaceIDs(st *store.State, dir string) []string {
 	seen := make(map[string]bool)
-	var out []WireSessionPlacesQuery
-	for _, e := range st.Entries {
-		if e == nil || !e.Live() {
-			continue
+	var out []string
+	addRef := func(ref string) {
+		id := extractBareSessionPlaceID(ref)
+		if id == "" || seen[id] {
+			return
 		}
-		for _, ev := range e.Evidence {
-			if !strings.HasPrefix(ev.Ref, "agents/") {
+		seen[id] = true
+		out = append(out, id)
+	}
+	if st != nil {
+		for _, e := range st.Entries {
+			if e == nil || !e.Live() {
 				continue
 			}
-			rest := strings.TrimPrefix(ev.Ref, "agents/")
-			machine, session, ok := strings.Cut(rest, "/")
-			if !ok || machine == "" || session == "" {
-				continue
+			for _, ev := range e.Evidence {
+				addRef(ev.Ref)
 			}
-			key := machine + "/" + session
-			if seen[key] {
-				continue
+			if e.Claims != nil {
+				for _, obs := range e.Claims.Obs {
+					addRef(obs.Unit)
+				}
 			}
-			seen[key] = true
-			out = append(out, WireSessionPlacesQuery{
-				MachineID: machine,
-				SessionID: session,
-			})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].MachineID != out[j].MachineID {
-			return out[i].MachineID < out[j].MachineID
+	if strings.TrimSpace(dir) != "" {
+		if events, _, err := store.LoadApplicabilityCorrections(dir); err == nil {
+			for _, ev := range events {
+				if ev.Place != nil && ev.Place.Task != "" {
+					addRef(ev.Place.Task)
+				}
+			}
 		}
-		return out[i].SessionID < out[j].SessionID
-	})
+	}
+	sort.Strings(out)
 	return out
 }
 

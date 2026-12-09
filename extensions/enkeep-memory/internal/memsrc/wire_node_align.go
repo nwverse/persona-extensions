@@ -42,14 +42,23 @@ const (
 	WireDegradeReadingExclusionNotExpressible    = "reading_exclusion_not_expressible"
 )
 
-// WireSessionPlace holds the resolved Hub coordinates for one agent session
-// keyed by "<machine>/<session>". Populated asynchronously from local cache;
-// memory.entries reads only immutable snapshots with zero RPCs.
+// Coarsening reason codes recorded in WireApplicabilityAudit.AlignedCoarsenedReasons.
+const (
+	WireCoarsenLogicalRoot  = "logical_root"
+	WireCoarsenProjectSlug  = "project_slug"
+	WireCoarsenSameSetMerge = "same_set_merge"
+)
+
+// WireSessionPlace holds the resolved Hub coordinates for one bare conversation
+// or task-session ID returned by assistant.session_places, keyed by bare ID.
+// Populated asynchronously from local cache; memory.entries reads only
+// immutable snapshots with zero RPCs.
 type WireSessionPlace struct {
-	Found   bool   `json:"found"`
-	Space   string `json:"space,omitempty"`
-	Project string `json:"project,omitempty"`
-	TodoID  string `json:"todo_id,omitempty"`
+	Found     bool   `json:"found"`
+	LogicalID string `json:"logical_id,omitempty"`
+	Main      bool   `json:"main,omitempty"`
+	Space     string `json:"space,omitempty"`
+	Project   string `json:"project,omitempty"`
 }
 
 // WireConversationPlace holds the resolved Hub space and project slug for one
@@ -63,7 +72,7 @@ type WireConversationPlace struct {
 // consumed by AlignWireWhereForHub on the memory.entries read path.
 type WirePlaceIndex struct {
 	Version       string                           // deterministic fingerprint for pool cache keys
-	Sessions      map[string]WireSessionPlace      // normalized "<machine>/<session>" -> resolved coords
+	Sessions      map[string]WireSessionPlace      // normalized bare session/conversation ID -> resolved coords
 	Conversations map[string]WireConversationPlace // normalized "<convID>" -> resolved coords
 	// projectKeys maps normalized exact project keys (ID, KBSlug(ID), Name,
 	// KBSlug(Name), Aliases, Dirs full paths and directory basenames) to a
@@ -137,15 +146,16 @@ func BuildWirePlaceIndex(projects []entry.KBProject, projectDirs map[string][]st
 	if len(sessions) > 0 {
 		idx.Sessions = make(map[string]WireSessionPlace, len(sessions))
 		for k, v := range sessions {
-			nk := normalizeWireSessionKey(k)
+			nk := normalizeWirePlaceID(k)
 			if nk == "" {
 				continue
 			}
 			idx.Sessions[nk] = WireSessionPlace{
-				Found:   v.Found,
-				Space:   v.Space,
-				Project: v.Project,
-				TodoID:  v.TodoID,
+				Found:     v.Found,
+				LogicalID: v.LogicalID,
+				Main:      v.Main,
+				Space:     v.Space,
+				Project:   v.Project,
 			}
 		}
 	}
@@ -181,29 +191,15 @@ func parseWireKBDirPath(raw string) string {
 	return p
 }
 
-func normalizeWireSessionKey(raw string) string {
-	machine, session, ok := strings.Cut(strings.TrimSpace(raw), "/")
-	if !ok {
-		return ""
-	}
-	m := normalizeWirePlaceID(machine)
-	s := normalizeWirePlaceID(session)
-	if m == "" || s == "" {
-		return ""
-	}
-	return m + "/" + s
-}
-
-func (idx *WirePlaceIndex) lookupSession(machine, session string) (WireSessionPlace, bool) {
+func (idx *WirePlaceIndex) lookupSession(rawID string) (WireSessionPlace, bool) {
 	if idx == nil || len(idx.Sessions) == 0 {
 		return WireSessionPlace{}, false
 	}
-	m := normalizeWirePlaceID(machine)
-	s := normalizeWirePlaceID(session)
-	if m == "" || s == "" {
+	k := normalizeWirePlaceID(rawID)
+	if k == "" {
 		return WireSessionPlace{}, false
 	}
-	sp, ok := idx.Sessions[m+"/"+s]
+	sp, ok := idx.Sessions[k]
 	return sp, ok
 }
 
@@ -306,7 +302,11 @@ func computeWirePlaceIndexVersion(idx *WirePlaceIndex) string {
 			if v.Found {
 				tag = "sess-hit:" + k
 			}
-			writeSep(tag, v.Space+"|"+v.Project+"|"+v.TodoID)
+			mainFlag := "0"
+			if v.Main {
+				mainFlag = "1"
+			}
+			writeSep(tag, v.LogicalID+"|"+mainFlag+"|"+v.Space+"|"+v.Project)
 		}
 	}
 	if len(idx.Conversations) > 0 {
@@ -508,15 +508,32 @@ func resolveProjectFromEvidence(rawProjectID string, backing []*entry.Entry, idx
 			switch {
 			case strings.HasPrefix(ref, "agents/"):
 				rest := strings.TrimPrefix(ref, "agents/")
-				if m, s, ok := strings.Cut(rest, "/"); ok {
-					if sp, ok := idx.lookupSession(m, s); ok && sp.Project != "" {
-						proj = sp.Project
+				if m, s, ok := strings.Cut(rest, "/"); ok && strings.TrimSpace(m) != "" && s != "" {
+					if sp, ok := idx.lookupSession(s); ok && sp.Found {
+						if sp.Project != "" {
+							proj = sp.Project
+						} else if sp.LogicalID != "" {
+							if cp, ok := idx.lookupConversation(sp.LogicalID); ok && cp.Project != "" {
+								proj = cp.Project
+							}
+						}
 					}
 				}
 			case strings.HasPrefix(ref, "chats/persona-"):
 				cid := strings.TrimPrefix(ref, "chats/persona-")
-				if cp, ok := idx.lookupConversation(cid); ok && cp.Project != "" {
-					proj = cp.Project
+				if sp, ok := idx.lookupSession(cid); ok && sp.Found {
+					if sp.Project != "" {
+						proj = sp.Project
+					} else if sp.LogicalID != "" {
+						if cp, ok := idx.lookupConversation(sp.LogicalID); ok && cp.Project != "" {
+							proj = cp.Project
+						}
+					}
+				}
+				if proj == "" {
+					if cp, ok := idx.lookupConversation(cid); ok && cp.Project != "" {
+						proj = cp.Project
+					}
 				}
 			}
 			if proj == "" {
@@ -535,98 +552,141 @@ func resolveProjectFromEvidence(rawProjectID string, backing []*entry.Entry, idx
 	return "", false, false
 }
 
+type wireAlignStats struct {
+	coarsened             bool
+	coarsenedReasons      []string
+	unalignedAgentSession bool
+}
+
+func (s *wireAlignStats) addCoarsened(reason string) {
+	s.coarsened = true
+	if reason != "" && !slices.Contains(s.coarsenedReasons, reason) {
+		s.coarsenedReasons = append(s.coarsenedReasons, reason)
+	}
+}
+
 // alignWirePlaceNode deterministically converts one extension-internal
 // WirePlace to Hub coordinates using idx and backing evidence. Never guesses on
 // ambiguity or conflict, and never trims, lowercases, or collapses whitespace
 // on emitted place IDs (the hub's placeCoord owns normalization).
-func alignWirePlaceNode(node settle.WirePlace, backing []*entry.Entry, idx *WirePlaceIndex) (aligned settle.WirePlace, coarsened bool, ok bool, unalignedReason string) {
+func alignWirePlaceNode(node settle.WirePlace, backing []*entry.Entry, idx *WirePlaceIndex) (aligned settle.WirePlace, coarsenReason string, ok bool, unalignedReason string, unalignedAgentSession bool) {
 	switch node.Kind {
 	case settle.WirePlaceSystem:
 		if !validWirePlaceID(node.ID) {
-			return settle.WirePlace{}, false, false, WireDegradeUnalignedSpace
+			return settle.WirePlace{}, "", false, WireDegradeUnalignedSpace, false
 		}
-		return node, false, true, ""
+		return node, "", true, "", false
 
 	case settle.WirePlaceSpace:
 		if !validWirePlaceID(node.ID) {
-			return settle.WirePlace{}, false, false, WireDegradeUnalignedSpace
+			return settle.WirePlace{}, "", false, WireDegradeUnalignedSpace, false
 		}
-		return node, false, true, ""
+		return node, "", true, "", false
 
 	case settle.WirePlaceTask:
 		raw := node.ID
 		if raw == "" || !utf8.ValidString(raw) || strings.TrimSpace(raw) == "" || hasWireControlChar(raw) {
-			return settle.WirePlace{}, false, false, WireDegradeUnalignedTask
+			return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, false
 		}
 		switch {
 		case strings.HasPrefix(raw, "chats/persona-"):
 			convID := strings.TrimPrefix(raw, "chats/persona-")
 			if convID == "" {
-				return settle.WirePlace{}, false, false, WireDegradeUnalignedTask
+				return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, false
+			}
+			if sp, hit := idx.lookupSession(convID); hit {
+				if !sp.Found {
+					return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, false
+				}
+				targetID := sp.LogicalID
+				if targetID == "" {
+					targetID = convID
+				}
+				if !validWirePlaceID(targetID) {
+					return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, false
+				}
+				out := node
+				out.ID = targetID
+				if normalizeWirePlaceID(targetID) != normalizeWirePlaceID(convID) {
+					return out, WireCoarsenLogicalRoot, true, "", false
+				}
+				return out, "", true, "", false
 			}
 			if isOfflineTruncatedConvID(convID) {
 				if _, found := idx.lookupConversation(convID); !found {
-					return settle.WirePlace{}, false, false, WireDegradeUnalignedTask
+					return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, false
 				}
 			}
 			out := node
 			out.ID = convID
-			return out, false, true, ""
+			return out, "", true, "", false
 
 		case strings.HasPrefix(raw, "todos/"):
 			todoID := strings.TrimPrefix(raw, "todos/")
 			if todoID == "" {
-				return settle.WirePlace{}, false, false, WireDegradeUnalignedTask
+				return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, false
 			}
 			out := node
 			out.ID = todoID
-			return out, false, true, ""
+			return out, "", true, "", false
 
 		case strings.HasPrefix(raw, "agents/"):
 			rest := strings.TrimPrefix(raw, "agents/")
 			machine, session, hasSlash := strings.Cut(rest, "/")
 			if !hasSlash || strings.TrimSpace(machine) == "" || session == "" {
-				return settle.WirePlace{}, false, false, WireDegradeUnalignedTask
+				return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, true
 			}
-			sp, found := idx.lookupSession(machine, session)
+			sp, found := idx.lookupSession(session)
 			if !found || !sp.Found {
-				return settle.WirePlace{}, false, false, WireDegradeUnalignedTask
+				return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, true
+			}
+			targetID := sp.LogicalID
+			if targetID == "" {
+				targetID = session
+			}
+			if !validWirePlaceID(targetID) {
+				return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, false
 			}
 			out := node
-			if sp.TodoID != "" {
-				out.ID = sp.TodoID
-				return out, true, true, "" // single session aligned to parent todo -> coarsened
+			out.ID = targetID
+			if normalizeWirePlaceID(targetID) != normalizeWirePlaceID(session) {
+				return out, WireCoarsenLogicalRoot, true, "", false
 			}
-			out.ID = session
-			return out, false, true, ""
+			return out, "", true, "", false
 
 		default:
 			// External chats (chats/<non-persona>) and non-session units (asks/,
 			// ledger/, about/me, memory/, docs/, etc.) are not Hub task IDs.
-			return settle.WirePlace{}, false, false, WireDegradeUnalignedTask
+			return settle.WirePlace{}, "", false, WireDegradeUnalignedTask, false
 		}
 
 	case settle.WirePlaceProject:
 		if !validWirePlaceID(node.ID) {
-			return settle.WirePlace{}, false, false, WireDegradeUnalignedProject
+			return settle.WirePlace{}, "", false, WireDegradeUnalignedProject, false
 		}
 		origNorm := normalizeWirePlaceID(node.ID)
 		if slug, found, conflict := resolveProjectFromEvidence(node.ID, backing, idx); conflict {
-			return settle.WirePlace{}, false, false, WireDegradeUnalignedProject
+			return settle.WirePlace{}, "", false, WireDegradeUnalignedProject, false
 		} else if found {
 			out := node
 			out.ID = slug
-			return out, origNorm != normalizeWirePlaceID(slug), true, ""
+			if origNorm != normalizeWirePlaceID(slug) {
+				return out, WireCoarsenProjectSlug, true, "", false
+			}
+			return out, "", true, "", false
 		}
 		if slug, found := idx.LookupKBProject(node.ID); found {
 			out := node
 			out.ID = slug
-			return out, origNorm != normalizeWirePlaceID(slug), true, ""
+			if origNorm != normalizeWirePlaceID(slug) {
+				return out, WireCoarsenProjectSlug, true, "", false
+			}
+			return out, "", true, "", false
 		}
-		return settle.WirePlace{}, false, false, WireDegradeUnalignedProject
+		return settle.WirePlace{}, "", false, WireDegradeUnalignedProject, false
 
 	default:
-		return settle.WirePlace{}, false, false, WireDegradeWhereOtherBounds
+		return settle.WirePlace{}, "", false, WireDegradeWhereOtherBounds, false
 	}
 }
 
@@ -635,33 +695,36 @@ func alignWirePlaceNode(node settle.WirePlace, backing []*entry.Entry, idx *Wire
 // and reading nodes merge), and reports every unaligned node and cross-set
 // collision in issues so resolveWireWhereIssue remains the single disposal
 // function for both Hub pre-check and node-ID alignment.
-func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, backing []*entry.Entry, idx *WirePlaceIndex) (*settle.WireWhere, wireWhereGradeMeta, wireWhereIssues, bool) {
+func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, backing []*entry.Entry, idx *WirePlaceIndex) (*settle.WireWhere, wireWhereGradeMeta, wireWhereIssues, wireAlignStats) {
 	var issues wireWhereIssues
+	var stats wireAlignStats
 	if where == nil {
-		return nil, meta, issues, false
+		return nil, meta, issues, stats
 	}
 	out := &settle.WireWhere{Mode: where.Mode}
 	outMeta := wireWhereGradeMeta{}
-	coarsened := false
 
 	// 1. Align and deduplicate positive Places.
 	if len(where.Places) > 0 {
 		seenPlaces := make(map[string]bool, len(where.Places))
 		out.Places = make([]settle.WirePlace, 0, len(where.Places))
 		for _, p := range where.Places {
-			aligned, coarse, ok, reason := alignWirePlaceNode(p, backing, idx)
+			aligned, coarseReason, ok, reason, agentMiss := alignWirePlaceNode(p, backing, idx)
 			if !ok {
 				if where.Mode == settle.WireModeUnstated {
 					// Unstated provenance places are for display tails only and never
 					// filter; retain unaligned provenance nodes as-is without degrading.
 					pk := wirePlaceKey(p)
 					if seenPlaces[pk] {
-						coarsened = true
+						stats.addCoarsened(WireCoarsenSameSetMerge)
 						continue
 					}
 					seenPlaces[pk] = true
 					out.Places = append(out.Places, p)
 					continue
+				}
+				if agentMiss {
+					stats.unalignedAgentSession = true
 				}
 				invalidSyntax := false
 				if !validWirePlaceKind(p.Kind) || utf8.RuneCountInString(p.Name) > wirePlaceNameMax {
@@ -677,12 +740,12 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 				}
 				continue
 			}
-			if coarse {
-				coarsened = true
+			if coarseReason != "" {
+				stats.addCoarsened(coarseReason)
 			}
 			ak := wirePlaceKey(aligned)
 			if seenPlaces[ak] {
-				coarsened = true
+				stats.addCoarsened(WireCoarsenSameSetMerge)
 				continue
 			}
 			seenPlaces[ak] = true
@@ -703,8 +766,11 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 		for _, x := range where.Excluded {
 			origKey := wirePlaceKey(x)
 			isReading := meta.isReadingExcluded(origKey)
-			aligned, coarse, ok, _ := alignWirePlaceNode(x, backing, idx)
+			aligned, coarseReason, ok, _, agentMiss := alignWirePlaceNode(x, backing, idx)
 			if !ok {
+				if agentMiss {
+					stats.unalignedAgentSession = true
+				}
 				origToAlignedExcl[origKey] = origKey
 				unalignedExclKeys[origKey] = true
 				if !seenExcl[origKey] {
@@ -726,8 +792,8 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 				}
 				continue
 			}
-			if coarse {
-				coarsened = true
+			if coarseReason != "" {
+				stats.addCoarsened(coarseReason)
 			}
 			ak := wirePlaceKey(aligned)
 			origToAlignedExcl[origKey] = ak
@@ -742,7 +808,7 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 				}
 			} else {
 				// Many-to-one merge inside Excluded: coarsened, and user-grade wins.
-				coarsened = true
+				stats.addCoarsened(WireCoarsenSameSetMerge)
 				if !isReading && outMeta.readingExcluded != nil {
 					delete(outMeta.readingExcluded, ak)
 				}
@@ -778,8 +844,11 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 		for _, r := range where.Reincluded {
 			origKey := wirePlaceKey(r)
 			isReading := meta.isReadingReincluded(origKey)
-			aligned, coarse, ok, _ := alignWirePlaceNode(r, backing, idx)
+			aligned, coarseReason, ok, _, agentMiss := alignWirePlaceNode(r, backing, idx)
 			if !ok {
+				if agentMiss {
+					stats.unalignedAgentSession = true
+				}
 				if !seenReinc[origKey] {
 					seenReinc[origKey] = true
 					out.Reincluded = append(out.Reincluded, r)
@@ -800,8 +869,8 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 				}
 				continue
 			}
-			if coarse {
-				coarsened = true
+			if coarseReason != "" {
+				stats.addCoarsened(coarseReason)
 			}
 			ak := wirePlaceKey(aligned)
 			if !seenReinc[ak] {
@@ -815,7 +884,7 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 				}
 			} else {
 				// Many-to-one merge inside Reincluded: coarsened, and user-grade wins.
-				coarsened = true
+				stats.addCoarsened(WireCoarsenSameSetMerge)
 				if !isReading && outMeta.readingReincluded != nil {
 					delete(outMeta.readingReincluded, ak)
 				}
@@ -827,5 +896,5 @@ func alignWireWhereForHub(where *settle.WireWhere, meta wireWhereGradeMeta, back
 		}
 	}
 
-	return out, outMeta, issues, coarsened
+	return out, outMeta, issues, stats
 }

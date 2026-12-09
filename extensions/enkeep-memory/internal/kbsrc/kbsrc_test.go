@@ -140,10 +140,10 @@ func TestDecodeMetaProjectDirs(t *testing.T) {
 		"id": "orchard-alpha",
 		"name": "Orchard Alpha",
 		"aliases": ["North Orchard"],
-		"dirs": ["mac-north:/work/orchard-wt", "/work/shared-shed"]
+		"dirs": ["node-north:/work/orchard-wt", "/work/shared-shed"]
 	}`)
 	pm := DecodeMeta(wire.KBDetail{Kind: "projects", ID: "orchard-alpha", Meta: projMeta})
-	wantDirs := []string{"mac-north:/work/orchard-wt", "/work/shared-shed"}
+	wantDirs := []string{"node-north:/work/orchard-wt", "/work/shared-shed"}
 	if pm.ID != "orchard-alpha" || pm.Name != "Orchard Alpha" || len(pm.Dirs) != len(wantDirs) ||
 		pm.Dirs[0] != wantDirs[0] || pm.Dirs[1] != wantDirs[1] {
 		t.Fatalf("decoded project dirs mismatch: %+v", pm)

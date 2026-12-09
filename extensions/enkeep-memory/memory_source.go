@@ -1104,6 +1104,12 @@ func (a *app) hubCapabilities() []string {
 	return *p
 }
 
+// hubSupportsSessionPlaces reports whether the Hub advertised the
+// assistant_session_places capability during initialize.
+func (a *app) hubSupportsSessionPlaces() bool {
+	return memsrc.HubSupportsAssistantSessionPlaces(a.hubCapabilities())
+}
+
 // setWirePlaceIndex publishes an immutable coordinate alignment snapshot via
 // atomic.Pointer so memory.entries reads never lock or issue synchronous RPCs.
 func (a *app) setWirePlaceIndex(idx *memsrc.WirePlaceIndex) {

@@ -556,7 +556,7 @@ func TestExitAuditWireAlignmentCategoriesAndGradeSeparation(t *testing.T) {
 		e.Text = text
 		e.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: proj}}
 		e.Evidence = []entry.Evidence{{
-			Source: entry.SrcAgent, Ref: "agents/mac-north/sess-" + id, Day: "2026-12-05",
+			Source: entry.SrcAgent, Ref: "agents/node-north/sess-" + id, Day: "2026-12-05",
 			Workspace: proj, Space: "botanical",
 		}}
 		return e
@@ -579,8 +579,23 @@ func TestExitAuditWireAlignmentCategoriesAndGradeSeparation(t *testing.T) {
 	st.S.Entries["synth-user-excl"] = makeGlobal("synth-user-excl", "Store potted lilac cuttings in damp cedar moss.")
 	// 5. Unaligned READING-GRADE exclusion -> aligned_degraded (unaligned_reading_exclusion_dropped, NOT NoSend).
 	st.S.Entries["synth-read-excl"] = makeGlobal("synth-read-excl", "Stack terracotta pots beside the south trellis.")
+	// 6. User-grade exclusion targeting unresolved external coding-agent session -> aligned_no_send + aligned_unaligned_agent_sessions=1.
+	st.S.Entries["synth-agent-excl"] = makeGlobal("synth-agent-excl", "Flush rainwater cistern screen after storms.")
+	// 7. User-grade exclusion targeting segmented conversation remapped to logical root -> aligned_coarsened (logical_root=1), allowed to send.
+	st.S.Entries["synth-logical-root"] = makeGlobal("synth-logical-root", "Turn winter leaf mold piles every third Sunday.")
 
 	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := &wirePlacesSidecar{
+		Version:   wirePlacesCacheVersion,
+		UpdatedAt: "2026-12-07T10:00:00Z",
+		Sessions: map[string]memsrc.WireSessionPlace{
+			"conv-seg-01":   {Found: true, LogicalID: "conv-root-01", Space: "botanical"},
+			"coding-sess-1": {Found: false},
+		},
+	}
+	if err := saveWirePlacesSidecar(dir, sidecar); err != nil {
 		t.Fatal(err)
 	}
 
@@ -603,6 +618,24 @@ func TestExitAuditWireAlignmentCategoriesAndGradeSeparation(t *testing.T) {
 			By:        settle.ApplicabilityByReading,
 			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Source: entry.SrcAssistant, Ref: "draft/synth-r-excl", Day: "2026-12-06", N: 1},
 		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-agent-excl",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Task: "agents/node-north/coding-sess-1"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u-agent", Day: "2026-12-06", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-logical-root",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Task: "chats/persona-conv-seg-01"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u-root", Day: "2026-12-06", N: 1},
+		}),
 	}
 	if _, _, err := store.AppendApplicabilityCorrections(dir, evs); err != nil {
 		t.Fatal(err)
@@ -619,14 +652,21 @@ func TestExitAuditWireAlignmentCategoriesAndGradeSeparation(t *testing.T) {
 	if wa == nil {
 		t.Fatal("expected WireAudit on report")
 	}
-	if wa.Evaluated != 5 || wa.Attached != 4 || wa.NoSend != 1 || wa.TotalViolations() != 0 {
-		t.Fatalf("WireAudit totals = %+v, want Evaluated=5 Attached=4 NoSend=1 Violations=0", wa)
+	if wa.Evaluated != 7 || wa.Attached != 5 || wa.NoSend != 2 || wa.TotalViolations() != 0 {
+		t.Fatalf("WireAudit totals = %+v, want Evaluated=7 Attached=5 NoSend=2 Violations=0", wa)
 	}
-	if wa.AlignedExact != 1 || wa.AlignedCoarsened != 1 || wa.AlignedDegraded != 2 || wa.AlignedNoSend != 1 {
-		t.Fatalf("WireAudit alignment counts = %+v, want exact=1 coarsened=1 degraded=2 no_send=1", wa)
+	if wa.AlignedExact != 1 || wa.AlignedCoarsened != 2 || wa.AlignedDegraded != 2 || wa.AlignedNoSend != 2 {
+		t.Fatalf("WireAudit alignment counts = %+v, want exact=1 coarsened=2 degraded=2 no_send=2", wa)
 	}
-	if !slices.Equal(wa.AlignedNoSendIDs, []string{"synth-user-excl"}) ||
-		wa.NoSendReasons[memsrc.WireNoSendUnalignedUserExclusion] != 1 ||
+	if wa.AlignedCoarsenedReasons[memsrc.WireCoarsenLogicalRoot] != 1 || wa.AlignedCoarsenedReasons[memsrc.WireCoarsenProjectSlug] != 1 {
+		t.Fatalf("AlignedCoarsenedReasons = %+v, want logical_root=1 project_slug=1", wa.AlignedCoarsenedReasons)
+	}
+	if wa.AlignedUnalignedAgents != 1 {
+		t.Fatalf("AlignedUnalignedAgents = %d, want 1", wa.AlignedUnalignedAgents)
+	}
+	if !slices.Contains(wa.AlignedNoSendIDs, "synth-user-excl") || !slices.Contains(wa.AlignedNoSendIDs, "synth-agent-excl") ||
+		len(wa.AlignedNoSendIDs) != 2 ||
+		wa.NoSendReasons[memsrc.WireNoSendUnalignedUserExclusion] != 2 ||
 		wa.DegradedReasons[memsrc.WireDegradeUnalignedProject] != 1 ||
 		wa.DegradedReasons[memsrc.WireDegradeUnalignedReadingExclusionDropped] != 1 {
 		t.Fatalf("WireAudit reasons/IDs = %+v", wa)
@@ -635,7 +675,12 @@ func TestExitAuditWireAlignmentCategoriesAndGradeSeparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(rawWire), "lilac cuttings") {
+	if !strings.Contains(string(rawWire), `"aligned_unaligned_agent_sessions":1`) ||
+		!strings.Contains(string(rawWire), `"logical_root":1`) ||
+		!strings.Contains(string(rawWire), `"project_slug":1`) {
+		t.Fatalf("WireAudit JSON missing new alignment breakdown fields: %s", string(rawWire))
+	}
+	if strings.Contains(string(rawWire), "lilac cuttings") || strings.Contains(string(rawWire), "cistern screen") {
 		t.Fatalf("WireAudit JSON must never carry entry text: %s", string(rawWire))
 	}
 	for _, f := range rep.Failures {

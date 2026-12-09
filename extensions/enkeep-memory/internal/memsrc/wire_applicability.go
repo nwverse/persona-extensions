@@ -31,6 +31,12 @@ func HubSupportsWireReincluded(caps []string) bool {
 	return slices.Contains(caps, wire.HubCapabilityMemoryApplicabilityReincluded)
 }
 
+// HubSupportsAssistantSessionPlaces reports whether the Hub advertised the
+// assistant_session_places capability during initialize.
+func HubSupportsAssistantSessionPlaces(caps []string) bool {
+	return slices.Contains(caps, wire.HubCapabilityAssistantSessionPlaces)
+}
+
 // Wire applicability audit thresholds and Hub memory.entries validation bounds:
 //   - where.mode / who.mode / when.mode: closed enum {limited, any, unstated}
 //   - where.places / where.excluded / where.reincluded: each len <= 32
@@ -148,9 +154,11 @@ type WireApplicabilityAudit struct {
 	Violations              map[string]int `json:"violations,omitempty"`
 	AlignedExact            int            `json:"aligned_exact,omitempty"`
 	AlignedCoarsened        int            `json:"aligned_coarsened,omitempty"`
+	AlignedCoarsenedReasons map[string]int `json:"aligned_coarsened_reasons,omitempty"`
 	AlignedDegraded         int            `json:"aligned_degraded,omitempty"`
 	AlignedNoSend           int            `json:"aligned_no_send,omitempty"`
 	AlignedNoSendIDs        []string       `json:"aligned_no_send_ids,omitempty"`
+	AlignedUnalignedAgents  int            `json:"aligned_unaligned_agent_sessions,omitempty"`
 }
 
 func (a *WireApplicabilityAudit) recordNoSend(entryID, reason string) {
@@ -203,6 +211,16 @@ func (a *WireApplicabilityAudit) recordAlignedNoSend(entryID string) {
 	if id != "" && !slices.Contains(a.AlignedNoSendIDs, id) {
 		a.AlignedNoSendIDs = append(a.AlignedNoSendIDs, id)
 	}
+}
+
+func (a *WireApplicabilityAudit) addAlignedCoarsenedReason(reason string) {
+	if a == nil || reason == "" {
+		return
+	}
+	if a.AlignedCoarsenedReasons == nil {
+		a.AlignedCoarsenedReasons = make(map[string]int)
+	}
+	a.AlignedCoarsenedReasons[reason]++
 }
 
 func (a *WireApplicabilityAudit) addDegraded(reason string) {
@@ -326,6 +344,12 @@ func (a *WireApplicabilityAudit) FormatStatusSummary() string {
 		parts = append(parts, fmt.Sprintf("aligned={exact:%d,coarsened:%d,degraded:%d,no_send:%d}",
 			a.AlignedExact, a.AlignedCoarsened, a.AlignedDegraded, a.AlignedNoSend))
 	}
+	if s := formatAuditCountMap(a.AlignedCoarsenedReasons); s != "" {
+		parts = append(parts, "aligned_coarsened_reasons="+s)
+	}
+	if a.AlignedUnalignedAgents > 0 {
+		parts = append(parts, fmt.Sprintf("aligned_unaligned_agent_sessions=%d", a.AlignedUnalignedAgents))
+	}
 	if s := formatAuditCountMap(a.NoSendReasons); s != "" {
 		parts = append(parts, "no_send_reasons="+s)
 	}
@@ -410,6 +434,12 @@ func (a *WireApplicabilityAudit) Clone() WireApplicabilityAudit {
 			out.Violations[k] = v
 		}
 	}
+	if len(a.AlignedCoarsenedReasons) > 0 {
+		out.AlignedCoarsenedReasons = make(map[string]int, len(a.AlignedCoarsenedReasons))
+		for k, v := range a.AlignedCoarsenedReasons {
+			out.AlignedCoarsenedReasons[k] = v
+		}
+	}
 	if len(a.AlignedNoSendIDs) > 0 {
 		out.AlignedNoSendIDs = slices.Clone(a.AlignedNoSendIDs)
 	}
@@ -475,8 +505,15 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 	}
 	a.AlignedExact += other.AlignedExact
 	a.AlignedCoarsened += other.AlignedCoarsened
+	for k, v := range other.AlignedCoarsenedReasons {
+		if a.AlignedCoarsenedReasons == nil {
+			a.AlignedCoarsenedReasons = make(map[string]int)
+		}
+		a.AlignedCoarsenedReasons[k] += v
+	}
 	a.AlignedDegraded += other.AlignedDegraded
 	a.AlignedNoSend += other.AlignedNoSend
+	a.AlignedUnalignedAgents += other.AlignedUnalignedAgents
 	for _, id := range other.AlignedNoSendIDs {
 		if id != "" && !slices.Contains(a.AlignedNoSendIDs, id) {
 			a.AlignedNoSendIDs = append(a.AlignedNoSendIDs, id)
@@ -752,10 +789,13 @@ func finalizeFoldedWireWithContext(id string, r settle.ClaimsReading, correction
 
 	var issues wireWhereIssues
 	alignedRan := false
-	alignedCoarsened := false
+	var alignStats wireAlignStats
 	if opts.PlaceIndex != nil {
 		alignedRan = true
-		where, meta, issues, alignedCoarsened = alignWireWhereForHub(where, meta, backing, opts.PlaceIndex)
+		where, meta, issues, alignStats = alignWireWhereForHub(where, meta, backing, opts.PlaceIndex)
+	}
+	if alignedRan && alignStats.unalignedAgentSession && audit != nil {
+		audit.AlignedUnalignedAgents++
 	}
 
 	if !CheckWireSystemMapping(opts.ExpectedHubSystemID) {
@@ -815,6 +855,11 @@ func finalizeFoldedWireWithContext(id string, r settle.ClaimsReading, correction
 		if len(unenforced) > 0 {
 			if audit != nil {
 				audit.recordNoSendReasons(id, unenforced...)
+				if alignedRan && alignDegraded &&
+					(slices.Contains(unenforced, settle.UserPartialExclusionWhere) ||
+						slices.Contains(unenforced, settle.SeedLimitedScopeWhere)) {
+					audit.recordAlignedNoSend(id)
+				}
 			}
 			return WireFoldResult{
 				NoSend: true,
@@ -855,8 +900,11 @@ func finalizeFoldedWireWithContext(id string, r settle.ClaimsReading, correction
 		switch {
 		case alignDegraded:
 			audit.AlignedDegraded++
-		case alignedCoarsened:
+		case alignStats.coarsened:
 			audit.AlignedCoarsened++
+			for _, reason := range alignStats.coarsenedReasons {
+				audit.addAlignedCoarsenedReason(reason)
+			}
 		default:
 			audit.AlignedExact++
 		}

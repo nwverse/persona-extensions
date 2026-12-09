@@ -161,7 +161,24 @@ const maxConversationPlacePages = 200
 // complete.
 var ErrConversationPlacesTruncated = errors.New("assistant.conversations exceeded page limit")
 
-// Hub reads the conversations with assistant.conversations and assistant.messages (scope assistant.read).
+// SessionPlace holds one resolved coordinate record returned by
+// assistant.session_places verbatim without trimming, lowercasing, or
+// whitespace rewriting.
+type SessionPlace struct {
+	ID        string
+	LogicalID string
+	Found     bool
+	Main      bool
+	Space     string
+	Project   string
+}
+
+// maxSessionPlacesBatch bounds each assistant.session_places RPC request to
+// the schema limit (assistant.schema.json maxItems: 200).
+const maxSessionPlacesBatch = 200
+
+// Hub reads the conversations with assistant.conversations, assistant.messages,
+// and assistant.session_places (scope assistant.read).
 type Hub struct{ H *ext.Hub }
 
 func (h Hub) Conversations(ctx context.Context, since, until time.Time) ([]Conversation, error) {
@@ -269,6 +286,57 @@ func (h Hub) ConversationPlaces(ctx context.Context, since time.Time) ([]Convers
 		p.Offset = *r.NextOffset
 	}
 	return out, fmt.Errorf("assistant.conversations exceeded %d pages: %w", maxConversationPlacePages, ErrConversationPlacesTruncated)
+}
+
+// SessionPlaces resolves bare conversation or task-session IDs through
+// assistant.session_places in bounded batches of at most maxSessionPlacesBatch
+// (200), ignoring blank IDs and collapsing exact duplicates in first-seen order.
+// Any RPC error aborts and returns a mapped error without partial success so
+// callers never overwrite cached coordinates after a transient failure.
+func (h Hub) SessionPlaces(ctx context.Context, ids []string) ([]SessionPlace, error) {
+	if h.H == nil {
+		return nil, ErrNoAccess
+	}
+	clean := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		if strings.TrimSpace(raw) == "" || seen[raw] {
+			continue
+		}
+		seen[raw] = true
+		clean = append(clean, raw)
+	}
+	if len(clean) == 0 {
+		return nil, nil
+	}
+	out := make([]SessionPlace, 0, len(clean))
+	for start := 0; start < len(clean); start += maxSessionPlacesBatch {
+		end := min(start+maxSessionPlacesBatch, len(clean))
+		r, err := h.H.AssistantSessionPlaces(ctx, wire.AssistantSessionPlacesParams{
+			Ids: clean[start:end],
+		})
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		for _, item := range r.Items {
+			id := item.ID.String()
+			if id == "" {
+				continue
+			}
+			sp := SessionPlace{
+				ID:        id,
+				LogicalID: item.LogicalID.String(),
+				Found:     item.Found,
+			}
+			if item.Found {
+				sp.Main = item.Main
+				sp.Space = item.Space
+				sp.Project = item.Project
+			}
+			out = append(out, sp)
+		}
+	}
+	return out, nil
 }
 
 // maxPages bounds one conversation-day's reading: a page can be empty after a long stretch of tool work, so the

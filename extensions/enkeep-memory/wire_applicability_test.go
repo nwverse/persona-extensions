@@ -579,7 +579,7 @@ func TestAppWireApplicabilityHardcodedBaselineAllFiveOffCombinations(t *testing.
 		a.setWirePlaceIndex(memsrc.BuildWirePlaceIndex(
 			[]entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}},
 			map[string][]string{"orchard-alpha": {"/work/orchard-alpha"}},
-			map[string]memsrc.WireSessionPlace{"mac-north/sess-01": {Found: true, Space: "botanical", Project: "orchard-alpha", TodoID: "todo-01"}},
+			map[string]memsrc.WireSessionPlace{"sess-01": {Found: true, LogicalID: "conv-root-01", Space: "botanical", Project: "orchard-alpha"}},
 			map[string]memsrc.WireConversationPlace{"conv-01": {Space: "botanical", Project: "orchard-alpha"}},
 		))
 		a.wireReader = reader
