@@ -38,7 +38,7 @@ func (t tr) promotionBasisText(r *ledger.LedgerRule) string {
 	method := b.Method
 	switch b.Method {
 	case ledger.PromotionMethod1107Strict:
-		method = t.s("自动晋升", "auto-promotion")
+		method = t.s("严格自动晋升", "strict auto-promotion")
 	case ledger.PromotionMethod2w2sRelaxed:
 		method = t.s("2周2会话 自动", "2w2s auto")
 	case ledger.PromotionMethodUser:
@@ -61,7 +61,7 @@ func (a *app) shadowStatusRow(t tr, ls *ledger.State) wire.Component {
 	if a.standingPromoteMode() == ledger.StandingAutoPromoteActive {
 		return wire.Component{Type: wire.ComponentRow,
 			Title:    t.s("常驻自动晋升：已开闸（active）", "Standing auto-promotion: active"),
-			Subtitle: t.s("通过全部安全闸的规则按自动晋升门槛生效", "Rules passing every safety gate take effect under the auto-promotion thresholds"),
+			Subtitle: t.s("通过全部安全闸的规则按严格自动晋升门槛生效", "Rules passing every safety gate take effect under the strict auto-promotion thresholds"),
 			Badge:    &wire.Badge{Text: "active", Tone: wire.ToneCaution}}
 	}
 	standing, hard, hot := 0, 0, 0
