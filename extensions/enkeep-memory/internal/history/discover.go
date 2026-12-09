@@ -75,7 +75,7 @@ type DiscoverDeps struct {
 }
 
 // DiscoverReport is the structured outcome of one reconciliation round. Every counter is
-// deterministic and safe to assert in tests and to surface in the H5 status page.
+// deterministic and safe to assert in tests and to surface in the history status view.
 type DiscoverReport struct {
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at,omitempty"`

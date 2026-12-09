@@ -18,11 +18,11 @@
 //	                                       rerun the curation on a read-only copy of a knowledge base with a real
 //	                                       model through a local command line, for evaluation (README)
 //	enkeep-memory accept -state DIR -out DIR [-day YYYY-MM-DD] [-kb DIR] [-judge pi|none] [-model M] [-save]
-//	                                       the acceptance readings and samples of one state (design §9): R1…R8,
+//	                                       the acceptance readings and samples of one state: R1…R8,
 //	                                       R4.<type>, F1, U1…U8, the empty-talk and abstract checks, the F1 and
 //	                                       speaker samples, pre-judged by a non-Anthropic model
 //	enkeep-memory smoke -agents-dir DIR -from D -to D -state DIR -out DIR
-//	                                       the regression smoke (9.5): questions drawn by position from the user's
+//	                                       the regression smoke: questions drawn by position from the user's
 //	                                       answered cards, predicted without and with the curated results
 //	enkeep-memory compact-events -state DIR [-dry] [-keep-orphan-runs=false]
 //	                                       losslessly convert legacy v1 events to v2, separate orphan weekly runs,

@@ -129,7 +129,7 @@ func exitGateCmd(args []string) error {
 	fs := flag.NewFlagSet("exit-gate", flag.ContinueOnError)
 	statePath := fs.String("state", "", "state directory containing state.json, or a state.json file (read only)")
 	claimsReadFlag := fs.String("claims-read", "", "claims reading mode: off, shadow, or on (default: on; overrides ENKEEP_CLAIMS_READ)")
-	lang := fs.String("lang", "en", "language for the W2 surface wording: en or zh-Hans")
+	lang := fs.String("lang", "en", "language for the self-card surface wording: en or zh-Hans")
 	today := fs.String("today", "", "as-of day YYYY-MM-DD (default: latest active day)")
 	if err := fs.Parse(args); err != nil {
 		return err

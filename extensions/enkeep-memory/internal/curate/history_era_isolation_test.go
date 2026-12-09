@@ -105,8 +105,8 @@ func TestThresholdSettleHistoryRuleNotPromoted(t *testing.T) {
 	if d.Status != entry.Candidate {
 		t.Fatalf("history-only rule status = %s, want candidate (decision=%+v)", d.Status, d)
 	}
-	if !strings.Contains(d.Why, "I-8") {
-		t.Fatalf("history rule decision reason = %q, want an I-8 marker", d.Why)
+	if !strings.Contains(d.Why, "history-era settler path") {
+		t.Fatalf("history rule decision reason = %q, want a history-era settler path marker", d.Why)
 	}
 	if ask {
 		t.Fatal("history-only rule must not raise a dormant ask")
@@ -134,7 +134,7 @@ func TestThresholdSettleHistoryRuleNotPromoted(t *testing.T) {
 		Days: []string{"2024-01-01", "2024-02-01", "2024-03-01"},
 	}
 	d2, _ := Settle(&store.State{}, liveRule, liveTally, "2026-12-05")
-	if strings.Contains(d2.Why, "I-8") {
+	if strings.Contains(d2.Why, "history-era settler path") {
 		t.Fatalf("live rule must not be blocked by the history-era guard: %q", d2.Why)
 	}
 	if d2.Status != entry.Stable {
@@ -360,8 +360,8 @@ func TestHistoryEraPureHistoryBlocksAllLegacyShortcuts(t *testing.T) {
 			if d.Status != entry.Candidate {
 				t.Fatalf("pure-history %s promoted to %s (why=%q)", name, d.Status, d.Why)
 			}
-			if !strings.Contains(d.Why, "I-8") {
-				t.Fatalf("block reason %q must cite I-8", d.Why)
+			if !strings.Contains(d.Why, "history-era settler path") {
+				t.Fatalf("block reason %q must cite history-era settler path", d.Why)
 			}
 		})
 	}

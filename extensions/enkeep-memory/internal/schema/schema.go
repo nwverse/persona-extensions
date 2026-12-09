@@ -16,7 +16,7 @@ const (
 	// DailyPrompt daily/22 rewords two example sentences in the prompt with neutral ones; the
 	// rules are unchanged.
 	// DailyPrompt daily/21 adds the deterministic `provenance` birth-context block to the
-	// input and the RE2-5 scope discipline (scope names only places; space names go to the
+	// input and strict scope discipline (scope names only places; space names go to the
 	// condition; S-codes never appear in output; unresolved deictics keep the words plus a
 	// fixed language-matched note; time words go to durable/horizon). Scope WRITING keeps
 	// the main behavior (empty scope -> global default); the transitional
@@ -368,7 +368,7 @@ type Conflict struct {
 	Reason string   `json:"reason"`
 }
 
-// MemoryInput is one admitted unit for the memory pass (design chapter 6): the user's own turns with a few lines of
+// MemoryInput is one admitted unit for the memory pass: the user's own turns with a few lines of
 // context around each, judged sentence by sentence.
 type MemoryInput struct {
 	Day          string        `json:"day"`

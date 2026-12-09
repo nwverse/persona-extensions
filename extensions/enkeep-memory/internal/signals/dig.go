@@ -628,7 +628,7 @@ func toEntry(o *Options, st *store.State, s *session, rec *entry.Dig, m mined, s
 		e.Type = firstNonEmpty(m.Type, m.Kind)
 		e.Scopes = []entry.Scope{{Kind: entry.ScopeObject, Name: e.Object}}
 		if entry.On(st.Switches, entry.K8AutoEffective) {
-			// Shown by the tool results themselves: one is enough (5.5), and K8 makes it effective at once.
+			// Shown by the tool results themselves: one sighting is enough, and K8 makes it effective at once.
 			e.Status = entry.Stable
 		}
 	}

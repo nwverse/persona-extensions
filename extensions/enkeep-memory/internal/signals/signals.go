@@ -1,4 +1,4 @@
-// Package signals keeps the correction ledger of facet ① (design 5.1) and learns from friction (3.1): it reads the
+// Package signals keeps the correction ledger of facet ① and learns from friction: it reads the
 // day's words and folded work from the hub, screens them without a model (word lists, folded error counts, cards,
 // to-dos, how sessions ended), lets a model decide whether and where to dig, reads only that stretch of tool calls
 // and results, and turns what it shows into entries (② mostly, ① and ④ from the user's own words).
@@ -237,7 +237,7 @@ type DayStats struct {
 	FoldBytes      int `json:"fold_bytes"`
 	SegmentBytes   int `json:"segment_bytes"`
 	Segments       int `json:"segments"`
-	FoldsUnknown   int `json:"folds_unknown"` // folds without error counts (hub without H3): not read as "no errors"
+	FoldsUnknown   int `json:"folds_unknown"` // folds without error counts (hub without fold metadata): not read as "no errors"
 	RefusedBatches int `json:"refused_batches,omitempty"`
 	RefusedSkipped int `json:"refused_skipped,omitempty"`
 }

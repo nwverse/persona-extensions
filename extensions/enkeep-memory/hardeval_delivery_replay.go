@@ -1152,13 +1152,13 @@ func hardevalDeliveryReplay(args []string) error {
 	exportTargetsPath := fs.String("export-targets", "", "optional path to write resolved anonymous incident_id -> [target_entry_ids...] JSON")
 	baselinePath := fs.String("baseline", "", "optional prior delivery-replay-*.json for displacement comparison")
 	sliceByFlag := fs.String("slice-by", sliceByFirstSeen, "entry temporal slicing field: first_seen | ingested_at")
-	gateMinDel := fs.Int("gate-min-delivered", 14, "V7-2 gate threshold: minimum prior-memory incidents delivered")
-	gateMaxDisp := fs.Int("gate-max-displacement", 0, "V7-2 gate threshold: maximum baseline-delivered incidents displaced")
-	gateMaxTierCMed := fs.Float64("gate-max-tierc-median", 0.50, "V7-2 gate threshold: maximum median Tier C share in non-empty tag windows")
-	gateMaxInboxTierC := fs.Int("gate-max-inbox-tierc", 1, "V7-2 gate threshold: maximum Tier C items in Inbox 1 KiB window")
-	enforceGate := fs.Bool("enforce-gate", false, "return non-zero error if any V7-2 gate threshold fails")
-	armV8Flag := fs.Bool("arm-v8", false, "run v0.8 mirror Arm-V8 (HC-3 turn dedup + HC-4 H1 project match)")
-	projectMapPath := fs.String("project-map", "", "optional JSON mapping incident_id -> explicit project slug for HC-4 recall")
+	gateMinDel := fs.Int("gate-min-delivered", 14, "delivery gate threshold: minimum prior-memory incidents delivered")
+	gateMaxDisp := fs.Int("gate-max-displacement", 0, "delivery gate threshold: maximum baseline-delivered incidents displaced")
+	gateMaxTierCMed := fs.Float64("gate-max-tierc-median", 0.50, "delivery gate threshold: maximum median Tier C share in non-empty tag windows")
+	gateMaxInboxTierC := fs.Int("gate-max-inbox-tierc", 1, "delivery gate threshold: maximum Tier C items in Inbox 1 KiB window")
+	enforceGate := fs.Bool("enforce-gate", false, "return non-zero error if any delivery gate threshold fails")
+	armV8Flag := fs.Bool("arm-v8", false, "run v0.8 mirror Arm-V8 (turn dedup + project match)")
+	projectMapPath := fs.String("project-map", "", "optional JSON mapping incident_id -> explicit project slug for project recall")
 	outDir := fs.String("out", "", "optional directory to write delivery-replay-<label>.{json,md}")
 	label := fs.String("label", "replay", "output label")
 	promoteModeFlag := addPromoteModeFlag(fs)
@@ -1886,7 +1886,7 @@ func formatDeliveryReplayMarkdown(rep deliveryReplayReport, minDel, maxDisp int,
 			fmt.Fprintf(&b, "| baseline comparison (%s) | base_del=%d, retained=%d, gained=%d, **displaced=%d** |\n",
 				s.BaselineSource, s.BaselineDeliveredCount, len(s.RetainedIDs), len(s.GainedIDs), s.DisplacementCount)
 		}
-		fmt.Fprintf(&b, "| V7-2 gate (del>=%d, disp<=%d, tierC_med<=%.0f%%, inbox<=%d) | pass=%v (%v) |\n",
+		fmt.Fprintf(&b, "| delivery gate (del>=%d, disp<=%d, tierC_med<=%.0f%%, inbox<=%d) | pass=%v (%v) |\n",
 			minDel, maxDisp, 100*maxTierCMed, maxInboxTierC, s.GatePass, s.GateChecks)
 
 		if len(s.WithheldReasonCounts) > 0 {

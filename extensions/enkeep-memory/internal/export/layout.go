@@ -16,17 +16,17 @@ const (
 	// (write drops every file no longer made).
 	SkillsDir  = "assistant/skills"
 	ToolsSkill = "enkeep-machines-and-tools" // ② every stable entry, by object
-	// Exit D: agent project context (H4, kind "project_context"): one file per knowledge-base project, named by the
+	// Exit D: agent project context (kind "project_context"): one file per knowledge-base project, named by the
 	// project's id in the knowledge base, which is the slug the hub looks the file up by (kb.Slug).
 	ProjectsDir = "agent/projects"
-	// Exit E: inbox triage and drafting (H5, kind "inbox_context"), and the lines a draft must never contain.
+	// Exit E: inbox triage and drafting (kind "inbox_context"), and the lines a draft must never contain.
 	InboxContextPath = "inbox/context.md"
 	NeverQuotePath   = "inbox/never_quote.txt"
 	// What was compiled, for the page and the readback: exit → hash, bytes, entries, and per-entry ids.
 	ManifestPath = "exits.json"
 )
 
-// Budgets in bytes (6.3). Exit A sections each keep a floor: no facet crowds out another; an empty section is
+// Budgets in bytes. Exit A sections each keep a floor: no facet crowds out another; an empty section is
 // left out, never filled with placeholder text.
 const (
 	InstructionsMax = 6 * 1024

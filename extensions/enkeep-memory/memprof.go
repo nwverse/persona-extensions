@@ -1795,7 +1795,7 @@ func formatMemprofMarkdown(rep memprofFullReport, label string) string {
 			fmt.Fprintf(&b, "- parity vs full `AcquireCold`: **all_equal=`%v`** (pending=%v matches=%v hit_set=%v keep=%v select_cold=%v)\n",
 				d.Parity.AllEqual, d.Parity.MatchPending, d.Parity.MatchCandidateMatches, d.Parity.MatchHitSetSHA256, d.Parity.MatchColdKeep, d.Parity.MatchSelectCold)
 		}
-		fmt.Fprintf(&b, "- **peaks**: HeapAlloc **%.2f MiB**, HeapInuse **%.2f MiB**, LinuxEquivRSS **%.2f MiB**, Sys **%.2f MiB**, VmRSS **%.2f MiB**, VmHWM **%.2f MiB** (peak stage: `%s`, triggers §5.5 >=240 MiB: `%v`)\n",
+		fmt.Fprintf(&b, "- **peaks**: HeapAlloc **%.2f MiB**, HeapInuse **%.2f MiB**, LinuxEquivRSS **%.2f MiB**, Sys **%.2f MiB**, VmRSS **%.2f MiB**, VmHWM **%.2f MiB** (peak stage: `%s`, triggers the memory-yield threshold >=240 MiB: `%v`)\n",
 			d.PeakHeapAllocMiB, d.PeakHeapInuseMiB, d.PeakLinuxEquivRSSMiB, d.PeakSysMiB, d.PeakVmRSSMiB, d.PeakVmHWMMiB, d.PeakStage.Stage, d.TriggersUnfreeze240MiB)
 
 		fmt.Fprintf(&b, "\n### Daily stage-by-stage memory progression\n\n")

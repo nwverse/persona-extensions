@@ -24,7 +24,8 @@ const (
 const SkipReasonSuperseded = "superseded"
 
 // Era labels stamped on every queued (chat, day) pair. The epoch boundary comes from
-// history_lane.history_horizon via DiscoverConfig; H4 owns the lifecycle semantics.
+// history_lane.history_horizon via DiscoverConfig; slot adjudication lives in internal/settle
+// (history_era.go) and the active-day and frequency-promotion halves live in internal/curate.
 const (
 	EraHistory = "history"
 	EraCurrent = "current"
