@@ -8,8 +8,10 @@ import (
 // append-order state machine behind ComputeApplicability: correction events
 // are replayed in log order with revocation chains resolved first, mirroring
 // the tombstone replay in settle.go (buildTombstoneState) rather than
-// accumulating independent slices. Persisted JSONL codecs live outside this
-// package; this type is the deterministic input ComputeApplicability folds.
+// accumulating independent slices. The JSONL line format, validation, and
+// codec live alongside this file in applicability_log.go, while on-disk
+// persistence and locking live in internal/store; this type is the
+// deterministic input ComputeApplicability folds.
 
 // CorrectionDimension selects which applicability dimension a correction
 // event targets. Every correction must name one dimension; events without an

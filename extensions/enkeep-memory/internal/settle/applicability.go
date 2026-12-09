@@ -889,9 +889,9 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 //     A ScopeProject binds when its normalized name is in knownProjects, equals
 //     any Evidence[i].Workspace on the entry, or the entry has Seed != nil
 //     (known trade-off: a fallback ScopeProject merged onto a seed entry also
-//     binds; audited offline during reconciliation). Passing nil/empty still resolves evidence
-//     workspaces and seed scopes while leaving unverified fallback strings
-//     unstated.
+//     binds; audited offline during reconciliation). Passing nil/empty still
+//     resolves evidence workspaces and seed scopes while leaving unverified
+//     fallback strings unstated.
 //
 // Fields left unset by this adapter (supplied by upstream orchestration
 // wiring): AddressedActors, TodoEnd, TimeUnlimitedStated, MainSpaceNames.
