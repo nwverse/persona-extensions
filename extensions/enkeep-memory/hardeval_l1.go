@@ -129,6 +129,9 @@ func sliceStateBeforeOpt(st *store.State, cutoff, sliceBy string, share bool) *s
 		if len(e.Members) > 0 {
 			cp.Members = slices.Clone(e.Members)
 		}
+		if e.MemberSummary != nil {
+			cp.MemberSummary = sliceMemberSummaryBefore(e.MemberSummary, cutoff)
+		}
 		if share && reflect.DeepEqual(&cp, e) {
 			out.Entries[id] = e
 			continue
@@ -136,6 +139,35 @@ func sliceStateBeforeOpt(st *store.State, cutoff, sliceBy string, share bool) *s
 		out.Entries[id] = &cp
 	}
 	return out
+}
+
+// sliceMemberSummaryBefore filters dated cold-tier ledger leaf summaries strictly before cutoff so
+// time-sliced offline evaluations never observe post-cutoff quotes from MemberSummary projections.
+// When no leaf falls on or after cutoff, ms is returned unchanged to preserve pointer sharing.
+func sliceMemberSummaryBefore(ms *entry.MemberSummary, cutoff string) *entry.MemberSummary {
+	if ms == nil || cutoff == "" || ms.Ledger == nil || len(ms.Ledger.Leaves) == 0 {
+		return ms
+	}
+	hasPostCutoff := false
+	for _, ml := range ms.Ledger.Leaves {
+		if d := heDay(ml.Day); d != "" && d >= cutoff {
+			hasPostCutoff = true
+			break
+		}
+	}
+	if !hasPostCutoff {
+		return ms
+	}
+	cp := ms.Clone()
+	var kept []entry.MemberLeafEvent
+	for _, ml := range cp.Ledger.Leaves {
+		if d := heDay(ml.Day); d != "" && d >= cutoff {
+			continue
+		}
+		kept = append(kept, ml)
+	}
+	cp.Ledger.Leaves = kept
+	return cp
 }
 
 // sliceGraphBefore returns a time-clean view of g keeping only nodes created strictly before cutoff and assertions

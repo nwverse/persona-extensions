@@ -563,6 +563,31 @@ func addSortedUnique(list []string, vals ...string) []string {
 	return out
 }
 
+// mergeSortedUnique unions extra keys into base with O(n log n) deduplication and a single sort pass.
+func mergeSortedUnique(base []string, extra map[string]bool) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, v := range base {
+		v = strings.TrimSpace(v)
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	for v := range extra {
+		v = strings.TrimSpace(v)
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func dayAdd(day string, delta int) string {
 	t, err := time.Parse("2006-01-02", day)
 	if err != nil {
