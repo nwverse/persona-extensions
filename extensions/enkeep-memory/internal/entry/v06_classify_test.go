@@ -280,7 +280,7 @@ func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
 
 	// 2. Redaction constraints using 需要/要 rather than 必须 -> restrict_or_verify.
 	needModalCases := []string{
-		"外发陶罐样品图前需要对批号打码",
+		"外发陶罐清单前要把内部批号隐去",
 		"对外分享果园采摘记录前要匿名化处理",
 		"烘焙坊价目表外发前需要脱敏",
 	}
@@ -298,6 +298,7 @@ func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
 		"Sanitise bakery batch tags before posting the shelf sheet",
 		"Anonymize pottery kiln logs before publishing the firing chart",
 		"Anonymise orchard crate numbers prior to publishing the tally",
+		"Never publish the ceramic catalog without redacting lot codes",
 	}
 	for _, txt := range englishCases {
 		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionRestrictOrVerify {
@@ -319,12 +320,14 @@ func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
 		}
 	}
 
-	// 5. Counterexamples pinning excluded verbs (屏蔽/遮蔽/抹去/替换/去除/清洗/剔除/mask/scrub):
+	// 5. Counterexamples pinning excluded verbs (打码/屏蔽/遮蔽/抹去/替换/去除/清洗/剔除/mask/scrub):
 	// each must preserve its exact pre-change classification.
 	excludedVerbCases := []struct {
 		text string
 		want string
 	}{
+		{"直接打码，不用先写方案", ""},
+		{"外发陶罐样品图前需要对批号打码", ""},
 		{"屏蔽烘焙炉的温度提醒", ""},
 		{"外发陶罐清单前先屏蔽批号列", ""},
 		{"外发陶罐目录前先替换旧版封套", ""},
@@ -351,6 +354,29 @@ func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
 	for _, txt := range noVerbCases {
 		if got := ClassifyPermissionPolarity(txt, ""); got != "" {
 			t.Errorf("no-verb case %q = %q, want empty", txt, got)
+		}
+	}
+
+	// 7. Negation and relaxation phrases waiving redaction must fall back to pre-change classification
+	// rather than being classified as restrict_or_verify or grant_or_relax.
+	relaxGuardCases := []struct {
+		text string
+		want string
+	}{
+		{"不需要脱敏", ""},
+		{"取消脱敏要求", ""},
+		{"外发前不用脱敏", ""},
+		{"无需对陶罐批号隐去", ""},
+		{"已经脱敏过不用再处理", ""},
+		{"跳过匿名化步骤", ""},
+		{"Publish the ceramic catalog without redacting lot codes", ""},
+		{"Skip redaction on draft orchard lists", ""},
+		{"No need to sanitize bakery labels", ""},
+		{"Share a concise summary without redacting orchard notes", PermissionNeutral},
+	}
+	for _, tc := range relaxGuardCases {
+		if got := ClassifyPermissionPolarity(tc.text, ""); got != tc.want {
+			t.Errorf("redaction relax-guard case %q = %q, want %q", tc.text, got, tc.want)
 		}
 	}
 }
