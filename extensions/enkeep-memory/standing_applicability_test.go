@@ -243,7 +243,7 @@ func TestLegacyDefaultsAndByteIdenticalUnselectedProfile(t *testing.T) {
 	}
 	// Legacy must still exclude the core_profile-only ledger rule and non_work_interests portrait claim from standing.
 	for _, e := range resLegacy.Entries {
-		if e.Standing && (e.ID == "lr-synth-core" || e.ID == "portrait:claim:pc-int-1") {
+		if e.Standing && (e.ID == "lr-synth-core" || e.ID == "pc-int-1") {
 			t.Fatalf("legacy standing unexpectedly included %s", e.ID)
 		}
 	}

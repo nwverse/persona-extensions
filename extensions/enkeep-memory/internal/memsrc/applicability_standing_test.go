@@ -514,12 +514,12 @@ func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 	for _, c := range beforeCands {
 		beforeSet[c.ID] = true
 	}
-	for _, wantID := range []string{"portrait:claim:pc-id-1", "portrait:claim:pc-comm-1", "portrait:claim:pc-comm-2", "portrait:claim:pc-val-1", "portrait:claim:pc-think-1", "portrait:claim:pc-int-1", "portrait:claim:pc-int-2"} {
+	for _, wantID := range []string{"pc-id-1", "pc-comm-1", "pc-comm-2", "pc-val-1", "pc-think-1", "pc-int-1", "pc-int-2"} {
 		if !beforeSet[wantID] {
 			t.Fatalf("with NonMainEntityRecallVerified=false, %s must remain standing; got=%v", wantID, mapKeysBool(beforeSet))
 		}
 	}
-	if beforeSet["portrait:claim:pc-sens-1"] {
+	if beforeSet["pc-sens-1"] {
 		t.Fatal("sensitive portrait dimension claim must never enter standing")
 	}
 
@@ -534,10 +534,10 @@ func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 	for _, c := range afterCands {
 		afterSet[c.ID] = true
 	}
-	if !afterSet["portrait:claim:pc-id-1"] {
+	if !afterSet["pc-id-1"] {
 		t.Fatalf("basic identity must stay standing after verification; got=%v", mapKeysBool(afterSet))
 	}
-	for _, movedID := range []string{"portrait:claim:pc-comm-1", "portrait:claim:pc-comm-2", "portrait:claim:pc-val-1", "portrait:claim:pc-think-1", "portrait:claim:pc-int-1", "portrait:claim:pc-int-2"} {
+	for _, movedID := range []string{"pc-comm-1", "pc-comm-2", "pc-val-1", "pc-think-1", "pc-int-1", "pc-int-2"} {
 		if afterSet[movedID] {
 			t.Fatalf("personal detail %s should move out of standing when NonMainEntityRecallVerified=true", movedID)
 		}
@@ -546,7 +546,7 @@ func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 	for _, tr := range afterTraces {
 		traceByID[tr.ID] = tr
 	}
-	if tr := traceByID["portrait:claim:pc-val-1"]; tr.Disposition != entry.ExitDispRecallOnly {
+	if tr := traceByID["pc-val-1"]; tr.Disposition != entry.ExitDispRecallOnly {
 		t.Fatalf("moved personal detail trace disposition = %q, want recall_only", tr.Disposition)
 	}
 
