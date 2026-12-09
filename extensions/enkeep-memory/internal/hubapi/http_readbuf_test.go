@@ -942,6 +942,81 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 			t.Fatalf("small page after over-by-one cap = %d, want %d (io.ReadAll capacity)", cap(exactBuf), cap(oracleSmall))
 		}
 	})
+
+	t.Run("readall_path_retains_within_cap_limit", func(t *testing.T) {
+		backing := bytes.Repeat([]byte{'m'}, maxReusableResponseBytes+1)
+		probeCap := func(n int) int {
+			raw, err := io.ReadAll(bytes.NewReader(backing[:n]))
+			if err != nil {
+				t.Fatalf("oracle io.ReadAll(%d): %v", n, err)
+			}
+			return cap(raw)
+		}
+
+		// Probe maxReusableResponseBytes (and -1) first so runtimes whose io.ReadAll
+		// produces an exact cap == maxReusableResponseBytes exercise the exact boundary;
+		// otherwise narrow dynamically to the largest payload whose io.ReadAll capacity
+		// stays within maxReusableResponseBytes.
+		bestLen, bestCap := 0, 0
+		for _, candidate := range []int{maxReusableResponseBytes, maxReusableResponseBytes - 1} {
+			if c := probeCap(candidate); c <= maxReusableResponseBytes {
+				bestLen, bestCap = candidate, c
+				break
+			}
+		}
+		if bestLen == 0 {
+			lo, hi := 1, maxReusableResponseBytes-1
+			for hi-lo > 16<<10 {
+				mid := lo + (hi-lo)/2
+				if c := probeCap(mid); c <= maxReusableResponseBytes {
+					lo, bestLen, bestCap = mid, mid, c
+				} else {
+					hi = mid
+				}
+			}
+		}
+		if bestLen == 0 || bestCap == 0 || bestCap > maxReusableResponseBytes {
+			t.Fatalf("failed to find io.ReadAll size within limit %d: len=%d cap=%d",
+				maxReusableResponseBytes, bestLen, bestCap)
+		}
+
+		// Fresh nil buffer takes the io.ReadAll path in readResponseBody.
+		var buf []byte
+		raw, err := readResponseBody(bytes.NewReader(backing[:bestLen]), &buf)
+		if err != nil || !bytes.Equal(raw, backing[:bestLen]) {
+			t.Fatalf("readResponseBody(%d) err=%v len=%d", bestLen, err, len(raw))
+		}
+		if buf == nil || cap(buf) != bestCap {
+			t.Fatalf("readResponseBody(%d) retained buf cap=%d (nil=%v), want %d (<= %d)",
+				bestLen, cap(buf), buf == nil, bestCap, maxReusableResponseBytes)
+		}
+
+		// Subsequent small page reuses the retained backing array.
+		ptr := &raw[0]
+		pSmall := bytes.Repeat([]byte{'k'}, 16<<10)
+		rawSmall, err := readResponseBody(bytes.NewReader(pSmall), &buf)
+		if err != nil || !bytes.Equal(rawSmall, pSmall) {
+			t.Fatalf("small follow-up page err=%v len=%d", err, len(rawSmall))
+		}
+		if cap(buf) != bestCap || &rawSmall[0] != ptr {
+			t.Fatalf("small follow-up cap=%d ptr=%p, want cap=%d ptr=%p", cap(buf), &rawSmall[0], bestCap, ptr)
+		}
+
+		// Overflowing a smaller buffer through io.ReadAll within cap still retains the slice.
+		var bufGrow []byte
+		pInit := bytes.Repeat([]byte{'i'}, 8<<10)
+		if _, err := readResponseBody(bytes.NewReader(pInit), &bufGrow); err != nil {
+			t.Fatalf("init page err=%v", err)
+		}
+		rawGrow, err := readResponseBody(bytes.NewReader(backing[:bestLen]), &bufGrow)
+		if err != nil || !bytes.Equal(rawGrow, backing[:bestLen]) {
+			t.Fatalf("overflow readResponseBody(%d) err=%v len=%d", bestLen, err, len(rawGrow))
+		}
+		if bufGrow == nil || cap(bufGrow) != bestCap {
+			t.Fatalf("overflow readResponseBody(%d) retained buf cap=%d (nil=%v), want %d",
+				bestLen, cap(bufGrow), bufGrow == nil, bestCap)
+		}
+	})
 }
 
 type readStep struct {

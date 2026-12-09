@@ -69,7 +69,7 @@ func (h *HTTP) get(ctx context.Context, kind, path string, q url.Values, out any
 	return h.do(ctx, kind, http.MethodGet, path, q, nil, out)
 }
 
-// maxResponseBytes caps a single hub HTTP response body (256 MiB in production).
+// maxResponseBytes caps a single hub HTTP response body (overridden in tests).
 var maxResponseBytes int64 = 256 << 20
 
 // maxReusableResponseBytes caps the response slice capacity retained across
