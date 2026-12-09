@@ -437,7 +437,6 @@ func TestI2_Band0HotSlotEnforcesAllSafetyGates(t *testing.T) {
 			Kind:               KindRule,
 			Scope:              "global",
 			Text:               text,
-			CompactText:        text,
 			Status:             StatusProposed,
 			Origin:             origin,
 			PermissionPolarity: polarity,
