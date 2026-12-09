@@ -1902,17 +1902,19 @@ func TestPrefetchWindowCloseSummaryLogFormat(t *testing.T) {
 		workers = 4
 	)
 	kb := buildSynthOrchardKB(t, day, "pottery-log", 10)
-	m := &earlyAbortStubModel{prefix: "pottery-log", delay: 2 * time.Millisecond}
+	m := &earlyAbortStubModel{prefix: "pottery-log", delay: 10 * time.Millisecond}
 	c := newSynthPrefetchCurator(t, kb, m, workers)
 	// Leave c.prefetchOpts strictly zero-valued (production path; no test probe injected).
 
-	// Pre-mark 2 of the 10 units as Done so skipped_done=2 is deterministic.
+	// Pre-mark the last 2 units (indices 8..9) as Done so the producer scans them while
+	// earlier units are still in flight (consumerSeq <= 7 < 8), making skipped_done=2
+	// deterministic rather than racing with consumerSeq advancement on unit 0.
 	units, _, err := c.unitsWithStats(ctx, day)
 	if err != nil {
 		t.Fatalf("unitsWithStats: %v", err)
 	}
 	k := &known{people: map[string]string{}, projects: map[string]string{}, byName: map[string][]string{}}
-	for i := 0; i < 2; i++ {
+	for i := 8; i < 10; i++ {
 		u := &units[i]
 		shown := make(map[int]bool, len(u.Lines))
 		for _, l := range u.Lines {
