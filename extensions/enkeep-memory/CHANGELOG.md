@@ -3,7 +3,7 @@
 ## 0.7.24
 
 - **Refine configuration descriptions, documentation, and changelog wording.**
-  - Update user-facing configuration titles and descriptions in `persona-extension.json`, the extension guide in `docs/extensions/enkeep-memory.md`, and historical entries in `CHANGELOG.md` to describe behavior in plain functional terms.
+  - Update user-facing configuration titles and descriptions in `persona-extension.json`, the extension guide in `docs/extensions/enkeep-memory.md`, `README.md`, and historical entries in `CHANGELOG.md` to describe behavior in plain functional terms.
   - No changes to setting keys, defaults, enum values, runtime behavior, prompt versions, ruleset versions, or the root marketplace catalog.
 
 ## 0.7.23
@@ -116,7 +116,7 @@
 ## 0.7.10
 
 - **Add `applicability_merge` switch (`off` | `shadow`, default `off`), read-only shadow telemetry, and applicability-preserving scaffolding.**
-  - **Online scope & unreachable `on`**: After upgrading, default `off` behavior stays byte-identical to `0.7.9`; `shadow` executes legacy effective behavior byte-identically (zero `Entries`/`Flags`/`Events` drift) while writing bounded, count- and ID-only per-run shadow snapshots across `curate`, `ledger`, `overview`, and `portrait`. `on` is intentionally unreachable from configuration and `ENKEEP_APPLICABILITY_MERGE`: both coerce `"on"` to `"shadow"` with warning counters and source-labeled logs across all four packages (`app.go` folds configured `"on"` at init and `UpdateConfig`, keeping `shadow -> on` a cache-preserving no-op; each package folds `ENKEEP_APPLICABILITY_MERGE=on`).
+  - **Online scope & unreachable `on`**: After upgrading, default `off` behavior stays byte-identical to `0.7.9`; `shadow` executes legacy effective behavior byte-identically (zero `Entries`/`Flags`/`Events` drift) while writing bounded, ID-, scope-, label- and count-only per-run shadow snapshots (no entry text) across `curate`, `ledger`, `overview`, and `portrait`. `on` is intentionally unreachable from configuration and `ENKEEP_APPLICABILITY_MERGE`: both coerce `"on"` to `"shadow"` with warning counters and source-labeled logs across all four packages (`app.go` folds configured `"on"` at init and `UpdateConfig`, keeping `shadow -> on` a cache-preserving no-op; each package folds `ENKEEP_APPLICABILITY_MERGE=on`).
   - **No split siblings or `applies:*` flags**: Writes and reads zero `applies:*` flags and creates no `-ap<N>` sibling entries (`SameTextGroupID` acts as an identity path). Live `EntryHasExplicitGlobal` computes explicit-global ground strictly from the three birth channels (`SelfReport`, `FromOnboarding`, and current-system confirmed non-defaulted `Seed`) with conservative evidence-channel verification (any cross-channel behavior evidence disqualifies birth-channel global to prevent forged-global widening on merge).
   - **Panic-safe, bounded shadow telemetry**: `curate` shadow input cloning, merge evaluation, signature tracking, and recording run inside panic-recovery boundaries reporting `shadow_decision_panic` in `run.Counts` and every `run_summary` line (evicted un-flushed collectors flush their `run_summary` and increment `ShadowEvictedPanicCount`). Per-flush signature tables are capped (2,048 groups × 16 signatures) and released on flush with histograms computed once at flush end. Only differing decisions write `merge_diff` detail lines, capped at **64 lines per `run_id`** across all mid-run flushes (tracked by a bounded 8-run budget table); each flush emits one `run_summary` line tagged with its 1-based `flush_seq` within `run_id` (when reading multi-flush runs, sum additive count fields such as `shadow_decisions_total`, `shadow_decisions_diff`, `shadow_detail_lines_written`, `shadow_detail_lines_dropped`, `shadow_decision_panic`, cell/reason/reach maps, and settle totals across flushes, noting that `same_text_group_sig_upper_bound` and its histogram are scoped to each individual flush). Each package appends to its own `0o600` sidecar (`applicability-merge-shadow-curate.jsonl`, `applicability-merge-shadow-ledger.jsonl`, `applicability-merge-shadow-overview.jsonl`, `applicability-merge-shadow-portrait.jsonl`).
   - **Scaffolding for follow-up packages**: Includes the pure 11-row `DecideApplicabilityMerge` decision engine, `accumulateScopesScoped`/`MergeLeverageScoped`, valid-time-only `settleScoped` with cold-tier streaming support, non-mutating periodic sidecars (`periodic-evidence.jsonl`, `periodic-suggestions.jsonl`, scrubbed by `ForgetSources`), condition-preserving ledger compacts (`map_scoped.md`), tightened overview universal gate (`contracts_scoped.md`, `gateScoped`, light refresh non-promotion), and portrait guardrail `OriginSpace` retention (with `on -> off` rollback rebuild).
@@ -465,7 +465,7 @@
   so the hub runs a rulebook writer's call without a phone card. Hubs read manifests strictly, so the minimum hub
   build moves to one that knows `write_policies`.
 - **One `[硬]` tier per pass.** Automatic `[硬]` escalation applies only to rules that were already active when the
-  promotion pass began; a rule Scheme A promotes to standing in the same pass is listed in the shadow manifest as
+  promotion pass began; a rule automatically promoted to standing in the same pass is listed in the shadow manifest as
   blocked (`promoted_to_standing_this_pass`) and may escalate on a later pass. Shadow and active modes now list the
   same `[硬]` escalations.
 - **`hardeval people-delivery` follows the hub's recall path.** The people delivery check reads every
@@ -478,7 +478,7 @@
 - **Offline exports follow the configured promotion policy.** `hardeval collab-run`, `hardeval people-delivery` and
   `review-bundle` take `-promote-mode shadow|active` (default `ENKEEP_STANDING_AUTO_PROMOTE`, else `shadow`) and
   project the ledger with the day's state the way the resident exit does, instead of always using shadow without
-  state, which hid Scheme A standing and Band 0 `[热]` rules in active mode. Time-sliced evaluations drop hydrated
+  state, which hid automatically promoted standing and Band 0 `[热]` rules in active mode. Time-sliced evaluations drop hydrated
   and observed weeks at or after the cutoff. Portrait builds also pass the state to the ledger projection.
 - **Band 0 `[热]` ledger rules reach `memory.entries`.** A proposed rule the resident compiler admits to the hot
   slot (active mode only) is now marked standing on the page the hub reads; before, only active and hard ledger
