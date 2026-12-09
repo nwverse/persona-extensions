@@ -12,7 +12,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -39,14 +41,18 @@ func passOf(run *Run) string {
 // start (nil under off).
 func (r *Runner) beginPeriodic(s *State, run *Run, cutoff string) (*Runner, map[string]bool) {
 	mode := r.applicabilityMergeMode()
-	if mode == ApplicabilityMergeOff {
+	claimsMode := r.claimsReadMode()
+	if mode == ApplicabilityMergeOff && claimsMode == curate.ClaimsReadOff {
 		return r, nil
 	}
-	if cutoff != "" && r.StateDir != "" {
-		rr := *r
+	rr := *r
+	rr.passClaimsOK = false
+	rr.passClaimsSt = nil
+	rr.passClaimsSrc = nil
+	if cutoff != "" && rr.StateDir != "" {
 		rr.StateDir = ""
-		r = &rr
 	}
+	r = &rr
 	if mode == ApplicabilityMergeShadow {
 		run.shadow = newOverviewShadow(s)
 	}
@@ -56,26 +62,26 @@ func (r *Runner) beginPeriodic(s *State, run *Run, cutoff string) (*Runner, map[
 // endPeriodic closes a weekly or monthly run for the switch. Under on, a
 // pattern used at the start and still used that does not pass the tightened
 // gate gets a suggestion (its state stays as the legacy rules left it). Under
-// shadow, the run's snapshot is appended.
+// applicability_merge=shadow or claims_read!=off (shadow or on), the run's
+// shadow snapshot is appended with count/ID-only telemetry.
 func (r *Runner) endPeriodic(st *store.State, s *State, run *Run, startUsed map[string]bool, pass, cutoff, now string) {
-	switch r.applicabilityMergeMode() {
-	case ApplicabilityMergeOn:
+	mode := r.applicabilityMergeMode()
+	claimsMode, claimsSrc := r.passClaimsSource(st)
+	if mode == ApplicabilityMergeOn {
 		day := dayOfStamp(now)
 		for _, p := range s.Sorted(nil) {
 			if !startUsed[p.ID] || !p.Used() {
 				continue
 			}
-			if sg, t, live := evaluateScopedGate(st, p, cutoff); sg != "" {
+			if sg, t, live := evaluateScopedGateWithClaims(st, p, cutoff, claimsMode, claimsSrc); sg != "" {
 				r.emit(run, "gate", st, periodicEmit{Pass: pass, Period: run.Period, Day: day, TargetID: p.ID,
 					EvidenceIDs: live, Summary: "used pattern does not pass the tightened universal gate",
 					Action: gateSuggestion(sg), Scenes: patternScenesFromTally(t), Reason: "tightened universal gate: " + sg})
 			}
 		}
-	case ApplicabilityMergeShadow:
-		if run.shadow == nil {
-			return
-		}
-		snap := shadowSnapshot(st, s, startUsed, run.shadow, pass, run.Period, run.At, cutoff)
+	}
+	if (mode == ApplicabilityMergeShadow && run.shadow != nil) || claimsMode != curate.ClaimsReadOff {
+		snap := shadowSnapshotWithClaims(st, s, startUsed, run.shadow, pass, run.Period, run.At, cutoff, mode, claimsMode, claimsSrc)
 		if err := writeOverviewShadow(r.StateDir, snap, false); err != nil {
 			r.logf("enkeep-memory: overview: shadow snapshot: %v", err)
 		}
@@ -216,7 +222,7 @@ func (r *Runner) synthesizeScoped(ctx context.Context, st *store.State, s *State
 				p.Hard = false
 				run.Counts["principle_diverted_ops"]++
 			}
-			recountScoped(st, p, cutoff)
+			r.recountScopedFor(st, p, cutoff)
 			touched = union(touched, p.ID)
 		}
 	}
@@ -233,6 +239,7 @@ func (r *Runner) synthesizeScoped(ctx context.Context, st *store.State, s *State
 func (r *Runner) settleScoped(st *store.State, run *Run, byID map[string]*Pattern, local map[string]map[string]string,
 	verdicts map[string]counterVerdict, end, cutoff, now string) {
 	pass, day := passOf(run), dayOfStamp(now)
+	claimsMode, claimsSrc := r.passClaimsSource(st)
 	pids := make([]string, 0, len(byID))
 	for pid := range byID {
 		pids = append(pids, pid)
@@ -272,7 +279,7 @@ func (r *Runner) settleScoped(st *store.State, run *Run, byID map[string]*Patter
 			}
 			continue
 		}
-		settleCandidateScoped(st, p, counters, exception, v.Overturned, v.Reason, end, cutoff, answered || len(local[pid]) == 0)
+		settleCandidateScopedWithClaims(st, p, counters, exception, v.Overturned, v.Reason, end, cutoff, answered || len(local[pid]) == 0, claimsMode, claimsSrc)
 		p.UpdatedAt = now
 		if v.Overturned {
 			r.emit(run, "counter", st, periodicEmit{Pass: pass, Period: run.Period, Day: day, TargetID: p.ID,
@@ -286,14 +293,11 @@ func (r *Runner) settleScoped(st *store.State, run *Run, byID map[string]*Patter
 // overturned; a refresh does not promote such a candidate.
 const reasonOverturned = "overturned by counter-examples"
 
-// settleCandidateScoped is the legacy settle for a pattern that is not stock,
-// under on: the tightened gate (recountScoped) instead of the old one, and the
-// guardrail exemption judged by backing entries. A candidate that passes and
-// was not overturned is promoted (drifting, scoped or core, as legacy); an
-// overturned one stays a candidate (it is in no exit) with the reason kept.
-func settleCandidateScoped(st *store.State, p *Pattern, counters []string, exception string, overturned bool, reason, end, cutoff string, checked bool) {
+// settleCandidateScopedWithClaims is the candidate settle under on: the
+// tightened gate (recountScopedWithClaims) and entry-based guardrail exemption.
+func settleCandidateScopedWithClaims(st *store.State, p *Pattern, counters []string, exception string, overturned bool, reason, end, cutoff string, checked bool, claimsMode string, claimsSrc *exitline.ClaimsSource) {
 	p.CounterIDs = counters
-	recountScoped(st, p, cutoff)
+	recountScopedWithClaims(st, p, cutoff, claimsMode, claimsSrc)
 	if p.Gate != "" {
 		p.Lifecycle = Candidate
 		return
@@ -362,16 +366,21 @@ func shadowCounterSettle(x *overviewShadow, byID map[string]*Pattern, before map
 	}
 }
 
-// evaluateScopedGate computes gateScoped read-only, after following merges,
-// without mutating p.
-func evaluateScopedGate(st *store.State, p *Pattern, cutoff string) (string, tally, []string) {
+// evaluateScopedGateWithClaims computes gateScopedWithClaims read-only, after
+// following merges, without mutating p.
+func evaluateScopedGateWithClaims(st *store.State, p *Pattern, cutoff, claimsMode string, claimsSrc *exitline.ClaimsSource) (string, tally, []string) {
 	if p == nil {
 		return GateEmpty, tally{}, nil
 	}
 	ids := followMerges(st, p.EvidenceIDs)
 	live := scopedLive(st, p, ids)
 	t := countScoped(st, live, cutoff)
-	return gateScoped(st, p, live, t), t, live
+	return gateScopedWithClaims(st, p, live, t, claimsMode, claimsSrc), t, live
+}
+
+func (r *Runner) recountScopedFor(st *store.State, p *Pattern, cutoff string) {
+	claimsMode, claimsSrc := r.passClaimsSource(st)
+	recountScopedWithClaims(st, p, cutoff, claimsMode, claimsSrc)
 }
 
 // scopedLive are the live evidence ids the tightened gate looks at: the ones the
@@ -389,10 +398,10 @@ func scopedLive(st *store.State, p *Pattern, ids []string) []string {
 	return live
 }
 
-// recountScoped tallies a new pattern's evidence under on: the legacy counts,
-// the tightened gate, entry-based guardrail exemption (never the model-given
-// RuleType).
-func recountScoped(st *store.State, p *Pattern, cutoff string) {
+// recountScopedWithClaims tallies a new pattern's evidence under on: the legacy
+// counts, the tightened gate, entry-based guardrail exemption (never the
+// model-given RuleType).
+func recountScopedWithClaims(st *store.State, p *Pattern, cutoff, claimsMode string, claimsSrc *exitline.ClaimsSource) {
 	p.EvidenceIDs = followMerges(st, p.EvidenceIDs)
 	p.CounterIDs = followMerges(st, p.CounterIDs)
 	sort.Strings(p.EvidenceIDs)
@@ -415,7 +424,7 @@ func recountScoped(st *store.State, p *Pattern, cutoff string) {
 			p.Dimension = evDim
 		}
 	}
-	applyScoped(st, p, live, count(st, live, cutoff), countScoped(st, live, cutoff))
+	applyScopedWithClaims(st, p, live, count(st, live, cutoff), countScoped(st, live, cutoff), claimsMode, claimsSrc)
 	p.Categories, p.OriginSpace = tags(st, p, append(live, liveIDs(st, p.CounterIDs)...))
 	if guardrailExempt {
 		p.Categories = nil

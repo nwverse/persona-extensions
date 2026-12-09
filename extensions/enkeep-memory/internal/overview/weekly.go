@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -60,10 +61,23 @@ type Runner struct {
 	Now   func() time.Time
 	Logf  func(format string, args ...any)
 	// ApplicabilityMerge is the configured applicability_merge switch (off,
-	// shadow, on); the environment overrides it. StateDir is where the periodic
-	// sidecars and the shadow snapshots go; empty writes none.
+	// shadow, on); the environment overrides it. ClaimsRead is the configured
+	// claims_read switch (off, shadow, on; ENKEEP_CLAIMS_READ overrides it).
+	// StateDir is where the periodic sidecars and the shadow snapshots go;
+	// empty writes none.
 	ApplicabilityMerge string
+	ClaimsRead         string
 	StateDir           string
+
+	// Pass-scoped cache populated lazily on first claims lookup within a
+	// weekly/monthly pass so applicability-corrections.jsonl is read and
+	// indexed at most once per pass.
+	passClaimsSt   *store.State
+	passClaimsDir  string
+	passClaimsRaw  string
+	passClaimsMode string
+	passClaimsSrc  *exitline.ClaimsSource
+	passClaimsOK   bool
 }
 
 func (r *Runner) now() time.Time {

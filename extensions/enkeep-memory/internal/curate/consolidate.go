@@ -13,9 +13,11 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -1143,6 +1145,21 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 	s := c.St.S
 	effectiveToday := maxDay(today, latestActiveDayOf(s))
 	mode := c.applicabilityMergeMode()
+	claimsMode := c.Config().ClaimsReadMode()
+	var claimsSrcOn *exitline.ClaimsSource
+	if claimsMode != ClaimsReadOff && c.St != nil && strings.TrimSpace(c.St.Dir) != "" {
+		loaded, issues, ok, lerr := store.LoadApplicabilityCorrectionsStrict(c.St.Dir)
+		if !ok {
+			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, lerr)
+			c.logf("consolidate: applicability-corrections.jsonl unreadable (issues=%d stopped=%t reason=%s); falling back to claims_read=off", cnt, stopped, reason)
+			claimsMode = ClaimsReadOff
+		} else {
+			corrIdx := settle.NewApplicabilityCorrectionIndex(loaded)
+			claimsSrcOn = BuildClaimsSource(s, ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+		}
+	} else if claimsMode != ClaimsReadOff {
+		claimsSrcOn = BuildClaimsSource(s, ClaimsReadOn, nil, nil, true, nil, nil)
+	}
 	c.noteApplicabilityMergeCoercion(run)
 	ids := sortedKeys(s.Entries)
 	var shadowCol *curateShadowSettleCollector
@@ -1180,7 +1197,19 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 				t = tally(s, e)
 				recounted = true
 			}
-			d, ask := SettleWithMode(s, e, t, effectiveToday, mode)
+			var d Decision
+			var ask bool
+			if claimsMode == ClaimsReadOn {
+				d, ask = SettleWithClaimsSource(s, e, t, effectiveToday, mode, claimsSrcOn)
+			} else {
+				d, ask = SettleWithMode(s, e, t, effectiveToday, mode)
+			}
+			if claimsMode == ClaimsReadShadow && run != nil {
+				claimsDec, _ := SettleWithClaimsSource(s, e, t, effectiveToday, mode, claimsSrcOn)
+				if claimsDec.Status != d.Status {
+					run.Counts["claims_read_settle_diff"]++
+				}
+			}
 			if mode == ApplicabilityMergeShadow && shadowCol != nil {
 				scopedDec, _ := settleScoped(s, e, t, effectiveToday)
 				shadowCol.recordThreshold(e, d, scopedDec)

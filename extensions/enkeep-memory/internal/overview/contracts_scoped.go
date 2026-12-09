@@ -225,7 +225,7 @@ func (r *Runner) applyContractProposalsScoped(st *store.State, s *State, local m
 			p.Hard = false
 			run.Counts["contracts_diverted_ops"]++
 		}
-		recountScoped(st, p, cutoff)
+		r.recountScopedFor(st, p, cutoff)
 		promoteScoped(p)
 		touched = union(touched, p.ID)
 		run.Counts["contracts_synced"]++

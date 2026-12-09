@@ -114,7 +114,7 @@ func (r *Runner) monthlyScoped(ctx context.Context, st *store.State, s *State, m
 					Action: SuggestionScopeWidenReview, Reason: "categories or source space kept; widening needs review"})
 			}
 		} else {
-			recountScoped(st, p, "")
+			r.recountScopedFor(st, p, "")
 		}
 		if p.Gate == "" {
 			check = append(check, p.ID)

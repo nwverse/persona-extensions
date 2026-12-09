@@ -151,7 +151,7 @@ func (r *Runner) syncProfileCoreScoped(ctx context.Context, st *store.State, s *
 		}
 		p.Reason = strings.TrimSpace(prop.Reason)
 		p.UpdatedAt = now
-		recountScoped(st, p, cutoff)
+		r.recountScopedFor(st, p, cutoff)
 		if p.Gate == "" && len(p.Categories) == 0 && p.OriginSpace == "" {
 			p.Lifecycle = Core
 			p.Rooted = true
