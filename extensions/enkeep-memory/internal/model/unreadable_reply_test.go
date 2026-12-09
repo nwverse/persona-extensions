@@ -332,6 +332,109 @@ func TestRouteUnreadableOutputClassificationAndNoLegacyFallback(t *testing.T) {
 			t.Fatalf("refused+truncated must not increment unreadable stats: %+v", dc["unreadable"])
 		}
 	})
+
+	t.Run("multi_candidate_verbatim_hub_no_json_or_max_tokens_skips_legacy", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			problem string
+		}{
+			{
+				name:    "no_json_value_only",
+				problem: "the reply has no JSON value",
+			},
+			{
+				name:    "cut_off_at_max_tokens_only",
+				problem: "invalid json_schema (the reply was cut off at max_tokens)",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				rt := &Route{
+					Short:    "synth-a",
+					Fallback: []string{"synth-b"},
+					Stats:    OpenStats(dir, now),
+					Now:      func() time.Time { return now },
+				}
+				f := &fakeHub{answers: answers{
+					"synth-a": invalidOutputAnswer(tc.problem, ""),
+					"synth-b": invalidOutputAnswer(tc.problem, ""),
+					"":        ok(`{"summary":[]}`),
+				}}
+				_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), Request{
+					Step:   "daily",
+					User:   "synthetic apple press log",
+					Schema: json.RawMessage(`{"type":"object"}`),
+				})
+				if !errors.Is(err, ErrUnreadableOutput) {
+					t.Fatalf("err = %v, want ErrUnreadableOutput", err)
+				}
+				if joined(f.calls) != "[synth-a synth-b]" {
+					t.Fatalf("calls = %s, want [synth-a synth-b] (must skip legacy)", joined(f.calls))
+				}
+			})
+		}
+	})
+
+	t.Run("multi_candidate_schema_mismatch_with_empty_keyword_falls_back_to_legacy", func(t *testing.T) {
+		dir := t.TempDir()
+		rt := &Route{
+			Short:    "synth-a",
+			Fallback: []string{"synth-b"},
+			Stats:    OpenStats(dir, now),
+			Now:      func() time.Time { return now },
+		}
+		f := &fakeHub{answers: answers{
+			"synth-a": invalidOutputAnswer("$.observations: array must not be empty", `{"observations":[],"summary":[]}`),
+			"synth-b": invalidOutputAnswer("$.summary[0]: invalid character in field", `{"observations":[],"summary":[{}]}`),
+			"":        ok(`{"observations":[],"summary":[]}`),
+		}}
+		resp, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), Request{
+			Step:   "daily",
+			User:   "synthetic cider rack log",
+			Schema: json.RawMessage(`{"type":"object"}`),
+		})
+		if err != nil {
+			t.Fatalf("schema mismatch with valid JSON fell into unreadable error instead of legacy fallback: %v", err)
+		}
+		if resp.Text != `{"observations":[],"summary":[]}` {
+			t.Fatalf("resp.Text = %q, want legacy valid JSON", resp.Text)
+		}
+		if joined(f.calls) != "[synth-a synth-b],[]" {
+			t.Fatalf("calls = %s, want [synth-a synth-b],[] (must fall back to legacy)", joined(f.calls))
+		}
+		dc := readDayStats(t, dir, "2026-06-01")
+		if _, hasUnr := dc["unreadable"]; hasUnr {
+			t.Fatalf("schema mismatch fallback must not increment unreadable stats: %+v", dc["unreadable"])
+		}
+	})
+
+	t.Run("single_candidate_valid_json_with_empty_keyword_handed_to_step", func(t *testing.T) {
+		dir := t.TempDir()
+		rt := &Route{
+			Short: "synth-a",
+			Stats: OpenStats(dir, now),
+			Now:   func() time.Time { return now },
+		}
+		f := &fakeHub{answers: answers{
+			"synth-a": invalidOutputAnswer("$.observations: array must not be empty", `{"observations":[],"summary":[]}`),
+			"":        ok("purpose-should-not-be-called"),
+		}}
+		resp, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), Request{
+			Step:   "daily",
+			User:   "synthetic orchard pruning log",
+			Schema: json.RawMessage(`{"type":"object"}`),
+		})
+		if err != nil {
+			t.Fatalf("single-candidate valid JSON object should hand over to step, got err: %v", err)
+		}
+		if resp.Text != `{"observations":[],"summary":[]}` || resp.Nonconforming != "$.observations: array must not be empty" {
+			t.Fatalf("resp = %+v, want valid JSON text and Nonconforming problem", resp)
+		}
+		if joined(f.calls) != "[synth-a]" {
+			t.Fatalf("calls = %s, want [synth-a]", joined(f.calls))
+		}
+	})
 }
 
 func TestSplitCauseOfAndSplitOnMixedCauses(t *testing.T) {

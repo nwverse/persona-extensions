@@ -325,9 +325,10 @@ func TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover(t *testing.T) {
 	}
 }
 
-// TestDailyRefusalByteForByteInvariance pins that refusal records omit "cause" in JSON, preserve
-// all existing refusal counters, and keep the refusal report section unchanged.
-func TestDailyRefusalByteForByteInvariance(t *testing.T) {
+// TestDailyRefusalRecordsAndCountsPreserved pins that on a refusal-only day, refusal records omit
+// "cause" in JSON, every existing counter key and value is preserved with daily_split_calls as the
+// sole added key, and the refusal report section and live snapshot remain unchanged.
+func TestDailyRefusalRecordsAndCountsPreserved(t *testing.T) {
 	const day = "2026-06-04"
 	const marker = "SYNTH_REFUSAL_INVARIANT_6"
 
@@ -389,8 +390,39 @@ func TestDailyRefusalByteForByteInvariance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunDaily: %v", err)
 	}
-	if run.Counts["daily_refused"] != 2 || run.Counts["daily_refused_skipped"] != 1 || run.Counts["daily_refused_lines"] != 4 {
-		t.Fatalf("refusal counts = %v, want daily_refused=2 daily_refused_skipped=1 daily_refused_lines=4", run.Counts)
+	wantCounts := map[string]int{
+		"answer_conforming":            1,
+		"commitments_due_soon":         0,
+		"commitments_possibly_overdue": 0,
+		"daily_refused":                2,
+		"daily_refused_lines":          4,
+		"daily_refused_skipped":        1,
+		"daily_split_calls":            3,
+		"digested":                     1,
+		"exit_effective":               0,
+		"exit_files_written":           3,
+		"exit_rejected":                0,
+		"exit_rewritten":               0,
+		"model_calls":                  1,
+		"profile_covered":              0,
+		"profile_sources":              0,
+		"signal_corrections":           0,
+		"signal_digs":                  0,
+		"signal_fold_bytes":            0,
+		"signal_mined":                 0,
+		"signal_new_entries":           0,
+		"signal_recurrences":           0,
+		"signal_segment_bytes":         0,
+		"signal_user_msgs":             0,
+		"triage_include":               1,
+	}
+	if len(run.Counts) != len(wantCounts) {
+		t.Fatalf("run.Counts keys mismatch:\ngot:  %v\nwant: %v", run.Counts, wantCounts)
+	}
+	for k, wantV := range wantCounts {
+		if gotV, ok := run.Counts[k]; !ok || gotV != wantV {
+			t.Fatalf("run.Counts[%q] = (%d, present=%v), want %d (all=%v)", k, gotV, ok, wantV, run.Counts)
+		}
 	}
 	if len(run.Refusals) != 2 {
 		t.Fatalf("len(run.Refusals) = %d, want 2", len(run.Refusals))
@@ -516,7 +548,8 @@ func TestWeeklyClusterMergeTypeMismatchFallsBackDeterministically(t *testing.T) 
 
 // TestOtherCurateStepsHandleUnreadableOutput verifies every other curate step against truncated
 // unreadable replies: triage/merge/abstract/review skip without aborting or advancing signatures,
-// consolidate/cards halve to standalone, and seed_sensitive still aborts import.
+// consolidate/cards halve and leave unreadable single items pending (not standalone), and
+// seed_sensitive still aborts import.
 func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 	now := time.Date(2026, 6, 8, 12, 0, 0, 0, time.UTC)
 
@@ -554,15 +587,19 @@ func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 		}
 	})
 
-	t.Run("consolidate_splits_unreadable_without_refusal_count", func(t *testing.T) {
+	t.Run("consolidate_splits_unreadable_leaves_single_item_pending", func(t *testing.T) {
 		c := lockedCurator(t)
-		c.Observe(act(entry.Workflow, "Check cedar mulch depth before frost", "chats/orchard-1", "2026-06-02", "quote-1"), "t")
-		c.Observe(act(entry.Workflow, "Inspect graft tape SYNTH_CONS_UNREAD", "chats/orchard-2", "2026-06-03", "quote-2"), "t")
+		goodID := c.Observe(act(entry.Workflow, "Check cedar mulch depth before frost", "chats/orchard-1", "2026-06-02", "quote-1"), "t")
+		badID := c.Observe(act(entry.Workflow, "Inspect graft tape SYNTH_CONS_UNREAD", "chats/orchard-2", "2026-06-03", "quote-2"), "t")
 
+		allowBad := false
 		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(t.TempDir(), now), Now: func() time.Time { return now }}
 		hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
-			if step == "consolidate" && strings.Contains(userText, "SYNTH_CONS_UNREAD") {
+			if step == "consolidate" && strings.Contains(userText, "SYNTH_CONS_UNREAD") && !allowBad {
 				return modeTruncatedFragment, ""
+			}
+			if step == "consolidate" && strings.Contains(userText, "SYNTH_CONS_UNREAD") {
+				return "", `{"decisions":[{"item":"a1","action":"new","reason":"orchard","new":{"key":"graft-tape","type":"check","text":"Inspect graft tape before spring sap rise"}}]}`
 			}
 			if step == "consolidate" {
 				return "", `{"decisions":[{"item":"a1","action":"new","reason":"orchard","new":{"key":"mulch-depth","type":"check","text":"Check cedar mulch depth before frost"}}]}`
@@ -576,20 +613,72 @@ func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 		if run.Counts["consolidate_refused"] != 0 {
 			t.Fatalf("consolidate_refused = %d, want 0", run.Counts["consolidate_refused"])
 		}
-		if run.Counts["consolidate_errors"] != 0 || run.Counts["consolidate_standalone"] != 1 {
-			t.Fatalf("consolidate counts = %v, want errors=0 standalone=1", run.Counts)
+		if run.Counts["consolidate_errors"] != 0 || run.Counts["consolidate_standalone"] != 0 || run.Counts["consolidate_unreadable"] != 2 {
+			t.Fatalf("consolidate counts = %v, want errors=0 standalone=0 unreadable=2", run.Counts)
+		}
+		if good := c.St.S.Entries[goodID]; good == nil || good.Parent == "" {
+			t.Fatalf("good entry was not filed: %+v", good)
+		}
+		bad := c.St.S.Entries[badID]
+		if bad == nil || !bad.Live() || bad.Parent != "" || slices.Contains(bad.Flags, flagStandalone) {
+			t.Fatalf("unreadable single item must stay pending without flagStandalone, got %+v", bad)
+		}
+
+		// Next pass when model answers cleanly must file the previously unreadable item.
+		allowBad = true
+		run2 := newRunT()
+		if err := c.Consolidate(context.Background(), hub, "2026-06-05", run2); err != nil {
+			t.Fatalf("second Consolidate: %v", err)
+		}
+		if badAfter := c.St.S.Entries[badID]; badAfter == nil || badAfter.Parent == "" {
+			t.Fatalf("pending unreadable item was not filed on next pass: %+v", badAfter)
 		}
 	})
 
-	t.Run("cards_splits_unreadable_without_refusal_count", func(t *testing.T) {
-		c := cardCurator(t)
-		cardAct(c, pA, entry.PartFact, "responsibility", "Roasts barley malt on Mondays", "chats/mill-1", "2026-06-02", pA, false)
-		cardAct(c, pA, entry.PartFact, "responsibility", "Sieves rye flour SYNTH_CARD_UNREAD", "chats/mill-2", "2026-06-03", pA, false)
+	t.Run("consolidate_streaming_splits_unreadable_leaves_single_item_pending", func(t *testing.T) {
+		c := lockedCurator(t)
+		goodID := c.Observe(act(entry.Workflow, "Check greenhouse vent latch before wind", "chats/gh-1", "2026-06-02", "quote-g1"), "t")
+		badID := c.Observe(act(entry.Workflow, "Grease potting wheel SYNTH_STREAM_UNREAD", "chats/gh-2", "2026-06-03", "quote-g2"), "t")
 
 		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(t.TempDir(), now), Now: func() time.Time { return now }}
+		hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
+			if step == "consolidate" && strings.Contains(userText, "SYNTH_STREAM_UNREAD") {
+				return modeTruncatedFragment, ""
+			}
+			if step == "consolidate" {
+				return "", `{"decisions":[{"item":"a1","action":"new","reason":"greenhouse","new":{"key":"vent-latch","type":"check","text":"Check greenhouse vent latch before wind"}}]}`
+			}
+			return "", `{}`
+		})
+		run := newRunT()
+		j := &consJudge{c: c, m: hub, day: "2026-06-04", run: run}
+		if err := j.judgeIDsStreaming(context.Background(), entry.Workflow, []string{goodID, badID}, nil, nil); err != nil {
+			t.Fatalf("judgeIDsStreaming returned error on unreadable: %v", err)
+		}
+		if run.Counts["consolidate_refused"] != 0 || run.Counts["consolidate_standalone"] != 0 || run.Counts["consolidate_unreadable"] != 2 {
+			t.Fatalf("streaming consolidate counts = %v, want refused=0 standalone=0 unreadable=2", run.Counts)
+		}
+		if good := c.St.S.Entries[goodID]; good == nil || good.Parent == "" {
+			t.Fatalf("streaming good entry was not filed: %+v", good)
+		}
+		if bad := c.St.S.Entries[badID]; bad == nil || !bad.Live() || bad.Parent != "" || slices.Contains(bad.Flags, flagStandalone) {
+			t.Fatalf("streaming unreadable single item must stay pending without flagStandalone, got %+v", bad)
+		}
+	})
+
+	t.Run("cards_splits_unreadable_leaves_single_item_pending", func(t *testing.T) {
+		c := cardCurator(t)
+		goodID := cardAct(c, pA, entry.PartFact, "responsibility", "Roasts barley malt on Mondays", "chats/mill-1", "2026-06-02", pA, false)
+		badID := cardAct(c, pA, entry.PartFact, "responsibility", "Sieves rye flour SYNTH_CARD_UNREAD", "chats/mill-2", "2026-06-03", pA, false)
+
+		allowBad := false
+		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(t.TempDir(), now), Now: func() time.Time { return now }}
 		hub := makeUnreadableHub(rt, func(_ string, userText string, _ []string) (unreadableReplyMode, string) {
-			if strings.Contains(userText, "SYNTH_CARD_UNREAD") {
+			if strings.Contains(userText, "SYNTH_CARD_UNREAD") && !allowBad {
 				return modeTruncatedEmpty, ""
+			}
+			if strings.Contains(userText, "SYNTH_CARD_UNREAD") {
+				return "", `{"lines":[{"line":"","key":"rye","part":"fact","dim":"responsibility","text":"Sieves rye flour before stone milling","items":["a1"]}],"skip":[],"advice":""}`
 			}
 			return "", `{"lines":[{"line":"","key":"malt","part":"fact","dim":"responsibility","text":"Roasts barley malt on Mondays","items":["a1"]}],"skip":[],"advice":""}`
 		})
@@ -598,8 +687,53 @@ func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 		if run.Counts["cards_refused"] != 0 {
 			t.Fatalf("cards_refused = %d, want 0", run.Counts["cards_refused"])
 		}
-		if run.Counts["cards_errors"] != 0 || run.Counts["cards_people"] != 1 {
-			t.Fatalf("cards counts = %v, want errors=0 people=1", run.Counts)
+		if run.Counts["cards_errors"] != 0 || run.Counts["cards_people"] != 1 || run.Counts["cards_unreadable"] != 2 || run.Counts["consolidate_standalone"] != 0 {
+			t.Fatalf("cards counts = %v, want errors=0 people=1 unreadable=2 standalone=0", run.Counts)
+		}
+		if good := c.St.S.Entries[goodID]; good == nil || good.Parent == "" {
+			t.Fatalf("good card action was not folded: %+v", good)
+		}
+		if bad := c.St.S.Entries[badID]; bad == nil || !bad.Live() || bad.Parent != "" || slices.Contains(bad.Flags, flagStandalone) {
+			t.Fatalf("unreadable card single item must stay pending without flagStandalone, got %+v", bad)
+		}
+
+		allowBad = true
+		run2 := newRunT()
+		c.RunCards(context.Background(), hub, "2026-06-09", run2)
+		if badAfter := c.St.S.Entries[badID]; badAfter == nil || badAfter.Parent == "" {
+			t.Fatalf("pending unreadable card item was not folded on next pass: %+v", badAfter)
+		}
+	})
+
+	t.Run("cards_unlocked_splits_unreadable_leaves_single_item_pending", func(t *testing.T) {
+		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(t.TempDir(), now), Now: func() time.Time { return now }}
+		hub := makeUnreadableHub(rt, func(_ string, userText string, _ []string) (unreadableReplyMode, string) {
+			if strings.Contains(userText, "SYNTH_CARD_UNLOCKED_UNREAD") {
+				return modeTruncatedEmpty, ""
+			}
+			return "", `{"lines":[{"line":"","key":"barley","part":"fact","dim":"responsibility","text":"Checks barley moisture on Tuesdays","items":["a1"]}],"skip":[],"advice":""}`
+		})
+		c, _ := newCurator(t, hub, "review")
+		c.St.Lock()
+		c.Cards = PeopleCards{}
+		goodID := cardAct(c, pA, entry.PartFact, "responsibility", "Checks barley moisture on Tuesdays", "chats/mill-u1", "2026-06-02", pA, false)
+		badID := cardAct(c, pA, entry.PartFact, "responsibility", "Packs oat bran SYNTH_CARD_UNLOCKED_UNREAD", "chats/mill-u2", "2026-06-03", pA, false)
+		c.St.Unlock()
+
+		run := newRunT()
+		if err := c.cardCallUnlocked(context.Background(), hub, pA, []string{pA}, []string{goodID, badID}, "2026-06-08", run); err != nil {
+			t.Fatalf("cardCallUnlocked returned error on unreadable: %v", err)
+		}
+		if run.Counts["cards_refused"] != 0 || run.Counts["cards_unreadable"] != 2 || run.Counts["consolidate_standalone"] != 0 {
+			t.Fatalf("cardCallUnlocked counts = %v, want refused=0 unreadable=2 standalone=0", run.Counts)
+		}
+		c.St.Lock()
+		defer c.St.Unlock()
+		if good := c.St.S.Entries[goodID]; good == nil || good.Parent == "" {
+			t.Fatalf("unlocked good card action was not folded: %+v", good)
+		}
+		if bad := c.St.S.Entries[badID]; bad == nil || !bad.Live() || bad.Parent != "" || slices.Contains(bad.Flags, flagStandalone) {
+			t.Fatalf("unlocked unreadable card single item must stay pending without flagStandalone, got %+v", bad)
 		}
 	})
 
@@ -1131,5 +1265,578 @@ func TestHistoricalUnparsedForcedRerunRespectsForget(t *testing.T) {
 				t.Fatalf("resurrected forgotten/blocked evidence: %+v", ev)
 			}
 		}
+	}
+}
+
+// TestHistoricalUnparsedRecoveryPreservesNewRejectionsAndClearsChangedGranularity verifies that
+// post-batch stale rejection cleanup clears only historical answer/schema rejections (including
+// under changed split granularity) and never wipes newly written rejections from the recovered answer.
+func TestHistoricalUnparsedRecoveryPreservesNewRejectionsAndClearsChangedGranularity(t *testing.T) {
+	t.Run("same_granularity_preserves_fact_and_obs_rejections", func(t *testing.T) {
+		const day = "2026-05-15"
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dayBase := time.Date(2026, 5, 15, 9, 0, 0, 0, time.UTC)
+		eFact, dFact := makeSyntheticOrchardChat("orchard-rej-fact", "Orchard Fact Reject", dayBase)
+		eObs, dObs := makeSyntheticOrchardChat("orchard-rej-obs", "Orchard Obs Reject", dayBase)
+		kb := &synthBackfillKB{
+			day:     day,
+			entries: []wire.KBEntry{eFact, eObs},
+			details: map[string]wire.KBDetail{
+				"chats/orchard-rej-fact": dFact,
+				"chats/orchard-rej-obs":  dObs,
+			},
+			days: map[string]wire.KBDayResult{
+				"orchard-rej-fact@" + day: {Day: day, Messages: []wire.KBDayMessage{
+					{N: 1, Text: "09:00 我: 苹果酒桶在秋霜前检查密封塞。"},
+					{N: 2, Text: "09:01 助手: 好的，已记下。"},
+				}},
+				"orchard-rej-obs@" + day: {Day: day, Messages: []wire.KBDayMessage{
+					{N: 1, Text: "09:05 我: 陶窑降温后再开炉门检查釉面。"},
+					{N: 2, Text: "09:06 助手: 好的，已记下。"},
+				}},
+			},
+		}
+
+		now := time.Date(2026, 5, 16, 4, 0, 0, 0, time.UTC)
+		cfg := Defaults()
+		cfg.Mode = "shadow"
+		cfg.Language = "zh-Hans"
+		cfg.AdmitAllBelowTokens = 0
+		cfg.Graph = false
+		cfg.ModelShort = "synth-primary"
+		cfg.ModelLong = "synth-primary"
+
+		seedC := &Curator{Src: kb, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+		units, err := seedC.units(context.Background(), day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		known := seedC.knownEntities(context.Background())
+
+		keysByRef := map[string]string{}
+		st.Lock()
+		relDone, err := st.AcquireDone()
+		if err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		for i := range units {
+			u := &units[i]
+			dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
+			key := seedC.dailyDoneKey(u, dec, known)
+			keysByRef[u.Ref] = key
+			rawName, err := st.PutRaw(key, []byte(""))
+			if err != nil {
+				relDone()
+				st.Unlock()
+				t.Fatal(err)
+			}
+			st.PutDone(&store.Done{
+				Key:     key,
+				Step:    "daily",
+				Chat:    u.Ref,
+				Day:     day,
+				At:      "2026-05-15T23:59:00Z",
+				Raw:     rawName,
+				Prompt:  schema.DailyPrompt,
+				Ruleset: schema.Ruleset,
+				Tier:    triage.TierOwn,
+				Shown:   []int{1, 2},
+			})
+			st.S.Rejections = append(st.S.Rejections, store.Rejection{
+				Key:   key,
+				Class: "answer",
+				Code:  verify.Schema,
+				Day:   day,
+			})
+		}
+		if err := st.Save(); err != nil {
+			relDone()
+			st.Unlock()
+			t.Fatal(err)
+		}
+		relDone()
+		st.Unlock()
+
+		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(dir, now), Now: func() time.Time { return now }}
+		hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
+			if step != "daily" {
+				return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+			}
+			var in schema.DailyInput
+			_ = json.Unmarshal([]byte(userText), &in)
+			if in.Chat == "chats/orchard-rej-fact" {
+				return "", `{"summary":[],"facts":[{"claim":"秋霜前检查苹果酒桶密封塞","kind":"decision","moment":"task_start","impact":"检查密封塞","domain":"work","evidence":[{"n":1,"quote":"这段引文并不存在于原文里"}],"confidence":"high"}],"mentions":[],"assertions":[],"observations":[]}`
+			}
+			return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[{"facet":"workflow","text":"陶窑降温后再开炉门检查釉面","situation":"陶窑降温后","choice":"再开炉门","domain":"work","confidence":"high","impact":{"moment":"task_start","action":"降温后再开炉门"},"evidence":[{"n":1,"quote":"这段引文并不存在于原文里"}]}]}`
+		})
+
+		c := &Curator{Src: kb, Model: hub, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }, Workers: 1}
+		if _, err := c.QueueRerun(day, day, "2026-05-16", true); err != nil {
+			t.Fatal(err)
+		}
+		run, err := c.RunDaily(context.Background(), day, false)
+		if err != nil {
+			t.Fatalf("forced RunDaily: %v", err)
+		}
+		if run.Counts["answer_nonconforming"] != 0 {
+			t.Fatalf("test fixture must conform to DailySchema, got answer_nonconforming=%d", run.Counts["answer_nonconforming"])
+		}
+		if run.Counts["obs_rejected"] != 1 {
+			t.Fatalf("obs_rejected = %d, want 1", run.Counts["obs_rejected"])
+		}
+		for _, r := range st.S.Rejections {
+			if r.Class == "answer" && r.Code == verify.Schema {
+				t.Fatalf("old answer/schema rejection was not cleared: %+v", r)
+			}
+		}
+
+		keyFact := keysByRef["chats/orchard-rej-fact"]
+		keyObs := keysByRef["chats/orchard-rej-obs"]
+
+		st.Lock()
+		relDone2, err := st.AcquireDone()
+		if err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		doneFact, okFact, err := st.DoneGet(keyFact)
+		relDone2()
+		st.Unlock()
+		if err != nil || !okFact || doneFact == nil {
+			t.Fatalf("DoneGet(keyFact) = (%+v, %v, %v)", doneFact, okFact, err)
+		}
+		if doneFact.Reject != 1 {
+			t.Fatalf("doneFact.Reject = %d, want 1", doneFact.Reject)
+		}
+		var factRejs, obsRejs []store.Rejection
+		for _, r := range st.S.Rejections {
+			switch r.Key {
+			case keyFact:
+				factRejs = append(factRejs, r)
+			case keyObs:
+				obsRejs = append(obsRejs, r)
+			}
+		}
+		if len(factRejs) != doneFact.Reject || len(factRejs) != 1 || factRejs[0].Class != store.Fact || factRejs[0].Code != verify.QuoteNotFound {
+			t.Fatalf("fact rejections = %+v (Done.Reject=%d), want 1 preserved fact/%s rejection", factRejs, doneFact.Reject, verify.QuoteNotFound)
+		}
+		if len(obsRejs) != 1 || obsRejs[0].Class != "obs:workflow" || obsRejs[0].Code != verify.QuoteNotFound {
+			t.Fatalf("obs rejections = %+v, want 1 preserved obs:workflow/%s rejection", obsRejs, verify.QuoteNotFound)
+		}
+	})
+
+	t.Run("changed_granularity_clears_old_key_unparsed_and_keeps_new_key_rejection", func(t *testing.T) {
+		const day = "2026-05-16"
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dayBase := time.Date(2026, 5, 16, 9, 0, 0, 0, time.UTC)
+		eSplit, dSplit := makeSyntheticOrchardChat("orchard-split-rec", "Orchard Split Recovery", dayBase)
+		msgs := make([]wire.KBDayMessage, 16)
+		allShown := map[int]bool{}
+		shownList := make([]int, 16)
+		for i := 0; i < 16; i++ {
+			n := i + 1
+			allShown[n] = true
+			shownList[i] = n
+			if n%2 == 1 {
+				msgs[i] = wire.KBDayMessage{N: n, Text: fmt.Sprintf("09:%02d 我: 第 %d 号果园喷头压力正常。", i, n)}
+			} else {
+				msgs[i] = wire.KBDayMessage{N: n, Text: fmt.Sprintf("09:%02d 助手: 已记下第 %d 号喷头。", i, n)}
+			}
+		}
+		kb := &synthBackfillKB{
+			day:     day,
+			entries: []wire.KBEntry{eSplit},
+			details: map[string]wire.KBDetail{"chats/orchard-split-rec": dSplit},
+			days:    map[string]wire.KBDayResult{"orchard-split-rec@" + day: {Day: day, Messages: msgs}},
+		}
+
+		now := time.Date(2026, 5, 17, 4, 0, 0, 0, time.UTC)
+		cfg := Defaults()
+		cfg.Mode = "shadow"
+		cfg.Language = "zh-Hans"
+		cfg.AdmitAllBelowTokens = 0
+		cfg.Graph = false
+		cfg.ModelShort = "synth-primary"
+		cfg.ModelLong = "synth-primary"
+
+		seedC := &Curator{Src: kb, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+		units, err := seedC.units(context.Background(), day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		known := seedC.knownEntities(context.Background())
+		u0 := &units[0]
+		oldKey := seedC.dailyDoneKey(u0, triage.Decision{Chat: u0.Ref, Tier: triage.TierOwn, Shown: allShown}, known)
+
+		firstHalfShown := map[int]bool{}
+		for n := 1; n <= 8; n++ {
+			firstHalfShown[n] = true
+		}
+		firstHalfKey := seedC.dailyDoneKey(u0, triage.Decision{Chat: u0.Ref, Tier: triage.TierOwn, Shown: firstHalfShown}, known)
+
+		st.Lock()
+		relDone, err := st.AcquireDone()
+		if err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		rawName, err := st.PutRaw(oldKey, []byte(`{"summary":[{"text":"Cut`))
+		if err != nil {
+			relDone()
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.PutDone(&store.Done{
+			Key:     oldKey,
+			Step:    "daily",
+			Chat:    u0.Ref,
+			Day:     day,
+			At:      "2026-05-16T23:59:00Z",
+			Raw:     rawName,
+			Prompt:  schema.DailyPrompt,
+			Ruleset: schema.Ruleset,
+			Tier:    triage.TierOwn,
+			Shown:   shownList,
+		})
+		st.S.Rejections = append(st.S.Rejections, store.Rejection{
+			Key:   oldKey,
+			Class: "answer",
+			Code:  verify.Schema,
+			Day:   day,
+		})
+		if err := st.Save(); err != nil {
+			relDone()
+			st.Unlock()
+			t.Fatal(err)
+		}
+		relDone()
+		st.Unlock()
+
+		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(dir, now), Now: func() time.Time { return now }}
+		hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
+			if step != "daily" {
+				return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+			}
+			var in schema.DailyInput
+			_ = json.Unmarshal([]byte(userText), &in)
+			if len(in.Lines) == 16 {
+				return modeTruncatedEmpty, ""
+			}
+			if len(in.Lines) == 8 && in.Lines[0].N == 1 {
+				return "", `{"summary":[],"facts":[{"claim":"果园喷头压力每月巡检","kind":"decision","moment":"task_start","impact":"巡检压力","domain":"work","evidence":[{"n":1,"quote":"不存在于第一段的引文"}],"confidence":"high"}],"mentions":[],"assertions":[],"observations":[]}`
+			}
+			return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+		})
+
+		c := &Curator{Src: kb, Model: hub, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }, Workers: 1}
+		if _, err := c.QueueRerun(day, day, "2026-05-17", true); err != nil {
+			t.Fatal(err)
+		}
+		run, err := c.RunDaily(context.Background(), day, false)
+		if err != nil {
+			t.Fatalf("forced RunDaily: %v", err)
+		}
+		if run.Counts["digested"] != 2 || run.Counts["digest_unparsed_requeued"] != 1 {
+			t.Fatalf("counts = %v, want digested=2 digest_unparsed_requeued=1", run.Counts)
+		}
+		var oldKeyRejs, newHalfRejs []store.Rejection
+		for _, r := range st.S.Rejections {
+			switch r.Key {
+			case oldKey:
+				oldKeyRejs = append(oldKeyRejs, r)
+			case firstHalfKey:
+				newHalfRejs = append(newHalfRejs, r)
+			}
+		}
+		if len(oldKeyRejs) != 0 {
+			t.Fatalf("old-granularity key %s rejection was not cleared: %+v", oldKey, oldKeyRejs)
+		}
+		st.Lock()
+		relDone2, err := st.AcquireDone()
+		if err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		doneHalf, okHalf, err := st.DoneGet(firstHalfKey)
+		relDone2()
+		st.Unlock()
+		if err != nil || !okHalf || doneHalf == nil || doneHalf.Reject != 1 {
+			t.Fatalf("DoneGet(firstHalfKey) = (%+v, %v, %v), want Reject=1", doneHalf, okHalf, err)
+		}
+		if len(newHalfRejs) != 1 || newHalfRejs[0].Class != store.Fact || newHalfRejs[0].Code != verify.QuoteNotFound {
+			t.Fatalf("new-granularity rejections = %+v, want 1 preserved fact/%s rejection", newHalfRejs, verify.QuoteNotFound)
+		}
+	})
+}
+
+// TestRevalidateSkipsUnparseableRaw verifies that Revalidate skips daily Done records whose stored
+// raw answer cannot be parsed (leaving their Ruleset untouched and adding no duplicate answer/schema
+// rejection or answer_unparsed count) while still replaying valid raw records.
+func TestRevalidateSkipsUnparseableRaw(t *testing.T) {
+	const day = "2026-05-18"
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dayBase := time.Date(2026, 5, 18, 9, 0, 0, 0, time.UTC)
+	eBad, dBad := makeSyntheticOrchardChat("orchard-rev-bad", "Orchard Revalidate Bad", dayBase)
+	eGood, dGood := makeSyntheticOrchardChat("orchard-rev-good", "Orchard Revalidate Good", dayBase)
+	kb := &synthBackfillKB{
+		day:     day,
+		entries: []wire.KBEntry{eBad, eGood},
+		details: map[string]wire.KBDetail{
+			"chats/orchard-rev-bad":  dBad,
+			"chats/orchard-rev-good": dGood,
+		},
+		days: map[string]wire.KBDayResult{
+			"orchard-rev-bad@" + day:  {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:00 我: 葡萄架铁丝拉紧检查。"}, {N: 2, Text: "09:01 助手: 收到。"}}},
+			"orchard-rev-good@" + day: {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:05 我: 梨园滴灌管清洗完毕。"}, {N: 2, Text: "09:06 助手: 收到。"}}},
+		},
+	}
+
+	now := time.Date(2026, 5, 19, 4, 0, 0, 0, time.UTC)
+	cfg := Defaults()
+	cfg.Mode = "shadow"
+	cfg.Language = "zh-Hans"
+	cfg.Graph = false
+
+	const oldRuleset = "ruleset/old-0"
+	c := &Curator{Src: kb, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+	st.Lock()
+	relDone, err := st.AcquireDone()
+	if err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	badRaw, err := st.PutRaw("rev-bad-key", []byte(`{"summary":[{"text":"Cut off`))
+	if err != nil {
+		relDone()
+		st.Unlock()
+		t.Fatal(err)
+	}
+	goodRaw, err := st.PutRaw("rev-good-key", []byte(`{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`))
+	if err != nil {
+		relDone()
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.PutDone(&store.Done{
+		Key:     "rev-bad-key",
+		Step:    "daily",
+		Chat:    "chats/orchard-rev-bad",
+		Day:     day,
+		At:      "2026-05-18T23:59:00Z",
+		Raw:     badRaw,
+		Prompt:  schema.DailyPrompt,
+		Ruleset: oldRuleset,
+		Tier:    triage.TierOwn,
+		Shown:   []int{1, 2},
+	})
+	st.PutDone(&store.Done{
+		Key:     "rev-good-key",
+		Step:    "daily",
+		Chat:    "chats/orchard-rev-good",
+		Day:     day,
+		At:      "2026-05-18T23:59:00Z",
+		Raw:     goodRaw,
+		Prompt:  schema.DailyPrompt,
+		Ruleset: oldRuleset,
+		Tier:    triage.TierOwn,
+		Shown:   []int{1, 2},
+	})
+	st.S.Rejections = append(st.S.Rejections, store.Rejection{
+		Key:   "rev-bad-key",
+		Class: "answer",
+		Code:  verify.Schema,
+		Day:   day,
+	})
+	if err := st.Save(); err != nil {
+		relDone()
+		st.Unlock()
+		t.Fatal(err)
+	}
+	relDone()
+	st.Unlock()
+
+	replayed, err := c.Revalidate(context.Background())
+	if err != nil {
+		t.Fatalf("Revalidate: %v", err)
+	}
+	if replayed != 1 {
+		t.Fatalf("replayed = %d, want 1 (only rev-good-key; unparseable rev-bad-key must be skipped)", replayed)
+	}
+	if len(st.S.Rejections) != 1 {
+		t.Fatalf("len(st.S.Rejections) = %d, want 1 (must not append duplicate answer/schema rejection): %+v", len(st.S.Rejections), st.S.Rejections)
+	}
+	st.Lock()
+	relDone2, err := st.AcquireDone()
+	if err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	gotBad, okBad, errBad := st.DoneGet("rev-bad-key")
+	gotGood, okGood, errGood := st.DoneGet("rev-good-key")
+	relDone2()
+	st.Unlock()
+	if errBad != nil || !okBad || gotBad == nil || gotBad.Ruleset != oldRuleset {
+		t.Fatalf("rev-bad-key Done = (%+v, %v, %v), want Ruleset unchanged %q", gotBad, okBad, errBad, oldRuleset)
+	}
+	if errGood != nil || !okGood || gotGood == nil || gotGood.Ruleset != schema.Ruleset {
+		t.Fatalf("rev-good-key Done = (%+v, %v, %v), want Ruleset updated to %q", gotGood, okGood, errGood, schema.Ruleset)
+	}
+}
+
+// TestForgottenSnapshotFilterKeepsUnforgottenAndSimilarPrefix verifies that the forgotten-source
+// snapshot filter drops matching "orchard-*" refs while keeping both unrelated sources ("bakery-01")
+// and similar-prefix sources ("orchard2-01") across normal daily runs and forced reruns.
+func TestForgottenSnapshotFilterKeepsUnforgottenAndSimilarPrefix(t *testing.T) {
+	const day = "2026-05-19"
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dayBase := time.Date(2026, 5, 19, 9, 0, 0, 0, time.UTC)
+	eForgotten, dForgotten := makeSyntheticOrchardChat("orchard-01", "Orchard Forgotten", dayBase)
+	eSimilar, dSimilar := makeSyntheticOrchardChat("orchard2-01", "Orchard Two Similar Prefix", dayBase)
+	eOther, dOther := makeSyntheticOrchardChat("bakery-01", "Bakery Unforgotten", dayBase)
+
+	kb := &synthBackfillKB{
+		day:     day,
+		entries: []wire.KBEntry{eForgotten, eSimilar, eOther},
+		details: map[string]wire.KBDetail{
+			"chats/orchard-01":  dForgotten,
+			"chats/orchard2-01": dSimilar,
+			"chats/bakery-01":   dOther,
+		},
+		days: map[string]wire.KBDayResult{
+			"orchard-01@" + day:  {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:00 我: 遗忘来源苹果园日志。"}, {N: 2, Text: "09:01 助手: 收到。"}}},
+			"orchard2-01@" + day: {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:05 我: 相似前缀二号果园日志。"}, {N: 2, Text: "09:06 助手: 收到。"}}},
+			"bakery-01@" + day:   {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:10 我: 未遗忘烘焙坊日志。"}, {N: 2, Text: "09:11 助手: 收到。"}}},
+		},
+	}
+
+	now := time.Date(2026, 5, 20, 4, 0, 0, 0, time.UTC)
+	cfg := Defaults()
+	cfg.Mode = "shadow"
+	cfg.Language = "zh-Hans"
+	cfg.AdmitAllBelowTokens = 0
+	cfg.Graph = false
+	cfg.ModelShort = "synth-primary"
+	cfg.ModelLong = "synth-primary"
+
+	st.Lock()
+	st.S.ForgetEpoch = 1
+	st.S.ForgottenSources = map[string]uint64{"orchard": 1}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	var mu sync.Mutex
+	var called []string
+	rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(dir, now), Now: func() time.Time { return now }}
+	hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
+		if step == "daily" {
+			var in schema.DailyInput
+			_ = json.Unmarshal([]byte(userText), &in)
+			mu.Lock()
+			called = append(called, in.Chat)
+			mu.Unlock()
+		}
+		return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+	})
+
+	c := &Curator{Src: kb, Model: hub, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }, Workers: 1}
+
+	// 1. Normal daily run: drops orchard-01, keeps both bakery-01 and orchard2-01.
+	run1, err := c.RunDaily(context.Background(), day, false)
+	if err != nil {
+		t.Fatalf("normal RunDaily: %v", err)
+	}
+	mu.Lock()
+	gotNormal := slices.Clone(called)
+	called = nil
+	mu.Unlock()
+	slices.Sort(gotNormal)
+	wantKept := []string{"chats/bakery-01", "chats/orchard2-01"}
+	if !slices.Equal(gotNormal, wantKept) {
+		t.Fatalf("normal RunDaily called %v, want %v (must drop orchard-01 without harming bakery-01 or orchard2-01)", gotNormal, wantKept)
+	}
+	if run1.Counts["digested"] != 2 {
+		t.Fatalf("normal RunDaily digested = %d, want 2", run1.Counts["digested"])
+	}
+
+	// 2. Forced rerun with handwritten unparseable raw for all three: still drops orchard-01 and recovers bakery-01 + orchard2-01.
+	seedC := &Curator{Src: kb, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+	units, err := seedC.units(context.Background(), day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := seedC.knownEntities(context.Background())
+	st.Lock()
+	relDone, err := st.AcquireDone()
+	if err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	for i := range units {
+		u := &units[i]
+		dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
+		key := seedC.dailyDoneKey(u, dec, known)
+		rawName, err := st.PutRaw(key, []byte(`{"summary":[{"text":"Cut`))
+		if err != nil {
+			relDone()
+			st.Unlock()
+			t.Fatal(err)
+		}
+		st.PutDone(&store.Done{
+			Key:     key,
+			Step:    "daily",
+			Chat:    u.Ref,
+			Day:     day,
+			At:      "2026-05-19T23:59:00Z",
+			Raw:     rawName,
+			Prompt:  schema.DailyPrompt,
+			Ruleset: schema.Ruleset,
+			Tier:    triage.TierOwn,
+			Shown:   []int{1, 2},
+		})
+	}
+	if err := st.Save(); err != nil {
+		relDone()
+		st.Unlock()
+		t.Fatal(err)
+	}
+	relDone()
+	st.Unlock()
+
+	if _, err := c.QueueRerun(day, day, "2026-05-20", true); err != nil {
+		t.Fatal(err)
+	}
+	run2, err := c.RunDaily(context.Background(), day, false)
+	if err != nil {
+		t.Fatalf("forced RunDaily: %v", err)
+	}
+	mu.Lock()
+	gotForced := slices.Clone(called)
+	mu.Unlock()
+	slices.Sort(gotForced)
+	if !slices.Equal(gotForced, wantKept) {
+		t.Fatalf("forced RunDaily called %v, want %v", gotForced, wantKept)
+	}
+	if run2.Counts["digest_unparsed_requeued"] != 2 {
+		t.Fatalf("forced RunDaily digest_unparsed_requeued = %d, want 2", run2.Counts["digest_unparsed_requeued"])
 	}
 }

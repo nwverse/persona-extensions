@@ -200,7 +200,7 @@ func TestSignalsCorrectUnreadableSplitsRecordsAndReruns(t *testing.T) {
 	}
 }
 
-func TestSignalsRefusalRecordByteInvariance(t *testing.T) {
+func TestSignalsRefusalRecordsAndCountsPreserved(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 6, 8, 14, 0, 0, 0, time.UTC)
 	rt := &model.Route{
@@ -231,8 +231,8 @@ func TestSignalsRefusalRecordByteInvariance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("signals.Run: %v", err)
 	}
-	if res.RefusedBatches != 1 || res.RefusedSkipped != 1 {
-		t.Fatalf("refusal counts = %d/%d, want 1/1", res.RefusedBatches, res.RefusedSkipped)
+	if res.RefusedBatches != 1 || res.RefusedSkipped != 1 || res.SplitCalls != 1 {
+		t.Fatalf("refusal counts = batches:%d skipped:%d splitCalls:%d, want 1/1/1", res.RefusedBatches, res.RefusedSkipped, res.SplitCalls)
 	}
 	rawSignals, err := os.ReadFile(filepath.Join(dir, "signals.json"))
 	if err != nil {
@@ -249,7 +249,7 @@ func TestSignalsRefusalRecordByteInvariance(t *testing.T) {
 	}
 	for _, rec := range sideDoc.Refused {
 		if _, hasCause := rec["cause"]; hasCause {
-			t.Fatalf("refusal candidate must omit \"cause\" for byte invariance: %+v", rec)
+			t.Fatalf("refusal candidate must omit \"cause\" to preserve refusal record format: %+v", rec)
 		}
 	}
 }
