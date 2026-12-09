@@ -3287,7 +3287,7 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 				B:  entry.ClaimBornSeedConfirmed,
 			},
 			"", "", "seed/persona/proj-unmapped", "2026-12-01", false,
-			[]entry.ClaimCoord{{S: "seed", RK: "seed/persona", Ws: "unmapped-seed-proj"}},
+			[]entry.ClaimCoord{{S: "seed", Ws: "unmapped-seed-proj"}},
 		)
 		if err != nil {
 			t.Fatalf("NewClaimObs: %v", err)
@@ -3299,6 +3299,7 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 		r := settle.ReadClaims(c, settle.ClaimsContext{
 			ID:            "e-seed-unaligned",
 			KnownProjects: []string{"unmapped-seed-proj"},
+			Seed:          &entry.SeedInfo{Source: "persona", ID: "proj-unmapped", Kind: "rule", Confirmed: "2026-12-01"},
 		})
 
 		var audit WireApplicabilityAudit
@@ -3317,12 +3318,11 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 		}
 	})
 
-	t.Run("user_grade_partial_exclusion_narrowed_to_unaligned_limited_omits_whole", func(t *testing.T) {
+	t.Run("user_grade_limited_scope_with_user_exclusion_unaligned_omits_whole", func(t *testing.T) {
 		// Entry is limited to unmapped-keep-proj while user also explicitly excluded
-		// disjoint other-proj: FoldForWire emits limited [unmapped-keep-proj] with no
-		// Excluded node (since limited already excludes other-proj). When alignment
-		// degrades limited -> unstated, the post-guard ReadingUserPartialExclusionReasons
-		// check MUST omit the entry whole so it never widens into other-proj.
+		// aligned other-proj: alignment fails on unmapped-keep-proj; with a surviving
+		// user exclusion, resolveWireWhereIssue omits whole (never widening into other-proj).
+		idxWithOther := BuildWirePlaceIndex([]entry.KBProject{{ID: "other-proj", Name: "other-proj"}}, nil, nil, nil)
 		ev := []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/persona-c1", Day: "2026-12-01",
 			Workspace: "unmapped-keep-proj", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf,
@@ -3352,25 +3352,55 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 			},
 		}}
 		r := settle.ReadClaims(c, settle.ClaimsContext{
-			ID:            "e-user-narrowed-unaligned",
+			ID:            "e-user-limited-unaligned",
 			KnownProjects: []string{"unmapped-keep-proj", "other-proj"},
 			Corrections:   corrs,
 		})
 
 		var audit WireApplicabilityAudit
-		res := FoldResolvedReadingForWire("e-user-narrowed-unaligned", exitline.ResolvedReading{
+		res := FoldResolvedReadingForWire("e-user-limited-unaligned", exitline.ResolvedReading{
 			Reading:             r,
 			Corrections:         corrs,
 			PerEntryCorrections: true,
-		}, WireFoldOptions{Now: asOf, PlaceIndex: emptyIdx}, &audit)
+		}, WireFoldOptions{Now: asOf, PlaceIndex: idxWithOther}, &audit)
 		if !res.NoSend {
-			t.Fatalf("user-grade narrowed limited scope with unaligned project must omit whole, got res=%+v audit=%+v", res, audit)
+			t.Fatalf("user-grade limited scope with aligned user exclusion and unaligned positive project must omit whole, got res=%+v audit=%+v", res, audit)
 		}
-		if audit.NoSend != 1 || audit.NoSendReasons[settle.UserPartialExclusionWhere] != 1 {
-			t.Fatalf("audit = %+v, want NoSend=1 reason=%s", audit, settle.UserPartialExclusionWhere)
+		if audit.NoSend != 1 || audit.NoSendReasons[WireDegradeUnalignedProject] != 1 {
+			t.Fatalf("audit = %+v, want NoSend=1 reason=%s", audit, WireDegradeUnalignedProject)
 		}
-		if audit.AlignedNoSend != 1 || !slices.Equal(audit.AlignedNoSendIDs, []string{"e-user-narrowed-unaligned"}) {
-			t.Fatalf("audit alignment omission = %+v, want AlignedNoSend=1 ID=[e-user-narrowed-unaligned]", audit)
+		if audit.AlignedNoSend != 1 || !slices.Equal(audit.AlignedNoSendIDs, []string{"e-user-limited-unaligned"}) {
+			t.Fatalf("audit alignment omission = %+v, want AlignedNoSend=1 ID=[e-user-limited-unaligned]", audit)
+		}
+
+		// Also verify the post-guard ReadingUserPartialExclusionReasons backstop directly
+		// when folded Where carries only limited positive places (no Excluded node)
+		// alongside a user-grade place exclusion on r: degrading limited -> unstated
+		// omits whole with user_partial_exclusion_where and AlignedNoSend=1.
+		var backstopAudit WireApplicabilityAudit
+		backstopRes := finalizeFoldedWireWithContext(
+			"e-user-backstop-unaligned",
+			r, corrs,
+			settle.WireApplicability{
+				Where: settle.WireWhere{
+					Mode:   settle.WireModeLimited,
+					Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "unmapped-keep-proj"}},
+				},
+				Who:  settle.WireWho{Mode: settle.WireModeUnstated},
+				When: settle.WireWhen{Mode: settle.WireModeUnstated},
+			},
+			nil, false,
+			WireFoldOptions{Now: asOf, PlaceIndex: idxWithOther},
+			&backstopAudit,
+		)
+		if !backstopRes.NoSend {
+			t.Fatalf("post-guard backstop must omit whole when limited positive degrades under user exclusion, got res=%+v audit=%+v", backstopRes, backstopAudit)
+		}
+		if backstopAudit.NoSend != 1 || backstopAudit.NoSendReasons[settle.UserPartialExclusionWhere] != 1 {
+			t.Fatalf("backstopAudit = %+v, want NoSend=1 reason=%s", backstopAudit, settle.UserPartialExclusionWhere)
+		}
+		if backstopAudit.AlignedNoSend != 1 || !slices.Equal(backstopAudit.AlignedNoSendIDs, []string{"e-user-backstop-unaligned"}) {
+			t.Fatalf("backstopAudit alignment omission = %+v, want AlignedNoSend=1 ID=[e-user-backstop-unaligned]", backstopAudit)
 		}
 	})
 
