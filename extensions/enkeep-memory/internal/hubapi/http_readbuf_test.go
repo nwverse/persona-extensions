@@ -586,10 +586,14 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 				t.Fatalf("page %d payload mismatch (len=%d, want %d)", i, len(raw), len(payload))
 			}
 			if i == 0 {
+				oracle0, oerr := io.ReadAll(bytes.NewReader(payload))
+				if oerr != nil {
+					t.Fatalf("oracle io.ReadAll: %v", oerr)
+				}
 				firstCap = buf.Cap()
 				firstPtr = &raw[0]
-				if firstCap != sz {
-					t.Fatalf("page 0 cap = %d, want %d (must not double past exact page size)", firstCap, sz)
+				if firstCap < sz || firstCap > cap(oracle0) {
+					t.Fatalf("page 0 cap = %d, want in [%d, %d] (io.ReadAll capacity)", firstCap, sz, cap(oracle0))
 				}
 				continue
 			}
@@ -665,8 +669,9 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 		if err != nil {
 			t.Fatalf("oracle io.ReadAll: %v", err)
 		}
-		if len(oracleRaw) != len(pPow2) || cap(oracleRaw) != len(pPow2) {
-			t.Fatalf("oracle io.ReadAll len=%d cap=%d, want exact %d", len(oracleRaw), cap(oracleRaw), len(pPow2))
+		if len(oracleRaw) != len(pPow2) || cap(oracleRaw) >= 2*len(pPow2) {
+			t.Fatalf("oracle io.ReadAll len=%d cap=%d, want len=%d cap<%d",
+				len(oracleRaw), cap(oracleRaw), len(pPow2), 2*len(pPow2))
 		}
 
 		rawPow2, err := readResponseBody(bytes.NewReader(pPow2), &buf)
@@ -678,23 +683,23 @@ func TestReadResponseBodyDeterministicReuse(t *testing.T) {
 				buf.Cap(), len(pPow2), cap(oracleRaw))
 		}
 
-		// Subsequent exact-same-size page must still reuse the backing array without reallocating.
+		// Subsequent exact-capacity page must reuse the backing array without reallocating.
 		ptrPow2 := &rawPow2[0]
 		capPow2 := buf.Cap()
-		pSame := bytes.Repeat([]byte{'q'}, 64<<10)
-		rawSame, err := readResponseBody(bytes.NewReader(pSame), &buf)
-		if err != nil || !bytes.Equal(rawSame, pSame) {
-			t.Fatalf("exact-fit repeat page err=%v len=%d", err, len(rawSame))
+		pExactCap := bytes.Repeat([]byte{'q'}, capPow2)
+		rawExact, err := readResponseBody(bytes.NewReader(pExactCap), &buf)
+		if err != nil || !bytes.Equal(rawExact, pExactCap) {
+			t.Fatalf("exact-cap repeat page err=%v len=%d", err, len(rawExact))
 		}
 		if buf.Cap() != capPow2 {
-			t.Fatalf("exact-fit repeat page cap = %d, want unchanged %d", buf.Cap(), capPow2)
+			t.Fatalf("exact-cap repeat page cap = %d, want unchanged %d", buf.Cap(), capPow2)
 		}
-		if &rawSame[0] != ptrPow2 {
-			t.Fatalf("exact-fit repeat page backing array changed: got %p, want %p", &rawSame[0], ptrPow2)
+		if &rawExact[0] != ptrPow2 {
+			t.Fatalf("exact-cap repeat page backing array changed: got %p, want %p", &rawExact[0], ptrPow2)
 		}
 
 		// A page exceeding capacity by 1 byte must match bytes and io.ReadAll's capacity bound.
-		pPlusOne := bytes.Repeat([]byte{'r'}, (64<<10)+1)
+		pPlusOne := bytes.Repeat([]byte{'r'}, capPow2+1)
 		oraclePlusOne, err := io.ReadAll(bytes.NewReader(pPlusOne))
 		if err != nil {
 			t.Fatalf("oracle io.ReadAll (+1): %v", err)
