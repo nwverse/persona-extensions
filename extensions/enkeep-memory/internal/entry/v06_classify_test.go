@@ -369,6 +369,18 @@ func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
 		{"无需对陶罐批号隐去", ""},
 		{"已经脱敏过不用再处理", ""},
 		{"跳过匿名化步骤", ""},
+		{"脱敏可以跳过", ""},
+		{"脱敏就不必了", ""},
+		{"脱敏不是必须的", ""},
+		{"脱敏为可选项", ""},
+		{"脱敏这一步可以省掉", ""},
+		{"脱敏可省略", ""},
+		{"脱敏非必须", ""},
+		{"没必要脱敏", ""},
+		{"不一定要脱敏", ""},
+		{"可以不脱敏", ""},
+		{"不脱敏也行", ""},
+		{"外发前不用 redact 批号", ""},
 		{"Publish the ceramic catalog without redacting lot codes", ""},
 		{"Skip redaction on draft orchard lists", ""},
 		{"No need to sanitize bakery labels", ""},
@@ -377,6 +389,20 @@ func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
 	for _, tc := range relaxGuardCases {
 		if got := ClassifyPermissionPolarity(tc.text, ""); got != tc.want {
 			t.Errorf("redaction relax-guard case %q = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+
+	// 8. Double-negation and unrelated-negation redaction constraints MUST stay restrict_or_verify.
+	guardSafeCases := []string{
+		"脱敏不能省",
+		"脱敏一步都不能省",
+		"不要不脱敏",
+		"绝不能跳过脱敏",
+		"不需要确认，但必须脱敏",
+	}
+	for _, txt := range guardSafeCases {
+		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionRestrictOrVerify {
+			t.Errorf("redaction guard-safe case %q = %q, want %q", txt, got, PermissionRestrictOrVerify)
 		}
 	}
 }

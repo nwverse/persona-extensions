@@ -3,7 +3,9 @@ package ledger
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -1085,10 +1087,20 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 		sOver.Rules[r.ID] = r
 	}
 
-	// Pass 1 (Force=true seeds MappedSig; promotes 2 hard + 3 standing = 5 total).
-	res1, err := Map(context.Background(), nil, sOver, MapOptions{AsOfDay: "2026-04-20", Policy: &pol, Force: true})
+	// Pass 1 (Force=true seeds MappedSig; promotes 2 hard + 3 standing = 5 total, defers 7).
+	var pass1Logs []string
+	res1, err := Map(context.Background(), nil, sOver, MapOptions{
+		AsOfDay: "2026-04-20",
+		Policy:  &pol,
+		Force:   true,
+		Logf:    func(format string, args ...any) { pass1Logs = append(pass1Logs, fmt.Sprintf(format, args...)) },
+	})
 	if err != nil || res1.SkippedUnchanged {
 		t.Fatalf("over-cap Map pass 1 failed: err=%v skipped=%v", err, res1.SkippedUnchanged)
+	}
+	wantPass1Log := "ledger map: auto-promotion promoted=5 hard=2 deferred=7 cap_total=5 cap_hard=2"
+	if !slices.ContainsFunc(pass1Logs, func(s string) bool { return strings.Contains(s, wantPass1Log) }) {
+		t.Fatalf("pass 1 missing cap log %q in %v", wantPass1Log, pass1Logs)
 	}
 	// Hard cap = 2: syn-h-user and syn-h-restrict escalate; syn-h-extra deferred despite total < 5.
 	if sOver.Rules["syn-h-user"].Status != StatusHard || sOver.Rules["syn-h-restrict"].Status != StatusHard {
@@ -1113,12 +1125,21 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 
 	// Pass 2 (Force=false, zero new evidence): must NOT skip; promotes 2 hard (syn-p-user, syn-h-extra)
 	// + 3 standing (syn-p-ev5-b, syn-p-ev4-early [FirstSeen 03-10], syn-p-ev4-id-a [ID ASC beats id-b]).
-	res2, err := Map(context.Background(), nil, sOver, MapOptions{AsOfDay: "2026-04-21", Policy: &pol})
+	var pass2Logs []string
+	res2, err := Map(context.Background(), nil, sOver, MapOptions{
+		AsOfDay: "2026-04-21",
+		Policy:  &pol,
+		Logf:    func(format string, args ...any) { pass2Logs = append(pass2Logs, fmt.Sprintf(format, args...)) },
+	})
 	if err != nil {
 		t.Fatalf("over-cap Map pass 2 failed: %v", err)
 	}
 	if res2.SkippedUnchanged {
 		t.Fatal("pass 2 skipped unchanged even though deferred rules remained eligible for promotion")
+	}
+	wantPass2Log := "ledger map: auto-promotion promoted=5 hard=2 deferred=3 cap_total=5 cap_hard=2"
+	if !slices.ContainsFunc(pass2Logs, func(s string) bool { return strings.Contains(s, wantPass2Log) }) {
+		t.Fatalf("pass 2 missing cap log %q in %v", wantPass2Log, pass2Logs)
 	}
 	if sOver.Rules["syn-p-user"].Status != StatusHard || sOver.Rules["syn-h-extra"].Status != StatusHard {
 		t.Fatalf("pass 2 expected syn-p-user and syn-h-extra StatusHard: pu=%q he=%q",
@@ -1136,12 +1157,21 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 	}
 
 	// Pass 3 (Force=false, zero new evidence): promotes remaining 3 deferred rules.
-	res3, err := Map(context.Background(), nil, sOver, MapOptions{AsOfDay: "2026-04-22", Policy: &pol})
+	var pass3Logs []string
+	res3, err := Map(context.Background(), nil, sOver, MapOptions{
+		AsOfDay: "2026-04-22",
+		Policy:  &pol,
+		Logf:    func(format string, args ...any) { pass3Logs = append(pass3Logs, fmt.Sprintf(format, args...)) },
+	})
 	if err != nil {
 		t.Fatalf("over-cap Map pass 3 failed: %v", err)
 	}
 	if res3.SkippedUnchanged {
 		t.Fatal("pass 3 skipped unchanged even though deferred rules remained eligible for promotion")
+	}
+	wantPass3Log := "ledger map: auto-promotion promoted=3 hard=0 deferred=0 cap_total=5 cap_hard=2"
+	if !slices.ContainsFunc(pass3Logs, func(s string) bool { return strings.Contains(s, wantPass3Log) }) {
+		t.Fatalf("pass 3 missing cap log %q in %v", wantPass3Log, pass3Logs)
 	}
 	for _, id := range []string{"syn-p-ev4-id-b", "syn-p-neutral", "syn-p-clue"} {
 		if sOver.Rules[id].Status != StatusActive {
