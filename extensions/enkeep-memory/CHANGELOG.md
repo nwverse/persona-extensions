@@ -276,7 +276,7 @@
 - Tests: new `internal/history/memory_test.go` (VmRSS parsing with VmHWM
   ignored, sibling/malformed fields, reclaim-then-recover, still-over yield,
   30 s cooldown skipping repeat reclaim, concurrent gate, injected-sampler
-  purity, default wiring); `internal/curate/history_config_w3_test.go`
+  purity, default wiring); `internal/curate/history_config_lane_test.go`
   (default 240 tracking the engine constant, 128/1024 boundaries, invalid
   values, Normalize and ParseConfig); `history_wiring_test.go` (custom
   threshold passthrough in both directions and signature inclusion);

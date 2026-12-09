@@ -10,7 +10,7 @@ package curate
 // Entry.ScopeDefaulted truth marker, set only for daily/21+ answers whose
 // model scope names no place. The roster byte-baseline with the expanded
 // mixed population is recorded from origin/main on a temporary branch and
-// compared in e2_roster_baseline_test.go.
+// compared in roster_baseline_test.go.
 
 import (
 	"bytes"
