@@ -27,6 +27,7 @@ import (
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
@@ -351,6 +352,8 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		return nil, err
 	}
 	entries := exitAuditEntries(st, cands, files, log)
+	carrierGroups := exitAuditCarrierGroups(st, src)
+	exitAuditLoadCarrierColdEntries(st, entries, carrierGroups, log)
 	wireAssumptions, wireAudit := exitAuditWireApplicability(st, extras, today, room, mode, claimsIn, wireHubCaps)
 	facts := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
@@ -468,6 +471,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		Today:            today,
 		Exits:            append([]exitaudit.Exit{perTurn}, files...),
 		Entries:          entries,
+		CarrierGroups:    carrierGroups,
 		Base:             claimsIn.Base,
 		Log:              log,
 		LogIssues:        issues,
@@ -699,4 +703,99 @@ func loadExitAuditLineStats(path string) (*exitline.AuditStats, error) {
 		}
 	}
 	return p, nil
+}
+
+// exitAuditCarrierGroups builds the active ledger and overview carrier group
+// backing map for exitaudit log-group and regression checks. Only live,
+// unmerged ledger rules and exported overview exit IDs are registered.
+func exitAuditCarrierGroups(st *store.State, src offlineExitSources) map[string][]string {
+	out := map[string][]string{}
+	if src.Ledger != nil {
+		for _, r := range src.Ledger.Rules {
+			if r == nil || strings.TrimSpace(r.MergedInto) != "" || !r.Status.Live() {
+				continue
+			}
+			id := strings.TrimSpace(r.ID)
+			if id == "" || (st != nil && st.Entries[id] != nil) {
+				continue
+			}
+			if base := r.BaseEvidenceIDs(); len(base) > 0 {
+				out[id] = base
+			}
+		}
+	}
+	if src.Overview != nil {
+		ovSt := overview.ExitStateFor(st, false)
+		for _, p := range src.Overview.Patterns {
+			if p == nil || !p.Used() {
+				continue
+			}
+			exitID := overview.ExitID(ovSt, p)
+			if exitID == "" || (st != nil && st.Entries[exitID] != nil) {
+				continue
+			}
+			var backing []string
+			seen := map[string]bool{}
+			for _, list := range [][]string{p.EvidenceIDs, p.CoveredIDs} {
+				for _, eid := range list {
+					eid = strings.TrimSpace(eid)
+					if eid == "" || seen[eid] {
+						continue
+					}
+					seen[eid] = true
+					backing = append(backing, eid)
+				}
+			}
+			if len(backing) > 0 {
+				out[exitID] = backing
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// exitAuditLoadCarrierColdEntries pulls cold backing entries (and up to two
+// member levels) for carrier groups referenced by the correction log so
+// exitaudit treats cold-backed carriers the same as hot-backed ones.
+func exitAuditLoadCarrierColdEntries(st *store.State, entries map[string]*entry.Entry, carrierGroups map[string][]string, log []settle.ApplicabilityLogEvent) {
+	if st == nil || entries == nil || len(carrierGroups) == 0 || len(log) == 0 {
+		return
+	}
+	want := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || entries[id] != nil {
+			return
+		}
+		if e := st.ColdEntryByID(id); e != nil {
+			entries[id] = e
+		}
+	}
+	added := false
+	for _, ev := range log {
+		g := strings.TrimSpace(ev.Group)
+		for _, eid := range carrierGroups[g] {
+			before := entries[strings.TrimSpace(eid)] != nil
+			want(eid)
+			if !before && entries[strings.TrimSpace(eid)] != nil {
+				added = true
+			}
+		}
+	}
+	if !added {
+		return
+	}
+	for level := 0; level < 2; level++ {
+		var members []string
+		for _, e := range entries {
+			if e != nil && (e.Grain == entry.Class || e.Grain == entry.Abstract) {
+				members = append(members, e.Members...)
+			}
+		}
+		for _, mid := range members {
+			want(mid)
+		}
+	}
 }

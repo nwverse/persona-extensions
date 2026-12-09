@@ -20,11 +20,19 @@ package main
 //     undone by revoking it. A target that is already revoked writes nothing.
 //     Nothing is ever edited or removed.
 //
-// A place exclusion at a bare system root is refused: a "not applicable here"
-// said in the main conversation could only be stored that way today, the
-// replay would read it as every place of the system, and the input cannot tell
-// it from an explicit whole-system statement. Such lines are imported once the
-// unified reading is wired.
+// A place exclusion at a bare system root is refused unless the input line
+// explicitly sets "whole_system": true (which records origin="import" on the
+// written log line so offline audits can count imported whole-system
+// exclusions). Without "whole_system": true, a bare system root cannot be told
+// from a main-conversation exclusion and is refused; do not substitute
+// dimension="place" with all=true.
+//
+// Side-by-side pairs are refused during import because no runtime path reads
+// applicability-pairs.jsonl yet. Portrait carriers are refused during import;
+// record user-grade corrections on their backing curated entry IDs instead.
+// Ledger rules and exported overview exit IDs are resolved from their state
+// sidecars; retired, merged, inactive, or missing targets are skipped and
+// reported with their reason and merge target without rewriting to successors.
 //
 // The input carries entry ids, labels, event fields and basis pointers only,
 // never entry bodies or anyone's words; unknown fields are rejected. The
@@ -53,6 +61,9 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -67,17 +78,18 @@ type applicabilityImportInput struct {
 }
 
 type applicabilityImportEventIn struct {
-	Label     string                             `json:"label,omitempty"`
-	Entry     string                             `json:"entry"`
-	Type      settle.ApplicabilityCorrectionType `json:"type"`
-	Dimension settle.CorrectionDimension         `json:"dimension,omitempty"`
-	Place     *settle.Place                      `json:"place,omitempty"`
-	Actor     settle.ActorRole                   `json:"actor,omitempty"`
-	All       bool                               `json:"all,omitempty"`
-	Revokes   string                             `json:"revokes,omitempty"`
-	By        settle.ApplicabilityLogBy          `json:"by"`
-	Basis     settle.ApplicabilityBasis          `json:"basis"`
-	Reason    string                             `json:"reason,omitempty"`
+	Label       string                             `json:"label,omitempty"`
+	Entry       string                             `json:"entry"`
+	Type        settle.ApplicabilityCorrectionType `json:"type"`
+	Dimension   settle.CorrectionDimension         `json:"dimension,omitempty"`
+	Place       *settle.Place                      `json:"place,omitempty"`
+	Actor       settle.ActorRole                   `json:"actor,omitempty"`
+	All         bool                               `json:"all,omitempty"`
+	WholeSystem bool                               `json:"whole_system,omitempty"`
+	Revokes     string                             `json:"revokes,omitempty"`
+	By          settle.ApplicabilityLogBy          `json:"by"`
+	Basis       settle.ApplicabilityBasis          `json:"basis"`
+	Reason      string                             `json:"reason,omitempty"`
 }
 
 type applicabilityImportPairIn struct {
@@ -126,13 +138,22 @@ type applicabilityMainResult struct {
 }
 
 type applicabilityImportEventRow struct {
-	ID     string `json:"id"`
-	Label  string `json:"label,omitempty"`
-	Entry  string `json:"entry,omitempty"`
-	Group  string `json:"group"`
-	Type   string `json:"type"`
-	By     string `json:"by"`
-	Status string `json:"status"` // new | already_present | written
+	ID         string `json:"id"`
+	Label      string `json:"label,omitempty"`
+	Entry      string `json:"entry,omitempty"`
+	Group      string `json:"group"`
+	Type       string `json:"type"`
+	By         string `json:"by"`
+	Status     string `json:"status"` // new | already_present | written | skipped_target
+	SkipReason string `json:"skip_reason,omitempty"`
+	MergedInto string `json:"merged_into,omitempty"`
+}
+
+type applicabilityImportSkippedTarget struct {
+	Entry      string `json:"entry"`
+	Label      string `json:"label,omitempty"`
+	Reason     string `json:"reason"`
+	MergedInto string `json:"merged_into,omitempty"`
 }
 
 type applicabilityImportPairRow struct {
@@ -173,11 +194,12 @@ type applicabilityImportReport struct {
 	Entries          []applicabilityImportEntryRow `json:"entries"`
 	// ShownToHidden lists entries carried before and not after, so a reviewer
 	// can check that nothing outside the intended set stopped showing.
-	ShownToHidden []string                      `json:"shown_to_hidden"`
-	Mismatches    []applicabilityImportMismatch `json:"mismatches"`
-	LogIssues     int                           `json:"log_issues"`
-	PairIssues    int                           `json:"pair_issues"`
-	Notes         []string                      `json:"notes,omitempty"`
+	ShownToHidden  []string                           `json:"shown_to_hidden"`
+	Mismatches     []applicabilityImportMismatch      `json:"mismatches"`
+	SkippedTargets []applicabilityImportSkippedTarget `json:"skipped_targets,omitempty"`
+	LogIssues      int                                `json:"log_issues"`
+	PairIssues     int                                `json:"pair_issues"`
+	Notes          []string                           `json:"notes,omitempty"`
 }
 
 func applicabilityImportCmd(args []string) error {
@@ -248,11 +270,22 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		return nil, err
 	}
 
+	st, err := loadApplicabilityImportState(dir)
+	if err != nil {
+		return nil, err
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		return nil, err
+	}
+	ovSt := overview.ExitStateFor(st, false)
+
 	var newEvents []settle.ApplicabilityLogEvent
+	var skippedEventRows []applicabilityImportEventRow
+	var skippedTargets []applicabilityImportSkippedTarget
 	var newPairs []store.ApplicabilityPairEvent
 	labels := map[string]string{} // event/pair id -> label
 	entryOf := map[string]string{}
-	var pairEntries []string
 	var notes []string
 	touched := map[string]bool{}
 	if revoke != "" {
@@ -277,12 +310,9 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		if err != nil {
 			return nil, err
 		}
-		newEvents, newPairs, err = buildApplicabilityBatch(spec, at, existing, labels, entryOf)
+		newEvents, skippedEventRows, skippedTargets, err = buildApplicabilityBatch(spec, at, existing, st, ovSt, src, labels, entryOf)
 		if err != nil {
 			return nil, err
-		}
-		for _, p := range spec.Pairs {
-			pairEntries = append(pairEntries, strings.TrimSpace(p.A), strings.TrimSpace(p.B))
 		}
 	}
 
@@ -291,20 +321,15 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		if expect, err = loadApplicabilityImportExpect(p); err != nil {
 			return nil, err
 		}
-	}
-
-	st, err := loadApplicabilityImportState(dir)
-	if err != nil {
-		return nil, err
-	}
-	for _, ev := range newEvents {
-		if e := entryOf[ev.ID]; e != "" && st.Entries[e] == nil {
-			return nil, fmt.Errorf("entry %q (%s) is not in the state; nothing was written", e, labels[ev.ID])
+		var expectProblems []string
+		for i, row := range expect.Entries {
+			id := strings.TrimSpace(row.Entry)
+			if tgt := resolveImportTarget(id, st, ovSt, src); tgt.refuse != "" {
+				expectProblems = append(expectProblems, fmt.Sprintf("expect row %d: %s", i+1, tgt.refuse))
+			}
 		}
-	}
-	for _, e := range pairEntries {
-		if st.Entries[e] == nil {
-			return nil, fmt.Errorf("pair entry %q is not in the state; nothing was written", e)
+		if len(expectProblems) > 0 {
+			return nil, fmt.Errorf("expect refused, nothing was written:\n  %s", strings.Join(expectProblems, "\n  "))
 		}
 	}
 
@@ -319,6 +344,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		Entries:          []applicabilityImportEntryRow{},
 		ShownToHidden:    []string{},
 		Mismatches:       []applicabilityImportMismatch{},
+		SkippedTargets:   skippedTargets,
 		LogIssues:        len(logIssues),
 		PairIssues:       len(pairIssues),
 		Notes:            notes,
@@ -348,6 +374,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 			Type: string(ev.Type), By: string(ev.By), Status: status,
 		})
 	}
+	rep.Events = append(rep.Events, skippedEventRows...)
 	pairsToAdd := make([]store.ApplicabilityPairEvent, 0, len(newPairs))
 	for _, pr := range newPairs {
 		status := "new"
@@ -362,8 +389,8 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		})
 	}
 
-	// Before/after in the main conversation for every entry of every touched
-	// group and every expected entry.
+	// Before/after in the main conversation for every entry or carrier of every
+	// touched group and every expected entry.
 	after := append(append([]settle.ApplicabilityLogEvent{}, existing...), toAdd...)
 	for _, ev := range newEvents {
 		touched[ev.Group] = true
@@ -375,6 +402,16 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		targets[id] = true
 		if row.Label != "" {
 			expectLabel[id] = row.Label
+		}
+	}
+	for _, ev := range newEvents {
+		if id := entryOf[ev.ID]; id != "" {
+			targets[id] = true
+		}
+	}
+	for g := range touched {
+		if tgt := resolveImportTarget(g, st, ovSt, src); tgt.refuse == "" && tgt.skipReason == "" {
+			targets[g] = true
 		}
 	}
 	for id := range st.Entries {
@@ -393,12 +430,12 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	beforeIdx := settle.NewApplicabilityCorrectionIndex(existing)
 	afterIdx := settle.NewApplicabilityCorrectionIndex(after)
 	for _, id := range ids {
-		e := st.Entries[id]
-		if e == nil {
+		tgt := resolveImportTarget(id, st, ovSt, src)
+		if tgt.refuse != "" || tgt.skipReason != "" {
 			continue
 		}
-		before := applicabilityMainMatchIndexed(e, beforeClaims, beforeIdx, o.LegacyGlobal, day, claimsRead)
-		aft := applicabilityMainMatchIndexed(e, afterClaims, afterIdx, o.LegacyGlobal, day, claimsRead)
+		before := applicabilityMainMatchTarget(tgt, beforeClaims, beforeIdx, o.LegacyGlobal, day, claimsRead)
+		aft := applicabilityMainMatchTarget(tgt, afterClaims, afterIdx, o.LegacyGlobal, day, claimsRead)
 		results[id] = aft
 		label := expectLabel[id]
 		rep.Entries = append(rep.Entries, applicabilityImportEntryRow{
@@ -433,12 +470,13 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		}
 	}
 
+	totalInputs := len(newEvents) + len(skippedEventRows) + len(newPairs)
 	if !write {
-		rep.Skipped = len(newEvents) + len(newPairs) - len(toAdd) - len(pairsToAdd)
+		rep.Skipped = totalInputs - len(toAdd) - len(pairsToAdd)
 		return rep, nil
 	}
 	if len(rep.Mismatches) > 0 {
-		rep.Skipped = len(newEvents) + len(newPairs)
+		rep.Skipped = totalInputs
 		return rep, fmt.Errorf("%d expectation(s) do not hold; nothing was written", len(rep.Mismatches))
 	}
 	written, _, err := store.AppendApplicabilityCorrections(dir, toAdd)
@@ -454,7 +492,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		done[id] = true
 	}
 	for i := range rep.Events {
-		if done[rep.Events[i].ID] {
+		if rep.Events[i].Status == "new" && done[rep.Events[i].ID] {
 			rep.Events[i].Status = "written"
 		}
 	}
@@ -464,7 +502,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		}
 	}
 	rep.Written = len(written) + len(pw)
-	rep.Skipped = len(newEvents) + len(newPairs) - rep.Written
+	rep.Skipped = totalInputs - rep.Written
 	return rep, nil
 }
 
@@ -478,6 +516,288 @@ func applicabilityImportMode(write, revoke bool) string {
 		return "dry_run"
 	}
 	return "write"
+}
+
+func applicabilityMainMatchTarget(tgt importTarget, claimsIn sharedClaimsInput, idx *settle.ApplicabilityCorrectionIndex, legacyGlobal bool, day, claimsRead string) applicabilityMainResult {
+	if tgt.kind == importTargetEntry && tgt.entry != nil {
+		return applicabilityMainMatchIndexed(tgt.entry, claimsIn, idx, legacyGlobal, day, claimsRead)
+	}
+	mainSess := settle.SessionFacts{
+		Place:            settle.Place{System: settle.SystemPersona},
+		MainConversation: true,
+		Actor:            settle.ActorMain,
+		Now:              day,
+	}
+	if curate.NormalizeClaimsRead(claimsRead) == curate.ClaimsReadOn {
+		res := exitline.ReadingFromEntriesResolved(claimsIn.Source, tgt.id, tgt.backing, claimsIn.Base)
+		m := settle.MatchClaims(res.Reading, mainSess)
+		return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
+	}
+	members := make([]settle.ClaimsMember, 0, len(tgt.backing))
+	for _, e := range tgt.backing {
+		members = append(members, settle.ClaimsMember{
+			Entry: e,
+			Born:  entry.ClaimBirthChannel(e),
+		})
+	}
+	ctx := claimsIn.Base
+	ctx.ID = tgt.id
+	ctx.Corrections = idx.Select(tgt.id, settle.DefaultCorrectionGroupID)
+	m := settle.MatchClaims(settle.ReadClaimsMembers(members, ctx), mainSess)
+	return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
+}
+
+type importTargetKind string
+
+const (
+	importTargetEntry    importTargetKind = "entry"
+	importTargetLedger   importTargetKind = "ledger"
+	importTargetOverview importTargetKind = "overview"
+)
+
+type importTarget struct {
+	id         string
+	kind       importTargetKind
+	entry      *entry.Entry
+	backing    []*entry.Entry
+	skipReason string
+	mergedInto string
+	refuse     string
+}
+
+func resolveImportTarget(id string, st, ovSt *store.State, src offlineExitSources) importTarget {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return importTarget{skipReason: "missing"}
+	}
+	if st != nil {
+		if e := st.Entries[id]; e != nil {
+			if e.Live() {
+				return importTarget{id: id, kind: importTargetEntry, entry: e, backing: []*entry.Entry{e}}
+			}
+			if mi := resolveEntryMergedInto(st, e); mi != "" {
+				return importTarget{id: id, kind: importTargetEntry, skipReason: "merged", mergedInto: mi}
+			}
+			return importTarget{id: id, kind: importTargetEntry, skipReason: inactiveEntryReason(e)}
+		}
+	}
+	if isPortraitCarrierID(id, src.Portrait) {
+		return importTarget{
+			id:     id,
+			refuse: fmt.Sprintf("portrait carrier %q is not supported by applicability-import; record user-grade corrections on the backing curated entry IDs instead", id),
+		}
+	}
+	if strings.HasPrefix(id, "ov:") {
+		baseID, hasExitClass, valid := parseOverviewCarrierID(id)
+		if !valid || src.Overview == nil {
+			return importTarget{id: id, kind: importTargetOverview, skipReason: "missing"}
+		}
+		p := src.Overview.Patterns[baseID]
+		if p == nil {
+			return importTarget{id: id, kind: importTargetOverview, skipReason: "missing"}
+		}
+		if p.Lifecycle == overview.Retired {
+			if mi := resolveOverviewMergedInto(ovSt, src.Overview, p); mi != "" {
+				return importTarget{id: id, kind: importTargetOverview, skipReason: "merged", mergedInto: mi}
+			}
+			return importTarget{id: id, kind: importTargetOverview, skipReason: "retired"}
+		}
+		if p.Lifecycle == overview.EraClosed {
+			return importTarget{id: id, kind: importTargetOverview, skipReason: "era_closed"}
+		}
+		if !p.Used() {
+			return importTarget{id: id, kind: importTargetOverview, skipReason: "inactive:" + strings.TrimSpace(p.Lifecycle)}
+		}
+		wantExitID := overview.ExitID(ovSt, p)
+		if wantExitID == "" {
+			return importTarget{id: id, kind: importTargetOverview, skipReason: "not_exported"}
+		}
+		if !hasExitClass || id != wantExitID {
+			return importTarget{
+				id:     id,
+				kind:   importTargetOverview,
+				refuse: fmt.Sprintf("overview carrier %q does not match its runtime exit ID %q (use the exported exit ID with its exit class)", id, wantExitID),
+			}
+		}
+		backing := liveEntriesByIDs(st, p.EvidenceIDs, p.CoveredIDs)
+		if len(backing) == 0 {
+			return importTarget{id: id, kind: importTargetOverview, skipReason: "no_live_backing"}
+		}
+		return importTarget{id: id, kind: importTargetOverview, backing: backing}
+	}
+	if src.Ledger != nil {
+		if r := src.Ledger.Rules[id]; r != nil {
+			if mi := strings.TrimSpace(r.MergedInto); mi != "" {
+				target := mi
+				if resolved := src.Ledger.Resolve(id); resolved != nil && strings.TrimSpace(resolved.ID) != "" && resolved.ID != id {
+					target = resolved.ID
+				}
+				return importTarget{id: id, kind: importTargetLedger, skipReason: "merged", mergedInto: target}
+			}
+			if r.Status == ledger.StatusRetired {
+				return importTarget{id: id, kind: importTargetLedger, skipReason: "retired"}
+			}
+			if r.Status == ledger.StatusDemoted {
+				return importTarget{id: id, kind: importTargetLedger, skipReason: "demoted"}
+			}
+			if !r.Status.Live() {
+				return importTarget{id: id, kind: importTargetLedger, skipReason: "inactive:" + string(r.Status)}
+			}
+			backing := liveEntriesByIDs(st, r.BaseEvidenceIDs())
+			if len(backing) == 0 {
+				return importTarget{id: id, kind: importTargetLedger, skipReason: "no_live_backing"}
+			}
+			return importTarget{id: id, kind: importTargetLedger, backing: backing}
+		}
+	}
+	return importTarget{id: id, skipReason: "missing"}
+}
+
+func resolveEntryMergedInto(st *store.State, e *entry.Entry) string {
+	if e == nil {
+		return ""
+	}
+	cur := strings.TrimSpace(e.MergedInto)
+	if cur == "" {
+		return ""
+	}
+	for hop := 0; hop < 5 && st != nil; hop++ {
+		next := st.Entries[cur]
+		if next == nil || strings.TrimSpace(next.MergedInto) == "" || next.MergedInto == cur {
+			break
+		}
+		cur = strings.TrimSpace(next.MergedInto)
+	}
+	return cur
+}
+
+func inactiveEntryReason(e *entry.Entry) string {
+	if e == nil {
+		return "missing"
+	}
+	switch {
+	case e.Deleted:
+		return "deleted"
+	case e.Status == entry.Retired:
+		return "retired"
+	case len(e.Verdicts) > 0 && e.Verdicts[len(e.Verdicts)-1].Mark == "wrong":
+		return "marked_wrong"
+	case e.ValidTo != "":
+		return "expired_valid_to"
+	default:
+		return "inactive"
+	}
+}
+
+func isPortraitCarrierID(id string, pt *portrait.Portrait) bool {
+	if strings.HasPrefix(id, "pt-") || strings.HasPrefix(id, "portrait:") {
+		return true
+	}
+	if pt == nil {
+		return false
+	}
+	for _, sec := range pt.Sections {
+		for _, cl := range sec.Claims {
+			if strings.TrimSpace(cl.ID) == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parseOverviewCarrierID(id string) (baseID string, hasExitClass bool, valid bool) {
+	if !strings.HasPrefix(id, "ov:") {
+		return "", false, false
+	}
+	rest := strings.TrimPrefix(id, "ov:")
+	if rest == "" {
+		return "", false, false
+	}
+	parts := strings.Split(rest, ":")
+	switch len(parts) {
+	case 1:
+		if parts[0] == "" {
+			return "", false, false
+		}
+		return "ov:" + parts[0], false, true
+	case 2:
+		switch parts[0] {
+		case "pattern", "guardrail", "profile", "runbook":
+			if parts[1] == "" {
+				return "", false, false
+			}
+			return "ov:" + parts[1], true, true
+		default:
+			return "", false, false
+		}
+	case 3:
+		if parts[0] == "cat" && parts[1] != "" && parts[2] != "" {
+			return "ov:" + parts[2], true, true
+		}
+		return "", false, false
+	default:
+		return "", false, false
+	}
+}
+
+func resolveOverviewMergedInto(ovSt *store.State, s *overview.State, p *overview.Pattern) string {
+	if p == nil {
+		return ""
+	}
+	const prefix = "merged into "
+	reason := strings.TrimSpace(p.Reason)
+	if !strings.HasPrefix(reason, prefix) {
+		return ""
+	}
+	cur := strings.TrimSpace(strings.TrimPrefix(reason, prefix))
+	if cur == "" {
+		return ""
+	}
+	for hop := 0; hop < 5 && s != nil; hop++ {
+		next := s.Patterns[cur]
+		if next == nil || next.Lifecycle != overview.Retired {
+			break
+		}
+		nr := strings.TrimSpace(next.Reason)
+		if !strings.HasPrefix(nr, prefix) {
+			break
+		}
+		after := strings.TrimSpace(strings.TrimPrefix(nr, prefix))
+		if after == "" || after == cur {
+			break
+		}
+		cur = after
+	}
+	if s != nil {
+		if target := s.Patterns[cur]; target != nil && target.Used() {
+			if exitID := overview.ExitID(ovSt, target); exitID != "" {
+				return exitID
+			}
+		}
+	}
+	return cur
+}
+
+func liveEntriesByIDs(st *store.State, idLists ...[]string) []*entry.Entry {
+	if st == nil {
+		return nil
+	}
+	var out []*entry.Entry
+	seen := map[string]bool{}
+	for _, list := range idLists {
+		for _, id := range list {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			if e := st.Entries[id]; e != nil && e.Live() {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
 }
 
 // applicabilityMainMatchIndexed is the reading an exit will make: take the
@@ -581,8 +901,17 @@ func loadApplicabilityImportState(dir string) (*store.State, error) {
 // buildApplicabilityBatch turns the input into finalized log lines. Every line
 // is validated before anything is returned; one invalid line refuses the whole
 // batch, so a user line without a main-conversation, phone or relayed basis
-// never gets written next to valid ones.
-func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing []settle.ApplicabilityLogEvent, labels, entryOf map[string]string) ([]settle.ApplicabilityLogEvent, []store.ApplicabilityPairEvent, error) {
+// never gets written next to valid ones. Events targeting retired, merged,
+// inactive, or missing entries/carriers are skipped without rewriting to
+// successors and reported individually.
+func buildApplicabilityBatch(
+	spec applicabilityImportInput,
+	at string,
+	existing []settle.ApplicabilityLogEvent,
+	st, ovSt *store.State,
+	src offlineExitSources,
+	labels, entryOf map[string]string,
+) ([]settle.ApplicabilityLogEvent, []applicabilityImportEventRow, []applicabilityImportSkippedTarget, error) {
 	byOf := map[string]settle.ApplicabilityLogBy{}
 	groupOf := map[string]string{}
 	for _, ev := range existing {
@@ -590,13 +919,22 @@ func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing 
 		groupOf[ev.ID] = ev.Group
 	}
 	events := make([]settle.ApplicabilityLogEvent, 0, len(spec.Events))
+	var skippedRows []applicabilityImportEventRow
+	var skippedTargets []applicabilityImportSkippedTarget
 	var problems []string
+	if len(spec.Pairs) > 0 {
+		problems = append(problems, "pairs: side-by-side pairs cannot be imported yet because no runtime path reads applicability-pairs.jsonl")
+	}
 	for i, in := range spec.Events {
 		entryID := strings.TrimSpace(in.Entry)
 		name := applicabilityInputName(i, in.Label)
 		if entryID == "" {
 			problems = append(problems, name+": missing entry")
 			continue
+		}
+		origin := ""
+		if in.WholeSystem {
+			origin = settle.OriginImport
 		}
 		ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 			At:        at,
@@ -610,13 +948,35 @@ func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing 
 			By:        in.By,
 			Basis:     in.Basis,
 			Reason:    strings.TrimSpace(in.Reason),
+			Origin:    origin,
 		})
 		if reason := settle.ValidateApplicabilityLogAppend(ev); reason != "" {
 			problems = append(problems, name+": "+reason)
 			continue
 		}
-		if applicabilityBareSystemExclusion(ev) {
+		isBareSystem := applicabilityBareSystemExclusion(ev)
+		if in.WholeSystem && !isBareSystem {
+			problems = append(problems, name+": whole_system is only allowed on a bare system-root place not_applicable_here event")
+			continue
+		}
+		if isBareSystem && !in.WholeSystem {
 			problems = append(problems, name+": "+applicabilityMainPlaceExclusionRefusal)
+			continue
+		}
+		tgt := resolveImportTarget(entryID, st, ovSt, src)
+		if tgt.refuse != "" {
+			problems = append(problems, name+": "+tgt.refuse)
+			continue
+		}
+		if tgt.skipReason != "" {
+			skippedRows = append(skippedRows, applicabilityImportEventRow{
+				ID: ev.ID, Label: in.Label, Entry: entryID, Group: ev.Group,
+				Type: string(ev.Type), By: string(ev.By), Status: "skipped_target",
+				SkipReason: tgt.skipReason, MergedInto: tgt.mergedInto,
+			})
+			skippedTargets = append(skippedTargets, applicabilityImportSkippedTarget{
+				Entry: entryID, Label: in.Label, Reason: tgt.skipReason, MergedInto: tgt.mergedInto,
+			})
 			continue
 		}
 		if ev.Type == settle.ApplicabilityRevoke {
@@ -640,44 +1000,20 @@ func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing 
 		entryOf[ev.ID] = entryID
 		events = append(events, ev)
 	}
-	pairs := make([]store.ApplicabilityPairEvent, 0, len(spec.Pairs))
-	for i, in := range spec.Pairs {
-		name := applicabilityInputName(i, in.Label)
-		a, b := strings.TrimSpace(in.A), strings.TrimSpace(in.B)
-		if a == "" || b == "" {
-			problems = append(problems, name+": a pair names two entries")
-			continue
-		}
-		pr := store.FinalizeApplicabilityPairEvent(store.ApplicabilityPairEvent{
-			At:     at,
-			Type:   store.ApplicabilityPairType,
-			A:      settle.ApplicabilityGroupOf(a, settle.DefaultCorrectionGroupID),
-			B:      settle.ApplicabilityGroupOf(b, settle.DefaultCorrectionGroupID),
-			By:     in.By,
-			Basis:  in.Basis,
-			Reason: strings.TrimSpace(in.Reason),
-		})
-		if reason := store.ValidateApplicabilityPairEvent(pr); reason != "" {
-			problems = append(problems, name+": "+reason)
-			continue
-		}
-		labels[pr.ID] = in.Label
-		pairs = append(pairs, pr)
-	}
 	if len(problems) > 0 {
-		return nil, nil, fmt.Errorf("input refused, nothing was written:\n  %s", strings.Join(problems, "\n  "))
+		return nil, nil, nil, fmt.Errorf("input refused, nothing was written:\n  %s", strings.Join(problems, "\n  "))
 	}
-	return events, pairs, nil
+	return events, skippedRows, skippedTargets, nil
 }
 
 // applicabilityMainPlaceExclusionRefusal is the reason a place exclusion at a
-// bare system root is refused. A "not applicable here" said in the main
-// conversation can only be spelled as the bare system root today, which the
-// replay reads as every place of the system, and the input has no mark that
-// tells such a line from an explicit whole-system statement. So neither is
-// imported until the unified reading is wired.
-const applicabilityMainPlaceExclusionRefusal = "main-conversation place exclusions are not supported yet; they will be imported once the unified reading is wired " +
-	"(a place exclusion at a bare system root cannot be told from one said in the main conversation)"
+// bare system root without whole_system=true is refused. A "not applicable
+// here" said in the main conversation cannot be told from an explicit
+// whole-system statement without the whole_system flag, and callers must never
+// substitute dimension="place" with all=true (exclude everywhere).
+const applicabilityMainPlaceExclusionRefusal = "main-conversation place exclusions are not supported yet " +
+	"(a bare system-root exclusion requires whole_system: true for an explicit whole-system exclusion; " +
+	"do not substitute dimension \"place\" with all: true)"
 
 // applicabilityBareSystemExclusion reports whether ev is a place-dimension
 // "not applicable here" whose place names only a system.
@@ -686,7 +1022,7 @@ func applicabilityBareSystemExclusion(ev settle.ApplicabilityLogEvent) bool {
 		return false
 	}
 	p := ev.Place
-	return strings.TrimSpace(p.Space) == "" && strings.TrimSpace(p.Project) == "" && strings.TrimSpace(p.Task) == ""
+	return strings.TrimSpace(p.System) != "" && strings.TrimSpace(p.Space) == "" && strings.TrimSpace(p.Project) == "" && strings.TrimSpace(p.Task) == ""
 }
 
 func applicabilityInputName(i int, label string) string {
