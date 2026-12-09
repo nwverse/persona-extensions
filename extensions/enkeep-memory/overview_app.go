@@ -265,7 +265,8 @@ func (a *app) overviewRunner() *overview.Runner {
 	}
 	return &overview.Runner{M: a.c.Model, Long: claudeOr(cfg.ModelLong, overviewLong), Short: claudeOr(cfg.ModelShort, overviewShort),
 		Lang: lang, Now: a.c.Now, Logf: a.logf,
-		ApplicabilityMerge: a.applicabilityMergeMode(), ClaimsRead: a.claimsReadMode(), StateDir: stateDir}
+		ApplicabilityMerge: a.applicabilityMergeMode(), ClaimsRead: a.claimsReadMode(),
+		OverviewPrincipleV2: a.overviewPrincipleV2Mode(), StateDir: stateDir}
 }
 
 // snapshotState is the last published state, read-only; an error before the first.

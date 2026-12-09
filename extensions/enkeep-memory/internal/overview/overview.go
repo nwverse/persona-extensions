@@ -125,6 +125,9 @@ type Pattern struct {
 	Withdrawn       string   `json:"withdrawn,omitempty"`     // the lifecycle L3 took it out of when its evidence was withdrawn
 	Created         string   `json:"created"`
 	UpdatedAt       string   `json:"updated_at"`
+	// Principle v2 shadow fields (empty under overview_principle_v2=off).
+	ContrastQuoteRef string   `json:"contrast_quote_ref,omitempty"`
+	SubSituations    []string `json:"sub_situations,omitempty"`
 }
 
 // KindOf returns the pattern's L1 kind (profile_core, principle, contract, or ops_runbook), inferring from Facet for

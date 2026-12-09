@@ -210,5 +210,6 @@ func samePattern(a, b *Pattern) bool {
 		slices.Equal(a.EvidenceIDs, b.EvidenceIDs) && slices.Equal(a.CounterIDs, b.CounterIDs) &&
 		slices.Equal(a.CoveredIDs, b.CoveredIDs) && slices.Equal(a.Categories, b.Categories) &&
 		a.OriginSpace == b.OriginSpace && slices.Equal(a.ActiveWeeks, b.ActiveWeeks) && a.Withdrawn == b.Withdrawn &&
-		slices.Equal(a.Subjects, b.Subjects) && a.LastEvidence == b.LastEvidence && a.Perspective == b.Perspective
+		slices.Equal(a.Subjects, b.Subjects) && a.LastEvidence == b.LastEvidence && a.Perspective == b.Perspective &&
+		a.ContrastQuoteRef == b.ContrastQuoteRef && slices.Equal(a.SubSituations, b.SubSituations)
 }

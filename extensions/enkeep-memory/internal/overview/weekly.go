@@ -63,11 +63,19 @@ type Runner struct {
 	// ApplicabilityMerge is the configured applicability_merge switch (off,
 	// shadow, on); the environment overrides it. ClaimsRead is the configured
 	// claims_read switch (off, shadow, on; ENKEEP_CLAIMS_READ overrides it).
-	// StateDir is where the periodic sidecars and the shadow snapshots go;
-	// empty writes none.
-	ApplicabilityMerge string
-	ClaimsRead         string
-	StateDir           string
+	// OverviewPrincipleV2 is the configured overview_principle_v2 switch (off,
+	// shadow; ENKEEP_OVERVIEW_PRINCIPLE_V2 overrides it; other values report a
+	// config error and fall back to off). StateDir is where the periodic sidecars
+	// and the shadow snapshots go; empty writes none.
+	ApplicabilityMerge  string
+	ClaimsRead          string
+	OverviewPrincipleV2 string
+	StateDir            string
+	// PrincipleParaphraseMax overrides DefaultPrincipleParaphraseMax when > 0
+	// (shadow calibration / tests). PrincipleV2ShadowTimeout overrides
+	// DefaultPrincipleV2ShadowTimeout when > 0.
+	PrincipleParaphraseMax   float64
+	PrincipleV2ShadowTimeout time.Duration
 
 	// Pass-scoped cache populated lazily on first claims lookup within a
 	// weekly/monthly pass so applicability-corrections.jsonl is read and
@@ -382,6 +390,15 @@ func (r *Runner) Weekly(ctx context.Context, st *store.State, s *State, week, cu
 	from := addDays(end, -window)
 	run := &Run{Period: week, At: stamp(r.now()), Cutoff: cutoff, Counts: map[string]int{"window_days": window}}
 	now := stamp(r.now())
+	pv2Mode, pv2Err := r.resolveOverviewPrincipleV2()
+	if pv2Err != nil {
+		r.logf("enkeep-memory: overview: config error: %v", pv2Err)
+		run.Notes = append(run.Notes, "overview_principle_v2: "+pv2Err.Error())
+	}
+	var pv2Scratch *State
+	if pv2Mode == OverviewPrincipleV2Shadow && cutoff == "" {
+		pv2Scratch = cloneOverviewForPrincipleV2Shadow(s)
+	}
 	r, startUsed := r.beginPeriodic(s, run, cutoff)
 	var touched []string
 	// 0. A1 Core Profile & Anti-Misread Boundaries (T0 + confirmed seeds + guardrails + multi-week T1 Persona).
@@ -451,6 +468,9 @@ func (r *Runner) Weekly(ctx context.Context, st *store.State, s *State, week, cu
 		}
 	}
 	run.Changed = touched
+	if pv2Mode == OverviewPrincipleV2Shadow && pv2Scratch != nil {
+		r.executeWeeklyPrincipleV2Shadow(ctx, st, s, pv2Scratch, run, week)
+	}
 	return run, nil
 }
 
