@@ -108,7 +108,7 @@ type extrasCacheKey struct {
 	corrLogSize         int64  // applicability-corrections.jsonl byte size when claimsRead != off (0 when off)
 	corrLogModNano      int64  // applicability-corrections.jsonl mtime unix nano when claimsRead != off (0 when off)
 	corrLogVersion      string // corrections log version token when claimsRead == on ("" when off/shadow)
-	liveDeltaGen        uint64 // v0.7 D8: bumps on any LiveDelta append or truncation
+	liveDeltaGen        uint64 // bumps on any LiveDelta append or truncation
 }
 
 type exitTraceCacheKey struct {

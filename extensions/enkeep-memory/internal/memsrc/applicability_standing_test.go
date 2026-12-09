@@ -95,9 +95,10 @@ func TestApplicabilityStandingSelectionAndIronLaws(t *testing.T) {
 	foreignOnly := synthAppRuleEntry(t, "synth-foreign",
 		"Export weekly greenhouse temperature charts to legacy-archive CSV dropbox",
 		"", "", "2026-12-01",
-		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeSystem, N: "legacy-archive"}}, Ss: entry.ClaimStated, D: true},
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "old-shed"}}, Ss: entry.ClaimStated, D: true},
 		legacyCoord,
 	)
+	foreignOnly.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "old-shed"}}
 
 	// 4. Core-profile entry backing a ledger rule -> eligible under applicability, excluded under legacy.
 	coreBacking := &entry.Entry{
@@ -110,19 +111,19 @@ func TestApplicabilityStandingSelectionAndIronLaws(t *testing.T) {
 	sensitiveEntry := &entry.Entry{
 		ID: "synth-sens", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
 		Text: "Keep private clinic ledger notes strictly inside health space", Choice: "Keep private clinic ledger notes strictly inside health space",
-		Categories: []string{entry.CatHealth}, Count: 3, First: "2026-11-01", Last: "2026-12-05",
+		Categories: []entry.Category{{Name: entry.CatHealth}}, Count: 3, First: "2026-11-01", Last: "2026-12-05",
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-sens", Day: "2026-12-05", Role: "user", Who: entry.WhoSelf, Quote: "Keep private clinic ledger notes strictly inside health space"}},
 	}
 	adhocShell := &entry.Entry{
 		ID: "synth-adhoc", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
-		Text: "Verified working on synth-kiln-host-42 after cycling breaker", Choice: "Verified working on synth-kiln-host-42 after cycling breaker",
+		Text: "One-off fix for staging build #9042 after expired tls cert", Choice: "One-off fix for staging build #9042 after expired tls cert",
 		Count: 2, First: "2026-12-01", Last: "2026-12-05",
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-adhoc", Day: "2026-12-05", Role: "user", Who: entry.WhoSelf, Quote: "Verified working on synth-kiln-host-42 after cycling breaker"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-adhoc", Day: "2026-12-05", Role: "user", Who: entry.WhoSelf, Quote: "One-off fix for staging build #9042 after expired tls cert"}},
 	}
 	unconfirmedRelax := &entry.Entry{
 		ID: "synth-relax", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.Behavior,
 		Text: "Can freely delete draft pottery catalog pages without asking", Choice: "Can freely delete draft pottery catalog pages without asking",
-		PermissionPolarity: entry.PermissionGrantOrRelax, Count: 3, First: "2026-11-01", Last: "2026-12-05",
+		Count: 3, First: "2026-11-01", Last: "2026-12-05",
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-relax", Day: "2026-12-05"}},
 	}
 
@@ -226,9 +227,10 @@ func TestApplicabilityStandingNeverTruncatesConditionsAndSideBySide(t *testing.T
 	unstatedLegacy := synthAppRuleEntry(t, "synth-unstated-ext",
 		"Store dried lavender bundles in cedar drawers away from south windows",
 		"", "", "2026-12-05",
-		entry.ClaimKey{Ss: entry.ClaimUnstated, D: true},
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
 		legacyCoord,
 	)
+	unstatedLegacy.Scopes = nil
 	userExclRule := synthAppRuleEntry(t, "synth-user-excl",
 		"Measure soil acidity before planting highland blueberry cuttings",
 		"", "", "2026-12-05",
@@ -255,10 +257,9 @@ func TestApplicabilityStandingNeverTruncatesConditionsAndSideBySide(t *testing.T
 		}),
 	}
 	pairs := []exitline.SideBySidePair{{
-		ID:     "ap-synth-01",
-		A:      longRule.ID,
-		B:      partnerRule.ID,
-		Reason: "boundary unstated between full catalog and quick sketches",
+		A:    longRule.ID,
+		B:    partnerRule.ID,
+		Note: "boundary unstated between full catalog and quick sketches",
 	}}
 	src := synthAppClaimsSource(st, []string{"project-orchard"}, corrs, pairs)
 
@@ -349,19 +350,23 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 	for i := 0; i < 15; i++ {
 		id := fmt.Sprintf("synth-t2s-%02d", i)
 		text := fmt.Sprintf("Unstated same-system rule %02d: %s", i, pad)
-		st.Entries[id] = synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
-			entry.ClaimKey{Ss: entry.ClaimUnstated, D: true},
+		e := synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
+			entry.ClaimKey{Ss: entry.ClaimStated, D: true},
 			shedCoord,
 		)
+		e.Scopes = nil
+		st.Entries[id] = e
 		tier2SameIDs = append(tier2SameIDs, id)
 	}
 	for i := 0; i < 15; i++ {
 		id := fmt.Sprintf("synth-t2e-%02d", i)
 		text := fmt.Sprintf("Unstated external-system rule %02d: %s", i, pad)
-		st.Entries[id] = synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
-			entry.ClaimKey{Ss: entry.ClaimUnstated, D: true},
+		e := synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
+			entry.ClaimKey{Ss: entry.ClaimStated, D: true},
 			extCoord,
 		)
+		e.Scopes = nil
+		st.Entries[id] = e
 		tier2ExtIDs = append(tier2ExtIDs, id)
 	}
 	for i := 0; i < 20; i++ {

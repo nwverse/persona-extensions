@@ -46,7 +46,7 @@ func buildLargeApplicabilityAuditFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	st.S.ActiveDays = []string{"2026-12-08", "2026-12-09"}
-	st.S.Exits = &store.Exits{
+	st.S.Exits = &entry.Exits{
 		Projects: []entry.KBProject{
 			{ID: "project-orchard", Name: "Orchard"},
 			{ID: "project-shed", Name: "Shed"},

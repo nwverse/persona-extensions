@@ -48,7 +48,7 @@ func TestRuleMemoryClassV06PreservingCoreProfile(t *testing.T) {
 		Kind:           KindRule,
 		Scope:          "global",
 		Polarity:       PolarityCheck,
-		Text:           "Verified working on synth-greenhouse-box-99 after rebooting relay",
+		Text:           "One-off fix for staging build #9042 after expired tls cert",
 		Status:         StatusActive,
 		Origin:         OriginUserAuthored,
 		EvidenceCount:  1,

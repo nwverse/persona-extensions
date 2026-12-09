@@ -453,10 +453,9 @@ func attachActivePairs(dir string, claimsIn *sharedClaimsInput) {
 	h := fnv.New64a()
 	for _, ev := range active {
 		pairs = append(pairs, exitline.SideBySidePair{
-			ID:     ev.ID,
-			A:      ev.A,
-			B:      ev.B,
-			Reason: ev.Reason,
+			A:    ev.A,
+			B:    ev.B,
+			Note: ev.Reason,
 		})
 		_, _ = h.Write([]byte(ev.ID))
 		_, _ = h.Write([]byte{0})
