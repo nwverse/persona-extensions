@@ -230,9 +230,14 @@ func visitColdClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(class
 }
 
 // visitClassMemberLeaves visits genuine non-S6 user-quote events across live non-abstract hot members
-// of cls followed by cold projected leaves in cls.MemberSummary.Ledger.Leaves (skipping hot IDs).
-// It performs no disk I/O and returns early when fn returns false.
+// of a live Class entry cls followed by cold projected leaves in cls.MemberSummary.Ledger.Leaves (skipping hot IDs).
+// Inactive class roots (retired, merged, expired, deleted, or marked wrong) contribute nothing.
+// It never reads cold-tier segment files (hot member evidence may resolve externalized quotes via st.QuoteOf)
+// and returns early when fn returns false.
 func visitClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classLeafQuote) bool) bool {
+	if st == nil || cls == nil || cls.Grain != entry.Class || !cls.Live() {
+		return true
+	}
 	if !visitHotClassMemberLeaves(st, cls, fn) {
 		return false
 	}

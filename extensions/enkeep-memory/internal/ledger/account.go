@@ -86,8 +86,35 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 // RecordWithPolicy deterministically accounts ev into s as of asOfDay under pol:
 //   - Checks shared lineage tombstones first so rejected lineages never resurrect;
 //   - Canonicalizes event identity to (L0_ID, day, ref) with legacy bare-ID dedup so 3-path cross-replay never double-counts;
-//   - Replaces the legacy >=2 distinct-day auto-promotion with the tiered qualification and [硬] engine gated by pol.
+//   - Promotes a rule in-place in active mode only when this observation itself transitions the rule from
+//     ineligible to eligible (leaving pre-existing eligible backlog rules for bounded batch re-evaluation).
 func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
+	return recordObservationWithPolicy(s, nil, nil, ev, asOfDay, pol)
+}
+
+func (s *State) standingPromotionEligible(r *LedgerRule, st *store.State, asOf string) (bool, *PromotionBasis) {
+	if r == nil || r.Status != StatusProposed {
+		return false, nil
+	}
+	ok, basis, _ := s.MeetsSchemeA(r, st, asOf)
+	return ok, basis
+}
+
+func (s *State) hardEscalationEligible(r *LedgerRule, st *store.State, asOf string) bool {
+	if r == nil || r.Status != StatusActive || !MeetsHardViolationThreshold(r, asOf) {
+		return false
+	}
+	if blocked, _ := s.IsRuleBlockedBySafetyGates(r, st); blocked {
+		return false
+	}
+	if IsUserOrSeedConfirmed(r) {
+		return true
+	}
+	meetsA, _, _ := s.MeetsSchemeA(r, st, asOf)
+	return meetsA
+}
+
+func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.Entry, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
 	var res AccountResult
 	if s == nil {
 		return res
@@ -192,6 +219,16 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 		}
 	}
 	res.RuleID = r.ID
+
+	// Snapshot eligibility BEFORE recording this observation so per-observation in-place promotion
+	// fires only when this observation itself crosses the standing or hard threshold (pre-existing
+	// already-eligible backlog rules remain queued for bounded batch re-evaluation).
+	wasStandingEligible := false
+	wasHardEligible := false
+	if res.Matched {
+		wasStandingEligible, _ = s.standingPromotionEligible(r, st, asOf)
+		wasHardEligible = s.hardEscalationEligible(r, st, asOf)
+	}
 
 	// Upgrade metadata on matched rule without violating T0 UserEdited lock.
 	if res.Matched {
@@ -310,14 +347,19 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 		accumulateEventHydration(r, ev, day, scene)
 	}
 
+	if hydrateEntry != nil {
+		HydrateFromEntry(r, st, hydrateEntry)
+	}
+
 	// 3. Recompute rolling 14-day violation count.
 	r.RecentViol14d = CountRecentViolations(r, asOf, RecentViolationDays)
 
 	// 4. Unified tiered promotion engine (replaces legacy >=2 distinct-day auto-promotion).
 	// Shadow mode (default) blocks automatic standing promotion and automatic [硬] escalation.
+	// Per-observation in-place promotion fires only when this observation itself crosses the bar.
 	if pol.IsActive() {
-		if r.Status == StatusProposed {
-			if ok, basis, _ := s.MeetsSchemeA(r, nil, asOf); ok {
+		if r.Status == StatusProposed && !wasStandingEligible {
+			if ok, basis := s.standingPromotionEligible(r, st, asOf); ok {
 				r.Status = StatusActive
 				if r.ConfirmedBy == "" {
 					r.ConfirmedBy = "evidence_auto"
@@ -326,16 +368,14 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 					r.ConfirmedAt = asOf
 				}
 				r.PromotionBasis = basis
-				if RuleMemoryClassV06(r, nil) == entry.ClassWorkflowPolicy && asOf != "" {
+				if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOf != "" {
 					r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
 				}
 				res.Promoted = true
 			}
 		}
-		if rel == RelViolation && r.Status == StatusActive && MeetsHardViolationThreshold(r, asOf) {
-			blocked, _ := s.IsRuleBlockedBySafetyGates(r, nil)
-			meetsA, _, _ := s.MeetsSchemeA(r, nil, asOf)
-			if !blocked && (IsUserOrSeedConfirmed(r) || meetsA) {
+		if rel == RelViolation && r.Status == StatusActive && !wasHardEligible {
+			if s.hardEscalationEligible(r, st, asOf) {
 				r.Status = StatusHard
 				r.HardReason = HardViolationPromoted
 				if r.ConfirmedAt == "" {
@@ -903,7 +943,7 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
 	hard := (e.Seed != nil && e.Seed.Hard && origin == OriginSeedConfirmed) || e.Pinned
 
-	res := RecordWithPolicy(s, ObservationEvent{
+	return recordObservationWithPolicy(s, st, e, ObservationEvent{
 		EntryID:            e.ID,
 		LedgerRef:          e.LedgerRef,
 		Rel:                rel,
@@ -931,30 +971,6 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
 		IsAdhocShell:       entry.IsAdhocIncidentShell(e),
 	}, asOfDay, pol)
-
-	if res.RuleID != "" && !res.Tombstoned {
-		if r := s.Resolve(res.RuleID); r != nil {
-			HydrateFromEntry(r, st, e)
-			if pol.IsActive() && r.Status == StatusProposed {
-				asOf := dayPrefix(asOfDay)
-				if asOf == "" {
-					asOf = day
-				}
-				if ok, basis, _ := s.MeetsSchemeA(r, st, asOf); ok {
-					r.Status = StatusActive
-					if r.ConfirmedBy == "" {
-						r.ConfirmedBy = "evidence_auto"
-					}
-					if r.ConfirmedAt == "" {
-						r.ConfirmedAt = asOf
-					}
-					r.PromotionBasis = basis
-					res.Promoted = true
-				}
-			}
-		}
-	}
-	return res
 }
 
 // AbsorbSeed absorbs a seed rule or guardrail into the ledger under the v0.5 two-tier seed protocol:
