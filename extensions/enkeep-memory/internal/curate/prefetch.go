@@ -29,7 +29,7 @@ func requestKey(r model.Request) string {
 }
 
 // prefetchProbe records atomic live and peak watermarks for bounded-window tests.
-// Nil in production so normal runs pay zero probe overhead.
+// Nil in production (no production reader) so normal runs pay zero probe overhead.
 type prefetchProbe struct {
 	liveReqs         atomic.Int64
 	maxLiveReqs      atomic.Int64
@@ -51,37 +51,11 @@ func recordWatermark(cur, peak *atomic.Int64, delta int64) {
 	}
 }
 
+// prefetchOpts carries optional window sizing and watermark probes for package-internal tests.
+// Always zero-valued in production (no production writer or reader; uses default K = 3*W and nil probe).
 type prefetchOpts struct {
-	windowSize int            // <=0: default 2*W
+	windowSize int            // <=0: default 3*W (12 at W=4)
 	probe      *prefetchProbe // nil in production
-}
-
-var (
-	testPrefetchOptsMu sync.Mutex
-	testPrefetchOpts   map[*Curator]prefetchOpts
-)
-
-func setTestPrefetchOpts(c *Curator, opts prefetchOpts) func() {
-	testPrefetchOptsMu.Lock()
-	if testPrefetchOpts == nil {
-		testPrefetchOpts = map[*Curator]prefetchOpts{}
-	}
-	testPrefetchOpts[c] = opts
-	testPrefetchOptsMu.Unlock()
-	return func() {
-		testPrefetchOptsMu.Lock()
-		delete(testPrefetchOpts, c)
-		testPrefetchOptsMu.Unlock()
-	}
-}
-
-func lookupTestPrefetchOpts(c *Curator) prefetchOpts {
-	testPrefetchOptsMu.Lock()
-	defer testPrefetchOptsMu.Unlock()
-	if testPrefetchOpts == nil {
-		return prefetchOpts{}
-	}
-	return testPrefetchOpts[c]
 }
 
 // prefetchSnap holds the pre-Stage-2 immutable snapshot taken on the main goroutine so background
@@ -138,11 +112,19 @@ type prefetchJob struct {
 
 // prefetchWindow streams daily digest requests on demand behind a fixed worker pool and a bounded
 // slot window so live model.Request count stays <= W+1 and completed unconsumed model.Response
-// count stays <= K (default K = 2*W), independent of the day's total unit count N.
+// count stays <= K (default K = 3*W, 12 at W=4), independent of the day's total unit count N.
 //
 // Complete, Advance, noteUnitProgress, and Close are called exclusively on the main Stage-2
 // goroutine; background producer and worker goroutines never read c.St.S, never call c.logf, and
 // never touch metered or store.Record.
+//
+// Duplicate request keys: in production RunDaily, requestKey hashes User JSON containing u.Ref
+// (Chat), u.Day, and disjoint line ranges from dailyParts, so identical keys do not arise unless
+// a source returns duplicate (kind, id) entries. If duplicate (Ref, Day, Lines) units ever enter
+// RunDaily, they also share the same Done key: the consumer hits Done on the second occurrence and
+// skips Complete, so Advance/Close evicts the extra prefetched slot and accounts its usage cleanly
+// on the main goroutine. When a consumer invokes Complete for repeated identical keys, byKey serves
+// matching slots in strict FIFO arrival order under mu.
 type prefetchWindow struct {
 	c        *Curator
 	day      string
@@ -158,7 +140,7 @@ type prefetchWindow struct {
 	stopOnce    sync.Once
 	down        atomic.Bool
 
-	credits chan struct{}    // cap = K (default 2*W); bounds total in-flight + buffered slots <= K
+	credits chan struct{}    // cap = K (default 3*W); bounds total in-flight + buffered slots <= K
 	jobs    chan prefetchJob // unbuffered; bounds live model.Request count <= W+1
 
 	mu           sync.Mutex
@@ -195,7 +177,7 @@ func (c *Curator) newPrefetchWindow(ctx context.Context, day string, metered *mo
 	}
 	winSize := opts.windowSize
 	if winSize <= 0 {
-		winSize = 2 * w
+		winSize = 3 * w
 	}
 
 	// Capture every immutable input on the main goroutine before launching background goroutines.
@@ -432,7 +414,9 @@ func (p *prefetchWindow) runProducer(admitted []triage.Decision, byRef map[strin
 				p.mu.Unlock()
 
 				// Cheap DoneHas check before taking a window credit or building request JSON.
-				// DoneHas reads s.S.Done / s.doneIdx strictly under store.doneMu.RLock().
+				// DoneHas reads s.S.Done / s.doneIdx under store.doneMu.RLock (and ensureDoneIndex
+				// may acquire the write lock if the index needs initial build or torn-tail repair,
+				// serialized against PutDone / flushDoneOverlayLocked).
 				if prior == nil && p.c.St != nil {
 					key := dailyDoneKeyWithLang(snap.lang, u, wp.d, k)
 					if ok, err := p.c.St.DoneHas(key); err == nil && ok {
@@ -732,24 +716,6 @@ func (p *prefetchWindow) noteUnitProgress(unitsDone int) {
 	p.mu.Unlock()
 	p.c.logf("daily %s prefetch progress units=%d/%d completed=%d skipped_done=%d elapsed=%.0fs",
 		p.day, unitsDone, p.unitsTotal, completed, skippedDone, elapsed.Seconds())
-}
-
-// waitProducer blocks until the producer has scanned all parts or ctx ends (used by tests).
-func (p *prefetchWindow) waitProducer(ctx context.Context) error {
-	for {
-		p.mu.Lock()
-		done := p.producerDone || p.closed
-		notify := p.prodNotify
-		p.mu.Unlock()
-		if done {
-			return nil
-		}
-		select {
-		case <-notify:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 }
 
 func (p *prefetchWindow) recordUsage(step string, inTokens, outTokens int) {

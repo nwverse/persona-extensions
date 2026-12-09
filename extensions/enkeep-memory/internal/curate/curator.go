@@ -59,6 +59,9 @@ type Curator struct {
 	ProfileInput profile.InputProvider
 	// Workers > 1: the daily pass makes up to this many model calls at once (curate/prefetch.go); 0 or 1: one at a time.
 	Workers int
+	// prefetchOpts overrides windowSize/probe in package-internal bounded-window tests;
+	// zero-valued in production (default K = 3*W, nil probe, no production writer).
+	prefetchOpts prefetchOpts
 	// Hub is the hub beyond the knowledge base (agents, cards, to-dos, memory, the exits' readback); nil: none.
 	Hub hubapi.Hub
 	// ledger caches the ledger's by=user quotes for ledgerFresh (relays.go); made on first use.

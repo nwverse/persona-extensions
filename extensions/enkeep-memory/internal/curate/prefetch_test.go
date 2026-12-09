@@ -27,6 +27,34 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+// setTestPrefetchOpts overrides Curator.prefetchOpts for package-internal bounded-window tests
+// and returns a cleanup callback restoring the prior value.
+func setTestPrefetchOpts(c *Curator, opts prefetchOpts) func() {
+	prev := c.prefetchOpts
+	c.prefetchOpts = opts
+	return func() {
+		c.prefetchOpts = prev
+	}
+}
+
+// waitProducer blocks until the prefetch producer has scanned all parts or ctx ends (test helper).
+func (p *prefetchWindow) waitProducer(ctx context.Context) error {
+	for {
+		p.mu.Lock()
+		done := p.producerDone || p.closed
+		notify := p.prodNotify
+		p.mu.Unlock()
+		if done {
+			return nil
+		}
+		select {
+		case <-notify:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // locked makes the stub safe to call from several goroutines (it counts calls in a map) and counts what it was asked.
 type locked struct {
 	mu    sync.Mutex
@@ -291,7 +319,7 @@ func TestPrefetchWindowEarlyAbortBoundsCalls(t *testing.T) {
 		day     = "2026-12-06"
 		totalN  = 60
 		workers = 4
-		windowK = 8
+		windowK = 3 * workers // default K = 3*W = 12
 	)
 
 	t.Run("err_unavailable_part_18", func(t *testing.T) {
@@ -309,13 +337,13 @@ func TestPrefetchWindowEarlyAbortBoundsCalls(t *testing.T) {
 		if !errors.Is(err, ErrModelDown) {
 			t.Fatalf("RunDaily err = %v, want ErrModelDown", err)
 		}
-		// Hand-computed bound: 18 + W(4) + K(8) + 1 live retry = 31.
-		const maxCalls = 18 + workers + windowK + 1
+		// Hand-computed bound: 18 + K(12) + 1 live retry = 31.
+		const maxCalls = 18 + windowK + 1
 		if got := stubM.calls.Load(); got > maxCalls {
-			t.Errorf("total model calls = %d, want <= %d (18 + W + K + 1)", got, maxCalls)
+			t.Errorf("total model calls = %d, want <= %d (18 + K + 1)", got, maxCalls)
 		}
-		// Hand-computed lookahead bound: 18 + W(4) + K(8) = 30.
-		const maxLookahead = 18 + workers + windowK
+		// Hand-computed lookahead bound: 18 + K(12) = 30.
+		const maxLookahead = 18 + windowK
 		if got := stubM.maxUnitIdx.Load(); got > maxLookahead {
 			t.Errorf("max prefetched unit index = %d, want <= %d (must not dispatch far ahead of part 18)", got, maxLookahead)
 		}
@@ -343,10 +371,10 @@ func TestPrefetchWindowEarlyAbortBoundsCalls(t *testing.T) {
 		if !errors.Is(err, ErrModelDown) {
 			t.Fatalf("RunDaily err = %v, want ErrModelDown", err)
 		}
-		// Hand-computed bound: 18 + W(4) + K(8) + 1 live retry = 31.
-		const maxCalls = 18 + workers + windowK + 1
+		// Hand-computed bound: 18 + K(12) + 1 live retry = 31.
+		const maxCalls = 18 + windowK + 1
 		if got := stubM.calls.Load(); got > maxCalls {
-			t.Errorf("total model calls = %d, want <= %d (18 + W + K + 1)", got, maxCalls)
+			t.Errorf("total model calls = %d, want <= %d (18 + K + 1)", got, maxCalls)
 		}
 		doneCount, derr := c.St.DoneCount()
 		if derr != nil {
@@ -372,10 +400,10 @@ func TestPrefetchWindowEarlyAbortBoundsCalls(t *testing.T) {
 		if !errors.Is(err, ErrBackgroundPaused) {
 			t.Fatalf("RunDaily err = %v, want ErrBackgroundPaused", err)
 		}
-		// Hand-computed bound: 5 + W(4) + K(8) = 17.
-		const maxCalls = 5 + workers + windowK
+		// Hand-computed bound: 5 + K(12) = 17.
+		const maxCalls = 5 + windowK
 		if got := stubM.calls.Load(); got > maxCalls {
-			t.Errorf("total model calls = %d, want <= %d (5 + W + K)", got, maxCalls)
+			t.Errorf("total model calls = %d, want <= %d (5 + K)", got, maxCalls)
 		}
 		doneCount, derr := c.St.DoneCount()
 		if derr != nil {
@@ -410,10 +438,10 @@ func totalUsageCalls(c *Curator) int {
 	return n
 }
 
-// TestPrefetchWindowHighWaterProbes injects atomic watermarks into a bounded prefetch window
-// over N=200 synthetic bakery units (W=4, K=8) and verifies all three hard upper bounds
-// (liveReqs <= W+1, bufferedResps <= K, inFlight <= W) plus non-vacuous concurrency and zero
-// leaks on Close.
+// TestPrefetchWindowHighWaterProbes injects atomic watermarks into a default bounded prefetch
+// window over N=200 synthetic bakery units (W=4, default K=3*W=12) and verifies all three hard
+// upper bounds (liveReqs <= W+1, bufferedResps <= K, inFlight <= W) plus non-vacuous concurrency
+// and zero leaks on Close.
 func TestPrefetchWindowHighWaterProbes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -422,7 +450,7 @@ func TestPrefetchWindowHighWaterProbes(t *testing.T) {
 		day     = "2026-12-06"
 		totalN  = 200
 		workers = 4
-		windowK = 8
+		windowK = 3 * workers // default K = 3*W = 12
 	)
 	kb := buildSynthOrchardKB(t, day, "bakery-dm", totalN)
 	stubM := &earlyAbortStubModel{
@@ -458,11 +486,14 @@ func TestPrefetchWindowHighWaterProbes(t *testing.T) {
 	metered := &model.Metered{Model: stubM, Usage: c.St, Day: day}
 	b := c.builder(day, []string{"Orchard Keeper"})
 	k := &known{people: map[string]string{}, projects: map[string]string{}, byName: map[string][]string{}}
+	// Leave windowSize=0 so the production default (K = 3*W = 12) is exercised directly.
 	pw := c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, []string{"Orchard Keeper"}, k, nil, nil, nil, prefetchOpts{
-		windowSize: windowK,
-		probe:      &probe,
+		probe: &probe,
 	})
 	defer pw.Close()
+	if pw.winSize != windowK {
+		t.Fatalf("default winSize = %d, want %d (3*W)", pw.winSize, windowK)
+	}
 
 	for seq, d := range admitted {
 		if seq < 25 {
@@ -478,7 +509,7 @@ func TestPrefetchWindowHighWaterProbes(t *testing.T) {
 	}
 	pw.Close()
 
-	// Hand-computed bounds for W=4, K=8: maxLiveReqs <= 5, maxBufferedResps <= 8, maxInFlight <= 4.
+	// Hand-computed bounds for W=4, default K=12: maxLiveReqs <= 5, maxBufferedResps <= 12, maxInFlight <= 4.
 	if got := probe.maxLiveReqs.Load(); got < 1 || got > workers+1 {
 		t.Errorf("maxLiveReqs = %d, want in [1, %d]", got, workers+1)
 	}
@@ -820,7 +851,7 @@ func TestPrefetchWindowRaceUsageAndDone(t *testing.T) {
 		day     = "2026-12-06"
 		totalN  = 40
 		workers = 4
-		windowK = 8
+		windowK = 3 * workers // default K = 3*W = 12
 	)
 
 	t.Run("tiered_done_preseeded_and_concurrent_putdone", func(t *testing.T) {
@@ -865,7 +896,7 @@ func TestPrefetchWindowRaceUsageAndDone(t *testing.T) {
 				shown[l.N] = true
 			}
 			d := triage.Decision{Chat: u.Ref, Shown: shown, Tier: triage.TierOwn}
-			key := c.dailyDoneKey(u, d, k)
+			key := dailyDoneKeyWithLang(c.language(), u, d, k)
 			c.St.PutDone(&store.Done{Key: key, Step: "daily", Chat: u.Ref, Day: day})
 		}
 		if err := c.St.Save(); err != nil {
@@ -902,8 +933,8 @@ func TestPrefetchWindowRaceUsageAndDone(t *testing.T) {
 			t.Fatalf("RunDaily err = %v, want ErrBackgroundPaused", err)
 		}
 		gotStub := int(stubM.calls.Load())
-		if gotStub > 15+workers+windowK {
-			t.Errorf("stub calls = %d, want <= %d", gotStub, 15+workers+windowK)
+		if gotStub > 15+windowK {
+			t.Errorf("stub calls = %d, want <= %d", gotStub, 15+windowK)
 		}
 		if gotUsage := totalUsageCalls(c); gotUsage != gotStub {
 			t.Errorf("S.Usage calls = %d, want exact match with stub calls %d (Close must account unconsumed completed slots)", gotUsage, gotStub)
@@ -918,24 +949,151 @@ func TestPrefetchWindowRaceUsageAndDone(t *testing.T) {
 	})
 }
 
-// TestPrefetchWindowRaceDuplicateRequestKey verifies FIFO slot queueing when identical requestKeys
-// appear concurrently in the window and verifies byte-identical output for duplicate-content units.
+type sequencedDupKeyStubModel struct {
+	mu          sync.Mutex
+	calls       int
+	perKeyCalls map[string]int
+	targetCalls int
+	allDone     chan struct{}
+	allDoneOnce sync.Once
+	delay       time.Duration
+}
+
+func (m *sequencedDupKeyStubModel) Complete(ctx context.Context, r model.Request) (model.Response, error) {
+	if m.delay > 0 {
+		select {
+		case <-time.After(m.delay):
+		case <-ctx.Done():
+			return model.Response{}, ctx.Err()
+		}
+	}
+	rk := requestKey(r)
+	var in struct {
+		Chat string `json:"chat"`
+	}
+	_ = json.Unmarshal([]byte(r.User), &in)
+
+	m.mu.Lock()
+	if m.perKeyCalls == nil {
+		m.perKeyCalls = map[string]int{}
+	}
+	m.calls++
+	m.perKeyCalls[rk]++
+	occ := m.perKeyCalls[rk]
+	total := m.calls
+	m.mu.Unlock()
+
+	if m.targetCalls > 0 && total >= m.targetCalls && m.allDone != nil {
+		m.allDoneOnce.Do(func() { close(m.allDone) })
+	}
+	tag := fmt.Sprintf(`{"slot_tag":"%s#%d","observations":[]}`, in.Chat, occ)
+	return model.Response{Text: tag, InTokens: 110, OutTokens: 35}, nil
+}
+
+func (m *sequencedDupKeyStubModel) snapshot() (total int, distinct int, perKey map[string]int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := make(map[string]int, len(m.perKeyCalls))
+	for k, v := range m.perKeyCalls {
+		cp[k] = v
+	}
+	return m.calls, len(m.perKeyCalls), cp
+}
+
+type dupKeyTrackingCarpentryModel struct {
+	mu          sync.Mutex
+	calls       atomic.Int64
+	dailyCalls  atomic.Int64
+	perKeyCalls map[string]int
+	delay       time.Duration
+}
+
+func (m *dupKeyTrackingCarpentryModel) Complete(ctx context.Context, r model.Request) (model.Response, error) {
+	m.calls.Add(1)
+	if r.Step != "daily" {
+		return model.Response{Text: `{}`, InTokens: 10, OutTokens: 5}, nil
+	}
+	if m.delay > 0 {
+		select {
+		case <-time.After(m.delay):
+		case <-ctx.Done():
+			return model.Response{}, ctx.Err()
+		}
+	}
+	m.dailyCalls.Add(1)
+	rk := requestKey(r)
+	m.mu.Lock()
+	if m.perKeyCalls == nil {
+		m.perKeyCalls = map[string]int{}
+	}
+	m.perKeyCalls[rk]++
+	m.mu.Unlock()
+
+	var in struct {
+		Chat string `json:"chat"`
+	}
+	_ = json.Unmarshal([]byte(r.User), &in)
+	num := strings.TrimPrefix(in.Chat, "chats/carpentry-dup-")
+	resp := fmt.Sprintf(`{
+		"summary": [],
+		"facts": [],
+		"mentions": [],
+		"assertions": [],
+		"observations": [{
+			"facet": "workflow",
+			"type": "practice",
+			"text": "木工坊第 %s 号工位在切料前先校水平再下锯",
+			"situation": "木工坊第 %s 号工位准备切料时",
+			"choice": "先校水平再下锯",
+			"domain": "work",
+			"confidence": "high",
+			"impact": {"moment": "task_start", "action": "切料前先校准水平仪", "object": "工位%s"},
+			"evidence": [{"n": 1, "quote": "切料前一定先校水平再下锯"}]
+		}]
+	}`, num, num, num)
+	return model.Response{Text: resp, InTokens: 150, OutTokens: 60}, nil
+}
+
+func (m *dupKeyTrackingCarpentryModel) distinctDailyKeys() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.perKeyCalls)
+}
+
+// TestPrefetchWindowRaceDuplicateRequestKey verifies strict FIFO ordering, exact hit counts,
+// race-free locking under duplicate requestKeys, and RunDaily equivalence when duplicate
+// (Ref, Day, Lines) entries actually produce identical requestKeys.
 func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 	const day = "2026-12-06"
 
-	t.Run("same_request_key_fifo", func(t *testing.T) {
+	// Subtest 1: Deterministic FIFO ordering & hit counts with all duplicate slots simultaneously
+	// buffered in byKey[rk] before the consumer pops them. Fails immediately if byKey overwrites
+	// slots instead of queuing FIFO or pops LIFO.
+	t.Run("same_request_key_fifo_order_and_hits", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		kb := buildSynthOrchardKB(t, day, "orchard-dupkey", 12)
-		stubM := &earlyAbortStubModel{prefix: "orchard-dupkey", delay: time.Millisecond}
-		c := newSynthPrefetchCurator(t, kb, stubM, 4)
+		const (
+			uniqueChats = 4
+			dupsPerChat = 3
+			totalSlots  = uniqueChats * dupsPerChat // 12
+		)
+		kb := buildSynthOrchardKB(t, day, "orchard-dupkey", uniqueChats)
+		allDone := make(chan struct{})
+		stubM := &sequencedDupKeyStubModel{
+			targetCalls: totalSlots,
+			allDone:     allDone,
+		}
+		// W=1 ensures the single worker runs slots strictly in producer seq order (#1 -> #2 -> #3)
+		// while K=12 holds all 12 slots (3 per duplicate requestKey) in byKey simultaneously before
+		// the consumer pops any of them.
+		c := newSynthPrefetchCurator(t, kb, stubM, 1)
 		units, _, err := c.unitsWithStats(ctx, day)
 		if err != nil {
 			t.Fatal(err)
 		}
-		admitted := make([]triage.Decision, 0, 24)
-		byRef := make(map[string]*Unit, 12)
+		admitted := make([]triage.Decision, 0, totalSlots)
+		byRef := make(map[string]*Unit, uniqueChats)
 		for i := range units {
 			u := &units[i]
 			byRef[u.Ref] = u
@@ -944,39 +1102,69 @@ func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 				shown[l.N] = true
 			}
 			dec := triage.Decision{Chat: u.Ref, Action: triage.Include, Tier: triage.TierOwn, Shown: shown}
-			// Enqueue each unit twice back-to-back to force duplicate requestKeys in byKey[rk].
-			admitted = append(admitted, dec, dec)
+			for range dupsPerChat {
+				admitted = append(admitted, dec)
+			}
 		}
 		var probe prefetchProbe
 		metered := &model.Metered{Model: stubM, Usage: c.St, Day: day}
 		b := c.builder(day, []string{"Orchard Keeper"})
 		k := &known{people: map[string]string{}, projects: map[string]string{}, byName: map[string][]string{}}
 		pw := c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, []string{"Orchard Keeper"}, k, nil, nil, nil, prefetchOpts{
-			windowSize: 8,
+			windowSize: totalSlots,
 			probe:      &probe,
 		})
 		defer pw.Close()
 
-		for seq := 0; seq < len(admitted); seq += 2 {
-			u := byRef[admitted[seq].Chat]
-			req, _ := c.digestRequest(b, u, admitted[seq], []string{"Orchard Keeper"}, k)
-			r1, err := pw.Complete(ctx, req)
-			if err != nil {
-				t.Fatalf("Complete(seq=%d): %v", seq, err)
+		// Wait until all 12 slots are produced and completed so every duplicate key has 3 buffered
+		// responses simultaneously resident in byKey[rk] before the consumer begins popping.
+		if err := pw.waitProducer(ctx); err != nil {
+			t.Fatalf("waitProducer: %v", err)
+		}
+		select {
+		case <-allDone:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for all duplicate-key prefetch slots to complete")
+		}
+
+		// Verify genuine requestKey duplication at the model boundary (4 distinct keys x 3 calls = 12).
+		totalCalls, distinctKeys, perKey := stubM.snapshot()
+		if totalCalls != 12 || distinctKeys != 4 {
+			t.Fatalf("stub observed calls=%d distinctKeys=%d, want 12 and 4", totalCalls, distinctKeys)
+		}
+		for rk, cnt := range perKey {
+			if cnt != 3 {
+				t.Fatalf("requestKey %s called %d times, want 3", rk, cnt)
 			}
-			pw.Advance(seq)
-			r2, err := pw.Complete(ctx, req)
-			if err != nil {
-				t.Fatalf("Complete(seq=%d): %v", seq+1, err)
+		}
+
+		// Consume all 12 slots and assert hand-written exact FIFO order (#1, #2, #3) for every chat.
+		for ci := 0; ci < uniqueChats; ci++ {
+			baseSeq := ci * dupsPerChat
+			u := byRef[admitted[baseSeq].Chat]
+			req, _ := c.digestRequest(b, u, admitted[baseSeq], []string{"Orchard Keeper"}, k)
+			wantTags := []string{
+				fmt.Sprintf(`{"slot_tag":"%s#1","observations":[]}`, u.Ref),
+				fmt.Sprintf(`{"slot_tag":"%s#2","observations":[]}`, u.Ref),
+				fmt.Sprintf(`{"slot_tag":"%s#3","observations":[]}`, u.Ref),
 			}
-			pw.Advance(seq + 1)
-			if r1.Text != r2.Text {
-				t.Errorf("duplicate pair %d text mismatch: %q vs %q", seq/2, r1.Text, r2.Text)
+			for occ := 0; occ < dupsPerChat; occ++ {
+				resp, err := pw.Complete(ctx, req)
+				if err != nil {
+					t.Fatalf("Complete(%s occ=%d): %v", u.Ref, occ+1, err)
+				}
+				pw.Advance(baseSeq + occ)
+				if resp.Text != wantTags[occ] {
+					t.Fatalf("FIFO mismatch for %s occ=%d: got %s, want %s", u.Ref, occ+1, resp.Text, wantTags[occ])
+				}
 			}
 		}
 		pw.Close()
-		if pw.hits != 24 || metered.Calls != 24 || stubM.calls.Load() != 24 {
-			t.Errorf("duplicate key counts: hits=%d metered=%d stub=%d want=24", pw.hits, metered.Calls, stubM.calls.Load())
+
+		finalCalls, _, _ := stubM.snapshot()
+		if pw.hits != 12 || metered.Calls != 12 || finalCalls != 12 || totalUsageCalls(c) != 12 {
+			t.Errorf("duplicate key counts: hits=%d metered=%d stub=%d usage=%d, want all 12",
+				pw.hits, metered.Calls, finalCalls, totalUsageCalls(c))
 		}
 		if probe.liveReqs.Load() != 0 || probe.bufferedResps.Load() != 0 || probe.inFlight.Load() != 0 {
 			t.Errorf("non-zero live counters after Close: live=%d buf=%d inflight=%d",
@@ -984,6 +1172,96 @@ func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 		}
 	})
 
+	// Subtest 2: Concurrent producer/workers/consumer racing on duplicate requestKeys under W=4, K=12.
+	// Catches unlocked byKey map access under -race and catches slot overwrites via exact hit count
+	// and complete distinct-response coverage per duplicate key.
+	t.Run("same_request_key_concurrent_fifo_race", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		const (
+			uniqueChats = 6
+			dupsPerChat = 3
+			totalSlots  = uniqueChats * dupsPerChat // 18
+		)
+		kb := buildSynthOrchardKB(t, day, "orchard-duprace", uniqueChats)
+		stubM := &sequencedDupKeyStubModel{delay: time.Millisecond}
+		c := newSynthPrefetchCurator(t, kb, stubM, 4)
+		units, _, err := c.unitsWithStats(ctx, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admitted := make([]triage.Decision, 0, totalSlots)
+		byRef := make(map[string]*Unit, uniqueChats)
+		for i := range units {
+			u := &units[i]
+			byRef[u.Ref] = u
+			shown := make(map[int]bool, len(u.Lines))
+			for _, l := range u.Lines {
+				shown[l.N] = true
+			}
+			dec := triage.Decision{Chat: u.Ref, Action: triage.Include, Tier: triage.TierOwn, Shown: shown}
+			for range dupsPerChat {
+				admitted = append(admitted, dec)
+			}
+		}
+		var probe prefetchProbe
+		metered := &model.Metered{Model: stubM, Usage: c.St, Day: day}
+		b := c.builder(day, []string{"Orchard Keeper"})
+		k := &known{people: map[string]string{}, projects: map[string]string{}, byName: map[string][]string{}}
+		pw := c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, []string{"Orchard Keeper"}, k, nil, nil, nil, prefetchOpts{
+			probe: &probe,
+		})
+		defer pw.Close()
+
+		for ci := 0; ci < uniqueChats; ci++ {
+			baseSeq := ci * dupsPerChat
+			u := byRef[admitted[baseSeq].Chat]
+			req, _ := c.digestRequest(b, u, admitted[baseSeq], []string{"Orchard Keeper"}, k)
+			gotTags := make([]string, 0, dupsPerChat)
+			for occ := 0; occ < dupsPerChat; occ++ {
+				resp, err := pw.Complete(ctx, req)
+				if err != nil {
+					t.Fatalf("Complete(%s occ=%d): %v", u.Ref, occ+1, err)
+				}
+				pw.Advance(baseSeq + occ)
+				gotTags = append(gotTags, resp.Text)
+			}
+			sort.Strings(gotTags)
+			wantSorted := []string{
+				fmt.Sprintf(`{"slot_tag":"%s#1","observations":[]}`, u.Ref),
+				fmt.Sprintf(`{"slot_tag":"%s#2","observations":[]}`, u.Ref),
+				fmt.Sprintf(`{"slot_tag":"%s#3","observations":[]}`, u.Ref),
+			}
+			if !slices.Equal(gotTags, wantSorted) {
+				t.Fatalf("duplicate key responses for %s = %v, want %v", u.Ref, gotTags, wantSorted)
+			}
+		}
+		pw.Close()
+
+		totalCalls, distinctKeys, perKey := stubM.snapshot()
+		if totalCalls != 18 || distinctKeys != 6 {
+			t.Fatalf("stub observed calls=%d distinctKeys=%d, want 18 and 6", totalCalls, distinctKeys)
+		}
+		for rk, cnt := range perKey {
+			if cnt != 3 {
+				t.Fatalf("requestKey %s called %d times, want 3", rk, cnt)
+			}
+		}
+		if pw.hits != 18 || metered.Calls != 18 || totalUsageCalls(c) != 18 {
+			t.Errorf("concurrent duplicate key counts: hits=%d metered=%d usage=%d, want all 18",
+				pw.hits, metered.Calls, totalUsageCalls(c))
+		}
+		if probe.liveReqs.Load() != 0 || probe.bufferedResps.Load() != 0 || probe.inFlight.Load() != 0 {
+			t.Errorf("non-zero live counters after Close: live=%d buf=%d inflight=%d",
+				probe.liveReqs.Load(), probe.bufferedResps.Load(), probe.inFlight.Load())
+		}
+	})
+
+	// Subtest 3: End-to-end RunDaily with genuinely duplicate (Ref, Day, Lines) KB entries (6 unique
+	// chats each emitted twice = 12 admitted units sharing only 6 distinct requestKeys). Verifies
+	// that duplicate requestKeys actually reach prefetchWindow during RunDaily, that evicted second
+	// occurrences are cleanly accounted on the main goroutine, and that persisted state matches W=1.
 	t.Run("duplicate_content_daily_equivalence", func(t *testing.T) {
 		buildDupKB := func() *synthPrefetchKB {
 			updated := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
@@ -991,17 +1269,19 @@ func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 				details: map[string]wire.KBDetail{},
 				days:    map[string]wire.KBDayResult{},
 			}
-			for i := 1; i <= 20; i++ {
+			for i := 1; i <= 6; i++ {
 				id := fmt.Sprintf("carpentry-dup-%03d", i)
-				pairIdx := (i + 1) / 2
-				name := fmt.Sprintf("Carpentry Pair %02d", pairIdx)
+				name := fmt.Sprintf("Carpentry Bench %02d", i)
 				meta, _ := json.Marshal(map[string]any{"id": id, "source": "synth", "kind": "dm", "name": name, "mine": true})
-				kb.entries = append(kb.entries, wire.KBEntry{Kind: "chats", ID: id, Name: name, Updated: updated, Source: "synth", Extra: "dm"})
+				entryRec := wire.KBEntry{Kind: "chats", ID: id, Name: name, Updated: updated, Source: "synth", Extra: "dm"}
+				// Emit each chat twice back-to-back so RunDaily receives genuinely identical
+				// (u.Ref, u.Day, u.Lines) units producing identical requestKeys.
+				kb.entries = append(kb.entries, entryRec, entryRec)
 				kb.details["chats/"+id] = wire.KBDetail{Kind: "chats", ID: id, Meta: meta}
 				kb.days[id+"@"+day] = wire.KBDayResult{
 					Day: day,
 					Messages: []wire.KBDayMessage{
-						{N: 1, Text: fmt.Sprintf("09:00 我: 重复工位第 %02d 组，切料前一定先校水平再下锯。", pairIdx)},
+						{N: 1, Text: fmt.Sprintf("09:00 我: 木工坊第 %03d 号工位，切料前一定先校水平再下锯。", i)},
 						{N: 2, Text: "09:01 木匠乙: 收到。"},
 					},
 				}
@@ -1009,27 +1289,53 @@ func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 			return kb
 		}
 
-		runW := func(w int) (*Curator, *deterministicCarpentryModel, int) {
+		runW := func(w int, delay time.Duration) (*Curator, *dupKeyTrackingCarpentryModel, *store.Run, *prefetchProbe) {
 			runCtx, runCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer runCancel()
-			m := &deterministicCarpentryModel{}
+			m := &dupKeyTrackingCarpentryModel{delay: delay}
 			c := newSynthPrefetchCurator(t, buildDupKB(), m, w)
+			var probe prefetchProbe
+			t.Cleanup(setTestPrefetchOpts(c, prefetchOpts{probe: &probe}))
 			run, err := c.RunDaily(runCtx, day, false)
 			if err != nil {
 				t.Fatalf("RunDaily(W=%d): %v", w, err)
 			}
-			return c, m, run.Counts["model_calls"]
+			return c, m, run, &probe
 		}
-		seqC, seqM, seqCalls := runW(1)
-		parC, parM, parCalls := runW(4)
-		if seqM.dailyCalls.Load() != 20 || parM.dailyCalls.Load() != 20 {
-			t.Fatalf("daily calls seq=%d par=%d want=20", seqM.dailyCalls.Load(), parM.dailyCalls.Load())
+		seqC, seqM, seqRun, _ := runW(1, 0)
+		// A small model delay ensures the W=4 producer enqueues the duplicate second occurrence
+		// into byKey[rk] while the first occurrence is still in flight.
+		parC, parM, parRun, parProbe := runW(4, 5*time.Millisecond)
+
+		if seqRun.Counts["digested"] != 6 || seqRun.Counts["digest_unchanged"] != 6 {
+			t.Fatalf("W=1 counts digested=%d unchanged=%d, want 6 and 6", seqRun.Counts["digested"], seqRun.Counts["digest_unchanged"])
 		}
-		if seqCalls != parCalls || seqCalls != int(seqM.calls.Load()) || parCalls != int(parM.calls.Load()) {
-			t.Fatalf("total calls seq=%d(stub=%d) par=%d(stub=%d)", seqCalls, seqM.calls.Load(), parCalls, parM.calls.Load())
+		if parRun.Counts["digested"] != 6 || parRun.Counts["digest_unchanged"] != 6 {
+			t.Fatalf("W=4 counts digested=%d unchanged=%d, want 6 and 6", parRun.Counts["digested"], parRun.Counts["digest_unchanged"])
+		}
+		if seqM.distinctDailyKeys() != 6 || seqM.dailyCalls.Load() != 6 {
+			t.Fatalf("W=1 distinctDailyKeys=%d dailyCalls=%d, want 6 and 6", seqM.distinctDailyKeys(), seqM.dailyCalls.Load())
+		}
+		if parM.distinctDailyKeys() != 6 {
+			t.Fatalf("W=4 distinctDailyKeys=%d, want 6 (proving genuine duplicate requestKeys)", parM.distinctDailyKeys())
+		}
+		if got := parM.dailyCalls.Load(); got <= 6 || got > 12 {
+			t.Fatalf("W=4 dailyCalls=%d, want in (6, 12] so duplicate requestKeys actually entered prefetchWindow", got)
+		}
+		if parRun.Counts["model_calls"] != int(parM.calls.Load()) || totalUsageCalls(parC) != int(parM.calls.Load()) {
+			t.Fatalf("W=4 usage accounting mismatch: run=%d stub=%d usage=%d",
+				parRun.Counts["model_calls"], parM.calls.Load(), totalUsageCalls(parC))
+		}
+		if parProbe.liveReqs.Load() != 0 || parProbe.bufferedResps.Load() != 0 || parProbe.inFlight.Load() != 0 {
+			t.Errorf("non-zero live probe counters after RunDaily: live=%d buf=%d inflight=%d",
+				parProbe.liveReqs.Load(), parProbe.bufferedResps.Load(), parProbe.inFlight.Load())
+		}
+		if parProbe.maxLiveReqs.Load() > 5 || parProbe.maxBufferedResps.Load() > 12 || parProbe.maxInFlight.Load() > 4 {
+			t.Errorf("watermark exceeded: maxLive=%d maxBuf=%d maxInFlight=%d",
+				parProbe.maxLiveReqs.Load(), parProbe.maxBufferedResps.Load(), parProbe.maxInFlight.Load())
 		}
 		if outcome(t, seqC) != outcome(t, parC) {
-			t.Fatal("duplicate-content outcome differs between Workers=1 and Workers=4")
+			t.Fatal("duplicate-requestKey outcome differs between Workers=1 and Workers=4")
 		}
 	})
 }
@@ -1327,50 +1633,60 @@ func TestPrefetchWindowDeadlockRefusalSplitAndRewrite(t *testing.T) {
 }
 
 // TestPrefetchWindowDeadlockSharedLimiterContention verifies that prefetch workers and live
-// consumer SplitOnRefusal sub-parts sharing a tight model.Limiter (Concurrent=2, W=2, K=2)
-// complete without circular wait or deadlock while respecting the concurrency cap.
+// consumer SplitOnRefusal sub-parts sharing a tight model.Limiter complete without circular wait
+// or deadlock both when Limiter.Concurrent == W and when Limiter.Concurrent < W.
 func TestPrefetchWindowDeadlockSharedLimiterContention(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	for _, tc := range []struct {
+		name       string
+		concurrent int
+	}{
+		{name: "limiter_equal_workers", concurrent: 2},
+		{name: "limiter_below_workers", concurrent: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
 
-	const (
-		day     = "2026-12-06"
-		totalN  = 16
-		workers = 2
-		windowK = 2
-	)
-	kb := buildMultiLineSynthKB(t, day, "pottery-lim", totalN, 16)
-	rawStub := &refusalAndRewriteStubModel{
-		prefix:      "pottery-lim",
-		refuseUnits: map[int]bool{2: true, 6: true, 11: true},
-		delay:       5 * time.Millisecond,
-	}
-	lim := &model.Limiter{Concurrent: 2, PerMinute: 1000, Window: time.Minute}
-	limited := model.Limited{Model: rawStub, Limit: lim}
+			const (
+				day     = "2026-12-06"
+				totalN  = 16
+				workers = 2
+				windowK = 2
+			)
+			kb := buildMultiLineSynthKB(t, day, "pottery-lim", totalN, 16)
+			rawStub := &refusalAndRewriteStubModel{
+				prefix:      "pottery-lim",
+				refuseUnits: map[int]bool{2: true, 6: true, 11: true},
+				delay:       5 * time.Millisecond,
+			}
+			lim := &model.Limiter{Concurrent: tc.concurrent, PerMinute: 1000, Window: time.Minute}
+			limited := model.Limited{Model: rawStub, Limit: lim}
 
-	c := newSynthPrefetchCurator(t, kb, limited, workers)
-	var probe prefetchProbe
-	t.Cleanup(setTestPrefetchOpts(c, prefetchOpts{windowSize: windowK, probe: &probe}))
+			c := newSynthPrefetchCurator(t, kb, limited, workers)
+			var probe prefetchProbe
+			t.Cleanup(setTestPrefetchOpts(c, prefetchOpts{windowSize: windowK, probe: &probe}))
 
-	run, err := c.RunDaily(ctx, day, false)
-	if err != nil {
-		t.Fatalf("RunDaily under shared Limiter: %v", err)
-	}
-	if got := rawStub.maxConcurrent.Load(); got > 2 {
-		t.Errorf("maxConcurrent at stub = %d, want <= 2 (Limiter.Concurrent)", got)
-	}
-	// 3 units x (1 root + 2 halves = 3 refused calls for 16->8->4) = 9 refusals.
-	if run.Counts["daily_refused"] < 9 {
-		t.Errorf("daily_refused = %d, want >= 9", run.Counts["daily_refused"])
-	}
-	if got := probe.maxBufferedResps.Load(); got > windowK {
-		t.Errorf("maxBufferedResps = %d, want <= %d", got, windowK)
-	}
-	if got := probe.maxInFlight.Load(); got > workers {
-		t.Errorf("maxInFlight = %d, want <= %d", got, workers)
-	}
-	if run.Counts["model_calls"] != int(rawStub.okCalls.Load()) {
-		t.Errorf("model_calls = %d, want %d", run.Counts["model_calls"], rawStub.okCalls.Load())
+			run, err := c.RunDaily(ctx, day, false)
+			if err != nil {
+				t.Fatalf("RunDaily under shared Limiter(concurrent=%d): %v", tc.concurrent, err)
+			}
+			if got := rawStub.maxConcurrent.Load(); got > int64(tc.concurrent) {
+				t.Errorf("maxConcurrent at stub = %d, want <= %d (Limiter.Concurrent)", got, tc.concurrent)
+			}
+			// 3 units x (1 root + 2 halves = 3 refused calls for 16->8->4) = 9 refusals.
+			if run.Counts["daily_refused"] < 9 {
+				t.Errorf("daily_refused = %d, want >= 9", run.Counts["daily_refused"])
+			}
+			if got := probe.maxBufferedResps.Load(); got > windowK {
+				t.Errorf("maxBufferedResps = %d, want <= %d", got, windowK)
+			}
+			if got := probe.maxInFlight.Load(); got > workers {
+				t.Errorf("maxInFlight = %d, want <= %d", got, workers)
+			}
+			if run.Counts["model_calls"] != int(rawStub.okCalls.Load()) {
+				t.Errorf("model_calls = %d, want %d", run.Counts["model_calls"], rawStub.okCalls.Load())
+			}
+		})
 	}
 }
 

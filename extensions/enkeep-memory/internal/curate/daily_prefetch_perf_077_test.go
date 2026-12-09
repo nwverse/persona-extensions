@@ -215,7 +215,7 @@ func TestDailyKeyMatchesDigestRequestKey077(t *testing.T) {
 	for _, sh := range shapes {
 		for _, p := range dailyParts(sh.u, sh.d) {
 			partsChecked++
-			light := c.dailyDoneKey(sh.u, p.d, sh.k)
+			light := dailyDoneKeyWithLang(c.language(), sh.u, p.d, sh.k)
 			req, fullKey := c.digestRequest(b, sh.u, p.d, owner, sh.k)
 			if light != fullKey {
 				t.Errorf("key drift for %s part=%q: lightweight=%s digestRequest=%s", sh.u.Ref, p.part, light, fullKey)
@@ -335,7 +335,7 @@ func TestPrefetchRequestKeysEqualSequentialBuild077(t *testing.T) {
 	}{{u1, d1}, {u2, d2}} {
 		for _, p := range dailyParts(pair.u, pair.d) {
 			req, key := c.digestRequest(b, pair.u, p.d, nil, k)
-			if c.dailyDoneKey(pair.u, p.d, k) != key {
+			if dailyDoneKeyWithLang(c.language(), pair.u, p.d, k) != key {
 				t.Fatalf("lightweight key drift for %s", pair.u.Ref)
 			}
 			rebuilt[requestKey(req)] = true
@@ -371,7 +371,7 @@ func TestPrefetchEarlyDoneHasSkips077(t *testing.T) {
 	k := d8known()
 	u, d := d8unit("chats/pf-done-077", "group",
 		"09:00 Kappa Samplo: 这条已经读过", "09:01 我: 好的")
-	key := c.dailyDoneKey(u, d, k)
+	key := dailyDoneKeyWithLang(c.language(), u, d, k)
 	c.St.PutDone(&store.Done{Key: key, Step: "daily", Chat: u.Ref, Day: u.Day})
 	admitted := []triage.Decision{d}
 	byRef := map[string]*Unit{d.Chat: u}

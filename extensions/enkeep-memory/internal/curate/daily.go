@@ -312,7 +312,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 	}
 	if m != nil && !modelDown && c.Workers > 1 {
-		pw = c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, stageLedger, priorDone, lookupTestPrefetchOpts(c))
+		pw = c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, stageLedger, priorDone, c.prefetchOpts)
 		m = pw
 		defer closePrefetch()
 	}
@@ -914,14 +914,10 @@ func dailyLineSignature(u *Unit, d triage.Decision, k *known, kind string) strin
 	return sig.String()
 }
 
-// dailyDoneKey computes only the Done key of a daily part (the hash of ref, day, line signature
-// and prompt/language), without building the request JSON, ledger digest or lexicon. prefetch uses
-// it for the early DoneHas skip; the returned key is byte-identical to digestRequest's key
-// (covered by TestDailyKeyMatchesDigestRequestKey).
-func (c *Curator) dailyDoneKey(u *Unit, d triage.Decision, k *known) string {
-	return dailyDoneKeyWithLang(c.language(), u, d, k)
-}
-
+// dailyDoneKeyWithLang computes only the Done key of a daily part (the hash of ref, day, line
+// signature and prompt/language), without building the request JSON, ledger digest or lexicon.
+// prefetch uses it for the early DoneHas skip; the returned key is byte-identical to digestRequest's
+// key (covered by TestDailyKeyMatchesDigestRequestKey).
 func dailyDoneKeyWithLang(lang string, u *Unit, d triage.Decision, k *known) string {
 	return hash("daily", u.Ref, u.Day, dailyLineSignature(u, d, k, dailyKind(u)), schema.DailyPrompt, lang)[:20]
 }
@@ -1004,15 +1000,11 @@ func (c *Curator) buildForcedDayDone(day string) (*forcedDayDone, error) {
 	return fd, nil
 }
 
-// dailyForcedPlan resolves one dailyParts chunk against a forced-rerun day's key-only Done index using
-// the exact binary split tree shared with SplitOnRefusal (model.ResolveSplit). It resolves coverage under
-// schema.DailyPrompt across the whole split tree first, then resolves any still-unmatched subtrees against
-// prior prompts (newest first). When prior is nil (normal daily runs, non-forced reruns, rerun_range) it
-// returns the single chunk unchanged.
-func (c *Curator) dailyForcedPlan(u *Unit, d triage.Decision, part string, k *known, prior *forcedDayDone) []dailyWorkPart {
-	return dailyForcedPlanWithLang(c.language(), u, d, part, k, prior)
-}
-
+// dailyForcedPlanWithLang resolves one dailyParts chunk against a forced-rerun day's key-only Done
+// index using the exact binary split tree shared with SplitOnRefusal (model.ResolveSplit). It
+// resolves coverage under schema.DailyPrompt across the whole split tree first, then resolves any
+// still-unmatched subtrees against prior prompts (newest first). When prior is nil (normal daily
+// runs, non-forced reruns, rerun_range) it returns the single chunk unchanged.
 func dailyForcedPlanWithLang(lang string, u *Unit, d triage.Decision, part string, k *known, prior *forcedDayDone) []dailyWorkPart {
 	if prior == nil || (len(prior.keys) == 0 && len(prior.missingRawKeys) == 0) {
 		return []dailyWorkPart{{d: d, part: part}}
