@@ -13,6 +13,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
 )
 
 const (
@@ -31,7 +34,14 @@ const (
 	stateDigestReadBufBytes    = 64 << 10
 )
 
-var errStateDigestElementTooLarge = errors.New("JSON token or element exceeds 8 MiB limit")
+var (
+	errStateDigestElementTooLarge = errors.New("JSON token or element exceeds 8 MiB limit")
+
+	reStructuredID = regexp.MustCompile(`^[a-z]{1,12}-[0-9a-f]{6,24}$`)
+	reHexHashKey   = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
+	reRunID        = regexp.MustCompile(`^[a-z][a-z_]{0,15}(?:-[a-z]{1,12})?-(?:[0-9]{4}(?:-[0-9]{2}-[0-9]{2}|-W(?:0[1-9]|[1-4][0-9]|5[0-3])|-[0-9]{2})(?:-[0-9]{1,16})?|[0-9]{6,16})$`)
+	rePeriodWeek   = regexp.MustCompile(`^[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])$`)
+)
 
 type stateDigestFileMeta struct {
 	Name        string `json:"name"`
@@ -106,7 +116,7 @@ type stateDigest struct {
 	RunsSince               string                  `json:"runs_since"`
 	RejectionsHotWindowFrom string                  `json:"rejections_hot_window_from"`
 	RejectionsComparable    bool                    `json:"rejections_comparable"`
-	Sanitized               int                     `json:"sanitized"`
+	Hashed                  int                     `json:"hashed"`
 	Files                   []stateDigestFileMeta   `json:"files"`
 	EntriesCount            int                     `json:"entries_count"`
 	Entries                 map[string]string       `json:"entries,omitempty"`
@@ -239,7 +249,7 @@ type corrCorePayload struct {
 }
 
 // Whitelist decode stubs for large structs (entry.Entry, store.Run, store.Refusal);
-// verified against the real definitions by TestStateDigestReflectionGuards.
+// verified against the actual definitions by TestStateDigestReflectionGuards.
 type stateDigestEntryStub struct {
 	OriginVersion string `json:"origin_version,omitempty"`
 }
@@ -272,9 +282,11 @@ type stateDigestCheckedFile struct {
 }
 
 type boundedCountReader struct {
-	r       io.Reader
-	n       int64
-	ceiling int64
+	r                io.Reader
+	n                int64
+	ceiling          int64
+	armStart         int64
+	peakElementBytes int64
 }
 
 func (b *boundedCountReader) Read(p []byte) (int, error) {
@@ -289,14 +301,16 @@ func (b *boundedCountReader) Read(p []byte) (int, error) {
 	}
 	n, err := b.r.Read(p)
 	b.n += int64(n)
+	if span := b.n - b.armStart; span > b.peakElementBytes {
+		b.peakElementBytes = span
+	}
 	return n, err
 }
 
 type boundedJSONStream struct {
-	cr          *boundedCountReader
-	dec         *json.Decoder
-	maxElem     int64
-	maxBuffered int64
+	cr      *boundedCountReader
+	dec     *json.Decoder
+	maxElem int64
 }
 
 func newBoundedJSONStream(r io.Reader, maxElem int64) *boundedJSONStream {
@@ -310,18 +324,20 @@ func newBoundedJSONStream(r io.Reader, maxElem int64) *boundedJSONStream {
 }
 
 func (s *boundedJSONStream) arm(start int64) {
+	s.cr.armStart = start
 	s.cr.ceiling = start + s.maxElem + 4*stateDigestReadBufBytes
 }
 
-func (s *boundedJSONStream) sample() {
-	if buffered := s.cr.n - s.dec.InputOffset(); buffered > s.maxBuffered {
-		s.maxBuffered = buffered
-	}
+func (s *boundedJSONStream) peakElementBytes() int64 {
+	return s.cr.peakElementBytes
 }
 
 func (s *boundedJSONStream) checkSpan(start int64) error {
-	s.sample()
-	if span := s.dec.InputOffset() - start; span > s.maxElem {
+	span := s.dec.InputOffset() - start
+	if span > s.cr.peakElementBytes {
+		s.cr.peakElementBytes = span
+	}
+	if span > s.maxElem {
 		return fmt.Errorf("%w (%d > %d bytes)", errStateDigestElementTooLarge, span, s.maxElem)
 	}
 	return nil
@@ -359,7 +375,8 @@ func (s *boundedJSONStream) skipValue() error {
 }
 
 func (s *boundedJSONStream) expectEOF() error {
-	s.arm(s.dec.InputOffset())
+	start := s.dec.InputOffset()
+	s.arm(start)
 	tok, err := s.dec.Token()
 	if errors.Is(err, io.EOF) {
 		return nil
@@ -367,7 +384,66 @@ func (s *boundedJSONStream) expectEOF() error {
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("unexpected trailing JSON token %v", tok)
+	return fmt.Errorf("unexpected trailing JSON token (%T) at byte offset %d", tok, start)
+}
+
+func expectDelim(s *boundedJSONStream, want json.Delim, ctx string) error {
+	tok, err := s.nextToken()
+	if err != nil {
+		return fmt.Errorf("%s: %w", ctx, err)
+	}
+	if d, ok := tok.(json.Delim); !ok || d != want {
+		return fmt.Errorf("%s: expected '%c'", ctx, want)
+	}
+	return nil
+}
+
+func forEachObjectKey(s *boundedJSONStream, ctx string, allowNull bool, fn func(key string, keyOffset int64) error) error {
+	tok, err := s.nextToken()
+	if err != nil {
+		return fmt.Errorf("%s: %w", ctx, err)
+	}
+	if tok == nil && allowNull {
+		return nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return fmt.Errorf("%s is not a JSON object", ctx)
+	}
+	for s.more() {
+		keyOffset := s.dec.InputOffset()
+		keyTok, err := s.nextToken()
+		if err != nil {
+			return fmt.Errorf("%s key at byte offset %d: %w", ctx, keyOffset, err)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return fmt.Errorf("%s key at byte offset %d is not a string", ctx, keyOffset)
+		}
+		if err := fn(key, keyOffset); err != nil {
+			return err
+		}
+	}
+	return expectDelim(s, '}', ctx+" close")
+}
+
+func forEachArrayElem(s *boundedJSONStream, ctx string, allowNull bool, fn func(elemOffset int64) error) error {
+	tok, err := s.nextToken()
+	if err != nil {
+		return fmt.Errorf("%s: %w", ctx, err)
+	}
+	if tok == nil && allowNull {
+		return nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return fmt.Errorf("%s is not a JSON array", ctx)
+	}
+	for s.more() {
+		elemOffset := s.dec.InputOffset()
+		if err := fn(elemOffset); err != nil {
+			return err
+		}
+	}
+	return expectDelim(s, ']', ctx+" close")
 }
 
 func stateDigestToolVersion() string {
@@ -389,7 +465,37 @@ func parseStateDigestDay(flagName, raw string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("%s must be YYYY-MM-DD: %w", flagName, err)
 	}
+	if t.Format("2006-01-02") != s {
+		return time.Time{}, fmt.Errorf("%s must be YYYY-MM-DD, got %q", flagName, raw)
+	}
 	return t, nil
+}
+
+func isValidDay(s string) bool {
+	if len(s) != 10 {
+		return false
+	}
+	t, err := time.Parse("2006-01-02", s)
+	return err == nil && t.Format("2006-01-02") == s
+}
+
+func isValidPeriod(s string) bool {
+	if isValidDay(s) || rePeriodWeek.MatchString(s) {
+		return true
+	}
+	if len(s) == 7 {
+		t, err := time.Parse("2006-01", s)
+		return err == nil && t.Format("2006-01") == s
+	}
+	return false
+}
+
+func isValidRFC3339(s string) bool {
+	if len(s) == 0 || len(s) > 40 {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, s)
+	return err == nil
 }
 
 func isSafeDigestToken(s string) bool {
@@ -398,8 +504,8 @@ func isSafeDigestToken(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		b := s[i]
-		ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
-			b == '_' || b == ':' || b == '.' || b == '/' || b == '@' || b == '+' || b == '-'
+		ok := (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') ||
+			b == '_' || b == ':' || b == '.' || b == '/' || b == '@' || b == '-'
 		if !ok {
 			return false
 		}
@@ -407,29 +513,93 @@ func isSafeDigestToken(s string) bool {
 	return true
 }
 
-func sanitizeDigestToken(s string, sanitized *int) string {
+func hashRawToken(s string, hashed *int) string {
+	if hashed != nil {
+		*hashed++
+	}
+	sum := sha256.Sum256([]byte(s))
+	return "h:" + hex.EncodeToString(sum[:6])
+}
+
+func hashDigestToken(s string, hashed *int) string {
 	if s == "" {
 		return ""
 	}
 	if isSafeDigestToken(s) {
 		return s
 	}
-	if sanitized != nil {
-		*sanitized++
-	}
-	sum := sha256.Sum256([]byte(s))
-	return "h:" + hex.EncodeToString(sum[:6])
+	return hashRawToken(s, hashed)
 }
 
-func sanitizeStringIntMap(in map[string]int, sanitized *int) map[string]int {
+func hashStringIntMapKeys(in map[string]int, hashed *int) map[string]int {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make(map[string]int, len(in))
 	for k, v := range in {
-		out[sanitizeDigestToken(k, sanitized)] += v
+		out[hashDigestToken(k, hashed)] += v
 	}
 	return out
+}
+
+func hashRejectionCode(code string, hashed *int) string {
+	if code == "" {
+		return ""
+	}
+	if slices.Contains(verify.RejectCodes, code) {
+		return code
+	}
+	return hashRawToken(code, hashed)
+}
+
+func hashRejectionKey(key string, hashed *int) string {
+	if key == "" {
+		return ""
+	}
+	if reHexHashKey.MatchString(key) || reStructuredID.MatchString(key) {
+		return key
+	}
+	return hashRawToken(key, hashed)
+}
+
+func hashStructuredID(id string, hashed *int) string {
+	if id == "" {
+		return ""
+	}
+	if reStructuredID.MatchString(id) {
+		return id
+	}
+	return hashRawToken(id, hashed)
+}
+
+func hashRunID(id string, hashed *int) string {
+	if id == "" {
+		return ""
+	}
+	if reRunID.MatchString(id) {
+		return id
+	}
+	return hashRawToken(id, hashed)
+}
+
+func hashPeriod(p string, hashed *int) string {
+	if p == "" {
+		return ""
+	}
+	if isValidPeriod(p) {
+		return p
+	}
+	return hashRawToken(p, hashed)
+}
+
+func hashRFC3339(ts string, hashed *int) string {
+	if ts == "" {
+		return ""
+	}
+	if isValidRFC3339(ts) {
+		return ts
+	}
+	return hashRawToken(ts, hashed)
 }
 
 func stateDigestSHA256Hex(s string) string {
@@ -496,7 +666,7 @@ func sameFileUnchanged(before, after os.FileInfo) bool {
 
 func verifyCheckedFiles(files []stateDigestCheckedFile) error {
 	for _, cf := range files {
-		nowInfo, err := os.Stat(cf.path)
+		nowInfo, err := os.Lstat(cf.path)
 		if !cf.present {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -509,37 +679,98 @@ func verifyCheckedFiles(files []stateDigestCheckedFile) error {
 		if err != nil {
 			return fmt.Errorf("re-stat %s after scan: %w", filepath.Base(cf.path), err)
 		}
-		if !sameFileUnchanged(cf.fi, nowInfo) {
+		if !nowInfo.Mode().IsRegular() || !sameFileUnchanged(cf.fi, nowInfo) {
 			return fmt.Errorf("file %s changed during scan", filepath.Base(cf.path))
 		}
 	}
 	return nil
 }
 
-func validateStateDigestOutPath(stateDir, outPath string) (string, error) {
-	if strings.TrimSpace(stateDir) == "" {
-		return "", errors.New("-state is required")
+func openRegularStateFile(path string, required bool) (*os.File, stateDigestCheckedFile, error) {
+	base := filepath.Base(path)
+	linfo, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if !required {
+			return nil, stateDigestCheckedFile{path: path, present: false}, nil
+		}
+		return nil, stateDigestCheckedFile{}, fmt.Errorf("stat %s: %w", base, err)
 	}
-	if strings.TrimSpace(outPath) == "" {
-		return "", errors.New("-out is required")
+	if err != nil {
+		return nil, stateDigestCheckedFile{}, fmt.Errorf("lstat %s: %w", base, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, stateDigestCheckedFile{}, fmt.Errorf("%s must not be a symlink", base)
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, stateDigestCheckedFile{}, fmt.Errorf("%s must be a regular file", base)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, stateDigestCheckedFile{}, fmt.Errorf("open %s: %w", base, err)
+	}
+	finfo, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, stateDigestCheckedFile{}, fmt.Errorf("stat %s: %w", base, err)
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		f.Close()
+		return nil, stateDigestCheckedFile{}, fmt.Errorf("%s changed during open", base)
+	}
+	return f, stateDigestCheckedFile{path: path, present: true, fi: finfo}, nil
+}
+
+func scanJSONObjectFile(path string, required bool, label string, onKey func(s *boundedJSONStream, key string, keyOffset int64) error) (stateDigestCheckedFile, int64, error) {
+	f, cf, err := openRegularStateFile(path, required)
+	if err != nil || !cf.present {
+		return cf, 0, err
+	}
+	defer f.Close()
+
+	s := newBoundedJSONStream(f, stateDigestMaxElementBytes)
+	if err := forEachObjectKey(s, label, false, func(key string, keyOffset int64) error {
+		return onKey(s, key, keyOffset)
+	}); err != nil {
+		return cf, s.peakElementBytes(), err
+	}
+	if err := s.expectEOF(); err != nil {
+		return cf, s.peakElementBytes(), fmt.Errorf("%s trailing: %w", label, err)
+	}
+	return cf, s.peakElementBytes(), nil
+}
+
+func resolveStateDir(stateDir string) (string, os.FileInfo, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return "", nil, errors.New("-state is required")
 	}
 	stateAbs, err := filepath.Abs(stateDir)
 	if err != nil {
-		return "", fmt.Errorf("resolve -state: %w", err)
+		return "", nil, fmt.Errorf("resolve -state: %w", err)
 	}
-	stateReal, err := filepath.EvalSymlinks(stateAbs)
+	stateResolved, err := filepath.EvalSymlinks(stateAbs)
 	if err != nil {
-		return "", fmt.Errorf("resolve -state symlinks: %w", err)
+		return "", nil, fmt.Errorf("resolve -state symlinks: %w", err)
 	}
-	stateInfo, err := os.Stat(stateReal)
+	stateInfo, err := os.Stat(stateResolved)
 	if err != nil {
-		return "", fmt.Errorf("stat -state: %w", err)
+		return "", nil, fmt.Errorf("stat -state: %w", err)
 	}
 	if !stateInfo.IsDir() {
-		return "", errors.New("-state must be a directory")
+		return "", nil, errors.New("-state must be a directory")
+	}
+	return stateResolved, stateInfo, nil
+}
+
+func validateStateDigestOutPath(stateDir, outPath string) (string, string, error) {
+	stateResolved, stateInfo, err := resolveStateDir(stateDir)
+	if err != nil {
+		return "", "", err
+	}
+	if strings.TrimSpace(outPath) == "" {
+		return "", "", errors.New("-out is required")
 	}
 	var extRootInfo os.FileInfo
-	if extRoot := filepath.Dir(stateReal); extRoot != stateReal {
+	if extRoot := filepath.Dir(stateResolved); extRoot != stateResolved {
 		if fi, serr := os.Stat(extRoot); serr == nil {
 			extRootInfo = fi
 		}
@@ -547,28 +778,38 @@ func validateStateDigestOutPath(stateDir, outPath string) (string, error) {
 
 	outAbs, err := filepath.Abs(outPath)
 	if err != nil {
-		return "", fmt.Errorf("resolve -out: %w", err)
+		return "", "", fmt.Errorf("resolve -out: %w", err)
 	}
 	if _, err := os.Lstat(outAbs); err == nil {
-		return "", errors.New("-out already exists")
+		return "", "", errors.New("-out already exists")
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("lstat -out: %w", err)
+		return "", "", fmt.Errorf("lstat -out: %w", err)
 	}
-	outParentReal, err := filepath.EvalSymlinks(filepath.Dir(outAbs))
+	outParentResolved, err := filepath.EvalSymlinks(filepath.Dir(outAbs))
 	if err != nil {
-		return "", fmt.Errorf("resolve -out parent directory: %w", err)
+		return "", "", fmt.Errorf("resolve -out parent directory: %w", err)
 	}
-	cur := outParentReal
+	outParentInfo, err := os.Stat(outParentResolved)
+	if err != nil {
+		return "", "", fmt.Errorf("stat -out parent directory: %w", err)
+	}
+	if !outParentInfo.IsDir() {
+		return "", "", errors.New("-out parent is not a directory")
+	}
+	if runtime.GOOS != "windows" && outParentInfo.Mode().Perm()&0o077 != 0 {
+		return "", "", fmt.Errorf("-out parent directory must not grant group or other permissions (mode %04o)", outParentInfo.Mode().Perm())
+	}
+	cur := outParentResolved
 	for {
 		fi, err := os.Stat(cur)
 		if err != nil {
-			return "", fmt.Errorf("stat -out ancestor %q: %w", cur, err)
+			return "", "", fmt.Errorf("stat -out ancestor: %w", err)
 		}
 		if os.SameFile(fi, stateInfo) {
-			return "", errors.New("-out must be outside -state directory")
+			return "", "", errors.New("-out must be outside -state directory")
 		}
 		if extRootInfo != nil && os.SameFile(fi, extRootInfo) {
-			return "", errors.New("-out must be outside extension data root directory")
+			return "", "", errors.New("-out must be outside extension data root directory")
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
@@ -576,549 +817,211 @@ func validateStateDigestOutPath(stateDir, outPath string) (string, error) {
 		}
 		cur = parent
 	}
-	return filepath.Join(outParentReal, filepath.Base(outAbs)), nil
+	return stateResolved, filepath.Join(outParentResolved, filepath.Base(outAbs)), nil
 }
 
-func decodeStringSliceBounded(s *boundedJSONStream, field string, sanitized *int) ([]string, error) {
-	tok, err := s.nextToken()
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", field, err)
-	}
-	if tok == nil {
-		return nil, nil
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '[' {
-		return nil, fmt.Errorf("%s is not a JSON array", field)
-	}
+func decodeStringSliceBounded(s *boundedJSONStream, field string, hashed *int) ([]string, error) {
 	var out []string
-	for s.more() {
+	err := forEachArrayElem(s, field, true, func(elemOffset int64) error {
 		var item string
 		if err := s.decodeElement(&item); err != nil {
-			return nil, fmt.Errorf("%s element: %w", field, err)
+			return fmt.Errorf("%s element at byte offset %d: %w", field, elemOffset, err)
 		}
-		out = append(out, sanitizeDigestToken(item, sanitized))
-	}
-	endTok, err := s.nextToken()
+		out = append(out, hashDigestToken(item, hashed))
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("%s close: %w", field, err)
-	}
-	if d, ok := endTok.(json.Delim); !ok || d != ']' {
-		return nil, fmt.Errorf("%s did not end with ']'", field)
+		return nil, err
 	}
 	return out, nil
 }
 
 func scanStateFile(path, targetDay, runsSince string, dg *stateDigest) (stateDigestCheckedFile, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return stateDigestCheckedFile{}, 0, fmt.Errorf("open state.json: %w", err)
-	}
-	beforeInfo, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return stateDigestCheckedFile{}, 0, fmt.Errorf("stat state.json: %w", err)
-	}
-	cf := stateDigestCheckedFile{path: path, present: true, fi: beforeInfo}
-	s := newBoundedJSONStream(f, stateDigestMaxElementBytes)
-
-	tok, err := s.nextToken()
-	if err != nil {
-		f.Close()
-		return cf, s.maxBuffered, fmt.Errorf("state.json root: %w", err)
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		f.Close()
-		return cf, s.maxBuffered, errors.New("state.json is not a JSON object")
-	}
-
-	for s.more() {
-		keyTok, err := s.nextToken()
-		if err != nil {
-			f.Close()
-			return cf, s.maxBuffered, fmt.Errorf("state.json key: %w", err)
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			f.Close()
-			return cf, s.maxBuffered, errors.New("state.json root key is not a string")
-		}
+	return scanJSONObjectFile(path, true, "state.json", func(s *boundedJSONStream, key string, keyOffset int64) error {
 		switch key {
 		case "entries":
-			t, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("state.json entries: %w", err)
-			}
-			if t == nil {
-				continue
-			}
-			if d, ok := t.(json.Delim); !ok || d != '{' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("state.json entries is not a JSON object")
-			}
-			if dg.Entries == nil {
-				dg.Entries = map[string]string{}
-			}
-			for s.more() {
-				idTok, err := s.nextToken()
-				if err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("state.json entries key: %w", err)
-				}
-				id, ok := idTok.(string)
-				if !ok {
-					f.Close()
-					return cf, s.maxBuffered, errors.New("state.json entries key is not a string")
+			return forEachObjectKey(s, "state.json entries", true, func(id string, elemOffset int64) error {
+				if dg.Entries == nil {
+					dg.Entries = map[string]string{}
 				}
 				var stub stateDigestEntryStub
 				if err := s.decodeElement(&stub); err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("state.json entry %q: %w", id, err)
+					return fmt.Errorf("state.json entries element at byte offset %d: %w", elemOffset, err)
 				}
-				dg.Entries[id] = sanitizeDigestToken(stub.OriginVersion, &dg.Sanitized)
+				dg.Entries[hashStructuredID(id, &dg.Hashed)] = hashDigestToken(stub.OriginVersion, &dg.Hashed)
 				dg.EntriesCount++
-			}
-			endTok, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("state.json entries close: %w", err)
-			}
-			if d, ok := endTok.(json.Delim); !ok || d != '}' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("state.json entries did not end with '}'")
-			}
+				return nil
+			})
 
 		case "reruns":
-			vals, err := decodeStringSliceBounded(s, "state.json reruns", &dg.Sanitized)
+			vals, err := decodeStringSliceBounded(s, "state.json reruns", &dg.Hashed)
 			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, err
+				return err
 			}
 			dg.Reruns = vals
+			return nil
 
 		case "force_reruns":
-			vals, err := decodeStringSliceBounded(s, "state.json force_reruns", &dg.Sanitized)
+			vals, err := decodeStringSliceBounded(s, "state.json force_reruns", &dg.Hashed)
 			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, err
+				return err
 			}
 			dg.ForceReruns = vals
+			return nil
 
 		case "corrections":
-			t, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("state.json corrections: %w", err)
-			}
-			if t == nil {
-				continue
-			}
-			if d, ok := t.(json.Delim); !ok || d != '[' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("state.json corrections is not a JSON array")
-			}
-			for s.more() {
+			return forEachArrayElem(s, "state.json corrections", true, func(elemOffset int64) error {
 				var c entry.Correction
 				if err := s.decodeElement(&c); err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("state.json correction: %w", err)
+					return fmt.Errorf("state.json corrections element at byte offset %d: %w", elemOffset, err)
 				}
 				hCore, hEntry, hIssue, err := hashCorrection(&c)
 				if err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("hash correction %q: %w", c.ID, err)
+					return fmt.Errorf("state.json corrections hash at byte offset %d: %w", elemOffset, err)
 				}
 				dg.Corrections = append(dg.Corrections, stateDigestCorrection{
-					ID:         c.ID,
+					ID:         hashStructuredID(c.ID, &dg.Hashed),
 					HCore:      hCore,
 					EntryEmpty: c.Entry == "",
 					HEntry:     hEntry,
 					HIssue:     hIssue,
 				})
 				dg.CorrectionsCount++
-			}
-			endTok, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("state.json corrections close: %w", err)
-			}
-			if d, ok := endTok.(json.Delim); !ok || d != ']' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("state.json corrections did not end with ']'")
-			}
+				return nil
+			})
 
 		case "rejections":
-			t, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("state.json rejections: %w", err)
-			}
-			if t == nil {
-				continue
-			}
-			if d, ok := t.(json.Delim); !ok || d != '[' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("state.json rejections is not a JSON array")
-			}
-			for s.more() {
+			return forEachArrayElem(s, "state.json rejections", true, func(elemOffset int64) error {
 				var r store.Rejection
 				if err := s.decodeElement(&r); err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("state.json rejection: %w", err)
+					return fmt.Errorf("state.json rejections element at byte offset %d: %w", elemOffset, err)
 				}
 				if r.Day != targetDay {
-					continue
+					return nil
 				}
 				dg.Rejections = append(dg.Rejections, stateDigestRejection{
-					Key:   sanitizeDigestToken(r.Key, &dg.Sanitized),
-					Class: sanitizeDigestToken(r.Class, &dg.Sanitized),
-					Code:  sanitizeDigestToken(r.Code, &dg.Sanitized),
+					Key:   hashRejectionKey(r.Key, &dg.Hashed),
+					Class: hashDigestToken(r.Class, &dg.Hashed),
+					Code:  hashRejectionCode(r.Code, &dg.Hashed),
 				})
-			}
-			endTok, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("state.json rejections close: %w", err)
-			}
-			if d, ok := endTok.(json.Delim); !ok || d != ']' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("state.json rejections did not end with ']'")
-			}
+				return nil
+			})
 
 		case "runs":
-			t, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("state.json runs: %w", err)
-			}
-			if t == nil {
-				continue
-			}
-			if d, ok := t.(json.Delim); !ok || d != '[' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("state.json runs is not a JSON array")
-			}
-			for s.more() {
+			return forEachArrayElem(s, "state.json runs", true, func(elemOffset int64) error {
 				var stub stateDigestRunStub
 				if err := s.decodeElement(&stub); err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("state.json run: %w", err)
+					return fmt.Errorf("state.json runs element at byte offset %d: %w", elemOffset, err)
 				}
 				startedDay := ""
-				if len(stub.Started) >= 10 {
+				if isValidRFC3339(stub.Started) && len(stub.Started) >= 10 {
 					startedDay = stub.Started[:10]
 				}
 				if stub.Period != targetDay && (startedDay == "" || startedDay < runsSince) {
-					continue
+					return nil
 				}
 				sr := stateDigestRun{
-					ID:       stub.ID,
-					Kind:     sanitizeDigestToken(stub.Kind, &dg.Sanitized),
-					Period:   stub.Period,
-					Started:  stub.Started,
-					Finished: stub.Finished,
+					ID:       hashRunID(stub.ID, &dg.Hashed),
+					Kind:     hashDigestToken(stub.Kind, &dg.Hashed),
+					Period:   hashPeriod(stub.Period, &dg.Hashed),
+					Started:  hashRFC3339(stub.Started, &dg.Hashed),
+					Finished: hashRFC3339(stub.Finished, &dg.Hashed),
 					DryRun:   stub.DryRun,
-					Counts:   sanitizeStringIntMap(stub.Counts, &dg.Sanitized),
+					Counts:   hashStringIntMapKeys(stub.Counts, &dg.Hashed),
 				}
 				if len(stub.Refusals) > 0 {
 					sr.Refusals = make([]stateDigestRefusal, len(stub.Refusals))
 					for i, rf := range stub.Refusals {
 						sr.Refusals[i] = stateDigestRefusal{
-							Step:    sanitizeDigestToken(rf.Step, &dg.Sanitized),
-							Day:     rf.Day,
+							Step:    hashDigestToken(rf.Step, &dg.Hashed),
+							Day:     hashPeriod(rf.Day, &dg.Hashed),
 							From:    rf.From,
 							To:      rf.To,
 							Lines:   rf.Lines,
-							Outcome: sanitizeDigestToken(rf.Outcome, &dg.Sanitized),
-							Cause:   sanitizeDigestToken(rf.Cause, &dg.Sanitized),
+							Outcome: hashDigestToken(rf.Outcome, &dg.Hashed),
+							Cause:   hashDigestToken(rf.Cause, &dg.Hashed),
 						}
 					}
 				}
 				dg.Runs = append(dg.Runs, sr)
-			}
-			endTok, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("state.json runs close: %w", err)
-			}
-			if d, ok := endTok.(json.Delim); !ok || d != ']' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("state.json runs did not end with ']'")
-			}
+				return nil
+			})
 
 		default:
 			if err := s.skipValue(); err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("state.json skip %q: %w", key, err)
+				return fmt.Errorf("state.json root field at byte offset %d: %w", keyOffset, err)
 			}
+			return nil
 		}
-	}
-
-	endTok, err := s.nextToken()
-	if err != nil {
-		f.Close()
-		return cf, s.maxBuffered, fmt.Errorf("state.json close: %w", err)
-	}
-	if d, ok := endTok.(json.Delim); !ok || d != '}' {
-		f.Close()
-		return cf, s.maxBuffered, errors.New("state.json did not end with '}'")
-	}
-	if err := s.expectEOF(); err != nil {
-		f.Close()
-		return cf, s.maxBuffered, fmt.Errorf("state.json trailing: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return cf, s.maxBuffered, fmt.Errorf("close state.json: %w", err)
-	}
-	if err := verifyCheckedFiles([]stateDigestCheckedFile{cf}); err != nil {
-		return cf, s.maxBuffered, err
-	}
-	return cf, s.maxBuffered, nil
+	})
 }
 
 func scanSignalsFile(path, targetDay string, dg *stateDigest) (stateDigestCheckedFile, int64, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return stateDigestCheckedFile{path: path, present: false}, 0, nil
-	}
-	if err != nil {
-		return stateDigestCheckedFile{}, 0, fmt.Errorf("open signals.json: %w", err)
-	}
-	beforeInfo, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return stateDigestCheckedFile{}, 0, fmt.Errorf("stat signals.json: %w", err)
-	}
-	cf := stateDigestCheckedFile{path: path, present: true, fi: beforeInfo}
-	dg.Signals.Present = true
-	s := newBoundedJSONStream(f, stateDigestMaxElementBytes)
-
-	tok, err := s.nextToken()
-	if err != nil {
-		f.Close()
-		return cf, s.maxBuffered, fmt.Errorf("signals.json root: %w", err)
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		f.Close()
-		return cf, s.maxBuffered, errors.New("signals.json is not a JSON object")
-	}
-
-	for s.more() {
-		keyTok, err := s.nextToken()
-		if err != nil {
-			f.Close()
-			return cf, s.maxBuffered, fmt.Errorf("signals.json key: %w", err)
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			f.Close()
-			return cf, s.maxBuffered, errors.New("signals.json root key is not a string")
-		}
+	cf, peak, err := scanJSONObjectFile(path, false, "signals.json", func(s *boundedJSONStream, key string, keyOffset int64) error {
 		switch key {
 		case "refused":
-			t, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("signals.json refused: %w", err)
-			}
-			if t == nil {
-				continue
-			}
-			if d, ok := t.(json.Delim); !ok || d != '{' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("signals.json refused is not a JSON object")
-			}
-			for s.more() {
-				rkTok, err := s.nextToken()
-				if err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("signals.json refused key: %w", err)
-				}
-				rk, ok := rkTok.(string)
-				if !ok {
-					f.Close()
-					return cf, s.maxBuffered, errors.New("signals.json refused key is not a string")
-				}
+			return forEachObjectKey(s, "signals.json refused", true, func(rk string, elemOffset int64) error {
 				var rc signals.RefusedCandidate
 				if err := s.decodeElement(&rc); err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("signals.json refused %q: %w", rk, err)
+					return fmt.Errorf("signals.json refused element at byte offset %d: %w", elemOffset, err)
 				}
 				if rc.Day != targetDay {
-					continue
+					return nil
 				}
 				dg.Signals.Refused = append(dg.Signals.Refused, stateDigestSignalRefused{
-					Key:   sanitizeDigestToken(rk, &dg.Sanitized),
-					Cause: sanitizeDigestToken(rc.Cause, &dg.Sanitized),
+					Key:   hashStructuredID(rk, &dg.Hashed),
+					Cause: hashDigestToken(rc.Cause, &dg.Hashed),
 				})
-			}
-			endTok, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("signals.json refused close: %w", err)
-			}
-			if d, ok := endTok.(json.Delim); !ok || d != '}' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("signals.json refused did not end with '}'")
-			}
+				return nil
+			})
 
 		case "days":
-			t, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("signals.json days: %w", err)
-			}
-			if t == nil {
-				continue
-			}
-			if d, ok := t.(json.Delim); !ok || d != '{' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("signals.json days is not a JSON object")
-			}
-			for s.more() {
-				dkTok, err := s.nextToken()
-				if err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("signals.json days key: %w", err)
-				}
-				dk, ok := dkTok.(string)
-				if !ok {
-					f.Close()
-					return cf, s.maxBuffered, errors.New("signals.json days key is not a string")
-				}
+			return forEachObjectKey(s, "signals.json days", true, func(dk string, elemOffset int64) error {
 				if dk != targetDay {
 					if err := s.skipValue(); err != nil {
-						f.Close()
-						return cf, s.maxBuffered, fmt.Errorf("signals.json skip day %q: %w", dk, err)
+						return fmt.Errorf("signals.json days entry at byte offset %d: %w", elemOffset, err)
 					}
-					continue
+					return nil
 				}
 				var ds signals.DayStats
 				if err := s.decodeElement(&ds); err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("signals.json day %q: %w", dk, err)
+					return fmt.Errorf("signals.json days target entry at byte offset %d: %w", elemOffset, err)
 				}
 				dg.Signals.DayStats = &ds
-			}
-			endTok, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("signals.json days close: %w", err)
-			}
-			if d, ok := endTok.(json.Delim); !ok || d != '}' {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("signals.json days did not end with '}'")
-			}
+				return nil
+			})
 
 		default:
 			if err := s.skipValue(); err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("signals.json skip %q: %w", key, err)
+				return fmt.Errorf("signals.json root field at byte offset %d: %w", keyOffset, err)
 			}
+			return nil
 		}
+	})
+	if err == nil && cf.present {
+		dg.Signals.Present = true
 	}
-
-	endTok, err := s.nextToken()
-	if err != nil {
-		f.Close()
-		return cf, s.maxBuffered, fmt.Errorf("signals.json close: %w", err)
-	}
-	if d, ok := endTok.(json.Delim); !ok || d != '}' {
-		f.Close()
-		return cf, s.maxBuffered, errors.New("signals.json did not end with '}'")
-	}
-	if err := s.expectEOF(); err != nil {
-		f.Close()
-		return cf, s.maxBuffered, fmt.Errorf("signals.json trailing: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return cf, s.maxBuffered, fmt.Errorf("close signals.json: %w", err)
-	}
-	if err := verifyCheckedFiles([]stateDigestCheckedFile{cf}); err != nil {
-		return cf, s.maxBuffered, err
-	}
-	return cf, s.maxBuffered, nil
+	return cf, peak, err
 }
 
 func scanModelRoutesFile(path, execDay string, dg *stateDigest) (stateDigestCheckedFile, int64, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return stateDigestCheckedFile{path: path, present: false}, 0, nil
-	}
-	if err != nil {
-		return stateDigestCheckedFile{}, 0, fmt.Errorf("open model-routes.json: %w", err)
-	}
-	beforeInfo, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return stateDigestCheckedFile{}, 0, fmt.Errorf("stat model-routes.json: %w", err)
-	}
-	cf := stateDigestCheckedFile{path: path, present: true, fi: beforeInfo}
-	dg.ModelRoutes.Present = true
-	s := newBoundedJSONStream(f, stateDigestMaxElementBytes)
-
-	tok, err := s.nextToken()
-	if err != nil {
-		f.Close()
-		return cf, s.maxBuffered, fmt.Errorf("model-routes.json root: %w", err)
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		f.Close()
-		return cf, s.maxBuffered, errors.New("model-routes.json is not a JSON object")
-	}
-
-	for s.more() {
-		keyTok, err := s.nextToken()
-		if err != nil {
-			f.Close()
-			return cf, s.maxBuffered, fmt.Errorf("model-routes.json key: %w", err)
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			f.Close()
-			return cf, s.maxBuffered, errors.New("model-routes.json root key is not a string")
-		}
+	cf, peak, err := scanJSONObjectFile(path, false, "model-routes.json", func(s *boundedJSONStream, key string, keyOffset int64) error {
 		if key != "days" {
 			if err := s.skipValue(); err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("model-routes.json skip %q: %w", key, err)
+				return fmt.Errorf("model-routes.json root field at byte offset %d: %w", keyOffset, err)
 			}
-			continue
+			return nil
 		}
-		t, err := s.nextToken()
-		if err != nil {
-			f.Close()
-			return cf, s.maxBuffered, fmt.Errorf("model-routes.json days: %w", err)
-		}
-		if t == nil {
-			continue
-		}
-		if d, ok := t.(json.Delim); !ok || d != '{' {
-			f.Close()
-			return cf, s.maxBuffered, errors.New("model-routes.json days is not a JSON object")
-		}
-		for s.more() {
-			dkTok, err := s.nextToken()
-			if err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("model-routes.json days key: %w", err)
-			}
-			dk, ok := dkTok.(string)
-			if !ok {
-				f.Close()
-				return cf, s.maxBuffered, errors.New("model-routes.json days key is not a string")
-			}
+		return forEachObjectKey(s, "model-routes.json days", true, func(dk string, elemOffset int64) error {
 			if dk != execDay {
 				if err := s.skipValue(); err != nil {
-					f.Close()
-					return cf, s.maxBuffered, fmt.Errorf("model-routes.json skip day %q: %w", dk, err)
+					return fmt.Errorf("model-routes.json days entry at byte offset %d: %w", elemOffset, err)
 				}
-				continue
+				return nil
 			}
 			var dc model.DayCost
 			if err := s.decodeElement(&dc); err != nil {
-				f.Close()
-				return cf, s.maxBuffered, fmt.Errorf("model-routes.json day %q: %w", dk, err)
+				return fmt.Errorf("model-routes.json days target entry at byte offset %d: %w", elemOffset, err)
 			}
 			rerunCopy := model.Cost{
 				Calls:    dc.Rerun.Calls,
@@ -1133,11 +1036,11 @@ func scanModelRoutesFile(path, execDay string, dg *stateDigest) (stateDigestChec
 					if mc == nil {
 						continue
 					}
-					sm := sanitizeDigestToken(mName, &dg.Sanitized)
-					dst := rerunCopy.Models[sm]
+					hm := hashDigestToken(mName, &dg.Hashed)
+					dst := rerunCopy.Models[hm]
 					if dst == nil {
 						dst = &model.ModelCost{}
-						rerunCopy.Models[sm] = dst
+						rerunCopy.Models[hm] = dst
 					}
 					dst.Calls += mc.Calls
 					dst.In += mc.In
@@ -1145,42 +1048,17 @@ func scanModelRoutesFile(path, execDay string, dg *stateDigest) (stateDigestChec
 				}
 			}
 			dg.ModelRoutes.Rerun = &rerunCopy
-			dg.ModelRoutes.Refusals = sanitizeStringIntMap(dc.Refusals, &dg.Sanitized)
-			dg.ModelRoutes.Unreadable = sanitizeStringIntMap(dc.Unreadable, &dg.Sanitized)
-			dg.ModelRoutes.RefusedFallbacks = sanitizeStringIntMap(dc.RefusedFallbacks, &dg.Sanitized)
+			dg.ModelRoutes.Refusals = hashStringIntMapKeys(dc.Refusals, &dg.Hashed)
+			dg.ModelRoutes.Unreadable = hashStringIntMapKeys(dc.Unreadable, &dg.Hashed)
+			dg.ModelRoutes.RefusedFallbacks = hashStringIntMapKeys(dc.RefusedFallbacks, &dg.Hashed)
 			dg.ModelRoutes.MissingRaw = dc.MissingRaw
-		}
-		endTok, err := s.nextToken()
-		if err != nil {
-			f.Close()
-			return cf, s.maxBuffered, fmt.Errorf("model-routes.json days close: %w", err)
-		}
-		if d, ok := endTok.(json.Delim); !ok || d != '}' {
-			f.Close()
-			return cf, s.maxBuffered, errors.New("model-routes.json days did not end with '}'")
-		}
+			return nil
+		})
+	})
+	if err == nil && cf.present {
+		dg.ModelRoutes.Present = true
 	}
-
-	endTok, err := s.nextToken()
-	if err != nil {
-		f.Close()
-		return cf, s.maxBuffered, fmt.Errorf("model-routes.json close: %w", err)
-	}
-	if d, ok := endTok.(json.Delim); !ok || d != '}' {
-		f.Close()
-		return cf, s.maxBuffered, errors.New("model-routes.json did not end with '}'")
-	}
-	if err := s.expectEOF(); err != nil {
-		f.Close()
-		return cf, s.maxBuffered, fmt.Errorf("model-routes.json trailing: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return cf, s.maxBuffered, fmt.Errorf("close model-routes.json: %w", err)
-	}
-	if err := verifyCheckedFiles([]stateDigestCheckedFile{cf}); err != nil {
-		return cf, s.maxBuffered, err
-	}
-	return cf, s.maxBuffered, nil
+	return cf, peak, err
 }
 
 func fileMetaOf(name string, cf stateDigestCheckedFile) stateDigestFileMeta {
@@ -1196,6 +1074,10 @@ func fileMetaOf(name string, cf stateDigestCheckedFile) stateDigestFileMeta {
 }
 
 func scanStateDigestFromDir(stateDir, targetDay, execDay, runsSince string) (*stateDigest, int64, error) {
+	stateResolved, _, err := resolveStateDir(stateDir)
+	if err != nil {
+		return nil, 0, err
+	}
 	if _, err := parseStateDigestDay("-day", targetDay); err != nil {
 		return nil, 0, err
 	}
@@ -1214,7 +1096,9 @@ func scanStateDigestFromDir(stateDir, targetDay, execDay, runsSince string) (*st
 		return nil, 0, err
 	}
 
-	hotFrom := execTime.AddDate(0, 0, -store.HotRejectionsDays).Format("2006-01-02")
+	// Leave a 1-day margin so post-run digests computed after the next day's scheduled
+	// tiering (asOf = execDay + 1) do not treat boundary rejections as comparable.
+	hotFrom := execTime.AddDate(0, 0, -(store.HotRejectionsDays - 1)).Format("2006-01-02")
 	dg := &stateDigest{
 		SchemaVersion:           stateDigestSchemaVersion,
 		HashSpec:                stateDigestHashSpec,
@@ -1228,26 +1112,26 @@ func scanStateDigestFromDir(stateDir, targetDay, execDay, runsSince string) (*st
 		RejectionsComparable:    targetDay >= hotFrom,
 	}
 
-	statePath := filepath.Join(stateDir, "state.json")
-	sigPath := filepath.Join(stateDir, "signals.json")
-	routesPath := filepath.Join(stateDir, model.StatsFile)
+	statePath := filepath.Join(stateResolved, "state.json")
+	sigPath := filepath.Join(stateResolved, "signals.json")
+	routesPath := filepath.Join(stateResolved, model.StatsFile)
 
-	cfState, bufState, err := scanStateFile(statePath, targetDay, runsSince, dg)
+	cfState, peakState, err := scanStateFile(statePath, targetDay, runsSince, dg)
 	if err != nil {
-		return nil, bufState, err
+		return nil, peakState, err
 	}
-	cfSig, bufSig, err := scanSignalsFile(sigPath, targetDay, dg)
+	cfSig, peakSig, err := scanSignalsFile(sigPath, targetDay, dg)
 	if err != nil {
-		return nil, max(bufState, bufSig), err
+		return nil, max(peakState, peakSig), err
 	}
-	cfRoutes, bufRoutes, err := scanModelRoutesFile(routesPath, execDay, dg)
+	cfRoutes, peakRoutes, err := scanModelRoutesFile(routesPath, execDay, dg)
 	if err != nil {
-		return nil, max(bufState, max(bufSig, bufRoutes)), err
+		return nil, max(peakState, max(peakSig, peakRoutes)), err
 	}
 
 	checked := []stateDigestCheckedFile{cfState, cfSig, cfRoutes}
 	if err := verifyCheckedFiles(checked); err != nil {
-		return nil, max(bufState, max(bufSig, bufRoutes)), err
+		return nil, max(peakState, max(peakSig, peakRoutes)), err
 	}
 
 	dg.Files = []stateDigestFileMeta{
@@ -1287,7 +1171,7 @@ func scanStateDigestFromDir(stateDir, targetDay, execDay, runsSince string) (*st
 		return cmp.Compare(a.ID, b.ID)
 	})
 
-	return dg, max(bufState, max(bufSig, bufRoutes)), nil
+	return dg, max(peakState, max(peakSig, peakRoutes)), nil
 }
 
 func writeStateDigestExclusive(outPath string, dg *stateDigest) error {
@@ -1321,6 +1205,12 @@ func writeStateDigestExclusive(outPath string, dg *stateDigest) error {
 	return nil
 }
 
+// stateDigestCmd streams state.json, signals.json, and model-routes.json read-only and
+// writes a content-free verification digest to -out (0600, O_EXCL, private parent dir).
+// Streaming element memory is bounded to ~3x the largest single JSON element/token (8 MiB
+// hard cap), while total process memory scales linearly with hot-tier entries and corrections.
+// Both subcommands default to the 128 MiB / GOGC=50 soft memory limit unless overridden by
+// ENKEEP_MEMORY_LIMIT_MIB in the environment.
 func stateDigestCmd(args []string) error {
 	fs := flag.NewFlagSet("state-digest", flag.ContinueOnError)
 	var stateDir, targetDay, execDay, runsSince, outPath string
@@ -1328,18 +1218,18 @@ func stateDigestCmd(args []string) error {
 	fs.StringVar(&targetDay, "day", "", "target backfill day YYYY-MM-DD (required)")
 	fs.StringVar(&execDay, "exec-day", "", "execution day YYYY-MM-DD in hub timezone (required)")
 	fs.StringVar(&runsSince, "runs-since", "", "optional YYYY-MM-DD lower bound for runs[] (default min(day, exec-day-1d))")
-	fs.StringVar(&outPath, "out", "", "output JSON path outside extension data root (required, O_EXCL 0600)")
+	fs.StringVar(&outPath, "out", "", "output JSON path outside extension data root in a 0700 parent dir (required, O_EXCL 0600)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	outSafe, err := validateStateDigestOutPath(stateDir, outPath)
+	stateResolved, outSafe, err := validateStateDigestOutPath(stateDir, outPath)
 	if err != nil {
 		return err
 	}
-	dg, _, err := scanStateDigestFromDir(stateDir, targetDay, execDay, runsSince)
+	dg, _, err := scanStateDigestFromDir(stateResolved, targetDay, execDay, runsSince)
 	if err != nil {
 		return err
 	}
@@ -1347,24 +1237,41 @@ func stateDigestCmd(args []string) error {
 }
 
 func diffStringIntMaps(before, after map[string]int) map[string]int {
-	keys := map[string]struct{}{}
+	keys := map[string]bool{}
 	for k := range before {
-		keys[k] = struct{}{}
+		keys[k] = true
 	}
 	for k := range after {
-		keys[k] = struct{}{}
+		keys[k] = true
 	}
-	var out map[string]int
+	if len(keys) == 0 {
+		return nil
+	}
+	out := map[string]int{}
 	for k := range keys {
-		d := after[k] - before[k]
-		if d != 0 {
-			if out == nil {
-				out = map[string]int{}
-			}
+		if d := after[k] - before[k]; d != 0 {
 			out[k] = d
 		}
 	}
+	if len(out) == 0 {
+		return nil
+	}
 	return out
+}
+
+func runFinishedLater(a, b stateDigestRun) bool {
+	ta, erra := time.Parse(time.RFC3339Nano, a.Finished)
+	tb, errb := time.Parse(time.RFC3339Nano, b.Finished)
+	if erra == nil && errb == nil && !ta.Equal(tb) {
+		return ta.After(tb)
+	}
+	if a.Finished != b.Finished {
+		return a.Finished > b.Finished
+	}
+	if a.Started != b.Started {
+		return a.Started > b.Started
+	}
+	return a.ID > b.ID
 }
 
 func diffStateDigests(before, after *stateDigest) stateDigestDiffReport {
@@ -1391,7 +1298,13 @@ func diffStateDigests(before, after *stateDigest) stateDigestDiffReport {
 		before.HashSpec != stateDigestHashSpec ||
 		after.HashSpec != stateDigestHashSpec ||
 		before.ToolVersion != after.ToolVersion ||
-		before.ToolVersion == "" {
+		before.ToolVersion == "" ||
+		before.TargetDay != after.TargetDay ||
+		before.TargetDay == "" ||
+		before.RunsSince != after.RunsSince ||
+		before.RunsSince == "" ||
+		before.PromptVersion != after.PromptVersion ||
+		before.PromptVersion == "" {
 		addViol("header", "metadata_mismatch")
 		rep.OK = false
 		return rep
@@ -1463,7 +1376,7 @@ func diffStateDigests(before, after *stateDigest) stateDigestDiffReport {
 		Note:    "hot-tier only; cold tiering, merges, or forgetting may move entries between hot and cold",
 	}
 
-	// 4. Reruns and new runs analysis (segment ratio, prior-prompt stamp guard, signal_corrections sum across all kinds).
+	// 4. Reruns and new runs analysis (segment ratio, prior-prompt stamp guard on latest finished run, signal_corrections sum across all kinds).
 	beforeReruns := make(map[string]bool, len(before.Reruns))
 	for _, r := range before.Reruns {
 		beforeReruns[r] = true
@@ -1483,8 +1396,9 @@ func diffStateDigests(before, after *stateDigest) stateDigestDiffReport {
 	}
 	newRunsSigSum := 0
 	var newFinishedRunIDs []string
-	replayedPriorOnTarget := false
-	for _, r := range after.Runs {
+	var latestFinishedTargetRun *stateDigestRun
+	for i := range after.Runs {
+		r := after.Runs[i]
 		if beforeRunIDs[r.ID] {
 			continue
 		}
@@ -1501,8 +1415,11 @@ func diffStateDigests(before, after *stateDigest) stateDigestDiffReport {
 			if denom > 0 {
 				ratio = float64(dig) / float64(denom)
 			}
-			if r.Counts["digest_replayed_prior_prompt"] > 0 {
-				replayedPriorOnTarget = true
+			if r.Finished != "" {
+				if latestFinishedTargetRun == nil || runFinishedLater(r, *latestFinishedTargetRun) {
+					rCopy := r
+					latestFinishedTargetRun = &rCopy
+				}
 			}
 			rep.NewTargetDailyRuns = append(rep.NewTargetDailyRuns, stateDigestNewRunSummary{
 				ID:                        r.ID,
@@ -1520,7 +1437,10 @@ func diffStateDigests(before, after *stateDigest) stateDigestDiffReport {
 			})
 		}
 	}
-	if replayedPriorOnTarget && after.TargetDay != "" && after.PromptVersion != "" {
+	if latestFinishedTargetRun != nil &&
+		latestFinishedTargetRun.Counts["digest_replayed_prior_prompt"] > 0 &&
+		after.TargetDay != "" &&
+		after.PromptVersion != "" {
 		stamp := after.TargetDay + "@" + after.PromptVersion
 		if afterRerunsAddedSet[stamp] {
 			addViol(stamp, "stamp_on_prior_prompt_day")
@@ -1542,7 +1462,7 @@ func diffStateDigests(before, after *stateDigest) stateDigestDiffReport {
 	if before.RejectionsHotWindowFrom > hotFrom {
 		hotFrom = before.RejectionsHotWindowFrom
 	}
-	rejComp := before.RejectionsComparable && after.RejectionsComparable
+	rejComp := before.RejectionsComparable && after.RejectionsComparable && after.TargetDay >= hotFrom
 	rep.Rejections = stateDigestRejectionsDiff{
 		Comparable:    rejComp,
 		HotWindowFrom: hotFrom,
@@ -1679,8 +1599,12 @@ func loadStateDigestFile(path string) (*stateDigest, error) {
 	return &dg, nil
 }
 
+// stateDigestDiffCmdWithWriter loads both digest JSON files into memory, compares zero-regression
+// invariants, writes the JSON diff report to stdout, and prints any violations (ID + rule only)
+// to stderr before returning a non-zero error.
 func stateDigestDiffCmdWithWriter(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("state-digest-diff", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	var beforePath, afterPath string
 	fs.StringVar(&beforePath, "before", "", "path to pre-run state-digest JSON file (required)")
 	fs.StringVar(&afterPath, "after", "", "path to post-run state-digest JSON file (required)")

@@ -46,8 +46,11 @@
 //	                                       zero-model re-settlement of one archived month
 //	enkeep-memory state-digest -state DIR -day YYYY-MM-DD -exec-day YYYY-MM-DD [-runs-since YYYY-MM-DD] -out FILE
 //	                                       stream a content-free verification digest from read-only state files
+//	                                       (128 MiB / GOGC=50 soft limit unless ENKEEP_MEMORY_LIMIT_MIB is set;
+//	                                        element buffer bounded, total digest memory scales with entries + corrections)
 //	enkeep-memory state-digest-diff -before FILE -after FILE
 //	                                       compare two state-digest files and check zero-regression invariants
+//	                                       (loads both digest files into memory; same soft limit and env override)
 package main
 
 import (

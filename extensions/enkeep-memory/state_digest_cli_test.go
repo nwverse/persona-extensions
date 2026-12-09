@@ -404,6 +404,9 @@ func TestStateDigestZeroTextAndTokenHashing(t *testing.T) {
 	if err := json.Unmarshal(rawOut, &dg); err != nil {
 		t.Fatalf("unmarshal digest: %v", err)
 	}
+	if dg.Hashed < 2 {
+		t.Fatalf("hashed = %d, want >= 2 (facet class and dynamic count key)", dg.Hashed)
+	}
 	if len(dg.Rejections) != 1 || !strings.HasPrefix(dg.Rejections[0].Class, "h:") {
 		t.Fatalf("expected hashed rejection class with h: prefix, got %+v", dg.Rejections)
 	}
@@ -467,9 +470,9 @@ func TestStateDigestUppercaseAndStructuredTokens(t *testing.T) {
 				"started":  "2026-12-06T11:30:00Z",
 				"finished": "2026-12-06T11:45:00Z",
 				"counts": map[string]int{
-					"digested":                     1,
-					"obs_filtered_ctx:" + capWord:  2,
-					"triage_" + capWord:            3,
+					"digested":                    1,
+					"obs_filtered_ctx:" + capWord: 2,
+					"triage_" + capWord:           3,
 				},
 				"refusals": []map[string]any{
 					{
@@ -915,8 +918,8 @@ func TestStateDigestBufferedBytesProbeAndElementLimit(t *testing.T) {
 	if !decodedDigests {
 		t.Fatal("counter-proof did not reach digests key")
 	}
-	if wholeStream.maxBuffered <= maxAllowedPeak {
-		t.Fatalf("counter-proof peak = %d <= %d; probe failed to detect whole-section decode", wholeStream.maxBuffered, maxAllowedPeak)
+	if wholeStream.peakElementBytes() <= maxAllowedPeak {
+		t.Fatalf("counter-proof peak = %d <= %d; probe failed to detect whole-section decode", wholeStream.peakElementBytes(), maxAllowedPeak)
 	}
 
 	// Part B: 8 MiB hard per-element limit on decoded Run element and skipped token; no output file created.
