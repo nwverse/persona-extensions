@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -613,8 +611,16 @@ func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 		if run.Counts["consolidate_refused"] != 0 {
 			t.Fatalf("consolidate_refused = %d, want 0", run.Counts["consolidate_refused"])
 		}
-		if run.Counts["consolidate_errors"] != 0 || run.Counts["consolidate_standalone"] != 0 || run.Counts["consolidate_unreadable"] != 2 {
-			t.Fatalf("consolidate counts = %v, want errors=0 standalone=0 unreadable=2", run.Counts)
+		if run.Counts["consolidate_errors"] != 0 || run.Counts["consolidate_standalone"] != 0 ||
+			run.Counts["consolidate_unreadable"] != 2 || run.Counts["consolidate_unreadable_pending"] != 1 {
+			t.Fatalf("consolidate counts = %v, want errors=0 standalone=0 unreadable=2 pending=1", run.Counts)
+		}
+		rep := c.dailyReport("2026-06-04", run, store.Funnel{})
+		if !strings.Contains(rep, "整理留待下轮：1 条因模型回复截断或不可解析未归档，将在下一轮重试。") {
+			t.Fatalf("dailyReport missing unreadable pending line:\n%s", rep)
+		}
+		if strings.Contains(rep, "SYNTH_CONS_UNREAD") {
+			t.Fatalf("dailyReport leaked pending item text:\n%s", rep)
 		}
 		if good := c.St.S.Entries[goodID]; good == nil || good.Parent == "" {
 			t.Fatalf("good entry was not filed: %+v", good)
@@ -624,11 +630,14 @@ func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 			t.Fatalf("unreadable single item must stay pending without flagStandalone, got %+v", bad)
 		}
 
-		// Next pass when model answers cleanly must file the previously unreadable item.
+		// Next pass when model answers cleanly must file the previously unreadable item and omit the pending notice.
 		allowBad = true
 		run2 := newRunT()
 		if err := c.Consolidate(context.Background(), hub, "2026-06-05", run2); err != nil {
 			t.Fatalf("second Consolidate: %v", err)
+		}
+		if rep2 := c.dailyReport("2026-06-05", run2, store.Funnel{}); strings.Contains(rep2, "整理留待下轮") {
+			t.Fatalf("clean dailyReport unexpectedly contained pending notice:\n%s", rep2)
 		}
 		if badAfter := c.St.S.Entries[badID]; badAfter == nil || badAfter.Parent == "" {
 			t.Fatalf("pending unreadable item was not filed on next pass: %+v", badAfter)
@@ -655,8 +664,9 @@ func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 		if err := j.judgeIDsStreaming(context.Background(), entry.Workflow, []string{goodID, badID}, nil, nil); err != nil {
 			t.Fatalf("judgeIDsStreaming returned error on unreadable: %v", err)
 		}
-		if run.Counts["consolidate_refused"] != 0 || run.Counts["consolidate_standalone"] != 0 || run.Counts["consolidate_unreadable"] != 2 {
-			t.Fatalf("streaming consolidate counts = %v, want refused=0 standalone=0 unreadable=2", run.Counts)
+		if run.Counts["consolidate_refused"] != 0 || run.Counts["consolidate_standalone"] != 0 ||
+			run.Counts["consolidate_unreadable"] != 2 || run.Counts["consolidate_unreadable_pending"] != 1 {
+			t.Fatalf("streaming consolidate counts = %v, want refused=0 standalone=0 unreadable=2 pending=1", run.Counts)
 		}
 		if good := c.St.S.Entries[goodID]; good == nil || good.Parent == "" {
 			t.Fatalf("streaming good entry was not filed: %+v", good)
@@ -687,8 +697,16 @@ func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 		if run.Counts["cards_refused"] != 0 {
 			t.Fatalf("cards_refused = %d, want 0", run.Counts["cards_refused"])
 		}
-		if run.Counts["cards_errors"] != 0 || run.Counts["cards_people"] != 1 || run.Counts["cards_unreadable"] != 2 || run.Counts["consolidate_standalone"] != 0 {
-			t.Fatalf("cards counts = %v, want errors=0 people=1 unreadable=2 standalone=0", run.Counts)
+		if run.Counts["cards_errors"] != 0 || run.Counts["cards_people"] != 1 ||
+			run.Counts["cards_unreadable"] != 2 || run.Counts["cards_unreadable_pending"] != 1 || run.Counts["consolidate_standalone"] != 0 {
+			t.Fatalf("cards counts = %v, want errors=0 people=1 unreadable=2 pending=1 standalone=0", run.Counts)
+		}
+		wrep := c.weeklyReport("2026-W24", []string{"2026-06-08", "2026-06-09", "2026-06-10", "2026-06-11", "2026-06-12", "2026-06-13", "2026-06-14"}, run, nil)
+		if !strings.Contains(wrep, "留待下轮：1 条因模型回复截断或不可解析未处理，将在下一轮重试。") {
+			t.Fatalf("weeklyReport missing unreadable pending line:\n%s", wrep)
+		}
+		if strings.Contains(wrep, "SYNTH_CARD_UNREAD") {
+			t.Fatalf("weeklyReport leaked pending card text:\n%s", wrep)
 		}
 		if good := c.St.S.Entries[goodID]; good == nil || good.Parent == "" {
 			t.Fatalf("good card action was not folded: %+v", good)
@@ -724,8 +742,9 @@ func TestOtherCurateStepsHandleUnreadableOutput(t *testing.T) {
 		if err := c.cardCallUnlocked(context.Background(), hub, pA, []string{pA}, []string{goodID, badID}, "2026-06-08", run); err != nil {
 			t.Fatalf("cardCallUnlocked returned error on unreadable: %v", err)
 		}
-		if run.Counts["cards_refused"] != 0 || run.Counts["cards_unreadable"] != 2 || run.Counts["consolidate_standalone"] != 0 {
-			t.Fatalf("cardCallUnlocked counts = %v, want refused=0 unreadable=2 standalone=0", run.Counts)
+		if run.Counts["cards_refused"] != 0 || run.Counts["cards_unreadable"] != 2 ||
+			run.Counts["cards_unreadable_pending"] != 1 || run.Counts["consolidate_standalone"] != 0 {
+			t.Fatalf("cardCallUnlocked counts = %v, want refused=0 unreadable=2 pending=1 standalone=0", run.Counts)
 		}
 		c.St.Lock()
 		defer c.St.Unlock()
@@ -1104,9 +1123,11 @@ func TestHistoricalAnswerUnparsedForcedRerunRecovery(t *testing.T) {
 	}
 }
 
-// TestHistoricalUnparsedForcedRerunRespectsForget verifies that forgotten units (whether scrubbed by
-// Forget + absent from KB, carrying an active ForgottenSources marker with deleted/unparsed raw, or
-// listed in BlockChats) are never re-sent to the model or resurrected during a forced rerun.
+// TestHistoricalUnparsedForcedRerunRespectsForget verifies the real production forget guarantee:
+// after the KB deletes a forgotten source's content, Forget("orchard") scrubs only "orchard-*"
+// derived records (leaving unrelated "bakery-01" and similar-prefix "orchard2-01" intact), and
+// the transient ForgottenSources marker clears on quiescence, a subsequent forced rerun sends
+// zero calls for the forgotten or BlockChats-blocked units while recovering the remaining units.
 func TestHistoricalUnparsedForcedRerunRespectsForget(t *testing.T) {
 	const day = "2026-05-13"
 	dir := t.TempDir()
@@ -1116,25 +1137,25 @@ func TestHistoricalUnparsedForcedRerunRespectsForget(t *testing.T) {
 	}
 	dayBase := time.Date(2026, 5, 13, 9, 0, 0, 0, time.UTC)
 
-	eBerry, dBerry := makeSyntheticOrchardChat("berry-01", "Berry Patch", dayBase)
-	ePlum, dPlum := makeSyntheticOrchardChat("plum-01", "Plum Terrace", dayBase)
-	eCedar, dCedar := makeSyntheticOrchardChat("cedar-01", "Cedar Shed", dayBase)
-	eApple, dApple := makeSyntheticOrchardChat("apple-01", "Apple Grove", dayBase)
+	eOrchard, dOrchard := makeSyntheticOrchardChat("orchard-01", "Orchard Forgotten", dayBase)
+	eOrchard2, dOrchard2 := makeSyntheticOrchardChat("orchard2-01", "Orchard Two Similar Prefix", dayBase)
+	eCedar, dCedar := makeSyntheticOrchardChat("cedar-01", "Cedar Blocked", dayBase)
+	eBakery, dBakery := makeSyntheticOrchardChat("bakery-01", "Bakery Unforgotten", dayBase)
 
 	kb := &synthBackfillKB{
 		day:     day,
-		entries: []wire.KBEntry{eBerry, ePlum, eCedar, eApple},
+		entries: []wire.KBEntry{eOrchard, eOrchard2, eCedar, eBakery},
 		details: map[string]wire.KBDetail{
-			"chats/berry-01": dBerry,
-			"chats/plum-01":  dPlum,
-			"chats/cedar-01": dCedar,
-			"chats/apple-01": dApple,
+			"chats/orchard-01":  dOrchard,
+			"chats/orchard2-01": dOrchard2,
+			"chats/cedar-01":    dCedar,
+			"chats/bakery-01":   dBakery,
 		},
 		days: map[string]wire.KBDayResult{
-			"berry-01@" + day: {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:00 我: 蓝莓灌木秋季加松针。"}, {N: 2, Text: "09:01 助手: 收到。"}}},
-			"plum-01@" + day:  {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:05 我: 李子园支架在雨季前加固。"}, {N: 2, Text: "09:06 助手: 收到。"}}},
-			"cedar-01@" + day: {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:10 我: 雪松工具棚通风口定期清灰。"}, {N: 2, Text: "09:11 助手: 收到。"}}},
-			"apple-01@" + day: {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:15 我: 苹果树春季补施堆肥。"}, {N: 2, Text: "09:16 助手: 收到。"}}},
+			"orchard-01@" + day:  {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:00 我: 苹果园灌溉沟槽秋季清理。"}, {N: 2, Text: "09:01 助手: 收到。"}}},
+			"orchard2-01@" + day: {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:05 我: 二号果园防风网检查完毕。"}, {N: 2, Text: "09:06 助手: 收到。"}}},
+			"cedar-01@" + day:    {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:10 我: 雪松工具棚通风口定期清灰。"}, {N: 2, Text: "09:11 助手: 收到。"}}},
+			"bakery-01@" + day:   {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:15 我: 烘焙坊酸面团石窑预热检查。"}, {N: 2, Text: "09:16 助手: 收到。"}}},
 		},
 	}
 
@@ -1155,7 +1176,7 @@ func TestHistoricalUnparsedForcedRerunRespectsForget(t *testing.T) {
 	}
 	known := seedC.knownEntities(context.Background())
 
-	var plumRawPath string
+	keysByRef := map[string]string{}
 	st.Lock()
 	relDone, err := st.AcquireDone()
 	if err != nil {
@@ -1166,14 +1187,12 @@ func TestHistoricalUnparsedForcedRerunRespectsForget(t *testing.T) {
 		u := &units[i]
 		dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
 		key := dailyDoneKeyWithLang(seedC.language(), u, dec, known)
+		keysByRef[u.Ref] = key
 		rawName, err := st.PutRaw(key, []byte(`{"summary":[{"text":"Truncated`))
 		if err != nil {
 			relDone()
 			st.Unlock()
 			t.Fatal(err)
-		}
-		if u.Ref == "chats/plum-01" {
-			plumRawPath = filepath.Join(dir, "raw", filepath.Base(rawName))
 		}
 		st.PutDone(&store.Done{
 			Key:     key,
@@ -1196,26 +1215,33 @@ func TestHistoricalUnparsedForcedRerunRespectsForget(t *testing.T) {
 	relDone()
 	st.Unlock()
 
-	// 1. Forget "berry" through Forget() and remove from KB (normal kb.forgotten flow).
-	if _, err := seedC.Forget("berry"); err != nil {
-		t.Fatalf("Forget(berry): %v", err)
+	// Real kb.forgotten sequence: Hub deletes "orchard" from KB first, then notifies Forget("orchard").
+	kb.entries = []wire.KBEntry{eOrchard2, eCedar, eBakery}
+	delete(kb.details, "chats/orchard-01")
+	delete(kb.days, "orchard-01@"+day)
+	if _, err := seedC.Forget("orchard"); err != nil {
+		t.Fatalf("Forget(orchard): %v", err)
 	}
-	kb.entries = []wire.KBEntry{ePlum, eCedar, eApple}
-	delete(kb.details, "chats/berry-01")
-	delete(kb.days, "berry-01@"+day)
 
-	// 2. Mark "plum" as forgotten via active ForgottenSources marker and delete its raw file while KB still returns it.
-	if err := os.Remove(plumRawPath); err != nil {
-		t.Fatalf("remove plum raw: %v", err)
-	}
+	// Verify Forget scrubbed orchard-01, cleared quiescent ForgottenSources, and preserved orchard2-01 + bakery-01.
 	st.Lock()
-	st.S.ForgetEpoch++
-	st.S.ForgottenSources = map[string]uint64{"plum": st.S.ForgetEpoch}
-	if err := st.Save(); err != nil {
+	if len(st.S.ForgottenSources) != 0 {
+		st.Unlock()
+		t.Fatalf("ForgottenSources not cleared on quiescent Forget: %+v", st.S.ForgottenSources)
+	}
+	relCheck, err := st.AcquireDone()
+	if err != nil {
 		st.Unlock()
 		t.Fatal(err)
 	}
+	_, hasOrchard, _ := st.DoneGet(keysByRef["chats/orchard-01"])
+	_, hasOrchard2, _ := st.DoneGet(keysByRef["chats/orchard2-01"])
+	_, hasBakery, _ := st.DoneGet(keysByRef["chats/bakery-01"])
+	relCheck()
 	st.Unlock()
+	if hasOrchard || !hasOrchard2 || !hasBakery {
+		t.Fatalf("prefix isolation mismatch after Forget(orchard): orchard=%v orchard2=%v bakery=%v, want false/true/true", hasOrchard, hasOrchard2, hasBakery)
+	}
 
 	var mu sync.Mutex
 	var calledChats []string
@@ -1240,28 +1266,43 @@ func TestHistoricalUnparsedForcedRerunRespectsForget(t *testing.T) {
 		Now:     func() time.Time { return now },
 		Workers: 2,
 	}
+	// Normal daily run first confirms quiescent state and zero extra model calls.
+	if _, err := c.RunDaily(context.Background(), day, false); err != nil {
+		t.Fatalf("normal RunDaily: %v", err)
+	}
+	mu.Lock()
+	normalCalls := slices.Clone(calledChats)
+	calledChats = nil
+	mu.Unlock()
+	if len(normalCalls) != 0 || len(st.S.ForgottenSources) != 0 {
+		t.Fatalf("normal RunDaily after quiescent forget: calls=%v forgotten=%+v, want empty", normalCalls, st.S.ForgottenSources)
+	}
+
+	// Forced rerun after ForgottenSources is cleared must never re-send orchard-01 or cedar-01 and must recover bakery-01 + orchard2-01.
 	if _, err := c.QueueRerun(day, day, "2026-05-14", true); err != nil {
 		t.Fatalf("QueueRerun force: %v", err)
 	}
 	run, err := c.RunDaily(context.Background(), day, false)
 	if err != nil {
-		t.Fatalf("RunDaily: %v", err)
+		t.Fatalf("forced RunDaily: %v", err)
 	}
 	mu.Lock()
 	gotCalls := slices.Clone(calledChats)
 	mu.Unlock()
-	if !slices.Equal(gotCalls, []string{"chats/apple-01"}) {
-		t.Fatalf("forced rerun called %v, want only [chats/apple-01] (forgotten/blocked units must never be re-sent)", gotCalls)
+	slices.Sort(gotCalls)
+	wantCalls := []string{"chats/bakery-01", "chats/orchard2-01"}
+	if !slices.Equal(gotCalls, wantCalls) {
+		t.Fatalf("forced rerun called %v, want %v (forgotten/blocked units must never be re-sent)", gotCalls, wantCalls)
 	}
-	if run.Counts["digest_unparsed_requeued"] != 1 || run.Counts["digest_raw_missing"] != 0 {
-		t.Fatalf("counts = %v, want digest_unparsed_requeued=1 digest_raw_missing=0", run.Counts)
+	if run.Counts["digest_unparsed_requeued"] != 2 || run.Counts["digest_raw_missing"] != 0 {
+		t.Fatalf("counts = %v, want digest_unparsed_requeued=2 digest_raw_missing=0", run.Counts)
 	}
 	for _, e := range st.S.Entries {
 		if e == nil {
 			continue
 		}
 		for _, ev := range e.Evidence {
-			if strings.HasPrefix(ev.Ref, "chats/berry-") || strings.HasPrefix(ev.Ref, "chats/plum-") || strings.HasPrefix(ev.Ref, "chats/cedar-") {
+			if strings.HasPrefix(ev.Ref, "chats/orchard-") || strings.HasPrefix(ev.Ref, "chats/cedar-") {
 				t.Fatalf("resurrected forgotten/blocked evidence: %+v", ev)
 			}
 		}
@@ -1694,174 +1735,6 @@ func TestRevalidateSkipsUnparseableRaw(t *testing.T) {
 	if errGood != nil || !okGood || gotGood == nil || gotGood.Ruleset != schema.Ruleset {
 		t.Fatalf("rev-good-key Done = (%+v, %v, %v), want Ruleset updated to %q", gotGood, okGood, errGood, schema.Ruleset)
 	}
-}
-
-// TestForgottenSnapshotFilterKeepsUnforgottenAndSimilarPrefix verifies that the forgotten-source
-// snapshot filter drops matching "orchard-*" refs while keeping both unrelated sources ("bakery-01")
-// and similar-prefix sources ("orchard2-01") across normal daily runs and forced reruns.
-func TestForgottenSnapshotFilterKeepsUnforgottenAndSimilarPrefix(t *testing.T) {
-	const day = "2026-05-19"
-	dayBase := time.Date(2026, 5, 19, 9, 0, 0, 0, time.UTC)
-	now := time.Date(2026, 5, 20, 4, 0, 0, 0, time.UTC)
-	wantKept := []string{"chats/bakery-01", "chats/orchard2-01"}
-
-	newFixture := func(t *testing.T) (*store.Store, *synthBackfillKB, Config, string) {
-		t.Helper()
-		dir := t.TempDir()
-		st, err := store.Open(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		eForgotten, dForgotten := makeSyntheticOrchardChat("orchard-01", "Orchard Forgotten", dayBase)
-		eSimilar, dSimilar := makeSyntheticOrchardChat("orchard2-01", "Orchard Two Similar Prefix", dayBase)
-		eOther, dOther := makeSyntheticOrchardChat("bakery-01", "Bakery Unforgotten", dayBase)
-
-		kb := &synthBackfillKB{
-			day:     day,
-			entries: []wire.KBEntry{eForgotten, eSimilar, eOther},
-			details: map[string]wire.KBDetail{
-				"chats/orchard-01":  dForgotten,
-				"chats/orchard2-01": dSimilar,
-				"chats/bakery-01":   dOther,
-			},
-			days: map[string]wire.KBDayResult{
-				"orchard-01@" + day:  {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:00 我: 遗忘来源苹果园日志。"}, {N: 2, Text: "09:01 助手: 收到。"}}},
-				"orchard2-01@" + day: {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:05 我: 相似前缀二号果园日志。"}, {N: 2, Text: "09:06 助手: 收到。"}}},
-				"bakery-01@" + day:   {Day: day, Messages: []wire.KBDayMessage{{N: 1, Text: "09:10 我: 未遗忘烘焙坊日志。"}, {N: 2, Text: "09:11 助手: 收到。"}}},
-			},
-		}
-		cfg := Defaults()
-		cfg.Mode = "shadow"
-		cfg.Language = "zh-Hans"
-		cfg.AdmitAllBelowTokens = 0
-		cfg.Graph = false
-		cfg.ModelShort = "synth-primary"
-		cfg.ModelLong = "synth-primary"
-		return st, kb, cfg, dir
-	}
-
-	t.Run("normal_daily", func(t *testing.T) {
-		st, kb, cfg, dir := newFixture(t)
-		st.Lock()
-		st.S.ForgetEpoch = 1
-		st.S.ForgottenSources = map[string]uint64{"orchard": 1}
-		if err := st.Save(); err != nil {
-			st.Unlock()
-			t.Fatal(err)
-		}
-		st.Unlock()
-
-		var mu sync.Mutex
-		var called []string
-		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(dir, now), Now: func() time.Time { return now }}
-		hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
-			if step == "daily" {
-				var in schema.DailyInput
-				_ = json.Unmarshal([]byte(userText), &in)
-				mu.Lock()
-				called = append(called, in.Chat)
-				mu.Unlock()
-			}
-			return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
-		})
-
-		c := &Curator{Src: kb, Model: hub, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }, Workers: 1}
-		run, err := c.RunDaily(context.Background(), day, false)
-		if err != nil {
-			t.Fatalf("normal RunDaily: %v", err)
-		}
-		mu.Lock()
-		got := slices.Clone(called)
-		mu.Unlock()
-		slices.Sort(got)
-		if !slices.Equal(got, wantKept) {
-			t.Fatalf("normal RunDaily called %v, want %v (must drop orchard-01 without harming bakery-01 or orchard2-01)", got, wantKept)
-		}
-		if run.Counts["digested"] != 2 {
-			t.Fatalf("normal RunDaily digested = %d, want 2", run.Counts["digested"])
-		}
-	})
-
-	t.Run("forced_rerun", func(t *testing.T) {
-		st, kb, cfg, dir := newFixture(t)
-		seedC := &Curator{Src: kb, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
-		units, err := seedC.units(context.Background(), day)
-		if err != nil {
-			t.Fatal(err)
-		}
-		known := seedC.knownEntities(context.Background())
-		st.Lock()
-		relDone, err := st.AcquireDone()
-		if err != nil {
-			st.Unlock()
-			t.Fatal(err)
-		}
-		for i := range units {
-			u := &units[i]
-			dec := triage.Decision{Chat: u.Ref, Tier: triage.TierOwn, Shown: map[int]bool{1: true, 2: true}}
-			key := dailyDoneKeyWithLang(seedC.language(), u, dec, known)
-			rawName, err := st.PutRaw(key, []byte(`{"summary":[{"text":"Cut`))
-			if err != nil {
-				relDone()
-				st.Unlock()
-				t.Fatal(err)
-			}
-			st.PutDone(&store.Done{
-				Key:     key,
-				Step:    "daily",
-				Chat:    u.Ref,
-				Day:     day,
-				At:      "2026-05-19T23:59:00Z",
-				Raw:     rawName,
-				Prompt:  schema.DailyPrompt,
-				Ruleset: schema.Ruleset,
-				Tier:    triage.TierOwn,
-				Shown:   []int{1, 2},
-			})
-		}
-		st.S.ForgetEpoch = 1
-		st.S.ForgottenSources = map[string]uint64{"orchard": 1}
-		if err := st.Save(); err != nil {
-			relDone()
-			st.Unlock()
-			t.Fatal(err)
-		}
-		relDone()
-		st.Unlock()
-
-		var mu sync.Mutex
-		var called []string
-		rt := &model.Route{Short: "synth-primary", Long: "synth-primary", Stats: model.OpenStats(dir, now), Now: func() time.Time { return now }}
-		hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
-			if step == "daily" {
-				var in schema.DailyInput
-				_ = json.Unmarshal([]byte(userText), &in)
-				mu.Lock()
-				called = append(called, in.Chat)
-				mu.Unlock()
-			}
-			return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
-		})
-
-		c := &Curator{Src: kb, Model: hub, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }, Workers: 1}
-		if _, err := c.QueueRerun(day, day, "2026-05-20", true); err != nil {
-			t.Fatal(err)
-		}
-		run, err := c.RunDaily(context.Background(), day, false)
-		if err != nil {
-			t.Fatalf("forced RunDaily: %v", err)
-		}
-		mu.Lock()
-		got := slices.Clone(called)
-		mu.Unlock()
-		slices.Sort(got)
-		if !slices.Equal(got, wantKept) {
-			t.Fatalf("forced RunDaily called %v, want %v", got, wantKept)
-		}
-		if run.Counts["digest_unparsed_requeued"] != 2 {
-			t.Fatalf("forced RunDaily digest_unparsed_requeued = %d, want 2", run.Counts["digest_unparsed_requeued"])
-		}
-	})
 }
 
 // TestForcedDayOnlyUnparsedRawWithBoundedPrefetchWindow verifies the combination of bounded-window

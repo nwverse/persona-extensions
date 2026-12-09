@@ -799,6 +799,7 @@ func (j *consJudge) judgeIDsStreaming(ctx context.Context, f entry.Facet, batchI
 				}
 				_ = c.St.EndEventBatch()
 			} else {
+				run.Counts["consolidate_unreadable_pending"]++
 				c.logf("consolidate %s: single item unreadable, left pending for next pass", liveIDs[0])
 			}
 			j.unlockState()

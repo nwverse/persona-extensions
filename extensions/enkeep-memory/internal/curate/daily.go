@@ -72,9 +72,6 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	// Consolidation and re-tiering stream the cold segments in fixed batches while hot state stays compact.
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
-	// Snapshot active forgotten-source markers before drainLiveDeltaLocked can clear quiescent epochs,
-	// so forgotten sources never re-enter digestion or forced-rerun raw recovery during this pass.
-	forgottenAtStart := c.effectiveForgottenSourcesLocked()
 	// v0.7 D8: drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).
 	var pendingDrainSeq uint64
 	if !dry {
@@ -134,11 +131,6 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if refusedSkipped > 0 {
 		run.Counts["read_refused_skipped"] = refusedSkipped
 		run.Notes = append(run.Notes, fmt.Sprintf("读取阶段跳过 %d 个被平台拒绝访问的会话（这些会话当天的内容不会自动补读；平台分段的内容已包含在所属对话里不丢；其他拒读需要时用 enkeep_rerun 重跑这一天）", refusedSkipped))
-	}
-	if len(forgottenAtStart) > 0 {
-		units = slices.DeleteFunc(units, func(u Unit) bool {
-			return store.RefMatchesForgottenSource(u.Ref, forgottenAtStart, 0)
-		})
 	}
 	// Acquire Done/Items sidecars only after the read stage succeeds so a read-stage failure never loads
 	// items-v3.json into heap or rewrites it unchanged on deferred release (0.7.8).
@@ -289,7 +281,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	var stageLedger *string
 	if slices.Contains(c.St.S.ForceReruns, day) {
 		var ferr error
-		priorDone, ferr = c.buildForcedDayDone(day, forgottenAtStart)
+		priorDone, ferr = c.buildForcedDayDone(day)
 		if ferr != nil {
 			return nil, ferr
 		}
@@ -1015,11 +1007,11 @@ func (c *Curator) hasRawFile(name string) bool {
 }
 
 // buildForcedDayDone scans the store's Done set once for day, recording only key strings and distinct
-// prior prompt versions for Step=="daily". Done records for forgotten sources are skipped. Records
-// whose raw file is missing go to missingRawKeys; zero-count records whose raw file fails
-// parseDailyOutput are streamed one file at a time (immediately releasing the bytes) and recorded in
-// unparsedRawKeys instead of keys so forced reruns re-send them. Used exclusively for State.ForceReruns.
-func (c *Curator) buildForcedDayDone(day string, forgotten map[string]uint64) (*forcedDayDone, error) {
+// prior prompt versions for Step=="daily". Records whose raw file is missing go to missingRawKeys;
+// zero-count records whose raw file fails parseDailyOutput are streamed one file at a time (immediately
+// releasing the bytes) and recorded in unparsedRawKeys instead of keys so forced reruns re-send them.
+// Used exclusively for State.ForceReruns.
+func (c *Curator) buildForcedDayDone(day string) (*forcedDayDone, error) {
 	fd := &forcedDayDone{
 		keys:            map[string]bool{},
 		missingRawKeys:  map[string]bool{},
@@ -1029,9 +1021,6 @@ func (c *Curator) buildForcedDayDone(day string, forgotten map[string]uint64) (*
 	promptSet := map[string]bool{}
 	err := c.St.RangeDone(func(d *store.Done) error {
 		if d == nil || d.Step != "daily" || d.Day != day || d.Key == "" {
-			return nil
-		}
-		if store.RefMatchesForgottenSource(d.Chat, forgotten, 0) {
 			return nil
 		}
 		if d.Prompt != "" && d.Prompt != schema.DailyPrompt {

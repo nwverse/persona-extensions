@@ -338,6 +338,7 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 			if cause == model.SplitCauseRefused {
 				c.standalone(items[0], cause, run)
 			} else {
+				run.Counts["cards_unreadable_pending"]++
 				c.logf("cards %s %s: single item unreadable, left pending for next pass", key, items[0].ID)
 			}
 			return nil
@@ -395,6 +396,7 @@ func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key strin
 				}
 				_ = c.St.EndEventBatch()
 			} else {
+				run.Counts["cards_unreadable_pending"]++
 				c.logf("cards %s %s: single item unreadable, left pending for next pass", key, liveIDs[0])
 			}
 			c.St.Unlock()
