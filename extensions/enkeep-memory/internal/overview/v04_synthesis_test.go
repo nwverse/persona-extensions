@@ -399,7 +399,7 @@ func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 	}
 
 	// KindOpsRunbook must always return cats=nil, space="" from tags() regardless of text or member tags.
-	pOps := &Pattern{ID: "ov:ops-clean", Facet: string(entry.Tools), Kind: KindOpsRunbook, Text: "运行温室滴灌巡检脚本 run.sh", EvidenceIDs: ids}
+	pOps := &Pattern{ID: "ov:ops-clean", Facet: string(entry.Tools), Kind: KindOpsRunbook, Text: "运行占位心率指标巡检脚本 run.sh", EvidenceIDs: ids}
 	if cats, space := tags(st, pOps, ids); len(cats) != 0 || space != "" {
 		t.Fatalf("ops_runbook tags() must return nil, \"\", got cats=%v space=%q", cats, space)
 	}

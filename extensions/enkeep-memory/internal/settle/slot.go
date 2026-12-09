@@ -11,7 +11,7 @@ type Cardinality string
 const (
 	// CardinalitySingle is a one-value slot protected by the core flip fuse.
 	CardinalitySingle Cardinality = "single"
-	// CardinalityMulti is a set slot whose values coexist and never overwrite each other (guard).
+	// CardinalityMulti is a set slot whose values coexist and never overwrite each other.
 	CardinalityMulti Cardinality = "multi"
 )
 
@@ -89,7 +89,7 @@ func (s SlotSpec) IsCore() bool {
 }
 
 // IsSingle reports the single-value cardinality (the fuse-protected shape).
-// A zero cardinality defaults to multi per the section rule for off-table slots.
+// A zero cardinality defaults to multi for off-table slots.
 func (s SlotSpec) IsSingle() bool {
 	return s.Cardinality == CardinalitySingle
 }
@@ -153,7 +153,7 @@ func yearOf(date string) (int, bool) {
 
 // deriveAge implements derive="age": asOf year minus the birth year stored as
 // the slot's anchor value (bio.birth_year). The self card renders the anchor,
-// not the derived age; no per-year records are produced (guard).
+// not the derived age; no per-year records are produced.
 func deriveAge(current Record, asOf string) (string, bool) {
 	birth, err := strconv.Atoi(strings.TrimSpace(current.Value))
 	if err != nil || birth < 1900 || birth > 2200 {

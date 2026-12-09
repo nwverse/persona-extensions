@@ -543,10 +543,10 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 }
 
 func (c *Curator) noteActiveDaysStreaming(day string) {
-	// invariant (history-lane): the hot-entry active-day fold uses the history-era predicate
-	// so days anchored only by era=history evidence never enter the global
-	// active-day set. The legacy c.noteActiveDays fold is intentionally not
-	// called here because it counts every evidence row without the era gate.
+	// The hot-entry active-day fold uses the history-era predicate so days
+	// anchored only by era=history evidence never enter the global active-day
+	// set. The legacy c.noteActiveDays fold is intentionally not called here
+	// because it counts every evidence row without the era gate.
 	noteActiveDaysHistoryAware(c.St.S, day)
 	s := c.St.S
 	if !s.HasColdStore() {
@@ -564,7 +564,7 @@ func (c *Curator) noteActiveDaysStreaming(day string) {
 	}
 	_ = s.StreamColdEntries(true, func(e *entry.Entry) error {
 		if e.Grain == entry.Action && e.First <= day {
-			// invariant: history-stamped evidence rows are excluded from the cold
+			// History-stamped evidence rows are excluded from the cold
 			// active-day fold as well.
 			for _, o := range HistoryFreeOccurrences(e) {
 				if o.day <= day {

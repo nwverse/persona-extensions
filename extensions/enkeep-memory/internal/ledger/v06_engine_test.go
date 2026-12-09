@@ -23,7 +23,7 @@ func shadowPolicy() Policy {
 	return DefaultPolicy()
 }
 
-// check + N-1: Three-path (daily Record, HydrateFromEntry, weekly S12b Map) out-of-order replay
+// Three-path (daily Record, HydrateFromEntry, weekly S12b Map) out-of-order replay
 // run twice in different permutations must remain 100% idempotent with zero double-counting,
 // abstract->members 1-hop penetration, zero pollution of legacy DistinctDays, and isolated re-hydration
 // quota that does not consume MaxCandidates.
@@ -300,12 +300,12 @@ func TestN1_HydrationNeverPollutesDistinctDays(t *testing.T) {
 	}
 }
 
-// invariant: Existing StatusActive evidence_auto rules failing Scheme A stay StatusActive (recall layer)
+// Existing StatusActive evidence_auto rules failing MeetsSchemeA stay StatusActive (recall layer)
 // but are excluded from permanent standing and MUST NOT escalate to [硬] (HardViolationPromoted),
-// whereas Scheme-A qualifying and user/seed-confirmed active rules DO escalate to [硬].
+// whereas qualifying and user/seed-confirmed active rules DO escalate to [硬].
 func TestLegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 	s := NewState()
-	// 1. Legacy active rule failing Scheme A (only 1 week, 1 scene type) with 3 recent violations.
+	// 1. Legacy active rule failing MeetsSchemeA (only 1 week, 1 scene type) with 3 recent violations.
 	s.Rules["lr-legacy-weak"] = &LedgerRule{
 		ID: "lr-legacy-weak", Kind: KindRule, Scope: "global",
 		Text:               "Verify jar lid seals before shelving",
@@ -326,7 +326,7 @@ func TestLegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 		LastEvidenceAt:     "2026-11-12",
 		LastViolationAt:    "2026-11-12",
 	}
-	// 2. Active rule satisfying Scheme A (>=3 ISO weeks, >=2 SceneTypes) with 2 recent violations.
+	// 2. Active rule satisfying MeetsSchemeA (>=3 ISO weeks, >=2 SceneTypes) with 2 recent violations.
 	s.Rules["lr-scheme-a"] = &LedgerRule{
 		ID: "lr-scheme-a", Kind: KindRule, Scope: "global",
 		Text:               "Cite exact bed numbers when logging blight",
@@ -347,7 +347,7 @@ func TestLegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 		LastEvidenceAt:     "2026-11-12",
 		LastViolationAt:    "2026-11-12",
 	}
-	// 3. User-confirmed active rule with 2 recent violations (exempt from Scheme A wait by T0 authority).
+	// 3. User-confirmed active rule with 2 recent violations (exempt from MeetsSchemeA wait by T0 authority).
 	s.Rules["lr-user-conf"] = &LedgerRule{
 		ID: "lr-user-conf", Kind: KindRule, Scope: "global",
 		Text:            "Confirm maintenance window before restarting stateful services",
@@ -369,12 +369,12 @@ func TestLegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 	pol := activePolicy()
 	manifest := s.EvaluateAutoPromotions(nil, "2026-11-12", pol)
 
-	// Legacy weak rule MUST remain StatusActive (recall layer), MUST NOT become StatusHard, and MUST appear in invariant lists.
+	// Legacy weak rule MUST remain StatusActive (recall layer), MUST NOT become StatusHard, and MUST appear in non-qualifying audit lists.
 	if s.Rules["lr-legacy-weak"].Status != StatusActive {
-		t.Fatalf("invariant violated: non-qualifying legacy active rule changed status to %q", s.Rules["lr-legacy-weak"].Status)
+		t.Fatalf("non-qualifying legacy active rule changed status to %q", s.Rules["lr-legacy-weak"].Status)
 	}
 	if s.StandingQualified(s.Rules["lr-legacy-weak"], nil, "2026-11-12", pol) {
-		t.Fatal("invariant violated: non-qualifying legacy active rule passed StandingQualified")
+		t.Fatal("non-qualifying legacy active rule passed StandingQualified")
 	}
 	if len(manifest.LegacyNonQualifying) != 1 || manifest.LegacyNonQualifying[0].RuleID != "lr-legacy-weak" || !manifest.LegacyNonQualifying[0].LegacyNonQualifying {
 		t.Fatalf("expected lr-legacy-weak in LegacyNonQualifying, got %+v", manifest.LegacyNonQualifying)
@@ -383,7 +383,7 @@ func TestLegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 		t.Fatalf("expected lr-legacy-weak in BlockedHardCandidates, got %+v", manifest.BlockedHardCandidates)
 	}
 
-	// Scheme-A and user-confirmed active rules MUST escalate to StatusHard.
+	// Qualifying and user-confirmed active rules MUST escalate to StatusHard.
 	if s.Rules["lr-scheme-a"].Status != StatusHard || s.Rules["lr-scheme-a"].HardReason != HardViolationPromoted {
 		t.Fatalf("lr-scheme-a expected StatusHard(violation_promoted), got %+v", s.Rules["lr-scheme-a"])
 	}
@@ -412,7 +412,7 @@ func TestLegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 		t.Fatal("lr-legacy-weak must stay in ExportResidentWithPolicy for recall layer")
 	}
 
-	// check: SelectHardRules prioritizes T0 user/seed hard rules and overflows excess violation_promoted cleanly.
+	// SelectHardRules prioritizes T0 user/seed hard rules and overflows excess violation_promoted cleanly.
 	t0Hard := &LedgerRule{ID: "lr-t0", Status: StatusHard, HardReason: HardSeedHard, RecentViol14d: 0}
 	vHigh := &LedgerRule{ID: "lr-vh", Status: StatusHard, HardReason: HardViolationPromoted, RecentViol14d: 4, ViolationCount: 5, ViolationDays: []string{"2026-11-01", "2026-11-10"}}
 	vLow := &LedgerRule{ID: "lr-vl", Status: StatusHard, HardReason: HardViolationPromoted, RecentViol14d: 2, ViolationCount: 2, ViolationDays: []string{"2026-11-05", "2026-11-08"}}
@@ -425,7 +425,7 @@ func TestLegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 	}
 }
 
-// invariant: Band 0 Hot Slot (7-day TTL) enforces the exact same safety gates as permanent standing:
+// Band 0 Hot Slot (7-day TTL) enforces the exact same safety gates as permanent standing:
 // grant_or_relax, unknown polarity, S6 reporting scripts, adhoc incident shells, tombstones, and >7d expiry all blocked.
 func TestBand0HotSlotEnforcesAllSafetyGates(t *testing.T) {
 	pol := activePolicy()
@@ -481,12 +481,12 @@ func TestBand0HotSlotEnforcesAllSafetyGates(t *testing.T) {
 		{"expired_gt_7d", expired},
 	} {
 		if s.HotSlotEligible(tc.r, nil, asOf, pol) {
-			t.Errorf("invariant violated: %s must NEVER enter Band 0 hot slot", tc.name)
+			t.Errorf("%s must NEVER enter Band 0 hot slot", tc.name)
 		}
 	}
 }
 
-// invariant: Shadow mode (default) simultaneously blocks standing auto-promotion, [硬] escalation, and Band 0
+// Shadow mode (default) simultaneously blocks standing auto-promotion, [硬] escalation, and Band 0
 // new rules from taking live standing effect while outputting the full ShadowPromotionManifest;
 // legacy >=2 distinct-day auto-promotion is completely replaced and never fires.
 func TestShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
@@ -501,11 +501,11 @@ func TestShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 	}
 	for _, r := range sLegacy.Rules {
 		if r.Status != StatusProposed {
-			t.Fatalf("invariant violated: 3 days in 1 week promoted to %q (legacy >=2d logic must be completely gone)", r.Status)
+			t.Fatalf("3 days in 1 week promoted to %q (legacy >=2d logic must be completely gone)", r.Status)
 		}
 	}
 
-	// 2. Build state with all three promotion classes: Scheme A proposed, Scheme A [硬] candidate, Day-1 Band 0 hot slot.
+	// 2. Build state with all three promotion classes: proposed standing candidate, [硬] candidate, Day-1 Band 0 hot slot.
 	buildThreeTierState := func() *State {
 		s := NewState()
 		s.Rules["lr-prop-a"] = &LedgerRule{
@@ -564,17 +564,17 @@ func TestShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 		sActive.Rules["lr-prop-a"].ConfirmedBy != "evidence_auto" ||
 		sActive.Rules["lr-prop-a"].PromotionBasis == nil ||
 		sActive.Rules["lr-prop-a"].PromotionBasis.Method != PromotionMethod1107Strict {
-		t.Fatalf("active mode failed to promote Scheme A rule cleanly: %+v", sActive.Rules["lr-prop-a"])
+		t.Fatalf("active mode failed to promote standing candidate cleanly: %+v", sActive.Rules["lr-prop-a"])
 	}
 	if sActive.Rules["lr-hard-a"].Status != StatusHard || sActive.Rules["lr-hard-a"].HardReason != HardViolationPromoted {
-		t.Fatalf("active mode failed to promote Scheme A hard candidate: %+v", sActive.Rules["lr-hard-a"])
+		t.Fatalf("active mode failed to promote hard candidate: %+v", sActive.Rules["lr-hard-a"])
 	}
 	if !sActive.HotSlotEligible(sActive.Rules["lr-hot-day1"], nil, "2026-10-23", activePolicy()) {
 		t.Fatal("active mode failed to admit Day-1 high-start correction into Band 0 hot slot")
 	}
 }
 
-// Option B-S6 three-condition gate test:
+// Three-condition S6 backflow gate test:
 // (1) explicit switch AllowS6CorroboratedFourFacets controls 4-facet vs Interaction-only;
 // (2) non-S6 user quote is mandatory (0 non-S6 quotes = blocked);
 // (3) S6 reporting script & adhoc shell are blocked; shadow mode holds in manifest only.
@@ -613,13 +613,13 @@ func TestOptionBS6_ThreeConditionGate(t *testing.T) {
 	// Switch ON: j-s6-ok passes; j-s6-no-quote and j-s6-script are strictly rejected.
 	candsOn := CorroboratedS6CandidatesWithPolicy(st, Policy{AllowS6CorroboratedFourFacets: true})
 	if len(candsOn) != 1 || candsOn[0].ID != "j-s6-ok" {
-		t.Fatalf("B-S6 ON expected only j-s6-ok, got %+v", candsOn)
+		t.Fatalf("four-facet S6 ON expected only j-s6-ok, got %+v", candsOn)
 	}
 
 	// Switch OFF: Judgement S6 entry is excluded (Interaction-only).
 	candsOff := CorroboratedS6CandidatesWithPolicy(st, Policy{AllowS6CorroboratedFourFacets: false})
 	if len(candsOff) != 0 {
-		t.Fatalf("B-S6 OFF must block non-Interaction S6 entries, got %+v", candsOff)
+		t.Fatalf("four-facet S6 OFF must block non-Interaction S6 entries, got %+v", candsOff)
 	}
 
 	// Condition 3: in shadow mode, mapping j-s6-ok records FromS6=true in ShadowManifest without promoting to StatusActive.
@@ -631,14 +631,14 @@ func TestOptionBS6_ThreeConditionGate(t *testing.T) {
 	}
 	rid := res.LinkedRefs["j-s6-ok"]
 	if rid == "" || s.Rules[rid].Status != StatusProposed {
-		t.Fatalf("B-S6 shadow mode must keep rule proposed, got rid=%q rule=%+v", rid, s.Rules[rid])
+		t.Fatalf("S6 backflow shadow mode must keep rule proposed, got rid=%q rule=%+v", rid, s.Rules[rid])
 	}
 	if res.ShadowManifest == nil || len(res.ShadowManifest.StandingCandidates) != 1 || !res.ShadowManifest.StandingCandidates[0].FromS6 {
-		t.Fatalf("B-S6 shadow manifest must flag FromS6=true candidate, got %+v", res.ShadowManifest)
+		t.Fatalf("S6 backflow shadow manifest must flag FromS6=true candidate, got %+v", res.ShadowManifest)
 	}
 }
 
-// check: Grant/relax permission rule never auto-promotes even after 5 ISO weeks across 3 SceneTypes in active mode.
+// Grant/relax permission rule never auto-promotes even after 5 ISO weeks across 3 SceneTypes in active mode.
 func TestMemoryClass_GrantPermissionNeverAutoPromotes(t *testing.T) {
 	s := NewState()
 	pol := activePolicy()
@@ -684,7 +684,7 @@ func TestMemoryClass_GrantPermissionNeverAutoPromotes(t *testing.T) {
 	}
 }
 
-// check: Cold start with zero S6 and zero seeds: Day-1 direct user correction immediately enters
+// Cold start with zero S6 and zero seeds: Day-1 direct user correction immediately enters
 // Recall + Band 0 Hot Slot (7-day TTL) with zero single-day permanent standing, then naturally
 // promotes to permanent standing once it spans >=3 ISO weeks and >=2 SceneTypes.
 func TestColdStart_ZeroS6HotSlotImmediate(t *testing.T) {
@@ -736,11 +736,11 @@ func TestColdStart_ZeroS6HotSlotImmediate(t *testing.T) {
 		Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Always check oven heat",
 	}, "2026-10-22", pol)
 	if !ar3.Promoted || r.Status != StatusActive || !s.StandingQualified(r, nil, "2026-10-22", pol) {
-		t.Fatalf("expected natural Scheme A promotion at 3 ISO weeks + 2 SceneTypes: ar3=%+v rule=%+v", ar3, r)
+		t.Fatalf("expected natural standing promotion at 3 ISO weeks + 2 SceneTypes: ar3=%+v rule=%+v", ar3, r)
 	}
 }
 
-// check: 11-07 conflict resolution lets the newer, higher-confidence rule win (SupersedesRuleID),
+// Conflict resolution lets the newer, higher-confidence rule win (SupersedesRuleID),
 // demotes the loser's RankScore by 0.5x, NEVER auto-rewrites Poles, and emits PropRuleReconcile.
 func TestConflictResolution_1107NewerHigherConfidenceWinsNoPolesRewrite(t *testing.T) {
 	s := NewState()
@@ -779,15 +779,15 @@ func TestConflictResolution_1107NewerHigherConfidenceWinsNoPolesRewrite(t *testi
 		t.Fatalf("loser RankScore not demoted by 0.5x: before=%.3f after=%.3f", beforeLoserScore, afterLoserScore)
 	}
 	if len(newer.Poles) != 0 || len(older.Poles) != 0 {
-		t.Fatalf("check violated: 0-LLM conflict resolution must NEVER auto-rewrite Poles: newer=%+v older=%+v", newer.Poles, older.Poles)
+		t.Fatalf("0-LLM conflict resolution must NEVER auto-rewrite Poles: newer=%+v older=%+v", newer.Poles, older.Poles)
 	}
 	if !hasProposalKind(props, PropRuleReconcile) {
 		t.Fatalf("expected PropRuleReconcile proposal, got %+v", props)
 	}
 }
 
-// section: 2 user withdrawals in the same (MemoryClass, Origin) sub-channel within 14 days
-// automatically trip the circuit breaker and raise Scheme A thresholds (+1 ISO week, +1 SceneType).
+// 2 user withdrawals in the same (MemoryClass, Origin) sub-channel within 14 days
+// automatically trip the circuit breaker and raise standing promotion thresholds (+1 ISO week, +1 SceneType).
 func TestCircuitBreaker_TwoWithdrawalsIn14DaysRaisesThreshold(t *testing.T) {
 	s := NewState()
 	s.Rules["lr-w1"] = &LedgerRule{
@@ -827,7 +827,7 @@ func TestCircuitBreaker_TwoWithdrawalsIn14DaysRaisesThreshold(t *testing.T) {
 	}
 }
 
-// check: Shared lineage tombstones keyed by LedgerRef + sorted EvidenceIDs prevent resurrection
+// Shared lineage tombstones keyed by LedgerRef + sorted EvidenceIDs prevent resurrection
 // across Record, reworded AbsorbSeed re-imports, and ledger.Map until explicitly cleared.
 func TestSharedLineageTombstone_PreventsResurrection(t *testing.T) {
 	s := NewState()
@@ -880,7 +880,7 @@ func TestSharedLineageTombstone_PreventsResurrection(t *testing.T) {
 	}
 }
 
-// One tier per pass: a proposed rule that Scheme A promotes to standing in this pass must not also escalate to [硬]
+// One tier per pass: a proposed rule promoted to standing in this pass must not also escalate to [硬]
 // in the same pass, even when it meets the violation threshold. Shadow and active list the same [硬] escalations, and
 // the escalation happens on a later pass once the rule was already active when that pass began.
 func TestHardEscalation_OneTierPerPassShadowActiveParity(t *testing.T) {
@@ -921,7 +921,7 @@ func TestHardEscalation_OneTierPerPassShadowActiveParity(t *testing.T) {
 	ma := active.EvaluateAutoPromotions(nil, "2026-11-12", activePolicy())
 
 	if len(ma.StandingCandidates) != 1 || ma.StandingCandidates[0].RuleID != "lr-fresh" {
-		t.Fatalf("expected lr-fresh as the Scheme A standing candidate, got %+v", ma.StandingCandidates)
+		t.Fatalf("expected lr-fresh as the standing candidate, got %+v", ma.StandingCandidates)
 	}
 	if got := active.Rules["lr-fresh"].Status; got != StatusActive {
 		t.Fatalf("first active pass must stop at StatusActive (one tier per pass), got %q", got)
@@ -941,7 +941,7 @@ func TestHardEscalation_OneTierPerPassShadowActiveParity(t *testing.T) {
 		t.Fatalf("shadow mode changed status to %q", shadow.Rules["lr-fresh"].Status)
 	}
 
-	// A later pass: the rule began that pass active and meets Scheme A, so it escalates now.
+	// A later pass: the rule began that pass active and satisfies MeetsSchemeA, so it escalates now.
 	ma2 := active.EvaluateAutoPromotions(nil, "2026-11-13", activePolicy())
 	if got := active.Rules["lr-fresh"]; got.Status != StatusHard || got.HardReason != HardViolationPromoted {
 		t.Fatalf("second active pass must escalate to [硬], got status=%q reason=%q", got.Status, got.HardReason)
@@ -951,8 +951,8 @@ func TestHardEscalation_OneTierPerPassShadowActiveParity(t *testing.T) {
 	}
 }
 
-// invariant with the cumulative violation branch (ViolationCount >= 3 across >= 2 days, none in the last 14 days, the latest
-// 45 days ago, inside the 60-day recency window): a legacy evidence_auto rule that fails Scheme A is blocked and never
+// Cumulative violation branch (ViolationCount >= 3 across >= 2 days, none in the last 14 days, the latest
+// 45 days ago, inside the 60-day recency window): a legacy evidence_auto rule failing MeetsSchemeA is blocked and never
 // reaches standing or [硬]; a seed-confirmed rule escalates.
 func TestAllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
 	s := NewState()
@@ -996,10 +996,10 @@ func TestAllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
 	pol := activePolicy()
 	m := s.EvaluateAutoPromotions(nil, "2026-05-15", pol)
 	if got := s.Rules["lr-legacy-old"]; got.Status != StatusActive || got.HardReason != "" {
-		t.Fatalf("invariant violated: legacy evidence_auto failing Scheme A became status=%q reason=%q", got.Status, got.HardReason)
+		t.Fatalf("legacy evidence_auto failing MeetsSchemeA became status=%q reason=%q", got.Status, got.HardReason)
 	}
 	if s.StandingQualified(s.Rules["lr-legacy-old"], nil, "2026-05-15", pol) {
-		t.Fatal("invariant violated: legacy evidence_auto failing Scheme A qualified for standing")
+		t.Fatal("legacy evidence_auto failing MeetsSchemeA qualified for standing")
 	}
 	var blocked []string
 	for _, c := range m.BlockedHardCandidates {

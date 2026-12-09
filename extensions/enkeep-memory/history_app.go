@@ -38,7 +38,7 @@ func (a *app) historyStore() (*history.Store, error) {
 }
 
 // noteHistoryDirty persists a kb.changed chats message-change hint into
-// history/dirty.jsonl (history-discovery scope item 1). The gate is exact:
+// history/dirty.jsonl for history discovery. The gate is exact:
 //
 //   - history_lane.enabled must be true (default false -> this method returns before any
 //     sidecar open or disk write, so existing installs have zero behaviour change);
@@ -93,17 +93,17 @@ func (a *app) noteHistoryDirty(e wire.KBChangedEvent, sourceHint string) {
 	}
 }
 
-// RunHistoryDiscover wires the history-discovery top-level RunDiscover to the running app: the KB reader
+// RunHistoryDiscover wires top-level RunDiscover to the running app: the KB reader
 // is the curator's source (the Hub RPC adapter in production, the synthetic Fixture in
 // tests/dry runs), the alreadyCovered callback streams the effective Done set and matches
 // the daily Done records' Chat ref ("chats/<id>" as written by curator.unit) and Day, and
-// the history-config config block maps onto the discovery budgets/horizon/source filter.
+// the history_lane config block maps onto the discovery budgets/horizon/source filter.
 //
-// It performs zero model calls and zero writes to state.json; in shadow mode (the history-config
-// default) its output is exactly the discovered + queued (chat, day) backlog for the
-// 1-2 night shadow reconciliation before history-executor execution is enabled. The scheduled trigger,
-// execution windows, main-lane yielding and the status surface are history-executor/H5 scope and are
-// not wired here.
+// It performs zero model calls and zero writes to state.json; in shadow mode (the default)
+// its output is exactly the discovered + queued (chat, day) backlog for shadow
+// reconciliation before history execution is enabled. The scheduled trigger,
+// execution windows, main-lane yielding and the status surface belong to the executor
+// and observability layers and are not wired here.
 func (a *app) RunHistoryDiscover(ctx context.Context) (*history.DiscoverReport, error) {
 	if a.c == nil || a.c.St == nil {
 		return nil, errors.New("enkeep-memory: history discover requires an initialized app")

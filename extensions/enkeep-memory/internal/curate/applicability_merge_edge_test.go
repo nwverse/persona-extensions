@@ -656,12 +656,12 @@ func (f stubModelFunc) Complete(ctx context.Context, r model.Request) (model.Res
 	return f(ctx, r)
 }
 
-// TestDecideApplicabilityMergeFiveSceneProperty verifies finalized section #1:
+// TestDecideApplicabilityMergeFiveSceneProperty verifies the applicability merge safety properties:
 //   - unresolved-name counterexample (Alpha in main vs defaulted global in W) is kept separate;
 //   - cross-system unresolved-name counterexample (both Alpha, different systems) is kept separate;
 //   - PersonFact is exempt from unresolved-name separation;
 //   - across all 11 table rows and 6 scenes, for both KnownProjects=nil and
-//  KnownProjects=["Alpha","core-lane","self-card/atlas"], whenever DecideApplicabilityMerge
+//     KnownProjects=["Alpha","WS1","WS2"], whenever DecideApplicabilityMerge
 //     approves a merge (with KnownProjects=nil), the merged candidate matches
 //     neither wider nor narrower than wider(A, B) at every scene.
 func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {

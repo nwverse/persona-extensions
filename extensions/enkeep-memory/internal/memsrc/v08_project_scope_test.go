@@ -11,11 +11,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// TestH1_ScopeProjectExportAndSlotReservation verifies Opus check / G1:
+// TestScopeProjectExportAndSlotReservation verifies project-scope subject export and slot reservation:
 //   - Ordinary ScopeProject entries and project-scoped ledger rules emit normalized "scope:project:<slug>"
 //     (matching Hub normalizeRecallProject) while preserving the bare project name subject.
 //   - collectBoundedSubjects reserves 1 slot for "scope:project:<slug>" so 16+ other entity subjects never crowd it out.
-func TestH1_ScopeProjectExportAndSlotReservation(t *testing.T) {
+func TestScopeProjectExportAndSlotReservation(t *testing.T) {
 	// 1. Direct collectBoundedSubjects reservation test with 18 entity subjects + 1 scope:project tag.
 	crowded := make([]string, 0, 18)
 	for i := 0; i < 18; i++ {

@@ -230,13 +230,13 @@ func TestWeeklyCheckpointResumeAfterCrash(t *testing.T) {
 	src := newMinimalKBSource()
 	src.existing["chats/chat-keep"] = wire.KBDetail{Meta: json.RawMessage(`{"name":"KeepChat"}`)}
 
-	// Seed 7 People groups (each with 2 classes -> 7 independent S03 merge batches = core of 5 + self-card/atlas of 2).
+	// Seed 7 People groups (each with 2 classes -> 7 independent S03 merge batches = first chunk of 5 + remaining chunk of 2).
 	for p := 0; p < 7; p++ {
 		person := fmt.Sprintf("person:p%02d", p)
 		seedStableClass(st.S, fmt.Sprintf("e-p%02d-a", p), entry.People, "work", person, fmt.Sprintf("synthetic person-%02d fact alpha", p))
 		seedStableClass(st.S, fmt.Sprintf("e-p%02d-b", p), entry.People, "work", person, fmt.Sprintf("synthetic person-%02d fact beta", p))
 	}
-	// Seed 12 * reviewBatch (180) Tools behavior classes -> 12 S05 review batches (core of 10 + self-card/atlas of 2).
+	// Seed 12 * reviewBatch (180) Tools behavior classes -> 12 S05 review batches (first chunk of 10 + remaining chunk of 2).
 	for i := 0; i < 12*reviewBatch; i++ {
 		e := seedStableClass(st.S, fmt.Sprintf("e-rev-%03d", i), entry.Tools, "cli-tool", "", fmt.Sprintf("synthetic tool rule %03d", i))
 		// Mark flagNoAutoMerge so S03 focuses cleanly on the 7 People batches while S05 reviews all 180 Tools classes.
@@ -294,7 +294,7 @@ func TestWeeklyCheckpointResumeAfterCrash(t *testing.T) {
 	ctx := context.Background()
 	const week = "2026-W45"
 
-	// Crash #1: right after core (5 batches) of S03_merge_classes commits.
+	// Crash #1: right after the first chunk (5 batches) of S03_merge_classes commits.
 	c1 := makeCurator(func(stage string, cp *WeeklyCheckpoint) error {
 		if stage == StageS03MergeClasses && !cp.HasCompleted(StageS03MergeClasses) {
 			return errCrash
@@ -319,7 +319,7 @@ func TestWeeklyCheckpointResumeAfterCrash(t *testing.T) {
 		t.Fatalf("crash #1 merge calls = %d, want 5", got)
 	}
 
-	// Crash #2: restart from disk, resume S03 self-card/atlas (2 batches), crash after core (10 batches) of S05_review_impact.
+	// Crash #2: restart from disk, resume S03 remaining chunk (2 batches), crash after the first chunk (10 batches) of S05_review_impact.
 	c2 := makeCurator(func(stage string, cp *WeeklyCheckpoint) error {
 		if stage == StageS05ReviewImpact && !cp.HasCompleted(StageS05ReviewImpact) {
 			return errCrash
@@ -349,7 +349,7 @@ func TestWeeklyCheckpointResumeAfterCrash(t *testing.T) {
 		t.Fatalf("crash #2 review calls = %d, want 10", got)
 	}
 
-	// Crash #3: restart from disk, resume S05 self-card/atlas (2 batches), crash right after S08_reconcile.
+	// Crash #3: restart from disk, resume S05 remaining chunk (2 batches), crash right after S08_reconcile.
 	c3 := makeCurator(func(stage string, cp *WeeklyCheckpoint) error {
 		if stage == StageS08Reconcile {
 			return errCrash
@@ -773,7 +773,7 @@ func TestReviewImpactParallelCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 13 batches (195 classes) -> core commits 10 batches (150 IDs), self-card/atlas commits remaining 3 batches (45 IDs).
+	// 13 batches (195 classes) -> first checkpoint commits 10 batches (150 IDs), second commits remaining 3 batches (45 IDs).
 	totalEntries := 13 * reviewBatch
 	for i := 0; i < totalEntries; i++ {
 		e := seedStableClass(st.S, fmt.Sprintf("e-rv-%03d", i), entry.Interaction, "reply", "", fmt.Sprintf("synthetic interaction rule %03d", i))

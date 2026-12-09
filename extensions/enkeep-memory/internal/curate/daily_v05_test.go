@@ -336,7 +336,7 @@ func TestDailyFinanceMailRelaxationAndNonFinanceBlock(t *testing.T) {
 	}
 }
 
-// Recording version upgrade old-entry retirement (source coverage audit section B):
+// Recording version upgrade old-entry retirement:
 // When recordings/<id> is re-digested at a newer MinutesVersion/SourceRev, prior Candidate world/people entries
 // solely backed by older versions and no longer covered by the new version are retired with EvInvalid, while
 // covered, multi-source, Stable, or Pinned entries are preserved.

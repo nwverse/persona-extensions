@@ -171,7 +171,7 @@ func readLineBounded(br *bufio.Reader) ([]byte, error) {
 	return line, err
 }
 
-// Queue is the durable work-queue file primitive. The history-discovery/history-executor layers define the typed
+// Queue is the durable work-queue file primitive. The discovery and execution layers define the typed
 // envelope (chat, day, fingerprint, era, source, enqueued-at, batch); this type only
 // guarantees durable append, ordered streaming and torn-tail repair.
 type Queue struct {
@@ -197,7 +197,7 @@ func (q *Queue) Range(fn func(raw json.RawMessage) error) error {
 }
 
 // Len returns the number of queued records (including any later-acknowledged lines until
-// the history-executor compaction rewrites the queue).
+// compaction rewrites the queue).
 func (q *Queue) Len() (int, error) { return q.log.Count() }
 
 // RepairTornTail repairs a crashed append.

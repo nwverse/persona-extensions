@@ -1,9 +1,10 @@
 package main
 
-// the contract standing_profile switch wiring tests (pass P0 rework). The manifest declares the
-// switch (default legacy, enum legacy|core15); curate.Config carries the saved value and
-// app.UpdateConfig hot-applies it; the resolver precedence is ENKEEP_STANDING_PROFILE env >
-// a.c.Cfg.StandingProfile > legacy, nil-safe. All values here are synthetic.
+// standing_profile switch wiring tests. The manifest declares the switch
+// (default legacy, enum legacy|core15); curate.Config carries the saved value
+// and app.UpdateConfig hot-applies it; the resolver precedence is
+// ENKEEP_STANDING_PROFILE env > a.c.Cfg.StandingProfile > legacy, nil-safe.
+// All values here are synthetic.
 
 import (
 	"encoding/json"
@@ -44,7 +45,7 @@ func TestStandingProfileResolver(t *testing.T) {
 }
 
 // TestStandingProfileConfigPrecedence proves the Persona settings value alone (no env) drives
-// the resolver — the P0 broken-link regression the follow-up check required.
+// the resolver without requiring an environment override.
 func TestStandingProfileConfigPrecedence(t *testing.T) {
 	t.Setenv(memsrc.StandingProfileEnv, "")
 

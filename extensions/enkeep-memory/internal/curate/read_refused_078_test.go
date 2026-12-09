@@ -222,7 +222,7 @@ func TestRunFastSkipsRefusedConversationAndAdvancesOthers078(t *testing.T) {
 		t.Errorf("logs leaked message body:\n%s", joined)
 	}
 	if strings.Contains(joined, platformMsg) {
-		t.Errorf("logs leaked platform error text (refusal-rule requires code only):\n%s", joined)
+		t.Errorf("logs leaked platform error text (must log error code only):\n%s", joined)
 	}
 
 	// Second RunFast while still refused (0 new lines in good conv): succeeds, logs 0 correction + 1 refused.
@@ -241,7 +241,7 @@ func TestRunFastSkipsRefusedConversationAndAdvancesOthers078(t *testing.T) {
 	}
 
 	// Once platform stops refusing persona-seg-refused-1, next RunFast retries and digests it cleanly;
-	// refusal-rule sticky skip visibility preserves the prior non-zero count rather than overwriting with 0.
+	// sticky skip visibility preserves the prior non-zero count rather than overwriting with 0.
 	src.mu.Lock()
 	delete(src.dayErrs, "persona-seg-refused-1")
 	src.mu.Unlock()
@@ -254,7 +254,7 @@ func TestRunFastSkipsRefusedConversationAndAdvancesOthers078(t *testing.T) {
 		t.Fatalf("recovered conversation FastSeen = %d, want 2", seenAfter["chats/persona-seg-refused-1@"+day])
 	}
 	if got := live.ReadRefused(); got.FastDay != day || got.FastSkipped != 1 {
-		t.Fatalf("refusal-rule: 0-skip recovery run must not overwrite prior FastSkipped, got %+v", got)
+		t.Fatalf("0-skip recovery run must not overwrite prior FastSkipped, got %+v", got)
 	}
 }
 
@@ -294,7 +294,7 @@ func TestRunFastPropagatesTransientError078(t *testing.T) {
 // TestRunDailySkipsRefusedConversationAndPreservesOthers078 verifies that RunDaily skips a single
 // refused conversation when skips are allowed, records the normal conversation positively in Done and
 // Funnel while leaving the refused one absent from Done, emits code-only content-free logs, surfaces
-// honest refusal-rule wording in run.Report, and keeps refusal-rule sticky skip visibility in Live.
+// clear skipped-read wording in run.Report, and keeps sticky skip visibility in Live.
 func TestRunDailySkipsRefusedConversationAndPreservesOthers078(t *testing.T) {
 	day := "2026-12-06"
 	now := time.Date(2026, 12, 7, 3, 30, 0, 0, time.UTC)
@@ -369,7 +369,7 @@ func TestRunDailySkipsRefusedConversationAndPreservesOthers078(t *testing.T) {
 	}
 	for _, wantNote := range []string{"不会自动补读", "平台分段的内容已包含在所属对话里不丢", "enkeep_rerun"} {
 		if !strings.Contains(run.Report, wantNote) {
-			t.Errorf("dailyReport missing honest refusal-rule wording %q:\n%s", wantNote, run.Report)
+			t.Errorf("dailyReport missing skipped-read notice %q:\n%s", wantNote, run.Report)
 		}
 	}
 	if strings.Contains(run.Report, "下次会重试") {
@@ -378,10 +378,10 @@ func TestRunDailySkipsRefusedConversationAndPreservesOthers078(t *testing.T) {
 	if rr := live.ReadRefused(); rr.DailyDay != day || rr.DailySkipped != 1 {
 		t.Fatalf("Live.ReadRefused() = %+v, want DailyDay=%s DailySkipped=1", rr, day)
 	}
-	// refusal-rule: a subsequent 0-skip daily/rerun must not overwrite the recorded non-zero skip count.
+	// A subsequent 0-skip daily/rerun must not overwrite the recorded non-zero skip count.
 	live.SetReadRefused("daily", "2026-12-05", 0)
 	if rr := live.ReadRefused(); rr.DailyDay != day || rr.DailySkipped != 1 {
-		t.Fatalf("refusal-rule: SetReadRefused(..., 0) overwrote prior skip count: %+v", rr)
+		t.Fatalf("SetReadRefused(..., 0) overwrote prior skip count: %+v", rr)
 	}
 	if snap := live.Snapshot(); snap == nil || snap.Daily == nil || snap.Daily.ReadRefusedSkipped != 1 {
 		t.Fatalf("Snapshot.Daily.ReadRefusedSkipped not published: %+v", snap)
@@ -424,11 +424,11 @@ func TestRunDailySkipsRefusedConversationAndPreservesOthers078(t *testing.T) {
 		t.Errorf("daily logs leaked message body:\n%s", joined)
 	}
 	if strings.Contains(joined, platformMsg) {
-		t.Errorf("daily logs leaked platform error text (refusal-rule requires code only):\n%s", joined)
+		t.Errorf("daily logs leaked platform error text (must log error code only):\n%s", joined)
 	}
 }
 
-// TestRunDailyProportionalRefusalGuard078 verifies refusal-rule: when refusedSkipped >= 3 and
+// TestRunDailyProportionalRefusalGuard078 verifies the proportional refusal guard: when refusedSkipped >= 3 and
 // refusedSkipped > len(units), RunDaily fails before acquiring Done/Items even when prior retries
 // already reached DailyReadRefusalRetries, leaves the day unmarked, and never rewrites items-v3.json.
 func TestRunDailyProportionalRefusalGuard078(t *testing.T) {
@@ -505,20 +505,20 @@ func TestRunDailyProportionalRefusalGuard078(t *testing.T) {
 			run, runErr := c.RunDailyWithPriorRefusals(context.Background(), day, false, DailyReadRefusalRetries)
 			if tc.wantFail {
 				if runErr == nil {
-					t.Fatalf("expected refusal-rule proportional refusal error, got nil (run=%+v)", run)
+					t.Fatalf("expected proportional refusal error, got nil (run=%+v)", run)
 				}
 				if errors.Is(runErr, ErrDailyReadRefusedRetry) {
-					t.Fatalf("refusal-rule must return a plain error (not ErrDailyReadRefusedRetry): %v", runErr)
+					t.Fatalf("proportional refusal guard must return a plain error (not ErrDailyReadRefusedRetry): %v", runErr)
 				}
 				if len(st.S.Runs) != 0 {
-					t.Fatalf("day must not be recorded as ran on refusal-rule failure: %+v", st.S.Runs)
+					t.Fatalf("day must not be recorded as ran on proportional refusal failure: %+v", st.S.Runs)
 				}
 				info, err := os.Stat(itemsPath)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if !info.ModTime().Equal(oldTime) {
-					t.Fatalf("items-v3.json was rewritten on refusal-rule failure: mtime=%v, want %v", info.ModTime(), oldTime)
+					t.Fatalf("items-v3.json was rewritten on proportional refusal failure: mtime=%v, want %v", info.ModTime(), oldTime)
 				}
 				return
 			}
@@ -532,7 +532,7 @@ func TestRunDailyProportionalRefusalGuard078(t *testing.T) {
 	}
 }
 
-// TestRunDailyRetryBeforeSkip078 verifies refusal-rule: the first DailyReadRefusalRetries (2) scheduled daily
+// TestRunDailyRetryBeforeSkip078 verifies retry-before-skip behavior: the first DailyReadRefusalRetries (2) scheduled daily
 // attempts encountering any refusal return ErrDailyReadRefusedRetry before acquiring Done/Items (leaving
 // the day unrecorded and items-v3.json untouched); the 3rd attempt accepts partial skips and completes
 // the day; and if the refusal clears mid-retry, the next attempt reads all conversations with 0 skips.

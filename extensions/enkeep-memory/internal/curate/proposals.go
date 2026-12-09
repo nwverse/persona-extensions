@@ -51,7 +51,7 @@ var ProposalKinds = map[string]struct {
 	"rule_reconcile":    {"medium", "规则合并或反例降级", false},
 }
 
-// HighLeverageWeeklyCap bounds the weekly curated confirmation queue to 4 high-leverage Tier 2 kinds (v0.5 section).
+// HighLeverageWeeklyCap bounds the weekly curated confirmation queue for the 4 high-leverage Tier 2 kinds.
 const HighLeverageWeeklyCap = 5
 
 // HighLeverageProposalKinds are the four Tier 2 confirmation kinds surfaced to the user for quick sign-off.
@@ -158,7 +158,7 @@ func nodeName(g *store.Graph, id string) string {
 
 // expire: a proposal shown and left alone for proposal_expiry_days lapses, and nothing changes (the clock starts
 // when it was first shown, so nothing lapses unseen). person_card uses in-place replacement when a newer card
-// arrives and never silently expires while no replacement card exists (v0.5 section).
+// arrives and never silently expires while no replacement card exists.
 func (c *Curator) expire() int {
 	cut := addDays(c.today(), -c.Config().ProposalExpiryDays)
 	needMutate := false
@@ -778,7 +778,7 @@ const autoApplySaveBatch = 10
 
 // autoApply applies pending proposals of the kinds enabled in AutoApplyKinds, never high-risk ones, never in shadow
 // mode, and never while a kind's negative-feedback circuit breaker is tripped. Tier 1 safe writeback kinds
-// (person_card) bypass the v[1] < 10 cold-start deadlock (v0.5 section) and instead enforce profile schema checks,
+// (person_card) bypass the v[1] < 10 cold-start deadlock and instead enforce profile schema checks,
 // hub release gating, WAL + readback + Undo, and the 2-undo circuit breaker.
 func (c *Curator) autoApply(ctx context.Context, run string, checkpoint bool) (applied int) {
 	return c.autoApplyWithLock(ctx, run, checkpoint, false)
@@ -1532,7 +1532,7 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 		}
 	}
 	// A rejection is keyed by the call it came from, so it goes with that call's ledger entry; its claim is the
-	// model's reading of the source. PR-hub-exit-support: the Done lookup goes through the byte-offset index.
+	// model's reading of the source; the Done lookup goes through the byte-offset index.
 	rejBefore := len(c.St.S.Rejections)
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
 		d, ok, derr := c.St.DoneGet(r.Key)

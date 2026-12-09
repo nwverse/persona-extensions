@@ -12,7 +12,7 @@ import (
 )
 
 func TestV06LedgerLegacyJSONCompatibilityAndInvariants(t *testing.T) {
-	// check invariant: no new status enum values; existing HardViolationPromoted remains intact.
+	// Verify status enum stability: no new status enum values; existing HardViolationPromoted remains intact.
 	if len(RuleStatuses) != 5 {
 		t.Fatalf("RuleStatuses len = %d, want 5 (%v)", len(RuleStatuses), RuleStatuses)
 	}
@@ -169,7 +169,7 @@ func TestV06LedgerForwardCompatibleFieldIsolation(t *testing.T) {
 	}
 }
 
-// TestLedgerResidualTriggersLoadSaveRoundtrip verifies design contract check acceptance #5:
+// TestLedgerResidualTriggersLoadSaveRoundtrip verifies legacy triggers compatibility:
 // an older ledger-state.json carrying a residual "triggers" key loads cleanly via LoadState,
 // preserves every other rule field across SaveState/LoadState roundtrip with 0 loss, and omits "triggers".
 func TestLedgerResidualTriggersLoadSaveRoundtrip(t *testing.T) {

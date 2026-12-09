@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// check review fixes:
+// Executor edge-case regressions:
 //  1. Shadow rounds must make cumulative progress across a large backlog
 //     (done-marker filtering) and the later pilot/active transition must reuse
 //     archived answers with zero model calls.
@@ -50,7 +50,7 @@ func shadowConfig() ExecConfig {
 	return cfg
 }
 
-// TestShadowRoundsCoverBacklogWithoutDuplicates reproduces the history-lane gate's
+// TestShadowRoundsCoverBacklogWithoutDuplicates reproduces the history lane gate's
 // >=200-unit shadow accumulation requirement at a smaller scale: 120 pending
 // units, 50 per round, three shadow rounds must cover all 120 exactly once
 // with exactly 120 model calls. A subsequent active phase reuses the archives
@@ -180,7 +180,7 @@ func TestRunExecuteRankScanPromotesEarlyHighPriority(t *testing.T) {
 	}
 }
 
-// TestShadowDoneFilterBeforeScanWindow is the P2 boundary regression: with 15
+// TestShadowDoneFilterBeforeScanWindow verifies scan-window filtering: with 15
 // pending units, RankScanLimit=10 and the first 10 already shadow-done, the
 // next shadow round must filter done units BEFORE the scan slice, scan and
 // execute the remaining 5, and never re-read the done units' days.

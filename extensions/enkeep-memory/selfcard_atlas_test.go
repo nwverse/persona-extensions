@@ -1,10 +1,10 @@
 package main
 
-// End-to-end tests for the the contract self-card/atlas consumption package:
-//  - the exit-gate CLI compiles the full state -> self-card/atlas surface and passes on
+// End-to-end tests for the self-card and atlas consumption package:
+//   - the exit-gate CLI compiles the full state -> self-card surface and passes on
 //     synthetic fixtures, and returns the sentinel failure error
 //     (non-zero exit in main) when a hard check fails;
-//  - selfcard_atlas=false keeps the memory.entries surface free of self-card/atlas rows
+//   - selfcard_atlas=false keeps the memory.entries surface free of self-card and atlas rows
 //     (zero behavior change);
 //   - selfcard_atlas=true emits the frozen surface, reuses it across same-day
 //     minor state changes (publish count stays 1), and breaks the freeze on a
@@ -12,7 +12,7 @@ package main
 //   - the config resolver and the embedded manifest declare the switch default
 //     off with the documented environment override.
 //
-// All fixtures are synthetic English placeholder data; no real names, hosts or
+// All fixtures are synthetic English placeholder data; no actual names, hosts or
 // paths appear.
 
 import (
@@ -32,7 +32,7 @@ import (
 
 // w2CLIStateDir writes a synthetic two-slot core state into a fresh temp state
 // directory and returns it. When withQual is false the slot entries carry no
-// caliber qualifier, which makes the contract check 4 fail.
+// caliber qualifier, which makes exit-gate check 4 (selfcard_labels) fail.
 func w2CLIStateDir(t *testing.T, withQual bool) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -116,8 +116,8 @@ func TestExitGateCLIHappyPath(t *testing.T) {
 	}
 }
 
-// TestExitGateCLIEmptyQualGetsFallback verifies the check semantic fallback:
-// a real legacy slot entry without an explicit Qual no longer fails the gate
+// TestExitGateCLIEmptyQualGetsFallback verifies the caliber fallback:
+// a legacy slot entry without an explicit Qual no longer fails the gate
 // through the pipeline — BuildSelfCard fills the deterministic "current"
 // caliber (English surface), and the rendered line keeps the source label.
 // The gate's hard rejection of a hand-built deficient line is covered in the
@@ -243,7 +243,7 @@ func TestSelfcardAtlasOffHasNoSelfCardSurface(t *testing.T) {
 	r := w2MemoryPage(t, a)
 	for _, e := range r.Entries {
 		if strings.HasPrefix(e.ID, "w2:") {
-			t.Fatalf("self-card/atlas row %s served while selfcard_atlas is off", e.ID)
+			t.Fatalf("self-card surface row %s served while selfcard_atlas is off", e.ID)
 		}
 	}
 }
@@ -274,7 +274,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	a.c.Live = &curate.Live{}
 	a.c.Publish()
 
-	// Switch on and read: the self-card/atlas surface is published and persisted.
+	// Switch on and read: the self-card surface is published and persisted.
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.SelfcardAtlas = true
 	})
@@ -282,7 +282,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	w21 := w2W2Texts(r1)
 	nameLine, ok := w21["w2:selfcard:identity.name"]
 	if !ok || !strings.Contains(nameLine, "Theta Fixturely") {
-		t.Fatalf("first self-card/atlas page missing projected name line: %v", w21)
+		t.Fatalf("first self-card surface page missing projected name line: %v", w21)
 	}
 	if !strings.Contains(w21["w2:selfcard:bio.birth_year"], "1901") {
 		t.Fatalf("birth anchor line missing: %q", w21["w2:selfcard:bio.birth_year"])
@@ -296,7 +296,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	}
 
 	// A minor non-core entry fluctuates the state; the same-day freeze must
-	// reuse the exact frozen self-card/atlas entries and not increment the publish count.
+	// reuse the exact frozen self-card surface entries and not increment the publish count.
 	st.S.Entries["i-minor"] = &entry.Entry{
 		ID: "i-minor", Facet: entry.Interaction, Text: "prefer rinsing each jar with hot water",
 		Status: entry.Stable, Count: 2, Origin: entry.Behavior,
@@ -305,7 +305,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	r2 := w2MemoryPage(t, a)
 	w22 := w2W2Texts(r2)
 	if len(w22) != len(w21) {
-		t.Fatalf("frozen self-card/atlas row count changed: %d -> %d", len(w21), len(w22))
+		t.Fatalf("frozen self-card surface row count changed: %d -> %d", len(w21), len(w22))
 	}
 	for id, text := range w21 {
 		if w22[id] != text {
@@ -438,7 +438,7 @@ func TestSelfCardSlotProjectionCorrectionReplay(t *testing.T) {
 	}
 }
 
-// TestBuildSelfCardAtlasProjectTaskCounts is the pass check regression: task nodes
+// TestBuildSelfCardAtlasProjectTaskCounts is a regression test: task nodes
 // without an explicit project attribute must not be counted into every project,
 // and tasks attributed to another project must not leak across rows.
 func TestBuildSelfCardAtlasProjectTaskCounts(t *testing.T) {
@@ -480,8 +480,8 @@ func TestBuildSelfCardAtlasProjectTaskCounts(t *testing.T) {
 	}
 }
 
-// TestSelfCardFreezeConcurrentPagesSinglePublish is the pass check regression:
-// concurrent memory.entries-style self-card/atlas builds must serialize on the freeze lock,
+// TestSelfCardFreezeConcurrentPagesSinglePublish is a regression test:
+// concurrent memory.entries-style self-card surface builds must serialize on the freeze lock,
 // share one cached surface and persist the freeze ledger exactly once.
 func TestSelfCardFreezeConcurrentPagesSinglePublish(t *testing.T) {
 	t.Setenv(curate.SelfcardAtlasEnv, "")
@@ -536,8 +536,8 @@ func TestSelfCardFreezeConcurrentPagesSinglePublish(t *testing.T) {
 	}
 }
 
-// TestSelfCardFreezeSameDayLowChannelFluctuationKeepsSnapshot is the pass check
-// regression: an intraday C2 typed fill of a previously empty core slot does
+// TestSelfCardFreezeSameDayLowChannelFluctuationKeepsSnapshot is a regression
+// test: an intraday C2 typed fill of a previously empty core slot does
 // not advance the correction sequence or move the C0/C1 signature; even after
 // a cache invalidation forces a rebuild, the durable same-day freeze is reused
 // and the new low-channel value is not served.

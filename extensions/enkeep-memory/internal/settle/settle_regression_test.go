@@ -6,7 +6,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// follow-up check regression helpers: all fixtures are synthetic.
+// Settlement regression helpers: all fixtures are synthetic.
 
 func r1TypedSelf(ref, day string, n int, chg bool) entry.Evidence {
 	return entry.Evidence{
@@ -159,10 +159,11 @@ func TestAsOfFilterBeforeGrouping(t *testing.T) {
 	})
 }
 
-// TestChannelOrderVsFuse locks the corrected invariant/invariant relationship:
-// pure C3/C4 always blocked; a later-effective invariant-qualified challenger may
-// succeed even against a C0 incumbent; a same-period C1 may correct C0; but a
-// same-period lower-tier C2+chg against C0 is still blocked.
+// TestChannelOrderVsFuse locks the relationship between channel order and the
+// single-slot fuse: pure C3/C4 is always blocked; a later-effective
+// fuse-qualified challenger may succeed even against a C0 incumbent; a
+// same-period C1 may correct C0; a same-period lower-tier C2+chg against C0 is
+// still blocked.
 func TestChannelOrderVsFuse(t *testing.T) {
 	slot := "self|career.level"
 
@@ -364,9 +365,9 @@ func TestLifecycleGateInAdjudicate(t *testing.T) {
 	})
 }
 
-// TestAliasTombstoneFingerprint verifies the P1 alignment: a
-// fingerprint tombstone written under the canonical alias target also hits a
-// record whose raw value is the alias surface form.
+// TestAliasTombstoneFingerprint verifies that a fingerprint tombstone written
+// under the canonical alias target also hits a record whose raw value is the
+// alias surface form.
 func TestAliasTombstoneFingerprint(t *testing.T) {
 	slot := "self|loc.city"
 	aliases := map[string]string{"synth-alias-city": "Synth Canonical City"}

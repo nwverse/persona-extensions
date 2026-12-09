@@ -1,9 +1,9 @@
 package memsrc
 
-// the contract self card = projection of the settler's core-slot current values
-// (final the design contract, section the contract). The self card is the highest-ranked
-// segment of the frozen first block: one line per core slot whose table row is
-// marked ProjectToSelfCard, rendered strictly from settle.Decision.Current.
+// Self card: deterministic projection of the settler's core-slot current values.
+// The self card is the highest-ranked segment of the frozen first block: one
+// line per core slot whose table row is marked ProjectToSelfCard, rendered
+// strictly from settle.Decision.Current.
 //
 // Hard rules enforced here (all deterministic, no I/O, no clock):
 //   - at most SelfCardMaxLines (12) lines and SelfCardMaxBytes (1200) wire bytes;
@@ -13,10 +13,10 @@ package memsrc
 //     Decision.Current is read, and C3-only unconfirmed candidates
 //     (CurrentValue.Confirmed=false) are excluded;
 //   - every rendered line carries the slot's caliber qualifier (Qual) and a
-//  minimal source label (channel + effective year/month); the the contract gate
+//     minimal source label (channel + effective year/month); the exit gate
 //     counts lines missing either;
 //   - calendar-anchor slots (bio.birth_year) render the anchor value itself,
-//  never a derived age: no per-year rewrite and no derive call (guard).
+//     never a derived age: no per-year rewrite and no derive call.
 
 import (
 	"crypto/sha256"
@@ -40,7 +40,7 @@ const (
 	SelfCardLineMaxBytes = 240
 
 	// SelfCardRankBase is the top wire rank of the self-card band. Up to 12
-	// lines occupy 1000..989, strictly above the self-card/atlas core band (988..974) and
+	// lines occupy 1000..989, strictly above the self-card surface core band (988..974) and
 	// the atlas band (973 downward), so the Hub's rank-first budget spend order
 	// is self card -> core nucleus -> map.
 	SelfCardRankBase = 1000
@@ -96,7 +96,7 @@ var selfCardLabels = map[string]struct {
 }
 
 // IsZhLang reports whether lang selects Chinese fixed wording. Empty defaults
-// to English for the deterministic self-card/atlas surface (the service passes the resolved
+// to English for the deterministic self-card surface (the service passes the resolved
 // UI language; tests exercise both).
 func IsZhLang(lang string) bool {
 	l := strings.ToLower(strings.TrimSpace(lang))
@@ -198,8 +198,8 @@ func bestSourceLabel(cvs []settle.CurrentValue) string {
 
 // confirmedCurrents returns the adjudicated currents that may reach the self
 // card: Confirmed=true. A C3-only candidate on an empty core slot is kept as a
-// candidate by the settler but must not be projected (settle.CurrentValue
-// contract; the design contract C3 floor).
+// candidate by the settler but must not be projected (enforcing the
+// settle.CurrentValue C3 floor).
 func confirmedCurrents(cur []settle.CurrentValue) []settle.CurrentValue {
 	out := make([]settle.CurrentValue, 0, len(cur))
 	for _, cv := range cur {
@@ -212,7 +212,7 @@ func confirmedCurrents(cur []settle.CurrentValue) []settle.CurrentValue {
 
 // projectSlotValue projects one slot's current values into the line's Value,
 // Qual and SourceLabel. Single slots take the single winner; multi slots join
-// the coexisting values (guard) with a localized separator and carry the first
+// the coexisting values with a localized separator and carry the first
 // non-empty qualifier and the strongest source tag.
 func projectSlotValue(spec settle.SlotSpec, cvs []settle.CurrentValue, zh bool) (value, qual, source string) {
 	sep := ", "
@@ -319,9 +319,9 @@ func BuildSelfCard(inputs []SelfCardSlotInput, lang string) SelfCard {
 		if strings.TrimSpace(value) == "" {
 			continue
 		}
-		// check: legacy confirmed slots (e.g. an old city/team row) may carry
-		// no explicit caliber. A deterministic semantic fallback keeps every
-		// card line stably qualified; the the contract gate still rejects a
+		// Legacy confirmed slots (e.g. an old city/team row) may carry no
+		// explicit caliber. A deterministic semantic fallback keeps every
+		// card line stably qualified; the exit gate still rejects a
 		// hand-built line whose Qual/SourceLabel fields are empty.
 		if strings.TrimSpace(qual) == "" {
 			if zh {
@@ -331,7 +331,7 @@ func BuildSelfCard(inputs []SelfCardSlotInput, lang string) SelfCard {
 			}
 		}
 		label := selfCardLabel(spec.Slot, lang)
-		// check: truncate only the middle value. The label prefix and the
+		// Truncate only the middle value. The label prefix and the
 		// full "(qual · source)" suffix are reserved in the byte budget, so
 		// the rendered Text always retains the caliber and source labels.
 		text := renderSelfCardLineBounded(label, value, qual, source, zh, SelfCardLineMaxBytes)
@@ -358,7 +358,7 @@ func BuildSelfCard(inputs []SelfCardSlotInput, lang string) SelfCard {
 
 // CoreSlotSignature is a deterministic hash of every adjudicated confirmed
 // core-slot current value (all 15 rows, including the non-projected sensitive
-// family slots). The the contract freeze gate breaks same-day reuse when this changes
+// family slots). The freeze gate breaks same-day reuse when this changes
 // (a C0/C1 correction that changes a core value).
 func CoreSlotSignature(inputs []SelfCardSlotInput) string {
 	h := sha256.New()

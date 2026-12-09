@@ -54,7 +54,7 @@ var (
 	}
 
 	// s3SupervisorPersonaRe matches S3/S4-only persona entries where an AI agent/supervisor described its own
-	// coordinator role and was misattributed to the user (0.4.0 section Phase 1 step 2).
+	// coordinator role and was misattributed to the user.
 	s3SupervisorPersonaRe = regexp.MustCompile(`(?i)` +
 		`主管|统筹|总管|协调官|调度员|平台主管|网关主管|项目主管|任务主管|监督者|督导|` +
 		`担任.{0,12}(主管|统筹|助手|代理|Agent|bot)|作为.{0,12}(主管|助手|代理|Agent)|` +
@@ -465,7 +465,7 @@ func RunMigrateV04(ctx context.Context, opts MigrateV04Options) (*MigrateV04Repo
 			p3Start := nowFn()
 			var p3Model model.Model
 			if guarded != nil {
-				// Phase 3 uses stricter concurrency (<=2) and RPM (<=10) per section.
+				// Phase 3 uses stricter concurrency (<=2) and RPM (<=10).
 				p3Conc := clampInt(opts.MaxConc, 1, 2, 2)
 				p3RPM := clampInt(opts.MaxRPM, 1, 10, 10)
 				p3Model = &model.Limited{
@@ -799,7 +799,7 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 		}
 	}
 
-	// Step 4b: module dual-lifecycle decay (ephemeral 14/30d, ops_runbook 45/60d).
+	// Step 4b: dual-lifecycle decay (ephemeral 14/30d, ops_runbook 45/60d).
 	rep.LifecycleDecay = entry.ApplyLifecycleDecay(st.Entries, today)
 
 	// Sync MemoryClass=ClassEphemeral for entries tagged FlagEphemeral by ApplyLifecycleDecay.
@@ -810,7 +810,7 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 		}
 	}
 
-	// Step 5: module graph deterministic cleaning and Tier 1 merge (0 LLM).
+	// Step 5: graph deterministic cleaning and Tier 1 merge (0 LLM).
 	gRep, err := graph.ResolveAndMergeAt(ctx, st, nil, today)
 	if err != nil {
 		return rep, fmt.Errorf("graph tier 1 resolve: %w", err)
@@ -1216,7 +1216,7 @@ func hasUserTaggedCategory(e *entry.Entry) bool {
 
 // RunMigrateV04Phase3 rebuilds overview-state.json from the cleaned state (preserving any prior user verdicts),
 // refreshes profile-summary.json, and optionally compiles exits.
-// module's SyncProfileCore and Reconcile hooks integrate directly into this pipeline once merged.
+// Profile SyncProfileCore and Reconcile hooks integrate directly into this pipeline.
 func RunMigrateV04Phase3(
 	ctx context.Context,
 	dir string,

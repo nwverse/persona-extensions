@@ -2,7 +2,7 @@ package memsrc
 
 import "testing"
 
-// follow-up check check: the same rule carried verbatim by a curated state entry
+// The same rule carried verbatim by a curated state entry
 // and a ledger item must be deduplicated after priority sorting so it cannot
 // occupy two of the 15 core-nucleus slots. The higher-priority (pinned /
 // earlier-sorted) carrier is kept.

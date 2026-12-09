@@ -212,7 +212,7 @@ func (c *Curator) MergeTypes(f entry.Facet, into string, from ...string) error {
 }
 
 // ---------------------------------------------------------------------------
-// the contract extraction contract v2: optional
+// Daily extraction schema v2: optional
 // structured fields on daily observations — kind / vt / qual / ctx / chg / unc —
 // plus the deterministic recording-unit lexicon injection.
 //
@@ -237,7 +237,7 @@ const (
 )
 
 // DefaultRecordingLexiconBytes is the hard budget for the recording-only entity
-// lexicon block injected into the daily extraction user message (section filter 3).
+// lexicon block injected into the daily extraction user message.
 const DefaultRecordingLexiconBytes = 1024
 
 // recordingLexSeparator joins lexicon terms; the Chinese enumeration comma is
@@ -275,7 +275,7 @@ type extractObsNorm struct {
 	Unc     bool             // a proper name/number in the value is transcription-uncertain
 }
 
-// parseExtractV2Observations extracts the optional the contract fields from a raw daily
+// parseExtractV2Observations extracts the optional v2 fields from a raw daily
 // answer, aligned by index with schema.DailyOutput.Observations (n is that
 // slice's length). It never returns an error: observations are decoded one by
 // one from raw messages so a single malformed item cannot sink the batch.
@@ -386,7 +386,7 @@ func normalizeExtractCtx(s string) string {
 }
 
 // ctxNonReal reports whether a normalized context token is one of the five
-// non-real contexts that must never become an Entry (G10 / invariant).
+// non-real contexts that must never become an Entry.
 func ctxNonReal(ctx string) bool {
 	switch ctx {
 	case extractCtxHypothetical, extractCtxQuote, extractCtxTest, extractCtxJoke, extractCtxFiction:

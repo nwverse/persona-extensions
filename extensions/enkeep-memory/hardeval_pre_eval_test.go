@@ -250,7 +250,7 @@ func TestPreEvalStandingAllocV05VsV06AndFullDomainProperty(t *testing.T) {
 		}
 	}
 
-	// 2. Verify all 8 canonical budget anchors against the exact design section table.
+	// 2. Verify all 8 canonical budget anchors against the expected allocation table.
 	anchors := []struct {
 		b, ov, net, c0, c1a, c1b, c2, c3, m0, m1a, m1b, hard int
 	}{
@@ -274,7 +274,7 @@ func TestPreEvalStandingAllocV05VsV06AndFullDomainProperty(t *testing.T) {
 		}
 	}
 
-	// 3. Rendered-output property test (design contract invariant): assert actual rendered byte length <= B
+	// 3. Rendered-output property test: assert actual rendered byte length <= B
 	//    across all 8 anchor budgets and 4K [画] rendered share <= 12%.
 	var syntheticPool []string
 	for i := 0; i < 6; i++ {

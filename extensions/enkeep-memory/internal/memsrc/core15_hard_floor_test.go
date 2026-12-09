@@ -1,15 +1,15 @@
 package memsrc
 
-// history-lane generic hard-rule floor tests (0.7.5). Every fixture is synthetic and
+// Generic hard-rule floor tests (0.7.5). Every fixture is synthetic and
 // uses placeholder ids (hf-*), generic English rule wording and
-// synthetic subject tokens. No real rule text, name, host or path is used.
+// synthetic subject tokens. No actual rule text, name, host or path is used.
 //
-// These pin the structural fix for the core-lane high-density drill gap: a pool where
+// These pin the structural fix for the high-density guardrail pool gap: a pool where
 // 16 [界] anti-misread boundaries would fill the plain cascade's 15 seats while
 // high-frequency violation-promoted extracted hard rules and [硬]-marked active
 // rules were pushed out by budget_full. The quota floor must keep the active hard
 // class in the nucleus without breaking the <=15 / <=1600 B / <=8192 B caps,
-// cross-carrier dedup or the four self-card/atlas exit-gate checks.
+// cross-carrier dedup or the four self-card and atlas exit-gate checks.
 
 import (
 	"fmt"
@@ -80,7 +80,7 @@ func hfHardTagged(id string, confirmed bool, recent14 int) Candidate {
 	return c
 }
 
-// hfScenario builds the core-lane-style pressure pool: 16 guardrails plus five protected
+// hfScenario builds a high-density guardrail pressure pool: 16 guardrails plus five protected
 // active hard rules (three violation-promoted ledger hard rules, one of them
 // object-anchored; two [硬]-marked active rules, one user-confirmed and one with
 // recent violations), plus a cross-carrier duplicate of the top hard rule.
@@ -116,8 +116,8 @@ func hfIDSet(cs []Candidate) map[string]bool {
 	return m
 }
 
-// TestSelectCore15HardFloorSurvivesGuardrailMonopoly is the primary regression
-// for the core-lane section structural defect.
+// TestSelectCore15HardFloorSurvivesGuardrailMonopoly verifies that the hard-rule
+// floor preserves protected hard rules even when guardrails exceed 15 seats.
 func TestSelectCore15HardFloorSurvivesGuardrailMonopoly(t *testing.T) {
 	cands := hfScenario()
 
@@ -293,8 +293,8 @@ func TestSelectCore15HardFloorKeepsPinnedFirst(t *testing.T) {
 }
 
 // TestHardFloorScenarioPassesSelfCardExitGate compiles the floor-selected nucleus into
-// the self-card/atlas surface and runs the four deterministic exit-gate checks; all must
-// pass (the task's "既有 self-card/atlas 出口审计 4 项校验全绿" requirement).
+// the self-card surface and runs all four deterministic exit-gate checks; every check
+// must pass.
 func TestHardFloorScenarioPassesSelfCardExitGate(t *testing.T) {
 	got := SelectCore15(hfScenario())
 	surf := CompileW2Surface(W2CompileInput{
@@ -311,7 +311,7 @@ func TestHardFloorScenarioPassesSelfCardExitGate(t *testing.T) {
 				t.Errorf("exit gate check %s failed: actual=%d limit=%d failures=%v", c.ID, c.Actual, c.Limit, c.Failures)
 			}
 		}
-		t.Fatalf("self-card/atlas exit gate did not pass after hard-floor selection: %+v", rep)
+		t.Fatalf("self-card surface exit gate did not pass after hard-floor selection: %+v", rep)
 	}
 	wantChecks := map[string]bool{
 		"resident_bytes":   false,
@@ -347,13 +347,12 @@ func hfCandidateByID(cs []Candidate, id string) (Candidate, bool) {
 	return Candidate{}, false
 }
 
-// TestSelectCore15HardGuardrailsDoNotSaturateFloorOrDoubleTag is the check
-// regression for the production assembly shape: a kind="guardrail",
-// status="hard" ledger boundary is projected with Bucket=BucketGuardrail,
-// GuardrailExempt=true, a "[界]" line AND Hard=true (SeedConfirmed=true). Such
-// lines must count as the [界] layer only: they must not saturate the hard
-// floor quota (which would disable the swap for real [硬] rules) and tag
-// alignment must never emit a "[硬] [界]" double tag.
+// TestSelectCore15HardGuardrailsDoNotSaturateFloorOrDoubleTag is a regression test
+// for the assembly shape where a kind="guardrail", status="hard" ledger boundary
+// is projected with Bucket=BucketGuardrail, GuardrailExempt=true, a "[界]" line,
+// and Hard=true (SeedConfirmed=true). Such lines must count as the [界] layer
+// only: they must not saturate the hard floor quota (which would disable the swap
+// for actual [硬] rules) and tag alignment must never emit a "[硬] [界]" double tag.
 func TestSelectCore15HardGuardrailsDoNotSaturateFloorOrDoubleTag(t *testing.T) {
 	cands := make([]Candidate, 0, 20)
 	for i := 0; i < 12; i++ {
@@ -437,7 +436,7 @@ func TestSelectCore15HardGuardrailsDoNotSaturateFloorOrDoubleTag(t *testing.T) {
 	}
 }
 
-// TestSelectCore15ByteCapInvariantKeepsPinned is the check regression: ten
+// TestSelectCore15ByteCapInvariantKeepsPinned is a regression test: ten
 // ~220-byte protected hard rules (~2.2 KB) plus one short non-Hard Pinned line
 // exceed the 1600 B rule segment. Tiered tail trimming must restore the hard byte
 // invariant without deleting the user pin (and must never "clip" a short head

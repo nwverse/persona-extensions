@@ -1,6 +1,6 @@
 package main
 
-// v0.7 overview single-source migration (Opus final review section disputes 2 and 5, section D5–D7, section V7-3):
+// v0.7 overview single-source migration:
 //
 //	enkeep-memory migrate-v07 -state <dir> [-dry | -apply] [-today YYYY-MM-DD] [-report <file>]
 //	                          [-resident-bytes 4096,16384] [-rulebook <file>] [-promote shadow|active]
@@ -8,11 +8,11 @@ package main
 //
 //   - -dry (default) never writes inside -state: it copies the state to a temporary directory, hands every used
 //     overview pattern to copies of the ledger and the portrait (internal/ovmigrate), compiles the 0.6 and the
-//     single-source standing sets side by side for each budget, and reports the invariants (overview lines standing
-//  directly, invariant bypass, Scheme A rules covered away, rules resting on abstract entries, day/week accounting,
-//     back-dated versions, grant_or_relax auto standing), the line-by-line anonymous diff, the high-violation patterns'
-//     carry-over, the class threshold calibration on the ledger's own abstract-bound rules, and the SHA-256 of every
-//     file under -state before and after (it must not change).
+//     single-source standing sets side by side for each budget, and reports the migration checks (overview lines
+//     standing directly, standing-qualification bypass, strictly qualified rules covered away, rules resting on
+//     abstract entries, day/week accounting, back-dated versions, grant_or_relax auto standing), the line-by-line
+//     anonymous diff, the high-violation patterns' carry-over, the class threshold calibration on the ledger's own
+//     abstract-bound rules, and the SHA-256 of every file under -state before and after (it must not change).
 //   - -apply migrates -state in place (stop or pause the extension first): it writes ledger-state.json and
 //     portrait.json only when they change and appends the new versions to entity-versions.jsonl. A second run writes
 //     nothing. Switch overview_standing to "single" afterwards.

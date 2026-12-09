@@ -12,8 +12,7 @@ import (
 // scopeDefaultedTimeWords holds only the generic time/frequency tokens that
 // globalScope maps to ScopeGlobal even though they state time rather than
 // place. Only "always" currently overlaps with globalScope; other time words do
-// not produce ScopeGlobal under scopesOf and therefore never set the marker
-// .
+// not produce ScopeGlobal under scopesOf and therefore never set the marker.
 var scopeDefaultedTimeWords = []string{"always"}
 
 // scopeDefaultedAtBirth reports whether a freshly built entry's global scope is
@@ -62,8 +61,8 @@ func hasGlobalScope(scopes []entry.Scope) bool {
 	return slices.ContainsFunc(scopes, func(s entry.Scope) bool { return s.Kind == entry.ScopeGlobal })
 }
 
-// resolveScopeDefaulted computes the transition marker under the single review-check
-// invariant: the marker is true iff merged contains ScopeGlobal AND every party
+// resolveScopeDefaulted computes the transition marker under a single
+// rule: the marker is true iff merged contains ScopeGlobal AND every party
 // whose pre-merge scopes contain ScopeGlobal had Defaulted == true (with at
 // least one such party). Any explicit global contributor (Defaulted == false,
 // including every pre-E2 entry) makes the marker false, and once false it never

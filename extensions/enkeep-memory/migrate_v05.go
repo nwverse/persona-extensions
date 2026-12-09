@@ -671,7 +671,7 @@ func RunMigrateV05Phase1(st *store.State, today string, focusLimit int) MigrateV
 		}
 	}
 
-	// 5. Expire legacy stale person_fact proposals (retired by v0.5 section).
+	// 5. Expire legacy stale person_fact proposals (retired in v0.5).
 	for _, p := range st.Proposals {
 		if p == nil || p.Kind != "person_fact" {
 			continue

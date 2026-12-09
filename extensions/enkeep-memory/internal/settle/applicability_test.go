@@ -137,8 +137,8 @@ func TestApplicabilityGoldenTable(t *testing.T) {
 	}
 }
 
-// TestPlaceProjectLimitAcrossLine is the A-project / B-project / main
-// conversation example from design section 1 and 3.2.
+// TestPlaceProjectLimitAcrossLine verifies cross-project and main-conversation
+// place-limit matching.
 func TestPlaceProjectLimitAcrossLine(t *testing.T) {
 	in := ApplicabilityInput{
 		ID:            "synth-a-rule",

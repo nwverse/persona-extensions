@@ -12,24 +12,23 @@ import (
 	"time"
 )
 
-// history-lane memory/yield discipline (the design contract history-lane gate 4 and section red
-// lines): the history lane runs only as a low-priority background pass. Before
-// the run and before every unit it samples the process's CURRENT resident
-// memory; when the live RSS exceeds MemoryYieldMiB (locked 240 MiB default) it
-// stops dispatching new units and yields back to the daily lane. A separate
-// injected YieldFunc carries the seamless daily-run / pause signal so the two
-// heavy lanes never overlap.
+// History lane memory and yield discipline: the history lane runs only as a
+// low-priority background pass. Before the run and before every unit it samples
+// the process's CURRENT resident memory; when the live RSS exceeds MemoryYieldMiB
+// (default 240 MiB) it stops dispatching new units and yields back to the daily
+// lane. A separate injected YieldFunc carries the seamless daily-run / pause
+// signal so the two heavy lanes never overlap.
 //
 // The sampler reads VmRSS from /proc/self/status on Linux — the live resident
 // set, which falls back after a heavy extraction pass — and NOT VmHWM, the
 // lifetime peak that only rises and would stay above the yield line for the
-// rest of the process lifetime after one large daily run. When the real sample
+// rest of the process lifetime after one large daily run. When the live sample
 // is over the line, the default guard performs one throttled GC plus
 // FreeOSMemory reclamation and re-samples once before declaring pressure.
 
 // DefaultMemoryYieldMiB is the hard yield line for the history executor. The
-// history-lane gate target is a nightly peak ≤220 MiB; 240 MiB is the explicit
-// "active yield" threshold from the task contract.
+// target nightly peak is ≤220 MiB; 240 MiB is the explicit active-yield
+// threshold.
 const DefaultMemoryYieldMiB int64 = 240
 
 // DefaultMemoryReclaimCooldown throttles best-effort memory reclamation: a

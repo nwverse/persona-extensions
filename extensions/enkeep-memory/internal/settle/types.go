@@ -26,8 +26,8 @@ type Record struct {
 	Vt *entry.ValidTime `json:"vt,omitempty"`
 	// Qual is the caliber qualifier rendered with the slot value.
 	Qual string `json:"qual,omitempty"`
-	// Ctx is the extraction context tag: ""/real means a real utterance;
-	// hypothetical|quote|test|joke|fiction are non-real and dropped (invariant/G10).
+	// Ctx is the extraction context tag: ""/real means an ordinary utterance;
+	// hypothetical|quote|test|joke|fiction are non-real and dropped at entry.
 	Ctx string `json:"ctx,omitempty"`
 	// Meta is the unit-level context ChannelOf needs (kind + transcription mark).
 	Meta entry.UnitMeta `json:"meta,omitempty"`
@@ -214,10 +214,10 @@ func canonicalValueKey(value string) string {
 	return strings.ToLower(NormalizeValue(value, nil))
 }
 
-// Fingerprint is the invariant value tombstone key: a deterministic hash of the
+// Fingerprint is the value tombstone key: a deterministic hash of the
 // normalized slot key plus the normalized value. The domain separator makes
 // cross-field collisions impossible. It is stable across re-wordings that keep
-// the same canonical slot value (G5: replayed old answer with changed wording
+// the same canonical slot value (a replayed old answer with changed wording
 // but same slot/value still hits the tombstone).
 func Fingerprint(slot, value string) string {
 	h := sha256.Sum256([]byte(CanonicalSlotKey(slot) + "\x1f" + canonicalValueKey(value)))

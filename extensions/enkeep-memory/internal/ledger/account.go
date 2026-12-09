@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Accounting thresholds (v0.5 section & section).
+// Accounting thresholds.
 const (
 	PromoteActiveMinDays     = 2  // extracted rules auto-promote proposed -> active at >= 2 distinct days
 	RecentViolationDays      = 14 // rolling window (inclusive) for RecentViol14d
@@ -86,7 +86,7 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 // RecordWithPolicy deterministically accounts ev into s as of asOfDay under pol:
 //  - Checks shared lineage tombstones first so rejected lineages never resurrect;
 //  - Canonicalizes event identity to (L0_ID, day, ref) with legacy bare-ID dedup so 3-path cross-replay never double-counts;
-//  - Completely replaces the legacy >=2 distinct-day auto-promotion with the 11-07 Scheme A & [硬] engine gated by pol.
+//  - Replaces the legacy >=2 distinct-day auto-promotion with the tiered qualification and [硬] engine gated by pol.
 func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
 	var res AccountResult
 	if s == nil {
@@ -313,7 +313,7 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 	// 3. Recompute rolling 14-day violation count.
 	r.RecentViol14d = CountRecentViolations(r, asOf, RecentViolationDays)
 
-	// 4. Unified 11-07 tiered promotion engine (replaces legacy >=2 distinct-day auto-promotion; check, invariant, invariant).
+	// 4. Unified tiered promotion engine (replaces legacy >=2 distinct-day auto-promotion).
 	// Shadow mode (default) blocks automatic standing promotion and automatic [硬] escalation.
 	if pol.IsActive() {
 		if r.Status == StatusProposed {
@@ -725,7 +725,7 @@ func nonEmptySlice(s string) []string {
 	return []string{strings.TrimSpace(s)}
 }
 
-// EvaluateCounters enforces Clock A counter-example demotion (v0.5 section):
+// EvaluateCounters enforces Clock A counter-example demotion:
 //   - Ledger rules NEVER transition to dormant from quiet days alone;
 //   - When recent 20 active days have >= 3 real counter-examples representing >= 25% of sightings:
 //   - StatusActive transitions to StatusDemoted;
@@ -844,7 +844,7 @@ func AccountFromEntryWith(s *State, st *store.State, e *entry.Entry, rel, asOfDa
 }
 
 // AccountFromEntryWithPolicy accounts an L0 entry into s under pol and hydrates multi-day/week/scene-type
-// sets into Hydrated* without mutating legacy DistinctDays or double-counting sightings (check, N-1).
+// sets into Hydrated* without mutating legacy DistinctDays or double-counting sightings.
 func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, asOfDay string, pol Policy) AccountResult {
 	if s == nil || e == nil || !e.Live() {
 		return AccountResult{}
@@ -1210,12 +1210,12 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 }
 
 // CorroboratedS6Candidates returns S6 assistant_note rules eligible for controlled ledger backflow
-// under DefaultPolicy() (Option B-S6 enabled with all three hard conditions).
+// under DefaultPolicy() (corroborated S6 backflow enabled with all three hard conditions).
 func CorroboratedS6Candidates(st *store.State) []*entry.Entry {
 	return CorroboratedS6CandidatesWithPolicy(st, DefaultPolicy())
 }
 
-// CorroboratedS6CandidatesWithPolicy enforces Option B-S6's three mandatory conditions:
+// CorroboratedS6CandidatesWithPolicy enforces the three mandatory S6 backflow conditions:
 //   - Controlled by pol.AllowS6CorroboratedFourFacets (true: 4 behavioral facets; false: Interaction only);
 //   - Condition 1 (hard): EVERY entry MUST carry >= 1 non-S6 direct user quote corroboration (or explicit
 //     user "right" verdict); uncorroborated S6 entries are strictly blocked regardless of count;

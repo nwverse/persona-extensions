@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Placeholder data only (user-a, member-01..30, project-x, host-a): synthetic placeholders only.
+// Synthetic placeholder fixtures only (user-a, member-01..30, project-x, host-a).
 
 func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today string) {
 	t.Helper()

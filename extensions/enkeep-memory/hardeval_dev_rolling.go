@@ -22,7 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// --- v0.8 Rank-Aware Delivery Metrics (Design section③, design contract / section X0) ---
+// --- v0.8 Rank-Aware Delivery Metrics ---
 
 // DeliveryRankCaseInput describes one incident's target set and delivered memory layers:
 //   - Layer 1: Standing (global resident set)

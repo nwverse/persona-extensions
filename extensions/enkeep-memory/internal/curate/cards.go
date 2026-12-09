@@ -1380,7 +1380,7 @@ func (c *Curator) peopleNotes(today string, run *store.Run) []string {
 // proposePeople proposes writing Focus Roster cards (non-LocalOnly) to their KB person pages as this extension's
 // sectioned person profile (facts, the user's own words, inferences, and commitments kept apart, every item with
 // where it comes from and explicit [转述 · 来自 <SpeakerName>] for third-party reports; profiles.go).
-// Per v0.5 section, per-fact person_fact pin spam is retired because facts are already carried in person_card.Facts.
+// Per-fact person_fact pin spam is retired because facts are already carried in person_card.Facts.
 // K14 off writes nothing; K15 off leaves inferences out; K22 controls sensitive categories.
 func (c *Curator) proposePeople(ctx context.Context, today string, run *store.Run) {
 	c.proposePeopleWithKnown(today, nil, func() *known { return c.knownEntities(ctx) }, run)

@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// the contract deterministic scanner and four-level ranking tests. All text is
-// synthetic and generic; no personal names or real events.
+// Deterministic event-word scanner and four-level ranking tests. All text is
+// synthetic and generic; no personal names or actual events.
 
 func TestEventLexiconInventory(t *testing.T) {
 	if len(eventLexicon) < 60 {

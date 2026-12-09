@@ -284,7 +284,7 @@ func TestV07DeliveryReplayEndToEndAndDisplacement(t *testing.T) {
 		t.Fatalf("unexpected withheld reasons: %+v", b16.WithheldReasonCounts)
 	}
 	if b16.GatePass {
-		t.Fatalf("expected V7-2 gate to fail (delivered=1<14 and displacement=1>0)")
+		t.Fatalf("expected delivery gate to fail (delivered=1<14 and displacement=1>0)")
 	}
 }
 

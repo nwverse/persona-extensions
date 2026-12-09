@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Standing slot labels recorded in entry.ExitTraceItem.Slot (v0.5 section, section).
+// Standing slot labels recorded in entry.ExitTraceItem.Slot.
 const (
 	SlotBand0Hot       = "band0_hot"
 	SlotBand1Guardrail = "band1_guardrail"
@@ -24,7 +24,7 @@ const (
 	SlotBand3Principle = "band3_principle"
 )
 
-// Trace item kind labels recorded in entry.ExitTraceItem.Kind (v0.5 section).
+// Trace item kind labels recorded in entry.ExitTraceItem.Kind.
 const (
 	TraceKindEntry          = "entry"
 	TraceKindLedgerRule     = "ledger_rule"
@@ -33,7 +33,7 @@ const (
 	TraceKindPersonPortrait = "person_portrait"
 )
 
-// Sub-budgets for Band 1B portrait standing slices (v0.5 section).
+// Sub-budgets for Band 1B portrait standing slices.
 const (
 	portraitIdentityMaxItems = 4
 	portraitIdentityMaxBytes = 400
@@ -678,9 +678,9 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			DemotedByConflict:  r.DemotedByConflict,
 		}
 		hotPermOK := effPermPol != entry.PermissionGrantOrRelax && (isUserOrSeed || entry.IsPermissionPolarityAllowedForAutoStanding(effPermPol))
-		// invariant / invariant / invariant: legacy StatusActive rules failing Scheme A (or proposed Band 0 hot-slot corrections)
+		// Legacy StatusActive rules failing strict promotion (or proposed Band 0 hot-slot corrections)
 		// carry StandingDisqualified=true so they never enter permanent standing, while still competing for
-		// Band 0 Hot Slot ONLY when HotSlotEligible=true and passing the full invariant gate suite (including
+		// Band 0 Hot Slot ONLY when HotSlotEligible=true and passing the full hot-slot gate suite (including
 		// polarity, tombstone, and Hub rulebook dedup enforced inside residentWithinWithTrace).
 		if r.StandingDisqualified {
 			if r.HotSlotEligible && hotPermOK {
@@ -702,7 +702,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			}
 			continue
 		}
-		// check: grant_or_relax rules without explicit user/seed confirmation never enter permanent standing.
+		// Rules with grant_or_relax polarity never enter permanent standing without explicit user/seed confirmation.
 		if !isUserOrSeed && effPermPol == entry.PermissionGrantOrRelax {
 			recordPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
@@ -1198,7 +1198,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	}
 
 	// 5. Collect Band 0 Hot Slot, Band 1A Guardrail L0, uncovered high-priority sovereign/seed L0 fallback (L1 semantic
-	// coverage contract section), and cold-start ordinary L0 candidates.
+	// coverage), and cold-start ordinary L0 candidates.
 	entryIDs := make([]string, 0, len(st.Entries))
 	for id := range st.Entries {
 		entryIDs = append(entryIDs, id)

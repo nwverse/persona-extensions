@@ -2,7 +2,7 @@ package entry
 
 import "strings"
 
-// Channel is the the contract evidence channel: the deterministic,
+// Channel is the evidence channel: the deterministic,
 // zero-model classification of how one evidence row's words reached the memory. The
 // channel bounds what a single evidence row may do to a slot (fill, flip, challenge).
 // ChannelOf derives it from the source code, the persisted authority, session class and
@@ -20,7 +20,7 @@ const (
 	// session.
 	ChannelTyped Channel = "typed"
 	// ChannelASR is C3: a recording (source code S11) or an adapter-marked speech
-	// transcription. Invariant invariant: a speech source can never become C1 correct, no
+	// transcription. A speech source can never become C1 correct, no
 	// matter how explicit a "not A, but B" correction cue the transcript contains.
 	ChannelASR Channel = "asr"
 	// ChannelDerived is C4: someone else's relayed speech, assistant/agent lines, topic
@@ -49,7 +49,7 @@ func ParseChannel(s string) (Channel, bool) {
 }
 
 // Weight is the deterministic credential rank used for sorting and conflict
-// comparison (higher is stronger). It follows the section ordering C0 > C1 > C2 > C3 >
+// comparison (higher is stronger). It follows the credential ordering C0 > C1 > C2 > C3 >
 // C4; an unknown channel weighs 0. The numeric gaps leave room for future sub-ranks.
 func (c Channel) Weight() int {
 	switch c {
@@ -86,8 +86,8 @@ type UnitMeta struct {
 	// Empty when unknown.
 	Kind string
 	// Transcribed marks the cited line/unit as adapter-produced speech-to-text,
-	// for example a chat voice message whose archive carries a transcription marker
-	// . Recording units are also identified by
+	// for example a chat voice message whose archive carries a transcription marker.
+	// Recording units are also identified by
 	// Evidence.Source == SrcRecording, the "recordings/" Ref prefix or Kind.
 	Transcribed bool
 }
@@ -101,7 +101,7 @@ func normalizeChannelInputs(ev Evidence, meta UnitMeta) (src, ref, kind string) 
 }
 
 // isSpeechSource reports whether the row's words come from a recording or an
-// adapter-marked transcription (the C3/invariant population). Any of the four independent
+// adapter-marked transcription (the C3 speech population). Any of the four independent
 // signals suffices: the S11 source code, the "recordings/" Ref prefix, the unit kind
 // (both the KB list kind "recordings" and the adapter shorthand "recording"), or an
 // explicit transcription mark.
@@ -114,8 +114,7 @@ func isSpeechSource(src, ref, kind string, meta UnitMeta) bool {
 
 // isDerivedLocation reports structural KB/unit locations whose material is a
 // derived page or summary rather than a structured identity/credential: topic pages
-// and project summaries are C4 challengers even when their source code is S9
-// (review finding check; the design contract and the transitional-seed P-1 ordering fix).
+// and project summaries are C4 challengers even when their source code is S9.
 func isDerivedLocation(ref, kind string) bool {
 	return strings.HasPrefix(ref, "topics/") ||
 		strings.HasPrefix(ref, "projects/") ||
@@ -140,9 +139,9 @@ func isKBIdentity(ref, kind string) bool {
 
 // hasDerivedTaint reports the hard ceiling conditions under which an evidence row
 // can never be classified above C4 derived, regardless of an explicit ev.Ch or a
-// high-looking authority value (invariant invariant: caller/adapter-supplied channel and
-// trust labels cannot override structural provenance; invariant: non-direct-human contexts
-// do not write self slots). The conditions are:
+// high-looking authority value: caller/adapter-supplied channel and trust labels
+// cannot override structural provenance, and non-direct-human contexts never write
+// self slots. The conditions are:
 //   - the line is attributed as someone else's report (Reported or
 //     AuthReportedByOther);
 //   - its authority is AI inference or automated dispatch;
@@ -151,7 +150,7 @@ func isKBIdentity(ref, kind string) bool {
 //   - it sits on a topic/project derived location;
 //   - its source is an assistant memory note (S6), a tool segment (S4) or the
 //     structured ledger (S12), unless the row carries AuthUserConfirmedSeed (a
-//     user-confirmed import stays C0; round-1 P0-3② clarification);
+//     user-confirmed import stays C0);
 //   - it is an agent session (S3) without an explicit SessionDirectHuman class —
 //     this covers legacy S3 rows whose SessionClass is empty (aligned with the
 //     legacy fallback in v05_types.go isUntrustedAgentEvidence).
@@ -182,8 +181,8 @@ func hasDerivedTaint(ev Evidence, src, ref, kind string) bool {
 }
 
 // ChannelOf derives the channel of one evidence row. It is a pure function: no I/O,
-// no model, no clock. The precedence is the locked section table plus invariants invariant,
-// invariant and invariant, hardened by the pass PR #1678 review:
+// no model, no clock. The precedence enforces the speech floor, derived ceiling,
+// and credential ranking in order:
 //
 //  1. Hard structural guards run BEFORE any explicit channel or authority:
 //  - Speech floor: a recording/transcript row is always C3 asr; if it also
@@ -198,7 +197,7 @@ func hasDerivedTaint(ev Evidence, src, ref, kind string) bool {
 //     (people/kb.owner/contacts; topic/project pages and other S9 shapes are already
 //     capped C4), and calendar event units ("events/" ref or Kind == "events").
 //  4. C1 correct — correction-level direct-self authority on a clean non-speech row
-//  (the observe layer with the invariant fix never assigns this to S11).
+//     (the observe layer never assigns this authority to S11).
 //  5. C2 typed — the resolved user's own user-role line in a direct-human context
 //     (Role "" is legacy evidence written before roles were recorded; Who == WhoSelf
 //     is the resolved attribution; untrusted sessions and derived sources were

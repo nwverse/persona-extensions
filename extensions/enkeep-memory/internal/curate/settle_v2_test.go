@@ -1,9 +1,9 @@
 package curate
 
-// the contract wiring tests: the settle_v2 three-state switch, the entry->settle
-// bridge and slot inference, shadow read-only comparison, on-mode application
-// with transitional-seed seed retirement, invariant tombstone replay, the fact fast-cue expansion
-// and the fast correction-event derivation. All fixtures are synthetic and
+// settle_v2 wiring tests: the three-state switch, the entry->settle bridge and
+// slot inference, shadow read-only comparison, on-mode application with
+// transition-seed retirement, tombstone replay, the fact fast-cue expansion,
+// and fast correction-event derivation. All fixtures are synthetic and
 // offline; no model calls except the stub fast-path trigger test.
 
 import (
@@ -93,7 +93,7 @@ func TestSettleV2ModeResolution(t *testing.T) {
 // --- slot inference ---------------------------------------------------------
 
 func TestResolveEntrySlot(t *testing.T) {
-	// Structured subject+predicate is the contract key.
+	// Structured subject+predicate is the canonical slot key.
 	e := wp14LevelEntry("e-struct", "synth-level-n", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth", "2026-12-04", 1, entry.WhoSelf, "user", nil))
 	res, ok := ResolveEntrySlot(e)
@@ -104,7 +104,7 @@ func TestResolveEntrySlot(t *testing.T) {
 		t.Fatalf("core spec wrong: %+v", res.Spec)
 	}
 
-	// A typed non-self namespace stays isolated (guard).
+	// A typed non-self namespace stays isolated from self core slots.
 	other := wp14LevelEntry("e-other", "synth-level-p", entry.Candidate, entry.KindState)
 	other.Subject = "person:synth-person"
 	res2, ok := ResolveEntrySlot(other)
@@ -120,7 +120,7 @@ func TestResolveEntrySlot(t *testing.T) {
 		t.Fatalf("slot flag resolution wrong: ok=%v res=%+v", ok, res3)
 	}
 
-	// Text/type alias fallback maps a transitional-seed-style text-only seed to the core slot.
+	// Text/type alias fallback maps a text-only transition seed to the core slot.
 	w0 := &entry.Entry{
 		ID: "e-w0-text", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
@@ -130,7 +130,7 @@ func TestResolveEntrySlot(t *testing.T) {
 	}
 	res4, ok := ResolveEntrySlot(w0)
 	if !ok || res4.Slot != "self|career.level" || !res4.Core {
-		t.Fatalf("transitional-seed alias resolution wrong: ok=%v res=%+v", ok, res4)
+		t.Fatalf("transition seed alias resolution wrong: ok=%v res=%+v", ok, res4)
 	}
 
 	// A work-method facet with coincidental vocabulary is not pulled into self slots.
@@ -262,7 +262,7 @@ func TestShadowReportReadOnlyAndComplete(t *testing.T) {
 			t.Errorf("run.Counts[%q] = %d want %d (all=%v)", k, run.Counts[k], want, run.Counts)
 		}
 	}
-	// Shadow must NOT mutate any production entry.
+	// Shadow must NOT mutate any stored entry.
 	if got := c.St.S.Entries[old.ID]; got.ValidTo != "" || got.Status != entry.Stable {
 		t.Fatalf("shadow mutated old entry: validTo=%q status=%s", got.ValidTo, got.Status)
 	}
@@ -281,7 +281,7 @@ func TestShadowReportReadOnlyAndComplete(t *testing.T) {
 	}
 	for _, banned := range []string{"合成", "chats/synth-old", "chats/synth-new", "recordings/synth-rec", "Quote"} {
 		if strings.Contains(s, banned) {
-			t.Fatalf("sanitized summary leaks %q: %s", banned, s)
+			t.Fatalf("shadow summary contains banned substring %q: %s", banned, s)
 		}
 	}
 	var file shadowSummaryFile
@@ -293,7 +293,7 @@ func TestShadowReportReadOnlyAndComplete(t *testing.T) {
 	}
 }
 
-// --- on mode: adjudication + closures + transitional-seed retirement ----------------------
+// --- on mode: adjudication + closures + transition-seed retirement ----------------------
 
 func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
@@ -345,16 +345,16 @@ func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 	if gotReg.Status != entry.Stable {
 		t.Fatalf("regular current entry status = %s want stable", gotReg.Status)
 	}
-	// The transitional-seed transition seed is retired at the as-of day but kept.
+	// The transition seed is retired at the as-of day while remaining in state.
 	gotW0 := c.St.S.Entries[w0.ID]
 	if gotW0 == nil {
-		t.Fatal("transitional-seed seed must be retained, not deleted")
+		t.Fatal("transition seed must be retained, not deleted")
 	}
 	if gotW0.ValidTo != "2026-12-05" || gotW0.Status != entry.Retired {
-		t.Fatalf("transitional-seed seed not retired at as-of: validTo=%q status=%s", gotW0.ValidTo, gotW0.Status)
+		t.Fatalf("transition seed not retired at as-of: validTo=%q status=%s", gotW0.ValidTo, gotW0.Status)
 	}
 	if !slices.Contains(gotW0.Flags, flagSettleV2W0Retired) {
-		t.Fatalf("transitional-seed seed missing retirement flag: %v", gotW0.Flags)
+		t.Fatalf("transition seed missing retirement flag: %v", gotW0.Flags)
 	}
 	if run.Counts["settle_v2_w0_seed_retired"] != 1 || run.Counts["settle_v2_applied_closed"] != 1 {
 		t.Fatalf("on telemetry wrong: w0=%d closed=%d counts=%v",
@@ -370,14 +370,14 @@ func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	if re := reopened.S.Entries[w0.ID]; re == nil || re.Status != entry.Retired || re.ValidTo != "2026-12-05" {
-		t.Fatalf("transitional-seed retirement did not persist: %+v", re)
+		t.Fatalf("transition seed retirement did not persist: %+v", re)
 	}
 	if re := reopened.S.Entries[oldWrong.ID]; re == nil || re.Status != entry.Retired || re.ValidTo != "2026-12-01" {
 		t.Fatalf("old closure did not persist: %+v", re)
 	}
 }
 
-// transitional-seed seeds stay when no regular record supports the slot (recovery failed -> retain).
+// Transition seeds stay active when no regular record supports the slot (retain on missing support).
 func TestOnRetainsSeedWithoutRegularEvidence(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
@@ -396,10 +396,10 @@ func TestOnRetainsSeedWithoutRegularEvidence(t *testing.T) {
 	}
 	got := c.St.S.Entries[w0.ID]
 	if got.Status == entry.Retired || got.ValidTo != "" {
-		t.Fatalf("transitional-seed seed without regular support must be retained: status=%s validTo=%q", got.Status, got.ValidTo)
+		t.Fatalf("transition seed without regular support must be retained: status=%s validTo=%q", got.Status, got.ValidTo)
 	}
 	if run.Counts["settle_v2_w0_seed_retired"] != 0 {
-		t.Fatalf("no transitional-seed retirement expected, counts=%v", run.Counts)
+		t.Fatalf("no transition seed retirement expected, counts=%v", run.Counts)
 	}
 }
 
@@ -428,7 +428,7 @@ func TestOnSkipsUserOwnedClosure(t *testing.T) {
 	}
 }
 
-// --- invariant tombstone replay through the bridge -------------------------------
+// --- tombstone replay through the bridge -------------------------------
 
 func TestShadowTombstoneDropsReplayedValue(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
@@ -444,7 +444,7 @@ func TestShadowTombstoneDropsReplayedValue(t *testing.T) {
 	}
 	wrong := wp14LevelEntry("e-suite-a-wrong-line", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-wrong-line", "2026-10-01", 3, entry.WhoSelf, "user", nil))
-	// Replayed old value under a new wording/coordinate (the G5/invariant resurrection case).
+	// Replayed old value under a new wording/coordinate (tombstone anti-resurrection case).
 	replay := wp14LevelEntry("e-suite-a-replay", "synth-level-m", entry.Candidate, entry.KindState,
 		wp14Evidence(entry.SrcChat, "chats/synth-replay-day2", "2026-12-05", 9, entry.WhoSelf, "user", nil))
 	for _, e := range []*entry.Entry{wrong, replay} {
@@ -636,7 +636,7 @@ func TestRunFastFactCueGatedByMode(t *testing.T) {
 	if seen["chats/persona-1@2026-11-09"] < 3 {
 		t.Fatalf("fact unit cursor not advanced: %v", seen)
 	}
-	// check pass: shadow must never persist fast-derived CorrectionCorrect
+	// Shadow mode must never persist fast-derived CorrectionCorrect
 	// events to the authoritative corrections.jsonl.
 	if _, err := os.Stat(filepath.Join(stShadow.Dir, store.CorrectionsFile)); !os.IsNotExist(err) {
 		t.Fatalf("shadow RunFast must not write corrections.jsonl, stat err=%v", err)
@@ -655,7 +655,7 @@ func TestRunFastFactCueGatedByMode(t *testing.T) {
 	}
 }
 
-// --- follow-up check rework regressions -------------------
+// --- fast correction, alias precision, and closure regressions -------------------
 
 func wp14R1BaseState() *store.State {
 	base := &store.State{Entries: map[string]*entry.Entry{}}
@@ -678,9 +678,9 @@ func wp14R1SelfRow(src, ref, day string, n int, mod func(*entry.Evidence)) entry
 	return wp14Evidence(src, ref, day, n, entry.WhoSelf, "user", mod)
 }
 
-// check: FastFactCorrectionEvents must enforce the channel/fuse/single-slot/
+// FastFactCorrectionEvents must enforce the channel, fuse, single-slot, and
 // new-output guards so C3 ASR, plain C2, untrusted sessions, C4 derived,
-// multi slots and stock entries never produce a CorrectionCorrect.
+// multi slots, and stock entries never produce a CorrectionCorrect.
 func TestFastFactCorrectionGuards(t *testing.T) {
 	const now = "2026-12-05T08:00:00Z"
 	base := wp14R1BaseState()
@@ -756,7 +756,7 @@ func TestFastFactCorrectionGuards(t *testing.T) {
 	}
 }
 
-// check mode gate: shadow records telemetry but never writes corrections.jsonl;
+// Mode gate: shadow records telemetry without writing corrections.jsonl;
 // on persists the derived event and counts it.
 func TestFastCorrectionModeGate(t *testing.T) {
 	const now = "2026-12-05T08:00:00Z"
@@ -789,8 +789,8 @@ func TestFastCorrectionModeGate(t *testing.T) {
 	}
 }
 
-// check: bare generic words must not bind ordinary opinion sentences to core
-// slots; high-precision attribute phrases still resolve.
+// Bare generic words must not bind ordinary opinion sentences to core
+// slots, while high-precision attribute phrases still resolve.
 func TestAliasTableRemovesBareGenericWords(t *testing.T) {
 	bare := []string{
 		"苗圃团队按地块分工，每人照看三垄菜畦",
@@ -834,7 +834,7 @@ func TestAliasTableRemovesBareGenericWords(t *testing.T) {
 	}
 }
 
-// P0-2①: closures sync e.Vt.T and a second day neither oscillates nor
+// Closures sync e.Vt.T, and a second day neither oscillates nor
 // re-closes the retired entries.
 func TestClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
@@ -874,10 +874,10 @@ func TestClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	}
 	gotW0 := c.St.S.Entries[w0.ID]
 	if gotW0.Vt == nil || gotW0.Vt.T != "2026-12-05" {
-		t.Fatalf("transitional-seed retirement must sync Vt.T=2026-12-05, got Vt=%+v", gotW0.Vt)
+		t.Fatalf("transition seed retirement must sync Vt.T=2026-12-05, got Vt=%+v", gotW0.Vt)
 	}
 	if gotW0.Status != entry.Retired || !slices.Contains(gotW0.Flags, flagSettleV2W0Retired) {
-		t.Fatalf("transitional-seed seed not retired/flagged: status=%s flags=%v", gotW0.Status, gotW0.Flags)
+		t.Fatalf("transition seed not retired/flagged: status=%s flags=%v", gotW0.Status, gotW0.Flags)
 	}
 	if gotReg := c.St.S.Entries[reg.ID]; gotReg.Status != entry.Stable {
 		t.Fatalf("regular current should be stable after day1: %s", gotReg.Status)
@@ -899,7 +899,7 @@ func TestClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 		t.Fatalf("old entry oscillated: status=%s vt=%+v", got.Status, got.Vt)
 	}
 	if got := c.St.S.Entries[w0.ID]; got.Status != entry.Retired || got.Vt.T != "2026-12-05" {
-		t.Fatalf("transitional-seed seed oscillated: status=%s vt=%+v", got.Status, got.Vt)
+		t.Fatalf("transition seed oscillated: status=%s vt=%+v", got.Status, got.Vt)
 	}
 	if got := c.St.S.Entries[reg.ID]; got.Status != entry.Stable {
 		t.Fatalf("regular current must stay stable: %s", got.Status)
@@ -909,7 +909,7 @@ func TestClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	}
 }
 
-// P0-2②: Deleted entries and pre-the contract wrong-verdict counter-examples (no
+// Deleted entries and legacy wrong-verdict counter-examples (without a
 // corrections.jsonl event) are never resurrected by RunSettleV2.
 func TestRunSettleV2SkipsDeletedAndPreWrong(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
@@ -947,7 +947,7 @@ func TestRunSettleV2SkipsDeletedAndPreWrong(t *testing.T) {
 	}
 }
 
-// P0-2③: a skipped user-owned closure accumulates in both the report total
+// A skipped user-owned closure accumulates in both the report total
 // and the run telemetry exactly once.
 func TestSkippedUserOwnedCounted(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")

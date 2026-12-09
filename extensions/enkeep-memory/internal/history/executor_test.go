@@ -161,7 +161,7 @@ func TestRunExecutePilotEndToEnd(t *testing.T) {
 	if caller.calls.Load() != 2 {
 		t.Errorf("caller invocations = %d", caller.calls.Load())
 	}
-	// The production adapter must hand the exact the contract prompt/schema.
+	// The production adapter must pass the exact daily extraction prompt and schema.
 	caller.mu.Lock()
 	if len(caller.reqs) != 2 || caller.reqs[0].System == "" || string(caller.reqs[0].Schema) == "" {
 		t.Fatalf("contract requests missing prompt/schema: %+v", caller.reqs)

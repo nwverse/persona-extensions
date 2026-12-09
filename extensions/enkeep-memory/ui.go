@@ -568,7 +568,7 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 			toast = map[bool]string{true: "确认了", false: "标了不对：这一条撤出所有出口，留作反例"}[act == "mem:confirm"]
 		}
 		c.St.Unlock()
-		// the contract invariant: page confirm/reject writes the matching correction
+		// Page confirm/reject writes the matching correction
 		// tombstone/untombstone event to corrections.jsonl.
 		if err == nil {
 			a.syncCorrectionVerdictIDs([]string{memID}, mark)
@@ -815,7 +815,7 @@ func (a *app) healthAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionR
 	return &wire.ActionResult{Toast: "开始了，跑完会在「enkeep 记忆」里看到"}, nil
 }
 
-// runtimeHealthSection renders process memory guardrails, hot/cold storage sizes, and section alerts.
+// runtimeHealthSection renders process memory guardrails, hot/cold storage sizes, and health alerts.
 // Keeps each StatGrid to at most 6 stats to satisfy wire.CheckView.
 func runtimeHealthSection(rh memguard.RuntimeHealth) wire.Section {
 	fmtProcMiB := func(b int64) string {
@@ -1189,7 +1189,7 @@ func (a *app) healthV05Section(st *store.State) (wire.Section, bool) {
 	if len(st.DirtyRecordings) > 0 {
 		items = append(items, toned(fmt.Sprintf("待重读的更新录音：%d 条（将在下次日级整理中自动重读并替换旧结论）", len(st.DirtyRecordings)), wire.ToneCaution))
 	}
-	// invariant: standing_auto_promote state and the rules shadow mode holds back.
+	// Show standing_auto_promote state and the rules shadow mode holds back.
 	if ls := a.ledgerSnapshot(); ls != nil {
 		items = append(items, a.shadowStatusRow(tr{}, ls))
 		if ls.MappedRefused > 0 {
@@ -1205,7 +1205,7 @@ func (a *app) healthV05Section(st *store.State) (wire.Section, bool) {
 			})
 		}
 	}
-	// invariant: Shared lineage tombstone & collateral hit observability on the health page.
+	// Shared lineage tombstone & collateral hit observability on the health page.
 	tsHealth := a.tombstoneHealthSummary()
 	if tsHealth.TombstoneCount > 0 || tsHealth.CollateralCount > 0 || a.ledgerHolder() != nil || a.portraitLoadedSnapshot() != nil {
 		badge := &wire.Badge{Text: "正常 (连坐 0)", Tone: wire.TonePositive}

@@ -999,7 +999,7 @@ func (c *Curator) noteActiveDays(day string) {
 	}
 	for _, e := range s.Entries {
 		if e.Grain == entry.Action && e.First <= day {
-			// invariant (history-lane): era=history evidence days never enter the global
+			// Historical-era (era=history) evidence days never enter the global
 			// active-day set, including on the non-streaming consolidation path.
 			for _, o := range HistoryFreeOccurrences(e) {
 				if o.day <= day {
@@ -1179,12 +1179,12 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 			if e == nil || e.Grain != g || !e.Live() || e.Status == entry.Retired {
 				continue
 			}
-			// the contract settle_v2=on: core-slot state/event/plan entries are
+			// When settle_v2=on, core-slot state/event/plan entries are
 			// adjudicated by the pure settler in RunSettleV2 (after this
 			// consolidation), so the legacy frequency/dormancy promotion in
-			// thresholds.Settle must not also move their status. rule/trait and
-			// non-slot ordinary entries keep the path below; off/shadow are
-			// byte-for-byte the old behavior.
+			// thresholds.Settle must not also move their status. Rule/trait and
+			// non-slot ordinary entries keep the path below; off/shadow preserve
+			// the legacy behavior byte-for-byte.
 			if SettleV2ManagesEntry(e, c.Config().SettleV2Mode()) {
 				run.Counts["settle_v2_legacy_promote_skipped"]++
 				continue

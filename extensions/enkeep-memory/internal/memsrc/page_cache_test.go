@@ -262,7 +262,7 @@ func makeSyntheticV05Extra(day string) Extra {
 	}
 }
 
-// TestHubPageWithV05CacheInvalidationAndBound verifies section & section (module test point 4):
+// TestHubPageWithV05CacheInvalidationAndBound verifies v0.5 cache invalidation and pool bounds:
 //   - poolCacheKey hashes LedgerItems, Portrait, and PersonPortraits so in-place mutations invalidate cache immediately.
 //   - HubPageWith strictly honors HubPoolMost and withholds non-active (proposed/candidate) entries.
 func TestHubPageWithV05CacheInvalidationAndBound(t *testing.T) {

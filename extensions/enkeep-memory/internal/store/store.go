@@ -402,9 +402,9 @@ type State struct {
 	// FastSeen: the correction fast path's place in today's assistant conversations (0.2.0-beta.52), by
 	// "<unit ref>@<day>": the last line it looked at. Older days are dropped; the daily pass reads every day whole.
 	FastSeen map[string]int `json:"fast_seen,omitempty"`
-	// FastCueTelemetry tracks per-day fast_cue_hits -> obs_kept counts for the 7-day rolling precision gate (v0.7 D12).
+	// FastCueTelemetry tracks per-day fast_cue_hits -> obs_kept counts for the 7-day rolling precision gate.
 	FastCueTelemetry map[string]*FastCueDayStats `json:"fast_cue_telemetry,omitempty"`
-	// AppliedLiveDelta records event_ids already drained from live-delta.jsonl into primary state for crash-replay idempotency (v0.7 D8).
+	// AppliedLiveDelta records event_ids already drained from live-delta.jsonl into primary state for crash-replay idempotency.
 	AppliedLiveDelta map[string]string `json:"applied_live_delta,omitempty"`
 	// SessionHistory: the days whose agent sessions the hub's session history (nwverse/persona#11529) could not
 	// list in full, by day, as the day's last completed pass found it: an older hub without history, or a machine or
@@ -558,7 +558,7 @@ type SeenSession struct {
 }
 
 // HasReadIssue reports whether this session recorded a read error, page truncation, or an empty-content read
-// without any dated items (v0.5 section observability).
+// without any dated items (observability metadata).
 func (s *SeenSession) HasReadIssue() bool {
 	if s == nil {
 		return false
@@ -644,11 +644,11 @@ type Store struct {
 	itemsIdx     *fileOffsetIndex
 	quoteSidecar *QuoteSidecar
 
-	// Lock-free LiveDelta append log (v0.7 D8); guarded solely by liveDeltaMu for lazy init.
+	// Lock-free LiveDelta append log; guarded solely by liveDeltaMu for lazy init.
 	liveDeltaMu sync.Mutex
 	liveDelta   *LiveDeltaLog
 
-	// Lightweight atomic fast-seen.json sidecar (v0.8 v0.8-slice P2-B); guarded solely by its own leaf mutex.
+	// Lightweight atomic fast-seen.json sidecar; guarded solely by its own leaf mutex.
 	fastSeenInitMu sync.Mutex
 	fastSeen       *fastSeenStore
 

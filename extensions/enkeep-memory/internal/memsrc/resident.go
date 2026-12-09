@@ -88,7 +88,7 @@ const (
 	MinResidentBytes = 800
 	MaxResidentBytes = 16384
 
-	// Exact byte-tier boundary constants for v0.6 AllocateStandingBudget(B) (v2.1 section, design contract invariant).
+	// Exact byte-tier boundary constants for v0.6 AllocateStandingBudget(B).
 	BudgetTierMin  = MinResidentBytes // 800
 	BudgetTier1400 = 1400
 	BudgetTier2K   = 2048
@@ -104,16 +104,16 @@ const (
 	StandingEstBytesPerLine   = 145
 	StandingMinEstLines       = 5
 
-	// Compact-mode threshold and rune baseline aligned with ledger/map.go compactMaxRunes = 65 (v2.1 section).
+	// Compact-mode threshold and rune baseline aligned with ledger/map.go compactMaxRunes = 65.
 	CompactModeMaxBudget = BudgetTier6K // 6144
 	CompactMaxRunes      = 65
 	CompactBodyMaxBytes  = CompactMaxRunes * 3 // 195 B UTF-8 baseline (never destructive 125 B truncation)
 
-	// workflow_policy Band 2 sub-quota and 60-day quiet-decay guardrails (check, v2.1 section & section).
+	// workflow_policy Band 2 sub-quota and 60-day quiet-decay guardrails.
 	WorkflowPolicyBand2MaxShare = 0.25
 	WorkflowPolicyDecayDays     = 60
 
-	// Pre-compilation Hub rulebook.Cache semantic dedup thresholds (check, v2.1 section, 12-01 V8①).
+	// Pre-compilation Hub rulebook.Cache semantic dedup thresholds.
 	HubRulebookDedupJaccard = 0.48
 	HubRulebookDedupOverlap = 0.65
 	HubRulebookDedupShared  = 6
@@ -142,7 +142,7 @@ const (
 
 	// sameRule is the bigram Jaccard threshold above which two standing lines are treated as duplicates.
 	sameRule = 0.45
-	// sameCoverageOverlap / sameCoverageShared define L1 semantic coverage overlap (section: Overlap >= 0.60).
+	// sameCoverageOverlap / sameCoverageShared define L1 semantic coverage overlap (Overlap >= 0.60).
 	sameCoverageOverlap = 0.60
 	sameCoverageShared  = 6
 	// sameColdRule / sameColdShared catch near-duplicate cold-start L0 lines.
@@ -167,7 +167,7 @@ const (
 	HardTag      = hardTagPrefix
 )
 
-// the contract standing profile (final the design contract and section the contract, core track B):
+// Standing profile modes:
 //
 //   - StandingProfileLegacy ("legacy", default) keeps the v05/v06 band allocator, budgets, output
 //     structure and serialization exactly as before; switching back is a rollback.
@@ -211,7 +211,7 @@ const (
 	Core15HardViolationPromoteCount = 3
 )
 
-// NormalizeStandingProfile canonicalizes the the contract standing profile; empty or unknown values default
+// NormalizeStandingProfile canonicalizes the standing profile; empty or unknown values default
 // to legacy so every existing caller and serialized output stays unchanged.
 func NormalizeStandingProfile(s string) string {
 	if strings.EqualFold(strings.TrimSpace(s), StandingProfileCore15) {
@@ -230,7 +230,7 @@ func ClampResidentBytes(n int) int {
 }
 
 // StandingBudget holds the mathematically verified v0.6 continuous elastic standing budget allocation
-// over B in [BudgetTierMin=800, BudgetTierMax=16384] (v2.1 section, design contract-② & section invariant).
+// over B in [BudgetTierMin=800, BudgetTierMax=16384].
 //
 // Invariants across all 15,585 integer budgets B in [800, 16384]:
 //   - Cap0 + Cap1A + Cap1B + Cap2 + Cap3 + OverheadReserve == B
@@ -254,7 +254,7 @@ type StandingBudget struct {
 
 // AllocateStandingBudget computes the continuous elastic standing budget allocation across the full
 // domain B in [800, 16384] using exact byte-tier constants, explicit 8 B/line overhead reserve
-// (residentOverhead=3 + 5 B tag), and Band 3 as the strict remainder (v2.1 section).
+// (residentOverhead=3 + 5 B tag), and Band 3 as the strict remainder.
 func AllocateStandingBudget(budget int) StandingBudget {
 	b := ClampResidentBytes(budget)
 	estMaxLines := max(StandingMinEstLines, (b+StandingEstBytesPerLine-1)/StandingEstBytesPerLine)
@@ -372,7 +372,7 @@ func guardrailLimits(total int) (maxBytes, maxCount int) {
 }
 
 // RulebookRule is a read-only projection of one active Hub managed rulebook entry (e.g. sample-rulebook)
-// passed into standing compilation to enforce zero managed-rulebook duplicates in memsrc (check, V8①).
+// passed into standing compilation to enforce zero managed-rulebook duplicates in memsrc.
 type RulebookRule struct {
 	ID          string
 	Rulebook    string
@@ -386,15 +386,15 @@ type RulebookRule struct {
 
 // ResidentOptions configures optional v0.6 standing compilation gates and allocator A/B selection.
 type ResidentOptions struct {
-	// AllocMode selects StandingAllocV06 (default, empty) or StandingAllocV05 (legacy three-tier for M3 A/B).
-	// The reserved value StandingProfileCore15 also selects the the contract core15 selector through the
+	// AllocMode selects StandingAllocV06 (default, empty) or StandingAllocV05 (legacy three-tier).
+	// The reserved value StandingProfileCore15 also selects the core15 selector through the
 	// compileStandingWithOptions effective-options projection (which copies AllocMode).
 	AllocMode string
-	// StandingProfile selects the the contract nucleus explicitly ("" / "legacy" keeps the v05/v06 allocator;
+	// StandingProfile selects the core15 nucleus explicitly ("" / "legacy" keeps the v05/v06 allocator;
 	// "core15" runs the deterministic <=15-rule priority selection). Direct ResidentWithinWithOptions callers
 	// use this field; the memory.entries page path threads the resolved profile via Params and AllocMode.
 	StandingProfile string
-	// HubRulebook holds the active read-only snapshot from rulebook.Cache for pre-compile dedup (check, V8①).
+	// HubRulebook holds the active read-only snapshot from rulebook.Cache for pre-compile dedup.
 	HubRulebook []RulebookRule
 	// Tombstones holds shared lineage rejection tombstones enforced across all bands including Band 0.
 	Tombstones []entry.LineageTombstone
@@ -427,7 +427,7 @@ const (
 )
 
 // NormalizeStandingAllocMode canonicalizes a standing allocator mode string ("v05" or "v06", defaulting to "v06").
-// The reserved the contract profile value "core15" passes through so the profile survives the
+// The reserved profile value "core15" passes through so the profile survives the
 // compileStandingWithOptions effective-options projection and reaches the core15 branch.
 func NormalizeStandingAllocMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
@@ -561,12 +561,12 @@ type Candidate struct {
 	Subjects           []string // optional topic/key tags for Hub rulebook semantic-key dedup
 	MemoryClassV06     string   // universal_contract | workflow_policy | env_procedure | ephemeral
 	PermissionPolarity string   // grant_or_relax | restrict_or_verify | neutral
-	RankScore          float64  // 11-07 tie-breaking rank score
-	DemotedByConflict  bool     // 11-07 conflict loser (0.5x rank demotion)
+	RankScore          float64  // tie-breaking rank score
+	DemotedByConflict  bool     // conflict loser (0.5x rank demotion)
 	ViolationDays      int      // distinct violation days for Tier 1 [硬] sorting
-	RecentViol60d      int      // violations/counter-examples in the last 60 days (the contract core15 final sort key)
+	RecentViol60d      int      // violations/counter-examples in the last 60 days (core15 final sort key)
 	// AnchorTerms carries structured object anchors projected from a curated entry's fields
-	// (Object / Impact.Object / Scopes / World subject-target). It is read ONLY by the the contract
+	// (Object / Impact.Object / Scopes / World subject-target). It is read ONLY by the
 	// core15 no-anchor ranking key; the legacy allocator never reads it, so legacy selection is
 	// unchanged. Synthetic/direct callers may instead populate Subjects.
 	AnchorTerms []string
@@ -689,7 +689,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		asOfDay = nowFn().Format("2006-01-02")
 	}
 
-	// the contract core15 profile: a separate deterministic selector with its own safety gates and hard caps.
+	// core15 standing profile: a separate deterministic selector with its own safety gates and hard caps.
 	// The legacy v05/v06 path below is untouched for ""/"legacy", so legacy selection and serialization
 	// stay byte-identical. The profile arrives either via ResidentOptions.StandingProfile (direct callers
 	// and tests) or via AllocMode="core15" (the memory.entries page path through compileStandingWithOptions).
@@ -727,8 +727,8 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			}
 			continue
 		}
-		// Pre-compilation Hub rulebook.Cache dedup gate (check / 12-01 V8① / invariant): blocks duplicates across
-		// Band 0 hot slot, Band 1, Band 2 [硬]/[契], and Band 3 so memsrc standing carries 0 SAMPLE-RULEBOOK duplicates.
+		// Pre-compilation Hub rulebook.Cache dedup gate: blocks duplicates across
+		// Band 0 hot slot, Band 1, Band 2 [硬]/[契], and Band 3 so memsrc standing carries 0 managed-rulebook duplicates.
 		if len(opts.HubRulebook) > 0 {
 			if matched, ref := matchesHubRulebook(c, opts.HubRulebook); matched {
 				if c.ID != "" {
@@ -737,7 +737,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				continue
 			}
 		}
-		// workflow_policy 60-day quiet decay gate (check, v2.1 section).
+		// workflow_policy 60-day quiet decay gate.
 		if c.isWorkflowPolicy() && c.Last != "" && asOfDay != "" {
 			if age, ok := entry.AgeDays(c.Last, asOfDay); ok && age >= WorkflowPolicyDecayDays {
 				if c.ID != "" {
@@ -746,7 +746,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				continue
 			}
 		}
-		// Band 0 Hot Slot invariant & v0.7 D12 safety gate: adhoc shells, S6 reporting scripts, ephemeral, and grant_or_relax polarity never enter Band 0.
+		// Band 0 Hot Slot safety gate: adhoc shells, S6 reporting scripts, ephemeral, and grant_or_relax polarity never enter Band 0.
 		if b == BucketHot {
 			stripped := StripStandingTag(c.Text)
 			if strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassEphemeral)) {
@@ -1631,7 +1631,7 @@ func candidateLineageIDs(c Candidate) []string {
 //  1. Direct ID / LedgerRef identity match;
 //  2. Explicit CoveredIDs absorption (one candidate's CoveredIDs contains the other's ID or LedgerRef);
 //  3. Dual-source guardrail evidence overlap (both are BucketGuardrail and share a backing EvidenceID/CoveredID,
-//  closing W48's seed_confirmed vs ledger_synced guardrail duplication from v2.1 section).
+//     preventing seed_confirmed vs ledger_synced guardrail duplication).
 //
 // Distinct non-guardrail L1/overview patterns that merely cite a common L0 EvidenceID are NOT conflated.
 func sharesStandingIdentity(a, b Candidate) bool {
@@ -1672,7 +1672,7 @@ func sharesStandingIdentity(a, b Candidate) bool {
 
 // sharesCoverageLineage reports whether an unchosen candidate c is covered by a standing item via canonical
 // lineage penetration: direct identity/LedgerRef/CoveredIDs match, or (for L0 entries, portrait claims, and
-// guardrails) shared normalized EvidenceIDs / CoveredIDs (v0.6 section / check).
+// guardrails) shared normalized EvidenceIDs / CoveredIDs.
 func sharesCoverageLineage(c, standing Candidate) bool {
 	if sharesStandingIdentity(c, standing) {
 		return true
@@ -1844,7 +1844,7 @@ func formatRulebookRef(r RulebookRule) string {
 
 // matchesHubRulebook checks whether c duplicates any active Hub managed rulebook entry (e.g. sample-rulebook)
 // via (1) lineage/ID/ExtID match, (2) normalized norm.Q text equality, (3) bigram similarity (Jaccard >= 0.48
-// or Overlap >= 0.65 with Shared >= 6, or concise containment), or (4) semantic key / topic overlap (check, V8①).
+// or Overlap >= 0.65 with Shared >= 6, or concise containment), or (4) semantic key / topic overlap.
 func matchesHubRulebook(c Candidate, rules []RulebookRule) (bool, string) {
 	if len(rules) == 0 {
 		return false, ""
@@ -1995,7 +1995,7 @@ func matchesHubRulebook(c Candidate, rules []RulebookRule) (bool, string) {
 	return false, ""
 }
 
-// coveredByStanding implements the v0.6 lineage-penetrating semantic coverage contract (section, section #1):
+// coveredByStanding implements v0.6 lineage-penetrating semantic coverage:
 // c is covered by an already-chosen standing item x iff:
 //  1. Lineage penetration: c and x share canonical identity across ID, LedgerRef, CoveredIDs, or EvidenceIDs
 //     (eliminating false budget_full across [硬]/[契]/[界]/[画]/[原] even when wording diverges), OR
@@ -2086,7 +2086,7 @@ type conflictCluster struct {
 	poleB *regexp.Regexp
 }
 
-// Generic AI-collaboration conflict clusters used by the anti-contradiction guard (section #3):
+// Generic AI-collaboration conflict clusters used by the anti-contradiction guard:
 // when a one-sided generic principle hits one pole and a locked [硬] hard rule hits the opposite pole of the same
 // cluster, the specific [硬] rule wins and the opposing generic principle is suppressed.
 var hardConflictClusters = []conflictCluster{
@@ -2123,7 +2123,7 @@ var (
 	negStripRe       = regexp.MustCompile(`(?i)(?:不要|禁止|切勿|绝不|严禁|不许|不得|避免|不能|不可|不把|不将|不再|必须|一律|始终|总是|务必|应该|应当|别|\b(?:never|do\s+not|don'?t|avoid|always|must|strictly)\b)`)
 )
 
-// contradictsHardRule reports whether a generic principle conflicts with any locked [硬] rule (section #3).
+// contradictsHardRule reports whether a generic principle conflicts with any locked [硬] rule.
 // Principles that already carry balanced two-sided Poles are treated as conditionally reconciled and allowed.
 func contradictsHardRule(princ Candidate, hardRules []Candidate) (bool, string) {
 	if len(hardRules) == 0 {
@@ -2660,7 +2660,7 @@ func curatedCandidateWithMode(st *store.State, e *entry.Entry, tpl map[string]bo
 }
 
 // HotSlotCandidate returns e as a Band 0 (Hot Slot) candidate when it is either genuinely user-owned Pinned or
-// an active Fast-Path temporary hard contract within HotSlotTTLDays, enforcing all hard bans and invariant safety gates.
+// an active Fast-Path temporary hard contract within HotSlotTTLDays, enforcing all hard bans and Band 0 safety gates.
 func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now time.Time) (Candidate, bool) {
 	if e == nil {
 		return Candidate{}, false
@@ -2702,7 +2702,7 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 	if permPol == entry.PermissionGrantOrRelax {
 		return Candidate{}, false
 	}
-	// v0.7 D12 / Dispute 6 Band 0 secondary gate: only direct self-correction or durable=true entries pass,
+	// Band 0 secondary gate: only direct self-correction or durable=true entries pass,
 	// excluding one_off, ephemeral, adhoc_shell, and grant_or_relax so they never consume Band 0's 4 slots.
 	if !entry.PassesBand0SecondaryGate(e) {
 		return Candidate{}, false
@@ -2846,7 +2846,7 @@ func HubRulebookDuplicate(c Candidate, rules []RulebookRule) (bool, string) {
 }
 
 // ---------------------------------------------------------------------------
-// the contract core15 standing nucleus (final the design contract, section the contract).
+// Core15 standing nucleus selector.
 //
 // This is a deterministic, I/O-free selector: it only ranks the Candidate metadata the compilation
 // already projected (pin/edit flags, guardrail band, hard+user-confirmed, structured subjects anchors,
@@ -2856,7 +2856,7 @@ func HubRulebookDuplicate(c Candidate, rules []RulebookRule) (bool, string) {
 
 // core15IsRuleCandidate reports whether c belongs to the core-nucleus candidate universe: current
 // rules and anti-misread boundaries (plus pinned/hard sovereign entries), excluding pure [画] profile
-// and [原] principle lines, which self-card/atlas (the contract/2.2) projects into the self card and memory map.
+// and [原] principle lines, which the self-card and atlas surface projects into the self card and memory map.
 func core15IsRuleCandidate(c Candidate) bool {
 	if c.Pinned || c.GuardrailExempt || c.Hard {
 		return true
@@ -2899,7 +2899,7 @@ func core15HasObjectAnchor(c Candidate) bool {
 }
 
 // Core15AnchorTerms merges the candidate's structured subject tags and curated-entry anchor projection,
-// bounded/deduped by the same the contract subject contract.
+// bounded/deduped by the same core15 subject-welding rules.
 func Core15AnchorTerms(c Candidate) []string {
 	return Core15WeldSubjects(c.Subjects, c.AnchorTerms)
 }
@@ -2908,7 +2908,7 @@ func Core15AnchorTerms(c Candidate) []string {
 // RecentViol60d is the explicit window projection; when the legacy compiler only populated the
 // cumulative/14-day counters, RecentViol14d is a strict subset of the 60-day window and serves as a
 // deterministic lower-bound key. Zero means no recorded recent counter; the stable input order then
-// decides ties, exactly as section requires.
+// decides ties deterministically.
 func core15Violations60(c Candidate) int {
 	if c.RecentViol60d > 0 {
 		return c.RecentViol60d
@@ -2916,7 +2916,7 @@ func core15Violations60(c Candidate) int {
 	return c.RecentViol14d
 }
 
-// core15Less implements the locked section priority cascade as a lexicographic descending key:
+// core15Less implements the five-level priority cascade as a lexicographic descending key:
 //
 //	1a. user-pinned; 1b. user hand-edited / user-authored / user-owned;
 //	2. [界] guardrail band;
@@ -2951,7 +2951,7 @@ func core15Less(a, b Candidate) bool {
 	}
 	// Final deterministic tiebreak by ID: the candidate assembly order on the wantTrace=false page
 	// path comes from map iteration and is not stable across runs. Equal priority/violation keys must
-	// still yield a reproducible roster for identical state (section "保证确定性可复现").
+	// still yield a reproducible roster for identical state.
 	if a.ID != b.ID {
 		return a.ID < b.ID
 	}
@@ -3001,9 +3001,9 @@ func Core15RuleBytes(cs []Candidate) int {
 	return n
 }
 
-// Core15TotalBytes is the total standing-set byte measure under the 8,192 B outer cap. In the contract
-// the core nucleus is the whole standing set (self card and map are self-card/atlas), so it equals
-// Core15RuleBytes today; the separate helper keeps the outer invariant explicit.
+// Core15TotalBytes is the total standing-set byte measure under the 8,192 B outer cap. For core15
+// the core nucleus is the whole standing set (self card and map are separate surfaces), so it equals
+// Core15RuleBytes today; the separate helper keeps the outer cap explicit.
 func Core15TotalBytes(cs []Candidate) int { return Core15RuleBytes(cs) }
 
 // core15OtherSectionTag reports the leading non-hard section tag of a rendered
@@ -3048,17 +3048,17 @@ func core15IsHardMarked(c Candidate) bool {
 }
 
 // core15ProtectedHard is the generic hard-rule floor class. It covers every ACTIVE hard
-// rule that carries a sovereignty or real-violation signal: user-confirmed hard rules
+// rule that carries a sovereignty or violation signal: user-confirmed hard rules
 // (seed/user-owned/user_confirmed), hard rules with a recent 14-day violation
 // (RecentViol14d > 0), or hard rules with a high cumulative violation count
 // (ViolationCount >= Core15HardViolationPromoteCount). High-frequency violation-promoted
 // extracted rules with SeedConfirmed=false/UserOwned=false qualify here even though the
-// plain section cascade ranks them below the user-confirmed hard tier; this is the
-// structural gap the core-lane high-density drill exposed (a repeatedly violated hard boundary
-// was pushed out of the 15-seat nucleus by a monopoly of [界] guardrail lines).
+// plain cascade ranks them below the user-confirmed hard tier; without this floor, a
+// repeatedly violated hard boundary could be pushed out of the 15-seat nucleus by a
+// monopoly of [界] guardrail lines.
 //
 // The predicate is purely structural over projected metadata: it contains no personal
-// wording and applies identically to any deployment's synthetic or real ledger.
+// wording and applies uniformly to any ledger.
 func core15ProtectedHard(c Candidate) bool {
 	if !core15IsHardMarked(c) {
 		return false
@@ -3089,7 +3089,7 @@ func core15HardFloorLess(a, b Candidate) bool {
 }
 
 // core15QuotaCut applies the count cap (Core15MaxRules) with the hard-rule floor.
-// ranked is the deduped pool in the locked section cascade order. The returned roster is
+// ranked is the deduped pool in priority cascade order. The returned roster is
 // kept in cascade order so the existing priority presentation (pinned -> user-owned ->
 // [界] -> confirmed hard -> anchor/violation keys) is unchanged whenever no floor swap
 // is needed. When the plain top-15 would admit fewer than Core15HardFloorSeats
@@ -3194,7 +3194,7 @@ func core15ApplyHardTags(chosen []Candidate) {
 	}
 }
 
-// SelectCore15 is the pure the contract core-nucleus selector with the history-lane hard-rule floor. It
+// SelectCore15 is the pure core15 nucleus selector with the hard-rule floor. It
 // filters to current rule/guardrail candidates, sorts by the priority cascade, collapses
 // cross-carrier duplicates, applies the count cap with the generic hard-rule quota
 // balance (core15QuotaCut), stamps the [硬] layer marker, then enforces the 1,600 B
@@ -3212,7 +3212,7 @@ func SelectCore15(cands []Candidate) []Candidate {
 		pool = append(pool, c)
 	}
 	sort.SliceStable(pool, func(i, j int) bool { return core15Less(pool[i], pool[j]) })
-	// pass check: collapse the same rule arriving through multiple carriers
+	// Collapse the same rule arriving through multiple carriers
 	// (a curated state entry and a ledger item with verbatim-identical text)
 	// before the count/byte caps, so a duplicate cannot occupy two of the 15
 	// nucleus slots. The first (highest-priority) occurrence is kept.
@@ -3371,7 +3371,7 @@ func core15DedupBodyKey(text string) string {
 // (16) terms, each at most MaxSubject (80) bytes, UTF-8 safe, trimmed, non-empty, deduplicated
 // case-insensitively with first-occurrence order preserved. It never invents terms.
 //
-// hub-exit-support project-scope protection (P1 review fix): when any input carries a valid
+// Project-scope protection: when any input carries a valid
 // "scope:project:<slug>" marker, one of the 16 slots is reserved for it exactly as
 // collectBoundedSubjects does, so a prefix of 16 ordinary terms can never crowd the project
 // scope tag out of the final list.
@@ -3475,7 +3475,7 @@ func core15Resident(cands []Candidate, asOfDay string, wantTrace bool, opts Resi
 			}
 			continue
 		}
-		// Pre-compilation Hub rulebook.Cache dedup gate (check / V8①).
+		// Pre-compilation Hub rulebook.Cache dedup gate.
 		if len(opts.HubRulebook) > 0 {
 			if matched, ref := matchesHubRulebook(c, opts.HubRulebook); matched {
 				if c.ID != "" {

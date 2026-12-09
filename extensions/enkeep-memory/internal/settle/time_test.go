@@ -6,8 +6,8 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// TestValidPrecision covers the section half-open rule and the three precisions,
-// including the G7 month-precision boundary semantics.
+// TestValidPrecision covers the half-open interval rule and the three precisions,
+// including month-precision boundary semantics.
 func TestValidPrecision(t *testing.T) {
 	cases := []struct {
 		name string
@@ -39,11 +39,11 @@ func TestValidPrecision(t *testing.T) {
 	}
 }
 
-// TestAsOfKindAgnostic_G14 is the G14 universality table: the same interval
+// TestAsOfKindAgnostic verifies the kind-agnostic universality table: the same interval
 // matrix is attached to every one of the six EntryKind values and AsOf must
 // return identical inclusion patterns. The kind-specific lifecycle differences
 // are then exercised through Succeed/CanSucceed and the natural vt.t expiry.
-func TestAsOfKindAgnostic_G14(t *testing.T) {
+func TestAsOfKindAgnostic(t *testing.T) {
 	// One old interval [2020-01, 2024-01) and one current interval [2024-01, open).
 	makeRecords := func(k entry.EntryKind) []Record {
 		return []Record{
@@ -84,9 +84,9 @@ func TestAsOfKindAgnostic_G14(t *testing.T) {
 	}
 }
 
-// TestSucceedLifecyclePolicies_G14 verifies the six-kind lifecycle table from
-// section: the same mechanical interval write is gated by each kind's policy.
-func TestSucceedLifecyclePolicies_G14(t *testing.T) {
+// TestSucceedLifecyclePolicies verifies the six-kind lifecycle policy table:
+// the same mechanical interval write is gated by each kind's policy.
+func TestSucceedLifecyclePolicies(t *testing.T) {
 	old := &Record{ID: "g14-old", Value: "synth-old", Kind: entry.KindState,
 		Vt: &entry.ValidTime{F: "2020-01", T: "", P: "month"}}
 	newPlain := &Record{ID: "g14-new", Value: "synth-new", Kind: entry.KindState,
@@ -124,7 +124,7 @@ func TestSucceedLifecyclePolicies_G14(t *testing.T) {
 					t.Fatalf("Succeed unexpectedly wrote T=%q for kind %s", got.Vt.T, tc.oldKind)
 				}
 			}
-			// Input must not be mutated (invariant purity).
+			// Input must not be mutated.
 			if old.Vt.T != "" {
 				t.Fatal("Succeed mutated the original record")
 			}

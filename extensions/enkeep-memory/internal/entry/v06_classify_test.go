@@ -279,7 +279,7 @@ func TestSceneTypeAndISOWeekProvenance(t *testing.T) {
 		{Source: SrcAsk, Ref: "asks/card-1", Day: "2026-10-12", Authority: AuthDirectSelfCorrection, Quote: "q2"},
 		{Source: SrcAgent, Ref: "agents/s1", Day: "2026-10-19", SessionClass: SessionDirectHuman, Role: "user", Quote: "q3"},
 		{Source: SrcAgent, Ref: "agents/s2", Day: "2026-10-20", SessionClass: SessionCodingAgent, Role: "user", Quote: "q4"},
-		{Source: SrcAgent, Ref: "agents/s3", Day: "2026-10-21", SessionClass: "", Role: "user", Quote: "q5"}, // invariant: empty session_class -> ""
+		{Source: SrcAgent, Ref: "agents/s3", Day: "2026-10-21", SessionClass: "", Role: "user", Quote: "q5"}, // empty session_class -> ""
 		{Source: SrcChat, Ref: "chats/team", Day: "2026-10-26", Role: "user", Quote: "q6"},
 		{Source: SrcRecording, Ref: "rec/m1", Day: "2026-11-02", Role: "user", Quote: "q7"},
 		{Source: SrcMemory, Ref: "memory/notes.md", Day: "2026-11-09", Role: "user", Quote: "s6-ignored"},
@@ -291,7 +291,7 @@ func TestSceneTypeAndISOWeekProvenance(t *testing.T) {
 		SceneDecisionCard,
 		SceneHumanSession,
 		SceneAgentWorkflow,
-		"", // conservative invariant
+		"", // empty session_class stays unset conservatively
 		SceneIMChat,
 		SceneMeetingOrDoc,
 		"", // S6 excluded

@@ -23,7 +23,7 @@ import (
 
 // sliceStateBefore returns a shallow-cloned, time-clean view of st containing only entries first seen before cutoff
 // (YYYY-MM-DD) and evidence lines strictly before cutoff, with Count and Last recomputed so neither entry.Score,
-// entry.Hard nor L1 synthesis can peek at post-cutoff data (unified design section).
+// entry.Hard nor L1 synthesis can peek at post-cutoff data.
 func sliceStateBefore(st *store.State, cutoff string) *store.State {
 	return sliceStateBeforeWithMode(st, cutoff, sliceByFirstSeen)
 }
@@ -209,7 +209,7 @@ func collabOverviewFor(ovs map[string]*overview.State, day string) *overview.Sta
 }
 
 // hardevalL1Rebuild runs time-clean offline L1 rebuilds from scratch at one or more cutoff dates (YYYY-MM-DD),
-// writing <out-dir>/<cutoff>.json for use with hardeval collab-run -overview-dir (unified design section).
+// writing <out-dir>/<cutoff>.json for use with hardeval collab-run -overview-dir.
 func hardevalL1Rebuild(args []string) error {
 	fs := flag.NewFlagSet("hardeval l1-rebuild", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")

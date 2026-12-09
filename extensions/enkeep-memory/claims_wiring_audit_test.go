@@ -1086,7 +1086,7 @@ func TestAppSelfCardDurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *tes
 	}
 	offJSON, _ := json.Marshal(resOff)
 	if !strings.Contains(string(offJSON), "Oil copper watering spouts monthly") {
-		t.Fatalf("precondition failed: off self-card/atlas response missing %s: %s", rExcl.ID, offJSON)
+		t.Fatalf("precondition failed: off self-card and atlas response missing %s: %s", rExcl.ID, offJSON)
 	}
 	ledger1, err := memsrc.LoadFreezeLedger(dir)
 	if err != nil {
@@ -1107,7 +1107,7 @@ func TestAppSelfCardDurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *tes
 	}
 	shadowJSON, _ := json.Marshal(resShadow)
 	if string(shadowJSON) != string(offJSON) {
-		t.Fatalf("shadow self-card/atlas output diverged from off:\nshadow: %s\noff: %s", shadowJSON, offJSON)
+		t.Fatalf("shadow self-card and atlas output diverged from off:\nshadow: %s\noff: %s", shadowJSON, offJSON)
 	}
 	ledger2, err := memsrc.LoadFreezeLedger(dir)
 	if err != nil {
@@ -1150,14 +1150,14 @@ func TestAppSelfCardDurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *tes
 	foundKeep := false
 	for _, ent := range resOnAfter.Entries {
 		if ent.ID == rExcl.ID || strings.Contains(ent.Text, "Oil copper watering spouts monthly") {
-			t.Fatalf("same-day user exclusion under on did not take effect on self-card/atlas surface (including profile:*): surfaced %+v", ent)
+			t.Fatalf("same-day user exclusion under on did not take effect on self-card and atlas surface (including profile:*): surfaced %+v", ent)
 		}
 		if ent.ID == rKeep.ID && strings.Contains(ent.Text, "Keep potting bench swept at dusk") {
 			foundKeep = true
 		}
 	}
 	if !foundKeep {
-		t.Fatalf("unrelated rule %s vanished from self-card/atlas surface: %+v", rKeep.ID, resOnAfter.Entries)
+		t.Fatalf("unrelated rule %s vanished from self-card and atlas surface: %+v", rKeep.ID, resOnAfter.Entries)
 	}
 	ledger4, err := memsrc.LoadFreezeLedger(dir)
 	if err != nil {
@@ -1187,10 +1187,10 @@ func TestAppSelfCardDurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *tes
 		`Oil copper watering spouts monthly`,
 	} {
 		if !strings.Contains(string(backOffJSON), wantSub) {
-			t.Fatalf("rollback off self-card/atlas output missing literal %q:\n%s", wantSub, backOffJSON)
+			t.Fatalf("rollback off self-card and atlas output missing literal %q:\n%s", wantSub, backOffJSON)
 		}
 		if !strings.Contains(string(shadowJSON), wantSub) {
-			t.Fatalf("shadow self-card/atlas output missing literal %q:\n%s", wantSub, shadowJSON)
+			t.Fatalf("shadow self-card and atlas output missing literal %q:\n%s", wantSub, shadowJSON)
 		}
 	}
 	ledger5, err := memsrc.LoadFreezeLedger(dir)
@@ -1623,7 +1623,7 @@ func TestPortraitOverviewAndDimClaimsReadSynthesisFilteringAndOffShadowLiteral(t
 // TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
 // verifies that under claims_read=on (regardless of wire_applicability),
 // any self-fact entry carrying a user-grade partial exclusion MUST NOT enter a
-// self-card/atlas self-card slot; under off and shadow, both slots emit byte-identically.
+// self-card slot; under off and shadow, both slots emit byte-identically.
 func TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
 	t.Setenv(curate.WireApplicabilityEnv, "")
@@ -1715,7 +1715,7 @@ func TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
 	offSlots, offRaw := runW2(curate.ClaimsReadOff, false)
 	shadowSlots, shadowRaw := runW2(curate.ClaimsReadShadow, false)
 	if string(offRaw) != string(shadowRaw) {
-		t.Fatalf("shadow self-card/atlas diverged from off:\nshadow: %s\noff: %s", shadowRaw, offRaw)
+		t.Fatalf("shadow self-card and atlas output diverged from off:\nshadow: %s\noff: %s", shadowRaw, offRaw)
 	}
 	if _, ok := offSlots["w2:selfcard:career.level"]; !ok || !strings.Contains(offSlots["w2:selfcard:career.level"], "synthetic-level-keep") {
 		t.Fatalf("off self-card missing kept slot: %+v", offSlots)
@@ -1728,7 +1728,7 @@ func TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
 	}
 
 	// Under claims_read=on (BOTH wire=false and wire=true): slotExcl MUST NOT
-	// enter the self-card/atlas self-card, while slotKeep stays present.
+	// enter the self-card surface, while slotKeep stays present.
 	for _, wireOn := range []bool{false, true} {
 		onSlots, _ := runW2(curate.ClaimsReadOn, wireOn)
 		if _, ok := onSlots["w2:selfcard:career.level"]; !ok || !strings.Contains(onSlots["w2:selfcard:career.level"], "synthetic-level-keep") {

@@ -765,7 +765,7 @@ func TestV07CrashBeforeTruncateReplayIdempotency(t *testing.T) {
 	}
 }
 
-// Test 4: Band 0 secondary gate (D12) + 7-day rolling fast_cue_hits -> obs_kept < 30% auto-retraction (Dispute 6).
+// Test 4: Band 0 secondary gate + 7-day rolling fast_cue_hits -> obs_kept < 30% auto-retraction.
 func TestV07Band0SecondaryGateAndFastCuePrecisionBreaker(t *testing.T) {
 	t.Run("band0_secondary_gate_and_4_slot_protection", func(t *testing.T) {
 		day := "2026-12-02"

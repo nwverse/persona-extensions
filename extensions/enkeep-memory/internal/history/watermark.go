@@ -13,7 +13,7 @@ import (
 // message count at last complete scan, the chat's last message time and when the check ran.
 // Count growth is the cheap signal that a chat has new days to locate.
 //
-// The optional fields are all omitempty so watermark.json written by history-discovery pass stays
+// The optional fields are all omitempty so watermark.json written by earlier discovery passes stays
 // readable:
 //   - Source records the KB source id observed for the chat (list or meta). A lightweight
 //     source-filter skip record sets Source+CheckedAt with Scanned=false, so a restrictive

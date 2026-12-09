@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// TestV08HubParity_TurnLedgerConcurrent8WayRace verifies Opus check / hub-parity:
+// TestV08HubParity_TurnLedgerConcurrent8WayRace verifies concurrent turn-ledger isolation:
 // 8 concurrent decisions_query calls on the same session under -race produce 0 duplicate IDs
 // while every call retains the full 3,072 B budget.
 func TestV08HubParity_TurnLedgerConcurrent8WayRace(t *testing.T) {
@@ -88,7 +88,7 @@ func TestV08HubParity_TurnLedgerConcurrent8WayRace(t *testing.T) {
 	}
 }
 
-// TestV08HubParity_TurnLedgerLRUEviction1024 verifies the 1,024-session in-process LRU cap (design contract / hub-parity).
+// TestV08HubParity_TurnLedgerLRUEviction1024 verifies the 1,024-session in-process LRU cap.
 func TestV08HubParity_TurnLedgerLRUEviction1024(t *testing.T) {
 	led := newHubTurnRecallLedger(hubTurnLedgerMaxSessions)
 	for i := 0; i < hubTurnLedgerMaxSessions; i++ {
@@ -142,7 +142,7 @@ func TestV08HubParity_IntraCallSameTextDedup(t *testing.T) {
 	}
 }
 
-// TestV08HubParity_EntryProjectMatchAndResolveRecallProject directly tests hub-parity contract invariants.
+// TestV08HubParity_EntryProjectMatchAndResolveRecallProject tests entry project matching and recall project resolution.
 func TestV08HubParity_EntryProjectMatchAndResolveRecallProject(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -181,9 +181,9 @@ func TestV08HubParity_EntryProjectMatchAndResolveRecallProject(t *testing.T) {
 	}
 }
 
-// TestV08X4_CarPreflightAndDeliveryReplayArmV8Synthetic verifies end-to-end Arm-0 vs Arm-V8 wiring
+// TestV08CarPreflightAndDeliveryReplayArmV8Synthetic verifies end-to-end Arm-0 vs Arm-V8 wiring
 // in both `hardeval car-preflight -arm-v8` and `hardeval delivery-replay -arm-v8` using synthetic data.
-func TestV08X4_CarPreflightAndDeliveryReplayArmV8Synthetic(t *testing.T) {
+func TestV08CarPreflightAndDeliveryReplayArmV8Synthetic(t *testing.T) {
 	defer memsrc.ClearPagePoolCache()
 	dir := t.TempDir()
 
@@ -328,13 +328,13 @@ func TestV08X4_CarPreflightAndDeliveryReplayArmV8Synthetic(t *testing.T) {
 	if rm.ArmV8VsArm0Delta == nil || rm.ArmV8VsArm0Delta.WithinTurnDupDropped != rm.Arm0WithinTurnDups.Total {
 		t.Fatalf("unexpected Arm-V8 vs Arm-0 delta: %+v", rm.ArmV8VsArm0Delta)
 	}
-	// Verify other-project entry t-other-proj was excluded from Arm-V8 recall via hub-parity project-map!
+	// Verify other-project entry t-other-proj was excluded from Arm-V8 recall via the project map.
 	rawV8Mem, err := os.ReadFile(filepath.Join(carOut, "armv8-r0-memories.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(rawV8Mem), "t-other-proj") {
-		t.Fatalf("Arm-V8 failed hub-parity exclusion of other-project entry t-other-proj: %s", rawV8Mem)
+		t.Fatalf("Arm-V8 failed project-map exclusion of other-project entry t-other-proj: %s", rawV8Mem)
 	}
 
 	// 2. Run hardeval delivery-replay -arm-v8.

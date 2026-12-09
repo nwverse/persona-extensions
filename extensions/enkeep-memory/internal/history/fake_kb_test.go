@@ -6,7 +6,7 @@ import (
 	"sync"
 )
 
-// fakeKB is an in-memory KBReader for history-discovery unit tests. It records meta/day call order and
+// fakeKB is an in-memory KBReader for history discovery unit tests. It records meta/day call order and
 // can inject not-found or arbitrary errors. All fields are guarded by mu so the concurrent
 // queue/discovery tests can race it safely.
 type fakeKB struct {

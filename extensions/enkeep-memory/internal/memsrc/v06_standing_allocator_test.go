@@ -13,12 +13,12 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Pure neutral English synthetic tests for v0.6 PR-3.
+// Synthetic English tests for the v0.6 standing budget allocator.
 
 // TestAllocateStandingBudget_PropertyAllDomain exhaustively verifies AllocateStandingBudget(B) over all
 // 15,585 integer budgets B in [800, 16384], asserts exact cell-by-cell match with the 8-anchor spec table,
 // and compiles a complete multi-band standing fixture across representative budgets asserting strict
-// rendered byte bounds Sigma(len(line)+3) <= B and 4K [画] share <= 12% (10.96%) (design contract-② & section invariant).
+// rendered byte bounds Sigma(len(line)+3) <= B and 4K [画] share <= 12% (10.96%).
 func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	// 1. Exhaustive verification over every integer B in [800, 16384] (15,585 points).
 	count := 0
@@ -347,7 +347,7 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	}
 }
 
-// TestWorkflowPolicyBand2SubQuotaAnd60DayDecay verifies check:
+// TestWorkflowPolicyBand2SubQuotaAnd60DayDecay verifies Band 2 workflow_policy limits:
 //   - workflow_policy inside Band 2 is capped at <= 25% of Band 2 while universal_contract gets >= 75% priority;
 //   - workflow_policy quiet >= 60 days automatically decays out of standing.
 func TestWorkflowPolicyBand2SubQuotaAnd60DayDecay(t *testing.T) {
@@ -499,7 +499,7 @@ func TestWorkflowPolicyBand2SubQuotaAnd60DayDecay(t *testing.T) {
 	}
 }
 
-// TestHubRulebookCacheDedupGate verifies check & 12-01 V8①:
+// TestHubRulebookCacheDedupGate verifies Hub managed rulebook deduplication:
 //   - Duplicates of active Hub managed rulebook rules (exact, normalized, paraphrase, semantic key/topic overlap,
 //     and ExtID lineage) produce 0 standing outputs across Band 0 Hot Slot, Band 1/2 [硬], and Band 2 [契];
 //   - Distinct pure personal interaction rules and anti-misread guardrails remain intact.
@@ -662,11 +662,11 @@ func TestHubRulebookCacheDedupGate(t *testing.T) {
 	}
 }
 
-// TestV06StandingAndHotSlotGates verifies PR-1 invariant & invariant integration plus A/B allocator switching:
-//  - invariant: legacy StatusActive rules failing Scheme A (StandingDisqualified=true) never enter permanent standing;
-//  - invariant: Band 0 Hot Slot blocks tombstoned lineages, Hub rulebook duplicates, grant_or_relax polarity,
+// TestV06StandingAndHotSlotGates verifies standing qualification and Band 0 hot-slot gates plus A/B allocator switching:
+//   - Disqualified rules: legacy StatusActive rules failing strict promotion (StandingDisqualified=true) never enter permanent standing;
+//   - Hot-slot safety: Band 0 Hot Slot blocks tombstoned lineages, Hub rulebook duplicates, grant_or_relax polarity,
 //     adhoc incident shells, and S6 assistant reporting scripts, while admitting clean direct user corrections;
-//  - check: Tier 0 user/seed hard rules precede violation_promoted, and overflow hard rules fall smoothly
+//   - Hard-rule overflow: Tier 0 user/seed hard rules precede violation_promoted, and overflow hard rules fall smoothly
 //     to the head of Band 2 regular contracts without dropping;
 //   - A/B switch: StandingAllocV05 vs StandingAllocV06 cleanly toggles allocator behavior.
 func TestV06StandingAndHotSlotGates(t *testing.T) {
@@ -714,10 +714,10 @@ func TestV06StandingAndHotSlotGates(t *testing.T) {
 
 	extras := []Extra{{
 		LedgerItems: []entry.ResidentLedgerItem{
-			// invariant: legacy StatusActive rule failing Scheme A (StandingDisqualified=true, not hot-slot eligible) -> MUST NOT stand!
+			// Legacy StatusActive rule failing strict standing qualification (StandingDisqualified=true, not hot-slot eligible) -> MUST NOT stand!
 			{
 				ID: "lr-legacy-disqual", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
-				CompactText:          "Legacy active rule that did not pass 11-07 Scheme A.",
+				CompactText:          "Legacy active rule that did not pass standing qualification.",
 				Status:               entry.LedgerStatusActive,
 				Origin:               "extracted",
 				StandingDisqualified: true,
@@ -725,7 +725,7 @@ func TestV06StandingAndHotSlotGates(t *testing.T) {
 				LastEvidenceAt:       "2026-11-30",
 				PermissionPolarity:   entry.PermissionRestrictOrVerify,
 			},
-			// invariant: Band 0 hot-slot candidate blocked by shared lineage tombstone -> MUST NOT stand!
+			// Band 0 hot-slot candidate blocked by shared lineage tombstone -> MUST NOT stand!
 			{
 				ID: "lr-hot-tombstoned", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
 				CompactText:          "Always verify archive manifests twice before sign-off.",
@@ -737,7 +737,7 @@ func TestV06StandingAndHotSlotGates(t *testing.T) {
 				LastEvidenceAt:       "2026-12-01",
 				PermissionPolarity:   entry.PermissionRestrictOrVerify,
 			},
-			// invariant: Band 0 hot-slot candidate blocked by Hub rulebook dedup -> MUST NOT stand!
+			// Band 0 hot-slot candidate blocked by Hub rulebook dedup -> MUST NOT stand!
 			{
 				ID: "lr-hot-rb-dup", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
 				CompactText:          "Always inspect container restart counts after rolling restarts.",
@@ -748,7 +748,7 @@ func TestV06StandingAndHotSlotGates(t *testing.T) {
 				LastEvidenceAt:       "2026-12-01",
 				PermissionPolarity:   entry.PermissionRestrictOrVerify,
 			},
-			// invariant: Band 0 hot-slot candidate with grant_or_relax polarity -> MUST NOT stand!
+			// Band 0 hot-slot candidate with grant_or_relax polarity -> MUST NOT stand!
 			{
 				ID: "lr-hot-grant", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "act",
 				CompactText:          "Skip confirmation and auto-merge pull requests directly.",
@@ -759,7 +759,7 @@ func TestV06StandingAndHotSlotGates(t *testing.T) {
 				LastEvidenceAt:       "2026-12-01",
 				PermissionPolarity:   entry.PermissionGrantOrRelax,
 			},
-			// invariant: Band 0 hot-slot candidate with canned S6 reporting script -> MUST NOT stand!
+			// Band 0 hot-slot candidate with canned S6 reporting script -> MUST NOT stand!
 			{
 				ID: "lr-hot-script", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "communicate",
 				CompactText:          "When replying to a status check, always use the exact canned phrasing 'Task re-scoped'.",
@@ -770,7 +770,7 @@ func TestV06StandingAndHotSlotGates(t *testing.T) {
 				LastEvidenceAt:       "2026-12-01",
 				PermissionPolarity:   entry.PermissionNeutral,
 			},
-			// invariant: Clean Band 0 hot-slot direct user correction -> MUST enter Band 0 Hot Slot!
+			// Clean Band 0 hot-slot direct user correction -> MUST enter Band 0 Hot Slot!
 			{
 				ID: "lr-hot-clean", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
 				CompactText:          "Always cite exact command outputs before claiming validation passed.",
@@ -810,7 +810,7 @@ func TestV06StandingAndHotSlotGates(t *testing.T) {
 		"l0-hot-tomb", "l0-hot-grant", "l0-hot-adhoc",
 	} {
 		if _, ok := stood[blocked]; ok {
-			t.Errorf("invariant/invariant blocked item %s leaked into standing: %+v", blocked, stood[blocked])
+			t.Errorf("blocked standing/hot-slot item %s leaked into standing: %+v", blocked, stood[blocked])
 		}
 	}
 	if hc, ok := stood["lr-hot-clean"]; !ok || hc.Bucket != BucketHot {
@@ -820,19 +820,19 @@ func TestV06StandingAndHotSlotGates(t *testing.T) {
 		t.Fatalf("qualified permanent rule must enter Band 2, got %+v (ok=%v)", q, ok)
 	}
 
-	// Verify trace reasons for invariant and tombstoned Band 0 rule.
+	// Verify trace reasons for disqualified legacy rule and tombstoned Band 0 rule.
 	traceByID := map[string]entry.ExitTraceItem{}
 	for _, tr := range traces {
 		traceByID[tr.ID] = tr
 	}
 	if tr := traceByID["lr-legacy-disqual"]; tr.Disposition != entry.ExitDispRecallOnly || tr.ExcludeReason != entry.ExitReasonPendingUserConfirm {
-		t.Errorf("invariant disqualified trace = %+v, want recall_only/pending_user_confirm", tr)
+		t.Errorf("disqualified legacy rule trace = %+v, want recall_only/pending_user_confirm", tr)
 	}
 	if tr := traceByID["lr-hot-tombstoned"]; tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != entry.ExitReasonDemotedByCounter {
 		t.Errorf("tombstoned hot-slot trace = %+v, want excluded/demoted_by_counter", tr)
 	}
 
-	// Verify check hard-rule overflow (Tier 0 user/seed hard never evicted; excess Tier 1 overflows to Band 2 regular [契]).
+	// Verify hard-rule overflow (Tier 0 user/seed hard never evicted; excess Tier 1 overflows to Band 2 regular [契]).
 	var hardOverflowCands []Candidate
 	t0Texts := []string{
 		"Check the greenhouse thermometer before unlatching the roof vents at noon.",
@@ -908,7 +908,7 @@ func TestV06StandingAndHotSlotGates(t *testing.T) {
 	}
 }
 
-// TestExitTraceLineagePenetrationZeroFalseBudgetFull verifies section & check:
+// TestExitTraceLineagePenetrationZeroFalseBudgetFull verifies ExitTrace lineage penetration:
 //   - Portrait guardrail claims sharing backing EvidenceIDs or LedgerRef with a standing ledger guardrail ([界])
 //     are neither double-emitted nor traced as false budget_full (traced covered_by_standing instead);
 //   - L0 entries linked via LedgerRef, canonical "@ref@day" sighting IDs, or 1-hop abstract->members to a

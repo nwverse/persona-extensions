@@ -29,7 +29,7 @@ var counterPrompt string
 //go:embed counter.schema.json
 var counterSchema []byte
 
-// Bounds of the weekly pass (unified design section, section): principle facets are clustered into compact 3–15 item groups
+// Weekly synthesis bounds: principle facets are clustered into compact 3–15 item groups
 // packed into at most synthBatches calls of synthBatchItems items each (avoiding 90-item grab-bags); interaction and
 // tools rules go through SyncContracts; every passing pattern is checked by counterSearch.
 const (
@@ -1043,7 +1043,7 @@ func earliestHistoryDay(st *store.State, end, cutoff string) string {
 	return best
 }
 
-// isConfirmedSeed reports whether e is a user-confirmed seed that is already Stable (v0.5 section).
+// isConfirmedSeed reports whether e is a user-confirmed seed that is already Stable.
 func isConfirmedSeed(e *entry.Entry) bool {
 	if e == nil || e.Origin != entry.Seed || e.Status != entry.Stable {
 		return false
@@ -1064,7 +1064,7 @@ func hasConfirmedSeedEvidence(st *store.State, ids []string) bool {
 }
 
 // patternIsGuardrailExempt reports whether p is a pure anti-misread guardrail exempt from sensitive-category
-// eviction and ops_runbook diversion (v0.5 section / section).
+// eviction and ops_runbook diversion.
 func patternIsGuardrailExempt(st *store.State, p *Pattern) bool {
 	if p == nil {
 		return false

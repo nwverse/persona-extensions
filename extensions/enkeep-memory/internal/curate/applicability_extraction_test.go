@@ -1,16 +1,14 @@
 package curate
 
-// E2 (applicability redesign, package E2 "extraction carries provenance") tests
-// for the review-check mechanism after the strong-model review. Every fixture here is
-// fully synthetic: English invented sentences, "synth-" ids
+// Applicability provenance-extraction tests. Every fixture here is
+// synthetic: English invented sentences, "synth-" ids
 // and placeholder names. The tests are offline and make zero model calls.
 //
-// review-check keeps the scope WRITING byte-identical to main (an empty model scope is
-// still filled with [global] by scopesOf) and adds the transitional
-// Entry.ScopeDefaulted truth marker, set only for daily/21+ answers whose
+// Default scope writing stays byte-identical to the legacy path (an empty model scope is
+// still filled with [global] by scopesOf) while adding the transitional
+// Entry.ScopeDefaulted marker, set only for daily/21+ answers whose
 // model scope names no place. The roster byte-baseline with the expanded
-// mixed population is recorded from origin/main on a temporary branch and
-// compared in roster_baseline_test.go.
+// mixed population is compared in roster_baseline_test.go.
 
 import (
 	"bytes"
@@ -50,11 +48,11 @@ func e2ProvenanceUnit() (*Unit, triage.Decision) {
 	return u, d
 }
 
-// TestE2ScopesOfDefaultGlobalMatchesMain pins the review-check decision: scope writing
-// is unchanged from main, so an empty/blank scope (or a time-only token that
-// globalScope still classifies as global) fills [ScopeGlobal], with the
-// Tools+object anchor preserved. The truth marker is tested separately.
-func TestE2ScopesOfDefaultGlobalMatchesMain(t *testing.T) {
+// TestScopesOfDefaultGlobalMatchesMain pins default scope writing:
+// an empty/blank scope (or a time-only token that globalScope still classifies
+// as global) fills [ScopeGlobal], with the Tools+object anchor preserved. The
+// ScopeDefaulted marker is tested separately.
+func TestScopesOfDefaultGlobalMatchesMain(t *testing.T) {
 	knownTable := &known{byName: map[string][]string{"synth-project-alpha": []string{"projects/synth-proj-a"}}}
 	cases := []struct {
 		name   string
@@ -96,11 +94,11 @@ func TestE2ScopesOfDefaultGlobalMatchesMain(t *testing.T) {
 	}
 }
 
-// TestE2UnitProvenanceSharedSource verifies the live model-input block is
+// TestUnitProvenanceSharedSource verifies the live model-input block is
 // derived through the shared package from the same values the evidence
 // stamping writes (the stamping itself keeps the main unitCode/
 // UnitSessionClass/unitWorkspace path unchanged).
-func TestE2UnitProvenanceSharedSource(t *testing.T) {
+func TestUnitProvenanceSharedSource(t *testing.T) {
 	u, _ := e2ProvenanceUnit()
 	st := &store.State{}
 	c := &Curator{St: &store.Store{S: st}}
@@ -174,10 +172,10 @@ func TestE2UnitProvenanceSharedSource(t *testing.T) {
 	}
 }
 
-// TestE2UnitCodeMatchesMain pins review-check: unitCode must return the exact same
-// value as origin/main for every branch, including empty ref with kind=segments,
+// TestUnitCodeMatchesMain verifies unitCode returns the expected legacy
+// source code for every branch, including empty ref with kind=segments,
 // bare IDs without a slash, leading spaces, and unknown prefixes.
-func TestE2UnitCodeMatchesMain(t *testing.T) {
+func TestUnitCodeMatchesMain(t *testing.T) {
 	cases := []struct {
 		ref  string
 		kind string
@@ -212,9 +210,9 @@ func TestE2UnitCodeMatchesMain(t *testing.T) {
 	}
 }
 
-// TestE2DigestRequestCarriesProvenance drives the real request builder and
+// TestDigestRequestCarriesProvenance drives the real request builder and
 // decodes the JSON the model would receive.
-func TestE2DigestRequestCarriesProvenance(t *testing.T) {
+func TestDigestRequestCarriesProvenance(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := e2ProvenanceUnit()
 	owner := []string{"Synth Owner"}
@@ -253,12 +251,12 @@ func TestE2DigestRequestCarriesProvenance(t *testing.T) {
 	}
 }
 
-// TestE2CheckObservationDefaultsEmptyScopeToGlobal drives one scope-less
-// observation through checkObservation: under review-check the entry keeps the main
-// global default (Scopes == [global]); the transition marker is attached later
+// TestCheckObservationDefaultsEmptyScopeToGlobal drives one scope-less
+// observation through checkObservation: the entry keeps the default global
+// scope (Scopes == [global]); the ScopeDefaulted marker is attached later
 // by ingestObservations from the answer's prompt version (covered by
-// TestE2ReplayPromptVersionMarkerAndOrigin).
-func TestE2CheckObservationDefaultsEmptyScopeToGlobal(t *testing.T) {
+// TestReplayPromptVersionMarkerAndOrigin).
+func TestCheckObservationDefaultsEmptyScopeToGlobal(t *testing.T) {
 	c := &Curator{Cfg: Config{Language: "en"}}
 	u := &Unit{
 		Ref:    "chats/persona-synth-e2",
@@ -301,12 +299,12 @@ func TestE2CheckObservationDefaultsEmptyScopeToGlobal(t *testing.T) {
 	}
 }
 
-// TestE2ReplayPromptVersionMarkerAndOrigin pins the review-check/review-check replay
-// contract: the same scope-less answer replayed as daily/20 keeps the legacy
+// TestReplayPromptVersionMarkerAndOrigin verifies replay prompt-version handling:
+// the same scope-less answer replayed as daily/20 keeps the legacy
 // OriginVersion and never sets ScopeDefaulted (byte-stable legacy entries),
 // while a daily/21 ingestion sets the marker and labels the entry with the
 // answer's own version.
-func TestE2ReplayPromptVersionMarkerAndOrigin(t *testing.T) {
+func TestReplayPromptVersionMarkerAndOrigin(t *testing.T) {
 	answer := func() string {
 		b, err := json.Marshal(schema.DailyOutput{
 			Observations: []schema.Observation{{
@@ -380,12 +378,12 @@ func TestE2ReplayPromptVersionMarkerAndOrigin(t *testing.T) {
 	}
 }
 
-// TestE2RosterMarkerInvisibleToWire proves the review-check transition marker does
+// TestRosterMarkerInvisibleToWire proves the ScopeDefaulted marker does
 // not change any byte of the Hub roster: rendering the expanded baseline
-// state with every global-scope party marked defaulted yields the identical
+// state with every global-scope entry marked defaulted yields the identical
 // wire Result as the same state without markers (the marker is internal state
 // and is not mapped into the memsrc wire DTO).
-func TestE2RosterMarkerInvisibleToWire(t *testing.T) {
+func TestRosterMarkerInvisibleToWire(t *testing.T) {
 	memsrc.ClearPagePoolCache()
 	stPlain := e2BaselineRosterState()
 	resPlain, _, err := memsrc.HubPageWith(stPlain, nil, e2BaselineExtras(), e2BaselineParams())

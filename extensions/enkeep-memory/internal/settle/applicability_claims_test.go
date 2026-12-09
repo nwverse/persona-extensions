@@ -415,7 +415,7 @@ func TestClaimsTimeTable(t *testing.T) {
 		return s
 	}
 
-	// core-lane said without an end, self-card/atlas later "until 12-20".
+	// project-w1 said without an end, project-w2 later "until 12-20".
 	r := ReadClaims(buildClaims(t,
 		plain("project-w1", "chats/synth-w1", "2026-12-01", true),
 		until("project-w2", "chats/synth-w2", "2026-12-05", "2026-12-20", true),
@@ -806,7 +806,7 @@ func TestFoldWhoAndWhen(t *testing.T) {
 }
 
 func TestFoldWhenDiffersByPlace(t *testing.T) {
-	// Table row 1: core-lane without an end, self-card/atlas later "until 12-20". The places
+	// Table row 1: project-w1 without an end, project-w2 later "until 12-20". The places
 	// disagree, so the widest window goes out and the ends are listed.
 	plain := obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, D: true}, unit: "chats/synth-w1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-w1")}}
 	until := obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-20"}}, unit: "chats/synth-w2", day: "2026-12-05", rows: []entry.ClaimCoord{wsRow("project-w2")}}

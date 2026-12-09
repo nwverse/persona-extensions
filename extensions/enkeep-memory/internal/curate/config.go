@@ -16,7 +16,7 @@ import (
 )
 
 // Config is the extension's settings (persona-extension.json "configuration"; the hub fills in the defaults, and
-// Defaults does the same for dry runs and tests). Every default is the one docs/design.md section settles on.
+// Defaults does the same for dry runs and tests).
 type Config struct {
 	Mode            string `json:"mode"`             // auto (shadow for shadow_days, then review) | shadow | review
 	ShadowDays      int    `json:"shadow_days"`      // 14
@@ -50,20 +50,20 @@ type Config struct {
 	AutoApplyKinds        []string `json:"auto_apply_kinds"`         // default ["person_card"] (v0.5 Tier 1 safe writeback)
 	AutoApplyMinPrecision float64  `json:"auto_apply_min_precision"` // 0.95
 	ProposalExpiryDays    int      `json:"proposal_expiry_days"`     // 14
-	// v0.5 Focus Roster & dual-channel people portrait defaults (Option A).
+	// v0.5 Focus Roster & dual-channel people portrait defaults.
 	FocusPeopleLimit          int  `json:"focus_people_limit"`           // default 25 (range 5..100)
 	PeoplePortraitDualChannel bool `json:"people_portrait_dual_channel"` // default true
-	// v0.6 standing auto-promotion shadow switch and Option B-S6 four-facet switch.
+	// v0.6 standing auto-promotion shadow switch and corroborated S6 four-facet switch.
 	StandingAutoPromote           string `json:"standing_auto_promote,omitempty"`             // "shadow" (default) | "active"
 	OverviewStanding              string `json:"overview_standing,omitempty"`                 // "shadow" (default) | "single" | "direct" (v0.7)
-	AllowS6CorroboratedFourFacets *bool  `json:"allow_s6_corroborated_four_facets,omitempty"` // default true (B-S6 3-condition gated)
-	// StandingProfile is the the contract standing nucleus profile (persona-extension.json
+	AllowS6CorroboratedFourFacets *bool  `json:"allow_s6_corroborated_four_facets,omitempty"` // default true (3-condition gated S6 backflow)
+	// StandingProfile selects the standing nucleus profile (persona-extension.json
 	// "standing_profile"): "" / "legacy" keeps the v05/v06 band allocator byte-identical;
 	// "core15" selects the deterministic <=15-rule core with standing_bytes=8192 and welded
 	// subjects. memory_source.go resolves it with ENKEEP_STANDING_PROFILE env precedence and
 	// memsrc.NormalizeStandingProfile canonicalizes unknown values to legacy.
 	StandingProfile string `json:"standing_profile,omitempty"`
-	// SettleV2 is the the contract new-settler switch (persona-extension.json
+	// SettleV2 enables the v2 settlement engine (persona-extension.json
 	// "settle_v2"): "" / "off" keeps the legacy frequency promotion and every
 	// existing behavior byte-identical; "shadow" runs the pure settle package
 	// read-only alongside the old pipeline and writes a content-free diff report;
@@ -91,16 +91,15 @@ type Config struct {
 	BackfillDays int    `json:"backfill_days"` // the first-run replay's reach in days (4.1); 0: none
 	RerunRange   string `json:"rerun_range"`   // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
 	StaleDays    int    `json:"stale_days"`    // 30
-	// SelfcardAtlas is the the contract self-card/atlas consumption-layer switch
+	// SelfcardAtlas enables the self-card and atlas consumption surface
 	// (persona-extension.json "selfcard_atlas"), a plain boolean defaulting
-	// to false. When false (the locked default) the memory.entries surface, the
+	// to false. When false (the default) the memory.entries surface, the
 	// exit compilation and every existing behavior stay byte-identical. When
-	// true the first block is the frozen self-card/atlas surface: self card projected from
-	// settle core-slot currents, the value-free memory atlas (the contract,
-	// invariant), the <=15-rule core nucleus, and the once-per-day freeze with
-	// C0/C1 correction break; the exit-gate CLI audits the same
-	// surface. SelfcardAtlasOn resolves the ENKEEP_SELFCARD_ATLAS
-	// environment override first (offline/gate evaluation).
+	// true the first block is the frozen self-card and atlas surface: self card projected from
+	// settle core-slot currents, the value-free memory atlas, the <=15-rule
+	// core nucleus, and the once-per-day freeze with C0/C1 correction break;
+	// the exit-gate CLI audits the same surface. SelfcardAtlasOn resolves the
+	// ENKEEP_SELFCARD_ATLAS environment override first (offline/gate evaluation).
 	SelfcardAtlas bool `json:"selfcard_atlas"`
 	// WireApplicability controls whether memory.entries attaches optional folded
 	// applicability blocks (where/who/when) via settle.FoldForWire (default false).
@@ -125,7 +124,7 @@ type Config struct {
 	ModelLongAbove int      `json:"model_long_above"` // 16000
 	ModelTimeout   int      `json:"model_timeout"`    // 180 seconds each candidate may take
 
-	// HistoryLane is the history-config configuration block for the opt-in KB history backfill lane
+	// HistoryLane is the configuration block for the opt-in KB history backfill lane
 	// (default disabled; see history_config.go and docs/extensions/enkeep-memory.md).
 	HistoryLane HistoryLaneConfig `json:"history_lane"`
 }
@@ -160,7 +159,7 @@ func (c Config) FocusLimit() int {
 // is ignored and the saved setting is used.
 const SelfcardAtlasEnv = "ENKEEP_SELFCARD_ATLAS"
 
-// SelfcardAtlasOn resolves the effective the contract switch: the environment override
+// SelfcardAtlasOn resolves the effective selfcard_atlas switch: the environment override
 // wins when it carries a recognized boolean token; otherwise the saved
 // persona setting (default false).
 func (c Config) SelfcardAtlasOn() bool {
@@ -199,7 +198,7 @@ func (c Config) WireApplicabilityOn() bool {
 // than "active" means shadow.
 const StandingAutoPromoteEnv = "ENKEEP_STANDING_AUTO_PROMOTE"
 
-// LedgerPolicy returns the resolved v0.6 ledger governance policy (default: shadow auto-promote + B-S6 gated).
+// LedgerPolicy returns the resolved v0.6 ledger governance policy (default: shadow auto-promote + gated S6 backflow).
 // standing_auto_promote resolves as: $ENKEEP_STANDING_AUTO_PROMOTE > the setting > "shadow".
 func (c Config) LedgerPolicy() ledger.Policy {
 	pol := ledger.DefaultPolicy()
@@ -215,7 +214,7 @@ func (c Config) LedgerPolicy() ledger.Policy {
 	return pol.Normalized()
 }
 
-// v0.7 single-source cut-over of the standing set (Opus final section dispute 2, section D5):
+// Single-source cut-over modes for the standing set:
 //   - "shadow" (default): the standing set is still the 0.6 one (overview patterns stand directly); every completed
 //     daily run also compiles the single-source set and writes a line-by-line anonymous diff of the two, so a week of
 //     diffs is reviewed before the cut-over.
@@ -320,7 +319,7 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 			}
 		}
 	}
-	// history-config History Lane block: refuse malformed dates/windows/source ids, then clamp the
+	// History Lane block: refuse malformed dates/windows/source ids, then clamp the
 	// numeric sub-limits into the process-wide guardrails. The block defaults to disabled.
 	if err := c.HistoryLane.Validate(); err != nil {
 		return c, err

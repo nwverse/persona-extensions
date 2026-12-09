@@ -280,7 +280,7 @@ func TestCardFiltersEphemeralHRNoiseAndConsumesGraphMerges(t *testing.T) {
 	}
 }
 
-// v0.5 section(3)(4): Alias mentions aggregate onto one primary card, third-party mentions preserve
+// Verify alias mentions aggregate onto one primary card, third-party mentions preserve
 // [转述 · 来自 <SpeakerName>] across Card/RenderPage/ExportPersonPortraits, and deep dims + PortraitSummary export cleanly.
 func TestV05AliasAggregationReportedProvenanceAndDualExport(t *testing.T) {
 	contacts := map[string]*entry.Contact{

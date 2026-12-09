@@ -1542,12 +1542,12 @@ func TestClaimsPartialRefusalRestoresPriorRoundAuthoritativeEpoch(t *testing.T) 
 	scBakehouse := []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}
 	scPantry := []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}
 
-	// Publish initial snapshot (ForgetEpoch == 0) before pass.
+	// Publish initial snapshot (ForgetEpoch == 0) before the first pass.
 	c.St.Lock()
 	c.Publish()
 	c.St.Unlock()
 
-	// Build an in-flight fast event snapshotted BEFORE pass (BaseForgetEpoch == 0, scope=Pantry).
+	// Build an in-flight fast event snapshotted before the first pass (BaseForgetEpoch == 0, scope=Pantry).
 	staleEvEntry := synthGardenObsEntry(text, unitRef, day, scPantry, false, nil)
 	staleEvEntry.Evidence[0].N = 9
 	staleEvEntry.ID = EntryID(staleEvEntry.Facet, staleEvEntry.Grain, staleEvEntry.Text, staleEvEntry.Person)
@@ -1565,7 +1565,7 @@ func TestClaimsPartialRefusalRestoresPriorRoundAuthoritativeEpoch(t *testing.T) 
 		ClaimObs:        staleObs,
 	}
 
-	// pass records AuthoritativeReadEpochs[tok] = 1 (retained because fastMu is held by in-flight RunFast).
+	// First pass records AuthoritativeReadEpochs[tok] = 1 (retained because fastMu is held by in-flight RunFast).
 	c.St.Lock()
 	c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-r1")
 	c.forgetClaimsForUnitDayOnce(unitRef, day)
@@ -1574,23 +1574,23 @@ func TestClaimsPartialRefusalRestoresPriorRoundAuthoritativeEpoch(t *testing.T) 
 	c.finishClaimsReread()
 	if got := c.St.S.AuthoritativeReadEpochs[tok]; got != 1 {
 		c.St.Unlock()
-		t.Fatalf("pass AuthoritativeReadEpochs[%s] = %d, want 1", tok, got)
+		t.Fatalf("first pass AuthoritativeReadEpochs[%s] = %d, want 1", tok, got)
 	}
 
-	// pass (forced rerun) advances AuthoritativeReadEpochs[tok] to 2, then hits partial refusal.
-	// Undoing pass MUST restore pass's epoch (1), NOT delete the token!
+	// Second pass (forced rerun) advances AuthoritativeReadEpochs[tok] to 2, then hits partial refusal.
+	// Undoing the second pass MUST restore the first pass's epoch (1), NOT delete the token!
 	c.St.S.ForceReruns = []string{day}
 	c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-r2")
 	c.forgetClaimsForUnitDayOnce(unitRef, day)
 	if got := c.St.S.AuthoritativeReadEpochs[tok]; got != 2 {
 		c.St.Unlock()
-		t.Fatalf("pass AuthoritativeReadEpochs[%s] = %d, want 2", tok, got)
+		t.Fatalf("second pass AuthoritativeReadEpochs[%s] = %d, want 2", tok, got)
 	}
 	c.finishUnitClaimsReread(unitRef, day, true)
 	c.finishClaimsReread()
 	if got := c.St.S.AuthoritativeReadEpochs[tok]; got != 1 {
 		c.St.Unlock()
-		t.Fatalf("undoing pass must restore pass epoch=1 (not delete), got %d", got)
+		t.Fatalf("undoing second pass must restore first pass epoch=1 (not delete), got %d", got)
 	}
 	if err := c.St.Save(); err != nil {
 		c.St.Unlock()
@@ -2456,7 +2456,7 @@ func TestClaimsTwoPhaseSaveFailureRollsBackAllFourMapsAndRoundSucceeds(t *testin
 		}
 	}
 	if !logged {
-		t.Fatalf("expected sanitized Phase 2 failure log line, got %v", logs)
+		t.Fatalf("expected Phase 2 failure log line, got %v", logs)
 	}
 
 	// Once Phase 2 save recovers, next quiescent commit clears all four maps and disk.
@@ -2776,7 +2776,7 @@ func TestClaimsTwoPhaseForgetSourcesPhase2SaveFailureRollsBackAllFourMaps(t *tes
 		}
 	}
 	if !logged {
-		t.Fatalf("expected sanitized Phase 2 failure log line, got %v", logs)
+		t.Fatalf("expected Phase 2 failure log line, got %v", logs)
 	}
 
 	// Once Phase 2 save recovers, the next quiescent commit clears all four maps and disk tables.

@@ -2,9 +2,8 @@ package entry
 
 import "testing"
 
-// TestChannelOfTable is the the contract channel derivation table (the design contract and
-// the the contract task contract): all five channels C0–C4 plus explicit-value, unknown
-// and boundary cases. Every fixture is synthetic.
+// TestChannelOfTable covers the full channel derivation matrix: all five
+// channels C0–C4 plus explicit-value, unknown, and boundary cases. Every fixture is synthetic.
 func TestChannelOfTable(t *testing.T) {
 	cases := []struct {
 		name string
@@ -31,7 +30,7 @@ func TestChannelOfTable(t *testing.T) {
 		{"C2 legacy self line with empty role", Evidence{Source: SrcChat, Ref: "chats/synth-chat-4", Day: "2026-12-05", Who: WhoSelf}, UnitMeta{}, ChannelTyped},
 		{"C2 about-me self report S7", Evidence{Source: SrcAbout, Ref: "about/me", Day: "2026-12-05", Who: WhoSelf, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelTyped},
 
-		// ---- C3 asr: recordings and adapter transcription, invariant floor ----------
+		// ---- C3 asr: recordings and adapter transcription, speech floor --------
 		{"C3 S11 recording with correction authority clamped", Evidence{Source: SrcRecording, Ref: "recordings/synth-rec-1", Day: "2026-12-05", Who: WhoSelf, Role: evidenceRoleUser, Authority: AuthDirectSelfCorrection, Quote: "搞错了，不是甲，是乙"}, UnitMeta{}, ChannelASR},
 		{"C3 S11 explicit correct clamped to asr", Evidence{Source: SrcRecording, Ref: "recordings/synth-rec-2", Day: "2026-12-05", Ch: ChannelCorrect}, UnitMeta{}, ChannelASR},
 		{"C3 S11 explicit typed clamped to asr", Evidence{Source: SrcRecording, Ref: "recordings/synth-rec-3", Day: "2026-12-05", Ch: ChannelTyped, Authority: AuthDirectSelfStatement}, UnitMeta{}, ChannelASR},

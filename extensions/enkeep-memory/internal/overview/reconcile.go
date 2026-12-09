@@ -67,8 +67,7 @@ type (
 	}
 )
 
-// Reconcile runs one global Sonnet reconciliation pass over all used principles and universal contracts in s
-// (v0.4.0 section Stage 2):
+// Reconcile runs one global model reconciliation pass over all used principles and universal contracts in s:
 //  1. Deterministic proper-noun/ops guard routes any lingering ops-bound pattern to KindOpsRunbook;
 //  2. Single Sonnet call merges synonymous duplicates, collapses opposing tensions into a single pattern with Poles,
 //     and reclassifies misplaced ops/contract items.

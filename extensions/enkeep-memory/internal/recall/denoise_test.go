@@ -11,7 +11,7 @@ import (
 
 // synthetic fixtures only.
 
-// TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede verifies section & section (module test point 5):
+// TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede verifies recall denoising:
 //  1. Jaccard >= 0.60 near-duplicate folding keeps 1 representative preferring higher authority / recency.
 //  2. Weak relation triples (about, same_circle, stale passing edges, "X 和 self 合作", bare "X 和 Y 合作") are filtered.
 //  3. Generic entities ("记忆插件", "self", "用户", "同事") and pure hex short strings ("a1b2c3d4", "deadbeef") never trigger 1-hop expansion.

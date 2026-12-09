@@ -227,7 +227,7 @@ func TestAboutMeAndMemoryFiles(t *testing.T) {
 	}
 }
 
-// Payload-First (0.4.0 section): work-methodology rules do not inherit conversation/space sensitivity or model
+// Payload-First sensitivity (0.4.0): work-methodology rules do not inherit conversation/space sensitivity or model
 // tone/topic labels, and filing/merging avoids unconditional union contagion (<50% sensitive members do not taint).
 func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")

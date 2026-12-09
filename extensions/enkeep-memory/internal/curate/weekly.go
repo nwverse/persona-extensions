@@ -1339,7 +1339,7 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	run := &store.Run{ID: fmt.Sprintf("revalidate-%d", c.now().Unix()), Kind: "revalidate", Counts: map[string]int{}}
 	c.beginRevalidateClaimsReread(schema.Ruleset, run.ID)
 	defer c.releaseClaimsReread()
-	// PR-hub-exit-support: stream the indexed Done set instead of the fully loaded map; each replayed
+	// Stream the indexed Done set via the byte-offset index instead of the fully loaded map; each replayed
 	// record's refreshed Ruleset is upserted through PutDone and flushed at release.
 	rangeErr := c.St.RangeDone(func(d *store.Done) error {
 		if d.Step != "daily" || d.Ruleset == schema.Ruleset {

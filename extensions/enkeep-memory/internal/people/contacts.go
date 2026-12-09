@@ -48,7 +48,7 @@ const (
 	Removed = "removed"
 )
 
-// Focus Roster defaults and bounds (v0.5 section).
+// Focus Roster defaults and bounds.
 const (
 	DefaultFocusLimit = 25
 	MinFocusLimit     = 5

@@ -1,10 +1,9 @@
 package main
 
-// the contract marks-path tests (package main): enkeep_mark_wrong writes the
+// Marks-path tests (package main): enkeep_mark_wrong writes the
 // double-key corrections.jsonl tombstone even with settle_v2=off; the page
 // mark-right action writes the matching untombstone; and replaying the old
 // slot value after the tombstone is dropped by the pure settler.
-// All data is synthetic placeholders.
 
 import (
 	"context"
@@ -80,13 +79,13 @@ func TestMarkWrongWritesDoubleKeyTombstoneAndReplayDies(t *testing.T) {
 		t.Fatalf("persisted event invalid: %s", reason)
 	}
 
-	// invariant replay 1: same slot+value under a reworded/new coordinate hits the
+	// Replay 1: same slot+value under a reworded/new coordinate hits the
 	// value fingerprint and is dropped at settlement entry.
 	replayValue := settle.Record{
 		ID: "replay-reworded", Slot: "self|career.level", Value: "synth-level-m", Kind: entry.KindState,
 		Evs: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-replay-new", Day: "2026-12-05", N: 1, Who: entry.WhoSelf, Role: "user"}},
 	}
-	// invariant replay 2: a different value on the SAME bad evidence coordinate hits
+	// Replay 2: a different value on the SAME bad evidence coordinate hits
 	// the coordinate double-key.
 	replayCoord := settle.Record{
 		ID: "replay-coord-key", Slot: "self|career.level", Value: "synth-level-p", Kind: entry.KindState,
@@ -194,7 +193,7 @@ func TestMarkWrongNonSlotEntryWritesNoCorrection(t *testing.T) {
 	}
 }
 
-// P1 round-1: an imported Seed core-slot entry whose evidence carries no
+// An imported Seed core-slot entry whose evidence carries no
 // Ref/Day coordinate must still produce a tombstone when enkeep_mark_wrong
 // marks it wrong, and the page mark-right action must append the matching
 // untombstone with the same deterministic fallback coordinate and value FP.
@@ -210,7 +209,7 @@ func TestMarkWrongSeedWithoutCoordWritesTombstoneAndUntombstone(t *testing.T) {
 		First: "2026-12-01", Last: "2026-12-01",
 		Flags: []string{"seed:enkeep/suite-b-nocoord", "portrait_dim:identity_stage"},
 		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "suite-b-nocoord", Kind: "fact", Confirmed: "2026-12-01"},
-		// Evidence row exists but carries no coordinate (the P1 shape).
+		// Evidence row exists but carries no coordinate.
 		Evidence: []entry.Evidence{{Source: "seed", Who: entry.WhoSelf, Role: "user",
 			Authority: entry.AuthUserConfirmedSeed, Quote: "合成 seed 原话"}},
 	}

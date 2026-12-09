@@ -165,7 +165,7 @@ func With(src kbsrc.Source, hub hubapi.Hub, loc *time.Location) *Source {
 
 // CloneForFast returns an independent *Source sharing the underlying kbsrc.Source and hubapi.Hub
 // with fresh per-pass scratch maps so RunFast can read today's units concurrently with RunDaily/RunWeekly
-// without contending on or overwriting the background pass's cursors and session buffers (v0.7 D8).
+// without contending on or overwriting the background pass's cursors and session buffers.
 func (s *Source) CloneForFast() *Source {
 	if s == nil {
 		return nil
@@ -438,7 +438,7 @@ func (s *Source) note(code, name string, err error) {
 	}
 }
 
-// partial records a source read short of what was asked (the cards without history-executor's paging): there, and waiting.
+// partial records a source read short of what was asked (such as cards when the hub lacks paging): there, and waiting.
 func (s *Source) partial(code, name, change, note string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -1,10 +1,10 @@
 package memsrc
 
-// the contract core15 standing-profile tests (final the design contract / section the contract).
+// Core15 standing-profile tests.
 //
 // Every fixture here is synthetic: placeholder ids (wp15-*), generic tool/project
 // tokens (tool-synth-*, project-synth-*), and invented Chinese rule text.
-// The tests pin the locked contract:
+// The tests verify:
 //   - legacy profile stays the unchanged allocator and omits standing_bytes on the wire;
 //   - core15 applies the five-level priority cascade deterministically;
 //   - hard caps: <= 15 rules, <= 1600 B rule segment, <= 8192 B total, standing_bytes=8192;
@@ -87,7 +87,7 @@ func TestNormalizeStandingProfile(t *testing.T) {
 	}
 }
 
-// TestSelectCore15PriorityCascade pins the exact section ordering on one candidate per priority
+// TestSelectCore15PriorityCascade pins the five-level priority ordering on one candidate per priority
 // class, fed in a shuffled input order.
 func TestSelectCore15PriorityCascade(t *testing.T) {
 	cands := []Candidate{
@@ -308,8 +308,8 @@ func TestWeldSubjectsContract(t *testing.T) {
 	}
 }
 
-// TestWeldSubjectsProjectScopeReservation is the P1 review regression: 16 ordinary terms ahead of
-// one hub-exit-support "scope:project:<slug>" marker must not crowd the project scope tag out of the 16-slot wire
+// TestWeldSubjectsProjectScopeReservation checks that 16 ordinary terms ahead of
+// one "scope:project:<slug>" marker do not crowd the project scope tag out of the 16-slot wire
 // list. The welder reserves the final slot for the scope marker (same contract as
 // collectBoundedSubjects): 15 ordinary terms + the scope tag survive, order preserved.
 func TestWeldSubjectsProjectScopeReservation(t *testing.T) {

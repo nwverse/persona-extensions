@@ -455,11 +455,11 @@ func TestV07App_ConcurrentFastPathDuringDailyImmediatelyVisibleInMemoryPage(t *t
 	}
 }
 
-// TestP2B_RunFastPureFastSeenKeepsCachesHotSkipsStateSaveAndPersistsAcrossRestart verifies P2-B:
+// TestRunFastPureFastSeenKeepsCachesHotSkipsStateSaveAndPersistsAcrossRestart verifies that pure FastSeen updates keep caches hot and persist without rewriting state.json:
 // when RunFast only advances FastSeen cursors (0 LiveDeltaFastObserve substantive changes),
 // memCache.gen stays unchanged, pagePoolCache stays hit, state.json write count is 0,
 // and cursors persist to fast-seen.json and survive restart (store.Open union).
-func TestP2B_RunFastPureFastSeenKeepsCachesHotSkipsStateSaveAndPersistsAcrossRestart(t *testing.T) {
+func TestRunFastPureFastSeenKeepsCachesHotSkipsStateSaveAndPersistsAcrossRestart(t *testing.T) {
 	memsrc.ClearPagePoolCache()
 	t.Cleanup(memsrc.ClearPagePoolCache)
 
@@ -579,10 +579,10 @@ func TestP2B_RunFastPureFastSeenKeepsCachesHotSkipsStateSaveAndPersistsAcrossRes
 	}
 }
 
-// TestP2B_ScheduleTickDoesNotBlockRunFastWhileStoreLocked verifies P2-B:
+// TestScheduleTickDoesNotBlockRunFastWhileStoreLocked verifies that scheduled ticks do not block RunFast while the store is locked:
 // backfillNext(), ran(), and tick() never deadlock on a.c.St.Lock() while Daily holds the store lock,
 // so RunFast still executes on cadence during a long daily pass.
-func TestP2B_ScheduleTickDoesNotBlockRunFastWhileStoreLocked(t *testing.T) {
+func TestScheduleTickDoesNotBlockRunFastWhileStoreLocked(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -651,10 +651,10 @@ func TestP2B_ScheduleTickDoesNotBlockRunFastWhileStoreLocked(t *testing.T) {
 	}
 }
 
-// TestP2C_SingleflightExtrasAndPersonPortraitsAndContextCancel verifies P2-C:
+// TestSingleflightExtrasAndPersonPortraitsAndContextCancel verifies singleflight deduplication and context cancellation for extras and person portraits:
 //   - Concurrent cold misses on memoryExtras / cachedPersonPortraits coalesce via singleflight to 1 build;
 //   - a.memory exits immediately when ctx is already canceled.
-func TestP2C_SingleflightExtrasAndPersonPortraitsAndContextCancel(t *testing.T) {
+func TestSingleflightExtrasAndPersonPortraitsAndContextCancel(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {

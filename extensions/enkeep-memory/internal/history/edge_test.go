@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// pass P1-5a: a final JSONL record without a trailing newline is returned by
+// A final JSONL record without a trailing newline is returned by
 // ReadBytes together with io.EOF and must still be streamed (the old loop returned on
 // EOF before processing the data and silently dropped the last line).
 func TestAppendOnlyLogLastLineWithoutNewline(t *testing.T) {
@@ -81,7 +81,7 @@ func TestMonthlyRawArchiveLastLineWithoutNewline(t *testing.T) {
 	}
 }
 
-// pass P1-5b: the YYYY-MM month key must reject impossible months (2025-13, 2025-00).
+// The YYYY-MM month key must reject impossible months (2025-13, 2025-00).
 func TestValidMonthStrict(t *testing.T) {
 	for _, ok := range []string{"2025-01", "2025-12", "2000-06", "1999-01"} {
 		if !validMonth(ok) {

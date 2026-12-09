@@ -31,7 +31,7 @@ import (
 // curate threshold/streaming predicates (internal/curate/thresholds.go and
 // streaming_daily.go); the settler only owns slot adjudication here.
 
-// recordHistoryEra reports whether a record is entirely history-era. The history-executor
+// recordHistoryEra reports whether a record is entirely history-era. The history
 // executor stamps every evidence row of its records; a record with no evidence
 // or any non-history row is treated as live so the gate never isolates a mixed
 // or unstamped batch by accident.
@@ -48,7 +48,7 @@ func recordHistoryEra(rec Record) bool {
 }
 
 // partitionHistoryRecords splits the filtered candidate records into the live
-// lane and the invariant history lane, preserving input order in each partition.
+// lane and the history lane, preserving input order in each partition.
 func partitionHistoryRecords(recs []Record) (live, history []Record) {
 	live = make([]Record, 0, len(recs))
 	history = make([]Record, 0)
@@ -80,7 +80,7 @@ func historicalFromCurrent(cv CurrentValue) HistoricalValue {
 }
 
 // adjudicateHistoryEra runs the pure adjudication over history-era records and
-// merges the result into d under the invariant promotion policy. It is called after
+// merges the result into d under the era promotion policy. It is called after
 // the live-lane adjudication has already populated d.Current for this slot.
 func adjudicateHistoryEra(d *Decision, slot string, spec SlotSpec, recs []Record, asOf string, aliases map[string]string) {
 	if len(recs) == 0 {
@@ -117,7 +117,7 @@ func adjudicateHistoryEra(d *Decision, slot string, spec SlotSpec, recs []Record
 	d.Disputed = append(d.Disputed, hd.Disputed...)
 	d.Dropped = append(d.Dropped, hd.Dropped...)
 
-	// invariant promotion gate. The live adjudication already owns d.Current for this
+	// Era promotion gate: the live adjudication already owns d.Current for this
 	// slot when the daily lane has a present value. A stable slot with no live
 	// current may receive the channel-qualified history fill (stamped with the
 	// era and its historical Vt date); every other history current view is
@@ -134,7 +134,7 @@ func adjudicateHistoryEra(d *Decision, slot string, spec SlotSpec, recs []Record
 }
 
 // sortHistorical deterministically orders the Historical bucket so repeated
-// settlement and replay produce byte-identical decisions (guard).
+// settlement and replay produce byte-identical decisions.
 func sortHistorical(h []HistoricalValue) {
 	sort.Slice(h, func(i, j int) bool {
 		if h[i].Slot != h[j].Slot {

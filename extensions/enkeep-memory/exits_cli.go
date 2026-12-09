@@ -112,15 +112,15 @@ func exitsCmd(args []string) error {
 	return nil
 }
 
-// ErrExitGateFailed is returned by exitGateCmd when one or more the contract hard
+// ErrExitGateFailed is returned by exitGateCmd when one or more hard exit-gate
 // checks fail; main maps any command error to exit code 1.
 var ErrExitGateFailed = errors.New("exit gate checks failed")
 
 // exitGateCmd: enkeep-memory exit-gate -state <state dir|state.json> [-claims-read off|shadow|on] [-lang en|zh-Hans] [-today YYYY-MM-DD]
 //
-// the contract deterministic exit audit: compiles the same self-card/atlas surface the
+// Deterministic exit audit: compiles the same self-card and atlas surface that the
 // selfcard_atlas read path serves (self card from settle core slots, the
-// value-free atlas with the invariant defense, and the <=15-rule core nucleus) and
+// value-free atlas with its no-value-leak defense, and the <=15-rule core nucleus) and
 // runs the four hard checks. It prints the structured JSON report and returns
 // ErrExitGateFailed (non-zero process exit) when any check fails, with the
 // failing item details inside the report's checks[].failures. Read-only: no
@@ -163,8 +163,8 @@ func exitGateCandidatesWithClaims(st *store.State, src offlineExitSources, today
 	return cands
 }
 
-// runExitGateWithClaims loads a state directory/file, assembles the self-card/atlas surface
-// with the same projections as the service path and returns the the contract report.
+// runExitGateWithClaims loads a state directory/file, assembles the self-card and atlas surface
+// with the same projections as the service path and returns the exit-gate report.
 func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*memsrc.ExitGateReport, error) {
 	claimsRead, claimsReadSource, err := resolveOfflineClaimsReadFlag(claimsReadFlag, curate.ClaimsReadOn)
 	if err != nil {
@@ -251,7 +251,7 @@ func recallCmd(args []string) error {
 	return nil
 }
 
-// ReviewBundleSummary captures machine-checkable acceptance metrics for the 6 v0.4.0 review artifacts.
+// ReviewBundleSummary captures machine-checkable acceptance metrics for the 6 bundle artifacts.
 type ReviewBundleSummary struct {
 	StateDir                   string         `json:"state_dir"`
 	OutDir                     string         `json:"out_dir"`
@@ -364,7 +364,7 @@ var (
 	// auditIncidentShellRe flags a standing line that still carries a one-off "verified on <environment>" incident
 	// shell instead of a reusable rule. Generic wording only; no product, host or service names.
 	auditIncidentShellRe = regexp.MustCompile(`(?i)在\s*\S{0,24}\s*上验证(?:成功|通过)|\bverified\s+(?:working\s+)?on\s+\S+`)
-	// auditProfileSupRe flags an agent role assignment ("担任…协调者", "…平台协调者") leaking into the user profile.
+	// auditProfileSupRe flags an agent role assignment ("担任…主管", "…平台主管") leaking into the user profile.
 	auditProfileSupRe = regexp.MustCompile(`担任.{0,10}主管|(?:平台|网关|方向)主管`)
 )
 

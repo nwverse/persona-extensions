@@ -1206,13 +1206,12 @@ func TestReviewN6UnverifiedMarksAndMinorFixes(t *testing.T) {
 	}
 }
 
-// TestScopeProjectRequiresKnownProjects pins RE1-F1 and RE1-F8:
-// entry.ScopeProject binds a place limit when its normalized name matches
-// KnownProjects, matches a code-stamped Evidence.Workspace on the entry, or
-// the entry comes from an imported Seed (Seed != nil). Unresolved references,
-// person names, machine names, and unbacked names with nil KnownProjects stay
-// unstated (shown without note in their origin project; shown with citation
-// in other projects).
+// TestScopeProjectRequiresKnownProjects verifies that entry.ScopeProject binds a place
+// limit when its normalized name matches KnownProjects, matches a code-stamped
+// Evidence.Workspace on the entry, or comes from an imported Seed (Seed != nil).
+// Unresolved references, person names, machine names, and unbacked names with nil
+// KnownProjects stay unstated (shown without note in their origin project; shown with
+// citation in other projects).
 func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 	now := "2026-12-06"
 	known := []string{"project-alpha", "project-beta"}
@@ -1260,8 +1259,8 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 		})
 	}
 
-	// RE1-F8: nil KnownProjects STILL binds when the ScopeProject name matches
-	// a code-stamped Evidence.Workspace on this entry (rule 2).
+	// Nil KnownProjects still binds when the ScopeProject name matches
+	// a code-stamped Evidence.Workspace on this entry.
 	nilListBackedByEv := ComputeApplicability(ApplicabilityInput{
 		ID:     "re1-f1-nil-list",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
@@ -1293,51 +1292,51 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 			nilListUnbacked.Place.Value, nilListUnbacked.Place.Basis)
 	}
 
-	// RE1-F8: C17 shape (seed-only, nil KnownProjects) stays limited and hidden in main.
+	// Seed-only entry with nil KnownProjects stays limited and hidden in main.
 	mainSess := reviewSession(Place{System: SystemPersona}, true, ActorMain, now)
 	c17NilList := ComputeApplicability(ApplicabilityInput{
-		ID:     "re1-f8-c17-nil",
+		ID:     "seed-only-nil-known",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		Seed:   &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
 	})
 	if c17NilList.Place.Value != TriLimited || !containsPlace(c17NilList.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-ws"}) {
-		t.Fatalf("RE1-F8 C17 nil list: value=%q limited=%+v, want limited(legacy-archive/old-ws)",
+		t.Fatalf("seed-only nil KnownProjects: value=%q limited=%+v, want limited(legacy-archive/old-ws)",
 			c17NilList.Place.Value, c17NilList.Place.LimitedTo)
 	}
 	if got := Match(c17NilList, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("RE1-F8 C17 nil list in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
+		t.Errorf("seed-only nil KnownProjects in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
 	}
 
-	// RE1-F8: C2 shape (legacy evidence workspace, nil KnownProjects) stays limited and hidden in main.
+	// Legacy evidence workspace with nil KnownProjects stays limited and hidden in main.
 	c2NilList := ComputeApplicability(ApplicabilityInput{
-		ID:     "re1-f8-c2-nil",
+		ID:     "legacy-ws-nil-known",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-workspace-alpha"}},
 		Evidence: []entry.Evidence{{
 			Source: "legacy-archive", Ref: "archive/ws-c2", Day: "2026-11-18", Workspace: "old-workspace-alpha",
 		}},
 	})
 	if c2NilList.Place.Value != TriLimited || !containsPlace(c2NilList.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-workspace-alpha"}) {
-		t.Fatalf("RE1-F8 C2 nil list: value=%q limited=%+v, want limited(legacy-archive/old-workspace-alpha)",
+		t.Fatalf("legacy evidence workspace nil KnownProjects: value=%q limited=%+v, want limited(legacy-archive/old-workspace-alpha)",
 			c2NilList.Place.Value, c2NilList.Place.LimitedTo)
 	}
 	if got := Match(c2NilList, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("RE1-F8 C2 nil list in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
+		t.Errorf("legacy evidence workspace nil KnownProjects in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
 	}
 
-	// RE1-F8: M5-1 input with current-system-only KnownProjects (no legacy workspace names)
-	// MUST stay limited and hidden in the main conversation via rule 3 (Seed != nil).
+	// Imported legacy seed with current-system-only KnownProjects (no legacy workspace names)
+	// MUST stay limited and hidden in the main conversation because Seed != nil.
 	m5OnlyCurrentKnown := ComputeApplicability(ApplicabilityInput{
-		ID:            "re1-f8-m5-current-only",
+		ID:            "legacy-seed-current-only",
 		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		KnownProjects: []string{"project-alpha", "project-beta"},
 		Seed:          &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
 	})
 	if m5OnlyCurrentKnown.Place.Value != TriLimited || !containsPlace(m5OnlyCurrentKnown.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-ws"}) {
-		t.Fatalf("RE1-F8 M5-1 with current-only KnownProjects: value=%q limited=%+v",
+		t.Fatalf("legacy seed with current-only KnownProjects: value=%q limited=%+v",
 			m5OnlyCurrentKnown.Place.Value, m5OnlyCurrentKnown.Place.LimitedTo)
 	}
 	if got := Match(m5OnlyCurrentKnown, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
-		t.Errorf("RE1-F8 M5-1 with current-only KnownProjects in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
+		t.Errorf("legacy seed with current-only KnownProjects in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
 	}
 
 	// Known project name (case-insensitive) continues to bind as limited.
@@ -1402,9 +1401,9 @@ func TestScopeProjectRequiresKnownProjects(t *testing.T) {
 	}
 }
 
-// TestUnknownCorrectionDimensionIgnored pins RE1-F2 (final review
-// 9.3 #2): a non-empty unrecognized Dimension is ignored with basis code
-// "correction_dimension_unknown" rather than defaulting to a place exclusion.
+// TestUnknownCorrectionDimensionIgnored verifies that a non-empty unrecognized
+// Dimension is ignored with basis code "correction_dimension_unknown" rather than
+// defaulting to a place exclusion.
 func TestUnknownCorrectionDimensionIgnored(t *testing.T) {
 	now := "2026-12-06"
 	beta := reviewPersonaProject("project-beta")
@@ -1412,88 +1411,87 @@ func TestUnknownCorrectionDimensionIgnored(t *testing.T) {
 
 	// Global NotHere with unrecognized dimension "time" must NOT hide anything.
 	timeDim := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f2-time",
+		ID: "unknown-dim-time",
 		Corrections: []ApplicabilityCorrection{{
 			ID: "u1", Type: ApplicabilityNotHere, Dimension: "time", All: true,
 		}},
 	})
 	if timeDim.Place.ExcludeAll || timeDim.Actor.ExcludeAll {
-		t.Fatalf("RE1-F2 unknown dim set ExcludeAll: place=%v actor=%v", timeDim.Place.ExcludeAll, timeDim.Actor.ExcludeAll)
+		t.Fatalf("unknown dim set ExcludeAll: place=%v actor=%v", timeDim.Place.ExcludeAll, timeDim.Actor.ExcludeAll)
 	}
 	if !containsString(timeDim.Place.Basis, "correction_dimension_unknown") {
-		t.Errorf("RE1-F2 Place.Basis=%v missing correction_dimension_unknown", timeDim.Place.Basis)
+		t.Errorf("Place.Basis=%v missing correction_dimension_unknown", timeDim.Place.Basis)
 	}
 	if !containsString(timeDim.Actor.Basis, "correction_dimension_unknown") {
-		t.Errorf("RE1-F2 Actor.Basis=%v missing correction_dimension_unknown", timeDim.Actor.Basis)
+		t.Errorf("Actor.Basis=%v missing correction_dimension_unknown", timeDim.Actor.Basis)
 	}
 	if got := Match(timeDim, betaSess); !got.Shown {
-		t.Errorf("RE1-F2 unknown dim must not hide beta: %s %s", got.Reason, got.Detail)
+		t.Errorf("unknown dim must not hide beta: %s %s", got.Reason, got.Detail)
 	}
 
 	// Concrete NotHere with unrecognized dimension "channel" is also ignored.
 	chanDim := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f2-channel",
+		ID: "unknown-dim-channel",
 		Corrections: []ApplicabilityCorrection{{
 			ID: "u2", Type: ApplicabilityNotHere, Dimension: "channel", Place: &beta,
 		}},
 	})
 	if len(chanDim.Place.NotApplicableAt) != 0 || !containsString(chanDim.Place.Basis, "correction_dimension_unknown") {
-		t.Errorf("RE1-F2 channel dim: not_applicable=%+v basis=%v", chanDim.Place.NotApplicableAt, chanDim.Place.Basis)
+		t.Errorf("channel dim: not_applicable=%+v basis=%v", chanDim.Place.NotApplicableAt, chanDim.Place.Basis)
 	}
 
 	// Direct global HereToo with unrecognized dimension must not promote to unlimited.
 	widenDim := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f2-widen",
+		ID: "unknown-dim-widen",
 		Corrections: []ApplicabilityCorrection{{
 			ID: "u3", Type: ApplicabilityHereToo, Dimension: "channel", All: true, DirectUser: true,
 		}},
 	})
 	if widenDim.Place.Value != TriUnstated || widenDim.Actor.Value != TriUnstated {
-		t.Errorf("RE1-F2 unknown dim widen changed values: place=%q actor=%q", widenDim.Place.Value, widenDim.Actor.Value)
+		t.Errorf("unknown dim widen changed values: place=%q actor=%q", widenDim.Place.Value, widenDim.Actor.Value)
 	}
 
 	// Revoking an unknown-dimension event suppresses its basis trace.
 	revoked := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f2-revoked",
+		ID: "unknown-dim-revoked",
 		Corrections: []ApplicabilityCorrection{
 			{ID: "u1", Type: ApplicabilityNotHere, Dimension: "time", All: true},
 			{ID: "r1", Type: ApplicabilityRevoke, Revokes: "u1"},
 		},
 	})
 	if containsString(revoked.Place.Basis, "correction_dimension_unknown") {
-		t.Errorf("RE1-F2 revoked unknown-dim event still emitted basis=%v", revoked.Place.Basis)
+		t.Errorf("revoked unknown-dim event still emitted basis=%v", revoked.Place.Basis)
 	}
 
 	// Compatibility: empty Dimension still infers place/actor from targets.
 	inferred := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f2-infer",
+		ID: "empty-dim-infer",
 		Corrections: []ApplicabilityCorrection{
 			{ID: "p1", Type: ApplicabilityNotHere, Place: &beta},
 			{ID: "a1", Type: ApplicabilityNotHere, Actor: ActorWorker},
 		},
 	})
 	if !containsPlace(inferred.Place.NotApplicableAt, beta) || !roleIn(ActorWorker, inferred.Actor.Excluded) {
-		t.Errorf("RE1-F2 empty-dimension inference broken: place=%+v actor=%+v", inferred.Place.NotApplicableAt, inferred.Actor.Excluded)
+		t.Errorf("empty-dimension inference broken: place=%+v actor=%+v", inferred.Place.NotApplicableAt, inferred.Actor.Excluded)
 	}
 }
 
-// TestGlobalExcludeThenWidenShowsInMain pins RE1-F3 (final review
-// 9.4 #1): ExcludeAll followed by a concrete HereToo at project B lifts via
-// placeSameLine, so the main conversation shows the entry consistently with a
-// normal project-B limited entry.
+// TestGlobalExcludeThenWidenShowsInMain verifies that ExcludeAll followed by a
+// concrete HereToo at project B lifts via placeSameLine, so the main conversation
+// shows the entry consistently with a normal project-B limited entry.
 func TestGlobalExcludeThenWidenShowsInMain(t *testing.T) {
 	now := "2026-12-06"
 	beta := reviewPersonaProject("project-beta")
 	gamma := reviewPersonaProject("project-gamma")
 	app := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f3",
+		ID: "global-exclude-then-widen",
 		Corrections: []ApplicabilityCorrection{
 			{ID: "na", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionPlace, All: true},
 			{ID: "hb", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionPlace, Place: &beta},
 		},
 	})
 	if app.Place.Value != TriLimited || !containsPlace(app.Place.LimitedTo, beta) {
-		t.Fatalf("RE1-F3 setup: value=%q limited=%+v", app.Place.Value, app.Place.LimitedTo)
+		t.Fatalf("setup: value=%q limited=%+v", app.Place.Value, app.Place.LimitedTo)
 	}
 	for name, sess := range map[string]SessionFacts{
 		"main-bare":       reviewSession(Place{System: SystemPersona}, true, ActorMain, now),
@@ -1502,7 +1500,7 @@ func TestGlobalExcludeThenWidenShowsInMain(t *testing.T) {
 		"beta-task":       reviewSession(Place{System: SystemPersona, Project: "project-beta", Task: "chats/t1"}, false, ActorWorker, now),
 	} {
 		if got := Match(app, sess); !got.Shown {
-			t.Errorf("RE1-F3 %s should show: reason=%q detail=%q", name, got.Reason, got.Detail)
+			t.Errorf("%s should show: reason=%q detail=%q", name, got.Reason, got.Detail)
 		}
 	}
 	for name, sess := range map[string]SessionFacts{
@@ -1510,14 +1508,14 @@ func TestGlobalExcludeThenWidenShowsInMain(t *testing.T) {
 		"foreign-main":  reviewSession(Place{System: "legacy-archive"}, true, ActorMain, now),
 	} {
 		if got := Match(app, sess); got.Shown || got.Reason != HidePlaceCorrected {
-			t.Errorf("RE1-F3 %s: shown=%v reason=%q want place_corrected", name, got.Shown, got.Reason)
+			t.Errorf("%s: shown=%v reason=%q want place_corrected", name, got.Shown, got.Reason)
 		}
 	}
 }
 
-// TestActorFromSessionClassOnlyS1DirectHumanIsMain pins RE1-F4
-// (final review 9.4 #2): only S1 direct_human maps to ActorMain; interactive
-// S3 direct_human sessions must not be recorded as main conversation.
+// TestActorFromSessionClassOnlyS1DirectHumanIsMain verifies that only S1
+// direct_human maps to ActorMain; interactive S3 direct_human sessions must not
+// be recorded as main conversation.
 func TestActorFromSessionClassOnlyS1DirectHumanIsMain(t *testing.T) {
 	cases := []struct {
 		source string
@@ -1547,133 +1545,133 @@ func TestActorFromSessionClassOnlyS1DirectHumanIsMain(t *testing.T) {
 
 	// End-to-end: S3 direct_human evidence must NOT put ActorMain in SeenAt.
 	s3Interactive := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f4-s3",
+		ID: "actor-s3-direct",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAgent, Ref: "agents/interactive-1", Day: "2026-12-01",
 			SessionClass: entry.SessionDirectHuman,
 		}},
 	})
 	if len(s3Interactive.Actor.SeenAt) != 0 {
-		t.Errorf("RE1-F4 S3 direct_human SeenAt=%+v, want empty (not main)", s3Interactive.Actor.SeenAt)
+		t.Errorf("S3 direct_human SeenAt=%+v, want empty (not main)", s3Interactive.Actor.SeenAt)
 	}
 	s1Main := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f4-s1",
+		ID: "actor-s1-direct",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/main-1", Day: "2026-12-01",
 			SessionClass: entry.SessionDirectHuman,
 		}},
 	})
 	if !roleIn(ActorMain, s1Main.Actor.SeenAt) || len(s1Main.Actor.SeenAt) != 1 {
-		t.Errorf("RE1-F4 S1 direct_human SeenAt=%+v, want [main]", s1Main.Actor.SeenAt)
+		t.Errorf("S1 direct_human SeenAt=%+v, want [main]", s1Main.Actor.SeenAt)
 	}
 }
 
-// TestAddressedActorsKnownRolesOnly pins RE1-F6 (final review
-// 9.4 #4): AddressedActors accepts only main/leader/worker/background;
-// unrecognized tokens record a basis code and never turn into exclusions.
+// TestAddressedActorsKnownRolesOnly verifies that AddressedActors accepts only
+// main/leader/worker/background; unrecognized tokens record a basis code and
+// never turn into exclusions.
 func TestAddressedActorsKnownRolesOnly(t *testing.T) {
 	now := "2026-12-06"
 
 	// Only unrecognized actor role -> stays unstated and shown for all 4 roles.
 	unknownOnly := ComputeApplicability(ApplicabilityInput{
-		ID:              "re1-f6-unknown",
+		ID:              "actor-unknown-only",
 		AddressedActors: []ActorRole{"assistant"},
 	})
 	if unknownOnly.Actor.Value != TriUnstated || len(unknownOnly.Actor.LimitedTo) != 0 {
-		t.Fatalf("RE1-F6 unknown-only: value=%q limited=%+v, want unstated/empty",
+		t.Fatalf("unknown-only: value=%q limited=%+v, want unstated/empty",
 			unknownOnly.Actor.Value, unknownOnly.Actor.LimitedTo)
 	}
 	if !containsString(unknownOnly.Actor.Basis, "addressed_actor_unknown") {
-		t.Errorf("RE1-F6 basis=%v missing addressed_actor_unknown", unknownOnly.Actor.Basis)
+		t.Errorf("basis=%v missing addressed_actor_unknown", unknownOnly.Actor.Basis)
 	}
 	for _, role := range []ActorRole{ActorMain, ActorLeader, ActorWorker, ActorBackground} {
 		if got := Match(unknownOnly, reviewSession(Place{System: SystemPersona}, role == ActorMain, role, now)); !got.Shown {
-			t.Errorf("RE1-F6 role %q hidden by unrecognized AddressedActors: %s", role, got.Reason)
+			t.Errorf("role %q hidden by unrecognized AddressedActors: %s", role, got.Reason)
 		}
 	}
 
 	// Mixed known + unknown -> binds only known role and records basis trace.
 	mixed := ComputeApplicability(ApplicabilityInput{
-		ID:              "re1-f6-mixed",
+		ID:              "actor-mixed",
 		AddressedActors: []ActorRole{"assistant", " Worker "},
 	})
 	if mixed.Actor.Value != TriLimited || len(mixed.Actor.LimitedTo) != 1 || mixed.Actor.LimitedTo[0] != ActorWorker {
-		t.Fatalf("RE1-F6 mixed: value=%q limited=%+v, want limited/[worker]", mixed.Actor.Value, mixed.Actor.LimitedTo)
+		t.Fatalf("mixed: value=%q limited=%+v, want limited/[worker]", mixed.Actor.Value, mixed.Actor.LimitedTo)
 	}
 	if !containsString(mixed.Actor.Basis, "addressed_actor_unknown") {
-		t.Errorf("RE1-F6 mixed basis=%v missing addressed_actor_unknown", mixed.Actor.Basis)
+		t.Errorf("mixed basis=%v missing addressed_actor_unknown", mixed.Actor.Basis)
 	}
 
 	// Unrecognized role in an actor correction is also ignored safely.
 	unknownCorr := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f6-corr",
+		ID: "actor-corr-unknown",
 		Corrections: []ApplicabilityCorrection{
 			{ID: "ac1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, Actor: "assistant"},
 			{ID: "ac2", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionActor, Actor: "bot"},
 		},
 	})
 	if len(unknownCorr.Actor.Excluded) != 0 || len(unknownCorr.Actor.WidenedTo) != 0 {
-		t.Errorf("RE1-F6 unknown actor correction leaked: excluded=%+v widened=%+v",
+		t.Errorf("unknown actor correction leaked: excluded=%+v widened=%+v",
 			unknownCorr.Actor.Excluded, unknownCorr.Actor.WidenedTo)
 	}
 	if !containsString(unknownCorr.Actor.Basis, "actor_correction_role_unknown") {
-		t.Errorf("RE1-F6 actor corr basis=%v missing actor_correction_role_unknown", unknownCorr.Actor.Basis)
+		t.Errorf("actor corr basis=%v missing actor_correction_role_unknown", unknownCorr.Actor.Basis)
 	}
 }
 
-// TestUnknownSessionActorTreatedAsEmpty pins RE1-F9 (incremental
-// review 10.2): an unrecognized SessionFacts.Actor (outside main/leader/
-// worker/background, such as "assistant") is treated as empty/unknown so it
-// carries with ActorUnverified instead of hiding with actor_mismatch.
+// TestUnknownSessionActorTreatedAsEmpty verifies that an unrecognized
+// SessionFacts.Actor (outside main/leader/worker/background, such as "assistant")
+// is treated as empty/unknown so it carries with ActorUnverified instead of hiding
+// with actor_mismatch.
 func TestUnknownSessionActorTreatedAsEmpty(t *testing.T) {
 	now := "2026-12-06"
 	unknownSess := reviewSession(Place{System: SystemPersona}, false, "assistant", now)
 
 	// 1. Actor-limited entry -> shown + ActorUnverified (not actor_mismatch).
 	limited := ComputeApplicability(ApplicabilityInput{
-		ID:              "re1-f9-limited",
+		ID:              "unknown-actor-limited",
 		AddressedActors: []ActorRole{ActorWorker},
 	})
 	gotLim := Match(limited, unknownSess)
 	if !gotLim.Shown || !gotLim.ActorUnverified {
-		t.Errorf("RE1-F9 limited vs session actor=assistant: shown=%v unverified=%v reason=%q, want shown+actor_unverified",
+		t.Errorf("limited vs session actor=assistant: shown=%v unverified=%v reason=%q, want shown+actor_unverified",
 			gotLim.Shown, gotLim.ActorUnverified, gotLim.Reason)
 	}
 
 	// 2. Actor-excluded entry -> shown + ActorUnverified.
 	excluded := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f9-excluded",
+		ID: "unknown-actor-excluded",
 		Corrections: []ApplicabilityCorrection{{
 			ID: "ax1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, Actor: ActorWorker,
 		}},
 	})
 	gotExcl := Match(excluded, unknownSess)
 	if !gotExcl.Shown || !gotExcl.ActorUnverified {
-		t.Errorf("RE1-F9 excluded vs session actor=assistant: shown=%v unverified=%v reason=%q, want shown+actor_unverified",
+		t.Errorf("excluded vs session actor=assistant: shown=%v unverified=%v reason=%q, want shown+actor_unverified",
 			gotExcl.Shown, gotExcl.ActorUnverified, gotExcl.Reason)
 	}
 
 	// 3. Global actor ExcludeAll with a later lift -> shown + ActorUnverified;
 	//    without a lift -> still hidden (excluded for every actor).
 	liftedAll := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f9-lifted-all",
+		ID: "unknown-actor-lifted-all",
 		Corrections: []ApplicabilityCorrection{
 			{ID: "na1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, All: true},
 			{ID: "hw1", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionActor, Actor: ActorWorker},
 		},
 	})
 	if got := Match(liftedAll, unknownSess); !got.Shown || !got.ActorUnverified {
-		t.Errorf("RE1-F9 lifted ExcludeAll vs actor=assistant: shown=%v unverified=%v want shown+actor_unverified",
+		t.Errorf("lifted ExcludeAll vs actor=assistant: shown=%v unverified=%v want shown+actor_unverified",
 			got.Shown, got.ActorUnverified)
 	}
 	pureAll := ComputeApplicability(ApplicabilityInput{
-		ID: "re1-f9-pure-all",
+		ID: "unknown-actor-pure-all",
 		Corrections: []ApplicabilityCorrection{
 			{ID: "na1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, All: true},
 		},
 	})
 	if got := Match(pureAll, unknownSess); got.Shown || got.Reason != HideActorCorrected {
-		t.Errorf("RE1-F9 unlifted ExcludeAll vs actor=assistant: shown=%v reason=%q want actor_corrected",
+		t.Errorf("unlifted ExcludeAll vs actor=assistant: shown=%v reason=%q want actor_corrected",
 			got.Shown, got.Reason)
 	}
 }

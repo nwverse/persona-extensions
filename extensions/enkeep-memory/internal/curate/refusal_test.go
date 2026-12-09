@@ -104,7 +104,7 @@ func TestDailyRefusalKeepsTheRest(t *testing.T) {
 	}
 	if len(atlas) != 2 || atlas[0].Outcome != store.RefusalSplit || atlas[1].Outcome != store.RefusalSkipped ||
 		atlas[1].From != 5 || atlas[1].To != 7 {
-		t.Fatalf("Atlas refusals: %+v", atlas)
+		t.Fatalf("Orchard refusals: %+v", atlas)
 	}
 	if c.St.S.Digests["chats/lark-grp-atlas@2026-11-03#3-4"] == nil {
 		t.Fatalf("the lines before the declined one were not digested: %v", keys(c.St.S.Digests))
@@ -118,7 +118,7 @@ func TestDailyRefusalKeepsTheRest(t *testing.T) {
 		}
 	}
 	if !owned {
-		t.Error("nothing kept from the Atlas lines the model did answer for")
+		t.Error("nothing kept from the Orchard lines the model did answer for")
 	}
 	if run.Counts["digested"] == 0 || run.Counts["digest_errors"] != 0 {
 		t.Errorf("the other units: %v", run.Counts)

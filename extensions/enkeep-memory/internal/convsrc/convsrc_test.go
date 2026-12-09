@@ -188,7 +188,7 @@ func snapshot(t *testing.T, dir string) string {
 }
 
 // A transcript is read only when its origin is admissible: plain tasks without a space, lark_agent, and unlisted
-// sessions are skipped, while channel and human-interactive spawned conversations are admitted (v0.5 check).
+// sessions are skipped, while channel and human-interactive spawned conversations are admitted.
 func TestTranscriptsOnlyUserOpened(t *testing.T) {
 	_, dir := source(t)
 	loc := time.UTC

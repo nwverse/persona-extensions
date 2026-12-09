@@ -19,7 +19,7 @@ import (
 )
 
 // DefaultColdStreamBatchSize bounds how many cold entries are decoded and held per streaming batch during
-// Daily consolidation and read-only scans (v0.8 v0.8-slice, design contract).
+// Daily consolidation and read-only scans.
 const DefaultColdStreamBatchSize = 512
 
 func (s *Store) markColdDirtyLocked(id string) {

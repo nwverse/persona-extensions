@@ -93,7 +93,7 @@ type Unit struct {
 	Tags    []string
 	Members []Person // the unit's own members (meta.people), the user's own person entries included or not
 	// Attendees are attendee display names from recording minutes (minutes.json.attendees), used to supplement
-	// Members when meta.people is absent or incomplete (v0.5 check).
+	// Members when meta.people is absent or incomplete.
 	Attendees []string
 	// Minutes is optional raw minutes.json for a recording, parsed for attendees when Attendees is empty.
 	Minutes json.RawMessage

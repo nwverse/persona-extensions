@@ -1,6 +1,6 @@
 package main
 
-// Managed rulebook views and interactive actions (P3 view-ization, design section):
+// Managed rulebook views and interactive actions:
 //   - Entry cards on the Start tab (rulebooksHeroSection) and Rule & Guardrail Ledger page
 //     (rulebooksLedgerEntrySection), strictly preserving the 5-tab barTabs invariant.
 //   - Deep-linkable standalone routes inside enkeep-memory:
@@ -418,7 +418,7 @@ func (a *app) buildRulebooksEntrySection(t tr, cat rulebookCatalog, title, foote
 		),
 	}
 
-	// Direct jump row when only 1 rulebook is configured (saves one tap, design section),
+	// Direct jump row when only 1 rulebook is configured (saves one tap),
 	// or up to 3 quick-jump rows when rendered at the top of the Ledger page.
 	quickLimit := 0
 	if len(cat.Items) == 1 {

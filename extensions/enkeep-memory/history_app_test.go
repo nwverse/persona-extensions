@@ -215,7 +215,7 @@ func TestHistoryDirtyGatesAndDisabledZeroWrite(t *testing.T) {
 		t.Fatalf("only gate-chat may be present, got %+v", merged)
 	}
 
-	// With an empty source list every source is allowed (the history-config default shape).
+	// With an empty source list every source is allowed (the default history_lane shape).
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.HistoryLane.Sources = nil
 	})

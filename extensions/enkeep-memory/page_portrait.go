@@ -1,11 +1,11 @@
 package main
 
-// "My Portrait" page (v0.5 section, Open: "portrait" and Open: "pt:<claimID>"):
+// "My Portrait" page (Open: "portrait" and Open: "pt:<claimID>"):
 //   - Header meta (confirmed / anti-misread guardrails / private dims / updated time) + "Refresh portrait" button;
-//  - module · Anti-misread guardrails (pinned at top) with standing/pending status badges;
-//  - module · Who I am (pure BioOverview + 5 general dimensions), each claim tappable for provenance & Right/Wrong/Edit;
-//  - module · Pending portrait clues with one-tap "Confirm all high-confidence self-statements" + inline Right/Wrong;
-//  - module · Controlled private dimensions (4 categories) with strict scene-gating footer.
+//   - 1. Anti-misread guardrails (pinned at top) with standing/pending status badges;
+//   - 2. Who I am (pure BioOverview + 5 general dimensions), each claim tappable for provenance & Right/Wrong/Edit;
+//   - 3. Pending portrait clues with one-tap "Confirm all high-confidence self-statements" + inline Right/Wrong;
+//   - 4. Controlled private dimensions (4 categories) with strict scene-gating footer.
 
 import (
 	"fmt"
@@ -56,10 +56,10 @@ func (a *app) portraitPage(t tr, st *store.State) *wire.View {
 		},
 	})
 
-	// module · Anti-misread guardrails (pinned at top).
+	// 1. Anti-misread guardrails (pinned at top).
 	v.Sections = append(v.Sections, a.portraitGuardrailsSection(t, pt))
 
-	// module · Who I am (BioOverview + 5 general dimensions).
+	// 2. Who I am (BioOverview + 5 general dimensions).
 	var bioItems []wire.Component
 	if strings.TrimSpace(pt.BioOverview) != "" {
 		bioItems = append(bioItems, text(short(pt.BioOverview, 1900)))
@@ -111,7 +111,7 @@ func (a *app) portraitPage(t tr, st *store.State) *wire.View {
 		})
 	}
 
-	// module · Pending portrait clues with one-tap batch confirm for high-confidence self-statements.
+	// 3. Pending portrait clues with one-tap batch confirm for high-confidence self-statements.
 	pending := pt.PendingClaims()
 	var highSelf int
 	for _, cl := range pending {
@@ -162,7 +162,7 @@ func (a *app) portraitPage(t tr, st *store.State) *wire.View {
 		Items: pendItems,
 	})
 
-	// module · Controlled private dimensions (4 categories, strict scene-gating footer).
+	// 4. Controlled private dimensions (4 categories, strict scene-gating footer).
 	var sensItems []wire.Component
 	for _, dim := range portrait.SensitiveDims {
 		sec, ok := pt.Section(dim)

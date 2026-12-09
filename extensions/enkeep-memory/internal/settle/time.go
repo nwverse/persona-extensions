@@ -106,7 +106,7 @@ func compareDateKeys(a, b string, prec int) int {
 	return 0
 }
 
-// Valid reports whether the valid-time block vt covers t under the section
+// Valid reports whether the valid-time block vt covers t under the
 // half-open interval rule: F empty or F <= t, and T empty or t < T.
 // Comparison is performed at vt.P precision (day/month/year); when P is empty
 // or "unknown" the finest precision carried by F/T/t is used. A nil vt means
@@ -140,7 +140,7 @@ type View struct {
 // AsOf returns the records whose valid-time block covers t. It is the single
 // time-derived read every exit uses for "what holds now" (t = now) or
 // "what held in that year" (t = a historical point). It applies the identical
-// primitive to all six EntryKind values (guard).
+// primitive to all six EntryKind values.
 func AsOf(records []Record, t string) View {
 	tp := TimePoint(t)
 	v := View{AsOf: tp, Records: make([]Record, 0, len(records))}
@@ -170,7 +170,7 @@ func recordHasChangeCue(r *Record) bool {
 // same-slot interval succession by new:
 //
 //   - state:      a new same-slot value may succeed the old interval once the
-//  invariant fuse has passed (the fuse is evaluated by Settle);
+//     fuse has passed (the fuse is evaluated by Settle);
 //   - rule:       a new rule succeeds the reviewed/expiring old rule;
 //   - relation:   a new relation interval succeeds the ended one;
 //   - trait:      coexists unless the new wording carries chg=true;
@@ -210,7 +210,7 @@ func cloneValidTime(vt *entry.ValidTime) *entry.ValidTime {
 // plan, or a trait without a change cue), the old record is returned unchanged.
 // If new carries no valid-from bound, no end is written.
 //
-// The caller (Settle) is responsible for the invariant fuse decision; Succeed only
+// The caller (Settle) is responsible for the fuse decision; Succeed only
 // implements the mechanical, kind-policy-aware interval write.
 func Succeed(old, new *Record) *Record {
 	if old == nil {

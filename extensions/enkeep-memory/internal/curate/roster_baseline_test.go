@@ -1,12 +1,11 @@
 package curate
 
-// E2 roster byte-baseline recording test (persistent baseline branch off
-// origin/main). It builds one mixed synthetic state covering the review-check / review-check
-// sample matrix — including an active Persona entry and curated entries that
-// enter standing:true across old explicit global, default-global, Class, and
-// >60-day old Workflow — and renders the production HubPageWith roster. The
-// golden is recorded on origin/main BEFORE E2 and byte-compared on the E2
-// branch. Fully synthetic English data, offline, zero model calls.
+// Roster byte-baseline golden test. It builds one mixed synthetic state covering
+// the representative roster population matrix — including an active Persona entry
+// and curated entries that enter standing:true across old explicit global,
+// default-global, Class, and >60-day old Workflow — and renders the HubPageWith
+// roster against the pinned golden snapshot. Synthetic English data, offline,
+// zero model calls.
 
 import (
 	"encoding/json"
@@ -33,8 +32,8 @@ func e2BaselineExtras() []memsrc.Extra {
 	}}
 }
 
-// e2BaselineRosterState builds the mixed population required by review-check / review-check:
-// old explicit global, defaulted-style global (plain global on main), concrete
+// e2BaselineRosterState builds the mixed population for the roster baseline:
+// old explicit global, default-global, concrete
 // project/runtime/object scopes, legacy empty-scope Workflow without Object,
 // active entries across all six facets (including active Persona), >60-day old
 // entries (including both nil-scope standing and global-scope decayed Workflow),
@@ -58,7 +57,7 @@ func e2BaselineRosterState() *store.State {
 			}},
 		}),
 		// 2. Default-global Interaction Action (standing:true via Band 0 Hot Slot;
-		// on E2 TestE2RosterMarkerInvisibleToWire flips ScopeDefaulted=true).
+		// TestRosterMarkerInvisibleToWire flips ScopeDefaulted=true).
 		"e2b-int-default-global": mk(&entry.Entry{
 			ID: "e2b-int-default-global", Facet: entry.Interaction, Grain: entry.Action,
 			Text: "always confirm the picnic plan before leaving", Status: entry.Stable, Count: 2,
@@ -131,7 +130,7 @@ func e2BaselineRosterState() *store.State {
 			Impact:   entry.Impact{Moment: "task_start", Action: "run full verification suite"},
 		}),
 		// 5. >60-day old legacy nil-scope Workflow without Object (standing:true via Band 3;
-		// pins the exact review-check nil-scope vs global-scope v0.6 classification boundary).
+		// pins the nil-scope vs global-scope v0.6 classification boundary).
 		"e2b-wf-old-null-scope": mk(&entry.Entry{
 			ID: "e2b-wf-old-null-scope", Facet: entry.Workflow, Grain: entry.Action,
 			Text: "archive quarterly design notes in the shared handbook", Status: entry.Stable, Count: 4,
@@ -214,7 +213,7 @@ func e2BaselineRosterState() *store.State {
 	}
 }
 
-func TestE2RosterBaselineGolden(t *testing.T) {
+func TestRosterBaselineGolden(t *testing.T) {
 	memsrc.ClearPagePoolCache()
 	res, _, err := memsrc.HubPageWith(e2BaselineRosterState(), nil, e2BaselineExtras(), e2BaselineParams())
 	if err != nil {
@@ -224,7 +223,7 @@ func TestE2RosterBaselineGolden(t *testing.T) {
 	for _, e := range res.Entries {
 		byID[e.ID] = e
 	}
-	// Verify review-check population requirements: active Persona + >=4 curated standing
+	// Verify baseline population coverage: active Persona + >=4 curated standing
 	// entries (old explicit global, default-global, Class, >60d old Workflow) + ledger,
 	// while >60d global Workflow decays out of standing and Candidate/Dormant stay filtered.
 	wantStanding := []string{
@@ -265,6 +264,6 @@ func TestE2RosterBaselineGolden(t *testing.T) {
 		t.Fatalf("missing golden: %v", err)
 	}
 	if string(want) != string(got) {
-		t.Fatalf("E2 roster baseline mismatch (got %d bytes, want %d bytes)", len(got), len(want))
+		t.Fatalf("roster baseline mismatch (got %d bytes, want %d bytes)", len(got), len(want))
 	}
 }

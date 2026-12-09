@@ -1,15 +1,13 @@
 package curate
 
-// E2 daily/20 replay byte-baseline test (persistent baseline branch off
-// origin/main). Under a fixed clock it replays one synthetic daily/20 answer
-// carrying:
+// Legacy daily/20 replay byte-baseline test. Under a fixed clock it replays
+// one synthetic daily/20 answer carrying:
 //   1. one scope-less Interaction Observation;
 //   2. one WorldKinds Fact (exercising worldGateWithOptions and worldEntry);
 //   3. one graph Assertion (exercising ingestGraph and relationEntry).
 //
-// The golden snapshot of all produced entries is recorded on origin/main BEFORE
-// E2 and byte-compared on the E2 branch, pinning review-check / review-check. Fully
-// synthetic English data, offline, zero model calls.
+// The golden snapshot of all produced entries pins byte-for-byte compatibility
+// for legacy daily/20 replays. Synthetic English data, offline, zero model calls.
 
 import (
 	"encoding/json"
@@ -108,7 +106,7 @@ func e2Replay20Fixture() (*Unit, triage.Decision, *known, string) {
 	return u, d, k, answer
 }
 
-func TestE2Replay20BaselineGolden(t *testing.T) {
+func TestReplay20BaselineGolden(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	c.Cfg.Language = "en"
 	c.Cfg.Graph = true
@@ -189,7 +187,7 @@ func TestE2Replay20BaselineGolden(t *testing.T) {
 		t.Fatalf("missing golden: %v", err)
 	}
 	if string(want) != string(got) {
-		t.Fatalf("E2 daily/20 replay baseline mismatch (got %d bytes, want %d bytes)", len(got), len(want))
+		t.Fatalf("daily/20 replay baseline mismatch (got %d bytes, want %d bytes)", len(got), len(want))
 	}
 
 	wantCoord := []entry.ClaimCoord{{

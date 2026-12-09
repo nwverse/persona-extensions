@@ -81,7 +81,7 @@ func TestDailyTriageOnePipeline(t *testing.T) {
 	got := decisions(c, "2026-11-03")
 	want := map[string]int{
 		"R2_dm→include":              1, // Lark DM
-		"R5_owner_active→include":    1, // Atlas group, owner spoke
+		"R5_owner_active→include":    1, // Orchard group, owner spoke
 		"N2_no_intersection→drop":    1, // the company-wide group: nobody the user deals with, nothing of the user's (3.3)
 		"R3_mention→window":          1,
 		"R8_at_all_only→digest_only": 1,

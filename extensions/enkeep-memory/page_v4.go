@@ -219,8 +219,8 @@ func kb(n int) string {
 	return fmt.Sprintf("%d B", n)
 }
 
-// sourcesSection is the sources card (section, 4.2): is each source there, how much was read, why not, the speaker
-// attribution checks and whether chit-chat may teach people (K16); this week's reading of tool segments (3.1); and
+// sourcesSection is the sources card: is each source there, how much was read, why not, the speaker
+// attribution checks and whether chit-chat may teach people (K16); this week's reading of tool segments; and
 // the hint when the knowledge base does not know the user's accounts.
 func (a *app) sourcesSection(ctx context.Context, t tr, st *store.State) []wire.Section {
 	var rows []wire.Component
@@ -557,7 +557,7 @@ func (a *app) startPage(ctx context.Context, t tr, st *store.State) []wire.Secti
 	return out
 }
 
-// portraitHeroSection is Hero Section 1 on the Start tab (v0.5 section): "My Portrait (Who I am & guardrails)".
+// portraitHeroSection is Hero Section 1 on the Start tab: "My Portrait (Who I am & guardrails)".
 func (a *app) portraitHeroSection(t tr, st *store.State) wire.Section {
 	pt := a.portraitSnapshot(st)
 	sub := t.s("还没有生成「我是谁」综述：随着日常对话里的自述或确认画像线索，这里会自动长出来。",
@@ -596,7 +596,7 @@ func (a *app) portraitHeroSection(t tr, st *store.State) wire.Section {
 	}
 }
 
-// collabHeroSection is Hero Section 2 on the Start tab (v0.5 section): Ledger, Periodic Overview, and Collaboration/Six-facet overview.
+// collabHeroSection is Hero Section 2 on the Start tab: Ledger, Periodic Overview, and Collaboration/Six-facet overview.
 func (a *app) collabHeroSection(t tr, st *store.State) wire.Section {
 	hard, active, _, _, promoteDue := ledgerCounts(a.ledgerSnapshot())
 	ledgerSub := t.f("硬规则 %d · 生效 %d · 违规待转硬 %d", "Hard %d · Active %d · Promote-hard due %d", hard, active, promoteDue)

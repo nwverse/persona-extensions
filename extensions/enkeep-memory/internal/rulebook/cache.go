@@ -23,7 +23,7 @@ type CacheStats struct {
 }
 
 // ActiveRuleSnapshot is a read-only in-memory projection of one active Hub managed rulebook entry
-// exported from Cache for pre-compilation standing deduplication (v0.6 check, 12-01 V8①).
+// exported from Cache for pre-compilation standing deduplication.
 // It never creates a second local copy on disk and immediately reflects Cache invalidations.
 type ActiveRuleSnapshot struct {
 	ID          string

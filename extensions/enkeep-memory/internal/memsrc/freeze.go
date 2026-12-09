@@ -1,9 +1,8 @@
 package memsrc
 
-// the contract frozen resident-set publication (the design contract, section the contract,
-// invariant invariant's publication half). The self-card/atlas first block is published at most
-// once per natural day (after the daily pass). Within the same day the frozen
-// snapshot is reused even when minor entries, atlas counts or rule metadata
+// Frozen resident-set publication. The self-card surface first block is published
+// at most once per natural day (after the daily pass). Within the same day the
+// frozen snapshot is reused even when minor entries, atlas counts or rule metadata
 // fluctuate; a core-slot C0 (confirm) or C1 (correct) correction breaks the
 // freeze immediately so the corrected projection reaches every exit well
 // inside the 12-minute correction-penetration budget (10-minute fast path +
@@ -29,7 +28,7 @@ import (
 const (
 	// FreezeStateFile is the freeze ledger sidecar in the state directory.
 	FreezeStateFile = "resident-freeze.json"
-	// FrozenSurfaceFile stores the frozen self-card/atlas wire entries for same-day reuse.
+	// FrozenSurfaceFile stores the frozen self-card surface wire entries for same-day reuse.
 	FrozenSurfaceFile = "resident-freeze-surface.json"
 	// FreezeSchema is the ledger schema tag.
 	FreezeSchema = "enkeep-resident-freeze/1"
@@ -164,7 +163,7 @@ func SaveFreezeLedger(dir string, l *FreezeLedger) error {
 	return writeFileAtomic0600(FreezeLedgerPath(dir), b)
 }
 
-// FrozenSurface is the persisted frozen self-card/atlas wire entries for same-day reuse.
+// FrozenSurface is the persisted frozen self-card surface wire entries for same-day reuse.
 type FrozenSurface struct {
 	Schema  string  `json:"schema"`
 	Day     string  `json:"day"`

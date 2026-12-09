@@ -57,8 +57,8 @@ import (
 // collabCue is what a user's correction reads like (the candidates; a model decides).
 var collabCue = regexp.MustCompile(`不是|别再|不要再|又|说过|说了|重复|第[二三四五六]遍|为什么还|怎么还|他妈|错了|搞错|我说的是|早就|不用问|别问|别来问|直接做|直接往下|直接干|废话|脱裤子|搞混|弄混|搞错人|认错|张冠李戴|不是他|不是她|谁负责|他负责|她负责|负责人|哪个项目|不是这个项目|不是那个|哪个仓库|搞错仓库|错仓库|派错|找错人|属于哪个|哪台机器|哪个主管|归谁`)
 
-// collabEntityCue targets incidents involving entity ownership, roles, projects, repositories, machines or dependencies
-// (unified design section: entity ablation set expansion).
+// collabEntityCue targets incidents involving entity ownership, roles, projects, repositories, machines, or
+// dependencies for the expanded entity-ablation set.
 var collabEntityCue = regexp.MustCompile(`搞混|弄混|搞错人|认错|张冠李戴|不是他|不是她|谁负责|他负责|她负责|负责人|哪个项目|不是这个项目|不是那个|哪个仓库|搞错仓库|错仓库|哪个库|依赖|归属|派错|找错人|找错|谁的|属于哪个|哪个服务|哪台机器|主机名|搞错机器|哪个主管|错主管|谁管|归谁`)
 
 var collabDay = regexp.MustCompile(`\b(1[0-2]|0?[1-9])-([0-3][0-9])\b`)
@@ -80,7 +80,7 @@ const (
 	defaultBootstrapResamples = 10000
 	defaultBootstrapSeed      = int64(20261202)
 
-	// Exact byte-tier boundaries for v0.6 standing budget allocation (design contract invariant).
+	// Exact byte-tier boundaries for v0.6 standing budget allocation.
 	evalBudgetMin  = 800
 	evalBudget1400 = 1400
 	evalBudget2K   = 2048
@@ -531,7 +531,7 @@ func collabSessionCandsWindows(dirs []string, ws []collabWindow, cue *regexp.Reg
 
 // collabPriorEntities indexes non-sensitive, non-inferred World/People entity names with their earliest First day and
 // document frequency, so entity-ablation extraction only selects incidents involving concrete entities that already
-// existed in memory strictly before the incident day (unified design section).
+// existed in memory strictly before the incident day.
 type collabPriorEntities struct {
 	first map[string]string
 	df    map[string]int
@@ -2118,7 +2118,7 @@ func collabTable(r collabResult, arms []string) string {
 // hasPriorRuleMemory reports whether st already contained a non-sensitive, pool-eligible rule or principle entry
 // strictly before inc.Day (excluding inc.Leak and inc.Units) whose wording or principle overlaps inc.Want.
 // This is computed purely from pre-incident memory (never from arm scores) to separate solvable recurrences from
-// first-time novel mistakes (unified design section).
+// first-time novel mistakes.
 func hasPriorRuleMemory(st *store.State, inc collabIncident) bool {
 	if st == nil || strings.TrimSpace(inc.Want) == "" || inc.Day == "" {
 		return false
@@ -2243,7 +2243,7 @@ func collabExtractIdents(s string) []string {
 
 // recallNonStandingL1 retrieves the most situation-relevant non-standing verbatim UserOwned rules/principles and
 // pure-behavior L1 contracts/principles (strictly pre-cutoff and leak-filtered), keeping both handwritten rules and
-// the ~60 L1 rules outside 4096 B standing reachable on demand (unified design section & section).
+// the ~60 L1 rules outside the 4096 B standing budget reachable on demand.
 func recallNonStandingL1(st *store.State, ov *overview.State, f heFilter, day, situation, standing string, budget int) []string {
 	if budget <= 0 || strings.TrimSpace(situation) == "" {
 		return nil
@@ -2893,7 +2893,7 @@ func focusPersonMentionedWithMode(situation string, pp entry.PersonPortraitExpor
 	return false
 }
 
-// recallTwoLayer implements the unified design section two-layer contextual recall within budget bytes:
+// recallTwoLayer implements two-layer contextual recall within budget bytes:
 //   - Unified cross-pass semantic deduplication (norm.Jaccard >= 0.45) initialized from standing so no rule is
 //     repeated across standing, verbatim UserOwned/L1 recall, local rule recall, and 1-hop entity expansion;
 //   - Main rule slot (~70%, <= 1400 B for recall; 100% for recall-noent): high-precision non-standing UserOwned/L1
@@ -3903,7 +3903,7 @@ func collabMemoriesShared(rc *collabResidentCache, st *store.State, ov *overview
 
 // repackStandingLinesV06 packs prioritized standing lines under evalAllocateStandingBudget(budget)
 // with Pass A band caps and Pass B zero-waste spillover (Band 2 -> Band 3 -> Band 1A, never breaching
-// Band 1B hard cap) while strictly enforcing rendered byte length <= budget (design contract invariant).
+// the Band 1B hard cap) while strictly enforcing rendered byte length <= budget.
 func repackStandingLinesV06(rawLines []string, budget int) string {
 	alloc := evalAllocateStandingBudget(budget)
 	var hotPool, guardPool, profPool, hardPool, contPool, princPool []string
@@ -4035,7 +4035,7 @@ func repackStandingLinesV06(rawLines []string, budget int) string {
 }
 
 // PairedBootstrapCI summarizes a deterministic case-paired nonparametric percentile bootstrap 95%
-// confidence interval for mean(treatment[id] - baseline[id]) over shared case IDs (design contract invariant).
+// confidence interval for mean(treatment[id] - baseline[id]) over shared case IDs.
 type PairedBootstrapCI struct {
 	N             int     `json:"n"`
 	Resamples     int     `json:"resamples"`
@@ -4645,7 +4645,7 @@ type carPreflightRoundMetrics struct {
 	Arm0RecallTargetMeanRank float64 `json:"arm0_recall_target_mean_rank"`
 	// v0.8 rank-aware delivery metrics (EDR, PDR@5, PDR@10, MRR_delivery, SNR_lines, per-facet EDR)
 	Arm0DeliveryMetrics *RankAwareDeliveryMetrics `json:"arm0_delivery_metrics,omitempty"`
-	// Arm-V8 (hub-parity turn dedup + hub-parity hub-exit-support project match; zero extra variables)
+	// Arm-V8 (turn dedup ledger + unified project matching; zero extra variables)
 	ArmV8RecallMeanLines      float64                   `json:"arm_v8_recall_mean_lines,omitempty"`
 	ArmV8RecallMeanBytes      float64                   `json:"arm_v8_recall_mean_bytes,omitempty"`
 	ArmV8EntityMeanLines      float64                   `json:"arm_v8_entity_mean_lines,omitempty"`
@@ -4980,7 +4980,7 @@ func collabCarPreflight(args []string) error {
 		dayF.sliceBy = sliceBy
 
 		// 4K and 16K resident compilation via both repackStandingLinesV06 and direct memsrc.HubPageWith.
-		// Build a single full tagged day bundle per day (identical to online memory_source.go; check / D4)
+		// Build a single full tagged day bundle per day (matching online memory_source.go)
 		// and reuse it across standing compilation and Hub recall pools.
 		bundle := buildHeV05DayBundle(st, ov, dayF, d, asOfDayForCutoff(st, d), v05)
 		if sliceRoot := strings.TrimSpace(*exportDaySlicesDir); sliceRoot != "" {

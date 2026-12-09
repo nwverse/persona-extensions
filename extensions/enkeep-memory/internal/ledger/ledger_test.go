@@ -78,9 +78,10 @@ func TestStoreMissingInitAndAtomicRoundTrip(t *testing.T) {
 	}
 }
 
-// module core test 1 (updated for v0.6 invariant): across 5 distinct days, repeated corrections referencing ledger_ref
-// fold into 1 LedgerRule (EvidenceCount=5, ViolationCount=3, 0 fragmentation), do NOT auto-promote on day 2
-// (legacy >=2-day auto-promotion replaced by 11-07 Scheme A), and emit rule_promote_hard once RecentViol14d >= 2.
+// Across 5 distinct days, repeated corrections referencing ledger_ref fold into
+// 1 LedgerRule (EvidenceCount=5, ViolationCount=3, 0 fragmentation), do NOT
+// auto-promote on day 2 (legacy >=2-day auto-promotion was replaced by the v0.6
+// corroboration gate), and emit rule_promote_hard once RecentViol14d >= 2.
 func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 	s := NewState()
 
@@ -103,7 +104,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		t.Fatalf("day 1 status = %s, want proposed", s.Rules[r1.RuleID].Status)
 	}
 
-	// Day 2: reinforce via ledger_ref -> distinct days == 2 -> MUST stay proposed (invariant: old >=2d rule removed).
+	// Day 2: reinforce via ledger_ref -> distinct days == 2 -> MUST stay proposed (legacy >=2d auto-promotion removed).
 	r2 := Record(s, ObservationEvent{
 		EntryID:   "e-day2",
 		LedgerRef: r1.RuleID,
@@ -113,7 +114,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		Quote:     "还是先检查盆土再拿水壶",
 	}, "2026-11-12")
 	if !r2.Matched || r2.Promoted || s.Rules[r1.RuleID].Status != StatusProposed {
-		t.Fatalf("day 2 must stay proposed under v0.6 11-07 gate, got res=%+v rule=%+v", r2, s.Rules[r1.RuleID])
+		t.Fatalf("day 2 must stay proposed under v0.6 corroboration gate, got res=%+v rule=%+v", r2, s.Rules[r1.RuleID])
 	}
 
 	// Day 3: 1st violation within 14d (not yet >= 2 -> no promote_hard proposal).

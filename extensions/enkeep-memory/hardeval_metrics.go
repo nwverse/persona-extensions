@@ -206,7 +206,7 @@ func loadFailureAttribution(path string) (*failureAttributionFile, error) {
 }
 
 // CollabCARMetrics decomposes avoidance into Delivery (reach) and Conditional Avoidance Rate (CAR, execution given delivery),
-// preventing pool-admission changes and wording/slot changes from being conflated (Opus check / D2).
+// keeping pool-admission changes separate from wording or slot changes.
 type CollabCARMetrics struct {
 	TotalIncidents           int     `json:"total_incidents"`
 	PriorMemoryCount         int     `json:"prior_memory_count"`

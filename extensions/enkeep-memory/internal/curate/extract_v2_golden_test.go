@@ -1,26 +1,26 @@
 package curate
 
-// the contract extract contract v2 — 40 fully synthetic golden units.
+// Extract v2 schema tests — 40 fully synthetic golden units.
 //
 // Every fixture here is invented: names use the "synth-" prefix or the Chinese
-// "合成" (synthetic) marker, sentences are fictional short phrases, and no real
+// "合成" (synthetic) marker, sentences are fictional short phrases, and no actual
 // person, project, account or event appears. The tests are fully offline: they
-// drive the real parse -> context filter -> observation check -> entry
+// drive the parse -> context filter -> observation verification -> entry
 // projection path with raw answer JSON and a temp store, and never call a model.
 //
 // Coverage map (counts asserted at the end of TestExtractV2Golden40):
-//   A01-A08  G9 whole-window self-repair / retracted half-sentences / multi-turn
+//   A01-A08  whole-window self-repair / retracted half-sentences / multi-turn
 //            same-speaker correction / different-speaker contrast / consolidation
-//   B01-B10  G10 five non-real ctx tags hard-filtered (hypothetical, quote, test,
-//            joke, fiction) plus explicit-real, absent-default and mixed controls
+//   B01-B10  five non-literal ctx tags hard-filtered (hypothetical, quote, test,
+//            joke, fiction) plus explicit-literal, absent-default and mixed controls
 //   C01-C08  all six envelope kinds + vt{f,t,p,b}: stated statement-day vs
-//  effective-day (guard), day/month/year precision, qual verbatim
+//            effective-day separation, day/month/year precision, qual verbatim
 //   D01-D08  recording lexicon builder: deterministic order/dedup, <=1024 cap,
 //            UTF-8-safe truncation, digestRequest injection only for recording
-//  units (chats/docs/meetings/events zero injection), unc + invariant ASR
+//            units (chats/docs/meetings/events zero injection), unc + ASR channel
 //            floor linkage, chg passthrough
 //   E01-E06  legacy answer without v2 fields, invalid enum/date tolerance, and
-//            JSON Schema conformance of the upgraded contract
+//            JSON Schema conformance of the upgraded schema
 
 import (
 	"encoding/json"
@@ -72,7 +72,7 @@ func buildGoldenUnit(s gUnitSpec) (*Unit, triage.Decision) {
 	u := &Unit{
 		Ref:    s.ref,
 		Entity: s.entity,
-		Day:    "2026-12-05", // fixed statement day for the G7 separation assertions
+		Day:    "2026-12-05", // fixed statement day for statement-day vs effective-day assertions
 		Meta:   kbsrc.Meta{ID: s.id, Kind: s.kind, Name: s.id, People: s.people},
 		Who:    map[int]string{},
 	}
@@ -114,7 +114,7 @@ func goldenV2Known() *known {
 }
 
 // gObs builds one observation JSON map with the schema-required base fields;
-// fields override or add the the contract contract keys.
+// fields override or add v2 observation keys.
 func gObs(fields map[string]any) map[string]any {
 	base := map[string]any{
 		"facet":      "persona",
@@ -298,7 +298,7 @@ func goldenCases() []goldenCase {
 				}
 				ev := e.Evidence[0]
 				if ev.Authority == entry.AuthDirectSelfCorrection {
-					t.Fatal("A06/invariant: recording repair must not earn direct-self-correction authority")
+					t.Fatal("A06: recording repair must not earn direct-self-correction authority")
 				}
 				if ch := entry.ChannelOf(ev, entry.UnitMeta{Kind: u.Entity}); ch != entry.ChannelASR {
 					t.Fatalf("A06: channel=%q want asr", ch)
@@ -1050,11 +1050,11 @@ func TestExtractV2ParseToleranceDirectly(t *testing.T) {
 	}
 }
 
-// TestExtractV2EnvelopePropagatesOnUpdate covers the "updated Entry" half of the
-// the contract passthrough: a legacy sighting creates the entry without envelope
+// TestExtractV2EnvelopePropagatesOnUpdate covers the "updated Entry" half of
+// envelope passthrough: a legacy sighting creates the entry without envelope
 // fields; a later sighting of the same EntryID carrying kind/vt/qual back-fills
 // them conservatively (first-writer-wins). A conflicting later envelope is not
-// overwritten here: supersession and fuse decisions belong to the contract settle_v2.
+// overwritten here: supersession and fuse decisions belong to settle_v2.
 func TestExtractV2EnvelopePropagatesOnUpdate(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	u, d := buildGoldenUnit(gChatUnit("synth-update-01", "dm", gL(1, "我在合成市的团队做合成网关")))
@@ -1107,7 +1107,7 @@ func TestExtractV2EnvelopePropagatesOnUpdate(t *testing.T) {
 	}
 
 	// A third sighting carrying a different envelope must not overwrite the
-	// first one (conflict resolution is the contract's settlement job).
+	// first one (conflict resolution is handled by settlement).
 	v3 := gAnswer(gObs(map[string]any{
 		"text":     marker,
 		"kind":     "trait",

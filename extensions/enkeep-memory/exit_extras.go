@@ -158,8 +158,8 @@ func offlineExitExtras(st *store.State, src offlineExitSources, persons []entry.
 }
 
 // sharedClaimsInput bundles the single authoritative set of applicability
-// reading inputs constructed identically for both live production paths
-// (memory.entries, exitTraces, self-card/atlas surface, recall, static export) and offline
+// reading inputs constructed identically for both live service paths
+// (memory.entries, exitTraces, self-card and atlas surface, recall, static export) and offline
 // commands (exit-audit, exit-gate, exits, review-bundle, applicability-import).
 type sharedClaimsInput struct {
 	// ConfiguredMode is the normalized requested mode (off|shadow|on).
@@ -399,7 +399,7 @@ func buildSharedClaimsInputFromLog(
 }
 
 // newResidentCompileOptions constructs memsrc.CompileOptions from the shared
-// claims input so live service paths (exitTraces, self-card/atlas surface) and offline
+// claims input so live service paths (exitTraces, self-card and atlas surface) and offline
 // commands (exit-audit, exit-gate) pass identical UnifiedLineContext and
 // ClaimsSource into memsrc.CompileResidentWithOptions.
 func newResidentCompileOptions(asOfDay, allocMode string, claimsIn sharedClaimsInput) memsrc.CompileOptions {

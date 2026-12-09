@@ -1,6 +1,6 @@
 package history
 
-// E2 tests for the history-archive provenance and prompt-version fields.
+// Tests for the history-archive provenance and prompt-version fields.
 // Fully synthetic English data only; zero model calls. They pin:
 //
 //   - RawEntry.provenance and RawEntry.prompt, plus ExtractDoneRecord.prompt,
@@ -49,10 +49,10 @@ func (r *recordingMetaSource) Get(ctx context.Context, kind, id string) (wire.KB
 	return wire.KBDetail{}, kbsrc.ErrNotFound
 }
 
-// TestE2RawEntryProvenanceAndPromptRoundTrip appends one legacy-shape line and
-// one E2 line with prompt + provenance, then streams the month back and verifies
+// TestRawEntryProvenanceAndPromptRoundTrip appends one legacy-shape line and
+// one current-format line with prompt + provenance, then streams the month back and verifies
 // byte-identical round-trip for legacy lines.
-func TestE2RawEntryProvenanceAndPromptRoundTrip(t *testing.T) {
+func TestRawEntryProvenanceAndPromptRoundTrip(t *testing.T) {
 	arch, err := NewMonthlyRawArchive(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -92,14 +92,14 @@ func TestE2RawEntryProvenanceAndPromptRoundTrip(t *testing.T) {
 		t.Fatalf("fresh row = %+v, want prompt=%q prov=%+v", got[1], schema.DailyPrompt, freshProv)
 	}
 
-	// Literal pre-E2 archive line decodes cleanly and re-marshals byte-for-byte identical.
+	// Literal legacy archive line decodes cleanly and re-marshals byte-for-byte identical.
 	const oldLine = `{"key":"e2-old","chat":"chats/synth-old","day":"2026-06-01","at":"2026-06-01T08:00:00Z","step":"daily","text":"{\"observations\":[]}"}`
 	var old RawEntry
 	if err := json.Unmarshal([]byte(oldLine), &old); err != nil {
 		t.Fatal(err)
 	}
 	if old.Prompt != "" || old.Provenance != nil {
-		t.Fatalf("old archive line decoded unexpected E2 fields: %+v", old)
+		t.Fatalf("old archive line decoded unexpected prompt/provenance fields: %+v", old)
 	}
 	reEncoded, err := json.Marshal(old)
 	if err != nil {
@@ -120,10 +120,10 @@ func TestE2RawEntryProvenanceAndPromptRoundTrip(t *testing.T) {
 	}
 }
 
-// TestE2ExtractDoneRecordPromptRoundTrip pins review-check: pre-E2 extract-done lines
+// TestExtractDoneRecordPromptRoundTrip verifies that legacy extract-done lines
 // decode with Prompt=="" and re-marshal byte-for-byte unchanged, while new
 // records persist Prompt.
-func TestE2ExtractDoneRecordPromptRoundTrip(t *testing.T) {
+func TestExtractDoneRecordPromptRoundTrip(t *testing.T) {
 	const oldDoneLine = `{"key":"synth-chat-1\u00002010-01-01\u0000fp-1","chat":"synth-chat-1","day":"2010-01-01","fingerprint":"fp-1","batch":"unit-test","mode":"shadow","at":"2026-12-05T02:00:00Z","month":"2010-01","archive_key":"h3/synth-chat-1/2010-01-01#fp-1","answer_bytes":42,"observations":1,"entries":1,"slots":1,"model_calls":1}`
 	var rec ExtractDoneRecord
 	if err := json.Unmarshal([]byte(oldDoneLine), &rec); err != nil {
@@ -159,12 +159,12 @@ func TestE2ExtractDoneRecordPromptRoundTrip(t *testing.T) {
 	}
 }
 
-// TestE2HistoryFreshExtractAndModeTransitionReplayPrompt pins review-check / review-check:
+// TestHistoryFreshExtractAndModeTransitionReplayPrompt verifies prompt preservation:
 //   - fresh extraction writes schema.DailyPrompt on BOTH RawEntry and ExtractDoneRecord;
 //   - mode-transition replay (shadow -> pilot, 0 model calls) preserves the
-//     original record's Prompt ("" for pre-E2 shadow records; "daily/20" for
+//     original record's Prompt ("" for legacy shadow records; "daily/20" for
 //     stamped daily/20 records) and never stamps schema.DailyPrompt onto replays.
-func TestE2HistoryFreshExtractAndModeTransitionReplayPrompt(t *testing.T) {
+func TestHistoryFreshExtractAndModeTransitionReplayPrompt(t *testing.T) {
 	t.Run("fresh_shadow_writes_current_prompt_on_archive_and_done", func(t *testing.T) {
 		hs, kb, q, items := setupExecutorStore(t, 1)
 		kb.addDay(items[0].Chat, items[0].Day, []string{"09:00 Me: I have a degree in Synthetic Studies and graduated in 1904."}, "")
@@ -278,18 +278,18 @@ func TestE2HistoryFreshExtractAndModeTransitionReplayPrompt(t *testing.T) {
 			if tc.existingPrompt == "" {
 				wireBytes, _ := json.Marshal(latest)
 				if strings.Contains(string(wireBytes), `"prompt"`) {
-					t.Fatalf("pre-E2 replayed done record must omit prompt on wire: %s", wireBytes)
+					t.Fatalf("legacy replayed done record must omit prompt on wire: %s", wireBytes)
 				}
 			}
 		})
 	}
 }
 
-// TestE2ProvenanceSystemCodeStrict pins the ONE shared ref-prefix -> source
+// TestProvenanceSystemCodeStrict pins the ONE shared ref-prefix -> source
 // code table (internal/provenance.SystemCodeStrict) together with SplitRef on
 // the history lane: bare chat IDs normalize in SplitRef, never
 // inside SystemCodeStrict; empty/blank refs and unknown prefixes return "".
-func TestE2ProvenanceSystemCodeStrict(t *testing.T) {
+func TestProvenanceSystemCodeStrict(t *testing.T) {
 	cases := []struct {
 		ref  string
 		kind string
@@ -321,9 +321,9 @@ func TestE2ProvenanceSystemCodeStrict(t *testing.T) {
 	}
 }
 
-// TestE2ArchiveProvenanceFallbackFakeKB: a KB port that is not the production
+// TestArchiveProvenanceFallbackFakeKB: a KB port that is not the production
 // adapter yields only the derivable system code; no error and no invented fields.
-func TestE2ArchiveProvenanceFallbackFakeKB(t *testing.T) {
+func TestArchiveProvenanceFallbackFakeKB(t *testing.T) {
 	deps := ExecDeps{KB: newFakeKB()}
 	p := archiveProvenance(context.Background(), deps, QueueItem{Chat: "synth-chat-001", Day: "2026-06-01"}, KBDay{})
 	if p == nil {
@@ -334,12 +334,12 @@ func TestE2ArchiveProvenanceFallbackFakeKB(t *testing.T) {
 	}
 }
 
-// TestE2ArchiveProvenanceAdapterEdges pins review-check / review-check / review-check on the
+// TestArchiveProvenanceAdapterEdges verifies provenance edge cases on the
 // history adapter path: empty/unknown refs omit the block, prefixed refs split
 // (kind, id) for meta lookup, by_persona applies only to agents, and S1 chats
 // run the shared CheckS1Lines check (leaving SessionClass empty when no lines
 // are available).
-func TestE2ArchiveProvenanceAdapterEdges(t *testing.T) {
+func TestArchiveProvenanceAdapterEdges(t *testing.T) {
 	root := t.TempDir()
 	chatDir := filepath.Join(root, "chats", "eng-e2")
 	if err := os.MkdirAll(filepath.Join(chatDir, "messages"), 0o700); err != nil {
@@ -461,11 +461,11 @@ func TestE2ArchiveProvenanceAdapterEdges(t *testing.T) {
 	}
 }
 
-// TestE2HistoryInputProvenanceMatchesArchiveRow verifies the review-check wiring for
+// TestHistoryInputProvenanceMatchesArchiveRow verifies the provenance wiring for
 // the history lane: the model input carries the same provenance block as the
 // archive row, AND a non-empty QueueItem.Source stays unchanged as the top-level
 // contract `source` while `provenance.system` carries the normalized S-code.
-func TestE2HistoryInputProvenanceMatchesArchiveRow(t *testing.T) {
+func TestHistoryInputProvenanceMatchesArchiveRow(t *testing.T) {
 	root := t.TempDir()
 	chatDir := filepath.Join(root, "chats", "eng-e2")
 	if err := os.MkdirAll(filepath.Join(chatDir, "messages"), 0o700); err != nil {
@@ -541,9 +541,9 @@ func TestE2HistoryInputProvenanceMatchesArchiveRow(t *testing.T) {
 	}
 }
 
-// TestE2HistoryBuildDailyInputLegacyJSONWithoutProvenance pins the byte-identical
+// TestHistoryBuildDailyInputLegacyJSONWithoutProvenance pins the byte-identical
 // legacy request shape when no provenance block is supplied.
-func TestE2HistoryBuildDailyInputLegacyJSONWithoutProvenance(t *testing.T) {
+func TestHistoryBuildDailyInputLegacyJSONWithoutProvenance(t *testing.T) {
 	item := QueueItem{Chat: "synth-chat-001", Day: "2026-06-01"}
 	day := KBDay{Day: "2026-06-01", Messages: []KBMessage{
 		{N: 1, Text: "09:00 SynthPol: Synthetic line"},

@@ -13,8 +13,8 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// dayCards are the cards raised on day (S2), read once per pass. Without history-executor the hub gives only its newest ≤500:
-// what falls in the day is used, and the source is noted as waiting for history-executor.
+// dayCards are the cards raised on day (S2), read once per pass. Without hub paging the hub gives only its newest ≤500:
+// what falls in the day is used, and the source is noted as waiting for hub paging (runtime Change "H3").
 func (s *Source) dayCards(ctx context.Context, day string) []hubapi.Interaction {
 	s.mu.Lock()
 	cs, ok := s.cards[day]

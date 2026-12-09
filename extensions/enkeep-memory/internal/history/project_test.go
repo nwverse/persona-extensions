@@ -8,7 +8,7 @@ import (
 )
 
 // Projection tests: era stamping, non-real filtering, slot inference guards and
-// the invariant population-aware settlement wiring.
+// population-aware settlement wiring.
 
 const synthMixedContextAnswer = `{
   "observations": [

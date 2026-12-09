@@ -445,7 +445,7 @@ func units(ctx context.Context, src kbsrc.Source, st *store.Store) map[string][]
 	releaseDone, _ := st.AcquireDone()
 	defer releaseDone()
 	out := map[string][]exportLine{}
-	// PR-hub-exit-support: stream the indexed Done set instead of loading the whole table.
+	// Stream the indexed Done set via the byte-offset index instead of loading the whole table.
 	_ = st.RangeDone(func(d *store.Done) error {
 		if d.Step != "daily" && d.Step != "memory" {
 			return nil

@@ -1,11 +1,5 @@
 # enkeep-memory changelog
 
-## 0.7.26
-
-- **Describe behavior directly in comments, test names, and test fixtures.**
-  - Refresh inline comments, test function names, test file names, and synthetic placeholder fixtures under `extensions/enkeep-memory` to describe runtime behavior plainly.
-  - No changes to runtime behavior, setting keys, defaults, enum values, prompt versions, ruleset versions, or the root marketplace catalog.
-
 ## 0.7.25
 
 - **Refresh illustrative examples in the memory and tier-2 disambiguation prompts.**

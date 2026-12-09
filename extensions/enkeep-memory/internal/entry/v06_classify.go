@@ -11,7 +11,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 )
 
-// PermissionPolarity constants classify whether a rule grants/relaxes or restricts/verifies permissions (v0.6 check).
+// PermissionPolarity constants classify whether a rule grants/relaxes or restricts/verifies permissions.
 // Rules with PermissionGrantOrRelax or empty/unknown polarity must never auto-promote to standing or enter Band 0 hot slot.
 const (
 	PermissionGrantOrRelax     = "grant_or_relax"
@@ -44,7 +44,7 @@ func IsPermissionPolarityAllowedForAutoStanding(polarity string) bool {
 	}
 }
 
-// SceneType constants derived deterministically from entry.Evidence provenance (v0.6 section / invariant).
+// SceneType constants derived deterministically from entry.Evidence provenance.
 const (
 	SceneAssistantChat  = "assistant_chat"
 	SceneDecisionCard   = "decision_card"
@@ -57,7 +57,7 @@ const (
 )
 
 var (
-	// Adhoc incident / one-off troubleshooting shell detectors (v0.6 section).
+	// Adhoc incident / one-off troubleshooting shell detectors.
 	adhocNumberedIncidentRe = regexp.MustCompile(`(?i)` +
 		`\b(?:build|job|run|pipeline|deploy(?:ment)?|incident|outage|alert|ticket|bug|pr|pull\s*request|mr|issue|hotfix|release)\s*#?\d{2,}\b|` +
 		`(?:^|[\s（(【\[])#\d{2,7}\b`)
@@ -76,7 +76,7 @@ var (
 		`\bdue\s+to\s+expired\s+(?:tls|ssl|cert|certificate|token|key)\b|` +
 		`(?:临时|单次|一次性|这次|本次)(?:排障|排查|修复|处理|事故|故障|导出)`)
 
-	// Assistant upward-reporting script / canned phrasing detectors (v0.6 section / B-S6 gate).
+	// Assistant upward-reporting script / canned phrasing detectors (S6 backflow gate).
 	assistantScriptENRe = regexp.MustCompile(`(?i)` +
 		`\b(?:canned|verbatim|exact|scripted|boilerplate)\s+(?:phrasing|wording|reply|response|script|template|line|answer)\b|` +
 		`\b(?:when|if)\s+(?:replying|responding|reporting|asked|answering)\b.{0,70}\b(?:always\s+)?(?:say|reply|respond|answer|use|quote|state)\b.{0,40}['"“‘][^'"”’]{2,80}['"”’]|` +
@@ -89,7 +89,7 @@ var (
 			`(?:汇报|回复|沟通)话术(?:模板)?[:：]|` +
 			`(?:别说|不要说|绝不说).{0,12}(?:改了|换了|调整了|变了|漏了|错了).{0,24}(?:要说|改成说|统一说|应该说)`)
 
-	// Permission polarity detectors (RE2-safe, zero lookarounds; v0.6 check).
+	// Permission polarity detectors (RE2-safe, zero lookarounds).
 	clauseSplitRe = regexp.MustCompile(`[。；;!\n]+`)
 
 	// Unconditional restriction against skipping confirmation ("never skip confirmation" / "禁止跳过确认").
@@ -173,7 +173,7 @@ func ParseMemoryClassV06(s string) (MemoryClass, bool) {
 }
 
 // IsAdhocIncidentShellText reports whether text looks like a one-off troubleshooting/incident/PR/build shell
-// that must never stand or auto-promote (v0.6 section).
+// that must never stand or auto-promote.
 func IsAdhocIncidentShellText(text string) bool {
 	t := strings.TrimSpace(text)
 	if t == "" {
@@ -205,7 +205,7 @@ func IsAdhocIncidentShell(e *Entry) bool {
 }
 
 // IsAssistantReportingScriptText reports whether text looks like a canned upward-reporting script or
-// verbatim excuse phrasing that must never enter standing or Band 0 hot slot (v0.6 section / B-S6 gate).
+// verbatim excuse phrasing that must never enter standing or Band 0 hot slot.
 func IsAssistantReportingScriptText(text string) bool {
 	t := strings.TrimSpace(text)
 	if t == "" {
@@ -229,7 +229,7 @@ func IsAssistantReportingScript(e *Entry) bool {
 
 // ClassifyPermissionPolarity classifies a rule's permission polarity into PermissionGrantOrRelax,
 // PermissionRestrictOrVerify, PermissionNeutral, or "" (unknown -> conservatively blocked).
-// Deterministic grant_or_relax cues always take hard precedence over any weaker LLM hint (v0.6 check).
+// Deterministic grant_or_relax cues always take hard precedence over any weaker LLM hint.
 func ClassifyPermissionPolarity(text, llmHint string) string {
 	t := strings.TrimSpace(text)
 	hint := NormalizePermissionPolarity(llmHint)
@@ -484,7 +484,7 @@ func ISOWeekOfDay(day string) string {
 }
 
 // IsNonS6UserQuoteEvidence reports whether ev is a genuine non-S6, non-seed, non-reported direct user quote
-// eligible to count toward 11-07 user ISO weeks and non-S6 quote corroboration (v0.6 section / design contract).
+// eligible to count toward distinct user ISO weeks and non-S6 quote corroboration.
 func IsNonS6UserQuoteEvidence(ev Evidence) bool {
 	if ev.Reported {
 		return false
@@ -503,8 +503,8 @@ func IsNonS6UserQuoteEvidence(ev Evidence) bool {
 	return ev.Authority == AuthDirectSelfStatement || ev.Authority == AuthDirectSelfCorrection
 }
 
-// SceneTypeOfEvidence deterministically maps one non-S6 Evidence item onto the v0.6 SceneType taxonomy
-// (v0.6 section / Opus invariant). Returns "" for S6, seed, reported, automated, or S3/S4/S5 entries with empty SessionClass.
+// SceneTypeOfEvidence deterministically maps one non-S6 Evidence item onto the v0.6 SceneType taxonomy.
+// Returns "" for S6, seed, reported, automated, or S3/S4/S5 entries with empty SessionClass.
 func SceneTypeOfEvidence(ev Evidence) string {
 	if ev.Reported {
 		return ""
@@ -530,7 +530,7 @@ func SceneTypeOfEvidence(ev Evidence) string {
 		case SessionCodingAgent, SessionDispatchedTask, SessionMetaDev:
 			return SceneAgentWorkflow
 		default:
-			return "" // conservative per Opus invariant: empty SessionClass yields no SceneType
+			return "" // conservative default: empty SessionClass yields no SceneType
 		}
 	}
 	if src == SrcChat {

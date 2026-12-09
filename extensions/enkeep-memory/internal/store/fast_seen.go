@@ -11,7 +11,7 @@ import (
 	"sync"
 )
 
-// FastSeenFile is the lightweight atomic cursor & cue-stat sidecar beside state.json (v0.8 v0.8-slice P2-B).
+// FastSeenFile is the lightweight atomic cursor & cue-stat sidecar beside state.json.
 // Pure cursor updates from RunFast (0 LiveDeltaFastObserve entries) persist here (~a few KB) instead of
 // rewriting the full 70+ MB state.json, invalidating memory caches, or triggering Publish/Reclaim.
 // On restart Store.Open takes the union (max) of fast-seen.json and state.json cursors so no cursor is lost;

@@ -79,7 +79,7 @@ func reworkArchiveHasKey(t *testing.T, path, key string) bool {
 	return found
 }
 
-// TestCompactStateClearsDoneOverlayAndDirty covers pass check: while an outer
+// TestCompactStateClearsDoneOverlayAndDirty verifies that while an outer
 // AcquireDone is held (doneRefs > 0), PutDone + CompactState + Save must not re-materialize
 // the whole hot partition into st.Done, must clear doneDirty so Save/release cannot
 // re-append duplicate lines, and archived keys must not be written back to the hot file.
@@ -114,7 +114,7 @@ func TestCompactStateClearsDoneOverlayAndDirty(t *testing.T) {
 		t.Fatalf("after first compact S.Done len=%d, want 0", len(st.S.Done))
 	}
 
-	// Outer acquisition stays held across the second compaction (the check scenario).
+	// Outer acquisition stays held across the second compaction.
 	relOuter, err := st.AcquireDone()
 	if err != nil {
 		t.Fatal(err)
@@ -128,12 +128,12 @@ func TestCompactStateClearsDoneOverlayAndDirty(t *testing.T) {
 	if _, err := st.CompactState("2026-11-30", false); err != nil {
 		t.Fatal(err)
 	}
-	// check core assertions while the outer acquisition is still held.
+	// Core assertions while the outer acquisition is still held.
 	if len(st.S.Done) != 0 {
-		t.Fatalf("check: CompactState re-materialized st.Done with %d entries", len(st.S.Done))
+		t.Fatalf("CompactState re-materialized st.Done with %d entries", len(st.S.Done))
 	}
 	if len(st.doneDirty) != 0 {
-		t.Fatalf("check: doneDirty not cleared after CompactState: %d keys", len(st.doneDirty))
+		t.Fatalf("doneDirty not cleared after CompactState: %d keys", len(st.doneDirty))
 	}
 
 	hotKeys := reworkReadHotKeys(t, filepath.Join(dir, "done-index.jsonl"))
@@ -195,7 +195,7 @@ func TestCompactStateClearsDoneOverlayAndDirty(t *testing.T) {
 	}
 }
 
-// TestDoneCountUnionAndArchiveDedup covers P1-4a/b: DoneCount is the union of overlay,
+// TestDoneCountUnionAndArchiveDedup verifies that DoneCount is the union of overlay,
 // hot spans and archive keys; archive keys duplicated across monthly segments count and
 // yield once; hot keys take precedence over archive copies.
 func TestDoneCountUnionAndArchiveDedup(t *testing.T) {
@@ -287,7 +287,7 @@ func TestDoneCountUnionAndArchiveDedup(t *testing.T) {
 	}
 }
 
-// TestDoneIndexConcurrentRace covers pass check: concurrent DoneGet/DoneCount/RangeDone
+// TestDoneIndexConcurrentRace verifies that concurrent DoneGet/DoneCount/RangeDone
 // readers against a PutDone+flush writer must not race on the index/overlay maps. Run
 // with -race in CI and on the Linux gate.
 func TestDoneIndexConcurrentRace(t *testing.T) {
@@ -357,7 +357,7 @@ func TestDoneIndexConcurrentRace(t *testing.T) {
 	}
 }
 
-// TestRangeDoneCallbackCanPutAndSave verifies the check callback scenario: mutating the
+// TestRangeDoneCallbackCanPutAndSave verifies re-entrant RangeDone callbacks: mutating the
 // overlay and calling Save (which flushes and updates the index) from inside a RangeDone
 // callback is safe because the scan iterates a snapshot.
 func TestRangeDoneCallbackCanPutAndSave(t *testing.T) {

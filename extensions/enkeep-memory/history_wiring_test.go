@@ -1,6 +1,6 @@
 package main
 
-// history-lane app wiring tests (0.7.5): the mounted lane model bundle owns a private
+// History lane app wiring tests (0.7.5): the mounted lane model bundle owns a private
 // model.Limiter (never model.Shared), RunHistoryExecute maps the config onto the
 // engine and ports, the default-disabled app is a zero-op, shadow rounds write
 // only archive/done markers, and pilot rounds commit era=history entries that the
@@ -150,7 +150,7 @@ func TestRunHistoryExecuteDefaultOffIsZeroOp(t *testing.T) {
 	}
 }
 
-// newQueuedH2App builds the synthetic history-discovery fixture app (its KB fixture supplies the
+// newQueuedH2App builds a synthetic history lane fixture app (its KB fixture supplies the
 // day content for the queued chat) and enqueues exactly one history unit directly,
 // so the wiring tests exercise RunHistoryExecute without a discovery round.
 func newQueuedH2App(t *testing.T, mode string) (*app, *store.Store) {
@@ -250,7 +250,7 @@ func TestRunHistoryExecuteShadowWiring(t *testing.T) {
 // exactly it while preserving the raw archive and done marker.
 func TestRunHistoryExecutePilotCommitAndPurgeIntegration(t *testing.T) {
 	a, st := newQueuedH2App(t, curate.HistoryModePilot)
-	// Scope the pilot to the queued unit's month (the check fail-closed rule).
+	// Scope the pilot to the queued unit's month (fail-closed pilot scoping rule).
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.HistoryLane.PilotMonths = []string{"2025-06"}
 	})
@@ -391,7 +391,7 @@ func TestMaybeRunHistoryDisabledAndEnabledHook(t *testing.T) {
 	}
 }
 
-// TestHistoryLaneRouteIndependentForDedicatedModel is the check regression: a
+// TestHistoryLaneRouteIndependentForDedicatedModel verifies that a
 // dedicated lane model must get a fresh Route (independent candidate chain and
 // independent legacy-until state) even when the online Curator has no main
 // route; an empty lane model inherits the main route.
@@ -443,7 +443,7 @@ func TestHistoryLaneRouteIndependentForDedicatedModel(t *testing.T) {
 	}
 }
 
-// TestRunHistoryExecutePilotEmptyScopeRefused is the check runtime defense: an
+// TestRunHistoryExecutePilotEmptyScopeRefused verifies the runtime scope guard: an
 // enabled pilot with neither pilot_months nor pilot_chats must fail rather than
 // admit and commit the whole backlog.
 func TestRunHistoryExecutePilotEmptyScopeRefused(t *testing.T) {

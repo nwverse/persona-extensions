@@ -26,9 +26,9 @@ func pr7Ev(day, src, ref string, auth entry.SpeakerAuthority) entry.Evidence {
 	return entry.Evidence{Source: src, Ref: ref, Day: day, Who: entry.WhoSelf, Role: "user", Authority: auth, Quote: "synthetic quote " + day}
 }
 
-// pr7Fixture holds three rules: a Scheme A promotion written by migrate-v06 -promote active (three ISO weeks, two
+// pr7Fixture holds three rules: a multi-week strict promotion written by migrate-v06 -promote active (three ISO weeks, two
 // scene types, user quotes), a Day-1 user correction eligible for the Band 0 hot slot, and a legacy evidence_auto
-// rule that fails Scheme A (one week) and must stay out of permanent standing under every policy.
+// rule that fails multi-week qualification (one week) and must stay out of permanent standing under every policy.
 func pr7Fixture() (*store.State, *ledger.State) {
 	st := &store.State{
 		ActiveDays: []string{"2026-10-05", "2026-10-14", "2026-10-22", "2026-10-25", "2026-10-27"},
@@ -100,8 +100,8 @@ func pr7Items(items []entry.ResidentLedgerItem) map[string]entry.ResidentLedgerI
 }
 
 // The offline slice (collab-run, people-delivery) must project the ledger under the requested policy with the
-// day's state, exactly as memory_source.go does online: active admits Scheme A standing and Band 0 hot-slot
-// rules, shadow holds both back, and a legacy rule failing Scheme A stays out of standing in both.
+// day's state, exactly as memory_source.go does online: active admits qualified standing and Band 0 hot-slot
+// rules, shadow holds both back, and a legacy rule failing qualification stays out of standing in both.
 func TestDayBundleHonoursPromoteMode(t *testing.T) {
 	st, ls := pr7Fixture()
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
@@ -110,26 +110,26 @@ func TestDayBundleHonoursPromoteMode(t *testing.T) {
 	active := pr7Items(buildHeV05DayBundle(st, nil, f, day, prevDay(day), heV05Options{Ledger: ls, SourceState: st, PromoteMode: "active"}).ledgerItems)
 	sa, ok := active["lr-scheme-a"]
 	if !ok || sa.StandingDisqualified {
-		t.Fatalf("active: Scheme A promotion must reach standing, got present=%v %+v", ok, sa)
+		t.Fatalf("active: qualified multi-week promotion must reach standing, got present=%v %+v", ok, sa)
 	}
 	hot, ok := active["lr-hot"]
 	if !ok || !hot.HotSlotEligible {
 		t.Fatalf("active: Day-1 correction within 7 days must be hot-slot eligible, got present=%v %+v", ok, hot)
 	}
 	if lg, ok := active["lr-legacy"]; !ok || !lg.StandingDisqualified {
-		t.Fatalf("active: legacy rule failing Scheme A must stay out of standing, got present=%v %+v", ok, lg)
+		t.Fatalf("active: legacy rule failing multi-week qualification must stay out of standing, got present=%v %+v", ok, lg)
 	}
 
 	for _, mode := range []string{"shadow", ""} {
 		shadow := pr7Items(buildHeV05DayBundle(st, nil, f, day, prevDay(day), heV05Options{Ledger: ls, SourceState: st, PromoteMode: mode}).ledgerItems)
 		if sa, ok := shadow["lr-scheme-a"]; !ok || !sa.StandingDisqualified {
-			t.Fatalf("shadow(%q): Scheme A promotion must be held back from standing, got present=%v %+v", mode, ok, sa)
+			t.Fatalf("shadow(%q): qualified multi-week promotion must be held back from standing, got present=%v %+v", mode, ok, sa)
 		}
 		if hot, ok := shadow["lr-hot"]; ok {
 			t.Fatalf("shadow(%q): hot-slot rule must not be exported, got %+v", mode, hot)
 		}
 		if lg, ok := shadow["lr-legacy"]; !ok || !lg.StandingDisqualified {
-			t.Fatalf("shadow(%q): legacy rule failing Scheme A must stay out of standing, got present=%v %+v", mode, ok, lg)
+			t.Fatalf("shadow(%q): legacy rule failing multi-week qualification must stay out of standing, got present=%v %+v", mode, ok, lg)
 		}
 	}
 
@@ -150,7 +150,7 @@ func TestDayBundleActiveHasNoFutureLeak(t *testing.T) {
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
 	items := pr7Items(buildHeV05DayBundle(st, nil, f, "2026-10-20", prevDay("2026-10-20"), heV05Options{Ledger: ls, SourceState: st, PromoteMode: "active"}).ledgerItems)
 	if sa, ok := items["lr-scheme-a"]; ok && !sa.StandingDisqualified {
-		t.Fatalf("Scheme A standing leaked a week at or after the cutoff: %+v", sa)
+		t.Fatalf("multi-week standing leaked a week at or after the cutoff: %+v", sa)
 	}
 	if hot, ok := items["lr-hot"]; ok {
 		t.Fatalf("correction first seen after the cutoff leaked into the slice: %+v", hot)
@@ -191,8 +191,8 @@ func pr7WriteStateDir(t *testing.T) string {
 	return dir
 }
 
-// review-bundle renders resident-v04.md under the requested policy: the Scheme A rule and the [热] hot-slot rule
-// appear only in active mode, and the legacy rule failing Scheme A never reaches standing.
+// review-bundle renders resident-v04.md under the requested policy: the multi-week qualified rule and the [热] hot-slot rule
+// appear only in active mode, and the legacy rule failing qualification never reaches standing.
 func TestReviewBundleHonoursPromoteMode(t *testing.T) {
 	dir := pr7WriteStateDir(t)
 	read := func(mode string) string {
@@ -208,7 +208,7 @@ func TestReviewBundleHonoursPromoteMode(t *testing.T) {
 	}
 	active := read("active")
 	if !strings.Contains(active, pr7SchemeAText) {
-		t.Fatalf("active resident lacks the Scheme A rule:\n%s", active)
+		t.Fatalf("active resident lacks the qualified multi-week rule:\n%s", active)
 	}
 	hotSection := active
 	if i := strings.Index(hotSection, "## 热槽"); i >= 0 {
@@ -223,7 +223,7 @@ func TestReviewBundleHonoursPromoteMode(t *testing.T) {
 		t.Fatalf("active resident lacks the [热] hot-slot rule in the hot section:\n%s", active)
 	}
 	if strings.Contains(active, pr7LegacyText) {
-		t.Fatalf("legacy rule failing Scheme A reached standing in active mode:\n%s", active)
+		t.Fatalf("legacy rule failing qualification reached standing in active mode:\n%s", active)
 	}
 	shadow := read("shadow")
 	for _, txt := range []string{pr7SchemeAText, pr7HotText, pr7LegacyText} {

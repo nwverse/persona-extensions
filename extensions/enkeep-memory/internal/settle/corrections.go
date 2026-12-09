@@ -72,7 +72,7 @@ func (e DecodeIssue) Error() string {
 
 // EncodeCorrection writes one event as a single compact JSON line followed by
 // '\n'. Struct field order is fixed by declaration, so encoding the same event
-// twice yields identical bytes (guard).
+// twice yields identical bytes.
 func EncodeCorrection(w io.Writer, ev CorrectionEvent) error {
 	b, err := json.Marshal(ev)
 	if err != nil {

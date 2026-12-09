@@ -87,12 +87,12 @@ type ExecConfig struct {
 	MemorySample   MemorySampler
 
 	// MaxUnitsPerRun bounds the ranked EXECUTION batch of one round (default
-	// 60, aligned with the history-config MaxDaysPerNight default). Remaining items stay
+	// 60, aligned with the HistoryLaneConfig MaxDaysPerNight default). Remaining items stay
 	// pending for later rounds.
 	MaxUnitsPerRun int
 
 	// RankScanLimit bounds the larger deterministic SCAN window used to compute
-	// the contract priority signals before the four-level ranking and the top
+	// event-priority signals before the four-level ranking and the top
 	// MaxUnitsPerRun execution cut. It defaults to max(MaxUnitsPerRun*8, 500):
 	// enough to lift early high-priority units out of a multi-year backlog,
 	// while each scanned day's full text is released immediately so the
@@ -105,8 +105,8 @@ type ExecConfig struct {
 	PilotMonths []string
 	PilotChats  []string
 
-	// EventPriorityEnabled is the the contract independent switch. false returns the
-	// plain uniform baseline order (no four-tier reordering).
+	// EventPriorityEnabled enables four-tier event-priority ordering; false
+	// falls back to the plain uniform baseline order (no four-tier reordering).
 	EventPriorityEnabled bool
 
 	// Language is the BCP-47 target language for the contract input.
@@ -138,7 +138,7 @@ type ExecConfig struct {
 // DefaultExecConfig returns the engine config with the locked safe defaults:
 // shadow mode (no state writes), concurrency 2, RPM 8, 240 MiB live-RSS yield
 // with the throttled GC recheck (a nil MemorySample selects the production
-// sampler inside NewMemoryGuard), 60 units/run, the contract priority ordering on,
+// sampler inside NewMemoryGuard), 60 units/run, event-priority ordering on,
 // English contract language. Callers override Mode and the ports as needed;
 // the production app wiring maps curate.HistoryLaneConfig onto this struct.
 func DefaultExecConfig() ExecConfig {
@@ -299,7 +299,7 @@ func min(a, b int) int {
 	return b
 }
 
-// RunExecute runs one history-executor executor round. Per-unit errors are recorded in the
+// RunExecute runs one history executor round. Per-unit errors are recorded in the
 // report and do not abort the round (mirroring RunDiscover); fatal setup errors
 // return a non-nil error together with the partial report.
 func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
@@ -647,9 +647,9 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		if appendMarker {
 			donePrompt := schema.DailyPrompt
 			if replayed {
-				// review-check: zero-model replay preserves the original extraction's
-				// prompt version (including "" for pre-E2 shadow records) and
-				// never stamps the current binary's prompt onto an older answer.
+				// Zero-model replay preserves the original extraction's prompt
+				// version (including "" for older shadow records) and never
+				// stamps the current binary's prompt onto an older answer.
 				donePrompt = existingRec.Prompt
 			}
 			doneRec := ExtractDoneRecord{

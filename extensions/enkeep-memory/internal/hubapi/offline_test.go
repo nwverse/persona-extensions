@@ -145,7 +145,7 @@ func TestOfflineSessionsAndItems(t *testing.T) {
 	folded, _ = o.Items(ctx, "m1", "sess-1", ItemsQuery{Fold: true})
 	for _, it := range folded {
 		if it.Kind == KindFold && (it.Fold.Known || it.Fold.Errors != 0 || len(it.Fold.Tools) != 0) {
-			t.Errorf("a hub without history-executor gives no error count: %+v", it.Fold)
+			t.Errorf("a hub without fold metadata gives no error count: %+v", it.Fold)
 		}
 	}
 }
@@ -241,7 +241,7 @@ func TestUserWords(t *testing.T) {
 	}
 }
 
-// HubNow answers as today's hub: memory waits for history-discovery, a range of cards and fold error counts wait for history-executor.
+// HubNow answers as a hub without newer capabilities: memory waits for hub memory read, and card ranges and fold error counts wait for hub paging/fold metadata.
 func TestOfflineHubNow(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "a.md"), []byte("x"), 0o600)
@@ -258,7 +258,7 @@ func TestOfflineHubNow(t *testing.T) {
 	items, _ := o.Items(ctx, "m1", "sess-1", ItemsQuery{Fold: true})
 	for _, it := range items {
 		if it.Kind == KindFold && it.Fold.Known {
-			t.Errorf("fold known before history-executor: %+v", it.Fold)
+			t.Errorf("fold known before hub fold metadata support: %+v", it.Fold)
 		}
 	}
 }

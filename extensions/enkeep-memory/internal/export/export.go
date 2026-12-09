@@ -907,7 +907,7 @@ func (c *compiler) write(files []file) error {
 		}
 		if f.path == InstructionsPath && prev != nil && onDisk && sameDay(prev.Written, today, c.loc()) && !subset(f.ids, prev.Entries) &&
 			!c.stale(prev.Entries) {
-			next.Files[f.path] = prev // once a day (hub-exit-support restarts the assistant on a change); withdrawals are not held back
+			next.Files[f.path] = prev // once a day (hub exit adoption restarts the assistant on a change); withdrawals are not held back
 			c.rep.Deferred = true
 			c.rep.Files[f.path] = FileReport{Exit: f.exit, Bytes: prev.Bytes, Entries: len(prev.Entries)}
 			continue
@@ -1016,9 +1016,9 @@ var exitOf = map[string]string{"instructions": "A", "skills": "B", "project_cont
 
 var exitLabel = map[string]string{"A": "每轮说明块", "B": "技能", "D": "Agent 项目背景", "E": "收件箱"}
 
-// readback asks the hub what it took (hub-exit-support/H4/H5). Until it can say, every exit waits for its hub change; once it can,
+// readback asks the hub what it took (data-contribution exits). Until it can say, every exit waits for its hub change; once it can,
 // a version not taken 24 hours after it was written, a cut version, or a refusal is a warning on the page and in the
-// weekly report (6.4).
+// weekly report.
 func (c *compiler) readback(ctx context.Context) {
 	ex := c.st.Exits
 	ex.Warnings = nil

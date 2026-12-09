@@ -4,7 +4,7 @@ package main
 // a notification to the user only. Weeks with nothing new are not pushed. In the target language. It says what took
 // effect (undoable), which fork types were switched to acting on their own and on which answers, the commitments
 // coming due or possibly overdue, every facet's reading ("not measurable" when it is), exit warnings and the quiet
-// confirmed entries asked about once; and, the first time, how the people cards are used (section item 12).
+// confirmed entries asked about once; and, the first time, how the people cards are used.
 
 import (
 	"context"

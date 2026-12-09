@@ -799,7 +799,7 @@ func sliceLedgerBeforeAsOf(ls *ledger.State, fullSt *store.State, f heFilter, cu
 			cp.DistinctDays = distDays
 			// PromotionBasis carries full-history scene types and quote IDs that CollectRuleProvenance unions in:
 			// keep them only when the promotion it records happened before cutoff on data the slice still has.
-			// Otherwise keep just the method, so shadow still tells a 11-07 auto promotion from a legacy rule.
+			// Otherwise keep just the method, so shadow still tells a v0.6 auto promotion from a legacy rule.
 			if cp.PromotionBasis != nil {
 				if ca := heDay(r.ConfirmedAt); ca == "" || ca >= cutoff || daysStripped || len(cp.HydratedDays) < len(r.HydratedDays) {
 					cp.PromotionBasis = &ledger.PromotionBasis{Method: r.PromotionBasis.Method}
@@ -1099,7 +1099,7 @@ func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger,
 
 // buildHeV05DayBundle assembles the single-source time-clean state and memsrc.Extra slice (overview.Exits + carrier
 // carrying LedgerItems, Portrait, and Focus PersonPortraits) as of explicit asOfDay, 1:1 isomorphic to online
-// memory_source.go (v0.8 check / D4: zero extension-side sensitive pre-filtering; Hub visible() gates scenes).
+// memory_source.go (no extension-side sensitive pre-filtering; Hub visible() gates scenes).
 func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, cutoff, asOfDay string, v05 heV05Options) heV05DayBundle {
 	fullSt := v05.SourceState
 	if fullSt == nil {

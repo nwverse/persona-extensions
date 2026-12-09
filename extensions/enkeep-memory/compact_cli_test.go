@@ -378,7 +378,7 @@ func TestCompactStateStreamingAllDomainsAndIdempotent(t *testing.T) {
 		ID: "e-cold-10d", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired,
 		Text: "retired 10d ago", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z",
 	}
-	// 4d old retired entry -> also archived immediately under check (no 7d hot retention for non-live entries).
+	// 4d old retired entry -> also archived immediately (no 7d hot retention for non-live entries).
 	st.S.Entries["e-recent-4d"] = &entry.Entry{
 		ID: "e-recent-4d", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired,
 		Text: "retired 4d ago", Last: "2026-11-26", Updated: "2026-11-26T00:00:00Z",

@@ -523,7 +523,7 @@ func loadTagPlanFromRun(runDir, cacheDir, memoriesPath, tagPlanPath, mdl string,
 	return plan, hits, misses, nil
 }
 
-// deliveryReplayCaseReport holds per-incident 0-model replay diagnostics (strictly synthetic: no raw quotes or tags).
+// deliveryReplayCaseReport holds per-incident 0-model replay diagnostics (metadata only: no raw quotes or tags).
 type deliveryReplayCaseReport struct {
 	ID                  string                  `json:"id"`
 	Day                 string                  `json:"day"`
@@ -567,7 +567,7 @@ type deliveryReplayCaseReport struct {
 	Gained              bool                    `json:"gained,omitempty"`
 }
 
-// deliveryReplayBudgetSummary summarizes one budget's 0-model replay and V7-2 gate checks.
+// deliveryReplayBudgetSummary summarizes one budget's 0-model replay and delivery gate checks.
 type deliveryReplayBudgetSummary struct {
 	Budget                    int                        `json:"budget"`
 	TotalIncidents            int                        `json:"total_incidents"`
@@ -779,7 +779,7 @@ func loadBaselineReplayDelivered(path, bk string) (map[string]bool, string, erro
 	return out, "baseline_replay:" + filepath.Base(path), nil
 }
 
-// isAttributionCategorySpec reports whether s is an synthetic category descriptor
+// isAttributionCategorySpec reports whether s is a category-level descriptor
 // (e.g. "L0:behavior/stable", "L0:assistant_note/stable", "ledger:proposed") rather than
 // a concrete snapshot entry/rule ID.
 func isAttributionCategorySpec(s string) bool {
@@ -1127,7 +1127,7 @@ func loadExplicitTargetsFile(path string) (map[string][]string, error) {
 
 // hardevalDeliveryReplay executes a 0-model-call replay of hubRecall using cached collabQueryPlan tags,
 // emitting per-incident admission, term matches, window rank, truncation byte offsets, Tier C shares,
-// Inbox 1 KiB Tier C occupancy, and displacement counts vs baseline (Opus check / section dispute 3 / section V7-0).
+// Inbox 1 KiB Tier C occupancy, and displacement counts vs baseline.
 func hardevalDeliveryReplay(args []string) error {
 	fs := flag.NewFlagSet("hardeval delivery-replay", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
@@ -1799,7 +1799,7 @@ func hardevalDeliveryReplay(args []string) error {
 			sum.DeliveryMetrics = &dm
 		}
 
-		// Evaluate V7-2 0-model gate criteria (design contract dispute 3 & section).
+		// Evaluate 0-model delivery replay gate criteria.
 		inboxTierCMax := max(sum.InboxAllMaxTierC, sum.InboxNonStandingMaxTierC)
 		sum.GateChecks["min_delivered"] = sum.DeliveredRepeat0Count >= *gateMinDel
 		sum.GateChecks["max_displacement"] = sum.DisplacementCount <= *gateMaxDisp

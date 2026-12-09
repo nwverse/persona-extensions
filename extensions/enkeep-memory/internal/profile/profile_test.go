@@ -373,7 +373,7 @@ func TestV04ProfileSensitiveSSOTNoResurrectionAndNoOpsRunbook(t *testing.T) {
 		// profile.Build must NOT re-run PayloadCategories to resurrect it into Sensitive.
 		"released-fp-persona": {
 			ID: "released-fp-persona", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "关注传感器定时同步任务的自动化监控指标", Count: 3, Last: "2026-11-24", Tagged: true,
+			Text: "关注占位演示心率监测的自动化看板指标", Count: 3, Last: "2026-11-24", Tagged: true,
 		},
 		// Work-methodology rule with cleared Categories + leftover OriginSpace: must stay general, never sensitive.
 		"released-fp-work": {

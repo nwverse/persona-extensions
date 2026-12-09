@@ -288,8 +288,8 @@ func pageAllFromApp(t *testing.T, a *app) []memsrc.Entry {
 	return all
 }
 
-func TestV08X0_SingleSourceIsomorphism_BundleVsServe(t *testing.T) {
-	// Setting a bogus env var must have ZERO effect (check / D4: zero env var dual-track).
+func TestV08SingleSourceIsomorphism_BundleVsServe(t *testing.T) {
+	// Setting an unrelated env var must have ZERO effect (no env-var dual-track).
 	t.Setenv("ENKEEP_AS_OF_DAY", "2020-01-01")
 
 	statePath, st, ls, pt, ov := buildSyntheticX0Fixtures(t)
@@ -440,7 +440,7 @@ func TestV08X0_SingleSourceIsomorphism_BundleVsServe(t *testing.T) {
 	}
 }
 
-func TestV08X0_ServiceAsOfDayDefaultYesterday(t *testing.T) {
+func TestV08ServiceAsOfDayDefaultYesterday(t *testing.T) {
 	t.Setenv("ENKEEP_AS_OF_DAY", "1999-12-31")
 
 	a := newApp()
@@ -454,7 +454,7 @@ func TestV08X0_ServiceAsOfDayDefaultYesterday(t *testing.T) {
 	}
 }
 
-func TestV08X0_RankAwareDeliveryMetrics(t *testing.T) {
+func TestV08RankAwareDeliveryMetrics(t *testing.T) {
 	mkCov := func(ids ...string) map[string]bool {
 		m := make(map[string]bool, len(ids))
 		for _, id := range ids {
@@ -535,7 +535,7 @@ func TestV08X0_RankAwareDeliveryMetrics(t *testing.T) {
 	}
 }
 
-func TestV08X0_DevRollingBuildAndZeroOverlap(t *testing.T) {
+func TestV08DevRollingBuildAndZeroOverlap(t *testing.T) {
 	dir := t.TempDir()
 	writeSet := func(name string, incs []collabIncident) string {
 		p := filepath.Join(dir, name)

@@ -136,7 +136,7 @@ func TestValidateCorrectionQuoteLimit(t *testing.T) {
 	}
 }
 
-// TestUntombstoneRevivesValue verifies the invariant revocation path end to end: a
+// TestUntombstoneRevivesValue verifies the tombstone revocation path end to end: a
 // tombstone drops the matching record; a later untombstone removes the key and
 // the same C2 record fills the empty core slot again.
 func TestUntombstoneRevivesValue(t *testing.T) {

@@ -359,7 +359,7 @@ func (c *compiler) emptiness(ctx context.Context, ws []want, out []string, withh
 	}
 }
 
-// ownWords delegates to entry.IsTrueUserOwned (0.4.0 section): only genuinely user-authored/pinned entries bypass the
+// ownWords delegates to entry.IsTrueUserOwned: only genuinely user-authored/pinned entries bypass the
 // empty-talk question; S6 assistant notes do not.
 func ownWords(e *entry.Entry) bool {
 	return entry.IsTrueUserOwned(e)

@@ -129,7 +129,7 @@ func refreshMergeGroupSigsLocked(s *store.State, touched map[string]bool) {
 }
 
 // mergeGroupSig computes the deterministic SHA-256 content signature of a merge group's active non-dormant classes:
-// sha256(sorted(id + updated + text + situation + count)) per design section.
+// sha256(sorted(id + updated + text + situation + count)).
 func mergeGroupSig(entries []*entry.Entry) string {
 	rows := make([]string, 0, len(entries))
 	for _, e := range entries {

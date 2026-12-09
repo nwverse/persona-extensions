@@ -8,12 +8,12 @@ import (
 )
 
 // ExtractDoneRecord is one durable "extraction complete" marker in
-// history/extract-done.jsonl. It is deliberately separate from the history-discovery queue
+// history/extract-done.jsonl. It is deliberately separate from the queue
 // lifecycle (queue.jsonl enqueued/acked/skipped = collection/scheduling
-// progress): the done marker says the the contract contract extraction for this
+// progress): the done marker records that daily contract extraction for this
 // (chat, day, fingerprint) has an archived raw answer and a projection result.
 //
-// The marker is the history-executor Done-key cache: a later run (or a zero-model rule
+// The marker is the history executor's Done-key cache: a later run (or a zero-model rule
 // replay) finds it, streams the archived RawEntry back out of the monthly
 // gzip archive and re-projects/re-settles without any model call. The queue
 // item is Acked only after the pilot/active sink commit succeeds; in shadow

@@ -9,7 +9,7 @@ package main
 //   - -dry (default) never writes inside -state: it migrates a copy (in -out-dir when given, kept for offline
 //     Stage A checks and same-data re-evaluation; otherwise in a temporary directory removed afterwards).
 //   - -apply migrates -state in place (0 model calls): fills memory_class_v06 and the observed scene types / user ISO
-//     weeks of live entries that lack them, hydrates hydrated_* sets of live ledger rules, and runs the 11-07 promotion
+//     weeks of live entries that lack them, hydrates hydrated_* sets of live ledger rules, and runs the v0.6 promotion
 //     engine under -promote (default: ENKEEP_STANDING_AUTO_PROMOTE, else "shadow": zero status changes). Every file
 //     is written through a temporary file, fsync and rename, and only when it changed: a second run writes nothing.
 //   - -rollback reverts -state to 0.5.4 semantics while the 0.6 binary is still installed: it strips every v0.6-only
@@ -21,9 +21,9 @@ package main
 // Stop the extension (or pause it) before -apply or -rollback: the running extension holds its own copy of the
 // ledger and would write it back.
 //
-// -dry and -apply both write the ShadowPromotionManifest (-manifest): Scheme A standing candidates with their
-// PromotionBasis (ISO weeks, scene types, non-S6 quote count, from_s6), Option B-S6 backflow candidates, invariant legacy
-// evidence_auto rules that fail Scheme A, [硬] escalation candidates (passed and blocked), and the Stage A summary.
+// -dry and -apply both write the ShadowPromotionManifest (-manifest): standing promotion candidates with their
+// PromotionBasis (ISO weeks, scene types, non-S6 quote count, from_s6), corroborated S6 backflow candidates, legacy
+// evidence_auto rules that fail standing qualification, [硬] escalation candidates (passed and blocked), and the Stage A summary.
 // The manifest carries anonymous IDs and counts only, never rule or quote text.
 
 import (
@@ -47,7 +47,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Stage A pre-registered hard limits, Option B-S6 enabled).
+// Stage A pre-registered hard limits for shadow promotion manifests.
 const (
 	StageAMaxNewStanding = 35
 	migrateV06ManifestV  = "enkeep-v06-shadow-manifest/1"
@@ -333,7 +333,7 @@ func RunMigrateV06(opts MigrateV06Options) (*MigrateV06Report, error) {
 		}
 	}
 
-	// 2. Ledger: hydrate hydrated_* (never distinct_days), then the 11-07 engine under pol.
+	// 2. Ledger: hydrate hydrated_* (never distinct_days), then run the v0.6 promotion engine under pol.
 	rep.RulesHydrated = ledger.HydrateState(ls, st)
 	// One correction split into several L0 entries counted as several violations before 0.6.2: count it once.
 	rep.ViolationDuplicatesDropped = ledger.NormalizeViolationCounts(ls, today)

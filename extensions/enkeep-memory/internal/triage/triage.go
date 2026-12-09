@@ -27,7 +27,7 @@ const (
 	AI         = "ai" // the rules cannot tell: ask the model
 )
 
-// Rule ids, as in docs/design.md section.
+// Rule ids used for triage routing.
 const (
 	RPin       = "R0_pinned"
 	RBlock     = "R1_blocked"
@@ -445,7 +445,7 @@ func userBulkDomain(m kbsrc.Meta, lines []norm.Line, extra []string) bool {
 
 // isFinanceBillingMail identifies structured bank, credit card, bill, invoice, statement, payment, or recurring
 // subscription cycle notifications (even from noreply/alerts/notifications addresses), while strictly excluding
-// OTP/verification codes, promotional marketing, and pure shipping/logistics notifications (v0.5 check).
+// OTP/verification codes, promotional marketing, and pure shipping/logistics notifications.
 func isFinanceBillingMail(m kbsrc.Meta, lines []norm.Line) bool {
 	var senderB, bodyB strings.Builder
 	senderB.WriteString(m.ID)
@@ -540,7 +540,7 @@ func isViewedOnlyDoc(signals []string) bool {
 
 // eventHasSubstance decides whether a normal calendar event carries real attendee/project context or non-empty
 // note/content worth daily inclusion (TierEngaged), while keeping pure placeholders and empty routine syncs in
-// DigestOnly (v0.5 check).
+// DigestOnly.
 func eventHasSubstance(c Chat, lines []norm.Line) (bool, string) {
 	m := c.Meta
 	if meaningfulText(m.Note) || meaningfulText(m.Content) || hasLabeledLine(lines, "备注：", "正文：") {

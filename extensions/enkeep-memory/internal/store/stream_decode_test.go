@@ -47,7 +47,7 @@ func TestDecodeStateStreamMatchesUnmarshal(t *testing.T) {
 	}
 }
 
-// TestStateResidualTriggersLoadSaveRoundtrip verifies design contract check acceptance #5:
+// TestStateResidualTriggersLoadSaveRoundtrip verifies legacy state compatibility:
 // a state.json snapshot carrying a residual "triggers" key on entries loads cleanly through both
 // decodeStateStream and Store.Open, preserves every other field with 0 loss on Store.Save, and drops "triggers".
 func TestStateResidualTriggersLoadSaveRoundtrip(t *testing.T) {

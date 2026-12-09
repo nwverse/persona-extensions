@@ -77,8 +77,8 @@ func TestHistoryEraPredicates(t *testing.T) {
 
 // TestThresholdSettleHistoryRuleNotPromoted is the end-to-end predicate at
 // the status decision boundary: a history-only rule with three recurrence
-// days that would clear the stable threshold stays Candidate with the invariant
-// reason; the same evidence without the era stamp promotes to Stable.
+// days that would clear the stable threshold stays Candidate with the history-era
+// guard reason; the same evidence without the era stamp promotes to Stable.
 func TestThresholdSettleHistoryRuleNotPromoted(t *testing.T) {
 	histEv := []entry.Evidence{
 		synthHistoryEvidence("2015-01-01"),
@@ -135,14 +135,14 @@ func TestThresholdSettleHistoryRuleNotPromoted(t *testing.T) {
 	}
 	d2, _ := Settle(&store.State{}, liveRule, liveTally, "2026-12-05")
 	if strings.Contains(d2.Why, "I-8") {
-		t.Fatalf("live rule must not be blocked by the invariant gate: %q", d2.Why)
+		t.Fatalf("live rule must not be blocked by the history-era guard: %q", d2.Why)
 	}
 	if d2.Status != entry.Stable {
 		t.Fatalf("live control rule status = %s why=%q, want stable via frequency", d2.Status, d2.Why)
 	}
 }
 
-// TestNoteActiveDaysHistoryAware pins the active-day half of invariant: the
+// TestNoteActiveDaysHistoryAware pins active-day history isolation: the
 // streaming active-day fold adds live occurrence days but never history days.
 func TestNoteActiveDaysHistoryAware(t *testing.T) {
 	s := &store.State{

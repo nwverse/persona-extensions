@@ -19,7 +19,7 @@ type DirtyRecord struct {
 	SeenAt string `json:"seen_at"`
 }
 
-// DirtySet is the typed, concurrency-safe view over the hub-exit-support DirtyLog primitive
+// DirtySet is the typed, concurrency-safe view over the DirtyLog primitive
 // (history/dirty.jsonl). Every hint is appended as one DirtyRecord; Merged collapses repeated
 // ids (the Hub already coalesces identical event triples, but restarts and repeated bursts
 // still append duplicates); Compact removes the ids a reconciliation round has consumed and
@@ -29,7 +29,7 @@ type DirtySet struct {
 	mu  sync.Mutex
 }
 
-// NewDirtySet wraps an hub-exit-support AppendOnlyLog rooted at dirty.jsonl.
+// NewDirtySet wraps an AppendOnlyLog rooted at dirty.jsonl.
 func NewDirtySet(log *AppendOnlyLog) *DirtySet {
 	return &DirtySet{log: log}
 }

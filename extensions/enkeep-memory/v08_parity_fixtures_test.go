@@ -67,7 +67,7 @@ type parityFixtureTurn struct {
 	Expect             parityFixtureExpect       `json:"expect"`
 }
 
-func TestV08X4_SharedHubParityFixtures(t *testing.T) {
+func TestV08SharedHubParityFixtures(t *testing.T) {
 	path := filepath.Join("testdata", "recall-parity-fixtures.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {

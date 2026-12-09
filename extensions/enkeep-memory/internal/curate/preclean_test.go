@@ -265,7 +265,7 @@ func TestS3S4AuthorityAndCronObserveGates(t *testing.T) {
 	}
 }
 
-// v0.5 section & section item 1: S3 authority stratification via SessionClass + entry.IsUntrustedAgentOnly.
+// Verify S3 authority stratification via SessionClass and entry.IsUntrustedAgentOnly.
 func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 
@@ -458,7 +458,7 @@ func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 	}
 }
 
-// v0.5 section & audit check: PrecleanUnits strips supervisor conversation_send forwarding templates and patrol prompts.
+// Verify PrecleanUnits strips supervisor conversation_send forwarding templates and patrol prompts.
 func TestPrecleanStripsSupervisorForwardTemplates(t *testing.T) {
 	units := []Unit{
 		{
@@ -486,8 +486,8 @@ func TestObserveV05SensitivityOverridesAndGuardrailExempt(t *testing.T) {
 	if cats, ok := categoriesForFacet(entry.Persona, entry.SensFamily, "动漫角色设定：主角身高 178cm，设定中母亲早逝"); !ok || len(cats) != 0 {
 		t.Errorf("fictional character modelCat=family should be cleared, got %v (ok=%v)", cats, ok)
 	}
-	if cats, ok := categoriesForFacet(entry.World, entry.CatHealth, "占位传感器同步脚本拉取读数时触发 API 配额限流接口报错"); !ok || len(cats) != 0 {
-		t.Errorf("sensor API quota modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
+	if cats, ok := categoriesForFacet(entry.World, entry.CatHealth, "占位穿戴传感器同步脚本拉取心率读数时触发 API 配额限流接口报错"); !ok || len(cats) != 0 {
+		t.Errorf("health-device API quota modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
 	}
 	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户业余喜欢修理旧自行车"); !ok || len(cats) != 0 {
 		t.Errorf("non-medical hobby modelCat=health should be cleared, got %v (ok=%v)", cats, ok)

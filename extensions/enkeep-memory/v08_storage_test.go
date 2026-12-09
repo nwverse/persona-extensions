@@ -16,12 +16,12 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Pure synthetic English integration tests for v0.8 v0.8-slice (B″-min):
+// Synthetic English integration tests for v0.8 cold-tier storage:
 //   - MemberSummary + person_index + tightened sidecar keep preserve 100% byte-identical exits
 //     (including longtail_person_cards) across shadow and active modes.
 //   - Concurrent warmMemoryPoolAsync, ensureLedger, ledgerSnapshot, and memoryPage pass under -race.
 
-func TestV08X1TierColdExitsParityWithColdMembersAndLongTailPeople(t *testing.T) {
+func TestV08TierColdExitsParityWithColdMembersAndLongTailPeople(t *testing.T) {
 	dir := t.TempDir()
 	day := "2026-11-30"
 	st, err := store.Open(dir)

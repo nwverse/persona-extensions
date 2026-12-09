@@ -6,7 +6,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// TestFuseConditionC0ConfirmFlips locks invariant condition ①: one C0 confirm row
+// TestFuseConditionC0ConfirmFlips locks fuse condition ①: one C0 confirm row
 // (here an ask-card answer source S2) fills and flips even an established C2
 // current, closing the old interval at the challenger's claim day.
 func TestFuseConditionC0ConfirmFlips(t *testing.T) {
@@ -34,7 +34,7 @@ func TestFuseConditionC0ConfirmFlips(t *testing.T) {
 	}
 }
 
-// TestEmptyCoreSlotFillMatrix locks the empty-core-slot fill rules from section:
+// TestEmptyCoreSlotFillMatrix locks the empty-core-slot fill rules:
 // C0/C1/C2 single rows fill as confirmed; a single C3 row is a SingleASR
 // candidate (Confirmed=false) and never reaches the self card; a C4 row does
 // not fill (low_channel); a single unc=true C3 row is rejected (uncertain).
@@ -118,7 +118,7 @@ func TestEmptyCoreSlotFillMatrix(t *testing.T) {
 	}
 }
 
-// TestOffTableSlotNoFuseProtection verifies the section rule that attributes not
+// TestOffTableSlotNoFuseProtection verifies that attributes not
 // in the 15-row table are generic multi-value slots: a single C3 row is accepted
 // as a (marked) current value and distinct values coexist without the core fuse.
 func TestOffTableSlotNoFuseProtection(t *testing.T) {

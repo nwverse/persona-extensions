@@ -34,7 +34,7 @@ func TestCategories(t *testing.T) {
 		t.Fatal("both on")
 	}
 
-	// Payload-First (0.4.0 section): restricted-space facts (World/People/Persona) still inherit space defaults and
+	// Payload-First classification: restricted-space facts (World/People/Persona) still inherit space defaults and
 	// confinement, while de-shelled work-methodology rules (Interaction/Tools/Workflow/Judgement) do not.
 	wFact := &Entry{Facet: World, Text: "占位体检记录存放在健康空间"}
 	wFact.TagSpace("health")
@@ -89,7 +89,7 @@ func TestCategories(t *testing.T) {
 }
 
 func TestPayloadCategories(t *testing.T) {
-	// content-free false-positive regression cases (0.4.0 section): work methodology & AI interaction tone must return empty.
+	// Content-free false-positive regression cases: work methodology & AI interaction tone must return empty.
 	nonSensitive := []struct {
 		name  string
 		facet Facet
@@ -120,19 +120,19 @@ func TestPayloadCategories(t *testing.T) {
 	}{
 		{"health_exam_metric", Persona, "近期体检显示占位健康事项异常，正在服药观察", CatHealth},
 		{"health_diagnosis_en", Persona, "Doctor diagnosed a synthetic condition and adjusted medication dosage", CatHealth},
-		{"emotion_insomnia_anxiety", Persona, "近期因个人低谷持续失眠、重度焦虑并开始心理咨询", CatEmotion},
-		{"emotion_burnout_en", Persona, "Experiencing severe anxiety and burnout, seeing a therapist weekly", CatEmotion},
-		{"finance_salary_mortgage", Persona, "当前年薪调整后准备提前还房贷并调整家庭存款配置", CatFinance},
-		{"finance_bank_en", Persona, "Personal savings and mortgage down payment plan for next year", CatFinance},
-		{"legal_passport_visa", Persona, "护照与签证下个月到期，同时在处理一起私人合同仲裁", CatLegalID},
-		{"legal_ssn_en", Persona, "Need to renew passport and prepare documents for the lawsuit", CatLegalID},
-		{"relationships_family", Persona, "和伴侣在子女教育与父母同住问题上有分歧", CatRelationships},
-		{"relationships_en", Persona, "Discussing childcare schedule with wife and parents", CatRelationships},
-		{"legal_hukouben", Persona, "需要准备户口本和身份证办理落户手续", CatLegalID},
-		{"relationships_ex_girlfriend", Persona, "提到前女友和前任伴侣的旧事", CatRelationships},
+		{"emotion_insomnia_anxiety", Persona, "占位记录：近期因个人低谷持续失眠、重度焦虑并开始心理咨询", CatEmotion},
+		{"emotion_burnout_en", Persona, "Placeholder record: experiencing severe anxiety and burnout, seeing a therapist weekly", CatEmotion},
+		{"finance_salary_mortgage", Persona, "占位记录：当前年薪调整后准备提前还房贷并调整家庭存款配置", CatFinance},
+		{"finance_bank_en", Persona, "Placeholder record: personal savings and mortgage down payment plan for next year", CatFinance},
+		{"legal_passport_visa", Persona, "占位记录：护照与签证下个月到期，同时在处理一起私人合同仲裁", CatLegalID},
+		{"legal_ssn_en", Persona, "Placeholder record: need to renew passport and prepare documents for the lawsuit", CatLegalID},
+		{"relationships_family", Persona, "占位记录：和伴侣在子女教育与父母同住问题上有分歧", CatRelationships},
+		{"relationships_en", Persona, "Placeholder record: discussing childcare schedule with wife and parents", CatRelationships},
+		{"legal_hukouben", Persona, "占位记录：需要准备户口本和身份证办理落户手续", CatLegalID},
+		{"relationships_ex_girlfriend", Persona, "占位记录：提到前女友和前任伴侣的旧事", CatRelationships},
 		{"legal_permit_card", Persona, "居留许可与签证占位事项甲审批通过，占位证件下周寄出", CatLegalID},
 		{"legal_work_permit_approval", Persona, "工卡审批占位事项甲已通过", CatLegalID},
-		{"emotion_anxiety_disorder", Persona, "近期确诊焦虑症并持续接受心理咨询", CatEmotion},
+		{"emotion_anxiety_disorder", Persona, "占位记录：近期确诊焦虑症并持续接受心理咨询", CatEmotion},
 	}
 	for _, tc := range sensitive {
 		got := PayloadCategories(tc.facet, tc.text)
@@ -188,7 +188,7 @@ func TestPayloadCategories(t *testing.T) {
 			Facet:    Interaction,
 			Text:     "修剪绿篱时直接剪到统一高度",
 			Rejected: "反面举例：只讲母亲种的那排绿篱",
-			Object:   "占位传感同步待办",
+			Object:   "占位心率数据看板",
 		}},
 	}
 	for _, tc := range ambiguousFP {
@@ -234,7 +234,7 @@ func TestPayloadCategories(t *testing.T) {
 	}
 }
 
-// v0.5 section & section item 4 sensitivity regression suite (100% synthetic placeholder texts).
+// Sensitivity payload hygiene and guardrail-exempt regression suite (synthetic placeholder texts).
 func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 	// 1. Fictional character height/lore must NOT be tagged relationships.
 	fictionCases := []string{
@@ -253,7 +253,7 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 
 	// 2. Wearable / sensor API quota & sync errors must NOT be tagged health.
 	apiQuotaCases := []string{
-		"占位穿戴设备同步脚本拉取传感器数据时触发 API 配额限流报错",
+		"占位穿戴设备同步脚本拉取心率数据时触发 API 配额限流报错",
 		"占位同步任务拉取睡眠和心率示例数据时接口返回 HTTP 429 rate limit",
 		"Wearable sync script hit API quota error fetching synthetic heart rate field",
 	}
@@ -322,7 +322,7 @@ func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
 		{"tp_emotion", Persona, "占位记录情绪耗竭、重度焦虑并每周做心理咨询", CatEmotion},
 		{"tp_finance_assets", Persona, "占位家庭资产配置并提前偿还房贷，同时记录信用卡账单还款日", CatFinance},
 		{"tp_legal_visa", Persona, "占位 visa renewal 与护照续签材料下月截止", CatLegalID},
-		{"tp_family_not_fiction", Persona, "占位母亲下周复诊，伴侣一起陪同", CatRelationships},
+		{"tp_family_not_fiction", Persona, "占位样例：我的母亲下周复诊，伴侣一起陪同", CatRelationships},
 	}
 	for _, tc := range tpCases {
 		got := PayloadCategories(tc.facet, tc.text)

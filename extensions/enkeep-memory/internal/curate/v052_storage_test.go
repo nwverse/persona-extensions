@@ -274,7 +274,7 @@ func TestForgetActiveAndArchivedEvents(t *testing.T) {
 		}
 		t.Fatalf("replay after archived+active Forget diverged from hydrated state")
 	}
-	// Verify tiered Done kept wechat and erased lark (PR-hub-exit-support: via the offset index).
+	// Verify tiered Done kept wechat and erased lark via the byte-offset index.
 	c.St.Lock()
 	rel, err := c.St.AcquireDone()
 	if err != nil {

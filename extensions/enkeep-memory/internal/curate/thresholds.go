@@ -95,14 +95,14 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	if e.Status == entry.Retired || !e.Live() && e.Status != "" {
 		return Decision{e.Status, "not live"}, false
 	}
-	// invariant (history-lane, check review): an entry whose evidence is entirely
-	// era=history must never reach Stable through the legacy curate.Settle
-	// shortcuts — frequency promotion, SelfFact/PersonFact, the durable flag,
-	// oneShot or the Clock A guardrail branch. The ONLY path that promotes a
-	// history-derived stable slot is the new pure settler in internal/settle
-	// (stable empty-slot fill with the era mark), driven by the history-executor executor.
-	// Mixed live+history entries are not blocked here; their tally already
-	// excludes history occurrences via HistoryFreeOccurrences.
+	// History-era isolation: an entry whose evidence is entirely era=history must
+	// never reach Stable through the legacy curate.Settle shortcuts — frequency
+	// promotion, SelfFact/PersonFact, the durable flag, oneShot, or the Clock A
+	// guardrail branch. The ONLY path that promotes a history-derived stable slot
+	// is the pure settler in internal/settle (stable empty-slot fill with the era
+	// mark), driven by the history executor. Mixed live+history entries are not
+	// blocked here; their tally already excludes history occurrences via
+	// HistoryFreeOccurrences.
 	if EntryAllHistoryEvidence(e) {
 		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the I-8 settler path"}, false
 	}
@@ -129,7 +129,7 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 		return Decision{entry.Shifting, "recent counter-examples"}, false
 	}
 
-	// Clock C explicit calendar decay windows (v0.4/v0.5 section): ephemeral 14d/30d, ops_runbook 60d.
+	// Clock C explicit calendar decay windows: ephemeral 14d/30d, ops_runbook 60d.
 	if clock == entry.ClockEphemeral && !e.Pinned {
 		if entry.ShouldDormantEphemeral(e, today) {
 			return Decision{entry.Dormant, "clock C ephemeral quiet for 30 days"}, false
@@ -443,7 +443,7 @@ func isPermanentDeclaration(e *entry.Entry, confirmed bool) bool {
 // seedMinDays: the active days of the user's own records a seed needs to be stable.
 const seedMinDays = 1
 
-// Seed periods (seed-import design section): what the user is doing now dates after recentSeedDays active days with
+// Seed expiry periods: what the user is doing now dates after recentSeedDays active days with
 // nothing new, responsibilities after roleSeedDays; lasting identity, values and guardrails never by themselves.
 const (
 	recentSeedDays = 30
@@ -521,13 +521,13 @@ func tallyDays(t Tally) []string {
 // ---------------------------------------------------------------------------
 // History-era isolation predicates. The history executor stamps every evidence
 // row of the entries it produces with entry.EraHistory. These predicates are
-// the curate side of the invariant: history evidence never counts toward the
+// the curate side of history-era isolation: history evidence never counts toward the
 // user's active-day set and never feeds rule/trait frequency promotion. The slot
 // adjudication half (volatile slots not turned, stable empty slots filled with
 // a historical mark) lives in internal/settle/history_era.go.
 // ---------------------------------------------------------------------------
 
-// EvidenceIsHistory reports whether one evidence row carries the history-lane
+// EvidenceIsHistory reports whether one evidence row carries the history lane's
 // history-era stamp. The empty era (the live daily lane and every legacy row)
 // is not history.
 func EvidenceIsHistory(ev entry.Evidence) bool {
@@ -536,7 +536,7 @@ func EvidenceIsHistory(ev entry.Evidence) bool {
 
 // EntryAllHistoryEvidence reports whether e has at least one evidence row and
 // every row is stamped era=history (the shape of an entry produced wholesale by
-// the history-executor executor). A mixed or unstamped entry returns false so the gate never
+// the history executor). A mixed or unstamped entry returns false so the gate never
 // isolates ordinary live entries by accident.
 func EntryAllHistoryEvidence(e *entry.Entry) bool {
 	if e == nil || len(e.Evidence) == 0 {
@@ -550,7 +550,7 @@ func EntryAllHistoryEvidence(e *entry.Entry) bool {
 	return true
 }
 
-// HistoryFreeOccurrences is occurrences(e) with the invariant era predicate applied:
+// HistoryFreeOccurrences is occurrences(e) excluding history-era rows:
 // distinct (ref, day) occurrences anchored only by non-history evidence rows.
 // History-stamped rows are skipped, so a historical (unit, day) never counts as
 // a live active day or as a recurrence for promotion. Dedup keeps the same
@@ -574,10 +574,10 @@ func HistoryFreeOccurrences(e *entry.Entry) []occurrence {
 	return out
 }
 
-// HistoryOnlyRuleOrTrait reports whether e is a contract-v2 rule or trait whose
+// HistoryOnlyRuleOrTrait reports whether e is a v2 rule or trait whose
 // entire evidence set is history-era. Such an entry must not reach Stable via
-// the recurrence/frequency channel (invariant: historical repetitions of a rule-like
-// or trait-like statement are dated past records, not current rules/traits).
+// the recurrence/frequency channel because historical repetitions of a rule-like
+// or trait-like statement are dated past records, not current rules/traits.
 func HistoryOnlyRuleOrTrait(e *entry.Entry) bool {
 	if e == nil {
 		return false
@@ -588,11 +588,11 @@ func HistoryOnlyRuleOrTrait(e *entry.Entry) bool {
 	return EntryAllHistoryEvidence(e)
 }
 
-// noteActiveDaysHistoryAware is the invariant variant of Curator.noteActiveDays used
+// noteActiveDaysHistoryAware is the history-aware variant of Curator.noteActiveDays used
 // by the streaming daily consolidation path: it inserts the distinct days of
 // action entries' NON-history occurrences into the global state.ActiveDays set.
 // History-era days are never inserted, so the one-pass 6-7 year backfill cannot
-// move the live lane's recent-window, quiet-day or dormancy math. The history-executor
+// move the live lane's recent-window, quiet-day or dormancy math. The history
 // executor itself never invokes the daily active-day path.
 func noteActiveDaysHistoryAware(s *store.State, day string) {
 	if s == nil {

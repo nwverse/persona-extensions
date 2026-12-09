@@ -160,7 +160,7 @@ func (a *app) applyMarks(ctx context.Context) {
 	}
 }
 
-// --- the contract corrections.jsonl double-key verdict events ---------------
+// --- corrections.jsonl double-key verdict events ----------------------------
 
 // appendCorrectionEvents durably appends correction events to the state
 // directory's corrections.jsonl. Failures are logged only: the mark/verdict

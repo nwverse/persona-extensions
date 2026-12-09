@@ -20,7 +20,7 @@ func TestSystemCodeStrict(t *testing.T) {
 		{"agents/synth-agent-1", "segments", entry.SrcAgent}, // agents/ takes precedence over kind==segments
 		{"segments/synth-seg-1", "", entry.SrcTools},
 		{"chats/synth-seg", "segments", entry.SrcTools},
-		{"", "segments", entry.SrcTools}, // empty ref with segments kind -> S4 (matches main unitCode & review-check)
+		{"", "segments", entry.SrcTools}, // empty ref with segments kind -> S4 (matches main unitCode)
 		{"asks/synth-ask-1", "", entry.SrcAsk},
 		{"todos/synth-todo-1", "", entry.SrcTodo},
 		{"about/synth-about", "", entry.SrcAbout},
@@ -28,7 +28,7 @@ func TestSystemCodeStrict(t *testing.T) {
 		{"recordings/synth-rec", "", entry.SrcRecording},
 		{"ledger/synth-ledger", "", entry.SrcLedger},
 		{"chats/synth-chat-dm", "", entry.SrcChat},
-		// Bare IDs are NOT auto-prefixed in the shared table (review-check: bare-ID prefixing belongs to SplitRef only).
+		// Bare IDs are NOT auto-prefixed in the shared table (bare-ID prefixing belongs to SplitRef only).
 		{"persona-synth-1", "", ""},
 		{"synth-bare-chat", "", ""},
 		// Unknown/empty inputs return "" (strict, no guess).
@@ -151,7 +151,7 @@ func TestDeriveOmitsEmptyAndHonorsProvidedClass(t *testing.T) {
 		p.Workspace != "synth-ws" || p.SessionClass != string(entry.SessionDirectHuman) {
 		t.Fatalf("derived block wrong: %+v", p)
 	}
-	// review-check: when caller already supplied a classification (even ""), Derive MUST NOT re-derive.
+	// When caller already supplied a classification (even ""), Derive MUST NOT re-derive.
 	pEmpty := Derive(Input{
 		Ref:                  "chats/persona-x",
 		Tags:                 []string{"session_class:direct_human"},
