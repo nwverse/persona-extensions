@@ -1,5 +1,13 @@
 # enkeep-memory changelog
 
+## 0.7.30
+
+- **Tighten ledger circuit-breaker resolution, add guarded redaction polarity cues, and bound weekly auto-promotions (`internal/ledger`, `internal/entry`).**
+  - Update `ledger.State.CircuitBreakerFor` (`internal/ledger/v06_engine.go`) to skip rejected-lineage tombstones whose `LedgerRef` is empty or does not resolve via `s.Resolve` (after trimming whitespace), while continuing to count resolvable rules (including retired rules retained in `s.Rules`) in their own `(memory_class, origin)` sub-channel and leaving lineage resurrection blocking (`IsLineageTombstoned`) unchanged.
+  - Add a standalone redaction branch (`redactVerbRe`) paired with a negation and waiver guard (`redactRelaxRe`) in `entry.ClassifyPermissionPolarity` (`internal/entry/v06_classify.go`), covering strict English and Chinese redaction verbs evaluated after the highest-priority `grant_or_relax` detection while falling back to pre-existing polarity checks when a waiver phrase matches and leaving `restrictVerifyRe` unchanged.
+  - Add `ledger.State.EvaluateAutoPromotionsBounded` and per-pass batch caps (`AutoPromoteMaxTotalPerPass = 5`, `AutoPromoteMaxHardPerPass = 2`) ordered deterministically by origin tier (user-authored/edited/confirmed, confirmed seed, direct extracted/other, corroborated assistant-note clue), `restrict_or_verify` polarity, evidence count, earliest first-seen day, and rule ID; wire `ledger.Map` (`internal/ledger/map.go`) to the bounded pass, log per-pass promoted/hard/deferred counts in active mode via `MapOptions.Logf`, and add `hasPendingAutoPromotions` so rules deferred by the cap are re-evaluated on subsequent passes even without new evidence (keeping per-observation evidence accounting, rule merges, offline migration, and explicit manifest application uncapped).
+  - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.29
 
 - **Clarify inline code comments, test names, assertion messages, and synthetic test fixtures.**

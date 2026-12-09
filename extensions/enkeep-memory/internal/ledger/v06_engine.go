@@ -720,7 +720,9 @@ type CircuitBreakerStatus struct {
 }
 
 // CircuitBreakerFor inspects user withdrawals in s.RejectedLineages over the inclusive 14-day window ending
-// on asOfDay for the given (memClass, origin) sub-channel.
+// on asOfDay for the given (memClass, origin) sub-channel. Tombstones without a resolvable ledger rule
+// (empty or unknown LedgerRef) are skipped for circuit-breaker accounting while remaining active for
+// lineage resurrection blocking.
 func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay string) CircuitBreakerStatus {
 	mc := string(memClass)
 	if mc == "" {
@@ -753,15 +755,21 @@ func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay st
 		if d == "" || d < from || d > asOf {
 			continue
 		}
+		ref := strings.TrimSpace(ts.LedgerRef)
+		if ref == "" {
+			continue
+		}
+		r := s.Resolve(ref)
+		if r == nil {
+			continue
+		}
 		tsOrigin := OriginExtracted
+		if r.Origin != "" {
+			tsOrigin = r.Origin
+		}
 		tsClass := entry.ClassUniversalContract
-		if r := s.Rules[ts.LedgerRef]; r != nil {
-			if r.Origin != "" {
-				tsOrigin = r.Origin
-			}
-			if rmc := RuleMemoryClassV06(r, nil); rmc != "" && rmc != entry.ClassEphemeral {
-				tsClass = rmc
-			}
+		if rmc := RuleMemoryClassV06(r, nil); rmc != "" && rmc != entry.ClassEphemeral {
+			tsClass = rmc
 		}
 		if string(tsClass) == mc && tsOrigin == orig {
 			count++
@@ -1372,6 +1380,69 @@ func makeShadowCandidate(s *State, r *LedgerRule, st *store.State, asOfDay, targ
 	}
 }
 
+// Per-pass caps for batch auto-promotion re-evaluation passes (such as weekly mapping).
+// These caps govern batch re-evaluation only and do not apply to per-observation evidence
+// accounting, rule merges, offline migration, or explicit manifest application.
+// When more rules qualify than fit in one pass, candidates are selected in a fixed 5-key
+// deterministic order (with overflow deferred to later passes): (1) origin tier
+// (user-authored/edited/confirmed, then confirmed seed, then direct extracted/other,
+// then corroborated assistant-note clues), (2) restrict_or_verify polarity before other
+// polarities, (3) higher evidence count, (4) earliest first-seen day, and (5) rule ID ascending.
+const (
+	AutoPromoteMaxTotalPerPass = 5
+	AutoPromoteMaxHardPerPass  = 2
+)
+
+// sortAutoPromotionRules orders candidate rules deterministically for bounded batch auto-promotion:
+// user-explicit origins first, then restriction/verification polarity before other polarities,
+// then higher evidence count, then earliest first-seen day, and finally rule ID ascending.
+func sortAutoPromotionRules(rules []*LedgerRule) {
+	originRank := func(r *LedgerRule) int {
+		if r == nil {
+			return 3
+		}
+		if r.UserEdited || r.Origin == OriginUserAuthored || r.ConfirmedBy == "user" || r.HardReason == HardUserConfirmed {
+			return 0
+		}
+		if IsUserOrSeedConfirmed(r) {
+			return 1
+		}
+		if r.Origin != OriginCorroboratedClue {
+			return 2
+		}
+		return 3
+	}
+	polarityRank := func(r *LedgerRule) int {
+		if EffectivePermissionPolarity(r) == PermissionRestrictOrVerify {
+			return 0
+		}
+		return 1
+	}
+	sort.Slice(rules, func(i, j int) bool {
+		a, b := rules[i], rules[j]
+		if oa, ob := originRank(a), originRank(b); oa != ob {
+			return oa < ob
+		}
+		if pa, pb := polarityRank(a), polarityRank(b); pa != pb {
+			return pa < pb
+		}
+		if a.EvidenceCount != b.EvidenceCount {
+			return a.EvidenceCount > b.EvidenceCount
+		}
+		fa, fb := strings.TrimSpace(a.FirstSeen), strings.TrimSpace(b.FirstSeen)
+		if fa != fb {
+			if fa == "" {
+				return false
+			}
+			if fb == "" {
+				return true
+			}
+			return fa < fb
+		}
+		return a.ID < b.ID
+	})
+}
+
 // EvaluateAutoPromotions runs the unified promotion & escalation engine across s as of asOfDay:
 //   - Always computes and returns the complete ShadowPromotionManifest (including legacy non-qualifying
 //     active rules and blocked [硬] candidates);
@@ -1382,6 +1453,15 @@ func makeShadowCandidate(s *State, r *LedgerRule, st *store.State, asOfDay, targ
 //     (HardReason=HardViolationPromoted) ONLY when they also satisfy MeetsSchemeA or IsUserOrSeedConfirmed and were
 //     already StatusActive when the pass began (one tier per pass; shadow and active list the same escalations).
 func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Policy) *ShadowPromotionManifest {
+	m, _, _ := s.EvaluateAutoPromotionsBounded(st, asOfDay, pol, 0, 0)
+	return m
+}
+
+// EvaluateAutoPromotionsBounded runs the promotion and escalation pass with optional per-pass caps
+// (maxTotal <= 0 means unbounded total promotions; maxHard <= 0 means unbounded hard escalations
+// within maxTotal). It returns the complete manifest, the number of rules promoted in this pass,
+// and the number of eligible rules deferred to a later pass due to the caps.
+func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, pol Policy, maxTotal, maxHard int) (*ShadowPromotionManifest, int, int) {
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
 	if asOf == "" {
@@ -1393,10 +1473,21 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 		AllowS6FourFacets: pol.AllowS6CorroboratedFourFacets,
 	}
 	if s == nil || len(s.Rules) == 0 {
-		return manifest
+		return manifest, 0, 0
 	}
 
-	for _, r := range s.Sorted(func(r *LedgerRule) bool { return r.MergedInto == "" && r.Status.Live() }) {
+	candidates := make([]*LedgerRule, 0, len(s.Rules))
+	for _, r := range s.Rules {
+		if r != nil && r.MergedInto == "" && r.Status.Live() {
+			candidates = append(candidates, r)
+		}
+	}
+	sortAutoPromotionRules(candidates)
+
+	promotedTotal := 0
+	promotedHard := 0
+	deferred := 0
+	for _, r := range candidates {
 		// One tier per pass: only a rule that was already StatusActive when the pass began may escalate to [硬].
 		// A rule promoted in this pass waits for a later pass, so active mode never jumps proposed -> hard
 		// in one evaluation and the shadow manifest lists exactly the [硬] escalations active mode would apply.
@@ -1416,16 +1507,21 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 						makeShadowCandidate(s, r, st, asOf, "blocked_hard", HardBlockedSamePassPromotion, false))
 				}
 				if pol.IsActive() {
-					r.Status = StatusActive
-					if r.ConfirmedBy == "" {
-						r.ConfirmedBy = "evidence_auto"
-					}
-					if r.ConfirmedAt == "" {
-						r.ConfirmedAt = asOf
-					}
-					r.PromotionBasis = basis
-					if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOf != "" {
-						r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
+					if maxTotal <= 0 || promotedTotal < maxTotal {
+						r.Status = StatusActive
+						if r.ConfirmedBy == "" {
+							r.ConfirmedBy = "evidence_auto"
+						}
+						if r.ConfirmedAt == "" {
+							r.ConfirmedAt = asOf
+						}
+						r.PromotionBasis = basis
+						if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOf != "" {
+							r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
+						}
+						promotedTotal++
+					} else {
+						deferred++
 					}
 				}
 			}
@@ -1447,10 +1543,18 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 					manifest.HardCandidates = append(manifest.HardCandidates,
 						makeShadowCandidate(s, r, st, asOf, "standing_hard", "", false))
 					if pol.IsActive() {
-						r.Status = StatusHard
-						r.HardReason = HardViolationPromoted
-						if r.ConfirmedAt == "" {
-							r.ConfirmedAt = asOf
+						totalOK := maxTotal <= 0 || promotedTotal < maxTotal
+						hardOK := maxHard <= 0 || promotedHard < maxHard
+						if totalOK && hardOK {
+							r.Status = StatusHard
+							r.HardReason = HardViolationPromoted
+							if r.ConfirmedAt == "" {
+								r.ConfirmedAt = asOf
+							}
+							promotedTotal++
+							promotedHard++
+						} else {
+							deferred++
 						}
 					}
 				} else {
@@ -1464,7 +1568,10 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 			}
 		}
 	}
-	return manifest
+	if promotedTotal > 0 && asOf != "" {
+		s.UpdatedAt = asOf
+	}
+	return manifest, promotedTotal, deferred
 }
 
 // SelectHardRules orders hard rules for Band 2 hard-slot capacity:

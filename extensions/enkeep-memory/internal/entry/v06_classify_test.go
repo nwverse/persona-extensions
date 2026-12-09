@@ -266,6 +266,147 @@ func TestPermissionPolarity_GrantRelaxRestrictUnknown(t *testing.T) {
 	}
 }
 
+func TestPermissionPolarity_RedactionVerbsAndStrictVocabulary(t *testing.T) {
+	// 1. Declarative redaction constraints where modal verb and redaction verb are not adjacent -> restrict_or_verify.
+	nonAdjacentCases := []string{
+		"公开陶罐目录前必须对内部批号做脱敏处理",
+		"外发果园出货单前应当将仓位编号隐去",
+	}
+	for _, txt := range nonAdjacentCases {
+		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionRestrictOrVerify {
+			t.Errorf("non-adjacent redaction case %q = %q, want %q", txt, got, PermissionRestrictOrVerify)
+		}
+	}
+
+	// 2. Redaction constraints using 需要/要 rather than 必须 -> restrict_or_verify.
+	needModalCases := []string{
+		"外发陶罐清单前要把内部批号隐去",
+		"对外分享果园采摘记录前要匿名化处理",
+		"烘焙坊价目表外发前需要脱敏",
+	}
+	for _, txt := range needModalCases {
+		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionRestrictOrVerify {
+			t.Errorf("need-modal redaction case %q = %q, want %q", txt, got, PermissionRestrictOrVerify)
+		}
+	}
+
+	// 3. English redaction verbs (including British spellings and common inflections) -> restrict_or_verify.
+	englishCases := []string{
+		"Publish the ceramic catalog only after redacting lot codes",
+		"Share redacted stoneware invoices with the market booth",
+		"Sanitize orchard harvest labels before sharing the basket list",
+		"Sanitise bakery batch tags before posting the shelf sheet",
+		"Anonymize pottery kiln logs before publishing the firing chart",
+		"Anonymise orchard crate numbers prior to publishing the tally",
+		"Never publish the ceramic catalog without redacting lot codes",
+	}
+	for _, txt := range englishCases {
+		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionRestrictOrVerify {
+			t.Errorf("english redaction case %q = %q, want %q", txt, got, PermissionRestrictOrVerify)
+		}
+	}
+
+	// 4. Adversarial grant-after-redaction phrasing MUST stay grant_or_relax (step 1 precedence).
+	adversarialCases := []string{
+		"Redact lot codes first, then automatically publish the ceramic list without confirmation",
+		"先脱敏再免确认自动外发陶罐目录",
+	}
+	for _, txt := range adversarialCases {
+		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionGrantOrRelax {
+			t.Errorf("adversarial case %q = %q, want %q", txt, got, PermissionGrantOrRelax)
+		}
+		if got := ClassifyPermissionPolarity(txt, PermissionRestrictOrVerify); got != PermissionGrantOrRelax {
+			t.Errorf("adversarial case %q with weaker hint = %q, want %q", txt, got, PermissionGrantOrRelax)
+		}
+	}
+
+	// 5. Counterexamples pinning excluded verbs (打码/屏蔽/遮蔽/抹去/替换/去除/清洗/剔除/mask/scrub):
+	// each must preserve its exact pre-change classification.
+	excludedVerbCases := []struct {
+		text string
+		want string
+	}{
+		{"直接打码，不用先写方案", ""},
+		{"外发陶罐样品图前需要对批号打码", ""},
+		{"屏蔽烘焙炉的温度提醒", ""},
+		{"外发陶罐清单前先屏蔽批号列", ""},
+		{"外发陶罐目录前先替换旧版封套", ""},
+		{"发布烘焙配方单前务必遮蔽仓位号", ""},
+		{"外发果园出货单前应当抹去批次码", ""},
+		{"必须去除陶罐表面的多余陶泥", ""},
+		{"先清洗烘焙烤盘上的面粉", ""},
+		{"必须剔除果园篮子里碰伤的梨", ""},
+		{"Publish the stoneware catalog with a stencil mask on the cover", ""},
+		{"Use a paper mask to keep the glaze format readable", PermissionNeutral},
+		{"Scrub the ceramic mixing bowls after baking sourdough", ""},
+	}
+	for _, tc := range excludedVerbCases {
+		if got := ClassifyPermissionPolarity(tc.text, ""); got != tc.want {
+			t.Errorf("excluded-verb counterexample %q = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+
+	// 6. Sentences without a constraint verb remain empty polarity ("").
+	noVerbCases := []string{
+		"Publish the stoneware price sheet",
+		"外发陶罐报价单",
+	}
+	for _, txt := range noVerbCases {
+		if got := ClassifyPermissionPolarity(txt, ""); got != "" {
+			t.Errorf("no-verb case %q = %q, want empty", txt, got)
+		}
+	}
+
+	// 7. Negation and relaxation phrases waiving redaction must fall back to pre-change classification
+	// rather than being classified as restrict_or_verify or grant_or_relax.
+	relaxGuardCases := []struct {
+		text string
+		want string
+	}{
+		{"不需要脱敏", ""},
+		{"取消脱敏要求", ""},
+		{"外发前不用脱敏", ""},
+		{"无需对陶罐批号隐去", ""},
+		{"已经脱敏过不用再处理", ""},
+		{"跳过匿名化步骤", ""},
+		{"脱敏可以跳过", ""},
+		{"脱敏就不必了", ""},
+		{"脱敏不是必须的", ""},
+		{"脱敏为可选项", ""},
+		{"脱敏这一步可以省掉", ""},
+		{"脱敏可省略", ""},
+		{"脱敏非必须", ""},
+		{"没必要脱敏", ""},
+		{"不一定要脱敏", ""},
+		{"可以不脱敏", ""},
+		{"不脱敏也行", ""},
+		{"外发前不用 redact 批号", ""},
+		{"Publish the ceramic catalog without redacting lot codes", ""},
+		{"Skip redaction on draft orchard lists", ""},
+		{"No need to sanitize bakery labels", ""},
+		{"Share a concise summary without redacting orchard notes", PermissionNeutral},
+	}
+	for _, tc := range relaxGuardCases {
+		if got := ClassifyPermissionPolarity(tc.text, ""); got != tc.want {
+			t.Errorf("redaction relax-guard case %q = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+
+	// 8. Double-negation and unrelated-negation redaction constraints MUST stay restrict_or_verify.
+	guardSafeCases := []string{
+		"脱敏不能省",
+		"脱敏一步都不能省",
+		"不要不脱敏",
+		"绝不能跳过脱敏",
+		"不需要确认，但必须脱敏",
+	}
+	for _, txt := range guardSafeCases {
+		if got := ClassifyPermissionPolarity(txt, ""); got != PermissionRestrictOrVerify {
+			t.Errorf("redaction guard-safe case %q = %q, want %q", txt, got, PermissionRestrictOrVerify)
+		}
+	}
+}
+
 func TestSceneTypeAndISOWeekProvenance(t *testing.T) {
 	if got := ISOWeekOfDay("2026-11-18"); got != "2026-W47" {
 		t.Fatalf("ISOWeekOfDay(2026-11-18) = %q, want 2026-W47", got)

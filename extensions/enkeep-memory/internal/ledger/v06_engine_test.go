@@ -3,7 +3,9 @@ package ledger
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -824,6 +826,473 @@ func TestCircuitBreaker_TwoWithdrawalsIn14DaysRaisesThreshold(t *testing.T) {
 	cand.HydratedSceneTypes = append(cand.HydratedSceneTypes, entry.SceneHumanSession)
 	if ok, _, reason := s.MeetsSchemeA(cand, nil, "2026-11-15"); !ok {
 		t.Fatalf("4-week/3-scene rule should pass raised circuit-breaker threshold, blocked by %q", reason)
+	}
+}
+
+// Tombstones without a resolvable ledger rule must not count toward any circuit-breaker sub-channel,
+// while continuing to block lineage resurrection; resolvable (including retired) rules still count
+// in their own (memory_class, origin) sub-channel and trip the breaker at threshold.
+func TestCircuitBreaker_IgnoresUnresolvedTombstonesPreservesLineageBlock(t *testing.T) {
+	s := NewState()
+	s.Rules["syn-rule-01"] = &LedgerRule{
+		ID:          "syn-rule-01",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginExtracted,
+		Text:        "Verify kiln vent clearance before firing stoneware",
+		Status:      StatusActive,
+		EvidenceIDs: []string{"syn-ev-rule-01"},
+	}
+	s.Rules["syn-rule-02"] = &LedgerRule{
+		ID:          "syn-rule-02",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginExtracted,
+		Text:        "Check orchard frost gauge before opening greenhouse vents",
+		Status:      StatusActive,
+		EvidenceIDs: []string{"syn-ev-rule-02"},
+	}
+	s.Rules["syn-rule-03"] = &LedgerRule{
+		ID:          "syn-rule-03",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginCorroboratedClue,
+		Text:        "Preserve dried pear slices in airtight stoneware crocks",
+		Status:      StatusActive,
+		EvidenceIDs: []string{"syn-ev-rule-03"},
+	}
+
+	// Unreferenced tombstones (empty LedgerRef and an unknown LedgerRef) plus 1 resolvable withdrawal.
+	s.RetireByLineage("", []string{"syn-ev-jar-01"}, "Count ceramic glaze jars by shelf row", "actor", "2026-04-10", "mark_wrong")
+	s.RetireByLineage("", []string{"syn-ev-jar-02"}, "Stack pear crates by harvest lot", "actor", "2026-04-11", "mark_wrong")
+	s.RetireByLineage("", []string{"syn-ev-jar-03"}, "Weigh sourdough starters before proofing", "actor", "2026-04-12", "mark_wrong")
+	s.RetireByLineage("syn-missing-99", []string{"syn-ev-jar-04"}, "Label apricot jam lids with batch stamp", "actor", "2026-04-12", "mark_wrong")
+	if !s.RetireRuleWithTombstone("syn-rule-01", "actor", "2026-04-13", "mark_wrong") {
+		t.Fatal("RetireRuleWithTombstone(syn-rule-01) returned false")
+	}
+
+	cb := s.CircuitBreakerFor(entry.ClassUniversalContract, OriginExtracted, "2026-04-15")
+	if cb.Withdrawals14d != 1 || cb.Tripped {
+		t.Fatalf("expected 1 withdrawal and untripped breaker after 1 resolvable rule withdrawal, got %+v", cb)
+	}
+	// Unreferenced tombstones must remain active for lineage resurrection blocking.
+	if !s.IsLineageTombstoned("", []string{"syn-ev-jar-01"}, "") {
+		t.Fatal("empty-ref tombstone lost evidence-ID lineage blocking")
+	}
+	if !s.IsLineageTombstoned("", nil, "Stack pear crates by harvest lot") {
+		t.Fatal("empty-ref tombstone lost text-fingerprint lineage blocking")
+	}
+	if !s.IsLineageTombstoned("syn-missing-99", []string{"syn-ev-jar-04"}, "") {
+		t.Fatal("unresolved-ref tombstone lost lineage blocking")
+	}
+
+	// A withdrawal in a different origin channel counts only in its own channel.
+	if !s.RetireRuleWithTombstone("syn-rule-03", "actor", "2026-04-14", "mark_wrong") {
+		t.Fatal("RetireRuleWithTombstone(syn-rule-03) returned false")
+	}
+	cbOther := s.CircuitBreakerFor(entry.ClassUniversalContract, OriginCorroboratedClue, "2026-04-15")
+	if cbOther.Withdrawals14d != 1 || cbOther.Tripped {
+		t.Fatalf("expected 1 withdrawal in corroborated_clue channel, got %+v", cbOther)
+	}
+	cbStillOne := s.CircuitBreakerFor(entry.ClassUniversalContract, OriginExtracted, "2026-04-15")
+	if cbStillOne.Withdrawals14d != 1 || cbStillOne.Tripped {
+		t.Fatalf("other-channel withdrawal polluted extracted channel: %+v", cbStillOne)
+	}
+
+	// A second withdrawal pointing to a resolvable rule in the same channel trips the breaker cleanly.
+	if !s.RetireRuleWithTombstone("syn-rule-02", "actor", "2026-04-14", "mark_wrong") {
+		t.Fatal("RetireRuleWithTombstone(syn-rule-02) returned false")
+	}
+	if s.Rules["syn-rule-01"].Status != StatusRetired || s.Rules["syn-rule-02"].Status != StatusRetired {
+		t.Fatalf("expected retired rules to remain in s.Rules for breaker resolution")
+	}
+	cbTripped := s.CircuitBreakerFor(entry.ClassUniversalContract, OriginExtracted, "2026-04-15")
+	if !cbTripped.Tripped || cbTripped.Withdrawals14d != 2 || cbTripped.ISOWeeksBoost != 1 || cbTripped.SceneTypesBoost != 1 {
+		t.Fatalf("expected tripped circuit breaker at 2 resolvable withdrawals, got %+v", cbTripped)
+	}
+}
+
+// Whitespace-padded LedgerRef values resolve cleanly and count in their rule's channel;
+// tombstones referencing a merged rule attribute to the canonical target rule's channel,
+// while broken merge chains are skipped for circuit-breaker accounting yet keep lineage blocking.
+func TestCircuitBreaker_WhitespaceAndMergedRefAttribution(t *testing.T) {
+	// 1. Whitespace-padded persisted LedgerRef resolves and trips the breaker at 2 withdrawals.
+	sWS := NewState()
+	sWS.Rules["syn-ws-01"] = &LedgerRule{
+		ID:          "syn-ws-01",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginExtracted,
+		Text:        "Verify cider bottle cork seals before cellaring",
+		Status:      StatusRetired,
+		EvidenceIDs: []string{"syn-ev-ws-01"},
+	}
+	sWS.Rules["syn-ws-02"] = &LedgerRule{
+		ID:          "syn-ws-02",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginExtracted,
+		Text:        "Check kiln shelf spacing before stacking mugs",
+		Status:      StatusRetired,
+		EvidenceIDs: []string{"syn-ev-ws-02"},
+	}
+	sWS.RejectedLineages = append(sWS.RejectedLineages,
+		entry.LineageTombstone{
+			LedgerRef:   "  syn-ws-01 \t",
+			EvidenceIDs: []string{"syn-ev-ws-01"},
+			MarkedBy:    "actor",
+			MarkedAt:    "2026-04-12",
+			Reason:      "mark_wrong",
+		},
+		entry.LineageTombstone{
+			LedgerRef:   " syn-ws-02 ",
+			EvidenceIDs: []string{"syn-ev-ws-02"},
+			MarkedBy:    "actor",
+			MarkedAt:    "2026-04-14",
+			Reason:      "mark_wrong",
+		},
+	)
+	cbWS := sWS.CircuitBreakerFor(entry.ClassUniversalContract, OriginExtracted, "2026-04-15")
+	if !cbWS.Tripped || cbWS.Withdrawals14d != 2 {
+		t.Fatalf("expected whitespace-padded refs to resolve and trip breaker, got %+v", cbWS)
+	}
+
+	// 2. Merged old ref attributes to the canonical rule's channel; broken merge chain is skipped.
+	sMerged := NewState()
+	sMerged.Rules["syn-canon-01"] = &LedgerRule{
+		ID:          "syn-canon-01",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginCorroboratedClue,
+		Text:        "Preserve dried plum slices in ceramic crocks",
+		Status:      StatusRetired,
+		EvidenceIDs: []string{"syn-ev-canon-01"},
+	}
+	sMerged.Rules["syn-old-01"] = &LedgerRule{
+		ID:          "syn-old-01",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginExtracted,
+		Text:        "Store plum slices in ceramic crocks",
+		Status:      StatusRetired,
+		MergedInto:  "syn-canon-01",
+		EvidenceIDs: []string{"syn-ev-old-01"},
+	}
+	sMerged.Rules["syn-broken-01"] = &LedgerRule{
+		ID:          "syn-broken-01",
+		Kind:        KindRule,
+		Scope:       "global",
+		Origin:      OriginExtracted,
+		Text:        "Sort peach crates by orchard row",
+		Status:      StatusRetired,
+		MergedInto:  "syn-missing-target",
+		EvidenceIDs: []string{"syn-ev-broken-01"},
+	}
+	sMerged.AddLineageTombstone(entry.LineageTombstone{
+		LedgerRef:   "syn-old-01",
+		EvidenceIDs: []string{"syn-ev-old-01"},
+		MarkedBy:    "actor",
+		MarkedAt:    "2026-04-13",
+		Reason:      "mark_wrong",
+	})
+	sMerged.AddLineageTombstone(entry.LineageTombstone{
+		LedgerRef:   "syn-broken-01",
+		EvidenceIDs: []string{"syn-ev-broken-01"},
+		MarkedBy:    "actor",
+		MarkedAt:    "2026-04-14",
+		Reason:      "mark_wrong",
+	})
+
+	cbCanon := sMerged.CircuitBreakerFor(entry.ClassUniversalContract, OriginCorroboratedClue, "2026-04-15")
+	if cbCanon.Withdrawals14d != 1 || cbCanon.Tripped {
+		t.Fatalf("expected merged old ref to count in canonical channel, got %+v", cbCanon)
+	}
+	cbOrig := sMerged.CircuitBreakerFor(entry.ClassUniversalContract, OriginExtracted, "2026-04-15")
+	if cbOrig.Withdrawals14d != 0 || cbOrig.Tripped {
+		t.Fatalf("expected merged old ref and broken merge chain not to count in extracted channel, got %+v", cbOrig)
+	}
+	if !sMerged.IsLineageTombstoned("syn-broken-01", []string{"syn-ev-broken-01"}, "") {
+		t.Fatal("broken merge chain tombstone lost lineage resurrection blocking")
+	}
+}
+
+// Weekly Map auto-promotion enforces the per-pass cap (max 5 total, max 2 hard escalations)
+// in deterministic priority order (user-explicit origin -> restrict_or_verify polarity -> higher
+// evidence count -> earliest first-seen -> ID ascending), re-evaluates deferred rules on subsequent
+// unchanged passes without Force or new evidence, preserves one-tier-per-pass, and handles over-cap,
+// exact-cap, and under-cap batches cleanly.
+func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testing.T) {
+	makeProposed := func(id, text string, kind RuleKind, origin string, userEdited bool, evCount int, firstSeen string, violDays []string) *LedgerRule {
+		var violEvents []SightingEvent
+		for i, d := range violDays {
+			violEvents = append(violEvents, SightingEvent{ID: id + "-v" + string(rune('1'+i)), Day: d})
+		}
+		lastViol := ""
+		if len(violDays) > 0 {
+			lastViol = violDays[len(violDays)-1]
+		}
+		return &LedgerRule{
+			ID:                 id,
+			Kind:               kind,
+			Scope:              "global",
+			Text:               text,
+			CompactText:        text,
+			Status:             StatusProposed,
+			Origin:             origin,
+			UserEdited:         userEdited,
+			EvidenceIDs:        []string{"syn-ev-" + id},
+			EvidenceCount:      evCount,
+			DistinctDays:       []string{firstSeen, "2026-04-06", "2026-04-13"},
+			HydratedDays:       []string{firstSeen, "2026-04-06", "2026-04-13"},
+			HydratedWeeks:      []string{"2026-W13", "2026-W14", "2026-W15"},
+			HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
+			ViolationCount:     len(violDays),
+			ViolationDays:      violDays,
+			ViolationEvents:    violEvents,
+			RecentViol14d:      len(violDays),
+			FirstSeen:          firstSeen,
+			LastEvidenceAt:     "2026-04-13",
+			LastViolationAt:    lastViol,
+		}
+	}
+	makeActiveHard := func(id, text string, kind RuleKind, origin string, evCount int, firstSeen string, violDays []string) *LedgerRule {
+		r := makeProposed(id, text, kind, origin, false, evCount, firstSeen, violDays)
+		r.Status = StatusActive
+		r.ConfirmedBy = "evidence_auto"
+		return r
+	}
+
+	pol := activePolicy()
+
+	// 1. Over-cap: 3 eligible hard escalations + 9 eligible proposed rules.
+	// Priority order: user-explicit origin -> restrict_or_verify -> EvidenceCount DESC -> FirstSeen ASC -> ID ASC.
+	// Pass 1 promotes exactly 2 hard + 3 standing (= 5 total); Pass 2 and Pass 3 run with Force=false and
+	// zero new evidence and must NOT be skipped until all deferred rules have been promoted.
+	sOver := NewState()
+	overRules := []*LedgerRule{
+		makeActiveHard("syn-h-user", "Verify kiln chimney draft before igniting stoneware", KindRule, OriginUserAuthored, 5, "2026-03-20", []string{"2026-04-16", "2026-04-18"}),
+		makeProposed("syn-p-user", "Summarize bakery shelf tags in plain language", KindRule, OriginUserAuthored, true, 3, "2026-03-25", []string{"2026-04-17", "2026-04-19"}),
+		makeActiveHard("syn-h-restrict", "Check greenhouse misting nozzles before noon", KindRule, OriginExtracted, 7, "2026-03-10", []string{"2026-04-16", "2026-04-18"}),
+		makeActiveHard("syn-h-extra", "Verify terracotta planter drainage holes before potting", KindRule, OriginExtracted, 6, "2026-03-12", []string{"2026-04-16", "2026-04-18"}),
+		makeProposed("syn-p-ev6", "Verify cider press oak slats before crushing apples", KindRule, OriginExtracted, false, 6, "2026-03-18", nil),
+		makeProposed("syn-p-ev4-early", "Check apricot drying racks before closing barn shutters", KindRule, OriginExtracted, false, 4, "2026-03-10", nil),
+		makeProposed("syn-p-ev5-a", "Verify quince jelly thermometers before skimming kettles", KindRule, OriginExtracted, false, 5, "2026-03-19", nil),
+		makeProposed("syn-p-ev5-b", "Check stoneware glaze viscosity before dipping mugs", KindRule, OriginExtracted, false, 5, "2026-03-20", nil),
+		makeProposed("syn-p-ev4-id-a", "Verify beeswax seal temperature before corking honey jars", KindRule, OriginExtracted, false, 4, "2026-03-15", nil),
+		makeProposed("syn-p-ev4-id-b", "Check walnut harvest baskets before weighing sacks", KindRule, OriginExtracted, false, 4, "2026-03-15", nil),
+		makeProposed("syn-p-neutral", "Keep orchard harvest logs concise and readable", KindRule, OriginExtracted, false, 8, "2026-03-01", nil),
+		makeProposed("syn-p-clue", "Verify pottery kiln damper settings before cooling", KindRule, OriginCorroboratedClue, false, 9, "2026-03-01", nil),
+	}
+	for _, r := range overRules {
+		sOver.Rules[r.ID] = r
+	}
+
+	// Pass 1 (Force=true seeds MappedSig; promotes 2 hard + 3 standing = 5 total, defers 7).
+	var pass1Logs []string
+	res1, err := Map(context.Background(), nil, sOver, MapOptions{
+		AsOfDay: "2026-04-20",
+		Policy:  &pol,
+		Force:   true,
+		Logf:    func(format string, args ...any) { pass1Logs = append(pass1Logs, fmt.Sprintf(format, args...)) },
+	})
+	if err != nil || res1.SkippedUnchanged {
+		t.Fatalf("over-cap Map pass 1 failed: err=%v skipped=%v", err, res1.SkippedUnchanged)
+	}
+	wantPass1Log := "ledger map: auto-promotion promoted=5 hard=2 deferred=7 cap_total=5 cap_hard=2"
+	if !slices.ContainsFunc(pass1Logs, func(s string) bool { return strings.Contains(s, wantPass1Log) }) {
+		t.Fatalf("pass 1 missing cap log %q in %v", wantPass1Log, pass1Logs)
+	}
+	// Hard cap = 2: syn-h-user and syn-h-restrict escalate; syn-h-extra deferred despite total < 5.
+	if sOver.Rules["syn-h-user"].Status != StatusHard || sOver.Rules["syn-h-restrict"].Status != StatusHard {
+		t.Fatalf("pass 1 expected syn-h-user and syn-h-restrict StatusHard: hu=%q hr=%q",
+			sOver.Rules["syn-h-user"].Status, sOver.Rules["syn-h-restrict"].Status)
+	}
+	if sOver.Rules["syn-h-extra"].Status != StatusActive {
+		t.Fatalf("pass 1 expected syn-h-extra deferred at hard cap, got %q", sOver.Rules["syn-h-extra"].Status)
+	}
+	// Standing slots (3): syn-p-user (user-authored; stays Active, one tier per pass),
+	// syn-p-ev6 (ev=6), syn-p-ev5-a (ev=5, earlier FirstSeen beats syn-p-ev5-b).
+	for _, id := range []string{"syn-p-user", "syn-p-ev6", "syn-p-ev5-a"} {
+		if sOver.Rules[id].Status != StatusActive {
+			t.Fatalf("pass 1 expected %s StatusActive, got %q", id, sOver.Rules[id].Status)
+		}
+	}
+	for _, id := range []string{"syn-p-ev5-b", "syn-p-ev4-early", "syn-p-ev4-id-a", "syn-p-ev4-id-b", "syn-p-neutral", "syn-p-clue"} {
+		if sOver.Rules[id].Status != StatusProposed {
+			t.Fatalf("pass 1 expected %s deferred as StatusProposed, got %q", id, sOver.Rules[id].Status)
+		}
+	}
+
+	// Pass 2 (Force=false, zero new evidence): must NOT skip; promotes 2 hard (syn-p-user, syn-h-extra)
+	// + 3 standing (syn-p-ev5-b, syn-p-ev4-early [FirstSeen 03-10], syn-p-ev4-id-a [ID ASC beats id-b]).
+	var pass2Logs []string
+	res2, err := Map(context.Background(), nil, sOver, MapOptions{
+		AsOfDay: "2026-04-21",
+		Policy:  &pol,
+		Logf:    func(format string, args ...any) { pass2Logs = append(pass2Logs, fmt.Sprintf(format, args...)) },
+	})
+	if err != nil {
+		t.Fatalf("over-cap Map pass 2 failed: %v", err)
+	}
+	if res2.SkippedUnchanged {
+		t.Fatal("pass 2 skipped unchanged even though deferred rules remained eligible for promotion")
+	}
+	wantPass2Log := "ledger map: auto-promotion promoted=5 hard=2 deferred=3 cap_total=5 cap_hard=2"
+	if !slices.ContainsFunc(pass2Logs, func(s string) bool { return strings.Contains(s, wantPass2Log) }) {
+		t.Fatalf("pass 2 missing cap log %q in %v", wantPass2Log, pass2Logs)
+	}
+	if sOver.Rules["syn-p-user"].Status != StatusHard || sOver.Rules["syn-h-extra"].Status != StatusHard {
+		t.Fatalf("pass 2 expected syn-p-user and syn-h-extra StatusHard: pu=%q he=%q",
+			sOver.Rules["syn-p-user"].Status, sOver.Rules["syn-h-extra"].Status)
+	}
+	for _, id := range []string{"syn-p-ev5-b", "syn-p-ev4-early", "syn-p-ev4-id-a"} {
+		if sOver.Rules[id].Status != StatusActive {
+			t.Fatalf("pass 2 expected %s StatusActive, got %q", id, sOver.Rules[id].Status)
+		}
+	}
+	for _, id := range []string{"syn-p-ev4-id-b", "syn-p-neutral", "syn-p-clue"} {
+		if sOver.Rules[id].Status != StatusProposed {
+			t.Fatalf("pass 2 expected %s deferred to pass 3, got %q", id, sOver.Rules[id].Status)
+		}
+	}
+
+	// Pass 3 (Force=false, zero new evidence): promotes remaining 3 deferred rules.
+	var pass3Logs []string
+	res3, err := Map(context.Background(), nil, sOver, MapOptions{
+		AsOfDay: "2026-04-22",
+		Policy:  &pol,
+		Logf:    func(format string, args ...any) { pass3Logs = append(pass3Logs, fmt.Sprintf(format, args...)) },
+	})
+	if err != nil {
+		t.Fatalf("over-cap Map pass 3 failed: %v", err)
+	}
+	if res3.SkippedUnchanged {
+		t.Fatal("pass 3 skipped unchanged even though deferred rules remained eligible for promotion")
+	}
+	wantPass3Log := "ledger map: auto-promotion promoted=3 hard=0 deferred=0 cap_total=5 cap_hard=2"
+	if !slices.ContainsFunc(pass3Logs, func(s string) bool { return strings.Contains(s, wantPass3Log) }) {
+		t.Fatalf("pass 3 missing cap log %q in %v", wantPass3Log, pass3Logs)
+	}
+	for _, id := range []string{"syn-p-ev4-id-b", "syn-p-neutral", "syn-p-clue"} {
+		if sOver.Rules[id].Status != StatusActive {
+			t.Fatalf("pass 3 expected %s StatusActive, got %q", id, sOver.Rules[id].Status)
+		}
+	}
+
+	// Pass 4 (Force=false, zero new evidence, no remaining pending promotions): skips cleanly.
+	res4, err := Map(context.Background(), nil, sOver, MapOptions{AsOfDay: "2026-04-23", Policy: &pol})
+	if err != nil {
+		t.Fatalf("over-cap Map pass 4 failed: %v", err)
+	}
+	if !res4.SkippedUnchanged {
+		t.Fatal("pass 4 expected SkippedUnchanged=true once all deferred promotions finished")
+	}
+
+	// 2. Exact-cap: 2 eligible hard escalations + 3 eligible proposed rules (= 5 total, 2 hard) all promote in 1 pass.
+	sExact := NewState()
+	for _, r := range []*LedgerRule{
+		makeActiveHard("syn-ex-h1", "Verify kiln chimney draft before igniting stoneware", KindRule, OriginExtracted, 4, "2026-03-01", []string{"2026-04-16", "2026-04-18"}),
+		makeActiveHard("syn-ex-h2", "Check greenhouse misting nozzles before noon", KindRule, OriginExtracted, 3, "2026-03-02", []string{"2026-04-16", "2026-04-18"}),
+		makeProposed("syn-ex-p1", "Verify cider press oak slats before crushing apples", KindRule, OriginExtracted, false, 4, "2026-03-03", nil),
+		makeProposed("syn-ex-p2", "Check apricot drying racks before closing barn shutters", KindRule, OriginExtracted, false, 4, "2026-03-04", nil),
+		makeProposed("syn-ex-p3", "Verify beeswax seal temperature before corking honey jars", KindRule, OriginExtracted, false, 4, "2026-03-05", nil),
+	} {
+		sExact.Rules[r.ID] = r
+	}
+	if _, err := Map(context.Background(), nil, sExact, MapOptions{AsOfDay: "2026-04-20", Policy: &pol, Force: true}); err != nil {
+		t.Fatalf("exact-cap Map failed: %v", err)
+	}
+	for _, id := range []string{"syn-ex-h1", "syn-ex-h2"} {
+		if sExact.Rules[id].Status != StatusHard {
+			t.Fatalf("exact-cap expected %s StatusHard, got %q", id, sExact.Rules[id].Status)
+		}
+	}
+	for _, id := range []string{"syn-ex-p1", "syn-ex-p2", "syn-ex-p3"} {
+		if sExact.Rules[id].Status != StatusActive {
+			t.Fatalf("exact-cap expected %s StatusActive, got %q", id, sExact.Rules[id].Status)
+		}
+	}
+
+	// 3. Under-cap: 1 eligible hard escalation + 2 eligible proposed rules (= 3 total, 1 hard) all promote in 1 pass.
+	sUnder := NewState()
+	for _, r := range []*LedgerRule{
+		makeActiveHard("syn-un-h1", "Verify kiln chimney draft before igniting stoneware", KindRule, OriginExtracted, 4, "2026-03-01", []string{"2026-04-16", "2026-04-18"}),
+		makeProposed("syn-un-p1", "Verify cider press oak slats before crushing apples", KindRule, OriginExtracted, false, 4, "2026-03-03", nil),
+		makeProposed("syn-un-p2", "Check apricot drying racks before closing barn shutters", KindRule, OriginExtracted, false, 4, "2026-03-04", nil),
+	} {
+		sUnder.Rules[r.ID] = r
+	}
+	if _, err := Map(context.Background(), nil, sUnder, MapOptions{AsOfDay: "2026-04-20", Policy: &pol, Force: true}); err != nil {
+		t.Fatalf("under-cap Map failed: %v", err)
+	}
+	if sUnder.Rules["syn-un-h1"].Status != StatusHard {
+		t.Fatalf("under-cap expected syn-un-h1 StatusHard, got %q", sUnder.Rules["syn-un-h1"].Status)
+	}
+	for _, id := range []string{"syn-un-p1", "syn-un-p2"} {
+		if sUnder.Rules[id].Status != StatusActive {
+			t.Fatalf("under-cap expected %s StatusActive, got %q", id, sUnder.Rules[id].Status)
+		}
+	}
+}
+
+// EvaluateAutoPromotionsBounded reports exact promoted and deferred counts, updates State.UpdatedAt
+// only when at least one promotion occurred, and performs zero mutations in shadow mode.
+func TestEvaluateAutoPromotionsBounded_CountsShadowAndUpdatedAt(t *testing.T) {
+	build := func() *State {
+		s := NewState()
+		s.UpdatedAt = "2026-04-01"
+		for i, txt := range []string{
+			"Verify kiln chimney draft before igniting stoneware",
+			"Check greenhouse misting nozzles before noon",
+			"Verify cider press oak slats before crushing apples",
+			"Check apricot drying racks before closing barn shutters",
+			"Verify beeswax seal temperature before corking honey jars",
+			"Check walnut harvest baskets before weighing sacks",
+		} {
+			id := "syn-bnd-0" + string(rune('1'+i))
+			s.Rules[id] = &LedgerRule{
+				ID:                 id,
+				Kind:               KindRule,
+				Scope:              "global",
+				Text:               txt,
+				Status:             StatusProposed,
+				Origin:             OriginExtracted,
+				EvidenceIDs:        []string{"syn-ev-" + id},
+				EvidenceCount:      4,
+				DistinctDays:       []string{"2026-03-01", "2026-04-06", "2026-04-13"},
+				HydratedDays:       []string{"2026-03-01", "2026-04-06", "2026-04-13"},
+				HydratedWeeks:      []string{"2026-W13", "2026-W14", "2026-W15"},
+				HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
+				FirstSeen:          "2026-03-01",
+				LastEvidenceAt:     "2026-04-13",
+			}
+		}
+		return s
+	}
+
+	// Shadow mode: zero mutations, zero promoted/deferred, UpdatedAt untouched, full manifest reported.
+	sShadow := build()
+	mShadow, promShadow, defShadow := sShadow.EvaluateAutoPromotionsBounded(nil, "2026-04-20", shadowPolicy(), AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if promShadow != 0 || defShadow != 0 || len(mShadow.StandingCandidates) != 6 || sShadow.UpdatedAt != "2026-04-01" {
+		t.Fatalf("shadow bounded unexpected: prom=%d def=%d cands=%d updated=%q",
+			promShadow, defShadow, len(mShadow.StandingCandidates), sShadow.UpdatedAt)
+	}
+
+	// Active mode: pass 1 promotes 5 and defers 1; pass 2 promotes 1 and defers 0; pass 3 is a no-op with unchanged UpdatedAt.
+	sActive := build()
+	pol := activePolicy()
+	m1, p1, d1 := sActive.EvaluateAutoPromotionsBounded(nil, "2026-04-20", pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if p1 != 5 || d1 != 1 || len(m1.StandingCandidates) != 6 || sActive.UpdatedAt != "2026-04-20" {
+		t.Fatalf("active pass 1 unexpected: prom=%d def=%d cands=%d updated=%q",
+			p1, d1, len(m1.StandingCandidates), sActive.UpdatedAt)
+	}
+	_, p2, d2 := sActive.EvaluateAutoPromotionsBounded(nil, "2026-04-21", pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if p2 != 1 || d2 != 0 || sActive.UpdatedAt != "2026-04-21" {
+		t.Fatalf("active pass 2 unexpected: prom=%d def=%d updated=%q", p2, d2, sActive.UpdatedAt)
+	}
+	_, p3, d3 := sActive.EvaluateAutoPromotionsBounded(nil, "2026-04-22", pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if p3 != 0 || d3 != 0 || sActive.UpdatedAt != "2026-04-21" {
+		t.Fatalf("active pass 3 no-op mutated state: prom=%d def=%d updated=%q", p3, d3, sActive.UpdatedAt)
 	}
 }
 

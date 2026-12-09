@@ -199,11 +199,12 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 	res.Candidates = len(cands)
 	needsCompact := hasRulesNeedingCompact(s)
 	sig := mapSignature(cands, s)
-	if !opt.Force && len(cands) == 0 && res.Hydrated == 0 && !needsCompact && s.MappedRefused == 0 {
+	needsAutoPromote := hasPendingAutoPromotions(st, s, asOf, pol)
+	if !opt.Force && len(cands) == 0 && res.Hydrated == 0 && !needsCompact && !needsAutoPromote && s.MappedRefused == 0 {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
-	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && res.Hydrated == 0 && !needsCompact && s.MappedRefused == 0 {
+	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && res.Hydrated == 0 && !needsCompact && !needsAutoPromote && s.MappedRefused == 0 {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
@@ -272,7 +273,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				shadowCol.flush(opt.StateDir, now(), opt.Logf)
 			}
 		}
-		finalizeMapState(st, s, sig, asOf, pol, res)
+		finalizeMapState(st, s, sig, asOf, pol, res, opt.Logf)
 		return res, nil
 	}
 	if mode == ApplicabilityMergeShadow {
@@ -618,13 +619,33 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			shadowCol.flush(opt.StateDir, now(), opt.Logf)
 		}
 	}
-	finalizeMapState(st, s, sig, asOf, pol, res)
+	finalizeMapState(st, s, sig, asOf, pol, res, opt.Logf)
 	return res, nil
 }
 
-func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, res *MapResult) {
+func countLiveHardRules(s *State) int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, r := range s.Rules {
+		if r != nil && r.MergedInto == "" && r.Status == StatusHard {
+			n++
+		}
+	}
+	return n
+}
+
+func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, res *MapResult, logf func(string, ...any)) {
 	RecomputeRecentViolations(s, asOf)
-	res.ShadowManifest = s.EvaluateAutoPromotions(st, asOf, pol)
+	hardBefore := countLiveHardRules(s)
+	var promoted, deferred int
+	res.ShadowManifest, promoted, deferred = s.EvaluateAutoPromotionsBounded(st, asOf, pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if logf != nil && pol.IsActive() {
+		promotedHard := countLiveHardRules(s) - hardBefore
+		logf("ledger map: auto-promotion promoted=%d hard=%d deferred=%d cap_total=%d cap_hard=%d",
+			promoted, promotedHard, deferred, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	}
 	if conflictProps := s.ResolveConflicts(st, asOf); len(conflictProps) > 0 {
 		res.Proposals = append(res.Proposals, conflictProps...)
 	}
@@ -644,6 +665,41 @@ func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, r
 	}
 	s.MappedAt = asOf
 	s.UpdatedAt = asOf
+}
+
+// hasPendingAutoPromotions reports whether s currently holds any live rule eligible for automatic
+// standing promotion or hard escalation in active mode, so rules deferred by a bounded prior pass
+// are re-evaluated on the next pass even when no new evidence arrived.
+func hasPendingAutoPromotions(st *store.State, s *State, asOf string, pol Policy) bool {
+	if s == nil || !pol.IsActive() || len(s.Rules) == 0 {
+		return false
+	}
+	for _, r := range s.Rules {
+		if r == nil || r.MergedInto != "" || !r.Status.Live() {
+			continue
+		}
+		switch r.Status {
+		case StatusProposed:
+			if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
+				return true
+			}
+		case StatusActive:
+			if !MeetsHardViolationThreshold(r, asOf) {
+				continue
+			}
+			blocked, _ := s.IsRuleBlockedBySafetyGates(r, st)
+			if blocked {
+				continue
+			}
+			if IsUserOrSeedConfirmed(r) {
+				return true
+			}
+			if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hydrateAlreadyMappedEntries replaces the v0.5 permanent alreadyMapped skip (map.go:459): any already-mapped
