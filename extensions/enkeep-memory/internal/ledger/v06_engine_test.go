@@ -2696,64 +2696,213 @@ func TestAggregateEntryAttachmentDefersToBoundedBatchPromotion(t *testing.T) {
 	if rAttach.Status != StatusActive || rHard.Status != StatusHard {
 		t.Fatalf("expected both deferred rules promoted across two bounded passes: attach=%q hard=%q", rAttach.Status, rHard.Status)
 	}
+
+	// 5. Aggregate Abstract entry without direct inline Evidence also pulls in member provenance
+	// at once rather than representing a single observation, so it defers to bounded batch passes.
+	stAbs := synthGardenHotState()
+	absEntry := &entry.Entry{
+		ID:      "j-abs-garden",
+		Facet:   entry.Interaction,
+		Grain:   entry.Abstract,
+		Type:    "rule",
+		Text:    "Always rinse watering cans before storing dried herbs",
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Domain:  entry.Work,
+		Members: []string{"j-act-1", "j-act-2", "j-act-3"},
+		Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+		First:   "2026-10-05",
+		Last:    "2026-10-22",
+		Count:   3,
+	}
+	stAbs.Entries[absEntry.ID] = absEntry
+
+	sAbs := NewState()
+	rAbs := synthGardenRule("lr-attach-abs", "j-seed-single")
+	rAbs.HydratedDays = []string{"2026-10-01"}
+	rAbs.HydratedWeeks = []string{"2026-W40"}
+	rAbs.HydratedSceneTypes = []string{entry.SceneAssistantChat}
+	sAbs.Rules[rAbs.ID] = rAbs
+	absProbe := *absEntry
+	absProbe.LedgerRef = rAbs.ID
+	arAbs := AccountFromEntryWithPolicy(sAbs, stAbs, &absProbe, RelReinforce, asOf, pol)
+	if arAbs.Promoted || rAbs.Status != StatusProposed {
+		t.Fatalf("aggregate abstract entry attach promoted in-place: promoted=%t status=%q", arAbs.Promoted, rAbs.Status)
+	}
+	if len(rAbs.HydratedWeeks) < 3 {
+		t.Fatalf("expected abstract member weeks hydrated onto rule, got %v", rAbs.HydratedWeeks)
+	}
+	_, promAbs, defAbs := sAbs.EvaluateAutoPromotionsBounded(stAbs, asOf, pol, 1, 1)
+	if promAbs != 1 || defAbs != 0 || rAbs.Status != StatusActive {
+		t.Fatalf("bounded batch pass for abstract-backed rule mismatch: promoted=%d deferred=%d status=%q", promAbs, defAbs, rAbs.Status)
+	}
 }
 
 func TestClassBackedRuleMissingColdSummaryPreservesCrossDomainFallback(t *testing.T) {
 	const asOf = "2026-11-10"
-	st := &store.State{
-		Entries: map[string]*entry.Entry{
-			"j-act-work": {
-				ID:     "j-act-work",
-				Facet:  entry.Interaction,
-				Grain:  entry.Action,
-				Type:   "rule",
-				Text:   "Always rinse watering cans before storing dried herbs",
-				Status: entry.Stable,
-				Origin: entry.Behavior,
-				Domain: entry.Work,
-				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
-				First:  "2026-10-05",
-				Last:   "2026-10-22",
-				Count:  3,
-				Evidence: []entry.Evidence{
-					{Source: entry.SrcAssistant, Ref: "chats/orchard-1", Day: "2026-10-05", Role: "user", Quote: "Rinse watering cans before storing thyme"},
-					{Source: entry.SrcAssistant, Ref: "chats/orchard-2", Day: "2026-10-14", Role: "user", Quote: "Wash cans before shelving rosemary"},
-					{Source: entry.SrcAssistant, Ref: "chats/orchard-3", Day: "2026-10-22", Role: "user", Quote: "Clean watering spouts before drying herbs"},
+	makeWorkDirect := func() *entry.Entry {
+		return &entry.Entry{
+			ID:     "j-act-work",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "rule",
+			Text:   "Always rinse watering cans before storing dried herbs",
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Domain: entry.Work,
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			First:  "2026-10-05",
+			Last:   "2026-10-22",
+			Count:  3,
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-1", Day: "2026-10-05", Role: "user", Quote: "Rinse watering cans before storing thyme"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-2", Day: "2026-10-14", Role: "user", Quote: "Wash cans before shelving rosemary"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-3", Day: "2026-10-22", Role: "user", Quote: "Clean watering spouts before drying herbs"},
+			},
+		}
+	}
+
+	t.Run("missing_cold_summary", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-act-work": makeWorkDirect(),
+				"j-cls-life-coldmiss": {
+					ID:            "j-cls-life-coldmiss",
+					Facet:         entry.Interaction,
+					Grain:         entry.Class,
+					Type:          "rule",
+					Text:          "Always rinse watering cans before storing dried herbs",
+					Status:        entry.Stable,
+					Origin:        entry.Behavior,
+					Domain:        entry.Life,
+					Members:       []string{"j-cold-missing-1"},
+					Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}},
+					First:         "2026-10-06",
+					Last:          "2026-10-20",
+					MemberSummary: nil,
 				},
 			},
-			"j-cls-life-coldmiss": {
-				ID:            "j-cls-life-coldmiss",
-				Facet:         entry.Interaction,
-				Grain:         entry.Class,
-				Type:          "rule",
-				Text:          "Always rinse watering cans before storing dried herbs",
-				Status:        entry.Stable,
-				Origin:        entry.Behavior,
-				Domain:        entry.Life,
-				Members:       []string{"j-cold-missing-1"},
-				Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}},
-				First:         "2026-10-06",
-				Last:          "2026-10-20",
-				MemberSummary: nil,
+		}
+
+		s := NewState()
+		r := synthGardenRule("lr-cross-coldmiss", "j-act-work")
+		r.EvidenceIDs = []string{"j-act-work", "j-cls-life-coldmiss"}
+		s.Rules[r.ID] = r
+
+		HydrateRule(r, st)
+		provSt := CollectRuleProvenance(r, st)
+		provNil := CollectRuleProvenance(r, nil)
+		if !slices.Contains(provSt.SceneTypes, entry.SceneCrossDomain) || !slices.Contains(provNil.SceneTypes, entry.SceneCrossDomain) {
+			t.Fatalf("missing-summary class must preserve cross_domain fallback across st and nil: st=%v nil=%v",
+				provSt.SceneTypes, provNil.SceneTypes)
+		}
+		okSt, _, whySt := s.MeetsSchemeA(r, st, asOf)
+		okNil, _, whyNil := s.MeetsSchemeA(r, nil, asOf)
+		if !okSt || !okNil {
+			t.Fatalf("MeetsSchemeA mismatch with missing-summary cross_domain fallback: st=(%t,%q) nil=(%t,%q)", okSt, whySt, okNil, whyNil)
+		}
+	})
+
+	// Pins current fallback behavior: when hot members exist but contain no qualifying non-S6
+	// user quotes, visitClassMemberLeaves yields zero leaves and hasDistinctCrossDomainEvents
+	// falls back to the class entry's own domain (whether to narrow this fallback is deferred
+	// to separate offline impact evaluation).
+	t.Run("hot_members_without_qualifying_user_quotes", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-act-work": makeWorkDirect(),
+				"j-cls-life-nonuser": {
+					ID:      "j-cls-life-nonuser",
+					Facet:   entry.Interaction,
+					Grain:   entry.Class,
+					Type:    "rule",
+					Text:    "Always rinse watering cans before storing dried herbs",
+					Status:  entry.Stable,
+					Origin:  entry.Behavior,
+					Domain:  entry.Life,
+					Members: []string{"j-act-nonuser-1"},
+					Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+					First:   "2026-10-06",
+					Last:    "2026-10-20",
+				},
+				"j-act-nonuser-1": {
+					ID:     "j-act-nonuser-1",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Domain: entry.Life,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcAssistant,
+						Ref:    "chats/orchard-asst",
+						Day:    "2026-10-12",
+						Role:   "assistant",
+						Quote:  "I rinsed the cans after potting thyme",
+					}},
+				},
 			},
-		},
-	}
+		}
 
-	s := NewState()
-	r := synthGardenRule("lr-cross-coldmiss", "j-act-work")
-	r.EvidenceIDs = []string{"j-act-work", "j-cls-life-coldmiss"}
-	s.Rules[r.ID] = r
+		r := synthGardenRule("lr-cross-nonuser", "j-act-work")
+		r.EvidenceIDs = []string{"j-act-work", "j-cls-life-nonuser"}
+		prov := CollectRuleProvenance(r, st)
+		if prov.NonS6UserQuotes != 3 {
+			t.Fatalf("non-user hot member should contribute 0 quotes (only 3 from direct entry), got %d", prov.NonS6UserQuotes)
+		}
+		if !slices.Contains(prov.SceneTypes, entry.SceneCrossDomain) {
+			t.Fatalf("expected current fallback to record class own domain when zero qualifying leaves exist: scenes=%v", prov.SceneTypes)
+		}
+	})
 
-	HydrateRule(r, st)
-	provSt := CollectRuleProvenance(r, st)
-	provNil := CollectRuleProvenance(r, nil)
-	if !slices.Contains(provSt.SceneTypes, entry.SceneCrossDomain) || !slices.Contains(provNil.SceneTypes, entry.SceneCrossDomain) {
-		t.Fatalf("missing-summary class must preserve cross_domain fallback across st and nil: st=%v nil=%v",
-			provSt.SceneTypes, provNil.SceneTypes)
-	}
-	okSt, _, whySt := s.MeetsSchemeA(r, st, asOf)
-	okNil, _, whyNil := s.MeetsSchemeA(r, nil, asOf)
-	if !okSt || !okNil {
-		t.Fatalf("MeetsSchemeA mismatch with missing-summary cross_domain fallback: st=(%t,%q) nil=(%t,%q)", okSt, whySt, okNil, whyNil)
-	}
+	// Pins current fallback behavior: an inactive class root contributes zero leaf quotes,
+	// days, or weeks via visitClassMemberLeaves, while hasDistinctCrossDomainEvents currently
+	// falls back to the inactive class root's own domain (whether to narrow this fallback is
+	// deferred to separate offline impact evaluation).
+	t.Run("inactive_class_root_domain_fallback", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-act-work": makeWorkDirect(),
+				"j-cls-life-retired": {
+					ID:      "j-cls-life-retired",
+					Facet:   entry.Interaction,
+					Grain:   entry.Class,
+					Type:    "rule",
+					Text:    "Always rinse watering cans before storing dried herbs",
+					Status:  entry.Retired,
+					Origin:  entry.Behavior,
+					Domain:  entry.Life,
+					Members: []string{"j-act-live-child"},
+					Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+					First:   "2026-10-06",
+					Last:    "2026-10-20",
+				},
+				"j-act-live-child": {
+					ID:     "j-act-live-child",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Domain: entry.Life,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcAsk,
+						Ref:    "asks/orchard-retired-child",
+						Day:    "2026-10-28",
+						Role:   "user",
+						Quote:  "Wash copper cans after mint harvest",
+					}},
+				},
+			},
+		}
+
+		r := synthGardenRule("lr-cross-retired", "j-act-work")
+		r.EvidenceIDs = []string{"j-act-work", "j-cls-life-retired"}
+		prov := CollectRuleProvenance(r, st)
+		if prov.NonS6UserQuotes != 3 || slices.Contains(prov.Days, "2026-10-28") || slices.Contains(prov.SceneTypes, entry.SceneDecisionCard) {
+			t.Fatalf("inactive class root must not leak child quotes/days/scenes: quotes=%d days=%v scenes=%v",
+				prov.NonS6UserQuotes, prov.Days, prov.SceneTypes)
+		}
+		if !slices.Contains(prov.SceneTypes, entry.SceneCrossDomain) {
+			t.Fatalf("expected current fallback to record inactive class root own domain: scenes=%v", prov.SceneTypes)
+		}
+	})
 }
