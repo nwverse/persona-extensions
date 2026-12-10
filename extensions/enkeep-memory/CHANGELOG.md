@@ -1,5 +1,9 @@
 # enkeep-memory changelog
 
+## 0.7.37
+
+- Comments and report labels now describe runtime behavior.
+
 ## 0.7.36
 
 - **Stop automatic violation-count hard escalation, narrow correction detection to explicit correction entries, and restrict automatic permission-polarity relaxation.**
