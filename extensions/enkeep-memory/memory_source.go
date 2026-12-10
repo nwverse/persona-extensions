@@ -169,11 +169,11 @@ type carrierSnapshots struct {
 	led *ledger.State
 }
 
-// carrierAliasCacheKey deliberately omits the *store.State pointer: page
-// withdrawal compiles equivalent shallow copies of the same state. Published
-// state and live-delta changes advance memGen. An unpublished local mutation
-// in a same-size page substate can therefore reuse this key for that one
-// offline compile; it cannot survive the next published generation.
+// carrierAliasCacheKey uses the state generation and entry count rather than
+// the state pointer so equivalent snapshots do not miss. It does not prove that
+// differently filtered substates are interchangeable: page withdrawal passes
+// the complete state explicitly because merged predecessors are absent from
+// its rendering projection.
 type carrierAliasCacheKey struct {
 	gen          uint64
 	stEntriesLen int
@@ -746,6 +746,22 @@ func (a *app) claimsInputForStateWithSnapshots(st *store.State, memGen uint64, s
 	a.recordClaimsLogHealth(in)
 	if in.Mode == curate.ClaimsReadOn && in.Source != nil && len(in.Corrections) > 0 {
 		aliases, fp := a.cachedCarrierAliases(st, memGen, snaps, in, unifiedLine)
+		in.Source.AttachCarrierAliases(aliases, fp)
+		in.CorrectionsVersion = in.Source.CorrectionsVersion
+	}
+	return in
+}
+
+// claimsInputForWithdrawal builds the page-action claims source for the
+// filtered substate while resolving carrier aliases on the complete state.
+// Merged predecessors are absent from the projection but must still be found.
+func (a *app) claimsInputForWithdrawal(sub, full *store.State) sharedClaimsInput {
+	memGen := a.memCacheGeneration()
+	snaps := a.captureCarrierSnapshots()
+	in := buildSharedClaimsInputWithStat(sub, a.stateDir(), a.claimsReadMode(), nil, nil, false, a.statCorrectionLog)
+	a.recordClaimsLogHealth(in)
+	if in.Mode == curate.ClaimsReadOn && in.Source != nil && len(in.Corrections) > 0 {
+		aliases, fp := a.cachedCarrierAliases(full, memGen, snaps, in, false)
 		in.Source.AttachCarrierAliases(aliases, fp)
 		in.CorrectionsVersion = in.Source.CorrectionsVersion
 	}

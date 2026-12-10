@@ -231,15 +231,17 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const coldID = "synth-alias-cold-entry"
+	coldIDs := []string{"synth-cold-ledger-old", "synth-cold-ledger-successor", "synth-cold-overview-successor"}
 	stH.Lock()
 	stH.S.ActiveDays = []string{"2026-09-01", day}
-	stH.S.Entries[coldID] = &entry.Entry{
-		ID: coldID, Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
-		Status: entry.Candidate, Origin: entry.Behavior,
-		Text:  "Verify the stored valve rating before the weekly check.",
-		First: "2026-09-01", Last: "2026-09-02", Count: 2,
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-alias-cold", Day: "2026-09-02"}},
+	for _, id := range coldIDs {
+		stH.S.Entries[id] = &entry.Entry{
+			ID: id, Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
+			Status: entry.Candidate, Origin: entry.Behavior,
+			Text:  "Verify the stored valve rating before the weekly check.",
+			First: "2026-09-01", Last: "2026-09-02", Count: 2,
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-09-02"}},
+		}
 	}
 	if err := stH.Retier(day); err != nil {
 		stH.Unlock()
@@ -248,9 +250,24 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	stH.Unlock()
 
 	ls := ledger.NewState()
-	ls.Rules["lr-old-alias"] = &ledger.LedgerRule{ID: "lr-old-alias", Status: ledger.StatusRetired, MergedInto: "lr-succ-alias", EvidenceIDs: []string{coldID}}
-	ls.Rules["lr-succ-alias"] = &ledger.LedgerRule{ID: "lr-succ-alias", Status: ledger.StatusActive, EvidenceIDs: []string{coldID}}
+	ls.Rules["lr-old-alias"] = &ledger.LedgerRule{ID: "lr-old-alias", Status: ledger.StatusRetired, MergedInto: "lr-succ-alias", EvidenceIDs: []string{coldIDs[0]}}
+	ls.Rules["lr-succ-alias"] = &ledger.LedgerRule{ID: "lr-succ-alias", Status: ledger.StatusActive, EvidenceIDs: []string{coldIDs[1]}}
 	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov-old"] = &overview.Pattern{ID: "ov:ov-old", Lifecycle: overview.Retired, Reason: "merged into ov:ov-succ", EvidenceIDs: []string{coldIDs[2]}}
+		s.Patterns["ov-succ"] = &overview.Pattern{
+			ID: "ov:ov-succ", Facet: string(entry.Interaction), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Core, Text: "Verify the stored valve rating before the weekly check.",
+			EvidenceIDs: []string{coldIDs[2]}, ScenesCount: 3, SourcesCount: 3, UniqueQuotes: 3, LastEvidence: day,
+		}
+		return true, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -258,11 +275,13 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stRe.S.Entries[coldID] != nil {
-		t.Fatalf("fixture entry did not move to cold tier")
-	}
-	if got := stRe.S.ColdEntryByID(coldID); got == nil {
-		t.Fatalf("cold fixture is not readable")
+	for _, id := range coldIDs {
+		if stRe.S.Entries[id] != nil {
+			t.Fatalf("fixture entry %s did not move to cold tier", id)
+		}
+		if got := stRe.S.ColdEntryByID(id); got == nil {
+			t.Fatalf("cold fixture %s is not readable", id)
+		}
 	}
 	lookups, scans := 0, 0
 	stRe.S.ColdLookupHook = func(string) { lookups++ }
@@ -275,6 +294,7 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	}
 	log = append(log,
 		settle.ApplicabilityLogEvent{Group: "lr-old-alias"},
+		settle.ApplicabilityLogEvent{Group: "ov:pattern:ov-old"},
 		settle.ApplicabilityLogEvent{Group: "synth-alias-missing-a"},
 		settle.ApplicabilityLogEvent{Group: "synth-alias-missing-b"},
 	)
@@ -282,9 +302,13 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transitions, _ := resolveCarrierTransitionsAndAliases(log, stRe.S, nil, offlineExitSources{Ledger: lsRe}, settle.DefaultCorrectionGroupID, true)
+	ovSt := overview.ExitStateFor(stRe.S, false)
+	transitions, _ := resolveCarrierTransitionsAndAliases(log, stRe.S, ovSt, offlineExitSources{Ledger: lsRe, Overview: ovH.Snapshot()}, settle.DefaultCorrectionGroupID, true)
 	if tr := transitions["lr-old-alias"]; tr.Successor != "lr-succ-alias" {
 		t.Fatalf("merged ledger transition = %+v, want live successor lr-succ-alias", tr)
+	}
+	if tr := transitions["ov:pattern:ov-old"]; tr.Successor != "ov:pattern:ov-succ" {
+		t.Fatalf("merged overview transition = %+v, want live successor ov:pattern:ov-succ", tr)
 	}
 	if scans > 1 {
 		t.Fatalf("cold stream scans = %d, want at most 1", scans)

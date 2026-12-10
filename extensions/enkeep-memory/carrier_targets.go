@@ -292,7 +292,7 @@ func collectActiveCarrierGroups(st, ovSt *store.State, src offlineExitSources) m
 // log groups and their carrier backing IDs can need in one stream, then serves
 // the whole transition pass from hot state, that batch, or a small memo for
 // merge-chain targets. Carrier-shaped IDs never enter the entry lookup.
-func newCarrierResolutionLookup(st *store.State, src offlineExitSources, groups []string) func(string) *entry.Entry {
+func newCarrierResolutionLookup(st, ovSt *store.State, src offlineExitSources, groups []string) func(string) *entry.Entry {
 	if st == nil {
 		return nil
 	}
@@ -302,49 +302,40 @@ func newCarrierResolutionLookup(st *store.State, src offlineExitSources, groups 
 			interest[id] = true
 		}
 	}
+	addLedgerBacking := func(id string) {
+		if src.Ledger != nil {
+			if r := src.Ledger.Rules[id]; r != nil {
+				for _, eid := range r.BaseEvidenceIDs() {
+					add(eid)
+				}
+			}
+		}
+	}
+	addOverviewBacking := func(id string) {
+		if src.Overview == nil || !strings.HasPrefix(id, "ov:") {
+			return
+		}
+		if base, _, ok := parseOverviewCarrierID(id); ok {
+			if p := src.Overview.Patterns[base]; p != nil {
+				for _, eid := range overviewCarrierBackingIDs(p) {
+					add(eid)
+				}
+			}
+		}
+	}
+	hot := func(id string) *entry.Entry { return st.Entries[id] }
 	for _, g := range groups {
 		add(g)
-		if src.Ledger != nil {
-			if r := src.Ledger.Rules[g]; r != nil {
-				for _, id := range r.BaseEvidenceIDs() {
-					add(id)
-				}
-			}
-		}
-		if strings.HasPrefix(g, "ov:") {
-			if base, _, ok := parseOverviewCarrierID(g); ok && src.Overview != nil {
-				if p := src.Overview.Patterns[base]; p != nil {
-					for _, id := range overviewCarrierBackingIDs(p) {
-						add(id)
-					}
-				}
-			}
-		}
-	}
-	// Merge chains can end at any active successor. Include every ledger and
-	// overview backing ID so the same single cold stream can answer those
-	// successor liveness checks without falling back to per-ID scans.
-	if src.Ledger != nil {
-		for _, r := range src.Ledger.Rules {
-			if r != nil {
-				for _, id := range r.BaseEvidenceIDs() {
-					add(id)
-				}
-			}
-		}
-	}
-	if src.Overview != nil {
-		for _, p := range src.Overview.Patterns {
-			if p != nil {
-				for _, id := range overviewCarrierBackingIDs(p) {
-					add(id)
-				}
-			}
-		}
-	}
-	for _, e := range st.Entries {
-		if e != nil && strings.TrimSpace(e.MergedInto) != "" {
-			add(e.MergedInto)
+		addLedgerBacking(g)
+		addOverviewBacking(g)
+		// Resolve the chain against memory-only state first. This finds the
+		// terminal carrier without reading cold backing entries; only that
+		// terminal's backing IDs join the batch.
+		tgt := resolveCarrierTarget(g, st, ovSt, src, hot)
+		if succ := strings.TrimSpace(tgt.mergedInto); succ != "" {
+			add(succ)
+			addLedgerBacking(succ)
+			addOverviewBacking(succ)
 		}
 	}
 	cold := st.ColdEntriesByIDSet(interest)
@@ -358,7 +349,6 @@ func newCarrierResolutionLookup(st *store.State, src offlineExitSources, groups 
 			return e
 		}
 		if interest[id] {
-			// The single cold stream already proved this ID absent.
 			return nil
 		}
 		if e, ok := memo[id]; ok {
@@ -400,7 +390,7 @@ func resolveCarrierTransitionsAndAliases(
 		groups = append(groups, g)
 	}
 	sort.Strings(groups)
-	lookup := newCarrierResolutionLookup(st, src, groups)
+	lookup := newCarrierResolutionLookup(st, ovSt, src, groups)
 
 	var transitions map[string]exitaudit.CarrierTransition
 	var aliasByTarget map[string]map[string]settle.CorrectionAliasKind
