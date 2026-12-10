@@ -236,7 +236,7 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	stH.S.ActiveDays = []string{"2026-09-01", day}
 	stH.S.Entries[coldID] = &entry.Entry{
 		ID: coldID, Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
-		Status: entry.Stable, Origin: entry.Behavior,
+		Status: entry.Candidate, Origin: entry.Behavior,
 		Text:  "Verify the stored valve rating before the weekly check.",
 		First: "2026-09-01", Last: "2026-09-02", Count: 2,
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-alias-cold", Day: "2026-09-02"}},
