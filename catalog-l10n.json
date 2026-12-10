@@ -2454,7 +2454,7 @@
   "persona": {
     "en": {
       "name": "Persona",
-      "description": "Drafts tone cards from your own history: \"To me\" (how Persona talks to you, from your corrections, complaints, praise and explicit requests) and \"My voice\" as two cards, casual for direct chats and small groups and formal for big groups and outside, each learned only from lines you typed in that setting (AI-written, pasted and voice-transcribed lines left out). Every rule has 1–2 dated quotes; style only, never facts or names. Previews in a clean context and a blind test per setting; every save, binding change and rollback waits for your Allow on the phone; weekly proposals, never silent edits.",
+      "description": "Drafts tone cards from your history: \"To me\" (how Persona talks to you, from your corrections, complaints, praise and explicit requests) and \"My voice\" as two cards, casual for direct chats and small groups and formal for big groups and outside, each learned only from lines you typed in that setting (AI-written, pasted and voice-transcribed lines left out). Every rule has 1–2 dated quotes; style only, never facts or names. Previews in a clean context and a blind test per setting; every save, binding change and rollback waits for your Allow on the phone; weekly proposals, never silent edits.",
       "tags": [
         "Persona",
         "Tone",
