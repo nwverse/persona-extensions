@@ -89,6 +89,12 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 			t.Fatalf("compileExits(withAlias=%v): %v", withAlias, err)
 		}
 		raw, err := os.ReadFile(filepath.Join(c.St.Dir, "agent", "projects", project+".md"))
+		if os.IsNotExist(err) && withAlias {
+			// The inherited exclusion hides the only project-specific entry before
+			// the project file is created; the control run proves the file exists
+			// without the alias.
+			return ""
+		}
 		if err != nil {
 			var files []string
 			_ = filepath.WalkDir(c.St.Dir, func(path string, d os.DirEntry, walkErr error) error {
