@@ -679,4 +679,26 @@ func TestApplicabilityLogOriginOptionalAndContentIDStability(t *testing.T) {
 	if r := ValidateApplicabilityLogAppend(bad); !strings.Contains(r, "unknown origin") {
 		t.Fatalf("unknown origin append validation = %q, want unknown origin error", r)
 	}
+
+	// Frozen pre-origin log literal: decoding must produce zero issues and
+	// re-finalizing/re-encoding must preserve the exact content ID and bytes.
+	const legacyID = "ac-5db2ff997d1cf4333626dab519bae1f3"
+	const legacyLine = `{"v":1,"id":"ac-5db2ff997d1cf4333626dab519bae1f3","at":"2026-12-07T10:00:00Z","type":"not_applicable_here","group":"synth-3","dimension":"place","place":{"system":"persona","project":"project-orchard"},"by":"user","basis":{"kind":"user_said","source":"S1","ref":"chats/synth-main-u10","day":"2026-12-06","n":1},"reason":"synthetic project exclusion"}`
+	legacyDecoded, legacyIssues := DecodeApplicabilityLog(strings.NewReader(legacyLine + "\n"))
+	if len(legacyIssues) != 0 || len(legacyDecoded) != 1 {
+		t.Fatalf("legacy literal decode = %d events issues=%+v, want 1 event and 0 issues", len(legacyDecoded), legacyIssues)
+	}
+	if legacyDecoded[0].ID != legacyID || legacyDecoded[0].Origin != "" {
+		t.Fatalf("legacy literal decoded id/origin = (%q, %q), want (%q, \"\")", legacyDecoded[0].ID, legacyDecoded[0].Origin, legacyID)
+	}
+	if refinalized := FinalizeApplicabilityLogEvent(legacyDecoded[0]); refinalized.ID != legacyID {
+		t.Fatalf("re-finalized legacy ID = %q, want %q", refinalized.ID, legacyID)
+	}
+	var reenc bytes.Buffer
+	if err := EncodeApplicabilityLogEvent(&reenc, legacyDecoded[0]); err != nil {
+		t.Fatalf("re-encode legacy literal: %v", err)
+	}
+	if reenc.String() != legacyLine+"\n" {
+		t.Fatalf("re-encoded legacy literal changed:\nwant: %s\ngot:  %s", legacyLine+"\n", reenc.String())
+	}
 }

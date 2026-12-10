@@ -1002,22 +1002,10 @@ func TestApplicabilityImportWholeSystemAndOriginPreservation(t *testing.T) {
 	fixedImportClock(t)
 	dir := buildApplicabilityImportFixture(t)
 
-	// Normal project exclusion (without whole_system) must preserve exact
-	// pre-change JSON bytes and content ID (no "origin" field).
-	wantNormal := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
-		At:        "2026-12-07T10:00:00Z",
-		Type:      settle.ApplicabilityNotHere,
-		Group:     "synth-3",
-		Dimension: settle.CorrectionDimensionPlace,
-		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
-		By:        settle.ApplicabilityByUser,
-		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-main-u10", Day: "2026-12-06", N: 1},
-		Reason:    "synthetic project exclusion",
-	})
-	var wantNormalLine bytes.Buffer
-	if err := settle.EncodeApplicabilityLogEvent(&wantNormalLine, wantNormal); err != nil {
-		t.Fatal(err)
-	}
+	// Frozen pre-origin log literal: a normal project exclusion (without
+	// whole_system) must produce the exact same JSON bytes and content ID.
+	const wantNormalID = "ac-5db2ff997d1cf4333626dab519bae1f3"
+	const wantNormalLine = `{"v":1,"id":"ac-5db2ff997d1cf4333626dab519bae1f3","at":"2026-12-07T10:00:00Z","type":"not_applicable_here","group":"synth-3","dimension":"place","place":{"system":"persona","project":"project-orchard"},"by":"user","basis":{"kind":"user_said","source":"S1","ref":"chats/synth-main-u10","day":"2026-12-06","n":1},"reason":"synthetic project exclusion"}`
 
 	in := map[string]any{
 		"events": []map[string]any{
@@ -1054,8 +1042,11 @@ func TestApplicabilityImportWholeSystemAndOriginPreservation(t *testing.T) {
 	if len(rawLines) != 3 {
 		t.Fatalf("raw log lines = %d, want 3", len(rawLines))
 	}
-	if rawLines[0]+"\n" != wantNormalLine.String() {
-		t.Fatalf("normal event bytes changed:\nwant: %s\ngot:  %s", wantNormalLine.String(), rawLines[0]+"\n")
+	if rawLines[0] != wantNormalLine {
+		t.Fatalf("normal event bytes changed:\nwant: %s\ngot:  %s", wantNormalLine, rawLines[0])
+	}
+	if rep.Events[0].ID != wantNormalID {
+		t.Fatalf("normal event ID = %q, want %q", rep.Events[0].ID, wantNormalID)
 	}
 	if strings.Contains(rawLines[0], `"origin"`) {
 		t.Fatalf("normal imported line must not carry origin: %s", rawLines[0])
@@ -1656,10 +1647,19 @@ func TestApplicabilityImportCarrierProductionEndToEnd(t *testing.T) {
 	if len(auditRep.Regression.Unverifiable) != 0 {
 		t.Fatalf("audit Regression.Unverifiable = %+v, want empty", auditRep.Regression.Unverifiable)
 	}
-	for _, f := range auditRep.Failures {
-		switch f.Check {
-		case exitaudit.CheckGroupMissing, exitaudit.CheckUnverifiable, exitaudit.CheckLogUnreadable, exitaudit.CheckWireFoldViolation, exitaudit.CheckWireNotEvaluated:
-			t.Errorf("unexpected audit failure %+v", f)
+	wantFailures := []exitaudit.Failure{{Check: exitaudit.CheckMismatch, Count: 2}}
+	if auditRep.Pass || !slices.Equal(auditRep.Failures, wantFailures) {
+		t.Fatalf("audit pass=%v failures=%+v, want pass=false failures=%+v", auditRep.Pass, auditRep.Failures, wantFailures)
+	}
+	var mismatchIDs []string
+	for _, x := range auditRep.Exits {
+		for _, m := range x.Mismatch {
+			mismatchIDs = append(mismatchIDs, m.Line)
 		}
+	}
+	sort.Strings(mismatchIDs)
+	wantMismatchIDs := []string{ledgerID, ovExitID}
+	if !slices.Equal(mismatchIDs, wantMismatchIDs) {
+		t.Fatalf("audit mismatch line IDs = %v, want %v", mismatchIDs, wantMismatchIDs)
 	}
 }
