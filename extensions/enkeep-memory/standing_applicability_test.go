@@ -468,7 +468,12 @@ func TestReviewBundleAndCLIValidationForApplicability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resCore, _, err := memsrc.HubPageWith(st, nil, nil, memsrc.Params{
+	coreSrc, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreExtras := offlineExitExtras(st, coreSrc, nil, "2026-12-09", ledger.DefaultPolicy())
+	resCore, _, err := memsrc.HubPageWith(st, nil, coreExtras, memsrc.Params{
 		Contribution: memorySourceID, Limit: 200, ResidentBytes: 8192, AsOfDay: "2026-12-09", StandingProfile: memsrc.StandingProfileCore15,
 	})
 	if err != nil {
