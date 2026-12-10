@@ -10,10 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
@@ -687,5 +689,269 @@ func TestExitAuditWireAlignmentCategoriesAndGradeSeparation(t *testing.T) {
 		if f.Check == exitaudit.CheckWireFoldViolation || f.Check == exitaudit.CheckWireNotEvaluated {
 			t.Fatalf("alignment omissions must NOT fail wire hard checks: %+v", rep.Failures)
 		}
+	}
+}
+
+func TestExitAuditCarrierColdBackingFrontierDoesNotExpandUnrelated(t *testing.T) {
+	const day = "2026-12-07"
+	dir := t.TempDir()
+
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldClass := func(id, text string, members ...string) *entry.Entry {
+		return &entry.Entry{
+			ID: id, Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
+			Status: entry.Dormant, Origin: entry.Behavior, Text: text,
+			First: "2026-09-01", Last: "2026-09-10", Count: 2,
+			Members:  members,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/synth-" + id, Day: "2026-09-10",
+				Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+			}},
+		}
+	}
+	stH.Lock()
+	stH.S.ActiveDays = []string{"2026-09-01", "2026-09-10", day}
+	// Carrier backing hierarchy (all cold): cls -> m1 -> m2.
+	stH.S.Entries["synth-cold-carrier-cls"] = coldClass("synth-cold-carrier-cls", "Verify greenhouse valve pressure before opening.", "synth-cold-carrier-m1")
+	stH.S.Entries["synth-cold-carrier-m1"] = coldClass("synth-cold-carrier-m1", "Check valve gauge level one.", "synth-cold-carrier-m2")
+	stH.S.Entries["synth-cold-carrier-m2"] = coldClass("synth-cold-carrier-m2", "Check valve gauge leaf.")
+	// Unrelated 4-level hierarchy: hot-0 -> cold-1 -> cold-2 -> cold-3 (depth 3).
+	stH.S.Entries["synth-hot-unrel-0"] = &entry.Entry{
+		ID: "synth-hot-unrel-0", Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Keep library tables clear.",
+		First: "2026-11-01", Last: day, Count: 2,
+		Members:  []string{"synth-cold-unrel-1"},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-unrel-0", Day: day,
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		}},
+	}
+	stH.S.Entries["synth-cold-unrel-1"] = coldClass("synth-cold-unrel-1", "Unrelated cold level 1.", "synth-cold-unrel-2")
+	stH.S.Entries["synth-cold-unrel-2"] = coldClass("synth-cold-unrel-2", "Unrelated cold level 2.", "synth-cold-unrel-3")
+	stH.S.Entries["synth-cold-unrel-3"] = coldClass("synth-cold-unrel-3", "Unrelated cold level 3.")
+	if err := stH.Retier(day); err != nil {
+		stH.Unlock()
+		t.Fatalf("Retier: %v", err)
+	}
+	stH.Unlock()
+
+	ls := ledger.NewState()
+	ls.Rules["lr-cold-1"] = &ledger.LedgerRule{
+		ID: "lr-cold-1", Kind: ledger.KindRule, Scope: "global",
+		Text: "Verify greenhouse valve pressure before opening.", Status: ledger.StatusActive,
+		Origin: ledger.OriginExtracted, EvidenceIDs: []string{"synth-cold-carrier-cls"}, EvidenceCount: 2,
+	}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+
+	stRe, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stRe.S.Entries["synth-cold-carrier-cls"] != nil || stRe.S.Entries["synth-cold-unrel-3"] != nil {
+		t.Fatalf("expected cold entries to be absent from hot Entries map")
+	}
+	if stRe.S.ColdEntryByID("synth-cold-carrier-cls") == nil || stRe.S.ColdEntryByID("synth-cold-unrel-3") == nil {
+		t.Fatalf("expected cold entries to be resolvable from coldStore")
+	}
+
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carrierGroups := exitAuditCarrierGroups(stRe.S, src)
+	if !slices.Equal(carrierGroups["lr-cold-1"], []string{"synth-cold-carrier-cls"}) {
+		t.Fatalf("carrierGroups = %+v, want lr-cold-1 -> [synth-cold-carrier-cls]", carrierGroups)
+	}
+
+	carrierEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: "lr-cold-1",
+		Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorMain, By: settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-cold-u1", Day: "2026-12-06"},
+	})
+	unrelEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:01:00Z", Type: settle.ApplicabilityNotHere, Group: "synth-hot-unrel-0",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-unrel-u1", Day: "2026-12-06"},
+	})
+
+	// Run 1: carrier event present triggers cold loading for lr-cold-1.
+	logWith := []settle.ApplicabilityLogEvent{carrierEv, unrelEv}
+	entriesWith := exitAuditEntries(stRe.S, nil, nil, logWith)
+	exitAuditLoadCarrierColdEntries(stRe.S, entriesWith, carrierGroups, logWith)
+	for _, wantID := range []string{"synth-cold-carrier-cls", "synth-cold-carrier-m1", "synth-cold-carrier-m2"} {
+		if entriesWith[wantID] == nil {
+			t.Fatalf("carrier cold backing/member %s was not loaded", wantID)
+		}
+	}
+	if entriesWith["synth-cold-unrel-1"] == nil || entriesWith["synth-cold-unrel-2"] == nil {
+		t.Fatalf("expected exitAuditEntries to load unrelated depth-1 and depth-2 members")
+	}
+	if entriesWith["synth-cold-unrel-3"] != nil {
+		t.Fatalf("unrelated depth-3 cold member synth-cold-unrel-3 must not be expanded by carrier cold loader")
+	}
+
+	// Run 2: without carrier event; unrelated audit output must match Run 1.
+	logWithout := []settle.ApplicabilityLogEvent{unrelEv}
+	entriesWithout := exitAuditEntries(stRe.S, nil, nil, logWithout)
+	exitAuditLoadCarrierColdEntries(stRe.S, entriesWithout, carrierGroups, logWithout)
+
+	unrelExit := exitaudit.Exit{
+		Name:  exitAuditPerTurn,
+		Facts: settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: day},
+		Lines: []exitaudit.Line{{ID: "synth-cold-unrel-2", Text: "Unrelated cold level 2.", Entries: []string{"synth-cold-unrel-2"}}},
+	}
+	repWithCarrier := exitaudit.Run(exitaudit.Input{
+		Today:         day,
+		ClaimsRead:    exitline.ClaimsReadOn,
+		Exits:         []exitaudit.Exit{unrelExit},
+		Entries:       entriesWith,
+		CarrierGroups: carrierGroups,
+		Log:           logWith,
+	})
+	if len(repWithCarrier.Log.MissingGroups) != 0 || len(repWithCarrier.Regression.Unverifiable) != 0 {
+		t.Fatalf("cold-backed carrier must be recognized and verifiable: missing=%+v unverifiable=%+v",
+			repWithCarrier.Log.MissingGroups, repWithCarrier.Regression.Unverifiable)
+	}
+	repUnrelOnlyWith := exitaudit.Run(exitaudit.Input{
+		Today:      day,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []exitaudit.Exit{unrelExit},
+		Entries:    entriesWith,
+		Log:        logWithout,
+	})
+	repUnrelOnlyWithout := exitaudit.Run(exitaudit.Input{
+		Today:      day,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []exitaudit.Exit{unrelExit},
+		Entries:    entriesWithout,
+		Log:        logWithout,
+	})
+	rawA, err := json.Marshal(repUnrelOnlyWith)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawB, err := json.Marshal(repUnrelOnlyWithout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawA) != string(rawB) {
+		t.Fatalf("unrelated group audit output changed when carrier cold entries loaded:\nwith:    %s\nwithout: %s", rawA, rawB)
+	}
+}
+
+func TestExitAuditZeroCarrierEventsByteIdenticalWithSidecars(t *testing.T) {
+	const today = "2026-12-07"
+	dir := t.TempDir()
+
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stH.S.Entries["synth-garden"] = synthImportMainEntry("synth-garden")
+	stH.S.Entries["synth-ledger-ev"] = synthImportMainEntry("synth-ledger-ev")
+	stH.S.Entries["synth-ov-ev"] = synthImportMainEntry("synth-ov-ev")
+	stH.S.ActiveDays = []string{today}
+	if err := stH.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	ls := ledger.NewState()
+	ls.Rules["lr-1122334455"] = &ledger.LedgerRule{
+		ID: "lr-1122334455", Kind: ledger.KindRule, Scope: "global",
+		Text: "Always run valve dry-run checks before opening the greenhouse line.", Status: ledger.StatusActive,
+		Origin: ledger.OriginExtracted, EvidenceIDs: []string{"synth-ledger-ev"}, EvidenceCount: 2,
+	}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:aabbccdd11"] = &overview.Pattern{
+			ID: "ov:aabbccdd11", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Core, Text: "Prefer ceramic pots when repotting winter ferns.",
+			EvidenceIDs: []string{"synth-ov-ev"}, ScenesCount: 3, SourcesCount: 4, UniqueQuotes: 3, LastEvidence: "2026-12-06",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only a regular entry event in the log (zero carrier events).
+	entryEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: "synth-garden",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u1", Day: "2026-12-06"},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{entryEv}); err != nil {
+		t.Fatal(err)
+	}
+
+	// CLI runExitAudit must succeed without emitting imported_whole_system_exclusions.
+	cliRep, err := runExitAudit(exitAuditOpts{State: dir, ClaimsRead: curate.ClaimsReadOn, Today: today, ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliJSON, err := json.Marshal(cliRep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cliJSON), `"imported_whole_system_exclusions"`) {
+		t.Fatalf("zero imported_whole_system_exclusions must be omitted from CLI exit-audit JSON: %s", cliJSON)
+	}
+
+	// Compare exitaudit.Run with populated CarrierGroups vs nil CarrierGroups on the exact CLI inputs.
+	st, err := readState(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimsIn := buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, true)
+	extras := exitAuditExtrasWithClaims(st, src, today, "zh-Hans", claimsIn, nil)
+	cands := exitAuditCandidatesWithExtrasAndClaims(st, extras, today, memsrc.ResidentBytes, "", claimsIn)
+	files, _, err := exitAuditFilesWithClaims(st, today, "zh-Hans", claimsIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := exitAuditEntries(st, cands, files, claimsIn.Corrections)
+	carrierGroups := exitAuditCarrierGroups(st, src)
+	if len(carrierGroups) != 2 {
+		t.Fatalf("carrierGroups = %+v, want 2 active carriers from sidecars", carrierGroups)
+	}
+	facts := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: today}
+	perTurn := exitaudit.Exit{Name: exitAuditPerTurn, Facts: facts, Room: memsrc.ResidentBytes, Lines: exitAuditLinesWithSources(cands, entries, src)}
+	baseIn := exitaudit.Input{
+		Today:      today,
+		ClaimsRead: curate.ClaimsReadOn,
+		Exits:      append([]exitaudit.Exit{perTurn}, files...),
+		Entries:    entries,
+		Base:       claimsIn.Base,
+		Log:        claimsIn.Corrections,
+		LogIssues:  claimsIn.CorrectionsIssues,
+	}
+	withIn := baseIn
+	withIn.CarrierGroups = carrierGroups
+	rawWith, err := json.Marshal(exitaudit.Run(withIn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawNil, err := json.Marshal(exitaudit.Run(baseIn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawWith) != string(rawNil) {
+		t.Fatalf("zero-carrier audit JSON diverged between populated and nil CarrierGroups:\nwith: %s\nnil:  %s", rawWith, rawNil)
 	}
 }

@@ -793,44 +793,46 @@ func exitAuditCarrierGroups(st *store.State, src offlineExitSources) map[string]
 }
 
 // exitAuditLoadCarrierColdEntries pulls cold backing entries (and up to two
-// member levels) for carrier groups referenced by the correction log so
-// exitaudit treats cold-backed carriers the same as hot-backed ones.
+// member levels starting only from entries newly loaded by this function) for
+// carrier groups referenced by the correction log so exitaudit treats
+// cold-backed carriers the same as hot-backed ones without expanding unrelated
+// entries beyond exitAuditEntries' own depth bound.
 func exitAuditLoadCarrierColdEntries(st *store.State, entries map[string]*entry.Entry, carrierGroups map[string][]string, log []settle.ApplicabilityLogEvent) {
 	if st == nil || entries == nil || len(carrierGroups) == 0 || len(log) == 0 {
 		return
 	}
-	want := func(id string) {
+	loadCold := func(id string) *entry.Entry {
 		id = strings.TrimSpace(id)
 		if id == "" || entries[id] != nil {
-			return
+			return nil
 		}
-		if e := st.ColdEntryByID(id); e != nil {
+		e := st.ColdEntryByID(id)
+		if e != nil {
 			entries[id] = e
 		}
+		return e
 	}
-	added := false
+	var frontier []*entry.Entry
 	for _, ev := range log {
 		g := strings.TrimSpace(ev.Group)
 		for _, eid := range carrierGroups[g] {
-			before := entries[strings.TrimSpace(eid)] != nil
-			want(eid)
-			if !before && entries[strings.TrimSpace(eid)] != nil {
-				added = true
+			if e := loadCold(eid); e != nil {
+				frontier = append(frontier, e)
 			}
 		}
 	}
-	if !added {
-		return
-	}
-	for level := 0; level < 2; level++ {
-		var members []string
-		for _, e := range entries {
-			if e != nil && (e.Grain == entry.Class || e.Grain == entry.Abstract) {
-				members = append(members, e.Members...)
+	for level := 0; level < 2 && len(frontier) > 0; level++ {
+		var next []*entry.Entry
+		for _, e := range frontier {
+			if e.Grain != entry.Class && e.Grain != entry.Abstract {
+				continue
+			}
+			for _, mid := range e.Members {
+				if m := loadCold(mid); m != nil {
+					next = append(next, m)
+				}
 			}
 		}
-		for _, mid := range members {
-			want(mid)
-		}
+		frontier = next
 	}
 }
