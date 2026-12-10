@@ -61,6 +61,9 @@ type ChatLocateResult struct {
 	// and observed IncrementalUnchangedStop consecutive unchanged days without the raw
 	// message-count delta reconciling before the walk ended.
 	EarlyStopDeltaMismatch bool
+	// EarlyStopUnreconciled is true when the delta and unchanged-day conditions matched but
+	// the prior full-chain raw-count reconciliation had not succeeded.
+	EarlyStopUnreconciled bool
 	// SnapshotMoved is true when the chain finished against an older scan snapshot while
 	// current meta already moved at the top: the old snapshot is watermarked as scanned but
 	// Complete stays false so the caller keeps the dirty hint and the next round covers the
@@ -163,10 +166,11 @@ func locateChat(
 	if meta.Messages == 0 && meta.LastAt.IsZero() {
 		res.Complete = true
 		res.WM = ChatWatermark{
-			Source:        meta.Source,
-			CheckedAt:     nowRFC,
-			Scanned:       true,
-			FullScannedAt: nowRFC,
+			Source:           meta.Source,
+			CheckedAt:        nowRFC,
+			Scanned:          true,
+			FullScannedAt:    nowRFC,
+			FullCountMatched: true,
 		}
 		return res, nil
 	}
@@ -181,6 +185,7 @@ func locateChat(
 	scanMessages := meta.Messages
 	scanLastAt := formatInstant(meta.LastAt)
 	var observedDelta int64
+	var scanRawMessages int64
 	effectiveFullScan := fullScan || priorWM.ResumeFullScan
 	day := ""
 	if priorWM.ResumeDay != "" && ValidDay(priorWM.ResumeDay) {
@@ -188,6 +193,7 @@ func locateChat(
 		scanMessages = priorWM.ScanMessages
 		scanLastAt = priorWM.ScanLastAt
 		observedDelta = priorWM.ScanAccountedDelta
+		scanRawMessages = priorWM.ScanRawMessages
 	} else {
 		start := meta.LastAt.In(loc)
 		if start.IsZero() {
@@ -215,6 +221,7 @@ func locateChat(
 	consecutiveUnchangedAfterWM := 0
 	disableEarlyStop := false
 	sawDeltaMismatch := false
+	sawUnreconciled := false
 	buildResumeWM := func(nextDay string) ChatWatermark {
 		return ChatWatermark{
 			Source:             meta.Source,
@@ -228,6 +235,8 @@ func locateChat(
 			ScanMessages:       scanMessages,
 			ScanLastAt:         scanLastAt,
 			ScanAccountedDelta: observedDelta,
+			FullCountMatched:   priorWM.FullCountMatched,
+			ScanRawMessages:    scanRawMessages,
 		}
 	}
 
@@ -280,6 +289,7 @@ func locateChat(
 		lines := CanonicalDayLines(page.Messages)
 		fpRec := FingerprintDay(meta.ID, day, lines, now)
 		fpRec.Msgs = len(page.Messages)
+		scanRawMessages += int64(fpRec.Msgs)
 		budget.Days++
 		budget.Bytes += fpRec.Bytes
 		res.DaysScan++
@@ -307,6 +317,14 @@ func locateChat(
 				// image/sticker message was added): account for the raw delta and refresh
 				// Msgs without re-enqueuing unchanged text.
 				observedDelta += int64(fpRec.Msgs - prev.Msgs)
+				consecutiveUnchangedAfterWM = 0
+				if err := fp.Append(fpRec); err != nil {
+					return res, err
+				}
+			} else if prev.Msgs == 0 && fpRec.Msgs != fpRec.Lines {
+				// A legacy fingerprint has no raw count to delta against. Refill Msgs and
+				// disable early-stop for this walk instead of treating the day as accounted.
+				disableEarlyStop = true
 				consecutiveUnchangedAfterWM = 0
 				if err := fp.Append(fpRec); err != nil {
 					return res, err
@@ -376,19 +394,24 @@ func locateChat(
 			break
 		}
 		// Early-stop only once strictly past the prior watermark day, consecutive unchanged
-		// days reach IncrementalUnchangedStop, AND the cumulative raw message-count delta seen
-		// across new/appended days accounts for the chat's total meta.Messages growth.
+		// days reach IncrementalUnchangedStop, the cumulative raw message-count delta accounts
+		// for meta growth, and a previous full-chain walk reconciled raw totals with meta.
 		if wmDay != "" && !disableEarlyStop && day < wmDay && consecutiveUnchangedAfterWM >= IncrementalUnchangedStop {
 			if observedDelta == expectedDelta {
-				res.EarlyStopped = true
-				res.Complete = true
-				break
+				if priorWM.FullCountMatched {
+					res.EarlyStopped = true
+					res.Complete = true
+					break
+				}
+				sawUnreconciled = true
+			} else {
+				sawDeltaMismatch = true
 			}
-			sawDeltaMismatch = true
 		}
 		day = page.Prev
 	}
 	res.EarlyStopDeltaMismatch = sawDeltaMismatch && !res.EarlyStopped
+	res.EarlyStopUnreconciled = sawUnreconciled && !res.EarlyStopped
 
 	if res.Truncated {
 		// Never advance Messages/LastAt: keep the last committed watermark values and store
@@ -403,8 +426,10 @@ func locateChat(
 	}
 
 	fullScannedAt := priorFullScannedAt
+	fullCountMatched := priorWM.FullCountMatched
 	if !res.EarlyStopped {
 		fullScannedAt = nowRFC
+		fullCountMatched = scanRawMessages == scanMessages
 	}
 
 	// The walk finished (either reaching the oldest day or early-stopping once the delta
@@ -414,12 +439,13 @@ func locateChat(
 	if snapshotCurrent {
 		res.Complete = true
 		res.WM = ChatWatermark{
-			Source:        meta.Source,
-			CheckedAt:     nowRFC,
-			Messages:      meta.Messages,
-			LastAt:        formatInstant(meta.LastAt),
-			Scanned:       true,
-			FullScannedAt: fullScannedAt,
+			Source:           meta.Source,
+			CheckedAt:        nowRFC,
+			Messages:         meta.Messages,
+			LastAt:           formatInstant(meta.LastAt),
+			Scanned:          true,
+			FullScannedAt:    fullScannedAt,
+			FullCountMatched: fullCountMatched,
 		}
 		return res, nil
 	}
@@ -433,12 +459,13 @@ func locateChat(
 	res.SnapshotMoved = true
 	res.Complete = false
 	res.WM = ChatWatermark{
-		Source:        meta.Source,
-		CheckedAt:     nowRFC,
-		Messages:      scanMessages,
-		LastAt:        scanLastAt,
-		Scanned:       true,
-		FullScannedAt: fullScannedAt,
+		Source:           meta.Source,
+		CheckedAt:        nowRFC,
+		Messages:         scanMessages,
+		LastAt:           scanLastAt,
+		Scanned:          true,
+		FullScannedAt:    fullScannedAt,
+		FullCountMatched: fullCountMatched,
 	}
 	return res, nil
 }

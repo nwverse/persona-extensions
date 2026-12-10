@@ -29,6 +29,10 @@ import (
 //     ScanMessages/ScanLastAt are the meta snapshot that scan started from and
 //     ScanAccountedDelta carries the cumulative message-count delta already observed above
 //     ResumeDay so incremental early-stop stays exact across resumed rounds.
+//   - FullCountMatched records that the last completed full-chain walk's raw per-day message
+//     total equaled the scan snapshot's meta message count. Legacy records leave it false,
+//     which disables early-stop until a full-chain reconciliation establishes the match.
+//     ScanRawMessages carries the raw message total already read by a resumed walk.
 type ChatWatermark struct {
 	Messages      int64  `json:"messages"`
 	LastAt        string `json:"last_at,omitempty"`
@@ -42,6 +46,8 @@ type ChatWatermark struct {
 	ScanMessages       int64  `json:"scan_messages,omitempty"`
 	ScanLastAt         string `json:"scan_last_at,omitempty"`
 	ScanAccountedDelta int64  `json:"scan_accounted_delta,omitempty"`
+	FullCountMatched   bool   `json:"full_count_matched,omitempty"`
+	ScanRawMessages    int64  `json:"scan_raw_messages,omitempty"`
 }
 
 // WatermarkStore is the atomic JSON sidecar history/watermark.json mapping chat id to

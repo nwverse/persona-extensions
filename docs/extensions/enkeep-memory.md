@@ -234,18 +234,33 @@ logs and pending queue depth), which is what the `shadow=true` observation run r
 against the KB day files.
 
 Since 0.7.37, incremental early-stop compares raw `kb.day` message counts, including
-empty-text entries, with the metadata message delta; legacy fingerprints without a raw
-count disable early-stop for that walk, and the summary reports `early_stopped` and
-`delta_mismatch`. Remaining day and byte budgets are shared fairly across waiting sources
-and chats. Full-chain reconciliation also admits chats overdue by the configured interval
-plus a short grace period when they fall outside their daily hash bucket, and reports
-`full_due` / `full_done`. Cancellation saves completed watermarks and resume checkpoints
-before returning. Summary source keys are restricted to a short lowercase alphanumeric,
-dot, underscore, and dash alphabet, with other values grouped as `other`. Regression
-coverage includes deleted days before the watermark, interruption between fingerprint and
-watermark persistence, byte-heavy chats, and full-reconcile bucket distribution. Prompt
-versions, ruleset versions, ledger schema version, and the manifest settings schema are
-unchanged.
+empty-text entries, with the metadata message delta. It also requires the previous
+full-chain walk to have reconciled the accumulated raw day total with the metadata count;
+legacy watermarks without that successful result stay on full-chain walks, and the summary
+reports `early_stop_unreconciled` when this guard blocks an otherwise eligible stop. The
+raw total used by a resumed full-chain walk persists in the checkpoint. An unchanged day
+from a legacy fingerprint whose raw count differs from its line count refreshes the stored
+raw count and disables early-stop for that walk. The summary also reports `early_stopped`
+and `delta_mismatch`. Remaining day and byte budgets are shared fairly across waiting
+sources and chats.
+
+Full-chain reconciliation admits chats outside their daily hash bucket only after at
+least two full reconciliation intervals. `full_due` is a per-planning-pass count, not a
+unique-chat total: the same chat can be counted in repeated rounds, and resumed or
+truncated full scans are included. `full_done` counts only full-reconcile candidates that
+completed without early-stop, truncation, a missing start, or a chain gap; an incremental
+walk whose delta mismatch still reaches the oldest day refreshes `FullScannedAt` but is not
+counted in `full_done`.
+
+Cancellation saves completed watermarks and resume checkpoints before returning and
+compacts consumed dirty hints only after that save succeeds; a save failure leaves the
+hints pending. Summary source keys are restricted to a short lowercase alphanumeric, dot,
+underscore, and dash alphabet, with other values grouped as `other`. Regression coverage
+includes deleted days before the watermark, a discarded continuation that did write its
+fingerprint and queue replacement before the simulated crash, byte-heavy chats,
+full-count mismatches and resume persistence, and full-reconcile bucket distribution.
+Prompt versions, ruleset versions, ledger schema version, and the manifest settings schema
+are unchanged.
 
 The settings form exposes one nested `history_lane` object (also accepted as the raw
 `history_lane` JSON configuration):

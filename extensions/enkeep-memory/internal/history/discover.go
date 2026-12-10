@@ -120,9 +120,11 @@ type DiscoverReport struct {
 	ChatsUnchanged int `json:"chats_unchanged"`
 	// ChatsLocated is chats that entered the prev-chain locator.
 	ChatsLocated int `json:"chats_located"`
-	// ChatsEarlyStopped / ChatsDeltaMismatch count incremental early-stop outcomes.
-	ChatsEarlyStopped  int `json:"chats_early_stopped"`
-	ChatsDeltaMismatch int `json:"chats_delta_mismatch"`
+	// ChatsEarlyStopped / ChatsDeltaMismatch / ChatsEarlyStopUnreconciled count incremental
+	// early-stop outcomes.
+	ChatsEarlyStopped          int `json:"chats_early_stopped"`
+	ChatsDeltaMismatch         int `json:"chats_delta_mismatch"`
+	ChatsEarlyStopUnreconciled int `json:"chats_early_stop_unreconciled"`
 	// FullReconcileDue / FullReconcileDone count periodic full-chain reconciliation chats
 	// due at planning and completed in this round.
 	FullReconcileDue  int `json:"full_reconcile_due"`
@@ -197,10 +199,11 @@ func (r *DiscoverReport) SummaryLine() string {
 		bySrc = strings.Join(parts, ",")
 	}
 	return fmt.Sprintf(
-		"discover done listed=%d candidates=%d gets=%d checked=%d located=%d days=%d enqueued=%d early_stopped=%d delta_mismatch=%d full_due=%d full_done=%d truncated=%d budget_truncated=%t queue_pending=%d by_source=[%s]",
+		"discover done listed=%d candidates=%d gets=%d checked=%d located=%d days=%d enqueued=%d early_stopped=%d delta_mismatch=%d early_stop_unreconciled=%d full_due=%d full_done=%d truncated=%d budget_truncated=%t queue_pending=%d by_source=[%s]",
 		r.ListedChats, r.Candidates, r.KBGets, r.ChatsChecked, r.ChatsLocated,
 		r.DaysProcessed, r.Enqueued, r.ChatsEarlyStopped, r.ChatsDeltaMismatch,
-		r.FullReconcileDue, r.FullReconcileDone, r.ChatsTruncated, r.BudgetTruncated, r.QueuePending, bySrc,
+		r.ChatsEarlyStopUnreconciled, r.FullReconcileDue, r.FullReconcileDone,
+		r.ChatsTruncated, r.BudgetTruncated, r.QueuePending, bySrc,
 	)
 }
 
@@ -219,10 +222,10 @@ const (
 	// long chat cannot consume the entire round's day or byte budget when other chats are waiting.
 	minPerRoundChatShares = 4
 
-	// fullReconcileOverdueGraceDays allows overdue chats past FullReconcileDays + grace days
-	// to enter full-chain reconciliation regardless of tonight's bucket so prolonged backlogs
-	// do not stall reconciliation for another full cycle.
-	fullReconcileOverdueGraceDays = 7
+	// fullReconcileOverdueIntervals lets chats enter full-chain reconciliation outside
+	// their nightly hash bucket only after at least two full intervals, preserving the
+	// bucket's spread through the first interval.
+	fullReconcileOverdueIntervals = 2
 )
 
 // plannedChat is one candidate after reconciliation planning. Candidates are grouped into
@@ -619,6 +622,9 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		if res.EarlyStopDeltaMismatch {
 			rep.ChatsDeltaMismatch++
 		}
+		if res.EarlyStopUnreconciled {
+			rep.ChatsEarlyStopUnreconciled++
+		}
 		if fullScan && res.Complete && !res.EarlyStopped && !res.Truncated && !res.StartMissing && !res.ChainGap {
 			rep.FullReconcileDone++
 		}
@@ -655,13 +661,16 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 
 	if cancelErr != nil {
 		// Persist completed records and resume checkpoints before returning cancellation so
-		// partial round progress and source rotation timestamps are not lost.
+		// partial round progress and source rotation timestamps are not lost. If the
+		// watermark save fails, leave dirty hints untouched just like the normal path.
+		watermarksSaved := true
 		if wmsDirty {
 			if err := deps.Store.Watermarks().Save(wms); err != nil {
 				logf("history: save watermarks on cancel: %v", err)
+				watermarksSaved = false
 			}
 		}
-		if len(consumed) > 0 {
+		if watermarksSaved && len(consumed) > 0 {
 			consumedSnapshot := make(map[string]string, len(consumed))
 			for id := range consumed {
 				consumedSnapshot[id] = dirtyMap[id].SeenAt
@@ -730,9 +739,8 @@ func lastFullScannedAt(wm ChatWatermark) string {
 
 // isFullReconcileDue reports whether a chat should enter periodic full-chain reconciliation
 // in this round: continuing an interrupted full reconcile, landing in tonight's full-reconcile
-// bucket once at least fullDays UTC calendar days have elapsed, or exceeding fullDays plus
-// fullReconcileOverdueGraceDays (overdue fallback so prolonged Tier-1 backlogs never stall
-// reconciliation for an entire extra cycle).
+// bucket once at least fullDays UTC calendar days have elapsed, or reaching two full intervals
+// for the overdue fallback outside the nightly bucket.
 func isFullReconcileDue(wm ChatWatermark, hasWM bool, now time.Time, fullDays int, inFullBucket bool) bool {
 	if !hasWM || fullDays <= 0 {
 		return false
@@ -748,7 +756,7 @@ func isFullReconcileDue(wm ChatWatermark, hasWM bool, now time.Time, fullDays in
 		return inFullBucket
 	}
 	ageDays := utcDayNumber(now) - utcDayNumber(lastFull)
-	if ageDays >= int64(fullDays+fullReconcileOverdueGraceDays) {
+	if ageDays >= int64(fullDays*fullReconcileOverdueIntervals) {
 		return true
 	}
 	return inFullBucket && ageDays >= int64(fullDays)

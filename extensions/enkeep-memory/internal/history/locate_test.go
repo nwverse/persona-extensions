@@ -733,6 +733,57 @@ func TestLocateChatEarlyStopWithEmptyTextMessagesAndLegacyFP(t *testing.T) {
 			t.Fatalf("updated dayfp must stamp Msgs=2: %+v ok=%v err=%v", updated, ok, err)
 		}
 	})
+
+	t.Run("legacy_unchanged_empty_text_backfills_msgs_and_disables_early_stop", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+		kb := newFakeKB()
+		const id = "legacy-empty-text-fp"
+		days := map[string][]string{
+			"2025-05-01": {"09:00 Weaver: spool 1"},
+			"2025-05-02": {"09:00 Weaver: spool 2"},
+			"2025-05-03": {"09:00 Weaver: spool 3"},
+			"2025-05-04": {"09:00 Weaver: spool 4"},
+			"2025-05-05": {"09:00 Weaver: spool 5"},
+			"2025-05-06": {"09:00 Weaver: spool 6"},
+		}
+		kb.setChain(id, days)
+
+		store := h2TestStore(t)
+		fpCache := NewDayFPCache(store)
+		for day, texts := range days {
+			rec := FingerprintDay(id, day, CanonicalDayLines(texts), t0)
+			if err := fpCache.Append(rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		priorWM := ChatWatermark{
+			Source:           "weaver",
+			Messages:         6,
+			LastAt:           time.Date(2025, 5, 6, 9, 0, 0, 0, time.UTC).Format(time.RFC3339Nano),
+			CheckedAt:        t0.Format(time.RFC3339Nano),
+			Scanned:          true,
+			FullScannedAt:    t0.Format(time.RFC3339Nano),
+			FullCountMatched: true,
+		}
+
+		// A new text day accounts for the meta delta. The older day only gains empty-text
+		// entries, so its legacy fingerprint must be backfilled and early-stop disabled.
+		t1 := t0.Add(time.Hour)
+		metaV2 := KBMeta{ID: id, Source: "weaver", Messages: 7, LastAt: time.Date(2025, 5, 7, 9, 0, 0, 0, time.UTC)}
+		kb.metas[id] = metaV2
+		kb.addDay(id, "2025-05-07", []string{"09:00 Weaver: spool 7"}, "2025-05-06")
+		kb.addDay(id, "2025-05-06", []string{"09:00 Weaver: spool 6", "", "   "}, "2025-05-05")
+
+		q := NewTypedQueue(store.QueueLog())
+		r := locateRound(t, kb, store, q, h2Cfg(t1), metaV2, priorWM, nil, 0, t1)
+		if !r.Complete || r.EarlyStopped || r.DaysScan != 7 {
+			t.Fatalf("legacy empty-text day must disable early-stop and walk the chain: %+v", r)
+		}
+		updated, ok, err := NewDayFPCache(store).Latest(id, "2025-05-06")
+		if err != nil || !ok || updated.Msgs != 3 {
+			t.Fatalf("legacy unchanged day fp = %+v (ok=%v err=%v), want Msgs=3", updated, ok, err)
+		}
+	})
 }
 
 func TestLocateChatDeletedPreWatermarkDayAndCrashResume(t *testing.T) {
@@ -815,22 +866,32 @@ func TestLocateChatDeletedPreWatermarkDayAndCrashResume(t *testing.T) {
 			t.Fatalf("truncated checkpoint mismatch: %+v", r2a.WM)
 		}
 
-		// Simulate crash mid-continuation: run one more step from r2a.WM (budget=2 scans 05-05, 05-04)
-		// and DISCARD its watermark so the recovery round resumes from r2a.WM again.
+		// Simulate crash mid-continuation: run far enough to write 05-02's appended fingerprint
+		// and queue replacement, then DISCARD its watermark so recovery resumes from r2a.WM.
 		t2 := t1.Add(time.Minute)
-		_ = locateRound(t, kb, store, q, h2Cfg(t2), metaV2, r2a.WM, nil, 2, t2)
+		r2c := locateRound(t, kb, store, q, h2Cfg(t2), metaV2, r2a.WM, nil, 4, t2)
+		if !r2c.Truncated || r2c.AppendedDays != 1 || r2c.Enqueued != 1 || r2c.Superseded != 1 {
+			t.Fatalf("discarded continuation must actually write 05-02: %+v", r2c)
+		}
+		pendingAfterWrite, err := q.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pendingAfterWrite) != 7 {
+			t.Fatalf("pending after discarded write = %d, want 7", len(pendingAfterWrite))
+		}
 
 		t3 := t2.Add(time.Minute)
 		r2b := locateRound(t, kb, store, q, h2Cfg(t3), metaV2, r2a.WM, nil, 0, t3)
-		if !r2b.Complete || r2b.AppendedDays != 1 || r2b.Enqueued != 1 || r2b.Superseded != 1 {
-			t.Fatalf("recovery resume must catch 05-02 backfill without duplicates: %+v", r2b)
+		if !r2b.Complete || r2b.AppendedDays != 0 || r2b.Enqueued != 0 || r2b.Superseded != 0 {
+			t.Fatalf("recovery resume must not re-enqueue the already-written 05-02 day: %+v", r2b)
 		}
 		pending, err := q.Pending()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(pending) != 7 {
-			t.Fatalf("pending = %d, want 7 (6 initial + 05-07, with 05-02 superseded once)", len(pending))
+		if len(pending) != len(pendingAfterWrite) {
+			t.Fatalf("pending after recovery = %d, want unchanged %d", len(pending), len(pendingAfterWrite))
 		}
 	})
 }
