@@ -139,7 +139,7 @@ func (p *Plugin) runScan(ctx context.Context, s state, job *scanJob, months int,
 		job.report.Error = strings.Join(failures, "; ")
 		job.mu.Unlock()
 	}
-	askQuestions(drafts, s.lang)
+	askQuestions(drafts, s.lang, rep.Counts["chats_reach_unknown"] > 0)
 	for _, d := range drafts {
 		if old, _ := loadDraft(s.st, d.Key); old != nil {
 			d.Saved = old.Saved
@@ -819,7 +819,9 @@ func copies(text string, sample []stats.Line) bool {
 // askQuestions keeps at most three questions over all drafts: conflicts first, then the gaps (how to address the
 // owner and emoji for "to me"; how the owner writes in a setting whose card found no rule), each only when no rule
 // covers it.
-func askQuestions(drafts []*cards.Draft, l i18n.Lang) {
+// reachUnknown says some chats' reach was unknown (no internal_sources for their source): an empty casual card then
+// asks which sources are internal, since nothing could be filed as familiar.
+func askQuestions(drafts []*cards.Draft, l i18n.Lang, reachUnknown bool) {
 	total := 0
 	for _, d := range drafts {
 		if len(d.Questions) > cards.MaxQuestions-total {
@@ -840,7 +842,15 @@ func askQuestions(drafts []*cards.Draft, l i18n.Lang) {
 			if !has(d, "emoji") {
 				gaps = append(gaps, "gap_emoji")
 			}
-		case cards.AsOwnerCasual, cards.AsOwnerFormal:
+		case cards.AsOwnerCasual:
+			switch {
+			case len(d.Rules) > 0:
+			case reachUnknown:
+				gaps = append(gaps, "gap_internal_sources")
+			default:
+				gaps = append(gaps, "gap_"+d.Key)
+			}
+		case cards.AsOwnerFormal:
 			if len(d.Rules) == 0 {
 				gaps = append(gaps, "gap_"+d.Key)
 			}

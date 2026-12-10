@@ -46,6 +46,9 @@ type Config struct {
 	MaxBatches   int      `json:"max_batches"`
 	CheapModels  []string `json:"cheap_models"`
 	StrongModels []string `json:"strong_models"`
+	// InternalSources are the channel families (lark, wechat, mail, …) whose chats the owner says stay inside their
+	// organisation: only those are passed to style.resolve as reach internal, the one reach that can be familiar.
+	InternalSources []string `json:"internal_sources"`
 }
 
 func parseConfig(raw json.RawMessage) Config {
@@ -64,6 +67,13 @@ func parseConfig(raw json.RawMessage) Config {
 	}
 	c.CheapModels = models(c.CheapModels)
 	c.StrongModels = models(c.StrongModels)
+	var internal []string
+	for _, src := range c.InternalSources {
+		if ch := channelOf(src); ch != "" && !slices.Contains(internal, ch) {
+			internal = append(internal, ch)
+		}
+	}
+	c.InternalSources = internal
 	return c
 }
 
@@ -147,7 +157,8 @@ func (p *Plugin) start(ctx context.Context, init *ext.Init, hub caller, dir stri
 		granted[s] = true
 	}
 	if init.Granted.HubAPI && len(init.Granted.Hub) == 0 {
-		for _, s := range []string{"assistant.read", "kb.read", "sent.read", "assistant.memory.read", "models", "style.read"} {
+		// The legacy full-hub grant: style.read (style.current) and style.write are granted by name only.
+		for _, s := range []string{"assistant.read", "kb.read", "sent.read", "assistant.memory.read", "models"} {
 			granted[s] = true
 		}
 	}

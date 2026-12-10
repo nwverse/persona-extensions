@@ -71,7 +71,11 @@ provenance the hub could match (`sent_origin: available`). It leaves out every l
 from the owner's account (`sent_by`, `authored: model` or `model_edited`, nwverse/persona#28377), agent replies with
 the "AI 代答" footer, forwards, voice messages, attachments, overlong (pasted) lines and lines copied from someone
 else. Bot and system chats are skipped. Each chat's setting comes from `style.resolve`, the same derivation the hub
-uses when it picks a card: `familiar` lines teach only the casual card; `large_group` and `public_professional` lines,
+uses when it picks a card. The hub files a chat as `familiar` only when it is known to stay inside the owner's
+organisation (`reach: internal`), and the knowledge base does not record that: the extension passes `reach: internal`
+only for chats from the sources the owner lists in the **internal sources** setting (for example `lark`), plus each
+group's member count from its `meta.json`. Without that setting every chat resolves as formal, and the draft asks the
+owner which sources are internal instead of leaving the casual card silently empty. Then: `familiar` lines teach only the casual card; `large_group` and `public_professional` lines,
 and lines from chats whose setting cannot be resolved, teach only the formal card. Each card has its own sample,
 statistics, model call, held-out lines and evidence file, and a quote counts only when it is found among that
 setting's lines.
@@ -113,10 +117,11 @@ owner's phone is the single approval (a write tool would ask twice).
 
 ## Settings and permissions
 
-Settings: months of history for the first scan (1–6, default 3), whether to read chats for the two "my voice" cards, the most chats
-to read (default 40), the most classification batches (default 30; a weekly pass uses at most a third), and optional
-candidate model lists for sorting and for drafting. Model calls run on the extension's own purpose in Settings › Model
-configuration.
+Settings: months of history for the first scan (1–6, default 3), whether to read chats for the two "my voice" cards,
+the internal sources (channel families such as `lark` whose chats are all with colleagues; empty by default, so
+nothing is guessed internal), the most chats to read (default 40), the most classification batches (default 30; a
+weekly pass uses at most a third), and optional candidate model lists for sorting and for drafting. Model calls run on
+the extension's own purpose in Settings › Model configuration.
 
 Hub scopes: `assistant.read`, `kb.read`, `sent.read`, `assistant.memory.read`, `models`, `style.read` and
 `style.write`. A hub without tone cards refuses a manifest that names the style scopes; with `style.read` or
@@ -150,9 +155,19 @@ One read-only extension page: the current cards (version, source, rules), the bi
 - Weekly proposals are listed when the owner asks or opens the page: the extension does not push a chat card.
 - A rule's scope is written into its text; scoped bindings per surface are a later step.
 
+## Refusals
+
+Before asking, `persona_save` removes invisible characters (bidi controls, zero-width and tag characters) from card
+names, rules and examples, and does not send a third proposal while two of its own are still waiting. The hub's
+refusals reach the owner in plain words, in en, zh-Hans and ja: `tone_busy` (two proposals already waiting, or one
+declined within the last hour: try later), `tone_too_large` (the confirmation card would pass 30,000 characters: save
+in parts), `tone_invalid` (a rule the hub refuses, such as invisible characters, text over a limit or a duplicate
+name) and `tone_conflict` (two bindings that could match one place, or cards changed in the meantime).
+
 ## Requirements
 
-A hub with tone cards (`style_cards` in `hub.capabilities`, nwverse/persona#28422). The owner-words marks
+A hub with tone cards (`style_cards` in `hub.capabilities`, nwverse/persona#28422; the copied SDK comes from its
+head `405e485`). `style.current` needs `style.read` granted by name; the legacy full-hub grant does not cover it. The owner-words marks
 (nwverse/persona#28344) and the authorship marks on archive lines (nwverse/persona#28377) make the exclusions above
 exact; without them the extension falls back to its own rules (pasted-looking parts, overlong lines) and to
 `sent_by`, and skips any day whose provenance is not available.

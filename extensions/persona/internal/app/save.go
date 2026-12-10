@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/clean"
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/i18n"
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/store"
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -63,6 +65,10 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 		return "", coded("invalid_params", "nothing to save: give drafts, cards, bindings, retire or rollback_to")
 	}
 	p.refreshPending(ctx, s)
+	if n := len(waiting(loadPending(s.st))); n >= maxWaiting {
+		// The hub refuses a third waiting proposal of one extension (tone_busy): say so before asking.
+		return "", coded("tone_busy", s.t("save_busy"))
+	}
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
 		set, err := styleCurrent(ctx, s.hub, 0)
@@ -73,6 +79,13 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 		if err != nil {
 			return "", err
 		}
+		for i := range prop.Cards {
+			c := &prop.Cards[i]
+			c.Name, c.Rules = cards.Visible(c.Name), cards.Visible(c.Rules)
+			for j := range c.Examples {
+				c.Examples[j].Text = cards.Visible(c.Examples[j].Text)
+			}
+		}
 		status, err := stylePropose(ctx, s.hub, prop)
 		if errCode(err) == "tone_conflict" && attempt == 0 {
 			// A stale base (someone saved meanwhile) is worth one more try on the new set; a binding clash is not.
@@ -82,7 +95,7 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 			}
 		}
 		if err != nil {
-			return "", coded(errCodeOr(err, "failed"), s.t("save_refused", i18n.Args{"why": err.Error()}))
+			return "", refusal(s, err)
 		}
 		ps := pendingSave{ApprovalID: string(status.ApprovalID), At: p.now(), Base: set.Revision, How: how, Summary: clean.Clip(a.Reason, 200),
 			Drafts: drafts, Status: string(status.Status), Revision: status.Revision, Reason: status.Reason}
@@ -109,7 +122,33 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 		}
 		return text, nil
 	}
-	return "", coded("tone_conflict", s.t("save_refused", i18n.Args{"why": last.Error()}))
+	return "", refusal(s, last)
+}
+
+// maxWaiting is how many of this extension's proposals the hub lets wait for the owner at once.
+const maxWaiting = 2
+
+// refusal is a refused style.propose in the owner's words, by its code.
+func refusal(s state, err error) error {
+	why := err.Error()
+	var e *ext.Error
+	if errors.As(err, &e) && e.Message != "" {
+		why = e.Message
+	}
+	switch code := errCode(err); code {
+	case wire.StyleErrorCodeToneTooLarge:
+		return coded(code, s.t("save_too_large"))
+	case wire.StyleErrorCodeToneBusy:
+		return coded(code, s.t("save_busy"))
+	case wire.StyleErrorCodeToneInvalid:
+		return coded(code, s.t("save_invalid", i18n.Args{"why": why}))
+	case wire.StyleErrorCodeToneConflict:
+		return coded(code, s.t("save_conflict", i18n.Args{"why": why}))
+	case "":
+		return coded("failed", s.t("save_refused", i18n.Args{"why": why}))
+	default:
+		return coded(code, s.t("save_refused", i18n.Args{"why": why}))
+	}
 }
 
 // unboundNote says when new cards will not be bound by themselves: the hub makes the default bindings (owner, the

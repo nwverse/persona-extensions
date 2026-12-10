@@ -150,6 +150,12 @@
         "default": true,
         "description": "读知识库聊天存档里你亲手发的行，按场合分给熟人卡和正式卡；Persona 代发的行一律跳过。关掉就只起草「对我」。"
       },
+      "internal_sources": {
+        "type": "array",
+        "title": "内部的消息来源",
+        "items": {"type": "string"},
+        "description": "这些来源的聊天对象都是公司内部的同事，比如 lark、wechat、mail。只有它们的私聊和小群可能算熟人场合，用来学「我的语气·熟人」；没写的来源，判不出是不是内部的，一律按正式算。"
+      },
       "max_chats": {
         "type": "integer",
         "title": "最多读几个聊天",

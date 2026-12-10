@@ -6,6 +6,7 @@ package cards
 import (
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/i18n"
@@ -293,6 +294,22 @@ func NormalizeLang(s string) string {
 		return "ja"
 	}
 	return ""
+}
+
+// Visible drops what the hub refuses in a card's text (tone_invalid): bidi controls, zero-width characters, tag
+// characters and other invisible format or control characters. Line breaks and tabs stay.
+func Visible(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return r
+		case r >= 0xE0000 && r <= 0xE007F: // tag characters
+			return -1
+		case unicode.Is(unicode.Cf, r), unicode.IsControl(r): // bidi controls, zero-width, BOM, soft hyphen, controls
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func clipRunes(s string, n int) string {

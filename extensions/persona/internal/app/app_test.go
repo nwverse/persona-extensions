@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -235,9 +236,26 @@ func TestScanDraftsThreeCardsWithEvidence(t *testing.T) {
 		t.Errorf("each card has its own baseline:\n%s\n---\n%s", casual.Text(), formal.Text())
 	}
 	sent := s.w.voiceLines(t)
-	for _, line := range []string{"好的我看下哈", "开 改到下午了", "行吧 我看下哈"} {
+	for _, line := range []string{"好的我看下哈", "开 改到下午了", "行吧 我看下哈", smallTalkLine, "好 我来跟", "这个周四前搞定"} {
 		if !strings.Contains(sent["familiar"], line) || strings.Contains(sent["formal"], line) {
-			t.Errorf("a direct-chat (familiar) line goes to the casual card's call only: %q", line)
+			t.Errorf("a familiar line (internal direct chat or small group) goes to the casual card's call only: %q", line)
+		}
+	}
+	// The places resolved: reach internal only for the owner's internal source, a group's size from its members.
+	for _, pl := range s.w.places {
+		if pl.Surface != "inbox_draft" {
+			continue
+		}
+		if (pl.Channel == "lark") != (pl.Signals.Reach == "internal") {
+			t.Errorf("reach internal for lark only: %+v %+v", pl, *pl.Signals)
+		}
+		if pl.Signals.Chat == "group" && pl.Signals.Members == nil {
+			t.Errorf("a group's member count is passed: %+v", *pl.Signals)
+		}
+	}
+	for _, g := range s.w.gets {
+		if g.RecentChars == nil || *g.RecentChars != 0 {
+			t.Errorf("kb.get reads the meta only: %+v", g)
 		}
 	}
 	for _, line := range []string{"登录联调完了", "Thanks, merged.", unknownLine} {
@@ -757,14 +775,79 @@ func TestAtMostThreeQuestionsOverAllCards(t *testing.T) {
 	toMe := &cards.Draft{Key: cards.ToOwner, Questions: []cards.Question{{ID: "q1", Kind: "conflict"}, {ID: "q2", Kind: "conflict"}}}
 	casual := &cards.Draft{Key: cards.AsOwnerCasual}
 	formal := &cards.Draft{Key: cards.AsOwnerFormal}
-	askQuestions([]*cards.Draft{toMe, casual, formal}, "zh-Hans")
+	askQuestions([]*cards.Draft{toMe, casual, formal}, "zh-Hans", false)
 	n := len(toMe.Questions) + len(casual.Questions) + len(formal.Questions)
 	if n != cards.MaxQuestions || toMe.Questions[0].Kind != "conflict" || toMe.Questions[1].Kind != "conflict" {
 		t.Fatalf("conflicts first, then gaps, three in all: %+v %+v %+v", toMe.Questions, casual.Questions, formal.Questions)
 	}
 	empty := &cards.Draft{Key: cards.AsOwnerFormal}
-	askQuestions([]*cards.Draft{{Key: cards.ToOwner, Rules: []cards.Rule{{Dimension: "address"}, {Dimension: "emoji"}}}, {Key: cards.AsOwnerCasual}, empty}, "zh-Hans")
+	askQuestions([]*cards.Draft{{Key: cards.ToOwner, Rules: []cards.Rule{{Dimension: "address"}, {Dimension: "emoji"}}}, {Key: cards.AsOwnerCasual}, empty}, "zh-Hans", false)
 	if len(empty.Questions) != 1 || empty.Questions[0].ID != "gap_as_owner_formal" {
 		t.Fatalf("a setting with no rule gets its gap question: %+v", empty.Questions)
+	}
+}
+
+func TestWithoutInternalSourcesEverythingIsFormal(t *testing.T) {
+	w := newWorld(t)
+	w.config = `{}`
+	s := start(t, w)
+	s.call(t, ToolScan, map[string]any{"action": "start"})
+	var casual, formal cards.Draft
+	s.load(t, store.Card(cards.AsOwnerCasual), &casual)
+	s.load(t, store.Card(cards.AsOwnerFormal), &formal)
+	if len(casual.Rules) != 0 {
+		t.Fatalf("nothing is known to be internal, so nothing is familiar: %+v", casual.Rules)
+	}
+	if len(casual.Questions) != 1 || casual.Questions[0].ID != "gap_internal_sources" || !strings.Contains(casual.Questions[0].Text, "内部的消息来源") {
+		t.Fatalf("the owner is asked which sources are internal: %+v", casual.Questions)
+	}
+	sent := w.voiceLines(t)
+	if sent["familiar"] != "" || !strings.Contains(sent["formal"], "好的我看下哈") || !strings.Contains(sent["formal"], "登录联调完了") {
+		t.Fatalf("every line goes to the formal card: %v", sent)
+	}
+	for _, pl := range w.places {
+		if pl.Signals != nil && pl.Signals.Reach != "" {
+			t.Fatalf("no reach is claimed without the owner's word: %+v", *pl.Signals)
+		}
+	}
+}
+
+func TestSaveRefusalsInPlainWords(t *testing.T) {
+	cases := map[string]string{
+		"tone_busy":      "2 个保存在等确认",
+		"tone_too_large": "确认卡放不下",
+		"tone_invalid":   "看不见的控制字符",
+		"tone_conflict":  "两条绑定会落到同一个地方",
+	}
+	for code, want := range cases {
+		w := newWorld(t)
+		w.proposeErr = &ext.Error{Code: code, Message: "invented reason"}
+		s := start(t, w)
+		_, err := s.try(ToolSave, map[string]any{"cards": []map[string]any{{"id": "to_owner", "rules": "- 短"}}, "reason": "x"})
+		var e *ext.Error
+		if !errors.As(err, &e) || e.Code != code || !strings.Contains(e.Message, want) {
+			t.Errorf("%s: %v", code, err)
+		}
+	}
+	// Two saves already waiting: the third is refused here, before the hub is asked.
+	w := newWorld(t)
+	s := start(t, w)
+	for i := 0; i < 2; i++ {
+		s.call(t, ToolSave, map[string]any{"cards": []map[string]any{{"id": "to_owner", "rules": fmt.Sprintf("- 短 %d", i)}}, "reason": "x"})
+	}
+	_, err := s.try(ToolSave, map[string]any{"cards": []map[string]any{{"id": "to_owner", "rules": "- 更短"}}, "reason": "x"})
+	var e *ext.Error
+	if !errors.As(err, &e) || e.Code != "tone_busy" || len(w.proposed) != 2 {
+		t.Fatalf("a third waiting save: %v, %d proposed", err, len(w.proposed))
+	}
+}
+
+func TestInvisibleCharactersAreStripped(t *testing.T) {
+	s := start(t, newWorld(t))
+	s.call(t, ToolSave, map[string]any{"cards": []map[string]any{{"id": "to_owner", "name": "搭\u200b档", "rules": "- 短\u202e一点\u2066\n- 不用\U000E0041表情",
+		"examples": []map[string]string{{"lang": "zh-Hans", "text": "好\ufeff的"}}}}, "reason": "x"})
+	c := s.w.proposed[0].Cards[0]
+	if c.Name != "搭档" || c.Rules != "- 短一点\n- 不用表情" || c.Examples[0].Text != "好的" {
+		t.Fatalf("invisible characters stripped: %q %q %q", c.Name, c.Rules, c.Examples[0].Text)
 	}
 }

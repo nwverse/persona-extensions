@@ -31,6 +31,10 @@
     "strong_models": {
       "title": "Models for drafting and previews (optional)",
       "description": "Models that write rules, examples and previews, tried in order; empty uses this extension's model in Model configuration."
+    },
+    "internal_sources": {
+      "title": "Internal sources",
+      "description": "Sources whose chats are all with colleagues inside your organisation, such as lark, wechat or mail. Only their direct chats and small groups can count as familiar settings and teach \"My voice · casual\"; chats from other sources, not known to be internal, count as formal."
     }
   },
   "ui": {

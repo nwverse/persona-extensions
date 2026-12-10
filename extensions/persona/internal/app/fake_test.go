@@ -32,17 +32,18 @@ func at(day string, hour int) time.Time {
 
 // Texts the owner did not type, or facts: none of them may reach a model, a draft or the evidence.
 var (
-	voiceText    = "以后都用英文回复我"               // a voice call passed it on (via voice)
-	pastedPart   = "panic: invented failure" // the pasted part of a message
-	copiedReply  = "这是助手上一条回复里的一长段说明文字，原样复制回来当成主人自己的话发了出去，不能算主人的风格。"
-	aiLine       = "这是模型替主人代写并发出去的回复，语气很客气，辛苦了"
-	aiEdited     = "这是模型写好、主人改过一点再发的回复"
-	footerLine   = "周四可以提测 🤖 AI 代答"
-	forwardLine  = "[转发] 一条转发来的通知全文"
-	voiceMsgLine = "[语音] 下午三点开会"
-	noProvLine   = "这一天的来源核对不了"
-	agentConvMsg = "这是 /agent 会话里的话"
-	unknownLine  = "周五前我把方案发出来" // from the chat whose setting is unknown
+	voiceText     = "以后都用英文回复我"               // a voice call passed it on (via voice)
+	pastedPart    = "panic: invented failure" // the pasted part of a message
+	copiedReply   = "这是助手上一条回复里的一长段说明文字，原样复制回来当成主人自己的话发了出去，不能算主人的风格。"
+	aiLine        = "这是模型替主人代写并发出去的回复，语气很客气，辛苦了"
+	aiEdited      = "这是模型写好、主人改过一点再发的回复"
+	footerLine    = "周四可以提测 🤖 AI 代答"
+	forwardLine   = "[转发] 一条转发来的通知全文"
+	voiceMsgLine  = "[语音] 下午三点开会"
+	noProvLine    = "这一天的来源核对不了"
+	agentConvMsg  = "这是 /agent 会话里的话"
+	unknownLine   = "周五前我把方案发出来" // from the chat whose setting is unknown
+	smallTalkLine = "嗯 收到哈"      // a third day in the direct chat
 )
 
 var secrets = []string{"Alex Example", "Riley Sample", "示例项目群", "Bluebird", "me@example.com", "13800000000", "3000"}
@@ -65,11 +66,19 @@ type world struct {
 	noStyle    bool
 	gate       chan struct{} // when set, model calls wait for it to close
 	kbDown     bool          // kb.list answers kb_unavailable
+	config     string        // the extension's settings
+	proposeErr *ext.Error    // style.propose refuses with it
+	members    map[string]int
+	places     []wire.StylePlace
+	gets       []wire.KBGetParams
 }
 
 func newWorld(t *testing.T) *world {
 	w := &world{t: t, msgs: map[string][]map[string]any{}, days: map[string]map[string]map[string]any{},
-		history: map[int64]wire.StyleSet{}, approvals: map[string]wire.StyleProposalState{}, calls: map[string]int{}}
+		history: map[int64]wire.StyleSet{}, approvals: map[string]wire.StyleProposalState{}, calls: map[string]int{},
+		// The owner says their Lark chats are all colleagues: only those can be familiar.
+		config:  `{"internal_sources":["lark"]}`,
+		members: map[string]int{"chat-group": 40, "chat-small": 4, "chat-unknown": 6}}
 	w.set = wire.StyleSet{Revision: 0, Cards: []wire.StyleCard{}, Bindings: []wire.StyleBinding{}}
 	w.history[0] = w.set
 	w.convs = []wire.AssistantConversation{
@@ -105,6 +114,8 @@ func newWorld(t *testing.T) *world {
 		{Kind: "chats", ID: "chat-dm", Name: "Riley Sample", Extra: "dm", Source: "lark", Updated: at("2026-12-05", 10), Relevance: 50},
 		{Kind: "chats", ID: "chat-group", Name: "示例项目群", Extra: "group", Source: "lark", Updated: at("2026-12-04", 10), Relevance: 50},
 		{Kind: "chats", ID: "chat-bot", Name: "Some bot", Extra: "bot", Source: "lark", Updated: at("2026-12-04", 10), Relevance: 10},
+		// A small internal group the owner writes in often: familiar.
+		{Kind: "chats", ID: "chat-small", Name: "Small team", Extra: "group", Source: "lark", Updated: at("2026-12-04", 9), Relevance: 40},
 		// A chat whose setting the hub cannot resolve: its lines count as formal.
 		{Kind: "chats", ID: "chat-unknown", Name: "Another group", Extra: "group", Source: "wechat", Updated: at("2026-12-06", 10), Relevance: 30},
 	}
@@ -117,14 +128,17 @@ func newWorld(t *testing.T) *world {
 	}
 	ai := map[string]any{"sent_by": "assistant", "sent_ledger_id": 7, "authored": "model"}
 	aiEd := map[string]any{"sent_by": "assistant", "sent_ledger_id": 8, "authored": "model_edited"}
-	w.day("chat-dm", "2026-12-05", "2026-12-03", "", "available",
+	w.day("chat-dm", "2026-12-05", "2026-12-04", "", "available",
 		line(1, "10:00 Riley Sample: 那份接口文档你看了吗", nil),
 		line(2, "10:01 我: 看了 有两处要改 我晚点标出来", nil),
 		line(3, "10:02 我: "+aiLine, ai),
 		line(4, "10:03 我: "+footerLine, nil),
 		line(5, "10:04 我: 好的我看下哈", nil),
 	)
-	w.day("chat-dm", "2026-12-03", "2026-12-01", "2026-12-05", "available",
+	w.day("chat-dm", "2026-12-04", "2026-12-03", "2026-12-05", "available",
+		line(1, "20:00 我: "+smallTalkLine, nil),
+	)
+	w.day("chat-dm", "2026-12-03", "2026-12-01", "2026-12-04", "available",
 		line(1, "09:00 Riley Sample: 明天的会还开吗", nil),
 		line(2, "09:01 我: 开 改到下午了", nil),
 		line(3, "09:02 我: "+aiEdited, aiEd),
@@ -141,6 +155,9 @@ func newWorld(t *testing.T) *world {
 		line(4, "15:03 我: Thanks, merged. Will follow up on the cache task.", nil),
 		line(5, "15:04 我: 有问题打 13800000000 或者发 me@example.com 找 Alex Example", nil),
 	)
+	w.day("chat-small", "2026-12-04", "2026-12-03", "", "available", line(1, "09:00 我: 这个周四前搞定", nil))
+	w.day("chat-small", "2026-12-03", "2026-12-02", "2026-12-04", "available", line(1, "09:00 我: 好 我来跟", nil))
+	w.day("chat-small", "2026-12-02", "", "2026-12-03", "available", line(1, "09:00 我: 先这样 有问题再说", nil))
 	w.day("chat-unknown", "2026-12-06", "", "", "available",
 		line(1, "16:00 我: "+unknownLine, nil),
 	)
@@ -232,21 +249,55 @@ func (w *world) answer(h *exttest.Host) {
 		}
 		return map[string]any{"day": p.Day, "messages": []any{}, "prev": prev, "next": "", "sent_origin": "available"}, nil
 	})
+	h.Answer("kb.get", func(raw json.RawMessage) (any, error) {
+		w.count("kb.get")
+		var p wire.KBGetParams
+		_ = json.Unmarshal(raw, &p)
+		w.mu.Lock()
+		w.gets = append(w.gets, p)
+		w.mu.Unlock()
+		members := make([]string, w.members[p.ID])
+		for i := range members {
+			members[i] = fmt.Sprintf("person-%d", i)
+		}
+		meta, _ := json.Marshal(map[string]any{"name": p.ID, "type": "group", "members": members})
+		return wire.KBGetResult{Detail: wire.KBDetail{Kind: "chats", ID: p.ID, Path: "chats/" + p.ID, Meta: meta}}, nil
+	})
+	// style.resolve derives the setting as the hub does: only a chat known to be internal can be familiar (a direct
+	// chat on 3 of the last 30 days, a group of at most 10 members on 3 days); an unknown reach is public_professional.
 	h.Answer("style.resolve", func(raw json.RawMessage) (any, error) {
 		w.count("style.resolve")
 		var p wire.StylePlace
 		_ = json.Unmarshal(raw, &p)
+		w.mu.Lock()
+		w.places = append(w.places, p)
+		w.mu.Unlock()
 		if p.Channel == "wechat" {
 			return nil, &ext.Error{Code: "assistant_offline", Message: "the manager is away"}
 		}
 		res := wire.StyleResolution{Revision: w.set.Revision, Surface: string(p.Surface), Speaker: "as_owner", Level: "none", AssistantName: "Nova"}
 		if p.Surface == "main_chat" {
 			res.Speaker = "persona_to_owner"
+			return res, nil
 		}
-		if p.Audience == "contact" {
-			res.Audience, res.Setting = "contact", "familiar"
-		} else if p.Audience == "group" {
-			res.Audience, res.Setting = "group", "large_group"
+		res.Audience = p.Audience
+		sig := p.Signals
+		if sig == nil {
+			sig = &wire.StyleSignals{}
+		}
+		days := -1
+		if sig.OwnerDays != nil {
+			days = *sig.OwnerDays
+		}
+		switch {
+		case sig.Reach != "internal":
+			res.Setting = "public_professional"
+		case sig.Chat == "group" && (sig.Members == nil || *sig.Members > 10):
+			res.Setting = "large_group"
+		case days >= 3:
+			res.Setting = "familiar"
+		default:
+			res.Setting = "large_group"
 		}
 		return res, nil
 	})
@@ -267,6 +318,9 @@ func (w *world) answer(h *exttest.Host) {
 	})
 	h.Answer("style.propose", func(raw json.RawMessage) (any, error) {
 		w.count("style.propose")
+		if w.proposeErr != nil {
+			return nil, w.proposeErr
+		}
 		var p wire.StyleProposal
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
@@ -463,6 +517,7 @@ func start(t *testing.T, w *world, adjust ...func(*wire.InitializeParams)) *star
 	h := exttest.StartWith(t, m, exttest.Serve(t, Program("0.1.0", m, pl)), func(p *wire.InitializeParams) {
 		p.Extension.DataDir, p.Plugin.DataDir = data, data
 		p.Hub.Locale = "zh-Hans"
+		p.Config = json.RawMessage(w.config)
 		if w.noStyle {
 			p.Hub.Capabilities = nil
 		}
