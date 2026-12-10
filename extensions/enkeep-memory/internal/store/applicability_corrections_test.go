@@ -1080,3 +1080,85 @@ func TestStripImportedApplicabilityCorrectionsTransitiveAndFailClosed(t *testing
 		t.Fatalf("corrupt log was modified on failed strip")
 	}
 }
+
+func TestBackupRotationSequenceWithinOneSecondIgnoresManualFiles(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	manual := filepath.Join(dir, "applicability-corrections.pre-import.bak.manual.jsonl")
+	if err := os.WriteFile(manual, []byte("manual\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for cycle := 0; cycle < 4; cycle++ {
+		regular := synthApplicabilityEvent(fmt.Sprintf("synth-same-sec-%d", cycle), settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, fmt.Sprintf("chats/synth-same-sec-%d", cycle))
+		if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{regular}); err != nil {
+			t.Fatal(err)
+		}
+		imp := synthImportedWholeSystemEvent(fmt.Sprintf("synth-same-sec-imp-%d", cycle), settle.ApplicabilityByUser, fmt.Sprintf("chats/synth-same-sec-imp-%d", cycle))
+		if _, _, _, err := AppendApplicabilityCorrectionsWithPreImportBackup(dir, []settle.ApplicabilityLogEvent{imp}, now); err != nil {
+			t.Fatalf("cycle %d backup: %v", cycle, err)
+		}
+		if _, err := StripImportedApplicabilityCorrections(dir, true); err != nil {
+			t.Fatalf("cycle %d strip: %v", cycle, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rotated []string
+	for _, ent := range entries {
+		name := ent.Name()
+		if applicabilityRotatedBackupRE.MatchString(name) {
+			rotated = append(rotated, name)
+		}
+	}
+	if len(rotated) != 2 {
+		t.Fatalf("rotated backups = %v, want the newest two sequence files", rotated)
+	}
+	for _, name := range rotated {
+		if strings.HasSuffix(name, "Z.jsonl") {
+			t.Fatalf("oldest no-sequence backup %s survived; rotated=%v", name, rotated)
+		}
+	}
+	if _, err := os.Stat(manual); err != nil {
+		t.Fatalf("manual backup must not be pruned: %v", err)
+	}
+}
+
+func TestPreImportBackupSnapshotsBytesWhenLogHasBadLine(t *testing.T) {
+	dir := t.TempDir()
+	regular := synthApplicabilityEvent("synth-bad-line-keep", settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, "chats/synth-bad-line-keep")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{regular}); err != nil {
+		t.Fatal(err)
+	}
+	path := ApplicabilityCorrectionsPath(dir)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{\"broken\":\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	preBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp := synthImportedWholeSystemEvent("synth-bad-line-import", settle.ApplicabilityByUser, "chats/synth-bad-line-import")
+	_, _, bak, err := AppendApplicabilityCorrectionsWithPreImportBackup(dir, []settle.ApplicabilityLogEvent{imp}, time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("bad existing line must not reject import backup: %v", err)
+	}
+	if !bak.Created {
+		t.Fatalf("backup was not created: %+v", bak)
+	}
+	gotBak, err := os.ReadFile(bak.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotBak, preBytes) {
+		t.Fatalf("backup is not the exact pre-import byte snapshot")
+	}
+}

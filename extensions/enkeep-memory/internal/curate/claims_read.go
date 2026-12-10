@@ -185,7 +185,7 @@ func compareEntryClaimsShadowWithReading(
 	legacyIn.MainSpaceNameSet = mainNameSet
 	legacyApp := settle.ComputeApplicability(legacyIn)
 
-	sessions := shadowProbeSessions(st, e, corrIdx, src.CarrierAliases, groupOf, opts.Now)
+	sessions := shadowProbeSessions(st, e, corrIdx, opts.CarrierAliases, groupOf, opts.Now)
 	mainSess := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
@@ -198,7 +198,7 @@ func compareEntryClaimsShadowWithReading(
 		diff.LegacyMainSpaceExclusionMissed = true
 	}
 
-	hasMemberExcl := entryHasMemberUserExclusions(st, e, corrIdx, src.CarrierAliases, groupOf)
+	hasMemberExcl := entryHasMemberUserExclusions(st, e, corrIdx, opts.CarrierAliases, groupOf)
 	for _, f := range sessions {
 		leg := settle.Match(legacyApp, f)
 		cl := settle.MatchClaims(reading, f)

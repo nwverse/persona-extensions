@@ -1161,6 +1161,25 @@ func TestRunCarrierTransitionsBrokenOrphanedReimportAndDualModeRegression(t *tes
 			coveredRep.Pass, coveredRep.Failures, coveredRep.Log.OrphanedCorrections, coveredRep.Log.InactiveCarriers, coveredRep.Regression.RetiredCarriers)
 	}
 
+	// A later user "applies here too" on the same retired carrier lifts the
+	// earlier exclusion, so it must not be reported as orphaned/unverifiable.
+	evLaterHereToo := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:03:30Z",
+		Type:      settle.ApplicabilityHereToo,
+		Group:     "lr-deleted-old",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-orphan-reopen", Day: "2026-12-06"},
+	})
+	supersededIn := orphanIn
+	supersededIn.Log = []settle.ApplicabilityLogEvent{evOrphan, evLaterHereToo}
+	supersededRep := Run(supersededIn)
+	if len(supersededRep.Log.OrphanedCorrections) != 0 || len(supersededRep.Regression.Unverifiable) != 0 {
+		t.Fatalf("later here-too must clear orphan/unverifiable: orphaned=%+v unverifiable=%+v",
+			supersededRep.Log.OrphanedCorrections, supersededRep.Regression.Unverifiable)
+	}
+
 	// 3. ReimportCandidates over_excludes marking + dual-mode regression probe (wire on + wire off)
 	// + successor's own later user applies_here_too superseding predecessor's earlier exclusion.
 	evMergeUser := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{

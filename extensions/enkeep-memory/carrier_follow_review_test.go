@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
@@ -162,5 +163,61 @@ func TestNonMergedInactiveEntriesRemainMissingGroups(t *testing.T) {
 				t.Fatalf("non-merged inactive entry produced transition %+v, want correction_group_missing", tr)
 			}
 		})
+	}
+}
+
+func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
+	const day = "2026-12-07"
+	dir := t.TempDir()
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const coldID = "synth-review-cold-entry"
+	stH.Lock()
+	stH.S.ActiveDays = []string{"2026-09-01", day}
+	stH.S.Entries[coldID] = &entry.Entry{
+		ID: coldID, Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
+		Status: entry.Dormant, Origin: entry.Behavior,
+		Text:  "Verify the stored valve rating before the weekly check.",
+		First: "2026-09-01", Last: "2026-09-02", Count: 2,
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-review-cold", Day: "2026-09-02"}},
+	}
+	if err := stH.Retier(day); err != nil {
+		stH.Unlock()
+		t.Fatalf("Retier: %v", err)
+	}
+	stH.Unlock()
+
+	stRe, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stRe.S.Entries[coldID] != nil {
+		t.Fatalf("fixture entry did not move to cold tier")
+	}
+	if got := stRe.S.ColdEntryByID(coldID); got == nil {
+		t.Fatalf("cold fixture is not readable")
+	}
+	lookups, scans := 0, 0
+	stRe.S.ColdLookupHook = func(string) { lookups++ }
+	stRe.S.ColdScanHook = func() { scans++ }
+
+	log := make([]settle.ApplicabilityLogEvent, 0, 24)
+	for i := 0; i < 10; i++ {
+		log = append(log, settle.ApplicabilityLogEvent{Group: fmt.Sprintf("lr-missing-review-%d", i)})
+		log = append(log, settle.ApplicabilityLogEvent{Group: fmt.Sprintf("ov:pattern:missing-review-%d", i)})
+	}
+	log = append(log,
+		settle.ApplicabilityLogEvent{Group: coldID},
+		settle.ApplicabilityLogEvent{Group: "synth-review-missing-a"},
+		settle.ApplicabilityLogEvent{Group: "synth-review-missing-b"},
+	)
+	_, _ = resolveCarrierTransitionsAndAliases(log, stRe.S, nil, offlineExitSources{}, settle.DefaultCorrectionGroupID, true)
+	if scans > 1 {
+		t.Fatalf("cold stream scans = %d, want at most 1", scans)
+	}
+	if lookups != 0 {
+		t.Fatalf("single-entry cold lookups = %d, want 0 (batch only; carrier IDs skipped)", lookups)
 	}
 }
