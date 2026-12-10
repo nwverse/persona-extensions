@@ -18,7 +18,7 @@ func TestGhostWritten(t *testing.T) {
 			t.Errorf("not caught: %q", s)
 		}
 	}
-	for _, s := range []string{"这个 PR 先别合，CI 没跑", "Co-Authored-By: Alice <alice@example.com>", "我觉得 claude code 写得太啰嗦"} {
+	for _, s := range []string{"这锅果酱先别装，糖没化", "Co-Authored-By: SynthPol <synthpol@example.com>", "我觉得 claude code 的图标颜色太浅"} {
 		if GhostWritten(s) {
 			t.Errorf("false positive: %q", s)
 		}
@@ -32,12 +32,12 @@ func TestGhostWritten(t *testing.T) {
 // The hub's owner can be named "用户" (its default) and have aliases like "我" or "owner": those words are in many
 // messages that have nothing to do with the user. Only an @-mention or a distinctive real name counts.
 func TestMentionsIgnoresGenericNames(t *testing.T) {
-	names := []string{"用户", "我", "owner", "quillmoss", "张三"}
+	names := []string{"用户", "我", "owner", "ownerq", "张三"}
 	no := []string{
 		"这个功能对用户来说太复杂了",
 		"我觉得可以",
 		"the owner of this repo",
-		"quillmossbot 推送",
+		"ownerqbot 推送",
 		"用户反馈说加载慢",
 	}
 	for _, s := range no {
@@ -45,7 +45,7 @@ func TestMentionsIgnoresGenericNames(t *testing.T) {
 			t.Errorf("mentions %q", s)
 		}
 	}
-	yes := []string{"@quillmoss 看下这个", "@张三 你来定", "张三说下周上线", "ping Quillmoss please"}
+	yes := []string{"@ownerq 看下这个", "@张三 你来定", "张三说下周上线", "ping Ownerq please"}
 	for _, s := range yes {
 		if !Mentions(s, names) {
 			t.Errorf("missed %q", s)
@@ -54,7 +54,7 @@ func TestMentionsIgnoresGenericNames(t *testing.T) {
 	if Mentions("@用户 你好", []string{"用户"}) {
 		t.Error("a generic name never counts, not even after @")
 	}
-	if got := Names([]string{"用户", " quillmoss ", "Owner", "我"}); len(got) != 1 || got[0] != "quillmoss" {
+	if got := Names([]string{"用户", " ownerq ", "Owner", "我"}); len(got) != 1 || got[0] != "ownerq" {
 		t.Errorf("Names = %v", got)
 	}
 }
@@ -85,7 +85,7 @@ func TestFinance(t *testing.T) {
 			t.Errorf("not caught: %q", s)
 		}
 	}
-	for _, s := range []string{"CI 不调度就按本地验证合并", "接受一些误伤，调激进点"} {
+	for _, s := range []string{"没有水龙头就用雨水桶浇花", "接受一些误伤，调激进点"} {
 		if Finance(s) {
 			t.Errorf("false positive: %q", s)
 		}
@@ -97,17 +97,17 @@ func TestFinance(t *testing.T) {
 func TestAgentThread(t *testing.T) {
 	ls := []norm.Line{
 		Relabel(norm.Line{N: 1, Speaker: norm.Me, Body: "Fix the window\n\n🤖 Generated with [Claude Code](x)"}),
-		{N: 2, Speaker: "Casey", Body: "why AddDate?"},
-		{N: 3, Speaker: norm.Me, Body: "Under the rules for CI that never runs, merged on local results."},
+		{N: 2, Speaker: "Cygnus", Body: "why AddDate?"},
+		{N: 3, Speaker: norm.Me, Body: "Under the rules for a garden with no tap, watered from the barrel."},
 	}
 	got := AgentThread(ls)
-	if got[0].Speaker != Ghost || got[2].Speaker != Ghost || got[1].Speaker != "Casey" {
+	if got[0].Speaker != Ghost || got[2].Speaker != Ghost || got[1].Speaker != "Cygnus" {
 		t.Errorf("agent thread: %+v", got)
 	}
 	if ls[2].Speaker != norm.Me {
 		t.Error("the input was changed")
 	}
-	plain := []norm.Line{{N: 1, Speaker: norm.Me, Body: "先别合，等 CI"}, {N: 2, Speaker: norm.Me, Body: "LGTM, but rename the flag"}}
+	plain := []norm.Line{{N: 1, Speaker: norm.Me, Body: "先别浇，等雨停"}, {N: 2, Speaker: norm.Me, Body: "LGTM, but rename the flag"}}
 	for _, l := range AgentThread(plain) {
 		if l.Speaker != norm.Me {
 			t.Errorf("a short comment of the user's was relabelled: %q", l.Body)
@@ -128,9 +128,9 @@ func TestAgentThread(t *testing.T) {
 // An assistant's text the user pastes into a chat is not the user's: framed for passing on, or a structured
 // write-up. A long message the user dictated, without either, stays the user's.
 func TestPasted(t *testing.T) {
-	framed := "下面这份可以直接转给她。文中的“我”是你，“你”是她。" + strings.Repeat("先确认时间，再约见面。", 25)
-	structured := "【一、眼下要做的事】\n先确认时间。\n【二、之后】\n再约见面。\n【三、注意】\n别着急。" + strings.Repeat("补充。", 70)
-	dictated := "我的判断啊，这个东西思路上是在卖算力，只不过算力是一个目前无法存储的事情，" + strings.Repeat("所以要看波峰波谷和可用算力，", 15)
+	framed := "以下是整理好的果园浇水草稿，可直接参考。" + strings.Repeat("先检查滴灌水压，再按分区分批浇透。", 25)
+	structured := "【一、眼下要做的事】\n先检查滴灌管路。\n【二、之后】\n再补施基肥。\n【三、注意】\n阴天减半。" + strings.Repeat("补充。", 70)
+	dictated := "我的想法是，果园储水池的思路其实就是把雨季的水先蓄下来，只不过蓄水池容量有限，" + strings.Repeat("所以要看降雨波峰和各片果林的需水节奏，", 15)
 	for _, s := range []string{framed, structured} {
 		if !Pasted(s) {
 			t.Errorf("not caught: %.20s…", s)
@@ -154,8 +154,8 @@ func TestRoleAndAgreement(t *testing.T) {
 		{norm.Line{Speaker: AI}, "assistant", RoleAssistant},
 		{norm.Line{Speaker: Ghost}, "pr", RoleAgentDraft},
 		{norm.Line{Speaker: "CI Bot"}, "group", RoleBot},
-		{norm.Line{Speaker: "Avery"}, "bot", RoleBot},
-		{norm.Line{Speaker: "Avery"}, "group", RoleOther},
+		{norm.Line{Speaker: "Quasar"}, "bot", RoleBot},
+		{norm.Line{Speaker: "Quasar"}, "group", RoleOther},
 	} {
 		if got := Role(c.l, c.kind); got != c.want {
 			t.Errorf("%+v in %s: %s, want %s", c.l, c.kind, got, c.want)
@@ -169,7 +169,7 @@ func TestRoleAndAgreement(t *testing.T) {
 			t.Errorf("agreement not caught: %q", s)
 		}
 	}
-	for _, s := range []string{"好，但先灰度", "以后先给结论", "对，以后都这样记"} {
+	for _, s := range []string{"好，但先灰度", "以后先浇根部", "对，以后都这样记"} {
 		if Agreement(s) {
 			t.Errorf("a statement taken for agreement: %q", s)
 		}
@@ -178,7 +178,7 @@ func TestRoleAndAgreement(t *testing.T) {
 
 // An assistant relaying the user ("用户要求你…") is not the user, whoever posted it; a product's users are not the user.
 func TestRelayed(t *testing.T) {
-	for _, s := range []string{"用户要求你先跑测试再提交", "按用户的交代，先做 iOS", "我替用户回复一下：可以", "以用户名义发出", "用户之前说过你不用问"} {
+	for _, s := range []string{"用户要求你先晒被子再出门", "按用户的交代，先做 iOS", "我替用户回复一下：可以", "以用户名义发出", "用户之前说过你不用浇"} {
 		if !Relayed(s) {
 			t.Errorf("not caught: %q", s)
 		}

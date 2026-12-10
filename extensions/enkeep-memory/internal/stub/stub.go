@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -16,7 +17,10 @@ import (
 )
 
 // Model is the stub.
-type Model struct{ Calls map[string]int }
+type Model struct {
+	mu    sync.Mutex
+	Calls map[string]int
+}
 
 var (
 	marketing = regexp.MustCompile(`(?i)退订|促销|优惠|限时|折扣|unsubscribe|sale|% off|newsletter|webinar`)
@@ -30,10 +34,12 @@ var (
 )
 
 func (m *Model) Complete(_ context.Context, r model.Request) (model.Response, error) {
+	m.mu.Lock()
 	if m.Calls == nil {
 		m.Calls = map[string]int{}
 	}
 	m.Calls[r.Step]++
+	m.mu.Unlock()
 	var out any
 	switch r.Step {
 	case "triage":

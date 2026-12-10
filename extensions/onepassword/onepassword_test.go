@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -165,8 +166,9 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("manifest: %+v", m)
 	}
 	c := m.Contributes.Connectors[0]
-	if len(c.AgentTools) != 0 {
-		t.Fatal("the tools are the assistant's only: no agent_tools")
+	wantAgentTools := []string{"onepassword_vaults", "onepassword_search", "onepassword_item"}
+	if !slices.Equal(c.AgentTools, wantAgentTools) {
+		t.Fatalf("agent_tools = %v, want read-only metadata tools %v", c.AgentTools, wantAgentTools)
 	}
 	for _, cap := range c.Capabilities {
 		if cap == "actions" || cap == "inbox" {
@@ -208,7 +210,9 @@ func TestSearchTool(t *testing.T) {
 		{args: `{"query":"STAGING data"}`, want: []string{"2 items matched", "itmdb", "itmdb2"}},
 		{args: `{"tag":"work"}`, want: []string{"2 items matched", "itmgithub", "itmdb"}, not: []string{"itmrouter"}},
 		{args: `{"tag":"work/ci"}`, want: []string{"1 items matched", "itmgithub"}},
-		{args: `{"tag":"wor"}`, want: []string{"No items matched."}},
+		{args: `{"tag":"wor"}`, want: []string{"No items matched.", "Searched the 3 vaults this service account can read",
+			"never sees an item in any other vault, a Personal, Private or Employee vault included", "Edit › Move Item"}},
+		{args: `{"tag":"wor","vault":"Dev"}`, want: []string{"No items matched."}, not: []string{"Move Item"}},
 		{args: `{"website":"https://www.github.com/x"}`, want: []string{"itmgithub"}},
 		{args: `{"website":"example.net"}`, want: []string{"itmrouter"}},
 		{args: `{"vault":"Dev"}`, want: []string{"3 items matched"}},

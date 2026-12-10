@@ -126,6 +126,8 @@ var ExactJSON = class _ExactJSON {
 var callbackTag = Symbol("callback");
 function stringValues(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid action values");
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error("invalid action values");
   const entries = Object.entries(value);
   if (entries.length > 128 || entries.some(([key2, item]) => key2.length > 256 || typeof item !== "string" || item.length > 16384)) {
     throw new Error("invalid action values");
@@ -179,6 +181,14 @@ var Composer = native("composer");
 var Image = native("image");
 var Grid = native("grid");
 var Carousel = native("carousel");
+var Graph = native("graph");
+var Scene = native("scene");
+var Map2 = native("map");
+var CellStrip = native("cell_strip");
+var MatrixGrid = native("matrix_grid");
+var Diagram = native("diagram");
+var Formula = native("formula");
+var ControlBar = native("control_bar");
 
 // ../../sdk/ts/src/hooks.ts
 var context;
@@ -290,13 +300,21 @@ var fields = {
   header: ["title", "subtitle", "badges", "facts", "avatar"],
   breadcrumb: ["crumbs"],
   file_tree: ["entries", "selected", "action", "expand"],
-  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url"],
+  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url", "navigate"],
   diff: ["path", "old_path", "status", "language", "additions", "deletions", "binary", "collapsed", "hunks", "threads", "load", "expand", "comment", "context", "viewed", "mark_viewed", "revision", "generated", "similarity", "draft", "suggestions"],
   comment_thread: ["title", "comments", "resolved", "reply"],
   composer: ["name", "placeholder", "value", "buttons"],
   image: ["src", "alt", "caption", "aspect", "fit", "no_zoom"],
   grid: ["tiles", "max_columns"],
-  carousel: ["title", "tiles", "width"]
+  carousel: ["title", "tiles", "width"],
+  graph: ["nodes", "edges", "layout", "direction", "selected", "folded"],
+  scene: ["alt", "caption", "poster", "camera", "shapes", "labels", "pins"],
+  map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"],
+  cell_strip: ["title", "caption", "cells"],
+  matrix_grid: ["title", "columns", "row_labels", "col_labels", "cells"],
+  diagram: ["alt", "view_box", "aspect", "nodes"],
+  formula: ["title", "terms", "caption"],
+  control_bar: ["kind", "label", "bind", "options", "min", "max", "step", "unit"]
 };
 function pathPart(parent, ...segments) {
   return parent + segments.map((segment) => `${segment.length}:${segment}`).join("");
@@ -408,9 +426,14 @@ var Renderer = class {
         const identity = JSON.stringify([key2, slot]);
         if (registrations.size >= this.limits.callbacks) throw new Error("UI callback limit exceeded");
         const id = previousActions.get(identity) ?? `cb.${globalThis.crypto.randomUUID()}`;
-        const options = lower(cb.options, key2, depth + 1, ancestors, pathPart(slot, "options"));
-        if (Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
-        if (options.push && (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name)))) throw new Error("assistant-only action");
+        const options = lower(cb.options === void 0 ? {} : cb.options, key2, depth + 1, ancestors, pathPart(slot, "options"));
+        const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+        if (!isRecord(options) || Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
+        if (options.values !== void 0 && !isRecord(options.values)) throw new Error("invalid callback action options");
+        if (options.push !== void 0) {
+          if (!isRecord(options.push)) throw new Error("invalid callback action options");
+          if (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name))) throw new Error("assistant-only action");
+        }
         const action = { ...options, id };
         registrations.set(id, { identity, key: key2, action, callback: cb });
         return action;
@@ -483,7 +506,7 @@ var Renderer = class {
       const key2 = addKey(element.key);
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
-      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane"] : fields[kind];
+      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns"] : fields[kind];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {
         const items = resolve(children, path, depth + 1);
@@ -2578,7 +2601,7 @@ function snapshotPage(service, card = false) {
 }
 
 // persona-extension.json
-var persona_extension_default = { id: "markets", version: "0.6.8", contributes: { connectors: [{ id: "markets", name: "\u884C\u60C5", capabilities: ["status", "tools", "catalog", "inbox", "fallback"], hosts: ["www.okx.com", "qt.gtimg.cn", "smartbox.gtimg.cn", "web.ifzq.gtimg.cn", "ifzq.gtimg.cn"], kinds: ["price_alert"], kind_descriptions: { price_alert: "\u7528\u6237\u81EA\u5DF1\u5728\u300C\u884C\u60C5\u300D\u91CC\u8BBE\u7684\u4EF7\u683C\u63D0\u9192\u5230\u4E86\uFF08\u6DA8\u5230\u3001\u8DCC\u5230\u67D0\u4E2A\u4EF7\uFF0C\u6216\u6DA8\u8DCC\u5E45\u8D85\u8FC7\u8BBE\u7684\u767E\u5206\u6BD4\uFF09\uFF0C\u9700\u8981\u7528\u6237" } }], ui: [{ id: "watchlist", title: "\u884C\u60C5", placement: "nav_page", icon: "chart" }, { id: "card", title: "\u884C\u60C5", placement: "overview_card", opens: "watchlist" }] } };
+var persona_extension_default = { id: "markets", version: "0.6.10", contributes: { connectors: [{ id: "markets", name: "\u884C\u60C5", capabilities: ["status", "tools", "catalog", "inbox", "fallback"], hosts: ["www.okx.com", "qt.gtimg.cn", "smartbox.gtimg.cn", "web.ifzq.gtimg.cn", "ifzq.gtimg.cn"], kinds: ["price_alert"], kind_descriptions: { price_alert: "\u7528\u6237\u81EA\u5DF1\u5728\u300C\u884C\u60C5\u300D\u91CC\u8BBE\u7684\u4EF7\u683C\u63D0\u9192\u5230\u4E86\uFF08\u6DA8\u5230\u3001\u8DCC\u5230\u67D0\u4E2A\u4EF7\uFF0C\u6216\u6DA8\u8DCC\u5E45\u8D85\u8FC7\u8BBE\u7684\u767E\u5206\u6BD4\uFF09\uFF0C\u9700\u8981\u7528\u6237" } }], ui: [{ id: "watchlist", title: "\u884C\u60C5", placement: "nav_page", icon: "chart" }, { id: "card", title: "\u884C\u60C5", placement: "overview_card", opens: "watchlist" }] } };
 
 // src/index.ts
 function services(hub, config = {}, options = {}) {

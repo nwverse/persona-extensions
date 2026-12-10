@@ -22,8 +22,11 @@ type updateArgs struct {
 	WorkflowStateID int64 `json:"workflow_state_id"`
 }
 
-// maxNameChars is the longest story name: the validation, the tool schema and the page state check use it.
-const maxNameChars = 512
+// maxNameChars and maxDescriptionChars bound story fields across validation, tool schemas and page state.
+const (
+	maxNameChars        = 512
+	maxDescriptionChars = 10000
+)
 
 func validText(value string, limit int, multiline bool) error {
 	if len([]rune(value)) > limit {
@@ -38,7 +41,7 @@ func validText(value string, limit int, multiline bool) error {
 }
 
 func (in createArgs) validate() error {
-	if strings.TrimSpace(in.Name) == "" || validText(in.Name, maxNameChars, false) != nil || validText(in.Description, 10000, true) != nil {
+	if strings.TrimSpace(in.Name) == "" || validText(in.Name, maxNameChars, false) != nil || validText(in.Description, maxDescriptionChars, true) != nil {
 		return errors.New("story title must be nonempty, one line and at most 512 characters; description is at most 10000 characters")
 	}
 	if in.WorkflowStateID <= 0 {
@@ -89,6 +92,7 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
 	var fn func() (string, error)
+	var keyArgs any
 	switch name {
 	case "shortcut_create_story":
 		var in createArgs
@@ -98,6 +102,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
+		keyArgs = in
 		me, err := a.client.member(ctx)
 		if err != nil {
 			return nil, err
@@ -127,6 +132,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
+		keyArgs = in
 		item, err := a.client.story(ctx, in.StoryID)
 		if err != nil {
 			return nil, err
@@ -147,8 +153,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	keyData, _ := json.Marshal(raw)
-	text, err := a.receipts.commit(requestID, string(keyData), fn)
+	keyData, _ := json.Marshal(keyArgs)
+	text, err := a.receipts.commit(requestID, name+":"+string(keyData), fn)
 	if err != nil {
 		return nil, err
 	}

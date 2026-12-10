@@ -20,10 +20,11 @@ type statusArgs struct {
 	Status string `json:"status"`
 }
 
-// The longest task name and status: the validation, the tool schemas and the page state check use them.
+// The longest task name, description, and status across validation, tool schemas, and page state checks.
 const (
-	maxNameChars   = 500
-	maxStatusChars = 100
+	maxNameChars        = 500
+	maxDescriptionChars = 30000
+	maxStatusChars      = 100
 )
 
 func validText(value string, limit int, multiline bool) error {
@@ -42,7 +43,7 @@ func (in createArgs) validate() error {
 	if err := validID(in.ListID); err != nil {
 		return err
 	}
-	if strings.TrimSpace(in.Name) == "" || validText(in.Name, maxNameChars, false) != nil || validText(in.Description, 30000, true) != nil {
+	if strings.TrimSpace(in.Name) == "" || validText(in.Name, maxNameChars, false) != nil || validText(in.Description, maxDescriptionChars, true) != nil {
 		return errors.New("task name must be nonempty, one line and at most 500 characters; description is at most 30000 characters")
 	}
 	return nil
@@ -90,6 +91,7 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
 	var fn func() (string, error)
+	var keyArgs any
 	switch name {
 	case "clickup_create_task":
 		var in createArgs
@@ -99,6 +101,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
+		keyArgs = in
 		me, err := a.client.user(ctx)
 		if err != nil {
 			return nil, err
@@ -125,6 +128,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
+		keyArgs = in
 		fn = func() (string, error) {
 			if _, err := a.client.updateStatus(ctx, in.TaskID, in.Status); err != nil {
 				return "", err
@@ -134,8 +138,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	keyData, _ := json.Marshal(raw)
-	text, err := a.receipts.commit(requestID, string(keyData), fn)
+	keyData, _ := json.Marshal(keyArgs)
+	text, err := a.receipts.commit(requestID, name+":"+string(keyData), fn)
 	if err != nil {
 		return nil, err
 	}

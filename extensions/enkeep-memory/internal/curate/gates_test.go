@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
@@ -55,14 +56,14 @@ func (s ownerAs) Owner(context.Context) (wire.KBOwner, error) { return s.o, nil 
 // name the curator looks for, so neither the triage nor the checks take "用户" in other people's lines for the owner.
 func TestOwnerNamesDropGeneric(t *testing.T) {
 	c, fx := newCurator(t, &stub.Model{}, "shadow")
-	c.Src = ownerAs{Source: fx, o: wire.KBOwner{Name: "用户", Aliases: []string{"quillmoss", "Owner"}}}
+	c.Src = ownerAs{Source: fx, o: wire.KBOwner{Name: "用户", Aliases: []string{"ownerq", "Owner"}}}
 	c.Cfg.OwnerAliases = []string{"我", "owner", "me"}
 	got := c.ownerNames(context.Background())
-	if len(got) != 1 || got[0] != "quillmoss" {
+	if len(got) != 1 || got[0] != "ownerq" {
 		t.Fatalf("owner names for matching: %v", got)
 	}
 	u := &Unit{Ref: "chats/g", Day: "2026-11-03", Meta: kbsrc.Meta{Kind: "group"},
-		Lines: []norm.Line{norm.Parse(3, "10:00 Avery: 用户反馈登录慢，owner 在休假")}}
+		Lines: []norm.Line{norm.Parse(3, "10:00 Quasar: 用户反馈登录慢，owner 在休假")}}
 	if c.window(u, map[int]bool{3: true}, got).OwnerNamed() {
 		t.Fatal("\"用户\" and \"owner\" in a line are not the owner")
 	}
@@ -131,22 +132,22 @@ func kept(c *Curator, claim string) bool {
 // a line an agent wrote under the user's name, and "用户" in someone's line are context, not items.
 func TestItemsNeedTheUsersVoice(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	owner := []string{"用户", "Sam Rivera", "Sam"}
+	owner := []string{"用户", "Psi Synthex", "Psi"}
 	lines := []string{
-		"10:00 Avery: 支付网关下周三迁移到新集群",                                          // 3: someone else's statement
-		"10:01 我: 以后评审我都先看测试再看实现",                                             // 4: the user's own words
+		"10:00 Quasar: 支付网关下周三迁移到新集群",                                         // 3: someone else's statement
+		"10:01 我: 以后修车我都先查链条再查刹车",                                             // 4: the user's own words
 		"10:02 我: 修复登录超时问题 🤖 Generated with [Claude Code](https://x.example)", // 5: ghost-written
-		"10:03 Blake: @Sam 周五前给 Atlas 二期排期",                                   // 6: names the user
-		"10:04 Casey: 用户说页面白屏，要尽快修",                                           // 7: "用户" is not the owner
+		"10:03 Nebula: @Psi 周五前给 Orchard 二期排期",                                // 6: names the user
+		"10:04 Cygnus: 用户说页面白屏，要尽快修",                                          // 7: "用户" is not the owner
 	}
 	ingestOne(t, c, owner, lines, schema.DailyOutput{
 		Facts: []schema.Item{
 			item("支付网关下周三迁移到新集群", 3, "支付网关下周三迁移"),
-			item("Blake 请 Sam 周五前给 Atlas 二期排期", 6, "周五前给 Atlas 二期排期"),
+			item("Nebula 请 Psi 周五前给 Orchard 二期排期", 6, "周五前给 Orchard 二期排期"),
 			item("页面白屏要尽快修", 7, "页面白屏，要尽快修"),
 		},
 		Practices: []schema.Item{
-			item("用户评审时先看测试再看实现", 4, "先看测试再看实现"),
+			item("用户修车时先查链条再查刹车", 4, "先查链条再查刹车"),
 			item("登录超时问题已修复", 5, "修复登录超时问题"),
 		},
 	})
@@ -159,7 +160,7 @@ func TestItemsNeedTheUsersVoice(t *testing.T) {
 			t.Errorf("%s: rejected %q, want %q", claim, got, want)
 		}
 	}
-	for _, claim := range []string{"用户评审时先看测试再看实现", "Blake 请 Sam 周五前给 Atlas 二期排期"} {
+	for _, claim := range []string{"用户修车时先查链条再查刹车", "Nebula 请 Psi 周五前给 Orchard 二期排期"} {
 		if !kept(c, claim) {
 			t.Errorf("kept: %s (rejections %+v)", claim, c.St.S.Rejections)
 		}
@@ -169,23 +170,40 @@ func TestItemsNeedTheUsersVoice(t *testing.T) {
 	}
 }
 
-// Bank, payroll and money notices never become items, whoever wrote them, and neither does a claim about them.
+// In v0.5 legacy PRIVATE_FINANCE hard blocking is removed from itemGate: financial facts are admitted, tagged
+// CatFinance via Payload-First, and gated out of resident exits while K22.finance defaults off.
 func TestFinanceItemsDropped(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	owner := []string{"Sam"}
+	owner := []string{"Psi"}
 	lines := []string{
-		"10:00 我: 工资到账了，这个月比上个月多",     // 3
-		"10:01 我: 信用卡这期我改成自动还款，以后都这样", // 4
+		"10:00 我: 占位储蓄账户本月按占位规则转账留档",  // 3
+		"10:01 我: 占位个人账单这期改为占位自动扣款规则", // 4
 		"10:02 我: 发布前我都会先跑一遍冒烟测试",     // 5
 	}
-	ingestOne(t, c, owner, lines, schema.DailyOutput{
-		Facts:     []schema.Item{item("用户这个月工资比上月多", 3, "工资到账了")},
-		Practices: []schema.Item{item("用户的卡改成自动处理", 4, "改成自动还款"), item("用户发布前先跑冒烟测试", 5, "先跑一遍冒烟测试")},
-		Knowledge: []schema.Item{item("用户的账户余额够付房租", 5, "先跑一遍冒烟测试")},
-	})
-	for _, claim := range []string{"用户这个月工资比上月多", "用户的卡改成自动处理", "用户的账户余额够付房租"} {
-		if got := rejected(c, claim); got != verify.PrivateFinance || kept(c, claim) {
-			t.Errorf("%s: %q, want %s", claim, got, verify.PrivateFinance)
+	fSalary := item("用户按占位规则做储蓄转账留档", 3, "占位规则转账留档")
+	fSalary.About, fSalary.Kind, fSalary.Moment, fSalary.Impact, fSalary.ImpactObject, fSalary.Domain = "占位储蓄", "status", "kb_lookup", "查占位财务记录时知道本月储蓄转账状态", "占位储蓄记录", entry.Life
+	fCard := item("用户将占位个人账单设为占位自动扣款", 4, "改为占位自动扣款规则")
+	fCard.About, fCard.Kind, fCard.Moment, fCard.Impact, fCard.ImpactObject, fCard.Domain = "占位个人账单", "decision", "kb_lookup", "查占位账单时知道已设占位自动扣款", "占位个人账单", entry.Life
+	ingestOneAs(t, c, owner, lines, schema.DailyOutput{
+		Facts:     []schema.Item{fSalary, fCard},
+		Practices: []schema.Item{item("用户发布前先跑冒烟测试", 5, "先跑一遍冒烟测试")},
+	}, schema.DailyPrompt)
+	for _, claim := range []string{"用户按占位规则做储蓄转账留档", "用户将占位个人账单设为占位自动扣款"} {
+		if got := rejected(c, claim); got == verify.PrivateFinance {
+			t.Errorf("%s: must no longer be hard-blocked by PRIVATE_FINANCE", claim)
+		}
+		if !kept(c, claim) {
+			t.Errorf("%s: expected finance fact to be collected (rejections %+v)", claim, c.St.S.Rejections)
+		}
+		e := entryWith(c, claim)
+		if e == nil {
+			t.Fatalf("%s: expected world entry in state", claim)
+		}
+		if !slices.Contains(e.Cats(), entry.CatFinance) {
+			t.Errorf("%s: expected CatFinance tag, got %v", claim, e.Cats())
+		}
+		if e.Resident(c.St.S.Switches) {
+			t.Errorf("%s: CatFinance entry must NOT enter resident while K22.finance is off", claim)
 		}
 	}
 	if !kept(c, "用户发布前先跑冒烟测试") {
@@ -200,13 +218,13 @@ func TestSingleSourceHighStaysCandidate(t *testing.T) {
 	ev := func(chat, day, q string) []store.Evidence {
 		return []store.Evidence{{Chat: chat, Day: day, N: 3, Speaker: norm.Me, Quote: q}}
 	}
-	fact := schema.Item{Claim: "Atlas 二期周五上线", Confidence: "high"}
-	id := c.keepItem(store.Fact, fact, ev("chats/lark-dm-1", "2026-11-03", "Atlas 二期周五上线"), nil, "2026-11-03")
+	fact := schema.Item{Claim: "Orchard 二期周五上线", Confidence: "high"}
+	id := c.keepItem(store.Fact, fact, ev("chats/lark-dm-1", "2026-11-03", "Orchard 二期周五上线"), nil, "2026-11-03")
 	if it := c.St.S.Items[id]; it.Status != "candidate" || it.Sources != 1 {
 		t.Fatalf("single source, high: %s, %d sources", it.Status, it.Sources)
 	}
 	// The same chat again, another person, another day: still one source.
-	more := []store.Evidence{{Chat: "chats/lark-dm-1", Day: "2026-11-04", N: 5, Speaker: "Avery", Quote: "周五上线没问题"}}
+	more := []store.Evidence{{Chat: "chats/lark-dm-1", Day: "2026-11-04", N: 5, Speaker: "Quasar", Quote: "周五上线没问题"}}
 	c.keepItem(store.Fact, fact, more, nil, "2026-11-04")
 	if it := c.St.S.Items[id]; it.Status != "candidate" || it.Sources != 1 {
 		t.Fatalf("one chat, two speakers: %s, %d sources", it.Status, it.Sources)
@@ -262,13 +280,13 @@ func pinTargets(c *Curator) map[string]string {
 func TestPinsOnlyOnEntities(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	two := []string{"chats/lark-dm-1@2026-11-03", "chats/mail-mine@2026-11-04"}
-	seedItem(c, "i-proj", store.Fact, "Atlas 二期由用户负责", "projects/atlas", "active", "", two...)
-	seedItem(c, "i-name", store.Fact, "Blake Wu 负责支付网关", "Blake Wu", "active", "", two...)
+	seedItem(c, "i-proj", store.Fact, "Orchard 二期由用户负责", "projects/atlas", "active", "", two...)
+	seedItem(c, "i-name", store.Fact, "Nebula Fixa 负责支付网关", "Nebula Fixa", "active", "", two...)
 	seedItem(c, "i-chat", store.Fact, "发布窗口是周三", "chats/lark-dm-1", "active", "", two...)
 	seedItem(c, "i-none", store.Fact, "周会改到周二", "", "active", "", two...)
-	seedItem(c, "i-unknown", store.Fact, "Dana 换了组", "Dana", "active", "", two...)
+	seedItem(c, "i-unknown", store.Fact, "Tau 换了组", "Tau", "active", "", two...)
 	seedItem(c, "i-noid", store.Fact, "某个项目暂停", "projects/nope", "active", "", two...)
-	seedItem(c, "i-practice", store.Practice, "Atlas 合代码前先提评审单", "projects/atlas", "established", "", two...)
+	seedItem(c, "i-practice", store.Practice, "Orchard 合代码前先提评审单", "projects/atlas", "established", "", two...)
 	days, _ := WeekDays("2026-W45")
 	c.proposePins(context.Background(), days, &store.Run{Counts: map[string]int{}})
 	got := pinTargets(c)
@@ -287,7 +305,7 @@ func TestPinsOnlyOnEntities(t *testing.T) {
 // is established only because it came up in two weeks of one chat.
 func TestSingleSourceNoPin(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
-	seedItem(c, "i-old", store.Fact, "Atlas 二期周五上线", "projects/atlas", "active", "", "chats/lark-dm-1@2026-11-03")
+	seedItem(c, "i-old", store.Fact, "Orchard 二期周五上线", "projects/atlas", "active", "", "chats/lark-dm-1@2026-11-03")
 	seedItem(c, "i-weeks", store.Practice, "用户发布前先跑冒烟测试", "projects/atlas", "established", "",
 		"chats/lark-dm-1@2026-10-28", "chats/lark-dm-1@2026-11-04")
 	seedItem(c, "i-mirror", store.Knowledge, "重试上限是 3 次", "projects/atlas", "active", "重试上限是 3 次",
@@ -306,12 +324,12 @@ func TestWeeklyOnlyThisWeek(t *testing.T) {
 	ctx := context.Background()
 	w44 := []string{"chats/lark-dm-1@2026-10-27", "chats/mail-mine@2026-10-29"}
 	w45 := []string{"chats/lark-dm-1@2026-11-03", "chats/mail-mine@2026-11-05"}
-	seedItem(c, "i-a44", store.Fact, "Atlas 二期的压测方案在周四前发群里", "", "candidate", "", w44[0])
-	seedItem(c, "i-b44", store.Fact, "Atlas 二期的压测方案在周四前发群里。", "", "candidate", "", w44[1])
-	seedItem(c, "i-pin44", store.Fact, "Atlas 二期由用户负责", "projects/atlas", "candidate", "", w44...)
+	seedItem(c, "i-a44", store.Fact, "Orchard 二期的负载测试方案在周四前发群里", "", "candidate", "", w44[0])
+	seedItem(c, "i-b44", store.Fact, "Orchard 二期的负载测试方案在周四前发群里。", "", "candidate", "", w44[1])
+	seedItem(c, "i-pin44", store.Fact, "Orchard 二期由用户负责", "projects/atlas", "candidate", "", w44...)
 	seedItem(c, "i-a45", store.Fact, "上线检查单由用户整理好再发", "", "candidate", "", w45[0])
 	seedItem(c, "i-b45", store.Fact, "上线检查单由用户整理好再发。", "", "candidate", "", w45[1])
-	seedItem(c, "i-pin45", store.Fact, "Atlas 三期由用户牵头", "projects/atlas", "candidate", "", w45...)
+	seedItem(c, "i-pin45", store.Fact, "Orchard 三期由用户牵头", "projects/atlas", "candidate", "", w45...)
 	before := map[string]store.Item{}
 	for _, id := range []string{"i-a45", "i-b45", "i-pin45"} {
 		before[id] = *c.St.S.Items[id]
@@ -407,20 +425,20 @@ func TestCoverageOnlyRunDays(t *testing.T) {
 // names the user (an @-mention) is kept.
 func TestGroupNoiseIsNotTheUsers(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	owner := []string{"用户", "Sam Rivera", "Sam"}
+	owner := []string{"用户", "Psi Synthex", "Psi"}
 	lines := []string{
-		"10:00 Avery: 招聘实习生，要求在读本科及以上，熟练使用 Excel、SQL，英语流利", // 3: posting
-		"10:01 Blake: 超级宠粉日来袭，活动锁定每月8号，福袋59.9起",            // 4: shop campaign
-		"10:02 Casey: 内测有bug反馈排行榜，前十会发购物卡",                 // 5: giveaway
-		"10:03 Dana: 我核查了一下，评分根据延迟、重传等指标，每秒采样取最近5次均值",      // 6: a member's answer
-		"10:04 Avery: @Sam 内测反馈排行榜前十有购物卡，你的问题我已转给测试",       // 7: names the user
+		"10:00 Quasar: 占位园艺志愿岗招募，要求熟悉育苗台账、按季盘点，能看懂播种表", // 3: posting
+		"10:01 Nebula: 占位商店每月占位日有活动，果篮套装占位价起",          // 4: shop campaign
+		"10:02 Cygnus: 占位试用期有反馈积分榜，前十名发占位果券",           // 5: giveaway
+		"10:03 Tau: 我核查了一下，灌水评分根据湿度、流量等指标，每秒采样取最近5次均值", // 6: a member's answer
+		"10:04 Quasar: @Psi 占位反馈积分榜前十有占位果券，你的问题我已转给测试", // 7: names the user
 	}
 	ingestOne(t, c, owner, lines, schema.DailyOutput{
-		Facts:     []schema.Item{item("该实习岗位要求在读本科及以上", 3, "要求在读本科及以上")},
-		Practices: []schema.Item{item("商店的宠粉日固定在每月8号", 4, "活动锁定每月8号"), item("内测设有bug反馈排行榜，前十发购物卡", 5, "bug反馈排行榜")},
-		Knowledge: []schema.Item{item("评分基于延迟、重传等指标，每秒采样取近5次均值", 6, "每秒采样取最近5次均值")},
+		Facts:     []schema.Item{item("该占位志愿岗要求熟悉育苗台账", 3, "要求熟悉育苗台账")},
+		Practices: []schema.Item{item("占位商店固定在每月占位日办活动", 4, "每月占位日有活动"), item("占位试用期设有反馈积分榜，前十发占位果券", 5, "反馈积分榜")},
+		Knowledge: []schema.Item{item("灌水评分基于湿度、流量等指标，每秒采样取近5次均值", 6, "每秒采样取最近5次均值")},
 	})
-	for _, claim := range []string{"该实习岗位要求在读本科及以上", "商店的宠粉日固定在每月8号", "内测设有bug反馈排行榜，前十发购物卡", "评分基于延迟、重传等指标，每秒采样取近5次均值"} {
+	for _, claim := range []string{"该占位志愿岗要求熟悉育苗台账", "占位商店固定在每月占位日办活动", "占位试用期设有反馈积分榜，前十发占位果券", "灌水评分基于湿度、流量等指标，每秒采样取近5次均值"} {
 		if got := rejected(c, claim); got != verify.NotAboutOwner || kept(c, claim) {
 			t.Errorf("%s: rejected %q, want %q", claim, got, verify.NotAboutOwner)
 		}

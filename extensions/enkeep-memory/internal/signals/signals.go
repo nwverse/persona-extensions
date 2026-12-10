@@ -1,4 +1,4 @@
-// Package signals keeps the correction ledger of facet ① (design 5.1) and learns from friction (3.1): it reads the
+// Package signals keeps the correction ledger of facet ① and learns from friction: it reads the
 // day's words and folded work from the hub, screens them without a model (word lists, folded error counts, cards,
 // to-dos, how sessions ended), lets a model decide whether and where to dig, reads only that stretch of tool calls
 // and results, and turns what it shows into entries (② mostly, ① and ④ from the user's own words).
@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -71,17 +72,21 @@ func (o *Options) loc() *time.Location {
 
 // Result counts what a day's run did.
 type Result struct {
-	UserMsgs     int            `json:"user_msgs"`
-	Screened     int            `json:"screened"`    // user messages the correction screen passed to the model
-	Corrections  int            `json:"corrections"` // new corrections kept
-	Recurrences  int            `json:"recurrences"` // of them, after the entry was effective
-	NewEntries   []string       `json:"new_entries"` // ① entries made from new issues
-	Hits         map[string]int `json:"hits"`        // signal → screen hits
-	Digs         int            `json:"digs"`        // segments read
-	SegmentBytes int            `json:"segment_bytes"`
-	FoldBytes    int            `json:"fold_bytes"`
-	Mined        []string       `json:"mined"` // entries the digs made or saw again
-	Missing      []string       `json:"missing,omitempty"`
+	UserMsgs       int             `json:"user_msgs"`
+	Screened       int             `json:"screened"`    // user messages the correction screen passed to the model
+	Corrections    int             `json:"corrections"` // new corrections kept
+	Recurrences    int             `json:"recurrences"` // of them, after the entry was effective
+	NewEntries     []string        `json:"new_entries"` // ① entries made from new issues
+	Hits           map[string]int  `json:"hits"`        // signal → screen hits
+	Digs           int             `json:"digs"`        // segments read
+	SegmentBytes   int             `json:"segment_bytes"`
+	FoldBytes      int             `json:"fold_bytes"`
+	Mined          []string        `json:"mined"` // entries the digs made or saw again
+	Missing        []string        `json:"missing,omitempty"`
+	RefusedBatches int             `json:"refused_batches,omitempty"` // correction-judge batches refused by the model (split + skipped)
+	RefusedSkipped int             `json:"refused_skipped,omitempty"` // single correction candidates still refused after splitting
+	SplitCalls     int             `json:"split_calls,omitempty"`     // total model calls made inside split trees on refusal/unreadable batches
+	Refusals       []store.Refusal `json:"refusals,omitempty"`        // content-free refusal/unreadable records for run.Refusals
 }
 
 // Run does a day: gather, ledger, screen, dig. Call it with the store's lock held.
@@ -109,12 +114,22 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 	stats := sd.day(day)
 	stats.FoldBytes, stats.Sessions, stats.Cards, stats.FoldsUnknown = g.FoldBytes, len(g.Sessions), len(g.Cards), g.foldsUnknown()
 	stats.Asks = g.asks()
+	if o.Logf != nil {
+		rssKiB, heapAllocKiB, heapInuseKiB := readDiagMemKiB()
+		o.logf("signals diag gather: sessions=%d fold_bytes=%d raw_items_bytes=%d max_sess_raw_bytes=%d max_page_raw_bytes=%d nofold_fold_bytes=%d vm_rss_kib=%d heap_alloc_kib=%d heap_inuse_kib=%d",
+			len(g.Sessions), g.FoldBytes, g.rawItemsBytes, g.maxSessRawBytes, g.maxPageRawBytes, nofoldFoldBytes(g.Sessions), rssKiB, heapAllocKiB, heapInuseKiB)
+	}
 
 	led := &ledger{o: &o, st: st, sd: sd, day: day}
 	if err := led.run(ctx, g, res); err != nil {
 		return nil, err
 	}
+	if o.Logf != nil {
+		o.logf("signals diag ledger: user_msgs=%d user_own_bytes=%d", res.UserMsgs, led.userOwnBytes)
+	}
 	stats.UserMsgs, stats.Screened = res.UserMsgs, res.Screened
+	stats.RefusedBatches, stats.RefusedSkipped = res.RefusedBatches, res.RefusedSkipped
+	sd.pruneRefused(day)
 
 	hits := screen(g, st, sd.Words, led.found)
 	for _, h := range hits {
@@ -126,7 +141,39 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 		return nil, err
 	}
 	stats.Segments, stats.SegmentBytes = res.Digs, res.SegmentBytes
+	if o.Logf != nil {
+		rssKiB, heapAllocKiB, heapInuseKiB := readDiagMemKiB()
+		o.logf("signals diag dig: digs=%d segment_bytes=%d vm_rss_kib=%d heap_alloc_kib=%d heap_inuse_kib=%d",
+			res.Digs, res.SegmentBytes, rssKiB, heapAllocKiB, heapInuseKiB)
+	}
 	return res, nil
+}
+
+// readVmRSSKiB reads VmRSS in KiB from /proc/self/status on Linux.
+// Returns 0 when unavailable (non-Linux platforms or read/parse error).
+func readVmRSSKiB() int64 {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		var kb int64
+		if _, err := fmt.Sscanf(line, "VmRSS:\t%d kB", &kb); err == nil {
+			return kb
+		}
+	}
+	return 0
+}
+
+// readDiagMemKiB samples current VmRSS (0 when unavailable) and Go heap
+// statistics in KiB. Invoked only at gather end and dig end, never in loops.
+func readDiagMemKiB() (vmRSSKiB, heapAllocKiB, heapInuseKiB uint64) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	if rss := readVmRSSKiB(); rss > 0 {
+		vmRSSKiB = uint64(rss)
+	}
+	return vmRSSKiB, ms.HeapAlloc / 1024, ms.HeapInuse / 1024
 }
 
 // side is what the package keeps beside the state (signals.json in the state directory): the open issues of the
@@ -139,6 +186,25 @@ type side struct {
 	// Read: per session, the last seq of a folded page read and the day it was read for; the next day reads on
 	// from there (after_seq), keeping some items before it for context.
 	Read map[string]Cursor `json:"read,omitempty"`
+	// Refused: correction candidates that were still refused at single-item batch size, keyed by refusedKey
+	// (derived solely from session, seq, and timestamp — never from message text) so a later rerun recognizes
+	// them as unjudged without storing or hashing any message content.
+	Refused map[string]*RefusedCandidate `json:"refused,omitempty"`
+}
+
+// RefusedCandidate records a single correction candidate that the model still declined after splitting to one item.
+// It carries metadata only (never message text) and marks the candidate as unjudged so a subsequent rerun will
+// submit it again (for example after fallback models are configured).
+type RefusedCandidate struct {
+	ID         string   `json:"id"`
+	Day        string   `json:"day"`
+	Session    string   `json:"session"`
+	Seq        int      `json:"seq"`
+	At         string   `json:"at"`
+	Models     []string `json:"models,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+	Cause      string   `json:"cause,omitempty"` // "" = refused; "unreadable" = truncated/unparseable reply
+	RecordedAt string   `json:"recorded_at"`
 }
 
 // Cursor is where a session's folded page was last read to.
@@ -161,20 +227,45 @@ type Issue struct {
 
 // DayStats are a day's counts, the denominators of the readings and the reading volume.
 type DayStats struct {
-	UserMsgs     int `json:"user_msgs"`
-	Screened     int `json:"screened"`
-	Asks         int `json:"asks"` // questions the AI put to the user: cards, and the AI's lines with a question before a user's
-	Sessions     int `json:"sessions"`
-	Cards        int `json:"cards"`
-	AskInfra     int `json:"ask_infra"`
-	Repeats      int `json:"repeats"`
-	FoldBytes    int `json:"fold_bytes"`
-	SegmentBytes int `json:"segment_bytes"`
-	Segments     int `json:"segments"`
-	FoldsUnknown int `json:"folds_unknown"` // folds without error counts (hub without H3): not read as "no errors"
+	UserMsgs       int `json:"user_msgs"`
+	Screened       int `json:"screened"`
+	Asks           int `json:"asks"` // questions the AI put to the user: cards, and the AI's lines with a question before a user's
+	Sessions       int `json:"sessions"`
+	Cards          int `json:"cards"`
+	AskInfra       int `json:"ask_infra"`
+	Repeats        int `json:"repeats"`
+	FoldBytes      int `json:"fold_bytes"`
+	SegmentBytes   int `json:"segment_bytes"`
+	Segments       int `json:"segments"`
+	FoldsUnknown   int `json:"folds_unknown"` // folds without error counts (hub without fold metadata): not read as "no errors"
+	RefusedBatches int `json:"refused_batches,omitempty"`
+	RefusedSkipped int `json:"refused_skipped,omitempty"`
 }
 
-const sideFile = "signals.json"
+const (
+	sideFile             = "signals.json"
+	refusedRetentionDays = 90  // aligns with default backfill_days; unjudged single-item refusals older than this expire
+	refusedMaxEntries    = 500 // hard cap on persisted unjudged refusal records (oldest evicted first)
+)
+
+// AsksInRange returns the total non-private ask/decision cards (Cards: main-chat ask_user plus supervisor decision
+// cards), total asks (Asks: cards plus conversational questions), and counted days within [from, to] (YYYY-MM-DD,
+// inclusive) from signals.json. Missing side files return zeros without error.
+func AsksInRange(dir, from, to string) (cards, asks, days int, err error) {
+	sd, err := loadSide(dir)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	for d, s := range sd.Days {
+		if (from != "" && d < from) || (to != "" && d > to) {
+			continue
+		}
+		cards += s.Cards
+		asks += s.Asks
+		days++
+	}
+	return cards, asks, days, nil
+}
 
 func loadSide(dir string) (*side, error) {
 	sd := &side{}
@@ -264,6 +355,96 @@ func Issues(dir string) (map[string]*Issue, error) {
 		return nil, err
 	}
 	return sd.Issues, nil
+}
+
+// Refused returns all pending unjudged correction candidates recorded after single-item model refusal,
+// sorted deterministically by day, session, sequence number, and id.
+func Refused(dir string) ([]RefusedCandidate, error) {
+	sd, err := loadSide(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RefusedCandidate, 0, len(sd.Refused))
+	for _, rc := range sd.Refused {
+		if rc == nil {
+			continue
+		}
+		cp := *rc
+		if len(rc.Models) > 0 {
+			cp.Models = append([]string(nil), rc.Models...)
+		}
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Day != out[j].Day {
+			return out[i].Day < out[j].Day
+		}
+		if out[i].Session != out[j].Session {
+			return out[i].Session < out[j].Session
+		}
+		if out[i].Seq != out[j].Seq {
+			return out[i].Seq < out[j].Seq
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// pruneRefused enforces the retention window (refusedRetentionDays relative to the latest curated day) and
+// hard entry cap (refusedMaxEntries, evicting oldest entries first) on sd.Refused so unresolvable single-item
+// refusals cannot grow signals.json without bound. Entries from currentDay are never expired by age during
+// the run that recorded them.
+func (sd *side) pruneRefused(currentDay string) {
+	if sd == nil || len(sd.Refused) == 0 {
+		return
+	}
+	refDay := currentDay
+	for d := range sd.Days {
+		if d > refDay {
+			refDay = d
+		}
+	}
+	cutoff := ""
+	if t, err := time.Parse("2006-01-02", refDay); err == nil {
+		cutoff = t.AddDate(0, 0, -refusedRetentionDays).Format("2006-01-02")
+	}
+	for id, rc := range sd.Refused {
+		if rc == nil {
+			delete(sd.Refused, id)
+			continue
+		}
+		if cutoff != "" && rc.Day != "" && rc.Day < cutoff && rc.Day != currentDay {
+			delete(sd.Refused, id)
+		}
+	}
+	if len(sd.Refused) > refusedMaxEntries {
+		ids := make([]string, 0, len(sd.Refused))
+		for id := range sd.Refused {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool {
+			a, b := sd.Refused[ids[i]], sd.Refused[ids[j]]
+			if a.Day != b.Day {
+				return a.Day < b.Day
+			}
+			if a.RecordedAt != b.RecordedAt {
+				return a.RecordedAt < b.RecordedAt
+			}
+			if a.Session != b.Session {
+				return a.Session < b.Session
+			}
+			if a.Seq != b.Seq {
+				return a.Seq < b.Seq
+			}
+			return a.ID < b.ID
+		})
+		for _, id := range ids[:len(ids)-refusedMaxEntries] {
+			delete(sd.Refused, id)
+		}
+	}
+	if len(sd.Refused) == 0 {
+		sd.Refused = nil
+	}
 }
 
 func hash(parts ...string) string {

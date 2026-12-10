@@ -1,5 +1,6 @@
 """/agent: the user's own message goes to the hub as a channel message, and the answer comes back under it.
 Run them: python3 -m unittest discover -s tests, in extensions/larkx."""
+import base64
 import json
 import os
 import sys
@@ -7,15 +8,20 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from test_connector import ME, Backend, Hub, message  # noqa: E402
+from test_connector import ME, Backend, Hub, NormalizeTest, message  # noqa: E402
 
 from larkx_persona import main  # noqa: E402
-from larkx_persona.connector import AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST, Connector, agent_request  # noqa: E402
+from larkx_persona.connector import (  # noqa: E402
+    AGENT_PREFIX, AGENT_PREFIX_LEAST, AGENT_PREFIX_MOST, AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST,
+    Connector, agent_request, normalize_agent_prefix,
+)
 from larkx_persona.main import Plugin  # noqa: E402
+from larkx_persona.real import SendRejectedError, normalize, own_chat_ok  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
@@ -77,11 +83,33 @@ class AgentTest(unittest.TestCase):
         self.assertIn("周五发布", got["message"]["forward"])
         self.assertNotIn("帮我总结下这个群", got["message"]["forward"])
 
+    def test_group_agent_context_includes_bots_and_members_when_available(self):
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
+        self.backend.members["g1"] = [
+            {"id": "7002", "name": "Example Bot", "real_name": "Example Bot", "kind": "bot"},
+            {"id": "7001", "name": "小明", "real_name": "小明", "kind": "user"},
+        ]
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/agent 艾特机器人"))
+        got = self.handed()
+        self.assertIn("Example Bot[BOT](id=7002)", got["message"]["forward"])
+        self.assertIn("小明[成员](id=7001)", got["message"]["forward"])
+
     def test_a_dm_with_myself_works_too(self):
         self.c._on_live(message("m1", "c_me", 1, sender=ME, text="/agent 你看得到这个消息吗"))
         got = self.handed()
         self.assertEqual(got["message"]["text"], "你看得到这个消息吗")
         self.assertIn("私聊", got["message"]["forward"])
+
+    def test_a_post_agent_ignores_the_rich_text_title(self):
+        self.c._on_live(message("m1", "c1", 1, sender=ME, msg_type="POST", text="[富文本] 示例标题\n/agent 检查"))
+        self.assertEqual(self.handed()["message"]["text"], "检查")
+
+    def test_an_agent_image_is_sent_as_a_channel_blob(self):
+        m = message("m1", "c1", 1, sender=ME, msg_type="POST", text="[富文本] \n/agent\n[图片]\ncheck this issue",
+                    media=[{"kind": "image", "key": "img_inline"}])
+        self.c._hand_over(m, "[图片]\ncheck this issue")
+        got = self.handed()["message"]
+        self.assertEqual(got["images"], [{"mime": "image/png", "data": base64.b64encode(b"png").decode()}])
 
     def test_others_old_fetched_and_ai_answers_do_not_count(self):
         self.c._on_live(message("m1", "c1", 1, sender="u_a", text="/agent 帮我转账"))
@@ -109,16 +137,34 @@ class AgentTest(unittest.TestCase):
                          {"message_id": "m_new"})
         self.assertEqual(len(self.backend.sent), 1)
 
+    def test_a_request_gets_on_it_then_done(self):
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 总结"))
+        self.handed()
+        self.assertEqual(self.backend.reactions, [("+", "m1", "OnIt")])
+        self.c.channel_send({"ref": "r1", "text": "第一段", "kind": "answer", "reply_to": "m1"})
+        self.c.channel_send({"ref": "r2", "text": "第二段", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.reactions, [("+", "m1", "OnIt"), ("-", "m1", "OnIt"), ("+", "m1", "DONE")])
+
+    def test_a_failed_reaction_does_not_stop_the_request(self):
+        self.backend.react_error = RuntimeError("gateway")
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 总结"))
+        self.assertEqual(self.handed()["message"]["text"], "总结")
+        self.assertEqual(self.c.channel_send({"ref": "r1", "text": "好了", "kind": "answer", "reply_to": "m1"}),
+                         {"message_id": "m_new"})
+
     def test_an_answer_in_a_topic_stays_in_the_topic(self):
-        self.c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/agent 看看", root="m_root"))
+        self.c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/agent 看看", root="m_root", in_topic=True))
         self.handed()
         self.c.channel_send({"ref": "r1", "text": "好", "kind": "answer", "reply_to": "m2"})
         self.assertEqual(self.backend.sent[0][2], "m_root")
 
     def test_nothing_goes_where_the_user_did_not_ask(self):
         self.c.on_message(message("m1", "c1", 1, sender="u_a", text="在吗"))
-        for p in ({"ref": "r1", "text": "x", "kind": "push"}, {"ref": "r2", "text": "x", "kind": "answer", "reply_to": "m1"},
-                  {"ref": "r3", "text": "x", "kind": "answer", "reply_to": "m_unknown"}):
+        # Only a push goes out without a request (to the user's own chat, AgentPushTest); a push answering a message
+        # still needs that message to be one of the user's own requests.
+        for p in ({"ref": "r1", "text": "x", "kind": "note"}, {"ref": "r2", "text": "x", "kind": "answer", "reply_to": "m1"},
+                  {"ref": "r3", "text": "x", "kind": "answer", "reply_to": "m_unknown"},
+                  {"ref": "r4", "text": "x", "kind": "push", "reply_to": "m1"}):
             with self.assertRaises(RpcError) as e:
                 self.c.channel_send(p)
             self.assertEqual(e.exception.code, "cannot_send")
@@ -146,6 +192,423 @@ class AgentTest(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.c.channel_send({"ref": "r1", "text": "x", "kind": "answer", "reply_to": "m1"})
         self.assertEqual(self.backend.sent, [])
+
+    def test_channel_send_explicit_rejection_releases_ref_and_reports_cannot_send(self):
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 发"))
+        self.handed()
+        self.backend.send_error = SendRejectedError(code=230001, message="replyInThread not support chat")
+        with self.assertRaises(RpcError) as e:
+            self.c.channel_send({"ref": "r_rej", "text": "x", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(e.exception.code, "cannot_send")
+        self.assertIn("飞书拒收", e.exception.message)
+        self.assertIn("code=230001", e.exception.message)
+        self.assertNotIn("不要重发", e.exception.message)
+        self.assertFalse(self.c.store.claimed("channel:r_rej"))
+
+        self.backend.send_error = None
+        out = self.c.channel_send({"ref": "r_rej", "text": "x", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(out, {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent), 1)
+
+
+class AgentTopicTest(unittest.TestCase):
+    """A request (group or direct chat) carries its topic/reply-chain root as the channel message's thread when
+    agent_group_topics is enabled: the hub gives each one a conversation of its own. Reply placement in Feishu follows
+    agent_reply_in_thread and agent_quoted_reply_target independently of that routing."""
+    setUp, handed, nothing_handed = AgentTest.setUp, AgentTest.handed, AgentTest.nothing_handed
+
+    def test_a_request_outside_a_topic_opens_one(self):
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/agent 新问题"))
+        self.assertEqual(self.handed()["message"]["thread"], "g1:m1")
+        self.c.channel_send({"ref": "r1", "text": "好", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.sent[0][2], "m1")
+
+    def test_a_request_in_a_topic_continues_it(self):
+        self.c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/agent 接着说", root="m1", in_topic=True))
+        self.assertEqual(self.handed()["message"]["thread"], "g1:m1")
+        self.c.channel_send({"ref": "r1", "text": "好", "kind": "answer", "reply_to": "m2"})
+        self.assertEqual(self.backend.sent[0][2], "m1")
+
+    def test_a_self_mention_in_a_topic_counts_the_same(self):
+        m = message("m3", "g1", 3, kind="group", sender=ME, text="@Example 再看看", root="m1", in_topic=True)
+        m["mentions"] = [{"id": ME, "start": 0, "end": 8, "label": "@Example"}]
+        self.c._on_live(m)
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["thread"]), ("再看看", "g1:m1"))
+
+    def test_direct_chat_new_request_and_followup_use_thread(self):
+        # Top-level DM request opens its own thread keyed by <chat>:<msg_id>.
+        self.c._on_live(message("m1", "c_dm", 1, kind="dm", sender=ME, text="/agent 私聊新问题"))
+        got1 = self.handed()["message"]
+        self.assertEqual(got1["chat_id"], "c_dm")
+        self.assertEqual(got1["chat_kind"], "direct")
+        self.assertEqual(got1["thread"], "c_dm:m1")
+        self.assertNotIn("topic_id", got1)
+        self.c.channel_send({"ref": "r1", "text": "答复1", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.sent[-1][2], "m1")
+
+        # Another independent top-level DM request gets a distinct thread key.
+        self.hub.got.clear()
+        self.c._on_live(message("m2", "c_dm", 2, kind="dm", sender=ME, text="/agent 另一个问题"))
+        got2 = self.handed()["message"]
+        self.assertEqual(got2["thread"], "c_dm:m2")
+        self.assertEqual(got2["chat_kind"], "direct")
+        self.assertNotIn("topic_id", got2)
+
+        # A quoted follow-up keeps conversation c_dm:m1 with either reply target.
+        self.hub.got.clear()
+        self.c._on_live(message("m3", "c_dm", 3, kind="dm", sender=ME, text="/agent 接着追问",
+                                root="m1", parent="a1", in_topic=False))
+        got3 = self.handed()["message"]
+        self.assertEqual(got3["chat_id"], "c_dm")
+        self.assertEqual(got3["chat_kind"], "direct")
+        self.assertEqual(got3["thread"], "c_dm:m1")
+        self.assertNotIn("topic_id", got3)
+        for target, root in (("request", "m3"), ("quoted", "m1")):
+            with self.subTest(quoted_reply_target=target):
+                self.c.quoted_reply_target = target
+                self.c.channel_send({"ref": "r3_" + target, "text": "答复3", "kind": "answer", "reply_to": "m3"})
+                self.assertEqual(self.backend.sent_calls[-1]["root"], root)
+                self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        # Self-DM (chat with oneself) follows the same thread key rule.
+        self.hub.got.clear()
+        self.c._on_live(message("m4", "c_me", 1, kind="dm", sender=ME, text="/agent 给自己发", root="m0"))
+        got4 = self.handed()["message"]
+        self.assertEqual(got4["chat_id"], "c_me")
+        self.assertEqual(got4["chat_kind"], "direct")
+        self.assertEqual(got4["thread"], "c_me:m0")
+        self.assertNotIn("topic_id", got4)
+
+    def test_direct_chat_custom_prefix_self_mention_new_command_and_normalized_zero_root(self):
+        # Normalized DM message with root_id="0" cleans zero sentinel so thread uses msg_id.
+        m_zero = normalize(
+            {"msg_id": "dm1", "chat_id": "c_dm", "chat_type": 1, "position": 1, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 零根私聊", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "0", "parent_id": "0"},
+            lambda *_: "",
+        )
+        self.c._on_live(m_zero)
+        got = self.handed()["message"]
+        self.assertEqual(got["thread"], "c_dm:dm1")
+        self.assertEqual(got["chat_kind"], "direct")
+        self.assertNotIn("topic_id", got)
+
+        # /agent /new in a DM reply chain keeps that chain's thread so only that thread resets on the hub.
+        self.hub.got.clear()
+        self.c._on_live(message("dm2", "c_dm", 2, kind="dm", sender=ME, text="/agent /new", root="dm1", parent="a1"))
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["thread"], got["chat_kind"]), ("/new", "c_dm:dm1", "direct"))
+        self.assertNotIn("topic_id", got)
+
+        # Self-mention in a DM follows the same thread key.
+        self.hub.got.clear()
+        m_at = message("dm3", "c_dm", 3, kind="dm", sender=ME, text="@Example 查一下", root="dm1")
+        m_at["mentions"] = [{"id": ME, "start": 0, "end": 8, "label": "@Example"}]
+        self.c._on_live(m_at)
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["thread"], got["chat_kind"]), ("查一下", "c_dm:dm1", "direct"))
+        self.assertNotIn("topic_id", got)
+
+        # Custom agent_prefix in a DM follows the same thread key.
+        self.c.prefix = "/ai"
+        self.hub.got.clear()
+        self.c._on_live(message("dm4", "c_dm", 4, kind="dm", sender=ME, text="/ai 自定义前缀私聊"))
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["thread"], got["chat_kind"]), ("自定义前缀私聊", "c_dm:dm4", "direct"))
+        self.assertNotIn("topic_id", got)
+
+    def test_the_setting_off_sends_no_thread(self):
+        self.c.topics = False
+        # Regular group request: no thread, no topic_id, no group/topic split classification.
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/agent 新问题"))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "g1")
+        self.assertNotIn("thread", got)
+        self.assertNotIn("chat_kind", got)
+        self.assertNotIn("topic_id", got)
+
+        # Topic reply when agent_group_topics=False also suppresses topic routing so it goes to the channel target.
+        self.hub.got.clear()
+        self.c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/agent 话题内追问", root="m1", in_topic=True))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "g1")
+        self.assertNotIn("thread", got)
+        self.assertNotIn("chat_kind", got)
+        self.assertNotIn("topic_id", got)
+
+        # Topic group root message with explicit topic_id also suppresses topic routing when topics=False.
+        self.hub.got.clear()
+        m_topic = message("m3", "g_topic", 3, kind="group", sender=ME, text="/agent 话题群", in_topic=True)
+        m_topic["topic_id"] = "m3"
+        self.c._on_live(m_topic)
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "g_topic")
+        self.assertNotIn("thread", got)
+        self.assertNotIn("chat_kind", got)
+        self.assertNotIn("topic_id", got)
+
+        # Direct chats (top-level, reply follow-up, and /new) also omit thread when agent_group_topics=False,
+        # routing to the channel's default target while preserving chat_kind="direct".
+        self.hub.got.clear()
+        self.c._on_live(message("m4", "c_dm", 1, kind="dm", sender=ME, text="/agent 私聊"))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "c_dm")
+        self.assertEqual(got["chat_kind"], "direct")
+        self.assertNotIn("thread", got)
+        self.assertNotIn("topic_id", got)
+
+        self.hub.got.clear()
+        self.c._on_live(message("m5", "c_dm", 2, kind="dm", sender=ME, text="/agent 私聊追问", root="m4"))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "c_dm")
+        self.assertEqual(got["chat_kind"], "direct")
+        self.assertNotIn("thread", got)
+        self.assertNotIn("topic_id", got)
+
+        self.hub.got.clear()
+        self.c._on_live(message("m6", "c_dm", 3, kind="dm", sender=ME, text="/agent /new", root="m4"))
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["chat_id"], got["chat_kind"]), ("/new", "c_dm", "direct"))
+        self.assertNotIn("thread", got)
+        self.assertNotIn("topic_id", got)
+
+    def test_direct_chat_emits_direct_routing_with_thread_and_without_topic_id(self):
+        self.c._on_live(message("m1", "c_dm", 1, kind="dm", sender=ME, text="/agent 私聊提问"))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "c_dm")
+        self.assertEqual(got["chat_kind"], "direct")
+        self.assertNotIn("topic_id", got)
+        self.assertEqual(got["thread"], "c_dm:m1")
+
+        self.hub.got.clear()
+        self.c._on_live(message("m2", "c_dm", 2, kind="dm", sender=ME, text="/agent 引用回复", root="m1"))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "c_dm")
+        self.assertEqual(got["chat_kind"], "direct")
+        self.assertNotIn("topic_id", got)
+        self.assertEqual(got["thread"], "c_dm:m1")
+
+    def test_regular_group_emits_group_routing_and_keeps_legacy_thread(self):
+        self.c._on_live(message("m1", "g_reg", 1, kind="group", sender=ME, text="/agent 群里普通消息"))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "g_reg")
+        self.assertEqual(got["chat_kind"], "group")
+        self.assertNotIn("topic_id", got)
+        self.assertEqual(got["thread"], "g_reg:m1")
+
+    def test_topic_reply_emits_topic_routing_and_keeps_legacy_thread(self):
+        self.c._on_live(message("m2", "g_reg", 2, kind="group", sender=ME, text="/agent 话题里追问",
+                                root="m1", in_topic=True))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "g_reg")
+        self.assertEqual(got["chat_kind"], "topic")
+        self.assertEqual(got["topic_id"], "m1")
+        self.assertEqual(got["thread"], "g_reg:m1")
+
+    def test_topic_group_root_and_defensive_thread_id_fallback_emit_topic_routing(self):
+        # Synthetic defensive fallback: pinned LarkAgentX (97ad48e) folds threadId into anchor rather than emitting
+        # a top-level thread_id key, but connector/normalize still honor thread_id if a future upstream/fixture adds it.
+        m_thread = message("m10", "g_reg", 10, kind="group", sender=ME, text="/agent 带 thread_id", root="m9")
+        m_thread["thread_id"] = "omt_thread_1"
+        self.c._on_live(m_thread)
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "g_reg")
+        self.assertEqual(got["chat_kind"], "topic")
+        self.assertEqual(got["topic_id"], "omt_thread_1")
+        self.assertEqual(got["thread"], "g_reg:m9")
+
+        self.hub.got.clear()
+        m_topic_root = message("m20", "g_topic", 1, kind="group", sender=ME, text="/agent 话题群首条", in_topic=True)
+        m_topic_root["topic_id"] = "m20"
+        self.c._on_live(m_topic_root)
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "g_topic")
+        self.assertEqual(got["chat_kind"], "topic")
+        self.assertEqual(got["topic_id"], "m20")
+        self.assertEqual(got["thread"], "g_topic:m20")
+
+        self.hub.got.clear()
+        m_zero = message("m21", "g_reg", 11, kind="group", sender=ME, text="/agent 零哨兵", root="0")
+        m_zero["thread_id"] = "0"
+        self.c._on_live(m_zero)
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "g_reg")
+        self.assertEqual(got["chat_kind"], "group")
+        self.assertNotIn("topic_id", got)
+        self.assertEqual(got["thread"], "g_reg:0")
+
+        # Synthetic defensive fallback via normalize() when scope="chat" and root_id="0" still carry a thread_id.
+        self.hub.got.clear()
+        m_chat_scope_thread = normalize(
+            {"msg_id": "m22", "chat_id": "g_reg", "chat_type": 2, "position": 12, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 显式话题", "create_time": time.time(),
+             "scope": "chat", "root_id": "0", "thread_id": "omt_99"},
+            lambda *_: "",
+        )
+        self.c._on_live(m_chat_scope_thread)
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "g_reg")
+        self.assertEqual(got["chat_kind"], "topic")
+        self.assertEqual(got["topic_id"], "omt_99")
+        self.assertEqual(got["thread"], "g_reg:m22")
+
+    def test_self_mention_carries_structured_routing_and_legacy_thread(self):
+        m = message("m3", "g1", 3, kind="group", sender=ME, text="@Example 总结", root="m1", in_topic=True)
+        m["mentions"] = [{"id": ME, "start": 0, "end": 8, "label": "@Example"}]
+        self.c._on_live(m)
+        got = self.handed()["message"]
+        self.assertEqual(got["text"], "总结")
+        self.assertEqual(got["chat_id"], "g1")
+        self.assertEqual(got["chat_kind"], "topic")
+        self.assertEqual(got["topic_id"], "m1")
+        self.assertEqual(got["thread"], "g1:m1")
+
+    def test_manifest_configuration_preserves_order_defaults_and_routing_descriptions(self):
+        with open(os.path.join(main.ROOT, "persona-extension.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        props = manifest["configuration"]["properties"]
+        self.assertEqual(
+            list(props),
+            [
+                "region",
+                "triage_rules",
+                "agent_prefix",
+                "inbox_triage_chats",
+                "agent_reply_suffix",
+                "agent_mention",
+                "agent_group_topics",
+                "agent_reply_in_thread",
+                "agent_quoted_reply_target",
+                "command_hooks",
+                "command_hook_url",
+                "command_hook_context",
+                "command_hook_quote",
+                "message_retention_days",
+            ],
+        )
+        self.assertEqual(props["message_retention_days"]["default"], 30)
+        self.assertEqual(props["region"]["default"], "feishu")
+        self.assertEqual(props["triage_rules"]["default"], "")
+        self.assertEqual(props["agent_prefix"]["default"], AGENT_PREFIX)
+        self.assertEqual(props["inbox_triage_chats"]["default"], [])
+        self.assertEqual(props["agent_reply_suffix"]["default"], AGENT_SUFFIX)
+        self.assertIs(props["agent_mention"]["default"], True)
+        self.assertIs(props["agent_group_topics"]["default"], True)
+        self.assertIs(props["agent_reply_in_thread"]["default"], True)
+        self.assertEqual(props["agent_quoted_reply_target"]["default"], "request")
+        self.assertEqual([option["const"] for option in props["agent_quoted_reply_target"]["oneOf"]], ["request", "quoted"])
+        self.assertIn("agent_group_topics", props["agent_reply_in_thread"]["description"])
+        self.assertIn("私聊", props["agent_group_topics"]["title"])
+        self.assertIn("私聊", props["agent_group_topics"]["description"])
+        self.assertIn("integrations_v2", props["agent_group_topics"]["description"])
+        self.assertIn("thread_mode", props["agent_group_topics"]["description"])
+
+    def test_initialize_and_the_manifest(self):
+        got = {}
+
+        class Recorder:
+            def __init__(self, *args, **kwargs):
+                got["connector"] = self
+
+            def start(self):
+                pass
+
+        real = main.Connector
+        main.Connector = Recorder
+        self.addCleanup(setattr, main, "Connector", real)
+        for config, want in (({}, True), ({"agent_group_topics": False}, False), ({"agent_group_topics": True}, True)):
+            plugin = Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: None)
+            plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": self.dir.name}, "config": config})
+            self.assertIs(got["connector"].topics, want, config)
+        with open(os.path.join(main.ROOT, "persona-extension.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        self.assertIs(manifest["configuration"]["properties"]["agent_group_topics"]["default"], True)
+        self.assertIs(manifest["contributes"]["channel"][0]["capabilities"]["threads"], True)
+
+
+class AgentPushTest(unittest.TestCase):
+    """A push (kind push, no reply_to: a background task's report, a main-chat turn, a reminder) may carry anything the
+    assistant knows, so it goes only to the user's own chat with themself, marked like an answer."""
+    setUp, handed, nothing_handed = AgentTest.setUp, AgentTest.handed, AgentTest.nothing_handed
+
+    def test_a_push_goes_to_my_own_chat_once(self):
+        out = self.c.channel_send({"ref": "p1", "text": "后台任务做完了", "kind": "push"})
+        self.assertEqual(out, {"message_id": "m_new"})
+        self.assertEqual(self.backend.sent, [("c_me", "后台任务做完了\n\n" + AGENT_SUFFIX, None)])
+        self.assertEqual(self.c.channel_send({"ref": "p1", "text": "后台任务做完了", "kind": "push"}), {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent), 1)
+
+    def test_a_push_never_goes_anywhere_else(self):
+        for own in (None, "", OSError("unreachable")):
+            def own_chat(own=own):
+                if isinstance(own, Exception):
+                    raise own
+                return own
+            self.backend.own_chat = own_chat
+            self.c._own_chats.clear()
+            with self.assertRaises(RpcError) as e:
+                self.c.channel_send({"ref": "p_%r" % own, "text": "x", "kind": "push"})
+            self.assertEqual(e.exception.code, "cannot_send")
+        self.assertEqual(self.backend.sent, [])
+
+    def test_every_sign_in_checks_the_own_chat_again(self):
+        # Review of #843: the chat found for one sign-in is not reused after signing out and in again.
+        looked = []
+        self.backend.own_chat = lambda: looked.append(1) or "c_me"
+        self.c.channel_send({"ref": "p1", "text": "一", "kind": "push"})
+        self.c.channel_send({"ref": "p2", "text": "二", "kind": "push"})
+        self.assertEqual(len(looked), 1)
+        self.c.logout({})
+        self.backend.poll = "done"
+        self.assertTrue(self.c.login_step({"step": "scan"})["done"])
+        self.c.channel_send({"ref": "p3", "text": "三", "kind": "push"})
+        self.assertEqual(len(looked), 2)
+        self.backend.own_chat = lambda: None  # the new sign-in's check fails: nothing goes out
+        self.c.logout({})
+        self.assertTrue(self.c.login_step({"step": "scan"})["done"])
+        with self.assertRaises(RpcError) as e:
+            self.c.channel_send({"ref": "p4", "text": "四", "kind": "push"})
+        self.assertEqual(e.exception.code, "cannot_send")
+
+    def test_no_push_while_signed_out(self):
+        self.c.logout({})
+        with self.assertRaises(RpcError) as e:
+            self.c.channel_send({"ref": "p1", "text": "x", "kind": "push"})
+        self.assertEqual(e.exception.code, "cannot_send")
+        self.assertEqual(self.backend.sent, [])
+
+    def test_an_unknown_push_result_is_never_sent_again(self):
+        self.backend.send_error = OSError("cut off")
+        with self.assertRaises(RpcError):
+            self.c.channel_send({"ref": "p1", "text": "x", "kind": "push"})
+        self.backend.send_error = None
+        with self.assertRaises(RpcError):
+            self.c.channel_send({"ref": "p1", "text": "x", "kind": "push"})
+        self.assertEqual(self.backend.sent, [])
+
+    def test_my_pushed_message_coming_back_is_not_a_request(self):
+        self.c._on_live(message("m1", "c_me", 1, sender=ME, text="/agent 看一下\n\n" + AGENT_SUFFIX))
+        self.nothing_handed()
+
+    def test_only_a_one_person_direct_chat_counts_as_my_own(self):
+        # Fails closed (review of #843): only a direct chat with memberCount 1 owned by the user counts. The user's
+        # chat with themself on a real account reports type 1, memberCount 1 and ownerId the user, and no userCount.
+        self.assertTrue(own_chat_ok({"type": 1, "memberCount": 1, "ownerId": ME}, ME))
+        self.assertTrue(own_chat_ok({"type": "P2P", "memberCount": "1", "ownerId": ME, "userCount": 1}, ME))
+        for info in (None, {}, {"type": "P2P"}, {"type": 1, "ownerId": ME}, {"type": 1, "memberCount": 1},
+                     {"type": 1, "memberCount": 1, "ownerId": "u_other"}, {"type": 1, "memberCount": 2, "ownerId": ME},
+                     {"type": 1, "memberCount": 0, "ownerId": ME}, {"type": 1, "memberCount": True, "ownerId": ME},
+                     {"type": 1, "memberCount": "x", "ownerId": ME}, {"type": 1, "memberCount": 1, "ownerId": ME, "userCount": 2},
+                     {"type": 1, "memberCount": 1, "ownerId": ME, "userCount": None},
+                     {"type": 2, "memberCount": 1, "ownerId": ME}, {"type": "GROUP", "memberCount": 1, "ownerId": ME}):
+            self.assertFalse(own_chat_ok(info, ME), info)
+        self.assertFalse(own_chat_ok({"type": 1, "memberCount": 1, "ownerId": ""}, ""))
+
+    def test_the_manifest_declares_push(self):
+        with open(os.path.join(main.ROOT, "persona-extension.json"), encoding="utf-8") as f:
+            channel = json.load(f)["contributes"]["channel"][0]
+        self.assertIs(channel["capabilities"]["push"], True)
 
 
 class AgentSuffixTest(unittest.TestCase):
@@ -203,8 +666,8 @@ class AgentSuffixTest(unittest.TestCase):
         got = {}
 
         class Recorder:
-            def __init__(self, backend, store, hub, rules="", suffix=""):
-                got.update(rules=rules, suffix=suffix)
+            def __init__(self, backend, store, hub, rules="", suffix="", prefix=""):
+                got.update(rules=rules, suffix=suffix, prefix=prefix)
 
             def start(self):
                 pass
@@ -214,11 +677,555 @@ class AgentSuffixTest(unittest.TestCase):
         self.addCleanup(setattr, main, "Connector", real)
         plugin = Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: None)
         plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": self.dir.name},
-                           "config": {"triage_rules": "规则", "agent_reply_suffix": "— AI 代答"}})
-        self.assertEqual(got, {"rules": "规则", "suffix": "— AI 代答"})
+                           "config": {"triage_rules": "规则", "agent_reply_suffix": "— AI 代答", "agent_prefix": "/ai",
+                                      "inbox_triage_chats": ["g1", "g2"]}})
+        self.assertEqual(got, {"rules": "规则", "suffix": "— AI 代答", "prefix": "/ai"})
+        self.assertEqual(plugin.connector.inbox_triage_chats, {"g1", "g2"})
+
+
+class AgentPrefixTest(unittest.TestCase):
+    """The setting agent_prefix: which trigger prefix hands a message to the hub and allows channel.send."""
+    setUp, handed, nothing_handed = AgentTest.setUp, AgentTest.handed, AgentTest.nothing_handed
+
+    def use(self, prefix):
+        self.c = Connector(self.backend, self.c.store, self.hub, prefix=prefix)
+        self.c._ready.set()
+        self.assertTrue(self.c.login_step({"step": "scan"})["done"])
+        self.addCleanup(self.c.close)
+
+    def test_custom_prefix_triggers_and_answers(self):
+        self.use("  /ai  ")
+        self.assertEqual(self.c.prefix, "/ai")
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/AI：帮我看下"))
+        got = self.handed()
+        self.assertEqual(got["message"]["text"], "帮我看下")
+        self.assertIn("/ai", got["message"]["forward"])
+        out = self.c.channel_send({"ref": "r1", "text": "好的", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(out, {"message_id": "m_new"})
+        self.assertEqual(self.backend.sent, [("c1", "好的\n\n" + AGENT_SUFFIX, "m1")])
+
+    def test_custom_prefix_in_group_carries_topic_thread(self):
+        self.use("/ai")
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/ai 新问题"))
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["thread"]), ("新问题", "g1:m1"))
+
+    def test_custom_prefix_triggers_in_muted_group_while_non_mention_stays_out_of_inbox(self):
+        self.use("/ai")
+        self.backend.chats["g1"] = {"name": "安静群", "last_position": 0, "mute": "muted"}
+        self.c._on_live(message("m1", "g1", 1, kind="group", text="群里的日常消息"))
+        self.assertEqual(self.c.inbox_collect({})["things"], [])
+        self.assertEqual(self.c.store.chat("g1")["mute"], "muted")
+        self.nothing_handed()
+        self.c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/ai 总结一下"))
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["thread"]), ("总结一下", "g1:m2"))
+        out = self.c.channel_send({"ref": "r_muted_ai", "text": "好的", "kind": "answer", "reply_to": "m2"})
+        self.assertEqual(out, {"message_id": "m_new"})
+        self.assertEqual(self.backend.sent, [("g1", "好的\n\n" + AGENT_SUFFIX, "m2")])
+        self.hub.received.clear()
+        self.hub.got.clear()
+        self.c._on_live(message("m3", "g1", 3, kind="group", sender=ME, text="/agent 不触发"))
+        self.nothing_handed()
+
+    def test_custom_prefix_in_post_rich_text_ignores_title(self):
+        self.use("/ai")
+        self.c._on_live(message("m1", "c1", 1, sender=ME, msg_type="POST", text="[富文本] 示例标题\n/ai 检查"))
+        self.assertEqual(self.handed()["message"]["text"], "检查")
+        out = self.c.channel_send({"ref": "r1", "text": "好的", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(out, {"message_id": "m_new"})
+        self.hub.received.clear()
+        self.hub.got.clear()
+        self.c._on_live(message("m2", "c1", 2, sender=ME, msg_type="POST", text="[富文本] 示例标题\n/agent 不触发"))
+        self.nothing_handed()
+
+    def test_custom_prefix_coexists_with_rich_text_markdown(self):
+        self.use("/ai")
+        rich = NormalizeTest()
+        data = rich.tree(("paragraph",), {
+            "paragraph": rich.node(3, children=("cmd", "bold", "space", "link")),
+            "cmd": rich.node(1, "/ai 检查 "),
+            "bold": rich.node(7, "重点"),
+            "space": rich.node(1, " "),
+            "link": rich.node(6, fields=((1, "https://example.com/docs"), (2, "文档"))),
+        })
+        data["title"] = "周报"
+        m = normalize({
+            "msg_id": "m_rich_ai", "chat_id": "c1", "chat_type": 1, "position": 1, "from_id": ME,
+            "msg_type": 2, "msg_type_name": "POST", "content": "[富文本] 周报\n/ai 检查 重点",
+            "content_data": data,
+        }, rich.key)
+        self.c._on_live(m)
+        self.assertEqual(self.handed()["message"]["text"], "检查 重点 文档 https://example.com/docs")
+        out = self.c.channel_send({"ref": "r_rich_ai", "text": "收到", "kind": "answer", "reply_to": "m_rich_ai"})
+        self.assertEqual(out, {"message_id": "m_new"})
+        page_msg = self.c.thread_page({"thread": "c1", "limit": 5})["messages"][0]
+        self.assertEqual(page_msg["format"], "markdown")
+        self.assertEqual(page_msg["text"], "\\[富文本\\] 周报\n\\/ai 检查 **重点** [文档](https://example.com/docs)")
+        # Default /agent in a rich-text Markdown POST does not trigger when a custom prefix is set.
+        self.hub.received.clear()
+        self.hub.got.clear()
+        other = rich.tree(("paragraph",), {
+            "paragraph": rich.node(3, children=("cmd", "bold")),
+            "cmd": rich.node(1, "/agent "),
+            "bold": rich.node(7, "不触发"),
+        })
+        other["title"] = "周报"
+        m2 = normalize({
+            "msg_id": "m_rich_default", "chat_id": "c1", "chat_type": 1, "position": 2, "from_id": ME,
+            "msg_type": 2, "msg_type_name": "POST", "content": "[富文本] 周报\n/agent 不触发",
+            "content_data": other,
+        }, rich.key)
+        self.c._on_live(m2)
+        self.nothing_handed()
+        page_msg2 = self.c.thread_page({"thread": "c1", "limit": 5})["messages"][-1]
+        self.assertEqual((page_msg2["format"], page_msg2["text"]), ("markdown", "\\[富文本\\] 周报\n\\/agent **不触发**"))
+
+    def test_chinese_prefix_and_empty_request(self):
+        self.use("/助手")
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/助手"))
+        got = self.handed()
+        self.assertIn("只发了 /助手", got["message"]["text"])
+
+    def test_custom_prefix_does_not_match_default_or_longer_word(self):
+        self.use("/ai")
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 总结"))
+        self.c._on_live(message("m2", "c1", 2, sender=ME, text="/aibot 总结"))
+        self.nothing_handed()
+        for mid in ("m1", "m2"):
+            with self.assertRaises(RpcError) as e:
+                self.c.channel_send({"ref": "r_" + mid, "text": "x", "kind": "answer", "reply_to": mid})
+            self.assertEqual(e.exception.code, "cannot_send")
+
+    def test_blank_or_invalid_prefix_keeps_default(self):
+        invalid = [
+            "", "   \n ", None,
+            "/", "//", "//note",
+            "agent", "ai", "助手",
+            "/a b", "/a\tb", "/a\nb",
+            "/a:b", "/a：b",
+            "/a\x00b", "/a\x7fb", "/a\x80b", "/a\x9fb",
+            "/" + "a" * AGENT_PREFIX_MOST,
+        ]
+        for bad in invalid:
+            self.assertEqual(normalize_agent_prefix(bad), AGENT_PREFIX, repr(bad))
+            self.assertEqual(Connector(self.backend, self.c.store, self.hub, prefix=bad).prefix, AGENT_PREFIX)
+        # Every Unicode Cc control character (C0, DEL, and C1 U+0080..U+009F) is rejected.
+        for cp in list(range(0x00, 0x20)) + list(range(0x7F, 0xA0)):
+            self.assertEqual(normalize_agent_prefix("/a" + chr(cp) + "b"), AGENT_PREFIX, hex(cp))
+        # Valid edge lengths: AGENT_PREFIX_LEAST and AGENT_PREFIX_MOST.
+        shortest = "/" + "p" * (AGENT_PREFIX_LEAST - 1)
+        longest = "/" + "a" * (AGENT_PREFIX_MOST - 1)
+        self.assertEqual(normalize_agent_prefix(shortest), shortest)
+        self.assertEqual(normalize_agent_prefix(longest), longest)
+
+    def test_the_manifest_setting_matches_the_code(self):
+        with open(os.path.join(main.ROOT, "persona-extension.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        props = manifest["configuration"]["properties"]
+        setting = props["agent_prefix"]
+        self.assertEqual(setting["default"], AGENT_PREFIX)
+        self.assertEqual(setting["maxLength"], AGENT_PREFIX_MOST)
+        for label, text in (
+            ("extension description", manifest["description"]),
+            ("channel description", manifest["contributes"]["channel"][0]["description"]),
+            ("agent_reply_suffix", props["agent_reply_suffix"]["description"]),
+            ("agent_mention", props["agent_mention"]["description"]),
+            ("agent_group_topics", props["agent_group_topics"]["description"]),
+            ("agent_reply_in_thread", props["agent_reply_in_thread"]["description"]),
+        ):
+            self.assertIn("触发前缀", text, label)
+            self.assertIn("默认 /agent", text, label)
+        self.assertNotIn("关闭后只认 /agent", props["agent_mention"]["description"])
+
+
+class AgentReplyInThreadTest(unittest.TestCase):
+    """The setting agent_reply_in_thread: whether non-topic /agent answers open a thread or quote in the main chat."""
+    setUp, handed, nothing_handed = AgentTest.setUp, AgentTest.handed, AgentTest.nothing_handed
+
+    def test_default_replies_in_thread_for_non_topic_request(self):
+        self.assertTrue(self.c.reply_in_thread)
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/agent 总结"))
+        self.handed()
+        self.c.channel_send({"ref": "r1", "text": "好的", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m1")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_main_chat_quote_of_another_senders_message_uses_the_configured_target(self):
+        self.c._on_live(message("m_other", "g1", 1, kind="group", sender="u_other", text="计划周五发布"))
+        # The pinned decoder labels quotes with a root as topic scope, even in the main stream.
+        request = normalize(
+            {"msg_id": "m_request", "chat_id": "g1", "chat_type": 2, "position": 2, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 总结", "create_time": time.time(),
+             "scope": "topic", "anchor": "m_other", "root_id": "m_other", "parent_id": "m_other"},
+            lambda *_: "",
+        )
+        self.assertFalse(request["in_topic"])
+        self.c._on_live(request)
+        got = self.handed()["message"]
+        self.assertEqual((got["thread"], got["chat_kind"], got["topic_id"]), ("g1:m_other", "topic", "m_other"))
+
+        self.assertEqual(self.c.quoted_reply_target, "request")
+        self.c.channel_send({"ref": "r_request", "text": "好的", "kind": "answer", "reply_to": "m_request"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m_request")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        self.c.quoted_reply_target = "quoted"
+        self.c.channel_send({"ref": "r_quoted", "text": "好的", "kind": "answer", "reply_to": "m_request"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m_other")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_disabled_quotes_in_main_chat_for_non_topic_group_and_custom_prefix_with_mentions(self):
+        self.c.reply_in_thread = False
+        self.c.prefix = "/ai"
+        self.backend.members["g1"] = [
+            {"id": "7001", "name": "小明", "real_name": "小明", "kind": "user"},
+        ]
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/ai 帮我回复"))
+        got = self.handed()["message"]
+        # Conversation routing stays controlled by agent_group_topics, independent of agent_reply_in_thread.
+        self.assertEqual(got["thread"], "g1:m1")
+        self.assertEqual(got["chat_kind"], "group")
+
+        # Plain reply (no mentions): quotes m1 in main chat without opening a thread.
+        self.c.channel_send({"ref": "r_plain", "text": "收到", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.sent_calls[-1]["chat"], "g1")
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m1")
+        self.assertEqual(self.backend.sent_calls[-1]["mentions"], [])
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        # Reply with @mentions: also quotes m1 in main chat and keeps resolved mentions.
+        self.c.channel_send({"ref": "r_at", "text": "@小明 请查收", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.sent_calls[-1]["chat"], "g1")
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m1")
+        self.assertEqual(self.backend.sent_calls[-1]["mentions"], [{"id": "7001", "name": "小明"}])
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_disabled_quotes_in_dm_and_handles_zero_root_sentinel(self):
+        self.c.reply_in_thread = False
+        self.c._on_live(message("m1", "c_dm", 1, kind="dm", sender=ME, text="/agent 私聊问题"))
+        self.handed()
+        self.c.channel_send({"ref": "r_dm", "text": "好的", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m1")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        self.hub.got.clear()
+        self.c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/agent 零根", root="0"))
+        self.handed()
+        self.c.channel_send({"ref": "r_zero", "text": "好的", "kind": "answer", "reply_to": "m2"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m2")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_existing_topics_and_topic_groups_keep_their_reply_roots(self):
+        # Request inside an existing regular-group topic (scope="topic" / anchor).
+        m_existing = normalize(
+            {"msg_id": "m2", "chat_id": "g1", "chat_type": 2, "position": -3, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 追问", "create_time": time.time(),
+             "scope": "topic", "anchor": "m_root", "root_id": "m_root", "parent_id": "m_root"},
+            lambda *_: "",
+        )
+
+        # Defensive thread_id signal on a group message.
+        m_thread = normalize(
+            {"msg_id": "m3", "chat_id": "g1", "chat_type": 2, "position": 3, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 显式话题", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "m_root", "thread_id": "omt_thread_1"},
+            lambda *_: "",
+        )
+
+        # Topic-group root message normalized with scope="topic" has root=msg_id.
+        m_topic_group = normalize(
+            {"msg_id": "m30", "chat_id": "g_topic", "chat_type": 2, "position": 1, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 话题群消息", "create_time": time.time(),
+             "scope": "topic", "anchor": "m30", "root_id": ""},
+            lambda *_: "",
+        )
+
+        # Topic-group root with chat_type=3 and scope="chat" fallback still counts as in_topic.
+        m_topic_group_root = normalize(
+            {"msg_id": "m31", "chat_id": "g_topic3", "chat_type": 3, "position": 1, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 话题群类型3", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "0"},
+            lambda *_: "",
+        )
+        m_topic_group_followup = normalize(
+            {"msg_id": "m32", "chat_id": "g_topic3", "chat_type": 3, "position": 2, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 话题群追问", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "m31", "parent_id": "m31"},
+            lambda *_: "",
+        )
+
+        for incoming, root in ((m_existing, "m_root"), (m_thread, "m_root"), (m_topic_group, "m30"),
+                               (m_topic_group_root, "m31"), (m_topic_group_followup, "m31")):
+            mid = incoming["id"]
+            self.assertTrue(incoming["in_topic"], mid)
+            self.hub.got.clear()
+            self.c._on_live(incoming)
+            self.assertEqual(self.handed()["message"]["id"], mid)
+            for threading_enabled in (False, True):
+                self.c.reply_in_thread = threading_enabled
+                for target in ("request", "quoted"):
+                    with self.subTest(message=mid, reply_in_thread=threading_enabled, quoted_reply_target=target):
+                        self.c.quoted_reply_target = target
+                        self.c.channel_send({"ref": f"r_{mid}_{threading_enabled}_{target}", "text": "继续",
+                                             "kind": "answer", "reply_to": mid})
+                        self.assertEqual(self.backend.sent_calls[-1]["root"], root)
+                        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_followup_inside_a_direct_chat_topic_answers_in_that_topic(self):
+        # Turn 1: a top-level request in the chat with oneself opens a topic under it.
+        self.c._on_live(message("dm_root", "c_me", 1, kind="dm", sender=ME, text="/agent test"))
+        self.handed()
+        self.c.channel_send({"ref": "r_root", "text": "收到", "kind": "answer", "reply_to": "dm_root"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "dm_root")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        # Turn 2: a follow-up written inside that topic. Feishu gives topic replies a negative position and the topic's
+        # root; the decoder leaves a direct chat without topic scope or anchor.
+        self.hub.got.clear()
+        followup = normalize(
+            {"msg_id": "dm_followup", "chat_id": "c_me", "chat_type": 1, "position": -3, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent test2", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "dm_root", "parent_id": "dm_root"},
+            lambda *_: "",
+        )
+        self.assertTrue(followup["in_topic"])
+        self.assertEqual(followup["topic_id"], "")
+        self.c._on_live(followup)
+        got = self.handed()["message"]
+        self.assertEqual((got["id"], got["chat_kind"]), ("dm_followup", "direct"))
+        self.assertNotIn("topic_id", got)
+        # The answer goes under the topic's root, never under the follow-up itself (Feishu rejects a topic opened
+        # under a message that is already inside one), whatever the reply settings are.
+        for threading_enabled in (True, False):
+            self.c.reply_in_thread = threading_enabled
+            for target in ("request", "quoted"):
+                with self.subTest(reply_in_thread=threading_enabled, quoted_reply_target=target):
+                    self.c.quoted_reply_target = target
+                    self.c.channel_send({"ref": "r_followup_%s_%s" % (threading_enabled, target), "text": "在",
+                                         "kind": "answer", "reply_to": "dm_followup"})
+                    self.assertEqual(self.backend.sent_calls[-1]["chat"], "c_me")
+                    self.assertEqual(self.backend.sent_calls[-1]["root"], "dm_root")
+                    self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+        self.assertIn(("+", "dm_followup", "DONE"), self.backend.reactions)
+
+    def test_a_direct_chat_main_stream_quote_is_not_a_topic_reply(self):
+        quote = normalize(
+            {"msg_id": "dm_quote", "chat_id": "c_me", "chat_type": 1, "position": 7, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 引用", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "dm_root", "parent_id": "dm_root"},
+            lambda *_: "",
+        )
+        self.assertFalse(quote["in_topic"])
+        self.c._on_live(quote)
+        self.handed()
+        self.c.channel_send({"ref": "r_quote", "text": "好的", "kind": "answer", "reply_to": "dm_quote"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "dm_quote")
+
+    def test_followup_inside_a_topic_group_topic_answers_under_its_root(self):
+        # In a topic group a reply carries a positive position and anchor == root, like a regular group's main-stream
+        # quote: only the chat's mode tells them apart.
+        self.backend.is_thread_chat = lambda chat: chat == "g_topic"
+        for chat, msg_id in (("g_topic", "tg_reply"), ("g1", "g_quote")):
+            request = normalize(
+                {"msg_id": msg_id, "chat_id": chat, "chat_type": 2, "position": 12, "from_id": ME,
+                 "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 追问", "create_time": time.time(),
+                 "scope": "topic", "anchor": "t_root", "root_id": "t_root", "parent_id": "t_root"},
+                lambda *_: "",
+            )
+            self.assertFalse(request["in_topic"])
+            self.hub.got.clear()
+            self.c._on_live(request)
+            self.handed()
+        self.c.channel_send({"ref": "r_tg", "text": "在", "kind": "answer", "reply_to": "tg_reply"})
+        self.assertEqual((self.backend.sent_calls[-1]["chat"], self.backend.sent_calls[-1]["root"]), ("g_topic", "t_root"))
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+        # A regular group's main-stream quote keeps the configured placement (default: under the request).
+        self.c.channel_send({"ref": "r_quote", "text": "在", "kind": "answer", "reply_to": "g_quote"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "g_quote")
+
+    def test_a_stored_topic_reply_without_the_flag_still_answers_under_its_root(self):
+        # Rows a version without the direct-chat rule stored: in_topic false, but the topic-reply position.
+        self.c._on_live(message("dm_old", "c_me", -3, kind="dm", sender=ME, text="/agent 旧行", root="dm_root",
+                                parent="dm_root", in_topic=False))
+        self.handed()
+        self.c.channel_send({"ref": "r_old", "text": "在", "kind": "answer", "reply_to": "dm_old"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "dm_root")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_a_failing_chat_mode_lookup_is_logged_and_keeps_the_configured_placement(self):
+        logged = []
+        self.hub.log = logged.append
+
+        def broken(chat):
+            raise ConnectionError("down")
+        self.backend.is_thread_chat = broken
+        self.c._on_live(message("g_q", "g1", 5, kind="group", sender=ME, text="/agent 引用", root="g_root",
+                                parent="g_root"))
+        self.handed()
+        self.c.channel_send({"ref": "r_q", "text": "在", "kind": "answer", "reply_to": "g_q"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "g_q")
+        self.assertIn("reading a chat's topic mode failed: ConnectionError", logged)
+
+    def test_a_send_without_a_message_id_is_logged_not_silent(self):
+        logged = []
+        self.hub.log = logged.append
+        self.c._on_live(message("m1", "c_me", 1, kind="dm", sender=ME, text="/agent test"))
+        self.handed()
+        self.backend.send_result = None
+        with self.assertRaises(RpcError):
+            self.c.channel_send({"ref": "r_none", "text": "答复", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual([x for x in logged if x.startswith("channel send failed")],
+                         ["channel send failed: no message id (in a thread)"])
+        # A send that raises is logged with its error type.
+        logged.clear()
+        self.backend.send_result = "m_new"
+        self.backend.send_error = ConnectionError("gateway 502")
+        with self.assertRaises(RpcError):
+            self.c.channel_send({"ref": "r_raise", "text": "答复", "kind": "answer", "reply_to": "m1"})
+        self.assertIn("channel send failed: ConnectionError", logged)
+
+    def test_disabled_quoted_followup_stays_in_main_chat_and_quotes_followup(self):
+        self.c.reply_in_thread = False
+        # Turn 1: non-topic group request -> quoted reply in main chat, no thread opened.
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/agent A"))
+        got1 = self.handed()["message"]
+        self.assertEqual(got1["thread"], "g1:m1")
+        self.c.channel_send({"ref": "r1", "text": "answer A", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m1")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+        # Reactions from #1534 still complete alongside quoted main-chat replies.
+        self.assertIn(("+", "m1", "DONE"), self.backend.reactions)
+
+        # Turn 2: user quotes the bot's main-chat answer (positive position, root_id="m1", parent_id="a1").
+        # Conversation routing still continues g1:m1, but reply placement stays in the main chat quoting m3 (not m1).
+        self.hub.got.clear()
+        m3 = normalize(
+            {"msg_id": "m3", "chat_id": "g1", "chat_type": 2, "position": 3, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent B", "create_time": time.time(),
+             "scope": "topic", "anchor": "m1", "root_id": "m1", "parent_id": "a1"},
+            lambda *_: "",
+        )
+        self.assertFalse(m3["in_topic"])
+        self.c._on_live(m3)
+        got3 = self.handed()["message"]
+        self.assertEqual(got3["thread"], "g1:m1")
+        self.c.channel_send({"ref": "r3", "text": "answer B", "kind": "answer", "reply_to": "m3"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m3")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+        self.assertIn(("+", "m3", "DONE"), self.backend.reactions)
+
+        # Direct chat quoted follow-up also stays quoted to the follow-up message while keeping thread routing.
+        self.hub.got.clear()
+        m4 = normalize(
+            {"msg_id": "m4", "chat_id": "c_dm", "chat_type": 1, "position": 4, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 私聊追问", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "dm1", "parent_id": "dm_ans1"},
+            lambda *_: "",
+        )
+        self.assertFalse(m4["in_topic"])
+        self.c._on_live(m4)
+        got4 = self.handed()["message"]
+        self.assertEqual(got4["thread"], "c_dm:dm1")
+        self.assertEqual(got4["chat_kind"], "direct")
+        self.assertNotIn("topic_id", got4)
+        self.c.channel_send({"ref": "r4", "text": "answer dm", "kind": "answer", "reply_to": "m4"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m4")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        # Turning agent_group_topics off omits thread in DM while keeping agent_reply_in_thread=False reply placement.
+        self.c.topics = False
+        self.hub.got.clear()
+        m5 = normalize(
+            {"msg_id": "m5", "chat_id": "c_dm", "chat_type": 1, "position": 5, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 关分对话", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "dm1", "parent_id": "dm_ans2"},
+            lambda *_: "",
+        )
+        self.c._on_live(m5)
+        got5 = self.handed()["message"]
+        self.assertNotIn("thread", got5)
+        self.assertEqual(got5["chat_kind"], "direct")
+        self.c.channel_send({"ref": "r5", "text": "answer dm off", "kind": "answer", "reply_to": "m5"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m5")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        self.c.quoted_reply_target = "quoted"
+        for mid in ("m3", "m4", "m5"):
+            with self.subTest(message=mid, quoted_reply_target="quoted", reply_in_thread=False):
+                self.c.channel_send({"ref": "r_quoted_" + mid, "text": "answer", "kind": "answer", "reply_to": mid})
+                self.assertEqual(self.backend.sent_calls[-1]["root"], mid)
+                self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+        self.c.topics = True
+
+        # Enabling replies in threads makes the display target configurable.
+        self.c.reply_in_thread = True
+        for target, root in (("request", "m3"), ("quoted", "m1")):
+            with self.subTest(quoted_reply_target=target, reply_in_thread=True):
+                self.c.quoted_reply_target = target
+                self.c.channel_send({"ref": "r3_thread_" + target, "text": "answer B thread", "kind": "answer", "reply_to": "m3"})
+                self.assertEqual(self.backend.sent_calls[-1]["root"], root)
+                self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_disabled_does_not_affect_larkx_send_or_push(self):
+        self.c.reply_in_thread = False
+        self.c.on_message(message("m1", "g1", 1, kind="group", text="普通消息"))
+        self.c.actions_do({"name": "larkx_send", "request_id": "req1",
+                           "args": {"chat": "g1", "text": "主动回复", "reply_to": "m1"}})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m1")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        self.c.channel_send({"ref": "p1", "text": "后台推送", "kind": "push"})
+        self.assertIsNone(self.backend.sent_calls[-1]["root"])
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_initialize_parses_agent_reply_in_thread_config(self):
+        got = {}
+
+        class Recorder:
+            def __init__(self, *args, **kwargs):
+                got["connector"] = self
+
+            def start(self):
+                pass
+
+        real = main.Connector
+        main.Connector = Recorder
+        self.addCleanup(setattr, main, "Connector", real)
+        for config, want in (
+            ({}, True),
+            ({"agent_reply_in_thread": False}, False),
+            ({"agent_reply_in_thread": True}, True),
+            ({"agent_reply_in_thread": None}, True),
+        ):
+            plugin = Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: None)
+            plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": self.dir.name}, "config": config})
+            self.assertIs(got["connector"].reply_in_thread, want, config)
 
 
 class PluginRoutingTest(unittest.TestCase):
+    def test_initialize_parses_agent_quoted_reply_target(self):
+        key = "agent_quoted_reply_target"
+        cases = (
+            ({}, "request"),
+            ({key: None}, "request"),
+            ({key: "request"}, "request"),
+            ({key: "quoted"}, "quoted"),
+            ({key: "QUOTED"}, "quoted"),
+            ({key: "  Quoted\t"}, "quoted"),
+            ({key: "invalid"}, "request"),
+            ({key: ["quoted"]}, "request"),
+        )
+        with mock.patch.object(Connector, "start"):
+            for config, target in cases:
+                with self.subTest(config=config), tempfile.TemporaryDirectory() as data_dir:
+                    plugin = Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: Backend())
+                    plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": data_dir}, "config": config})
+                    try:
+                        self.assertEqual(plugin.connector.quoted_reply_target, target)
+                    finally:
+                        plugin.connector.close()
+
     def test_channel_methods_reach_the_connector(self):
         plugin = Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: None)
 

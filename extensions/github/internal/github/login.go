@@ -1,11 +1,13 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,10 +29,11 @@ const ghCLIClientID = "178c6fc778ccc68e1d6a"
 // PRs, issues, comments, checks and CI logs, searching code and issues, commenting and reviewing, and notifications.
 const deviceScopes = "repo"
 
-// deviceLogin is what is kept in the hub's secrets for GitHub. Hubs before #1089 also kept the user's own OAuth
-// App's client_id: it is no longer read and is dropped at the next save; a token granted to it still works.
+// deviceLogin is what is kept in the hub's secrets for GitHub. InboxMessages is
+// used on hosts without a data directory and read during migration.
 type deviceLogin struct {
-	Token string `json:"token,omitempty"`
+	Token         string                        `json:"token,omitempty"`
+	InboxMessages map[string]inboxMessageRecord `json:"inbox_messages,omitempty"`
 }
 
 // devicePending is a device code waiting for the user.
@@ -42,13 +45,27 @@ type devicePending struct {
 
 // UseSecrets gives the connector the hub's store for its sign-in (the device flow's token).
 func (c *Connector) UseSecrets(s connector.Secrets) {
+	c.saving.Lock()
+	defer c.saving.Unlock()
 	c.mu.Lock()
 	c.secrets = s
+	c.dev, c.devLoaded = deviceLogin{}, false
 	c.mu.Unlock()
+	c.savedDev = nil
+	c.cursors = messageCursorSnapshot{}
+	c.inbox.mu.Lock()
+	c.inbox.messages = nil
+	c.inbox.mu.Unlock()
 }
 
 // deviceState is what the secrets keep, read once.
 func (c *Connector) deviceState(ctx context.Context) deviceLogin {
+	c.saving.Lock()
+	defer c.saving.Unlock()
+	return c.loadDevice(ctx)
+}
+
+func (c *Connector) loadDevice(ctx context.Context) deviceLogin {
 	c.mu.Lock()
 	s, loaded, d := c.secrets, c.devLoaded, c.dev
 	c.mu.Unlock()
@@ -59,23 +76,51 @@ func (c *Connector) deviceState(ctx context.Context) deviceLogin {
 	if err != nil {
 		return d
 	}
-	_ = json.Unmarshal(raw, &d)
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return d
+		}
+	}
+	c.savedDev = bytes.Clone(raw)
 	c.mu.Lock()
 	c.dev, c.devLoaded = d, true
 	c.mu.Unlock()
 	return d
 }
 
-func (c *Connector) saveDevice(ctx context.Context, d deviceLogin) error {
+// Serialize changes to the shared sealed record, without caching a write that the store rejected.
+func (c *Connector) saveDevice(ctx context.Context, change func(*deviceLogin)) error {
+	c.saving.Lock()
+	defer c.saving.Unlock()
+	d := c.loadDevice(ctx)
+	d.InboxMessages = maps.Clone(d.InboxMessages)
+	change(&d)
+	return c.saveDeviceState(ctx, d)
+}
+
+// saveDeviceState runs under saving, with d prepared from the current state.
+func (c *Connector) saveDeviceState(ctx context.Context, d deviceLogin) error {
 	c.mu.Lock()
 	s := c.secrets
-	c.dev, c.devLoaded = d, true
 	c.mu.Unlock()
 	if s == nil {
 		return errors.New("no secrets store")
 	}
-	raw, _ := json.Marshal(d)
-	return s.Save(ctx, raw)
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(raw, c.savedDev) {
+		return nil
+	}
+	if err := s.Save(ctx, raw); err != nil {
+		return err
+	}
+	c.savedDev = bytes.Clone(raw)
+	c.mu.Lock()
+	c.dev, c.devLoaded = d, true
+	c.mu.Unlock()
+	return nil
 }
 
 // viaDevice says whether the token in use is the device flow's.
@@ -136,11 +181,16 @@ func (c *Connector) startDevice(ctx context.Context) (connector.Prompt, error) {
 func (c *Connector) pollDevice(ctx context.Context) (connector.Prompt, error) {
 	c.mu.Lock()
 	p := c.pending
+	gen := c.authGen
+	var snap devicePending
+	if p != nil {
+		snap = *p
+	}
 	c.mu.Unlock()
 	if p == nil {
 		return c.startDevice(ctx)
 	}
-	if time.Now().After(p.expires) {
+	if time.Now().After(snap.expires) {
 		return c.restartDevice(ctx, "验证码过期了，换了一个新的")
 	}
 	var r struct {
@@ -148,7 +198,7 @@ func (c *Connector) pollDevice(ctx context.Context) (connector.Prompt, error) {
 		Error       string `json:"error"`
 		Interval    int    `json:"interval"`
 	}
-	err := c.postForm(ctx, "/login/oauth/access_token", url.Values{"client_id": {ghCLIClientID}, "device_code": {p.code},
+	err := c.postForm(ctx, "/login/oauth/access_token", url.Values{"client_id": {ghCLIClientID}, "device_code": {snap.code},
 		"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}}, &r)
 	if err != nil {
 		return connector.Prompt{}, err
@@ -156,12 +206,17 @@ func (c *Connector) pollDevice(ctx context.Context) (connector.Prompt, error) {
 	switch {
 	case r.AccessToken != "":
 	case r.Error == "authorization_pending":
-		return p.prompt(""), nil
+		return snap.prompt(""), nil
 	case r.Error == "slow_down":
 		c.mu.Lock()
-		p.interval = max(r.Interval, p.interval+5)
+		if c.pending == p && c.authGen == gen {
+			p.interval = max(r.Interval, p.interval+5)
+			snap = *p
+		} else {
+			snap.interval = max(r.Interval, snap.interval+5)
+		}
 		c.mu.Unlock()
-		return p.prompt(""), nil
+		return snap.prompt(""), nil
 	case r.Error == "expired_token":
 		return c.restartDevice(ctx, "验证码过期了，换了一个新的")
 	case r.Error == "access_denied":
@@ -169,12 +224,22 @@ func (c *Connector) pollDevice(ctx context.Context) (connector.Prompt, error) {
 	default:
 		return c.restartDevice(ctx, "GitHub 没有授权（"+r.Error+"）")
 	}
-	d := deviceLogin{Token: r.AccessToken}
-	if err := c.saveDevice(ctx, d); err != nil {
+	c.mu.Lock()
+	stillValid := c.pending == p && c.authGen == gen && c.source == SourceDevice
+	c.mu.Unlock()
+	if !stillValid {
+		return connector.Prompt{Step: "device", Error: "登录已取消"}, nil
+	}
+	if err := c.saveDevice(ctx, func(d *deviceLogin) { d.Token = r.AccessToken }); err != nil {
 		return connector.Prompt{}, err
 	}
 	c.mu.Lock()
-	c.token, c.pending = d.Token, nil
+	if c.pending != p || c.authGen != gen || c.source != SourceDevice {
+		c.mu.Unlock()
+		_ = c.saveDevice(ctx, func(d *deviceLogin) { d.Token = "" })
+		return connector.Prompt{Step: "device", Error: "登录已取消"}, nil
+	}
+	c.token, c.pending = r.AccessToken, nil
 	c.mu.Unlock()
 	c.check(ctx)
 	st := c.Status(ctx)
@@ -195,14 +260,18 @@ func (c *Connector) restartDevice(ctx context.Context, why string) (connector.Pr
 // Logout forgets the device flow's token. A computer's gh login is not
 // the hub's to end: choosing another source leaves it (source.go).
 func (c *Connector) Logout(ctx context.Context) error {
-	if err := c.forgetDevice(ctx); err != nil {
+	if err := c.forgetDevice(ctx, c.dataDir != ""); err != nil {
 		return err
 	}
+	c.saving.Lock()
+	c.resetAuthState()
+	err := c.removeDataMessageCursors()
+	c.saving.Unlock()
 	c.check(ctx)
-	return nil
+	return err
 }
 
-func (c *Connector) forgetDevice(ctx context.Context) error {
+func (c *Connector) forgetDevice(ctx context.Context, forgetMessages bool) error {
 	c.mu.Lock()
 	if c.source == SourceDevice {
 		c.token = ""
@@ -210,11 +279,15 @@ func (c *Connector) forgetDevice(ctx context.Context) error {
 	c.pending = nil
 	c.mu.Unlock()
 	d := c.deviceState(ctx)
-	if d.Token == "" {
+	if d.Token == "" && (!forgetMessages || len(d.InboxMessages) == 0) {
 		return nil
 	}
-	d.Token = ""
-	return c.saveDevice(ctx, d)
+	return c.saveDevice(ctx, func(d *deviceLogin) {
+		d.Token = ""
+		if forgetMessages {
+			d.InboxMessages = nil
+		}
+	})
 }
 
 // postForm posts to GitHub's web host (the device flow is not the API's), answers as JSON.
@@ -230,7 +303,10 @@ func (c *Connector) postForm(ctx context.Context, path string, form url.Values, 
 		return errors.New(Scrub(err.Error()))
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return errors.New(Scrub(err.Error()))
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnauthorized {
 		return fmt.Errorf("GitHub %s: %d", path, resp.StatusCode)
 	}

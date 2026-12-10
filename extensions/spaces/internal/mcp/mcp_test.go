@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -863,5 +864,20 @@ func TestDeleteArguments(t *testing.T) {
 	}
 	if d := asMap(t, s.done("delete", fmt.Sprintf(`{"space":%q}`, space))); d["deleted"] != "space" {
 		t.Errorf("delete space = %v", d)
+	}
+}
+
+// TestServerVersionMatchesManifest keeps the version the MCP server reports equal to the extension's.
+func TestServerVersionMatchesManifest(t *testing.T) {
+	raw, err := os.ReadFile("../../persona-extension.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct{ Version string }
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Version != serverVersion {
+		t.Fatalf("serverVersion = %q, manifest version = %q", serverVersion, m.Version)
 	}
 }

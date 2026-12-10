@@ -16,6 +16,7 @@ const pageUI = "papers"
 type app struct {
 	mu      sync.RWMutex
 	client  *client
+	locale  string
 	lastOK  time.Time
 	lastErr error
 }
@@ -23,6 +24,11 @@ type app struct {
 func newApp() *app { return &app{client: newClient("https://export.arxiv.org")} }
 
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
+	a.mu.Lock()
+	if in != nil {
+		a.locale = in.Hub.Locale
+	}
+	a.mu.Unlock()
 	return nil, nil
 }
 
@@ -39,7 +45,7 @@ func (a *app) record(err error) {
 func (a *app) status() map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	out := map[string]any{"state": "ok", "account": "arXiv 公开研究论文"}
+	out := map[string]any{"state": "ok", "account": accountFor(a.locale)}
 	if a.lastErr != nil {
 		out["error"] = clipText(a.lastErr.Error(), 200)
 		out["state"] = "error"

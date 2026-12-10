@@ -52,13 +52,13 @@ func TestDegradedConfigurations(t *testing.T) {
 			return []string{"-memory-dir", empty}
 		}, func(t *testing.T, st *store.State) {
 			for _, e := range st.Entries {
-				if e.Origin == entry.Handwritten {
-					t.Errorf("a hand-written entry from an empty directory: %+v", e)
+				if entry.IsAssistantNote(e.Origin) {
+					t.Errorf("an assistant note entry from an empty directory: %+v", e)
 				}
 			}
 		}},
 		{"kb.owner with the name only", func(t *testing.T, dir, kb string) []string {
-			if err := os.WriteFile(filepath.Join(kb, "owner.json"), []byte(`{"name":"Sam Rivera"}`), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(kb, "owner.json"), []byte(`{"name":"Psi Synthex"}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			return nil

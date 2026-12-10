@@ -50,7 +50,11 @@ func fakeArchiveAPI(t *testing.T) (*Connector, *[]string) {
 
 func TestChangesArchiveAThreadOnce(t *testing.T) {
 	c, seen := fakeArchiveAPI(t)
-	batches, next, more, err := c.Changes(context.Background(), "", 20)
+	// Pin the first-run window before the fixed November fixtures: with an empty cursor the
+	// product defaults `since` to time.Now()-archiveFirstDays, a rolling window that passes the
+	// frozen fixture dates as real time advances.
+	firstCursor := encode(archiveCursor{Since: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)})
+	batches, next, more, err := c.Changes(context.Background(), firstCursor, 20)
 	if err != nil || more || len(batches) != 1 {
 		t.Fatalf("%d batches, more %v, %v", len(batches), more, err)
 	}
@@ -170,7 +174,9 @@ func fakeBusyArchiveAPI(t *testing.T) *Connector {
 func TestChangesArchiveEveryPageOfABusyThread(t *testing.T) {
 	c := fakeBusyArchiveAPI(t)
 	got := map[string][]string{}
-	cursor := ""
+	// Fixed first-run window covering the frozen November thread fixtures (see the note in
+	// TestChangesArchiveAThreadOnce about the rolling empty-cursor default).
+	cursor := encode(archiveCursor{Since: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)})
 	for range 2 { // the second run, from the cursor, brings nothing the first missed
 		batches, next, _, err := c.Changes(context.Background(), cursor, 20)
 		if err != nil {

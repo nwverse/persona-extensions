@@ -39,17 +39,20 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.server = fake_oci.FakeRegistry()
-        data = archive(self.candidate["manifest"])
-        obj = oci.manifest("demo", "2.0.0", oci.digest(data), len(data))
-        encoded = oci.manifest_bytes(obj)
-        ref = oci.digest(encoded)
-        self.server.blobs.update({oci.digest(data): data, oci.digest(oci.EMPTY_CONFIG): oci.EMPTY_CONFIG})
-        self.server.manifests.update({"2.0.0": encoded, ref: encoded})
-        self.candidate["packages"] = [{"url": oci.package_url("demo", ref), "sha256": oci.digest(data)[7:], "size": len(data)}]
+        self.candidate["packages"] = [self.registry_package(self.candidate["manifest"])]
         raw, _ = catalog.verified(self.catalog_path)
         self.plan = {"repository_id": publisher.CLEANED_REPOSITORY_ID, "head_sha": SHA, "mode": "versions",
                      "base_payload_sha256": oci.digest(raw), "entries": [self.candidate], "release_receipts": [],
                      "removed_ids": [], "catalog_update_required": True}
+
+    def registry_package(self, manifest):
+        data = archive(manifest)
+        extension_id, version = manifest["id"], manifest["version"]
+        encoded = oci.manifest_bytes(oci.manifest(extension_id, version, oci.digest(data), len(data)))
+        ref = oci.digest(encoded)
+        self.server.blobs.update({oci.digest(data): data, oci.digest(oci.EMPTY_CONFIG): oci.EMPTY_CONFIG})
+        self.server.manifests.update({version: encoded, ref: encoded})
+        return {"url": oci.package_url(extension_id, ref), "sha256": oci.digest(data)[7:], "size": len(data)}
 
     def args(self, **changes):
         values = dict(repository=publisher.FINAL_REPOSITORY, repository_id=publisher.CLEANED_REPOSITORY_ID,
@@ -119,6 +122,30 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
             with self.subTest(command=command), self.assertRaisesRegex(ValueError, "binary"):
                 publisher.check_archive(archive(invalid), invalid)
 
+    def test_skill_programs_must_all_be_executable_regular_files(self):
+        programs = {"tool": {"linux-amd64": "bin/tool-linux-amd64", "windows-amd64": "bin/tool-windows-amd64.exe"}}
+        m = dict(self.entry["manifest"], contributes={"skills": [
+            {"id": "demo-skill", "dir": "skills/demo", "agents": True, "programs": programs}]})
+        skill = ("skills/demo/SKILL.md", b"# Demo\n", 0o644)
+        linux = ("bin/tool-linux-amd64", b"\x7fELF", 0o755)
+        windows = ("bin/tool-windows-amd64.exe", b"MZ", 0o755)
+        # Programs ship to other computers: every declared build is checked whatever the package's platform.
+        for platform in ("any", "linux-amd64", "darwin-arm64"):
+            with self.subTest(platform=platform):
+                self.assertEqual(publisher.check_archive(archive(m, [skill, linux, windows]), m, strict=True,
+                                                         platform=platform), [])
+        for files in ([skill, linux], [skill, windows], [skill, linux, ("bin/tool-windows-amd64.exe", b"MZ", 0o644)]):
+            with self.subTest(files=[f[0] for f in files]), self.assertRaisesRegex(ValueError, "binary"):
+                publisher.check_archive(archive(m, files), m)
+        unsafe = dict(m, contributes={"skills": [dict(m["contributes"]["skills"][0],
+                                                     programs={"tool": {"linux-amd64": "../tool"}})]})
+        with self.assertRaisesRegex(ValueError, "binary"):
+            publisher.check_archive(archive(unsafe, [skill, linux]), unsafe)
+        for shape in (["bin/tool"], {"tool": "bin/tool"}):
+            bad = dict(m, contributes={"skills": [dict(m["contributes"]["skills"][0], programs=shape)]})
+            with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, "programs"):
+                publisher.check_archive(archive(bad, [skill, linux, windows]), bad)
+
     def test_invalid_runtime_command_shapes_fail_closed(self):
         for command in (None, ["bin/demo"], 123):
             m = dict(self.entry["manifest"], runtime={"command": command})
@@ -136,6 +163,73 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
         self.assertEqual(calls, [oci.repository("demo")])
         token_call = next(c for c in self.server.calls if "/token?" in c[1])
         self.assertNotIn("Authorization", token_call[2])
+
+    def test_publish_preserves_one_signed_baseline_until_the_floor_returns(self):
+        old = self.entry["manifest"]
+        old["engines"] = {"persona": ">=202611230000"}
+        self.entry["packages"] = [self.registry_package(old)]
+        self.entry["l10n"] = {"en": {"name": "Compatible demo"}}
+        baseline = copy.deepcopy(catalog.release_fields(self.entry))
+        body = self.body
+        factory = lambda path: oci.Registry(path, transport=self.server)
+        for version, requirement, fallback in (
+            ("2.0.0", ">=202611260000", True),
+            ("2.1.0", ">=202611260000", True),
+            ("2.2.0", ">=202611250000 <202701010000", True),
+            ("3.0.0", ">=202611230000", False),
+            ("3.1.0", None, False),
+        ):
+            with self.subTest(version=version):
+                raw, _ = self.write_signed(body)
+                manifest = self.candidate["manifest"]
+                manifest["version"] = version
+                if requirement:
+                    manifest["engines"] = {"persona": requirement}
+                else:
+                    manifest.pop("engines")
+                if fallback:
+                    manifest["configuration"] = {"type": "object", "properties": {
+                        "example": {"type": "string", "section": "advanced"},
+                    }}
+                else:
+                    manifest.pop("configuration", None)
+                self.candidate["packages"] = [self.registry_package(manifest)]
+                plan = dict(self.plan, base_payload_sha256=oci.digest(raw))
+                body = catalog.loads(publisher.generate_payload(plan, self.catalog_path, SHA, factory))
+                entry = body["extensions"][0]
+                if fallback:
+                    self.assertEqual(catalog.release_fields(entry), baseline)
+                    self.assertEqual(entry["releases"], [catalog.release_fields(self.candidate)])
+                else:
+                    self.assertEqual(entry, self.candidate)
+                raw, _ = self.write_signed(body)
+                self.assertEqual(publisher.desired_entries(body, "versions"), [])
+                unchanged = dict(plan, base_payload_sha256=oci.digest(raw), entries=[], catalog_update_required=False)
+                self.server.calls.clear()
+                self.assertEqual(publisher.unchanged_catalog(unchanged, self.catalog_path, SHA, factory),
+                                 self.catalog_path.read_bytes())
+                if fallback:
+                    old_digest = "sha256:" + baseline["packages"][0]["sha256"]
+                    new_digest = "sha256:" + self.candidate["packages"][0]["sha256"]
+                    for ref in (old_digest, new_digest):
+                        self.assertTrue(any(call[1].endswith("/blobs/" + ref) for call in self.server.calls))
+
+    def test_new_extension_with_a_floor_stays_single(self):
+        self.candidate["manifest"]["engines"] = {"persona": ">=202611260000"}
+        self.candidate["packages"] = [self.registry_package(self.candidate["manifest"])]
+        raw, _ = self.write_signed(dict(self.body, extensions=[]))
+        plan = dict(self.plan, base_payload_sha256=oci.digest(raw))
+        body = catalog.loads(publisher.generate_payload(plan, self.catalog_path, SHA,
+            lambda path: oci.Registry(path, transport=self.server)))
+        self.assertEqual(body["extensions"], [self.candidate])
+
+    def test_nested_metadata_update_reuses_current_package_and_translations(self):
+        current = self.candidate["manifest"]
+        current["engines"] = {"persona": ">=202611260000"}
+        release = dict(catalog.release_fields(self.candidate), l10n={"en": {"name": "New demo"}})
+        self.entry["releases"] = [release]
+        with mock.patch.object(publisher.manifests, "tags", return_value=["new"]):
+            self.assertEqual(publisher.desired_entries(self.body, "versions"), [dict(release, tags=["new"])])
 
     def test_image_capture_does_not_raise_the_json_gate_limit(self):
         payload = b" " * (publisher.MANIFEST_MOST + 1)
@@ -168,6 +262,11 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
                          catalog.inventory_hash([catalog.entry_inventory(self.candidate)]))
 
     def test_metadata_only_refresh_reuses_packages_and_generates_new_payload(self):
+        demo_l10n = {"demo": {"en": {"name": "Demo", "description": "Synthetic English copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "合成の日本語コピー。", "tags": ["デモ"]}}}
+        # The signed catalog already carries the registry text, so the l10n drift signal is false and the
+        # empty plan stays catalog_update_required=False; refresh_metadata still forces generation.
+        self.candidate["l10n"] = copy.deepcopy(demo_l10n["demo"])
         self.body["extensions"] = [copy.deepcopy(self.candidate)]
         raw, _ = self.write_signed(self.body)
         plan = dict(self.plan, base_payload_sha256=oci.digest(raw), entries=[], catalog_update_required=False)
@@ -175,18 +274,87 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
                          catalog=str(self.catalog_path), refresh_metadata=True)
         pathlib.Path(args.plan).write_bytes(catalog.encode(plan))
         metadata = {"downloads_updated_at": "2026-01-02T03:04:05Z", "downloads": {"demo": 123}}
-        with mock.patch.object(publisher, "cutover_gate"), mock.patch.object(publisher.downloads, "snapshot", return_value=metadata):
+        with mock.patch.object(publisher, "cutover_gate"), \
+             mock.patch.object(publisher.catalog_l10n, "load_registry", return_value=demo_l10n), \
+             mock.patch.object(publisher.downloads, "snapshot", return_value=metadata):
             publisher.catalog_phase(args, lambda p: oci.Registry(p, transport=self.server))
         result = catalog.loads((self.directory / "refreshed/payload.json").read_bytes())
         self.assertEqual(result["extensions"][0]["downloads"], 123)
         self.assertEqual(result["extensions"][0]["packages"], self.candidate["packages"])
+        self.assertEqual(result["extensions"][0]["l10n"], demo_l10n["demo"])
         self.assertFalse((self.directory / "refreshed/catalog.json").exists())
         self.assertFalse(any(c[0] in ("POST", "PUT", "DELETE") for c in self.server.calls))
+
+    def test_l10n_registry_only_drift_empty_plan_still_generates_payload(self):
+        # A registry-only translation change has no version entries or removed ids, but must still
+        # regenerate the catalog; the plan flag is set as push() computes it.
+        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New English marketplace copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "新しい日本語の説明。", "tags": ["デモ"]}}}
+        self.body["extensions"] = [copy.deepcopy(self.candidate)]
+        raw, _ = self.write_signed(self.body)
+        plan = dict(self.plan, base_payload_sha256=oci.digest(raw), entries=[], removed_ids=[],
+                    catalog_update_required=True)
+        args = self.args(plan=str(self.directory / "plan-l10n.json"),
+                         output=str(self.directory / "l10n-out"), catalog=str(self.catalog_path))
+        pathlib.Path(args.plan).write_bytes(catalog.encode(plan))
+        metadata = {"downloads_updated_at": "2026-01-02T03:04:05Z", "downloads": {"demo": 9}}
+        with mock.patch.object(publisher, "cutover_gate"), \
+             mock.patch.object(publisher.catalog_l10n, "load_registry", return_value=demo_l10n), \
+             mock.patch.object(publisher.downloads, "snapshot", return_value=metadata), \
+             mock.patch.object(publisher, "generate_payload", wraps=publisher.generate_payload) as generate:
+            publisher.catalog_phase(args, lambda p: oci.Registry(p, transport=self.server))
+        self.assertTrue(generate.called, "catalog_phase must call generate_payload for l10n-only drift")
+        payload_path = self.directory / "l10n-out" / "payload.json"
+        self.assertTrue(payload_path.exists())
+        result = catalog.loads(payload_path.read_bytes())
+        self.assertEqual(result["extensions"][0]["l10n"], demo_l10n["demo"])
+        self.assertEqual(result["extensions"][0]["downloads"], 9)
+
+    def test_validate_plan_rejects_l10n_drift_signal_mismatch(self):
+        # The empty version plan must really be empty: sign the candidate (the same 2.0.0 manifest the
+        # source mocks return) so desired_entries() has no version difference. The only drift is the
+        # registry translations absent from the signed catalog.
+        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "新しい説明。", "tags": ["デモ"]}}}
+        self.body["extensions"] = [copy.deepcopy(self.candidate)]
+        raw, _ = self.write_signed(self.body)
+        _, raw_body = catalog.verified(self.catalog_path)
+        with mock.patch.object(publisher.catalog_l10n, "load_registry", return_value=demo_l10n):
+            self.assertEqual(publisher.desired_entries(raw_body, "versions"), [])
+            plan = dict(self.plan, base_payload_sha256=oci.digest(raw), entries=[], removed_ids=[],
+                        catalog_update_required=False)
+            with self.assertRaisesRegex(ValueError, "catalog-update signal"):
+                publisher.validate_plan(plan, raw, raw_body, SHA)
+
+    def test_push_plan_flag_includes_registry_l10n_drift_with_empty_versions(self):
+        # push() itself must compute the l10n drift signal when the version plan is empty; it must not
+        # construct a registry client because there are no package entries to publish or verify.
+        demo_l10n = {"demo": {"en": {"name": "Demo EN", "description": "New copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "新しい説明。", "tags": ["デモ"]}}}
+        self.body["extensions"] = [copy.deepcopy(self.candidate)]
+        self.write_signed(self.body)
+        output = self.directory / "push-l10n"
+        args = self.args(mode="versions", output=str(output), catalog=str(self.catalog_path))
+        env = {**os.environ, "GHCR_TOKEN": "synthetic-token", "GITHUB_ACTOR": "synthetic-user"}
+        with mock.patch.object(publisher, "cutover_gate"), \
+             mock.patch.object(publisher.catalog_l10n, "load_registry", return_value=demo_l10n), \
+             mock.patch.object(publisher.oci, "Registry") as registry_cls, \
+             mock.patch.dict(os.environ, env, clear=True):
+            publisher.push(args)
+        plan = catalog.loads((output / "plan.json").read_bytes())
+        self.assertEqual(plan["entries"], [])
+        self.assertEqual(plan["removed_ids"], [])
+        self.assertIs(plan["catalog_update_required"], True)
+        registry_cls.assert_not_called()
 
     def test_downloads_failure_prevents_payload_output(self):
         args = self.args(plan=str(self.directory / "plan.json"), output=str(self.directory / "failed"), catalog=str(self.catalog_path))
         pathlib.Path(args.plan).write_bytes(catalog.encode(self.plan))
-        with mock.patch.object(publisher, "cutover_gate"), mock.patch.object(publisher.downloads, "snapshot", side_effect=ValueError("synthetic unavailable")):
+        demo_l10n = {"demo": {"en": {"name": "Demo", "description": "Synthetic English copy.", "tags": ["Demo"]},
+                               "ja": {"name": "デモ", "description": "合成の日本語コピー。", "tags": ["デモ"]}}}
+        with mock.patch.object(publisher, "cutover_gate"), \
+             mock.patch.object(publisher.catalog_l10n, "load_registry", return_value=demo_l10n), \
+             mock.patch.object(publisher.downloads, "snapshot", side_effect=ValueError("synthetic unavailable")):
             with self.assertRaisesRegex(ValueError, "unavailable"):
                 publisher.catalog_phase(args, lambda p: oci.Registry(p, transport=self.server))
         self.assertFalse((self.directory / "failed/payload.json").exists())

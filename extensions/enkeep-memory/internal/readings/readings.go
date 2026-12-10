@@ -1,4 +1,4 @@
-// Package readings computes the readings of design §9.2 over the two weeks ending on a day, one or more per facet,
+// Package readings computes the two-week facet readings ending on a day, one or more per facet,
 // none standing in for another:
 //
 //	①  R1, R1.recur, R2         (internal/signals: the correction ledger)
@@ -340,7 +340,7 @@ func newCardIndex(st *store.State) *cardIndex {
 			continue
 		}
 		for _, ev := range e.Evidence {
-			ix.evs = append(ix.evs, cardEv{e: e, ref: ev.Ref, day: ev.Day, quote: norm.Q(ev.Quote)})
+			ix.evs = append(ix.evs, cardEv{e: e, ref: ev.Ref, day: ev.Day, quote: norm.Q(st.QuoteOf(ev))})
 		}
 	}
 	sort.Slice(ix.evs, func(i, j int) bool { return ix.evs[i].e.ID < ix.evs[j].e.ID })

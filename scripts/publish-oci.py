@@ -19,6 +19,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog
+import catalog_l10n
 import downloads
 import icons
 import index
@@ -204,6 +205,16 @@ def check_archive(data, expected, strict=False, platform="any"):
     # Node programs are shipped to other computers: hub checks all declared node commands.
     for path in actual.get("node", {}).get("command", {}).values():
         required(path, True)
+    # So are a skill's programs (contributes.skills[].programs, nwverse/persona#16265): the hub hands each computer
+    # that runs the skill its own platform's build, so every declared build is in every package.
+    for m in (actual, expected):
+        for skill in m.get("contributes", {}).get("skills", []):
+            programs = skill.get("programs") or {}
+            if not isinstance(programs, dict) or not all(isinstance(c, dict) for c in programs.values()):
+                raise ValueError("archive skill programs are not platform maps")
+            for builds in programs.values():
+                for path in builds.values():
+                    required(path, True)
     runtime = actual.get("runtime", {})
     if runtime.get("mode") == "deno":
         source = runtime.get("source", {})
@@ -323,20 +334,26 @@ def source_inventory():
 def desired_entries(body, mode):
     if mode == "bootstrap":
         # Do not derive already published versions from a new build or from the former repository.
-        if len(body["extensions"]) != 14 or any(len(e["packages"]) != 1 or catalog.package_platform(e["packages"][0]) != "any"
-                                                for e in body["extensions"]):
+        if len(body["extensions"]) != catalog.BOOTSTRAP_ENTRY_COUNT or any(
+                "releases" in e or len(e["packages"]) != 1 or catalog.package_platform(e["packages"][0]) != "any"
+                for e in body["extensions"]):
             raise ValueError("bootstrap expects the frozen 14 any-platform packages")
         return copy.deepcopy(body["extensions"])
     prior = {e["manifest"]["id"]: e for e in body["extensions"]}
     result = []
     for owned in source_inventory():
         m = owned["manifest"]
-        old = prior.get(m["id"])
-        if old and old["manifest"]["version"] == m["version"]:
-            if old["manifest"] != m:
+        previous = prior.get(m["id"])
+        catalog.check_source_release(m, previous)
+        old = catalog.current_release(previous) if previous else None
+        if old is not None and old["manifest"]["version"] == m["version"]:
+            if catalog.canonical_json(old["manifest"]) != catalog.canonical_json(m):
                 raise ValueError("same-version manifest changed; bump version before publishing")
-            if catalog.entry_inventory(old) != owned:
-                result.append(dict(copy.deepcopy(owned), packages=copy.deepcopy(old["packages"])))
+            if catalog.entry_inventory(previous) != owned or len(previous.get("releases", ())) > 1:
+                update = dict(copy.deepcopy(owned), packages=copy.deepcopy(old["packages"]))
+                if "l10n" in old:
+                    update["l10n"] = copy.deepcopy(old["l10n"])
+                result.append(update)
             continue
         result.append(dict(owned, packages=[]))
     if result and any(not p["url"].startswith("oci:") for e in body["extensions"] for p in e["packages"]):
@@ -374,9 +391,13 @@ def push(args):
     output = pathlib.Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
     removed = sorted({e["manifest"]["id"] for e in body["extensions"]} - set(manifests.ids())) if args.mode == "versions" else []
+    # A catalog-l10n.json-only copy change has no version entries, but it still must regenerate and
+    # re-sign the catalog; the same drift recomputation in validate_plan keeps the plan signal honest.
+    l10n_changed = bool(catalog_l10n.catalog_diff_ids(catalog_l10n.load_registry(), body))
     plan = {"repository_id": CLEANED_REPOSITORY_ID, "head_sha": args.head_sha, "mode": args.mode,
             "base_payload_sha256": oci.digest(original), "entries": [], "release_receipts": [],
-            "removed_ids": removed, "catalog_update_required": bool(entries or removed)}
+            "removed_ids": removed,
+            "catalog_update_required": bool(entries or removed or l10n_changed)}
     for entry in entries:
         m = entry["manifest"]
         registry = oci.Registry(oci.repository(m["id"]), token, username)
@@ -422,14 +443,22 @@ def validate_plan(plan, original, body, head_sha):
         raise ValueError("unknown publication plan mode")
     expected = desired_entries(body, plan["mode"])
     removed = sorted({e["manifest"]["id"] for e in body["extensions"]} - set(manifests.ids())) if plan["mode"] == "versions" else []
-    if plan.get("removed_ids") != removed or plan.get("catalog_update_required") is not bool(expected or removed):
-        raise ValueError("plan deletion inventory or catalog-update signal differs from trusted checkout")
+    if plan.get("removed_ids") != removed:
+        raise ValueError("plan deletion inventory differs from trusted checkout")
+    # Recompute the registry drift exactly as push() did when it wrote catalog_update_required, so a
+    # translation-only change cannot be routed through the unchanged-catalog no-op path.
+    l10n_changed = bool(catalog_l10n.catalog_diff_ids(catalog_l10n.load_registry(), body))
+    if plan.get("catalog_update_required") is not bool(expected or removed or l10n_changed):
+        raise ValueError("plan catalog-update signal differs from trusted checkout")
     entries = plan["entries"]
     if len(entries) != len(expected):
         raise ValueError("plan is incomplete")
     for actual, wanted in zip(entries, expected):
-        if set(actual) != set(wanted) or catalog.entry_inventory(actual) != catalog.entry_inventory(wanted):
+        if (set(actual) != set(wanted) or catalog.canonical_json(catalog.entry_inventory(actual)) !=
+                catalog.canonical_json(catalog.entry_inventory(wanted))):
             raise ValueError("plan manifest, tags or replaces differ from trusted checkout")
+        if actual.get("l10n") != wanted.get("l10n"):
+            raise ValueError("plan translations differ from the signed catalog")
         if plan["mode"] == "bootstrap":
             if len(actual["packages"]) != len(wanted["packages"]):
                 raise ValueError("bootstrap package count changed")
@@ -441,11 +470,35 @@ def validate_plan(plan, original, body, head_sha):
                 raise ValueError("tags-only update must retain immutable package descriptors")
         elif len(actual["packages"]) != 1 or set(actual["packages"][0]) != {"url", "sha256", "size"}:
             raise ValueError("new versions must have one any-platform archive")
-    validation = dict(body, extensions=entries)
-    # A package plan is not yet the complete ranked metadata snapshot.
-    validation.pop("downloads_updated_at", None)
-    catalog.validate_payload(validation)
     return entries
+
+
+def published_entry(current, previous):
+    entry = copy.deepcopy(current)
+    if catalog.needs_fallback(entry["manifest"], previous):
+        release = catalog.release_fields(entry)
+        for key in release:
+            del entry[key]
+        entry.update(copy.deepcopy(catalog.release_fields(previous)), releases=[release])
+    return entry
+
+
+def verify_entry_packages(entry, registry_factory, strict=False):
+    extension_id = entry["manifest"]["id"]
+    registry = registry_factory(oci.repository(extension_id))
+    current = catalog.current_release(entry)
+    for release in (entry, *entry.get("releases", ())):
+        # A historical archive cannot be checked against an icon from today's source tree.
+        archive_entry = catalog.release_fields(release)
+        if release is current and "icon" in entry:
+            archive_entry["icon"] = entry["icon"]
+        for package in release["packages"]:
+            if not package["url"].startswith("oci:"):
+                raise ValueError("bootstrap must finish before verifying an OCI catalog")
+            platform = catalog.package_platform(package)
+            oci.verify_package(registry, extension_id, release["manifest"]["version"], package,
+                               archive_validator=lambda data: check_entry_archive(
+                                   data, archive_entry, strict and release is current, platform))
 
 
 def unchanged_catalog(plan, catalog_path, head_sha, registry_factory=oci.Registry):
@@ -456,35 +509,25 @@ def unchanged_catalog(plan, catalog_path, head_sha, registry_factory=oci.Registr
     if entries or plan["removed_ids"]:
         raise ValueError("unchanged catalog requires an empty version plan")
     for entry in body["extensions"]:
-        m = entry["manifest"]
-        registry = registry_factory(oci.repository(m["id"]))
-        for package in entry["packages"]:
-            if not package["url"].startswith("oci:"):
-                raise ValueError("a current catalog must contain OCI references")
-            oci.verify_package(registry, m["id"], m["version"], package,
-                               archive_validator=lambda data: check_entry_archive(data, entry, platform=catalog.package_platform(package)))
+        verify_entry_packages(entry, registry_factory)
     return envelope
 
 
-def generate_payload(plan, catalog_path, head_sha, registry_factory=oci.Registry, metadata=None):
+def generate_payload(plan, catalog_path, head_sha, registry_factory=oci.Registry, metadata=None,
+                     l10n_registry=None):
     original, body = catalog.verified(catalog_path)
     entries = validate_plan(plan, original, body, head_sha)
-    # Construct clients with NO credentials. Do not reuse the publisher's authenticated clients/tokens.
-    for entry in entries:
-        m = entry["manifest"]
-        registry = registry_factory(oci.repository(m["id"]))
-        for package in entry["packages"]:
-            strict = plan["mode"] == "versions" and not next(
-                (old["manifest"]["version"] == m["version"] for old in body["extensions"] if old["manifest"]["id"] == m["id"]), False)
-            oci.verify_package(registry, m["id"], m["version"], package,
-                               archive_validator=lambda data: check_entry_archive(data, entry, strict, catalog.package_platform(package)))
-            print(m["id"] + ": anonymous manifest/config/archive verified")
     inventory = source_inventory()
     present = {e["manifest"]["id"] for e in inventory}
-    merged = {e["manifest"]["id"]: e for e in body["extensions"]
-              if plan["mode"] == "bootstrap" or e["manifest"]["id"] in present}
-    updated_ids = {e["manifest"]["id"] for e in entries}
-    merged.update({e["manifest"]["id"]: copy.deepcopy(e) for e in entries})
+    prior = {e["manifest"]["id"]: e for e in body["extensions"]}
+    merged = {extension_id: entry for extension_id, entry in prior.items()
+              if plan["mode"] == "bootstrap" or extension_id in present}
+    updated_ids = set()
+    for entry in entries:
+        extension_id = entry["manifest"]["id"]
+        updated_ids.add(extension_id)
+        merged[extension_id] = (published_entry(entry, prior.get(extension_id)) if plan["mode"] == "versions"
+                                else copy.deepcopy(entry))
     body["extensions"] = [merged[k] for k in sorted(merged)]
     # Icons are tied to the trusted source SHA, never a mutable branch or tag.
     for entry in body["extensions"]:
@@ -503,18 +546,22 @@ def generate_payload(plan, catalog_path, head_sha, registry_factory=oci.Registry
     body["generation"] = {"repository": FINAL_REPOSITORY, "repository_id": CLEANED_REPOSITORY_ID,
                           "base_catalog_hash": oci.digest(original), "source_commit": head_sha,
                           "source_inventory_hash": catalog.inventory_hash(inventory), "mode": plan["mode"]}
-    # Verify every retained OCI reference too, not just the newly uploaded versions.
+    # Source-owned marketplace translations (catalog-l10n.json) embed into the current release slot;
+    # the signed baseline compatibility release above is preserved verbatim by published_entry.
+    if l10n_registry is not None:
+        catalog_l10n.apply(body, l10n_registry)
+    catalog.validate_payload(body)
+    # Use anonymous clients for every release, including the signed compatibility packages.
     for entry in body["extensions"]:
-        if entry["manifest"]["id"] in updated_ids:
-            continue
-        m = entry["manifest"]
-        registry = registry_factory(oci.repository(m["id"]))
-        for package in entry["packages"]:
-            if not package["url"].startswith("oci:"):
-                raise ValueError("bootstrap must finish before publishing new-version catalogs")
-            oci.verify_package(registry, m["id"], m["version"], package,
-                               archive_validator=lambda data: check_entry_archive(data, entry, platform=catalog.package_platform(package)))
-    return catalog.encode(catalog.validate_payload(body))
+        extension_id = entry["manifest"]["id"]
+        previous = prior.get(extension_id)
+        current = catalog.current_release(entry)["manifest"]
+        strict = plan["mode"] == "versions" and (
+            previous is None or catalog.current_release(previous)["manifest"]["version"] != current["version"])
+        verify_entry_packages(entry, registry_factory, strict)
+        if extension_id in updated_ids:
+            print(extension_id + ": anonymous manifest/config/archive verified")
+    return catalog.encode(body)
 
 
 def catalog_phase(args, registry_factory=oci.Registry):
@@ -534,8 +581,15 @@ def catalog_phase(args, registry_factory=oci.Registry):
     _, current = catalog.verified(args.catalog)
     ids = ({e["manifest"]["id"] for e in current["extensions"]} if plan["mode"] == "bootstrap"
            else set(manifests.ids()))
+    # Source-owned en/ja marketplace copy must cover every generated entry before any network work.
+    l10n_registry = catalog_l10n.load_registry()
+    catalog_l10n.check_present(l10n_registry, ids)
+    tagged = ({e["manifest"]["id"] for e in current["extensions"] if e.get("tags")} if plan["mode"] == "bootstrap"
+              else {eid for eid in ids if manifests.tags(eid)})
+    catalog_l10n.check_tag_coverage(l10n_registry, tagged, ids - tagged)
     metadata = downloads.snapshot(ids)
-    payload = generate_payload(plan, args.catalog, args.head_sha, registry_factory, metadata=metadata)
+    payload = generate_payload(plan, args.catalog, args.head_sha, registry_factory, metadata=metadata,
+                               l10n_registry=l10n_registry)
     (output / "payload.json").write_bytes(payload)
     print("anonymous gate: ok; payload ready for independent secret signing step")
 

@@ -10,11 +10,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Task states in the self-contained ATS state machine.
@@ -56,6 +59,14 @@ const (
 	PermissionReadOnlyDash = "read-only"
 	PermissionDefault      = "default"
 )
+
+// Agent engines ATS can request when it creates a session.
+const (
+	AgentClaude = "claude"
+	AgentCodex  = "codex"
+)
+
+var agentTypePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 // Priority levels for offline-compute-style multi-factor scheduling.
 const (
@@ -137,6 +148,14 @@ type Attempt struct {
 	WorkerID       string     `json:"worker_id"`
 	Machine        string     `json:"machine,omitempty"`
 	ModelTier      string     `json:"model_tier,omitempty"`
+	Launcher       string     `json:"launcher,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	SessionID      string     `json:"session_id,omitempty"`
+	Worktree       string     `json:"worktree,omitempty"`
+	BaseSHA        string     `json:"base_sha,omitempty"`
+	HeadSHA        string     `json:"head_sha,omitempty"`
+	Dirty          *bool      `json:"dirty,omitempty"` // nil 表示未取得工作树检查结果
+	FullReply      string     `json:"full_reply,omitempty"`
 	Harness        string     `json:"harness,omitempty"`
 	State          string     `json:"state"`
 	LeasedAt       time.Time  `json:"leased_at"`
@@ -147,6 +166,9 @@ type Attempt struct {
 	ErrorClass     string     `json:"error_class,omitempty"`
 	Verdict        string     `json:"verdict,omitempty"`
 	Summary        string     `json:"summary,omitempty"`
+
+	TodoAttachError   string `json:"todo_attach_error,omitempty"`
+	TodoDetachPending bool   `json:"todo_detach_pending,omitempty"`
 }
 
 // EvidenceReport stores a verification report from an attempt.
@@ -162,9 +184,19 @@ type EvidenceReport struct {
 	ErrorClass string    `json:"error_class,omitempty"`
 	ExitCode   *int      `json:"exit_code,omitempty"`
 	Message    string    `json:"message,omitempty"`
+	Launcher   string    `json:"launcher,omitempty"`
+	Model      string    `json:"model,omitempty"`
+	SessionID  string    `json:"session_id,omitempty"`
+	Worktree   string    `json:"worktree,omitempty"`
+	BaseSHA    string    `json:"base_sha,omitempty"`
+	HeadSHA    string    `json:"head_sha,omitempty"`
+	Dirty      *bool     `json:"dirty,omitempty"`
+	FullReply  string    `json:"full_reply,omitempty"`
 	// Summary is the end of the agent's last reply in this attempt: what it says it did and found.
 	Summary   string     `json:"summary,omitempty"`
 	Artifacts []Artifact `json:"artifacts,omitempty"`
+
+	TodoAttachError string `json:"todo_attach_error,omitempty"`
 }
 
 // Task is a persistent unit of work in the ATS queue.
@@ -183,6 +215,9 @@ type Task struct {
 	ModelTier          string            `json:"model_tier"`
 	QuotaWeight        float64           `json:"quota_weight"`
 	Machine            string            `json:"machine,omitempty"`
+	AgentType          string            `json:"agent_type,omitempty"`
+	Model              string            `json:"model,omitempty"`
+	Launcher           string            `json:"launcher,omitempty"`
 	PermissionProfile  string            `json:"permission_profile"`
 	Workspace          WorkspaceSpec     `json:"workspace"`
 	Acceptance         *AcceptanceSpec   `json:"acceptance,omitempty"`
@@ -226,6 +261,11 @@ type Execution struct {
 	Branch     string    `json:"branch,omitempty"`
 	BaseSHA    string    `json:"base_sha,omitempty"`
 	SessionID  string    `json:"session_id,omitempty"`
+	Launcher   string    `json:"launcher,omitempty"`
+	Model      string    `json:"model,omitempty"`
+	HeadSHA    string    `json:"head_sha,omitempty"`
+	Dirty      *bool     `json:"dirty,omitempty"`
+	FullReply  string    `json:"full_reply,omitempty"`
 	// SeenUpdate is the session's updated_at at the last poll that found its turn over, and Stable how many
 	// polls in a row found it so: the hub reports a finished turn for a moment between an agent's steps.
 	SeenUpdate string `json:"seen_update,omitempty"`
@@ -234,6 +274,13 @@ type Execution struct {
 	JudgedUpdate string `json:"judged_update,omitempty"`
 	LastReply    string `json:"last_reply,omitempty"`
 	Waiting      string `json:"waiting,omitempty"` // why the task needs the user, when it does
+
+	ContinueCount    int        `json:"continue_count,omitempty"`
+	ContinuedAt      *time.Time `json:"continued_at,omitempty"`
+	ContinuedErrorAt string     `json:"continued_error_at,omitempty"`
+
+	OfflineSince    *time.Time `json:"offline_since,omitempty"`
+	TodoAttachError string     `json:"todo_attach_error,omitempty"`
 }
 
 // isActiveState reports whether a task in this state holds a lease.
@@ -289,6 +336,49 @@ func DefaultQueueConfig() QueueConfig {
 	}
 }
 
+// NormalizeAgentType defaults to Claude and checks the identifier session creation accepts.
+// Whether the chosen machine supports the engine is decided when its session is created.
+func NormalizeAgentType(raw string) (string, error) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return AgentClaude, nil
+	}
+	if !agentTypePattern.MatchString(s) {
+		return "", errors.New("agent_type must be a lowercase engine identifier of 1-32 letters, digits, _ or -")
+	}
+	return s, nil
+}
+
+func normalizeModel(raw string) (string, error) {
+	model := strings.TrimSpace(raw)
+	if len(model) > 128 || strings.ContainsFunc(raw, unicode.IsControl) || strings.ContainsFunc(model, unicode.IsSpace) {
+		return "", errors.New("model must be at most 128 bytes with no internal whitespace or control characters")
+	}
+	return model, nil
+}
+
+func normalizeLauncher(raw string) (string, error) {
+	launcher := strings.TrimSpace(raw)
+	// 含机器映射的配置可以用换行分隔条目。
+	mapSpec := strings.ContainsRune(launcher, '=')
+	if len(launcher) > 512 || strings.ContainsFunc(raw, func(r rune) bool {
+		return (r < 0x20 || r == 0x7f) && (r != '\n' || !mapSpec)
+	}) {
+		return "", errors.New("launcher must be at most 512 bytes with no control characters except newlines in a machine map")
+	}
+	return launcher, nil
+}
+
+// effectiveAgentType supplies the legacy default without rewriting old queue records.
+func effectiveAgentType(values ...string) string {
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			return value
+		}
+	}
+	return AgentClaude
+}
+
 // NormalizePermissionProfile defaults to "readonly"; only "default" grants write access.
 func NormalizePermissionProfile(raw string) (string, error) {
 	s := strings.TrimSpace(strings.ToLower(raw))
@@ -320,13 +410,16 @@ func NormalizePriority(raw string) (string, error) {
 	}
 }
 
+func normalizeTier(raw string) string {
+	return strings.TrimPrefix(strings.TrimSpace(strings.ToLower(raw)), "tier=")
+}
+
 // NormalizeDifficulty parses difficulty (`easy`, `medium`, `hard`, `extreme`) or model tier (`fast`, `standard`, `strong`)
 // and returns (difficulty, modelTier, quotaWeight).
 func NormalizeDifficulty(rawDiff, rawTier string) (string, string, float64, error) {
 	d := strings.TrimSpace(strings.ToLower(rawDiff))
 	d = strings.TrimPrefix(d, "difficulty=")
-	t := strings.TrimSpace(strings.ToLower(rawTier))
-	t = strings.TrimPrefix(t, "tier=")
+	t := normalizeTier(rawTier)
 
 	if d == "" && t != "" {
 		switch t {
@@ -373,7 +466,7 @@ func NormalizeDifficulty(rawDiff, rawTier string) (string, string, float64, erro
 }
 
 // ExtractSchedulingTags inspects explicit parameters and labels/tags to resolve canonical Priority, Difficulty, ModelTier, QuotaWeight, and Machine.
-func ExtractSchedulingTags(explicitPriority, explicitDifficulty, explicitMachine, qos string, labels map[string]string, tags []string) (priority, difficulty, modelTier, machine string, quotaWeight float64, normLabels map[string]string, err error) {
+func ExtractSchedulingTags(explicitPriority, explicitDifficulty, explicitTier, explicitMachine, qos string, labels map[string]string, tags []string) (priority, difficulty, modelTier, machine string, quotaWeight float64, normLabels map[string]string, err error) {
 	normLabels = make(map[string]string, len(labels)+4)
 	for k, v := range labels {
 		cleanKey := strings.TrimSpace(k)
@@ -433,6 +526,12 @@ func ExtractSchedulingTags(explicitPriority, explicitDifficulty, explicitMachine
 		rawDiff = normLabels["difficulty"]
 	}
 	rawTier := normLabels["tier"]
+	if tier := normalizeTier(explicitTier); tier != "" {
+		if labelTier := normalizeTier(rawTier); labelTier != "" && labelTier != tier {
+			return "", "", "", "", 0, nil, fmt.Errorf("model_tier %q conflicts with tier %q in labels or tags", tier, labelTier)
+		}
+		rawTier = explicitTier
+	}
 	difficulty, modelTier, quotaWeight, err = NormalizeDifficulty(rawDiff, rawTier)
 	if err != nil {
 		return "", "", "", "", 0, nil, err
@@ -499,7 +598,11 @@ type EnqueueInput struct {
 	Pool              string
 	Priority          string
 	Difficulty        string
+	ModelTier         string
 	Machine           string
+	AgentType         string
+	Model             string
+	Launcher          string
 	AcceptanceCommand string
 	PermissionProfile string
 	Labels            map[string]string
@@ -526,13 +629,33 @@ type CompleteAttemptInput struct {
 	ReportID   string
 	Outcome    string // succeeded | failed | canceled | rate_limited
 	Verdict    string // pass | fail | unverified
-	ErrorClass string // infra_error | timeout | task_failed | rate_limited | lost | auth_expired | config_error | rejected
+	ErrorClass string // See isRetryableErrorClass for errors eligible for retry.
 	ExitCode   *int
 	Message    string
 	Summary    string // the end of the agent's last reply
+	Launcher   string `json:"launcher,omitempty"`
+	Model      string `json:"model,omitempty"`
+	SessionID  string `json:"session_id,omitempty"`
+	Worktree   string `json:"worktree,omitempty"`
+	BaseSHA    string `json:"base_sha,omitempty"`
+	HeadSHA    string `json:"head_sha,omitempty"`
+	Dirty      *bool  `json:"dirty,omitempty"`
+	FullReply  string `json:"full_reply,omitempty"`
 	Artifacts  []Artifact
 	Retryable  *bool
+	RetryAfter time.Duration
 	Now        time.Time
+
+	TodoDetachPending bool
+	HasAlternateRoute bool
+}
+
+type pendingTodoDetach struct {
+	TaskID    string
+	AttemptNo int
+	TodoID    string
+	MachineID string
+	SessionID string
 }
 
 // TaskFilter specifies filtering criteria for ListTasks.
@@ -545,6 +668,27 @@ type TaskFilter struct {
 	Difficulty string
 	Machine    string
 	Limit      int
+	// After is the cursor (taskCursor) of the last task of the page before: the list goes on after its place.
+	After string
+}
+
+// ErrBadCursor is ListTasks's answer to an After that is not a cursor.
+var ErrBadCursor = errors.New("after is not the next of a page")
+
+// taskCursor is a task's place in the list: when it was submitted, then its id, which is the list's order. A
+// place holds whatever became of the task since (it started, finished or was pruned), so the next page is found
+// without the task.
+func taskCursor(t *Task) string {
+	return strconv.FormatInt(t.SubmittedAt.UnixNano(), 10) + "-" + t.ID
+}
+
+func parseTaskCursor(s string) (submitted time.Time, id string, err error) {
+	ns, id, ok := strings.Cut(s, "-")
+	n, perr := strconv.ParseInt(ns, 10, 64)
+	if !ok || perr != nil || id == "" {
+		return time.Time{}, "", ErrBadCursor
+	}
+	return time.Unix(0, n), id, nil
 }
 
 // storeVersion is the layout of queue-state.json. Version 1 (0.3.0) had no version field and no exec records;
@@ -716,6 +860,15 @@ func (q *Queue) saveLocked() error {
 	return os.Rename(tmp, q.dataFile)
 }
 
+func boolPtr(v bool) *bool { return &v }
+
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	return boolPtr(*p)
+}
+
 func cloneTask(t *Task) *Task {
 	if t == nil {
 		return nil
@@ -745,6 +898,15 @@ func cloneTask(t *Task) *Task {
 	}
 	if t.Exec != nil {
 		e := *t.Exec
+		e.Dirty = cloneBoolPtr(e.Dirty)
+		if e.OfflineSince != nil {
+			since := *e.OfflineSince
+			e.OfflineSince = &since
+		}
+		if e.ContinuedAt != nil {
+			ca := *e.ContinuedAt
+			e.ContinuedAt = &ca
+		}
 		out.Exec = &e
 	}
 	if t.Attempts != nil {
@@ -763,6 +925,7 @@ func cloneTask(t *Task) *Task {
 				ec := *a.ExitCode
 				att.ExitCode = &ec
 			}
+			att.Dirty = cloneBoolPtr(a.Dirty)
 			out.Attempts[i] = att
 		}
 	}
@@ -774,6 +937,7 @@ func cloneTask(t *Task) *Task {
 				ec := *r.ExitCode
 				rep.ExitCode = &ec
 			}
+			rep.Dirty = cloneBoolPtr(r.Dirty)
 			if r.Artifacts != nil {
 				rep.Artifacts = slices.Clone(r.Artifacts)
 			}
@@ -813,10 +977,23 @@ func (q *Queue) Enqueue(in EnqueueInput) (EnqueueResult, error) {
 	if err != nil {
 		return EnqueueResult{}, err
 	}
+	agentType, err := NormalizeAgentType(in.AgentType)
+	if err != nil {
+		return EnqueueResult{}, err
+	}
+	model, err := normalizeModel(in.Model)
+	if err != nil {
+		return EnqueueResult{}, err
+	}
+	launcher, err := normalizeLauncher(in.Launcher)
+	if err != nil {
+		return EnqueueResult{}, err
+	}
 
 	prio, diff, tier, machine, weight, labels, err := ExtractSchedulingTags(
 		in.Priority,
 		in.Difficulty,
+		in.ModelTier,
 		in.Machine,
 		in.QoS,
 		in.Labels,
@@ -932,6 +1109,9 @@ func (q *Queue) Enqueue(in EnqueueInput) (EnqueueResult, error) {
 		ModelTier:         tier,
 		QuotaWeight:       weight,
 		Machine:           machine,
+		AgentType:         agentType,
+		Model:             model,
+		Launcher:          launcher,
 		PermissionProfile: perm,
 		Workspace: WorkspaceSpec{
 			Repo:    repo,
@@ -951,6 +1131,7 @@ func (q *Queue) Enqueue(in EnqueueInput) (EnqueueResult, error) {
 
 	q.tasks[task.ID] = task
 	if err := q.saveLocked(); err != nil {
+		delete(q.tasks, task.ID)
 		return EnqueueResult{}, err
 	}
 	return EnqueueResult{Created: true, Task: cloneTask(task)}, nil
@@ -958,6 +1139,10 @@ func (q *Queue) Enqueue(in EnqueueInput) (EnqueueResult, error) {
 
 // LeaseTask claims a specific queued task for workerID on machine, issuing a worker lease and incrementing the fence token.
 func (q *Queue) LeaseTask(taskID, workerID, machine string, now time.Time) (*Task, *Attempt, error) {
+	return q.leaseTaskForTier(taskID, workerID, machine, "", now)
+}
+
+func (q *Queue) leaseTaskForTier(taskID, workerID, machine, effectiveTier string, now time.Time) (*Task, *Attempt, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -982,6 +1167,7 @@ func (q *Queue) LeaseTask(taskID, workerID, machine string, now time.Time) (*Tas
 		return nil, nil, fmt.Errorf("task %s is cooling down until %s", taskID, t.NotBefore.Format(time.RFC3339))
 	}
 
+	prev := cloneTask(t)
 	t.AttemptNo++
 	t.FenceToken = t.AttemptNo
 	t.State = StateRunning
@@ -994,8 +1180,8 @@ func (q *Queue) LeaseTask(taskID, workerID, machine string, now time.Time) (*Tas
 		FenceToken:     t.FenceToken,
 		WorkerID:       workerID,
 		Machine:        strings.TrimSpace(machine),
-		ModelTier:      t.ModelTier,
-		Harness:        "claude",
+		ModelTier:      cmpOr(strings.TrimSpace(effectiveTier), t.ModelTier),
+		Harness:        effectiveAgentType(t.AgentType),
 		State:          StateRunning,
 		LeasedAt:       now,
 		LeaseExpiresAt: now.Add(q.cfg.LeaseTTL),
@@ -1004,6 +1190,7 @@ func (q *Queue) LeaseTask(taskID, workerID, machine string, now time.Time) (*Tas
 	t.Attempts = append(t.Attempts, att)
 
 	if err := q.saveLocked(); err != nil {
+		q.tasks[taskID] = prev
 		return nil, nil, err
 	}
 	attCopy := att
@@ -1081,7 +1268,17 @@ func (q *Queue) CompleteAttempt(in CompleteAttemptInput) (*Task, error) {
 		ExitCode:   in.ExitCode,
 		Message:    in.Message,
 		Summary:    in.Summary,
+		Launcher:   in.Launcher,
+		Model:      in.Model,
+		SessionID:  in.SessionID,
+		Worktree:   in.Worktree,
+		BaseSHA:    in.BaseSHA,
+		HeadSHA:    in.HeadSHA,
+		Dirty:      cloneBoolPtr(in.Dirty),
+		FullReply:  in.FullReply,
 		Artifacts:  slices.Clone(in.Artifacts),
+
+		TodoAttachError: att.TodoAttachError,
 	}
 	t.Reports = append(t.Reports, rep)
 
@@ -1090,6 +1287,10 @@ func (q *Queue) CompleteAttempt(in CompleteAttemptInput) (*Task, error) {
 	att.ExitCode = in.ExitCode
 	att.ErrorClass = in.ErrorClass
 	att.Verdict = verdict
+	att.Launcher, att.Model, att.SessionID, att.Worktree = in.Launcher, in.Model, in.SessionID, in.Worktree
+	att.BaseSHA, att.HeadSHA, att.FullReply = in.BaseSHA, in.HeadSHA, in.FullReply
+	att.Dirty = cloneBoolPtr(in.Dirty)
+	att.TodoDetachPending = in.TodoDetachPending
 	att.Summary = firstLinePreview(in.Message, 200)
 	t.Summary = att.Summary
 
@@ -1115,23 +1316,41 @@ func (q *Queue) CompleteAttempt(in CompleteAttemptInput) (*Task, error) {
 		if errClass == "" {
 			errClass = "task_failed"
 		}
-		shouldRetry := t.RetriesLeft > 0 && isRetryableErrorClass(errClass)
-		if errClass == "rate_limited" && t.AttemptNo <= t.MaxRetries+3 {
-			shouldRetry = true
+		reroute := false
+		if t.AttemptNo <= t.MaxRetries+3 {
+			switch errClass {
+			case "gateway_unreachable", hostHookFailureClass, "machine_repo_error", "machine_offline":
+				reroute = in.HasAlternateRoute || q.hasHealthyAlternateLocked(t, att.Machine, now)
+			case "model_unavailable", "machine_auth_error", "machine_runtime_error", "rate_limited":
+				reroute = in.HasAlternateRoute
+			}
 		}
+		extraRetry := reroute || (errClass == "rate_limited" && t.AttemptNo <= t.MaxRetries+3)
+		shouldRetry := extraRetry || (t.RetriesLeft > 0 && isRetryableErrorClass(errClass))
 		if in.Retryable != nil {
-			shouldRetry = *in.Retryable && (t.RetriesLeft > 0 || (errClass == "rate_limited" && t.AttemptNo <= t.MaxRetries+3))
+			shouldRetry = *in.Retryable && (t.RetriesLeft > 0 || extraRetry)
+		}
+		hasRateLimitDelay := errClass == "rate_limited" && in.RetryAfter > 0
+		if shouldRetry && hasRateLimitDelay && in.RetryAfter > q.cfg.RetryMaxDelay &&
+			!in.HasAlternateRoute && !q.hasHealthyAlternateLocked(t, att.Machine, now) {
+			shouldRetry = false
 		}
 		if shouldRetry {
-			if errClass != "rate_limited" || t.AttemptNo > t.MaxRetries {
-				if t.RetriesLeft > 0 {
+			t.NotBefore = nil
+			if !reroute {
+				if t.RetriesLeft > 0 && (errClass != "rate_limited" || t.AttemptNo > t.MaxRetries) {
 					t.RetriesLeft--
 				}
+				if errClass != "machine_offline" {
+					delay := ComputeRetryDelay(t.ID, t.AttemptNo, q.cfg.RetryBaseDelay, q.cfg.RetryMaxDelay)
+					if hasRateLimitDelay {
+						delay = max(delay, min(in.RetryAfter, q.cfg.RetryMaxDelay))
+					}
+					readyAt := now.Add(delay)
+					t.NotBefore = &readyAt
+				}
 			}
-			delay := ComputeRetryDelay(t.ID, t.AttemptNo, q.cfg.RetryBaseDelay, q.cfg.RetryMaxDelay)
-			readyAt := now.Add(delay)
 			t.State = StateQueued
-			t.NotBefore = &readyAt
 			t.FailureReason = errClass
 		} else {
 			t.State = StateFailed
@@ -1148,12 +1367,78 @@ func (q *Queue) CompleteAttempt(in CompleteAttemptInput) (*Task, error) {
 	return cloneTask(t), nil
 }
 
+// PendingTodoDetaches returns unfinished unlink requests for attempts that no longer hold the lease.
+func (q *Queue) PendingTodoDetaches() []pendingTodoDetach {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+
+	var pending []pendingTodoDetach
+	for _, t := range q.tasks {
+		todoID := t.TodoID()
+		if todoID == "" {
+			continue
+		}
+		active := isActiveState(t.State)
+		for i, att := range t.Attempts {
+			if !att.TodoDetachPending || (active && i == len(t.Attempts)-1) || att.Machine == "" || att.SessionID == "" {
+				continue
+			}
+			pending = append(pending, pendingTodoDetach{
+				TaskID: t.ID, AttemptNo: att.AttemptNo, TodoID: todoID, MachineID: att.Machine, SessionID: att.SessionID,
+			})
+		}
+	}
+	return pending
+}
+
+// SetAttemptTodoDetachPending saves whether the attempt's to-do link still needs to be removed.
+func (q *Queue) SetAttemptTodoDetachPending(taskID string, attemptNo int, pending bool) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	t, ok := q.tasks[taskID]
+	if !ok {
+		return ErrTaskNotFound
+	}
+	for i := range t.Attempts {
+		att := &t.Attempts[i]
+		if att.AttemptNo != attemptNo {
+			continue
+		}
+		prev := att.TodoDetachPending
+		if prev == pending {
+			return nil
+		}
+		att.TodoDetachPending = pending
+		if err := q.saveLocked(); err != nil {
+			att.TodoDetachPending = prev
+			return err
+		}
+		return nil
+	}
+	return ErrStaleAttempt
+}
+
+func (q *Queue) hasHealthyAlternateLocked(t *Task, failedMachine string, now time.Time) bool {
+	cooling := q.coolingHookHostsLocked(now)
+	runtime := effectiveAgentType(t.AgentType)
+	scopeDegraded := taskUsesGlobalDefaultLauncher(t)
+	for _, m := range q.machines {
+		if m.isHealthyAlternate(t.Machine, failedMachine, scopeDegraded) &&
+			!cooling[hookHost{m.Name, runtime}] && !machineExcludedByRepoError(t, m.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 // isRetryableErrorClass: the classes another attempt can get past. Not among them: rejected (the task asks for
 // something that is not there), config_error (the configured model is unavailable) and auth_expired (the agent
 // is signed out): they fail the same way until the user changes something.
 func isRetryableErrorClass(errClass string) bool {
 	switch errClass {
-	case "infra_error", "timeout", "task_failed", "rate_limited", "lost":
+	case "infra_error", "timeout", "task_failed", "rate_limited", "lost", "machine_offline", "machine_repo_error", "gateway_unreachable", "gateway_error", "stream_interrupted", "empty_reply",
+		"model_unavailable", "machine_auth_error", "machine_runtime_error":
 		return true
 	default:
 		return false
@@ -1162,6 +1447,13 @@ func isRetryableErrorClass(errClass string) bool {
 
 // CancelTask cancels a queued or running task.
 func (q *Queue) CancelTask(taskID string, now time.Time) (*Task, error) {
+	_, after, _, err := q.cancelTaskWithSnapshot(taskID, now)
+	return after, err
+}
+
+// cancelTaskWithSnapshot cancels a non-terminal task and returns its pre-cancel snapshot atomically under q.mu.
+// When the task is already terminal, canceled is false and no state changes are made.
+func (q *Queue) cancelTaskWithSnapshot(taskID string, now time.Time) (before, after *Task, canceled bool, err error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -1172,11 +1464,13 @@ func (q *Queue) CancelTask(taskID string, now time.Time) (*Task, error) {
 	}
 	t, ok := q.tasks[taskID]
 	if !ok {
-		return nil, ErrTaskNotFound
+		return nil, nil, false, ErrTaskNotFound
 	}
 	if t.IsTerminal() {
-		return cloneTask(t), nil
+		snap := cloneTask(t)
+		return snap, cloneTask(t), false, nil
 	}
+	before = cloneTask(t)
 	if len(t.Attempts) > 0 {
 		att := &t.Attempts[len(t.Attempts)-1]
 		if isActiveState(att.State) {
@@ -1189,9 +1483,10 @@ func (q *Queue) CancelTask(taskID string, now time.Time) (*Task, error) {
 	t.NotBefore = nil
 	t.FinishedAt = &now
 	if err := q.saveLocked(); err != nil {
-		return nil, err
+		q.tasks[taskID] = before
+		return nil, nil, false, err
 	}
-	return cloneTask(t), nil
+	return before, cloneTask(t), true, nil
 }
 
 // RetryTask resets a failed or canceled task back to the queued state so it can be scheduled again.
@@ -1302,6 +1597,21 @@ func (q *Queue) ListTasks(f TaskFilter) ([]*Task, error) {
 		}
 		return out[i].ID > out[j].ID
 	})
+
+	if f.After != "" {
+		at, id, err := parseTaskCursor(f.After)
+		if err != nil {
+			return nil, err
+		}
+		// The first task after the cursor's place, in the order of the sort above.
+		i := slices.IndexFunc(out, func(t *Task) bool {
+			return t.SubmittedAt.Before(at) || (t.SubmittedAt.Equal(at) && t.ID < id)
+		})
+		if i < 0 {
+			i = len(out)
+		}
+		out = out[i:]
+	}
 
 	limit := f.Limit
 	if limit <= 0 {

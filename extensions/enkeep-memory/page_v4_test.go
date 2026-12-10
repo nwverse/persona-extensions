@@ -14,6 +14,7 @@ import (
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -31,7 +32,9 @@ func v4App(t *testing.T) *app {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &app{c: &curate.Curator{Src: fx, St: st, Cfg: curate.Defaults(), Loc: time.UTC, Live: &curate.Live{}, Lang: "zh-Hans"}}
+	a := &app{c: &curate.Curator{Src: fx, St: st, Cfg: curate.Defaults(), Loc: time.UTC, Live: &curate.Live{}, Lang: "zh-Hans"}}
+	t.Cleanup(a.Close)
+	return a
 }
 
 func ev(src, day, quote string) []entry.Evidence {
@@ -49,8 +52,8 @@ func seed(a *app) map[string]string {
 	put := func(name string, e *entry.Entry) {
 		ids[name] = c.Observe(e, "test")
 	}
-	put("ask", &entry.Entry{Facet: entry.Interaction, Text: "选项要写全称，不能只写代号", Status: entry.Stable, Type: "options",
-		Impact: entry.Impact{Moment: "ask_user", Action: "write options in full"}, Evidence: ev(entry.SrcAssistant, "2026-11-03", "选项别只写代号")})
+	put("ask", &entry.Entry{Facet: entry.Interaction, Text: "浇花要赶在清晨，不能拖到正午", Status: entry.Stable, Type: "options",
+		Impact: entry.Impact{Moment: "ask_user", Action: "water before noon"}, Evidence: ev(entry.SrcAssistant, "2026-11-03", "浇花别拖到正午")})
 	put("tool", &entry.Entry{Facet: entry.Tools, Text: "host-a 的 SSH 不在默认端口", Status: entry.Stable, Object: "host-a", Pitfall: "default port refused", Fix: "use the configured port",
 		Impact: entry.Impact{Moment: "use_object", Action: "use the right port", Object: "host-a"}, Evidence: ev(entry.SrcTools, "2026-11-04", "port 22 refused")})
 	put("judge", &entry.Entry{Facet: entry.Judgement, Grain: entry.Class, Type: "deploy", Text: "上线前先灰度", Situation: "要上线", Choice: "先灰度", Rejected: "全量",
@@ -59,14 +62,14 @@ func seed(a *app) map[string]string {
 		Impact: entry.Impact{Moment: "task_start", Action: "run the tests first"}, Evidence: ev(entry.SrcAgent, "2026-11-05", "先跑测试")})
 	put("fact", &entry.Entry{Facet: entry.World, Text: "user-a 负责 project-x 的发布", Status: entry.Stable, SingleSource: true,
 		Impact: entry.Impact{Moment: "kb_lookup", Action: "name the owner"}, Evidence: ev(entry.SrcChat, "2026-11-05", "project-x 发布找 user-a")})
-	put("me", &entry.Entry{Facet: entry.Persona, Grain: entry.Class, Text: "偏好先看结论", Status: entry.Stable,
-		Impact: entry.Impact{Moment: "report", Action: "lead with the answer"}, Evidence: ev(entry.SrcAssistant, "2026-11-05", "先说结论")})
+	put("me", &entry.Entry{Facet: entry.Persona, Grain: entry.Class, Text: "喜欢先看土壤湿度", Status: entry.Stable,
+		Impact: entry.Impact{Moment: "report", Action: "look at the soil first"}, Evidence: ev(entry.SrcAssistant, "2026-11-05", "先看看土")})
 	put("cardfact", &entry.Entry{Facet: entry.People, Person: "person:lark-u2", Part: entry.PartFact, Text: "user-a 负责发布", Status: entry.Stable,
 		Impact: entry.Impact{Moment: "reply_person", Action: "route release questions"}, Evidence: ev(entry.SrcChat, "2026-11-05", "发布我来")})
-	put("cardinf", &entry.Entry{Facet: entry.People, Person: "person:lark-u2", Part: entry.PartInferred, Inferred: true, Text: "回复通常很快", Status: entry.Candidate,
-		Impact: entry.Impact{Moment: "reply_person", Action: "expect a quick answer"}, Evidence: ev(entry.SrcChat, "2026-11-05", "马上看")})
-	put("cardrep", &entry.Entry{Facet: entry.People, Person: "person:lark-u2", Part: entry.PartInferred, Inferred: true, ReportedOnly: true, Text: "据说周五不回消息", Status: entry.Candidate,
-		Impact: entry.Impact{Moment: "reply_person", Action: "avoid fridays"}, Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g", Day: "2026-11-05", Speaker: "user-b", Who: "person:lark-u3", Quote: "他周五不回", Reported: true}}})
+	put("cardinf", &entry.Entry{Facet: entry.People, Person: "person:lark-u2", Part: entry.PartInferred, Inferred: true, Text: "常去河边钓鱼", Status: entry.Candidate,
+		Impact: entry.Impact{Moment: "reply_person", Action: "mention the river"}, Evidence: ev(entry.SrcChat, "2026-11-05", "去钓鱼了")})
+	put("cardrep", &entry.Entry{Facet: entry.People, Person: "person:lark-u2", Part: entry.PartInferred, Inferred: true, ReportedOnly: true, Text: "据说周五去集市卖果酱", Status: entry.Candidate,
+		Impact: entry.Impact{Moment: "reply_person", Action: "avoid fridays"}, Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g", Day: "2026-11-05", Speaker: "user-b", Who: "person:lark-u3", Quote: "他周五去集市", Reported: true}}})
 	s.Contacts["person:lark-u2"] = &entry.Contact{Person: "person:lark-u2", Name: "user-a", Ties: map[string]int{"dm": 3, "group": 2}, Score: 11, First: "2026-11-01", Last: "2026-11-05"}
 	s.Contacts["person:lark-u3"] = &entry.Contact{Person: "person:lark-u3", Name: "user-b", Ties: map[string]int{"group": 1}, Score: 1, First: "2026-11-02", Last: "2026-11-02"}
 	s.Sources["S1/persona"] = &entry.SourceStatus{Code: entry.SrcAssistant, Name: "persona", Available: true, Units: 4, Lines: 80, Bytes: 4000, LearnPeople: true}
@@ -130,20 +133,29 @@ func TestV4PagesBothLanguages(t *testing.T) {
 			t.Errorf("page %+v is the same in both languages", p)
 		}
 	}
-	_, zh := render(t, a, page{Tab: tabStart}, "zh-Hans")
+	sv, zh := render(t, a, page{Tab: tabStart}, "zh-Hans")
+	for _, sec := range sv.Sections {
+		if sec.Title == "起步" {
+			t.Error("a section is titled as the first tab")
+		}
+	}
 	for _, want := range []string{"等 hub（H2）", "没授权", "助手电脑离线", "等 hub（H1）", "三个问题", "① 和 AI 的交互", "⑤′ 有来往的人",
 		"「deploy」看到过", "没有 Agent 会话", "本周读了多少、挖了几段"} {
 		if !strings.Contains(zh, want) {
 			t.Errorf("the start page does not say %q", want)
 		}
 	}
+	// The section under the tabs is not titled as the first tab is, and no row repeats "还差 1 次".
+	if strings.Contains(zh, "离成条目最近") || !strings.Contains(zh, "各方面进度") || !strings.Contains(zh, "观察中") {
+		t.Errorf("start page heading or rows: %s", zh)
+	}
 	_, en := render(t, a, page{Tab: tabStart}, "en-US")
-	for _, want := range []string{"waiting for the hub (H2)", "not granted", "the assistant's computer is offline", "Getting started", "Three questions"} {
+	for _, want := range []string{"waiting for the hub (H2)", "not granted", "the assistant's computer is offline", "Facets at a glance", "Three questions"} {
 		if !strings.Contains(en, want) {
 			t.Errorf("the English start page does not say %q", want)
 		}
 	}
-	if strings.Contains(en, "已有") || strings.Contains(en, "来源") {
+	if strings.Contains(en, "已定") || strings.Contains(en, "来源") {
 		t.Errorf("Chinese left on the English start page: %s", en)
 	}
 	// The card: facts, inferred lines labelled with little evidence, the reported-only line folded until opened.
@@ -153,11 +165,11 @@ func TestV4PagesBothLanguages(t *testing.T) {
 			t.Errorf("the card does not show %q: %s", want, card)
 		}
 	}
-	if strings.Contains(card, "据说周五不回消息") {
+	if strings.Contains(card, "据说周五去集市卖果酱") {
 		t.Errorf("a reported-only line is not folded: %s", card)
 	}
 	_, open := render(t, a, page{Tab: tabPeople, Open: "card:person:lark-u2", Show: "reported"}, "zh-Hans")
-	if !strings.Contains(open, "据说周五不回消息") {
+	if !strings.Contains(open, "据说周五去集市卖果酱") {
 		t.Errorf("the reported-only line does not unfold: %s", open)
 	}
 }
@@ -177,12 +189,12 @@ func TestOnboarding(t *testing.T) {
 	}
 	// Only question 2.
 	op := page{Tab: tabStart, Open: "onboarding"}
-	act(t, a, op, "ob:save", map[string]string{"musts": "回答先给结论\n不要替我对外发消息"}, "zh-Hans")
+	act(t, a, op, "ob:save", map[string]string{"musts": "播种先给土浇透\n不要在雨天修剪月季"}, "zh-Hans")
 	ob := a.c.St.S.Onboarding
 	if ob.Use != "" || len(ob.Musts) != 2 || len(ob.Focus) != 0 {
 		t.Fatalf("a partial answer: %+v", ob)
 	}
-	first := curate.EntryID(entry.Interaction, entry.Action, "回答先给结论", "")
+	first := curate.EntryID(entry.Interaction, entry.Action, "播种先给土浇透", "")
 	e := a.c.St.S.Entries[first]
 	if e == nil || e.Origin != entry.FromOnboarding || e.Status != entry.Stable {
 		t.Fatalf("an answer to question 2 is not a stable ① entry of the user's own: %+v", e)
@@ -192,7 +204,7 @@ func TestOnboarding(t *testing.T) {
 		t.Errorf("self-reported entries are not shown apart: %s", facet)
 	}
 	// Edit: one ask out, use and focus in (the knowledge base's project found by name).
-	act(t, a, op, "ob:save", map[string]string{"use": "work", "musts": "不要替我对外发消息", "focus": "Atlas 上线\nproject-x 迁移"}, "zh-Hans")
+	act(t, a, op, "ob:save", map[string]string{"use": "work", "musts": "不要在雨天修剪月季", "focus": "Orchard 上线\nproject-x 迁移"}, "zh-Hans")
 	ob = a.c.St.S.Onboarding
 	if ob.Use != entry.Work || len(ob.Musts) != 1 || len(ob.Focus) != 2 {
 		t.Fatalf("the edit is not kept: %+v", ob)
@@ -200,15 +212,15 @@ func TestOnboarding(t *testing.T) {
 	if !a.c.St.S.Entries[first].Deleted {
 		t.Errorf("an ask taken out of the answer stays in effect")
 	}
-	atlas := a.c.St.S.Entries[curate.EntryID(entry.Persona, entry.Action, "正在推进：Atlas 上线", "")]
-	if atlas == nil || atlas.Object != "project:atlas" {
-		t.Errorf("a focus naming a project is not tied to it: %+v", atlas)
+	orchard := a.c.St.S.Entries[curate.EntryID(entry.Persona, entry.Action, "正在推进：Orchard 上线", "")]
+	if orchard == nil || orchard.Object != "project:atlas" {
+		t.Errorf("a focus naming a project is not tied to it: %+v", orchard)
 	}
 	if x := a.c.St.S.Entries[curate.EntryID(entry.Persona, entry.Action, "正在推进：project-x 迁移", "")]; x == nil || x.Object != "" {
 		t.Errorf("a focus with no project is not kept as something in progress: %+v", x)
 	}
 	// Given again, the ask comes back.
-	act(t, a, op, "ob:save", map[string]string{"musts": "回答先给结论\n不要替我对外发消息"}, "zh-Hans")
+	act(t, a, op, "ob:save", map[string]string{"musts": "播种先给土浇透\n不要在雨天修剪月季"}, "zh-Hans")
 	if a.c.St.S.Entries[first].Deleted {
 		t.Errorf("an ask given again is not restored")
 	}
@@ -248,7 +260,7 @@ func TestCheckWrongWithdraws(t *testing.T) {
 		t.Errorf("marked wrong, still in exits %v", x)
 	}
 	b, _ := os.ReadFile(filepath.Join(c.St.Dir, exits.InstructionsPath))
-	if strings.Contains(string(b), "选项要写全称") {
+	if strings.Contains(string(b), "浇花要赶在清晨") {
 		t.Errorf("the per-turn block still carries it: %s", b)
 	}
 	if m := lastMark(c.St.S.Entries[id].Verdicts); m != "wrong" {
@@ -272,21 +284,24 @@ func TestCheckWrongWithdraws(t *testing.T) {
 	}
 }
 
-// K13 per category, K2 per fork type, K16 per source: each item its own switch, set by the user.
+// K22 per category, K2 per fork type, K16 per source: each item its own switch, set by the user.
 func TestSwitchesPerItem(t *testing.T) {
 	a := v4App(t)
 	seed(a)
 	s := page{Tab: tabSwitches}
 	_, v := render(t, a, s, "zh-Hans")
-	for _, want := range []string{"sw:K13.health", "sw:K13.family", "sw:K13.emotion", "sw:K13.finance", "k2:deploy", "sw:K16.lark", "量不出", "只由你打开"} {
+	for _, want := range []string{"sw:K22.health", "sw:K22.relationships", "sw:K22.emotion", "sw:K22.finance", "sw:K22.legal_id", "k2:deploy", "sw:K16.lark", "量不出", "健康空间也一样"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("the switches page has no %q", want)
 		}
 	}
-	act(t, a, s, "switch", map[string]string{"sw:K13.health": "true"}, "zh-Hans")
+	if strings.Contains(v, "sw:K13.") {
+		t.Error("K13 decides nothing now: not on the page")
+	}
+	act(t, a, s, "switch", map[string]string{"sw:K22.health": "true"}, "zh-Hans")
 	sw := a.c.St.S.Switches
-	if !entry.On(sw, "K13.health") || entry.On(sw, "K13.family") || sw["K13.health"].By != "user" {
-		t.Errorf("K13 is not per category: %+v", sw)
+	if !entry.On(sw, "K22.health") || entry.On(sw, "K22.relationships") || sw["K22.health"].By != "user" {
+		t.Errorf("K22 is not per category: %+v", sw)
 	}
 	act(t, a, s, "k2", map[string]string{"k2:deploy": "act"}, "zh-Hans")
 	if entry.Switch(sw, "K2.deploy") != "act" || entry.Switch(sw, "K2.other") != "suggest" {
@@ -327,18 +342,18 @@ func TestEntryActions(t *testing.T) {
 	id := ids["me"]
 	s := page{Tab: tabFacets, Facet: string(entry.Persona), Open: "e:" + id}
 	act(t, a, s, "act:pin:"+id, nil, "zh-Hans")
-	act(t, a, s, "act:edit:"+id, map[string]string{"text": "先看结论，再看细节"}, "zh-Hans")
+	act(t, a, s, "act:edit:"+id, map[string]string{"text": "先看土壤湿度，再看叶色"}, "zh-Hans")
 	e := a.c.St.S.Entries[id]
-	if !e.Pinned || e.Shown() != "先看结论，再看细节" {
+	if !e.Pinned || e.Shown() != "先看土壤湿度，再看叶色" {
 		t.Fatalf("pin / edit: %+v", e)
 	}
 	act(t, a, s, "act:delete:"+id, nil, "zh-Hans")
 	_, list := render(t, a, page{Tab: tabFacets, Facet: string(entry.Persona)}, "zh-Hans")
-	if !e.Deleted || !strings.Contains(list, "删掉的（可以恢复）") {
+	if !a.c.St.S.Entries[id].Deleted || !strings.Contains(list, "删掉的（可以恢复）") {
 		t.Errorf("delete is not restorable on the page: %s", list)
 	}
 	act(t, a, s, "act:restore:"+id, nil, "zh-Hans")
-	if e.Deleted {
+	if a.c.St.S.Entries[id].Deleted {
 		t.Errorf("not restored")
 	}
 	// People: add, remove, merge and split.
@@ -372,13 +387,13 @@ func TestConflictPick(t *testing.T) {
 	a := v4App(t)
 	c := a.c
 	c.St.Lock()
-	self := c.Observe(&entry.Entry{Facet: entry.Interaction, Origin: entry.FromOnboarding, Text: "汇报写长一点", Evidence: ev("", "2026-11-01", "汇报写长一点")}, "t")
-	beh := c.Observe(&entry.Entry{Facet: entry.Interaction, Text: "汇报只要三行", Status: entry.Stable, Evidence: ev(entry.SrcAssistant, "2026-11-04", "太长了，三行就够")}, "t")
+	self := c.Observe(&entry.Entry{Facet: entry.Interaction, Origin: entry.FromOnboarding, Text: "果酱尽量甜一点", Evidence: ev("", "2026-11-01", "果酱尽量甜一点")}, "t")
+	beh := c.Observe(&entry.Entry{Facet: entry.Interaction, Text: "果酱保持只放三勺糖", Status: entry.Stable, Evidence: ev(entry.SrcAssistant, "2026-11-04", "太甜了，三勺就够")}, "t")
 	c.St.S.Entries[self].Counters = []string{beh}
 	c.St.Unlock()
 	s := page{Tab: tabFacets, Facet: string(entry.Interaction)}
 	_, v := render(t, a, s, "zh-Hans")
-	if !strings.Contains(v, "你说的和做的不一致") || !strings.Contains(v, "汇报写长一点") || !strings.Contains(v, "汇报只要三行") {
+	if !strings.Contains(v, "你说的和做的不一致") || !strings.Contains(v, "果酱尽量甜一点") || !strings.Contains(v, "果酱保持只放三勺糖") {
 		t.Fatalf("the conflict is not shown: %s", v)
 	}
 	act(t, a, s, "pick:"+beh+":"+self, nil, "zh-Hans")
@@ -403,9 +418,9 @@ func TestWeeklyReport(t *testing.T) {
 	ids := seed(a)
 	h := &notifyHub{}
 	a.hubAPI = h
-	la, _ := time.LoadLocation("America/Los_Angeles")
-	a.hubLoc = la
-	// Monday 01:00 UTC is still Sunday in Los Angeles: the week before is W45 there (W46 in UTC).
+	chi, _ := time.LoadLocation("America/Chicago")
+	a.hubLoc = chi
+	// Monday 01:00 UTC is still Sunday in Chicago: the week before is W45 there (W46 in UTC).
 	now := time.Date(2026, 11, 16, 1, 0, 0, 0, time.UTC)
 	a.c.St.S.Runs = append(a.c.St.S.Runs, &store.Run{ID: "w45", Kind: "weekly", Period: "2026-W45", Finished: "x"})
 	// Nothing took effect in W45: no push.
@@ -418,7 +433,7 @@ func TestWeeklyReport(t *testing.T) {
 	if led := loadLedger(a.c.St.Dir); led.Week != "2026-W45" || led.Pushed {
 		t.Fatalf("ledger: %+v", led)
 	}
-	// W46 ran too; something took effect in it (by Los Angeles days), and English is the target language.
+	// W46 ran too; something took effect in it (by Chicago days), and English is the target language.
 	a.c.Lang = "en"
 	a.c.St.S.Runs = append(a.c.St.S.Runs, &store.Run{ID: "w46", Kind: "weekly", Period: "2026-W46", Finished: "x"})
 	a.c.St.S.Entries[ids["ask"]].Effective = "2026-11-12T20:00:00Z"
@@ -430,14 +445,28 @@ func TestWeeklyReport(t *testing.T) {
 	if len(h.sent) != 1 {
 		t.Fatalf("sent %d", len(h.sent))
 	}
+	// The push is the short summary (the hub refuses a body over 1000 characters); the full text is on the page.
 	body := h.sent[0]
-	for _, want := range []string{"week 2026-W46", "1 new in effect", "选项要写全称", "not measurable", "How the people cards are used"} {
+	for _, want := range []string{"week 2026-W46", "1 new in effect", "Periodic overview"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("the report does not say %q: %s", want, body)
+			t.Errorf("the summary does not say %q: %s", want, body)
 		}
+	}
+	if _, sum, _ := strings.Cut(body, "\n"); len([]rune(sum)) > overview.SummaryMost {
+		t.Errorf("summary of %d characters", len([]rune(sum)))
 	}
 	if strings.Contains(body, "新生效") {
 		t.Errorf("not in the target language: %s", body)
+	}
+	full := overview.ReportIn(a.c.St.Dir, "weekly", "2026-W46")
+	for _, want := range []string{"week 2026-W46", "1 new in effect", "浇花要赶在清晨", "not measurable", "How the people cards are used", "Cross-event overview"} {
+		if !strings.Contains(full, want) {
+			t.Errorf("the full report does not say %q: %s", want, full)
+		}
+	}
+	_, v := render(t, a, page{Tab: tabStart, Open: "ovr:weekly:2026-W46"}, "en")
+	if !strings.Contains(v, "浇花要赶在清晨") {
+		t.Errorf("the report page does not show the full text: %s", v)
 	}
 	// Looked at once a week.
 	if err := a.weeklyTick(context.Background(), next.Add(time.Hour)); err != nil || len(h.sent) != 1 {
@@ -446,7 +475,7 @@ func TestWeeklyReport(t *testing.T) {
 	// Chinese, by build: the cards note only once.
 	led := loadLedger(a.c.St.Dir)
 	days, _ := curate.WeekDays("2026-W46")
-	rep := buildWeekly(a.c.St.S, "2026-W46", days, "2026-11-23", "zh-Hans", la, led)
+	rep := buildWeekly(a.c.St.S, "2026-W46", days, "2026-11-23", "zh-Hans", chi, led)
 	if !strings.Contains(rep.Body, "新生效的 1 条") || strings.Contains(rep.Body, "画像卡会怎么用") {
 		t.Errorf("Chinese report: %s", rep.Body)
 	}

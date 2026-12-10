@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "model_channel.schema.json",
+  "title": "Extension-backed live model channels",
+  "description": "The hub asks an extension to describe its live model channel metadata and listens for change notifications. Secret credentials stay sealed on the hub and never cross this protocol.",
+  "x-side": "plugin",
+  "x-methods": {
+    "model_channel.describe": {"from": "hub", "params": "ModelChannelDescribeParams", "result": "ModelChannelSpec"}
+  },
+  "x-events": {
+    "model_channel.changed": {"from": "program", "params": "ModelChannelChangedEvent"}
+  },
+  "$defs": {
+    "ModelChannelDescribeParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ModelChannelContributionID"},
+        "channel": {"type": "string", "maxLength": 64},
+        "known_etag": {"type": "string", "maxLength": 128}
+      },
+      "required": ["contribution"]
+    },
+    "ModelChannelSpecState": {
+      "type": "string",
+      "enum": ["ready", "unconfigured", "unchanged"],
+      "x-enum": "closed"
+    },
+    "ModelChannelEndpointSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {"$ref": "manifest.schema.json#/$defs/ModelChannelProtocol"},
+        "base_url": {"type": "string"},
+        "api": {"type": "boolean"}
+      },
+      "required": ["protocol"]
+    },
+    "ModelChannelDiscoverRefresh": {
+      "type": "string",
+      "enum": ["manual", "save"]
+    },
+    "ModelChannelDiscoverSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "protocol": {"$ref": "manifest.schema.json#/$defs/ModelChannelProtocol"},
+        "refresh": {"$ref": "#/$defs/ModelChannelDiscoverRefresh"}
+      },
+      "required": ["path"]
+    },
+    "ModelChannelPolicyMode": {
+      "type": "string",
+      "enum": ["fixed", "passthrough"]
+    },
+    "ModelChannelPolicySpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"$ref": "#/$defs/ModelChannelPolicyMode"},
+        "discover": {"$ref": "#/$defs/ModelChannelDiscoverSpec"}
+      },
+      "required": ["mode"]
+    },
+    "ModelChannelEdgeTier": {
+      "type": "string",
+      "enum": ["native", "bridged_stable", "bridged_experimental"]
+    },
+    "ModelChannelEffortVia": {
+      "type": "string",
+      "enum": ["param", "model_suffix", "none"]
+    },
+    "ModelChannelEdgeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {"$ref": "manifest.schema.json#/$defs/ModelChannelProtocol"},
+        "tier": {"$ref": "#/$defs/ModelChannelEdgeTier"},
+        "wire_model": {"type": "string"},
+        "effort_via": {"$ref": "#/$defs/ModelChannelEffortVia"},
+        "warnings": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["protocol", "tier"]
+    },
+    "ModelChannelModelCaps": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tools": {"type": "boolean"},
+        "thinking": {"type": "boolean"},
+        "thinking_text": {"type": "boolean"},
+        "images": {"type": "boolean"}
+      }
+    },
+    "ModelChannelEffortWire": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "via": {"$ref": "#/$defs/ModelChannelEffortVia"},
+        "map": {"type": "object", "additionalProperties": {"type": "string"}}
+      },
+      "required": ["via"]
+    },
+    "ModelChannelModelSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "canonical": {"type": "string", "minLength": 1},
+        "name": {"type": "string"},
+        "efforts": {"type": "array", "items": {"type": "string"}},
+        "default_effort": {"type": "string"},
+        "context_window": {"type": "integer", "minimum": 0},
+        "max_output_tokens": {"type": "integer", "minimum": 0},
+        "family": {"type": "string"},
+        "caps": {"$ref": "#/$defs/ModelChannelModelCaps"},
+        "effort_wire": {"$ref": "#/$defs/ModelChannelEffortWire"},
+        "quota_pool": {"type": "string"},
+        "edges": {"type": "array", "items": {"$ref": "#/$defs/ModelChannelEdgeSpec"}}
+      },
+      "required": ["canonical"]
+    },
+    "ModelChannelQuotaProvider": {
+      "type": "string",
+      "enum": ["claude", "codex", "antigravity", "auto"]
+    },
+    "ModelChannelQuotaSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {"type": "string", "minLength": 1, "maxLength": 128},
+        "provider": {"$ref": "#/$defs/ModelChannelQuotaProvider"}
+      },
+      "required": ["source", "provider"]
+    },
+    "ModelChannelAliasAPI": {
+      "type": "string",
+      "enum": ["messages", "responses", "chat"]
+    },
+    "ModelChannelDefaultAlias": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runtime": {"type": "string"},
+        "api": {"$ref": "#/$defs/ModelChannelAliasAPI"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        "model": {"type": "string"},
+        "effort": {"type": "string"},
+        "small_model": {"type": "string"},
+        "compact_window": {"type": "integer", "minimum": 0},
+        "args": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["name"]
+    },
+    "ModelChannelSpec": {
+      "description": "Live channel metadata returned by model_channel.describe. Never carries API keys or secret headers.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {"$ref": "#/$defs/ModelChannelSpecState"},
+        "etag": {"type": "string", "maxLength": 128},
+        "display_name": {"type": "string", "maxLength": 80},
+        "base_url": {"type": "string"},
+        "auth": {"$ref": "manifest.schema.json#/$defs/ModelChannelAuthMode"},
+        "endpoints": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ModelChannelEndpointSpec"}},
+        "model_policy": {"$ref": "#/$defs/ModelChannelPolicySpec"},
+        "models": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/ModelChannelModelSpec"}},
+        "quota": {"$ref": "#/$defs/ModelChannelQuotaSpec"},
+        "default_aliases": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/ModelChannelDefaultAlias"}}
+      },
+      "required": ["state"]
+    },
+    "ModelChannelChangedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ModelChannelContributionID"},
+        "reason": {"type": "string", "maxLength": 64}
+      }
+    }
+  }
+}

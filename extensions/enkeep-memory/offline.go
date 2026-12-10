@@ -48,7 +48,7 @@ func offline(args []string) error {
 	synth := fs.Bool("synth", false, "consolidate the entries after the days (catch up the filing, settle the statuses)")
 	consolidateOnly := fs.Bool("consolidate-only", false, "do not read the days again: on a state that has the entries already, run the consolidation day by day, and the weekly pass at every week's end and after the last day")
 	peopleOnly := fs.Bool("people-only", false, "do not read the days again: on a state that has the entries already, count the intersection list and the direct chats' rhythm over the days, run the card pass and propose the person pages (readout in people-cards.json)")
-	workers := fs.Int("workers", 6, "model calls at once in the daily pass")
+	workers := fs.Int("workers", model.LimitConcurrent, "model calls at once in the daily pass (at most 4: the project's limit)")
 	cache := fs.String("cache", "", "answer cache directory (default: <state>/model-cache)")
 	week := fs.Bool("week", false, "run the weekly pass for the week of the last day afterwards")
 	mode := fs.String("mode", "review", "mode: shadow | review")
@@ -151,10 +151,16 @@ func offline(args []string) error {
 	if *language != "" {
 		cfg.Language = *language
 	}
+	// Every model call of a trial waits for a turn of the shared limiter (≤4 at once, ≤20 a minute); cached answers
+	// do not.
+	if *workers > model.LimitConcurrent || *workers < 1 {
+		*workers = model.LimitConcurrent
+	}
 	var m model.Model = model.CLI{Command: *cmd, Models: map[model.Tier]string{model.Small: *daily, model.Medium: *weekly}, Effort: *effort,
-		CacheDir: *cache}
+		CacheDir: *cache, Limit: model.Shared()}
 	if *usePi {
-		m = model.Pi{Provider: *provider, Models: map[model.Tier]string{model.Small: *daily, model.Medium: *weekly}, CacheDir: *cache}
+		m = model.Pi{Provider: *provider, Models: map[model.Tier]string{model.Small: *daily, model.Medium: *weekly}, CacheDir: *cache,
+			Limit: model.Shared()}
 	}
 	if *modelDir != "" {
 		m = model.File{Dir: *modelDir}
@@ -261,11 +267,14 @@ func offline(args []string) error {
 		runs = append(runs, r)
 	}
 	for _, r := range runs {
-		if err := os.WriteFile(filepath.Join(*out, r.Kind+"-"+r.Period+".md"), []byte(r.Report), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(*out, r.Kind+"-"+r.Period+".md"), []byte(st.RunReport(r)), 0o644); err != nil {
 			return err
 		}
 	}
-	x := export(st, len(dry.Writes))
+	x, err := export(st, len(dry.Writes))
+	if err != nil {
+		return err
+	}
 	x.Rules, x.Judgements, x.Patterns, x.Traits = st.S.Rules, st.S.Judgements, st.S.Patterns, st.S.Traits
 	x.Units = units(ctx, src, st)
 	for _, id := range sortedIDs(st.S.Graph.Assertions) {
@@ -373,9 +382,23 @@ type (
 	}
 )
 
-func export(st *store.Store, writes int) exportFile {
+func export(st *store.Store, writes int) (x exportFile, err error) {
+	// The export lists every entry and digest: the passes left the cold tier on disk, so read it in for the export
+	// and re-tier after (as a pass does, once the items are released). The export keeps its own pointers: re-tiering
+	// replaces a digest by its key shell and drops a cold entry from the map, it does not change either.
+	releaseCold, err := holdColdCorpus(st)
+	if err != nil {
+		return x, err
+	}
+	defer func() {
+		if rerr := releaseCold(); rerr != nil && err == nil {
+			err = rerr
+		}
+	}()
+	releaseItems, _ := st.AcquireItems()
+	defer releaseItems()
 	s := st.S
-	x := exportFile{Rejections: map[string]int{}, ByClass: map[string]int{}, Funnel: s.Funnel, Writes: writes}
+	x = exportFile{Rejections: map[string]int{}, ByClass: map[string]int{}, Funnel: s.Funnel, Writes: writes}
 	for _, it := range s.Items {
 		x.Items = append(x.Items, it)
 	}
@@ -383,9 +406,18 @@ func export(st *store.Store, writes int) exportFile {
 	for _, id := range sortedIDs(s.Entries) {
 		x.Entries = append(x.Entries, s.Entries[id])
 	}
-	for _, d := range s.Digests {
+	seenDigests := make(map[string]bool, len(s.Digests))
+	for k, d := range s.Digests {
+		seenDigests[k] = true
 		x.Digests = append(x.Digests, d)
 	}
+	_ = st.StreamArchivedDigests(func(k string, d *store.Digest) error {
+		if d != nil && !seenDigests[k] {
+			seenDigests[k] = true
+			x.Digests = append(x.Digests, d)
+		}
+		return nil
+	})
 	sort.Slice(x.Digests, func(i, j int) bool {
 		if x.Digests[i].Day != x.Digests[j].Day {
 			return x.Digests[i].Day < x.Digests[j].Day
@@ -400,26 +432,34 @@ func export(st *store.Store, writes int) exportFile {
 		x.Rejections[r.Code]++
 		x.ByClass[r.Class+"/"+r.Code]++
 	}
-	return x
+	_ = st.StreamArchivedRejections(func(r store.Rejection) error {
+		x.Rejections[r.Code]++
+		x.ByClass[r.Class+"/"+r.Code]++
+		return nil
+	})
+	return x, nil
 }
 
 // units reads again, from the source, the lines every daily and memory call was shown.
 func units(ctx context.Context, src kbsrc.Source, st *store.Store) map[string][]exportLine {
+	releaseDone, _ := st.AcquireDone()
+	defer releaseDone()
 	out := map[string][]exportLine{}
-	for _, d := range st.S.Done {
+	// Stream the indexed Done set via the byte-offset index instead of loading the whole table.
+	_ = st.RangeDone(func(d *store.Done) error {
 		if d.Step != "daily" && d.Step != "memory" {
-			continue
+			return nil
 		}
 		kind, id, ok := strings.Cut(d.Chat, "/")
 		if !ok {
-			continue
+			return nil
 		}
 		if sources.DayKind(kind) {
 			id = d.Chat // the sources' units are read by "<kind>/<id>"
 		}
 		r, err := src.Day(ctx, id, d.Day)
 		if err != nil {
-			continue
+			return nil
 		}
 		shown := map[int]bool{}
 		for _, n := range d.Shown {
@@ -439,7 +479,8 @@ func units(ctx context.Context, src kbsrc.Source, st *store.Store) map[string][]
 			}
 		}
 		out[d.Chat+"@"+d.Day+"@"+d.Step] = ls
-	}
+		return nil
+	})
 	return out
 }
 

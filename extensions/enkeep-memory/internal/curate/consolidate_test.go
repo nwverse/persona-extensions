@@ -3,13 +3,20 @@ package curate
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"reflect"
+	"runtime"
 	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
 )
@@ -26,11 +33,14 @@ func act(f entry.Facet, text, ref, day, quote string) *entry.Entry {
 // funcModel answers each request with what answer returns for its step and decoded input.
 type funcModel struct {
 	answer func(step string, in map[string]any) any
+	mu     sync.Mutex // consolidation asks from several workers at once
 	reqs   []model.Request
 }
 
 func (m *funcModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
+	m.mu.Lock()
 	m.reqs = append(m.reqs, r)
+	m.mu.Unlock()
 	var in map[string]any
 	_ = json.Unmarshal([]byte(r.User), &in)
 	b, _ := json.Marshal(m.answer(r.Step, in))
@@ -66,8 +76,8 @@ func lockedCurator(t *testing.T) *Curator {
 func TestSynonymsMerged(t *testing.T) {
 	c := lockedCurator(t)
 	ctx := context.Background()
-	en := c.create(&entry.Entry{Facet: entry.Interaction, Grain: entry.Class, Text: "project-x: report the conclusion first, details after"}, "t")
-	zh := c.Observe(act(entry.Interaction, "project-x：汇报先说结论再讲细节", "chats/persona-a", "2026-11-02", "quote-a"), "t")
+	en := c.create(&entry.Entry{Facet: entry.Interaction, Grain: entry.Class, Text: "project-x: water the roots first, leaves after"}, "t")
+	zh := c.Observe(act(entry.Interaction, "project-x：浇花先浇根部再浇叶面", "chats/persona-a", "2026-11-02", "quote-a"), "t")
 	n1 := c.Observe(act(entry.Workflow, "user-a checks the diff before merging (1)", "chats/c1", "2026-11-02", "quote-b"), "t")
 	n2 := c.Observe(act(entry.Workflow, "user-a checks the diff before merging (2)", "chats/c2", "2026-11-03", "quote-c"), "t")
 	c.create(&entry.Entry{Facet: entry.Judgement, Grain: entry.Class, Text: "class-y existing"}, "t")
@@ -80,7 +90,7 @@ func TestSynonymsMerged(t *testing.T) {
 			switch in["facet"] {
 			case "interaction": // the model reads the Chinese item as the English class
 				for _, cand := range it["candidates"].([]any) {
-					if strings.Contains(text[cand.(string)], "conclusion first") {
+					if strings.Contains(text[cand.(string)], "roots first") {
 						ds = append(ds, map[string]any{"item": id, "action": "file", "entry": cand, "reason": "same"})
 					}
 				}
@@ -394,7 +404,7 @@ func TestRelationProblems(t *testing.T) {
 		{rel("user-b mentors user-a", "person:b", "mentors", "person:a", "好的师父", "person:a", "other"), "courtesy"},
 		{rel("user-b mentors user-a", "person:b", "mentors", "person:a", "thanks boss!", "person:a", "other"), "courtesy"},
 		{rel("user-b owns tool-x", "person:b", "owns", "tool-x", "我来负责 tool-x", "person:b", "other"), ""},
-		{rel("user-b mentors user-a", "person:b", "mentors", "person:a", "师父，这个接口的设计我按你说的改成分页了", "person:a", "other"), ""},
+		{rel("user-b mentors user-a", "person:b", "mentors", "person:a", "师父，这片果树的修枝图谱我按你说的改成三层分枝了", "person:a", "other"), ""},
 	}
 	for _, x := range cases {
 		if got := RelationProblem(x.e); got != x.want {
@@ -527,5 +537,210 @@ func TestMergeClasses(t *testing.T) {
 	}
 	if err := c.Unmerge(ks[0].ID, "t"); err != nil || ks[0].MergedInto != "" || len(keep.Members) != 2 || s.Entries[ks[0].Members[0]].Parent != ks[0].ID {
 		t.Fatalf("unmerge: %v %+v", err, keep.Members)
+	}
+}
+
+// An entry marked wrong is a counter-example: new evidence of the same meaning does not add up on it
+// and does not bring it back; it starts an entry of its own, marked "once wrong", and the next one joins that entry.
+func TestWrongIsACounterExample(t *testing.T) {
+	c := lockedCurator(t)
+	k := c.create(&entry.Entry{Facet: entry.Interaction, Grain: entry.Class, Text: "class-w: report every step"}, "t")
+	if _, err := c.MarkWrongBy(k.ID, "assistant", "not the user's rule"); err != nil {
+		t.Fatal(err)
+	}
+	a1 := c.Observe(act(entry.Interaction, "action-w1", "chats/w1", "2026-11-05", "quote-w1"), "t")
+	a2 := c.Observe(act(entry.Interaction, "action-w2", "chats/w2", "2026-11-06", "quote-w2"), "t")
+	m := &funcModel{answer: func(step string, in map[string]any) any {
+		its, _ := items(in)
+		var ds []any
+		for _, it := range its {
+			ds = append(ds, map[string]any{"item": it["id"], "action": "file", "entry": it["candidates"].([]any)[0], "reason": "same"})
+		}
+		return map[string]any{"decisions": ds}
+	}}
+	if err := c.Consolidate(context.Background(), m, "2026-11-06", newRunT()); err != nil {
+		t.Fatal(err)
+	}
+	s := c.St.S
+	if len(k.Members) != 0 || k.Live() {
+		t.Fatalf("the wrong entry took evidence or came back: members %v live %v", k.Members, k.Live())
+	}
+	p1, p2 := s.Entries[s.Entries[a1].Parent], s.Entries[s.Entries[a2].Parent]
+	if p1 == nil || p1 != p2 || !slices.Contains(p1.Flags, flagOnceWrong+k.ID) {
+		t.Fatalf("not one entry beside the wrong one: %+v %+v", p1, p2)
+	}
+}
+
+// gateModel holds every call until want calls are out at once (or a second passes), then answers each item "new".
+type gateModel struct {
+	mu        sync.Mutex
+	out, most int
+	want      int
+	all       chan struct{}
+}
+
+func (m *gateModel) Complete(ctx context.Context, r model.Request) (model.Response, error) {
+	m.mu.Lock()
+	m.out++
+	m.most = max(m.most, m.out)
+	if m.out == m.want {
+		close(m.all)
+	}
+	m.mu.Unlock()
+	select {
+	case <-m.all:
+	case <-time.After(time.Second):
+	}
+	m.mu.Lock()
+	m.out--
+	m.mu.Unlock()
+	var in map[string]any
+	_ = json.Unmarshal([]byte(r.User), &in)
+	its, _ := items(in)
+	var ds []map[string]any
+	for i, it := range its {
+		ds = append(ds, map[string]any{"item": it["id"], "action": "new", "reason": "kind",
+			"new": map[string]any{"key": fmt.Sprint(i), "type": "t", "text": fmt.Sprint(in["facet"], " class ", i)}})
+	}
+	b, _ := json.Marshal(map[string]any{"decisions": ds})
+	return model.Response{Text: string(b)}, nil
+}
+
+// With Workers > 1 the facets are judged at once (0.2.0-beta.41): three facets' calls are out together, and every
+// action is still filed exactly once.
+func TestConsolidateFacetsAtOnce(t *testing.T) {
+	c := lockedCurator(t)
+	c.Workers = 4
+	ids := []string{
+		c.Observe(act(entry.Interaction, "action-a", "chats/c1", "2026-11-03", "quote-a"), "t"),
+		c.Observe(act(entry.Workflow, "action-b", "chats/c2", "2026-11-03", "quote-b"), "t"),
+		c.Observe(act(entry.Judgement, "action-c", "chats/c3", "2026-11-03", "quote-c"), "t"),
+	}
+	m := &gateModel{want: 3, all: make(chan struct{})}
+	run := newRunT()
+	if err := c.Consolidate(context.Background(), m, "2026-11-03", run); err != nil {
+		t.Fatal(err)
+	}
+	if m.most != 3 || run.Counts["consolidate_calls"] != 3 {
+		t.Fatalf("calls at once %d, calls %v", m.most, run.Counts)
+	}
+	for _, id := range ids {
+		if c.St.S.Entries[id].Parent == "" {
+			t.Errorf("%s not filed", id)
+		}
+	}
+}
+
+func TestConsolidateRecallPrecomputedScoreDeterminismAndAlloc(t *testing.T) {
+	st := &store.State{
+		Entries: map[string]*entry.Entry{},
+		Types:   map[entry.Facet][]entry.TypeDef{},
+	}
+	// Seed 400 synthetic classes (> recallAll) including score ties, same-object matches, and SelfReport ties.
+	for i := 0; i < 400; i++ {
+		id := fmt.Sprintf("cls-%04d", i)
+		origin := entry.Behavior
+		if i%17 == 0 {
+			origin = entry.SelfReport
+		}
+		obj := fmt.Sprintf("service-%d", i%20)
+		typ := fmt.Sprintf("type-%d", i%8)
+		st.Entries[id] = &entry.Entry{
+			ID:        id,
+			Facet:     entry.Workflow,
+			Grain:     entry.Class,
+			Type:      typ,
+			Origin:    origin,
+			Status:    entry.Stable,
+			Object:    obj,
+			Text:      fmt.Sprintf("run rollout check batch %d with verification gate", i%15),
+			Situation: fmt.Sprintf("before releasing service %d", i%10),
+			Choice:    "validate dry-run first",
+			Count:     (i % 7) + 1,
+		}
+	}
+	action := &entry.Entry{
+		ID:        "act-target",
+		Facet:     entry.Workflow,
+		Grain:     entry.Action,
+		Type:      "type-2",
+		Object:    "service-4",
+		Text:      "run rollout check batch 4 with verification gate",
+		Situation: "before releasing service 4",
+		Choice:    "validate dry-run first",
+	}
+
+	// Reference implementation matching original inline comparator semantics.
+	refRecall := func(s *store.State, a *entry.Entry, top int) []*entry.Entry {
+		pool := candidatePool(s, a)
+		if len(pool) > recallAll {
+			score := func(e *entry.Entry) float64 {
+				v := 3 * norm.Jaccard(a.Text+a.Situation+a.Choice, e.Text+e.Situation+e.Choice)
+				if a.Object != "" && norm.Q(a.Object) == norm.Q(e.Object) {
+					v += 2
+				}
+				if e.Origin == entry.SelfReport {
+					v += 1
+				}
+				return v + 0.5*math.Log1p(float64(e.Count))
+			}
+			sort.SliceStable(pool, func(i, j int) bool {
+				si, sj := score(pool[i]), score(pool[j])
+				if si != sj {
+					return si > sj
+				}
+				return pool[i].ID < pool[j].ID
+			})
+			types := map[string]bool{}
+			if t := norm.Q(resolveType(s, a.Facet, a.Type)); t != "" {
+				types[t] = true
+			}
+			if t := norm.Q(pool[0].Type); t != "" {
+				types[t] = true
+			}
+			var same, rest []*entry.Entry
+			for _, e := range pool {
+				if types[norm.Q(resolveType(s, e.Facet, e.Type))] && len(same) < recallAll-top {
+					same = append(same, e)
+				} else if len(rest) < top {
+					rest = append(rest, e)
+				}
+			}
+			pool = append(same, rest...)
+		}
+		sort.Slice(pool, func(i, j int) bool { return pool[i].ID < pool[j].ID })
+		return pool
+	}
+
+	want := refRecall(st, action, recallTop)
+	got1 := recall(st, action, recallTop)
+	got2 := recall(st, action, recallTop)
+	if len(got1) != len(want) || len(got2) != len(want) {
+		t.Fatalf("recall len mismatch: got1=%d got2=%d want=%d", len(got1), len(got2), len(want))
+	}
+	for i := range want {
+		if got1[i].ID != want[i].ID || got2[i].ID != want[i].ID {
+			t.Fatalf("recall[%d] mismatch: got1=%s got2=%s want=%s", i, got1[i].ID, got2[i].ID, want[i].ID)
+		}
+	}
+
+	// Allocation regression guard: precomputed score table must allocate far less than comparator re-scoring.
+	runtime.GC()
+	var b1, a1 runtime.MemStats
+	runtime.ReadMemStats(&b1)
+	_ = recall(st, action, recallTop)
+	runtime.ReadMemStats(&a1)
+	gotAllocs := a1.Mallocs - b1.Mallocs
+
+	runtime.GC()
+	var b2, a2 runtime.MemStats
+	runtime.ReadMemStats(&b2)
+	_ = refRecall(st, action, recallTop)
+	runtime.ReadMemStats(&a2)
+	refAllocs := a2.Mallocs - b2.Mallocs
+
+	t.Logf("consolidate recall (pool=400): optimized mallocs=%d vs comparator-rescore mallocs=%d", gotAllocs, refAllocs)
+	if gotAllocs*4 > refAllocs {
+		t.Fatalf("expected precomputed recall mallocs (%d) to be < 25%% of comparator-rescore (%d)", gotAllocs, refAllocs)
 	}
 }

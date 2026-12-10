@@ -33,11 +33,8 @@ func (a *app) dryRunDaily(ctx context.Context, day string) (string, error) {
 		return "", err
 	}
 	src := &kbsrc.DryRun{Source: a.c.Src}
-	c := *a.c
-	c.Src, c.St, c.Live = src, st, nil // the health page shows the curator's own runs, not a trial's
-	cfg := c.Cfg
-	cfg.Mode = "review" // proposals only, whatever the real one is set to
-	c.Cfg = cfg
+	c := a.c.CloneForIsolatedRun(st, src)                          // the health page shows the curator's own runs, not a trial's
+	c.UpdateConfig(func(cf *curate.Config) { cf.Mode = "review" }) // proposals only, whatever the real one is set to
 	started := time.Now()
 	run, err := c.RunDaily(ctx, day, true)
 	if err != nil {
@@ -81,13 +78,13 @@ func (a *app) startTrial(ctx context.Context, day string) bool {
 	a.mu.Unlock()
 	go func() {
 		summary, err := a.dryRunDaily(ctx, day)
-		a.mu.Lock()
-		a.running, a.lastErr, a.lastTrial = "", "", summary
-		if err != nil {
-			a.lastErr = "试跑 " + day + "：" + err.Error()
-			log.Printf("enkeep-memory trial %s: %v", day, err)
-		}
-		a.mu.Unlock()
+		a.finishRun(func() {
+			a.lastErr, a.lastTrial = "", summary
+			if err != nil {
+				a.lastErr = "试跑 " + day + "：" + err.Error()
+				log.Printf("enkeep-memory trial %s: %v", day, err)
+			}
+		})
 		if a.hub != nil {
 			_ = a.hub.Invalidate("enkeep-memory-health")
 		}

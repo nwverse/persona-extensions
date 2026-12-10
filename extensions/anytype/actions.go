@@ -16,8 +16,11 @@ type createArgs struct {
 	Body    string `json:"body"`
 }
 
-// maxNameChars is the longest object name: the validation, the tool schema and the page state check use it.
-const maxNameChars = 255
+// maxNameChars and maxBodyChars bound object names and bodies in characters.
+const (
+	maxNameChars = 255
+	maxBodyChars = 30000
+)
 
 func (in createArgs) validate() error {
 	if err := validObjectID(in.SpaceID); err != nil {
@@ -34,7 +37,7 @@ func (in createArgs) validate() error {
 			return errors.New("object name contains unsupported control characters")
 		}
 	}
-	if strings.TrimSpace(in.Body) == "" || len([]rune(in.Body)) > 30000 {
+	if strings.TrimSpace(in.Body) == "" || len([]rune(in.Body)) > maxBodyChars {
 		return errors.New("object body must be nonempty and at most 30000 characters")
 	}
 	for _, r := range in.Body {
@@ -70,9 +73,10 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
+	c, hub, receipts := a.deps()
 	found := false
 	for offset := 0; offset < 1000; {
-		page, err := a.client.types(ctx, in.SpaceID, offset)
+		page, err := c.types(ctx, in.SpaceID, offset)
 		if err != nil {
 			return nil, err
 		}
@@ -90,9 +94,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if !found {
 		return nil, errors.New("the selected space has no compatible page/note type; no object was created")
 	}
-	keyData, _ := json.Marshal(raw)
-	text, err := a.receipts.commit(requestID, string(keyData), func() (string, error) {
-		item, err := a.client.createObject(ctx, in.SpaceID, in.Name, in.Body, in.TypeKey)
+	keyData, _ := json.Marshal(in)
+	text, err := receipts.commit(requestID, string(keyData), func() (string, error) {
+		item, err := c.createObject(ctx, in.SpaceID, in.Name, in.Body, in.TypeKey)
 		if err != nil {
 			return "", err
 		}
@@ -102,8 +106,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		return nil, err
 	}
 	a.record(nil)
-	if a.hub != nil {
-		_ = a.hub.Invalidate(pageUI)
+	if hub != nil {
+		_ = hub.Invalidate(pageUI)
 	}
 	return map[string]any{"text": text}, nil
 }

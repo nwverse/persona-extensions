@@ -31,9 +31,10 @@ type tagArgs struct {
 // The longest title, author and tag name Readwise documents. The validation, the tool schemas and the page state check
 // use them; a book is opened under its title, so its name is checked against maxTitleChars.
 const (
-	maxTitleChars   = 511
-	maxAuthorChars  = 1024
-	maxTagNameChars = 127
+	maxHighlightChars = 8191
+	maxTitleChars     = 511
+	maxAuthorChars    = 1024
+	maxTagNameChars   = 127
 )
 
 func validText(value string, limit int, multiline bool) error {
@@ -49,10 +50,10 @@ func validText(value string, limit int, multiline bool) error {
 }
 
 func (in createArgs) validate() error {
-	if strings.TrimSpace(in.Text) == "" || validText(in.Text, 8191, true) != nil {
+	if strings.TrimSpace(in.Text) == "" || validText(in.Text, maxHighlightChars, true) != nil {
 		return errors.New("highlight text must be nonempty and at most 8191 characters")
 	}
-	if strings.TrimSpace(in.Title) == "" || validText(in.Title, maxTitleChars, false) != nil || validText(in.Author, maxAuthorChars, false) != nil || validText(in.Note, 8191, true) != nil {
+	if strings.TrimSpace(in.Title) == "" || validText(in.Title, maxTitleChars, false) != nil || validText(in.Author, maxAuthorChars, false) != nil || validText(in.Note, maxHighlightChars, true) != nil {
 		return errors.New("highlight title, author or note is invalid")
 	}
 	if in.SourceURL != "" {
@@ -87,7 +88,7 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 		if err := validID(in.HighlightID); err != nil {
 			return nil, err
 		}
-		if err := validText(in.Note, 8191, true); err != nil {
+		if err := validText(in.Note, maxHighlightChars, true); err != nil {
 			return nil, err
 		}
 		summary = fmt.Sprintf("Replace the note on Readwise highlight #%d\n\n%s", in.HighlightID, in.Note)
@@ -111,6 +112,7 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
 	var fn func() (string, error)
+	var keyArgs any
 	switch name {
 	case "readwise_library_create_highlight":
 		var in createArgs
@@ -120,6 +122,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
+		keyArgs = in
 		fn = func() (string, error) {
 			if err := a.client.createHighlight(ctx, in.Text, in.Title, in.Author, in.Note, in.SourceURL); err != nil {
 				return "", err
@@ -134,9 +137,10 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := validID(in.HighlightID); err != nil {
 			return nil, err
 		}
-		if err := validText(in.Note, 8191, true); err != nil {
+		if err := validText(in.Note, maxHighlightChars, true); err != nil {
 			return nil, err
 		}
+		keyArgs = in
 		fn = func() (string, error) {
 			if _, err := a.client.updateNote(ctx, in.HighlightID, in.Note); err != nil {
 				return "", err
@@ -157,6 +161,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if _, err := a.client.book(ctx, in.BookID); err != nil {
 			return nil, err
 		}
+		keyArgs = in
 		fn = func() (string, error) {
 			item, err := a.client.addBookTag(ctx, in.BookID, in.Name)
 			if err != nil {
@@ -167,8 +172,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	keyData, _ := json.Marshal(raw)
-	text, err := a.receipts.commit(requestID, string(keyData), fn)
+	keyData, _ := json.Marshal(keyArgs)
+	text, err := a.receipts.commit(requestID, name+":"+string(keyData), fn)
 	if err != nil {
 		return nil, err
 	}

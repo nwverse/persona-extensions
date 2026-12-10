@@ -1,10 +1,8 @@
 package curate
 
 import (
-	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -30,43 +28,84 @@ func (c *Curator) inBatches(step string, u *Unit, d triage.Decision, run *store.
 }
 
 func (c *Curator) batch(step string, u *Unit, d triage.Decision, part string, depth int, run *store.Run, call func(triage.Decision, string) error) error {
-	err := call(d, part)
-	if !errors.Is(err, model.ErrRefused) {
-		return err
-	}
 	lines := shownLines(d)
-	r := c.refusal(step, u, lines, err)
-	run.Counts[step+"_refused"]++
-	if len(lines) <= minRefusedBatch || depth >= maxRefusalDepth {
-		r.Outcome = store.RefusalSkipped
-		run.Refusals = append(run.Refusals, r)
-		run.Counts[step+"_refused_skipped"]++
-		run.Counts[step+"_refused_lines"] += len(lines)
-		c.logf("%s %s %s lines %d-%d refused, skipped: %s", step, u.Ref, u.Day, r.From, r.To, r.Reason)
-		return nil
+	maxDepth := maxRefusalDepth - depth
+	if maxDepth <= 0 {
+		maxDepth = -1
 	}
-	r.Outcome = store.RefusalSplit
-	run.Refusals = append(run.Refusals, r)
-	half := len(lines) / 2
-	for _, ns := range [][]int{lines[:half], lines[half:]} {
+	first := true
+	refusedInTree := 0
+	unreadableInTree := 0
+	calls, err := model.SplitOn(lines, model.SplitPolicy{MinBatch: minRefusedBatch, MaxDepth: maxDepth}, func(ns []int) error {
 		pd := d
-		pd.Shown = map[int]bool{}
-		for _, n := range ns {
-			pd.Shown[n] = true
+		p := part
+		if first {
+			first = false
+		} else {
+			pd.Shown = make(map[int]bool, len(ns))
+			for _, n := range ns {
+				pd.Shown[n] = true
+			}
+			p = fmt.Sprintf("%d-%d", ns[0], ns[len(ns)-1])
 		}
-		if err := c.batch(step, u, pd, fmt.Sprintf("%d-%d", ns[0], ns[len(ns)-1]), depth+1, run, call); err != nil {
-			return err
+		return call(pd, p)
+	}, func(ns []int, cause string, outcome model.SplitOutcome, ferr error) {
+		r := c.batchFailure(step, u, ns, cause, ferr)
+		if cause == model.SplitCauseUnreadable {
+			unreadableInTree++
+		} else {
+			refusedInTree++
+			run.Counts[step+"_refused"]++
 		}
+		if outcome == model.SplitOutcomeSkipped {
+			r.Outcome = store.RefusalSkipped
+			run.Refusals = append(run.Refusals, r)
+			if cause != model.SplitCauseUnreadable {
+				run.Counts[step+"_refused_skipped"]++
+				run.Counts[step+"_refused_lines"] += len(ns)
+			}
+			c.logf("%s %s %s lines %d-%d %s, skipped: %s", step, u.Ref, u.Day, r.From, r.To, cause, r.Reason)
+			return
+		}
+		r.Outcome = store.RefusalSplit
+		run.Refusals = append(run.Refusals, r)
+	})
+	if refusedInTree > 0 || unreadableInTree > 0 {
+		run.Counts[step+"_split_calls"] += calls
+		c.logf("%s %s %s split tree: calls=%d refused=%d unreadable=%d", step, u.Ref, u.Day, calls, refusedInTree, unreadableInTree)
 	}
-	return nil
+	return err
 }
 
-func (c *Curator) refusal(step string, u *Unit, lines []int, err error) store.Refusal {
-	r := store.Refusal{Step: step, Unit: u.Ref, Name: u.Meta.Name, Day: u.Day, Lines: len(lines), Reason: refusalReason(err)}
+func (c *Curator) batchFailure(step string, u *Unit, lines []int, cause string, err error) store.Refusal {
+	r := store.Refusal{Step: step, Unit: u.Ref, Name: u.Meta.Name, Day: u.Day, Lines: len(lines), Reason: model.SplitReason(cause, err)}
+	if cause == model.SplitCauseUnreadable {
+		r.Cause = store.RefusalCauseUnreadable
+	}
 	if len(lines) > 0 {
 		r.From, r.To = lines[0], lines[len(lines)-1]
 	}
 	return r
+}
+
+func countDailySkipped(refusals []store.Refusal) int {
+	n := 0
+	for _, r := range refusals {
+		if r.Step == "daily" && r.Outcome == store.RefusalSkipped {
+			n++
+		}
+	}
+	return n
+}
+
+func countRefusalsOnly(refusals []store.Refusal) int {
+	n := 0
+	for _, r := range refusals {
+		if !r.IsUnreadable() {
+			n++
+		}
+	}
+	return n
 }
 
 // shownLines are the line numbers of d's batch, in order.
@@ -79,17 +118,6 @@ func shownLines(d triage.Decision) []int {
 	}
 	sort.Ints(out)
 	return out
-}
-
-// refusalReason is the hub's message without the prefixes every one of them has.
-func refusalReason(err error) string {
-	msg := strings.TrimPrefix(err.Error(), model.ErrRefused.Error())
-	msg = strings.TrimSpace(strings.TrimPrefix(msg, ":"))
-	msg = strings.TrimSpace(strings.TrimPrefix(msg, "model.complete:"))
-	if msg == "" {
-		return "模型拒答"
-	}
-	return msg
 }
 
 // RefusalOutcome is the outcome in words, for the report and the health page.
@@ -105,7 +133,7 @@ func RefusalOutcome(o string) string {
 	return o
 }
 
-var stepLabel = map[string]string{"triage": "分拣", "daily": "摘要", "memory": "记忆"}
+var stepLabel = map[string]string{"triage": "分拣", "daily": "摘要", "memory": "记忆", "signals_correct": "纠正判定"}
 
 // StepLabel is a step's name in words.
 func StepLabel(s string) string {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +30,12 @@ type Source interface {
 
 // ErrNotFound is an entity or day that is not there.
 var ErrNotFound = errors.New("not found")
+
+// ErrReadRefused: the platform explicitly refused reading one entity or conversation (for example,
+// bad_request for a private logical segment, forbidden/permission_denied, refused, or conversation_deleted).
+// Distinct from transient network, timeout, or offline errors so callers can skip the refused unit, count it
+// visibly, and continue processing other units without failing the whole pass.
+var ErrReadRefused = errors.New("read refused")
 
 // Conflict: the write touched a field the user or another extension holds; nothing was written. It is a question
 // for the user, never retried.
@@ -59,6 +66,7 @@ type Meta struct {
 	Chats      []string  `json:"chats"`
 	Projects   []string  `json:"projects"`
 	Aliases    []string  `json:"aliases"`
+	Dirs       []string  `json:"dirs,omitempty"`
 	Mine       bool      `json:"mine"`
 	Note       string    `json:"note"`
 	Importance string    `json:"importance"`
@@ -77,8 +85,24 @@ type Meta struct {
 	// Code is the design's source code (S1…S11) for the curator's own sources (internal/sources), and Origin how
 	// an entry from it starts (entry.Origin: self_report for "about me", handwritten for memory files); empty for
 	// the knowledge base's own entities.
-	Code   string `json:"code,omitempty"`
+	Code string `json:"code,omitempty"`
+	// Space is the assistant space the unit was said in ("": the main space): entries from it carry it as their
+	// origin space, with the space's default categories (0.2.0-beta.40).
+	Space  string `json:"space,omitempty"`
 	Origin string `json:"origin,omitempty"`
+	// Single-file entity fields (docs, meetings, events) and recording provenance/version fields.
+	Title          string    `json:"title,omitempty"`
+	URL            string    `json:"url,omitempty"`
+	Where          string    `json:"where,omitempty"`
+	At             time.Time `json:"at,omitempty"`
+	Content        string    `json:"content,omitempty"`
+	Signals        []string  `json:"signals,omitempty"`
+	StartedAt      time.Time `json:"started_at,omitempty"`
+	Updated        time.Time `json:"updated,omitempty"`
+	Revision       int64     `json:"revision,omitempty"`
+	MinutesVersion int       `json:"minutes_version,omitempty"`
+	SourceRev      string    `json:"source_rev,omitempty"`
+	Attendees      []string  `json:"attendees,omitempty"`
 }
 
 // DecodeMeta reads an entity's metadata.
@@ -87,6 +111,9 @@ func DecodeMeta(d wire.KBDetail) Meta {
 	_ = json.Unmarshal(d.Meta, &m)
 	if m.ID == "" {
 		m.ID = d.ID
+	}
+	if m.Name == "" && m.Title != "" {
+		m.Name = m.Title
 	}
 	return m
 }
@@ -114,14 +141,26 @@ func (h Hub) List(ctx context.Context, kind string) ([]wire.KBEntry, error) {
 	}
 }
 
+// RecordingRecentChars is the upper bound passed to kb.get(recent_chars) for recordings so retained
+// transcript.md remains available as a fallback when minutes, recap, and summary are all absent.
+const RecordingRecentChars = 16000
+
 func (h Hub) Get(ctx context.Context, kind, id string) (wire.KBDetail, error) {
-	zero := 0
-	r, err := h.H.KBGet(ctx, wire.KBGetParams{Kind: kind, ID: id, RecentChars: &zero})
-	return r.Detail, mapErr(err)
+	recent := 0
+	if kind == "recordings" {
+		recent = RecordingRecentChars
+	}
+	r, err := h.H.KBGet(ctx, wire.KBGetParams{Kind: kind, ID: id, RecentChars: &recent})
+	return r.Detail, mapReadErr(err)
 }
 
 func (h Hub) Recent(ctx context.Context, since, until time.Time) ([]wire.KBEntry, error) {
-	p := wire.KBRecentParams{Since: since.UTC().Format(time.RFC3339), Limit: 200}
+	return h.RecentForKinds(ctx, since, until, nil)
+}
+
+// RecentForKinds queries kb.recent restricted to kinds (nil or empty queries all KB kinds).
+func (h Hub) RecentForKinds(ctx context.Context, since, until time.Time, kinds []string) ([]wire.KBEntry, error) {
+	p := wire.KBRecentParams{Since: since.UTC().Format(time.RFC3339), Kinds: kinds, Limit: 200}
 	if !until.IsZero() {
 		p.Until = until.UTC().Format(time.RFC3339)
 	}
@@ -141,7 +180,7 @@ func (h Hub) Recent(ctx context.Context, since, until time.Time) ([]wire.KBEntry
 
 func (h Hub) Day(ctx context.Context, chat, day string) (wire.KBDayResult, error) {
 	r, err := h.H.KBDay(ctx, wire.KBDayParams{ID: chat, Day: day})
-	return r, mapErr(err)
+	return r, mapReadErr(err)
 }
 
 func (h Hub) Update(ctx context.Context, p wire.KBUpdateParams) (map[string]json.RawMessage, error) {
@@ -152,6 +191,19 @@ func (h Hub) Update(ctx context.Context, p wire.KBUpdateParams) (map[string]json
 func (h Hub) Owner(ctx context.Context) (wire.KBOwner, error) {
 	o, err := h.H.KBOwner(ctx)
 	return o, mapErr(err)
+}
+
+func mapReadErr(err error) error {
+	var e *ext.Error
+	if errors.As(err, &e) {
+		switch e.Code {
+		case wire.KBErrorCodeNotFound:
+			return ErrNotFound
+		case "bad_request", "forbidden", "refused", "conversation_deleted", wire.ErrorCodePermissionDenied:
+			return fmt.Errorf("%w (%s): %w", ErrReadRefused, e.Code, err)
+		}
+	}
+	return mapErr(err)
 }
 
 func mapErr(err error) error {

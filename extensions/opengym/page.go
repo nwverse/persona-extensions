@@ -16,12 +16,19 @@ import (
 // minute old.
 
 const (
-	tabOverview  = "overview"
-	tabPlan      = "plan"
-	recentShown  = 10
-	weeksShown   = 12
-	weightDays   = 90
-	renderBudget = 8 * time.Second
+	tabOverview       = "overview"
+	tabPlan           = "plan"
+	recentShown       = 10
+	weeksShown        = 12
+	weightDays        = 90
+	maxWorkoutEntries = 200
+	maxCoachItems     = 50
+	maxPlanRoutines   = 150
+	maxActionIDBytes  = 128
+	renderBudget      = 8 * time.Second
+	// cardTitle is the card's header on the overview and its name among the contribution switches; it differs from
+	// the page's 健身 so the two do not read as one listed twice (TestManifestMatchesTheCode).
+	cardTitle = "健身 · 概况"
 )
 
 type pageState struct {
@@ -35,6 +42,14 @@ func readState(r *ext.UIRequest) pageState {
 	return st
 }
 
+func encodeBoundedState(st pageState) string {
+	raw := ext.EncodeState(st)
+	if len(raw) <= wire.StateMost {
+		return raw
+	}
+	return ext.EncodeState(pageState{Tab: st.Tab})
+}
+
 // pageZone is the zone to draw in: the app's when it says one, else the hub's.
 func (a *app) pageZone(r *ext.UIRequest) *time.Location {
 	if r != nil && r.TZ != "" {
@@ -42,7 +57,7 @@ func (a *app) pageZone(r *ext.UIRequest) *time.Location {
 			return l
 		}
 	}
-	return a.zone()
+	return a.currentZone()
 }
 
 func (a *app) renderPage(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
@@ -61,6 +76,9 @@ func (a *app) pageAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	case "tab":
 		st.Tab, st.Workout = r.Values["tab"], ""
 	case "workout":
+		if arg == "" {
+			arg = r.Values["id"]
+		}
 		st.Workout = arg
 	case "back":
 		st.Workout = ""
@@ -68,7 +86,7 @@ func (a *app) pageAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		if err = a.sync(ctx, true); err != nil {
-			toast = "没连上：" + clip(oneLine(err.Error()), 120)
+			toast = "没连上：" + explain(err).Title
 		} else {
 			toast = "已同步到最新"
 		}
@@ -87,12 +105,25 @@ func caution(s string) wire.Component {
 	return wire.Component{Type: wire.ComponentText, Text: s, Tone: wire.ToneCaution}
 }
 
+func cautionSection(version int, title string, items ...wire.Component) wire.Section {
+	sec := wire.Section{Title: title, Items: items}
+	if version >= 3 {
+		sec.Icon = wire.NavIconWarning
+	}
+	if version >= 6 {
+		sec.IconColor = wire.ColorAmber
+	}
+	return sec
+}
+
 // empty is an empty state (UI version 3) or, for an older app, a text.
 func empty(version int, title, detail string) wire.Component {
+	title = clip(title, 1800)
+	detail = clip(detail, 1800)
 	if version >= 3 {
-		return wire.Component{Type: wire.ComponentEmpty, Title: title, Text: detail, Icon: wire.NavIconHeart}
+		return wire.Component{Type: wire.ComponentEmpty, Title: title, Detail: detail, Icon: wire.NavIconHeart}
 	}
-	return text(strings.TrimSpace(title + "\n" + detail))
+	return text(clip(strings.TrimSpace(title+"\n"+detail), 1800))
 }
 
 func (a *app) page(r *ext.UIRequest, st pageState, syncErr error) *wire.View {
@@ -100,18 +131,17 @@ func (a *app) page(r *ext.UIRequest, st pageState, syncErr error) *wire.View {
 	version := r.UIVersion
 	h := a.health()
 	if h.Config != nil {
-		v.Sections = []wire.Section{{Items: []wire.Component{empty(version, "还没有连上 openGym",
-			h.Config.Error()+"。在扩展设置里填 openGym 服务器地址和 API 令牌（openGym App 的「设置 › 集成 › API 令牌」里新建）。")}}}
+		v.Sections = setupSections(version, h)
 		v.State = ext.EncodeState(pageState{})
 		return v
 	}
 	s := a.snapshot()
 	if s == nil {
-		msg := "还没有读到数据"
+		p, footer := problem{"还没有读到数据", "稍等一会儿再点「重试」。"}, ""
 		if syncErr != nil {
-			msg = syncErr.Error()
+			p, footer = explain(syncErr), clip(detail(syncErr), 1800)
 		}
-		v.Sections = []wire.Section{{Items: []wire.Component{empty(version, "连不上 openGym", msg),
+		v.Sections = []wire.Section{{Footer: footer, Items: []wire.Component{empty(version, p.Title, p.Do),
 			{Type: wire.ComponentButton, Title: "重试", Action: &wire.Action{ID: "refresh"}}}}}
 		v.State = ext.EncodeState(pageState{})
 		return v
@@ -125,9 +155,9 @@ func (a *app) page(r *ext.UIRequest, st pageState, syncErr error) *wire.View {
 	loc := a.pageZone(r)
 	if st.Workout != "" && s.Me.can("workouts", "view") {
 		if w := s.State.workout(st.Workout); w != nil {
-			v.Title = w.title(s.State)
-			v.Sections = a.workoutSections(s.State, *w, loc)
-			v.State = ext.EncodeState(st)
+			v.Title = clip(w.title(s.State), 1800)
+			v.Sections = a.workoutSections(s.State, *w, loc, version)
+			v.State = encodeBoundedState(st)
 			return v
 		}
 		st.Workout = ""
@@ -139,22 +169,24 @@ func (a *app) page(r *ext.UIRequest, st pageState, syncErr error) *wire.View {
 		Items: []wire.Tab{{Value: tabOverview, Title: "总览"}, {Value: tabPlan, Title: "计划"}}}
 	var top []wire.Component
 	if syncErr != nil {
-		top = append(top, caution("上次没连上 openGym，下面是 "+s.At.In(loc).Format("01-02 15:04")+" 读到的："+clip(oneLine(syncErr.Error()), 200)))
+		p := explain(syncErr)
+		top = append(top, caution(clip("这次没连上："+p.Title+"。下面是 "+s.At.In(loc).Format("01-02 15:04")+" 读到的。", 1800)),
+			secondary(clip(p.Do, 1800)), caption(clip(detail(syncErr), 1800)))
 	}
 	if st.Tab == tabPlan {
-		v.Sections = a.planSections(s, loc)
+		v.Sections = a.planSections(s, loc, version)
 	} else {
 		v.Sections = a.overviewSections(s, loc, version)
 	}
 	if len(top) > 0 {
-		v.Sections = append([]wire.Section{{Items: top}}, v.Sections...)
+		v.Sections = append([]wire.Section{cautionSection(version, "同步提醒", top...)}, v.Sections...)
 	}
 	v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{
-		{Type: wire.ComponentRow, Title: "openGym · " + firstNonEmpty(s.Me.User.Name, h.Server),
-			Subtitle: fmt.Sprintf("%s · %s 读取 · 单位 %s", h.Server, s.At.In(loc).Format("01-02 15:04"), s.State.Unit)},
+		{Type: wire.ComponentRow, Title: clip("openGym · "+firstNonEmpty(s.Me.User.Name, h.Server), 1800),
+			Subtitle: clip(fmt.Sprintf("%s · %s 读取 · 单位 %s", h.Server, s.At.In(loc).Format("01-02 15:04"), s.State.Unit), 1800)},
 		{Type: wire.ComponentButton, Title: "刷新", Action: &wire.Action{ID: "refresh"}},
 	}})
-	v.State = ext.EncodeState(st)
+	v.State = encodeBoundedState(st)
 	return v
 }
 
@@ -185,7 +217,7 @@ func (a *app) overviewSections(s *snapshot, loc *time.Location, version int) []w
 		}
 		if bw, ok := st.latestWeight(); ok && s.Me.can("bodyweight", "view") {
 			from := now.In(loc).AddDate(0, 0, -30).Format(time.DateOnly)
-			detail := bw.D[5:]
+			detail := shortDate(bw.D)
 			if old, ok := st.weightAround(from); ok && old.D != bw.D {
 				detail = "30 天 " + signed(bw.W-old.W) + " " + st.Unit
 			}
@@ -200,11 +232,11 @@ func (a *app) overviewSections(s *snapshot, loc *time.Location, version int) []w
 			}
 			out = append(out, wire.Section{Items: items})
 		}
-		out = append(out, a.nextSection(s, loc))
+		out = append(out, a.nextSection(s, loc, version))
 		if version >= 2 {
 			points := make([]wire.ChartPoint, len(weeks))
 			for i, w := range weeks {
-				points[i] = wire.ChartPoint{Label: w.Start[5:], Value: w.Volume, Display: fmt.Sprintf("%s · %d 次", weight(w.Volume, st.Unit), w.Sessions)}
+				points[i] = wire.ChartPoint{Label: clip(shortDate(w.Start), 40), Value: w.Volume, Display: clip(fmt.Sprintf("%s · %d 次", weight(w.Volume, st.Unit), w.Sessions), 40)}
 			}
 			out = append(out, wire.Section{Title: "每周训练量", Footer: fmt.Sprintf("最近 %d 周，周一开始；训练量是热身以外每组的重量 × 次数（%s）", weeksShown, st.Unit),
 				Items: []wire.Component{{Type: wire.ComponentChart, Kind: wire.ChartKindBar, Unit: st.Unit,
@@ -212,16 +244,19 @@ func (a *app) overviewSections(s *snapshot, loc *time.Location, version int) []w
 		}
 		out = append(out, a.recentSection(st))
 	} else {
-		out = append(out, wire.Section{Items: []wire.Component{caution("API 令牌没有读训练记录的权限：在 openGym 里给令牌的「训练」开「查看」。")}},
-			a.nextSection(s, loc))
+		out = append(out, cautionSection(version, "权限不足", caution("访问密钥没有看训练记录的权限："+tokenWhere+"给这个密钥的「训练」选「查看」。")),
+			a.nextSection(s, loc, version))
 	}
 	if version >= 2 && s.Me.can("bodyweight", "view") {
 		from := now.In(loc).AddDate(0, 0, -weightDays).Format(time.DateOnly)
 		var points []wire.ChartPoint
 		for _, b := range st.Bodyweight {
 			if b.D >= from {
-				points = append(points, wire.ChartPoint{Label: b.D[5:], Value: b.W, Display: weight(b.W, st.Unit)})
+				points = append(points, wire.ChartPoint{Label: clip(shortDate(b.D), 40), Value: b.W, Display: clip(weight(b.W, st.Unit), 40)})
 			}
+		}
+		if len(points) > wire.PointsMost {
+			points = points[len(points)-wire.PointsMost:]
 		}
 		if len(points) >= 2 {
 			out = append(out, wire.Section{Title: "体重", Footer: fmt.Sprintf("最近 %d 天", weightDays), Items: []wire.Component{
@@ -231,10 +266,16 @@ func (a *app) overviewSections(s *snapshot, loc *time.Location, version int) []w
 	return out
 }
 
-func (a *app) nextSection(s *snapshot, loc *time.Location) wire.Section {
+func (a *app) nextSection(s *snapshot, loc *time.Location, version int) wire.Section {
 	sec := wire.Section{Title: "下一次训练"}
 	if !s.Me.can("plans", "view") {
-		sec.Items = []wire.Component{caution("API 令牌没有读计划的权限：在 openGym 里给令牌的「计划」开「查看」。")}
+		if version >= 3 {
+			sec.Icon = wire.NavIconWarning
+		}
+		if version >= 6 {
+			sec.IconColor = wire.ColorAmber
+		}
+		sec.Items = []wire.Component{caution("访问密钥没有看计划的权限：" + tokenWhere + "给这个密钥的「计划」选「查看」。")}
 		return sec
 	}
 	now := a.now()
@@ -251,14 +292,21 @@ func (a *app) nextSection(s *snapshot, loc *time.Location) wire.Section {
 	if t := byText(n.By); t != "" {
 		sub += " · " + t
 	}
-	sec.Items = []wire.Component{{Type: wire.ComponentRow, Title: title, Subtitle: sub, Icon: wire.NavIconCalendar,
-		Badge: &wire.Badge{Text: fmt.Sprintf("%d 个动作", len(n.Routine.Ex)), Tone: wire.ToneNeutral}}}
+	nextRow := wire.Component{Type: wire.ComponentRow, Title: clip(title, 1800), Subtitle: clip(sub, 1800),
+		Badge: &wire.Badge{Text: fmt.Sprintf("%d 个动作", len(n.Routine.Ex)), Tone: wire.ToneNeutral}}
+	if version >= 3 {
+		nextRow.Icon = wire.NavIconCalendar
+	}
+	if version >= 6 {
+		nextRow.IconColor = wire.ColorBlue
+	}
+	sec.Items = []wire.Component{nextRow}
 	for i, sl := range n.Routine.Ex {
 		if i >= 12 {
 			sec.Footer = fmt.Sprintf("还有 %d 个动作", len(n.Routine.Ex)-i)
 			break
 		}
-		sec.Items = append(sec.Items, wire.Component{Type: wire.ComponentRow, Title: a.exName(sl.ID), Subtitle: slotText(sl, s.State.Unit)})
+		sec.Items = append(sec.Items, wire.Component{Type: wire.ComponentRow, Title: clip(a.exName(sl.ID), 1800), Subtitle: clip(slotText(sl, s.State.Unit), 1800)})
 	}
 	return sec
 }
@@ -269,15 +317,23 @@ func (a *app) recentSection(st gymState) wire.Section {
 	for i := len(st.Workouts) - 1; i >= 0 && n < recentShown; i-- {
 		w := st.Workouts[i]
 		n++
-		parts := []string{w.D[5:] + " " + weekdayName(w.D)}
+		parts := []string{shortDate(w.D) + " " + weekdayName(w.D)}
 		if m := w.minutes(); m > 0 {
 			parts = append(parts, fmt.Sprintf("%d 分钟", m))
 		}
 		parts = append(parts, fmt.Sprintf("%d 组", w.doneSets()), weight(w.volume(), st.Unit))
-		row := wire.Component{Type: wire.ComponentRow, Title: clip(w.title(st), 120), Subtitle: strings.Join(parts, " · "),
-			Action: &wire.Action{ID: "workout:" + w.ID}}
+		row := wire.Component{Type: wire.ComponentRow, Title: clip(w.title(st), 120), Subtitle: clip(strings.Join(parts, " · "), 1800)}
+		var push *wire.Push
+		if encoded := ext.EncodeState(pageState{Workout: w.ID}); len(encoded) <= wire.StateMost {
+			push = &wire.Push{State: encoded, Title: clip(w.title(st), 80)}
+		}
+		if len("workout:"+w.ID) <= maxActionIDBytes {
+			row.Action = &wire.Action{ID: "workout:" + w.ID, Push: push}
+		} else if len([]rune(w.ID)) <= wire.StringMost && push != nil {
+			row.Action = &wire.Action{ID: "workout", Values: map[string]string{"id": w.ID}, Push: push}
+		}
 		if w.hasPR() {
-			row.Badge = &wire.Badge{Text: "PR", Tone: wire.TonePositive}
+			row.Badge = &wire.Badge{Text: "破纪录", Tone: wire.TonePositive}
 		}
 		sec.Items = append(sec.Items, row)
 	}
@@ -289,7 +345,7 @@ func (a *app) recentSection(st gymState) wire.Section {
 	return sec
 }
 
-func (a *app) workoutSections(st gymState, w workout, loc *time.Location) []wire.Section {
+func (a *app) workoutSections(st gymState, w workout, loc *time.Location, version int) []wire.Section {
 	facts := []string{w.D + " " + weekdayName(w.D)}
 	if c := clockOf(w.Start, loc); c != "" {
 		facts[0] += " " + c
@@ -298,26 +354,50 @@ func (a *app) workoutSections(st gymState, w workout, loc *time.Location) []wire
 		facts = append(facts, fmt.Sprintf("%d 分钟", m))
 	}
 	facts = append(facts, fmt.Sprintf("%d 组", w.doneSets()), "训练量 "+weight(w.volume(), st.Unit))
-	head := []wire.Component{text(strings.Join(facts, " · "))}
+	var head []wire.Component
+	if version >= 4 {
+		var badges []wire.Badge
+		if w.hasPR() {
+			badges = append(badges, wire.Badge{Text: "破个人纪录", Tone: wire.TonePositive})
+		}
+		head = append(head, wire.Component{Type: wire.ComponentHeader, Title: clip(w.title(st), 200), Subtitle: clip(strings.Join(facts, " · "), 1800), Badges: badges})
+	} else {
+		head = append(head, text(clip(strings.Join(facts, " · "), 1800)))
+	}
 	if w.hasPR() {
 		var names []string
 		for _, id := range w.PRs {
 			names = append(names, a.exName(id))
 		}
-		head = append(head, wire.Component{Type: wire.ComponentText, Text: "PR：" + strings.Join(names, "、"), Tone: wire.TonePositive})
+		prRow := wire.Component{
+			Type:  wire.ComponentRow,
+			Title: clip("破了个人纪录："+strings.Join(names, "、"), 1800),
+			Badge: &wire.Badge{Text: "PR", Tone: wire.TonePositive},
+		}
+		if version >= 3 {
+			prRow.Icon = wire.NavIconStar
+		}
+		if version >= 6 {
+			prRow.IconColor = wire.ColorGreen
+		}
+		head = append(head, prRow)
 	}
 	if w.Note != "" {
 		head = append(head, text("备注："+clip(w.Note, 500)))
 	}
 	ex := wire.Section{Title: "动作"}
-	for _, e := range w.Entries {
+	for i, e := range w.Entries {
+		if i >= maxWorkoutEntries {
+			ex.Footer = fmt.Sprintf("共 %d 个动作，这里显示前 %d 个", len(w.Entries), maxWorkoutEntries)
+			break
+		}
 		var sets []string
 		for _, s := range e.Sets {
 			sets = append(sets, setText(s, st.Unit))
 		}
-		row := wire.Component{Type: wire.ComponentRow, Title: a.exName(e.ID), Subtitle: clip(strings.Join(sets, " · "), 300)}
+		row := wire.Component{Type: wire.ComponentRow, Title: clip(a.exName(e.ID), 1800), Subtitle: clip(strings.Join(sets, " · "), 300)}
 		if containsID(w.PRs, e.ID) {
-			row.Badge = &wire.Badge{Text: "PR", Tone: wire.TonePositive}
+			row.Badge = &wire.Badge{Text: "破纪录", Tone: wire.TonePositive}
 		}
 		ex.Items = append(ex.Items, row)
 	}
@@ -336,13 +416,13 @@ func containsID(list []string, id string) bool {
 	return false
 }
 
-func (a *app) planSections(s *snapshot, loc *time.Location) []wire.Section {
+func (a *app) planSections(s *snapshot, loc *time.Location, version int) []wire.Section {
 	if !s.Me.can("plans", "view") {
-		return []wire.Section{{Items: []wire.Component{caution("API 令牌没有读计划的权限：在 openGym 里给令牌的「计划」开「查看」。")}}}
+		return []wire.Section{cautionSection(version, "权限不足", caution("访问密钥没有看计划的权限："+tokenWhere+"给这个密钥的「计划」选「查看」。"))}
 	}
 	st, now := s.State, a.now()
 	today := dateOf(now, loc)
-	out := []wire.Section{a.nextSection(s, loc)}
+	out := []wire.Section{a.nextSection(s, loc, version)}
 	days := wire.Section{Title: "未来 7 天"}
 	for _, d := range st.planDays(now, loc, 7) {
 		title := "休息"
@@ -353,28 +433,43 @@ func (a *app) planSections(s *snapshot, loc *time.Location) []wire.Section {
 			}
 			title = strings.Join(names, " + ")
 		}
-		row := wire.Component{Type: wire.ComponentRow, Title: title, Subtitle: dayLabel(d.Date, today)}
+		row := wire.Component{Type: wire.ComponentRow, Title: clip(title, 1800), Subtitle: dayLabel(d.Date, today)}
 		if t := byText(d.By); t != "" && d.By != "weekday" {
 			row.Badge = &wire.Badge{Text: t, Tone: wire.ToneNeutral}
 		}
 		days.Items = append(days.Items, row)
 	}
 	out = append(out, days)
-	if cw := st.coachWeek(now, loc); cw != nil {
-		sec := wire.Section{Title: "教练周 · " + firstNonEmpty(cw.Label, "未命名"), Footer: "按顺序练，不固定哪天；" + cw.StartsOn + " 开始"}
+	if cw := st.coachWeek(now, loc); cw != nil && len(cw.Items) > 0 {
+		footer := "按顺序练，不固定哪天；" + cw.StartsOn + " 开始"
+		if len(cw.Items) > maxCoachItems {
+			footer = fmt.Sprintf("%s（共 %d 项，这里显示前 %d 项）", footer, len(cw.Items), maxCoachItems)
+		}
+		sec := wire.Section{Title: clip("教练周 · "+firstNonEmpty(cw.Label, "未命名"), 1800), Footer: clip(footer, 1800)}
 		words := map[string]string{"done": "做完了", "next": "下一个", "pinned": "排在 ", "later": "之后"}
 		tones := map[string]string{"done": wire.TonePositive, "next": wire.ToneCaution, "pinned": wire.ToneNeutral, "later": wire.ToneNeutral}
-		for _, it := range cw.Items {
+		for i, it := range cw.Items {
+			if i >= maxCoachItems {
+				break
+			}
+			row := wire.Component{Type: wire.ComponentRow, Title: clip(firstNonEmpty(it.Name, "未命名"), 1800)}
 			w := words[it.State]
 			if it.State == "pinned" {
 				w += dayLabel(it.PinnedTo, today)
 			}
-			sec.Items = append(sec.Items, wire.Component{Type: wire.ComponentRow, Title: it.Name, Badge: &wire.Badge{Text: w, Tone: tones[it.State]}})
+			if w != "" {
+				row.Badge = &wire.Badge{Text: clip(w, 100), Tone: tones[it.State]}
+			}
+			sec.Items = append(sec.Items, row)
 		}
 		out = append(out, sec)
 	}
 	routines := wire.Section{Title: "训练计划"}
-	for _, r := range st.Routines {
+	for i, r := range st.Routines {
+		if i >= maxPlanRoutines {
+			routines.Footer = fmt.Sprintf("共 %d 个计划，这里显示前 %d 个", len(st.Routines), maxPlanRoutines)
+			break
+		}
 		routines.Items = append(routines.Items, wire.Component{Type: wire.ComponentRow, Title: clip(firstNonEmpty(r.Name, "未命名"), 120),
 			Subtitle: clip(a.routineLine(r, st.Unit), 300)})
 	}
@@ -389,19 +484,19 @@ func (a *app) renderCard(ctx context.Context, r *ext.UIRequest) (*wire.View, err
 	ctx, cancel := context.WithTimeout(ctx, renderBudget)
 	defer cancel()
 	err := a.sync(ctx, false)
-	v := &wire.View{Title: "健身", State: ext.EncodeState(pageState{}), RefreshAfter: 600}
+	v := &wire.View{Title: cardTitle, State: ext.EncodeState(pageState{}), RefreshAfter: 600}
 	h := a.health()
 	s := a.snapshot()
 	switch {
 	case h.Config != nil:
-		v.Sections = []wire.Section{{Items: []wire.Component{text("在扩展设置里填 openGym 服务器地址和 API 令牌")}}}
+		v.Sections = []wire.Section{{Items: []wire.Component{text(setupNeeded(h))}}}
 		return v, nil
 	case s == nil:
 		msg := "还没有读到数据"
 		if err != nil {
-			msg = clip(oneLine(err.Error()), 160)
+			msg = explain(err).Title + "，点开看怎么办"
 		}
-		v.Sections = []wire.Section{{Items: []wire.Component{caution(msg)}}}
+		v.Sections = []wire.Section{cautionSection(r.UIVersion, "", caution(msg))}
 		return v, nil
 	case s.Empty:
 		v.Sections = []wire.Section{{Items: []wire.Component{text("openGym 还没有从手机同步过数据")}}}
@@ -419,16 +514,16 @@ func (a *app) renderCard(ctx context.Context, r *ext.UIRequest) (*wire.View, err
 	}
 	if s.Me.can("plans", "view") {
 		if n := s.State.next(now, loc); n != nil {
-			items = append(items, text("下一次："+dayLabel(n.Date, dateOf(now, loc))+" "+firstNonEmpty(n.Routine.Name, "训练")))
+			items = append(items, text(clip("下一次："+dayLabel(n.Date, dateOf(now, loc))+" "+firstNonEmpty(n.Routine.Name, "训练"), 1800)))
 		} else {
 			items = append(items, text("两周内没有安排训练"))
 		}
 	}
 	if err != nil {
-		items = append(items, caution("上次没连上 openGym"))
+		items = append(items, wire.Component{Type: wire.ComponentMetric, Label: "同步状态", Value: "上次没连上 openGym", Tone: wire.ToneCaution})
 	}
 	if len(items) == 0 {
-		items = []wire.Component{text("API 令牌没有读训练和计划的权限")}
+		items = []wire.Component{text("访问密钥没有看训练和计划的权限")}
 	}
 	v.Sections = []wire.Section{{Items: items}}
 	return v, nil

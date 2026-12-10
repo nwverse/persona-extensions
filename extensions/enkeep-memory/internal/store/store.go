@@ -7,6 +7,7 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -296,9 +298,13 @@ const (
 	RefusalWeekly  = "weekly"  // a triage call: the unit goes to the weekly pass only, as when the model is down
 )
 
-// Refusal is one batch of lines the model declined to answer.
+// RefusalCauseUnreadable marks a Refusal entry whose batch failed due to a truncated or unparseable reply
+// (empty Cause means model refusal so existing refusal records serialize unchanged).
+const RefusalCauseUnreadable = "unreadable"
+
+// Refusal is one batch of lines the model declined to answer or answered unreadably.
 type Refusal struct {
-	Step    string `json:"step"` // triage | daily | memory
+	Step    string `json:"step"` // triage | daily | memory | signals_correct
 	Unit    string `json:"unit"` // "<kind>/<id>"
 	Name    string `json:"name,omitempty"`
 	Day     string `json:"day"`
@@ -307,6 +313,29 @@ type Refusal struct {
 	Lines   int    `json:"lines"`
 	Reason  string `json:"reason"` // as the hub said
 	Outcome string `json:"outcome"`
+	Cause   string `json:"cause,omitempty"` // "" / "refused" = model refusal; "unreadable" = truncated/unparseable reply
+}
+
+// IsUnreadable reports whether r records an unreadable/truncated reply rather than a model refusal.
+func (r Refusal) IsUnreadable() bool {
+	return r.Cause == RefusalCauseUnreadable
+}
+
+// SeedImport is one seed import that was written: when, from where, and what became of the items (counts only).
+type SeedImport struct {
+	At      string         `json:"at"`
+	Source  string         `json:"source"`
+	New     int            `json:"new"`
+	Merged  int            `json:"merged"`
+	Updated int            `json:"updated"`
+	Same    int            `json:"same"`
+	Skipped map[string]int `json:"skipped,omitempty"` // by reason: sensitive, secret, unconfirmed, empty, bad
+}
+
+// RerunBase is the usable entries when a batch of reruns was first queued.
+type RerunBase struct {
+	At     string   `json:"at"`
+	Usable []string `json:"usable"`
 }
 
 // Usage is tokens by day and step.
@@ -321,11 +350,15 @@ type Usage struct {
 // State is everything.
 type State struct {
 	Version int `json:"version"`
+	// MinReaderVersion is the minimum store reader version required to interpret this state.json
+	// safely. Written by v0.8+ cold tiering (CurrentReaderVersion) and cleared on rehydrate;
+	// readers whose CurrentReaderVersion < MinReaderVersion fail explicitly instead of silently degrading.
+	MinReaderVersion int `json:"min_reader_version,omitempty"`
 	// SourceClean is what the one-off clean of a state written before source roles did (Version 1 → 2).
 	SourceClean *SourceClean          `json:"source_clean,omitempty"`
 	Installed   string                `json:"installed"`
-	Done        map[string]*Done      `json:"done"`
-	Items       map[string]*Item      `json:"items"`
+	Done        map[string]*Done      `json:"done,omitempty"`
+	Items       map[string]*Item      `json:"items,omitempty"`
 	Rejections  []Rejection           `json:"rejections"`
 	Digests     map[string]*Digest    `json:"digests"` // "<chat>@<day>", "<chat>@<day>#<part>" for a batch of it
 	Triage      map[string]*TriageTag `json:"triage"`
@@ -354,40 +387,143 @@ type State struct {
 	RerunQueue []string `json:"rerun_queue,omitempty"`
 	// ForceReruns: days enkeep_rerun queued with force (0.2.0-beta.33): read again although they already carry the
 	// current prompt's marker (a unit lost to a model error, say). A day leaves the list once its daily run completes.
-	ForceReruns []string            `json:"force_reruns,omitempty"`
+	ForceReruns []string `json:"force_reruns,omitempty"`
+	// RerunBase is what the reruns' gain is counted from (0.2.0-beta.38, enkeep_rerun_status): the entries usable in
+	// the exits when the queue last went from empty to not empty.
+	RerunBase *RerunBase `json:"rerun_base,omitempty"`
+	// SeedImports are the seed imports written (enkeep_seed_import with apply, 0.2.0-beta.38), oldest first.
+	SeedImports []SeedImport        `json:"seed_imports,omitempty"`
 	Admitted    map[string][]string `json:"admitted,omitempty"` // day → units a daily run (not dry) admitted: what coverage may expect a digest for
 	// SeenSessions: the agent sessions (S3) a completed pass found in the hub's list, by "<machine>/<session>"
 	// (0.2.0-beta.34). A runtime lists only its recent sessions, so a rerun or replay of an older day would not find
 	// them there; the hub still forwards a session's items to its runtime, so a day up to the session's Last is read
 	// from these as well. Any runtime's sessions, not one's in particular.
 	SeenSessions map[string]*SeenSession `json:"seen_sessions,omitempty"`
+	// FastSeen: the correction fast path's place in today's assistant conversations (0.2.0-beta.52), by
+	// "<unit ref>@<day>": the last line it looked at. Older days are dropped; the daily pass reads every day whole.
+	FastSeen map[string]int `json:"fast_seen,omitempty"`
+	// FastCueTelemetry tracks per-day fast_cue_hits -> obs_kept counts for the 7-day rolling precision gate.
+	FastCueTelemetry map[string]*FastCueDayStats `json:"fast_cue_telemetry,omitempty"`
+	// AppliedLiveDelta records event_ids already drained from live-delta.jsonl into primary state for crash-replay idempotency.
+	AppliedLiveDelta map[string]string `json:"applied_live_delta,omitempty"`
 	// SessionHistory: the days whose agent sessions the hub's session history (nwverse/persona#11529) could not
 	// list in full, by day, as the day's last completed pass found it: an older hub without history, or a machine or
 	// source that did not answer or vouch for the whole window. A day listed in full has no entry.
 	SessionHistory map[string]*HistoryRead `json:"session_history,omitempty"`
+	// Recall is where 0.2.0-beta.37 kept enkeep_recall's counts. Since beta.38 they are in recall.json beside the
+	// state (RecallLog), so that a call does not wait for a run's lock; OpenRecall moves these there once.
+	Recall map[string]*RecallDay `json:"recall,omitempty"`
 
 	// v4: every facet's entries in one structure (internal/entry), and what feeds and uses them. The event log is
 	// not here: it is append-only in events.jsonl (AppendEvents).
-	Entries       map[string]*entry.Entry         `json:"entries,omitempty"`
-	Tombstones    []entry.Tombstone               `json:"tombstones,omitempty"`
-	Types         map[entry.Facet][]entry.TypeDef `json:"types,omitempty"`
-	Contacts      map[string]*entry.Contact       `json:"contacts,omitempty"` // by "person:<id>"
-	PersonMerges  []entry.PersonMerge             `json:"person_merges,omitempty"`
-	Rhythm        map[string]*people.Rhythm       `json:"rhythm,omitempty"` // by "person:<id>": direct-chat rhythm (P9)
-	Corrections   []entry.Correction              `json:"corrections,omitempty"`
-	Digs          []entry.Dig                     `json:"digs,omitempty"`
-	Sources       map[string]*entry.SourceStatus  `json:"sources,omitempty"` // by source code + "/" + name
-	SpeakerChecks []entry.SpeakerCheck            `json:"speaker_checks,omitempty"`
-	Switches      map[string]entry.SwitchSetting  `json:"switches,omitempty"`
-	Onboarding    *entry.Onboarding               `json:"onboarding,omitempty"`
-	Exits         *entry.Exits                    `json:"exits,omitempty"`
-	Readings      []entry.Reading                 `json:"readings,omitempty"`
-	ActiveDays    []string                        `json:"active_days,omitempty"` // sorted days with any source data
-	Cursors       map[string]string               `json:"cursors,omitempty"`     // per source: where incremental reading resumes
-	Backfill      *Backfill                       `json:"backfill,omitempty"`
+	Entries    map[string]*entry.Entry         `json:"entries,omitempty"`
+	Tombstones []entry.Tombstone               `json:"tombstones,omitempty"`
+	Types      map[entry.Facet][]entry.TypeDef `json:"types,omitempty"`
+	// RulesMerged names the set of rules the rule merge last looked at (curate/rules_merge.go, 0.2.6).
+	RulesMerged   string                         `json:"rules_merged,omitempty"`
+	Contacts      map[string]*entry.Contact      `json:"contacts,omitempty"` // by "person:<id>"
+	PersonMerges  []entry.PersonMerge            `json:"person_merges,omitempty"`
+	Rhythm        map[string]*people.Rhythm      `json:"rhythm,omitempty"` // by "person:<id>": direct-chat rhythm (P9)
+	Corrections   []entry.Correction             `json:"corrections,omitempty"`
+	Digs          []entry.Dig                    `json:"digs,omitempty"`
+	Sources       map[string]*entry.SourceStatus `json:"sources,omitempty"` // by source code + "/" + name
+	SpeakerChecks []entry.SpeakerCheck           `json:"speaker_checks,omitempty"`
+	Switches      map[string]entry.SwitchSetting `json:"switches,omitempty"`
+	Onboarding    *entry.Onboarding              `json:"onboarding,omitempty"`
+	Exits         *entry.Exits                   `json:"exits,omitempty"`
+	Readings      []entry.Reading                `json:"readings,omitempty"`
+	ActiveDays    []string                       `json:"active_days,omitempty"` // sorted days with any source data
+	Cursors       map[string]string              `json:"cursors,omitempty"`     // per source: where incremental reading resumes
+	// DirtyRecordings records recording IDs flagged by kb.changed (recording ID -> changed timestamp/reason)
+	// so Daily passes re-read overwritten minutes or recaps even after process restarts (v0.5).
+	DirtyRecordings map[string]string `json:"dirty_recordings,omitempty"`
+	// MergeGroupSigs caches per-(facet,group) deterministic content signatures for weekly mergeClasses
+	// so unchanged groups skip redundant model calls (v0.5.2).
+	MergeGroupSigs map[string]string `json:"merge_group_sigs,omitempty"`
+	Backfill       *Backfill         `json:"backfill,omitempty"`
 	// ModelPause: the model could not be called for a day's pass; the day is kept to run again and passes wait
 	// until NextTry. Cleared by the next pass that reaches the model.
 	ModelPause *ModelPause `json:"model_pause,omitempty"`
+	// ClaimsReread records (unit, day) tokens whose per-group claims were already forgotten during an
+	// in-progress authoritative re-read round (round key -> sorted "<unit>@<day>" tokens). Cleared when
+	// the round finishes so quiescent state.json omits it.
+	ClaimsReread map[string][]string `json:"claims_reread,omitempty"`
+	// ClaimsRereadBackups temporarily retains pre-forget (unit, day) claim slices for entries touched
+	// while a unit's parts are still in flight (round key -> "<unit>@<day>" -> entryID -> *entry.Claims)
+	// so a partial model refusal (including after checkpoint resume) can merge back the pre-round groups
+	// without net loss. Cleared as soon as the unit finishes without refusal or when the round finishes.
+	ClaimsRereadBackups map[string]map[string]map[string]*entry.Claims `json:"claims_reread_backups,omitempty"`
+	// ForgetEpoch is a monotonic counter incremented on source-forget and authoritative re-read passes;
+	// ForgottenSources (source prefix -> epoch) and AuthoritativeReadEpochs ("<unit>@<day>" -> epoch)
+	// block stale LiveDelta events snapshotted before those passes. Both maps are cleared once their
+	// epoch is published, live-delta has no pending events, and no fast-path pass is in flight, while
+	// ForgetEpoch stays monotonic.
+	ForgetEpoch             uint64            `json:"forget_epoch,omitempty"`
+	ForgottenSources        map[string]uint64 `json:"forgotten_sources,omitempty"`
+	AuthoritativeReadEpochs map[string]uint64 `json:"authoritative_read_epochs,omitempty"`
+
+	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
+	quotes *QuoteSidecar
+	// coldTpl is the cold tier's share of the template-line count (TemplateQuotes); coldPageable the number of cold
+	// entries memory.entries would have listed; coldStore is the committed cold tier for on-demand reads (never serialized).
+	coldTpl      map[string][]string
+	coldPageable int
+	coldStore    ColdStore
+
+	// ColdLookupHook and ColdScanHook are optional read-side observers used by
+	// tests to count on-demand cold lookups and full cold-segment stream scans.
+	// They are never serialized and never affect returned entries.
+	ColdLookupHook func(id string) `json:"-"`
+	ColdScanHook   func()          `json:"-"`
+}
+
+// AttachQuoteSidecar attaches a read-only QuoteSidecar at path to s (used by offline loaders so QuoteOf resolves
+// externalized quotes identically to online Store.Open without modifying files on disk).
+func (s *State) AttachQuoteSidecar(path string) {
+	if s == nil || path == "" {
+		return
+	}
+	s.quotes = NewQuoteSidecar(path)
+}
+
+// ShareQuoteSidecar shares src's attached QuoteSidecar with s (used by time-sliced state projections so QuoteOf
+// stays 1:1 isomorphic to the live serve state).
+func (s *State) ShareQuoteSidecar(src *State) {
+	if s == nil || src == nil {
+		return
+	}
+	s.quotes = src.quotes
+}
+
+// IsQuoteRedacted reports whether quote reference ref is suppressed by a redaction tombstone.
+func (s *State) IsQuoteRedacted(ref string) bool {
+	if s == nil || s.quotes == nil || ref == "" {
+		return false
+	}
+	return s.quotes.IsRedacted(ref)
+}
+
+// QuoteOf transparently returns ev.Quote when inline, or loads it on demand from quotes-v3.jsonl via ev.QuoteRef.
+// Always returns "" when no quote exists, when no sidecar is attached, or when the quote is suppressed by a
+// redaction tombstone (quote-redactions.jsonl); safe for concurrent readers on published snapshots.
+func (s *State) QuoteOf(ev entry.Evidence) string {
+	if ev.Quote != "" {
+		if s != nil && s.quotes != nil && s.quotes.IsRedacted(entry.QuoteRefFor(ev.Quote)) {
+			return ""
+		}
+		return ev.Quote
+	}
+	if ev.QuoteRef == "" || s == nil || s.quotes == nil {
+		return ""
+	}
+	if s.quotes.IsRedacted(ev.QuoteRef) {
+		return ""
+	}
+	q, ok, err := s.quotes.Lookup(ev.QuoteRef)
+	if err != nil || !ok {
+		return ""
+	}
+	return q
 }
 
 // ModelPause is why and since when the passes wait for the model, and when they try again.
@@ -403,7 +539,7 @@ type ModelPause struct {
 }
 
 // SeenSession is what a pass knew of an agent session when the hub listed it: enough to name it and read its days
-// again once the list no longer has it.
+// again once the list no longer has it, plus v0.5 session classification and read diagnostics.
 type SeenSession struct {
 	Title     string    `json:"title,omitempty"`
 	Agent     string    `json:"agent,omitempty"`
@@ -418,6 +554,22 @@ type SeenSession struct {
 	// First is the local day of the session's first item, when a pass read it from the start: a day before it has
 	// nothing of the session to read.
 	First string `json:"first,omitempty"`
+	// v0.5 S3 diagnostics and generic session classification (all optional for 0.4.3 JSON compatibility).
+	SessionClass entry.SessionClass `json:"session_class,omitempty"`
+	ReadErr      string             `json:"read_err,omitempty"`
+	ReadErrAt    string             `json:"read_err_at,omitempty"`
+	ItemsRead    int                `json:"items_read,omitempty"`
+	Truncated    bool               `json:"truncated,omitempty"`
+	EmptyReason  string             `json:"empty_reason,omitempty"`
+}
+
+// HasReadIssue reports whether this session recorded a read error, page truncation, or an empty-content read
+// without any dated items (observability metadata).
+func (s *SeenSession) HasReadIssue() bool {
+	if s == nil {
+		return false
+	}
+	return s.ReadErr != "" || s.Truncated || (s.First == "" && s.EmptyReason != "")
 }
 
 // HistoryRead is how a day's pass could list the day's agent sessions from the hub's session history.
@@ -468,15 +620,149 @@ type Store struct {
 	Now func() time.Time
 	// NoEvents: a dry run's copy of the store; AppendEvents writes nothing.
 	NoEvents bool
+
+	// Copy-on-Write snapshot generation: entries and shared read-only domains with gen <= publishedGen are immutable once published.
+	publishedGen        uint64
+	graphGen            uint64
+	contactsGen         uint64
+	proposalsGen        uint64
+	itemsGen            uint64
+	claimsMarkerWritten bool
+
+	// Event batching and rotation state (managed in events.go).
+	evBatchDepth   int
+	evBatchWritten int
+	evBatch        []entry.Event
+	evRotateMax    int64
+
+	// On-demand tiered Done index, v3 Items sidecar, and Quotes sidecar state (managed in tiering.go & sidecar_index.go).
+	doneRefs int
+	// doneMu is the leaf RWMutex for the Done subsystem (done_index.go): it guards the
+	// derived offset index pointer/maps and the in-process overlay (S.Done) / doneDirty
+	// maps used by the Done query and append helpers. Production callers also hold
+	// Store.mu for the coarse State lock; the leaf lock keeps index queries safe under
+	// concurrent readers and append flushes (exercised by the -race tests).
+	doneMu       sync.RWMutex
+	doneIdx      *doneOffsetIndex
+	doneDirty    map[string]struct{}
+	itemsRefs    int
+	itemsIdxMu   sync.RWMutex
+	itemsIdx     *fileOffsetIndex
+	quoteSidecar *QuoteSidecar
+
+	// Lock-free LiveDelta append log; guarded solely by liveDeltaMu for lazy init.
+	liveDeltaMu sync.Mutex
+	liveDelta   *LiveDeltaLog
+
+	// Lightweight atomic fast-seen.json sidecar; guarded solely by its own leaf mutex.
+	fastSeenInitMu sync.Mutex
+	fastSeen       *fastSeenStore
+
+	// Cold tier (coldtier.go, streaming_cold.go): the committed generation, whether it is loaded into S, the passes
+	// holding it, the sidecar keep hook, the last re-tiering error and report, and dirty hot ids mutated while cold
+	// stayed unloaded.
+	cold       *segColdStore
+	coldLoaded bool
+	coldRefs   int
+	coldKeep   ColdKeepFunc
+	coldErr    error
+	coldStart  bool
+	coldSaving bool
+	coldDirty  map[string]bool
+	lastRetier *ColdRetierReport
+
+	// ColdRetierHook runs inside retierLocked and retierStreamingLocked right before writing
+	// cold segments so tests can observe or pause cold-tier re-tiering deterministically.
+	// For tests only; callers must only set or clear this field when no commit or re-tier is in flight.
+	ColdRetierHook func()
+	// BeforeStateWriteHook, when set (tests only), runs inside saveStateFileLocked strictly after
+	// items-v3.json has been atomically written (when active) and right before state.json is written/renamed.
+	BeforeStateWriteHook func() error
+	// BeforeDoneFlushHook, when set (tests only), runs inside saveStateFileLocked strictly after
+	// state.json has been durably renamed and right before flushing done-index.jsonl.
+	BeforeDoneFlushHook func() error
+	retierCount         atomic.Int64
+	stateSaveCount      atomic.Int64
+	itemsSaveCount      atomic.Int64
 }
 
-// Open loads (or starts) the state in dir.
+// RetierCount returns how many cold-tier re-tier passes have started on this Store.
+func (s *Store) RetierCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.retierCount.Load()
+}
+
+// StateSaveCount returns how many atomic state.json writes have succeeded on this Store.
+func (s *Store) StateSaveCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.stateSaveCount.Load()
+}
+
+// ItemsSaveCount returns how many atomic items-v3.json writes have succeeded on this Store.
+func (s *Store) ItemsSaveCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.itemsSaveCount.Load()
+}
+
+// LiveDelta returns the store's LiveDeltaLog, lazily initializing (and repairing any torn tail of)
+// live-delta.jsonl on first use without requiring Store.Lock().
+func (s *Store) LiveDelta() *LiveDeltaLog {
+	if s == nil {
+		return nil
+	}
+	s.liveDeltaMu.Lock()
+	defer s.liveDeltaMu.Unlock()
+	if s.liveDelta == nil {
+		ld, _, err := OpenLiveDelta(s.Dir)
+		if err != nil {
+			// Fall back to an in-memory log if the directory is not writable so reads never panic.
+			ld, _, _ = OpenLiveDelta("")
+		}
+		s.liveDelta = ld
+	}
+	return s.liveDelta
+}
+
+const stateStreamBufSize = 256 * 1024
+
+// cleanupOrphanTemps removes leftover atomic temp files from interrupted runs.
+func cleanupOrphanTemps(dir string) {
+	dirs := []string{
+		dir,
+		filepath.Join(dir, "events-archive"),
+		filepath.Join(dir, "archive"),
+		filepath.Join(dir, "archive", "run-reports"),
+	}
+	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*", ".live-delta-tmp-*", ".fast-seen-tmp-*"}
+	for _, d := range dirs {
+		for _, pat := range patterns {
+			matches, err := filepath.Glob(filepath.Join(d, pat))
+			if err != nil {
+				continue
+			}
+			for _, m := range matches {
+				if fi, err := os.Stat(m); err == nil && !fi.IsDir() {
+					_ = os.Remove(m)
+				}
+			}
+		}
+	}
+}
+
+// Open loads (or starts) the state in dir using streaming JSON decoding and string interning.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "raw"), 0o700); err != nil {
 		return nil, err
 	}
+	cleanupOrphanTemps(dir)
 	st := &Store{Dir: dir, Now: time.Now}
-	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	f, err := os.Open(filepath.Join(dir, "state.json"))
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		st.S = &State{Version: Version}
@@ -484,11 +770,34 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	default:
 		st.S = &State{}
-		if err := json.Unmarshal(raw, st.S); err != nil {
+		br := bufio.NewReaderSize(f, stateStreamBufSize)
+		decErr := decodeStateStream(br, st.S)
+		closeErr := f.Close()
+		if decErr != nil {
+			return nil, decErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		if err := checkMinReaderVersion(st.S.MinReaderVersion); err != nil {
 			return nil, err
 		}
 	}
 	st.S.init(st.Now())
+	st.loadFastSeenOnOpen()
+	st.S.InternStrings()
+	st.quoteSidecar = NewQuoteSidecar(st.quotesSidecarPath())
+	st.S.quotes = st.quoteSidecar
+	if ld, _, lerr := OpenLiveDelta(dir); lerr == nil {
+		st.liveDelta = ld
+	}
+	_ = st.RecoverRotatingEvents()
+	if err := st.openColdTier(); err != nil {
+		return nil, err
+	}
+	if st.cold == nil {
+		st.coldLoaded = true // nothing cold: every entry is in state.json
+	}
 	return st, nil
 }
 
@@ -553,6 +862,12 @@ func (s *State) init(now time.Time) {
 	if s.Cursors == nil {
 		s.Cursors = map[string]string{}
 	}
+	if s.DirtyRecordings == nil {
+		s.DirtyRecordings = map[string]string{}
+	}
+	if s.MergeGroupSigs == nil {
+		s.MergeGroupSigs = map[string]string{}
+	}
 	if s.Exits == nil {
 		s.Exits = &entry.Exits{}
 	}
@@ -574,6 +889,10 @@ func (s *State) Clone(now time.Time) (*State, error) {
 		return nil, err
 	}
 	out.init(now)
+	out.quotes = s.quotes
+	out.coldTpl = s.coldTpl
+	out.coldPageable = s.coldPageable
+	out.coldStore = s.coldStore
 	return out, nil
 }
 
@@ -581,26 +900,203 @@ func (s *State) Clone(now time.Time) (*State, error) {
 func (s *Store) Lock()   { s.mu.Lock() }
 func (s *Store) Unlock() { s.mu.Unlock() }
 
+// Close releases any long-lived sidecar file handles held by the store (such as QuoteSidecar).
+func (s *Store) Close() error {
+	if s == nil {
+		return nil
+	}
+	if s.quoteSidecar != nil {
+		return s.quoteSidecar.Close()
+	}
+	return nil
+}
+
 // TryLock takes the lock only if nobody holds it.
 func (s *Store) TryLock() bool { return s.mu.TryLock() }
 
-// Save writes the state atomically. Call it with the lock held.
+// LockWithin takes the lock if it frees within d (polling); false when a run still holds it. A tool the hub calls
+// waits only seconds for an answer, while a daily pass holds the lock for its whole run.
+func (s *Store) LockWithin(d time.Duration) bool {
+	end := time.Now().Add(d)
+	for {
+		if s.mu.TryLock() {
+			return true
+		}
+		if !time.Now().Before(end) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Save writes the state atomically using true field-by-field streaming JSON encoding (avoiding whole-state buffers).
+// Call it with the lock held.
 func (s *Store) Save() error {
-	b, err := json.Marshal(s.S)
-	if err != nil {
+	if s.Dir == "" {
+		return nil
+	}
+	if s.cold != nil && s.coldLoaded && s.coldRefs == 0 && !s.coldSaving {
+		// A write outside a pass (a user action, a LiveDelta drain) brought the cold tier in: the save re-tiers, so
+		// the tier leaves memory again and state.json stays the hot one. A pass holding the tier re-tiers on release.
+		s.coldSaving = true
+		err := s.retierLocked("")
+		s.coldSaving = false
+		if err != nil {
+			return err
+		}
+		if !s.coldLoaded {
+			return nil // re-tiered: the smaller state.json is saved
+		}
+	}
+	return s.saveStateFileLocked()
+}
+
+// SaveHotStateOnly writes state.json through the same persistence path as Save() without ever
+// triggering a cold-tier re-tier. If a cold tier exists and is currently loaded in memory
+// (s.cold != nil && s.coldLoaded), s.S.Entries holds cold entries alongside hot ones, so
+// SaveHotStateOnly refuses to write and returns (false, nil) to keep the hot/cold partition intact.
+// Call with the store's lock held.
+func (s *Store) SaveHotStateOnly() (bool, error) {
+	if s == nil || s.S == nil {
+		return false, nil
+	}
+	if s.cold != nil && s.coldLoaded {
+		return false, nil
+	}
+	if s.Dir == "" {
+		return true, nil
+	}
+	if err := s.saveStateFileLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// saveStateFileLocked persists state and sidecars in crash-recovery order:
+//  1. FlushEvents (append-only events.jsonl)
+//  2. externalizeInlineQuotesLocked (append-only quotes-v3.jsonl; must precede state.json QuoteRefs)
+//  3. saveItemsSidecarIfLoaded (atomic items-v3.json when sidecar is active)
+//  4. writeJSONAtomic(state.json) (atomic temp file, fsync, rename, SyncDir)
+//  5. saveDoneIndexIfLoaded (append-only done-index.jsonl) — strictly last, only after state.json commits.
+//
+// Ordering guarantee and scope: inside Save(), done-index.jsonl is only appended after state.json
+// commits on disk. Combined with daily Stage 2 calling DiscardDirtyDone() before releasing
+// AcquireDone() on uncommitted exits, done-index.jsonl does not advance ahead of state.json along
+// the daily curation path. (This is not yet a global store-wide invariant: other AcquireDone()
+// holders still flush dirty Done overlay records on outermost release if they return before an
+// outer Save().)
+//
+// If the process crashes before step 4 commits, uncommitted daily units stay absent from
+// done-index.jsonl and are safely re-processed on restart (reusing stored raw/<key>.json answers
+// for zero daily model calls; units whose prior rewrite call failed may retry one rewrite call).
+// If the process crashes between step 4 and step 5, re-processing those daily units on restart is
+// idempotent because items, entries, digests, ledger sightings, and per-key rejections deduplicate.
+func (s *Store) saveStateFileLocked() error {
+	if err := s.FlushEvents(); err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(s.Dir, "state.json"), b)
+	path := filepath.Join(s.Dir, "state.json")
+	hasDone := s.HasDoneIndex()
+	hasItems := s.HasItemsSidecar()
+	if s.HasQuoteSidecar() {
+		if err := s.externalizeInlineQuotesLocked(); err != nil {
+			return err
+		}
+	}
+	if hasItems {
+		if err := s.saveItemsSidecarIfLoaded(); err != nil {
+			return err
+		}
+	}
+	if s.BeforeStateWriteHook != nil {
+		if err := s.BeforeStateWriteHook(); err != nil {
+			return err
+		}
+	}
+	s.syncFastSeenBeforeSaveLocked()
+	var saveErr error
+	if hasDone || hasItems {
+		// Never re-inline tiered Done or v3 Items back into state.json; keep in-memory maps intact for active callers.
+		cp := *s.S
+		if hasDone {
+			cp.Done = nil
+		}
+		if hasItems {
+			cp.Items = nil
+		}
+		saveErr = writeJSONAtomic(path, &cp)
+	} else {
+		saveErr = writeJSONAtomic(path, s.S)
+	}
+	if saveErr != nil {
+		return saveErr
+	}
+	s.stateSaveCount.Add(1)
+	s.markFastSeenSyncedAfterSaveLocked()
+	s.ensureClaimsWrittenMarkerLocked()
+	if hasDone {
+		if s.BeforeDoneFlushHook != nil {
+			if err := s.BeforeDoneFlushHook(); err != nil {
+				return err
+			}
+		}
+		if err := s.saveDoneIndexIfLoaded(); err != nil {
+			return err
+		}
+	} else {
+		s.clearDirtyDoneLocked()
+	}
+	return nil
 }
 
 // EditBackups applies edit to the raw JSON of every automatic state backup and atomically writes changed results.
 // Call it with the lock held. A byte-identical result is not written, preserving the backup's bytes and mtime.
 func (s *Store) EditBackups(edit func([]byte) ([]byte, error)) error {
+	return s.EditBackupsIfContains(nil, edit)
+}
+
+// EditBackupsIfContains streams each automatic state backup checking for needle first; backups that do not contain
+// needle are skipped in O(1) memory without reading them into RAM or rewriting their bytes/mtime.
+// Call it with the lock held.
+func (s *Store) EditBackupsIfContains(needle []byte, edit func([]byte) ([]byte, error)) error {
+	if len(needle) == 0 {
+		return s.EditBackupsIfContainsAny(nil, edit)
+	}
+	return s.EditBackupsIfContainsAny([][]byte{needle}, edit)
+}
+
+// EditBackupsIfContainsAny streams each automatic state backup checking whether any needle appears first; backups
+// matching none of needles are skipped in O(1) memory without reading them into RAM or rewriting their bytes/mtime.
+// Call it with the lock held.
+func (s *Store) EditBackupsIfContainsAny(needles [][]byte, edit func([]byte) ([]byte, error)) error {
+	if s.Dir == "" {
+		return nil
+	}
 	paths, err := filepath.Glob(filepath.Join(s.Dir, "state.json.bak-*"))
 	if err != nil {
 		return err
 	}
 	for _, path := range paths {
+		if len(needles) > 0 {
+			hit := false
+			for _, needle := range needles {
+				if len(needle) == 0 {
+					hit = true
+					break
+				}
+				ok, err := FileContainsBytes(path, needle)
+				if err != nil {
+					return fmt.Errorf("scan state backup %s: %w", filepath.Base(path), err)
+				}
+				if ok {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return fmt.Errorf("read state backup %s: %w", filepath.Base(path), err)
@@ -617,6 +1113,23 @@ func (s *Store) EditBackups(edit func([]byte) ([]byte, error)) error {
 		}
 	}
 	return nil
+}
+
+// StateFileBytes returns the on-disk byte size of state.json without acquiring the store lock (0 if absent).
+func (s *Store) StateFileBytes() int64 {
+	if s == nil || s.Dir == "" {
+		return 0
+	}
+	fi, err := os.Stat(filepath.Join(s.Dir, "state.json"))
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+// WriteJSONAtomic streams v as JSON into a temporary file, flushes, fsyncs, and atomically renames over path.
+func WriteJSONAtomic(path string, v any) error {
+	return writeJSONAtomic(path, v)
 }
 
 func proposalWALPath(dir, id string) (string, error) {
@@ -710,6 +1223,9 @@ func (s *Store) CompleteProposalWAL(id string) error {
 // PutRaw keeps a model's raw answer, for replay when the checks change.
 func (s *Store) PutRaw(key string, b []byte) (string, error) {
 	name := key + ".json"
+	if s.Dir == "" {
+		return name, nil
+	}
 	return name, writeAtomic(filepath.Join(s.Dir, "raw", name), b)
 }
 
@@ -719,12 +1235,19 @@ func (s *Store) Raw(name string) ([]byte, error) {
 }
 
 func writeAtomic(path string, b []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, 64*1024)
+	if _, err := bw.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := bw.Flush(); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -735,7 +1258,59 @@ func writeAtomic(path string, b []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
+}
+
+// writeJSONAtomic streams v as JSON into a temporary file, flushes, fsyncs, and atomically renames over path.
+// For *State values it uses true field-by-field streaming via encodeStateStreaming so no whole-state buffer is allocated.
+func writeJSONAtomic(path string, v any) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".state-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, stateStreamBufSize)
+	switch tv := v.(type) {
+	case *State:
+		if err := encodeStateStreaming(bw, tv); err != nil {
+			tmp.Close()
+			return err
+		}
+	case State:
+		if err := encodeStateStreaming(bw, &tv); err != nil {
+			tmp.Close()
+			return err
+		}
+	default:
+		enc := json.NewEncoder(bw)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(v); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
 }
 
 // Record keeps token usage by day and step (model.Usage). It takes no lock: runs hold the store's.
@@ -782,6 +1357,17 @@ func (s *State) Proposal(id string) *Proposal {
 // an agent's or a bot's words. A state of an older version is cleaned once when the extension starts (SourceClean).
 const Version = 2
 
+// CurrentReaderVersion is the highest state.json min_reader_version this binary understands.
+// v2 introduces MemberSummary projections and cold format v2 person_index.
+const CurrentReaderVersion = 2
+
+func checkMinReaderVersion(minVer int) error {
+	if minVer > CurrentReaderVersion {
+		return fmt.Errorf("state.json: min_reader_version %d exceeds reader version %d (upgrade binary or run tier-cold -rehydrate with the newer binary)", minVer, CurrentReaderVersion)
+	}
+	return nil
+}
+
 // SourceClean is the one-off clean of an older state: what it held before and after, what went, by layer and
 // category ("memory:agent", "item:assistant"…), and where the state was backed up first.
 type SourceClean struct {
@@ -799,73 +1385,27 @@ type SourceClean struct {
 // Replace puts a whole state in place of the current one (the one-off clean), the caller holding the lock.
 func (s *Store) Replace(ns *State) {
 	ns.init(s.Now())
+	if s.publishedGen > 0 {
+		s.publishedGen++
+		nextGen := s.publishedGen + 1
+		s.graphGen = nextGen
+		s.contactsGen = nextGen
+		s.proposalsGen = nextGen
+		s.itemsGen = nextGen
+	}
 	*s.S = *ns
+	if qs := s.ensureQuoteSidecar(); qs != nil {
+		s.S.quotes = qs
+	}
 }
 
-// AppendEvents adds events to the append-only log events.jsonl (one JSON object a line). Call it with the lock held.
-func (s *Store) AppendEvents(evs ...entry.Event) error {
-	if len(evs) == 0 || s.NoEvents {
-		return nil
-	}
-	f, err := os.OpenFile(filepath.Join(s.Dir, "events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	for _, e := range evs {
-		if err := enc.Encode(e); err != nil {
-			f.Close()
-			return err
-		}
-	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
+// RecallDays is how many days of enkeep_recall counts are kept.
+const RecallDays = 30
 
-// RewriteEvents rewrites the event log in place (forgetting a source): keep changes an event or says it goes. The
-// new log replaces the old atomically. Call it with the lock held.
-func (s *Store) RewriteEvents(keep func(*entry.Event) bool) error {
-	evs, err := s.Events()
-	if err != nil {
-		return err
-	}
-	if evs == nil {
-		return nil
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	for i := range evs {
-		if !keep(&evs[i]) {
-			continue
-		}
-		if err := enc.Encode(evs[i]); err != nil {
-			return err
-		}
-	}
-	return writeAtomic(filepath.Join(s.Dir, "events.jsonl"), buf.Bytes())
-}
-
-// Events reads the whole event log, oldest first (empty when there is none).
-func (s *Store) Events() ([]entry.Event, error) {
-	raw, err := os.ReadFile(filepath.Join(s.Dir, "events.jsonl"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var out []entry.Event
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	for dec.More() {
-		var e entry.Event
-		if err := dec.Decode(&e); err != nil {
-			return out, err
-		}
-		out = append(out, e)
-	}
-	return out, nil
+// RecallDay is one day's enkeep_recall counts.
+type RecallDay struct {
+	Calls    int            `json:"calls"`
+	Empty    int            `json:"empty"`
+	Facets   map[string]int `json:"facets,omitempty"`
+	Statuses map[string]int `json:"statuses,omitempty"`
 }

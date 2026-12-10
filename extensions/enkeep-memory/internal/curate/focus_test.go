@@ -12,9 +12,9 @@ import (
 )
 
 func TestFocusTerms(t *testing.T) {
-	got := FocusTerms([]string{"推进 project-x 上线", "the atlas launch"}, []string{"Atlas", "Old"})
-	want := map[string]bool{norm.Q("推进 project-x 上线"): true, norm.Q("project-x"): true, norm.Q("the atlas launch"): true,
-		norm.Q("atlas"): true, norm.Q("launch"): true}
+	got := FocusTerms([]string{"推进 project-x 上线", "the orchard launch"}, []string{"Orchard", "Old"})
+	want := map[string]bool{norm.Q("推进 project-x 上线"): true, norm.Q("project-x"): true, norm.Q("the orchard launch"): true,
+		norm.Q("orchard"): true, norm.Q("launch"): true}
 	for _, g := range got {
 		if !want[g] {
 			t.Errorf("unexpected term %q in %v", g, got)
@@ -51,7 +51,7 @@ func TestFocusFirstDuringBackfill(t *testing.T) {
 		"chats/a": {Ref: "chats/a", Meta: kbsrc.Meta{Name: "group a"}, Lines: []norm.Line{{N: 1, Body: "lunch?"}}},
 		"chats/b": {Ref: "chats/b", Meta: kbsrc.Meta{Name: "group b"}, Lines: []norm.Line{{N: 1, Body: "project-x 的发布清单"}}},
 		"chats/c": {Ref: "chats/c", Meta: kbsrc.Meta{Name: "group c"}, Lines: []norm.Line{{N: 1, Body: "status"}}},
-		"chats/d": {Ref: "chats/d", Meta: kbsrc.Meta{Name: "Atlas 周会"}, Lines: []norm.Line{{N: 1, Body: "notes"}}},
+		"chats/d": {Ref: "chats/d", Meta: kbsrc.Meta{Name: "Orchard 周会"}, Lines: []norm.Line{{N: 1, Body: "notes"}}},
 	}
 	order := func() []triage.Decision {
 		return []triage.Decision{{Chat: "chats/a"}, {Chat: "chats/b"}, {Chat: "chats/c"}, {Chat: "chats/d"}}
@@ -63,7 +63,7 @@ func TestFocusFirstDuringBackfill(t *testing.T) {
 		}
 		return s
 	}
-	st.S.Onboarding = &entry.Onboarding{Focus: []string{"推进 project-x", "atlas 上线"}}
+	st.S.Onboarding = &entry.Onboarding{Focus: []string{"推进 project-x", "orchard 上线"}}
 	// No replay planned: nothing moves.
 	ds := order()
 	if n := c.focusFirst(context.Background(), ds, units); n != 0 || ids(ds) != "abcd" {

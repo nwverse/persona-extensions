@@ -28,9 +28,9 @@ const (
 	hitGap         = 2 // hits closer than this many seqs are one place
 )
 
-// screen finds the day's friction without a model (3.1): the ledger's corrections; the user's approval and standing
+// screen finds the day's friction without a model: the ledger's corrections; the user's approval and standing
 // instructions; the AI's questions about machines, ports, accounts and tools; the agent saying it is stuck; notices of
-// blocked actions; folds with errors (a hub with H3), or with errors touching a known ② object; permission cards;
+// blocked actions; folds with errors (when the hub supplies fold metadata), or with errors touching a known ② object; permission cards;
 // reopened to-dos and interrupted sessions. K17 "wide" loosens the fold and question conditions; it never reads more
 // than the folded pages.
 func screen(g *gathered, st *store.State, words map[string][]string, corrections []entry.Correction) []hit {

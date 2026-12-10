@@ -81,8 +81,9 @@ func (c *Connector) Call(ctx context.Context, name string, args json.RawMessage)
 }
 
 type user struct {
-	Login string `json:"login"`
-	Type  string `json:"type"` // User | Bot
+	Login     string `json:"login"`
+	Type      string `json:"type"`       // User | Bot
+	AvatarURL string `json:"avatar_url"` // for the inbox row's picture (inbox_avatar.go)
 }
 
 func (u user) String() string {
@@ -182,6 +183,7 @@ func (c *Connector) search(ctx context.Context, query, kind string, limit int) (
 }
 
 type comment struct {
+	ID        int64     `json:"id"`
 	User      user      `json:"user"`
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`

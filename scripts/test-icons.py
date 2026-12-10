@@ -161,6 +161,8 @@ class IconTests(unittest.TestCase):
         (self.root / 'scripts').mkdir()
         for name in ('package.sh', 'manifest.py', 'catalog.py', 'config_form.py', 'icons.py'):
             shutil.copy2(REPO / 'scripts' / name, self.root / 'scripts' / name)
+        nav_icon = png(256, 256)
+        (self.ext / 'assets/nav-icon.png').write_bytes(nav_icon)
         r = subprocess.run(['bash', 'scripts/package.sh', 'example'], cwd=self.root, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         with tarfile.open(self.root / 'dist/example-0.1.0.tar.gz') as archive:
@@ -168,6 +170,7 @@ class IconTests(unittest.TestCase):
                 runtime = json.load(archive.extractfile('example/' + name))
                 self.assertFalse(set(runtime) & {'icon', 'tags', 'replaces'})
             self.assertEqual(archive.extractfile('example/assets/icon.png').read(), png())
+            self.assertEqual(archive.extractfile('example/assets/nav-icon.png').read(), nav_icon)
             self.assertEqual(archive.extractfile('example/assets/LICENSE').read(), (self.ext / 'assets/LICENSE').read_bytes())
         self.assertEqual(json.loads((self.ext / manifest.NEW).read_text()), self.source)
 

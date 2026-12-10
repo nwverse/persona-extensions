@@ -26,8 +26,10 @@ func (in reviewArgs) validate() error {
 	return nil
 }
 
+const maxCommentChars = 10000
+
 func validComment(body string) error {
-	if strings.TrimSpace(body) == "" || len([]rune(body)) > 10000 {
+	if strings.TrimSpace(body) == "" || len([]rune(body)) > maxCommentChars {
 		return errors.New("comment must be nonempty and at most 10000 characters")
 	}
 	for _, r := range body {
@@ -91,8 +93,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	keyData, _ := json.Marshal(raw)
-	text, err := a.receipts.commit(requestID, string(keyData), fn)
+	keyData, _ := json.Marshal(in)
+	text, err := a.receipts.commit(requestID, name+":"+string(keyData), fn)
 	if err != nil {
 		return nil, err
 	}

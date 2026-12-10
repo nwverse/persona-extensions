@@ -1,6 +1,6 @@
 // Command search-as-code is the Persona Search-as-Code extension (docs/extensions/search-as-code.md):
 // it compiles complex multi-step search requests into executable search pipelines over coding-agent session
-// transcripts (Claude Code, Codex, and custom JSONL directories) and local repositories, recording step-by-step
+// transcripts (Claude Code, Codex, Cursor, Antigravity, Gemini CLI, and custom JSONL directories) and local repositories, recording step-by-step
 // execution traces and reusable search recipes.
 //
 // The hub starts the program with no arguments and speaks the extension protocol on stdin/stdout; it also fans a

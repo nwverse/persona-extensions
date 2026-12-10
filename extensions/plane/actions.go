@@ -27,6 +27,12 @@ type updateArgs struct {
 	StateID       string `json:"state_id,omitempty"`
 }
 
+const (
+	maxProjectNameChars = 255
+	maxNameChars        = 255
+	maxDescriptionChars = 10000
+)
+
 func validText(value string, limit int, multiline bool) error {
 	if len([]rune(value)) > limit {
 		return errors.New("work item text exceeds the extension limit")
@@ -43,7 +49,7 @@ func (in createArgs) validate() error {
 	if err := validID(in.ProjectID); err != nil {
 		return err
 	}
-	if strings.TrimSpace(in.Name) == "" || validText(in.Name, 255, false) != nil || validText(in.Description, 10000, true) != nil {
+	if strings.TrimSpace(in.Name) == "" || validText(in.Name, maxNameChars, false) != nil || validText(in.Description, maxDescriptionChars, true) != nil {
 		return errors.New("name must be nonempty, one line and at most 255 characters; description is at most 10000 characters")
 	}
 	if in.Priority != "" && !validPriority(in.Priority) {
@@ -160,6 +166,7 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
 	var workspace string
 	var body map[string]any
+	var keyArgs any
 	var fn func() (string, error)
 	switch name {
 	case "plane_create_work_item":
@@ -181,6 +188,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			}
 		}
 		body = in.body()
+		keyArgs = in
 		fn = func() (string, error) {
 			item, err := a.client.create(ctx, workspace, in.ProjectID, body)
 			if err != nil {
@@ -207,6 +215,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			}
 		}
 		body = in.body()
+		keyArgs = in
 		fn = func() (string, error) {
 			if _, err := a.client.update(ctx, workspace, in.ProjectID, in.WorkItemID, body); err != nil {
 				return "", err
@@ -216,8 +225,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	keyData, _ := json.Marshal(raw)
-	text, err := a.receipts.commit(requestID, string(keyData), fn)
+	keyData, _ := json.Marshal(keyArgs)
+	text, err := a.receipts.commit(requestID, name+":"+string(keyData), fn)
 	if err != nil {
 		return nil, err
 	}

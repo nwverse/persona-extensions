@@ -1,0 +1,58 @@
+{
+  "manifest_version": 1,
+  "id": "voice",
+  "name": "实时语音",
+  "version": "1.0.1",
+  "publisher": "nwverse",
+  "icon": "assets/icon.png",
+  "description": "在 App 里和 Persona 实时语音对话，语音来自 GPT-Live 兼容的实时服务。填服务地址和 Key 后打开。",
+  "engines": {"extension_protocol": 1, "persona": ">=202611281613"},
+  "runtime": {"http": true, "command": {
+    "linux-amd64": "bin/voice-linux-amd64",
+    "linux-arm64": "bin/voice-linux-arm64",
+    "darwin-amd64": "bin/voice-darwin-amd64",
+    "darwin-arm64": "bin/voice-darwin-arm64"
+  }},
+  "activation_events": ["on_startup"],
+  "permissions": {
+    "hub": ["kb.read", "agents.read", "agents.control", "machines.read", "assistant.ask"],
+    "network": ["config:url:http", "config:tts_url:http"]
+  },
+  "contributes": {
+    "voice": [{"id": "voice", "name": "实时语音"}],
+    "transcription": [{"id": "gpt-live", "name": "GPT-Live"}],
+    "events": [{"id": "runs", "subscribe": ["agent.changed"]}]
+  },
+  "secrets": [
+    {
+      "name": "key",
+      "title": "API Key",
+      "required": true,
+      "description": "作为 Authorization: Bearer 发给服务；只发给上面的服务地址，换了主机要重新填"
+    },
+    {
+      "name": "tts_key",
+      "title": "TTS API Key",
+      "description": "可选 API Key，作为 Authorization: Bearer 只发给上面的 TTS 地址；换了主机后会被清除"
+    }
+  ],
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "url": {"type": "string", "format": "uri", "title": "服务地址", "description": "GPT-Live 兼容的会话地址，wss://<主机>/v1/live；ws:// 只用于内网，Key 会明文传输。换了主机，设置的 Key 会被清掉", "pattern": "^wss?://[^/?#\\s]+"},
+      "name": {"type": "string", "title": "名字", "description": "有几个服务时显示在模型名后面", "default": "GPT-Live"},
+      "dialect": {"type": "string", "title": "协议", "oneOf": [{"const": "live", "title": "GPT-Live"}, {"const": "codex", "title": "Codex（gpt-live-1-codex）"}, {"const": "realtime", "title": "OpenAI Realtime（gpt-realtime）"}], "default": "live"},
+      "models": {"type": "array", "title": "模型", "description": "不填时读服务自己的模型列表", "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}, "uniqueItems": true},
+      "default_model": {"type": "string", "title": "默认模型", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
+      "input_rate": {"type": "integer", "title": "麦克风采样率", "description": "不填时 GPT-Live 用 16000，Codex 用 24000", "enum": [16000, 24000]},
+      "owner": {"type": "string", "title": "语音里怎么称呼你"},
+      "notes": {"type": "string", "title": "给语音助手的补充说明"},
+      "archive_machine": {"type": "string", "format": "machine", "title": "通话存档到哪台电脑", "description": "需要 1.1.0：这一版还不写通话存档。选一台电脑后，每通电话挂断后两边说的话按先后、带时间写成一份 Markdown 存到那台电脑上；hub 不落盘。不选不存"},
+      "archive_dir": {"type": "string", "title": "存档目录", "description": "需要 1.1.0。那台电脑上的目录，~/ 开头或绝对路径；空着是 ~/PersonaCalls", "pattern": "^(~/|/)"},
+      "tts_url": {"type": "string", "format": "uri", "title": "TTS 服务地址", "description": "可选的 OpenAI 兼容流式 TTS 服务地址（http:// 或 https://，基础地址或完整 …/v1/audio/speech）。留空时继续使用实时服务自带的声音；换了主机后 TTS Key 会被清除", "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"},
+      "tts_model": {"type": "string", "title": "TTS 模型", "description": "发给 TTS 服务的模型名；留空时发送 \"default\"", "maxLength": 128, "pattern": "^\\S+$"},
+      "tts_default_voice": {"type": "string", "title": "TTS 默认音色", "description": "App 未选音色或所选音色不在 TTS 列表里时使用的默认音色 ID", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
+      "tts_sample_rate": {"type": "integer", "title": "TTS 采样率", "description": "可选回退 PCM 采样率（8000–48000 Hz），仅在 TTS 响应未带采样率响应头时使用", "minimum": 8000, "maximum": 48000}
+    }
+  }
+}

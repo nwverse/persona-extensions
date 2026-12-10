@@ -17,7 +17,7 @@ func SelfFact(e *Entry) bool {
 	if e.Facet != Persona || e.Inferred || !slices.Contains(selfFactTypes, strings.ToLower(strings.TrimSpace(e.Type))) {
 		return false
 	}
-	return slices.ContainsFunc(e.Evidence, func(x Evidence) bool { return x.Who == WhoSelf && x.Role == "user" && x.Quote != "" })
+	return slices.ContainsFunc(e.Evidence, func(x Evidence) bool { return x.Who == WhoSelf && x.Role == "user" && x.HasQuote() })
 }
 
 // PersonFact: a ⑤′ fact or commitment about someone, on that person's own line or the user's (not only what others
@@ -26,5 +26,5 @@ func PersonFact(e *Entry) bool {
 	if e.Facet != People || e.Inferred || e.ReportedOnly || (e.Part != PartFact && e.Part != PartCommitment) {
 		return false
 	}
-	return slices.ContainsFunc(e.Evidence, func(x Evidence) bool { return x.Quote != "" && !x.Reported })
+	return slices.ContainsFunc(e.Evidence, func(x Evidence) bool { return x.HasQuote() && !x.Reported })
 }

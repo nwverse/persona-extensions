@@ -15,24 +15,39 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 // Options is what a compile needs. Model nil: no rewriting (an entry's own text goes out when it passes the check;
 // people tips are left out). Hub nil: every exit is waiting for its hub change.
 type Options struct {
-	Dir   string // the data directory
-	Model model.Model
-	Tier  model.Tier
-	Lang  string
-	Loc   *time.Location
-	Now   func() time.Time
-	Hub   hubapi.Hub
-	Run   string
-	Event func(entry.Event) // the curator's event log: an entry going into an exit for the first time
-	Logf  func(format string, args ...any)
+	Dir         string // the data directory
+	Model       model.Model
+	Tier        model.Tier
+	Lang        string
+	Loc         *time.Location
+	Now         func() time.Time
+	Hub         hubapi.Hub
+	Run         string
+	Event       func(entry.Event)            // the curator's event log: an entry going into an exit for the first time
+	MutateEntry func(id string) *entry.Entry // optional CoW guard before mutating Entry.Export / Entry.Effective
+	Logf        func(format string, args ...any)
+	// Projects are the knowledge base's projects (kb.list "projects": the id is the slug the hub looks exit D files
+	// up by). An entry's project names are matched to them by name, alias or id; a name that matches none gets no
+	// project file (it stays in memory.entries). Nil: the list could not be read, and files are named by kb.Slug's
+	// rule from the entry's own project name.
+	Projects []entry.KBProject
+	// ClaimsSource (optional) routes static exit file dispatch through
+	// exitline.ReadingFromEntriesResolved when claims_read is "on". When nil or
+	// inactive ("off"/"shadow"), export behavior stays byte-identical to legacy.
+	ClaimsSource *exitline.ClaimsSource
+	// ClaimsBase carries the optional base ClaimsContext paired with ClaimsSource.
+	ClaimsBase settle.ClaimsContext
 }
 
 // Report is what a compile did, for the run's notes, the page and the replay.
@@ -57,13 +72,176 @@ type FileReport struct {
 	Written bool   `json:"written"` // written by this compile (not unchanged, not deferred)
 }
 
+type kbEntry struct {
+	slug    string
+	name    string
+	aliases []string
+	keys    []string // normalized id, name, display-base, aliases, repo suffixes
+}
+
 type compiler struct {
-	o     Options
-	st    *store.State
-	rep   *Report
-	never []string
-	fw    words
-	held  error // the hub held the model (model.ErrPaused): nothing is written this time
+	o      Options
+	st     *store.State
+	rep    *Report
+	never  []string
+	fw     words
+	held   error               // the hub held the model (model.ErrPaused): nothing is written this time
+	kb     map[string]*kbEntry // norm.Q of a project's id, name, slug and aliases → the project; nil when ambiguous
+	kbList []*kbEntry          // all indexed projects, for unique-substring fallback
+	// madeTexts, set by Preview only, maps an entry id to the texts its lines were given.
+	madeTexts map[string][]string
+	// claimsSrc caches the lookup-equipped ClaimsSource for this compile pass when active.
+	claimsSrc *exitline.ClaimsSource
+	// claimsCache caches per-entry resolved reading and session-independent precheck
+	// across all exit files and project aliases in one single-threaded compile/preview pass.
+	claimsCache map[*entry.Entry]compilerClaimsEntry
+}
+
+type compilerClaimsEntry struct {
+	rr         exitline.ResolvedReading
+	preChecked bool
+	preToday   string
+	preBlocked bool
+	preReason  string
+}
+
+func (c *compiler) claimsActive() bool {
+	return c.o.ClaimsSource != nil && c.o.ClaimsSource.Active()
+}
+
+func (c *compiler) claimsSource() *exitline.ClaimsSource {
+	if !c.claimsActive() {
+		return nil
+	}
+	if c.claimsSrc != nil {
+		return c.claimsSrc
+	}
+	src := c.o.ClaimsSource.WithLookup(store.EntryLookup(c.st))
+	if src != nil {
+		needKP := len(src.KnownProjects) == 0 && len(c.o.Projects) > 0
+		needKPSet := (needKP || len(src.KnownProjects) > 0) && !src.KnownProjectSet.ValidFor(src.KnownProjects)
+		needMSSet := len(src.MainSpaceNames) > 0 && !src.MainSpaceNameSet.ValidFor(src.MainSpaceNames)
+		if needKP || needKPSet || needMSSet {
+			cp := *src
+			if needKP {
+				cp.KnownProjects = settle.KnownProjectsFromKB(c.o.Projects)
+			}
+			if len(cp.KnownProjects) > 0 && !cp.KnownProjectSet.ValidFor(cp.KnownProjects) {
+				cp.KnownProjectSet = settle.BindKnownProjectSet(cp.KnownProjects)
+			}
+			if len(cp.MainSpaceNames) > 0 && !cp.MainSpaceNameSet.ValidFor(cp.MainSpaceNames) {
+				cp.MainSpaceNameSet = settle.BindMainSpaceNameSet(cp.MainSpaceNames)
+			}
+			src = &cp
+		}
+	}
+	c.claimsSrc = src
+	return src
+}
+
+func (c *compiler) claimsToday() string {
+	return c.now().In(c.loc()).Format("2006-01-02")
+}
+
+func (c *compiler) claimsEntryPrechecked(e *entry.Entry, today string) compilerClaimsEntry {
+	if c.claimsCache == nil {
+		c.claimsCache = make(map[*entry.Entry]compilerClaimsEntry, 256)
+	}
+	ce, ok := c.claimsCache[e]
+	if !ok {
+		ce.rr = exitline.ReadingFromEntriesResolved(c.claimsSource(), e.ID, []*entry.Entry{e}, c.o.ClaimsBase)
+	}
+	if !ce.preChecked || ce.preToday != today {
+		ce.preBlocked, ce.preReason = settle.ExportPrecheckReading(ce.rr.Reading, ce.rr.Corrections, today)
+		ce.preChecked = true
+		ce.preToday = today
+		c.claimsCache[e] = ce
+	}
+	return ce
+}
+
+func (c *compiler) claimsAllowsSession(e *entry.Entry, sess settle.SessionFacts) bool {
+	if !c.claimsActive() || e == nil {
+		return true
+	}
+	ce := c.claimsEntryPrechecked(e, sess.Now)
+	if ce.preBlocked {
+		return false
+	}
+	ok, _ := settle.ExportAllowsReadingAtSessionPrechecked(ce.rr.Reading, ce.rr.Corrections, sess)
+	return ok
+}
+
+func (c *compiler) claimsAllowsMain(e *entry.Entry) bool {
+	if !c.claimsActive() {
+		return true
+	}
+	return c.claimsAllowsSession(e, settle.SessionFacts{
+		Place:            settle.Place{System: settle.SystemPersona},
+		MainConversation: true,
+		Actor:            settle.ActorMain,
+		Now:              c.claimsToday(),
+	})
+}
+
+func (c *compiler) claimsAllowsSkill(e *entry.Entry) bool {
+	if !c.claimsActive() {
+		return true
+	}
+	return c.claimsAllowsSession(e, settle.SessionFacts{
+		Place: settle.Place{System: settle.SystemPersona},
+		Now:   c.claimsToday(),
+	})
+}
+
+func (c *compiler) claimsAllowsProject(e *entry.Entry, r projRef) bool {
+	if !c.claimsActive() || e == nil {
+		return true
+	}
+	today := c.claimsToday()
+	ce := c.claimsEntryPrechecked(e, today)
+	if ce.preBlocked {
+		return false
+	}
+	rr := ce.rr
+	seen := map[string]bool{}
+	var names []string
+	for _, raw := range append([]string{r.slug, r.name}, r.aliases...) {
+		n := strings.TrimSpace(raw)
+		if n == "" || seen[strings.ToLower(n)] {
+			continue
+		}
+		seen[strings.ToLower(n)] = true
+		names = append(names, n)
+	}
+	if len(names) == 0 {
+		ok, _ := settle.ExportAllowsReadingAtSessionPrechecked(rr.Reading, rr.Corrections, settle.SessionFacts{
+			Place: settle.Place{System: settle.SystemPersona},
+			Now:   today,
+		})
+		return ok
+	}
+	// If any canonical name or alias of this project hits a global block or
+	// user-grade exclusion, block the entry from this project file; otherwise
+	// allow if at least one name is permitted (reading-grade restrictions widen).
+	anyAllowed := false
+	for _, name := range names {
+		sess := settle.SessionFacts{
+			Place: settle.Place{System: settle.SystemPersona, Project: name},
+			Now:   today,
+		}
+		ok, reason := settle.ExportAllowsReadingAtSessionPrechecked(rr.Reading, rr.Corrections, sess)
+		if ok {
+			anyAllowed = true
+			continue
+		}
+		switch reason {
+		case settle.FoldNoSendNoGroups, settle.FoldNoSendExcludedEverywhere, settle.FoldNoSendUserExclusionsOver32,
+			string(settle.HideExpired), string(settle.HidePlaceCorrected), string(settle.HideActorCorrected):
+			return false
+		}
+	}
+	return anyAllowed
 }
 
 func (c *compiler) now() time.Time {
@@ -86,11 +264,19 @@ func (c *compiler) logf(format string, args ...any) {
 	}
 }
 
-// Compile turns the entries into the exit files (§6), writes what changed, records State.Exits, Entry.Export and
+func (c *compiler) mutateEntry(id string) *entry.Entry {
+	if c.o.MutateEntry != nil {
+		return c.o.MutateEntry(id)
+	}
+	return c.st.Entries[id]
+}
+
+// Compile turns the entries into the exit files, writes what changed, records State.Exits, Entry.Export and
 // Entry.Effective, and reads back what the hub took. Call it with the store's lock held.
 func Compile(ctx context.Context, st *store.State, o Options) (*Report, error) {
 	c := &compiler{o: o, st: st, fw: fixed(o.Lang),
 		rep: &Report{Files: map[string]FileReport{}, Sections: map[string]int{}, SecLines: map[string]int{}}}
+	c.indexProjects()
 	if st.Exits == nil {
 		st.Exits = &entry.Exits{}
 	}
@@ -125,17 +311,28 @@ func Compile(ctx context.Context, st *store.State, o Options) (*Report, error) {
 // stable: only stable entries go out (a candidate never does). What the user wrote about themself, the first-run
 // answers and the hand-written memory are stable from the start; a pinned entry counts as stable.
 func stable(e *entry.Entry) bool {
-	return e.Status == entry.Stable || e.Pinned || (e.Origin != entry.Behavior && e.Origin != "" && e.Status == entry.Candidate)
+	return e.Status == entry.Stable || e.Pinned || (entry.Hard(e) && e.Status == entry.Candidate) ||
+		(e.Origin != entry.Behavior && e.Origin != "" && e.Origin != entry.Seed && e.Status == entry.Candidate)
 }
 
-// usable is the gate every exit A–E shares: live (not deleted, retired, merged, invalidated or marked wrong), not
-// in a sensitive category (K13, whether its switch is on or not: an opened category reaches only the user's own
-// understanding), stable, and not life content when the user chose "work only" at the first-run questions.
-func (c *compiler) usable(e *entry.Entry) bool {
-	if !e.Live() || e.Sensitive != "" || !stable(e) {
+// Stable says whether an entry counts as settled for the exits (stable, pinned, or written by the user).
+func Stable(e *entry.Entry) bool { return stable(e) }
+
+// usable is the gate every exit A–E shares: live (not deleted, retired, merged, invalidated or marked wrong), allowed
+// in the resident exits by its categories and source space (entry.Resident: a category only once the user turned
+// K22.<category> on; a domain space's content only as interaction or persona), stable, and not life content when
+// the user chose "work only" at the first-run questions.
+func (c *compiler) usable(e *entry.Entry) bool { return Usable(c.st, e) }
+
+// Usable is the exits' shared gate for an entry of st (the overview card counts with it too).
+func Usable(st *store.State, e *entry.Entry) bool {
+	if !e.Live() || !e.Resident(st.Switches) || !stable(e) {
 		return false
 	}
-	if e.Domain == entry.Life && c.st.Onboarding != nil && c.st.Onboarding.Use == entry.Work {
+	if e.Origin == entry.Seed && !entry.On(st.Switches, entry.K21Seeds) { // the seeds' source switched off
+		return false
+	}
+	if e.Domain == entry.Life && st.Onboarding != nil && st.Onboarding.Use == entry.Work {
 		return false
 	}
 	return true
@@ -202,15 +399,16 @@ func underExported(es []*entry.Entry) []*entry.Entry {
 func openCommitment(e *entry.Entry) bool { return e.Commitment != nil && e.Commitment.Done == "" }
 
 type project struct {
-	name  string
-	parts map[string][]*entry.Entry
+	name     string
+	aliases  []string
+	parts    map[string][]*entry.Entry
+	skeleton []string // 1-hop structural skeleton lines (owners, assignees, upstream/downstream dependencies)
 }
 
 type plan struct {
 	a        map[string][]*entry.Entry // exit A section → entries
 	objects  []string                  // ② objects, for the index line and the skill's description
 	tools    []*entry.Entry            // exit B machines-and-tools
-	work     map[string][]*entry.Entry // exit B ways-of-working, by kind of task
 	projects map[string]*project       // exit D, by slug
 	inbox    map[string][]*entry.Entry // exit E parts
 	contacts []string                  // exit E: the people who matter most
@@ -218,28 +416,27 @@ type plan struct {
 }
 
 func (c *compiler) plan() *plan {
-	p := &plan{a: map[string][]*entry.Entry{}, work: map[string][]*entry.Entry{}, projects: map[string]*project{}, inbox: map[string][]*entry.Entry{}}
+	p := &plan{a: map[string][]*entry.Entry{}, projects: map[string]*project{}, inbox: map[string][]*entry.Entry{}}
 	add := func(e *entry.Entry, mode, exit string) { p.wants = append(p.wants, want{e: e, mode: mode, exit: exit}) }
 
 	// Exit A (K1). People (⑤′) never; the hand-written memory is in the assistant's context already.
+	// What holds only in a knowledge-base project goes to that project's block (exit D), not to every turn: it would be
+	// applied everywhere else (0.2.0-beta.37). Without the project list it stays in exit A as before.
+	general := func(e *entry.Entry) bool {
+		return notHandwritten(e) && !(c.on(entry.K6WorkflowSkill) && c.inProject(e)) && c.claimsAllowsMain(e)
+	}
 	if c.on(entry.K1PerTurnBlock) {
-		p.a["interaction"] = underExported(c.entries(entry.Interaction, notHandwritten))
-		p.a["judgement"] = c.entries(entry.Judgement, func(e *entry.Entry) bool { return notHandwritten(e) && c.lifted(e) })
-		var work []*entry.Entry
-		top := false
-		for _, e := range c.entries(entry.Workflow, notHandwritten) {
-			switch {
-			case e.Grain == entry.Abstract && c.on(entry.K3Abstract), e.Origin != entry.Behavior && e.Origin != "":
-				work = append(work, e)
-			case e.Grain == entry.Class && !top: // the most used class only; the rest is in the skills
-				work, top = append(work, e), true
-			}
-		}
-		p.a["workflow"] = work
-		p.a["world"] = c.entries(entry.World, openCommitment)
+		p.a["interaction"] = underExported(c.entries(entry.Interaction, general))
+		p.a["judgement"] = underExported(c.entries(entry.Judgement, func(e *entry.Entry) bool { return general(e) && (c.lifted(e) || forkReady(e)) }))
+		// ④: every stable way of working that holds across projects (the ways-of-working skills are gone); an
+		// abstract entry only while K3 is on.
+		p.a["workflow"] = underExported(c.entries(entry.Workflow, func(e *entry.Entry) bool {
+			return general(e) && (e.Grain != entry.Abstract || c.on(entry.K3Abstract))
+		}))
+		p.a["world"] = c.entries(entry.World, func(e *entry.Entry) bool { return openCommitment(e) && c.claimsAllowsMain(e) })
 		if c.on(entry.K4Persona) {
 			p.a["persona"] = underExported(c.entries(entry.Persona, func(e *entry.Entry) bool {
-				return notHandwritten(e) && (c.lifted(e) || entry.SelfFact(e))
+				return notHandwritten(e) && (c.lifted(e) || entry.SelfFact(e)) && c.claimsAllowsMain(e)
 			}))
 		}
 		for _, s := range []string{"interaction", "judgement", "workflow", "persona"} {
@@ -250,7 +447,7 @@ func (c *compiler) plan() *plan {
 	}
 	// Exit B (K5, K6): every stable ② entry by object; every stable ④ entry by kind of task.
 	if c.on(entry.K5ToolsSkill) {
-		p.tools = c.entries(entry.Tools, notHandwritten)
+		p.tools = c.entries(entry.Tools, func(e *entry.Entry) bool { return notHandwritten(e) && c.claimsAllowsSkill(e) })
 		seen := map[string]bool{}
 		for _, e := range p.tools {
 			if o := objectOf(e); o != "" && !seen[strings.ToLower(o)] {
@@ -260,22 +457,19 @@ func (c *compiler) plan() *plan {
 			add(e, ModePlain, "B")
 		}
 	}
+	// Exit D (K6): per knowledge-base project, its goals, project-specific rules (①②③④), facts (⑤) and 1-hop
+	// structural skeleton (owners and upstream/downstream dependencies). Nothing of people cards or ⑥.
 	if c.on(entry.K6WorkflowSkill) {
-		for _, e := range c.entries(entry.Workflow, notHandwritten) {
-			p.work[e.Type] = append(p.work[e.Type], e)
-			add(e, ModePlain, "B")
-		}
-	}
-	// Exit D (K6): per project, its ②, ③, ④ and ⑤. Nothing of people cards, ⑥ or ①.
-	if c.on(entry.K6WorkflowSkill) {
-		for _, f := range []entry.Facet{entry.Tools, entry.Judgement, entry.Workflow, entry.World} {
+		for _, f := range []entry.Facet{entry.Interaction, entry.Tools, entry.Judgement, entry.Workflow, entry.World} {
 			for _, e := range c.entries(f, nil) {
-				for _, name := range projectsOf(e) {
-					slug := Slug(name)
-					pr := p.projects[slug]
+				for _, r := range c.projectsFor(e) {
+					if !c.claimsAllowsProject(e, r) {
+						continue
+					}
+					pr := p.projects[r.slug]
 					if pr == nil {
-						pr = &project{name: name, parts: map[string][]*entry.Entry{}}
-						p.projects[slug] = pr
+						pr = &project{name: r.name, aliases: r.aliases, parts: map[string][]*entry.Entry{}}
+						p.projects[r.slug] = pr
 					}
 					pr.parts[string(f)] = append(pr.parts[string(f)], e)
 					if !openCommitment(e) {
@@ -284,25 +478,30 @@ func (c *compiler) plan() *plan {
 				}
 			}
 		}
+		for slug, pr := range p.projects {
+			pr.skeleton = c.projectSkeleton(slug, pr)
+		}
 	}
 	// Exit E: who matters and open commitments (⑤, ⑤′ commitments), how to communicate with them (⑤′ tips, K14; inferred
 	// ones K15), the user's identity and way of communicating (⑥, K4), ①'s communication requirements.
-	p.inbox["world"] = c.entries(entry.World, openCommitment)
+	p.inbox["world"] = c.entries(entry.World, func(e *entry.Entry) bool { return openCommitment(e) && c.claimsAllowsMain(e) })
 	if c.on(entry.K14People) {
 		p.contacts = c.contactNames(5)
 		p.inbox["world"] = append(p.inbox["world"], c.entries(entry.People, func(e *entry.Entry) bool {
-			return e.Part == entry.PartCommitment && openCommitment(e)
+			return e.Part == entry.PartCommitment && openCommitment(e) && c.claimsAllowsMain(e)
 		})...)
 		for _, e := range c.entries(entry.People, func(e *entry.Entry) bool {
 			return e.Part != entry.PartCommitment && e.Impact.Moment == "reply_person" && c.name(e.Person) != "" &&
-				(e.Part != entry.PartInferred || c.on(entry.K15Inferred)) && !(e.Inferred && !c.on(entry.K15Inferred))
+				(e.Part != entry.PartInferred || c.on(entry.K15Inferred)) && !(e.Inferred && !c.on(entry.K15Inferred)) && c.claimsAllowsMain(e)
 		}) {
 			p.inbox["people"] = append(p.inbox["people"], e)
 			add(e, ModeTip, "E")
 		}
 	}
 	if c.on(entry.K4Persona) {
-		ps := c.entries(entry.Persona, func(e *entry.Entry) bool { return c.lifted(e) || e.Impact.Moment == "reply_person" })
+		ps := c.entries(entry.Persona, func(e *entry.Entry) bool {
+			return (c.lifted(e) || e.Impact.Moment == "reply_person") && c.claimsAllowsMain(e)
+		})
 		sort.SliceStable(ps, func(i, j int) bool {
 			return ps[i].Impact.Moment == "reply_person" && ps[j].Impact.Moment != "reply_person"
 		})
@@ -311,11 +510,264 @@ func (c *compiler) plan() *plan {
 			add(e, ModePlain, "E")
 		}
 	}
-	p.inbox["interaction"] = c.entries(entry.Interaction, func(e *entry.Entry) bool { return e.Impact.Moment == "reply_person" })
+	p.inbox["interaction"] = c.entries(entry.Interaction, func(e *entry.Entry) bool {
+		return e.Impact.Moment == "reply_person" && c.claimsAllowsMain(e)
+	})
 	for _, e := range p.inbox["interaction"] {
 		add(e, ModePlain, "E")
 	}
 	return p
+}
+
+// forkReady: an action-grain judgement that says its fork, the choice and what was not chosen or why may go into
+// exit A (0.2.0-beta.37): the grain gate alone left most judgements out.
+func forkReady(e *entry.Entry) bool {
+	return strings.TrimSpace(e.Situation) != "" && strings.TrimSpace(e.Choice) != "" &&
+		(strings.TrimSpace(e.Rejected) != "" || strings.TrimSpace(e.Why) != "")
+}
+
+// indexProjects indexes the knowledge base's projects by id, normalized slug, name, display-base, aliases and repo
+// suffix (norm.Q); a key two projects share leads to neither. Projects whose raw ID is not a valid hub slug fall back
+// to KBSlug(id) or KBSlug(name) so Chinese/Unicode project names are never silently dropped.
+func (c *compiler) indexProjects() {
+	if c.o.Projects == nil {
+		return
+	}
+	c.kb = map[string]*kbEntry{}
+	c.kbList = nil
+	for i := range c.o.Projects {
+		pr := &c.o.Projects[i]
+		slug := strings.TrimSpace(pr.ID)
+		if !projectSlug(slug) {
+			if s := KBSlug(slug); projectSlug(s) {
+				slug = s
+			} else if s := KBSlug(pr.Name); projectSlug(s) {
+				slug = s
+			} else {
+				continue
+			}
+		}
+		ke := &kbEntry{slug: slug, name: firstNonEmpty(pr.Name, slug), aliases: pr.Aliases}
+		c.kbList = append(c.kbList, ke)
+		seen := map[string]bool{}
+		addKey := func(raw string) {
+			k := norm.Q(raw)
+			if k == "" || seen[k] {
+				return
+			}
+			seen[k] = true
+			ke.keys = append(ke.keys, k)
+			if old, ok := c.kb[k]; ok && old != ke {
+				c.kb[k] = nil
+				return
+			}
+			c.kb[k] = ke
+		}
+		raws := append([]string{pr.ID, slug, pr.Name, KBSlug(pr.Name)}, pr.Aliases...)
+		for _, n := range raws {
+			addKey(n)
+			if base := stripProjectDisplay(n); base != "" && base != n {
+				addKey(base)
+			}
+			if _, tail, ok := strings.Cut(strings.TrimSpace(n), "/"); ok && tail != "" {
+				addKey(tail)
+			}
+		}
+	}
+}
+
+type projRef struct {
+	slug, name string
+	aliases    []string
+}
+
+func (c *compiler) matchKBProject(name string) *kbEntry {
+	name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "project:"))
+	if name == "" {
+		return nil
+	}
+	candidates := []string{name}
+	if base := stripProjectDisplay(name); base != "" && base != name {
+		candidates = append(candidates, base)
+	}
+	if sl := KBSlug(name); sl != "" {
+		candidates = append(candidates, sl)
+	}
+	if _, tail, ok := strings.Cut(name, "/"); ok && tail != "" {
+		candidates = append(candidates, tail)
+	}
+	for _, cand := range candidates {
+		k := norm.Q(cand)
+		if k == "" {
+			continue
+		}
+		if ke, ok := c.kb[k]; ok {
+			return ke // nil if ambiguous across two KB projects
+		}
+	}
+	// Unique substring match for Chinese/Unicode or descriptive project names (>= 2 runes):
+	// only accepted when exactly one KB project matches, never when ambiguous.
+	q := norm.Q(stripProjectDisplay(name))
+	if len([]rune(q)) < 2 {
+		return nil
+	}
+	var hit *kbEntry
+	for _, ke := range c.kbList {
+		matched := false
+		for _, k := range ke.keys {
+			if len([]rune(k)) >= 2 && (strings.Contains(q, k) || strings.Contains(k, q)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if hit != nil && hit != ke {
+			return nil // ambiguous
+		}
+		hit = ke
+	}
+	return hit
+}
+
+// projectsFor are the project files an entry goes into: its project names matched to knowledge-base projects, or,
+// without the project list, named by kb.Slug's rule.
+func (c *compiler) projectsFor(e *entry.Entry) []projRef {
+	var out []projRef
+	names := projectsOf(e)
+	if c.o.Projects != nil {
+		if o := strings.TrimSpace(e.Impact.Object); o != "" && len([]rune(o)) <= 24 && !slices.Contains(names, o) {
+			names = append(names, o)
+		}
+		if o := strings.TrimSpace(e.Object); o != "" && !slices.Contains(names, o) {
+			names = append(names, o)
+		}
+	}
+	for _, name := range names {
+		var r projRef
+		if c.o.Projects != nil {
+			ke := c.matchKBProject(name)
+			if ke == nil {
+				continue
+			}
+			r = projRef{slug: ke.slug, name: ke.name, aliases: ke.aliases}
+		} else if s := KBSlug(name); projectSlug(s) {
+			r = projRef{slug: s, name: name}
+		} else {
+			continue
+		}
+		if !slices.ContainsFunc(out, func(x projRef) bool { return x.slug == r.slug }) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// projectSkeleton collects 1-hop structural skeleton lines (owners, assignees, upstream/downstream dependencies)
+// for a project from st.Graph and usable World skeleton entries.
+func (c *compiler) projectSkeleton(slug string, pr *project) []string {
+	norms := map[string]bool{}
+	for _, n := range append([]string{slug, pr.name}, pr.aliases...) {
+		if q := norm.Q(n); q != "" {
+			norms[q] = true
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = oneLine(s)
+		if s == "" || seen[s] || len(out) >= 8 {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	zh := norm.Base(c.o.Lang) == "zh"
+	formatEdge := func(from, pred, to string) string {
+		if from == "" || to == "" || from == to {
+			return ""
+		}
+		if zh {
+			switch pred {
+			case "owns":
+				return fmt.Sprintf("负责人：%s 负责 %s", from, to)
+			case "assigned":
+				return fmt.Sprintf("分配：%s 承接 %s", from, to)
+			case "depends_on":
+				return fmt.Sprintf("依赖：%s 依赖 %s", from, to)
+			case "member_of":
+				return fmt.Sprintf("归属：%s 属于 %s", from, to)
+			case "collaborates_with":
+				return fmt.Sprintf("协作：%s 与 %s 协作", from, to)
+			case "role":
+				return fmt.Sprintf("角色：%s（%s）", from, to)
+			case "reports_to":
+				return fmt.Sprintf("汇报：%s 汇报给 %s", from, to)
+			}
+		}
+		return fmt.Sprintf("%s %s %s", from, pred, to)
+	}
+	if c.st.Graph != nil {
+		g := c.st.Graph
+		var nodeIDs []string
+		for id, n := range g.Nodes {
+			if n == nil || n.MergedInto != "" || n.Status == "not_entity" {
+				continue
+			}
+			matched := norms[norm.Q(n.Name)]
+			if !matched {
+				for _, a := range n.Aliases {
+					if norms[norm.Q(a.Name)] {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				nodeIDs = append(nodeIDs, id)
+			}
+		}
+		sort.Strings(nodeIDs)
+		for _, id := range nodeIDs {
+			for _, a := range g.About(id, func(a *store.Assertion) bool {
+				return (a.Status == "active" || a.Status == "candidate") && entry.IsSkeletonPredicate(a.P)
+			}) {
+				sn, on := g.Nodes[g.Resolve(a.S)], g.Nodes[g.Resolve(a.O)]
+				if sn == nil || on == nil || sn.ID == "me" || on.ID == "me" {
+					continue
+				}
+				add(formatEdge(strings.TrimSpace(sn.Name), strings.ToLower(strings.TrimSpace(a.P)), strings.TrimSpace(on.Name)))
+			}
+		}
+	}
+	for _, e := range pr.parts["world"] {
+		if !entry.IsSkeletonPredicate(e.Predicate) {
+			continue
+		}
+		from := c.cleanRef(e.Subject)
+		to := c.cleanRef(e.Target)
+		add(formatEdge(from, strings.ToLower(strings.TrimSpace(e.Predicate)), to))
+	}
+	return out
+}
+
+func (c *compiler) cleanRef(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "person:") {
+		if n := c.name(raw); n != "" {
+			return n
+		}
+	}
+	for _, p := range []string{"project:", "person:", "system:", "object:"} {
+		raw = strings.TrimPrefix(raw, p)
+	}
+	return strings.TrimSpace(raw)
+}
+
+// inProject: the entry holds in a project the knowledge base knows, so its project block carries it.
+func (c *compiler) inProject(e *entry.Entry) bool {
+	return c.o.Projects != nil && len(c.projectsFor(e)) > 0
 }
 
 // objectOf is the machine or tool a ② entry is about.
@@ -388,11 +840,12 @@ func (c *compiler) contactNames(n int) []string {
 
 // neverLines are the cards' evaluation and inferred lines, as written and as the user edited them, and the user's
 // own words they rest on: never in a draft (exit E's never_quote.txt, checked by the hub), never in exits A, B, D.
-// Sensitive ones are left out with the rest of their category (K13: in no exit file at all).
+// Lines in a category the resident exits keep out are not listed either (no exit file carries them; no draft can
+// copy what it never gets).
 func (c *compiler) neverLines() []string {
 	var es []*entry.Entry
 	for _, e := range c.st.Entries {
-		if e.Facet == entry.People && (e.Part == entry.PartUserEval || e.Part == entry.PartInferred) && e.Live() && e.Sensitive == "" {
+		if e.Facet == entry.People && (e.Part == entry.PartUserEval || e.Part == entry.PartInferred) && e.Live() && e.Resident(c.st.Switches) {
 			es = append(es, e)
 		}
 	}
@@ -413,7 +866,7 @@ func (c *compiler) neverLines() []string {
 		if e.Part == entry.PartUserEval {
 			for _, ev := range e.Evidence {
 				if ev.Who == entry.WhoSelf {
-					addLine(ev.Quote)
+					addLine(c.st.QuoteOf(ev))
 				}
 			}
 		}
@@ -479,7 +932,8 @@ func writeFile(path string, data []byte) error {
 }
 
 // write puts the files on disk: only those whose hash changed; exit A at most once a day unless the change only
-// takes entries out (a withdrawal goes out at once); files no longer made are removed.
+// takes entries out, or the file out there still carries an entry that may no longer go out (a withdrawal goes out
+// at once, even when the same compile also adds lines); files no longer made are removed.
 func (c *compiler) write(files []file) error {
 	old := c.readManifest()
 	now := c.now()
@@ -499,8 +953,9 @@ func (c *compiler) write(files []file) error {
 			c.rep.Files[f.path] = FileReport{Exit: f.exit, Bytes: prev.Bytes, Entries: len(prev.Entries)}
 			continue
 		}
-		if f.path == InstructionsPath && prev != nil && onDisk && sameDay(prev.Written, today, c.loc()) && !subset(f.ids, prev.Entries) {
-			next.Files[f.path] = prev // once a day (H1 restarts the assistant on a change); withdrawals are not held back
+		if f.path == InstructionsPath && prev != nil && onDisk && sameDay(prev.Written, today, c.loc()) && !subset(f.ids, prev.Entries) &&
+			!c.stale(prev.Entries) {
+			next.Files[f.path] = prev // once a day (hub exit adoption restarts the assistant on a change); withdrawals are not held back
 			c.rep.Deferred = true
 			c.rep.Files[f.path] = FileReport{Exit: f.exit, Bytes: prev.Bytes, Entries: len(prev.Entries)}
 			continue
@@ -548,11 +1003,12 @@ func (c *compiler) write(files []file) error {
 				continue
 			}
 			if e.Effective == "" {
+				e = c.mutateEntry(id)
 				e.Effective = stamp
 				c.rep.Effective = append(c.rep.Effective, id)
 			}
 			if !slices.Contains(before, id) && c.o.Event != nil {
-				c.o.Event(entry.Event{At: stamp, Run: c.o.Run, Kind: entry.EvExport, Entry: id, Detail: m.Exit + ":" + path})
+				c.o.Event(entry.Event{V: entry.EventVersionV2, At: stamp, Run: c.o.Run, Kind: entry.EvExport, Entry: id, Detail: m.Exit + ":" + path})
 			}
 		}
 	}
@@ -567,6 +1023,18 @@ func (c *compiler) write(files []file) error {
 	}
 	b, _ := json.MarshalIndent(next, "", " ")
 	return writeFile(filepath.Join(c.o.Dir, ManifestPath), b)
+}
+
+// stale: one of ids (what a file out there carries) is gone or may no longer go out (wrong, deleted, sensitive, not
+// stable any more). Before 0.2.0-beta.38 such a file waited for the next day when the same compile also added a line.
+func (c *compiler) stale(ids []string) bool {
+	for _, id := range ids {
+		e := c.st.Entries[id]
+		if e == nil || !c.usable(e) || !c.claimsAllowsMain(e) {
+			return true
+		}
+	}
+	return false
 }
 
 func sameDay(written, today string, loc *time.Location) bool {
@@ -596,9 +1064,9 @@ var exitOf = map[string]string{"instructions": "A", "skills": "B", "project_cont
 
 var exitLabel = map[string]string{"A": "每轮说明块", "B": "技能", "D": "Agent 项目背景", "E": "收件箱"}
 
-// readback asks the hub what it took (H1/H4/H5). Until it can say, every exit waits for its hub change; once it can,
+// readback asks the hub what it took (data-contribution exits). Until it can say, every exit waits for its hub change; once it can,
 // a version not taken 24 hours after it was written, a cut version, or a refusal is a warning on the page and in the
-// weekly report (6.4).
+// weekly report.
 func (c *compiler) readback(ctx context.Context) {
 	ex := c.st.Exits
 	ex.Warnings = nil

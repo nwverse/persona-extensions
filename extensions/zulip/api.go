@@ -103,6 +103,8 @@ func (c *client) topics(ctx context.Context, streamID int64) ([]topic, error) {
 	return out.Topics, err
 }
 
+const maxTopicChars = 500
+
 func (c *client) messages(ctx context.Context, streamID int64, topicName string, anchor int64, firstUnread bool) (messagePage, error) {
 	if anchor < 0 {
 		return messagePage{}, errors.New("invalid message anchor")
@@ -112,16 +114,21 @@ func (c *client) messages(ctx context.Context, streamID int64, topicName string,
 		narrow = append(narrow, map[string]any{"operator": "stream", "operand": streamID})
 	}
 	if topicName != "" {
-		if len([]rune(topicName)) > 500 || strings.ContainsAny(topicName, "\x00\r\n") {
+		if len([]rune(topicName)) > maxTopicChars || strings.ContainsAny(topicName, "\x00\r\n") {
 			return messagePage{}, errors.New("invalid topic name")
 		}
 		narrow = append(narrow, map[string]any{"operator": "topic", "operand": topicName})
 	}
 	encoded, _ := json.Marshal(narrow)
 	q := url.Values{"narrow": {string(encoded)}, "num_before": {"15"}, "num_after": {"15"}, "apply_markdown": {"false"}, "allow_empty_topic_name": {"true"}}
-	if firstUnread {
+	switch {
+	case firstUnread:
 		q.Set("use_first_unread_anchor", "true")
-	} else {
+	case anchor == 0:
+		q.Set("anchor", "newest")
+		q.Set("num_before", "30")
+		q.Set("num_after", "0")
+	default:
 		q.Set("anchor", fmt.Sprint(anchor))
 	}
 	var out messagePage

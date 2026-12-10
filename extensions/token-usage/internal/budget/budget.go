@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/token-usage/internal/store"
@@ -56,24 +59,41 @@ type State struct {
 	Sent    []Alert  `json:"sent"`
 }
 
+// Sentinel validation errors returned by File.Set.
+var (
+	ErrInvalidSpan  = errors.New("预算的周期只能是 day 或 week")
+	ErrInvalidLimit = errors.New("预算上限必须大于 0")
+)
+
 // File is the budgets file in dir, or memory when dir is "".
 type File struct {
-	dir string
-	mem *State
+	mu     sync.Mutex
+	dir    string
+	mem    *State
+	locale string
 }
 
 // Open returns the budgets in dir; dir "" keeps them in memory.
 func Open(dir string) *File { return &File{dir: dir} }
 
+// SetLocale sets the default locale used by Alerts for notification text.
+func (f *File) SetLocale(locale string) {
+	f.mu.Lock()
+	f.locale = locale
+	f.mu.Unlock()
+}
+
 // Set adds or replaces the budget for its model and span.
 func (f *File) Set(b Budget) error {
 	if b.Span != Daily && b.Span != Weekly {
-		return errors.New("预算的周期只能是 day 或 week")
+		return ErrInvalidSpan
 	}
 	if b.Limit <= 0 {
-		return errors.New("预算上限必须大于 0")
+		return ErrInvalidLimit
 	}
-	return f.update(func(st *State) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.updateLocked(func(st *State) {
 		for i := range st.Budgets {
 			if st.Budgets[i].ID() == b.ID() {
 				st.Budgets[i] = b
@@ -86,7 +106,9 @@ func (f *File) Set(b Budget) error {
 
 // Delete removes the budget for a model and span. Model "" is the global one.
 func (f *File) Delete(span, model string) error {
-	return f.update(func(st *State) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.updateLocked(func(st *State) {
 		out := st.Budgets[:0]
 		for _, b := range st.Budgets {
 			if b.Span != span || b.Model != model {
@@ -99,7 +121,9 @@ func (f *File) Delete(span, model string) error {
 
 // List returns the budgets.
 func (f *File) List() ([]Budget, error) {
-	st, err := f.load()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	st, err := f.loadLocked()
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +147,11 @@ func (f *File) Statuses(st *store.State, today time.Time, loc *time.Location) ([
 	out := make([]Status, len(budgets))
 	for i, b := range budgets {
 		used := usedOf(st, b, today, loc)
-		out[i] = Status{Budget: b, Used: used, Ratio: float64(used) / float64(b.Limit)}
+		ratio := 0.0
+		if b.Limit > 0 {
+			ratio = float64(used) / float64(b.Limit)
+		}
+		out[i] = Status{Budget: b, Used: used, Ratio: ratio}
 	}
 	return out, nil
 }
@@ -139,7 +167,18 @@ type Notice struct {
 // them. A budget alerts at 80% and at 100%, each once a day. A model whose current hour is over five times its mean
 // for that hour across the past seven days alerts once.
 func (f *File) Alerts(st *store.State, now time.Time, loc *time.Location) ([]Notice, error) {
-	stt, err := f.load()
+	f.mu.Lock()
+	locale := f.locale
+	f.mu.Unlock()
+	return f.AlertsForLocale(st, now, loc, locale)
+}
+
+// AlertsForLocale is like Alerts, formatted for the given locale (English when locale starts with "en", Chinese otherwise).
+func (f *File) AlertsForLocale(st *store.State, now time.Time, loc *time.Location, locale string) ([]Notice, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	en := isEnglish(locale)
+	stt, err := f.loadLocked()
 	if err != nil {
 		return nil, err
 	}
@@ -152,12 +191,15 @@ func (f *File) Alerts(st *store.State, now time.Time, loc *time.Location) ([]Not
 	}
 	var fresh []Notice
 	for _, b := range stt.Budgets {
+		if b.Limit <= 0 {
+			continue
+		}
 		used := usedOf(st, b, now, loc)
 		ratio := float64(used) / float64(b.Limit)
 		for _, at := range []struct {
-			ratio float64
-			word  string
-		}{{LimitAt, "已用完"}, {WarnAt, "已用了八成"}} {
+			ratio   float64
+			reached bool
+		}{{LimitAt, true}, {WarnAt, false}} {
 			if ratio < at.ratio {
 				continue
 			}
@@ -165,15 +207,15 @@ func (f *File) Alerts(st *store.State, now time.Time, loc *time.Location) ([]Not
 			if sent[key] {
 				break
 			}
-			fresh = append(fresh, Notice{Key: key, Title: budgetTitle(b, at.word), Body: budgetBody(b, used)})
+			fresh = append(fresh, Notice{Key: key, Title: budgetTitle(b, at.reached, en), Body: budgetBody(b, used, en)})
 			break // the higher threshold wins; the lower one stays unsent and can still fire on a later, smaller day
 		}
 	}
-	fresh = append(fresh, spikes(st, now, loc, sent)...)
+	fresh = append(fresh, spikes(st, now, loc, sent, en)...)
 	if len(fresh) == 0 {
 		return nil, nil
 	}
-	err = f.update(func(s *State) {
+	err = f.updateLocked(func(s *State) {
 		kept := s.Sent[:0]
 		for _, a := range s.Sent {
 			if a.Date == today {
@@ -190,43 +232,47 @@ func (f *File) Alerts(st *store.State, now time.Time, loc *time.Location) ([]Not
 
 // spikes reports a model whose current hour exceeds SpikeTimes times its mean of the same hour over the past seven
 // days. sent holds the keys already reported today.
-func spikes(st *store.State, now time.Time, loc *time.Location, sent map[string]bool) []Notice {
+func spikes(st *store.State, now time.Time, loc *time.Location, sent map[string]bool, en bool) []Notice {
 	hour := now.In(loc).Hour()
 	today := now.In(loc).Format("2006-01-02")
 	from := now.In(loc).AddDate(0, 0, -7).Format("2006-01-02")
 	type acc struct {
 		sum  int64
-		days int
+		days map[string]struct{}
 	}
 	past := map[string]*acc{}
 	current := map[string]int64{}
 	for _, d := range st.Days {
 		for _, b := range d.Buckets {
+			total := b.Total()
+			if total <= 0 {
+				continue
+			}
 			at := time.Unix(b.Minute, 0).In(loc)
 			if at.Hour() != hour {
 				continue
 			}
 			day := at.Format("2006-01-02")
 			if day == today {
-				current[b.Model] += b.Total()
+				current[b.Model] += total
 			} else if day >= from && day < today {
 				a := past[b.Model]
 				if a == nil {
-					a = &acc{}
+					a = &acc{days: map[string]struct{}{}}
 					past[b.Model] = a
 				}
-				a.sum += b.Total()
-				a.days++
+				a.sum += total
+				a.days[day] = struct{}{}
 			}
 		}
 	}
 	var out []Notice
 	for model, now := range current {
 		a := past[model]
-		if a == nil || a.days == 0 {
+		if a == nil || len(a.days) == 0 {
 			continue
 		}
-		mean := float64(a.sum) / float64(a.days)
+		mean := float64(a.sum) / float64(len(a.days))
 		if mean <= 0 || float64(now) < SpikeTimes*mean || now < SpikeMin {
 			continue
 		}
@@ -234,11 +280,19 @@ func spikes(st *store.State, now time.Time, loc *time.Location, sent map[string]
 		if sent[key] {
 			continue
 		}
-		out = append(out, Notice{
-			Key:   key,
-			Title: fmt.Sprintf("模型 %s 本小时用量异常", modelName(model)),
-			Body:  fmt.Sprintf("本小时 %s，是过去 7 天同一小时均值的 %.0f 倍。", comma(now), float64(now)/mean),
-		})
+		if en {
+			out = append(out, Notice{
+				Key:   key,
+				Title: fmt.Sprintf("Unusual hourly usage for model %s", modelName(model, true)),
+				Body:  fmt.Sprintf("%s tokens this hour, %.0fx the 7-day average for this hour.", comma(now), float64(now)/mean),
+			})
+		} else {
+			out = append(out, Notice{
+				Key:   key,
+				Title: fmt.Sprintf("模型 %s 本小时用量异常", modelName(model, false)),
+				Body:  fmt.Sprintf("本小时 %s，是过去 7 天同一小时均值的 %.0f 倍。", comma(now), float64(now)/mean),
+			})
+		}
 	}
 	return out
 }
@@ -269,19 +323,49 @@ func usedOf(st *store.State, b Budget, now time.Time, loc *time.Location) int64 
 	return sum
 }
 
-func budgetTitle(b Budget, word string) string {
+func isEnglish(locale string) bool {
+	l := strings.ToLower(strings.TrimSpace(locale))
+	return l == "en" || strings.HasPrefix(l, "en-") || strings.HasPrefix(l, "en_")
+}
+
+func budgetTitle(b Budget, reached, en bool) string {
+	if en {
+		span := "Today's"
+		if b.Span == Weekly {
+			span = "This week's"
+		}
+		who := "all models"
+		if b.Model != "" {
+			who = "model " + modelName(b.Model, true)
+		}
+		if reached {
+			return fmt.Sprintf("%s budget for %s reached", span, who)
+		}
+		return fmt.Sprintf("%s budget for %s is 80%% used", span, who)
+	}
 	span := "今日"
 	if b.Span == Weekly {
 		span = "本周"
 	}
 	who := "全部模型"
 	if b.Model != "" {
-		who = "模型 " + modelName(b.Model)
+		who = "模型 " + modelName(b.Model, false)
+	}
+	word := "已用了八成"
+	if reached {
+		word = "已用完"
 	}
 	return fmt.Sprintf("%s%s的预算%s", span, who, word)
 }
 
-func budgetBody(b Budget, used int64) string {
+func budgetBody(b Budget, used int64, en bool) string {
+	if en {
+		word := "today"
+		if b.Span == Weekly {
+			word = "this week"
+		}
+		return fmt.Sprintf("Used %s / %s tokens %s.", comma(used), comma(b.Limit), word)
+	}
 	word := "今日"
 	if b.Span == Weekly {
 		word = "本周"
@@ -290,8 +374,11 @@ func budgetBody(b Budget, used int64) string {
 }
 
 // modelName is a model with no name shown as such, rather than as an empty string.
-func modelName(model string) string {
+func modelName(model string, en bool) string {
 	if model == "" {
+		if en {
+			return "(unnamed)"
+		}
 		return "（未命名）"
 	}
 	return model
@@ -299,11 +386,18 @@ func modelName(model string) string {
 
 // comma groups a number in thousands, for the notification text.
 func comma(n int64) string {
-	if n < 0 {
-		return "-" + comma(-n)
+	neg := n < 0
+	var mag uint64
+	if neg {
+		mag = uint64(-(n + 1)) + 1
+	} else {
+		mag = uint64(n)
 	}
-	s := fmt.Sprintf("%d", n)
-	out := make([]byte, 0, len(s)+len(s)/3)
+	s := strconv.FormatUint(mag, 10)
+	out := make([]byte, 0, len(s)+len(s)/3+1)
+	if neg {
+		out = append(out, '-')
+	}
 	for i, c := range s {
 		if i > 0 && (len(s)-i)%3 == 0 {
 			out = append(out, ',')
@@ -313,22 +407,27 @@ func comma(n int64) string {
 	return string(out)
 }
 
-// update reads the state, changes it and writes it back.
-func (f *File) update(fn func(*State)) error {
-	st, err := f.load()
+// updateLocked reads the state, changes it and writes it back. Caller holds f.mu.
+func (f *File) updateLocked(fn func(*State)) error {
+	st, err := f.loadLocked()
 	if err != nil {
 		return err
 	}
 	fn(st)
-	return f.save(st)
+	return f.saveLocked(st)
 }
 
-func (f *File) load() (*State, error) {
+func (f *File) loadLocked() (*State, error) {
 	if f.dir == "" {
 		if f.mem == nil {
 			return &State{Format: format}, nil
 		}
-		return f.mem, nil
+		cp := &State{
+			Format:  f.mem.Format,
+			Budgets: append([]Budget{}, f.mem.Budgets...),
+			Sent:    append([]Alert{}, f.mem.Sent...),
+		}
+		return cp, nil
 	}
 	raw, err := os.ReadFile(f.path())
 	if errors.Is(err, os.ErrNotExist) {
@@ -347,7 +446,7 @@ func (f *File) load() (*State, error) {
 	return &st, nil
 }
 
-func (f *File) save(st *State) error {
+func (f *File) saveLocked(st *State) error {
 	st.Format = format
 	if st.Budgets == nil {
 		st.Budgets = []Budget{}
@@ -356,17 +455,39 @@ func (f *File) save(st *State) error {
 		st.Sent = []Alert{}
 	}
 	if f.dir == "" {
-		f.mem = st
+		f.mem = &State{
+			Format:  st.Format,
+			Budgets: append([]Budget{}, st.Budgets...),
+			Sent:    append([]Alert{}, st.Sent...),
+		}
 		return nil
 	}
 	out, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
+	out = append(out, '\n')
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(f.path(), append(out, '\n'), 0o600)
+	tmp, err := os.CreateTemp(f.dir, fileName+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(out); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, f.path())
 }
 
 func (f *File) path() string { return filepath.Join(f.dir, fileName) }

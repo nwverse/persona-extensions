@@ -2,8 +2,8 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.2.6",
-  "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录，全部消息进收件箱和知识库，经手机确认后以你的身份发送；在任意会话里发 /agent 或 @自己交给助手。走逆向的网页版协议，不是官方接口。",
+  "version": "0.4.23",
+  "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录，全部消息进收件箱和知识库，经手机确认后以你的身份发送；在任意会话里以配置的触发前缀（默认 /agent）或 @自己交给助手。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
   "icon": "assets/icon.png",
@@ -12,6 +12,7 @@
     "消息"
   ],
   "engines": {
+    "persona": ">=202611250000",
     "plugin_protocol": 1
   },
   "runtime": {
@@ -34,6 +35,7 @@
           "archive",
           "login",
           "threads",
+          "outbound_send",
           "fallback"
         ],
         "confirm_always": [
@@ -64,11 +66,13 @@
         "name": "飞书 /agent",
         "kind": "im",
         "connector": "larkx",
-        "description": "在任意飞书会话里发「/agent 要做的事」，或在本人消息里 @自己，交给助手；助手以你的身份回复在那条消息下面，末尾标明 AI 代答。",
+        "description": "在任意飞书会话里以配置的触发前缀（默认 /agent，如「/agent 要做的事」）发消息，或在本人消息里 @自己，交给助手；助手以你的身份回复在那条消息下面，末尾标明 AI 代答。默认在群聊与私聊中按请求/话题各开一段助手对话（可在设置里关闭）。打开「推送也发到这里」或「同步主对话」后，这些消息只发到你和自己的飞书私聊，不进群。",
         "capabilities": {
-          "format": "plain",
+          "format": "markdown",
           "max_text": 4000,
-          "asks": "none"
+          "asks": "none",
+          "threads": true,
+          "push": true
         }
       }
     ]
@@ -79,6 +83,7 @@
       "region": {
         "type": "string",
         "title": "站点",
+        "section": "connection",
         "description": "改了要重新扫码：登录凭据只对所属站点有效。",
         "default": "feishu",
         "oneOf": [
@@ -95,25 +100,123 @@
       "triage_rules": {
         "type": "string",
         "title": "分拣规则",
+        "section": "inbox",
         "description": "用你自己的话写飞书消息怎么分拣，比如「直属领导的私聊都要处理」「某某群只看 @ 我的」。留空用 hub 的全局规则。",
         "maxLength": 4000,
         "default": ""
       },
+      "agent_prefix": {
+        "type": "string",
+        "title": "/agent 触发前缀",
+        "section": "channel",
+        "description": "在飞书会话里以这个前缀发消息给助手（默认 /agent，不区分大小写，后面跟空格、冒号或换行）。必须以 / 开头（不能是 //），2–32 个字符，不能包含空白、控制字符或冒号；留空或不合法时回退默认 /agent。",
+        "maxLength": 32,
+        "default": "/agent"
+      },
+      "inbox_triage_chats": {
+        "type": "array",
+        "title": "分拣普通群消息",
+        "section": "inbox",
+        "description": "填写 larkx_chats 返回的群 ID。这些群里没有 @ 你的消息也按收件箱规则分拣，即使群已静音。模型不可用时归为噪声。",
+        "items": {"type": "string"},
+        "default": []
+      },
       "agent_reply_suffix": {
         "type": "string",
         "title": "/agent 回复末尾",
-        "description": "助手以你的身份回复 /agent 时加在末尾、标明 AI 代答的一句话。留空或不到 4 个字时用默认的这句，不能去掉。你自己发的消息以这句结尾时不算 /agent。",
+        "section": "channel",
+        "description": "助手以你的身份回复触发请求（配置的触发前缀，默认 /agent，或 @自己）时加在末尾、标明 AI 代答的一句话。留空或不到 4 个字时用默认的这句，不能去掉。你自己发的消息以这句结尾时不会再次触发助手。",
         "maxLength": 100,
         "default": "🤖 AI 代答，仅供参考"
       },
       "agent_mention": {
         "type": "boolean",
         "title": "@自己唤起助手",
-        "description": "默认开启。本人发的消息里用飞书 at 标签 @登录账号本人，也交给助手，请求中去掉这个 @；规则和 /agent 一致，只认本人发的新鲜消息，别人 @你、助手自己的回复都不算。只 @自己没有内容时结合上下文处理。关闭后只认 /agent。",
+        "section": "channel",
+        "description": "默认开启。本人发的消息里用飞书 at 标签 @登录账号本人，也交给助手，请求中去掉这个 @；规则和触发前缀一致，只认本人发的新鲜消息，别人 @你、助手自己的回复都不算。只 @自己没有内容时结合上下文处理。关闭后仅保留所配置的触发前缀（默认 /agent）触发。",
         "default": true
+      },
+      "agent_group_topics": {
+        "type": "boolean",
+        "title": "群聊与私聊各开对话",
+        "section": "channel",
+        "description": "默认开启，同时作用于群聊与私聊（配置键名保留 agent_group_topics 以保持兼容）。在旧版路由下（或开启 integrations_v2 但频道未单独设置 thread_mode 时），群聊与私聊里新发起的助手请求（配置的触发前缀，默认 /agent，或 @自己）都会各开一段新的助手对话，之后在对应话题或回复链里追问接着这段对话；开启实验性功能 integrations_v2 并显式设置频道的对话路由模式（thread_mode）后，群聊由 thread_mode 决定，私聊受当前 Hub 路由规则约束仍归入频道默认目标，此开关仅用于关闭分对话。关闭后群聊与私聊的请求都进入这个频道的默认目标（默认主对话）。",
+        "default": true
+      },
+      "agent_reply_in_thread": {
+        "type": "boolean",
+        "title": "/agent 话题回复",
+        "section": "channel",
+        "description": "默认开启。回复不在话题里的助手请求（配置的触发前缀，默认 /agent，或 @自己）时，在该消息下开启话题回复（话题群仍按原生话题回复）。关闭后，不在话题里的请求改在主消息流里引用原消息回复，不新开话题；本身已在话题里的请求仍回进原话题。此项只控制飞书里的回复形式，不影响「群聊与私聊各开对话」（agent_group_topics）或频道路由模式决定的助手对话归属。",
+        "default": true
+      },
+      "agent_quoted_reply_target": {
+        "type": "string",
+        "section": "channel",
+        "title": "/agent 引用回复落点",
+        "default": "request",
+        "oneOf": [
+          {"const": "request", "title": "回复到我的消息下"},
+          {"const": "quoted", "title": "回复到被引用消息下"}
+        ],
+        "description": "默认回复到我的消息下。在主消息流里引用其他消息发起助手请求（配置的触发前缀，默认 /agent，或 @自己）并开启「/agent 话题回复」时，决定回复落在自己这条请求消息下还是被引用消息下。本身已在话题里的请求仍回进原话题；关闭「/agent 话题回复」时始终在主消息流引用自己的请求消息。此项只控制飞书里的回复落点，不影响会话路由（agent_group_topics）。"
+      },
+      "command_hooks": {
+        "type": "array",
+        "title": "/命令 Hook",
+        "section": "advanced",
+        "description": "每项一个命令，比如 /todo、/note。本人发的、以这些命令开头的新鲜消息不交给助手，改为签名 POST 到下面的 Hook 地址；规则和 /agent 一致，别人发的、历史消息、AI 代答都不算，每条消息只发一次。/agent 留给助手，不能用。留空就不开。",
+        "items": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"
+        },
+        "maxItems": 20,
+        "uniqueItems": true,
+        "default": []
+      },
+      "command_hook_url": {
+        "type": "string",
+        "title": "Hook 地址",
+        "section": "advanced",
+        "description": "接收 /命令 的 https 地址；同一台机器上的服务可以写 http://127.0.0.1:端口、http://localhost:端口 或 http://[::1]:端口（沙盒里会自动改成 host.persona.internal）。不跟随重定向。没填时 /命令 Hook 不生效。",
+        "format": "uri",
+        "maxLength": 2000
+      },
+      "command_hook_context": {
+        "type": "integer",
+        "title": "Hook 附带上文",
+        "section": "advanced",
+        "description": "随 Hook 一起发出这个会话里命令之前的几条消息，0 到 20，默认 0 不带。上文里可能有别人的消息，只会发到你自己填的 Hook 地址。",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 20
+      },
+      "command_hook_quote": {
+        "type": "boolean",
+        "title": "Hook 附带引用",
+        "section": "advanced",
+        "description": "默认开启。命令是回复某条消息时，随 Hook 一起发出被回复的那条消息。",
+        "default": true
+      },
+      "message_retention_days": {
+        "type": "integer",
+        "title": "本地消息保留天数",
+        "section": "advanced",
+        "description": "本地缓存（larkx.db）里保留收到的消息的天数，1 到 365 天，默认 30 天。独立于知识库归档生效：即使关闭知识库归档，超过该天数的本地消息也会定期自动删除；开启知识库归档时，未归档消息会等归档读取后再按此天数清理。删除本地缓存不影响发消息，翻看更早会话时仍按需向飞书拉取。",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 365
       }
     }
   },
+  "secrets": [
+    {
+      "name": "command_hook_secret",
+      "title": "Hook 签名密钥",
+      "description": "填了之后每次 Hook 请求都带 X-Larkx-Signature: sha256=<HMAC-SHA256(密钥, 时间戳.请求体) 的十六进制>，时间戳在 X-Larkx-Timestamp 里；接收方用它确认请求来自这里。留空不签名。",
+      "required": false
+    }
+  ],
   "permissions": {
     "network": [
       "*.feishu.cn",
@@ -121,7 +224,9 @@
       "*.larkoffice.com",
       "codeload.github.com",
       "pypi.org",
-      "files.pythonhosted.org"
+      "files.pythonhosted.org",
+      "config:command_hook_url",
+      "host.persona.internal"
     ]
   }
 }

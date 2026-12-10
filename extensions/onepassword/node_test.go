@@ -57,16 +57,21 @@ type fakeCLI struct {
 }
 
 func newFakeCLI() *fakeCLI {
-	return &fakeCLI{fail: map[string]error{}, answers: map[string]string{
-		"--version":                  "2.30.3\n",
-		"account list --format json": `[{"url": "my.1password.com", "email": "me@example.com", "user_uuid": "U1", "account_uuid": "A1"}]`,
-		"vault list --format json":   fmt.Sprintf(`[{"id": %q, "name": "Dev", "content_version": 3, "updated_at": "2026-01-02T03:04:05Z", "items": 1}, {"id": "w%s", "name": "Shared"}]`, fixVault, strings.Repeat("c", 25)),
-		"item list --vault " + fixVault + " --format json":                      fmt.Sprintf(`[{"id": %q, "title": "GitHub token", "category": "API_CREDENTIAL", "vault": {"id": %q, "name": "Dev"}, "tags": ["ci"], "additional_information": "me@example.com", "urls": [{"href": "https://me:synthetic-password-Zq81@example.com/login?x=1"}], "updated_at": "2026-02-03T04:05:06Z"}]`, fixItem, fixVault),
-		"item get " + fixItem + " --vault " + fixVault + " --format json":       cliItemJSON(),
-		"item list --vault w" + strings.Repeat("c", 25) + " --format json":      `[]`,
-		"read --no-newline -- op://Dev/GitHub token/credential":                 secretValues[1],
-		"read --no-newline -- op://" + fixVault + "/" + fixItem + "/credential": secretValues[1],
-	}}
+	version := "2.30.3\n"
+	accountList := `[{"url": "my.1password.com", "email": "me@example.com", "user_uuid": "U1", "account_uuid": "A1"}]`
+	vaultList := fmt.Sprintf(`[{"id": %q, "name": "Dev", "content_version": 3, "updated_at": "2026-01-02T03:04:05Z", "items": 1}, {"id": "w%s", "name": "Shared"}]`, fixVault, strings.Repeat("c", 25))
+	itemList := fmt.Sprintf(`[{"id": %q, "title": "GitHub token", "category": "API_CREDENTIAL", "vault": {"id": %q, "name": "Dev"}, "tags": ["ci"], "additional_information": "me@example.com", "urls": [{"href": "https://me:synthetic-password-Zq81@example.com/login?x=1"}], "updated_at": "2026-02-03T04:05:06Z"}]`, fixItem, fixVault)
+	answers := map[string]string{}
+	answers["--version"] = version
+	answers["whoami --format json"] = `{"url": "my.1password.com", "email": "me@example.com", "user_uuid": "U1", "account_uuid": "A1"}`
+	answers["account list --format json"] = accountList
+	answers["vault list --format json"] = vaultList
+	answers["item list --vault "+fixVault+" --format json"] = itemList
+	answers["item get "+fixItem+" --vault "+fixVault+" --format json"] = cliItemJSON()
+	answers["item list --vault w"+strings.Repeat("c", 25)+" --format json"] = `[]`
+	answers["read --no-newline -- op://Dev/GitHub token/credential"] = secretValues[1]
+	answers["read --no-newline -- op://"+fixVault+"/"+fixItem+"/credential"] = secretValues[1]
+	return &fakeCLI{fail: map[string]error{}, answers: answers}
 }
 
 func (f *fakeCLI) run(_ context.Context, args ...string) ([]byte, error) {
@@ -93,7 +98,13 @@ func (f *fakeCLI) ran() []string {
 // that computer. left gets every answer that left the computer, as the hub would get it.
 func onComputer(t *testing.T, cli *fakeCLI) (a *app, left func() []string) {
 	t.Helper()
-	n := &nodeApp{run: cli.run}
+	return onComputerRun(t, cli.run)
+}
+
+// onComputerRun is onComputer with op answered by run.
+func onComputerRun(t *testing.T, run runner) (a *app, left func() []string) {
+	t.Helper()
+	n := &nodeApp{run: run}
 	a = newApp(func(context.Context, string) (opAPI, error) {
 		t.Error("signed in with a token while a computer is picked")
 		return nil, errors.New("no")
@@ -237,7 +248,7 @@ func TestTheComputerTakesOnlyIDsAndReferences(t *testing.T) {
 	if err != nil || res.(map[string]string)["value"] != secretValues[1] {
 		t.Fatalf("read: %v", err)
 	}
-	if ran := cli.ran(); ran[len(ran)-1] != "read --no-newline -- op://Dev/GitHub token/credential" {
+	if ran := cli.ran(); len(ran) == 0 || ran[0] != "read --no-newline -- op://Dev/GitHub token/credential" {
 		t.Fatalf("read ran %q", ran)
 	}
 }
@@ -380,7 +391,7 @@ func TestTheComputersTroublesAreSaidOnce(t *testing.T) {
 			t.Fatalf("page: %s", text)
 		}
 		_, err := secretsCall(t, a, "resolve", map[string]any{"reference": "op://Dev/GitHub token/credential"})
-		if codeOf(err) != "not_signed_in" || !strings.Contains(err.Error(), "1Password on that computer is locked") {
+		if codeOf(err) != codeLocked || !strings.Contains(err.Error(), "1Password on that computer is locked") {
 			t.Fatalf("resolve: %v", err)
 		}
 		if st := a.status(); st["state"] != "ok" { // a dismissed prompt is routine: the tools stay offered
@@ -427,7 +438,7 @@ func TestTheComputersTroublesAreSaidOnce(t *testing.T) {
 	t.Run("not found", func(t *testing.T) {
 		a, _ := onComputer(t, newFakeCLI())
 		_, err := secretsCall(t, a, "resolve", map[string]any{"reference": "op://Dev/Nothing here/credential"})
-		if codeOf(err) != "not_found" {
+		if codeOf(err) != "not_found" || strings.Contains(err.Error(), "Move Item") { // op on a computer reads every vault
 			t.Fatalf("resolve: %v", err)
 		}
 	})
@@ -570,5 +581,100 @@ func TestAFieldOpWritesAsAnObjectIsScrubbedToo(t *testing.T) {
 	b, _ := json.Marshal(out)
 	if strings.Contains(string(b), "12 Example Street") || strings.Contains(string(b), "12345") || out.Title != "Home "+hidden {
 		t.Fatalf("item: %s", b)
+	}
+}
+
+// A cold process's explicit authorize runs exactly one prompt-capable vault-list probe, ignores a stray quiet flag,
+// seeds the lease, and is idempotent while that lease is valid.
+func TestAuthorizeSeedsLeaseOnceAndIsIdempotent(t *testing.T) {
+	cli := newFakeCLI()
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	n := &nodeApp{run: cli.run, now: func() time.Time { return now }, whoami: whoamiUnsupported}
+
+	got, err := n.handle(context.Background(), "authorize", json.RawMessage(`{"quiet":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := got.(authorizeResult)
+	if res.State != authStateAuthorized || !res.Prompt || res.Code != "" {
+		t.Fatalf("authorize result: %+v", res)
+	}
+	if !n.authValid(now) || n.connectionState() != authStateAuthorized {
+		t.Fatal("successful authorize did not seed a valid lease")
+	}
+	if ran := cli.ran(); len(ran) != 1 || ran[0] != "vault list --format json" {
+		t.Fatalf("authorize ran %v, want exactly one vault list", ran)
+	}
+
+	got, err = n.handle(context.Background(), "authorize", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = got.(authorizeResult)
+	if res.State != authStateAuthorized || res.Prompt || res.Reason != "lease_valid" {
+		t.Fatalf("idempotent authorize result: %+v", res)
+	}
+	if ran := cli.ran(); len(ran) != 1 {
+		t.Fatalf("idempotent authorize ran op again: %v", ran)
+	}
+}
+
+// A prompt that never completes returns awaiting_approval and leaves the process cold; a following quiet read
+// fails at the gate without running any data command.
+func TestAuthorizeTimeoutAwaitingApprovalDoesNotSeedLease(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	n := &nodeApp{now: func() time.Time { return now }, whoami: whoamiUnsupported}
+	n.run = func(ctx context.Context, _ ...string) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	got, err := n.handle(ctx, "authorize", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("authorize timeout took %v", elapsed)
+	}
+	res := got.(authorizeResult)
+	if res.State != authStateAwaitingApproval || res.Reason != "prompt_timeout" || !res.Prompt {
+		t.Fatalf("timeout result: %+v", res)
+	}
+	if n.authValid(now) || !n.keepaliveStarted.IsZero() {
+		t.Fatal("timed-out authorize seeded a lease")
+	}
+
+	cli := newFakeCLI()
+	n.run = cli.run
+	quiet, _ := json.Marshal(map[string]any{"quiet": true})
+	if _, err := n.handle(context.Background(), "vaults", quiet); opCode(err) != codeLocked {
+		t.Fatalf("quiet vaults after authorize timeout: %v", err)
+	}
+	if ran := cli.ran(); len(ran) != 0 {
+		t.Fatalf("quiet read after authorize timeout ran op: %v", ran)
+	}
+}
+
+// The Hub-side authorize call is explicitly non-quiet even if its context carries the quiet marker.
+func TestNodeAPIAuthorizeIsNeverQuiet(t *testing.T) {
+	var method string
+	var params map[string]any
+	api := nodeAPI{machine: "m1", call: func(_ context.Context, _, m string, p, out any) error {
+		method = m
+		params = p.(map[string]any)
+		*(out.(*authorizeResult)) = authorizeResult{State: authStateAwaitingApproval}
+		return nil
+	}}
+	res, err := api.authorize(withQuiet(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != "op.authorize" || res.State != authStateAwaitingApproval {
+		t.Fatalf("authorize call: method=%q res=%+v", method, res)
+	}
+	if _, present := params["quiet"]; present {
+		t.Fatalf("authorize params carried quiet: %v", params)
 	}
 }

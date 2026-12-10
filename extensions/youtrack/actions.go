@@ -15,11 +15,17 @@ type createArgs struct {
 	Description string `json:"description,omitempty"`
 }
 
+// maxSummaryChars and maxDescriptionChars bound issue drafts across validation, tool schemas, and page state checks.
+const (
+	maxSummaryChars     = 500
+	maxDescriptionChars = 30000
+)
+
 func (in createArgs) validate() error {
 	if err := validResourceID(in.ProjectID); err != nil {
 		return err
 	}
-	if strings.TrimSpace(in.Summary) == "" || len([]rune(in.Summary)) > 500 || len([]rune(in.Description)) > 30000 {
+	if strings.TrimSpace(in.Summary) == "" || len([]rune(in.Summary)) > maxSummaryChars || len([]rune(in.Description)) > 30000 {
 		return errors.New("summary must be nonempty and at most 500 characters; description is at most 30000 characters")
 	}
 	for _, r := range in.Summary {
@@ -71,8 +77,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if project.Archived {
 		return nil, errors.New("cannot create an issue in an archived YouTrack project")
 	}
-	keyData, _ := json.Marshal(raw)
-	text, err := a.receipts.commit(requestID, string(keyData), func() (string, error) {
+	keyData, _ := json.Marshal(in)
+	text, err := a.receipts.commit(requestID, name+":"+string(keyData), func() (string, error) {
 		item, err := a.client.createIssue(ctx, in.ProjectID, in.Summary, in.Description)
 		if err != nil {
 			return "", err

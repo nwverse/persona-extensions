@@ -7,11 +7,11 @@ understands you better. It keeps six facets, all equally important, and a card f
 
 | Facet | What it keeps | Where it is used |
 | --- | --- | --- |
-| How you work with the AI | what you ask of the AI, corrections, how you want reports and questions | the assistant's per-turn instructions |
-| How the AI works with machines and tools | approaches, pitfalls and their way round, boundaries, per machine or tool | a skill the assistant and agents load when they touch that machine or tool |
-| Your default judgements | at a kind of fork, what you usually choose over what, and why | the per-turn instructions; a suggestion when the assistant asks you |
-| How you handle kinds of tasks | your way of doing a kind of task, and why | skills per kind of task; agent project context |
-| Your world | facts, who is responsible for what, relations, commitments | the knowledge base's people and projects |
+| How you work with the AI | what you ask of the AI, corrections, how you want reports and questions | the assistant's per-turn instructions (what holds everywhere); agent project context (what holds in a project) |
+| How the AI works with machines and tools | approaches, pitfalls and their way round, boundaries, per machine or tool | a look-up skill the assistant loads when it touches that machine or tool; agent project context |
+| Your default judgements | at a kind of fork, what you usually choose over what, and why | the per-turn instructions; agent project context; a suggestion when the assistant asks you |
+| How you handle kinds of tasks | your way of doing a kind of task, and why | the per-turn instructions (what holds everywhere); agent project context; `enkeep_recall` |
+| Your world | facts, who is responsible for what, relations, commitments | `enkeep_recall`; open commitments and a names index in the per-turn instructions; agent project context; the knowledge base |
 | You as a person | role, current work, goals, preferences you stated | the per-turn instructions; inbox drafting |
 | People you deal with | facts, your own words about them, labelled inferences, commitments either way | people pages (see below); a communication tip for inbox drafting |
 
@@ -19,6 +19,22 @@ Each entry rests on quoted lines a program checks against the original, names th
 differently because of it, and is counted by how often the kind of situation came up on the days you were active.
 You can pin, edit, delete (it is not made again) or mark any entry right or wrong on the plugin page; wrong takes it
 out of everything the assistant reads at once.
+
+It is the long-term layer: it reads each day once, the next morning, and keeps what holds over days. What was decided
+an hour ago or which task is running is the hub's to bring back after a conversation is compacted, not this
+extension's. Which content goes where, and the contract with the hub, are in
+[exits](../../extensions/enkeep-memory/docs/exits.md).
+
+## Looking things up and taking a wrong line out
+
+- `enkeep_recall {"query": "…"}`: the assistant or an agent looks up what was curated about a person, a project, a
+  system or a kind of task. The per-turn instructions keep only what holds everywhere and names; the rest is here.
+  Only counts are kept (calls per day, empty answers), never the query.
+- `enkeep_mark_wrong {"ids": [...], "reason": "…"}`: the assistant takes out a line that is plainly not your rule
+  (a task prompt or a test prompt taken for your words) without a card on your phone. It is recorded as the
+  assistant's, with the reason; mark it right on the plugin page to bring it back.
+- Lines Persona typed into an agent session (task prompts, relays), test prompts and pasted material are not taken as
+  your words.
 
 ## Requirements
 
@@ -62,7 +78,7 @@ anything for the assistant. A source you do not have is shown as missing on the 
 ## The plugin page
 
 A start card (per facet: what is in use, what is building up, which source is missing), a sources card (read volume,
-attribution checks), three skippable first-run questions, the facets and the people cards, switches K1–K17 (per
+attribution checks), three skippable first-run questions, the facets and the people cards, switches K1–K20 (per
 category, per fork type and per source where they apply), a check page, and whether each exit reached the assistant
 (the hub's read-back). A weekly report goes to your devices when something changed.
 
@@ -81,6 +97,375 @@ them, and adds to what the day admitted rather than replace it. On a hub with se
 the day's archived, finished and offline sessions (scheduled runs left out); `enkeep_rerun_status` names the days,
 machines and sources the history could not list in full, or says the hub has none.
 
+## Daily pass build performance and progress logs
+
+The daily pass builds one model request per admitted unit part before dispatching the concurrent
+prefetch calls. Since 0.7.7 the request build is linear in the day's text plus the chat membership
+rather than repeating full text normalization for every member of large group chats: the canonical
+form of the assembled shown-line body is computed once per request and each member name once, with
+the same matching rules as before (canonical speaker match, a two-rune minimum for body name
+matches, NFKC/case/punctuation-insensitive comparison). The compact ledger digest injected into
+daily requests is memoized by the ledger file's modification time and size, so the ledger state
+file is read and parsed at most once per change instead of once per request part. Prefetch also
+computes the durable Done key from the shared line signature before serializing the full request,
+so parts already digested are skipped without building JSON or hashing the request. These changes
+keep every built request byte-identical to 0.7.6 for the same inputs (the Done key and the model
+request key are unchanged), while removing the repeated normalization and parse work.
+
+The previously silent request-build phase now emits content-free progress lines (counts of units,
+parts, skipped-done and unique calls plus elapsed seconds; never message text or names): a
+read-and-triage boundary line in `RunDaily`, throttled `prefetch-build progress` lines (every 50
+units or 15 seconds), a `prefetch-build done` summary, and the `prefetched …` summary with both
+the call phase and build elapsed times (since 0.7.19, the upfront `prefetch-build progress` /
+`prefetch-build done` phase is replaced by streaming Stage-2 progress and the `prefetched …`
+summary with appended peak watermarks). The existing end-of-day line keeps the per-stage wall
+times (read/triage, digest, consolidate, signals/exits).
+
+Since 0.7.9, the recording-unit entity lexicon (`buildRecordingLexicon`) uses an inverted single
+pass over live entries (`scoreRecordingProjects`) so each entry blob and each project/contact term
+is NFKC-normalized at most once per build while producing byte-identical output for any given
+state. Because the lexicon depends only on persisted state rather than the individual unit,
+`RunDaily` computes it at most once at Stage 2 entry (only when admitted units include a recording)
+and shares that pre-digest snapshot across concurrent prefetch and sequential digestion (and across
+`Workers == 1` and `Workers > 1`), preventing mid-run 1 KiB cutoff rank flips from invalidating
+prefetched recording calls. Hub persisted keys (`Done`, raw archives, cursors, reruns) do not
+include the lexicon; offline/evaluation model caches (`-cache` / `-model-dir`) hash the full
+request user payload, so replaying an older `Workers == 1` offline cache may see a one-time miss on
+affected recording units with no steady-state regression.
+
+## Read-refusal isolation and daily failure backoff
+
+Since 0.7.8, a platform read refusal on one conversation or entity (`bad_request`, `forbidden`,
+`permission_denied`, `refused`, `conversation_deleted`, or `not_found` on `assistant.messages`)
+wraps the original `*ext.Error` with `ErrReadRefused`. The curator logs only the unit id and fixed
+protocol error code (never platform message text, titles, or bodies) and increments
+`read_refused_skipped`. In the fast path, skipped conversations are left unmarked in `FastSeen` so
+later same-day fast ticks retry them while other conversations advance normally. Because the
+platform also reports transient logical refusals (`missing_generation`, `unavailable`) with
+`Code: "bad_request"`, the scheduled daily pass retries the first two attempts that encounter any
+refusal under backoff (5m, then 15m) before accepting skips on the third attempt, and always leaves
+the day open as a failure whenever `refusedSkipped >= 3 && refusedSkipped > len(units)`. Once a
+daily pass accepts skips and finishes the day, those skipped conversations are not auto-retried for
+that day: private-segment messages are already contained in their parent logical conversation
+without loss, and other refusals can be re-read manually via `enkeep_rerun`. Network, timeout,
+offline (`ErrAway`), `conversation_busy`, `rate_limited`, `queue_full`, and `invalid_params` errors
+are not mapped to `ErrReadRefused` and keep their existing failure/pause semantics unchanged.
+
+When a scheduled daily pass (`period == yesterday`) fails for a non-paused error, `RunDaily` defers
+acquiring the `Done` and `Items` sidecars until after the read stage and refusal guards pass
+(avoiding unnecessary `items-v3.json` loads and rewrites on read-stage failures), and the scheduler
+applies per-day exponential backoff (`5m → 15m → 30m → 60m → 120m`, capped at 2 hours) that clears
+on completion, `daily_at` changes, or unpausing `pause_background`. Historical reruns are not
+recorded in daily backoff. While waiting in backoff, the primary run slot stays free so the fast
+path, the History Lane, and `memory.entries` are not starved while weekly passes continue waiting
+for yesterday's daily pass, and `enkeep_rerun_status` surfaces active backoff windows and recent
+non-zero read-refused skip counts.
+
+## History lane configuration (`history_lane`)
+
+The History Lane is the unattended channel for digesting older KB chats (for example
+imported message histories from chat sources) in low-peak windows, with its own queue,
+watermarks, sub-rate limits and historical-era lifecycle. It is built from four layers:
+the `history_lane` configuration block, a byte-offset Done index and the `history/`
+sidecar storage primitives, the discovery, day-fingerprint location and typed
+de-duplication queue layer, and the history executor (four-level event-priority scan,
+historical-era isolation, schedule mounting, independent model chain/limiter and ops CLI).
+The lane stays dark by default:
+`enabled` defaults to `false` and `mode` defaults to `shadow`; with it off the tick
+hook is a zero-cost no-op, no `history/` directory is opened by the scheduler and
+existing behaviour is unchanged. When enabled, scheduled rounds run a throttled
+discovery reconciliation followed by one executor round inside the configured
+low-peak windows, yielding to the daily/weekly/backfill passes and to
+`pause_background`, stopping at the configurable live-resident-memory line
+(`memory_yield_mib`, default 240 MiB). Since 0.7.6 the guard samples Linux
+`VmRSS` (the current resident set, which falls back after a heavy pass) rather
+than the lifetime `VmHWM` peak that only rises and could latch the lane shut
+for the whole process lifetime after one large daily run; when the live sample
+is over the line it runs one 30-second-throttled `runtime.GC` +
+`debug.FreeOSMemory` reclamation and re-samples once, yielding only if the
+post-reclaim RSS is still over the threshold; rounds also stop at the per-night
+call budget. `shadow` extracts, archives raw answers and writes extract-done markers but
+never writes memory state or Acks the queue; `pilot`/`active` commit `era=history`
+entries through the locked store path and Ack processed units.
+
+The discovery layer (`internal/history`, entry point `RunDiscover`) runs a zero-model
+reconciliation round: durable `kb.changed` chats message hints are appended to
+`history/dirty.jsonl` only while the lane is enabled and the event source passes
+`source_allowed` (a source-less event is recorded and filtered again from KB metadata); one
+paged `kb.list kind=chats` pass plans candidates from the merged dirty set, per-chat
+watermark changes and a stable FNV hash bucket covering one seventh of chats per night; at
+most 400 `kb.get` meta reads are spent per round (overflow defers to the next round), and
+each candidate chat walks `kb.day` `prev` links from its last-at day, fingerprinting every
+day by line count plus a SHA-256 of normalized line text in `history/dayfp/YYYY-MM.jsonl`
+as `unchanged` / `new_day` / `appended`. First boot treats days already covered by a
+completed daily `Done` record as fingerprint-only bootstrap (no queue item); uncovered days
+are stamped `era=history` when before `history_horizon` (otherwise `current`) and enqueued to
+the typed `history/queue.jsonl` envelope with idempotent `(chat, day, fingerprint)`
+de-duplication, newest-day-first stable `DequeueBatch`, durable `Ack`/`Skip` events and
+atomic compaction. When a newer fingerprint for an already-pending `(chat, day)` is found
+(a message appended after the first scan), the older pending item is closed with a durable
+`skipped` event of reason `superseded` before the new fingerprint is enqueued, so each
+`(chat, day)` has at most one latest pending item and the Shadow queue count aligns 1:1
+with the newest discovered day content.
+
+Source filtering is applied twice so the 400-`kb.get` round cap cannot be starved by
+hundreds of out-of-scope chats: the list-projected `source` is filtered during planning
+(zero RPC), and the authoritative `meta.source` is checked after `kb.get`. Out-of-scope
+chats receive a lightweight watermark marker (`source` + `checked_at`, `scanned=false`)
+that avoids re-spending `kb.get` on later rounds; opening the source allow-list later makes
+those markers re-enter planning.
+
+The round stops gracefully at the `max_bytes_per_night` / `max_days_per_night` budgets. A
+truncated chat persists a resume checkpoint in `watermark.json` (`resume_day` plus the
+`scan_messages` / `scan_last_at` snapshot) without advancing `messages` / `last_at`; the
+next round continues the `prev` chain from the next unread day, so even a chat with more
+than 60 days of messages converges over fixed-budget rounds (the regression test runs
+2+2+1 day scans with `max_days_per_night=2`). The resume checkpoint is honored
+unconditionally so an active long chat finishes its older chain instead of restarting at
+the newest window every night; if the newest meta moved while that old chain was being
+resumed, the completed old snapshot is watermarked as `scanned` and the new top segment is
+picked up on the next round (the dirty hint stays unconsumed until then). A chat watermark
+advances to `scanned=true` against the current meta only after its whole chain is scanned
+and its fingerprints and queue items are durable, so a budget truncation or crash never
+skips older days.
+`DiscoverReport` exposes every counter (scanned chats, dirty hits, source skips,
+new/appended/bootstrap/superseded/enqueued days, bytes read, truncation, repaired dayfp
+logs and pending queue depth), which is what the `shadow=true` observation run reconciles
+against the KB day files.
+
+Since 0.7.39, incremental early-stop compares raw `kb.day` message counts, including
+empty-text entries, with the metadata message delta. It also requires the previous
+full-chain walk to have reconciled the accumulated raw day total with the metadata count;
+legacy watermarks without that successful result stay on full-chain walks, and the summary
+reports `early_stop_unreconciled` when this guard blocks an otherwise eligible stop. A
+sustained increase in that counter for one source indicates that the source's metadata
+message-count convention disagrees with the sum of its per-day message counts. The raw
+total used by a resumed full-chain walk persists in the checkpoint. An unchanged day
+from a legacy fingerprint whose raw count differs from its line count refreshes the stored
+raw count and disables early-stop for that walk. The summary also reports `early_stopped`
+and `delta_mismatch`. Remaining day and byte budgets are shared fairly across waiting
+sources and chats.
+
+Full-chain reconciliation admits chats outside their daily hash bucket only after at
+least two full reconciliation intervals. `full_due` is a per-planning-pass count, not a
+unique-chat total: the same chat can be counted in repeated rounds, and resumed or
+truncated full scans are included. `full_done` counts only full-reconcile candidates that
+completed without early-stop, truncation, a missing start, or a chain gap; an incremental
+walk whose delta mismatch still reaches the oldest day refreshes `FullScannedAt` but is not
+counted in `full_done`.
+
+Cancellation saves completed watermarks and resume checkpoints before returning and
+compacts consumed dirty hints only after that save succeeds; a save failure leaves the
+hints pending. Summary source keys are restricted to a short lowercase alphanumeric, dot,
+underscore, and dash alphabet, with other values grouped as `other`. Regression coverage
+includes deleted days before the watermark, a discarded continuation that did write its
+fingerprint and queue replacement before the simulated crash, byte-heavy chats,
+full-count mismatches and resume persistence, and full-reconcile bucket distribution.
+Prompt versions, ruleset versions, ledger schema version, and the manifest settings schema
+are unchanged.
+
+The settings form exposes one nested `history_lane` object (also accepted as the raw
+`history_lane` JSON configuration):
+
+| Key | Default | Meaning and validation |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch for the dirty-hint recording, discovery and the scheduled executor. Default off: upgrading changes nothing. |
+| `mode` | `shadow` | Executor mode: `off` (no execution), `shadow` (extract + archive + done markers only; no state writes, no Ack), `pilot` (commit pilot scope and Ack), `active` (full queue under the per-run budget and gates). Unknown values normalize to `shadow`; invalid strings are refused at config parse. |
+| `shadow` | `true` | Legacy compatibility observation flag carried in discovery reports; execution mode is governed by `mode`. |
+| `sources` | `[]` | KB chats source ids the lane covers (for example `lark`, `openwechat`); empty or `["*"]` covers every chats source. Matching is case-insensitive; duplicates are de-duplicated. There is no separate chat-group allow list: group participation is decided upstream by the KB selection/archive configuration. |
+| `history_horizon` | `""` | Epoch boundary day `YYYY-MM-DD`; evidence dated strictly before it is historical era, and the boundary day itself is the first day of the current real-time period. Empty means no boundary. The extension ships no personal date; each deployment sets its own real-time-data start. Malformed dates are refused at config parse. |
+| `windows` | `["00:30-02:45", "13:00-17:00"]` | Local low-peak windows as `HH:MM-HH:MM` with end after start (same-day ranges; at most 8). The lane starts only inside a window. An explicit empty list means no automatic window; malformed windows are refused. |
+| `model` | `""` | Dedicated History Lane model id sent as the call's single `models` candidate, overriding the main route's Sonnet/Haiku chain for lane calls only; the online daily route is untouched. Empty inherits the main route. Accepted charset is letters/digits and `._:/+-`, at most 200 chars; no deployment-specific model id is shipped. |
+| `effort` | `low` | Reasoning-effort hint (`""`, `low`, `medium`, `high`) for the lane chain; default `low`. The current `model.complete` wire has no per-call effort field, so the value is carried on the extension request and validated until the wire supports it. |
+| `max_tokens` | `16384` | Per-call output ceiling for the history executor. The form accepts `4096..32768`; normalization raises positive values below `8192` to the safety floor and caps at `32768`; `0`/missing takes `16384`. Values outside `4096..32768` are refused at parse. |
+| `max_concurrency` | `2` | Lane private-limiter concurrency; clamped to `1..8`. The lane mounts its own `model.Limiter` (never the process-wide shared 4/20 limiter), so concurrency can be tuned up to `8` without a code change. |
+| `max_rpm` | `8` | Lane private-limiter calls-per-minute; clamped to `1..60`; conservative default `8`. |
+| `memory_yield_mib` | `240` | Live resident-memory yield line in MiB. The guard reads Linux `VmRSS` (current RSS, which falls after a heavy pass) instead of the lifetime `VmHWM`; an over-line reading triggers one throttled (30 s cooldown, shared across rounds) `runtime.GC` + `debug.FreeOSMemory` and a single confirming re-sample, and the round yields only if RSS stays over the line. `0`/missing normalizes to the locked default `240`; explicit values must be `128..1024` or `ParseConfig` rejects them. The effective value is in the `history-status` config summary, the round-done log (`mem_yield_mib`) and the lane config signature. |
+| `max_calls_per_night` | `800` | Per-night model-call budget enforced by the scheduler across rounds; `0` = unlimited; clamped to `0..10000`. |
+| `max_bytes_per_night` | `31457280` (30 MiB) | Per-night KB text read budget used by discovery; `0` = unlimited; clamped to `0..1 GiB`. |
+| `max_days_per_night` | `60` | Per-night `(chat, day)` discovery budget; `0` = unlimited; clamped to `0..1000`. |
+| `pilot_months` | `[]` | `mode=pilot` scope: only these strict `YYYY-MM` months are processed (max 24, trimmed/deduped). At least one of `pilot_months`/`pilot_chats` is required for an enabled pilot; an empty scope is refused by config validation and again at run time so the engine's empty-allow-list "admit all" path can never commit the whole backlog. |
+| `pilot_chats` | `[]` | `mode=pilot` scope: only these exact KB chat ids are processed (each ≤128 chars, max 64, trimmed/deduped). The `history-status` summary reports only `pilot_chats_count`, never the ids. |
+
+Numeric out-of-range values are clamped to the safe bounds above; malformed dates, windows,
+mode/effort enums, model ids and out-of-range `max_tokens` / `memory_yield_mib` (non-zero
+values outside `128..1024`) make `ParseConfig` reject the configuration (the hub shows the
+error instead of starting the lane with a wrong schedule or a disabled memory guard).
+The byte-offset Done index keeps the existing `done-index.jsonl` format and builds a key-to-byte-offset
+index automatically on first use, so no migration is needed; the `history/` directory holds
+the lane sidecars (`dirty.jsonl`, typed `queue.jsonl`, `watermark.json`, monthly `dayfp/`
+fingerprints, `extract-done.jsonl`, monthly raw archives and cold digest-key logs) and never
+grows `state.json`.
+
+Three controlled CLI subcommands support shadow/pilot observation and rollback inside
+the data directory (structured JSON on stdout; run `history-purge` with the extension stopped):
+
+- `enkeep-memory history-status -state <data dir> [-config <config.json>]` — queue
+  pending/acked/skipped counts, extract-done count, monthly raw-archive statistics and the
+  effective config summary (no rule text or answers).
+- `enkeep-memory history-purge -state <data dir> [-dry-run]` — removes entries whose every
+  evidence row is `era=history` (the pilot/active write shape) via `PurgeHistoryEra`; mixed-era
+  and live entries are kept and counted; raw monthly archives and extract-done markers are
+  preserved.
+- `enkeep-memory history-replay -state <data dir> -month YYYY-MM [-dry-run] [-as-of YYYY-MM-DD]`
+  — zero-model re-projection and re-settlement of one archived month for rule-change
+  verification; it never writes state.
+
+The core15 resident nucleus also gained a generic hard-rule floor: active hard rules
+(`status="hard"` ledger rules including violation-promoted extracted rules with recent
+14-day violations or cumulative count ≥ 3, and `[硬]`-marked active rules) receive
+deterministic reserved seats ordered by violation frequency, no-object-anchor and stable ID,
+so a single `[界]` boundary layer cannot monopolize the 15 seats / 1600 B segment; the
+`≤15` count, `≤1600 B` rule segment, `≤8192 B` outer cap and cross-carrier dedup invariants
+are unchanged.
+
+## Applicability merge switch and shadow telemetry
+
+Since 0.7.10, `applicability_merge` (`ENKEEP_APPLICABILITY_MERGE`, default `off`, manifest enum `off` | `shadow`) enables read-only shadow comparison of applicability-preserving merge, settlement, overview gate, ledger compact, and portrait guardrail rules while keeping effective behavior and persisted state/events byte-identical to `off`. Setting `"on"` in configuration or `ENKEEP_APPLICABILITY_MERGE=on` is intentionally folded to `shadow` with a warning counter across `curate`, `ledger`, `overview`, and `portrait` (switching `shadow -> on` via `UpdateConfig` is a no-op that preserves caches); enabling `on` waits for follow-up per-reading storage and unified exit rendering packages.
+
+Under `shadow`, each package appends ID-, scope-, label- and count-only snapshots (no entry text) (`0o600`) to its own sidecar in the state directory without cross-package read-modify-write: `applicability-merge-shadow-curate.jsonl` (at most 64 `merge_diff` detail lines per `run_id` across all mid-run flushes for differing decisions, plus one `run_summary` line per flush tagged with 1-based `flush_seq` within `run_id`, `shadow_decision_panic`, and per-flush bounded signature histograms freed on flush; readers aggregating multi-flush runs sum additive counters across flushes with the same `run_id`, while `same_text_group_sig_upper_bound` / `same_text_group_sig_upper_bound_hist` apply within a single flush only), `applicability-merge-shadow-ledger.jsonl`, `applicability-merge-shadow-overview.jsonl`, and `applicability-merge-shadow-portrait.jsonl`. Rollback to `off` requires only flipping the switch back and retains existing sidecar files untouched.
+
 ## Development
 
 See the extension's [README](../../extensions/enkeep-memory/README.md) for the offline replay and acceptance tools.
+
+## Neutral prompt examples
+
+Since 0.7.11, the daily and memory prompts have used neutral example wording (`daily/22` and `memory/3` at that release), together with the examples in the tier-2 disambiguation prompt. A day counts as rerun once per prompt version, so days in the rerun plan (the `rerun_range` setting plus days queued with `enkeep_rerun`) are read once more with the current daily prompt; with an empty `rerun_range` and nothing queued, no extra days are read. Since 0.7.25, the memory prompt is `memory/4` with refreshed illustrative examples alongside updated examples in the tier-2 disambiguation prompt.
+
+## Daily prompt heading wording
+
+Since 0.7.38, the daily prompt is `daily/23`; it only rewords extraction-rule headings without changing the rules. Days already in the rerun plan are read once more with this version under the once-per-version rule, and no additional days are queued automatically.
+
+## Refusal fallback, live route reload, and forced-rerun backfill
+
+Since 0.7.12, `model_fallback` (empty by default, up to 8 model IDs) appends ordered fallback candidates after `model_long`/`model_short` on every step using the extension's candidate chain, without shipping deployment-specific model IDs; when empty, wire candidate lists are unchanged. Multi-candidate chains also continue through remaining candidates when an upstream returns `stop_reason: "refusal"`, and mixed chains containing only refusals and `not_offered` classify as `ErrRefused`. Route settings (`model_route`, `model_primary`, `model_long`, `model_short`, `model_fallback`, `model_long_above`, `model_timeout`) take effect on the next call via `UpdateConfig` without restarting the extension, including the History Lane when `history_lane.model` is empty; in-flight attempts finish on the route they captured.
+
+The `signals_correct` step shares the deterministic binary-split refusal recovery with `daily`: refused batches split down to single candidates without rephrasing or bypassing single-item refusals, persist content-free retry metadata in `signals.json` keyed solely by `(session, seq, at)` (90-day / 500-entry retention, cleared once judged), and surface counts and refusal records on the run report. Per-day per-step `refusals`, `refused_fallbacks`, and forced-rerun `missing_raw` re-send counts are persisted in `model-routes.json` (omitted when zero).
+
+For days explicitly queued with `enkeep_rerun` (`force: true`), Stage 2 replays intact stored answers across prompt versions along the shared binary-split tree (preferring current-prompt coverage before older prompts newest-first, preserving original prompt provenance, and not stamping the day as read under the new prompt when prior-prompt answers were replayed), calling the model only for never-answered leaves or chunks whose raw answer file is missing on disk. Normal daily passes, non-forced reruns, and `rerun_range` keep their existing behavior.
+
+## Concurrent config reads
+
+Since 0.7.13, configuration reads across the app and `internal/curate` serialize against `UpdateConfig` hot-reloads through a single leaf-locked snapshot accessor (`Curator.Config` / `Curator.UpdateConfig`), eliminating data races without changing configuration semantics or external behavior.
+
+## Per-group claims persistence and rollback recovery
+
+Since 0.7.14, curation passes record per-sighting applicability claims (`Entry.Claims`) alongside existing entry fields during observation, merge, seed sync, proposal confirmation, and live-delta drain, while keeping all exit, recall, and retirement readers unchanged. Authoritative day re-reads forget and replace `(unit, day)` claim slices with rollback protection for partial model refusals and mid-unit model interruptions; source forgetting and `history-purge` remove matching claim units without lowering standalone `Entry.Count`, and quiescent commit cleanup clears transient epoch watermarks in a second hot-only save phase so concurrent fast-path passes never block behind cold-tier re-tiering. If a state directory is temporarily rolled back to an older binary that strips `claims`, startup detects `claims-written.marker` and reconstructs hot-entry claims from the event log with conservative legacy fallback when older archives have rotated. Offline heap footprint can be inspected on a copied state directory via `enkeep-memory memprof -state-dir <dir> -mode claims`.
+
+## Unified exit-line formatting
+
+Since 0.7.15, `enkeep-memory` includes a shared exit-line formatter (`internal/exitline`) gated behind an internal switch (`UnifiedLine`, default off, keeping existing default output byte-for-byte unchanged). When enabled, upstream carriers (`internal/ledger`, `internal/overview`, `internal/portrait`) pass raw structured fields so only the final exit layer formats each line once, same-body merging stays scoped to the same routing lane using a shared identity comparator, citation tails appear only for unstated place reach and never truncate body or exception clauses under byte budgets, and all drop/hide reasons map to canonical `entry.ExitReason*` values with bilingual labels. Prompt versions, ruleset versions, and the public manifest settings schema are unchanged.
+
+## Exit audit
+
+Since 0.7.16, `enkeep-memory exit-audit -state <state dir|state.json> -resident-bytes N [-list legacy|core15]` is a read-only command that audits what the exits carry against the applicability readings (where, who, when) and the user's past applicability corrections. It reads every line through the merged pure readings in `internal/settle`, counts dangling references, expired lines and dropped conditions, measures the per-turn set against its room, and replays the user-grade corrections still in force to check for regressions, with no model call. It writes nothing and changes no exit output; it exits non-zero when a hard check is not at zero. `exit-audit` and `exit-gate` assemble the per-turn extras through one shared offline function, and line-formatting counts passed with `-line-stats` use the shared formatter's own `AuditStats` fields. Prompt versions, ruleset versions, and the public manifest settings schema are unchanged.
+
+Since 0.7.34, `applicability-import` also resolves active unmerged non-tombstoned ledger rules and exported overview exit IDs (skipping inactive, retired, merged, demoted, tombstoned, or unbacked targets without rewriting to successors, refusing unknown missing targets, portrait carriers, exit-class-mismatched overview IDs, and side-by-side pairs while no runtime path reads `applicability-pairs.jsonl`) and accepts explicit bare system-root place exclusions marked `"whole_system": true` (recording `"origin": "import"` exclusively on those lines), while `exit-audit` recognizes active ledger and overview carrier groups (with frontier-bounded cold backing loading) and reports `imported_whole_system_exclusions` (omitted when zero). **Downgrade note:** `applicability-import` does not create backups automatically; before importing the first `whole_system: true` line carrying `"origin": "import"`, operators should manually save a copy of `applicability-corrections.jsonl`. If rolling back to `0.7.33` or earlier afterward, replace `applicability-corrections.jsonl` with that saved copy first; otherwise strict log validation on earlier versions drops the unknown `origin` field, fails content-ID verification, and disables all applicability corrections.
+
+Since 0.7.40, corrections recorded on carrier IDs or curated entry IDs follow merge and exit-class transitions at read time. Ledger merges, both overview merge-reason forms, overview exit-class and primary-category changes, and entry merges are resolved through a bounded chain with cycle detection. Runtime claims reads with `claims_read=on`, daily static exit compilation, page withdrawal, offline exits, exit-gate, review bundles, and `exit-audit` use the same alias resolver and attachment path with the overview render state used by their output. Many-to-one merges inherit only user-grade exclusions and revokes; one-to-one class and category changes inherit both grades and all event types. `exit-audit` reports broken chains and unprotected overlapping retired exclusions as hard failures, marks over-exclusion in re-import candidates, and keeps non-merged inactive entries in `correction_group_missing`; exclusions later lifted by the user are not treated as orphaned. The preferred rollback for imported whole-system exclusions is `enkeep-memory applicability-strip-import -state <dir>`: its default preview lists affected user-grade groups and `-apply` removes imported lines plus transitive revokes while preserving kept event bytes. Run it only while no older-version writer process is running: upgrade all processes first, then strip, then downgrade if needed. As a last resort, `applicability-import -apply` keeps an automatic `0600` byte snapshot whenever the log has no `origin="import"` line, rotates earlier snapshots by timestamp and sequence, and retains at most three automatic backups; restoring one discards corrections written after it.
+
+## Wire applicability on `memory.entries`
+
+Since 0.7.17, `enkeep-memory` supports attaching folded applicability triples (`where`, `who`, `when`) to `memory.entries` items behind the `wire_applicability` setting (default `false`, overridable via `ENKEEP_WIRE_APPLICABILITY=1|0`, hot-reloaded on `UpdateConfig`). Blocks are emitted only when all three gates hold: the setting is enabled, the hub advertises the `memory_applicability` handshake capability (with `where.reincluded` gated on `memory_applicability_reincluded`), and `exitline.ReadingFromEntriesResolved` supplies per-entry corrections (`PerEntryCorrections=true`); otherwise `memory.entries` remains byte-for-byte identical to earlier releases. Until per-entry correction wiring lands in `exitline.ReadingFromEntriesResolved`, online emission remains inert by default.
+
+Folding delegates to `settle.FoldForWire` via `exitline.ReadingFromEntriesResolved` and `FoldResolvedReadingForWire`, caches folded pool state once per snapshot on both the standard and self-card/atlas (`pageWithSelfCardSurface`) read paths (avoiding extra per-dimension portrait backing allocations while the switch is off), converts exclusive valid-time end dates to inclusive hub end dates (`-1 day`) at the wire boundary, and routes all `where` bounds/mapping failures and dropped non-expressible exclusions (`exclusion_not_expressible` and user-grade `actor_exclusion_not_expressible`) through one disposal function (`resolveWireWhereIssue`). Entries are omitted whole (recording counts, reason codes, and entry IDs only — never entry text) on fold `NoSend`, any fold self-check violation, dropped non-expressible place or user-grade actor exclusions, end-date underflow or invalid calendar end date, or any `where` validation/mapping failure while carrying active exclusions; entries without active or dropped exclusions degrade only failing dimensions to explicit `{"mode":"unstated"}`. Snapshot-scoped per-pool audit counts are stored with monotonic snapshot sequence numbers (preventing oscillation between pools or stale snapshot overwrites) and surfaced in `enkeep_rerun_status` when `wire_applicability` is enabled.
+
+**Operational prerequisite and `exit-audit` vs `exit-gate`:** Before turning on `wire_applicability`, run `enkeep-memory exit-audit` with the target hub's capability flags (the default `-wire-hub-caps memory_applicability,memory_applicability_reincluded`) and confirm it exits 0 (all hard checks pass, including `wire_fold_violation` and `wire_not_evaluated`). `exit-audit` exits 0 **only** when wire-boundary evaluation actually ran and passed: both `-wire-hub-caps none` (`wire_assumptions.status="skipped"`) and wire-boundary evaluation errors (`wire_assumptions.status="error"`) fail the `wire_not_evaluated` hard check and exit non-zero through the same failure path (`ErrExitAuditFailed`), distinguished in JSON by `wire_assumptions.status` and `reason`, so exit-code-only checks never mistake a skipped or errored wire check for a pass. `exit-gate` covers the self-card/atlas surface only and does not run applicability or wire-boundary checks. Regardless of the `wire_applicability` switch, `exit-audit` unconditionally runs wire-boundary evaluation through the shared `memsrc.HubPageWith` path under `-wire-hub-caps`, reporting `wire_assumptions` and `wire_applicability` and failing `wire_fold_violation` solely when fold self-check `Violations` are non-zero (legal `NoSendReason` omissions such as `user_exclusions_over_32` are counted with omitted entry IDs without failing `wire_fold_violation`).
+
+Since 0.7.33, the wire boundary deterministically aligns `where` place coordinates against an immutable `WirePlaceIndex` built from KB projects (including `dirs`), `assistant.conversations` (`ConversationPlaces` with direction-leader `space=""`, leaving `Conversations` unchanged), and batch-resolved session places via `assistant.session_places` (gated on `assistant_session_places`, `<= 200` bare IDs per batch, silently falling back on absent capability or `unknown_method` and preserving cached coordinates on transient errors) stored in a lightweight atomic sidecar (`wire-places-cache.json`, refreshed asynchronously on startup, `Publish`, and KB-only `kb.changed(projects)` when `wire_applicability` is active, serialized against cancel/close barriers inside the bounded shutdown window with atomic temp-file rename, and loaded read-only by `exit-audit` only when hub wire capability is present with `places_cache_status` / filename-only `places_cache_reason`, omitted under `-wire-hub-caps none`; corrupt, incomplete, or expired sidecars are discarded wholesale). Remapping a segmented or child session to a different public `logical_id` is allowed for both user-grade and reading-grade entries and recorded as coarsened under `aligned_coarsened_reasons.logical_root` (separated from `project_slug` and `same_set_merge`). Emitted place IDs are never rewritten (trimming, case-folding, and whitespace collapsing remain the hub's responsibility; pre-check enforces the hub's 1..128-rune opaque `MemoryPlaceID` rule requiring at least one non-whitespace rune and no Unicode control characters, allowing leading/trailing whitespace verbatim). Both pre-check validation and alignment failures route exclusively through `resolveWireWhereIssue` with user-grade vs reading-grade separation (user-grade exclusions, reinclusions, user×user collisions, and unaligned pure-seed or user-narrowed limited scopes omit the entry whole with entry ID recorded; reading-grade failures widen cleanly with zero orphan `reincluded` nodes), and `WireApplicabilityAudit` / `exit-audit` report `aligned_exact`, `aligned_coarsened`, `aligned_coarsened_reasons`, `aligned_degraded`, `aligned_no_send`, `aligned_no_send_ids`, and `aligned_unaligned_agent_sessions`.
+
+**Known limitations:** The hub's `assistant.session_places` RPC currently resolves assistant conversations and task sessions to their public logical roots (`logical_id`) and authoritative coordinates, and does not resolve external coding-agent sessions (`agents/<machine>/<session>`); entries whose applicability relies on unresolved external coding-agent sessions route conservatively through `resolveWireWhereIssue` and are counted separately under `aligned_unaligned_agent_sessions` in `exit-audit`. When a conversation targeted by a user-grade exclusion is later deleted, the hub reports `found=false`, so that exclusion is treated as unaligned and the entry is omitted whole (conservative omission rather than silent widening or data loss). Directly stated positive place scopes (for example, "only in project X") continue to follow the existing reading-grade classification: when their place ID fails alignment they widen to unstated and are counted under alignment degradation; whole-entry omission on unaligned positive limited scopes applies to pure-seed limited scopes and scopes narrowed alongside user-grade exclusions. Prompt versions, ruleset versions, and the root marketplace catalog are unchanged.
+
+## Refusal classification across fallback chains
+
+Since 0.7.18, candidate-chain error classification in `internal/model` follows a single ordered rule whenever no candidate answers:
+
+1. Context cancellation, transport failures, and hub-level unavailability (`assistant_offline`, `permission_denied`, `unknown_method`, `unsupported`) still surface directly as cancellation/transport errors or `ErrUnavailable`.
+2. Any candidate held by the hub (`model_paused`), in any order including across passthrough `stop_reason: "refusal"` continuations, still returns `*model.PausedError` so `Hub.Complete` waits out the hold and retries the whole chain before giving up.
+3. Single-candidate `invalid_output` replies are handed to callers only when no candidate in the chain refused; if an earlier candidate refused, a trailing `invalid_output` stays a `format` failure and participates in refusal classification.
+4. Chains where every candidate was `not_offered`, or where every candidate was `format`/`not_offered` with no refusal, still fall back to the legacy purpose-model call.
+5. For any remaining unanswered chain where at least one candidate refused—regardless of candidate order or whether other candidates failed with `format`, `error`, `empty`, `timeout`, `not_offered`, or other candidate-level error codes—the route returns `*model.RefusalError` (`ErrRefused`, not `ErrUnavailable`) carrying a content-free multi-candidate summary (`"<model>: <reason>; ..."`, model IDs and failure codes only), allowing callers that support refusal splitting (`daily`, `signals_correct`, `consolidate`, `cards`) to split and retry the full chain and callers that skip refused batches (`triage`, `merge`, `abstract`, `review`, `ledger_map`, `overview`) to continue without stalling the run. Cached skip signatures (`MergeGroupSigs`, `MappedSig`, `ContractsSig`) are not advanced when any covered batch is skipped on refusal, and `ledger.Map` persists its refused batch count (`MappedRefused`) for display on the health and ledger pages so skipped batches retry on the next weekly pass. When a primary candidate declines during a fallback outage, the unanswered slice is recorded and skipped rather than re-read automatically, and can be recovered via a forced rerun (`enkeep_rerun` with `force: true`) of those days. Single-candidate empty-fallback wire lists and error messages remain byte-for-byte unchanged. Prompt versions, ruleset versions, and the root marketplace catalog are unchanged.
+
+## Bounded-window streaming daily prefetch
+
+Since 0.7.19, concurrent daily curation (`Workers > 1`) streams digest requests on demand through a single bounded-window implementation (`prefetchWindow`, worker pool `W = min(Workers, model.LimitConcurrent)`, default result window `K = 3*W`, `12` at `W=4`) instead of building and holding the entire day's requests and replies in memory up front. At every point in Stage 2, live `model.Request` objects remain bounded to `<= W + 1` and completed unconsumed `model.Response` objects remain bounded to `<= K`, independent of the day's total unit count.
+
+Before Stage 2 starts, the main goroutine snapshots configuration, language, graph registry types and predicates, per-unit provenance, recording lexicon, and the pre-Stage-2 ledger digest (shared across `Workers == 1` and `Workers > 1`), and builds requests through one shared pure builder so background goroutines never read mutable state, never log unsynchronized output, and never write token usage directly (limiting background store access to `DoneHas`, which reads in-memory state under `doneMu.RLock` and serializes any sidecar index build or torn-tail repair under the write lock). Per-part `Advance(seq)` evicts unconsumed older slots when refusal binary splits, rewrites, or live registry updates bypass the window, and `Close()` cancels and joins all background goroutines cleanly on early aborts (model unavailability, errors, background pause, or context cancellation) so lookahead calls stay bounded by the window while all completed calls remain accurately accounted, appending the three integer peak watermarks (`max_live_reqs`, `max_buffered_resps`, `max_in_flight`) to the `prefetched ...` summary log line. On-disk artifacts remain equivalent to `Workers = 1` (`done-index.jsonl`, `events.jsonl`, and `raw/*` raw byte-for-byte identical; `state.json` identical in raw byte length and canonical key-order JSON), and `requestKey`, global rate limiting, refusal binary splitting, prompt versions, ruleset versions, and the root marketplace catalog are unchanged.
+
+## Per-group applicability reading (`claims_read`)
+
+Since 0.7.20, `enkeep-memory` wires per-group applicability reading (`Entry.Claims`) and two-grade applicability corrections (`applicability-corrections.jsonl`) behind the transitional `claims_read` setting (`off` | `shadow` | `on`, default `off`, overridable via `ENKEEP_CLAIMS_READ=off|shadow|on`, hot-reloaded on `UpdateConfig` with normalized change detection and cache invalidation; unknown runtime values normalize to `off`). Under `off` and `shadow`, all session/hub/static-exit payloads (`memory.entries`, static export files, person portrait cards, KB person-page profiles, ledger, overview, portrait) and persisted state (including durable self-card freeze keys and `off` overview shadow snapshots) remain byte-for-byte identical to prior releases; `shadow` emits count- and ID-only comparison telemetry (never raw entry text) across `overview`, `curate`, and `exit-audit`. Offline diagnostic artifacts intentionally record their mode provenance (`claims_read` / `claims_read_source`) even under default `off`: `exits` prints `claims_read: <mode> (source: <source>)` on stdout, `review-bundle` writes `claims_read` and `claims_read_source` in `summary-v04.json`, and `exit-audit` / `exit-gate` include `claims_read` / `claims_read_source` in JSON plus a first-line stderr provenance note.
+
+When `claims_read` is `on`, `exitline.ReadingFromEntriesResolved` is the single shared entry point across all exits (`memory.entries`, static files under `instructions.md` / `projects/<slug>.md` / `skills/*.md` / `inbox/context.md`, person portrait cards, KB person-page writeback, curator card/tip accessors, ledger, overview, portrait, `exit-audit`, `exit-gate`, and `applicability-import`) and internal lifecycle passes (retirement, slot settlement, self-card slot inputs, and overview promotion). The extension's own UI pages (`peopleTab`, `cardPage`) intentionally remain unfiltered under `claims_read=on` because the user is viewing their own data. `ReadingFromEntriesResolved` reads persisted `Entry.Claims`, contracts covered direct live leaf overlaps (`settle.ContractTopEntries`, preserving sub-containers and grandchildren) before expanding live class/abstract members up to two levels via `settle.BuildContractMembers` using canonical hot+cold lookup (`store.EntryLookup`) and trimmed entry-ID grouping (`settle.DefaultCorrectionGroupID`, preserving `-ap<N>` split-sibling identity), looks up per-entry two-grade corrections in `O(1)` from a pass-scoped `settle.ApplicabilityCorrectionIndex`, and sets `PerEntryCorrections=true` — activating `wire_applicability` emission on `memory.entries` whenever `wire_applicability` is also enabled and the hub advertises `memory_applicability`.
+
+**Before enabling `claims_read`:**
+- **Pair `claims_read=on` with `wire_applicability=true` when your hub supports `memory_applicability`:** Run `enkeep-memory exit-audit` with the target hub's capability flags first and confirm exit `0`; release sign-off recognizes only an audit run whose output reports `claims_read: "on"`. When `claims_read=on` runs while wire applicability cannot be delivered to the hub (`wire_applicability=false`, hub lacks `memory_applicability`, or a specific item cannot carry wire triples), context-unaware `memory.entries` items omit any entry carrying a user-grade partial exclusion (`where` or `who` user corrections; direct/`about_me`/`onboarding` unresolved to-do bounds; or differing user-grade `when` windows where at `now` at least one counting occasion is active and at least one is already inactive — differing windows that are all currently active emit normally) or a pure-seed limited place scope (`seed_limited_scope_where`), recording counts, reasons, and entry IDs (never text) in offline `exit-audit` and wire audit. When wire triples are delivered, every active partial-exclusion dimension (`where`, `who`, `when`) is verified individually so an entry is omitted whole if any user-grade dimension degrades at the hub boundary; differing per-place deadlines emit the widest `when` plus a canonical per-place deadlines condition clause in text (shortening only body text to stay within `MaxText`, never truncating the condition clause, and omitting user-grade overflows whole under `deadlines_clause_over_max_text`). Synthesized surfaces (`profile:*` summaries, `portrait:*` bio/claims, self-card slots, person portrait cards, KB person-page profiles, and curator card/tip accessors) always obey the unified `exitline.CheckSynthesisSources` filter under `claims_read=on` regardless of `wire_applicability`: user-authored items emit unless excluded themselves, traceable synthesized items omit if any backing entry fails synthesis eligibility, untraceable synthesized items (such as `profile.Summary.Recent`) are omitted under `synthesis_source_untraceable`, and offline `exit-audit` reports unified `synthesis_filtered_*` counts, reasons, and IDs. Context-aware exits (static export files per project, skill, instructions, and inbox context) judge each file's occasion directly. Entries with reading-grade-only restrictions continue to emit normally.
+- **Expected `shadow` overhead:** Under `shadow`, live `memory.entries` reads and self-card surface reads perform zero extra disk reads or `stat` calls and produce outputs and durable freeze keys byte-for-byte identical to `off`. During background passes (`RunDaily`, `settle_v2`, and overview refresh/periodic runs), `shadow` loads `applicability-corrections.jsonl` once per pass into an in-memory per-entry index (`O(1)` lookup per entry) and executes an extra read-only `on`-mode comparison pass, recording count-/ID-only telemetry (`claims_read_settle_diff`, `settle_v2` mismatch counts via `totals.claims_vt_mismatch`, and overview shadow records tagged `source_switch: "claims_read"` separately from `applicability_merge`; under `off`, overview shadow records omit `source_switch` identically to prior releases). Per-entry legacy-vs-claims exit diffs (`ShownDiff`, `CiteDiff`, `FoldInexact`) are computed offline by `enkeep-memory exit-audit`, not during `RunDaily`.
+- **Fail-closed correction log:** Both reader and writer enforce a 1 MiB per-line limit (`settle.MaxApplicabilityLogLineBytes`). If `applicability-corrections.jsonl` is unreadable or contains malformed, truncated, or oversized lines, persistent KB person-page writeback under `claims_read=on` skips proposals for that pass (`people_writeback_skipped_log_unreadable`) so unfiltered profiles are never written to the knowledge base (resuming automatically once the log is readable), while read-only exits and lifecycle passes (`memory.entries`, static export, person cards/tips, retirement, `settle_v2`, and overview) fall back fail-closed to `off` for that pass without applying a partial prefix, withhold wire triples, report count- and reason-only issue status in `enkeep_rerun_status`, and fail the `log_unreadable` hard check in `exit-audit`.
+- **Offline CLI mode selection and verification:** Offline commands do not persist or read a separate runtime config file under the state directory. `exit-audit`, `exit-gate`, `exits`, and `applicability-import` accept `-claims-read <off|shadow|on>`, which overrides `ENKEEP_CLAIMS_READ`; all offline commands — including `review-bundle` (`GenerateReviewBundle`) — fail non-zero on an unknown `-claims-read` or `ENKEEP_CLAIMS_READ` value without silent fallback (whereas the online runtime normalizes unknown values to `off`). When neither is supplied, the release gates (`exit-audit`, `exit-gate`) default to `on` (`source: "default"`, matching `-wire-hub-caps` target-state evaluation) while non-gate commands (`exits`, `applicability-import`, `review-bundle`) default to `off` (`source: "default"`). Every command records its effective `claims_read` and `claims_read_source` (`flag` | `env` | `default`) in its diagnostic output, and `exit-audit` / `exit-gate` also print `audited with claims_read=<mode> (source: <source>)` as the first line on stderr. Running `exit-audit` with `-claims-read off` or `shadow` audits exits under that premise without failing solely on mode, marks `claims_audit` explicitly as `status: "not_applicable"` with `reason: "claims_read=<mode>"` (still reporting informational old-vs-new shadow counts under `shadow`), and does not qualify for release sign-off; release sign-off recognizes only an audit run whose output reports `claims_read: "on"`. All numeric counter fields and ID slices on `claims_audit` (`ClaimsAuditReport`) use `omitempty`, so an omitted count key means `0` (and an omitted ID slice means empty). Verifying main-space exclusions against the main conversation via `enkeep-memory applicability-import` requires `-claims-read on` (or `ENKEEP_CLAIMS_READ=on`); under `off` or `shadow`, `applicability-import` preserves the legacy matcher unchanged.
+- **Same-day self-card freeze:** Under `claims_read=on`, the daily durable self-card freeze tracks the normalized mode and correction-log version so newly added user exclusions or switching back to `off` take effect immediately the same day; under `off` and `shadow`, the freeze key is identical to prior releases so upgrading never triggers re-freezing.
+
+**Known limitations:** `claims_read` is a transitional rollout switch intended to be removed once per-group reading is enabled and observed stable in production. `FoldForWire` omits entries carrying more than 32 user-grade exclusions via `NoSend` / `NoSendReason="user_exclusions_over_32"` (counted with entry IDs only, without triggering fold self-check violations), and `settle_v2` under `claims_read=on` closes slot validity at `today` on any `FoldForWire` `NoSend` (including `user_exclusions_over_32`). Under `claims_read=on`, `profile.Summary.Recent` is omitted until per-line source entry IDs are persisted, and direct/`about_me`/`onboarding` entries bounded by unresolved to-do deadlines remain omitted when wire applicability is unavailable (`TodoClosed` remains empty until to-do close-day wiring lands). Direct statements whose place scope is limited only by where they were spoken (without a user exclusion event) do not trigger whole-entry omission when wire is unavailable; only pure-seed limited place scopes (`seed_limited_scope_where`) and explicit user exclusion events do. Offline `exit-audit` still cannot observe hub-only live runtime state (`live_delta`, `rulebook_dedupe`, `shared_tombstones`, `worker_handoff`, `history_lane_projection`, live `memory.entries` snapshot paging filters such as `Pageable`/`idRe`/non-active withholding/`HubPoolMost`, self-card prefix replacement, or `overview_standing=single`). Prompt versions, ruleset versions, and the root marketplace catalog are unchanged.
+
+## Unreadable and truncated reply handling
+
+Since 0.7.21, replies truncated at the output limit, empty, non-JSON, or carrying JSON objects whose field types fail unmarshaling are never marked `Done` with zero extractions:
+
+1. **Single classification and shared binary split (`internal/model`)**: `fromInvalidOutput` hands a nonconforming `invalid_output` reply to callers only when the text is a complete, valid JSON object (such as missing or extra schema fields); empty, truncated, non-JSON, array, `null`, and markdown-fenced replies are rejected. Unanswered chains with no refusal and only `format`/`not_offered` failures classify as `*model.UnreadableOutputError` (`ErrUnreadableOutput`, distinct from `ErrRefused` and `ErrUnavailable`), skipping legacy fallback when single-candidate `fromInvalidOutput` fails or multi-candidate messages carry the hub's verbatim unreadable/truncation notices (`the reply has no JSON value` or `(the reply was cut off at max_tokens)`), while schema mismatches on valid JSON objects retain existing fallback behavior and mixed `format` + `timeout`/`error` chains remain transient errors. `model.SplitOn` fixes its classifier to `model.SplitCauseOf`, preserves existing split depths and batch sizes, and records split-tree call counts in `daily_split_calls` / `signals_correct_split_calls`.
+2. **Unified records, separated reporting, and step alignment**: `store.Refusal` and `signals.RefusedCandidate` carry an optional `cause` (`omitempty`) field; refusal records omit `cause` and preserve existing refusal counters, whereas unreadable leaves record `cause: "unreadable"` (never writing `Done`), surface in separate daily-report and health-page sections, and increment `DayCost.Unreadable`. All steps route through `model.SplitCauseOf`: `consolidate` and `cards` leave single unreadable items pending without `flagStandalone` (counted under `consolidate_unreadable` / `consolidate_unreadable_pending` and `cards_unreadable` / `cards_unreadable_pending`, with a content-free notice line in daily and weekly reports), `ledger_map` reuses its halving and deterministic fallback path, `overview` weekly and monthly passes count skipped unreadable batches/facets separately (`*_unreadable`) and display a content-free notice in the weekly/monthly report (skipped periodic facets are not auto-retried; weekly passes re-cover them in the next rolling window, while monthly passes wait until the next month or a manual `enkeep_overview_run`), `history` marks unparseable replies `error` before archiving, `weekly` cluster merge runs `deterministicMerges` on JSON type mismatches, `Revalidate` skips stored unparseable raw files, and `seed_sensitive` still aborts import on any error.
+3. **Forced-rerun recovery of historically unparseable chunks**: During forced reruns (`enkeep_rerun` with `force: true`), `buildForcedDayDone` streams zero-count daily raw files one at a time through the shared `parseDailyOutput` parser, feeding `unparsedRawKeys` and `staleKeys` into `dailyForcedPlanWithLang` (shared by bounded-window prefetch and sequential digestion) so only unparseable leaves are re-sent (`digest_unparsed_requeued`), intact siblings and valid empty replies replay with zero calls, post-batch cleanup clears only stale hot `answer/schema` rejections while preserving newly written rejections, forgotten sources remain absent via knowledge-base deletion and `ForgetSources` scrubbing, and normal daily runs perform zero extra raw-file scans. Prompt versions, ruleset versions, and the root marketplace catalog are unchanged.
+
+## Streaming cross-page work folding and signals-stage memory bounds
+
+Since 0.7.22, paginated folded session reads and the daily signals stage reduce transient and retained heap overhead with zero changes to persisted artifacts, cursors, counts, or model requests:
+
+1. **Cross-page streaming work folding (`internal/hubapi`)**: `FoldWork` and `HTTP.items` share a single `workFolder` state machine. When `q.Fold && q.Through == 0`, pages feed directly into the open `workFolder` across page boundaries without buffering raw tool payloads across pages, flushing at every return path (errors, page-cap truncation, empty pages, stalled cursors, and completion) while keeping raw-item pagination cursors, `thinking`-first headers, empty-`tool_input` `Text` fallback, and unfolded `From..Through` segment reads unchanged. `isEditWriteTool` avoids copying tool inputs on non-edit/write tools via an ASCII fast path with full Unicode `strings.ToLower` fallback for any byte `>= 0x80`.
+2. **Incremental byte counting and bounded `dig` retention (`internal/signals`)**: `gather` (`FoldBytes`) and `ask` (`SegmentBytes`) compute exact `len(json.Marshal(items))` incrementally via `jsonItemsBytes` using a single reused encoder buffer instead of marshaling entire slices at once. `ask` records `shownCount` before every return path so `st.Sources["tools/segments"].Lines` stays unchanged, shrinks `got.shown` to only items referenced by mined entries, and releases `shown`/`entries` immediately after `keepMined`.
+3. **Post-digest reference cleanup (`internal/curate`)**: `RunDaily` captures `nUnits := len(units)` and clears `units`, `byRef`, `admitted`, and `decisions` immediately after Stage 2 digestion so Stage 1 references are not kept live into consolidation and signals. Prompt versions, ruleset versions, and the root marketplace catalog are unchanged.
+
+## Read-only state digest and diff
+
+Since 0.7.26, `enkeep-memory` provides two read-only offline subcommands (alongside `exit-audit`) for generating and comparing content-free verification digests of persisted state files before and after forced reruns:
+
+- **`enkeep-memory state-digest -state DIR -day YYYY-MM-DD -exec-day YYYY-MM-DD [-runs-since YYYY-MM-DD] -out FILE`**: Streams `state.json`, `signals.json`, and `model-routes.json` read-only without opening the writable store or modifying the data directory. Rejects symlinks and non-regular source files (including FIFOs) before opening, enforces an 8 MiB per-element / per-token cap, re-verifies file identity, size, and modification time across all three files after scanning, and reports parse errors by field path and byte offset without echoing file keys or tokens. Writes a content-free JSON digest exclusively (`O_CREATE|O_EXCL`, mode `0600`) to `-out`, requiring `-out` to be outside both `-state` and the parent extension data root inside a private parent directory with no group or other permission bits (`0700`). Non-allowlisted enum tokens and malformed structural strings are replaced with short hashes (`h:<12hex>`, counted in `hashed`); rejection codes are allowlisted strictly against `verify.RejectCodes`. Exits `0` on success and non-zero on validation, consistency, or I/O errors without creating `-out`.
+- **`enkeep-memory state-digest-diff -before FILE -after FILE`**: Loads both digest files into memory, verifies header compatibility (`schema_version`, `hash_spec`, `tool_version`, `prompt_version`, `target_day`, and `runs_since`), and evaluates zero-regression invariants across corrections, hot-tier entry version stamps, and prior-prompt day stamping (evaluated on the latest finished non-dry target-day run). Writes a content-free JSON summary (including segment digest share, net correction delta versus `signal_corrections` summed across newly finished runs, hot-window-guarded rejection deltas, signal refusal key changes, model-route deltas, and file metadata deltas) to stdout. Exits `0` when all invariants hold; exits non-zero and prints only `(id, rule)` lines to stderr when any invariant or metadata check fails.
+- **Memory footprint and environment override**: Both subcommands default to the `128 MiB` / `GOGC=50` soft memory guardrail (`memguard.MinLimitMiB`). In `state-digest`, streaming decode memory stays bounded to roughly 3x the largest single JSON element/token while total digest memory scales linearly with the number of hot-tier entries and corrections; `state-digest-diff` loads both digest files into memory. Setting `ENKEEP_MEMORY_LIMIT_MIB` in the environment overrides the `128 MiB` soft limit. Prompt versions, ruleset versions, manifest settings schema, and the root marketplace catalog are unchanged.
+
+## Bounded HTTP page buffer reuse and signals diagnostics
+
+Since 0.7.27, paginated session reads and `signals.Run` reduce multi-page temporary allocation churn and emit content-free numeric diagnostics without changing persisted outputs, cursors, counts, or model requests:
+
+1. **Bounded cross-page response buffer (`internal/hubapi`)**: `HTTP.items` reuses a single response byte slice across pages whenever the next page fits in the existing capacity (probing one byte on exact-capacity fits) and falls back to `io.ReadAll` otherwise. Retained cross-page buffers are capped at `4 MiB` (`maxReusableResponseBytes`) and released when `HTTP.items` returns; pages whose buffer capacity exceeds `4 MiB` are not retained, and non-paged `HTTP.do` calls delegate directly to `io.ReadAll`.
+2. **Integer-only `signals.Run` diagnostics (`internal/signals`)**: When `Options.Logf` is configured, `signals.Run` emits three integer-only lines (`signals diag gather:`, `signals diag ledger:`, `signals diag dig:`) summarizing session counts, raw HTTP item/page bytes (from `hubapi.ItemsPagedHub`, or `0` when unavailable), folded byte shares, and `VmRSS` / Go heap samples taken only at gather end and dig end. Prompt versions, ruleset versions, manifest settings schema, and the root marketplace catalog are unchanged.
+
+## Applicability-driven per-turn standing profile (`standing_profile=applicability`)
+
+Since 0.7.35, `enkeep-memory` provides the `applicability` option on `standing_profile` (`legacy` | `applicability` | `core15`, default `legacy`, overridable via `ENKEEP_STANDING_PROFILE`, hot-reloaded on `UpdateConfig` alongside `resident_bytes`). The default remains `standing_profile=legacy` and `resident_bytes=1400` (capped at `16384` under `legacy`); when `applicability` is not selected, the default `legacy` outputs stay byte-for-byte identical to the previous release. Test literals captured on the previous release pin, for `claims_read=off` and for `claims_read=on` with `wire_applicability=false`: `memory.entries` through `UpdateConfig` and the page reader, the ids and text of `CompileResidentWithOptions` candidates and its exit trace (compiled from offline extras), static exit files rendered by `exits.Preview` (not the `exits.Compile` write path), and the `exit-audit -list legacy` report. `review-bundle`, `claims_read=shadow`, and `exit-audit` without `-list` are not pinned by those literals. The older `core15` profile is retained for compatibility and marked deprecated in favor of `applicability`.
+
+When `standing_profile=applicability` is selected:
+- **Applicability and complete-condition selection**: Per-turn standing admission is governed by each item's applicability triple (`where`, `who`, `when`), active side-by-side pair notes (`applicability-pairs.jsonl`), and complete conditions via unified line formatting (`UnifiedLine=true`). Hard safety iron laws remain enforced (lineage tombstones, hub rulebook deduplication, ephemeral/incident shells, reporting scripts, sensitive categories and sensitive portrait dimensions, person portraits, ops runbooks, hypothesis seeds, and unconfirmed `grant_or_relax` polarity), while legacy four-band percentage slicing, fixed item caps, and category-based quiet decay are removed. Ledger rules backed solely by `core_profile` entries preserve `core_profile` classification instead of falling through to `ephemeral`.
+- **32768-byte ceiling, headroom split, and zero condition truncation**: `resident_bytes` controls how many bytes the extension compiles (up to `32768` under `applicability`), while `memory.entries` declares a fixed `standing_bytes=32768` to the hub. Because the hub's effective budget is `min(standing_bytes, max(hub_tier, 8192))`, setting `resident_bytes` below `32768` reserves `32768 - resident_bytes` bytes of headroom for hub-rendered unstated citation tails without shrinking the hub budget. Lines and condition clauses (situations, exceptions, poles, side-by-side notes) are never truncated; under wire applicability without a fixed session, duplicate unstated citation tails are suppressed on the wire so the hub renders citations once.
+- **Three-tier evidence-ordered yielding and monotonic wire rank**: When eligible standing lines exceed the budget, whole lines yield from the weakest evidence tier first until the remaining standing lines fit within budget:
+  1. `primarily_elsewhere` (positively limited solely to subordinate projects, non-main spaces, or tasks);
+  2. `no_evidence_here` (unstated place reach with no provenance at the current system root; external-system origins yield before same-system or unlocated origins);
+  3. `evidence_here` (unlimited reach, limited reach covering the current system root, unstated reach with main-conversation root provenance, basic identity, pinned entries, and confirmed/exempt guardrails without subordinate place confinement).
+  Standing entries are assigned strictly descending wire `rank` values (`990` downward) and sent in exact retention-priority order so even if hub-rendered citation tails cause the hub to skip trailing standing items, the skipped items come from the weakest tier first. Yielded entries are never dropped from recall: they remain in `memory.entries` as non-standing items (`standing: false`) with their `subjects` (including project slugs and `scope:project:<slug>`) preserved for entity-triggered recall.
+- **Personal-detail retention gate**: Non-sensitive confirmed personal details remain in standing until non-main entity recall is verified (`NonMainEntityRecallVerified=false` by default); once verified, basic identity remains standing while personal details move to on-demand recall.
+- **Startup and config warnings**: When `standing_profile=applicability` is active while `claims_read` is not effective `on` (including automatic downgrade when `applicability-corrections.jsonl` is unreadable) or while `resident_bytes` remains at or below the `1400`-byte default, the extension logs a deduplicated warning.
+
+**Mandatory switch order and two-step rollback:** Extensions cannot observe the hub's active standing-memory ceiling on `memory.entries`. If the extension's compiled standing bytes plus hub-rendered citation tails exceed the hub's effective ceiling, the hub keeps the most important entries and drops the rest without emitting a skip counter. The protocol only states that the most important entries are kept; that the hub skips whole entries and continues, and that it orders them by standing, descending `rank`, then send order, is an inference from the protocol and is not confirmed from the hub side (the offline rank simulation tests use the same assumption). Always follow this sequence:
+1. Raise the hub's standing-memory ceiling to `32768` first.
+2. Run offline verification with the target hub budget: `enkeep-memory exit-audit -state <dir> -list applicability -resident-bytes 32768 -claims-read on`. Confirm exit `0`, inspect `per_turn.yielded_by_tier` (`primarily_elsewhere`, `no_evidence_here`, `evidence_here`), confirm `per_turn.budget_skipped == 0`, and confirm `line_over_budget` is omitted (`0`). Passing a `-resident-bytes` smaller than the compiled applicability output triggers the `per_turn_budget_skipped` hard check and exits non-zero.
+3. Raise the extension's `resident_bytes` (up to `32768`, optionally leaving headroom below `32768` for hub-rendered citation tails) and switch `standing_profile` to `applicability` (after `claims_read=on` and `wire_applicability=true` are active).
+4. **Two-step rollback**: To roll back to `legacy`, update `standing_profile` back to `legacy` **and** restore `resident_bytes` to its previous value in the same configuration update. Switching only `standing_profile` while `resident_bytes` remains at `32768` clamps `legacy` to `16384` rather than the previous budget.
+
+Offline commands `exit-audit`, `exits` (with optional `-list applicability -resident-bytes 32768` writing `standing-per-turn.md`), and `review-bundle` (`-list applicability -resident-bytes 32768`) all support the new profile and 32768-byte ceiling while keeping their default invocations unchanged. Prompt versions, ruleset versions, and `sdk/` are unchanged.
+
+## Automatic ledger hardening and correction signals
+
+Since 0.7.36, violation-count thresholds no longer change an active ledger rule to hard automatically in per-observation accounting, bounded batch evaluation, or overview migration. Threshold hits remain visible through hard-promotion proposals and shadow hard candidates, and explicit user or seed confirmation and manual promotion are unchanged. Overview contracts become hard only when corrected evidence contains a ban or anger cue and at least one member is explicitly owned or confirmed by the user; correction-day counts alone no longer promote a contract.
+
+Entries whose only correction signal is a populated rejected field are no longer counted as corrections or violations in ledger accounting, map candidate ordering, day-one provenance, class-member leaves, overview counters, or cold-tier summaries. Self-correction authority recorded by the observation path, including authority from fast-path cue words, enables hot and cold day-one protection only when the backing entry type is `correction`; the observation classification itself is unchanged.
+
+A `grant_or_relax` observation or model hint is not adopted when the rule's existing permission polarity or its own text classifies as `restrict_or_verify`. Other hints retain their previous behavior, and `HydrateFromEntry` still fills an unset polarity from deterministic entry classification. The separate `Polarity` type label (`act`, `check`, and similar values) is backfilled as before. Existing hard rules are not demoted, and persisted hot-rule violation IDs, events, counts, and latest violation days are not recalculated or reduced; older cold-tier summary fields also remain until the next summary rebuild. Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.

@@ -19,6 +19,9 @@ func (c *Curator) Own(id, action, text string) (string, error) {
 	if _, err := c.Migrate(); err != nil {
 		return "", err
 	}
+	if err := c.St.EnsureColdFor(id); err != nil {
+		return "", err
+	}
 	eid := id
 	if s.Entries[eid] == nil {
 		eid = legacyIDs(s)[id]

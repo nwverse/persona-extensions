@@ -6,12 +6,12 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// Word lists of the cheap screen (design 3.1), by language. The screen only decides what a model looks at: a list is
+// Word lists of the cheap screen, by language. The screen only decides what a model looks at: a list is
 // wide on purpose (a miss is never looked at again, a wrong hit costs one judgement). Every language's list is used
 // on every text: people mix languages, and a word of another language is a cheap extra hit at worst. A user adds
 // words of their own (signals.json "words", AddWord); they are used the same way.
 var lexicon = map[string]map[string][]string{
-	// The user corrects the AI: the ledger's screen (5.1).
+	// The user corrects the AI: the ledger's screen.
 	entry.SigCorrection: {
 		"zh": {"不对", "不是", "错了", "搞错", "弄错", "理解错", "说过", "说了", "讲过", "回答过", "答过", "又", "还是", "怎么", "为啥", "为什么", "啥",
 			"漏了", "漏掉", "忘了", "别", "不要", "不用", "不行", "没用", "重新", "应该", "跑偏", "走歪", "歪了", "不准", "有问题", "问题",

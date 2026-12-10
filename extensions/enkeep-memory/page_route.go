@@ -19,12 +19,20 @@ func (a *app) v4Tab(tab string) bool {
 	return slices.ContainsFunc(v4Tabs(tr{}), func(x wire.Tab) bool { return x.Value == tab })
 }
 
-// v4Opens says whether an open page is one of the v4 pages.
+// v4Opens says whether an open page is one of the v4/v5 pages.
 func (a *app) v4Opens(open string) bool {
-	return open == "onboarding" || open == "k2" || strings.HasPrefix(open, "e:") || strings.HasPrefix(open, "card:") || strings.HasPrefix(open, "types:")
+	return open == "onboarding" || open == "k2" || open == "profile" || open == "overview" ||
+		open == "portrait" || strings.HasPrefix(open, "pt:") ||
+		open == "ledger" || strings.HasPrefix(open, "lr:") ||
+		isRulebookOpen(open) ||
+		open == "people:manage" ||
+		strings.HasPrefix(open, "ovr:") || strings.HasPrefix(open, "e:") || strings.HasPrefix(open, "card:") || strings.HasPrefix(open, "types:")
 }
 
-func (a *app) v4Open(t tr, s page) *wire.View {
+func (a *app) v4Open(ctx context.Context, t tr, s page) *wire.View {
+	if isRulebookOpen(s.Open) {
+		return a.rulebookOpenView(ctx, t, s)
+	}
 	st, done := a.read()
 	defer done()
 	switch {
@@ -32,6 +40,22 @@ func (a *app) v4Open(t tr, s page) *wire.View {
 		return a.onboardingPage(t, st)
 	case s.Open == "k2":
 		return a.k2Page(t, st, s)
+	case s.Open == "profile":
+		return a.profilePage(t, st, a.profileSnapshot(st))
+	case s.Open == "portrait":
+		return a.portraitPage(t, st)
+	case strings.HasPrefix(s.Open, "pt:"):
+		return a.portraitClaimPage(t, st, strings.TrimPrefix(s.Open, "pt:"))
+	case s.Open == "ledger":
+		return a.ledgerPageCtx(ctx, t, st)
+	case strings.HasPrefix(s.Open, "lr:"):
+		return a.ledgerRulePage(t, st, strings.TrimPrefix(s.Open, "lr:"))
+	case s.Open == "people:manage":
+		return a.peopleManagePage(t, st)
+	case s.Open == "overview":
+		return a.overviewPage(t)
+	case strings.HasPrefix(s.Open, "ovr:"):
+		return a.reportPage(t, s.Open)
 	case strings.HasPrefix(s.Open, "e:"):
 		return a.entryPage(t, st, strings.TrimPrefix(s.Open, "e:"))
 	case strings.HasPrefix(s.Open, "card:"):
@@ -60,7 +84,8 @@ func (a *app) v4List(ctx context.Context, t tr, s page) *wire.View {
 		secs, filter := a.facetPage(t, st, s)
 		v.Sections, v.Filter = append(v.Sections, secs...), filter
 	case tabPeople:
-		v.Sections = append(v.Sections, a.peopleTab(t, st)...)
+		secs, search := a.peopleTab(t, st, s)
+		v.Sections, v.Search = append(v.Sections, secs...), search
 	case tabCheck:
 		secs, filter := a.checkPage(t, st, s)
 		v.Sections, v.Filter = append(v.Sections, secs...), filter
@@ -71,7 +96,7 @@ func (a *app) v4List(ctx context.Context, t tr, s page) *wire.View {
 		names := map[string][2]string{"rules": {"规矩", "Rules"}, "judgement": {"思路", "Patterns"}, "memory": {"记忆", "Memory"},
 			"fact": {"事实", "Facts"}, "knowledge": {"知识与做法", "Knowledge and practices"}, "graph": {"图谱", "Graph"}}
 		for _, tab := range legacyTabs {
-			if tab == "graph" && !a.c.Cfg.Graph {
+			if tab == "graph" && !a.cfg().Graph {
 				continue
 			}
 			n := names[tab]

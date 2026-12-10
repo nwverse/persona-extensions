@@ -16,6 +16,8 @@ export interface CallbackAction {
 
 function stringValues(value: unknown): Values {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid action values");
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error("invalid action values");
   const entries = Object.entries(value);
   if (entries.length > 128 || entries.some(([key, item]) => key.length > 256 || typeof item !== "string" || item.length > 16384)) {
     throw new Error("invalid action values");
@@ -40,7 +42,7 @@ export type UIProps<T> = T extends Wire.Action ? NativeAction | CallbackAction
   : T extends object ? { [K in keyof T]: UIProps<T[K]> }
   : T;
 export type NativeType = Exclude<Wire.Component["type"], "html">;
-export type ComponentProps<T extends NativeType> = UIProps<Omit<Extract<Wire.Component, { type: T }>, "type" | "key" | (T extends "grid" | "carousel" ? "tiles" : never)>> & { key: string }
+export type ComponentProps<T extends NativeType> = UIProps<Omit<Extract<Wire.Component, { type: T }>, "type" | "key" | (T extends "grid" | "carousel" ? "tiles" : T extends "progress" ? "style" : never)>> & { key: string }
   & (T extends "grid" | "carousel" ? { tiles: UIProps<Wire.Tile & { key: string }>[] } : {});
 export type ViewProps = UIProps<Omit<Wire.View, "sections" | "pages" | "fallback">> & { key: string; children?: Node };
 export type SectionProps = UIProps<Omit<Wire.Section, "items" | "key">> & { key: string; children?: Node };
@@ -100,3 +102,20 @@ export const Composer = native<ComponentProps<"composer">>("composer");
 export const Image = native<ComponentProps<"image">>("image");
 export const Grid = native<ComponentProps<"grid">>("grid");
 export const Carousel = native<ComponentProps<"carousel">>("carousel");
+/** A graph's node (UI version 10). It carries an id, so UIProps would take it for an action: its fields are mapped here. */
+export type GraphNodeProps = Omit<Wire.GraphNode, "action"> & { action?: NativeAction | CallbackAction };
+export type GraphProps = Omit<ComponentProps<"graph">, "nodes"> & { nodes: GraphNodeProps[] };
+export const Graph = native<GraphProps>("graph");
+/** A scene's pin (UI version 11). It carries an id too, so its action is mapped here as a graph node's is. */
+export type ScenePinProps = Omit<Wire.ScenePin, "action"> & { action?: NativeAction | CallbackAction };
+export type SceneProps = Omit<ComponentProps<"scene">, "pins"> & { pins?: ScenePinProps[] };
+export const Scene = native<SceneProps>("scene");
+/** A map's marker and route (UI version 12) carry an id, so UIProps would take them for actions: their fields are mapped here. */
+export type MapMarkerProps = Omit<Wire.MapMarker, "action"> & { action?: NativeAction | CallbackAction };
+export type MapProps = Omit<ComponentProps<"map">, "markers" | "routes"> & { markers?: MapMarkerProps[]; routes?: Wire.MapRoute[] };
+export const Map = native<MapProps>("map");
+export const CellStrip = native<ComponentProps<"cell_strip">>("cell_strip");
+export const MatrixGrid = native<ComponentProps<"matrix_grid">>("matrix_grid");
+export const Diagram = native<ComponentProps<"diagram">>("diagram");
+export const Formula = native<ComponentProps<"formula">>("formula");
+export const ControlBar = native<ComponentProps<"control_bar">>("control_bar");

@@ -53,7 +53,7 @@ func articleText(item article) string {
 func articleLink(item article) string {
 	for _, link := range item.Alternate {
 		u, err := url.Parse(link.Href)
-		if err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil {
+		if err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil {
 			return u.String()
 		}
 	}
@@ -61,18 +61,18 @@ func articleLink(item article) string {
 }
 
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
-	var in struct {
-		View         string `json:"view"`
-		Continuation string `json:"continuation"`
-	}
-	if err := decode(raw, &in); err != nil {
-		return "", err
-	}
-	if in.View == "" {
-		in.View = "unread"
-	}
 	switch name {
 	case "freshrss_articles":
+		var in struct {
+			View         string `json:"view"`
+			Continuation string `json:"continuation"`
+		}
+		if err := decode(raw, &in); err != nil {
+			return "", err
+		}
+		if in.View == "" {
+			in.View = "unread"
+		}
 		page, err := a.client.articles(ctx, in.View, in.Continuation)
 		a.record(err)
 		if err != nil {
@@ -96,6 +96,10 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		return clipText(b.String(), 90000), nil
 	case "freshrss_subscriptions":
+		var in struct{}
+		if err := decode(raw, &in); err != nil {
+			return "", err
+		}
 		items, err := a.client.subscriptions(ctx)
 		a.record(err)
 		if err != nil {

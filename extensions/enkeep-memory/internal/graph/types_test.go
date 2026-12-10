@@ -24,8 +24,9 @@ func TestTypePacksAndLearning(t *testing.T) {
 		_, men := r.Predicates["mentors"]
 		_, srv := r.Predicates["serves"]
 		_, circ := r.Predicates["same_circle"]
-		if rep != tc.work || men != tc.work || srv != tc.life || circ != tc.life {
-			t.Errorf("use %q: work %v/%v life %v/%v", tc.use, rep, men, srv, circ)
+		_, about := r.Predicates["about"]
+		if rep != tc.work || men != tc.work || srv != tc.life || circ || about {
+			t.Errorf("use %q: work %v/%v life %v stopped %v/%v", tc.use, rep, men, srv, circ, about)
 		}
 	}
 	var table []entry.TypeDef
@@ -46,7 +47,7 @@ func TestTypePacksAndLearning(t *testing.T) {
 	if _, ok := r.WithPacks(Packs(""), table).Predicates["hands_over_to"]; !ok {
 		t.Fatal("a learned type is not in the registry")
 	}
-	for _, bad := range []string{"cites", "attended", "参加了", "引用了", "mentions"} {
+	for _, bad := range []string{"cites", "attended", "参加了", "引用了", "mentions", "about", "same_circle"} {
 		if tb, _ := Propose(nil, bad, false); len(tb) != 0 {
 			t.Errorf("%s was counted", bad)
 		}
@@ -56,7 +57,7 @@ func TestTypePacksAndLearning(t *testing.T) {
 func TestSessionLike(t *testing.T) {
 	for name, want := range map[string]bool{
 		"chats/lark-grp-1": true, "oc_1a2b3c4d5e": true, "persona-20261101": true, "0123456789abcdef": true,
-		"3f2a1b4c-1111-2222-3333-444455556666": true, "Atlas": false, "project-x": false, "Billing": false,
+		"3f2a1b4c-1111-2222-3333-444455556666": true, "Orchard": false, "project-x": false, "Billing": false,
 	} {
 		if got := SessionLike(name); got != want {
 			t.Errorf("%s: %v, want %v", name, got, want)
