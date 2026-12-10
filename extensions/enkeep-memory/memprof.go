@@ -1765,7 +1765,7 @@ func formatMemprofMarkdown(rep memprofFullReport, label string) string {
 		}
 
 		bp := p.SchemeBPrimeEst
-		fmt.Fprintf(&b, "\n### Scheme B' viability summary (from measured GC drops)\n\n")
+		fmt.Fprintf(&b, "\n### Cold-storage tiering viability summary (from measured GC drops)\n\n")
 		fmt.Fprintf(&b, "| metric | MiB |\n|---|---:|\n")
 		fmt.Fprintf(&b, "| full prod steady live HeapAlloc | %.2f |\n", bp.FullSteadyLiveHeapMiB)
 		fmt.Fprintf(&b, "| saved by externalizing Evidence (`evidence-v1.seg`) | %.2f |\n", bp.SavedByEvidenceExtMiB)
