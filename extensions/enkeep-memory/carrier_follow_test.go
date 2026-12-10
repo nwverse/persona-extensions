@@ -122,7 +122,7 @@ func TestEntryMergedIntoUserExclusionFollowsToSuccessor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("memoryPageCtx: %v", err)
 	}
-	wantExcl := []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "project-orchard"}}
+	wantExcl := []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "project-orchard", Name: "project-orchard"}}
 	var found bool
 	for _, ent := range res.Entries {
 		if ent.ID == succE.ID {
@@ -433,7 +433,7 @@ func TestRuntimeCarrierFollowPerTurnAndMemoryReadEndToEnd(t *testing.T) {
 	for _, ent := range wireRes.Entries {
 		byID[ent.ID] = ent
 	}
-	wantOrchExcl := []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "project-orchard"}}
+	wantOrchExcl := []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "project-orchard", Name: "project-orchard"}}
 	gotLed, ok := byID["lr-succ"]
 	if !ok {
 		t.Fatalf("lr-succ missing from wire memoryPageCtx entries")
@@ -823,7 +823,7 @@ func TestRuntimeCarrierAliasCacheDeterministicAndSingleSnapshot(t *testing.T) {
 			t.Errorf("mid-request ovH.Update: %v", err)
 		}
 	}
-	wantExcl := []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "project-orchard"}}
+	wantExcl := []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "project-orchard", Name: "project-orchard"}}
 	res1, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
 		Contribution:   memorySourceID,
 		Limit:          200,
