@@ -233,12 +233,14 @@ new/appended/bootstrap/superseded/enqueued days, bytes read, truncation, repaire
 logs and pending queue depth), which is what the `shadow=true` observation run reconciles
 against the KB day files.
 
-Since 0.7.37, incremental early-stop compares raw `kb.day` message counts, including
+Since 0.7.39, incremental early-stop compares raw `kb.day` message counts, including
 empty-text entries, with the metadata message delta. It also requires the previous
 full-chain walk to have reconciled the accumulated raw day total with the metadata count;
 legacy watermarks without that successful result stay on full-chain walks, and the summary
-reports `early_stop_unreconciled` when this guard blocks an otherwise eligible stop. The
-raw total used by a resumed full-chain walk persists in the checkpoint. An unchanged day
+reports `early_stop_unreconciled` when this guard blocks an otherwise eligible stop. A
+sustained increase in that counter for one source indicates that the source's metadata
+message-count convention disagrees with the sum of its per-day message counts. The raw
+total used by a resumed full-chain walk persists in the checkpoint. An unchanged day
 from a legacy fingerprint whose raw count differs from its line count refreshes the stored
 raw count and disables early-stop for that walk. The summary also reports `early_stopped`
 and `delta_mismatch`. Remaining day and byte budgets are shared fairly across waiting

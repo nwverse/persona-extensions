@@ -558,12 +558,14 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		if !needsLocate {
 			rep.ChatsUnchanged++
 			wms[p.id] = ChatWatermark{
-				Source:        meta.Source,
-				Messages:      meta.Messages,
-				LastAt:        formatInstant(meta.LastAt),
-				CheckedAt:     nowRFC,
-				Scanned:       true,
-				FullScannedAt: lastFullScannedAt(wm),
+				Source:           meta.Source,
+				Messages:         meta.Messages,
+				LastAt:           formatInstant(meta.LastAt),
+				CheckedAt:        nowRFC,
+				Scanned:          true,
+				FullScannedAt:    lastFullScannedAt(wm),
+				FullCountMatched: wm.FullCountMatched,
+				ScanRawMessages:  wm.ScanRawMessages,
 			}
 			wmsDirty = true
 			consumed[p.id] = true

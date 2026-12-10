@@ -1,6 +1,6 @@
 # enkeep-memory changelog
 
-## 0.7.38
+## 0.7.39
 
 - **Make historical discovery fair across sources and reliable for incremental and interrupted scans.**
   - **Raw-count early stop**: day fingerprints record the raw `kb.day` message count, including empty-text entries, and incremental early-stop compares that delta with metadata message growth. Early-stop additionally requires a previous full-chain raw-total/metadata match; legacy watermarks remain unreconciled until a full walk succeeds, `scan_raw_messages` preserves the total across resumed walks, and summaries report `early_stopped`, `delta_mismatch`, and `early_stop_unreconciled`. Legacy unchanged days whose raw and line counts differ refill the raw count and disable early-stop for that walk.
