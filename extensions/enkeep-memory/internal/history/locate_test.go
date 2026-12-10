@@ -751,7 +751,7 @@ func TestLocateChatEarlyStopWithEmptyTextMessagesAndLegacyFP(t *testing.T) {
 		store := h2TestStore(t)
 		fpCache := NewDayFPCache(store)
 		for day, texts := range days {
-			rec := FingerprintDay(id, day, CanonicalDayLines(texts), t0)
+			rec := FingerprintDay(id, day, CanonicalDayLines(kb.days[id][day].Messages), t0)
 			if err := fpCache.Append(rec); err != nil {
 				t.Fatal(err)
 			}
