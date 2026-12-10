@@ -705,7 +705,7 @@ func TestExitAuditCarrierColdBackingFrontierDoesNotExpandUnrelated(t *testing.T)
 			ID: id, Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
 			Status: entry.Dormant, Origin: entry.Behavior, Text: text,
 			First: "2026-09-01", Last: "2026-09-10", Count: 2,
-			Members:  members,
+			Members: members,
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcAssistant, Ref: "chats/synth-" + id, Day: "2026-09-10",
 				Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
@@ -723,7 +723,7 @@ func TestExitAuditCarrierColdBackingFrontierDoesNotExpandUnrelated(t *testing.T)
 		ID: "synth-hot-unrel-0", Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
 		Status: entry.Stable, Origin: entry.Behavior, Text: "Keep library tables clear.",
 		First: "2026-11-01", Last: day, Count: 2,
-		Members:  []string{"synth-cold-unrel-1"},
+		Members: []string{"synth-cold-unrel-1"},
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/synth-unrel-0", Day: day,
 			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
