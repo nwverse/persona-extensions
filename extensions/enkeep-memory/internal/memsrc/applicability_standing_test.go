@@ -640,6 +640,125 @@ func TestApplicabilityStandingPersonalDetailsRetentionGate(t *testing.T) {
 	}
 }
 
+func TestApplicabilityStandingRetainsPinnedAndConfirmedGuardrailWithoutMainProvenance(t *testing.T) {
+	ClearPagePoolCache()
+	asOf := "2026-12-09"
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	shedCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-shed", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	orchardCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-orchard", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	extCoord := entry.ClaimCoord{S: "legacy-archive", RK: "notes", Ws: "old-barn", Ro: "user"}
+
+	// 1. Pinned user guardrail with unstated reach and NO main-conversation provenance (subordinate shed origin).
+	pinnedGuardrail := synthAppRuleEntry(t, "synth-pinned-guardrail",
+		"Never label unverified botanical specimens as museum archival stock",
+		"", "", "2026-12-05",
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		shedCoord,
+	)
+	pinnedGuardrail.Scopes = nil
+	pinnedGuardrail.Pinned = true
+	pinnedGuardrail.GuardrailExempt = true
+
+	// 2. Unpinned user-confirmed guardrail backed by external-system unstated origin (no main-conversation provenance).
+	grBacking := synthAppRuleEntry(t, "synth-gr-bk",
+		"Do not infer greenhouse soil drainage rates from decorative pot color",
+		"", "", "2026-12-05",
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		extCoord,
+	)
+	grBacking.Facet = entry.Judgement
+	grBacking.Kind = ""
+	grBacking.Origin = entry.Behavior
+	grBacking.Count = 1
+	grBacking.Scopes = nil
+
+	// 3. Pinned guardrail positively limited to a subordinate project must remain Tier 1 (primarily_elsewhere).
+	limitedGuardrail := synthAppRuleEntry(t, "synth-limited-guardrail",
+		"Never prune grafted pear branches inside orchard nursery blocks during winter frost",
+		"", "", "2026-12-05",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-orchard"}}, Ss: entry.ClaimStated, D: true},
+		orchardCoord,
+	)
+	limitedGuardrail.Scopes = nil
+	limitedGuardrail.Pinned = true
+	limitedGuardrail.GuardrailExempt = true
+
+	st := &store.State{Entries: map[string]*entry.Entry{
+		pinnedGuardrail.ID:  pinnedGuardrail,
+		grBacking.ID:        grBacking,
+		limitedGuardrail.ID: limitedGuardrail,
+	}}
+
+	// 4. Six ordinary Tier 3 (evidence_here) principles (~383 B each).
+	// Budget = 1950 B fits both unconfined guardrails (~148 B) + 4 principles (~1532 B) = ~1680 B,
+	// while overflowing with 5 principles (~2063 B). Ordinary principles must yield, not the guardrails.
+	pad := strings.Repeat("botanical-garden-principle-padding ", 10)
+	for i := 0; i < 6; i++ {
+		id := fmt.Sprintf("synth-prin-%02d", i)
+		text := fmt.Sprintf("Ordinary terrace principle %02d: %s", i, pad)
+		p := synthAppRuleEntry(t, id, text, "", "", "2026-12-05",
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			mainCoord,
+		)
+		p.Facet = entry.Judgement
+		p.Kind = ""
+		st.Entries[id] = p
+	}
+
+	confirmedGuardrail := entry.ResidentLedgerItem{
+		ID:              "lr-synth-guardrail",
+		Kind:            entry.LedgerKindGuardrail,
+		Scope:           "global",
+		Polarity:        "check",
+		Text:            "Do not infer greenhouse soil drainage rates from decorative pot color",
+		Status:          entry.LedgerStatusActive,
+		Origin:          "user_authored",
+		UserEdited:      true,
+		GuardrailExempt: true,
+		EvidenceCount:   2,
+		CoveredIDs:      []string{grBacking.ID},
+		LastEvidenceAt:  "2026-12-05",
+	}
+	extras := []Extra{{LedgerItems: []entry.ResidentLedgerItem{confirmedGuardrail}}}
+	knownProjects := []string{"project-orchard", "project-shed"}
+	src := synthAppClaimsSource(st, knownProjects, nil, nil)
+
+	var stats StandingYieldStats
+	chosen, _ := CompileResidentWithOptions(st, extras, 1950, CompileOptions{
+		AsOfDay:                 asOf,
+		StandingProfile:         StandingProfileApplicability,
+		UnifiedLine:             true,
+		WireApplicabilityActive: true,
+		ClaimsSource:            src,
+		UnifiedLineContext:      settle.ClaimsContext{KnownProjects: knownProjects, MainSpaceNames: []string{"main"}},
+		YieldStats:              &stats,
+	})
+
+	gotIDs := make([]string, 0, len(chosen))
+	for _, c := range chosen {
+		gotIDs = append(gotIDs, c.ID)
+	}
+	wantIDs := []string{
+		"synth-pinned-guardrail",
+		"lr-synth-guardrail",
+		"synth-prin-00",
+		"synth-prin-01",
+		"synth-prin-02",
+		"synth-prin-03",
+	}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("chosen IDs = %v, want %v (stats=%+v, wireBytes=%d)", gotIDs, wantIDs, stats, StandingWireBytes(chosen))
+	}
+	wantStats := StandingYieldStats{
+		PrimarilyElsewhere: 1,
+		NoEvidenceHere:     0,
+		EvidenceHere:       2,
+	}
+	if stats != wantStats {
+		t.Fatalf("yield stats = %+v, want %+v", stats, wantStats)
+	}
+}
+
 func mapKeys(m map[string]string) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
