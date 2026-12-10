@@ -231,7 +231,7 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	coldIDs := []string{"synth-cold-ledger-old", "synth-cold-ledger-successor", "synth-cold-overview-successor"}
+	coldIDs := []string{"synth-cold-ledger-old", "synth-cold-ledger-successor", "synth-cold-overview-successor", "synth-cold-unrelated"}
 	stH.Lock()
 	stH.S.ActiveDays = []string{"2026-09-01", day}
 	for _, id := range coldIDs {
@@ -252,6 +252,7 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	ls := ledger.NewState()
 	ls.Rules["lr-old-alias"] = &ledger.LedgerRule{ID: "lr-old-alias", Status: ledger.StatusRetired, MergedInto: "lr-succ-alias", EvidenceIDs: []string{coldIDs[0]}}
 	ls.Rules["lr-succ-alias"] = &ledger.LedgerRule{ID: "lr-succ-alias", Status: ledger.StatusActive, EvidenceIDs: []string{coldIDs[1]}}
+	ls.Rules["lr-unrelated-alias"] = &ledger.LedgerRule{ID: "lr-unrelated-alias", Status: ledger.StatusActive, EvidenceIDs: []string{coldIDs[3]}}
 	if err := ledger.SaveState(dir, ls); err != nil {
 		t.Fatal(err)
 	}
@@ -260,8 +261,8 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := ovH.Update(func(s *overview.State) (bool, error) {
-		s.Patterns["ov-old"] = &overview.Pattern{ID: "ov:ov-old", Lifecycle: overview.Retired, Reason: "merged into ov:ov-succ", EvidenceIDs: []string{coldIDs[2]}}
-		s.Patterns["ov-succ"] = &overview.Pattern{
+		s.Patterns["ov:ov-old"] = &overview.Pattern{ID: "ov:ov-old", Lifecycle: overview.Retired, Reason: "merged into ov:ov-succ", EvidenceIDs: []string{coldIDs[2]}}
+		s.Patterns["ov:ov-succ"] = &overview.Pattern{
 			ID: "ov:ov-succ", Facet: string(entry.Interaction), Kind: overview.KindPrinciple,
 			Lifecycle: overview.Core, Text: "Verify the stored valve rating before the weekly check.",
 			EvidenceIDs: []string{coldIDs[2]}, ScenesCount: 3, SourcesCount: 3, UniqueQuotes: 3, LastEvidence: day,
@@ -303,7 +304,8 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 		t.Fatal(err)
 	}
 	ovSt := overview.ExitStateFor(stRe.S, false)
-	transitions, _ := resolveCarrierTransitionsAndAliases(log, stRe.S, ovSt, offlineExitSources{Ledger: lsRe, Overview: ovH.Snapshot()}, settle.DefaultCorrectionGroupID, true)
+	src := offlineExitSources{Ledger: lsRe, Overview: ovH.Snapshot()}
+	transitions, _ := resolveCarrierTransitionsAndAliases(log, stRe.S, ovSt, src, settle.DefaultCorrectionGroupID, true)
 	if tr := transitions["lr-old-alias"]; tr.Successor != "lr-succ-alias" {
 		t.Fatalf("merged ledger transition = %+v, want live successor lr-succ-alias", tr)
 	}
@@ -315,6 +317,26 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	}
 	if lookups != 0 {
 		t.Fatalf("single-entry cold lookups = %d, want 0 (batch only; carrier IDs skipped)", lookups)
+	}
+
+	// Probe the prefetch set directly. Required successor backing IDs are
+	// already in the batch; the unrelated rule's backing ID is not, so its
+	// lookup falls back to a single cold read.
+	probeGroups := []string{"lr-old-alias", "ov:pattern:ov-old"}
+	probe := newCarrierResolutionLookup(stRe.S, ovSt, src, probeGroups)
+	for _, id := range []string{coldIDs[0], coldIDs[1], coldIDs[2]} {
+		if got := probe(id); got == nil {
+			t.Fatalf("required backing %s missing from prefetched lookup", id)
+		}
+	}
+	if lookups != 0 {
+		t.Fatalf("required backing IDs triggered %d single cold lookups", lookups)
+	}
+	if got := probe(coldIDs[3]); got == nil {
+		t.Fatalf("unrelated cold fixture should still resolve through fallback")
+	}
+	if lookups != 1 {
+		t.Fatalf("unrelated backing lookup count = %d, want 1 fallback read proving it was not prefetched", lookups)
 	}
 }
 

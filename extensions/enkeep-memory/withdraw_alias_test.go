@@ -19,13 +19,14 @@ import (
 func TestWithdrawResolvesEntryMergeAliasesOnFullState(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
 	const (
-		today   = "2026-12-10"
-		project = "project-orchard"
-		oldID   = "i-withdraw-old"
-		newID   = "i-withdraw-new"
-		keepID  = "i-withdraw-keep"
-		unique  = "Verify the synthetic valve rating before the weekly inspection"
-		keep    = "Label the synthetic trays before the weekly inventory"
+		today          = "2026-12-10"
+		project        = "project-orchard"
+		visibleProject = "project-visible"
+		oldID          = "i-withdraw-old"
+		newID          = "i-withdraw-new"
+		keepID         = "i-withdraw-keep"
+		unique         = "Verify the synthetic valve rating before the weekly inspection"
+		keep           = "Label the synthetic trays before the weekly inventory"
 	)
 	dir := t.TempDir()
 	stH, err := store.Open(dir)
@@ -33,7 +34,7 @@ func TestWithdrawResolvesEntryMergeAliasesOnFullState(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	projects := []entry.KBProject{{ID: project, Name: project}}
+	projects := []entry.KBProject{{ID: project, Name: project}, {ID: visibleProject, Name: visibleProject}}
 	stH.S.ActiveDays = []string{today}
 	stH.S.Exits = &entry.Exits{Projects: projects}
 	evidence := []entry.Evidence{{
@@ -45,14 +46,14 @@ func TestWithdrawResolvesEntryMergeAliasesOnFullState(t *testing.T) {
 			ID: id, Facet: entry.Interaction, Grain: entry.Action, Kind: entry.KindRule,
 			Text: text, Status: entry.Stable, Origin: entry.Behavior, Count: 5, Last: today,
 			Export:   &entry.ExportText{User: text},
-			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: project}},
+			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: project}, {Kind: entry.ScopeProject, Name: visibleProject}},
 			Evidence: evidence,
 		}
 	}
 	successor := makeEntry(newID, unique)
 	claims := entry.NewClaims()
 	obs, err := entry.NewClaimObs(
-		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: project}}, Ss: entry.ClaimStated, D: true},
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: project}, {K: entry.ScopeProject, N: visibleProject}}, Ss: entry.ClaimStated, D: true},
 		"", "", "chats/synth-withdraw", today, false,
 		[]entry.ClaimCoord{{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user", Ws: project}},
 	)
