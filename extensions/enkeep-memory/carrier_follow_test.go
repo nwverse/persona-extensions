@@ -145,6 +145,18 @@ func TestEntryMergedIntoUserExclusionFollowsToSuccessor(t *testing.T) {
 		t.Fatalf("merged entry group must not fail missing/unverifiable: missing=%+v unverifiable=%+v",
 			auditRep.Log.MissingGroups, auditRep.Regression.Unverifiable)
 	}
+
+	// Offline audit keeps its pre-existing semantics under claims_read=off:
+	// direct groups and aliases are still used for regression probes even
+	// though runtime off does not read the correction log.
+	offAudit, err := runExitAudit(exitAuditOpts{State: dir, ClaimsRead: curate.ClaimsReadOff, Today: today, ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatalf("runExitAudit off: %v", err)
+	}
+	if len(offAudit.Log.MissingGroups) != 0 || len(offAudit.Regression.Violations) != 0 || len(offAudit.Regression.Unverifiable) != 0 {
+		t.Fatalf("off audit must follow the entry merge without missing/violation/unverifiable: missing=%+v violations=%+v unverifiable=%+v",
+			offAudit.Log.MissingGroups, offAudit.Regression.Violations, offAudit.Regression.Unverifiable)
+	}
 }
 
 // TestRuntimeCarrierFollowPerTurnAndMemoryReadEndToEnd exercises both online

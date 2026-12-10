@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/wire"
 )
 
 func reviewAliasEvent(group, ref string) settle.ApplicabilityLogEvent {
@@ -42,11 +47,13 @@ func TestApplicabilityProfileAliasesUseRenderState(t *testing.T) {
 	backing := &entry.Entry{
 		ID: "synth-guard-backing", Facet: entry.Persona, Kind: entry.KindRule,
 		Status: entry.Stable, Origin: entry.SelfReport,
-		Text: "Verify the valve rating before opening the greenhouse line", GuardrailExempt: true,
+		Text: "Verify the valve rating before opening the greenhouse line", GuardrailExempt: false,
 		Last: today,
 	}
 	stH.S.Entries[backing.ID] = backing
 	stH.S.ActiveDays = []string{today}
+	projects := []entry.KBProject{{ID: "project-orchard", Name: "Orchard"}}
+	stH.S.Exits = &entry.Exits{Projects: projects}
 	if err := stH.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -71,8 +78,8 @@ func TestApplicabilityProfileAliasesUseRenderState(t *testing.T) {
 	if got := overview.ExitID(nil, p); got != "ov:pattern:pat1" {
 		t.Fatalf("nil-state exit ID = %q, want ov:pattern:pat1", got)
 	}
-	if got := overview.ExitID(stH.S, p); got != "ov:guardrail:pat1" {
-		t.Fatalf("render-state exit ID = %q, want ov:guardrail:pat1", got)
+	if got := overview.ExitID(stH.S, p); got != "ov:pattern:pat1" {
+		t.Fatalf("pre-switch render-state exit ID = %q, want ov:pattern:pat1", got)
 	}
 
 	ev := reviewAliasEvent("ov:pattern:pat1", "chats/synth-review-guard")
@@ -81,11 +88,31 @@ func TestApplicabilityProfileAliasesUseRenderState(t *testing.T) {
 	}
 
 	a := &app{
-		c:       &curate.Curator{St: stH, Cfg: curate.Config{ClaimsRead: curate.ClaimsReadOn, StandingProfile: memsrc.StandingProfileApplicability}, Live: &curate.Live{}},
+		c: &curate.Curator{St: stH, Cfg: curate.Config{
+			ClaimsRead: curate.ClaimsReadOn, StandingProfile: memsrc.StandingProfileApplicability,
+			WireApplicability: true, ResidentBytes: memsrc.ApplicabilityMaxResidentBytes,
+		}, Live: &curate.Live{}},
 		ov:      ovH,
 		dataDir: dir,
 	}
+	a.setHubCapabilities([]string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded})
 	a.c.Publish()
+	before := a.claimsInputForState(stH.S)
+	if len(before.Source.CarrierAliases) != 0 {
+		t.Fatalf("pre-switch aliases = %+v, want none", before.Source.CarrierAliases)
+	}
+	beforeCorrs := before.Source.CorrectionIndex.SelectWithAliases("ov:pattern:pat1", settle.DefaultCorrectionGroupID, before.Source.CarrierAliases)
+	if len(beforeCorrs) != 1 || beforeCorrs[0].Event.ID != ev.ID {
+		t.Fatalf("pre-switch direct corrections = %+v, want event %s", beforeCorrs, ev.ID)
+	}
+
+	// The same backing becomes guardrail-exempt, so the rendered exit ID changes.
+	backing.GuardrailExempt = true
+	a.invalidateMemoryCaches()
+	a.c.Publish()
+	if got := overview.ExitID(stH.S, p); got != "ov:guardrail:pat1" {
+		t.Fatalf("post-switch render-state exit ID = %q, want ov:guardrail:pat1", got)
+	}
 	in := a.claimsInputForState(stH.S)
 	aliases := in.Source.CarrierAliases["ov:guardrail:pat1"]
 	if len(aliases) != 1 || aliases[0].From != "ov:pattern:pat1" {
@@ -94,6 +121,39 @@ func TestApplicabilityProfileAliasesUseRenderState(t *testing.T) {
 	corrs := in.Source.CorrectionIndex.SelectWithAliases("ov:guardrail:pat1", settle.DefaultCorrectionGroupID, in.Source.CarrierAliases)
 	if len(corrs) != 1 || corrs[0].Event.ID != ev.ID {
 		t.Fatalf("inherited corrections = %+v, want event %s", corrs, ev.ID)
+	}
+
+	res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution:   memorySourceID,
+		Limit:          200,
+		ResidentBytes:  memsrc.ApplicabilityMaxResidentBytes,
+		AsOfDay:        today,
+		WirePlaceIndex: memsrc.BuildWirePlaceIndex(projects, nil, nil, nil),
+	})
+	if err != nil {
+		t.Fatalf("memoryPageCtx after class switch: %v", err)
+	}
+	found := false
+	for _, ent := range res.Entries {
+		if ent.ID != "ov:guardrail:pat1" {
+			continue
+		}
+		found = true
+		if ent.Where == nil {
+			t.Fatalf("rendered guardrail entry has no where projection")
+		}
+		excluded := false
+		for _, place := range ent.Where.Excluded {
+			if place.Kind == settle.WirePlaceProject && place.ID == "project-orchard" {
+				excluded = true
+			}
+		}
+		if !excluded {
+			t.Fatalf("rendered guardrail exclusions = %+v, want project-orchard inherited from the old ID", ent.Where.Excluded)
+		}
+	}
+	if !found {
+		t.Fatalf("rendered memory.entries is missing ov:guardrail:pat1")
 	}
 }
 
@@ -219,5 +279,68 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	}
 	if lookups != 0 {
 		t.Fatalf("single-entry cold lookups = %d, want 0 (batch only; carrier IDs skipped)", lookups)
+	}
+}
+
+func TestStaticExitAttacherUsesSharedResolver(t *testing.T) {
+	if curate.DefaultCarrierAliasAttacher == nil {
+		t.Fatalf("daily static-exit alias attacher is not installed")
+	}
+	dir := t.TempDir()
+	oldEntry := &entry.Entry{ID: "synth-static-old", Status: entry.Retired, MergedInto: "synth-static-new"}
+	newEntry := &entry.Entry{ID: "synth-static-new", Status: entry.Stable}
+	st := &store.State{Entries: map[string]*entry.Entry{oldEntry.ID: oldEntry, newEntry.ID: newEntry}}
+	log := []settle.ApplicabilityLogEvent{reviewAliasEvent(oldEntry.ID, "chats/synth-static-alias")}
+	idx := settle.NewApplicabilityCorrectionIndex(log)
+	src := curate.BuildClaimsSource(st, curate.ClaimsReadOn, log, idx, true, nil, nil)
+	curate.DefaultCarrierAliasAttacher(src, dir, st, log, false)
+	if len(src.CarrierAliases[newEntry.ID]) == 0 {
+		t.Fatalf("static exit source has no alias: %+v", src.CarrierAliases)
+	}
+	corrs := idx.SelectWithAliases(newEntry.ID, settle.DefaultCorrectionGroupID, src.CarrierAliases)
+	if len(corrs) != 1 || corrs[0].Event.Group != oldEntry.ID {
+		t.Fatalf("static exit inherited corrections = %+v, want the old-group exclusion", corrs)
+	}
+}
+
+func TestOffRuntimeOutputIsByteIdenticalWithAndWithoutAliases(t *testing.T) {
+	const today = "2026-12-07"
+	e := synthFollowEntry(t, "synth-off-alias", "Verify the sample valve rating before opening the line.", entry.Interaction, entry.KindRule, false)
+	st := &store.State{
+		Entries:    map[string]*entry.Entry{e.ID: e},
+		ActiveDays: []string{today},
+		Exits:      &entry.Exits{Projects: []entry.KBProject{{ID: "project-orchard", Name: "Orchard"}}},
+	}
+	base := sharedClaimsInput{
+		Mode: curate.ClaimsReadOff,
+		Base: settle.ClaimsContext{},
+		Source: &exitline.ClaimsSource{
+			Mode:    exitline.ClaimsReadOff,
+			Lookup:  store.EntryLookup(st),
+			GroupOf: settle.DefaultCorrectionGroupID,
+		},
+	}
+	withAliases := base
+	srcCopy := *base.Source
+	srcCopy.CarrierAliases = map[string][]settle.CorrectionAlias{
+		e.ID: {{From: "synth-off-alias-old", Kind: settle.CorrectionAliasMerged}},
+	}
+	withAliases.Source = &srcCopy
+
+	compile := func(in sharedClaimsInput) []memsrc.Candidate {
+		opts := newResidentCompileOptions(today, "", in)
+		cands, _ := memsrc.CompileResidentWithOptions(st, nil, memsrc.ResidentBytes, opts)
+		return cands
+	}
+	rawBase, err := json.Marshal(compile(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawAliases, err := json.Marshal(compile(withAliases))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rawBase, rawAliases) {
+		t.Fatalf("off output changed when aliases were present:\nbase=%s\naliases=%s", rawBase, rawAliases)
 	}
 }

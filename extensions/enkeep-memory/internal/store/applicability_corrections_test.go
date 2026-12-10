@@ -1162,3 +1162,94 @@ func TestPreImportBackupSnapshotsBytesWhenLogHasBadLine(t *testing.T) {
 		t.Fatalf("backup is not the exact pre-import byte snapshot")
 	}
 }
+
+func TestStripImportedAppendAcrossInodeWithoutProcessMutex(t *testing.T) {
+	dir := t.TempDir()
+	path := ApplicabilityCorrectionsPath(dir)
+	keep := synthApplicabilityEvent("synth-strip-race-keep", settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, "chats/synth-strip-race-keep")
+	imp := synthImportedWholeSystemEvent("synth-strip-race-imp", settle.ApplicabilityByReading, "draft/synth-strip-race-imp")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{keep, imp}); err != nil {
+		t.Fatal(err)
+	}
+	oldFile, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldFile.Close()
+	if err := syscall.Flock(int(oldFile.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	oldProcessLocking := correctionsProcessLocksEnabled
+	correctionsProcessLocksEnabled = false
+	defer func() { correctionsProcessLocksEnabled = oldProcessLocking }()
+	origFlock := applicabilityFlock
+	defer func() { applicabilityFlock = origFlock }()
+	var lockCalls atomic.Int32
+	openedWriter := make(chan struct{})
+	allowWriter := make(chan struct{})
+	stripAttempt := make(chan struct{})
+	applicabilityFlock = func(fd int, how int) error {
+		if how == syscall.LOCK_EX {
+			switch lockCalls.Add(1) {
+			case 1:
+				close(openedWriter)
+				<-allowWriter
+			case 2:
+				close(stripAttempt)
+			}
+		}
+		return origFlock(fd, how)
+	}
+
+	newEvent := synthApplicabilityEvent("synth-strip-race-new", settle.Place{System: settle.SystemPersona, Project: "project-meadow"}, "chats/synth-strip-race-new")
+	writerErr := make(chan error, 1)
+	go func() {
+		_, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{newEvent})
+		writerErr <- err
+	}()
+	<-openedWriter
+	stripErr := make(chan error, 1)
+	go func() {
+		_, err := StripImportedApplicabilityCorrections(dir, true)
+		stripErr <- err
+	}()
+	<-stripAttempt
+	if err := origFlock(int(oldFile.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-stripErr:
+		if err != nil {
+			t.Fatalf("strip across inode: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("strip did not finish")
+	}
+	close(allowWriter)
+	select {
+	case err := <-writerErr:
+		if err != nil {
+			t.Fatalf("append across inode: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("writer did not finish")
+	}
+	if lockCalls.Load() < 3 {
+		t.Fatalf("lock attempts = %d, want stale-inode retry after strip rename", lockCalls.Load())
+	}
+	evs, issues, ok, err := LoadApplicabilityCorrectionsStrict(dir)
+	if err != nil || !ok || len(issues) != 0 {
+		t.Fatalf("strict load: ok=%v issues=%+v err=%v", ok, issues, err)
+	}
+	got := map[string]bool{}
+	for _, ev := range evs {
+		got[ev.ID] = true
+		if ev.Origin == settle.OriginImport {
+			t.Fatalf("imported line survived strip: %s", ev.ID)
+		}
+	}
+	if !got[keep.ID] || !got[newEvent.ID] {
+		t.Fatalf("kept or concurrently appended line lost: %+v", got)
+	}
+}
