@@ -1021,7 +1021,7 @@ func TestApplicabilityImportWholeSystemAndOriginPreservation(t *testing.T) {
 			{
 				"label": "normal-proj", "entry": "synth-3", "type": "not_applicable_here", "dimension": "place",
 				"place": map[string]any{"system": "persona", "project": "project-orchard"},
-				"by": "user", "basis": userBasis("chats/synth-main-u10"), "reason": "synthetic project exclusion",
+				"by":    "user", "basis": userBasis("chats/synth-main-u10"), "reason": "synthetic project exclusion",
 			},
 			{
 				"label": "whole-sys-user", "entry": "synth-60", "type": "not_applicable_here", "dimension": "place",
@@ -1355,7 +1355,7 @@ func TestApplicabilityImportCarrierProductionEndToEnd(t *testing.T) {
 	eLedger := &entry.Entry{
 		ID: "e-synth-ledger-1", Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
 		Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
-		Text: "Always run valve dry-run checks before opening the greenhouse line.",
+		Text:  "Always run valve dry-run checks before opening the greenhouse line.",
 		Count: 3, First: "2026-11-20", Last: "2026-12-06",
 		Evidence: ledgerEv,
 		Claims:   synthNonDirectClaims(t, "chats/synth-e2e-l1", "2026-12-06", ledgerEv),
@@ -1368,7 +1368,7 @@ func TestApplicabilityImportCarrierProductionEndToEnd(t *testing.T) {
 	eOv := &entry.Entry{
 		ID: "e-synth-ov-1", Facet: entry.Judgement, Grain: entry.Class, Kind: entry.KindTrait,
 		Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
-		Text: "Prefer ceramic pots when repotting winter ferns.",
+		Text:  "Prefer ceramic pots when repotting winter ferns.",
 		Count: 4, First: "2026-11-15", Last: "2026-12-06",
 		Evidence: ovEv,
 		Claims:   synthNonDirectClaims(t, "chats/synth-e2e-ov1", "2026-12-06", ovEv),
@@ -1381,7 +1381,7 @@ func TestApplicabilityImportCarrierProductionEndToEnd(t *testing.T) {
 	ePlain := &entry.Entry{
 		ID: "e-synth-plain-1", Facet: entry.Persona, Grain: entry.Class, Kind: entry.KindTrait,
 		Status: entry.Stable, Origin: entry.SelfReport, Pinned: true, Tagged: true,
-		Text: "Keep greenhouse watering notes brief.",
+		Text:  "Keep greenhouse watering notes brief.",
 		Count: 2, First: "2026-12-01", Last: "2026-12-06",
 		Evidence: plainEv,
 		Claims:   synthNonDirectClaims(t, "chats/synth-e2e-plain", "2026-12-06", plainEv),
