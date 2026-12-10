@@ -17,11 +17,13 @@ import (
 
 func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 	const (
-		today   = "2026-12-10"
-		project = "project-orchard"
-		oldID   = "i-review-old"
-		newID   = "i-review-new"
-		unique  = "Verify the synthetic irrigation rating before the weekly inspection"
+		today    = "2026-12-10"
+		project  = "project-orchard"
+		oldID    = "i-alias-old"
+		newID    = "i-alias-new"
+		keepID   = "i-alias-keep"
+		unique   = "Verify the synthetic irrigation rating before the weekly inspection"
+		keepText = "Label the synthetic seed trays before the weekly inventory"
 	)
 
 	run := func(t *testing.T, withAlias bool) string {
@@ -42,7 +44,7 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 				Export: &entry.ExportText{User: unique},
 				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: project}},
 				Evidence: []entry.Evidence{{
-					Source: entry.SrcAssistant, Ref: "chats/synth-review-static", Day: today,
+					Source: entry.SrcAssistant, Ref: "chats/synth-alias-static", Day: today,
 					Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
 				}},
 			},
@@ -51,7 +53,7 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 		claims := entry.NewClaims()
 		obs, err := entry.NewClaimObs(
 			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: project}}, Ss: entry.ClaimStated, D: true},
-			"", "", "chats/synth-review-static", today, false,
+			"", "", "chats/synth-alias-static", today, false,
 			[]entry.ClaimCoord{{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user", Ws: project}},
 		)
 		if err != nil {
@@ -62,12 +64,17 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 		}
 		claims.SetSeen(c.St.S.Entries[newID].Evidence)
 		c.St.S.Entries[newID].Claims = claims
+		keep := c.St.S.Entries[newID].Clone()
+		keep.ID = keepID
+		keep.Text = keepText
+		keep.Export = &entry.ExportText{User: keepText}
+		c.St.S.Entries[keepID] = keep
 		ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 			At: "2026-12-10T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: oldID,
 			Dimension: settle.CorrectionDimensionPlace,
 			Place:     &settle.Place{System: settle.SystemPersona, Project: project},
 			By:        settle.ApplicabilityByUser,
-			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-review-static-u", Day: today},
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-alias-static-u", Day: today},
 		})
 		if _, _, err := store.AppendApplicabilityCorrections(c.St.Dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
 			t.Fatal(err)
@@ -85,34 +92,24 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 		}
 		defer func() { DefaultCarrierAliasAttacher = previous }()
 
-		if err := c.compileExits(context.Background(), nil, &store.Run{ID: "review-alias", Counts: map[string]int{}}); err != nil {
+		if err := c.compileExits(context.Background(), nil, &store.Run{ID: "alias", Counts: map[string]int{}}); err != nil {
 			t.Fatalf("compileExits(withAlias=%v): %v", withAlias, err)
 		}
 		raw, err := os.ReadFile(filepath.Join(c.St.Dir, "agent", "projects", project+".md"))
-		if os.IsNotExist(err) && withAlias {
-			// The inherited exclusion hides the only project-specific entry before
-			// the project file is created; the control run proves the file exists
-			// without the alias.
-			return ""
-		}
 		if err != nil {
-			var files []string
-			_ = filepath.WalkDir(c.St.Dir, func(path string, d os.DirEntry, walkErr error) error {
-				if walkErr == nil && !d.IsDir() {
-					files = append(files, strings.TrimPrefix(path, c.St.Dir+string(os.PathSeparator)))
-				}
-				return nil
-			})
-			t.Fatalf("read project exit: %v; files=%v", err, files)
+			t.Fatalf("read project exit: %v", err)
 		}
 		return string(raw)
 	}
 
 	withoutAlias := run(t, false)
-	if !strings.Contains(withoutAlias, unique) {
-		t.Fatalf("control run did not export the successor text:\n%s", withoutAlias)
+	if !strings.Contains(withoutAlias, unique) || !strings.Contains(withoutAlias, keepText) {
+		t.Fatalf("control run did not export both project entries:\n%s", withoutAlias)
 	}
 	withAlias := run(t, true)
+	if !strings.Contains(withAlias, keepText) {
+		t.Fatalf("alias-aware project file must keep the unrelated entry:\n%s", withAlias)
+	}
 	if strings.Contains(withAlias, unique) {
 		t.Fatalf("alias-aware daily exit still contains the excluded successor:\n%s", withAlias)
 	}

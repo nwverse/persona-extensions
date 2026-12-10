@@ -135,7 +135,7 @@ func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSourc
 		origBacking := overviewCarrierBackingIDs(p)
 		if p.Lifecycle == overview.Retired {
 			if firstNext := extractOverviewMergeTarget(p.Reason); firstNext != "" {
-				target, live, broken := walkOverviewMergeChain(st, ovSt, src.Overview, baseID, firstNext)
+				target, live, broken := walkOverviewMergeChain(st, ovSt, src.Overview, baseID, firstNext, lookup)
 				if broken != "" {
 					return carrierTarget{
 						id:               id,
@@ -197,7 +197,7 @@ func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSourc
 		if r := src.Ledger.Rules[id]; r != nil {
 			baseIDs := r.BaseEvidenceIDs()
 			if strings.TrimSpace(r.MergedInto) != "" {
-				target, live, broken := walkLedgerMergeChain(st, src.Ledger, id, r.MergedInto)
+				target, live, broken := walkLedgerMergeChain(st, src.Ledger, id, r.MergedInto, lookup)
 				if broken != "" {
 					return carrierTarget{
 						id:               id,
@@ -317,6 +317,27 @@ func newCarrierResolutionLookup(st *store.State, src offlineExitSources, groups 
 					for _, id := range overviewCarrierBackingIDs(p) {
 						add(id)
 					}
+				}
+			}
+		}
+	}
+	// Merge chains can end at any active successor. Include every ledger and
+	// overview backing ID so the same single cold stream can answer those
+	// successor liveness checks without falling back to per-ID scans.
+	if src.Ledger != nil {
+		for _, r := range src.Ledger.Rules {
+			if r != nil {
+				for _, id := range r.BaseEvidenceIDs() {
+					add(id)
+				}
+			}
+		}
+	}
+	if src.Overview != nil {
+		for _, p := range src.Overview.Patterns {
+			if p != nil {
+				for _, id := range overviewCarrierBackingIDs(p) {
+					add(id)
 				}
 			}
 		}
@@ -732,7 +753,11 @@ func walkEntryMergeChain(lookup func(string) *entry.Entry, startID, firstNext st
 	return "", false, "merge_hop_limit"
 }
 
-func walkLedgerMergeChain(st *store.State, s *ledger.State, startID, firstNext string) (target string, live bool, broken string) {
+func walkLedgerMergeChain(st *store.State, s *ledger.State, startID, firstNext string, lookupOpt ...func(string) *entry.Entry) (target string, live bool, broken string) {
+	lookup := store.EntryLookup(st)
+	if len(lookupOpt) > 0 && lookupOpt[0] != nil {
+		lookup = lookupOpt[0]
+	}
 	seen := map[string]bool{startID: true}
 	cur := strings.TrimSpace(firstNext)
 	for hop := 1; hop <= maxCarrierMergeHops; hop++ {
@@ -755,13 +780,17 @@ func walkLedgerMergeChain(st *store.State, s *ledger.State, startID, firstNext s
 			continue
 		}
 		baseIDs := r.BaseEvidenceIDs()
-		active := r.Status.Live() && !s.IsLineageTombstoned(r.ID, baseIDs, r.Text) && len(liveEntriesByIDs(st, baseIDs)) > 0
+		active := r.Status.Live() && !s.IsLineageTombstoned(r.ID, baseIDs, r.Text) && len(liveEntriesByIDsLookup(lookup, baseIDs)) > 0
 		return r.ID, active, ""
 	}
 	return "", false, "merge_hop_limit"
 }
 
-func walkOverviewMergeChain(st, ovSt *store.State, s *overview.State, startBaseID, firstNext string) (target string, live bool, broken string) {
+func walkOverviewMergeChain(st, ovSt *store.State, s *overview.State, startBaseID, firstNext string, lookupOpt ...func(string) *entry.Entry) (target string, live bool, broken string) {
+	lookup := store.EntryLookup(st)
+	if len(lookupOpt) > 0 && lookupOpt[0] != nil {
+		lookup = lookupOpt[0]
+	}
 	seen := map[string]bool{startBaseID: true}
 	cur := strings.TrimSpace(firstNext)
 	for hop := 1; hop <= maxCarrierMergeHops; hop++ {
@@ -788,7 +817,7 @@ func walkOverviewMergeChain(st, ovSt *store.State, s *overview.State, startBaseI
 		}
 		if p.Used() {
 			if exitID := overview.ExitID(ovSt, p); exitID != "" {
-				active := len(liveEntriesByIDs(st, overviewCarrierBackingIDs(p))) > 0
+				active := len(liveEntriesByIDsLookup(lookup, overviewCarrierBackingIDs(p))) > 0
 				return exitID, active, ""
 			}
 		}

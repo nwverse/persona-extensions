@@ -169,6 +169,11 @@ type carrierSnapshots struct {
 	led *ledger.State
 }
 
+// carrierAliasCacheKey deliberately omits the *store.State pointer: page
+// withdrawal compiles equivalent shallow copies of the same state. Published
+// state and live-delta changes advance memGen. An unpublished local mutation
+// in a same-size page substate can therefore reuse this key for that one
+// offline compile; it cannot survive the next published generation.
 type carrierAliasCacheKey struct {
 	gen          uint64
 	stEntriesLen int

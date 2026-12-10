@@ -137,6 +137,9 @@ func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Ru
 				claimsSrc.KnownProjects = kp
 			}
 			if DefaultCarrierAliasAttacher != nil {
+				// Static exit files read corrections by curated entry ID only, so
+				// aliases intentionally use the legacy render state. If these files
+				// later read carrier IDs, this must follow their rendering mode.
 				DefaultCarrierAliasAttacher(claimsSrc, c.St.Dir, c.St.S, loaded, false)
 			}
 		}

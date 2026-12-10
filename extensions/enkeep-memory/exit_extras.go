@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"hash/fnv"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -476,6 +477,7 @@ func attachStaticExitCarrierAliases(src *exitline.ClaimsSource, dir string, st *
 	}
 	offline, err := loadOfflineExitSources(dir)
 	if err != nil {
+		log.Printf("enkeep-memory: static exits: overview or ledger sidecar unavailable; using entry transition aliases only")
 		offline = offlineExitSources{}
 	}
 	ovSt := overview.ExitStateFor(st, unifiedLine)

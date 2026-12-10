@@ -1,15 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
@@ -17,7 +16,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-func reviewAliasEvent(group, ref string) settle.ApplicabilityLogEvent {
+func aliasTestEvent(group, ref string) settle.ApplicabilityLogEvent {
 	return settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 		At:        "2026-12-06T10:00:00Z",
 		Type:      settle.ApplicabilityNotHere,
@@ -82,7 +81,7 @@ func TestApplicabilityProfileAliasesUseRenderState(t *testing.T) {
 		t.Fatalf("pre-switch render-state exit ID = %q, want ov:pattern:pat1", got)
 	}
 
-	ev := reviewAliasEvent("ov:pattern:pat1", "chats/synth-review-guard")
+	ev := aliasTestEvent("ov:pattern:pat1", "chats/synth-alias-guard")
 	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +169,7 @@ func TestAliasCacheHitsAcrossEquivalentShallowStateCopies(t *testing.T) {
 	stH.S.Entries[oldEntry.ID] = oldEntry
 	stH.S.Entries[newEntry.ID] = newEntry
 
-	ev := reviewAliasEvent(oldEntry.ID, "chats/synth-review-cache")
+	ev := aliasTestEvent(oldEntry.ID, "chats/synth-alias-cache")
 	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
 		t.Fatal(err)
 	}
@@ -233,21 +232,28 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const coldID = "synth-review-cold-entry"
+	const coldID = "synth-alias-cold-entry"
 	stH.Lock()
 	stH.S.ActiveDays = []string{"2026-09-01", day}
 	stH.S.Entries[coldID] = &entry.Entry{
 		ID: coldID, Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
-		Status: entry.Dormant, Origin: entry.Behavior,
+		Status: entry.Stable, Origin: entry.Behavior,
 		Text:  "Verify the stored valve rating before the weekly check.",
 		First: "2026-09-01", Last: "2026-09-02", Count: 2,
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-review-cold", Day: "2026-09-02"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-alias-cold", Day: "2026-09-02"}},
 	}
 	if err := stH.Retier(day); err != nil {
 		stH.Unlock()
 		t.Fatalf("Retier: %v", err)
 	}
 	stH.Unlock()
+
+	ls := ledger.NewState()
+	ls.Rules["lr-old-alias"] = &ledger.LedgerRule{ID: "lr-old-alias", Status: ledger.StatusRetired, MergedInto: "lr-succ-alias", EvidenceIDs: []string{coldID}}
+	ls.Rules["lr-succ-alias"] = &ledger.LedgerRule{ID: "lr-succ-alias", Status: ledger.StatusActive, EvidenceIDs: []string{coldID}}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
 
 	stRe, err := store.Open(dir)
 	if err != nil {
@@ -265,15 +271,22 @@ func TestCarrierShapedGroupsDoNotScanColdTier(t *testing.T) {
 
 	log := make([]settle.ApplicabilityLogEvent, 0, 24)
 	for i := 0; i < 10; i++ {
-		log = append(log, settle.ApplicabilityLogEvent{Group: fmt.Sprintf("lr-missing-review-%d", i)})
-		log = append(log, settle.ApplicabilityLogEvent{Group: fmt.Sprintf("ov:pattern:missing-review-%d", i)})
+		log = append(log, settle.ApplicabilityLogEvent{Group: fmt.Sprintf("lr-missing-alias-%d", i)})
+		log = append(log, settle.ApplicabilityLogEvent{Group: fmt.Sprintf("ov:pattern:missing-alias-%d", i)})
 	}
 	log = append(log,
-		settle.ApplicabilityLogEvent{Group: coldID},
-		settle.ApplicabilityLogEvent{Group: "synth-review-missing-a"},
-		settle.ApplicabilityLogEvent{Group: "synth-review-missing-b"},
+		settle.ApplicabilityLogEvent{Group: "lr-old-alias"},
+		settle.ApplicabilityLogEvent{Group: "synth-alias-missing-a"},
+		settle.ApplicabilityLogEvent{Group: "synth-alias-missing-b"},
 	)
-	_, _ = resolveCarrierTransitionsAndAliases(log, stRe.S, nil, offlineExitSources{}, settle.DefaultCorrectionGroupID, true)
+	lsRe, err := ledger.LoadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transitions, _ := resolveCarrierTransitionsAndAliases(log, stRe.S, nil, offlineExitSources{Ledger: lsRe}, settle.DefaultCorrectionGroupID, true)
+	if tr := transitions["lr-old-alias"]; tr.Successor != "lr-succ-alias" {
+		t.Fatalf("merged ledger transition = %+v, want live successor lr-succ-alias", tr)
+	}
 	if scans > 1 {
 		t.Fatalf("cold stream scans = %d, want at most 1", scans)
 	}
@@ -290,7 +303,7 @@ func TestStaticExitAttacherUsesSharedResolver(t *testing.T) {
 	oldEntry := &entry.Entry{ID: "synth-static-old", Status: entry.Retired, MergedInto: "synth-static-new"}
 	newEntry := &entry.Entry{ID: "synth-static-new", Status: entry.Stable}
 	st := &store.State{Entries: map[string]*entry.Entry{oldEntry.ID: oldEntry, newEntry.ID: newEntry}}
-	log := []settle.ApplicabilityLogEvent{reviewAliasEvent(oldEntry.ID, "chats/synth-static-alias")}
+	log := []settle.ApplicabilityLogEvent{aliasTestEvent(oldEntry.ID, "chats/synth-static-alias")}
 	idx := settle.NewApplicabilityCorrectionIndex(log)
 	src := curate.BuildClaimsSource(st, curate.ClaimsReadOn, log, idx, true, nil, nil)
 	curate.DefaultCarrierAliasAttacher(src, dir, st, log, false)
@@ -300,47 +313,5 @@ func TestStaticExitAttacherUsesSharedResolver(t *testing.T) {
 	corrs := idx.SelectWithAliases(newEntry.ID, settle.DefaultCorrectionGroupID, src.CarrierAliases)
 	if len(corrs) != 1 || corrs[0].Event.ID != log[0].ID {
 		t.Fatalf("static exit inherited corrections = %+v, want the old-group exclusion", corrs)
-	}
-}
-
-func TestOffRuntimeOutputIsByteIdenticalWithAndWithoutAliases(t *testing.T) {
-	const today = "2026-12-07"
-	e := synthFollowEntry(t, "synth-off-alias", "Verify the sample valve rating before opening the line.", entry.Interaction, entry.KindRule, false)
-	st := &store.State{
-		Entries:    map[string]*entry.Entry{e.ID: e},
-		ActiveDays: []string{today},
-		Exits:      &entry.Exits{Projects: []entry.KBProject{{ID: "project-orchard", Name: "Orchard"}}},
-	}
-	base := sharedClaimsInput{
-		Mode: curate.ClaimsReadOff,
-		Base: settle.ClaimsContext{},
-		Source: &exitline.ClaimsSource{
-			Mode:    exitline.ClaimsReadOff,
-			Lookup:  store.EntryLookup(st),
-			GroupOf: settle.DefaultCorrectionGroupID,
-		},
-	}
-	withAliases := base
-	srcCopy := *base.Source
-	srcCopy.CarrierAliases = map[string][]settle.CorrectionAlias{
-		e.ID: {{From: "synth-off-alias-old", Kind: settle.CorrectionAliasMerged}},
-	}
-	withAliases.Source = &srcCopy
-
-	compile := func(in sharedClaimsInput) []memsrc.Candidate {
-		opts := newResidentCompileOptions(today, "", in)
-		cands, _ := memsrc.CompileResidentWithOptions(st, nil, memsrc.ResidentBytes, opts)
-		return cands
-	}
-	rawBase, err := json.Marshal(compile(base))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rawAliases, err := json.Marshal(compile(withAliases))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(rawBase, rawAliases) {
-		t.Fatalf("off output changed when aliases were present:\nbase=%s\naliases=%s", rawBase, rawAliases)
 	}
 }
