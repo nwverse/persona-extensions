@@ -1358,7 +1358,7 @@ func (s *State) Proposal(id string) *Proposal {
 const Version = 2
 
 // CurrentReaderVersion is the highest state.json min_reader_version this binary understands.
-// v2 introduces B″-min MemberSummary projections and cold format v2 person_index.
+// v2 introduces MemberSummary projections and cold format v2 person_index.
 const CurrentReaderVersion = 2
 
 func checkMinReaderVersion(minVer int) error {

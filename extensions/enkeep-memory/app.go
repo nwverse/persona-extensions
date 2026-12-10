@@ -79,7 +79,7 @@ type app struct {
 	memCache       memorySourceCache  // immutable snapshot-keyed cache (memory_source.go)
 	ppSF           personPortraitsSF  // singleflight guard for cold PersonPortraits rebuilds
 	extrasSF       extrasBuildSF      // singleflight guard for cold buildExtras rebuilds
-	// WP-2.3 frozen W2 surface: w2FreezeMu serializes compilation and the
+	// Frozen self-card/atlas surface: w2FreezeMu serializes compilation and the
 	// freeze sidecar writes so concurrent memory.entries pages (the hub pages
 	// the pool) cannot race the ledger or rebuild the surface per page.
 	// w2FreezeCache is the process-local dedup for one freeze key;
@@ -88,7 +88,7 @@ type app struct {
 	w2FreezeMu             sync.Mutex
 	w2FreezeCache          *w2FreezeCacheEntry
 	lastFast               time.Time           // the correction fast path's last look (curate.RunFast)
-	fastRunning            bool                // true while RunFast executes concurrently with Daily/Weekly (v0.7 D8)
+	fastRunning            bool                // true while RunFast executes concurrently with Daily/Weekly
 	deltaHooksOnce         sync.Once           // binds LiveDelta callbacks onto a.c once
 	deltaDrainMu           sync.Mutex          // protects singleflight background LiveDelta drainer & Close() wakeup
 	deltaDrainActive       bool                // true while runLiveDeltaDrainWorker is running
@@ -147,7 +147,7 @@ type app struct {
 	appWarnMu      sync.Mutex
 	lastAppWarnKey string
 
-	// History Lane H2 sidecar root (history/ under the data dir), lazily opened only when
+	// History Lane discovery sidecar root (history/ under the data dir), lazily opened only when
 	// history_lane.enabled is true and a chats kb.changed hint arrives. Nil until then, so
 	// a default install creates no history/ directory and performs zero sidecar writes.
 	histMu    sync.Mutex
@@ -169,7 +169,7 @@ type app struct {
 	// wirePlaces keeps the persisted wire-places-cache.json copy and singleflight
 	// async refresher for WirePlaceIndex snapshots (wire_places_cache.go).
 	wirePlaces wirePlacesState
-	// claimsLogMu protects the latest sanitized applicability-corrections log
+	// claimsLogMu protects the latest content-free applicability-corrections log
 	// readability status surfaced in enkeep_rerun_status when claims_read=on.
 	claimsLogMu     sync.Mutex
 	claimsLogHealth claimsLogHealthSnapshot
@@ -254,7 +254,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		withConversations.Logf = func(f string, args ...any) { log.Printf("enkeep-memory: "+f, args...) }
 		var h hubapi.Hub = hubapi.None{}
 		if hh := hubapi.FromEnv(); hh != nil {
-			hh.Call = hub.Call // assistant.memory (H2) is an RPC, not a route
+			hh.Call = hub.Call // assistant.memory is an RPC, not a route
 			h = hh
 		}
 		a.hubAPI = h
@@ -272,8 +272,8 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.c = &curate.Curator{Src: src, Model: model.Hub{H: hub, Extension: info.ID, Route: route, RouteRef: a.routeRef}, St: st, Cfg: cfg, Loc: loc,
 		Lang: in.Hub.Locale, Extension: info.ID, Logf: func(f string, args ...any) { log.Printf(f, args...) }, Live: &curate.Live{},
 		Collect: collect, Hub: a.hubAPI, Cards: curate.PeopleCards{},
-		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent, design v2
-		// §4.7); every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
+		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent);
+		// every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
 	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
 	a.c.SetPauseBackground(cfg.PauseBackground)
@@ -580,7 +580,7 @@ func (a *app) schedule(ctx context.Context) {
 	defer t.Stop()
 	for {
 		a.tick(ctx)
-		// W3 History Lane: after primary-pass scheduling, launch a low-priority
+		// History Lane executor: after primary-pass scheduling, launch a low-priority
 		// lane round when enabled/in-window; the hook itself is a zero-cost no-op
 		// for the default disabled config and yields to any primary pass.
 		a.maybeRunHistory(ctx)
@@ -594,7 +594,7 @@ func (a *app) schedule(ctx context.Context) {
 
 // fast runs the correction fast path (curate.RunFast) independently of a.running and c.runMu,
 // appending directly to live-delta.jsonl so real-time corrections reach Band 0 and local recall
-// immediately even while Daily/Weekly runs (v0.7 D8).
+// immediately even while Daily/Weekly runs.
 func (a *app) fast(ctx context.Context) {
 	a.ensureLiveDeltaHooks()
 	a.mu.Lock()
@@ -835,7 +835,7 @@ func (a *app) weeklyCheckpoint() *curate.WeeklyCheckpoint {
 	return cp
 }
 
-// runtimeHealth computes lock-free runtime memory, hot/cold storage sizes, and §2.4.3 alerts.
+// runtimeHealth computes lock-free runtime memory, hot/cold storage sizes, and health alerts.
 func (a *app) runtimeHealth() memguard.RuntimeHealth {
 	sample := memguard.Sample()
 	var stateBytes int64
@@ -874,7 +874,7 @@ func (a *app) tick(ctx context.Context) {
 		return
 	}
 	a.retryAfterPause()
-	// v0.7 D8 / v0.8 P2-B: Fast-Path runs lock-free via LiveDelta / fast-seen.json and MUST NOT be blocked by Daily/Weekly/Backfill.
+	// Fast-Path runs lock-free via LiveDelta / fast-seen.json and MUST NOT be blocked by Daily/Weekly/Backfill.
 	if every := time.Duration(c.Config().FastMinutes) * time.Minute; every > 0 {
 		a.mu.Lock()
 		due := nowFn().Sub(a.lastFast) >= every
@@ -906,7 +906,7 @@ func (a *app) tick(ctx context.Context) {
 		}
 		return
 	}
-	// The weekly pass, once due, goes before the reruns (design v2 §4.7: reruns are the low-priority queue; a long
+	// The weekly pass, once due, goes before the reruns (reruns are the low-priority queue; a long
 	// backfill must not hold the week's consolidation back). If weekly-checkpoint.json still exists for lastWeek
 	// (e.g. crash between S11 and S12c), weeklyDone stays false even though S11 wrote Runs, guaranteeing S12 resumes.
 	monday := now.AddDate(0, 0, -int((now.Weekday()+6)%7))
@@ -999,7 +999,7 @@ func (a *app) pruneRerunQueue() {
 	}
 	a.c.St.Unlock()
 	// Days were read again: every entry's status is settled again as of today, counting only the days really
-	// read (design v2 §11.3 and D.5, E4: resettle after the reruns, not only at the end of the batch, so the long
+	// read (resettle after the reruns, not only at the end of the batch, so the long
 	// backfill never leaves entries dormant on days still waiting); what enkeep_resettle applies. Idempotent.
 	if r, err := a.c.Resettle(a.localDay(), true); err != nil {
 		log.Printf("enkeep-memory: resettle after the reruns: %v", err)
@@ -1469,7 +1469,7 @@ func (a *app) buildRoute(cfg curate.Config, dir string, loc *time.Location) *mod
 }
 
 // costLine writes the cost of the calendar day period (in the hub's time zone), the total and the reruns' total
-// into the run log, as notes of the day's daily run (design v2 §4.7). The store's lock is held by the caller.
+// into the run log, as notes of the day's daily run. The store's lock is held by the caller.
 func (a *app) costLine(period string) {
 	rt := a.currentRoute()
 	if rt == nil || rt.Stats == nil {
@@ -1757,7 +1757,7 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 			if kind == "projects" || kind == "project" {
 				a.scheduleWirePlacesRefresh("kb.changed:projects", true)
 			}
-			// H2 History Lane: durable chats message-change hint. Disabled by default and
+			// History Lane discovery: durable chats message-change hint. Disabled by default and
 			// fully best-effort; the watermark/fingerprint reconciliation is authoritative.
 			a.noteHistoryDirty(e.KBChangedEvent, e.Source)
 		}
@@ -1782,7 +1782,7 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 			} else {
 				a.invalidateRulebookCache("")
 			}
-			// Path D (v0.6 P0-8): Hub assistant.entries.changed(status="wrong") for non-rulebook entries
+			// Hub mark-wrong path: Hub assistant.entries.changed(status="wrong") for non-rulebook entries
 			// propagates into shared lineage tombstones across local L0, ledger, and portrait + invalidates caches.
 			if strings.EqualFold(strings.TrimSpace(ev.Status), "wrong") && rb == "" {
 				a.handleHubMarkWrong(ctx, ev.ID, ev.RecordID, ev.Text, ev.Reason)
@@ -2040,7 +2040,7 @@ func (a *app) ledgerPolicy() ledger.Policy {
 // serviceAsOfDay returns the explicit as-of day (YYYY-MM-DD) for the service exit path:
 // when `serve -as-of` is explicitly provided it returns that day; otherwise it returns yesterday
 // (today - 1 day) in the curator's local timezone so online and offline cutoff slices share one
-// explicit as-of definition without any environment variable override (v0.8 P0-11 / D4).
+// explicit as-of definition without any environment variable override.
 func (a *app) serviceAsOfDay() string {
 	if a != nil && a.asOfDay != "" {
 		return a.asOfDay
@@ -2052,7 +2052,7 @@ func (a *app) serviceAsOfDay() string {
 }
 
 // ledgerResidentItems projects the ledger for portrait builds exactly as memory_source.go projects it for the
-// resident exit: st backs each rule's provenance (Scheme A quotes, scene types, high-start corrections) so
+// resident exit: st backs each rule's provenance (user quotes counted by MeetsSchemeA, scene types, high-start corrections) so
 // StandingQualified and HotSlotEligible agree with the live exit under the same policy.
 func (a *app) ledgerResidentItems(st *store.State) []entry.ResidentLedgerItem {
 	if ls := a.ledgerSnapshot(); ls != nil {
@@ -2372,7 +2372,7 @@ func (a *app) runV05PostWeekly(ctx context.Context, asOfDay string) {
 	_ = a.runPostWeeklyPortraitRefresh(ctx, asOfDay)
 }
 
-// --- Shared Lineage Tombstone Writebacks (Paths A/B/C/D, P0-8) & I-8 Collateral Observability ---
+// --- Shared Lineage Tombstone Writebacks (UI/Marks/Tool/Hub) & Collateral Observability ---
 
 type lineageSpec struct {
 	LedgerRef   string
@@ -2401,7 +2401,7 @@ func isLedgerRuleIDStr(id string) bool {
 }
 
 // sharedRejectedLineages returns the merged read-only slice of shared lineage tombstones across ledger,
-// portrait, and any un-drained LiveDelta tombstones/restores (v0.7 D8).
+// portrait, and any un-drained LiveDelta tombstones/restores.
 func (a *app) sharedRejectedLineages() []entry.LineageTombstone {
 	var out []entry.LineageTombstone
 	if ls := a.ledgerSnapshot(); ls != nil && len(ls.RejectedLineages) > 0 {
@@ -2537,7 +2537,7 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 
 	var specs []lineageSpec
 	// tombEntries are the entries that actually received a NEW wrong verdict in
-	// this call; the WP-1.4 corrections.jsonl double-key tombstone sync uses them
+	// this call; the corrections.jsonl double-key tombstone sync uses them
 	// (an entry already marked wrong is a no-op and must not duplicate events).
 	var tombEntries []*entry.Entry
 	for _, rawID := range ids {
@@ -2614,7 +2614,7 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 		a.syncLedgerRejection(sp.LedgerRef, sp.EvidenceIDs, sp.Text, markedBy, today, reason, "")
 		a.syncPortraitRejectionLocked(sp.LedgerRef, sp.EvidenceIDs, sp.Text, markedBy, now, reason)
 	}
-	// WP-1.4 I-5: persist double-key tombstones (value fingerprint + primary
+	// Persist double-key tombstones (value fingerprint + primary
 	// evidence coordinate) for slot-identifiable entries. This runs for the
 	// enkeep_mark_wrong tool, the marks-queue drain and Hub mark-wrong events
 	// alike; it is unconditional on settle_v2 so marks made while the switch
@@ -2626,7 +2626,7 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 	return markedLabels, missing, l0Changed
 }
 
-// handleHubMarkWrong implements Path D (v0.6 P0-8): when Hub emits assistant.entries.changed with
+// handleHubMarkWrong handles Hub mark-wrong notifications: when Hub emits assistant.entries.changed with
 // status="wrong" for a non-rulebook entry, propagate the rejection into local L0, ledger, portrait,
 // shared lineage tombstones, and invalidate memory caches immediately.
 func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, reason string) {
@@ -2664,7 +2664,7 @@ func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, r
 
 	if a.c != nil && a.c.St != nil {
 		a.ensureLiveDeltaHooks()
-		// Step 1 (v0.7 D8): durably append LiveDelta tombstone lock-free so local exits suppress immediately (< 1s).
+		// Step 1: durably append LiveDelta tombstone lock-free so local exits suppress immediately (< 1s).
 		deltaEvs, _ := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaMarkWrong, candIDs, "hub_mark_wrong", reason, text)
 		appended, _, aerr := a.c.St.LiveDelta().AppendBatch(deltaEvs)
 		if aerr != nil {
@@ -2726,7 +2726,7 @@ func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, r
 	a.warmMemoryPoolAsync()
 }
 
-// tombstoneHealthSummary computes lock-free shared tombstone counts and non-origin collateral hits (v0.6 I-8)
+// tombstoneHealthSummary computes lock-free shared tombstone counts and non-origin collateral hits
 // across both ledger-state.json and portrait.json for display on the health page.
 func (a *app) tombstoneHealthSummary() tombstoneHealthSummary {
 	var out tombstoneHealthSummary

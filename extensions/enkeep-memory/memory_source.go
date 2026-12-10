@@ -31,7 +31,7 @@ import (
 // memorySourceID is the memory_sources contribution's id (persona-extension.json).
 const memorySourceID = "memory"
 
-// standingProfile resolves the WP-1.5 standing nucleus profile for memory.entries and ExitTrace
+// standingProfile resolves the standing nucleus profile for memory.entries and ExitTrace
 // compilation. Precedence (highest first):
 //  1. ENKEEP_STANDING_PROFILE environment override (ops/testing, same convention as
 //     ENKEEP_OVERVIEW_STANDING / ENKEEP_STANDING_AUTO_PROMOTE);
@@ -142,7 +142,7 @@ type extrasCacheKey struct {
 	ptTombstonesLen     int
 	rbCacheVersion      uint64
 	includeAllLedger    bool
-	promoteMode         string // I-3 standing_auto_promote: shadow and active compile different extras
+	promoteMode         string // standing_auto_promote: shadow and active compile different extras
 	ovStanding          string // v0.7 overview_standing: single keeps overview patterns recall-only
 	ovWithState         bool   // true when overview.ExitStateFor supplies live state to overview exits
 	unifiedLine         bool   // true when upstream carriers emit raw fields for unified exitline formatting
@@ -282,7 +282,7 @@ func (a *app) invalidateMemoryCaches() {
 		a.c.St.LiveDelta().ClearOverlayCache()
 	}
 	memsrc.ClearPagePoolCache()
-	// Drop the process-local W2 freeze dedup cache; the on-disk freeze ledger
+	// Drop the process-local self-card/atlas freeze dedup cache; the on-disk freeze ledger
 	// and frozen surface remain the durable same-day snapshot.
 	a.w2FreezeMu.Lock()
 	a.w2FreezeCache = nil
@@ -707,7 +707,7 @@ func (a *app) recordClaimsLogHealth(claimsIn sharedClaimsInput) {
 }
 
 // claimsCorrectionLogStatusLine reports unreadable applicability-corrections
-// log state in enkeep_rerun_status (count, stopped flag, and sanitized reason;
+// log state in enkeep_rerun_status (count, stopped flag, and content-free reason;
 // never entry text) whenever claims_read=on fell back fail-closed to off.
 func (a *app) claimsCorrectionLogStatusLine() string {
 	if a == nil || a.c == nil || a.claimsReadMode() != curate.ClaimsReadOn {
@@ -755,7 +755,7 @@ func (a *app) claimsSourceForState(st *store.State) *exitline.ClaimsSource {
 // buildExtras assembles the overview L1 extras plus the v0.5 carrier Extra (ledger rules, 10-dim portrait,
 // and Focus people dual-channel exports) and v0.6 read-only Hub rulebook.Cache dedup & tombstone carrier Extras,
 // cached by immutable snapshot pointers so multi-page memory.entries reads and UI subpages avoid redundant O(N) rebuilds.
-// asOfDay is passed explicitly all the way through ledger, Focus people, and memsrc compilation (P0-11 / D4).
+// asOfDay is passed explicitly all the way through ledger, Focus people, and memsrc compilation.
 func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string) []memsrc.Extra {
 	gen := a.memCacheGeneration()
 	isApp := a.standingProfile() == memsrc.StandingProfileApplicability
@@ -1138,9 +1138,9 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 			return memsrc.Result{}, memsrc.Counts{}, err
 		}
 	}
-	// WP-2 Wave-2 consumption surface (self card + value-free atlas + core
+	// Self-card/atlas consumption surface (self card + value-free atlas + core
 	// nucleus), frozen per day with C0/C1 correction break. Off by default;
-	// when disabled p.W2 stays nil and the path is the unchanged one.
+	// when disabled the self-card surface field stays nil and the standard path runs unchanged.
 	if a.selfcardAtlasEnabled() && a.c != nil && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != "" {
 		surface, err := a.w2FrozenSurfaceWithSnapshots(eff, asOfDay, extras, memGen, claimsIn, active, snaps)
 		if err != nil {
@@ -1189,7 +1189,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	}
 	active, reincluded := a.wireApplicabilityFlags()
 	// Keep WireApplicability intact so warm builds the wireBacking=true poolBase
-	// reused by the first real W2 read; only gate audit board publication when
+	// reused by the first self-card surface read; only gate audit board publication when
 	// selfcard_atlas is active so status lists only Hub-serving pools.
 	w2Serving := a.selfcardAtlasEnabled() && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != ""
 	wp := memsrc.Params{
@@ -1307,22 +1307,21 @@ func (a *app) memoryReading() string {
 		n.Withheld, n.Capped, memsrc.HubPoolMost)
 }
 
-// --- WP-2 Wave 2 consumption-layer adapter ---------------------------------
+// --- Self-card and value-free atlas consumption-layer adapter --------------
 //
-// These functions are the orchestration half of WP-2.1..WP-2.3: they project
+// These functions are the app-layer orchestration half of selfcard_atlas: they project
 // the persisted state through the shared curate slot resolver and the pure
 // settle package, assemble the value-free atlas inputs, and apply the
-// once-per-day freeze gate. All rendering, budgets, the I-7 defense and the
+// once-per-day freeze gate. All rendering, budgets, the value-leak substring defense and the
 // exit-gate checks live in internal/memsrc as pure, tested code. The switch is
 // selfcard_atlas (default false); with it off none of this runs on the read
 // path.
 
-// w2FlagSettleV2W0Retired mirrors curate.flagSettleV2W0Retired (unexported in
-// the curate package, which this work package does not modify): a W0
-// transition seed retired by the v2 pass must never re-enter the W2 projection.
+// w2FlagSettleV2W0Retired mirrors curate.flagSettleV2W0Retired (unexported in the curate package):
+// a transition seed retired by the v2 pass must never re-enter the self-card projection.
 const w2FlagSettleV2W0Retired = "settle_v2:w0_seed_retired"
 
-// selfcardAtlasEnabled resolves the WP-2 switch with the same nil-safe receiver
+// selfcardAtlasEnabled resolves the selfcard_atlas switch with the same nil-safe receiver
 // convention as standingProfile.
 func (a *app) selfcardAtlasEnabled() bool {
 	if a == nil || a.c == nil {
@@ -1593,7 +1592,7 @@ func (a *app) wireApplicabilityStatusLine() string {
 }
 
 // w2SlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only
-// W2 projection: deleted entries, W0-retired seeds, entries whose last verdict
+// self-card projection: deleted entries, v2-retired transition seeds, entries whose last verdict
 // is wrong and non-live rows are excluded so counter-examples cannot reach the
 // self card.
 func w2SlotEntryEligible(e *entry.Entry) bool {
@@ -1613,7 +1612,7 @@ func w2SlotEntryEligible(e *entry.Entry) bool {
 
 // w2IsSelfCoreSlot reports whether a canonical slot key is one of the locked 15
 // user "self" core rows. Namespaced keys such as "person:x|career.level" stay
-// isolated generic slots even when the bare attribute matches (G12).
+// isolated generic slots even when the bare attribute matches.
 func w2IsSelfCoreSlot(slot string) bool {
 	canon := settle.CanonicalSlotKey(slot)
 	ns, bare := "", canon
@@ -1700,7 +1699,7 @@ func w2SlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, cla
 			continue
 		}
 		// rule/trait keep the legacy promotion channel and never project to the
-		// self card; the W2 core table is identity/fact slots only.
+		// self card; the self-card core table is identity/fact slots only.
 		if e.Kind == entry.KindRule || e.Kind == entry.KindTrait {
 			continue
 		}
@@ -1863,7 +1862,7 @@ func w2RuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleCluster {
 
 // buildW2AtlasInput projects the value-free atlas source data from state,
 // overview and ledger. Every dynamic field is counts, stable IDs/handles or
-// controlled category placeholders; the memsrc builder applies the I-7
+// controlled category placeholders; the memsrc builder applies the value-leak
 // substring defense against the settled core values.
 func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, lang string) memsrc.AtlasInput {
 	in := memsrc.AtlasInput{Lang: lang}
@@ -2010,7 +2009,7 @@ func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, l
 					}
 					// Only tasks explicitly attributed to THIS project count.
 					// A task without a project attribute is unattributed and must
-					// not be counted into every project (round-1 P0-1); tasks
+					// not be counted into every project; tasks
 					// attributed to another project are skipped too.
 					proj := strings.TrimSpace(n.Attrs["project"])
 					if proj == "" || !strings.EqualFold(proj, name) {
@@ -2040,7 +2039,7 @@ func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, l
 	return in
 }
 
-// w2FreezeCacheEntry is the process-local dedup of one frozen W2 surface for a
+// w2FreezeCacheEntry is the process-local dedup of one frozen self-card/atlas surface for a
 // freeze key (natural day + core correction sequence + memory-cache generation).
 type w2FreezeCacheEntry struct {
 	key     string
@@ -2049,7 +2048,7 @@ type w2FreezeCacheEntry struct {
 
 // memCacheGeneration returns the monotonic memory-cache generation under its
 // RLock. It is a cheap state-revision signal: invalidateMemoryCaches bumps it
-// and clears the W2 freeze cache.
+// and clears the self-card/atlas freeze cache.
 func (a *app) memCacheGeneration() uint64 {
 	if a == nil {
 		return 0
@@ -2059,8 +2058,8 @@ func (a *app) memCacheGeneration() uint64 {
 	return a.memCache.gen
 }
 
-// w2FrozenSurface compiles the W2 surface for the current state and applies the
-// WP-2.3 freeze gate. Concurrent memory.entries pages serialize on
+// w2FrozenSurface compiles the self-card/atlas surface for the current state and applies the
+// once-per-day freeze gate. Concurrent memory.entries pages serialize on
 // w2FreezeMu and reuse the process-local cache for the same freeze key, so a
 // 38-page hub read compiles once instead of 38 times and cannot race the freeze
 // sidecars. Only the first call per key compiles and persists; a new day, a

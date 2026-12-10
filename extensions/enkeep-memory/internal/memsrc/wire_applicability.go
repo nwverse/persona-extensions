@@ -1681,7 +1681,7 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 	return &wirePoolState{byID: byID, audit: audit}
 }
 
-// buildW2WirePoolState evaluates every unique item in a W2 surface + base pool
+// buildW2WirePoolState evaluates every unique item in a self-card surface + base pool
 // snapshot once, producing the same deduplicated audit semantics as buildWirePoolState.
 func buildW2WirePoolState(st *store.State, w2Items []item, baseItems []compactItem, baseEnd int, skipBase func(string) bool, opts WireFoldOptions) *wirePoolState {
 	seen := make(map[string]bool, len(w2Items)+baseEnd)

@@ -12,6 +12,10 @@
   - `applicability-import -apply` creates the pre-import snapshot only while no `origin="import"` line exists, treats the existing log as a byte snapshot even when it contains malformed lines, rotates prior snapshots by parsed timestamp and sequence, keeps three automatic snapshots, and reports pruning failures as warnings instead of aborting an otherwise valid import.
   - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
 
+## 0.7.37
+
+- Comments and report labels now describe runtime behavior.
+
 ## 0.7.36
 
 - **Stop automatic violation-count hard escalation, narrow correction detection to explicit correction entries, and restrict automatic permission-polarity relaxation.**
