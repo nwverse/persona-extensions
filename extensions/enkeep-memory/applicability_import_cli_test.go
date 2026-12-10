@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -17,7 +18,13 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -80,7 +87,7 @@ func readingBasis(ref string) map[string]any {
 }
 
 // synthImportInput is a synthetic one-off batch: narrowings, a reshaped
-// main-conversation rule, reading narrowings and two side-by-side pairs.
+// main-conversation rule, and reading narrowings.
 func synthImportInput() map[string]any {
 	return map[string]any{
 		"events": []map[string]any{
@@ -94,11 +101,37 @@ func synthImportInput() map[string]any {
 			{"label": "worker-reading-a", "entry": "synth-62", "type": "not_applicable_here", "dimension": "actor", "actor": "worker", "by": "reading", "basis": readingBasis("draft/synth-row-62")},
 			{"label": "worker-reading-b", "entry": "synth-84", "type": "not_applicable_here", "dimension": "actor", "actor": "worker", "by": "reading", "basis": readingBasis("draft/synth-row-84")},
 		},
-		"pairs": []map[string]any{
-			{"label": "pair-a", "a": "synth-12", "b": "synth-74", "by": "reading", "basis": readingBasis("draft/synth-pair-1")},
-			{"label": "pair-b", "a": "synth-58", "b": "synth-70", "by": "reading", "basis": readingBasis("draft/synth-pair-2")},
-		},
 	}
+}
+
+// seedSynthPairs writes two pre-existing pair lines directly to
+// applicability-pairs.jsonl so -revoke pair tests exercise revocation without
+// relying on batch pair import (which is refused while no runtime reads pairs).
+func seedSynthPairs(t *testing.T, dir string) []string {
+	t.Helper()
+	p1 := store.FinalizeApplicabilityPairEvent(store.ApplicabilityPairEvent{
+		At:     "2026-12-07T10:00:00Z",
+		Type:   store.ApplicabilityPairType,
+		A:      "synth-12",
+		B:      "synth-74",
+		By:     settle.ApplicabilityByReading,
+		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-pair-1", Day: "2026-12-06"},
+		Reason: "synthetic pair a",
+	})
+	p2 := store.FinalizeApplicabilityPairEvent(store.ApplicabilityPairEvent{
+		At:     "2026-12-07T10:00:00Z",
+		Type:   store.ApplicabilityPairType,
+		A:      "synth-58",
+		B:      "synth-70",
+		By:     settle.ApplicabilityByReading,
+		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-pair-2", Day: "2026-12-06"},
+		Reason: "synthetic pair b",
+	})
+	written, _, err := store.AppendApplicabilityPairs(dir, []store.ApplicabilityPairEvent{p1, p2})
+	if err != nil || len(written) != 2 {
+		t.Fatalf("seedSynthPairs: written=%v err=%v", written, err)
+	}
+	return written
 }
 
 func synthImportExpect() map[string]any {
@@ -189,7 +222,7 @@ func TestApplicabilityImportDryRunWritesNothing(t *testing.T) {
 	if after := snapshotTree(t, dir); after != before {
 		t.Fatalf("dry run changed the state directory:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
-	if rep.Mode != "dry_run" || rep.Written != 0 || len(rep.Events) != 9 || len(rep.Pairs) != 2 {
+	if rep.Mode != "dry_run" || rep.Written != 0 || len(rep.Events) != 9 || len(rep.Pairs) != 0 {
 		t.Fatalf("report header = mode %s written %d events %d pairs %d", rep.Mode, rep.Written, len(rep.Events), len(rep.Pairs))
 	}
 	for _, ev := range rep.Events {
@@ -244,31 +277,25 @@ func TestApplicabilityImportTwiceWritesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Mode != "write" || rep.Written != 11 || rep.Skipped != 0 {
+	if rep.Mode != "write" || rep.Written != 9 || rep.Skipped != 0 {
 		t.Fatalf("first run: mode %s written %d skipped %d", rep.Mode, rep.Written, rep.Skipped)
 	}
 	logBytes, err := os.ReadFile(store.ApplicabilityCorrectionsPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pairBytes, err := os.ReadFile(store.ApplicabilityPairsPath(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
 	if n := bytes.Count(logBytes, []byte("\n")); n != 9 {
 		t.Fatalf("log lines = %d, want 9", n)
 	}
-	if n := bytes.Count(pairBytes, []byte("\n")); n != 2 {
-		t.Fatalf("pair lines = %d, want 2", n)
+	if _, err := os.Stat(store.ApplicabilityPairsPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("pairs file must not be created when no pairs are written: err=%v", err)
 	}
-	for _, p := range []string{store.ApplicabilityCorrectionsPath(dir), store.ApplicabilityPairsPath(dir)} {
-		info, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Fatalf("%s: perm %o, want 0600", filepath.Base(p), perm)
-		}
+	info, err := os.Stat(store.ApplicabilityCorrectionsPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("%s: perm %o, want 0600", store.ApplicabilityCorrectionsFile, perm)
 	}
 
 	// A later run of the same input: nothing new.
@@ -277,7 +304,7 @@ func TestApplicabilityImportTwiceWritesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep2.Written != 0 || rep2.Skipped != 11 {
+	if rep2.Written != 0 || rep2.Skipped != 9 {
 		t.Fatalf("second run: written %d skipped %d", rep2.Written, rep2.Skipped)
 	}
 	for _, ev := range rep2.Events {
@@ -286,9 +313,8 @@ func TestApplicabilityImportTwiceWritesOnce(t *testing.T) {
 		}
 	}
 	logAgain, _ := os.ReadFile(store.ApplicabilityCorrectionsPath(dir))
-	pairAgain, _ := os.ReadFile(store.ApplicabilityPairsPath(dir))
-	if !bytes.Equal(logBytes, logAgain) || !bytes.Equal(pairBytes, pairAgain) {
-		t.Fatal("the second run changed a file")
+	if !bytes.Equal(logBytes, logAgain) {
+		t.Fatal("the second run changed the log file")
 	}
 	// Written lines read back cleanly and keep their grades.
 	events, issues, err := store.LoadApplicabilityCorrections(dir)
@@ -316,13 +342,14 @@ func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seededPairs := seedSynthPairs(t, dir)
 	var target, pairID string
 	for _, ev := range rep.Events {
 		if ev.Entry == "synth-60" {
 			target = ev.ID
 		}
 	}
-	pairID = rep.Pairs[0].ID
+	pairID = seededPairs[0]
 	stateBefore, _ := os.ReadFile(filepath.Join(dir, "state.json"))
 	logBefore, _ := os.ReadFile(store.ApplicabilityCorrectionsPath(dir))
 	pairsBefore, _ := os.ReadFile(store.ApplicabilityPairsPath(dir))
@@ -434,8 +461,31 @@ func TestApplicabilityImportRefusesWholeBatch(t *testing.T) {
 		"unknown entry": func(in map[string]any) {
 			in["events"].([]map[string]any)[0]["entry"] = "synth-not-in-state"
 		},
-		"unknown pair entry": func(in map[string]any) {
-			in["pairs"].([]map[string]any)[0]["a"] = "synth-not-in-state"
+		"pairs refused without runtime reader": func(in map[string]any) {
+			in["pairs"] = []map[string]any{
+				{"label": "pair-a", "a": "synth-12", "b": "synth-74", "by": "reading", "basis": readingBasis("draft/synth-pair-1")},
+			}
+		},
+		"portrait carrier refused": func(in map[string]any) {
+			in["events"].([]map[string]any)[0]["entry"] = "pt-0011223344"
+		},
+		"whole_system on project exclusion refused": func(in map[string]any) {
+			e := in["events"].([]map[string]any)[0]
+			e["dimension"] = "place"
+			delete(e, "actor")
+			e["place"] = map[string]any{"system": "persona", "project": "project-orchard"}
+			e["whole_system"] = true
+		},
+		"whole_system on actor exclusion refused": func(in map[string]any) {
+			in["events"].([]map[string]any)[0]["whole_system"] = true
+		},
+		"whole_system on applies_here_too refused": func(in map[string]any) {
+			e := in["events"].([]map[string]any)[0]
+			e["type"] = "applies_here_too"
+			e["dimension"] = "place"
+			delete(e, "actor")
+			e["place"] = map[string]any{"system": "persona"}
+			e["whole_system"] = true
 		},
 		"revoke of an unknown id": func(in map[string]any) {
 			in["events"] = append(in["events"].([]map[string]any), map[string]any{
@@ -528,6 +578,7 @@ func TestApplicabilityImportLeavesFactCorrectionReadersUnchanged(t *testing.T) {
 	}
 	raw1, read1, card1 := snapshot()
 
+	seededPairs := seedSynthPairs(t, dir)
 	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, synthImportInput())})
 	if err != nil {
 		t.Fatal(err)
@@ -535,7 +586,7 @@ func TestApplicabilityImportLeavesFactCorrectionReadersUnchanged(t *testing.T) {
 	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: rep.Events[0].ID, Reason: "synthetic"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: rep.Pairs[0].ID, Reason: "synthetic"}); err != nil {
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: seededPairs[0], Reason: "synthetic"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -644,7 +695,7 @@ func TestApplicabilityImportCmdWritesOnlyWithApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Mode != "write" || rep.Written != 11 {
+	if rep.Mode != "write" || rep.Written != 9 {
 		t.Fatalf("-apply: mode %s written %d", rep.Mode, rep.Written)
 	}
 }
@@ -730,8 +781,9 @@ func TestApplicabilityImportRevokeOfRevoke(t *testing.T) {
 	if r := applicabilityEntryRow(t, back, "synth-60"); r.After.Shown || r.After.Reason != string(settle.HideActorCorrected) {
 		t.Fatalf("after revoking the revoke synth-60 must be hidden again: %+v", r)
 	}
+	seededPairs := seedSynthPairs(t, dir)
 	// The pair file: a revoke of a pair revoke brings the pair back.
-	prv, err := runImportCmdJSON(t, "-state", dir, "-revoke", rep.Pairs[0].ID, "-reason", "synthetic: not a pair", "-apply")
+	prv, err := runImportCmdJSON(t, "-state", dir, "-revoke", seededPairs[0], "-reason", "synthetic: not a pair", "-apply")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,6 +863,7 @@ func TestApplicabilityImportLeavesShadowAndHistoryReadersUnchanged(t *testing.T)
 	}
 	shadow1, hist1 := snapshot()
 
+	seededPairs := seedSynthPairs(t, dir)
 	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, synthImportInput())})
 	if err != nil {
 		t.Fatal(err)
@@ -818,7 +871,7 @@ func TestApplicabilityImportLeavesShadowAndHistoryReadersUnchanged(t *testing.T)
 	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: rep.Events[0].ID, Reason: "synthetic"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: rep.Pairs[0].ID, Reason: "synthetic"}); err != nil {
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: seededPairs[0], Reason: "synthetic"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -852,8 +905,8 @@ func TestApplicabilityImportRefusesMainConversationPlaceExclusion(t *testing.T) 
 				e["basis"] = readingBasis("draft/synth-row-x")
 			}
 			_, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, in)})
-			if err == nil || !strings.Contains(err.Error(), "main-conversation place exclusions are not supported yet") {
-				t.Fatalf("want the batch refused with the reason, got %v", err)
+			if err == nil || !strings.Contains(err.Error(), "main-conversation place exclusions are not supported yet") || !strings.Contains(err.Error(), "all: true") {
+				t.Fatalf("want the batch refused with whole_system/all:true guidance, got %v", err)
 			}
 			if snapshotTree(t, dir) != before {
 				t.Fatal("a refused batch changed the state directory")
@@ -942,5 +995,671 @@ func TestApplicabilityImportClaimsReadSwitch(t *testing.T) {
 	}
 	if r := applicabilityEntryRow(t, repOn, "synth-51"); !r.Before.Shown || r.After.Shown || !r.Changed {
 		t.Fatalf("mode on must hide main-space-excluded entry in main conversation, got %+v", r)
+	}
+}
+
+func TestApplicabilityImportWholeSystemAndOriginPreservation(t *testing.T) {
+	fixedImportClock(t)
+	dir := buildApplicabilityImportFixture(t)
+
+	// Frozen pre-origin log literal: a normal project exclusion (without
+	// whole_system) must produce the exact same JSON bytes and content ID.
+	const wantNormalID = "ac-5db2ff997d1cf4333626dab519bae1f3"
+	const wantNormalLine = `{"v":1,"id":"ac-5db2ff997d1cf4333626dab519bae1f3","at":"2026-12-07T10:00:00Z","type":"not_applicable_here","group":"synth-3","dimension":"place","place":{"system":"persona","project":"project-orchard"},"by":"user","basis":{"kind":"user_said","source":"S1","ref":"chats/synth-main-u10","day":"2026-12-06","n":1},"reason":"synthetic project exclusion"}`
+
+	in := map[string]any{
+		"events": []map[string]any{
+			{
+				"label": "normal-proj", "entry": "synth-3", "type": "not_applicable_here", "dimension": "place",
+				"place": map[string]any{"system": "persona", "project": "project-orchard"},
+				"by":    "user", "basis": userBasis("chats/synth-main-u10"), "reason": "synthetic project exclusion",
+			},
+			{
+				"label": "whole-sys-user", "entry": "synth-60", "type": "not_applicable_here", "dimension": "place",
+				"place": map[string]any{"system": "persona"}, "whole_system": true,
+				"by": "user", "basis": userBasis("chats/synth-main-u11"), "reason": "legacy rule excluded in persona",
+			},
+			{
+				"label": "whole-sys-reading", "entry": "synth-55", "type": "not_applicable_here", "dimension": "place",
+				"place": map[string]any{"system": "persona"}, "whole_system": true,
+				"by": "reading", "basis": readingBasis("draft/synth-row-ws"), "reason": "external platform rule excluded in persona",
+			},
+		},
+	}
+	inPath := writeSynthJSON(t, in)
+	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, ClaimsRead: curate.ClaimsReadOn, Apply: true, InputPath: inPath})
+	if err != nil {
+		t.Fatalf("whole_system import failed: %v", err)
+	}
+	if rep.Written != 3 || rep.Skipped != 0 {
+		t.Fatalf("written=%d skipped=%d, want 3/0", rep.Written, rep.Skipped)
+	}
+	rawBytes, err := os.ReadFile(store.ApplicabilityCorrectionsPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawLines := strings.Split(strings.TrimSpace(string(rawBytes)), "\n")
+	if len(rawLines) != 3 {
+		t.Fatalf("raw log lines = %d, want 3", len(rawLines))
+	}
+	if rawLines[0] != wantNormalLine {
+		t.Fatalf("normal event bytes changed:\nwant: %s\ngot:  %s", wantNormalLine, rawLines[0])
+	}
+	if rep.Events[0].ID != wantNormalID {
+		t.Fatalf("normal event ID = %q, want %q", rep.Events[0].ID, wantNormalID)
+	}
+	if strings.Contains(rawLines[0], `"origin"`) {
+		t.Fatalf("normal imported line must not carry origin: %s", rawLines[0])
+	}
+	for _, idx := range []int{1, 2} {
+		if !strings.Contains(rawLines[idx], `"origin":"import"`) {
+			t.Fatalf("whole_system line %d missing origin:import: %s", idx, rawLines[idx])
+		}
+	}
+	if r := applicabilityEntryRow(t, rep, "synth-60"); !r.Before.Shown || r.After.Shown {
+		t.Fatalf("synth-60 whole_system user exclusion must hide in main: %+v", r)
+	}
+	if r := applicabilityEntryRow(t, rep, "synth-55"); !r.Before.Shown || r.After.Shown {
+		t.Fatalf("synth-55 whole_system reading exclusion must hide in main: %+v", r)
+	}
+	if len(rep.Events) != 3 {
+		t.Fatalf("events count = %d, want 3", len(rep.Events))
+	}
+	if rep.Events[0].Scope != "" || rep.Events[0].Warning != "" {
+		t.Fatalf("normal entry row must carry empty scope/warning, got %+v", rep.Events[0])
+	}
+	if rep.Events[1].Warning != applicabilityImportUserWholeSysWarn {
+		t.Fatalf("user whole_system row warning = %q, want %q", rep.Events[1].Warning, applicabilityImportUserWholeSysWarn)
+	}
+	if rep.Events[2].Warning != applicabilityImportReadingWholeSysWarn {
+		t.Fatalf("reading whole_system row warning = %q, want %q", rep.Events[2].Warning, applicabilityImportReadingWholeSysWarn)
+	}
+	if !slices.Contains(rep.Notes, applicabilityImportUserWholeSysWarn) || !slices.Contains(rep.Notes, applicabilityImportReadingWholeSysWarn) {
+		t.Fatalf("report notes missing whole_system warnings: %+v", rep.Notes)
+	}
+
+	// Repeating the exact same batch writes nothing (idempotent dedup).
+	rep2, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, ClaimsRead: curate.ClaimsReadOn, Apply: true, InputPath: inPath})
+	if err != nil {
+		t.Fatalf("re-run failed: %v", err)
+	}
+	if rep2.Written != 0 || rep2.Skipped != 3 {
+		t.Fatalf("re-run written=%d skipped=%d, want 0/3", rep2.Written, rep2.Skipped)
+	}
+}
+
+func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *testing.T) {
+	fixedImportClock(t)
+	dir := t.TempDir()
+
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.S.Entries["synth-live"] = synthImportMainEntry("synth-live")
+	eMerged := synthImportMainEntry("synth-e-merged")
+	eMerged.MergedInto = "synth-live"
+	st.S.Entries["synth-e-merged"] = eMerged
+	eRetired := synthImportMainEntry("synth-e-retired")
+	eRetired.Status = entry.Retired
+	st.S.Entries["synth-e-retired"] = eRetired
+	eLedgerEv := synthImportMainEntry("synth-ledger-ev")
+	st.S.Entries["synth-ledger-ev"] = eLedgerEv
+	eOvEv := synthImportMainEntry("synth-ov-ev")
+	st.S.Entries["synth-ov-ev"] = eOvEv
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	ls := ledger.NewState()
+	ls.Rules["lr-1122334455"] = &ledger.LedgerRule{
+		ID: "lr-1122334455", Kind: ledger.KindRule, Scope: "global",
+		Text: "Always run dry-run checks before opening the greenhouse line.", Status: ledger.StatusActive,
+		Origin: ledger.OriginExtracted, EvidenceIDs: []string{"synth-ledger-ev"}, EvidenceCount: 2,
+	}
+	ls.Rules["lr-merged1111"] = &ledger.LedgerRule{
+		ID: "lr-merged1111", Kind: ledger.KindRule, Scope: "global",
+		Text: "Older duplicate greenhouse valve rule.", Status: ledger.StatusRetired,
+		MergedInto: "lr-1122334455", EvidenceIDs: []string{"synth-ledger-ev"},
+	}
+	ls.Rules["lr-retired111"] = &ledger.LedgerRule{
+		ID: "lr-retired111", Kind: ledger.KindRule, Scope: "global",
+		Text: "Retired greenhouse valve rule.", Status: ledger.StatusRetired,
+		EvidenceIDs: []string{"synth-ledger-ev"},
+	}
+	ls.Rules["lr-demoted111"] = &ledger.LedgerRule{
+		ID: "lr-demoted111", Kind: ledger.KindRule, Scope: "global",
+		Text: "Demoted greenhouse valve rule.", Status: ledger.StatusDemoted,
+		EvidenceIDs: []string{"synth-ledger-ev"},
+	}
+	ls.Rules["lr-tombstone1"] = &ledger.LedgerRule{
+		ID: "lr-tombstone1", Kind: ledger.KindRule, Scope: "global",
+		Text: "Tombstoned greenhouse valve rule.", Status: ledger.StatusActive,
+		EvidenceIDs: []string{"synth-ledger-ev"},
+	}
+	ls.RejectedLineages = append(ls.RejectedLineages, entry.LineageTombstone{
+		LedgerRef: "lr-tombstone1",
+		Reason:    "rejected by user",
+	})
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:aabbccdd11"] = &overview.Pattern{
+			ID: "ov:aabbccdd11", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Core, Text: "Prefer ceramic pots when repotting winter ferns.",
+			EvidenceIDs: []string{"synth-ov-ev"}, ScenesCount: 3, SourcesCount: 4, UniqueQuotes: 3, LastEvidence: "2026-12-06",
+		}
+		s.Patterns["ov:deadbeef01"] = &overview.Pattern{
+			ID: "ov:deadbeef01", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Retired, Reason: "merged into ov:aabbccdd11",
+			Text: "Earlier duplicate fern repotting note.", EvidenceIDs: []string{"synth-ov-ev"},
+		}
+		s.Patterns["ov:deadbeef02"] = &overview.Pattern{
+			ID: "ov:deadbeef02", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Retired, Reason: "overturned",
+			Text: "Retired fern repotting note.", EvidenceIDs: []string{"synth-ov-ev"},
+		}
+		s.Patterns["ov:deadbeef03"] = &overview.Pattern{
+			ID: "ov:deadbeef03", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+			Lifecycle: overview.EraClosed, Text: "Era-closed fern note.", EvidenceIDs: []string{"synth-ov-ev"},
+		}
+		s.Patterns["ov:deadbeef04"] = &overview.Pattern{
+			ID: "ov:deadbeef04", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Candidate, Text: "Candidate fern note.", EvidenceIDs: []string{"synth-ov-ev"},
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pt := portrait.New("en")
+	pt.GeneratedAt = "2026-12-07T00:00:00Z"
+	pt.DataThrough = "2026-12-06"
+	pt.Sections[0].Claims = append(pt.Sections[0].Claims, portrait.PortraitClaim{
+		ID: "pt-0011223344", Dimension: pt.Sections[0].Dimension, Text: "Synthetic portrait claim.",
+		Status: entry.PortraitStatusConfirmed, EvidenceIDs: []string{"synth-live"}, UpdatedAt: "2026-12-06",
+	})
+	if err := portrait.Save(dir, pt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refusal cases: bare overview ID, wrong overview exit class, portrait carrier, pairs.
+	refuseCases := []struct {
+		name    string
+		in      map[string]any
+		wantSub string
+	}{
+		{
+			name: "overview_bare_id",
+			in: map[string]any{"events": []map[string]any{{
+				"entry": "ov:aabbccdd11", "type": "not_applicable_here", "dimension": "actor", "actor": "main",
+				"by": "reading", "basis": readingBasis("draft/synth-ov-bare"),
+			}}},
+			wantSub: "ov:pattern:aabbccdd11",
+		},
+		{
+			name: "overview_wrong_exit_class",
+			in: map[string]any{"events": []map[string]any{{
+				"entry": "ov:guardrail:aabbccdd11", "type": "not_applicable_here", "dimension": "actor", "actor": "main",
+				"by": "reading", "basis": readingBasis("draft/synth-ov-wrong-cls"),
+			}}},
+			wantSub: "ov:pattern:aabbccdd11",
+		},
+		{
+			name: "portrait_carrier",
+			in: map[string]any{"events": []map[string]any{{
+				"entry": "pt-0011223344", "type": "not_applicable_here", "dimension": "actor", "actor": "main",
+				"by": "user", "basis": userBasis("chats/synth-pt-1"),
+			}}},
+			wantSub: "portrait carrier",
+		},
+		{
+			name: "pairs_not_imported",
+			in: map[string]any{"pairs": []map[string]any{{
+				"a": "lr-1122334455", "b": "ov:pattern:aabbccdd11", "by": "reading", "basis": readingBasis("draft/synth-pair"),
+			}}},
+			wantSub: "no runtime path reads applicability-pairs.jsonl",
+		},
+		{
+			name: "missing_target_refused",
+			in: map[string]any{"events": []map[string]any{
+				{"label": "ok-ledger", "entry": "lr-1122334455", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-lr-ok")},
+				{"label": "missing-id", "entry": "synth-not-in-state", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-missing")},
+			}},
+			wantSub: "target not found in state, ledger or overview",
+		},
+		{
+			name: "missing_overview_target_refused",
+			in: map[string]any{"events": []map[string]any{{
+				"label": "missing-ov", "entry": "ov:pattern:9988776655", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-missing-ov"),
+			}}},
+			wantSub: "target not found in state, ledger or overview",
+		},
+	}
+	before := snapshotTree(t, dir)
+	for _, tc := range refuseCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, ClaimsRead: curate.ClaimsReadOn, Apply: true, InputPath: writeSynthJSON(t, tc.in)})
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("case %s err = %v, want substring %q", tc.name, err, tc.wantSub)
+			}
+			if snapshotTree(t, dir) != before {
+				t.Fatalf("case %s modified state dir on refusal", tc.name)
+			}
+		})
+	}
+
+	// Mixed batch: 2 active carriers + 10 inactive/merged/retired/tombstoned targets.
+	mixed := map[string]any{
+		"events": []map[string]any{
+			{"label": "ok-ledger", "entry": "lr-1122334455", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-lr-ok")},
+			{"label": "ok-overview", "entry": "ov:pattern:aabbccdd11", "type": "not_applicable_here", "dimension": "place", "place": map[string]any{"system": "persona"}, "whole_system": true, "by": "reading", "basis": readingBasis("draft/synth-ov-ok")},
+			{"label": "skip-e-merged", "entry": "synth-e-merged", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s1")},
+			{"label": "skip-e-retired", "entry": "synth-e-retired", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s2")},
+			{"label": "skip-lr-merged", "entry": "lr-merged1111", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s3")},
+			{"label": "skip-lr-retired", "entry": "lr-retired111", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s4")},
+			{"label": "skip-lr-demoted", "entry": "lr-demoted111", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s5")},
+			{"label": "skip-lr-tombstoned", "entry": "lr-tombstone1", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s5b")},
+			{"label": "skip-ov-merged", "entry": "ov:pattern:deadbeef01", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s6")},
+			{"label": "skip-ov-retired", "entry": "ov:pattern:deadbeef02", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s7")},
+			{"label": "skip-ov-eraclosed", "entry": "ov:pattern:deadbeef03", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s8")},
+			{"label": "skip-ov-cand", "entry": "ov:pattern:deadbeef04", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s9")},
+		},
+	}
+	expect := map[string]any{
+		"entries": []map[string]any{
+			{"entry": "lr-1122334455", "main": "hidden"},
+			{"entry": "ov:pattern:aabbccdd11", "main": "hidden"},
+		},
+	}
+	rep, err := runApplicabilityImport(applicabilityImportOpts{
+		StateDir: dir, ClaimsRead: curate.ClaimsReadOn, Apply: true,
+		InputPath: writeSynthJSON(t, mixed), ExpectPath: writeSynthJSON(t, expect),
+	})
+	if err != nil {
+		t.Fatalf("mixed carrier import failed: %v", err)
+	}
+	if rep.Written != 2 || rep.Skipped != 10 || len(rep.Mismatches) != 0 {
+		t.Fatalf("mixed report = written:%d skipped:%d mismatches:%+v", rep.Written, rep.Skipped, rep.Mismatches)
+	}
+	if rep.Events[0].Scope != applicabilityImportCarrierScopeNote || rep.Events[0].Warning != "" {
+		t.Fatalf("ledger carrier row scope/warning = (%q, %q)", rep.Events[0].Scope, rep.Events[0].Warning)
+	}
+	if rep.Events[1].Scope != applicabilityImportCarrierScopeNote || rep.Events[1].Warning != applicabilityImportReadingWholeSysWarn {
+		t.Fatalf("overview carrier row scope/warning = (%q, %q)", rep.Events[1].Scope, rep.Events[1].Warning)
+	}
+	if !slices.Contains(rep.Notes, applicabilityImportExpectWireNote) {
+		t.Fatalf("report notes missing -expect wire applicability note: %+v", rep.Notes)
+	}
+	wantSkipped := map[string]struct{ reason, mergedInto string }{
+		"synth-e-merged":        {"merged", "synth-live"},
+		"synth-e-retired":       {"retired", ""},
+		"lr-merged1111":         {"merged", "lr-1122334455"},
+		"lr-retired111":         {"retired", ""},
+		"lr-demoted111":         {"demoted", ""},
+		"lr-tombstone1":         {"tombstoned", ""},
+		"ov:pattern:deadbeef01": {"merged", "ov:pattern:aabbccdd11"},
+		"ov:pattern:deadbeef02": {"retired", ""},
+		"ov:pattern:deadbeef03": {"era_closed", ""},
+		"ov:pattern:deadbeef04": {"inactive:candidate", ""},
+	}
+	if len(rep.SkippedTargets) != len(wantSkipped) {
+		t.Fatalf("skipped_targets count = %d, want %d: %+v", len(rep.SkippedTargets), len(wantSkipped), rep.SkippedTargets)
+	}
+	for _, sk := range rep.SkippedTargets {
+		want, ok := wantSkipped[sk.Entry]
+		if !ok {
+			t.Errorf("unexpected skipped target %+v", sk)
+			continue
+		}
+		if sk.Reason != want.reason || sk.MergedInto != want.mergedInto {
+			t.Errorf("skipped target %s = (reason=%q merged_into=%q), want (%q %q)", sk.Entry, sk.Reason, sk.MergedInto, want.reason, want.mergedInto)
+		}
+	}
+	loaded, issues, err := store.LoadApplicabilityCorrections(dir)
+	if err != nil || len(issues) != 0 || len(loaded) != 2 {
+		t.Fatalf("persisted log = %d events issues=%+v err=%v", len(loaded), issues, err)
+	}
+	gotGroups := []string{loaded[0].Group, loaded[1].Group}
+	if !slices.Equal(gotGroups, []string{"lr-1122334455", "ov:pattern:aabbccdd11"}) {
+		t.Fatalf("persisted groups = %v, want [lr-1122334455 ov:pattern:aabbccdd11] (must not rewrite skipped targets)", gotGroups)
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cg := exitAuditCarrierGroups(st.S, src)
+	if len(cg) != 2 || len(cg["lr-1122334455"]) == 0 || len(cg["ov:pattern:aabbccdd11"]) == 0 {
+		t.Fatalf("exitAuditCarrierGroups = %+v, want only active non-tombstoned lr-1122334455 and ov:pattern:aabbccdd11", cg)
+	}
+}
+
+func synthNonDirectClaims(t *testing.T, unitRef, day string, ev []entry.Evidence) *entry.Claims {
+	t.Helper()
+	c := entry.NewClaims()
+	obs, err := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimDefaulted},
+		"", "", unitRef, day, false,
+		[]entry.ClaimCoord{{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatalf("NewClaimObs: %v", err)
+	}
+	if _, err := c.Observe(obs); err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+	c.SetSeen(ev)
+	return c
+}
+
+// TestApplicabilityImportCarrierProductionEndToEnd verifies the full
+// production chain after importing carrier-keyed reading-grade corrections:
+//  1. Session-aware production per-turn compilation (CompileResidentWithOptions):
+//     the worker-only ledger carrier is hidden in the main conversation and
+//     shown in a worker session; the whole-system-excluded overview carrier is
+//     hidden across all four persona occasions (main, space, project, task).
+//  2. Wire applicability delivery (HubPageWith with WireApplicability=true):
+//     both carriers emit the expected wire who/where blocks with zero fold violations.
+//  3. Offline exit-audit (runExitAudit): both carrier groups are recognized
+//     (zero missing groups, zero unverifiable regressions) and the imported
+//     whole-system exclusion count equals 1.
+func TestApplicabilityImportCarrierProductionEndToEnd(t *testing.T) {
+	fixedImportClock(t)
+	const today = "2026-12-07"
+	dir := t.TempDir()
+
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledgerEv := []entry.Evidence{{
+		Source: entry.SrcAssistant, Ref: "chats/synth-e2e-l1", Day: "2026-12-06",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		Quote: "Always run valve dry-run checks before opening the greenhouse line.",
+	}}
+	eLedger := &entry.Entry{
+		ID: "e-synth-ledger-1", Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
+		Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
+		Text:  "Always run valve dry-run checks before opening the greenhouse line.",
+		Count: 3, First: "2026-11-20", Last: "2026-12-06",
+		Evidence: ledgerEv,
+		Claims:   synthNonDirectClaims(t, "chats/synth-e2e-l1", "2026-12-06", ledgerEv),
+	}
+	ovEv := []entry.Evidence{{
+		Source: entry.SrcAssistant, Ref: "chats/synth-e2e-ov1", Day: "2026-12-06",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		Quote: "Prefer ceramic pots when repotting winter ferns.",
+	}}
+	eOv := &entry.Entry{
+		ID: "e-synth-ov-1", Facet: entry.Judgement, Grain: entry.Class, Kind: entry.KindTrait,
+		Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
+		Text:  "Prefer ceramic pots when repotting winter ferns.",
+		Count: 4, First: "2026-11-15", Last: "2026-12-06",
+		Evidence: ovEv,
+		Claims:   synthNonDirectClaims(t, "chats/synth-e2e-ov1", "2026-12-06", ovEv),
+	}
+	plainEv := []entry.Evidence{{
+		Source: entry.SrcAssistant, Ref: "chats/synth-e2e-plain", Day: "2026-12-06",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		Quote: "Keep greenhouse watering notes brief.",
+	}}
+	ePlain := &entry.Entry{
+		ID: "e-synth-plain-1", Facet: entry.Persona, Grain: entry.Class, Kind: entry.KindTrait,
+		Status: entry.Stable, Origin: entry.SelfReport, Pinned: true, Tagged: true,
+		Text:  "Keep greenhouse watering notes brief.",
+		Count: 2, First: "2026-12-01", Last: "2026-12-06",
+		Evidence: plainEv,
+		Claims:   synthNonDirectClaims(t, "chats/synth-e2e-plain", "2026-12-06", plainEv),
+	}
+	stH.S.Entries[eLedger.ID] = eLedger
+	stH.S.Entries[eOv.ID] = eOv
+	stH.S.Entries[ePlain.ID] = ePlain
+	stH.S.ActiveDays = []string{today}
+	if err := stH.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	const ledgerID = "lr-1122334455"
+	ls := ledger.NewState()
+	ls.Rules[ledgerID] = &ledger.LedgerRule{
+		ID:                 ledgerID,
+		Kind:               ledger.KindRule,
+		Scope:              "global",
+		Polarity:           ledger.PolarityCheck,
+		Text:               "Always run valve dry-run checks before opening the greenhouse line.",
+		Status:             ledger.StatusHard,
+		Origin:             ledger.OriginUserAuthored,
+		ConfirmedBy:        "user",
+		HardReason:         ledger.HardUserConfirmed,
+		PermissionPolarity: entry.PermissionRestrictOrVerify,
+		EvidenceIDs:        []string{eLedger.ID},
+		EvidenceCount:      3,
+		DistinctDays:       []string{"2026-11-20", "2026-12-01", "2026-12-06"},
+		DistinctScenes:     []string{"chats", "agents"},
+		FirstSeen:          "2026-11-20",
+		LastEvidenceAt:     "2026-12-06",
+	}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+
+	const ovBaseID = "ov:aabbccdd11"
+	const ovExitID = "ov:pattern:aabbccdd11"
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns[ovBaseID] = &overview.Pattern{
+			ID:           ovBaseID,
+			Facet:        string(entry.Judgement),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "Prefer ceramic pots when repotting winter ferns.",
+			EvidenceIDs:  []string{eOv.ID},
+			ScenesCount:  3,
+			SourcesCount: 4,
+			UniqueQuotes: 3,
+			LastEvidence: "2026-12-06",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sanity check before import: both carriers enter standing in production compilation.
+	st, err := store.Load(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extras := offlineExitExtras(st, src, nil, today, ledger.DefaultPolicy())
+	hasCand := func(cands []memsrc.Candidate, id string) bool {
+		for _, c := range cands {
+			if c.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	preClaims := buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, true)
+	preMainSess := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: today}
+	preOpts := newResidentCompileOptions(today, "", preClaims)
+	preOpts.UnifiedLineOptions = &exitline.Options{Session: &preMainSess}
+	preCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.ResidentBytes, preOpts)
+	if !hasCand(preCands, ledgerID) || !hasCand(preCands, ovExitID) {
+		t.Fatalf("pre-import standing must contain both carriers (%s and %s), got %+v", ledgerID, ovExitID, preCands)
+	}
+
+	// Import via applicability-import CLI:
+	// - ledger carrier: reading-grade worker-only (actor all not_applicable_here + worker applies_here_too)
+	// - overview carrier: reading-grade explicit whole-system exclusion on persona
+	in := map[string]any{
+		"events": []map[string]any{
+			{
+				"label": "ledger-no-actors", "entry": ledgerID, "type": "not_applicable_here",
+				"dimension": "actor", "all": true, "by": "reading",
+				"basis": readingBasis("draft/synth-e2e-lr-1"), "reason": "worker-only checklist",
+			},
+			{
+				"label": "ledger-worker-only", "entry": ledgerID, "type": "applies_here_too",
+				"dimension": "actor", "actor": "worker", "by": "reading",
+				"basis": readingBasis("draft/synth-e2e-lr-2"), "reason": "worker-only checklist",
+			},
+			{
+				"label": "ov-whole-system", "entry": ovExitID, "type": "not_applicable_here",
+				"dimension": "place", "place": map[string]any{"system": "persona"}, "whole_system": true,
+				"by": "reading", "basis": readingBasis("draft/synth-e2e-ov-1"), "reason": "legacy external rule",
+			},
+		},
+	}
+	expect := map[string]any{
+		"entries": []map[string]any{
+			{"entry": ledgerID, "main": "hidden"},
+			{"entry": ovExitID, "main": "hidden"},
+		},
+	}
+	impRep, err := runApplicabilityImport(applicabilityImportOpts{
+		StateDir: dir, ClaimsRead: curate.ClaimsReadOn, Apply: true,
+		InputPath: writeSynthJSON(t, in), ExpectPath: writeSynthJSON(t, expect),
+	})
+	if err != nil {
+		t.Fatalf("applicability-import apply failed: %v", err)
+	}
+	if impRep.Written != 3 || len(impRep.Mismatches) != 0 || len(impRep.SkippedTargets) != 0 {
+		t.Fatalf("import report = written:%d mismatches:%+v skipped:%+v", impRep.Written, impRep.Mismatches, impRep.SkippedTargets)
+	}
+
+	// Part 1: Session-aware production per-turn compilation via CompileResidentWithOptions.
+	claimsIn := buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, true)
+	compileAt := func(sess settle.SessionFacts) []memsrc.Candidate {
+		opts := newResidentCompileOptions(today, "", claimsIn)
+		opts.UnifiedLineOptions = &exitline.Options{Session: &sess}
+		cands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.ResidentBytes, opts)
+		return cands
+	}
+	mainCands := compileAt(settle.SessionFacts{
+		Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: today,
+	})
+	if hasCand(mainCands, ledgerID) {
+		t.Fatalf("ledger carrier %s must be hidden in main conversation", ledgerID)
+	}
+	if hasCand(mainCands, ovExitID) {
+		t.Fatalf("overview carrier %s must be hidden in main conversation", ovExitID)
+	}
+	if !hasCand(mainCands, ePlain.ID) {
+		t.Fatalf("unaffected plain entry %s must remain in main conversation", ePlain.ID)
+	}
+
+	workerCands := compileAt(settle.SessionFacts{
+		Place: settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, Actor: settle.ActorWorker, Now: today,
+	})
+	if !hasCand(workerCands, ledgerID) {
+		t.Fatalf("ledger carrier %s must appear in worker occasion", ledgerID)
+	}
+	if hasCand(workerCands, ovExitID) {
+		t.Fatalf("overview carrier %s must be hidden in project/worker occasion", ovExitID)
+	}
+
+	for name, sess := range map[string]settle.SessionFacts{
+		"space":   {Place: settle.Place{System: settle.SystemPersona, Space: "studio"}, Actor: settle.ActorMain, Now: today},
+		"project": {Place: settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, Actor: settle.ActorLeader, Now: today},
+		"task":    {Place: settle.Place{System: settle.SystemPersona, Project: "project-orchard", Task: "task-42"}, Actor: settle.ActorWorker, Now: today},
+	} {
+		cands := compileAt(sess)
+		if hasCand(cands, ovExitID) {
+			t.Fatalf("overview carrier %s must be hidden in %s occasion", ovExitID, name)
+		}
+	}
+
+	// Part 2: Wire applicability delivery via HubPageWith (wire_applicability=true).
+	memsrc.ClearPagePoolCache()
+	wireRes, wireCounts, err := memsrc.HubPageWith(st, nil, extras, memsrc.Params{
+		Contribution:      memorySourceID,
+		Limit:             200,
+		ResidentBytes:     memsrc.ResidentBytes,
+		AsOfDay:           today,
+		ClaimsSource:      claimsIn.Source,
+		WireApplicability: true,
+		WireHubReincluded: true,
+		WireBase: memsrc.WireReadingBase{
+			KnownProjects:  claimsIn.Base.KnownProjects,
+			MainSpaceNames: claimsIn.Base.MainSpaceNames,
+			TodoClosed:     claimsIn.Base.TodoClosed,
+		},
+		WireSource: claimsIn.Source,
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith wire failed: %v", err)
+	}
+	if wireCounts.WireAudit == nil || wireCounts.WireAudit.TotalViolations() != 0 {
+		t.Fatalf("wire audit violations = %+v, want 0", wireCounts.WireAudit)
+	}
+	byID := map[string]memsrc.Entry{}
+	for _, ent := range wireRes.Entries {
+		byID[ent.ID] = ent
+	}
+	gotLedger, ok := byID[ledgerID]
+	if !ok {
+		t.Fatalf("ledger carrier %s missing from wire HubPageWith entries", ledgerID)
+	}
+	if gotLedger.Who == nil || gotLedger.Who.Mode != settle.WireModeLimited || !slices.Equal(gotLedger.Who.Executors, []string{"worker"}) {
+		t.Fatalf("ledger carrier wire Who = %+v, want mode=limited executors=[worker]", gotLedger.Who)
+	}
+	gotOv, ok := byID[ovExitID]
+	if !ok {
+		t.Fatalf("overview carrier %s missing from wire HubPageWith entries", ovExitID)
+	}
+	wantOvExcl := []settle.WirePlace{{Kind: settle.WirePlaceSystem, ID: settle.SystemPersona}}
+	if gotOv.Where == nil || !slices.Equal(gotOv.Where.Excluded, wantOvExcl) {
+		t.Fatalf("overview carrier wire Where = %+v, want excluded=%+v", gotOv.Where, wantOvExcl)
+	}
+
+	// Part 3: Offline exit-audit recognizes both carrier groups and counts the
+	// imported whole-system exclusion without group-missing or unverifiable failures.
+	auditRep, err := runExitAudit(exitAuditOpts{
+		State:         dir,
+		ClaimsRead:    curate.ClaimsReadOn,
+		Today:         today,
+		ResidentBytes: memsrc.ResidentBytes,
+	})
+	if err != nil {
+		t.Fatalf("runExitAudit failed: %v", err)
+	}
+	if auditRep.Log.Events != 3 || auditRep.Log.Reading != 3 || len(auditRep.Log.Unreadable) != 0 {
+		t.Fatalf("audit log summary = %+v, want events=3 reading=3 unreadable=0", auditRep.Log)
+	}
+	if len(auditRep.Log.MissingGroups) != 0 {
+		t.Fatalf("audit MissingGroups = %+v, want empty (both ledger and overview carriers recognized)", auditRep.Log.MissingGroups)
+	}
+	if auditRep.Log.ImportedWholeSystemExclusions != 1 {
+		t.Fatalf("audit ImportedWholeSystemExclusions = %d, want 1", auditRep.Log.ImportedWholeSystemExclusions)
+	}
+	if len(auditRep.Regression.Unverifiable) != 0 {
+		t.Fatalf("audit Regression.Unverifiable = %+v, want empty", auditRep.Regression.Unverifiable)
+	}
+	wantFailures := []exitaudit.Failure{{Check: exitaudit.CheckMismatch, Count: 2}}
+	if auditRep.Pass || !slices.Equal(auditRep.Failures, wantFailures) {
+		t.Fatalf("audit pass=%v failures=%+v, want pass=false failures=%+v", auditRep.Pass, auditRep.Failures, wantFailures)
+	}
+	var mismatchIDs []string
+	for _, x := range auditRep.Exits {
+		for _, m := range x.Mismatch {
+			mismatchIDs = append(mismatchIDs, m.Line)
+		}
+	}
+	sort.Strings(mismatchIDs)
+	wantMismatchIDs := []string{ledgerID, ovExitID}
+	if !slices.Equal(mismatchIDs, wantMismatchIDs) {
+		t.Fatalf("audit mismatch line IDs = %v, want %v", mismatchIDs, wantMismatchIDs)
 	}
 }

@@ -960,3 +960,101 @@ func TestResolveWireEvaluationMatchesRunAcrossAllOutcomes(t *testing.T) {
 		})
 	}
 }
+
+func TestRunCarrierGroupsRecognizedAndImportedWholeSystemCounted(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	ledgerEv := synthEntry("synth-ledger-ev", "Always run valve dry-run checks before opening the line.")
+	ovEv := synthEntry("synth-ov-ev", "Prefer ceramic pots when repotting winter ferns.")
+
+	ledgerUserActor := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: "lr-1122334455",
+		Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorMain, By: settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u1", Day: "2026-12-06"},
+	})
+	ovImportedWholeSys := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:01:00Z", Type: settle.ApplicabilityNotHere, Group: "ov:pattern:aabbccdd11",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona},
+		By:     settle.ApplicabilityByReading,
+		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-1", Day: "2026-12-06"},
+		Origin: settle.OriginImport,
+	})
+	nonImportBareSys := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:02:00Z", Type: settle.ApplicabilityNotHere, Group: "ov:pattern:aabbccdd11",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona},
+		By:    settle.ApplicabilityByReading,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-2", Day: "2026-12-06"},
+	})
+	concreteImportProj := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:03:00Z", Type: settle.ApplicabilityNotHere, Group: "lr-1122334455",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:     settle.ApplicabilityByReading,
+		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-3", Day: "2026-12-06"},
+		Origin: settle.OriginImport,
+	})
+
+	rep := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+		Entries:    entriesOf(garden, ledgerEv, ovEv),
+		CarrierGroups: map[string][]string{
+			"lr-1122334455":         {"synth-ledger-ev"},
+			"ov:pattern:aabbccdd11": {"synth-ov-ev"},
+		},
+		Log: []settle.ApplicabilityLogEvent{ledgerUserActor, ovImportedWholeSys, nonImportBareSys, concreteImportProj},
+	})
+	if !rep.Pass {
+		t.Fatalf("expected audit pass with active carrier groups, got failures=%+v missing=%+v unverifiable=%+v violations=%+v",
+			rep.Failures, rep.Log.MissingGroups, rep.Regression.Unverifiable, rep.Regression.Violations)
+	}
+	if len(rep.Log.MissingGroups) != 0 {
+		t.Fatalf("MissingGroups = %+v, want empty", rep.Log.MissingGroups)
+	}
+	if rep.Log.ImportedWholeSystemExclusions != 1 {
+		t.Fatalf("ImportedWholeSystemExclusions = %d, want 1", rep.Log.ImportedWholeSystemExclusions)
+	}
+	rawRep, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawRep), `"imported_whole_system_exclusions":1`) {
+		t.Fatalf("expected imported_whole_system_exclusions:1 in JSON: %s", rawRep)
+	}
+	zeroRep := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+		Entries:    entriesOf(garden, ledgerEv),
+		CarrierGroups: map[string][]string{
+			"lr-1122334455": {"synth-ledger-ev"},
+		},
+		Log: []settle.ApplicabilityLogEvent{ledgerUserActor},
+	})
+	rawZero, err := json.Marshal(zeroRep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawZero), `"imported_whole_system_exclusions"`) {
+		t.Fatalf("zero imported_whole_system_exclusions must be omitted from JSON: %s", rawZero)
+	}
+	if rep.Regression.Answers != 1 || rep.Regression.Probes != 1 || len(rep.Regression.Unverifiable) != 0 || len(rep.Regression.Violations) != 0 {
+		t.Fatalf("carrier regression = %+v, want answers=1 probes=1 unverifiable=0 violations=0", rep.Regression)
+	}
+
+	// If an overview pattern later changes exit class (ov:pattern:* -> ov:guardrail:*),
+	// the stale event group must surface under correction_group_missing.
+	stale := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+		Entries:    entriesOf(garden, ovEv),
+		CarrierGroups: map[string][]string{
+			"ov:guardrail:aabbccdd11": {"synth-ov-ev"},
+		},
+		Log: []settle.ApplicabilityLogEvent{ovImportedWholeSys},
+	})
+	if stale.Pass || !hasFailure(stale, CheckGroupMissing, 1) || len(stale.Log.MissingGroups) != 1 || stale.Log.MissingGroups[0].Group != "ov:pattern:aabbccdd11" {
+		t.Fatalf("stale overview exit ID must fail correction_group_missing: pass=%v failures=%+v missing=%+v",
+			stale.Pass, stale.Failures, stale.Log.MissingGroups)
+	}
+}
