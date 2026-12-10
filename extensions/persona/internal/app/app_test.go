@@ -74,9 +74,17 @@ func TestManifest(t *testing.T) {
 				ID, Placement string
 			} `json:"ui"`
 		} `json:"contributes"`
+		Configuration struct {
+			Properties map[string]struct {
+				Default json.RawMessage `json:"default"`
+			} `json:"properties"`
+		} `json:"configuration"`
 	}
 	if err := json.Unmarshal(manifestBytes(t), &m); err != nil {
 		t.Fatal(err)
+	}
+	if def := strings.TrimSpace(string(m.Configuration.Properties["internal_sources"].Default)); def != "" && def != "[]" {
+		t.Errorf("internal_sources must default to empty, got %s", def)
 	}
 	want := []string{"assistant.read", "kb.read", "sent.read", "assistant.memory.read", "models", "style.read", "style.write"}
 	if !slices.Equal(m.Permissions.Hub, want) {
@@ -132,7 +140,7 @@ func TestManifest(t *testing.T) {
 				t.Errorf("%s: %s untranslated", lang, tool)
 			}
 		}
-		for _, k := range []string{"months", "read_chats", "max_chats", "max_batches", "cheap_models", "strong_models"} {
+		for _, k := range []string{"months", "read_chats", "internal_sources", "max_chats", "max_batches", "cheap_models", "strong_models"} {
 			if l.Configuration[k]["title"] == "" {
 				t.Errorf("%s: setting %s untranslated", lang, k)
 			}
@@ -299,7 +307,7 @@ func rulesByText(rs []cards.Rule) map[string]cards.Rule {
 // Nothing the owner did not type, and no fact, reaches a model, a draft, the evidence or the held-out lines.
 func TestScanTakesStyleOnlyFromTheOwnersOwnWords(t *testing.T) {
 	s := scanned(t)
-	excluded := []string{voiceText, pastedPart, "以后注意：", aiLine, aiEdited, footerLine, forwardLine, voiceMsgLine, noProvLine, agentConvMsg}
+	excluded := []string{voiceText, pastedPart, purePasted, "以后注意：", aiLine, aiEdited, footerLine, forwardLine, voiceMsgLine, noProvLine, agentConvMsg}
 	// What the owner said goes to the models as "said" (classify), statements (group) and lines (voice); Persona's
 	// own previous reply goes along only as context ("prev"), as the design's prompt has it.
 	inputs := s.w.ownerInputs(t)
@@ -328,7 +336,7 @@ func TestScanTakesStyleOnlyFromTheOwnersOwnWords(t *testing.T) {
 	}
 	var rep scanReport
 	s.load(t, store.Scan, &rep)
-	for _, k := range []string{"dropped_voice", "dropped_ai_written", "dropped_ai_footer", "dropped_forward", "dropped_copied_back", "days_without_provenance", "conversations_skipped_origin", "chats_skipped_kind"} {
+	for _, k := range []string{"dropped_voice", "dropped_pasted", "dropped_ai_written", "dropped_ai_footer", "dropped_forward", "dropped_copied_back", "days_without_provenance", "conversations_skipped_origin", "chats_skipped_kind"} {
 		if rep.Counts[k] == 0 {
 			t.Errorf("report: %s = 0 (%v)", k, rep.Counts)
 		}
@@ -411,6 +419,28 @@ func TestSaveAsksTheOwnerOnThePhone(t *testing.T) {
 	s.call(t, ToolSave, map[string]any{"bindings": []any{}, "reason": "先关掉人设"})
 	if p := s.w.proposed[3]; p.Bindings == nil || len(p.Bindings.Bindings) != 0 || len(p.Cards) != 0 {
 		t.Fatalf("off: %+v", p)
+	}
+}
+
+func TestUnboundNoteWhenBindingsClearedWithExistingCards(t *testing.T) {
+	w := newWorld(t)
+	w.set = wire.StyleSet{
+		Revision: 2,
+		Cards:    []wire.StyleCard{{ID: "tc_0000000000000099", Version: 1, Name: "旧卡", Rules: "- 旧规则", Source: "hand_written"}},
+		Bindings: []wire.StyleBinding{},
+	}
+	w.history[2] = w.set
+	s := start(t, w)
+	note := s.call(t, ToolSave, map[string]any{"cards": []map[string]any{{"id": "to_owner", "name": "临时卡", "rules": "- 简短"}}, "reason": "加张新卡"})
+	if len(w.proposed) != 1 || w.proposed[0].Cards[0].ID != "" {
+		t.Fatalf("expected a new card proposal: %+v", w.proposed)
+	}
+	if !strings.Contains(note, "临时卡") || !strings.Contains(note, "绑定") {
+		t.Fatalf("expected unbound note when cards exist with empty bindings:\n%s", note)
+	}
+	w.allow(t, 0)
+	if len(w.set.Bindings) != 0 {
+		t.Fatalf("clearing bindings keeps no default bindings on later new cards: %+v", w.set.Bindings)
 	}
 }
 
@@ -598,8 +628,7 @@ func TestWeeklyProposalsNeverEditSilently(t *testing.T) {
 	// New evidence after the scan: the same new instruction on two days.
 	s.w.mu.Lock()
 	for i, day := range []string{"2026-12-11", "2026-12-12"} {
-		s.w.msgs["conv-main"] = append(s.w.msgs["conv-main"], map[string]any{"seq": 900 + i, "at": at(day, 9).Format("2006-01-02T15:04:05Z07:00"),
-			"role": "user", "text": "以后别加表情"})
+		s.w.msgs["conv-main"] = append(s.w.msgs["conv-main"], wire.AssistantMessage{Seq: 900 + i, At: at(day, 9), Role: "user", Text: "以后别加表情"})
 	}
 	s.w.mu.Unlock()
 	s.pl.now = func() time.Time { return testNow.AddDate(0, 0, 7) }
@@ -844,10 +873,15 @@ func TestSaveRefusalsInPlainWords(t *testing.T) {
 
 func TestInvisibleCharactersAreStripped(t *testing.T) {
 	s := start(t, newWorld(t))
-	s.call(t, ToolSave, map[string]any{"cards": []map[string]any{{"id": "to_owner", "name": "搭\u200b档", "rules": "- 短\u202e一点\u2066\n- 不用\U000E0041表情",
-		"examples": []map[string]string{{"lang": "zh-Hans", "text": "好\ufeff的"}}}}, "reason": "x"})
+	s.call(t, ToolSave, map[string]any{"cards": []map[string]any{{"id": "to_owner",
+		"name":  "搭\u200b\u2028\u3164\n档\t",
+		"rules": "\uFE0F- 短\u202e一点\u2066\u2028\u2029\n- 不用\U000E0041\U000E0100\u2800\u034F表情",
+		"examples": []map[string]string{
+			{"lang": "zh-Hans", "text": "好\ufeff\u3164的"},
+			{"lang": "en", "text": "\u2800\u3164\u200b"},
+		}}}, "reason": "x"})
 	c := s.w.proposed[0].Cards[0]
-	if c.Name != "搭档" || c.Rules != "- 短一点\n- 不用表情" || c.Examples[0].Text != "好的" {
-		t.Fatalf("invisible characters stripped: %q %q %q", c.Name, c.Rules, c.Examples[0].Text)
+	if c.Name != "搭 档" || c.Rules != "- 短一点\n- 不用表情" || len(c.Examples) != 1 || c.Examples[0].Text != "好的" {
+		t.Fatalf("invisible characters stripped: %q %q %+v", c.Name, c.Rules, c.Examples)
 	}
 }

@@ -98,8 +98,8 @@ func collectToOwner(ctx context.Context, s state, since time.Time, wm *watermark
 
 // ownerWords is the part of a message the owner typed, with the hub's marks first: via voice is the voice
 // assistant's wording, so none of it is; pasted parts are cut, own_text being the rest.
-func ownerWords(m message) (string, clean.Reason) {
-	if m.Via == "voice" {
+func ownerWords(m wire.AssistantMessage) (string, clean.Reason) {
+	if m.Via == wire.AssistantMessageViaVoice {
 		return "", clean.Voice
 	}
 	text := m.Text
@@ -224,10 +224,10 @@ func readChat(ctx context.Context, s state, c wire.KBEntry, kind, floor string, 
 }
 
 // ownerLines keeps a day's lines the owner typed.
-func ownerLines(res dayResult, c wire.KBEntry, kind, day string, rep *scanReport) []ownerLine {
+func ownerLines(res wire.KBDayResult, c wire.KBEntry, kind, day string, rep *scanReport) []ownerLine {
 	type parsed struct {
 		line clean.DayLine
-		msg  dayMessage
+		msg  wire.KBDayMessage
 	}
 	var all []parsed
 	for _, m := range res.Messages {

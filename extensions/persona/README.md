@@ -157,20 +157,23 @@ One read-only extension page: the current cards (version, source, rules), the bi
 
 ## Refusals
 
-Before asking, `persona_save` removes invisible characters (bidi controls, zero-width and tag characters) from card
-names, rules and examples, and does not send a third proposal while two of its own are still waiting. The hub's
-refusals reach the owner in plain words, in en, zh-Hans and ja: `tone_busy` (two proposals already waiting, or one
-declined within the last hour: try later), `tone_too_large` (the confirmation card would pass 30,000 characters: save
-in parts), `tone_invalid` (a rule the hub refuses, such as invisible characters, text over a limit or a duplicate
-name) and `tone_conflict` (two bindings that could match one place, or cards changed in the meantime).
+Before asking, `persona_save` removes characters the hub refuses in card text (bidi controls, zero-width and tag
+characters, line and paragraph separators, blank-drawing characters, supplementary and stray variation selectors, and
+line breaks or tabs in card names) from card names, rules and examples, and does not send a third proposal while two
+of its own are still waiting. The hub's refusals reach the owner in plain words, in en, zh-Hans and ja: `tone_busy`
+(two proposals already waiting, or one declined within the last hour: try later), `tone_too_large` (the confirmation
+card would pass 30,000 characters: save in parts), `tone_invalid` (a rule the hub refuses, such as invisible or
+blank-drawing characters, line or paragraph separators, text over a limit or a duplicate name) and `tone_conflict`
+(two bindings that could match one place, or cards changed in the meantime).
 
 ## Requirements
 
-A hub with tone cards (`style_cards` in `hub.capabilities`, nwverse/persona#28422; the copied SDK comes from its
-head `405e485`). `style.current` needs `style.read` granted by name; the legacy full-hub grant does not cover it. The owner-words marks
-(nwverse/persona#28344) and the authorship marks on archive lines (nwverse/persona#28377) make the exclusions above
-exact; without them the extension falls back to its own rules (pasted-looking parts, overlong lines) and to
-`sent_by`, and skips any day whose provenance is not available.
+A hub with tone cards (`style_cards` in `hub.capabilities`, nwverse/persona#28422; the copied SDK is synced from
+`nwverse/persona` `main`, see `sdk/VERSION`). `style.current` needs `style.read` granted by name; the legacy full-hub
+grant does not cover it. The owner-words marks (nwverse/persona#28344) and the authorship marks on archive lines
+(nwverse/persona#28377) are decoded from the SDK's `wire.AssistantMessage` and `wire.KBDayMessage` types to make the
+exclusions above exact; without them on an older hub, the extension falls back to its own rules (pasted-looking parts,
+overlong lines) and to `sent_by`, and skips any day whose provenance is not available.
 
 ## Development
 

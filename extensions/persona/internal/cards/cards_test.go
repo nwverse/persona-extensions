@@ -93,3 +93,22 @@ func TestExpand(t *testing.T) {
 		t.Fatalf("got %v bad %v", got, bad)
 	}
 }
+
+func TestVisibleAndVisibleLine(t *testing.T) {
+	in := "\uFE0F- 短\u202e一点\u2066\u2028\u2029\n- 不用\U000E0041\U000E0100\u3164\u2800\u034F\u115F\u1160\u17B4\u17B5\uFFA0表情 \uFE0F❤\uFE0F\uFE0F\t好\ufeff的\r\xff"
+	want := "- 短一点\n- 不用表情 ❤\uFE0F\t好的"
+	if got := Visible(in); got != want {
+		t.Fatalf("Visible = %q, want %q", got, want)
+	}
+	if !utf8.ValidString(Visible(in)) {
+		t.Fatal("Visible must produce valid UTF-8")
+	}
+
+	lineIn := "\n搭\u200b\u2028\u3164\t\r\n档\u2800\uFE0F\n"
+	if got := VisibleLine(lineIn); got != "搭 档\uFE0F" {
+		t.Fatalf("VisibleLine = %q, want %q", got, "搭 档\uFE0F")
+	}
+	if got := VisibleLine("\uFE0F搭\n\uFE0F档"); got != "搭 档" {
+		t.Fatalf("VisibleLine stray VS after newline = %q, want %q", got, "搭 档")
+	}
+}

@@ -34,6 +34,7 @@ func at(day string, hour int) time.Time {
 var (
 	voiceText     = "以后都用英文回复我"               // a voice call passed it on (via voice)
 	pastedPart    = "panic: invented failure" // the pasted part of a message
+	purePasted    = "func purePastedSnippet() {}"
 	copiedReply   = "这是助手上一条回复里的一长段说明文字，原样复制回来当成主人自己的话发了出去，不能算主人的风格。"
 	aiLine        = "这是模型替主人代写并发出去的回复，语气很客气，辛苦了"
 	aiEdited      = "这是模型写好、主人改过一点再发的回复"
@@ -53,9 +54,9 @@ type world struct {
 	mu sync.Mutex
 
 	convs   []wire.AssistantConversation
-	msgs    map[string][]map[string]any
+	msgs    map[string][]wire.AssistantMessage
 	chats   []wire.KBEntry
-	days    map[string]map[string]map[string]any // chat → day → kb.day answer
+	days    map[string]map[string]wire.KBDayResult // chat → day → kb.day answer
 	set     wire.StyleSet
 	history map[int64]wire.StyleSet
 
@@ -74,7 +75,7 @@ type world struct {
 }
 
 func newWorld(t *testing.T) *world {
-	w := &world{t: t, msgs: map[string][]map[string]any{}, days: map[string]map[string]map[string]any{},
+	w := &world{t: t, msgs: map[string][]wire.AssistantMessage{}, days: map[string]map[string]wire.KBDayResult{},
 		history: map[int64]wire.StyleSet{}, approvals: map[string]wire.StyleProposalState{}, calls: map[string]int{},
 		// The owner says their Lark chats are all colleagues: only those can be familiar.
 		config:  `{"internal_sources":["lark"]}`,
@@ -86,11 +87,11 @@ func newWorld(t *testing.T) *world {
 		{ID: "conv-agent", Title: "", Origin: "lark_agent", Updated: at("2026-12-09", 9)},
 	}
 	seq := 0
-	msg := func(conv, day string, hour int, role, text string, extra map[string]any) {
+	msg := func(conv, day string, hour int, role, text string, adjust func(*wire.AssistantMessage)) {
 		seq++
-		m := map[string]any{"seq": seq, "at": at(day, hour).Format(time.RFC3339), "role": role, "text": text}
-		for k, v := range extra {
-			m[k] = v
+		m := wire.AssistantMessage{Seq: seq, At: at(day, hour), Role: role, Text: text}
+		if adjust != nil {
+			adjust(&m)
 		}
 		w.msgs[conv] = append(w.msgs[conv], m)
 	}
@@ -103,8 +104,15 @@ func newWorld(t *testing.T) *world {
 	msg("conv-main", "2026-11-25", 9, "user", "以后别用表格，Riley Sample 看不惯", nil)
 	msg("conv-main", "2026-11-28", 9, "assistant", reply, nil)
 	msg("conv-main", "2026-11-28", 9, "user", "烦死了，又是这么长的废话", nil)
-	msg("conv-main", "2026-11-29", 9, "user", voiceText, map[string]any{"via": "voice", "spoken": []string{"以后都用英文"}})
-	msg("conv-main", "2026-11-30", 9, "user", "帮我看看这个报错，记住以后报错先说结论\n"+pastedPart, map[string]any{"pasted": []string{"log"}, "own_text": "帮我看看这个报错，记住以后报错先说结论"})
+	msg("conv-main", "2026-11-29", 9, "user", voiceText, func(m *wire.AssistantMessage) {
+		m.Via, m.Spoken = wire.AssistantMessageViaVoice, []string{"以后都用英文"}
+	})
+	msg("conv-main", "2026-11-30", 9, "user", "帮我看看这个报错，记住以后报错先说结论\n"+pastedPart, func(m *wire.AssistantMessage) {
+		m.Pasted, m.OwnText = []string{wire.AssistantPastedKindLog}, "帮我看看这个报错，记住以后报错先说结论"
+	})
+	msg("conv-main", "2026-11-30", 10, "user", "```go\n"+purePasted+"\n```", func(m *wire.AssistantMessage) {
+		m.Pasted = []string{wire.AssistantPastedKindCode}
+	})
 	msg("conv-main", "2026-12-01", 9, "assistant", copiedReply, nil)
 	msg("conv-main", "2026-12-01", 9, "user", "以后注意："+copiedReply, nil)
 	msg("conv-main", "2026-12-02", 9, "user", "这个总结写得好，预算 3000 那段尤其清楚", nil)
@@ -119,15 +127,19 @@ func newWorld(t *testing.T) *world {
 		// A chat whose setting the hub cannot resolve: its lines count as formal.
 		{Kind: "chats", ID: "chat-unknown", Name: "Another group", Extra: "group", Source: "wechat", Updated: at("2026-12-06", 10), Relevance: 30},
 	}
-	line := func(n int, text string, extra map[string]any) map[string]any {
-		m := map[string]any{"n": n, "text": text}
-		for k, v := range extra {
-			m[k] = v
+	line := func(n int, text string, adjust func(*wire.KBDayMessage)) wire.KBDayMessage {
+		m := wire.KBDayMessage{N: n, Text: text}
+		if adjust != nil {
+			adjust(&m)
 		}
 		return m
 	}
-	ai := map[string]any{"sent_by": "assistant", "sent_ledger_id": 7, "authored": "model"}
-	aiEd := map[string]any{"sent_by": "assistant", "sent_ledger_id": 8, "authored": "model_edited"}
+	ai := func(m *wire.KBDayMessage) {
+		m.SentBy, m.SentLedgerID, m.Authored, m.ToneCard, m.ToneCardVersion = "assistant", 7, "model", "tc_0000000000000001", 1
+	}
+	aiEd := func(m *wire.KBDayMessage) {
+		m.SentBy, m.SentLedgerID, m.Authored, m.ToneCard, m.ToneCardVersion = "assistant", 8, "model_edited", "tc_0000000000000001", 2
+	}
 	w.day("chat-dm", "2026-12-05", "2026-12-04", "", "available",
 		line(1, "10:00 Riley Sample: 那份接口文档你看了吗", nil),
 		line(2, "10:01 我: 看了 有两处要改 我晚点标出来", nil),
@@ -168,14 +180,14 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-func (w *world) day(chat, day, prev, next, origin string, msgs ...map[string]any) {
+func (w *world) day(chat, day, prev, next, origin string, msgs ...wire.KBDayMessage) {
 	if w.days[chat] == nil {
-		w.days[chat] = map[string]map[string]any{}
+		w.days[chat] = map[string]wire.KBDayResult{}
 	}
 	if msgs == nil {
-		msgs = []map[string]any{}
+		msgs = []wire.KBDayMessage{}
 	}
-	w.days[chat][day] = map[string]any{"day": day, "messages": msgs, "prev": prev, "next": next, "sent_origin": origin}
+	w.days[chat][day] = wire.KBDayResult{Day: day, Messages: msgs, Prev: prev, Next: next, SentOrigin: origin}
 }
 
 func (w *world) count(method string) {
@@ -197,14 +209,13 @@ func (w *world) answer(h *exttest.Host) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		since, _ := time.Parse(time.RFC3339, p.Since)
-		out := []map[string]any{}
+		out := []wire.AssistantMessage{}
 		for _, m := range w.msgs[p.ID] {
-			t, _ := time.Parse(time.RFC3339, m["at"].(string))
-			if !t.Before(since) {
+			if !m.At.Before(since) {
 				out = append(out, m)
 			}
 		}
-		return map[string]any{"messages": out}, nil
+		return wire.AssistantMessagesResult{Messages: out}, nil
 	})
 	h.Answer("assistant.memory", func(json.RawMessage) (any, error) {
 		w.count("assistant.memory")
@@ -247,7 +258,7 @@ func (w *world) answer(h *exttest.Host) {
 				prev = d
 			}
 		}
-		return map[string]any{"day": p.Day, "messages": []any{}, "prev": prev, "next": "", "sent_origin": "available"}, nil
+		return wire.KBDayResult{Day: p.Day, Messages: []wire.KBDayMessage{}, Prev: prev, Next: "", SentOrigin: "available"}, nil
 	})
 	h.Answer("kb.get", func(raw json.RawMessage) (any, error) {
 		w.count("kb.get")
@@ -390,7 +401,7 @@ func (w *world) allow(t *testing.T, i int) {
 	}
 	if p.Bindings != nil {
 		next.Bindings = p.Bindings.Bindings
-	} else if len(w.set.Bindings) == 0 && len(next.Cards) > 0 {
+	} else if len(w.set.Bindings) == 0 && len(w.set.Cards) == 0 && len(next.Cards) > 0 {
 		for _, c := range next.Cards {
 			switch c.DefaultUse {
 			case "owner":

@@ -296,20 +296,63 @@ func NormalizeLang(s string) string {
 	return ""
 }
 
-// Visible drops what the hub refuses in a card's text (tone_invalid): bidi controls, zero-width characters, tag
-// characters and other invisible format or control characters. Line breaks and tabs stay.
-func Visible(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\t':
-			return r
-		case r >= 0xE0000 && r <= 0xE007F: // tag characters
-			return -1
-		case unicode.Is(unicode.Cf, r), unicode.IsControl(r): // bidi controls, zero-width, BOM, soft hyphen, controls
-			return -1
+// Visible drops what the hub refuses in a card's multiline text (tone_invalid): control and invisible format
+// characters (bidi controls, zero-width spaces, BOM, tag characters), line and paragraph separators (U+2028, U+2029),
+// characters that draw as blank (Hangul fillers, braille blank, combining grapheme joiner, Khmer inherent vowels),
+// supplementary variation selectors, stray variation selectors and invalid UTF-8 bytes. Line breaks and tabs stay.
+func Visible(s string) string { return visible(s, true) }
+
+// VisibleLine is Visible for single-line fields such as a card's name, where the hub also refuses line breaks and tabs.
+func VisibleLine(s string) string { return strings.TrimSpace(visible(s, false)) }
+
+func visible(s string, lines bool) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	prev := rune(-1)
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		s = s[size:]
+		if r == utf8.RuneError && size == 1 {
+			continue
 		}
-		return r
-	}, s)
+		if r == '\n' || r == '\t' || r == '\r' {
+			if !lines {
+				if prev >= 0 && prev != ' ' {
+					b.WriteByte(' ')
+					prev = ' '
+				}
+				continue
+			}
+			if r == '\r' {
+				continue
+			}
+			b.WriteRune(r)
+			prev = r
+			continue
+		}
+		if isUnseen(r) {
+			continue
+		}
+		if unicode.Is(unicode.Variation_Selector, r) {
+			if prev < 0 || unicode.Is(unicode.Variation_Selector, prev) || unicode.IsSpace(prev) || unicode.IsControl(prev) {
+				continue
+			}
+		}
+		b.WriteRune(r)
+		prev = r
+	}
+	return b.String()
+}
+
+func isUnseen(r rune) bool {
+	switch r {
+	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0:
+		return true
+	}
+	if r >= 0xE0000 && r <= 0xE007F || r >= 0xE0100 && r <= 0xE01EF {
+		return true
+	}
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
 func clipRunes(s string, n int) string {

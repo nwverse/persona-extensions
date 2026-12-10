@@ -81,9 +81,16 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 		}
 		for i := range prop.Cards {
 			c := &prop.Cards[i]
-			c.Name, c.Rules = cards.Visible(c.Name), cards.Visible(c.Rules)
-			for j := range c.Examples {
-				c.Examples[j].Text = cards.Visible(c.Examples[j].Text)
+			c.Name, c.Rules = cards.VisibleLine(c.Name), cards.Visible(c.Rules)
+			if len(c.Examples) > 0 {
+				var kept []wire.StyleExample
+				for _, e := range c.Examples {
+					if text := strings.TrimSpace(cards.Visible(e.Text)); text != "" {
+						e.Text = text
+						kept = append(kept, e)
+					}
+				}
+				c.Examples = kept
 			}
 		}
 		status, err := stylePropose(ctx, s.hub, prop)
@@ -155,7 +162,7 @@ func refusal(s state, err error) error {
 // casual card for familiar settings, the formal card for big groups and public settings, no card for Agents) only on
 // the first save into a set without bindings.
 func unboundNote(s state, set wire.StyleSet, prop wire.StyleProposal) string {
-	if len(set.Bindings) == 0 || prop.Bindings != nil {
+	if len(set.Bindings) == 0 && len(set.Cards) == 0 || prop.Bindings != nil {
 		return ""
 	}
 	var names []string

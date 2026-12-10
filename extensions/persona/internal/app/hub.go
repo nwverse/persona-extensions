@@ -8,44 +8,6 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// message is an assistant.messages row with the owner-words marks the hub adds (nwverse/persona#28344): via voice
-// for a message a voice call passed on, pasted kinds and the words without them. Older hubs leave them out.
-type message struct {
-	Seq       int       `json:"seq"`
-	At        time.Time `json:"at"`
-	Role      string    `json:"role"`
-	Text      string    `json:"text"`
-	Truncated bool      `json:"truncated,omitempty"`
-	Via       string    `json:"via,omitempty"`
-	Spoken    []string  `json:"spoken,omitempty"`
-	Pasted    []string  `json:"pasted,omitempty"`
-	OwnText   string    `json:"own_text,omitempty"`
-}
-
-type messagesResult struct {
-	Messages []message `json:"messages"`
-	NextSeq  *int      `json:"next_seq,omitempty"`
-}
-
-// dayMessage is a kb.day message with who wrote a marked line (nwverse/persona#28377): with sent.read, a line a model
-// wrote and Persona sent from the owner's account has sent_by and authored (model or model_edited).
-type dayMessage struct {
-	N            int    `json:"n"`
-	Text         string `json:"text"`
-	SentBy       string `json:"sent_by,omitempty"`
-	SentLedgerID int64  `json:"sent_ledger_id,omitempty"`
-	Authored     string `json:"authored,omitempty"`
-	ToneCard     string `json:"tone_card,omitempty"`
-}
-
-type dayResult struct {
-	Day        string       `json:"day"`
-	Messages   []dayMessage `json:"messages"`
-	Prev       string       `json:"prev"`
-	Next       string       `json:"next"`
-	SentOrigin string       `json:"sent_origin"`
-}
-
 // Bounds of the history reads.
 const (
 	maxConversations     = 200
@@ -78,11 +40,11 @@ func conversations(ctx context.Context, h caller, since time.Time) ([]wire.Assis
 }
 
 // messages are one conversation's words since since, in time order.
-func messages(ctx context.Context, h caller, id string, since time.Time) ([]message, error) {
-	var out []message
+func messages(ctx context.Context, h caller, id string, since time.Time) ([]wire.AssistantMessage, error) {
+	var out []wire.AssistantMessage
 	var after *int
 	for len(out) < maxMessagesPerConv {
-		var res messagesResult
+		var res wire.AssistantMessagesResult
 		params := wire.AssistantMessagesParams{ID: id, Since: rfc3339(since), Limit: pageMessages, AfterSeq: after}
 		if err := h.Call(ctx, "assistant.messages", params, &res); err != nil {
 			return out, err
@@ -133,8 +95,8 @@ func kbList(ctx context.Context, h caller, kind string, since time.Time, most in
 	return out, nil
 }
 
-func kbDay(ctx context.Context, h caller, id, day string) (dayResult, error) {
-	var res dayResult
+func kbDay(ctx context.Context, h caller, id, day string) (wire.KBDayResult, error) {
+	var res wire.KBDayResult
 	err := h.Call(ctx, "kb.day", wire.KBDayParams{ID: id, Day: day}, &res)
 	return res, err
 }
