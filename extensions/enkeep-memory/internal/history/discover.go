@@ -120,6 +120,13 @@ type DiscoverReport struct {
 	ChatsUnchanged int `json:"chats_unchanged"`
 	// ChatsLocated is chats that entered the prev-chain locator.
 	ChatsLocated int `json:"chats_located"`
+	// ChatsEarlyStopped / ChatsDeltaMismatch count incremental early-stop outcomes.
+	ChatsEarlyStopped  int `json:"chats_early_stopped"`
+	ChatsDeltaMismatch int `json:"chats_delta_mismatch"`
+	// FullReconcileDue / FullReconcileDone count periodic full-chain reconciliation chats
+	// due at planning and completed in this round.
+	FullReconcileDue  int `json:"full_reconcile_due"`
+	FullReconcileDone int `json:"full_reconcile_done"`
 	// ChatsTruncated / ChatsStartMissing / ChatsChainGap count incomplete locator outcomes
 	// (those chats keep their watermark resume state and dirty hint).
 	ChatsTruncated    int `json:"chats_truncated"`
@@ -135,6 +142,7 @@ type DiscoverReport struct {
 	AppendedDays     int `json:"appended_days"`
 	UnchangedDays    int `json:"unchanged_days"`
 	BootstrapSkipped int `json:"bootstrap_skipped"`
+	CurrentSkipped   int `json:"current_skipped"`
 	Enqueued         int `json:"enqueued"`
 	// SupersededDays counts older pending (chat, day) fingerprints terminated by a newer
 	// fingerprint for the same day.
@@ -190,9 +198,10 @@ func (r *DiscoverReport) SummaryLine() string {
 		bySrc = strings.Join(parts, ",")
 	}
 	return fmt.Sprintf(
-		"discover done listed=%d candidates=%d gets=%d checked=%d located=%d days=%d enqueued=%d truncated=%d budget_truncated=%t queue_pending=%d by_source=[%s]",
+		"discover done listed=%d candidates=%d gets=%d checked=%d located=%d days=%d enqueued=%d current_skipped=%d early_stopped=%d delta_mismatch=%d full_due=%d full_done=%d truncated=%d budget_truncated=%t queue_pending=%d by_source=[%s]",
 		r.ListedChats, r.Candidates, r.KBGets, r.ChatsChecked, r.ChatsLocated,
-		r.DaysProcessed, r.Enqueued, r.ChatsTruncated, r.BudgetTruncated, r.QueuePending, bySrc,
+		r.DaysProcessed, r.Enqueued, r.CurrentSkipped, r.ChatsEarlyStopped, r.ChatsDeltaMismatch,
+		r.FullReconcileDue, r.FullReconcileDone, r.ChatsTruncated, r.BudgetTruncated, r.QueuePending, bySrc,
 	)
 }
 
@@ -208,8 +217,13 @@ const (
 	planTierRotationMeta = 2
 
 	// minPerRoundChatShares ensures that even when only one source has pending work, a single
-	// long chat cannot consume the entire round's day budget when other chats are waiting.
+	// long chat cannot consume the entire round's day or byte budget when other chats are waiting.
 	minPerRoundChatShares = 4
+
+	// fullReconcileOverdueGraceDays allows overdue chats past FullReconcileDays + grace days
+	// to enter full-chain reconciliation regardless of tonight's bucket so prolonged backlogs
+	// do not stall reconciliation for another full cycle.
+	fullReconcileOverdueGraceDays = 7
 )
 
 // plannedChat is one candidate after reconciliation planning. Candidates are grouped into
@@ -372,9 +386,11 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 	}
 	// markSourceSkip records a lightweight watermark for an out-of-scope source: only
 	// Source+CheckedAt, Scanned stays false so opening the allow-list later re-admits it.
+	wmsDirty := false
 	markSourceSkip := func(id, source string) {
 		rep.SourceSkipped++
 		wms[id] = ChatWatermark{Source: source, CheckedAt: nowRFC}
+		wmsDirty = true
 	}
 	// sourceFiltered ids must not be re-added by the dirty-id planning loop below: a dirty
 	// hint for an out-of-scope chat still has to respect the source allow-list.
@@ -405,6 +421,9 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		wm, hasWM := wms[c.ID]
 		inFullBucket := StableBucket(c.ID, cfg.FullReconcileDays) == fullBucket
 		fullDue := isFullReconcileDue(wm, hasWM, now, cfg.FullReconcileDays, inFullBucket)
+		if fullDue {
+			rep.FullReconcileDue++
+		}
 		_, isDirty := dirtyMap[c.ID]
 		active := !hasWM ||
 			(!wm.Scanned && wm.ResumeDay == "") ||
@@ -476,9 +495,11 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 
 	// 3+4. Meta reads and location.
 	budget := &RunBudget{MaxBytes: cfg.MaxBytesPerNight, MaxDays: cfg.MaxDaysPerNight}
+	var cancelErr error
 	for _, p := range ordered {
 		if err := ctx.Err(); err != nil {
-			return rep, err
+			cancelErr = err
+			break
 		}
 		if !budget.DayAllowed() {
 			budget.Truncated = true
@@ -494,6 +515,10 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		meta, gerr := deps.KB.GetChatMeta(ctx, p.id)
 		rep.KBGets++
 		if gerr != nil {
+			if ctx.Err() != nil || errors.Is(gerr, context.Canceled) || errors.Is(gerr, context.DeadlineExceeded) {
+				cancelErr = gerr
+				break
+			}
 			if errors.Is(gerr, ErrKBChatNotFound) {
 				// The chat vanished from KB: nothing to reconcile; drop its hint.
 				consumed[p.id] = true
@@ -514,10 +539,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 			continue
 		}
 		rep.ChatsChecked++
-		srcKey := normalizeSourceKey(meta.Source)
-		if srcKey == "" {
-			srcKey = "unknown"
-		}
+		srcKey := safeSummarySourceKey(meta.Source)
 		if rep.BySource == nil {
 			rep.BySource = map[string]SourceDiscoverStats{}
 		}
@@ -541,6 +563,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 				Scanned:       true,
 				FullScannedAt: lastFullScannedAt(wm),
 			}
+			wmsDirty = true
 			consumed[p.id] = true
 			continue
 		}
@@ -550,7 +573,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 			chatBudget.MaxDays = chatDaySlice(budget.MaxDays-budget.Days, curTierSources, curTierChats)
 		}
 		if budget.MaxBytes > 0 {
-			chatBudget.MaxBytes = budget.MaxBytes - budget.Bytes
+			chatBudget.MaxBytes = chatByteSlice(budget.MaxBytes-budget.Bytes, curTierSources, curTierChats)
 		}
 
 		rep.ChatsLocated++
@@ -561,6 +584,27 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		budget.Days += chatBudget.Days
 		budget.Bytes += chatBudget.Bytes
 		if lerr != nil {
+			if ctx.Err() != nil || errors.Is(lerr, context.Canceled) || errors.Is(lerr, context.DeadlineExceeded) {
+				if res != nil && res.DaysScan > 0 {
+					rep.NewDays += res.NewDays
+					rep.AppendedDays += res.AppendedDays
+					rep.UnchangedDays += res.UnchangedDays
+					rep.BootstrapSkipped += res.BootstrapSkip
+					rep.CurrentSkipped += res.CurrentSkipped
+					rep.Enqueued += res.Enqueued
+					rep.SupersededDays += res.Superseded
+					srcStats.Enqueued += res.Enqueued
+					if res.Truncated {
+						rep.ChatsTruncated++
+						srcStats.Truncated++
+					}
+					rep.BySource[srcKey] = srcStats
+					wms[p.id] = res.WM
+					wmsDirty = true
+				}
+				cancelErr = lerr
+				break
+			}
 			addError("locate chat %q: %v", p.id, lerr)
 			continue
 		}
@@ -568,9 +612,19 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		rep.AppendedDays += res.AppendedDays
 		rep.UnchangedDays += res.UnchangedDays
 		rep.BootstrapSkipped += res.BootstrapSkip
+		rep.CurrentSkipped += res.CurrentSkipped
 		rep.Enqueued += res.Enqueued
 		rep.SupersededDays += res.Superseded
 		srcStats.Enqueued += res.Enqueued
+		if res.EarlyStopped {
+			rep.ChatsEarlyStopped++
+		}
+		if res.EarlyStopDeltaMismatch {
+			rep.ChatsDeltaMismatch++
+		}
+		if fullScan && res.Complete && !res.EarlyStopped && !res.Truncated && !res.StartMissing && !res.ChainGap {
+			rep.FullReconcileDone++
+		}
 		if res.Truncated {
 			rep.ChatsTruncated++
 			rep.BudgetTruncated = true
@@ -586,20 +640,43 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		// Persist the locator's watermark transition (advanced record, resume checkpoint or
 		// unchanged prior record).
 		wms[p.id] = res.WM
+		wmsDirty = true
 		if res.Complete && !res.StartMissing && !res.ChainGap {
 			// Invariant: the watermark is advanced only after the walk finished cleanly
 			// and every fingerprint/queue write is durable (LocateChat fsyncs).
 			consumed[p.id] = true
 		}
-		// A single chat hitting its per-chat day slice saves ResumeDay and yields to the
-		// next source/chat rather than aborting the whole round; the round stops only when
-		// the run-level budget is exhausted (checked at the top of the next iteration).
+		// A single chat hitting its per-chat day or byte slice saves ResumeDay and yields
+		// to the next source/chat rather than aborting the whole round; the round stops only
+		// when the run-level budget is exhausted (checked at the top of the next iteration).
 	}
 	// Budget counters are run-global and authoritative (LocateChat adds each processed day).
 	rep.BytesRead = budget.Bytes
 	rep.DaysProcessed = budget.Days
 	rep.BudgetTruncated = rep.BudgetTruncated || budget.Truncated
 	rep.DayFPRepaired = fpCache.RepairCount()
+
+	if cancelErr != nil {
+		// Persist completed records and resume checkpoints before returning cancellation so
+		// partial round progress and source rotation timestamps are not lost.
+		if wmsDirty {
+			if err := deps.Store.Watermarks().Save(wms); err != nil {
+				logf("history: save watermarks on cancel: %v", err)
+			}
+		}
+		if len(consumed) > 0 {
+			consumedSnapshot := make(map[string]string, len(consumed))
+			for id := range consumed {
+				consumedSnapshot[id] = dirtyMap[id].SeenAt
+			}
+			if kept, removed, err := dirty.Compact(consumedSnapshot); err == nil {
+				rep.DirtyRemaining = kept
+				rep.DirtyCompacted = removed
+			}
+		}
+		rep.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		return rep, cancelErr
+	}
 
 	// 5. Persist watermarks (advanced/resume/skip entries all live in the map).
 	if err := deps.Store.Watermarks().Save(wms); err != nil {
@@ -655,9 +732,10 @@ func lastFullScannedAt(wm ChatWatermark) string {
 }
 
 // isFullReconcileDue reports whether a chat should enter periodic full-chain reconciliation
-// in this round (either continuing an interrupted full reconcile or landing in tonight's
-// full-reconcile bucket once at least fullDays UTC calendar days have elapsed since its
-// last completed full walk).
+// in this round: continuing an interrupted full reconcile, landing in tonight's full-reconcile
+// bucket once at least fullDays UTC calendar days have elapsed, or exceeding fullDays plus
+// fullReconcileOverdueGraceDays (overdue fallback so prolonged Tier-1 backlogs never stall
+// reconciliation for an entire extra cycle).
 func isFullReconcileDue(wm ChatWatermark, hasWM bool, now time.Time, fullDays int, inFullBucket bool) bool {
 	if !hasWM || fullDays <= 0 {
 		return false
@@ -665,14 +743,18 @@ func isFullReconcileDue(wm ChatWatermark, hasWM bool, now time.Time, fullDays in
 	if wm.ResumeDay != "" && wm.ResumeFullScan {
 		return true
 	}
-	if !wm.Scanned || wm.ResumeDay != "" || !inFullBucket {
+	if !wm.Scanned || wm.ResumeDay != "" {
 		return false
 	}
 	lastFull, ok := parseWatermarkTime(lastFullScannedAt(wm))
 	if !ok {
+		return inFullBucket
+	}
+	ageDays := utcDayNumber(now) - utcDayNumber(lastFull)
+	if ageDays >= int64(fullDays+fullReconcileOverdueGraceDays) {
 		return true
 	}
-	return utcDayNumber(now)-utcDayNumber(lastFull) >= int64(fullDays)
+	return inFullBucket && ageDays >= int64(fullDays)
 }
 
 // orderPlannedChats arranges candidates by work tier (active -> full-reconcile -> weekly
@@ -733,10 +815,11 @@ func orderPlannedChats(planned map[string]*plannedChat, sourceLastChecked map[st
 	return out
 }
 
-// chatDaySlice returns the day budget granted to one LocateChat call so every remaining
-// source gets a turn and no single chat can consume the entire round's day budget.
-func chatDaySlice(remainingDays, remainingSources, remainingChats int) int {
-	if remainingDays <= 0 {
+// fairBudgetSlice divides a remaining round budget (days or bytes) so every remaining
+// source gets a turn and no single chat can consume the entire round budget when other
+// chats are waiting.
+func fairBudgetSlice(remaining, remainingSources, remainingChats int) int {
+	if remaining <= 0 {
 		return 0
 	}
 	shares := remainingSources
@@ -744,7 +827,17 @@ func chatDaySlice(remainingDays, remainingSources, remainingChats int) int {
 		shares = singleSourceShares
 	}
 	if shares <= 1 {
-		return remainingDays
+		return remaining
 	}
-	return max(1, remainingDays/shares)
+	return max(1, remaining/shares)
+}
+
+// chatDaySlice returns the day budget granted to one LocateChat call.
+func chatDaySlice(remainingDays, remainingSources, remainingChats int) int {
+	return fairBudgetSlice(remainingDays, remainingSources, remainingChats)
+}
+
+// chatByteSlice returns the byte budget granted to one LocateChat call.
+func chatByteSlice(remainingBytes, remainingSources, remainingChats int) int {
+	return fairBudgetSlice(remainingBytes, remainingSources, remainingChats)
 }

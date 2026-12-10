@@ -802,3 +802,299 @@ func TestRunDiscoverPeriodicFullReconcileAndNoUpgradeHerd(t *testing.T) {
 		t.Fatalf("same-day repeat must not re-run full reconcile: %+v", repLater)
 	}
 }
+
+func TestRunDiscoverByteBudgetSliceFairAcrossSources(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	store := h2TestStore(t)
+	kb := newFakeKB()
+
+	// Source "alpha" has a byte-heavy chat (200 bytes/day across 4 days = 800 bytes total);
+	// "beta" and "gamma" each have a small 1-day chat (~30 bytes). With MaxBytesPerNight=450,
+	// slicing bytes per chat (450/3=150) truncates alpha after 1 day (200 >= 150) so beta and
+	// gamma both run in the same round instead of being starved.
+	bigLine := strings.Repeat("a", 200)
+	alphaLast := time.Date(2025, 5, 4, 9, 0, 0, 0, time.UTC)
+	kb.chats = append(kb.chats, KBChat{ID: "alpha-heavy", Source: "alpha", Updated: alphaLast})
+	kb.metas["alpha-heavy"] = KBMeta{ID: "alpha-heavy", Source: "alpha", Messages: 4, LastAt: alphaLast}
+	kb.setChain("alpha-heavy", map[string][]string{
+		"2025-05-01": {bigLine},
+		"2025-05-02": {bigLine},
+		"2025-05-03": {bigLine},
+		"2025-05-04": {bigLine},
+	})
+	for _, src := range []string{"beta", "gamma"} {
+		id := src + "-small"
+		last := time.Date(2025, 6, 1, 9, 0, 0, 0, time.UTC)
+		kb.chats = append(kb.chats, KBChat{ID: id, Source: src, Updated: last})
+		kb.metas[id] = KBMeta{ID: id, Source: src, Messages: 1, LastAt: last}
+		kb.setChain(id, map[string][]string{"2025-06-01": {"09:00 Miller: small sack " + src}})
+	}
+
+	cfg := DiscoverConfig{
+		Now:              now,
+		DayLoc:           time.UTC,
+		Horizon:          "2026-03-01",
+		MaxDaysPerNight:  60,
+		MaxBytesPerNight: 450,
+		BatchID:          "byte-slice",
+		SourceAllowed:    allowAllSources,
+	}
+	rep, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg})
+	if err != nil {
+		t.Fatalf("RunDiscover: %v", err)
+	}
+	if rep.BySource["alpha"].Enqueued != 1 || rep.BySource["alpha"].Truncated != 1 {
+		t.Fatalf("alpha should truncate after 1 byte-heavy day: %+v", rep.BySource["alpha"])
+	}
+	if rep.BySource["beta"].Enqueued != 1 || rep.BySource["gamma"].Enqueued != 1 {
+		t.Fatalf("beta and gamma must both be served in the same round: %+v", rep.BySource)
+	}
+}
+
+func TestRunDiscoverFullReconcileOverdueFallbackAndScaleDistribution(t *testing.T) {
+	t.Run("overdue_fallback_fires_off_bucket_at_35_days", func(t *testing.T) {
+		tInit := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+		tDay28 := tInit.Add(28 * 24 * time.Hour)
+		tDay35 := tInit.Add(35 * 24 * time.Hour)
+		b28 := NightBucket(tDay28, DefaultFullReconcileDays)
+		b35 := NightBucket(tDay35, DefaultFullReconcileDays)
+		var id string
+		for i := 0; i < 10000; i++ {
+			cand := "overdue-chat-" + strconv.Itoa(i)
+			sb := StableBucket(cand, DefaultFullReconcileDays)
+			if sb != b28 && sb != b35 {
+				id = cand
+				break
+			}
+		}
+		if id == "" {
+			t.Fatal("failed to find synthetic id outside both day-28 and day-35 buckets")
+		}
+
+		store := h2TestStore(t)
+		kb := newFakeKB()
+		lastAt := time.Date(2025, 5, 3, 10, 0, 0, 0, time.UTC)
+		kb.chats = []KBChat{{ID: id, Source: "cellar", Updated: lastAt}}
+		kb.metas[id] = KBMeta{ID: id, Source: "cellar", Messages: 3, LastAt: lastAt}
+		kb.setChain(id, map[string][]string{
+			"2025-05-01": {"10:00 Vintner: cask 1"},
+			"2025-05-02": {"10:00 Vintner: cask 2"},
+			"2025-05-03": {"10:00 Vintner: cask 3"},
+		})
+
+		initCfg := DiscoverConfig{Now: tInit, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "init", SourceAllowed: allowAllSources}
+		if _, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: initCfg}); err != nil {
+			t.Fatalf("init: %v", err)
+		}
+		kb.addDay(id, "2025-05-01", []string{"10:00 Vintner: cask 1 edited"}, "")
+
+		// Day 28 (off-bucket): not due yet.
+		cfg28 := DiscoverConfig{Now: tDay28, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "day28", SourceAllowed: allowAllSources}
+		rep28, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg28})
+		if err != nil {
+			t.Fatalf("day28: %v", err)
+		}
+		if rep28.FullReconcileDue != 0 || rep28.ChatsLocated != 0 {
+			t.Fatalf("off-bucket day 28 must not trigger full reconcile yet: %+v", rep28)
+		}
+
+		// Day 35 (28 + 7 grace days, still off-bucket): overdue fallback admits chat and catches edit.
+		cfg35 := DiscoverConfig{Now: tDay35, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "day35", SourceAllowed: allowAllSources}
+		rep35, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg35})
+		if err != nil {
+			t.Fatalf("day35: %v", err)
+		}
+		if rep35.FullReconcileDue != 1 || rep35.FullReconcileDone != 1 || rep35.AppendedDays != 1 || rep35.Enqueued != 1 {
+			t.Fatalf("day-35 overdue fallback mismatch: %+v", rep35)
+		}
+		if !strings.Contains(rep35.SummaryLine(), "full_due=1 full_done=1") {
+			t.Fatalf("SummaryLine missing full_due/full_done: %q", rep35.SummaryLine())
+		}
+	})
+
+	t.Run("legacy_280_chats_spread_across_28_buckets", func(t *testing.T) {
+		tInit := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+		tDay28 := tInit.Add(28 * 24 * time.Hour)
+		store := h2TestStore(t)
+		kb := newFakeKB()
+		wms := map[string]ChatWatermark{}
+		lastAt := time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)
+		expectedDue := 0
+		targetBucket := NightBucket(tDay28, DefaultFullReconcileDays)
+		for i := 0; i < 280; i++ {
+			id := "legacy-herd-" + strconv.Itoa(i)
+			kb.chats = append(kb.chats, KBChat{ID: id, Source: "bakery", Updated: lastAt})
+			kb.metas[id] = KBMeta{ID: id, Source: "bakery", Messages: 1, LastAt: lastAt}
+			kb.setChain(id, map[string][]string{"2025-05-01": {"09:00 Baker: loaf " + strconv.Itoa(i)}})
+			wms[id] = ChatWatermark{
+				Source:    "bakery",
+				Messages:  1,
+				LastAt:    lastAt.Format(time.RFC3339Nano),
+				CheckedAt: tInit.UTC().Format(time.RFC3339Nano),
+				Scanned:   true,
+			}
+			if StableBucket(id, DefaultFullReconcileDays) == targetBucket {
+				expectedDue++
+			}
+		}
+		if err := store.Watermarks().Save(wms); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := DiscoverConfig{Now: tDay28, DayLoc: time.UTC, Horizon: "2026-03-01", MaxDaysPerNight: 60, BatchID: "spread28", SourceAllowed: allowAllSources}
+		rep, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg})
+		if err != nil {
+			t.Fatalf("RunDiscover: %v", err)
+		}
+		if rep.FullReconcileDue != expectedDue || rep.FullReconcileDue < 1 || rep.FullReconcileDue > 25 {
+			t.Fatalf("FullReconcileDue = %d (expected bucket count %d out of 280), want ~1/28 without herd", rep.FullReconcileDue, expectedDue)
+		}
+		if rep.FullReconcileDone != expectedDue {
+			t.Fatalf("FullReconcileDone = %d, want %d", rep.FullReconcileDone, expectedDue)
+		}
+	})
+}
+
+type cancelAfterDayKB struct {
+	*fakeKB
+	cancel     context.CancelFunc
+	cancelChat string
+	cancelDay  string
+}
+
+func (c *cancelAfterDayKB) ReadDay(ctx context.Context, chatID, day string) (KBDay, error) {
+	if chatID == c.cancelChat && day == c.cancelDay {
+		c.cancel()
+		return KBDay{}, context.Canceled
+	}
+	return c.fakeKB.ReadDay(ctx, chatID, day)
+}
+
+func TestRunDiscoverSavesWatermarksOnCancel(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	store := h2TestStore(t)
+	kb := newFakeKB()
+
+	// Three sources: alpha (1 day), beta (3 days), gamma (1 day). Cancel during beta's second day.
+	lastA := time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)
+	kb.chats = append(kb.chats, KBChat{ID: "alpha-1", Source: "alpha", Updated: lastA})
+	kb.metas["alpha-1"] = KBMeta{ID: "alpha-1", Source: "alpha", Messages: 1, LastAt: lastA}
+	kb.setChain("alpha-1", map[string][]string{"2025-05-01": {"09:00 Keeper: pear 1"}})
+
+	lastB := time.Date(2025, 5, 3, 9, 0, 0, 0, time.UTC)
+	kb.chats = append(kb.chats, KBChat{ID: "beta-1", Source: "beta", Updated: lastB})
+	kb.metas["beta-1"] = KBMeta{ID: "beta-1", Source: "beta", Messages: 3, LastAt: lastB}
+	kb.setChain("beta-1", map[string][]string{
+		"2025-05-01": {"09:00 Keeper: plum 1"},
+		"2025-05-02": {"09:00 Keeper: plum 2"},
+		"2025-05-03": {"09:00 Keeper: plum 3"},
+	})
+
+	lastG := time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)
+	kb.chats = append(kb.chats, KBChat{ID: "gamma-1", Source: "gamma", Updated: lastG})
+	kb.metas["gamma-1"] = KBMeta{ID: "gamma-1", Source: "gamma", Messages: 1, LastAt: lastG}
+	kb.setChain("gamma-1", map[string][]string{"2025-05-01": {"09:00 Keeper: fig 1"}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wrapped := &cancelAfterDayKB{fakeKB: kb, cancel: cancel, cancelChat: "beta-1", cancelDay: "2025-05-02"}
+
+	cfg := DiscoverConfig{Now: now, DayLoc: time.UTC, Horizon: "2026-03-01", MaxDaysPerNight: 60, BatchID: "cancel-save", SourceAllowed: allowAllSources}
+	rep, err := RunDiscover(ctx, DiscoverDeps{KB: wrapped, Store: store, Config: cfg})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got err=%v rep=%+v", err, rep)
+	}
+	wms, loadErr := store.Watermarks().Load()
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if wmA, ok := wms["alpha-1"]; !ok || !wmA.Scanned || wmA.CheckedAt == "" {
+		t.Fatalf("completed alpha-1 watermark not saved on cancel: ok=%v wm=%+v", ok, wmA)
+	}
+	if wmB, ok := wms["beta-1"]; !ok || wmB.Scanned || wmB.ResumeDay != "2025-05-02" || wmB.CheckedAt == "" {
+		t.Fatalf("in-progress beta-1 resume checkpoint not saved on cancel: ok=%v wm=%+v", ok, wmB)
+	}
+	if _, ok := wms["gamma-1"]; ok {
+		t.Fatalf("untouched gamma-1 must not receive a watermark on cancel: %+v", wms["gamma-1"])
+	}
+}
+
+func TestRunDiscoverSummaryCountersAndSourceWhitelist(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	store := h2TestStore(t)
+	kb := newFakeKB()
+
+	// 1. Chat that will early-stop on round 2 (with empty-text media message).
+	kb.chats = append(kb.chats, KBChat{ID: "early-1", Source: "orchard", Updated: time.Date(2025, 5, 5, 9, 0, 0, 0, time.UTC)})
+	kb.metas["early-1"] = KBMeta{ID: "early-1", Source: "orchard", Messages: 5, LastAt: time.Date(2025, 5, 5, 9, 0, 0, 0, time.UTC)}
+	kb.setChain("early-1", map[string][]string{
+		"2025-05-01": {"09:00 Grower: d1"},
+		"2025-05-02": {"09:00 Grower: d2"},
+		"2025-05-03": {"09:00 Grower: d3"},
+		"2025-05-04": {"09:00 Grower: d4"},
+		"2025-05-05": {"09:00 Grower: d5"},
+	})
+	// 2. Chat that will have a delta mismatch on round 2 (pre-watermark deletion).
+	kb.chats = append(kb.chats, KBChat{ID: "mismatch-1", Source: "bakery", Updated: time.Date(2025, 5, 5, 9, 0, 0, 0, time.UTC)})
+	kb.metas["mismatch-1"] = KBMeta{ID: "mismatch-1", Source: "bakery", Messages: 5, LastAt: time.Date(2025, 5, 5, 9, 0, 0, 0, time.UTC)}
+	kb.setChain("mismatch-1", map[string][]string{
+		"2025-05-01": {"09:00 Baker: d1"},
+		"2025-05-02": {"09:00 Baker: d2"},
+		"2025-05-03": {"09:00 Baker: d3"},
+		"2025-05-04": {"09:00 Baker: d4"},
+		"2025-05-05": {"09:00 Baker: d5"},
+	})
+	// 3. Chat with non-whitelisted source string and a current-era day.
+	badSrc := "source/with:colon space"
+	kb.chats = append(kb.chats, KBChat{ID: "odd-src-1", Source: badSrc, Updated: time.Date(2026, 3, 5, 9, 0, 0, 0, time.UTC)})
+	kb.metas["odd-src-1"] = KBMeta{ID: "odd-src-1", Source: badSrc, Messages: 1, LastAt: time.Date(2026, 3, 5, 9, 0, 0, 0, time.UTC)}
+	kb.setChain("odd-src-1", map[string][]string{"2026-03-05": {"09:00 Baker: current day note"}})
+
+	cfg1 := DiscoverConfig{Now: t0, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "sum-1", SourceAllowed: allowAllSources}
+	rep1, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg1})
+	if err != nil {
+		t.Fatalf("round 1: %v", err)
+	}
+	if rep1.CurrentSkipped != 1 {
+		t.Fatalf("round 1 CurrentSkipped = %d, want 1", rep1.CurrentSkipped)
+	}
+	if _, leaked := rep1.BySource[badSrc]; leaked {
+		t.Fatalf("non-whitelisted source leaked into BySource: %+v", rep1.BySource)
+	}
+	if rep1.BySource["other"].Checked != 1 {
+		t.Fatalf("non-whitelisted source should bucket under other: %+v", rep1.BySource)
+	}
+	if strings.Contains(rep1.SummaryLine(), "colon") {
+		t.Fatalf("SummaryLine leaked raw source string: %q", rep1.SummaryLine())
+	}
+
+	// Round 2: trigger early-stop on early-1 and delta mismatch on mismatch-1.
+	t1 := t0.Add(time.Hour)
+	kb.chats[0].Updated = time.Date(2025, 5, 6, 9, 0, 0, 0, time.UTC)
+	kb.metas["early-1"] = KBMeta{ID: "early-1", Source: "orchard", Messages: 7, LastAt: time.Date(2025, 5, 6, 9, 0, 0, 0, time.UTC)}
+	kb.addDay("early-1", "2025-05-06", []string{"09:00 Grower: d6", ""}, "2025-05-05")
+
+	kb.setChain("mismatch-1", map[string][]string{
+		"2025-05-01": {"09:00 Baker: d1"},
+		"2025-05-03": {"09:00 Baker: d3"},
+		"2025-05-04": {"09:00 Baker: d4"},
+		"2025-05-05": {"09:00 Baker: d5"},
+	})
+	kb.metas["mismatch-1"] = KBMeta{ID: "mismatch-1", Source: "bakery", Messages: 4, LastAt: time.Date(2025, 5, 5, 9, 0, 0, 0, time.UTC)}
+	if err := store.DirtySet().Append(DirtyRecord{Chat: "mismatch-1", SeenAt: t1.Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg2 := DiscoverConfig{Now: t1, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "sum-2", SourceAllowed: allowAllSources}
+	rep2, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg2})
+	if err != nil {
+		t.Fatalf("round 2: %v", err)
+	}
+	if rep2.ChatsEarlyStopped != 1 || rep2.ChatsDeltaMismatch != 1 {
+		t.Fatalf("round 2 early/mismatch = %d/%d, want 1/1", rep2.ChatsEarlyStopped, rep2.ChatsDeltaMismatch)
+	}
+	summary := rep2.SummaryLine()
+	if !strings.Contains(summary, "early_stopped=1 delta_mismatch=1") {
+		t.Fatalf("SummaryLine missing early_stopped/delta_mismatch counters: %q", summary)
+	}
+}

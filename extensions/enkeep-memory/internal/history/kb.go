@@ -193,6 +193,27 @@ func normalizeSourceKey(src string) string {
 	return strings.ToLower(strings.TrimSpace(src))
 }
 
+// safeSummarySourceKey restricts source keys emitted into discovery summary logs to a
+// strict character/length allow-list ([a-z0-9._-]{1,32}), bucketing unexpected values
+// under "other" so malformed or account-bearing strings never appear in logs.
+func safeSummarySourceKey(src string) string {
+	s := normalizeSourceKey(src)
+	if s == "" {
+		return "unknown"
+	}
+	if len(s) > 32 {
+		return "other"
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return "other"
+	}
+	return s
+}
+
 // RunBudget accumulates the read budget of one discovery round across all chats. A zero
 // Max* value means unlimited (HistoryLaneConfig preserves 0 as "unlimited" through Normalize).
 // The counters count KB day reads actually processed: each read costs one kb.day RPC and the
