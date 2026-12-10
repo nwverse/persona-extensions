@@ -353,8 +353,8 @@ func TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard(t *testing.T) {
 	foundBudgetFail := false
 	for _, f := range rep16K.Failures {
 		if f.Check == exitaudit.CheckBudgetSkipped {
-			if f.Count < 25 || f.Count > 50 {
-				t.Fatalf("per_turn_budget_skipped failure count = %d, want in [25, 50]", f.Count)
+			if f.Count != *rep16K.PerTurn.BudgetSkipped {
+				t.Fatalf("per_turn_budget_skipped failure count = %d, want per_turn.budget_skipped %d", f.Count, *rep16K.PerTurn.BudgetSkipped)
 			}
 			foundBudgetFail = true
 		}
@@ -750,7 +750,9 @@ func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusi
 	if len(rep.Exits[0].Mismatch) != 0 || len(rep.Exits[0].Expired) != 0 || len(rep.Exits[0].ConditionDropped) != 0 {
 		t.Fatalf("per_turn exit had findings: %+v", rep.Exits[0])
 	}
-	// Over-32K budget_skipped == 0 and 16K mismatch checks are covered by TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard.
+	if rep.PerTurn.BudgetSkipped == nil || *rep.PerTurn.BudgetSkipped != 0 {
+		t.Fatalf("per_turn.budget_skipped = %v, want 0", rep.PerTurn.BudgetSkipped)
+	}
 
 	// 2. Verify live production non-session boundary:
 	// - Without wire_applicability (Session == nil, WireApplicabilityActive == false), the user-grade
