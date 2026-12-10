@@ -1610,7 +1610,7 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 	}
 }
 
-func TestPageWithW2WireApplicability(t *testing.T) {
+func TestSelfCardSurfaceWireApplicability(t *testing.T) {
 	ClearPagePoolCache()
 	now := "2026-08-15"
 	eBacked := synthWireEntry(

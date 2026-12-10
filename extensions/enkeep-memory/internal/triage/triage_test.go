@@ -83,7 +83,7 @@ func TestSmallDay(t *testing.T) {
 // The hub names its owner "用户" by default: a group where other people talk about "用户" (end users) all day is
 // not a group that mentions the owner. Only "@name" or the owner's real name counts, and generic words in the
 // owner's names never match, even when the configuration adds them.
-func TestR3IgnoresGenericOwnerNames(t *testing.T) {
+func TestOwnerMentionIgnoresGenericNames(t *testing.T) {
 	quiet := []string{
 		"10:00 A: 用户反馈登录慢",
 		"10:01 B: 用户说页面白屏",
@@ -104,10 +104,10 @@ func TestR3IgnoresGenericOwnerNames(t *testing.T) {
 		t.Fatalf("generic owner_aliases (owner, 我) never match: %s", d.Rule)
 	}
 	if d := group([]string{"用户", "ownerq"}, "10:07 B: @ownerq 帮忙看下"); d.Rule != RMention || d.Action != Window {
-		t.Fatalf("an @-mention of the owner is R3: %s %s", d.Rule, d.Action)
+		t.Fatalf("an @-mention of the owner must count as an owner mention: %s %s", d.Rule, d.Action)
 	}
 	if d := group([]string{"用户", "ownerq"}, "10:07 B: 这个问题问问 ownerq 吧"); d.Rule != RMention {
-		t.Fatalf("the owner's real name written out is R3: %s", d.Rule)
+		t.Fatalf("the owner's real name written out must count as an owner mention: %s", d.Rule)
 	}
 }
 
