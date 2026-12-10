@@ -47,6 +47,20 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 			},
 		}
 		c.St.S.Exits = &entry.Exits{Projects: []entry.KBProject{{ID: project, Name: project}}}
+		claims := entry.NewClaims()
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: project}}, Ss: entry.ClaimStated, D: true},
+			"", "", "chats/synth-review-static", today, false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user", Ws: project}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := claims.Observe(obs); err != nil {
+			t.Fatal(err)
+		}
+		claims.SetSeen(c.St.S.Entries[newID].Evidence)
+		c.St.S.Entries[newID].Claims = claims
 		ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 			At: "2026-12-10T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: oldID,
 			Dimension: settle.CorrectionDimensionPlace,
