@@ -2,7 +2,7 @@
 
 [Documentation](../README.md) · [Source](../../extensions/spaces/)
 
-Spaces manages any kind of thing with **types**, **properties** and **relations**. You define the structure: a type has its own properties, an optional lifecycle, a card that summarises each record, and views. The navigation page, the overview card, boards, progress bars, rollups and the assistant's tools are all generated from that structure, so changing the structure changes every screen that uses it. Eight templates give a starting point: project and goals, reading and knowledge, inventory, travel, habits, people, subscriptions, and a blank space. Typical uses are a reading list with pages read, subscriptions with their renewal dates, or where things are at home and how many are left.
+Spaces manages any kind of thing with **types**, **properties** and **relations**. You define the structure: a type has its own properties, an optional lifecycle, a card that summarises each record, and views. The navigation page, the overview card, boards, progress bars, rollups and the assistant's tools are all generated from that structure, so changing the structure changes every screen that uses it. Eight templates give a starting point: project and goals, reading and knowledge, inventory, travel, habits, people, subscriptions, and a blank space. Typical uses are a reading list with pages read, subscriptions with their renewal dates, or where things are at home and how many are left. A space's overview and the overview card point out the open records whose dates have passed or fall within the next seven days.
 
 ### Words on the pages
 
@@ -25,7 +25,7 @@ The pages speak plain Chinese and use one everyday word per concept. The assista
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
 | `ui` | `spaces`, placement `nav_page`, icon `list` | The "空间" entry on the main navigation: the welcome page (what spaces are for, with examples, and the templates), space overviews, a tab per type (分类), record pages and the schema editor (分类设置). |
-| `ui` | `spaces-card`, placement `overview_card`, opens `spaces` | The 空间 · 概况 card on the overview, with the totals across spaces and the records in progress; with no space yet, a 选个模板 button that opens the page. |
+| `ui` | `spaces-card`, placement `overview_card`, opens `spaces` | The 空间 · 概况 card on the overview, with the totals across spaces and how many records are due (到期), the records that need attention first and then the records in progress; with no space yet, a 选个模板 button that opens the page. |
 | `skills` | `spaces`, directory `skills/spaces` | The assistant's skill: read the structure first, offer a template, agree on types before defining them, then use the tools. |
 | `mcp_servers` | `spaces`, command `spaces`, arguments `mcp`, requires `mcp`, allow `schema` and `query` | The seven assistant tools. The two read-only tools run without asking; the others follow the conversation's permission mode. |
 
@@ -112,6 +112,12 @@ Each type has up to 5 views. The first is the default. A view is a kind plus a l
 Above every view are the totals: the aggregates of the lens, or the count and the per-phase counts.
 
 Every record appears as the same row everywhere: a title, a subtitle (the card's lead text or its pills), a status badge toned by phase, and the type's icon where types are mixed.
+
+### Needs attention
+
+A space's overview shows a 需要关注 section above its types, and the overview card lists the same records first. A record needs attention when its type has a lifecycle, its status is in phase `todo` or `doing`, and its next date is before today or at most seven days after it. Its next date is the earliest of its `date` properties that is today or later, or, when all of them have passed, the latest: a start date that has passed gives way to the end or due date still ahead, so a trip under way is not late, and a record is overdue only when all its dates are behind it. Today is the day in the time zone of the device that asks. A record is listed once, and the most urgent come first: those whose date has passed, then those due soonest; the overview shows at most five and its footer counts them all. Each row shows the type, the status and the date, with a badge: 已过 N 天 in the danger tone, or 今天到期, 明天到期 or 还有 N 天 in the caution tone.
+
+Nothing is stored for this; it is worked out from the structure each time a page is drawn, so every space and template has it and nothing has to be set up. Records that are done or dropped, records of a type without a lifecycle (such as the payments of the subscription template, whose dates are in the past by nature) and records with no date set never need attention, and a space with none shows no section. Every date counts as something coming up while the record is still open; a date that matters in another phase is not watched, such as the 保质期 of an inventory item, which only counts while the item is 缺货 or 待补. On the card, the 到期 total counts every record that needs attention across spaces, in the danger tone when any date has passed and the caution tone otherwise; the section is titled 需要关注 when it lists any such record and 正在进行 when it does not.
 
 ## Templates
 

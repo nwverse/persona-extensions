@@ -27,12 +27,83 @@ func (a *app) page() ext.Page {
 			if r.Action != "refresh" {
 				return nil, fmt.Errorf("unknown page action %q", r.Action)
 			}
-			if limited, _ := a.limited(); !limited { // Check again asks 1Password anew, unless its limit holds
+			a.mu.Lock()
+			machine, nodes := a.machine, a.nodes
+			a.mu.Unlock()
+			if machine != "" && nodes != nil {
+				// Check again is the explicit authorization action for the current resident node process, not a
+				// cache-derived quiet read. It runs even when older vault metadata is kept.
+				res, err := a.authorizeConnection(ctx, r)
+				if err == nil {
+					if res.State == "" && res.Code == "" {
+						res.State = authStateAuthorized // a minimal test/older node answer with no error
+					}
+					switch res.State {
+					case authStateAuthorized:
+						a.record(nil)
+						if err := a.forgetMeta(); err != nil {
+							return nil, err
+						}
+						return &wire.ActionResult{View: a.view(withInteractive(ctx), r)}, nil
+					case authStateAwaitingApproval, authStateCold, authStateLocked, authStateAbsent:
+						if res.Code != "" {
+							_ = a.record(&ext.Error{Code: res.Code, Message: res.Message})
+						}
+						return &wire.ActionResult{View: a.authorizationView(r, res)}, nil
+					}
+				} else {
+					_ = a.record(err)
+				}
+				// Transport/offline or an unexpected node answer: render the usual diagnosis without prompting
+				// through an ordinary metadata read.
+				return &wire.ActionResult{View: a.view(withQuiet(ctx), r)}, nil
+			}
+			if limited, _ := a.limited(); !limited { // the service-account path asks 1Password anew, unless its limit holds
 				if err := a.forgetMeta(); err != nil {
 					return nil, err
 				}
 			}
-			return &wire.ActionResult{View: a.view(ctx, r)}, nil
+			return &wire.ActionResult{View: a.view(withInteractive(ctx), r)}, nil
+		},
+	}
+}
+
+// authorizeConnection calls the node's explicit op.authorize action. The request is deliberately not quiet.
+func (a *app) authorizeConnection(ctx context.Context, _ *ext.UIRequest) (authorizeResult, error) {
+	a.mu.Lock()
+	machine, nodes := a.machine, a.nodes
+	a.mu.Unlock()
+	if machine == "" || nodes == nil {
+		return authorizeResult{}, errNotConfigured
+	}
+	return nodeAPI{call: nodes, machine: machine}.authorize(ctx)
+}
+
+// authorizationView is Check again's answer when the node did not become authorized. It offers the same action as
+// the retry/status-refresh path and never runs another metadata op behind the user's back.
+func (a *app) authorizationView(r *ext.UIRequest, res authorizeResult) *wire.View {
+	t := textsFor(r.Locale)
+	title, guide := t.opAuthorizationRequired, t.opAuthorizationRequiredGuide
+	switch {
+	case res.State == authStateAwaitingApproval:
+		title, guide = t.opAwaitingApproval, t.opAwaitingApprovalGuide
+	case res.State == authStateAbsent || res.Code == codeMissing:
+		title, guide = t.opMissing, t.opMissingGuide
+	case res.Code == codeNotSignedIn:
+		title, guide = t.opNoAccount, t.opNoAccountGuide
+	case res.State == authStateLocked || res.Code == codeLocked:
+		title, guide = t.opLocked, t.opLockedGuide
+	}
+	return &wire.View{
+		Title: t.connection,
+		Sections: []wire.Section{
+			{Items: []wire.Component{
+				{Type: wire.ComponentRow, Title: title, Icon: "warning", Tone: "danger"},
+				{Type: wire.ComponentText, Text: guide},
+				{Type: wire.ComponentButton, Title: t.checkAgain, Action: &wire.Action{ID: "refresh"}},
+			}},
+			a.usesSection(t, r.TZ),
+			{Title: t.canTitle, Items: steps(t.can)},
 		},
 	}
 }
@@ -108,6 +179,12 @@ func (a *app) view(ctx context.Context, r *ext.UIRequest) *wire.View {
 		conn.Items = []wire.Component{
 			{Type: wire.ComponentRow, Title: t.rateLimited, Icon: "warning", Tone: "danger"},
 			{Type: wire.ComponentText, Text: rateGuide},
+			{Type: wire.ComponentButton, Title: t.checkAgain, Action: &wire.Action{ID: "refresh"}},
+		}
+	} else if machine != "" && a.lockedNow() { // cached vaults answered quietly while op lacks authorization: show warning, not Connected
+		conn.Items = []wire.Component{
+			{Type: wire.ComponentRow, Title: t.opLocked, Icon: "warning", Tone: "danger"},
+			{Type: wire.ComponentText, Text: t.opLockedGuide},
 			{Type: wire.ComponentButton, Title: t.checkAgain, Action: &wire.Action{ID: "refresh"}},
 		}
 	}

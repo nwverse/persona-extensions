@@ -1,10 +1,14 @@
 package ext
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -71,6 +75,16 @@ const RepositoryNamespace = "repo"
 // contribution. A provider answers them with ext.Methods under this namespace.
 const OffloadNamespace = "offload"
 
+// CloudNamespace is the cloud_hosts extension point's: the manager asks cloud.instances, cloud.instance, cloud.action
+// and the optional cloud.snapshots (schema/extension/cloud.schema.json), with the cloud_hosts item's id as the
+// contribution. A provider answers them with ext.Methods under this namespace.
+const CloudNamespace = "cloud"
+
+// CodeIntelNamespace is the code_intelligence extension point's: the manager asks code_intel.status, definition,
+// implementation, references, hover and symbols (schema/extension/code_intelligence.schema.json), with the
+// code_intelligence item's id as the contribution. A provider answers them with ext.Methods under this namespace.
+const CodeIntelNamespace = "code_intel"
+
 // SentNamespace is the hub's own namespace for the sent-as-user ledger: RecordSent is sent.record.
 const SentNamespace = "sent"
 
@@ -106,6 +120,13 @@ func (h *Hub) DeleteSecret(ctx context.Context, contribution string) error {
 // PutPosts keeps a feed's public posts in the knowledge base's post archive (a connector that declares archive).
 func (h *Hub) PutPosts(ctx context.Context, p wire.ConnectorPostsPutParams) (wire.ConnectorPostsPut, error) {
 	return callHub[wire.ConnectorPostsPut](ctx, h, ConnectorNamespace+".posts.put", p)
+}
+
+// PutItems keeps a connector's documents, meetings and calendar events in the knowledge base's unified item store
+// (a connector that declares items and has the archive feed switched on). The hub binds the source to this
+// connector; the answer carries the written/updated/skipped counts of the single ingestion core.
+func (h *Hub) PutItems(ctx context.Context, p wire.ConnectorItemsPutParams) (wire.ConnectorItemsPut, error) {
+	return callHub[wire.ConnectorItemsPut](ctx, h, ConnectorNamespace+".items.put", p)
 }
 
 // PutComments replaces the comments of one of the connector's archived posts.
@@ -207,6 +228,11 @@ func (h *Hub) KBPutRecording(ctx context.Context, p wire.KBPutRecordingParams) (
 	return callHub[wire.KBPutRecordingResult](ctx, h, "kb.put_recording", p)
 }
 
+// KBPutDoc creates or idempotently updates the extension's own controlled document (kb.write).
+func (h *Hub) KBPutDoc(ctx context.Context, p wire.KBPutDocParams) (wire.KBPutDocResult, error) {
+	return callHub[wire.KBPutDocResult](ctx, h, "kb.put_doc", p)
+}
+
 // KBOwner is the user's name, aliases and identities.
 func (h *Hub) KBOwner(ctx context.Context) (wire.KBOwner, error) {
 	return callHub[wire.KBOwner](ctx, h, "kb.owner", wire.KBOwnerParams{})
@@ -232,6 +258,12 @@ func (h *Hub) AssistantConversations(ctx context.Context, p wire.AssistantConver
 // AssistantMessages is one conversation's messages after a seq, in time order; continue with NextSeq while set.
 func (h *Hub) AssistantMessages(ctx context.Context, p wire.AssistantMessagesParams) (wire.AssistantMessagesResult, error) {
 	return callHub[wire.AssistantMessagesResult](ctx, h, "assistant.messages", p)
+}
+
+// AssistantSessionPlaces resolves up to 200 known conversation or task-session ids to their logical roots and
+// authoritative main/space/project coordinates (assistant.read). Unknown ids come back found=false.
+func (h *Hub) AssistantSessionPlaces(ctx context.Context, p wire.AssistantSessionPlacesParams) (wire.AssistantSessionPlacesResult, error) {
+	return callHub[wire.AssistantSessionPlacesResult](ctx, h, "assistant.session_places", p)
 }
 
 // AssistantMemory lists the assistant's memory entries (docs/extensions/extensions.md "Assistant memory"): the
@@ -270,14 +302,92 @@ func (h *Hub) BrowserRun(ctx context.Context, p wire.BrowserRunParams) (wire.Bro
 	return callHub[wire.BrowserRunResult](ctx, h, "browser.run", p)
 }
 
-// AssistantEvent tells the assistant's main conversation what the extension observed (permission assistant.events,
-// docs/extensions/extensions.md "Assistant events"). The assistant gets it as an extension's report, never as the
-// user's words, and decides what to tell the user. An event with the same Key as one of this extension's still waiting
-// behind a running turn replaces it, unless Replace is wire.AssistantEventReplaceFalse. Errors carry wire.AssistantErrorCode* or
-// permission_denied: no_main_conversation (nothing was started: do not retry until the user has one), rate_limited
-// (data {retry_after}), queue_full and invalid_params; assistant_offline and machine_offline are worth trying again.
+// AssistantEvent tells the assistant's main conversation (or an explicit active owner assistant conversation when
+// p.ConversationID is set) what the extension observed (permission assistant.events, docs/extensions/extensions.md
+// "Assistant events"). The assistant gets it as an extension's report, never as the user's words, and decides what to
+// tell the user. An event with the same Key as one of this extension's still waiting behind a running turn replaces it,
+// unless Replace is wire.AssistantEventReplaceFalse. Errors carry wire.AssistantErrorCode* or permission_denied:
+// no_main_conversation (when ConversationID is empty and no main conversation exists), not_found (when an explicit
+// ConversationID does not match an active owner assistant conversation), rate_limited (data {retry_after}),
+// queue_full and invalid_params; assistant_offline and machine_offline are worth trying again.
 func (h *Hub) AssistantEvent(ctx context.Context, p wire.AssistantEventParams) (wire.AssistantEventResult, error) {
 	return callHub[wire.AssistantEventResult](ctx, h, "assistant.event", p)
+}
+
+// DeviceRelayDevices lists online paired full-access devices advertising a named relay channel over /api/v1/ws
+// (permission device.relay:<channel>, named grant only).
+func (h *Hub) DeviceRelayDevices(ctx context.Context, p wire.DeviceRelayDevicesParams) (wire.DeviceRelayDevicesResult, error) {
+	return callHub[wire.DeviceRelayDevicesResult](ctx, h, "device.relay.devices", p)
+}
+
+// DeviceRelayCall relays one opaque JSON payload to a specific paired device on a named channel without cross-device
+// fallback (permission device.relay:<channel>, named grant only).
+func (h *Hub) DeviceRelayCall(ctx context.Context, p wire.DeviceRelayCallParams) (wire.DeviceRelayCallResult, error) {
+	return callHub[wire.DeviceRelayCallResult](ctx, h, "device.relay.call", p)
+}
+
+// DeviceRelayCancel cancels an in-flight relay call started by this extension on a named channel
+// (permission device.relay:<channel>, named grant only).
+func (h *Hub) DeviceRelayCancel(ctx context.Context, p wire.DeviceRelayCancelParams) (wire.DeviceRelayCancelResult, error) {
+	return callHub[wire.DeviceRelayCancelResult](ctx, h, "device.relay.cancel", p)
+}
+
+// APIBroadcast sends an api.broadcast event notification to online apps (docs/extensions/extensions.md
+// "App endpoints"). event is written as the top-level "type" field and must match one of the events declared by the
+// extension's api contribution, otherwise the hub drops and logs it. payload may be nil, a map[string]any, or any
+// value that marshals to a JSON object; it is never mutated.
+func (h *Hub) APIBroadcast(ctx context.Context, event string, payload any) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if h == nil || h.p == nil {
+		return ErrClosed
+	}
+	event = strings.TrimSpace(event)
+	if event == "" {
+		return errors.New("ext: api broadcast event type is required")
+	}
+	body, err := apiBroadcastBody(event, payload)
+	if err != nil {
+		return err
+	}
+	return h.Notify("api.broadcast", body)
+}
+
+func apiBroadcastBody(event string, payload any) (map[string]any, error) {
+	if payload == nil {
+		return map[string]any{"type": event}, nil
+	}
+	if m, ok := payload.(map[string]any); ok {
+		out := maps.Clone(m)
+		if out == nil {
+			out = map[string]any{}
+		}
+		out["type"] = event
+		return out, nil
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return map[string]any{"type": event}, nil
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errors.New("ext: api broadcast payload must marshal to a JSON object")
+	}
+	var out map[string]any
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	out["type"] = event
+	return out, nil
 }
 
 func callHub[R any](ctx context.Context, h *Hub, method string, params any) (R, error) {

@@ -33,6 +33,9 @@ type fakeSteam struct {
 	mu    sync.Mutex
 	paths map[string]http.HandlerFunc
 	hits  map[string]int
+	// artworkHits counts the asynchronous cover metadata lookups that share
+	// storeBrowsePath with explicit wishlist price and release reads.
+	artworkHits int
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -53,8 +56,15 @@ func newFakeSteam(t *testing.T, timeout time.Duration) *fakeSteam {
 		f.mu.Lock()
 		handler := f.paths[r.URL.Path]
 		f.hits[r.URL.Path]++
+		if r.URL.Path == storeBrowsePath && isArtworkLookup(r) {
+			f.artworkHits++
+		}
 		f.mu.Unlock()
 		if handler == nil {
+			if strings.HasPrefix(r.URL.Path, "/store_item_assets/steam/apps/") {
+				http.NotFound(w, r)
+				return
+			}
 			t.Error("unexpected request at the synthetic Steam server")
 			http.NotFound(w, r)
 			return
@@ -70,17 +80,20 @@ func newFakeSteam(t *testing.T, timeout time.Duration) *fakeSteam {
 		wantKey := false
 		wantHost := apiHost
 		switch req.URL.Path {
-		case vanityPath, playerPath, achievementsPath, keyAchievementSchema, ownedPath, recentPath:
+		case vanityPath, playerPath, achievementsPath, keyAchievementSchema, ownedPath, recentPath, friendListPath:
 			wantKey = true
 		case wishlistPath, globalAchievementsPath, gameAchievementsPath, newsForAppPath, storeBrowsePath, reviewsAPIPath, storeCategoriesPath:
-		case appDetailsPath, storeSearchPath:
+		case appDetailsPath, storeSearchPath, storeSearchAPIPath, featuredCategoriesPath:
 			wantHost = storeHost
 		default:
-			if !strings.HasPrefix(req.URL.Path, tagCatalogPath) && !strings.HasPrefix(req.URL.Path, appReviewsPath) {
+			if strings.HasPrefix(req.URL.Path, "/store_item_assets/steam/apps/") {
+				wantHost = assetCDNHost
+			} else if strings.HasPrefix(req.URL.Path, tagCatalogPath) || strings.HasPrefix(req.URL.Path, appReviewsPath) {
+				wantHost = storeHost
+			} else {
 				t.Error("attempted an unexpected outbound request or followed a redirect")
 				return nil, fmt.Errorf("unexpected outbound request")
 			}
-			wantHost = storeHost
 		}
 		if req.Method != http.MethodGet || req.URL.Scheme != "https" || req.URL.Host != wantHost {
 			t.Error("wrong method or origin for a Steam read")
@@ -123,8 +136,30 @@ func (f *fakeSteam) hit(path string) int {
 	return f.hits[path]
 }
 
+// dataHit counts reads that belong to the account/wishlist data flow. Cover
+// artwork prewarm uses the same StoreBrowse endpoint in the background and is
+// deliberately excluded when a test asserts that an explicit refresh happened.
+func (f *fakeSteam) dataHit(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	hits := f.hits[path]
+	if path == storeBrowsePath {
+		hits -= f.artworkHits
+	}
+	return hits
+}
+
+func isArtworkLookup(r *http.Request) bool {
+	var input struct {
+		Request storeDataRequest `json:"data_request"`
+	}
+	return r.URL.Path == storeBrowsePath &&
+		json.Unmarshal([]byte(r.URL.Query().Get("input_json")), &input) == nil &&
+		input.Request.Assets && !input.Request.BestPurchase
+}
+
 func (f *fakeSteam) data(dir, id, cc string, now func() time.Time) *steamData {
-	return newSteamData(config{SteamID: id, CountryCode: cc}, f.key, dir, f.http, now)
+	return newSteamData(config{SteamID: id, CountryCode: cc}, f.key, dir, f.http, cacheEnv{disk: newCacheDisk(dir, config{}.cacheLimit()), now: now})
 }
 
 func (f *fakeSteam) seed() {
@@ -150,6 +185,16 @@ func (f *fakeSteam) seed() {
 	})
 	f.reply(recentPath, 200, fmt.Sprintf(`{"response":{"total_count":2,"games":[{"appid":%d,"name":"Zeta Rally","playtime_2weeks":40,"playtime_forever":600},{"appid":%d,"name":"Synthetic Adventure","playtime_2weeks":90,"playtime_forever":200}]}}`, secondApp, firstApp))
 	f.reply(achievementsPath, 200, `{"playerstats":{"success":true,"gameName":"Synthetic Adventure","achievements":[{"achieved":1},{"achieved":0},{"achieved":1}]}}`)
+	f.reply(globalAchievementsPath, 200, `{"achievementpercentages":{"achievements":[]}}`)
+	f.reply(keyAchievementSchema, 200, `{"game":{"gameName":"Synthetic Adventure","availableGameStats":{"achievements":[]}}}`)
+	f.reply(gameAchievementsPath, 200, `{"response":{"achievements":[]}}`)
+	f.handle(newsForAppPath, func(w http.ResponseWriter, r *http.Request) {
+		app := r.URL.Query().Get("appid")
+		if app == "" {
+			app = appIDText(firstApp)
+		}
+		_, _ = fmt.Fprintf(w, `{"appnews":{"appid":%s,"newsitems":[]}}`, app)
+	})
 	f.reply(wishlistPath, 200, fmt.Sprintf(`{"response":{"items":[{"appid":%d,"priority":2},{"appid":%d,"priority":1},{"appid":%d,"priority":3}]}}`, secondApp, firstApp, thirdApp))
 	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
 		input := fixtureBrowseInput(f.t, r)
@@ -174,6 +219,84 @@ func (f *fakeSteam) seed() {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"response": map[string]any{"store_items": rows}})
 	})
+	f.handle(featuredCategoriesPath, func(w http.ResponseWriter, r *http.Request) {
+		currency := storeCurrency(strings.ToUpper(r.URL.Query().Get("cc")))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"specials": map[string]any{
+				"id":   "cat_specials",
+				"name": "Specials",
+				"items": []map[string]any{
+					{
+						"id":                  firstApp,
+						"type":                0,
+						"name":                "Synthetic Adventure",
+						"discounted":          true,
+						"discount_percent":    40,
+						"original_price":      699,
+						"final_price":         399,
+						"currency":            currency,
+						"header_image":        fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/header.jpg", assetCDNHost, firstApp),
+						"small_capsule_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, firstApp),
+					},
+				},
+			},
+			"top_sellers": map[string]any{
+				"id":   "cat_top_sellers",
+				"name": "Top Sellers",
+				"items": []map[string]any{
+					{
+						"id":                  secondApp,
+						"type":                0,
+						"name":                "Zeta Rally",
+						"discounted":          false,
+						"discount_percent":    0,
+						"original_price":      699,
+						"final_price":         699,
+						"currency":            currency,
+						"header_image":        fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/header.jpg", assetCDNHost, secondApp),
+						"small_capsule_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, secondApp),
+					},
+				},
+			},
+		})
+	})
+	f.handle(storeSearchAPIPath, func(w http.ResponseWriter, r *http.Request) {
+		term := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("term")))
+		currency := storeCurrency(strings.ToUpper(r.URL.Query().Get("cc")))
+		catalog := []map[string]any{
+			{
+				"type":       "app",
+				"id":         firstApp,
+				"name":       "Synthetic Adventure",
+				"tiny_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, firstApp),
+				"price":      map[string]any{"currency": currency, "initial": 699, "final": 399},
+			},
+			{
+				"type":       "app",
+				"id":         secondApp,
+				"name":       "Zeta Rally",
+				"tiny_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, secondApp),
+				"price":      map[string]any{"currency": currency, "initial": 699, "final": 699},
+			},
+			{
+				"type":       "app",
+				"id":         thirdApp,
+				"name":       "Alpha Café",
+				"tiny_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, thirdApp),
+				"price":      map[string]any{"currency": currency, "initial": 0, "final": 0},
+			},
+		}
+		var matches []map[string]any
+		for _, item := range catalog {
+			if term == "" || strings.Contains(strings.ToLower(item["name"].(string)), term) {
+				matches = append(matches, item)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total": len(matches), "items": matches})
+	})
+	for _, id := range []uint32{firstApp, secondApp, thirdApp} {
+		f.reply(appReviewsPath+appIDText(id), http.StatusOK, `{"success":1,"query_summary":{"review_score_desc":"Very Positive","total_positive":90,"total_negative":10,"total_reviews":100}}`)
+	}
 }
 
 func TestSteamReads(t *testing.T) {
@@ -192,7 +315,7 @@ func TestSteamReads(t *testing.T) {
 	if got.Playtime2Weeks != 130 || len(got.Games) != 2 || got.Games[0].AppID != firstApp || got.Games[0].PlaytimeForever != 200 {
 		t.Fatalf("recent games %+v", got)
 	}
-	progress := d.achievements(ctx, p, firstApp).Data
+	progress := d.achievements(ctx, p, firstApp, false).Data
 	if progress == nil || progress.Unlocked != 2 || progress.Total != 3 {
 		t.Fatalf("achievements %+v", progress)
 	}
@@ -252,7 +375,7 @@ func TestSteamCacheLayersAndScope(t *testing.T) {
 	for _, path := range []string{vanityPath, playerPath, ownedPath, recentPath, wishlistPath, storeBrowsePath} {
 		count(path, 1)
 	}
-	now = now.Add(11 * time.Minute)
+	now = now.Add(31 * time.Minute)
 	load()
 	count(vanityPath, 1)
 	count(playerPath, 2)
@@ -269,7 +392,7 @@ func TestSteamCacheLayersAndScope(t *testing.T) {
 
 	now = now.Add(8 * time.Hour)
 	load()
-	count(vanityPath, 2)
+	count(vanityPath, 1)
 	count(ownedPath, 2)
 
 	d = f.data(dir, fixtureID2, "GB", clock)
@@ -375,7 +498,7 @@ func TestSteamRedirectAndEchoCannotExposeKey(t *testing.T) {
 	if p.Data == nil || p.Data.Name != "[redacted]" || p.Data.Playing != "[redacted]" {
 		t.Fatal("API response could expose the credential")
 	}
-	raw, err := os.ReadFile(d.profile.path)
+	raw, err := os.ReadFile(filepath.Join(d.cache.disk.root, d.profile.name))
 	if err != nil || strings.Contains(string(raw), f.key) {
 		t.Fatal("unsafe cache record")
 	}

@@ -53,7 +53,7 @@ type storeBrowseItem struct {
 		End   uint32 `json:"end_time"`
 	} `json:"free_weekend"`
 
-	BestPurchase  *storePurchaseOption `json:"-"`
+	BestPurchase  *storePurchaseOption `json:"best_purchase_option,omitempty"`
 	purchaseIssue problem
 }
 

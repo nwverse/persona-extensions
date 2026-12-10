@@ -138,6 +138,130 @@ func (e *Entry) MergeLeverage(n *Leverage) {
 	}
 }
 
+// MergeLeverageKeepExisting folds a new sighting's reading into e without
+// widening reach or lengthening horizon (and without narrowing or shortening
+// either): Reach and Horizon are only filled when currently empty; when both
+// sides carry non-empty values, the existing value is kept. Principle,
+// dimension, and hint follow the same rules as MergeLeverage.
+func (e *Entry) MergeLeverageKeepExisting(n *Leverage) {
+	n = n.Normalize()
+	if n == nil {
+		return
+	}
+	if e.Leverage == nil {
+		c := *n
+		e.Leverage = &c
+		return
+	}
+	l := e.Leverage
+	if l.Reach == "" && n.Reach != "" {
+		l.Reach = n.Reach
+	}
+	if l.Horizon == "" && n.Horizon != "" {
+		l.Horizon = n.Horizon
+	}
+	if n.Principle != "" && (l.Principle == "" || (l.PrincipleInferred && !n.PrincipleInferred)) {
+		l.Principle, l.PrincipleInferred = n.Principle, n.PrincipleInferred
+	}
+	if l.Dimension == "" {
+		l.Dimension = n.Dimension
+	}
+	if l.Hint == "" {
+		l.Hint = n.Hint
+	}
+}
+
+// IsBindingReach reports whether r is one of the two reach values that bind a
+// concrete place constraint in internal/settle (ReachProject or ReachOneOff).
+func IsBindingReach(r string) bool {
+	r = strings.ToLower(strings.TrimSpace(r))
+	return r == ReachProject || r == ReachOneOff
+}
+
+// nonBindingReachOrder defines the fixed order-independent preference among
+// non-binding reach readings (task_kind -> cross_project -> every_turn).
+var nonBindingReachOrder = []string{ReachTaskKind, ReachCrossProject, ReachEveryTurn}
+
+// MergeReachScoped implements the symmetric applicability-preserving reach
+// rule: binding values (project, one_off) must match across both parties; all
+// non-binding values ("", task_kind, cross_project, every_turn) are mutually
+// compatible and merge to the earliest non-empty value in
+// [task_kind, cross_project, every_turn].
+func MergeReachScoped(a, b string) (string, bool) {
+	a = strings.ToLower(strings.TrimSpace(a))
+	b = strings.ToLower(strings.TrimSpace(b))
+	if !slices.Contains(Reaches, a) {
+		a = ""
+	}
+	if !slices.Contains(Reaches, b) {
+		b = ""
+	}
+	if IsBindingReach(a) || IsBindingReach(b) {
+		if a == b {
+			return a, true
+		}
+		return "", false
+	}
+	for _, pref := range nonBindingReachOrder {
+		if a == pref || b == pref {
+			return pref, true
+		}
+	}
+	return "", true
+}
+
+// MergeHorizonScoped merges two rough horizon readings symmetrically by
+// picking the shorter non-empty value (days -> weeks -> months -> lasting).
+func MergeHorizonScoped(a, b string) string {
+	a = strings.ToLower(strings.TrimSpace(a))
+	b = strings.ToLower(strings.TrimSpace(b))
+	if !slices.Contains(Horizons, a) {
+		a = ""
+	}
+	if !slices.Contains(Horizons, b) {
+		b = ""
+	}
+	for _, pref := range Horizons {
+		if a == pref || b == pref {
+			return pref
+		}
+	}
+	return ""
+}
+
+// MergeLeverageScoped folds a compatible sighting's leverage reading into e
+// using order-independent non-widening rules (MergeReachScoped +
+// MergeHorizonScoped). Precondition: callers under applicability_merge=on MUST
+// run DecideApplicabilityMerge first so conflicting binding reaches are kept
+// separate and never passed here; if called with conflicting binding reaches,
+// Reach is left untouched rather than widened. Principle, dimension, and hint
+// follow MergeLeverage.
+func (e *Entry) MergeLeverageScoped(n *Leverage) {
+	n = n.Normalize()
+	if n == nil {
+		return
+	}
+	if e.Leverage == nil {
+		c := *n
+		e.Leverage = &c
+		return
+	}
+	l := e.Leverage
+	if r, ok := MergeReachScoped(l.Reach, n.Reach); ok {
+		l.Reach = r
+	}
+	l.Horizon = MergeHorizonScoped(l.Horizon, n.Horizon)
+	if n.Principle != "" && (l.Principle == "" || (l.PrincipleInferred && !n.PrincipleInferred)) {
+		l.Principle, l.PrincipleInferred = n.Principle, n.PrincipleInferred
+	}
+	if l.Dimension == "" {
+		l.Dimension = n.Dimension
+	}
+	if l.Hint == "" {
+		l.Hint = n.Hint
+	}
+}
+
 func clipRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
@@ -149,6 +273,9 @@ func clipRunes(s string, n int) string {
 // reachOf and horizonOf are the labels, or an estimate from the other fields for an entry read before daily/17 (and a
 // seed): a global scope reaches further than a project's, a class or an abstract entry further than one action, and
 // what the user said holds from now on lasts.
+// Intentional raw-field heuristics below (reachOf, horizonOf, global, Score,
+// ColdStartEligible, IsUnreliableOneOff) compute ranking/classification scores,
+// not applicability admission.
 func reachOf(e *Entry) int {
 	if e.Leverage != nil {
 		if i := slices.Index(Reaches, e.Leverage.Reach); i >= 0 {
@@ -294,7 +421,7 @@ func isoWeek(day string) string {
 	return fmt.Sprintf("%d-W%02d", y, w)
 }
 
-// Hard reports whether e carries a multi-day correction signal or explicit user pin for L1 reference (0.4.0 §2).
+// Hard reports whether e carries a multi-day correction signal or explicit user pin for L1 reference.
 // Single-day L0 anger/ban cue auto-promotion has been removed: an entry qualifies here only if explicitly Pinned or
 // corrected by the user's own lines on at least two distinct days within 7 days.
 func Hard(e *Entry) bool {
@@ -345,7 +472,7 @@ func CoveredBy(e *Entry) string {
 	return ""
 }
 
-// FlagFastHot marks a temporary hard contract extracted by the correction fast path (unified design §2.1):
+// FlagFastHot marks a temporary hard contract extracted by the correction fast path:
 // "fast_hot:YYYY-MM-DD". It enters the standing hot slot (TTL 7 days) until L1 contract aggregation absorbs it.
 const FlagFastHot = "fast_hot:"
 
@@ -392,7 +519,7 @@ func IsFastHot(e *Entry, now time.Time, ttlDays int) bool {
 }
 
 // ColdStartEligible reports whether e qualifies for L0 cold-start fallback when its standing bucket has no L1 entries
-// yet (unified design §2.1): reach >= cross_project and horizon == lasting with a principle (understanding) or hard/lasting
+// yet: reach >= cross_project and horizon == lasting with a principle (understanding) or hard/lasting
 // cross-project rule (rules).
 func ColdStartEligible(e *Entry) bool {
 	if e == nil {
@@ -415,15 +542,25 @@ func ColdStartEligible(e *Entry) bool {
 const FlagLowConfidence = "LOW_CONFIDENCE"
 
 // IsUnreliableOneOff says whether e is too shaky to describe the user: an entry the extraction flagged
-// LOW_CONFIDENCE, or a persona entry read from a single sighting whose reach is one_off (one vent about one day, not
-// who the user is). The user's own entries (IsTrueUserOwned) never are. Such entries stay for on-demand recall but are
-// kept out of the profile summary (and Phase 1 of migrate-v04 demotes the stable LOW_CONFIDENCE persona ones).
+// LOW_CONFIDENCE, or a single unbacked/inferred one_off persona sighting (one vent about one day, not who the user is).
+// User-owned entries (IsTrueUserOwned) and Clock B direct user declarations (non-inferred entries with
+// ClockDeclaration, SelfFact, durable flag, confirmed seed trust, or direct user speaker authority) are never
+// suppressed by IsUnreliableOneOff.
 func IsUnreliableOneOff(e *Entry) bool {
 	if e == nil || IsTrueUserOwned(e) {
 		return false
 	}
 	if slices.Contains(e.Flags, FlagLowConfidence) {
 		return true
+	}
+	if !e.Inferred {
+		if e.Clock == ClockDeclaration ||
+			SelfFact(e) ||
+			slices.Contains(e.Flags, "durable") ||
+			(e.Origin == Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), SeedTrustUserConfirmed)) ||
+			hasDirectSelfAuthority(e) {
+			return false
+		}
 	}
 	return e.Facet == Persona && e.Count <= 1 && e.Leverage != nil && e.Leverage.Reach == ReachOneOff
 }

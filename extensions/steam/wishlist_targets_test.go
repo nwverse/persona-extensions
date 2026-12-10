@@ -262,13 +262,14 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans"}
 
 	overview := viewAnswer(t, h, nav)
-	wishRows := overview.Sections[3].Items
+	wishTab := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
+	wishRows := componentRows(wishTab.Sections[len(wishTab.Sections)-1])
 	if len(wishRows) != 3 || wishRows[0].Action == nil || wishRows[0].Action.ID != "wish-game-"+appIDText(firstApp) {
 		t.Fatalf("wishlist rows should be clickable with wish-game-<appid>, got %+v", wishRows)
 	}
 
 	// Open wishlist game detail page for firstApp.
-	detail := act(t, h, nav, overview, wishRows[0].Action.ID, nil)
+	detail := act(t, h, nav, wishTab, wishRows[0].Action.ID, nil)
 	raw, err := json.Marshal(detail)
 	requireStoreOK(t, err)
 	contains(t, string(raw),
@@ -300,22 +301,22 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	raw, _ = json.Marshal(detail)
 	contains(t, string(raw), `"value":"80.00"`, `"id":"wishlist-target-clear"`)
 
-	// Verify back to overview shows target hint without losing discount badge and retains wide thumbnail.
-	overview = act(t, h, nav, detail, "back", nil)
-	row0 := overview.Sections[3].Items[0]
+	// Verify back to wishlist tab shows target hint without losing discount badge and retains wide thumbnail.
+	wishTab = act(t, h, nav, detail, "back", nil)
+	row0 := componentRows(wishTab.Sections[len(wishTab.Sections)-1])[0]
 	if row0.Badge == nil || row0.Badge.Text != "-40%" || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥80.00") ||
 		row0.Thumbnail == nil || row0.Thumbnail.Ref != appCapsuleRef(firstApp) || row0.Thumbnail.Aspect != wire.ThumbnailAspectWide || row0.Icon != "" {
 		t.Fatalf("unmet target row should keep -40%% badge, wide thumbnail, and target subtitle: %+v", row0)
 	}
 
 	// Save a target price that IS met (¥100.50 >= ¥99.00).
-	detail = act(t, h, nav, overview, row0.Action.ID, nil)
+	detail = act(t, h, nav, wishTab, row0.Action.ID, nil)
 	detail = act(t, h, nav, detail, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "100.5"})
 	raw, _ = json.Marshal(detail)
 	contains(t, string(raw), "已达到目标价", "已达目标价", `"value":"100.50"`)
 
-	overview = act(t, h, nav, detail, "back", nil)
-	row0 = overview.Sections[3].Items[0]
+	wishTab = act(t, h, nav, detail, "back", nil)
+	row0 = componentRows(wishTab.Sections[len(wishTab.Sections)-1])[0]
 	if row0.Badge == nil || row0.Badge.Text != "已达目标价" || row0.Badge.Tone != wire.TonePositive ||
 		!strings.Contains(row0.Subtitle, "优惠 40%") || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥100.50") ||
 		row0.Thumbnail == nil || row0.Thumbnail.Ref != appCapsuleRef(firstApp) || row0.Icon != "" {
@@ -406,7 +407,7 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
 	// Leave country_code empty to activate Slice 2 automatic Store region resolution.
-	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(combined, time.Now)), func(p *wire.InitializeParams) {
+	h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, combined, time.Now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,"wishlist_target_prices":"%d:JPY:150000,%d:USD:999"}`, fixtureID, firstApp, firstApp))
 		p.Secrets = map[string]string{keyName: f.key}
 		p.Hub.Locale = "zh-Hans"
@@ -417,20 +418,21 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 	requireStoreOK(t, wire.CheckView(&overview))
 
 	// Wishlist row in auto-region mode should pick the JP/JPY legacy target and carry wide thumbnail + click action.
-	wishRows := overview.Sections[3].Items
-	if len(wishRows) != 2 || wishRows[0].Thumbnail == nil || wishRows[0].Thumbnail.Ref != appCapsuleRef(firstApp) ||
+	wishTab := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
+	wishRows := componentRows(wishTab.Sections[len(wishTab.Sections)-1])
+	if len(wishRows) != 2 || wishRows[0].Thumbnail == nil || !strings.HasPrefix(wishRows[0].Thumbnail.Ref, appCapsuleRef(firstApp)+":") ||
 		wishRows[0].Thumbnail.Aspect != wire.ThumbnailAspectWide || wishRows[0].Action == nil || wishRows[0].Action.ID != "wish-game-"+appIDText(firstApp) {
 		t.Fatalf("wishlist row missing Slice 3 thumbnail or Slice 4 action: %+v", wishRows)
 	}
 	contains(t, wishRows[0].Subtitle, "JPY 1500.00")
 
 	// Open wishlist detail for priced game in auto-resolved JP region.
-	detail := act(t, h, nav, overview, wishRows[0].Action.ID, nil)
+	detail := act(t, h, nav, wishTab, wishRows[0].Action.ID, nil)
 	requireStoreOK(t, wire.CheckView(&detail))
 	if len(detail.Sections) < 2 || len(detail.Sections[0].Items) < 2 ||
 		detail.Sections[0].Items[0].Type != wire.ComponentButton ||
 		detail.Sections[0].Items[1].Type != wire.ComponentImage ||
-		detail.Sections[0].Items[1].Src == nil || detail.Sections[0].Items[1].Src.Ref != appHeaderRef(firstApp) {
+		detail.Sections[0].Items[1].Src == nil || !strings.HasPrefix(detail.Sections[0].Items[1].Src.Ref, appHeaderRef(firstApp)+":") {
 		t.Fatalf("wishlist detail did not place hero banner directly below back button: %+v", detail.Sections[0].Items)
 	}
 	raw, err := json.Marshal(detail)
@@ -440,7 +442,7 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 
 	// Verify ui.image serves the wishlist hero image using the recorded hashed StoreBrowse artwork path.
 	var img wire.UIImage
-	requireStoreOK(t, h.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: appHeaderRef(firstApp), Width: 460}, &img))
+	requireStoreOK(t, h.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: detail.Sections[0].Items[1].Src.Ref, Width: 460}, &img))
 	if _, err := wire.CheckImage(&img); err != nil {
 		t.Fatalf("wishlist detail hero image failed wire.CheckImage: %v", err)
 	}
@@ -465,9 +467,166 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 	ownedDetail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
 	requireStoreOK(t, wire.CheckView(&ownedDetail))
 	if len(ownedDetail.Sections) < 3 || ownedDetail.Sections[0].Items[0].Type != wire.ComponentImage ||
-		ownedDetail.Sections[0].Items[0].Src == nil || ownedDetail.Sections[0].Items[0].Src.Ref != appHeaderRef(firstApp) {
+		ownedDetail.Sections[0].Items[0].Src == nil || ownedDetail.Sections[0].Items[0].Src.Ref != detail.Sections[0].Items[1].Src.Ref {
 		t.Fatalf("owned game detail missing Slice 3 hero banner: %+v", ownedDetail.Sections[0].Items)
 	}
 	ownedRaw, _ := json.Marshal(ownedDetail)
 	contains(t, string(ownedRaw), `"name":"backlog_note"`, `"kind":"multiline"`, `"name":"backlog_tags"`, communityLink(firstApp))
+}
+
+func TestWishlistDetailPriceHistoryChartAndFallbackBilingual(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	// Seed 2 prior daily observations for firstApp in CNY so with today's fetch there are 3 snapshots:
+	// Day -10: ¥165.00 (0%), Day -5: ¥79.00 (-52%, local low), Today: ¥99.00 (-40%).
+	// secondApp has no prior snapshots -> only 1 snapshot after today's fetch (graceful fallback).
+	// thirdApp is upcoming / unpriced -> 0 snapshots (graceful fallback).
+	prices := NewPriceHistoryStore(dir)
+	requireStoreOK(t, prices.Observe(fixtureID, "CN", now.AddDate(0, 0, -10), map[uint32]PriceQuote{
+		firstApp: {Currency: "CNY", Final: 16500, DiscountPercent: 0},
+	}))
+	requireStoreOK(t, prices.Observe(fixtureID, "CN", now.AddDate(0, 0, -5), map[uint32]PriceQuote{
+		firstApp: {Currency: "CNY", Final: 7900, DiscountPercent: 52},
+	}))
+
+	seedInboxWishlist(t, f,
+		inboxFixtureGame{firstApp, 9900, 40, `{"name":"History Alpha","best_purchase_option":{"original_price_in_cents":"16500","formatted_final_price":"¥ 99.00"}}`},
+		inboxFixtureGame{secondApp, 6800, 0, `{"name":"Single Snapshot Beta","best_purchase_option":{"formatted_final_price":"¥ 68.00"}}`},
+		inboxFixtureGame{thirdApp, -1, 0, `{"name":"Unpriced Gamma","release":{"is_coming_soon":true}}`},
+	)
+
+	// Save a local target price for firstApp (¥80.00 -> ¥19.00 gap below current ¥99.00).
+	requireStoreOK(t, NewWishlistTargetStore(dir).Set(fixtureID, WishlistTarget{
+		AppID: firstApp, Currency: "CNY", MaxUnits: 8000, UpdatedAt: now,
+	}))
+
+	h := startInboxTestHost(t, f, &app{}, func() time.Time { return now }, dir, "en", `"country_code":"CN"`)
+
+	for _, tc := range []struct {
+		locale string
+		txt    *text
+	}{
+		{"en-US", &english},
+		{"zh-Hans", &chinese},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			overview := viewAnswer(t, h, nav)
+
+			// 1. Game with >= 2 price snapshots + same-currency target -> ComponentChart with 2 series + 4-stat breakdown.
+			detail := act(t, h, nav, overview, "wish-game-"+appIDText(firstApp), nil)
+			requireStoreOK(t, wire.CheckView(&detail))
+			raw, err := json.Marshal(detail)
+			requireStoreOK(t, err)
+			if err := exttest.CheckView(raw, false); err != nil {
+				t.Fatalf("wishlist detail with chart failed exttest.CheckView: %v", err)
+			}
+			assertNoPlayIconInView(t, "wish-detail-chart-"+tc.locale, &detail)
+
+			if len(detail.Sections) != 3 {
+				t.Fatalf("expected 3 sections (overview, history, target), got %d", len(detail.Sections))
+			}
+			histSec := detail.Sections[1]
+			if histSec.Title != tc.txt.wishHistory.sectionTitle || len(histSec.Items) != 2 {
+				t.Fatalf("unexpected history section: %+v", histSec)
+			}
+			chart := histSec.Items[0]
+			if chart.Type != wire.ComponentChart || chart.Kind != wire.ChartKindLine || chart.Unit != "CNY" {
+				t.Fatalf("expected line ComponentChart in CNY, got %+v", chart)
+			}
+			if len(chart.Series) != 2 {
+				t.Fatalf("expected 2 chart series (observed + target), got %d: %+v", len(chart.Series), chart.Series)
+			}
+			obsSeries, targetSeries := chart.Series[0], chart.Series[1]
+			if obsSeries.Name != tc.txt.wishHistory.observedSeries || targetSeries.Name != tc.txt.wishHistory.targetSeries {
+				t.Fatalf("unexpected series names: %q, %q", obsSeries.Name, targetSeries.Name)
+			}
+			if len(obsSeries.Points) != 3 || len(targetSeries.Points) != 3 {
+				t.Fatalf("expected 3 chart points per series, got %d and %d", len(obsSeries.Points), len(targetSeries.Points))
+			}
+			wantDates := []string{"2026-11-23", "2026-11-28", "2026-12-03"}
+			wantVals := []float64{165.0, 79.0, 99.0}
+			wantDisplays := []string{"¥165.00", "¥79.00", "¥99.00"}
+			for i := range wantDates {
+				pt := obsSeries.Points[i]
+				if pt.Label != wantDates[i] || pt.Value != wantVals[i] || pt.Display != wantDisplays[i] {
+					t.Errorf("observed point[%d] = %+v, want label=%s val=%.2f display=%s", i, pt, wantDates[i], wantVals[i], wantDisplays[i])
+				}
+				tpt := targetSeries.Points[i]
+				if tpt.Label != wantDates[i] || tpt.Value != 80.0 || tpt.Display != "¥80.00" {
+					t.Errorf("target point[%d] = %+v, want label=%s val=80.00 display=¥80.00", i, tpt, wantDates[i])
+				}
+			}
+			if targetSeries.Tone != wire.ToneCaution {
+				t.Errorf("unmet target series tone = %q, want %q", targetSeries.Tone, wire.ToneCaution)
+			}
+
+			// Breakdown StatGrid: Current Price, Local Low, Target Price (with ¥19.00 gap), Observation Count (3).
+			breakdown := histSec.Items[1]
+			if breakdown.Type != wire.ComponentStatGrid || len(breakdown.Stats) != 4 {
+				t.Fatalf("expected 4-stat breakdown below chart, got %+v", breakdown)
+			}
+			if breakdown.Stats[1].Value != "¥79.00" || !strings.Contains(breakdown.Stats[1].Detail, "2026-11-28") {
+				t.Errorf("local low stat missing value/date: %+v", breakdown.Stats[1])
+			}
+			if breakdown.Stats[2].Value != "¥80.00" || !strings.Contains(breakdown.Stats[2].Detail, "¥19.00") {
+				t.Errorf("target stat missing gap detail: %+v", breakdown.Stats[2])
+			}
+			if breakdown.Stats[3].Value != "3" || !strings.Contains(breakdown.Stats[3].Detail, "2026-11-23") {
+				t.Errorf("observation count stat unexpected: %+v", breakdown.Stats[3])
+			}
+
+			// 2. Game with only 1 snapshot (secondApp) -> graceful empty hint, no ComponentChart, breakdown count = 1.
+			single := act(t, h, nav, overview, "wish-game-"+appIDText(secondApp), nil)
+			requireStoreOK(t, wire.CheckView(&single))
+			singleRaw, _ := json.Marshal(single)
+			if err := exttest.CheckView(singleRaw, false); err != nil {
+				t.Fatalf("1-snapshot wishlist detail failed exttest.CheckView: %v", err)
+			}
+			singleHist := single.Sections[1]
+			if singleHist.Items[0].Type != wire.ComponentEmpty || singleHist.Items[0].Title != tc.txt.wishHistory.collectingTitle {
+				t.Fatalf("1-snapshot detail should show collecting empty hint, got %+v", singleHist.Items[0])
+			}
+			if singleHist.Items[1].Stats[3].Value != "1" || !strings.Contains(singleHist.Items[1].Stats[3].Detail, "2026-12-03") {
+				t.Errorf("1-snapshot breakdown count unexpected: %+v", singleHist.Items[1].Stats[3])
+			}
+
+			// 3. Unpriced upcoming game with 0 snapshots (thirdApp) -> graceful empty hint, breakdown count = 0.
+			zero := act(t, h, nav, overview, "wish-game-"+appIDText(thirdApp), nil)
+			requireStoreOK(t, wire.CheckView(&zero))
+			zeroRaw, _ := json.Marshal(zero)
+			if err := exttest.CheckView(zeroRaw, false); err != nil {
+				t.Fatalf("0-snapshot wishlist detail failed exttest.CheckView: %v", err)
+			}
+			zeroHist := zero.Sections[1]
+			if zeroHist.Items[0].Type != wire.ComponentEmpty || zeroHist.Items[1].Stats[3].Value != "0" || zeroHist.Items[1].Stats[3].Detail != tc.txt.wishHistory.obsNone {
+				t.Fatalf("0-snapshot history section unexpected: %+v", zeroHist)
+			}
+		})
+	}
+
+	// Update target to ¥105.00 (met!) -> target series tone switches to positive and breakdown shows below-target delta;
+	// Clear target -> chart drops down to 1 series (Observed price only) cleanly.
+	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
+	detail := act(t, h, nav, viewAnswer(t, h, nav), "wish-game-"+appIDText(firstApp), nil)
+	metDetail := act(t, h, nav, detail, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "105"})
+	requireStoreOK(t, wire.CheckView(&metDetail))
+	metChart := metDetail.Sections[1].Items[0]
+	if len(metChart.Series) != 2 || metChart.Series[1].Tone != wire.TonePositive {
+		t.Fatalf("met target chart series should use positive tone, got %+v", metChart.Series)
+	}
+	if stat := metDetail.Sections[1].Items[1].Stats[2]; stat.Tone != wire.TonePositive || !strings.Contains(stat.Detail, "¥6.00") {
+		t.Fatalf("met target breakdown stat should show ¥6.00 below target: %+v", stat)
+	}
+	clearedDetail := act(t, h, nav, metDetail, wishlistTargetClearAction, nil)
+	requireStoreOK(t, wire.CheckView(&clearedDetail))
+	clearedChart := clearedDetail.Sections[1].Items[0]
+	if clearedChart.Type != wire.ComponentChart || len(clearedChart.Series) != 1 || clearedChart.Series[0].Name != english.wishHistory.observedSeries {
+		t.Fatalf("clearing target should leave single observed-price series: %+v", clearedChart)
+	}
+	if stat := clearedDetail.Sections[1].Items[1].Stats[2]; stat.Value != english.wishHistory.notSet {
+		t.Fatalf("cleared target breakdown stat should say Not set: %+v", stat)
+	}
 }

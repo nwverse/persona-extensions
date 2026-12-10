@@ -20,12 +20,10 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-const appReviewsPath = "/appreviews/"
-
 func startDiscoveryHost(t *testing.T, f *fakeSteam, cfg, locale string, now func() time.Time) *exttest.Host {
 	t.Helper()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
-	return exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, now)), func(p *wire.InitializeParams) {
+	return exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(cfg)
 		p.Secrets = map[string]string{keyName: f.key}
 		p.Hub.Locale = locale
@@ -69,8 +67,13 @@ func TestDiscoveryLocalizedTagCatalogAndFallback(t *testing.T) {
 	}
 	advance(tagCatalogTTL)
 	f.reply(zhPath, http.StatusServiceUnavailable, f.key)
-	cached = toolAnswer(t, h, storeTagsTool, `{"query":"虚构"}`)
-	contains(t, cached, "虚构解谜", `"stale":true`, "当前显示缓存数据")
+	read := func() string { return toolAnswer(t, h, storeTagsTool, `{"query":"虚构"}`) }
+	contains(t, read(), "虚构解谜")
+	waitForCache(t, func() bool {
+		cached = read()
+		return strings.Contains(cached, `"stale":true`) && strings.Contains(cached, `"code":"steam_unavailable"`)
+	})
+	contains(t, cached, "虚构解谜", "当前显示缓存数据")
 	assertHidden(t, cached, f.key)
 
 	dePath := tagCatalogPath + "german"
@@ -206,9 +209,13 @@ func TestDiscoverySearchDegradesWithinBudget(t *testing.T) {
 	f.handle(storeSearchPath, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, strings.Repeat(" ", searchResponseBytes)+`{"success":1,"total_count":0,"results_html":""}`)
 	})
-	stale := toolAnswer(t, h, storeSearchTool, `{"query":"fixture"}`)
-	contains(t, stale, "Fixture result", `"code":"unexpected_steam_response"`, `"stale":true`, `"as_of"`)
-	advance(searchMaxStaleAge)
+	read := func() string { return toolAnswer(t, h, storeSearchTool, `{"query":"fixture"}`) }
+	contains(t, read(), "Fixture result", `"as_of"`)
+	waitForCache(t, func() bool {
+		stale := read()
+		return strings.Contains(stale, `"code":"unexpected_steam_response"`) && strings.Contains(stale, `"stale":true`)
+	})
+	advance(maxStaleAge)
 	f.handle(storeSearchPath, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	unavailable := toolAnswer(t, h, storeSearchTool, `{"query":"fixture"}`)
 	contains(t, unavailable, `"available":false`, `"games":[]`, `"code":"timeout"`, `"code":"store_search_unavailable"`)
@@ -217,7 +224,8 @@ func TestDiscoverySearchDegradesWithinBudget(t *testing.T) {
 
 func TestDiscoveryGameDetailsBatchAndReviewWindows(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
-	now, _ := syntheticClock()
+	now, advance := syntheticClock()
+	fetchedAt := now()
 	h := startDiscoveryHost(t, f, `{"country_code":"GB","discovery_max_results":2}`, "zh-Hans", now)
 	f.reply(tagCatalogPath+"schinese", http.StatusOK, `[{"tagid":1664,"name":"解谜"}]`)
 	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
@@ -283,7 +291,8 @@ func TestDiscoveryGameDetailsBatchAndReviewWindows(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"response":{"total_matching":9,"query_summary":{"total_reviews":9,"total_positive":7,"review_score_desc":"多半好评"},
 			"reviews":[{"review":"unrequested new review body"}]}}`)
 	})
-	raw := toolAnswer(t, h, gameDetailsTool, fmt.Sprintf(`{"appids":[%d,%d],"language":"zh-CN"}`, firstApp, secondApp))
+	args := fmt.Sprintf(`{"appids":[%d,%d],"language":"zh-CN"}`, firstApp, secondApp)
+	raw := toolAnswer(t, h, gameDetailsTool, args)
 	contains(t, raw, `"available":true`, `"country_code":"GB"`, `"steam_deck":"verified"`, `"positive_percent":91`, `"positive_percent":77.8`,
 		`"recent_30_days":{"count":0}`, `"positive_percent":75`, `"online_coop":true`, `"local_coop":true`, `"controller_support":"full"`,
 		`"platforms":["windows","macos"]`, `"currency":"GBP"`, `"discount_percent":75`, "模拟", "联机 探索", "解谜", "特别好评", "在线合作", "冒险", "Steam 未返回")
@@ -307,6 +316,27 @@ func TestDiscoveryGameDetailsBatchAndReviewWindows(t *testing.T) {
 		t.Fatal("invalid inputs or public details touched unnecessary endpoints")
 	}
 	contains(t, toolAnswer(t, h, gameDetailsTool, fmt.Sprintf(`{"appid":%d}`, firstApp)), `"name":"合成冒险"`)
+
+	advance(newsTTL)
+	raw = toolAnswer(t, h, gameDetailsTool, args)
+	contains(t, raw, `"currency":"GBP"`, `"discount_percent":75`, chinese.stale)
+	var stale struct {
+		Games    []discoveryGame
+		Warnings []toolWarning
+	}
+	if err := json.Unmarshal([]byte(raw), &stale); err != nil || len(stale.Games) != 2 {
+		t.Fatalf("invalid stale Store response: %v: %s", err, raw)
+	}
+	checkWarning := func(warnings []toolWarning, dataset string) {
+		t.Helper()
+		if !slices.ContainsFunc(warnings, func(w toolWarning) bool {
+			return w.Dataset == dataset && w.Stale && w.Code == "stale_cache" && w.AsOf.Equal(fetchedAt)
+		}) {
+			t.Errorf("missing %s warning with the cached timestamp: %+v", dataset, warnings)
+		}
+	}
+	checkWarning(stale.Warnings, "store_browse")
+	checkWarning(stale.Games[0].Warnings, "overall_reviews")
 }
 
 func TestDiscoveryLegacyDetailDeadlineKeepsWebAPIResults(t *testing.T) {
@@ -354,7 +384,9 @@ func TestDiscoverySkillFollowsBothSwitches(t *testing.T) {
 	}
 	if !slices.Contains(m.ActivationEvents, "on_startup") ||
 		!slices.Contains(m.OffByDefault, "skills/"+discoverySkillID) ||
-		!slices.Contains(m.Contributes.Skills, wire.SkillItem{ID: discoverySkillID, Dir: discoverySkillDir, Source: "data"}) {
+		!slices.ContainsFunc(m.Contributes.Skills, func(s wire.SkillItem) bool {
+			return s.ID == discoverySkillID && s.Dir == discoverySkillDir && s.Source == "data"
+		}) {
 		t.Fatal("the Hub must opt into the data-directory skill and start the runtime to reconcile it")
 	}
 	dir := t.TempDir()
@@ -370,7 +402,7 @@ func TestDiscoverySkillFollowsBothSwitches(t *testing.T) {
 		{true, true, true},
 		{true, false, false},
 	} {
-		exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+		exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, time.Now), func(p *wire.InitializeParams) {
 			p.Config = json.RawMessage(fmt.Sprintf(`{"discovery_tools_enabled":%t}`, step.configEnabled))
 			if !step.contributionEnabled {
 				delete(p.Active, "skills")

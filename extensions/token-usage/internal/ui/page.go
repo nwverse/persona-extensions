@@ -137,15 +137,15 @@ func (a *App) Page(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	if err := r.DecodeState(&ps); err != nil {
 		ps = pageState{}
 	}
-	return a.renderState(ctx, ps)
+	return a.renderState(ctx, ps, textsFor(localeOf(r)))
 }
 
-func (a *App) renderState(ctx context.Context, ps pageState) (*wire.View, error) {
+func (a *App) renderState(ctx context.Context, ps pageState, tr *texts) (*wire.View, error) {
 	ps.clean()
 	var view *wire.View
 	err := a.st.View(func(st *store.State) error {
 		var err error
-		view, err = a.page(ctx, st, ps)
+		view, err = a.page(ctx, st, ps, tr)
 		return err
 	})
 	return view, err
@@ -153,6 +153,7 @@ func (a *App) renderState(ctx context.Context, ps pageState) (*wire.View, error)
 
 // Act answers a button.
 func (a *App) Act(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
+	tr := textsFor(localeOf(r))
 	var ps pageState
 	if err := r.DecodeState(&ps); err != nil {
 		ps = pageState{}
@@ -160,14 +161,14 @@ func (a *App) Act(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, er
 	switch r.Action {
 	case "tab":
 		ps.Tab = r.Values["tab"]
-		v, err := a.renderState(ctx, ps)
+		v, err := a.renderState(ctx, ps, tr)
 		if err != nil {
 			return nil, err
 		}
 		return &wire.ActionResult{View: v}, nil
 	case "range":
 		ps.Days, _ = strconv.Atoi(r.Values["days"])
-		v, err := a.renderState(ctx, ps)
+		v, err := a.renderState(ctx, ps, tr)
 		if err != nil {
 			return nil, err
 		}
@@ -183,7 +184,7 @@ func (a *App) Act(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, er
 		if v, ok := r.Values["launcher"]; ok {
 			ps.Launcher = v
 		}
-		v, err := a.renderState(ctx, ps)
+		v, err := a.renderState(ctx, ps, tr)
 		if err != nil {
 			return nil, err
 		}
@@ -191,35 +192,35 @@ func (a *App) Act(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, er
 	case "budget-span":
 		ps.Tab = tabBudget
 		ps.BudgetSpan = r.Values["span"]
-		v, err := a.renderState(ctx, ps)
+		v, err := a.renderState(ctx, ps, tr)
 		if err != nil {
 			return nil, err
 		}
 		return &wire.ActionResult{View: v}, nil
 	case "budget-set":
-		if err := a.setBudget(r.Values, ps.budgetSpan()); err != nil {
-			return &wire.ActionResult{Toast: err.Error()}, nil
+		if err := a.setBudget(r.Values, ps.budgetSpan(), tr); err != nil {
+			return &wire.ActionResult{Toast: tr.budgetSetError(err)}, nil
 		}
 		ps.Tab = tabBudget
-		v, err := a.renderState(ctx, ps)
+		v, err := a.renderState(ctx, ps, tr)
 		if err != nil {
 			return nil, err
 		}
-		return &wire.ActionResult{View: v, Toast: "已保存预算"}, nil
+		return &wire.ActionResult{View: v, Toast: tr.toastSaved}, nil
 	case "budget-delete":
 		if err := a.bf.Delete(r.Values["span"], r.Values["model"]); err != nil {
 			return &wire.ActionResult{Toast: err.Error()}, nil
 		}
 		ps.Tab = tabBudget
-		v, err := a.renderState(ctx, ps)
+		v, err := a.renderState(ctx, ps, tr)
 		if err != nil {
 			return nil, err
 		}
-		return &wire.ActionResult{View: v, Toast: "已删除预算"}, nil
+		return &wire.ActionResult{View: v, Toast: tr.toastDeleted}, nil
 	case "export", "export-close":
 		ps.Tab = tabDetail
 		ps.CSV = r.Action == "export"
-		v, err := a.renderState(ctx, ps)
+		v, err := a.renderState(ctx, ps, tr)
 		if err != nil {
 			return nil, err
 		}
@@ -228,17 +229,17 @@ func (a *App) Act(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, er
 	return &wire.ActionResult{}, nil
 }
 
-func (a *App) page(ctx context.Context, st *store.State, ps pageState) (*wire.View, error) {
+func (a *App) page(ctx context.Context, st *store.State, ps pageState, tr *texts) (*wire.View, error) {
 	now, loc := a.now(), a.loc()
 	v := &wire.View{
-		Title: PageTitle,
+		Title: tr.pageTitle,
 		Tabs: &wire.Tabs{
 			Name:  "tab",
 			Value: ps.Tab,
 			Items: []wire.Tab{
-				{Value: tabOverview, Title: "总览"},
-				{Value: tabDetail, Title: "明细"},
-				{Value: tabBudget, Title: "预算"},
+				{Value: tabOverview, Title: tr.tabOverview},
+				{Value: tabDetail, Title: tr.tabDetail},
+				{Value: tabBudget, Title: tr.tabBudget},
 			},
 			Action: wire.Action{ID: "tab"},
 		},
@@ -246,21 +247,21 @@ func (a *App) page(ctx context.Context, st *store.State, ps pageState) (*wire.Vi
 	}
 	switch ps.Tab {
 	case tabDetail:
-		v.Sections = a.detail(st, ps, now, loc)
+		v.Sections = a.detail(st, ps, now, loc, tr)
 	case tabBudget:
-		v.Sections = a.budgets(st, ps, now, loc)
+		v.Sections = a.budgets(st, ps, now, loc, tr)
 	default:
-		v.Sections = a.overview(ctx, st, ps, now, loc)
+		v.Sections = a.overview(ctx, st, ps, now, loc, tr)
 	}
 	if ps.Tab != tabBudget {
-		v.Sections = append(a.pullNotice(st), v.Sections...)
+		v.Sections = append(a.pullNotice(st, tr), v.Sections...)
 	}
 	v.State = ext.EncodeState(ps)
 	return v, nil
 }
 
 // overview is the first tab: today's totals against the previous period, the daily trend and the rankings.
-func (a *App) overview(ctx context.Context, st *store.State, ps pageState, now time.Time, loc *time.Location) []wire.Section {
+func (a *App) overview(ctx context.Context, st *store.State, ps pageState, now time.Time, loc *time.Location, tr *texts) []wire.Section {
 	days := ps.days()
 	r := usage.Summarize(st, now, days, loc, usage.Filter{})
 	today := usage.Summarize(st, now, 1, loc, usage.Filter{})
@@ -268,37 +269,40 @@ func (a *App) overview(ctx context.Context, st *store.State, ps pageState, now t
 	month := usage.Summarize(st, now, 30, loc, usage.Filter{})
 
 	change := func(label string, s usage.Range) wire.Stat {
-		text, tone := formatChange(s.Total.Total(), s.Before.Total())
-		return wire.Stat{Label: label, Value: formatTokens(s.Total.Total()), Detail: "较上期 " + text, Tone: tone}
+		text, tone := formatChangeFor(s.Total.Total(), s.Before.Total(), tr)
+		return wire.Stat{Label: label, Value: formatTokens(s.Total.Total()), Detail: tr.vsPrior + text, Tone: tone}
 	}
 	sections := []wire.Section{{
 		Items: []wire.Component{{
 			Type: wire.ComponentStatGrid,
 			Stats: []wire.Stat{
-				change("今天", today),
-				change("7 天", week),
-				change("30 天", month),
+				change(tr.today, today),
+				change(tr.days7, week),
+				change(tr.days30, month),
 			},
 		}},
 	}}
 
 	sections = append(sections, wire.Section{
-		Title: "按天",
+		Title: tr.byDay,
 		Items: []wire.Component{
 			segmented("range", "days", strconv.Itoa(days), []wire.Choice{
-				{Value: "7", Title: "7 天"}, {Value: "30", Title: "30 天"}, {Value: "90", Title: "90 天"},
+				{Value: "7", Title: tr.days7}, {Value: "30", Title: tr.days30}, {Value: "90", Title: tr.days90},
 			}),
-			trendChart(r),
+			trendChart(r, tr),
 		},
 	})
-	sections = append(sections, ranking("按模型", "个模型", named(r.Models, modelName)))
-	sections = append(sections, ranking("按电脑", "台电脑", named(r.Machines, machineName)))
-	launchers := ranking("按启动方式", "种启动方式", named(r.Launchers, launcherName))
-	launchers.Footer = strings.TrimPrefix(launchers.Footer+"。", "。") + launcherHint
+	sections = append(sections, ranking(tr.byModel, "model", named(r.Models, func(s string) string { return modelNameFor(s, tr) }), tr))
+	sections = append(sections, ranking(tr.byMachine, "machine", named(r.Machines, func(s string) string { return machineNameFor(s, tr) }), tr))
+	launchers := ranking(tr.byLauncher, "launcher", named(r.Launchers, func(s string) string { return launcherNameFor(s, tr) }), tr)
+	if launchers.Footer != "" {
+		launchers.Footer += tr.sentenceSep
+	}
+	launchers.Footer += tr.launcherHint
 	sections = append(sections, launchers)
 
 	if ga, ok := a.hub.GatewayAccounts(ctx); ok {
-		sections = append(sections, gateways(ga))
+		sections = append(sections, gateways(ga, tr))
 	}
 	return sections
 }
@@ -314,8 +318,12 @@ func named(in []usage.Share, name func(string) string) []usage.Share {
 }
 
 func machineName(name string) string {
+	return machineNameFor(name, zhTexts)
+}
+
+func machineNameFor(name string, tr *texts) string {
 	if name == "" {
-		return "（未知电脑）"
+		return tr.unknownMachine
 	}
 	return name
 }
@@ -341,15 +349,12 @@ const namesMost = 5
 // pullNotice is what the page says about reading the usage: why nothing can be read, or which computers the last round
 // could not read; and, while there is no data yet, when the first data will come. Nothing when the data is there and
 // the last round read every computer.
-func (a *App) pullNotice(st *store.State) []wire.Section {
+func (a *App) pullNotice(st *store.State, tr *texts) []wire.Section {
 	r := a.hub.LastPull()
-	when := ""
-	if !r.At.IsZero() {
-		when = "最近一次尝试在 " + r.At.In(a.loc()).Format("1月2日 15:04") + "。"
-	}
+	when := tr.lastAttempt(r.At, a.loc())
 	before := ""
 	if len(st.Days) > 0 {
-		before = "下面是之前已经读到的数据。"
+		before = tr.prevDataBelow
 	}
 	notice := func(title, detail string) []wire.Section {
 		return []wire.Section{{Items: []wire.Component{{
@@ -357,7 +362,7 @@ func (a *App) pullNotice(st *store.State) []wire.Section {
 		}}}}
 	}
 	if r.Err != nil {
-		return notice("现在读不到用量", userMessage(r.Err)+when+before)
+		return notice(tr.cannotReadTitle, tr.userMessage(r.Err)+when+before)
 	}
 	if n := len(r.Failed); n > 0 {
 		names := make([]string, 0, namesMost)
@@ -372,31 +377,35 @@ func (a *App) pullNotice(st *store.State) []wire.Section {
 				other = f.Err
 			}
 		}
-		list := strings.Join(names, "、")
+		list := strings.Join(names, tr.failedListJoin)
 		if n > namesMost {
-			list += fmt.Sprintf(" 等 %d 台", n)
+			list += fmt.Sprintf(tr.failedListMore, n)
 		}
 		var title, detail string
 		if n == r.Total {
-			title = "这次一台电脑的用量都没读到"
-			detail = "没读到：" + list + "。"
+			title = tr.allFailedTitle
+			detail = tr.failedListPrefix + list + tr.sentenceSep
 		} else {
-			title = fmt.Sprintf("有 %d 台电脑的用量没读到", n)
-			detail = fmt.Sprintf("没读到：%s（共 %d 台电脑，其余的已照常更新）。", list, r.Total)
+			if n == 1 {
+				title = fmt.Sprintf(tr.someFailedTitleOne, n)
+			} else {
+				title = fmt.Sprintf(tr.someFailedTitle, n)
+			}
+			detail = fmt.Sprintf(tr.failedListTotal, list, r.Total)
 		}
 		switch {
 		case gone == n:
 			if n == 1 {
-				detail += "Persona 里已经找不到这台电脑，可能它被移除了；以前读到的用量还留在这里。"
+				detail += tr.goneOne
 			} else {
-				detail += "Persona 里已经找不到这些电脑，可能它们被移除了；以前读到的用量还留在这里。"
+				detail += tr.goneMany
 			}
 		case n == r.Total:
-			detail += userMessage(other)
+			detail += tr.userMessage(other)
 		default:
-			detail += "没读到的电脑 10 分钟后会自动再试，不用做别的。"
+			detail += tr.partialRetry
 			if gone > 0 {
-				detail += "其中有的电脑在 Persona 里已经找不到，可能被移除了。"
+				detail += tr.partialGone
 			}
 		}
 		return notice(title, detail+when)
@@ -404,17 +413,17 @@ func (a *App) pullNotice(st *store.State) []wire.Section {
 	if len(st.Days) > 0 {
 		return nil
 	}
-	detail := "这里会显示连着 Persona 的每台电脑用 AI 模型花掉的 token。扩展开着时每 10 分钟读一次，第一次会补上最近 7 天，刚装好请等一两分钟再来看。"
+	detail := tr.noUsageInitial
 	if !r.At.IsZero() {
-		detail = "已经读过一次，但最近 7 天里这些电脑还没有用过 AI 模型。用过之后，最多 10 分钟就会出现在这里。"
+		detail = tr.noUsageAfterPull
 	}
 	return []wire.Section{{Items: []wire.Component{{
-		Type: wire.ComponentEmpty, Icon: "chart", Title: "还没有用量", Detail: detail,
+		Type: wire.ComponentEmpty, Icon: "chart", Title: tr.noUsageYet, Detail: detail,
 	}}}}
 }
 
 // trendChart is the daily bar chart. A range longer than the chart allows is folded into weeks.
-func trendChart(r usage.Range) wire.Component {
+func trendChart(r usage.Range, tr *texts) wire.Component {
 	points := make([]wire.ChartPoint, 0, len(r.Trend))
 	if len(r.Trend) > 60 {
 		var sum int64
@@ -445,14 +454,14 @@ func trendChart(r usage.Range) wire.Component {
 	if len(points) == 0 {
 		points = []wire.ChartPoint{{Label: "-", Value: 0, Display: "0"}}
 	}
-	return wire.Component{Type: wire.ComponentChart, Kind: "bar", Series: []wire.ChartSeries{{Name: "token", Points: points}}}
+	return wire.Component{Type: wire.ComponentChart, Kind: "bar", Series: []wire.ChartSeries{{Name: tr.chartUnit, Points: points}}}
 }
 
-// ranking is the top entries of one dimension, the rest folded into 其他. unit counts them (个模型).
-func ranking(title, unit string, shares []usage.Share) wire.Section {
+// ranking is the top entries of one dimension, the rest folded into 其他/Other.
+func ranking(title, dim string, shares []usage.Share, tr *texts) wire.Section {
 	if len(shares) == 0 {
 		return wire.Section{Title: title, Items: []wire.Component{{Type: wire.ComponentText, Style: "secondary",
-			Text: "选的这段时间里没有用量。"}}}
+			Text: tr.noUsageInRange}}}
 	}
 	var total int64
 	for _, s := range shares {
@@ -478,13 +487,13 @@ func ranking(title, unit string, shares []usage.Share) wire.Section {
 	}
 	if rest > 0 && total > 0 {
 		ratio := clampRatio(float64(rest) / float64(total))
-		rows = append(rows, wire.Component{Type: wire.ComponentProgress, Label: "其他", Detail: formatTokens(rest), Ratio: &ratio})
+		rows = append(rows, wire.Component{Type: wire.ComponentProgress, Label: tr.other, Detail: formatTokens(rest), Ratio: &ratio})
 	}
-	return wire.Section{Title: title, Footer: fmt.Sprintf("共 %d %s", len(shares), unit), Items: rows}
+	return wire.Section{Title: title, Footer: tr.rankingFooter(len(shares), dim), Items: rows}
 }
 
 // detail is the filterable table.
-func (a *App) detail(st *store.State, ps pageState, now time.Time, loc *time.Location) []wire.Section {
+func (a *App) detail(st *store.State, ps pageState, now time.Time, loc *time.Location, tr *texts) []wire.Section {
 	models, machines, launchers := usage.Names(st)
 	f := usage.Filter{Machine: ps.Machine, Model: ps.Model, Launcher: ps.Launcher}
 	r := usage.Summarize(st, now, ps.days(), loc, f)
@@ -498,41 +507,41 @@ func (a *App) detail(st *store.State, ps pageState, now time.Time, loc *time.Loc
 	}
 	items := []wire.Component{
 		segmented("range", "days", strconv.Itoa(ps.days()), []wire.Choice{
-			{Value: "7", Title: "7 天"}, {Value: "30", Title: "30 天"}, {Value: "90", Title: "90 天"},
+			{Value: "7", Title: tr.days7}, {Value: "30", Title: tr.days30}, {Value: "90", Title: tr.days90},
 		}),
-		choice("machine", "电脑", ps.Machine, machines),
-		choice("model", "模型", ps.Model, models),
-		choice("launcher", "启动方式", ps.Launcher, append([]string{""}, launchers...)),
-		{Type: wire.ComponentButton, Title: "应用筛选", Action: &wire.Action{ID: "filter", Submit: true}},
+		choice("machine", tr.filterMachine, tr.allMachines, ps.Machine, machines),
+		choice("model", tr.filterModel, tr.allModels, ps.Model, models),
+		choice("launcher", tr.filterLauncher, tr.allLaunchers, ps.Launcher, append([]string{""}, launchers...)),
+		{Type: wire.ComponentButton, Title: tr.applyFilters, Action: &wire.Action{ID: "filter", Submit: true}},
 	}
 	switch {
 	case len(rows) > 0:
 		items = append(items, wire.Component{
 			Type: wire.ComponentTable,
 			Columns: []wire.TableColumn{
-				{Title: "日期"}, {Title: "总量", Align: "end"}, {Title: "输入", Align: "end"},
-				{Title: "输出", Align: "end"}, {Title: "缓存读取", Align: "end"}, {Title: "请求次数", Align: "end"},
+				{Title: tr.colDate}, {Title: tr.colTotal, Align: "end"}, {Title: tr.colInput, Align: "end"},
+				{Title: tr.colOutput, Align: "end"}, {Title: tr.colCacheRead, Align: "end"}, {Title: tr.colRequests, Align: "end"},
 			},
 			Rows: rows,
 		})
 	case f != usage.Filter{}:
-		items = append(items, wire.Component{Type: wire.ComponentEmpty, Icon: "search", Title: "没有符合筛选条件的用量",
-			Detail: fmt.Sprintf("最近 %d 天里，按现在选的电脑、模型和启动方式筛选后没有用量。可以把时间范围改长，或把筛选改回“全部”再点“应用筛选”。", ps.days())})
+		items = append(items, wire.Component{Type: wire.ComponentEmpty, Icon: "search", Title: tr.emptyFiltered,
+			Detail: fmt.Sprintf(tr.emptyFilteredDesc, ps.days())})
 	default:
-		items = append(items, wire.Component{Type: wire.ComponentEmpty, Icon: "chart", Title: "这段时间里没有用量",
-			Detail: fmt.Sprintf("最近 %d 天里还没有用量。电脑上用过 AI 模型后，最多 10 分钟会出现在这里。", ps.days())})
+		items = append(items, wire.Component{Type: wire.ComponentEmpty, Icon: "chart", Title: tr.emptyPeriod,
+			Detail: fmt.Sprintf(tr.emptyPeriodDesc, ps.days())})
 	}
 	sections := []wire.Section{{Items: items}}
 	if !ps.CSV {
-		sections[0].Items = append(sections[0].Items, wire.Component{Type: wire.ComponentButton, Title: "显示 CSV 文本（可复制到表格软件）", Action: &wire.Action{ID: "export"}})
+		sections[0].Items = append(sections[0].Items, wire.Component{Type: wire.ComponentButton, Title: tr.showCSV, Action: &wire.Action{ID: "export"}})
 		return sections
 	}
-	return append(sections, a.csvSection(st, ps, now, loc))
+	return append(sections, a.csvSection(st, ps, now, loc, tr))
 }
 
 // choice is a drop-down that filters one dimension. The empty value keeps all of them.
-func choice(name, title, value string, options []string) wire.Component {
-	choices := []wire.Choice{{Value: "", Title: "全部" + title}}
+func choice(name, title, allTitle, value string, options []string) wire.Component {
+	choices := []wire.Choice{{Value: "", Title: allTitle}}
 	seen := map[string]bool{"": true}
 	for _, o := range options {
 		if o == "" || seen[o] || utf8.RuneCountInString(o) > wire.StringMost {
@@ -557,7 +566,7 @@ func segmented(action, name, value string, choices []wire.Choice) wire.Component
 var csvHeader = []string{"日期", "电脑", "模型", "启动方式", "输入", "缓存写入", "缓存读取", "输出", "请求次数"}
 
 // csvRows is the detail's range and filters as CSV records, one per day, machine, model and launcher, oldest first.
-func csvRows(st *store.State, ps pageState, now time.Time, loc *time.Location) [][]string {
+func csvRows(st *store.State, ps pageState, now time.Time, loc *time.Location, tr *texts) [][]string {
 	from := now.In(loc).AddDate(0, 0, -(ps.days() - 1)).Format("2006-01-02")
 	to := now.In(loc).Format("2006-01-02")
 	f := usage.Filter{Machine: ps.Machine, Model: ps.Model, Launcher: ps.Launcher}
@@ -604,7 +613,7 @@ func csvRows(st *store.State, ps pageState, now time.Time, loc *time.Location) [
 	out := make([][]string, 0, len(keys))
 	for _, k := range keys {
 		s := sums[k]
-		out = append(out, []string{k.date, machineName(k.machine), modelName(k.model), launcherName(k.launcher),
+		out = append(out, []string{k.date, machineNameFor(k.machine, tr), modelNameFor(k.model, tr), launcherNameFor(k.launcher, tr),
 			strconv.FormatInt(s.Input, 10), strconv.FormatInt(s.CacheWrite, 10),
 			strconv.FormatInt(s.CacheRead, 10), strconv.FormatInt(s.Output, 10), strconv.Itoa(s.Requests)})
 	}
@@ -612,7 +621,7 @@ func csvRows(st *store.State, ps pageState, now time.Time, loc *time.Location) [
 }
 
 // csvText writes the header and as many records as fit in csvMost bytes; shown is how many records it holds.
-func csvText(records [][]string) (text string, shown int) {
+func csvText(records [][]string, header []string) (text string, shown int) {
 	var buf strings.Builder
 	line := func(rec []string) string {
 		var b strings.Builder
@@ -621,7 +630,7 @@ func csvText(records [][]string) (text string, shown int) {
 		w.Flush()
 		return b.String()
 	}
-	buf.WriteString(line(csvHeader))
+	buf.WriteString(line(header))
 	for _, rec := range records {
 		l := line(rec)
 		if buf.Len()+len(l) > csvMost {
@@ -635,15 +644,14 @@ func csvText(records [][]string) (text string, shown int) {
 
 // csvSection shows the detail's records as CSV text in a code block. The apps cannot be handed a file: an action
 // answers with a view, a toast, a link, a page or lines (wire.ActionResult), so the text is on the page to copy.
-func (a *App) csvSection(st *store.State, ps pageState, now time.Time, loc *time.Location) wire.Section {
-	records := csvRows(st, ps, now, loc)
+func (a *App) csvSection(st *store.State, ps pageState, now time.Time, loc *time.Location, tr *texts) wire.Section {
+	records := csvRows(st, ps, now, loc, tr)
 	from := now.In(loc).AddDate(0, 0, -(ps.days() - 1)).Format("2006-01-02")
 	to := now.In(loc).Format("2006-01-02")
-	text, shown := csvText(records)
-	intro := fmt.Sprintf("最近 %d 天、按上面的筛选，共 %d 行，每天每台电脑的每个模型和启动方式各一行，数字是 token 数。"+
-		"把下面的文字全部复制，粘贴进表格软件，或存成扩展名为 .csv 的文件再打开。", ps.days(), len(records))
+	text, shown := csvText(records, tr.csvHeader)
+	intro := fmt.Sprintf(tr.csvIntro, ps.days(), len(records))
 	if len(records) == 0 {
-		intro = fmt.Sprintf("最近 %d 天、按上面的筛选没有用量，下面只有表头。", ps.days())
+		intro = fmt.Sprintf(tr.csvEmptyIntro, ps.days())
 	}
 	code := wire.Component{Type: wire.ComponentCode, Key: "csv", Path: "token-usage-" + from + "-" + to + ".csv",
 		Language: "csv", Text: text, StartLine: 1}
@@ -651,46 +659,46 @@ func (a *App) csvSection(st *store.State, ps pageState, now time.Time, loc *time
 	if shown < len(records) {
 		code.Truncated = true
 		items = append(items, wire.Component{Type: wire.ComponentText, Style: "secondary",
-			Text: fmt.Sprintf("内容太长，这里只显示了前 %d 行（共 %d 行）。把时间范围改短或加上筛选，可以分几次复制完。", shown, len(records))})
+			Text: fmt.Sprintf(tr.csvTruncated, shown, len(records))})
 	}
 	items = append(items, code,
-		wire.Component{Type: wire.ComponentButton, Title: "收起 CSV 文本", Action: &wire.Action{ID: "export-close"}})
-	return wire.Section{Title: "CSV 文本", Items: items}
+		wire.Component{Type: wire.ComponentButton, Title: tr.hideCSV, Action: &wire.Action{ID: "export-close"}})
+	return wire.Section{Title: tr.csvSectionTitle, Items: items}
 }
 
 // budgets is the third tab: the budgets and their progress, and the form for a new one.
-func (a *App) budgets(st *store.State, ps pageState, now time.Time, loc *time.Location) []wire.Section {
+func (a *App) budgets(st *store.State, ps pageState, now time.Time, loc *time.Location, tr *texts) []wire.Section {
 	statuses, err := a.bf.Statuses(st, now, loc)
 	items := []wire.Component{}
 	if err != nil {
-		items = append(items, wire.Component{Type: wire.ComponentText, Text: "预算读不出来：" + err.Error()})
+		items = append(items, wire.Component{Type: wire.ComponentText, Text: tr.budgetsReadErr + err.Error()})
 	}
 	if len(statuses) == 0 {
-		items = append(items, wire.Component{Type: wire.ComponentEmpty, Icon: "money", Title: "还没有设预算",
-			Detail: "在下面选一个模型（或全部模型）和每日或每周，填上 token 上限，再点“保存预算”。用到八成和用满时，会各提醒你一次。"})
+		items = append(items, wire.Component{Type: wire.ComponentEmpty, Icon: "money", Title: tr.noBudgetsTitle,
+			Detail: tr.noBudgetsDetail})
 	}
 	shownStatuses := statuses
 	if len(shownStatuses) > budgetsMost {
 		shownStatuses = statuses[:budgetsMost]
 	}
 	for _, s := range shownStatuses {
-		who := "全部模型"
+		who := tr.allModels
 		if s.Budget.Model != "" {
-			who = clipRunes(modelName(s.Budget.Model), 200)
+			who = clipRunes(modelNameFor(s.Budget.Model, tr), 200)
 		}
-		span := "每日"
+		span := tr.daily
 		if s.Budget.Span == budget.Weekly {
-			span = "每周"
+			span = tr.weekly
 		}
 		text, tone := formatRatio(s.Used, s.Budget.Limit)
 		ratio := clampRatio(s.Ratio)
 		items = append(items, wire.Component{
 			Type: wire.ComponentProgress, Label: span + " · " + who, Tone: tone,
-			Detail: formatTokens(s.Used) + " / " + formatTokens(s.Budget.Limit) + "（" + text + "）", Ratio: &ratio,
+			Detail: tr.budgetProgressDetail(s.Used, s.Budget.Limit, text), Ratio: &ratio,
 		})
 		items = append(items, wire.Component{
-			Type: wire.ComponentButton, Title: "删除" + who, Role: "destructive",
-			Action: &wire.Action{ID: "budget-delete", Confirm: "删除这个预算？",
+			Type: wire.ComponentButton, Title: tr.deletePrefix + who, Role: "destructive",
+			Action: &wire.Action{ID: "budget-delete", Confirm: tr.deleteConfirm,
 				Values: map[string]string{"span": s.Budget.Span, "model": s.Budget.Model}},
 		})
 	}
@@ -698,11 +706,11 @@ func (a *App) budgets(st *store.State, ps pageState, now time.Time, loc *time.Lo
 		items = append(items, wire.Component{
 			Type:  wire.ComponentText,
 			Style: "secondary",
-			Text:  fmt.Sprintf("只显示前 %d 条预算（共 %d 条）。", budgetsMost, len(statuses)),
+			Text:  fmt.Sprintf(tr.budgetsMore, budgetsMost, len(statuses)),
 		})
 	}
 	models, _, _ := usage.Names(st)
-	modelChoices := []wire.Choice{{Value: "", Title: "全部模型"}}
+	modelChoices := []wire.Choice{{Value: "", Title: tr.allModels}}
 	for _, m := range models {
 		if m != "" && utf8.RuneCountInString(m) <= wire.StringMost {
 			if len(modelChoices) >= choicesMost {
@@ -712,21 +720,21 @@ func (a *App) budgets(st *store.State, ps pageState, now time.Time, loc *time.Lo
 		}
 	}
 	form := []wire.Component{
-		{Type: wire.ComponentField, Kind: "choice", Name: "model", Label: "范围", Choices: modelChoices},
+		{Type: wire.ComponentField, Kind: "choice", Name: "model", Label: tr.scopeLabel, Choices: modelChoices},
 		{Type: wire.ComponentSegmented, Name: "span", Value: ps.budgetSpan(), Choices: []wire.Choice{
-			{Value: budget.Daily, Title: "每日"}, {Value: budget.Weekly, Title: "每周"},
+			{Value: budget.Daily, Title: tr.daily}, {Value: budget.Weekly, Title: tr.weekly},
 		}, Action: &wire.Action{ID: "budget-span"}},
-		{Type: wire.ComponentField, Kind: "number", Name: "limit", Label: "上限（token）", Placeholder: "1000000"},
-		{Type: wire.ComponentButton, Title: "保存预算", Action: &wire.Action{ID: "budget-set", Submit: true}},
+		{Type: wire.ComponentField, Kind: "number", Name: "limit", Label: tr.limitLabel, Placeholder: "1000000"},
+		{Type: wire.ComponentButton, Title: tr.saveBudget, Action: &wire.Action{ID: "budget-set", Submit: true}},
 	}
-	return []wire.Section{{Title: "当前预算", Items: items}, {Title: "新增或修改", Items: form}}
+	return []wire.Section{{Title: tr.currentBudgets, Items: items}, {Title: tr.addOrEdit, Items: form}}
 }
 
 // setBudget reads the form and stores the budget.
-func (a *App) setBudget(values map[string]string, fallbackSpan string) error {
+func (a *App) setBudget(values map[string]string, fallbackSpan string, tr *texts) error {
 	limit, err := strconv.ParseInt(strings.TrimSpace(values["limit"]), 10, 64)
 	if err != nil {
-		return fmt.Errorf("上限要填一个整数")
+		return errors.New(tr.errLimitInt)
 	}
 	span := values["span"]
 	if span == "" {
@@ -739,11 +747,11 @@ func (a *App) setBudget(values map[string]string, fallbackSpan string) error {
 }
 
 // gateways is the account list, shown only when the hub could provide it.
-func gateways(ga hub.GatewayAccounts) wire.Section {
+func gateways(ga hub.GatewayAccounts, tr *texts) wire.Section {
 	if len(ga.Accounts) == 0 {
 		return wire.Section{
-			Title: "网关账号额度",
-			Items: []wire.Component{{Type: wire.ComponentText, Style: "secondary", Text: "暂无网关账号额度信息。"}},
+			Title: tr.gatewaysTitle,
+			Items: []wire.Component{{Type: wire.ComponentText, Style: "secondary", Text: tr.gatewaysEmpty}},
 		}
 	}
 	shown := ga.Accounts
@@ -762,12 +770,12 @@ func gateways(ga hub.GatewayAccounts) wire.Section {
 	}
 	footer := ""
 	if len(ga.Accounts) > tableRowsMost {
-		footer = fmt.Sprintf("只显示前 %d 个账号（共 %d 个）。", tableRowsMost, len(ga.Accounts))
+		footer = fmt.Sprintf(tr.gatewaysMore, tableRowsMost, len(ga.Accounts))
 	}
-	return wire.Section{Title: "网关账号额度", Footer: footer, Items: []wire.Component{{
+	return wire.Section{Title: tr.gatewaysTitle, Footer: footer, Items: []wire.Component{{
 		Type: wire.ComponentTable,
 		Columns: []wire.TableColumn{
-			{Title: "来源"}, {Title: "账号"}, {Title: "状态"}, {Title: "已用", Align: "end"},
+			{Title: tr.colProvider}, {Title: tr.colAccount}, {Title: tr.colStatus}, {Title: tr.colUsed, Align: "end"},
 		},
 		Rows: rows,
 	}}}

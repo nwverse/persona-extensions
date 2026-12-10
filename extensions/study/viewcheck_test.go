@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 	fsrs "github.com/open-spaced-repetition/go-fsrs/v4"
 )
@@ -998,5 +999,95 @@ func TestViewsMapLarge(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Fatal(err)
+	}
+}
+
+func TestViewsOverviewCardGraphEmptyDetailAndDraftFilter(t *testing.T) {
+	a := mapApp(t)
+
+	// 1. Empty helper sets Detail (not Text) so iOS/Web/Android render explanatory copy.
+	emp := empty("空标题", "详细说明")
+	if emp.Detail != "详细说明" || emp.Text != "" {
+		t.Fatalf("empty component must set Detail and leave Text empty: %+v", emp)
+	}
+
+	// 2. Overview card passes compact CheckView across active/draft/idle states.
+	checkCard := func(label string, app *app) string {
+		t.Helper()
+		cv, err := app.renderCard(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{
+			Contribution: overviewCardID, Placement: wire.PlacementOverviewCard, Size: wire.SizeCompact, UIVersion: 13,
+		}})
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		checkPage(t, label, cv)
+		raw, _ := json.Marshal(cv)
+		if err := exttest.CheckView(raw, true); err != nil {
+			t.Fatalf("%s compact CheckView: %v", label, err)
+		}
+		return string(raw)
+	}
+	emptyApp := testApp(t, &fakeHub{}, defaults())
+	if raw := checkCard("empty card", emptyApp); !strings.Contains(raw, "还没有卡片") {
+		t.Fatalf("unexpected empty card: %s", raw)
+	}
+	if raw := checkCard("populated card", a); !strings.Contains(raw, "学习 · 概况") {
+		t.Fatalf("unexpected populated card: %s", raw)
+	}
+
+	// 3. Knowledge map includes interactive GraphComponent and Donut chart without adding extra list rows.
+	mv := viewOf(t, a, pageState{Mode: modeMap})
+	hasGraph, hasDonut := false, false
+	for _, s := range mv.Sections {
+		for _, it := range s.Items {
+			if it.Type == wire.ComponentGraph && it.Key == "knowledge-graph" && len(it.Nodes) > 2 {
+				hasGraph = true
+			}
+			if it.Type == wire.ComponentChart && it.Kind == wire.ChartKindDonut {
+				hasDonut = true
+			}
+		}
+	}
+	if !hasGraph || !hasDonut {
+		t.Fatalf("expected interactive knowledge graph (%v) and donut chart (%v) on mapView", hasGraph, hasDonut)
+	}
+
+	// 4. Home page uses 2-column source GridComponent, attaches native Push, and elevates drafts above sources.
+	a.addDrafts([]cardText{
+		{Front: "Q1?", Back: "**A1**", Topic: "Graph Theory"},
+		{Front: "Q2?", Back: "**A2**", Topic: "Linear Algebra"},
+	}, Source{Kind: srcManual, Title: "Notes"})
+	hv := viewOf(t, a, pageState{})
+	draftSec, sourceSec := -1, -1
+	for idx, s := range hv.Sections {
+		if s.Title == "待确认草稿" {
+			draftSec = idx
+		}
+		if s.Title == "加卡片" {
+			sourceSec = idx
+			if len(s.Items) != 1 || s.Items[0].Type != wire.ComponentGrid || len(s.Items[0].Tiles) != 6 {
+				t.Fatalf("expected 6-tile source grid, got %+v", s.Items)
+			}
+			if s.Items[0].Tiles[0].Action == nil || s.Items[0].Tiles[0].Action.Push == nil {
+				t.Fatalf("expected native Push on source tiles: %+v", s.Items[0].Tiles[0].Action)
+			}
+		}
+	}
+	if draftSec == -1 || sourceSec == -1 || draftSec >= sourceSec {
+		t.Fatalf("expected 待确认草稿 (%d) before 加卡片 (%d)", draftSec, sourceSec)
+	}
+
+	// 5. Drafts view supports per-topic filtering and batch topic confirmation.
+	dv := viewOf(t, a, pageState{Mode: modeDrafts})
+	if dv.Filter == nil || dv.Filter.Name != "topic" {
+		t.Fatalf("expected topic filter on multi-topic drafts view: %+v", dv.Filter)
+	}
+	res, err := actOn(t, a, "draft_topic", pageState{Mode: modeDrafts}, map[string]string{"topic": "Graph Theory"})
+	if err != nil || stateOf(t, res.View).Topic != "Graph Theory" {
+		t.Fatalf("draft_topic: %v", err)
+	}
+	res, err = actOn(t, a, "keep", stateOf(t, res.View), map[string]string{"topic": "Graph Theory"})
+	if err != nil || !strings.Contains(res.Toast, "留下了 1 张") || a.draftCount() != 1 {
+		t.Fatalf("keep by topic: toast=%q drafts=%d err=%v", res.Toast, a.draftCount(), err)
 	}
 }

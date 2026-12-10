@@ -177,6 +177,17 @@ func (a *app) searchTool(ctx context.Context, query, tag, website, vault string)
 	var b strings.Builder
 	if len(found) == 0 {
 		b.WriteString("No items matched.\n")
+		a.mu.Lock()
+		serviceAccount := a.machine == ""
+		a.mu.Unlock()
+		if serviceAccount && vault == "" {
+			fmt.Fprintf(&b, "Searched the %d vaults this service account can read, as 1Password listed them up to %d minutes ago. "+
+				"A service account never sees an item in any other vault, a Personal, Private or Employee vault included, and "+
+				"1Password does not let its vaults change after it is created: if the user keeps the item elsewhere, they move it "+
+				"into one of these (in 1Password on a Mac, select it, then Edit › Move Item; on an iPhone or 1Password.com, open "+
+				"it, then ⋯ › Move), and a search shows it once that list is renewed (the 1Password page's Check again renews it now).\n",
+				len(vaults), int(metaTTL.Minutes()))
+		}
 	} else {
 		fmt.Fprintf(&b, "%d items matched", len(found))
 		if len(found) > mostResults {

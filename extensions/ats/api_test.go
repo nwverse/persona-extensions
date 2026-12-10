@@ -98,6 +98,58 @@ func TestPostTaskQueuesAReadOnlyTaskForTheTodo(t *testing.T) {
 	}
 }
 
+func TestPostTaskAcceptsModelTierFromTaskDetail(t *testing.T) {
+	a := newTestApp(t)
+	body := strings.TrimSuffix(validTask, "}")
+	first := call(t, a, "POST", "/tasks", body+`,"difficulty":"hard"}`)
+	if first.Status != http.StatusCreated {
+		t.Fatalf("create: %d %v", first.Status, first.Body)
+	}
+	detail := call(t, a, "GET", "/tasks/"+taskOf(t, first)["id"].(string), "")
+	if detail.Status != http.StatusOK {
+		t.Fatalf("detail: %d %v", detail.Status, detail.Body)
+	}
+	routing := taskOf(t, detail)
+	second := call(t, a, "POST", "/tasks", fmt.Sprintf(`%s,"difficulty":%q,"model_tier":%q}`, body, routing["difficulty"], routing["model_tier"]))
+	if second.Status != http.StatusCreated {
+		t.Fatalf("create with routing from task detail: %d %v", second.Status, second.Body)
+	}
+	if task := taskOf(t, second); task["difficulty"] != DifficultyHard || task["model_tier"] != TierStrong {
+		t.Fatalf("task routing: %v", task)
+	}
+}
+
+func TestPostTaskValidatesModelTier(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, difficulty, tier, wantError string
+	}{
+		{name: "tier alone", fields: `"model_tier":"fast"`, difficulty: DifficultyEasy, tier: TierFast},
+		{name: "tier label alone", fields: `"labels":{"tier":"strong"}`, difficulty: DifficultyHard, tier: TierStrong},
+		{name: "matching label", fields: `"model_tier":"STRONG","labels":{"tier":"tier=strong"}`, difficulty: DifficultyHard, tier: TierStrong},
+		{name: "override default tier", fields: `"difficulty":"hard","model_tier":"fast"`, difficulty: DifficultyHard, tier: TierFast},
+		{name: "unknown tier", fields: `"difficulty":"hard","model_tier":"turbo"`, wantError: "tier must be one of"},
+		{name: "conflicting label", fields: `"model_tier":"fast","labels":{"tier":"strong"}`, wantError: "conflicts with tier"},
+		{name: "conflicting tag", fields: `"model_tier":"fast","tags":["tier=strong"]`, wantError: "conflicts with tier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t)
+			ans := call(t, a, "POST", "/tasks", strings.TrimSuffix(validTask, "}")+","+tc.fields+"}")
+			if tc.wantError != "" {
+				if ans.Status != http.StatusBadRequest || ans.Code != "invalid" || !strings.Contains(ans.Error, tc.wantError) {
+					t.Fatalf("invalid tier: %d %v", ans.Status, ans.Body)
+				}
+				return
+			}
+			if ans.Status != http.StatusCreated {
+				t.Fatalf("valid tier: %d %v", ans.Status, ans.Body)
+			}
+			if task := taskOf(t, ans); task["difficulty"] != tc.difficulty || task["model_tier"] != tc.tier {
+				t.Fatalf("task routing: %v", task)
+			}
+		})
+	}
+}
+
 func TestPostTaskCanChooseAnEngine(t *testing.T) {
 	a := newTestApp(t)
 	body := `{"todo_id":"todo_1","prompt":"Fix it","repo":"/srv/code/app","agent_type":"codex","idempotency_key":"engine-choice"}`
@@ -294,7 +346,12 @@ func TestTasksAndEvidencePreserveFullReplyAndExecutionMetadata(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				r.q, r.d.q, a = q, q, newATSApp(q)
+				// Acceptance runs in its own goroutine and onAccepted reads d.q under d.mu. Production never
+				// replaces d.q, but this reload does; exclude the swap from that callback so the reopen is race-free.
+				r.d.mu.Lock()
+				r.q, r.d.q = q, q
+				r.d.mu.Unlock()
+				a = newATSApp(q)
 			}
 			one := call(t, a, "GET", "/tasks/"+task.ID+"?view=full", "")
 			assertFields(taskOf(t, one), want)
@@ -884,10 +941,25 @@ func TestManifest(t *testing.T) {
 		"readonly_permission_mode": def.readonlyMode(),
 		"write_permission_mode":    def.WritePermissionMode, "parallel_per_machine": float64(def.ParallelPerMachine),
 		"task_timeout_minutes": float64(def.TaskTimeoutMinutes), "acceptance_timeout_minutes": float64(def.AcceptTimeoutMinutes),
-		"max_queued": float64(def.MaxQueued), "max_retries": float64(def.MaxRetries), "reserve_headroom_pct": float64(def.ReserveHeadroomPct),
+		"offline_failover_minutes": float64(def.OfflineFailoverMinutes),
+		"max_queued":               float64(def.MaxQueued), "max_retries": float64(def.MaxRetries), "reserve_headroom_pct": float64(def.ReserveHeadroomPct),
 	} {
 		if got := m.Configuration.Properties[key].Default; got != want {
 			t.Errorf("%s: the manifest's default is %v, the program's %v", key, got, want)
+		}
+	}
+}
+
+func TestOfflineFailoverDuration(t *testing.T) {
+	for _, tc := range []struct{ minutes, want int }{
+		{minutes: -1, want: 5},
+		{minutes: 0, want: 5},
+		{minutes: 1, want: 1},
+		{minutes: 17, want: 17},
+		{minutes: 61, want: 60},
+	} {
+		if got := (ExtConfig{OfflineFailoverMinutes: tc.minutes}).offlineFailover(); got != time.Duration(tc.want)*time.Minute {
+			t.Errorf("%d minutes: got %v, want %d minutes", tc.minutes, got, tc.want)
 		}
 	}
 }
@@ -921,7 +993,7 @@ func TestQueuePageShowsEveryStateAndItsButtonsWork(t *testing.T) {
 
 	render := func() string {
 		t.Helper()
-		view, err := a.render(t.Context(), &ext.UIRequest{Contribution: queueUI, TZ: "Europe/Berlin"})
+		view, err := a.render(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, TZ: "Europe/Berlin"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -945,21 +1017,21 @@ func TestQueuePageShowsEveryStateAndItsButtonsWork(t *testing.T) {
 	}
 
 	// Cancel goes through the dispatcher: the session is interrupted, the worktree removed.
-	res, err := a.action(context.Background(), &ext.UIRequest{Contribution: queueUI, Action: "cancel:" + working.ID})
+	res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, Action: "cancel:" + working.ID}})
 	if err != nil || !strings.Contains(res.Toast, "已取消") || len(r.hub.interrupts) != 1 {
 		t.Fatalf("cancel: %+v %v, interrupts %v", res, err, r.hub.interrupts)
 	}
 	if got := r.task(working.ID); got.State != StateCanceled {
 		t.Fatalf("after cancel: %s", got.State)
 	}
-	res, err = a.action(context.Background(), &ext.UIRequest{Contribution: queueUI, Action: "retry:" + finished.ID})
+	res, err = a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, Action: "retry:" + finished.ID}})
 	if err != nil || !strings.Contains(res.Toast, "已经重新交给它做") || r.task(finished.ID).State != StateQueued {
 		t.Fatalf("retry: %+v %v", res, err)
 	}
-	if res, err := a.action(context.Background(), &ext.UIRequest{Contribution: queueUI, Action: "retry:task_none"}); err != nil || res.Toast != "没能再试一次：找不到这个任务了，可能已经被清掉。刷新一下看看。" {
+	if res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, Action: "retry:task_none"}}); err != nil || res.Toast != "没能再试一次：找不到这个任务了，可能已经被清掉。刷新一下看看。" {
 		t.Fatalf("retry of an unknown task: %+v %v", res, err)
 	}
-	if _, err := a.render(t.Context(), &ext.UIRequest{Contribution: "other"}); err == nil {
+	if _, err := a.render(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: "other"}}); err == nil {
 		t.Fatal("an unknown page was rendered")
 	}
 
@@ -1281,5 +1353,87 @@ func TestListGoesOnInPages(t *testing.T) {
 		if ans := call(t, a, "GET", path, ""); ans.Status != 400 || ans.Code != "invalid_after" {
 			t.Fatalf("%s: %d %s", path, ans.Status, ans.Code)
 		}
+	}
+}
+
+func TestPostTaskMachineAndLauncherDiagnostics(t *testing.T) {
+	a := newTestApp(t)
+	if err := a.queue.SetMachines([]MachineSlot{
+		{Name: "m1", Title: "Studio", Online: true, MaxSlots: 2},
+		{Name: "m4", Title: "M4", Online: true, MaxSlots: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		busy := mustEnqueue(t, a.queue, EnqueueInput{Title: fmt.Sprintf("busy-%d", i), Repo: "/srv/code/app", Machine: "m1", Now: testStart})
+		if _, _, err := a.queue.LeaseTask(busy.ID, "worker-1", "m1", testStart); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	unknown := call(t, a, "POST", "/tasks", strings.TrimSuffix(validTask, "}")+`,"machine":"nonexistent"}`)
+	if unknown.Status != http.StatusBadRequest || unknown.Code != "unknown_machine" {
+		t.Fatalf("unknown machine: %d %v", unknown.Status, unknown.Body)
+	}
+
+	for _, agent := range []string{"agy", AgentCodex} {
+		body := strings.TrimSuffix(validTask, "}") + fmt.Sprintf(`,"agent_type":%q,"launcher":%q}`, agent, strings.ToUpper(agent))
+		ans := call(t, a, "POST", "/tasks", body)
+		if ans.Status != http.StatusCreated {
+			t.Fatalf("%s normalize: %d %v", agent, ans.Status, ans.Body)
+		}
+		if _, hasLauncher := taskOf(t, ans)["launcher"]; hasLauncher {
+			t.Fatalf("expected redundant %s launcher to normalize away, got %v", agent, taskOf(t, ans))
+		}
+	}
+
+	pinnedFull := call(t, a, "POST", "/tasks", strings.TrimSuffix(validTask, "}")+`,"machine":"studio","launcher":"missing=primary"}`)
+	if pinnedFull.Status != http.StatusCreated {
+		t.Fatalf("pinned full create: %d %v", pinnedFull.Status, pinnedFull.Body)
+	}
+	warn, _ := pinnedFull.Body["warning"].(string)
+	if !strings.Contains(warn, "machine_full_others_free: m4(2)") || !strings.Contains(warn, "launcher_keys_unmatched: missing") {
+		t.Fatalf("expected pinned full and unmatched launcher warnings, got %v", pinnedFull.Body)
+	}
+}
+
+func TestListTasksExposesMachinesAndHoldReason(t *testing.T) {
+	a := newTestApp(t)
+	if err := a.queue.SetMachines([]MachineSlot{
+		{Name: "m1", Title: "M1", Online: true, MaxSlots: 1},
+		{Name: "m4", Title: "M4", Online: true, Degraded: true, MaxSlots: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	busy := mustEnqueue(t, a.queue, EnqueueInput{Title: "Occupier", Repo: "/srv/code/app", Machine: "m1", Now: testStart})
+	if _, _, err := a.queue.LeaseTask(busy.ID, "worker-1", "m1", testStart); err != nil {
+		t.Fatal(err)
+	}
+	blocked := mustEnqueue(t, a.queue, EnqueueInput{Title: "Blocked default claude", Repo: "/srv/code/app", Now: testStart})
+
+	ans := call(t, a, "GET", "/tasks", "")
+	if ans.Status != http.StatusOK {
+		t.Fatalf("GET /tasks: %d %v", ans.Status, ans.Body)
+	}
+	sched := ans.Body["scheduler"].(map[string]any)
+	machines, ok := sched["machines"].([]any)
+	if !ok || len(machines) != 2 {
+		t.Fatalf("expected 2 scheduler.machines, got %v", sched["machines"])
+	}
+	if m4 := machines[1].(map[string]any); m4["name"] != "m4" || m4["degraded"] != true || m4["max"] != float64(2) {
+		t.Fatalf("unexpected m4 scheduler entry: %v", m4)
+	}
+	var gotHold any
+	for _, raw := range ans.Body["tasks"].([]any) {
+		m := raw.(map[string]any)
+		if m["id"] == blocked.ID {
+			gotHold = m["hold_reason"]
+		}
+		if m["id"] == busy.ID && m["machine"] != "m1" {
+			t.Errorf("expected machine=m1 for pinned task, got %v", m)
+		}
+	}
+	if gotHold != "no_free_machine_slots" {
+		t.Fatalf("expected hold_reason=no_free_machine_slots on %s, got %v", blocked.ID, gotHold)
 	}
 }

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "space-conversations",
   "name": "空间对话",
-  "version": "0.3.1",
+  "version": "0.3.4",
   "icon": "assets/icon.png",
   "description": "为生活的不同部分建立独立空间，保留各自的 SPACE.md、记忆边界和 Persona 对话。",
   "publisher": "nwverse",
@@ -40,7 +40,8 @@
       {"id": "home", "title": "空间对话", "placement": "nav_page", "icon": "chat"},
       {"id": "space", "title": "空间", "placement": "extension_page"},
       {"id": "new", "title": "新建空间", "placement": "extension_page"},
-      {"id": "edit", "title": "编辑 SPACE.md", "placement": "extension_page"}
+      {"id": "edit", "title": "编辑 SPACE.md", "placement": "extension_page"},
+      {"id": "chat", "title": "对话", "placement": "extension_page"}
     ]
   },
   "permissions": {"hub": ["spaces", "assistant.ask"]}

@@ -8,7 +8,7 @@ import (
 )
 
 // The start card counts each facet's settled and watched entries; a class's concrete actions and dormant entries
-// are not counted (they made a facet read 56 against 1411), and it says how many watched ones were seen more than
+// are not counted (otherwise they inflated a facet's count), and it says how many watched ones were seen more than
 // once instead of the same "1 more" on every row.
 func TestStartCardCounts(t *testing.T) {
 	ent := func(id string, g entry.Grain, s entry.Status, count int, parent string) *entry.Entry {

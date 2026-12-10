@@ -43,7 +43,9 @@ func (s *Source) ledgerEntries(ctx context.Context, day string, since, end time.
 	seenID := map[string]bool{}
 	bySpace := map[string][]hubapi.LedgerEntry{}
 	for _, e := range es {
-		if e.ID == "" || seenID[e.ID] || e.Superseded() || e.By == "enkeep" {
+		// Skip managed rulebook entries (rulebook:* tag or non-empty rule.rulebook) so operational
+		// handbooks never feed back into personal memory state.json.
+		if e.ID == "" || seenID[e.ID] || e.Superseded() || e.By == "enkeep" || e.IsRulebook() {
 			continue
 		}
 		if e.At.IsZero() || e.At.Before(start) || !e.At.Before(boundEnd) {

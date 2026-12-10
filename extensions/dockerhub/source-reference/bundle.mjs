@@ -11,6 +11,8 @@ var VALIDATED_JSON = Symbol("validated JSON slice");
 var callbackTag = Symbol("callback");
 function stringValues(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid action values");
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error("invalid action values");
   const entries = Object.entries(value);
   if (entries.length > 128 || entries.some(([key, item]) => key.length > 256 || typeof item !== "string" || item.length > 16384)) {
     throw new Error("invalid action values");
@@ -66,6 +68,12 @@ var Grid = native("grid");
 var Carousel = native("carousel");
 var Graph = native("graph");
 var Scene = native("scene");
+var Map2 = native("map");
+var CellStrip = native("cell_strip");
+var MatrixGrid = native("matrix_grid");
+var Diagram = native("diagram");
+var Formula = native("formula");
+var ControlBar = native("control_bar");
 
 // ../../sdk/ts/src/hooks.ts
 var context;
@@ -149,7 +157,7 @@ var fields = {
   header: ["title", "subtitle", "badges", "facts", "avatar"],
   breadcrumb: ["crumbs"],
   file_tree: ["entries", "selected", "action", "expand"],
-  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url"],
+  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url", "navigate"],
   diff: ["path", "old_path", "status", "language", "additions", "deletions", "binary", "collapsed", "hunks", "threads", "load", "expand", "comment", "context", "viewed", "mark_viewed", "revision", "generated", "similarity", "draft", "suggestions"],
   comment_thread: ["title", "comments", "resolved", "reply"],
   composer: ["name", "placeholder", "value", "buttons"],
@@ -158,7 +166,12 @@ var fields = {
   carousel: ["title", "tiles", "width"],
   graph: ["nodes", "edges", "layout", "direction", "selected", "folded"],
   scene: ["alt", "caption", "poster", "camera", "shapes", "labels", "pins"],
-  map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"]
+  map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"],
+  cell_strip: ["title", "caption", "cells"],
+  matrix_grid: ["title", "columns", "row_labels", "col_labels", "cells"],
+  diagram: ["alt", "view_box", "aspect", "nodes"],
+  formula: ["title", "terms", "caption"],
+  control_bar: ["kind", "label", "bind", "options", "min", "max", "step", "unit"]
 };
 function pathPart(parent, ...segments) {
   return parent + segments.map((segment) => `${segment.length}:${segment}`).join("");
@@ -270,9 +283,14 @@ var Renderer = class {
         const identity = JSON.stringify([key, slot]);
         if (registrations.size >= this.limits.callbacks) throw new Error("UI callback limit exceeded");
         const id = previousActions.get(identity) ?? `cb.${globalThis.crypto.randomUUID()}`;
-        const options = lower(cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
-        if (Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
-        if (options.push && (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name)))) throw new Error("assistant-only action");
+        const options = lower(cb.options === void 0 ? {} : cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
+        const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+        if (!isRecord(options) || Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
+        if (options.values !== void 0 && !isRecord(options.values)) throw new Error("invalid callback action options");
+        if (options.push !== void 0) {
+          if (!isRecord(options.push)) throw new Error("invalid callback action options");
+          if (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name))) throw new Error("assistant-only action");
+        }
         const action = { ...options, id };
         registrations.set(id, { identity, key, action, callback: cb });
         return action;
@@ -345,7 +363,7 @@ var Renderer = class {
       const key = addKey(element.key);
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
-      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane"] : fields[kind];
+      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns"] : fields[kind];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {
         const items = resolve(children, path, depth + 1);
@@ -768,7 +786,7 @@ function withExactParams(handler) {
 }
 
 // persona-extension.json
-var persona_extension_default = { manifest_version: 1, id: "dockerhub", name: "Docker Hub", version: "0.1.5", icon: "assets/icon.png", description: "Search public Docker Hub images. Check official status, publisher namespaces, pull activity, selected tag digests and supported platforms. Get an exact docker pull command as text without pulling or running images.", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/dockerhub/README.md", tags: ["Development", "Docker", "Containers", "Dependencies"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/dockerhub.mjs", sha256: "" } }, contributes: { connectors: [{ id: "dockerhub", name: "Docker Hub", capabilities: ["status", "tools"], hosts: ["hub.docker.com"], agent_tools: ["dockerhub_*"] }], ui: [{ id: "dockerhub", title: "Docker Hub", placement: "nav_page", icon: "code" }] }, permissions: { network: ["hub.docker.com"] } };
+var persona_extension_default = { manifest_version: 1, id: "dockerhub", name: "Docker Hub", version: "0.1.6", icon: "assets/icon.png", description: "Search public Docker Hub images. Check official status, publisher namespaces, pull activity, selected tag digests and supported platforms. Get an exact docker pull command as text without pulling or running images.", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/dockerhub/README.md", tags: ["Development", "Docker", "Containers", "Dependencies"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/dockerhub.mjs", sha256: "" } }, contributes: { connectors: [{ id: "dockerhub", name: "Docker Hub", capabilities: ["status", "tools"], hosts: ["hub.docker.com"], agent_tools: ["dockerhub_*"] }], ui: [{ id: "dockerhub", title: "Docker Hub", placement: "nav_page", icon: "code" }] }, permissions: { network: ["hub.docker.com"] } };
 
 // src/model.ts
 var limits = Object.freeze({ request: 12e3, page: 15e3, tool: 15e3, response: 1 << 20, fresh: 15 * 6e4, cache: 40, cacheBytes: 2 << 20, gap: 250 });

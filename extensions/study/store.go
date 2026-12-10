@@ -99,7 +99,7 @@ type state struct {
 	Attempts   []Attempt            `json:"attempts,omitempty"`
 	Exercises  map[string]*Exercise `json:"exercises,omitempty"`
 	Guides     map[string]*Guide    `json:"guides,omitempty"`      // guided lessons, a cache like Exercises (0.3.0)
-	LastRemind string               `json:"last_remind,omitempty"` // YYYY-MM-DD of the last daily reminder check
+	LastRemind string               `json:"last_remind,omitempty"` // YYYY-MM-DD of the last daily reminder sent
 }
 
 func emptyState() state {

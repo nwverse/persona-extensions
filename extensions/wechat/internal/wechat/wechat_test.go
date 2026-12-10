@@ -102,6 +102,7 @@ type fakeAnswer struct {
 	status int
 	body   map[string]any
 	hang   bool
+	before func(context.Context, map[string]any)
 }
 
 type fakeRequest struct{ Host, Path, Auth string }
@@ -127,6 +128,11 @@ func (f *fakeILink) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.hosts = append(f.hosts, r.URL.Host)
 	f.requests = append(f.requests, fakeRequest{Host: r.URL.Host, Path: r.URL.Path, Auth: r.Header.Get("Authorization")})
 	f.mu.Unlock()
+	if f.srv == nil {
+		w := httptest.NewRecorder()
+		f.serve(w, r)
+		return w.Result(), nil
+	}
 	u, _ := url.Parse(f.srv.URL)
 	r2 := r.Clone(r.Context())
 	r2.URL.Scheme, r2.URL.Host, r2.Host = u.Scheme, u.Host, u.Host
@@ -160,6 +166,9 @@ func (f *fakeILink) serve(w http.ResponseWriter, r *http.Request) {
 				f.uploadReq = append(f.uploadReq, body)
 			}
 			f.mu.Unlock()
+			if a.before != nil {
+				a.before(r.Context(), body)
+			}
 			w.WriteHeader(cmp.Or(a.status, http.StatusOK))
 			if a.body != nil {
 				_ = json.NewEncoder(w).Encode(a.body)
@@ -358,7 +367,11 @@ const owner = "owner@im.wechat"
 
 // newRig is a bot bound to owner's WeChat, running against the fakes.
 func newRig(t *testing.T, bound bool) *rig {
-	r := &rig{t: t, ilink: newFakeILink(t), hub: &fakeHub{}, secrets: &memSecrets{}, clock: &clock{t: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)}}
+	return newRigWithILink(t, bound, newFakeILink(t))
+}
+
+func newRigWithILink(t *testing.T, bound bool, f *fakeILink) *rig {
+	r := &rig{t: t, ilink: f, hub: &fakeHub{}, secrets: &memSecrets{}, clock: &clock{t: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)}}
 	if bound {
 		st := state{Creds: &ilink.Credentials{Token: "BT", BotID: "bot@im.bot", UserID: owner, BaseURL: "https://ilinkai.weixin.qq.com/"}}
 		data, _ := json.Marshal(st)

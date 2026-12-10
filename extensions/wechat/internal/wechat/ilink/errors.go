@@ -23,6 +23,9 @@ const (
 	CodeAlreadyBound Code = "already_bound" // this WeChat already has this bot
 )
 
+// ErrSendContextRejected 表示消息被 iLink 拒绝，原因可能是会话上下文失效。
+var ErrSendContextRejected = errors.New("possible stale iLink conversation context")
+
 // Error is what the package returns; Retry says whether trying the same call again later can work.
 type Error struct {
 	Code   Code

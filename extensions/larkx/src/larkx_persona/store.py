@@ -1,5 +1,5 @@
-"""What the program has seen, in SQLite in the plugin's data directory: status and inbox.collect answer from here without
-the network, and the archive's cursor is a row number."""
+"""What the program has seen, in SQLite in the plugin's data directory: status and inbox.collect answer from here (apart
+from the bounded mute and reaction refreshes), and the archive's cursor is a row number."""
 import json
 import os
 import sqlite3
@@ -14,11 +14,15 @@ CREATE TABLE IF NOT EXISTS messages (
   sender TEXT NOT NULL DEFAULT '', sender_name TEXT NOT NULL DEFAULT '', mine INTEGER NOT NULL DEFAULT 0,
   type TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', at REAL NOT NULL DEFAULT 0,
   root TEXT NOT NULL DEFAULT '', parent TEXT NOT NULL DEFAULT '', at_me INTEGER NOT NULL DEFAULT 0,
-  media TEXT NOT NULL DEFAULT '[]', mentions TEXT NOT NULL DEFAULT '[]', markdown TEXT NOT NULL DEFAULT '');
+  media TEXT NOT NULL DEFAULT '[]', mentions TEXT NOT NULL DEFAULT '[]', markdown TEXT NOT NULL DEFAULT '',
+  in_topic INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat, position);
 CREATE INDEX IF NOT EXISTS messages_topic ON messages (chat, root) WHERE root NOT IN ('', '0');
 CREATE TABLE IF NOT EXISTS names (id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, result TEXT);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS reactions (
+  id TEXT PRIMARY KEY, mine TEXT NOT NULL DEFAULT '[]', checked_at REAL NOT NULL DEFAULT 0);
 """
 
 
@@ -29,6 +33,7 @@ class Store:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA secure_delete = ON")
         self._db.executescript(SCHEMA)
         # Databases from before self-mentions have no mention metadata column. Keep those messages inert.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}
@@ -37,6 +42,9 @@ class Store:
         # Older messages have no verified safe Markdown representation and keep their original plain-text display.
         if "markdown" not in columns:
             self._db.execute("ALTER TABLE messages ADD COLUMN markdown TEXT NOT NULL DEFAULT ''")
+        # Older messages have no explicit thread-membership signal; treat them as non-topic unless normalized with one.
+        if "in_topic" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN in_topic INTEGER NOT NULL DEFAULT 0")
         # Older chats have no verified mute state. Keep their existing inbox behavior until a refresh succeeds.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(chats)")}
         if "mute" not in columns:
@@ -68,12 +76,13 @@ class Store:
     def add_message(self, m, sender_name, mine):
         """Keeps a message once; True when it is new."""
         return self._do(
-            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent, at_me, media, mentions, markdown)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent, at_me, media, mentions, markdown, in_topic)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             m["id"], m["chat"], m.get("position") or 0, m.get("sender") or "", sender_name, 1 if mine else 0,
             m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
             1 if m.get("at_me") else 0, json.dumps(m.get("media") or [], ensure_ascii=False),
-            json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "") > 0
+            json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
+            1 if m.get("in_topic") else 0) > 0
 
     def touch_chat(self, chat, kind, at):
         self._do("INSERT INTO chats (id, kind, last_at) VALUES (?, ?, ?)"
@@ -110,6 +119,7 @@ class Store:
 
     def inbox_topics(self, chat, since, limit):
         """Recent group messages partitioned by topic, with the empty key for chat-level traffic."""
+        # Ranked by time, not position: every reply inside a topic shares one non-positive position.
         rows = self._all(
             """
             WITH scoped AS (
@@ -122,7 +132,7 @@ class Store:
                 FROM messages AS m WHERE m.chat = ? AND m.at >= ? AND m.type != 'SYSTEM'
             ), ranked AS (
                 SELECT seq, topic, ROW_NUMBER() OVER (
-                    PARTITION BY topic ORDER BY position DESC, at DESC, seq DESC
+                    PARTITION BY topic ORDER BY at DESC, seq DESC
                 ) AS rank FROM scoped
             )
             SELECT messages.*, ranked.topic FROM ranked JOIN messages USING (seq)
@@ -153,9 +163,39 @@ class Store:
         """Up to limit messages kept after row seq, in the order they were kept."""
         return [_message(r) for r in self._all("SELECT * FROM messages WHERE seq > ? ORDER BY seq LIMIT ?", seq, limit)]
 
-    def prune(self, before_at, upto_seq):
-        """Deletes the messages from before before_at among rows up to upto_seq; how many went."""
-        return self._do("DELETE FROM messages WHERE at < ? AND seq <= ?", before_at, upto_seq)
+    def get_meta(self, key, default=""):
+        row = self._one("SELECT value FROM meta WHERE key = ?", key)
+        return row["value"] if row else default
+
+    def set_meta(self, key, value):
+        self._do("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                 key, str(value))
+
+    def prune(self, before_at, upto_seq=None):
+        """Deletes messages from before before_at (bounded by seq <= upto_seq when given); returns how many went."""
+        with self._lock:
+            if upto_seq is None:
+                cur = self._db.execute("DELETE FROM messages WHERE at < ?", (before_at,))
+            else:
+                cur = self._db.execute("DELETE FROM messages WHERE at < ? AND seq <= ?", (before_at, upto_seq))
+            gone = cur.rowcount
+            self._db.execute("DELETE FROM reactions WHERE id NOT IN (SELECT id FROM messages)")
+            self._db.commit()
+            if gone > 0:
+                self._db.execute("VACUUM")
+            return gone
+
+    def owner_reactions(self, ids):
+        """The user's own reactions last read for messages ids: {id: (reaction types, when read)}; unread ids are absent."""
+        if not ids:
+            return {}
+        rows = self._all("SELECT * FROM reactions WHERE id IN (%s)" % ",".join("?" * len(ids)), *ids)
+        return {r["id"]: (json.loads(r["mine"] or "[]"), r["checked_at"]) for r in rows}
+
+    def set_owner_reactions(self, msg_id, types, checked_at):
+        self._do("INSERT INTO reactions (id, mine, checked_at) VALUES (?, ?, ?)"
+                 " ON CONFLICT (id) DO UPDATE SET mine = excluded.mine, checked_at = excluded.checked_at",
+                 msg_id, json.dumps(list(types), ensure_ascii=False), checked_at)
 
     def name(self, key):
         row = self._one("SELECT name FROM names WHERE id = ?", key)
@@ -182,6 +222,11 @@ class Store:
     def finish_send(self, key, result):
         self._do("UPDATE sends SET result = ? WHERE key = ?", result, key)
 
+    def release_send(self, key):
+        """Gives key back when its send certainly did not happen (a file did not upload, nothing was sent), so the
+        same request may run again. A send with a result keeps it."""
+        self._do("DELETE FROM sends WHERE key = ? AND result IS NULL", key)
+
 
 def _message(row):
     if row is None:
@@ -191,4 +236,5 @@ def _message(row):
     row["mentions"] = json.loads(row.get("mentions") or "[]")
     row["mine"] = bool(row.get("mine"))
     row["at_me"] = bool(row.get("at_me"))
+    row["in_topic"] = bool(row.get("in_topic"))
     return row

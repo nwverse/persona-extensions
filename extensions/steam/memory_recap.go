@@ -104,10 +104,8 @@ type playtimeRecap struct {
 	Warnings    []toolWarning         `json:"warnings,omitempty"`
 }
 
-func (r *playtimeRecap) warn(t *text, dataset string, issue problem, stale bool) {
-	if issue != "" {
-		r.Warnings = append(r.Warnings, toolWarning{dataset, issue, t.message(issue, stale), stale})
-	}
+func (r *playtimeRecap) warn(t *text, dataset string, issue problem, stale bool, at time.Time) {
+	r.Warnings = appendReadWarning(r.Warnings, dataset, issue, stale, at, t)
 }
 
 func (a *app) callPlaytimeRecap(ctx context.Context, raw json.RawMessage) (playtimeRecap, error) {
@@ -135,27 +133,26 @@ func (a *app) callPlaytimeRecap(ctx context.Context, raw json.RawMessage) (playt
 func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, period recapPeriod, top int, refresh bool) playtimeRecap {
 	result := playtimeRecap{Period: period}
 	account := d.account(ctx, profileTTL, refresh)
-	result.warn(t, "profile", account.Issue, account.Stale)
+	result.warn(t, "profile", account.Issue, account.Stale, account.At)
 	id, issue := d.readID(account)
 	if issue != "" {
 		if issue != account.Issue {
-			result.warn(t, "library", issue, false)
+			result.warn(t, "library", issue, false, time.Time{})
 		}
 		return result
 	}
 	var owned, recent reading[gameList]
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		owned = d.ownedGames(ctx, account, refresh)
-		// A still-fresh library cache can cross midnight. Get a new observation for the new day.
-		if !refresh && owned.Data != nil && owned.Issue == "" && !utcDay(owned.At).Equal(utcDay(d.library.now())) {
-			owned = d.ownedGames(ctx, account, true)
-		}
+		// Start a new observation when the library snapshot predates this UTC day.
+		now := d.library.now()
+		ttl := min(libraryTTL, now.Sub(utcDay(now))+time.Nanosecond)
+		owned = d.readGames(ctx, account, d.library, ttl, refresh, false)
 	})
 	reads.Go(func() { recent = d.recentGames(ctx, account, refresh) })
 	reads.Wait()
-	result.warn(t, "library", owned.Issue, owned.Stale)
-	result.warn(t, "recent_games", recent.Issue, recent.Stale)
+	result.warn(t, "library", owned.Issue, owned.Stale, owned.At)
+	result.warn(t, "recent_games", recent.Issue, recent.Stale, recent.At)
 	if r := recent.Data; r != nil {
 		result.Available = true
 		result.Recent = &recapRecent{Playtime: r.Playtime2Weeks, TopGames: make([]recapGame, 0, top), Truncated: r.Truncated}
@@ -172,7 +169,7 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 	library := snapshotPlaytime(owned.Data, owned.At)
 	result.Library, result.Available, result.Truncated = &library, true, owned.Data.Truncated
 	marks, backlogIssue := a.backlogEntries(d, account)
-	result.warn(t, "backlog", backlogIssue, false)
+	result.warn(t, "backlog", backlogIssue, false, time.Time{})
 	current := recapSnapshot{At: owned.At, Minutes: make(map[uint32]uint32, len(owned.Data.Games))}
 	if backlogIssue == "" {
 		current.Statuses = make(map[uint32]BacklogStatus)
@@ -194,7 +191,7 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 	}
 	history, historyErr := d.stores.playtime.observeRecap(id, current)
 	if historyErr != nil {
-		result.warn(t, "playtime_history", problemRecapStore, false)
+		result.warn(t, "playtime_history", problemRecapStore, false, time.Time{})
 	}
 	start, today := period.start(current.At), utcDay(current.At)
 	for _, prior := range history {
@@ -326,7 +323,7 @@ func (a *app) memoryEntries(ctx context.Context, method string, raw json.RawMess
 	}
 	id := d.config.SteamID
 	if d.config.steamIDIsVanity {
-		resolved := d.vanity.peek(id, profileTTL)
+		resolved := d.vanity.peek(id, vanityTTL)
 		if resolved == nil || !validSteamID(*resolved) {
 			return result, nil
 		}
@@ -337,10 +334,7 @@ func (a *app) memoryEntries(ctx context.Context, method string, raw json.RawMess
 	if profile != nil && profile.Public && profile.SteamID == id {
 		owned, recent = d.library.peek(id, maxStaleAge), d.recent.peek(id, maxStaleAge)
 	}
-	var marks map[uint32]BacklogEntry
-	if d.config.exportsMemoryDimension(memoryActiveGames) || d.config.exportsMemoryDimension(memoryBacklog) || d.config.exportsMemoryDimension(memoryMilestones) {
-		marks, _ = a.backlog.List(id)
-	}
+	marks, _ := a.backlog.List(id)
 	entries := d.gamingProfile(id, textFor(a.locale), owned, recent, marks, limit)
 	if len(entries) == 0 {
 		return result, nil
@@ -409,19 +403,25 @@ type memoryObservations struct {
 	achievements snapshotFile[observedAchievement]
 }
 
-func (d *steamData) rememberAchievement(id string, p *achievementProgress) {
+func (d *steamData) rememberAchievement(id string, p *achievementProgress, epoch uint64) {
 	if !d.config.exportsMemoryDimension(memoryMilestones) || p == nil || p.Total <= 0 || p.Total > maxGames || p.Unlocked < 0 || p.Unlocked > p.Total {
 		return
 	}
 	_ = d.memory.achievements.update(func(entries map[string]observedAchievement) (bool, error) {
+		if d.cache.disk.generation() != epoch {
+			return false, nil
+		}
 		entries[id+"/"+appIDText(p.AppID)] = observedAchievement{d.library.now(), p.Unlocked, p.Total}
 		trimOldest(entries, memoryEvidenceLimit, func(p observedAchievement) time.Time { return p.at })
 		return true, nil
 	})
 }
 
-func (d *steamData) rememberGenres(games []discoveryGame) {
+func (d *steamData) rememberGenres(games []discoveryGame, epoch uint64) {
 	_ = d.memory.genres.update(func(entries map[string]observedGenres) (bool, error) {
+		if d.cache.disk.generation() != epoch {
+			return false, nil
+		}
 		now := d.library.now()
 		for _, game := range games {
 			if game.Details == nil || len(game.Details.Genres) == 0 || slices.ContainsFunc(game.Warnings, func(w toolWarning) bool {
@@ -471,7 +471,7 @@ func (d *steamData) gamingProfile(id string, t *text, owned, recent *gameList, m
 	if recent != nil {
 		for _, g := range recent.Games {
 			if !seen[g.AppID] {
-				games = append(games, backlogGame{game: g, Status: marks[g.AppID].Status})
+				games = append(games, annotatedGame(g, marks[g.AppID]))
 			}
 		}
 	}
@@ -481,18 +481,64 @@ func (d *steamData) gamingProfile(id string, t *text, owned, recent *gameList, m
 	games = slices.DeleteFunc(games, func(g backlogGame) bool { return g.Name == "" })
 	entries := make([]wire.MemoryEntry, 0)
 	if d.config.exportsMemoryDimension(memoryPlaystyle) {
+		entries = append(entries, ratingMemoryEntries(t, games)...)
 		entries = append(entries, d.playstyleEntries(t, games)...)
 	}
-	if d.config.exportsMemoryDimension(memoryBacklog) && marks != nil && (owned != nil && len(owned.Games) > 0 || len(marks) > 0) {
-		entries = append(entries, backlogMemoryEntry(t, owned, marks))
+	if d.config.exportsMemoryDimension(memoryBacklog) && marks != nil {
+		if entry, ok := backlogMemoryEntry(t, owned, marks); ok {
+			entries = append(entries, entry)
+		}
 	}
 	if d.config.exportsMemoryDimension(memoryActiveGames) {
-		entries = append(entries, activeMemoryEntries(t, games, limit)...)
+		entries = append(entries, activeMemoryEntries(t, games, d.library.now(), limit)...)
 	}
 	if d.config.exportsMemoryDimension(memoryMilestones) {
 		entries = append(entries, d.milestoneEntries(id, t, games, limit)...)
 	}
 	return boundMemoryEntries(entries, limit)
+}
+
+func ratingMemoryEntries(t *text, games []backlogGame) []wire.MemoryEntry {
+	var top, low []backlogGame
+	for _, g := range games {
+		switch {
+		case g.Status == BacklogDropped || g.Rating == 1 || g.Rating == 2:
+			low = append(low, g)
+		case g.Rating >= 4 && g.Rating <= maxBacklogRating:
+			top = append(top, g)
+		}
+	}
+	var entries []wire.MemoryEntry
+	if len(top) > 0 {
+		slices.SortFunc(top, func(a, b backlogGame) int {
+			if byRating := cmp.Compare(b.Rating, a.Rating); byRating != 0 {
+				return byRating
+			}
+			return compareLastPlayed(a.game, b.game)
+		})
+		entries = append(entries, ratingMemoryEntry(t, top, "top_rated", t.memory.topRated, 970))
+	}
+	if len(low) > 0 {
+		slices.SortFunc(low, func(a, b backlogGame) int { return compareLastPlayed(a.game, b.game) })
+		entries = append(entries, ratingMemoryEntry(t, low, "low_rated_or_dropped", t.memory.lowRated, 950))
+	}
+	return entries
+}
+
+func ratingMemoryEntry(t *text, games []backlogGame, key, format string, rank int) wire.MemoryEntry {
+	var names, labels []string
+	for _, g := range games[:min(3, len(games))] {
+		label := g.Name
+		if g.Rating >= 1 && g.Rating <= maxBacklogRating {
+			label = fmt.Sprintf("%s (%d/5)", label, g.Rating)
+		}
+		if g.Status == BacklogDropped {
+			label = fmt.Sprintf("%s [%s]", label, t.memory.dropped)
+		}
+		names = append(names, g.Name)
+		labels = append(labels, label)
+	}
+	return gamingMemoryEntry(memoryPlaystyle, key, fmt.Sprintf(format, strings.Join(labels, t.memory.separator)), rank, true, names...)
 }
 
 func (d *steamData) playstyleEntries(t *text, games []backlogGame) []wire.MemoryEntry {
@@ -539,24 +585,32 @@ func (d *steamData) playstyleEntries(t *text, games []backlogGame) []wire.Memory
 	return entries
 }
 
-func backlogMemoryEntry(t *text, owned *gameList, marks map[uint32]BacklogEntry) wire.MemoryEntry {
+func backlogMemoryEntry(t *text, owned *gameList, marks map[uint32]BacklogEntry) (wire.MemoryEntry, bool) {
 	counts := make(map[string]int, len(recapBuckets))
 	format := t.memory.backlog
 	if owned == nil {
 		format = t.memory.annotations
 		for _, mark := range marks {
-			counts[recapBucket(mark.Status, 0)]++
+			if mark.Status != "" {
+				counts[recapBucket(mark.Status, 0)]++
+			}
+		}
+		if len(counts) == 0 {
+			return wire.MemoryEntry{}, false
 		}
 	} else {
+		if len(owned.Games) == 0 && len(marks) == 0 {
+			return wire.MemoryEntry{}, false
+		}
 		for _, g := range owned.Games {
 			counts[recapBucket(marks[g.AppID].Status, g.PlaytimeForever)]++
 		}
 	}
 	text := fmt.Sprintf(format, counts[recapBacklog], counts[string(BacklogPlaying)], counts[string(BacklogCompleted)], counts[string(BacklogDropped)])
-	return gamingMemoryEntry(memoryBacklog, "summary", text, 850, false)
+	return gamingMemoryEntry(memoryBacklog, "summary", text, 850, false), true
 }
 
-func activeMemoryEntries(t *text, games []backlogGame, limit int) []wire.MemoryEntry {
+func activeMemoryEntries(t *text, games []backlogGame, now time.Time, limit int) []wire.MemoryEntry {
 	slices.SortFunc(games, func(a, b backlogGame) int {
 		if (a.Status == BacklogPlaying) != (b.Status == BacklogPlaying) {
 			if a.Status == BacklogPlaying {
@@ -564,18 +618,32 @@ func activeMemoryEntries(t *text, games []backlogGame, limit int) []wire.MemoryE
 			}
 			return 1
 		}
-		return compareRecent(a.game, b.game)
+		if byTime := cmp.Compare(b.Playtime2Weeks, a.Playtime2Weeks); byTime != 0 {
+			return byTime
+		}
+		if byDate := cmp.Compare(b.RtimeLastPlayed, a.RtimeLastPlayed); byDate != 0 {
+			return byDate
+		}
+		return compareName(a.game, b.game)
 	})
 	var entries []wire.MemoryEntry
 	for _, g := range games {
-		if g.Status == BacklogCompleted || g.Status == BacklogDropped || (g.Status != BacklogPlaying && g.Playtime2Weeks == 0) {
+		playedAt := g.lastPlayedAt()
+		knownPlay := !playedAt.IsZero() && g.PlaytimeForever > 0
+		age := now.Sub(playedAt)
+		recent := g.Playtime2Weeks > 0 || (knownPlay && age >= 0 && age <= 14*24*time.Hour)
+		if g.Status == BacklogCompleted || g.Status == BacklogDropped || (g.Status != BacklogPlaying && !recent) {
 			continue
 		}
 		format := t.memory.recent
 		if g.Status == BacklogPlaying {
 			format = t.memory.playing
 		}
-		entries = append(entries, gamingMemoryEntry(memoryActiveGames, appIDText(g.AppID), fmt.Sprintf(format, g.Name), max(100, 820-10*len(entries)), false, g.Name))
+		text := fmt.Sprintf(format, g.Name)
+		if knownPlay {
+			text += fmt.Sprintf(t.memory.lastPlayed, playedAt.Format(time.DateOnly))
+		}
+		entries = append(entries, gamingMemoryEntry(memoryActiveGames, appIDText(g.AppID), text, max(100, 820-10*len(entries)), false, g.Name))
 		if len(entries) == limit {
 			break
 		}

@@ -36,19 +36,19 @@ func sampleState() *store.State {
 		Entries: map[string]*entry.Entry{
 			"e-int": {
 				ID: "e-int", Facet: entry.Interaction, Grain: entry.Class,
-				Text: "先给结论再展开原因", Status: entry.Stable, Count: 5, Kinds: []string{"S1", "S3"}, Last: "2026-11-23", Tagged: true, Origin: entry.Behavior,
+				Text: "苗床先浇根部再喷叶面", Status: entry.Stable, Count: 5, Kinds: []string{"S1", "S3"}, Last: "2026-11-23", Tagged: true, Origin: entry.Behavior,
 			},
 			"e-tool": {
 				ID: "e-tool", Facet: entry.Tools, Grain: entry.Class, Object: "host-a",
-				Text: "在 host-a 上运行全量测试，不在本机跑", Status: entry.Stable, Count: 4, Kinds: []string{"S3"}, Last: "2026-11-22", Tagged: true, Origin: entry.Behavior,
+				Text: "在图书馆后台整理借阅卡片，不在前台做", Status: entry.Stable, Count: 4, Kinds: []string{"S3"}, Last: "2026-11-22", Tagged: true, Origin: entry.Behavior,
 			},
 			"e-judge": {
 				ID: "e-judge", Facet: entry.Judgement, Grain: entry.Abstract,
-				Text: "上线变更优先小步灰度并保留回滚方案", Status: entry.Stable, Count: 6, Kinds: []string{"S1", "S8"}, Last: "2026-11-21", Tagged: true, Origin: entry.Behavior,
+				Text: "温室换季调温优先小步试调并保留回退方案", Status: entry.Stable, Count: 6, Kinds: []string{"S1", "S8"}, Last: "2026-11-21", Tagged: true, Origin: entry.Behavior,
 			},
 			"e-work": {
 				ID: "e-work", Facet: entry.Workflow, Grain: entry.Class, Object: "project-x",
-				Text: "排查故障时先查真实日志读数再改配置", Status: entry.Stable, Count: 4, Kinds: []string{"S1"}, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior,
+				Text: "排查灌溉异常时先查湿度表读数再调阀门", Status: entry.Stable, Count: 4, Kinds: []string{"S1"}, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior,
 			},
 			"e-world": {
 				ID: "e-world", Facet: entry.World, Grain: entry.Action, Object: "project-x",
@@ -72,12 +72,12 @@ func sampleState() *store.State {
 			},
 			"e-health": {
 				ID: "e-health", Facet: entry.Persona, Grain: entry.Action,
-				Text: "每周跑步三次控制心率", Status: entry.Stable, Count: 3, Kinds: []string{"S1"}, Last: "2026-11-23", Tagged: true, Origin: entry.Behavior,
+				Text: "每周做三次占位训练维持占位指标", Status: entry.Stable, Count: 3, Kinds: []string{"S1"}, Last: "2026-11-23", Tagged: true, Origin: entry.Behavior,
 				OriginSpace: "health", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 			},
 			"e-finance": {
 				ID: "e-finance", Facet: entry.Persona, Grain: entry.Action,
-				Text: "每月定投指数基金", Status: entry.Stable, Count: 2, Kinds: []string{"S1"}, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior,
+				Text: "每月按占位计划存一笔", Status: entry.Stable, Count: 2, Kinds: []string{"S1"}, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior,
 				Categories: []entry.Category{{Name: entry.CatFinance, By: entry.ByModel}},
 			},
 			"e-cand": {
@@ -105,7 +105,7 @@ func TestBuildSixFacetsAndPrivacyIsolation(t *testing.T) {
 		t.Fatalf("expected non-empty overview")
 	}
 	// Sensitive items and person eval/inferred must NEVER appear in general overview or sections.
-	for _, forbidden := range []string{"跑步", "心率", "定投", "内部评价", "推断性格", "候选条目"} {
+	for _, forbidden := range []string{"占位训练", "占位指标", "占位计划", "内部评价", "推断性格", "候选条目"} {
 		if strings.Contains(sum.Overview, forbidden) {
 			t.Errorf("overview leaked forbidden text %q: %s", forbidden, sum.Overview)
 		}
@@ -165,12 +165,12 @@ func TestBuildWorkOnlyExcludesLife(t *testing.T) {
 	st := &store.State{
 		Onboarding: &entry.Onboarding{Use: entry.Work},
 		Entries: map[string]*entry.Entry{
-			"life": {ID: "life", Facet: entry.Persona, Domain: entry.Life, Text: "周末喜欢爬山", Status: entry.Stable, Count: 2, Last: "2026-11-23", Tagged: true},
-			"work": {ID: "work", Facet: entry.Interaction, Domain: entry.Work, Text: "汇报先写结论", Status: entry.Stable, Count: 2, Last: "2026-11-23", Tagged: true},
+			"life": {ID: "life", Facet: entry.Persona, Domain: entry.Life, Text: "周末在果园修枝", Status: entry.Stable, Count: 2, Last: "2026-11-23", Tagged: true},
+			"work": {ID: "work", Facet: entry.Interaction, Domain: entry.Work, Text: "嫁接先削斜面", Status: entry.Stable, Count: 2, Last: "2026-11-23", Tagged: true},
 		},
 	}
 	sum := Build(st, time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC), "zh-Hans")
-	if sum.CoveredCount != 1 || strings.Contains(sum.Overview, "爬山") {
+	if sum.CoveredCount != 1 || strings.Contains(sum.Overview, "修枝") {
 		t.Fatalf("work-only leaked life entry: covered=%d overview=%q", sum.CoveredCount, sum.Overview)
 	}
 }
@@ -182,7 +182,7 @@ func TestRefreshSaveLoadAndModelFallback(t *testing.T) {
 
 	// 1. Model synthesis succeeds and never sees sensitive text.
 	fm := &fakeModel{
-		resp: `{"overview":"注重结论先行与灰度回滚的工程师，当前推进 project-x 稳定性治理。","sections":{"interaction":"先给结论再展开。","tools":"全量测试放 host-a。"}}`,
+		resp: `{"overview":"注重根部先浇与小步试做的占位岗位甲，当前推进 project-x 稳定性治理。","sections":{"interaction":"苗床先浇根部再喷叶面。","tools":"借阅卡片在后台整理。"}}`,
 	}
 	sum, err := Refresh(context.Background(), st, dir, Options{Model: fm, Tier: model.Small, Lang: "zh-Hans", Day: "2026-11-23", Now: now})
 	if err != nil {
@@ -191,7 +191,7 @@ func TestRefreshSaveLoadAndModelFallback(t *testing.T) {
 	if fm.calls != 1 || sum.Mode != ModeModel {
 		t.Fatalf("calls=%d mode=%s", fm.calls, sum.Mode)
 	}
-	if strings.Contains(fm.seen, "跑步") || strings.Contains(fm.seen, "定投") {
+	if strings.Contains(fm.seen, "占位训练") || strings.Contains(fm.seen, "占位计划") {
 		t.Errorf("sensitive data leaked to model prompt: %s", fm.seen)
 	}
 
@@ -235,9 +235,9 @@ func TestBuildWithCustomProvider(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	prov := mockOverviewProvider{
 		items: []CandidateItem{
-			{ID: "pat-1", Facet: entry.Judgement, Text: "架构选型优先插件化解耦而非侵入主分支", Last: "2026-11-24", Priority: 0, Weight: 10},
-			{ID: "pat-2", Facet: entry.Workflow, Text: "上线前先小样本实证再放量", Last: "2026-11-24", Priority: 0, Weight: 9},
-			{ID: "pat-3", Facet: entry.Persona, Text: "关注长期可维护性", Last: "2026-11-24", Priority: 0, Weight: 8, Categories: []string{entry.CatHealth}, OriginSpace: "health"},
+			{ID: "pat-1", Facet: entry.Judgement, Text: "花棚搭建优先模块化拼装而非改动主架", Last: "2026-11-24", Priority: 0, Weight: 10},
+			{ID: "pat-2", Facet: entry.Workflow, Text: "换种前先小块试种再整片种", Last: "2026-11-24", Priority: 0, Weight: 9},
+			{ID: "pat-3", Facet: entry.Persona, Text: "关注温室长期保温", Last: "2026-11-24", Priority: 0, Weight: 8, Categories: []string{entry.CatHealth}, OriginSpace: "health"},
 		},
 	}
 	sum := BuildWith(nil, prov, now, "zh-Hans")
@@ -247,7 +247,7 @@ func TestBuildWithCustomProvider(t *testing.T) {
 	if sum.CoveredCount != 2 || len(sum.Sensitive) != 1 {
 		t.Fatalf("covered=%d sensitive=%d", sum.CoveredCount, len(sum.Sensitive))
 	}
-	if !strings.Contains(sum.Overview, "插件化解耦") || strings.Contains(sum.Overview, "长期可维护性") {
+	if !strings.Contains(sum.Overview, "模块化拼装") || strings.Contains(sum.Overview, "长期保温") {
 		t.Fatalf("unexpected overview: %q", sum.Overview)
 	}
 }
@@ -284,8 +284,8 @@ func TestRecentOnlyOwn(t *testing.T) {
 	}
 }
 
-// The synthesis has room for six coherent facets, the overview and the recent highlights in Chinese: a live reply ran
-// to 3,200 tokens and was cut off at the old bound of 1,600.
+// The synthesis needs enough output budget for six coherent facets, the overview, and the recent highlights in Chinese
+// without truncating before the JSON reply finishes.
 func TestSynthReplyBound(t *testing.T) {
 	fm := &fakeModel{resp: `{"overview":"o","sections":{},"recent":[]}`}
 	if _, err := Refresh(context.Background(), sampleState(), t.TempDir(), Options{Model: fm, Lang: "zh-Hans"}); err != nil {
@@ -302,16 +302,16 @@ func TestV04ProfileExcludesS3S6AndIsolatesWorkRulesFromSensitive(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"s3-sup": {
 			ID: "s3-sup", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "用户担任某平台自动调度主管", Count: 5, Last: "2026-11-24", Tagged: true,
-			Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "ag/1", Day: "2026-11-24", Who: entry.WhoSelf, Quote: "平台主管"}},
+			Text: "用户担任占位岗位甲的总负责人", Count: 5, Last: "2026-11-24", Tagged: true,
+			Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "ag/1", Day: "2026-11-24", Who: entry.WhoSelf, Quote: "占位岗位甲"}},
 		},
 		"s6-note": {
 			ID: "s6-note", Facet: entry.Interaction, Origin: entry.OriginAssistantNote, Status: entry.Stable,
-			Text: "助手反思笔记：切勿说我改了目标", Count: 5, Last: "2026-11-24", Tagged: true,
+			Text: "助手反思笔记：切勿把番茄种在背阴处", Count: 5, Last: "2026-11-24", Tagged: true,
 		},
 		"work-emo-false": {
 			ID: "work-emo-false", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "反复发问会让用户不满，嫌解释绕要求说人话", Count: 4, Last: "2026-11-24", Tagged: true,
+			Text: "果酱熬到挂勺再关火，不要提前装瓶", Count: 4, Last: "2026-11-24", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}},
 		},
 		"work-health-false": {
@@ -322,9 +322,9 @@ func TestV04ProfileExcludesS3S6AndIsolatesWorkRulesFromSensitive(t *testing.T) {
 		},
 		"true-health": {
 			ID: "true-health", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "近期体检空腹血糖偏高，需要按医生建议复查", Count: 2, Last: "2026-11-24", Tagged: true,
+			Text: "近期体检提示占位健康事项，需要按医生建议复查", Count: 2, Last: "2026-11-24", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
-			Evidence:   []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-24", Who: entry.WhoSelf, Quote: "体检血糖高"}},
+			Evidence:   []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-24", Who: entry.WhoSelf, Quote: "体检占位健康事项"}},
 		},
 	}}
 
@@ -365,16 +365,15 @@ func TestV04ProfileExcludesS3S6AndIsolatesWorkRulesFromSensitive(t *testing.T) {
 	}
 }
 
-// v0.4.0 rehearsal round 2: state.json persisted categories are the single source of truth for profile sensitive
-// sections — profile.Build must NEVER resurrect categories already cleared by Phase 2.2, and ops_runbook entries must
-// never enter profile:cat:*.
+// Persisted categories in state.json are the single source of truth for profile sensitive sections —
+// profile.Build must NEVER resurrect cleared categories, and ops_runbook entries must never enter profile:cat:*.
 func TestV04ProfileSensitiveSSOTNoResurrectionAndNoOpsRunbook(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
-		// Cleared by Phase 2.2 (Categories == nil): even if text contains a health/finance/legal keyword,
+		// Already cleared (Categories == nil): even if text contains a health/finance/legal keyword,
 		// profile.Build must NOT re-run PayloadCategories to resurrect it into Sensitive.
 		"released-fp-persona": {
 			ID: "released-fp-persona", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "关注系统心率回补任务的自动化监控指标", Count: 3, Last: "2026-11-24", Tagged: true,
+			Text: "关注占位演示心率监测的自动化看板指标", Count: 3, Last: "2026-11-24", Tagged: true,
 		},
 		// Work-methodology rule with cleared Categories + leftover OriginSpace: must stay general, never sensitive.
 		"released-fp-work": {
@@ -385,7 +384,7 @@ func TestV04ProfileSensitiveSSOTNoResurrectionAndNoOpsRunbook(t *testing.T) {
 		// Ops runbook (tools / script / ClassOpsRunbook) even with persisted sensitive tags must NEVER enter profile:cat:*.
 		"ops-tools-script": {
 			ID: "ops-tools-script", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "通过 run.sh 回补心率数据配额并检查 API 限流", Count: 3, Last: "2026-11-24", Tagged: true,
+			Text: "通过 sync.sh 同步传感器数据配额并检查 API 限流", Count: 3, Last: "2026-11-24", Tagged: true,
 			OriginSpace: "health",
 			Categories:  []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 		},
@@ -398,13 +397,13 @@ func TestV04ProfileSensitiveSSOTNoResurrectionAndNoOpsRunbook(t *testing.T) {
 		// Genuine persisted sensitive entry (ByModel on non-work facet) stays isolated in Sensitive[finance].
 		"persisted-finance": {
 			ID: "persisted-finance", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "每月定投指数基金作为长期储蓄", Count: 2, Last: "2026-11-24", Tagged: true,
+			Text: "每月按占位计划存一笔作为占位储蓄", Count: 2, Last: "2026-11-24", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatFinance, By: entry.ByModel}},
 		},
 		// Work-methodology entry with explicit ByUser sensitive tag stays isolated in Sensitive[relationships].
 		"work-by-user": {
 			ID: "work-by-user", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "涉及家人安排时先私聊确认", Count: 2, Last: "2026-11-24", Tagged: true,
+			Text: "周末帮邻居修剪院里的月季", Count: 2, Last: "2026-11-24", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatRelationships, By: entry.ByUser}},
 		},
 	}}
@@ -458,7 +457,7 @@ func TestProfileIsolatesOthersAndMisreads(t *testing.T) {
 		},
 	}
 	add := func(e *entry.Entry) { st.Entries[e.ID] = stable(e) }
-	add(&entry.Entry{ID: "u-fin", Facet: entry.Persona, Grain: entry.Action, Text: "用户把财务自由定为攒够一笔净资产后退休", Categories: fin})
+	add(&entry.Entry{ID: "u-fin", Facet: entry.Persona, Grain: entry.Action, Text: "用户把果园本季的化肥开销记进账本", Categories: fin})
 	for i, p := range []string{"person:a", "person:b", "person:c", "person:d", "person:a", "person:b", "person:c"} {
 		add(&entry.Entry{ID: "p-fin-" + string(rune('a'+i)), Facet: entry.People, Person: p, Part: entry.PartFact, Count: 5,
 			Text: "群友自述贷款买房的情况 " + string(rune('a'+i)), Categories: fin})
@@ -475,14 +474,14 @@ func TestProfileIsolatesOthersAndMisreads(t *testing.T) {
 		add(&entry.Entry{ID: "w-rel-" + string(rune('0'+i)), Facet: entry.World, Grain: entry.Class, Type: "collaborates_with",
 			Subject: pair[0], Predicate: "collaborates_with", Target: pair[1], Count: 15, Text: pair[0] + " 和 " + pair[1] + " 合作"})
 	}
-	add(&entry.Entry{ID: "w-own-1", Facet: entry.World, Grain: entry.Class, Text: "用户拆解方案时把每个环节点名到负责人"})
-	add(&entry.Entry{ID: "w-own-2", Facet: entry.World, Grain: entry.Class, Text: "用户把协作与依赖关系明确记录下来"})
-	add(&entry.Entry{ID: "u-low", Facet: entry.Persona, Grain: entry.Action, Text: "用户拒了个面试被告状，回顾读博的时间",
+	add(&entry.Entry{ID: "w-own-1", Facet: entry.World, Grain: entry.Class, Text: "用户给果园每一垄都挂上品种名牌"})
+	add(&entry.Entry{ID: "w-own-2", Facet: entry.World, Grain: entry.Class, Text: "用户把每批果酱的熬制时间记在本子上"})
+	add(&entry.Entry{ID: "u-low", Facet: entry.Persona, Grain: entry.Action, Text: "用户那天在果园摔了一跤，回想学骑车的时候",
 		Flags: []string{entry.FlagLowConfidence, "standalone"}, Leverage: &entry.Leverage{Reach: entry.ReachOneOff},
 		Categories: []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}}})
-	add(&entry.Entry{ID: "u-oneoff", Facet: entry.Persona, Grain: entry.Action, Text: "用户那天对一次排期临时吐槽",
+	add(&entry.Entry{ID: "u-oneoff", Facet: entry.Persona, Grain: entry.Action, Text: "用户那天把一筐梨临时搬到屋檐下",
 		Leverage: &entry.Leverage{Reach: entry.ReachOneOff}})
-	add(&entry.Entry{ID: "u-own", Facet: entry.Persona, Grain: entry.Action, Text: "用户以凌晨三点到上午八点为清醒窗口", Count: 4})
+	add(&entry.Entry{ID: "u-own", Facet: entry.Persona, Grain: entry.Action, Text: "用户每天清晨六点去果园巡查一遍", Count: 4})
 
 	sum := Build(st, time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC), "zh-Hans")
 
@@ -544,7 +543,7 @@ func TestProfileIsolatesOthersAndMisreads(t *testing.T) {
 			all += pt.ID + pt.Text
 		}
 	}
-	for _, bad := range []string{"读博", "u-low", "u-oneoff", "临时吐槽"} {
+	for _, bad := range []string{"学骑车", "u-low", "u-oneoff", "临时搬到"} {
 		if strings.Contains(all, bad) {
 			t.Errorf("misread %q reached the profile", bad)
 		}
@@ -552,4 +551,152 @@ func TestProfileIsolatesOthersAndMisreads(t *testing.T) {
 	if !strings.Contains(all, "u-own") {
 		t.Error("the user's own persona entry is missing")
 	}
+}
+
+// v0.5: Day reflects real generation date (GeneratedAt), never a historical rerun window day (recorded in DataThrough).
+func TestV05RefreshDayMatchesGeneratedAtNotRerunWindow(t *testing.T) {
+	dir := t.TempDir()
+	now := func() time.Time { return time.Date(2026, 11, 30, 14, 20, 0, 0, time.UTC) }
+	sum, err := Refresh(context.Background(), sampleState(), dir, Options{
+		Lang:      "zh-Hans",
+		Day:       "2026-06-15", // historical rerun window day
+		Now:       now,
+		SkipModel: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Day != "2026-11-30" {
+		t.Fatalf("sum.Day = %q, want real generation date 2026-11-30", sum.Day)
+	}
+	if sum.DataThrough != "2026-06-15" {
+		t.Fatalf("sum.DataThrough = %q, want rerun window 2026-06-15", sum.DataThrough)
+	}
+	if !strings.HasPrefix(sum.GeneratedAt, "2026-11-30T14:20:00Z") {
+		t.Fatalf("sum.GeneratedAt = %q", sum.GeneratedAt)
+	}
+}
+
+// v0.5: IsWorkMethodFacet items coming from any InputProvider (e.g. OverviewBackedProvider) carrying stale
+// finance/emotion/health tags or unrelated OriginSpace are cleaned back into general sections.
+func TestV05WorkMethodSensitiveCleanupAndDirectHumanRelease(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	prov := mockOverviewProvider{
+		items: []CandidateItem{
+			{
+				ID: "ov-work-fin", Facet: entry.Workflow,
+				Text: "整理财务报表或提交数据前先核实原始事实再输出", Last: "2026-11-28",
+				Categories: []string{entry.CatFinance}, OriginSpace: "finance",
+			},
+			{
+				ID: "ov-tool-health", Facet: entry.Tools,
+				Text: "传感器同步脚本遇到 API 限流时按配额退避重试", Last: "2026-11-28",
+				Categories: []string{entry.CatHealth}, OriginSpace: "health",
+			},
+			{
+				ID: "ov-persona-health", Facet: entry.Persona,
+				Text: "近期体检提示占位健康事项需要复查", Last: "2026-11-28",
+				Categories: []string{entry.CatHealth}, OriginSpace: "health",
+			},
+		},
+	}
+	sum := BuildWith(nil, prov, now, "zh-Hans")
+	if len(sum.Sensitive) != 1 || sum.Sensitive[0].Category != entry.CatHealth || len(sum.Sensitive[0].Points) != 1 || sum.Sensitive[0].Points[0].ID != "ov-persona-health" {
+		t.Fatalf("work-method items leaked into Sensitive: %+v", sum.Sensitive)
+	}
+	wf, ok := sum.SectionByFacet(entry.Workflow)
+	if !ok || len(wf.Points) != 1 || wf.Points[0].ID != "ov-work-fin" {
+		t.Fatalf("cleaned workflow rule missing from general workflow section: %+v", wf)
+	}
+	tools, ok := sum.SectionByFacet(entry.Tools)
+	if !ok || len(tools.Points) != 1 || tools.Points[0].ID != "ov-tool-health" {
+		t.Fatalf("cleaned tools rule missing from general tools section: %+v", tools)
+	}
+
+	// Direct-human S3 self-statement is allowed via entry.IsUntrustedAgentOnly while dispatched task stays blocked.
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"s3-direct-human": {
+			ID: "s3-direct-human", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
+			Text: "用户注重果园的长期轮作与施肥记录", Count: 3, Last: "2026-11-28", Tagged: true,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAgent, Ref: "agents/host-a/ses-1", Day: "2026-11-28",
+				Who: entry.WhoSelf, Role: "user", Quote: "我注重果园轮作记录",
+				SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+			}},
+		},
+		"s3-dispatched": {
+			ID: "s3-dispatched", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
+			Text: "用户担任占位组乙的总负责人", Count: 5, Last: "2026-11-28", Tagged: true,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAgent, Ref: "agents/host-a/ses-2", Day: "2026-11-28",
+				Who: entry.WhoSelf, Role: "user", Quote: "占位模板",
+				SessionClass: entry.SessionDispatchedTask, Authority: entry.AuthAutomatedDispatch,
+			}},
+		},
+	}}
+	sum2 := Build(st, now, "zh-Hans")
+	per, _ := sum2.SectionByFacet(entry.Persona)
+	if len(per.Points) != 1 || per.Points[0].ID != "s3-direct-human" {
+		t.Fatalf("expected only direct_human S3 entry in persona section, got %+v", per.Points)
+	}
+}
+
+type seqProfileModel struct {
+	resps []string
+	calls int
+	reqs  []model.Request
+}
+
+func (m *seqProfileModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
+	idx := m.calls
+	m.calls++
+	m.reqs = append(m.reqs, r)
+	if idx < len(m.resps) {
+		return model.Response{Text: m.resps[idx]}, nil
+	}
+	return model.Response{Text: m.resps[len(m.resps)-1]}, nil
+}
+
+// v0.5: HasScriptContamination catches stray Cyrillic/foreign bleed in profile synthesis, retries once,
+// and falls back to deterministic clean output if contamination persists.
+func TestV05ProfileSynthScriptContaminationRetryAndFallback(t *testing.T) {
+	now := func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
+
+	t.Run("retry succeeds with clean Chinese", func(t *testing.T) {
+		fm := &seqProfileModel{
+			resps: []string{
+				`{"overview":"用户偏好在后台整理卡片，不област占用前台。","sections":{"tools":"不在前台整理卡片。"},"recent":[]}`,
+				`{"overview":"用户偏好根部先浇并在图书馆后台整理借阅卡片。","sections":{"tools":"借阅卡片统一放到后台整理。"},"recent":[]}`,
+			},
+		}
+		sum, err := Refresh(context.Background(), sampleState(), t.TempDir(), Options{Model: fm, Lang: "zh-Hans", Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fm.calls != 2 || sum.Mode != ModeModel {
+			t.Fatalf("calls=%d mode=%s", fm.calls, sum.Mode)
+		}
+		if strings.Contains(sum.Overview, "област") || !strings.Contains(sum.Overview, "根部先浇") {
+			t.Fatalf("unexpected overview after retry: %q", sum.Overview)
+		}
+	})
+
+	t.Run("persistent contamination falls back to deterministic", func(t *testing.T) {
+		fm := &seqProfileModel{
+			resps: []string{
+				`{"overview":"用户偏好不област浇叶面。","sections":{"tools":"使用област工具。"},"recent":[]}`,
+				`{"overview":"用户偏好不привет浇叶面。","sections":{"tools":"使用привет工具。"},"recent":[]}`,
+			},
+		}
+		sum, err := Refresh(context.Background(), sampleState(), t.TempDir(), Options{Model: fm, Lang: "zh-Hans", Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fm.calls != 2 || sum.Mode != ModeDeterministic {
+			t.Fatalf("expected deterministic fallback after persistent contamination, calls=%d mode=%s", fm.calls, sum.Mode)
+		}
+		if strings.Contains(sum.Overview, "област") || strings.Contains(sum.Overview, "привет") {
+			t.Fatalf("contaminated text leaked into fallback summary: %q", sum.Overview)
+		}
+	})
 }

@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -509,26 +511,29 @@ func TestFixedPlacesInTools(t *testing.T) {
 	f := newFake(t)
 	a, _ := testApp(t, f)
 
-	// Empty amap_places points to Settings, in-app page, and Persona list_places without calling AMap.
+	// Empty amap_places points to Settings and Persona list_places without calling AMap.
 	emptyRes := mustCall(t, a, "amap_places", `{}`)
 	wantIn(t, emptyRes, "还没有配置常用地点", "设置 › 扩展 › 高德地图", "常用地点", "list_places")
 	if f.count("") != 0 {
 		t.Fatalf("empty amap_places made %d AMap requests", f.count(""))
 	}
 
+	// 西单集合点 was saved on the page removed in 0.5.0: the tools still read it from places.json.
 	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "places.json"), mustJSON(t, storedPlaces{Places: []fixedPlace{
+		{Name: "西单集合点", Target: "西单"},
+	}}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	a.initPlaces(placeConfig{
 		Home:    "天安门广场 39.9032,116.3978",
 		Company: "北京南站",
 		Places:  []string{"西湖边: 杭州"},
 	}, dir)
-	if _, _, err := a.saveUIPlace("西单集合点", "西单"); err != nil {
-		t.Fatal(err)
-	}
 
 	// Listing and inspecting places uses 0 AMap requests.
 	listText := mustCall(t, a, "amap_places", `{}`)
-	wantIn(t, listText, "共 4 个", "1. 家", "2. 公司 · 北京南站", "3. 西湖边 · 杭州", "4. 西单集合点 · 西单 · 来源：页面保存")
+	wantIn(t, listText, "共 4 个", "1. 家", "2. 公司 · 北京南站", "3. 西湖边 · 杭州", "4. 西单集合点 · 西单 · 来源：旧版页面保存")
 	aliasText := mustCall(t, a, "amap_places", `{"name":"work"}`)
 	wantIn(t, aliasText, "高德地图常用地点「公司」", "来源：扩展设置", "work")
 	missText := mustCall(t, a, "amap_places", `{"name":"老家"}`)

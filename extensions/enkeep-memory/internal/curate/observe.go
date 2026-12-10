@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/provenance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
@@ -35,7 +36,7 @@ import (
 //     dropped;
 //   - every category is collected and tagged (health, finance, relationships, emotion, legal_id: the model's label,
 //     money words, identity and legal words, the source space's default); the exits decide by category and scene
-//     (0.2.0-beta.40, user 11-22: "敏感空间也可以收集……信息使用的时候确实要按照场景去做分级");
+//     (design decision: sensitive spaces may be collected; use is graded by scene);
 //   - no credential is ever kept: an observation that carries one in its own words is dropped, a quote that carries
 //     one is kept with the credential cut out.
 
@@ -51,11 +52,12 @@ const (
 	obsLanguage        = "LANGUAGE"              // the wording is not mainly in the target language, even rewritten
 	obsSelfWord        = "SELF_WORD"             // the wording calls the user "I", "我", "owner"… even rewritten
 	obsCronPrompt      = "CRON_PROMPT"           // automated cron/scheduled/batch-patrol prompt (T3 noise)
+	obsNonRealContext  = "NON_REAL_CONTEXT"      // ctx is hypothetical|quote|test|joke|fiction; raw answer kept, no Entry
 )
 
 // ObsRejectCodes lists the codes of this file in report order.
 var ObsRejectCodes = []string{obsFacetNotAllowed, obsNotSelf, obsAgreementOnly, obsNotToAI, obsPersonUnknown, obsUnattributed,
-	obsEvalNotSelf, obsLanguage, obsSelfWord, obsCronPrompt, verify.SecretFound, impactMoment, impactAction, impactObject}
+	obsEvalNotSelf, obsLanguage, obsSelfWord, obsCronPrompt, obsNonRealContext, verify.SecretFound, impactMoment, impactAction, impactObject}
 
 // Flags an entry may carry from the daily pass.
 const (
@@ -98,7 +100,7 @@ func dailyParts(u *Unit, d triage.Decision) []struct {
 		return []part{{d, ""}}
 	}
 	// Cores of at most dailyBatchTokens − 2×dailyOverlapTokens, each read with up to dailyOverlapTokens of the lines
-	// before and after it (design v2 §4.4, daily/16): a correction, a step or an answer that falls on a cut keeps the
+	// before and after it: a correction, a step or an answer that falls on a cut keeps the
 	// words around it. A part is named by its core's range.
 	core := dailyBatchTokens - 2*dailyOverlapTokens
 	weight := func(n int) int { l := byN[n]; return norm.Tokens(l.Speaker+": "+l.Body) + 4 }
@@ -173,28 +175,13 @@ func unitOrigin(ref string) entry.Origin {
 	return entry.Behavior
 }
 
-// unitSource is a unit's source code (design §3).
+// unitSource is a unit's source code. The prefix->code table is the
+// single shared provenance.SystemCodeStrict; this legacy reader keeps its
+// original loose fallback (empty/unknown reference -> S8) so every existing
+// caller and test sees an unchanged return value.
 func unitCode(u *Unit) string {
-	ref := u.Ref
-	switch {
-	case strings.HasPrefix(ref, "chats/persona-"):
-		return entry.SrcAssistant
-	case strings.HasPrefix(ref, "agents/"):
-		return entry.SrcAgent
-	case strings.HasPrefix(ref, "segments/") || u.Meta.Kind == "segments":
-		return entry.SrcTools
-	case strings.HasPrefix(ref, "asks/"):
-		return entry.SrcAsk
-	case strings.HasPrefix(ref, "todos/"):
-		return entry.SrcTodo
-	case strings.HasPrefix(ref, "about/"):
-		return entry.SrcAbout
-	case strings.HasPrefix(ref, refMemoryPre):
-		return entry.SrcMemory
-	case strings.HasPrefix(ref, "recordings/"):
-		return entry.SrcRecording
-	case strings.HasPrefix(ref, "ledger/"):
-		return entry.SrcLedger
+	if code := provenance.SystemCodeStrict(u.Ref, u.Meta.Kind); code != "" {
+		return code
 	}
 	return entry.SrcChat
 }
@@ -236,9 +223,11 @@ func whoOf(u *Unit, k *known, l norm.Line, kind string) string {
 		if k == nil {
 			return ""
 		}
+		// Canonicalize the line's speaker once; the member loop compares each member name against it.
+		qSpeaker := norm.Q(l.Speaker)
 		var hit []string
 		for _, pid := range u.Meta.People {
-			if name := k.people[pid]; name != "" && norm.Q(name) == norm.Q(l.Speaker) {
+			if name := k.people[pid]; name != "" && norm.Q(name) == qSpeaker {
 				hit = append(hit, pid)
 			}
 		}
@@ -274,7 +263,7 @@ func personOf(u *Unit, k *known, name string) string {
 		return "person:" + hit[0]
 	}
 	if len(hit) == 0 {
-		// Called by the given name only ("小明" for "王小明", "Avery" for "Avery Lin"): one member of
+		// Called by the given name only ("小明" for "王小明", "Quasar" for "Quasar Mockel"): one member of
 		// the unit, else one person on the intersection list; never looked for among everyone the knowledge base
 		// has, where given names repeat.
 		switch id, n := byGivenName(u.Meta.People, k, name); {
@@ -361,24 +350,143 @@ func (c *Curator) attributeEvidence(u *Unit, k *known, w *verify.Window, ev []st
 		l := w.All[e.N]
 		who := whoOf(u, k, l, w.Kind)
 		if speaker.QuotedIn(w.Kind, l.Body, e.Quote) {
-			who = "" // in a quoted mail or a group's quote block: not the sender's words (design v2 §4.2)
+			who = "" // in a quoted mail or a group's quote block: not the sender's words
 		}
 		out = append(out, obsEvidence{Evidence: e, who: who})
 	}
 	return out
 }
 
+func (c *Curator) state() *store.State {
+	if c == nil || c.St == nil {
+		return nil
+	}
+	return c.St.S
+}
+
+// entryOriginVersion labels a rebuilt entry with the prompt version that produced
+// its answer (prompt@ruleset). Replaying a stored answer must keep its own
+// version instead of stamping the current prompt.
+func entryOriginVersion(prompt string) string {
+	if strings.TrimSpace(prompt) != "" {
+		return strings.TrimSpace(prompt) + "@" + schema.Ruleset
+	}
+	return schema.DailyPrompt + "@" + schema.Ruleset
+}
+
+// unitProvenance builds the optional provenance block for the live daily model
+// input through the shared internal/provenance derivation (one table and one
+// rule with the history lane). The session class is the same rich classifier
+// used to stamp Evidence.SessionClass. It returns nil when no birth-context
+// dimension is identifiable, so the input omits the block instead of
+// serializing an empty object.
+func unitProvenance(u *Unit, st *store.State) *schema.Provenance {
+	if u == nil {
+		return nil
+	}
+	return provenance.Derive(provenance.Input{
+		Ref:                  u.Ref,
+		Kind:                 u.Meta.Kind,
+		Name:                 u.Meta.Name,
+		Space:                u.Meta.Space,
+		Workspace:            unitWorkspace(u, st),
+		SessionClass:         UnitSessionClass(u, st),
+		SessionClassProvided: true,
+	})
+}
+
 func (c *Curator) entryEvidence(u *Unit, ev []obsEvidence, reported func(obsEvidence) bool) []entry.Evidence {
+	return c.entryEvidenceWith(u, nil, nil, false, ev, reported)
+}
+
+func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorrection bool, ev []obsEvidence, reported func(obsEvidence) bool) []entry.Evidence {
 	src := unitCode(u)
+	origin := unitOrigin(u.Ref)
+	st := c.state()
+	sessionCls := UnitSessionClass(u, st)
+	workspace := unitWorkspace(u, st)
 	out := make([]entry.Evidence, 0, len(ev))
 	for _, e := range ev {
-		x := entry.Evidence{Source: src, Ref: u.Ref, Day: u.Day, N: e.N, Speaker: e.Speaker, Who: e.who, Role: e.Role, Quote: e.Quote}
+		x := entry.Evidence{
+			Source:       src,
+			Ref:          u.Ref,
+			Day:          u.Day,
+			N:            e.N,
+			Speaker:      e.Speaker,
+			Who:          e.who,
+			Role:         e.Role,
+			Quote:        e.Quote,
+			SessionClass: sessionCls,
+			Workspace:    workspace,
+			Space:        u.Meta.Space,
+		}
 		if reported != nil {
 			x.Reported = reported(e)
+		}
+		lineBody := ""
+		if w != nil {
+			lineBody = w.All[e.N].Body
+		}
+		relayed := strings.HasPrefix(lineBody, relay.RelayedMark)
+		switch {
+		case origin == entry.SelfReport:
+			x.Authority = entry.AuthDirectSelfStatement
+		case entry.IsAssistantNote(origin):
+			x.Authority = entry.AuthAIInferred
+		case sessionCls == entry.SessionScheduled || sessionCls == entry.SessionDispatchedTask || relayed:
+			x.Authority = entry.AuthAutomatedDispatch
+		case x.Reported:
+			x.Authority = entry.AuthReportedByOther
+			x.ReportedBy = reportedSpeakerName(k, e)
+		case e.Speaker == srcs.SpeakerPersona || e.Speaker == srcs.SpeakerTest:
+			x.Authority = entry.AuthAutomatedDispatch
+		case e.who == entry.WhoSelf && (e.Role == voice.RoleUser || e.Role == ""):
+			// A recording unit (source S11) is speech-to-text. Even a first-person line
+			// carrying an explicit correction mark or a correction cue ("not A, but B",
+			// "搞错了") must never receive the highest AuthDirectSelfCorrection level:
+			// it stays AuthDirectSelfStatement (the recording's own direct statement)
+			// and ChannelOf maps the recording source to ChannelASR regardless of the
+			// cue. The correction level is reserved for non-speech direct human lines.
+			// The speaker resolver already assigns only AuthDirectSelfStatement to
+			// recording self lines, so this branch is the single remaining upgrade path.
+			//
+			// isRecordingUnit detects recording units by every available signal — the
+			// S11 source / standard "recordings/" Ref, the KB entity kind, and the
+			// adapter meta kind aliases — so a recording unit with a non-standard Ref
+			// that unitCode() maps to another source code cannot bypass this check.
+			if !isRecordingUnit(u) && sessionCls != entry.SessionMetaDev && (isCorrection || fastCue.MatchString(e.Quote)) {
+				x.Authority = entry.AuthDirectSelfCorrection
+			} else {
+				x.Authority = entry.AuthDirectSelfStatement
+			}
+		case e.Role == voice.RoleAssistant || e.Role == voice.RoleAgentDraft || e.Role == voice.RoleBot:
+			x.Authority = entry.AuthAIInferred
+		}
+		if u != nil && x.Authority == "" && u.WhoAuthority != nil {
+			if ua := u.WhoAuthority[e.N]; ua.Valid() {
+				x.Authority = ua
+				if ua == entry.AuthReportedByOther {
+					x.Reported = true
+				}
+			}
+		}
+		if u != nil && u.WhoReportedBy != nil && (x.Reported || x.Authority == entry.AuthReportedByOther) {
+			if rb := strings.TrimSpace(u.WhoReportedBy[e.N]); rb != "" {
+				x.ReportedBy = rb
+			}
 		}
 		out = append(out, x)
 	}
 	return out
+}
+
+func reportedSpeakerName(k *known, e obsEvidence) string {
+	if e.who != "" && e.who != entry.WhoSelf {
+		if n := personName(k, e.who); n != "" {
+			return n
+		}
+	}
+	return strings.TrimSpace(e.Speaker)
 }
 
 // own are the user's own lines among the evidence: attributed to the user and written by them (not an agent's
@@ -432,7 +540,7 @@ func wordingCheck(fields map[string]*string, lang string, owner []string) string
 		}
 	}
 	text := strings.Join(all, "\n")
-	if !norm.InLanguage(text, lang) {
+	if !norm.InLanguage(text, lang) || norm.HasScriptContamination(text, lang) {
 		return obsLanguage
 	}
 	if norm.SelfReference(text, lang) {
@@ -451,10 +559,12 @@ func wordingCheck(fields map[string]*string, lang string, owner []string) string
 // dropped).
 type rewriter func(in schema.RewriteInput) (schema.RewriteOutput, bool)
 
-// categoriesForFacet implements Payload-First sensitivity classification (0.4.0 §1.6).
+// categoriesForFacet implements Payload-First sensitivity classification.
 // For work-methodology facets (interaction, tools, workflow, judgement), a model label is accepted only when the
 // entry's own payload texts match entry.PayloadCategories, preventing tone- or topic-based false positives.
-// For world/people/persona, a valid model label is combined with entry.PayloadCategories.
+// For world/people/persona, a valid model label is vetted against negative guards (fictional character context,
+// wearable/health-device API quota errors, legal_id false positives) and personal-cue requirements before combining
+// with entry.PayloadCategories.
 func categoriesForFacet(facet entry.Facet, label string, texts ...string) (cats []string, ok bool) {
 	label = strings.ToLower(strings.TrimSpace(label))
 	modelCat := ""
@@ -468,7 +578,7 @@ func categoriesForFacet(facet entry.Facet, label string, texts ...string) (cats 
 	if entry.IsWorkMethodFacet(facet) {
 		return payload, true
 	}
-	if modelCat != "" {
+	if modelCat != "" && acceptNonWorkModelCat(modelCat, payload, texts...) {
 		cats = append(cats, modelCat)
 	}
 	for _, n := range payload {
@@ -477,6 +587,28 @@ func categoriesForFacet(facet entry.Facet, label string, texts ...string) (cats 
 		}
 	}
 	return cats, true
+}
+
+func acceptNonWorkModelCat(modelCat string, payload []string, texts ...string) bool {
+	if slices.Contains(payload, modelCat) {
+		return true
+	}
+	switch modelCat {
+	case entry.CatRelationships:
+		if entry.IsFictionContext(texts...) {
+			return false
+		}
+		return entry.HasPersonalRelationshipCue(texts...)
+	case entry.CatHealth:
+		if entry.IsAPIQuotaContext(texts...) && !entry.HasClinicalHealthPayload(texts...) {
+			return false
+		}
+		return entry.HasPersonalHealthCue(texts...)
+	case entry.CatLegalID:
+		return !entry.LegalIDFalsePositive(texts...)
+	default:
+		return true
+	}
 }
 
 // CategoriesOf is Payload-First category tagging for callers (such as memsrc.Tags) reading entries tagged before 0.4.0.
@@ -493,6 +625,10 @@ func tagCategories(e *entry.Entry, cats []string) {
 }
 
 // scopesOf turns an observation's scope into entry scopes: global, or a project, runtime or object.
+// E2 keeps this writing exactly as main: an empty model scope is filled with the
+// global default here; the transition marker Entry.ScopeDefaulted records that
+// the global was default-filled (set in ingestObservations from the answer's
+// prompt version and the raw scope). Existing readers see unchanged scopes.
 func scopesOf(f entry.Facet, scope, object string, k *known) []entry.Scope {
 	scope = strings.TrimSpace(scope)
 	switch q := norm.Q(scope); {
@@ -511,10 +647,32 @@ func scopesOf(f entry.Facet, scope, object string, k *known) []entry.Scope {
 	return []entry.Scope{{Kind: entry.ScopeProject, Name: scope}}
 }
 
-// runtimeName says whether a canonical scope names an assistant or agent runtime.
+// runtimeName says whether a canonical scope names an assistant or agent runtime. q is the canonical form
+// from norm.Q (lower-cased, whitespace/punctuation removed), so the candidates are canonical tokens too; the
+// prefix match covers each runtime's variants and suffixed ids (claude-code, cursor-cli, dsh-files, pi-web,
+// traex, grok-chat, antigravity-desktop, managed-agents…). Every runtime Persona can launch or read is listed:
+// a missing id made its rules fall into ScopeProject instead of ScopeRuntime.
 func runtimeName(q string) bool {
-	for _, r := range []string{"persona", "助手", "assistant", "claudecode", "claude", "codex", "cursor", "gemini", "agent", "pi"} {
-		if q == r || strings.HasPrefix(q, r) {
+	for _, r := range []string{
+		"persona", "助手", "assistant",
+		"claudecode", "claude",
+		"codex",
+		"agy", "antigravity",
+		"dsh",
+		"pi",
+		"trae", "traex",
+		"omp",
+		"opencode",
+		"grok",
+		"hermes",
+		"paseo",
+		"cursor",
+		"managedagents",
+		"gemini", "amp",
+		"agent",
+	} {
+		rq := norm.Q(r)
+		if q == rq || strings.HasPrefix(q, rq) {
 			return true
 		}
 	}
@@ -523,9 +681,73 @@ func runtimeName(q string) bool {
 
 // observation is one observation checked: the entry to keep, or the rejection.
 type observation struct {
-	e    *entry.Entry
-	rej  string
-	note string // what the rejection is about, for the log (the detail no line has)
+	e              *entry.Entry
+	rej            string
+	note           string // what the rejection is about, for the log (the detail no line has)
+	domainInferred bool   // true when o.Domain was absent and deterministically inferred
+}
+
+func isPersonalLifeSpace(space string) bool {
+	s := strings.ToLower(strings.TrimSpace(space))
+	if s == "" {
+		return false
+	}
+	if len(entry.SpaceDefaults(s)) > 0 {
+		return true
+	}
+	switch s {
+	case "life", "personal", "family", "home", "finance", "emotion", "relationships":
+		return true
+	}
+	return false
+}
+
+func isLifePersonaType(f entry.Facet, typ string) bool {
+	if f != entry.Persona {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "interest", "interests", "hobby", "hobbies", "lifestyle", "non_work", "non_work_interests",
+		"health", "family", "personal", "emotion", "finance":
+		return true
+	}
+	return false
+}
+
+// inferObservationDomain deterministically infers work vs life when a model leaves domain blank.
+// Invalid non-empty enum values remain strictly rejected by checkObservation.
+func inferObservationDomain(u *Unit, f entry.Facet, sessionCls entry.SessionClass, o schema.Observation) string {
+	src := ""
+	kind := ""
+	space := ""
+	hasProject := false
+	if u != nil {
+		src = unitCode(u)
+		kind = strings.ToLower(strings.TrimSpace(u.Meta.Kind))
+		space = strings.TrimSpace(u.Meta.Space)
+		hasProject = len(u.Meta.Projects) > 0
+	}
+	// Rule 1: coding-agent / tool segments / todos / ledger / code review / named work project -> work.
+	if src == entry.SrcTools || src == entry.SrcTodo || src == entry.SrcLedger ||
+		(src == entry.SrcAgent && sessionCls != entry.SessionDirectHuman) ||
+		kind == "segments" || kind == "code" ||
+		(hasProject && !isPersonalLifeSpace(space)) {
+		return entry.Work
+	}
+	// Rule 2: personal life space or non-work-method sensitive/interest payload -> life.
+	if !entry.IsWorkMethodFacet(f) {
+		if isPersonalLifeSpace(space) || isLifePersonaType(f, o.Type) {
+			return entry.Life
+		}
+		if sens := strings.TrimSpace(o.Sensitive); sens != "" && entry.CategoryOf(sens) != "" {
+			return entry.Life
+		}
+		if len(entry.PayloadCategories(f, o.Text, o.Situation, o.Choice, o.Why)) > 0 {
+			return entry.Life
+		}
+	}
+	// Rule 3: default to work.
+	return entry.Work
 }
 
 // checkObservation runs every check but the wording on one observation and builds its entry.
@@ -540,8 +762,20 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		// own words put together (nothing added); without the fields it stays a schema rejection.
 		o.Text = textFromFields(f, o, c.language())
 	}
-	if !f.Valid() || f == entry.World || strings.TrimSpace(o.Text) == "" || (o.Domain != entry.Work && o.Domain != entry.Life) ||
+	if !f.Valid() || f == entry.World || strings.TrimSpace(o.Text) == "" ||
 		!slices.Contains([]string{"high", "medium", "low"}, o.Confidence) {
+		return bad(verify.Schema)
+	}
+	sessionCls := UnitSessionClass(u, c.state())
+	rawDomain := strings.ToLower(strings.TrimSpace(o.Domain))
+	domainInferred := false
+	switch rawDomain {
+	case entry.Work, entry.Life:
+		o.Domain = rawDomain
+	case "":
+		o.Domain = inferObservationDomain(u, f, sessionCls, o)
+		domainInferred = true
+	default:
 		return bad(verify.Schema)
 	}
 	for _, p := range obsFields(&o) {
@@ -549,20 +783,29 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 			return bad(verify.Schema)
 		}
 	}
+	if o.IsSoftwareSpec && f != entry.Tools {
+		// Software, prompt, and agent specs flagged by daily/20 are never kept as user persona, workflow, or interaction.
+		return bad(obsFacetNotAllowed)
+	}
 	origin := unitOrigin(u.Ref)
 	src := unitCode(u)
-	isS3S4 := src == entry.SrcAgent || src == entry.SrcTools || u.Meta.Kind == "agent" || u.Meta.Kind == "segments"
-	if IsScheduledUnit(*u) && (f == entry.Workflow || f == entry.Persona || f == entry.Judgement || f == entry.Interaction) {
+	isAgentOrTools := src == entry.SrcAgent || src == entry.SrcTools || u.Meta.Kind == "agent" || u.Meta.Kind == "segments"
+	if (IsScheduledUnit(*u) || sessionCls == entry.SessionScheduled) && (f == entry.Workflow || f == entry.Persona || f == entry.Judgement || f == entry.Interaction) {
 		return bad(obsCronPrompt)
 	}
 	switch {
 	case origin == entry.SelfReport && f != entry.Interaction && f != entry.Tools && f != entry.Persona:
 		return bad(obsFacetNotAllowed) // what the user says about how they choose is not how they choose (4.1, 4.3)
 	case entry.IsAssistantNote(origin) && (f == entry.Persona || f == entry.Judgement):
-		// S6 assistant notes are T2 clues for tools/workflow/interaction only, never persona or judgement (0.4.0 §1.2).
+		// S6 assistant notes are T2 clues for tools/workflow/interaction only, never persona or judgement.
 		return bad(obsFacetNotAllowed)
-	case isS3S4 && (f == entry.Persona || f == entry.Workflow || f == entry.People):
-		// Hard gate (0.4.0 §1.2): S3/S4 agent and tool sessions may never write persona, workflow, or people cards.
+	case isAgentOrTools && (sessionCls == entry.SessionDispatchedTask || sessionCls == entry.SessionMetaDev) &&
+		(f == entry.Persona || f == entry.Workflow || f == entry.People || f == entry.Judgement):
+		// Dispatched tasks and meta-dev sessions block supervisor hallucination and software-spec bleed.
+		return bad(obsFacetNotAllowed)
+	case isAgentOrTools && sessionCls != entry.SessionDirectHuman && (f == entry.Persona || f == entry.Workflow || f == entry.People):
+		// Coding-agent / tool-segment sessions may never write persona, workflow, or people cards;
+		// SessionDirectHuman S3 sessions are allowed and still enforce selfCheck / speaker attribution below.
 		return bad(obsFacetNotAllowed)
 	case tier == triage.TierBackground && f != entry.People && f != entry.Persona:
 		return bad(verify.TierNotAllowed)
@@ -624,22 +867,17 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		if kept, rej = selfCheck(u, ev); rej != "" {
 			return bad(rej)
 		}
-		if isS3S4 && f == entry.Judgement {
-			// Hard gate (0.4.0 §1.2): S3/S4 may only write judgement when the user directly typed a correction.
-			directCorrection := false
-			for _, x := range kept {
-				if x.who != entry.WhoSelf || x.Role != voice.RoleUser {
-					continue
-				}
-				if strings.HasPrefix(w.All[x.N].Body, relay.RelayedMark) {
-					continue
-				}
-				if strings.EqualFold(o.Type, "correction") || strings.TrimSpace(o.Rejected) != "" || fastCue.MatchString(x.Quote) {
-					directCorrection = true
-					break
-				}
-			}
+		directCorrection := hasDirectUserCorrection(w, kept, o)
+		if isAgentOrTools && sessionCls == entry.SessionCodingAgent && f == entry.Judgement {
+			// Coding-agent S3/S4 may only write judgement when the user directly typed a non-relayed correction.
 			if !directCorrection {
+				return bad(obsFacetNotAllowed)
+			}
+		}
+		if isAgentOrTools && (sessionCls == entry.SessionDispatchedTask || sessionCls == entry.SessionMetaDev) && f == entry.Interaction {
+			// Dispatched tasks and meta-dev sessions only accept non-relayed direct user corrections into interaction,
+			// and meta-dev blocks software-spec statements from leaking as user habits.
+			if !directCorrection || (sessionCls == entry.SessionMetaDev && isMetaDevSoftwareSpec(o)) {
 				return bad(obsFacetNotAllowed)
 			}
 		}
@@ -736,16 +974,67 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 	if rej := impactCheck(f, e.Part, o.Impact, e.Text); rej != "" {
 		return bad(rej)
 	}
-	// Payload-First (0.4.0 §1.6): inspect only the entry's own payload fields, never raw Evidence quotes.
+	isCorrection := strings.EqualFold(o.Type, "correction") || strings.TrimSpace(o.Rejected) != ""
+	e.Evidence = c.entryEvidenceWith(u, k, w, isCorrection, kept, reportedOf)
+	if rb := strings.TrimSpace(o.ReportedBy); rb != "" {
+		for i := range e.Evidence {
+			if e.Evidence[i].Reported && e.Evidence[i].ReportedBy == "" {
+				e.Evidence[i].ReportedBy = rb
+			}
+		}
+	}
+	if ref := strings.TrimSpace(o.LedgerRef); ref != "" {
+		e.LedgerRef = ref
+	}
+	if (f == entry.Persona || f == entry.Workflow || f == entry.People) && entry.IsUntrustedAgentOnly(e) {
+		return bad(obsFacetNotAllowed)
+	}
+	// Pure interaction anti-misread guardrails without concrete private disclosures are exempt from sensitive eviction.
+	if (o.GuardrailExempt || strings.EqualFold(e.Type, entry.LedgerKindGuardrail)) && entry.CanExemptGuardrail(&entry.Entry{
+		Facet:           e.Facet,
+		Type:            e.Type,
+		Text:            e.Text,
+		Situation:       e.Situation,
+		Choice:          e.Choice,
+		Rejected:        e.Rejected,
+		Why:             e.Why,
+		Exception:       e.Exception,
+		Object:          e.Object,
+		Pitfall:         e.Pitfall,
+		Fix:             e.Fix,
+		GuardrailExempt: true,
+	}) {
+		e.GuardrailExempt = true
+		e.Flags = appendFlag(e.Flags, entry.FlagGuardrailExempt)
+	}
+	// Payload-First classification: inspect only the entry's own payload fields, never raw Evidence quotes.
 	cats, ok := categoriesForFacet(f, o.Sensitive, e.PayloadTexts()...)
 	if !ok {
 		return bad(verify.Schema)
 	}
-	tagCategories(e, cats) // kept and tagged; the exits decide by category and scene
-	e.TagSpace(u.Meta.Space)
-	e.Evidence = c.entryEvidence(u, kept, reportedOf)
-	if entry.ClassifyOpsRunbook(e) {
-		e.MemoryClass = entry.ClassOpsRunbook
+	if e.GuardrailExempt {
+		e.Tagged = true
+		e.SanitizeGuardrailCategories()
+	} else {
+		tagCategories(e, cats) // kept and tagged; the exits decide by category and scene
+		e.TagSpace(u.Meta.Space)
+	}
+	if entry.IsAdhocIncidentShell(e) || entry.IsAssistantReportingScript(e) {
+		entry.ApplyMemoryClassV06(e, entry.ClassEphemeral)
+	} else if entry.IsWorkMethodFacet(f) {
+		mc := entry.ClassifyMemoryClassV06(e)
+		switch mc {
+		case entry.ClassEnvProcedure, entry.ClassWorkflowPolicy, entry.ClassEphemeral:
+			entry.ApplyMemoryClassV06(e, mc)
+		case entry.ClassUniversalContract:
+			if f == entry.Interaction && (e.GuardrailExempt || o.Durable || strings.EqualFold(e.Type, entry.LedgerKindGuardrail)) {
+				entry.ApplyMemoryClassV06(e, entry.ClassUniversalContract)
+			} else if f != entry.Interaction {
+				entry.ApplyMemoryClassV06(e, entry.ClassUniversalContract)
+			}
+		}
+	} else if entry.ClassifyOpsRunbook(e) {
+		entry.ApplyMemoryClassV06(e, entry.ClassEnvProcedure)
 	}
 	if o.Durable {
 		e.Flags = append(e.Flags, flagDurable)
@@ -755,14 +1044,43 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 	if o.Confidence == "low" && !slices.Contains(e.Flags, verify.LowConfidence) {
 		e.Flags = append(e.Flags, verify.LowConfidence)
 	}
-	return observation{e: e}
+	e.Clock = entry.ClockOf(e)
+	return observation{e: e, domainInferred: domainInferred}
+}
+
+func hasDirectUserCorrection(w *verify.Window, kept []obsEvidence, o schema.Observation) bool {
+	for _, x := range kept {
+		if x.who != entry.WhoSelf || x.Role != voice.RoleUser {
+			continue
+		}
+		if w != nil && strings.HasPrefix(w.All[x.N].Body, relay.RelayedMark) {
+			continue
+		}
+		if strings.EqualFold(o.Type, "correction") || strings.TrimSpace(o.Rejected) != "" || fastCue.MatchString(x.Quote) {
+			return true
+		}
+	}
+	return false
+}
+
+// isMetaDevSoftwareSpec reports whether an observation from a meta_dev session describes an agent/plugin/prompt
+// software specification (e.g. tool RPC names, schema files, skill docs) rather than the user's personal habit.
+func isMetaDevSoftwareSpec(o schema.Observation) bool {
+	joined := strings.Join([]string{o.Text, o.Situation, o.Choice, o.Object}, " ")
+	return unitMetaDevRe.MatchString(joined) ||
+		strings.Contains(joined, "send_message") ||
+		strings.Contains(joined, "report_to_supervisor") ||
+		strings.Contains(joined, "conversation_send")
 }
 
 // fixWording is the language check of a daily/8 answer (design 5.0) before anything else: facts and observations
 // whose wording is not mainly in the target language, or speaks of the user as "I", "owner" or by name, are asked
 // for once more (fix, one call for the answer); the rewritten wording replaces the old in out. It returns which were
 // rewritten ("f<i>" for facts, "o<i>" for observations). Whatever is still wrong is rejected by the checks after.
-func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewriter, run *store.Run) map[string]bool {
+// v2 carries extraction context tags: observations explicitly tagged non-real
+// are filtered before entry conversion, so they are never sent to the
+// wording-rewrite model (no wasted call, no rewrite_calls pollution).
+func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewriter, run *store.Run, v2 []extractObsNorm) map[string]bool {
 	lang := c.language()
 	in := schema.RewriteInput{Language: lang, UserWord: norm.UserWord(lang)}
 	add := func(i int, fields map[string]*string) {
@@ -782,6 +1100,9 @@ func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewrit
 		add(-1-i, factFields(&out.Facts[i])) // facts are numbered below zero
 	}
 	for i := range out.Observations {
+		if i < len(v2) && v2[i].NonReal {
+			continue // NonReal observations are dropped before any Entry; do not rewrite their wording
+		}
 		add(i, obsFields(&out.Observations[i]))
 	}
 	done := map[string]bool{}
@@ -814,24 +1135,261 @@ func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewrit
 	return done
 }
 
+// quoteEventKey returns the canonical (day, ref, norm.Q(quote)) identity for single-primary-domain enforcement.
+func quoteEventKey(day, ref, quote string) string {
+	d := strings.TrimSpace(day)
+	if len(d) >= 10 {
+		d = d[:10]
+	}
+	r := strings.TrimSpace(ref)
+	q := norm.Q(quote)
+	if d == "" || r == "" || q == "" {
+		return ""
+	}
+	return d + "\x00" + r + "\x00" + q
+}
+
+func entryQuoteEventKeys(st *store.State, e *entry.Entry) []string {
+	if e == nil || len(e.Evidence) == 0 {
+		return nil
+	}
+	var out []string
+	for _, ev := range e.Evidence {
+		q := ev.Quote
+		if q == "" && st != nil {
+			q = st.QuoteOf(ev)
+		}
+		if k := quoteEventKey(ev.Day, ev.Ref, q); k != "" && !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func existingPrimaryDomainsForUnit(st *store.State, day, ref string) map[string]string {
+	out := map[string]string{}
+	if st == nil || day == "" || ref == "" {
+		return out
+	}
+	d := day
+	if len(d) >= 10 {
+		d = d[:10]
+	}
+	for _, id := range sortedKeys(st.Entries) {
+		e := st.Entries[id]
+		if e == nil || !e.Live() || (e.Domain != entry.Work && e.Domain != entry.Life) {
+			continue
+		}
+		if e.First != "" && d < e.First {
+			continue
+		}
+		if e.Last != "" && d > e.Last {
+			continue
+		}
+		for _, ev := range e.Evidence {
+			evDay := strings.TrimSpace(ev.Day)
+			if len(evDay) >= 10 {
+				evDay = evDay[:10]
+			}
+			if evDay != d || strings.TrimSpace(ev.Ref) != ref {
+				continue
+			}
+			if k := quoteEventKey(evDay, ev.Ref, st.QuoteOf(ev)); k != "" {
+				if prev, exists := out[k]; !exists || (prev != entry.Work && e.Domain == entry.Work) {
+					out[k] = e.Domain
+				}
+			}
+		}
+	}
+	return out
+}
+
+func resolvePrimaryDomainForEvent(u *Unit, cands []*entry.Entry) string {
+	hasWork := false
+	hasLife := false
+	hasWorkMethod := false
+	hasLifePersonal := false
+	space := ""
+	if u != nil {
+		space = strings.TrimSpace(u.Meta.Space)
+	}
+	for _, e := range cands {
+		if e == nil {
+			continue
+		}
+		if e.Domain == entry.Work {
+			hasWork = true
+		} else if e.Domain == entry.Life {
+			hasLife = true
+		}
+		if entry.IsWorkMethodFacet(e.Facet) {
+			hasWorkMethod = true
+		} else if len(e.Cats()) > 0 || isPersonalLifeSpace(space) || isLifePersonaType(e.Facet, e.Type) {
+			hasLifePersonal = true
+		}
+	}
+	if hasWork && !hasLife {
+		return entry.Work
+	}
+	if hasLife && !hasWork {
+		return entry.Life
+	}
+	if hasWorkMethod {
+		return entry.Work
+	}
+	if hasLifePersonal {
+		return entry.Life
+	}
+	return entry.Work
+}
+
+func sameQuoteEventTwin(a, b *entry.Entry, domainConflicted bool) bool {
+	if a == nil || b == nil || a.Facet != b.Facet || a.Person != b.Person {
+		return false
+	}
+	if norm.Q(a.Text) == norm.Q(b.Text) {
+		return true
+	}
+	if norm.Q(a.Choice) != "" && norm.Q(a.Choice) == norm.Q(b.Choice) {
+		return true
+	}
+	if norm.Jaccard(a.Text, b.Text) >= 0.45 || norm.Overlap(a.Text, b.Text) >= 0.65 {
+		return true
+	}
+	if domainConflicted && strings.EqualFold(strings.TrimSpace(a.Type), strings.TrimSpace(b.Type)) {
+		return true
+	}
+	return false
+}
+
 // ingestObservations checks a daily/8 answer's observations and keeps what passes as entries. The wording was
 // asked for again already (fixWording): what is still not in the language is dropped.
 func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier string, obs []schema.Observation, owner []string,
-	rewritten map[string]bool, done *store.Done, run *store.Run) {
+	rewritten map[string]bool, done *store.Done, run *store.Run, v2 []extractObsNorm) {
 	lang := c.language()
+	checked := make([]observation, len(obs))
+	origDomain := make([]string, len(obs))
+	eventCands := map[string][]*entry.Entry{}
 	for i, o := range obs {
+		var nv extractObsNorm
+		if i < len(v2) {
+			nv = v2[i]
+		}
+		// Non-real context hard filter: an observation explicitly tagged
+		// hypothetical|quote|test|joke|fiction is kept in the raw stored answer for
+		// audit (PutRaw happens before ingest) but never reaches checkObservation,
+		// so no Entry is built or updated. Absent/invalid ctx defaults to ordinary context.
+		if nv.NonReal {
+			checked[i] = observation{rej: obsNonRealContext, note: nv.Ctx}
+			run.Counts["obs_filtered_ctx"]++
+			run.Counts["obs_filtered_ctx:"+nv.Ctx]++
+			continue
+		}
 		r := c.checkObservation(w, u, k, tier, o)
 		if r.rej == "" {
-			checked := o
-			checked.Text = r.e.Text // checkObservation may have synthesized Text from Object/Pitfall/Fix; check that text
-			if rej := wordingCheck(obsFields(&checked), lang, owner); rej != "" {
+			co := o
+			co.Text = r.e.Text // checkObservation may have synthesized Text from Object/Pitfall/Fix; check that text
+			if rej := wordingCheck(obsFields(&co), lang, owner); rej != "" {
 				r = observation{rej: rej}
-			} else if rewritten[fmt.Sprintf("o%d", i)] {
-				r.e.Flags = append(r.e.Flags, flagRewritten)
-				run.Counts["obs_rewritten"]++
+			} else {
+				if rewritten[fmt.Sprintf("o%d", i)] {
+					r.e.Flags = append(r.e.Flags, flagRewritten)
+					run.Counts["obs_rewritten"]++
+				}
+				// Project the optional contract-v2 envelope onto the entry and its
+				// evidence rows (kind/vt/qual -> Entry; chg/unc -> Evidence).
+				applyExtractV2(r.e, nv)
 			}
 		}
-		c.keepObservation(u, o, r, done, run)
+		if r.rej == "" && r.e != nil {
+			// Keep the answer's own prompt version so replaying an older stored
+			// answer is not relabeled with the current prompt.
+			r.e.OriginVersion = entryOriginVersion(done.Prompt)
+			// Scope-default transition marker: computed after scopesOf so the marker is
+			// true iff the entry actually carries ScopeGlobal and a daily/21+
+			// answer stated no place (empty or "always"); older replays stay false.
+			r.e.ScopeDefaulted = scopeDefaultedAtBirth(done.Prompt, o.Scope, r.e.Scopes)
+		}
+		if r.rej == "" && r.domainInferred {
+			run.Counts["obs_domain_inferred"]++
+		}
+		checked[i] = r
+		if r.rej == "" && r.e != nil {
+			origDomain[i] = r.e.Domain
+			for _, ek := range entryQuoteEventKeys(c.state(), r.e) {
+				eventCands[ek] = append(eventCands[ek], r.e)
+			}
+		}
+	}
+
+	// Enforce single primary domain per (day, ref, norm.Q(quote)) across existing state and this batch.
+	primaryByEvent := existingPrimaryDomainsForUnit(c.state(), u.Day, u.Ref)
+	eventConflicted := map[string]bool{}
+	for ek, cands := range eventCands {
+		seenDom := map[string]bool{}
+		for _, cand := range cands {
+			seenDom[cand.Domain] = true
+		}
+		if prev, exists := primaryByEvent[ek]; exists {
+			seenDom[prev] = true
+		} else {
+			primaryByEvent[ek] = resolvePrimaryDomainForEvent(u, cands)
+		}
+		if len(seenDom) >= 2 {
+			eventConflicted[ek] = true
+		}
+	}
+
+	type keptRef struct {
+		e *entry.Entry
+	}
+	keptByEvent := map[string][]keptRef{}
+	for i, o := range obs {
+		r := checked[i]
+		if r.rej != "" || r.e == nil {
+			var nv extractObsNorm
+			if i < len(v2) {
+				nv = v2[i]
+			}
+			c.keepObservation(u, o, r, done, run, nv)
+			continue
+		}
+		eks := entryQuoteEventKeys(c.state(), r.e)
+		conflicted := false
+		for _, ek := range eks {
+			if pd := primaryByEvent[ek]; pd != "" && r.e.Domain != pd {
+				r.e.Domain = pd
+				run.Counts["obs_domain_unified"]++
+			}
+			if eventConflicted[ek] {
+				conflicted = true
+			}
+		}
+		// Collapse duplicate work+life split twins citing the exact same (day, ref, norm.Q(quote)).
+		dup := false
+		for _, ek := range eks {
+			for _, prev := range keptByEvent[ek] {
+				if sameQuoteEventTwin(prev.e, r.e, conflicted || origDomain[i] != prev.e.Domain) {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				break
+			}
+		}
+		if dup {
+			run.Counts["obs_domain_deduped"]++
+			continue
+		}
+		for _, ek := range eks {
+			keptByEvent[ek] = append(keptByEvent[ek], keptRef{e: r.e})
+		}
+		var nv extractObsNorm
+		if i < len(v2) {
+			nv = v2[i]
+		}
+		c.keepObservation(u, o, r, done, run, nv)
 	}
 }
 
@@ -847,7 +1405,7 @@ func problemText(code string) string {
 }
 
 // keepObservation records one checked observation: the entry, or its rejection.
-func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, done *store.Done, run *store.Run) {
+func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, done *store.Done, run *store.Run, nv extractObsNorm) {
 	facet := strings.TrimSpace(o.Facet)
 	if r.rej != "" {
 		c.reject(done, "obs:"+facet, r.rej, withMissing(o.Text, r.note), u.Day)
@@ -855,12 +1413,65 @@ func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, 
 		run.Counts["obs_rejected:"+r.rej]++
 		return
 	}
-	if id := c.Observe(r.e, run.ID); id == "" {
+	id := c.Observe(r.e, run.ID)
+	if id == "" {
 		run.Counts["obs_tombstoned"]++
 		return
 	}
+	// Envelope passthrough on the update path: when the observation merged into an
+	// existing entry (same facet/grain/text/person), the sighting merge appends
+	// evidence but does not own envelope conflict resolution (settlement owns
+	// Succeed/fuse logic). Fill kind/vt/qual only where the stored entry still
+	// lacks them so extraction envelope fields reach updated entries too; an
+	// existing envelope is never overwritten here. The observation-level chg/unc
+	// flags travel with the appended evidence rows.
+	c.fillExtractV2Envelope(id, nv)
 	run.Counts["obs_kept"]++
 	run.Counts["obs:"+facet]++
+}
+
+// fillExtractV2Envelope back-fills missing v2 extraction envelope fields on a stored
+// entry after a sighting merge. It is conservative first-writer-wins and never
+// changes an existing kind/vt/qual (conflict resolution belongs to settlement).
+//
+// Every write goes through c.mutateEntry (store.MutateEntry): when a COW
+// snapshot has been published and the entry belongs to a published generation
+// it is deep-cloned and installed before mutation, and the cold-tier dirty mark
+// is set. Reading c.St.S.Entries[id] directly and mutating that pointer would
+// either modify a published read-only snapshot in place (data race) or skip
+// the dirty tracking that persists the update.
+func (c *Curator) fillExtractV2Envelope(id string, nv extractObsNorm) {
+	if c == nil || c.St == nil || c.St.S == nil || id == "" {
+		return
+	}
+	existing := c.St.S.Entries[id]
+	if existing == nil {
+		return
+	}
+	// Read-only need check against the current map pointer; the actual write
+	// target is the COW-writable copy returned by mutateEntry.
+	needKind := nv.Kind != "" && existing.Kind == ""
+	needVT := nv.Vt != nil && existing.Vt == nil
+	needQual := nv.Qual != "" && existing.Qual == ""
+	if !needKind && !needVT && !needQual {
+		return
+	}
+	e := c.mutateEntry(id)
+	if e == nil {
+		return
+	}
+	if needKind {
+		e.Kind = nv.Kind
+	}
+	if needVT {
+		// Copy the ValidTime block so the stored entry never shares the
+		// per-ingest normalized norm's pointer.
+		vt := *nv.Vt
+		e.Vt = &vt
+	}
+	if needQual {
+		e.Qual = nv.Qual
+	}
 }
 
 // worldEntry makes the ⑤ entry of a fact kept by the daily pass (daily/8): the claim, its kind, what it is about, its
@@ -881,9 +1492,16 @@ func (c *Curator) worldEntry(u *Unit, k *known, w *verify.Window, it schema.Item
 	}
 	e := &entry.Entry{Facet: entry.World, Grain: entry.Action, Type: it.Kind, Text: strings.TrimSpace(it.Claim), Subject: subject,
 		Impact:       entry.Impact{Moment: strings.TrimSpace(it.Moment), Action: strings.TrimSpace(it.Impact), Object: strings.TrimSpace(it.ImpactObject)},
-		SingleSource: true, Domain: domain, Evidence: c.entryEvidence(u, att, nil),
+		SingleSource: true, Domain: domain, Evidence: c.entryEvidenceWith(u, k, w, false, att, nil),
 		Origin: unitOrigin(u.Ref), OriginVersion: schema.DailyPrompt + "@" + schema.Ruleset, Flags: flags,
 		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}}
+	if rb := strings.TrimSpace(it.ReportedBy); rb != "" {
+		for i := range e.Evidence {
+			if e.Evidence[i].Reported && e.Evidence[i].ReportedBy == "" {
+				e.Evidence[i].ReportedBy = rb
+			}
+		}
+	}
 	tagCategories(e, cats)
 	e.TagSpace(u.Meta.Space)
 	return e

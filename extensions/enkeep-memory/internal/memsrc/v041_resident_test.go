@@ -36,8 +36,9 @@ func TestClampResidentBytes(t *testing.T) {
 	}
 }
 
-// In 4 KB the six profile-core lines and at least nine of eleven core principles fit beside the contracts (the
-// rehearsal's sizes: profile 110-190 B, principles 110-320 B, contracts 80-170 B); 8 and 16 KB hold more, never over.
+// Under v0.6 AllocateStandingBudget(B), 4 KB strictly caps Band 1B [画] at <=12% (<=3 lines) and prioritizes
+// Band 2 contracts (~48%+), while 16 KB fits all 6 profile lines, all 11 principles, and all 5 hard contracts;
+// legacy v0.5 mode preserves the 4 KB 6-profile / 9-principle distribution for A/B comparison.
 func TestResidentSharesFitProfileCoreAndPrinciples(t *testing.T) {
 	var cs []Candidate
 	for i, n := range []int{136, 169, 114, 193, 135, 156} {
@@ -53,6 +54,7 @@ func TestResidentSharesFitProfileCoreAndPrinciples(t *testing.T) {
 		cs = append(cs, c)
 	}
 	for _, room := range []int{4096, 8192, 16384} {
+		alloc := AllocateStandingBudget(room)
 		got := ResidentWithin(cs, room, ResidentMostFor(room))
 		n := map[string]int{}
 		bytes := map[string]int{}
@@ -67,22 +69,46 @@ func TestResidentSharesFitProfileCoreAndPrinciples(t *testing.T) {
 			}
 		}
 		if total > room {
-			t.Errorf("room %d: %d bytes", room, total)
+			t.Errorf("room %d: %d bytes > %d", room, total, room)
 		}
-		if n[BucketProfile] != 6 {
-			t.Errorf("room %d: profile lines = %d, want all 6 (%v)", room, n[BucketProfile], n)
+		if n[BucketProfile] == 0 || n[BucketProfile] > alloc.MaxProfileLines {
+			t.Errorf("room %d: profile lines = %d, want in [1, %d] (%v)", room, n[BucketProfile], alloc.MaxProfileLines, n)
 		}
-		if n[BucketPrinciple] < 9 {
-			t.Errorf("room %d: principle lines = %d, want >= 9 (%v)", room, n[BucketPrinciple], n)
+		if n[BucketPrinciple] == 0 {
+			t.Errorf("room %d: principles starved (%v)", room, n)
 		}
-		if n[BucketContract] == 0 || hard == 0 || hard > HardContractLimit {
-			t.Errorf("room %d: contracts = %d, hard tags = %d", room, n[BucketContract], hard)
+		if n[BucketContract] == 0 || hard == 0 || hard > HardContractLimitFor(room) {
+			t.Errorf("room %d: contracts = %d, hard tags = %d (max %d)", room, n[BucketContract], hard, HardContractLimitFor(room))
 		}
-		if room == 4096 && bytes[BucketContract] < int(float64(room)*0.28) {
-			t.Errorf("4 KB: contracts squeezed to %d B", bytes[BucketContract])
+		if room == 4096 {
+			if float64(bytes[BucketProfile])/float64(room) > 0.12 {
+				t.Errorf("4 KB: [画] exceeded 12%% cap: %d B (%.2f%%)", bytes[BucketProfile], 100*float64(bytes[BucketProfile])/float64(room))
+			}
+			if bytes[BucketContract] < alloc.Cap2 {
+				t.Errorf("4 KB: contracts squeezed to %d B (want >= %d B)", bytes[BucketContract], alloc.Cap2)
+			}
 		}
-		if room == 16384 && n[BucketPrinciple] != 11 {
-			t.Errorf("16 KB: principle lines = %d, want all 11", n[BucketPrinciple])
+		if room == 16384 {
+			if n[BucketProfile] != 6 {
+				t.Errorf("16 KB: profile lines = %d, want all 6 (%v)", n[BucketProfile], n)
+			}
+			if hard != 5 {
+				t.Errorf("16 KB: hard tags = %d, want all 5 (within 16 KB cap %d)", hard, HardContractLimitFor(room))
+			}
+			if n[BucketPrinciple] != 11 {
+				t.Errorf("16 KB: principle lines = %d, want all 11", n[BucketPrinciple])
+			}
+		}
+		// Legacy v0.5 mode still satisfies the original v0.4.1/v0.5 6-profile / >=9-principle regression test.
+		gotV05, _ := ResidentWithinWithOptions(cs, room, ResidentMostFor(room), ResidentOptions{AllocMode: StandingAllocV05})
+		n05 := map[string]int{}
+		total05 := 0
+		for _, c := range gotV05 {
+			n05[c.Bucket]++
+			total05 += len(c.Text) + residentOverhead
+		}
+		if total05 > room || n05[BucketProfile] != 6 || n05[BucketPrinciple] < 9 {
+			t.Errorf("v05 mode room %d: total=%d profile=%d principle=%d", room, total05, n05[BucketProfile], n05[BucketPrinciple])
 		}
 	}
 }
@@ -98,14 +124,14 @@ func TestStandingTagsShort(t *testing.T) {
 			t.Errorf("tag %q is %d bytes, want 5", tag, len(tag))
 		}
 	}
-	for _, s := range []string{"[原]先小样本验证", "【原则】先小样本验证", "【画像】先小样本验证", "[硬]先小样本验证"} {
-		if StripStandingTag(s) != "先小样本验证" {
+	for _, s := range []string{"[原]先小块地试种", "【原则】先小块地试种", "【画像】先小块地试种", "[硬]先小块地试种"} {
+		if StripStandingTag(s) != "先小块地试种" {
 			t.Errorf("StripStandingTag(%q) = %q", s, StripStandingTag(s))
 		}
 	}
 }
 
-// Cold start: three wordings of "逐条对照验收标准给证据" stand as one line; different rules that merely share a few words
+// Cold start: three wordings of "逐个对照标签清单核对果酱" stand as one line; different rules that merely share a few words
 // both stand.
 func TestColdStartDedupNearDuplicateContracts(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{}}
@@ -115,12 +141,12 @@ func TestColdStartDedupNearDuplicateContracts(t *testing.T) {
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
 			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/" + id, Day: "2026-11-25", Who: entry.WhoSelf, Quote: "q " + id}}}
 	}
-	add("i-aaaaaaaa01", "用户要求交付时先给一句话结论，再逐条列证据，并按验收标准说明证据（PR 链接、CI 结果、截图、线上验证命令和输出）；做不到的要说清原因和需要谁决定。", 5)
-	add("i-aaaaaaaa02", "用户要求未满足的验收项照实写，并说明原因、补齐条件、补齐时是否需要人管；做不到的要说清为什么、要谁决定，逐条给证据。", 4)
-	add("i-aaaaaaaa03", "用户要求完成后逐条对照验收标准说明证据，做不到的要说清楚原因和需要谁来决定。", 3)
-	add("i-aaaaaaaa04", "用户要求写长文前先给大纲或骨架并对齐，不接受从素材直接跳到草稿。", 3)
-	add("i-aaaaaaaa05", "用户在验收中要求没验证到的项必须写明，不能含糊带过。", 3)
-	add("i-aaaaaaaa06", "用户反感排版里的 AI 味，要求用自然段落与清晰脉络，不滥用章节标题。", 3)
+	add("i-aaaaaaaa01", "用户要求装罐时先贴一张总标签，再逐个对照标签清单核对果酱，并按清单写明内容（水果品种、熬制日期、糖度、净含量和保质期）；标不全的要写清缺了哪项和该由谁补。", 5)
+	add("i-aaaaaaaa02", "用户要求没贴全的罐子照实挑出来，并写明缺的项目、补贴方式、补贴时是否需要店长看；标不全的要写清缺了什么、该由谁补，逐个对照标签清单。", 4)
+	add("i-aaaaaaaa03", "用户要求装罐完成后逐个对照标签清单核对果酱，标不全的要写清缺了哪项和该由谁来补。", 3)
+	add("i-aaaaaaaa04", "用户要求烤整盘饼干前先试烤两三块并调好火候，不接受直接把整盘送进烤炉。", 3)
+	add("i-aaaaaaaa05", "用户在装罐中要求没拧紧的盖子必须重新拧好，不能随手放过。", 3)
+	add("i-aaaaaaaa06", "用户反感花坛里的塑料假花，要求用应季鲜花与错落层次，不滥用彩色石子。", 3)
 
 	res, _, err := PageWith(st, nil, nil, Params{Contribution: "memory", Limit: 50, ResidentBytes: 4096})
 	if err != nil {
@@ -139,14 +165,14 @@ func TestColdStartDedupNearDuplicateContracts(t *testing.T) {
 		}
 	}
 	if dups != 1 {
-		t.Errorf("acceptance-evidence wordings standing = %d, want 1 (%v)", dups, stood)
+		t.Errorf("jar-label wordings standing = %d, want 1 (%v)", dups, stood)
 	}
 	for _, id := range []string{"i-aaaaaaaa04", "i-aaaaaaaa05", "i-aaaaaaaa06"} {
 		if !stood[id] {
 			t.Errorf("distinct rule %s was deduplicated away (%v)", id, stood)
 		}
 	}
-	if coldAlike("用户要求助手先给结论", "用户要求助手先跑测试") {
+	if coldAlike("用户要求助手先浇花", "用户要求助手先剪枝") {
 		t.Error("two short different rules read as one")
 	}
 }

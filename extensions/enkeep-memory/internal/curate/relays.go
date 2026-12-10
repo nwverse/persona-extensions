@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 )
 
-// Speakers in three values (design v2 §4.2, 0.2.0-beta.38): a task prompt or a relay Persona typed into an agent
+// Speakers in three values: a task prompt or a relay Persona typed into an agent
 // session is not the user's, but the user's own words it relays are. The sources write each such claim as a line of
 // its own (srcs.SpeakerRelayCand); here, once the day's units are all read, a claim is kept as the user's words
 // when what the user really said bears it out: one of the day's own lines of the user (speaker norm.Me, not itself
@@ -90,7 +90,7 @@ func relayVerified(claim string, own []string) bool {
 	return false
 }
 
-// ledgerQuotes are the quotes of the hub's ledger entries by the user (design v2 §5.1, appendix D I1): read when the
+// ledgerQuotes are the quotes of the hub's ledger entries by the user: read when the
 // hub has the ledger, skipped without a word when it does not (an older hub, no route, no scope).
 func (c *Curator) ledgerQuotes(ctx context.Context) []string {
 	lr, ok := c.Hub.(hubapi.LedgerReader)

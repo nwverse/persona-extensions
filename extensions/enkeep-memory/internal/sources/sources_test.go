@@ -107,7 +107,7 @@ func (h *hub) TodoDecisions(context.Context, string) ([]hubapi.Decision, error) 
 }
 
 func (h *hub) AboutMe(context.Context) (string, error) {
-	return "I work on project-x.\nI prefer short answers.", nil
+	return "I work on project-x.\nPlot B gets the afternoon sun.", nil
 }
 
 func (h *hub) Memories(context.Context, bool) ([]hubapi.MemoryFile, error) {
@@ -249,7 +249,7 @@ func TestAgentsReadFoldedIncrementally(t *testing.T) {
 		t.Errorf("S3 volumes: %+v", st.Sources["S3/agents"])
 	}
 	if a := st.Sources["S3/agents"]; !a.Available || a.Waiting != "H3" {
-		t.Errorf("folds without error counts: S3 waits for H3: %+v", a)
+		t.Errorf("folds without error counts: S3 waits for hub fold metadata: %+v", a)
 	}
 	if strings.Join(st.ActiveDays, ",") != "2026-11-03,2026-11-04" {
 		t.Errorf("active days: %v", st.ActiveDays)
@@ -360,7 +360,7 @@ func TestUserSessionNotTheUsersWords(t *testing.T) {
 		items: []hubapi.Item{
 			{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "部署验证：请只回复 OK，不要调用任何工具。"},
 			{Seq: 2, At: at(3, 10), Kind: hubapi.KindUser, Text: "（占位主管经主对话转）把占位服务升级到最新"},
-			{Seq: 3, At: at(3, 11), Kind: hubapi.KindUser, Text: "<pasted_content id=\"p1\">用简体中文，直接做，不进计划模式。</pasted_content id=\"p1\">"},
+			{Seq: 3, At: at(3, 11), Kind: hubapi.KindUser, Text: "<pasted_content id=\"p1\">用粗盐腌，直接晒，不进冷库。</pasted_content id=\"p1\">"},
 			{Seq: 4, At: at(3, 11), Kind: hubapi.KindUser, Text: "照这个做 <pasted_content id=\"p2\">占位材料</pasted_content id=\"p2\">"},
 		},
 	}
@@ -408,7 +408,7 @@ func TestSegment(t *testing.T) {
 	}
 }
 
-// Cards: a private card is never read; the assistant's card goes to asks/<day>; a range without H3 is noted.
+// Cards: a private card is never read; the assistant's card goes to asks/<day>; a range without hub paging is noted.
 func TestAsksAndPrivacy(t *testing.T) {
 	h := &hub{items: sessionItems()}
 	s := With(&kb{}, h, time.UTC)
@@ -581,5 +581,378 @@ func TestRecordingsSwitchAndPrivate(t *testing.T) {
 	s.End(st, "2026-11-04", 0)
 	if r := st.Sources["S11/recordings"]; r.Missing != "off" {
 		t.Errorf("K11 off on the card: %+v", r)
+	}
+}
+
+// diagHub implements hubapi.ItemsPagedHub for testing per-session ReadErr, Truncated, EmptyReason,
+// SessionClass classification, and cross-day fold cache reuse.
+type diagHub struct {
+	hubapi.None
+	sessions  []hubapi.Session
+	bySession map[string]hubapi.ItemsPage
+	errBySess map[string]error
+	calls     map[string]int
+}
+
+func (d *diagHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error) {
+	return d.sessions, nil
+}
+
+func (d *diagHub) Items(ctx context.Context, machine, session string, q hubapi.ItemsQuery) ([]hubapi.Item, error) {
+	p, err := d.ItemsPaged(ctx, machine, session, q)
+	return p.Items, err
+}
+
+func (d *diagHub) ItemsPaged(_ context.Context, machine, session string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
+	id := machine + "/" + session
+	if d.calls == nil {
+		d.calls = map[string]int{}
+	}
+	d.calls[id]++
+	if err := d.errBySess[id]; err != nil {
+		return hubapi.ItemsPage{}, err
+	}
+	return d.bySession[id], nil
+}
+
+func TestSeenSessionDiagnosticsAndCrossDayFoldCache(t *testing.T) {
+	dh := &diagHub{
+		sessions: []hubapi.Session{
+			{Machine: "m1", ID: "s-fail", Title: "broken-session", Agent: "claude", Started: at(3, 8), Updated: at(4, 12)},
+			{Machine: "m1", ID: "s-trunc", Title: "reflection-chat", Agent: "dsh", Project: "/workspace/notes-hub", Started: at(3, 8), Updated: at(4, 12)},
+			{Machine: "m1", ID: "s-empty", Title: "archived-web", Agent: "dsh", Archived: true, Started: at(3, 8), Updated: at(4, 12)},
+			{Machine: "m1", ID: "s-disp", Title: "task-worker", Agent: "codex", ByPersona: true, Started: at(3, 8), Updated: at(4, 12)},
+		},
+		errBySess: map[string]error{
+			"m1/s-fail": errors.New("hub 504: timeout"),
+		},
+		bySession: map[string]hubapi.ItemsPage{
+			"m1/s-trunc": {
+				Truncated: true,
+				Pages:     500,
+				Items: []hubapi.Item{
+					{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "我最近在整理阳台花园的种植记录和换盆时间表，想把每盆情况理清楚。"},
+					{Seq: 2, At: at(3, 10), Kind: hubapi.KindAgent, Text: "我们可以按花草种类与盆的大小分开整理。"},
+					{Seq: 3, At: at(4, 9), Kind: hubapi.KindUser, Text: "对我来说记录要能对上每一次浇水，不要凭空补写，也不要把一次换盆当成每年都换。"},
+				},
+			},
+			"m1/s-empty": {Items: nil},
+			"m1/s-disp": {
+				Items: []hubapi.Item{
+					{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "Execute dispatched task and call report_to_supervisor."},
+				},
+			},
+		},
+	}
+
+	s := With(&kb{}, dh, time.UTC)
+	st := &store.State{}
+	ctx := context.Background()
+
+	s.Begin(st, "2026-11-03")
+	if _, err := s.Recent(ctx, day3, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	// Reading failed session does not abort the day, and healthy sessions still succeed.
+	_ = dayLines(t, s, "agents/m1/s-fail", "2026-11-03")
+	lines := dayLines(t, s, "agents/m1/s-trunc", "2026-11-03")
+	if len(lines) == 0 {
+		t.Fatal("expected lines from s-trunc")
+	}
+	_ = dayLines(t, s, "agents/m1/s-empty", "2026-11-03")
+	_ = dayLines(t, s, "agents/m1/s-disp", "2026-11-03")
+
+	// Get(KindAgents) exposes project/agent/workspace/session_class/by_persona metadata & tags.
+	detail, err := s.Get(ctx, KindAgents, "m1/s-trunc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := kbsrc.DecodeMeta(detail)
+	if !strings.Contains(strings.Join(m.Tags, ","), "session_class:direct_human") ||
+		!strings.Contains(strings.Join(m.Tags, ","), "workspace:notes-hub") {
+		t.Errorf("s-trunc meta tags missing v0.5 metadata: %v", m.Tags)
+	}
+	dispDetail, _ := s.Get(ctx, KindAgents, "m1/s-disp")
+	dispMeta := kbsrc.DecodeMeta(dispDetail)
+	if !strings.Contains(strings.Join(dispMeta.Tags, ","), "by_persona") ||
+		!strings.Contains(strings.Join(dispMeta.Tags, ","), "session_class:dispatched_task") {
+		t.Errorf("s-disp meta tags missing dispatched metadata: %v", dispMeta.Tags)
+	}
+
+	s.End(st, "2026-11-03", 3)
+
+	// Per-session diagnostics persisted cleanly (never silently swallowed by later healthy sessions).
+	if fail := st.SeenSessions["m1/s-fail"]; fail == nil || !strings.Contains(fail.ReadErr, "504") || fail.ReadErrAt == "" || !fail.HasReadIssue() {
+		t.Fatalf("s-fail ReadErr not recorded: %+v", fail)
+	}
+	if tr := st.SeenSessions["m1/s-trunc"]; tr == nil || !tr.Truncated || tr.ItemsRead != 3 || tr.SessionClass != entry.SessionDirectHuman || tr.ReadErr != "" {
+		t.Fatalf("s-trunc diagnostics mismatch: %+v", tr)
+	}
+	if em := st.SeenSessions["m1/s-empty"]; em == nil || em.EmptyReason != "archived_empty" || !em.HasReadIssue() {
+		t.Fatalf("s-empty EmptyReason not recorded: %+v", em)
+	}
+	if dp := st.SeenSessions["m1/s-disp"]; dp == nil || dp.SessionClass != entry.SessionDispatchedTask {
+		t.Fatalf("s-disp SessionClass mismatch: %+v", dp)
+	}
+
+	// Cross-day fold cache: rerunning two days behind the committed cursor reuses the full folded page
+	// without issuing duplicate hub fetches.
+	st.Cursors["S3/m1/s-trunc"] = "3|2026-11-04"
+	dh.calls["m1/s-trunc"] = 0
+	s.Begin(st, "2026-11-03")
+	_, _ = s.Recent(ctx, day3, time.Time{})
+	_ = dayLines(t, s, "agents/m1/s-trunc", "2026-11-03")
+	s.End(st, "2026-11-03", 1)
+	s.Begin(st, "2026-11-04")
+	_, _ = s.Recent(ctx, at(4, 0), time.Time{})
+	linesDay4 := dayLines(t, s, "agents/m1/s-trunc", "2026-11-04")
+	s.End(st, "2026-11-04", 1)
+	if len(linesDay4) == 0 {
+		t.Fatal("expected cached day 4 lines from s-trunc")
+	}
+	if dh.calls["m1/s-trunc"] != 1 {
+		t.Errorf("expected cross-day fold cache to issue 1 fetch across 2 rerun days, got %d", dh.calls["m1/s-trunc"])
+	}
+}
+
+type richKB struct {
+	kb
+	details map[string]wire.KBDetail
+}
+
+func (r *richKB) Get(_ context.Context, kind, id string) (wire.KBDetail, error) {
+	if d, ok := r.details[kind+"/"+id]; ok {
+		return d, nil
+	}
+	return wire.KBDetail{}, kbsrc.ErrNotFound
+}
+
+// Verify countGet counts Minutes/Recap/Meta bytes for recordings/docs/meetings/events
+// while excluding projects/people lookups so knownEntities alias reads never inflate S8/projects.
+func TestCountGetMinutesRecapMetaAndExcludesProjects(t *testing.T) {
+	rk := &richKB{details: map[string]wire.KBDetail{
+		"recordings/rec-min": {
+			Kind:    "recordings",
+			ID:      "rec-min",
+			Meta:    json.RawMessage(`{"id":"rec-min"}`),
+			Minutes: json.RawMessage(`{"title":"weekly sync","markdown":"# Notes\n- Decision A"}`),
+		},
+		"recordings/rec-recap": {
+			Kind:  "recordings",
+			ID:    "rec-recap",
+			Meta:  json.RawMessage(`{"id":"rec-recap"}`),
+			Recap: json.RawMessage(`{"summary":"Daily recap summary text"}`),
+		},
+		"docs/doc-1": {
+			Kind: "docs",
+			ID:   "doc-1",
+			Meta: json.RawMessage(`{"id":"doc-1","source":"lark","title":"Design Spec","content":"Detailed architecture notes"}`),
+		},
+		"projects/proj-1": {
+			Kind:    "projects",
+			ID:      "proj-1",
+			Meta:    json.RawMessage(`{"id":"proj-1","aliases":["alpha"]}`),
+			Summary: "Project alpha summary read during alias lookup",
+		},
+		"people/person-1": {
+			Kind:    "people",
+			ID:      "person-1",
+			Meta:    json.RawMessage(`{"id":"person-1","aliases":["Kappa"]}`),
+			Summary: "Person summary read during speaker lookup",
+		},
+	}}
+	s := With(rk, hubapi.None{}, time.UTC)
+	st := &store.State{}
+	ctx := context.Background()
+	s.Begin(st, "2026-11-29")
+	for _, pair := range [][2]string{
+		{"recordings", "rec-min"},
+		{"recordings", "rec-recap"},
+		{"docs", "doc-1"},
+		{"projects", "proj-1"},
+		{"people", "person-1"},
+	} {
+		if _, err := s.Get(ctx, pair[0], pair[1]); err != nil {
+			t.Fatalf("Get %s/%s: %v", pair[0], pair[1], err)
+		}
+	}
+	s.End(st, "2026-11-29", 3)
+
+	if rec := st.Sources["S11/recordings"]; rec == nil || rec.Units != 2 || rec.Bytes == 0 {
+		t.Fatalf("S11/recordings should count Minutes and Recap units/bytes: %+v", rec)
+	}
+	if lark := st.Sources["S8/lark"]; lark == nil || lark.Units != 1 || lark.Bytes == 0 {
+		t.Fatalf("S8/lark should count docs Meta content bytes: %+v", lark)
+	}
+	if proj := st.Sources["S8/projects"]; proj != nil && proj.Units > 0 {
+		t.Fatalf("S8/projects must not be inflated by projects Get lookups: %+v", proj)
+	}
+	if ppl := st.Sources["S8/people"]; ppl != nil && ppl.Units > 0 {
+		t.Fatalf("S8/people must not be inflated by people Get lookups: %+v", ppl)
+	}
+}
+
+type spyHub struct {
+	hub
+	sessionsCalls     int
+	interactionsCalls int
+	todosCalls        int
+	aboutCalls        int
+	memoriesCalls     int
+	ledgerCalls       int
+}
+
+func (s *spyHub) Sessions(ctx context.Context, since time.Time) ([]hubapi.Session, error) {
+	s.sessionsCalls++
+	return s.hub.Sessions(ctx, since)
+}
+
+func (s *spyHub) Interactions(ctx context.Context, q hubapi.InteractionsQuery) ([]hubapi.Interaction, error) {
+	s.interactionsCalls++
+	return s.hub.Interactions(ctx, q)
+}
+
+func (s *spyHub) Todos(ctx context.Context, since time.Time) ([]hubapi.Todo, error) {
+	s.todosCalls++
+	return s.hub.Todos(ctx, since)
+}
+
+func (s *spyHub) AboutMe(ctx context.Context) (string, error) {
+	s.aboutCalls++
+	return s.hub.AboutMe(ctx)
+}
+
+func (s *spyHub) Memories(ctx context.Context, include bool) ([]hubapi.MemoryFile, error) {
+	s.memoriesCalls++
+	return s.hub.Memories(ctx, include)
+}
+
+func (s *spyHub) Ledger(ctx context.Context, q hubapi.LedgerQuery) ([]hubapi.LedgerEntry, error) {
+	s.ledgerCalls++
+	return nil, nil
+}
+
+// TestRecentForKindsSkipsUnrequestedSources verifies that RunFast's RecentForKinds(["chats", "agents"])
+// only fetches chats and agent sessions without invoking asks, todos, about, assistant.memory, ledger,
+// or recording privacy lookups.
+func TestRecentForKindsSkipsUnrequestedSources(t *testing.T) {
+	k := &kb{
+		entries: []wire.KBEntry{
+			{Kind: "chats", ID: "persona-1", Name: "Assistant", Updated: at(3, 10)},
+			{Kind: "recordings", ID: "rec-1", Name: "Meeting", Updated: at(3, 11)},
+			{Kind: "docs", ID: "doc-1", Name: "Notes", Updated: at(3, 12)},
+		},
+	}
+	sh := &spyHub{}
+	s := With(k, sh, time.UTC)
+	s.Begin(&store.State{}, "2026-11-03")
+
+	got, err := s.RecentForKinds(context.Background(), day3, time.Time{}, []string{"chats", KindAgents})
+	if err != nil {
+		t.Fatalf("RecentForKinds: %v", err)
+	}
+	r := refs(got)
+	if !r["chats/persona-1"] || !r["agents/m1/s1"] {
+		t.Fatalf("missing expected chats/agents in %v", r)
+	}
+	for ref := range r {
+		if !strings.HasPrefix(ref, "chats/") && !strings.HasPrefix(ref, "agents/") {
+			t.Fatalf("unexpected non-chat/agent entry %q returned by RecentForKinds", ref)
+		}
+	}
+	if sh.sessionsCalls != 1 {
+		t.Fatalf("Sessions calls = %d, want 1", sh.sessionsCalls)
+	}
+	if sh.interactionsCalls != 0 || sh.todosCalls != 0 || sh.aboutCalls != 0 || sh.memoriesCalls != 0 || sh.ledgerCalls != 0 {
+		t.Fatalf("RecentForKinds unexpectedly queried skipped sources: asks=%d todos=%d about=%d mem=%d ledger=%d",
+			sh.interactionsCalls, sh.todosCalls, sh.aboutCalls, sh.memoriesCalls, sh.ledgerCalls)
+	}
+}
+
+// A5 regression: a runtime that omits ts on some records (a synthetic cursor-cli-like shape) must not
+// have those items silently dropped. A zero-timestamp item inherits the previous valid item's timestamp so
+// it stays in its day and keeps order; the line prefix carries the inherited time.
+func TestAgentDayZeroTimestampInheritsPrevious(t *testing.T) {
+	h := &hub{
+		sessions: []hubapi.Session{{Machine: "m1", ID: "nots", Title: "no-ts runtime session", Agent: "cursor-cli",
+			Started: at(3, 8), Updated: at(3, 11)}},
+		items: []hubapi.Item{
+			{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "please fix the flaky retry test"},
+			{Seq: 2, At: at(3, 9), Kind: hubapi.KindToolUse, Tool: "Bash", Text: `{"command":"go test ./..."}`, Call: "a"},
+			{Seq: 3, At: time.Time{}, Kind: hubapi.KindAgent, Text: "the retry now backs off exponentially"},
+			{Seq: 4, At: at(3, 10), Kind: hubapi.KindUser, Text: "thanks for the fix"},
+		},
+	}
+	s := With(&kb{}, h, time.UTC)
+	st := &store.State{}
+	if got := agentRefs(t, s, st, "2026-11-03"); !got["agents/m1/nots"] {
+		t.Fatalf("session not listed: %v", got)
+	}
+	lines := dayLines(t, s, "agents/m1/nots", "2026-11-03")
+	var zeroReply string
+	for _, l := range lines {
+		if strings.Contains(l, "the retry now backs off exponentially") {
+			zeroReply = l
+		}
+	}
+	if zeroReply == "" {
+		t.Fatalf("zero-timestamp agent reply was silently dropped:\n%v", lines)
+	}
+	if !strings.HasPrefix(zeroReply, "09:00") {
+		t.Fatalf("zero-ts line should inherit the previous item's 09:00 timestamp, got %q", zeroReply)
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "please fix the flaky retry test") || !strings.Contains(joined, "thanks for the fix") {
+		t.Fatalf("neighboring turns missing:\n%s", joined)
+	}
+}
+
+// A5: when the first item of a read has no timestamp and there is no previous item, the session's valid
+// UpdatedAt is the fallback so the leading reply is still read and dated.
+func TestAgentDayLeadingZeroUsesSessionUpdated(t *testing.T) {
+	h := &hub{
+		sessions: []hubapi.Session{{Machine: "m1", ID: "lead", Title: "leading zero ts session", Agent: "cursor-cli",
+			Started: at(3, 8), Updated: at(3, 11)}},
+		items: []hubapi.Item{
+			{Seq: 1, At: time.Time{}, Kind: hubapi.KindAgent, Text: "leading zero timestamp reply text"},
+			{Seq: 2, At: at(3, 12), Kind: hubapi.KindUser, Text: "got it"},
+		},
+	}
+	s := With(&kb{}, h, time.UTC)
+	st := &store.State{}
+	if got := agentRefs(t, s, st, "2026-11-03"); !got["agents/m1/lead"] {
+		t.Fatalf("session not listed: %v", got)
+	}
+	lines := dayLines(t, s, "agents/m1/lead", "2026-11-03")
+	var lead string
+	for _, l := range lines {
+		if strings.Contains(l, "leading zero timestamp reply text") {
+			lead = l
+		}
+	}
+	if lead == "" {
+		t.Fatalf("leading zero-ts reply dropped:\n%v", lines)
+	}
+	if !strings.HasPrefix(lead, "11:00") {
+		t.Fatalf("leading zero-ts line should fall back to session UpdatedAt 11:00, got %q", lead)
+	}
+}
+
+// A5: a zero-timestamp item with neither a previous valid timestamp nor a session UpdatedAt is the only case
+// dropped (nothing can date it); the pass still returns no error.
+func TestAgentDayZeroTimestampDroppedWhenNoTimeAtAll(t *testing.T) {
+	h := &hub{items: []hubapi.Item{
+		{Seq: 1, At: time.Time{}, Kind: hubapi.KindAgent, Text: "undatable ghost line"},
+	}}
+	s := With(&kb{}, h, time.UTC)
+	s.sessions["m1/zero"] = hubapi.Session{Machine: "m1", ID: "zero"}
+	lines, err := s.agentDay(context.Background(), "m1/zero", "2026-11-03")
+	if err != nil {
+		t.Fatalf("agentDay: %v", err)
+	}
+	for _, l := range lines {
+		if strings.Contains(l, "undatable ghost line") {
+			t.Fatalf("an undatable zero-ts item must be dropped, got line %q", l)
+		}
 	}
 }

@@ -55,7 +55,7 @@ func TestUnitSentProvenanceAndRecall(t *testing.T) {
 				{N: 1, Text: "09:00 我: 亲口确认的方案"},
 				{N: 2, Text: "09:05 我: 助手代发的回复", SentBy: "assistant", SentLedgerID: 11},
 				{N: 3, Text: "09:10 我: 后来撤回的代发", SentBy: "assistant", SentLedgerID: 12, RecalledAt: recalled},
-				{N: 4, Text: "09:15 Alice: 好的"},
+				{N: 4, Text: "09:15 SynthPol: 好的"},
 			},
 		},
 	}
@@ -73,8 +73,8 @@ func TestUnitSentProvenanceAndRecall(t *testing.T) {
 	if u.Lines[1].Speaker != voice.Ghost {
 		t.Fatalf("line 2 (SentBy=assistant) speaker = %q, want %q", u.Lines[1].Speaker, voice.Ghost)
 	}
-	if u.Lines[2].Speaker != "Alice" {
-		t.Fatalf("line 3 speaker = %q, want Alice", u.Lines[2].Speaker)
+	if u.Lines[2].Speaker != "SynthPol" {
+		t.Fatalf("line 3 speaker = %q, want SynthPol", u.Lines[2].Speaker)
 	}
 }
 

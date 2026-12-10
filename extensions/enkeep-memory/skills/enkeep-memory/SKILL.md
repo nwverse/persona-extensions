@@ -24,7 +24,9 @@ description: enkeep 记忆扩展的用法：用户问「你记住了我什么」
 
 - 引用已确认事实，照原样带上出处（括号里的「会话 日期 #行号」）。
 - 整理好的条目由 Persona 按场景放进上下文（「记忆…」一节）；要查整理过的人、项目、系统、做事方式或默认判断，调 `decisions_query`，它会在 `memory` 里带回 enkeep 的条目（id 写作 `memory-extension:<id>`）。扩展自己不再提供查条目的工具。
-- 上下文或查到的条目里有明显不是用户规矩的（派活 prompt、主管转达、测试 prompt 被当成了用户原话），调 `enkeep_mark_wrong {"ids": ["memory-extension:…"], "reason": "…"}` 退掉：这是写操作，用户在手机上确认后才生效，记成助手标的，用户可以在页面上改回。拿不准是不是用户的意思时，不要退，问用户。
+  - **按人名与真别名查询**：可直接用人物规范主名、用户绑定别名或通过歧义过滤的图谱只读真别名调用 `decisions_query`；私聊人际场景可按需带上 `relationships` 范围以获取私密人物画像（`person:portrait:*`），群聊或外发场景严格只使用客观事实通道（`person:fact:*`），不带入私密评价或推断。
+  - **按实体查询环境与项目规矩**：查特定主机、服务、仓库或未结项项目决策时，按规范化的实体/项目名调 `decisions_query` 召回对应操作规程（`env_procedure`）与已定决策。
+- 上下文或查到的条目里有明显不是用户规矩的（派活 prompt、主管转达、测试 prompt 被当成了用户原话），调 `enkeep_mark_wrong {"ids": ["memory-extension:…"], "reason": "…"}` 退掉：这是写操作，用户在手机上确认后才生效，记成助手标的。标错后会同步写入跨账本与画像的共享血缘墓碑并立即失效内存缓存，对应条目/规则/画像线索**永久防复活**（重跑整理、措辞微调或重新导入种子均不会再把它带回），仅当用户在「enkeep 记忆」页面显式恢复或标对时才会解除。拿不准是不是用户的意思时，不要退，问用户。
 - 重读某几天（`enkeep_rerun`）、重算状态（`enkeep_resettle`）、导入种子（`enkeep_seed_import`）也是写操作，同样要用户在手机上确认。查进度、预览这类只读工具（`enkeep_rerun_status`、`enkeep_resettle_preview`、`enkeep_seed_status`、`enkeep_seed_preview`）只给编码 Agent。
 - 用户想看记住了什么、确认或否定某一条，或者看待确认的提议、判对错、撤销，请他打开 App 主导航里的「enkeep 记忆」页面。
 - 不要替用户改 pinned 里扩展写的行。用户要改，就在 App 的知识库页面里改，或者用 `kb_update`；扩展撤销前会核对现值，被人改过的地方不会覆盖。

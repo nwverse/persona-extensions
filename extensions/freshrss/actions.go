@@ -43,7 +43,10 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
-	keyData, _ := json.Marshal(raw)
+	keyData, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
 	text, err := a.receipts.commit(requestID, string(keyData), func() (string, error) {
 		if err := a.client.markRead(ctx, in.ItemID); err != nil {
 			return "", err

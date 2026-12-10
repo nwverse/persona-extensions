@@ -1,6 +1,6 @@
 package main
 
-// The accept subcommand works out, from one state directory, what the acceptance checks of design §9 read:
+// The accept subcommand computes the acceptance check metrics from a single state directory:
 //
 //   - the readings R1…R8, R4.<fork type>, F1 and U1…U8 (internal/readings), stored in State.Readings with -save;
 //   - the empty-talk check (9.4): 30 entries of exits A and B (≥4 per facet that has them), each put the fixed
@@ -19,7 +19,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"math/rand"
@@ -78,6 +77,11 @@ func acceptCmd(args []string) error {
 		return err
 	}
 	st, err := store.Open(*stateDir)
+	if err != nil {
+		return err
+	}
+	// The readings and the speaker audit range over every entry: a cold tier is read in, not left out.
+	releaseCold, err := holdColdCorpus(st)
 	if err != nil {
 		return err
 	}
@@ -143,6 +147,9 @@ func acceptCmd(args []string) error {
 	}
 	if *save {
 		if err := writeJSON(filepath.Join(*stateDir, prejudgeFile), rep.prejudge()); err != nil {
+			return err
+		}
+		if err := releaseCold(); err != nil {
 			return err
 		}
 		if err := st.Save(); err != nil {
@@ -404,10 +411,15 @@ func sampleFacts(ctx context.Context, in acceptInput) []factItem {
 	// The same thirty the check page shows for the period (pickFacts), so the user reviews what the model judged.
 	var out []factItem
 	for _, e := range pickFacts(in.St, in.Day) {
-		it := factItem{ID: e.ID, Facet: e.Facet, Person: e.Person, Text: e.Shown(), Evidence: e.Evidence}
-		if len(it.Evidence) > 5 {
-			it.Evidence = it.Evidence[:5]
+		nEv := min(len(e.Evidence), 5)
+		evs := make([]entry.Evidence, nEv)
+		for i := 0; i < nEv; i++ {
+			evs[i] = e.Evidence[i]
+			if evs[i].Quote == "" {
+				evs[i].Quote = in.St.QuoteOf(evs[i])
+			}
 		}
+		it := factItem{ID: e.ID, Facet: e.Facet, Person: e.Person, Text: e.Shown(), Evidence: evs}
 		for _, ev := range it.Evidence {
 			it.Context = append(it.Context, around(ctx, in.Src, ev.Ref, ev.Day, ev.N, 3)...)
 			n := sourceName(ctx, in.Src, ev.Ref)
@@ -496,7 +508,7 @@ func sampleSpeakers(ctx context.Context, in acceptInput) []speakerItem {
 			if src == "" || ev.Who == "" || ev.Reported || ev.N <= 0 {
 				continue
 			}
-			extra[src] = append(extra[src], speakerItem{Source: src, Ref: ev.Ref, Day: ev.Day, N: ev.N, Who: ev.Who, Name: ev.Speaker, Quote: ev.Quote, From: "evidence"})
+			extra[src] = append(extra[src], speakerItem{Source: src, Ref: ev.Ref, Day: ev.Day, N: ev.N, Who: ev.Who, Name: ev.Speaker, Quote: in.St.QuoteOf(ev), From: "evidence"})
 		}
 	}
 	for _, src := range sortedIDs(extra) {
@@ -592,8 +604,12 @@ func (j *judger) ask(ctx context.Context, step, system string, schema string, it
 		resp, err := j.m.Complete(ctx, model.Request{Step: "accept_" + step, Tier: model.Small, System: system, User: string(user),
 			MaxTokens: 4000, Schema: json.RawMessage(schema)})
 		if err != nil {
-			if errors.Is(err, model.ErrRefused) {
-				j.errs = append(j.errs, step+": the model declined a batch (stopped there, not resent)")
+			if cause, ok := model.SplitCauseOf(err); ok {
+				if cause == model.SplitCauseRefused {
+					j.errs = append(j.errs, step+": the model declined a batch (stopped there, not resent)")
+				} else {
+					j.errs = append(j.errs, step+": the model returned an unreadable reply (stopped there, not resent)")
+				}
 				return
 			}
 			j.errs = append(j.errs, fmt.Sprintf("%s batch %d: %v", step, i/judgeBatch, err))

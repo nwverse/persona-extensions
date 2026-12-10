@@ -72,19 +72,19 @@ func TestRooted(t *testing.T) {
 	}
 }
 
-// 0.4.0 §2: single-day anger/ban cue L0 auto-promotion is removed; Hard requires either an explicit user Pin
+// Single-day anger/ban cue L0 auto-promotion is removed (0.4.0); Hard requires either an explicit user Pin
 // or multi-day user corrections within 7 days, and hard rules still score by their own leverage without a 90+ floor.
 func TestHardRulesScoreByLeverageWithoutFloor(t *testing.T) {
 	ev := func(day, quote string) Evidence { return Evidence{Who: WhoSelf, Day: day, Quote: quote} }
 	singleAnger := &Entry{Facet: Interaction, Type: "correction", Status: Stable, Grain: Action, Count: 1,
-		Evidence: []Evidence{ev("2026-07-14", "以后别再这样，真烦人")}, Leverage: &Leverage{Reach: ReachOneOff, Horizon: HorizonDays}}
+		Evidence: []Evidence{ev("2026-07-14", "以后别再踩到苗床上")}, Leverage: &Leverage{Reach: ReachOneOff, Horizon: HorizonDays}}
 	if Hard(singleAnger) {
 		t.Fatalf("single-day anger/ban cue must NOT auto-promote to Hard in 0.4.0")
 	}
 	narrow := &Entry{Facet: Interaction, Type: "correction", Status: Stable, Grain: Action, Count: 2,
 		Evidence: []Evidence{ev("2026-07-14", "别这样"), ev("2026-07-16", "又这样了")}, Leverage: &Leverage{Reach: ReachOneOff, Horizon: HorizonDays}}
 	wide := &Entry{Facet: Interaction, Type: "correction", Status: Stable, Grain: Action, Count: 6,
-		Evidence: []Evidence{ev("2026-11-01", "先核验"), ev("2026-11-05", "再说一遍先核验"), ev("2026-11-20", "先查再答")}, Leverage: &Leverage{Reach: ReachCrossProject, Horizon: HorizonMonths}}
+		Evidence: []Evidence{ev("2026-11-01", "先浇水"), ev("2026-11-05", "再说一遍先浇水"), ev("2026-11-20", "先松土再种")}, Leverage: &Leverage{Reach: ReachCrossProject, Horizon: HorizonMonths}}
 	if !Hard(narrow) || !Hard(wide) {
 		t.Fatal("expected multi-day corrections within 7 days to be Hard")
 	}
@@ -133,5 +133,52 @@ func TestFastHotAndColdStart(t *testing.T) {
 	rPlain := &Entry{Facet: Interaction, Type: "correction"}
 	if !ColdStartEligible(rHard) || ColdStartEligible(rPlain) {
 		t.Fatalf("cold start rules: hard=%v plain=%v", ColdStartEligible(rHard), ColdStartEligible(rPlain))
+	}
+}
+
+// Clock B direct user self-declarations must NOT be suppressed by IsUnreliableOneOff (v0.5),
+// while LOW_CONFIDENCE and unbacked/inferred one-off persona guesses remain blocked.
+func TestIsUnreliableOneOffRespectsClockBDeclarations(t *testing.T) {
+	directSelf := &Entry{
+		Facet:    Persona,
+		Count:    1,
+		Inferred: false,
+		Leverage: &Leverage{Reach: ReachOneOff},
+		Evidence: []Evidence{{Source: SrcAgent, SessionClass: SessionDirectHuman, Authority: AuthDirectSelfStatement, Who: WhoSelf, Role: "user", Quote: "我习惯先翻土再撒下种子"}},
+	}
+	if IsUnreliableOneOff(directSelf) {
+		t.Error("single high-confidence direct self-statement must NOT be killed by IsUnreliableOneOff")
+	}
+
+	clockB := &Entry{
+		Facet:    Persona,
+		Count:    1,
+		Clock:    ClockDeclaration,
+		Leverage: &Leverage{Reach: ReachOneOff},
+	}
+	if IsUnreliableOneOff(clockB) {
+		t.Error("explicit ClockDeclaration entry must NOT be killed by IsUnreliableOneOff")
+	}
+
+	inferredOneOff := &Entry{
+		Facet:    Persona,
+		Count:    1,
+		Inferred: true,
+		Leverage: &Leverage{Reach: ReachOneOff},
+		Evidence: []Evidence{{Source: SrcAssistant, Authority: AuthAIInferred, Quote: "ai guess"}},
+	}
+	if !IsUnreliableOneOff(inferredOneOff) {
+		t.Error("single inferred one_off persona guess must remain filtered by IsUnreliableOneOff")
+	}
+
+	lowConfDirect := &Entry{
+		Facet:    Persona,
+		Count:    1,
+		Flags:    []string{FlagLowConfidence},
+		Leverage: &Leverage{Reach: ReachOneOff},
+		Evidence: []Evidence{{Source: SrcAssistant, Authority: AuthDirectSelfStatement, Who: WhoSelf, Role: "user", Quote: "maybe"}},
+	}
+	if !IsUnreliableOneOff(lowConfDirect) {
+		t.Error("LOW_CONFIDENCE entry must still be filtered by IsUnreliableOneOff")
 	}
 }

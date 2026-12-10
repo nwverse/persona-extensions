@@ -51,7 +51,7 @@ func collabWhy(args []string) error {
 	if err != nil {
 		return err
 	}
-	tpl := entry.TemplateQuotes(st.Entries)
+	tpl := entry.TemplateQuotesWith(st.Entries, st.QuoteOf)
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
 	for _, id := range strings.Split(*ids, ",") {
 		i := slices.IndexFunc(set.Incidents, func(x collabIncident) bool { return x.ID == id })

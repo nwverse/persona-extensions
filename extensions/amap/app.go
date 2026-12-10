@@ -41,14 +41,9 @@ type app struct {
 	probe    bool          // check the key once at start (off in tests that count requests)
 	tune     func(*client) // tests: point the client at a fake, change its clock
 
-	refMu sync.Mutex
-	refs  *mapRefStore // static map refs served through ui.image
-
 	placesMu     sync.Mutex
-	placesSaveMu sync.Mutex
-	placesFile   string
 	configPlaces []fixedPlace
-	uiPlaces     []fixedPlace
+	uiPlaces     []fixedPlace // saved on the page removed in 0.5.0 (places.json), read only
 }
 
 func newApp() *app {
@@ -59,15 +54,6 @@ func (a *app) currentClient() *client {
 	a.clientMu.RLock()
 	defer a.clientMu.RUnlock()
 	return a.client
-}
-
-func (a *app) mapRefs() *mapRefStore {
-	a.refMu.Lock()
-	defer a.refMu.Unlock()
-	if a.refs == nil {
-		a.refs = newMapRefStore()
-	}
-	return a.refs
 }
 
 func (a *app) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {

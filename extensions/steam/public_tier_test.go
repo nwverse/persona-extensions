@@ -17,7 +17,7 @@ import (
 func startPublicSteamHost(t *testing.T, f *fakeSteam, a *app, dir, cfg string) *exttest.Host {
 	t.Helper()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-	return exttest.StartWith(t, manifest, exttest.Serve(t, a.program(f.http, time.Now)), func(p *wire.InitializeParams) {
+	return exttest.StartWith(t, manifest, serveSteam(t, a, f.http, time.Now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(cfg)
 		p.Hub.Locale = "en"
 	})

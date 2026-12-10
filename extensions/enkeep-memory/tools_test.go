@@ -37,6 +37,10 @@ func toolApp(t *testing.T) (*app, *store.Store) {
 	now := time.Date(2026, 11, 9, 4, 0, 0, 0, time.UTC)
 	a := newApp()
 	a.c = &curate.Curator{Src: fx, Model: &stub.Model{}, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+	// Mirror app.init: open the ledger sidecar against this store's directory before any tool call
+	// spawns the async warm-pool and live-delta drain workers, which lazily race on a.led otherwise.
+	a.openLedger(st.Dir)
+	t.Cleanup(a.Close)
 	return a, st
 }
 
@@ -55,15 +59,15 @@ func call(t *testing.T, a *app, name string, args any) (string, error) {
 	return out.(map[string]any)["text"].(string), nil
 }
 
-// The connector lists five read tools and five writes; the rerun tool queues the days once, refuses days not over and more than 31, and the
+// The connector lists seven read tools and eight writes; the rerun tool queues the days once, refuses days not over and more than 31, and the
 // status tool says what is done and what waits.
 func TestRerunTool(t *testing.T) {
 	a, st := toolApp(t)
 	list, err := a.connector(t.Context(), "tools.list", nil)
-	if err != nil || len(list.(map[string]any)["tools"].([]tool)) != 5 {
+	if err != nil || len(list.(map[string]any)["tools"].([]tool)) != 7 {
 		t.Fatalf("tools.list: %v %v", list, err)
 	}
-	if list, err = a.connector(t.Context(), "actions.list", nil); err != nil || len(list.(map[string]any)["tools"].([]tool)) != 5 {
+	if list, err = a.connector(t.Context(), "actions.list", nil); err != nil || len(list.(map[string]any)["tools"].([]tool)) != 9 {
 		t.Fatalf("actions.list: %v %v", list, err)
 	}
 	st.S.Reruns = []string{"2026-11-03@" + schema.DailyPrompt} // done with the current prompt already
@@ -100,7 +104,7 @@ func TestRerunTool(t *testing.T) {
 	status, _ = call(t, a, "enkeep_rerun_status", map[string]any{})
 	for _, w := range []string{"Model route: no primary model; fallback above 16000 estimated tokens claude-sonnet-5-5, else claude-haiku-5-5.",
 		"Model calls since 2026-11-18T00:00:00Z: 0, answered by a fallback 0 (0.0%)",
-		// design v2 §4.7: the cost lines, the call limit and the reruns' progress.
+		// Status output includes the cost lines, the call limit, and the reruns' progress.
 		"Cost 2026-11-09: 0 call(s)", "Reruns since", "Call limit: at most 4 at once and 20 a minute",
 		"Rerun progress: 0 day(s) done, 2 left, 0 new usable"} {
 		if !strings.Contains(status, w) {
@@ -297,7 +301,7 @@ func TestToolSplit(t *testing.T) {
 	if names["enkeep_recall"] {
 		t.Fatal("a recall tool is still offered: the entries go through memory.entries only")
 	}
-	for _, w := range []string{"enkeep_rerun", "enkeep_resettle", "enkeep_seed_import", "enkeep_mark_wrong"} {
+	for _, w := range []string{"enkeep_rerun", "enkeep_resettle", "enkeep_seed_import", "enkeep_mark_wrong", "enkeep_rule_upsert", "enkeep_rule_retire", "enkeep_rule_import"} {
 		if !listed(writeTools, w) || listed(readTools, w) {
 			t.Errorf("%s is not a write only", w)
 		}
@@ -334,7 +338,7 @@ func TestToolSplit(t *testing.T) {
 	for name, args := range map[string]any{
 		"enkeep_rerun":       map[string]any{"from": "2026-11-01", "to": "2026-11-03", "force": true},
 		"enkeep_resettle":    map[string]any{},
-		"enkeep_seed_import": map[string]any{"source": "notes", "items": []map[string]any{{"id": "s1", "kind": "rule", "text": "先给结论再给细节", "confirmed": "2026-11-01"}}},
+		"enkeep_seed_import": map[string]any{"source": "notes", "items": []map[string]any{{"id": "s1", "kind": "rule", "text": "先给葡萄剪枝再施肥", "confirmed": "2026-11-01"}}},
 		"enkeep_mark_wrong":  map[string]any{"ids": []string{"memory-extension:i-0000000001"}, "reason": "测试提示"},
 	} {
 		text, err := describe(name, args)
@@ -347,7 +351,7 @@ func TestToolSplit(t *testing.T) {
 				t.Errorf("rerun card: %q", text)
 			}
 		case "enkeep_seed_import":
-			if !strings.Contains(text, "导入 1 条种子") || !strings.Contains(text, "先给结论再给细节") {
+			if !strings.Contains(text, "导入 1 条种子") || !strings.Contains(text, "先给葡萄剪枝再施肥") {
 				t.Errorf("seed card: %q", text)
 			}
 		case "enkeep_mark_wrong":
@@ -395,6 +399,11 @@ func TestToolSplit(t *testing.T) {
 	for _, n := range agents {
 		if !names[n] {
 			t.Errorf("agent_tools names %s, which is no tool", n)
+		}
+	}
+	for _, restricted := range []string{"enkeep_rule_upsert", "enkeep_rule_retire", "enkeep_rule_import"} {
+		if slices.Contains(agents, restricted) {
+			t.Errorf("agent_tools must not expose write-only rulebook tool %s", restricted)
 		}
 	}
 }

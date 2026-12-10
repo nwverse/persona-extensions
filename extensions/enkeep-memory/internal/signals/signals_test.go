@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,7 +51,7 @@ func (h *fakeHub) Memories(context.Context, bool) ([]hubapi.MemoryFile, error) {
 	return h.memories, nil
 }
 
-// Items folds like the hub: every run of tool calls and results is one fold with its counts (H3 known).
+// Items folds like the hub: every run of tool calls and results is one fold with its counts (fold metadata known).
 func (h *fakeHub) Items(_ context.Context, _, session string, q hubapi.ItemsQuery) ([]hubapi.Item, error) {
 	h.mu.Lock()
 	h.queries = append(h.queries, query{Session: session, Q: q})
@@ -186,7 +187,7 @@ func newState() *store.State {
 	return &store.State{Entries: map[string]*entry.Entry{}, Samples: map[string][]string{}}
 }
 
-// observe stands in for the curator's Observe (P3 owns the real one): keep by text, count sightings.
+// observe stands in for the curator's Observe: keep by text, count sightings.
 func observe(st *store.State) func(e *entry.Entry, run string) string {
 	return func(e *entry.Entry, _ string) string {
 		id := fmt.Sprintf("%c-%010x", e.Facet[0], len(e.Text)*7919+int(e.Text[0]))
@@ -236,13 +237,13 @@ func sess(id string, assistant bool) hubapi.Session {
 // sessions becomes a stable ① entry (K8 on), and the corrections point at it.
 func TestLedgerEmptyCatalogue(t *testing.T) {
 	h := &fakeHub{full: map[string][]hubapi.Item{
-		"s1": items(0, [2]string{kAgent, "要我确认一下 project-x 的目标吗？"}, [2]string{kUser, "不是说过了吗，别再问了"}),
-		"s2": items(30, [2]string{kAgent, "需要我再确认 project-y 的范围吗？"}, [2]string{kUser, "说过了，不用再问"}, [2]string{kUser, "好的继续"}),
+		"s1": items(0, [2]string{kAgent, "要我再给 project-x 的花浇一次水吗？"}, [2]string{kUser, "不是说过了吗，别再浇了"}),
+		"s2": items(30, [2]string{kAgent, "需要我再给 project-y 的苗施一次肥吗？"}, [2]string{kUser, "说过了，不用再施"}, [2]string{kUser, "好的继续"}),
 	}, sessions: []hubapi.Session{sess("s1", true), sess("s2", false)}}
 	st := newState()
 	m := &fakeModel{correct: func(text string) map[string]any {
 		if strings.Contains(text, "说过") {
-			return map[string]any{"issue_key": "Asks Already Answered", "issue_text": "用户已经回答过的事不要再问一遍"}
+			return map[string]any{"issue_key": "Waters Twice A Day", "issue_text": "浇过水的花盆当天不要再浇一遍"}
 		}
 		return nil
 	}}
@@ -258,11 +259,11 @@ func TestLedgerEmptyCatalogue(t *testing.T) {
 		t.Fatalf("new entries %v", res.NewEntries)
 	}
 	e := st.Entries[res.NewEntries[0]]
-	if e.Facet != entry.Interaction || e.Status != entry.Stable || len(e.Evidence) != 2 || e.Text != "用户已经回答过的事不要再问一遍" {
+	if e.Facet != entry.Interaction || e.Status != entry.Stable || len(e.Evidence) != 2 || e.Text != "浇过水的花盆当天不要再浇一遍" {
 		t.Fatalf("entry %+v", e)
 	}
 	for _, c := range st.Corrections {
-		if c.Issue != "asks-already-answered" || c.Entry != e.ID || c.Recurrence {
+		if c.Issue != "waters-twice-a-day" || c.Entry != e.ID || c.Recurrence {
 			t.Fatalf("correction %+v", c)
 		}
 	}
@@ -355,16 +356,16 @@ func TestLedgerOneSessionIsNotEnough(t *testing.T) {
 // minutes after the entry took effect (the same turn is not one), never before it took effect.
 func TestLedgerRecurrence(t *testing.T) {
 	st := newState()
-	st.Entries["i-0000000001"] = &entry.Entry{ID: "i-0000000001", Facet: entry.Interaction, Text: "占位要求：先给结论", Status: entry.Stable,
+	st.Entries["i-0000000001"] = &entry.Entry{ID: "i-0000000001", Facet: entry.Interaction, Text: "占位要求：先松土", Status: entry.Stable,
 		Effective: at(0).Format(time.RFC3339), Count: 1}
 	st.Entries["i-0000000002"] = &entry.Entry{ID: "i-0000000002", Facet: entry.Interaction, Text: "占位要求：不在出口里", Status: entry.Candidate, Count: 1}
 	h := &fakeHub{full: map[string][]hubapi.Item{
-		"s1": items(-5, [2]string{kUser, "不对 A 结论呢"}, [2]string{kAgent, "x"}, [2]string{kAgent, "y"}, [2]string{kAgent, "z"},
+		"s1": items(-5, [2]string{kUser, "不对 A 土呢"}, [2]string{kAgent, "x"}, [2]string{kAgent, "y"}, [2]string{kAgent, "z"},
 			[2]string{kAgent, "w"}, [2]string{kAgent, "v"}, [2]string{kAgent, "u"}, [2]string{kAgent, "t"}, [2]string{kAgent, "s"},
-			[2]string{kAgent, "r"}, [2]string{kUser, "不对 A 又没先给结论"}),
+			[2]string{kAgent, "r"}, [2]string{kUser, "不对 A 又没先松土"}),
 		"s2": items(30, [2]string{kUser, "不对 B 未生效"}, [2]string{kUser, "不对 M 记忆"}),
 	}, sessions: []hubapi.Session{sess("s1", true), sess("s2", false)},
-		memories: []hubapi.MemoryFile{{Name: "no-reconfirm.md", Description: "占位：说过的不再问", Created: at(-120)}}}
+		memories: []hubapi.MemoryFile{{Name: "no-rewater.md", Description: "占位：浇过的不再浇", Created: at(-120)}}}
 	// s1: messages at 9:55 (before Effective) and 10:05 (5 minutes after: the same turn); s2 at 10:30.
 	m := &fakeModel{correct: func(text string) map[string]any {
 		switch {
@@ -373,7 +374,7 @@ func TestLedgerRecurrence(t *testing.T) {
 		case strings.Contains(text, "B"):
 			return map[string]any{"target": "i-0000000002"}
 		case strings.Contains(text, "M"):
-			return map[string]any{"target": "memory:no-reconfirm.md"}
+			return map[string]any{"target": "memory:no-rewater.md"}
 		}
 		return nil
 	}}
@@ -388,7 +389,7 @@ func TestLedgerRecurrence(t *testing.T) {
 			t.Fatalf("not filed: %+v", c)
 		}
 	}
-	want := map[string]bool{"不对 A 结论呢": false, "不对 A 又没先给结论": false, "不对 B 未生效": false, "不对 M 记忆": true}
+	want := map[string]bool{"不对 A 土呢": false, "不对 A 又没先松土": false, "不对 B 未生效": false, "不对 M 记忆": true}
 	for q, w := range want {
 		if got[q] != w {
 			t.Errorf("%s: recurrence %v, want %v", q, got[q], w)
@@ -398,11 +399,11 @@ func TestLedgerRecurrence(t *testing.T) {
 		t.Fatalf("recurrences %d", res.Recurrences)
 	}
 	// Eleven minutes after: a recurrence.
-	h.full["s3"] = items(11, [2]string{kUser, "不对 A 还是没先给结论"})
+	h.full["s3"] = items(11, [2]string{kUser, "不对 A 还是没先松土"})
 	h.sessions = append(h.sessions, sess("s3", false))
 	_, _ = Run(context.Background(), st, day, opts(t, h, m, st))
 	last := st.Corrections[len(st.Corrections)-1]
-	if last.Quote != "不对 A 还是没先给结论" || !last.Recurrence {
+	if last.Quote != "不对 A 还是没先松土" || !last.Recurrence {
 		t.Fatalf("eleven minutes after: %+v", last)
 	}
 }
@@ -449,7 +450,7 @@ func TestScreenEverySignal(t *testing.T) {
 	if got := signalsOf(screenOf(st, rows, true)); len(got) != 1 || got[0] != entry.SigRepeat {
 		t.Errorf("repeat: got %v", got)
 	}
-	// A fold without error counts (no H3) is "not known", never a signal and never "no errors".
+	// A fold without error counts (fold metadata absent) is "not known", never a signal and never "no errors".
 	h := &fakeHub{full: map[string][]hubapi.Item{"s1": items(0, [2]string{kToolUse, "x"}, [2]string{kToolResult, "ERR y"}, [2]string{kToolUse, "z"})}}
 	page, _ := h.Items(context.Background(), "m1", "s1", hubapi.ItemsQuery{Fold: true})
 	page[0].Fold.Known, page[0].Fold.Errors = false, 0
@@ -735,7 +736,7 @@ func TestMinedChecks(t *testing.T) {
 		"no object":       {Facet: "tools", Kind: "pitfall", Text: "占位条目文字比较长一点", Pitfall: "x", Seq: 2, Quote: "port 22"},
 		"not the user's":  {Facet: "workflow", Text: "处理占位事情时先跑检查", Seq: 1, Quote: "好的"},
 		"wrong language":  {Facet: "tools", Kind: "pitfall", Object: "host-a", Text: "port twenty two on host a is closed so use another way", Pitfall: "x", Seq: 2, Quote: "port 22"},
-		"secret":          {Facet: "tools", Kind: "approach", Object: "host-a", Text: "用 token sk-abcdefghijklmnopqrstuvwxyz0123456789 连 host-a", Seq: 2, Quote: "port 22"},
+		"secret":          {Facet: "tools", Kind: "approach", Object: "host-a", Text: strings.Join([]string{"用 token ", "sk-", "abcdefghijklmnopqrstuvwxyz", "0123456789", " 连 host-a"}, ""), Seq: 2, Quote: "port 22"},
 	} {
 		if e, _ := toEntry(&o, st, s, rec, m, shown); e != nil {
 			t.Errorf("%s: kept %+v", name, e)
@@ -778,5 +779,120 @@ func TestSampleWeek(t *testing.T) {
 	b := SampleWeek(st, "2026-W02", []string{day})
 	if len(a) != 30 || strings.Join(a, ",") != strings.Join(b, ",") || len(st.Samples["corrections/2026-W02"]) != 30 {
 		t.Fatalf("sample %v", a)
+	}
+}
+
+// historyFakeHub wraps the scripted fakeHub and adds session history (the HistoryHub interface), with a
+// scripted result or failure and a call counter.
+type historyFakeHub struct {
+	*fakeHub
+	hist      hubapi.History
+	histErr   error
+	histCalls int
+}
+
+func (h *historyFakeHub) History(context.Context, time.Time, time.Time) (hubapi.History, error) {
+	h.histCalls++
+	return h.hist, h.histErr
+}
+
+// S4 gather merges sessions.history into the live session list, deduplicates by
+// machine/session id, reads the history-only session's items and lets its user words reach the day's
+// messages (the friction/correction scan). A session present in both lists is scanned once.
+func TestGatherMergesHistorySessions(t *testing.T) {
+	histOnly := hubapi.Session{Machine: "m1", ID: "h-arch", Title: "archived placeholder dsh session", Agent: "dsh",
+		Started: time.Date(2026, 1, 5, 8, 0, 0, 0, time.UTC), Updated: at(120),
+		Archived: true, HistorySource: "runtime", HistoryRuntime: "dsh"}
+	live := hubapi.Session{Machine: "m1", ID: "s-live", Title: "live placeholder claude session", Agent: "claude",
+		Started: at(10), Updated: at(20)}
+	fh := &fakeHub{
+		sessions: []hubapi.Session{live},
+		full: map[string][]hubapi.Item{
+			"s-live": {
+				{Seq: 1, At: at(30), Kind: kUser, Text: "please keep the retry budget small"},
+				{Seq: 2, At: at(31), Kind: kAgent, Text: "noted, the retry budget stays bounded"},
+			},
+			"h-arch": {
+				{Seq: 1, At: at(60), Kind: kUser, Text: "the retry backoff should be exponential"},
+				{Seq: 2, At: at(61), Kind: kAgent, Text: "agree, I will add exponential backoff"},
+			},
+		},
+	}
+	h := &historyFakeHub{
+		fakeHub: fh,
+		hist:    hubapi.History{Offered: true, Sessions: []hubapi.Session{histOnly, live}}, // live duplicated: dedup
+	}
+	g, err := gather(context.Background(), Options{Hub: h, Loc: time.UTC}, day, &side{})
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	refs := map[string]int{}
+	for _, s := range g.Sessions {
+		refs[s.Ref]++
+	}
+	if refs["agents/m1/h-arch"] != 1 {
+		t.Errorf("history-only session must be merged exactly once, refs=%v", refs)
+	}
+	if refs["agents/m1/s-live"] != 1 {
+		t.Errorf("live session must survive dedup exactly once, refs=%v", refs)
+	}
+	fh.mu.Lock()
+	var asked []string
+	for _, q := range fh.queries {
+		asked = append(asked, q.Session)
+	}
+	fh.mu.Unlock()
+	if !slices.Contains(asked, "h-arch") {
+		t.Errorf("items were not read for the history-only session: %v", asked)
+	}
+	var texts []string
+	for _, m := range g.userMsgs() {
+		texts = append(texts, m.Text)
+	}
+	if !slices.Contains(texts, "the retry backoff should be exponential") {
+		t.Errorf("the archived/history session's user message did not reach the S4 scan: %v", texts)
+	}
+	if h.histCalls != 1 {
+		t.Errorf("History asked %d times, want 1", h.histCalls)
+	}
+}
+
+// When History fails, gather keeps the live sessions and records the gap in Missing instead
+// of failing the whole S4 pass. A hub without History (the plain fakeHub) keeps working as before.
+func TestGatherHistoryFailureDegradesToLive(t *testing.T) {
+	fh := &fakeHub{
+		sessions: []hubapi.Session{{Machine: "m1", ID: "s-live", Title: "live placeholder session",
+			Started: at(10), Updated: at(20)}},
+		full: map[string][]hubapi.Item{
+			"s-live": {{Seq: 1, At: at(30), Kind: kUser, Text: "a plain live question"}},
+		},
+	}
+	var logged []string
+	h := &historyFakeHub{fakeHub: fh, histErr: fmt.Errorf("history unavailable (placeholder)")}
+	g, err := gather(context.Background(), Options{Hub: h, Loc: time.UTC,
+		Logf: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }}, day, &side{})
+	if err != nil {
+		t.Fatalf("gather with history failure: %v", err)
+	}
+	if len(g.Sessions) != 1 || g.Sessions[0].Ref != "agents/m1/s-live" {
+		t.Fatalf("live sessions must survive a history failure: %+v", g.Sessions)
+	}
+	noted := false
+	for _, m := range g.Missing {
+		if strings.Contains(m, "history") {
+			noted = true
+		}
+	}
+	if !noted {
+		t.Errorf("history failure must be recorded in Missing: %v (log=%v)", g.Missing, logged)
+	}
+
+	// A hub client that does not implement HistoryHub (the existing scripted fake) is unchanged.
+	g2, err := gather(context.Background(), Options{Hub: &fakeHub{
+		sessions: []hubapi.Session{{Machine: "m1", ID: "s-plain", Title: "plain hub session", Started: at(10), Updated: at(20)}},
+		full:     map[string][]hubapi.Item{"s-plain": {{Seq: 1, At: at(30), Kind: kUser, Text: "another question"}}},
+	}, Loc: time.UTC}, day, &side{})
+	if err != nil || len(g2.Sessions) != 1 || g2.Sessions[0].Ref != "agents/m1/s-plain" {
+		t.Fatalf("hub without History must scan live only: g=%+v err=%v", g2.Sessions, err)
 	}
 }

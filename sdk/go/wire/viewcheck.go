@@ -113,6 +113,9 @@ func checkViewSemantics(v *View, hubNames bool) error {
 	if len(v.State) > StateMost {
 		return fmt.Errorf("state: more than %d bytes", StateMost)
 	}
+	if err := checkViewV14(v); err != nil {
+		return err
+	}
 	for _, a := range Actions(v) {
 		if a.Push != nil && len(a.Push.State) > StateMost {
 			return fmt.Errorf("action %s: the state it pushes is more than %d bytes", a.ID, StateMost)
@@ -150,6 +153,9 @@ func checkViewSemantics(v *View, hubNames bool) error {
 		}
 	}
 	for i, s := range v.Sections {
+		if err := checkVisibleV15(s.Visible, v.Model); err != nil {
+			return fmt.Errorf("section %d visible: %w", i, err)
+		}
 		for j, e := range s.Items {
 			// a grid's or a carousel's tiles, a graph's nodes, a scene's pins and a map's markers are components of the page each
 			if n += max(1, len(e.Tiles)+len(e.Nodes)+len(e.Pins)+len(e.Markers)); n > ItemsMost {
@@ -227,6 +233,12 @@ func checkViewSemantics(v *View, hubNames bool) error {
 			}
 			if err == nil {
 				err = pc.checkV12(&e)
+			}
+			if err == nil {
+				err = pc.checkV14(&e)
+			}
+			if err == nil {
+				err = checkComponentV15(&e, v.Model)
 			}
 			if err == nil && code > CodeMost {
 				err = fmt.Errorf("a view carries at most %d bytes of code: page the rest (load)", CodeMost)
@@ -362,13 +374,13 @@ func checkStats(stats []Stat) error {
 		return fmt.Errorf("a stat_grid has 1 to %d stats", StatsMost)
 	}
 	for k, st := range stats {
-		if st.Label == "" || st.Value == "" {
+		if (st.Label == "" && len(st.Bindings["label"]) == 0) || (st.Value == "" && len(st.Bindings["value"]) == 0) {
 			return fmt.Errorf("stat %d: label and value", k)
 		}
 		if utf8.RuneCountInString(st.Label)+utf8.RuneCountInString(st.Value)+utf8.RuneCountInString(st.Detail) > StringMost {
 			return fmt.Errorf("stat %d: too long", k)
 		}
-		if !slices.Contains(tones, st.Tone) {
+		if st.Tone != "" && !slices.Contains(tones, st.Tone) {
 			return fmt.Errorf("stat %d: tone is neutral, positive, caution or danger", k)
 		}
 		if err := checkSpark(st.Spark); err != nil {

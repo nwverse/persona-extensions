@@ -149,6 +149,10 @@ func (a *app) postAuthor(ctx context.Context, c *client, cache map[string]user, 
 		return displayName(cached), nil
 	}
 	item, err := c.user(ctx, id)
+	if errors.Is(err, errNotFound) {
+		cache[id] = user{ID: id}
+		return "Mattermost user", nil
+	}
 	if err != nil {
 		return "", err
 	}

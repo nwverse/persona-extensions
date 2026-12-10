@@ -33,7 +33,7 @@ Icon attribution
 ----------------
 Source: https://raw.githubusercontent.com/simple-icons/simple-icons/801eaab5b70f4933137069397ebbd2ce5f9ad56e/icons/steam.svg
 Trademark owner: Valve Corporation (Steam)
-Usage: Official Steam piston/crank vector mark from Simple Icons (CC0-1.0), rasterized onto the official full-bleed Steam vertical blue gradient (#1586B9 -> #123C6D -> #0A152C) at 512x512.
+Usage: Official Steam piston/crank vector mark from Simple Icons (CC0-1.0), rasterized onto the official full-bleed Steam vertical blue gradient (#1586B9 -> #123C6D -> #0A152C) at 512x512 (`assets/icon.png`), together with a 256x256 thin-stroke monochrome outline adaptation on a transparent background (`assets/nav-icon.png`) for Persona navigation chrome.
 
 Trademarks remain the property of their respective owners. The copyright waiver
 is not a trademark sublicense. This icon identifies an integration only; no

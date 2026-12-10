@@ -128,7 +128,7 @@ func peopleReplay(ctx context.Context, c *curate.Curator, dry *kbsrc.DryRun, fro
 				d.Writes = append(d.Writes, w)
 			}
 		}
-		rd.PageCounts = people.RenderPage(card, people.Options{Inferred: true, Today: to, Lang: c.Cfg.Language}).Counts
+		rd.PageCounts = people.RenderPage(card, people.Options{Inferred: true, Today: to, Lang: c.Config().Language}).Counts
 		readings = append(readings, rd)
 		dumps = append(dumps, d)
 	}

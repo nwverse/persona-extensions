@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,7 +51,9 @@ func TestFriendsRadarOptIn(t *testing.T) {
 			f := newFakeSteam(t, time.Second)
 			var requests atomic.Int32
 			client := steamHTTP(roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				requests.Add(1)
+				if !isArtworkLookup(r) {
+					requests.Add(1)
+				}
 				return f.http.Transport.RoundTrip(r)
 			}), time.Second)
 			h := startFriendsHost(t, client, f.key, tc.locale, fmt.Sprintf(`{"steam_id":%q%s}`, fixtureID, tc.config), t.TempDir(), time.Now)
@@ -82,11 +85,11 @@ func TestFriendsRadarOptIn(t *testing.T) {
 			if !tc.enabled {
 				v := viewAnswer(t, h, wire.UIParams{Contribution: extensionID, Locale: tc.locale})
 				if slices.ContainsFunc(v.Sections, func(section wire.Section) bool {
-					return section.Title == textFor(tc.locale).friendsPlaying
+					return section.Title == textFor(tc.locale).coopUI.friendsRadarTitle || section.Title == textFor(tc.locale).friendsPlaying
 				}) || f.hit(playerPath) != 1 {
 					t.Fatal("disabled radar changed the Steam navigation page")
 				}
-				// The synthetic transport rejects all routes outside the original navigation reads.
+				// Artwork prewarming is independent of the five account and wishlist reads.
 				if n := requests.Load(); n != 5 {
 					t.Fatalf("disabled navigation made %d Steam requests, want the five baseline reads", n)
 				}
@@ -98,7 +101,7 @@ func TestFriendsRadarOptIn(t *testing.T) {
 func startFriendsHost(t *testing.T, client *http.Client, key, locale, configJSON, dir string, now func() time.Time) *exttest.Host {
 	t.Helper()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-	return exttest.StartWith(t, manifest, exttest.Serve(t, program(client, now)), func(p *wire.InitializeParams) {
+	return exttest.StartWith(t, manifest, serveSteam(t, &app{}, client, now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(configJSON)
 		p.Secrets = map[string]string{keyName: key}
 		p.Hub.Locale = locale
@@ -253,23 +256,29 @@ func TestFriendsRadarPresence(t *testing.T) {
 	if listHits.Load() != 1 || presenceHits.Load() != 2 {
 		t.Fatal("friends reads were not batched and shared across tool calls")
 	}
-	// The vanity mapping may be cached, but no friend data belongs on disk.
-	files, err := os.ReadDir(dir + "/steam-cache-v1")
-	if err != nil || len(files) != 1 || files[0].Name() != "vanity.json" {
-		t.Fatal("friends tool wrote more than the existing account vanity mapping")
+	// The enabled radar persists only the scoped roster and presence.
+	for _, name := range []string{"vanity.json", "friend_list.json", "friend_state.json"} {
+		info, err := os.Stat(filepath.Join(dir, cacheDirName, name))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("missing private cache file %s: %v", name, err)
+		}
 	}
 	nav := wire.UIParams{Contribution: extensionID, Locale: "zh-Hans"}
 	view := viewAnswer(t, h, nav)
 	section := view.Sections[len(view.Sections)-1]
-	if section.Title != "好友在玩" || len(section.Items) != 2 || section.Items[0].Subtitle != "Synthetic co-op game" || listHits.Load() != 1 || presenceHits.Load() != 2 {
-		t.Fatal("the navigation summary did not use the cached, sorted in-game results")
+	if section.Title != chinese.coopUI.friendsRadarTitle || len(section.Items) != 3 ||
+		section.Items[0].Subtitle != "Synthetic co-op game" || section.Items[0].Action == nil ||
+		section.Items[0].Action.ID != friendCoopPrefix+ids[0] ||
+		section.Items[2].Title != "Online Fixture" ||
+		listHits.Load() != 1 || presenceHits.Load() != 2 {
+		t.Fatalf("the navigation summary did not use the cached, sorted active friends: %+v", section)
 	}
 	if !slices.ContainsFunc(view.Sections[0].Items, func(item wire.Component) bool {
 		return item.Type == wire.ComponentButton && item.Title == "近期官方更新" && item.Action != nil && item.Action.ID == gameNewsAction
 	}) {
 		t.Fatal("the enabled radar hid the official updates entry")
 	}
-	clock.Add(int64(friendTTL/time.Second) + 1)
+	clock.Add(int64(friendListTTL/time.Second) + 1)
 	news := act(t, h, nav, view, gameNewsAction, nil)
 	if news.Title != "近期官方更新" || listHits.Load() != 1 || presenceHits.Load() != 2 {
 		t.Fatal("the official updates page did not open independently of expired friend data")
@@ -282,7 +291,7 @@ func TestFriendsRadarPresence(t *testing.T) {
 	if listHits.Load() != 2 || presenceHits.Load() != 4 {
 		t.Fatal("the roster and presence did not refresh after their freshness window")
 	}
-	clock.Add(int64(friendTTL/time.Second) + 1)
+	clock.Add(int64(friendListTTL/time.Second) + 1)
 	failList.Store(true)
 	failed := toolAnswer(t, h, friendsRadarTool, `{}`)
 	contains(t, failed, `"available":false`, `"steam_unavailable"`)
@@ -414,8 +423,8 @@ func TestCoopOverlapMultiFriend(t *testing.T) {
 	if listHits.Load() != 1 || libraryHits.Load() != 12 || storeHits.Load() != 3 {
 		t.Fatal("overlap should reuse the roster and read only one library per verified account per call")
 	}
-	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
-		t.Fatal("the overlap tool wrote friend data or snapshots to disk")
+	if files, err := os.ReadDir(filepath.Join(dir, cacheDirName)); err != nil || len(files) != 2 || files[0].Name() != "friend_list.json" || files[1].Name() != "store_browse" {
+		t.Fatal("only the verified roster and public Store categories should persist across overlap calls")
 	}
 }
 
@@ -633,13 +642,45 @@ func TestFriendsPresenceReusesStaleDataForTheSameRoster(t *testing.T) {
 	})
 	client.Timeout = 250 * time.Millisecond
 	h := startFriendsHost(t, client, key, "en", fmt.Sprintf(`{"steam_id":%q,"friends_radar_enabled":true}`, fixtureID), t.TempDir(), now)
+	fetchedAt := now()
 	contains(t, toolAnswer(t, h, friendsRadarTool, `{}`), "Fixture Friend")
-	advance(friendTTL + time.Second)
+	advance(friendStateTTL + time.Second)
 	stage.Store(1)
-	contains(t, toolAnswer(t, h, friendsRadarTool, `{}`), `"available":true`, "Fixture Friend", `"stale":true`, `"code":"timeout"`)
-	advance(friendTTL + time.Second)
+	contains(t, toolAnswer(t, h, friendsRadarTool, `{}`), `"available":true`, "Fixture Friend", `"stale":true`, `"code":"timeout"`,
+		fmt.Sprintf(`"as_of":%q`, fetchedAt.Format(time.RFC3339)))
+	advance(friendListTTL + time.Second)
 	stage.Store(2)
 	got := toolAnswer(t, h, friendsRadarTool, `{}`)
 	contains(t, got, `"available":false`, `"code":"timeout"`)
 	assertHidden(t, got, "Fixture Friend", friend, `"stale":true`)
+}
+
+func TestFriendsRadarRefreshConfirmsVanityOwner(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	now, _ := syntheticClock()
+	a := &app{}
+	startCacheHost(t, a, f.http, f.key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q,"friends_radar_enabled":true}`, fixtureVanity), now)
+	oldFriend, newFriend := syntheticFriendID(0), syntheticFriendID(1)
+	f.handle(friendListPath, func(w http.ResponseWriter, r *http.Request) {
+		friend := oldFriend
+		if r.URL.Query().Get("steamid") == fixtureID2 {
+			friend = newFriend
+		}
+		_, _ = fmt.Fprintf(w, `{"friendslist":{"friends":[{"steamid":%q,"relationship":"friend"}]}}`, friend)
+	})
+	checkRoster := func(refresh bool, wantOwner, wantFriend string) {
+		t.Helper()
+		id, roster := a.readFriendRoster(t.Context(), true, refresh)
+		list := checkCached(t, "friend list", roster)
+		if id != wantOwner || !slices.Equal(list.IDs, []string{wantFriend}) {
+			t.Fatalf("refresh=%t: owner %q and roster %v, want %q and [%s]", refresh, id, list.IDs, wantOwner, wantFriend)
+		}
+	}
+	checkRoster(false, fixtureID, oldFriend)
+	f.reply(vanityPath, http.StatusOK, fmt.Sprintf(`{"response":{"success":1,"steamid":%q}}`, fixtureID2))
+	checkRoster(false, fixtureID, oldFriend)
+	checkRoster(true, fixtureID2, newFriend)
+	if f.hit(vanityPath) != 2 || f.hit(friendListPath) != 2 {
+		t.Fatal("manual refresh did not fetch the new vanity mapping and roster once")
+	}
 }

@@ -180,7 +180,7 @@ class MentionSettingsTest(unittest.TestCase):
         with open(os.path.join(root, "persona-extension.json"), encoding="utf-8") as f:
             manifest = json.load(f)
         self.assertIs(manifest["configuration"]["properties"]["agent_mention"]["default"], True)
-        self.assertEqual(manifest["version"], "0.4.1")
+        self.assertEqual(manifest["contributes"]["channel"][0]["capabilities"]["format"], "markdown")
         self.assertEqual(manifest["configuration"]["properties"]["inbox_triage_chats"]["default"], [])
 
 
@@ -202,6 +202,7 @@ class MentionStoreMigrationTest(unittest.TestCase):
             self.addCleanup(store.close)
             self.assertEqual(store.message("m1")["mentions"], [])
             self.assertEqual(store.message("m1")["markdown"], "")
+            self.assertIs(store.message("m1")["in_topic"], False)
             self.assertIsNone(mention_request(store.message("m1")["text"], store.message("m1")["mentions"], ME))
 
 

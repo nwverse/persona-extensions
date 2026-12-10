@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -16,30 +17,32 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 func readState(path string) (*store.State, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	st := &store.State{}
-	return st, json.Unmarshal(raw, st)
+	// Streamed and interned (store.Load), with a cold tier beside the file merged back: never the whole file in memory
+	// beside its decoded state.
+	return store.Load(path)
 }
 
-// exitsCmd: enkeep-memory exits -state <state.json> -out <dir> [-projects <json: [{"id","name","aliases"}]>] [-lang zh]
+// exitsCmd: enkeep-memory exits -state <state.json> -out <dir> [-claims-read off|shadow|on] [-projects <json: [{"id","name","aliases"}]>] [-lang zh]
 func exitsCmd(args []string) error {
 	fs := flag.NewFlagSet("exits", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
+	claimsReadFlag := fs.String("claims-read", "", "claims reading mode: off, shadow, or on (default: off; overrides ENKEEP_CLAIMS_READ)")
 	out := fs.String("out", "", "an empty directory for the exit files")
 	projects := fs.String("projects", "", "the knowledge base's projects as JSON [{\"id\",\"name\",\"aliases\"}]; empty: the list kept in the state")
 	lang := fs.String("lang", "zh-Hans", "language of the fixed wording")
@@ -49,10 +52,19 @@ func exitsCmd(args []string) error {
 	if *statePath == "" || *out == "" {
 		return fmt.Errorf("-state and -out are required")
 	}
+	claimsRead, claimsReadSource, err := resolveOfflineClaimsReadFlag(*claimsReadFlag, curate.ClaimsReadOff)
+	if err != nil {
+		return err
+	}
 	st, err := readState(*statePath)
 	if err != nil {
 		return err
 	}
+	stateDir := *statePath
+	if info, serr := os.Stat(*statePath); serr == nil && !info.IsDir() {
+		stateDir = filepath.Dir(*statePath)
+	}
+	claimsIn := buildSharedClaimsInput(st, stateDir, claimsRead, nil, nil, false)
 	var ps []entry.KBProject
 	if *projects != "" {
 		raw, err := os.ReadFile(*projects)
@@ -69,10 +81,18 @@ func exitsCmd(args []string) error {
 	if err := os.MkdirAll(*out, 0o700); err != nil {
 		return err
 	}
-	rep, err := exits.Compile(context.Background(), st, exits.Options{Dir: *out, Lang: *lang, Loc: time.Local, Projects: ps})
+	rep, err := exits.Compile(context.Background(), st, exits.Options{
+		Dir:          *out,
+		Lang:         *lang,
+		Loc:          time.Local,
+		Projects:     ps,
+		ClaimsSource: claimsIn.Source,
+		ClaimsBase:   claimsIn.Base,
+	})
 	if err != nil {
 		return err
 	}
+	fmt.Printf("claims_read: %s (source: %s)\n", claimsRead, claimsReadSource)
 	paths := make([]string, 0, len(rep.Files))
 	for p := range rep.Files {
 		paths = append(paths, p)
@@ -90,6 +110,109 @@ func exitsCmd(args []string) error {
 	skills, _ := filepath.Glob(filepath.Join(*out, exits.SkillsDir, "*"))
 	fmt.Printf("skills: %d\n", len(skills))
 	return nil
+}
+
+// ErrExitGateFailed is returned by exitGateCmd when one or more hard exit-gate
+// checks fail; main maps any command error to exit code 1.
+var ErrExitGateFailed = errors.New("exit gate checks failed")
+
+// exitGateCmd: enkeep-memory exit-gate -state <state dir|state.json> [-claims-read off|shadow|on] [-lang en|zh-Hans] [-today YYYY-MM-DD]
+//
+// Deterministic exit audit: compiles the same self-card and atlas surface that the
+// selfcard_atlas read path serves (self card from settle core slots, the
+// value-free atlas with its no-value-leak defense, and the <=15-rule core nucleus) and
+// runs the four hard checks. It prints the structured JSON report and returns
+// ErrExitGateFailed (non-zero process exit) when any check fails, with the
+// failing item details inside the report's checks[].failures. Read-only: no
+// state, ledger or freeze sidecar is written by the audit.
+func exitGateCmd(args []string) error {
+	fs := flag.NewFlagSet("exit-gate", flag.ContinueOnError)
+	statePath := fs.String("state", "", "state directory containing state.json, or a state.json file (read only)")
+	claimsReadFlag := fs.String("claims-read", "", "claims reading mode: off, shadow, or on (default: on; overrides ENKEEP_CLAIMS_READ)")
+	lang := fs.String("lang", "en", "language for the self-card surface wording: en or zh-Hans")
+	today := fs.String("today", "", "as-of day YYYY-MM-DD (default: latest active day)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*statePath) == "" {
+		return fmt.Errorf("-state is required")
+	}
+	rep, err := runExitGateWithClaims(*statePath, *claimsReadFlag, *lang, *today)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "audited with claims_read=%s (source: %s)\n", rep.ClaimsRead, rep.ClaimsReadSource)
+	fmt.Println(string(b))
+	if !rep.Pass {
+		return ErrExitGateFailed
+	}
+	return nil
+}
+
+// exitGateCandidatesWithClaims compiles the core15 candidates the gate checks
+// from the extras every offline command shares, exactly as the offline review
+// bundle assembles them (the service path additionally merges the Hub rulebook
+// cache and shared tombstones; the gate audits the extension-local projection).
+func exitGateCandidatesWithClaims(st *store.State, src offlineExitSources, today, lang string, claimsIn sharedClaimsInput) []memsrc.Candidate {
+	extras := offlineExitExtras(st, src, offlinePersonPortraitsWithClaims(st, nil, today, lang, claimsIn, nil), today, ledger.DefaultPolicy())
+	cands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, newResidentCompileOptions(today, memsrc.StandingProfileCore15, claimsIn))
+	return cands
+}
+
+// runExitGateWithClaims loads a state directory/file, assembles the self-card and atlas surface
+// with the same projections as the service path and returns the exit-gate report.
+func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*memsrc.ExitGateReport, error) {
+	claimsRead, claimsReadSource, err := resolveOfflineClaimsReadFlag(claimsReadFlag, curate.ClaimsReadOn)
+	if err != nil {
+		return nil, err
+	}
+	stPath := statePath
+	dir := statePath
+	if info, err := os.Stat(statePath); err == nil && !info.IsDir() {
+		dir = filepath.Dir(statePath)
+	} else {
+		stPath = filepath.Join(statePath, "state.json")
+	}
+	st, err := readState(stPath)
+	if err != nil {
+		return nil, fmt.Errorf("read state: %w", err)
+	}
+	if strings.TrimSpace(today) == "" {
+		if len(st.ActiveDays) > 0 {
+			today = st.ActiveDays[len(st.ActiveDays)-1]
+		} else {
+			today = time.Now().Format("2006-01-02")
+		}
+	}
+	if strings.TrimSpace(lang) == "" {
+		lang = "en"
+	}
+
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		return nil, err
+	}
+	ov, ledState := src.Overview, src.Ledger
+
+	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
+	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsIn)
+	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn, nil)
+	atlasIn := buildW2AtlasInput(st, ov, ledState, lang)
+	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
+		AsOfDay:        today,
+		Lang:           lang,
+		SlotInputs:     slotInputs,
+		Atlas:          atlasIn,
+		CoreCandidates: coreCands,
+	})
+	rep := memsrc.RunExitGate(surf)
+	rep.ClaimsRead = claimsRead
+	rep.ClaimsReadSource = claimsReadSource
+	return &rep, nil
 }
 
 // recallCmd: enkeep-memory recall -state <state.json> -q <query> [-facets a,b] [-limit n]
@@ -128,11 +251,13 @@ func recallCmd(args []string) error {
 	return nil
 }
 
-// ReviewBundleSummary captures machine-checkable acceptance metrics for the 6 v0.4.0 review artifacts (§4.3).
+// ReviewBundleSummary captures machine-checkable acceptance metrics for the 6 bundle artifacts.
 type ReviewBundleSummary struct {
 	StateDir                   string         `json:"state_dir"`
 	OutDir                     string         `json:"out_dir"`
 	Today                      string         `json:"today"`
+	ClaimsRead                 string         `json:"claims_read,omitempty"`
+	ClaimsReadSource           string         `json:"claims_read_source,omitempty"`
 	ResidentBytesLimit         int            `json:"resident_bytes_limit"`
 	ResidentBytesActual        int            `json:"resident_bytes_actual"`
 	ResidentLines              int            `json:"resident_lines"`
@@ -142,7 +267,7 @@ type ReviewBundleSummary struct {
 	ResidentContractLines      int            `json:"resident_contract_lines"`
 	ResidentOpsHits            int            `json:"resident_ops_hits"`
 	ResidentS6Hits             int            `json:"resident_s6_hits"`
-	ResidentOWCHits            int            `json:"resident_owc_hits"`
+	ResidentIncidentHits       int            `json:"resident_incident_hits"`
 	ResidentSensitiveHits      int            `json:"resident_sensitive_hits"`
 	ResidentDuplicates         int            `json:"resident_duplicates"`
 	ResidentTruncatedLines     int            `json:"resident_truncated_lines"`
@@ -175,10 +300,23 @@ type ReviewBundleSummary struct {
 	ColdstartProfileLines      int            `json:"coldstart_profile_lines"`
 	ColdstartPrincipleLines    int            `json:"coldstart_principle_lines"`
 	ColdstartContractLines     int            `json:"coldstart_contract_lines"`
+	LedgerRulesTotal           int            `json:"ledger_rules_total,omitempty"`
+	LedgerRulesHard            int            `json:"ledger_rules_hard,omitempty"`
+	LedgerRulesActive          int            `json:"ledger_rules_active,omitempty"`
+	LedgerGuardrailsActive     int            `json:"ledger_guardrails_active,omitempty"`
+	PortraitConfirmed          int            `json:"portrait_confirmed,omitempty"`
+	PortraitGuardrails         int            `json:"portrait_guardrails,omitempty"`
+	PortraitProposed           int            `json:"portrait_proposed,omitempty"`
+	PortraitSensitive          int            `json:"portrait_sensitive,omitempty"`
+	FocusPeopleCount           int            `json:"focus_people_count,omitempty"`
+	PersonPortraitsExported    int            `json:"person_portraits_exported,omitempty"`
+	ExitTraceTotal             int            `json:"exit_trace_total,omitempty"`
+	ExitTraceStanding          int            `json:"exit_trace_standing,omitempty"`
+	ExitTraceExcludedTop       int            `json:"exit_trace_excluded_top,omitempty"`
 	Files                      []string       `json:"files"`
 }
 
-// reviewBundleCmd: enkeep-memory review-bundle -state <dir> -out <dir> [-lang zh-Hans] [-resident-bytes 4096] [-today YYYY-MM-DD]
+// reviewBundleCmd: enkeep-memory review-bundle -state <dir> -out <dir> [-lang zh-Hans] [-resident-bytes 4096] [-today YYYY-MM-DD] [-audit-ops-terms a,b]
 func reviewBundleCmd(args []string) error {
 	fs := flag.NewFlagSet("review-bundle", flag.ContinueOnError)
 	stateDir := fs.String("state", "", "state directory containing state.json, overview-state.json, profile-summary.json")
@@ -186,36 +324,72 @@ func reviewBundleCmd(args []string) error {
 	lang := fs.String("lang", "zh-Hans", "language for rendering")
 	residentBytes := fs.Int("resident-bytes", 4096, "resident budget in bytes (800-16384: the hub's 4, 8 or 16 KB)")
 	today := fs.String("today", "", "reference date YYYY-MM-DD (default: latest active day)")
+	auditOpsTerms := fs.String("audit-ops-terms", "", "optional comma-separated ops terms for the resident audit, merged with "+opsterms.EnvTerms+", "+opsterms.EnvTermsFile+" and <state>/"+opsterms.LocalFileName+" (none by default)")
+	promoteModeFlag := addPromoteModeFlag(fs)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	promoteMode, err := resolvePromoteMode(*promoteModeFlag)
+	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(*stateDir) == "" || strings.TrimSpace(*outDir) == "" {
 		return fmt.Errorf("-state and -out are required")
 	}
-	sum, err := GenerateReviewBundle(*stateDir, *outDir, *lang, *residentBytes, *today)
+	sum, err := generateReviewBundle(*stateDir, *outDir, *lang, *residentBytes, *today, *auditOpsTerms, promoteMode)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("review-bundle written to %s (%d files)\n", *outDir, len(sum.Files))
-	fmt.Printf("  resident: %d/%dB, %d lines (ops=%d s6=%d owc=%d sens=%d dup=%d)\n",
+	fmt.Printf("  resident: %d/%dB, %d lines (ops=%d s6=%d incident=%d sens=%d dup=%d)\n",
 		sum.ResidentBytesActual, sum.ResidentBytesLimit, sum.ResidentLines,
-		sum.ResidentOpsHits, sum.ResidentS6Hits, sum.ResidentOWCHits, sum.ResidentSensitiveHits, sum.ResidentDuplicates)
+		sum.ResidentOpsHits, sum.ResidentS6Hits, sum.ResidentIncidentHits, sum.ResidentSensitiveHits, sum.ResidentDuplicates)
 	fmt.Printf("  principles: used=%d/%d (with_poles=%d), contracts_used=%d\n",
 		sum.PrinciplesUsed, sum.PrinciplesTotal, sum.PrinciplesWithPoles, sum.ContractsUsed)
 	fmt.Printf("  graph: merges=%d active_nodes=%d/%d tasks_archived=%d about_archived=%d collab_mirrors=%d\n",
 		sum.GraphMerges, sum.GraphNodesActive, sum.GraphNodesTotal, sum.GraphTasksArchived, sum.GraphAboutArchived, sum.GraphCollabMirrors)
 	fmt.Printf("  coldstart: %d lines, %dB\n", sum.ColdstartLines, sum.ColdstartBytes)
+	fmt.Printf("  v0.5: ledger=%d(hard=%d active=%d guardrails=%d) portrait=%d/%d/%d focus_people=%d(exported=%d) exit_trace=%d(standing=%d top_excl=%d)\n",
+		sum.LedgerRulesTotal, sum.LedgerRulesHard, sum.LedgerRulesActive, sum.LedgerGuardrailsActive,
+		sum.PortraitConfirmed, sum.PortraitProposed, sum.PortraitSensitive,
+		sum.FocusPeopleCount, sum.PersonPortraitsExported,
+		sum.ExitTraceTotal, sum.ExitTraceStanding, sum.ExitTraceExcludedTop)
 	return nil
 }
 
+// EnvAuditOpsTerms names the environment variable holding extra resident-audit ops terms (see internal/opsterms).
+const EnvAuditOpsTerms = opsterms.EnvTerms
+
 var (
-	auditOpsResidentRe = regexp.MustCompile(`(?i)\b(sj-wsl|herdr|task_plan|cloudflare|email-relay)\b`)
-	auditOWCShellRe    = regexp.MustCompile(`(?i)\bowc\b|在\s*linux\s*上验证成功`)
-	auditProfileSupRe  = regexp.MustCompile(`担任.{0,10}(平台主管|网关主管)|Persona\s*平台主管|AsterGate\s*网关主管`)
+	// auditIncidentShellRe flags a standing line that still carries a one-off "verified on <environment>" incident
+	// shell instead of a reusable rule. Generic wording only; no product, host or service names.
+	auditIncidentShellRe = regexp.MustCompile(`(?i)在\s*\S{0,24}\s*上验证(?:成功|通过)|\bverified\s+(?:working\s+)?on\s+\S+`)
+	// auditProfileSupRe flags an agent role assignment ("担任…主管", "…平台主管") leaking into the user profile.
+	auditProfileSupRe = regexp.MustCompile(`担任.{0,10}主管|(?:平台|网关|方向)主管`)
 )
+
+// activeAuditOpsResidentRe compiles the resident ops-audit matcher from the deployment-local term list: the
+// environment (ENKEEP_AUDIT_OPS_TERMS, ENKEEP_AUDIT_OPS_TERMS_FILE), dataDir's audit-ops-terms.local.txt and
+// extraLists. The extension ships no terms, so with nothing configured it returns nil and nothing is flagged.
+func activeAuditOpsResidentRe(dataDir string, extraLists ...string) (*regexp.Regexp, error) {
+	terms, err := opsterms.Load(dataDir, extraLists...)
+	return opsterms.Compile(terms), err
+}
+
+// isResidentOpsEntry reports whether a standing line names a configured ops term; a nil matcher never matches.
+func isResidentOpsEntry(re *regexp.Regexp, text string) bool {
+	return re != nil && re.MatchString(text)
+}
 
 // GenerateReviewBundle generates the 6 v0.4.0 human-review Markdown artifacts plus summary-v04.json into outDir.
 func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, today string) (*ReviewBundleSummary, error) {
+	return generateReviewBundle(stateDir, outDir, lang, residentBytes, today, "", defaultPromoteMode())
+}
+
+func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, today string, extraOpsTerms string, promoteMode string) (*ReviewBundleSummary, error) {
+	// The ledger projects exactly as the service's memory_source.go does: with the state backing rule provenance,
+	// the latest ledger day, and the standing_auto_promote policy under review.
+	pol := ledgerPolicyFor(promoteMode)
 	if residentBytes <= 0 {
 		residentBytes = 4096
 	}
@@ -241,11 +415,14 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 			today = time.Now().Format("2006-01-02")
 		}
 	}
-	ovHolder, err := overview.Open(dir)
+	// The overview, ledger and portrait sidecars load as for every offline
+	// command (missing files never error and preserve exact v0.4 standing
+	// output).
+	src, err := loadOfflineExitSources(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open overview: %w", err)
+		return nil, err
 	}
-	ov := ovHolder.Snapshot()
+	ov, ledState, ptExisting := src.Overview, src.Ledger, src.Portrait
 
 	prof, err := profile.Load(dir)
 	if err != nil {
@@ -259,6 +436,17 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		prof = profile.BuildWith(st, overview.OverviewBackedProvider{Snapshot: func() *overview.State { return ov }}, refTime, lang)
 	}
 
+	claimsRead, claimsReadSource, err := resolveOfflineClaimsReadFlag("", curate.ClaimsReadOff)
+	if err != nil {
+		return nil, err
+	}
+	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
+
+	cardIdx := people.NewCardIndex(offlinePeopleInputWithClaims(st, today, claimsIn, nil))
+	ppExports := offlinePersonPortraitsWithClaims(st, cardIdx, today, lang, claimsIn, nil)
+
+	v05Extras := offlineExitExtras(st, src, ppExports, today, pol)
+
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -267,12 +455,18 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		StateDir:           dir,
 		OutDir:             outDir,
 		Today:              today,
+		ClaimsRead:         claimsRead,
+		ClaimsReadSource:   claimsReadSource,
 		ResidentBytesLimit: residentBytes,
 		SensitiveByCat:     map[string]int{},
 	}
 
 	// 1. resident-v04.md
-	residentMD, err := renderResidentV04(st, ov, prof, residentBytes, sum)
+	opsRe, err := activeAuditOpsResidentRe(stateDir, extraOpsTerms)
+	if err != nil {
+		return nil, fmt.Errorf("read audit ops terms: %w", err)
+	}
+	residentMD, err := renderResidentV04WithClaims(st, ov, prof, v05Extras, residentBytes, opsRe, sum, today, claimsIn)
 	if err != nil {
 		return nil, fmt.Errorf("render resident-v04.md: %w", err)
 	}
@@ -281,7 +475,7 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	// 3. profile-v04.md
 	profileMD := renderProfileV04(st, ov, prof, sum)
 	// 4. entities-v04.md
-	entitiesMD := renderEntitiesV04(st, today, sum)
+	entitiesMD := renderEntitiesV04(st, cardIdx, today, sum)
 	// 5. sensitive-v04.md
 	sensitiveMD := renderSensitiveV04(st, sum)
 	// 6. coldstart-v04.md
@@ -289,6 +483,8 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	if err != nil {
 		return nil, fmt.Errorf("render coldstart-v04.md: %w", err)
 	}
+	// 7. v05-acceptance.md (Ledger + Portrait + Focus People + ExitTrace Top-20)
+	v05MD := renderV05AcceptanceWithClaims(st, ov, ledState, ptExisting, ppExports, residentBytes, lang, today, pol, sum, claimsIn)
 
 	artifacts := []struct {
 		name string
@@ -300,6 +496,7 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		{"entities-v04.md", entitiesMD},
 		{"sensitive-v04.md", sensitiveMD},
 		{"coldstart-v04.md", coldstartMD},
+		{"v05-acceptance.md", v05MD},
 	}
 	for _, a := range artifacts {
 		p := filepath.Join(outDir, a.name)
@@ -316,11 +513,16 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 }
 
 func collectStandingEntries(st *store.State, ov *overview.State, prof *profile.Summary, residentBytes int) ([]memsrc.Entry, error) {
-	extras := overview.Exits(ov)
+	return collectStandingEntriesWithExtrasAndClaims(st, prof, overview.ExitsWithState(overview.ExitStateFor(st, false), ov), residentBytes, "", sharedClaimsInput{})
+}
+
+func collectStandingEntriesWithExtrasAndClaims(st *store.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, asOfDay string, claimsIn sharedClaimsInput) ([]memsrc.Entry, error) {
 	res, _, err := memsrc.PageWith(st, prof, extras, memsrc.Params{
 		Contribution:  memorySourceID,
 		Limit:         memsrc.MaxLimit,
 		ResidentBytes: residentBytes,
+		AsOfDay:       asOfDay,
+		ClaimsSource:  claimsIn.Source,
 	})
 	if err != nil {
 		return nil, err
@@ -335,8 +537,15 @@ func collectStandingEntries(st *store.State, ov *overview.State, prof *profile.S
 }
 
 func classifyStandingSection(e memsrc.Entry, ov *overview.State) string {
-	if e.Rank >= 994 {
+	// Standing ranks above the highest non-hot standing rank (989) are Band 0 picks, ledger rules included.
+	if e.Rank > 989 {
 		return memsrc.BucketHot
+	}
+	if strings.HasPrefix(e.ID, "portrait:") || strings.HasPrefix(e.ID, "lg-") || strings.HasPrefix(e.ID, "lp-") {
+		return memsrc.BucketProfile
+	}
+	if strings.HasPrefix(e.ID, "lr-") {
+		return memsrc.BucketContract
 	}
 	if strings.HasPrefix(e.ID, "ov:profile:") {
 		return memsrc.BucketProfile
@@ -367,8 +576,8 @@ func classifyStandingSection(e memsrc.Entry, ov *overview.State) string {
 	}
 }
 
-func renderResidentV04(st *store.State, ov *overview.State, prof *profile.Summary, residentBytes int, sum *ReviewBundleSummary) (string, error) {
-	standing, err := collectStandingEntries(st, ov, prof, residentBytes)
+func renderResidentV04WithClaims(st *store.State, ov *overview.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, opsRe *regexp.Regexp, sum *ReviewBundleSummary, today string, claimsIn sharedClaimsInput) (string, error) {
+	standing, err := collectStandingEntriesWithExtrasAndClaims(st, prof, extras, residentBytes, today, claimsIn)
 	if err != nil {
 		return "", err
 	}
@@ -387,11 +596,11 @@ func renderResidentV04(st *store.State, ov *overview.State, prof *profile.Summar
 		grouped[sec] = append(grouped[sec], e)
 		secBytes[sec] += sz
 
-		if auditOpsResidentRe.MatchString(e.Text) {
+		if isResidentOpsEntry(opsRe, e.Text) {
 			sum.ResidentOpsHits++
 		}
-		if auditOWCShellRe.MatchString(e.Text) {
-			sum.ResidentOWCHits++
+		if auditIncidentShellRe.MatchString(e.Text) {
+			sum.ResidentIncidentHits++
 		}
 		if len(e.Categories) > 0 {
 			sum.ResidentSensitiveHits++
@@ -420,8 +629,8 @@ func renderResidentV04(st *store.State, ov *overview.State, prof *profile.Summar
 	fmt.Fprintf(&b, "- 总字节数：%d / %d B（超限：%t；热槽 %dB | 画像 %dB | 原则 %dB | 契约 %dB）\n",
 		totalBytes, residentBytes, totalBytes > residentBytes,
 		secBytes[memsrc.BucketHot], secBytes[memsrc.BucketProfile], secBytes[memsrc.BucketPrinciple], secBytes[memsrc.BucketContract])
-	fmt.Fprintf(&b, "- 红线审计：ops_runbook=%d | S6直通=%d | OWC外壳=%d | 敏感条目=%d | 重复=%d | 截断=%d\n\n",
-		sum.ResidentOpsHits, sum.ResidentS6Hits, sum.ResidentOWCHits, sum.ResidentSensitiveHits, sum.ResidentDuplicates, sum.ResidentTruncatedLines)
+	fmt.Fprintf(&b, "- 红线审计：ops_runbook=%d | S6直通=%d | 单次事件外壳=%d | 敏感条目=%d | 重复=%d | 截断=%d\n\n",
+		sum.ResidentOpsHits, sum.ResidentS6Hits, sum.ResidentIncidentHits, sum.ResidentSensitiveHits, sum.ResidentDuplicates, sum.ResidentTruncatedLines)
 
 	sections := []struct {
 		key   string
@@ -733,7 +942,7 @@ func renderProfileV04(st *store.State, ov *overview.State, prof *profile.Summary
 	return b.String()
 }
 
-func renderEntitiesV04(st *store.State, today string, sum *ReviewBundleSummary) string {
+func renderEntitiesV04(st *store.State, cardIdx *people.CardIndex, today string, sum *ReviewBundleSummary) string {
 	var b strings.Builder
 	b.WriteString("# 合并后的人/事档案与图谱报告（entities-v04）\n\n")
 
@@ -809,14 +1018,8 @@ func renderEntitiesV04(st *store.State, today string, sum *ReviewBundleSummary) 
 
 	b.WriteString("## 核心联系人档案抽检（前 20 位）\n\n")
 	ranked := people.Ranked(st.Contacts)
-	in := people.Input{
-		Entries:     st.Entries,
-		Contacts:    st.Contacts,
-		Merges:      st.PersonMerges,
-		GraphMerges: graph.PersonMergesFromGraph(st),
-		Switches:    st.Switches,
-		Rhythm:      st.Rhythm,
-		Today:       today,
+	if cardIdx == nil {
+		cardIdx = people.NewCardIndex(offlinePeopleInputWithClaims(st, today, sharedClaimsInput{}, nil))
 	}
 	seenKey := map[string]bool{}
 	shown := 0
@@ -824,10 +1027,15 @@ func renderEntitiesV04(st *store.State, today string, sum *ReviewBundleSummary) 
 		if ct == nil || entry.IsGenericPersonName(ct.Name) {
 			continue
 		}
-		card := people.BuildCard(in, ct.Person)
+		key := cardIdx.Key(ct.Person)
+		if seenKey[key] {
+			continue
+		}
+		card := cardIdx.BuildCard(ct.Person)
 		if card == nil || seenKey[card.Person] {
 			continue
 		}
+		seenKey[key] = true
 		seenKey[card.Person] = true
 		shown++
 		fmt.Fprintf(&b, "### %d. %s (`%s`, score=%d)\n", shown, card.Name, card.Person, ct.Score)
@@ -908,26 +1116,22 @@ func renderSensitiveV04(st *store.State, sum *ReviewBundleSummary) string {
 }
 
 func renderColdstartV04(st *store.State, residentBytes int, lang, today string, sum *ReviewBundleSummary) (string, error) {
-	refTime := time.Now()
-	if t, err := time.Parse("2006-01-02", today); err == nil {
-		refTime = t
-	}
-	// Deep-clone state and strip all S6 assistant notes (handwritten / assistant_note), passing ov=nil and prof=nil
-	// to genuinely simulate a blank new user with 0 S6 notes + 0 L1 patterns relying purely on T0/T1 L0 behavior data.
-	clone, err := st.Clone(refTime)
-	if err != nil {
-		return "", err
-	}
+	// Shallow-copy state with a filtered Entries map excluding all S6 assistant notes, passing ov=nil and prof=nil
+	// to genuinely simulate a blank new user with 0 S6 notes + 0 L1 patterns without a 100+ MB JSON deep clone.
+	cloneVal := *st
+	cloneVal.Entries = make(map[string]*entry.Entry, len(st.Entries))
 	strippedS6 := 0
-	for id, e := range clone.Entries {
+	for id, e := range st.Entries {
 		if e == nil {
 			continue
 		}
 		if entry.IsAssistantNote(e.Origin) {
-			delete(clone.Entries, id)
 			strippedS6++
+			continue
 		}
+		cloneVal.Entries[id] = e
 	}
+	clone := &cloneVal
 
 	standing, err := collectStandingEntries(clone, nil, nil, residentBytes)
 	if err != nil {
@@ -963,4 +1167,151 @@ func renderColdstartV04(st *store.State, residentBytes int, lang, today string, 
 		fmt.Fprintf(&b, "%d. `[%s]` (section=%s, facet=%s, rank=%d) %s\n", i+1, e.ID, sec, e.Facet, e.Rank, e.Text)
 	}
 	return b.String(), nil
+}
+
+func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledger.State, ptExisting *portrait.Portrait, ppExports []entry.PersonPortraitExport, residentBytes int, lang, today string, pol ledger.Policy, sum *ReviewBundleSummary, claimsIn sharedClaimsInput) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# v0.5 全链路验收报告（v05-acceptance · %s）\n\n", residentRoomLabel(residentBytes))
+
+	if ls == nil {
+		ls = ledger.NewState()
+	}
+	allRules := ls.Sorted(func(r *ledger.LedgerRule) bool { return r.MergedInto == "" && r.Status != ledger.StatusRetired })
+	for _, r := range allRules {
+		sum.LedgerRulesTotal++
+		switch r.Status {
+		case ledger.StatusHard:
+			sum.LedgerRulesHard++
+		case ledger.StatusActive:
+			sum.LedgerRulesActive++
+		}
+		if r.Kind == ledger.KindGuardrail && r.Status.StandingEligible() {
+			sum.LedgerGuardrailsActive++
+		}
+	}
+
+	pt := ptExisting
+	if pt == nil {
+		refTime := time.Now()
+		if t, err := time.Parse("2006-01-02", today); err == nil {
+			refTime = t
+		}
+		pt = portrait.Build(st, portrait.BuildOptions{
+			Now:         refTime,
+			Lang:        lang,
+			DataThrough: today,
+			LedgerItems: ls.ExportResidentWithPolicy(st, today, pol),
+		})
+	}
+	if pt != nil {
+		sum.PortraitConfirmed = pt.ConfirmedCount
+		sum.PortraitGuardrails = pt.GuardrailCount
+		sum.PortraitProposed = pt.ProposedCount
+		sum.PortraitSensitive = pt.SensitiveCount
+	}
+
+	focus := people.FocusRoster(st.Contacts, people.DefaultFocusLimit, today)
+	sum.FocusPeopleCount = len(focus)
+	sum.PersonPortraitsExported = len(ppExports)
+
+	traceExtras := overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
+	{
+		var carrier memsrc.Extra
+		if items := ls.ExportAllWithPolicy(st, today, pol); len(items) > 0 {
+			carrier.LedgerItems = items
+		}
+		if pt != nil {
+			pv := pt.ExportView()
+			if pv.BioOverview != "" || len(pv.Claims) > 0 {
+				carrier.Portrait = &pv
+			}
+		}
+		if len(ppExports) > 0 {
+			carrier.PersonPortraits = ppExports
+		}
+		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+			traceExtras = append(traceExtras, carrier)
+		}
+	}
+	cands, traces := memsrc.CompileResidentWithOptions(st, traceExtras, residentBytes, newResidentCompileOptions(today, "", claimsIn))
+	topExcl := memsrc.TopExcludedTraces(traces, 20)
+	sum.ExitTraceTotal = len(traces)
+	sum.ExitTraceStanding = len(cands)
+	sum.ExitTraceExcludedTop = len(topExcl)
+
+	fmt.Fprintf(&b, "- 规则与边界账本：活跃/候选共 %d 条（硬规则 %d · 生效 %d · 防误读边界生效 %d）\n",
+		sum.LedgerRulesTotal, sum.LedgerRulesHard, sum.LedgerRulesActive, sum.LedgerGuardrailsActive)
+	fmt.Fprintf(&b, "- 我的画像（10 维）：已确认 %d（防误读边界 %d）· 待确认 %d · 私人维度 %d（模式：%s）\n",
+		sum.PortraitConfirmed, sum.PortraitGuardrails, sum.PortraitProposed, sum.PortraitSensitive, pt.Mode)
+	fmt.Fprintf(&b, "- 重点人物（Focus Roster）：%d 人 · 双通道导出 %d 人\n",
+		sum.FocusPeopleCount, sum.PersonPortraitsExported)
+	fmt.Fprintf(&b, "- ExitTrace 审计：追踪 %d 条 · 常驻入选 %d 条 · Top-20 未进常驻重要条目 %d 条\n\n",
+		sum.ExitTraceTotal, sum.ExitTraceStanding, sum.ExitTraceExcludedTop)
+
+	b.WriteString("## 1. 规则与边界账本（ledger-state.json）\n\n")
+	if len(allRules) == 0 {
+		b.WriteString("_（空）_\n\n")
+	} else {
+		for i, r := range allRules {
+			if i >= 40 {
+				fmt.Fprintf(&b, "- …其余 %d 条\n", len(allRules)-i)
+				break
+			}
+			fmt.Fprintf(&b, "%d. `[%s]` (%s / %s / scope=%s) ev=%d viol=%d(14d=%d) ctr=%d — %s\n",
+				i+1, r.ID, r.Kind, r.Status, r.Scope, r.EvidenceCount, r.ViolationCount, r.RecentViol14d, r.CounterCount, r.EffectiveText())
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 2. 我的画像（portrait.json）\n\n")
+	if pt.BioOverview != "" {
+		fmt.Fprintf(&b, "### 我是谁（总览）\n\n%s\n\n", pt.BioOverview)
+	}
+	for _, spec := range portrait.Dimensions {
+		sec, ok := pt.Section(spec.Key)
+		if !ok || len(sec.Claims) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "### %s（%s · %d 条）\n\n", spec.TitleZH, spec.Group, len(sec.Claims))
+		for _, cl := range sec.Claims {
+			if cl.Status == entry.PortraitStatusRejected {
+				continue
+			}
+			fmt.Fprintf(&b, "- `[%s]` (%s/%s) %s\n", cl.ID, cl.Status, cl.SourceKind, cl.Shown())
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 3. 重点人物双通道出口（Focus Roster）\n\n")
+	if len(ppExports) == 0 {
+		b.WriteString("_（无重点人物导出）_\n\n")
+	} else {
+		for i, pp := range ppExports {
+			if i >= 25 {
+				break
+			}
+			fmt.Fprintf(&b, "%d. **%s** (`%s`, tier=%s, local=%t, aliases=%v)\n", i+1, pp.Name, pp.Person, pp.PortraitTier, pp.LocalOnly, pp.Aliases)
+			if pp.PortraitSummary != "" {
+				fmt.Fprintf(&b, "   - 画像总览：%s\n", pp.PortraitSummary)
+			}
+			fmt.Fprintf(&b, "   - 通道1(客观)：facts=%d commitments=%d advice=%t | 通道2(私密/relationships)：inferred=%d evals=%d reported=%d\n",
+				len(pp.Facts), len(pp.Commitments), pp.Advice != "", len(pp.Inferred), len(pp.UserEvals), len(pp.ReportedMentions))
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 4. ExitTrace · Top-20 未进常驻重要条目及原因\n\n")
+	if len(topExcl) == 0 {
+		b.WriteString("_（无未进常驻条目）_\n")
+	} else {
+		for i, tr := range topExcl {
+			cov := ""
+			if tr.CoveredBy != "" {
+				cov = " covered_by=" + tr.CoveredBy
+			}
+			fmt.Fprintf(&b, "%d. `[%s]` (%s | disp=%s | reason=%s%s) %s\n",
+				i+1, tr.ID, tr.Kind, tr.Disposition, tr.ExcludeReason, cov, tr.Text)
+		}
+	}
+	return b.String()
 }

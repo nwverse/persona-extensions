@@ -11,6 +11,8 @@ var VALIDATED_JSON = Symbol("validated JSON slice");
 var callbackTag = Symbol("callback");
 function stringValues(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid action values");
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error("invalid action values");
   const entries = Object.entries(value);
   if (entries.length > 128 || entries.some(([key, item]) => key.length > 256 || typeof item !== "string" || item.length > 16384)) {
     throw new Error("invalid action values");
@@ -66,6 +68,12 @@ var Grid = native("grid");
 var Carousel = native("carousel");
 var Graph = native("graph");
 var Scene = native("scene");
+var Map2 = native("map");
+var CellStrip = native("cell_strip");
+var MatrixGrid = native("matrix_grid");
+var Diagram = native("diagram");
+var Formula = native("formula");
+var ControlBar = native("control_bar");
 
 // ../../sdk/ts/src/hooks.ts
 var context;
@@ -149,7 +157,7 @@ var fields = {
   header: ["title", "subtitle", "badges", "facts", "avatar"],
   breadcrumb: ["crumbs"],
   file_tree: ["entries", "selected", "action", "expand"],
-  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url"],
+  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url", "navigate"],
   diff: ["path", "old_path", "status", "language", "additions", "deletions", "binary", "collapsed", "hunks", "threads", "load", "expand", "comment", "context", "viewed", "mark_viewed", "revision", "generated", "similarity", "draft", "suggestions"],
   comment_thread: ["title", "comments", "resolved", "reply"],
   composer: ["name", "placeholder", "value", "buttons"],
@@ -158,7 +166,12 @@ var fields = {
   carousel: ["title", "tiles", "width"],
   graph: ["nodes", "edges", "layout", "direction", "selected", "folded"],
   scene: ["alt", "caption", "poster", "camera", "shapes", "labels", "pins"],
-  map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"]
+  map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"],
+  cell_strip: ["title", "caption", "cells"],
+  matrix_grid: ["title", "columns", "row_labels", "col_labels", "cells"],
+  diagram: ["alt", "view_box", "aspect", "nodes"],
+  formula: ["title", "terms", "caption"],
+  control_bar: ["kind", "label", "bind", "options", "min", "max", "step", "unit"]
 };
 function pathPart(parent, ...segments) {
   return parent + segments.map((segment) => `${segment.length}:${segment}`).join("");
@@ -270,9 +283,14 @@ var Renderer = class {
         const identity = JSON.stringify([key, slot]);
         if (registrations.size >= this.limits.callbacks) throw new Error("UI callback limit exceeded");
         const id = previousActions.get(identity) ?? `cb.${globalThis.crypto.randomUUID()}`;
-        const options = lower(cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
-        if (Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
-        if (options.push && (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name)))) throw new Error("assistant-only action");
+        const options = lower(cb.options === void 0 ? {} : cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
+        const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+        if (!isRecord(options) || Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
+        if (options.values !== void 0 && !isRecord(options.values)) throw new Error("invalid callback action options");
+        if (options.push !== void 0) {
+          if (!isRecord(options.push)) throw new Error("invalid callback action options");
+          if (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name))) throw new Error("assistant-only action");
+        }
         const action = { ...options, id };
         registrations.set(id, { identity, key, action, callback: cb });
         return action;
@@ -345,7 +363,7 @@ var Renderer = class {
       const key = addKey(element.key);
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
-      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane"] : fields[kind];
+      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns"] : fields[kind];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {
         const items = resolve(children, path, depth + 1);
@@ -768,7 +786,7 @@ function withExactParams(handler) {
 }
 
 // persona-extension.json
-var persona_extension_default = { manifest_version: 1, id: "currency", name: "\u6C47\u7387\u548C\u5355\u4F4D\u6362\u7B97", version: "0.1.4", icon: "assets/icon.png", description: "\u6362\u7B97\u5E38\u7528\u8D27\u5E01\u4E0E\u65E5\u5E38\u5355\u4F4D\u3002\u6C47\u7387\u4F7F\u7528\u6CE8\u660E\u65E5\u671F\u7684\u6B27\u6D32\u592E\u884C\u53C2\u8003\u6570\u636E\uFF1B\u957F\u5EA6\u3001\u8D28\u91CF\u3001\u6E29\u5EA6\u3001\u4F53\u79EF\u3001\u9762\u79EF\u3001\u901F\u5EA6\u3001\u65F6\u957F\u548C\u6570\u636E\u5355\u4F4D\u5728 hub \u672C\u5730\u6362\u7B97\u3002", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/currency/README.md", tags: ["\u8D27\u5E01", "\u6C47\u7387", "\u5355\u4F4D\u6362\u7B97"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/currency.mjs", sha256: "" } }, contributes: { connectors: [{ id: "currency", name: "Currency and units", capabilities: ["status", "tools"], hosts: ["api.frankfurter.dev"], agent_tools: ["currency_*", "unit_convert"] }], ui: [{ id: "converter", title: "\u6C47\u7387\u548C\u5355\u4F4D\u6362\u7B97", placement: "nav_page", icon: "money" }] }, permissions: { network: ["api.frankfurter.dev"] } };
+var persona_extension_default = { manifest_version: 1, id: "currency", name: "\u6C47\u7387\u548C\u5355\u4F4D\u6362\u7B97", version: "0.1.6", icon: "assets/icon.png", description: "\u6362\u7B97\u5E38\u7528\u8D27\u5E01\u4E0E\u65E5\u5E38\u5355\u4F4D\u3002\u6C47\u7387\u4F7F\u7528\u6CE8\u660E\u65E5\u671F\u7684\u6B27\u6D32\u592E\u884C\u53C2\u8003\u6570\u636E\uFF1B\u957F\u5EA6\u3001\u8D28\u91CF\u3001\u6E29\u5EA6\u3001\u4F53\u79EF\u3001\u9762\u79EF\u3001\u901F\u5EA6\u3001\u65F6\u957F\u548C\u6570\u636E\u5355\u4F4D\u5728 hub \u672C\u5730\u6362\u7B97\u3002", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/currency/README.md", tags: ["\u8D27\u5E01", "\u6C47\u7387", "\u5355\u4F4D\u6362\u7B97"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/currency.mjs", sha256: "" } }, contributes: { connectors: [{ id: "currency", name: "Currency and units", capabilities: ["status", "tools"], hosts: ["api.frankfurter.dev"], agent_tools: ["currency_*", "unit_convert"] }], ui: [{ id: "converter", title: "\u6C47\u7387\u548C\u5355\u4F4D\u6362\u7B97", placement: "nav_page", icon: "money" }] }, permissions: { network: ["api.frankfurter.dev"] } };
 
 // src/model.ts
 var limits = Object.freeze({ request: 12e3, page: 15e3, tool: 15e3, response: 256 << 10, fresh: 6 * 60 * 6e4, cache: 32, cacheBytes: 256 << 10, gap: 200 });
@@ -928,12 +946,20 @@ function dimension(value) {
   return query;
 }
 function unitConversion(value, from, to, wanted) {
-  const input = amount(value), a = unit(from, wanted), b = unit(to, a.dimension);
+  const negative = typeof value === "number" ? value < 0 : typeof value === "string" && value.startsWith("-");
+  const magnitude = amount(negative ? typeof value === "number" ? -value : value.slice(1) : value);
+  const a = unit(from, wanted), b = unit(to, a.dimension);
   if (a.dimension !== b.dimension) throw new ReadError("unsupported");
+  if (negative && a.dimension !== "temperature") throw new ReadError("invalid");
+  const input = negative && decimalParts(magnitude).coefficient !== 0n ? `-${magnitude}` : magnitude;
   if (a.dimension === "temperature") {
-    const celsius = a.symbol === "\xB0F" ? rationalTimes(rationalPlus(inputRational(input), "-32", "1"), "5", "9") : a.symbol === "K" ? rationalPlus(inputRational(input), "-27315", "100") : inputRational(input);
-    const result2 = b.symbol === "\xB0F" ? rationalPlus(rationalTimes(celsius, "9", "5"), "32", "1") : b.symbol === "K" ? rationalPlus(celsius, "27315", "100") : celsius;
-    return { amount: input, from: a.symbol, to: b.symbol, result: rationalText(result2), inverse: rationalText(rationalTimes(rationalTimes(inputRational("1"), a.numerator, a.denominator), b.denominator, b.numerator)) };
+    const celsius = (value2) => a.symbol === "\xB0F" ? rationalTimes(rationalPlus(value2, "-32", "1"), "5", "9") : a.symbol === "K" ? rationalPlus(value2, "-27315", "100") : value2;
+    const convert = (value2) => {
+      const c = celsius(value2);
+      return b.symbol === "\xB0F" ? rationalPlus(rationalTimes(c, "9", "5"), "32", "1") : b.symbol === "K" ? rationalPlus(c, "27315", "100") : c;
+    };
+    if (rationalPlus(celsius(inputRational(input)), "27315", "100").n < 0n) throw new ReadError("invalid");
+    return { amount: input, from: a.symbol, to: b.symbol, result: rationalText(convert(inputRational(input))), inverse: rationalText(convert(inputRational("1"))) };
   }
   const absolute = rationalTimes(inputRational(input), a.numerator, a.denominator);
   const result = rationalTimes(absolute, b.denominator, b.numerator);

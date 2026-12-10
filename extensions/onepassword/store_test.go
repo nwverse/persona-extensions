@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -42,9 +43,16 @@ func storeSeal(t *testing.T, key wire.SecretStoreResult, values []storeValue) st
 func storeTarget() wire.SecretStoreTarget {
 	return wire.SecretStoreTarget{Operation: "create", Vault: fixVault, Title: "Synthetic test", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}
 }
+
+// authorizedStoreTestNode marks a storage-logic test as running in an already authorized resident process. Tests that
+// specifically exercise the cold/locked gate construct nodeApp directly instead.
+func authorizedStoreTestNode(n *nodeApp) *nodeApp {
+	n.noteAuthorization(time.Now())
+	return n
+}
 func TestStorageCreateEditOnlyStdinAndReferenceAnswers(t *testing.T) {
 	const secret = "FAKE-WRITE-VALUE-98181"
-	n := &nodeApp{}
+	n := authorizedStoreTestNode(&nodeApp{})
 	var stored map[string]any
 	writes := 0
 	n.write = func(_ context.Context, input []byte, args ...string) ([]byte, error) {
@@ -123,6 +131,7 @@ func TestStorageRejectsChangedExpiredForeignAndInvalidCiphertext(t *testing.T) {
 				writes++
 				return nil, errors.New("must never run")
 			}}
+			n.noteAuthorization(time.Now())
 			in := wire.SecretStoreParams{Phase: "prepare", Target: storeTarget(), Machine: "source", Session: "writer"}
 			key, err := storeCall(t, n, in)
 			if err != nil {
@@ -157,6 +166,7 @@ func TestStorageHidesOpErrorsAndRefusesLossyPasskeyEdits(t *testing.T) {
 	n := &nodeApp{write: func(context.Context, []byte, ...string) ([]byte, error) {
 		return nil, errors.New("SYNTHETIC-SECRET-IN-STDERR")
 	}}
+	n.noteAuthorization(time.Now())
 	_, err := n.writeStore(context.Background(), storeTarget(), []storeValue{{Name: "credential", Value: []byte("fake")}})
 	if err == nil || strings.Contains(err.Error(), "SYNTHETIC-SECRET") {
 		t.Fatal("unsafe error")
@@ -208,7 +218,7 @@ func TestStorageOTPBase32AndOtpauth(t *testing.T) {
 		rawBase32 = "jbsw y3dp-ehpk 3pxp==\n"
 		uriInput  = "otpauth://totp/Example:synthetic?secret=JBSWY3DPEHPK3PXP&issuer=Example"
 	)
-	n := &nodeApp{}
+	n := authorizedStoreTestNode(&nodeApp{})
 	var templates []map[string]any
 	n.write = func(_ context.Context, input []byte, _ ...string) ([]byte, error) {
 		var tpl map[string]any
@@ -275,7 +285,7 @@ func TestStorageOTPBase32AndOtpauth(t *testing.T) {
 }
 
 func TestStorageLoginCreateUsesBuiltinFieldsWithoutFalseError(t *testing.T) {
-	n := &nodeApp{}
+	n := authorizedStoreTestNode(&nodeApp{})
 	var sent map[string]any
 	n.write = func(_ context.Context, input []byte, _ ...string) ([]byte, error) {
 		if err := json.Unmarshal(input, &sent); err != nil {
@@ -369,6 +379,7 @@ func TestStorageEditRetypeToOTPAndDeleteDuplicateFields(t *testing.T) {
 			return storeCLIOTPResponse(written)
 		},
 	}
+	n.noteAuthorization(time.Now())
 
 	target := wire.SecretStoreTarget{
 		Operation: "edit",
@@ -474,6 +485,7 @@ func TestStorageOTPConversionAndReplacement(t *testing.T) {
 				}
 				var newID string
 				n := &nodeApp{run: func(context.Context, ...string) ([]byte, error) { return append([]byte{}, before...), nil }}
+				n.noteAuthorization(time.Now())
 				n.write = func(_ context.Context, input []byte, args ...string) ([]byte, error) {
 					if strings.Contains(strings.Join(args, " "), seed) || strings.Contains(strings.Join(args, " "), "otpauth://") {
 						t.Fatal("OTP value leaked to argv")
@@ -540,6 +552,7 @@ func TestStorageOTPRejectsDowngradeAndMissingLiveCode(t *testing.T) {
 				}
 				return json.Marshal(saved)
 			}}
+			n.noteAuthorization(time.Now())
 			target := storeTarget()
 			target.Fields = []wire.SecretStoreField{{Name: "otp", Type: "OTP"}}
 			out, err := n.writeStore(context.Background(), target, []storeValue{{Name: "otp", Value: []byte("JBSWY3DPEHPK3PXP")}})
@@ -576,6 +589,7 @@ func TestStorageOTPRetypeToConcealedAndCLIGeneratedID(t *testing.T) {
 				return json.Marshal(written)
 			},
 		}
+		n.noteAuthorization(time.Now())
 		target := wire.SecretStoreTarget{
 			Operation: "edit", Vault: fixVault, Item: fixItem, Title: "Synthetic",
 			Fields: []wire.SecretStoreField{{Name: "token", Type: "CONCEALED"}},
@@ -614,6 +628,7 @@ func TestStorageOTPRetypeToConcealedAndCLIGeneratedID(t *testing.T) {
 			f["totp"] = "654321"
 			return json.Marshal(saved)
 		}}
+		n.noteAuthorization(time.Now())
 		target := storeTarget()
 		target.Fields = []wire.SecretStoreField{{Name: "otp", Type: "OTP"}}
 		out, err := n.writeStore(context.Background(), target, []storeValue{{Name: "otp", Value: []byte("JBSWY3DPEHPK3PXP")}})
@@ -622,6 +637,162 @@ func TestStorageOTPRetypeToConcealedAndCLIGeneratedID(t *testing.T) {
 		}
 		if out.(wire.SecretStoreResult).References["otp"] != "op://"+fixVault+"/"+fixItem+"/"+cliAssigned {
 			t.Fatalf("unexpected reference: %+v", out)
+		}
+	})
+}
+
+// TestStorageLockedNeverPrompts verifies that secret_store describe and commit both pre-check desktop authorization
+// via op whoami and fail fast with codeLocked (zero desktop prompts, zero writes, no secret leakage) when 1Password
+// is locked or authorization lapsed.
+func TestStorageLockedNeverPrompts(t *testing.T) {
+	cli := &lapsingCLI{fakeCLI: newFakeCLI(), authorized: false}
+	n := &nodeApp{
+		run: cli.run,
+		write: func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+			t.Fatalf("write runner called while locked: %v", args)
+			return nil, nil
+		},
+	}
+
+	// 1. describe in a cold process: checks whoami only, never runs vault list / item get, and asks for explicit
+	// authorization without prompting. The structured error keeps the legacy locked code in its data.
+	descRaw, _ := json.Marshal(wire.SecretStoreParams{
+		Phase: "describe", Machine: "box", Session: "s1",
+		Target: wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "New key", Category: "API_CREDENTIAL",
+			Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}},
+	})
+	_, err := n.handle(context.Background(), "store", descRaw)
+	if opCode(err) != codeAuthorizationRequired {
+		t.Fatalf("describe while cold: err=%v, want code %s", err, codeAuthorizationRequired)
+	}
+	var coded *ext.Error
+	if !errors.As(err, &coded) {
+		t.Fatalf("cold gate error is not structured: %T", err)
+	}
+	var detail authorizationRequiredData
+	if json.Unmarshal(coded.Data, &detail) != nil || detail.State != authStateCold ||
+		detail.LegacyCode != codeLocked || detail.Action != "op.authorize" {
+		t.Fatalf("authorization_required data: %s", coded.Data)
+	}
+	if !strings.Contains(coded.Message, "Check again") {
+		t.Fatalf("cold gate message does not point at Check again: %s", coded.Message)
+	}
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("describe prompted desktop app while cold: %v", p)
+	}
+
+	// 2. Unlock and explicitly authorize this process (the page's Check again path), then describe + prepare.
+	cli.set(true)
+	authorized, err := n.handle(context.Background(), "authorize", nil)
+	authRes, _ := authorized.(authorizeResult)
+	if err != nil || authRes.State != authStateAuthorized {
+		t.Fatalf("explicit authorize after unlock: %v %+v", authRes, err)
+	}
+	descOut, err := n.handle(context.Background(), "store", descRaw)
+	if err != nil {
+		t.Fatalf("describe while unlocked: %v", err)
+	}
+	canonTarget := descOut.(wire.SecretStoreResult).Target
+	prepRaw, _ := json.Marshal(wire.SecretStoreParams{Phase: "prepare", Machine: "box", Session: "s1", Target: canonTarget})
+	prepOut, err := n.handle(context.Background(), "store", prepRaw)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	keyRes := prepOut.(wire.SecretStoreResult)
+
+	// Lock before commit.
+	cli.set(false)
+	const secretVal = "super-secret-value-never-leaked"
+	sealed := sealForNode(t, keyRes.Key, keyRes.KeyID, []storeValue{{Name: "credential", Value: []byte(secretVal)}})
+	commitRaw, _ := json.Marshal(wire.SecretStoreParams{
+		Phase: "commit", Machine: "box", Session: "s1", Target: canonTarget, KeyID: keyRes.KeyID, Sealed: sealed,
+	})
+	if _, err := n.handle(context.Background(), "store", commitRaw); opCode(err) != codeLocked {
+		t.Fatalf("commit while locked: err=%v, want code %s", err, codeLocked)
+	} else if strings.Contains(err.Error(), secretVal) {
+		t.Fatalf("commit error leaked secret value: %v", err)
+	}
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("commit prompted desktop app while locked: %v", p)
+	}
+}
+
+func sealForNode(t *testing.T, pubB64, keyID string, vals []storeValue) string {
+	t.Helper()
+	pubBytes, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ecdh.P256().NewPublicKey(pubBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := hpke.NewDHKEMPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := hpke.Seal(pk, hpke.HKDFSHA256(), hpke.AES256GCM(), storeInfo(keyID), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(sealed)
+}
+
+// A lease invalidated by a concrete lock failure stays codeLocked, while a cold process and an elapsed idle window
+// use authorization_required. None of them runs a prompt-capable op.
+func TestStoreGateSplitsColdAuthorizationFromLock(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	desc := wire.SecretStoreParams{Phase: "describe", Machine: "box", Session: "s1", Target: storeTarget()}
+	newNode := func() *nodeApp {
+		return &nodeApp{
+			whoami: whoamiUnsupported,
+			now:    func() time.Time { return now },
+			run: func(context.Context, ...string) ([]byte, error) {
+				t.Fatal("store gate ran op while unauthorized")
+				return nil, nil
+			},
+		}
+	}
+
+	t.Run("process cold", func(t *testing.T) {
+		n := newNode()
+		_, err := storeCall(t, n, desc)
+		if opCode(err) != codeAuthorizationRequired {
+			t.Fatalf("code = %q, want %s (%v)", opCode(err), codeAuthorizationRequired, err)
+		}
+	})
+
+	t.Run("idle elapsed", func(t *testing.T) {
+		n := newNode()
+		n.keepaliveStarted = now.Add(-time.Hour)
+		n.keepaliveAt = now.Add(-authIdleWindow - time.Minute)
+		_, err := storeCall(t, n, desc)
+		if opCode(err) != codeAuthorizationRequired {
+			t.Fatalf("code = %q, want %s (%v)", opCode(err), codeAuthorizationRequired, err)
+		}
+	})
+
+	t.Run("known lock", func(t *testing.T) {
+		n := newNode()
+		n.keepaliveBlocked = true
+		n.keepaliveFailureCode = codeLocked
+		_, err := storeCall(t, n, desc)
+		if opCode(err) != codeLocked {
+			t.Fatalf("code = %q, want %s (%v)", opCode(err), codeLocked, err)
+		}
+	})
+
+	t.Run("signed out", func(t *testing.T) {
+		n := newNode()
+		n.keepaliveBlocked = true
+		n.keepaliveFailureCode = codeNotSignedIn
+		_, err := storeCall(t, n, desc)
+		if opCode(err) != codeNotSignedIn {
+			t.Fatalf("code = %q, want %s (%v)", opCode(err), codeNotSignedIn, err)
 		}
 	})
 }

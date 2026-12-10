@@ -318,6 +318,10 @@
       "title": "Steam 游戏调研工具和技能",
       "description": "游戏调研工具默认开启，调研技能可在贡献列表单独开启，投递由 Hub 管理。关闭此设置后同时停用。"
     },
+    "cache_max_mb": {
+      "title": "Steam 磁盘缓存上限（MiB）",
+      "description": "为 Steam 数据快照和图片分配 32–2,048 MiB 的磁盘空间，默认 256 MiB。达到上限时优先清理最久未使用的缓存文件，并保留本地标注、目标价和历史记录。"
+    },
     "discovery_max_results": {
       "title": "单次游戏调研候选上限",
       "description": "单次调研工具返回条目数的上限。范围 1–50，默认 15。每批详情还受 10 款上限约束。"
@@ -326,12 +330,13 @@
   "secrets": {
     "steam_api_key": {
       "title": "个人 Steam Web API 密钥（可选）",
-      "description": "在 steamcommunity.com/dev/apikey 获取个人密钥。扩展仅用它读取账号数据。只查看公开愿望单时可填写 SteamID64，将密钥留空。"
+      "description": "在 steamcommunity.com/dev/apikey 获取个人密钥。填写后可只读访问游戏库、游玩时间和成就。只查看公开愿望单时，填写 SteamID64 或数字主页链接即可，密钥可留空。"
     }
   },
   "ui": {
     "steam": "Steam",
-    "steam-summary": "Steam 概况"
+    "steam-summary": "Steam 概况",
+    "mahjong-table": "雀魂牌桌"
   },
   "groups": {
     "personal": "个人"

@@ -390,7 +390,7 @@ func TestNodeInstallsAndCleansUp(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("HOME", filepath.Dir(e.config))
 	writeJSON(t, filepath.Join(e.config, "settings.json"), userSettings)
-	n := &node{bin: "/opt/bin/claude-bypass-allow"}
+	n := &node{bin: workingHookExecutable(t)}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: "claude-bypass-allow", DataDir: e.data}
 	in.InitializeParams.Config = json.RawMessage(`{"machines":["m1"],"config_dirs":["~/claude","~/missing","relative/dir"]}`)
@@ -653,7 +653,7 @@ func TestErrorAndPathSanitization(t *testing.T) {
 		Command:   "go test ./...",
 	})
 
-	n := &node{bin: "/opt/bin/" + currentExtensionID}
+	n := &node{bin: workingHookExecutable(t)}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: e.data}
 	in.InitializeParams.Config = json.RawMessage(`{"machines":["m1"],"config_dirs":["~/claude","~/claude-ok"]}`)
@@ -762,7 +762,7 @@ func TestAtomicWritesBackupSymlinkAndConcurrentAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", root)
-	n := &node{bin: "/opt/bin/" + currentExtensionID}
+	n := &node{bin: workingHookExecutable(t)}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: dataDir}
 	in.InitializeParams.Config = json.RawMessage(`{"config_dirs":["~/claude"]}`)

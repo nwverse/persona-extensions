@@ -1,4 +1,4 @@
-import { Button, Text, View, Section, Row, Field, Grid, Graph, Scene, Fragment, callback, useState, useLoadEffect, useFetch, type Node } from "@persona/extension/ui";
+import { Button, Code, Progress, Text, View, Section, Row, Field, Grid, Graph, Scene, Map, Fragment, callback, useState, useLoadEffect, useFetch, type Node } from "@persona/extension/ui";
 
 const initializeCapability: import("@persona/extension/wire").InitializeResult = { protocol: 1, id: "example", version: "1", ui_page_cancellation: 1 };
 void initializeCapability;
@@ -10,7 +10,10 @@ function Counter({ label }: { label: string }): Node {
   return <Section key="counter-section"><Text key="count" text={String(count)} /><Button key="increment" title={label} action={callback(() => setCount((value) => value + 1))} /></Section>;
 }
 export const fragments = <View key="fragments"><><Fragment key="fragment"><Section key="section" /></Fragment></></View>;
-export const valid = <View key="page" title="fixture"><Counter key="counter" label="fixture" /><Section key="controls"><Row key="row" title="fixture" control={{ kind: "switch", name: "enabled", action: callback(() => {}) }} /><Field key="field" name="name" label="fixture" kind="text" /><Grid key="tiles" tiles={[{ key: "tile", title: "fixture", action: callback(() => {}) }]} /><Graph key="graph" nodes={[{ id: "a", title: "fixture" }, { id: "b", title: "fixture", action: callback(() => {}) }]} edges={[{ from: "a", to: "b" }]} layout="tree" /><Scene key="scene" alt="fixture" shapes={[{ kind: "box", center: [0, 0], size: [1, 1], bottom: 0, top: 1 }]} pins={[{ id: "lamp", at: [0, 0], label: "fixture", state: "On", light: { on: true }, action: callback(() => {}) }]} /></Section></View>;
+export const valid = <View key="page" title="fixture" layout="columns"><Counter key="counter" label="fixture" /><Section key="controls" span="full" icon="chart" icon_color="teal" columns={2} link={{ title: "All", action: callback(() => {}) }}><Row key="row" title="fixture" control={{ kind: "switch", name: "enabled", action: callback(() => {}) }} /><Field key="field" name="name" label="fixture" kind="text" /><Code key="code" text="x" navigate={callback(() => {})} /><Progress key="progress" label="fixture" ratio={0.5} /><Grid key="tiles" tiles={[{ key: "tile", title: "fixture", action: callback(() => {}) }]} /><Graph key="graph" nodes={[{ id: "a", title: "fixture" }, { id: "b", title: "fixture", action: callback(() => {}) }]} edges={[{ from: "a", to: "b" }]} layout="tree" /><Scene key="scene" alt="fixture" shapes={[{ kind: "box", center: [0, 0], size: [1, 1], bottom: 0, top: 1 }]} pins={[{ id: "lamp", at: [0, 0], label: "fixture", state: "On", light: { on: true }, action: callback(() => {}) }]} /><Map key="map" alt="fixture" markers={[{ id: "m1", lat: 0, lon: 0, label: "fixture", action: callback(() => {}) }]} routes={[{ id: "r1", points: [{ lat: 0, lon: 0 }, { lat: 1, lon: 1 }] }]} /></Section></View>;
+
+// @ts-expect-error Widget-only progress style is not accepted on native stream.
+const widgetProgressStyle = <Progress key="progress" label="fixture" ratio={0.5} style="ring" />;
 
 // @ts-expect-error Unknown native prop.
 const unknownProp = <Text key="text" text="fixture" css="arbitrary" />;

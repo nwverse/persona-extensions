@@ -121,9 +121,14 @@ func (c *client) messages(ctx context.Context, streamID int64, topicName string,
 	}
 	encoded, _ := json.Marshal(narrow)
 	q := url.Values{"narrow": {string(encoded)}, "num_before": {"15"}, "num_after": {"15"}, "apply_markdown": {"false"}, "allow_empty_topic_name": {"true"}}
-	if firstUnread {
+	switch {
+	case firstUnread:
 		q.Set("use_first_unread_anchor", "true")
-	} else {
+	case anchor == 0:
+		q.Set("anchor", "newest")
+		q.Set("num_before", "30")
+		q.Set("num_after", "0")
+	default:
 		q.Set("anchor", fmt.Sprint(anchor))
 	}
 	var out messagePage

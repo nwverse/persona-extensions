@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -21,23 +23,61 @@ import (
 
 // sliceStateBefore returns a shallow-cloned, time-clean view of st containing only entries first seen before cutoff
 // (YYYY-MM-DD) and evidence lines strictly before cutoff, with Count and Last recomputed so neither entry.Score,
-// entry.Hard nor L1 synthesis can peek at post-cutoff data (unified design §3.2).
+// entry.Hard nor L1 synthesis can peek at post-cutoff data.
 func sliceStateBefore(st *store.State, cutoff string) *store.State {
+	return sliceStateBeforeWithMode(st, cutoff, sliceByFirstSeen)
+}
+
+// sliceStateBeforeWithMode returns a shallow-cloned, time-clean view of st before cutoff (YYYY-MM-DD).
+// Under sliceByIngestedAt, entries with IngestedAt >= cutoff are also excluded (falling back to First when unset).
+func sliceStateBeforeWithMode(st *store.State, cutoff, sliceBy string) *store.State {
+	return sliceStateBeforeOpt(st, cutoff, sliceBy, false)
+}
+
+// sliceStateBeforeShared is sliceStateBeforeWithMode for readers that never change an entry: an entry the slice leaves
+// exactly as it is (reflect.DeepEqual) is st's own pointer, so only the entries the cutoff changes are copies.
+func sliceStateBeforeShared(st *store.State, cutoff, sliceBy string) *store.State {
+	return sliceStateBeforeOpt(st, cutoff, sliceBy, true)
+}
+
+func sliceStateBeforeOpt(st *store.State, cutoff, sliceBy string, share bool) *store.State {
 	if st == nil || cutoff == "" {
 		return st
 	}
-	out := &store.State{
-		Version:    st.Version,
-		Onboarding: st.Onboarding,
-		Contacts:   st.Contacts,
-		Graph:      sliceGraphBefore(st.Graph, cutoff),
-		Entries:    make(map[string]*entry.Entry, len(st.Entries)),
+	var activeDays []string
+	for _, d := range st.ActiveDays {
+		if d < cutoff {
+			activeDays = append(activeDays, d)
+		}
 	}
+	out := &store.State{
+		Version:      st.Version,
+		Onboarding:   st.Onboarding,
+		Contacts:     sliceContactsBefore(st.Contacts, cutoff),
+		PersonMerges: st.PersonMerges,
+		Switches:     st.Switches,
+		Rhythm:       st.Rhythm,
+		Types:        st.Types,
+		ActiveDays:   activeDays,
+		Graph:        sliceGraphBefore(st.Graph, cutoff),
+		Entries:      make(map[string]*entry.Entry, len(st.Entries)),
+	}
+	out.ShareQuoteSidecar(st)
 	for id, e := range st.Entries {
 		if e == nil || (e.First != "" && e.First >= cutoff) {
 			continue
 		}
+		if isIngestedAtSlice(sliceBy) {
+			if d := heEntrySliceDay(e, sliceBy); d != "" && d >= cutoff {
+				continue
+			}
+		}
 		cp := *e
+		// Observed week sets are written over the full history (migrate-v06): drop weeks at or after cutoff.
+		cp.ObservedUserWeeks = isoWeeksBefore(e.ObservedUserWeeks, cutoff)
+		cp.ActiveDays = daysBefore(e.ActiveDays, cutoff)
+		// Observed scene types are undated: rebuild them (and weeks) from the evidence kept below.
+		cp.ObservedSceneTypes = nil
 		if len(e.Evidence) > 0 {
 			var evs []entry.Evidence
 			last := ""
@@ -55,6 +95,10 @@ func sliceStateBefore(st *store.State, cutoff string) *store.State {
 				}
 			}
 			cp.Evidence = evs
+			if len(evs) > 0 {
+				cp.ObservedUserWeeks = slices.Clone(cp.ObservedUserWeeks)
+				entry.AccumulateObservedProvenance(&cp, evs)
+			}
 			if last != "" {
 				cp.Last = last
 			} else if cp.Last >= cutoff {
@@ -85,9 +129,45 @@ func sliceStateBefore(st *store.State, cutoff string) *store.State {
 		if len(e.Members) > 0 {
 			cp.Members = slices.Clone(e.Members)
 		}
+		if e.MemberSummary != nil {
+			cp.MemberSummary = sliceMemberSummaryBefore(e.MemberSummary, cutoff)
+		}
+		if share && reflect.DeepEqual(&cp, e) {
+			out.Entries[id] = e
+			continue
+		}
 		out.Entries[id] = &cp
 	}
 	return out
+}
+
+// sliceMemberSummaryBefore filters dated cold-tier ledger leaf summaries strictly before cutoff so
+// time-sliced offline evaluations never observe post-cutoff quotes from MemberSummary projections.
+// When no leaf falls on or after cutoff, ms is returned unchanged to preserve pointer sharing.
+func sliceMemberSummaryBefore(ms *entry.MemberSummary, cutoff string) *entry.MemberSummary {
+	if ms == nil || cutoff == "" || ms.Ledger == nil || len(ms.Ledger.Leaves) == 0 {
+		return ms
+	}
+	hasPostCutoff := false
+	for _, ml := range ms.Ledger.Leaves {
+		if d := heDay(ml.Day); d != "" && d >= cutoff {
+			hasPostCutoff = true
+			break
+		}
+	}
+	if !hasPostCutoff {
+		return ms
+	}
+	cp := ms.Clone()
+	var kept []entry.MemberLeafEvent
+	for _, ml := range cp.Ledger.Leaves {
+		if d := heDay(ml.Day); d != "" && d >= cutoff {
+			continue
+		}
+		kept = append(kept, ml)
+	}
+	cp.Ledger.Leaves = kept
+	return cp
 }
 
 // sliceGraphBefore returns a time-clean view of g keeping only nodes created strictly before cutoff and assertions
@@ -161,7 +241,7 @@ func collabOverviewFor(ovs map[string]*overview.State, day string) *overview.Sta
 }
 
 // hardevalL1Rebuild runs time-clean offline L1 rebuilds from scratch at one or more cutoff dates (YYYY-MM-DD),
-// writing <out-dir>/<cutoff>.json for use with hardeval collab-run -overview-dir (unified design §3.2).
+// writing <out-dir>/<cutoff>.json for use with hardeval collab-run -overview-dir.
 func hardevalL1Rebuild(args []string) error {
 	fs := flag.NewFlagSet("hardeval l1-rebuild", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
@@ -212,6 +292,7 @@ func hardevalL1Rebuild(args []string) error {
 		Limit:    model.Shared(),
 	}
 	for _, cutoff := range cutoffs {
+		memguard.EnsureHeadroomThrottled()
 		tCutoff, _ := time.Parse("2006-01-02", cutoff)
 		refDay := tCutoff.AddDate(0, 0, -1)
 		y, w := refDay.ISOWeek()

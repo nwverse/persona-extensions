@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -617,7 +618,88 @@ func pluginVersions(base string) []string {
 		}
 		out = append(out, name)
 	}
+	slices.SortFunc(out, comparePluginVersions)
 	return out
+}
+
+func comparePluginVersions(a, b string) int {
+	coreA, preA := splitVersion(a)
+	coreB, preB := splitVersion(b)
+	partsA := strings.Split(coreA, ".")
+	partsB := strings.Split(coreB, ".")
+	n := max(len(partsA), len(partsB))
+	for i := 0; i < n; i++ {
+		pa, pb := "0", "0"
+		if i < len(partsA) {
+			pa = partsA[i]
+		}
+		if i < len(partsB) {
+			pb = partsB[i]
+		}
+		if c := compareVersionIdent(pa, pb, false); c != 0 {
+			return c
+		}
+	}
+	switch {
+	case preA == "" && preB != "":
+		return 1
+	case preA != "" && preB == "":
+		return -1
+	case preA != "" && preB != "":
+		prePartsA := strings.Split(preA, ".")
+		prePartsB := strings.Split(preB, ".")
+		for i := 0; i < min(len(prePartsA), len(prePartsB)); i++ {
+			if c := compareVersionIdent(prePartsA[i], prePartsB[i], true); c != 0 {
+				return c
+			}
+		}
+		if c := cmp.Compare(len(prePartsA), len(prePartsB)); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(a, b)
+}
+
+func splitVersion(v string) (core, pre string) {
+	s := strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
+	if plus := strings.IndexByte(s, '+'); plus >= 0 {
+		s = s[:plus]
+	}
+	if dash := strings.IndexByte(s, '-'); dash >= 0 {
+		return s[:dash], s[dash+1:]
+	}
+	return s, ""
+}
+
+func compareVersionIdent(a, b string, numericFirst bool) int {
+	na, nb := isDigits(a), isDigits(b)
+	switch {
+	case na && nb:
+		ta, tb := strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+		if c := cmp.Compare(len(ta), len(tb)); c != 0 {
+			return c
+		}
+		return cmp.Compare(ta, tb)
+	case na != nb && numericFirst:
+		if na {
+			return -1
+		}
+		return 1
+	default:
+		return cmp.Compare(a, b)
+	}
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func skillNames(dest string) []string {

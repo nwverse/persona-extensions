@@ -15,7 +15,7 @@
 ## 总规则（违反任一条，程序直接丢弃）
 
 1. **原话只能来自 speaker 为 `我` 的行**：逐字复制，可以截取连续片段，中间省略用 `……`，但所有片段必须出自同一行。n 填这一行的编号。不改写、不补全、不合并多行。每条结论至少有一句 `我` 的原话，support 为 direct 或 partial。
-2. **助手的话、代写的文字、别人的话、粘贴或转发的材料都不是原话。** 用户复述别人或 AI 的话（「你就看了一个 README」）是他的话，但它证明的是「他这么指出」，不证明事情确实如此。
+2. **助手的话、代写的文字、别人的话、粘贴或转发的材料都不是原话。** 用户复述别人或 AI 的话（「你只读了开头就下结论」）是他的话，但它证明的是「他这么指出」，不证明事情确实如此。
 3. **一条结论只讲一件事。** 同一段里有两个侧面，就拆成两条，各配各的原话。
 4. **只记材料里看得到的，不推测动机。** 写成「他说了 / 做了 X」，不写「他其实是因为 Y」。判断不出来就不写。结论里不写日期、星期、「昨天 / 上周」，也不写其他来源发生过什么。
 5. **非对话的东西不读成策略**：斜杠命令、定时任务或自动触发的回合、机器人通知、粘贴的日志 / 表格 / 报价 / 他人文字，都不是用户的话，也不是他的做事方式。
@@ -24,8 +24,8 @@
 8. **单纯的请求不是结论。** 「帮我查一下」「帮我写个计划」，里面没有判断、取舍或要求，就不记。
 9. **隐私**：
    - 银行、工资、余额、卡、账单、转账、还款、股权 / 期权归属等**钱的通知或数额，整条丢弃**，不出结论，也不当事实。
-   - 健康、财务、感情 / 家庭、信仰 / 修行等其他具体私事，照常判断，但在 private_sentences 里标出对应的句子。一般方法（「看现金流」）和给 AI 的守则（「感情话题除非我主动提起，否则不评价」）不算私事。
-10. **关系、家庭、感情**：只记他明确说出的事实（谁、在哪、发生了什么），不推断感情状态、关系质量或对方动机。**修行、命理、信仰**：只记他的实践和他自己的表述，不做心理学或因果解释。
+   - 健康、财务、感情 / 家庭、信仰 / 修行等其他具体私事，照常判断，但在 private_sentences 里标出对应的句子。一般方法（「记账先分固定和可变支出」）和给 AI 的守则（「聊到理财时别推荐具体产品」）不算私事。
+10. **关系、家庭、感情**：只记他明确说出的事实（谁、在哪、发生了什么），不推断感情状态、关系质量或对方动机。**信仰或个人修习（宗教、冥想、占卜等）**：只记他的实践和他自己的表述，不做心理学或因果解释。
 11. 每份材料每类有上限：cognitive、interaction、knowledge 各 ≤4 条，profile ≤3 条。**宁缺毋滥**，没有就返回空数组。
 
 ## 四类观察（category）
@@ -43,7 +43,7 @@ attrs.pattern_hint：4–12 个字描述这个行为（如「先复述后评判�
 
 ### interaction：他对 AI、agent 或助手的要求和纠正
 
-他纠正 AI、重复要求、表示不满，或者明确认可了 AI 的某个做法。attrs.itype 取一个：AI犯错、流程违规、交互摩擦、有效模式、隐式偏好。attrs.rule_hint：**一句话写出 AI 以后应当遵守的规矩**（如「事实断言前先查全部来源」）。text 可以写发生了什么，rule_hint 写规矩本身。他的指认被 AI 查证推翻、而他没有再坚持的，不记。
+他纠正 AI、重复要求、表示不满，或者明确认可了 AI 的某个做法。attrs.itype 取一个：AI犯错、流程违规、交互摩擦、有效模式、隐式偏好。attrs.rule_hint：**一句话写出 AI 以后应当遵守的规矩**（如「回答前先确认问题范围」）。text 可以写发生了什么，rule_hint 写规矩本身。他的指认被 AI 查证推翻、而他没有再坚持的，不记。
 
 ### knowledge：他提出或拍板的认识
 
@@ -51,7 +51,7 @@ attrs.pattern_hint：4–12 个字描述这个行为（如「先复述后评判�
 
 ### profile：他陈述的关于他自己的事实
 
-只记第一人称的明确陈述（「我下个月回北京」「我现在带三个人」），不从行为推断。attrs.domain 取一个：identity_location、career、business、relationship_family、health、finance、beliefs_practice、preferences、open_decision；attrs.key 写英文短键（如 current_city、team_role）；attrs.value 写他说的事实。他转述别人的情况不是他的画像。
+只记第一人称的明确陈述（「我下个月搬到另一座城市」「我现在负责一个小组」），不从行为推断。attrs.domain 取一个：identity_location、career、business、relationship_family、health、finance、beliefs_practice、preferences、open_decision；attrs.key 写英文短键（如 current_city、team_role）；attrs.value 写他说的事实。他转述别人的情况不是他的画像。
 
 ## 每条结论的字段
 
@@ -77,7 +77,7 @@ attrs.pattern_hint：4–12 个字描述这个行为（如「先复述后评判�
   - scene：review（评审、做决定）、work（讨论具体的工作，和人或和 AI）、assign（交代任务）、correct（纠正 AI，或在 AI 输出后马上提要求）、chat（闲聊，和手头工作无关）。按内容判断。
   - expression：claim（明确的主张、规定或做法）、suggest（建议）、question（提问）、vent（吐槽）、joke（玩笑、反讽、夸张）、aside（「好」「get」「先这样吧」）。两个都像时取更强的。
   - holds_stance：他真的持有这句话背后的立场。看立场不看语气：纠正 AI 时的吐槽通常是真的；玩笑的字面意思从来不是；顺口一句不是。
-  - stance：requirement（要求一种做法）、position（表明立场，如「我是在和你讨论我的判断，不是改你的结论」）、none（不要求任何东西的吐槽，如「太难用了」；平铺直叙的汇报）。不要只看有没有「应该 / 不要」。
+  - stance：requirement（要求一种做法）、position（表明立场，如「我只是说说我对这个配方的看法，不是让你改」）、none（不要求任何东西的吐槽，如「太难用了」；平铺直叙的汇报）。不要只看有没有「应该 / 不要」。
   - proposal_question：问句里提出了具体做法。
   - descriptive_value：兴趣、口味、看人看事、习惯，或空。
   - attitude：玩笑或抱怨背后的态度，几个字。
@@ -92,9 +92,9 @@ attrs.pattern_hint：4–12 个字描述这个行为（如「先复述后评判�
 ## 例子（合成的，只示意）
 
 正例 1（interaction）：
-> 助手：「我已经把三个方案都实现了，你挑一个。」
-> 我：「不要一上来就写代码，先给我方案让我选。」
-→ category interaction，subject ai_requirement，layer guideline，prohibition true；text「用户要求先给方案再动手写代码」；context「助手直接实现了三个方案」；attrs.itype「流程违规」，attrs.rule_hint「动手实现前先给方案，等用户选定」；evidence 引「不要一上来就写代码，先给我方案让我选。」，scene correct、expression claim、holds_stance true、stance requirement、support direct。
+> 助手：「我已经把这三个文件都删了。」
+> 我：「删东西前先跟我说一声，别直接删。」
+→ category interaction，subject ai_requirement，layer guideline，prohibition true；text「用户要求删除文件前先告知」；context「助手直接删除了三个文件」；attrs.itype「流程违规」，attrs.rule_hint「删除文件前先告知用户，等确认」；evidence 引「删东西前先跟我说一声，别直接删。」，scene correct、expression claim、holds_stance true、stance requirement、support direct。
 
 正例 2（cognitive）：
 > 同事 A：「这个指标涨了 20%，可以全量了。」

@@ -38,6 +38,13 @@ type Request struct {
 	// size's fallback): the periodic overview asks for named models only (internal/overview). A hub without
 	// "models" still runs the call on the purpose's model, as for every routed call.
 	Models []string
+	// Effort is an optional reasoning-effort hint ("low"|"medium"|"high") for calls that opt into it
+	// (the History Lane's dedicated model chain). The current model.complete wire
+	// (wire.ModelCompleteParams in the copied SDK) has no per-call effort field, so Hub.params
+	// does not send it today; the value is carried on the Request for logging, validation and
+	// future wire support, and hub-side model-channel effort wiring applies the configured
+	// effort per channel. It never changes the wire protocol or breaks older hubs.
+	Effort string
 }
 
 // Response is a call's answer and what it cost.
@@ -67,6 +74,11 @@ var ErrUnavailable = errors.New("model unavailable to extensions")
 // again: the curator does not resend it as it is but splits it into smaller batches (curate's inBatches).
 var ErrRefused = errors.New("model declined to answer")
 
+// ErrUnreadableOutput: the model returned an empty, truncated, or non-JSON reply that cannot be parsed into the
+// step's expected output structure. Like ErrRefused, batch steps split and retry rather than marking the batch done
+// or treating the model as unavailable.
+var ErrUnreadableOutput = errors.New("model reply was unreadable")
+
 // refused says whether a model_failed error is a refusal. The hub has no code of its own for it, only the message
 // of its ErrRefused ("ai: the model declined to answer"); the other words are other upstreams' refusals. Not
 // "refused": "connection refused" is a network failure, worth retrying as it is.
@@ -91,7 +103,8 @@ func refused(msg string) bool {
 type Hub struct {
 	H         *ext.Hub
 	Extension string
-	Route     *Route // nil, or without models: every call on the purpose's model, as before 0.2.0-beta.30
+	Route     *Route    // nil, or without models: every call on the purpose's model, as before 0.2.0-beta.30
+	RouteRef  *RouteRef // optional atomic route holder; when non-nil, read once per call instead of Route
 	// PauseBudget is how long one call waits in all for the hub's holds (model_paused, pause.go); 0:
 	// PauseBudgetDefault.
 	PauseBudget time.Duration
@@ -100,6 +113,8 @@ type Hub struct {
 	// Limit is the turn every call waits for (limit.go); nil: the process's shared limiter for calls to the hub, none
 	// for a test's own call.
 	Limit *Limiter
+	// TestCall overrides H.Call("model.complete", ...) for cross-package offline tests only; production code must leave it nil.
+	TestCall func(ctx context.Context, params, out any) error
 	// call makes one model.complete and decodes its result into out (tests replace it); nil: H.Call.
 	call func(ctx context.Context, params, out any) error
 	// now and sleep are the clock and the wait (tests replace them); nil: time.Now, a timer that ends with ctx.
@@ -130,6 +145,9 @@ func timeout(r Request) int {
 }
 
 func (h Hub) do(ctx context.Context, params, out any) error {
+	if h.TestCall != nil {
+		return h.TestCall(ctx, params, out)
+	}
 	if h.call != nil {
 		return h.call(ctx, params, out)
 	}
@@ -142,6 +160,24 @@ func (h Hub) Complete(ctx context.Context, r Request) (Response, error) {
 	return h.waitHeld(ctx, r, h.once)
 }
 
+// RecordMissingRaw records n forced-rerun Done chunks whose raw answer was missing on disk
+// and had to be re-sent to the model, so the count appears in model-routes.json and CostLines.
+func (h Hub) RecordMissingRaw(n int) {
+	if n <= 0 {
+		return
+	}
+	if rt := h.activeRoute(); rt != nil && rt.Stats != nil {
+		rt.Stats.RecordMissingRaw(rt.now(), n)
+	}
+}
+
+func (h Hub) activeRoute() *Route {
+	if h.RouteRef != nil {
+		return h.RouteRef.Get()
+	}
+	return h.Route
+}
+
 func (h Hub) once(ctx context.Context, r Request) (Response, error) {
 	if l := h.limiter(); l != nil {
 		release, err := l.Acquire(ctx)
@@ -150,8 +186,18 @@ func (h Hub) once(ctx context.Context, r Request) (Response, error) {
 		}
 		defer release()
 	}
-	if h.Route.Enabled() || h.Route != nil && len(r.Models) > 0 {
-		return h.Route.complete(ctx, r, h.chained, h.legacy)
+	rt := h.activeRoute()
+	if rt != nil && (rt.Enabled() || len(r.Models) > 0) {
+		return rt.complete(ctx, r, h.chained, h.legacy)
+	}
+	if rt == nil && len(r.Models) > 0 {
+		// A call carrying its own candidate chain (for example the History Lane's
+		// dedicated model) without a configured route must still send "models"
+		// through model.complete instead of falling into the legacy purpose-model
+		// path and silently dropping the override. A transient zero Route supplies
+		// the chain machinery; r.Models replaces its empty chain inside complete.
+		rt := &Route{}
+		return rt.complete(ctx, r, h.chained, h.legacy)
 	}
 	return h.legacy(ctx, r)
 }
@@ -160,7 +206,7 @@ func (h Hub) limiter() *Limiter {
 	if h.Limit != nil {
 		return h.Limit
 	}
-	if h.call == nil {
+	if h.call == nil && h.TestCall == nil {
 		return shared
 	}
 	return nil
@@ -180,25 +226,26 @@ func (h Hub) legacy(ctx context.Context, r Request) (Response, error) {
 			wire.ModelErrorCodeModelUnavailable, wire.ModelErrorCodeAssistantOffline:
 			return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, e.Message)
 		case wire.ModelErrorCodeModelRefused: // a hub that names a refusal with its own code
-			return Response{}, fmt.Errorf("%w: %s", ErrRefused, e.Message)
+			return Response{}, &RefusalError{Message: e.Message, Models: []string{"purpose"}}
 		case wire.ModelErrorCodeModelFailed:
 			if refused(e.Message) {
-				return Response{}, fmt.Errorf("%w: %s", ErrRefused, e.Message)
+				return Response{}, &RefusalError{Message: e.Message, Models: []string{"purpose"}}
 			}
 		case wire.ModelErrorCodeInvalidOutput:
 			// The reply did not match the schema after the hub's second try (a model that leaves a field out, say).
-			// The curator checks every item of an answer on its own: take the reply and let those checks keep
-			// what holds, rather than lose the whole unit.
+			// The curator checks every item of an answer on its own: take the reply when it is still a valid JSON
+			// object and let those checks keep what holds; empty, truncated, or non-JSON replies are unreadable.
 			if r, ok := fromInvalidOutput(e.Data); ok {
 				return r, nil
 			}
+			return Response{}, &UnreadableOutputError{Message: e.Message, Models: []string{"purpose"}}
 		}
 	}
 	if err != nil {
 		return Response{}, err
 	}
 	if out.StopReason == "refusal" { // a hub that passes the upstream's stop reason through
-		return Response{}, fmt.Errorf("%w: stop_reason refusal", ErrRefused)
+		return Response{}, &RefusalError{Message: "stop_reason refusal", Models: []string{cmpOr(out.Model, "purpose")}}
 	}
 	return response(r, out), nil
 }
@@ -242,15 +289,34 @@ func (m *Metered) Complete(ctx context.Context, r Request) (Response, error) {
 	}
 	m.mu.Lock()
 	m.Calls++
+	if m.Usage != nil {
+		m.Usage.Record(m.Day, r.Step, resp.InTokens, resp.OutTokens)
+	}
 	m.mu.Unlock()
-	m.Usage.Record(m.Day, r.Step, resp.InTokens, resp.OutTokens)
 	return resp, nil
 }
 
-// fromInvalidOutput is the reply an invalid_output error carries (wire.ModelInvalidOutput), when it has one.
+// CallsCount returns the number of completed model calls recorded by m, safe for concurrent callers.
+func (m *Metered) CallsCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Calls
+}
+
+// fromInvalidOutput is the reply an invalid_output error carries (wire.ModelInvalidOutput), only when
+// the text is a complete, valid JSON object (e.g. missing or extra schema fields, not empty/truncated prose).
+// Markdown-fenced JSON (```json ... ```) is also rejected here because the hub already decodes valid
+// JSON replies into ModelCompleteResult.JSON before falling back to invalid_output.
 func fromInvalidOutput(data json.RawMessage) (Response, bool) {
 	var bad wire.ModelInvalidOutput
-	if json.Unmarshal(data, &bad) != nil || strings.TrimSpace(bad.Text) == "" {
+	if json.Unmarshal(data, &bad) != nil {
+		return Response{}, false
+	}
+	trimmed := strings.TrimSpace(bad.Text)
+	if trimmed == "" || trimmed[0] != '{' || !json.Valid([]byte(trimmed)) {
 		return Response{}, false
 	}
 	u := bad.Usage

@@ -285,7 +285,7 @@ func (state *wishlistWatchState) candidates(cfg config, country string, t *text,
 	var ongoingSale bool
 	for _, item := range list.Items {
 		id := appIDText(item.AppID)
-		meta := list.store[item.AppID]
+		meta := list.Store[item.AppID]
 		old := state.Items[item.AppID]
 		giveaway, ends := meta.promotion(item.Price, at)
 		deal := wishlistDeal{wishItem: item, Giveaway: giveaway}
@@ -482,11 +482,11 @@ func (event wishlistCandidate) delivery(namespace, key string, at time.Time) wis
 	return wishlistDelivery{Thing: thing, Until: until}
 }
 
-func (d *steamData) startWishlistInbox(ctx context.Context, hub *ext.Hub, t *text) {
+func (d *steamData) startWishlistInbox(hub *ext.Hub, t *text) {
 	if !d.config.AllowsInboxEvents() || d.setup != "" {
 		return
 	}
-	go func() {
+	d.cache.work.start(func(ctx context.Context) {
 		ticker := time.NewTicker(wishlistPollInterval)
 		defer ticker.Stop()
 		for ctx.Err() == nil {
@@ -497,7 +497,7 @@ func (d *steamData) startWishlistInbox(ctx context.Context, hub *ext.Hub, t *tex
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 }
 
 func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (id, country string, list *wishList, issue problem) {
@@ -599,7 +599,7 @@ func (a *app) wishlistDeals(ctx context.Context, raw json.RawMessage) (map[strin
 	targets := d.resolvedWishlistTargets(id)
 	deals := make([]wishlistDeal, 0)
 	for _, item := range list.Items {
-		giveaway, _ := list.store[item.AppID].promotion(item.Price, at)
+		giveaway, _ := list.Store[item.AppID].promotion(item.Price, at)
 		deal := wishlistDeal{wishItem: item, Giveaway: giveaway, URL: storeLink(item.AppID)}
 		if p := item.Price; p != nil && p.DiscountPercent < 100 {
 			deal.NewLow = wishlistNewLow(p, histories[item.AppID], time.Time{}, at)

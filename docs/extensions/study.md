@@ -17,7 +17,7 @@ Study (学习) is a spaced-repetition companion and tutor for Persona. It makes 
 | Tutor | The `study_reinforce` action or **生成强化卡** on the page | Reinforcement cards that target a practice mistake or a weak knowledge point; they wait as drafts. |
 | Guided lesson | **做成待确认卡片** at the end of a lesson | One card for each section: its quick check, or its key points when it has none; they wait as drafts. |
 
-Drafts are kept or dropped on the page, one at a time or all at once. Importing the same note or artifact again does not duplicate cards: a card's identity is its source and question.
+Drafts are kept or dropped on the page, one at a time, filtered by topic/source, or all at once, with Markdown answers rendered inline before confirmation. Importing the same note or artifact again does not duplicate cards: a card's identity is its source and question.
 
 Model-made cards use the hub's model (`models`). The material is passed as untrusted text that the prompt tells the model never to follow as instructions, and at most `cards_per_source` cards are made from one source.
 
@@ -73,15 +73,15 @@ A lesson written by the model for the same knowledge point or the same text in t
 
 ## Knowledge map
 
-**知识地图** shows mastery as a tree. At the top are the number of knowledge points at each level (薄弱, 不稳, 掌握, 未学), the total of knowledge points and cards, and a filter by level. Below, the knowledge points are grouped by level, weak first, each with its level as a coloured badge, its score, card count, weak cards and recent accuracy, and the cause its recent practice mistakes most often had (常错在…). The page lists at most 100 knowledge points and says how many more there are; the filter narrows it down. The scores are the ones described under [Knowledge points and mastery](#knowledge-points-and-mastery); the map keeps no numbers of its own.
+**知识地图** shows mastery as an interactive tree (`graph` component) alongside a mastery distribution donut chart and level counts (薄弱, 不稳, 掌握, 未学), the total of knowledge points and cards, and a filter by level. Below, the knowledge points are grouped by level, weak first, each with its level as a coloured badge, its score, card count, weak cards and recent accuracy, and the cause its recent practice mistakes most often had (常错在…). The page lists at most 100 knowledge points and says how many more there are; the filter narrows it down. The scores are the ones described under [Knowledge points and mastery](#knowledge-points-and-mastery); the map keeps no numbers of its own.
 
 Tapping a knowledge point drills into it: its mastery, number of cards and how many were studied, weak cards, recent accuracy, its cards by level, where they came from, and its mistakes by cause. Two buttons lead on: **先精读这个知识点** opens a guided lesson on it, and **针对弱点做 Tutor 练习** opens Tutor practice on it. Its cards follow, weakest first, with their score, lapses and practice mistakes (at most 40, filtered by level), each opening the card's page. **整张地图** goes back to the whole map.
 
 Every review is appended to a log kept beside the cards, so schedules can be refitted or exported later. The log keeps the most recent 20,000 reviews.
 
-## Widget and reminder
+## Overview card, widget and reminder
 
-The **待复习** widget (small Home Screen widgets and Lock Screen accessories) shows how many cards are due and opens the page. The page's navigation badge shows the same count.
+The **学习 · 概况** overview card (`study-card`) surfaces due cards, daily review progress, streak, and pending drafts on the Persona Overview screen. The **待复习** widget (small and medium Home Screen widgets with a daily progress ring, plus Lock Screen accessories) shows how many cards are due and opens the page. The page's navigation badge shows the due count (or pending draft count once the day's reviews are done).
 
 With `remind` on, the extension sends one notification a day at `remind_at`, in your device time zone, when cards are due. It needs the hub's `notify` permission; without it no reminder is sent and reviewing still works.
 

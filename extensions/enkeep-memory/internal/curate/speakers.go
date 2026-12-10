@@ -54,7 +54,7 @@ func (c *Curator) speakerOwner(ctx context.Context) speaker.Owner {
 		return w.owner
 	}
 	o, _ := c.Src.Owner(ctx)
-	w.owner, w.ownerAt = speaker.OwnerOf(o, c.Cfg.OwnerAliases), time.Now()
+	w.owner, w.ownerAt = speaker.OwnerOf(o, c.Config().OwnerAliases), time.Now()
 	return w.owner
 }
 
@@ -161,23 +161,24 @@ const contactsWarmup = 28
 // entries every time.
 func (c *Curator) observeContacts(ctx context.Context, day string, units []Unit) {
 	s := c.St.S
+	contacts := c.St.MutateContacts()
 	cur := s.Cursors[contactsCursor]
-	if cur == "" && len(s.Contacts) == 0 {
+	if cur == "" && len(contacts) == 0 {
 		for d := addDays(day, -contactsWarmup); d < day; d = addDays(d, 1) {
 			us, err := c.units(ctx, d)
 			if err != nil {
 				c.logf("contacts warm-up %s: %v", d, err)
 				continue
 			}
-			people.Observe(s.Contacts, d, c.contactUnits(us), c.ownerNames(ctx))
+			people.Observe(contacts, d, c.contactUnits(us), c.ownerNames(ctx))
 		}
 		cur = addDays(day, -1)
 	}
 	if day > cur {
-		people.Observe(s.Contacts, day, c.contactUnits(units), c.ownerNames(ctx))
+		people.Observe(contacts, day, c.contactUnits(units), c.ownerNames(ctx))
 		s.Cursors[contactsCursor] = day
 	}
-	people.Commitments(s.Contacts, s.Entries, func(who string) string { return c.personName(speaker.PersonID(who)) })
+	people.Commitments(contacts, s.Entries, func(who string) string { return c.personName(speaker.PersonID(who)) })
 }
 
 func (c *Curator) contactUnits(us []Unit) []people.Unit {
@@ -342,14 +343,22 @@ func (c *Curator) checkSpeakers(day string, units []Unit) {
 		if day <= last && r == round {
 			continue // counted already
 		}
-		if r != round {
-			n, un = 0, 0
-		}
-		n += total[key]
-		un += unres[key]
-		s.Cursors[cursor] = fmt.Sprintf("%s|%s|%d|%d", round, day, n, un)
-		if n > 0 {
-			st.Unresolved = float64(un) / float64(n)
+		if r != "" && round < r {
+			// An older attribution round arriving after a newer one (e.g. a History Lane
+			// backfill day) shares this single per-source cursor slot. Never overwrite the
+			// newer round's cumulative counts with the old round's; the old round's checks
+			// are still sampled below. The cursor advances again when the current round
+			// sees a later day.
+		} else {
+			if r != round {
+				n, un = 0, 0
+			}
+			n += total[key]
+			un += unres[key]
+			s.Cursors[cursor] = fmt.Sprintf("%s|%s|%d|%d", round, day, n, un)
+			if n > 0 {
+				st.Unresolved = float64(un) / float64(n)
+			}
 		}
 		// Sample: the round's checks of the source, plus today's candidates, keep the marked ones and the lowest
 		// hashes up to SpeakerSample.

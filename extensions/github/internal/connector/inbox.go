@@ -49,6 +49,10 @@ type InboxThing struct {
 	// CanReply: Reply works for this thread.
 	ReplyTo  string `json:"reply_to,omitempty"`
 	CanReply bool   `json:"can_reply,omitempty"`
+	// Avatar is the thread's picture: one of the connector's own media refs (Threads.Media; the ref its ThreadChat.Avatar
+	// has) or an https address the hub fetches, either always naming the same bytes. The Inbox row draws it, the initial
+	// without one. At most 2048 bytes; a longer one, or an http:// address, is none.
+	Avatar string `json:"avatar,omitempty"`
 	// Tier is the tier the connector's rules decide (action, fyi, noise): the item gets it without a model. "" leaves it
 	// to the model (a human's ordinary comment). Why says which rule, for people ("Rule: a person mentioned you").
 	Tier Tier   `json:"tier,omitempty"`

@@ -288,3 +288,163 @@ func TestNetworkFailureIsUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEntriesPaginationAndQueryViewHandling(t *testing.T) {
+	exact := newMoreMiniflux(t, 50)
+	exactApp := exact.app()
+	text, err := exactApp.callTool(t.Context(), "miniflux_entries", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("exact 50 callTool: %v", err)
+	}
+	if strings.Contains(text, "Next offset:") {
+		t.Fatalf("exact 50 entries emitted bogus Next offset: %s", text)
+	}
+	v, err := exactApp.page(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}, pageState{View: "unread"})
+	if err != nil {
+		t.Fatalf("exact 50 page: %v", err)
+	}
+	if v.Sections[0].More != nil {
+		t.Fatalf("exact 50 entries rendered redundant More button: %+v", v.Sections[0].More)
+	}
+
+	partialSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		out := entryPage{Total: 45}
+		for i := 1; i <= 20; i++ {
+			out.Entries = append(out.Entries, entry{ID: int64(i), Title: fmt.Sprintf("item-%d", i), Status: "unread"})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	t.Cleanup(partialSrv.Close)
+	partialApp := &app{client: newClient(partialSrv.URL, testToken), receipts: newWriteStore("")}
+	partialText, err := partialApp.callTool(t.Context(), "miniflux_entries", json.RawMessage(`{}`))
+	if err != nil || !strings.Contains(partialText, "Next offset: 20") {
+		t.Fatalf("partial batch with remaining total missed Next offset: err=%v text=%s", err, partialText)
+	}
+
+	f := newFakeMiniflux(t)
+	a := f.app()
+	if _, err := a.callTool(t.Context(), "miniflux_entries", json.RawMessage(`{"query":"context"}`)); err != nil {
+		t.Fatalf("query without view failed: %v", err)
+	}
+	f.mu.Lock()
+	lastPath := f.paths[len(f.paths)-1]
+	f.mu.Unlock()
+	if !strings.Contains(lastPath, "search=context") {
+		t.Fatalf("query without view did not dispatch search: %s", lastPath)
+	}
+	for _, bad := range []string{`{"view":"unread","query":"context"}`, `{"view":"starred","query":"context"}`} {
+		if _, err := a.callTool(t.Context(), "miniflux_entries", json.RawMessage(bad)); err == nil {
+			t.Fatalf("expected error for contradictory list arguments %s", bad)
+		}
+	}
+}
+
+func TestPageStateOffsetCapAndDetailReset(t *testing.T) {
+	calls := 0
+	dupSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		var entries []entry
+		for i := 1; i <= 50; i++ {
+			entries = append(entries, entry{ID: 1, Title: "Duplicate", Status: "unread"})
+		}
+		_ = json.NewEncoder(w).Encode(entryPage{Total: 50000, Entries: entries})
+	}))
+	t.Cleanup(dupSrv.Close)
+	dupApp := &app{client: newClient(dupSrv.URL, testToken), receipts: newWriteStore("")}
+	req := &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6, State: ext.EncodeState(pageState{View: "unread", Offset: 5000})}}
+	if _, err := dupApp.render(t.Context(), req); err == nil || calls != 0 {
+		t.Fatalf("oversized offset was not rejected before upstream calls: err=%v calls=%d", err, calls)
+	}
+	capView, err := dupApp.page(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}, pageState{View: "unread", Offset: 450})
+	if err != nil {
+		t.Fatalf("max offset render failed: %v", err)
+	}
+	if capView.Sections[0].More != nil {
+		t.Fatalf("max offset still offered More action: %+v", capView.Sections[0].More)
+	}
+	if _, err := dupApp.action(t.Context(), withAction(&ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}, "more", pageState{View: "unread", Offset: 450})); err == nil {
+		t.Fatal("more past max offset succeeded")
+	}
+
+	f := newFakeMiniflux(t)
+	a := f.app()
+	uiReq := &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}
+	detailState := pageState{View: "unread", Mode: "detail", EntryID: 42, DraftID: "draft-stale"}
+
+	backRes, err := a.action(t.Context(), withAction(uiReq, "back", detailState))
+	if err != nil || backRes.View == nil {
+		t.Fatalf("back failed: %v", err)
+	}
+	var decoded pageState
+	if err := (&ext.UIRequest{UIParams: wire.UIParams{State: backRes.View.State}}).DecodeState(&decoded); err != nil {
+		t.Fatalf("decode back state: %v", err)
+	}
+	if decoded.Mode != "" || decoded.EntryID != 0 || decoded.DraftID != "" {
+		t.Fatalf("back left stale detail fields: %+v", decoded)
+	}
+
+	viewReq := &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6, Values: map[string]string{"view": "starred"}}}
+	viewRes, err := a.action(t.Context(), withAction(viewReq, "view", detailState))
+	if err != nil || viewRes.View == nil {
+		t.Fatalf("view switch from detail failed: %v", err)
+	}
+	decoded = pageState{}
+	if err := (&ext.UIRequest{UIParams: wire.UIParams{State: viewRes.View.State}}).DecodeState(&decoded); err != nil {
+		t.Fatalf("decode view state: %v", err)
+	}
+	if decoded.Mode != "" || decoded.EntryID != 0 || decoded.DraftID != "" || decoded.View != "starred" {
+		t.Fatalf("view switch kept detail state: %+v", decoded)
+	}
+
+	if _, err := a.action(t.Context(), withAction(uiReq, "read", pageState{View: "unread", EntryID: 42, DraftID: "draft-list"})); err == nil || len(f.reads) != 0 {
+		t.Fatalf("read action outside detail mode should fail: err=%v reads=%d", err, len(f.reads))
+	}
+}
+
+func TestUnknownActionPriorityAndConcurrentInit(t *testing.T) {
+	f := newFakeMiniflux(t)
+	a := f.app()
+
+	if _, err := describeAction("miniflux_unknown", json.RawMessage(`{"unexpected":1}`)); err == nil || !strings.Contains(err.Error(), "unknown action") {
+		t.Fatalf("describeAction unknown error = %v, want unknown action", err)
+	}
+	if _, err := a.doAction(t.Context(), "req-unknown", "miniflux_unknown", json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "unknown action") {
+		t.Fatalf("doAction unknown error = %v, want unknown action", err)
+	}
+
+	cfg, _ := json.Marshal(map[string]string{"instance_url": f.srv.URL})
+	dir := t.TempDir()
+	in := &ext.Init{InitializeParams: wire.InitializeParams{
+		Config:    cfg,
+		Secrets:   map[string]string{"api_key": testToken},
+		Extension: &wire.ExtensionInfo{ID: "miniflux", DataDir: dir},
+	}}
+	if _, err := a.init(t.Context(), in, nil); err != nil {
+		t.Fatalf("init with nil hub: %v", err)
+	}
+	if _, err := a.doAction(t.Context(), "req-nil-hub", "miniflux_mark_read", json.RawMessage(`{"entry_id":42}`)); err != nil {
+		t.Fatalf("doAction after nil-hub init panicked or failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(2)
+		go func(idx int) {
+			defer wg.Done()
+			subDir := filepath.Join(dir, fmt.Sprintf("reinit-%d", idx))
+			_, _ = a.init(t.Context(), &ext.Init{InitializeParams: wire.InitializeParams{
+				Config:    cfg,
+				Secrets:   map[string]string{"api_key": testToken},
+				Extension: &wire.ExtensionInfo{ID: "miniflux", DataDir: subDir},
+			}}, nil)
+		}(i)
+		go func() {
+			defer wg.Done()
+			_ = a.status()
+			_, _ = a.callTool(t.Context(), "miniflux_entries", json.RawMessage(`{}`))
+		}()
+	}
+	wg.Wait()
+}

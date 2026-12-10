@@ -32,13 +32,12 @@ const (
 //go:embed skills/steam-game-discovery/SKILL.md
 var discoverySkill []byte
 
-// The Hub reads this data contribution when rendering skills. Publish it only
-// while both the contribution switch and the discovery token gate are on.
-func syncDiscoverySkill(dataDir string, enabled bool) error {
+// Publish the skill where the Hub reads its data contribution while enabled.
+func syncSteamSkill(dataDir, skillDir, skillID string, content []byte, enabled bool) error {
 	if dataDir == "" {
 		return nil
 	}
-	dir := filepath.Join(dataDir, discoverySkillDir, discoverySkillID)
+	dir := filepath.Join(dataDir, skillDir, skillID)
 	path := filepath.Join(dir, "SKILL.md")
 	if !enabled {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -46,8 +45,8 @@ func syncDiscoverySkill(dataDir string, enabled bool) error {
 		}
 		return nil
 	}
-	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(discoverySkill)) {
-		if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, discoverySkill) {
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(content)) {
+		if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, content) {
 			return nil
 		}
 	}
@@ -59,7 +58,7 @@ func syncDiscoverySkill(dataDir string, enabled bool) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, writeErr := f.Write(discoverySkill)
+	_, writeErr := f.Write(content)
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		return err
 	}
@@ -81,10 +80,8 @@ const (
 	accountLookupTimeout = 3 * time.Second
 	tagCatalogTimeout    = 1200 * time.Millisecond
 	legacyDetailTimeout  = 1250 * time.Millisecond
-	searchTTL            = 5 * time.Minute
-	searchMaxStaleAge    = 30 * time.Minute
+	searchTTL            = 30 * time.Minute
 	tagCatalogTTL        = 8 * time.Hour
-	discoveryCacheSize   = 64
 	detailBatchLimit     = 10
 	searchTagLimit       = 8
 	detailTagLimit       = 8
@@ -142,41 +139,22 @@ func discoveryTools(limit int) []wire.ConnectorTool {
 type steamDiscovery struct {
 	client     steamClient
 	now        func() time.Time
-	tags       discoveryCache[[]discoveryTag]
-	search     discoveryCache[discoveryPage]
-	categories discoveryCache[map[uint32]string]
-	legacy     discoveryCache[discoveryMetadata]
+	tags       keyedCache[[]discoveryTag]
+	search     keyedCache[discoveryPage]
+	categories keyedCache[map[uint32]string]
+	legacy     keyedCache[discoveryMetadata]
+	reviews    keyedCache[discoveryReviews]
 }
 
-func newSteamDiscovery(client *http.Client, now func() time.Time) *steamDiscovery {
-	return &steamDiscovery{client: steamClient{http: client}, now: now}
-}
-
-// Reuse the existing request coalescing, retry delay and bounded stale reads.
-// Public results live in memory and never include account membership.
-type discoveryCache[T any] struct {
-	mu    sync.Mutex
-	slots map[string]*cacheSlot[T]
-	order []string
-}
-
-func (c *discoveryCache[T]) slot(key string, now func() time.Time) *cacheSlot[T] {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if s := c.slots[key]; s != nil {
-		return s
+func newSteamDiscovery(client *http.Client, env cacheEnv) *steamDiscovery {
+	return &steamDiscovery{
+		client: steamClient{http: client}, now: env.now,
+		tags:       newKeyedCache[[]discoveryTag](env, "store_tags"),
+		search:     newKeyedCache[discoveryPage](env, "discovery_search"),
+		categories: newKeyedCache[map[uint32]string](env, "store_categories"),
+		legacy:     newKeyedCache[discoveryMetadata](env, "discovery_details"),
+		reviews:    newKeyedCache[discoveryReviews](env, "store_reviews"),
 	}
-	if c.slots == nil {
-		c.slots = make(map[string]*cacheSlot[T])
-	}
-	if len(c.order) == discoveryCacheSize {
-		delete(c.slots, c.order[0])
-		c.order = c.order[1:]
-	}
-	s := newSlot[T]("", "", now)
-	c.slots[key] = s
-	c.order = append(c.order, key)
-	return s
 }
 
 func (d *steamDiscovery) get(ctx context.Context, budget time.Duration, maxBytes int64, target string, params url.Values, out any) problem {
@@ -253,10 +231,11 @@ func (a *app) callDiscoveryTool(ctx context.Context, name string, raw json.RawMe
 	case storeSearchTool:
 		err = a.searchStore(ctx, raw, account, fallbackLanguage, limit, t, out)
 	case gameDetailsTool:
+		epoch := account.cache.disk.generation()
 		err = a.discovery.gameDetails(ctx, raw, account, fallbackLanguage, min(limit, detailBatchLimit), t, out)
 		if games, ok := out["games"].([]discoveryGame); err == nil && ok &&
 			a.config.exportsMemoryDimension(memoryPlaystyle) && account.memoryReadIssue() == "" {
-			account.rememberGenres(games)
+			account.rememberGenres(games, epoch)
 		}
 	}
 	if err != nil {
@@ -310,7 +289,7 @@ func builtInTags(language string) []discoveryTag {
 }
 
 func (d *steamDiscovery) catalog(ctx context.Context, language string) reading[[]discoveryTag] {
-	return d.tags.slot(language, d.now).read(ctx, language, tagCatalogTTL, false, func(ctx context.Context) (*[]discoveryTag, problem) {
+	return d.tags.read(ctx, language, tagCatalogTTL, false, func(ctx context.Context) (*[]discoveryTag, problem) {
 		var reply []discoveryTag
 		if p := d.get(ctx, tagCatalogTimeout, tagCatalogBytes, storeBase+tagCatalogPath+language, nil, &reply); p != "" {
 			return nil, p
@@ -456,9 +435,6 @@ func (a *app) searchStore(ctx context.Context, raw json.RawMessage, account *ste
 	country := account.storeCountry(ctx, "")
 	query.Set("cc", country)
 	page := a.discovery.searchPage(ctx, query, limit)
-	if page.Stale && a.discovery.now().Sub(page.At) > searchMaxStaleAge {
-		page.Data, page.Stale = nil, false
-	}
 	describeReading(out, "search", page, t)
 	games := make([]discoveryCandidate, 0, limit)
 	out["games"], out["country_code"], out["language"], out["limit"] = games, country, language, limit
@@ -581,7 +557,7 @@ func (d *steamDiscovery) searchPage(ctx context.Context, query url.Values, limit
 	// The Store frontend's search honors combined filters and sorts. The
 	// /api/storesearch title lookup does not offer that contract.
 	key := query.Encode()
-	return d.search.slot(key, d.now).read(ctx, key, searchTTL, false, func(ctx context.Context) (*discoveryPage, problem) {
+	return d.search.read(ctx, key, searchTTL, false, func(ctx context.Context) (*discoveryPage, problem) {
 		var reply struct {
 			Success int     `json:"success"`
 			Total   *int    `json:"total_count"`
@@ -696,7 +672,7 @@ func (d *steamData) annotateCandidates(ctx context.Context, games []discoveryCan
 	defer cancel()
 	p := d.account(ctx, profileTTL, false)
 	if p.Stale {
-		describeReading(out, "account", reading[player]{Issue: p.Issue}, t)
+		describeReading(out, "account", p, t)
 		return games
 	}
 	id, issue := d.wishlistID(p)
@@ -710,8 +686,8 @@ func (d *steamData) annotateCandidates(ctx context.Context, games []discoveryCan
 	reads.Go(func() { library = d.ownedGames(ctx, p, false) })
 	reads.Go(func() { wishes = d.discoveryWishIDs(ctx, id) })
 	reads.Wait()
-	describeReading(out, "library", reading[gameList]{Issue: library.Issue}, t)
-	describeReading(out, "wishlist", reading[map[uint32]struct{}]{Issue: wishes.Issue}, t)
+	describeReading(out, "library", library, t)
+	describeReading(out, "wishlist", wishes, t)
 	var owned map[uint32]struct{}
 	complete := false
 	if library.Data != nil && !library.Stale {
@@ -831,27 +807,42 @@ func (d *steamDiscovery) gameDetails(ctx context.Context, raw json.RawMessage, a
 		}
 	}
 	country := account.storeCountry(ctx, "")
-	browse, browseIssue := d.client.browseStore(ctx, selected, country, language, storeDataRequest{
-		BestPurchase: true, BasicInfo: true, Platforms: true, Release: true, TagCount: detailTagLimit,
+	browseKey := country + "/" + language + "/" + fmt.Sprint(slices.Sorted(slices.Values(selected)))
+	browseRead := account.storeBrowse.read(ctx, browseKey, wishlistTTL, false, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
+		items, issue := d.client.browseStore(ctx, selected, country, language, storeDataRequest{
+			BestPurchase: true, BasicInfo: true, Platforms: true, Release: true, TagCount: detailTagLimit,
+		})
+		return &items, issue
 	})
-	type reviewQuery struct {
-		appID uint32
-		end   int64
+	var browse map[uint32]storeBrowseItem
+	if browseRead.Data != nil {
+		browse = *browseRead.Data
 	}
-	end := d.now().Unix()
+	type reviewQuery struct {
+		appID  uint32
+		recent bool
+	}
 	queries := make([]reviewQuery, 0, 2*len(selected))
 	for _, id := range selected {
-		queries = append(queries, reviewQuery{appID: id}, reviewQuery{appID: id, end: end})
+		queries = append(queries, reviewQuery{appID: id}, reviewQuery{appID: id, recent: true})
 	}
-	var reviews []batchResult[*discoveryReviews]
+	var reviews []batchResult[reading[discoveryReviews]]
 	var legacy []batchResult[reading[discoveryMetadata]]
 	var catalog reading[[]discoveryTag]
 	var categories reading[map[uint32]string]
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		reviews = runBatches(ctx, queries, 1, batchTimeout, func(ctx context.Context, batch []reviewQuery) (*discoveryReviews, problem) {
+		reviews = runBatches(ctx, queries, 1, batchTimeout, func(ctx context.Context, batch []reviewQuery) (reading[discoveryReviews], problem) {
 			q := batch[0]
-			return d.gameReviews(ctx, q.appID, language, q.end)
+			key := fmt.Sprintf("%d/%s/%t", q.appID, language, q.recent)
+			r := d.reviews.read(ctx, key, newsTTL, false, func(ctx context.Context) (*discoveryReviews, problem) {
+				end := int64(0)
+				if q.recent {
+					end = d.now().Unix()
+				}
+				return d.gameReviews(ctx, q.appID, language, end)
+			})
+			return r, r.Issue
 		})
 	})
 	reads.Go(func() {
@@ -879,7 +870,7 @@ func (d *steamDiscovery) gameDetails(ctx context.Context, raw json.RawMessage, a
 	}
 	reads.Wait()
 
-	describeReading(out, "store_browse", reading[storeBrowseItem]{Issue: browseIssue}, t)
+	describeReading(out, "store_browse", browseRead, t)
 	describeReading(out, "categories", categories, t)
 	describeReading(out, "tags", catalog, t)
 	if catalog.Issue != "" && catalog.Data == nil {
@@ -918,32 +909,30 @@ func (d *steamDiscovery) gameDetails(ctx context.Context, raw json.RawMessage, a
 		older := legacy[i]
 		if g.Details == nil {
 			g.Details = older.value.Data
-			g.warn("details", older.issue, older.value.Stale, t)
+			g.warn(t, "details", older.issue, older.value.Stale, older.value.At)
 		} else {
 			if older.value.Data != nil {
 				g.Details.Genres = older.value.Data.Genres
 			}
-			g.warn("genres", older.issue, older.value.Stale, t)
-			g.warn("price", priceIssue, false, t)
+			g.warn(t, "genres", older.issue, older.value.Stale, older.value.At)
+			g.warn(t, "price", priceIssue, false, time.Time{})
 		}
 		overall, recent := reviews[2*i], reviews[2*i+1]
-		g.Overall, g.Recent = overall.value, recent.value
-		g.warn("overall_reviews", overall.issue, false, t)
-		g.warn("recent_30_days", recent.issue, false, t)
+		g.Overall, g.Recent = overall.value.Data, recent.value.Data
+		g.warn(t, "overall_reviews", overall.issue, overall.value.Stale, overall.value.At)
+		g.warn(t, "recent_30_days", recent.issue, recent.value.Stale, recent.value.At)
 		available = available || g.Details != nil || g.SteamDeck != "" || g.Overall != nil || g.Recent != nil
 	}
 	out["available"], out["games"], out["country_code"], out["language"] = available, games, country, language
 	return nil
 }
 
-func (g *discoveryGame) warn(dataset string, issue problem, stale bool, t *text) {
-	if issue != "" {
-		g.Warnings = append(g.Warnings, toolWarning{Dataset: dataset, Code: issue, Message: t.message(issue, stale), Stale: stale})
-	}
+func (g *discoveryGame) warn(t *text, dataset string, issue problem, stale bool, at time.Time) {
+	g.Warnings = appendReadWarning(g.Warnings, dataset, issue, stale, at, t)
 }
 
 func (d *steamDiscovery) categoryLabels(ctx context.Context, language string) reading[map[uint32]string] {
-	return d.categories.slot(language, d.now).read(ctx, language, profileTTL, false, func(ctx context.Context) (*map[uint32]string, problem) {
+	return d.categories.read(ctx, language, profileTTL, false, func(ctx context.Context) (*map[uint32]string, problem) {
 		var reply struct {
 			Response struct {
 				Categories []struct {
@@ -1013,12 +1002,10 @@ func (d *steamDiscovery) storeMetadata(item storeBrowseItem, country string, lab
 
 func (d *steamDiscovery) legacyDetails(ctx context.Context, id uint32, country, language string, full bool) reading[discoveryMetadata] {
 	key := country + "/" + language + "/" + appIDText(id)
-	ttl := profileTTL
 	if full {
 		key += "/full"
-		ttl = wishlistTTL
 	}
-	return d.legacy.slot(key, d.now).read(ctx, key, ttl, false, func(ctx context.Context) (*discoveryMetadata, problem) {
+	return d.legacy.read(ctx, key, publicStoreDetailTTL, false, func(ctx context.Context) (*discoveryMetadata, problem) {
 		return d.legacyGameMetadata(ctx, id, country, language, full)
 	})
 }
@@ -1205,6 +1192,7 @@ type discoveryReviews struct {
 type steamReviewSummary struct {
 	Total    *uint32 `json:"total_reviews"`
 	Positive *uint32 `json:"total_positive"`
+	Negative *uint32 `json:"total_negative"`
 	Label    string  `json:"review_score_desc"`
 }
 
@@ -1221,6 +1209,23 @@ func (s steamReviewSummary) stats() *discoveryReviews {
 }
 
 func (d *steamDiscovery) gameReviews(ctx context.Context, appID uint32, language string, end int64) (*discoveryReviews, problem) {
+	ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+	defer cancel()
+	summary, matching, issue := d.client.reviewSummary(ctx, appID, language, end)
+	if issue != "" {
+		return nil, issue
+	}
+	stats := summary.stats()
+	if stats == nil && matching != nil && *matching == 0 && summary.Total == nil {
+		stats = &discoveryReviews{}
+	}
+	if stats == nil || end != 0 && (matching == nil || stats.Count != *matching) {
+		return nil, problemResponse
+	}
+	return stats, ""
+}
+
+func (c steamClient) reviewSummary(ctx context.Context, appID uint32, language string, end int64) (steamReviewSummary, *uint32, problem) {
 	input := map[string]any{
 		"appid": appID, "filter": 1, "purchase_type": 0, "languages": []string{"all"}, "num_per_page": 1, "display_language": language,
 	}
@@ -1236,15 +1241,8 @@ func (d *steamDiscovery) gameReviews(ctx context.Context, appID uint32, language
 		} `json:"response"`
 	}
 	query := url.Values{"input_json": {string(payload)}}
-	if p := d.get(ctx, batchTimeout, reviewResponseBytes, apiBase+reviewsAPIPath, query, &reply); p != "" {
-		return nil, p
+	if issue := c.readBoundedJSON(ctx, apiBase+reviewsAPIPath, query, false, reviewResponseBytes, &reply); issue != "" {
+		return steamReviewSummary{}, nil, issue
 	}
-	stats := reply.Response.Summary.stats()
-	if stats == nil && reply.Response.Matching != nil && *reply.Response.Matching == 0 && reply.Response.Summary.Total == nil {
-		stats = &discoveryReviews{}
-	}
-	if stats == nil || end != 0 && (reply.Response.Matching == nil || stats.Count != *reply.Response.Matching) {
-		return nil, problemResponse
-	}
-	return stats, ""
+	return reply.Response.Summary, reply.Response.Matching, ""
 }

@@ -22,8 +22,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 )
@@ -100,6 +103,12 @@ var readTools = []tool{
 			"to":    map[string]any{"type": "string", "pattern": `^\d{4}-\d{2}-\d{2}$`, "description": "optional window end YYYY-MM-DD for per-contract violation readings"},
 			"query": map[string]any{"type": "string", "description": "optional substring or contract ID filter for violation readings"},
 		}}},
+	{Name: "enkeep_rule_list", Description: "List managed rulebooks configured on the hub, or list active/archived/review-due " +
+		"rules and budget status for one rulebook directly from the hub assistant_entries ledger. Read-only.",
+		InputSchema: ruleListSchema()},
+	{Name: "enkeep_rulebook_render", Description: "Deterministically group, sort, and render a managed rulebook's active " +
+		"rules (and optional archived history) into Markdown along with exact line/byte budget counts and SHA-256 digest. Read-only.",
+		InputSchema: rulebookRenderSchema()},
 }
 
 var writeTools = []tool{
@@ -107,26 +116,30 @@ var writeTools = []tool{
 		"(for example after the model was down or the prompt changed). A write: the hub confirms it on the user's phone " +
 		"unless its rules allow it. Days run one at a time in the background, each at most once per prompt version; days " +
 		"already read with the current prompt are skipped. At most 31 days per call, only days before today. force: true " +
-		"reads the days again even if already read with the current prompt (for a day that lost a unit to a model error, " +
-		"or after a switch changed what is kept); units read before reuse their stored answers, which are checked again " +
-		"without a model call, and only what was not read calls the model. Returns what was queued; enkeep_rerun_status " +
+		"reads the days again even if already read with the current prompt (for a day that lost a unit or split leaf to " +
+		"a model refusal/error, or after a switch changed what is kept); units and split sub-batches read before reuse " +
+		"their stored answers (including stored answers from earlier prompt versions, keeping their original prompt " +
+		"marker), which are checked again without a model call, and only never-answered leaves call the model (omit " +
+		"force to re-extract an older-prompt day with the newer prompt). Clear rerun_range first for any target day " +
+		"covered by it: forced replays of earlier-prompt answers do not stamp the current prompt marker, so a leftover " +
+		"rerun_range would re-extract those days in full after restart. Returns what was queued; enkeep_rerun_status " +
 		"(coding Agents) shows progress.",
 		InputSchema: map[string]any{"type": "object", "required": []string{"from", "to"}, "properties": map[string]any{
 			"from":  map[string]any{"type": "string", "pattern": `^\d{4}-\d{2}-\d{2}$`, "description": "first day, YYYY-MM-DD"},
 			"to":    map[string]any{"type": "string", "pattern": `^\d{4}-\d{2}-\d{2}$`, "description": "last day, YYYY-MM-DD, before today"},
-			"force": map[string]any{"type": "boolean", "default": false, "description": "read the days again even if already read with the current prompt"},
+			"force": map[string]any{"type": "boolean", "default": false, "description": "replay stored answers (including earlier prompt versions) and only call the model for missing/refused parts; omit to re-extract with a newer prompt"},
 		}}},
 	{Name: "enkeep_resettle", Description: "Settle every enkeep memory entry's status (candidate, stable, shifting, dormant, " +
 		"retired) again as of today, counting only the days the extraction really read with the model, and apply it. A " +
 		"write: the hub confirms it on the user's phone unless its rules allow it. Use it to repair statuses after reruns " +
 		"(enkeep_resettle_preview says what it would change). Idempotent: a second call moves nothing. Deletes nothing.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}},
-	{Name: "enkeep_seed_import", Description: "Import the user's own profile and rules confirmed elsewhere (another " +
-		"memory, a notes file, a profile platform) into enkeep memory as seeds. A write: the hub confirms it on the user's " +
-		"phone unless its rules allow it; enkeep_seed_preview (coding Agents) previews the same arguments. Items in a " +
-		"category (health, finance, relationships, emotion, legal_id; by category, keywords and a model's reading) are " +
-		"imported tagged and used by scene; items with a credential or not confirmed at the source are never imported. New " +
-		"seeds start as candidates and reach the exits only once the user's own records bear them out. " + seedFormat,
+	{Name: "enkeep_seed_import", Description: "Import the user's own profile, rules, guardrails, and person notes " +
+		"into enkeep memory using the v0.5 two-tier trust protocol (user_confirmed vs hypothesis). A write: the hub " +
+		"confirms it on the user's phone unless its rules allow it; enkeep_seed_preview previews the same arguments. " +
+		"user_confirmed rules/guardrails enter the rule ledger directly as Active/Hard and non-sensitive facts enter " +
+		"Stable; hypothesis items stay proposed (0 standing injection) until the user confirms them or user evidence " +
+		"bears them out. Sensitive items are tagged and scene-gated; items containing credentials are always rejected. " + seedFormat,
 		InputSchema: seedSchema()},
 	{Name: "enkeep_mark_wrong", Description: "Mark enkeep memory entries wrong, for example an entry in the context that " +
 		"is not the user's rule (a task prompt, a relay or a test prompt taken for the user's words). A write: the hub " +
@@ -149,6 +162,27 @@ var writeTools = []tool{
 			"kind":   map[string]any{"type": "string", "enum": []string{"weekly", "monthly", "backtest", "audit", "report"}},
 			"period": map[string]any{"type": "string", "pattern": `^\d{4}-(W\d{2}|\d{2})$`, "description": "YYYY-Www for weekly, backtest and report; YYYY-MM for monthly; not used by audit"},
 		}}},
+	{Name: "enkeep_people_manage", Description: "Manage enkeep memory's Focus Roster, person aliases, plugin-local " +
+		"contacts, and Knowledge Base person-page writeback: list (show Focus Roster and KB delivery status), focus " +
+		"(promote a contact into Focus), unfocus (exclude a contact from Focus), alias (bind or remove an alias/nickname), " +
+		"create_local (create a plugin-local Focus contact for someone not yet in the KB), sync (refresh Focus tiers and " +
+		"write/propose Focus person_card profiles to KB person pages with WAL/readback), or undo (undo a person_card " +
+		"writeback). A write: the hub confirms it on the user's phone unless its rules allow it.",
+		InputSchema: peopleManageSchema()},
+	{Name: "enkeep_rule_upsert", Description: "Add, update, or consolidate a rule inside a hub-managed rulebook with " +
+		"credential interception, three-tier deduplication and conflict detection, automatic supersede chaining, hard " +
+		"section/global line and byte budget validation, and optimistic-lock hub writes. A write: the hub confirms it " +
+		"through its connector gate unless allowed for the caller.",
+		InputSchema: ruleUpsertSchema()},
+	{Name: "enkeep_rule_retire", Description: "Retire (status=superseded) or withdraw (status=wrong) one or more active " +
+		"rules inside a hub-managed rulebook, moving them out of the active view into archived history without deleting " +
+		"ledger records. A write: the hub confirms it through its connector gate unless allowed for the caller.",
+		InputSchema: ruleRetireSchema()},
+	{Name: "enkeep_rule_import", Description: "Batch-import up to 200 rules idempotently into a hub-managed rulebook in " +
+		"one call, running credential interception, three-tier deduplication, hard section/global line and byte budget " +
+		"validation, and optimistic-lock hub writes (unchanged rules skip as noop). A write: the hub confirms it once " +
+		"through its connector gate unless allowed for the caller.",
+		InputSchema: ruleImportSchema()},
 }
 
 // overviewArgs checks enkeep_overview_run's arguments: the pass's kind and its period.
@@ -186,25 +220,57 @@ func overviewArgs(raw json.RawMessage) (kind, period string, err error) {
 }
 
 // seedFormat is the seeds' general format, in both seed tools' descriptions.
-const seedFormat = "Arguments: a source name and items {id, kind (rule | guardrail | preference | fact), text, confirmed " +
-	"(YYYY-MM-DD), and optionally facet, hard, category, scope (global | project:<name>), domain (work | life), effective, " +
-	"expiring (recent | role), sensitive}, at most 500."
+const seedFormat = "Arguments: a source name and items {id, kind (rule | guardrail | preference | fact | person_note), " +
+	"text, trust_level (user_confirmed | hypothesis, default user_confirmed), confirmed (YYYY-MM-DD; required for " +
+	"user_confirmed), and optionally facet, hard, category, scope (global | project:<name> | runtime:<name>), " +
+	"domain (work | life), effective, expiring (recent | role), sensitive, portrait_dim, target_person, provenance}, at most 500."
 
 // seedSchema is both seed tools' input schema.
 func seedSchema() map[string]any {
 	return map[string]any{"type": "object", "required": []string{"source", "items"}, "properties": map[string]any{
 		"source": map[string]any{"type": "string", "description": "a short name of the source, without spaces or slashes (e.g. enkeep)"},
 		"items": map[string]any{"type": "array", "description": "at most 500 items", "items": map[string]any{"type": "object",
-			"required": []string{"id", "kind", "text", "confirmed"}, "properties": map[string]any{
-				"id": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"rule", "guardrail", "preference", "fact"}},
-				"text": map[string]any{"type": "string"}, "confirmed": map[string]any{"type": "string"},
-				"facet": map[string]any{"type": "string", "enum": []string{"interaction", "tools", "judgement", "workflow", "world", "persona"}},
-				"hard":  map[string]any{"type": "boolean"}, "category": map[string]any{"type": "string"},
-				"scope": map[string]any{"type": "string"}, "domain": map[string]any{"type": "string", "enum": []string{"work", "life"}},
-				"effective": map[string]any{"type": "string"}, "expiring": map[string]any{"type": "string", "enum": []string{"recent", "role"}},
-				"sensitive": map[string]any{"type": "string"},
+			"required": []string{"id", "kind", "text"}, "properties": map[string]any{
+				"id":            map[string]any{"type": "string"},
+				"kind":          map[string]any{"type": "string", "enum": []string{"rule", "guardrail", "preference", "fact", "person_note"}},
+				"text":          map[string]any{"type": "string"},
+				"confirmed":     map[string]any{"type": "string", "description": "YYYY-MM-DD; required when trust_level is user_confirmed"},
+				"trust_level":   map[string]any{"type": "string", "enum": []string{entry.SeedTrustUserConfirmed, entry.SeedTrustHypothesis}, "default": entry.SeedTrustUserConfirmed},
+				"facet":         map[string]any{"type": "string", "enum": []string{"interaction", "tools", "judgement", "workflow", "world", "persona", "people"}},
+				"hard":          map[string]any{"type": "boolean"},
+				"category":      map[string]any{"type": "string"},
+				"scope":         map[string]any{"type": "string"},
+				"domain":        map[string]any{"type": "string", "enum": []string{"work", "life"}},
+				"effective":     map[string]any{"type": "string"},
+				"expiring":      map[string]any{"type": "string", "enum": []string{"recent", "role"}},
+				"sensitive":     map[string]any{"type": "string"},
+				"portrait_dim":  map[string]any{"type": "string", "enum": slices.Clone(entry.PortraitDimensions)},
+				"target_person": map[string]any{"type": "string", "description": "target person id or alias when kind is person_note"},
+				"provenance":    map[string]any{"type": "string", "description": "optional provenance label (e.g. notes/rules.md#L12)"},
 			}}},
 	}}
+}
+
+// peopleManageSchema is enkeep_people_manage's JSON schema.
+func peopleManageSchema() map[string]any {
+	return map[string]any{
+		"type":     "object",
+		"required": []string{"action"},
+		"properties": map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"list", "focus", "unfocus", "alias", "create_local", "sync", "undo"},
+				"description": "operation to perform",
+			},
+			"person":     map[string]any{"type": "string", "description": "person id (person:<id>), name, or bound alias (for focus, unfocus, alias, or optional undo target)"},
+			"name":       map[string]any{"type": "string", "description": "display name (required for create_local; optional for focus/unfocus)"},
+			"alias":      map[string]any{"type": "string", "description": "single alias to add or remove when action=alias"},
+			"aliases":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "aliases to add/remove (alias) or attach to a new local person (create_local)"},
+			"remove":     map[string]any{"type": "boolean", "default": false, "description": "when action=alias, remove alias(es) instead of adding"},
+			"applied_id": map[string]any{"type": "string", "description": "specific Applied ID (A-…) to undo when action=undo; defaults to latest person_card writeback"},
+			"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "max contacts to display when action=list (default 50)"},
+		},
+	}
 }
 
 // allTools are the read tools, then the writes.
@@ -216,10 +282,12 @@ func listed(list []tool, name string) bool {
 
 func (a *app) connector(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	var in struct {
-		Contribution string          `json:"contribution"`
-		Name         string          `json:"name"`
-		Args         json.RawMessage `json:"args"`
-		RequestID    string          `json:"request_id"`
+		Contribution   string          `json:"contribution"`
+		Name           string          `json:"name"`
+		Args           json.RawMessage `json:"args"`
+		RequestID      string          `json:"request_id"`
+		ConversationID string          `json:"conversation_id"`
+		CallerSession  string          `json:"caller_session"`
 	}
 	if len(raw) > 0 {
 		dec := json.NewDecoder(bytes.NewReader(raw))
@@ -262,7 +330,13 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		if !listed(writeTools, in.Name) {
 			return nil, &ext.Error{Code: "invalid", Message: "unknown action " + in.Name}
 		}
-		text, err := a.doOnce(in.RequestID, func() (string, error) { return a.callTool(ctx, in.Name, in.Args) })
+		callerSession := strings.TrimSpace(in.ConversationID)
+		if callerSession == "" {
+			callerSession = strings.TrimSpace(in.CallerSession)
+		}
+		text, err := a.doOnce(in.RequestID, func() (string, error) {
+			return a.callToolWithMeta(ctx, in.Name, in.Args, in.RequestID, callerSession)
+		})
 		if err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
 		}
@@ -348,16 +422,61 @@ func (a *app) describe(name string, raw json.RawMessage) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		var confirmedN, hypN int
+		for _, it := range in.Items {
+			if entry.NormalizeSeedTrustLevel(it.TrustLevel) == entry.SeedTrustHypothesis {
+				hypN++
+			} else {
+				confirmedN++
+			}
+		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "enkeep 记忆：从「%s」导入 %d 条种子。新种子先是候选，你自己的记录印证后才会用上；带凭据或来源没确认过的不导入。", in.Source, len(in.Items))
+		fmt.Fprintf(&b, "enkeep 记忆：从「%s」导入 %d 条种子（已确认 %d 条、历史假设 %d 条）。已确认的规则/边界直接入账生效，历史假设仅进待确认不常驻；带凭据的永不导入。",
+			in.Source, len(in.Items), confirmedN, hypN)
 		for i, it := range in.Items {
 			if i == 5 {
 				fmt.Fprintf(&b, "\n…另外 %d 条", len(in.Items)-5)
 				break
 			}
-			fmt.Fprintf(&b, "\n- %s", cut(it.Text, 80))
+			tl := entry.NormalizeSeedTrustLevel(it.TrustLevel)
+			fmt.Fprintf(&b, "\n- [%s/%s] %s", it.Kind, tl, cut(it.Text, 72))
 		}
 		return b.String(), nil
+	case "enkeep_people_manage":
+		in, err := peopleManageArgs(raw)
+		if err != nil {
+			return "", err
+		}
+		switch in.Action {
+		case "list":
+			return "enkeep 记忆：查看重点人物画像名单（Focus Roster）、别名与知识库人物页写回状态。不改数据。", nil
+		case "focus":
+			return fmt.Sprintf("enkeep 记忆：将「%s」加入重点人物画像名单（Focus Roster）。", in.Person), nil
+		case "unfocus":
+			return fmt.Sprintf("enkeep 记忆：将「%s」移出重点人物画像名单（Focus Roster），不再自动为其写回人物页。", in.Person), nil
+		case "alias":
+			op := "绑定"
+			if in.Remove {
+				op = "移除"
+			}
+			return fmt.Sprintf("enkeep 记忆：为「%s」%s别名：%s。", in.Person, op, strings.Join(in.allAliases(), "、")), nil
+		case "create_local":
+			s := fmt.Sprintf("enkeep 记忆：新建插件内重点联系人「%s」（不写知识库，仅在插件与私密画像召回中使用）", in.Name)
+			if as := in.allAliases(); len(as) > 0 {
+				s += "，别名：" + strings.Join(as, "、")
+			}
+			return s + "。", nil
+		case "sync":
+			return "enkeep 记忆：刷新重点人物名单并同步人物画像到知识库人物页（四分区写回，带 WAL、回读校验与 1 键撤销）。", nil
+		case "undo":
+			if in.AppliedID != "" {
+				return fmt.Sprintf("enkeep 记忆：撤销人物页写回记录 %s。", in.AppliedID), nil
+			}
+			if in.Person != "" {
+				return fmt.Sprintf("enkeep 记忆：撤销「%s」最近一次人物页写回。", in.Person), nil
+			}
+			return "enkeep 记忆：撤销最近一次人物页写回。", nil
+		}
 	case "enkeep_overview_run":
 		kind, period, err := overviewArgs(raw)
 		if err != nil {
@@ -393,6 +512,12 @@ func (a *app) describe(name string, raw json.RawMessage) (string, error) {
 			fmt.Fprintf(&b, "\n- %s", id)
 		}
 		return b.String(), nil
+	case "enkeep_rule_upsert":
+		return describeRuleUpsert(raw)
+	case "enkeep_rule_retire":
+		return describeRuleRetire(raw)
+	case "enkeep_rule_import":
+		return describeRuleImport(raw)
 	}
 	return "", errors.New("unknown action " + name)
 }
@@ -453,9 +578,25 @@ func strictDecode(raw json.RawMessage, out any) error {
 }
 
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	return a.callToolWithMeta(ctx, name, raw, "", "")
+}
+
+func (a *app) callToolWithMeta(ctx context.Context, name string, raw json.RawMessage, requestID, callerSession string) (string, error) {
 	switch name {
+	case "enkeep_rule_list":
+		return a.ruleListTool(ctx, raw)
+	case "enkeep_rulebook_render":
+		return a.rulebookRenderTool(ctx, raw)
+	case "enkeep_rule_upsert":
+		return a.ruleUpsertTool(ctx, raw, requestID, callerSession)
+	case "enkeep_rule_retire":
+		return a.ruleRetireTool(ctx, raw, requestID, callerSession)
+	case "enkeep_rule_import":
+		return a.ruleImportTool(ctx, raw, requestID, callerSession)
 	case "enkeep_mark_wrong":
 		return a.markWrongTool(ctx, raw)
+	case "enkeep_people_manage":
+		return a.peopleManageTool(ctx, raw)
 	case "enkeep_seed_import", "enkeep_seed_preview":
 		in, err := seedArgs(raw)
 		if err != nil {
@@ -577,6 +718,37 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if p.Paused != "" {
 			fmt.Fprintf(&b, " Paused: %s.", p.Paused)
 		}
+		if a.backgroundPaused() {
+			b.WriteString("\nBackground schedule: paused (pause_background=true; online reads, UI, and explicit tools remain available).")
+		}
+		nowFn := a.c.Now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		if bo := a.dailyBackoffStatus(nowFn()); bo != "" {
+			b.WriteString("\n" + bo)
+		}
+		if rr := a.readRefusedStatus(); rr != "" {
+			b.WriteString("\n" + rr)
+		}
+		if cp := a.weeklyCheckpoint(); cp != nil {
+			fmt.Fprintf(&b, "\nWeekly checkpoint: %s stage=%s completed=%d/%d model_calls=%d paused=%t updated=%s.",
+				cp.Week, cp.Stage, cp.CompletedTopStages(), curate.WeeklyTotalStages, cp.ModelCalls, cp.Paused, cp.UpdatedAt)
+		}
+		rh := a.runtimeHealth()
+		fmt.Fprintf(&b, "\nRuntime health: rss=%dMiB hwm=%dMiB swap=%dMiB heap_alloc=%.1fMiB heap_inuse=%.1fMiB limit=%dMiB gogc=%d state=%.1fMiB events=%.1fMiB archives=%d(%.1fMiB).",
+			rh.Sample.VmRSSBytes/memguard.MiB, rh.Sample.VmHWMBytes/memguard.MiB, rh.Sample.VmSwapBytes/memguard.MiB,
+			float64(rh.Sample.HeapAllocBytes)/float64(memguard.MiB), float64(rh.Sample.HeapInuseBytes)/float64(memguard.MiB),
+			rh.Sample.LimitBytes/memguard.MiB, rh.Sample.GOGC,
+			float64(rh.StateBytes)/float64(memguard.MiB), float64(rh.EventsActiveBytes)/float64(memguard.MiB),
+			rh.EventsArchiveCount, float64(rh.EventsArchiveBytes)/float64(memguard.MiB))
+		if len(rh.Alerts) > 0 {
+			msgs := make([]string, len(rh.Alerts))
+			for i, al := range rh.Alerts {
+				msgs[i] = fmt.Sprintf("[%s] %s", al.Level, al.Message)
+			}
+			b.WriteString("\nHealth alerts: " + strings.Join(msgs, "; ") + ".")
+		}
 		for _, l := range p.History {
 			b.WriteString("\nSession history: " + l + ".")
 		}
@@ -585,6 +757,15 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		b.WriteString("\n" + a.modelText())
 		b.WriteString("\nMemory source (" + a.memoryReading() + ").")
+		if wa := a.wireApplicabilityStatusLine(); wa != "" {
+			b.WriteString("\n" + wa)
+		}
+		if cl := a.claimsCorrectionLogStatusLine(); cl != "" {
+			b.WriteString("\n" + cl)
+		}
+		if diag := a.s3AndRecordingDiag(); diag != "" {
+			b.WriteString("\n" + diag)
+		}
 		return b.String(), nil
 	case "enkeep_resettle", "enkeep_resettle_preview":
 		if err := strictDecode(raw, &struct{}{}); err != nil {
@@ -608,7 +789,7 @@ func (a *app) seedSwitches() map[string]entry.SwitchSetting {
 
 // modelText says the model route and what it counted (docs/model-routes.md).
 func (a *app) modelText() string {
-	rt := a.route
+	rt := a.currentRoute()
 	if rt == nil {
 		return "Model route: off (model_route purpose): every call on the model of the extension's purpose in the hub's model settings."
 	}
@@ -617,7 +798,11 @@ func (a *app) modelText() string {
 	if primary == "" {
 		primary = "no primary model"
 	}
-	fmt.Fprintf(&b, "Model route: %s; fallback above %d estimated tokens %s, else %s.", primary, rt.LongAbove, rt.Long, rt.Short)
+	fmt.Fprintf(&b, "Model route: %s; fallback above %d estimated tokens %s, else %s", primary, rt.LongAbove, rt.Long, rt.Short)
+	if len(rt.Fallback) > 0 {
+		fmt.Fprintf(&b, "; then %s", strings.Join(rt.Fallback, " → "))
+	}
+	b.WriteByte('.')
 	if rt.Stats != nil {
 		snap := rt.Stats.Snapshot()
 		b.WriteString("\n" + snap.Summary())
@@ -642,10 +827,16 @@ func (a *app) modelText() string {
 // localDay is the local day in the curator's time zone.
 func (a *app) localDay() string {
 	now := time.Now
-	if a.c.Now != nil {
-		now = a.c.Now
+	loc := time.Local
+	if a != nil && a.c != nil {
+		if a.c.Now != nil {
+			now = a.c.Now
+		}
+		if a.c.Loc != nil {
+			loc = a.c.Loc
+		}
 	}
-	return now().In(a.c.Loc).Format("2006-01-02")
+	return now().In(loc).Format("2006-01-02")
 }
 
 // span says a list of days briefly: "2026-10-29..2026-11-13 (16)" when they follow each other, else the list.
@@ -725,36 +916,71 @@ func (a *app) recallCounts() string {
 	return "enkeep_recall: " + strings.Join(parts, "; ") + "."
 }
 
-// markWrongTool answers enkeep_mark_wrong: each entry marked wrong by the assistant with the reason, then the exits
-// compiled at once without the entries (as the page's "不对" does) and the state saved.
+// markWrongTool answers enkeep_mark_wrong (lock-free LiveDelta fast path + shared lineage writeback):
+//  1. Durably appends LiveDeltaMarkWrong event(s) to live-delta.jsonl WITHOUT acquiring c.runMu or c.St.Lock(),
+//     invalidating memory caches immediately so extension local exits suppress the targets in < 1s even while
+//     Daily/Weekly holds runMu.
+//  2. Non-blockingly attempts TryLockPrimary(): if idle, commits to L0 + ledger + portrait + withdraw + Save +
+//     Publish + Truncate immediately; if busy, schedules background drain and returns promptly with "Queued".
 func (a *app) markWrongTool(ctx context.Context, raw json.RawMessage) (string, error) {
 	ids, reason, err := markArgs(raw)
 	if err != nil {
 		return "", err
 	}
-	in := struct {
-		IDs    []string
-		Reason string
-	}{ids, reason}
-	if !a.c.St.LockWithin(toolWait) {
-		return a.queueMarks(in.IDs, in.Reason)
+	a.ensureLiveDeltaHooks()
+
+	// Step 1: Resolve lineage strictly lock-free and durably append to live-delta.jsonl (0 wait on runMu/St.Lock).
+	deltaEvs, unknown := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaMarkWrong, ids, "assistant", reason, "")
+	appended, _, err := a.c.St.LiveDelta().AppendBatch(deltaEvs)
+	if err != nil {
+		return "", err
 	}
-	defer a.c.St.Unlock()
-	var marked, missing []string
-	for _, id := range in.IDs {
-		e, err := a.c.MarkWrongBy(id, "assistant", in.Reason)
-		if err != nil {
-			missing = append(missing, id)
-			continue
+	a.invalidateMemoryCaches()
+
+	// Step 2: Non-blocking primary commit when idle; otherwise leave LiveDelta active (<1s exit suppression)
+	// and schedule background drain once the active Daily/Weekly pass releases runMu/St.Lock().
+	unlock, ok := a.c.TryLockPrimary()
+	if !ok {
+		a.warmMemoryPoolAsync()
+		a.scheduleLiveDeltaDrain()
+		return a.queuedLiveDeltaMarkText(ids, unknown), nil
+	}
+
+	marked, missing, l0Changed := a.markWrongAndSyncLineageLocked(ids, "assistant", reason)
+	var maxSeq uint64
+	if len(appended) > 0 {
+		if a.c.St.S.AppliedLiveDelta == nil {
+			a.c.St.S.AppliedLiveDelta = map[string]string{}
 		}
-		marked = append(marked, fmt.Sprintf("%s (%s)", id, cut(recall.Line(e), 60)))
+		for _, ev := range appended {
+			a.c.St.S.AppliedLiveDelta[ev.EventID] = ev.At
+			if ev.Seq > maxSeq {
+				maxSeq = ev.Seq
+			}
+		}
 	}
-	if len(marked) > 0 {
+	drainSeq, _, _ := a.c.DrainLiveDeltaLocked()
+	if drainSeq > maxSeq {
+		maxSeq = drainSeq
+	}
+	if l0Changed {
 		a.withdraw(ctx)
+	}
+	if l0Changed || maxSeq > 0 {
 		if err := a.c.St.Save(); err != nil {
+			unlock()
 			return "", err
 		}
 		a.c.Publish()
+		if err := a.c.TruncateLiveDeltaAfterPublish(maxSeq); err != nil {
+			a.logf("enkeep-memory: mark_wrong live-delta truncate: %v", err)
+		}
+	}
+	unlock()
+
+	if len(marked) > 0 {
+		a.invalidateMemoryCaches()
+		a.warmMemoryPoolAsync()
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Marked wrong: %d entr(ies)", len(marked))
@@ -777,4 +1003,340 @@ func cut(s string, n int) string {
 		return string(r)
 	}
 	return string(r[:n]) + "…"
+}
+
+type peopleManageIn struct {
+	Action    string   `json:"action"`
+	Person    string   `json:"person"`
+	Name      string   `json:"name"`
+	Alias     string   `json:"alias"`
+	Aliases   []string `json:"aliases"`
+	Remove    bool     `json:"remove"`
+	AppliedID string   `json:"applied_id"`
+	Limit     int      `json:"limit"`
+}
+
+func (in peopleManageIn) allAliases() []string {
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	add(in.Alias)
+	for _, a := range in.Aliases {
+		add(a)
+	}
+	return out
+}
+
+func peopleManageArgs(raw json.RawMessage) (peopleManageIn, error) {
+	var in peopleManageIn
+	if err := strictDecode(raw, &in); err != nil {
+		return in, err
+	}
+	in.Action = strings.ToLower(strings.TrimSpace(in.Action))
+	in.Person = strings.TrimSpace(in.Person)
+	in.Name = strings.TrimSpace(in.Name)
+	in.Alias = strings.TrimSpace(in.Alias)
+	in.AppliedID = strings.TrimSpace(in.AppliedID)
+	switch in.Action {
+	case "list":
+		if in.Limit < 0 || in.Limit > 200 {
+			return in, errors.New("limit must be between 1 and 200")
+		}
+		if in.Limit == 0 {
+			in.Limit = 50
+		}
+		return in, nil
+	case "focus", "unfocus":
+		if in.Person == "" {
+			return in, fmt.Errorf("action %q requires person", in.Action)
+		}
+		if len([]rune(in.Person)) > 120 || len([]rune(in.Name)) > 120 {
+			return in, errors.New("person and name must be at most 120 characters")
+		}
+		return in, nil
+	case "alias":
+		if in.Person == "" {
+			return in, errors.New("action \"alias\" requires person")
+		}
+		as := in.allAliases()
+		if len(as) == 0 || len(as) > 20 {
+			return in, errors.New("action \"alias\" requires 1 to 20 non-empty alias values")
+		}
+		for _, a := range as {
+			if len([]rune(a)) > 80 {
+				return in, errors.New("alias must be at most 80 characters")
+			}
+		}
+		return in, nil
+	case "create_local":
+		if in.Name == "" || len([]rune(in.Name)) > 120 {
+			return in, errors.New("action \"create_local\" requires name (1 to 120 characters)")
+		}
+		as := in.allAliases()
+		if len(as) > 20 {
+			return in, errors.New("at most 20 aliases")
+		}
+		for _, a := range as {
+			if len([]rune(a)) > 80 {
+				return in, errors.New("alias must be at most 80 characters")
+			}
+		}
+		return in, nil
+	case "sync":
+		return in, nil
+	case "undo":
+		if len([]rune(in.AppliedID)) > 80 || len([]rune(in.Person)) > 120 {
+			return in, errors.New("applied_id/person too long")
+		}
+		return in, nil
+	default:
+		return in, errors.New("action must be one of list, focus, unfocus, alias, create_local, sync, undo")
+	}
+}
+
+func resolvePersonTarget(st *store.State, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "person:") {
+		return raw
+	}
+	if st != nil && st.Contacts != nil {
+		if _, ok := st.Contacts["person:"+raw]; ok {
+			return "person:" + raw
+		}
+		if matched, ok := people.ResolveMention(st.Contacts, st.PersonMerges, raw); ok {
+			return matched
+		}
+	}
+	if id := speaker.PersonID(raw); id != "" {
+		return speaker.PersonRef(id)
+	}
+	return ""
+}
+
+func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string, error) {
+	in, err := peopleManageArgs(raw)
+	if err != nil {
+		return "", err
+	}
+	today := a.localDay()
+	switch in.Action {
+	case "list":
+		st, _, done := a.c.Read()
+		defer done()
+		cfg := a.cfg()
+		limit := cfg.FocusLimit()
+		focus := people.FocusRoster(st.Contacts, limit, today)
+		all := people.Ranked(st.Contacts)
+		written, pending := 0, 0
+		for _, ct := range focus {
+			if ct == nil || ct.LocalOnly {
+				continue
+			}
+			switch curate.ProfileDeliveryIn(st, people.PersonID(ct.Person)).Status {
+			case "written":
+				written++
+			case "pending", "shadow":
+				pending++
+			}
+		}
+		autoOn := slices.Contains(cfg.AutoApplyKinds, "person_card")
+		var b strings.Builder
+		fmt.Fprintf(&b, "People roster: %d focus (limit=%d), %d total contacts, written_to_kb=%d, pending_kb=%d, auto_writeback=%t, dual_channel=%t.",
+			len(focus), limit, len(all), written, pending, autoOn, cfg.PeoplePortraitDualChannel)
+		if a.c.AutoApplyTripped("person_card") {
+			fmt.Fprintf(&b, "\nWarning: %s", a.c.AutoApplyBreakerWarning("person_card"))
+		}
+		shown := 0
+		for _, ct := range focus {
+			if ct == nil || shown >= in.Limit {
+				break
+			}
+			shown++
+			status := "local_only"
+			if !ct.LocalOnly {
+				status = curate.ProfileDeliveryIn(st, people.PersonID(ct.Person)).Status
+			}
+			aliasPart := ""
+			if len(ct.Aliases) > 0 {
+				aliasPart = " aliases=[" + strings.Join(ct.Aliases, ", ") + "]"
+			}
+			fmt.Fprintf(&b, "\n- %s (%s, score=%d, kb=%s%s)", ct.Name, ct.Person, ct.Score, status, aliasPart)
+		}
+		if len(focus) > shown {
+			fmt.Fprintf(&b, "\n…and %d more focus contact(s).", len(focus)-shown)
+		}
+		return b.String(), nil
+
+	case "focus", "unfocus":
+		if !a.c.St.LockWithin(toolWait) {
+			return "", a.busy(curate.ErrBusy)
+		}
+		defer a.c.St.Unlock()
+		target := resolvePersonTarget(a.c.St.S, in.Person)
+		if target == "" {
+			return "", fmt.Errorf("cannot resolve person %q", in.Person)
+		}
+		name := in.Name
+		if name == "" {
+			if ct := a.c.St.S.Contacts[target]; ct != nil && ct.Name != "" {
+				name = ct.Name
+			} else if !strings.HasPrefix(in.Person, "person:") {
+				name = in.Person
+			}
+		}
+		wantFocus := in.Action == "focus"
+		if err := a.c.SetPersonFocus(target, name, wantFocus); err != nil {
+			return "", err
+		}
+		people.RefreshFocusTiers(a.c.St.MutateContacts(), a.cfg().FocusLimit(), today)
+		if err := a.c.St.Save(); err != nil {
+			return "", err
+		}
+		a.c.Publish()
+		if wantFocus {
+			return fmt.Sprintf("Promoted %s (%s) to Focus Roster.", name, target), nil
+		}
+		return fmt.Sprintf("Excluded %s (%s) from Focus Roster.", name, target), nil
+
+	case "alias":
+		if !a.c.St.LockWithin(toolWait) {
+			return "", a.busy(curate.ErrBusy)
+		}
+		defer a.c.St.Unlock()
+		target := resolvePersonTarget(a.c.St.S, in.Person)
+		if target == "" || a.c.St.S.Contacts[target] == nil {
+			return "", fmt.Errorf("unknown contact %q", in.Person)
+		}
+		aliases := in.allAliases()
+		for _, al := range aliases {
+			if in.Remove {
+				if err := a.c.RemovePersonAlias(target, al); err != nil {
+					return "", err
+				}
+			} else {
+				if err := a.c.BindPersonAlias(target, al); err != nil {
+					return "", err
+				}
+			}
+		}
+		if err := a.c.St.Save(); err != nil {
+			return "", err
+		}
+		a.c.Publish()
+		ct := a.c.St.S.Contacts[target]
+		if in.Remove {
+			return fmt.Sprintf("Removed alias(es) %s from %s (%s). Current aliases: %v.", strings.Join(aliases, ", "), ct.Name, target, ct.Aliases), nil
+		}
+		return fmt.Sprintf("Bound alias(es) %s to %s (%s). Current aliases: %v.", strings.Join(aliases, ", "), ct.Name, target, ct.Aliases), nil
+
+	case "create_local":
+		if !a.c.St.LockWithin(toolWait) {
+			return "", a.busy(curate.ErrBusy)
+		}
+		defer a.c.St.Unlock()
+		aliases := in.allAliases()
+		id, err := a.c.CreateLocalPerson(in.Name, aliases)
+		if err != nil {
+			return "", err
+		}
+		if err := a.c.St.Save(); err != nil {
+			return "", err
+		}
+		a.c.Publish()
+		return fmt.Sprintf("Created plugin-local Focus contact %q (%s) with aliases %v.", in.Name, id, aliases), nil
+
+	case "sync":
+		proposed, applied, err := a.c.SyncPeopleProfiles(ctx, today, "")
+		if err != nil {
+			return "", a.busy(err)
+		}
+		msg := fmt.Sprintf("Synced Focus people profiles: proposed=%d, auto_applied=%d.", proposed, applied)
+		if a.c.AutoApplyTripped("person_card") {
+			msg += " Warning: " + a.c.AutoApplyBreakerWarning("person_card")
+		}
+		return msg, nil
+
+	case "undo":
+		appliedID := in.AppliedID
+		if appliedID == "" {
+			st, _, done := a.c.Read()
+			targetEntity := ""
+			if in.Person != "" {
+				if resolved := resolvePersonTarget(st, in.Person); resolved != "" {
+					targetEntity = "people/" + people.PersonID(resolved)
+				}
+			}
+			for i := len(st.Applied) - 1; i >= 0; i-- {
+				ap := st.Applied[i]
+				if ap == nil || ap.Kind != "person_card" || ap.Undone != "" {
+					continue
+				}
+				if targetEntity != "" && ap.Entity != targetEntity {
+					continue
+				}
+				appliedID = ap.ID
+				break
+			}
+			done()
+		}
+		if appliedID == "" {
+			return "", errors.New("no undoable person_card writeback found")
+		}
+		if err := a.c.Undo(ctx, appliedID); err != nil {
+			return "", a.busy(err)
+		}
+		a.publish()
+		msg := fmt.Sprintf("Undone person_card writeback %s.", appliedID)
+		if a.c.AutoApplyTripped("person_card") {
+			msg += " Circuit breaker tripped: " + a.c.AutoApplyBreakerWarning("person_card")
+		}
+		return msg, nil
+	}
+	return "", errors.New("unknown action " + in.Action)
+}
+
+func (a *app) s3AndRecordingDiag() string {
+	st, err := a.snapshotState()
+	if err != nil || st == nil {
+		return ""
+	}
+	var lines []string
+	if len(st.DirtyRecordings) > 0 {
+		ids := make([]string, 0, len(st.DirtyRecordings))
+		for id := range st.DirtyRecordings {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		lines = append(lines, fmt.Sprintf("Dirty recordings queued for re-read: %d (%s).", len(ids), strings.Join(ids[:min(len(ids), 10)], ", ")))
+	}
+	var issueIDs []string
+	for id, ss := range st.SeenSessions {
+		if ss != nil && ss.HasReadIssue() {
+			issueIDs = append(issueIDs, id)
+		}
+	}
+	sort.Strings(issueIDs)
+	if len(issueIDs) > 0 {
+		var parts []string
+		for _, id := range issueIDs[:min(len(issueIDs), 10)] {
+			ss := st.SeenSessions[id]
+			why := ss.ReadErr
+			if why == "" && ss.Truncated {
+				why = "truncated"
+			}
+			if why == "" && ss.EmptyReason != "" {
+				why = ss.EmptyReason
+			}
+			parts = append(parts, fmt.Sprintf("%s(%s)", id, cut(why, 40)))
+		}
+		lines = append(lines, fmt.Sprintf("S3 session read issues: %d (%s).", len(issueIDs), strings.Join(parts, "; ")))
+	}
+	return strings.Join(lines, "\n")
 }

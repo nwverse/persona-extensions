@@ -279,7 +279,8 @@ type Execution struct {
 	ContinuedAt      *time.Time `json:"continued_at,omitempty"`
 	ContinuedErrorAt string     `json:"continued_error_at,omitempty"`
 
-	TodoAttachError string `json:"todo_attach_error,omitempty"`
+	OfflineSince    *time.Time `json:"offline_since,omitempty"`
+	TodoAttachError string     `json:"todo_attach_error,omitempty"`
 }
 
 // isActiveState reports whether a task in this state holds a lease.
@@ -409,13 +410,16 @@ func NormalizePriority(raw string) (string, error) {
 	}
 }
 
+func normalizeTier(raw string) string {
+	return strings.TrimPrefix(strings.TrimSpace(strings.ToLower(raw)), "tier=")
+}
+
 // NormalizeDifficulty parses difficulty (`easy`, `medium`, `hard`, `extreme`) or model tier (`fast`, `standard`, `strong`)
 // and returns (difficulty, modelTier, quotaWeight).
 func NormalizeDifficulty(rawDiff, rawTier string) (string, string, float64, error) {
 	d := strings.TrimSpace(strings.ToLower(rawDiff))
 	d = strings.TrimPrefix(d, "difficulty=")
-	t := strings.TrimSpace(strings.ToLower(rawTier))
-	t = strings.TrimPrefix(t, "tier=")
+	t := normalizeTier(rawTier)
 
 	if d == "" && t != "" {
 		switch t {
@@ -462,7 +466,7 @@ func NormalizeDifficulty(rawDiff, rawTier string) (string, string, float64, erro
 }
 
 // ExtractSchedulingTags inspects explicit parameters and labels/tags to resolve canonical Priority, Difficulty, ModelTier, QuotaWeight, and Machine.
-func ExtractSchedulingTags(explicitPriority, explicitDifficulty, explicitMachine, qos string, labels map[string]string, tags []string) (priority, difficulty, modelTier, machine string, quotaWeight float64, normLabels map[string]string, err error) {
+func ExtractSchedulingTags(explicitPriority, explicitDifficulty, explicitTier, explicitMachine, qos string, labels map[string]string, tags []string) (priority, difficulty, modelTier, machine string, quotaWeight float64, normLabels map[string]string, err error) {
 	normLabels = make(map[string]string, len(labels)+4)
 	for k, v := range labels {
 		cleanKey := strings.TrimSpace(k)
@@ -522,6 +526,12 @@ func ExtractSchedulingTags(explicitPriority, explicitDifficulty, explicitMachine
 		rawDiff = normLabels["difficulty"]
 	}
 	rawTier := normLabels["tier"]
+	if tier := normalizeTier(explicitTier); tier != "" {
+		if labelTier := normalizeTier(rawTier); labelTier != "" && labelTier != tier {
+			return "", "", "", "", 0, nil, fmt.Errorf("model_tier %q conflicts with tier %q in labels or tags", tier, labelTier)
+		}
+		rawTier = explicitTier
+	}
 	difficulty, modelTier, quotaWeight, err = NormalizeDifficulty(rawDiff, rawTier)
 	if err != nil {
 		return "", "", "", "", 0, nil, err
@@ -588,6 +598,7 @@ type EnqueueInput struct {
 	Pool              string
 	Priority          string
 	Difficulty        string
+	ModelTier         string
 	Machine           string
 	AgentType         string
 	Model             string
@@ -632,9 +643,11 @@ type CompleteAttemptInput struct {
 	FullReply  string `json:"full_reply,omitempty"`
 	Artifacts  []Artifact
 	Retryable  *bool
+	RetryAfter time.Duration
 	Now        time.Time
 
 	TodoDetachPending bool
+	HasAlternateRoute bool
 }
 
 type pendingTodoDetach struct {
@@ -886,6 +899,10 @@ func cloneTask(t *Task) *Task {
 	if t.Exec != nil {
 		e := *t.Exec
 		e.Dirty = cloneBoolPtr(e.Dirty)
+		if e.OfflineSince != nil {
+			since := *e.OfflineSince
+			e.OfflineSince = &since
+		}
 		if e.ContinuedAt != nil {
 			ca := *e.ContinuedAt
 			e.ContinuedAt = &ca
@@ -976,6 +993,7 @@ func (q *Queue) Enqueue(in EnqueueInput) (EnqueueResult, error) {
 	prio, diff, tier, machine, weight, labels, err := ExtractSchedulingTags(
 		in.Priority,
 		in.Difficulty,
+		in.ModelTier,
 		in.Machine,
 		in.QoS,
 		in.Labels,
@@ -1113,6 +1131,7 @@ func (q *Queue) Enqueue(in EnqueueInput) (EnqueueResult, error) {
 
 	q.tasks[task.ID] = task
 	if err := q.saveLocked(); err != nil {
+		delete(q.tasks, task.ID)
 		return EnqueueResult{}, err
 	}
 	return EnqueueResult{Created: true, Task: cloneTask(task)}, nil
@@ -1120,6 +1139,10 @@ func (q *Queue) Enqueue(in EnqueueInput) (EnqueueResult, error) {
 
 // LeaseTask claims a specific queued task for workerID on machine, issuing a worker lease and incrementing the fence token.
 func (q *Queue) LeaseTask(taskID, workerID, machine string, now time.Time) (*Task, *Attempt, error) {
+	return q.leaseTaskForTier(taskID, workerID, machine, "", now)
+}
+
+func (q *Queue) leaseTaskForTier(taskID, workerID, machine, effectiveTier string, now time.Time) (*Task, *Attempt, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -1144,6 +1167,7 @@ func (q *Queue) LeaseTask(taskID, workerID, machine string, now time.Time) (*Tas
 		return nil, nil, fmt.Errorf("task %s is cooling down until %s", taskID, t.NotBefore.Format(time.RFC3339))
 	}
 
+	prev := cloneTask(t)
 	t.AttemptNo++
 	t.FenceToken = t.AttemptNo
 	t.State = StateRunning
@@ -1156,7 +1180,7 @@ func (q *Queue) LeaseTask(taskID, workerID, machine string, now time.Time) (*Tas
 		FenceToken:     t.FenceToken,
 		WorkerID:       workerID,
 		Machine:        strings.TrimSpace(machine),
-		ModelTier:      t.ModelTier,
+		ModelTier:      cmpOr(strings.TrimSpace(effectiveTier), t.ModelTier),
 		Harness:        effectiveAgentType(t.AgentType),
 		State:          StateRunning,
 		LeasedAt:       now,
@@ -1166,6 +1190,7 @@ func (q *Queue) LeaseTask(taskID, workerID, machine string, now time.Time) (*Tas
 	t.Attempts = append(t.Attempts, att)
 
 	if err := q.saveLocked(); err != nil {
+		q.tasks[taskID] = prev
 		return nil, nil, err
 	}
 	attCopy := att
@@ -1291,11 +1316,24 @@ func (q *Queue) CompleteAttempt(in CompleteAttemptInput) (*Task, error) {
 		if errClass == "" {
 			errClass = "task_failed"
 		}
-		reroute := errClass == "gateway_unreachable" && t.AttemptNo <= t.MaxRetries+3 && q.hasHealthyAlternateLocked(t.Machine, att.Machine)
+		reroute := false
+		if t.AttemptNo <= t.MaxRetries+3 {
+			switch errClass {
+			case "gateway_unreachable", hostHookFailureClass, "machine_repo_error", "machine_offline":
+				reroute = in.HasAlternateRoute || q.hasHealthyAlternateLocked(t, att.Machine, now)
+			case "model_unavailable", "machine_auth_error", "machine_runtime_error", "rate_limited":
+				reroute = in.HasAlternateRoute
+			}
+		}
 		extraRetry := reroute || (errClass == "rate_limited" && t.AttemptNo <= t.MaxRetries+3)
 		shouldRetry := extraRetry || (t.RetriesLeft > 0 && isRetryableErrorClass(errClass))
 		if in.Retryable != nil {
 			shouldRetry = *in.Retryable && (t.RetriesLeft > 0 || extraRetry)
+		}
+		hasRateLimitDelay := errClass == "rate_limited" && in.RetryAfter > 0
+		if shouldRetry && hasRateLimitDelay && in.RetryAfter > q.cfg.RetryMaxDelay &&
+			!in.HasAlternateRoute && !q.hasHealthyAlternateLocked(t, att.Machine, now) {
+			shouldRetry = false
 		}
 		if shouldRetry {
 			t.NotBefore = nil
@@ -1303,9 +1341,14 @@ func (q *Queue) CompleteAttempt(in CompleteAttemptInput) (*Task, error) {
 				if t.RetriesLeft > 0 && (errClass != "rate_limited" || t.AttemptNo > t.MaxRetries) {
 					t.RetriesLeft--
 				}
-				delay := ComputeRetryDelay(t.ID, t.AttemptNo, q.cfg.RetryBaseDelay, q.cfg.RetryMaxDelay)
-				readyAt := now.Add(delay)
-				t.NotBefore = &readyAt
+				if errClass != "machine_offline" {
+					delay := ComputeRetryDelay(t.ID, t.AttemptNo, q.cfg.RetryBaseDelay, q.cfg.RetryMaxDelay)
+					if hasRateLimitDelay {
+						delay = max(delay, min(in.RetryAfter, q.cfg.RetryMaxDelay))
+					}
+					readyAt := now.Add(delay)
+					t.NotBefore = &readyAt
+				}
 			}
 			t.State = StateQueued
 			t.FailureReason = errClass
@@ -1376,9 +1419,13 @@ func (q *Queue) SetAttemptTodoDetachPending(taskID string, attemptNo int, pendin
 	return ErrStaleAttempt
 }
 
-func (q *Queue) hasHealthyAlternateLocked(requiredMachine, failedMachine string) bool {
+func (q *Queue) hasHealthyAlternateLocked(t *Task, failedMachine string, now time.Time) bool {
+	cooling := q.coolingHookHostsLocked(now)
+	runtime := effectiveAgentType(t.AgentType)
+	scopeDegraded := taskUsesGlobalDefaultLauncher(t)
 	for _, m := range q.machines {
-		if m.Name != failedMachine && m.Online && !m.Degraded && m.MaxSlots > 0 && m.matches(requiredMachine) {
+		if m.isHealthyAlternate(t.Machine, failedMachine, scopeDegraded) &&
+			!cooling[hookHost{m.Name, runtime}] && !machineExcludedByRepoError(t, m.Name) {
 			return true
 		}
 	}
@@ -1390,7 +1437,8 @@ func (q *Queue) hasHealthyAlternateLocked(requiredMachine, failedMachine string)
 // is signed out): they fail the same way until the user changes something.
 func isRetryableErrorClass(errClass string) bool {
 	switch errClass {
-	case "infra_error", "timeout", "task_failed", "rate_limited", "lost", "gateway_unreachable", "gateway_error", "stream_interrupted":
+	case "infra_error", "timeout", "task_failed", "rate_limited", "lost", "machine_offline", "machine_repo_error", "gateway_unreachable", "gateway_error", "stream_interrupted", "empty_reply",
+		"model_unavailable", "machine_auth_error", "machine_runtime_error":
 		return true
 	default:
 		return false

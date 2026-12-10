@@ -642,7 +642,7 @@ func TestPolesText(t *testing.T) {
 	}
 }
 
-// A pattern scores by multi-dimensional leverage (unified design §2.1): cross-scene/user-owned/check hard contracts
+// A pattern scores by multi-dimensional leverage: cross-scene, user-owned, check-polarity hard contracts
 // score highest with progressive CoveredIDs weight, single-scene non-owned contracts are capped at 70, regular
 // contracts and principles reward spread/owned/decision-attention/judgement-workflow/poles, and unused patterns score 0.
 func TestPatternScoreScale(t *testing.T) {
@@ -761,15 +761,15 @@ func TestHoldoutHardFilter(t *testing.T) {
 func TestEnrichSubjects(t *testing.T) {
 	p := &Pattern{
 		ID: "ov:tp1", Facet: string(entry.Tools), Lifecycle: Core,
-		Text:      "用 task_plan 派运维写操作时，带 supervisor 并设 user_requested=true，估时间不按人工期。",
-		Exception: "涉及 1Password 时改用 secret_env",
+		Text:      "用 loan_plan 派发馆际借阅任务时，带上读者编号，排期按开馆日计算。",
+		Exception: "涉及借阅系统凭据时改用 vault_ref",
 		Subjects:  []string{"existing-tag"},
 	}
 	got := EnrichSubjects(p)
 	if len(got) > memsrc.MaxSubjects {
 		t.Fatalf("enriched subjects exceeded MaxSubjects: %d %v", len(got), got)
 	}
-	for _, want := range []string{"existing-tag", "task_plan", "1Password", "派活", "排期", "密钥", "工具"} {
+	for _, want := range []string{"existing-tag", "loan_plan", "vault_ref", "派活", "排期", "密钥", "工具"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("missing expected enriched subject %q in %v", want, got)
 		}

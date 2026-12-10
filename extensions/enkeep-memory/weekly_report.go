@@ -1,10 +1,10 @@
 package main
 
-// The weekly report (design §6.1 G): once a week, by the hub's time zone, after the weekly pass of the week before,
+// The weekly report: once a week, by the hub's time zone, after the weekly pass of the week before,
 // a notification to the user only. Weeks with nothing new are not pushed. In the target language. It says what took
 // effect (undoable), which fork types were switched to acting on their own and on which answers, the commitments
 // coming due or possibly overdue, every facet's reading ("not measurable" when it is), exit warnings and the quiet
-// confirmed entries asked about once; and, the first time, how the people cards are used (§14 item 12).
+// confirmed entries asked about once; and, the first time, how the people cards are used.
 
 import (
 	"context"
@@ -300,7 +300,7 @@ func (a *app) weeklySend(ctx context.Context, week string, now time.Time, force 
 	if err != nil {
 		return "", err
 	}
-	lang := a.c.Cfg.Language
+	lang := a.cfg().Language
 	if lang == "" {
 		lang = a.c.Lang
 	}

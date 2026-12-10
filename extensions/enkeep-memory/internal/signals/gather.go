@@ -1,6 +1,7 @@
 package signals
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,11 +50,17 @@ type gathered struct {
 	Cards      []hubapi.Interaction
 	Todos      []hubapi.Todo
 	Memories   []hubapi.MemoryFile
-	// Ledger are the quotes of the hub's ledger entries by the user (design v2 I1; none on a hub without it): what
+	// Ledger are the quotes of the hub's ledger entries by the user (empty on a hub without ledger support): what
 	// verifies the user's words relayed in a task prompt (userMsgs).
 	Ledger    []string
 	FoldBytes int
 	Missing   []string
+
+	// Content-free pagination diagnostics populated only when o.Hub implements
+	// hubapi.ItemsPagedHub (0 means unavailable or zero pages read). Never persisted.
+	rawItemsBytes   int
+	maxSessRawBytes int
+	maxPageRawBytes int
 }
 
 // gather reads the day from the hub: the sessions active that day, each as a folded page (fold_work=1: words, and
@@ -87,6 +94,35 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 	}
 	sessions, err := o.Hub.Sessions(ctx, g.Start)
 	if !missing("sessions", err) {
+		// S4 must scan history too: the live list only holds each runtime's recent sessions (often the
+		// last 7 days / 80 rows), so a session archived or expired before a backfill/rerun is absent from
+		// it. Merge sessions.history (the same merge sources.agentEntries does), deduplicated by
+		// machine/session id with live rows first. A hub without History, or a history read that fails,
+		// degrades to the live list and never interrupts the live scan.
+		if hh, ok := o.Hub.(hubapi.HistoryHub); ok {
+			h, herr := hh.History(ctx, g.Start, time.Time{})
+			switch {
+			case herr != nil:
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				g.Missing = append(g.Missing, "history: "+herr.Error())
+				o.logf("signals: history: %v", herr)
+			default:
+				seen := make(map[string]bool, len(sessions)+len(h.Sessions))
+				for _, s := range sessions {
+					seen[s.Machine+"/"+s.ID] = true
+				}
+				for _, hs := range h.Sessions {
+					key := hs.Machine + "/" + hs.ID
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					sessions = append(sessions, hs)
+				}
+			}
+		}
 		sort.Slice(sessions, func(i, j int) bool { return sessions[i].Started.Before(sessions[j].Started) })
 		for _, s := range sessions {
 			if s.Updated.Before(g.Start) || !s.Started.Before(g.End) {
@@ -97,15 +133,29 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			if c, ok := sd.Read[ref]; ok && c.Day < day {
 				q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context
 			}
-			items, err := o.Hub.Items(ctx, s.Machine, s.ID, q)
+			var items []hubapi.Item
+			var err error
+			if ph, ok := o.Hub.(hubapi.ItemsPagedHub); ok {
+				var p hubapi.ItemsPage
+				p, err = ph.ItemsPaged(ctx, s.Machine, s.ID, q)
+				items = p.Items
+				g.rawItemsBytes += p.RawBytes
+				if p.RawBytes > g.maxSessRawBytes {
+					g.maxSessRawBytes = p.RawBytes
+				}
+				if p.MaxPageBytes > g.maxPageRawBytes {
+					g.maxPageRawBytes = p.MaxPageBytes
+				}
+			} else {
+				items, err = o.Hub.Items(ctx, s.Machine, s.ID, q)
+			}
 			if missing("items "+s.ID, err) {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				continue
 			}
-			raw, _ := json.Marshal(items)
-			g.FoldBytes += len(raw)
+			g.FoldBytes += jsonItemsBytes(items)
 			src := entry.SrcAgent
 			if s.Assistant {
 				src = entry.SrcAssistant
@@ -175,7 +225,7 @@ type msg struct {
 
 // userMsgs lists the day's messages by the user. Texts the hub marks as not the user's (injected, relayed,
 // Persona's own notices) come as notices and are not here. A user-role text that is not the user's either is left
-// out too (design v2 §4.2, 0.2.0-beta.38: the speaker in three values): every one in a session Persona started (a
+// out too (0.2.0-beta.38: the speaker in three values): every one in a session Persona started (a
 // task, a relay), and elsewhere one with a task prompt's or a relay's marks or a test probe's shape (internal/relay);
 // pasted material is taken out of what is left. The user's words such a text relays count only when the hub's ledger
 // has them by the user and they are not among the day's own messages already (Relayed: counted once).
@@ -276,7 +326,7 @@ func (g *gathered) asks() int {
 	return n
 }
 
-// foldsUnknown counts the day's folds without an error count (a hub without H3).
+// foldsUnknown counts the day's folds without an error count (a hub without fold-metadata support).
 func (g *gathered) foldsUnknown() int {
 	n := 0
 	for _, s := range g.Sessions {
@@ -296,4 +346,40 @@ func (g *gathered) session(ref string) *session {
 		}
 	}
 	return nil
+}
+
+// jsonItemsBytes returns the exact byte length of json.Marshal(items) without
+// allocating a full serialized buffer for the entire slice.
+func jsonItemsBytes(items []hubapi.Item) int {
+	if items == nil {
+		return len("null")
+	}
+	if len(items) == 0 {
+		return len("[]")
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	total := 2 + (len(items) - 1) // '[' + ']' + commas
+	for i := range items {
+		buf.Reset()
+		if err := enc.Encode(&items[i]); err != nil {
+			return 0
+		}
+		// json.Encoder.Encode appends a single trailing '\n' beyond json.Marshal output.
+		total += buf.Len() - 1
+	}
+	return total
+}
+
+// nofoldFoldBytes returns the total JSON byte length (via jsonItemsBytes) of
+// gathered sessions that have no folded work stretches. It runs outside the
+// gather loop as a pure read-only pass over g.Sessions.
+func nofoldFoldBytes(sessions []*session) int {
+	total := 0
+	for _, s := range sessions {
+		if len(folds(s)) == 0 {
+			total += jsonItemsBytes(s.Items)
+		}
+	}
+	return total
 }

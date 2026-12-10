@@ -120,6 +120,7 @@ func program() ext.Program {
 			dir := in.Info().DataDir
 			st := store.Open(dir)
 			bf := budget.Open(dir)
+			bf.SetLocale(in.Hub.Locale)
 			store.Remember(dir)
 			loc := zoneOf(in.Hub.Timezone)
 			store.RememberZone(dir, loc.String())

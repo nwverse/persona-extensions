@@ -16,7 +16,7 @@ func newBuilder(t *testing.T) *Builder {
 		t.Fatalf("problems: %v", problems)
 	}
 	g := &store.Graph{Nodes: map[string]*store.Node{}, Assertions: map[string]*store.Assertion{}}
-	b := &Builder{G: g, Reg: reg, Owner: []string{"Sam"}, Today: "2026-11-05"}
+	b := &Builder{G: g, Reg: reg, Owner: []string{"Psi"}, Today: "2026-11-05"}
 	b.EnsureMe()
 	return b
 }
@@ -24,9 +24,9 @@ func newBuilder(t *testing.T) *Builder {
 func TestSupersedeHistoryConflict(t *testing.T) {
 	b := newBuilder(t)
 	sys, _ := b.Resolve("Billing", "system", "", nil)
-	p1 := b.Seed("person", "people/p1", "Avery", nil)
-	p2 := b.Seed("person", "people/p2", "Blake", nil)
-	p3 := b.Seed("person", "people/p3", "Casey", nil)
+	p1 := b.Seed("person", "people/p1", "Quasar", nil)
+	p2 := b.Seed("person", "people/p2", "Nebula", nil)
+	p3 := b.Seed("person", "people/p3", "Cygnus", nil)
 	// reports_to is functional: a later value supersedes, an earlier one is history, the same day conflicts.
 	a1, _ := b.Add(p1, "reports_to", p2, nil, "", ev("2026-11-01"), "high", nil, "")
 	a2, out := b.Add(p1, "reports_to", p3, nil, "", ev("2026-11-03"), "high", nil, "")
@@ -53,18 +53,18 @@ func TestSupersedeHistoryConflict(t *testing.T) {
 
 func TestMergeUndoAndOwner(t *testing.T) {
 	b := newBuilder(t)
-	if id, _ := b.Resolve("Sam", "person", "", nil); id != Me {
+	if id, _ := b.Resolve("Psi", "person", "", nil); id != Me {
 		t.Fatalf("the owner's name resolves to me: %s", id)
 	}
 	if _, ok := b.Resolve("周会", "meeting", "", nil); ok {
 		t.Fatal("a generic word never becomes a node")
 	}
-	x := b.Seed("project", "projects/x", "Atlas", nil)
-	y, _ := b.Resolve("Atlas", "project", "", nil)
+	x := b.Seed("project", "projects/x", "Orchard", nil)
+	y, _ := b.Resolve("Orchard", "project", "", nil)
 	if x != y {
 		t.Fatal("a name resolves to the seeded node")
 	}
-	z := b.newNode("project", "Atlas", "candidate")
+	z := b.newNode("project", "Orchard", "candidate")
 	if len(b.SameNameCandidates()) != 1 {
 		t.Fatal("same-name nodes are merge candidates")
 	}
@@ -80,9 +80,9 @@ func TestMergeUndoAndOwner(t *testing.T) {
 // again, from the day it came back; B's first period stays as history, and C ends where B came back.
 func TestFunctionalValueComesBack(t *testing.T) {
 	b := newBuilder(t)
-	a := b.Seed("person", "people/p1", "Avery", nil)
-	pb := b.Seed("person", "people/p2", "Blake", nil)
-	pc := b.Seed("person", "people/p3", "Casey", nil)
+	a := b.Seed("person", "people/p1", "Quasar", nil)
+	pb := b.Seed("person", "people/p2", "Nebula", nil)
+	pc := b.Seed("person", "people/p3", "Cygnus", nil)
 	b1, _ := b.Add(a, "reports_to", pb, nil, "", ev("2026-11-01"), "high", nil, "")
 	c, out := b.Add(a, "reports_to", pc, nil, "", ev("2026-11-02"), "high", nil, "")
 	if out != "superseded" {
@@ -130,7 +130,7 @@ func TestFunctionalValueComesBack(t *testing.T) {
 func TestOwnerGenericNamesNotResolved(t *testing.T) {
 	reg, _ := NewRegistry(nil, nil)
 	g := &store.Graph{Nodes: map[string]*store.Node{}, Assertions: map[string]*store.Assertion{}}
-	b := &Builder{G: g, Reg: reg, Owner: []string{"用户", "owner", "quillmoss"}, Today: "2026-11-05"}
+	b := &Builder{G: g, Reg: reg, Owner: []string{"用户", "owner", "ownerq"}, Today: "2026-11-05"}
 	b.EnsureMe()
 	for _, a := range g.Nodes[Me].Aliases {
 		if a.Name == "用户" || a.Name == "owner" {
@@ -140,7 +140,7 @@ func TestOwnerGenericNamesNotResolved(t *testing.T) {
 	if id := b.find("用户", "person"); id == Me {
 		t.Fatal("\"用户\" resolved to the owner")
 	}
-	if id := b.find("quillmoss", "person"); id != Me {
+	if id := b.find("ownerq", "person"); id != Me {
 		t.Fatalf("the real name resolves to the owner: %q", id)
 	}
 	if id := b.find("我", "person"); id != Me {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -216,10 +217,32 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "tools.list":
 		return map[string]any{"tools": readTools}, nil
 	case "tools.call":
-		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 28*time.Second)
 		defer cancel()
+		// Cached metadata tools stay quiet via quietIfKept (zero desktop prompts while answering from cache).
+		// Cold cache misses (such as an uncached onepassword_item) have nothing to fall back on and may trigger
+		// the 1Password Desktop authorization prompt once (bounded below Persona host's 30s RPC timeout).
 		text, err := a.callTool(ctx, in.Name, in.Args)
 		if err != nil {
+			a.mu.Lock()
+			onComputer, t := a.machine != "", textsFor(a.locale)
+			a.mu.Unlock()
+			log.Printf("tool %s failed on_computer=%t code=%s", in.Name, onComputer, opCode(err))
+			if onComputer && needsUser(err) {
+				code := opCode(err)
+				title, guide, ok := opWords(t, err)
+				if !ok || title == "" {
+					title, guide = t.opLocked, t.opLockedGuide
+				}
+				if code == "" {
+					code = codeLocked
+				}
+				msg := title + ". " + guide
+				if strings.Contains(err.Error(), "no desktop prompt was triggered") {
+					msg += " (no desktop prompt was triggered)"
+				}
+				return nil, &ext.Error{Code: code, Message: msg}
+			}
 			return nil, err
 		}
 		a.mu.Lock()

@@ -43,8 +43,8 @@ func TestProjectFilesByKnowledgeBase(t *testing.T) {
 	dir := t.TempDir()
 	st := &store.State{Entries: map[string]*entry.Entry{}}
 	add := func(e *entry.Entry) { st.Entries[e.ID] = e }
-	add(ent("i-0000000001", entry.Interaction, entry.Class, "汇报时先给结论再给细节（占位通用）"))
-	add(scoped(ent("i-0000000002", entry.Interaction, entry.Class, "这个项目里改动前先在群里说一声（占位项目规矩）"), "整理插件"))
+	add(ent("i-0000000001", entry.Interaction, entry.Class, "播种时先松土再撒种子（占位通用）"))
+	add(scoped(ent("i-0000000002", entry.Interaction, entry.Class, "这个花园里移栽前先给树苗浇透水（占位项目规矩）"), "整理插件"))
 	add(scoped(ent("w-0000000001", entry.Workflow, entry.Class, "发版前先跑一遍离线回放（占位项目做法）"), "占位项目·整理插件"))
 	add(scoped(ent("j-0000000001", entry.Judgement, entry.Class, "遇到占位岔口时选先上线再优化，因为要看真实负载"), "Project X"))
 	add(scoped(ent("w-0000000002", entry.Workflow, entry.Class, "未知项目里的占位做法"), "知识库里没有的项目"))
@@ -52,7 +52,7 @@ func TestProjectFilesByKnowledgeBase(t *testing.T) {
 	compileWith(t, st, dir, kbProjects)
 
 	cn := read(t, dir, "agent/projects/占位项目-整理插件.md")
-	for _, want := range []string{"# 项目背景：占位项目·整理插件", "## 和用户打交道（通用）", "汇报时先给结论", "改动前先在群里说一声", "发版前先跑一遍离线回放"} {
+	for _, want := range []string{"# 项目背景：占位项目·整理插件", "## 和用户打交道（通用）", "播种时先松土", "移栽前先给树苗浇透水", "发版前先跑一遍离线回放"} {
 		if !strings.Contains(cn, want) {
 			t.Errorf("project file lacks %q:\n%s", want, cn)
 		}
@@ -68,10 +68,10 @@ func TestProjectFilesByKnowledgeBase(t *testing.T) {
 		t.Errorf("project files %v: want the two known projects only", files)
 	}
 	a := read(t, dir, InstructionsPath)
-	if !strings.Contains(a, "汇报时先给结论") {
+	if !strings.Contains(a, "播种时先松土") {
 		t.Errorf("the general rule left exit A:\n%s", a)
 	}
-	for _, not := range []string{"改动前先在群里说一声", "发版前先跑一遍离线回放", "先上线再优化"} {
+	for _, not := range []string{"移栽前先给树苗浇透水", "发版前先跑一遍离线回放", "先上线再优化"} {
 		if strings.Contains(a, not) {
 			t.Errorf("exit A carries the project rule %q", not)
 		}
@@ -93,7 +93,7 @@ func TestProjectFilesByKnowledgeBase(t *testing.T) {
 		files, _ := filepath.Glob(filepath.Join(dir2, ProjectsDir, "*.md"))
 		t.Errorf("without the list, files by kb.Slug: %v", files)
 	}
-	if !strings.Contains(read(t, dir2, InstructionsPath), "改动前先在群里说一声") {
+	if !strings.Contains(read(t, dir2, InstructionsPath), "移栽前先给树苗浇透水") {
 		t.Error("without the list a project rule left exit A")
 	}
 }

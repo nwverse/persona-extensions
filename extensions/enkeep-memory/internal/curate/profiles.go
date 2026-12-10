@@ -58,8 +58,23 @@ func ProfileViewsWritten() bool { return profileViewsReleased }
 // CheckProfileCapability probes the hub for person profiles, at most once a day and only while a card waits for
 // it. It takes the store's lock itself, around the state only.
 func (c *Curator) CheckProfileCapability(ctx context.Context) {
+	c.checkProfileCapability(ctx, false)
+}
+
+// TryCheckProfileCapability is CheckProfileCapability without blocking on c.St.Lock() when a run holds the store.
+func (c *Curator) TryCheckProfileCapability(ctx context.Context) {
+	c.checkProfileCapability(ctx, true)
+}
+
+func (c *Curator) checkProfileCapability(ctx context.Context, nonBlocking bool) {
 	today := c.today()
-	c.St.Lock()
+	if nonBlocking {
+		if !c.St.TryLock() {
+			return
+		}
+	} else {
+		c.St.Lock()
+	}
 	last := c.St.S.Cursors[profileCapKey]
 	target := ""
 	for _, p := range c.St.S.Proposals {
@@ -88,7 +103,13 @@ func (c *Curator) CheckProfileCapability(ctx context.Context) {
 	if ok {
 		v = "yes@" + today
 	}
-	c.St.Lock()
+	if nonBlocking {
+		if !c.St.TryLock() {
+			return
+		}
+	} else {
+		c.St.Lock()
+	}
 	c.St.S.Cursors[profileCapKey] = v
 	c.St.Unlock()
 }
@@ -110,7 +131,22 @@ func readbackFailedOn(p *store.Proposal) string {
 func (c *Curator) ReleaseProfiles() int {
 	n := 0
 	released := c.ProfilesReleased()
+	needMutate := false
 	for _, p := range c.St.S.Proposals {
+		if p.Kind != "person_card" || p.Status != "blocked" {
+			continue
+		}
+		var ch Change
+		_ = json.Unmarshal(p.Change, &ch)
+		if ch.Profile == nil || (released && (p.Needs == ProfileNeeds || (readbackFailedOn(p) != "" && readbackFailedOn(p) != c.today()))) {
+			needMutate = true
+			break
+		}
+	}
+	if !needMutate {
+		return 0
+	}
+	for _, p := range c.St.MutateProposals() {
 		if p.Kind != "person_card" || p.Status != "blocked" {
 			continue
 		}
@@ -131,13 +167,17 @@ func (c *Curator) ReleaseProfiles() int {
 	return n
 }
 
-// ProfileWarnings are the warnings of profile writes: ones the hub did not keep, and fields it did not use.
+// ProfileWarnings are the warnings of profile writes: ones the hub did not keep, fields it did not use,
+// and an active Tier 1 auto-apply circuit breaker pause notice.
 func (c *Curator) ProfileWarnings() []string {
 	var out []string
 	for _, p := range c.St.S.Proposals {
 		if p.Kind == "person_card" && p.Status == "blocked" && readbackFailedOn(p) != "" {
 			out = append(out, p.Target+"："+p.Needs)
 		}
+	}
+	if w := c.AutoApplyBreakerWarning("person_card"); w != "" {
+		out = append(out, w)
 	}
 	return out
 }

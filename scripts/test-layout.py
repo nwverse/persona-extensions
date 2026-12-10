@@ -109,6 +109,24 @@ class LayoutTests(unittest.TestCase):
                         'extensions/alpha/alpha: a compiled program; the release builds it from source, '
                         'so it does not go in the repository (go build -o elsewhere, or delete it)'])
 
+    def test_compiled_windows_program_in_an_extension(self):
+        # A PE file: "MZ", the offset of its signature at 0x3c, and "PE\0\0" there.
+        pe = b'MZ' + b'\x00' * 0x3a + (0x40).to_bytes(4, 'little') + b'PE\x00\x00' + b'\x00' * 64
+        tmp, root = tree(GOOD)
+        with tmp:
+            (pathlib.Path(root) / 'extensions/alpha/alpha.exe').write_bytes(pe)
+            self.assertEqual(layout.problems(root), [
+                'extensions/alpha/alpha.exe: a compiled program; the release builds it from source, '
+                'so it does not go in the repository (go build -o elsewhere, or delete it)'])
+        # Text that merely starts with "MZ", or an MZ header whose offset points nowhere, is not a program.
+        for data in [b'MZ notes\n', b'MZ', b'MZ' + b'\x00' * 0x3a + (0xffffffff).to_bytes(4, 'little'),
+                     b'MZ' + b'\x00' * 0x3a + (0x40).to_bytes(4, 'little') + b'NE\x00\x00']:
+            with self.subTest(data=data[:12]):
+                tmp, root = tree(GOOD)
+                with tmp:
+                    (pathlib.Path(root) / 'extensions/alpha/notes.txt').write_bytes(data)
+                    self.assertEqual(layout.problems(root), [])
+
     def test_untracked_program_in_a_checkout_is_fine(self):
         # A local `go build` in a git checkout leaves the program untracked: only what is committed counts.
         tmp, root = tree(GOOD)

@@ -38,28 +38,28 @@ func ingestTier(t *testing.T, c *Curator, tier string, owner []string, lines []s
 // every other relation is refused (TIER_NOT_ALLOWED), even an item that names the user.
 func TestBackgroundGivesEntitiesOnly(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	owner := []string{"用户", "Sam"}
+	owner := []string{"用户", "Psi"}
 	lines := []string{
-		"10:00 Avery: Atlas 项目由 Blake 负责，下周三上线", // 3
-		"10:01 Blake: @Sam 上线后你来验收",             // 4
+		"10:00 Quasar: Orchard 项目由 Nebula 负责，下周三上线", // 3
+		"10:01 Nebula: @Psi 上线后你来验收",                // 4
 	}
 	out := schema.DailyOutput{
-		Summary:  []schema.Point{{Text: "Atlas 下周三上线", Evidence: []schema.Evidence{{N: 3, Quote: "下周三上线"}}}},
-		Facts:    []schema.Item{item("Sam 负责 Atlas 上线后的验收", 4, "上线后你来验收")},
-		Mentions: []schema.Mention{{Surface: "Atlas", Type: "project", N: 3}, {Surface: "Blake", Type: "person", N: 3}},
+		Summary:  []schema.Point{{Text: "Orchard 下周三上线", Evidence: []schema.Evidence{{N: 3, Quote: "下周三上线"}}}},
+		Facts:    []schema.Item{item("Psi 负责 Orchard 上线后的验收", 4, "上线后你来验收")},
+		Mentions: []schema.Mention{{Surface: "Orchard", Type: "project", N: 3}, {Surface: "Nebula", Type: "person", N: 3}},
 		Assertions: []schema.Assertion{
-			{S: "Blake", P: "owns", O: "Atlas", Evidence: []schema.Evidence{{N: 3, Quote: "Atlas 项目由 Blake 负责"}}, Confidence: "high"},
-			{S: "Blake", P: "committed", O: "Atlas 上线", Evidence: []schema.Evidence{{N: 3, Quote: "下周三上线"}}, Confidence: "high"},
+			{S: "Nebula", P: "owns", O: "Orchard", Evidence: []schema.Evidence{{N: 3, Quote: "Orchard 项目由 Nebula 负责"}}, Confidence: "high"},
+			{S: "Nebula", P: "committed", O: "Orchard 上线", Evidence: []schema.Evidence{{N: 3, Quote: "下周三上线"}}, Confidence: "high"},
 		},
 	}
 	run, dg := ingestTier(t, c, triage.TierBackground, owner, lines, out)
 	if dg == nil || len(dg.Points) != 0 || len(dg.Items) != 0 {
 		t.Fatalf("digest: %+v", dg)
 	}
-	if code := rejected(c, "Sam 负责 Atlas 上线后的验收"); code != verify.TierNotAllowed {
+	if code := rejected(c, "Psi 负责 Orchard 上线后的验收"); code != verify.TierNotAllowed {
 		t.Errorf("the item: %q", code)
 	}
-	if code := rejected(c, "Blake committed Atlas 上线"); code != verify.TierNotAllowed {
+	if code := rejected(c, "Nebula committed Orchard 上线"); code != verify.TierNotAllowed {
 		t.Errorf("a commitment: %q", code)
 	}
 	owns := 0
@@ -77,25 +77,25 @@ func TestBackgroundGivesEntitiesOnly(t *testing.T) {
 // of knowledge must be the user's own words: the group's consensus is not the user's practice.
 func TestEngagedPracticeNeedsTheUsersWords(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	owner := []string{"用户", "Sam"}
+	owner := []string{"用户", "Psi"}
 	lines := []string{
-		"10:00 Avery: @Sam 你周五前把压测报告发出来",    // 3
-		"10:01 Blake: 以后我们组发版都要先跑冒烟测试 @Sam", // 4
-		"10:02 我: 以后我评审都先看测试再看实现",           // 5
+		"10:00 Quasar: @Psi 你周五前把压测报告发出来",    // 3
+		"10:01 Nebula: 以后我们组发版都要先跑冒烟测试 @Psi", // 4
+		"10:02 我: 以后我修车都先查链条再查刹车",            // 5
 	}
 	out := schema.DailyOutput{
-		Facts:     []schema.Item{item("Sam 周五前要发压测报告", 3, "你周五前把压测报告发出来")},
-		Practices: []schema.Item{item("组里发版前先跑冒烟测试", 4, "发版都要先跑冒烟测试"), item("Sam 评审先看测试再看实现", 5, "评审都先看测试再看实现")},
+		Facts:     []schema.Item{item("Psi 周五前要发压测报告", 3, "你周五前把压测报告发出来")},
+		Practices: []schema.Item{item("组里发版前先跑冒烟测试", 4, "发版都要先跑冒烟测试"), item("Psi 修车先查链条再查刹车", 5, "修车都先查链条再查刹车")},
 	}
 	ingestTier(t, c, triage.TierEngaged, owner, lines, out)
-	if !kept(c, "Sam 周五前要发压测报告") {
-		t.Errorf("a fact naming the user: %q", rejected(c, "Sam 周五前要发压测报告"))
+	if !kept(c, "Psi 周五前要发压测报告") {
+		t.Errorf("a fact naming the user: %q", rejected(c, "Psi 周五前要发压测报告"))
 	}
 	if code := rejected(c, "组里发版前先跑冒烟测试"); code != verify.TierNotAllowed {
 		t.Errorf("the group's practice: %q", code)
 	}
-	if !kept(c, "Sam 评审先看测试再看实现") {
-		t.Errorf("the user's own practice: %q", rejected(c, "Sam 评审先看测试再看实现"))
+	if !kept(c, "Psi 修车先查链条再查刹车") {
+		t.Errorf("the user's own practice: %q", rejected(c, "Psi 修车先查链条再查刹车"))
 	}
 	// The same practice from an own unit (a DM) is kept: there the tier does not restrict it.
 	c2, _ := newCurator(t, nil, "shadow")
@@ -161,7 +161,7 @@ func TestSmallDayLeavesNoise(t *testing.T) {
 	write(filepath.Join(dir, "chats/feed/meta.json"), `{"id":"feed","source":"lark","kind":"group","name":"Daily feed","people":["a","b","c"]}`)
 	write(filepath.Join(dir, "chats/feed/messages/2026-11-03.md"), "# 2026-11-03\n\n- 08:00 Daily News: 一\n- 09:00 Daily News: 二\n")
 	write(filepath.Join(dir, "chats/team/meta.json"), `{"id":"team","source":"lark","kind":"group","name":"Team","people":["a","b"]}`)
-	write(filepath.Join(dir, "chats/team/messages/2026-11-03.md"), "# 2026-11-03\n\n- 10:00 Avery: 下周灰度\n- 10:01 Blake: 好\n")
+	write(filepath.Join(dir, "chats/team/messages/2026-11-03.md"), "# 2026-11-03\n\n- 10:00 Quasar: 下周灰度\n- 10:01 Nebula: 好\n")
 	fx, err := kbsrc.LoadFixture(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ func TestOwnerLastWithinEngagedDays(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	day := "- 10:00 Avery: 下周灰度\n- 10:01 Blake: 好\n"
+	day := "- 10:00 Quasar: 下周灰度\n- 10:01 Nebula: 好\n"
 	for id, back := range map[string]string{"recent": "2026-10-24", "old": "2026-09-24"} {
 		write(filepath.Join(dir, "chats", id, "meta.json"), `{"id":"`+id+`","source":"lark","kind":"group","name":"`+id+`","people":["a","b"]}`)
 		write(filepath.Join(dir, "chats", id, "messages", back+".md"), "# x\n\n- 09:00 我: 我来跟进\n")
@@ -219,28 +219,28 @@ func TestOwnerLastWithinEngagedDays(t *testing.T) {
 // own record) and no relations (its links are the forge's too).
 func TestCodeReviewGivesNoFactsOrRelations(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	owner := []string{"用户", "Sam"}
+	owner := []string{"用户", "Psi"}
 	lines := []string{
-		"10:00 我: 合并前先补上回滚的测试，以后这类改动都要有",  // 3: the user's own review comment
-		"10:01 Avery: 已补，CI 绿了，@Sam 可以合了", // 4
-		"10:02 我: LGTM，合了",                // 5
+		"10:00 我: 合并前先补上回滚的测试，以后这类改动都要有",   // 3: the user's own review comment
+		"10:01 Quasar: 已补，CI 绿了，@Psi 可以合了", // 4
+		"10:02 我: LGTM，合了",                 // 5
 	}
 	out := schema.DailyOutput{
 		Summary:    []schema.Point{{Text: "补了回滚测试后合并", Evidence: []schema.Evidence{{N: 5, Quote: "LGTM，合了"}}}},
-		Facts:      []schema.Item{item("Sam 合并了这个 PR", 5, "LGTM，合了")},
-		Practices:  []schema.Item{item("Sam 要求这类改动合并前都有回滚测试", 3, "以后这类改动都要有"), item("合并前要 CI 绿", 4, "CI 绿了")},
-		Mentions:   []schema.Mention{{Surface: "Avery", Type: "person", N: 4}},
-		Assertions: []schema.Assertion{{S: "Avery", P: "participates", O: "回滚测试", Evidence: []schema.Evidence{{N: 4, Quote: "已补"}}, Confidence: "high"}},
+		Facts:      []schema.Item{item("Psi 合并了这个 PR", 5, "LGTM，合了")},
+		Practices:  []schema.Item{item("Psi 要求这类改动合并前都有回滚测试", 3, "以后这类改动都要有"), item("合并前要 CI 绿", 4, "CI 绿了")},
+		Mentions:   []schema.Mention{{Surface: "Quasar", Type: "person", N: 4}},
+		Assertions: []schema.Assertion{{S: "Quasar", P: "participates", O: "回滚测试", Evidence: []schema.Evidence{{N: 4, Quote: "已补"}}, Confidence: "high"}},
 	}
 	run, dg := ingestTier(t, c, triage.TierCode, owner, lines, out)
 	if dg == nil || len(dg.Points) != 1 {
 		t.Errorf("the summary stays: %+v", dg)
 	}
-	if code := rejected(c, "Sam 合并了这个 PR"); code != verify.TierNotAllowed {
+	if code := rejected(c, "Psi 合并了这个 PR"); code != verify.TierNotAllowed {
 		t.Errorf("a progress fact: %q", code)
 	}
-	if !kept(c, "Sam 要求这类改动合并前都有回滚测试") {
-		t.Errorf("the user's practice: %q", rejected(c, "Sam 要求这类改动合并前都有回滚测试"))
+	if !kept(c, "Psi 要求这类改动合并前都有回滚测试") {
+		t.Errorf("the user's practice: %q", rejected(c, "Psi 要求这类改动合并前都有回滚测试"))
 	}
 	if code := rejected(c, "合并前要 CI 绿"); code != verify.TierNotAllowed {
 		t.Errorf("someone else's practice: %q", code)

@@ -304,7 +304,7 @@ func TestQueueLoadsLegacyDirtyEvidence(t *testing.T) {
 	}
 }
 
-func TestGetTaskClonesContinuationTime(t *testing.T) {
+func TestGetTaskClonesExecutionTimestamps(t *testing.T) {
 	q := newTestQueue(t, DefaultQueueConfig())
 	task := mustEnqueue(t, q, EnqueueInput{})
 	_, att, err := q.LeaseTask(task.ID, "worker-1", testMachine, testStart)
@@ -312,20 +312,37 @@ func TestGetTaskClonesContinuationTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	continuedAt := testStart
+	offlineAt := testStart.Add(time.Minute)
 	updated, err := q.UpdateExec(task.ID, att.FenceToken, testStart, func(e *Execution) {
 		e.Phase = PhaseWorking
 		e.ContinueCount, e.ContinuedAt, e.ContinuedErrorAt = 1, &continuedAt, "error-1"
+		e.OfflineSince = &offlineAt
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	*updated.Exec.ContinuedAt = testStart.Add(time.Minute)
+	*updated.Exec.OfflineSince = testStart.Add(time.Hour)
 	got, err := q.GetTask(task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if e := got.Exec; e.ContinuedAt == nil || !e.ContinuedAt.Equal(testStart) || e.ContinueCount != 1 || e.ContinuedErrorAt != "error-1" {
 		t.Fatalf("continuation state aliased a caller snapshot: %+v", e)
+	}
+	if since := got.Exec.OfflineSince; since == nil || !since.Equal(testStart.Add(time.Minute)) {
+		t.Fatalf("offline time aliased a caller snapshot: %v", since)
+	}
+	reloaded, err := NewQueue(filepath.Dir(q.dataFile), DefaultQueueConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = reloaded.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if since := got.Exec.OfflineSince; since == nil || !since.Equal(testStart.Add(time.Minute)) {
+		t.Fatalf("offline time did not survive queue reload: %v", since)
 	}
 }
 
@@ -377,29 +394,108 @@ func TestGatewayUnreachableRetryUsesAlternateCapacity(t *testing.T) {
 	}
 }
 
-func TestGatewayUnreachableRetriesAreBounded(t *testing.T) {
+func TestRerouteRetriesAreBounded(t *testing.T) {
+	for _, class := range []string{"gateway_unreachable", "machine_offline"} {
+		t.Run(class, func(t *testing.T) {
+			q := newTestQueue(t, DefaultQueueConfig())
+			if err := q.SetMachines([]MachineSlot{{Name: testMachine, Online: true, MaxSlots: 1}, {Name: "machine-2", Online: true, MaxSlots: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			zero := 0
+			task := mustEnqueue(t, q, EnqueueInput{MaxRetries: &zero})
+			for i := 1; i <= 4; i++ {
+				_, att, err := q.LeaseTask(task.ID, "worker-1", testMachine, testStart)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := q.CompleteAttempt(CompleteAttemptInput{
+					TaskID: task.ID, FenceToken: att.FenceToken, WorkerID: att.WorkerID,
+					Outcome: StateFailed, ErrorClass: class, Now: testStart,
+				})
+				want := StateQueued
+				if i == 4 {
+					want = StateFailed
+				}
+				if err != nil || got.State != want || got.NotBefore != nil || got.RetriesLeft != 0 {
+					t.Fatalf("attempt %d: want %s with no delay or charge, got %+v, %v", i, want, got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestMachineOfflineRetryHasNoBackoffWithoutAlternate(t *testing.T) {
 	q := newTestQueue(t, DefaultQueueConfig())
-	if err := q.SetMachines([]MachineSlot{{Name: testMachine, Online: true, MaxSlots: 1}, {Name: "machine-2", Online: true, MaxSlots: 1}}); err != nil {
+	task := mustEnqueue(t, q, EnqueueInput{})
+	_, att, err := q.LeaseTask(task.ID, "worker-1", testMachine, testStart)
+	if err != nil {
 		t.Fatal(err)
 	}
-	zero := 0
-	task := mustEnqueue(t, q, EnqueueInput{MaxRetries: &zero})
-	for i := 1; i <= 4; i++ {
-		_, att, err := q.LeaseTask(task.ID, "worker-1", testMachine, testStart)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := q.CompleteAttempt(CompleteAttemptInput{
-			TaskID: task.ID, FenceToken: att.FenceToken, WorkerID: att.WorkerID,
-			Outcome: StateFailed, ErrorClass: "gateway_unreachable", Now: testStart,
+	got, err := q.CompleteAttempt(CompleteAttemptInput{
+		TaskID: task.ID, FenceToken: att.FenceToken, WorkerID: att.WorkerID,
+		Outcome: StateFailed, ErrorClass: "machine_offline", Now: testStart,
+	})
+	if err != nil || got.State != StateQueued || got.NotBefore != nil || got.RetriesLeft != task.RetriesLeft-1 {
+		t.Fatalf("expected a standard retry without delay: %+v, %v", got, err)
+	}
+}
+
+func TestRateLimitedRetryUsesResetDelay(t *testing.T) {
+	const maxDelay = time.Minute
+	for _, tc := range []struct {
+		name               string
+		retryAfter         time.Duration
+		alternate          bool
+		machine, wantState string
+		wantDelay          time.Duration
+	}{
+		{name: "no hint", wantState: StateQueued},
+		{name: "negative hint", retryAfter: -time.Minute, wantState: StateQueued},
+		{name: "shorter than backoff", retryAfter: time.Second, wantState: StateQueued},
+		{name: "within cap", retryAfter: 45 * time.Second, wantState: StateQueued, wantDelay: 45 * time.Second},
+		{name: "at cap without alternate", retryAfter: maxDelay, wantState: StateQueued, wantDelay: maxDelay},
+		{name: "over cap without alternate", retryAfter: 8 * time.Hour, wantState: StateFailed},
+		{name: "over cap with alternate", retryAfter: 8 * time.Hour, alternate: true, wantState: StateQueued, wantDelay: maxDelay},
+		{name: "over cap pinned to failing machine", retryAfter: 8 * time.Hour, alternate: true, machine: testMachine, wantState: StateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultQueueConfig()
+			cfg.RetryMaxDelay = maxDelay
+			q := newTestQueue(t, cfg)
+			if tc.alternate {
+				if err := q.SetMachines([]MachineSlot{{Name: testMachine, Online: true, MaxSlots: 1}, {Name: "machine-2", Online: true, MaxSlots: 1}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			task := mustEnqueue(t, q, EnqueueInput{Machine: tc.machine})
+			_, att, err := q.LeaseTask(task.ID, "worker-1", testMachine, testStart)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := q.CompleteAttempt(CompleteAttemptInput{
+				TaskID: task.ID, FenceToken: att.FenceToken, WorkerID: att.WorkerID,
+				Outcome: StateFailed, ErrorClass: "rate_limited", RetryAfter: tc.retryAfter, Now: testStart,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != tc.wantState || got.FailureReason != "rate_limited" || got.RetriesLeft != task.RetriesLeft {
+				t.Fatalf("state=%s reason=%s retries=%d, want %s rate_limited with %d retries left", got.State, got.FailureReason, got.RetriesLeft, tc.wantState, task.RetriesLeft)
+			}
+			if tc.wantState == StateFailed {
+				if got.NotBefore != nil || got.FinishedAt == nil || !got.FinishedAt.Equal(testStart) {
+					t.Fatalf("terminal rate limit: not_before=%v finished_at=%v", got.NotBefore, got.FinishedAt)
+				}
+				return
+			}
+			wantDelay := tc.wantDelay
+			if wantDelay == 0 {
+				wantDelay = ComputeRetryDelay(task.ID, att.AttemptNo, cfg.RetryBaseDelay, maxDelay)
+			}
+			if want := testStart.Add(wantDelay); got.NotBefore == nil || !got.NotBefore.Equal(want) {
+				t.Fatalf("not_before=%v, want %v", got.NotBefore, want)
+			}
 		})
-		want := StateQueued
-		if i == 4 {
-			want = StateFailed
-		}
-		if err != nil || got.State != want || got.NotBefore != nil || got.RetriesLeft != 0 {
-			t.Fatalf("attempt %d: want %s with no delay or charge, got %+v, %v", i, want, got, err)
-		}
 	}
 }
 
@@ -712,5 +808,33 @@ func TestOutcomeIsWrittenToTheTodoOnce(t *testing.T) {
 	bare := NewDecisionWriter(todos.srv.URL, "test-token", []string{"agents.read"}, todos.srv.Client())
 	if bare.HasTodosWriteScope() {
 		t.Fatal("a writer without the todos.write scope says it may write")
+	}
+}
+
+func TestEnqueueAndLeaseRollbackOnSaveError(t *testing.T) {
+	q := newTestQueue(t, DefaultQueueConfig())
+	queued := mustEnqueue(t, q, EnqueueInput{Title: "Will fail lease save"})
+
+	badPath := filepath.Join(t.TempDir(), "missing", "tasks.json")
+	orig := q.dataFile
+	q.dataFile = badPath
+
+	if _, err := q.Enqueue(EnqueueInput{Title: "Will fail enqueue save", Prompt: "Do the thing"}); err == nil {
+		t.Fatal("expected Enqueue to fail when dataFile dir does not exist")
+	}
+	if tasks, err := q.ListTasks(TaskFilter{}); err != nil || len(tasks) != 1 || tasks[0].ID != queued.ID {
+		t.Errorf("Enqueue left dirty task after save failure: %+v %v", tasks, err)
+	}
+
+	if _, _, err := q.LeaseTask(queued.ID, "worker-1", testMachine, testStart); err == nil {
+		t.Fatal("expected LeaseTask to fail when dataFile dir does not exist")
+	}
+	q.dataFile = orig
+	got, err := q.GetTask(queued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != StateQueued || got.AttemptNo != 0 || got.FenceToken != 0 || len(got.Attempts) != 0 {
+		t.Fatalf("LeaseTask left dirty in-memory state after save failure: %+v", got)
 	}
 }

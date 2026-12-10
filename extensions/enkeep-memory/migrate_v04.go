@@ -54,7 +54,7 @@ var (
 	}
 
 	// s3SupervisorPersonaRe matches S3/S4-only persona entries where an AI agent/supervisor described its own
-	// coordinator role and was misattributed to the user (0.4.0 §3.2 Phase 1 step 2).
+	// coordinator role and was misattributed to the user.
 	s3SupervisorPersonaRe = regexp.MustCompile(`(?i)` +
 		`主管|统筹|总管|协调官|调度员|平台主管|网关主管|项目主管|任务主管|监督者|督导|` +
 		`担任.{0,12}(主管|统筹|助手|代理|Agent|bot)|作为.{0,12}(主管|助手|代理|Agent)|` +
@@ -232,6 +232,7 @@ func migrateV04Cmd(args []string) error {
 	if strings.TrimSpace(*dir) == "" {
 		return fmt.Errorf("-state is required")
 	}
+	installOpsTerms(*dir)
 	if *rollbackTS != "" {
 		if *dry || *apply {
 			return fmt.Errorf("-rollback cannot be combined with -dry or -apply")
@@ -464,7 +465,7 @@ func RunMigrateV04(ctx context.Context, opts MigrateV04Options) (*MigrateV04Repo
 			p3Start := nowFn()
 			var p3Model model.Model
 			if guarded != nil {
-				// Phase 3 uses stricter concurrency (<=2) and RPM (<=10) per §3.2.
+				// Phase 3 uses stricter concurrency (<=2) and RPM (<=10).
 				p3Conc := clampInt(opts.MaxConc, 1, 2, 2)
 				p3RPM := clampInt(opts.MaxRPM, 1, 10, 10)
 				p3Model = &model.Limited{
@@ -716,7 +717,7 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 		}
 
 		// Step 2b: a stable persona entry the extraction flagged LOW_CONFIDENCE from a single sighting is a misread
-		// until seen again (e.g. a vent about a rejected interview read as the user's PhD history): back to candidate.
+		// until seen again (e.g. a passing remark about a neighbour's boat read as the user owning one): back to candidate.
 		if e.Facet == entry.Persona && !trueUser && e.Status == entry.Stable && e.Count <= 1 &&
 			slices.Contains(e.Flags, entry.FlagLowConfidence) {
 			e.Status = entry.Candidate
@@ -725,7 +726,7 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 		}
 
 		// Step 3: Cron / scheduled script workflow cleanup.
-		if e.Facet == entry.Workflow && !trueUser && isCronWorkflowEntry(e) {
+		if e.Facet == entry.Workflow && !trueUser && isCronWorkflowEntry(st, e) {
 			e.Status = entry.Retired
 			e.StatusAt = today
 			if !slices.Contains(e.Flags, migrateV04FlagCronPrompt) {
@@ -798,7 +799,7 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 		}
 	}
 
-	// Step 4b: Block 2 dual-lifecycle decay (ephemeral 14/30d, ops_runbook 45/60d).
+	// Step 4b: dual-lifecycle decay (ephemeral 14/30d, ops_runbook 45/60d).
 	rep.LifecycleDecay = entry.ApplyLifecycleDecay(st.Entries, today)
 
 	// Sync MemoryClass=ClassEphemeral for entries tagged FlagEphemeral by ApplyLifecycleDecay.
@@ -809,7 +810,7 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 		}
 	}
 
-	// Step 5: Block 2 graph deterministic cleaning and Tier 1 merge (0 LLM).
+	// Step 5: graph deterministic cleaning and Tier 1 merge (0 LLM).
 	gRep, err := graph.ResolveAndMergeAt(ctx, st, nil, today)
 	if err != nil {
 		return rep, fmt.Errorf("graph tier 1 resolve: %w", err)
@@ -853,7 +854,7 @@ func isS3SupervisorPersona(e *entry.Entry) bool {
 	return false
 }
 
-func isCronWorkflowEntry(e *entry.Entry) bool {
+func isCronWorkflowEntry(st *store.State, e *entry.Entry) bool {
 	for _, txt := range e.PayloadTexts() {
 		if curate.IsCronOrScheduledPrompt(txt) {
 			return true
@@ -864,7 +865,7 @@ func isCronWorkflowEntry(e *entry.Entry) bool {
 		if strings.HasPrefix(ref, "cron/") || strings.HasPrefix(ref, "scheduled/") {
 			return true
 		}
-		if curate.IsCronOrScheduledPrompt(ev.Quote) {
+		if curate.IsCronOrScheduledPrompt(st.QuoteOf(ev)) {
 			return true
 		}
 	}
@@ -1215,7 +1216,7 @@ func hasUserTaggedCategory(e *entry.Entry) bool {
 
 // RunMigrateV04Phase3 rebuilds overview-state.json from the cleaned state (preserving any prior user verdicts),
 // refreshes profile-summary.json, and optionally compiles exits.
-// Block 3's SyncProfileCore and Reconcile hooks integrate directly into this pipeline once merged.
+// Profile SyncProfileCore and Reconcile hooks integrate directly into this pipeline.
 func RunMigrateV04Phase3(
 	ctx context.Context,
 	dir string,

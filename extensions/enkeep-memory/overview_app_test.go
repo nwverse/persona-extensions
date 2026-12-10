@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
@@ -74,6 +75,7 @@ func TestOverviewExitAndPages(t *testing.T) {
 	a.c.St.Lock()
 	a.c.Publish()
 	a.c.St.Unlock()
+	a.DrainPublish()
 	if p := a.ov.Snapshot().Patterns[pid]; p.Used() || p.Withdrawn != overview.Core {
 		t.Fatalf("a pattern resting on one entry stayed used: %+v", p)
 	}
@@ -242,12 +244,16 @@ func TestMonthDue(t *testing.T) {
 // Claude only: a configured model of another family is not used for the overview.
 func TestOverviewModels(t *testing.T) {
 	a := v4App(t)
-	a.c.Cfg.ModelLong, a.c.Cfg.ModelShort = "gpt-x", "gemini-y"
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.ModelLong, cf.ModelShort = "gpt-x", "gemini-y"
+	})
 	r := a.overviewRunner()
 	if r.Long != overviewLong || r.Short != overviewShort {
 		t.Fatalf("%s %s", r.Long, r.Short)
 	}
-	a.c.Cfg.ModelLong = "claude-opus-5-5"
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.ModelLong = "claude-opus-5-5"
+	})
 	if r := a.overviewRunner(); r.Long != "claude-opus-5-5" {
 		t.Fatal(r.Long)
 	}

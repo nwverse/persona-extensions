@@ -13,8 +13,11 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -72,18 +75,24 @@ type CardFiler interface {
 	CardClass(s *store.State, a *entry.Entry) (classID string, fresh *entry.Entry, ok bool)
 }
 
+// isPendingAction reports whether e is an unfiled, live action seen by day that is neither standalone nor a
+// counter-example. Shared by both full-corpus pending() and the streaming Daily consolidation pass.
+func isPendingAction(e *entry.Entry, day string) bool {
+	if e == nil || e.Grain != entry.Action || !e.Live() || e.Parent != "" || e.First > day {
+		return false
+	}
+	return !slices.ContainsFunc(e.Flags, func(f string) bool {
+		_, counter := cutPrefix(f, flagCounterOf)
+		return f == flagStandalone || counter
+	})
+}
+
 // pending are the action entries not looked at yet, seen by day, by facet: not filed, not a counter-example, not a
 // one-off already, live. World relations are classes already and are not pending.
 func pending(s *store.State, day string) map[entry.Facet][]*entry.Entry {
 	out := map[entry.Facet][]*entry.Entry{}
 	for _, e := range s.Entries {
-		if e.Grain != entry.Action || !e.Live() || e.Parent != "" || e.First > day {
-			continue
-		}
-		if slices.ContainsFunc(e.Flags, func(f string) bool {
-			_, counter := cutPrefix(f, flagCounterOf)
-			return f == flagStandalone || counter
-		}) {
+		if !isPendingAction(e, day) {
 			continue
 		}
 		out[e.Facet] = append(out[e.Facet], e)
@@ -117,38 +126,68 @@ func overlaps(a, b []entry.Scope) bool {
 	return false
 }
 
+// SimulateDailyReadOnlyPass exercises the read-only matching/grouping workload of a Daily consolidation pass
+// (pending action scan + candidatePool lookups) without mutating s or calling any model (used by memprof -mode daily).
+// When s has an unloaded on-disk cold tier, it streams cold entries in fixed batches without calling AcquireCold.
+func SimulateDailyReadOnlyPass(s *store.State, day string) (pendingActions, candidateMatches int) {
+	st := SimulateDailyReadOnlyPassDetailed(s, day)
+	return st.PendingActions, st.CandidateMatches
+}
+
+// isCandidateFor reports whether existing entry e is in action a's candidatePool (single source of truth shared by
+// candidatePool and the streaming Daily cold pass so fuzzy matching and filing semantics stay 100% identical).
+func isCandidateFor(e, a *entry.Entry) bool {
+	if e == nil || a == nil || e.ID == a.ID || e.Facet != a.Facet || e.MergedInto != "" || e.ValidTo != "" || e.Status == entry.Retired {
+		return false
+	}
+	own := e.Origin != entry.Behavior && e.Origin != ""
+	switch a.Facet {
+	case entry.World:
+		// facts about the same subject seen before it, and the subject's relations (a fact may end one)
+		if e.First > a.First || (a.Subject != "" && e.Subject != a.Subject) || e.Grain == entry.Abstract ||
+			(e.Grain == entry.Class && (e.Predicate == "" || a.Subject == "")) {
+			return false
+		}
+	case entry.People:
+		if e.Person != a.Person || (e.Grain != entry.Class && !own) {
+			return false
+		}
+	default:
+		if e.Grain != entry.Class && !own {
+			return false
+		}
+	}
+	if a.Facet != entry.World && a.Facet != entry.People && !overlaps(e.Scopes, a.Scopes) {
+		return false
+	}
+	return true
+}
+
 // candidatePool is what an action may be filed under: entries of its facet and scope (for a person's card line, of
 // the same person; for a fact, the facts about the same subject), the user's own and the hand-written ones included,
 // and deleted ones (filing into one drops the action: the same content again).
 func candidatePool(s *store.State, a *entry.Entry) []*entry.Entry {
 	var out []*entry.Entry
 	for _, e := range s.Entries {
-		if e.ID == a.ID || e.Facet != a.Facet || e.MergedInto != "" || e.ValidTo != "" || e.Status == entry.Retired {
-			continue
-		}
-		own := e.Origin != entry.Behavior && e.Origin != ""
-		switch a.Facet {
-		case entry.World:
-			// facts about the same subject seen before it, and the subject's relations (a fact may end one)
-			if e.First > a.First || (a.Subject != "" && e.Subject != a.Subject) || e.Grain == entry.Abstract ||
-				(e.Grain == entry.Class && (e.Predicate == "" || a.Subject == "")) {
-				continue
-			}
-		case entry.People:
-			if e.Person != a.Person || (e.Grain != entry.Class && !own) {
-				continue
-			}
-		default:
-			if e.Grain != entry.Class && !own {
-				continue
-			}
-		}
-		if a.Facet != entry.World && a.Facet != entry.People && !overlaps(e.Scopes, a.Scopes) {
+		if !isCandidateFor(e, a) {
 			continue
 		}
 		out = append(out, e)
 	}
 	return out
+}
+
+// recallScore computes the consolidation candidate ranking score for existing entry e against action a.
+// Shared by full-corpus recall() and streamingRecallAcc so candidate selection is bit-for-bit identical.
+func recallScore(a *entry.Entry, aBigrams norm.BigramSet, aObjQ string, e *entry.Entry) float64 {
+	v := 3 * norm.JaccardSets(aBigrams, norm.NewBigramSet(e.Text+e.Situation+e.Choice))
+	if a.Object != "" && aObjQ == norm.Q(e.Object) {
+		v += 2
+	}
+	if e.Origin == entry.SelfReport {
+		v += 1 // few, and often in another language: shown first among equals
+	}
+	return v + 0.5*math.Log1p(float64(e.Count))
 }
 
 // recall picks the existing entries an action is compared with. A facet with few entries shows all of them; beyond
@@ -158,23 +197,21 @@ func candidatePool(s *store.State, a *entry.Entry) []*entry.Entry {
 func recall(s *store.State, a *entry.Entry, top int) []*entry.Entry {
 	pool := candidatePool(s, a)
 	if len(pool) > recallAll {
-		score := func(e *entry.Entry) float64 {
-			v := 3 * norm.Jaccard(a.Text+a.Situation+a.Choice, e.Text+e.Situation+e.Choice)
-			if a.Object != "" && norm.Q(a.Object) == norm.Q(e.Object) {
-				v += 2
-			}
-			if e.Origin == entry.SelfReport {
-				v += 1 // few, and often in another language: shown first among equals
-			}
-			return v + 0.5*math.Log1p(float64(e.Count))
+		aBigrams := norm.NewBigramSet(a.Text + a.Situation + a.Choice)
+		aObjQ := ""
+		if a.Object != "" {
+			aObjQ = norm.Q(a.Object)
 		}
-		sort.SliceStable(pool, func(i, j int) bool {
-			si, sj := score(pool[i]), score(pool[j])
-			if si != sj {
-				return si > sj
-			}
-			return pool[i].ID < pool[j].ID
+		scored := make([]scoredCand, len(pool))
+		for i, e := range pool {
+			scored[i] = scoredCand{e: e, score: recallScore(a, aBigrams, aObjQ, e)}
+		}
+		sort.SliceStable(scored, func(i, j int) bool {
+			return scoredCandBetter(scored[i], scored[j])
 		})
+		for i, sc := range scored {
+			pool[i] = sc.e
+		}
 		types := map[string]bool{}
 		if t := norm.Q(resolveType(s, a.Facet, a.Type)); t != "" {
 			types[t] = true
@@ -258,10 +295,10 @@ type (
 	}
 )
 
-func quotesOf(e *entry.Entry, n int) []string {
+func quotesOf(s *store.State, e *entry.Entry, n int) []string {
 	var out []string
 	for _, ev := range e.Evidence {
-		if q := strings.TrimSpace(ev.Quote); q != "" && len(out) < n {
+		if q := strings.TrimSpace(s.QuoteOf(ev)); q != "" && len(out) < n {
 			out = append(out, clip(q, 160))
 		}
 	}
@@ -276,18 +313,52 @@ func quotesOf(e *entry.Entry, n int) []string {
 // its answer read and change the state, so they take turns under one lock; only the model calls overlap. The process
 // limiter (model.Limiter) still caps the calls at 4 at once and 20 a minute, with the scheduled passes first.
 func (c *Curator) Consolidate(ctx context.Context, m model.Model, day string, run *store.Run) error {
-	s := c.St.S
-	c.noteActiveDays(day)
-	c.seedTypes()
+	return c.consolidateWithTouched(ctx, m, day, run, nil)
+}
+
+func (c *Curator) consolidateWithTouched(ctx context.Context, m model.Model, day string, run *store.Run, touched map[string]bool) error {
+	return c.consolidateExec(ctx, m, day, run, touched, false, false)
+}
+
+// consolidateUnlocked runs Consolidate without holding c.St.Lock() across model calls: each batch takes a short
+// lock to snapshot its inputs and a short lock to apply decisions, honoring pause_background at batch boundaries.
+func (c *Curator) consolidateUnlocked(ctx context.Context, m model.Model, day string, run *store.Run, checkPause bool) error {
+	return c.consolidateExec(ctx, m, day, run, nil, true, checkPause)
+}
+
+func (c *Curator) consolidateExec(ctx context.Context, m model.Model, day string, run *store.Run, touched map[string]bool, lockStore, checkPause bool) error {
+	if c.St != nil && c.St.HasColdTier() && !c.St.ColdLoaded() {
+		return c.consolidateStreamingExec(ctx, m, day, run, touched, lockStore, checkPause)
+	}
+	var consTouched map[string]bool
+	if touched != nil {
+		consTouched = make(map[string]bool, len(touched))
+		for id := range touched {
+			consTouched[id] = true
+		}
+	}
 	type job struct {
 		f  entry.Facet
 		as []*entry.Entry
 	}
 	var jobs []job
+
+	if lockStore {
+		c.St.Lock()
+	}
+	s := c.St.S
+	c.St.BeginEventBatch()
+	c.noteActiveDays(day)
+	c.seedTypes()
 	for _, f := range entry.Facets {
 		as := pending(s, day)[f]
 		if len(as) == 0 {
 			continue
+		}
+		if consTouched != nil {
+			for _, a := range as {
+				consTouched[a.ID] = true
+			}
 		}
 		run.Counts["consolidate_pending"] += len(as)
 		if f == entry.People && c.Cards != nil {
@@ -297,47 +368,121 @@ func (c *Curator) Consolidate(ctx context.Context, m model.Model, day string, ru
 			jobs = append(jobs, job{f, as})
 		}
 	}
-	j := &consJudge{c: c, m: m, day: day, run: run}
+	if err := c.St.EndEventBatch(); err != nil {
+		c.logf("event log flush: %v", err)
+	}
+	if lockStore {
+		c.St.Unlock()
+	}
+
+	j := &consJudge{c: c, m: m, day: day, run: run, lockStore: lockStore, checkPause: checkPause}
 	jctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	parallel(jctx, max(1, c.Workers), len(jobs), func(i int) {
-		as := jobs[i].as
-		for len(as) > 0 && jctx.Err() == nil {
-			j.mu.Lock()
-			batch := c.consBatch(as)
-			j.mu.Unlock()
-			as = as[len(batch):]
-			if err := j.judge(jctx, jobs[i].f, batch); err != nil {
-				j.mu.Lock()
+	workers := c.weeklyWorkers()
+	if !lockStore {
+		workers = max(1, c.Workers)
+	}
+	parallel(jctx, workers, len(jobs), func(i int) {
+		// Store entry IDs rather than raw pointers when unlocked so CoW replacements are always resolved fresh.
+		ids := make([]string, len(jobs[i].as))
+		for idx, a := range jobs[i].as {
+			ids[idx] = a.ID
+		}
+		for len(ids) > 0 && jctx.Err() == nil {
+			if checkPause && c.BackgroundPaused() {
+				j.setStop(ErrBackgroundPaused)
+				cancel()
+				return
+			}
+			if lockStore {
+				memguard.EnsureHeadroomThrottled()
+			}
+			j.lockState()
+			var live []*entry.Entry
+			for _, id := range ids {
+				if e := c.St.S.Entries[id]; e != nil && e.Live() && e.Parent == "" && !slices.Contains(e.Flags, flagStandalone) {
+					live = append(live, e)
+				}
+			}
+			if len(live) == 0 {
+				j.unlockState()
+				break
+			}
+			batch := c.consBatch(live)
+			batchIDs := make([]string, len(batch))
+			for idx, e := range batch {
+				batchIDs[idx] = e.ID
+			}
+			rem := make([]string, len(live)-len(batch))
+			for idx, e := range live[len(batch):] {
+				rem[idx] = e.ID
+			}
+			j.unlockState()
+			ids = rem
+			if err := j.judgeIDs(jctx, jobs[i].f, batchIDs); err != nil {
 				switch {
+				case errors.Is(err, ErrBackgroundPaused):
+					j.setStop(ErrBackgroundPaused)
+					cancel()
 				case errors.Is(err, model.ErrPaused), errors.Is(err, model.ErrUnavailable):
-					if j.stop == nil {
-						j.stop = err
-					}
+					j.setStop(err)
 					cancel()
 				case jctx.Err() != nil:
 				default:
+					j.lockState()
 					run.Notes = append(run.Notes, fmt.Sprintf("整理（%s）：%v", jobs[i].f, err))
 					run.Counts["consolidate_errors"]++
+					j.unlockState()
 				}
-				j.mu.Unlock()
 			}
 		}
 	})
-	if errors.Is(j.stop, model.ErrPaused) {
+	stop := j.getStop()
+	if errors.Is(stop, ErrBackgroundPaused) {
+		return ErrBackgroundPaused
+	}
+	if errors.Is(stop, model.ErrPaused) {
+		if lockStore {
+			c.St.Lock()
+		}
 		run.Notes = append(run.Notes, "整理：模型等闸，新条目留到下次归档")
+		if lockStore {
+			c.St.Unlock()
+		}
 		return nil
 	}
-	if j.stop != nil {
+	if stop != nil {
+		if lockStore {
+			c.St.Lock()
+		}
 		run.Notes = append(run.Notes, "整理：模型不可用，新条目留到下次归档")
+		if lockStore {
+			c.St.Unlock()
+		}
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if lockStore {
+		c.St.Lock()
+		defer c.St.Unlock()
+	}
+	c.St.BeginEventBatch()
+	defer func() {
+		if err := c.St.EndEventBatch(); err != nil {
+			c.logf("event log flush: %v", err)
+		}
+	}()
 	c.cleanRelations(run)
 	c.learnTypes(run)
-	c.settleAll(day, run)
+	// Guard against historical rerun/backfill status ping-pong: when day < latestActiveDay, settle only touched
+	// entries (plus their parent classes/abstracts) at effectiveToday = maxDay(day, latestActiveDay).
+	if latest := latestActiveDayOf(c.St.S); latest != "" && day < latest && consTouched != nil {
+		c.settleSubset(day, run, expandTouchedWithAncestors(c.St.S, consTouched))
+	} else {
+		c.settleAll(day, run)
+	}
 	return nil
 }
 
@@ -385,29 +530,77 @@ func (c *Curator) consBatch(as []*entry.Entry) []*entry.Entry {
 	return as
 }
 
-// consJudge judges the batches of a consolidation, one facet per goroutine; mu guards the state and the run.
+// consJudge judges the batches of a consolidation, one facet per goroutine; lockState guards the state and the run.
 type consJudge struct {
-	c    *Curator
-	m    model.Model
-	day  string
-	run  *store.Run
-	mu   sync.Mutex
-	stop error // the model paused or went away: no more batches
+	c          *Curator
+	m          model.Model
+	day        string
+	run        *store.Run
+	lockStore  bool
+	checkPause bool
+	mu         sync.Mutex
+	stopMu     sync.Mutex
+	stop       error // the model paused or went away, or pause_background triggered: no more batches
 }
 
-// judge asks the model about a batch of one facet's actions and applies the checked answer. A batch the model
-// declines is split; a single action it declines is left standing alone. The call is made without the lock.
-func (j *consJudge) judge(ctx context.Context, f entry.Facet, batch []*entry.Entry) error {
+func (j *consJudge) lockState() {
+	if j.lockStore {
+		j.c.St.Lock()
+	} else {
+		j.mu.Lock()
+	}
+}
+
+func (j *consJudge) unlockState() {
+	if j.lockStore {
+		j.c.St.Unlock()
+	} else {
+		j.mu.Unlock()
+	}
+}
+
+func (j *consJudge) setStop(err error) {
+	j.stopMu.Lock()
+	if j.stop == nil {
+		j.stop = err
+	}
+	j.stopMu.Unlock()
+}
+
+func (j *consJudge) getStop() error {
+	j.stopMu.Lock()
+	defer j.stopMu.Unlock()
+	return j.stop
+}
+
+// judgeIDs asks the model about a batch of one facet's actions and applies the checked answer. A batch the model
+// declines is split; a single action it declines is left standing alone. The call is made without any state lock.
+func (j *consJudge) judgeIDs(ctx context.Context, f entry.Facet, batchIDs []string) error {
+	if j.checkPause && j.c.BackgroundPaused() {
+		return ErrBackgroundPaused
+	}
 	c, run := j.c, j.run
-	j.mu.Lock()
+	j.lockState()
 	s := c.St.S
+	var batch []*entry.Entry
+	for _, id := range batchIDs {
+		if a := s.Entries[id]; a != nil && a.Live() {
+			batch = append(batch, a)
+		}
+	}
+	if len(batch) == 0 {
+		j.unlockState()
+		return nil
+	}
 	in := consInput{Facet: string(f), Meaning: facetMeaning[f], Lang: c.language(), Types: c.typeNames(f), Rule: mergeRule[f], Entries: []consEntry{}}
 	local := map[string]string{} // short id → entry id
 	short := map[string]string{} // entry id → short id
 	allowed := map[string][]string{}
+	liveIDs := make([]string, len(batch))
 	for i, a := range batch {
+		liveIDs[i] = a.ID
 		it := consItem{ID: fmt.Sprintf("a%d", i+1), Type: a.Type, Text: a.Text, Situation: a.Situation, Choice: a.Choice, Rejected: a.Rejected,
-			Why: a.Why, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix, Part: a.Part, Day: a.First, Quotes: quotesOf(a, 2), Candidates: []string{}}
+			Why: a.Why, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix, Part: a.Part, Day: a.First, Quotes: quotesOf(s, a, 2), Candidates: []string{}}
 		for _, e := range recall(s, a, recallTop) {
 			id, ok := short[e.ID]
 			if !ok {
@@ -423,38 +616,59 @@ func (j *consJudge) judge(ctx context.Context, f entry.Facet, batch []*entry.Ent
 		in.Items = append(in.Items, it)
 	}
 	body, _ := json.Marshal(in)
-	j.mu.Unlock()
+	j.unlockState()
 	resp, err := j.m.Complete(ctx, model.Request{Step: "consolidate", Tier: model.Small, System: consolidatePrompt, User: string(body),
 		MaxTokens: consolidateMaxTokens, Schema: consolidateSchema})
-	if errors.Is(err, model.ErrRefused) {
-		j.mu.Lock()
-		run.Counts["consolidate_refused"]++
-		if len(batch) == 1 {
-			c.standalone(batch[0], "refused", run)
-			j.mu.Unlock()
+	if cause, ok := model.SplitCauseOf(err); ok {
+		j.lockState()
+		if cause == model.SplitCauseRefused {
+			run.Counts["consolidate_refused"]++
+		} else {
+			run.Counts["consolidate_unreadable"]++
+		}
+		if len(liveIDs) == 1 {
+			if cause == model.SplitCauseRefused {
+				c.St.BeginEventBatch()
+				if a := c.St.S.Entries[liveIDs[0]]; a != nil && a.Live() {
+					c.standalone(a, cause, run)
+				}
+				_ = c.St.EndEventBatch()
+			} else {
+				run.Counts["consolidate_unreadable_pending"]++
+				c.logf("consolidate %s: single item unreadable, left pending for next pass", liveIDs[0])
+			}
+			j.unlockState()
 			return nil
 		}
-		j.mu.Unlock()
-		half := len(batch) / 2
-		if err := j.judge(ctx, f, batch[:half]); err != nil {
+		j.unlockState()
+		half := len(liveIDs) / 2
+		if err := j.judgeIDs(ctx, f, liveIDs[:half]); err != nil {
 			return err
 		}
-		return j.judge(ctx, f, batch[half:])
+		return j.judgeIDs(ctx, f, liveIDs[half:])
 	}
 	if err != nil {
 		return err
 	}
 	var out consOutput
 	if err := json.Unmarshal([]byte(extractJSON(resp.Text)), &out); err != nil {
-		j.mu.Lock()
+		j.lockState()
 		run.Counts["consolidate_calls"]++
-		j.mu.Unlock()
+		j.unlockState()
 		return fmt.Errorf("consolidation answer: %w", err)
 	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
+	j.lockState()
+	defer j.unlockState()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	run.Counts["consolidate_calls"]++
-	c.applyDecisions(f, batch, out.Decisions, local, allowed, run)
+	liveBatch := make([]*entry.Entry, 0, len(liveIDs))
+	for _, id := range liveIDs {
+		if a := c.St.S.Entries[id]; a != nil {
+			liveBatch = append(liveBatch, a)
+		}
+	}
+	c.applyDecisions(f, liveBatch, out.Decisions, local, allowed, run)
 	return nil
 }
 
@@ -533,8 +747,10 @@ func (c *Curator) applyDecisions(f entry.Facet, batch []*entry.Entry, ds []consD
 				break
 			}
 			if t.Grain == entry.Action { // facts that disagree: both kept, the knowledge base's conflict flow decides
-				a.Flags = appendFlag(a.Flags, "conflicts_with:"+t.ID)
-				c.standalone(a, "conflict", run)
+				a = c.mutateEntryPtr(a)
+				conflictFlag := "conflicts_with:" + t.ID
+				a.Flags = appendFlag(a.Flags, conflictFlag)
+				c.standaloneWithFlags(a, "conflict", run, []string{conflictFlag})
 				run.Counts["consolidate_conflict"]++
 				break
 			}
@@ -611,7 +827,7 @@ func markedWrong(e *entry.Entry) bool {
 	return n > 0 && e.Verdicts[n-1].Mark == ActWrong
 }
 
-// afterWrong files an action the model matched with an entry marked wrong (design v2 §4.5): the wrong entry is a
+// afterWrong files an action the model matched with an entry marked wrong: the wrong entry is a
 // counter-example, so new evidence of the same meaning never adds up on it and never brings it back. The action
 // starts an entry of its own instead, carrying flagOnceWrong, and has to earn its status from its own evidence; an
 // entry of that kind already started beside the same wrong one takes it.
@@ -629,18 +845,22 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		}
 	}
 	if t.Grain == entry.Action { // a fact: the action stands alone, marked
+		a = c.mutateEntryPtr(a)
 		a.Flags = appendFlag(a.Flags, mark)
-		c.standalone(a, "beside an entry marked wrong", run)
+		c.standaloneWithFlags(a, "beside an entry marked wrong", run, []string{mark})
 		return
 	}
+	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobal(a)})
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: a.Type, Text: a.Text, Situation: a.Situation,
 		Choice: a.Choice, Rejected: a.Rejected, Why: a.Why, Exception: a.Exception, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix,
 		Person: a.Person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
-		Scopes: slices.Clone(a.Scopes), Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}, run.ID)
+		Scopes: scopes, ScopeDefaulted: scopeDefaulted,
+		Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}, run.ID)
 	if markedWrong(k) || k.Deleted { // the action says word for word what was marked wrong: it stands alone, marked
+		a = c.mutateEntryPtr(a)
 		a.Flags = appendFlag(a.Flags, mark)
-		c.standalone(a, "the text of an entry marked wrong", run)
+		c.standaloneWithFlags(a, "the text of an entry marked wrong", run, []string{mark})
 		return
 	}
 	if err := c.File(a.ID, k.ID, run.ID); err == nil {
@@ -666,7 +886,14 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 		return
 	}
 	if same := c.sameClass(a, text, n); same != nil {
-		same.Flags = appendFlag(same.Flags, flagAutoMerged)
+		if !slices.Contains(same.Flags, flagAutoMerged) {
+			same = c.mutateEntryPtr(same)
+			same.Flags = appendFlag(same.Flags, flagAutoMerged)
+			c.commitPatch(entry.EvFile, same, "", "auto_merged", run.ID, &entry.EventPatch{
+				FlagsAdd:    []string{flagAutoMerged},
+				KeepUpdated: true,
+			})
+		}
 		c.fileInto(a, same, "same class", run)
 		run.Counts["consolidate_hard_merged"]++
 		if n.Key != "" {
@@ -678,12 +905,14 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 	if typ == "" {
 		typ = a.Type
 	}
+	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobal(a)})
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: typ, Text: text, Situation: strings.TrimSpace(n.Situation),
 		Choice: strings.TrimSpace(n.Choice), Rejected: strings.TrimSpace(n.Rejected), Why: strings.TrimSpace(n.Why),
 		Exception: strings.TrimSpace(n.Exception), Object: firstNonEmpty(strings.TrimSpace(n.Object), a.Object), Pitfall: a.Pitfall, Fix: a.Fix,
 		Person: person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
-		Scopes: slices.Clone(a.Scopes), Impact: a.Impact, OriginVersion: ConsolidatePrompt}, run.ID)
+		Scopes: scopes, ScopeDefaulted: scopeDefaulted,
+		Impact: a.Impact, OriginVersion: ConsolidatePrompt}, run.ID)
 	c.noteType(a.Facet, typ)
 	if n.Key != "" {
 		byKey[n.Key] = k.ID
@@ -725,18 +954,32 @@ func firstNonEmpty(xs ...string) string {
 
 // standalone marks an action looked at and left alone: a one-off, a fact of its own.
 func (c *Curator) standalone(a *entry.Entry, why string, run *store.Run) {
+	c.standaloneWithFlags(a, why, run, nil)
+}
+
+func (c *Curator) standaloneWithFlags(a *entry.Entry, why string, run *store.Run, extraFlags []string) {
+	a = c.mutateEntryPtr(a)
+	now := c.stamp()
 	a.Flags = appendFlag(a.Flags, flagStandalone)
-	a.Updated = c.stamp()
-	c.commit(entry.EvFile, a, "", "standalone: "+why, run.ID)
+	a.Updated = now
+	flags := append([]string{flagStandalone}, extraFlags...)
+	c.commitPatchAt(entry.EvFile, a, "", "standalone: "+why, run.ID, now, &entry.EventPatch{
+		FlagsAdd: flags,
+	})
 	run.Counts["consolidate_standalone"]++
 }
 
 // dropTombstoned: the action says what the user deleted before: it is deleted too.
 func (c *Curator) dropTombstoned(a *entry.Entry, run *store.Run) {
+	a = c.mutateEntryPtr(a)
+	now := c.stamp()
 	a.Deleted = true
 	a.Flags = appendFlag(a.Flags, "tombstoned")
-	a.Updated = c.stamp()
-	c.commit(entry.EvFile, a, "", "tombstoned", run.ID)
+	a.Updated = now
+	c.commitPatchAt(entry.EvFile, a, "", "tombstoned", run.ID, now, &entry.EventPatch{
+		Deleted:  entry.BoolPtr(true),
+		FlagsAdd: []string{"tombstoned"},
+	})
 	run.Counts["consolidate_tombstoned"]++
 }
 
@@ -756,7 +999,9 @@ func (c *Curator) noteActiveDays(day string) {
 	}
 	for _, e := range s.Entries {
 		if e.Grain == entry.Action && e.First <= day {
-			for _, o := range occurrences(e) {
+			// Historical-era (era=history) evidence days never enter the global
+			// active-day set, including on the non-streaming consolidation path.
+			for _, o := range HistoryFreeOccurrences(e) {
 				if o.day <= day {
 					add(o.day)
 				}
@@ -779,36 +1024,226 @@ func basis(e *entry.Entry) string {
 	return hash(e.Shown(), e.Situation, e.Choice, e.Default)[:10]
 }
 
-// settleAll recounts the classes and abstract entries and settles every live entry's status as of today (4.4). A
-// class the weekly review found no impact for stays a candidate while it says the same.
+func latestActiveDayOf(s *store.State) string {
+	if s == nil || len(s.ActiveDays) == 0 {
+		return ""
+	}
+	best := s.ActiveDays[0]
+	for _, d := range s.ActiveDays[1:] {
+		if d > best {
+			best = d
+		}
+	}
+	return best
+}
+
+func maxDay(a, b string) string {
+	if b > a {
+		return b
+	}
+	return a
+}
+
+// expandTouchedWithAncestors includes the parent classes and abstracts of any touched entry IDs so a targeted
+// historical settle updates both newly touched actions and their enclosing classes/abstracts.
+func expandTouchedWithAncestors(s *store.State, touched map[string]bool) map[string]bool {
+	if len(touched) == 0 {
+		return touched
+	}
+	out := make(map[string]bool, len(touched))
+	for id := range touched {
+		out[id] = true
+		cur := s.Entries[id]
+		for depth := 0; cur != nil && cur.Parent != "" && depth < 3; depth++ {
+			out[cur.Parent] = true
+			cur = s.Entries[cur.Parent]
+		}
+	}
+	for id, e := range s.Entries {
+		if e == nil || e.Grain == entry.Action || out[id] {
+			continue
+		}
+		if slices.ContainsFunc(e.Members, func(m string) bool { return out[m] }) ||
+			slices.ContainsFunc(e.Counters, func(m string) bool { return out[m] }) {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// classNeedsRecount reports whether recount(s, e) would modify any derived field on a class/abstract entry.
+// Computing this read-only avoids triggering CoW Entry clones for thousands of unchanged classes during settleAll.
+func classNeedsRecount(s *store.State, e *entry.Entry, t Tally) bool {
+	return classNeedsRecountWithMode(s, e, t, ApplicabilityMergeOff)
+}
+
+func classNeedsRecountWithMode(s *store.State, e *entry.Entry, t Tally, mode string) bool {
+	return classNeedsRecountWithShadow(s, e, t, mode, nil)
+}
+
+func classNeedsRecountWithShadow(s *store.State, e *entry.Entry, t Tally, mode string, shadowCol *curateShadowSettleCollector) bool {
+	var memberParties []ScopeParty
+	var scopes []entry.Scope
+	var defaulted bool
+	computedScopes := false
+	computeScopes := func() {
+		if computedScopes {
+			return
+		}
+		computedScopes = true
+		memberParties = make([]ScopeParty, 0, len(e.Members))
+		for _, id := range e.Members {
+			if m := s.Entries[id]; m != nil {
+				memberParties = append(memberParties, scopePartyOf(m))
+			}
+		}
+		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
+		if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+			scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
+			shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
+		}
+	}
+	if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+		computeScopes()
+	}
+	if e.Count != len(t.For) || e.Chances != len(t.For)+len(t.Against) {
+		return true
+	}
+	var refs, days []string
+	for _, o := range t.For {
+		if !slices.Contains(refs, o.ref) {
+			refs = append(refs, o.ref)
+		}
+		if !slices.Contains(days, o.day) {
+			days = append(days, o.day)
+		}
+	}
+	sort.Strings(days)
+	if e.Sessions != len(refs) || !slices.Equal(e.ActiveDays, days) || !slices.Equal(e.Kinds, t.Kinds) {
+		return true
+	}
+	if len(days) > 0 && (e.First != days[0] || e.Last != days[len(days)-1]) {
+		return true
+	}
+	computeScopes()
+	if !slices.Equal(e.Scopes, scopes) || e.ScopeDefaulted != defaulted {
+		return true
+	}
+	if e.Facet == entry.World && e.Predicate != "" && e.SingleSource != (len(refs) < 2) {
+		return true
+	}
+	return false
+}
+
+// settleAll recounts the classes and abstract entries and settles every live entry's status as of
+// effectiveToday = maxDay(today, latestActiveDayOf(s)) so historical reruns never flip dormant entries back and forth.
 func (c *Curator) settleAll(today string, run *store.Run) {
+	c.settleSubset(today, run, nil)
+}
+
+func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]bool) {
 	s := c.St.S
+	effectiveToday := maxDay(today, latestActiveDayOf(s))
+	mode := c.applicabilityMergeMode()
+	claimsMode := c.Config().ClaimsReadMode()
+	var claimsSrcOn *exitline.ClaimsSource
+	if claimsMode != ClaimsReadOff && c.St != nil && strings.TrimSpace(c.St.Dir) != "" {
+		loaded, issues, ok, lerr := store.LoadApplicabilityCorrectionsStrict(c.St.Dir)
+		if !ok {
+			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, lerr)
+			c.logf("consolidate: applicability-corrections.jsonl unreadable (issues=%d stopped=%t reason=%s); falling back to claims_read=off", cnt, stopped, reason)
+			claimsMode = ClaimsReadOff
+		} else {
+			corrIdx := settle.NewApplicabilityCorrectionIndex(loaded)
+			claimsSrcOn = BuildClaimsSource(s, ClaimsReadOn, loaded, corrIdx, true, nil, nil)
+		}
+	} else if claimsMode != ClaimsReadOff {
+		claimsSrcOn = BuildClaimsSource(s, ClaimsReadOn, nil, nil, true, nil, nil)
+	}
+	c.noteApplicabilityMergeCoercion(run)
 	ids := sortedKeys(s.Entries)
+	var shadowCol *curateShadowSettleCollector
+	if mode == ApplicabilityMergeShadow {
+		runID := ""
+		if run != nil {
+			runID = run.ID
+		}
+		shadowCol = newCurateShadowSettleCollector(runID)
+	}
 	for _, g := range []entry.Grain{entry.Action, entry.Class, entry.Abstract} {
 		for _, id := range ids {
-			e := s.Entries[id]
-			if e.Grain != g || !e.Live() || e.Status == entry.Retired {
+			if onlyIDs != nil && !onlyIDs[id] {
 				continue
 			}
-			if g != entry.Action {
-				recount(s, e)
+			e := s.Entries[id]
+			if e == nil || e.Grain != g || !e.Live() || e.Status == entry.Retired {
+				continue
 			}
-			d, ask := Settle(s, e, tally(s, e), today)
+			// When settle_v2=on, core-slot state/event/plan entries are
+			// adjudicated by the pure settler in RunSettleV2 (after this
+			// consolidation), so the legacy frequency/dormancy promotion in
+			// thresholds.Settle must not also move their status. Rule/trait and
+			// non-slot ordinary entries keep the path below; off/shadow preserve
+			// the legacy behavior byte-for-byte.
+			if SettleV2ManagesEntry(e, c.Config().SettleV2Mode()) {
+				run.Counts["settle_v2_legacy_promote_skipped"]++
+				continue
+			}
+			t := tally(s, e)
+			recounted := false
+			if g != entry.Action && classNeedsRecountWithShadow(s, e, t, mode, shadowCol) {
+				e = c.mutateEntry(id)
+				recountWithMode(s, e, mode)
+				t = tally(s, e)
+				recounted = true
+			}
+			var d Decision
+			var ask bool
+			if claimsMode == ClaimsReadOn {
+				d, ask = SettleWithClaimsSource(s, e, t, effectiveToday, mode, claimsSrcOn)
+			} else {
+				d, ask = SettleWithMode(s, e, t, effectiveToday, mode)
+			}
+			if claimsMode == ClaimsReadShadow && run != nil {
+				claimsDec, _ := SettleWithClaimsSource(s, e, t, effectiveToday, mode, claimsSrcOn)
+				if claimsDec.Status != d.Status {
+					run.Counts["claims_read_settle_diff"]++
+				}
+			}
+			if mode == ApplicabilityMergeShadow && shadowCol != nil {
+				scopedDec, _ := settleScoped(s, e, t, effectiveToday)
+				shadowCol.recordThreshold(e, d, scopedDec)
+			}
 			if g == entry.Abstract && d.Status == entry.Stable && !abstractStable(s, e) {
 				d = Decision{entry.Candidate, "fewer than two stable member classes"}
 			}
-			if d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
+			if mode != ApplicabilityMergeOn && d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
 				d = Decision{entry.Candidate, "no impact found by the weekly review"}
 			}
+			var patch *entry.EventPatch
 			if ask {
+				e = c.mutateEntry(id)
 				e.Flags = appendFlag(e.Flags, flagAskedDormant)
 				run.Counts["ask_dormant"]++
+				patch = &entry.EventPatch{FlagsAdd: []string{flagAskedDormant}}
+			}
+			if recounted && (d.Status != e.Status || ask) {
+				if patch == nil {
+					patch = &entry.EventPatch{}
+				}
+				patch.Recount = true
 			}
 			if d.Status != e.Status {
 				run.Counts["status_"+string(d.Status)]++
-				c.setStatus(e, d.Status, d.Why, run.ID)
+				c.setStatusWithPatch(e, d.Status, d.Why, run.ID, patch)
+			} else if patch != nil {
+				patch.KeepUpdated = true
+				c.commitPatch(entry.EvStatus, e, "", "ask_dormant", run.ID, patch)
 			}
 		}
+	}
+	if mode == ApplicabilityMergeShadow {
+		c.flushShadowRun(run, shadowCol)
 	}
 }
 

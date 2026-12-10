@@ -213,6 +213,7 @@ type Scan struct {
 	BinaryVersion    string         `json:"binary_version,omitempty"`
 	ScanMode         string         `json:"scan_mode"`
 	Mount            MountInfo      `json:"mount"`
+	Mounts           []MountInfo    `json:"mounts,omitempty"`
 	Items            []ScanItem     `json:"items"`
 	Sessions         SessionSummary `json:"sessions"`
 	ReclaimableBytes uint64         `json:"reclaimable_bytes"`
@@ -270,6 +271,7 @@ type MachineStatus struct {
 	TotalBytes       uint64         `json:"total_bytes"`
 	UsedBytes        uint64         `json:"used_bytes"`
 	AvailableBytes   uint64         `json:"available_bytes"`
+	Mounts           []MountInfo    `json:"mounts,omitempty"`
 	ReclaimableBytes uint64         `json:"reclaimable_bytes"`
 	SafeBytes        uint64         `json:"safe_bytes"`
 	ReviewBytes      uint64         `json:"review_bytes"`
@@ -305,6 +307,26 @@ func EvaluateHealth(reachable bool, totalBytes, availableBytes uint64) string {
 		return HealthWarning
 	}
 	return HealthOK
+}
+
+// EvaluateMountsHealth computes the worst health level across the aggregate disk totals and
+// every individual local mount, so a full root or data volume is never masked by a large free
+// sibling disk.
+func EvaluateMountsHealth(reachable bool, aggregate MountInfo, mounts []MountInfo) string {
+	level := EvaluateHealth(reachable, aggregate.TotalBytes, aggregate.AvailableBytes)
+	if !reachable || len(mounts) <= 1 {
+		return level
+	}
+	for _, mt := range mounts {
+		if mt.TotalBytes == 0 {
+			continue
+		}
+		cur := EvaluateHealth(true, mt.TotalBytes, mt.AvailableBytes)
+		if healthSortRank(cur) < healthSortRank(level) {
+			level = cur
+		}
+	}
+	return level
 }
 
 func healthSortRank(level string) int {
@@ -674,6 +696,7 @@ func (st *State) machineStatus(m *Machine) MachineStatus {
 		ms.TotalBytes = sc.Mount.TotalBytes
 		ms.UsedBytes = sc.Mount.UsedBytes
 		ms.AvailableBytes = sc.Mount.AvailableBytes
+		ms.Mounts = sc.Mounts
 		if ms.TotalBytes > 0 {
 			ms.UsedPercent = float64(ms.UsedBytes) * 100.0 / float64(ms.TotalBytes)
 		}
@@ -684,7 +707,7 @@ func (st *State) machineStatus(m *Machine) MachineStatus {
 		ms.Partial = sc.Partial
 		t := sc.ScannedAt
 		ms.LastScannedAt = &t
-		ms.Level = EvaluateHealth(m.Reachable, ms.TotalBytes, ms.AvailableBytes)
+		ms.Level = EvaluateMountsHealth(m.Reachable, sc.Mount, sc.Mounts)
 	}
 	for _, h := range st.History {
 		if h.MachineID == m.ID {
@@ -715,17 +738,50 @@ func connectionKey(host string, port int, user string) string {
 	return net.JoinHostPort(strings.ToLower(strings.Trim(host, "[]")), strconv.Itoa(port)) + "/" + user
 }
 
+func isGitUser(user string) bool {
+	return strings.EqualFold(strings.TrimSpace(user), "git")
+}
+
+func isGitSSHHost(host, hostname, user string) bool {
+	return isGitUser(user) || isGitHost(host) || isGitHost(hostname)
+}
+
 func isGitHost(host string) bool {
-	if _, h, ok := strings.Cut(host, "@"); ok {
+	if u, h, ok := strings.Cut(host, "@"); ok {
+		if isGitUser(u) {
+			return true
+		}
 		host = h
 	}
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		return false
+	}
 	switch host {
-	case "github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com", "bitbucket.org", "codeberg.org", "gitee.com", "ssh.dev.azure.com":
+	case "github.com", "gitlab.com", "bitbucket.org", "codeberg.org", "gitee.com",
+		"dev.azure.com", "vs-ssh.visualstudio.com", "source.developers.google.com", "sr.ht":
+		return true
+	}
+	for _, suffix := range []string{
+		".github.com",
+		".gitlab.com",
+		".bitbucket.org",
+		".codeberg.org",
+		".gitee.com",
+		".dev.azure.com",
+		".visualstudio.com",
+		".sr.ht",
+	} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	if strings.HasPrefix(host, "git-codecommit.") && strings.HasSuffix(host, ".amazonaws.com") {
 		return true
 	}
 	first, _, hasDot := strings.Cut(host, ".")
-	return first == "git" || first == "gitlab" || first == "github" || (hasDot && (first == "code" || first == "gerrit"))
+	return first == "git" || first == "gitlab" || first == "github" ||
+		(hasDot && (first == "code" || first == "gerrit" || first == "gitea" || first == "forgejo" || first == "bitbucket"))
 }
 
 func (st *State) rememberDeleted(m *Machine) {
@@ -1045,7 +1101,7 @@ func (st *State) DiscoverMachines(homeDir string, now time.Time) int {
 	preferred := map[string]string{}
 	for _, entry := range entries {
 		key := connectionKey(cmp.Or(entry.Hostname, entry.Alias), entry.Port, entry.User)
-		if preferred[key] == "" && !isGitHost(entry.Alias) && !isGitHost(entry.Hostname) {
+		if preferred[key] == "" && !isGitSSHHost(entry.Alias, entry.Hostname, entry.User) {
 			preferred[key] = entry.Alias
 		}
 	}
@@ -1082,7 +1138,7 @@ func (st *State) DiscoverMachines(homeDir string, now time.Time) int {
 			return false
 		}
 		key := connectionKey(m.Hostname, m.Port, m.User)
-		if isLocalConnection(m.Hostname, m.Port) || isGitHost(m.Host) || isGitHost(m.Hostname) || st.DeletedMachines[key] || st.DeletedMachines["host:"+strings.ToLower(m.Host)] || seen[key] != m ||
+		if isLocalConnection(m.Hostname, m.Port) || isGitSSHHost(m.Host, m.Hostname, m.User) || st.DeletedMachines[key] || st.DeletedMachines["host:"+strings.ToLower(m.Host)] || seen[key] != m ||
 			((m.Source == "ssh-config" || m.Source == "persona") && (st.Scans[m.ID] == nil || st.Scans[m.ID].Mount.TotalBytes == 0) && st.shellCheck != nil && !st.shellCheck(m)) {
 			keep := seen[key]
 			if isLocalConnection(m.Hostname, m.Port) {
@@ -1103,7 +1159,7 @@ func (st *State) DiscoverMachines(homeDir string, now time.Time) int {
 	mergeOne := func(in MachineInput) {
 		in.Hostname, in.User, in.Port = resolve(in.Host, in.Hostname, in.User, in.Port)
 		key := connectionKey(in.Hostname, in.Port, in.User)
-		if in.Host == "" || isLocalConnection(in.Host, in.Port) || isLocalConnection(in.Hostname, in.Port) || !IsConcreteHost(in.Host) || isGitHost(in.Host) || isGitHost(in.Hostname) || st.DeletedMachines[key] || st.DeletedMachines["host:"+strings.ToLower(in.Host)] {
+		if in.Host == "" || isLocalConnection(in.Host, in.Port) || isLocalConnection(in.Hostname, in.Port) || !IsConcreteHost(in.Host) || isGitSSHHost(in.Host, in.Hostname, in.User) || st.DeletedMachines[key] || st.DeletedMachines["host:"+strings.ToLower(in.Host)] {
 			return
 		}
 		for _, m := range st.Machines {

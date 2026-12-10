@@ -155,7 +155,8 @@ func freeName(base string, taken map[string]bool) string {
 }
 
 // overview is the space page with no type tab: the space's header and its totals with the buttons that open the
-// settings or start a new space, the settings fold right under them when it is open, a row per type ending with the
+// settings or start a new space, the settings fold right under them when it is open, the entries that need attention
+// (see concernsIn; no section when none does), a row per type ending with the
 // button that adds one, and the latest changes. Each button sits in the card it acts on: a section of buttons alone
 // is drawn as a card of its own, an empty frame around them.
 func (c *ctx) overview() (*wire.View, error) {
@@ -176,6 +177,9 @@ func (c *ctx) overview() (*wire.View, error) {
 		// the empty state's own button adds the first category
 		v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{c.noTypes()}})
 		return v, nil
+	}
+	if sec, ok := c.attention(); ok {
+		v.Sections = append(v.Sections, sec)
 	}
 	types := append(c.typeRows(), button("新建分类", ext.Open("schema:+", "", state{S: sp.ID, D: "+"}, "新建分类"), wire.ButtonRoleNormal))
 	v.Sections = append(v.Sections, wire.Section{
@@ -285,7 +289,9 @@ func (c *ctx) spaceFold() wire.Section {
 	}}
 }
 
-// card draws the overview card: the totals over all spaces, and up to five entities in progress, newest first.
+// card draws the overview card: the totals over all spaces with how many entries are due, and up to five entries.
+// Entries that need attention (past their date or due soon, see concernsIn) come first, the most urgent first, under
+// 需要关注; entries in progress fill the rest, newest first. With no concern the section is 正在进行 as before.
 func (c *ctx) card() *wire.View {
 	if len(c.b.Spaces) == 0 {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{
@@ -296,21 +302,21 @@ func (c *ctx) card() *wire.View {
 	}
 	var all tally
 	var doing []located
+	var concerns []concern
 	entries := 0
 	for _, sp := range c.b.Spaces {
 		entries += len(sp.Entities)
 		w := kernel.Open(sp)
 		all.add(tallyOf(w, sp.Entities))
+		concerns = append(concerns, concernsIn(sp, w, c.now, c.loc)...)
 		for _, e := range sp.Entities {
 			if phaseOf(w, e) == string(kernel.Doing) {
 				doing = append(doing, located{sp: sp, e: e})
 			}
 		}
 	}
+	sortConcerns(concerns)
 	slices.SortStableFunc(doing, func(a, b located) int { return b.e.Updated.Compare(a.e.Updated) })
-	if len(doing) > cardRows {
-		doing = doing[:cardRows]
-	}
 	pct, detail, tone := "—", "", ""
 	if p, ok := all.percent(); ok {
 		pct, detail, tone = fmt.Sprintf("%d%%", p), fmt.Sprintf("已完成 %d", all.done), wire.TonePositive
@@ -318,16 +324,53 @@ func (c *ctx) card() *wire.View {
 	v := &wire.View{Sections: []wire.Section{{Items: []wire.Component{statGrid([]wire.Stat{
 		{Label: "进行中", Value: strconv.Itoa(all.doing), Detail: fmt.Sprintf("%d 个空间，共 %d 条", len(c.b.Spaces), entries)},
 		{Label: "待办", Value: strconv.Itoa(all.todo)},
+		dueStat(concerns),
 		{Label: "完成度", Value: pct, Detail: detail, Tone: tone},
 	})}}}}
-	if len(doing) > 0 {
-		items := []wire.Component{}
-		for _, l := range doing {
+	items := []wire.Component{}
+	listed := map[*kernel.Entity]bool{}
+	for _, cn := range concerns {
+		if len(items) == cardRows {
+			break
+		}
+		items = append(items, concernRow(cn, cn.sp.Name))
+		listed[cn.e] = true
+	}
+	title := "正在进行"
+	if len(items) > 0 {
+		title = "需要关注"
+	}
+	for _, l := range doing {
+		if len(items) == cardRows {
+			break
+		}
+		if !listed[l.e] {
 			items = append(items, c.cardRow(l))
 		}
-		v.Sections = append(v.Sections, wire.Section{Title: "正在进行", Items: items})
+	}
+	if len(items) > 0 {
+		v.Sections = append(v.Sections, wire.Section{Title: title, Items: items})
 	}
 	return v
+}
+
+// dueStat is the card's count of the entries that need attention: danger when any is past its date, caution when
+// some are only due soon, plain when none is.
+func dueStat(set []concern) wire.Stat {
+	overdue := 0
+	for _, cn := range set {
+		if cn.overdue() {
+			overdue++
+		}
+	}
+	st := wire.Stat{Label: "到期", Value: strconv.Itoa(len(set)), Detail: fmt.Sprintf("%d 天内", soonDays)}
+	switch {
+	case overdue > 0:
+		st.Detail, st.Tone = fmt.Sprintf("已过期 %d", overdue), wire.ToneDanger
+	case len(set) > 0:
+		st.Tone = wire.ToneCaution
+	}
+	return st
 }
 
 // cardRow is an entity in progress on the card: its space and type, its toned status, and the page that opens it.

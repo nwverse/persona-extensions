@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -20,11 +21,14 @@ const (
 	friendsRadarTool  = "steam_friends_radar"
 	coopOverlapTool   = "steam_coop_overlap"
 	friendListPath    = "/ISteamUser/GetFriendList/v1/"
-	friendTTL         = 90 * time.Second
+	friendListTTL     = 6 * time.Hour
+	friendStateTTL    = 2 * time.Minute
 	friendMaxStaleAge = 5 * time.Minute
 	friendBatchSize   = 100
 	maxFriends        = 2_000
-	pageFriendsShown  = 5
+	pageFriendsShown  = 8
+	coopViewLimit     = 20
+	friendCoopPrefix  = "friend-coop-"
 	maxOverlapFriends = 5
 	maxCoopScan       = 3 * storeBatchSize
 
@@ -60,8 +64,8 @@ type friendsRadarArgs struct {
 }
 
 type friendRoster struct {
-	ids       []string
-	truncated bool
+	IDs       []string `json:"ids"`
+	Truncated bool     `json:"truncated,omitempty"`
 }
 
 type friendActivity struct {
@@ -69,19 +73,37 @@ type friendActivity struct {
 	players []player
 	issue   problem
 	stale   bool
+	at      time.Time
 }
 
-func (d *steamData) readFriendRoster(ctx context.Context) (string, reading[friendRoster]) {
+func (d *steamData) readFriendRoster(ctx context.Context, ui, refresh bool) (string, reading[friendRoster]) {
+	if d.friendList == nil {
+		return "", reading[friendRoster]{Issue: problemFriendsDisabled}
+	}
 	if issue := d.keyReadIssue(); issue != "" {
 		return "", reading[friendRoster]{Issue: issue}
 	}
-	id, issue := d.confirmedAccountID(ctx, false)
-	if issue != "" {
-		return "", reading[friendRoster]{Issue: issue}
+	id := d.config.SteamID
+	if d.config.steamIDIsVanity {
+		if ui && !refresh {
+			r := d.resolveVanity(ctx, false)
+			if r.Data == nil {
+				return "", reading[friendRoster]{Issue: r.Issue}
+			}
+			id = *r.Data
+		} else {
+			var issue problem
+			id, issue = d.confirmedAccountID(ctx, refresh)
+			if issue != "" {
+				return "", reading[friendRoster]{Issue: issue}
+			}
+		}
 	}
-	return id, d.friendList.read(ctx, id, friendTTL, false, func(ctx context.Context) (*friendRoster, problem) {
-		return d.client.friendsList(ctx, id)
-	})
+	fetch := func(ctx context.Context) (*friendRoster, problem) { return d.client.friendsList(ctx, id) }
+	if ui {
+		return id, d.friendList.read(ctx, id, friendListTTL, refresh, fetch)
+	}
+	return id, d.friendList.readThrough(ctx, id, friendListTTL, false, 0, fetch)
 }
 
 func (c steamClient) friendsList(ctx context.Context, id string) (*friendRoster, problem) {
@@ -104,33 +126,38 @@ func (c steamClient) friendsList(ctx context.Context, id string) (*friendRoster,
 	if reply.List == nil || reply.List.Friends == nil {
 		return nil, problemFriendList
 	}
-	roster := &friendRoster{ids: make([]string, 0, min(len(reply.List.Friends), maxFriends))}
-	seen := make(map[string]bool, cap(roster.ids))
+	roster := &friendRoster{IDs: make([]string, 0, min(len(reply.List.Friends), maxFriends))}
+	seen := make(map[string]bool, cap(roster.IDs))
 	for _, f := range reply.List.Friends {
 		if f.SteamID == id || !validSteamID(f.SteamID) || (f.Relationship != "" && f.Relationship != "friend") || seen[f.SteamID] {
 			continue
 		}
-		if len(roster.ids) == maxFriends {
-			roster.truncated = true
+		if len(roster.IDs) == maxFriends {
+			roster.Truncated = true
 			break
 		}
 		seen[f.SteamID] = true
-		roster.ids = append(roster.ids, f.SteamID)
+		roster.IDs = append(roster.IDs, f.SteamID)
 	}
-	slices.Sort(roster.ids)
+	slices.Sort(roster.IDs)
 	return roster, ""
 }
 
-func (d *steamData) readFriendPresence(ctx context.Context, id string, roster *friendRoster) reading[[]player] {
+func (d *steamData) readFriendPresence(ctx context.Context, id string, roster *friendRoster, ui, refresh bool) reading[[]player] {
 	// A changed roster must never reuse presence from a removed friend.
-	digest := sha256.Sum256([]byte(strings.Join(roster.ids, ",")))
-	return d.friendState.read(ctx, fmt.Sprintf("%s/%x", id, digest), friendTTL, false, func(ctx context.Context) (*[]player, problem) {
-		if len(roster.ids) == 0 {
+	digest := sha256.Sum256([]byte(strings.Join(roster.IDs, ",")))
+	scope := fmt.Sprintf("%s/%x", id, digest)
+	fetch := func(ctx context.Context) (*[]player, problem) {
+		if len(roster.IDs) == 0 {
 			empty := []player{}
 			return &empty, ""
 		}
-		return d.client.friendsPresence(ctx, roster.ids)
-	})
+		return d.client.friendsPresence(ctx, roster.IDs)
+	}
+	if ui {
+		return d.friendState.read(ctx, scope, friendStateTTL, refresh, fetch)
+	}
+	return d.friendState.readThrough(ctx, scope, friendStateTTL, false, friendMaxStaleAge, fetch)
 }
 
 func (c steamClient) friendsPresence(ctx context.Context, ids []string) (*[]player, problem) {
@@ -233,13 +260,19 @@ func friendRank(p player) int {
 	}
 }
 
-func (d *steamData) readFriendActivity(ctx context.Context) friendActivity {
-	id, roster := d.readFriendRoster(ctx)
+func (d *steamData) readFriendActivity(ctx context.Context, ui, refresh bool) friendActivity {
+	id, roster := d.readFriendRoster(ctx, ui, refresh)
 	if roster.Data == nil {
 		return friendActivity{issue: roster.Issue}
 	}
-	presence := d.readFriendPresence(ctx, id, roster.Data)
-	activity := friendActivity{roster: roster.Data, issue: presence.Issue, stale: presence.Stale}
+	presence := d.readFriendPresence(ctx, id, roster.Data, ui, refresh)
+	activity := friendActivity{roster: roster.Data, issue: presence.Issue, stale: presence.Stale, at: presence.At}
+	if roster.Stale && (!presence.Stale || roster.At.Before(presence.At)) {
+		activity.stale, activity.at = true, roster.At
+	}
+	if activity.issue == "" {
+		activity.issue = roster.Issue
+	}
 	if presence.Data != nil {
 		activity.players = *presence.Data
 	}
@@ -247,11 +280,11 @@ func (d *steamData) readFriendActivity(ctx context.Context) friendActivity {
 }
 
 func (d *steamData) friendsRadar(ctx context.Context, out map[string]any, t *text, args friendsRadarArgs) {
-	a := d.readFriendActivity(ctx)
-	describeReading(out, "friends_radar", reading[friendActivity]{Issue: a.issue, Stale: a.stale}, t)
+	a := d.readFriendActivity(ctx, false, false)
+	describeReading(out, "friends_radar", reading[friendActivity]{Issue: a.issue, Stale: a.stale, At: a.at}, t)
 	if a.roster != nil {
-		out["friend_count"] = len(a.roster.ids)
-		if a.roster.truncated {
+		out["friend_count"] = len(a.roster.IDs)
+		if a.roster.Truncated {
 			describeReading(out, "friends_list", reading[friendRoster]{Issue: problemFriendListCap}, t)
 		}
 	}
@@ -275,7 +308,7 @@ func (d *steamData) friendsRadar(ctx context.Context, out map[string]any, t *tex
 		matches = append(matches, p)
 	}
 	out["available"], out["in_game_count"] = true, playing
-	out["presence_unknown_count"] = len(a.roster.ids) - known
+	out["presence_unknown_count"] = len(a.roster.IDs) - known
 	page := setPage(out, "friends", matches, args.listArgs)
 	out["in_game_now"] = groupCurrentGames(page)
 }
@@ -322,38 +355,204 @@ func groupCurrentGames(page []player) []currentFriendGame {
 	return groups
 }
 
-func (d *steamData) friendsSection(ctx context.Context, t *text) wire.Section {
-	a := d.readFriendActivity(ctx)
+func (d *steamData) friendsSection(ctx context.Context, t *text, refresh bool) wire.Section {
+	a := d.readFriendActivity(ctx, true, refresh)
 	if a.players == nil {
-		return wire.Section{Title: t.friendsPlaying, Items: []wire.Component{empty(t.message(a.issue, false))}}
+		return wire.Section{
+			Title: t.coopUI.friendsRadarTitle,
+			Icon:  wire.NavIconPerson,
+			Items: []wire.Component{emptyWithIcon(t.message(a.issue, false), wire.NavIconPerson)},
+		}
 	}
-	section := wire.Section{Title: t.friendsPlaying, Footer: t.message(a.issue, a.stale)}
-	if a.roster != nil && a.roster.truncated {
+	section := wire.Section{
+		Title:  t.coopUI.friendsRadarTitle,
+		Icon:   wire.NavIconPerson,
+		Footer: t.message(a.issue, a.stale),
+	}
+	if a.roster != nil && a.roster.Truncated {
 		section.Footer = joinText(section.Footer, t.message(problemFriendListCap, false))
 	}
-	for i, p := range a.players {
-		if !isPlaying(p) {
-			break
+	shown := 0
+	for _, p := range a.players {
+		rank := friendRank(p)
+		if rank > 1 {
+			break // Sorted: in-game (0), online (1), away/busy (2), offline (3), unknown (4).
 		}
-		if i == pageFriendsShown {
-			section.Footer = joinText(section.Footer, t.moreFriendsPlaying)
+		if shown == pageFriendsShown {
+			section.Footer = joinText(section.Footer, t.coopUI.moreActiveFriends)
 			break
 		}
 		name := p.Name
 		if name == "" {
 			name = t.unknownFriend
 		}
-		section.Items = append(section.Items, wire.Component{
-			Type:     wire.ComponentRow,
-			Title:    name,
-			Subtitle: t.gameName(p.PlayApp, p.Playing),
-			Avatar:   playerAvatar(&p, name),
-		})
+		row := wire.Component{
+			Type:   wire.ComponentRow,
+			Key:    "friend-" + p.SteamID,
+			Title:  name,
+			Avatar: playerAvatar(&p, name),
+			Action: &wire.Action{ID: friendCoopPrefix + p.SteamID},
+		}
+		if isPlaying(p) {
+			row.Subtitle = t.gameName(p.PlayApp, p.Playing)
+			row.Badge = &wire.Badge{Text: t.inGameBadge, Tone: wire.TonePositive}
+		} else {
+			stateLabel := t.states[p.State]
+			if stateLabel == "" {
+				stateLabel = t.states["online"]
+			}
+			row.Subtitle = stateLabel
+			row.Badge = &wire.Badge{Text: stateLabel, Color: "blue"}
+		}
+		section.Items = append(section.Items, row)
+		shown++
 	}
 	if len(section.Items) == 0 {
-		section.Items = []wire.Component{empty(t.noFriendsPlaying)}
+		section.Items = []wire.Component{emptyWithIcon(t.coopUI.noActiveFriends, wire.NavIconPerson)}
+	} else {
+		section.Footer = joinText(t.coopUI.friendsTapHint, section.Footer)
 	}
 	return section
+}
+
+func (a *app) friendCoopPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	epoch := d.cache.disk.generation()
+	view := &wire.View{Title: t.coopUI.title, State: ext.EncodeState(st)}
+	if !d.config.FriendsRadarEnabled || !d.hasKey() {
+		view.Sections = []wire.Section{{
+			Items: []wire.Component{
+				button(t.back, "back"),
+				emptyWithIcon(t.message(problemFriendsDisabled, false), wire.NavIconPerson),
+			},
+		}}
+		return view
+	}
+
+	friendID := st.FriendCoopID
+	friendName := st.FriendCoopName
+	var friendPlayer *player
+	if activity := d.readFriendActivity(ctx, true, refresh); activity.players != nil {
+		for i := range activity.players {
+			if activity.players[i].SteamID == friendID {
+				p := activity.players[i]
+				friendPlayer = &p
+				if p.Name != "" {
+					friendName = p.Name
+				}
+				break
+			}
+		}
+	}
+	if friendName == "" {
+		friendName = t.unknownFriend
+	}
+	view.Title = fmt.Sprintf(t.coopUI.titleWithFriend, friendName)
+
+	limit := coopViewLimit
+	coopOnly := true
+	out := make(map[string]any)
+	args := coopOverlapArgs{
+		listArgs: listArgs{Limit: &limit},
+		FriendID: &friendID,
+		CoopOnly: &coopOnly,
+	}
+	args.normalizeSelection()
+	d.coopOverlap(ctx, out, t, args)
+
+	games, _ := out["games"].([]sharedGame)
+	sharedCount, _ := out["shared_count"].(int)
+	friends, _ := out["friends"].([]overlapFriend)
+	available, _ := out["available"].(bool)
+
+	var friendVis string
+	if len(friends) > 0 {
+		friendVis = friends[0].Visibility
+	}
+
+	header := wire.Component{
+		Type:     wire.ComponentHeader,
+		Key:      "coop-friend-header",
+		Title:    friendName,
+		Subtitle: t.coopUI.subtitle,
+		Avatar:   playerAvatar(friendPlayer, friendName),
+	}
+	if friendPlayer != nil && isPlaying(*friendPlayer) {
+		header.Badges = []wire.Badge{{Text: t.inGameBadge, Tone: wire.TonePositive}}
+	}
+
+	summary := wire.Section{
+		Items: []wire.Component{
+			button(t.back, "back"),
+			header,
+		},
+	}
+	if available {
+		summary.Items = append(summary.Items, wire.Component{
+			Type: wire.ComponentStatGrid,
+			Key:  "coop-stats",
+			Stats: []wire.Stat{
+				{Label: t.coopUI.sharedCount, Value: fmt.Sprintf("%d", sharedCount)},
+				{Label: t.coopUI.coopCount, Value: fmt.Sprintf("%d", len(games))},
+			},
+		})
+	}
+	if warnings, ok := out["warnings"].([]toolWarning); ok {
+		seen := make(map[string]bool)
+		for _, w := range warnings {
+			if w.Message != "" && !seen[w.Message] {
+				summary.Footer = joinText(summary.Footer, w.Message)
+				seen[w.Message] = true
+			}
+		}
+	}
+
+	listSection := wire.Section{Title: t.coopUI.listSection, Icon: wire.NavIconList}
+	switch {
+	case friendVis == libraryHidden:
+		listSection.Items = []wire.Component{emptyWithIcon(t.coopUI.privateLibrary, wire.NavIconLock)}
+	case !available:
+		msg := summary.Footer
+		if msg == "" {
+			msg = t.message(problemNetwork, false)
+		}
+		listSection.Items = []wire.Component{emptyWithIcon(msg, wire.NavIconInfo)}
+	case len(games) == 0:
+		listSection.Items = []wire.Component{emptyWithIcon(t.coopUI.noSharedGames, wire.NavIconList)}
+	default:
+		var artworkIDs []uint32
+		for _, g := range games {
+			artworkIDs = append(artworkIDs, g.AppID)
+			id := appIDText(g.AppID)
+			subtitle := fmt.Sprintf(t.coopUI.combinedTime, t.playtime(g.TotalPlaytime))
+			if len(g.Categories) > 0 {
+				cats := g.Categories
+				if len(cats) > 3 {
+					cats = cats[:3]
+				}
+				subtitle = strings.Join(cats, " · ") + " · " + subtitle
+			} else if g.CoopSupport == coopUnknown {
+				subtitle = t.coopUI.coopUnknown + " · " + subtitle
+			}
+			row := wire.Component{
+				Type:      wire.ComponentRow,
+				Key:       "coop-game-" + id,
+				Title:     t.gameName(g.AppID, g.Name),
+				Subtitle:  subtitle,
+				Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(g.AppID), Aspect: wire.ThumbnailAspectWide},
+				Action:    &wire.Action{ID: librarySection + "-game-" + id},
+			}
+			if g.EveryonePlayed {
+				row.Badge = &wire.Badge{Text: t.coopUI.everyonePlayed, Tone: wire.TonePositive}
+			}
+			listSection.Items = append(listSection.Items, row)
+		}
+		if a.images != nil {
+			a.images.prewarmArtwork(artworkIDs, epoch)
+		}
+	}
+
+	view.Sections = []wire.Section{summary, listSection}
+	return view
 }
 
 type coopOverlapArgs struct {
@@ -389,10 +588,10 @@ func (a *coopOverlapArgs) normalizeSelection() bool {
 }
 
 func (d *steamData) findFriend(ctx context.Context, id string, roster *friendRoster, query string) (player, problem) {
-	if roster.truncated {
+	if roster.Truncated {
 		return player{}, problemFriendListCap
 	}
-	result := d.readFriendPresence(ctx, id, roster)
+	result := d.readFriendPresence(ctx, id, roster, false, false)
 	if result.Issue != "" {
 		return player{}, result.Issue
 	}
@@ -426,7 +625,7 @@ type overlapFriend struct {
 }
 
 func (d *steamData) coopOverlap(ctx context.Context, out map[string]any, t *text, args coopOverlapArgs) {
-	account, roster := d.readFriendRoster(ctx)
+	account, roster := d.readFriendRoster(ctx, false, false)
 	describeReading(out, "friends_list", roster, t)
 	if roster.Data == nil {
 		return
@@ -440,14 +639,14 @@ func (d *steamData) coopOverlap(ctx context.Context, out map[string]any, t *text
 		}
 		args.FriendIDs, name = []string{p.SteamID}, p.Name
 	}
-	if roster.Data.truncated {
+	if roster.Data.Truncated {
 		describeReading(out, "friends_list", reading[friendRoster]{Issue: problemFriendListCap}, t)
 	}
 	friends := make([]overlapFriend, len(args.FriendIDs))
 	verified := 0
 	for i, id := range args.FriendIDs {
 		f := overlapFriend{SteamID: id, Name: name, Visibility: libraryUnverified}
-		if slices.Contains(roster.Data.ids, id) {
+		if slices.Contains(roster.Data.IDs, id) {
 			f.Visibility = libraryUnavailable
 			verified++
 		}
@@ -495,7 +694,7 @@ func (d *steamData) coopOverlap(ctx context.Context, out map[string]any, t *text
 	if args.Offset < len(shared) {
 		country = d.storeCountry(ctx, account)
 	}
-	page, next, categoryIssue := d.client.coopPage(ctx, shared, args, country, t.storeLanguage)
+	page, next, categoryIssue := d.coopPage(ctx, shared, args, country, t.storeLanguage)
 	if categoryIssue != "" {
 		out["partial"] = true
 		describeReading(out, "store_categories", reading[gameList]{Issue: problemCoopStore}, t)
@@ -607,7 +806,7 @@ func classifyPlayerCategories(ids []uint32) storeCoopSupport {
 	return result
 }
 
-func (c steamClient) coopPage(ctx context.Context, sorted []sharedGame, args coopOverlapArgs, country, language string) ([]sharedGame, int, problem) {
+func (d *steamData) coopPage(ctx context.Context, sorted []sharedGame, args coopOverlapArgs, country, language string) ([]sharedGame, int, problem) {
 	coopOnly := args.CoopOnly == nil || *args.CoopOnly
 	// The cursor counts examined entries in the raw intersection. A filtered page
 	// can continue even if every game in this call's Store budget was single-player.
@@ -621,7 +820,15 @@ func (c steamClient) coopPage(ctx context.Context, sorted []sharedGame, args coo
 	for _, game := range candidates {
 		ids = append(ids, game.AppID)
 	}
-	store, issue := c.browseStore(ctx, ids, country, language, storeDataRequest{})
+	key := fmt.Sprintf("coop/%s/%s/%v", country, language, ids)
+	read := d.storeBrowse.read(ctx, key, publicStoreDetailTTL, false, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
+		items, issue := d.client.browseStore(ctx, ids, country, language, storeDataRequest{})
+		return &items, issue
+	})
+	var store map[uint32]storeBrowseItem
+	if read.Data != nil {
+		store = *read.Data
+	}
 	page := make([]sharedGame, 0, limit)
 	next := start
 	for _, g := range candidates {
@@ -645,5 +852,5 @@ func (c steamClient) coopPage(ctx context.Context, sorted []sharedGame, args coo
 			break
 		}
 	}
-	return page, next, issue
+	return page, next, read.Issue
 }

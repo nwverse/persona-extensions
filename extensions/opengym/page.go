@@ -105,6 +105,17 @@ func caution(s string) wire.Component {
 	return wire.Component{Type: wire.ComponentText, Text: s, Tone: wire.ToneCaution}
 }
 
+func cautionSection(version int, title string, items ...wire.Component) wire.Section {
+	sec := wire.Section{Title: title, Items: items}
+	if version >= 3 {
+		sec.Icon = wire.NavIconWarning
+	}
+	if version >= 6 {
+		sec.IconColor = wire.ColorAmber
+	}
+	return sec
+}
+
 // empty is an empty state (UI version 3) or, for an older app, a text.
 func empty(version int, title, detail string) wire.Component {
 	title = clip(title, 1800)
@@ -145,7 +156,7 @@ func (a *app) page(r *ext.UIRequest, st pageState, syncErr error) *wire.View {
 	if st.Workout != "" && s.Me.can("workouts", "view") {
 		if w := s.State.workout(st.Workout); w != nil {
 			v.Title = clip(w.title(s.State), 1800)
-			v.Sections = a.workoutSections(s.State, *w, loc)
+			v.Sections = a.workoutSections(s.State, *w, loc, version)
 			v.State = encodeBoundedState(st)
 			return v
 		}
@@ -163,12 +174,12 @@ func (a *app) page(r *ext.UIRequest, st pageState, syncErr error) *wire.View {
 			secondary(clip(p.Do, 1800)), caption(clip(detail(syncErr), 1800)))
 	}
 	if st.Tab == tabPlan {
-		v.Sections = a.planSections(s, loc)
+		v.Sections = a.planSections(s, loc, version)
 	} else {
 		v.Sections = a.overviewSections(s, loc, version)
 	}
 	if len(top) > 0 {
-		v.Sections = append([]wire.Section{{Items: top}}, v.Sections...)
+		v.Sections = append([]wire.Section{cautionSection(version, "同步提醒", top...)}, v.Sections...)
 	}
 	v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{
 		{Type: wire.ComponentRow, Title: clip("openGym · "+firstNonEmpty(s.Me.User.Name, h.Server), 1800),
@@ -221,7 +232,7 @@ func (a *app) overviewSections(s *snapshot, loc *time.Location, version int) []w
 			}
 			out = append(out, wire.Section{Items: items})
 		}
-		out = append(out, a.nextSection(s, loc))
+		out = append(out, a.nextSection(s, loc, version))
 		if version >= 2 {
 			points := make([]wire.ChartPoint, len(weeks))
 			for i, w := range weeks {
@@ -233,8 +244,8 @@ func (a *app) overviewSections(s *snapshot, loc *time.Location, version int) []w
 		}
 		out = append(out, a.recentSection(st))
 	} else {
-		out = append(out, wire.Section{Items: []wire.Component{caution("访问密钥没有看训练记录的权限：" + tokenWhere + "给这个密钥的「训练」选「查看」。")}},
-			a.nextSection(s, loc))
+		out = append(out, cautionSection(version, "权限不足", caution("访问密钥没有看训练记录的权限："+tokenWhere+"给这个密钥的「训练」选「查看」。")),
+			a.nextSection(s, loc, version))
 	}
 	if version >= 2 && s.Me.can("bodyweight", "view") {
 		from := now.In(loc).AddDate(0, 0, -weightDays).Format(time.DateOnly)
@@ -255,9 +266,15 @@ func (a *app) overviewSections(s *snapshot, loc *time.Location, version int) []w
 	return out
 }
 
-func (a *app) nextSection(s *snapshot, loc *time.Location) wire.Section {
+func (a *app) nextSection(s *snapshot, loc *time.Location, version int) wire.Section {
 	sec := wire.Section{Title: "下一次训练"}
 	if !s.Me.can("plans", "view") {
+		if version >= 3 {
+			sec.Icon = wire.NavIconWarning
+		}
+		if version >= 6 {
+			sec.IconColor = wire.ColorAmber
+		}
 		sec.Items = []wire.Component{caution("访问密钥没有看计划的权限：" + tokenWhere + "给这个密钥的「计划」选「查看」。")}
 		return sec
 	}
@@ -275,8 +292,15 @@ func (a *app) nextSection(s *snapshot, loc *time.Location) wire.Section {
 	if t := byText(n.By); t != "" {
 		sub += " · " + t
 	}
-	sec.Items = []wire.Component{{Type: wire.ComponentRow, Title: clip(title, 1800), Subtitle: clip(sub, 1800), Icon: wire.NavIconCalendar,
-		Badge: &wire.Badge{Text: fmt.Sprintf("%d 个动作", len(n.Routine.Ex)), Tone: wire.ToneNeutral}}}
+	nextRow := wire.Component{Type: wire.ComponentRow, Title: clip(title, 1800), Subtitle: clip(sub, 1800),
+		Badge: &wire.Badge{Text: fmt.Sprintf("%d 个动作", len(n.Routine.Ex)), Tone: wire.ToneNeutral}}
+	if version >= 3 {
+		nextRow.Icon = wire.NavIconCalendar
+	}
+	if version >= 6 {
+		nextRow.IconColor = wire.ColorBlue
+	}
+	sec.Items = []wire.Component{nextRow}
 	for i, sl := range n.Routine.Ex {
 		if i >= 12 {
 			sec.Footer = fmt.Sprintf("还有 %d 个动作", len(n.Routine.Ex)-i)
@@ -299,10 +323,14 @@ func (a *app) recentSection(st gymState) wire.Section {
 		}
 		parts = append(parts, fmt.Sprintf("%d 组", w.doneSets()), weight(w.volume(), st.Unit))
 		row := wire.Component{Type: wire.ComponentRow, Title: clip(w.title(st), 120), Subtitle: clip(strings.Join(parts, " · "), 1800)}
+		var push *wire.Push
+		if encoded := ext.EncodeState(pageState{Workout: w.ID}); len(encoded) <= wire.StateMost {
+			push = &wire.Push{State: encoded, Title: clip(w.title(st), 80)}
+		}
 		if len("workout:"+w.ID) <= maxActionIDBytes {
-			row.Action = &wire.Action{ID: "workout:" + w.ID}
-		} else if len([]rune(w.ID)) <= wire.StringMost && len(ext.EncodeState(pageState{Workout: w.ID})) <= wire.StateMost {
-			row.Action = &wire.Action{ID: "workout", Values: map[string]string{"id": w.ID}}
+			row.Action = &wire.Action{ID: "workout:" + w.ID, Push: push}
+		} else if len([]rune(w.ID)) <= wire.StringMost && push != nil {
+			row.Action = &wire.Action{ID: "workout", Values: map[string]string{"id": w.ID}, Push: push}
 		}
 		if w.hasPR() {
 			row.Badge = &wire.Badge{Text: "破纪录", Tone: wire.TonePositive}
@@ -317,7 +345,7 @@ func (a *app) recentSection(st gymState) wire.Section {
 	return sec
 }
 
-func (a *app) workoutSections(st gymState, w workout, loc *time.Location) []wire.Section {
+func (a *app) workoutSections(st gymState, w workout, loc *time.Location, version int) []wire.Section {
 	facts := []string{w.D + " " + weekdayName(w.D)}
 	if c := clockOf(w.Start, loc); c != "" {
 		facts[0] += " " + c
@@ -326,13 +354,33 @@ func (a *app) workoutSections(st gymState, w workout, loc *time.Location) []wire
 		facts = append(facts, fmt.Sprintf("%d 分钟", m))
 	}
 	facts = append(facts, fmt.Sprintf("%d 组", w.doneSets()), "训练量 "+weight(w.volume(), st.Unit))
-	head := []wire.Component{text(clip(strings.Join(facts, " · "), 1800))}
+	var head []wire.Component
+	if version >= 4 {
+		var badges []wire.Badge
+		if w.hasPR() {
+			badges = append(badges, wire.Badge{Text: "破个人纪录", Tone: wire.TonePositive})
+		}
+		head = append(head, wire.Component{Type: wire.ComponentHeader, Title: clip(w.title(st), 200), Subtitle: clip(strings.Join(facts, " · "), 1800), Badges: badges})
+	} else {
+		head = append(head, text(clip(strings.Join(facts, " · "), 1800)))
+	}
 	if w.hasPR() {
 		var names []string
 		for _, id := range w.PRs {
 			names = append(names, a.exName(id))
 		}
-		head = append(head, wire.Component{Type: wire.ComponentText, Text: clip("破了个人纪录："+strings.Join(names, "、"), 1800), Tone: wire.TonePositive})
+		prRow := wire.Component{
+			Type:  wire.ComponentRow,
+			Title: clip("破了个人纪录："+strings.Join(names, "、"), 1800),
+			Badge: &wire.Badge{Text: "PR", Tone: wire.TonePositive},
+		}
+		if version >= 3 {
+			prRow.Icon = wire.NavIconStar
+		}
+		if version >= 6 {
+			prRow.IconColor = wire.ColorGreen
+		}
+		head = append(head, prRow)
 	}
 	if w.Note != "" {
 		head = append(head, text("备注："+clip(w.Note, 500)))
@@ -368,13 +416,13 @@ func containsID(list []string, id string) bool {
 	return false
 }
 
-func (a *app) planSections(s *snapshot, loc *time.Location) []wire.Section {
+func (a *app) planSections(s *snapshot, loc *time.Location, version int) []wire.Section {
 	if !s.Me.can("plans", "view") {
-		return []wire.Section{{Items: []wire.Component{caution("访问密钥没有看计划的权限：" + tokenWhere + "给这个密钥的「计划」选「查看」。")}}}
+		return []wire.Section{cautionSection(version, "权限不足", caution("访问密钥没有看计划的权限："+tokenWhere+"给这个密钥的「计划」选「查看」。"))}
 	}
 	st, now := s.State, a.now()
 	today := dateOf(now, loc)
-	out := []wire.Section{a.nextSection(s, loc)}
+	out := []wire.Section{a.nextSection(s, loc, version)}
 	days := wire.Section{Title: "未来 7 天"}
 	for _, d := range st.planDays(now, loc, 7) {
 		title := "休息"
@@ -448,7 +496,7 @@ func (a *app) renderCard(ctx context.Context, r *ext.UIRequest) (*wire.View, err
 		if err != nil {
 			msg = explain(err).Title + "，点开看怎么办"
 		}
-		v.Sections = []wire.Section{{Items: []wire.Component{caution(msg)}}}
+		v.Sections = []wire.Section{cautionSection(r.UIVersion, "", caution(msg))}
 		return v, nil
 	case s.Empty:
 		v.Sections = []wire.Section{{Items: []wire.Component{text("openGym 还没有从手机同步过数据")}}}
@@ -472,7 +520,7 @@ func (a *app) renderCard(ctx context.Context, r *ext.UIRequest) (*wire.View, err
 		}
 	}
 	if err != nil {
-		items = append(items, caution("上次没连上 openGym"))
+		items = append(items, wire.Component{Type: wire.ComponentMetric, Label: "同步状态", Value: "上次没连上 openGym", Tone: wire.ToneCaution})
 	}
 	if len(items) == 0 {
 		items = []wire.Component{text("访问密钥没有看训练和计划的权限")}

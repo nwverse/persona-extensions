@@ -3,18 +3,22 @@ package curate
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // TestForgetEntries: an action whose only source is forgotten goes, out of its class too; an action with another
@@ -244,5 +248,216 @@ func TestForgetClearsRejectionsAndReports(t *testing.T) {
 	}
 	if !strings.Contains(string(disk), otherClaim) || !strings.Contains(string(disk), "entry-from-wechat") {
 		t.Fatal("what came from other sources goes too")
+	}
+}
+
+func TestForgetSourcesZeroHitNoWrite(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Live = &Live{}
+	var publishCalls atomic.Int32
+	c.OnPublish = func(*store.State) { publishCalls.Add(1) }
+
+	c.St.Lock()
+	c.St.S.ActiveDays = []string{"2026-11-30"}
+	c.Observe(act(entry.World, "kept synthetic entry", "chats/team-alpha", "2026-11-28", "alpha quote"), "r1")
+	c.St.S.Done["d-1"] = &store.Done{Key: "d-1", Step: "daily", Chat: "chats/team-alpha", Day: "2026-11-28"}
+	c.St.S.Items["it-1"] = &store.Item{
+		ID: "it-1", Class: store.Fact, Claim: "kept item", Status: "active", LastSeen: "2026-11-28",
+		Evidence: []store.Evidence{{Chat: "chats/team-alpha", Day: "2026-11-28", N: 1, Quote: "alpha quote"}},
+	}
+	if err := c.St.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.St.CompactState("2026-11-30", false); err != nil {
+		t.Fatal(err)
+	}
+	c.St.Unlock()
+
+	files := []string{
+		filepath.Join(c.St.Dir, "state.json"),
+		filepath.Join(c.St.Dir, "events.jsonl"),
+		filepath.Join(c.St.Dir, "done-index.jsonl"),
+		filepath.Join(c.St.Dir, "items-v3.json"),
+		filepath.Join(c.St.Dir, store.QuotesSidecarFile),
+	}
+	fixedMtime := time.Unix(1700000300, 0)
+	origBytes := make([][]byte, len(files))
+	for i, p := range files {
+		if err := os.Chtimes(p, fixedMtime, fixedMtime); err != nil {
+			t.Fatalf("chtimes %s: %v", p, err)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		origBytes[i] = b
+	}
+
+	removed, err := c.ForgetSources([]string{"absent-connector"})
+	if err != nil {
+		t.Fatalf("ForgetSources zero-hit: %v", err)
+	}
+	if removed != 0 {
+		t.Fatalf("expected 0 removed, got %d", removed)
+	}
+	if publishCalls.Load() != 0 {
+		t.Fatalf("zero-hit ForgetSources unexpectedly called Publish %d times", publishCalls.Load())
+	}
+	for i, p := range files {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat %s: %v", p, err)
+		}
+		if !fi.ModTime().Equal(fixedMtime) {
+			t.Fatalf("zero-hit ForgetSources modified mtime of %s: %v", filepath.Base(p), fi.ModTime())
+		}
+		after, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(origBytes[i], after) {
+			t.Fatalf("zero-hit ForgetSources changed bytes of %s", filepath.Base(p))
+		}
+	}
+}
+
+func TestForgetSourcesScrubsQuoteSidecar(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	c.St.S.ActiveDays = []string{"2026-11-30"}
+	const (
+		larkOnlyQuote   = "synthetic-lark-exclusive-quote"
+		wechatOnlyQuote = "synthetic-wechat-exclusive-quote"
+		sharedQuote     = "synthetic-shared-quote-both-sources"
+	)
+	dropID := c.Observe(act(entry.Judgement, "drop-entry", "chats/lark-drop", "2026-11-28", larkOnlyQuote), "r1")
+	keepID := c.Observe(act(entry.Judgement, "keep-entry", "chats/wechat-keep", "2026-11-28", wechatOnlyQuote), "r1")
+	shared := act(entry.Judgement, "shared-entry", "chats/wechat-keep", "2026-11-28", sharedQuote)
+	shared.Evidence = append(shared.Evidence, entry.Evidence{
+		Source: entry.SrcChat, Ref: "chats/lark-drop", Day: "2026-11-29", N: 2, Who: entry.WhoSelf, Quote: sharedQuote,
+	})
+	sharedID := c.Observe(shared, "r1")
+	if err := c.St.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := c.St.CompactState("2026-11-30", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.QuotesExternalized != 4 {
+		t.Fatalf("expected 4 externalized quotes, got %+v", rep)
+	}
+	c.St.Unlock()
+
+	removed, err := c.ForgetSources([]string{"lark"})
+	if err != nil {
+		t.Fatalf("ForgetSources lark: %v", err)
+	}
+	if removed == 0 {
+		t.Fatal("expected positive removal count")
+	}
+	if c.St.S.Entries[dropID] != nil {
+		t.Fatalf("expected lark-only entry %s to be deleted", dropID)
+	}
+	qRaw, err := os.ReadFile(filepath.Join(c.St.Dir, store.QuotesSidecarFile))
+	if err != nil {
+		t.Fatalf("read quotes-v3.jsonl: %v", err)
+	}
+	if strings.Contains(string(qRaw), larkOnlyQuote) {
+		t.Fatalf("forgotten quote survived in quotes-v3.jsonl: %s", string(qRaw))
+	}
+	if !strings.Contains(string(qRaw), wechatOnlyQuote) || !strings.Contains(string(qRaw), sharedQuote) {
+		t.Fatalf("kept/shared quotes missing from quotes-v3.jsonl: %s", string(qRaw))
+	}
+
+	re, err := store.Open(c.St.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := re.S.QuoteOf(re.S.Entries[keepID].Evidence[0]); got != wechatOnlyQuote {
+		t.Fatalf("reopened keep quote mismatch: %q", got)
+	}
+	if got := re.S.QuoteOf(re.S.Entries[sharedID].Evidence[0]); got != sharedQuote {
+		t.Fatalf("reopened shared quote mismatch: %q", got)
+	}
+
+	// Forgetting remaining source clears all quotes while retaining quotes-v3.jsonl sidecar activation.
+	if _, err := c.ForgetSources([]string{"wechat"}); err != nil {
+		t.Fatalf("ForgetSources wechat: %v", err)
+	}
+	if !c.St.HasQuoteSidecar() {
+		t.Fatal("expected HasQuoteSidecar() to stay true even after all quotes are scrubbed")
+	}
+	qEmpty, err := os.ReadFile(filepath.Join(c.St.Dir, store.QuotesSidecarFile))
+	if err != nil {
+		t.Fatalf("read emptied quotes-v3.jsonl: %v", err)
+	}
+	if len(bytes.TrimSpace(qEmpty)) != 0 {
+		t.Fatalf("expected empty quotes-v3.jsonl after forgetting all sources, got %q", string(qEmpty))
+	}
+}
+
+func TestHealthMemberBloatMergesArchivedDigests(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	c.St.S.ActiveDays = []string{"2026-11-30"}
+	// Seed 4 recent digests (<=14d, stay hot) + 4 older digests (18-24d ago, archived beyond HotDigestsDays=14).
+	// Total = 8 days in last 30d (>= 7 required by memberBloatWithPeople).
+	// user-b only spoke 22 days ago (archived digest!) so archiving must NOT wrongly propose removing user-b.
+	hotDays := []string{"2026-11-28", "2026-11-26", "2026-11-24", "2026-11-22"}
+	for _, day := range hotDays {
+		k := "chats/proj-alpha@" + day
+		c.St.S.Digests[k] = &store.Digest{
+			Key: k, Chat: "chats/proj-alpha", Day: day,
+			Points: []store.Point{{Text: "update", Evidence: []store.Evidence{{Chat: "chats/proj-alpha", Day: day, N: 1, Speaker: "user-a", Quote: "status ok"}}}},
+		}
+	}
+	coldDays := []string{"2026-11-12", "2026-11-10", "2026-11-08", "2026-11-06"}
+	for i, day := range coldDays {
+		spk := "user-a"
+		if i == 2 {
+			spk = "user-b"
+		}
+		k := "chats/proj-alpha@" + day
+		c.St.S.Digests[k] = &store.Digest{
+			Key: k, Chat: "chats/proj-alpha", Day: day,
+			Points: []store.Point{{Text: "earlier update", Evidence: []store.Evidence{{Chat: "chats/proj-alpha", Day: day, N: 1, Speaker: spk, Quote: "earlier note"}}}},
+		}
+	}
+	if err := c.St.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := c.St.CompactState("2026-11-30", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.DigestsArchived != 4 {
+		t.Fatalf("expected 4 digests archived beyond 14d cutoff, got %+v", rep)
+	}
+
+	meta := kbsrc.Meta{
+		Name:   "project-alpha",
+		Chats:  []string{"proj-alpha"},
+		People: []string{"p-a", "p-b", "p-silent"},
+	}
+	kbPeople := []wire.KBEntry{
+		{ID: "p-a", Name: "user-a"},
+		{ID: "p-b", Name: "user-b"},
+		{ID: "p-silent", Name: "user-c"},
+	}
+	run := &store.Run{ID: "health-test", Counts: map[string]int{}}
+	var findings []Finding
+	c.memberBloatWithPeople("alpha", meta, "2026-11-30", kbPeople, run, &findings)
+	c.St.Unlock()
+
+	if len(findings) != 0 {
+		t.Fatalf("expected >=7 merged digest days without insufficient-week finding, got %+v", findings)
+	}
+	if run.Counts["proposal_remove_members"] != 1 || len(c.St.S.Proposals) != 1 {
+		t.Fatalf("expected 1 remove_members proposal, got count=%d props=%d", run.Counts["proposal_remove_members"], len(c.St.S.Proposals))
+	}
+	changeStr := string(c.St.S.Proposals[0].Change)
+	if !strings.Contains(changeStr, "p-silent") || strings.Contains(changeStr, "p-b") || strings.Contains(changeStr, "p-a") {
+		t.Fatalf("expected proposal to drop only p-silent (preserving archived speaker p-b), got %s", fmt.Sprintf("%s", changeStr))
 	}
 }

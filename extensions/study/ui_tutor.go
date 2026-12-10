@@ -125,7 +125,9 @@ func (a *app) weakView(st pageState) *wire.View {
 	topics := filterTopics(all, st.Status, "")
 	var rows []wire.Component
 	for _, g := range topics[:min(len(topics), maxListRows)] {
-		rows = append(rows, row(g.Topic, topicLine(g), "weak_topic", map[string]string{"topic": g.Topic}))
+		r := badge(row(g.Topic, topicLine(g), "weak_topic", map[string]string{"topic": g.Topic}), g.Status)
+		r.Action = navAction("weak_topic", map[string]string{"topic": g.Topic}, &pageState{Mode: modeWeak, Topic: g.Topic}, g.Topic)
+		rows = append(rows, r)
 	}
 	if len(topics) > maxListRows {
 		rows = append(rows, text(fmt.Sprintf("只列最弱的 %d 个，共 %d 个", maxListRows, len(topics)), wire.TextStyleCaption))
@@ -304,16 +306,24 @@ func tutorResult(e Exercise, head []wire.Component) *wire.View {
 			res = append(res, text(fmt.Sprintf("这张卡正好到期，已经记作「%s」排下一次复习。", ratingLabel(r)), wire.TextStyleCaption))
 		}
 	}
-	ref := []wire.Component{text(exerciseCard(e).Back, wire.TextStyleBody)}
+	ref := []wire.Component{answerBlock(exerciseCard(e).Back)}
 	next := []wire.Component{button("下一题", "tutor_start", nil)}
 	if j.Verdict != verdictCorrect {
 		next = append(next, button("生成强化卡", "reinforce_exercise", nil))
 	}
-	next = append(next, button("看这个知识点", "go_topic", map[string]string{"topic": e.Topic}))
+	topicBtn := button("看这个知识点", "go_topic", map[string]string{"topic": e.Topic})
+	topicBtn.Action = navAction("go_topic", map[string]string{"topic": e.Topic}, &pageState{Mode: modeWeak, Topic: e.Topic}, e.Topic)
+	next = append(next, topicBtn)
+	resIcon, resColor := wire.NavIconCheck, wire.ColorGreen
+	if j.Verdict == verdictWrong {
+		resIcon, resColor = wire.NavIconWarning, wire.ColorRed
+	} else if j.Verdict == verdictPartial {
+		resIcon, resColor = wire.NavIconLight, wire.ColorAmber
+	}
 	return &wire.View{Title: "Tutor 练习", Sections: []wire.Section{
 		{Items: head},
-		{Title: "结果", Items: res},
-		{Title: "参考答案", Items: ref},
+		{Title: "结果", Icon: resIcon, IconColor: resColor, Items: res},
+		{Title: "参考答案", Icon: wire.NavIconCheck, IconColor: wire.ColorGreen, Items: ref},
 		{Footer: "强化卡会针对这次的错因来出，先进待确认，留下的才排进复习。", Items: next},
 		backSection(),
 	}}

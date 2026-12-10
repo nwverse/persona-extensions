@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -32,6 +33,17 @@ func DefaultRunner(ctx context.Context, m *Machine, script string, timeout time.
 	if err != nil {
 		return "", err
 	}
+	if m == nil || m.IsLocal || isLocalConnection(m.Host, m.Port) {
+		// Put local probes in their own process group so a timeout kills child du/find processes
+		// instead of leaving them running against disk I/O after the shell exits.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+	}
 	cmd.Stdin = strings.NewReader(script)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -51,6 +63,35 @@ var runnerWaitDelay = 5 * time.Second
 
 // probeTimeout bounds one scan's probe script; tests shorten it.
 var probeTimeout = 90 * time.Second
+
+const (
+	minProbeTimeout = 5 * time.Second
+	maxProbeTimeout = 30 * time.Minute
+)
+
+// effectiveProbeTimeout returns the probe timeout, allowing DISKLESSLY_PROBE_TIMEOUT
+// (Go duration like "180s"/"3m" or positive integer seconds) to override the default.
+func effectiveProbeTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("DISKLESSLY_PROBE_TIMEOUT"))
+	if raw == "" {
+		return probeTimeout
+	}
+	var d time.Duration
+	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+		d = time.Duration(secs) * time.Second
+	} else if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+		d = parsed
+	} else {
+		return probeTimeout
+	}
+	if d < minProbeTimeout {
+		return minProbeTimeout
+	}
+	if d > maxProbeTimeout {
+		return maxProbeTimeout
+	}
+	return d
+}
 
 // runError words a failed run like the scan does: an SSH failure names the host.
 func runError(m *Machine, err error, stderr string) error {
@@ -146,15 +187,62 @@ echo "@@SECTION:DF"
 if [ -d "/System/Volumes/Data" ]; then
   df -kP /System/Volumes/Data 2>/dev/null || df -kP / 2>/dev/null || true
 else
-  df -B1 / 2>/dev/null || df -kP / 2>/dev/null || true
+  df_out=$(df -l -T -B1 -P 2>/dev/null || true)
+  case "$df_out" in
+    *' /'*) printf '%s\n' "$df_out" ;;
+    *)
+      df_out=$(df -l -kP 2>/dev/null || true)
+      case "$df_out" in
+        *' /'*) printf '%s\n' "$df_out" ;;
+        *) df -B1 / 2>/dev/null || df -kP / 2>/dev/null || true ;;
+      esac
+      ;;
+  esac
 fi
 echo "@@SECTION:CACHES"
+DU_TIMEOUT="${DISKLESSLY_DIR_TIMEOUT:-15}"
+TIMEOUT_BIN=""
+TIMEOUT_ARGS=""
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_BIN="timeout"
+elif command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT_BIN="gtimeout"
+fi
+if [ -n "$TIMEOUT_BIN" ]; then
+  if "$TIMEOUT_BIN" -k 1 1 true >/dev/null 2>&1; then
+    TIMEOUT_ARGS="-k 2"
+  elif ! "$TIMEOUT_BIN" 1 true >/dev/null 2>&1; then
+    TIMEOUT_BIN=""
+  fi
+fi
+run_bounded() {
+  if [ -n "$TIMEOUT_BIN" ] && [ -n "$DU_TIMEOUT" ] && [ "$DU_TIMEOUT" -gt 0 ] 2>/dev/null; then
+    out=$("$TIMEOUT_BIN" $TIMEOUT_ARGS "$DU_TIMEOUT" "$@" 2>/dev/null)
+    rc=$?
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+      return 124
+    fi
+    printf '%s\n' "$out"
+    return 0
+  fi
+  "$@" 2>/dev/null || true
+}
+run_du_kb() {
+  if out=$(run_bounded du -xsk "$1"); then
+    printf '%s\n' "$out" | awk '{print $1}' | head -n 1
+    return 0
+  fi
+  return 124
+}
 probe_dir() {
   id="$1"; cat="$2"; title="$3"; target="$4"; safety="$5"; reason="$6"
   if [ -e "$target" ]; then
-    kb=$(du -xsk "$target" 2>/dev/null | awk '{print $1}' | head -n 1)
-    if [ -n "$kb" ] && [ "$kb" -gt 0 ] 2>/dev/null; then
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$cat" "$title" "$target" "$kb" "$safety" "$reason"
+    if kb=$(run_du_kb "$target"); then
+      if [ -n "$kb" ] && [ "$kb" -gt 0 ] 2>/dev/null; then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$cat" "$title" "$target" "$kb" "$safety" "$reason"
+      fi
+    else
+      printf '@@TIMEOUT\t%s\t%s\t%s\n' "$id" "$title" "$target"
     fi
   fi
 }
@@ -185,15 +273,23 @@ if command -v journalctl >/dev/null 2>&1; then
   journalctl --disk-usage 2>/dev/null || sudo -n journalctl --disk-usage 2>/dev/null || true
 fi
 if [ -d /var/log ]; then
-  rot_kb=$(find /var/log -maxdepth 2 -type f \( -name '*.gz' -o -name '*.1' -o -name '*.old' \) -exec du -k {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
-  if [ -n "$rot_kb" ] && [ "$rot_kb" -gt 0 ] 2>/dev/null; then
-    printf 'logs-rotated\ttmp-logs\t系统换下来的旧日志\t/var/log\t%s\tsafe\t/var/log 里换下来的旧日志文件（.gz 压缩的和 .1、.old 结尾的），正在写的日志不碰\n' "$rot_kb"
+  if rot_out=$(run_bounded find /var/log -maxdepth 2 -type f \( -name '*.gz' -o -name '*.1' -o -name '*.old' \) -exec du -k {} +); then
+    rot_kb=$(printf '%s\n' "$rot_out" | awk '{s+=$1} END {print s+0}')
+    if [ -n "$rot_kb" ] && [ "$rot_kb" -gt 0 ] 2>/dev/null; then
+      printf 'logs-rotated\ttmp-logs\t系统换下来的旧日志\t/var/log\t%s\tsafe\t/var/log 里换下来的旧日志文件（.gz 压缩的和 .1、.old 结尾的），正在写的日志不碰\n' "$rot_kb"
+    fi
+  else
+    printf '@@TIMEOUT\tlogs-rotated\t系统换下来的旧日志\t/var/log\n'
   fi
 fi
 if [ -d /tmp ]; then
-  tmp_kb=$(find /tmp -mindepth 1 -maxdepth 1 \( -name 'go-build*' -o -name 'playwright*' -o -name 'npm-*' -o -name 'pnpm-*' -o -name 'cargo-install*' -o -name 'disklessly-*' -o -mtime +7 \) -exec du -xsk {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
-  if [ -n "$tmp_kb" ] && [ "$tmp_kb" -gt 0 ] 2>/dev/null; then
-    printf 'tmp-stale\ttmp-logs\t临时文件夹里的旧文件和编译剩下的文件\t/tmp\t%s\tsafe\t临时文件夹 /tmp 里编译和安装剩下的文件（go-build、playwright、npm、pnpm、cargo-install 等开头的，最近的也删）和放了 7 天以上的文件\n' "$tmp_kb"
+  if tmp_out=$(run_bounded find /tmp -mindepth 1 -maxdepth 1 \( -name 'go-build*' -o -name 'playwright*' -o -name 'npm-*' -o -name 'pnpm-*' -o -name 'cargo-install*' -o -name 'disklessly-*' -o -mtime +7 \) -exec du -xsk {} +); then
+    tmp_kb=$(printf '%s\n' "$tmp_out" | awk '{s+=$1} END {print s+0}')
+    if [ -n "$tmp_kb" ] && [ "$tmp_kb" -gt 0 ] 2>/dev/null; then
+      printf 'tmp-stale\ttmp-logs\t临时文件夹里的旧文件和编译剩下的文件\t/tmp\t%s\tsafe\t临时文件夹 /tmp 里编译和安装剩下的文件（go-build、playwright、npm、pnpm、cargo-install 等开头的，最近的也删）和放了 7 天以上的文件\n' "$tmp_kb"
+    fi
+  else
+    printf '@@TIMEOUT\ttmp-stale\t临时文件夹里的旧文件和编译剩下的文件\t/tmp\n'
   fi
 fi
 
@@ -280,10 +376,30 @@ func ParseProbeOutput(m *Machine, output string, now time.Time) *Scan {
 		scanMode = "disklessly-cli"
 	}
 
-	mount := parseDFSection(sections["DF"], platform)
+	mount, mounts := parseDFMounts(sections["DF"], platform)
 	var items []ScanItem
+	var timedOut []string
+	recordTimeout := func(line string) bool {
+		if !strings.HasPrefix(line, "@@TIMEOUT\t") {
+			return false
+		}
+		parts := strings.Split(line, "\t")
+		label := ""
+		if len(parts) >= 4 && strings.TrimSpace(parts[3]) != "" {
+			label = strings.TrimSpace(parts[3])
+		} else if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
+			label = strings.TrimSpace(parts[1])
+		}
+		if label != "" {
+			timedOut = append(timedOut, label)
+		}
+		return true
+	}
 
 	for _, line := range sections["CACHES"] {
+		if recordTimeout(line) {
+			continue
+		}
 		parts := strings.Split(line, "\t")
 		if len(parts) < 7 {
 			continue
@@ -305,6 +421,9 @@ func ParseProbeOutput(m *Machine, output string, now time.Time) *Scan {
 	}
 
 	for _, line := range sections["TMP_LOGS"] {
+		if recordTimeout(line) {
+			continue
+		}
 		if strings.Contains(line, "\t") {
 			parts := strings.Split(line, "\t")
 			if len(parts) >= 7 {
@@ -436,7 +555,7 @@ func ParseProbeOutput(m *Machine, output string, now time.Time) *Scan {
 		}
 	}
 
-	return &Scan{
+	scan := &Scan{
 		MachineID:        m.ID,
 		Host:             m.Host,
 		Hostname:         hostname,
@@ -445,6 +564,7 @@ func ParseProbeOutput(m *Machine, output string, now time.Time) *Scan {
 		BinaryVersion:    binVer,
 		ScanMode:         scanMode,
 		Mount:            mount,
+		Mounts:           mounts,
 		Items:            items,
 		Sessions:         sess,
 		ReclaimableBytes: reclaimable,
@@ -452,6 +572,11 @@ func ParseProbeOutput(m *Machine, output string, now time.Time) *Scan {
 		ReviewBytes:      reviewBytes,
 		ScannedAt:        now,
 	}
+	if len(timedOut) > 0 {
+		scan.Partial = true
+		scan.PartialReason = "timed out sizing: " + strings.Join(timedOut, ", ")
+	}
+	return scan
 }
 
 func firstNonEmpty(lines []string) string {
@@ -485,46 +610,227 @@ func parsePlatformString(uname string) string {
 }
 
 func parseDFSection(lines []string, platform string) MountInfo {
-	fsType := "ext4"
-	if strings.HasPrefix(platform, "darwin") {
-		fsType = "apfs"
+	m, _ := parseDFMounts(lines, platform)
+	return m
+}
+
+// isIgnoredFSType returns true for pseudo, virtual, read-only image, and network filesystems
+// that should not be counted as local writable disk capacity on Linux.
+func isIgnoredFSType(fsType string) bool {
+	fsType = strings.ToLower(strings.TrimSpace(fsType))
+	switch fsType {
+	case "tmpfs", "devtmpfs", "overlay", "overlayfs", "squashfs",
+		"proc", "sysfs", "cgroup", "cgroup2", "devpts", "mqueue",
+		"hugetlbfs", "pstore", "securityfs", "debugfs", "tracefs",
+		"configfs", "fusectl", "efivarfs", "autofs", "binfmt_misc",
+		"ramfs", "nsfs", "rpc_pipefs", "bpf", "selinuxfs",
+		"iso9660", "udf", "erofs", "udev", "devfs", "nullfs", "fdescfs",
+		"lxcfs", "fuse.lxcfs", "fuse.portal", "fuse.gvfsd-fuse",
+		"nfs", "nfs4", "cifs", "smb", "smb3", "smbfs", "sshfs", "fuse.sshfs",
+		"glusterfs", "ceph", "lustre", "davfs", "9p", "afs", "ncpfs",
+		"ocfs2", "gfs2", "fuse.rclone", "fuse.s3fs", "fuse.gcsfuse", "fuse.ossfs", "fuse.juicefs":
+		return true
+	}
+	return false
+}
+
+// isIgnoredDFDevice filters pseudo, loopback, and network device strings when df -T is absent.
+func isIgnoredDFDevice(dev, mountPoint string) bool {
+	if mountPoint == "/" {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(dev))
+	switch lower {
+	case "", "tmpfs", "devtmpfs", "udev", "overlay", "overlayfs", "none", "shm",
+		"cgmfs", "cgroup", "run", "proc", "sysfs", "rootfs":
+		return true
+	}
+	if strings.HasPrefix(lower, "/dev/loop") || strings.HasPrefix(lower, "//") || strings.Contains(lower, ":") {
+		return true
+	}
+	return false
+}
+
+// isIgnoredMountPoint skips kernel, runtime, snap, boot, and container-internal mounts on Linux.
+func isIgnoredMountPoint(mp string) bool {
+	mp = strings.TrimSpace(mp)
+	if mp == "" || mp == "/" {
+		return false
+	}
+	for _, prefix := range []string{
+		"/proc", "/sys", "/dev", "/run", "/snap", "/boot",
+		"/var/run", "/var/snap", "/var/lib/docker", "/var/lib/containerd",
+		"/var/lib/containers", "/var/lib/kubelet",
+	} {
+		if mp == prefix || strings.HasPrefix(mp, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func preferMountPoint(candidate, current string) bool {
+	if candidate == "/" {
+		return true
+	}
+	if current == "/" {
+		return false
+	}
+	cd := strings.Count(candidate, "/")
+	curd := strings.Count(current, "/")
+	if cd != curd {
+		return cd < curd
+	}
+	if len(candidate) != len(current) {
+		return len(candidate) < len(current)
+	}
+	return candidate < current
+}
+
+func formatMountPointsLabel(mounts []MountInfo) string {
+	if len(mounts) == 0 {
+		return "/"
+	}
+	if len(mounts) == 1 {
+		return mounts[0].MountPoint
+	}
+	const maxShown = 3
+	shown := make([]string, 0, min(len(mounts), maxShown))
+	for i := 0; i < len(mounts) && i < maxShown; i++ {
+		shown = append(shown, mounts[i].MountPoint)
+	}
+	label := strings.Join(shown, ", ")
+	if len(mounts) > maxShown {
+		label += fmt.Sprintf(" (+%d)", len(mounts)-maxShown)
+	}
+	return label
+}
+
+func parseDFMounts(lines []string, platform string) (MountInfo, []MountInfo) {
+	defaultFSType := "ext4"
+	isDarwin := strings.HasPrefix(platform, "darwin")
+	if isDarwin {
+		defaultFSType = "apfs"
 	}
 	var header string
+	hasType := false
+	var rawMounts []MountInfo
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(line), "filesystem") {
-			header = strings.ToLower(line)
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "filesystem") {
+			header = lower
+			hcols := strings.Fields(lower)
+			hasType = len(hcols) >= 2 && hcols[1] == "type"
 			continue
 		}
 		cols := strings.Fields(line)
-		if len(cols) < 6 {
+		minCols := 6
+		if hasType {
+			minCols = 7
+		}
+		if len(cols) < minCols {
 			continue
 		}
-		total, err1 := strconv.ParseUint(cols[1], 10, 64)
-		used, err2 := strconv.ParseUint(cols[2], 10, 64)
-		avail, err3 := strconv.ParseUint(cols[3], 10, 64)
-		if err1 != nil || err2 != nil || err3 != nil {
+		fsType := defaultFSType
+		numIdx := 1
+		mpIdx := 5
+		if hasType {
+			fsType = strings.ToLower(cols[1])
+			numIdx = 2
+			mpIdx = 6
+		}
+		total, err1 := strconv.ParseUint(cols[numIdx], 10, 64)
+		used, err2 := strconv.ParseUint(cols[numIdx+1], 10, 64)
+		avail, err3 := strconv.ParseUint(cols[numIdx+2], 10, 64)
+		if err1 != nil || err2 != nil || err3 != nil || total == 0 {
 			continue
 		}
-		// df -kP reports 1024-byte blocks; df -B1 reports 1B-blocks.
-		isBytes := strings.Contains(header, "1b-blocks") || total > 10*1024*1024*1024
 		mult := uint64(1024)
-		if isBytes {
+		switch {
+		case strings.Contains(header, "1b-blocks") || strings.Contains(header, "1-blocks"):
+			mult = 1
+		case strings.Contains(header, "1024-blocks") || strings.Contains(header, "1k-blocks"):
+			mult = 1024
+		case strings.Contains(header, "512-blocks"):
+			mult = 512
+		case total > 10*1024*1024*1024:
 			mult = 1
 		}
-		return MountInfo{
+		rawMounts = append(rawMounts, MountInfo{
 			Device:         cols[0],
-			MountPoint:     strings.Join(cols[5:], " "),
+			MountPoint:     strings.Join(cols[mpIdx:], " "),
 			FSType:         fsType,
 			TotalBytes:     total * mult,
 			UsedBytes:      used * mult,
 			AvailableBytes: avail * mult,
+		})
+	}
+	if len(rawMounts) == 0 {
+		return MountInfo{MountPoint: "/", FSType: defaultFSType}, nil
+	}
+	if isDarwin {
+		return rawMounts[0], []MountInfo{rawMounts[0]}
+	}
+
+	// Filter pseudo/network/system mounts and deduplicate bind mounts sharing a block device.
+	byDevice := map[string]MountInfo{}
+	var rootFallback *MountInfo
+	for _, mt := range rawMounts {
+		if mt.MountPoint == "/" && rootFallback == nil {
+			cp := mt
+			rootFallback = &cp
+		}
+		if hasType && isIgnoredFSType(mt.FSType) {
+			continue
+		}
+		if isIgnoredDFDevice(mt.Device, mt.MountPoint) || isIgnoredMountPoint(mt.MountPoint) {
+			continue
+		}
+		if prev, ok := byDevice[mt.Device]; !ok || preferMountPoint(mt.MountPoint, prev.MountPoint) {
+			byDevice[mt.Device] = mt
 		}
 	}
-	return MountInfo{MountPoint: "/", FSType: fsType}
+	if len(byDevice) == 0 {
+		// Containerized Linux roots may be mounted as overlay; preserve "/" rather than failing the scan.
+		if rootFallback != nil {
+			return *rootFallback, []MountInfo{*rootFallback}
+		}
+		return rawMounts[0], []MountInfo{rawMounts[0]}
+	}
+
+	mounts := make([]MountInfo, 0, len(byDevice))
+	for _, mt := range byDevice {
+		mounts = append(mounts, mt)
+	}
+	slices.SortFunc(mounts, func(a, b MountInfo) int {
+		if a.MountPoint == "/" && b.MountPoint != "/" {
+			return -1
+		}
+		if b.MountPoint == "/" && a.MountPoint != "/" {
+			return 1
+		}
+		return cmp.Compare(a.MountPoint, b.MountPoint)
+	})
+
+	if len(mounts) == 1 {
+		return mounts[0], mounts
+	}
+
+	agg := MountInfo{
+		Device:     mounts[0].Device,
+		MountPoint: formatMountPointsLabel(mounts),
+		FSType:     mounts[0].FSType,
+	}
+	for _, mt := range mounts {
+		agg.TotalBytes += mt.TotalBytes
+		agg.UsedBytes += mt.UsedBytes
+		agg.AvailableBytes += mt.AvailableBytes
+	}
+	return agg, mounts
 }
 
 func parseJournalBytes(line string) uint64 {
@@ -586,12 +892,12 @@ func ScanMachine(ctx context.Context, runner Runner, st *State, m *Machine, now 
 	if runner == nil {
 		runner = DefaultRunner
 	}
-	out, err := runner(ctx, m, ProbeScript, probeTimeout)
+	out, err := runner(ctx, m, ProbeScript, effectiveProbeTimeout())
 	scan := ParseProbeOutput(m, out, now)
 	if err != nil {
-		// The probe reads the root volume first and sizes caches after it. On a computer with large caches the sizing
+		// The probe reads the disk volumes first and sizes caches after them. On a computer with large caches the sizing
 		// can outlast the probe's time: the watermark it already read is kept, and the caches are marked partial. A
-		// probe that stopped before its df line was whole has no watermark (a cut line parses to no volume) and fails.
+		// probe that stopped before its df section was whole has no watermark (a cut line parses to no volume) and fails.
 		if scan.Mount.TotalBytes == 0 {
 			m.Reachable = false
 			m.LastError = err.Error()
@@ -599,7 +905,11 @@ func ScanMachine(ctx context.Context, runner Runner, st *State, m *Machine, now 
 			return nil, err
 		}
 		scan.Partial = true
-		scan.PartialReason = err.Error()
+		if scan.PartialReason != "" {
+			scan.PartialReason = err.Error() + "; " + scan.PartialReason
+		} else {
+			scan.PartialReason = err.Error()
+		}
 	}
 	m.Reachable = true
 	m.LastError = ""

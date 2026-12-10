@@ -4,11 +4,11 @@
 
 This extension (id `onepassword`) connects Persona to your 1Password vaults, either those you grant to a 1Password [service account](https://developer.1password.com/docs/service-accounts/) or those of the account the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) is signed in to on one of your computers. The assistant gets three read-only tools: the vaults it can read, item search by title, tag or website, and one item's fields with each field's `op://` [secret reference](https://developer.1password.com/docs/cli/secret-reference-syntax/). No tool returns a secret value, and the query tools never change your vaults. Phone-approved storage is a separate manager-owned flow, described below. It is also Persona's secret provider for `op://` references: when one of Persona's settings holds a reference, or you approve handing one to an Agent run, Persona's manager asks this extension for the value.
 
-This page describes version 0.4.4. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.4.11. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
-| `connectors` | `onepassword` (1Password) | Capabilities `status` and `tools`; no actions, no Inbox. No `agent_tools`: only the assistant gets the tools, not coding agents. |
+| `connectors` | `onepassword` (1Password) | Capabilities `status` and `tools`; no actions, no Inbox. Exposes read-only metadata tools (`onepassword_vaults`, `onepassword_search`, `onepassword_item`) via `agent_tools` to both the assistant and verified coding agents, never returning values; cached reads stay quiet (no desktop prompts), while cold misses may prompt once within a bounded timeout. |
 | `ui` | `connection` (连接, `extension_page`) | The connection page, a row in the extension's details. |
 | `secret_providers` | `vault` (1Password, scheme `op`) | Describes and resolves `op://` references for Persona's manager; see [Secret provider](#secret-provider). |
 
@@ -46,7 +46,7 @@ With a computer picked instead (since 0.3.0):
 ## Setting it up
 
 1. Sign in on 1Password.com, select **Developer** in the sidebar and create a service account. 1Password's [service account guide](https://developer.1password.com/docs/service-accounts/get-started/) says which accounts have them and which vaults can be granted.
-2. Grant it only the vaults Persona may look into, with read access.
+2. Grant it only the vaults Persona may look into, with read access. 1Password does not let a service account's vaults change after it is created, and never grants it a Personal, Private or Employee vault: keep what Persona may use in a vault of its own, and move an item there when Persona should use it.
 3. Copy the token (it starts with `ops_`). In Persona, open Settings › Extensions › 1Password and paste it as **服务账号令牌**.
 
 The hub asks the running extension to check a new token before it saves it (`settings.check`): the extension signs in with a client of its own, lists the vaults and drops the client. A token that does not start with `ops_`, or that 1Password refuses, is not saved, and the reason is shown with the token removed. The first token after installing is saved unchecked, because the extension does not run until its required secret is set; the connection page then shows whether 1Password accepts it.
@@ -71,7 +71,7 @@ With a computer picked, the extension uses it and ignores the token. Switching t
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `onepassword_vaults` | none | Each vault's name, ID, number of active items and last change. |
-| `onepassword_search` | `query`, `tag`, `website`, `vault`; at least one | Matching active items, sorted by title, at most 50: name, ID, category, vault, tags, websites, last change. |
+| `onepassword_search` | `query`, `tag`, `website`, `vault`; at least one | Matching active items, sorted by title, at most 50: name, ID, category, vault, tags, websites, last change. When a service account finds nothing in every vault it reads, the answer says items in other vaults are not seen, how the user moves one in, and that a search sees it once the kept list is renewed (5 minutes, or **Check again**). |
 | `onepassword_item` | `vault` and `item` (both required) | One item's category, tags, websites and last change, and its fields by name, type and section, each with its `op://` reference. Notes and attached files are only counted. |
 
 - `query` matches items whose title has every word of it, case aside. `tag` matches a tag or one nested under it (`work` matches `work/servers`). `website` matches a saved website on that host or one of its subdomains (`github.com` matches `gist.github.com`). `vault` is a vault's ID or its name; a name two vaults share is refused with both IDs.
@@ -91,11 +91,11 @@ Persona's manager, and nothing else, calls the `secrets` methods (Persona's `doc
 
 | Method | What it does |
 | --- | --- |
-| `secrets.describe` | Names what a reference points at for people: the title is `item › field` (`item › section › field` when another field of the item has the same name, so the card you approve tells them apart) and the detail only the vault, at most 40 characters, which fits a card's line on a phone. The names come from the item as 1Password has it, scrubbed of its values as the tools' are; a reference written with IDs is looked up to its names. When the reference cannot be looked up (no token, not found, a name two vaults or fields share), the reference's own names are used. A reference 1Password's own parser refuses (a `%` escape, an unknown `?attribute=`) is answered `invalid`, so nothing names what `secrets.resolve` would refuse. Never a value. |
+| `secrets.describe` | Names what a reference points at for people: the title is `item › field` (`item › section › field` when another field of the item has the same name, so the card you approve tells them apart) and the detail only the vault, at most 40 characters, which fits a card's line on a phone. The names come from the item as 1Password has it, scrubbed of its values as the tools' are; a reference written with IDs is looked up to its names. When the reference cannot be looked up (no token, not found, a name two vaults or fields share), the reference's own names are used. A reference 1Password's own parser refuses (a `%` escape, an unknown `?attribute=`) is answered `invalid`, so nothing names what `secrets.resolve` would refuse. A reference it finds also answers the item's `websites` (scheme, host and path, as the tools list them) and the field's `kind`: `otp` for a one-time password, `concealed` for a concealed field, a credit card number or an SSH key, `text` for the rest. Persona fills a field in the browser only on a page of one of those websites and into a field that fits the kind (Persona's `docs/extensions/secret-providers.md`, "Filling a page in the browser"); a reference not found answers neither, and Persona fills nothing with it. Never a value. |
 | `secrets.resolve` | The value of one reference, through the service account (`Secrets().Resolve` in 1Password's SDK), or `op read` on the picked computer. |
 | `secrets.used` | An event Persona sends after each resolution it asked for (the reference, what it was for, when, and whether Settings, an Always rule or a device approved it). The last 20, ordered by when they happened, are kept in memory and listed on the connection page as **Used by Persona**; they are gone when the extension restarts. A key Persona reuses from its own short-lived memory is not reported again, and Persona keeps its own record. |
 
-Both check the reference with 1Password's own parser first (it runs locally, without a request). A failed resolution answers with Persona's codes, in the hub's language: `not_signed_in` (neither a token nor a computer, 1Password refused the token, or `op` on the computer is missing, has no account, or the app is locked or its approval was dismissed), `rate_limited` with `retry_after` 600 seconds, `not_found` (no such vault, item, section or field), `refused` (an empty field, a reference that matches more than one item or field, or one the parser refuses), and otherwise a failure in 1Password's words, redacted and on one line. With a computer picked, the code the program there gives decides, never `op`'s wording, which quotes item and vault names; an approval not given within the manager's time, an offline computer and one the hub cannot reach answer as plain failures that say so. Persona's manager may show its own words for `not_signed_in` and `not_found`. Each call gives 1Password up to 9 seconds, under the manager's 10; a call that first waits behind another (a sign-in, a tool's request) can still run out the manager's time.
+Both check the reference with 1Password's own parser first (it runs locally, without a request). A failed resolution answers with Persona's codes, in the hub's language: `not_signed_in` (neither a token nor a computer, 1Password refused the token, or `op` on the computer is missing, has no account, or the app is locked or its approval was dismissed), `rate_limited` with `retry_after` 600 seconds, `not_found` (no such vault, item, section or field; for a service account it adds that an item in another vault, a Personal, Private or Employee one included, has to be moved into one it reads, and how), `refused` (an empty field, a reference that matches more than one item or field, or one the parser refuses), and otherwise a failure in 1Password's words, redacted and on one line. With a computer picked, the code the program there gives decides, never `op`'s wording, which quotes item and vault names; an approval not given within the manager's time, an offline computer and one the hub cannot reach answer as plain failures that say so. Persona's manager may show its own words for `not_signed_in` and `not_found`. Each call gives 1Password up to 9 seconds, under the manager's 10; a call that first waits behind another (a sign-in, a tool's request) can still run out the manager's time.
 
 ## Keeping values out
 
@@ -112,7 +112,7 @@ The connector's status answers from memory, as the hub asks every 30 seconds: `n
 Settings › Extensions › 1Password › 连接 signs in (if this run has not yet), lists the vaults, and shows:
 
 - **Not set up**: how to create the service account and where to paste the token, or how to use `op` on a computer instead.
-- **Connected**: the number of vaults and each vault with its item count, the recent uses of references by Persona (**Used by Persona**: the reference, what it was for, who approved it and when), plus what the assistant can and cannot do.
+- **Connected**: the number of vaults and each vault with its item count (under the list: a service account's vaults cannot change after it is created, so an item from another vault is moved into one of these), the recent uses of references by Persona (**Used by Persona**: the reference, what it was for, who approved it and when), plus what the assistant can and cannot do.
 - **Can't reach 1Password**, **1Password refused the token** or **rate limit reached**: the redacted reason, what to do, and **Check again**.
 - With a computer picked: first whether `op` is installed there (`op --version`, which asks the app nothing), then the vaults, which asks the app. **op isn't installed on that computer**, **op on that computer isn't signed in**, **1Password on that computer is locked** (also when the app's prompt was dismissed or not answered within the page's 20 seconds) or **That computer is offline**, each with what to do. Nothing retries by itself: the next tool call, resolution or **Check again** tries once more. A vault `op` gives no item count for is listed without one.
 
@@ -188,7 +188,9 @@ available.
 
 Desktop authorization is **not permanent**: 10 minutes of CLI inactivity, a hard 12-hour limit even with activity,
 and any App lock revoke it. The same resident process refreshes a previously successful foreground authorization
-with `op whoami` after five minutes of inactivity and discards all output. It stops on a failed refresh and before
+after five minutes of inactivity and discards all output (using `op whoami`, or `op vault list --format json` on
+Desktop App Integration CLIs where `op whoami` always returns `account is not signed in` without an `OP_SESSION*`
+token). It stops on a failed refresh and before
 its observed 12-hour window; it never changes lock settings or approves prompts. The App locking, a process restart,
 or an already older authorization can still require a new desktop approval. A lock may make one background refresh
 ask for authorization; failed refreshes are not retried until a foreground call succeeds.
@@ -196,20 +198,43 @@ ask for authorization; failed refreshes are not retried until a foreground call 
 ### Authorized once, never prompted on everyday asks
 
 Because the authorization lapses (above), an everyday ask that has an earlier answer to fall back on never runs an `op`
-command that could prompt (nwverse/persona#17636). Such an ask is *quiet*: the program on the computer first runs
-`op whoami`, which never prompts and answers the account only while the authorization holds, and when it does not it
-answers `locked` at once instead of showing a prompt nobody answers.
+command that could prompt (nwverse/persona#17636). Such an ask is *quiet*: the program on the computer checks
+authorization before running `op` (via `op whoami`, or via its bounded in-process desktop authorization lease once a
+one-time post-authorization probe detects that `op whoami` does not reflect Desktop App Integration on this CLI), and
+when unauthorized it answers `locked` at once instead of showing a prompt nobody answers.
 
 - **Values**: Persona keeps a launcher's key and an extension's secret sealed once resolved and never asks again for
   them; when it asks again for a value it may have changed (after a phone-approved write) it sends `quiet: true`, and
-  the extension answers `not_signed_in` at once while `op` is not authorized, so Persona keeps using the value it has.
-- **Words** (`secrets.describe`) are always quiet: they never prompt. While `op` is not authorized and nothing about the
-  item is kept here, the answer is `not_signed_in`, so Persona keeps no words made from the reference alone and shows
-  the reference; Persona keeps the words it got, sealed, so this happens at most until the first authorized look.
-- **Vault tools** (`onepassword_vaults`, search, item): with something kept, however old and also after a Hub restart, they ask quietly and answer
-  what was kept at once when `op` is not authorized, instead of waiting for a prompt until the tool times out.
-- Only an ask with nothing to fall back on (a first reference resolved, a vault or item never listed, the connection
-  page's Check again) may have the user authorize `op`: once, when something new is connected or a secret is rotated.
+  the extension answers `locked` at once while `op` is not authorized, so Persona keeps using the value it has.
+- **Words** (`secrets.describe`) default to quiet: passive settings/card lookups never prompt. Callers with no fallback
+  may pass `quiet: false` to allow a desktop authorization prompt. While `op` is not authorized and nothing about the
+  item is kept here, the answer is `locked` (not `not_signed_in`), so Persona keeps no words made from the reference
+  alone and reports the real authorization state rather than telling the user 1Password is signed out.
+- **Vault tools** (`onepassword_vaults`, `onepassword_search`, `onepassword_item`): cached reads stay quiet (`op whoami`
+  first, falling back to kept metadata with zero desktop prompts). Cold cache misses (such as an uncached
+  `onepassword_item`) have nothing to fall back on and may trigger the 1Password Desktop authorization prompt once,
+  bounded to 25 seconds (strictly below Persona's 30-second plugin RPC timeout so unattended prompts return a structured
+  `locked` error instead of causing host timeout strikes and restarts).
+- **Connection page**: opening the page stays quiet when cached vaults exist and shows an unauthorized warning banner
+  above the cached vaults instead of falsely showing Connected. **Check again** always calls the node's explicit
+  `op.authorize` action, even when vault metadata is already kept: a valid lease returns `authorized` without another
+  prompt, and a cold process runs one prompt-capable `op vault list --format json` for the current resident PID. After
+  `authorized`, the page clears the kept metadata and lists vaults afresh. `awaiting_approval` shows instructions to
+  approve the desktop dialog and the same **Check again** action as the retry/status path.
+- **Explicit authorization wire contract**: `op.authorize` takes the usual `within_ms` and is never sent `quiet`. Its
+  normal result is `{state, code?, reason?, prompt, message?}` with `state` one of `absent`, `cold`,
+  `awaiting_approval`, `authorized` or `locked`; `code` preserves `op_missing`, `not_signed_in` or `locked` where
+  applicable, and `reason` is a stable diagnostic such as `process_cold`, `idle_window_elapsed`,
+  `hard_window_elapsed`, `prompt_timeout`, `app_locked_or_prompt_dismissed`, `not_signed_in` or `missing`. A timeout
+  returns `awaiting_approval` and never seeds the lease. Unexpected op/transport failures still use JSON-RPC errors.
+- **Phone-approved writes** (`secrets.store`): both `describe` and `commit` check authorization inside the resident node
+  without prompting. A process that has not acquired a lease, or whose idle/hard window elapsed, fails fast with
+  `authorization_required` and structured `data: {state:"cold", reason, legacy_code:"locked", action:"op.authorize"}`;
+  a known lock, sign-out or missing op keeps `locked`, `not_signed_in` or `op_missing`. The message points to
+  **Settings › Extensions › 1Password › Connection › Check again**. Raw `op` stderr never leaves the write path.
+- **Failure diagnostics**: both the resident node process and hub process write secret-free structured lines to stderr
+  (captured by Persona's node/hub logs) when quiet `op whoami` checks fail, non-quiet `op` calls fail or time out,
+  metadata reads fall back to cache, or `keepalive` pauses. No secret values, item names or `op://` references are logged.
 
 The Mac setting is **1Password › Settings › Security › Auto-lock**, including **Lock after the device is idle for**;
 lock-on-sleep/screensaver/user-switch and administrator policies can also apply. These are distinct from CLI idle

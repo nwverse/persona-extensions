@@ -54,9 +54,13 @@ type listArgs struct {
 	Offset int    `json:"offset"`
 }
 
-func (in listArgs) validate() error {
+func (in *listArgs) validate() error {
 	if in.View == "" {
-		in.View = "unread"
+		if strings.TrimSpace(in.Query) != "" {
+			in.View = "search"
+		} else {
+			in.View = "unread"
+		}
 	}
 	if in.View != "unread" && in.View != "starred" && in.View != "search" {
 		return errors.New("view must be unread, starred or search")
@@ -67,10 +71,14 @@ func (in listArgs) validate() error {
 	if in.View == "search" && strings.TrimSpace(in.Query) == "" {
 		return errors.New("query is required for search")
 	}
+	if in.View != "search" && strings.TrimSpace(in.Query) != "" {
+		return errors.New("query is only supported when view is search")
+	}
 	return nil
 }
 
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	cli, _, _ := a.snapshot()
 	switch name {
 	case "miniflux_entries":
 		var in listArgs
@@ -80,10 +88,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if err := in.validate(); err != nil {
 			return "", err
 		}
-		if in.View == "" {
-			in.View = "unread"
-		}
-		page, err := a.client.entries(ctx, in.View, in.Query, in.Offset)
+		page, err := cli.entries(ctx, in.View, in.Query, in.Offset)
 		a.record(err)
 		if err != nil {
 			return "", err
@@ -95,7 +100,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if len(page.Entries) == 0 {
 			b.WriteString("No entries in this reading view.\n")
 		}
-		if len(page.Entries) == 50 {
+		if len(page.Entries) > 0 && ((page.Total > 0 && in.Offset+len(page.Entries) < page.Total) || (page.Total == 0 && len(page.Entries) == 50)) {
 			fmt.Fprintf(&b, "\nNext offset: %d\n", in.Offset+len(page.Entries))
 		}
 		return clipText(b.String(), 90000), nil
@@ -107,7 +112,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if err := in.validate(); err != nil {
 			return "", err
 		}
-		item, err := a.client.entry(ctx, in.EntryID)
+		item, err := cli.entry(ctx, in.EntryID)
 		a.record(err)
 		if err != nil {
 			return "", err

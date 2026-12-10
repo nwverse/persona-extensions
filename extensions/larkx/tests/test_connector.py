@@ -15,8 +15,21 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
-from larkx_persona.connector import DM_UNKNOWN, KEEP_DAYS, Connector, _channel_routing, mention_request  # noqa: E402
-from larkx_persona.real import normalize  # noqa: E402
+from larkx_persona import connector as connector_mod  # noqa: E402
+from larkx_persona import main as main_mod  # noqa: E402
+from larkx_persona.connector import (  # noqa: E402
+    AGENT_PREFIX,
+    AGENT_SUFFIX,
+    ARCHIVE_IDLE_SECONDS,
+    DM_UNKNOWN,
+    KEEP_DAYS,
+    PRUNE_SECONDS,
+    Connector,
+    _channel_routing,
+    mention_request,
+    normalize_retention_days,
+)
+from larkx_persona.real import SendRejectedError, normalize  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
@@ -32,8 +45,14 @@ class Backend:
 
     def __init__(self):
         self.sent = []
+        self.sent_calls = []
         self.send_result = "m_new"
         self.send_error = None
+        self.reactions = []
+        self.react_error = None
+        self.owner_reacted = {}
+        self.reaction_lookups = []
+        self.reaction_error = None
         self.chats = {}
         self.members = {}
         self.chat_members_calls = []
@@ -44,6 +63,7 @@ class Backend:
         self.poll = "waiting"
         self.finish_error = None
         self.saver = None
+        self.linked_done = threading.Event()
 
     def prepare(self):
         pass
@@ -77,12 +97,29 @@ class Backend:
 
     def listen(self, on_message, on_link, stop):
         on_link("up")
+        self.linked_done.set()
         stop.wait()
 
-    def send(self, chat, text, root, mentions=()):
+    def react(self, msg_id, key):
+        if self.react_error:
+            raise self.react_error
+        self.reactions.append(("+", msg_id, key))
+
+    def unreact(self, msg_id, key):
+        self.reactions.append(("-", msg_id, key))
+
+    def owner_reactions(self, msg_ids):
+        self.reaction_lookups.append(list(msg_ids))
+        if self.reaction_error:
+            raise self.reaction_error
+        return {i: list(self.owner_reacted.get(i, [])) for i in msg_ids}
+
+    def send(self, chat, text, root, mentions=(), reply_in_thread=True):
         if self.send_error:
             raise self.send_error
         self.sent.append((chat, text, root) if not mentions else (chat, text, root, mentions))
+        self.sent_calls.append({"chat": chat, "text": text, "root": root, "mentions": list(mentions),
+                                "reply_in_thread": reply_in_thread})
         return self.send_result
 
     def create_chat(self, user):
@@ -135,9 +172,10 @@ class Hub:
         pass
 
 
-def message(msg_id, chat, position, sender="u_a", text="你好", kind="dm", at_me=False, msg_type="TEXT", at=None, root="", parent="", media=None):
+def message(msg_id, chat, position, sender="u_a", text="你好", kind="dm", at_me=False, msg_type="TEXT", at=None, root="", parent="", media=None, in_topic=False):
     return {"id": msg_id, "chat": chat, "chat_kind": kind, "position": position, "sender": sender, "type": msg_type, "text": text,
-            "at": at or time.time() - 60 + position, "root": root, "parent": parent, "at_me": at_me, "media": media or []}
+            "at": at or time.time() - 60 + position, "root": root, "parent": parent, "at_me": at_me, "media": media or [],
+            "in_topic": in_topic}
 
 
 class ConnectorTest(unittest.TestCase):
@@ -150,9 +188,12 @@ class ConnectorTest(unittest.TestCase):
         self.addCleanup(self.c.close)
 
     def sign_in(self):
+        self.backend.linked_done.clear()
         self.c._ready.set()
         self.backend.poll = "done"
         self.assertTrue(self.c.login_step({"step": "scan"})["done"])
+        self.assertTrue(self.backend.linked_done.wait(5))
+        self.c._catch_queue.join()
         self.addCleanup(lambda: None)
 
     def thing(self, thread):
@@ -171,6 +212,134 @@ class ConnectorTest(unittest.TestCase):
         self.c.on_message(message("m2", "c1", 2, sender=ME, text="好"))
         self.assertEqual(self.thing("c1")["done"], "replied")
 
+    def test_my_reaction_on_the_last_message_is_reported_as_evidence(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="收到请回复"))
+        self.backend.owner_reacted["m1"] = ["OK"]
+        thing = self.thing("c1")
+        self.assertNotIn("done", thing)
+        self.assertEqual(thing["owner_response"],
+                         {"kind": "reaction", "reaction": "OK", "on": "m1", "position": "reaction:m1:OK"})
+        self.assertEqual(self.backend.reaction_lookups, [["m1"]])
+
+    def test_reactions_are_cached_and_read_again_once_stale(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        self.thing("c1")
+        self.thing("c1")
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.backend.owner_reacted["m1"] = ["THUMBSUP"]
+        later = time.time() + 1000
+        with mock.patch("larkx_persona.connector.time.time", return_value=later):
+            thing = self.thing("c1")
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertEqual(thing["owner_response"]["reaction"], "THUMBSUP")
+
+    def test_no_reaction_of_mine_means_no_evidence(self):
+        self.sign_in()
+        # Other people's and cancelled reactions never reach owner_reactions: the backend lists only the user's own.
+        self.c.on_message(message("m1", "c1", 1))
+        self.assertNotIn("owner_response", self.thing("c1"))
+
+    def test_a_reaction_on_an_answered_message_does_not_count(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="问题一"))
+        self.c.on_message(message("m2", "c1", 2, sender=ME, text="答一"))
+        self.c.on_message(message("m3", "c1", 3, text="问题二"))
+        self.backend.owner_reacted["m1"] = ["OK"]
+        thing = self.thing("c1")
+        self.assertNotIn("owner_response", thing)
+        self.assertEqual(self.backend.reaction_lookups, [["m3"]])
+
+    def test_a_new_message_after_my_reaction_moves_the_thread_on(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="看一下"))
+        self.backend.owner_reacted["m1"] = ["OK"]
+        self.assertEqual(self.thing("c1")["owner_response"]["on"], "m1")
+        self.c.on_message(message("m2", "c1", 2, text="还有这个"))
+        thing = self.thing("c1")
+        self.assertEqual(thing["last"], "2")
+        # The reaction is still the user's newest answer to the conversation, on an older unanswered message.
+        self.assertEqual(thing["owner_response"]["position"], "reaction:m1:OK")
+        self.backend.owner_reacted["m2"] = ["DONE"]
+        with mock.patch("larkx_persona.connector.time.time", return_value=time.time() + 1000):
+            self.assertEqual(self.thing("c1")["owner_response"]["on"], "m2")
+
+    def test_a_failed_reaction_read_changes_nothing(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        self.backend.reaction_error = RuntimeError("gateway")
+        thing = self.thing("c1")
+        self.assertNotIn("owner_response", thing)
+        self.assertNotIn("done", thing)
+        self.backend.reaction_error = None
+        self.backend.owner_reacted["m1"] = ["OK"]
+        self.assertEqual(self.thing("c1")["owner_response"]["on"], "m1")
+
+    def test_reaction_reads_are_bounded_per_poll(self):
+        self.sign_in()
+        for i in range(30):
+            chat = "c%d" % i
+            for j in range(3):
+                self.c.on_message(message("m%d_%d" % (i, j), chat, j + 1))
+        self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertEqual(len(self.backend.reaction_lookups[0]), 20)
+
+    def test_every_candidate_is_read_in_turn(self):
+        # More candidates than one request takes: each poll reads the longest unread, so none is starved by the
+        # ones that happen to come first, even as earlier reads go stale again.
+        self.sign_in()
+        for i in range(30):
+            chat = "c%d" % i
+            for j in range(3):
+                self.c.on_message(message("m%d_%d" % (i, j), chat, j + 1))
+        t = time.time()
+        for k in range(5):
+            with mock.patch("larkx_persona.connector.time.time", return_value=t + k * 200):
+                self.c.inbox_collect({})
+        read = set(i for ids in self.backend.reaction_lookups for i in ids)
+        self.assertEqual(len(read), 90)
+
+    def test_plain_group_topics_are_not_looked_up(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
+        self.c.on_message(message("m1", "g1", 1, kind="group", text="大家看下"))
+        self.c.on_message(message("m2", "g2", 1, kind="group", text="@你 看下", at_me=True))
+        self.c.inbox_collect({})
+        self.assertEqual([i for ids in self.backend.reaction_lookups for i in ids], ["m2"])
+
+    def test_old_messages_are_read_again_less_often(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, at=time.time() - 86400))
+        self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=time.time() + 600):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        with mock.patch("larkx_persona.connector.time.time", return_value=time.time() + 2000):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+
+    def test_folded_group_noise_is_not_looked_up(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        self.thing("g1")
+        self.assertEqual(self.backend.reaction_lookups, [])
+
+    def test_my_reply_is_handed_over_with_its_words(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="初稿什么时候好"))
+        self.c.on_message(message("m2", "c1", 2, sender=ME, text="明天发你", parent="m1"))
+        self.c.on_message(message("m3", "c1", 3, sender=ME, text="今天在改"))
+        thing = self.thing("c1")
+        self.assertEqual(thing["done"], "replied")
+        self.assertNotIn("last", thing)
+        reply = thing["owner_response"]
+        self.assertEqual((reply["kind"], reply["text"], reply["position"]), ("reply", "明天发你\n今天在改", "3"))
+        self.assertNotIn("on", reply)
+        self.assertEqual(self.backend.reaction_lookups, [])
+
     def test_a_group_message_is_folded_and_a_mention_is_not(self):
         self.sign_in()
         self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
@@ -187,31 +356,114 @@ class ConnectorTest(unittest.TestCase):
         self.sign_in()
         self.backend.chats["g1"] = {"name": "安静群", "last_position": 0, "mute": "muted"}
         self.c.on_message(message("m1", "g1", 1, kind="group"))
-        self.backend.chat_info_calls.clear()
-        self.assertEqual(self.c.inbox_collect({})["things"], [])
+        # _name_chat already fetched chat_info for the new group and persisted its verified mute state.
+        self.assertEqual(self.backend.chat_info_calls, ["g1"])
         row = self.c.store.chat("g1")
         self.assertEqual(row["mute"], "muted")
         self.assertGreater(row["checked_at"], 0)
-        self.assertEqual(self.backend.chat_info_calls, ["g1"])
         self.assertEqual(self.c.inbox_collect({})["things"], [])
         self.assertEqual(self.backend.chat_info_calls, ["g1"])
         batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
         self.assertEqual(len(batches), 1)
         self.assertTrue(batches[0]["chat"]["muted"])
         self.assertEqual([m["id"] for m in batches[0]["messages"]], ["m1"])
+        self.assertEqual(self.backend.chat_info_calls, ["g1"])
 
-    def test_archive_chat_muted_is_present_only_when_known(self):
+    def test_archive_refreshes_unknown_group_mute_states_and_fails_closed(self):
         self.sign_in()
         for i, state in enumerate(("muted", "normal", "unknown")):
             chat = "g%d" % i
             self.backend.chats[chat] = {"name": "群%d" % i, "last_position": 0, "mute": state}
             self.c.on_message(message("m%d" % i, chat, 1, kind="group"))
-            self.c.store.mute_chat(chat, state, time.time())
+            # Simulate an unverified group (e.g. migrated store or failed initial naming lookup).
+            self.c.store.mute_chat(chat, "unknown", 0)
+        self.c.on_message(message("mdm", "d1", 1, kind="dm"))
+        self.backend.chat_info_calls.clear()
+
         batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
         by_id = {b["chat"]["id"]: b["chat"] for b in batches}
+        self.assertEqual(set(self.backend.chat_info_calls), {"g0", "g1", "g2"})
         self.assertIs(by_id["g0"]["muted"], True)
         self.assertIs(by_id["g1"]["muted"], False)
-        self.assertNotIn("muted", by_id["g2"])
+        # Still unknown after lookup -> fail closed so the hub never ingests it as an unmuted RuleGroup.
+        self.assertIs(by_id["g2"]["muted"], True)
+        self.assertNotIn("muted", by_id["d1"])
+        self.assertEqual(self.c.store.chat("g0")["mute"], "muted")
+        self.assertEqual(self.c.store.chat("g1")["mute"], "normal")
+        self.assertEqual(self.c.store.chat("g2")["mute"], "unknown")
+        self.assertGreater(self.c.store.chat("g2")["checked_at"], 0)
+
+    def test_archive_fails_closed_when_mute_lookup_fails_or_signed_out(self):
+        # Signed out: cannot query upstream; archive fails closed without marking checked_at fresh.
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        self.c.store.mute_chat("g1", "unknown", 0)
+        batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
+        self.assertIs(batches[0]["chat"]["muted"], True)
+        self.assertEqual(self.c.store.chat("g1")["checked_at"], 0)
+
+        # Signed in, but upstream lookup fails: falls back to unknown, backs off, and still reports muted=True.
+        self.sign_in()
+        self.backend.chats["g2"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.c.on_message(message("m2", "g2", 1, kind="group"))
+        self.c.store.mute_chat("g2", "unknown", 0)
+        with mock.patch.object(self.backend, "chat_info", side_effect=RuntimeError("offline")):
+            batches = self.c.archive_changes({"cursor": "1", "limit": 20})["batches"]
+        self.assertIs(batches[0]["chat"]["muted"], True)
+        row = self.c.store.chat("g2")
+        self.assertEqual(row["mute"], "unknown")
+        self.assertGreater(row["checked_at"], 0)
+
+    def test_archive_uses_batch_chat_infos_and_respects_refresh_cap(self):
+        self.sign_in()
+        batch_calls = []
+
+        def fake_chat_infos(chat_ids):
+            batch_calls.append(list(chat_ids))
+            return {cid: dict(self.backend.chats.get(cid, {"name": "", "last_position": 0, "mute": "unknown"}))
+                    for cid in chat_ids}
+
+        self.backend.chat_infos = fake_chat_infos
+        for i, state in enumerate(("normal", "muted", "normal")):
+            chat = "g%d" % i
+            self.backend.chats[chat] = {"name": "群%d" % i, "last_position": 0, "mute": state}
+            self.c.on_message(message("m%d" % i, chat, 1, kind="group", at=time.time() - 100 + i))
+            self.c.store.mute_chat(chat, "unknown", 0)
+        self.backend.chat_info_calls.clear()
+
+        with mock.patch("larkx_persona.connector.MUTE_REFRESH_MOST", 2):
+            batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
+        # One batch RPC covering at most MUTE_REFRESH_MOST chats (newest activity first when all checked_at=0).
+        self.assertEqual(len(batch_calls), 1)
+        self.assertEqual(batch_calls[0], ["g2", "g1"])
+        self.assertEqual(self.backend.chat_info_calls, [])
+        by_id = {b["chat"]["id"]: b["chat"] for b in batches}
+        self.assertIs(by_id["g2"]["muted"], False)
+        self.assertIs(by_id["g1"]["muted"], True)
+        # g0 exceeded the per-call cap and remained unknown -> fails closed as muted=True rather than leaking.
+        self.assertIs(by_id["g0"]["muted"], True)
+        self.assertEqual(self.c.store.chat("g0")["mute"], "unknown")
+
+    def test_mute_state_changes_refresh_within_shortened_window_including_older_chats(self):
+        self.sign_in()
+        self.assertLessEqual(connector_mod.MUTE_REFRESH_SECONDS, 300)
+        stale_at = time.time() - connector_mod.MUTE_REFRESH_SECONDS - 1
+        old_msg_at = time.time() - (connector_mod.INBOX_DAYS + 2) * 86400
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.c.on_message(message("m1", "g1", 1, kind="group", at=old_msg_at))
+        self.c.store.mute_chat("g1", "normal", stale_at)
+        # User mutes the group after >INBOX_DAYS of inactivity: archive_changes refreshes it before reporting.
+        self.backend.chats["g1"]["mute"] = "muted"
+        batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
+        self.assertIs(batches[0]["chat"]["muted"], True)
+        self.assertEqual(self.c.store.chat("g1")["mute"], "muted")
+
+        # User unmutes the group: after the shortened refresh window, archive_changes reports muted=False.
+        self.c.store.mute_chat("g1", "muted", time.time() - connector_mod.MUTE_REFRESH_SECONDS - 1)
+        self.backend.chats["g1"]["mute"] = "normal"
+        self.c.on_message(message("m2", "g1", 2, kind="group"))
+        batches = self.c.archive_changes({"cursor": "1", "limit": 20})["batches"]
+        self.assertIs(batches[0]["chat"]["muted"], False)
+        self.assertEqual(self.c.store.chat("g1")["mute"], "normal")
 
     def test_a_mention_in_a_muted_group_is_still_triaged(self):
         self.sign_in()
@@ -290,6 +542,80 @@ class ConnectorTest(unittest.TestCase):
         # The hub requires the preview at the end of the context to rule out a clipped preview.
         self.assertTrue(thing["context"].strip().endswith(thing["preview"].strip()))
 
+    def test_last_text_keeps_a_keyword_that_the_preview_cuts_off(self):
+        self.sign_in()
+        text = "Please review the change below.\n" + "x" * 200 + "\nhttps://git.example.com/group/repo/-/merge_requests/1"
+        self.assertGreater(text.index("merge_requests"), 200)
+        self.c.on_message(message("m1", "c1", 1, text=text))
+        thing = self.thing("c1")
+        self.assertEqual(thing["preview"], text[:200])
+        self.assertNotIn("merge_requests", thing["preview"])
+        self.assertEqual(thing["last_text"], text)
+        self.assertIn("merge_requests", thing["last_text"])
+
+    def test_last_text_is_cut_to_4000_characters(self):
+        self.sign_in()
+        text = "a" * 4000 + "b" * 1000
+        self.c.on_message(message("m1", "c1", 1, text=text))
+        thing = self.thing("c1")
+        self.assertEqual(thing["last_text"], text[:4000])
+        self.assertEqual(len(thing["last_text"]), 4000)
+        self.assertEqual(thing["preview"], text[:200])
+
+    def test_last_text_is_only_the_newest_message(self):
+        self.sign_in()
+        older = "Ready for review: https://git.example.com/group/repo/-/merge_requests/1"
+        self.c.on_message(message("m1", "c1", 1, text=older))
+        self.c.on_message(message("m2", "c1", 2, text="Thanks, I will look at it after lunch."))
+        thing = self.thing("c1")
+        self.assertIn(older, thing["context"])
+        self.assertEqual(thing["last_text"], "Thanks, I will look at it after lunch.")
+        self.assertNotIn("merge_requests", thing["last_text"])
+
+    def test_a_newest_message_without_text_sends_no_last_text(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="", msg_type="IMAGE", media=[{"kind": "image", "key": "k"}]))
+        thing = self.thing("c1")
+        self.assertEqual(thing["preview"], "")
+        self.assertNotIn("last_text", thing)
+
+    def test_a_settled_thread_sends_no_last_text(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="Ready for review: https://git.example.com/group/repo/-/merge_requests/1"))
+        self.c.on_message(message("m2", "c1", 2, sender=ME, text="Merged https://git.example.com/group/repo/-/merge_requests/1"))
+        thing = self.thing("c1")
+        self.assertEqual(thing["done"], "replied")
+        self.assertEqual(thing["owner_response"]["kind"], "reply")
+        self.assertNotIn("last_text", thing)
+
+    def test_a_folded_group_message_still_carries_last_text(self):
+        self.sign_in()
+        # No mute state from the server: the group stays "unknown", so its plain messages are folded as noise.
+        self.backend.chats["g1"] = {"name": "Project group", "last_position": 0}
+        text = "Nightly build notes.\n" + "x" * 200 + "\nhttps://git.example.com/group/repo/-/merge_requests/1"
+        self.assertGreater(text.index("merge_requests"), 200)
+        self.c.on_message(message("m1", "g1", 1, kind="group", text=text))
+        thing = self.thing("g1")
+        self.assertEqual((thing["kind"], thing["tier"]), ("group", "noise"))
+        self.assertEqual(thing["preview"], text[:200])
+        self.assertNotIn("merge_requests", thing["preview"])
+        self.assertEqual(thing["last_text"], text)
+
+    def test_a_topic_mention_carries_only_the_newest_message_as_last_text(self):
+        self.sign_in()
+        older = "First draft: https://git.example.com/group/repo/-/merge_requests/1"
+        newest = "Updated after review.\n" + "y" * 200 + "\nhttps://git.example.com/group/repo/-/merge_requests/2"
+        self.assertGreater(newest.index("merge_requests"), 200)
+        self.c.on_message(message("q1", "g1", 1, kind="group", root="q1", text=older))
+        self.c.on_message(message("q2", "g1", 2, kind="group", root="q1", at_me=True, text=newest))
+        thing = self.thing("g1:q1")
+        self.assertEqual(thing["kind"], "mention")
+        self.assertEqual(thing["preview"], newest[:200])
+        self.assertNotIn("merge_requests", thing["preview"])
+        self.assertEqual(thing["last_text"], newest)
+        self.assertIn(older, thing["context"])
+        self.assertNotIn("merge_requests/1", thing["last_text"])
+
     def test_only_same_topic_reply_settles_even_after_interleaved_activity(self):
         self.sign_in()
         self.c.on_message(message("q1", "g1", 1, kind="group", at_me=True, root="q1"))
@@ -326,11 +652,37 @@ class ConnectorTest(unittest.TestCase):
         self.sign_in()
         normalized = normalize({"msg_id": "q1", "chat_id": "g1", "chat_type": 2, "scope": "topic",
                                 "msg_type_name": "TEXT", "position": 1, "content": "Can you help?",
-                                "at_me": True}, lambda *_: "")
+                                "at_me": True, "create_time": time.time() - 60 + 1}, lambda *_: "")
         self.c.on_message(normalized)
         self.assertEqual(self.thing("g1:q1")["last"], "1")
         self.c.on_message(message("q2", "g1", 2, kind="group", root="q1"))
         self.assertEqual(self.thing("g1:q1")["last"], "2")
+
+    def test_topic_replies_with_a_shared_non_positive_position_update_the_item(self):
+        # Feishu gives every reply in a topic the same non-positive position; only main-chat messages count up.
+        self.sign_in()
+        base = time.time() - 600
+        self.c.on_message(message("m1", "g1", 10, kind="group", text="Main chat note", at=base))
+        self.c.on_message(message("t1", "g1", 11, kind="group", text="Topic question", at=base + 10))
+        self.c.on_message(message("r1", "g1", -3, kind="group", text="First reply", at=base + 20, root="t1"))
+        self.c.on_message(message("m2", "g1", 12, kind="group", text="Later main chat note", at=base + 30))
+        self.c.on_message(message("r2", "g1", -3, kind="group", text="Second reply", at=base + 40, root="t1", at_me=True))
+
+        topics = self.c.store.inbox_topics("g1", 0, 8)
+        self.assertEqual([m["id"] for m in topics["t1"]], ["t1", "r1", "r2"])
+        self.assertEqual([m["id"] for m in topics[""]], ["m1", "m2"])
+
+        thing = self.thing("g1:t1")
+        self.assertEqual(thing["last"], "r2")
+        self.assertEqual(thing["kind"], "mention")
+        self.assertEqual(thing["preview"], "Second reply")
+        self.assertEqual(self.thing("g1")["last"], "12")
+
+        self.c.on_message(message("r3", "g1", -3, kind="group", sender="u_b", text="Third reply", at=base + 50, root="t1"))
+        thing = self.thing("g1:t1")
+        self.assertEqual(thing["last"], "r3")
+        self.assertEqual(thing["preview"], "Third reply")
+        self.assertIn({"key": "sender", "value": "u_b", "name": thing["sender"]}, thing["tags"])
 
     def test_a_stale_mute_state_is_refreshed_and_a_failure_falls_back_to_unknown(self):
         self.sign_in()
@@ -366,6 +718,25 @@ class ConnectorTest(unittest.TestCase):
             self.c.inbox_collect({})
             self.assertEqual(len(self.backend.chat_info_calls), 4)
         self.assertTrue(all(self.c.store.chat("g%d" % i)["mute"] == "unknown" for i in range(4)))
+
+    def test_inbox_mute_refresh_prioritizes_unknown_and_longest_unchecked_first(self):
+        self.sign_in()
+        now = time.time()
+        for i in range(3):
+            chat = "g%d" % i
+            self.backend.chats[chat] = {"name": "群%d" % i, "last_position": 0, "mute": "normal"}
+            self.c.on_message(message("m%d" % i, chat, 1, kind="group", at=now - 100 + i))
+        # g0: known but oldest checked; g1: known and newer stale; g2: unknown.
+        self.c.store.mute_chat("g0", "normal", now - 2000)
+        self.c.store.mute_chat("g1", "normal", now - 500)
+        self.c.store.mute_chat("g2", "unknown", now - 400)
+        self.backend.chat_info_calls.clear()
+
+        with mock.patch("larkx_persona.connector.MUTE_REFRESH_MOST", 2):
+            self.c.inbox_collect({})
+            self.assertEqual(self.backend.chat_info_calls, ["g2", "g0"])
+            self.c.inbox_collect({})
+            self.assertEqual(self.backend.chat_info_calls, ["g2", "g0", "g1"])
 
     def test_an_old_chat_database_gets_unknown_mute_state(self):
         path = os.path.join(self.dir.name, "before-mute.db")
@@ -617,17 +988,97 @@ class ConnectorTest(unittest.TestCase):
             self.c.inbox_reply({"thread": "c1", "text": "好", "client_id": "k1"})
         self.assertEqual(self.backend.sent, [])
 
+    def test_explicit_send_rejection_reports_reason_and_releases_dedup_key(self):
+        self.sign_in()
+        self.backend.send_error = SendRejectedError(code=230001, message="topic flag required")
+        args = {"chat": "c1", "text": "新话题"}
+        with self.assertRaises(RpcError) as e:
+            self.c.actions_do({"name": "larkx_send", "args": args, "request_id": "r_rej"})
+        self.assertIn("飞书拒收", e.exception.message)
+        self.assertIn("code=230001", e.exception.message)
+        self.assertIn("topic flag required", e.exception.message)
+        self.assertIn("没有发出", e.exception.message)
+        self.assertNotIn("不要重发", e.exception.message)
+        self.assertFalse(self.c.store.claimed("action:r_rej"))
+
+        # Once the rejection cause is fixed, the same request_id is not stuck and can succeed.
+        self.backend.send_error = None
+        self.assertEqual(
+            self.c.actions_do({"name": "larkx_send", "args": args, "request_id": "r_rej"}),
+            {"text": "已发出（m_new）。"},
+        )
+        self.assertEqual(self.backend.sent, [("c1", "新话题", None)])
+
+        # Same for inbox_reply: explicit rejection releases client_id so a retry succeeds.
+        self.backend.send_error = SendRejectedError(code=4002, message="muted in group")
+        with self.assertRaises(RpcError) as e:
+            self.c.inbox_reply({"thread": "c1", "text": "回复", "client_id": "k_rej"})
+        self.assertIn("飞书拒收", e.exception.message)
+        self.assertIn("code=4002", e.exception.message)
+        self.assertNotIn("不要重发", e.exception.message)
+        self.assertFalse(self.c.store.claimed("reply:k_rej"))
+        self.backend.send_error = None
+        self.assertEqual(self.c.inbox_reply({"thread": "c1", "text": "回复", "client_id": "k_rej"}), {})
+        self.assertEqual(len(self.backend.sent), 2)
+
     def test_a_reply_goes_out_once_per_client_id(self):
         self.sign_in()
         for _ in range(2):
             self.assertEqual(self.c.inbox_reply({"thread": "c1", "text": "好", "client_id": "k1"}), {})
         self.assertEqual(self.backend.sent, [("c1", "好", None)])
 
+    def test_inbox_reply_forwards_explicit_mentions_and_refuses_invalid(self):
+        self.sign_in()
+        mentions = [{"id": "7001", "name": "Alice"}, {"id": "7002", "name": "Bob"}]
+        self.assertEqual(self.c.inbox_reply({"thread": "c1", "text": "@Alice done, @Bob sync", "mentions": mentions, "client_id": "k_m1"}), {})
+        self.assertEqual(self.backend.sent, [("c1", "@Alice done, @Bob sync", None, mentions)])
+        for bad in ([{"id": "ou_wrong", "name": "Alice"}], [{"id": "7001", "name": "Charlie"}]):
+            with self.assertRaises(RpcError) as e:
+                self.c.inbox_reply({"thread": "c1", "text": "@Alice done", "mentions": bad, "client_id": "k_bad"})
+            self.assertEqual(e.exception.code, "invalid_params")
+        for masked in ("See `@Alice`", "```\n@Alice\n```", "[ping @Alice](https://example.com/a)"):
+            with self.assertRaises(RpcError) as e:
+                self.c.inbox_reply({"thread": "c1", "text": masked, "mentions": [{"id": "7001", "name": "Alice"}], "client_id": "k_masked"})
+            self.assertEqual(e.exception.code, "invalid_params")
+        self.assertEqual(len(self.backend.sent), 1)
+
     def test_a_reply_to_a_topic_stays_in_it(self):
         self.sign_in()
-        self.c.on_message(message("m2", "g1", 2, kind="group", root="m1"))
+        self.c.on_message(message("m2", "g1", 2, kind="group", root="m1", in_topic=True))
         self.c.actions_do({"name": "larkx_send", "args": {"chat": "g1", "text": "好", "reply_to": "m2"}, "request_id": "r1"})
         self.assertEqual(self.backend.sent, [("g1", "好", "m1")])
+
+    def test_inbox_reply_stays_in_the_topic_started_by_a_main_stream_quote(self):
+        self.sign_in()
+        base = time.time() - 60
+        self.c.on_message(message("m_old", "g1", 1, kind="group", text="Earlier message", at=base))
+        self.c.on_message(message("m_root", "g1", 2, kind="group", text="Main-stream quote", at=base + 1,
+                                  root="m_old", parent="m_old", in_topic=False))
+        self.c.on_message(message("m_child", "g1", -3, kind="group", text="Topic reply", at=base + 2,
+                                  root="m_root", parent="m_root", in_topic=True))
+        thing = self.thing("g1:m_root")
+        self.assertEqual(thing["last"], "m_child")
+        self.c.inbox_reply({"thread": thing["thread"], "last": thing["last"], "text": "Inbox reply", "client_id": "r1"})
+        self.c.actions_do({"name": "larkx_send", "request_id": "r2",
+                           "args": {"chat": "g1", "text": "Action reply", "reply_to": "m_root"}})
+        self.assertEqual(self.backend.sent, [("g1", "Inbox reply", "m_root"), ("g1", "Action reply", "m_root")])
+
+    def test_larkx_send_resolves_reply_to_using_topic_membership(self):
+        self.sign_in()
+        self.backend.is_thread_chat = lambda chat: chat == "g_topic"
+        for target, expected_root in (
+            (message("m_quote", "g1", 2, kind="group", root="m_old", in_topic=False), "m_quote"),
+            (message("dm_quote", "c1", 2, root="dm_old", in_topic=None), "dm_quote"),
+            (message("m_plain", "g1", 3, kind="group"), "m_plain"),
+            (message("dm_legacy", "c1", -3, root="dm_root"), "dm_root"),
+            (message("tg_reply", "g_topic", 2, kind="group", root="tg_root"), "tg_root"),
+            (message("m_zero", "g1", 4, kind="group", root="0", in_topic=True), "m_zero"),
+        ):
+            with self.subTest(target=target["id"]):
+                self.c.on_message(target)
+                args = {"chat": target["chat"], "text": "Noted", "reply_to": target["id"]}
+                self.c.actions_do({"name": "larkx_send", "args": args, "request_id": target["id"]})
+                self.assertEqual(self.backend.sent[-1], (target["chat"], "Noted", expected_root))
 
     def test_larkx_messages_includes_ids_and_topic_linkage_while_inbox_context_stays_clean(self):
         self.sign_in()
@@ -664,7 +1115,7 @@ class ConnectorTest(unittest.TestCase):
         self.sign_in()
         self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
         self.c.on_message(message("m1", "g1", 1, kind="group", text="周五开会吗"))
-        self.c.on_message(message("m2", "g1", 2, kind="group", text="三点可以", root="m1", parent="m1"))
+        self.c.on_message(message("m2", "g1", -3, kind="group", text="三点可以", root="m1", parent="m1", in_topic=True))
 
         text = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "g1"}})["text"]
         match = re.search(r"^\[id=([^\s\]]+)[^\]]*\] [^\n]*三点可以$", text, re.MULTILINE)
@@ -770,6 +1221,112 @@ class ConnectorTest(unittest.TestCase):
         kept = [m["id"] for m in self.c.store.after(0, 10)]
         # m1 is old and archived; m2 is recent; m3 is old but the hub has not confirmed it yet.
         self.assertEqual(kept, ["m2", "m3"])
+
+    def test_normalize_retention_days_bounds_and_invalid_values(self):
+        self.assertEqual(normalize_retention_days(1), 1)
+        self.assertEqual(normalize_retention_days(7), 7)
+        self.assertEqual(normalize_retention_days(30), 30)
+        self.assertEqual(normalize_retention_days(365), 365)
+        for bad in (None, 0, -5, 366, True, False, "7", 7.5):
+            self.assertEqual(normalize_retention_days(bad), KEEP_DAYS, repr(bad))
+
+    def test_initialize_hands_message_retention_days_to_connector(self):
+        def init_days(config):
+            with tempfile.TemporaryDirectory() as data_dir, mock.patch.object(Connector, "start"):
+                plugin = main_mod.Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: Backend())
+                plugin.initialize({"protocol": main_mod.PROTOCOL, "extension": {"data_dir": data_dir}, "config": config})
+                try:
+                    return plugin.connector.retention_days
+                finally:
+                    plugin.connector.close()
+
+        self.assertEqual(init_days({}), KEEP_DAYS)
+        self.assertEqual(init_days({"message_retention_days": 7}), 7)
+        self.assertEqual(init_days({"message_retention_days": 0}), KEEP_DAYS)
+        self.assertEqual(init_days({"message_retention_days": True}), KEEP_DAYS)
+
+    def test_old_messages_are_pruned_without_archive_and_wiped_from_disk(self):
+        self.sign_in()
+        self.c.retention_days = 7
+        sentinel = "EXPIRED_LOCAL_PLAINTEXT_SENTINEL_94817"
+        old = time.time() - 9 * 86400
+        recent = time.time() - 2 * 86400
+        self.c.on_message(message("m_old", "c1", 1, text=sentinel, at=old))
+        self.c.on_message(message("m_new", "c1", 2, text="keep me", at=recent))
+        db_path = os.path.join(self.dir.name, "x.db")
+        with open(db_path, "rb") as f:
+            self.assertIn(sentinel.encode(), f.read())
+
+        self.c._prune()
+        kept = [m["id"] for m in self.c.store.after(0, 10)]
+        self.assertEqual(kept, ["m_new"])
+        # PRAGMA secure_delete = ON + VACUUM removes deleted plaintext bytes from the SQLite file on disk.
+        with open(db_path, "rb") as f:
+            self.assertNotIn(sentinel.encode(), f.read())
+
+    def test_archive_idle_falls_back_to_age_pruning(self):
+        self.sign_in()
+        self.c.retention_days = 7
+        old = time.time() - 10 * 86400
+        self.c.on_message(message("m1", "c1", 1, at=old))
+        self.c.on_message(message("m2", "c1", 2))
+        first = self.c.archive_changes({"cursor": "", "limit": 20})
+        self.c.on_message(message("m3", "c2", 1, at=old))
+        self.c.archive_changes({"cursor": first["next"], "limit": 20})
+        # While archiving is active, unarchived m3 is kept even though it is older than 7 days.
+        self.assertEqual([m["id"] for m in self.c.store.after(0, 10)], ["m2", "m3"])
+
+        # Once archiving has been idle past ARCHIVE_IDLE_SECONDS, periodic pruning deletes m3 by age.
+        self.c._last_archive_at = time.time() - ARCHIVE_IDLE_SECONDS - 1
+        self.c._last_prune = time.time() - PRUNE_SECONDS - 1
+        self.c._prune()
+        self.assertEqual([m["id"] for m in self.c.store.after(0, 10)], ["m2"])
+
+    def test_persisted_archive_cursor_protects_unarchived_rows_across_restart(self):
+        self.sign_in()
+        old = time.time() - 10 * 86400
+        self.c.on_message(message("m1", "c1", 1, at=old))
+        self.c.on_message(message("m2", "c1", 2))
+        first = self.c.archive_changes({"cursor": "", "limit": 20})
+        self.c.on_message(message("m3", "c2", 1, at=old))
+        self.c.archive_changes({"cursor": first["next"], "limit": 20})
+        # Simulate a restart with a shorter retention window while archiving is still active.
+        restarted = Connector(self.backend, self.c.store, self.hub, retention_days=7)
+        restarted._prune()
+        self.assertEqual([m["id"] for m in restarted.store.after(0, 10)], ["m2", "m3"])
+
+    def test_announce_prunes_after_startup_grace_and_stops_on_close(self):
+        old = time.time() - 10 * 86400
+        c = Connector(Backend(), self.c.store, self.hub, retention_days=7)
+        c.on_message(message("m_old", "c1", 1, at=old))
+        c.on_message(message("m_new", "c1", 2))
+        c._dirty.clear()
+        with mock.patch.object(connector_mod, "ARCHIVE_IDLE_SECONDS", 0.05), \
+                mock.patch.object(connector_mod, "PRUNE_SECONDS", 0.05), \
+                mock.patch.object(connector_mod, "CHANGED_SECONDS", 0.01):
+            t = threading.Thread(target=c._announce, daemon=True)
+            t.start()
+            deadline = time.time() + 2.0
+            while time.time() < deadline:
+                if [m["id"] for m in c.store.after(0, 10)] == ["m_new"]:
+                    break
+                time.sleep(0.01)
+            self.assertEqual([m["id"] for m in c.store.after(0, 10)], ["m_new"])
+            with c._worker_lock:
+                c._closed = True
+                c._close_event.set()
+                c._dirty.set()
+            t.join(2.0)
+            self.assertFalse(t.is_alive())
+
+    def test_announce_respects_startup_grace_when_message_arrives_early(self):
+        old = time.time() - 10 * 86400
+        c = Connector(Backend(), self.c.store, self.hub, retention_days=7)
+        c._started_at = time.time()
+        c.on_message(message("m_old", "c1", 1, at=old))
+        c._prune()
+        # Still inside ARCHIVE_IDLE_SECONDS after startup with no archive cursor yet: do not prune early.
+        self.assertEqual([m["id"] for m in c.store.after(0, 10)], ["m_old"])
 
     def test_a_page_of_a_pruned_chat_comes_from_the_server(self):
         self.sign_in()
@@ -897,6 +1454,22 @@ class ConnectorTest(unittest.TestCase):
         self.assertEqual(json.loads(base64.b64decode(self.hub.saved)), {"cookies": {"session": "s"}})
         self.assertEqual(self.c.status({})["state"], "ok")
         self.assertFalse(any(f.endswith(".json") for f in os.listdir(self.dir.name)))
+
+    def test_status_is_starting_while_preparing_runtime(self):
+        st = self.c.status({})
+        self.assertEqual(st, {"state": "starting", "error": "正在准备运行环境，第一次要一两分钟。"})
+        self.assertEqual(
+            self.c.tools_call({"name": "larkx_status"}),
+            {"text": "飞书: 正在准备运行环境，第一次要一两分钟。"},
+        )
+
+    def test_status_is_error_when_runtime_boot_fails(self):
+        self.backend.prepare = lambda: (_ for _ in ()).throw(RuntimeError("pip failed"))
+        self.c._boot()
+        st = self.c.status({})
+        self.assertEqual(st["state"], "error")
+        self.assertIn("运行环境没装好", st["error"])
+        self.assertTrue(st["guide"])
 
     def test_the_qr_is_the_same_until_it_expires(self):
         self.c._ready.set()
@@ -1060,7 +1633,13 @@ class NormalizeTest(unittest.TestCase):
         out = b""
         for number, value in fields:
             raw = value.encode()
-            out += bytes([number << 3 | 2, len(raw)]) + raw
+            n = len(raw)
+            varint = bytearray()
+            while n >= 0x80:
+                varint.append((n & 0x7F) | 0x80)
+                n >>= 7
+            varint.append(n)
+            out += bytes([number << 3 | 2]) + bytes(varint) + raw
         return out
 
     def rich(self, *elements):
@@ -1348,6 +1927,43 @@ class NormalizeTest(unittest.TestCase):
         self.assertEqual(_channel_routing(reply, topics=False), {"chat_id": "g1"})
         self.assertEqual(_channel_routing(topic_group_chat_scope, topics=False), {"chat_id": "g_topic"})
         self.assertEqual(_channel_routing(dm_with_thread, topics=False), {"chat_id": "c_dm", "chat_kind": "direct"})
+
+    def test_tag49_markdown_readback_preserves_suffix_and_blocks_agent_loop(self):
+        body = (
+            "/agent echo\n"
+            "## Report\n"
+            "- `foo_bar` check [docs](https://example.com/a)\n"
+            "<script>alert(1)</script> [xss](javascript:alert(1))\n\n"
+            + AGENT_SUFFIX
+        )
+        data = self.rich((49, self.prop((1, body))))
+        m = normalize({"msg_id": "21", "chat_id": "c1", "msg_type": 2, "msg_type_name": "POST", "content": "[富文本]", "content_data": data}, self.key)
+        self.assertTrue(m["text"].rstrip().endswith(AGENT_SUFFIX))
+        self.assertIn("## Report", m["text"])
+        self.assertIn("[docs](https://example.com/a)", m["markdown"])
+        self.assertNotIn("<script>", m["markdown"])
+        self.assertNotIn("javascript:", m["markdown"])
+        fake_conn = type("C", (), {"suffix": AGENT_SUFFIX, "prefix": AGENT_PREFIX, "mention": True,
+                                   "store": type("S", (), {"claimed": lambda *_: False})()})()
+        self.assertIsNone(Connector._agent_request(fake_conn, m, ME))
+
+    def test_tag49_mixed_with_at_and_links_keeps_mention_spans_aligned(self):
+        nodes = {
+            "md1": self.node(49, fields=((1, "## Status\n- **done**"),)),
+            "p1": self.node(3, children=("at1", "t1", "a1")),
+            "at1": self.node(5, fields=((1, "7001"), (2, "@Example"))),
+            "t1": self.node(1, " see "),
+            "a1": self.node(6, fields=((1, "https://example.com/b"), (2, "docs"))),
+            "md2": self.node(49, fields=((1, AGENT_SUFFIX),)),
+        }
+        data = self.tree(("md1", "p1", "md2"), nodes)
+        m = normalize({"msg_id": "22", "chat_id": "c1", "msg_type": 2, "msg_type_name": "POST", "content": "[富文本]", "content_data": data}, self.key)
+        self.assertTrue(m["text"].endswith(AGENT_SUFFIX))
+        self.assertIn("docs https://example.com/b", m["text"])
+        self.assertEqual(len(m["mentions"]), 1)
+        span = m["mentions"][0]
+        self.assertEqual(span["id"], "7001")
+        self.assertEqual(m["text"][span["start"]:span["end"]], "@Example")
 
 
 if __name__ == "__main__":

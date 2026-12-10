@@ -259,6 +259,8 @@ func rpcErrorText(t text, err error) string {
 func dirErrorText(t text, raw string) string {
 	msg := strings.ToLower(strings.TrimSpace(raw))
 	switch {
+	case strings.HasPrefix(msg, hookProbeFailed):
+		return t.dirHookProbe
 	case strings.Contains(msg, "permission denied"):
 		return t.dirPerm
 	case strings.Contains(msg, "not an absolute path"):
@@ -315,6 +317,7 @@ type text struct {
 	title, noMachines, noMachinesHint, unreachable, offline, installed, notInstalled, none, subagent, recent, footer string
 	rpcTimeout, rpcOffline, rpcError                                                                                 string
 	dirNotAbs, dirNoHome, dirMissing, dirBadJSON, dirBadHooks, dirPerm, dirReadErr, dirWriteErr, dirError            string
+	dirHookProbe                                                                                                     string
 }
 
 func texts(locale string) text {
@@ -330,7 +333,8 @@ func texts(locale string) text {
 			dirNotAbs: "Path must be absolute", dirNoHome: "Cannot determine home directory", dirMissing: "Directory does not exist",
 			dirBadJSON: "Settings file is not a valid JSON object (left unchanged)", dirBadHooks: "Settings file has an invalid hooks structure (left unchanged)",
 			dirPerm: "Permission denied accessing settings file", dirReadErr: "Cannot read settings file", dirWriteErr: "Cannot write settings file",
-			dirError: "Could not install hook in this directory",
+			dirError:     "Could not install hook in this directory",
+			dirHookProbe: "Hook could not start on this computer",
 		}
 	case strings.HasPrefix(locale, "ja"):
 		return text{
@@ -343,7 +347,8 @@ func texts(locale string) text {
 			dirNotAbs: "絶対パスを指定してください", dirNoHome: "ホームディレクトリを取得できません", dirMissing: "ディレクトリが存在しません",
 			dirBadJSON: "設定ファイルが有効な JSON オブジェクトではありません（変更していません）", dirBadHooks: "設定ファイルの hooks 構造が無効です（変更していません）",
 			dirPerm: "設定ファイルへのアクセス権限がありません", dirReadErr: "設定ファイルを読み込めません", dirWriteErr: "設定ファイルを書き込めません",
-			dirError: "このディレクトリに hook を設定できませんでした",
+			dirError:     "このディレクトリに hook を設定できませんでした",
+			dirHookProbe: "このコンピュータで hook を起動できませんでした",
 		}
 	}
 	return text{
@@ -356,6 +361,7 @@ func texts(locale string) text {
 		dirNotAbs: "路径必须是绝对路径", dirNoHome: "无法获取家目录", dirMissing: "目录不存在",
 		dirBadJSON: "配置文件不是有效的 JSON 对象（未修改）", dirBadHooks: "配置文件的 hooks 结构无效（未修改）",
 		dirPerm: "没有读写配置文件的权限", dirReadErr: "无法读取配置文件", dirWriteErr: "无法写入配置文件",
-		dirError: "无法在此目录安装 hook",
+		dirError:     "无法在此目录安装 hook",
+		dirHookProbe: "此电脑无法启动 hook",
 	}
 }

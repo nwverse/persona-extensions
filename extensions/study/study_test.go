@@ -546,3 +546,61 @@ func TestDailyReminder(t *testing.T) {
 		t.Fatal("reminded while turned off")
 	}
 }
+
+func TestDailyReminderWaitsForDueAndSendSuccess(t *testing.T) {
+	a := testApp(t, &fakeHub{}, defaults()) // 20:00 Asia/Shanghai is 12:00 UTC
+	var sent []notice
+	failSend := false
+	a.notify = func(_ context.Context, n notice) error {
+		if failSend {
+			return errors.New("hub unavailable")
+		}
+		sent = append(sent, n)
+		return nil
+	}
+
+	// At remind_at with zero due cards, LastRemind must stay unset and disk state untouched.
+	a.now = func() time.Time { return time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC) }
+	if err := a.tick(t.Context()); err != nil {
+		t.Fatalf("tick with no due cards failed: %v", err)
+	}
+	if a.st.LastRemind != "" {
+		t.Fatalf("LastRemind set without due cards: %q", a.st.LastRemind)
+	}
+	if _, err := os.Stat(a.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state file written on empty tick: %v", err)
+	}
+
+	// Cards become due later that evening; a transient notify failure must not consume the day's reminder.
+	if n, err := a.addDirect([]cardText{{Front: "Q", Back: "A"}}, Source{Kind: srcManual}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	failSend = true
+	a.now = func() time.Time { return time.Date(2026, 11, 26, 12, 15, 0, 0, time.UTC) }
+	if err := a.tick(t.Context()); err == nil {
+		t.Fatal("expected tick error when notify fails")
+	}
+	if a.st.LastRemind != "" {
+		t.Fatalf("LastRemind persisted despite failed notify: %q", a.st.LastRemind)
+	}
+
+	// Next tick succeeds, delivers once, and persists LastRemind for the day.
+	failSend = false
+	a.now = func() time.Time { return time.Date(2026, 11, 26, 12, 16, 0, 0, time.UTC) }
+	if err := a.tick(t.Context()); err != nil {
+		t.Fatalf("retry tick failed: %v", err)
+	}
+	if len(sent) != 1 || !strings.Contains(sent[0].Body, "1 张") {
+		t.Fatalf("expected 1 reminder after retry, got %+v", sent)
+	}
+	saved, err := loadState(a.path)
+	if err != nil || saved.LastRemind != "2026-11-26" {
+		t.Fatalf("saved LastRemind = %q, err = %v", saved.LastRemind, err)
+	}
+
+	// Subsequent tick on the same day does not resend.
+	a.now = func() time.Time { return time.Date(2026, 11, 26, 12, 17, 0, 0, time.UTC) }
+	if err := a.tick(t.Context()); err != nil || len(sent) != 1 {
+		t.Fatalf("unexpected resend: len=%d err=%v", len(sent), err)
+	}
+}

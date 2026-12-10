@@ -74,18 +74,19 @@ type hubAPI interface {
 }
 
 type app struct {
-	done   map[string]map[string]any // actions.do results by action name and request id
-	busy   map[string]chan struct{}  // actions.do requests running now, by the same key
-	mu     sync.Mutex
-	cfg    config
-	st     state
-	path   string
-	sched  scheduler
-	hub    hubAPI
-	notion *notionClient
-	notify func(ctx context.Context, n notice) error
-	now    func() time.Time
-	loc    *time.Location
+	done      map[string]map[string]any // actions.do results by action name and request id
+	busy      map[string]chan struct{}  // actions.do requests running now, by the same key
+	mu        sync.Mutex
+	reminding bool
+	cfg       config
+	st        state
+	path      string
+	sched     scheduler
+	hub       hubAPI
+	notion    *notionClient
+	notify    func(ctx context.Context, n notice) error
+	now       func() time.Time
+	loc       *time.Location
 }
 
 func openApp(dataDir string, cfg config, notionSecret string, hub hubAPI, tz string) (*app, error) {
@@ -129,13 +130,19 @@ func (a *app) changed() {
 		return
 	}
 	due := len(queue(a.st, a.now(), a.loc, a.cfg.NewPerDay))
+	drafts := len(a.st.Drafts)
 	go func() {
 		badge, tone := "", ""
 		if due > 0 {
 			badge, tone = fmt.Sprint(due), wire.ToneCaution
+		} else if drafts > 0 {
+			badge, tone = fmt.Sprint(drafts), wire.ToneNeutral
 		}
 		if err := a.hub.Badge(pageID, badge, tone); err != nil {
 			log.Printf("学习：角标没更新：%v", err)
+		}
+		if err := a.hub.Invalidate(overviewCardID); err != nil {
+			log.Printf("学习：概况卡片没刷新：%v", err)
 		}
 		if err := a.hub.Invalidate(widgetID); err != nil {
 			log.Printf("学习：小组件没刷新：%v", err)

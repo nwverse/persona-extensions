@@ -50,9 +50,24 @@ func secretsCall(t *testing.T, a *app, method string, params any) (any, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var answer map[string]string
-	if err := json.Unmarshal(b, &answer); err != nil {
+	var fields map[string]any
+	if err := json.Unmarshal(b, &fields); err != nil {
 		t.Fatal(err)
+	}
+	answer := map[string]string{}
+	for k, v := range fields {
+		switch v := v.(type) {
+		case string:
+			answer[k] = v
+		case []any: // describe's websites, joined for the tests
+			var parts []string
+			for _, p := range v {
+				parts = append(parts, fmt.Sprint(p))
+			}
+			answer[k] = strings.Join(parts, ", ")
+		default:
+			t.Fatalf("%s: %s is %T", method, k, v)
+		}
 	}
 	return answer, nil
 }
@@ -89,6 +104,36 @@ func TestDescribeNamesItemFieldAndVault(t *testing.T) {
 		got := out.(map[string]string)
 		if got["title"] != c.title || got["detail"] != c.detail {
 			t.Errorf("%s: %q / %q, want %q / %q", c.ref, got["title"], got["detail"], c.title, c.detail)
+		}
+	}
+}
+
+// A found item gives its websites (as the tools list them: no user name, password, query or fragment) and the field's
+// kind, which Persona checks before it fills a page; one not found gives neither.
+func TestDescribeGivesWebsitesAndKind(t *testing.T) {
+	a, _ := connected(t)
+	for _, c := range []struct{ ref, websites, kind string }{
+		{refByName, "github.com/settings/tokens", "concealed"},
+		{"op://Dev/GitHub token/username", "github.com/settings/tokens", "text"},
+		{"op://Dev/GitHub token/sec1/otp1", "github.com/settings/tokens", "otp"},
+		{"op://Dev/GitHub token/credential?attribute=otp", "github.com/settings/tokens", "concealed"},
+		{refMissing, "", ""},
+	} {
+		out, err := secretsCall(t, a, "describe", map[string]string{"contribution": providerID, "reference": c.ref})
+		if err != nil {
+			t.Fatalf("%s: %v", c.ref, err)
+		}
+		got := out.(map[string]string)
+		b, _ := json.Marshal(got)
+		assertNoSecrets(t, "describe", string(b))
+		if got["websites"] != c.websites || got["kind"] != c.kind {
+			t.Errorf("%s: websites %q kind %q, want %q %q", c.ref, got["websites"], got["kind"], c.websites, c.kind)
+		}
+	}
+	for typ, want := range map[op.ItemFieldType]string{op.ItemFieldTypeEmail: "text", op.ItemFieldTypeURL: "text",
+		op.ItemFieldTypeCreditCardNumber: "concealed", op.ItemFieldTypeSSHKey: "concealed", "": ""} {
+		if got := fieldKind(string(typ)); got != want {
+			t.Errorf("fieldKind(%q) = %q, want %q", typ, got, want)
 		}
 	}
 }
@@ -146,6 +191,11 @@ func TestResolveGivesTheValueAndCodedErrors(t *testing.T) {
 		if err != nil {
 			assertNoSecrets(t, c.ref, err.Error())
 		}
+	}
+	// Not found by a service account: the error says where the item may be and how to move it where it is read.
+	if _, err := secretsCall(t, a, "resolve", map[string]any{"reference": refMissing}); err == nil ||
+		!strings.Contains(err.Error(), "never reads a Personal, Private or Employee vault") || !strings.Contains(err.Error(), "Edit › Move Item") {
+		t.Fatalf("not found: %v", err)
 	}
 	_, err := secretsCall(t, a, "resolve", map[string]any{"reference": refLimited})
 	var e *ext.Error

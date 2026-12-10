@@ -48,14 +48,14 @@ func TestResidentQuotas(t *testing.T) {
 	if size > ResidentBytes || under != 2 || rules == 0 {
 		t.Fatalf("%d bytes, %d contracts, %d principles: %v", size, rules, under, got)
 	}
-	// Section order: principles (u1, u2) precede contracts (r1, ...).
-	if got[0].ID != "u1" || got[1].ID != "u2" || got[2].ID != "r1" {
+	// v0.5 four-section order: Band 2 contracts (r1, ...) lock and appear ahead of Band 3 principles (u1, u2).
+	if got[0].ID != "r1" || got[len(got)-2].ID != "u1" || got[len(got)-1].ID != "u2" {
 		t.Errorf("section order %v", got)
 	}
 	// Alike lines: one.
 	dup := Resident([]Candidate{
-		{ID: "a", Kind: entry.KindRules, Bucket: BucketContract, L1: true, Score: 9, Text: "report the conclusion first, then the details"},
-		{ID: "b", Kind: entry.KindRules, Bucket: BucketContract, L1: true, Score: 8, Text: "report the conclusion first, then details"},
+		{ID: "a", Kind: entry.KindRules, Bucket: BucketContract, L1: true, Score: 9, Text: "rinse the jars first, then the lids"},
+		{ID: "b", Kind: entry.KindRules, Bucket: BucketContract, L1: true, Score: 8, Text: "rinse the jars first, then lids"},
 	})
 	if len(dup) != 1 || dup[0].ID != "a" {
 		t.Errorf("dedupe %v", dup)
@@ -123,7 +123,7 @@ func TestResidentHotSlotAndRanks(t *testing.T) {
 
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"pin-1":  {ID: "pin-1", Facet: entry.Judgement, Text: "用户置顶的核心原则", Status: entry.Stable, Pinned: true, Last: "2026-11-20", Tagged: true, Origin: entry.SelfReport},
-		"fh-1":   {ID: "fh-1", Facet: entry.Interaction, Type: "correction", Text: "热槽当日纠正甲，遇到线上变更先确认", Exception: "回滚操作除外", Status: entry.Candidate, Last: "2026-11-26", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-26"}},
+		"fh-1":   {ID: "fh-1", Facet: entry.Interaction, Type: "correction", Text: "热槽当日纠正甲，移栽幼苗前先浇透底土", Exception: "仙人掌盆栽除外", Status: entry.Candidate, Last: "2026-11-26", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-26"}},
 		"fh-2":   {ID: "fh-2", Facet: entry.Interaction, Type: "correction", Text: "热槽超限第三条不应入选", Status: entry.Candidate, Last: "2026-11-25", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-25"}},
 		"fh-old": {ID: "fh-old", Facet: entry.Interaction, Type: "correction", Text: "超过七天的旧热槽应过期退出", Status: entry.Candidate, Last: "2026-11-10", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-10"}},
 		"fh-abs": {ID: "fh-abs", Facet: entry.Interaction, Type: "correction", Text: "已被契约吸收的纠正应退出热槽", Status: entry.Candidate, Last: "2026-11-26", Tagged: true, Origin: entry.Behavior, Flags: []string{entry.FlagFastHot + "2026-11-26"}},
@@ -170,7 +170,7 @@ func TestResidentHotSlotAndRanks(t *testing.T) {
 	if standingByID["pin-1"].Rank != rankHot || standingByID["fh-1"].Rank != rankHot-1 {
 		t.Errorf("hot ranks: pin=%d fh1=%d", standingByID["pin-1"].Rank, standingByID["fh-1"].Rank)
 	}
-	if !strings.Contains(standingByID["fh-1"].Text, "（例外：回滚操作除外）") {
+	if !strings.Contains(standingByID["fh-1"].Text, "（例外：仙人掌盆栽除外）") {
 		t.Errorf("hot slot lost exception: %q", standingByID["fh-1"].Text)
 	}
 	if _, ok := standingByID["fh-old"]; ok {
@@ -179,9 +179,9 @@ func TestResidentHotSlotAndRanks(t *testing.T) {
 	if _, ok := standingByID["fh-abs"]; ok {
 		t.Error("L1-absorbed fast_hot should exit hot slot")
 	}
-	// Section order: Principle (p1) precedes Contract (c1).
-	if standingByID["ov:pattern:p1"].Rank != rankStand || standingByID["ov:pattern:c1"].Rank != rankStand-1 {
-		t.Errorf("section ranks: p1=%d c1=%d", standingByID["ov:pattern:p1"].Rank, standingByID["ov:pattern:c1"].Rank)
+	// v0.5 four-section order: Band 2 Contract (c1) precedes Band 3 Principle (p1).
+	if standingByID["ov:pattern:c1"].Rank != rankStand || standingByID["ov:pattern:p1"].Rank != rankStand-1 {
+		t.Errorf("section ranks: c1=%d p1=%d", standingByID["ov:pattern:c1"].Rank, standingByID["ov:pattern:p1"].Rank)
 	}
 }
 
@@ -246,8 +246,8 @@ func TestResidentContractPolarityGroupAndHardCap(t *testing.T) {
 	if polBytes["communicate"] > int(float64(cEff)*0.30) {
 		t.Errorf("communicate polarity bytes %d exceeded 30%% of effective contract budget %d", polBytes["communicate"], cEff)
 	}
-	if hardTagged > HardContractLimit {
-		t.Errorf("hard-tagged contracts = %d, want <= %d", hardTagged, HardContractLimit)
+	if hardTagged > HardContractLimitFor(room) {
+		t.Errorf("hard-tagged contracts = %d, want <= %d", hardTagged, HardContractLimitFor(room))
 	}
 	if grpBytes["interaction:autonomy"] > int(float64(cEff)*GroupShare) {
 		t.Errorf("group autonomy bytes %d exceeded 20%% of effective contract budget %d", grpBytes["interaction:autonomy"], cEff)
@@ -255,18 +255,35 @@ func TestResidentContractPolarityGroupAndHardCap(t *testing.T) {
 	if polBytes["check"] == 0 || polBytes["communicate"] == 0 || polBytes["route"] == 0 {
 		t.Errorf("expected all four polarities represented, got %v", polBytes)
 	}
+	// Legacy v0.5 allocator mode still enforces the 4 KB <=3 [硬] cap for A/B comparison.
+	gotV05, _ := ResidentWithinWithOptions(cs, room, ResidentMostFor(room), ResidentOptions{AllocMode: StandingAllocV05})
+	hardV05 := 0
+	for _, c := range gotV05 {
+		if c.Bucket == BucketContract && strings.HasPrefix(c.Text, hardTagPrefix) {
+			hardV05++
+		}
+	}
+	if hardV05 > HardContractLimit {
+		t.Errorf("v05 mode hard-tagged contracts = %d, want <= %d", hardV05, HardContractLimit)
+	}
 }
 
-// Post-L1 unabsorbed universal interaction rules enter Bucket 0 (Hot Slot), while tools/ops_runbook rules are hard-banned.
+// Post-L1 unabsorbed universal interaction rules enter Bucket 0 (Hot Slot) only when passing
+// the v0.7 Band 0 secondary gate (direct self-correction or durable), while plain unflagged rules
+// and tools/ops_runbook rules are excluded.
 func TestUnabsorbedRuleHotSlotTransition(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	st := &store.State{Entries: map[string]*entry.Entry{
-		"i-new": {ID: "i-new", Facet: entry.Interaction, Grain: entry.Abstract, Text: "汇报结论前先核对原始事实再回答", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
-		"i-old": {ID: "i-old", Facet: entry.Interaction, Grain: entry.Abstract, Text: "早于 L1 检查点的旧规则不应进热槽", Status: entry.Stable, Count: 12, First: "2026-11-10", Last: "2026-11-15", Tagged: true, Origin: entry.Behavior},
-		"t-ops": {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "共用机负载紧张时把编译门禁转到专用门禁机", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
+		"i-new":   {ID: "i-new", Facet: entry.Interaction, Grain: entry.Abstract, Text: "给新栽的树苗浇水前先按一按土壤再定水量", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
+		"i-plain": {ID: "i-plain", Facet: entry.Interaction, Grain: entry.Abstract, Text: "给新栽的树苗浇水前先按一按土壤再定水量", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
+		"i-old":   {ID: "i-old", Facet: entry.Interaction, Grain: entry.Abstract, Text: "早于 L1 检查点的旧规则不应进热槽", Status: entry.Stable, Count: 12, First: "2026-11-10", Last: "2026-11-15", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
+		"t-ops":   {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "占位任务甲统一交给测试机处理", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 	}}
 	if _, ok := UnabsorbedRuleHotCandidate(st, st.Entries["i-new"], nil, "2026-11-15", now); !ok {
-		t.Fatal("new high-count universal interaction rule after l1LatestDay should enter hot slot")
+		t.Fatal("new durable high-count universal interaction rule after l1LatestDay should enter hot slot")
+	}
+	if _, ok := UnabsorbedRuleHotCandidate(st, st.Entries["i-plain"], nil, "2026-11-15", now); ok {
+		t.Fatal("non-correction non-durable rule must be excluded by v0.7 Band 0 secondary gate")
 	}
 	if _, ok := UnabsorbedRuleHotCandidate(st, st.Entries["i-old"], nil, "2026-11-15", now); ok {
 		t.Fatal("rule first seen on or before l1LatestDay must not enter transitional hot slot")
@@ -309,7 +326,7 @@ func TestResidentPrincipleScoreOrderAndNoL0Spill(t *testing.T) {
 // Profile summaries never stand, even when profile-summary is passed to PageWith.
 func TestProfileSummaryNeverStands(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
-		"i-1": {ID: "i-1", Facet: entry.Interaction, Text: "concise replies", Status: entry.Stable, Count: 4, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior},
+		"i-1": {ID: "i-1", Facet: entry.Interaction, Text: "crisp pie crusts", Status: entry.Stable, Count: 4, Last: "2026-11-20", Tagged: true, Origin: entry.Behavior},
 	}}
 	sum := profile.Build(st, time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC), "zh-Hans")
 	res, _, err := PageWith(st, sum, nil, Params{Contribution: "memory", Limit: 50, ResidentBytes: 4096})
@@ -325,12 +342,12 @@ func TestProfileSummaryNeverStands(t *testing.T) {
 
 // A rule's exception or principle's poles stay whole when the line is clipped.
 func TestResidentTextKeepsExceptionAndPoles(t *testing.T) {
-	e := &entry.Entry{Facet: entry.Interaction, Text: strings.Repeat("做完一轮不要停下等批准，", 12), Exception: "只有涉及线上、对外可见、删数据时才停"}
+	e := &entry.Entry{Facet: entry.Interaction, Text: strings.Repeat("每摘满一筐就搬去树荫下，", 12), Exception: "只有遇到雷阵雨、大风、冰雹时才停摘"}
 	line := ResidentText(e)
-	if !strings.HasSuffix(line, "（例外：只有涉及线上、对外可见、删数据时才停）") || len(line) > HotTextMost {
+	if !strings.HasSuffix(line, "（例外：只有遇到雷阵雨、大风、冰雹时才停摘）") || len(line) > HotTextMost {
 		t.Errorf("line %q (%d bytes, max %d)", line, len(line), HotTextMost)
 	}
-	e.Text = "做完一轮不要停下等批准，只有涉及线上、对外可见、删数据时才停。"
+	e.Text = "每摘满一筐就搬去树荫下，只有遇到雷阵雨、大风、冰雹时才停摘。"
 	if strings.Contains(ResidentText(e), "例外") {
 		t.Error("an exception already in the text is not said twice")
 	}
@@ -341,7 +358,7 @@ func TestResidentTextKeepsExceptionAndPoles(t *testing.T) {
 	}
 }
 
-// v0.4.0 §1.7: 4 KB three-section standing enforces balanced section budgets, <=3 【硬】 contracts,
+// Verify 4 KB three-section standing enforces balanced section budgets, <=3 【硬】 contracts,
 // 0 ops_runbook, 0 S6 assistant_note pass-through, 0 ephemeral, 0 sensitive; ops_runbooks stay in
 // on-demand recall with rank 840-940 (modulating by OpsRunbookWeight) and enriched tool/host Subjects;
 // backfill never scans raw ev.Quote.
@@ -354,7 +371,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"s6-note": {
 			ID: "s6-note", Facet: entry.Interaction, Origin: entry.OriginAssistantNote, Status: entry.Stable,
-			Text: "助手自记：切勿说我改了目标", Count: 20, Last: "2026-11-25", Tagged: true,
+			Text: "助手自记：切勿把盐罐和糖罐放错", Count: 20, Last: "2026-11-25", Tagged: true,
 		},
 		"s6-legacy": {
 			ID: "s6-legacy", Facet: entry.Interaction, Origin: entry.Handwritten, Status: entry.Stable,
@@ -362,12 +379,12 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		},
 		"ops-fresh": {
 			ID: "ops-fresh", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "在 build-host-01 上跑 go test 门禁并检查 docker 状态", Count: 15, Last: "2026-11-20", Tagged: true,
+			Text: "在 host-demo 上检查 docker 状态", Count: 15, Last: "2026-11-20", Tagged: true,
 			MemoryClass: entry.ClassOpsRunbook,
 		},
 		"ops-stale": {
 			ID: "ops-stale", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "旧版 cloudflare 额度 90% 分流策略", Count: 15, Last: "2026-09-10", Tagged: true,
+			Text: "旧版 CDN 额度 90% 分流策略", Count: 15, Last: "2026-09-10", Tagged: true,
 			MemoryClass: entry.ClassOpsRunbook,
 		},
 		"eph-1": {
@@ -376,13 +393,13 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		},
 		"sens-1": {
 			ID: "sens-1", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "最近体检血糖偏高需要复查", Count: 3, Last: "2026-11-20", Tagged: true,
+			Text: "最近体检提示占位健康事项需要复查", Count: 3, Last: "2026-11-20", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 		},
 		"quote-not-tainted": {
 			ID: "quote-not-tainted", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "汇报定期数据时直接给例行方案，不要只给一次性导出", Count: 4, Last: "2026-11-22", Tagged: false,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看我体检血压数据时要例行方案"}},
+			Text: "记录果园浇水量时直接用每周表格，不要只记一次性总数", Count: 4, Last: "2026-11-22", Tagged: false,
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看占位人物甲的体检占位健康事项数据时按例行方案"}},
 		},
 	}}
 
@@ -411,7 +428,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 			Kind:   entry.KindUnderstanding,
 			L1Kind: BucketProfile,
 			Score:  125 - i,
-			Body:   fmt.Sprintf("用户处于核心成长阶段条目 %d，不要把理性分析风格等同于冷漠。", i),
+			Body:   fmt.Sprintf("园艺手记条目 %d，记下花圃里每株月季的花期与修剪时间。", i),
 			Last:   "2026-11-25",
 		})
 	}
@@ -422,7 +439,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 			L1Kind:    BucketPrinciple,
 			Score:     115 - i,
 			Dimension: "decision",
-			Body:      fmt.Sprintf("跨场景核心决策原理 %d：先做小样本实证验证，再决定是否放大投入。", i),
+			Body:      fmt.Sprintf("跨场景核心决策原理 %d：先在一小块地里试种，再决定是否整片换种。", i),
 			Last:      "2026-11-25",
 		})
 	}
@@ -473,31 +490,31 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 	if profN == 0 || princN == 0 || contN == 0 {
 		t.Fatalf("all three sections must be populated: profile=%d principle=%d contract=%d", profN, princN, contN)
 	}
-	if hardN > HardContractLimit {
-		t.Fatalf("hard-tagged contracts = %d, want <= %d", hardN, HardContractLimit)
+	if hardN > HardContractLimitFor(4096) {
+		t.Fatalf("hard-tagged contracts = %d, want <= %d", hardN, HardContractLimitFor(4096))
 	}
 }
 
-// v0.4.0 §1.7 Blank new-user cold start: 0 S6 handwritten notes, 0 L1 patterns, ONLY S1/S2 T1 behavior entries ->
+// Blank new-user cold start: 0 S6 handwritten notes, 0 L1 patterns, ONLY S1/S2 T1 behavior entries ->
 // all three standing sections (Profile, Principle, Contract) must populate non-empty.
 func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"s1-prof": {
 			ID: "s1-prof", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "用户目前常不在电脑前，交付物需要直接发可读文档。", Count: 3, Last: "2026-11-25", Tagged: true,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "我经常不在电脑前"}},
+			Text: "用户周末常在社区菜园，种的番茄需要每天傍晚浇水。", Count: 3, Last: "2026-11-25", Tagged: true,
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "我周末常在菜园"}},
 		},
 		"s1-princ": {
 			ID: "s1-princ", Facet: entry.Judgement, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "评估方案时优先先小样本实证再放大。", Situation: "新方案评估", Choice: "先小样本验证", Count: 4, Last: "2026-11-25", Tagged: true,
-			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting, Principle: "先小样本实证再放大"},
-			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/1", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "先小样本试试"}},
+			Text: "评估新种时优先先小块试种再整片换。", Situation: "新品种评估", Choice: "先小块地试种", Count: 4, Last: "2026-11-25", Tagged: true,
+			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting, Principle: "先小块试种再整片换"},
+			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/1", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "先种小块试试"}},
 		},
 		"s2-cont": {
 			ID: "s2-cont", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "结论先说人话并附直接建议，不抛开放选择题。", Count: 3, Last: "2026-11-25", Tagged: true,
+			Text: "腌黄瓜先用粗盐揉匀再装坛，坛口封严不进生水。", Count: 3, Last: "2026-11-25", Tagged: true,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
-			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/2", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "说人话直接给建议"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/2", Day: "2026-11-25", Who: entry.WhoSelf, Quote: "先用粗盐揉匀再装坛"}},
 		},
 	}}
 
@@ -522,11 +539,11 @@ func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 // exception suffixes that merely repeat the body.
 func TestFormatResidentLineNoEllipsisAndDedupException(t *testing.T) {
 	// 1. Long Chinese contract exceeding ContractTextMost trims at a complete sentence boundary without "…".
-	longBody := "在多步骤协作任务中，先对齐核心目标与边界条件，再按既定计划自主连续推进全部子任务。" +
-		"执行期间如果遇到非阻塞的小决策，直接按最优工程实践落地并记录依据，不在中途停下来反复请示。" +
-		"每完成一个阶段后用两句话汇报已验证的结果和下一步安排，附上真实命令输出或文件链接作为证据。" +
-		"若发现前置假设不成立或存在不可逆风险，立即停下说明现状和可选方案，等待用户拍板后再继续执行。"
-	suffix := "（例外：涉及线上变更或删数据时必须停下确认）"
+	longBody := "秋季整理花园时，先把枯枝落叶分成可以堆肥和不能堆肥的两类，再分别装进不同颜色的袋子。" +
+		"堆肥箱每隔一周翻动一次，表层太干时洒些清水，让整箱保持像拧干的海绵那样微微湿润的状态。" +
+		"球根类植物要在土壤结冻前种下，深度大约是球根高度的两到三倍，种完后再覆盖一层松针保温。" +
+		"工具棚里的锄头和铁锹用完后先擦掉泥土并抹一点油，再按标好的位置挂回墙上，方便下次取用。"
+	suffix := "（例外：连续下雨的日子不要翻动表层土壤）"
 	line := FormatResidentLine(longBody, suffix, ContractTextMost)
 	if line == "" || len(line) > ContractTextMost {
 		t.Fatalf("expected non-empty line <= %dB, got len=%d: %q", ContractTextMost, len(line), line)
@@ -539,8 +556,8 @@ func TestFormatResidentLineNoEllipsisAndDedupException(t *testing.T) {
 	}
 
 	// 2. Redundant exception suffix overlapping body (Jaccard >= 0.45 or core phrase repeat) is omitted.
-	dupBody := "在需求或技术分析尚未完备时，助手只做现状梳理和问题拆解，不直接给出最终拍板结论。"
-	dupSuffix := "（例外：分析尚未完备时只做现状梳理，不直接给结论）"
+	dupBody := "在花苗数量还没清点完时，园丁只做分区标记和土壤松整，不直接开始成片栽种。"
+	dupSuffix := "（例外：花苗还没清点完时只做分区标记，不直接栽种）"
 	dedup := FormatResidentLine(dupBody, dupSuffix, ContractTextMost)
 	if strings.Contains(dedup, "例外") {
 		t.Fatalf("redundant exception suffix should be omitted, got %q", dedup)

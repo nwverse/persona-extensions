@@ -17,7 +17,7 @@ import (
 type aboutOnlyHub struct{ hubapi.None }
 
 func (aboutOnlyHub) AboutMe(context.Context) (string, error) {
-	return "I work on project-x.\nI prefer short answers.", nil
+	return "I work on project-x.\nI grow pears in the back garden.", nil
 }
 
 // A model-down day commits no source cursor or active day. The successful retry must read About Me again and commit
@@ -62,7 +62,7 @@ func TestModelDownDoesNotCommitSourceLedger(t *testing.T) {
 	}
 }
 
-// E4 (design v2 D.5): a day the model never read is not an active day, so a long run of empty reruns cannot put
+// A day the model never read is not an active day, so a long run of empty reruns cannot put
 // entries to sleep. Without any model the pass finishes, reads nothing and leaves the active days as they were.
 func TestDayWithoutModelIsNotActive(t *testing.T) {
 	fx, err := kbsrc.LoadFixture("../../testdata/sample")

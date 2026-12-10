@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "foodfacts",
   "name": "食品商品查询",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "icon": "assets/icon.png",
   "description": "按商品名称或条码查询 Open Food Facts，查看品牌、配料、标称过敏原、营养等级和原始商品链接。众包信息可能不完整，过敏和饮食决策请以实际包装为准。",
   "publisher": "nwverse",
@@ -20,7 +20,7 @@
     "source": {
       "entry": "src/index.ts",
       "bundle": "build/foodfacts.mjs",
-      "sha256": "d1900b503e9625b8b9523f49e34c7f3e56917e23eec36a9e8bd7123df0e1108e"
+      "sha256": "6093c751d08541c8e74b35577ab4860c78ed9d35c302ef652b12ffbbc315c55a"
     }
   },
   "contributes": {

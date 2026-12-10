@@ -24,8 +24,8 @@ the curator reads it as one more source the next day, like the to-dos' decisions
 | **`enkeep_recall`** (connector `enkeep`) | the assistant and agents, when they ask | every live entry outside the sensitive categories, candidates and dormant ones ranked lower; never a people card's evaluation or inference |
 | **Skills** (exit B) | the assistant, when it decides to load one | look-up handbooks only: `enkeep-machines-and-tools` (② by machine or tool), and the extension's own `enkeep-memory` handbook |
 
-The ways-of-working skills (`enkeep-ways-of-working-<slug>`, one per kind of task) are gone: the assistant loaded
-them no time at all in a day of 1044 tool calls, and agents never see the assistant's skills. Their entries go to the
+The ways-of-working skills (`enkeep-ways-of-working-<slug>`, one per kind of task) are gone: the assistant rarely
+loaded them even across heavy daily tool usage, and agents never see the assistant's skills. Their entries go to the
 per-turn block when they hold across projects, to a project block when they hold in one, and stay in
 `enkeep_recall` otherwise. An upgrade removes the old skill directories; the node drops them from the assistant's
 skills with the extension's skill list.
@@ -47,6 +47,15 @@ judgement goes in when it states its fork, the choice and what was not chosen or
 - **K6** now names only the agent project context (it also named the ways-of-working skills).
 
 ## memory.entries: the standing set and recall (0.2.0-beta.52)
+
+**What the hub is answered (0.4.3).** The hub keeps only entries whose status is `active` (stable, shifting, pinned,
+written by the user, or a hard correction); it drops candidate and dormant ones before the standing channel, the
+recall (`decisions_query`) and the Inbox see any of them. So `memory.entries` answers the hub only the standing set
+and the active entries, in the order below, and at most 25,000 of them (`memsrc.HubPoolMost`): the hub follows at
+most 250 pages of 200 and discards the whole read past that, which left every conversation without any of this
+extension's entries once a large pool exceeded that page-count ceiling (0.4.2). Past the bound the lowest in the order are left out; the read
+always completes. Candidate and dormant entries stay in the state, in `enkeep_recall`, the evaluations and the review
+bundle (`memsrc.PageWith`), and reach the hub once they settle. `enkeep_rerun_status` says how many were left out.
 
 The hub reads the entries with `memory.entries`. It puts the entries marked standing in every main-space turn, but
 gives the extension's personal entries at most 1536 bytes, after its own decisions ledger, taking the highest rank

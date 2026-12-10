@@ -25,7 +25,7 @@ type pageState struct {
 
 func readState(r *ext.UIRequest) (pageState, error) {
 	var st pageState
-	if err := r.DecodeState(&st); err != nil || st.Offset < 0 || st.EntryID < 0 || len(st.DraftID) > 128 || len([]rune(st.Query)) > maxQueryChars {
+	if err := r.DecodeState(&st); err != nil || st.Offset < 0 || st.Offset > maxStateOffset || st.EntryID < 0 || len(st.DraftID) > 128 || len([]rune(st.Query)) > maxQueryChars {
 		return pageState{}, errors.New("invalid page state")
 	}
 	return st, nil
@@ -46,6 +46,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 	}
 	switch r.Action {
 	case "search":
+		st.Mode, st.EntryID, st.DraftID = "", 0, ""
 		st.Query, st.Offset = clipText(r.Values["q"], maxQueryChars), 0
 		if strings.TrimSpace(st.Query) != "" {
 			st.View = "search"
@@ -56,19 +57,23 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		if r.Values["view"] != "unread" && r.Values["view"] != "starred" {
 			return nil, errors.New("invalid reading view")
 		}
+		st.Mode, st.EntryID, st.DraftID = "", 0, ""
 		st.View, st.Query, st.Offset = r.Values["view"], "", 0
 	case "more":
+		if st.Mode != "" || st.Offset+50 > maxStateOffset {
+			return nil, errors.New("invalid page state")
+		}
 		st.Offset += 50
 	case "detail":
 		id, err := strconv.ParseInt(r.Values["id"], 10, 64)
 		if err != nil || id <= 0 {
 			return nil, errors.New("invalid entry ID")
 		}
-		st.EntryID, st.Mode = id, "detail"
+		st.EntryID, st.Mode, st.DraftID = id, "detail", ""
 	case "back":
-		st.Mode, st.EntryID = "", 0
+		st.Mode, st.EntryID, st.DraftID = "", 0, ""
 	case "read", "bookmark":
-		if st.EntryID <= 0 || st.DraftID == "" {
+		if st.Mode != "detail" || st.EntryID <= 0 || st.DraftID == "" {
 			return nil, errors.New("entry and draft are required")
 		}
 		raw, _ := json.Marshal(entryArgs{EntryID: st.EntryID})
@@ -90,15 +95,17 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 
 // maxViewEntries keeps the accumulated list within the SDK's component limit.
 const maxViewEntries = 250
+const maxViewPages = 10
+const maxStateOffset = (maxViewPages - 1) * 50
 
 // collectEntries reads batches from offset 0 through offset so that Load more extends the list instead of
-// replacing it, and reports whether the last batch was full and the cap still leaves room to show more.
-func (a *app) collectEntries(ctx context.Context, view, query string, offset int) ([]entry, bool, error) {
+// replacing it, and reports whether another batch exists within the view and offset caps.
+func (a *app) collectEntries(ctx context.Context, cli *client, view, query string, offset int) ([]entry, bool, error) {
 	var out []entry
 	seen := map[int64]bool{}
 	more := false
 	for pos := 0; pos <= offset && len(out) < maxViewEntries; pos += 50 {
-		batch, err := a.client.entries(ctx, view, query, pos)
+		batch, err := cli.entries(ctx, view, query, pos)
 		if err != nil {
 			return nil, false, err
 		}
@@ -111,7 +118,7 @@ func (a *app) collectEntries(ctx context.Context, view, query string, offset int
 			}
 			out = append(out, item)
 		}
-		more = len(batch.Entries) == 50
+		more = len(batch.Entries) == 50 && (batch.Total <= 0 || pos+len(batch.Entries) < batch.Total)
 		if !more {
 			break
 		}
@@ -119,19 +126,20 @@ func (a *app) collectEntries(ctx context.Context, view, query string, offset int
 	if len(out) > maxViewEntries {
 		out = out[:maxViewEntries]
 	}
-	return out, more && len(out) < maxViewEntries, nil
+	return out, more && len(out) < maxViewEntries && offset+50 <= maxStateOffset, nil
 }
 
 func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
+	cli, _, _ := a.snapshot()
 	t := textsFor(r.Locale)
-	if a.client.base == "" || a.client.token == "" {
+	if cli.base == "" || cli.token == "" {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: t.missingConfig}}}}}, nil
 	}
 	if st.Mode == "detail" {
 		if st.EntryID <= 0 {
 			return nil, errors.New("entry ID is required")
 		}
-		item, err := a.client.entry(ctx, st.EntryID)
+		item, err := cli.entry(ctx, st.EntryID)
 		a.record(err)
 		if err != nil {
 			return nil, err
@@ -152,7 +160,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if st.View != "unread" && st.View != "starred" && st.View != "search" {
 		return nil, errors.New("invalid reading view")
 	}
-	entries, more, err := a.collectEntries(ctx, st.View, st.Query, st.Offset)
+	entries, more, err := a.collectEntries(ctx, cli, st.View, st.Query, st.Offset)
 	a.record(err)
 	if err != nil {
 		return nil, err

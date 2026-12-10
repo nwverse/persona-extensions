@@ -157,7 +157,7 @@ func TestBacklogPersistsStatusNotesAndTags(t *testing.T) {
 	for i, status := range []BacklogStatus{BacklogUnplayed, BacklogPlaying, BacklogQueued, BacklogPaused, BacklogCompleted, BacklogDropped} {
 		requireStoreOK(t, store.Set(fixtureID, firstApp+uint32(i), BacklogEntry{Status: status}))
 	}
-	entry := BacklogEntry{Status: BacklogPaused, Note: "合成备注", Tags: []string{"fixture", "单人"}}
+	entry := BacklogEntry{Status: BacklogPaused, Rating: 4, Note: "合成备注", Tags: []string{"fixture", "单人"}}
 	requireStoreOK(t, store.Set(fixtureID, firstApp, entry))
 	requireStoreOK(t, store.Set(fixtureID2, firstApp, BacklogEntry{Status: BacklogDropped}))
 
@@ -176,6 +176,28 @@ func TestBacklogPersistsStatusNotesAndTags(t *testing.T) {
 	}
 }
 
+func TestBacklogRatingReadsLegacySnapshot(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, storeDirectory)
+	requireStoreOK(t, os.Mkdir(path, 0o700))
+	raw := fmt.Sprintf(`{"version":1,"entries":{%q:{"status":"playing","note":"Legacy note","tags":["solo"]}}}`, fixtureID+"/"+appIDText(firstApp))
+	requireStoreOK(t, os.WriteFile(filepath.Join(path, "backlog.json"), []byte(raw), 0o600))
+	store := NewBacklogStore(dir)
+	got, ok, err := store.Get(fixtureID, firstApp)
+	if err != nil || !ok || !reflect.DeepEqual(got, BacklogEntry{Status: BacklogPlaying, Note: "Legacy note", Tags: []string{"solo"}}) {
+		t.Fatalf("could not read an unrated legacy annotation: %+v, %t, %v", got, ok, err)
+	}
+	requireStoreOK(t, store.Set(fixtureID, secondApp, BacklogEntry{Rating: 5, UpdatedAt: fixtureObservationAt}))
+	got, ok, err = NewBacklogStore(dir).Get(fixtureID, secondApp)
+	if err != nil || !ok || got.Rating != 5 || got.Status != "" || !got.UpdatedAt.Equal(fixtureObservationAt) {
+		t.Fatalf("rating-only annotation did not survive reopening: %+v, %t, %v", got, ok, err)
+	}
+	requireStoreOK(t, store.Set(fixtureID, secondApp, BacklogEntry{}))
+	if _, ok, err := store.Get(fixtureID, secondApp); err != nil || ok {
+		t.Fatalf("empty store entry was retained: %t, %v", ok, err)
+	}
+}
+
 func TestBacklogBoundsAndCopiesInMemory(t *testing.T) {
 	store := NewBacklogStore("")
 	entry := BacklogEntry{Status: BacklogQueued, Note: strings.Repeat("游", maxBacklogNoteRunes), Tags: []string{strings.Repeat("游", maxBacklogTagRunes)}}
@@ -189,6 +211,8 @@ func TestBacklogBoundsAndCopiesInMemory(t *testing.T) {
 	got.Tags[0] = "changed"
 	for _, invalid := range []BacklogEntry{
 		{Status: "other"},
+		{Status: BacklogPlaying, Rating: -1},
+		{Status: BacklogPlaying, Rating: 6},
 		{Status: BacklogPlaying, Note: entry.Note + "x"},
 		{Status: BacklogPlaying, Tags: []string{strings.Repeat("x", maxBacklogTagRunes+1)}},
 		{Status: BacklogPlaying, Tags: make([]string, maxBacklogTags+1)},

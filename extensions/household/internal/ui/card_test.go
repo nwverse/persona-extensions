@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -93,7 +94,7 @@ func TestCardRowsAreNotTitledLikeTheCount(t *testing.T) {
 	}
 	sum := rules.Summarize(home(t, st), testToday)
 	got := v.Sections[0].Items[0].Stats[0]
-	if want := alertsStat(sum); got != want {
+	if want := alertsStat(sum); !reflect.DeepEqual(got, want) {
 		t.Fatalf("card 需要处理 %+v, want %+v as on the page", got, want)
 	}
 }

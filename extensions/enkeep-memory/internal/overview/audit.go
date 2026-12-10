@@ -4,7 +4,6 @@ import (
 	"context"
 	crand "crypto/sha1"
 	_ "embed"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -110,10 +109,12 @@ func quotes(st *store.State, p *Pattern, n int) []string {
 				continue
 			}
 			for _, line := range x.Evidence {
-				if line.Ref+"@"+line.Day == ev.key && strings.TrimSpace(line.Quote) != "" {
-					b = append(b, qline{unit: ev.key, norm: norm.Q(line.Quote), text: clip(line.Quote, auditQuoteLen)})
-					localSeen[ev.key] = true
-					break
+				if line.Ref+"@"+line.Day == ev.key {
+					if q := st.QuoteOf(line); strings.TrimSpace(q) != "" {
+						b = append(b, qline{unit: ev.key, norm: norm.Q(q), text: clip(q, auditQuoteLen)})
+						localSeen[ev.key] = true
+						break
+					}
 				}
 			}
 		}
@@ -164,9 +165,13 @@ func (r *Runner) Audit(ctx context.Context, st *store.State, s *State) (*Audit, 
 		}
 		var out auditOutput
 		err := r.call(ctx, run, "audit", model.Medium, auditPrompt, auditSchema, in, auditMaxTok, &out)
-		if errors.Is(err, model.ErrRefused) {
+		if cause, ok := model.SplitCauseOf(err); ok {
+			verdict := "declined"
+			if cause == model.SplitCauseUnreadable {
+				verdict = "unreadable"
+			}
 			for _, p := range batch {
-				a.Items = append(a.Items, AuditItem{ID: p.ID, Facet: p.Facet, Text: p.Text, Verdict: "declined"})
+				a.Items = append(a.Items, AuditItem{ID: p.ID, Facet: p.Facet, Text: p.Text, Verdict: verdict})
 			}
 			continue
 		}

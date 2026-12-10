@@ -1,0 +1,403 @@
+package history
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func h2TestStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func h2Cfg(now time.Time) DiscoverConfig {
+	return DiscoverConfig{
+		Now:     now,
+		DayLoc:  time.UTC,
+		Horizon: "2026-03-01",
+		BatchID: "locate-batch",
+	}
+}
+
+// locateRound runs one LocateChat round with a fresh per-round budget and a fresh monthly
+// fingerprint cache (a new RunDiscover round reloads the durable dayfp logs).
+func locateRound(t *testing.T, kb *fakeKB, store *Store, q *TypedQueue, cfg DiscoverConfig, meta KBMeta, wm ChatWatermark, covered CoveredFunc, maxDays int, now time.Time) *ChatLocateResult {
+	t.Helper()
+	budget := &RunBudget{MaxDays: maxDays}
+	fp := NewDayFPCache(store)
+	res, err := LocateChat(context.Background(), kb, q, cfg, meta, wm, covered, budget, fp, cfg.BatchID, now)
+	if err != nil {
+		t.Fatalf("LocateChat: %v", err)
+	}
+	return res
+}
+
+func TestLocateChatNewDaysBootstrapAndEra(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	kb.chats = []KBChat{{ID: "chat-a", Source: "openwechat", Updated: now}}
+	meta := KBMeta{ID: "chat-a", Source: "openwechat", Messages: 3, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
+	kb.metas["chat-a"] = meta
+	kb.setChain("chat-a", map[string][]string{
+		"2025-06-14": {"09:00 SynthPol: older imported day"},
+		"2025-06-15": {"09:00 SynthPol: newest imported day", "09:01 Rho: reply"},
+	})
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	covered := func(chat, day string) (bool, error) {
+		return chat == "chat-a" && day == "2025-06-14", nil
+	}
+
+	res := locateRound(t, kb, store, q, h2Cfg(now), meta, ChatWatermark{}, covered, 0, now)
+	if !res.Complete || res.Truncated {
+		t.Fatalf("result not complete: %+v", res)
+	}
+	if res.DaysScan != 2 || res.NewDays != 2 || res.BootstrapSkip != 1 || res.Enqueued != 1 {
+		t.Fatalf("counts wrong: %+v", res)
+	}
+	if res.BytesRead <= 0 {
+		t.Fatalf("bytes accounting wrong: %+v", res)
+	}
+	if !res.WM.Scanned || res.WM.Messages != 3 || res.WM.LastAt == "" {
+		t.Fatalf("completed chat must advance a scanned watermark: %+v", res.WM)
+	}
+	pending, err := q.DequeueBatch(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("queue pending = %d, want 1", len(pending))
+	}
+	item := pending[0]
+	if item.Day != "2025-06-15" || item.Era != EraHistory || item.Source != "openwechat" || item.Batch != "locate-batch" {
+		t.Fatalf("queued item wrong: %+v", item)
+	}
+	if item.Fingerprint == "" {
+		t.Fatal("fingerprint must be set")
+	}
+	fpLog, err := store.DayFPLog("2025-06")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := fpLog.Count(); n != 2 {
+		t.Fatalf("dayfp records = %d, want 2", n)
+	}
+	for _, p := range pending {
+		if p.Day == "2025-06-14" {
+			t.Fatal("bootstrap-covered day must not be enqueued")
+		}
+	}
+}
+
+func TestLocateChatSecondScanUnchanged(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	meta := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 2, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
+	kb.metas["chat-a"] = meta
+	kb.setChain("chat-a", map[string][]string{
+		"2025-06-15": {"09:00 SynthPol: hello", "09:01 Rho: hi"},
+	})
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	cfg := h2Cfg(now)
+
+	first := locateRound(t, kb, store, q, cfg, meta, ChatWatermark{}, nil, 0, now)
+	if first.NewDays != 1 || first.Enqueued != 1 {
+		t.Fatalf("first scan: %+v", first)
+	}
+	fpLog, _ := store.DayFPLog("2025-06")
+	n1, _ := fpLog.Count()
+
+	// Second round with the advanced watermark and a fresh cache reloading dayfp.
+	second := locateRound(t, kb, store, q, cfg, meta, first.WM, nil, 0, now)
+	if second.UnchangedDays != 1 || second.NewDays != 0 || second.Enqueued != 0 {
+		t.Fatalf("second scan must be unchanged: %+v", second)
+	}
+	n2, _ := fpLog.Count()
+	if n2 != n1 {
+		t.Fatalf("unchanged rescan must not append fingerprints: %d -> %d", n1, n2)
+	}
+	if pending, _ := q.PendingCount(); pending != 1 {
+		t.Fatalf("queue must stay at 1 pending, got %d", pending)
+	}
+}
+
+func TestLocateChatAppendedDaySupersedesOldPending(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	meta := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 2, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
+	kb.metas["chat-a"] = meta
+	kb.setChain("chat-a", map[string][]string{
+		"2025-06-15": {"09:00 SynthPol: hello", "09:01 Rho: hi"},
+	})
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	cfg := h2Cfg(now)
+	first := locateRound(t, kb, store, q, cfg, meta, ChatWatermark{}, nil, 0, now)
+	if first.Enqueued != 1 {
+		t.Fatalf("first scan enqueued = %d", first.Enqueued)
+	}
+
+	// A new message is appended to the same day file (OWC tail-append semantics).
+	meta.Messages = 3
+	kb.metas["chat-a"] = meta
+	kb.addDay("chat-a", "2025-06-15", []string{"09:00 SynthPol: hello", "09:01 Rho: hi", "09:02 SynthPol: one more"}, "")
+	second := locateRound(t, kb, store, q, cfg, meta, first.WM, nil, 0, now)
+	if second.AppendedDays != 1 || second.Enqueued != 1 || second.Superseded != 1 {
+		t.Fatalf("appended scan: %+v", second)
+	}
+	pending, _ := q.Pending()
+	if len(pending) != 1 {
+		t.Fatalf("same (chat,day) must keep exactly one latest pending item, got %d: %+v", len(pending), pending)
+	}
+	// The surviving item must be the newest fingerprint recorded for the day.
+	fpCache := NewDayFPCache(store)
+	latest, ok, err := fpCache.Latest("chat-a", "2025-06-15")
+	if err != nil || !ok {
+		t.Fatalf("latest dayfp lookup: ok=%v err=%v", ok, err)
+	}
+	if pending[0].Fingerprint != latest.Fingerprint {
+		t.Fatalf("surviving queue fp %q != latest dayfp %q", pending[0].Fingerprint, latest.Fingerprint)
+	}
+	if pending[0].Day != "2025-06-15" {
+		t.Fatalf("unexpected day: %+v", pending[0])
+	}
+}
+
+// TestLocateChatBudgetResumeConvergesFixedBudget is the check regression: with a fixed
+// MaxDays=2 and NO budget lift between rounds, a 5-day chain converges in exactly three
+// rounds scanning 2+2+1 days, following the resume checkpoint rather than re-walking the
+// already fingerprinted newest days.
+func TestLocateChatBudgetResumeConvergesFixedBudget(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	meta := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 5, LastAt: time.Date(2025, 6, 5, 10, 0, 0, 0, time.UTC)}
+	kb.metas["chat-a"] = meta
+	kb.setChain("chat-a", map[string][]string{
+		"2025-06-01": {"day one"},
+		"2025-06-02": {"day two"},
+		"2025-06-03": {"day three"},
+		"2025-06-04": {"day four"},
+		"2025-06-05": {"day five"},
+	})
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	cfg := h2Cfg(now)
+
+	var wm ChatWatermark
+	wantScans := []int{2, 2, 1}
+	wantResume := []string{"2025-06-03", "2025-06-01", ""}
+	for round, wantDays := range wantScans {
+		res := locateRound(t, kb, store, q, cfg, meta, wm, nil, 2, now)
+		if res.DaysScan != wantDays {
+			t.Fatalf("round %d DaysScan=%d, want %d (res=%+v)", round+1, res.DaysScan, wantDays, res)
+		}
+		if res.WM.ResumeDay != wantResume[round] {
+			t.Fatalf("round %d ResumeDay=%q, want %q (WM=%+v)", round+1, res.WM.ResumeDay, wantResume[round], res.WM)
+		}
+		if round < 2 {
+			if res.Complete || !res.Truncated {
+				t.Fatalf("round %d must truncate incomplete: %+v", round+1, res)
+			}
+			if res.WM.Scanned {
+				t.Fatalf("round %d must not mark the chat scanned", round+1)
+			}
+		} else {
+			if !res.Complete || res.Truncated {
+				t.Fatalf("round 3 must complete: %+v", res)
+			}
+			if !res.WM.Scanned || res.WM.Messages != 5 || res.WM.ResumeDay != "" {
+				t.Fatalf("final watermark must be advanced/cleared: %+v", res.WM)
+			}
+		}
+		wm = res.WM
+	}
+
+	wantCalls := []string{
+		"chat-a/2025-06-05", "chat-a/2025-06-04",
+		"chat-a/2025-06-03", "chat-a/2025-06-02",
+		"chat-a/2025-06-01",
+	}
+	if got := kb.dayCallsSnapshot(); len(got) != len(wantCalls) {
+		t.Fatalf("day calls = %v, want %v", got, wantCalls)
+	} else {
+		for i := range wantCalls {
+			if got[i] != wantCalls[i] {
+				t.Fatalf("day call sequence mismatch at %d: got %v want %v (full=%v)", i, got[i], wantCalls[i], got)
+			}
+		}
+	}
+	if n, _ := q.PendingCount(); n != 5 {
+		t.Fatalf("converged queue pending = %d, want 5", n)
+	}
+}
+
+// TestLocateChatResumeInvalidatedByMetaChange covers the round-2 P0 closure: an active
+// long chat gains a new top day while the old chain is still being resumed under a fixed
+// per-round budget. The resume checkpoint is honored unconditionally, so the old chain is
+// finished first (2+2+1 scans across three MaxDays=2 rounds). Only at chain end does the
+// moved meta matter: the completed OLD snapshot is watermarked as scanned with
+// Complete=false (dirty retained), and the following round walks the new top and advances
+// to the new meta.
+func TestLocateChatResumeInvalidatedByMetaChange(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	metaV1 := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 5, LastAt: time.Date(2025, 6, 5, 10, 0, 0, 0, time.UTC)}
+	kb.metas["chat-a"] = metaV1
+	kb.setChain("chat-a", map[string][]string{
+		"2025-06-01": {"day one"}, "2025-06-02": {"day two"},
+		"2025-06-03": {"day three"}, "2025-06-04": {"day four"},
+		"2025-06-05": {"day five"},
+	})
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	cfg := h2Cfg(now)
+	v1Stamp := metaV1.LastAt.UTC().Format(time.RFC3339Nano)
+
+	// First scan (MaxDays=2, meta v1): newest two old-chain days scanned, checkpoint 06-03.
+	r1 := locateRound(t, kb, store, q, cfg, metaV1, ChatWatermark{}, nil, 2, now)
+	if r1.DaysScan != 2 || r1.WM.ResumeDay != "2025-06-03" || r1.WM.ScanMessages != 5 {
+		t.Fatalf("r1 resume state wrong: days=%d wm=%+v", r1.DaysScan, r1.WM)
+	}
+
+	// A new message arrives at the top before round 2: meta v2 with a new 06-06 day.
+	metaV2 := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 6, LastAt: time.Date(2025, 6, 6, 9, 0, 0, 0, time.UTC)}
+	kb.metas["chat-a"] = metaV2
+	kb.addDay("chat-a", "2025-06-06", []string{"day six new top"}, "2025-06-05")
+
+	// Second scan (MaxDays=2, meta v2): the checkpoint is honored unconditionally; resume at
+	// 06-03, scan 06-03/06-02, checkpoint advances to 06-01; snapshot stays v1.
+	r2 := locateRound(t, kb, store, q, cfg, metaV2, r1.WM, nil, 2, now)
+	if r2.StartDay != "2025-06-03" {
+		t.Fatalf("r2 must unconditionally resume at checkpoint, StartDay=%q", r2.StartDay)
+	}
+	if r2.DaysScan != 2 || r2.WM.ResumeDay != "2025-06-01" ||
+		r2.WM.ScanMessages != 5 || r2.WM.ScanLastAt != v1Stamp {
+		t.Fatalf("r2 resume state wrong: days=%d wm=%+v", r2.DaysScan, r2.WM)
+	}
+
+	// Third scan (MaxDays=2): resume at 06-01 and reach the old chain end. Current meta is v2
+	// while the scan snapshot is v1, so the old snapshot is persisted as scanned but the
+	// result is not Complete (the new top is left for the next round).
+	r3 := locateRound(t, kb, store, q, cfg, metaV2, r2.WM, nil, 2, now)
+	if r3.DaysScan != 1 || r3.Complete || !r3.SnapshotMoved {
+		t.Fatalf("r3 should finish the old chain with snapshot-moved outcome: %+v", r3)
+	}
+	if !r3.WM.Scanned || r3.WM.Messages != 5 || r3.WM.LastAt != v1Stamp || r3.WM.ResumeDay != "" {
+		t.Fatalf("r3 must persist the completed old snapshot as scanned: %+v", r3.WM)
+	}
+
+	// The five old-chain days were each read exactly once in chain order; the new 06-06
+	// top was never read during the three resume rounds.
+	wantOldCalls := []string{
+		"chat-a/2025-06-05", "chat-a/2025-06-04",
+		"chat-a/2025-06-03", "chat-a/2025-06-02",
+		"chat-a/2025-06-01",
+	}
+	if got := kb.dayCallsSnapshot(); !slices.Equal(got, wantOldCalls) {
+		t.Fatalf("old chain calls = %v, want %v", got, wantOldCalls)
+	}
+
+	// Fourth scan (next round, unlimited budget): the scanned old-snapshot watermark versus
+	// meta v2 drives a fresh top walk; the new 06-06 day is discovered and the watermark
+	// advances to the new meta.
+	r4 := locateRound(t, kb, store, q, cfg, metaV2, r3.WM, nil, 0, now)
+	if !r4.Complete || r4.SnapshotMoved {
+		t.Fatalf("r4 should complete against current meta: %+v", r4)
+	}
+	if !r4.WM.Scanned || r4.WM.Messages != 6 || r4.WM.LastAt == "" || r4.WM.ResumeDay != "" {
+		t.Fatalf("r4 must advance to the new meta: %+v", r4.WM)
+	}
+	if r4.NewDays != 1 || r4.Enqueued != 1 {
+		t.Fatalf("r4 should discover/enqueue only the new top day: %+v", r4)
+	}
+	calls := kb.dayCallsSnapshot()
+	round4Calls := calls[len(wantOldCalls):]
+	if len(round4Calls) == 0 || round4Calls[0] != "chat-a/2025-06-06" {
+		t.Fatalf("round4 must start at the new top day 06-06; round4 calls=%v", round4Calls)
+	}
+	if n, _ := q.PendingCount(); n != 6 {
+		t.Fatalf("queue pending = %d, want 6 (five old-chain days + new top)", n)
+	}
+}
+
+func TestLocateChatEmptyChatCompletes(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	meta := KBMeta{ID: "empty-chat", Source: "synthetic"} // zero Messages + zero LastAt
+	res := locateRound(t, kb, store, q, h2Cfg(now), meta, ChatWatermark{}, nil, 0, now)
+	if !res.Complete || res.DaysScan != 0 || res.StartMissing {
+		t.Fatalf("empty chat must complete without reading days: %+v", res)
+	}
+	if !res.WM.Scanned || res.WM.Messages != 0 || res.WM.LastAt != "" {
+		t.Fatalf("empty chat watermark must be scanned with empty LastAt: %+v", res.WM)
+	}
+	if kb.dayCallCount() != 0 {
+		t.Fatalf("empty chat must issue no day reads, got %d", kb.dayCallCount())
+	}
+}
+
+func TestLocateChatStartMissingAndChainGap(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	cfg := h2Cfg(now)
+
+	// Start day absent.
+	kb := newFakeKB()
+	meta := KBMeta{ID: "ghost", Source: "synthetic", Messages: 1, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
+	kb.metas["ghost"] = meta
+	r := locateRound(t, kb, store, q, cfg, meta, ChatWatermark{}, nil, 0, now)
+	if !r.StartMissing || r.Complete {
+		t.Fatalf("start missing outcome: %+v", r)
+	}
+	if r.WM != (ChatWatermark{}) {
+		t.Fatalf("start-missing must preserve the prior (zero) watermark: %+v", r.WM)
+	}
+
+	// Prev link points at an unreadable day after one good day.
+	kb2 := newFakeKB()
+	meta2 := KBMeta{ID: "gap", Source: "synthetic", Messages: 2, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
+	kb2.metas["gap"] = meta2
+	kb2.addDay("gap", "2025-06-15", []string{"newest day"}, "2025-06-14")
+	kb2.dayErr["gap/2025-06-14"] = ErrDayNotFound
+	r2 := locateRound(t, kb2, store, q, cfg, meta2, ChatWatermark{}, nil, 0, now)
+	if !r2.ChainGap || r2.Complete {
+		t.Fatalf("chain gap outcome: %+v", r2)
+	}
+
+	// A cycle in prev links is detected and reported as a gap.
+	kb3 := newFakeKB()
+	meta3 := KBMeta{ID: "cycle", Source: "synthetic", Messages: 2, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
+	kb3.metas["cycle"] = meta3
+	kb3.addDay("cycle", "2025-06-15", []string{"day a"}, "2025-06-14")
+	kb3.addDay("cycle", "2025-06-14", []string{"day b"}, "2025-06-15")
+	r3 := locateRound(t, kb3, store, q, cfg, meta3, ChatWatermark{}, nil, 0, now)
+	if !r3.ChainGap || r3.Complete {
+		t.Fatalf("cycle outcome: %+v", r3)
+	}
+}
+
+func TestLocateChatPropagatesReadError(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	kb := newFakeKB()
+	meta := KBMeta{ID: "err-chat", Source: "synthetic", Messages: 1, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
+	kb.metas["err-chat"] = meta
+	kb.dayErr["err-chat/2025-06-15"] = errors.New("rpc unavailable")
+	fp := NewDayFPCache(store)
+	_, err := LocateChat(context.Background(), kb, q, h2Cfg(now), meta, ChatWatermark{}, nil, &RunBudget{}, fp, "b", now)
+	if err == nil {
+		t.Fatal("expected day read error to propagate")
+	}
+}

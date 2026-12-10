@@ -2,16 +2,20 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// taskPage is the state of a task's page: the page the queue pushes when a row is tapped.
+// taskPage holds the UI state: either a pushed task detail page (Task != "") or queue filters on the home page.
 type taskPage struct {
-	Task string `json:"task,omitempty"`
+	Task   string `json:"task,omitempty"`
+	Filter string `json:"filter,omitempty"`
+	Query  string `json:"q,omitempty"`
 }
 
 func taskPush(id, title string) *wire.Push {
@@ -25,6 +29,27 @@ func pageTask(r *ext.UIRequest) string {
 		return ""
 	}
 	return strings.TrimSpace(st.Task)
+}
+
+func pageQueueFilter(r *ext.UIRequest) (string, string) {
+	var st taskPage
+	if err := r.DecodeState(&st); err != nil || strings.TrimSpace(st.Task) != "" {
+		return "", ""
+	}
+	return cleanQueueFilter(st.Filter), cleanQueueQuery(st.Query)
+}
+
+func cleanQueueFilter(s string) string {
+	switch strings.TrimSpace(s) {
+	case "waiting", "working", "failed", "done":
+		return strings.TrimSpace(s)
+	default:
+		return ""
+	}
+}
+
+func cleanQueueQuery(s string) string {
+	return truncateRunes(strings.TrimSpace(s), 100)
 }
 
 const (
@@ -42,7 +67,9 @@ func buildTaskView(q *Queue, id string, now time.Time, tz string) *wire.View {
 	t, err := q.GetTask(id)
 	if err != nil || t == nil {
 		return &wire.View{Title: "任务", State: state, Sections: []wire.Section{{Items: []wire.Component{
-			{Type: wire.ComponentEmpty, Title: "找不到这件事", Text: "它可能已经被清掉了。回到「" + extName + "」首页看看现在有哪些事。"},
+			{Type: wire.ComponentEmpty, Key: "task-missing", Title: "找不到这件事",
+				Detail: "它可能已经被清掉了。回到「" + extName + "」首页看看现在有哪些事。",
+				Icon:   wire.NavIconSearch, IconColor: wire.ColorGray},
 		}}}}
 	}
 	view := &wire.View{Title: firstLinePreview(t.Title, 40), State: state}
@@ -93,7 +120,22 @@ func buildTaskView(q *Queue, id string, now time.Time, tz string) *wire.View {
 			text += "\n结果没能写回待办（待办已经不在了，或者没有权限）。"
 		}
 	}
-	head = append(head, wire.Component{Type: wire.ComponentText, Key: key, Text: truncateRunes(text, detailTextMost), Tone: tone})
+	head = append(head, wire.Component{Type: wire.ComponentText, Key: key, Text: truncateRunes(text, detailTextMost)})
+	if prog, ok := taskStageProgress(t); ok {
+		head = append(head, prog)
+	}
+	if sessURI, sessTitle, sessRole := sessionOpenButton(t, rep, machine); sessURI != "" {
+		head = append(head, wire.Component{
+			Type: wire.ComponentButton, Key: "open-session", Title: sessTitle, Role: sessRole,
+			Action: &wire.Action{ID: "noop:session", Open: sessURI},
+		})
+	}
+	if todoURI := todoOpenURI(t); todoURI != "" {
+		head = append(head, wire.Component{
+			Type: wire.ComponentButton, Key: "open-todo", Title: "打开对应的待办",
+			Action: &wire.Action{ID: "noop:todo", Open: todoURI},
+		})
+	}
 	switch {
 	case !t.IsTerminal():
 		a := cancelAction(t)
@@ -102,12 +144,30 @@ func buildTaskView(q *Queue, id string, now time.Time, tz string) *wire.View {
 		a := retryAction(t)
 		head = append(head, wire.Component{Type: wire.ComponentButton, Key: "retry", Title: "再试一次", Action: &a})
 	}
-	view.Sections = append(view.Sections, wire.Section{Title: "现在怎么样", Items: head})
+	headIcon, headColor := sectionIconForTone(tone)
+	view.Sections = append(view.Sections, wire.Section{Title: "现在怎么样", Icon: headIcon, IconColor: headColor, Items: head})
 
-	if rep != nil && strings.TrimSpace(rep.Summary) != "" {
-		view.Sections = append(view.Sections, wire.Section{Title: "它说它做了什么", Items: []wire.Component{
-			{Type: wire.ComponentText, Key: "summary", Text: truncateRunes(rep.Summary, detailTextMost)},
-		}})
+	if rep != nil {
+		var reply []wire.Component
+		summary := strings.TrimSpace(rep.Summary)
+		fullReply := strings.TrimSpace(rep.FullReply)
+		fullRunes := utf8.RuneCountInString(fullReply)
+		if fullRunes > summaryRunes && fullRunes <= detailCodeMost && summary == headRunes(fullReply, summaryRunes) {
+			summary = ""
+		}
+		if summary != "" {
+			reply = append(reply, wire.Component{Type: wire.ComponentText, Key: "summary", Text: truncateRunes(summary, detailTextMost)})
+		}
+		if fullRunes > utf8.RuneCountInString(summary) {
+			note := fmt.Sprintf("完整回复共 %d 字（完整内容可通过 /tasks/%s/evidence?attempt=%d 查看）", fullRunes, t.ID, rep.AttemptNo)
+			reply = append(reply,
+				wire.Component{Type: wire.ComponentText, Key: "full-reply-note", Style: wire.TextStyleSecondary, Text: truncateRunes(note, detailTextMost)},
+				wire.Component{Type: wire.ComponentCode, Key: "full-reply", Text: detailCodeTail(fullReply)},
+			)
+		}
+		if len(reply) > 0 {
+			view.Sections = append(view.Sections, wire.Section{Title: "它说它做了什么", Icon: wire.NavIconChat, IconColor: wire.ColorBlue, Items: reply})
+		}
 	}
 
 	// How the result is checked: the command, and what it answered when it ran.
@@ -128,7 +188,7 @@ func buildTaskView(q *Queue, id string, now time.Time, tz string) *wire.View {
 			accept = append(accept, wire.Component{Type: wire.ComponentText, Key: "accept-exit", Text: line, Tone: tone})
 			if tail != "" {
 				accept = append(accept, wire.Component{Type: wire.ComponentText, Key: "accept-output-label", Style: wire.TextStyleSecondary, Text: "命令最后输出的内容："})
-				accept = append(accept, wire.Component{Type: wire.ComponentCode, Key: "accept-output", Text: tailRunes(tail, detailCodeMost)})
+				accept = append(accept, wire.Component{Type: wire.ComponentCode, Key: "accept-output", Text: detailCodeTail(tail)})
 			}
 		case t.IsTerminal():
 			accept = append(accept, wire.Component{Type: wire.ComponentText, Key: "accept-exit", Style: wire.TextStyleSecondary, Text: "没检查：在检查之前就停下了。"})
@@ -138,20 +198,20 @@ func buildTaskView(q *Queue, id string, now time.Time, tz string) *wire.View {
 	} else {
 		accept = append(accept, wire.Component{Type: wire.ComponentText, Key: "accept-none", Style: wire.TextStyleSecondary, Text: "这件事没设检查方法：做完只能算「做完了」，没法确认做得对不对。"})
 	}
-	view.Sections = append(view.Sections, wire.Section{Title: "怎么检查的", Items: accept})
+	view.Sections = append(view.Sections, wire.Section{Title: "怎么检查的", Icon: wire.NavIconCheck, IconColor: wire.ColorTeal, Items: accept})
 
 	if rows := artifactRows(t, rep); len(rows) > 0 {
 		footer := "这些都在干活的那台电脑上，没有上传到别处。"
 		if machine != "" {
 			footer = "这些都在 " + machineName(machine) + " 上的项目里，没有上传到别处。"
 		}
-		view.Sections = append(view.Sections, wire.Section{Title: "改动在哪", Items: []wire.Component{
+		view.Sections = append(view.Sections, wire.Section{Title: "改动在哪", Icon: wire.NavIconBranch, IconColor: wire.ColorIndigo, Items: []wire.Component{
 			{Type: wire.ComponentTable, Key: "artifacts", Columns: []wire.TableColumn{{Title: "是什么"}, {Title: "在哪"}}, Rows: rows},
 		}, Footer: truncateRunes(footer, detailTextMost)})
 	}
 
 	if prompt := strings.TrimSpace(t.Prompt); prompt != "" {
-		view.Sections = append(view.Sections, wire.Section{Title: "交给它的事", Items: []wire.Component{
+		view.Sections = append(view.Sections, wire.Section{Title: "交给它的事", Icon: wire.NavIconDoc, IconColor: wire.ColorGray, Items: []wire.Component{
 			{Type: wire.ComponentText, Key: "prompt", Text: truncateRunes(prompt, detailTextMost)},
 		}})
 	}
@@ -173,7 +233,7 @@ func buildTaskView(q *Queue, id string, now time.Time, tz string) *wire.View {
 	if t.FinishedAt != nil {
 		facts = append(facts, []string{"结束的时间", clock(*t.FinishedAt)})
 	}
-	view.Sections = append(view.Sections, wire.Section{Title: "基本情况", Items: []wire.Component{
+	view.Sections = append(view.Sections, wire.Section{Title: "基本情况", Icon: wire.NavIconList, IconColor: wire.ColorGray, Items: []wire.Component{
 		{Type: wire.ComponentTable, Key: "facts", Columns: []wire.TableColumn{{Title: "项"}, {Title: "内容"}}, Rows: facts},
 	}})
 
@@ -197,13 +257,21 @@ func buildTaskView(q *Queue, id string, now time.Time, tz string) *wire.View {
 			}
 			rows = append(rows, []string{attemptCount(a.AttemptNo), pageOutcomeWords(state, a.Verdict, a.ErrorClass), machineName(a.Machine), at})
 		}
-		view.Sections = append(view.Sections, wire.Section{Title: "做过几次", Items: []wire.Component{
+		view.Sections = append(view.Sections, wire.Section{Title: "做过几次", Icon: wire.NavIconClock, IconColor: wire.ColorAmber, Items: []wire.Component{
 			{Type: wire.ComponentTable, Key: "attempts", Columns: []wire.TableColumn{{Title: "第几次"}, {Title: "结果"}, {Title: "电脑"}, {Title: "时间", Align: "end"}}, Rows: rows},
 		}})
 	}
 
 	view.Sections = append(view.Sections, technicalSection(t, rep, machine))
 	return view
+}
+
+func detailCodeTail(text string) string {
+	text = strings.TrimSpace(text)
+	if utf8.RuneCountInString(text) <= detailCodeMost {
+		return text
+	}
+	return tailRunes(text, detailCodeMost-1)
 }
 
 // taskStanding says in a sentence where a task stands and what the user can do next, with the tone to draw it in.
@@ -319,7 +387,7 @@ func technicalSection(t *Task, rep *EvidenceReport, machine string) wire.Section
 			items = append(items, wire.Component{Type: wire.ComponentCode, Key: "raw-message", Text: truncateRunes(msg, detailTextMost)})
 		}
 	}
-	return wire.Section{Title: "技术细节", Items: items}
+	return wire.Section{Title: "技术细节", Icon: wire.NavIconCode, IconColor: wire.ColorGray, Items: items}
 }
 
 func taskBadges(t *Task) []wire.Badge {
@@ -391,4 +459,102 @@ func baseWords(sha string) string {
 		return "当时最新的版本"
 	}
 	return shortSHA(sha)
+}
+
+func sectionIconForTone(tone string) (string, string) {
+	switch tone {
+	case wire.ToneDanger:
+		return wire.NavIconWarning, wire.ColorRed
+	case wire.ToneCaution:
+		return wire.NavIconClock, wire.ColorAmber
+	case wire.TonePositive:
+		return wire.NavIconCheck, wire.ColorGreen
+	default:
+		return wire.NavIconPlay, wire.ColorBlue
+	}
+}
+
+func taskStageProgress(t *Task) (wire.Component, bool) {
+	if t == nil || t.IsTerminal() {
+		return wire.Component{}, false
+	}
+	var ratio float64
+	label := "阶段：排着队"
+	detail := ""
+	tone := wire.ToneNeutral
+	switch {
+	case t.State == StateNeedsInput:
+		ratio, label, tone = 0.55, "阶段：暂停中，等你回答或同意", wire.ToneDanger
+	case isActiveState(t.State):
+		phase := ""
+		if t.Exec != nil {
+			phase = t.Exec.Phase
+		}
+		switch phase {
+		case PhaseAccepting:
+			ratio, label, tone = 0.85, "阶段 3 / 3 · 正在跑检查命令", wire.TonePositive
+		case PhaseWorking:
+			ratio, label, tone = 0.6, "阶段 2 / 3 · 正在改代码和自测", wire.TonePositive
+		default:
+			ratio, label, tone = 0.25, "阶段 1 / 3 · 正在准备项目副本", wire.TonePositive
+		}
+	case t.State == StateQueued && t.NotBefore != nil:
+		ratio, label, tone = 0.2, "阶段：等着自动再试", wire.ToneCaution
+	default:
+		ratio, label, tone = 0.12, "阶段：排着队，等电脑接手", wire.ToneNeutral
+	}
+	return wire.Component{
+		Type: wire.ComponentProgress, Key: "stage-progress",
+		Label: label, Detail: detail, Ratio: &ratio, Tone: tone,
+	}, true
+}
+
+func sessionOpenButton(t *Task, rep *EvidenceReport, machine string) (uri, title, role string) {
+	if t == nil {
+		return "", "", ""
+	}
+	var mID, sID string
+	if t.Exec != nil && isActiveState(t.State) && strings.TrimSpace(t.Exec.SessionID) != "" {
+		mID = strings.TrimSpace(cmpOr(t.Exec.MachineID, machine))
+		sID = strings.TrimSpace(t.Exec.SessionID)
+	} else if rep != nil {
+		for _, a := range rep.Artifacts {
+			if a.Kind == "session" {
+				if m, s, ok := strings.Cut(strings.TrimSpace(a.Path), "/"); ok {
+					mID, sID = strings.TrimSpace(m), strings.TrimSpace(s)
+					break
+				}
+			}
+		}
+	}
+	if mID == "" || sID == "" {
+		return "", "", ""
+	}
+	candidate := "persona://session/" + url.PathEscape(mID) + "/" + url.PathEscape(sID)
+	if wire.CheckExtensionOpen(candidate) != nil {
+		return "", "", ""
+	}
+	switch {
+	case t.State == StateNeedsInput:
+		return candidate, "去对话里回答或点同意", ""
+	case isActiveState(t.State):
+		return candidate, "打开实时对话", ""
+	default:
+		return candidate, "查看当时的对话", ""
+	}
+}
+
+func todoOpenURI(t *Task) string {
+	if t == nil {
+		return ""
+	}
+	todo := strings.TrimSpace(t.TodoID())
+	if todo == "" {
+		return ""
+	}
+	candidate := "persona://task/" + url.PathEscape(todo)
+	if wire.CheckExtensionOpen(candidate) != nil {
+		return ""
+	}
+	return candidate
 }

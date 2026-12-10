@@ -36,8 +36,6 @@ var agyAssistantWriteTools = []string{
 
 var agyHookMatcher = strings.Join(agyAllowedTools, "|")
 
-var agyEventKeys = []string{"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
-
 func agyMatcherFor(assistantWrites bool) string {
 	if !assistantWrites {
 		return agyHookMatcher
@@ -117,10 +115,6 @@ func installAgyHookWith(path, matcher, cmd string) (bool, error) {
 				continue
 			}
 			if !hasPre {
-				if (m.Key == currentExtensionID || m.Key == legacyExtensionID) && !agySpecHasEvents(&spec) {
-					changed = true
-					continue
-				}
 				keep = append(keep, m)
 				continue
 			}
@@ -133,7 +127,10 @@ func installAgyHookWith(path, matcher, cmd string) (bool, error) {
 			if err := setAgyPreToolGroups(&spec, rest); err != nil {
 				return false, err
 			}
-			if (m.Key == currentExtensionID || m.Key == legacyExtensionID || len(spec) == 0) && !agySpecHasEvents(&spec) {
+			if len(spec) == 1 && (m.Key == currentExtensionID || m.Key == legacyExtensionID) {
+				spec.remove("enabled")
+			}
+			if len(spec) == 0 {
 				continue
 			}
 			b, err := marshalPlain(spec)
@@ -178,7 +175,7 @@ func uninstallAgyHook(path string) (bool, error) {
 			if err := setAgyPreToolGroups(&spec, rest); err != nil {
 				return false, err
 			}
-			if (m.Key == currentExtensionID || m.Key == legacyExtensionID || len(spec) == 0) && !agySpecHasEvents(&spec) {
+			if len(spec) == 0 {
 				continue
 			}
 			b, err := marshalPlain(spec)
@@ -250,15 +247,6 @@ func setAgyPreToolGroups(spec *jsonObject, groups []json.RawMessage) error {
 	}
 	spec.set("PreToolUse", b)
 	return nil
-}
-
-func agySpecHasEvents(spec *jsonObject) bool {
-	for _, k := range agyEventKeys {
-		if _, ok := spec.get(k); ok {
-			return true
-		}
-	}
-	return false
 }
 
 type hookKind int
@@ -383,6 +371,11 @@ func extractAgyCommandCwd(rawName string, rawArgs json.RawMessage, baseCwd strin
 	if rawName != "run_command" && rawName != "Bash" {
 		return "", false
 	}
+	return extractCommandCwd(rawArgs, baseCwd, "Cwd", "cwd")
+}
+
+// extractCommandCwd shares the physical-path and conflicting-value checks with Codex/TRAE's cwd/workdir inputs.
+func extractCommandCwd(rawArgs json.RawMessage, baseCwd string, keys ...string) (cwd string, invalid bool) {
 	if len(bytes.TrimSpace(rawArgs)) == 0 {
 		return "", false
 	}
@@ -391,7 +384,7 @@ func extractAgyCommandCwd(rawName string, rawArgs json.RawMessage, baseCwd strin
 		return "", false
 	}
 	var resolved string
-	for _, k := range []string{"Cwd", "cwd"} {
+	for _, k := range keys {
 		v, ok := m[k]
 		if !ok || v == nil {
 			continue
@@ -578,6 +571,22 @@ func parseHookRequest(a hookArgs, raw []byte) (hookInput, bool) {
 	if json.Unmarshal(raw, &probe) != nil {
 		return hookInput{}, false
 	}
+	// Codex/TRAE use some of agy's native tool names, but their mode and reply stay PermissionRequest's.
+	// Explicit AGY directory flags still take their own parser; payload metadata cannot switch a Codex/TRAE hook.
+	if isCodexHarness(a.Harness) && a.GeminiDir == "" && a.AgyDir == "" {
+		var req hookInput
+		if json.Unmarshal(raw, &req) != nil || req.HookEventName != "PermissionRequest" {
+			return hookInput{}, false
+		}
+		req.ToolName = mapCodexToolName(req.ToolName)
+		if req.ToolName == "Bash" {
+			if req.ToolInput.Command == "" {
+				req.ToolInput.Command = req.ToolInput.Cmd
+			}
+			req.cmdCwd, req.cmdCwdInvalid = extractCommandCwd(probe.ToolInputRaw, req.Cwd, "Cwd", "cwd", "workdir")
+		}
+		return req, true
+	}
 
 	// 1. ACP session/request_permission (JSON-RPC envelope or direct params).
 	if probe.Method == "session/request_permission" || (probe.HookEventNameCamel == "" && probe.HookEventNameSnake == "" && probe.SessionIDCamel != "" && len(probe.Options) > 0) {
@@ -743,6 +752,13 @@ func (req hookInput) auditConfigDir(a hookArgs) string {
 		return a.ConfigDir
 	}
 	return req.geminiDir
+}
+
+func (req hookInput) auditHarness(a hookArgs) string {
+	if req.isAgy {
+		return "agy"
+	}
+	return a.Harness
 }
 
 var agyAssistantDirName = regexp.MustCompile(`^assistant(-m-[0-9a-f]+)?$`)

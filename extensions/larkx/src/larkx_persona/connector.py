@@ -8,8 +8,9 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from . import outbound, transport
 from .hooks import delivery_id
-from .real import mention_parts
+from .real import SendRejectedError, UploadError, parse_markdown_rich_text
 from .wire import RpcError
 
 ID = "larkx"
@@ -19,18 +20,37 @@ SECRETS = "connector.secrets."
 INBOX_DAYS = 3
 INBOX_MOST = 200
 CONTEXT_LINES = 8
-# Refresh only stale group mute states, with a bounded number of upstream calls in one inbox poll.
-MUTE_REFRESH_SECONDS = 3600
-MUTE_REFRESH_MOST = 10
+# Refresh stale or unknown group mute states in bounded batches (PullChatsByIdsRequest).
+MUTE_REFRESH_SECONDS = 300
+MUTE_REFRESH_MOST = 20
+# The user's own reactions on unanswered incoming messages: the newest few of a conversation are looked up, at most
+# this many per poll in one request, each again once its last read is this old. The hub decides what a reaction means.
+REACTION_CANDIDATES = 3
+REACTION_LOOKUP_MOST = 20
+REACTION_REFRESH_SECONDS = 120
+REACTION_OLD_SECONDS = 6 * 3600  # a message older than this is read again only every REACTION_OLD_REFRESH_SECONDS
+REACTION_OLD_REFRESH_SECONDS = 1800
+REACTION_KINDS = ("dm", "mention")  # conversations that can ask the user something; plain group topics never do
+# The user's own reply handed to the hub as evidence, cut to this many characters.
+OWNER_REPLY_MOST = 1000
+# The newest message's text as last_text, cut to this length: the hub matches watch keywords in it; preview stays short.
+LAST_TEXT_MOST = 4000
 # An archive call reads this many messages at most, whatever the number of chats it asks for.
 ARCHIVE_ROWS = 500
 THREAD_MOST = 50
 THREAD_MEDIA_MOST = 4 << 20
 ARCHIVE_MEDIA_MOST = 20 << 20
-# Messages the archive has passed are kept this long, then deleted: the knowledge base has them, and a thread page reads
-# older ones from the server again. Looked at no more often than every PRUNE_SECONDS.
+# Local messages in larkx.db are kept for retention_days (default KEEP_DAYS, configurable via message_retention_days),
+# then deleted on a periodic loop every PRUNE_SECONDS. While knowledge-base archiving is active (archive.changes seen
+# within ARCHIVE_IDLE_SECONDS), only rows at or before the confirmed archive cursor are deleted; once archiving is off
+# or idle past ARCHIVE_IDLE_SECONDS, all messages older than retention_days are pruned regardless of cursor.
 KEEP_DAYS = 30
-PRUNE_SECONDS = 3600
+RETENTION_DAYS_LEAST = 1
+RETENTION_DAYS_MOST = 365
+PRUNE_SECONDS = 86400
+ARCHIVE_IDLE_SECONDS = 300
+META_ARCHIVE_SEQ = "archive_seq"
+META_ARCHIVE_AT = "archive_seen_at"
 # Catching up after a reconnect: the chats that moved last, and how far back in each.
 CATCH_UP_CHATS = 30
 CATCH_UP_MESSAGES = 50
@@ -49,6 +69,8 @@ AGENT_PREFIX = "/agent"
 # or colons so ordinary messages, URLs or delimiters cannot trigger an agent reply. Anything invalid keeps AGENT_PREFIX.
 AGENT_PREFIX_LEAST = 2
 AGENT_PREFIX_MOST = 32
+REPLY_TARGET_REQUEST = "request"
+REPLY_TARGET_QUOTED = "quoted"
 AGENT_SUFFIX = "🤖 AI 代答，仅供参考"
 # The setting agent_reply_suffix takes its place; the manifest's maxLength is the same. A shorter one than
 # AGENT_SUFFIX_LEAST keeps the default: the user's own message ending with the line is not a request, and a line
@@ -64,36 +86,47 @@ AGENT_CONTEXT_MESSAGES = 20
 MENTION_CONTEXT_MESSAGES = 50
 MEMBERS_CACHE_SECONDS = 300
 AGENT_RETRY_SECONDS = [2, 5, 15]
+# Reactions the user's own request gets: "on it" as soon as it is handed to the hub, swapped for "done" once an
+# answer went out under it. Feishu's own reaction keys.
+REACT_ON_IT = "OnIt"
+REACT_DONE = "DONE"
 # The send key a hook delivery claims, once per message id: a message with one is a hook command, not an /agent.
 HOOK_KEY = "hook:"
+# A card's files, by its action and args, from actions.describe to actions.do: what the user confirmed is what is sent.
+CARD_SECONDS = 86400
+CARD_MOST = 64
 SIGNED_OUT_ERROR = "还没登录飞书"
 SIGN_IN_GUIDE = ["在连接器设置里打开「飞书（LarkAgentX）」，用飞书 App 扫码登录。"]
 SEND_SCHEMA = {
     "type": "object",
     "properties": {
         "chat": {"type": "string", "description": "The chat's id, from larkx_chats or an inbox item."},
-        "text": {"type": "string", "description": "The message, plain text. Write @name exactly as in mentions."},
+        "text": {"type": "string", "description": "The message, plain text or Markdown. Write @name exactly as in mentions. May be left out when image or file is given."},
         "mentions": {"type": "array", "maxItems": 100, "description": "People or bots to really @; a plain @name without an entry here is ordinary text.",
                      "items": {"type": "object", "additionalProperties": False, "required": ["id", "name"],
                                "properties": {"id": {"type": "string", "description": "The person or bot numeric id from larkx_members or larkx_search."},
                                               "name": {"type": "string", "description": "The exact display name from larkx_members or larkx_search."}}}},
-        "reply_to": {"type": "string", "description": "A message's id (from larkx_messages), to answer in its topic."},
+        "reply_to": {"type": "string", "description": "A message's id (from larkx_messages), to answer in its topic; the picture and file go into the topic too."},
+        "image": {"type": "string", "description": "Absolute path of a local picture on the hub's machine (PNG, JPEG, GIF, WebP or BMP, at most 10 MB), sent as its own Feishu image message after the text."},
+        "file": {"type": "string", "description": "Absolute path of a local file on the hub's machine (at most 30 MB), sent as its own Feishu file message after the text and the picture."},
     },
-    "required": ["chat", "text"],
+    "required": ["chat"],
 }
 SEND_DM_SCHEMA = {
     "type": "object",
     "properties": {
         "user": {"type": "string", "description": "The person's id, from larkx_search."},
-        "text": {"type": "string", "description": "The message, plain text."},
+        "text": {"type": "string", "description": "The message, plain text or Markdown. May be left out when image or file is given."},
+        "image": {"type": "string", "description": "Absolute path of a local picture on the hub's machine (PNG, JPEG, GIF, WebP or BMP, at most 10 MB), sent as its own Feishu image message after the text."},
+        "file": {"type": "string", "description": "Absolute path of a local file on the hub's machine (at most 30 MB), sent as its own Feishu file message after the text and the picture."},
     },
-    "required": ["user", "text"],
+    "required": ["user"],
 }
 ACTIONS = [
     {"name": "larkx_send", "input_schema": SEND_SCHEMA,
-     "description": "Send a Feishu message to a chat as the user themself, not a bot. To really @ a person or bot, pass their id and exact name from larkx_members or larkx_search in mentions and write @name in text; @name alone is ordinary text. The user confirms the full text on the phone first."},
+     "description": "Send a Feishu message to a chat as the user themself, not a bot. To really @ a person or bot, pass their id and exact name from larkx_members or larkx_search in mentions and write @name in text; @name alone is ordinary text. image and file send a local picture or file (absolute path) as messages of their own after the text. The user confirms the full text and each file's name, type and size on the phone first; nothing is uploaded before that."},
     {"name": "larkx_send_dm", "input_schema": SEND_DM_SCHEMA,
-     "description": "Send a Feishu direct message to a person as the user themself, not a bot. The user confirms the full text on the phone first."},
+     "description": "Send a Feishu direct message to a person as the user themself, not a bot. image and file send a local picture or file (absolute path) as messages of their own after the text. The user confirms the full text and each file's name, type and size on the phone first; nothing is uploaded before that."},
 ]
 TOOLS = [
     {"name": "larkx_status", "description": "Say whether the user's Feishu account is signed in and its messages are being received.",
@@ -119,7 +152,7 @@ def _mentions(args, text):
     if not args.get("mentions"):
         return []
     try:
-        mention_parts(text, args.get("mentions") or [])
+        parse_markdown_rich_text(text, args.get("mentions") or [])
     except ValueError as e:
         raise RpcError(str(e), "invalid_params") from e
     return args.get("mentions") or []
@@ -133,12 +166,41 @@ def local_time(at):
     return datetime.fromtimestamp(at).strftime("%m-%d %H:%M")
 
 
+def normalize_retention_days(value):
+    """The local message retention window (message_retention_days) in days; invalid values keep KEEP_DAYS."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return KEEP_DAYS
+    if value < RETENTION_DAYS_LEAST or value > RETENTION_DAYS_MOST:
+        return KEEP_DAYS
+    return value
+
+
+def normalize_quoted_reply_target(value):
+    if isinstance(value, str) and value.strip().lower() == REPLY_TARGET_QUOTED:
+        return REPLY_TARGET_QUOTED
+    return REPLY_TARGET_REQUEST
+
+
+def _parse_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def media_ref(msg_id, key):
     return "m:%s:%s" % (msg_id, key)
 
 
 class Connector:
-    def __init__(self, backend, store, hub, rules="", suffix="", prefix=""):
+    def __init__(self, backend, store, hub, rules="", suffix="", prefix="", retention_days=KEEP_DAYS):
         self.backend = backend
         # The user's own triage rules (setting triage_rules): handed over with every inbox item, the hub uses them
         # instead of its global ones. The hub reads at most 4000 characters.
@@ -146,6 +208,7 @@ class Connector:
         # The trigger prefix (setting agent_prefix). Blank or invalid values keep AGENT_PREFIX so ordinary messages
         # cannot accidentally trigger an agent reply.
         self.prefix = normalize_agent_prefix(prefix)
+        self.retention_days = normalize_retention_days(retention_days)
         self.inbox_triage_chats = frozenset()
         # The line every /agent answer ends with (setting agent_reply_suffix). Blank or too short keeps AGENT_SUFFIX: an
         # answer is always marked as written by AI. Stripped after the cut too, since a message is matched against it
@@ -154,11 +217,23 @@ class Connector:
         self.suffix = suffix if len(suffix) >= AGENT_SUFFIX_LEAST else AGENT_SUFFIX
         # A fresh message from the signed-in user with a real AT element for that same account is also a request.
         self.mention = True
-        # A group request carries its topic as the channel message's thread: the hub keeps one conversation per topic
-        # (setting agent_group_topics).
+        # A request (group or direct chat) carries its topic or reply-chain root as the channel message's thread: the
+        # hub keeps one conversation per topic/chain (setting agent_group_topics).
         self.topics = True
+        # A non-topic /agent reply opens a thread under the request by default (setting agent_reply_in_thread). When
+        # False, replies to non-topic requests stay in the main chat stream as quoted replies, while requests already
+        # inside a topic still reply in that topic.
+        self.reply_in_thread = True
+        self.quoted_reply_target = REPLY_TARGET_REQUEST
+        # Requests whose "on it" reaction was already swapped for "done" (several answers may go under one).
+        self._reacted_done = set()
         # The user's own /commands that go to their own address instead of the assistant (hooks.Hooks), or None.
         self.hooks = None
+        # Directories no picture or file may be sent from: the program's data directory (main.py sets it).
+        self.private_dirs = ()
+        # The files each confirmation card showed (CARD_SECONDS, CARD_MOST): {card key: (shown at, [fingerprint])}.
+        self._cards = {}
+        self._cards_lock = threading.Lock()
         self.store = store
         self.hub = hub
         self._ready = threading.Event()
@@ -184,7 +259,15 @@ class Connector:
         self._last_event = 0.0
         self._last_sync = 0.0
         self._last_prune = 0.0
+        self._started_at = 0.0
+        self._prune_lock = threading.Lock()
+        self._mute_lock = threading.Lock()
+        self._archived_seq = _parse_int(store.get_meta(META_ARCHIVE_SEQ))
+        self._last_archive_at = _parse_float(store.get_meta(META_ARCHIVE_AT))
+        self._meta_archive_seq = self._archived_seq
+        self._meta_archive_at = self._last_archive_at
         self._stop = threading.Event()
+        self._close_event = threading.Event()
         self._catch_stop = threading.Event()
         self._catch_queue = queue.Queue()
         self._catch_pending = False
@@ -198,6 +281,7 @@ class Connector:
             "actions.list": self.actions_list, "actions.describe": self.actions_describe, "actions.do": self.actions_do,
             "inbox.collect": self.inbox_collect, "inbox.reply": self.inbox_reply,
             "thread.page": self.thread_page, "thread.media": self.thread_media,
+            "outbound.prepare": self.outbound_prepare, "outbound.send": self.outbound_send,
             "archive.changes": self.archive_changes, "archive.media": self.archive_media,
             "login.step": self.login_step, "logout": self.logout,
         }
@@ -295,6 +379,8 @@ class Connector:
         with self._worker_lock:
             self._closed = True
             self._stop.set()
+            self._close_event.set()
+            self._dirty.set()
             self._catch_stop.set()
             self._catch_queue.put(None)
         if self._catch_thread is not None:
@@ -353,7 +439,10 @@ class Connector:
             if self._catch_stop.is_set():
                 return
             try:
-                newest = self.backend.chat_info(chat["id"]).get("last_position") or 0
+                info = self.backend.chat_info(chat["id"]) or {}
+                if chat.get("kind") == "group":
+                    self._record_mute(chat["id"], info)
+                newest = info.get("last_position") or 0
                 known = self.store.newest_position(chat["id"])
                 if known and newest > known:
                     first = max(known + 1, newest - CATCH_UP_MESSAGES + 1)
@@ -416,6 +505,7 @@ class Connector:
         threading.Thread(target=self._hand_over, args=(m, request), daemon=True).start()
 
     def _hand_over(self, m, request):
+        self._react(m["id"], REACT_ON_IT)
         message = {"id": m["id"], "text": request or (AGENT_EMPTY % self.prefix)}
         message.update(_channel_routing(m, topics=self.topics))
         thread = self._thread(m)
@@ -487,9 +577,10 @@ class Connector:
         return payload
 
     def _thread(self, m):
-        """The topic a group request belongs to, "" for a direct chat: the topic it was written in, or the one its answer
-        opens under it (channel_send replies under the same root). The hub gives each one a conversation of its own."""
-        if not self.topics or (m.get("chat_kind") or "group") != "group":
+        """The topic or reply chain a request belongs to (group or direct chat): the root it was written under, or the
+        request itself when it starts a new thread/chain (channel_send replies under the same root). Returns "" when
+        agent_group_topics is off so requests route to the channel's default target."""
+        if not self.topics:
             return ""
         return "%s:%s" % (m["chat"], m.get("root") or m["id"])
 
@@ -565,10 +656,68 @@ class Connector:
         if not signed_in or request is None or request["sender"] != me or self._agent_request(request, me) is None:
             # Only an answer to one of the user's own /agent goes out: nothing in a chat they did not ask in.
             raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
-        return self._channel_out("channel:" + ref, request["chat"], text, request.get("root") or request["id"],
-                                 lambda: self._context_mentions(request, text))
+        existing_root = (request.get("root") or "").strip()
+        if existing_root == "0":
+            existing_root = ""
+        in_topic = self._in_topic(request, existing_root)
+        reply_in_thread = in_topic or self.reply_in_thread
+        if in_topic:
+            target_root = existing_root or request["id"]
+        elif reply_in_thread and self.quoted_reply_target == REPLY_TARGET_QUOTED:
+            target_root = existing_root or request["id"]
+        else:
+            target_root = request["id"]
+        out = self._channel_out(
+            "channel:" + ref, request["chat"], text, target_root,
+            lambda: self._context_mentions(request, text), reply_in_thread=reply_in_thread,
+        )
+        self._react_done(request["id"])
+        return out
 
-    def _channel_out(self, key, chat, text, root, mentions=None):
+    def _in_topic(self, request, root):
+        """Whether a request was written inside an existing topic: its answer then goes under that topic's root, never
+        under the request itself (Feishu refuses a topic opened under a message already inside one). Besides the stored
+        flag, a reply with a negative position is a topic reply (a direct chat's too, and rows stored before the flag
+        covered those), and so is any reply in a topic group, whose replies carry positive positions like main-stream
+        quotes and are told apart only by the chat's mode."""
+        if request.get("in_topic"):
+            return True
+        if not root or root == request["id"]:
+            return False
+        if (request.get("position") or 0) < 0:
+            return True
+        is_thread_chat = getattr(self.backend, "is_thread_chat", None)
+        if is_thread_chat is None:
+            return False
+        try:
+            return bool(is_thread_chat(request["chat"]))
+        except Exception as e:
+            self._log("reading a chat's topic mode failed: %s" % type(e).__name__)
+            return False
+
+    def _react(self, msg_id, key, remove=False):
+        """Puts (or takes off) one of the user's own reactions on a message. Best effort: a backend without reactions,
+        or a reaction the gateway turns down, never stops a request or its answer."""
+        method = getattr(self.backend, "unreact" if remove else "react", None)
+        if method is None:
+            return
+        try:
+            method(msg_id, key)
+        except Exception as e:
+            self._log("reaction %s on a request failed: %s" % (key, type(e).__name__))
+
+    def _react_done(self, msg_id):
+        with self._lock:
+            if msg_id in self._reacted_done:
+                return
+            self._reacted_done.add(msg_id)
+            if len(self._reacted_done) > 1000:
+                self._reacted_done.clear()
+                self._reacted_done.add(msg_id)
+        self._react(msg_id, REACT_ON_IT, remove=True)
+        self._react(msg_id, REACT_DONE)
+
+    def _channel_out(self, key, chat, text, root, mentions=None, reply_in_thread=True):
         """Sends one channel message once, keyed on its ref: again, it answers what the first send ended with."""
         claimed, result = self.store.claim_send(key)
         if not claimed:
@@ -576,9 +725,23 @@ class Connector:
                 return {"message_id": result}
             raise RpcError(_UNKNOWN_SEND)
         try:
-            msg_id = self.backend.send(chat, text, root, mentions=mentions() if mentions else [])
-        except Exception:
+            resolved_mentions = mentions() if mentions else []
+            if reply_in_thread:
+                msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions)
+            else:
+                msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions, reply_in_thread=False)
+        except SendRejectedError as e:
+            self._log("channel send rejected: %s" % e)
+            self.store.release_send(key)
+            raise RpcError("飞书拒收了这条消息（%s），消息没有发出。" % e, CANNOT_SEND) from e
+        except Exception as e:
+            self._log("channel send failed: %s" % type(e).__name__)
             msg_id = None
+        else:
+            if not msg_id:
+                # The backend turned the send down or could not confirm it without raising: say so, never silently.
+                self._log("channel send failed: no message id (%s)" % (
+                    ("in a thread" if reply_in_thread else "quoting a message") if root else "top level"))
         if not msg_id:
             raise RpcError(_UNKNOWN_SEND)
         self.store.finish_send(key, str(msg_id))
@@ -679,7 +842,7 @@ class Connector:
         if not targets:
             return []
         try:
-            mention_parts(text, targets)
+            parse_markdown_rich_text(text, targets)
         except ValueError:
             return []
         return targets
@@ -708,25 +871,118 @@ class Connector:
             self.store.name_chat(m["chat"], sender_name)
             return
         try:
-            name = self.backend.chat_info(m["chat"]).get("name")
+            info = self.backend.chat_info(m["chat"]) or {}
         except Exception:
-            name = ""
+            info = {}
+        name = info.get("name") or ""
+        if chat["kind"] == "group":
+            self._record_mute(m["chat"], info)
         # A direct chat seen only through the user's own messages (the chat with oneself among them) keeps no name: a
         # placeholder would stay for good, and a confirmation must not name a recipient it does not know.
         if name or chat["kind"] != "dm":
             self.store.name_chat(m["chat"], name or "飞书群")
 
-    def _announce(self):
-        """Tells the hub something moved, at most every CHANGED_SECONDS."""
-        while True:
-            self._dirty.wait()
-            self._dirty.clear()
-            for scope in ("inbox", "chats"):
+    def _record_mute(self, chat_id, info, now=None):
+        """Persists a verified mute state already returned with chat_info without masking unknown states."""
+        mute = (info or {}).get("mute")
+        if mute in ("muted", "normal"):
+            self.store.mute_chat(chat_id, mute, time.time() if now is None else now)
+
+    def _refresh_mutes(self, chats, now=None):
+        """Refreshes stale or unknown group mute states in one bounded batch (or per-chat fallback)."""
+        if not self._signed_in or not chats:
+            return
+        now = time.time() if now is None else now
+        with self._mute_lock:
+            if not self._signed_in:
+                return
+            due, seen = [], set()
+            for chat in chats:
+                if not chat:
+                    continue
+                cid = chat["id"] if isinstance(chat, dict) else chat
+                if not cid or cid in seen:
+                    continue
+                seen.add(cid)
+                row = self.store.chat(cid)
+                if row is None or row.get("kind") != "group":
+                    continue
+                if now - (row.get("checked_at") or 0) >= MUTE_REFRESH_SECONDS:
+                    due.append(row)
+            if not due:
+                return
+            # Unknown states first, then longest-unchecked, breaking ties by newest activity.
+            due.sort(key=lambda r: (r.get("mute") != "unknown", r.get("checked_at") or 0, -(r.get("last_at") or 0)))
+            target_ids = [r["id"] for r in due[:MUTE_REFRESH_MOST]]
+            batch_lookup = getattr(self.backend, "chat_infos", None)
+            if batch_lookup:
                 try:
-                    self.hub.emit("connector.changed", {"contribution": ID, "scope": scope})
-                except Exception:
+                    infos = batch_lookup(target_ids) or {}
+                except Exception as e:
+                    self._log("checking the chat mute state failed: %s" % type(e).__name__)
+                    for cid in target_ids:
+                        self.store.mute_chat(cid, "unknown", now)
                     return
-            time.sleep(CHANGED_SECONDS)
+                for cid in target_ids:
+                    mute = (infos.get(cid) or {}).get("mute") or "unknown"
+                    if mute not in ("muted", "normal", "unknown"):
+                        mute = "unknown"
+                    self.store.mute_chat(cid, mute, now)
+                return
+            for cid in target_ids:
+                # A failed check is unknown for this cycle and backs off until the next refresh window.
+                mute = "unknown"
+                try:
+                    mute = (self.backend.chat_info(cid) or {}).get("mute") or "unknown"
+                    if mute not in ("muted", "normal", "unknown"):
+                        mute = "unknown"
+                except Exception as e:
+                    self._log("checking the chat mute state failed: %s" % type(e).__name__)
+                self.store.mute_chat(cid, mute, now)
+
+    def _next_prune_wait(self):
+        now = time.time()
+        with self._prune_lock:
+            if self._last_archive_at == 0 and self._started_at > 0:
+                grace_left = (self._started_at + ARCHIVE_IDLE_SECONDS) - now
+                if grace_left > 0:
+                    return min(grace_left, PRUNE_SECONDS)
+            if self._last_prune <= 0:
+                if self._last_archive_at > 0:
+                    idle_left = (self._last_archive_at + ARCHIVE_IDLE_SECONDS) - now
+                    if idle_left > 0:
+                        return min(idle_left, PRUNE_SECONDS)
+                return 0.0
+            return max(0.0, (self._last_prune + PRUNE_SECONDS) - now)
+
+    def _announce(self):
+        """Tells the hub something moved, at most every CHANGED_SECONDS, and prunes expired local messages."""
+        thread = threading.current_thread()
+        with self._worker_lock:
+            if self._closed:
+                return
+            self._workers.add(thread)
+        with self._prune_lock:
+            if not self._started_at:
+                self._started_at = time.time()
+        try:
+            while not self._closed:
+                notified = self._dirty.wait(self._next_prune_wait())
+                if self._closed:
+                    return
+                if notified:
+                    self._dirty.clear()
+                    for scope in ("inbox", "chats"):
+                        try:
+                            self.hub.emit("connector.changed", {"contribution": ID, "scope": scope})
+                        except Exception:
+                            return
+                    if self._close_event.wait(CHANGED_SECONDS):
+                        return
+                self._prune()
+        finally:
+            with self._worker_lock:
+                self._workers.discard(thread)
 
     def _log(self, line):
         self.hub.log(line)
@@ -740,7 +996,7 @@ class Connector:
                         "guide": ["hub 所在的机器要有 Python 3.9 以上，能运行 python3 -m pip，并能访问 PyPI（pypi.org、files.pythonhosted.org）"
                                   "和 GitHub（codeload.github.com）：第一次启动要从这几处下载 LarkAgentX 和它的依赖。"]}
             if not self._ready.is_set():
-                return {"state": "error", "error": "正在准备运行环境，第一次要一两分钟。"}
+                return {"state": "starting", "error": "正在准备运行环境，第一次要一两分钟。"}
             if self._unreachable:
                 return {"state": "error", "error": "连不上飞书，正在重试。"}
             if not self._signed_in:
@@ -802,7 +1058,7 @@ class Connector:
 
     def actions_describe(self, p):
         name, args = p.get("name"), p.get("args") or {}
-        text = _required(args, "text")
+        text, specs = _content(args)
         quoted = ""
         if name == "larkx_send":
             chat = _required(args, "chat")
@@ -823,8 +1079,53 @@ class Connector:
             target = "%s〔私聊〕" % title
         else:
             raise RpcError("没有这个操作：%s" % name)
-        summary = "以你本人的身份发飞书消息\n发给：%s\n%s内容（全文）：\n%s" % (target, quoted, text)
+        if not specs:
+            summary = "以你本人的身份发飞书消息\n发给：%s\n%s内容（全文）：\n%s" % (target, quoted, text)
+            return {"action": {"name": name, "visible": where}, "summary": summary}
+        # Read here, never uploaded here: the card shows what will be sent, and actions.do sends only that.
+        media = _loaded(specs, self.private_dirs)
+        self._remember_card(name, args, media)
+        lines = [line for item in media for line in outbound.card_lines(item)]
+        order = (["文字"] if text else []) + ["图片" if item["kind"] == "image" else "文件" for item in media]
+        lines.append("按%s的顺序发，每样各是一条消息" % "、".join(order) if len(order) > 1 else "只发这一条消息")
+        # The text comes last, as without media: nothing it says can pass for a line above it.
+        body = "内容（全文）：\n%s" % text if text else "内容：没有文字"
+        summary = "以你本人的身份发飞书消息\n发给：%s\n%s%s\n%s" % (target, quoted, "\n".join(lines), body)
         return {"action": {"name": name, "visible": where}, "summary": summary}
+
+    def _remember_card(self, name, args, media):
+        now = time.time()
+        with self._cards_lock:
+            for key in [k for k, (at, _) in self._cards.items() if now - at > CARD_SECONDS]:
+                del self._cards[key]
+            while len(self._cards) >= CARD_MOST:
+                del self._cards[min(self._cards, key=lambda k: self._cards[k][0])]
+            self._cards[_card_key(name, args)] = (now, [outbound.fingerprint(item) for item in media])
+
+    def _confirmed(self, name, args, specs, key):
+        """The files of a confirmed card, read again: (media, the card taken). Refused, before anything is claimed or
+        uploaded, when no card showed them or a file is not what the card showed. A card is taken once, under the
+        lock, so two sends at the same time cannot both use one confirmation."""
+        if self.store.claimed(key):
+            return [], None  # a repeated request: _claim answers with what the first one ended with
+        media = _loaded(specs, self.private_dirs)
+        card = _card_key(name, args)
+        with self._cards_lock:
+            shown = self._cards.get(card)
+            if shown is None or time.time() - shown[0] > CARD_SECONDS:
+                raise RpcError("没有找到这次发送的确认卡（可能已过期或插件重启过），什么都没有发出；请重新发起，让用户在手机上再确认一次。",
+                               "invalid_params")
+            if [outbound.fingerprint(item) for item in media] != shown[1]:
+                raise RpcError("文件在确认之后变了（大小或内容和确认卡上的不一样），什么都没有发出；请重新发起，让用户再确认一次。",
+                               "invalid_params")
+            del self._cards[card]
+        return media, (card, shown)
+
+    def _give_back_card(self, taken):
+        """A send that certainly did not happen (an upload failed) keeps its card, for the same request to run again."""
+        if taken:
+            with self._cards_lock:
+                self._cards.setdefault(taken[0], taken[1])
 
     def _quoted(self, reply_to):
         """The confirmation's line for reply_to: the reply goes into that message's topic, so it says which one."""
@@ -840,18 +1141,34 @@ class Connector:
         name, args = p.get("name"), p.get("args") or {}
         # Each request's send runs at most once, keyed on its id: without one, every later send would read as that one.
         request_id = _required(p, "request_id")
+        key = "action:" + request_id
         if name == "larkx_send":
-            chat, text = _required(args, "chat"), _required(args, "text")
+            chat = _required(args, "chat")
+            text, specs = _content(args)
             mentions = _mentions(args, text)
-            return {"text": self._send_once("action:" + request_id, chat, text, args.get("reply_to"), mentions)}
+            if not specs:
+                return {"text": self._send_once(key, chat, text, args.get("reply_to"), mentions)}
+            self._need_signed_in()
+            media, card = self._confirmed(name, args, specs, key)
+            return {"text": self._claim(key) or self._send(key, chat, text, args.get("reply_to"), mentions, media, card)}
         if name == "larkx_send_dm":
             self._need_signed_in()
-            user, text = _required(args, "user"), _required(args, "text")
-            done = self._claim("action:" + request_id)
+            user = _required(args, "user")
+            text, specs = _content(args)
+            media, card = self._confirmed(name, args, specs, key) if specs else ([], None)
+            done = self._claim(key)
             if done:
                 return {"text": done}
-            return {"text": self._send("action:" + request_id, self.backend.create_chat(user), text, None)}
+            return {"text": self._send(key, self.backend.create_chat(user), text, None, (), media, card)}
         raise RpcError("没有这个操作：%s" % name)
+
+    def outbound_prepare(self, p):
+        with self._session_lock:
+            return transport.prepare(self, p)
+
+    def outbound_send(self, p):
+        with self._session_lock:
+            return transport.send(self, p)
 
     def _send_once(self, key, chat, text, reply_to, mentions=()):
         self._need_signed_in()
@@ -866,41 +1183,83 @@ class Connector:
             return result
         raise RpcError(_UNKNOWN_SEND)
 
-    def _send(self, key, chat, text, reply_to, mentions=()):
-        root = None
+    def _send(self, key, chat, text, reply_to, mentions=(), media=(), card=None):
+        root = reply_to or None
         if reply_to:
             quoted = self.store.message(reply_to) or {}
-            root = quoted.get("root") or reply_to
-        try:
-            msg_id = self.backend.send(chat, text, root, mentions=mentions)
-        except Exception:
-            msg_id = None
-        if not msg_id:
-            # Left without a result on purpose: this key is never tried again.
-            raise RpcError(_UNKNOWN_SEND)
-        result = "已发出（%s）。" % msg_id
+            quoted_root = (quoted.get("root") or "").strip()
+            # A main-stream quote's root points to the earlier message, not to the topic to reply in.
+            if quoted_root not in ("", "0", reply_to) and self._in_topic(quoted, quoted_root):
+                root = quoted_root
+        # Every file is uploaded before anything is sent: an upload that fails leaves the chat as it was, and the key
+        # is given back so the same request may run again. An upload alone is seen by nobody.
+        uploaded = []
+        for item in media:
+            try:
+                uploaded.append(self.backend.upload(item))
+            except Exception as e:
+                self.store.release_send(key)
+                self._give_back_card(card)
+                reason = str(e) if isinstance(e, UploadError) else type(e).__name__
+                raise RpcError("%s「%s」没有上传成功（%s），什么都没有发出，可以重试。" % (_media_label(item), item["name"], reason)) from e
+        sent = []
+        if text:
+            try:
+                msg_id = self.backend.send(chat, text, root, mentions=mentions)
+            except SendRejectedError as e:
+                self._log("send rejected: %s" % e)
+                self.store.release_send(key)
+                self._give_back_card(card)
+                waiting = "和".join(dict.fromkeys(_media_label(m) for m in media))
+                tail = "%s也没有发。" % waiting if media else ""
+                raise RpcError("飞书拒收了这条消息（%s），消息没有发出。%s" % (e, tail)) from e
+            except Exception as e:
+                self._log("send failed: %s" % type(e).__name__)
+                msg_id = None
+            if not msg_id:
+                # Left without a result on purpose: this key is never tried again.
+                waiting = "和".join(dict.fromkeys(_media_label(m) for m in media))
+                raise RpcError(_UNKNOWN_SEND + ("%s还没有发。" % waiting if media else ""))
+            sent.append(msg_id)
+        for i, (item, done) in enumerate(zip(media, uploaded)):
+            try:
+                msg_id = self.backend.send_media(chat, done, root)
+            except SendRejectedError as e:
+                self._log("media send rejected: %s" % e)
+                rest = "".join("%s「%s」没有发；" % (_media_label(m), m["name"]) for m in media[i + 1:])
+                refused = "飞书拒收了%s「%s」（%s），该条没有发出。" % (_media_label(item), item["name"], e)
+                if not sent:
+                    self.store.release_send(key)
+                    self._give_back_card(card)
+                    raise RpcError(rest + refused) from e
+                result = "已发出（%s），但%s%s" % ("，".join(sent), rest, refused)
+                self.store.finish_send(key, result)
+                raise RpcError(result) from e
+            except Exception:
+                msg_id = None
+            if not msg_id:
+                rest = "".join("%s「%s」没有发；" % (_media_label(m), m["name"]) for m in media[i + 1:])
+                unsure = "%s「%s」可能已经发出，没法确认，不要重发，先去飞书里看一下。" % (_media_label(item), item["name"])
+                if not sent:
+                    raise RpcError(rest + unsure)
+                result = "已发出（%s），但%s%s" % ("，".join(sent), rest, unsure)
+                self.store.finish_send(key, result)
+                raise RpcError(result)
+            sent.append(msg_id)
+        result = "已发出（%s）。" % "，".join(sent)
         self.store.finish_send(key, result)
         return result
 
     # inbox
 
     def inbox_collect(self, _):
-        things, checked, now = [], 0, time.time()
+        things, now = [], time.time()
+        asking = []  # (thing, unanswered incoming messages, newest first): a reaction of the user's may answer them
         since = now - INBOX_DAYS * 86400
-        for chat in self.store.chats_since(since, INBOX_MOST):
-            stale = now - (chat.get("checked_at") or 0) >= MUTE_REFRESH_SECONDS
-            if self._signed_in and chat["kind"] == "group" and stale and checked < MUTE_REFRESH_MOST:
-                checked += 1
-                # A failed check is unknown for this poll and backs off until the next refresh window.
-                mute = "unknown"
-                try:
-                    mute = (self.backend.chat_info(chat["id"]) or {}).get("mute") or "unknown"
-                    if mute not in ("muted", "normal", "unknown"):
-                        mute = "unknown"
-                except Exception as e:
-                    self._log("checking the chat mute state failed: %s" % type(e).__name__)
-                self.store.mute_chat(chat["id"], mute, now)
-                chat = self.store.chat(chat["id"]) or dict(chat, mute=mute, checked_at=now)
+        chats = self.store.chats_since(since, INBOX_MOST)
+        self._refresh_mutes(chats, now)
+        for chat in chats:
+            chat = self.store.chat(chat["id"]) or chat
             if chat["kind"] == "dm":
                 recent = self.store.messages(chat["id"], 0, CONTEXT_LINES)
                 scopes = {"": [m for m in recent if m["type"] != "SYSTEM"]}
@@ -910,7 +1269,53 @@ class Connector:
                 thing = self._thing(chat, root, recent)
                 if thing:
                     things.append(thing)
+                    if not thing.get("done") and thing.get("tier") != "noise" and thing.get("kind") in REACTION_KINDS:
+                        asking.append((thing, _unanswered(recent)[:REACTION_CANDIDATES]))
+        self._attach_reactions(asking, now)
         return {"things": things}
+
+    def _attach_reactions(self, asking, now):
+        """Hands the user's own reaction on a conversation's unanswered messages to the hub as evidence (owner_response):
+        the newest such message's. Only direct chats and conversations that mention the user are asked about. Reads come
+        from the store, refreshed when stale (older messages less often), in one bounded request per poll that takes the
+        longest unread first; a failed request counts as no reaction this poll and is tried again on the next."""
+        ids = [m["id"] for _, msgs in asking for m in msgs]
+        if not ids:
+            return
+        known = self.store.owner_reactions(ids)
+        sent = {m["id"]: m.get("at") or 0 for _, msgs in asking for m in msgs}
+
+        def due(i):
+            every = REACTION_OLD_REFRESH_SECONDS if now - sent[i] >= REACTION_OLD_SECONDS else REACTION_REFRESH_SECONDS
+            return now - known.get(i, ([], 0))[1] >= every
+
+        stale = [i for i in ids if due(i)]
+        lookup = getattr(self.backend, "owner_reactions", None)
+        if stale and self._signed_in and lookup:
+            # The longest unread first (never read before anything), newer messages before older ones: a bounded
+            # request per poll then reaches every candidate in turn instead of the same first ones each time.
+            stale.sort(key=lambda i: (known.get(i, ([], 0))[1], -sent[i]))
+            stale = stale[:REACTION_LOOKUP_MOST]
+            try:
+                read = lookup(stale) or {}
+                for i in stale:
+                    types = [str(t) for t in read.get(i) or [] if t]
+                    self.store.set_owner_reactions(i, types, now)
+                    known[i] = (types, now)
+            except Exception as e:
+                self._log("reading your reactions failed: %s" % type(e).__name__)
+                for i in stale:
+                    known.pop(i, None)
+        else:
+            for i in stale:
+                known.pop(i, None)
+        for thing, msgs in asking:
+            for m in msgs:
+                types = known.get(m["id"], ([], 0))[0]
+                if types:
+                    thing["owner_response"] = {"kind": "reaction", "reaction": types[0], "on": m["id"],
+                                               "position": "reaction:%s:%s" % (m["id"], types[0])}
+                    break
 
     def _thing(self, chat, root, recent):
         if not recent:
@@ -918,7 +1323,8 @@ class Connector:
         last = recent[-1]
         dm = chat["kind"] == "dm"
         thread = "%s:%s" % (chat["id"], root) if root else chat["id"]
-        last_id = str(last["position"] or last["id"])
+        # Only main-chat positions count up; topic replies share one non-positive position, so they use the message id.
+        last_id = str(last["position"] if last["position"] > 0 else last["id"])
         unanswered = []
         for m in reversed(recent):
             if m["mine"]:
@@ -928,7 +1334,19 @@ class Connector:
         kind = "dm" if dm else ("mention" if mentioned else "group")
         if last["mine"]:
             # Keep last absent on settlement: the hub uses it to recognize a reply it sent for a suggestion.
-            return self._ruled({"thread": thread, "kind": kind, "done": "replied", "why": "你后来回复了"}, "fyi")
+            # owner_response hands the reply itself to the hub, which may judge whether it settles the request.
+            mine = []
+            for m in reversed(recent):
+                if not m["mine"]:
+                    break
+                mine.append(m)
+            mine.reverse()
+            reply = {"kind": "reply", "text": "\n".join(m["text"] for m in mine if m["text"])[:OWNER_REPLY_MOST],
+                     "at": rfc3339(last["at"]), "position": last_id}
+            if last.get("parent"):
+                reply["on"] = last["parent"]
+            return self._ruled({"thread": thread, "kind": kind, "done": "replied", "why": "你后来回复了",
+                                "owner_response": reply}, "fyi")
         opted_in = chat["id"] in self.inbox_triage_chats
         if kind == "group" and not opted_in and chat.get("mute") == "muted":
             return None
@@ -950,6 +1368,10 @@ class Connector:
             "can_reply": True, "reply_to": reply_to,
             "tags": [{"key": "chat", "value": chat["id"], "name": title}],
         }
+        # last_text holds only the newest message: matching watch keywords against context (the last few messages)
+        # would make a keyword posted once match every later reply. It is left out when that message has no text.
+        if last["text"]:
+            thing["last_text"] = last["text"][:LAST_TEXT_MOST]
         if last["sender"]:
             thing["tags"].append({"key": "sender", "value": last["sender"], "name": last["sender_name"]})
         if kind == "group" and not opted_in and chat.get("mute") != "normal":
@@ -966,9 +1388,16 @@ class Connector:
 
     def inbox_reply(self, p):
         thread, text = _required(p, "thread"), _required(p, "text")
-        key = p.get("client_id") or hashlib.sha256(("%s|%s|%s" % (thread, p.get("last"), text)).encode()).hexdigest()
+        mentions = _mentions(p, text)
+        if p.get("client_id"):
+            key = p["client_id"]
+        elif mentions:
+            encoded = json.dumps(mentions, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            key = hashlib.sha256(("%s|%s|%s|%s" % (thread, p.get("last"), text, encoded)).encode()).hexdigest()
+        else:
+            key = hashlib.sha256(("%s|%s|%s" % (thread, p.get("last"), text)).encode()).hexdigest()
         chat, _, root = thread.partition(":")
-        self._send_once("reply:" + key, chat, text, root or None)
+        self._send_once("reply:" + key, chat, text, root or None, mentions)
         return {}
 
     # threads
@@ -1003,7 +1432,10 @@ class Connector:
         if not end:
             # Nothing kept (older messages are pruned): the newest page, up to the chat's last message.
             try:
-                end = (self.backend.chat_info(thread).get("last_position") or 0) + 1
+                info = self.backend.chat_info(thread) or {}
+                if (self.store.chat(thread) or {}).get("kind") == "group":
+                    self._record_mute(thread, info)
+                end = (info.get("last_position") or 0) + 1
             except Exception as e:
                 self._log("reading the chat failed: %s" % type(e).__name__)
                 return rows
@@ -1077,31 +1509,61 @@ class Connector:
             seq = m["seq"]
             if m["type"] != "SYSTEM" and m["at"] and (m["text"] or m["media"]):
                 batches[m["chat"]].append(m)
+        active = [c for c in order if batches[c]]
+        self._refresh_mutes(active)
         with self._lock:
             self._last_sync = time.time()
-        return {"batches": [self._batch(c, batches[c]) for c in order if batches[c]], "next": str(seq) if seq else "", "more": more}
+        return {"batches": [self._batch(c, batches[c]) for c in active], "next": str(seq) if seq else "", "more": more}
 
-    def _prune(self, archived):
-        """Deletes messages older than KEEP_DAYS that the archive has passed (row archived and before): a cursor the
-        hub hands back is one whose rows it has kept."""
-        now = time.time()
-        if not archived or now - self._last_prune < PRUNE_SECONDS:
-            return
-        self._last_prune = now
-        try:
-            gone = self.store.prune(now - KEEP_DAYS * 86400, archived)
-        except Exception as e:
-            self._log("pruning old messages failed: %s" % type(e).__name__)
-            return
-        if gone:
-            self._log("pruned %d archived messages older than %d days" % (gone, KEEP_DAYS))
+    def _prune(self, archived=None):
+        """Deletes local messages older than retention_days. While knowledge-base archiving is active (archive.changes
+        seen within ARCHIVE_IDLE_SECONDS), only rows at or before the confirmed archive cursor are deleted so nothing
+        is dropped before the hub archives it. When archiving is off or idle past ARCHIVE_IDLE_SECONDS, all messages
+        older than retention_days are pruned regardless of cursor."""
+        with self._prune_lock:
+            now = time.time()
+            if archived is not None:
+                self._archived_seq = archived
+                self._last_archive_at = now
+                if archived != self._meta_archive_seq or now - self._meta_archive_at >= 60:
+                    try:
+                        self.store.set_meta(META_ARCHIVE_SEQ, archived)
+                        self.store.set_meta(META_ARCHIVE_AT, now)
+                        self._meta_archive_seq = archived
+                        self._meta_archive_at = now
+                    except Exception as e:
+                        self._log("saving archive cursor failed: %s" % type(e).__name__)
+            archive_active = self._last_archive_at > 0 and (now - self._last_archive_at) < ARCHIVE_IDLE_SECONDS
+            if archive_active:
+                if self._archived_seq <= 0:
+                    return
+                upto_seq = self._archived_seq
+            else:
+                if self._last_archive_at == 0 and self._started_at > 0 and (now - self._started_at) < ARCHIVE_IDLE_SECONDS:
+                    return
+                upto_seq = None
+            if now - self._last_prune < PRUNE_SECONDS:
+                return
+            self._last_prune = now
+            days = normalize_retention_days(self.retention_days)
+            try:
+                gone = self.store.prune(now - days * 86400, upto_seq)
+            except Exception as e:
+                self._log("pruning old messages failed: %s" % type(e).__name__)
+                return
+            if gone:
+                self._log("pruned %d local messages older than %d days" % (gone, days))
 
     def _batch(self, chat, rows):
         row = self.store.chat(chat) or {}
         rows = sorted(rows, key=lambda m: (m["at"], m["position"]))
-        info = {"id": chat, "name": _title(row), "kind": row.get("kind") or "group", "updated_at": rfc3339(rows[-1]["at"])}
-        if row.get("mute") in ("muted", "normal"):
-            info["muted"] = row["mute"] == "muted"
+        kind = row.get("kind") or "group"
+        info = {"id": chat, "name": _title(row), "kind": kind, "updated_at": rfc3339(rows[-1]["at"])}
+        if kind == "group":
+            # Fail closed when a group's mute state is unknown: omitting muted makes the hub treat the group as
+            # normal (RuleGroup), whereas muted=True prevents whole-group ingestion while personal rules (mentions,
+            # mine) still keep relevant messages.
+            info["muted"] = row.get("mute") != "normal"
         return {
             "chat": info,
             "messages": [_archive_message(m) for m in rows],
@@ -1178,11 +1640,52 @@ UNKNOWN_SENDER = "飞书用户"
 DM_UNKNOWN = "私聊（还不知道对方是谁）"
 
 
+def _unanswered(recent):
+    """The incoming messages after the user's own newest one, newest first (system lines are not anyone's)."""
+    out = []
+    for m in reversed(recent):
+        if m["mine"]:
+            break
+        if m.get("type") != "SYSTEM":
+            out.append(m)
+    return out
+
+
 def _title(chat):
     """A chat's name for people: a direct chat without one says its other person is not known."""
     if chat.get("name"):
         return chat["name"]
     return DM_UNKNOWN if chat.get("kind") == "dm" else "飞书会话"
+
+
+def _content(args):
+    """An action's text and its media [(kind, path)]: the text may be left out only when a picture or file is sent."""
+    try:
+        specs = outbound.media_args(args)
+    except outbound.MediaError as e:
+        raise RpcError(str(e), "invalid_params") from e
+    if not specs:
+        return _required(args, "text"), []
+    text = args.get("text")
+    if text is not None and not isinstance(text, str):
+        raise RpcError("text 要是文字", "invalid_params")
+    return (text if text and text.strip() else ""), specs
+
+
+def _loaded(specs, private):
+    try:
+        return [outbound.load(kind, path, private) for kind, path in specs]
+    except outbound.MediaError as e:
+        raise RpcError(str(e), "invalid_params") from e
+
+
+def _card_key(name, args):
+    raw = json.dumps({"name": name, "args": args}, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _media_label(item):
+    return "图片" if item["kind"] == "image" else "文件"
 
 
 def _required(args, name):
@@ -1303,7 +1806,7 @@ def _channel_routing(m, topics=True):
         out["chat_kind"] = "direct"
         return out
     if not topics:
-        # agent_group_topics=False sends all group/topic requests to the channel's default target: keep chat_id,
+        # agent_group_topics=False sends all requests to the channel's default target: keep chat_id,
         # suppress topic_id and group/topic classification so per_topic and per_group_and_topic do not split them.
         return out
     topic_id = ""

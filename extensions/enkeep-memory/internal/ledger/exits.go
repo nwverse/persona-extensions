@@ -1,0 +1,203 @@
+package ledger
+
+import (
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+// ExportResident projects all active and hard ledger rules into the Stage 0 frozen
+// []entry.ResidentLedgerItem view for downstream memsrc compilation with zero circular imports.
+// Proposed (including TrustLevel="hypothesis" seeds), demoted, retired, tombstoned, and merged rules are excluded.
+// Legacy StatusActive rules failing strict standing eligibility remain StatusActive for recall/hot-slot with StandingDisqualified=true.
+func ExportResident(s *State) []entry.ResidentLedgerItem {
+	return s.ExportResident()
+}
+
+// ExportResident returns resident-eligible (active/hard, unmerged) rules as []entry.ResidentLedgerItem.
+func (s *State) ExportResident() []entry.ResidentLedgerItem {
+	return s.ExportResidentAsOf("")
+}
+
+// ExportResidentAsOf returns resident/recall-active (active/hard, unmerged, non-tombstoned) rules with
+// RecentViol14d and v0.6 standing/hot-slot metadata computed as of asOfDay under DefaultPolicy().
+func (s *State) ExportResidentAsOf(asOfDay string) []entry.ResidentLedgerItem {
+	return s.ExportResidentWithPolicy(nil, asOfDay, DefaultPolicy())
+}
+
+// ExportResidentWithPolicy returns active/hard (and in active mode, 7-day Band 0 hot-slot) rules projected as
+// []entry.ResidentLedgerItem under pol. Legacy StatusActive rules failing strict standing eligibility are exported with
+// StandingDisqualified=true so they stay in recall while being excluded from permanent standing.
+func (s *State) ExportResidentWithPolicy(st *store.State, asOfDay string, pol Policy) []entry.ResidentLedgerItem {
+	pol = pol.Normalized()
+	asOf := dayPrefix(asOfDay)
+	if asOf == "" {
+		asOf = latestStateDay(s)
+	}
+	return exportFilteredWith(s, st, asOf, pol, func(r *LedgerRule) bool {
+		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
+			return false
+		}
+		if s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+			return false
+		}
+		if r.Status.StandingEligible() {
+			return true
+		}
+		// High-start corrections in active mode enter Band 0 hot slot (7d TTL)
+		// with StandingDisqualified=true and HotSlotEligible=true (never permanent standing).
+		if r.Status == StatusProposed && s.HotSlotEligible(r, st, asOf, pol) {
+			return true
+		}
+		return false
+	})
+}
+
+// ExportStandingAsOf returns ONLY rules qualified for permanent standing
+// (user/seed-confirmed or passing multi-week/multi-scene eligibility; excluding legacy non-qualifying StatusActive rules,
+// tombstoned rules, grant_or_relax rules, and shadow-held auto-promotions).
+func (s *State) ExportStandingAsOf(st *store.State, asOfDay string, pol Policy) []entry.ResidentLedgerItem {
+	pol = pol.Normalized()
+	asOf := dayPrefix(asOfDay)
+	if asOf == "" {
+		asOf = latestStateDay(s)
+	}
+	return exportFilteredWith(s, st, asOf, pol, func(r *LedgerRule) bool {
+		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
+			return false
+		}
+		return s.StandingQualified(r, st, asOf, pol)
+	})
+}
+
+// ExportResident returns resident-eligible items from the holder's current read-only snapshot.
+func (h *Holder) ExportResident() []entry.ResidentLedgerItem {
+	return h.Snapshot().ExportResident()
+}
+
+// ExportResidentWithPolicy returns items from the holder's current read-only snapshot under pol.
+func (h *Holder) ExportResidentWithPolicy(st *store.State, asOfDay string, pol Policy) []entry.ResidentLedgerItem {
+	return h.Snapshot().ExportResidentWithPolicy(st, asOfDay, pol)
+}
+
+// ExportAll projects all unmerged live and demoted rules (including proposed and demoted) into
+// []entry.ResidentLedgerItem so downstream ExitTrace accounting can report exact exclusion reasons.
+func (s *State) ExportAll() []entry.ResidentLedgerItem {
+	return s.ExportAllAsOf("")
+}
+
+// ExportAllAsOf projects all unmerged non-retired rules as of asOfDay.
+func (s *State) ExportAllAsOf(asOfDay string) []entry.ResidentLedgerItem {
+	return s.ExportAllWithPolicy(nil, asOfDay, DefaultPolicy())
+}
+
+// ExportAllWithPolicy projects all unmerged non-retired rules as of asOfDay under pol.
+func (s *State) ExportAllWithPolicy(st *store.State, asOfDay string, pol Policy) []entry.ResidentLedgerItem {
+	pol = pol.Normalized()
+	asOf := dayPrefix(asOfDay)
+	if asOf == "" {
+		asOf = latestStateDay(s)
+	}
+	return exportFilteredWith(s, st, asOf, pol, func(r *LedgerRule) bool {
+		return r.MergedInto == "" && r.Status != StatusRetired && strings.TrimSpace(r.EffectiveText()) != ""
+	})
+}
+
+func exportFilteredWith(s *State, st *store.State, asOf string, pol Policy, keep func(*LedgerRule) bool) []entry.ResidentLedgerItem {
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
+	rules := s.Sorted(keep)
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]entry.ResidentLedgerItem, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, toResidentItemWith(s, st, r, asOf, pol))
+	}
+	return out
+}
+
+func toResidentItemWith(s *State, st *store.State, r *LedgerRule, asOfDay string, pol Policy) entry.ResidentLedgerItem {
+	compact := strings.TrimSpace(r.CompactText)
+	if compact == "" {
+		if poles := compactPolesText(r.Poles); poles != "" {
+			compact = poles
+		}
+	}
+	covered := r.BaseEvidenceIDs()
+
+	var cats []string
+	originSpace := strings.TrimSpace(r.OriginSpace)
+	if r.GuardrailExempt && r.Kind == KindGuardrail {
+		cats = nil
+		originSpace = ""
+	} else if len(r.Categories) > 0 {
+		cats = slices.Clone(r.Categories)
+		sort.Strings(cats)
+	}
+
+	recent14d := r.RecentViol14d
+	if asOfDay != "" {
+		recent14d = CountRecentViolations(r, asOfDay, RecentViolationDays)
+	}
+
+	standingDisqualified := false
+	if r.Status.StandingEligible() {
+		standingDisqualified = !s.StandingQualified(r, st, asOfDay, pol)
+	} else {
+		standingDisqualified = true
+	}
+	hotEligible := s.HotSlotEligible(r, st, asOfDay, pol)
+
+	return entry.ResidentLedgerItem{
+		ID:                   r.ID,
+		Kind:                 string(r.Kind),
+		Scope:                normalizeScope(r.Scope),
+		Polarity:             r.Polarity,
+		Text:                 strings.TrimSpace(r.Text),
+		CompactText:          compact,
+		Exception:            strings.TrimSpace(r.Exception),
+		Status:               string(r.Status),
+		Origin:               r.Origin,
+		HardReason:           r.HardReason,
+		GuardrailExempt:      r.GuardrailExempt,
+		EvidenceCount:        r.EvidenceCount,
+		ViolationCount:       EffectiveViolationCount(r),
+		RecentViol14d:        recent14d,
+		CounterCount:         r.CounterCount,
+		CoveredIDs:           covered,
+		Categories:           cats,
+		OriginSpace:          originSpace,
+		Subjects:             slices.Clone(r.Subjects),
+		LastEvidenceAt:       r.LastEvidenceAt,
+		LastViolationAt:      r.LastViolationAt,
+		UserEdited:           r.UserEdited,
+		StandingDisqualified: standingDisqualified,
+		HotSlotEligible:      hotEligible,
+		RankScore:            RankScore(s, r, st, asOfDay),
+		PermissionPolarity:   EffectivePermissionPolarity(r),
+		SupersedesRuleID:     r.SupersedesRuleID,
+		DemotedByConflict:    IsSupersededByLiveRule(s, r.ID),
+		MemoryClassV06:       string(RuleMemoryClassV06(r, st)),
+	}
+}
+
+func latestStateDay(s *State) string {
+	best := ""
+	for _, r := range s.Rules {
+		if r == nil {
+			continue
+		}
+		if r.LastEvidenceAt > best {
+			best = r.LastEvidenceAt
+		}
+		if r.LastViolationAt > best {
+			best = r.LastViolationAt
+		}
+	}
+	return best
+}

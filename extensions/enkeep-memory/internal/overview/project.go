@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -51,8 +52,8 @@ type evid struct {
 
 // isUserQuote reports whether ev carries a usable quote by the user themselves (never reported speech, another person,
 // or an assistant/bot turn). Unresolved Who ("") is accepted for legacy/test fixtures unless Role marks it non-user.
-func isUserQuote(ev entry.Evidence) bool {
-	if strings.TrimSpace(ev.Quote) == "" || ev.Reported {
+func isUserQuote(st *store.State, ev entry.Evidence) bool {
+	if strings.TrimSpace(st.QuoteOf(ev)) == "" || ev.Reported {
 		return false
 	}
 	if ev.Who != "" && ev.Who != entry.WhoSelf {
@@ -69,11 +70,11 @@ func isUserQuote(ev entry.Evidence) bool {
 var contractHardCue = regexp.MustCompile(`以后(都|一律|别|不要|不许)|一律|永远不|绝不|再也不|别再|不要再|不许|他妈|我操|傻逼|[？?]{3,}|(?i)\bnever (do|ask)|\bstop (doing|asking)`)
 
 // properNounShellRe catches concrete single-incident hardware/software/external-product proper nouns that should
-// not leak into de-shelled universal principles or universal collaboration contracts (v0.4.0 §1.4).
-var properNounShellRe = regexp.MustCompile(`(?i)\b(owc|thunderbolt|sonoma|sequoia|ventura|whoop|feishu[-_]cli|discord|slack|telegram|whatsapp|notion|linear|jira|github\s+actions|docker\s+hub|homebrew)\b`)
+// not leak into de-shelled universal principles or universal collaboration contracts.
+var properNounShellRe = regexp.MustCompile(`(?i)\b(thunderbolt|sonoma|sequoia|ventura|feishu[-_]cli|discord|slack|telegram|whatsapp|notion|linear|jira|github\s+actions|docker\s+hub|homebrew)\b`)
 
 // hasProperNounOrOps reports whether any of texts names a concrete host, tool, CLI command, API, repository,
-// platform-specific workflow mechanism, or single-incident hardware/software shell (v0.4.0 §1.3/§1.4).
+// platform-specific workflow mechanism, or single-incident hardware/software shell.
 func hasProperNounOrOps(texts ...string) bool {
 	joined := strings.TrimSpace(strings.Join(texts, " "))
 	if joined == "" {
@@ -181,8 +182,8 @@ func evidenceOf(st *store.State, e *entry.Entry, cutoff string) []evid {
 			if ev.Day == "" || cutoff != "" && ev.Day >= cutoff {
 				continue
 			}
-			q := strings.TrimSpace(ev.Quote)
-			uq := isUserQuote(ev)
+			q := strings.TrimSpace(st.QuoteOf(ev))
+			uq := isUserQuote(st, ev)
 			qk := ""
 			if uq {
 				qk = norm.Q(q)
@@ -260,10 +261,38 @@ func count(st *store.State, ids []string, cutoff string) tally {
 			add(&t.scenes, "s:"+ev.group)
 			add(&t.groups, ev.group)
 			add(&t.sources, ev.key)
-			add(&t.uniqueQuotes, ev.quoteKey)
+			add(&t.uniqueQuotes, entry.QuoteNormHash(ev.quoteKey))
 			add(&t.weeks, isoWeek(ev.day))
 			if ev.day > t.last {
 				t.last = ev.day
+			}
+		}
+		if e.MemberSummary != nil && e.MemberSummary.Overview != nil {
+			ov := e.MemberSummary.Overview
+			for _, pt := range ov.Projects {
+				if cutoff == "" || pt.MinDay < cutoff {
+					add(&t.scenes, "p:"+pt.Name)
+					add(&t.projects, pt.Name)
+				}
+			}
+			for _, pl := range ov.People {
+				if cutoff == "" || pl.MinDay < cutoff {
+					add(&t.people, pl.Name)
+				}
+			}
+			for _, src := range ov.Sources {
+				if src.Day == "" || (cutoff != "" && src.Day >= cutoff) {
+					continue
+				}
+				quoted = true
+				add(&t.scenes, "s:"+src.Group)
+				add(&t.groups, src.Group)
+				add(&t.sources, src.Ref+"@"+src.Day)
+				add(&t.uniqueQuotes, src.QuoteHash)
+				add(&t.weeks, isoWeek(src.Day))
+				if src.Day > t.last {
+					t.last = src.Day
+				}
 			}
 		}
 		for _, p := range projects(e) {
@@ -334,7 +363,23 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 			}
 			if isCorr {
 				corrDays[ev.Day] = true
-				if contractHardCue.MatchString(ev.Quote) {
+				if contractHardCue.MatchString(st.QuoteOf(ev)) {
+					cueHits++
+				}
+			}
+		}
+		if depth == 0 && e.MemberSummary != nil && e.MemberSummary.Overview != nil {
+			ov := e.MemberSummary.Overview
+			if ov.HasUserConfirmed {
+				userConfirmed = true
+			}
+			for _, d := range ov.CorrDays {
+				if d != "" && (cutoff == "" || d < cutoff) {
+					corrDays[d] = true
+				}
+			}
+			for _, d := range ov.CueDays {
+				if d != "" && (cutoff == "" || d < cutoff) {
 					cueHits++
 				}
 			}
@@ -478,7 +523,77 @@ func apply(p *Pattern, t tally) {
 	p.Gate = gate(p, t)
 }
 
-// tags are the categories and the source space a pattern carries (v0.4.0 §1.6 Payload-First):
+// gateScoped is the tightened universal gate used under applicability_merge
+// "on" for new patterns and for suggestions (never to demote a used one):
+//   - Ops runbooks keep their gate (they never enter standing memory).
+//   - Profile-core patterns whose every backing entry is a fact about the user
+//     pass once backed; any other profile-core pattern is rule-like and takes the
+//     contract gate below.
+//   - A pattern seen in one scene does not pass. Hard, user-owned, confirmed-seed,
+//     guardrail, weeks and entry-count bypasses of the single-scene rule are gone.
+//     Only an unlimited place, by the shared applicability calculation over every
+//     backing entry, waives the scene count; it never waives sources or quotes.
+//
+// t is the tally of countScoped (no history-lane evidence, same-text siblings as
+// one source).
+func gateScopedWithClaims(st *store.State, p *Pattern, live []string, t tally, claimsMode string, claimsSrc *exitline.ClaimsSource) string {
+	if p.IsOpsRunbook() {
+		if len(t.sources) == 0 && !t.hasUserOwned && len(p.EvidenceIDs) == 0 {
+			return GateEmpty
+		}
+		return ""
+	}
+	if p.IsProfileCore() {
+		if len(t.sources) == 0 && !t.hasUserOwned && len(p.EvidenceIDs) == 0 {
+			return GateEmpty
+		}
+		if profileCoreFactClass(st, live) {
+			return ""
+		}
+	}
+	unlimited, _ := patternHasExplicitUnlimitedPlaceWithMode(st, live, claimsMode, claimsSrc)
+	if p.IsContract() || p.IsProfileCore() {
+		if len(t.sources) == 0 && !t.hasUserOwned {
+			return GateEmpty
+		}
+		if !t.crossScene() && !unlimited {
+			return GateScenes
+		}
+		if len(t.sources) < 2 || len(t.uniqueQuotes) < 2 {
+			return GateSources
+		}
+		return ""
+	}
+	switch {
+	case len(t.sources) == 0:
+		return GateEmpty
+	case strings.TrimSpace(p.DefaultContrast) == "" || norm.Q(p.DefaultContrast) == norm.Q(p.Text):
+		return GateDefault
+	case p.HoldsForAnyone:
+		return GateGeneric
+	case t.unquoted > 0:
+		return GateQuotes
+	case !t.crossScene() && !unlimited:
+		return GateScenes
+	case len(t.sources) < MinSources || len(t.uniqueQuotes) < MinSources:
+		return GateSources
+	case len(t.weeks) < MinWeeks:
+		return GateWeeks
+	}
+	return ""
+}
+
+// applyScopedWithClaims writes the full tally onto p (the counts shown) and
+// the gate of gateScopedWithClaims over the scoped tally.
+func applyScopedWithClaims(st *store.State, p *Pattern, live []string, full, scoped tally, claimsMode string, claimsSrc *exitline.ClaimsSource) {
+	p.ScenesCount, p.SourcesCount, p.UniqueQuotes = full.sceneCount(), len(full.sources), len(full.uniqueQuotes)
+	p.ActiveWeeks, p.LastEvidence = full.weeks, full.last
+	p.Perspective = full.perspective()
+	p.Rooted = p.IsProfileCore() || len(full.weeks) >= 4 || (p.IsContract() && p.Hard)
+	p.Gate = gateScopedWithClaims(st, p, live, scoped, claimsMode, claimsSrc)
+}
+
+// tags are the categories and the source space a pattern carries (Payload-First):
 //   - A pattern's own payload (Text/Situation/Choice/Exception) is checked via entry.PayloadCategories.
 //   - Only top-level evidence ids are inspected (never recursively walking 2 levels of e.Members), preventing a single
 //     sensitive child action under a broad Class from contaminating a universal L1 principle or profile_core.

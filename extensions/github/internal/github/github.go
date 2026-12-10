@@ -90,12 +90,14 @@ type Connector struct {
 	fetch   TokenSource
 	api     string
 	client  *http.Client
+	dataDir string
 
-	mu     sync.Mutex
-	token  string
-	status connector.Status
-	poke   chan struct{}
-	// authGen increments on logout and auth-source switches so in-flight polls/fetches from a previous account
+	mu        sync.Mutex
+	token     string
+	status    connector.Status
+	accountID int64
+	poke      chan struct{}
+	// authGen increments when the sign-in changes so in-flight polls/fetches from a previous account
 	// cannot resurrect tokens or repopulate caches.
 	authGen uint64
 	// rateLow: under a tenth of the hour's requests are left (X-RateLimit-Remaining); only notifications are polled
@@ -122,6 +124,8 @@ type Connector struct {
 	devLoaded bool
 	pending   *devicePending
 	saving    sync.Mutex
+	savedDev  []byte                // bytes last loaded or successfully saved, guarded by saving
+	cursors   messageCursorSnapshot // data-directory cursors, guarded by saving
 
 	lists listCache // pagedata.go: the page's lists
 
@@ -236,12 +240,20 @@ func (c *Connector) authGeneration() uint64 {
 // so logging out or switching auth sources cannot leak a previous account's private data.
 func (c *Connector) resetAuthState() {
 	c.mu.Lock()
+	c.invalidateAccountLocked()
+	c.mu.Unlock()
+	c.clearAccountCaches()
+}
+
+func (c *Connector) invalidateAccountLocked() {
 	c.authGen++
 	c.rateLow = false
 	c.rateReset = time.Time{}
 	c.status.Account = ""
-	c.mu.Unlock()
+	c.accountID = 0
+}
 
+func (c *Connector) clearAccountCaches() {
 	c.etags.mu.Lock()
 	c.etags.m = nil
 	c.etags.logs = nil
@@ -253,12 +265,7 @@ func (c *Connector) resetAuthState() {
 	c.lists.mu.Unlock()
 
 	c.inbox.mu.Lock()
-	c.inbox.things = nil
-	c.inbox.seen = nil
-	c.inbox.lastModified = ""
-	c.inbox.fullAt = time.Time{}
-	c.inbox.ci = nil
-	c.inbox.repos = nil
+	c.inbox.clear()
 	c.inbox.mu.Unlock()
 }
 
@@ -287,20 +294,33 @@ func (c *Connector) check(ctx context.Context) {
 	gen := c.authGeneration()
 	var user struct {
 		Login string `json:"login"`
+		ID    int64  `json:"id"`
 	}
 	h, err := c.Get(ctx, "/user", &user)
+	if err == nil && c.dataDir != "" {
+		c.saving.Lock()
+		defer c.saving.Unlock()
+		c.migrateMessageCursors(ctx, user.Login, user.ID, gen)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.authGen != gen {
 		return
 	}
 	if err == nil {
+		if c.dataDir != "" && c.status.Account != "" &&
+			(!strings.EqualFold(c.status.Account, user.Login) ||
+				c.accountScope(c.status.Account, c.accountID) != c.accountScope(user.Login, user.ID)) {
+			c.authGen++
+		}
 		c.scopes, c.scopesKnown = scopesOf(h)
 		c.status = connector.Status{State: connector.StateOK, Account: user.Login, LastSync: time.Now().UTC(), LastEvent: c.status.LastEvent}
+		c.accountID = user.ID
 		return
 	}
 	if errors.Is(err, errNoDeviceLogin) || errors.Is(err, errUnauthorized) || errors.Is(err, ErrNotSignedIn) || errors.Is(err, ErrNoMachine) {
 		c.status.Account = ""
+		c.accountID = 0
 	}
 	c.status.State, c.status.Error = c.explain(err)
 }
@@ -351,7 +371,7 @@ func (c *Connector) currentToken(ctx context.Context, refresh bool) (string, err
 		return tok, nil
 	}
 	c.mu.Lock()
-	source, fetch := c.source, c.fetch
+	source, fetch, gen := c.source, c.fetch, c.authGen
 	c.mu.Unlock()
 	if source == SourceDevice {
 		d := c.deviceState(ctx)
@@ -371,8 +391,21 @@ func (c *Connector) currentToken(ctx context.Context, refresh bool) (string, err
 		return "", err
 	}
 	c.mu.Lock()
+	if c.authGen != gen {
+		c.mu.Unlock()
+		return "", ErrNotSignedIn
+	}
+	changed := refresh && c.token != fresh && c.status.Account != ""
 	c.token = fresh
+	if changed {
+		c.invalidateAccountLocked()
+		c.status = statusWaiting("Rechecking GitHub sign-in.")
+	}
 	c.mu.Unlock()
+	if changed {
+		c.clearAccountCaches()
+		c.kickCheck()
+	}
 	return fresh, nil
 }
 

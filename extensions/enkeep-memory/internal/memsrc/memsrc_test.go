@@ -1,7 +1,10 @@
 package memsrc
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,16 +18,16 @@ import (
 // All texts are placeholders (project-x, user-a).
 func state() *store.State {
 	es := map[string]*entry.Entry{
-		"i-stable":  {ID: "i-stable", Facet: entry.Interaction, Grain: entry.Class, Text: "report the conclusion first", Status: entry.Stable, Count: 5, Kinds: []string{"S1", "S3"}, Last: "2026-11-02", Tagged: true, Origin: entry.Behavior, Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting}},
+		"i-stable":  {ID: "i-stable", Facet: entry.Interaction, Grain: entry.Class, Text: "water the seedlings first", Status: entry.Stable, Count: 5, Kinds: []string{"S1", "S3"}, Last: "2026-11-02", Tagged: true, Origin: entry.Behavior, Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting}},
 		"w-shift":   {ID: "w-shift", Facet: entry.Workflow, Text: "run the smoke test on project-x first", Status: entry.Shifting, Count: 3, Last: "2026-11-05", Tagged: true, Object: "project-x", Origin: entry.Behavior},
-		"u-cand":    {ID: "u-cand", Facet: entry.Persona, Text: "user-a sleeps late", Status: entry.Candidate, Count: 1, Last: "2026-11-06", Tagged: true, Origin: entry.Behavior, Categories: []entry.Category{{Name: "health", By: entry.ByModel}}, OriginSpace: "health"},
+		"u-cand":    {ID: "u-cand", Facet: entry.Persona, Text: "user-a feeds the fish late", Status: entry.Candidate, Count: 1, Last: "2026-11-06", Tagged: true, Origin: entry.Behavior, Categories: []entry.Category{{Name: "health", By: entry.ByModel}}, OriginSpace: "health"},
 		"j-dorm":    {ID: "j-dorm", Facet: entry.Judgement, Text: "prefer the smaller change", Status: entry.Dormant, Count: 2, Last: "2026-09-01", Tagged: true, Origin: entry.Behavior},
 		"j-retired": {ID: "j-retired", Facet: entry.Judgement, Text: "old", Status: entry.Retired, Tagged: true},
 		"j-deleted": {ID: "j-deleted", Facet: entry.Judgement, Text: "deleted", Status: entry.Stable, Deleted: true, Tagged: true},
 		"p-eval":    {ID: "p-eval", Facet: entry.People, Text: "an evaluation", Status: entry.Stable, Part: entry.PartUserEval, Tagged: true},
-		"p-card":    {ID: "p-card", Facet: entry.People, Text: "prefers mail", Status: entry.Stable, Count: 1, Person: "person:pa", Last: "2026-11-01", Tagged: true, Origin: entry.Behavior},
+		"p-card":    {ID: "p-card", Facet: entry.People, Text: "grows mint", Status: entry.Stable, Count: 1, Person: "person:pa", Last: "2026-11-01", Tagged: true, Origin: entry.Behavior},
 	}
-	return &store.State{Entries: es, Contacts: map[string]*entry.Contact{"person:pa": {Person: "person:pa", Name: "Alex Park"}}}
+	return &store.State{Entries: es, Contacts: map[string]*entry.Contact{"person:pa": {Person: "person:pa", Name: "Kappa Samplo"}}}
 }
 
 func ids(r Result) []string {
@@ -64,7 +67,7 @@ func TestPage(t *testing.T) {
 				t.Errorf("tagged entry %+v", e)
 			}
 		case "p-card":
-			if !slices.Equal(e.Subjects, []string{"Alex Park"}) || e.Standing {
+			if !slices.Equal(e.Subjects, []string{"Kappa Samplo"}) || e.Standing {
 				t.Errorf("card %+v", e)
 			}
 		case "w-shift":
@@ -351,14 +354,14 @@ func TestPageWithExtras(t *testing.T) {
 	}
 }
 
-// A rule hangs on the person or project it is for: its impact object and project scope are subjects (design
-// l0-leverage §13), so mentioning them brings it in.
+// A rule hangs on the person or project it is for: its impact object and project scope are subjects,
+// so mentioning them brings it in.
 func TestSubjectsHangRules(t *testing.T) {
 	st := &store.State{}
 	e := &entry.Entry{ID: "j-1", Facet: entry.Judgement, Text: "with user-b, settle by a call, not by text",
 		Impact: entry.Impact{Moment: "reply_person", Action: "proposes a call", Object: "user-b"},
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-x"}, {Kind: entry.ScopeGlobal}}}
-	if got := Subjects(st, e); !slices.Equal(got, []string{"user-b", "project-x"}) {
+	if got := Subjects(st, e); !slices.Equal(got, []string{"user-b", "project-x", "scope:project:project-x"}) {
 		t.Fatalf("subjects = %v", got)
 	}
 }
@@ -373,5 +376,128 @@ func TestSubjectsOccasion(t *testing.T) {
 	}
 	if got := Subjects(st, &entry.Entry{Facet: entry.World, Impact: entry.Impact{Moment: "dispatch"}}); len(got) != 0 {
 		t.Errorf("a fact's subjects %v", got)
+	}
+}
+
+// TestPagePoolFastPathBackfillTagsCacheAndCtxCancel verifies:
+//   - pagePoolView fast path skips FNV-128a hashing on pages 2..N for large immutable snapshots (> 64 entries);
+//   - Tags(st, e) caches backfill regex results for untagged entries within a snapshot and clears on ClearPagePoolCache;
+//   - HubPageWithContext exits promptly on a canceled context.
+func TestPagePoolFastPathBackfillTagsCacheAndCtxCancel(t *testing.T) {
+	ClearPagePoolCache()
+	t.Cleanup(ClearPagePoolCache)
+
+	const total = 80
+	entries := make(map[string]*entry.Entry, total)
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("e-p2c-%03d", i)
+		text := fmt.Sprintf("synthetic workflow checklist item #%03d for project-alpha", i)
+		facet := entry.World
+		if i%5 == 0 {
+			text = fmt.Sprintf("synthetic quarterly invoice budget review #%03d", i)
+			facet = entry.Persona
+		}
+		entries[id] = &entry.Entry{
+			ID:      id,
+			Facet:   facet,
+			Grain:   entry.Action,
+			Text:    text,
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Count:   2,
+			First:   "2026-11-01",
+			Last:    "2026-11-28",
+			Tagged:  false, // untagged -> exercises backfill Tags cache
+			Updated: "2026-11-28T00:00:00Z",
+		}
+	}
+	st := &store.State{
+		Version:    store.Version,
+		ActiveDays: []string{"2026-11-28"},
+		Entries:    entries,
+	}
+	extras := []Extra{
+		{Entry: Entry{ID: "ov:synth:p2c", Text: "synthetic overview principle", Facet: "judgement", Rank: 900}, Last: "2026-11-28", Score: 70, Kind: entry.KindUnderstanding},
+	}
+
+	readAll := func(extrasGen uint64) ([]Entry, int) {
+		var all []Entry
+		pages := 0
+		after := ""
+		for {
+			res, _, err := HubPageWithContext(context.Background(), st, nil, extras, Params{
+				Contribution:  "memory",
+				Limit:         20,
+				After:         after,
+				ResidentBytes: 4096,
+				AsOfDay:       "2026-11-28",
+				ExtrasGen:     extrasGen,
+			})
+			if err != nil {
+				t.Fatalf("HubPageWithContext page %d: %v", pages, err)
+			}
+			pages++
+			all = append(all, res.Entries...)
+			if !res.HasMore || res.After == "" {
+				break
+			}
+			after = res.After
+		}
+		return all, pages
+	}
+
+	fast0, hash0, build0 := PagePoolCacheStats()
+	round1, pages1 := readAll(1)
+	fast1, hash1, build1 := PagePoolCacheStats()
+	if pages1 < 4 || len(round1) != total+1 {
+		t.Fatalf("round 1 unexpected pages=%d len=%d", pages1, len(round1))
+	}
+	if hash1-hash0 != 1 {
+		t.Fatalf("expected exactly 1 FNV-128a hash compute across %d pages in round 1, got %d", pages1, hash1-hash0)
+	}
+	if build1-build0 != 1 {
+		t.Fatalf("expected exactly 1 poolBase build in round 1, got %d", build1-build0)
+	}
+	if fast1-fast0 != int64(pages1-1) {
+		t.Fatalf("expected %d fast-path hits on pages 2..%d, got %d", pages1-1, pages1, fast1-fast0)
+	}
+
+	// Second pass: every page (including page 1 with ExtrasGen) hits pagePool fast path AND every untagged entry hits backfillTagsCache.
+	tagHitsBefore := backfillTagsHits.Load()
+	tagMissesBefore := backfillTagsMisses.Load()
+	round2, pages2 := readAll(1)
+	fast2, hash2, build2 := PagePoolCacheStats()
+	tagHitsAfter := backfillTagsHits.Load()
+	tagMissesAfter := backfillTagsMisses.Load()
+
+	if hash2 != hash1 || build2 != build1 {
+		t.Fatalf("round 2 recomputed hash or pool: hash %d->%d build %d->%d", hash1, hash2, build1, build2)
+	}
+	if fast2-fast1 != int64(pages2) {
+		t.Fatalf("round 2 fast-path hits = %d, want %d", fast2-fast1, pages2)
+	}
+	if tagMissesAfter != tagMissesBefore {
+		t.Fatalf("round 2 unexpectedly missed backfillTagsCache %d times", tagMissesAfter-tagMissesBefore)
+	}
+	if tagHitsAfter-tagHitsBefore < total {
+		t.Fatalf("round 2 backfillTagsCache hits = %d, want >= %d", tagHitsAfter-tagHitsBefore, total)
+	}
+	b1, _ := json.Marshal(round1)
+	b2, _ := json.Marshal(round2)
+	if string(b1) != string(b2) {
+		t.Fatalf("round 1 and round 2 wire output diverged")
+	}
+
+	// Canceled context must abort immediately.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := HubPageWithContext(cctx, st, nil, extras, Params{Contribution: "memory", Limit: 20, AsOfDay: "2026-11-28"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled HubPageWithContext err = %v, want context.Canceled", err)
+	}
+
+	// ClearPagePoolCache must release pagePoolCache AND backfillTagsCache cleanly.
+	ClearPagePoolCache()
+	if p, s, g := CacheRetained(); p || s || g {
+		t.Fatalf("CacheRetained after ClearPagePoolCache = (%v, %v, %v), want (false, false, false)", p, s, g)
 	}
 }

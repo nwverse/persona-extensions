@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -17,7 +18,7 @@ const (
 	pageProperties   = `"offset":{"type":"integer","minimum":0,"maximum":20000,"default":0},"limit":{"type":"integer","minimum":1,"maximum":50,"default":20}`
 )
 
-var tools = append([]wire.ConnectorTool{
+var tools = slices.Concat([]wire.ConnectorTool{
 	{
 		Name: "steam_profile", Description: "Read the configured Steam player's profile, visible presence, and visible owned game count with a Web API key.",
 		InputSchema: json.RawMessage(`{"type":"object"}`),
@@ -27,8 +28,11 @@ var tools = append([]wire.ConnectorTool{
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` + pageProperties + `}}`),
 	},
 	{
-		Name: "steam_library", Description: "List owned Steam games or search by title or AppID. Sort by lifetime playtime (descending) or name. Use next_offset to read more.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{` + pageProperties + `,"query":{"type":"string","description":"Title or AppID, up to 100 characters."},"sort":{"type":"string","enum":["playtime","name"],"default":"playtime"}}}`),
+		Name: "steam_library", Description: "List owned Steam games or search by title or AppID. Sort by lifetime playtime, last played, or name. Filter by whether Steam recorded any lifetime playtime. Use next_offset to read more.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{` + pageProperties + `,
+			"query":{"type":"string","description":"Title or AppID, up to 100 characters."},
+			"sort":{"type":"string","enum":["playtime","last_played","name"],"default":"playtime"},
+			"play_status":{"type":"string","enum":["all","played","unplayed"],"default":"all"}}}`),
 	},
 	{
 		Name: "steam_achievements", Description: "Read unlocked and total Steam achievements for one AppID, when Steam shares them.",
@@ -42,7 +46,8 @@ var tools = append([]wire.ConnectorTool{
 	gameNewsTool,
 	wishlistDealsTool,
 	playtimeRecapTool,
-}, backlogTools...)
+	storageStatsTool,
+}, backlogTools, topicTools)
 
 type listArgs struct {
 	Offset int  `json:"offset"`
@@ -60,11 +65,30 @@ func (p listArgs) valid() bool {
 	return p.Offset >= 0 && p.Offset <= maxGames && p.limit() >= 1 && p.limit() <= maxToolLimit
 }
 
+type toolGame struct {
+	AppID           uint32        `json:"appid"`
+	Name            string        `json:"name,omitempty"`
+	Playtime2Weeks  uint32        `json:"playtime_2weeks"`
+	PlaytimeForever uint32        `json:"playtime_forever"`
+	LastPlayedAt    time.Time     `json:"last_played_at,omitzero"`
+	Status          BacklogStatus `json:"status,omitempty"`
+	Rating          int           `json:"rating,omitempty"`
+}
+
+func gameForTool(g game, rating int) toolGame {
+	if rating < 1 || rating > maxBacklogRating {
+		rating = 0
+	}
+	return toolGame{AppID: g.AppID, Name: g.Name, Playtime2Weeks: g.Playtime2Weeks,
+		PlaytimeForever: g.PlaytimeForever, LastPlayedAt: g.lastPlayedAt(), Rating: rating}
+}
+
 type toolWarning struct {
-	Dataset string  `json:"dataset"`
-	Code    problem `json:"code"`
-	Message string  `json:"message"`
-	Stale   bool    `json:"stale,omitempty"`
+	Dataset string    `json:"dataset"`
+	Code    problem   `json:"code"`
+	Message string    `json:"message"`
+	Stale   bool      `json:"stale,omitempty"`
+	AsOf    time.Time `json:"as_of,omitzero"`
 }
 
 func invalid(message string) error {
@@ -84,17 +108,36 @@ func decodeArgs(raw json.RawMessage, dest any) bool {
 	return decoder.Decode(dest) == nil
 }
 
-func describeReading[T any](out map[string]any, dataset string, reading reading[T], t *text) {
-	if reading.Issue != "" {
-		warnings, _ := out["warnings"].([]toolWarning)
-		out["warnings"] = append(warnings, toolWarning{dataset, reading.Issue, t.message(reading.Issue, reading.Stale), reading.Stale})
+func appendReadWarning(warnings []toolWarning, dataset string, issue problem, stale bool, at time.Time, t *text) []toolWarning {
+	if issue == "" && !stale {
+		return warnings
+	}
+	warning := toolWarning{Dataset: dataset, Code: issue, Stale: stale, Message: t.message(issue, stale)}
+	if stale {
+		warning.AsOf = at
+		if issue == "" {
+			warning.Code = "stale_cache"
+		}
+	}
+	return append(warnings, warning)
+}
+
+func describeReading[T any](out map[string]any, dataset string, r reading[T], t *text) {
+	warnings, _ := out["warnings"].([]toolWarning)
+	if warnings = appendReadWarning(warnings, dataset, r.Issue, r.Stale, r.At, t); len(warnings) > 0 {
+		out["warnings"] = warnings
 	}
 }
 
 func setPage[T any](out map[string]any, key string, items []T, p listArgs) []T {
+	page := listPage(out, items, p)
+	out[key] = page
+	return page
+}
+
+func listPage[T any](out map[string]any, items []T, p listArgs) []T {
 	start := min(len(items), p.Offset)
 	end := min(len(items), start+p.limit())
-	out[key] = items[start:end]
 	out["offset"], out["limit"], out["matched_count"] = p.Offset, p.limit(), len(items)
 	if end < len(items) {
 		out["next_offset"] = end
@@ -131,10 +174,22 @@ func (a *app) connector(ctx context.Context, method string, params json.RawMessa
 	}
 }
 
+func (a *app) statusVia(t *text) string {
+	switch {
+	case a.steamData == nil || a.steamData.setup != "":
+		return t.statusViaUnconfigured
+	case a.steamData.hasKey():
+		return t.statusViaWebAPIKey
+	default:
+		return t.statusViaPublic
+	}
+}
+
 func (a *app) status() wire.ConnectorStatus {
 	// The Hub only lists tools for an OK connector. Public news and Store
 	// research remain available while account tools report setup problems.
-	out := wire.ConnectorStatus{State: wire.ConnectorStateOk, Via: extensionID}
+	t := textFor(a.locale)
+	out := wire.ConnectorStatus{State: wire.ConnectorStateOk, Via: a.statusVia(t)}
 	if p := a.lastAccount.Load(); p != nil {
 		out.LastSync = p.At
 		if p.Data != nil {
@@ -155,6 +210,13 @@ func (d *steamData) toolAccount(ctx context.Context, out map[string]any, t *text
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (wire.ConnectorCallResult, error) {
 	const badPaging = "Use an offset from 0 to 20000 and a limit from 1 to 50."
 	switch name {
+	case topicListTool, topicGetTool, topicContextTool, topicUpsertTool, topicDeleteTool, mahjongTool:
+		return encodeTopicTool(a.callTopicTool(name, raw))
+	case storageStatsName:
+		if !decodeArgs(raw, &struct{}{}) {
+			return wire.ConnectorCallResult{}, invalid("steam_storage_stats takes no arguments.")
+		}
+		return encodeSteamTool(a.storageBreakdown(), nil)
 	case achievementHunterName:
 		return encodeSteamTool(a.achievementHunter(ctx, raw))
 	case gameNewsName:
@@ -227,24 +289,41 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 	case "steam_library":
 		var args struct {
 			listArgs
-			Query string `json:"query"`
-			Sort  string `json:"sort"`
+			Query      string `json:"query"`
+			Sort       string `json:"sort"`
+			PlayStatus string `json:"play_status"`
 		}
-		if !decodeArgs(raw, &args) || !args.valid() {
-			return wire.ConnectorCallResult{}, invalid("Use a query of at most 100 characters, sort by playtime or name, and specify bounded pagination.")
+		if !decodeArgs(raw, &args) || !args.valid() || utf8.RuneCountInString(args.Query) > maxQueryRunes {
+			return wire.ConnectorCallResult{}, invalid("Use a query of at most 100 characters and bounded pagination.")
 		}
-		if args.Sort == "" {
+		switch args.Sort {
+		case "":
 			args.Sort = sortPlaytime
+		case sortPlaytime, sortLastPlayed, sortName:
+		default:
+			return wire.ConnectorCallResult{}, invalid("Sort the library by playtime, last_played, or name.")
 		}
-		if utf8.RuneCountInString(args.Query) > maxQueryRunes || (args.Sort != sortName && args.Sort != sortPlaytime) {
-			return wire.ConnectorCallResult{}, invalid("Use a query of at most 100 characters and sort by playtime or name.")
+		switch args.PlayStatus {
+		case "":
+			args.PlayStatus = playStatusAll
+		case playStatusAll, playStatusPlayed, playStatusUnplayed:
+		default:
+			return wire.ConnectorCallResult{}, invalid("Use a play_status of all, played, or unplayed.")
 		}
 		p := d.toolAccount(ctx, out, t)
 		r := d.ownedGames(ctx, p, false)
 		describeReading(out, "library", r, t)
 		if r.Data != nil {
 			out["available"], out["owned_game_count"], out["truncated"] = true, r.Data.Total, r.Data.Truncated
-			setPage(out, "games", libraryGames(r.Data.Games, args.Query, args.Sort), args.listArgs)
+			entries, issue := a.backlogEntries(d, p)
+			describeReading(out, "backlog", reading[BacklogEntry]{Issue: issue}, t)
+			matches := queryLibraryGames(r.Data.Games, args.Query, args.Sort, args.PlayStatus)
+			page := listPage(out, matches, args.listArgs)
+			games := make([]toolGame, 0, len(page))
+			for _, g := range page {
+				games = append(games, gameForTool(g, entries[g.AppID].Rating))
+			}
+			out["games"] = games
 		}
 	case "steam_achievements":
 		var args struct {
@@ -254,7 +333,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 			return wire.ConnectorCallResult{}, invalid("Provide a positive integer Steam AppID.")
 		}
 		p := d.toolAccount(ctx, out, t)
-		r := d.achievements(ctx, p, args.AppID)
+		r := d.achievements(ctx, p, args.AppID, true)
 		describeReading(out, "achievements", r, t)
 		if r.Data != nil {
 			out["available"], out["progress"] = true, r.Data
@@ -274,7 +353,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 			out["truncated"] = r.Data.Total > len(r.Data.Items)
 			setPage(out, "items", r.Data.Items, args)
 		}
-	case backlogSummaryTool, backlogMarkTool, tonightPickTool:
+	case backlogSummaryTool, backlogMarkTool, tonightPickTool, pickGameTool:
 		if err := a.callBacklogTool(ctx, d, t, name, raw, out); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}

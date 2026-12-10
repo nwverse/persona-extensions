@@ -117,10 +117,19 @@ func (c *compiler) lines(es []*entry.Entry, texts map[string]string, single bool
 			if single && e.SingleSource {
 				t += c.fw.SingleSrc
 			}
-			out = append(out, line{id: e.ID, text: oneLine(t)})
+			out = append(out, c.made(line{id: e.ID, text: oneLine(t)}))
 		}
 	}
 	return dedupe(out)
+}
+
+// made notes, for a preview, the text a line for an entry was given; a
+// compile keeps no record.
+func (c *compiler) made(l line) line {
+	if c.madeTexts != nil && l.id != "" {
+		c.madeTexts[l.id] = append(c.madeTexts[l.id], l.text)
+	}
+	return l
 }
 
 // dedupe drops a line whose text an earlier line already says (two entries rewritten to the same words).
@@ -151,7 +160,7 @@ func (c *compiler) commitmentLines(es []*entry.Entry) []line {
 		if e.Commitment.Due != "" {
 			t += fmt.Sprintf(c.fw.Due, e.Commitment.Due)
 		}
-		out = append(out, line{id: e.ID, text: t})
+		out = append(out, c.made(line{id: e.ID, text: t}))
 	}
 	return out
 }
@@ -174,13 +183,26 @@ func (c *compiler) render(p *plan, texts map[string]string) []file {
 		if c.on(entry.K19ProjectGeneral) {
 			// The rules for working with the user that hold everywhere, ahead of the project's own: an agent does not
 			// read the assistant's CLAUDE.md (0.2.0-beta.37). At most three lines, from exit A's first.
-			gen := c.lines(p.a["interaction"], texts, false)
+			// Under claims_read=on, also check each general rule against this project's occasion so a
+			// user-grade project exclusion never surfaces in the excluded project's file.
+			genEntries := p.a["interaction"]
+			if c.claimsActive() {
+				ref := projRef{slug: slug, name: pr.name, aliases: pr.aliases}
+				filtered := make([]*entry.Entry, 0, len(genEntries))
+				for _, e := range genEntries {
+					if c.claimsAllowsProject(e, ref) {
+						filtered = append(filtered, e)
+					}
+				}
+				genEntries = filtered
+			}
+			gen := c.lines(genEntries, texts, false)
 			if len(gen) > 3 {
 				gen = gen[:3]
 			}
 			parts = append(parts, part{key: "general", heading: c.fw.ProjGen, lines: gen})
 		}
-		// T2 project block assembly (unified design §2.2): goal anchors, project-specific rules,
+		// T2 project block assembly: goal anchors, project-specific rules,
 		// 1-hop owners/dependencies skeleton, then tools/judgement/workflow/world.
 		var goalEntries, otherWorld []*entry.Entry
 		for _, e := range pr.parts["world"] {
@@ -247,7 +269,7 @@ func (c *compiler) render(p *plan, texts map[string]string) []file {
 	var people []line
 	for _, e := range p.inbox["people"] {
 		if t := texts[e.ID]; t != "" {
-			people = append(people, line{id: e.ID, text: fmt.Sprintf(c.fw.With, c.name(e.Person)) + oneLine(t)})
+			people = append(people, c.made(line{id: e.ID, text: fmt.Sprintf(c.fw.With, c.name(e.Person)) + oneLine(t)}))
 		}
 	}
 	people = dedupe(people)

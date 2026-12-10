@@ -69,15 +69,29 @@ func legacyStatus(st string) entry.Status {
 	return entry.Candidate
 }
 
-// legacyIDs maps each migrated legacy id to its entry.
+// legacyIDs maps each migrated legacy id to its entry (including cold entries when tiered).
 func legacyIDs(s *store.State) map[string]string {
 	out := map[string]string{}
-	for id, e := range s.Entries {
+	add := func(e *entry.Entry) {
+		if e == nil {
+			return
+		}
 		for _, f := range e.Flags {
 			if l, ok := cutPrefix(f, flagLegacy); ok {
-				out[l] = id
+				out[l] = e.ID
 			}
 		}
+	}
+	for _, e := range s.Entries {
+		add(e)
+	}
+	if s.HasColdStore() && (len(s.Judgements) > 0 || len(s.Patterns) > 0 || len(s.Traits) > 0 || len(s.Rules) > 0 || len(s.LegacyMemory) > 0) {
+		_ = s.StreamColdEntryBatches(store.DefaultColdStreamBatchSize, false, func(batch []*entry.Entry) error {
+			for _, e := range batch {
+				add(e)
+			}
+			return nil
+		})
 	}
 	return out
 }
@@ -120,7 +134,18 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 		e.ID = EntryID(e.Facet, e.Grain, e.Text, e.Person)
 		e.Flags = appendFlag(e.Flags, flagLegacy+legacy)
 		if old := s.Entries[e.ID]; old != nil { // two legacy objects saying the same: one entry
+			old = c.mutateEntry(e.ID)
+			var claimsBase *entry.Claims
+			var claimsSkip bool
+			if old.Claims != nil {
+				claimsBase, _, claimsSkip = prepareHostClaimsForMutation(old, c.claimsReread)
+			}
+			prevCount := old.Count
 			mergeSighting(old, e, e.First)
+			old.Count = max(old.Count, max(prevCount, e.Count))
+			if old.Claims != nil && !claimsSkip {
+				_, _ = finishSightingClaims(old, e, claimsBase, false)
+			}
 			old.Members = append(old.Members, slices.DeleteFunc(e.Members, func(x string) bool { return slices.Contains(old.Members, x) })...)
 			old.Flags = appendFlag(old.Flags, flagLegacy+legacy)
 			old.Pinned = old.Pinned || e.Pinned
@@ -136,11 +161,11 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 		}
 		e.Updated = now
 		recountOwn(e)
-		s.Entries[e.ID] = e
+		c.putNewEntry(e)
 		if e.Deleted && !tombstoned(s, e.Facet, e.Text, e.Person) {
 			s.Tombstones = append(s.Tombstones, entry.Tombstone{Facet: e.Facet, Key: tombKey(e.Person, e.Text), Text: e.Text, At: now})
 		}
-		c.commit(entry.EvCreate, e, "", "migrated", run)
+		c.commitFullAt(entry.EvCreate, e, "", "migrated", run, now)
 		done[legacy] = e.ID
 		rep.New++
 		return e.ID
@@ -158,7 +183,7 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 		p := s.Patterns[id]
 		e := &entry.Entry{Facet: dimensionFacet(p.Dimension), Grain: entry.Class, Text: firstNonEmpty(p.Definition, p.Name), Type: p.Name,
 			Situation: p.Trigger, Choice: p.Choice, Exception: p.NotWhen, Domain: entry.Work, Evidence: legacyEvidence(p.Prior),
-			First: p.FirstSeen, Last: p.LastSeen, Status: legacyStatus(p.Status), Pinned: p.Pinned, Deleted: p.Deleted, OriginVersion: "migrated@synth"}
+			First: p.FirstSeen, Last: p.LastSeen, Count: max(p.Count, p.Inherited), Status: legacyStatus(p.Status), Pinned: p.Pinned, Deleted: p.Deleted, OriginVersion: "migrated@synth"}
 		if p.Seed {
 			e.Flags = append(e.Flags, "legacy_seed")
 		}
@@ -183,16 +208,26 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 		pid := put(id, e)
 		for _, mid := range s.Entries[pid].Members {
 			if m := s.Entries[mid]; m != nil && m.Parent == "" {
+				m = c.mutateEntry(mid)
 				m.Parent = pid
-				c.commit(entry.EvFile, m, pid, "migrated", run)
+				c.commitPatch(entry.EvFile, m, pid, "migrated", run, &entry.EventPatch{
+					Parent:      entry.StrPtr(pid),
+					KeepUpdated: true,
+				})
 			}
 		}
 		for _, cid := range s.Entries[pid].Counters {
 			if m := s.Entries[cid]; m != nil {
+				m = c.mutateEntry(cid)
 				m.Flags = appendFlag(m.Flags, flagCounterOf+pid)
 			}
 		}
-		recount(s, s.Entries[pid])
+		pe := c.mutateEntry(pid)
+		prevCount := pe.Count
+		recountWithMode(s, pe, c.applicabilityMergeMode())
+		if pe.Count < prevCount {
+			pe.Count = prevCount
+		}
 	}
 	for _, id := range sortedKeys(s.Traits) {
 		t := s.Traits[id]
@@ -211,7 +246,7 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 			}
 		}
 		tid := put(id, e)
-		recount(s, s.Entries[tid])
+		recountWithMode(s, c.mutateEntry(tid), c.applicabilityMergeMode())
 	}
 	for _, id := range sortedKeys(s.Rules) {
 		r := s.Rules[id]

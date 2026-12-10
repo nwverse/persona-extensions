@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 type problem string
 
 const (
@@ -50,6 +52,14 @@ type game struct {
 	Name            string `json:"name,omitempty"`
 	Playtime2Weeks  uint32 `json:"playtime_2weeks"`
 	PlaytimeForever uint32 `json:"playtime_forever"`
+	RtimeLastPlayed int64  `json:"rtime_last_played,omitempty"`
+}
+
+func (g game) lastPlayedAt() time.Time {
+	if g.RtimeLastPlayed == 0 {
+		return time.Time{}
+	}
+	return time.Unix(g.RtimeLastPlayed, 0).UTC()
 }
 
 type gameList struct {
@@ -83,10 +93,10 @@ type wishItem struct {
 }
 
 type wishList struct {
-	Items      []wishItem            `json:"items"`
-	Total      int                   `json:"total"`
-	Checked    int                   `json:"prices_checked"`
-	Discounted int                   `json:"discounted_count"`
-	Artwork    map[uint32]appArtwork `json:"artwork,omitempty"`
-	store      map[uint32]storeBrowseItem
+	Items      []wishItem                 `json:"items"`
+	Total      int                        `json:"total"`
+	Checked    int                        `json:"prices_checked"`
+	Discounted int                        `json:"discounted_count"`
+	Artwork    map[uint32]appArtwork      `json:"artwork,omitempty"`
+	Store      map[uint32]storeBrowseItem `json:"store,omitempty"`
 }

@@ -36,18 +36,18 @@ func transcript(t *testing.T) string {
 	paste := strings.Repeat("贴", 2500)
 	lines := []string{
 		`{"type":"queue-operation","timestamp":"2026-11-05T16:59:00Z"}`,
-		rec("user", "2026-11-05T17:00:00Z", "<persona-context>\nnow: Thursday\n</persona-context>\n以后改代码前先跑一遍测试，别直接提交"),
-		rec("assistant", "2026-11-05T17:00:05Z", []any{map[string]any{"type": "thinking", "thinking": "secret reasoning"}, text("好的，我先跑测试。")}),
+		rec("user", "2026-11-05T17:00:00Z", "<persona-context>\nnow: Thursday\n</persona-context>\n以后浇花前先摸一下盆土，别直接浇水"),
+		rec("assistant", "2026-11-05T17:00:05Z", []any{map[string]any{"type": "thinking", "thinking": "secret reasoning"}, text("好的，我先摸盆土。")}),
 		rec("assistant", "2026-11-05T17:00:06Z", []any{map[string]any{"type": "tool_use", "id": "t1", "name": "Bash", "input": map[string]any{}}}),
 		rec("user", "2026-11-05T17:00:07Z", []any{map[string]any{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}}),
-		rec("assistant", "2026-11-05T17:00:09Z", []any{text("测试都过了。")}),
+		rec("assistant", "2026-11-05T17:00:09Z", []any{text("盆土都干了。")}),
 		rec("user", "2026-11-05T17:01:00Z", "Caveat: meta", "isMeta"),
 		rec("user", "2026-11-05T17:02:00Z", "<command-name>/clear</command-name>\n<command-message>clear</command-message>"),
 		rec("user", "2026-11-05T17:03:00Z", "🔔 任务「周报」完成了\n这是 Persona 的任务通知，不是用户发的消息。"),
 		rec("user", "2026-11-05T17:04:00Z", "⏰ 提醒：跟进 PR"),
 		rec("assistant", "2026-11-05T17:04:10Z", []any{text(long)}),
 		rec("user", "2026-11-05T17:05:00Z", []any{text("[Request interrupted by user]")}),
-		rec("user", "2026-11-05T17:06:00Z", []any{text("<system-reminder>be brief</system-reminder>结论要写在最前面"), text("[Request interrupted by user for tool use]")}),
+		rec("user", "2026-11-05T17:06:00Z", []any{text("<system-reminder>water daily</system-reminder>果酱要放在最上层"), text("[Request interrupted by user for tool use]")}),
 		`not json at all`,
 		rec("user", "2026-11-06T09:00:00Z", paste), // 01:00 local on the 6th
 	}
@@ -74,10 +74,7 @@ func source(t *testing.T) (kbsrc.Source, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loc, err := time.LoadLocation("America/Los_Angeles")
-	if err != nil {
-		t.Fatal(err)
-	}
+	loc := time.FixedZone("UTC-8", -8*3600)
 	return FromDir(fx, dir, map[string]string{session: "user", "ffffffff-0000": "user"}, loc), dir
 }
 
@@ -101,10 +98,10 @@ func TestConversationDay(t *testing.T) {
 		t.Fatalf("messages: %+v", r.Messages)
 	}
 	want := []struct{ time, speaker, body string }{
-		{"09:00", "我", "以后改代码前先跑一遍测试，别直接提交"},
-		{"09:00", "助手", "好的，我先跑测试。\n测试都过了。"},
+		{"09:00", "我", "以后浇花前先摸一下盆土，别直接浇水"},
+		{"09:00", "助手", "好的，我先摸盆土。\n盆土都干了。"},
 		{"", "助手", ""}, // the long reply after a notification, head and tail only
-		{"09:06", "我", "结论要写在最前面"},
+		{"09:06", "我", "果酱要放在最上层"},
 	}
 	for i, w := range want {
 		if got[i].Speaker != w.speaker || (w.time != "" && got[i].Time != w.time) || (w.body != "" && got[i].Body != w.body) {
@@ -115,7 +112,7 @@ func TestConversationDay(t *testing.T) {
 		t.Errorf("long reply kept %d runes: %q", len([]rune(b)), b)
 	}
 	for _, l := range got {
-		for _, bad := range []string{"secret", "persona-context", "now: Thursday", "/clear", "🔔", "⏰", "Request interrupted", "be brief"} {
+		for _, bad := range []string{"secret", "persona-context", "now: Thursday", "/clear", "🔔", "⏰", "Request interrupted", "water daily"} {
 			if strings.Contains(l.Body, bad) {
 				t.Errorf("line %d keeps %q: %q", l.N, bad, l.Body)
 			}
@@ -161,7 +158,7 @@ func TestConversationListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := kbsrc.DecodeMeta(d)
-	if m.Source != "persona" || m.Kind != "assistant" || !m.Mine || m.Name != "Persona 对话 · 以后改代码前先跑一遍测试，别直接提交" {
+	if m.Source != "persona" || m.Kind != "assistant" || !m.Mine || m.Name != "Persona 对话 · 以后浇花前先摸一下盆土，别直接浇水" {
 		t.Errorf("meta: %+v", m)
 	}
 	if r := in(time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 5, 17, 30, 0, 0, time.UTC)); len(r) != 1 {
@@ -187,27 +184,28 @@ func snapshot(t *testing.T, dir string) string {
 	return b.String()
 }
 
-// A transcript is read only when the hub's list says the user opened its conversation: one a task opened (its role=user
-// messages are Persona's prompts) is not, and with no list none is.
+// A transcript is read only when its origin is admissible: plain tasks without a space, lark_agent, and unlisted
+// sessions are skipped, while channel and human-interactive spawned conversations are admitted.
 func TestTranscriptsOnlyUserOpened(t *testing.T) {
 	_, dir := source(t)
 	loc := time.UTC
 	ctx := context.Background()
 	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for name, origins := range map[string]map[string]string{
-		"task":    {session: "task"},
-		"spawned": {session: "spawned"},
-		"agent":   {session: "lark_agent"},
-		"none":    nil,
+		"task":  {session: "task"},
+		"agent": {session: "lark_agent"},
+		"none":  nil,
 	} {
 		src := FromDir(emptySource{}, dir, origins, loc)
 		if es, _ := src.Recent(ctx, since, time.Time{}); len(es) != 0 {
 			t.Errorf("%s: read %+v", name, es)
 		}
 	}
-	src := FromDir(emptySource{}, dir, map[string]string{session: "channel"}, loc)
-	if es, _ := src.Recent(ctx, since, time.Time{}); len(es) != 1 {
-		t.Errorf("channel: %+v", es)
+	for _, origin := range []string{"channel", "extension", "spawned"} {
+		src := FromDir(emptySource{}, dir, map[string]string{session: origin}, loc)
+		if es, _ := src.Recent(ctx, since, time.Time{}); len(es) != 1 {
+			t.Errorf("%s: %+v", origin, es)
+		}
 	}
 }
 
@@ -225,7 +223,7 @@ func TestInjectedAreNotTheUsers(t *testing.T) {
 			t.Errorf("kept as the user's: %q", text)
 		}
 	}
-	if text, ok := cleanUser("<persona-context>now</persona-context>以后先给结论"); !ok || text != "以后先给结论" {
+	if text, ok := cleanUser("<persona-context>now</persona-context>以后先浇根部"); !ok || text != "以后先浇根部" {
 		t.Errorf("the user's words: %q %v", text, ok)
 	}
 }
@@ -236,7 +234,7 @@ func TestRelaysAndPastesAreNotTheUsers(t *testing.T) {
 	for _, s := range []string{
 		"部署验证：请只回复 OK，不要调用任何工具。",
 		"（占位主管经主对话转）把占位服务升级到最新",
-		"<pasted_content id=\"a\">用简体中文，直接做，不进计划模式。</pasted_content id=\"a\">",
+		"<pasted_content id=\"a\">用粗盐腌，直接晒，不进冷库。</pasted_content id=\"a\">",
 		"<persona-context>x</persona-context>做这个\n\nPersona task handoffs: use task_spawn",
 	} {
 		if text, ok := cleanUser(s); ok {

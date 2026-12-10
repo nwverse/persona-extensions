@@ -19,6 +19,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog
+import catalog_l10n
 import downloads
 import icons
 import index
@@ -204,6 +205,16 @@ def check_archive(data, expected, strict=False, platform="any"):
     # Node programs are shipped to other computers: hub checks all declared node commands.
     for path in actual.get("node", {}).get("command", {}).values():
         required(path, True)
+    # So are a skill's programs (contributes.skills[].programs, nwverse/persona#16265): the hub hands each computer
+    # that runs the skill its own platform's build, so every declared build is in every package.
+    for m in (actual, expected):
+        for skill in m.get("contributes", {}).get("skills", []):
+            programs = skill.get("programs") or {}
+            if not isinstance(programs, dict) or not all(isinstance(c, dict) for c in programs.values()):
+                raise ValueError("archive skill programs are not platform maps")
+            for builds in programs.values():
+                for path in builds.values():
+                    required(path, True)
     runtime = actual.get("runtime", {})
     if runtime.get("mode") == "deno":
         source = runtime.get("source", {})
@@ -380,9 +391,13 @@ def push(args):
     output = pathlib.Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
     removed = sorted({e["manifest"]["id"] for e in body["extensions"]} - set(manifests.ids())) if args.mode == "versions" else []
+    # A catalog-l10n.json-only copy change has no version entries, but it still must regenerate and
+    # re-sign the catalog; the same drift recomputation in validate_plan keeps the plan signal honest.
+    l10n_changed = bool(catalog_l10n.catalog_diff_ids(catalog_l10n.load_registry(), body))
     plan = {"repository_id": CLEANED_REPOSITORY_ID, "head_sha": args.head_sha, "mode": args.mode,
             "base_payload_sha256": oci.digest(original), "entries": [], "release_receipts": [],
-            "removed_ids": removed, "catalog_update_required": bool(entries or removed)}
+            "removed_ids": removed,
+            "catalog_update_required": bool(entries or removed or l10n_changed)}
     for entry in entries:
         m = entry["manifest"]
         registry = oci.Registry(oci.repository(m["id"]), token, username)
@@ -428,8 +443,13 @@ def validate_plan(plan, original, body, head_sha):
         raise ValueError("unknown publication plan mode")
     expected = desired_entries(body, plan["mode"])
     removed = sorted({e["manifest"]["id"] for e in body["extensions"]} - set(manifests.ids())) if plan["mode"] == "versions" else []
-    if plan.get("removed_ids") != removed or plan.get("catalog_update_required") is not bool(expected or removed):
-        raise ValueError("plan deletion inventory or catalog-update signal differs from trusted checkout")
+    if plan.get("removed_ids") != removed:
+        raise ValueError("plan deletion inventory differs from trusted checkout")
+    # Recompute the registry drift exactly as push() did when it wrote catalog_update_required, so a
+    # translation-only change cannot be routed through the unchanged-catalog no-op path.
+    l10n_changed = bool(catalog_l10n.catalog_diff_ids(catalog_l10n.load_registry(), body))
+    if plan.get("catalog_update_required") is not bool(expected or removed or l10n_changed):
+        raise ValueError("plan catalog-update signal differs from trusted checkout")
     entries = plan["entries"]
     if len(entries) != len(expected):
         raise ValueError("plan is incomplete")
@@ -493,7 +513,8 @@ def unchanged_catalog(plan, catalog_path, head_sha, registry_factory=oci.Registr
     return envelope
 
 
-def generate_payload(plan, catalog_path, head_sha, registry_factory=oci.Registry, metadata=None):
+def generate_payload(plan, catalog_path, head_sha, registry_factory=oci.Registry, metadata=None,
+                     l10n_registry=None):
     original, body = catalog.verified(catalog_path)
     entries = validate_plan(plan, original, body, head_sha)
     inventory = source_inventory()
@@ -525,6 +546,10 @@ def generate_payload(plan, catalog_path, head_sha, registry_factory=oci.Registry
     body["generation"] = {"repository": FINAL_REPOSITORY, "repository_id": CLEANED_REPOSITORY_ID,
                           "base_catalog_hash": oci.digest(original), "source_commit": head_sha,
                           "source_inventory_hash": catalog.inventory_hash(inventory), "mode": plan["mode"]}
+    # Source-owned marketplace translations (catalog-l10n.json) embed into the current release slot;
+    # the signed baseline compatibility release above is preserved verbatim by published_entry.
+    if l10n_registry is not None:
+        catalog_l10n.apply(body, l10n_registry)
     catalog.validate_payload(body)
     # Use anonymous clients for every release, including the signed compatibility packages.
     for entry in body["extensions"]:
@@ -556,8 +581,15 @@ def catalog_phase(args, registry_factory=oci.Registry):
     _, current = catalog.verified(args.catalog)
     ids = ({e["manifest"]["id"] for e in current["extensions"]} if plan["mode"] == "bootstrap"
            else set(manifests.ids()))
+    # Source-owned en/ja marketplace copy must cover every generated entry before any network work.
+    l10n_registry = catalog_l10n.load_registry()
+    catalog_l10n.check_present(l10n_registry, ids)
+    tagged = ({e["manifest"]["id"] for e in current["extensions"] if e.get("tags")} if plan["mode"] == "bootstrap"
+              else {eid for eid in ids if manifests.tags(eid)})
+    catalog_l10n.check_tag_coverage(l10n_registry, tagged, ids - tagged)
     metadata = downloads.snapshot(ids)
-    payload = generate_payload(plan, args.catalog, args.head_sha, registry_factory, metadata=metadata)
+    payload = generate_payload(plan, args.catalog, args.head_sha, registry_factory, metadata=metadata,
+                               l10n_registry=l10n_registry)
     (output / "payload.json").write_bytes(payload)
     print("anonymous gate: ok; payload ready for independent secret signing step")
 

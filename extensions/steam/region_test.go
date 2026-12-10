@@ -1,9 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -42,9 +42,10 @@ func TestWebStoreCountryRefreshesOlderProfileSnapshot(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	now, advance := syntheticClock()
 	dir := t.TempDir()
-	writeRecord(filepath.Join(dir, "steam-cache-v1", "profile.json"), cacheRecord[player]{
+	raw, _ := json.Marshal(cacheRecord[player]{
 		Scope: fixtureID, At: now(), Data: &player{SteamID: fixtureID, Name: "Cached Pilot", Public: true},
 	})
+	newCacheDisk(dir, config{}.cacheLimit()).write("profile.json", 0, raw)
 	f.reply(playerPath, http.StatusServiceUnavailable, "")
 	d := f.data(dir, fixtureID, "", now)
 	if got := d.storeCountry(t.Context(), ""); got != "US" {
@@ -107,7 +108,7 @@ func TestStoreCountryPartitionsWishlistAndResearchCaches(t *testing.T) {
 	}
 	check("GB", "GBP")
 	check("GB", "GBP")
-	if f.hit(storeSearchPath) != 2 || f.hit(appDetailsPath) != 2 || f.hit(storeBrowsePath) != 5 {
+	if f.hit(storeSearchPath) != 2 || f.hit(appDetailsPath) != 2 || f.hit(storeBrowsePath) != 4 {
 		t.Fatalf("regional data was not isolated and reused. Got %d search, %d legacy details, %d StoreBrowse requests",
 			f.hit(storeSearchPath), f.hit(appDetailsPath), f.hit(storeBrowsePath))
 	}

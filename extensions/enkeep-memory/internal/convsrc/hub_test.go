@@ -84,7 +84,7 @@ func TestHubAssistantRead(t *testing.T) {
 			}
 		},
 	})
-	loc, _ := time.LoadLocation("America/Los_Angeles")
+	loc := time.FixedZone("UTC-8", -8*3600)
 	src := With(emptySource{}, Hub{H: hub}, loc)
 	ctx := context.Background()
 	es, err := src.Recent(ctx, time.Date(2026, 11, 7, 8, 0, 0, 0, time.UTC), time.Time{})

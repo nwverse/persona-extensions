@@ -7,12 +7,14 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/readings"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -27,7 +29,7 @@ func (c *Curator) afterDaily(ctx context.Context, m model.Model, day string, run
 	if dry {
 		return nil
 	}
-	res, err := signals.Run(ctx, c.St.S, day, signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Cfg.DailyTier),
+	res, err := signals.Run(ctx, c.St.S, day, signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Config().DailyTier),
 		Lang: c.language(), Loc: c.Loc, Now: c.now, Dir: c.St.Dir, Observe: c.Observe, Run: run.ID, Logf: c.logf, Workers: c.Workers})
 	if errors.Is(err, model.ErrPaused) {
 		run.Notes = append(run.Notes, "纠正台账和不顺信号：模型等闸，闸开后这一天接着跑")
@@ -45,6 +47,18 @@ func (c *Curator) afterDaily(ctx context.Context, m model.Model, day string, run
 		run.Counts["signal_segment_bytes"] = res.SegmentBytes
 		run.Counts["signal_fold_bytes"] = res.FoldBytes
 		run.Counts["signal_mined"] = len(res.Mined)
+		if res.RefusedBatches > 0 {
+			run.Counts["signals_correct_refused"] = res.RefusedBatches
+		}
+		if res.RefusedSkipped > 0 {
+			run.Counts["signals_correct_refused_skipped"] = res.RefusedSkipped
+		}
+		if res.SplitCalls > 0 {
+			run.Counts["signals_correct_split_calls"] = res.SplitCalls
+		}
+		if len(res.Refusals) > 0 {
+			run.Refusals = append(run.Refusals, res.Refusals...)
+		}
 		for sig, n := range res.Hits {
 			run.Counts["signal_hit_"+sig] = n
 		}
@@ -62,7 +76,7 @@ func (c *Curator) refreshProfile(ctx context.Context, m model.Model, day string,
 	sum, err := profile.Refresh(ctx, c.St.S, c.St.Dir, profile.Options{
 		Provider: c.ProfileInput,
 		Model:    m,
-		Tier:     tier(c.Cfg.DailyTier),
+		Tier:     tier(c.Config().DailyTier),
 		Lang:     c.language(),
 		Day:      day,
 		Now:      c.now,
@@ -111,8 +125,22 @@ func (c *Curator) readings(ctx context.Context, day string, run *store.Run) {
 // It returns the error only when the hub held the model (model.ErrPaused): the exits stay as they were.
 func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Run) error {
 	projects := c.kbProjects(ctx)
-	rep, err := export.Compile(ctx, c.St.S, export.Options{Dir: c.St.Dir, Model: m, Tier: tier(c.Cfg.DailyTier), Lang: c.language(),
-		Loc: c.Loc, Now: c.now, Hub: c.Hub, Run: run.ID, Event: func(ev entry.Event) { c.event(ev) }, Logf: c.logf, Projects: projects})
+	var claimsSrc *exitline.ClaimsSource
+	if c.Config().ClaimsReadMode() == ClaimsReadOn && c.St != nil {
+		loaded, issues, ok, lerr := store.LoadApplicabilityCorrectionsStrict(c.St.Dir)
+		if !ok {
+			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, lerr)
+			c.logf("exits: applicability-corrections.jsonl unreadable (issues=%d stopped=%t reason=%s); falling back to claims_read=off", cnt, stopped, reason)
+		} else {
+			claimsSrc = BuildClaimsSource(c.St.S, ClaimsReadOn, loaded, settle.NewApplicabilityCorrectionIndex(loaded), true, nil, nil)
+			if kp := settle.KnownProjectsFromKB(projects); len(kp) > 0 {
+				claimsSrc.KnownProjects = kp
+			}
+		}
+	}
+	rep, err := export.Compile(ctx, c.St.S, export.Options{Dir: c.St.Dir, Model: m, Tier: tier(c.Config().DailyTier), Lang: c.language(),
+		Loc: c.Loc, Now: c.now, Hub: c.Hub, Run: run.ID, Event: func(ev entry.Event) { c.event(ev) },
+		MutateEntry: c.St.MutateEntry, Logf: c.logf, Projects: projects, ClaimsSource: claimsSrc})
 	if c.St.S.Exits != nil && projects != nil {
 		c.St.S.Exits.Projects = projects
 	}
@@ -179,6 +207,7 @@ func (c *Curator) kbProjects(ctx context.Context) []entry.KBProject {
 				continue
 			}
 			p.Aliases = m.Aliases
+			p.Dirs = m.Dirs
 		}
 		out = append(out, p)
 	}

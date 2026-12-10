@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,23 +59,37 @@ type State struct {
 	Sent    []Alert  `json:"sent"`
 }
 
+// Sentinel validation errors returned by File.Set.
+var (
+	ErrInvalidSpan  = errors.New("预算的周期只能是 day 或 week")
+	ErrInvalidLimit = errors.New("预算上限必须大于 0")
+)
+
 // File is the budgets file in dir, or memory when dir is "".
 type File struct {
-	mu  sync.Mutex
-	dir string
-	mem *State
+	mu     sync.Mutex
+	dir    string
+	mem    *State
+	locale string
 }
 
 // Open returns the budgets in dir; dir "" keeps them in memory.
 func Open(dir string) *File { return &File{dir: dir} }
 
+// SetLocale sets the default locale used by Alerts for notification text.
+func (f *File) SetLocale(locale string) {
+	f.mu.Lock()
+	f.locale = locale
+	f.mu.Unlock()
+}
+
 // Set adds or replaces the budget for its model and span.
 func (f *File) Set(b Budget) error {
 	if b.Span != Daily && b.Span != Weekly {
-		return errors.New("预算的周期只能是 day 或 week")
+		return ErrInvalidSpan
 	}
 	if b.Limit <= 0 {
-		return errors.New("预算上限必须大于 0")
+		return ErrInvalidLimit
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -153,7 +168,16 @@ type Notice struct {
 // for that hour across the past seven days alerts once.
 func (f *File) Alerts(st *store.State, now time.Time, loc *time.Location) ([]Notice, error) {
 	f.mu.Lock()
+	locale := f.locale
+	f.mu.Unlock()
+	return f.AlertsForLocale(st, now, loc, locale)
+}
+
+// AlertsForLocale is like Alerts, formatted for the given locale (English when locale starts with "en", Chinese otherwise).
+func (f *File) AlertsForLocale(st *store.State, now time.Time, loc *time.Location, locale string) ([]Notice, error) {
+	f.mu.Lock()
 	defer f.mu.Unlock()
+	en := isEnglish(locale)
 	stt, err := f.loadLocked()
 	if err != nil {
 		return nil, err
@@ -173,9 +197,9 @@ func (f *File) Alerts(st *store.State, now time.Time, loc *time.Location) ([]Not
 		used := usedOf(st, b, now, loc)
 		ratio := float64(used) / float64(b.Limit)
 		for _, at := range []struct {
-			ratio float64
-			word  string
-		}{{LimitAt, "已用完"}, {WarnAt, "已用了八成"}} {
+			ratio   float64
+			reached bool
+		}{{LimitAt, true}, {WarnAt, false}} {
 			if ratio < at.ratio {
 				continue
 			}
@@ -183,11 +207,11 @@ func (f *File) Alerts(st *store.State, now time.Time, loc *time.Location) ([]Not
 			if sent[key] {
 				break
 			}
-			fresh = append(fresh, Notice{Key: key, Title: budgetTitle(b, at.word), Body: budgetBody(b, used)})
+			fresh = append(fresh, Notice{Key: key, Title: budgetTitle(b, at.reached, en), Body: budgetBody(b, used, en)})
 			break // the higher threshold wins; the lower one stays unsent and can still fire on a later, smaller day
 		}
 	}
-	fresh = append(fresh, spikes(st, now, loc, sent)...)
+	fresh = append(fresh, spikes(st, now, loc, sent, en)...)
 	if len(fresh) == 0 {
 		return nil, nil
 	}
@@ -208,7 +232,7 @@ func (f *File) Alerts(st *store.State, now time.Time, loc *time.Location) ([]Not
 
 // spikes reports a model whose current hour exceeds SpikeTimes times its mean of the same hour over the past seven
 // days. sent holds the keys already reported today.
-func spikes(st *store.State, now time.Time, loc *time.Location, sent map[string]bool) []Notice {
+func spikes(st *store.State, now time.Time, loc *time.Location, sent map[string]bool, en bool) []Notice {
 	hour := now.In(loc).Hour()
 	today := now.In(loc).Format("2006-01-02")
 	from := now.In(loc).AddDate(0, 0, -7).Format("2006-01-02")
@@ -256,11 +280,19 @@ func spikes(st *store.State, now time.Time, loc *time.Location, sent map[string]
 		if sent[key] {
 			continue
 		}
-		out = append(out, Notice{
-			Key:   key,
-			Title: fmt.Sprintf("模型 %s 本小时用量异常", modelName(model)),
-			Body:  fmt.Sprintf("本小时 %s，是过去 7 天同一小时均值的 %.0f 倍。", comma(now), float64(now)/mean),
-		})
+		if en {
+			out = append(out, Notice{
+				Key:   key,
+				Title: fmt.Sprintf("Unusual hourly usage for model %s", modelName(model, true)),
+				Body:  fmt.Sprintf("%s tokens this hour, %.0fx the 7-day average for this hour.", comma(now), float64(now)/mean),
+			})
+		} else {
+			out = append(out, Notice{
+				Key:   key,
+				Title: fmt.Sprintf("模型 %s 本小时用量异常", modelName(model, false)),
+				Body:  fmt.Sprintf("本小时 %s，是过去 7 天同一小时均值的 %.0f 倍。", comma(now), float64(now)/mean),
+			})
+		}
 	}
 	return out
 }
@@ -291,19 +323,49 @@ func usedOf(st *store.State, b Budget, now time.Time, loc *time.Location) int64 
 	return sum
 }
 
-func budgetTitle(b Budget, word string) string {
+func isEnglish(locale string) bool {
+	l := strings.ToLower(strings.TrimSpace(locale))
+	return l == "en" || strings.HasPrefix(l, "en-") || strings.HasPrefix(l, "en_")
+}
+
+func budgetTitle(b Budget, reached, en bool) string {
+	if en {
+		span := "Today's"
+		if b.Span == Weekly {
+			span = "This week's"
+		}
+		who := "all models"
+		if b.Model != "" {
+			who = "model " + modelName(b.Model, true)
+		}
+		if reached {
+			return fmt.Sprintf("%s budget for %s reached", span, who)
+		}
+		return fmt.Sprintf("%s budget for %s is 80%% used", span, who)
+	}
 	span := "今日"
 	if b.Span == Weekly {
 		span = "本周"
 	}
 	who := "全部模型"
 	if b.Model != "" {
-		who = "模型 " + modelName(b.Model)
+		who = "模型 " + modelName(b.Model, false)
+	}
+	word := "已用了八成"
+	if reached {
+		word = "已用完"
 	}
 	return fmt.Sprintf("%s%s的预算%s", span, who, word)
 }
 
-func budgetBody(b Budget, used int64) string {
+func budgetBody(b Budget, used int64, en bool) string {
+	if en {
+		word := "today"
+		if b.Span == Weekly {
+			word = "this week"
+		}
+		return fmt.Sprintf("Used %s / %s tokens %s.", comma(used), comma(b.Limit), word)
+	}
 	word := "今日"
 	if b.Span == Weekly {
 		word = "本周"
@@ -312,8 +374,11 @@ func budgetBody(b Budget, used int64) string {
 }
 
 // modelName is a model with no name shown as such, rather than as an empty string.
-func modelName(model string) string {
+func modelName(model string, en bool) string {
 	if model == "" {
+		if en {
+			return "(unnamed)"
+		}
 		return "（未命名）"
 	}
 	return model

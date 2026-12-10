@@ -30,6 +30,7 @@ const (
 	maxBacklogNoteRunes = 240
 	maxBacklogTags      = 8
 	maxBacklogTagRunes  = 32
+	maxBacklogRating    = 5
 	maxEventCursors     = 5_000
 	eventCursorTTL      = 90 * 24 * time.Hour
 )
@@ -39,6 +40,7 @@ type steamStores struct {
 	playtime *PlaytimeSnapshotStore
 	cursors  *EventCursorStore
 	targets  *WishlistTargetStore
+	topics   *GameTopicStore
 }
 
 func newSteamStores(dataDir string) steamStores {
@@ -47,6 +49,7 @@ func newSteamStores(dataDir string) steamStores {
 		playtime: NewPlaytimeSnapshotStore(dataDir),
 		cursors:  NewEventCursorStore(dataDir),
 		targets:  NewWishlistTargetStore(dataDir),
+		topics:   NewGameTopicStore(dataDir),
 	}
 }
 
@@ -558,9 +561,15 @@ var backlogStatuses = [...]BacklogStatus{
 }
 
 type BacklogEntry struct {
-	Status BacklogStatus `json:"status"`
-	Note   string        `json:"note,omitempty"`
-	Tags   []string      `json:"tags,omitempty"`
+	Status    BacklogStatus `json:"status,omitempty"`
+	Rating    int           `json:"rating,omitempty"`
+	Note      string        `json:"note,omitempty"`
+	Tags      []string      `json:"tags,omitempty"`
+	UpdatedAt time.Time     `json:"updated_at,omitzero"`
+}
+
+func (e BacklogEntry) empty() bool {
+	return e.Status == "" && e.Rating == 0 && e.Note == "" && len(e.Tags) == 0
 }
 
 // BacklogStore writes personal annotations to the extension's local data directory.
@@ -578,8 +587,11 @@ func backlogKey(steamID string, appID uint32) (string, error) {
 }
 
 func validateBacklogEntry(entry BacklogEntry) error {
-	if !slices.Contains(backlogStatuses[:], entry.Status) {
+	if entry.Status != "" && !slices.Contains(backlogStatuses[:], entry.Status) {
 		return errors.New("invalid Steam backlog status")
+	}
+	if entry.Rating < 0 || entry.Rating > maxBacklogRating {
+		return errors.New("Steam rating must be an integer from 1 to 5, or 0 to clear it")
 	}
 	if !utf8.ValidString(entry.Note) || utf8.RuneCountInString(entry.Note) > maxBacklogNoteRunes {
 		return fmt.Errorf("backlog note must use valid UTF-8 and at most %d characters", maxBacklogNoteRunes)
@@ -592,6 +604,9 @@ func validateBacklogEntry(entry BacklogEntry) error {
 			return fmt.Errorf("backlog tags must be nonblank UTF-8 strings up to %d characters", maxBacklogTagRunes)
 		}
 	}
+	if !entry.UpdatedAt.IsZero() && !validSnapshotTime(entry.UpdatedAt) {
+		return errors.New("backlog updated timestamp must be valid")
+	}
 	return nil
 }
 
@@ -603,7 +618,7 @@ func (s *BacklogStore) Set(steamID string, appID uint32, entry BacklogEntry) err
 }
 
 // edit applies a partial change against the latest entry under the store's writer lock.
-// Returning a nil entry clears the annotation.
+// Returning a nil or empty entry clears the annotation.
 func (s *BacklogStore) edit(steamID string, appID uint32, change func(BacklogEntry) (*BacklogEntry, error)) error {
 	key, err := backlogKey(steamID, appID)
 	if err != nil {
@@ -615,7 +630,7 @@ func (s *BacklogStore) edit(steamID string, appID uint32, change func(BacklogEnt
 		if err != nil {
 			return false, err
 		}
-		if next == nil {
+		if next == nil || next.empty() {
 			delete(entries, key)
 			return exists, nil
 		}
@@ -627,6 +642,9 @@ func (s *BacklogStore) edit(steamID string, appID uint32, change func(BacklogEnt
 		}
 		entry := *next
 		entry.Tags = slices.Clone(entry.Tags)
+		if !entry.UpdatedAt.IsZero() {
+			entry.UpdatedAt = entry.UpdatedAt.UTC()
+		}
 		entries[key] = entry
 		return true, nil
 	})

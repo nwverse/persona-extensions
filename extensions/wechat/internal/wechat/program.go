@@ -166,7 +166,7 @@ func (p *program) channel(ctx context.Context, method string, params json.RawMes
 		case errors.Is(err, errStillSending):
 			log.Printf("wechat: send reply_to=%q ref=%q stopped: out of time (%s at most) waiting for the ref's earlier send",
 				sp.ReplyTo, sp.Ref, sendDeadline)
-			return nil, sendFailed{b.lang()}
+			return nil, sendFailed{lang: b.lang()}
 		}
 		return res, err
 	case "typing":

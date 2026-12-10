@@ -51,7 +51,7 @@ go build -o enkeep-memory .
   name; it refuses Anthropic models for that.
 
 Copy the data into a directory of its own, and delete the copy, the state and the cache when you are done: they hold
-real messages.
+copies of your messages.
 
 ## Cleaning a state written before source roles
 
@@ -64,3 +64,24 @@ rule (an entry rests on the user's own lines or on people, never on the assistan
 
 Run it with the extension stopped. `state.json` is copied to `state.json.bak-<time>` first, and only the newest
 `-keep` copies are kept.
+
+## Cold tiering and downgrade safety
+
+Large states use a two-tier layout (`state.json` for hot entries + `cold/` append-only segments with `manifest.json`
+format v2). Hot `state.json` records `min_reader_version` so incompatible or older readers fail explicitly instead of
+silently degrading.
+
+Do **not** downgrade directly onto a tiered state directory. Before switching to an older binary, run `-rehydrate` with
+the current binary while the extension is stopped to merge all cold entries and digest bodies losslessly back into a
+single-file `state.json`, remove `cold/`, and clear `min_reader_version`:
+
+```sh
+./enkeep-memory tier-cold -state <data dir> -rehydrate
+```
+
+To verify exit parity and lossless round-trip on a scratch copy without touching live data:
+
+```sh
+./enkeep-memory tier-cold -state <scratch copy> -compact -verify
+./enkeep-memory memprof -state-dir <scratch copy> -mode daily
+```

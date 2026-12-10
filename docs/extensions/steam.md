@@ -2,25 +2,36 @@
 
 [Documentation](../README.md) · [Source](../../extensions/steam/README.md)
 
-Steam 0.3.8 researches Store games, reads public game updates, and tracks public wishlist prices. Open **Personal › Steam** to browse wishlist artwork and manage per-game target prices. Adding a personal Web API key enables the player avatar, recently played gallery, searchable library, achievement progress, local backlog status, notes and tags, and **Playtime recap**. **Recent official updates** shows up to five dated announcements for played games in the Web API key tier. The Overview card opens the main page. The extension package ships the full-color Steam mark at `assets/icon.png` for Settings and Market surfaces and a transparent 256×256 monochrome template mark at `assets/nav-icon.png` for Persona navigation surfaces, while keeping `play` as the fallback icon for older Hubs. Friends Radar, wishlist alerts and gaming profile memory are optional.
+Steam 0.3.19 adds the backend for richer Store pages, cached screenshots, regional prices, the event calendar, achievement progress, and library value. The corresponding screens are planned for later releases. [Issue #1608](https://github.com/nwverse/persona-extensions/issues/1608)
+
+Steam 0.3.16 delivers zero-account public Steam Store search, featured specials and top sellers, and Store game details with local price target monitoring directly on **Personal › Steam**, paired with a compact Connect card and an on-demand bilingual setup guide sub-view. Configuring a SteamID64 adds public wishlist artwork and per-game target prices; adding a personal Web API key enables the player avatar, recently played gallery, searchable and filterable library with last-played sorting and star ratings, achievement progress, local game annotations, and **Playtime recap**. **Recent official updates** shows up to five dated announcements for played games in the Web API key tier, and **Storage & cache** lets you inspect local data vs. rebuildable caches and clear caches safely from any mode. The Overview card opens the main page. The extension package ships the full-color Steam mark at `assets/icon.png` for Settings and Market surfaces and a transparent 256×256 thin-line monochrome outline template mark at `assets/nav-icon.png` for Persona navigation surfaces, while keeping `play` as the fallback icon for older Hubs. Friends Radar, wishlist alerts and gaming profile memory are optional.
 
 ## Setup
 
-Steam 0.3.8 retires server-side QR sign-in for account safety. When a Hub signed in from a remote host or through a proxy, Steam could flag the sign-in as unusual and require account recovery. The extension now uses only read-only requests and creates no Steam login sessions. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467)
+Steam 0.3.16 builds on the zero-session read-only architecture (which retired server-side QR sign-in in 0.3.8 because remote hosts or proxies could trigger Steam's unusual sign-in alerts) by replacing the unconfigured full-page manual with a compact Connect card (with a one-tap **Open Settings** action and an on-demand **Setup steps** sub-view) above live zero-account Steam Store search and highlights, while keeping the compact public-mode unlock card and targeted recovery cards (with one-tap **Open Settings** jumps) for custom URLs, private profiles, hidden game details, rejected API keys, and invalid IDs. The extension uses only read-only requests, creates no Steam login sessions, and reports its active read-only access mode in connector status. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467) · [Issue #1480](https://github.com/nwverse/persona-extensions/issues/1480)
 
-Use Persona Hub build `202611130452` or later for game research skill delivery. The recovery view for account reads is available under **Personal › Steam**, and account settings are under **Settings › Extensions › Steam**. [Install a local package](../installation.md#install-a-local-package) · [Persona v0.4.0](https://github.com/nwverse/persona/releases/tag/v0.4.0)
+Steam 0.3.16 requires Persona Hub build `202611250000` or later. The Market retains a signed compatibility release for eligible older Hubs. The onboarding guide and recovery views are available under **Personal › Steam**, and account settings are managed under **Settings › Extensions › Steam**. [Install a local package](../installation.md#install-a-local-package) · [Compatible releases](../releases.md#compatible-releases)
 
-1. Open your profile in your own browser and copy the URL into **Steam profile URL or SteamID64**. The setting accepts a 17-digit SteamID64, a `steamcommunity.com/profiles/<SteamID64>` URL, a `steamcommunity.com/id/<vanity>` URL, or a plain vanity name. Profile URLs accept optional `http://` or `https://`, a `www.` prefix, and extra paths, queries or fragments. A custom `/id/` URL or plain vanity name requires a Web API key for resolution. Use a numeric SteamID64 or `/profiles/` URL for public access without a key. [Your Steam profile](https://steamcommunity.com/my/)
-2. For the key tier, register a personal Web API key with Steam. Enter the domain name requested by Steam, accept its terms, and paste the key into **Personal Steam Web API key (optional)**. The Hub stores the key as an encrypted secret. [Steam Web API key registration](https://steamcommunity.com/dev/apikey) · [Steamworks user keys](https://partner.steamgames.com/doc/webapi_overview/auth)
-3. Set **My profile** and **Game details** to **Public** in Steam to make the wishlist and game activity visible. For Friends Radar, also make **Friends List** public. Steam applies each player's own privacy settings to their data. Save the extension settings and select **Refresh** on the Steam page. [Steam privacy settings](https://steamcommunity.com/my/edit/settings) · [Steam wishlist visibility](https://help.steampowered.com/en/faqs/view/0CAD-3B4D-B874-A065)
+1. In **Settings › Extensions › Steam**, paste your profile URL into **Steam profile URL or SteamID64** under **Account & connection**. The setting accepts a 17-digit SteamID64, a `steamcommunity.com/profiles/<SteamID64>` URL, a `steamcommunity.com/id/<vanity>` URL, or a plain vanity name. Profile URLs accept optional `http://` or `https://`, a `www.` prefix, and extra paths, queries or fragments. A custom `/id/` URL or plain vanity name requires a Web API key for resolution. Use a numeric SteamID64 or `/profiles/` URL for public access without a key. [Your Steam profile](https://steamcommunity.com/my/)
+2. For the key tier, register a personal Web API key with Steam (any domain label such as `localhost` works; requires a non-limited Steam account with US$5+ spend), accept its terms, and paste the key into **Personal Steam Web API key (optional)**. The Hub stores the key as an encrypted secret. [Steam Web API key registration](https://steamcommunity.com/dev/apikey) · [Steamworks user keys](https://partner.steamgames.com/doc/webapi_overview/auth)
+3. Set **My profile** and **Game details** to **Public** in Steam to make the wishlist and game activity visible, and uncheck **Always keep my total playtime private even if users can see my game details** (otherwise Steam reports 0 or empty playtime). For Friends Radar, also make **Friends List** public. Steam applies each player's own privacy settings to their data. Save the extension settings under **Settings › Extensions › Steam** and select **Refresh** on the Steam page. [Steam privacy settings](https://steamcommunity.com/my/edit/settings) · [Steam wishlist visibility](https://help.steampowered.com/en/faqs/view/0CAD-3B4D-B874-A065)
 
 | Settings | What you can read |
 | --- | --- |
-| No account configured | Store tags, search and game details, public game news by AppID, and public achievement rankings. Account views show setup guidance. |
+| No account configured | In-page public Steam Store search, Featured Specials and Top Sellers, Store game details with local price targets, Store tags/research tools, public game news by AppID, and public achievement rankings. An on-demand Setup steps sub-view provides full onboarding guidance. |
 | SteamID64 or numeric profile URL | The public tools above plus your public wishlist, regional prices, local observed lows and target prices, and optional wishlist Inbox alerts. |
 | Steam profile or SteamID64 with a personal Web API key | The public features plus vanity resolution, profile and avatar, recent games, library and backlog, personal achievements, account-based game news, playtime recap, and optional Friends Radar and memory export. |
 
 Existing Steam IDs, Web API keys, and local annotations carry forward. The extension ignores the old `auth_mode` setting. If you previously relied on QR sign-in, enter the profile URL or SteamID64 in settings. Steam's Authorized Devices page can revoke a previously issued session. [Steam Authorized Devices](https://store.steampowered.com/account/authorizeddevices)
+
+### Settings layout
+
+| Area | Controls |
+| --- | --- |
+| **Account & connection** | Your Steam profile URL or SteamID64 and optional personal Web API key are both visible before setup. |
+| **Inbox & sync** | Steam Inbox events, sale roundups, wishlist event types, the discount threshold, the daily event cap, and triage rules. |
+| Main settings form | Four visible feature toggles for Friends Radar, patch notes summaries, gaming profile memory export, and game discovery. |
+| **More configuration & advanced settings** | Store country or region override, memory export dimensions, memory export item limit, and discovery result limit. |
 
 ## Store country or region
 
@@ -36,7 +47,7 @@ The extension advertises these tools through its Steam connector, including to c
 | --- | --- |
 | `steam_profile` | Player name, presence and current game, with the owned game count when Steam shares it. |
 | `steam_recent_games` | Games played in the last two weeks, lifetime minutes per game and total minutes played in the last two weeks. |
-| `steam_library` | Owned games filtered by an optional `query` for title or AppID. Set `sort` to `playtime` (default, highest first) or `name`. |
+| `steam_library` | Owned games filtered by an optional `query` for title or AppID and `play_status` (`all`, `played`, or `unplayed`). Set `sort` to `playtime` (default), `last_played`, or `name`. |
 | `steam_achievements` | Achievement progress for a single numeric `appid`, including unlocked and total counts. |
 | `steam_wishlist` | Wishlist titles with current prices and discounts in the selected Store region. |
 | `steam_achievement_hunter` | Locked achievements sorted by global unlock rate and a timeline of dated personal unlocks for one numeric `appid`. |
@@ -44,8 +55,9 @@ The extension advertises these tools through its Steam connector, including to c
 | `steam_wishlist_deals` | Current wishlist discounts, target prices met, locally observed lows and limited-time giveaways, with Steam Store links. |
 | `steam_backlog_summary` | Library counts by playtime, activity and local status, with optional paged titles. |
 | `steam_backlog_mark` | Saves or clears one game's local annotation and returns the current annotation. |
-| `steam_tonight_pick` | Ranked owned games with a short reason for each pick. |
+| `steam_tonight_pick`, `steam_pick_game` | Ranked owned games with a short reason for each pick. |
 | `steam_playtime_recap` | Period playtime, top games, new library entries and local progress changes. |
+| `steam_storage_stats` | Bytes, file counts, item counts and the disk budget for local Steam data. |
 | `steam_store_tags` | Localized Store tags and IDs when game research is enabled. |
 | `steam_store_search` | Store games filtered by tags, price, language or platform when game research is enabled. |
 | `steam_game_details` | Store details, Deck compatibility, prices and review summaries when game research is enabled. |
@@ -53,6 +65,8 @@ The extension advertises these tools through its Steam connector, including to c
 | `steam_coop_overlap` | Shared games for up to five selected friends when Friends Radar is enabled. |
 
 The recent games, library, wishlist and backlog list results accept an `offset` from 0 through 20,000 and a `limit` from 1 through 50, with 20 items by default. Continue with `next_offset` using the same filters and sort. Playtime is returned in minutes. Account reads can report `not_configured`, `api_key_required`, or `api_key_required_for_vanity` with setup guidance. A partial or cached result carries a warning when a request fails.
+
+`steam_library` defaults to `play_status: all`. `played` requires positive lifetime minutes, and `unplayed` includes exactly zero lifetime minutes. `last_played` sorts by Steam's timestamp from newest to oldest, then lifetime minutes from highest to lowest, case-insensitive title and AppID. `last_played_at` is an RFC 3339 UTC timestamp from the existing `GetOwnedGames` response. A missing or zero Steam timestamp omits the field. Local annotation edits and library refresh times have no effect on it. [Steamworks GetOwnedGames](https://partner.steamgames.com/doc/webapi/IPlayerService#GetOwnedGames)
 
 `steam_achievement_hunter` applies the same `offset` and `limit` to each list and provides `next_offset` when another page is available. The personal timeline uses Unix timestamps in seconds and starts with the most recent unlock. Hidden achievements carry `hidden: true`. Their names, API identifiers and descriptions appear only after a dated unlock. Missing achievement metadata yields `hidden: null` and hides those fields. When Steam withholds individual progress, use `global_easiest` and `global_rarest` as reference lists. Personal progress counts reflect what Steam supplies, with `unlocked: null` if it withholds the unlocked count.
 
@@ -62,7 +76,7 @@ The recent games, library, wishlist and backlog list results accept an `offset` 
 
 ## Backlog and tonight's picks
 
-**Backlog & local progress** shows the counts for the visible library. Annotated games have status badges. Open a game from **Recently played** or **Game library** to choose a status, edit your personal note (up to 240 characters) and enter custom tags (separated by commas or spaces, auto-trimmed and deduplicated, up to eight tags of 32 characters each), then select **Save annotation**. In game details, **Clear annotation** asks you to confirm removal of the status, note and tags.
+**Game library** supports sorting by **Playtime**, **Last played**, or **Name**, plus a segmented play-status filter (**All**, **Played**, or **Unplayed 0m**) that composes with search and resets pagination on change. Library rows display the official Steam last-played date when available and a compact personal star rating (`★ 1`–`★ 5`) harmonized with any local status badge. **Backlog & local progress** shows the counts for the visible library. Open a game from **Recently played** or **Game library** to inspect Steam's official **Last played** date separately from the local **Annotation updated** date, then choose an optional status, personal rating (Unrated or 1–5 ★), personal note (up to 240 characters), and custom tags (separated by commas or spaces, auto-trimmed and deduplicated, up to eight tags of 32 characters each), and select **Save annotation**. Rating-only annotations are supported. In game details, **Clear annotation** asks you to confirm removal of all local fields, including status, rating, note, and tags.
 
 `steam_backlog_summary` returns counts by default. Pass a `bucket`, `status`, `limit` or `offset` to get a page of titles sorted by name. The `status` filter matches your exact local annotation, including `unplayed`. If you supply both filters, they apply together. Counts cover the analyzed games in the visible library and can overlap.
 
@@ -74,11 +88,13 @@ The recent games, library, wishlist and backlog list results accept an `offset` 
 | `long_term` | At least 1,200 lifetime minutes. |
 | `queued`, `paused`, `completed`, `dropped` | Games with the corresponding local status. |
 
-`steam_backlog_mark` takes a positive numeric `appid` and one of six statuses, `unplayed`, `playing`, `queued`, `paused`, `completed` or `dropped`. Omit `note` or `tags` to keep its current value. Send an empty string or array to clear that field. Send only `appid` and `clear: true` to remove the whole annotation. Select **Refresh** on the Steam page to see edits made through the assistant.
+`steam_backlog_mark` takes a positive numeric `appid` and at least one of `status`, `rating`, `note` or `tags`. Valid statuses are `unplayed`, `playing`, `queued`, `paused`, `completed` and `dropped`. Use an integer from 1 to 5 for a personal star rating and `0` to clear it. Use an empty string to clear the note and an empty array to clear tags. Omitted fields keep their values. Send only `appid` and `clear: true` to remove the annotation. An annotation lasts while it has at least one populated field. Library refreshes preserve all four fields.
 
-`steam_tonight_pick` accepts `available_minutes` from 1 to 1,440 (default 60) and a `mood` of `quick_session`, `continue_playing`, `clear_backlog`, `hidden_gem` or `any` (default). Quick picks favor games with recorded playtime within your budget. Continuing favors manually marked or recently active games. Clearing the backlog favors queued and unopened titles. Hidden gems favor games you tried briefly and haven't played in the last two weeks. The ranking uses aggregate playtime as a heuristic for time fit.
+`steam_tonight_pick` and its alias `steam_pick_game` accept `available_minutes` from 1 to 1,440 (default 60) and a `mood` of `quick_session`, `continue_playing`, `clear_backlog`, `hidden_gem` or `any` (default). Quick picks favor games with recorded playtime within your budget. Continuing favors manually marked or recently active games. Clearing the backlog favors queued and unopened titles. Hidden gems favor games you tried briefly and haven't played in the last two weeks. The ranking uses aggregate playtime as a heuristic for time fit.
 
 Filter tonight's candidates by an exact local `tag` or a title substring in `query`. Both ignore case and surrounding whitespace. The result defaults to five candidates, with a `limit` of 1 to 20. Set `include_completed: true` to consider completed games. Dropped games stay excluded.
+
+Library, backlog and pick results include `rating` and `last_played_at` for each game when the corresponding data is available. Both the assistant tools and **Personal › Steam** support play-history sorting, played/unplayed filtering, personal 1–5 star ratings, and distinct official last-played vs. local annotation-updated timestamps. [Issue #1470](https://github.com/nwverse/persona-extensions/issues/1470)
 
 ## Playtime recap
 
@@ -92,12 +108,12 @@ Until there is a detailed baseline from an earlier UTC day, you see the current 
 
 ## Gaming profile memory
 
-With a personal Web API key configured, enable **Export gaming profile to assistant memory** in **Settings › Extensions › Steam** and select the dimensions Persona may read. The `steam-gaming-profile` memory source makes zero outbound calls. It uses already observed games from the account's bounded local cache and backlog statuses saved for that account. Genres and achievement milestones require data already collected by other Steam reads in the running extension.
+With a personal Web API key configured, enable **Export gaming profile to assistant memory** in **Settings › Extensions › Steam** and select the dimensions Persona may read. The `steam-gaming-profile` memory source makes zero outbound calls. It uses already observed games from the account's bounded local cache and the local ratings and statuses saved for that account. Genres and achievement milestones require data already collected by other Steam reads in the running extension.
 
 | Dimension | Entries |
 | --- | --- |
-| `playstyle` | Up to three most-played titles, with common genres when Store game details are already available. These short summaries are eligible for standing context. |
-| `active_games` | Games marked playing and games played in the last two weeks, with completed and dropped games left out. |
+| `playstyle` | Most-played titles and known genres, plus up to three examples of 4–5 star games and up to three examples of 1–2 star or dropped games. These short summaries are eligible for standing context. |
+| `active_games` | Games marked playing and games played in the last two weeks, with official UTC last-played dates when available. Completed and dropped games are omitted. |
 | `backlog_progress` | Aggregate counts for games waiting or paused, playing, completed and dropped. |
 | `milestones` | Representative titles with at least 20 hours of play, at least 90% of achievements unlocked when progress is known, or a local completion mark. |
 
@@ -115,7 +131,7 @@ The Store's display language defaults to the Hub locale where supported. Prices 
 
 Search uses a bounded first page from the Steam storefront and verifies its returned prices against the exact budget. A result marked `truncated` is a shortlist from a larger set. When the library or wishlist is unavailable, the corresponding `owned` or `in_wishlist` flag is null. With `exclude_owned` enabled the tool filters confirmed owned titles and preserves candidates whose status is unknown. [Steam storefront search](https://store.steampowered.com/search/?category1=998&deck_compatibility=3%2C2)
 
-The tag directory has an eight-hour fresh cache and built-in common labels in English and Simplified Chinese for outages. Search has a three-second Store request budget and a 512 KiB response cap. Search results are fresh for five minutes. A temporary failure can reuse the same filters' results up to 30 minutes old with a warning and an `as_of` timestamp. An uncached failure reports that search is unavailable. [Steam tag directory](https://store.steampowered.com/tagdata/populartags/english)
+The tag directory has an eight-hour fresh cache and built-in common labels in English and Simplified Chinese for outages. Search has a three-second Store request budget and a 512 KiB response cap. Search results are fresh for 30 minutes. A cached result can display during background refresh for up to seven days from the last successful fetch. Results include an `as_of` timestamp. An uncached failure reports that search is unavailable. [Steam tag directory](https://store.steampowered.com/tagdata/populartags/english)
 
 Details use StoreBrowse for app metadata, regional prices, supported platforms, categories and tags. A short storefront request can supply the separate genre taxonomy or fill missing app details. The review fields contain all-language Steam-purchase counts and percentages for the overall and rolling 30-day windows, with the Store's sentiment label when available. Percentages are absent for zero reviews. A failed data source can leave partial results with a warning. [Valve reviews API](https://partner.steamgames.com/doc/webapi/IUserReviewsService)
 
@@ -138,7 +154,7 @@ With `coop_only` enabled by default, the tool keeps Steam Store multiplayer and 
 
 Friends Radar requires a personal Web API key and a public **Friends List** to verify membership. Each friend's own privacy settings control their presence and **Game details**. You can select a verified SteamID directly when nickname lookup or presence is unavailable and Steam still shares the library. [Steam profile privacy](https://help.steampowered.com/en/faqs/view/588C-C67D-0251-C276) · [Steamworks friend list and player summaries](https://partner.steamgames.com/doc/webapi/ISteamUser#GetFriendList) · [Steamworks owned games](https://partner.steamgames.com/doc/webapi/IPlayerService#GetOwnedGames)
 
-The extension caches friends lists and presence in memory for a 90-second freshness window. If a presence refresh fails temporarily, the radar can show labeled presence up to five minutes old for the same verified roster. A current friends list is required to verify membership. The overlap tool keeps friend libraries in memory for the current request only.
+Friends Radar saves the roster and its presence snapshot while enabled. The roster is fresh for six hours and presence for two minutes. The Steam page can display cached activity while it refreshes. The friend tools verify membership with a current roster and can reuse presence up to five minutes old for the same roster after a temporary failure. Shared friend libraries are read for the current overlap request. Disabling Friends Radar removes the roster and presence files.
 
 ## Wishlist Inbox alerts
 
@@ -183,11 +199,22 @@ Token settings use the documented default when a numeric limit is missing or out
 
 ## Refresh and storage
 
-Profile metadata, vanity resolution and the owned library are cached for eight hours. The account's presence, recent games and wishlist prices use ten-minute freshness windows. Select **Refresh** to request new Steam data and reload local annotations. The optional friends section uses its own freshness window. Game details fetch achievement progress when opened.
+Steam saves network snapshots in `steam-cache-v1` under the extension data directory. A normal view displays a matching snapshot up to seven days old immediately. Past its freshness window, one background request refreshes the snapshot. Views label stale data, and tool warnings include the snapshot's `as_of` time. The Steam page and Overview card redraw when a refresh changes data, clears a stale label shown in a view, or recovers from an error. A confirmed denial removes the affected cached data. Automatic retries wait 30 seconds after a failure. **Refresh** requests updated data in the foreground.
 
-The global unlock rates, achievement schema and news are cached in memory by AppID, with freshness windows of one hour, eight hours and ten minutes respectively. If a personal achievement request fails temporarily, the page can show the last successful in-memory progress for that SteamID64 and AppID with a warning. The news page and tool share cached headline results when summary mode is off.
+| Dataset | Freshness |
+| --- | --- |
+| Vanity resolution | 7 days |
+| Store game details | 24 hours |
+| Profile metadata and owned library | 8 hours |
+| Personal achievement progress, official news and review summaries | 6 hours |
+| Public Store highlights | 1 hour |
+| Store search, wishlist and wishlist membership | 30 minutes |
+| Recently played | 15 minutes |
+| Player presence | 10 minutes |
+| Friends Radar roster and presence | 6 hours and 2 minutes, respectively |
+| Achievement schema and global rates | 8 hours and 1 hour, respectively |
 
-The extension persists public wishlist snapshots and Web API key account snapshots in `steam-cache-v1` under the extension data directory (`PERSONA_EXTENSION_DATA_DIR`, or the data directory sent by the Hub). A temporary request failure can reuse a labeled snapshot up to 24 hours old. A definitive denial for a dataset discards its cached record. Automatic retries for a failing dataset wait 30 seconds, and Refresh can retry immediately.
+**Advanced › Steam disk cache limit (MiB)** controls the combined rebuildable cache budget. It defaults to 256 MiB and accepts 32–2,048 MiB. Steam evicts the least recently used files across images and data to stay within the limit. The image cache can hold up to 8,192 files. Open **Personal › Steam › Storage & cache** (also accessible from the public overview and unconfigured Store connect card) to view total local usage, protected essential data (`backlog`, `wishlist_targets`, `inbox`, `history`), and all seven rebuildable cache groups (`images`, `artwork_index`, `account_library`, `wishlist_prices`, `achievements_news`, `public_store`, `friends_radar`), clear only rebuildable caches in one tap with immediate refresh, or open **Settings › Extensions › Steam** via **Adjust cache limit**. The `steam_storage_stats` tool reports the same byte, file and item counts along with the configured limit. Cache groups with no files report zero usage. Local annotations, price targets, Inbox deduplication and observation histories live in a separate directory and survive cache eviction and clearing. [Issue #1484](https://github.com/nwverse/persona-extensions/issues/1484)
 
 Automatic region resolution with a key has a 2.5-second budget and reuses the profile cache. A temporary failure can reuse a cached public profile location within its stale window. Wishlist prices, price history, alert deduplication and regional research caches use the selected country as part of their scope.
 
@@ -204,17 +231,19 @@ Wishlist targets are saved in `PERSONA_EXTENSION_DATA_DIR/steam-store-v1/wishlis
 | Store | Contents and limits |
 | --- | --- |
 | Price history | Fresh, checked wishlist prices are scoped to the Steam account, Store country and AppID. Up to 2,000 series retain 32 sampled UTC days each, the latest quote and the first observation of the local low with its discount. A change in Store currency starts a new series. |
-| Wishlist targets | Up to 200 per-game target prices per SteamID64 (2,000 total), storing the currency, threshold in Steam minor units and update timestamp. Target edits apply to local storage only and override any legacy `wishlist_target_prices` config rules. |
+| Wishlist targets | Up to 200 per-game target prices per SteamID64 or the local `public` Store scope (2,000 total), storing the currency, threshold in Steam minor units and update timestamp. Target edits apply to local storage only and override any legacy `wishlist_target_prices` config rules. |
 | Playtime | A complete library read records lifetime minutes, the two-week minutes supplied by the library, and counts of owned and unplayed games. The aggregate store keeps the latest snapshot on each UTC day for up to 400 days through the most recent observation, across up to 16 accounts. |
 | Playtime recap | On-demand observations use per-AppID minutes and status for visible library games. The store keeps the first observation of each month and the latest observation overall. Retention is up to 400 days and up to 16 accounts, within the snapshot file budget. |
-| Backlog | Up to 2,000 local annotations, each with a status, a note of up to 240 characters and up to eight tags of 32 characters each. Annotation edits apply to local storage only. |
+| Backlog | Up to 2,000 local annotations with optional status, personal 1–5 star rating, note of up to 240 characters and up to eight tags of 32 characters each. An existing entry without a rating is unrated. |
 | Event cursors | The store records the account, region, kind, deduplication key and sale window or version, along with the last observed sale and release states. Up to 5,000 records are retained. Cursors expire after 90 days without a matching observation. |
 
 ## Network and credentials
 
 The extension's network permissions are limited to `api.steampowered.com`, `store.steampowered.com`, `shared.fastly.steamstatic.com` (game artwork), and `avatars.steamstatic.com` (player avatars). The extension parses configured profile URLs locally and sends only the extracted ID or vanity name to Steam's API.
 
-Game artwork and player avatars are served through Persona UI v6 `ui.image` using controlled internal references (`app-header:<appid>`, `app-capsule:<appid>`, `avatar:<sha>`). Arbitrary URLs and redirects are refused, no credentials are sent to CDN hosts, each fetch uses an independent concurrency pool with a 6-second timeout and 1 MiB cap, and validated images are cached in memory for up to 24 hours (`MaxAge: 86400`). Missing or slow images degrade gracefully without blocking page rendering.
+Game artwork and player avatars are served through Persona UI v6 `ui.image`. Images use internal references derived from an AppID or avatar hash. Each download uses an independent concurrency pool, a six-second timeout and a 1 MiB cap. Validated images are fresh for 30 days in the disk cache and can be served for seven further days during a background refresh. Steam sends CDN requests without credentials and refuses redirects.
+
+Steam batches missing cover paths for visible library, recently played, and wishlist games through StoreBrowse and saves verified paths in `artwork_index.json` (up to 2,048 AppIDs). When newly resolved artwork changes a cover reference, the open Steam page redraws and requests the new reference. After an HTTP 404 on a legacy cover, the metadata lookup and alternate download share a four-second budget. Lookup uses the exact AppID and serves only matching paths on `shared.fastly.steamstatic.com`. Repeat misses wait 30 seconds.
 
 The extension uses `X-WebAPI-Key` only for keyed HTTPS reads to `api.steampowered.com`. It reads the public wishlist, Store data and game news anonymously in both tiers. The client refuses redirects and reports fixed diagnostic messages. Backlog analysis and tonight's picks reuse the owned library and recent playtime reads. [Steamworks Web API key usage](https://partner.steamgames.com/doc/webapi_overview/auth)
 
@@ -223,7 +252,7 @@ The extension uses `X-WebAPI-Key` only for keyed HTTPS reads to `api.steampowere
 | Vanity resolution | `ISteamUser/ResolveVanityURL/v1` | Required |
 | Player name, avatar, presence, current game and profile country | `ISteamUser/GetPlayerSummaries/v2` | Required |
 | Recent playtime | `IPlayerService/GetRecentlyPlayedGames/v1` | Required |
-| Owned games, lifetime playtime and shared libraries | `IPlayerService/GetOwnedGames/v1` | Required |
+| Owned games, lifetime playtime, last-played timestamps and shared libraries | `IPlayerService/GetOwnedGames/v1` | Required |
 | Personal achievement progress and unlock times | `ISteamUserStats/GetPlayerAchievements/v1` | Required |
 | Game achievement schema | `ISteamUserStats/GetSchemaForGame/v2` with public `IPlayerService/GetGameAchievements/v1` fallback | Optional |
 | Global achievement percentages | `ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2` | None |
@@ -233,4 +262,4 @@ The extension uses `X-WebAPI-Key` only for keyed HTTPS reads to `api.steampowere
 
 `IStoreBrowseService/GetItems/v1` is the wishlist's sole source for display names, prices, release and demo signals, and artwork paths. It receives the selected Store country and language. Prices use Steam's integer hundredths and its formatted display string. The same API supplies multiplayer categories and fallback names for shared games. Inbox price observations and alerts use newly fetched quotes. [StoreBrowse message definitions](https://github.com/SteamDatabase/Protobufs/blob/master/webui/common.proto) · [Steam currency units](https://partner.steamgames.com/doc/store/pricing/currencies) · [Steamworks IPlayerService](https://partner.steamgames.com/doc/webapi/IPlayerService)
 
-Store catalog, search and review requests use anonymous HTTPS GET. Game research reads both review windows through `IUserReviewsService/GetAppReviews/v1` and passes explicit start and end dates for the recent window. StoreBrowse provides game details and localized category labels. The legacy `/api/appdetails` route has a 1.25-second budget for genres or missing discovery metadata. The Store tag directory and filtered search have individual budgets and cached fallback. Ownership and wishlist membership use account reads, with an IDs-only wishlist lookup. [Valve reviews API](https://partner.steamgames.com/doc/webapi/IUserReviewsService)
+Store catalog, search and review requests use anonymous HTTPS GET. When no account is configured, the in-page public Store view uses `store.steampowered.com/api/storesearch`, `store.steampowered.com/api/featuredcategories`, and `store.steampowered.com/api/appdetails` with persistent, region- and language-scoped caches. Game research reads both review windows through `IUserReviewsService/GetAppReviews/v1` and passes explicit start and end dates for the recent window. StoreBrowse provides game details and localized category labels. The legacy `/api/appdetails` route has a 1.25-second budget for genres or missing discovery metadata. The Store tag directory and filtered search have individual budgets and cached fallback. Ownership and wishlist membership use account reads, with an IDs-only wishlist lookup. [Valve reviews API](https://partner.steamgames.com/doc/webapi/IUserReviewsService)
