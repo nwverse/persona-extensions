@@ -13,8 +13,8 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 )
 
-// Pure synthetic English fixtures testing v0.8 B″-min cold format v2, person_index,
-// MemberSummary CoW safety, closure break, v1 compatibility, and min_reader_version.
+// Pure synthetic English fixtures testing cold format v2, person_index,
+// MemberSummary copy-on-write safety, closure break, v1 compatibility, and minimum reader version.
 
 func TestColdTierV2ClosureBreaksMembersAndCountersKeepsParent(t *testing.T) {
 	st := &State{

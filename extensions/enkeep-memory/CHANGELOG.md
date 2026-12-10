@@ -1,6 +1,6 @@
 # enkeep-memory changelog
 
-## 0.7.38
+## 0.7.39
 
 - **Follow applicability corrections across carrier and curated-entry transitions.**
   - Resolve ledger merges, both overview merge-reason forms, overview exit-class and primary-category changes, and curated entry merges through a bounded chain with cycle detection. Runtime reads under `claims_read=on`, daily static exits, page withdrawal, offline exits, exit-gate, review bundles, and exit-audit share the same alias resolution and attachment path, using the same overview render state as their output and a deterministic cache fingerprint.
