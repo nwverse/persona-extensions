@@ -976,6 +976,30 @@ func TestRunCarrierGroupsRecognizedAndImportedWholeSystemCounted(t *testing.T) {
 	if rep.Log.ImportedWholeSystemExclusions != 1 {
 		t.Fatalf("ImportedWholeSystemExclusions = %d, want 1", rep.Log.ImportedWholeSystemExclusions)
 	}
+	rawRep, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawRep), `"imported_whole_system_exclusions":1`) {
+		t.Fatalf("expected imported_whole_system_exclusions:1 in JSON: %s", rawRep)
+	}
+	zeroRep := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+		Entries:    entriesOf(garden, ledgerEv),
+		CarrierGroups: map[string][]string{
+			"lr-1122334455": {"synth-ledger-ev"},
+		},
+		Log: []settle.ApplicabilityLogEvent{ledgerUserActor},
+	})
+	rawZero, err := json.Marshal(zeroRep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawZero), `"imported_whole_system_exclusions"`) {
+		t.Fatalf("zero imported_whole_system_exclusions must be omitted from JSON: %s", rawZero)
+	}
 	if rep.Regression.Answers != 1 || rep.Regression.Probes != 1 || len(rep.Regression.Unverifiable) != 0 || len(rep.Regression.Violations) != 0 {
 		t.Fatalf("carrier regression = %+v, want answers=1 probes=1 unverifiable=0 violations=0", rep.Regression)
 	}

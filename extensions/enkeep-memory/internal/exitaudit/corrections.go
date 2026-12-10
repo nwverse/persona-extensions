@@ -23,8 +23,9 @@ type LogReport struct {
 	// the replay ignores them.
 	ReadingRevokesOfUser int `json:"reading_revokes_of_user"`
 	// ImportedWholeSystemExclusions counts bare system-root place exclusions
-	// written with origin="import".
-	ImportedWholeSystemExclusions int `json:"imported_whole_system_exclusions"`
+	// written with origin="import". Omitted when zero to preserve existing JSON
+	// output when no imported whole-system exclusions exist.
+	ImportedWholeSystemExclusions int `json:"imported_whole_system_exclusions,omitempty"`
 	// MissingGroups lists events whose group no live entry or active carrier
 	// maps to.
 	MissingGroups []EventRef `json:"missing_groups"`
