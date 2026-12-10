@@ -464,6 +464,21 @@ func TestReviewBundleAndCLIValidationForApplicability(t *testing.T) {
 	}
 
 	// 3. Deprecated core15 remains functional with its 8192 B / <=15 rules contract.
+	// The shared fixture carries no rule core15 accepts, so add one user-authored
+	// active ledger rule backed by an ordinary rule entry to this test's own state.
+	coreLedger, err := ledger.LoadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreLedger.Rules["lr-synth-core15"] = &ledger.LedgerRule{
+		ID: "lr-synth-core15", Kind: ledger.KindRule, Scope: "global", Polarity: ledger.PolarityCheck,
+		Text:   "Check kiln shelf supports for cracks before each glaze firing",
+		Status: ledger.StatusActive, Origin: ledger.OriginUserAuthored, UserEdited: true,
+		EvidenceIDs: []string{"synth-main-00"}, EvidenceCount: 2, LastEvidenceAt: "2026-12-08",
+	}
+	if err := ledger.SaveState(dir, coreLedger); err != nil {
+		t.Fatal(err)
+	}
 	st, err := readState(filepath.Join(dir, "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -483,10 +498,15 @@ func TestReviewBundleAndCLIValidationForApplicability(t *testing.T) {
 		t.Fatalf("core15 StandingBytes = %d, want %d", resCore.StandingBytes, memsrc.Core15TotalBudgetBytes)
 	}
 	standCount := 0
+	core15RuleStanding := false
 	for _, e := range resCore.Entries {
 		if e.Standing {
 			standCount++
+			core15RuleStanding = core15RuleStanding || e.ID == "lr-synth-core15"
 		}
+	}
+	if !core15RuleStanding {
+		t.Fatal("core15 standing set is missing the user-authored active ledger rule lr-synth-core15")
 	}
 	if standCount < 1 || standCount > memsrc.Core15MaxRules {
 		t.Fatalf("core15 standing count = %d, want in [1, %d]", standCount, memsrc.Core15MaxRules)
