@@ -1044,7 +1044,7 @@ func TestRunDiscoverSummaryCountersAndSourceWhitelist(t *testing.T) {
 		"2025-05-04": {"09:00 Baker: d4"},
 		"2025-05-05": {"09:00 Baker: d5"},
 	})
-	// 3. Chat with non-whitelisted source string and a current-era day.
+	// 3. Chat with non-whitelisted source string.
 	badSrc := "source/with:colon space"
 	kb.chats = append(kb.chats, KBChat{ID: "odd-src-1", Source: badSrc, Updated: time.Date(2026, 3, 5, 9, 0, 0, 0, time.UTC)})
 	kb.metas["odd-src-1"] = KBMeta{ID: "odd-src-1", Source: badSrc, Messages: 1, LastAt: time.Date(2026, 3, 5, 9, 0, 0, 0, time.UTC)}
@@ -1054,9 +1054,6 @@ func TestRunDiscoverSummaryCountersAndSourceWhitelist(t *testing.T) {
 	rep1, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg1})
 	if err != nil {
 		t.Fatalf("round 1: %v", err)
-	}
-	if rep1.CurrentSkipped != 1 {
-		t.Fatalf("round 1 CurrentSkipped = %d, want 1", rep1.CurrentSkipped)
 	}
 	if _, leaked := rep1.BySource[badSrc]; leaked {
 		t.Fatalf("non-whitelisted source leaked into BySource: %+v", rep1.BySource)

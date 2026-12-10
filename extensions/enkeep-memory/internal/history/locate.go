@@ -42,13 +42,12 @@ type ChatLocateResult struct {
 	DaysScan  int
 	BytesRead int
 
-	NewDays        int
-	AppendedDays   int
-	UnchangedDays  int
-	BootstrapSkip  int
-	CurrentSkipped int
-	Enqueued       int
-	Superseded     int
+	NewDays       int
+	AppendedDays  int
+	UnchangedDays int
+	BootstrapSkip int
+	Enqueued      int
+	Superseded    int
 
 	// Complete is true when the walk finished cleanly against the current meta snapshot
 	// (either reaching the oldest day or early-stopping during an incremental rescan) and
@@ -216,7 +215,6 @@ func locateChat(
 	consecutiveUnchangedAfterWM := 0
 	disableEarlyStop := false
 	sawDeltaMismatch := false
-	horizonSet := strings.TrimSpace(cfg.Horizon) != ""
 	buildResumeWM := func(nextDay string) ChatWatermark {
 		return ChatWatermark{
 			Source:             meta.Source,
@@ -300,7 +298,6 @@ func locateChat(
 				class = DayAppended
 			}
 		}
-		skipCurrentEra := horizonSet && eraForDay(day, cfg.Horizon) != EraHistory
 
 		switch class {
 		case DayUnchanged:
@@ -321,15 +318,6 @@ func locateChat(
 			res.NewDays++
 			observedDelta += int64(fpRec.Msgs)
 			consecutiveUnchangedAfterWM = 0
-			if skipCurrentEra {
-				// Current-era days (>= Horizon) are handled by the daily lane and are never
-				// consumed by the history executor; record the fingerprint without enqueuing.
-				res.CurrentSkipped++
-				if err := fp.Append(fpRec); err != nil {
-					return res, err
-				}
-				break
-			}
 			coveredDay := false
 			if covered != nil {
 				coveredDay, err = covered(meta.ID, day)
@@ -367,13 +355,6 @@ func locateChat(
 				disableEarlyStop = true
 			}
 			consecutiveUnchangedAfterWM = 0
-			if skipCurrentEra {
-				res.CurrentSkipped++
-				if err := fp.Append(fpRec); err != nil {
-					return res, err
-				}
-				break
-			}
 			// Changed content on a previously seen day always re-enters the queue with
 			// supersession of the older pending fingerprint; the history executor's Done-key cache makes
 			// unchanged units zero-model anyway.
