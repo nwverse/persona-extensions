@@ -136,6 +136,9 @@ func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Ru
 			if kp := settle.KnownProjectsFromKB(projects); len(kp) > 0 {
 				claimsSrc.KnownProjects = kp
 			}
+			if DefaultCarrierAliasAttacher != nil {
+				DefaultCarrierAliasAttacher(claimsSrc, c.St.Dir, c.St.S, loaded, false)
+			}
 		}
 	}
 	rep, err := export.Compile(ctx, c.St.S, export.Options{Dir: c.St.Dir, Model: m, Tier: tier(c.Config().DailyTier), Lang: c.language(),

@@ -143,6 +143,7 @@ func (a *auditor) log() LogReport {
 	}
 	by := gradeIndex(a.in.Log)
 	revoked := revokedLogIndices(a.in.Log, by)
+	superseded := a.supersededAnswerIndices(by)
 	for idx, ev := range a.in.Log {
 		switch ev.By {
 		case settle.ApplicabilityByUser:
@@ -159,7 +160,7 @@ func (a *auditor) log() LogReport {
 			r.ImportedWholeSystemExclusions++
 		}
 		if g := strings.TrimSpace(ev.Group); !a.isActiveGroup(g) {
-			a.classifyInactiveLogEvent(&r, ev, g, revoked[idx])
+			a.classifyInactiveLogEvent(&r, ev, g, revoked[idx], superseded[idx])
 		}
 		if ev.By != settle.ApplicabilityByUser {
 			continue
@@ -183,7 +184,7 @@ func (a *auditor) isActiveGroup(g string) bool {
 	return len(a.groups[g]) > 0 || len(a.carriers[g]) > 0
 }
 
-func (a *auditor) classifyInactiveLogEvent(r *LogReport, ev settle.ApplicabilityLogEvent, g string, isRevoked bool) {
+func (a *auditor) classifyInactiveLogEvent(r *LogReport, ev settle.ApplicabilityLogEvent, g string, isRevoked, isSuperseded bool) {
 	tr, hasTr := a.in.CarrierTransitions[g]
 	if !hasTr {
 		r.MissingGroups = append(r.MissingGroups, eventRef(ev))
@@ -210,7 +211,13 @@ func (a *auditor) classifyInactiveLogEvent(r *LogReport, ev settle.Applicability
 			Reason:    tr.Reason,
 			Successor: succ,
 		})
-		if !isRevoked && (ev.Type == settle.ApplicabilityNotHere || ev.Type == settle.ApplicabilityHereToo) {
+		candidate := !isRevoked && !isSuperseded && (ev.Type == settle.ApplicabilityNotHere || ev.Type == settle.ApplicabilityHereToo)
+		if tr.HasMergeHop {
+			// Many-to-one merges inherit only user exclusions/revokes, so the
+			// re-import list likewise offers only active user exclusions.
+			candidate = candidate && ev.By == settle.ApplicabilityByUser && ev.Type == settle.ApplicabilityNotHere
+		}
+		if candidate {
 			cand := ReimportCandidate{
 				Event:    evID,
 				OldGroup: g,
@@ -219,7 +226,7 @@ func (a *auditor) classifyInactiveLogEvent(r *LogReport, ev settle.Applicability
 				By:       string(ev.By),
 				Reason:   tr.Reason,
 			}
-			if tr.HasMergeHop && ev.By == settle.ApplicabilityByUser && ev.Type == settle.ApplicabilityNotHere && tr.OtherMergedSources > 0 {
+			if tr.HasMergeHop && tr.OtherMergedSources > 0 {
 				cand.OverExcludes = true
 				cand.OtherMergedSources = tr.OtherMergedSources
 				cand.Warning = ReimportCandidateOverExcludesWarning
@@ -228,7 +235,7 @@ func (a *auditor) classifyInactiveLogEvent(r *LogReport, ev settle.Applicability
 		}
 		return
 	}
-	if !isRevoked && ev.By == settle.ApplicabilityByUser && ev.Type == settle.ApplicabilityNotHere {
+	if !isRevoked && !isSuperseded && ev.By == settle.ApplicabilityByUser && ev.Type == settle.ApplicabilityNotHere {
 		if unprotected := a.unprotectedOverlappingActiveCarriers(tr.OrigBacking, ev); len(unprotected) > 0 {
 			r.OrphanedCorrections = append(r.OrphanedCorrections, OrphanedCorrectionRef{
 				Event:         evID,
@@ -274,6 +281,42 @@ func revokedLogIndices(evs []settle.ApplicabilityLogEvent, by map[string]settle.
 		for j, orig := range idxs {
 			if rev[j] {
 				out[orig] = true
+			}
+		}
+	}
+	return out
+}
+
+// supersededAnswerIndices reports log indices of user exclusions for which a
+// later opposite user answer covers every session the exclusion named. It uses
+// the same supersededAt predicate as regression probes, so orphan checks and
+// re-import candidates do not resurrect a choice the user already changed.
+func (a *auditor) supersededAnswerIndices(by map[string]settle.ApplicabilityLogBy) map[int]bool {
+	out := map[int]bool{}
+	byGroup := map[string][]int{}
+	for i, ev := range a.in.Log {
+		g := strings.TrimSpace(ev.Group)
+		if g == "" || ev.By == settle.ApplicabilityByPeriodic {
+			continue
+		}
+		byGroup[g] = append(byGroup[g], i)
+	}
+	for _, idxs := range byGroup {
+		answers := a.answers(idxs, by)
+		for i, an := range answers {
+			if an.ev.Type != settle.ApplicabilityNotHere || len(an.probes) == 0 {
+				continue
+			}
+			later := answers[i+1:]
+			all := true
+			for _, p := range an.probes {
+				if !supersededAt(later, an, p) {
+					all = false
+					break
+				}
+			}
+			if all {
+				out[an.logIdx] = true
 			}
 		}
 	}
@@ -465,6 +508,7 @@ func (a *auditor) regression() RegressionReport {
 	}
 	sort.Strings(order)
 	by := gradeIndex(a.in.Log)
+	superseded := a.supersededAnswerIndices(by)
 	answersByGroup := make(map[string][]answer, len(order))
 	for _, g := range order {
 		answersByGroup[g] = a.answers(byGroup[g], by)
@@ -475,7 +519,7 @@ func (a *auditor) regression() RegressionReport {
 		ids := a.groups[g]
 		carrierBacking := a.carriers[g]
 		if len(ids) == 0 && len(carrierBacking) == 0 {
-			a.regressionInactiveGroup(&r, g, answers, answersByGroup)
+			a.regressionInactiveGroup(&r, g, answers, answersByGroup, superseded)
 			continue
 		}
 		for i, an := range answers {
@@ -534,7 +578,7 @@ func recordVerdict(r *RegressionReport, base RegressionFinding, entryID string, 
 	return v
 }
 
-func (a *auditor) regressionInactiveGroup(r *RegressionReport, g string, answers []answer, answersByGroup map[string][]answer) {
+func (a *auditor) regressionInactiveGroup(r *RegressionReport, g string, answers []answer, answersByGroup map[string][]answer, superseded map[int]bool) {
 	tr, hasTr := a.in.CarrierTransitions[g]
 	if !hasTr {
 		for _, an := range answers {
@@ -638,8 +682,13 @@ func (a *auditor) regressionInactiveGroup(r *RegressionReport, g string, answers
 			appendRegressionWithWhy(&r.Unverifiable, base, an.probes, an.why)
 			continue
 		}
+		if superseded[an.logIdx] {
+			r.Superseded += len(an.probes)
+			continue
+		}
 		if an.ev.Type == settle.ApplicabilityNotHere && len(a.unprotectedOverlappingActiveCarriers(tr.OrigBacking, an.ev)) > 0 {
-			appendRegressionWithWhy(&r.Unverifiable, base, an.probes, "correction orphaned: active carrier shares backing entries without matching user correction")
+			// The log report already records correction_orphaned for this event.
+			// Do not also count the same answer as correction_unverifiable.
 			continue
 		}
 		appendRegressionWithWhy(&r.RetiredCarriers, base, an.probes, tr.Reason)

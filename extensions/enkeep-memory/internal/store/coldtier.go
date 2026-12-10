@@ -507,11 +507,41 @@ func (s *State) ColdEntryByID(id string) *entry.Entry {
 	if s == nil || s.coldStore == nil || id == "" {
 		return nil
 	}
+	if s.ColdLookupHook != nil {
+		s.ColdLookupHook(id)
+	}
+	if s.ColdScanHook != nil {
+		s.ColdScanHook()
+	}
 	e, ok, err := s.coldStore.LookupEntry(id)
 	if err != nil || !ok {
 		return nil
 	}
 	return e
+}
+
+// ColdEntriesByIDSet streams the cold tier at most once and returns the full
+// entries whose IDs are in ids, plus every merged entry so chain walking can
+// continue without a second scan. It is intended for one alias-resolution pass
+// over a bounded set of correction groups and carrier backing IDs.
+func (s *State) ColdEntriesByIDSet(ids map[string]bool) map[string]*entry.Entry {
+	if s == nil || s.coldStore == nil || len(ids) == 0 {
+		return nil
+	}
+	if s.ColdScanHook != nil {
+		s.ColdScanHook()
+	}
+	out := make(map[string]*entry.Entry)
+	_ = s.coldStore.StreamEntries(func(e *entry.Entry) error {
+		if e == nil {
+			return nil
+		}
+		if ids[e.ID] || strings.TrimSpace(e.MergedInto) != "" {
+			out[e.ID] = e
+		}
+		return nil
+	})
+	return out
 }
 
 // StreamEntries calls fn with every cold entry, its evidence attached, in id order. Evidence records are read side

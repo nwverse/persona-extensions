@@ -59,13 +59,19 @@ func (t carrierTarget) isActive() bool {
 // resolveCarrierTarget resolves id across curated entries (hot and cold tiers),
 // portrait carriers, exported overview exit IDs (all five ExitID shapes), and
 // ledger rules using one shared set of predicates.
-func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSources) carrierTarget {
+func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSources, lookupOpt ...func(string) *entry.Entry) carrierTarget {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return carrierTarget{skipReason: "missing"}
 	}
 	lookup := store.EntryLookup(st)
-	if lookup != nil {
+	if len(lookupOpt) > 0 && lookupOpt[0] != nil {
+		lookup = lookupOpt[0]
+	}
+	// Carrier-shaped IDs live in the ledger/overview namespaces and can never
+	// be curated entries. Skipping the entry lookup here avoids a full cold
+	// segment scan for every such correction group on the runtime path.
+	if !isCarrierShapedID(id) && lookup != nil {
 		if e := lookup(id); e != nil {
 			if e.Live() {
 				return carrierTarget{
@@ -165,7 +171,7 @@ func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSourc
 		if wantExitID == "" {
 			return carrierTarget{id: id, kind: carrierTargetOverview, origBackingIDs: origBacking, skipReason: "not_exported", transitionReason: "not_exported"}
 		}
-		backing := liveEntriesByIDs(st, origBacking)
+		backing := liveEntriesByIDsLookup(lookup, origBacking)
 		if !hasExitClass || id != wantExitID {
 			trReason := "class_changed"
 			if hasExitClass && strings.HasPrefix(id, "ov:cat:") && strings.HasPrefix(wantExitID, "ov:cat:") {
@@ -227,7 +233,7 @@ func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSourc
 				reason := "inactive:" + string(r.Status)
 				return carrierTarget{id: id, kind: carrierTargetLedger, origBackingIDs: baseIDs, skipReason: reason, transitionReason: reason}
 			}
-			backing := liveEntriesByIDs(st, baseIDs)
+			backing := liveEntriesByIDsLookup(lookup, baseIDs)
 			if len(backing) == 0 {
 				return carrierTarget{id: id, kind: carrierTargetLedger, origBackingIDs: baseIDs, skipReason: "no_live_backing", transitionReason: "no_live_backing"}
 			}
@@ -282,6 +288,67 @@ func collectActiveCarrierGroups(st, ovSt *store.State, src offlineExitSources) m
 	return out
 }
 
+// newCarrierResolutionLookup prefetches the cold entries that the distinct
+// log groups and their carrier backing IDs can need in one stream, then serves
+// the whole transition pass from hot state, that batch, or a small memo for
+// merge-chain targets. Carrier-shaped IDs never enter the entry lookup.
+func newCarrierResolutionLookup(st *store.State, src offlineExitSources, groups []string) func(string) *entry.Entry {
+	if st == nil {
+		return nil
+	}
+	interest := map[string]bool{}
+	add := func(id string) {
+		if id = strings.TrimSpace(id); id != "" && !isCarrierShapedID(id) {
+			interest[id] = true
+		}
+	}
+	for _, g := range groups {
+		add(g)
+		if src.Ledger != nil {
+			if r := src.Ledger.Rules[g]; r != nil {
+				for _, id := range r.BaseEvidenceIDs() {
+					add(id)
+				}
+			}
+		}
+		if strings.HasPrefix(g, "ov:") {
+			if base, _, ok := parseOverviewCarrierID(g); ok && src.Overview != nil {
+				if p := src.Overview.Patterns[base]; p != nil {
+					for _, id := range overviewCarrierBackingIDs(p) {
+						add(id)
+					}
+				}
+			}
+		}
+	}
+	for _, e := range st.Entries {
+		if e != nil && strings.TrimSpace(e.MergedInto) != "" {
+			add(e.MergedInto)
+		}
+	}
+	cold := st.ColdEntriesByIDSet(interest)
+	base := store.EntryLookup(st)
+	memo := map[string]*entry.Entry{}
+	return func(id string) *entry.Entry {
+		if e := st.Entries[id]; e != nil {
+			return e
+		}
+		if e := cold[id]; e != nil {
+			return e
+		}
+		if interest[id] {
+			// The single cold stream already proved this ID absent.
+			return nil
+		}
+		if e, ok := memo[id]; ok {
+			return e
+		}
+		e := base(id)
+		memo[id] = e
+		return e
+	}
+}
+
 // resolveCarrierTransitionsAndAliases inspects only the distinct group keys
 // present in log and resolves every inactive, transitioned, or broken-chain
 // entry/carrier through resolveCarrierTarget. It is the single constructor
@@ -295,7 +362,9 @@ func resolveCarrierTransitionsAndAliases(
 	st, ovSt *store.State,
 	src offlineExitSources,
 	groupOf func(string) string,
+	runtimeOnly ...bool,
 ) (map[string]exitaudit.CarrierTransition, map[string][]settle.CorrectionAlias) {
+	runtime := len(runtimeOnly) > 0 && runtimeOnly[0]
 	if len(log) == 0 {
 		return nil, nil
 	}
@@ -310,16 +379,23 @@ func resolveCarrierTransitionsAndAliases(
 		groups = append(groups, g)
 	}
 	sort.Strings(groups)
+	lookup := newCarrierResolutionLookup(st, src, groups)
 
 	var transitions map[string]exitaudit.CarrierTransition
 	var aliasByTarget map[string]map[string]settle.CorrectionAliasKind
 
 	for _, g := range groups {
-		tgt := resolveCarrierTarget(g, st, ovSt, src)
+		tgt := resolveCarrierTarget(g, st, ovSt, src, lookup)
 		if tgt.isActive() {
 			continue
 		}
 		if tgt.skipReason == "missing" {
+			continue
+		}
+		// Non-merged inactive curated entries keep the mainline audit behavior:
+		// their corrections remain missing_groups. Only an actual merge target
+		// produces a transition alias/inactive-carrier record.
+		if tgt.kind == carrierTargetEntry && !tgt.hasMergeHop {
 			continue
 		}
 		if tgt.refuse != "" && (tgt.transitionReason == "" || (tgt.kind == carrierTargetOverview && !tgt.hasExitClass)) {
@@ -331,14 +407,14 @@ func resolveCarrierTransitionsAndAliases(
 		}
 		tr := exitaudit.CarrierTransition{
 			Reason:      reason,
-			OrigBacking: tgt.origBackingIDs,
+			OrigBacking: resolveBackingIDsAlongMerges(tgt.origBackingIDs, st, lookup),
 			ChainBroken: tgt.mergeChainBroken,
 			HasMergeHop: tgt.hasMergeHop,
 		}
 		if !tgt.mergeChainBroken && tgt.successorLive && strings.TrimSpace(tgt.mergedInto) != "" {
 			succ := strings.TrimSpace(tgt.mergedInto)
 			tr.Successor = succ
-			if tgt.hasMergeHop {
+			if !runtime && tgt.hasMergeHop {
 				tr.OtherMergedSources = countOtherMergedSources(tgt, succ, st, ovSt, src)
 			}
 			fromGroup := settle.ApplicabilityGroupOf(g, groupOf)
@@ -579,6 +655,56 @@ func entryBackingIDs(e *entry.Entry) []string {
 	return out
 }
 
+// resolveBackingIDsAlongMerges maps original carrier evidence IDs to the
+// terminal entry IDs reached through Entry.MergedInto chains. Orphan overlap
+// checks compare these terminals with active carrier backing sets; otherwise
+// an old merged evidence ID can never intersect a rebuilt carrier.
+func resolveBackingIDsAlongMerges(ids []string, st *store.State, lookupOpt ...func(string) *entry.Entry) []string {
+	if len(ids) == 0 || st == nil {
+		return ids
+	}
+	lookup := store.EntryLookup(st)
+	if len(lookupOpt) > 0 && lookupOpt[0] != nil {
+		lookup = lookupOpt[0]
+	}
+	if lookup == nil {
+		return ids
+	}
+	seenOut := map[string]bool{}
+	out := make([]string, 0, len(ids))
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seenOut[id] {
+			return
+		}
+		seenOut[id] = true
+		out = append(out, id)
+	}
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || isCarrierShapedID(id) {
+			add(id)
+			continue
+		}
+		cur := id
+		visited := map[string]bool{cur: true}
+		for hop := 0; hop < maxCarrierMergeHops; hop++ {
+			e := lookup(cur)
+			if e == nil {
+				break
+			}
+			next := strings.TrimSpace(e.MergedInto)
+			if next == "" || visited[next] {
+				break
+			}
+			visited[next] = true
+			cur = next
+		}
+		add(cur)
+	}
+	return out
+}
+
 func walkEntryMergeChain(lookup func(string) *entry.Entry, startID, firstNext string) (target string, live bool, broken string) {
 	seen := map[string]bool{startID: true}
 	cur := strings.TrimSpace(firstNext)
@@ -776,8 +902,17 @@ func parseOverviewCarrierID(id string) (baseID string, hasExitClass bool, valid 
 	}
 }
 
+func isCarrierShapedID(id string) bool {
+	id = strings.TrimSpace(id)
+	return strings.HasPrefix(id, "lr-") || strings.HasPrefix(id, "lg-") || strings.HasPrefix(id, "lp-") ||
+		strings.HasPrefix(id, "ov:") || strings.HasPrefix(id, "pt-") || strings.HasPrefix(id, "portrait:")
+}
+
 func liveEntriesByIDs(st *store.State, idLists ...[]string) []*entry.Entry {
-	lookup := store.EntryLookup(st)
+	return liveEntriesByIDsLookup(store.EntryLookup(st), idLists...)
+}
+
+func liveEntriesByIDsLookup(lookup func(string) *entry.Entry, idLists ...[]string) []*entry.Entry {
 	if lookup == nil {
 		return nil
 	}
@@ -786,7 +921,7 @@ func liveEntriesByIDs(st *store.State, idLists ...[]string) []*entry.Entry {
 	for _, list := range idLists {
 		for _, id := range list {
 			id = strings.TrimSpace(id)
-			if id == "" || seen[id] {
+			if id == "" || seen[id] || isCarrierShapedID(id) {
 				continue
 			}
 			seen[id] = true

@@ -1139,8 +1139,8 @@ func TestRunCarrierTransitionsBrokenOrphanedReimportAndDualModeRegression(t *tes
 	if len(orphanRep.Log.OrphanedCorrections[0].ActiveTargets) != 1 || orphanRep.Log.OrphanedCorrections[0].ActiveTargets[0] != "lr-rebuilt" {
 		t.Fatalf("orphaned ActiveTargets = %+v, want [lr-rebuilt]", orphanRep.Log.OrphanedCorrections[0].ActiveTargets)
 	}
-	if len(orphanRep.Regression.Unverifiable) == 0 {
-		t.Fatalf("orphaned user answer must stay unverifiable, not retired_carriers")
+	if len(orphanRep.Regression.Unverifiable) != 0 {
+		t.Fatalf("an orphaned event must be reported only by correction_orphaned, not also unverifiable: %+v", orphanRep.Regression.Unverifiable)
 	}
 
 	// Once lr-rebuilt itself carries a matching user exclusion, lr-deleted-old is no longer orphaned.

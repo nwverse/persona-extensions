@@ -333,6 +333,24 @@ type ClaimsSource struct {
 	PairVersion      string
 }
 
+// AttachCarrierAliases is the single entry point for adding resolved carrier
+// or entry merge aliases to a claims source and its deterministic version.
+// Callers must resolve aliases from the same render-state snapshot used for
+// output and then attach them here; an empty result leaves src untouched.
+func (s *ClaimsSource) AttachCarrierAliases(aliases map[string][]settle.CorrectionAlias, fingerprint string) {
+	if s == nil || len(aliases) == 0 {
+		return
+	}
+	s.CarrierAliases = aliases
+	if fingerprint == "" {
+		return
+	}
+	suffix := "|ca:" + fingerprint
+	if !strings.HasSuffix(s.CorrectionsVersion, suffix) {
+		s.CorrectionsVersion += suffix
+	}
+}
+
 // SideBySideNoteFor returns the side-by-side contradiction reminder for id (or
 // any of its backingIDs) when matched by an active pair in s.Pairs, or "".
 func (s *ClaimsSource) SideBySideNoteFor(id string, backingIDs []string, lang string) string {

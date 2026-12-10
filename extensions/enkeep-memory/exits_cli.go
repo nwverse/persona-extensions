@@ -97,7 +97,7 @@ func exitsCmd(args []string) error {
 		stateDir = filepath.Dir(*statePath)
 	}
 	claimsIn := buildSharedClaimsInput(st, stateDir, claimsRead, nil, nil, false)
-	attachCarrierAliasesToClaimsInput(&claimsIn, st, offlineExitSources{})
+	attachCarrierAliasesToClaimsInput(&claimsIn, st, offlineExitSources{}, false, true)
 	var ps []entry.KBProject
 	if *projects != "" {
 		raw, err := os.ReadFile(*projects)
@@ -282,7 +282,7 @@ func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*mems
 	ov, ledState := src.Overview, src.Ledger
 
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
-	attachCarrierAliasesToClaimsInput(&claimsIn, st, src)
+	attachCarrierAliasesToClaimsInput(&claimsIn, st, src, false, true)
 	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsIn)
 	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn, nil)
 	atlasIn := buildW2AtlasInput(st, ov, ledState, lang)
@@ -540,7 +540,7 @@ func generateReviewBundleWithProfile(stateDir, outDir, lang string, residentByte
 		return nil, err
 	}
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
-	attachCarrierAliasesToClaimsInput(&claimsIn, st, src)
+	attachCarrierAliasesToClaimsInput(&claimsIn, st, src, isApp, true)
 	if isApp {
 		attachActivePairs(dir, &claimsIn)
 	}

@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -64,6 +65,8 @@ const (
 	maxApplicabilityPreImportBackups          = 3
 	maxLiveFileLockRetries                    = 8
 )
+
+var applicabilityRotatedBackupRE = regexp.MustCompile(`^applicability-corrections\.pre-import\.bak\.(\d{8}T\d{6}Z)(?:-(\d{3}))?\.jsonl$`)
 
 // ApplicabilityPairsFile is the side-by-side pair record inside the state
 // directory.
@@ -612,51 +615,14 @@ func writeFileAtomic0600(dir, targetPath string, data []byte) error {
 	return syncDir(dir)
 }
 
-// ApplicabilityBackupResult reports whether BackupApplicabilityCorrectionsForImport
+// ApplicabilityBackupResult reports whether an automatic pre-import backup
 // created a new pre-import backup and rotated or pruned older backup files.
 type ApplicabilityBackupResult struct {
 	Created       bool     `json:"created"`
 	Path          string   `json:"path,omitempty"`
 	RotatedTo     string   `json:"rotated_to,omitempty"`
 	PrunedBackups []string `json:"pruned_backups,omitempty"`
-}
-
-// BackupApplicabilityCorrectionsForImport snapshots applicability-corrections.jsonl
-// to applicability-corrections.pre-import.bak.jsonl (mode 0600, fsynced file
-// and directory) when and only when the live log currently contains zero
-// origin="import" lines. If a previous pre-import backup already exists (for
-// example after an earlier import + strip cycle), it is rotated to a
-// timestamped filename and oldest rotated backups are pruned to keep at most
-// three backup files total.
-func BackupApplicabilityCorrectionsForImport(dir string, now time.Time) (ApplicabilityBackupResult, error) {
-	var res ApplicabilityBackupResult
-	if strings.TrimSpace(dir) == "" {
-		return res, errors.New("store: state directory is empty")
-	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return res, fmt.Errorf("store: resolve state dir %q: %w", dir, err)
-	}
-	path := filepath.Join(abs, ApplicabilityCorrectionsFile)
-	mu := correctionsLockFor(path)
-	mu.Lock()
-	defer mu.Unlock()
-
-	if err := os.MkdirAll(abs, 0o700); err != nil {
-		return res, fmt.Errorf("store: create state dir %q: %w", abs, err)
-	}
-	f, _, err := openAndLockLiveFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND)
-	if err != nil {
-		return res, fmt.Errorf("store: open/lock %s for backup: %w", ApplicabilityCorrectionsFile, err)
-	}
-	defer func() {
-		_ = applicabilityFlock(int(f.Fd()), syscall.LOCK_UN)
-		_ = f.Close()
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		return res, fmt.Errorf("store: chmod %s: %w", ApplicabilityCorrectionsFile, err)
-	}
-	return backupOpenLogLocked(abs, f, now)
+	Warnings      []string `json:"warnings,omitempty"`
 }
 
 func backupOpenLogLocked(abs string, f *os.File, now time.Time) (ApplicabilityBackupResult, error) {
@@ -668,11 +634,11 @@ func backupOpenLogLocked(abs string, f *os.File, now time.Time) (ApplicabilityBa
 	if err != nil {
 		return res, fmt.Errorf("store: read %s for backup: %w", ApplicabilityCorrectionsFile, err)
 	}
-	evs, issues := settle.DecodeApplicabilityLog(bytes.NewReader(raw))
-	if len(issues) > 0 {
-		cnt, stopped, reason := FormatApplicabilityLogIssues(issues, nil)
-		return res, fmt.Errorf("store: %s has %d unreadable line(s) (stopped=%t reason=%s); refusing backup", ApplicabilityCorrectionsFile, cnt, stopped, reason)
-	}
+	evs, _ := settle.DecodeApplicabilityLog(bytes.NewReader(raw))
+	// A malformed existing line must not make -apply fail after a dry run that
+	// only reports log_issues. The backup is a byte-for-byte snapshot, so it is
+	// still useful for recovery; valid decoded events only decide whether an
+	// origin="import" line is already present.
 	for _, ev := range evs {
 		if strings.EqualFold(strings.TrimSpace(ev.Origin), settle.OriginImport) {
 			return res, nil
@@ -702,12 +668,13 @@ func backupOpenLogLocked(abs string, f *os.File, now time.Time) (ApplicabilityBa
 	if err := writeFileAtomic0600(abs, bakPath, raw); err != nil {
 		return res, fmt.Errorf("store: write pre-import backup: %w", err)
 	}
-	pruned, err := pruneRotatedPreImportBackups(abs, maxApplicabilityPreImportBackups-1)
-	if err != nil {
-		return res, fmt.Errorf("store: prune rotated pre-import backups: %w", err)
-	}
 	res.Created = true
 	res.Path = bakPath
+	pruned, err := pruneRotatedPreImportBackups(abs, maxApplicabilityPreImportBackups-1)
+	if err != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("pre-import backup was written but pruning older backups failed: %v", err))
+		return res, nil
+	}
 	res.PrunedBackups = pruned
 	return res, nil
 }
@@ -738,7 +705,12 @@ func pruneRotatedPreImportBackups(abs string, keepRotated int) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	var rotated []string
+	type rotatedBackup struct {
+		name string
+		when time.Time
+		seq  int
+	}
+	var rotated []rotatedBackup
 	for _, ent := range entries {
 		if ent.IsDir() {
 			continue
@@ -747,18 +719,37 @@ func pruneRotatedPreImportBackups(abs string, keepRotated int) ([]string, error)
 		if name == ApplicabilityCorrectionsPreImportBackupFile {
 			continue
 		}
-		if strings.HasPrefix(name, applicabilityPreImportBackupRotatedPrefix) && strings.HasSuffix(name, applicabilityPreImportBackupRotatedSuffix) {
-			rotated = append(rotated, name)
+		m := applicabilityRotatedBackupRE.FindStringSubmatch(name)
+		if m == nil {
+			// Manually named backups are outside the automatic rotation quota.
+			continue
 		}
+		when, err := time.Parse("20060102T150405Z", m[1])
+		if err != nil {
+			continue
+		}
+		seq := 0
+		if m[2] != "" {
+			_, _ = fmt.Sscanf(m[2], "%d", &seq)
+		}
+		rotated = append(rotated, rotatedBackup{name: name, when: when, seq: seq})
 	}
-	sort.Strings(rotated)
+	sort.Slice(rotated, func(i, j int) bool {
+		if !rotated[i].when.Equal(rotated[j].when) {
+			return rotated[i].when.Before(rotated[j].when)
+		}
+		if rotated[i].seq != rotated[j].seq {
+			return rotated[i].seq < rotated[j].seq
+		}
+		return rotated[i].name < rotated[j].name
+	})
 	if len(rotated) <= keepRotated {
 		return nil, nil
 	}
 	dropCount := len(rotated) - keepRotated
 	var pruned []string
-	for _, name := range rotated[:dropCount] {
-		full := filepath.Join(abs, name)
+	for _, item := range rotated[:dropCount] {
+		full := filepath.Join(abs, item.name)
 		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return pruned, err
 		}
@@ -792,6 +783,7 @@ type ApplicabilityStripReport struct {
 	StrippedUserByGroup map[string]int `json:"stripped_user_by_group,omitempty"`
 	StrippedIDs         []string       `json:"stripped_ids,omitempty"`
 	Warning             string         `json:"warning,omitempty"`
+	Written             bool           `json:"written,omitempty"`
 }
 
 // StripImportedApplicabilityCorrections previews (apply=false) or atomically
@@ -928,14 +920,36 @@ func StripImportedApplicabilityCorrections(dir string, apply bool) (*Applicabili
 	}
 
 	if err := writeFileAtomic0600(abs, path, keptBuf.Bytes()); err != nil {
-		return nil, fmt.Errorf("store: rewrite %s: %w", ApplicabilityCorrectionsFile, err)
+		rep.Warning = joinApplicabilityStripWarning(rep.Warning, "strip apply failed; inspect the live log and directory before restoring a backup")
+		return rep, fmt.Errorf("store: rewrite %s: %w", ApplicabilityCorrectionsFile, err)
 	}
-	postEvs, postIssues, postOK, postErr := LoadApplicabilityCorrectionsStrict(abs)
-	if postErr != nil || !postOK || len(postIssues) > 0 || len(postEvs) != rep.KeptLines {
-		return nil, fmt.Errorf("store: post-strip strict check failed on %s (ok=%t issues=%d got=%d want=%d err=%v)",
-			ApplicabilityCorrectionsFile, postOK, len(postIssues), len(postEvs), rep.KeptLines, postErr)
+	rep.Written = true
+	// A new writer may append to the replacement inode immediately after the
+	// rename. Verify only the prefix this rewrite wrote, not the final line
+	// count, so a concurrent valid append cannot turn the self-check into a
+	// false failure after the command has already replaced the file.
+	if keptBuf.Len() > 0 {
+		f, err := os.Open(path)
+		if err != nil {
+			rep.Warning = joinApplicabilityStripWarning(rep.Warning, "strip rewrite was written but post-write verification could not reopen the log; inspect it before restoring a backup")
+			return rep, fmt.Errorf("store: reopen rewritten %s: %w", ApplicabilityCorrectionsFile, err)
+		}
+		prefix := make([]byte, keptBuf.Len())
+		_, readErr := io.ReadFull(f, prefix)
+		_ = f.Close()
+		if readErr != nil || !bytes.Equal(prefix, keptBuf.Bytes()) {
+			rep.Warning = joinApplicabilityStripWarning(rep.Warning, "strip rewrite was written but its prefix did not verify; inspect the live log before restoring a backup")
+			return rep, fmt.Errorf("store: post-strip prefix verification failed for %s (read err=%v)", ApplicabilityCorrectionsFile, readErr)
+		}
 	}
 	return rep, nil
+}
+
+func joinApplicabilityStripWarning(existing, extra string) string {
+	if strings.TrimSpace(existing) == "" {
+		return extra
+	}
+	return existing + " " + extra
 }
 
 func scanNonBlankRawLines(raw []byte) ([][]byte, error) {

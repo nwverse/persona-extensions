@@ -475,9 +475,9 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	sort.Strings(ids)
 	results := map[string]applicabilityMainResult{}
 	beforeClaims := buildSharedClaimsInputFromLog(st, claimsRead, existing, nil, nil)
-	attachCarrierAliasesToClaimsInput(&beforeClaims, st, src)
+	attachCarrierAliasesToClaimsInput(&beforeClaims, st, src, false, true)
 	afterClaims := buildSharedClaimsInputFromLog(st, claimsRead, after, nil, nil)
-	attachCarrierAliasesToClaimsInput(&afterClaims, st, src)
+	attachCarrierAliasesToClaimsInput(&afterClaims, st, src, false, true)
 	beforeIdx := settle.NewApplicabilityCorrectionIndex(existing)
 	afterIdx := settle.NewApplicabilityCorrectionIndex(after)
 	for _, id := range ids {
@@ -537,6 +537,9 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	if bakRes.Created {
 		rep.BackupPath = bakRes.Path
 		rep.BackupRotatedTo = bakRes.RotatedTo
+	}
+	if len(bakRes.Warnings) > 0 {
+		rep.Notes = append(rep.Notes, bakRes.Warnings...)
 	}
 	pw, _, err := store.AppendApplicabilityPairs(dir, pairsToAdd)
 	if err != nil {

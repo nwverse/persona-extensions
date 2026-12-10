@@ -52,7 +52,7 @@ func runApplicabilityStrip(o applicabilityStripOpts) (*store.ApplicabilityStripR
 	}
 	rep, err := store.StripImportedApplicabilityCorrections(dir, o.Apply)
 	if err != nil {
-		return nil, fmt.Errorf("strip imported applicability corrections: %w", err)
+		return rep, fmt.Errorf("strip imported applicability corrections: %w", err)
 	}
 	return rep, nil
 }

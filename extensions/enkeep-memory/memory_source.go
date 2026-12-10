@@ -171,7 +171,6 @@ type carrierSnapshots struct {
 
 type carrierAliasCacheKey struct {
 	gen          uint64
-	st           *store.State
 	stEntriesLen int
 	corrVersion  string
 	led          *ledger.State
@@ -179,6 +178,12 @@ type carrierAliasCacheKey struct {
 	ledRulesLen  int
 	ov           *overview.State
 	ovPatterns   int
+	unifiedLine  bool
+}
+
+type carrierAliasResult struct {
+	aliases map[string][]settle.CorrectionAlias
+	fp      string
 }
 
 // sfGroup is a lightweight stdlib-only singleflight coalescer preventing duplicate concurrent cold
@@ -246,6 +251,7 @@ type memorySourceCache struct {
 	aliases          map[string][]settle.CorrectionAlias
 	aliasFP          string
 	aliasBuilds      uint64
+	aliasSF          sfGroup[carrierAliasCacheKey, carrierAliasResult]
 }
 
 func (a *app) invalidateMemoryCaches() {
@@ -514,7 +520,7 @@ func (a *app) captureCarrierSnapshots() carrierSnapshots {
 	}
 }
 
-func (a *app) cachedCarrierAliases(st *store.State, memGen uint64, snaps carrierSnapshots, in sharedClaimsInput) (map[string][]settle.CorrectionAlias, string) {
+func (a *app) cachedCarrierAliases(st *store.State, memGen uint64, snaps carrierSnapshots, in sharedClaimsInput, unifiedLine bool) (map[string][]settle.CorrectionAlias, string) {
 	if in.Mode != curate.ClaimsReadOn || in.Source == nil || len(in.Corrections) == 0 {
 		return nil, ""
 	}
@@ -532,7 +538,6 @@ func (a *app) cachedCarrierAliases(st *store.State, memGen uint64, snaps carrier
 	}
 	key := carrierAliasCacheKey{
 		gen:          memGen,
-		st:           st,
 		stEntriesLen: stLen,
 		corrVersion:  in.CorrectionsVersion,
 		led:          snaps.led,
@@ -540,41 +545,55 @@ func (a *app) cachedCarrierAliases(st *store.State, memGen uint64, snaps carrier
 		ledRulesLen:  ledLen,
 		ov:           snaps.ov,
 		ovPatterns:   ovLen,
+		unifiedLine:  unifiedLine,
 	}
-	if a != nil {
+	checkCache := func() (map[string][]settle.CorrectionAlias, string, bool) {
+		if a == nil {
+			return nil, "", false
+		}
 		a.memCacheMu.RLock()
+		defer a.memCacheMu.RUnlock()
 		if a.memCache.aliasValid && a.memCache.aliasKey == key {
-			aliases, fp := a.memCache.aliases, a.memCache.aliasFP
-			a.memCacheMu.RUnlock()
-			return aliases, fp
+			return a.memCache.aliases, a.memCache.aliasFP, true
 		}
-		a.memCacheMu.RUnlock()
+		return nil, "", false
 	}
-	ovSt := overview.ExitStateFor(st, false)
-	_, aliases := resolveCarrierTransitionsAndAliases(
-		in.Corrections,
-		st,
-		ovSt,
-		offlineExitSources{Overview: snaps.ov, Ledger: snaps.led},
-		in.Source.GroupOf,
-	)
-	fp := carrierAliasesFingerprint(aliases)
+	if aliases, fp, ok := checkCache(); ok {
+		return aliases, fp
+	}
+	compute := func() carrierAliasResult {
+		if aliases, fp, ok := checkCache(); ok {
+			return carrierAliasResult{aliases: aliases, fp: fp}
+		}
+		ovSt := overview.ExitStateFor(st, unifiedLine)
+		_, aliases := resolveCarrierTransitionsAndAliases(
+			in.Corrections,
+			st,
+			ovSt,
+			offlineExitSources{Overview: snaps.ov, Ledger: snaps.led},
+			in.Source.GroupOf,
+			true,
+		)
+		fp := carrierAliasesFingerprint(aliases)
+		if a != nil {
+			a.memCacheMu.Lock()
+			if a.memCache.gen == memGen {
+				a.memCache.aliasKey = key
+				a.memCache.aliasValid = true
+				a.memCache.aliases = aliases
+				a.memCache.aliasFP = fp
+				a.memCache.aliasBuilds++
+			}
+			a.memCacheMu.Unlock()
+		}
+		return carrierAliasResult{aliases: aliases, fp: fp}
+	}
 	if a != nil {
-		a.memCacheMu.Lock()
-		if a.memCache.gen == memGen {
-			a.memCache.aliasKey = key
-			a.memCache.aliasValid = true
-			a.memCache.aliases = aliases
-			a.memCache.aliasFP = fp
-			a.memCache.aliasBuilds++
-		}
-		a.memCacheMu.Unlock()
+		res := a.memCache.aliasSF.Do(key, compute)
+		return res.aliases, res.fp
 	}
-	return aliases, fp
-}
-
-func (a *app) buildExtrasKeyWithClaims(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool, preserveCoreProfile bool, gen uint64, claimsIn sharedClaimsInput) (extrasCacheKey, *overview.State, *store.State, *ledger.State, *portrait.Portrait) {
-	return a.buildExtrasKeyWithSnapshots(st, includeAllLedger, asOfDay, unifiedLine, preserveCoreProfile, gen, claimsIn, a.captureCarrierSnapshots())
+	res := compute()
+	return res.aliases, res.fp
 }
 
 func (a *app) buildExtrasKeyWithSnapshots(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool, preserveCoreProfile bool, gen uint64, claimsIn sharedClaimsInput, snaps carrierSnapshots) (extrasCacheKey, *overview.State, *store.State, *ledger.State, *portrait.Portrait) {
@@ -708,7 +727,8 @@ func (a *app) claimsCorrectionLogStatusLine() string {
 // request entry through the single shared buildSharedClaimsInputWithStat
 // constructor also used by offline commands.
 func (a *app) claimsInputForState(st *store.State) sharedClaimsInput {
-	return a.claimsInputForStateWithSnapshots(st, a.memCacheGeneration(), a.captureCarrierSnapshots())
+	unified := a != nil && a.standingProfile() == memsrc.StandingProfileApplicability
+	return a.claimsInputForStateWithSnapshots(st, a.memCacheGeneration(), a.captureCarrierSnapshots(), unified)
 }
 
 // claimsInputForStateWithSnapshots builds the authoritative claims-reading
@@ -716,17 +736,13 @@ func (a *app) claimsInputForState(st *store.State) sharedClaimsInput {
 // aliases and downstream extras/atlas rendering always come from the same
 // snapshot. Under off, shadow, or zero transitions, CarrierAliases stays nil
 // and CorrectionsVersion stays byte-identical to main.
-func (a *app) claimsInputForStateWithSnapshots(st *store.State, memGen uint64, snaps carrierSnapshots) sharedClaimsInput {
+func (a *app) claimsInputForStateWithSnapshots(st *store.State, memGen uint64, snaps carrierSnapshots, unifiedLine bool) sharedClaimsInput {
 	in := buildSharedClaimsInputWithStat(st, a.stateDir(), a.claimsReadMode(), nil, nil, false, a.statCorrectionLog)
 	a.recordClaimsLogHealth(in)
 	if in.Mode == curate.ClaimsReadOn && in.Source != nil && len(in.Corrections) > 0 {
-		if aliases, fp := a.cachedCarrierAliases(st, memGen, snaps, in); len(aliases) > 0 {
-			in.Source.CarrierAliases = aliases
-			if fp != "" {
-				in.CorrectionsVersion += "|ca:" + fp
-				in.Source.CorrectionsVersion = in.CorrectionsVersion
-			}
-		}
+		aliases, fp := a.cachedCarrierAliases(st, memGen, snaps, in, unifiedLine)
+		in.Source.AttachCarrierAliases(aliases, fp)
+		in.CorrectionsVersion = in.Source.CorrectionsVersion
 	}
 	return in
 }
@@ -742,9 +758,9 @@ func (a *app) claimsSourceForState(st *store.State) *exitline.ClaimsSource {
 // asOfDay is passed explicitly all the way through ledger, Focus people, and memsrc compilation (P0-11 / D4).
 func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string) []memsrc.Extra {
 	gen := a.memCacheGeneration()
-	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps)
 	isApp := a.standingProfile() == memsrc.StandingProfileApplicability
+	snaps := a.captureCarrierSnapshots()
+	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps, isApp)
 	if isApp {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
@@ -758,7 +774,7 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string
 func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool) []memsrc.Extra {
 	gen := a.memCacheGeneration()
 	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps)
+	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps, unifiedLine)
 	preserveCore := a.standingProfile() == memsrc.StandingProfileApplicability
 	if preserveCore {
 		attachActivePairs(a.stateDir(), &claimsIn)
@@ -907,17 +923,14 @@ func (a *app) memoryExtras(st *store.State, asOfDay string) []memsrc.Extra {
 // so memsrc.HubPageWithContext can take the O(1) pointer/gen fast path even on page 1.
 func (a *app) memoryExtrasWithGen(st *store.State, asOfDay string) ([]memsrc.Extra, uint64) {
 	gen := a.memCacheGeneration()
-	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps)
 	profile := a.standingProfile()
-	if profile == memsrc.StandingProfileApplicability {
+	isApp := profile == memsrc.StandingProfileApplicability
+	snaps := a.captureCarrierSnapshots()
+	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps, isApp)
+	if isApp {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
 	return a.memoryExtrasWithGenAndSnapshots(st, asOfDay, profile, gen, claimsIn, snaps)
-}
-
-func (a *app) memoryExtrasWithGenAndClaims(st *store.State, asOfDay string, profile string, memGen uint64, claimsIn sharedClaimsInput) ([]memsrc.Extra, uint64) {
-	return a.memoryExtrasWithGenAndSnapshots(st, asOfDay, profile, memGen, claimsIn, a.captureCarrierSnapshots())
 }
 
 func (a *app) memoryExtrasWithGenAndSnapshots(st *store.State, asOfDay string, profile string, memGen uint64, claimsIn sharedClaimsInput, snaps carrierSnapshots) ([]memsrc.Extra, uint64) {
@@ -1004,7 +1017,7 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	room = memsrc.ClampResidentBytesForProfile(room, profile)
 	memGen := a.memCacheGeneration()
 	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps)
+	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, profile == memsrc.StandingProfileApplicability)
 	if isApp {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
@@ -1083,7 +1096,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	// Capture carrier snapshots (overview + ledger) and claims_read input ONCE
 	// at request entry so aliases, extras, and self-card/atlas read one consistent pair.
 	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps)
+	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, profile == memsrc.StandingProfileApplicability)
 	a.logApplicabilityProfileWarnings(profile, a.cfg(), &claimsIn)
 	if profile == memsrc.StandingProfileApplicability {
 		attachActivePairs(a.stateDir(), &claimsIn)
@@ -1162,7 +1175,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	profile := a.standingProfile()
 	// Capture carrier snapshots (overview + ledger) and claims_read input ONCE at entry.
 	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps)
+	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, profile == memsrc.StandingProfileApplicability)
 	a.logApplicabilityProfileWarnings(profile, a.cfg(), &claimsIn)
 	if profile == memsrc.StandingProfileApplicability {
 		attachActivePairs(a.stateDir(), &claimsIn)
@@ -2055,13 +2068,10 @@ func (a *app) memCacheGeneration() uint64 {
 func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra) (*memsrc.W2Surface, error) {
 	memGen := a.memCacheGeneration()
 	snaps := a.captureCarrierSnapshots()
-	claimsIn := a.claimsInputForStateWithSnapshots(st, memGen, snaps)
+	unified := a.standingProfile() == memsrc.StandingProfileApplicability
+	claimsIn := a.claimsInputForStateWithSnapshots(st, memGen, snaps, unified)
 	wireActive, _ := a.wireApplicabilityFlags()
 	return a.w2FrozenSurfaceWithSnapshots(st, day, extras, memGen, claimsIn, wireActive, snaps)
-}
-
-func (a *app) w2FrozenSurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, memGen uint64, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.W2Surface, error) {
-	return a.w2FrozenSurfaceWithSnapshots(st, day, extras, memGen, claimsIn, wireActive, a.captureCarrierSnapshots())
 }
 
 func (a *app) w2FrozenSurfaceWithSnapshots(st *store.State, day string, extras []memsrc.Extra, memGen uint64, claimsIn sharedClaimsInput, wireActive bool, snaps carrierSnapshots) (*memsrc.W2Surface, error) {

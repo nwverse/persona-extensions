@@ -75,6 +75,16 @@ func stateKnownProjects(st *store.State) []string {
 
 // ClaimsAuditOptions configures AuditClaimsState. All outputs carry counts and
 // entry/event IDs only (never raw entry text or quotes).
+// CarrierAliasAttacher is installed by the extension's main package. It
+// resolves carrier/entry transition aliases through the one shared resolver
+// and attaches them to src, so daily static exits and online reads cannot
+// silently use different correction groups.
+type CarrierAliasAttacher func(src *exitline.ClaimsSource, dir string, st *store.State, corrLog []settle.ApplicabilityLogEvent, unifiedLine bool)
+
+// DefaultCarrierAliasAttacher is set once at extension startup. It is nil in
+// isolated curate package tests that do not link the main package.
+var DefaultCarrierAliasAttacher CarrierAliasAttacher
+
 type ClaimsAuditOptions struct {
 	Now            string
 	MainSpaceNames []string
@@ -82,6 +92,10 @@ type ClaimsAuditOptions struct {
 	HubReincluded  bool
 	HubSystemID    string
 	GroupOf        func(string) string
+	// CarrierAliases and CarrierAliasFingerprint come from the same shared
+	// resolver and render-state snapshot as the rest of the audit.
+	CarrierAliases          map[string][]settle.CorrectionAlias
+	CarrierAliasFingerprint string
 }
 
 // ClaimsAuditSummary summarizes per-group claims health, fold audit counters,
@@ -171,7 +185,7 @@ func compareEntryClaimsShadowWithReading(
 	legacyIn.MainSpaceNameSet = mainNameSet
 	legacyApp := settle.ComputeApplicability(legacyIn)
 
-	sessions := shadowProbeSessions(st, e, corrIdx, groupOf, opts.Now)
+	sessions := shadowProbeSessions(st, e, corrIdx, src.CarrierAliases, groupOf, opts.Now)
 	mainSess := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
@@ -184,7 +198,7 @@ func compareEntryClaimsShadowWithReading(
 		diff.LegacyMainSpaceExclusionMissed = true
 	}
 
-	hasMemberExcl := entryHasMemberUserExclusions(st, e, corrIdx, groupOf)
+	hasMemberExcl := entryHasMemberUserExclusions(st, e, corrIdx, src.CarrierAliases, groupOf)
 	for _, f := range sessions {
 		leg := settle.Match(legacyApp, f)
 		cl := settle.MatchClaims(reading, f)
@@ -224,6 +238,7 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 	corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
 	src := BuildClaimsSource(st, ClaimsReadOn, corrLog, corrIdx, true, mainNames, opts.TodoClosed)
 	src.GroupOf = groupOf
+	src.AttachCarrierAliases(opts.CarrierAliases, opts.CarrierAliasFingerprint)
 	ids := sortedKeys(st.Entries)
 	for _, id := range ids {
 		e := st.Entries[id]
@@ -350,7 +365,7 @@ func legacyExcludesMainSpace(pa settle.PlaceApplicability, mainNames []string) b
 	return false
 }
 
-func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrIdx *settle.ApplicabilityCorrectionIndex, groupOf func(string) string) bool {
+func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrIdx *settle.ApplicabilityCorrectionIndex, aliases map[string][]settle.CorrectionAlias, groupOf func(string) string) bool {
 	if st == nil || e == nil || len(e.Members) == 0 || corrIdx == nil {
 		return false
 	}
@@ -371,7 +386,7 @@ func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrIdx *sett
 			if m == nil || !m.Live() {
 				continue
 			}
-			for _, c := range corrIdx.Select(m.ID, groupOf) {
+			for _, c := range corrIdx.SelectWithAliases(m.ID, groupOf, aliases) {
 				if !c.Reading && c.Event.Type == settle.ApplicabilityNotHere {
 					return true
 				}
@@ -385,7 +400,7 @@ func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrIdx *sett
 	return walk(e.Members, 1)
 }
 
-func shadowProbeSessions(st *store.State, e *entry.Entry, corrIdx *settle.ApplicabilityCorrectionIndex, groupOf func(string) string, now string) []settle.SessionFacts {
+func shadowProbeSessions(st *store.State, e *entry.Entry, corrIdx *settle.ApplicabilityCorrectionIndex, aliases map[string][]settle.CorrectionAlias, groupOf func(string) string, now string) []settle.SessionFacts {
 	seen := map[string]bool{}
 	var places []settle.Place
 	addPlace := func(p settle.Place) {
@@ -414,7 +429,7 @@ func shadowProbeSessions(st *store.State, e *entry.Entry, corrIdx *settle.Applic
 		}
 	}
 	addCorrPlaces := func(id string) {
-		for _, c := range corrIdx.Select(id, groupOf) {
+		for _, c := range corrIdx.SelectWithAliases(id, groupOf, aliases) {
 			if c.Event.Place != nil {
 				addPlace(*c.Event.Place)
 			}

@@ -469,6 +469,12 @@ type State struct {
 	coldTpl      map[string][]string
 	coldPageable int
 	coldStore    ColdStore
+
+	// ColdLookupHook and ColdScanHook are optional read-side observers used by
+	// tests to count on-demand cold lookups and full cold-segment stream scans.
+	// They are never serialized and never affect returned entries.
+	ColdLookupHook func(id string) `json:"-"`
+	ColdScanHook   func()          `json:"-"`
 }
 
 // AttachQuoteSidecar attaches a read-only QuoteSidecar at path to s (used by offline loaders so QuoteOf resolves
