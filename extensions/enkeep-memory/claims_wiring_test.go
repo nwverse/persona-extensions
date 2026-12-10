@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func buildAppClaims(t *testing.T, e *entry.Entry, key entry.ClaimKey, rows []entry.ClaimCoord) *entry.Claims {
@@ -610,7 +611,7 @@ func TestCorrectionLogAppendInvalidatesCacheAndChangesReading(t *testing.T) {
 }
 
 // TestMemoryEntriesWireApplicabilityRequiresAllThreeGates verifies end-to-end
-// through the real production app.memoryPageCtx -> exitline.ReadingFromEntriesResolved
+// through the full app.memoryPageCtx -> exitline.ReadingFromEntriesResolved
 // -> wire_applicability path (no WireReader test stub) that:
 //   - when claims_read=on, wire_applicability=on, and Hub advertises
 //     memory_applicability, memory.entries really emits hand-written expected
@@ -633,6 +634,8 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	st.S.Exits = &entry.Exits{
 		Projects: []entry.KBProject{
 			{ID: "kb-gh", Name: "project-greenhouse"},
+			{ID: "project-compost", Name: "project-compost"},
+			{ID: "project-shed", Name: "project-shed"},
 		},
 	}
 	mainRow := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
@@ -701,7 +704,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 		t.Fatalf("AppendApplicabilityCorrections: %v", err)
 	}
 
-	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	fullCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
 	fixedNow := func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) }
 	runPage := func(claimsMode string, wireOn bool, caps []string) (memsrc.Result, memsrc.Counts) {
 		t.Helper()
@@ -847,7 +850,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	assertTripleJSON(
 		"synth-wa-proj",
 		byID[eProj.ID],
-		`{"mode":"limited","places":[{"kind":"project","id":"project-greenhouse","name":"project-greenhouse"}]}`,
+		`{"mode":"limited","places":[{"kind":"project","id":"kb-gh","name":"project-greenhouse"}]}`,
 		`{"mode":"unstated"}`,
 		`{"mode":"unstated"}`,
 	)

@@ -99,7 +99,7 @@ func TestMigrate_RoutesEveryPatternToItsHome(t *testing.T) {
 	}
 	if r.Origin != ledger.OriginOverviewSynth || r.Status != ledger.StatusActive ||
 		r.PromotionBasis == nil || r.PromotionBasis.Method != ledger.PromotionMethodOverviewSynth {
-		t.Fatalf("principle rule must be a synth rule promoted through Scheme A: %+v", r)
+		t.Fatalf("principle rule must be a synth rule promoted through the automatic standing promotion gate: %+v", r)
 	}
 	if pr.ValidFrom != "2026-11-20" || r.FirstSeen != "2026-11-20" {
 		t.Fatalf("valid_from %q first_seen %q: the first version starts on the pattern's created day", pr.ValidFrom, r.FirstSeen)
@@ -107,8 +107,8 @@ func TestMigrate_RoutesEveryPatternToItsHome(t *testing.T) {
 
 	ct := outcomeOf(t, res, "ov:bbbbbbbbbb")
 	cr := res.Ledger.Rules[ct.TargetID]
-	if ct.Route != RouteBoth || cr == nil || cr.Status != ledger.StatusHard || cr.HardReason != ledger.HardViolationPromoted {
-		t.Fatalf("contract with Scheme A and the violation route must be carried as [硬]: %+v %+v", ct, cr)
+	if ct.Route != RouteBoth || cr == nil || cr.Status != ledger.StatusActive || cr.HardReason != "" {
+		t.Fatalf("contract with automatic standing promotion and the violation route must stay active without auto-marking hard: %+v %+v", ct, cr)
 	}
 
 	gr := outcomeOf(t, res, "ov:cccccccccc")
@@ -273,5 +273,58 @@ func TestMigrate_ClassUseCountsCommittedRulesOnly(t *testing.T) {
 		if strings.HasPrefix(rv.Reason, "class_over_referenced") {
 			t.Fatalf("spurious review item %+v", rv)
 		}
+	}
+}
+
+func TestMigrate_ViolationRouteNeverAutoMarksHard(t *testing.T) {
+	const ruleText = "Do not skip weighing flour sacks before opening a new bin"
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			"i-flour-corr": {
+				ID:     "i-flour-corr",
+				Facet:  entry.Interaction,
+				Grain:  entry.Class,
+				Type:   "correction",
+				Text:   ruleText,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{
+					ev("2026-11-03", entry.SrcAssistant, "chats/mill-1", "weigh flour sacks first"),
+					ev("2026-11-12", entry.SrcAsk, "asks/mill-2", "always weigh the flour sack"),
+					ev("2026-11-25", entry.SrcAgent, "agents/mill-3", "forgot to weigh the flour sack"),
+					ev("2026-11-27", entry.SrcAssistant, "chats/mill-4", "weigh flour before opening bin"),
+				},
+			},
+		},
+		ActiveDays: []string{"2026-11-30"},
+	}
+	ov := &overview.State{
+		Version: 1,
+		Patterns: map[string]*overview.Pattern{
+			"ov:nohard0001": {
+				ID:             "ov:nohard0001",
+				Kind:           overview.KindContract,
+				Facet:          string(entry.Interaction),
+				Lifecycle:      overview.Core,
+				Text:           ruleText,
+				EvidenceIDs:    []string{"i-flour-corr"},
+				Created:        "2026-11-20",
+				LastEvidence:   "2026-11-27",
+				ScenesCount:    3,
+				SourcesCount:   4,
+				UniqueQuotes:   4,
+				ViolationCount: 4,
+				ActiveWeeks:    []string{"2026-W45", "2026-W46", "2026-W48"},
+			},
+		},
+	}
+
+	res := Migrate(Input{St: st, Overview: ov, Ledger: ledger.NewState(), Portrait: &portrait.Portrait{}}, Options{Today: "2026-11-30"})
+	o := outcomeOf(t, res, "ov:nohard0001")
+	r := res.Ledger.Rules[o.TargetID]
+	if !o.SchemeA || !o.ViolationRoute || o.Route != RouteBoth || r == nil {
+		t.Fatalf("expected SchemeA + ViolationRoute contract migration, got outcome=%+v rule=%+v", o, r)
+	}
+	if r.Status != ledger.StatusActive || r.HardReason != "" {
+		t.Fatalf("ovmigrate must not auto-mark violation-route rule hard: status=%q reason=%q", r.Status, r.HardReason)
 	}
 }

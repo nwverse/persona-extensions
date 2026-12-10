@@ -563,8 +563,8 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		runtime.GC()
 	}
 	tDigest := time.Now()
-	// 3. Consolidation (design 5.0): the day's new entries recalled, judged and filed, counted, statuses settled.
-	// Only a day the model really read counts as active (design v2 D.5, E4): a day without a model, or one whose
+	// 3. Consolidation: the day's new entries recalled, judged and filed, counted, statuses settled.
+	// Only a day the model really read counts as active: a day without a model, or one whose
 	// units were all screened out before any call, is not counted, or the reruns' empty days would put entries to
 	// sleep early. A unit read before with the same prompt and reused counts as read.
 	if nUnits > 0 && dayRead(metered, run) {
@@ -606,7 +606,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 	}
 	tCons := time.Now()
-	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged (5.4).
+	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged.
 	if !dry {
 		// Drain any LiveDelta tombstones/fast observations before signals & exit compilation.
 		if midSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr != nil {
@@ -653,7 +653,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if dry {
 		return run, nil
 	}
-	// v0.7 D8 two-phase commit order:
+	// Two-phase LiveDelta commit order:
 	// Phase 1 (without fastMu): Drain LiveDelta -> Re-tier/Save Primary State -> Publish -> Truncate LiveDelta.
 	// Phase 2 (under fastMu.TryLock): Clear quiescent epoch tables via SaveHotStateOnly -> Publish.
 	endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked()
@@ -1678,7 +1678,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 	c.ingestRules(w, u, tier, out.Rules, done, run)
 	if current {
 		// v2 was parsed before wording repair (and NonReal items were skipped by
-		// fixWording); ingestObservations applies the G10 hard filter and projection.
+		// fixWording); ingestObservations applies the non-real context hard filter and contract-v2 projection.
 		c.ingestObservations(w, u, k, tier, out.Observations, owner, rewritten, done, run, v2)
 	}
 	if c.Config().Graph {
@@ -2431,7 +2431,7 @@ func matchLedgerHint(e *entry.Entry, obs []schema.Observation, hints []dailyLedg
 	}
 	eq := norm.Q(e.Text)
 	cq := norm.Q(e.Choice)
-	// Prefer Block 1B's typed schema.Observation.LedgerRef / LedgerRel fields (already synced with fixWording).
+	// Prefer typed schema.Observation.LedgerRef / LedgerRel fields (already synced with fixWording).
 	for _, o := range obs {
 		oref := strings.TrimSpace(o.LedgerRef)
 		orel := ledger.NormalizeRel(o.LedgerRel)
@@ -2516,7 +2516,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 		quote := latestEntryQuote(c.St.S, e, uRef, uDay)
 		matchedEv := latestEntryEvidence(e, uRef, uDay)
 		isViol := entry.IsWorkMethodFacet(e.Facet) &&
-			(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
+			strings.EqualFold(e.Type, "correction")
 		origin := ledger.OriginExtracted
 		userConfirmed := entry.IsTrueUserOwned(e)
 		switch e.Origin {
@@ -2656,7 +2656,7 @@ func ensureFinancePayloadCategory(it schema.Item, sens []string) []string {
 }
 
 // isFinanceTriagedMail reports whether u is a mail unit admitted through financial/billing/transactional triage
-// (including Block 1A's M4_finance_mail rule, never marketing, newsletter, or bulk-dropped mail), eligible for
+// (including the M4_finance_mail rule, never marketing, newsletter, or bulk-dropped mail), eligible for
 // relaxed NOT_ABOUT_OWNER gating on CatFinance facts.
 func isFinanceTriagedMail(st *store.State, u *Unit, d triage.Decision) bool {
 	if u == nil || u.Meta.Kind != "mail" {

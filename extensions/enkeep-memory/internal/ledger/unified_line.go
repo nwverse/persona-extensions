@@ -13,11 +13,12 @@ import (
 // exports. Its zero value (UnifiedLine == false) runs the legacy export path
 // byte-identically.
 type ExportOptions struct {
-	UnifiedLine  bool
-	LineOptions  exitline.Options
-	ClaimsCtx    settle.ClaimsContext
-	ClaimsSource *exitline.ClaimsSource
-	Audit        *exitline.AuditStats
+	UnifiedLine              bool
+	PreserveCoreProfileClass bool
+	LineOptions              exitline.Options
+	ClaimsCtx                settle.ClaimsContext
+	ClaimsSource             *exitline.ClaimsSource
+	Audit                    *exitline.AuditStats
 }
 
 // FormattedRule pairs one formatted exitline.LineResult with its winning
@@ -99,7 +100,7 @@ func (s *State) FormatResidentLines(st *store.State, asOfDay string, pol Policy,
 		if r.Status.StandingEligible() {
 			return true
 		}
-		if r.Status == StatusProposed && s.HotSlotEligible(r, st, asOf, pol) {
+		if r.Status == StatusProposed && s.hotSlotEligible(r, st, asOf, pol, opts.PreserveCoreProfileClass) {
 			return true
 		}
 		return false
@@ -127,7 +128,7 @@ func (s *State) FormatAllLines(st *store.State, asOfDay string, pol Policy, opts
 // backing CoveredIDs) without pre-formatting conditions or citation tails so
 // the final exit layer formats every line exactly once.
 func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol Policy, opts ExportOptions) []entry.ResidentLedgerItem {
-	if !opts.UnifiedLine {
+	if !opts.UnifiedLine && !opts.PreserveCoreProfileClass {
 		return s.ExportResidentWithPolicy(st, asOfDay, pol)
 	}
 	pol = pol.Normalized()
@@ -135,7 +136,7 @@ func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol P
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
-	return exportRawUnifiedCarrier(s, st, asOf, pol, func(r *LedgerRule) bool {
+	keep := func(r *LedgerRule) bool {
 		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
 			return false
 		}
@@ -145,20 +146,24 @@ func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol P
 		if r.Status.StandingEligible() {
 			return true
 		}
-		if r.Status == StatusProposed && s.HotSlotEligible(r, st, asOf, pol) {
+		if r.Status == StatusProposed && s.hotSlotEligible(r, st, asOf, pol, opts.PreserveCoreProfileClass) {
 			return true
 		}
 		return false
-	})
+	}
+	if !opts.UnifiedLine {
+		return exportFilteredWithOptions(s, st, asOf, pol, opts.PreserveCoreProfileClass, keep)
+	}
+	return exportRawUnifiedCarrier(s, st, asOf, pol, opts.PreserveCoreProfileClass, keep)
 }
 
 // ExportAllWithOptions projects all unmerged non-retired ledger rules into the
 // upstream carrier slice []entry.ResidentLedgerItem consumed by memsrc.
-// When opts.UnifiedLine is false it delegates to ExportAllWithPolicy unchanged.
-// When opts.UnifiedLine is true it emits raw unformatted fields so the final
-// exit layer formats every line once.
+// When opts.UnifiedLine and opts.PreserveCoreProfileClass are both false it
+// delegates to ExportAllWithPolicy unchanged. When opts.UnifiedLine is true it
+// emits raw unformatted fields so the final exit layer formats every line once.
 func (s *State) ExportAllWithOptions(st *store.State, asOfDay string, pol Policy, opts ExportOptions) []entry.ResidentLedgerItem {
-	if !opts.UnifiedLine {
+	if !opts.UnifiedLine && !opts.PreserveCoreProfileClass {
 		return s.ExportAllWithPolicy(st, asOfDay, pol)
 	}
 	pol = pol.Normalized()
@@ -166,9 +171,13 @@ func (s *State) ExportAllWithOptions(st *store.State, asOfDay string, pol Policy
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
-	return exportRawUnifiedCarrier(s, st, asOf, pol, func(r *LedgerRule) bool {
+	keep := func(r *LedgerRule) bool {
 		return r.MergedInto == "" && r.Status != StatusRetired && strings.TrimSpace(r.EffectiveText()) != ""
-	})
+	}
+	if !opts.UnifiedLine {
+		return exportFilteredWithOptions(s, st, asOf, pol, opts.PreserveCoreProfileClass, keep)
+	}
+	return exportRawUnifiedCarrier(s, st, asOf, pol, opts.PreserveCoreProfileClass, keep)
 }
 
 // ExportResidentWithOptions returns resident-eligible carrier items from the
@@ -183,7 +192,7 @@ func (h *Holder) ExportAllWithOptions(st *store.State, asOfDay string, pol Polic
 	return h.Snapshot().ExportAllWithOptions(st, asOfDay, pol, opts)
 }
 
-func exportRawUnifiedCarrier(s *State, st *store.State, asOf string, pol Policy, keep func(*LedgerRule) bool) []entry.ResidentLedgerItem {
+func exportRawUnifiedCarrier(s *State, st *store.State, asOf string, pol Policy, preserveCoreProfile bool, keep func(*LedgerRule) bool) []entry.ResidentLedgerItem {
 	if s == nil || len(s.Rules) == 0 {
 		return nil
 	}
@@ -193,7 +202,7 @@ func exportRawUnifiedCarrier(s *State, st *store.State, asOf string, pol Policy,
 	}
 	out := make([]entry.ResidentLedgerItem, 0, len(rules))
 	for _, r := range rules {
-		item := toResidentItemWith(s, st, r, asOf, pol)
+		item := toResidentItemWithOptions(s, st, r, asOf, pol, preserveCoreProfile)
 		// Preserve full raw Text, raw Exception, and raw structured Poles; keep
 		// CompactText strictly as the rule's own curated compact wording.
 		item.Text = strings.TrimSpace(r.Text)

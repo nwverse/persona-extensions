@@ -54,12 +54,13 @@ type app struct {
 	source         kbsrc.Source // tests can inject a source before init; production uses the hub
 	hubAPI         hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
 	hubLoc         *time.Location
-	hubCaps        atomic.Pointer[[]string]       // immutable snapshot of hub capabilities reported at initialize
-	wireAuditEpoch atomic.Uint64                  // monotonic epoch bumped on cache invalidation to reject stale in-flight audit writes
-	wireAudit      atomic.Pointer[wireAuditBoard] // latest snapshot-scoped per-pool wire applicability audits
-	wireReader     memsrc.WireEntriesReader       // immutable after construction; nil in production (defaults to exitline.ReadingFromEntriesResolved)
-	wireReaderKey  string                         // immutable after construction; optional cache key paired with wireReader in tests
-	rt             string                         // the assistant's runtime, cached (page_v4.go)
+	hubCaps        atomic.Pointer[[]string]              // immutable snapshot of hub capabilities reported at initialize
+	wireAuditEpoch atomic.Uint64                         // monotonic epoch bumped on cache invalidation to reject stale in-flight audit writes
+	wireAudit      atomic.Pointer[wireAuditBoard]        // latest snapshot-scoped per-pool wire applicability audits
+	wirePlaceIndex atomic.Pointer[memsrc.WirePlaceIndex] // latest immutable coordinate alignment snapshot for memory.entries
+	wireReader     memsrc.WireEntriesReader              // immutable after construction; nil in production (defaults to exitline.ReadingFromEntriesResolved)
+	wireReaderKey  string                                // immutable after construction; optional cache key paired with wireReader in tests
+	rt             string                                // the assistant's runtime, cached (page_v4.go)
 	rtAt           time.Time
 	exitDir        string             // where the exit files are when not in the store's directory (the page subcommand)
 	route          *model.Route       // initial model route (runtime readers use currentRoute())
@@ -143,6 +144,9 @@ type app struct {
 	rbJobsInterval         time.Duration          // defaults to rulebookJobPollInterval (5s); overridable in tests
 	mainSessionResolver    func(context.Context) (string, error)
 
+	appWarnMu      sync.Mutex
+	lastAppWarnKey string
+
 	// History Lane H2 sidecar root (history/ under the data dir), lazily opened only when
 	// history_lane.enabled is true and a chats kb.changed hint arrives. Nil until then, so
 	// a default install creates no history/ directory and performs zero sidecar writes.
@@ -162,6 +166,9 @@ type app struct {
 	histSeams *historyRunSeams
 	// dailyBackoff tracks per-day consecutive non-paused daily failure backoff under a.mu (0.7.8).
 	dailyBackoff map[string]dailyBackoffState
+	// wirePlaces keeps the persisted wire-places-cache.json copy and singleflight
+	// async refresher for WirePlaceIndex snapshots (wire_places_cache.go).
+	wirePlaces wirePlacesState
 	// claimsLogMu protects the latest sanitized applicability-corrections log
 	// readability status surfaced in enkeep_rerun_status when claims_read=on.
 	claimsLogMu     sync.Mutex
@@ -301,10 +308,12 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		}
 		a.seedPortraitAtStart(st.S, st.Dir)
 	}
+	a.openWirePlaces(st.Dir, st.S)
 	a.c.Publish()
 	st.Unlock()
 	memguard.Reclaim("startup")
 	if !a.readOnly {
+		a.scheduleWirePlacesRefresh("startup", false)
 		go a.applyMarks(context.WithoutCancel(ctx)) // marks a pass's run left queued when the process stopped
 		a.scheduleLiveDeltaDrain()                  // replay any un-drained live-delta.jsonl left by a prior crash
 		go a.applyReruns()                          // rerun requests a pass's run left queued when the process stopped
@@ -442,6 +451,8 @@ func (a *app) Close() {
 		}
 		a.deltaDrainMu.Unlock()
 
+		a.beginCloseWirePlaces()
+
 		runBudget := a.shutdownRunWaitDuration(totalWait)
 		if rem := time.Until(deadline); runBudget > rem {
 			runBudget = rem
@@ -460,6 +471,8 @@ func (a *app) Close() {
 			a.idleReclaimWG.Wait()
 			a.rbJobsWG.Wait()
 			a.deltaDrainWG.Wait()
+			a.waitWirePlacesSaveBarrier()
+			a.waitWirePlaces()
 		}, time.Until(deadline)) {
 			log.Printf("enkeep-memory: shutdown timed out waiting for background workers within %s total deadline; skipping store close", totalWait)
 			return
@@ -633,6 +646,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &rawFields)
+	_, hasResidentBytes := rawFields["resident_bytes"]
 	wasPaused := a.c.BackgroundPaused()
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.mu.Lock()
@@ -641,6 +657,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	promoteChanged := old.StandingAutoPromote != cfg.StandingAutoPromote
 	ovStandingChanged := old.OverviewStanding != cfg.OverviewStanding
 	standingProfileChanged := old.StandingProfile != cfg.StandingProfile
+	residentBytesChanged := hasResidentBytes && old.ResidentBytes != cfg.ResidentBytes
 	settleV2Changed := old.SettleV2 != cfg.SettleV2
 	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
 	claimsReadChanged := old.ClaimsReadMode() != cfg.ClaimsReadMode()
@@ -655,6 +672,10 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		old.ModelTimeout != cfg.ModelTimeout
 	nextPrimary := slices.Clone(cfg.ModelPrimary)
 	nextFallback := slices.Clone(cfg.ModelFallback)
+	nextResidentBytes := old.ResidentBytes
+	if hasResidentBytes {
+		nextResidentBytes = cfg.ResidentBytes
+	}
 	// Update all hot-reloaded fields under Curator.cfgMu with pure field assignments only;
 	// slice fields are replaced wholesale (never mutated in place).
 	a.c.UpdateConfig(func(cf *curate.Config) {
@@ -664,6 +685,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.StandingAutoPromote = cfg.StandingAutoPromote
 		cf.OverviewStanding = cfg.OverviewStanding
 		cf.StandingProfile = cfg.StandingProfile
+		cf.ResidentBytes = nextResidentBytes
 		cf.SettleV2 = cfg.SettleV2
 		cf.ApplicabilityMerge = cfg.ApplicabilityMerge
 		cf.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
@@ -709,7 +731,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		}
 	}
 	a.mu.Unlock()
-	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged || wireApplicabilityChanged {
+	if promoteChanged || ovStandingChanged || standingProfileChanged || residentBytesChanged || selfcardAtlasChanged || wireApplicabilityChanged {
 		a.invalidateMemoryCaches()
 	}
 	if modelRouteChanged {
@@ -724,6 +746,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if standingProfileChanged {
 		log.Printf("enkeep-memory: standing_profile is now %s", a.standingProfile())
+	}
+	if standingProfileChanged || claimsReadChanged || residentBytesChanged {
+		a.logApplicabilityProfileWarnings(a.standingProfile(), cfg, nil)
 	}
 	if settleV2Changed {
 		log.Printf("enkeep-memory: settle_v2 is now %s", cfg.SettleV2Mode())
@@ -755,6 +780,18 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		caps := a.hubCapabilities()
 		active := enabled && memsrc.HubSupportsWireApplicability(caps)
 		reincluded := active && memsrc.HubSupportsWireReincluded(caps)
+		if active {
+			if a.c != nil && a.c.Live != nil {
+				if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
+					if a.syncWirePlaceIndexProjectsSync(snap.State) {
+						a.invalidateMemoryCaches()
+					}
+				}
+			}
+			a.scheduleWirePlacesRefresh("config.changed", false)
+		} else {
+			a.cancelWirePlacesRefresh()
+		}
 		log.Printf("enkeep-memory: wire_applicability is now %t (active=%t, reincluded=%t)",
 			enabled, active, reincluded)
 	}
@@ -1716,6 +1753,9 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 					reason = "kb.changed:" + reason
 				}
 				a.markRecordingDirty(strings.TrimSpace(e.ID), reason)
+			}
+			if kind == "projects" || kind == "project" {
+				a.scheduleWirePlacesRefresh("kb.changed:projects", true)
 			}
 			// H2 History Lane: durable chats message-change hint. Disabled by default and
 			// fully best-effort; the watermark/fingerprint reconciliation is authoritative.

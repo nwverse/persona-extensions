@@ -158,7 +158,7 @@ func TestMigrateV06_DryNeverWritesSource(t *testing.T) {
 			t.Fatalf("[%s] manifest header: %+v", mode, m)
 		}
 		if len(m.Ledger.StandingCandidates) != 1 || m.Ledger.StandingCandidates[0].RuleID != "lr-prop-a" {
-			t.Fatalf("[%s] Scheme A candidates = %+v", mode, m.Ledger.StandingCandidates)
+			t.Fatalf("[%s] standing promotion candidates = %+v", mode, m.Ledger.StandingCandidates)
 		}
 		if b := m.Basis["lr-prop-a"]; b == nil || b.ISOWeeks < 3 || len(b.SceneTypes) < 2 || len(b.QuoteIDs) < 1 {
 			t.Fatalf("[%s] promotion basis = %+v", mode, b)
@@ -246,9 +246,12 @@ func TestMigrateV06_RollbackLegacyReplay(t *testing.T) {
 	if r := ls.Rules["lr-prop-a"]; r.Status != ledger.StatusActive || r.PromotionBasis == nil || len(r.HydratedDays) == 0 {
 		t.Fatalf("apply did not auto-promote with a basis: %+v", r)
 	}
-	if r := ls.Rules["lr-hard-a"]; r.Status != ledger.StatusHard || r.HardReason != ledger.HardViolationPromoted {
-		t.Fatalf("apply did not escalate lr-hard-a: %+v", r)
+	if r := ls.Rules["lr-hard-a"]; r.Status != ledger.StatusActive || r.HardReason != "" {
+		t.Fatalf("apply must not auto-escalate lr-hard-a: %+v", r)
 	}
+	// Seed a legacy violation_promoted hard rule so rollback coverage still verifies reverting it.
+	ls.Rules["lr-hard-a"].Status = ledger.StatusHard
+	ls.Rules["lr-hard-a"].HardReason = ledger.HardViolationPromoted
 	stStore, err := store.Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -450,12 +453,15 @@ func TestStandingAutoPromoteSwitch(t *testing.T) {
 	cfg.StandingAutoPromote = "active"
 	active := build()
 	pol = cfg.LedgerPolicy()
-	active.EvaluateAutoPromotions(nil, "2026-10-23", pol)
+	mActive := active.EvaluateAutoPromotions(nil, "2026-10-23", pol)
 	if r := active.Rules["lr-prop-a"]; r.Status != ledger.StatusActive || r.PromotionBasis == nil {
 		t.Fatalf("active: standing promotion blocked: %+v", r)
 	}
-	if r := active.Rules["lr-hard-a"]; r.Status != ledger.StatusHard || r.HardReason != ledger.HardViolationPromoted {
-		t.Fatalf("active: [硬] escalation blocked: %+v", r)
+	if r := active.Rules["lr-hard-a"]; r.Status != ledger.StatusActive || r.HardReason != "" {
+		t.Fatalf("active: lr-hard-a must remain active (auto hard escalation disabled): %+v", r)
+	}
+	if len(mActive.HardCandidates) != 1 || mActive.HardCandidates[0].RuleID != "lr-hard-a" {
+		t.Fatalf("active: expected lr-hard-a listed in shadow HardCandidates: %+v", mActive.HardCandidates)
 	}
 	if !active.HotSlotEligible(active.Rules["lr-hot"], nil, "2026-10-23", pol) {
 		t.Fatal("active: Band 0 hot slot still blocked")

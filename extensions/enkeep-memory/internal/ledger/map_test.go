@@ -465,3 +465,173 @@ func TestMapPropagatesCancellationAndTransportErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestMapAttach_DoesNotFlipPolarityOrMarkRejectedOnlyAsViolation(t *testing.T) {
+	e := makeSyntheticEntry("e-map-rej", "Check bakery oven timers before unloading trays", entry.Behavior)
+	e.Rejected = "unload trays without checking oven timers"
+	e.Evidence = []entry.Evidence{{
+		Source: entry.SrcAssistant,
+		Ref:    "chats/bakery-1",
+		Day:    "2026-11-18",
+		Role:   "user",
+		Who:    entry.WhoSelf,
+		Quote:  "Check the oven timers before unloading trays",
+	}}
+	st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
+
+	s := NewState()
+	r := &LedgerRule{
+		ID:                 "lr-map-restrict",
+		Kind:               KindRule,
+		Scope:              "global",
+		Origin:             OriginExtracted,
+		Status:             StatusActive,
+		Text:               "Always verify bakery oven timers before unloading trays",
+		PermissionPolarity: PermissionRestrictOrVerify,
+		FirstSeen:          "2026-11-01",
+		LastEvidenceAt:     "2026-11-01",
+	}
+	s.Rules[r.ID] = r
+
+	var sawIsViolation bool
+	m := &rawMapModel{fn: func(_ context.Context, _ int, _ model.Request, in mapInput) (string, error) {
+		if len(in.Candidates) != 1 {
+			return "", fmt.Errorf("expected 1 candidate, got %d", len(in.Candidates))
+		}
+		sawIsViolation = in.Candidates[0].IsViolation
+		out := mapOutput{
+			Mappings: []mapAssignment{{
+				EntryID:            e.ID,
+				Action:             "attach",
+				RuleID:             r.ID,
+				Rel:                RelReinforce,
+				PermissionPolarity: PermissionGrantOrRelax,
+			}},
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	}}
+
+	res, err := Map(context.Background(), st, s, MapOptions{
+		Model:   m,
+		Lang:    "en",
+		AsOfDay: "2026-11-20",
+	})
+	if err != nil {
+		t.Fatalf("Map failed: %v", err)
+	}
+	if res.Attached != 1 {
+		t.Fatalf("expected 1 attached entry, got %+v", res)
+	}
+	if sawIsViolation {
+		t.Fatal("map candidate with non-correction Type and Rejected field was marked IsViolation=true")
+	}
+	if r.PermissionPolarity != PermissionRestrictOrVerify {
+		t.Fatalf("map attach grant hint flipped restrictive rule polarity to %q", r.PermissionPolarity)
+	}
+	if r.ViolationCount != 0 {
+		t.Fatalf("non-correction attach incremented ViolationCount to %d", r.ViolationCount)
+	}
+}
+
+func TestMapPermissionPolarityHints_NeutralTextAdoptsGrant(t *testing.T) {
+	const asOf = "2026-11-20"
+	const ruleText = "Group jam jars by shelf color"
+
+	newNeutralEntry := func(id string) *entry.Entry {
+		e := makeSyntheticEntry(id, ruleText, entry.Behavior)
+		e.Evidence = []entry.Evidence{{
+			Source: entry.SrcAssistant,
+			Ref:    "chats/pantry-" + id,
+			Day:    "2026-11-18",
+			Role:   "user",
+			Who:    entry.WhoSelf,
+			Quote:  ruleText,
+		}}
+		return e
+	}
+
+	t.Run("attach_existing_rule", func(t *testing.T) {
+		e := newNeutralEntry("e-map-neutral-attach")
+		st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
+		s := NewState()
+		r := &LedgerRule{
+			ID:             "lr-map-neutral-attach",
+			Kind:           KindRule,
+			Scope:          "global",
+			Origin:         OriginExtracted,
+			Status:         StatusActive,
+			Text:           ruleText,
+			FirstSeen:      "2026-11-01",
+			LastEvidenceAt: "2026-11-01",
+		}
+		s.Rules[r.ID] = r
+
+		m := &rawMapModel{fn: func(_ context.Context, _ int, _ model.Request, in mapInput) (string, error) {
+			out := mapOutput{Mappings: []mapAssignment{{
+				EntryID:            e.ID,
+				Action:             "attach",
+				RuleID:             r.ID,
+				Rel:                RelReinforce,
+				PermissionPolarity: PermissionGrantOrRelax,
+			}}}
+			b, _ := json.Marshal(out)
+			return string(b), nil
+		}}
+
+		res, err := Map(context.Background(), st, s, MapOptions{Model: m, Lang: "en", AsOfDay: asOf})
+		if err != nil {
+			t.Fatalf("Map failed: %v", err)
+		}
+		if res.Attached != 1 {
+			t.Fatalf("expected 1 attached entry, got %+v", res)
+		}
+		if r.PermissionPolarity != PermissionGrantOrRelax {
+			t.Fatalf("neutral rule text with a grant hint got polarity %q, want %q",
+				r.PermissionPolarity, PermissionGrantOrRelax)
+		}
+	})
+
+	t.Run("new_rule", func(t *testing.T) {
+		e := newNeutralEntry("e-map-neutral-new")
+		st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
+		s := NewState()
+
+		m := &rawMapModel{fn: func(_ context.Context, _ int, _ model.Request, in mapInput) (string, error) {
+			out := mapOutput{Mappings: []mapAssignment{{
+				EntryID:            e.ID,
+				Action:             "new",
+				Kind:               "rule",
+				Scope:              "global",
+				Polarity:           "act",
+				Text:               ruleText,
+				CompactText:        ruleText,
+				PermissionPolarity: PermissionGrantOrRelax,
+			}}}
+			b, _ := json.Marshal(out)
+			return string(b), nil
+		}}
+
+		res, err := Map(context.Background(), st, s, MapOptions{Model: m, Lang: "en", AsOfDay: asOf})
+		if err != nil {
+			t.Fatalf("Map failed: %v", err)
+		}
+		if res.Created != 1 {
+			t.Fatalf("expected 1 created rule, got %+v", res)
+		}
+		var created *LedgerRule
+		for _, r := range s.Rules {
+			if r != nil && r.MergedInto == "" {
+				created = r
+				break
+			}
+		}
+		if created == nil {
+			t.Fatal("created rule not found in ledger state")
+		}
+		if created.PermissionPolarity != PermissionGrantOrRelax {
+			t.Fatalf("new neutral rule with a grant hint got polarity %q, want %q",
+				created.PermissionPolarity, PermissionGrantOrRelax)
+		}
+	})
+}
