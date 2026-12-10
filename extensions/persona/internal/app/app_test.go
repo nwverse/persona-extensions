@@ -1026,6 +1026,9 @@ func (f *fakePagerCaller) Call(_ context.Context, method string, _ any, out any)
 		return fmt.Errorf("unexpected method %s", method)
 	}
 	f.calls++
+	if f.calls > 10 {
+		return fmt.Errorf("pager did not stop on empty page after %d calls", f.calls-1)
+	}
 	res := out.(*wire.AssistantMessagesResult)
 	next := f.calls + 1
 	if f.calls == 1 {
@@ -1051,5 +1054,222 @@ func TestMessagesPagerStopsOnEmptyPage(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Text != "第一条" {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestWeeklyAcceptPreservesSavedCardNameAndExamples(t *testing.T) {
+	addWeeklyRule := func(t *testing.T, s *started) string {
+		t.Helper()
+		s.w.mu.Lock()
+		for i, day := range []string{"2026-12-11", "2026-12-12"} {
+			s.w.msgs["conv-main"] = append(s.w.msgs["conv-main"], wire.AssistantMessage{
+				Seq: 900 + i, At: at(day, 9), Role: "user", Text: "以后别加表情",
+			})
+		}
+		s.w.mu.Unlock()
+		s.pl.now = func() time.Time { return testNow.AddDate(0, 0, 7) }
+		var res wire.ScheduleRunResult
+		if err := s.h.Call("schedule.run", wire.ScheduleRunParams{
+			Contribution: WeeklyJob, Run: "r1", Due: testNow, Attempt: 1, Language: "zh-Hans", TimeZone: "UTC",
+		}, &res); err != nil {
+			t.Fatal(err)
+		}
+		all := loadProposals(s.pl.st)
+		if len(all.Items) != 1 {
+			t.Fatalf("expected 1 proposal, got %+v", all.Items)
+		}
+		return all.Items[0].ID
+	}
+
+	t.Run("after_rename_and_example_edit", func(t *testing.T) {
+		s := scanned(t)
+		s.call(t, ToolSave, map[string]any{"drafts": []string{"to_owner", "as_owner"}, "reason": "初始保存"})
+		s.w.allow(t, 0)
+		s.call(t, ToolGet, map[string]any{})
+		var toMe cards.Draft
+		s.load(t, store.Card(cards.ToOwner), &toMe)
+		if toMe.Saved == "" {
+			t.Fatal("draft did not record saved card id")
+		}
+
+		// Simulate the owner renaming the saved card and changing its examples on the hub (local draft stays stale).
+		hubName := "搭档自定义 👨‍👩‍👧"
+		hubExamples := []wire.StyleExample{
+			{Lang: "zh-Hans", Text: "自定义例句 👨‍👩‍👧 🏳️‍🌈\r\nمی‌خواهم क्‍ष"},
+		}
+		s.w.mu.Lock()
+		for i := range s.w.set.Cards {
+			if string(s.w.set.Cards[i].ID) == toMe.Saved {
+				s.w.set.Cards[i].Name = hubName
+				s.w.set.Cards[i].Examples = slices.Clone(hubExamples)
+			}
+		}
+		s.w.set.Revision++
+		s.w.history[s.w.set.Revision] = s.w.set
+		s.w.mu.Unlock()
+
+		pid := addWeeklyRule(t, s)
+		s.call(t, ToolProposals, map[string]any{"action": "accept", "ids": []string{pid}})
+		p := s.w.proposed[len(s.w.proposed)-1]
+		if len(p.Cards) != 1 || string(p.Cards[0].ID) != toMe.Saved {
+			t.Fatalf("expected edit on saved card %s, got %+v", toMe.Saved, p.Cards)
+		}
+		c := p.Cards[0]
+		if c.Name != hubName {
+			t.Fatalf("weekly accept overwrote renamed card: got %q, want %q", c.Name, hubName)
+		}
+		if !slices.Equal(c.Examples, hubExamples) {
+			t.Fatalf("weekly accept overwrote hub examples: got %+v, want %+v", c.Examples, hubExamples)
+		}
+		if !strings.Contains(c.Rules, "不用表情") || !strings.Contains(c.Rules, "不要用表格") {
+			t.Fatalf("rules should keep hub rules and add accepted proposal: %q", c.Rules)
+		}
+
+		// Also verify persona_save with draft key ("to_owner") resolves to the saved hub card and preserves hub fields.
+		s.w.allow(t, len(s.w.proposed)-1)
+		s.call(t, ToolGet, map[string]any{})
+		s.call(t, ToolSave, map[string]any{
+			"cards":  []map[string]any{{"id": "to_owner", "rules": "- 只要一行结论"}},
+			"reason": "改规则但保留卡名和示例",
+		})
+		editCard := s.w.proposed[len(s.w.proposed)-1].Cards[0]
+		if string(editCard.ID) != toMe.Saved || editCard.Name != hubName || !slices.Equal(editCard.Examples, hubExamples) || editCard.Rules != "- 只要一行结论" {
+			t.Fatalf("persona_save via draft key did not preserve hub fields verbatim: %+v", editCard)
+		}
+	})
+
+	t.Run("after_rollback", func(t *testing.T) {
+		s := scanned(t)
+		s.call(t, ToolSave, map[string]any{"drafts": []string{"to_owner", "as_owner"}, "reason": "初始保存"})
+		s.w.allow(t, 0)
+		s.call(t, ToolGet, map[string]any{})
+		var toMe cards.Draft
+		s.load(t, store.Card(cards.ToOwner), &toMe)
+
+		// Capture revision 1's hub card name and examples before editing and rolling back.
+		var rev1Card wire.StyleCard
+		for _, c := range s.w.set.Cards {
+			if string(c.ID) == toMe.Saved {
+				rev1Card = c
+			}
+		}
+
+		// Revision 2: edit via draft key (mutates local draft too), then allow.
+		s.call(t, ToolSave, map[string]any{
+			"cards": []map[string]any{{
+				"id":       "to_owner",
+				"name":     "第二版名字",
+				"rules":    "- 临时第二版规则",
+				"examples": []map[string]string{{"lang": "zh-Hans", "text": "第二版示例"}},
+			}},
+			"reason": "试改第二版",
+		})
+		s.w.allow(t, 1)
+		s.call(t, ToolGet, map[string]any{})
+
+		// Revision 3: roll back to revision 1 on the hub (local draft still holds revision 2's edits).
+		s.call(t, ToolSave, map[string]any{"rollback_to": 1, "reason": "回滚到第一版"})
+		s.w.allow(t, 2)
+		s.call(t, ToolGet, map[string]any{})
+
+		// Accept a weekly proposal: hub's rolled-back name, examples and rules must win over stale local draft.
+		pid := addWeeklyRule(t, s)
+		s.call(t, ToolProposals, map[string]any{"action": "accept", "ids": []string{pid}})
+		c := s.w.proposed[len(s.w.proposed)-1].Cards[0]
+		if string(c.ID) != toMe.Saved {
+			t.Fatalf("expected saved card id %s, got %q", toMe.Saved, c.ID)
+		}
+		if c.Name != rev1Card.Name {
+			t.Fatalf("weekly accept after rollback overwrote name: got %q, want %q", c.Name, rev1Card.Name)
+		}
+		if !slices.Equal(c.Examples, rev1Card.Examples) {
+			t.Fatalf("weekly accept after rollback overwrote examples: got %+v, want %+v", c.Examples, rev1Card.Examples)
+		}
+		if !strings.Contains(c.Rules, "不用表情") || !strings.Contains(c.Rules, "不要用表格") || strings.Contains(c.Rules, "临时第二版规则") {
+			t.Fatalf("weekly accept after rollback used wrong rules: %q", c.Rules)
+		}
+	})
+}
+
+func TestSaveTimeoutAndNonBlockingReadOnlyRefresh(t *testing.T) {
+	oldTimeout := saveTimeout
+	saveTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { saveTimeout = oldTimeout })
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	w := newWorld(t)
+	var enteredOnce sync.Once
+	w.onPropose = func() {
+		enteredOnce.Do(func() { close(entered) })
+		<-release
+	}
+	s := start(t, w)
+
+	saveDone := make(chan error, 1)
+	go func() {
+		_, err := s.try(ToolSave, map[string]any{
+			"cards":  []map[string]any{{"id": "to_owner", "rules": "- 简短"}},
+			"reason": "测试超时",
+		})
+		saveDone <- err
+	}()
+
+	<-entered
+
+	// Read-only paths must skip refreshPending via TryLock and return immediately while save holds pendingMu.
+	readDone := make(chan error, 1)
+	go func() {
+		var raw json.RawMessage
+		if err := s.h.Call("ui.render", wire.UIParams{Contribution: Page, Placement: "extension_page", Locale: "en"}, &raw); err != nil {
+			readDone <- fmt.Errorf("ui.render: %w", err)
+			return
+		}
+		if _, err := s.try(ToolGet, map[string]any{}); err != nil {
+			readDone <- fmt.Errorf("persona_get: %w", err)
+			return
+		}
+		if _, err := s.try(ToolProposals, map[string]any{"action": "list"}); err != nil {
+			readDone <- fmt.Errorf("persona_proposals: %w", err)
+			return
+		}
+		readDone <- nil
+	}()
+
+	select {
+	case err := <-readDone:
+		if err != nil {
+			t.Fatalf("read-only paths failed while save in flight: %v", err)
+		}
+	case err := <-saveDone:
+		t.Fatalf("save finished (%v) before read-only paths completed", err)
+	case <-time.After(350 * time.Millisecond):
+		t.Fatal("read-only paths blocked behind an in-flight save")
+	}
+
+	// The stalled save must hit saveTimeout and release pendingMu instead of hanging indefinitely.
+	select {
+	case err := <-saveDone:
+		if err == nil || !strings.Contains(err.Error(), "deadline") {
+			t.Fatalf("stalled save = %v, want deadline exceeded error", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled save did not time out")
+	}
+
+	// After clearing the stall, pendingMu is free and a new save succeeds.
+	w.mu.Lock()
+	w.onPropose = nil
+	w.mu.Unlock()
+	unblock()
+	if _, err := s.try(ToolSave, map[string]any{
+		"cards":  []map[string]any{{"id": "to_owner", "rules": "- 恢复正常"}},
+		"reason": "超时后再次保存",
+	}); err != nil {
+		t.Fatalf("save after timeout failed: %v", err)
 	}
 }

@@ -162,8 +162,9 @@ Before asking, `persona_save` removes characters the hub refuses in card text (c
 bidi controls, zero-width spaces, BOM and tag characters — keeping ZWJ `U+200D` and ZWNJ `U+200C` for emoji sequences
 and scripts that need them — plus line and paragraph separators, blank-drawing characters, supplementary and stray
 variation selectors, and line breaks or tabs in card names) from card names, rules and examples it authors or edits
-(unchanged fields of an existing saved card are forwarded verbatim), and does not send a third proposal while two of
-its own are still waiting. The hub's refusals reach the owner in plain words, in en, zh-Hans and ja: `tone_busy`
+(when editing an already-saved card — by card id, by draft key in `cards`, or via `persona_proposals` `accept` —
+unchanged hub fields are forwarded verbatim; `drafts` explicitly proposes the local draft), and does not send a third
+proposal while two of its own are still waiting. The hub's refusals reach the owner in plain words, in en, zh-Hans and ja: `tone_busy`
 (two proposals already waiting, or one declined within the last hour: try later), `tone_too_large` (the confirmation
 card would pass 30,000 characters: save in parts), `tone_invalid` (a rule the hub refuses, such as invisible or
 blank-drawing characters, line or paragraph separators, text over a limit or a duplicate name) and `tone_conflict`

@@ -55,6 +55,9 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 	return text, err
 }
 
+// saveTimeout bounds the hub round-trips performed while holding pendingMu.
+var saveTimeout = 60 * time.Second
+
 // proposeSave validates a save, holds pendingMu across the waiting-limit check, style.propose and addPending, and
 // returns the owner-facing answer and approval id. proposalIDs ties weekly proposals to the pending save atomically.
 func (p *Plugin) proposeSave(ctx context.Context, s state, a saveArgs, proposalIDs []string) (string, string, error) {
@@ -73,14 +76,16 @@ func (p *Plugin) proposeSave(ctx context.Context, s state, a saveArgs, proposalI
 	}
 	p.pendingMu.Lock()
 	defer p.pendingMu.Unlock()
-	p.refreshPendingLocked(ctx, s)
+	callCtx, cancel := context.WithTimeout(ctx, saveTimeout)
+	defer cancel()
+	p.refreshPendingLocked(callCtx, s)
 	if n := len(waiting(loadPending(s.st))); n >= maxWaiting {
 		// The hub refuses a third waiting proposal of one extension (tone_busy): say so before asking.
 		return "", "", coded("tone_busy", s.t("save_busy"))
 	}
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
-		set, err := styleCurrent(ctx, s.hub, 0)
+		set, err := styleCurrent(callCtx, s.hub, 0)
 		if err != nil {
 			return "", "", err
 		}
@@ -88,10 +93,10 @@ func (p *Plugin) proposeSave(ctx context.Context, s state, a saveArgs, proposalI
 		if err != nil {
 			return "", "", err
 		}
-		status, err := stylePropose(ctx, s.hub, prop)
+		status, err := stylePropose(callCtx, s.hub, prop)
 		if errCode(err) == "tone_conflict" && attempt == 0 {
 			// A stale base (someone saved meanwhile) is worth one more try on the new set; a binding clash is not.
-			if now, cerr := styleCurrent(ctx, s.hub, 0); cerr == nil && now.Revision != set.Revision {
+			if now, cerr := styleCurrent(callCtx, s.hub, 0); cerr == nil && now.Revision != set.Revision {
 				last = err
 				continue
 			}
@@ -119,7 +124,7 @@ func (p *Plugin) proposeSave(ctx context.Context, s state, a saveArgs, proposalI
 			}
 		}
 		if status.Status == "applied" {
-			p.refreshPendingLocked(ctx, s)
+			p.refreshPendingLocked(callCtx, s)
 		}
 		text := s.t("save_sent", i18n.Args{"id": string(status.ApprovalID), "status": word(s.lang, "status_", string(status.Status))})
 		if note := unboundNote(s, set, prop); note != "" {
@@ -259,7 +264,13 @@ func buildProposal(s state, set wire.StyleSet, a saveArgs) (wire.StyleProposal, 
 					return prop, "", nil, err
 				}
 			}
-			c = draftCard(set, d)
+			if sid := savedID(set, d); sid != "" {
+				// Already saved on the hub: start from the hub's card verbatim so edits change only what the caller named.
+				old := byID[sid]
+				c = wire.StyleCardDraft{ID: old.ID, Name: old.Name, Rules: old.Rules, Examples: old.Examples, Voice: old.Voice, Source: old.Source, DefaultUse: old.DefaultUse}
+			} else {
+				c = draftCard(set, d)
+			}
 			drafts = append(drafts, e.ID)
 		} else {
 			old, ok := byID[e.ID]
@@ -419,15 +430,19 @@ func waiting(all []pendingSave) []pendingSave {
 	return out
 }
 
-// refreshPending follows every pending save: an allowed one is recorded in the version log, its drafts learn their
-// card ids and its proposals become applied; a declined, expired or failed one is closed.
+// refreshPending follows every pending save unless another save or refresh is already in flight, so read-only
+// paths (the page, persona_get and persona_proposals) never stall behind an in-flight save.
 func (p *Plugin) refreshPending(ctx context.Context, s state) {
 	if !s.styleOK || !s.granted["style.write"] {
 		return
 	}
-	p.pendingMu.Lock()
+	if !p.pendingMu.TryLock() {
+		return
+	}
 	defer p.pendingMu.Unlock()
-	p.refreshPendingLocked(ctx, s)
+	callCtx, cancel := context.WithTimeout(ctx, saveTimeout)
+	defer cancel()
+	p.refreshPendingLocked(callCtx, s)
 }
 
 func (p *Plugin) refreshPendingLocked(ctx context.Context, s state) {

@@ -333,11 +333,15 @@ func (w *world) answer(h *exttest.Host) {
 	})
 	h.Answer("style.propose", func(raw json.RawMessage) (any, error) {
 		w.count("style.propose")
-		if w.onPropose != nil {
-			w.onPropose()
+		w.mu.Lock()
+		onPropose := w.onPropose
+		proposeErr := w.proposeErr
+		w.mu.Unlock()
+		if onPropose != nil {
+			onPropose()
 		}
-		if w.proposeErr != nil {
-			return nil, w.proposeErr
+		if proposeErr != nil {
+			return nil, proposeErr
 		}
 		var p wire.StyleProposal
 		if err := json.Unmarshal(raw, &p); err != nil {

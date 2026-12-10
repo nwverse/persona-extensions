@@ -50,15 +50,17 @@ func baseline(st *store.Store) bool {
 	return true
 }
 
-// currentRules are the lines of a card as it stands: the saved card's rules when it was saved, else the draft's.
-func currentRules(ctx context.Context, s state, key string) ([]string, *cards.Draft) {
+// currentRules are the lines of a card as it stands: the saved card's rules when it was saved, else the draft's,
+// along with the saved hub card id when one exists.
+func currentRules(ctx context.Context, s state, key string) ([]string, *cards.Draft, string) {
 	d, _ := loadDraft(s.st, key)
-	text := ""
+	text, sid := "", ""
 	if d != nil {
 		text = d.Text()
 		if s.styleOK && s.granted["style.read"] {
 			if set, err := styleCurrent(ctx, s.hub, 0); err == nil {
 				if id := savedID(set, d); id != "" {
+					sid = id
 					for _, c := range set.Cards {
 						if string(c.ID) == id {
 							text = c.Rules
@@ -75,7 +77,7 @@ func currentRules(ctx context.Context, s state, key string) ([]string, *cards.Dr
 			out = append(out, line)
 		}
 	}
-	return out, d
+	return out, d, sid
 }
 
 // findProposals is one incremental pass over new history (at most a third of the first scan's batches).
@@ -116,7 +118,7 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 			}
 		}
 		if hasStyle(items) {
-			existing, _ := currentRules(ctx, s, cards.ToOwner)
+			existing, _, _ := currentRules(ctx, s, cards.ToOwner)
 			groups, _, _, err := group(ctx, s, scrub, append(old, items...), existing, "")
 			if err != nil {
 				return 0, err
@@ -155,7 +157,7 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 			if len(sample) < minNewLines {
 				continue
 			}
-			existing, d := currentRules(ctx, s, key)
+			existing, d, _ := currentRules(ctx, s, key)
 			if d == nil {
 				continue // this setting's card was never drafted
 			}
@@ -390,7 +392,7 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 	var edits []cardEdit
 	var summary []string
 	for _, key := range cards.Keys {
-		lines, d := currentRules(ctx, s, key)
+		lines, d, sid := currentRules(ctx, s, key)
 		if d == nil {
 			continue
 		}
@@ -418,7 +420,11 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 		if len([]rune(text)) > cards.MaxRulesRunes {
 			return "", coded("too_long", s.t("rules_too_long"))
 		}
-		edits = append(edits, cardEdit{ID: key, Rules: text})
+		targetID := key
+		if sid != "" {
+			targetID = sid
+		}
+		edits = append(edits, cardEdit{ID: targetID, Rules: text})
 	}
 	if len(edits) == 0 {
 		return "", coded("not_found", s.t("proposals_no_card"))
