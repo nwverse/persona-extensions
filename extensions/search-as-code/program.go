@@ -114,6 +114,8 @@ type ExecutionResult struct {
 	RanAt              time.Time `json:"ran_at"`
 	// Machines is how each computer of a cross-computer search answered (empty for a search of one computer).
 	Machines []MachineRun `json:"machines,omitempty"`
+	// pending is an in-memory placeholder while a render-driven search runs in the background.
+	pending bool
 }
 
 // CompileInput specifies either a raw Search-as-Code program, a recipe + query override, or a natural language query.

@@ -510,7 +510,7 @@ func TestPageShowsComputers(t *testing.T) {
 		t.Fatalf("results without computers: %s", raw)
 	}
 	for _, p := range []page{{Tab: "sources"}, {Tab: "code", Query: "quota"}, {Mode: modeHit, HitID: "m:m-3c4d/session:sess-desk-1", Query: "quota"}} {
-		v, err := a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p)}})
+		v, err := renderSettled(ctx, a, p)
 		if err != nil {
 			t.Fatal(err)
 		}

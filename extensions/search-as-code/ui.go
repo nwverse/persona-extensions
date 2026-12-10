@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ const (
 	maxShownMachines  = 50
 	maxShownRecipes   = 80
 	maxTableRows      = 100
+	backgroundScanTTL = time.Minute
 )
 
 const (
@@ -53,6 +55,8 @@ type draw struct {
 	loc   *time.Location
 	fleet *fleet // nil: no other computers
 	ctx   context.Context
+	// background starts an implicit search and immediately returns its pending placeholder.
+	background func(SearchProgram) *ExecutionResult
 }
 
 func (p *page) clean() {
@@ -85,28 +89,104 @@ func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 		return nil, &ext.Error{Code: "invalid", Message: "invalid page state"}
 	}
 	p.clean()
+	a.mu.Lock()
+	db, f := a.store, a.fleet
+	a.mu.Unlock()
 	var v *wire.View
-	err := a.db().read(func(st *State) {
-		v = a.drawer(ctx, st, r).view(p)
+	err := db.read(func(st *State) {
+		v = a.drawer(ctx, st, r, f).view(p)
 	})
 	return v, err
 }
 
-func (a *app) drawer(ctx context.Context, st *State, r *ext.UIRequest) draw {
+func (a *app) drawer(ctx context.Context, st *State, r *ext.UIRequest, f *fleet) draw {
 	loc, err := time.LoadLocation(r.TZ)
 	if err != nil {
 		loc = time.UTC
 	}
-	a.mu.Lock()
-	f := a.fleet
-	a.mu.Unlock()
 	if !f.hasRemote() {
 		f = nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return draw{st: st, now: a.now(), loc: loc, fleet: f, ctx: ctx}
+	d := draw{st: st, now: a.now(), loc: loc, fleet: f, ctx: ctx}
+	d.background = func(prog SearchProgram) *ExecutionResult {
+		return a.startBackgroundScan(st, prog)
+	}
+	return d
+}
+
+// startBackgroundScan makes rendering independent of filesystem scan latency. Only the newest implicit search may
+// populate the one-minute render cache; repeated renders of the same search share the one already running. Explicit
+// LastRun and history stay untouched, as they were when implicit searches ran synchronously during render.
+func (a *app) startBackgroundScan(st *State, prog SearchProgram) *ExecutionResult {
+	pending := &ExecutionResult{Program: prog, pending: true}
+	scan := st.scanState()
+	keyRaw, _ := json.Marshal(struct {
+		Program SearchProgram
+		State   *State
+	}{prog, scan})
+	key := string(keyRaw)
+
+	a.scanMu.Lock()
+	if run := a.background; run != nil && run.key == key {
+		if run.result != nil && a.now().Before(run.completedAt.Add(backgroundScanTTL)) {
+			result := run.result
+			a.scanMu.Unlock()
+			return result
+		}
+		if run.result == nil {
+			select {
+			case <-run.done:
+				// A superseded attempt has no cached result; a new render retries it.
+			default:
+				a.scanMu.Unlock()
+				return pending
+			}
+		}
+	}
+	run := &backgroundScan{key: key, done: make(chan struct{})}
+	a.background = run
+	a.scans.Add(1)
+	a.scanMu.Unlock()
+
+	go func() {
+		defer a.scans.Done()
+		defer close(run.done)
+		res := ExecuteProgram(scan, prog, a.now())
+		a.scanMu.Lock()
+		current := a.background == run
+		if current {
+			run.result = res
+			run.completedAt = a.now()
+		}
+		a.scanMu.Unlock()
+		if current {
+			a.mu.Lock()
+			hub := a.hub
+			a.mu.Unlock()
+			if hub != nil {
+				_ = hub.Invalidate("")
+			}
+		}
+	}()
+	return pending
+}
+
+func (a *app) invalidateBackground() {
+	a.scanMu.Lock()
+	a.background = nil
+	a.scanMu.Unlock()
+}
+
+// recordSearch records an explicit search and makes every older implicit result stale.
+func (a *app) recordSearch(db *store, res *ExecutionResult) {
+	_ = db.update(func(st *State, now time.Time) error {
+		a.invalidateBackground()
+		st.recordRun(res, now)
+		return nil
+	})
 }
 
 func (d draw) activeExecution(p page) *ExecutionResult {
@@ -130,7 +210,10 @@ func (d draw) activeExecution(p page) *ExecutionResult {
 	if err != nil {
 		prog, _ = CompileProgram(CompileInput{Scope: scope})
 	}
-	return ExecuteProgram(d.st, prog, d.now)
+	if d.background != nil {
+		return d.background(prog)
+	}
+	return &ExecutionResult{Program: prog, pending: true}
 }
 
 func (d draw) view(p page) *wire.View {
@@ -209,6 +292,16 @@ func (d draw) homeView(p page) *wire.View {
 	return v
 }
 
+func searchingSection() wire.Section {
+	return wire.Section{
+		Title: "正在搜索",
+		Items: []wire.Component{{
+			Type: wire.ComponentText, Key: "search-pending", Style: wire.TextStyleSecondary,
+			Text: "正在读取聊天记录，好了以后页面会自动显示结果。",
+		}},
+	}
+}
+
 func (d draw) resultsSections(p page, res *ExecutionResult, recipes []*Recipe) []wire.Section {
 	var secs []wire.Section
 	fresh := p.Query == "" && p.RecipeID == ""
@@ -218,6 +311,9 @@ func (d draw) resultsSections(p page, res *ExecutionResult, recipes []*Recipe) [
 	ready := readinessOf(res, d.fleet != nil)
 	if fresh || ready != readyToShow {
 		secs = append(secs, introSection())
+	}
+	if res.pending {
+		return append(secs, searchingSection())
 	}
 	// Nothing read at all: say what is missing and what to do instead of a row of zeros.
 	if ready != readyToShow {
@@ -439,6 +535,9 @@ func durationLabel(ms int64) string {
 }
 
 func (d draw) codeAndTraceSections(p page, res *ExecutionResult) []wire.Section {
+	if res.pending {
+		return []wire.Section{searchingSection()}
+	}
 	var secs []wire.Section
 
 	// 1. Step Execution Trace Table
@@ -802,6 +901,9 @@ func (d draw) sourcesSections(p page) []wire.Section {
 
 func (d draw) hitDetailView(p page) *wire.View {
 	res := d.activeExecution(p)
+	if res.pending {
+		return &wire.View{Title: "聊天详情", State: ext.EncodeState(p), Sections: []wire.Section{searchingSection()}}
+	}
 	var hit *SearchHit
 	for _, h := range res.Hits {
 		if h.ID == p.HitID {
@@ -1180,6 +1282,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			f.syncAll(ctx)
 			res.Toast = "已同步在线电脑的聊天副本"
 		}
+		a.invalidateBackground()
 		res.View, _ = a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p), TZ: r.TZ}})
 		return res, nil
 	}
@@ -1330,6 +1433,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			st.SessionDirs = splitDirs(r.Values["session_dirs"])
 			st.RepoDirs = splitDirs(r.Values["repo_dirs"])
 			st.ColdTextDirs = splitDirs(r.Values["cold_text_dirs"])
+			a.invalidateBackground()
 			res.Toast = "已保存文件夹，下次搜索就会用上"
 
 		case "open":
@@ -1345,10 +1449,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 	}
 	if pending != nil {
 		execRes := a.execute(ctx, scan, *pending, a.now())
-		_ = a.db().update(func(st *State, now time.Time) error {
-			st.recordRun(execRes, now)
-			return nil
-		})
+		a.recordSearch(a.db(), execRes)
 		if r.Action == "run-code" {
 			res.Toast = fmt.Sprintf("搜完了，找到 %d 段", execRes.TotalMatches)
 		}
@@ -1477,6 +1578,7 @@ func (a *app) runRestore(ctx context.Context, r *ext.UIRequest, p page) (*wire.A
 					n.OK, n.Path, n.Resume = true, cmp.Or(out.Path, n.Path), out.Resume
 					if st.LastRun != nil {
 						st.recordRun(ExecuteProgram(st, st.LastRun.Program, now), now)
+						a.invalidateBackground()
 					}
 				}
 				st.setRestore(n)

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,7 +35,9 @@ func TestMain(m *testing.M) {
 }
 
 func TestConformance(t *testing.T) {
-	exttest.Check(t, manifest, exttest.Serve(t, program(newApp(t.TempDir()))))
+	a := newApp(t.TempDir())
+	defer a.scans.Wait()
+	exttest.Check(t, manifest, exttest.Serve(t, program(a)))
 }
 
 func TestManifest(t *testing.T) {
@@ -244,6 +247,7 @@ scan_sessions(query="", scope="all")
 func TestUIViewsAndActionsPassCheckView(t *testing.T) {
 	sessionDir, repoDir := seedFixtures(t)
 	a := newApp(t.TempDir())
+	defer a.scans.Wait()
 	a.now = func() time.Time { return t0 }
 	_ = a.db().update(func(st *State, _ time.Time) error {
 		st.SessionDirs = []string{sessionDir}
@@ -330,6 +334,217 @@ func TestUIViewsAndActionsPassCheckView(t *testing.T) {
 	if err != nil || !saveRes.Pop {
 		t.Fatalf("save-recipe failed: %+v, %v", saveRes, err)
 	}
+}
+
+func TestUIRenderBoundedDuringSlowInitialScan(t *testing.T) {
+	sessionDir, _ := seedFixtures(t)
+	a := newApp(t.TempDir())
+	now := t0
+	a.now = func() time.Time { return now }
+	if err := a.db().update(func(st *State, _ time.Time) error {
+		st.SessionDirs = []string{sessionDir}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	startedFirst, startedSecond := make(chan struct{}), make(chan struct{})
+	releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
+	var releaseFirstOnce, releaseSecondOnce sync.Once
+	unblockFirst := func() { releaseFirstOnce.Do(func() { close(releaseFirst) }) }
+	unblockSecond := func() { releaseSecondOnce.Do(func() { close(releaseSecond) }) }
+	var hookMu sync.Mutex
+	calls := 0
+	originalDefaultDirs := defaultSessionDirs
+	defaultSessionDirs = func() []string {
+		hookMu.Lock()
+		calls++
+		n := calls
+		hookMu.Unlock()
+		switch n {
+		case 1:
+			close(startedFirst)
+			<-releaseFirst
+		case 2:
+			close(startedSecond)
+			<-releaseSecond
+		}
+		return nil // the configured test directory supplies the fixtures
+	}
+	var actionDone chan error
+	t.Cleanup(func() {
+		unblockFirst()
+		unblockSecond()
+		if actionDone != nil {
+			select {
+			case <-actionDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		a.scans.Wait()
+		defaultSessionDirs = originalDefaultDirs
+	})
+
+	type renderReply struct {
+		view *wire.View
+		err  error
+	}
+	renderAsync := func(p page) chan renderReply {
+		done := make(chan renderReply, 1)
+		go func() {
+			v, err := a.render(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p)}})
+			done <- renderReply{v, err}
+		}()
+		return done
+	}
+	awaitRender := func(done chan renderReply) *wire.View {
+		t.Helper()
+		select {
+		case reply := <-done:
+			if reply.err != nil {
+				t.Fatalf("render: %v", reply.err)
+			}
+			if err := wire.CheckView(reply.view); err != nil {
+				t.Fatalf("pending view: %v", err)
+			}
+			return reply.view
+		case <-time.After(2 * time.Second):
+			t.Fatal("UI render waited for the blocked session scan")
+			return nil
+		}
+	}
+	assertPending := func(v *wire.View, want bool) {
+		t.Helper()
+		if got := strings.Contains(viewText(v), "正在搜索"); got != want {
+			t.Fatalf("pending=%v, want %v:\n%s", got, want, viewText(v))
+		}
+	}
+	scanCalls := func() int {
+		hookMu.Lock()
+		defer hookMu.Unlock()
+		return calls
+	}
+	readOnlyActions := func(wantPending bool) {
+		t.Helper()
+		for _, tc := range []struct {
+			action, tab string
+		}{{"tab", "recipes"}, {"tab", "code"}, {"tab", "results"}, {"open", ""}, {"clear-restores", ""}} {
+			values := map[string]string{}
+			if tc.action == "tab" {
+				values["tab"] = tc.tab
+			}
+			res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+				State: ext.EncodeState(page{Tab: "results"}), Action: tc.action, Values: values,
+			}})
+			if err != nil || res == nil || res.View == nil {
+				t.Fatalf("%s %s: %+v, %v", tc.action, tc.tab, res, err)
+			}
+			if err := wire.CheckView(res.View); err != nil {
+				t.Fatalf("%s %s view: %v", tc.action, tc.tab, err)
+			}
+			assertPending(res.View, wantPending && tc.tab != "recipes")
+		}
+	}
+	navPages := []page{{Tab: "recipes"}, {Tab: "code"}, {Tab: "results"}, {Tab: "recipes"},
+		{Tab: "code"}, {Tab: "results"}, {Tab: "code"}, {Tab: "recipes"}}
+
+	first := renderAsync(page{})
+	select {
+	case <-startedFirst:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial scan did not start")
+	}
+	assertPending(awaitRender(first), true)
+	// Switching among recipes, code and results coalesces onto the same blocked scan. Read-only actions preserve it too.
+	var pending []chan renderReply
+	for _, p := range navPages {
+		done := renderAsync(p)
+		pending = append(pending, done)
+	}
+	for i, done := range pending {
+		assertPending(awaitRender(done), navPages[i].Tab != "recipes")
+	}
+	readOnlyActions(true)
+	if got := scanCalls(); got != 1 {
+		t.Fatalf("duplicate initial scans: got %d, want 1", got)
+	}
+
+	unblockFirst()
+	a.scans.Wait()
+	v, err := a.render(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(page{})}})
+	if err != nil || !hasStats(v) || strings.Contains(viewText(v), "正在搜索") {
+		t.Fatalf("settled render did not show real results: %v\n%s", err, viewText(v))
+	}
+	for _, p := range navPages {
+		v, err = a.render(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p)}})
+		if err != nil {
+			t.Fatalf("settled render %+v: %v", p, err)
+		}
+		assertPending(v, false)
+	}
+	readOnlyActions(false)
+	if got := scanCalls(); got != 1 {
+		t.Fatalf("settled navigation started a new scan: got %d calls, want 1", got)
+	}
+	_ = a.db().read(func(st *State) {
+		if st.LastRun != nil || len(st.History) != 0 {
+			t.Errorf("implicit render changed explicit run history: %+v", st.LastRun)
+		}
+	})
+
+	// Advancing the clock beyond the cache TTL starts exactly one fresh scan. Navigation still coalesces while it is
+	// blocked, and an explicit search completed before that scan finishes must not be overwritten by its stale result.
+	now = now.Add(backgroundScanTTL + time.Second)
+	second := renderAsync(page{})
+	select {
+	case <-startedSecond:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cache expiry did not start a fresh scan")
+	}
+	assertPending(awaitRender(second), true)
+	readOnlyActions(true)
+	if got := scanCalls(); got != 2 {
+		t.Fatalf("expired cache started duplicate scans: got %d, want 2", got)
+	}
+	actionDone = make(chan error, 1)
+	done := actionDone
+	go func() {
+		res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+			State: ext.EncodeState(page{}), Action: "search", Values: map[string]string{"q": "quota"},
+		}})
+		if err == nil && res.View == nil {
+			err = fmt.Errorf("explicit search returned no view")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		actionDone = nil
+		if err != nil {
+			t.Fatalf("explicit search: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("explicit search was blocked by the implicit scan")
+	}
+	assertLastQuery := func(want string) {
+		t.Helper()
+		var got string
+		_ = a.db().read(func(st *State) {
+			if st.LastRun != nil {
+				got = st.LastRun.Program.Query
+			}
+		})
+		if got != want {
+			t.Fatalf("last query %q, want %q", got, want)
+		}
+	}
+	assertLastQuery("quota")
+	if got := scanCalls(); got != 3 {
+		t.Fatalf("explicit search scan count %d, want 3", got)
+	}
+	unblockSecond()
+	a.scans.Wait()
+	assertLastQuery("quota")
 }
 
 // The Overview card reports the stored last run and never scans: the hub draws it on every visit to Overview.

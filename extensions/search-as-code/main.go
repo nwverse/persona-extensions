@@ -89,10 +89,23 @@ type app struct {
 	now   func() time.Time
 	// restores tracks the page's background restores (tests wait on it).
 	restores sync.WaitGroup
+	// scans tracks implicit render-driven searches. A render never waits for one: it draws a pending view and the
+	// completed scan invalidates the page. scanMu/background coalesce duplicate renders and reject stale results.
+	scans      sync.WaitGroup
+	scanMu     sync.Mutex
+	background *backgroundScan
 	// fleet: the computers a search fans out to (nil without a hub connection); hubURL and token: the hub's API
 	// for this extension, handed to the assistant's gated command.
 	fleet         *fleet
+	hub           *ext.Hub
 	hubURL, token string
+}
+
+type backgroundScan struct {
+	key         string
+	done        chan struct{}
+	result      *ExecutionResult
+	completedAt time.Time
 }
 
 func newApp(dir string) *app {
@@ -125,6 +138,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	var cfg configSpec
 	cfgErr := in.Config(&cfg)
 	a.hubURL, a.token = strings.TrimRight(in.Hub.URL, "/"), in.Hub.Token
+	a.hub = hub
 	if hub != nil {
 		if a.fleet == nil {
 			a.fleet = newFleet(rpcNodes{hub: hub}, &hubClient{base: a.hubURL, token: a.token, client: &http.Client{Timeout: 10 * time.Second}}, a.store.dir, cfg.Machines)
@@ -156,6 +170,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 			return nil
 		})
 	}
+	a.invalidateBackground()
 	if a.stop != nil {
 		close(a.stop)
 	}
