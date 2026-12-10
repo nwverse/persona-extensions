@@ -8,7 +8,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-func w2TestCoreCandidates(n int) []Candidate {
+func selfCardTestCoreCandidates(n int) []Candidate {
 	out := make([]Candidate, 0, n)
 	for i := 0; i < n; i++ {
 		out = append(out, Candidate{
@@ -22,12 +22,12 @@ func w2TestCoreCandidates(n int) []Candidate {
 }
 
 func TestCompileSelfCardSurfaceAndExitGatePass(t *testing.T) {
-	surf := CompileW2Surface(W2CompileInput{
+	surf := CompileSelfCardSurface(SelfCardCompileInput{
 		AsOfDay:        "2026-12-05",
 		Lang:           "en",
-		SlotInputs:     w2AllProjectedInputs(),
-		Atlas:          w2AtlasFullInput(),
-		CoreCandidates: w2TestCoreCandidates(5),
+		SlotInputs:     allProjectedSelfCardInputs(),
+		Atlas:          selfCardAtlasFullInput(),
+		CoreCandidates: selfCardTestCoreCandidates(5),
 	})
 	if surf.ResidentBytes > GateResidentBytesLimit {
 		t.Fatalf("surface resident bytes %d > %d", surf.ResidentBytes, GateResidentBytesLimit)
@@ -88,10 +88,10 @@ func TestExitGateFailureChecks(t *testing.T) {
 	}}}
 
 	t.Run("resident bytes over cap", func(t *testing.T) {
-		surf := &W2Surface{
+		surf := &SelfCardSurface{
 			AsOf: "2026-12-05", SelfCard: goodSelfCard,
 			Atlas:         &AtlasMap{Lines: []AtlasLine{{Section: "tools", Text: "guide"}}},
-			CoreRules:     w2TestCoreCandidates(2),
+			CoreRules:     selfCardTestCoreCandidates(2),
 			ResidentBytes: GateResidentBytesLimit + 1,
 			SegmentBytes:  [3]int{100, 200, 9000},
 		}
@@ -106,10 +106,10 @@ func TestExitGateFailureChecks(t *testing.T) {
 	})
 
 	t.Run("rule count over cap", func(t *testing.T) {
-		surf := &W2Surface{
+		surf := &SelfCardSurface{
 			AsOf: "2026-12-05", SelfCard: goodSelfCard,
 			Atlas:         &AtlasMap{Lines: []AtlasLine{}},
-			CoreRules:     w2TestCoreCandidates(GateResidentRulesLimit + 1),
+			CoreRules:     selfCardTestCoreCandidates(GateResidentRulesLimit + 1),
 			ResidentBytes: 1000,
 		}
 		rep := RunExitGate(surf)
@@ -123,7 +123,7 @@ func TestExitGateFailureChecks(t *testing.T) {
 	})
 
 	t.Run("atlas slot leak", func(t *testing.T) {
-		surf := &W2Surface{
+		surf := &SelfCardSurface{
 			AsOf:          "2026-12-05",
 			SelfCard:      goodSelfCard,
 			Atlas:         &AtlasMap{Lines: []AtlasLine{{Section: "timeline", Text: "2026 handle evt-synth-level-j"}}},
@@ -141,7 +141,7 @@ func TestExitGateFailureChecks(t *testing.T) {
 	})
 
 	t.Run("selfcard missing labels", func(t *testing.T) {
-		surf := &W2Surface{
+		surf := &SelfCardSurface{
 			AsOf: "2026-12-05",
 			SelfCard: &SelfCard{Lines: []SelfCardLine{
 				{Slot: "identity.name", Qual: "caliber", SourceLabel: "typed · 2026-11", Text: "Name: Theta (caliber; typed · 2026-11)"},
@@ -176,17 +176,17 @@ func TestPageWithSelfCardPaginationAndOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := stStore.S
-	surf := CompileW2Surface(W2CompileInput{
+	surf := CompileSelfCardSurface(SelfCardCompileInput{
 		AsOfDay:        "2026-12-05",
 		Lang:           "en",
-		SlotInputs:     w2AllProjectedInputs(),
-		Atlas:          w2AtlasFullInput(),
-		CoreCandidates: w2TestCoreCandidates(5),
+		SlotInputs:     allProjectedSelfCardInputs(),
+		Atlas:          selfCardAtlasFullInput(),
+		CoreCandidates: selfCardTestCoreCandidates(5),
 	})
 
 	// First page with a small limit: only the top self-card surface standing entries.
 	res, _, err := HubPageWithContext(context.Background(), st, nil, nil, Params{
-		Contribution: "memory", Limit: 5, AsOfDay: "2026-12-05", W2: surf,
+		Contribution: "memory", Limit: 5, AsOfDay: "2026-12-05", SelfCardSurface: surf,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +209,7 @@ func TestPageWithSelfCardPaginationAndOrder(t *testing.T) {
 	for _, e := range res.Entries {
 		seen[e.ID] = true
 	}
-	p := Params{Contribution: "memory", Limit: 5, AsOfDay: "2026-12-05", W2: surf}
+	p := Params{Contribution: "memory", Limit: 5, AsOfDay: "2026-12-05", SelfCardSurface: surf}
 	p.After = res.After
 	pages := 1
 	for {

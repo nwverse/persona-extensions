@@ -297,7 +297,7 @@ func TestSelectCore15HardFloorKeepsPinnedFirst(t *testing.T) {
 // must pass.
 func TestHardFloorScenarioPassesSelfCardExitGate(t *testing.T) {
 	got := SelectCore15(hfScenario())
-	surf := CompileW2Surface(W2CompileInput{
+	surf := CompileSelfCardSurface(SelfCardCompileInput{
 		AsOfDay:        "2026-12-06",
 		Lang:           "en",
 		SlotInputs:     nil,

@@ -249,9 +249,9 @@ func (a *app) invalidateMemoryCaches() {
 	memsrc.ClearPagePoolCache()
 	// Drop the process-local self-card/atlas freeze dedup cache; the on-disk freeze ledger
 	// and frozen surface remain the durable same-day snapshot.
-	a.w2FreezeMu.Lock()
-	a.w2FreezeCache = nil
-	a.w2FreezeMu.Unlock()
+	a.selfCardFreezeMu.Lock()
+	a.selfCardFreezeCache = nil
+	a.selfCardFreezeMu.Unlock()
 	a.clearWireApplicabilityAudit()
 }
 
@@ -994,11 +994,11 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	// nucleus), frozen per day with C0/C1 correction break. Off by default;
 	// when disabled the self-card surface field stays nil and the standard path runs unchanged.
 	if a.selfcardAtlasEnabled() && a.c != nil && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != "" {
-		surface, err := a.w2FrozenSurfaceWithClaims(eff, asOfDay, extras, memGen, claimsIn, active)
+		surface, err := a.frozenSelfCardSurfaceWithClaims(eff, asOfDay, extras, memGen, claimsIn, active)
 		if err != nil {
 			log.Printf("enkeep-memory: selfcard_atlas surface build failed; serving the standard standing set: %v", err)
 		} else {
-			p.W2 = surface
+			p.SelfCardSurface = surface
 		}
 	}
 	res, counts, err := memsrc.HubPageWithContext(ctx, eff, snap.Profile, extras, p)
@@ -1042,7 +1042,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	// Keep WireApplicability intact so warm builds the wireBacking=true poolBase
 	// reused by the first self-card surface read; only gate audit board publication when
 	// selfcard_atlas is active so status lists only Hub-serving pools.
-	w2Serving := a.selfcardAtlasEnabled() && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != ""
+	selfCardServing := a.selfcardAtlasEnabled() && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != ""
 	wp := memsrc.Params{
 		Contribution:      memorySourceID,
 		Limit:             1,
@@ -1073,7 +1073,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		}
 	}
 	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, wp)
-	if err == nil && active && !w2Serving && counts.WireAudit != nil {
+	if err == nil && active && !selfCardServing && counts.WireAudit != nil {
 		a.recordWireApplicabilityAudit(auditEpoch, snap.Seq, wireApplicabilityPoolKey(wp), counts.WireAudit)
 	}
 }
@@ -1168,9 +1168,9 @@ func (a *app) memoryReading() string {
 // selfcard_atlas (default false); with it off none of this runs on the read
 // path.
 
-// w2FlagSettleV2W0Retired mirrors curate.flagSettleV2W0Retired (unexported in the curate package):
+// selfCardFlagSettleV2TransitionSeedRetired mirrors curate.flagSettleV2TransitionSeedRetired (unexported in the curate package):
 // a transition seed retired by the v2 pass must never re-enter the self-card projection.
-const w2FlagSettleV2W0Retired = "settle_v2:w0_seed_retired"
+const selfCardFlagSettleV2TransitionSeedRetired = "settle_v2:w0_seed_retired"
 
 // selfcardAtlasEnabled resolves the selfcard_atlas switch with the same nil-safe receiver
 // convention as standingProfile.
@@ -1255,7 +1255,7 @@ type wireAuditBoard struct {
 
 func wireApplicabilityPoolKey(p memsrc.Params) string {
 	surface := "standard"
-	if p.W2 != nil && len(p.W2.Entries) > 0 {
+	if p.SelfCardSurface != nil && len(p.SelfCardSurface.Entries) > 0 {
 		surface = "w2"
 	}
 	profile := memsrc.NormalizeStandingProfile(p.StandingProfile)
@@ -1442,16 +1442,16 @@ func (a *app) wireApplicabilityStatusLine() string {
 		reincluded, snapSeq, strings.Join(segs, "; "))
 }
 
-// w2SlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only
+// selfCardSlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only
 // self-card projection: deleted entries, v2-retired transition seeds, entries whose last verdict
 // is wrong and non-live rows are excluded so counter-examples cannot reach the
 // self card.
-func w2SlotEntryEligible(e *entry.Entry) bool {
+func selfCardSlotEntryEligible(e *entry.Entry) bool {
 	if e == nil || e.Deleted {
 		return false
 	}
 	for _, f := range e.Flags {
-		if f == w2FlagSettleV2W0Retired {
+		if f == selfCardFlagSettleV2TransitionSeedRetired {
 			return false
 		}
 	}
@@ -1461,10 +1461,10 @@ func w2SlotEntryEligible(e *entry.Entry) bool {
 	return e.Live()
 }
 
-// w2IsSelfCoreSlot reports whether a canonical slot key is one of the locked 15
+// isSelfCardCoreSlot reports whether a canonical slot key is one of the locked 15
 // user "self" core rows. Namespaced keys such as "person:x|career.level" stay
 // isolated generic slots even when the bare attribute matches.
-func w2IsSelfCoreSlot(slot string) bool {
+func isSelfCardCoreSlot(slot string) bool {
 	canon := settle.CanonicalSlotKey(slot)
 	ns, bare := "", canon
 	if i := strings.Index(canon, "|"); i >= 0 {
@@ -1477,12 +1477,12 @@ func w2IsSelfCoreSlot(slot string) bool {
 	return ok
 }
 
-// w2CoreCorrectionSeq counts append-only freeze-breaking correction-log events
+// selfCardCoreCorrectionSeq counts append-only freeze-breaking correction-log events
 // touching the user's self core slots: explicit correct (C1), tombstone and
 // untombstone governance events. Ordinary typed chat fluctuations never append
 // to corrections.jsonl, so they do not advance this sequence; the companion
 // memsrc.CoreCorrectionSignature narrows the content break to C0/C1 currents.
-func w2CoreCorrectionSeq(dir string) int {
+func selfCardCoreCorrectionSeq(dir string) int {
 	evs, _, err := store.LoadCorrections(dir)
 	if err != nil {
 		return 0
@@ -1494,16 +1494,16 @@ func w2CoreCorrectionSeq(dir string) int {
 		default:
 			continue
 		}
-		if w2IsSelfCoreSlot(ev.Slot) {
+		if isSelfCardCoreSlot(ev.Slot) {
 			n++
 		}
 	}
 	return n
 }
 
-// w2SortedEntryIDs returns the state's entry IDs in sorted order for
+// sortedSelfCardEntryIDs returns the state's entry IDs in sorted order for
 // deterministic projection.
-func w2SortedEntryIDs(st *store.State) []string {
+func sortedSelfCardEntryIDs(st *store.State) []string {
 	if st == nil {
 		return nil
 	}
@@ -1515,9 +1515,9 @@ func w2SortedEntryIDs(st *store.State) []string {
 	return ids
 }
 
-// w2YearPrefix returns the four-digit year prefix of a YYYY/YYYY-MM/YYYY-MM-DD
+// selfCardYearPrefix returns the four-digit year prefix of a YYYY/YYYY-MM/YYYY-MM-DD
 // date string, or "" when absent/malformed.
-func w2YearPrefix(d string) string {
+func selfCardYearPrefix(d string) string {
 	d = strings.TrimSpace(d)
 	if len(d) < 4 {
 		return ""
@@ -1530,23 +1530,23 @@ func w2YearPrefix(d string) string {
 	return d[:4]
 }
 
-// w2SlotInputsFromStateWithSharedClaims runs the pure settler once per locked
+// selfCardSlotInputsFromStateWithSharedClaims runs the pure settler once per locked
 // core slot over the eligible slot-resolved entries, reusing
 // curate.ResolveEntrySlot (the same single resolver as the daily bridge and the
 // correction writer) and curate.EntryToSettleRecord*. Under claims_read=on,
 // entries failing exitline.CheckSynthesisSources (expired, NoSend, user-grade
 // partial exclusions, or pure-seed limited place scope) are omitted from the
 // synthesized self-card regardless of wire applicability, and recorded in audit.
-func w2SlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, claimsIn sharedClaimsInput, audit *exitline.SynthesisFilterAudit) []memsrc.SelfCardSlotInput {
+func selfCardSlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, claimsIn sharedClaimsInput, audit *exitline.SynthesisFilterAudit) []memsrc.SelfCardSlotInput {
 	corrections, _, _ := store.LoadCorrections(dir)
 	useClaims := claimsIn.Mode == curate.ClaimsReadOn && claimsIn.Source != nil && claimsIn.Source.Active()
 	type group struct {
 		recs []settle.Record
 	}
 	groups := map[string]*group{}
-	for _, id := range w2SortedEntryIDs(st) {
+	for _, id := range sortedSelfCardEntryIDs(st) {
 		e := st.Entries[id]
-		if !w2SlotEntryEligible(e) {
+		if !selfCardSlotEntryEligible(e) {
 			continue
 		}
 		// rule/trait keep the legacy promotion channel and never project to the
@@ -1599,10 +1599,10 @@ func w2SlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, cla
 	return inputs
 }
 
-// w2RuleClusters groups active ledger rules into at most 10 cluster directory
+// selfCardRuleClusters groups active ledger rules into at most 10 cluster directory
 // rows (cluster name + count; never rule body). Global rules group by
 // guardrail/permission polarity; project/runtime-scoped rules group by scope.
-func w2RuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleCluster {
+func selfCardRuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleCluster {
 	type acc struct {
 		name  string
 		count int
@@ -1711,14 +1711,14 @@ func w2RuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleCluster {
 	return out
 }
 
-// buildW2AtlasInput projects the value-free atlas source data from state,
+// buildSelfCardAtlasInput projects the value-free atlas source data from state,
 // overview and ledger. Every dynamic field is counts, stable IDs/handles or
 // controlled category placeholders; the memsrc builder applies the value-leak
 // substring defense against the settled core values.
-func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, lang string) memsrc.AtlasInput {
+func buildSelfCardAtlasInput(st *store.State, ov *overview.State, led *ledger.State, lang string) memsrc.AtlasInput {
 	in := memsrc.AtlasInput{Lang: lang}
 	if st == nil {
-		in.RuleClusters = w2RuleClusters(led, lang)
+		in.RuleClusters = selfCardRuleClusters(led, lang)
 		return in
 	}
 
@@ -1740,19 +1740,19 @@ func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, l
 		}
 		return g
 	}
-	for _, id := range w2SortedEntryIDs(st) {
+	for _, id := range sortedSelfCardEntryIDs(st) {
 		e := st.Entries[id]
 		if e == nil || e.Deleted {
 			continue
 		}
 		touched := map[string]bool{}
 		for _, d := range []string{e.First, e.Last} {
-			if y := w2YearPrefix(d); y != "" {
+			if y := selfCardYearPrefix(d); y != "" {
 				touched[y] = true
 			}
 		}
 		for _, ev := range e.Evidence {
-			if y := w2YearPrefix(ev.Day); y != "" {
+			if y := selfCardYearPrefix(ev.Day); y != "" {
 				touched[y] = true
 				getYear(y).raw++
 			}
@@ -1886,15 +1886,15 @@ func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, l
 	}
 
 	// 4. Rule-cluster directory.
-	in.RuleClusters = w2RuleClusters(led, lang)
+	in.RuleClusters = selfCardRuleClusters(led, lang)
 	return in
 }
 
-// w2FreezeCacheEntry is the process-local dedup of one frozen self-card/atlas surface for a
+// selfCardFreezeCacheEntry is the process-local dedup of one frozen self-card/atlas surface for a
 // freeze key (natural day + core correction sequence + memory-cache generation).
-type w2FreezeCacheEntry struct {
+type selfCardFreezeCacheEntry struct {
 	key     string
-	surface *memsrc.W2Surface
+	surface *memsrc.SelfCardSurface
 }
 
 // memCacheGeneration returns the monotonic memory-cache generation under its
@@ -1909,22 +1909,22 @@ func (a *app) memCacheGeneration() uint64 {
 	return a.memCache.gen
 }
 
-// w2FrozenSurface compiles the self-card/atlas surface for the current state and applies the
+// frozenSelfCardSurface compiles the self-card/atlas surface for the current state and applies the
 // once-per-day freeze gate. Concurrent memory.entries pages serialize on
-// w2FreezeMu and reuse the process-local cache for the same freeze key, so a
+// selfCardFreezeMu and reuse the process-local cache for the same freeze key, so a
 // 38-page hub read compiles once instead of 38 times and cannot race the freeze
 // sidecars. Only the first call per key compiles and persists; a new day, a
 // new core C0/C1 correction event, or a cache invalidation is a cache miss.
-func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra) (*memsrc.W2Surface, error) {
+func (a *app) frozenSelfCardSurface(st *store.State, day string, extras []memsrc.Extra) (*memsrc.SelfCardSurface, error) {
 	memGen := a.memCacheGeneration()
 	claimsIn := a.claimsInputForState(st)
 	wireActive, _ := a.wireApplicabilityFlags()
-	return a.w2FrozenSurfaceWithClaims(st, day, extras, memGen, claimsIn, wireActive)
+	return a.frozenSelfCardSurfaceWithClaims(st, day, extras, memGen, claimsIn, wireActive)
 }
 
-func (a *app) w2FrozenSurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, memGen uint64, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.W2Surface, error) {
+func (a *app) frozenSelfCardSurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, memGen uint64, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.SelfCardSurface, error) {
 	dir := strings.TrimSpace(a.c.St.Dir)
-	corrSeq := w2CoreCorrectionSeq(dir)
+	corrSeq := selfCardCoreCorrectionSeq(dir)
 	crMode := claimsIn.Mode
 	var corrSize, corrMod int64
 	corrVer := ""
@@ -1939,39 +1939,39 @@ func (a *app) w2FrozenSurfaceWithClaims(st *store.State, day string, extras []me
 	}
 	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(memGen, 10) + "|" + crMode + "|" + strconv.FormatInt(corrSize, 10) + "|" + strconv.FormatInt(corrMod, 10) + "|" + corrVer + wireTag
 
-	a.w2FreezeMu.Lock()
-	defer a.w2FreezeMu.Unlock()
-	if a.w2FreezeCache != nil && a.w2FreezeCache.key == cacheKey && a.w2FreezeCache.surface != nil {
-		return a.w2FreezeCache.surface, nil
+	a.selfCardFreezeMu.Lock()
+	defer a.selfCardFreezeMu.Unlock()
+	if a.selfCardFreezeCache != nil && a.selfCardFreezeCache.key == cacheKey && a.selfCardFreezeCache.surface != nil {
+		return a.selfCardFreezeCache.surface, nil
 	}
 
-	served, err := a.compileAndFreezeW2SurfaceWithClaims(st, day, extras, dir, corrSeq, claimsIn, wireActive)
+	served, err := a.compileAndFreezeSelfCardSurfaceWithClaims(st, day, extras, dir, corrSeq, claimsIn, wireActive)
 	if err != nil {
 		return nil, err
 	}
 	// Cache only if no invalidation (e.g. concurrent UpdateConfig) bumped gen
 	// while this request was compiling, preventing stale surface cache poisoning.
 	if a.memCacheGeneration() == memGen {
-		a.w2FreezeCache = &w2FreezeCacheEntry{key: cacheKey, surface: served}
+		a.selfCardFreezeCache = &selfCardFreezeCacheEntry{key: cacheKey, surface: served}
 	}
 	return served, nil
 }
 
-// compileAndFreezeW2SurfaceWithClaims runs the full deterministic projection
+// compileAndFreezeSelfCardSurfaceWithClaims runs the full deterministic projection
 // using the request's single pre-captured claimsIn snapshot and applies the
-// durable freeze ledger/sidecar decision. The caller holds w2FreezeMu.
-func (a *app) compileAndFreezeW2SurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, dir string, corrSeq int, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.W2Surface, error) {
+// durable freeze ledger/sidecar decision. The caller holds selfCardFreezeMu.
+func (a *app) compileAndFreezeSelfCardSurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, dir string, corrSeq int, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.SelfCardSurface, error) {
 	lang := a.prefLang()
-	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, day, claimsIn, nil)
+	slotInputs := selfCardSlotInputsFromStateWithSharedClaims(st, dir, day, claimsIn, nil)
 	var ovSnap *overview.State
 	if a.ov != nil {
 		ovSnap = a.ov.Snapshot()
 	}
-	atlasIn := buildW2AtlasInput(st, ovSnap, a.ledgerSnapshot(), lang)
+	atlasIn := buildSelfCardAtlasInput(st, ovSnap, a.ledgerSnapshot(), lang)
 	compileOpts := newResidentCompileOptions(day, memsrc.StandingProfileCore15, claimsIn)
 	compileOpts.WireApplicabilityActive = wireActive
 	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, compileOpts)
-	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
+	surf := memsrc.CompileSelfCardSurface(memsrc.SelfCardCompileInput{
 		AsOfDay:        day,
 		Lang:           lang,
 		SlotInputs:     slotInputs,
