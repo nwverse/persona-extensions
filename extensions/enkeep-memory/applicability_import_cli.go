@@ -203,12 +203,14 @@ type applicabilityImportReport struct {
 	Entries          []applicabilityImportEntryRow `json:"entries"`
 	// ShownToHidden lists entries carried before and not after, so a reviewer
 	// can check that nothing outside the intended set stopped showing.
-	ShownToHidden  []string                           `json:"shown_to_hidden"`
-	Mismatches     []applicabilityImportMismatch      `json:"mismatches"`
-	SkippedTargets []applicabilityImportSkippedTarget `json:"skipped_targets,omitempty"`
-	LogIssues      int                                `json:"log_issues"`
-	PairIssues     int                                `json:"pair_issues"`
-	Notes          []string                           `json:"notes,omitempty"`
+	ShownToHidden   []string                           `json:"shown_to_hidden"`
+	Mismatches      []applicabilityImportMismatch      `json:"mismatches"`
+	SkippedTargets  []applicabilityImportSkippedTarget `json:"skipped_targets,omitempty"`
+	BackupPath      string                             `json:"backup_path,omitempty"`
+	BackupRotatedTo string                             `json:"backup_rotated_to,omitempty"`
+	LogIssues       int                                `json:"log_issues"`
+	PairIssues      int                                `json:"pair_issues"`
+	Notes           []string                           `json:"notes,omitempty"`
 }
 
 func applicabilityImportCmd(args []string) error {
@@ -322,6 +324,15 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		newEvents, skippedEventRows, skippedTargets, err = buildApplicabilityBatch(spec, at, existing, st, ovSt, src, labels, entryOf)
 		if err != nil {
 			return nil, err
+		}
+		skippedRevokes := 0
+		for _, row := range skippedEventRows {
+			if row.Type == string(settle.ApplicabilityRevoke) {
+				skippedRevokes++
+			}
+		}
+		if skippedRevokes > 0 {
+			notes = append(notes, fmt.Sprintf("%d batch revoke_applicability event(s) targeted inactive entries/carriers and were skipped; use -revoke <event-id> to revoke existing log events on inactive targets", skippedRevokes))
 		}
 	}
 
@@ -519,9 +530,13 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		rep.Skipped = totalInputs
 		return rep, fmt.Errorf("%d expectation(s) do not hold; nothing was written", len(rep.Mismatches))
 	}
-	written, _, err := store.AppendApplicabilityCorrections(dir, toAdd)
+	written, _, bakRes, err := store.AppendApplicabilityCorrectionsWithPreImportBackup(dir, toAdd, now)
 	if err != nil {
 		return nil, err
+	}
+	if bakRes.Created {
+		rep.BackupPath = bakRes.Path
+		rep.BackupRotatedTo = bakRes.RotatedTo
 	}
 	pw, _, err := store.AppendApplicabilityPairs(dir, pairsToAdd)
 	if err != nil {

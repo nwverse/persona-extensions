@@ -926,3 +926,71 @@ func TestRuntimeCarrierAliasCacheDeterministicAndSingleSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// TestApplicabilityStripImportCLIEndToEnd exercises runApplicabilityStrip
+// preview and -apply end-to-end against a real applicability-import batch
+// containing whole_system: true lines plus regular non-import lines.
+func TestApplicabilityStripImportCLIEndToEnd(t *testing.T) {
+	fixedImportClock(t)
+	dir := buildApplicabilityImportFixture(t)
+
+	reg := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T09:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "synth-3",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-reg", Day: "2026-12-06"},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{reg}); err != nil {
+		t.Fatal(err)
+	}
+	in := map[string]any{
+		"events": []map[string]any{{
+			"label":        "ws-u",
+			"entry":        "synth-60",
+			"type":         "not_applicable_here",
+			"dimension":    "place",
+			"place":        map[string]any{"system": "persona"},
+			"whole_system": true,
+			"by":           "user",
+			"basis":        userBasis("chats/synth-ws-cli"),
+			"reason":       "explicit whole-system exclusion",
+		}},
+	}
+	impRep, err := runApplicabilityImport(applicabilityImportOpts{
+		StateDir:   dir,
+		ClaimsRead: curate.ClaimsReadOn,
+		Apply:      true,
+		InputPath:  writeSynthJSON(t, in),
+	})
+	if err != nil {
+		t.Fatalf("runApplicabilityImport: %v", err)
+	}
+	if impRep.BackupPath == "" {
+		t.Fatalf("expected BackupPath populated on first whole_system import")
+	}
+
+	if _, err := runApplicabilityStrip(applicabilityStripOpts{StateDir: dir, Apply: true, DryRun: true}); err == nil {
+		t.Fatalf("expected error when both -apply and -dry-run are passed")
+	}
+	preview, err := runApplicabilityStrip(applicabilityStripOpts{StateDir: dir})
+	if err != nil {
+		t.Fatalf("runApplicabilityStrip preview: %v", err)
+	}
+	if preview.Mode != "dry_run" || preview.StrippedTotal != 1 || preview.StrippedUserByGroup["synth-60"] != 1 || preview.Warning == "" {
+		t.Fatalf("unexpected strip preview: %+v", preview)
+	}
+	applied, err := runApplicabilityStrip(applicabilityStripOpts{StateDir: dir, Apply: true})
+	if err != nil {
+		t.Fatalf("runApplicabilityStrip apply: %v", err)
+	}
+	if applied.Mode != "apply" || applied.KeptLines != 1 || applied.StrippedTotal != 1 {
+		t.Fatalf("unexpected strip apply report: %+v", applied)
+	}
+	evs, issues, ok, err := store.LoadApplicabilityCorrectionsStrict(dir)
+	if err != nil || !ok || len(issues) != 0 || len(evs) != 1 || evs[0].ID != reg.ID {
+		t.Fatalf("post-strip log = ok:%v issues:%+v evs:%+v err:%v", ok, issues, evs, err)
+	}
+}
