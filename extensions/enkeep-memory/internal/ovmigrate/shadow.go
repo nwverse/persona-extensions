@@ -290,7 +290,7 @@ func Evaluate(st *store.State, before *ledger.State, mig *Result, pol ledger.Pol
 			ch.I1BypassLegacy++
 		}
 	}
-	// Scheme A rules (qualified before the migration) covered away from the standing set.
+	// Automatic standing promotion rules (qualified before the migration) covered away from the standing set.
 	qualified := map[string]bool{}
 	if before != nil {
 		for id, r := range before.Rules {

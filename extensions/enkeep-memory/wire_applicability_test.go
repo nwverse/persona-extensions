@@ -1014,13 +1014,13 @@ func TestAppWireApplicabilityAuditTracksPoolsSeparatelyAndMonotonicSnapshots(t *
 	}
 }
 
-// TestAppWireApplicabilityStatusExcludesNonServingPoolWhenW2Active verifies
-// that when selfcard_atlas (W2 surface) is enabled, warmMemoryPoolForSnapshot
-// still warms the shared wireBacking=true poolBase (so the first real W2 read
+// TestAppWireApplicabilityStatusExcludesNonServingPoolWhenSelfcardAtlasActive verifies
+// that when selfcard_atlas is enabled, warmMemoryPoolForSnapshot
+// still warms the shared wireBacking=true poolBase (so the first self-card surface read
 // hits the poolBase cache with zero cold rebuild) while skipping audit board
 // publication for the non-serving standard pool so enkeep_rerun_status lists
-// only the w2 pool actually served to the Hub.
-func TestAppWireApplicabilityStatusExcludesNonServingPoolWhenW2Active(t *testing.T) {
+// only the self-card pool actually served to the Hub.
+func TestAppWireApplicabilityStatusExcludesNonServingPoolWhenSelfcardAtlasActive(t *testing.T) {
 	t.Setenv(curate.WireApplicabilityEnv, "")
 	t.Setenv(curate.SelfcardAtlasEnv, "")
 	memsrc.ClearPagePoolCache()
@@ -1047,24 +1047,24 @@ func TestAppWireApplicabilityStatusExcludesNonServingPoolWhenW2Active(t *testing
 		t.Fatalf("warm must build poolBase once: before=%d after=%d", buildsBefore, buildsAfterWarm)
 	}
 	if _, poolsBefore := a.latestWireApplicabilityPoolAudits(); len(poolsBefore) != 0 {
-		t.Fatalf("warm under W2 must not record non-serving pool, got %+v", poolsBefore)
+		t.Fatalf("warm under selfcard_atlas must not record non-serving pool, got %+v", poolsBefore)
 	}
 	if stBefore := a.wireApplicabilityStatusLine(); strings.Contains(stBefore, "standard/") || !strings.Contains(stBefore, "no snapshot evaluated yet") {
-		t.Fatalf("unexpected pre-serve status under W2: %q", stBefore)
+		t.Fatalf("unexpected pre-serve status under selfcard_atlas: %q", stBefore)
 	}
 
-	// First real Hub W2 page hits the warmed poolBase (zero additional cold
+	// First Hub self-card surface page hits the warmed poolBase (zero additional cold
 	// poolBase build) and records only the serving w2/legacy/4096B pool.
 	if _, _, err := a.memoryPage(memsrc.Params{
 		Contribution:  memorySourceID,
 		Limit:         20,
 		ResidentBytes: 4096,
 	}); err != nil {
-		t.Fatalf("memoryPage under W2: %v", err)
+		t.Fatalf("memoryPage under selfcard_atlas: %v", err)
 	}
 	_, _, buildsAfterServe := memsrc.PagePoolCacheStats()
 	if buildsAfterServe != buildsAfterWarm {
-		t.Fatalf("first real W2 read missed warmed poolBase cache: afterWarm=%d afterServe=%d", buildsAfterWarm, buildsAfterServe)
+		t.Fatalf("first self-card surface read missed warmed poolBase cache: afterWarm=%d afterServe=%d", buildsAfterWarm, buildsAfterServe)
 	}
 	seqW2, poolsW2 := a.latestWireApplicabilityPoolAudits()
 	if seqW2 != 1 || len(poolsW2) != 1 || poolsW2[0].Pool != "w2/legacy/4096B" {
@@ -1083,7 +1083,7 @@ func TestAppWireApplicabilityStatusExcludesNonServingPoolWhenW2Active(t *testing
 	}
 	stAfter := a.wireApplicabilityStatusLine()
 	if !strings.Contains(stAfter, "w2/legacy/4096B:") || strings.Contains(stAfter, "standard/") {
-		t.Fatalf("status under W2 must list only w2/legacy/4096B, got %q", stAfter)
+		t.Fatalf("status under selfcard_atlas must list only w2/legacy/4096B, got %q", stAfter)
 	}
 }
 

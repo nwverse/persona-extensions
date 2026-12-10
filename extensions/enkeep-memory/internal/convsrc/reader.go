@@ -48,7 +48,7 @@ var ErrReadRefused = kbsrc.ErrReadRefused
 // Origins of a conversation opened directly by the user: in the app, with a channel's /new, or from a space
 // extension (space-conversations). Spawned supervisor conversations and space-tagged interactive task conversations
 // (such as health workout debriefs) are additionally admitted when they contain genuine human RoleUser turns,
-// filtering out pure automated relays and task templates (v0.5 P0-3).
+// filtering out pure automated relays and task templates.
 var userOrigins = []string{"user", "channel", "extension"}
 
 // UserOrigin says whether a conversation of this origin was opened directly by the user.

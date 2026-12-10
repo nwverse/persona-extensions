@@ -18,7 +18,7 @@ func legacy054WouldPromote(r *LedgerRule) bool {
 
 func buildRollbackFixture() *State {
 	s := NewState()
-	// Scheme A candidate: one legacy distinct day, three hydrated ISO weeks and two scene types.
+	// Automatic standing promotion candidate: one legacy distinct day, three hydrated ISO weeks and two scene types.
 	s.Rules["lr-prop-a"] = &LedgerRule{
 		ID: "lr-prop-a", Kind: KindRule, Scope: "global",
 		Text: "Verify harvest weights before pricing baskets", Status: StatusProposed, Origin: OriginExtracted,

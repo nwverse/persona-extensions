@@ -65,7 +65,7 @@ func TestSliceDropsRuleFirstSeenAfterCutoff(t *testing.T) {
 }
 
 // 4B: undated scene types and the promotion basis written over the full history are dropped and recounted from
-// the sliced state, so post-cutoff scenes cannot carry Scheme A's two-scene gate.
+// the sliced state, so post-cutoff scenes cannot satisfy the automatic standing promotion two-scene gate.
 func TestSliceRecountsSceneTypesBeforeCutoff(t *testing.T) {
 	e := pr9Entry("i-sc", "2026-10-05",
 		pr7Ev("2026-10-05", entry.SrcAssistant, "chats/a", entry.AuthDirectSelfStatement),
@@ -110,7 +110,7 @@ func TestSliceRecountsSceneTypesBeforeCutoff(t *testing.T) {
 		t.Fatalf("provenance on the day still counts a post-cutoff scene: %v", prov.SceneTypes)
 	}
 	if ok, _, _ := out.MeetsSchemeA(r, daySt, prevDay(pr9Cutoff)); ok {
-		t.Fatal("one scene type before the cutoff must not satisfy Scheme A")
+		t.Fatal("one scene type before the cutoff must not satisfy the automatic standing promotion gate")
 	}
 	if src := ls.Rules["lr-sc"]; len(src.HydratedSceneTypes) != 2 || len(src.PromotionBasis.SceneTypes) != 2 {
 		t.Fatal("slicing mutated the source ledger")
@@ -262,10 +262,10 @@ func TestSliceFiltersMemberSummaryLedgerLeavesBeforeCutoff(t *testing.T) {
 				t.Fatalf("sliced provenance leaked post-cutoff cold leaf: days=%v scenes=%v", prov.Days, prov.SceneTypes)
 			}
 			if ok, _, _ := ls.MeetsSchemeA(r, tc.sliced, prevDay(pr9Cutoff)); ok {
-				t.Fatal("single pre-cutoff scene type must not satisfy Scheme A before cutoff")
+				t.Fatal("single pre-cutoff scene type must not satisfy the automatic standing promotion gate before cutoff")
 			}
 			if ok, _, why := ls.MeetsSchemeA(r, st, "2026-11-15"); !ok {
-				t.Fatalf("unsliced state with pre+post cutoff scenes should satisfy Scheme A, blocked by %q", why)
+				t.Fatalf("unsliced state with pre+post cutoff scenes should satisfy the automatic standing promotion gate, blocked by %q", why)
 			}
 		})
 	}
