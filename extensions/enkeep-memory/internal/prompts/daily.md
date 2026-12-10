@@ -86,8 +86,8 @@ interaction or judgement.
 
 The unit is the whole session day (or the admitted window). Read every line of the unit before producing any item, and apply these three filters inside this single extraction:
 
-1. **Whole-window self-repair (G9).** When the same speaker corrects themself on the spot — a withdrawn half-sentence ("不是周三……我是说周四", "搞错了，应该是另一个名字"), a restart, or a later turn by the same person that supersedes an earlier wording — emit ONLY the final wording as the observation or value. Never emit the retracted first half as its own item and never keep both versions as separate entries. When the final wording explicitly frames the result as a change from an old value to a new value, set `chg: true`. Different speakers are different sources: keep each speaker's final statement under its own attribution; never merge one person's correction into another person's line.
-2. **Context isolation (G10).** Tag every observation with `ctx`:
+1. **Whole-window self-repair.** When the same speaker corrects themself on the spot — a withdrawn half-sentence ("不是周三……我是说周四", "搞错了，应该是另一个名字"), a restart, or a later turn by the same person that supersedes an earlier wording — emit ONLY the final wording as the observation or value. Never emit the retracted first half as its own item and never keep both versions as separate entries. When the final wording explicitly frames the result as a change from an old value to a new value, set `chg: true`. Different speakers are different sources: keep each speaker's final statement under its own attribution; never merge one person's correction into another person's line.
+2. **Context isolation.** Tag every observation with `ctx`:
    - `real` (the default when absent): the speaker states something as fact about themself, their work or the world;
    - `hypothetical`: a supposition, a scenario, a "what if" or a conditional plan that is not asserted as true;
    - `quote`: words the speaker attributes to someone else or copies from another message or document (a quotation, a relayed line);
