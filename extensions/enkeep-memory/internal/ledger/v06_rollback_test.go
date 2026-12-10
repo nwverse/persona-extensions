@@ -64,9 +64,12 @@ func TestRollbackV06_LosslessAndLegacyReplay(t *testing.T) {
 	if len(m.HardCandidates) != 1 || m.HardCandidates[0].RuleID != "lr-hard-a" {
 		t.Fatalf("fixture: expected lr-hard-a in HardCandidates, got %+v", m.HardCandidates)
 	}
-	if !s.PromoteHard("lr-hard-a", HardViolationPromoted, "2026-10-23") {
-		t.Fatal("fixture: failed to seed legacy violation_promoted rule")
+	if r := s.Rules["lr-hard-a"]; r.Status != StatusActive || r.HardReason != "" {
+		t.Fatalf("fixture: active eval must not auto-escalate lr-hard-a, got %+v", r)
 	}
+	// Seed a legacy violation_promoted hard rule while preserving its 0.5.4 ConfirmedAt to test rollback.
+	s.Rules["lr-hard-a"].Status = StatusHard
+	s.Rules["lr-hard-a"].HardReason = HardViolationPromoted
 
 	// Post-migration activity: a new rule from a daily sighting, a user wording edit and a mark_wrong tombstone.
 	ar := RecordWithPolicy(s, ObservationEvent{

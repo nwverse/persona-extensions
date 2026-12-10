@@ -106,7 +106,13 @@ func TestContractViolations_IgnoresNonCorrectionWithRejectedField(t *testing.T) 
 	}
 
 	got := ContractViolations(st, s, "2026-11-26", "2026-12-10", 50)
-	if len(got) != 1 || got[0].ID != "ov:c-corr" || got[0].Recurrences != 1 {
-		t.Fatalf("expected only explicit correction contract ov:c-corr (recurrences=1), got %+v", got)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 contract stats, got %+v", got)
+	}
+	if got[0].ID != "ov:c-corr" || got[0].Recurrences != 1 || len(got[0].Days) != 1 {
+		t.Fatalf("expected explicit correction contract ov:c-corr with recurrences=1, got %+v", got[0])
+	}
+	if got[1].ID != "ov:c-rej" || got[1].Recurrences != 0 || len(got[1].Days) != 0 {
+		t.Fatalf("expected non-correction Rejected-only contract ov:c-rej with recurrences=0, got %+v", got[1])
 	}
 }
