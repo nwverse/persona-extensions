@@ -50,9 +50,10 @@ type tried struct {
 	rules    string
 	examples []cards.Example
 	outward  bool
+	tier     string // familiar or formal for an outward card
 }
 
-// toolPreview is persona_preview.
+// toolPreview is persona_preview. as_owner previews both outward cards on the same prompts, one block per setting.
 func (p *Plugin) toolPreview(ctx context.Context, s state, raw json.RawMessage, _ string) (string, error) {
 	var a previewArgs
 	if err := decodeArgs(raw, &a); err != nil {
@@ -64,18 +65,55 @@ func (p *Plugin) toolPreview(ctx context.Context, s state, raw json.RawMessage, 
 	if !s.granted["models"] {
 		return "", coded("permission_denied", s.t("need_scope", i18n.Args{"scope": "models"}))
 	}
-	card, err := p.pickCard(ctx, s, a)
-	if err != nil {
-		return "", err
+	keys := []string{strings.TrimSpace(a.Card)}
+	switch keys[0] {
+	case "":
+		keys = []string{cards.ToOwner}
+	case cards.AsOwner:
+		if strings.TrimSpace(a.Rules) != "" || a.Examples != nil {
+			return "", coded("invalid_params", s.t("bind_as_owner_one"))
+		}
+		keys = cards.Outward
+	}
+	var picked []tried
+	for _, k := range keys {
+		card, err := p.pickCard(ctx, s, k, a)
+		if err != nil {
+			if len(keys) > 1 && errCode(err) == "not_found" {
+				continue // a setting without a card yet
+			}
+			return "", err
+		}
+		picked = append(picked, card)
+	}
+	if len(picked) == 0 {
+		return "", coded("not_found", s.t("no_card", i18n.Args{"id": a.Card}))
 	}
 	if a.Blind {
-		return p.startBlind(ctx, s, card, a.Count)
+		return p.startBlinds(ctx, s, picked, a.Count)
 	}
+	assistant := assistantName(ctx, s)
+	var b strings.Builder
+	for i, card := range picked {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		text, err := previewCard(ctx, s, card, a.Compare, assistant)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(text)
+	}
+	b.WriteString("\n" + s.t("preview_next"))
+	return b.String(), nil
+}
+
+// previewCard answers one card's five prompts, each in its own clean context, with or without the card.
+func previewCard(ctx context.Context, s state, card tried, compare bool, assistant string) (string, error) {
 	tests := ownerTests
 	if card.outward {
 		tests = outwardTests
 	}
-	assistant := assistantName(ctx, s)
 	type answer struct{ with, without string }
 	answers := make([]answer, len(tests))
 	var wg sync.WaitGroup
@@ -101,7 +139,7 @@ func (p *Plugin) toolPreview(ctx context.Context, s state, raw json.RawMessage, 
 	for i := range tests {
 		wg.Add(1)
 		go run(i, true)
-		if a.Compare {
+		if compare {
 			wg.Add(1)
 			go run(i, false)
 		}
@@ -111,29 +149,28 @@ func (p *Plugin) toolPreview(ctx context.Context, s state, raw json.RawMessage, 
 		return "", modelError(s, firstErr)
 	}
 	var b strings.Builder
+	if card.tier != "" {
+		b.WriteString(s.t("preview_tier_head", i18n.Args{"tier": s.t("tier_" + card.tier)}) + " ")
+	}
 	b.WriteString(s.t("preview_head", i18n.Args{"name": card.name}) + "\n")
 	for i, t := range tests {
 		b.WriteString(fmt.Sprintf("\n%d. %s\n", i+1, s.t("test_"+t+"_title")))
 		b.WriteString("   " + s.t("preview_prompt", i18n.Args{"prompt": testPrompt(s.lang, t)}) + "\n")
 		b.WriteString(indent(s.t("preview_with")+"\n"+answers[i].with, "   ") + "\n")
-		if a.Compare {
+		if compare {
 			b.WriteString(indent(s.t("preview_without")+"\n"+answers[i].without, "   ") + "\n")
 		}
 	}
-	b.WriteString("\n" + s.t("preview_next"))
 	return b.String(), nil
 }
 
-// pickCard is the card the arguments name, with their rules or examples instead of its own when given.
-func (p *Plugin) pickCard(ctx context.Context, s state, a previewArgs) (tried, error) {
-	key := strings.TrimSpace(a.Card)
-	if key == "" {
-		key = cards.ToOwner
-	}
+// pickCard is the card key names (a draft key or a saved card id), with the arguments' rules or examples instead of
+// its own when given.
+func (p *Plugin) pickCard(ctx context.Context, s state, key string, a previewArgs) (tried, error) {
 	var c tried
 	found := false
 	if slices.Contains(cards.Keys, key) {
-		c.outward = key == cards.AsOwner
+		c.outward, c.tier = cards.IsOutward(key), cards.TierOf(key)
 		if d, _ := loadDraft(s.st, key); d != nil {
 			c.name, c.rules, c.examples, found = d.Name, d.Text(), d.Examples, true
 		} else {
@@ -150,7 +187,12 @@ func (p *Plugin) pickCard(ctx context.Context, s state, a previewArgs) (tried, e
 						c.examples = append(c.examples, cards.Example{Lang: string(e.Lang), Text: e.Text})
 					}
 					if string(sc.ID) == key {
-						c.outward = strings.HasPrefix(string(sc.DefaultUse), "outward")
+						switch sc.DefaultUse {
+						case "outward_casual":
+							c.outward, c.tier = true, "familiar"
+						case "outward_formal", "outward":
+							c.outward, c.tier = true, "formal"
+						}
 					}
 					break
 				}
@@ -198,6 +240,9 @@ func previewSystem(s state, card tried, withCard bool, assistant string) string 
 		key = "preview_outward_system"
 	}
 	sys := s.t(key, i18n.Args{"assistant": assistant})
+	if card.tier != "" {
+		sys += "\n" + s.t("preview_tier_"+card.tier)
+	}
 	if !withCard {
 		return sys
 	}
@@ -232,22 +277,49 @@ func previewOne(ctx context.Context, s state, card tried, test string, withCard 
 	return strings.TrimSpace(res.Text), nil
 }
 
-// startBlind starts a blind test: count of the owner's held-out real lines and as many lines the card writes for
-// the same situations, shuffled. The answer key stays in the data directory until the owner has picked.
-func (p *Plugin) startBlind(ctx context.Context, s state, card tried, count int) (string, error) {
-	if !card.outward {
-		return "", coded("invalid_params", s.t("blind_as_owner_only"))
+// startBlinds starts one blind test per outward card: each mixes the owner's held-out real lines from that card's
+// setting with as many lines the card writes for the same situations. A setting with fewer than two held-out lines
+// is skipped and said so.
+func (p *Plugin) startBlinds(ctx context.Context, s state, picked []tried, count int) (string, error) {
+	var hold holdout
+	_ = s.st.Load(store.Holdout, &hold)
+	var b strings.Builder
+	started := 0
+	for _, card := range picked {
+		if !card.outward {
+			return "", coded("invalid_params", s.t("blind_as_owner_only"))
+		}
+		var reals []holdLine
+		for _, h := range hold.Lines {
+			if h.Setting == card.tier || h.Setting == "" && card.tier == "formal" {
+				reals = append(reals, h)
+			}
+		}
+		if len(reals) < 2 {
+			b.WriteString(s.t("blind_tier_skipped", i18n.Args{"tier": s.t("tier_" + card.tier)}) + "\n\n")
+			continue
+		}
+		text, err := p.startBlind(ctx, s, card, reals, count)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(text + "\n\n")
+		started++
 	}
+	if started == 0 {
+		return "", coded("not_found", strings.TrimSpace(b.String())+" "+s.t("blind_no_holdout"))
+	}
+	return strings.TrimSpace(b.String()), nil
+}
+
+// startBlind starts a blind test for one card: count of its setting's held-out real lines and as many lines the
+// card writes for the same situations, shuffled. The answer key stays in the data directory until the owner has
+// picked.
+func (p *Plugin) startBlind(ctx context.Context, s state, card tried, reals []holdLine, count int) (string, error) {
 	if count == 0 {
 		count = 5
 	}
 	count = min(max(count, 2), maxHoldout)
-	var hold holdout
-	_ = s.st.Load(store.Holdout, &hold)
-	if len(hold.Lines) < 2 {
-		return "", coded("not_found", s.t("blind_no_holdout"))
-	}
-	reals := hold.Lines
 	if len(reals) > count {
 		reals = reals[:count]
 	}
@@ -289,12 +361,13 @@ func (p *Plugin) startBlind(ctx context.Context, s state, card tried, count int)
 		return "", modelError(s, firstErr)
 	}
 	shuffle(items)
-	test := blindTest{ID: newID("bt_"), Created: p.now(), Items: items}
+	test := blindTest{ID: newID("bt_"), Created: p.now(), Setting: card.tier, Items: items}
 	if err := s.st.Save(store.Blind(test.ID), test); err != nil {
 		return "", err
 	}
 	var b strings.Builder
-	b.WriteString(s.t("blind_head", i18n.Args{"real": fmt.Sprint(len(reals)), "total": fmt.Sprint(len(items)), "test": test.ID}) + "\n")
+	b.WriteString(s.t("blind_head", i18n.Args{"real": fmt.Sprint(len(reals)), "total": fmt.Sprint(len(items)), "test": test.ID,
+		"tier": s.t("tier_" + card.tier)}) + "\n")
 	for i, it := range items {
 		b.WriteString(fmt.Sprintf("%d. %s\n", i+1, it.Text))
 	}

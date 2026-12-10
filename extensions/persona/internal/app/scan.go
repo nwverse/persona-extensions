@@ -116,13 +116,20 @@ func (p *Plugin) runScan(ctx context.Context, s state, job *scanJob, months int,
 			drafts = append(drafts, d)
 		}
 	}
-	if slices.Contains(keys, cards.AsOwner) {
-		d, err := p.scanAsOwner(ctx, s, job, scrub, since, now, &wm, rep, use)
-		if err != nil {
-			failures = append(failures, cards.NameOf(cards.AsOwner, s.lang)+": "+err.Error())
-		} else {
-			drafts = append(drafts, d)
+	var tiers []string
+	for _, k := range keys {
+		if cards.IsOutward(k) {
+			tiers = append(tiers, k)
 		}
+	}
+	if len(tiers) > 0 {
+		ds, err := p.scanOutward(ctx, s, job, scrub, since, now, &wm, rep, use, tiers)
+		if err != nil {
+			for _, k := range tiers {
+				failures = append(failures, cards.NameOf(k, s.lang)+": "+err.Error())
+			}
+		}
+		drafts = append(drafts, ds...)
 	}
 	if len(drafts) == 0 {
 		return errors.New(strings.Join(failures, "; "))
@@ -173,8 +180,9 @@ func (p *Plugin) scanToOwner(ctx context.Context, s state, job *scanJob, scrub *
 	return d, err
 }
 
-// scanAsOwner drafts "my voice" from the lines the owner typed to other people.
-func (p *Plugin) scanAsOwner(ctx context.Context, s state, job *scanJob, scrub *clean.Scrubber, since, now time.Time, wm *watermarks, rep *scanReport, use func(wire.ModelUsage)) (*cards.Draft, error) {
+// scanOutward drafts the outward cards named by tiers ("my voice · casual" and "· formal") from the lines the owner
+// typed to other people, each card from its own setting's lines only.
+func (p *Plugin) scanOutward(ctx context.Context, s state, job *scanJob, scrub *clean.Scrubber, since, now time.Time, wm *watermarks, rep *scanReport, use func(wire.ModelUsage), tiers []string) ([]*cards.Draft, error) {
 	if !s.cfg.readChats() {
 		return nil, errors.New(s.t("chats_off"))
 	}
@@ -189,9 +197,9 @@ func (p *Plugin) scanAsOwner(ctx context.Context, s state, job *scanJob, scrub *
 		return nil, err
 	}
 	job.phase("drafting_as_owner")
-	d, usage, err := draftAsOwner(ctx, s, scrub, lines, now, rep)
+	ds, usage, err := draftOutward(ctx, s, scrub, lines, tiers, now, rep)
 	use(usage)
-	return d, err
+	return ds, err
 }
 
 // trimItems keeps the newest maxEvidenceItems statements that are about style.
@@ -527,62 +535,83 @@ func ruleID(text, surface, language, setting string) string {
 type voiceOut struct {
 	Traits []struct {
 		Rule     string   `json:"rule"`
-		Setting  string   `json:"setting"`
 		Language string   `json:"language"`
 		Quotes   []string `json:"quotes"`
 	} `json:"traits"`
 	Examples []struct {
-		Setting string `json:"setting"`
-		Lang    string `json:"lang"`
-		Text    string `json:"text"`
+		Lang string `json:"lang"`
+		Text string `json:"text"`
 	} `json:"examples"`
 	Never []string `json:"never"`
 }
 
-// draftAsOwner writes "my voice" from the owner's own lines: local statistics, a stratified sample the strong model
-// describes, quotes checked against the sample, examples checked against copying.
-func draftAsOwner(ctx context.Context, s state, scrub *clean.Scrubber, lines []ownerLine, now time.Time, rep *scanReport) (*cards.Draft, wire.ModelUsage, error) {
-	sl, hold := sampleLines(scrub, lines)
+// draftOutward writes the outward cards from the owner's own lines, split by the setting each chat resolved to
+// (familiar for the casual card, formal for the formal one; an unknown setting is formal). Each card gets its own
+// held-out lines, local statistics, stratified sample and model call, and its quotes are checked against its own
+// setting's lines only: a line written among people the owner knows well never becomes evidence for the formal
+// card, and the other way round.
+func draftOutward(ctx context.Context, s state, scrub *clean.Scrubber, lines []ownerLine, tiers []string, now time.Time, rep *scanReport) ([]*cards.Draft, wire.ModelUsage, error) {
+	var total wire.ModelUsage
+	bySetting, hold := sampleLines(scrub, lines)
 	rep.count("held_out", len(hold.Lines))
 	if err := s.st.Save(store.Holdout, hold); err != nil {
-		return nil, wire.ModelUsage{}, err
+		return nil, total, err
 	}
-	profiles := profilesOf(sl)
-	sample := stratified(sl)
-	rep.count("sample_lines", len(sample))
-	if err := s.st.Save(store.Evidence(cards.AsOwner), asOwnerEvidence{Lines: sample, Profiles: profiles}); err != nil {
-		return nil, wire.ModelUsage{}, err
+	var out []*cards.Draft
+	var firstErr error
+	for _, key := range tiers {
+		tier := cards.TierOf(key)
+		sl := bySetting[tier]
+		rep.count("lines_"+tier, len(sl))
+		profiles := profilesOf(sl)
+		sample := stratified(sl)
+		if err := s.st.Save(store.Evidence(key), asOwnerEvidence{Lines: sample, Profiles: profiles}); err != nil {
+			return out, total, err
+		}
+		d := &cards.Draft{Key: key, Name: cards.NameOf(key, s.lang), Lang: string(s.lang), Source: "from_history",
+			DefaultUse: cards.DefaultUseOf(key), Baseline: true, At: now}
+		if len(sample) > 0 {
+			res, usage, err := describeVoice(ctx, s, tier, sample, profiles, nil)
+			addUsage(&total, usage)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			d.Rules, d.Watching = verifyTraits(scrub, res, sample, tier)
+			d.Examples = voiceExamples(scrub, res, sample)
+		}
+		out = append(out, d)
 	}
-	d := &cards.Draft{Key: cards.AsOwner, Name: cards.NameOf(cards.AsOwner, s.lang), Lang: string(s.lang), Source: "from_history",
-		DefaultUse: cards.DefaultUseOf(cards.AsOwner), Baseline: true, At: now}
-	if len(sample) == 0 {
-		return d, wire.ModelUsage{}, nil
+	if len(out) == 0 && firstErr != nil {
+		return nil, total, firstErr
 	}
-	out, usage, err := describeVoice(ctx, s, sample, profiles, nil)
-	if err != nil {
-		return nil, usage, err
-	}
-	rules, watching := verifyTraits(scrub, out, sample)
-	d.Rules, d.Watching = rules, watching
-	d.Examples = voiceExamples(s, scrub, out, sample)
-	return d, usage, nil
+	return out, total, nil
 }
 
-// sampleLines scrubs the owner's lines and holds about one in ten back (at most maxHoldout) for the blind test.
-func sampleLines(scrub *clean.Scrubber, lines []ownerLine) ([]stats.Line, holdout) {
-	var out []stats.Line
+// sampleLines scrubs the owner's lines, splits them by setting (familiar or formal) and holds about one in ten back
+// for the blind test (at most maxHoldout per setting).
+func sampleLines(scrub *clean.Scrubber, lines []ownerLine) (map[string][]stats.Line, holdout) {
+	out := map[string][]stats.Line{}
 	var hold holdout
+	held := map[string]int{}
 	for _, l := range lines {
 		text := scrub.Text(l.Text)
 		lang := clean.Lang(text)
 		if lang == "" {
 			continue
 		}
-		if len(hold.Lines) < maxHoldout && heldOut(text) {
-			hold.Lines = append(hold.Lines, holdLine{Text: text, Prev: scrub.Text(l.Prev), Kind: l.Kind, Setting: l.Setting, Lang: lang, Date: l.Day})
+		setting := l.Setting
+		if setting != "familiar" {
+			setting = "formal"
+		}
+		if held[setting] < maxHoldout && heldOut(text) {
+			held[setting]++
+			hold.Lines = append(hold.Lines, holdLine{Text: text, Prev: scrub.Text(l.Prev), Kind: l.Kind, Setting: setting, Lang: lang, Date: l.Day})
 			continue
 		}
-		out = append(out, stats.Line{Text: text, Date: l.Day, Kind: l.Kind, Setting: l.Setting, Lang: lang, Source: l.Source})
+		out[setting] = append(out[setting], stats.Line{Text: text, Date: l.Day, Kind: l.Kind, Setting: setting, Lang: lang, Source: l.Source})
 	}
 	return out, hold
 }
@@ -655,28 +684,23 @@ func stratified(lines []stats.Line) []stats.Line {
 }
 
 type sampleIn struct {
-	Setting string `json:"setting"`
-	Lang    string `json:"lang"`
-	Kind    string `json:"kind"`
-	Text    string `json:"text"`
+	Lang string `json:"lang"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
 }
 
-// describeVoice is B-1 over the sample and the measurements, with existing rules for the weekly proposals.
-func describeVoice(ctx context.Context, s state, sample []stats.Line, profiles map[string]stats.Profile, existing []string) (voiceOut, wire.ModelUsage, error) {
+// describeVoice is B-1 over one setting's sample and measurements, with existing rules for the weekly proposals.
+func describeVoice(ctx context.Context, s state, tier string, sample []stats.Line, profiles map[string]stats.Profile, existing []string) (voiceOut, wire.ModelUsage, error) {
 	in := make([]sampleIn, len(sample))
 	for i, l := range sample {
-		setting := l.Setting
-		if setting == "" {
-			setting = "unknown"
-		}
-		in[i] = sampleIn{Setting: setting, Lang: l.Lang, Kind: l.Kind, Text: l.Text}
+		in[i] = sampleIn{Lang: l.Lang, Kind: l.Kind, Text: l.Text}
 	}
 	measured := map[string]string{}
 	for k, p := range profiles {
 		measured[k] = p.Summary()
 	}
 	system := withLang(voiceSystem, s.lang)
-	payload := map[string]any{"messages": in, "stats": measured}
+	payload := map[string]any{"setting": tier, "messages": in, "stats": measured}
 	if len(existing) > 0 {
 		system += voiceExisting
 		numbered := make([]string, len(existing))
@@ -697,16 +721,16 @@ func describeVoice(ctx context.Context, s state, sample []stats.Line, profiles m
 	return out, usage, nil
 }
 
-// verifyTraits keeps a trait as a rule only when a quote it gives is really in the sample (the quote then carries
-// that line's date and source); the others, and the "never" list, wait on the watching list.
-func verifyTraits(scrub *clean.Scrubber, out voiceOut, sample []stats.Line) (rules, watching []cards.Rule) {
+// verifyTraits keeps a trait as a rule only when a quote it gives is really in this setting's sample (the quote then
+// carries that line's date, source and setting); the others, and the "never" list, wait on the watching list. The
+// card is bound to its setting, so a rule names no setting of its own.
+func verifyTraits(scrub *clean.Scrubber, out voiceOut, sample []stats.Line, tier string) (rules, watching []cards.Rule) {
 	for _, t := range out.Traits {
 		text := strings.TrimSpace(scrub.Rule(t.Rule))
 		if text == "" {
 			continue
 		}
-		setting := anyEmpty(t.Setting)
-		r := cards.Rule{ID: ruleID(text, "", t.Language, setting), Text: text, Setting: setting, Language: anyEmpty(t.Language), Strength: "inferred"}
+		r := cards.Rule{ID: ruleID(text, "", t.Language, tier), Text: text, Language: anyEmpty(t.Language), Strength: "inferred"}
 		days := map[string]bool{}
 		for _, q := range t.Quotes {
 			nq := clean.Normalize(q)
@@ -714,20 +738,21 @@ func verifyTraits(scrub *clean.Scrubber, out voiceOut, sample []stats.Line) (rul
 				continue
 			}
 			for _, l := range sample {
-				if strings.Contains(clean.Normalize(l.Text), nq) {
-					if days[l.Date] {
-						break
-					}
-					days[l.Date] = true
-					r.Quotes = append(r.Quotes, cards.Quote{Text: clean.Clip(scrub.Text(q), cards.MaxQuoteRunes), Date: l.Date, Source: "chat:" + l.Source})
-					if r.LastSeen == "" || l.Date > r.LastSeen {
-						r.LastSeen = l.Date
-					}
-					if r.FirstSeen == "" || l.Date < r.FirstSeen {
-						r.FirstSeen = l.Date
-					}
+				if l.Setting != tier || !strings.Contains(clean.Normalize(l.Text), nq) {
+					continue
+				}
+				if days[l.Date] {
 					break
 				}
+				days[l.Date] = true
+				r.Quotes = append(r.Quotes, cards.Quote{Text: clean.Clip(scrub.Text(q), cards.MaxQuoteRunes), Date: l.Date, Source: "chat:" + l.Source, Setting: tier})
+				if r.LastSeen == "" || l.Date > r.LastSeen {
+					r.LastSeen = l.Date
+				}
+				if r.FirstSeen == "" || l.Date < r.FirstSeen {
+					r.FirstSeen = l.Date
+				}
+				break
 			}
 			if len(r.Quotes) == cards.MaxQuotes {
 				break
@@ -754,25 +779,21 @@ func verifyTraits(scrub *clean.Scrubber, out voiceOut, sample []stats.Line) (rul
 		if text == "" {
 			continue
 		}
-		watching = append(watching, cards.Rule{ID: ruleID(text, "", "", "never"), Text: text, Strength: "inferred", Why: "never"})
+		watching = append(watching, cards.Rule{ID: ruleID(text, "", "", "never-"+tier), Text: text, Strength: "inferred", Why: "never"})
 	}
 	return rules, watching
 }
 
 // voiceExamples keeps the model's new sentences, refusing any that copies a sampled line (a run of 10 characters or
-// the same text), each prefixed with its register.
-func voiceExamples(s state, scrub *clean.Scrubber, out voiceOut, sample []stats.Line) []cards.Example {
+// the same text).
+func voiceExamples(scrub *clean.Scrubber, out voiceOut, sample []stats.Line) []cards.Example {
 	var ex []cards.Example
 	for _, e := range out.Examples {
 		text := strings.TrimSpace(scrub.Rule(e.Text))
 		if text == "" || copies(text, sample) {
 			continue
 		}
-		prefix := s.t("example_" + e.Setting)
-		if prefix == "example_"+e.Setting {
-			prefix = ""
-		}
-		ex = append(ex, cards.Example{Lang: e.Lang, Text: prefix + text})
+		ex = append(ex, cards.Example{Lang: e.Lang, Text: text})
 	}
 	return cards.CleanExamples(ex)
 }
@@ -795,8 +816,9 @@ func copies(text string, sample []stats.Line) bool {
 	return false
 }
 
-// askQuestions keeps at most three questions over both drafts: conflicts first, then the gaps the design names
-// (how to address the owner, emoji, outward formality), each only when no rule covers it.
+// askQuestions keeps at most three questions over all drafts: conflicts first, then the gaps (how to address the
+// owner and emoji for "to me"; how the owner writes in a setting whose card found no rule), each only when no rule
+// covers it.
 func askQuestions(drafts []*cards.Draft, l i18n.Lang) {
 	total := 0
 	for _, d := range drafts {
@@ -818,9 +840,9 @@ func askQuestions(drafts []*cards.Draft, l i18n.Lang) {
 			if !has(d, "emoji") {
 				gaps = append(gaps, "gap_emoji")
 			}
-		case cards.AsOwner:
-			if !slices.ContainsFunc(d.Rules, func(r cards.Rule) bool { return r.Setting != "" }) {
-				gaps = append(gaps, "gap_outward_formal")
+		case cards.AsOwnerCasual, cards.AsOwnerFormal:
+			if len(d.Rules) == 0 {
+				gaps = append(gaps, "gap_"+d.Key)
 			}
 		}
 		for _, g := range gaps {

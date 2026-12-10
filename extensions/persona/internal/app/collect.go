@@ -116,7 +116,7 @@ type ownerLine struct {
 	Chat    string
 	Source  string
 	Kind    string // dm or group
-	Setting string // familiar, formal, "" unknown
+	Setting string // familiar or formal (unknown is formal)
 	Day     string
 	Text    string
 	Prev    string // the other side's line just before (context for the blind test)
@@ -284,11 +284,12 @@ func channelOf(source string) string {
 }
 
 // chatSetting is the register the hub resolves for a chat (style.resolve derives it without a model from the chat's
-// shape and how often the owner writes there): familiar, or formal for large_group and public_professional; "" when
-// it cannot be read.
+// shape and how often the owner writes there, the same derivation that later picks the card): familiar, or formal for
+// large_group and public_professional. A setting that cannot be resolved (no tone cards on the hub, an error, no
+// setting in the answer) is formal: the "casual" card learns only from history known to be familiar.
 func chatSetting(ctx context.Context, s state, c wire.KBEntry, kind string, ownerDays int) string {
 	if !s.styleOK || !s.granted["style.read"] {
-		return ""
+		return "formal"
 	}
 	days := min(ownerDays, 30)
 	place := wire.StylePlace{Surface: "inbox_draft", Audience: "group", Signals: &wire.StyleSignals{Chat: "group", OwnerDays: &days}}
@@ -299,16 +300,10 @@ func chatSetting(ctx context.Context, s state, c wire.KBEntry, kind string, owne
 		place.Channel = wire.StyleChannel(ch)
 	}
 	res, err := styleResolve(ctx, s.hub, place)
-	if err != nil {
-		return ""
-	}
-	switch res.Setting {
-	case "familiar":
-		return "familiar"
-	case "large_group", "public_professional":
+	if err != nil || res.Setting != "familiar" {
 		return "formal"
 	}
-	return ""
+	return "familiar"
 }
 
 // heldOut says whether a line is kept back from drafting for the blind test (about one in ten, the same every run).

@@ -103,9 +103,32 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 		if status.Status == "applied" {
 			p.refreshPending(ctx, s)
 		}
-		return s.t("save_sent", i18n.Args{"id": string(status.ApprovalID), "status": word(s.lang, "status_", string(status.Status))}), nil
+		text := s.t("save_sent", i18n.Args{"id": string(status.ApprovalID), "status": word(s.lang, "status_", string(status.Status))})
+		if note := unboundNote(s, set, prop); note != "" {
+			text += "\n" + note
+		}
+		return text, nil
 	}
 	return "", coded("tone_conflict", s.t("save_refused", i18n.Args{"why": last.Error()}))
+}
+
+// unboundNote says when new cards will not be bound by themselves: the hub makes the default bindings (owner, the
+// casual card for familiar settings, the formal card for big groups and public settings, no card for Agents) only on
+// the first save into a set without bindings.
+func unboundNote(s state, set wire.StyleSet, prop wire.StyleProposal) string {
+	if len(set.Bindings) == 0 || prop.Bindings != nil {
+		return ""
+	}
+	var names []string
+	for _, c := range prop.Cards {
+		if c.ID == "" {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return s.t("save_unbound", i18n.Args{"names": strings.Join(names, s.t("list_sep"))})
 }
 
 func errCodeOr(err error, fallback string) string {
@@ -151,10 +174,11 @@ func buildProposal(s state, set wire.StyleSet, a saveArgs) (wire.StyleProposal, 
 		}
 		prop.Cards = append(prop.Cards, c)
 	}
-	for _, key := range a.Drafts {
-		if !slices.Contains(cards.Keys, key) {
-			return prop, "", nil, coded("invalid_params", "drafts are to_owner and/or as_owner")
-		}
+	draftKeys, bad := cards.Expand(a.Drafts)
+	if len(bad) > 0 {
+		return prop, "", nil, coded("invalid_params", "drafts are to_owner, as_owner (both outward cards), as_owner_casual or as_owner_formal")
+	}
+	for _, key := range draftKeys {
 		d, err := loadDraft(s.st, key)
 		if err != nil {
 			return prop, "", nil, err
@@ -168,6 +192,9 @@ func buildProposal(s state, set wire.StyleSet, a saveArgs) (wire.StyleProposal, 
 	}
 	for _, e := range a.Cards {
 		var c wire.StyleCardDraft
+		if e.ID == cards.AsOwner {
+			return prop, "", nil, coded("invalid_params", s.t("bind_as_owner_one"))
+		}
 		if slices.Contains(cards.Keys, e.ID) {
 			d, err := loadDraft(s.st, e.ID)
 			if err != nil {
@@ -180,7 +207,7 @@ func buildProposal(s state, set wire.StyleSet, a saveArgs) (wire.StyleProposal, 
 				}
 				d = &cards.Draft{Key: e.ID, Name: cards.NameOf(e.ID, s.lang), Lang: string(s.lang), Source: "hand_written",
 					DefaultUse: cards.DefaultUseOf(e.ID), RulesText: strings.TrimSpace(e.Rules), Examples: cards.CleanExamples(e.Examples),
-					Baseline: e.ID == cards.AsOwner, At: time.Now()}
+					Baseline: cards.IsOutward(e.ID), At: time.Now()}
 				if n := strings.TrimSpace(e.Name); n != "" {
 					d.Name = clean.Clip(n, cards.MaxNameRunes)
 				}
@@ -229,6 +256,9 @@ func buildProposal(s state, set wire.StyleSet, a saveArgs) (wire.StyleProposal, 
 		var list []wire.StyleBinding
 		for _, b := range *a.Bindings {
 			card := strings.TrimSpace(b.Card)
+			if card == cards.AsOwner {
+				return prop, "", nil, coded("invalid_params", s.t("bind_as_owner_one"))
+			}
 			if slices.Contains(cards.Keys, card) {
 				id, err := idOf(card)
 				if err != nil {

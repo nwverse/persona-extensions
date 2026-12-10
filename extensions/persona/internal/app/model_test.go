@@ -88,29 +88,39 @@ func fakeModel(t *testing.T, p wire.ModelCompleteParams) (any, error) {
 		return answer(map[string]any{"groups": groups, "examples": []map[string]any{{"lang": "zh-Hans", "text": "好。先说结论：明早开会，下午空着。"}}})
 	case "persona.voice":
 		var in struct {
+			Setting  string     `json:"setting"`
 			Messages []sampleIn `json:"messages"`
 		}
 		if err := json.Unmarshal([]byte(user), &in); err != nil {
 			t.Errorf("voice input: %v", err)
 		}
+		if in.Setting != "familiar" && in.Setting != "formal" {
+			t.Errorf("voice call without its setting: %q", in.Setting)
+		}
 		copied := ""
-		for _, m := range in.Messages {
-			if strings.Contains(m.Text, "登录联调完了") {
-				copied = m.Text
-			}
+		if len(in.Messages) > 0 {
+			copied = in.Messages[0].Text
+		}
+		// Each setting gets one trait quoting the other setting's line: it must be refused.
+		if in.Setting == "familiar" {
+			return answer(map[string]any{
+				"traits": []map[string]any{
+					{"rule": "熟人面前句尾带“哈”", "language": "zh", "quotes": []string{"我看下哈"}},
+					{"rule": "句子短，常不加标点，用空格断开", "language": "zh", "quotes": []string{"开 改到下午了", "好的我看下哈"}},
+					{"rule": "同步进度一句话说完", "language": "zh", "quotes": []string{"登录联调完了"}},
+				},
+				"examples": []map[string]any{{"lang": "zh-Hans", "text": "行 明天上午给你"}, {"lang": "zh-Hans", "text": copied}},
+				"never":    []string{"从不用感叹号"},
+			})
 		}
 		return answer(map[string]any{
 			"traits": []map[string]any{
-				{"rule": "句子短，常不加标点，用空格断开", "setting": "any", "language": "zh", "quotes": []string{"登录联调完了", "开 改到下午了"}},
-				{"rule": "熟人面前句尾带“哈”", "setting": "familiar", "language": "zh", "quotes": []string{"我看下哈"}},
-				{"rule": "爱用感叹号表达热情", "setting": "any", "language": "any", "quotes": []string{"太棒了！！"}},
+				{"rule": "群里同步进度一句话说完，不加客套", "language": "zh", "quotes": []string{"登录联调完了", unknownLine}},
+				{"rule": "英文完整，首字母大写", "language": "en", "quotes": []string{"Thanks, merged."}},
+				{"rule": "句尾爱带“哈”", "language": "zh", "quotes": []string{"我看下哈"}},
 			},
-			"examples": []map[string]any{
-				{"setting": "familiar", "lang": "zh-Hans", "text": "行 明天上午给你"},
-				{"setting": "familiar", "lang": "zh-Hans", "text": copied},
-				{"setting": "formal", "lang": "en", "text": "Done. One follow-up remains; I'll post it tomorrow."},
-			},
-			"never": []string{"从不用感叹号"},
+			"examples": []map[string]any{{"lang": "en", "text": "Done. One follow-up remains; I'll post it tomorrow."}, {"lang": "zh-Hans", "text": copied}},
+			"never":    []string{"从不用表情"},
 		})
 	case "persona.preview":
 		return wire.ModelCompleteResult{Text: "试写：" + firstRunes(user, 12), Model: "fake-model", StopReason: "end_turn",

@@ -2410,7 +2410,7 @@
   "persona": {
     "en": {
       "name": "Persona",
-      "description": "Drafts two tone cards from your own history: \"To me\" (how Persona talks to you, from your corrections, complaints, praise and explicit requests) and \"My voice\" (how you write to colleagues, from lines you typed yourself; AI-written, pasted and voice-transcribed lines are left out). Every rule has 1–2 quotes with date and source; style only, never facts or names. Previews in a clean context and an optional blind test; every save, binding change and rollback waits for your Allow on the phone; weekly proposals, never silent edits.",
+      "description": "Drafts tone cards from your own history: \"To me\" (how Persona talks to you, from your corrections, complaints, praise and explicit requests) and \"My voice\" as two cards, casual for direct chats and small groups and formal for big groups and outside, each learned only from lines you typed in that setting (AI-written, pasted and voice-transcribed lines left out). Every rule has 1–2 dated quotes; style only, never facts or names. Previews in a clean context and a blind test per setting; every save, binding change and rollback waits for your Allow on the phone; weekly proposals, never silent edits.",
       "tags": [
         "Persona",
         "Tone",
@@ -2420,7 +2420,7 @@
     },
     "ja": {
       "name": "ペルソナ",
-      "description": "あなた自身の履歴から口調カードを 2 枚下書きします。「私に」は Persona があなたに話す方法（あなたの訂正・不満・称賛・明確な指示から）、「私の口調」は同僚への書き方（自分で打った行だけ。AI が書いたもの、貼り付け、音声の書き起こしは除外）。各ルールに引用 1〜2 件と日付・出どころ。取るのは口調だけで、事実や人名は取りません。会話履歴なしのプレビューとブラインドテスト。保存・割り当ての変更・ロールバックはスマートフォンで許可してから。毎週は提案だけで、黙って書き換えません。",
+      "description": "あなた自身の履歴から口調カードを下書きします。「私に」は Persona があなたに話す方法（あなたの訂正・不満・称賛・明確な指示から）、「私の口調」は親しい相手用（個別チャット・小さなグループ）と改まった場用（大人数・社外）の 2 枚で、それぞれその場面で自分で打った行だけから学びます（AI が書いたもの、貼り付け、音声の書き起こしは除外）。各ルールに引用 1〜2 件と日付・出どころ。取るのは口調だけで、事実や人名は取りません。会話履歴なしのプレビューと場面ごとのブラインドテスト。保存・割り当ての変更・ロールバックはスマートフォンで許可してから。毎週は提案だけで、黙って書き換えません。",
       "tags": [
         "ペルソナ",
         "口調",

@@ -148,30 +148,38 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 		if err != nil {
 			return added, err
 		}
-		sample, _ := sampleLines(scrub, lines)
-		if len(sample) >= minNewLines {
-			existing, _ := currentRules(ctx, s, cards.AsOwner)
-			out, _, err := describeVoice(ctx, s, stratified(sample), profilesOf(sample), existing)
+		bySetting, _ := sampleLines(scrub, lines)
+		for _, key := range cards.Outward {
+			tier := cards.TierOf(key)
+			sample := bySetting[tier]
+			if len(sample) < minNewLines {
+				continue
+			}
+			existing, d := currentRules(ctx, s, key)
+			if d == nil {
+				continue // this setting's card was never drafted
+			}
+			out, _, err := describeVoice(ctx, s, tier, stratified(sample), profilesOf(sample), existing)
 			if err != nil {
 				return added, err
 			}
-			rules, _ := verifyTraits(scrub, out, sample)
+			rules, _ := verifyTraits(scrub, out, sample, tier)
 			for _, r := range rules {
 				if r.Days < 2 || saysAlready(existing, r.Text) {
 					continue // a new trait needs quotes from two different days
 				}
-				if addProposal(&all, proposal{Card: cards.AsOwner, Kind: "add", Rule: r, Created: now, Status: "pending"}, now) {
+				if addProposal(&all, proposal{Card: key, Kind: "add", Rule: r, Created: now, Status: "pending"}, now) {
 					added++
 				}
 			}
 			var ev asOwnerEvidence
-			_ = s.st.Load(store.Evidence(cards.AsOwner), &ev)
+			_ = s.st.Load(store.Evidence(key), &ev)
 			ev.Lines = append(sample, ev.Lines...)
 			if len(ev.Lines) > maxSampleLines {
 				ev.Lines = ev.Lines[:maxSampleLines]
 			}
 			ev.Profiles = profilesOf(ev.Lines)
-			_ = s.st.Save(store.Evidence(cards.AsOwner), ev)
+			_ = s.st.Save(store.Evidence(key), ev)
 		}
 	}
 	wm.LastWeekly = now
@@ -403,7 +411,10 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 			continue
 		}
 		text := "- " + strings.Join(lines, "\n- ")
-		text = strings.ReplaceAll(text, "- "+s.t("baseline_title"), s.t("baseline_title"))
+		if cards.IsOutward(key) {
+			title := cards.BaselineTitle(key, s.lang)
+			text = strings.ReplaceAll(text, "- "+title, title)
+		}
 		if len([]rune(text)) > cards.MaxRulesRunes {
 			return "", coded("too_long", s.t("rules_too_long"))
 		}
@@ -448,9 +459,10 @@ func placeRule(l i18n.Lang, lines []string, line, replaces string) []string {
 			}
 		}
 	}
-	title := i18n.T(l, "baseline_title")
-	if i := slices.Index(lines, title); i >= 0 {
-		return slices.Insert(lines, i, line)
+	for _, key := range cards.Outward {
+		if i := slices.Index(lines, cards.BaselineTitle(key, l)); i >= 0 {
+			return slices.Insert(lines, i, line)
+		}
 	}
 	return append(lines, line)
 }

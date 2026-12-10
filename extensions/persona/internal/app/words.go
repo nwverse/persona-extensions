@@ -168,7 +168,12 @@ func describeDraft(l i18n.Lang, d *cards.Draft) string {
 
 // quoteLine is one piece of evidence: the quote · the date · where it is from.
 func quoteLine(l i18n.Lang, q cards.Quote) string {
-	return i18n.T(l, "quote_line", i18n.Args{"quote": q.Text, "date": q.Date, "source": sourceWords(l, q.Source)})
+	args := i18n.Args{"quote": q.Text, "date": q.Date, "source": sourceWords(l, q.Source)}
+	if q.Setting != "" {
+		args["setting"] = i18n.T(l, "tier_"+q.Setting)
+		return i18n.T(l, "quote_line_setting", args)
+	}
+	return i18n.T(l, "quote_line", args)
 }
 
 // sourceWords is an evidence source in words: Persona chat, a chat on a channel, the memory note, the statistics.

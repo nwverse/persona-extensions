@@ -142,27 +142,27 @@ func TestManifest(t *testing.T) {
 	}
 }
 
-// scanned is a started program that has drafted both cards from the invented history.
+// scanned is a started program that has drafted the three cards from the invented history.
 func scanned(t *testing.T) *started {
 	t.Helper()
 	s := start(t, newWorld(t))
 	text := s.call(t, ToolScan, map[string]any{"action": "start"})
-	if !strings.Contains(text, "对我") || !strings.Contains(text, "我的语气") {
-		t.Fatalf("the scan answers with both drafts:\n%s", text)
+	for _, name := range []string{"对我", "我的语气·熟人", "我的语气·正式"} {
+		if !strings.Contains(text, name) {
+			t.Fatalf("the scan answers with the %s draft:\n%s", name, text)
+		}
 	}
 	return s
 }
 
-func TestScanDraftsBothCardsWithEvidence(t *testing.T) {
+func TestScanDraftsThreeCardsWithEvidence(t *testing.T) {
 	s := scanned(t)
-	var toMe, mine cards.Draft
+	var toMe, casual, formal cards.Draft
 	s.load(t, store.Card(cards.ToOwner), &toMe)
-	s.load(t, store.Card(cards.AsOwner), &mine)
+	s.load(t, store.Card(cards.AsOwnerCasual), &casual)
+	s.load(t, store.Card(cards.AsOwnerFormal), &formal)
 
-	rules := map[string]cards.Rule{}
-	for _, r := range toMe.Rules {
-		rules[r.Text] = r
-	}
+	rules := rulesByText(toMe.Rules)
 	if _, ok := rules["不要用表格"]; !ok {
 		t.Errorf("an explicit long-term instruction is a rule: %+v", toMe.Rules)
 	}
@@ -179,7 +179,7 @@ func TestScanDraftsBothCardsWithEvidence(t *testing.T) {
 	if watching["别说废话"] != "one_day_emotional" {
 		t.Errorf("a one-day emotional statement waits on the watching list: %+v", toMe.Watching)
 	}
-	for _, d := range []cards.Draft{toMe, mine} {
+	for _, d := range []cards.Draft{toMe, casual, formal} {
 		if len(d.Rules) > cards.MaxRules {
 			t.Errorf("%s: %d rules", d.Key, len(d.Rules))
 		}
@@ -194,47 +194,79 @@ func TestScanDraftsBothCardsWithEvidence(t *testing.T) {
 			}
 		}
 	}
-	if len(toMe.Questions)+len(mine.Questions) > cards.MaxQuestions {
-		t.Errorf("at most 3 questions: %d + %d", len(toMe.Questions), len(mine.Questions))
+	if n := len(toMe.Questions) + len(casual.Questions) + len(formal.Questions); n > cards.MaxQuestions {
+		t.Errorf("at most 3 questions over the three cards: %d", n)
+	}
+	if toMe.DefaultUse != "owner" || casual.DefaultUse != "outward_casual" || formal.DefaultUse != "outward_formal" || toMe.Source != "from_history" {
+		t.Errorf("default uses and source: %q %q %q %q", toMe.DefaultUse, casual.DefaultUse, formal.DefaultUse, toMe.Source)
 	}
 
-	// "My voice": quotes only from real lines, examples never copied, the outward baseline carried.
-	var mineRules []string
-	for _, r := range mine.Rules {
-		mineRules = append(mineRules, r.Text)
-		if !strings.HasPrefix(r.Quotes[0].Source, "chat:") {
-			t.Errorf("source type of %q: %s", r.Text, r.Quotes[0].Source)
+	// Each outward card learns from its own setting only: quotes, days and examples.
+	casualRules, formalRules := rulesByText(casual.Rules), rulesByText(formal.Rules)
+	if _, ok := casualRules["熟人面前句尾带“哈”"]; !ok {
+		t.Errorf("casual rules: %+v", casual.Rules)
+	}
+	if r := casualRules["句子短，常不加标点，用空格断开"]; r.Days != 2 || r.Strength != "repeated" {
+		t.Errorf("counted by day within the setting: %+v", r)
+	}
+	if _, ok := casualRules["同步进度一句话说完"]; ok {
+		t.Error("a line written in a formal setting is no evidence for the casual card")
+	}
+	if _, ok := formalRules["句尾爱带“哈”"]; ok {
+		t.Error("a line written among people the owner knows well is no evidence for the formal card")
+	}
+	if r, ok := formalRules["群里同步进度一句话说完，不加客套"]; !ok || r.Days != 2 {
+		t.Errorf("formal rule from the large group and the chat of unknown setting: %+v", formal.Rules)
+	}
+	for key, d := range map[string]cards.Draft{"familiar": casual, "formal": formal} {
+		for _, r := range d.Rules {
+			for _, q := range r.Quotes {
+				if q.Setting != key || !strings.HasPrefix(q.Source, "chat:") {
+					t.Errorf("%s %q: quote from %q (%s)", d.Key, r.Text, q.Setting, q.Source)
+				}
+			}
+		}
+		if !d.Baseline {
+			t.Errorf("%s carries its baseline", d.Key)
 		}
 	}
-	if !slices.Contains(mineRules, "熟人面前句尾带“哈”") || !slices.Contains(mineRules, "句子短，常不加标点，用空格断开") {
-		t.Errorf("verified traits are rules: %v", mineRules)
+	if !strings.Contains(casual.Text(), "熟人场合写法底线") || strings.Contains(casual.Text(), "正式场合写法底线") ||
+		!strings.Contains(formal.Text(), "正式场合写法底线") || !strings.Contains(formal.Text(), "英文一律正式") {
+		t.Errorf("each card has its own baseline:\n%s\n---\n%s", casual.Text(), formal.Text())
 	}
-	if slices.Contains(mineRules, "爱用感叹号表达热情") {
-		t.Error("a trait whose quote is not in the owner's lines is no rule")
-	}
-	short := rulesByText(mine.Rules)["句子短，常不加标点，用空格断开"]
-	if short.Days != 2 || short.Strength != "repeated" {
-		t.Errorf("counted by day: %+v", short)
-	}
-	for _, e := range mine.Examples {
-		if strings.Contains(e.Text, "登录联调完了") {
-			t.Errorf("an example that copies the owner's line is refused: %q", e.Text)
+	sent := s.w.voiceLines(t)
+	for _, line := range []string{"好的我看下哈", "开 改到下午了", "行吧 我看下哈"} {
+		if !strings.Contains(sent["familiar"], line) || strings.Contains(sent["formal"], line) {
+			t.Errorf("a direct-chat (familiar) line goes to the casual card's call only: %q", line)
 		}
 	}
-	if !mine.Baseline || !strings.Contains(mine.Text(), "对外写法底线") || !strings.Contains(mine.Text(), "不加解释性或客套的尾巴") {
-		t.Errorf("my voice carries the outward baseline:\n%s", mine.Text())
+	for _, line := range []string{"登录联调完了", "Thanks, merged.", unknownLine} {
+		if !strings.Contains(sent["formal"], line) || strings.Contains(sent["familiar"], line) {
+			t.Errorf("a large-group or unknown-setting line goes to the formal card's call only: %q", line)
+		}
 	}
-	// About one line in ten is held out of the drafting for the blind test, the same every run.
+	for _, d := range []cards.Draft{casual, formal} {
+		for _, e := range d.Examples {
+			for _, line := range []string{"好的我看下哈", "开 改到下午了", "行吧 我看下哈", "登录联调完了", unknownLine} {
+				if strings.Contains(e.Text, line) {
+					t.Errorf("%s: an example that copies the owner's line is refused: %q", d.Key, e.Text)
+				}
+			}
+		}
+	}
+	if s.file(t, store.Evidence(cards.AsOwnerCasual)) == "" || strings.Contains(s.file(t, store.Evidence(cards.AsOwnerCasual)), "登录联调完了") ||
+		strings.Contains(s.file(t, store.Evidence(cards.AsOwnerFormal)), "我看下哈") {
+		t.Error("each card's evidence holds its own setting's lines only")
+	}
+
+	// About one line in ten is held out of the drafting for the blind test, the same every run, with its setting.
 	var hold holdout
 	s.load(t, store.Holdout, &hold)
-	if len(hold.Lines) != 1 || hold.Lines[0].Text != "看了 有两处要改 我晚点标出来" || hold.Lines[0].Prev == "" {
+	if len(hold.Lines) != 1 || hold.Lines[0].Text != "看了 有两处要改 我晚点标出来" || hold.Lines[0].Prev == "" || hold.Lines[0].Setting != "familiar" {
 		t.Errorf("held out: %+v", hold.Lines)
 	}
-	if strings.Contains(s.file(t, store.Evidence(cards.AsOwner)), "有两处要改") || strings.Contains(s.w.modelInputs(), "有两处要改") {
+	if strings.Contains(s.file(t, store.Evidence(cards.AsOwnerCasual)), "有两处要改") || strings.Contains(s.w.modelInputs(), "有两处要改") {
 		t.Error("a held-out line takes no part in the drafting")
-	}
-	if mine.DefaultUse != "outward" || toMe.DefaultUse != "owner" || toMe.Source != "from_history" {
-		t.Errorf("default uses and source: %q %q %q", toMe.DefaultUse, mine.DefaultUse, toMe.Source)
 	}
 }
 
@@ -254,7 +286,8 @@ func TestScanTakesStyleOnlyFromTheOwnersOwnWords(t *testing.T) {
 	// own previous reply goes along only as context ("prev"), as the design's prompt has it.
 	inputs := s.w.ownerInputs(t)
 	stored := ""
-	for _, f := range []string{store.Card(cards.ToOwner), store.Card(cards.AsOwner), store.Evidence(cards.ToOwner), store.Evidence(cards.AsOwner), store.Holdout} {
+	for _, f := range []string{store.Card(cards.ToOwner), store.Card(cards.AsOwnerCasual), store.Card(cards.AsOwnerFormal),
+		store.Evidence(cards.ToOwner), store.Evidence(cards.AsOwnerCasual), store.Evidence(cards.AsOwnerFormal), store.Holdout} {
 		stored += s.file(t, f)
 	}
 	for _, x := range excluded {
@@ -292,20 +325,22 @@ func TestScanTakesStyleOnlyFromTheOwnersOwnWords(t *testing.T) {
 
 func TestSaveAsksTheOwnerOnThePhone(t *testing.T) {
 	s := scanned(t)
-	text := s.call(t, ToolSave, map[string]any{"drafts": []string{"to_owner", "as_owner"}, "reason": "从历史起草的两张卡"})
+	text := s.call(t, ToolSave, map[string]any{"drafts": []string{"to_owner", "as_owner"}, "reason": "从历史起草的三张卡"})
 	if !strings.Contains(text, "手机") {
 		t.Fatalf("the answer says it waits for the phone: %s", text)
 	}
 	if len(s.w.proposed) != 1 {
-		t.Fatalf("one proposal: %d", len(s.w.proposed))
+		t.Fatalf("one proposal, one confirmation on the phone: %d", len(s.w.proposed))
 	}
 	p := s.w.proposed[0]
-	if p.Base != 0 || p.Bindings != nil || len(p.Cards) != 2 || p.RollbackTo != 0 {
-		t.Fatalf("first save: base 0, two new cards, default bindings: %+v", p)
+	if p.Base != 0 || p.Bindings != nil || len(p.Cards) != 3 || p.RollbackTo != 0 {
+		t.Fatalf("first save: base 0, three new cards, the hub's default bindings: %+v", p)
 	}
-	var mine cards.Draft
-	s.load(t, store.Card(cards.AsOwner), &mine)
-	if p.Cards[1].Rules != mine.Text() || p.Cards[1].DefaultUse != "outward" || p.Cards[1].Source != "from_history" || p.Cards[0].DefaultUse != "owner" {
+	var casual, formal cards.Draft
+	s.load(t, store.Card(cards.AsOwnerCasual), &casual)
+	s.load(t, store.Card(cards.AsOwnerFormal), &formal)
+	if p.Cards[0].DefaultUse != "owner" || p.Cards[1].DefaultUse != "outward_casual" || p.Cards[2].DefaultUse != "outward_formal" ||
+		p.Cards[1].Rules != casual.Text() || p.Cards[2].Rules != formal.Text() || p.Cards[1].Name != "我的语气·熟人" || p.Cards[2].Source != "from_history" {
 		t.Fatalf("cards: %+v", p.Cards)
 	}
 	// Nothing changed yet: the hub still has revision 0, and the save is listed as waiting.
@@ -318,12 +353,14 @@ func TestSaveAsksTheOwnerOnThePhone(t *testing.T) {
 	// The owner allows it: the version is logged, the drafts learn their card ids, the default bindings show.
 	s.w.allow(t, 0)
 	got := s.call(t, ToolGet, map[string]any{})
-	if !strings.Contains(got, "第 1 版") || !strings.Contains(got, "对我 → 对我") || !strings.Contains(got, "给 Agent → 不用卡") {
-		t.Fatalf("after Allow:\n%s", got)
+	for _, want := range []string{"第 1 版", "对我 → 对我", "熟人 → 我的语气·熟人", "大群 → 我的语气·正式", "对外和正式场合 → 我的语气·正式", "给 Agent → 不用卡"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("after Allow, %q:\n%s", want, got)
+		}
 	}
 	var versions []versionEntry
 	s.load(t, store.Versions, &versions)
-	if len(versions) != 1 || versions[0].Revision != 1 || versions[0].How != "save" || len(versions[0].Cards) != 2 {
+	if len(versions) != 1 || versions[0].Revision != 1 || versions[0].How != "save" || len(versions[0].Cards) != 3 {
 		t.Fatalf("version log: %+v", versions)
 	}
 	var toMe cards.Draft
@@ -414,25 +451,59 @@ func TestPreviewAnswersEachPromptInACleanContext(t *testing.T) {
 		t.Fatalf("side by side:\n%s", text)
 	}
 
-	s.call(t, ToolPreview, map[string]any{"card": "as_owner", "rules": "- 很短\n- 不用感叹号"})
+	// "My voice" previews both settings on the same five prompts, each with its own card.
+	text = s.call(t, ToolPreview, map[string]any{"card": "as_owner"})
 	out := s.w.callsLabelled("persona.preview")[10:]
-	if len(out) != 5 {
-		t.Fatalf("5 outward prompts: %d", len(out))
+	if len(out) != 10 {
+		t.Fatalf("5 outward prompts for each of the two settings: %d", len(out))
 	}
+	prompts := map[string][]string{}
 	for _, c := range out {
-		for _, lesson := range []string{"不加解释性或客套的尾巴", "因果不要讲得太顺", "大小写、标点和格式永远规范", "先一句结论，再列要点", "- 很短"} {
+		tier := ""
+		switch {
+		case strings.Contains(c.System, "我的语气·熟人") && strings.Contains(c.System, "熟人场合写法底线") && strings.Contains(c.System, "场合：熟人"):
+			tier = "familiar"
+		case strings.Contains(c.System, "我的语气·正式") && strings.Contains(c.System, "正式场合写法底线") && strings.Contains(c.System, "场合：大群"):
+			tier = "formal"
+		default:
+			t.Fatalf("a preview with neither setting's card:\n%s", c.System)
+		}
+		prompts[tier] = append(prompts[tier], c.Messages[0].Content)
+		for _, lesson := range []string{"不加解释性或客套的尾巴", "因果不要讲得太顺", "大小写、标点和格式永远规范", "先一句结论，再列要点"} {
 			if !strings.Contains(c.System, lesson) {
 				t.Errorf("the outward harness lacks %q", lesson)
 			}
 		}
 	}
+	slices.Sort(prompts["familiar"])
+	slices.Sort(prompts["formal"])
+	if len(prompts["familiar"]) != 5 || !slices.Equal(prompts["familiar"], prompts["formal"]) {
+		t.Fatalf("the same prompts for both settings: %v / %v", prompts["familiar"], prompts["formal"])
+	}
+	if !strings.Contains(text, "【熟人（私聊、小群）】") || !strings.Contains(text, "【正式（大群、对外）】") {
+		t.Fatalf("both settings in the answer:\n%s", text)
+	}
+	// A plain-language edit is tried on one setting's card.
+	if _, err := s.try(ToolPreview, map[string]any{"card": "as_owner", "rules": "- 很短"}); err == nil {
+		t.Fatal("an edit names the one card it changes")
+	}
+	s.call(t, ToolPreview, map[string]any{"card": "as_owner_formal", "rules": "- 很短\n- 不用感叹号"})
+	last := s.w.callsLabelled("persona.preview")[20:]
+	if len(last) != 5 || !strings.Contains(last[0].System, "- 很短") || !strings.Contains(last[0].System, "场合：大群") {
+		t.Fatalf("one setting's edit: %d calls", len(last))
+	}
 }
 
-func TestBlindTest(t *testing.T) {
+func TestBlindTestPerSetting(t *testing.T) {
 	s := scanned(t)
-	// The invented history holds out one line; a larger one holds out up to ten. Two invented ones here.
-	hold := holdout{Lines: []holdLine{{Text: "行 我看看", Kind: "dm", Lang: "zh", Date: "2026-12-05", Prev: "能帮忙看个东西吗"},
-		{Text: "收到 周四前给", Kind: "group", Lang: "zh", Date: "2026-12-04"}}}
+	// The invented history holds out one line; a larger one holds out up to ten per setting. Invented ones here:
+	// two from familiar settings, two from formal ones.
+	hold := holdout{Lines: []holdLine{
+		{Text: "行 我看看", Kind: "dm", Setting: "familiar", Lang: "zh", Date: "2026-12-05", Prev: "能帮忙看个东西吗"},
+		{Text: "好嘞 晚点回你", Kind: "dm", Setting: "familiar", Lang: "zh", Date: "2026-12-03"},
+		{Text: "收到，周四前给初版", Kind: "group", Setting: "formal", Lang: "zh", Date: "2026-12-04"},
+		{Text: "Merged. The follow-up is tracked separately.", Kind: "group", Setting: "formal", Lang: "en", Date: "2026-12-02"},
+	}}
 	raw, _ := json.Marshal(hold)
 	if err := os.WriteFile(filepath.Join(s.data, "evidence", "holdout.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -441,33 +512,61 @@ func TestBlindTest(t *testing.T) {
 		t.Fatal("the blind test is for my voice only")
 	}
 	text := s.call(t, ToolPreview, map[string]any{"card": "as_owner", "blind": true, "count": 2})
-	id := regexp.MustCompile(`bt_[0-9a-f]+`).FindString(text)
-	if id == "" {
-		t.Fatalf("no test id:\n%s", text)
+	ids := regexp.MustCompile(`bt_[0-9a-f]+`).FindAllString(text, -1)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) != 2 {
+		t.Fatalf("one test per setting:\n%s", text)
 	}
-	var bt blindTest
-	s.load(t, store.Blind(id), &bt)
-	reals := 0
-	for _, it := range bt.Items {
-		if it.Real {
-			reals++
+	realOf := map[string][]string{"familiar": {"行 我看看", "好嘞 晚点回你"}, "formal": {"收到，周四前给初版", "Merged. The follow-up is tracked separately."}}
+	settings := map[string]bool{}
+	for _, id := range ids {
+		var bt blindTest
+		s.load(t, store.Blind(id), &bt)
+		settings[bt.Setting] = true
+		var picks []int
+		for i, it := range bt.Items {
+			if it.Real {
+				picks = append(picks, i+1)
+				if !slices.Contains(realOf[bt.Setting], it.Text) {
+					t.Errorf("%s test holds a real line from another setting: %q", bt.Setting, it.Text)
+				}
+			}
+		}
+		if len(bt.Items) != 2*len(picks) || len(picks) != 2 {
+			t.Fatalf("as many generated as real: %+v", bt.Items)
+		}
+		res := s.call(t, ToolPreview, map[string]any{"blind_check": map[string]any{"test": id, "picks": picks}})
+		if !strings.Contains(res, "100%") {
+			t.Fatalf("all picked right: %s", res)
+		}
+		if _, err := os.Stat(filepath.Join(s.data, "blind", id+".json")); !os.IsNotExist(err) {
+			t.Fatal("a checked test is removed")
 		}
 	}
-	if len(bt.Items) != 2*reals || reals == 0 {
-		t.Fatalf("as many generated as real: %+v", bt.Items)
+	if !settings["familiar"] || !settings["formal"] {
+		t.Fatalf("both settings tested: %v", settings)
 	}
-	var picks []int
-	for i, it := range bt.Items {
-		if it.Real {
-			picks = append(picks, i+1)
+	blind := s.w.callsLabelled("persona.blind")
+	familiar := 0
+	for _, c := range blind {
+		if strings.Contains(c.System, "场合：熟人") && strings.Contains(c.System, "我的语气·熟人") {
+			familiar++
 		}
 	}
-	res := s.call(t, ToolPreview, map[string]any{"blind_check": map[string]any{"test": id, "picks": picks}})
-	if !strings.Contains(res, "100%") {
-		t.Fatalf("all picked right: %s", res)
+	if len(blind) != 4 || familiar != 2 {
+		t.Fatalf("each setting's lines are written by its own card: %d calls, %d familiar", len(blind), familiar)
 	}
-	if _, err := os.Stat(filepath.Join(s.data, "blind", id+".json")); !os.IsNotExist(err) {
-		t.Fatal("a checked test is removed")
+
+	// A setting with fewer than two held-out lines is skipped and said so.
+	hold.Lines = hold.Lines[:3]
+	raw, _ = json.Marshal(hold)
+	if err := os.WriteFile(filepath.Join(s.data, "evidence", "holdout.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text = s.call(t, ToolPreview, map[string]any{"card": "as_owner", "blind": true})
+	if !strings.Contains(text, "正式（大群、对外）：留出的真话不到 2 句") || len(regexp.MustCompile(`bt_[0-9a-f]+`).FindAllString(text, -1)) == 0 {
+		t.Fatalf("formal skipped, familiar tested:\n%s", text)
 	}
 }
 
@@ -631,8 +730,8 @@ func TestScanStatusWhileRunning(t *testing.T) {
 	if !strings.Contains(text, "完成") || !strings.Contains(text, "对我") {
 		t.Fatalf("done: %s", text)
 	}
-	if n := len(w.callsLabelled("persona.voice")); n != 1 {
-		t.Fatalf("one scan ran, not two: %d voice calls", n)
+	if n := len(w.callsLabelled("persona.voice")); n != 2 {
+		t.Fatalf("one scan ran (one voice call per setting), not two: %d voice calls", n)
 	}
 }
 
@@ -647,7 +746,25 @@ func TestOneCardFailingKeepsTheOther(t *testing.T) {
 	if d, _ := loadDraft(s.pl.st, cards.ToOwner); d == nil || len(d.Rules) == 0 {
 		t.Fatal("to me is kept")
 	}
-	if d, _ := loadDraft(s.pl.st, cards.AsOwner); d != nil {
-		t.Fatal("no my-voice draft without the archive")
+	for _, k := range cards.Outward {
+		if d, _ := loadDraft(s.pl.st, k); d != nil {
+			t.Fatalf("no %s draft without the archive", k)
+		}
+	}
+}
+
+func TestAtMostThreeQuestionsOverAllCards(t *testing.T) {
+	toMe := &cards.Draft{Key: cards.ToOwner, Questions: []cards.Question{{ID: "q1", Kind: "conflict"}, {ID: "q2", Kind: "conflict"}}}
+	casual := &cards.Draft{Key: cards.AsOwnerCasual}
+	formal := &cards.Draft{Key: cards.AsOwnerFormal}
+	askQuestions([]*cards.Draft{toMe, casual, formal}, "zh-Hans")
+	n := len(toMe.Questions) + len(casual.Questions) + len(formal.Questions)
+	if n != cards.MaxQuestions || toMe.Questions[0].Kind != "conflict" || toMe.Questions[1].Kind != "conflict" {
+		t.Fatalf("conflicts first, then gaps, three in all: %+v %+v %+v", toMe.Questions, casual.Questions, formal.Questions)
+	}
+	empty := &cards.Draft{Key: cards.AsOwnerFormal}
+	askQuestions([]*cards.Draft{{Key: cards.ToOwner, Rules: []cards.Rule{{Dimension: "address"}, {Dimension: "emoji"}}}, {Key: cards.AsOwnerCasual}, empty}, "zh-Hans")
+	if len(empty.Questions) != 1 || empty.Questions[0].ID != "gap_as_owner_formal" {
+		t.Fatalf("a setting with no rule gets its gap question: %+v", empty.Questions)
 	}
 }

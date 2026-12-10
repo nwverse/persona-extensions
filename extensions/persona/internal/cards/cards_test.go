@@ -9,13 +9,13 @@ import (
 )
 
 func TestCompileWritesScopeSinceAndBaseline(t *testing.T) {
-	d := Draft{Key: AsOwner, Lang: "zh-Hans", Baseline: true, Rules: []Rule{
+	d := Draft{Key: AsOwnerCasual, Lang: "zh-Hans", Baseline: true, Rules: []Rule{
 		{Text: "先说结论", Surface: "voice"},
 		{Text: "不用表格", Since: "2026-12-08", Previously: "对比时用表格"},
 		{Text: "随口一点", Setting: "familiar", Language: "zh"},
 	}}
 	got := Compile(d)
-	for _, want := range []string{"- 先说结论（只在语音里）", "- 不用表格（2026-12-08 起；之前：对比时用表格）", "- 随口一点（只在对熟人、用中文时）", "对外写法底线：", "- 短。不加解释性或客套的尾巴。"} {
+	for _, want := range []string{"- 先说结论（只在语音里）", "- 不用表格（2026-12-08 起；之前：对比时用表格）", "- 随口一点（只在对熟人、用中文时）", "熟人场合写法底线：", "- 短，像随手打的。不加解释性或客套的尾巴。"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("compiled card lacks %q:\n%s", want, got)
 		}
@@ -31,23 +31,24 @@ func TestCompileStaysUnderTheHubLimit(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		rules = append(rules, Rule{Text: strings.Repeat("长", 400)})
 	}
-	got := Compile(Draft{Lang: "zh-Hans", Rules: rules, Baseline: true})
+	got := Compile(Draft{Key: AsOwnerFormal, Lang: "zh-Hans", Rules: rules, Baseline: true})
 	if n := utf8.RuneCountInString(got); n > MaxRulesRunes || n == 0 {
 		t.Fatalf("length %d", n)
 	}
-	if !strings.Contains(got, "对外写法底线") {
+	if !strings.Contains(got, "正式场合写法底线") {
 		t.Fatal("the baseline stays; rules go first")
 	}
 }
 
 func TestEditedTextKeepsTheBaseline(t *testing.T) {
-	d := Draft{Key: AsOwner, Lang: "en", Baseline: true, RulesText: "- Short.\n- No emoji."}
+	d := Draft{Key: AsOwnerCasual, Lang: "en", Baseline: true, RulesText: "- Short.\n- No emoji."}
 	got := d.Text()
-	if !strings.HasPrefix(got, "- Short.\n- No emoji.") || !strings.Contains(got, i18n.T(i18n.En, "baseline_title")) {
+	title := BaselineTitle(AsOwnerCasual, i18n.En)
+	if !strings.HasPrefix(got, "- Short.\n- No emoji.") || !strings.Contains(got, title) || strings.Contains(got, BaselineTitle(AsOwnerFormal, i18n.En)) {
 		t.Fatalf("edited text: %q", got)
 	}
-	d.RulesText += "\n" + i18n.T(i18n.En, "baseline_title") + "\n- my own"
-	if strings.Count(d.Text(), i18n.T(i18n.En, "baseline_title")) != 1 {
+	d.RulesText += "\n" + title + "\n- my own"
+	if strings.Count(d.Text(), title) != 1 {
 		t.Fatal("the baseline is not added twice")
 	}
 	toMe := Draft{Key: ToOwner, Lang: "en", RulesText: "- Short."}
@@ -74,10 +75,21 @@ func TestCleanExamples(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	if NameOf(ToOwner, i18n.ZhHans) != "对我" || NameOf(AsOwner, i18n.ZhHans) != "我的语气" || NameOf(AsOwner, i18n.En) != "My voice" {
+	if NameOf(ToOwner, i18n.ZhHans) != "对我" || NameOf(AsOwnerCasual, i18n.ZhHans) != "我的语气·熟人" || NameOf(AsOwnerFormal, i18n.ZhHans) != "我的语气·正式" ||
+		NameOf(AsOwnerCasual, i18n.En) != "My voice · casual" {
 		t.Fatal("card names")
 	}
-	if DefaultUseOf(ToOwner) != "owner" || DefaultUseOf(AsOwner) != "outward" {
+	if DefaultUseOf(ToOwner) != "owner" || DefaultUseOf(AsOwnerCasual) != "outward_casual" || DefaultUseOf(AsOwnerFormal) != "outward_formal" {
 		t.Fatal("default uses")
+	}
+	if TierOf(AsOwnerCasual) != "familiar" || TierOf(AsOwnerFormal) != "formal" || TierOf(ToOwner) != "" {
+		t.Fatal("tiers")
+	}
+}
+
+func TestExpand(t *testing.T) {
+	got, bad := Expand([]string{"as_owner", "to_owner", "as_owner_formal", "nope"})
+	if strings.Join(got, ",") != "as_owner_casual,as_owner_formal,to_owner" || len(bad) != 1 || bad[0] != "nope" {
+		t.Fatalf("got %v bad %v", got, bad)
 	}
 }

@@ -9,15 +9,18 @@ bindings, decide which card speaks where, wrap the card in the core guardrail an
 wording only (tone, length, form of address, phrasing, emoji), never facts, commitments, safety rules, confirmations or
 what a tool does, and never who speaks.
 
-## The two cards
+## The three cards
 
-| Card | Default binding | Drafted from |
+| Card | `default_use` and default binding | Drafted from |
 | --- | --- | --- |
-| **对我** (To me): how Persona talks to the owner | the owner audience (main chat, briefings, voice, push) | what the owner said to Persona: corrections, complaints, praise and explicit style instructions |
-| **我的语气** (My voice): how the owner writes to other people | every outward setting (Inbox drafts, tone adapt, channel replies) | lines the owner typed to colleagues in the knowledge base's chat archive |
+| **对我** (To me): how Persona talks to the owner | `owner`: the owner audience (main chat, briefings, voice, push) | what the owner said to Persona: corrections, complaints, praise and explicit style instructions |
+| **我的语气·熟人** (My voice · casual): how the owner writes to people they know well | `outward_casual`: the `familiar` setting (direct chats and small groups the owner writes in often) | lines the owner typed in chats the hub resolves as `familiar` |
+| **我的语气·正式** (My voice · formal): how the owner writes in big groups and outside | `outward_formal`: the `large_group` and `public_professional` settings | lines the owner typed in chats the hub resolves as `large_group` or `public_professional`, and in chats whose setting cannot be resolved |
 
-The first save binds the cards by their `default_use` (`owner` and `outward`) and binds Agents to no card. Briefs for
-Agents, Agent-to-Agent messages and supervision never carry a card.
+The first save of the three drafts is one `style.propose`: the hub binds each card by its `default_use` and binds
+Agents to no card, so the owner confirms once. Inbox drafts, tone adapt and channel replies then pick the casual or
+the formal card by the setting the hub derives for each chat. Briefs for Agents, Agent-to-Agent messages and
+supervision never carry a card.
 
 ## How it works
 
@@ -26,15 +29,17 @@ Start in the chat: "学学我平时怎么说话", "learn how I talk", or "给你
 
 1. A scope card: the last 3 months of Persona chats and the chat lines the owner typed; never recordings, call
    archives or mail. "Don't read history" goes to a short interview instead (at most 6 questions, three templates).
-2. `persona_scan` drafts both cards in the background (a few minutes).
+2. `persona_scan` drafts the three cards in the background (a few minutes).
 3. The owner sees every rule with 1–2 quotes, each with its date and source, and keeps, changes or drops it. The
-   watching list and conflicts come below. At most 3 questions: conflicts first, then gaps (form of address, emoji,
-   outward formality).
+   watching list and conflicts come below. At most 3 questions over all three cards: conflicts first, then gaps
+   (form of address, emoji, and how the owner writes in a setting whose card found no rule).
 4. `persona_preview` answers 5 owner-facing prompts (a briefing paragraph, bad news, an action to confirm, small
    talk, a question in English) or 5 outward prompts (a reply to a colleague, a group progress update, declining a
-   request, a technical update in English, an `/agent` reply). Each prompt is a separate model call in a clean
-   context: no chat history. `compare` adds the replies without a card. An optional blind test mixes up to 10
-   held-out real lines with as many generated ones and asks the owner which are theirs.
+   request, a technical update in English, an `/agent` reply); `card: as_owner` answers the same outward prompts
+   once with the casual card and once with the formal one, side by side. Each prompt is a separate model call in a
+   clean context: no chat history. `compare` adds the replies without a card. An optional blind test per setting
+   mixes up to 10 held-out real lines from that setting with as many lines that setting's card writes and asks the
+   owner which are theirs.
 5. `persona_save` sends a proposal (`style.propose`). The owner's phone shows the hub's confirmation card; nothing
    changes until the owner taps Allow. Declined or unanswered for 24 hours, nothing changes.
 6. Plain-language edits ("shorter", "less formal", "don't call me boss", "this one sounds too slick") change only the
@@ -45,7 +50,8 @@ the page list them, and a rollback (`rollback_to`) saves an earlier revision's c
 the persona off is a save with no bindings: the cards stay.
 
 Weekly proposals: the `weekly` job (Mondays, in the owner's time zone) reads only what is new since the last scan,
-and only once the owner has started. Rules the new evidence supports and the card does not have become proposals in
+and only once the owner has started; each outward card looks only at new lines from its own setting. Rules the new
+evidence supports and the card does not have become proposals in
 `persona_proposals` and on the page. Accepting one is a save the owner allows on the phone; declining keeps it quiet
 for 30 days unless the owner gives the same explicit instruction again. A card is never edited silently.
 
@@ -60,12 +66,15 @@ quote. Only user messages count, and of those it leaves out:
   forwards, slash commands and messages that are only links;
 - text copied back from Persona's previous reply.
 
-**My voice** reads `kb.list` / `kb.day` (`kb.read`, `sent.read`) and keeps only the owner's lines (`我`) on days whose
+**My voice** (both cards) reads `kb.list` / `kb.day` (`kb.read`, `sent.read`) and keeps only the owner's lines (`我`) on days whose
 provenance the hub could match (`sent_origin: available`). It leaves out every line a model wrote and Persona sent
 from the owner's account (`sent_by`, `authored: model` or `model_edited`, nwverse/persona#28377), agent replies with
 the "AI 代答" footer, forwards, voice messages, attachments, overlong (pasted) lines and lines copied from someone
-else. Bot and system chats are skipped. Each chat's register comes from `style.resolve`, the same derivation the hub
-uses when it picks a card (`familiar` versus `large_group` / `public_professional`).
+else. Bot and system chats are skipped. Each chat's setting comes from `style.resolve`, the same derivation the hub
+uses when it picks a card: `familiar` lines teach only the casual card; `large_group` and `public_professional` lines,
+and lines from chats whose setting cannot be resolved, teach only the formal card. Each card has its own sample,
+statistics, model call, held-out lines and evidence file, and a quote counts only when it is found among that
+setting's lines.
 
 **Style only.** Before anything is stored or sent to a model, people's names (the owner's, from `kb.owner`, and the
 people and chats the knowledge base knows), group and project names, mentions, links, email addresses, phone numbers,
@@ -82,10 +91,12 @@ says since when and what it replaced); opposite statements that neither settles 
 card. A cheap model labels the candidates (40 at a time, within the configured batch budget); a strong model groups
 them into candidate rules; the counting above is done by the program.
 
-The outward card always ends with a short baseline for writing as the owner, because generated outward text tends to
-come out too polished: short, no explaining or polite tails, cause and effect not spelled out too smoothly; English
-with correct capitalization and formatting, casual only with people the owner knows well and formal across teams;
-long content as a conclusion followed by bullet points. The drafting and preview prompts ask for the same.
+Each outward card ends with a short baseline for its setting, because generated outward text tends to come out too
+polished. The casual one: short, as if typed in passing, no explaining or polite tails, cause and effect not spelled
+out too smoothly, English casual but correctly capitalized and formatted. The formal one: careful and complete but not
+like AI text, no polite or explaining tails, English always formal with correct capitalization, punctuation and
+formatting. Both: long content as a conclusion followed by bullet points. The drafting and preview prompts ask for the
+same.
 
 ## Tools
 
@@ -95,14 +106,14 @@ owner's phone is the single approval (a write tool would ask twice).
 | Tool | Does |
 | --- | --- |
 | `persona_get` | Saved cards and bindings (or an earlier `revision`), saves waiting on the phone, drafts with evidence, waiting proposals, recent versions, `templates` |
-| `persona_scan` | `start` / `status` of the background scan; `months`, `cards` |
-| `persona_preview` | 5 prompts per card in a clean context; `rules` / `examples` to try an edit; `compare`; `blind` and `blind_check` |
-| `persona_save` | `drafts`, `cards`, `bindings`, `retire`, `rollback_to` (alone), `conversation`, `reason` |
+| `persona_scan` | `start` / `status` of the background scan; `months`, `cards` (`to_owner`, `as_owner` for both outward cards, `as_owner_casual`, `as_owner_formal`) |
+| `persona_preview` | 5 prompts per card in a clean context (`as_owner`: both outward cards on the same prompts); `rules` / `examples` to try an edit of one card; `compare`; `blind` (one test per setting) and `blind_check` |
+| `persona_save` | `drafts` (`as_owner` is both outward cards), `cards`, `bindings`, `retire`, `rollback_to` (alone), `conversation`, `reason` |
 | `persona_proposals` | `list`, `accept` (with an optional `scope`), `decline`, `refresh` |
 
 ## Settings and permissions
 
-Settings: months of history for the first scan (1–6, default 3), whether to read chats for "my voice", the most chats
+Settings: months of history for the first scan (1–6, default 3), whether to read chats for the two "my voice" cards, the most chats
 to read (default 40), the most classification batches (default 30; a weekly pass uses at most a third), and optional
 candidate model lists for sorting and for drafting. Model calls run on the extension's own purpose in Settings › Model
 configuration.
@@ -115,11 +126,12 @@ Hub scopes: `assistant.read`, `kb.read`, `sent.read`, `assistant.memory.read`, `
 
 | File | Holds |
 | --- | --- |
-| `cards/to_owner.json`, `cards/as_owner.json` | The drafts: rules with quotes, watching list, questions, examples, the saved card id |
+| `cards/to_owner.json`, `cards/as_owner_casual.json`, `cards/as_owner_formal.json` | The drafts: rules with quotes, watching list, questions, examples, the saved card id |
 | `versions.json` | The local version log: revision, time, how, summary |
 | `pending.json` | Saves waiting for the owner's answer |
-| `evidence/to_owner.json`, `evidence/as_owner.json` | Classified statements and the scrubbed sample with its statistics |
-| `evidence/holdout.json` | Up to 10 scrubbed real lines held out of drafting for the blind test |
+| `evidence/to_owner.json` | Classified statements ("to me") |
+| `evidence/as_owner_casual.json`, `evidence/as_owner_formal.json` | Each outward card's scrubbed sample from its own setting, with its statistics |
+| `evidence/holdout.json` | Up to 10 scrubbed real lines per setting held out of drafting for the blind test |
 | `watermarks.json` | How far each conversation and chat has been read |
 | `proposals.json` | Weekly proposals and their decisions |
 | `scan.json` | The last scan's counts and token use |
@@ -135,7 +147,6 @@ One read-only extension page: the current cards (version, source, rules), the bi
 - Recordings, call archives and mail are not read; meetings, guests and the Lark bot's proxy replies carry no card in
   the hub's v0.1, so the skill does not offer them.
 - Briefs for Agents cannot be bound.
-- One outward card for every setting; register differences are scoped rules inside it.
 - Weekly proposals are listed when the owner asks or opens the page: the extension does not push a chat card.
 - A rule's scope is written into its text; scoped bindings per surface are a later step.
 

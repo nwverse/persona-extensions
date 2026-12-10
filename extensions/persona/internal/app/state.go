@@ -63,7 +63,7 @@ type toOwnerEvidence struct {
 // maxEvidenceItems bounds the kept statements (the newest stay).
 const maxEvidenceItems = 3000
 
-// asOwnerEvidence is "my voice"'s sample (scrubbed) and its measurements by group.
+// asOwnerEvidence is one outward card's sample (scrubbed, from its own setting only) and its measurements.
 type asOwnerEvidence struct {
 	Lines    []stats.Line             `json:"lines"`
 	Profiles map[string]stats.Profile `json:"profiles,omitempty"`
@@ -86,13 +86,13 @@ type holdout struct {
 	Lines []holdLine `json:"lines"`
 }
 
-// maxHoldout is how many lines the blind test can use.
+// maxHoldout is how many lines the blind test can use per setting.
 const maxHoldout = 10
 
 // proposal is a weekly proposal: one rule new evidence supports that the card does not have.
 type proposal struct {
 	ID         string     `json:"id"`
-	Card       string     `json:"card"` // to_owner or as_owner
+	Card       string     `json:"card"` // to_owner, as_owner_casual or as_owner_formal
 	Kind       string     `json:"kind"` // add or change
 	Rule       cards.Rule `json:"rule"`
 	Replaces   string     `json:"replaces,omitempty"`
@@ -137,6 +137,7 @@ func (r *scanReport) count(key string, n int) {
 type blindTest struct {
 	ID      string      `json:"id"`
 	Created time.Time   `json:"created"`
+	Setting string      `json:"setting"` // the outward card's setting: familiar or formal
 	Items   []blindItem `json:"items"`
 }
 

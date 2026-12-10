@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"time"
 
@@ -200,14 +199,9 @@ func (p *Plugin) toolScan(ctx context.Context, s state, raw json.RawMessage, _ s
 	}
 	keys := cards.Keys
 	if len(a.Cards) > 0 {
-		keys = nil
-		for _, k := range a.Cards {
-			if !slices.Contains(cards.Keys, k) {
-				return "", coded("invalid_params", "cards are to_owner and/or as_owner")
-			}
-			if !slices.Contains(keys, k) {
-				keys = append(keys, k)
-			}
+		var bad []string
+		if keys, bad = cards.Expand(a.Cards); len(bad) > 0 || len(keys) == 0 {
+			return "", coded("invalid_params", "cards are to_owner, as_owner (both outward cards), as_owner_casual or as_owner_formal")
 		}
 	}
 	months := s.cfg.Months

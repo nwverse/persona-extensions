@@ -42,6 +42,7 @@ var (
 	voiceMsgLine = "[语音] 下午三点开会"
 	noProvLine   = "这一天的来源核对不了"
 	agentConvMsg = "这是 /agent 会话里的话"
+	unknownLine  = "周五前我把方案发出来" // from the chat whose setting is unknown
 )
 
 var secrets = []string{"Alex Example", "Riley Sample", "示例项目群", "Bluebird", "me@example.com", "13800000000", "3000"}
@@ -104,6 +105,8 @@ func newWorld(t *testing.T) *world {
 		{Kind: "chats", ID: "chat-dm", Name: "Riley Sample", Extra: "dm", Source: "lark", Updated: at("2026-12-05", 10), Relevance: 50},
 		{Kind: "chats", ID: "chat-group", Name: "示例项目群", Extra: "group", Source: "lark", Updated: at("2026-12-04", 10), Relevance: 50},
 		{Kind: "chats", ID: "chat-bot", Name: "Some bot", Extra: "bot", Source: "lark", Updated: at("2026-12-04", 10), Relevance: 10},
+		// A chat whose setting the hub cannot resolve: its lines count as formal.
+		{Kind: "chats", ID: "chat-unknown", Name: "Another group", Extra: "group", Source: "wechat", Updated: at("2026-12-06", 10), Relevance: 30},
 	}
 	line := func(n int, text string, extra map[string]any) map[string]any {
 		m := map[string]any{"n": n, "text": text}
@@ -137,6 +140,9 @@ func newWorld(t *testing.T) *world {
 		line(3, "15:02 Riley Sample: 收到", nil),
 		line(4, "15:03 我: Thanks, merged. Will follow up on the cache task.", nil),
 		line(5, "15:04 我: 有问题打 13800000000 或者发 me@example.com 找 Alex Example", nil),
+	)
+	w.day("chat-unknown", "2026-12-06", "", "", "available",
+		line(1, "16:00 我: "+unknownLine, nil),
 	)
 	w.day("chat-group", "2026-12-02", "", "2026-12-04", "available",
 		line(1, "11:00 我: 这个我晚点看 先合了", nil),
@@ -230,6 +236,9 @@ func (w *world) answer(h *exttest.Host) {
 		w.count("style.resolve")
 		var p wire.StylePlace
 		_ = json.Unmarshal(raw, &p)
+		if p.Channel == "wechat" {
+			return nil, &ext.Error{Code: "assistant_offline", Message: "the manager is away"}
+		}
 		res := wire.StyleResolution{Revision: w.set.Revision, Surface: string(p.Surface), Speaker: "as_owner", Level: "none", AssistantName: "Nova"}
 		if p.Surface == "main_chat" {
 			res.Speaker = "persona_to_owner"
@@ -336,6 +345,12 @@ func (w *world) allow(t *testing.T, i int) {
 				for _, s := range []wire.StyleSetting{"familiar", "large_group", "public_professional"} {
 					next.Bindings = append(next.Bindings, wire.StyleBinding{Setting: s, Card: c.ID})
 				}
+			case "outward_casual":
+				next.Bindings = append(next.Bindings, wire.StyleBinding{Setting: "familiar", Card: c.ID})
+			case "outward_formal":
+				for _, s := range []wire.StyleSetting{"large_group", "public_professional"} {
+					next.Bindings = append(next.Bindings, wire.StyleBinding{Setting: s, Card: c.ID})
+				}
 			}
 		}
 		next.Bindings = append(next.Bindings, wire.StyleBinding{Audience: "agent"})
@@ -391,6 +406,24 @@ func (w *world) ownerInputs(t *testing.T) string {
 		t.Fatal("no owner input reached a model")
 	}
 	return b.String()
+}
+
+// voiceLines are the lines each setting's voice call was sent, by setting.
+func (w *world) voiceLines(t *testing.T) map[string]string {
+	out := map[string]string{}
+	for _, p := range w.callsLabelled("persona.voice") {
+		var in struct {
+			Setting  string     `json:"setting"`
+			Messages []sampleIn `json:"messages"`
+		}
+		if err := json.Unmarshal([]byte(p.Messages[0].Content), &in); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range in.Messages {
+			out[in.Setting] += m.Text + "\n"
+		}
+	}
+	return out
 }
 
 func (w *world) callsLabelled(label string) []wire.ModelCompleteParams {

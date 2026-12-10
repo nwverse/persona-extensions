@@ -15,12 +15,59 @@ import (
 const (
 	// ToOwner is "to me": how Persona speaks to the owner, from what the owner said to it.
 	ToOwner = "to_owner"
-	// AsOwner is "my voice": how the owner writes to other people, from the lines they typed themselves.
+	// AsOwnerCasual is "my voice · casual": how the owner writes in familiar settings (direct chats and small groups
+	// the owner writes in often), from the lines they typed there.
+	AsOwnerCasual = "as_owner_casual"
+	// AsOwnerFormal is "my voice · formal": how the owner writes in big groups and public or professional settings,
+	// from the lines they typed there (and wherever the setting is unknown).
+	AsOwnerFormal = "as_owner_formal"
+	// AsOwner names both outward cards in the tools' arguments.
 	AsOwner = "as_owner"
 )
 
 // Keys are the draft keys in order.
-var Keys = []string{ToOwner, AsOwner}
+var Keys = []string{ToOwner, AsOwnerCasual, AsOwnerFormal}
+
+// Outward are the two outward cards, casual first.
+var Outward = []string{AsOwnerCasual, AsOwnerFormal}
+
+// IsOutward says whether a draft key is one of the outward cards.
+func IsOutward(key string) bool { return key == AsOwnerCasual || key == AsOwnerFormal }
+
+// Expand turns the tools' keys into draft keys: as_owner is both outward cards. Unknown keys are returned in bad.
+func Expand(keys []string) (out []string, bad []string) {
+	add := func(k string) {
+		for _, x := range out {
+			if x == k {
+				return
+			}
+		}
+		out = append(out, k)
+	}
+	for _, k := range keys {
+		switch {
+		case k == AsOwner:
+			add(AsOwnerCasual)
+			add(AsOwnerFormal)
+		case k == ToOwner || IsOutward(k):
+			add(k)
+		default:
+			bad = append(bad, k)
+		}
+	}
+	return out, bad
+}
+
+// TierOf is the history setting an outward card learns from: familiar or formal ("" for to_owner).
+func TierOf(key string) string {
+	switch key {
+	case AsOwnerCasual:
+		return "familiar"
+	case AsOwnerFormal:
+		return "formal"
+	}
+	return ""
+}
 
 // Limits of a card the hub accepts, and of the extension's own drafts.
 const (
@@ -39,6 +86,8 @@ type Quote struct {
 	Text   string `json:"text"`
 	Date   string `json:"date"`
 	Source string `json:"source"` // persona_chat, chat:<source>, memory or stats
+	// Setting is the setting the line was written in (familiar or formal), for an outward card's evidence.
+	Setting string `json:"setting,omitempty"`
 }
 
 // Rule is one wording rule with its scope and evidence.
@@ -47,7 +96,7 @@ type Rule struct {
 	Text       string  `json:"text"`
 	Surface    string  `json:"surface,omitempty"`  // voice, read_aloud, briefing, meeting, chat, outbound_draft; "" or any is everywhere
 	Language   string  `json:"language,omitempty"` // zh, en, ja; "" or any is every language
-	Setting    string  `json:"setting,omitempty"`  // familiar or formal (as_owner); "" is every setting
+	Setting    string  `json:"setting,omitempty"`  // familiar or formal when a rule names it; "" is every setting
 	Dimension  string  `json:"dimension,omitempty"`
 	Strength   string  `json:"strength,omitempty"` // explicit, repeated, inferred
 	Days       int     `json:"days,omitempty"`
@@ -85,7 +134,7 @@ type Draft struct {
 	Watching   []Rule     `json:"watching,omitempty"`
 	Questions  []Question `json:"questions,omitempty"`
 	Examples   []Example  `json:"examples,omitempty"`
-	// Baseline adds the outward writing baseline to the rules (as_owner).
+	// Baseline adds the outward writing baseline of the card's setting to the rules (the outward cards).
 	Baseline bool `json:"baseline,omitempty"`
 	// RulesText replaces the compiled rules after a plain-language edit.
 	RulesText string    `json:"rules_text,omitempty"`
@@ -96,8 +145,11 @@ type Draft struct {
 
 // DefaultUseOf is the hub's default_use for a draft key.
 func DefaultUseOf(key string) string {
-	if key == AsOwner {
-		return "outward"
+	switch key {
+	case AsOwnerCasual:
+		return "outward_casual"
+	case AsOwnerFormal:
+		return "outward_formal"
 	}
 	return "owner"
 }
@@ -116,10 +168,10 @@ func (d Draft) Text() string {
 		if i18n.Resolve(d.Lang) == "" {
 			l = i18n.Default
 		}
-		if title := i18n.T(l, "baseline_title"); !strings.Contains(edited, title) {
-			// The outward baseline stays with an edited "my voice" draft: generated outward text that drops it reads
-			// as polished AI text.
-			block := baselineBlock(l)
+		if title := BaselineTitle(d.Key, l); !strings.Contains(edited, title) {
+			// The outward baseline stays with an edited outward draft: generated outward text that drops it reads as
+			// polished AI text.
+			block := baselineBlock(d.Key, l)
 			if utf8.RuneCountInString(edited)+1+utf8.RuneCountInString(block) <= MaxRulesRunes {
 				edited += "\n" + block
 			}
@@ -128,12 +180,23 @@ func (d Draft) Text() string {
 	return clipRunes(edited, MaxRulesRunes)
 }
 
-func baselineBlock(l i18n.Lang) string {
+// baselinePrefix is the catalog prefix of an outward card's baseline.
+func baselinePrefix(key string) string {
+	if key == AsOwnerCasual {
+		return "baseline_casual"
+	}
+	return "baseline_formal"
+}
+
+// BaselineTitle is the heading of an outward card's baseline in a language.
+func BaselineTitle(key string, l i18n.Lang) string { return i18n.T(l, baselinePrefix(key)+"_title") }
+
+func baselineBlock(key string, l i18n.Lang) string {
 	var b strings.Builder
-	b.WriteString(i18n.T(l, "baseline_title"))
-	for _, k := range []string{"baseline_1", "baseline_2", "baseline_3", "baseline_4"} {
+	b.WriteString(BaselineTitle(key, l))
+	for _, n := range []string{"_1", "_2", "_3", "_4"} {
 		b.WriteString("\n- ")
-		b.WriteString(i18n.T(l, k))
+		b.WriteString(i18n.T(l, baselinePrefix(key)+n))
 	}
 	return b.String()
 }
@@ -157,7 +220,7 @@ func Compile(d Draft) string {
 			b.WriteString("\n")
 		}
 		if d.Baseline {
-			b.WriteString(baselineBlock(l))
+			b.WriteString(baselineBlock(d.Key, l))
 		}
 		out := strings.TrimSpace(b.String())
 		if utf8.RuneCountInString(out) <= MaxRulesRunes {
