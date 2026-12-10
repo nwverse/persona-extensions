@@ -590,20 +590,23 @@ func TestContractHard_OnlyUserConfirmedAndIgnoresRejectedFieldAlone(t *testing.T
 			ID:       "e-verdict-hard",
 			Facet:    entry.Interaction,
 			Grain:    entry.Action,
-			Type:     "rule",
+			Type:     "correction",
 			Text:     "Always latch the greenhouse shutters before dusk",
 			Status:   entry.Stable,
 			Origin:   entry.Behavior,
 			First:    "2026-10-10",
 			Last:     "2026-10-10",
 			Verdicts: []entry.Verdict{{Mark: "right", By: "user"}},
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/greenhouse-1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "以后一律先锁好棚门"},
+			},
 		}
 		st := state(eSelf, eMarked)
-		if hard, _ := contractHard(st, []string{eSelf.ID}, ""); !hard {
-			t.Fatal("user self-reported contract must remain hard")
-		}
 		if hard, _ := contractHard(st, []string{eMarked.ID}, ""); !hard {
 			t.Fatal("user-confirmed contract verdict must remain hard")
+		}
+		if hard, _ := contractHard(st, []string{eSelf.ID}, ""); !hard {
+			t.Fatal("user self-reported contract must remain hard")
 		}
 	})
 

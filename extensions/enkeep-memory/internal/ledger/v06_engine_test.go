@@ -3141,7 +3141,7 @@ func TestRejectedFieldAloneNotTreatedAsViolation(t *testing.T) {
 		if prov.LatestActivityDay != asOf {
 			t.Fatalf("LatestActivityDay = %q, want %q", prov.LatestActivityDay, asOf)
 		}
-		if s.RecallEligible(r, st, asOf, pol) {
+		if s.RecallEligible(r, st) {
 			t.Fatal("single-day non-correction rule without HighStart must not pass day-1 recall")
 		}
 		if s.HotSlotEligible(r, st, asOf, pol) {
@@ -3212,7 +3212,7 @@ func TestRejectedFieldAloneNotTreatedAsViolation(t *testing.T) {
 		if !prov.HighStart {
 			t.Fatal("explicit correction entry must still set HighStart")
 		}
-		if !s.RecallEligible(r, st, asOf, pol) || !s.HotSlotEligible(r, st, asOf, pol) {
+		if !s.RecallEligible(r, st) || !s.HotSlotEligible(r, st, asOf, pol) {
 			t.Fatal("explicit correction rule must still pass day-1 recall and hot slot")
 		}
 		ev := buildEventFromEntry(st, eCorr, KindRule, "global", PolarityCheck, eCorr.Text, "", "", "")
