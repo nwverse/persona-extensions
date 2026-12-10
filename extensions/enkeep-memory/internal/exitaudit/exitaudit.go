@@ -247,6 +247,13 @@ type Skipped struct {
 type PerTurn struct {
 	List string `json:"list"`
 	Room int    `json:"room"`
+	// TargetCeiling, WireBytes, YieldedByTier, and BudgetSkipped are populated
+	// only when List is StandingProfileApplicability (omitted under legacy and
+	// core15 so existing audit JSON stays byte-identical).
+	TargetCeiling int                        `json:"target_ceiling,omitempty"`
+	WireBytes     int                        `json:"wire_bytes,omitempty"`
+	YieldedByTier *memsrc.StandingYieldStats `json:"yielded_by_tier,omitempty"`
+	BudgetSkipped *int                       `json:"budget_skipped,omitempty"`
 }
 
 // Hard check names, in report order. A report passes only when every one
@@ -260,12 +267,13 @@ const (
 	CheckConditionDropped   = "condition_dropped"
 	CheckLogUnreadable      = "log_unreadable"
 	CheckGroupMissing       = "correction_group_missing"
-	CheckCarrierChainBroken = "carrier_chain_broken"
-	CheckCorrectionOrphaned = "correction_orphaned"
 	CheckRegression         = "correction_regression"
 	CheckUnverifiable       = "correction_unverifiable"
 	CheckWireFoldViolation  = "wire_fold_violation"
 	CheckWireNotEvaluated   = "wire_not_evaluated"
+	CheckBudgetSkipped      = "per_turn_budget_skipped"
+	CheckCarrierChainBroken = "carrier_chain_broken"
+	CheckCorrectionOrphaned = "correction_orphaned"
 )
 
 // CarrierTransition describes the resolved inactive or transitioned state of a
@@ -330,6 +338,10 @@ type Report struct {
 	// caller had none.
 	LineStatsProvided bool                 `json:"line_stats_provided"`
 	LineStats         *exitline.AuditStats `json:"line_stats"`
+	// LineOverBudget summarizes whole lines omitted because the complete
+	// formatted line exceeded MaxText (populated from LineStats.OverBudgetDropped;
+	// omitted when zero so legacy JSON remains unchanged).
+	LineOverBudget int `json:"line_over_budget,omitempty"`
 	// ClaimsAudit reports per-group claims health, fold, and legacy-vs-claims
 	// comparison counts (or explicit not_applicable / error status).
 	ClaimsAudit *ClaimsAuditReport `json:"claims_audit,omitempty"`
@@ -357,10 +369,19 @@ func Run(in Input) Report {
 		Exits:             make([]ExitReport, 0, len(in.Exits)),
 		LineStatsProvided: in.LineStats != nil,
 		LineStats:         in.LineStats,
-		PerTurn:           in.PerTurn,
-		Skipped:           append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
-		NotSeen:           append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
-		ClaimsAudit:       in.ClaimsAudit,
+		PerTurn: PerTurn{
+			List:          in.PerTurn.List,
+			Room:          in.PerTurn.Room,
+			TargetCeiling: in.PerTurn.TargetCeiling,
+			WireBytes:     in.PerTurn.WireBytes,
+			YieldedByTier: in.PerTurn.YieldedByTier.Clone(),
+		},
+		Skipped:     append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
+		NotSeen:     append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
+		ClaimsAudit: in.ClaimsAudit,
+	}
+	if in.LineStats != nil && in.LineStats.OverBudgetDropped > 0 {
+		rep.LineOverBudget = in.LineStats.OverBudgetDropped
 	}
 	var wireNotEvaluated bool
 	if in.WireAssumptions != nil {
@@ -414,8 +435,22 @@ func Run(in Input) Report {
 	} else if rep.WireAudit != nil {
 		counts[CheckWireFoldViolation] = rep.WireAudit.TotalViolations()
 	}
+	if memsrc.NormalizeStandingProfile(rep.PerTurn.List) == memsrc.StandingProfileApplicability {
+		if rep.PerTurn.TargetCeiling <= 0 {
+			rep.PerTurn.TargetCeiling = memsrc.ApplicabilityMaxResidentBytes
+		}
+		if rep.PerTurn.YieldedByTier == nil {
+			rep.PerTurn.YieldedByTier = &memsrc.StandingYieldStats{}
+		}
+		wireBytes, skipped := measurePerTurnHubBudget(in.Exits, rep.PerTurn.Room)
+		rep.PerTurn.WireBytes = wireBytes
+		rep.PerTurn.BudgetSkipped = &skipped
+		if skipped > 0 {
+			counts[CheckBudgetSkipped] = skipped
+		}
+	}
 	rep.Failures = make([]Failure, 0)
-	for _, c := range []string{CheckUnchecked, CheckNothingChecked, CheckMismatch, CheckDangling, CheckExpired, CheckConditionDropped, CheckLogUnreadable, CheckGroupMissing, CheckCarrierChainBroken, CheckCorrectionOrphaned, CheckRegression, CheckUnverifiable, CheckWireFoldViolation, CheckWireNotEvaluated} {
+	for _, c := range []string{CheckUnchecked, CheckNothingChecked, CheckMismatch, CheckDangling, CheckExpired, CheckConditionDropped, CheckLogUnreadable, CheckGroupMissing, CheckRegression, CheckUnverifiable, CheckWireFoldViolation, CheckWireNotEvaluated, CheckBudgetSkipped, CheckCarrierChainBroken, CheckCorrectionOrphaned} {
 		if n := counts[c]; n > 0 {
 			rep.Failures = append(rep.Failures, Failure{Check: c, Count: n})
 		}
@@ -423,6 +458,30 @@ func Run(in Input) Report {
 	rep.Pass = len(rep.Failures) == 0
 	rep.ReadingsFit = rep.LinesChecked > 0 && rep.LinesUnchecked == 0 && counts[CheckMismatch] == 0 && counts[CheckExpired] == 0
 	return rep
+}
+
+// measurePerTurnHubBudget simulates the hub's standing-memory byte cap against
+// the per_turn exit lines (each line takes len(Text) + 3 wire bytes for "- "
+// and "\n"). Any line that cannot fit within room counts as budget_skipped.
+func measurePerTurnHubBudget(exits []Exit, room int) (wireBytes int, skipped int) {
+	const hubLineOverhead = 3
+	for _, x := range exits {
+		if x.Name != "per_turn" {
+			continue
+		}
+		used := 0
+		for _, l := range x.Lines {
+			sz := len(l.Text) + hubLineOverhead
+			wireBytes += sz
+			if room > 0 && used+sz > room {
+				skipped++
+				continue
+			}
+			used += sz
+		}
+		break
+	}
+	return wireBytes, skipped
 }
 
 // auditor holds the indexes one run shares.
@@ -437,6 +496,12 @@ type auditor struct {
 
 func newAuditor(in Input) *auditor {
 	useClaims := exitline.NormalizeClaimsRead(in.ClaimsRead) == exitline.ClaimsReadOn
+	if len(in.Base.KnownProjects) > 0 && !in.Base.KnownProjectSet.ValidFor(in.Base.KnownProjects) {
+		in.Base.KnownProjectSet = settle.BindKnownProjectSet(in.Base.KnownProjects)
+	}
+	if !in.Base.MainSpaceNameSet.ValidFor(in.Base.MainSpaceNames) {
+		in.Base.MainSpaceNameSet = settle.BindMainSpaceNameSet(in.Base.MainSpaceNames)
+	}
 	a := &auditor{
 		in:        in,
 		today:     strings.TrimSpace(in.Today),

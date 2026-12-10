@@ -290,12 +290,21 @@ func ClaimsContextForEntry(e *entry.Entry, base settle.ClaimsContext) settle.Cla
 	return ctx
 }
 
+// SideBySidePair records one active contradictory entry pair whose boundary is
+// unstated; both entries carry a side-by-side reminder in unified standing lines.
+type SideBySidePair struct {
+	A    string
+	B    string
+	Note string
+}
+
 // ClaimsSource supplies explicit per-entry claims resolution inputs when
 // claims_read is "on": the resolved mode for this request/pass snapshot, a
 // state entry lookup for two-level member expansion, the append-only
 // applicability-corrections log (plus an optional O(1) group-keyed index built
 // once per snapshot/pass), the same-text group key function, known project
-// names, deployment main space names, and closed to-do dates.
+// names, deployment main space names, closed to-do dates, and optional active
+// side-by-side contradiction pairs.
 type ClaimsSource struct {
 	Mode               string
 	Lookup             func(id string) *entry.Entry
@@ -306,8 +315,67 @@ type ClaimsSource struct {
 	GroupOf            func(id string) string
 	CarrierAliases     map[string][]settle.CorrectionAlias
 	KnownProjects      []string
-	MainSpaceNames     []string
-	TodoClosed         map[string]string
+	// KnownProjectSet is an optional normalized lookup set bound to
+	// KnownProjects via settle.BindKnownProjectSet. Replacing KnownProjects
+	// automatically invalidates this cache so concurrent readers rebuild
+	// locally without mutating ClaimsSource. Callers must NOT mutate elements
+	// of KnownProjects in place after binding; assign a new slice instead.
+	KnownProjectSet settle.BoundStringSet
+	MainSpaceNames  []string
+	// MainSpaceNameSet is an optional normalized lookup set bound to
+	// MainSpaceNames via settle.BindMainSpaceNameSet. Replacing MainSpaceNames
+	// automatically invalidates this cache so concurrent readers rebuild
+	// locally without mutating ClaimsSource. Callers must NOT mutate elements
+	// of MainSpaceNames in place after binding; assign a new slice instead.
+	MainSpaceNameSet settle.BoundStringSet
+	TodoClosed       map[string]string
+	Pairs            []SideBySidePair
+	PairVersion      string
+}
+
+// SideBySideNoteFor returns the side-by-side contradiction reminder for id (or
+// any of its backingIDs) when matched by an active pair in s.Pairs, or "".
+func (s *ClaimsSource) SideBySideNoteFor(id string, backingIDs []string, lang string) string {
+	if s == nil || len(s.Pairs) == 0 {
+		return ""
+	}
+	groupOf := s.GroupOf
+	if groupOf == nil {
+		groupOf = settle.DefaultCorrectionGroupID
+	}
+	keys := make(map[string]bool, len(backingIDs)+2)
+	addKey := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		keys[raw] = true
+		if g := strings.TrimSpace(groupOf(raw)); g != "" {
+			keys[g] = true
+		}
+	}
+	addKey(id)
+	for _, bid := range backingIDs {
+		addKey(bid)
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	for _, p := range s.Pairs {
+		a := strings.TrimSpace(p.A)
+		b := strings.TrimSpace(p.B)
+		if (a != "" && (keys[a] || keys[strings.TrimSpace(groupOf(a))])) ||
+			(b != "" && (keys[b] || keys[strings.TrimSpace(groupOf(b))])) {
+			if note := strings.TrimSpace(p.Note); note != "" {
+				return note
+			}
+			if normalizeLang(lang) == "en" {
+				return "boundary unstated; follow the more reversible side"
+			}
+			return "分界没说过，按做错了更容易挽回的那条办"
+		}
+	}
+	return ""
 }
 
 // EffectiveMode returns the normalized claims_read mode explicitly carried on
@@ -387,6 +455,107 @@ func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsCon
 //     corrections via settle.SelectClaimsCorrections (setting
 //     PerEntryCorrections = true). When !PerEntryCorrections, any page-wide
 //     base.Corrections is cleared so Reading never carries unselected events.
+func sameStringSliceHeader(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return (a == nil) == (b == nil)
+	}
+	return &a[0] == &b[0]
+}
+
+func isNormalizedMainSpaceNames(names []string) bool {
+	if len(names) == 0 {
+		return false
+	}
+	prev := ""
+	for i, s := range names {
+		if s == "" || s != strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ") {
+			return false
+		}
+		if i > 0 && s <= prev {
+			return false
+		}
+		prev = s
+	}
+	return true
+}
+
+func mergeKnownProjectsForClaims(base settle.ClaimsContext, src *ClaimsSource) ([]string, settle.BoundStringSet) {
+	var srcKP []string
+	var srcSet settle.BoundStringSet
+	if src != nil {
+		srcKP = src.KnownProjects
+		srcSet = src.KnownProjectSet
+	}
+	if len(base.KnownProjects) == 0 {
+		if len(srcKP) == 0 {
+			return nil, settle.BoundStringSet{}
+		}
+		if srcSet.ValidFor(srcKP) {
+			return srcKP, srcSet
+		}
+	} else if len(srcKP) == 0 {
+		if base.KnownProjectSet.ValidFor(base.KnownProjects) {
+			return base.KnownProjects, base.KnownProjectSet
+		}
+	} else if sameStringSliceHeader(base.KnownProjects, srcKP) {
+		if base.KnownProjectSet.ValidFor(base.KnownProjects) {
+			return base.KnownProjects, base.KnownProjectSet
+		}
+		if srcSet.ValidFor(srcKP) {
+			return srcKP, srcSet
+		}
+	}
+	knownProjects := make([]string, 0, len(base.KnownProjects)+len(srcKP))
+	seenProj := make(map[string]bool, len(base.KnownProjects)+len(srcKP))
+	addProj := func(list []string) {
+		for _, p := range list {
+			p = strings.TrimSpace(p)
+			if p == "" || seenProj[p] {
+				continue
+			}
+			seenProj[p] = true
+			knownProjects = append(knownProjects, p)
+		}
+	}
+	addProj(base.KnownProjects)
+	addProj(srcKP)
+	if len(knownProjects) == 0 {
+		return nil, settle.BoundStringSet{}
+	}
+	return knownProjects, settle.BindKnownProjectSet(knownProjects)
+}
+
+func mergeMainSpacesForClaims(base settle.ClaimsContext, src *ClaimsSource) ([]string, settle.BoundStringSet) {
+	var srcMS []string
+	var srcSet settle.BoundStringSet
+	if src != nil {
+		srcMS = src.MainSpaceNames
+		srcSet = src.MainSpaceNameSet
+	}
+	if len(base.MainSpaceNames) == 0 && len(srcMS) > 0 && srcSet.ValidFor(srcMS) && isNormalizedMainSpaceNames(srcMS) {
+		return srcMS, srcSet
+	}
+	if len(srcMS) == 0 && len(base.MainSpaceNames) > 0 && base.MainSpaceNameSet.ValidFor(base.MainSpaceNames) && isNormalizedMainSpaceNames(base.MainSpaceNames) {
+		return base.MainSpaceNames, base.MainSpaceNameSet
+	}
+	if len(base.MainSpaceNames) > 0 && sameStringSliceHeader(base.MainSpaceNames, srcMS) && isNormalizedMainSpaceNames(base.MainSpaceNames) {
+		if base.MainSpaceNameSet.ValidFor(base.MainSpaceNames) {
+			return base.MainSpaceNames, base.MainSpaceNameSet
+		}
+		if srcSet.ValidFor(srcMS) {
+			return srcMS, srcSet
+		}
+	}
+	mainNames := make([]string, 0, len(base.MainSpaceNames)+len(srcMS))
+	mainNames = append(mainNames, base.MainSpaceNames...)
+	mainNames = append(mainNames, srcMS...)
+	norm := settle.NormalizeMainSpaceNames(mainNames)
+	return norm, settle.BindMainSpaceNameSet(norm)
+}
+
 func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ResolvedReading {
 	return readingFromEntriesInternal(src, id, entries, base, true)
 }
@@ -409,31 +578,8 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	}
 
 	ctx := base
-	var knownProjects []string
-	seenProj := map[string]bool{}
-	addProj := func(list []string) {
-		for _, p := range list {
-			p = strings.TrimSpace(p)
-			if p == "" || seenProj[p] {
-				continue
-			}
-			seenProj[p] = true
-			knownProjects = append(knownProjects, p)
-		}
-	}
-	addProj(base.KnownProjects)
-	if src != nil && len(src.KnownProjects) > 0 {
-		addProj(src.KnownProjects)
-	}
-	if len(knownProjects) > 0 {
-		ctx.KnownProjects = knownProjects
-	}
-	var mainNames []string
-	mainNames = append(mainNames, base.MainSpaceNames...)
-	if src != nil && len(src.MainSpaceNames) > 0 {
-		mainNames = append(mainNames, src.MainSpaceNames...)
-	}
-	ctx.MainSpaceNames = settle.NormalizeMainSpaceNames(mainNames)
+	ctx.KnownProjects, ctx.KnownProjectSet = mergeKnownProjectsForClaims(base, src)
+	ctx.MainSpaceNames, ctx.MainSpaceNameSet = mergeMainSpacesForClaims(base, src)
 	if src != nil && len(src.TodoClosed) > 0 && len(ctx.TodoClosed) == 0 {
 		ctx.TodoClosed = src.TodoClosed
 	}

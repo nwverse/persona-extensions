@@ -1286,3 +1286,34 @@ func TestRunCarrierTransitionsBrokenOrphanedReimportAndDualModeRegression(t *tes
 		}
 	}
 }
+
+func TestRunSummarizesLineOverBudget(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	base := Input{
+		Today:   auditToday,
+		Entries: entriesOf(garden),
+		Exits:   []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+	}
+
+	// Zero or missing LineStats must omit line_over_budget from JSON.
+	repZero := Run(base)
+	rawZero, err := json.Marshal(repZero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repZero.LineOverBudget != 0 || strings.Contains(string(rawZero), `"line_over_budget"`) {
+		t.Fatalf("zero LineOverBudget must be omitted from JSON: count=%d raw=%s", repZero.LineOverBudget, rawZero)
+	}
+
+	// Non-zero LineStats.OverBudgetDropped must surface in top-level line_over_budget.
+	over := base
+	over.LineStats = &exitline.AuditStats{Total: 3, Emitted: 1, OverBudgetDropped: 2, DroppedIDs: []string{"synth-long-1", "synth-long-2"}}
+	repOver := Run(over)
+	rawOver, err := json.Marshal(repOver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repOver.LineOverBudget != 2 || !strings.Contains(string(rawOver), `"line_over_budget":2`) {
+		t.Fatalf("LineOverBudget = %d, want 2 in JSON: %s", repOver.LineOverBudget, rawOver)
+	}
+}

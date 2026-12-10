@@ -381,7 +381,7 @@ func TestRuntimeCarrierFollowPerTurnAndMemoryReadEndToEnd(t *testing.T) {
 	// claims_read=on + wire_applicability=true: test BOTH production paths.
 	onApp := newApp(curate.ClaimsReadOn, true)
 	claimsIn := onApp.claimsInputForState(stH.S)
-	extras := onApp.buildExtrasWithClaims(stH.S, false, today, false, onApp.memCacheGeneration(), claimsIn)
+	extras := onApp.buildExtrasWithClaims(stH.S, false, today, false, false, onApp.memCacheGeneration(), claimsIn)
 
 	hasCand := func(cs []memsrc.Candidate, id string) bool {
 		for _, c := range cs {

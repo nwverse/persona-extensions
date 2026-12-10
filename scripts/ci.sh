@@ -106,8 +106,9 @@ step vet
 for m in $modules; do go -C "$m" vet ./...; done
 
 # -race: tests start goroutines (connection loops, watchers) next to package settings they shorten for the test.
+# The explicit -timeout replaces Go's 10-minute default, which the slowest package no longer fits under -race.
 step test
-for m in $modules; do go -C "$m" test -race ./...; done
+for m in $modules; do go -C "$m" test -race -timeout=20m ./...; done
 
 step limits
 # Time and allocation limits the race detector's instrumentation would break: those tests skip them under -race

@@ -52,9 +52,9 @@ func CompileResident(st *store.State, extras []Extra, room int) ([]Candidate, []
 	return compileStandingWithOptions(st, extras, ClampResidentBytes(room), true, CompileOptions{})
 }
 
-// CompileResidentWithOptions is CompileResident with explicit v0.6 CompileOptions (merged with any carrier Extras).
+// CompileResidentWithOptions is CompileResident with explicit CompileOptions (merged with any carrier Extras).
 func CompileResidentWithOptions(st *store.State, extras []Extra, room int, opts CompileOptions) ([]Candidate, []entry.ExitTraceItem) {
-	return compileStandingWithOptions(st, extras, ClampResidentBytes(room), true, opts)
+	return compileStandingWithOptions(st, extras, ClampResidentBytesForProfile(room, effectiveStandingProfile(opts)), true, opts)
 }
 
 // TraceExits returns the deterministic ExitTrace for all important memory items compiled for st and extras within room.
@@ -454,21 +454,31 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	views := collectV05Views(extras)
 
 	effOpts := CompileOptions{
-		AllocMode:               opts.AllocMode,
-		AsOfDay:                 strings.TrimSpace(opts.AsOfDay),
-		HubRulebook:             append(slices.Clone(views.hubRulebook), opts.HubRulebook...),
-		Tombstones:              append(slices.Clone(views.tombstones), opts.Tombstones...),
-		UnifiedLine:             opts.UnifiedLine,
-		UnifiedLineOptions:      opts.UnifiedLineOptions,
-		UnifiedLineContext:      opts.UnifiedLineContext,
-		UnifiedLineAudit:        opts.UnifiedLineAudit,
-		ClaimsSource:            opts.ClaimsSource,
-		WireApplicabilityActive: opts.WireApplicabilityActive,
+		AllocMode:                   opts.AllocMode,
+		StandingProfile:             opts.StandingProfile,
+		AsOfDay:                     strings.TrimSpace(opts.AsOfDay),
+		HubRulebook:                 append(slices.Clone(views.hubRulebook), opts.HubRulebook...),
+		Tombstones:                  append(slices.Clone(views.tombstones), opts.Tombstones...),
+		UnifiedLine:                 opts.UnifiedLine,
+		UnifiedLineOptions:          opts.UnifiedLineOptions,
+		UnifiedLineContext:          opts.UnifiedLineContext,
+		UnifiedLineAudit:            opts.UnifiedLineAudit,
+		ClaimsSource:                opts.ClaimsSource,
+		WireApplicabilityActive:     opts.WireApplicabilityActive,
+		NonMainEntityRecallVerified: opts.NonMainEntityRecallVerified,
+		YieldStats:                  opts.YieldStats,
 	}
 	if effOpts.AllocMode == "" {
 		effOpts.AllocMode = views.allocMode
 	}
 	effOpts.AllocMode = NormalizeStandingAllocMode(effOpts.AllocMode)
+	isAppProfile := effectiveStandingProfile(effOpts) == StandingProfileApplicability
+	if isAppProfile {
+		effOpts.StandingProfile = StandingProfileApplicability
+		effOpts.AllocMode = StandingProfileApplicability
+		effOpts.UnifiedLine = true
+		room = ClampResidentBytesForProfile(room, StandingProfileApplicability)
+	}
 	asOfDay, now := resolveAsOf(effOpts.AsOfDay)
 	effOpts.AsOfDay = asOfDay
 
@@ -483,6 +493,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 
 	hasMainProfile, hasMainPrinciple, hasMainContract := false, false, false
 	l1LatestDay := ""
+	portraitCovered := map[string]bool{}
 
 	// 1. Compile v0.5/v0.6 LedgerItems (ResidentLedgerItem) -> Band 0, Band 1A ([界]), Band 1B ([画]), Band 2 ([硬]/[契]).
 	for _, r := range views.ledger {
@@ -527,7 +538,13 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		default:
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(r.MemoryClassV06), string(entry.ClassEphemeral)) || entry.IsAdhocIncidentShellText(rawText) {
+		effMemoryClass := strings.TrimSpace(r.MemoryClassV06)
+		isEphemeralClass := strings.EqualFold(effMemoryClass, string(entry.ClassEphemeral))
+		if isAppProfile && isEphemeralClass && !entry.IsAdhocIncidentShellText(rawText) && ledgerBackedOnlyByCoreProfile(st, r.CoveredIDs) {
+			isEphemeralClass = false
+			effMemoryClass = string(entry.ClassCoreProfile)
+		}
+		if isEphemeralClass || entry.IsAdhocIncidentShellText(rawText) {
 			recordPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
 				Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonEphemeralExpired,
@@ -548,7 +565,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			})
 			continue
 		}
-		if scope := strings.TrimSpace(r.Scope); scope != "" && !strings.EqualFold(scope, "global") {
+		allowScopedLedger := isAppProfile && (effOpts.WireApplicabilityActive || (effOpts.UnifiedLineOptions != nil && effOpts.UnifiedLineOptions.Session != nil))
+		if scope := strings.TrimSpace(r.Scope); scope != "" && !strings.EqualFold(scope, "global") && !allowScopedLedger {
 			recordPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
 				Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonOpsRunbookRecallOnly,
@@ -672,10 +690,11 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			LedgerRef:          id,
 			EvidenceIDs:        expandedCov,
 			Subjects:           slices.Clone(r.Subjects),
-			MemoryClassV06:     strings.TrimSpace(r.MemoryClassV06),
+			MemoryClassV06:     effMemoryClass,
 			PermissionPolarity: effPermPol,
 			RankScore:          r.RankScore,
 			DemotedByConflict:  r.DemotedByConflict,
+			Scope:              strings.TrimSpace(r.Scope),
 		}
 		hotPermOK := effPermPol != entry.PermissionGrantOrRelax && (isUserOrSeed || entry.IsPermissionPolarityAllowedForAutoStanding(effPermPol))
 		// Legacy StatusActive rules failing strict promotion (or proposed Band 0 hot-slot corrections)
@@ -896,6 +915,65 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				Subjects:    slices.Clone(cl.Subjects),
 				TraceKind:   traceKind,
 			}
+			if isAppProfile {
+				// Under StandingProfileApplicability, basic identity stays standing and
+				// confirmed non-sensitive personal details remain standing until non-main
+				// entity recall is verified (without legacy 400 B / 350 B micro-caps).
+				it := portraitClaimToExitItemWithSource(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
+				if strings.TrimSpace(it.Body) == "" {
+					continue
+				}
+				unifiedItems[itemLaneKey(id, BucketProfile)] = it
+				prelim := exitline.FormatLine(it, prelimUnifiedOpts)
+				line := prelim.Text
+				if prelim.Dropped || line == "" {
+					line = ProfileTag + StripStandingTag(text)
+				}
+				if line == "" {
+					continue
+				}
+				if !prelim.Dropped {
+					hasMainProfile = true
+				}
+				lastDay := cl.UpdatedAt
+				if len(lastDay) > 10 {
+					lastDay = lastDay[:10]
+				}
+				for _, cid := range claimEvIDs {
+					portraitCovered[cid] = true
+				}
+				inCands[id] = true
+				isBasicID := dim == entry.PortraitDimIdentityStage
+				score := 120
+				if isBasicID {
+					score = 135
+				} else if dim == entry.PortraitDimCommunicationCognition {
+					score = 125
+				}
+				l1Cands = append(l1Cands, Candidate{
+					ID:             id,
+					Text:           line,
+					Kind:           entry.KindUnderstanding,
+					Bucket:         BucketProfile,
+					Facet:          string(entry.Persona),
+					Dimension:      dim,
+					L1:             true,
+					UserOwned:      cl.SourceKind == "user_edited" || cl.SourceKind == "self_statement",
+					SeedConfirmed:  cl.SourceKind == "seed_confirmed",
+					Score:          score,
+					Days:           max(1, len(cl.EvidenceIDs)),
+					Last:           lastDay,
+					CoveredIDs:     claimEvIDs,
+					EvidenceIDs:    claimEvIDs,
+					LedgerRef:      claimLedgerRef,
+					Subjects:       slices.Clone(cl.Subjects),
+					TraceKind:      TraceKindPortraitClaim,
+					BasicIdentity:  isBasicID,
+					PersonalDetail: !isBasicID,
+				})
+				continue
+			}
+
 			// Only identity_stage (<=4 items, <=400 B) and communication_cognition (<=3 items, <=350 B) enter Band 1B.
 			switch dim {
 			case entry.PortraitDimIdentityStage:
@@ -1246,6 +1324,13 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		isHighPri := entry.IsTrueUserOwned(e) || isSeedConfirmedEntry(e) || isGuard
 		if isHighPri {
 			if c, ok := curatedCandidateWithMode(st, e, tpl, effOpts.UnifiedLine); ok {
+				if isAppProfile && c.Bucket == BucketProfile {
+					if portraitCovered[baseLineageID(e.ID)] {
+						continue
+					}
+					c.BasicIdentity = isBasicIdentityEntry(e)
+					c.PersonalDetail = !c.BasicIdentity && isPersonalDetailEntry(e)
+				}
 				if effOpts.UnifiedLine {
 					pfx := ""
 					if c.Bucket == BucketGuardrail {
@@ -1263,6 +1348,24 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				} else {
 					coldCands = append(coldCands, c)
 				}
+				continue
+			}
+		}
+
+		// Under StandingProfileApplicability, non-sensitive confirmed personal-detail
+		// L0 entries not already covered by a portrait claim participate in the
+		// personal-detail retention gate even when hasMainProfile is true.
+		if isAppProfile && !portraitCovered[baseLineageID(e.ID)] && isPersonalDetailEntry(e) && (e.Status == entry.Stable || entry.IsTrueUserOwned(e) || isSeedConfirmedEntry(e)) {
+			if c, ok := curatedCandidateWithMode(st, e, tpl, true); ok {
+				c.BasicIdentity = isBasicIdentityEntry(e)
+				c.PersonalDetail = !c.BasicIdentity
+				it := entryToExitItemWithSource(st, e, c.Bucket, "", candidateIdentity(c), effOpts.UnifiedLineContext, effOpts.ClaimsSource)
+				unifiedItems[itemLaneKey(e.ID, c.Bucket)] = it
+				if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
+					c.Text = line
+				}
+				inCands[e.ID] = true
+				coldCands = append(coldCands, c)
 				continue
 			}
 		}

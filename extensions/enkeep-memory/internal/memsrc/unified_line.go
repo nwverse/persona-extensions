@@ -127,10 +127,23 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 		return src
 	}
 	out := src.WithLookup(store.EntryLookup(st))
-	if out != nil && len(out.KnownProjects) == 0 && st.Exits != nil && len(st.Exits.Projects) > 0 {
-		cp := *out
-		cp.KnownProjects = settle.KnownProjectsFromKB(st.Exits.Projects)
-		out = &cp
+	if out != nil {
+		needKP := len(out.KnownProjects) == 0 && st.Exits != nil && len(st.Exits.Projects) > 0
+		needKPSet := (needKP || len(out.KnownProjects) > 0) && !out.KnownProjectSet.ValidFor(out.KnownProjects)
+		needMSSet := len(out.MainSpaceNames) > 0 && !out.MainSpaceNameSet.ValidFor(out.MainSpaceNames)
+		if needKP || needKPSet || needMSSet {
+			cp := *out
+			if needKP {
+				cp.KnownProjects = settle.KnownProjectsFromKB(st.Exits.Projects)
+			}
+			if len(cp.KnownProjects) > 0 && !cp.KnownProjectSet.ValidFor(cp.KnownProjects) {
+				cp.KnownProjectSet = settle.BindKnownProjectSet(cp.KnownProjects)
+			}
+			if len(cp.MainSpaceNames) > 0 && !cp.MainSpaceNameSet.ValidFor(cp.MainSpaceNames) {
+				cp.MainSpaceNameSet = settle.BindMainSpaceNameSet(cp.MainSpaceNames)
+			}
+			out = &cp
+		}
 	}
 	return out
 }
@@ -376,6 +389,9 @@ func formatOverviewRecallUnifiedWithSource(st *store.State, x Extra, opts exitli
 	}
 	covIDs := expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
 	it := overviewExtraToExitItemWithSource(st, x.Entry.ID, "", x.Prefix, x, covIDs, settle.ClaimsContext{}, src)
+	if src != nil && len(src.Pairs) > 0 {
+		it.SideBySideNote = src.SideBySideNoteFor(x.Entry.ID, covIDs, opts.Lang)
+	}
 	res := exitline.FormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
 		return "", false
@@ -388,13 +404,21 @@ func formatLedgerRecallUnified(st *store.State, id string, r entry.ResidentLedge
 }
 
 func formatLedgerRecallUnifiedWithSource(st *store.State, id string, r entry.ResidentLedgerItem, opts exitline.Options, src *exitline.ClaimsSource) (string, bool) {
+	txt, _, ok := formatLedgerRecallUnifiedReading(st, id, r, opts, src)
+	return txt, ok
+}
+
+func formatLedgerRecallUnifiedReading(st *store.State, id string, r entry.ResidentLedgerItem, opts exitline.Options, src *exitline.ClaimsSource) (string, *settle.ClaimsReading, bool) {
 	covIDs := expandLineageIDs(st, r.CoveredIDs)
 	it := ledgerItemToExitItemWithSource(st, id, "", "", r, covIDs, settle.ClaimsContext{}, src)
+	if src != nil && len(src.Pairs) > 0 {
+		it.SideBySideNote = src.SideBySideNoteFor(id, covIDs, opts.Lang)
+	}
 	res := exitline.FormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
-		return "", false
+		return "", nil, false
 	}
-	return res.Text, true
+	return res.Text, it.Reading, true
 }
 
 func formatPortraitClaimRecallUnified(st *store.State, cl entry.PortraitExportClaim, opts exitline.Options) (string, bool) {
@@ -416,6 +440,10 @@ func entryOfCompactUnified(st *store.State, ci compactItem, opts exitline.Option
 }
 
 func entryOfCompactUnifiedWithSource(st *store.State, ci compactItem, opts exitline.Options, src *exitline.ClaimsSource) (Entry, bool) {
+	return entryOfCompactUnifiedWithProfile(st, ci, opts, src, false)
+}
+
+func entryOfCompactUnifiedWithProfile(st *store.State, ci compactItem, opts exitline.Options, src *exitline.ClaimsSource, enrichAppSubjects bool) (Entry, bool) {
 	if ci.cx != nil {
 		return ci.cx.x, true
 	}
@@ -423,15 +451,22 @@ func entryOfCompactUnifiedWithSource(st *store.State, ci compactItem, opts exitl
 		opts.MaxBytes = MaxText
 	}
 	it := entryToExitItemWithSource(st, ci.e, "", "", exitline.Identity{}, settle.ClaimsContext{}, src)
+	if src != nil && len(src.Pairs) > 0 {
+		it.SideBySideNote = src.SideBySideNoteFor(ci.e.ID, nil, opts.Lang)
+	}
 	res := exitline.FormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
 		return Entry{}, false
 	}
-	return entryOf(st, item{
+	ent := entryOf(st, item{
 		e:    ci.e,
 		rank: int(ci.rank),
 		text: res.Text,
-	}), true
+	})
+	if enrichAppSubjects {
+		ent = enrichRecallProjectSubjects(ent, it.Reading)
+	}
+	return ent, true
 }
 
 // mergeUnifiedCandidates runs all collected standing candidates through the
@@ -453,9 +488,15 @@ func mergeUnifiedCandidates(
 		return cands
 	}
 	uOpts := effectiveUnifiedLineOptions(effOpts, asOfDay)
+	isAppProfile := effectiveStandingProfile(effOpts) == StandingProfileApplicability
+	if isAppProfile && effOpts.WireApplicabilityActive && uOpts.Session == nil {
+		uOpts.SuppressUnstatedTail = true
+	}
+	omitPartial := effOpts.ClaimsSource.Active() && !effOpts.WireApplicabilityActive && uOpts.Session == nil
 
 	uniqueItems := make([]exitline.Item, 0, len(cands))
 	seenKey := make(map[string]bool, len(cands))
+	partialDropped := make(map[string]string)
 	for i := range cands {
 		c := cands[i]
 		if c.ID == "" {
@@ -466,20 +507,35 @@ func mergeUnifiedCandidates(
 			continue
 		}
 		seenKey[k] = true
-		if it, ok := itemsByKey[k]; ok {
+		var it exitline.Item
+		if existing, ok := itemsByKey[k]; ok {
+			it = existing
 			it.Lane = c.Bucket
 			if exitline.IdentityStronger(candidateIdentity(c), it.Identity) {
 				it.Identity = candidateIdentity(c)
 			}
-			uniqueItems = append(uniqueItems, it)
 		} else {
-			uniqueItems = append(uniqueItems, exitline.Item{
+			it = exitline.Item{
 				ID:       c.ID,
 				Lane:     c.Bucket,
 				Identity: candidateIdentity(c),
 				Body:     StripStandingTag(c.Text),
-			})
+			}
 		}
+		if omitPartial && it.Reading != nil {
+			if hasPartial, _ := settle.ReadingHasUserPartialExclusion(*it.Reading, it.Corrections, asOfDay); hasPartial {
+				partialDropped[k] = entry.ExitReasonApplicabilityNoSend
+				continue
+			}
+		}
+		if it.SideBySideNote == "" && effOpts.ClaimsSource != nil && len(effOpts.ClaimsSource.Pairs) > 0 {
+			backingIDs := mergeUniqueStrings(c.ReadingIDs, mergeUniqueStrings(c.CoveredIDs, c.EvidenceIDs))
+			if note := effOpts.ClaimsSource.SideBySideNoteFor(c.ID, backingIDs, uOpts.Lang); note != "" {
+				it.SideBySideNote = note
+			}
+		}
+		itemsByKey[k] = it
+		uniqueItems = append(uniqueItems, it)
 	}
 
 	results, stats := exitline.FormatLines(uniqueItems, uOpts)
@@ -490,7 +546,10 @@ func mergeUnifiedCandidates(
 	emittedText := make(map[string]string, len(results))
 	emittedIdentity := make(map[string]exitline.Identity, len(results))
 	absorbedInto := make(map[string]string)
-	droppedReason := make(map[string]string)
+	droppedReason := make(map[string]string, len(partialDropped))
+	for k, reason := range partialDropped {
+		droppedReason[k] = reason
+	}
 	for _, r := range results {
 		if r.Dropped {
 			for _, id := range r.MergedIDs {
@@ -588,6 +647,10 @@ func mergeUnifiedCandidates(
 			} else if ident.Tier == exitline.IdentityGuardrail {
 				c.GuardrailExempt = true
 			}
+		}
+		if it, ok := itemsByKey[k]; ok && it.Reading != nil {
+			c.ApplicabilityReading = it.Reading
+			c.ApplicabilityCorrections = it.Corrections
 		}
 		c.Text = text
 		out = append(out, c)
@@ -705,6 +768,9 @@ func claimsSourceCacheKey(src *exitline.ClaimsSource) string {
 
 func unifiedAndClaimsCacheKey(unifiedLine bool, session *settle.SessionFacts, src *exitline.ClaimsSource) string {
 	uk := unifiedLineCacheKey(unifiedLine, session)
+	if unifiedLine && src != nil && src.PairVersion != "" {
+		uk += "|pv=" + src.PairVersion
+	}
 	ck := claimsSourceCacheKey(src)
 	if ck == "" {
 		return uk
