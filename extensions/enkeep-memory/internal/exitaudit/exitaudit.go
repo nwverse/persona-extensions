@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // Line is one line of an exit as the assistant receives it.
@@ -164,13 +165,23 @@ const (
 	WireStatusError     = "error"
 )
 
+// Wire places sidecar cache status values reported on
+// WireAssumptions.PlacesCacheStatus during offline exit-audit.
+const (
+	WirePlacesCacheLoaded    = "loaded"
+	WirePlacesCacheMissing   = "missing"
+	WirePlacesCacheDiscarded = "discarded"
+)
+
 // WireAssumptions records which Hub handshake capabilities the offline
 // wire-boundary audit assumed and whether wire evaluation ran.
 type WireAssumptions struct {
-	HubCapabilities []string `json:"hub_capabilities"`
-	HubReincluded   bool     `json:"hub_reincluded"`
-	Status          string   `json:"status,omitempty"`
-	Reason          string   `json:"reason,omitempty"`
+	HubCapabilities   []string `json:"hub_capabilities"`
+	HubReincluded     bool     `json:"hub_reincluded"`
+	Status            string   `json:"status,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
+	PlacesCacheStatus string   `json:"places_cache_status,omitempty"`
+	PlacesCacheReason string   `json:"places_cache_reason,omitempty"`
 }
 
 // ResolveWireEvaluation is the single decision function mapping assumed Hub
@@ -195,7 +206,7 @@ func ResolveWireEvaluation(hubCaps []string, audit *memsrc.WireApplicabilityAudi
 	}
 	if !hubActive {
 		assumptions.Status = WireStatusSkipped
-		assumptions.Reason = "hub lacks " + memsrc.HubCapMemoryApplicability + " capability"
+		assumptions.Reason = "hub lacks " + wire.HubCapabilityMemoryApplicability + " capability"
 		return assumptions, nil, true
 	}
 	if evalErr != nil {
@@ -338,6 +349,10 @@ func Run(in Input) Report {
 			evalErr = errors.New(msg)
 		}
 		rep.WireAssumptions, rep.WireAudit, wireNotEvaluated = ResolveWireEvaluation(in.WireAssumptions.HubCapabilities, in.WireAudit, evalErr)
+		if rep.WireAssumptions != nil {
+			rep.WireAssumptions.PlacesCacheStatus = in.WireAssumptions.PlacesCacheStatus
+			rep.WireAssumptions.PlacesCacheReason = in.WireAssumptions.PlacesCacheReason
+		}
 	} else if in.WireAudit != nil {
 		cp := in.WireAudit.Clone()
 		rep.WireAudit = &cp

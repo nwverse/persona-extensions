@@ -916,6 +916,9 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	p.WireApplicability = active
 	p.WireHubReincluded = reincluded
 	if active {
+		if p.WirePlaceIndex == nil {
+			p.WirePlaceIndex = a.wirePlaceIndexSnapshot()
+		}
 		if len(p.WireBase.KnownProjects) == 0 && len(p.WireBase.MainSpaceNames) == 0 && len(p.WireBase.TodoClosed) == 0 {
 			p.WireBase = memsrc.WireReadingBase{
 				KnownProjects:  claimsIn.Base.KnownProjects,
@@ -1005,6 +1008,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		WireHubReincluded: reincluded,
 	}
 	if active {
+		wp.WirePlaceIndex = a.wirePlaceIndexSnapshot()
 		wp.WireBase = memsrc.WireReadingBase{
 			KnownProjects:  claimsIn.Base.KnownProjects,
 			MainSpaceNames: claimsIn.Base.MainSpaceNames,
@@ -1152,6 +1156,31 @@ func (a *app) hubCapabilities() []string {
 		return nil
 	}
 	return *p
+}
+
+// hubSupportsSessionPlaces reports whether the Hub advertised the
+// assistant_session_places capability during initialize.
+func (a *app) hubSupportsSessionPlaces() bool {
+	return memsrc.HubSupportsAssistantSessionPlaces(a.hubCapabilities())
+}
+
+// setWirePlaceIndex publishes an immutable coordinate alignment snapshot via
+// atomic.Pointer so memory.entries reads never lock or issue synchronous RPCs.
+func (a *app) setWirePlaceIndex(idx *memsrc.WirePlaceIndex) {
+	if a == nil {
+		return
+	}
+	a.wirePlaceIndex.Store(idx)
+}
+
+// wirePlaceIndexSnapshot returns the latest immutable coordinate alignment
+// snapshot, or nil when not yet populated (HubPageWith falls back to building
+// a deterministic index from st.Exits.Projects).
+func (a *app) wirePlaceIndexSnapshot() *memsrc.WirePlaceIndex {
+	if a == nil {
+		return nil
+	}
+	return a.wirePlaceIndex.Load()
 }
 
 // wirePoolAuditRecord pairs one pool's deduplicated wire applicability audit

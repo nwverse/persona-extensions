@@ -112,6 +112,138 @@ type RuleProvenanceV07 struct {
 	LatestActivityDay string      `json:"latest_activity_day,omitempty"`
 }
 
+// classLeafQuote is one non-S6 direct user-quote event drawn from a live non-abstract
+// member of a Class entry (either hot in st.Entries or projected in MemberSummary.Ledger.Leaves).
+type classLeafQuote struct {
+	Day       string
+	Ref       string
+	LeafID    string
+	SceneType string
+	Domain    string
+	Workspace string
+	QuoteRef  string
+	QuoteHash string
+	IsCorr    bool
+}
+
+// isLiveClassLeafMember reports whether e is a live non-abstract entry eligible to contribute leaf quotes.
+func isLiveClassLeafMember(e *entry.Entry) bool {
+	return e != nil && e.Live() && e.Grain != entry.Abstract
+}
+
+// quoteDedupKey returns the canonical quote deduplication key matching MemberSummary.Ledger.Leaves
+// ("day|ref|qh", falling back to "day|ref" when the quote hash is absent, or "" when all parts are empty).
+func quoteDedupKey(day, ref, quoteHash string) string {
+	d := dayPrefix(day)
+	r := strings.TrimSpace(ref)
+	qh := strings.TrimSpace(quoteHash)
+	if d == "" && r == "" && qh == "" {
+		return ""
+	}
+	if qh != "" {
+		return d + "|" + r + "|" + qh
+	}
+	return d + "|" + r
+}
+
+// visitHotClassMemberLeaves invokes fn for each genuine non-S6 user-quote event on live non-abstract
+// hot members of cls in deterministic member ID order. Returning false from fn stops iteration early.
+func visitHotClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classLeafQuote) bool) bool {
+	if st == nil || cls == nil || cls.Grain != entry.Class || len(cls.Members) == 0 {
+		return true
+	}
+	seenID := map[string]bool{}
+	mids := make([]string, 0, len(cls.Members))
+	for _, mid := range cls.Members {
+		if mid == "" || seenID[mid] || st.Entries[mid] == nil {
+			continue
+		}
+		seenID[mid] = true
+		mids = append(mids, mid)
+	}
+	sort.Strings(mids)
+	for _, mid := range mids {
+		m := st.Entries[mid]
+		if !isLiveClassLeafMember(m) {
+			continue
+		}
+		isCorr := (m.Facet == entry.Interaction || m.Facet == entry.Tools) &&
+			(strings.EqualFold(m.Type, "correction") || strings.TrimSpace(m.Rejected) != "" || entry.FastHotDay(m) != "")
+		for _, ev := range m.Evidence {
+			if !entry.IsNonS6UserQuoteEvidence(ev) {
+				continue
+			}
+			d := dayPrefix(ev.Day)
+			if len(d) != 10 {
+				continue
+			}
+			q := classLeafQuote{
+				Day:       d,
+				Ref:       strings.TrimSpace(ev.Ref),
+				LeafID:    m.ID,
+				SceneType: entry.SceneTypeOfEvidence(ev),
+				Domain:    m.Domain,
+				Workspace: strings.TrimSpace(ev.Workspace),
+				QuoteRef:  ev.QuoteRef,
+				QuoteHash: entry.QuoteNormHash(norm.Q(st.QuoteOf(ev))),
+				IsCorr:    isCorr,
+			}
+			if !fn(q) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// visitColdClassMemberLeaves invokes fn for each cold projected leaf in cls.MemberSummary.Ledger.Leaves
+// whose LeafID is not present in st.Entries (skipping members already scanned or invalidated in memory).
+// Returning false from fn stops iteration early.
+func visitColdClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classLeafQuote) bool) bool {
+	if st == nil || cls == nil || cls.Grain != entry.Class || cls.MemberSummary == nil || cls.MemberSummary.Ledger == nil {
+		return true
+	}
+	for _, ml := range cls.MemberSummary.Ledger.Leaves {
+		if st.Entries[ml.LeafID] != nil {
+			continue // hot leaf already scanned or invalidated in memory
+		}
+		d := dayPrefix(ml.Day)
+		if len(d) != 10 {
+			continue
+		}
+		q := classLeafQuote{
+			Day:       d,
+			Ref:       strings.TrimSpace(ml.Ref),
+			LeafID:    ml.LeafID,
+			SceneType: ml.SceneType,
+			Domain:    ml.Domain,
+			Workspace: strings.TrimSpace(ml.Workspace),
+			QuoteRef:  ml.QuoteRef,
+			QuoteHash: ml.QuoteHash,
+			IsCorr:    ml.IsCorr,
+		}
+		if !fn(q) {
+			return false
+		}
+	}
+	return true
+}
+
+// visitClassMemberLeaves visits genuine non-S6 user-quote events across live non-abstract hot members
+// of a live Class entry cls followed by cold projected leaves in cls.MemberSummary.Ledger.Leaves (skipping hot IDs).
+// Inactive class roots (retired, merged, expired, deleted, or marked wrong) contribute nothing.
+// It never reads cold-tier segment files (hot member evidence may resolve externalized quotes via st.QuoteOf)
+// and returns early when fn returns false.
+func visitClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classLeafQuote) bool) bool {
+	if st == nil || cls == nil || cls.Grain != entry.Class || !cls.Live() {
+		return true
+	}
+	if !visitHotClassMemberLeaves(st, cls, fn) {
+		return false
+	}
+	return visitColdClassMemberLeaves(st, cls, fn)
+}
+
 // LeafEntriesV07 expands roots into leaf entries: an action is its own leaf; a class contributes itself (its own
 // evidence, if any) and its member actions; an abstract entry contributes nothing and is reported in abstractRefs.
 // Entries that are not live (withdrawn, merged, retired) never count.
@@ -121,7 +253,7 @@ func LeafEntriesV07(st *store.State, roots []string) (leaves []*entry.Entry, abs
 	}
 	seen := map[string]bool{}
 	add := func(e *entry.Entry) {
-		if e == nil || seen[e.ID] || !e.Live() || e.Grain == entry.Abstract {
+		if !isLiveClassLeafMember(e) || seen[e.ID] {
 			return
 		}
 		seen[e.ID] = true
@@ -219,43 +351,38 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 			}
 			seenRoot[b] = true
 			root := st.Entries[b]
-			if root == nil || root.Grain != entry.Class || root.MemberSummary == nil || root.MemberSummary.Ledger == nil {
-				continue
-			}
-			for _, ml := range root.MemberSummary.Ledger.Leaves {
-				if st.Entries[ml.LeafID] != nil {
-					continue // hot leaf already scanned above
-				}
-				key := ml.Day + "|" + ml.Ref
+			visitColdClassMemberLeaves(st, root, func(q classLeafQuote) bool {
+				key := q.Day + "|" + q.Ref
 				if seen[key] {
-					continue
+					return true
 				}
 				seen[key] = true
-				p.Events = append(p.Events, LeafEvent{Day: ml.Day, Ref: ml.Ref, LeafID: ml.LeafID, SceneType: ml.SceneType})
-				p.Days = addSortedUnique(p.Days, ml.Day)
-				if w := entry.ISOWeekOfDay(ml.Day); w != "" {
+				p.Events = append(p.Events, LeafEvent{Day: q.Day, Ref: q.Ref, LeafID: q.LeafID, SceneType: q.SceneType})
+				p.Days = addSortedUnique(p.Days, q.Day)
+				if w := entry.ISOWeekOfDay(q.Day); w != "" {
 					p.UserWeeks = addSortedUnique(p.UserWeeks, w)
 				}
-				if ml.SceneType != "" {
-					p.SceneTypes = addSortedUnique(p.SceneTypes, ml.SceneType)
+				if q.SceneType != "" {
+					p.SceneTypes = addSortedUnique(p.SceneTypes, q.SceneType)
 				}
-				qid := ml.LeafID
-				if ml.QuoteRef != "" {
-					qid = ml.QuoteRef
+				qid := q.LeafID
+				if q.QuoteRef != "" {
+					qid = q.QuoteRef
 				}
 				if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
 					p.QuoteIDs = addUnique(p.QuoteIDs, qid)
 				}
-				if ml.Workspace != "" {
-					workspaces[ml.Workspace] = true
+				if q.Workspace != "" {
+					workspaces[q.Workspace] = true
 				}
-				if !slices.Contains(p.Leaves, ml.LeafID) {
-					p.Leaves = append(p.Leaves, ml.LeafID)
+				if !slices.Contains(p.Leaves, q.LeafID) {
+					p.Leaves = append(p.Leaves, q.LeafID)
 				}
-				if ml.Domain != "" {
-					domains[ml.Domain] = true
+				if q.Domain != "" {
+					domains[q.Domain] = true
 				}
-			}
+				return true
+			})
 		}
 		sort.Strings(p.Leaves)
 	}
@@ -430,33 +557,31 @@ func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events 
 			}
 			seenRoot[b] = true
 			root := st.Entries[b]
-			if root == nil || root.Grain != entry.Class || root.MemberSummary == nil || root.MemberSummary.Ledger == nil {
-				continue
-			}
-			for _, ml := range root.MemberSummary.Ledger.Leaves {
-				if !ml.IsCorr || st.Entries[ml.LeafID] != nil {
-					continue
+			visitColdClassMemberLeaves(st, root, func(q classLeafQuote) bool {
+				if !q.IsCorr {
+					return true
 				}
-				d := ml.Day
-				if len(d) != 10 || (asOf != "" && d > asOf) {
-					continue
+				d := q.Day
+				if asOf != "" && d > asOf {
+					return true
 				}
 				ident := ""
-				if ml.QuoteHash != "" {
-					ident = "qh:" + ml.QuoteHash
+				if q.QuoteHash != "" {
+					ident = "qh:" + q.QuoteHash
 				} else {
-					ident = "ref:" + strings.TrimSpace(ml.Ref)
+					ident = "ref:" + q.Ref
 				}
 				key := d + "|" + ident
 				if seen[key] {
-					continue
+					return true
 				}
 				seen[key] = true
-				events = append(events, SightingEvent{ID: CanonicalSightingID(ml.LeafID, d, ml.Ref), Day: d})
+				events = append(events, SightingEvent{ID: CanonicalSightingID(q.LeafID, d, q.Ref), Day: d})
 				if from == "" || d >= from {
 					inWindow[d] = true
 				}
-			}
+				return true
+			})
 		}
 	}
 	sort.Slice(events, func(i, j int) bool {

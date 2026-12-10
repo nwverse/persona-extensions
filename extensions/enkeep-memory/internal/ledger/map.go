@@ -796,6 +796,38 @@ func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			}
 		}
 	}
+	if e.Grain == entry.Class && len(e.Evidence) == 0 {
+		need := false
+		workspaces := map[string]bool{}
+		visitClassMemberLeaves(st, e, func(q classLeafQuote) bool {
+			if q.Day != "" && !slices.Contains(r.HydratedDays, q.Day) {
+				need = true
+				return false
+			}
+			if w := entry.ISOWeekOfDay(q.Day); w != "" && !slices.Contains(r.HydratedWeeks, w) {
+				need = true
+				return false
+			}
+			if q.SceneType != "" && !slices.Contains(r.HydratedSceneTypes, q.SceneType) {
+				need = true
+				return false
+			}
+			if q.Workspace != "" {
+				workspaces[q.Workspace] = true
+			}
+			return true
+		})
+		if need {
+			return true
+		}
+		if len(workspaces) >= 2 && !slices.Contains(r.HydratedSceneTypes, entry.SceneMultiWorkspace) {
+			return true
+		}
+		if !slices.Contains(r.HydratedSceneTypes, entry.SceneCrossDomain) &&
+			hasDistinctCrossDomainEvents(st, []*entry.Entry{e}, []*entry.Entry{e}) {
+			return true
+		}
+	}
 	if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
 		e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
 		h := e.MemberSummary.Ledger.Hydrate
