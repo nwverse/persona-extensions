@@ -626,9 +626,11 @@ class RealTest(unittest.TestCase):
         self.assertEqual(len(sent), 2)
 
     def test_markdown_post_roundtrip_decodes_tag49_and_blocks_agent_loop(self):
-        from larkx_persona.connector import AGENT_PREFIX, AGENT_SUFFIX, Connector
+        from larkx_persona.connector import AGENT_SUFFIX, Connector
         from larkx_persona.real import RealBackend
+        from larkx_persona.store import Store
         backend = RealBackend(ROOT, self.home.name, "feishu")
+        connector = Connector(backend, mock.Mock(spec=Store), None)
         backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
         backend._client.is_thread_chat = lambda chat: False
         sent = []
@@ -657,13 +659,12 @@ class RealTest(unittest.TestCase):
                 m = self.normalized(raw)[0]
                 self.assertTrue(m["text"].rstrip().endswith(AGENT_SUFFIX), f"missing suffix in {m['text']!r}")
                 self.assertNotIn("\n\n\n", m["markdown"])
-                fake_conn = type("C", (), {"suffix": AGENT_SUFFIX, "prefix": AGENT_PREFIX, "mention": True,
-                                           "store": type("S", (), {"claimed": lambda *_: False})()})()
-                self.assertIsNone(Connector._agent_request(fake_conn, m, "7001"))
+                self.assertIsNone(connector._agent_request(m, "7001"))
                 expected_spans = body.count("@Example") if mentions else 0
                 self.assertEqual(len(m["mentions"]), expected_spans)
                 for sp in m["mentions"]:
                     self.assertEqual(m["text"][sp["start"]:sp["end"]], "@Example")
+        connector.store.claimed.assert_not_called()
 
     def test_no_mentions_keeps_the_original_send_path(self):
         from larkx_persona.real import RealBackend

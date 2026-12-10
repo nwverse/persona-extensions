@@ -113,6 +113,16 @@
         "maxLength": 32,
         "default": "/agent"
       },
+      "agent_command_threads": {
+        "type": "array",
+        "title": "自定义命令独立对话",
+        "section": "channel",
+        "items": {"type": "string", "pattern": "^/[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"},
+        "maxItems": 20,
+        "uniqueItems": true,
+        "default": [],
+        "description": "每项填一个命令，例如 /work、/ops、/notes，不区分大小写。发消息时，命令后用空格、冒号或换行分隔正文，也可以只发命令。每个命令使用固定的 cmd:<命令名> 独立会话（Hub 显式设为 channel_default 时仍使用频道目标）。/agent、当前触发前缀（agent_prefix）以及 /help、/new、/main、/stop、/status 为保留命令。已启用的命令 Hook（command_hooks）优先。同一命令在私聊和群聊中共享一段助手历史；如果不想把私聊上下文带入多人群聊，请只在私聊使用该命令，或为私聊和群聊配置不同的命令名。留空关闭。"
+      },
       "inbox_triage_chats": {
         "type": "array",
         "title": "分拣普通群消息",
@@ -133,14 +143,14 @@
         "type": "boolean",
         "title": "@自己唤起助手",
         "section": "channel",
-        "description": "默认开启。本人发的消息里用飞书 at 标签 @登录账号本人，也交给助手，请求中去掉这个 @；规则和触发前缀一致，只认本人发的新鲜消息，别人 @你、助手自己的回复都不算。只 @自己没有内容时结合上下文处理。关闭后仅保留所配置的触发前缀（默认 /agent）触发。",
+        "description": "默认开启。本人发的消息里用飞书 at 标签 @登录账号本人，也交给助手，请求中去掉这个 @；规则和触发前缀一致，只认本人发的新鲜消息，别人 @你、助手自己的回复都不算。只 @自己没有内容时结合上下文处理。关闭后，触发前缀（默认 /agent）仍可用，已配置的独立对话命令（agent_command_threads）仍按命令固定路由。",
         "default": true
       },
       "agent_group_topics": {
         "type": "boolean",
         "title": "群聊与私聊各开对话",
         "section": "channel",
-        "description": "默认开启，同时作用于群聊与私聊（配置键名保留 agent_group_topics 以保持兼容）。在旧版路由下（或开启 integrations_v2 但频道未单独设置 thread_mode 时），群聊与私聊里新发起的助手请求（配置的触发前缀，默认 /agent，或 @自己）都会各开一段新的助手对话，之后在对应话题或回复链里追问接着这段对话；频道显式设置了对话路由模式（thread_mode）后由它决定：「按会话与话题」（per_chat_and_topic，需要较新的 Hub）让每个群聊、每个私聊各一段对话，群聊与私聊里的每个话题再各一段；其他模式下私聊仍归入频道默认目标。此开关仅用于关闭分对话。关闭后群聊与私聊的请求都进入这个频道的默认目标（默认主对话）。",
+        "description": "默认开启，同时作用于群聊与私聊（配置键名保留 agent_group_topics 以保持兼容）。在旧版路由下（或开启 integrations_v2 但频道未单独设置 thread_mode 时），群聊与私聊里新发起的助手请求（配置的触发前缀，默认 /agent，或 @自己）都会各开一段新的助手对话，之后在对应话题或回复链里追问接着这段对话；频道显式设置了对话路由模式（thread_mode）后由它决定：「按会话与话题」（per_chat_and_topic，需要较新的 Hub）让每个群聊、每个私聊各一段对话，群聊与私聊里的每个话题再各一段；其他模式下私聊仍归入频道默认目标。关闭后，通过触发前缀或 @自己 发起的请求进入频道默认目标（默认主对话），已配置的独立对话命令（agent_command_threads）仍使用各自的 thread。",
         "default": true
       },
       "agent_reply_in_thread": {
