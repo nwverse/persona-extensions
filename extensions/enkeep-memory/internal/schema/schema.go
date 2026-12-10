@@ -13,6 +13,8 @@ import (
 // the same chat-day is digested again only when the prompt actually changed (and raw answers stay comparable).
 const (
 	TriagePrompt = "triage/2"
+	// DailyPrompt daily/23 adjusts the wording of two extraction-rule headings; the rules
+	// themselves are unchanged.
 	// DailyPrompt daily/22 rewords two example sentences in the prompt with neutral ones; the
 	// rules are unchanged.
 	// DailyPrompt daily/21 adds the deterministic `provenance` birth-context block to the
@@ -22,7 +24,7 @@ const (
 	// the main behavior (empty scope -> global default); the transitional
 	// entry.ScopeDefaulted marker records that default for daily/21+ answers. daily/20
 	// answers stay readable and replayable with their own version (DailyAtLeast).
-	DailyPrompt  = "daily/22"
+	DailyPrompt  = "daily/23"
 	WeeklyPrompt = "weekly/2"
 	// MemoryPrompt memory/4 refreshes illustrative examples in the prompt with neutral ones; the rules are unchanged.
 	// MemoryPrompt memory/3 rewords the example pair in the profile section with neutral ones.
