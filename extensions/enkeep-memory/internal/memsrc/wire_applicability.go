@@ -112,17 +112,27 @@ var wireWhenDateRe = regexp.MustCompile(`^[0-9]{4}(-[0-9]{2})?(-[0-9]{2})?$`)
 // WireReadingBase carries read-only deployment context shared across a page
 // (never per-entry corrections, which must come from the per-entry reader).
 type WireReadingBase struct {
-	KnownProjects  []string
-	MainSpaceNames []string
-	TodoClosed     map[string]string
+	KnownProjects []string
+	// KnownProjectSet is an optional lookup set bound to KnownProjects via
+	// settle.BindKnownProjectSet. Callers must NOT mutate elements of
+	// KnownProjects in place after binding; assign a new slice instead.
+	KnownProjectSet settle.BoundStringSet
+	MainSpaceNames  []string
+	// MainSpaceNameSet is an optional lookup set bound to MainSpaceNames via
+	// settle.BindMainSpaceNameSet. Callers must NOT mutate elements of
+	// MainSpaceNames in place after binding; assign a new slice instead.
+	MainSpaceNameSet settle.BoundStringSet
+	TodoClosed       map[string]string
 }
 
 func (b WireReadingBase) claimsContext(id string) settle.ClaimsContext {
 	return settle.ClaimsContext{
-		ID:             id,
-		KnownProjects:  b.KnownProjects,
-		MainSpaceNames: b.MainSpaceNames,
-		TodoClosed:     b.TodoClosed,
+		ID:               id,
+		KnownProjects:    b.KnownProjects,
+		KnownProjectSet:  b.KnownProjectSet,
+		MainSpaceNames:   b.MainSpaceNames,
+		MainSpaceNameSet: b.MainSpaceNameSet,
+		TodoClosed:       b.TodoClosed,
 	}
 }
 
@@ -1500,23 +1510,23 @@ type wirePoolState struct {
 	audit WireApplicabilityAudit
 }
 
-type w2WireCacheKey struct {
-	w2Hash     [16]byte
-	wireAppKey string
+type selfCardWireCacheKey struct {
+	selfCardHash [16]byte
+	wireAppKey   string
 }
 
-type w2WireCacheEntry struct {
-	key   w2WireCacheKey
+type selfCardWireCacheEntry struct {
+	key   selfCardWireCacheKey
 	state *wirePoolState
 }
 
-func w2SurfaceFingerprint(w2 *W2Surface) [16]byte {
+func selfCardSurfaceFingerprint(selfCardSurface *SelfCardSurface) [16]byte {
 	h := fnv.New128a()
-	if w2 != nil {
-		hashString(h, w2.AsOf)
-		hashInt(h, len(w2.Entries))
-		for i := range w2.Entries {
-			hashString(h, w2.Entries[i].ID)
+	if selfCardSurface != nil {
+		hashString(h, selfCardSurface.AsOf)
+		hashInt(h, len(selfCardSurface.Entries))
+		for i := range selfCardSurface.Entries {
+			hashString(h, selfCardSurface.Entries[i].ID)
 		}
 	}
 	var out [16]byte
@@ -1524,11 +1534,11 @@ func w2SurfaceFingerprint(w2 *W2Surface) [16]byte {
 	return out
 }
 
-func (v *poolRoomView) lookupW2WireState(ck w2WireCacheKey) (*wirePoolState, bool) {
+func (v *poolRoomView) lookupSelfCardWireState(ck selfCardWireCacheKey) (*wirePoolState, bool) {
 	if v == nil {
 		return nil, false
 	}
-	p := v.w2WireCache.Load()
+	p := v.selfCardWireCache.Load()
 	if p == nil {
 		return nil, false
 	}
@@ -1540,21 +1550,21 @@ func (v *poolRoomView) lookupW2WireState(ck w2WireCacheKey) (*wirePoolState, boo
 	return nil, false
 }
 
-func (v *poolRoomView) getOrBuildW2WireState(ck w2WireCacheKey, build func() *wirePoolState) *wirePoolState {
+func (v *poolRoomView) getOrBuildSelfCardWireState(ck selfCardWireCacheKey, build func() *wirePoolState) *wirePoolState {
 	if v == nil {
 		return build()
 	}
-	if ws, ok := v.lookupW2WireState(ck); ok {
+	if ws, ok := v.lookupSelfCardWireState(ck); ok {
 		return ws
 	}
-	return v.w2WireSF.Do(ck, func() *wirePoolState {
-		if ws, ok := v.lookupW2WireState(ck); ok {
+	return v.selfCardWireSF.Do(ck, func() *wirePoolState {
+		if ws, ok := v.lookupSelfCardWireState(ck); ok {
 			return ws
 		}
 		ws := build()
 		for {
-			curPtr := v.w2WireCache.Load()
-			var cur []w2WireCacheEntry
+			curPtr := v.selfCardWireCache.Load()
+			var cur []selfCardWireCacheEntry
 			if curPtr != nil {
 				cur = *curPtr
 				for i := range cur {
@@ -1563,17 +1573,17 @@ func (v *poolRoomView) getOrBuildW2WireState(ck w2WireCacheKey, build func() *wi
 					}
 				}
 			}
-			var next []w2WireCacheEntry
+			var next []selfCardWireCacheEntry
 			if len(cur) >= maxPoolCache {
-				next = make([]w2WireCacheEntry, len(cur))
+				next = make([]selfCardWireCacheEntry, len(cur))
 				copy(next, cur[1:])
-				next[len(next)-1] = w2WireCacheEntry{key: ck, state: ws}
+				next[len(next)-1] = selfCardWireCacheEntry{key: ck, state: ws}
 			} else {
-				next = make([]w2WireCacheEntry, len(cur)+1)
+				next = make([]selfCardWireCacheEntry, len(cur)+1)
 				copy(next, cur)
-				next[len(cur)] = w2WireCacheEntry{key: ck, state: ws}
+				next[len(cur)] = selfCardWireCacheEntry{key: ck, state: ws}
 			}
-			if v.w2WireCache.CompareAndSwap(curPtr, &next) {
+			if v.selfCardWireCache.CompareAndSwap(curPtr, &next) {
 				return ws
 			}
 		}
@@ -1671,14 +1681,14 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 	return &wirePoolState{byID: byID, audit: audit}
 }
 
-// buildW2WirePoolState evaluates every unique item in a W2 surface + base pool
+// buildSelfCardWirePoolState evaluates every unique item in a self-card surface + base pool
 // snapshot once, producing the same deduplicated audit semantics as buildWirePoolState.
-func buildW2WirePoolState(st *store.State, w2Items []item, baseItems []compactItem, baseEnd int, skipBase func(string) bool, opts WireFoldOptions) *wirePoolState {
-	seen := make(map[string]bool, len(w2Items)+baseEnd)
+func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems []compactItem, baseEnd int, skipBase func(string) bool, opts WireFoldOptions) *wirePoolState {
+	seen := make(map[string]bool, len(selfCardItems)+baseEnd)
 	byID := make(map[string]wirePoolAttached)
 	var audit WireApplicabilityAudit
 
-	for _, it := range w2Items {
+	for _, it := range selfCardItems {
 		id := it.id()
 		if id == "" || seen[id] {
 			continue

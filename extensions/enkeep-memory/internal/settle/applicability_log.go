@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -594,15 +595,48 @@ func SelectClaimsCorrections(events []ApplicabilityLogEvent, entryID string, gro
 	return out, stats
 }
 
+// CorrectionAliasKind classifies how a predecessor group key relates to an
+// active successor group key for read-time correction selection.
+type CorrectionAliasKind string
+
+const (
+	// CorrectionAliasOneToOne is a 1-to-1 identity transition (such as an
+	// overview pattern changing exit class or primary category while keeping
+	// the same ov:<hex> pattern): both user-grade and reading-grade events
+	// (exclusions, reinclusions, and revokes) follow to the successor.
+	CorrectionAliasOneToOne CorrectionAliasKind = "one_to_one"
+	// CorrectionAliasMerged is a many-to-one merge (or any multi-hop chain
+	// containing at least one merge hop across ledger rules, overview
+	// patterns, or curated entries): ONLY user-grade not_applicable_here and
+	// revoke_applicability events follow (never applies_here_too, never
+	// reading-grade).
+	CorrectionAliasMerged CorrectionAliasKind = "merged"
+)
+
+// CorrectionAlias links one predecessor group key to an active target group
+// key without modifying the append-only correction log.
+type CorrectionAlias struct {
+	From string
+	Kind CorrectionAliasKind
+}
+
+type indexedClaimsCorrection struct {
+	seq  int
+	corr ClaimsCorrection
+}
+
 // ApplicabilityCorrectionIndex pre-indexes an applicability-corrections log by
 // group key once per pass or request snapshot so per-entry correction lookup is
-// O(1) instead of scanning the full log for every entry. Periodic lines and
-// reading revokes targeting user lines are filtered out once during indexing,
-// preserving exact file order per group and returning the identical slice as
+// O(1) instead of scanning the full log for every entry. Each indexed event
+// also retains its original 0-based log sequence number so alias-merged slices
+// preserve exact chronological append order. Periodic lines and reading revokes
+// targeting user lines are filtered out once during indexing, preserving exact
+// file order per group and returning the identical slice as
 // SelectClaimsCorrections. The index is immutable after construction and safe
 // for concurrent reads.
 type ApplicabilityCorrectionIndex struct {
-	byGroup map[string][]ClaimsCorrection
+	byGroup    map[string][]ClaimsCorrection
+	seqByGroup map[string][]indexedClaimsCorrection
 }
 
 // NewApplicabilityCorrectionIndex builds an immutable group-keyed index in a
@@ -620,11 +654,13 @@ func NewApplicabilityCorrectionIndex(events []ApplicabilityLogEvent) *Applicabil
 		}
 	}
 	byGroup := make(map[string][]ClaimsCorrection)
-	for _, ev := range events {
+	seqByGroup := make(map[string][]indexedClaimsCorrection)
+	for seq, ev := range events {
 		group := strings.TrimSpace(ev.Group)
 		if group == "" {
 			continue
 		}
+		var cc ClaimsCorrection
 		switch ev.By {
 		case ApplicabilityByPeriodic:
 			continue
@@ -632,13 +668,18 @@ func NewApplicabilityCorrectionIndex(events []ApplicabilityLogEvent) *Applicabil
 			if ev.Type == ApplicabilityRevoke && byID[strings.TrimSpace(ev.Revokes)] == ApplicabilityByUser {
 				continue
 			}
-			byGroup[group] = append(byGroup[group], ClaimsCorrection{Event: toApplicabilityCorrection(ev), Reading: true})
+			cc = ClaimsCorrection{Event: toApplicabilityCorrection(ev), Reading: true}
 		case ApplicabilityByUser:
-			byGroup[group] = append(byGroup[group], ClaimsCorrection{Event: toApplicabilityCorrection(ev), Reading: false})
+			cc = ClaimsCorrection{Event: toApplicabilityCorrection(ev), Reading: false}
+		default:
+			continue
 		}
+		byGroup[group] = append(byGroup[group], cc)
+		seqByGroup[group] = append(seqByGroup[group], indexedClaimsCorrection{seq: seq, corr: cc})
 	}
 	if len(byGroup) > 0 {
 		idx.byGroup = byGroup
+		idx.seqByGroup = seqByGroup
 	}
 	return idx
 }
@@ -654,6 +695,99 @@ func (idx *ApplicabilityCorrectionIndex) Select(entryID string, groupOf func(str
 		return nil
 	}
 	return idx.byGroup[group]
+}
+
+// SelectWithAliases returns the two-grade corrections for entryID's group
+// merged with any inherited predecessor corrections defined in aliases,
+// preserving original log line sequence order and deduplicating by event ID.
+// When aliases is empty or entryID's group has no aliases, it returns the
+// exact same pre-indexed slice as Select with zero allocations.
+func (idx *ApplicabilityCorrectionIndex) SelectWithAliases(entryID string, groupOf func(string) string, aliases map[string][]CorrectionAlias) []ClaimsCorrection {
+	if idx == nil || len(idx.byGroup) == 0 {
+		return nil
+	}
+	group := ApplicabilityGroupOf(entryID, groupOf)
+	if group == "" {
+		return nil
+	}
+	if len(aliases) == 0 {
+		return idx.byGroup[group]
+	}
+	preds := aliases[group]
+	if len(preds) == 0 {
+		return idx.byGroup[group]
+	}
+	merged := make([]indexedClaimsCorrection, 0, len(idx.seqByGroup[group])+len(preds))
+	merged = append(merged, idx.seqByGroup[group]...)
+	seenPred := map[string]bool{group: true}
+	for _, al := range preds {
+		from := strings.TrimSpace(al.From)
+		if from == "" || seenPred[from] {
+			continue
+		}
+		seenPred[from] = true
+		for _, ic := range idx.seqByGroup[from] {
+			if !aliasAllowsCorrection(al.Kind, ic.corr) {
+				continue
+			}
+			merged = append(merged, ic)
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		return merged[i].seq < merged[j].seq
+	})
+	out := make([]ClaimsCorrection, 0, len(merged))
+	seenID := make(map[string]bool, len(merged))
+	for _, ic := range merged {
+		if id := strings.TrimSpace(ic.corr.Event.ID); id != "" {
+			if seenID[id] {
+				continue
+			}
+			seenID[id] = true
+		}
+		out = append(out, ic.corr)
+	}
+	return out
+}
+
+func aliasAllowsCorrection(kind CorrectionAliasKind, cc ClaimsCorrection) bool {
+	switch kind {
+	case CorrectionAliasOneToOne:
+		return true
+	case CorrectionAliasMerged:
+		if cc.Reading {
+			return false
+		}
+		return cc.Event.Type == ApplicabilityNotHere || cc.Event.Type == ApplicabilityRevoke
+	default:
+		return false
+	}
+}
+
+// SelectClaimsCorrectionsWithAliases is the single shared correction-selection
+// entry point across online exits and offline audits. When idx is non-nil it
+// queries idx.SelectWithAliases; otherwise it falls back to events.
+func SelectClaimsCorrectionsWithAliases(
+	events []ApplicabilityLogEvent,
+	idx *ApplicabilityCorrectionIndex,
+	entryID string,
+	groupOf func(string) string,
+	aliases map[string][]CorrectionAlias,
+) []ClaimsCorrection {
+	if idx != nil {
+		return idx.SelectWithAliases(entryID, groupOf, aliases)
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	if len(aliases) == 0 {
+		cs, _ := SelectClaimsCorrections(events, entryID, groupOf)
+		return cs
+	}
+	return NewApplicabilityCorrectionIndex(events).SelectWithAliases(entryID, groupOf, aliases)
 }
 
 func toApplicabilityCorrection(ev ApplicabilityLogEvent) ApplicabilityCorrection {

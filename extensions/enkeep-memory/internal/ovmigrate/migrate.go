@@ -471,10 +471,6 @@ func migrateRule(st *store.State, ls *ledger.State, p *overview.Pattern, o Outco
 		r.ConfirmedAt = today
 		basis.Method = ledger.PromotionMethodOverviewSynth
 		r.PromotionBasis = basis
-		if kind == ledger.KindRule && o.ViolationRoute {
-			r.Status = ledger.StatusHard
-			r.HardReason = ledger.HardViolationPromoted
-		}
 	case o.ViolationRoute:
 		res.Stats.ViolationOnly++
 		addReview("pattern", p.ID, "violation_route_without_scheme_a")

@@ -168,7 +168,7 @@ func visitHotClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classL
 			continue
 		}
 		isCorr := (m.Facet == entry.Interaction || m.Facet == entry.Tools) &&
-			(strings.EqualFold(m.Type, "correction") || strings.TrimSpace(m.Rejected) != "" || entry.FastHotDay(m) != "")
+			(strings.EqualFold(m.Type, "correction") || entry.FastHotDay(m) != "")
 		for _, ev := range m.Evidence {
 			if !entry.IsNonS6UserQuoteEvidence(ev) {
 				continue
@@ -449,10 +449,14 @@ func AuditProvenanceV07(p RuleProvenanceV07) int {
 // >= 3 user ISO weeks, >= 2 scene types and >= 1 direct user line, all from the one deduplicated leaf event set.
 // With no state at hand it falls back to the basis recorded when the rule was handed over.
 func (s *State) MeetsSchemeAV07(r *LedgerRule, st *store.State, asOfDay string) (bool, *PromotionBasis, string) {
-	if blocked, reason := s.IsRuleBlockedBySafetyGates(r, st); blocked {
+	return s.meetsSchemeAV07(r, st, asOfDay, false)
+}
+
+func (s *State) meetsSchemeAV07(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool) (bool, *PromotionBasis, string) {
+	if blocked, reason := s.isRuleBlockedBySafetyGates(r, st, preserveCoreProfile); blocked {
 		return false, nil, reason
 	}
-	mc := RuleMemoryClassV06(r, st)
+	mc := ruleMemoryClassV06(r, st, preserveCoreProfile)
 	cb := s.CircuitBreakerFor(mc, r.Origin, asOfDay)
 	minWeeks := SchemeAMinISOWeeks + cb.ISOWeeksBoost
 	minScenes := SchemeAMinSceneTypes + cb.SceneTypesBoost
@@ -483,7 +487,7 @@ func (s *State) MeetsSchemeAV07(r *LedgerRule, st *store.State, asOfDay string) 
 	if len(prov.SceneTypes) < minScenes {
 		return false, nil, fmt.Sprintf("scene_types_%d_below_%d", len(prov.SceneTypes), minScenes)
 	}
-	if mc == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
+	if !preserveCoreProfile && mc == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
 		if age, ok := entry.AgeDays(prov.LatestActivityDay, asOfDay); ok && age >= WorkflowPolicyReviewDays {
 			return false, nil, "workflow_policy_expired"
 		}
@@ -512,7 +516,7 @@ func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events 
 	inWindow := map[string]bool{}
 	for _, leaf := range leaves {
 		isCorr := (leaf.Facet == entry.Interaction || leaf.Facet == entry.Tools) &&
-			(strings.EqualFold(leaf.Type, "correction") || strings.TrimSpace(leaf.Rejected) != "" || entry.FastHotDay(leaf) != "")
+			(strings.EqualFold(leaf.Type, "correction") || entry.FastHotDay(leaf) != "")
 		if !isCorr {
 			continue
 		}

@@ -183,8 +183,26 @@ type (
 		BusinessName string `json:"business_name,omitempty"`
 	}
 	searchHitOut struct {
-		Chat    chatOut    `json:"chat"`
-		Message messageOut `json:"message"`
+		Chat    searchChatOut `json:"chat"`
+		Message messageOut    `json:"message"`
+	}
+	// searchChatOut is chatRef plus how much of the chat is in the local index.
+	searchChatOut struct {
+		chatOut
+		LocalMessages   int  `json:"local_messages"`
+		MayNeedBackfill bool `json:"may_need_backfill,omitempty"`
+	}
+	matchedChatOut struct {
+		Chat            chatOut  `json:"chat"`
+		MatchedBy       []string `json:"matched_by"`
+		LocalMessages   int      `json:"local_messages"`
+		MayNeedBackfill bool     `json:"may_need_backfill,omitempty"`
+	}
+	searchOut struct {
+		Query        string           `json:"query"`
+		Results      []searchHitOut   `json:"results"`
+		MatchedChats []matchedChatOut `json:"matched_chats"`
+		BackfillHint string           `json:"backfill_hint,omitempty"`
 	}
 )
 
@@ -348,21 +366,7 @@ func (c *Conn) Call(ctx context.Context, name string, args json.RawMessage) (str
 			}
 			chatJID = ch.JID
 		}
-		hits, err := c.store.SearchMessages(a.Query, chatJID, since, until, bound(a.Limit, searchDef, searchMost))
-		if err != nil {
-			return "", err
-		}
-		out := struct {
-			Query   string         `json:"query"`
-			Results []searchHitOut `json:"results"`
-		}{Query: a.Query, Results: make([]searchHitOut, 0, len(hits))}
-		for _, h := range hits {
-			out.Results = append(out.Results, searchHitOut{
-				Chat:    chatRef(h.Chat),
-				Message: c.messageSummary(h.Message),
-			})
-		}
-		return jsonOf(out)
+		return c.toolSearchMessages(a, chatJID, since, until)
 
 	case "whatsapp_get_message":
 		if strings.TrimSpace(a.ID) == "" {
@@ -411,6 +415,86 @@ func (c *Conn) Call(ctx context.Context, name string, args json.RawMessage) (str
 	default:
 		return "", fmt.Errorf("unknown tool %s", name)
 	}
+}
+
+// toolSearchMessages searches message text and sender names, and separately chat,
+// contact and business names, reporting how many messages each chat holds locally
+// so a sparse chat can be backfilled before concluding there is no record.
+func (c *Conn) toolSearchMessages(a toolArgs, chatJID string, since, until time.Time) (string, error) {
+	limit := bound(a.Limit, searchDef, searchMost)
+	hits, err := c.store.SearchMessages(a.Query, chatJID, since, until, limit)
+	if err != nil {
+		return "", err
+	}
+	matches, err := c.store.SearchChats(a.Query, chatJID, limit)
+	if err != nil {
+		return "", err
+	}
+	jids := make([]string, 0, len(hits))
+	for _, h := range hits {
+		jids = append(jids, h.Chat.JID)
+	}
+	counts, err := c.store.LocalMessageCounts(jids)
+	if err != nil {
+		return "", err
+	}
+	out := searchOut{
+		Query:        a.Query,
+		Results:      make([]searchHitOut, 0, len(hits)),
+		MatchedChats: make([]matchedChatOut, 0, len(matches)),
+	}
+	var sparse []Chat
+	seenSparse := map[string]bool{}
+	noteSparse := func(ch Chat) {
+		if !seenSparse[ch.JID] {
+			seenSparse[ch.JID] = true
+			sparse = append(sparse, ch)
+		}
+	}
+	for _, m := range matches {
+		out.MatchedChats = append(out.MatchedChats, matchedChatOut{
+			Chat:            c.chatSummary(m.Chat),
+			MatchedBy:       m.MatchedBy,
+			LocalMessages:   m.LocalMessages,
+			MayNeedBackfill: m.MayNeedBackfill,
+		})
+		if m.MayNeedBackfill {
+			noteSparse(m.Chat)
+		}
+	}
+	for _, h := range hits {
+		n := counts[h.Chat.JID]
+		sc := searchChatOut{chatOut: chatRef(h.Chat), LocalMessages: n, MayNeedBackfill: NeedsBackfill(n)}
+		if sc.MayNeedBackfill {
+			noteSparse(h.Chat)
+		}
+		out.Results = append(out.Results, searchHitOut{Chat: sc, Message: c.messageSummary(h.Message)})
+	}
+	out.BackfillHint = backfillHint(sparse)
+	return jsonOf(out)
+}
+
+// backfillHintNames caps how many sparse chats backfillHint names.
+const backfillHintNames = 3
+
+// backfillHint tells the assistant which matched chats hold only a few local
+// messages and that whatsapp_history_backfill can pull older history first.
+func backfillHint(sparse []Chat) string {
+	if len(sparse) == 0 {
+		return ""
+	}
+	names := make([]string, 0, backfillHintNames)
+	for i, ch := range sparse {
+		if i == backfillHintNames {
+			break
+		}
+		names = append(names, fmt.Sprintf("%s（%s）", ch.Name, ch.JID))
+	}
+	list := strings.Join(names, "、")
+	if more := len(sparse) - len(names); more > 0 {
+		list += fmt.Sprintf(" 等 %d 个会话", len(sparse))
+	}
+	return fmt.Sprintf("%s 在本地索引里只有不超过 %d 条消息，手机上可能还有更早的记录：先对这些会话调用 whatsapp_history_backfill 回填更早消息，再重新检索，不要直接下结论说没有记录。", list, SparseChatThreshold)
 }
 
 func (c *Conn) toolHistoryBackfill(ctx context.Context, a toolArgs) (string, error) {

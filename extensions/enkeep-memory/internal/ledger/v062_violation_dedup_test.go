@@ -127,7 +127,7 @@ func TestV062SameDaySameQuoteCountsOnce(t *testing.T) {
 }
 
 // Two different corrections on the same day are two violations: the dedup never collapses a day to one, and
-// inside 14 days they still reach [硬].
+// inside 14 days they reach the violation threshold and emit a hard-promotion proposal without auto-escalating.
 func TestV062SameDayDifferentQuotesCountTwice(t *testing.T) {
 	const day = "2026-11-20"
 	s := NewState()
@@ -141,8 +141,9 @@ func TestV062SameDayDifferentQuotesCountTwice(t *testing.T) {
 	if n := CountRecentViolations(r, day, RecentViolationDays); n != 2 {
 		t.Fatalf("14-day window = %d, want 2", n)
 	}
-	if !MeetsHardViolationThreshold(r, day) || !res.Promoted || r.Status != StatusHard {
-		t.Fatalf("two corrections inside 14 days must reach [硬]: status=%s promoted=%v", r.Status, res.Promoted)
+	if !MeetsHardViolationThreshold(r, day) || res.Promoted || r.Status != StatusActive || !hasProposalKind(res.Proposals, PropRulePromoteHard) {
+		t.Fatalf("two corrections inside 14 days must meet threshold and propose hard without auto-escalating: status=%s promoted=%v proposals=%+v",
+			r.Status, res.Promoted, res.Proposals)
 	}
 
 	// A stored rule with 5 distinct quotes on 2 days keeps all 5, and empty quotes fall back to the event ID.

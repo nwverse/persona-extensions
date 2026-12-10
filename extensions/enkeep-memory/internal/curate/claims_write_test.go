@@ -668,21 +668,21 @@ func TestClaimsManualRetirementsNeverAcceptSightings(t *testing.T) {
 		t.Fatal("rejected hypothesis must not accept new claims")
 	}
 
-	// 2. Transitional seed retirement (Status=Retired, ValidTo set, flagSettleV2W0Retired).
-	w0ID := c.Observe(synthGardenObsEntry("store bulb crates in cool cellar", "chats/garden-w0", "2026-11-01", sc, false, nil), "r3")
-	w0 := c.St.S.Entries[w0ID]
-	w0.Status = entry.Retired
-	w0.ValidTo = "2026-12-01"
-	w0.Flags = append(w0.Flags, flagSettleV2W0Retired)
-	if isExpiredRetired(w0) {
+	// 2. Transitional seed retirement (Status=Retired, ValidTo set, flagSettleV2TransitionSeedRetired).
+	transitionSeedID := c.Observe(synthGardenObsEntry("store bulb crates in cool cellar", "chats/garden-w0", "2026-11-01", sc, false, nil), "r3")
+	transitionSeed := c.St.S.Entries[transitionSeedID]
+	transitionSeed.Status = entry.Retired
+	transitionSeed.ValidTo = "2026-12-01"
+	transitionSeed.Flags = append(transitionSeed.Flags, flagSettleV2TransitionSeedRetired)
+	if isExpiredRetired(transitionSeed) {
 		t.Fatal("transitional seed retirement must not match isExpiredRetired")
 	}
-	beforeW0, _ := json.Marshal(w0.Claims)
+	beforeSeedClaims, _ := json.Marshal(transitionSeed.Claims)
 	if got := c.Observe(synthGardenObsEntry("store bulb crates in cool cellar", "chats/garden-w0-2", "2026-12-06", sc, false, nil), "r4"); got != "" {
 		t.Fatalf("retired transitional seed entry must return \"\", got %q", got)
 	}
-	afterW0, _ := json.Marshal(c.St.S.Entries[w0ID].Claims)
-	if string(beforeW0) != string(afterW0) {
+	afterSeedClaims, _ := json.Marshal(c.St.S.Entries[transitionSeedID].Claims)
+	if string(beforeSeedClaims) != string(afterSeedClaims) {
 		t.Fatal("retired transitional seed entry must not accept new claims")
 	}
 }

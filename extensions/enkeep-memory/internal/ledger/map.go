@@ -308,7 +308,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		}
 		for _, e := range batch {
 			byID[e.ID] = e
-			isViol := e.Facet == entry.Interaction && (strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
+			isViol := e.Facet == entry.Interaction && strings.EqualFold(e.Type, "correction")
 			in.Candidates = append(in.Candidates, mapCandidateEntry{
 				ID:          e.ID,
 				Facet:       string(e.Facet),
@@ -408,9 +408,11 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 					if ar.RuleID != "" {
 						targetID = ar.RuleID
 					}
-					if tr := s.Resolve(targetID); tr != nil {
-						if pp := entry.ClassifyPermissionPolarity(tr.Text, m.PermissionPolarity); pp != "" && tr.PermissionPolarity != PermissionGrantOrRelax {
-							tr.PermissionPolarity = pp
+					if tr := s.Resolve(targetID); tr != nil && tr.PermissionPolarity != PermissionGrantOrRelax {
+						if pp := entry.ClassifyPermissionPolarity(tr.Text, m.PermissionPolarity); pp != "" {
+							if pp != PermissionGrantOrRelax || !grantHintBlockedByRestriction(tr.PermissionPolarity, tr.Text) {
+								tr.PermissionPolarity = pp
+							}
 						}
 					}
 					if !opt.ReadOnlyEntries {
@@ -461,7 +463,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if mcOK {
 					ev.MemoryClassV06 = mc
 				}
-				if pp := entry.ClassifyPermissionPolarity(text, m.PermissionPolarity); pp != "" {
+				if pp := resolveObservationPermissionPolarity("", text, m.PermissionPolarity); pp != "" {
 					ev.PermissionPolarity = pp
 				}
 				ar := RecordWithPolicy(s, ev, asOf, pol)
@@ -667,36 +669,19 @@ func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, r
 	s.UpdatedAt = asOf
 }
 
-// hasPendingAutoPromotions reports whether s currently holds any live rule eligible for automatic
-// standing promotion or hard escalation in active mode, so rules deferred by a bounded prior pass
+// hasPendingAutoPromotions reports whether s currently holds any live proposed rule eligible
+// for automatic standing promotion in active mode, so rules deferred by a bounded prior pass
 // are re-evaluated on the next pass even when no new evidence arrived.
 func hasPendingAutoPromotions(st *store.State, s *State, asOf string, pol Policy) bool {
 	if s == nil || !pol.IsActive() || len(s.Rules) == 0 {
 		return false
 	}
 	for _, r := range s.Rules {
-		if r == nil || r.MergedInto != "" || !r.Status.Live() {
+		if r == nil || r.MergedInto != "" || r.Status != StatusProposed {
 			continue
 		}
-		switch r.Status {
-		case StatusProposed:
-			if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
-				return true
-			}
-		case StatusActive:
-			if !MeetsHardViolationThreshold(r, asOf) {
-				continue
-			}
-			blocked, _ := s.IsRuleBlockedBySafetyGates(r, st)
-			if blocked {
-				continue
-			}
-			if IsUserOrSeedConfirmed(r) {
-				return true
-			}
-			if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
-				return true
-			}
+		if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
+			return true
 		}
 	}
 	return false
@@ -904,7 +889,7 @@ func mapCandidatesWithPolicy(st *store.State, s *State, maxCands int, pol Policy
 		out = append(out, e)
 	}
 	violWeight := func(e *entry.Entry) int {
-		if strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" {
+		if strings.EqualFold(e.Type, "correction") {
 			return 1
 		}
 		return 0
@@ -1120,7 +1105,7 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 		exception = e.Exception
 	}
 	isViolation := entry.IsWorkMethodFacet(e.Facet) &&
-		(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
+		strings.EqualFold(e.Type, "correction")
 	return ObservationEvent{
 		EntryID:            e.ID,
 		LedgerRef:          e.LedgerRef,

@@ -30,10 +30,10 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// w2CLIStateDir writes a synthetic two-slot core state into a fresh temp state
+// selfCardCLIStateDir writes a synthetic two-slot core state into a fresh temp state
 // directory and returns it. When withQual is false the slot entries carry no
 // caliber qualifier, which makes exit-gate check 4 (selfcard_labels) fail.
-func w2CLIStateDir(t *testing.T, withQual bool) string {
+func selfCardCLIStateDir(t *testing.T, withQual bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
@@ -70,7 +70,7 @@ func w2CLIStateDir(t *testing.T, withQual bool) string {
 	return dir
 }
 
-func w2CheckByName(rep *memsrc.ExitGateReport, id string) *memsrc.GateCheck {
+func selfCardCheckByName(rep *memsrc.ExitGateReport, id string) *memsrc.GateCheck {
 	for i := range rep.Checks {
 		if rep.Checks[i].ID == id {
 			return &rep.Checks[i]
@@ -80,7 +80,7 @@ func w2CheckByName(rep *memsrc.ExitGateReport, id string) *memsrc.GateCheck {
 }
 
 func TestExitGateCLIHappyPath(t *testing.T) {
-	dir := w2CLIStateDir(t, true)
+	dir := selfCardCLIStateDir(t, true)
 	rep, err := runExitGateWithClaims(dir, "", "en", "2026-12-05")
 	if err != nil {
 		t.Fatalf("runExitGate: %v", err)
@@ -100,7 +100,7 @@ func TestExitGateCLIHappyPath(t *testing.T) {
 		t.Fatalf("atlas leaks = %d, want 0", rep.MapSlotValueLeaks)
 	}
 	for _, id := range []string{"resident_bytes", "resident_rules", "atlas_slot_leaks", "selfcard_labels"} {
-		c := w2CheckByName(rep, id)
+		c := selfCardCheckByName(rep, id)
 		if c == nil || !c.Pass {
 			t.Errorf("required check %s missing or failing: %+v", id, c)
 		}
@@ -123,7 +123,7 @@ func TestExitGateCLIHappyPath(t *testing.T) {
 // The gate's hard rejection of a hand-built deficient line is covered in the
 // memsrc package TestExitGateFailureChecks.
 func TestExitGateCLIEmptyQualGetsFallback(t *testing.T) {
-	dir := w2CLIStateDir(t, false)
+	dir := selfCardCLIStateDir(t, false)
 	rep, err := runExitGateWithClaims(dir, "", "en", "2026-12-05")
 	if err != nil {
 		t.Fatalf("runExitGate: %v", err)
@@ -136,7 +136,7 @@ func TestExitGateCLIEmptyQualGetsFallback(t *testing.T) {
 		}
 		t.Fatalf("empty-qual legacy fixture should be healed by the qual fallback, report=%+v", rep)
 	}
-	c := w2CheckByName(rep, "selfcard_labels")
+	c := selfCardCheckByName(rep, "selfcard_labels")
 	if c == nil || !c.Pass || c.Actual != 0 {
 		t.Fatalf("selfcard_labels check should pass after fallback: %+v", c)
 	}
@@ -202,8 +202,8 @@ func TestSelfcardAtlasConfigResolverAndManifest(t *testing.T) {
 	}
 }
 
-// w2MemoryPage calls the app's memory.entries handler and returns the result.
-func w2MemoryPage(t *testing.T, a *app) memsrc.Result {
+// selfCardMemoryPage calls the app's memory.entries handler and returns the result.
+func selfCardMemoryPage(t *testing.T, a *app) memsrc.Result {
 	t.Helper()
 	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 	out, err := a.memory(t.Context(), "entries", raw(map[string]any{"contribution": memorySourceID, "limit": 500}))
@@ -217,7 +217,7 @@ func w2MemoryPage(t *testing.T, a *app) memsrc.Result {
 	return r
 }
 
-func w2W2Texts(r memsrc.Result) map[string]string {
+func selfCardEntryTexts(r memsrc.Result) map[string]string {
 	out := map[string]string{}
 	for _, e := range r.Entries {
 		if strings.HasPrefix(e.ID, "w2:") {
@@ -240,7 +240,7 @@ func TestSelfcardAtlasOffHasNoSelfCardSurface(t *testing.T) {
 	}
 	a.c.Live = &curate.Live{}
 	a.c.Publish()
-	r := w2MemoryPage(t, a)
+	r := selfCardMemoryPage(t, a)
 	for _, e := range r.Entries {
 		if strings.HasPrefix(e.ID, "w2:") {
 			t.Fatalf("self-card surface row %s served while selfcard_atlas is off", e.ID)
@@ -278,14 +278,14 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	a.c.UpdateConfig(func(cf *curate.Config) {
 		cf.SelfcardAtlas = true
 	})
-	r1 := w2MemoryPage(t, a)
-	w21 := w2W2Texts(r1)
-	nameLine, ok := w21["w2:selfcard:identity.name"]
+	r1 := selfCardMemoryPage(t, a)
+	surfaceRowsFirst := selfCardEntryTexts(r1)
+	nameLine, ok := surfaceRowsFirst["w2:selfcard:identity.name"]
 	if !ok || !strings.Contains(nameLine, "Theta Fixturely") {
-		t.Fatalf("first self-card surface page missing projected name line: %v", w21)
+		t.Fatalf("first self-card surface page missing projected name line: %v", surfaceRowsFirst)
 	}
-	if !strings.Contains(w21["w2:selfcard:bio.birth_year"], "1901") {
-		t.Fatalf("birth anchor line missing: %q", w21["w2:selfcard:bio.birth_year"])
+	if !strings.Contains(surfaceRowsFirst["w2:selfcard:bio.birth_year"], "1901") {
+		t.Fatalf("birth anchor line missing: %q", surfaceRowsFirst["w2:selfcard:bio.birth_year"])
 	}
 	ledger, err := memsrc.LoadFreezeLedger(st.Dir)
 	if err != nil {
@@ -302,14 +302,14 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 		Status: entry.Stable, Count: 2, Origin: entry.Behavior,
 	}
 	a.c.Publish()
-	r2 := w2MemoryPage(t, a)
-	w22 := w2W2Texts(r2)
-	if len(w22) != len(w21) {
-		t.Fatalf("frozen self-card surface row count changed: %d -> %d", len(w21), len(w22))
+	r2 := selfCardMemoryPage(t, a)
+	surfaceRowsSecond := selfCardEntryTexts(r2)
+	if len(surfaceRowsSecond) != len(surfaceRowsFirst) {
+		t.Fatalf("frozen self-card surface row count changed: %d -> %d", len(surfaceRowsFirst), len(surfaceRowsSecond))
 	}
-	for id, text := range w21 {
-		if w22[id] != text {
-			t.Fatalf("frozen entry %s changed on same-day minor fluctuation:\nfirst=%q\nsecond=%q", id, text, w22[id])
+	for id, text := range surfaceRowsFirst {
+		if surfaceRowsSecond[id] != text {
+			t.Fatalf("frozen entry %s changed on same-day minor fluctuation:\nfirst=%q\nsecond=%q", id, text, surfaceRowsSecond[id])
 		}
 	}
 	ledger2, err := memsrc.LoadFreezeLedger(st.Dir)
@@ -338,23 +338,23 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	if _, err := store.AppendCorrectionEvents(st.Dir, []settle.CorrectionEvent{ev}); err != nil {
 		t.Fatalf("append correction: %v", err)
 	}
-	r3 := w2MemoryPage(t, a)
-	w23 := w2W2Texts(r3)
-	nameLine3 := w23["w2:selfcard:identity.name"]
+	r3 := selfCardMemoryPage(t, a)
+	surfaceRowsThird := selfCardEntryTexts(r3)
+	nameLine3 := surfaceRowsThird["w2:selfcard:identity.name"]
 	if !strings.Contains(nameLine3, "Theta Fixturely-Stubbe") {
 		day := a.serviceAsOfDay()
-		for _, in := range w2SlotInputsFromStateWithSharedClaims(st.S, st.Dir, day, sharedClaimsInput{Mode: curate.ClaimsReadOff}, nil) {
+		for _, in := range selfCardSlotInputsFromStateWithSharedClaims(st.S, st.Dir, day, sharedClaimsInput{Mode: curate.ClaimsReadOff}, nil) {
 			if in.Spec.Slot == "identity.name" {
 				t.Logf("identity.name decision: current=%+v dropped=%+v disputed=%+v",
 					in.Decision.Current, in.Decision.Dropped, in.Decision.Disputed)
 			}
 		}
-		ids := make([]string, 0, len(w23))
-		for id := range w23 {
+		ids := make([]string, 0, len(surfaceRowsThird))
+		for id := range surfaceRowsThird {
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
-		t.Logf("r3 w2 ids (%d): %v; freeze day=%q corrSeq=%d", len(ids), ids, day, w2CoreCorrectionSeq(st.Dir))
+		t.Logf("self-card ids (%d): %v; freeze day=%q corrSeq=%d", len(ids), ids, day, selfCardCoreCorrectionSeq(st.Dir))
 		t.Fatalf("C1 correction did not reach the self card after freeze break: %q", nameLine3)
 	}
 	if strings.Contains(nameLine3, "Theta Fixturely (") {
@@ -404,7 +404,7 @@ func TestSelfCardSlotProjectionCorrectionReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	inputs := w2SlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-05", sharedClaimsInput{Mode: curate.ClaimsReadOff}, nil)
+	inputs := selfCardSlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-05", sharedClaimsInput{Mode: curate.ClaimsReadOff}, nil)
 	var nameIn memsrc.SelfCardSlotInput
 	found := false
 	for _, in := range inputs {
@@ -459,7 +459,7 @@ func TestBuildSelfCardAtlasProjectTaskCounts(t *testing.T) {
 		"t-merged":       {ID: "t-merged", Type: "task", Name: "merged", Status: "active", MergedInto: "n-1", Attrs: map[string]string{"project": "Synth Project A", "status": "open"}},
 	}}
 
-	in := buildW2AtlasInput(st.S, nil, nil, "en")
+	in := buildSelfCardAtlasInput(st.S, nil, nil, "en")
 	counts := map[string]memsrc.AtlasProjectRow{}
 	for _, p := range in.Projects {
 		counts[p.Name] = p
@@ -503,27 +503,27 @@ func TestSelfCardFreezeConcurrentPagesSinglePublish(t *testing.T) {
 
 	const n = 8
 	var wg sync.WaitGroup
-	surfaces := make([]*memsrc.W2Surface, n)
+	surfaces := make([]*memsrc.SelfCardSurface, n)
 	errs := make([]error, n)
 	wg.Add(n)
 	for i := 0; i < n; i++ {
 		go func(i int) {
 			defer wg.Done()
-			surfaces[i], errs[i] = a.w2FrozenSurface(st.S, day, nil)
+			surfaces[i], errs[i] = a.frozenSelfCardSurface(st.S, day, nil)
 		}(i)
 	}
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
-			t.Fatalf("concurrent w2FrozenSurface %d: %v", i, err)
+			t.Fatalf("concurrent frozen self-card surface %d: %v", i, err)
 		}
 		if surfaces[i] == nil {
 			t.Fatalf("concurrent call %d returned nil surface", i)
 		}
 	}
-	firstIDs := w2EntryIDs(surfaces[0])
+	firstIDs := selfCardEntryIDs(surfaces[0])
 	for i := 1; i < n; i++ {
-		if got := w2EntryIDs(surfaces[i]); strings.Join(got, ",") != strings.Join(firstIDs, ",") {
+		if got := selfCardEntryIDs(surfaces[i]); strings.Join(got, ",") != strings.Join(firstIDs, ",") {
 			t.Fatalf("concurrent surface %d ids differ: %v vs %v", i, got, firstIDs)
 		}
 	}
@@ -559,11 +559,11 @@ func TestSelfCardFreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	a.c.Publish()
 	day := a.serviceAsOfDay()
 
-	first, err := a.w2FrozenSurface(st.S, day, nil)
+	first, err := a.frozenSelfCardSurface(st.S, day, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w2SurfaceHasValue(first, "Synthville") {
+	if selfCardSurfaceHasValue(first, "Synthville") {
 		t.Fatal("initial surface must not contain the later city value")
 	}
 	ledger1, _ := memsrc.LoadFreezeLedger(st.Dir)
@@ -588,11 +588,11 @@ func TestSelfCardFreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	// next read rebuilds and must still honor the durable same-day freeze.
 	a.invalidateMemoryCaches()
 
-	second, err := a.w2FrozenSurface(st.S, day, nil)
+	second, err := a.frozenSelfCardSurface(st.S, day, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w2SurfaceHasValue(second, "Synthville") {
+	if selfCardSurfaceHasValue(second, "Synthville") {
 		t.Fatal("a same-day C2-only fluctuation must not break the frozen snapshot")
 	}
 	ledger2, _ := memsrc.LoadFreezeLedger(st.Dir)
@@ -601,7 +601,7 @@ func TestSelfCardFreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	}
 }
 
-func w2EntryIDs(s *memsrc.W2Surface) []string {
+func selfCardEntryIDs(s *memsrc.SelfCardSurface) []string {
 	ids := make([]string, 0, len(s.Entries))
 	for _, e := range s.Entries {
 		ids = append(ids, e.ID)
@@ -610,7 +610,7 @@ func w2EntryIDs(s *memsrc.W2Surface) []string {
 	return ids
 }
 
-func w2SurfaceHasValue(s *memsrc.W2Surface, value string) bool {
+func selfCardSurfaceHasValue(s *memsrc.SelfCardSurface, value string) bool {
 	for _, e := range s.Entries {
 		if strings.Contains(e.Text, value) {
 			return true

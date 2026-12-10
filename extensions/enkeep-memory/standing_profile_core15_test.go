@@ -129,8 +129,8 @@ func TestManifestStandingProfileSwitch(t *testing.T) {
 		t.Fatalf("standing_profile default = %v, want %q", sp["default"], memsrc.StandingProfileLegacy)
 	}
 	enumRaw, ok := sp["enum"].([]any)
-	if !ok || len(enumRaw) != 2 {
-		t.Fatalf("standing_profile enum = %#v, want [legacy core15]", sp["enum"])
+	if !ok || len(enumRaw) != 3 {
+		t.Fatalf("standing_profile enum = %#v, want [legacy core15 applicability]", sp["enum"])
 	}
 	got := map[string]bool{}
 	for _, v := range enumRaw {
@@ -138,8 +138,8 @@ func TestManifestStandingProfileSwitch(t *testing.T) {
 			got[s] = true
 		}
 	}
-	if !got[memsrc.StandingProfileLegacy] || !got[memsrc.StandingProfileCore15] {
-		t.Fatalf("standing_profile enum %v must contain legacy and core15", enumRaw)
+	if !got[memsrc.StandingProfileLegacy] || !got[memsrc.StandingProfileCore15] || !got[memsrc.StandingProfileApplicability] {
+		t.Fatalf("standing_profile enum %v must contain legacy, core15, and applicability", enumRaw)
 	}
 	if sp["type"] != "string" {
 		t.Fatalf("standing_profile type = %v, want string", sp["type"])

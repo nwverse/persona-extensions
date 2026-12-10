@@ -29,11 +29,75 @@ type LogReport struct {
 	// MissingGroups lists events whose group no live entry or active carrier
 	// maps to.
 	MissingGroups []EventRef `json:"missing_groups"`
+	// BrokenCarrierChains lists events whose carrier or entry merge chain hit
+	// a cycle or exceeded the hop bound (hard check carrier_chain_broken).
+	BrokenCarrierChains []BrokenCarrierChainRef `json:"broken_carrier_chains,omitempty"`
+	// OrphanedCorrections lists active user-grade exclusions on terminally
+	// inactive carriers whose original backing entries overlap an active
+	// carrier lacking a matching user-grade correction (hard check
+	// correction_orphaned).
+	OrphanedCorrections []OrphanedCorrectionRef `json:"orphaned_corrections,omitempty"`
+	// InactiveCarriers lists events targeting transitioned or non-overlapping
+	// inactive carriers/entries (informational, excluded from missing_groups).
+	InactiveCarriers []InactiveCarrierRef `json:"inactive_carriers,omitempty"`
+	// ReimportCandidates lists non-revoked events on transitioned groups with
+	// an active successor for operator review and re-import.
+	ReimportCandidates []ReimportCandidate `json:"reimport_candidates,omitempty"`
 	// UserNotMain lists user events whose basis is neither the main
 	// conversation nor a phone confirmation; SupervisorRelayed lists the
 	// user events a supervisor relayed. Both are reported, not failures.
 	UserNotMain       []EventRef `json:"user_not_main"`
 	SupervisorRelayed []EventRef `json:"supervisor_relayed"`
+}
+
+// ReimportCandidateOverExcludesWarning warns operators before re-importing an
+// inherited user-grade exclusion onto a many-to-one merged successor.
+const ReimportCandidateOverExcludesWarning = "re-importing onto new_group makes over-exclusion permanent in the log; review before applying"
+
+// BrokenCarrierChainRef records a log event whose carrier or entry merge chain
+// hit a cycle or exceeded the hop limit.
+type BrokenCarrierChainRef struct {
+	Event  string `json:"event"`
+	Group  string `json:"group"`
+	Type   string `json:"type"`
+	By     string `json:"by"`
+	Reason string `json:"reason"`
+}
+
+// OrphanedCorrectionRef records an active user-grade exclusion left on a
+// terminally inactive carrier whose original backing entries overlap one or
+// more active carriers lacking a matching user-grade correction.
+type OrphanedCorrectionRef struct {
+	Event         string   `json:"event"`
+	Group         string   `json:"group"`
+	Type          string   `json:"type"`
+	Reason        string   `json:"reason"`
+	ActiveTargets []string `json:"active_targets"`
+}
+
+// InactiveCarrierRef records a log event targeting an inactive or transitioned
+// carrier or entry group.
+type InactiveCarrierRef struct {
+	Event     string `json:"event"`
+	Group     string `json:"group"`
+	Type      string `json:"type"`
+	By        string `json:"by"`
+	Reason    string `json:"reason"`
+	Successor string `json:"successor,omitempty"`
+}
+
+// ReimportCandidate lists an active correction on a transitioned carrier or
+// entry group that can be reviewed and re-imported onto its live successor.
+type ReimportCandidate struct {
+	Event              string `json:"event"`
+	OldGroup           string `json:"old_group"`
+	NewGroup           string `json:"new_group"`
+	Type               string `json:"type"`
+	By                 string `json:"by"`
+	Reason             string `json:"reason"`
+	OverExcludes       bool   `json:"over_excludes,omitempty"`
+	OtherMergedSources int    `json:"other_merged_sources,omitempty"`
+	Warning            string `json:"warning,omitempty"`
 }
 
 // EventRef points at one log event and its basis.
@@ -78,7 +142,9 @@ func (a *auditor) log() LogReport {
 		}
 	}
 	by := gradeIndex(a.in.Log)
-	for _, ev := range a.in.Log {
+	revoked := revokedLogIndices(a.in.Log, by)
+	superseded := a.supersededAnswerIndices(by)
+	for idx, ev := range a.in.Log {
 		switch ev.By {
 		case settle.ApplicabilityByUser:
 			r.User++
@@ -93,8 +159,8 @@ func (a *auditor) log() LogReport {
 		if isImportedWholeSystemExclusion(ev) {
 			r.ImportedWholeSystemExclusions++
 		}
-		if g := strings.TrimSpace(ev.Group); len(a.groups[g]) == 0 && len(a.carriers[g]) == 0 {
-			r.MissingGroups = append(r.MissingGroups, eventRef(ev))
+		if g := strings.TrimSpace(ev.Group); !a.isActiveGroup(g) {
+			a.classifyInactiveLogEvent(&r, ev, g, revoked[idx], superseded[idx])
 		}
 		if ev.By != settle.ApplicabilityByUser {
 			continue
@@ -112,6 +178,225 @@ func (a *auditor) log() LogReport {
 		}
 	}
 	return r
+}
+
+func (a *auditor) isActiveGroup(g string) bool {
+	return len(a.groups[g]) > 0 || len(a.carriers[g]) > 0
+}
+
+func (a *auditor) classifyInactiveLogEvent(r *LogReport, ev settle.ApplicabilityLogEvent, g string, isRevoked, isSuperseded bool) {
+	tr, hasTr := a.in.CarrierTransitions[g]
+	if !hasTr {
+		r.MissingGroups = append(r.MissingGroups, eventRef(ev))
+		return
+	}
+	evID := strings.TrimSpace(ev.ID)
+	if tr.ChainBroken {
+		r.BrokenCarrierChains = append(r.BrokenCarrierChains, BrokenCarrierChainRef{
+			Event:  evID,
+			Group:  g,
+			Type:   string(ev.Type),
+			By:     string(ev.By),
+			Reason: tr.Reason,
+		})
+		return
+	}
+	succ := strings.TrimSpace(tr.Successor)
+	if succ != "" && a.isActiveGroup(succ) {
+		r.InactiveCarriers = append(r.InactiveCarriers, InactiveCarrierRef{
+			Event:     evID,
+			Group:     g,
+			Type:      string(ev.Type),
+			By:        string(ev.By),
+			Reason:    tr.Reason,
+			Successor: succ,
+		})
+		candidate := !isRevoked && !isSuperseded && (ev.Type == settle.ApplicabilityNotHere || ev.Type == settle.ApplicabilityHereToo)
+		if tr.HasMergeHop {
+			// Many-to-one merges inherit only user exclusions/revokes, so the
+			// re-import list likewise offers only active user exclusions.
+			candidate = candidate && ev.By == settle.ApplicabilityByUser && ev.Type == settle.ApplicabilityNotHere
+		}
+		if candidate {
+			cand := ReimportCandidate{
+				Event:    evID,
+				OldGroup: g,
+				NewGroup: succ,
+				Type:     string(ev.Type),
+				By:       string(ev.By),
+				Reason:   tr.Reason,
+			}
+			if tr.HasMergeHop && tr.OtherMergedSources > 0 {
+				cand.OverExcludes = true
+				cand.OtherMergedSources = tr.OtherMergedSources
+				cand.Warning = ReimportCandidateOverExcludesWarning
+			}
+			r.ReimportCandidates = append(r.ReimportCandidates, cand)
+		}
+		return
+	}
+	if !isRevoked && !isSuperseded && ev.By == settle.ApplicabilityByUser && ev.Type == settle.ApplicabilityNotHere {
+		if unprotected := a.unprotectedOverlappingActiveCarriers(tr.OrigBacking, ev); len(unprotected) > 0 {
+			r.OrphanedCorrections = append(r.OrphanedCorrections, OrphanedCorrectionRef{
+				Event:         evID,
+				Group:         g,
+				Type:          string(ev.Type),
+				Reason:        tr.Reason,
+				ActiveTargets: unprotected,
+			})
+			return
+		}
+	}
+	r.InactiveCarriers = append(r.InactiveCarriers, InactiveCarrierRef{
+		Event:  evID,
+		Group:  g,
+		Type:   string(ev.Type),
+		By:     string(ev.By),
+		Reason: tr.Reason,
+	})
+}
+
+func revokedLogIndices(evs []settle.ApplicabilityLogEvent, by map[string]settle.ApplicabilityLogBy) []bool {
+	out := make([]bool, len(evs))
+	if len(evs) == 0 {
+		return out
+	}
+	byGroup := map[string][]int{}
+	for i, ev := range evs {
+		g := strings.TrimSpace(ev.Group)
+		if g == "" || ev.By == settle.ApplicabilityByPeriodic {
+			continue
+		}
+		if ev.By == settle.ApplicabilityByReading && ev.Type == settle.ApplicabilityRevoke && by[strings.TrimSpace(ev.Revokes)] == settle.ApplicabilityByUser {
+			continue
+		}
+		byGroup[g] = append(byGroup[g], i)
+	}
+	for _, idxs := range byGroup {
+		groupEvs := make([]settle.ApplicabilityLogEvent, len(idxs))
+		for j, orig := range idxs {
+			groupEvs[j] = evs[orig]
+		}
+		rev := settle.ApplicabilityLogRevoked(groupEvs)
+		for j, orig := range idxs {
+			if rev[j] {
+				out[orig] = true
+			}
+		}
+	}
+	return out
+}
+
+// supersededAnswerIndices reports log indices of user exclusions for which a
+// later opposite user answer covers every session the exclusion named. It uses
+// the same supersededAt predicate as regression probes, so orphan checks and
+// re-import candidates do not resurrect a choice the user already changed.
+func (a *auditor) supersededAnswerIndices(by map[string]settle.ApplicabilityLogBy) map[int]bool {
+	out := map[int]bool{}
+	byGroup := map[string][]int{}
+	for i, ev := range a.in.Log {
+		g := strings.TrimSpace(ev.Group)
+		if g == "" || ev.By == settle.ApplicabilityByPeriodic {
+			continue
+		}
+		byGroup[g] = append(byGroup[g], i)
+	}
+	for _, idxs := range byGroup {
+		answers := a.answers(idxs, by)
+		for i, an := range answers {
+			if an.ev.Type != settle.ApplicabilityNotHere || len(an.probes) == 0 {
+				continue
+			}
+			later := answers[i+1:]
+			all := true
+			for _, p := range an.probes {
+				if !supersededAt(later, an, p) {
+					all = false
+					break
+				}
+			}
+			if all {
+				out[an.logIdx] = true
+			}
+		}
+	}
+	return out
+}
+
+func (a *auditor) unprotectedOverlappingActiveCarriers(origBacking []string, ev settle.ApplicabilityLogEvent) []string {
+	if len(origBacking) == 0 || len(a.carriers) == 0 {
+		return nil
+	}
+	origSet := make(map[string]bool, len(origBacking))
+	for _, id := range origBacking {
+		if id = strings.TrimSpace(id); id != "" {
+			origSet[id] = true
+		}
+	}
+	if len(origSet) == 0 {
+		return nil
+	}
+	cids := make([]string, 0, len(a.carriers))
+	for cid := range a.carriers {
+		cids = append(cids, cid)
+	}
+	sort.Strings(cids)
+	var unprotected []string
+	for _, cid := range cids {
+		overlaps := false
+		for _, eid := range a.carriers[cid] {
+			if origSet[eid] {
+				overlaps = true
+				break
+			}
+		}
+		if !overlaps {
+			continue
+		}
+		if !a.activeGroupCoversUserExclusion(cid, ev) {
+			unprotected = append(unprotected, cid)
+		}
+	}
+	return unprotected
+}
+
+func (a *auditor) activeGroupCoversUserExclusion(cid string, ev settle.ApplicabilityLogEvent) bool {
+	corrs := a.corrIdx.SelectWithAliases(cid, a.in.GroupOf, a.in.CarrierAliases)
+	var userEvents []settle.ApplicabilityCorrection
+	for _, c := range corrs {
+		if !c.Reading {
+			userEvents = append(userEvents, c.Event)
+		}
+	}
+	if len(userEvents) == 0 {
+		return false
+	}
+	dim, ok := settle.ApplicabilityLogDimension(ev)
+	if !ok {
+		return false
+	}
+	var places []settle.Place
+	if ev.Place != nil {
+		places = []settle.Place{*ev.Place}
+	}
+	probes := a.probes(ev, dim, places)
+	if len(probes) == 0 {
+		return false
+	}
+	app := settle.ComputeApplicability(settle.ApplicabilityInput{
+		ID:             cid,
+		Scopes:         []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Corrections:    userEvents,
+		KnownProjects:  a.in.Base.KnownProjects,
+		MainSpaceNames: a.in.Base.MainSpaceNames,
+	})
+	for _, p := range probes {
+		m := settle.Match(app, p)
+		if m.Shown || !sameDimension(dim, m.Reason) {
+			return false
+		}
+	}
+	return true
 }
 
 // isImportedWholeSystemExclusion reports whether ev is an imported bare
@@ -158,6 +443,10 @@ type RegressionReport struct {
 	// Superseded counts probes skipped because a later user answer of the
 	// opposite kind reaches the same session.
 	Superseded int `json:"superseded"`
+	// RetiredCarriers lists user answers targeting terminally inactive
+	// non-orphaned carriers/entries or non-inherited applies_here_too events
+	// on merged predecessors (informational, excluded from unverifiable).
+	RetiredCarriers []RegressionFinding `json:"retired_carriers,omitempty"`
 }
 
 // RegressionFinding is one answer at one session.
@@ -176,6 +465,7 @@ type RegressionFinding struct {
 // answer is one standard answer with the sessions it names. why is set when
 // the answer cannot be checked at all.
 type answer struct {
+	logIdx int
 	ev     settle.ApplicabilityLogEvent
 	dim    settle.CorrectionDimension
 	probes []settle.SessionFacts
@@ -218,28 +508,24 @@ func (a *auditor) regression() RegressionReport {
 	}
 	sort.Strings(order)
 	by := gradeIndex(a.in.Log)
+	superseded := a.supersededAnswerIndices(by)
+	answersByGroup := make(map[string][]answer, len(order))
 	for _, g := range order {
-		answers := a.answers(byGroup[g], by)
+		answersByGroup[g] = a.answers(byGroup[g], by)
+	}
+	for _, g := range order {
+		answers := answersByGroup[g]
 		r.Answers += len(answers)
 		ids := a.groups[g]
 		carrierBacking := a.carriers[g]
+		if len(ids) == 0 && len(carrierBacking) == 0 {
+			a.regressionInactiveGroup(&r, g, answers, answersByGroup, superseded)
+			continue
+		}
 		for i, an := range answers {
 			base := RegressionFinding{Event: strings.TrimSpace(an.ev.ID), Group: g, Type: string(an.ev.Type), Expect: expectOf(an.ev.Type)}
-			why := an.why
-			if why == "" && len(ids) == 0 && len(carrierBacking) == 0 {
-				why = whyGroupGone
-			}
-			if why != "" {
-				if len(an.probes) == 0 {
-					f := base
-					f.Why = why
-					r.Unverifiable = append(r.Unverifiable, f)
-				}
-				for _, p := range an.probes {
-					f := base
-					f.Session, f.Why = sessionCopy(p), why
-					r.Unverifiable = append(r.Unverifiable, f)
-				}
+			if an.why != "" {
+				appendRegressionWithWhy(&r.Unverifiable, base, an.probes, an.why)
 				continue
 			}
 			for _, p := range an.probes {
@@ -250,35 +536,163 @@ func (a *auditor) regression() RegressionReport {
 				for _, id := range ids {
 					r.Probes++
 					m := a.match(a.live(id), p)
-					f := base
-					f.Entry, f.Session, f.Got = id, sessionCopy(p), gotOf(m)
-					switch verdict(an, m) {
-					case verdictViolation:
-						r.Violations = append(r.Violations, f)
-					case verdictExpired:
-						r.Expired = append(r.Expired, f)
-					case verdictUndetermined:
-						r.Undetermined = append(r.Undetermined, f)
-					}
+					recordVerdict(&r, base, id, p, an, m)
 				}
 				if len(ids) == 0 && len(carrierBacking) > 0 {
 					r.Probes++
 					m := settle.MatchClaims(a.membersReading(g, a.liveEntries(carrierBacking)), p)
-					f := base
-					f.Entry, f.Session, f.Got = g, sessionCopy(p), gotOf(m)
-					switch verdict(an, m) {
-					case verdictViolation:
-						r.Violations = append(r.Violations, f)
-					case verdictExpired:
-						r.Expired = append(r.Expired, f)
-					case verdictUndetermined:
-						r.Undetermined = append(r.Undetermined, f)
-					}
+					recordVerdict(&r, base, g, p, an, m)
 				}
 			}
 		}
 	}
 	return r
+}
+
+func appendRegressionWithWhy(dst *[]RegressionFinding, base RegressionFinding, probes []settle.SessionFacts, why string) {
+	if len(probes) == 0 {
+		f := base
+		f.Why = why
+		*dst = append(*dst, f)
+		return
+	}
+	for _, p := range probes {
+		f := base
+		f.Session, f.Why = sessionCopy(p), why
+		*dst = append(*dst, f)
+	}
+}
+
+func recordVerdict(r *RegressionReport, base RegressionFinding, entryID string, p settle.SessionFacts, an answer, m settle.MatchResult) string {
+	v := verdict(an, m)
+	f := base
+	f.Entry, f.Session, f.Got = entryID, sessionCopy(p), gotOf(m)
+	switch v {
+	case verdictViolation:
+		r.Violations = append(r.Violations, f)
+	case verdictExpired:
+		r.Expired = append(r.Expired, f)
+	case verdictUndetermined:
+		r.Undetermined = append(r.Undetermined, f)
+	}
+	return v
+}
+
+func (a *auditor) regressionInactiveGroup(r *RegressionReport, g string, answers []answer, answersByGroup map[string][]answer, superseded map[int]bool) {
+	tr, hasTr := a.in.CarrierTransitions[g]
+	if !hasTr {
+		for _, an := range answers {
+			base := RegressionFinding{Event: strings.TrimSpace(an.ev.ID), Group: g, Type: string(an.ev.Type), Expect: expectOf(an.ev.Type)}
+			why := an.why
+			if why == "" {
+				why = whyGroupGone
+			}
+			appendRegressionWithWhy(&r.Unverifiable, base, an.probes, why)
+		}
+		return
+	}
+	if tr.ChainBroken {
+		for _, an := range answers {
+			base := RegressionFinding{Event: strings.TrimSpace(an.ev.ID), Group: g, Type: string(an.ev.Type), Expect: expectOf(an.ev.Type)}
+			why := an.why
+			if why == "" {
+				why = "carrier chain broken (" + tr.Reason + ")"
+			}
+			appendRegressionWithWhy(&r.Unverifiable, base, an.probes, why)
+		}
+		return
+	}
+	succ := strings.TrimSpace(tr.Successor)
+	if succ != "" && a.isActiveGroup(succ) {
+		succIDs := a.groups[succ]
+		succBacking := a.carriers[succ]
+		succAnswers := answersByGroup[succ]
+		for i, an := range answers {
+			base := RegressionFinding{Event: strings.TrimSpace(an.ev.ID), Group: g, Type: string(an.ev.Type), Expect: expectOf(an.ev.Type)}
+			if an.why != "" {
+				appendRegressionWithWhy(&r.Unverifiable, base, an.probes, an.why)
+				continue
+			}
+			if tr.HasMergeHop && an.ev.Type == settle.ApplicabilityHereToo {
+				appendRegressionWithWhy(&r.RetiredCarriers, base, an.probes, "applies_here_too not inherited on merge (successor "+succ+")")
+				continue
+			}
+			later := make([]answer, 0, len(answers[i+1:])+len(succAnswers))
+			later = append(later, answers[i+1:]...)
+			for _, sa := range succAnswers {
+				if sa.logIdx > an.logIdx {
+					later = append(later, sa)
+				}
+			}
+			wireOffTargets := map[string]bool{}
+			for _, p := range an.probes {
+				if supersededAt(later, an, p) {
+					r.Superseded++
+					continue
+				}
+				for _, sid := range succIDs {
+					r.Probes++
+					m := a.match(a.live(sid), p)
+					if recordVerdict(r, base, sid, p, an, m) != verdictExpired {
+						wireOffTargets[sid] = true
+					}
+				}
+				if len(succIDs) == 0 && len(succBacking) > 0 {
+					r.Probes++
+					m := settle.MatchClaims(a.membersReading(succ, a.liveEntries(succBacking)), p)
+					if recordVerdict(r, base, succ, p, an, m) != verdictExpired {
+						wireOffTargets[succ] = true
+					}
+				}
+			}
+			// Dual-mode successor check: when wire applicability is disabled,
+			// user-grade exclusions must also trigger ReadingUserPartialExclusionReasons
+			// so the extension conservatively withholds the successor line.
+			if an.ev.Type == settle.ApplicabilityNotHere && len(wireOffTargets) > 0 {
+				tids := make([]string, 0, len(wireOffTargets))
+				for tid := range wireOffTargets {
+					tids = append(tids, tid)
+				}
+				sort.Strings(tids)
+				for _, tid := range tids {
+					r.Probes++
+					var rd settle.ClaimsReading
+					if len(succIDs) > 0 {
+						rd = a.reading(a.live(tid))
+					} else {
+						rd = a.membersReading(succ, a.liveEntries(succBacking))
+					}
+					corrs := a.corrections(tid)
+					if len(settle.ReadingUserPartialExclusionReasons(rd, corrs, a.today)) == 0 {
+						f := base
+						f.Entry = tid
+						f.Expect = "wire_off:omit_user_partial_exclusion"
+						f.Got = "wire_off:would_send"
+						f.Why = "wire-off conservative guard did not flag user exclusion on successor"
+						r.Violations = append(r.Violations, f)
+					}
+				}
+			}
+		}
+		return
+	}
+	for _, an := range answers {
+		base := RegressionFinding{Event: strings.TrimSpace(an.ev.ID), Group: g, Type: string(an.ev.Type), Expect: expectOf(an.ev.Type)}
+		if an.why != "" {
+			appendRegressionWithWhy(&r.Unverifiable, base, an.probes, an.why)
+			continue
+		}
+		if superseded[an.logIdx] {
+			r.Superseded += len(an.probes)
+			continue
+		}
+		if an.ev.Type == settle.ApplicabilityNotHere && len(a.unprotectedOverlappingActiveCarriers(tr.OrigBacking, an.ev)) > 0 {
+			// The log report already records correction_orphaned for this event.
+			// Do not also count the same answer as correction_unverifiable.
+			continue
+		}
+		appendRegressionWithWhy(&r.RetiredCarriers, base, an.probes, tr.Reason)
+	}
 }
 
 const (
@@ -353,12 +767,14 @@ func sameDimension(dim settle.CorrectionDimension, why settle.HideReason) bool {
 // replay would ignore, or that names no session, is kept with why set.
 func (a *auditor) answers(idx []int, by map[string]settle.ApplicabilityLogBy) []answer {
 	var evs []settle.ApplicabilityLogEvent
+	var origIdx []int
 	for _, i := range idx {
 		ev := a.in.Log[i]
 		if ev.By == settle.ApplicabilityByReading && ev.Type == settle.ApplicabilityRevoke && by[strings.TrimSpace(ev.Revokes)] == settle.ApplicabilityByUser {
 			continue
 		}
 		evs = append(evs, ev)
+		origIdx = append(origIdx, i)
 	}
 	revoked := settle.ApplicabilityLogRevoked(evs)
 	var places []settle.Place
@@ -377,10 +793,10 @@ func (a *auditor) answers(idx []int, by map[string]settle.ApplicabilityLogBy) []
 		}
 		dim, ok := settle.ApplicabilityLogDimension(ev)
 		if !ok {
-			out = append(out, answer{ev: ev, why: whyUnknownDimension})
+			out = append(out, answer{logIdx: origIdx[i], ev: ev, why: whyUnknownDimension})
 			continue
 		}
-		an := answer{ev: ev, dim: dim, probes: a.probes(ev, dim, places)}
+		an := answer{logIdx: origIdx[i], ev: ev, dim: dim, probes: a.probes(ev, dim, places)}
 		if len(an.probes) == 0 {
 			an.why = whyNoSession
 		}

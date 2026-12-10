@@ -2329,7 +2329,7 @@ func buildRuleFormFields(t tr, cfg rulebook.Config, existing *rulebook.EntryView
 			Label:       t.s("来源与日期说明（可选）", "Provenance note (optional)"),
 			Kind:        wire.FieldKindText,
 			Value:       short(val("provenance_note", defProv), 200),
-			Placeholder: t.s("例如：12-01 owner instruction", "e.g. 12-01 owner instruction"),
+			Placeholder: t.s("例如：2026-01-01 规则来源说明", "e.g. 2026-01-01 policy note"),
 		},
 		{
 			Type:        wire.ComponentField,

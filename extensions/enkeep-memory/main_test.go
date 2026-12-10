@@ -228,8 +228,8 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.7.34" {
-		t.Errorf("manifest version = %q, want 0.7.34", m.Version)
+	if m.Version != "0.7.40" {
+		t.Errorf("manifest version = %q, want 0.7.40", m.Version)
 	}
 	for _, wantScope := range []string{"assistant.entries.read", "assistant.entries.write"} {
 		if !slices.Contains(m.Permissions.Hub, wantScope) {
@@ -249,7 +249,7 @@ func TestManifestDefaults(t *testing.T) {
 	if d := m.Configuration.Properties["mode"].Default; d != "auto" {
 		t.Errorf("mode default %v", d)
 	}
-	// The model route's and v0.5 Option A defaults are the curator's.
+	// The manifest's model-route and curator setting defaults match curate.Defaults().
 	d := curate.Defaults()
 	want := map[string]any{
 		"pause_background":             d.PauseBackground,

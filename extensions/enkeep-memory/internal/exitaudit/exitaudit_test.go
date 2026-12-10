@@ -1058,3 +1058,294 @@ func TestRunCarrierGroupsRecognizedAndImportedWholeSystemCounted(t *testing.T) {
 			stale.Pass, stale.Failures, stale.Log.MissingGroups)
 	}
 }
+
+func TestRunCarrierTransitionsBrokenOrphanedReimportAndDualModeRegression(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	ev1 := synthEntry("synth-ev-1", "Check greenhouse valves before opening the line.")
+	ev2 := synthEntry("synth-ev-2", "Archive pump maintenance logs weekly.")
+	ev3 := synthEntry("synth-ev-3", "Inspect orchard irrigation lines each Friday.")
+	evClean := synthEntry("synth-ev-clean", "Clean retired rule backing.")
+
+	baseIn := func() Input {
+		return Input{
+			Today:      auditToday,
+			ClaimsRead: exitline.ClaimsReadOn,
+			Exits:      []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+			Entries:    entriesOf(garden, ev1, ev2, ev3, evClean),
+			CarrierGroups: map[string][]string{
+				"lr-succ":              {"synth-ev-1", "synth-ev-2"},
+				"ov:guardrail:pat1":    {"synth-ev-2"},
+				"lr-rebuilt":           {"synth-ev-3"},
+				"lr-rebuilt-protected": {"synth-ev-3"},
+			},
+		}
+	}
+
+	// 1. Broken chains (cycle + hop limit) fail CheckCarrierChainBroken and never downgrade to info.
+	evCycle := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "lr-cyc-a",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-cyc", Day: "2026-12-06"},
+	})
+	evHop := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:01:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "lr-hop-6",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByReading,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-hop", Day: "2026-12-06"},
+	})
+	brokenIn := baseIn()
+	brokenIn.Log = []settle.ApplicabilityLogEvent{evCycle, evHop}
+	brokenIn.CarrierTransitions = map[string]CarrierTransition{
+		"lr-cyc-a": {Reason: "merge_cycle", ChainBroken: true, HasMergeHop: true},
+		"lr-hop-6": {Reason: "merge_hop_limit", ChainBroken: true, HasMergeHop: true},
+	}
+	brokenRep := Run(brokenIn)
+	if brokenRep.Pass || !hasFailure(brokenRep, CheckCarrierChainBroken, 2) {
+		t.Fatalf("broken chains must fail %s=2: pass=%v failures=%+v", CheckCarrierChainBroken, brokenRep.Pass, brokenRep.Failures)
+	}
+	if len(brokenRep.Log.MissingGroups) != 0 || len(brokenRep.Log.InactiveCarriers) != 0 {
+		t.Fatalf("broken chains must not appear in missing or inactive: missing=%+v inactive=%+v", brokenRep.Log.MissingGroups, brokenRep.Log.InactiveCarriers)
+	}
+
+	// 2. Orphaned active user exclusion on retired carrier whose backing overlaps an
+	// active carrier lacking a matching user correction must fail CheckCorrectionOrphaned.
+	evOrphan := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:02:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "lr-deleted-old",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-orph", Day: "2026-12-06"},
+	})
+	orphanIn := baseIn()
+	orphanIn.CarrierGroups = map[string][]string{"lr-rebuilt": {"synth-ev-3"}}
+	orphanIn.Log = []settle.ApplicabilityLogEvent{evOrphan}
+	orphanIn.CarrierTransitions = map[string]CarrierTransition{
+		"lr-deleted-old": {Reason: "retired", OrigBacking: []string{"synth-ev-3"}},
+	}
+	orphanRep := Run(orphanIn)
+	if orphanRep.Pass || !hasFailure(orphanRep, CheckCorrectionOrphaned, 1) || len(orphanRep.Log.OrphanedCorrections) != 1 {
+		t.Fatalf("overlapping retired carrier with unprotected active carrier must fail %s=1: pass=%v failures=%+v orphaned=%+v",
+			CheckCorrectionOrphaned, orphanRep.Pass, orphanRep.Failures, orphanRep.Log.OrphanedCorrections)
+	}
+	if len(orphanRep.Log.OrphanedCorrections[0].ActiveTargets) != 1 || orphanRep.Log.OrphanedCorrections[0].ActiveTargets[0] != "lr-rebuilt" {
+		t.Fatalf("orphaned ActiveTargets = %+v, want [lr-rebuilt]", orphanRep.Log.OrphanedCorrections[0].ActiveTargets)
+	}
+	if len(orphanRep.Regression.Unverifiable) != 0 {
+		t.Fatalf("an orphaned event must be reported only by correction_orphaned, not also unverifiable: %+v", orphanRep.Regression.Unverifiable)
+	}
+
+	// Once lr-rebuilt itself carries a matching user exclusion, lr-deleted-old is no longer orphaned.
+	evRebuiltCover := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:03:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "lr-rebuilt",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-cov", Day: "2026-12-06"},
+	})
+	coveredIn := orphanIn
+	coveredIn.Log = []settle.ApplicabilityLogEvent{evOrphan, evRebuiltCover}
+	coveredRep := Run(coveredIn)
+	if !coveredRep.Pass || len(coveredRep.Log.OrphanedCorrections) != 0 || len(coveredRep.Log.InactiveCarriers) != 1 || len(coveredRep.Regression.RetiredCarriers) != 1 {
+		t.Fatalf("covered retired carrier should pass as informational: pass=%v failures=%+v orphaned=%+v inactive=%+v retired=%+v",
+			coveredRep.Pass, coveredRep.Failures, coveredRep.Log.OrphanedCorrections, coveredRep.Log.InactiveCarriers, coveredRep.Regression.RetiredCarriers)
+	}
+
+	// A later user "applies here too" on the same retired carrier lifts the
+	// earlier exclusion, so it must not be reported as orphaned/unverifiable.
+	evLaterHereToo := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:03:30Z",
+		Type:      settle.ApplicabilityHereToo,
+		Group:     "lr-deleted-old",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-orphan-reopen", Day: "2026-12-06"},
+	})
+	supersededIn := orphanIn
+	supersededIn.Log = []settle.ApplicabilityLogEvent{evOrphan, evLaterHereToo}
+	supersededRep := Run(supersededIn)
+	if len(supersededRep.Log.OrphanedCorrections) != 0 || len(supersededRep.Regression.Unverifiable) != 0 {
+		t.Fatalf("later here-too must clear orphan/unverifiable: orphaned=%+v unverifiable=%+v",
+			supersededRep.Log.OrphanedCorrections, supersededRep.Regression.Unverifiable)
+	}
+
+	// 3. ReimportCandidates over_excludes marking + dual-mode regression probe (wire on + wire off)
+	// + successor's own later user applies_here_too superseding predecessor's earlier exclusion.
+	evMergeUser := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:04:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "lr-old-a",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-ma", Day: "2026-12-06"},
+	})
+	evClassUser := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:05:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "ov:pattern:pat1",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-cls", Day: "2026-12-06"},
+	})
+	evCleanRet := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:06:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "lr-ret-clean",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-ret", Day: "2026-12-06"},
+	})
+
+	evMergeReading := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:04:30Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "lr-old-a",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByReading,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-merge-reading", Day: "2026-12-06"},
+	})
+
+	transIn := baseIn()
+	transIn.CarrierGroups = map[string][]string{
+		"lr-succ":           {"synth-ev-1", "synth-ev-2"},
+		"ov:guardrail:pat1": {"synth-ev-2"},
+	}
+	transIn.Log = []settle.ApplicabilityLogEvent{evMergeUser, evMergeReading, evClassUser, evCleanRet}
+	transIn.CarrierTransitions = map[string]CarrierTransition{
+		"lr-old-a":        {Reason: "merged", Successor: "lr-succ", OrigBacking: []string{"synth-ev-1"}, HasMergeHop: true, OtherMergedSources: 2},
+		"ov:pattern:pat1": {Reason: "class_changed", Successor: "ov:guardrail:pat1", OrigBacking: []string{"synth-ev-2"}},
+		"lr-ret-clean":    {Reason: "retired", OrigBacking: []string{"synth-ev-clean"}},
+	}
+	// Without CarrierAliases, dual-mode regression probes MUST fail both session and wire-off checks.
+	noAliasRep := Run(transIn)
+	if noAliasRep.Pass || !hasFailure(noAliasRep, CheckRegression, 4) {
+		// 2 transitioned user exclusions x (1 session probe + 1 wire-off probe) = 4 violations.
+		t.Fatalf("missing aliases must fail both session and wire-off probes (4 violations), got failures=%+v violations=%+v",
+			noAliasRep.Failures, noAliasRep.Regression.Violations)
+	}
+
+	// With CarrierAliases, both session and wire-off probes pass cleanly.
+	transIn.CarrierAliases = map[string][]settle.CorrectionAlias{
+		"lr-succ":           {{From: "lr-old-a", Kind: settle.CorrectionAliasMerged}},
+		"ov:guardrail:pat1": {{From: "ov:pattern:pat1", Kind: settle.CorrectionAliasOneToOne}},
+	}
+	okRep := Run(transIn)
+	if !okRep.Pass {
+		t.Fatalf("transitioned carriers with aliases must pass: failures=%+v violations=%+v unverifiable=%+v",
+			okRep.Failures, okRep.Regression.Violations, okRep.Regression.Unverifiable)
+	}
+	if len(okRep.Log.ReimportCandidates) != 2 {
+		t.Fatalf("ReimportCandidates = %+v, want 2", okRep.Log.ReimportCandidates)
+	}
+	var sawMergeCand, sawClassCand bool
+	for _, c := range okRep.Log.ReimportCandidates {
+		if c.By != string(settle.ApplicabilityByUser) {
+			t.Fatalf("merge/transition re-import candidate must be a user exclusion only: %+v", c)
+		}
+		switch c.OldGroup {
+		case "lr-old-a":
+			sawMergeCand = true
+			if !c.OverExcludes || c.OtherMergedSources != 2 || c.Warning != ReimportCandidateOverExcludesWarning || c.NewGroup != "lr-succ" {
+				t.Fatalf("many-to-one merge reimport candidate = %+v", c)
+			}
+		case "ov:pattern:pat1":
+			sawClassCand = true
+			if c.OverExcludes || c.Warning != "" || c.NewGroup != "ov:guardrail:pat1" {
+				t.Fatalf("1-to-1 class_changed reimport candidate = %+v", c)
+			}
+		}
+	}
+	if !sawMergeCand || !sawClassCand {
+		t.Fatalf("missing expected reimport candidates: %+v", okRep.Log.ReimportCandidates)
+	}
+
+	// 4. Successor's own later user applies_here_too supersedes predecessor's earlier exclusion cleanly.
+	evSuccReopen := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:10:00Z",
+		Type:      settle.ApplicabilityHereToo,
+		Group:     "lr-succ",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-reopen", Day: "2026-12-06"},
+	})
+	reopenIn := transIn
+	reopenIn.Log = append(append([]settle.ApplicabilityLogEvent(nil), transIn.Log...), evSuccReopen)
+	reopenRep := Run(reopenIn)
+	if !reopenRep.Pass || reopenRep.Regression.Superseded != 1 {
+		t.Fatalf("successor reopen must supersede predecessor exclusion without violation: pass=%v superseded=%d failures=%+v violations=%+v",
+			reopenRep.Pass, reopenRep.Regression.Superseded, reopenRep.Failures, reopenRep.Regression.Violations)
+	}
+
+	// 5. Zero transitions keeps JSON byte-identical and omits all new omitempty fields.
+	zeroA := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+		Entries:    entriesOf(garden),
+	})
+	zeroB := Run(Input{
+		Today:              auditToday,
+		ClaimsRead:         exitline.ClaimsReadOn,
+		Exits:              []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+		Entries:            entriesOf(garden),
+		CarrierTransitions: map[string]CarrierTransition{},
+		CarrierAliases:     map[string][]settle.CorrectionAlias{},
+	})
+	rawA, _ := json.Marshal(zeroA)
+	rawB, _ := json.Marshal(zeroB)
+	if string(rawA) != string(rawB) {
+		t.Fatalf("zero-transition JSON diverged:\nA: %s\nB: %s", rawA, rawB)
+	}
+	for _, field := range []string{"broken_carrier_chains", "orphaned_corrections", "inactive_carriers", "reimport_candidates", "retired_carriers"} {
+		if strings.Contains(string(rawA), field) {
+			t.Fatalf("zero-transition JSON must omit %q: %s", field, rawA)
+		}
+	}
+}
+
+func TestRunSummarizesLineOverBudget(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	base := Input{
+		Today:   auditToday,
+		Entries: entriesOf(garden),
+		Exits:   []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+	}
+
+	// Zero or missing LineStats must omit line_over_budget from JSON.
+	repZero := Run(base)
+	rawZero, err := json.Marshal(repZero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repZero.LineOverBudget != 0 || strings.Contains(string(rawZero), `"line_over_budget"`) {
+		t.Fatalf("zero LineOverBudget must be omitted from JSON: count=%d raw=%s", repZero.LineOverBudget, rawZero)
+	}
+
+	// Non-zero LineStats.OverBudgetDropped must surface in top-level line_over_budget.
+	over := base
+	over.LineStats = &exitline.AuditStats{Total: 3, Emitted: 1, OverBudgetDropped: 2, DroppedIDs: []string{"synth-long-1", "synth-long-2"}}
+	repOver := Run(over)
+	rawOver, err := json.Marshal(repOver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repOver.LineOverBudget != 2 || !strings.Contains(string(rawOver), `"line_over_budget":2`) {
+		t.Fatalf("LineOverBudget = %d, want 2 in JSON: %s", repOver.LineOverBudget, rawOver)
+	}
+}

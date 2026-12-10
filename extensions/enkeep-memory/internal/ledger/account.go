@@ -100,18 +100,33 @@ func (s *State) standingPromotionEligible(r *LedgerRule, st *store.State, asOf s
 	return ok, basis
 }
 
-func (s *State) hardEscalationEligible(r *LedgerRule, st *store.State, asOf string) bool {
-	if r == nil || r.Status != StatusActive || !MeetsHardViolationThreshold(r, asOf) {
-		return false
+// grantHintBlockedByRestriction reports whether an existing polarity or the rule's own text
+// classifies as restrictive, in which case an observation grant hint must not be adopted.
+func grantHintBlockedByRestriction(existing, text string) bool {
+	return existing == PermissionRestrictOrVerify ||
+		entry.ClassifyPermissionPolarity(text, "") == PermissionRestrictOrVerify
+}
+
+// resolveObservationPermissionPolarity applies an observation hint without weakening an existing
+// grant_or_relax rule. A grant hint is not adopted when the existing polarity or the rule's own
+// text classifies as restrict_or_verify; other hints follow the normal classification precedence.
+func resolveObservationPermissionPolarity(existing, text, hint string) string {
+	if existing == PermissionGrantOrRelax {
+		return existing
 	}
-	if blocked, _ := s.IsRuleBlockedBySafetyGates(r, st); blocked {
-		return false
+	permPol := entry.ClassifyPermissionPolarity(text, hint)
+	if permPol == PermissionGrantOrRelax && grantHintBlockedByRestriction(existing, text) {
+		if existing == "" {
+			if textPol := entry.ClassifyPermissionPolarity(text, ""); textPol == PermissionRestrictOrVerify {
+				return textPol
+			}
+		}
+		return existing
 	}
-	if IsUserOrSeedConfirmed(r) {
-		return true
+	if permPol == PermissionGrantOrRelax || existing == "" {
+		return permPol
 	}
-	meetsA, _, _ := s.MeetsSchemeA(r, st, asOf)
-	return meetsA
+	return existing
 }
 
 func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.Entry, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
@@ -221,13 +236,11 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 	res.RuleID = r.ID
 
 	// Snapshot eligibility BEFORE recording this observation so per-observation in-place promotion
-	// fires only when this observation itself crosses the standing or hard threshold (pre-existing
+	// fires only when this observation itself crosses the standing threshold (pre-existing
 	// already-eligible backlog rules remain queued for bounded batch re-evaluation).
 	wasStandingEligible := false
-	wasHardEligible := false
 	if res.Matched {
 		wasStandingEligible, _ = s.standingPromotionEligible(r, st, asOf)
-		wasHardEligible = s.hardEscalationEligible(r, st, asOf)
 	}
 
 	// Upgrade metadata on matched rule without violating T0 UserEdited lock.
@@ -267,15 +280,9 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 	}
 	r.Subjects = addUnique(r.Subjects, ev.Subjects...)
 
-	// Update permission polarity conservatively: grant_or_relax can never be weakened automatically.
-	permPol := entry.ClassifyPermissionPolarity(r.Text, ev.PermissionPolarity)
-	if r.PermissionPolarity != PermissionGrantOrRelax {
-		if permPol == PermissionGrantOrRelax {
-			r.PermissionPolarity = PermissionGrantOrRelax
-		} else if permPol != "" && r.PermissionPolarity == "" {
-			r.PermissionPolarity = permPol
-		}
-	}
+	// Update permission polarity conservatively: grant_or_relax can never be weakened automatically,
+	// and restrictive existing values or rule text do not adopt a grant hint.
+	r.PermissionPolarity = resolveObservationPermissionPolarity(r.PermissionPolarity, r.Text, ev.PermissionPolarity)
 	if ev.MemoryClassV06 == entry.ClassWorkflowPolicy && r.ReviewBy == "" && asOf != "" {
 		r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
 	}
@@ -355,12 +362,12 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 	r.RecentViol14d = CountRecentViolations(r, asOf, RecentViolationDays)
 
 	// 4. Unified tiered promotion engine (replaces legacy >=2 distinct-day auto-promotion).
-	// Shadow mode (default) blocks automatic standing promotion and automatic [硬] escalation.
+	// Shadow mode (default) blocks automatic standing promotion; automatic violation-count
+	// escalation to StatusHard is disabled and surfaced only via PropRulePromoteHard proposals.
 	// Per-observation in-place promotion applies only when a single direct observation itself
 	// crosses the bar; attaching an aggregate entry (Class or Abstract) without direct inline
 	// evidence pulls in historical member provenance at once rather than representing a single
-	// new observation, so both standing promotion and hard escalation defer to bounded batch
-	// re-evaluation.
+	// new observation, so standing promotion defers to bounded batch re-evaluation.
 	isAggregateWithoutInlineEvidence := hydrateEntry != nil &&
 		(hydrateEntry.Grain == entry.Class || hydrateEntry.Grain == entry.Abstract) &&
 		len(hydrateEntry.Evidence) == 0
@@ -377,16 +384,6 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 				r.PromotionBasis = basis
 				if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOf != "" {
 					r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
-				}
-				res.Promoted = true
-			}
-		}
-		if rel == RelViolation && r.Status == StatusActive && !wasHardEligible {
-			if s.hardEscalationEligible(r, st, asOf) {
-				r.Status = StatusHard
-				r.HardReason = HardViolationPromoted
-				if r.ConfirmedAt == "" {
-					r.ConfirmedAt = asOf
 				}
 				res.Promoted = true
 			}
@@ -947,7 +944,7 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		scene = scope
 	}
 	isViolation := (e.Facet == entry.Interaction || e.Facet == entry.Judgement || e.Facet == entry.Workflow || e.Facet == entry.Tools) &&
-		(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
+		strings.EqualFold(e.Type, "correction")
 	hard := (e.Seed != nil && e.Seed.Hard && origin == OriginSeedConfirmed) || e.Pinned
 
 	return recordObservationWithPolicy(s, st, e, ObservationEvent{

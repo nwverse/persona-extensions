@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func w2AtlasFullInput() AtlasInput {
+func selfCardAtlasFullInput() AtlasInput {
 	return AtlasInput{
 		Lang: "en",
 		Timeline: []AtlasTimelineRow{
@@ -43,7 +43,7 @@ func w2AtlasFullInput() AtlasInput {
 }
 
 func TestBuildAtlasMapSectionsAndCaps(t *testing.T) {
-	m := BuildAtlasMap(w2AtlasFullInput())
+	m := BuildAtlasMap(selfCardAtlasFullInput())
 	if m.Bytes > AtlasMaxBytes {
 		t.Fatalf("atlas bytes %d exceed %d", m.Bytes, AtlasMaxBytes)
 	}
@@ -112,7 +112,7 @@ func TestBuildAtlasMapSectionsAndCaps(t *testing.T) {
 }
 
 func TestAtlasInvariantInterceptsInjectedSlotValues(t *testing.T) {
-	in := w2AtlasFullInput()
+	in := selfCardAtlasFullInput()
 	// Deliberately inject core slot values into every dynamic section to prove
 	// the build-time cleaning and the independent zero-hit invariant.
 	in.SlotValues = []string{"Zephyr-7", "SynthOrg", "Acme", "1901"}

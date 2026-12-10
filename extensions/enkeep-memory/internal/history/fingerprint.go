@@ -13,9 +13,12 @@ import (
 // previous known fingerprint. A new fingerprint is appended only when the day is first seen
 // or its fingerprint changes, so the log doubles as a change history.
 type DayFingerprint struct {
-	Chat        string `json:"chat"`
-	Day         string `json:"day"`
-	Lines       int    `json:"lines"`
+	Chat  string `json:"chat"`
+	Day   string `json:"day"`
+	Lines int    `json:"lines"`
+	// Msgs is the raw kb.day message count (including empty-text messages such as images
+	// or stickers), matching KBMeta.Messages for incremental early-stop delta accounting.
+	Msgs        int    `json:"msgs,omitempty"`
 	Fingerprint string `json:"fingerprint"`
 	// Bytes is the total UTF-8 byte length of the canonical lines, used for the nightly
 	// read-byte budget accounting.

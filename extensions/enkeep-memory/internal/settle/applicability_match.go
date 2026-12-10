@@ -103,6 +103,10 @@ type MatchResult struct {
 // actor corrections and constraint, time expiry, then the per-session
 // citation-tail decision. The first hard failure is reported.
 func Match(a Applicability, f SessionFacts) MatchResult {
+	return matchApplicability(a, f, true)
+}
+
+func matchApplicability(a Applicability, f SessionFacts, renderNote bool) MatchResult {
 	r := MatchResult{Shown: true, Citations: cloneCitations(a.Citations)}
 	actor := normalizeActorRole(f.Actor)
 	if actor != "" && !isKnownActorRole(actor) {
@@ -241,11 +245,15 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 			r.Cite = true
 			r.CiteReason = CiteReasonUnstatedOrigin
 			if len(a.Citations) > 0 {
-				r.CitationNote = RenderCitationNote(a.Citations)
+				if renderNote {
+					r.CitationNote = RenderCitationNote(a.Citations)
+				}
 			} else {
 				synth := citationsFromPlaces(a.Place.UsedAt)
 				r.Citations = synth
-				r.CitationNote = RenderCitationNote(synth)
+				if renderNote {
+					r.CitationNote = RenderCitationNote(synth)
+				}
 			}
 		}
 	}
