@@ -144,6 +144,9 @@ type app struct {
 	rbJobsInterval         time.Duration          // defaults to rulebookJobPollInterval (5s); overridable in tests
 	mainSessionResolver    func(context.Context) (string, error)
 
+	appWarnMu      sync.Mutex
+	lastAppWarnKey string
+
 	// History Lane H2 sidecar root (history/ under the data dir), lazily opened only when
 	// history_lane.enabled is true and a chats kb.changed hint arrives. Nil until then, so
 	// a default install creates no history/ directory and performs zero sidecar writes.
@@ -743,6 +746,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if standingProfileChanged {
 		log.Printf("enkeep-memory: standing_profile is now %s", a.standingProfile())
+	}
+	if standingProfileChanged || claimsReadChanged || residentBytesChanged {
+		a.logApplicabilityProfileWarnings(a.standingProfile(), cfg, nil)
 	}
 	if settleV2Changed {
 		log.Printf("enkeep-memory: settle_v2 is now %s", cfg.SettleV2Mode())

@@ -57,7 +57,7 @@ func TestRuleMemoryClassV06PreservingCoreProfile(t *testing.T) {
 		Kind:           KindRule,
 		Scope:          "global",
 		Polarity:       PolarityCheck,
-		Text:           "One-off fix for staging build #9042 after expired tls cert",
+		Text:           "One-off fix for synthetic demo build #0000 after expired test cert",
 		Status:         StatusActive,
 		Origin:         OriginExtracted,
 		EvidenceCount:  3,

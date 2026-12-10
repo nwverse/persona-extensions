@@ -50,6 +50,50 @@ func (a *app) standingProfile() string {
 	return memsrc.StandingProfileLegacy
 }
 
+// logApplicabilityProfileWarnings emits deduplicated warnings when
+// standing_profile=applicability is active while claims_read is not effective
+// "on" (including automatic downgrade when applicability-corrections.jsonl is
+// unreadable) or while resident_bytes remains at or below the 1400-byte default
+// despite declaring standing_bytes=32768 to the hub.
+func (a *app) logApplicabilityProfileWarnings(profile string, cfg curate.Config, claimsIn *sharedClaimsInput) {
+	if a == nil {
+		return
+	}
+	if profile != memsrc.StandingProfileApplicability {
+		a.appWarnMu.Lock()
+		a.lastAppWarnKey = ""
+		a.appWarnMu.Unlock()
+		return
+	}
+	mode := cfg.ClaimsReadMode()
+	unreadable := false
+	if claimsIn != nil {
+		mode = claimsIn.Mode
+		unreadable = claimsIn.CorrectionsUnreadable
+	}
+	rb := cfg.ResidentBytes
+	if rb <= 0 {
+		rb = memsrc.ResidentBytes
+	}
+	key := fmt.Sprintf("%s|%t|%d", mode, unreadable, rb)
+	a.appWarnMu.Lock()
+	if a.lastAppWarnKey == key {
+		a.appWarnMu.Unlock()
+		return
+	}
+	a.lastAppWarnKey = key
+	a.appWarnMu.Unlock()
+
+	if unreadable {
+		log.Printf("enkeep-memory: warning: standing_profile=applicability downgraded to legacy reading because applicability-corrections.jsonl is unreadable; user-grade applicability corrections are not applied")
+	} else if mode != curate.ClaimsReadOn {
+		log.Printf("enkeep-memory: warning: standing_profile=applicability active with claims_read=%s (not on); user-grade applicability corrections are not applied", mode)
+	}
+	if rb <= memsrc.ResidentBytes {
+		log.Printf("enkeep-memory: warning: standing_profile=applicability active with resident_bytes=%d (default %d) while declaring standing_bytes=%d; raise resident_bytes to use the larger budget (32768 - resident_bytes stays headroom for hub citation tails)", rb, memsrc.ResidentBytes, memsrc.ApplicabilityMaxResidentBytes)
+	}
+}
+
 // standingAllocMode maps the resolved profile onto the memsrc selection mode channel that
 // compileStandingWithOptions projects into ResidentOptions. Legacy returns "" so the default
 // v06 allocator and any carrier alloc-mode A/B selection behave exactly as before.
@@ -905,6 +949,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	// Capture claims_read mode, source, and correction log version ONCE at request entry.
 	claimsIn := a.claimsInputForState(eff)
+	a.logApplicabilityProfileWarnings(profile, a.cfg(), &claimsIn)
 	if profile == memsrc.StandingProfileApplicability {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
@@ -980,6 +1025,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	profile := a.standingProfile()
 	// Capture claims_read mode, source, and correction log version ONCE at entry.
 	claimsIn := a.claimsInputForState(eff)
+	a.logApplicabilityProfileWarnings(profile, a.cfg(), &claimsIn)
 	if profile == memsrc.StandingProfileApplicability {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}

@@ -304,6 +304,10 @@ type Report struct {
 	// caller had none.
 	LineStatsProvided bool                 `json:"line_stats_provided"`
 	LineStats         *exitline.AuditStats `json:"line_stats"`
+	// LineOverBudget summarizes whole lines omitted because the complete
+	// formatted line exceeded MaxText (populated from LineStats.OverBudgetDropped;
+	// omitted when zero so legacy JSON remains unchanged).
+	LineOverBudget int `json:"line_over_budget,omitempty"`
 	// ClaimsAudit reports per-group claims health, fold, and legacy-vs-claims
 	// comparison counts (or explicit not_applicable / error status).
 	ClaimsAudit *ClaimsAuditReport `json:"claims_audit,omitempty"`
@@ -341,6 +345,9 @@ func Run(in Input) Report {
 		Skipped:     append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
 		NotSeen:     append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
 		ClaimsAudit: in.ClaimsAudit,
+	}
+	if in.LineStats != nil && in.LineStats.OverBudgetDropped > 0 {
+		rep.LineOverBudget = in.LineStats.OverBudgetDropped
 	}
 	var wireNotEvaluated bool
 	if in.WireAssumptions != nil {
