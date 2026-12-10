@@ -149,7 +149,16 @@ type applicabilityImportEventRow struct {
 	Status     string `json:"status"` // new | already_present | written | skipped_target
 	SkipReason string `json:"skip_reason,omitempty"`
 	MergedInto string `json:"merged_into,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+	Warning    string `json:"warning,omitempty"`
 }
+
+const (
+	applicabilityImportCarrierScopeNote    = "applies only to rows carrying this carrier ID (per-turn standing, hub memory.entries, and same-ID recall); does not affect backing entries, other rows sharing those backing entries, or portrait aggregation"
+	applicabilityImportReadingWholeSysWarn = "reading-grade whole-system exclusion has no runtime effect until wire_applicability is enabled"
+	applicabilityImportUserWholeSysWarn    = "while wire_applicability is off, user-grade whole-system exclusion omits this item conservatively across all surfaces"
+	applicabilityImportExpectWireNote      = "-expect main-conversation verification reflects runtime behavior once wire_applicability is enabled"
+)
 
 type applicabilityImportSkippedTarget struct {
 	Entry      string `json:"entry"`
@@ -363,6 +372,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		present[pr.ID] = true
 	}
 	toAdd := make([]settle.ApplicabilityLogEvent, 0, len(newEvents))
+	var hasCarrier, hasReadingWholeSys, hasUserWholeSys bool
 	for _, ev := range newEvents {
 		status := "new"
 		if present[ev.ID] {
@@ -371,10 +381,38 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 			present[ev.ID] = true
 			toAdd = append(toAdd, ev)
 		}
-		rep.Events = append(rep.Events, applicabilityImportEventRow{
+		row := applicabilityImportEventRow{
 			ID: ev.ID, Label: labels[ev.ID], Entry: entryOf[ev.ID], Group: ev.Group,
 			Type: string(ev.Type), By: string(ev.By), Status: status,
-		})
+		}
+		targetID := entryOf[ev.ID]
+		if targetID == "" {
+			targetID = ev.Group
+		}
+		if tgt := resolveImportTarget(targetID, st, ovSt, src); tgt.kind == importTargetLedger || tgt.kind == importTargetOverview {
+			row.Scope = applicabilityImportCarrierScopeNote
+			hasCarrier = true
+		}
+		if ev.Origin == settle.OriginImport && applicabilityBareSystemExclusion(ev) {
+			switch ev.By {
+			case settle.ApplicabilityByReading:
+				row.Warning = applicabilityImportReadingWholeSysWarn
+				hasReadingWholeSys = true
+			case settle.ApplicabilityByUser:
+				row.Warning = applicabilityImportUserWholeSysWarn
+				hasUserWholeSys = true
+			}
+		}
+		rep.Events = append(rep.Events, row)
+	}
+	if hasReadingWholeSys {
+		rep.Notes = append(rep.Notes, applicabilityImportReadingWholeSysWarn)
+	}
+	if hasUserWholeSys {
+		rep.Notes = append(rep.Notes, applicabilityImportUserWholeSysWarn)
+	}
+	if strings.TrimSpace(o.ExpectPath) != "" && (hasCarrier || hasReadingWholeSys || hasUserWholeSys) {
+		rep.Notes = append(rep.Notes, applicabilityImportExpectWireNote)
 	}
 	rep.Events = append(rep.Events, skippedEventRows...)
 	pairsToAdd := make([]store.ApplicabilityPairEvent, 0, len(newPairs))

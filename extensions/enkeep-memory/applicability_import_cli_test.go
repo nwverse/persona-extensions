@@ -1071,6 +1071,21 @@ func TestApplicabilityImportWholeSystemAndOriginPreservation(t *testing.T) {
 	if r := applicabilityEntryRow(t, rep, "synth-55"); !r.Before.Shown || r.After.Shown {
 		t.Fatalf("synth-55 whole_system reading exclusion must hide in main: %+v", r)
 	}
+	if len(rep.Events) != 3 {
+		t.Fatalf("events count = %d, want 3", len(rep.Events))
+	}
+	if rep.Events[0].Scope != "" || rep.Events[0].Warning != "" {
+		t.Fatalf("normal entry row must carry empty scope/warning, got %+v", rep.Events[0])
+	}
+	if rep.Events[1].Warning != applicabilityImportUserWholeSysWarn {
+		t.Fatalf("user whole_system row warning = %q, want %q", rep.Events[1].Warning, applicabilityImportUserWholeSysWarn)
+	}
+	if rep.Events[2].Warning != applicabilityImportReadingWholeSysWarn {
+		t.Fatalf("reading whole_system row warning = %q, want %q", rep.Events[2].Warning, applicabilityImportReadingWholeSysWarn)
+	}
+	if !slices.Contains(rep.Notes, applicabilityImportUserWholeSysWarn) || !slices.Contains(rep.Notes, applicabilityImportReadingWholeSysWarn) {
+		t.Fatalf("report notes missing whole_system warnings: %+v", rep.Notes)
+	}
 
 	// Repeating the exact same batch writes nothing (idempotent dedup).
 	rep2, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, ClaimsRead: curate.ClaimsReadOn, Apply: true, InputPath: inPath})
@@ -1281,6 +1296,15 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 	}
 	if rep.Written != 2 || rep.Skipped != 10 || len(rep.Mismatches) != 0 {
 		t.Fatalf("mixed report = written:%d skipped:%d mismatches:%+v", rep.Written, rep.Skipped, rep.Mismatches)
+	}
+	if rep.Events[0].Scope != applicabilityImportCarrierScopeNote || rep.Events[0].Warning != "" {
+		t.Fatalf("ledger carrier row scope/warning = (%q, %q)", rep.Events[0].Scope, rep.Events[0].Warning)
+	}
+	if rep.Events[1].Scope != applicabilityImportCarrierScopeNote || rep.Events[1].Warning != applicabilityImportReadingWholeSysWarn {
+		t.Fatalf("overview carrier row scope/warning = (%q, %q)", rep.Events[1].Scope, rep.Events[1].Warning)
+	}
+	if !slices.Contains(rep.Notes, applicabilityImportExpectWireNote) {
+		t.Fatalf("report notes missing -expect wire applicability note: %+v", rep.Notes)
 	}
 	wantSkipped := map[string]struct{ reason, mergedInto string }{
 		"synth-e-merged":        {"merged", "synth-live"},
