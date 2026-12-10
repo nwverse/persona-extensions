@@ -84,7 +84,11 @@ type vecSession struct {
 	Machine, SessionID           string
 	Project, CWD, Harness, Model string
 	UpdatedAt                    time.Time
-	Chunks                       []vecChunk
+	ErrorCount                   int // scope=errors keeps only sessions with errors
+	// Incomplete: not every exchange is embedded yet (the embedder failed or the refresh hit its limit), so the
+	// next refresh embeds the session again although its update time is unchanged.
+	Incomplete bool
+	Chunks     []vecChunk
 }
 
 type vecFile struct {
@@ -105,6 +109,7 @@ type vectorIndex struct {
 	lastErr  string
 
 	refreshMu sync.Mutex
+	saveMu    sync.Mutex // one save at a time
 }
 
 func vecKey(machine, sid string) string { return machine + "\x00" + sid }
@@ -133,6 +138,8 @@ func openVectorIndex(dir string, emb embedder) *vectorIndex {
 }
 
 func (v *vectorIndex) save() error {
+	v.saveMu.Lock()
+	defer v.saveMu.Unlock()
 	v.mu.Lock()
 	if !v.dirty || v.path == "" {
 		v.mu.Unlock()
@@ -144,22 +151,39 @@ func (v *vectorIndex) save() error {
 	}
 	v.dirty = false
 	v.mu.Unlock()
+	if err := v.write(&vf); err != nil {
+		v.mu.Lock()
+		v.dirty = true // try again with the next save
+		v.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// write stores vf at v.path through a temporary file of its own in the same directory.
+func (v *vectorIndex) write(vf *vecFile) error {
 	if err := os.MkdirAll(filepath.Dir(v.path), 0o700); err != nil {
 		return err
 	}
-	tmp := v.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(v.path), filepath.Base(v.path)+".*.tmp")
 	if err != nil {
 		return err
 	}
-	if err := gob.NewEncoder(f).Encode(&vf); err != nil {
+	tmp := f.Name()
+	if err := gob.NewEncoder(f).Encode(vf); err != nil {
 		f.Close()
+		os.Remove(tmp)
 		return err
 	}
 	if err := f.Close(); err != nil {
+		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, v.path)
+	if err := os.Rename(tmp, v.path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // vecStats describes the index for the page and the step trace.
@@ -292,7 +316,8 @@ func (v *vectorIndex) refresh(ctx context.Context, sets []sessionSet) error {
 			v.mu.RLock()
 			old := v.sessions[key]
 			v.mu.RUnlock()
-			if old != nil && old.UpdatedAt.Equal(s.UpdatedAt) && old.Project == s.Project {
+			if old != nil && !old.Incomplete && old.UpdatedAt.Equal(s.UpdatedAt) && old.Project == s.Project &&
+				old.ErrorCount == s.ErrorCount {
 				continue
 			}
 			chunks := sessionChunks(s)
@@ -304,7 +329,7 @@ func (v *vectorIndex) refresh(ctx context.Context, sets []sessionSet) error {
 			}
 			todo = append(todo, pending{key: key, texts: chunks, meta: &vecSession{
 				Machine: set.Machine, SessionID: s.SessionID, Project: s.Project, CWD: s.CWD,
-				Harness: s.Harness, Model: s.Model, UpdatedAt: s.UpdatedAt,
+				Harness: s.Harness, Model: s.Model, UpdatedAt: s.UpdatedAt, ErrorCount: s.ErrorCount,
 			}})
 		}
 	}
@@ -314,8 +339,23 @@ func (v *vectorIndex) refresh(ctx context.Context, sets []sessionSet) error {
 	if _, isHash := v.emb.(hashEmbedder); !isHash {
 		limit = min(limit, vecMaxPerRefresh)
 	}
+	// A batch the embedder refuses is retried one exchange at a time, and the exchanges that still fail are left
+	// for the next refresh, so one bad exchange does not hold back every later one. Two batches in a row that
+	// embed nothing stop the refresh (the embedder is down).
 	var embedErr error
-	for i := 0; i < limit; i += vecEmbedBatch {
+	embed := func(texts []string) ([][]float32, error) {
+		vecs, err := v.emb.Embed(ctx, texts)
+		if err == nil && len(vecs) != len(texts) {
+			err = fmt.Errorf("embedder returned %d vectors for %d texts", len(vecs), len(texts))
+		}
+		return vecs, err
+	}
+	store := func(c chunkText, vec []float32) {
+		q, inv := quantize(vec)
+		known[c.Hash] = vecChunk{Hash: c.Hash, Vec: q, Inv: inv}
+	}
+	failedBatches := 0
+	for i := 0; i < limit && failedBatches < 2; i += vecEmbedBatch {
 		if err := ctx.Err(); err != nil {
 			embedErr = err
 			break
@@ -325,14 +365,34 @@ func (v *vectorIndex) refresh(ctx context.Context, sets []sessionSet) error {
 		for j, c := range batch {
 			texts[j] = c.Text
 		}
-		vecs, err := v.emb.Embed(ctx, texts)
-		if err != nil {
-			embedErr = err
-			break
+		vecs, err := embed(texts)
+		if err == nil {
+			failedBatches = 0
+			for j, c := range batch {
+				store(c, vecs[j])
+			}
+			continue
 		}
-		for j, c := range batch {
-			q, inv := quantize(vecs[j])
-			known[c.Hash] = vecChunk{Hash: c.Hash, Vec: q, Inv: inv}
+		embedded, failed := 0, 0
+		for _, c := range batch {
+			if ctx.Err() != nil || (embedded == 0 && failed >= 3) {
+				break
+			}
+			one, err := embed([]string{c.Text})
+			if err != nil {
+				failed++
+				continue
+			}
+			embedded++
+			store(c, one[0])
+		}
+		if embedded < len(batch) {
+			embedErr = err
+		}
+		if embedded == 0 {
+			failedBatches++
+		} else {
+			failedBatches = 0
 		}
 	}
 
@@ -349,10 +409,9 @@ func (v *vectorIndex) refresh(ctx context.Context, sets []sessionSet) error {
 			k.Line = c.Line
 			p.meta.Chunks = append(p.meta.Chunks, k)
 		}
-		if !complete {
-			// Not all of it is embedded yet: keep the update time zero so the next refresh finishes it.
-			p.meta.UpdatedAt = time.Time{}
-		}
+		// Not all of it is embedded yet: the next refresh finishes it (the update time stays real, so a since
+		// filter still finds the session meanwhile).
+		p.meta.Incomplete = !complete
 		v.sessions[p.key] = p.meta
 		v.dirty = true
 	}
@@ -407,6 +466,7 @@ func dotQ(a []float32, b []int8, inv float32) float64 {
 type vecFilter struct {
 	machine, project, projectKey, harness, model string
 	since                                        time.Time
+	errorsOnly                                   bool // scope=errors
 }
 
 func (f vecFilter) allows(s *vecSession, machineName func(string) string) bool {
@@ -423,6 +483,9 @@ func (f vecFilter) allows(s *vecSession, machineName func(string) string) bool {
 		return false
 	}
 	if !f.since.IsZero() && s.UpdatedAt.Before(f.since) {
+		return false
+	}
+	if f.errorsOnly && s.ErrorCount == 0 {
 		return false
 	}
 	if f.machine != "" && !machineMatches(f.machine, s.Machine, machineName(s.Machine)) {
@@ -495,6 +558,7 @@ func semanticQuery(prog SearchProgram, now time.Time) (query string, f vecFilter
 			harness:    strings.ToLower(strings.TrimSpace(s.Args["harness"])),
 			model:      strings.ToLower(strings.TrimSpace(s.Args["model"])),
 			since:      parseSince(s.Args["since"], now),
+			errorsOnly: strings.TrimSpace(s.Args["scope"]) == "errors",
 		}
 		return strings.Join(q.Raw, " "), f, true
 	}

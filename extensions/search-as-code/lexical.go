@@ -54,6 +54,10 @@ func parseQueryTerms(q string) queryTerms {
 		}
 		*list = append(*list, t)
 	}
+	// literal: the words that yield no term (punctuation such as "=>" or "::"); when the whole query yields
+	// none, they are searched as written, as substrings, rather than leaving the query empty (which lists every
+	// session).
+	var literal []string
 	q = strings.ToLower(strings.TrimSpace(q))
 	for q != "" {
 		q = strings.TrimLeft(q, " \t\n")
@@ -86,8 +90,12 @@ func parseQueryTerms(q string) queryTerms {
 		if k, v, ok := strings.Cut(word, ":"); ok && k != "" && v != "" && !strings.Contains(k, "/") && isInlineKey(k) {
 			continue
 		}
+		written := word
 		word = strings.Trim(word, `"'(),.;!?，。；！？、（）`)
 		if word == "" {
+			if !neg {
+				add(&literal, written)
+			}
 			continue
 		}
 		if neg {
@@ -95,8 +103,18 @@ func parseQueryTerms(q string) queryTerms {
 			continue
 		}
 		add(&out.Raw, word)
-		for _, t := range splitTerm(word) {
+		terms := splitTerm(word)
+		if len(terms) == 0 {
+			add(&literal, word)
+		}
+		for _, t := range terms {
 			add(&out.Terms, t)
+		}
+	}
+	if len(out.Terms) == 0 {
+		for _, w := range literal {
+			add(&out.Terms, w)
+			add(&out.Raw, w)
 		}
 	}
 	return out

@@ -628,6 +628,10 @@ func executeSessions(st *State, sessions []*SessionRecord, stats SourceStats, pr
 		sessions = in
 	}
 
+	// The hub's semantic hints belong to one query: the first non-lexical scan_sessions step with one
+	// (semanticQuery). Other scan_sessions steps rank by keywords only.
+	semQ, _, _ := semanticQuery(prog, now)
+
 	for idx, step := range prog.Steps {
 		stepStart := time.Now()
 		inCount := len(working)
@@ -638,7 +642,7 @@ func executeSessions(st *State, sessions []*SessionRecord, stats SourceStats, pr
 
 		switch step.Op {
 		case "scan_sessions":
-			hits := evalScanSessions(st, sessions, step.Args, now)
+			hits := evalScanSessions(st, sessions, step.Args, semQ, now)
 			working = append(working, hits...)
 			q := step.Args["query"]
 			sc := cmp.Or(step.Args["scope"], "conversation")
@@ -746,7 +750,9 @@ func pinnedProjectKey(prog SearchProgram) string {
 	return ""
 }
 
-func evalScanSessions(st *State, sessions []*SessionRecord, args map[string]string, now time.Time) []*SearchHit {
+// evalScanSessions runs one scan_sessions step. semQ is the query the hub's semantic hints in st were found
+// for: the hints are fused only into a step with that query.
+func evalScanSessions(st *State, sessions []*SessionRecord, args map[string]string, semQ string, now time.Time) []*SearchHit {
 	query := strings.TrimSpace(args["query"])
 	scope := cmp.Or(strings.TrimSpace(args["scope"]), "conversation")
 	project := strings.ToLower(strings.TrimSpace(args["project"]))
@@ -762,7 +768,8 @@ func evalScanSessions(st *State, sessions []*SessionRecord, args map[string]stri
 	q := parseQueryTerms(query)
 	mode := searchMode(args["mode"])
 	var hints map[string]semHint
-	fused := st != nil && (st.semActive || st.semHints != nil) && mode != modeLexical && !q.empty()
+	fused := st != nil && (st.semActive || st.semHints != nil) && mode != modeLexical && !q.empty() &&
+		strings.Join(q.Raw, " ") == semQ
 	if fused {
 		hints = st.semHints
 	} else if mode == modeSemantic {
@@ -800,7 +807,8 @@ func evalScanSessions(st *State, sessions []*SessionRecord, args map[string]stri
 			continue
 		}
 		c := cand{s: s}
-		if !q.empty() {
+		if !q.empty() || len(q.Negative) > 0 {
+			// Negative terms apply without positive ones too ("-foo" lists the sessions not mentioning foo).
 			for i, tr := range s.Turns {
 				if turnFitsScope(tr, scope) {
 					c.docs = append(c.docs, corpus.observe(tr.Text))
