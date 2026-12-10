@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,12 +16,14 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func buildRootApplicabilityClaims(t *testing.T, e *entry.Entry, key entry.ClaimKey, coord entry.ClaimCoord, day string) *entry.Claims {
@@ -242,11 +247,18 @@ func TestLegacyDefaultsAndByteIdenticalUnselectedProfile(t *testing.T) {
 	if string(jEmpty) != string(jLegacy) {
 		t.Fatalf("empty profile vs legacy profile differ:\nempty:  %s\nlegacy: %s", jEmpty, jLegacy)
 	}
-	// Legacy must still exclude the core_profile-only ledger rule and non_work_interests portrait claim from standing.
+	// Legacy must still emit standing entries while excluding the core_profile-only ledger rule and non_work_interests portrait claim.
+	legacyStandingCount := 0
 	for _, e := range resLegacy.Entries {
+		if e.Standing {
+			legacyStandingCount++
+		}
 		if e.Standing && (e.ID == "lr-synth-core" || e.ID == "pc-int-1") {
 			t.Fatalf("legacy standing unexpectedly included %s", e.ID)
 		}
+	}
+	if len(resLegacy.Entries) == 0 || legacyStandingCount == 0 {
+		t.Fatalf("legacy response must carry standing entries before checking exclusions: total=%d standing=%d", len(resLegacy.Entries), legacyStandingCount)
 	}
 
 	// 3. exit-audit -list legacy produces exact legacy per_turn JSON with zero new keys.
@@ -335,17 +347,20 @@ func TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard(t *testing.T) {
 	if rep16K.Pass {
 		t.Fatalf("exit-audit must FAIL when -resident-bytes (16384) < actual output (%d)", rep16K.PerTurn.WireBytes)
 	}
-	if rep16K.PerTurn.BudgetSkipped == nil || *rep16K.PerTurn.BudgetSkipped <= 0 {
-		t.Fatalf("per_turn.budget_skipped = %v, want > 0 at 16K room", rep16K.PerTurn.BudgetSkipped)
+	if rep16K.PerTurn.BudgetSkipped == nil || *rep16K.PerTurn.BudgetSkipped < 25 || *rep16K.PerTurn.BudgetSkipped > 50 {
+		t.Fatalf("per_turn.budget_skipped = %v, want in [25, 50] for >32K compiled output at 16384 B room (wire=%d)", rep16K.PerTurn.BudgetSkipped, rep16K.PerTurn.WireBytes)
 	}
 	foundBudgetFail := false
 	for _, f := range rep16K.Failures {
-		if f.Check == exitaudit.CheckBudgetSkipped && f.Count == *rep16K.PerTurn.BudgetSkipped {
+		if f.Check == exitaudit.CheckBudgetSkipped {
+			if f.Count < 25 || f.Count > 50 {
+				t.Fatalf("per_turn_budget_skipped failure count = %d, want in [25, 50]", f.Count)
+			}
 			foundBudgetFail = true
 		}
 	}
 	if !foundBudgetFail {
-		t.Fatalf("failures %+v missing %s=%d", rep16K.Failures, exitaudit.CheckBudgetSkipped, *rep16K.PerTurn.BudgetSkipped)
+		t.Fatalf("failures %+v missing %s", rep16K.Failures, exitaudit.CheckBudgetSkipped)
 	}
 	cmdErr := exitAuditCmd([]string{
 		"-state", dir,
@@ -468,8 +483,8 @@ func TestReviewBundleAndCLIValidationForApplicability(t *testing.T) {
 			standCount++
 		}
 	}
-	if standCount > memsrc.Core15MaxRules {
-		t.Fatalf("core15 standing count = %d, want <= %d", standCount, memsrc.Core15MaxRules)
+	if standCount < 1 || standCount > memsrc.Core15MaxRules {
+		t.Fatalf("core15 standing count = %d, want in [1, %d]", standCount, memsrc.Core15MaxRules)
 	}
 }
 
@@ -570,10 +585,17 @@ func TestExitsCLIApplicabilityListAndUpdateConfigHotApply(t *testing.T) {
 	if resBack.StandingBytes != 0 {
 		t.Fatalf("memoryPage(legacy rollback) StandingBytes = %d, want 0", resBack.StandingBytes)
 	}
+	backStandingCount := 0
 	for _, e := range resBack.Entries {
+		if e.Standing {
+			backStandingCount++
+		}
 		if e.Standing && e.ID == "lr-synth-core" {
 			t.Fatal("after rollback to legacy, core_profile-backed rule must return to legacy behavior")
 		}
+	}
+	if len(resBack.Entries) == 0 || backStandingCount == 0 {
+		t.Fatalf("after rollback to legacy, response must still carry standing entries: total=%d standing=%d", len(resBack.Entries), backStandingCount)
 	}
 }
 
@@ -703,9 +725,7 @@ func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusi
 	if len(rep.Exits[0].Mismatch) != 0 || len(rep.Exits[0].Expired) != 0 || len(rep.Exits[0].ConditionDropped) != 0 {
 		t.Fatalf("per_turn exit had findings: %+v", rep.Exits[0])
 	}
-	if rep.PerTurn.BudgetSkipped == nil || *rep.PerTurn.BudgetSkipped != 0 {
-		t.Fatalf("per_turn.budget_skipped = %v, want 0", rep.PerTurn.BudgetSkipped)
-	}
+	// Over-32K budget_skipped == 0 and 16K mismatch checks are covered by TestExitAuditApplicabilityYieldStatsAndCeilingMismatchGuard.
 
 	// 2. Verify live production non-session boundary:
 	// - Without wire_applicability (Session == nil, WireApplicabilityActive == false), the user-grade
@@ -779,5 +799,296 @@ func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusi
 		if ent.Where == nil || len(ent.Where.Excluded) != 1 || ent.Where.Excluded[0].Kind != wantPlace.Kind || ent.Where.Excluded[0].ID != wantPlace.ID {
 			t.Fatalf("wire memory.entries carrier %s where = %+v, want excluded [%+v]", id, ent.Where, wantPlace)
 		}
+	}
+}
+
+func buildAppApplicabilityE2EFixture(t *testing.T) (string, *app) {
+	t.Helper()
+	dir := buildLargeApplicabilityAuditFixture(t)
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	shedCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-shed", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+
+	// 1. User-grade partially excluded rule (excluded in project-orchard).
+	exclEntry := &entry.Entry{
+		ID: "synth-e2e-excl", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text:   "Measure greenhouse tray humidity before watering winter fern cuttings",
+		Choice: "Measure greenhouse tray humidity before watering winter fern cuttings",
+		Count:  3, First: "2026-11-01", Last: "2026-12-08",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-e2e-excl", Day: "2026-12-08",
+			SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf,
+			Quote: "Measure greenhouse tray humidity before watering winter fern cuttings",
+		}},
+	}
+	exclEntry.Claims = buildRootApplicabilityClaims(t, exclEntry,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		mainCoord, "2026-12-08",
+	)
+	stH.S.Entries[exclEntry.ID] = exclEntry
+
+	// 2. Pinned user guardrail with NO main-conversation provenance (subordinate shed origin).
+	pinnedGr := &entry.Entry{
+		ID: "synth-e2e-pinned-gr", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text:   "Never label unverified botanical specimens as museum archival stock",
+		Choice: "Never label unverified botanical specimens as museum archival stock",
+		Pinned: true, GuardrailExempt: true,
+		Count:  3, First: "2026-11-01", Last: "2026-12-08",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-e2e-pinned-gr", Day: "2026-12-08",
+			Workspace: "project-shed", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf,
+			Quote: "Never label unverified botanical specimens as museum archival stock",
+		}},
+	}
+	pinnedGr.Claims = buildRootApplicabilityClaims(t, pinnedGr,
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		shedCoord, "2026-12-08",
+	)
+	stH.S.Entries[pinnedGr.ID] = pinnedGr
+
+	if err := stH.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	evExcl := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-08T11:00:00Z", Type: settle.ApplicabilityNotHere, Group: exclEntry.ID,
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-e2e-u1", Day: "2026-12-08", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{evExcl}); err != nil {
+		t.Fatal(err)
+	}
+
+	ledH, err := ledger.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt, err := portrait.LoadExisting(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &curate.Curator{
+		St:   stH,
+		Cfg:  curate.Defaults(),
+		Loc:  time.UTC,
+		Live: &curate.Live{},
+	}
+	c.Publish()
+	a := &app{
+		c:            c,
+		dataDir:      dir,
+		ov:           ovH,
+		led:          ledH,
+		portraitSnap: pt,
+	}
+	return dir, a
+}
+
+func TestAppApplicabilityEndToEndProductionPath(t *testing.T) {
+	t.Setenv(memsrc.StandingProfileEnv, "")
+	memsrc.ClearPagePoolCache()
+	dir, a := buildAppApplicabilityE2EFixture(t)
+
+	// Configure Hub capabilities and apply the full target switch combination via one UpdateConfig call.
+	a.setHubCapabilities([]string{
+		wire.HubCapabilityMemoryApplicability,
+		wire.HubCapabilityMemoryApplicabilityReincluded,
+	})
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"on","wire_applicability":true,"standing_profile":"applicability","resident_bytes":32768}`)); err != nil {
+		t.Fatalf("UpdateConfig(full applicability+wire+claims): %v", err)
+	}
+
+	// Page through memoryPage with Limit=25 so yielded items appear on subsequent pages.
+	type seenEntry struct {
+		ent     memsrc.Entry
+		pageIdx int
+	}
+	seen := map[string]seenEntry{}
+	var page0StandingBytes int
+	cursor := ""
+	totalPages := 0
+	for pageIdx := 0; pageIdx < 20; pageIdx++ {
+		res, _, err := a.memoryPage(memsrc.Params{
+			Contribution: memorySourceID,
+			Limit:        25,
+			After:        cursor,
+			AsOfDay:      "2026-12-09",
+		})
+		if err != nil {
+			t.Fatalf("memoryPage(page=%d): %v", pageIdx, err)
+		}
+		if pageIdx == 0 {
+			page0StandingBytes = res.StandingBytes
+		}
+		totalPages++
+		for _, e := range res.Entries {
+			seen[e.ID] = seenEntry{ent: e, pageIdx: pageIdx}
+		}
+		if !res.HasMore {
+			break
+		}
+		cursor = res.After
+	}
+
+	// 1. Declared standing_bytes is 32768.
+	if page0StandingBytes != 32768 {
+		t.Fatalf("page0 StandingBytes = %d, want 32768", page0StandingBytes)
+	}
+	if totalPages < 2 {
+		t.Fatalf("expected multi-page memoryPage walk (>=2 pages), got %d", totalPages)
+	}
+
+	// 2. User-grade excluded entry carries where.excluded for project-orchard AND does not appear in project-orchard.
+	excl, ok := seen["synth-e2e-excl"]
+	if !ok {
+		t.Fatal("synth-e2e-excl missing from memoryPage entries")
+	}
+	if !excl.ent.Standing {
+		t.Fatal("synth-e2e-excl should remain standing with wire exclusion carried for hub filtering")
+	}
+	if excl.ent.Where == nil || len(excl.ent.Where.Excluded) != 1 ||
+		excl.ent.Where.Excluded[0].Kind != settle.WirePlaceProject ||
+		excl.ent.Where.Excluded[0].ID != "project-orchard" {
+		t.Fatalf("synth-e2e-excl where = %+v, want excluded [{project project-orchard}]", excl.ent.Where)
+	}
+	// Verify the same reading hides synth-e2e-excl in project-orchard while showing it in main.
+	st, err := readState(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimsIn := buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, true)
+	exclReading := exitline.ReadingFromEntriesResolved(claimsIn.Source, "synth-e2e-excl", []*entry.Entry{st.Entries["synth-e2e-excl"]}, claimsIn.Base).Reading
+	orchSess := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, Actor: settle.ActorMain, Now: "2026-12-09"}
+	mainSess := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: "2026-12-09"}
+	if settle.MatchClaims(exclReading, orchSess).Shown {
+		t.Fatal("synth-e2e-excl must NOT appear in excluded place project-orchard")
+	}
+	if !settle.MatchClaims(exclReading, mainSess).Shown {
+		t.Fatal("synth-e2e-excl must still appear in main conversation")
+	}
+
+	// 3. Pinned user guardrail without main-conversation provenance stays in the standing list.
+	pinned, ok := seen["synth-e2e-pinned-gr"]
+	if !ok || !pinned.ent.Standing {
+		t.Fatalf("pinned guardrail without main provenance must stay standing; got ok=%v standing=%v", ok, pinned.ent.Standing)
+	}
+
+	// 4. Yielded Tier-1 project-orchard entries appear on subsequent pages with standing:false and project subjects intact.
+	yieldedSubsequentCount := 0
+	for i := 0; i < 45; i++ {
+		id := fmt.Sprintf("synth-orch-%02d", i)
+		se, ok := seen[id]
+		if !ok {
+			t.Fatalf("tier-1 entry %s missing from paged memory.entries", id)
+		}
+		if !se.ent.Standing {
+			if se.pageIdx < 1 {
+				t.Fatalf("yielded non-standing entry %s appeared on page 0 instead of subsequent page", id)
+			}
+			if !slices.Contains(se.ent.Subjects, "project-orchard") || !slices.Contains(se.ent.Subjects, "scope:project:project-orchard") {
+				t.Fatalf("yielded entry %s missing project recall subjects: %v", id, se.ent.Subjects)
+			}
+			yieldedSubsequentCount++
+		}
+	}
+	if yieldedSubsequentCount < 10 {
+		t.Fatalf("expected >=10 yielded tier-1 entries on subsequent pages, got %d", yieldedSubsequentCount)
+	}
+}
+
+func TestAppApplicabilityWithClaimsOffShadowAndWarnings(t *testing.T) {
+	t.Setenv(memsrc.StandingProfileEnv, "")
+	memsrc.ClearPagePoolCache()
+	dir, a := buildAppApplicabilityE2EFixture(t)
+	a.setHubCapabilities([]string{
+		wire.HubCapabilityMemoryApplicability,
+		wire.HubCapabilityMemoryApplicabilityReincluded,
+	})
+
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origOut)
+
+	// 1. claims_read=off + standing_profile=applicability: uses legacy reading, no corrections, no error, logs warning.
+	for _, mode := range []string{curate.ClaimsReadOff, curate.ClaimsReadShadow} {
+		logBuf.Reset()
+		cfgJSON := fmt.Sprintf(`{"claims_read":%q,"wire_applicability":true,"standing_profile":"applicability","resident_bytes":32768}`, mode)
+		if err := a.UpdateConfig(json.RawMessage(cfgJSON)); err != nil {
+			t.Fatalf("UpdateConfig(%s+applicability): %v", mode, err)
+		}
+		res, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, AsOfDay: "2026-12-09"})
+		if err != nil {
+			t.Fatalf("memoryPage(%s+applicability): %v", mode, err)
+		}
+		if res.StandingBytes != 32768 || len(res.Entries) == 0 {
+			t.Fatalf("(%s+applicability) StandingBytes=%d len=%d, want 32768 and >0", mode, res.StandingBytes, len(res.Entries))
+		}
+		foundExcl := false
+		for _, e := range res.Entries {
+			if e.ID == "synth-e2e-excl" {
+				foundExcl = true
+				if e.Where != nil {
+					t.Fatalf("(%s+applicability) must not attach wire where when claims_read=%s: %+v", mode, mode, e.Where)
+				}
+			}
+		}
+		if !foundExcl {
+			t.Fatalf("(%s+applicability) missing synth-e2e-excl in memoryPage output", mode)
+		}
+		wantWarn := fmt.Sprintf("standing_profile=applicability active with claims_read=%s", mode)
+		if !strings.Contains(logBuf.String(), wantWarn) {
+			t.Fatalf("(%s+applicability) missing warning %q in log: %q", mode, wantWarn, logBuf.String())
+		}
+	}
+
+	// 2. Switching to applicability while resident_bytes stays at 1400 still declares standing_bytes=32768 and logs warning.
+	logBuf.Reset()
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"on","wire_applicability":true,"standing_profile":"applicability","resident_bytes":1400}`)); err != nil {
+		t.Fatalf("UpdateConfig(applicability+1400): %v", err)
+	}
+	res1400, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, AsOfDay: "2026-12-09"})
+	if err != nil {
+		t.Fatalf("memoryPage(applicability+1400): %v", err)
+	}
+	if res1400.StandingBytes != 32768 {
+		t.Fatalf("applicability+1400 StandingBytes = %d, want fixed 32768", res1400.StandingBytes)
+	}
+	if !strings.Contains(logBuf.String(), "resident_bytes=1400") {
+		t.Fatalf("expected resident_bytes=1400 warning in log, got %q", logBuf.String())
+	}
+
+	// 3. claims_read=on + applicability with unreadable applicability-corrections.jsonl: degrades cleanly and logs warning.
+	corrPath := filepath.Join(dir, store.ApplicabilityCorrectionsFile)
+	if err := os.WriteFile(corrPath, []byte("{corrupt-json-line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logBuf.Reset()
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"on","wire_applicability":true,"standing_profile":"applicability","resident_bytes":32768}`)); err != nil {
+		t.Fatalf("UpdateConfig(corrupt log): %v", err)
+	}
+	resCorrupt, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, AsOfDay: "2026-12-09"})
+	if err != nil {
+		t.Fatalf("memoryPage(corrupt log): %v", err)
+	}
+	if len(resCorrupt.Entries) == 0 {
+		t.Fatal("memoryPage(corrupt log) returned empty entries")
+	}
+	for _, e := range resCorrupt.Entries {
+		if e.ID == "synth-e2e-excl" && e.Where != nil {
+			t.Fatalf("corrupt correction log must degrade and withhold wire where: %+v", e.Where)
+		}
+	}
+	if !strings.Contains(logBuf.String(), "applicability-corrections.jsonl is unreadable") {
+		t.Fatalf("expected unreadable correction log warning, got %q", logBuf.String())
 	}
 }

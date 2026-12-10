@@ -116,9 +116,9 @@ func TestApplicabilityStandingSelectionAndIronLaws(t *testing.T) {
 	}
 	adhocShell := &entry.Entry{
 		ID: "synth-adhoc", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
-		Text: "One-off fix for staging build #9042 after expired tls cert", Choice: "One-off fix for staging build #9042 after expired tls cert",
+		Text: "One-off fix for synthetic demo build #0000 after expired test cert", Choice: "One-off fix for synthetic demo build #0000 after expired test cert",
 		Count: 2, First: "2026-12-01", Last: "2026-12-05",
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-adhoc", Day: "2026-12-05", Role: "user", Who: entry.WhoSelf, Quote: "One-off fix for staging build #9042 after expired tls cert"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-adhoc", Day: "2026-12-05", Role: "user", Who: entry.WhoSelf, Quote: "One-off fix for synthetic demo build #0000 after expired test cert"}},
 	}
 	unconfirmedRelax := &entry.Entry{
 		ID: "synth-relax", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.Behavior,
@@ -192,11 +192,14 @@ func TestApplicabilityStandingSelectionAndIronLaws(t *testing.T) {
 		}
 	}
 
-	// Verify legacy still excludes the ephemeral-tagged coreLedger.
+	// Verify legacy still excludes the ephemeral-tagged coreLedger (with non-empty floor).
 	legacyCands, _ := CompileResidentWithOptions(st, extras, MaxResidentBytes, CompileOptions{
 		AsOfDay:         asOf,
 		StandingProfile: StandingProfileLegacy,
 	})
+	if len(legacyCands) == 0 {
+		t.Fatal("legacy standing candidates must be non-empty before checking coreLedger exclusion")
+	}
 	for _, c := range legacyCands {
 		if c.ID == coreLedger.ID {
 			t.Fatalf("legacy profile must keep excluding ephemeral-classified %s", coreLedger.ID)
@@ -436,7 +439,8 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 			t.Fatalf("primarily_elsewhere entry %s should have yielded before higher tiers", id)
 		}
 	}
-	// Within tier 2, any surviving tier-2 external-system entry requires ALL tier-2 same-system entries to survive.
+	// Within tier 2 at 32768 B: all 15 same-system entries (26946 B combined with tier 3) must survive,
+	// 12 of 15 external-system entries survive (32658 B <= 32768 B), and exactly 3 external-system entries yield.
 	keptT2Same, keptT2Ext := 0, 0
 	for _, id := range tier2SameIDs {
 		if chosen32K[id] {
@@ -448,16 +452,15 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 			keptT2Ext++
 		}
 	}
-	if keptT2Ext > 0 && keptT2Same < len(tier2SameIDs) {
-		t.Fatalf("external-system tier2 must yield before same-system tier2: keptSame=%d/%d keptExt=%d/%d",
-			keptT2Same, len(tier2SameIDs), keptT2Ext, len(tier2ExtIDs))
+	if keptT2Same != 15 || keptT2Ext != 12 {
+		t.Fatalf("32K tier2 survivors = (same=%d, ext=%d), want exact (15, 12) (wire=%d)", keptT2Same, keptT2Ext, wire32K)
 	}
-	if stats32K.NoEvidenceHere != (len(tier2SameIDs)-keptT2Same)+(len(tier2ExtIDs)-keptT2Ext) {
-		t.Fatalf("NoEvidenceHere stat %d does not match evicted count", stats32K.NoEvidenceHere)
+	if stats32K.NoEvidenceHere != 3 {
+		t.Fatalf("32K NoEvidenceHere yielded = %d, want exact 3 (stats=%+v)", stats32K.NoEvidenceHere, stats32K)
 	}
 
 	// 2. At a tighter 22000 B ceiling: ALL 21 primarily_elsewhere + ALL 15 external-system no_evidence_here
-	// + some same-system no_evidence_here yield, while ALL 42 evidence_here (~20.4 KB) STILL survive!
+	// + 11 of 15 same-system no_evidence_here yield (exact 26), while 4 same-system tier2 and ALL 42 evidence_here survive.
 	var stats22K StandingYieldStats
 	cands22K, _ := CompileResidentWithOptions(st, extras, 22000, CompileOptions{
 		AsOfDay:                 asOf,
@@ -471,8 +474,8 @@ func TestApplicabilityStanding32KCeilingAndThreeTierYieldingToRecall(t *testing.
 	if StandingWireBytes(cands22K) > 22000 {
 		t.Fatalf("22K standing wire bytes = %d, want <= 22000", StandingWireBytes(cands22K))
 	}
-	if stats22K.PrimarilyElsewhere != 21 || stats22K.NoEvidenceHere <= 15 || stats22K.EvidenceHere != 0 {
-		t.Fatalf("22K yield stats = %+v, want PrimarilyElsewhere=21 NoEvidenceHere>15 EvidenceHere=0", stats22K)
+	if stats22K.PrimarilyElsewhere != 21 || stats22K.NoEvidenceHere != 26 || stats22K.EvidenceHere != 0 {
+		t.Fatalf("22K yield stats = %+v, want exact {PrimarilyElsewhere:21 NoEvidenceHere:26 EvidenceHere:0}", stats22K)
 	}
 	chosen22K := map[string]bool{}
 	for _, c := range cands22K {
@@ -756,6 +759,246 @@ func TestApplicabilityStandingRetainsPinnedAndConfirmedGuardrailWithoutMainProve
 	}
 	if stats != wantStats {
 		t.Fatalf("yield stats = %+v, want %+v", stats, wantStats)
+	}
+}
+
+func TestApplicabilityWireRankAndHubBudgetSimulation(t *testing.T) {
+	ClearPagePoolCache()
+	asOf := "2026-12-09"
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	shedCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-shed", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	orchardCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-orchard", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	extCoord := entry.ClaimCoord{S: "legacy-archive", RK: "notes", Ws: "old-barn", Ro: "user"}
+
+	// Tier 3 (evidence_here) entries in strictly descending retention priority:
+	// 1. Pinned user guardrail without main-conversation provenance (bucket rank 6).
+	pinnedGr := synthAppRuleEntry(t, "synth-rank-pinned-gr",
+		"Never label unverified botanical specimens as museum archival stock",
+		"", "", "2026-12-08",
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		shedCoord,
+	)
+	pinnedGr.Scopes = nil
+	pinnedGr.Pinned = true
+	pinnedGr.GuardrailExempt = true
+
+	// 2. Unpinned user-confirmed guardrail without main-conversation provenance (bucket rank 4).
+	grBk := synthAppRuleEntry(t, "synth-rank-gr-bk",
+		"Do not infer greenhouse soil drainage rates from decorative pot color",
+		"", "", "2026-12-08",
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		extCoord,
+	)
+	grBk.Facet = entry.Judgement
+	grBk.Kind = ""
+	grBk.Origin = entry.Behavior
+	grBk.Count = 1
+	grBk.Scopes = nil
+
+	// 3. Unlimited rule ("applies everywhere", bucket rank 3, Count=4, Last=2026-12-08).
+	anyRule := synthAppRuleEntry(t, "synth-rank-any",
+		"Log kiln pyrometer readings before starting evening glaze firings",
+		"", "", "2026-12-08",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		mainCoord,
+	)
+	anyRule.Count = 4
+
+	// 4. Basic identity entry without main provenance (bucket rank 3, Count=2, Last=2026-12-01).
+	basicID := &entry.Entry{
+		ID: "synth-rank-id", Facet: entry.Persona, Type: "role", Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Runs a weekend ceramic glaze test workshop", Count: 2, First: "2026-11-01", Last: "2026-12-01",
+		Evidence: []entry.Evidence{{
+			Source: extCoord.S, Ref: "notes/synth-rank-id", Day: "2026-12-01",
+			Workspace: extCoord.Ws, Role: "user", Who: entry.WhoSelf, Quote: "Runs a weekend ceramic glaze test workshop",
+		}},
+	}
+	basicID.Claims = buildMemsrcClaims(t, basicID, struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		unit: "notes/synth-rank-id",
+		day:  "2026-12-01",
+		rows: []entry.ClaimCoord{extCoord},
+	})
+
+	// Tier 2b (no_evidence_here, same-system unstated) & Tier 2a (external-system unstated).
+	t2Same := synthAppRuleEntry(t, "synth-rank-t2s",
+		"Keep cedar seed trays dry on upper shed racks between mistings",
+		"", "", "2026-12-08",
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		shedCoord,
+	)
+	t2Same.Scopes = nil
+	t2Ext := synthAppRuleEntry(t, "synth-rank-t2e",
+		"Archive dried lavender bundle counts in seasonal studio ledger",
+		"", "", "2026-12-08",
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		extCoord,
+	)
+	t2Ext.Scopes = nil
+
+	// Tier 1 (primarily_elsewhere, project-orchard limited): ~245 B each so Hub budget skips them first.
+	t1Pad := strings.Repeat("orchard-trellis-check ", 8)
+	t1A := synthAppRuleEntry(t, "synth-rank-t1-a",
+		"Orchard nursery check A for project-orchard: "+t1Pad,
+		"", "", "2026-12-08",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-orchard"}}, Ss: entry.ClaimStated, D: true},
+		orchardCoord,
+	)
+	t1A.Scopes = nil
+	t1B := synthAppRuleEntry(t, "synth-rank-t1-b",
+		"Orchard nursery check B for project-orchard: "+t1Pad,
+		"", "", "2026-12-07",
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-orchard"}}, Ss: entry.ClaimStated, D: true},
+		orchardCoord,
+	)
+	t1B.Scopes = nil
+
+	st := &store.State{Entries: map[string]*entry.Entry{
+		pinnedGr.ID: pinnedGr,
+		grBk.ID:     grBk,
+		anyRule.ID:  anyRule,
+		basicID.ID:  basicID,
+		t2Same.ID:   t2Same,
+		t2Ext.ID:    t2Ext,
+		t1A.ID:      t1A,
+		t1B.ID:      t1B,
+	}}
+	confirmedGr := entry.ResidentLedgerItem{
+		ID:              "lr-rank-guardrail",
+		Kind:            entry.LedgerKindGuardrail,
+		Scope:           "global",
+		Polarity:        "check",
+		Text:            "Do not infer greenhouse soil drainage rates from decorative pot color",
+		Status:          entry.LedgerStatusActive,
+		Origin:          "user_authored",
+		UserEdited:      true,
+		GuardrailExempt: true,
+		EvidenceCount:   2,
+		CoveredIDs:      []string{grBk.ID},
+		LastEvidenceAt:  "2026-12-08",
+	}
+	extras := []Extra{{LedgerItems: []entry.ResidentLedgerItem{confirmedGr}}}
+	knownProjects := []string{"project-orchard", "project-shed"}
+	src := synthAppClaimsSource(st, knownProjects, nil, nil)
+
+	// Extension compiles at 4096 B so all 8 entries fit in standing (~1050 B).
+	res, _, err := HubPageWith(st, nil, extras, Params{
+		Contribution:      "memory",
+		Limit:             MaxLimit,
+		ResidentBytes:     4096,
+		AsOfDay:           asOf,
+		StandingProfile:   StandingProfileApplicability,
+		UnifiedLine:       true,
+		ClaimsSource:      src,
+		WireApplicability: true,
+		WireHubReincluded: true,
+		WireSource:        src,
+		WireBase:          WireReadingBase{KnownProjects: knownProjects, MainSpaceNames: []string{"main"}},
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith(rank-sim): %v", err)
+	}
+	if res.StandingBytes != ApplicabilityMaxResidentBytes {
+		t.Fatalf("StandingBytes = %d, want %d", res.StandingBytes, ApplicabilityMaxResidentBytes)
+	}
+
+	var standing []Entry
+	for _, e := range res.Entries {
+		if e.Standing {
+			standing = append(standing, e)
+		}
+	}
+	wantOrder := []string{
+		"synth-rank-pinned-gr",
+		"lr-rank-guardrail",
+		"synth-rank-any",
+		"synth-rank-id",
+		"synth-rank-t2s",
+		"synth-rank-t2e",
+		"synth-rank-t1-a",
+		"synth-rank-t1-b",
+	}
+	wantRanks := []int{990, 989, 988, 987, 986, 985, 984, 983}
+	gotIDs := make([]string, 0, len(standing))
+	gotRanks := make([]int, 0, len(standing))
+	for _, e := range standing {
+		gotIDs = append(gotIDs, e.ID)
+		gotRanks = append(gotRanks, e.Rank)
+	}
+	if !slices.Equal(gotIDs, wantOrder) {
+		t.Fatalf("wire standing send order = %v, want %v", gotIDs, wantOrder)
+	}
+	if !slices.Equal(gotRanks, wantRanks) {
+		t.Fatalf("wire standing ranks = %v, want strictly descending %v", gotRanks, wantRanks)
+	}
+
+	// Simulate Hub's standing selection when Hub's effective budget (750 B) is smaller than
+	// compiled bytes + Hub-rendered citation tails: standing first, descending Rank, tie-break
+	// by send order, skipping whole entries that exceed remaining budget and continuing.
+	type hubItem struct {
+		ent     Entry
+		sendIdx int
+	}
+	hubPool := make([]hubItem, 0, len(res.Entries))
+	for i, e := range res.Entries {
+		hubPool = append(hubPool, hubItem{ent: e, sendIdx: i})
+	}
+	slices.SortStableFunc(hubPool, func(a, b hubItem) int {
+		if a.ent.Standing != b.ent.Standing {
+			if a.ent.Standing {
+				return -1
+			}
+			return 1
+		}
+		if a.ent.Rank != b.ent.Rank {
+			if a.ent.Rank > b.ent.Rank {
+				return -1
+			}
+			return 1
+		}
+		return a.sendIdx - b.sendIdx
+	})
+	const hubBudget = 750
+	const simulatedHubTailBytes = 40
+	used := 0
+	var hubKept, hubSkipped []string
+	for _, hi := range hubPool {
+		if !hi.ent.Standing {
+			continue
+		}
+		sz := len(hi.ent.Text) + residentOverhead
+		if hi.ent.Where != nil && hi.ent.Where.Mode == settle.WireModeUnstated && len(hi.ent.Where.Places) > 0 {
+			sz += simulatedHubTailBytes
+		}
+		if used+sz > hubBudget {
+			hubSkipped = append(hubSkipped, hi.ent.ID)
+			continue
+		}
+		used += sz
+		hubKept = append(hubKept, hi.ent.ID)
+	}
+	wantKept := []string{
+		"synth-rank-pinned-gr",
+		"lr-rank-guardrail",
+		"synth-rank-any",
+		"synth-rank-id",
+		"synth-rank-t2s",
+		"synth-rank-t2e",
+	}
+	wantSkipped := []string{
+		"synth-rank-t1-a",
+		"synth-rank-t1-b",
+	}
+	if !slices.Equal(hubKept, wantKept) {
+		t.Fatalf("hub kept = %v, want %v (used=%d, skipped=%v)", hubKept, wantKept, used, hubSkipped)
+	}
+	if !slices.Equal(hubSkipped, wantSkipped) {
+		t.Fatalf("hub skipped = %v, want only tier-1 %v", hubSkipped, wantSkipped)
 	}
 }
 
