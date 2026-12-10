@@ -597,7 +597,7 @@ func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusi
 				SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: text,
 			}},
 		}
-		ss := entry.ClaimInferred
+		ss := entry.ClaimDefaulted
 		if direct {
 			ss = entry.ClaimStated
 		}
@@ -639,8 +639,8 @@ func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusi
 		t.Fatal(err)
 	}
 	if err := ovH.Update(func(s *overview.State) (bool, error) {
-		s.Patterns["ov:aabbcc1122"] = &overview.Pattern{
-			ID: "ov:aabbcc1122", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+		s.Patterns["ov:1020304050"] = &overview.Pattern{
+			ID: "ov:1020304050", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
 			Lifecycle: overview.Core, Text: "Sketch studio floor plans in graphite before ink",
 			EvidenceIDs: []string{"synth-bk-ov-read"}, ScenesCount: 3, SourcesCount: 4, UniqueQuotes: 3, LastEvidence: "2026-12-08",
 		}
@@ -664,7 +664,7 @@ func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusi
 		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-ws-r1", Day: "2026-12-08"},
 	})
 	evOvReadMain := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
-		At: "2026-12-08T10:02:00Z", Type: settle.ApplicabilityNotHere, Group: "ov:pattern:aabbcc1122",
+		At: "2026-12-08T10:02:00Z", Type: settle.ApplicabilityNotHere, Group: "ov:pattern:1020304050",
 		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona, Space: "main"},
 		By:    settle.ApplicabilityByReading,
 		Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-ov-r1", Day: "2026-12-08"},
@@ -737,7 +737,7 @@ func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusi
 	if !noWireIDs["synth-keep-main"] {
 		t.Fatal("active global entry synth-keep-main missing from standing")
 	}
-	if !noWireIDs["lr-synth-read-ws"] || !noWireIDs["ov:pattern:aabbcc1122"] {
+	if !noWireIDs["lr-synth-read-ws"] || !noWireIDs["ov:pattern:1020304050"] {
 		t.Fatalf("reading-grade carrier restrictions should stay on non-session wire-off path (enforced by hub when wire_applicability=on); got=%v", noWireIDs)
 	}
 
@@ -769,7 +769,7 @@ func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusi
 	wantWireExcl := map[string]settle.WirePlace{
 		"lr-synth-user-ws":      {Kind: settle.WirePlaceSystem, ID: settle.HubSystemPersona},
 		"lr-synth-read-ws":      {Kind: settle.WirePlaceSystem, ID: settle.HubSystemPersona},
-		"ov:pattern:aabbcc1122": {Kind: settle.WirePlaceSpace, ID: "main"},
+		"ov:pattern:1020304050": {Kind: settle.WirePlaceSpace, ID: "main"},
 	}
 	for id, wantPlace := range wantWireExcl {
 		ent, ok := wireByID[id]
