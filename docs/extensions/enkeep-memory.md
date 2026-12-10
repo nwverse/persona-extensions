@@ -233,6 +233,20 @@ new/appended/bootstrap/superseded/enqueued days, bytes read, truncation, repaire
 logs and pending queue depth), which is what the `shadow=true` observation run reconciles
 against the KB day files.
 
+Since 0.7.37, incremental early-stop compares raw `kb.day` message counts, including
+empty-text entries, with the metadata message delta; legacy fingerprints without a raw
+count disable early-stop for that walk, and the summary reports `early_stopped` and
+`delta_mismatch`. Remaining day and byte budgets are shared fairly across waiting sources
+and chats. Full-chain reconciliation also admits chats overdue by the configured interval
+plus a short grace period when they fall outside their daily hash bucket, and reports
+`full_due` / `full_done`. Cancellation saves completed watermarks and resume checkpoints
+before returning. Summary source keys are restricted to a short lowercase alphanumeric,
+dot, underscore, and dash alphabet, with other values grouped as `other`. Regression
+coverage includes deleted days before the watermark, interruption between fingerprint and
+watermark persistence, byte-heavy chats, and full-reconcile bucket distribution. Prompt
+versions, ruleset versions, ledger schema version, and the manifest settings schema are
+unchanged.
+
 The settings form exposes one nested `history_lane` object (also accepted as the raw
 `history_lane` JSON configuration):
 

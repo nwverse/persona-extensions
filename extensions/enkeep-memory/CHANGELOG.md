@@ -1,5 +1,16 @@
 # enkeep-memory changelog
 
+## 0.7.37
+
+- **Make historical discovery fair across sources and reliable for incremental and interrupted scans.**
+  - **M1 raw-count early stop**: day fingerprints record the raw `kb.day` message count, including empty-text entries, and incremental early-stop compares that delta with metadata message growth; fingerprints written before this field existed disable early-stop for the affected walk, while `early_stopped` and `delta_mismatch` summary counters expose outcomes.
+  - **S1 fair byte slicing**: the remaining read-byte budget is shared across waiting sources and chats just like the day budget, so one byte-heavy chat cannot consume the round before other sources are visited.
+  - **S2 overdue reconciliation**: chats past the full-reconcile interval plus a short grace period enter the full-chain tier even outside their daily hash bucket during prolonged backlogs, and summaries report `full_due` and `full_done`.
+  - **S3 cancellation progress**: cancellation saves completed watermarks and resume checkpoints and compacts consumed dirty hints before returning.
+  - **S4 regression coverage**: synthetic tests cover deleted days before the watermark, a crash between fingerprint and watermark writes, byte-heavy chats, and full-reconcile bucket distribution.
+  - **S5 safe source labels**: summary source keys are limited to a short lowercase alphanumeric, dot, underscore, and dash alphabet; other values are grouped as `other`.
+  - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.36
 
 - **Stop automatic violation-count hard escalation, narrow correction detection to explicit correction entries, and restrict automatic permission-polarity relaxation.**
