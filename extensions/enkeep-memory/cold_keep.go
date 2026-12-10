@@ -15,7 +15,7 @@ import (
 )
 
 // coldKeepIDs names the tight set of entries the exits' sidecars and Focus Roster person portraits rest on,
-// which the cold tier must leave hot (v0.8 B″-min tightened set):
+// which the cold tier must leave hot:
 //   - Ledger: EvidenceIDs + ViolationIDs of live unmerged rules (CounterIDs, RejectedLineages, retired/merged rules omitted).
 //   - Overview: EvidenceIDs + CounterIDs of non-retired patterns (+ CoveredIDs of used patterns); for retired patterns
 //     only currently usable entries (preserving overview.Refresh's dead set without keeping retired evidence hot).

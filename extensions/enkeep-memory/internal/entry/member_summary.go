@@ -18,7 +18,7 @@ func QuoteNormHash(normQ string) string {
 
 // MemberSummary is a compact read-only projection of a class or abstract entry's
 // members (and counters), materialized on hot entries when cold tiering moves
-// referenced lower-grain entries off the hot heap (v0.8 B″-min).
+// referenced lower-grain entries off the hot heap.
 //
 // It is persisted with omitempty (ignored by older readers; wire format unchanged)
 // and cleared whenever the full corpus is loaded back into memory (AcquireCold,

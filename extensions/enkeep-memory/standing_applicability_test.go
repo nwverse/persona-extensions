@@ -793,7 +793,7 @@ func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusi
 		t.Fatalf("reading-grade carrier restrictions should stay on non-session wire-off path (enforced by hub when wire_applicability=on); got=%v", noWireIDs)
 	}
 
-	// With wire_applicability=on on memory.entries (Session == nil), the reading-grade carriers
+	// With wire_applicability enabled on memory.entries (Session == nil), the reading-grade carriers
 	// carry wire where.excluded so the hub filters them out per session.
 	wireRes, _, err := memsrc.HubPageWith(st, nil, extras, memsrc.Params{
 		Contribution:      memorySourceID,

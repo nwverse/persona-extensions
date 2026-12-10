@@ -1,6 +1,6 @@
 # enkeep-memory changelog
 
-## 0.7.37
+## 0.7.38
 
 - **Make historical discovery fair across sources and reliable for incremental and interrupted scans.**
   - **Raw-count early stop**: day fingerprints record the raw `kb.day` message count, including empty-text entries, and incremental early-stop compares that delta with metadata message growth. Early-stop additionally requires a previous full-chain raw-total/metadata match; legacy watermarks remain unreconciled until a full walk succeeds, `scan_raw_messages` preserves the total across resumed walks, and summaries report `early_stopped`, `delta_mismatch`, and `early_stop_unreconciled`. Legacy unchanged days whose raw and line counts differ refill the raw count and disable early-stop for that walk.
@@ -10,6 +10,10 @@
   - **Regression coverage**: synthetic tests cover full-count mismatches and resume persistence, deleted days before the watermark, a crash continuation that did write its fingerprint and queue replacement, byte-heavy chats, and full-reconcile bucket distribution.
   - **Safe source labels**: summary source keys are limited to a short lowercase alphanumeric, dot, underscore, and dash alphabet; other values are grouped as `other`.
   - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
+## 0.7.37
+
+- Comments and report labels now describe runtime behavior.
 
 ## 0.7.36
 

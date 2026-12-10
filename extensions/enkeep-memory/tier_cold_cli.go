@@ -1,6 +1,6 @@
 package main
 
-// The tier-cold subcommand writes, checks or undoes the cold tier of a state directory (v0.7 scheme B′) without a hub:
+// The tier-cold subcommand writes, checks or undoes the cold tier of a state directory without a hub:
 //
 //	enkeep-memory tier-cold -state DIR [-as-of YYYY-MM-DD] [-dry] [-verify] [-report FILE] [-promote-mode MODE]
 //	enkeep-memory tier-cold -state DIR -rehydrate
