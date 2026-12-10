@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -47,6 +48,16 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 			},
 		}
 		c.St.S.Exits = &entry.Exits{Projects: []entry.KBProject{{ID: project, Name: project}}}
+		if c.St.S.Switches == nil {
+			c.St.S.Switches = map[string]entry.SwitchSetting{}
+		}
+		c.St.S.Switches[entry.K6WorkflowSkill] = entry.SwitchSetting{Value: "on"}
+		if got := c.kbProjects(context.Background()); len(got) != 1 || got[0].ID != project {
+			t.Fatalf("kbProjects = %+v, want %s; exits=%+v", got, project, c.St.S.Exits)
+		}
+		if !export.Usable(c.St.S, c.St.S.Entries[newID]) {
+			t.Fatalf("successor entry is not export-usable: %+v", c.St.S.Entries[newID])
+		}
 		claims := entry.NewClaims()
 		obs, err := entry.NewClaimObs(
 			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: project}}, Ss: entry.ClaimStated, D: true},
