@@ -2906,3 +2906,529 @@ func TestClassBackedRuleMissingColdSummaryPreservesCrossDomainFallback(t *testin
 		}
 	})
 }
+
+func TestNoAutoHardEscalation_InPlaceAndBatchAndStepDown(t *testing.T) {
+	const asOf = "2026-11-10"
+	pol := activePolicy()
+
+	makeActiveThresholdRule := func(id string) *LedgerRule {
+		return &LedgerRule{
+			ID:                 id,
+			Kind:               KindRule,
+			Scope:              "global",
+			Origin:             OriginUserAuthored,
+			ConfirmedBy:        "user",
+			ConfirmedAt:        "2026-10-01",
+			Status:             StatusActive,
+			Text:               "Always verify orchard crate latches before transport",
+			PermissionPolarity: PermissionRestrictOrVerify,
+			FirstSeen:          "2026-10-01",
+			LastEvidenceAt:     "2026-11-02",
+			DistinctDays:       []string{"2026-10-01", "2026-10-10", "2026-10-20", "2026-11-02"},
+			HydratedDays:       []string{"2026-10-01", "2026-10-10", "2026-10-20", "2026-11-02"},
+			HydratedWeeks:      []string{"2026-W40", "2026-W41", "2026-W43", "2026-W45"},
+			HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard, entry.SceneHumanSession},
+			ViolationIDs:       []string{"v-prev-1"},
+			ViolationCount:     1,
+			ViolationDays:      []string{"2026-11-02"},
+			ViolationEvents:    []SightingEvent{{ID: "v-prev-1", Day: "2026-11-02", Quote: "left crate latch open"}},
+			RecentViol14d:      1,
+			LastViolationAt:    "2026-11-02",
+		}
+	}
+
+	t.Run("in_place_violation_stays_active_and_emits_proposal", func(t *testing.T) {
+		sNil := NewState()
+		rNil := makeActiveThresholdRule("lr-nohard-nil")
+		sNil.Rules[rNil.ID] = rNil
+		arNil := RecordWithPolicy(sNil, ObservationEvent{
+			EntryID:   "e-viol-2-nil",
+			LedgerRef: rNil.ID,
+			Rel:       RelViolation,
+			Kind:      KindRule,
+			Scope:     "global",
+			Text:      rNil.Text,
+			Day:       "2026-11-08",
+			Scene:     "chats/orchard-2",
+			Source:    entry.SrcAssistant,
+			Role:      "user",
+			Quote:     "crate latch was left unfastened again",
+		}, asOf, pol)
+		if !MeetsHardViolationThreshold(rNil, asOf) {
+			t.Fatal("expected rule to satisfy hard violation threshold")
+		}
+		if arNil.Promoted || rNil.Status != StatusActive || rNil.HardReason != "" {
+			t.Fatalf("nil path auto-escalated to hard: promoted=%t status=%q reason=%q", arNil.Promoted, rNil.Status, rNil.HardReason)
+		}
+		if !hasProposalKind(arNil.Proposals, PropRulePromoteHard) {
+			t.Fatalf("expected PropRulePromoteHard proposal on nil path, got %+v", arNil.Proposals)
+		}
+
+		sSt := NewState()
+		rSt := makeActiveThresholdRule("lr-nohard-st")
+		sSt.Rules[rSt.ID] = rSt
+		eViol := &entry.Entry{
+			ID:        "e-viol-2-st",
+			Facet:     entry.Interaction,
+			Grain:     entry.Action,
+			Type:      "correction",
+			Text:      rSt.Text,
+			Status:    entry.Stable,
+			Origin:    entry.Behavior,
+			LedgerRef: rSt.ID,
+			Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+			First:     "2026-11-08",
+			Last:      "2026-11-08",
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAsk,
+				Ref:    "asks/orchard-2",
+				Day:    "2026-11-08",
+				Role:   "user",
+				Who:    entry.WhoSelf,
+				Quote:  "crate latch left open a second time",
+			}},
+		}
+		st := &store.State{Entries: map[string]*entry.Entry{eViol.ID: eViol}}
+		arSt := AccountFromEntryWithPolicy(sSt, st, eViol, RelViolation, asOf, pol)
+		if !MeetsHardViolationThreshold(rSt, asOf) {
+			t.Fatal("expected state-backed rule to satisfy hard violation threshold")
+		}
+		if arSt.Promoted || rSt.Status != StatusActive || rSt.HardReason != "" {
+			t.Fatalf("state path auto-escalated to hard: promoted=%t status=%q reason=%q", arSt.Promoted, rSt.Status, rSt.HardReason)
+		}
+		if !hasProposalKind(arSt.Proposals, PropRulePromoteHard) {
+			t.Fatalf("expected PropRulePromoteHard proposal on state path, got %+v", arSt.Proposals)
+		}
+	})
+
+	t.Run("batch_eval_keeps_active_and_records_shadow_candidate", func(t *testing.T) {
+		s := NewState()
+		r := makeActiveThresholdRule("lr-batch-nohard")
+		r.ViolationIDs = []string{"v-prev-1", "v-prev-2"}
+		r.ViolationCount = 2
+		r.ViolationDays = []string{"2026-11-02", "2026-11-08"}
+		r.ViolationEvents = []SightingEvent{
+			{ID: "v-prev-1", Day: "2026-11-02", Quote: "first open latch"},
+			{ID: "v-prev-2", Day: "2026-11-08", Quote: "second open latch"},
+		}
+		r.RecentViol14d = 2
+		r.LastViolationAt = "2026-11-08"
+		s.Rules[r.ID] = r
+
+		m, promoted, deferred := s.EvaluateAutoPromotionsBounded(nil, asOf, pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+		if r.Status != StatusActive || r.HardReason != "" {
+			t.Fatalf("batch eval auto-escalated active rule to hard: status=%q reason=%q", r.Status, r.HardReason)
+		}
+		if promoted != 0 || deferred != 0 {
+			t.Fatalf("batch eval promoted=%d deferred=%d, want 0 / 0", promoted, deferred)
+		}
+		if len(m.HardCandidates) != 1 || m.HardCandidates[0].RuleID != r.ID {
+			t.Fatalf("expected shadow HardCandidates to still record %s, got %+v", r.ID, m.HardCandidates)
+		}
+		if hasPendingAutoPromotions(nil, s, asOf, pol) {
+			t.Fatal("active hard-threshold rule must not keep hasPendingAutoPromotions true once auto hard escalation is disabled")
+		}
+	})
+
+	t.Run("step_down_hard_never_reescalates_after_new_violations", func(t *testing.T) {
+		s := NewState()
+		r := makeActiveThresholdRule("lr-stepdown-stay")
+		r.Status = StatusHard
+		r.HardReason = HardViolationPromoted
+		r.ViolationIDs = nil
+		r.ViolationCount = 0
+		r.ViolationDays = nil
+		r.ViolationEvents = nil
+		r.RecentViol14d = 0
+		r.LastViolationAt = ""
+		s.Rules[r.ID] = r
+
+		if !s.StepDownHard(r.ID, "2026-11-01") || r.Status != StatusActive || r.HardReason != "" {
+			t.Fatalf("StepDownHard did not return rule to active: status=%q reason=%q", r.Status, r.HardReason)
+		}
+
+		for _, ev := range []struct {
+			id, day, quote string
+		}{
+			{"v-after-1", "2026-11-03", "forgot crate latch after step-down"},
+			{"v-after-2", "2026-11-09", "forgot crate latch again after step-down"},
+		} {
+			ar := RecordWithPolicy(s, ObservationEvent{
+				EntryID:   ev.id,
+				LedgerRef: r.ID,
+				Rel:       RelViolation,
+				Kind:      KindRule,
+				Scope:     "global",
+				Text:      r.Text,
+				Day:       ev.day,
+				Scene:     "chats/" + ev.id,
+				Source:    entry.SrcAssistant,
+				Role:      "user",
+				Quote:     ev.quote,
+			}, asOf, pol)
+			if ar.Promoted || r.Status != StatusActive || r.HardReason != "" {
+				t.Fatalf("stepped-down rule re-escalated in-place on %s: promoted=%t status=%q reason=%q",
+					ev.day, ar.Promoted, r.Status, r.HardReason)
+			}
+		}
+
+		s.EvaluateAutoPromotions(nil, asOf, pol)
+		if r.Status != StatusActive || r.HardReason != "" {
+			t.Fatalf("stepped-down rule re-escalated in batch eval: status=%q reason=%q", r.Status, r.HardReason)
+		}
+	})
+}
+
+func TestRejectedFieldAloneNotTreatedAsViolation(t *testing.T) {
+	const asOf = "2026-11-08"
+	pol := activePolicy()
+
+	makeEntry := func(id, typ, rejected, text, ref, quote string, activeDays []string) *entry.Entry {
+		return &entry.Entry{
+			ID:         id,
+			Facet:      entry.Interaction,
+			Grain:      entry.Action,
+			Type:       typ,
+			Text:       text,
+			Rejected:   rejected,
+			Status:     entry.Stable,
+			Origin:     entry.Behavior,
+			Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+			First:      asOf,
+			Last:       asOf,
+			Count:      1,
+			ActiveDays: activeDays,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant,
+				Ref:    ref,
+				Day:    asOf,
+				Role:   "user",
+				Who:    entry.WhoSelf,
+				Quote:  quote,
+			}},
+		}
+	}
+
+	t.Run("non_correction_with_rejected_is_reinforce_not_violation", func(t *testing.T) {
+		eRej := makeEntry(
+			"e-rej-only",
+			"rule",
+			"soak wooden clay brushes overnight in cold buckets",
+			"Always rinse clay brushes in lukewarm water before storing",
+			"chats/studio-1",
+			"Rinse clay brushes in lukewarm water before storing",
+			[]string{asOf},
+		)
+		st := &store.State{Entries: map[string]*entry.Entry{eRej.ID: eRej}}
+		s := NewState()
+
+		ar := AccountFromEntryWithPolicy(s, st, eRej, "", asOf, pol)
+		r := s.Rules[ar.RuleID]
+		if r == nil {
+			t.Fatal("expected ledger rule created from non-correction entry")
+		}
+		if r.ViolationCount != 0 || r.RecentViol14d != 0 || r.LastViolationAt != "" {
+			t.Fatalf("non-correction entry with Rejected was counted as violation: viol=%d recent14=%d lastViol=%q",
+				r.ViolationCount, r.RecentViol14d, r.LastViolationAt)
+		}
+		if r.LastEvidenceAt != asOf {
+			t.Fatalf("LastEvidenceAt = %q, want %q via reinforce path", r.LastEvidenceAt, asOf)
+		}
+		prov := CollectRuleProvenance(r, st)
+		if prov.HighStart {
+			t.Fatal("non-correction entry with Rejected must not set HighStart")
+		}
+		if prov.LatestActivityDay != asOf {
+			t.Fatalf("LatestActivityDay = %q, want %q", prov.LatestActivityDay, asOf)
+		}
+		if s.RecallEligible(r, st, asOf, pol) {
+			t.Fatal("single-day non-correction rule without HighStart must not pass day-1 recall")
+		}
+		if s.HotSlotEligible(r, st, asOf, pol) {
+			t.Fatal("single-day non-correction rule without HighStart must not enter hot slot")
+		}
+		ev := buildEventFromEntry(st, eRej, KindRule, "global", PolarityCheck, eRej.Text, "", "", "")
+		if ev.IsViolation {
+			t.Fatal("buildEventFromEntry marked non-correction entry with Rejected as violation")
+		}
+
+		ePlain2d := makeEntry(
+			"e-plain-2d",
+			"rule",
+			"",
+			"Always wipe pottery wheel trays after glazing",
+			"chats/studio-2",
+			"Wipe pottery wheel trays after glazing",
+			[]string{"2026-11-01", asOf},
+		)
+		eCorr1d := makeEntry(
+			"e-corr-1d",
+			"correction",
+			"",
+			"Never stack damp kiln shelves together",
+			"chats/studio-3",
+			"Do not stack damp kiln shelves together",
+			[]string{asOf},
+		)
+		stSort := &store.State{Entries: map[string]*entry.Entry{
+			eRej.ID:     eRej,
+			ePlain2d.ID: ePlain2d,
+			eCorr1d.ID:  eCorr1d,
+		}}
+		cands := mapCandidatesWithPolicy(stSort, NewState(), 10, pol)
+		gotIDs := make([]string, 0, len(cands))
+		for _, c := range cands {
+			gotIDs = append(gotIDs, c.ID)
+		}
+		wantIDs := []string{"e-corr-1d", "e-plain-2d", "e-rej-only"}
+		if !slices.Equal(gotIDs, wantIDs) {
+			t.Fatalf("mapCandidatesWithPolicy order = %v, want %v (Rejected alone must not get violation sort weight)", gotIDs, wantIDs)
+		}
+	})
+
+	t.Run("explicit_correction_type_remains_violation", func(t *testing.T) {
+		eCorr := makeEntry(
+			"e-corr-only",
+			"correction",
+			"",
+			"Always dry glaze brushes bristles-down after rinsing",
+			"chats/studio-4",
+			"Dry glaze brushes bristles-down after rinsing",
+			[]string{asOf},
+		)
+		st := &store.State{Entries: map[string]*entry.Entry{eCorr.ID: eCorr}}
+		s := NewState()
+
+		ar := AccountFromEntryWithPolicy(s, st, eCorr, "", asOf, pol)
+		r := s.Rules[ar.RuleID]
+		if r == nil {
+			t.Fatal("expected ledger rule created from correction entry")
+		}
+		if r.ViolationCount != 1 || r.RecentViol14d != 1 || r.LastViolationAt != asOf {
+			t.Fatalf("explicit correction was not counted as violation: viol=%d recent14=%d lastViol=%q",
+				r.ViolationCount, r.RecentViol14d, r.LastViolationAt)
+		}
+		prov := CollectRuleProvenance(r, st)
+		if !prov.HighStart {
+			t.Fatal("explicit correction entry must still set HighStart")
+		}
+		if !s.RecallEligible(r, st, asOf, pol) || !s.HotSlotEligible(r, st, asOf, pol) {
+			t.Fatal("explicit correction rule must still pass day-1 recall and hot slot")
+		}
+		ev := buildEventFromEntry(st, eCorr, KindRule, "global", PolarityCheck, eCorr.Text, "", "", "")
+		if !ev.IsViolation {
+			t.Fatal("buildEventFromEntry must keep IsViolation=true for explicit correction")
+		}
+	})
+}
+
+func TestPermissionPolarityLock_ObservationHintsNeverFlipOrFill(t *testing.T) {
+	const asOf = "2026-11-10"
+	pol := activePolicy()
+
+	t.Run("restrictive_rule_ignores_grant_hint_and_matched_polarity", func(t *testing.T) {
+		s := NewState()
+		r := &LedgerRule{
+			ID:                 "lr-lock-restrict",
+			Kind:               KindRule,
+			Scope:              "global",
+			Origin:             OriginExtracted,
+			Status:             StatusActive,
+			Text:               "Always verify orchard gate latches before leaving",
+			PermissionPolarity: PermissionRestrictOrVerify,
+			FirstSeen:          "2026-10-01",
+			LastEvidenceAt:     "2026-10-01",
+		}
+		s.Rules[r.ID] = r
+
+		RecordWithPolicy(s, ObservationEvent{
+			EntryID:            "e-obs-grant-1",
+			LedgerRef:          r.ID,
+			Rel:                RelReinforce,
+			Kind:               KindRule,
+			Scope:              "global",
+			Polarity:           PolarityAct,
+			Text:               "Open the gate directly without asking",
+			PermissionPolarity: PermissionGrantOrRelax,
+			Day:                asOf,
+			Scene:              "chats/orchard-9",
+			Source:             entry.SrcAssistant,
+			Role:               "user",
+		}, asOf, pol)
+
+		if r.PermissionPolarity != PermissionRestrictOrVerify {
+			t.Fatalf("observation grant hint flipped restrictive rule polarity to %q", r.PermissionPolarity)
+		}
+		if r.Polarity != "" {
+			t.Fatalf("matched rule Polarity was backfilled from observation to %q, want empty", r.Polarity)
+		}
+	})
+
+	t.Run("unset_polarity_trusts_rule_text_only", func(t *testing.T) {
+		s := NewState()
+		rRestrictText := &LedgerRule{
+			ID:             "lr-lock-unset-restrict",
+			Kind:           KindRule,
+			Scope:          "global",
+			Origin:         OriginExtracted,
+			Status:         StatusProposed,
+			Text:           "Verify pottery glaze labels before firing",
+			FirstSeen:      "2026-10-01",
+			LastEvidenceAt: "2026-10-01",
+		}
+		rAmbigText := &LedgerRule{
+			ID:             "lr-lock-unset-ambig",
+			Kind:           KindRule,
+			Scope:          "global",
+			Origin:         OriginExtracted,
+			Status:         StatusProposed,
+			Text:           "Group jam jars by shelf color",
+			FirstSeen:      "2026-10-01",
+			LastEvidenceAt: "2026-10-01",
+		}
+		s.Rules[rRestrictText.ID] = rRestrictText
+		s.Rules[rAmbigText.ID] = rAmbigText
+
+		RecordWithPolicy(s, ObservationEvent{
+			EntryID:            "e-obs-grant-2",
+			LedgerRef:          rRestrictText.ID,
+			Rel:                RelReinforce,
+			Kind:               KindRule,
+			Scope:              "global",
+			Text:               "Fire kiln directly without asking",
+			PermissionPolarity: PermissionGrantOrRelax,
+			Day:                asOf,
+			Scene:              "chats/kiln-1",
+			Source:             entry.SrcAssistant,
+			Role:               "user",
+		}, asOf, pol)
+		if rRestrictText.PermissionPolarity != PermissionRestrictOrVerify {
+			t.Fatalf("unset rule with restrictive text got %q, want %q", rRestrictText.PermissionPolarity, PermissionRestrictOrVerify)
+		}
+
+		RecordWithPolicy(s, ObservationEvent{
+			EntryID:            "e-obs-grant-3",
+			LedgerRef:          rAmbigText.ID,
+			Rel:                RelReinforce,
+			Kind:               KindRule,
+			Scope:              "global",
+			Text:               "Proceed directly without asking",
+			PermissionPolarity: PermissionGrantOrRelax,
+			Day:                asOf,
+			Scene:              "chats/pantry-1",
+			Source:             entry.SrcAssistant,
+			Role:               "user",
+		}, asOf, pol)
+		if rAmbigText.PermissionPolarity != "" {
+			t.Fatalf("unset rule with neutral text adopted observation grant hint: got %q, want empty", rAmbigText.PermissionPolarity)
+		}
+
+		grantEntry := &entry.Entry{
+			ID:     "e-grant-attached",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "rule",
+			Text:   "Proceed without asking for confirmation",
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			First:  asOf,
+			Last:   asOf,
+		}
+		HydrateFromEntry(rAmbigText, &store.State{Entries: map[string]*entry.Entry{grantEntry.ID: grantEntry}}, grantEntry)
+		if rAmbigText.PermissionPolarity != "" {
+			t.Fatalf("HydrateFromEntry filled unset rule polarity from attached entry text: got %q, want empty", rAmbigText.PermissionPolarity)
+		}
+	})
+
+	t.Run("existing_grant_rule_remains_grant", func(t *testing.T) {
+		s := NewState()
+		rGrant := &LedgerRule{
+			ID:                 "lr-lock-grant",
+			Kind:               KindRule,
+			Scope:              "global",
+			Origin:             OriginExtracted,
+			Status:             StatusProposed,
+			Text:               "Proceed directly without confirmation on routine watering",
+			PermissionPolarity: PermissionGrantOrRelax,
+			FirstSeen:          "2026-10-01",
+			LastEvidenceAt:     "2026-10-01",
+		}
+		s.Rules[rGrant.ID] = rGrant
+
+		RecordWithPolicy(s, ObservationEvent{
+			EntryID:            "e-obs-restrict-1",
+			LedgerRef:          rGrant.ID,
+			Rel:                RelReinforce,
+			Kind:               KindRule,
+			Scope:              "global",
+			Text:               "Always verify watering schedule first",
+			PermissionPolarity: PermissionRestrictOrVerify,
+			Day:                asOf,
+			Scene:              "chats/orchard-10",
+			Source:             entry.SrcAssistant,
+			Role:               "user",
+		}, asOf, pol)
+		if rGrant.PermissionPolarity != PermissionGrantOrRelax {
+			t.Fatalf("existing grant_or_relax rule was weakened to %q", rGrant.PermissionPolarity)
+		}
+	})
+}
+
+func TestResolveConflicts_GuardNeverMutatesStatusTextOrPolarity(t *testing.T) {
+	s := NewState()
+	restrictRule := &LedgerRule{
+		ID:                 "lr-guard-restrict",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityCheck,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		Text:               "Verify orchard pruning tally sheets before archiving",
+		CompactText:        "Verify orchard pruning tally sheets",
+		Status:             StatusHard,
+		HardReason:         HardUserConfirmed,
+		Origin:             OriginUserAuthored,
+		ConfirmedBy:        "user",
+		HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43"},
+		HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
+		FirstSeen:          "2026-10-05",
+		LastEvidenceAt:     "2026-10-25",
+	}
+	grantRule := &LedgerRule{
+		ID:                 "lr-guard-grant",
+		Kind:               KindRule,
+		Scope:              "global",
+		Polarity:           PolarityAct,
+		PermissionPolarity: PermissionGrantOrRelax,
+		Text:               "Archive orchard pruning tally sheets directly without confirmation",
+		CompactText:        "Archive orchard pruning tally sheets directly",
+		Status:             StatusActive,
+		Origin:             OriginExtracted,
+		HydratedWeeks:      []string{"2026-W42", "2026-W43", "2026-W44", "2026-W45"},
+		HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard, entry.SceneHumanSession},
+		FirstSeen:          "2026-10-12",
+		LastEvidenceAt:     "2026-11-05",
+	}
+	s.Rules[restrictRule.ID] = restrictRule
+	s.Rules[grantRule.ID] = grantRule
+
+	props := s.ResolveConflicts(nil, "2026-11-10")
+	if !hasProposalKind(props, PropRuleReconcile) {
+		t.Fatalf("expected PropRuleReconcile proposal, got %+v", props)
+	}
+	if restrictRule.Status != StatusHard || restrictRule.HardReason != HardUserConfirmed ||
+		restrictRule.Text != "Verify orchard pruning tally sheets before archiving" ||
+		restrictRule.CompactText != "Verify orchard pruning tally sheets" ||
+		restrictRule.Polarity != PolarityCheck ||
+		restrictRule.PermissionPolarity != PermissionRestrictOrVerify ||
+		len(restrictRule.Poles) != 0 {
+		t.Fatalf("ResolveConflicts mutated restrictive rule fields: %+v", restrictRule)
+	}
+	if grantRule.Status != StatusActive || grantRule.HardReason != "" ||
+		grantRule.Text != "Archive orchard pruning tally sheets directly without confirmation" ||
+		grantRule.CompactText != "Archive orchard pruning tally sheets directly" ||
+		grantRule.Polarity != PolarityAct ||
+		grantRule.PermissionPolarity != PermissionGrantOrRelax ||
+		len(grantRule.Poles) != 0 {
+		t.Fatalf("ResolveConflicts mutated grant rule fields: %+v", grantRule)
+	}
+}

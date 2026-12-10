@@ -465,3 +465,71 @@ func TestMapPropagatesCancellationAndTransportErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestMapAttach_DoesNotFlipPolarityOrMarkRejectedOnlyAsViolation(t *testing.T) {
+	e := makeSyntheticEntry("e-map-rej", "Check bakery oven timers before unloading trays", entry.Behavior)
+	e.Rejected = "unload trays without checking oven timers"
+	e.Evidence = []entry.Evidence{{
+		Source: entry.SrcAssistant,
+		Ref:    "chats/bakery-1",
+		Day:    "2026-11-18",
+		Role:   "user",
+		Who:    entry.WhoSelf,
+		Quote:  "Check the oven timers before unloading trays",
+	}}
+	st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
+
+	s := NewState()
+	r := &LedgerRule{
+		ID:                 "lr-map-restrict",
+		Kind:               KindRule,
+		Scope:              "global",
+		Origin:             OriginExtracted,
+		Status:             StatusActive,
+		Text:               "Always verify bakery oven timers before unloading trays",
+		PermissionPolarity: PermissionRestrictOrVerify,
+		FirstSeen:          "2026-11-01",
+		LastEvidenceAt:     "2026-11-01",
+	}
+	s.Rules[r.ID] = r
+
+	var sawIsViolation bool
+	m := &rawMapModel{fn: func(_ context.Context, _ int, _ model.Request, in mapInput) (string, error) {
+		if len(in.Candidates) != 1 {
+			return "", fmt.Errorf("expected 1 candidate, got %d", len(in.Candidates))
+		}
+		sawIsViolation = in.Candidates[0].IsViolation
+		out := mapOutput{
+			Mappings: []mapAssignment{{
+				EntryID:            e.ID,
+				Action:             "attach",
+				RuleID:             r.ID,
+				Rel:                RelReinforce,
+				PermissionPolarity: PermissionGrantOrRelax,
+			}},
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	}}
+
+	res, err := Map(context.Background(), st, s, MapOptions{
+		Model:   m,
+		Lang:    "en",
+		AsOfDay: "2026-11-20",
+	})
+	if err != nil {
+		t.Fatalf("Map failed: %v", err)
+	}
+	if res.Attached != 1 {
+		t.Fatalf("expected 1 attached entry, got %+v", res)
+	}
+	if sawIsViolation {
+		t.Fatal("map candidate with non-correction Type and Rejected field was marked IsViolation=true")
+	}
+	if r.PermissionPolarity != PermissionRestrictOrVerify {
+		t.Fatalf("map attach grant hint flipped restrictive rule polarity to %q", r.PermissionPolarity)
+	}
+	if r.ViolationCount != 0 {
+		t.Fatalf("non-correction attach incremented ViolationCount to %d", r.ViolationCount)
+	}
+}

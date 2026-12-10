@@ -240,3 +240,62 @@ func TestEntityVersions_AppendIdempotentTornTailAndAsOf(t *testing.T) {
 		}
 	}
 }
+
+func TestViolationRouteV07AndClassLeaf_IgnoreRejectedFieldAlone(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	st.Entries["i-act-rej-only"] = &entry.Entry{
+		ID:       "i-act-rej-only",
+		Facet:    entry.Interaction,
+		Grain:    entry.Action,
+		Type:     "rule",
+		Status:   entry.Stable,
+		Text:     "Always stir jam slowly before jarring",
+		Rejected: "boil jam uncovered at high heat",
+		Evidence: []entry.Evidence{
+			v07Ev("2026-11-03", entry.SrcAssistant, "chats/kitchen-1", "stir jam slowly before jarring"),
+			v07Ev("2026-11-12", entry.SrcAssistant, "chats/kitchen-2", "keep stirring slowly before filling jars"),
+			v07Ev("2026-11-25", entry.SrcAssistant, "chats/kitchen-3", "slow stir before jarring every batch"),
+		},
+	}
+	st.Entries["i-act-corr"] = &entry.Entry{
+		ID:     "i-act-corr",
+		Facet:  entry.Interaction,
+		Grain:  entry.Action,
+		Type:   "correction",
+		Status: entry.Stable,
+		Text:   "Always skim foam off simmering plum jam",
+		Evidence: []entry.Evidence{
+			v07Ev("2026-11-15", entry.SrcAssistant, "chats/kitchen-4", "you forgot to skim the foam"),
+		},
+	}
+	st.Entries["i-cls-rej"] = &entry.Entry{
+		ID:      "i-cls-rej",
+		Facet:   entry.Interaction,
+		Grain:   entry.Class,
+		Type:    "rule",
+		Status:  entry.Stable,
+		Text:    "Jam simmering habits",
+		Members: []string{"i-act-rej-only", "i-act-corr"},
+	}
+
+	if events, days, pass := ViolationRouteV07(st, []string{"i-act-rej-only"}, "2026-11-30"); len(events) != 0 || days != 0 || pass {
+		t.Fatalf("non-correction entry with Rejected counted in ViolationRouteV07: events=%d days=%d pass=%t", len(events), days, pass)
+	}
+	if events, days, _ := ViolationRouteV07(st, []string{"i-act-corr"}, "2026-11-30"); len(events) != 1 || days != 1 {
+		t.Fatalf("explicit correction entry missed in ViolationRouteV07: events=%d days=%d", len(events), days)
+	}
+
+	seenCorr := map[string]bool{}
+	visitClassMemberLeaves(st, st.Entries["i-cls-rej"], func(q classLeafQuote) bool {
+		if q.IsCorr {
+			seenCorr[q.LeafID] = true
+		}
+		return true
+	})
+	if seenCorr["i-act-rej-only"] {
+		t.Fatal("hot class leaf with non-correction Type and Rejected field marked IsCorr=true")
+	}
+	if !seenCorr["i-act-corr"] {
+		t.Fatal("hot class leaf with Type=correction must remain IsCorr=true")
+	}
+}

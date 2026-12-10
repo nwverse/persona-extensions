@@ -543,3 +543,93 @@ func TestAbstractAndOwnedCandidatesIncluded(t *testing.T) {
 		t.Fatalf("expected user-owned principle in core_owned cluster, got %+v", batches)
 	}
 }
+
+func TestContractHard_OnlyUserConfirmedAndIgnoresRejectedFieldAlone(t *testing.T) {
+	t.Run("correction_days_and_cues_without_user_confirmation_not_hard", func(t *testing.T) {
+		e := &entry.Entry{
+			ID:     "e-corr-cue",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "correction",
+			Text:   "never pick unripe plums from the south orchard",
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			First:  "2026-10-10",
+			Last:   "2026-10-15",
+			Count:  4,
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "以后一律不要摘青李子"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-2", Day: "2026-10-11", Who: entry.WhoSelf, Quote: "说了别摘青李子"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-3", Day: "2026-10-13", Who: entry.WhoSelf, Quote: "禁止摘青李子"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-4", Day: "2026-10-15", Who: entry.WhoSelf, Quote: "再强调一遍别摘青李子"},
+			},
+		}
+		st := state(e)
+		hard, viols := contractHard(st, []string{e.ID}, "")
+		if hard {
+			t.Fatalf("correction days and cue hits without user confirmation must not mark contract hard (viols=%d)", viols)
+		}
+		if viols != 4 {
+			t.Fatalf("expected 4 correction days, got %d", viols)
+		}
+	})
+
+	t.Run("user_confirmed_remains_hard", func(t *testing.T) {
+		eSelf := &entry.Entry{
+			ID:     "e-self-hard",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "rule",
+			Text:   "Always weigh apricot baskets before loading the cart",
+			Status: entry.Stable,
+			Origin: entry.SelfReport,
+			First:  "2026-10-10",
+			Last:   "2026-10-10",
+		}
+		eMarked := &entry.Entry{
+			ID:       "e-verdict-hard",
+			Facet:    entry.Interaction,
+			Grain:    entry.Action,
+			Type:     "rule",
+			Text:     "Always latch the greenhouse shutters before dusk",
+			Status:   entry.Stable,
+			Origin:   entry.Behavior,
+			First:    "2026-10-10",
+			Last:     "2026-10-10",
+			Verdicts: []entry.Verdict{{Mark: "right", By: "user"}},
+		}
+		st := state(eSelf, eMarked)
+		if hard, _ := contractHard(st, []string{eSelf.ID}, ""); !hard {
+			t.Fatal("user self-reported contract must remain hard")
+		}
+		if hard, _ := contractHard(st, []string{eMarked.ID}, ""); !hard {
+			t.Fatal("user-confirmed contract verdict must remain hard")
+		}
+	})
+
+	t.Run("non_correction_with_rejected_field_zero_violations", func(t *testing.T) {
+		e := &entry.Entry{
+			ID:       "e-rej-rule",
+			Facet:    entry.Interaction,
+			Grain:    entry.Action,
+			Type:     "rule",
+			Text:     "Always rinse clay bowls before stacking",
+			Rejected: "stack unwashed clay bowls overnight",
+			Status:   entry.Stable,
+			Origin:   entry.Behavior,
+			First:    "2026-10-10",
+			Last:     "2026-10-13",
+			Count:    3,
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/studio-1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "rinse clay bowls first"},
+				{Source: entry.SrcAssistant, Ref: "chats/studio-2", Day: "2026-10-11", Who: entry.WhoSelf, Quote: "rinse clay bowls before stacking"},
+				{Source: entry.SrcAssistant, Ref: "chats/studio-3", Day: "2026-10-13", Who: entry.WhoSelf, Quote: "always rinse clay bowls"},
+			},
+		}
+		st := state(e)
+		hard, viols := contractHard(st, []string{e.ID}, "")
+		if hard || viols != 0 {
+			t.Fatalf("non-correction entry with Rejected got hard=%t viols=%d, want false / 0", hard, viols)
+		}
+	})
+}

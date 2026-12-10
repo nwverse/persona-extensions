@@ -50,3 +50,63 @@ func TestContractViolationsWindowAndRate(t *testing.T) {
 		t.Fatalf("unexpected fast_hot stat: %+v", got[1])
 	}
 }
+
+func TestContractViolations_IgnoresNonCorrectionWithRejectedField(t *testing.T) {
+	eRejOnly := &entry.Entry{
+		ID:       "e-rej-only",
+		Facet:    entry.Interaction,
+		Grain:    entry.Action,
+		Type:     "rule",
+		Text:     "Always dry painted bookends on wire racks",
+		Rejected: "lay wet bookends flat on newspaper",
+		Status:   entry.Stable,
+		Origin:   entry.Behavior,
+		First:    "2026-11-28",
+		Last:     "2026-12-03",
+		Count:    2,
+		Tagged:   true,
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcAssistant, Ref: "chats/craft-1", Day: "2026-11-28", Who: entry.WhoSelf, Quote: "dry bookends on wire racks"},
+			{Source: entry.SrcAssistant, Ref: "chats/craft-2", Day: "2026-12-03", Who: entry.WhoSelf, Quote: "use wire racks for wet bookends"},
+		},
+	}
+	eCorr := &entry.Entry{
+		ID:     "e-corr-only",
+		Facet:  entry.Interaction,
+		Grain:  entry.Action,
+		Type:   "correction",
+		Text:   "Always close varnish tins tightly after brushing",
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		First:  "2026-12-02",
+		Last:   "2026-12-02",
+		Count:  1,
+		Tagged: true,
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcAssistant, Ref: "chats/craft-3", Day: "2026-12-02", Who: entry.WhoSelf, Quote: "you left the varnish tin open again"},
+		},
+	}
+	st := state(eRejOnly, eCorr)
+	s := newState()
+	s.Patterns["ov:c-rej"] = &Pattern{
+		ID:          "ov:c-rej",
+		Facet:       string(entry.Interaction),
+		Kind:        KindContract,
+		Lifecycle:   Core,
+		Text:        "Always dry painted bookends on wire racks",
+		EvidenceIDs: []string{eRejOnly.ID},
+	}
+	s.Patterns["ov:c-corr"] = &Pattern{
+		ID:          "ov:c-corr",
+		Facet:       string(entry.Interaction),
+		Kind:        KindContract,
+		Lifecycle:   Core,
+		Text:        "Always close varnish tins tightly after brushing",
+		EvidenceIDs: []string{eCorr.ID},
+	}
+
+	got := ContractViolations(st, s, "2026-11-26", "2026-12-10", 50)
+	if len(got) != 1 || got[0].ID != "ov:c-corr" || got[0].Recurrences != 1 {
+		t.Fatalf("expected only explicit correction contract ov:c-corr (recurrences=1), got %+v", got)
+	}
+}
