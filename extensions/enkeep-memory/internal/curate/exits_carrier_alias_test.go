@@ -46,7 +46,7 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 				}},
 			},
 		}
-		c.St.S.Exits = &entry.Exits{Projects: []entry.KBProject{{ID: project, Name: "Orchard"}}}
+		c.St.S.Exits = &entry.Exits{Projects: []entry.KBProject{{ID: project, Name: project}}}
 		ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 			At: "2026-12-10T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: oldID,
 			Dimension: settle.CorrectionDimensionPlace,
@@ -75,7 +75,14 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 		}
 		raw, err := os.ReadFile(filepath.Join(c.St.Dir, "agent", "projects", project+".md"))
 		if err != nil {
-			t.Fatalf("read project exit: %v", err)
+			var files []string
+			_ = filepath.WalkDir(c.St.Dir, func(path string, d os.DirEntry, walkErr error) error {
+				if walkErr == nil && !d.IsDir() {
+					files = append(files, strings.TrimPrefix(path, c.St.Dir+string(os.PathSeparator)))
+				}
+				return nil
+			})
+			t.Fatalf("read project exit: %v; files=%v", err, files)
 		}
 		return string(raw)
 	}
