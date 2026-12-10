@@ -125,6 +125,9 @@ func TestAliasCacheHitsAcrossEquivalentShallowStateCopies(t *testing.T) {
 	}
 	builds := a.memCache.aliasBuilds
 	secondSame := a.claimsInputForState(stH.S)
+	if len(secondSame.Source.CarrierAliases[newEntry.ID]) == 0 {
+		t.Fatalf("same input lost aliases: %+v", secondSame.Source.CarrierAliases)
+	}
 	if a.memCache.aliasBuilds != builds {
 		t.Fatalf("same input rebuilt aliases: builds %d -> %d", builds, a.memCache.aliasBuilds)
 	}
