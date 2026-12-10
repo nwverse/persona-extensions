@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -53,10 +54,17 @@ func TestCarrierTargetsSharedPredicatesParity(t *testing.T) {
 			EvidenceIDs: []string{"synth-ev"}, ScenesCount: 3, SourcesCount: 3, UniqueQuotes: 3, LastEvidence: "2026-12-06",
 		},
 		"ov:cat1": {
-			ID: "ov:cat1", Facet: string(entry.Workflow), Kind: overview.KindPrinciple,
-			Lifecycle: overview.Core, Text: "Archive greenhouse pump logs weekly.",
-			Categories: []string{"greenhouse"},
-			EvidenceIDs: []string{"synth-ev"}, ScenesCount: 3, SourcesCount: 3, UniqueQuotes: 3, LastEvidence: "2026-12-06",
+			ID:           "ov:cat1",
+			Facet:        string(entry.Workflow),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "Archive greenhouse pump logs weekly.",
+			Categories:   []string{"greenhouse"},
+			EvidenceIDs:  []string{"synth-ev"},
+			ScenesCount:  3,
+			SourcesCount: 3,
+			UniqueQuotes: 3,
+			LastEvidence: "2026-12-06",
 		},
 		"ov:reconciled": {
 			ID: "ov:reconciled", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
@@ -136,5 +144,103 @@ func TestCarrierTargetsSharedPredicatesParity(t *testing.T) {
 		if !ok || base != tc.want || hasCls != tc.wantCls {
 			t.Fatalf("parseOverviewCarrierID(%q) = (%q,%v,%v), want (%q,%v,true)", tc.in, base, hasCls, ok, tc.want, tc.wantCls)
 		}
+	}
+}
+
+func TestResolveCarrierTransitionsAndAliases(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"synth-ev1": {ID: "synth-ev1", Status: entry.Stable, Text: "Backing one."},
+		"synth-ev2": {ID: "synth-ev2", Status: entry.Stable, Text: "Backing two."},
+	}}
+	ovSt := overview.ExitStateFor(st, false)
+
+	ls := ledger.NewState()
+	ls.Rules["lr-live"] = &ledger.LedgerRule{ID: "lr-live", Status: ledger.StatusActive, EvidenceIDs: []string{"synth-ev1", "synth-ev2"}}
+	ls.Rules["lr-pred-a"] = &ledger.LedgerRule{ID: "lr-pred-a", Status: ledger.StatusRetired, MergedInto: "lr-live", EvidenceIDs: []string{"synth-ev1"}}
+	ls.Rules["lr-pred-b"] = &ledger.LedgerRule{ID: "lr-pred-b", Status: ledger.StatusRetired, MergedInto: "lr-live", EvidenceIDs: []string{"synth-ev2"}}
+	ls.Rules["lr-solo-live"] = &ledger.LedgerRule{ID: "lr-solo-live", Status: ledger.StatusActive, EvidenceIDs: []string{"synth-ev1"}}
+	ls.Rules["lr-c1"] = &ledger.LedgerRule{ID: "lr-c1", Status: ledger.StatusRetired, MergedInto: "lr-c2", EvidenceIDs: []string{"synth-ev1"}}
+	ls.Rules["lr-c2"] = &ledger.LedgerRule{ID: "lr-c2", Status: ledger.StatusRetired, MergedInto: "lr-c3", EvidenceIDs: []string{"synth-ev1"}}
+	ls.Rules["lr-c3"] = &ledger.LedgerRule{ID: "lr-c3", Status: ledger.StatusRetired, MergedInto: "lr-solo-live", EvidenceIDs: []string{"synth-ev1"}}
+	ls.Rules["lr-cyc-a"] = &ledger.LedgerRule{ID: "lr-cyc-a", Status: ledger.StatusRetired, MergedInto: "lr-cyc-b", EvidenceIDs: []string{"synth-ev1"}}
+	ls.Rules["lr-cyc-b"] = &ledger.LedgerRule{ID: "lr-cyc-b", Status: ledger.StatusRetired, MergedInto: "lr-cyc-a", EvidenceIDs: []string{"synth-ev1"}}
+
+	ov := &overview.State{Patterns: map[string]*overview.Pattern{
+		"ov:pat1": {
+			ID:           "ov:pat1",
+			Facet:        string(entry.Interaction),
+			Kind:         overview.KindPrinciple,
+			RuleType:     entry.LedgerKindGuardrail,
+			Lifecycle:    overview.Core,
+			Text:         "Never assume silence means approval.",
+			EvidenceIDs:  []string{"synth-ev1"},
+			ScenesCount:  3,
+			SourcesCount: 3,
+			UniqueQuotes: 3,
+			LastEvidence: "2026-12-06",
+		},
+		"ov:mixed": {
+			ID:          "ov:mixed",
+			Facet:       string(entry.Interaction),
+			Kind:        overview.KindPrinciple,
+			Lifecycle:   overview.Retired,
+			Reason:      "reconciled: merged into ov:pat1",
+			EvidenceIDs: []string{"synth-ev1"},
+		},
+		"ov:cat1": {
+			ID:           "ov:cat1",
+			Facet:        string(entry.Workflow),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "Archive greenhouse pump logs weekly.",
+			Categories:   []string{"greenhouse"},
+			EvidenceIDs:  []string{"synth-ev1"},
+			ScenesCount:  3,
+			SourcesCount: 3,
+			UniqueQuotes: 3,
+			LastEvidence: "2026-12-06",
+		},
+	}}
+	src := offlineExitSources{Ledger: ls, Overview: ov}
+
+	log := []settle.ApplicabilityLogEvent{
+		{Group: "lr-pred-a"},
+		{Group: "lr-c1"},
+		{Group: "lr-cyc-a"},
+		{Group: "ov:pattern:mixed"},
+		{Group: "ov:pattern:pat1"},
+		{Group: "ov:cat:garden:cat1"},
+		{Group: "does-not-exist"},
+	}
+	trs, aliases := resolveCarrierTransitionsAndAliases(log, st, ovSt, src, settle.DefaultCorrectionGroupID)
+	if _, hasMissing := trs["does-not-exist"]; hasMissing {
+		t.Fatalf("missing group must not enter CarrierTransitions: %+v", trs["does-not-exist"])
+	}
+	if tr := trs["lr-pred-a"]; tr.Reason != "merged" || tr.Successor != "lr-live" || !tr.HasMergeHop || tr.OtherMergedSources != 2 {
+		// 1 sibling predecessor (lr-pred-b) + 1 extra backing entry (synth-ev2) = 2.
+		t.Fatalf("lr-pred-a transition = %+v, want merged -> lr-live with OtherMergedSources=2", tr)
+	}
+	if tr := trs["lr-c1"]; tr.Reason != "merged" || tr.Successor != "lr-solo-live" || !tr.HasMergeHop || tr.OtherMergedSources != 0 {
+		t.Fatalf("lr-c1 3-hop solo chain = %+v, want OtherMergedSources=0", tr)
+	}
+	if tr := trs["lr-cyc-a"]; !tr.ChainBroken || tr.Reason != "merge_cycle" || tr.Successor != "" {
+		t.Fatalf("lr-cyc-a = %+v, want broken merge_cycle with empty successor", tr)
+	}
+	// Mixed merge + class change (ov:pattern:mixed -> ov:guardrail:pat1) must use CorrectionAliasMerged.
+	if tr := trs["ov:pattern:mixed"]; tr.Reason != "merged" || tr.Successor != "ov:guardrail:pat1" || !tr.HasMergeHop {
+		t.Fatalf("ov:pattern:mixed = %+v, want merged -> ov:guardrail:pat1 with HasMergeHop=true", tr)
+	}
+	wantPat1Aliases := []settle.CorrectionAlias{
+		{From: "ov:pattern:mixed", Kind: settle.CorrectionAliasMerged},
+		{From: "ov:pattern:pat1", Kind: settle.CorrectionAliasOneToOne},
+	}
+	if !slices.Equal(aliases["ov:guardrail:pat1"], wantPat1Aliases) {
+		t.Fatalf("aliases[ov:guardrail:pat1] = %+v, want %+v", aliases["ov:guardrail:pat1"], wantPat1Aliases)
+	}
+	wantCatAliases := []settle.CorrectionAlias{
+		{From: "ov:cat:garden:cat1", Kind: settle.CorrectionAliasOneToOne},
+	}
+	if !slices.Equal(aliases["ov:cat:greenhouse:cat1"], wantCatAliases) {
+		t.Fatalf("aliases[ov:cat:greenhouse:cat1] = %+v, want %+v", aliases["ov:cat:greenhouse:cat1"], wantCatAliases)
 	}
 }

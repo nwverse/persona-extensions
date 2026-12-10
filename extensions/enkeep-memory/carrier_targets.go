@@ -6,9 +6,11 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -44,6 +46,7 @@ type carrierTarget struct {
 	successorLive    bool
 	mergeChainBroken bool
 	hasMergeHop      bool
+	hasExitClass     bool
 	refuse           string
 }
 
@@ -71,12 +74,14 @@ func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSourc
 					origBackingIDs: []string{id},
 				}
 			}
+			origBacking := entryBackingIDs(e)
 			if strings.TrimSpace(e.MergedInto) != "" {
 				target, live, broken := walkEntryMergeChain(lookup, id, e.MergedInto)
 				if broken != "" {
 					return carrierTarget{
 						id:               id,
 						kind:             carrierTargetEntry,
+						origBackingIDs:   origBacking,
 						skipReason:       broken,
 						transitionReason: broken,
 						mergeChainBroken: true,
@@ -86,6 +91,7 @@ func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSourc
 				return carrierTarget{
 					id:               id,
 					kind:             carrierTargetEntry,
+					origBackingIDs:   origBacking,
 					skipReason:       "merged",
 					transitionReason: "merged",
 					mergedInto:       target,
@@ -94,7 +100,13 @@ func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSourc
 				}
 			}
 			reason := inactiveEntryReason(e)
-			return carrierTarget{id: id, kind: carrierTargetEntry, skipReason: reason, transitionReason: reason}
+			return carrierTarget{
+				id:               id,
+				kind:             carrierTargetEntry,
+				origBackingIDs:   origBacking,
+				skipReason:       reason,
+				transitionReason: reason,
+			}
 		}
 	}
 	if isPortraitCarrierID(id, src.Portrait) {
@@ -164,6 +176,7 @@ func resolveCarrierTarget(id string, st, ovSt *store.State, src offlineExitSourc
 				transitionReason: trReason,
 				mergedInto:       wantExitID,
 				successorLive:    len(backing) > 0,
+				hasExitClass:     hasExitClass,
 				refuse:           fmt.Sprintf("overview carrier %q does not match its runtime exit ID %q (use the exported exit ID with its exit class)", id, wantExitID),
 			}
 		}
@@ -263,6 +276,257 @@ func collectActiveCarrierGroups(st, ovSt *store.State, src offlineExitSources) m
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+// resolveCarrierTransitionsAndAliases inspects only the distinct group keys
+// present in log and resolves every inactive, transitioned, or broken-chain
+// entry/carrier through resolveCarrierTarget. It is the single constructor
+// shared by offline exit-audit and online runtime alias resolution.
+//
+// Broken merge chains (cycles or > maxCarrierMergeHops hops) produce a
+// ChainBroken transition with empty Successor and NEVER produce a runtime alias.
+// Zero-transition logs return (nil, nil) without scanning full state maps.
+func resolveCarrierTransitionsAndAliases(
+	log []settle.ApplicabilityLogEvent,
+	st, ovSt *store.State,
+	src offlineExitSources,
+	groupOf func(string) string,
+) (map[string]exitaudit.CarrierTransition, map[string][]settle.CorrectionAlias) {
+	if len(log) == 0 {
+		return nil, nil
+	}
+	seenGroups := map[string]bool{}
+	var groups []string
+	for _, ev := range log {
+		g := strings.TrimSpace(ev.Group)
+		if g == "" || seenGroups[g] {
+			continue
+		}
+		seenGroups[g] = true
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+
+	var transitions map[string]exitaudit.CarrierTransition
+	var aliasByTarget map[string]map[string]settle.CorrectionAliasKind
+
+	for _, g := range groups {
+		tgt := resolveCarrierTarget(g, st, ovSt, src)
+		if tgt.isActive() {
+			continue
+		}
+		if tgt.skipReason == "missing" {
+			continue
+		}
+		if tgt.refuse != "" && (tgt.transitionReason == "" || (tgt.kind == carrierTargetOverview && !tgt.hasExitClass)) {
+			continue
+		}
+		reason := tgt.transitionReason
+		if reason == "" {
+			reason = tgt.skipReason
+		}
+		tr := exitaudit.CarrierTransition{
+			Reason:      reason,
+			OrigBacking: tgt.origBackingIDs,
+			ChainBroken: tgt.mergeChainBroken,
+			HasMergeHop: tgt.hasMergeHop,
+		}
+		if !tgt.mergeChainBroken && tgt.successorLive && strings.TrimSpace(tgt.mergedInto) != "" {
+			succ := strings.TrimSpace(tgt.mergedInto)
+			tr.Successor = succ
+			if tgt.hasMergeHop {
+				tr.OtherMergedSources = countOtherMergedSources(tgt, succ, st, ovSt, src)
+			}
+			fromGroup := settle.ApplicabilityGroupOf(g, groupOf)
+			toGroup := settle.ApplicabilityGroupOf(succ, groupOf)
+			if fromGroup != "" && toGroup != "" && fromGroup != toGroup {
+				kind := settle.CorrectionAliasOneToOne
+				if tgt.hasMergeHop {
+					kind = settle.CorrectionAliasMerged
+				}
+				if aliasByTarget == nil {
+					aliasByTarget = map[string]map[string]settle.CorrectionAliasKind{}
+				}
+				if aliasByTarget[toGroup] == nil {
+					aliasByTarget[toGroup] = map[string]settle.CorrectionAliasKind{}
+				}
+				if prev, exists := aliasByTarget[toGroup][fromGroup]; !exists || prev == settle.CorrectionAliasOneToOne {
+					aliasByTarget[toGroup][fromGroup] = kind
+				}
+			}
+		}
+		if transitions == nil {
+			transitions = map[string]exitaudit.CarrierTransition{}
+		}
+		transitions[g] = tr
+	}
+
+	if len(aliasByTarget) == 0 {
+		return transitions, nil
+	}
+	aliases := make(map[string][]settle.CorrectionAlias, len(aliasByTarget))
+	for toGroup, froms := range aliasByTarget {
+		list := make([]settle.CorrectionAlias, 0, len(froms))
+		for fromGroup, kind := range froms {
+			list = append(list, settle.CorrectionAlias{From: fromGroup, Kind: kind})
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].From != list[j].From {
+				return list[i].From < list[j].From
+			}
+			return list[i].Kind < list[j].Kind
+		})
+		aliases[toGroup] = list
+	}
+	return transitions, aliases
+}
+
+// countOtherMergedSources counts other predecessors (outside tgt's own merge
+// chain) that also merged into succ, plus distinct backing entries on succ not
+// present in tgt.origBackingIDs.
+func countOtherMergedSources(tgt carrierTarget, succ string, st, ovSt *store.State, src offlineExitSources) int {
+	otherPreds := 0
+	switch tgt.kind {
+	case carrierTargetLedger:
+		if src.Ledger != nil {
+			chain := ledgerMergeChainMembers(src.Ledger, tgt.id)
+			for id, r := range src.Ledger.Rules {
+				if r == nil || chain[id] || strings.TrimSpace(r.MergedInto) == "" {
+					continue
+				}
+				target, live, broken := walkLedgerMergeChain(st, src.Ledger, id, r.MergedInto)
+				if broken == "" && live && target == succ {
+					otherPreds++
+				}
+			}
+		}
+	case carrierTargetOverview:
+		if src.Overview != nil {
+			startBase, _, valid := parseOverviewCarrierID(tgt.id)
+			if valid {
+				chain := overviewMergeChainMembers(src.Overview, startBase)
+				for id, p := range src.Overview.Patterns {
+					if p == nil || chain[id] || p.Lifecycle != overview.Retired {
+						continue
+					}
+					next := extractOverviewMergeTarget(p.Reason)
+					if next == "" {
+						continue
+					}
+					target, live, broken := walkOverviewMergeChain(st, ovSt, src.Overview, id, next)
+					if broken == "" && live && target == succ {
+						otherPreds++
+					}
+				}
+			}
+		}
+	case carrierTargetEntry:
+		lookup := store.EntryLookup(st)
+		if lookup != nil && st != nil {
+			chain := entryMergeChainMembers(lookup, tgt.id)
+			for id, e := range st.Entries {
+				if e == nil || chain[id] || strings.TrimSpace(e.MergedInto) == "" {
+					continue
+				}
+				target, live, broken := walkEntryMergeChain(lookup, id, e.MergedInto)
+				if broken == "" && live && target == succ {
+					otherPreds++
+				}
+			}
+		}
+	}
+
+	extraBacking := 0
+	succTgt := resolveCarrierTarget(succ, st, ovSt, src)
+	if len(succTgt.origBackingIDs) > 0 {
+		origSet := make(map[string]bool, len(tgt.origBackingIDs))
+		for _, id := range tgt.origBackingIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				origSet[id] = true
+			}
+		}
+		for _, id := range succTgt.origBackingIDs {
+			if id = strings.TrimSpace(id); id != "" && !origSet[id] {
+				extraBacking++
+			}
+		}
+	}
+	return otherPreds + extraBacking
+}
+
+func ledgerMergeChainMembers(s *ledger.State, startID string) map[string]bool {
+	seen := map[string]bool{startID: true}
+	cur := startID
+	for hop := 0; hop < maxCarrierMergeHops; hop++ {
+		r := s.Rules[cur]
+		if r == nil {
+			break
+		}
+		next := strings.TrimSpace(r.MergedInto)
+		if next == "" || seen[next] {
+			break
+		}
+		seen[next] = true
+		cur = next
+	}
+	return seen
+}
+
+func overviewMergeChainMembers(s *overview.State, startBaseID string) map[string]bool {
+	seen := map[string]bool{startBaseID: true}
+	cur := startBaseID
+	for hop := 0; hop < maxCarrierMergeHops; hop++ {
+		p := s.Patterns[cur]
+		if p == nil || p.Lifecycle != overview.Retired {
+			break
+		}
+		next := extractOverviewMergeTarget(p.Reason)
+		if next == "" || seen[next] {
+			break
+		}
+		seen[next] = true
+		cur = next
+	}
+	return seen
+}
+
+func entryMergeChainMembers(lookup func(string) *entry.Entry, startID string) map[string]bool {
+	seen := map[string]bool{startID: true}
+	cur := startID
+	for hop := 0; hop < maxCarrierMergeHops; hop++ {
+		e := lookup(cur)
+		if e == nil {
+			break
+		}
+		next := strings.TrimSpace(e.MergedInto)
+		if next == "" || seen[next] {
+			break
+		}
+		seen[next] = true
+		cur = next
+	}
+	return seen
+}
+
+func entryBackingIDs(e *entry.Entry) []string {
+	if e == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	add(e.ID)
+	for _, mid := range e.Members {
+		add(mid)
 	}
 	return out
 }
