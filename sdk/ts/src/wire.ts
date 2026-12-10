@@ -17,6 +17,8 @@ export interface Manifest {
    * from packaged and runtime manifests for compatibility.
    */
   icon?: "assets/icon.png";
+  /** Open category ids for the capability catalog, in primary-first order. Omit to classify by contributions. */
+  categories?: string[];
   /**
    * What the market shows and searches (docs "Extension market"): at most 16, each 1 to 24 characters. Packages and
    * indexes carry the manifest without them (hubs before tags refuse an unknown field); the index entry carries them
@@ -12474,11 +12476,14 @@ export interface MCPToolDescribeResult {
  * error.code of the style calls besides permission_denied (data {scope: "style.read"} or {scope: "style.write"}) and
  * invalid_params: tone_conflict (two bindings at one level could match one place, or the proposal's base is not the
  * current revision: read style.current and propose again); tone_invalid (a card or binding broke a rule: an unknown
- * value, a card a binding names that does not exist, a name used twice, text over its limit); not_found
- * (style.proposal: no such approval); assistant_offline (the manager is away: try again).
+ * value, a card a binding names that does not exist, a name used twice, text over its limit, a control or invisible
+ * character); tone_too_large (the owner's confirmation card could not show the whole change, more than 30000
+ * characters: propose it in smaller parts); tone_busy (two proposals of this extension already wait for the owner,
+ * all extensions' proposals together reached their limit, or the owner declined one of its proposals within the last
+ * hour: try later); not_found (style.proposal: no such approval); assistant_offline (the manager is away: try again).
  */
-export type StyleErrorCode = "tone_conflict" | "tone_invalid" | "not_found" | "assistant_offline" | (string & {});
-export const STYLE_ERROR_CODES = ["tone_conflict", "tone_invalid", "not_found", "assistant_offline"] as const;
+export type StyleErrorCode = "tone_conflict" | "tone_invalid" | "tone_too_large" | "tone_busy" | "not_found" | "assistant_offline" | (string & {});
+export const STYLE_ERROR_CODES = ["tone_conflict", "tone_invalid", "tone_too_large", "tone_busy", "not_found", "assistant_offline"] as const;
 
 /**
  * A card's id; it stays the same across the card's versions.
@@ -12773,8 +12778,10 @@ export function parseStyleProposalState(raw: string): StyleProposalState | Unkno
 
 /**
  * The facts a setting is derived from when the place names none; each may be unknown, and an unknown one never makes
- * a setting more casual. Thresholds: more than 10 members (the owner included) is large_group; familiar needs the
- * owner to have written in the chat on at least 3 of the last 30 days (5 when the reach is unknown).
+ * a setting more casual than any known value of it would. Only a chat whose reach is internal can be familiar or
+ * large_group: an unknown reach is public_professional, as an external one is. Thresholds: more than 10 members (the
+ * owner included) is large_group; familiar needs the owner to have written in the chat on at least 3 of the last 30
+ * days.
  */
 export interface StyleSignals {
   chat?: StyleChatShape;

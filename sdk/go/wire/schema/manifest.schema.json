@@ -36,6 +36,11 @@
         "homepage": {"type": "string",
           "pattern": "^https://([A-Za-z0-9._~!$&'()*+,;=:%@-]*@)?[^\\x00-\\x20\\x7f/?#@\\\\^`{|}]+([/?#][^\\x00-\\x1f\\x7f]*)?$"},
         "icon": {"type": "string", "const": "assets/icon.png", "description": "Source-only square PNG artwork: 256–4096 pixels, at most 2 MiB. Catalog entry icon carries this path; strip it from packaged and runtime manifests for compatibility."},
+        "categories": {
+          "description": "Open category ids for the capability catalog, in primary-first order. Omit to classify by contributions.",
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$"}
+        },
         "tags": {
           "description": "What the market shows and searches (docs \"Extension market\"): at most 16, each 1 to 24 characters. Packages and indexes carry the manifest without them (hubs before tags refuse an unknown field); the index entry carries them instead.",
           "type": "array", "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 24}
