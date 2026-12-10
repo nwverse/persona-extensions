@@ -1254,7 +1254,7 @@ func TestRunCarrierTransitionsBrokenOrphanedReimportAndDualModeRegression(t *tes
 	}
 	var sawMergeCand, sawClassCand bool
 	for _, c := range okRep.Log.ReimportCandidates {
-		if c.By != settle.ApplicabilityByUser {
+		if c.By != string(settle.ApplicabilityByUser) {
 			t.Fatalf("merge/transition re-import candidate must be a user exclusion only: %+v", c)
 		}
 		switch c.OldGroup {

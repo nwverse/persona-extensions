@@ -298,7 +298,7 @@ func TestStaticExitAttacherUsesSharedResolver(t *testing.T) {
 		t.Fatalf("static exit source has no alias: %+v", src.CarrierAliases)
 	}
 	corrs := idx.SelectWithAliases(newEntry.ID, settle.DefaultCorrectionGroupID, src.CarrierAliases)
-	if len(corrs) != 1 || corrs[0].Event.Group != oldEntry.ID {
+	if len(corrs) != 1 || corrs[0].Event.ID != log[0].ID {
 		t.Fatalf("static exit inherited corrections = %+v, want the old-group exclusion", corrs)
 	}
 }
