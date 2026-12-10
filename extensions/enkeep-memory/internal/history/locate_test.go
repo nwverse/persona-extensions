@@ -806,7 +806,7 @@ func TestLocateChatDeletedPreWatermarkDayAndCrashResume(t *testing.T) {
 		kb.addDay(id, "2025-05-07", []string{"08:00 Potter: bowl 7"}, "2025-05-06")
 		kb.addDay(id, "2025-05-02", []string{"08:00 Potter: bowl 2", "09:00 Potter: glaze backfill"}, "2025-05-01")
 
-		// Round 1 with budget=2 scans 05-07 (new, +1) and 05-06 (unchanged), saving ResumeDay=05-05
+		// First pass with budget=2 scans 05-07 (new, +1) and 05-06 (unchanged), saving ResumeDay=05-05
 		// with ScanAccountedDelta=1. Simulate a crash after round 1 wrote 05-07's queue item + fp
 		// and before a later round saved its watermark: re-running from r2a.WM must still catch
 		// 05-02 without duplicating 05-07.

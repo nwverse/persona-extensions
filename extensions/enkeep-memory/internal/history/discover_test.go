@@ -1068,7 +1068,7 @@ func TestRunDiscoverSummaryCountersAndSourceWhitelist(t *testing.T) {
 		t.Fatalf("SummaryLine leaked raw source string: %q", rep1.SummaryLine())
 	}
 
-	// Round 2: trigger early-stop on early-1 and delta mismatch on mismatch-1.
+	// Second pass: trigger early-stop on early-1 and delta mismatch on mismatch-1.
 	t1 := t0.Add(time.Hour)
 	kb.chats[0].Updated = time.Date(2025, 5, 6, 9, 0, 0, 0, time.UTC)
 	kb.metas["early-1"] = KBMeta{ID: "early-1", Source: "orchard", Messages: 7, LastAt: time.Date(2025, 5, 6, 9, 0, 0, 0, time.UTC)}
