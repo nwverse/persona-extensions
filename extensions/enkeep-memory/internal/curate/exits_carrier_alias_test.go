@@ -40,6 +40,7 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 			newID: {
 				ID: newID, Facet: entry.Interaction, Grain: entry.Action, Kind: entry.KindRule,
 				Text: unique, Status: entry.Stable, Origin: entry.Behavior, Count: 5, Last: today,
+				Export: &entry.ExportText{User: unique},
 				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: project}},
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/synth-review-static", Day: today,
