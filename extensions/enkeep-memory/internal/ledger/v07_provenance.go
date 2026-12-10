@@ -168,7 +168,7 @@ func visitHotClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classL
 			continue
 		}
 		isCorr := (m.Facet == entry.Interaction || m.Facet == entry.Tools) &&
-			(strings.EqualFold(m.Type, "correction") || strings.TrimSpace(m.Rejected) != "" || entry.FastHotDay(m) != "")
+			(strings.EqualFold(m.Type, "correction") || entry.FastHotDay(m) != "")
 		for _, ev := range m.Evidence {
 			if !entry.IsNonS6UserQuoteEvidence(ev) {
 				continue
@@ -512,7 +512,7 @@ func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events 
 	inWindow := map[string]bool{}
 	for _, leaf := range leaves {
 		isCorr := (leaf.Facet == entry.Interaction || leaf.Facet == entry.Tools) &&
-			(strings.EqualFold(leaf.Type, "correction") || strings.TrimSpace(leaf.Rejected) != "" || entry.FastHotDay(leaf) != "")
+			(strings.EqualFold(leaf.Type, "correction") || entry.FastHotDay(leaf) != "")
 		if !isCorr {
 			continue
 		}

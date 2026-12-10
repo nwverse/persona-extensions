@@ -107,8 +107,8 @@ func TestMigrate_RoutesEveryPatternToItsHome(t *testing.T) {
 
 	ct := outcomeOf(t, res, "ov:bbbbbbbbbb")
 	cr := res.Ledger.Rules[ct.TargetID]
-	if ct.Route != RouteBoth || cr == nil || cr.Status != ledger.StatusHard || cr.HardReason != ledger.HardViolationPromoted {
-		t.Fatalf("contract with Scheme A and the violation route must be carried as [硬]: %+v %+v", ct, cr)
+	if ct.Route != RouteBoth || cr == nil || cr.Status != ledger.StatusActive || cr.HardReason != "" {
+		t.Fatalf("contract with Scheme A and the violation route must stay active without auto-marking hard: %+v %+v", ct, cr)
 	}
 
 	gr := outcomeOf(t, res, "ov:cccccccccc")

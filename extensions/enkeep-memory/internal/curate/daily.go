@@ -2516,7 +2516,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 		quote := latestEntryQuote(c.St.S, e, uRef, uDay)
 		matchedEv := latestEntryEvidence(e, uRef, uDay)
 		isViol := entry.IsWorkMethodFacet(e.Facet) &&
-			(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
+			strings.EqualFold(e.Type, "correction")
 		origin := ledger.OriginExtracted
 		userConfirmed := entry.IsTrueUserOwned(e)
 		switch e.Origin {

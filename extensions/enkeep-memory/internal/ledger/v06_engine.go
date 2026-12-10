@@ -565,12 +565,8 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		r.HydratedSceneTypes = mergeSortedUnique(r.HydratedSceneTypes, sceneSet)
 	}
 
-	// Preserve deterministic permission polarity if unset on rule.
-	if r.PermissionPolarity == "" {
-		if pol := entry.ClassifyEntryPermissionPolarity(e, ""); pol != "" {
-			r.PermissionPolarity = pol
-		}
-	}
+	// Preserve deterministic permission polarity strictly from the rule's own text.
+	lockPermissionPolarityFromText(r)
 
 	return len(r.HydratedDays) != prevDays || len(r.HydratedWeeks) != prevWeeks || len(r.HydratedSceneTypes) != prevScenes
 }
@@ -930,7 +926,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		if root.Status == entry.Stable {
 			p.StableBacking = true
 		}
-		if strings.EqualFold(root.Type, "correction") || strings.TrimSpace(root.Rejected) != "" {
+		if strings.EqualFold(root.Type, "correction") {
 			p.HighStart = true
 		}
 		for _, item := range expandEntryForHydration(st, root) {
@@ -1612,13 +1608,12 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 	}
 	sortAutoPromotionRules(candidates)
 
+	_ = maxHard
 	promotedTotal := 0
-	promotedHard := 0
 	deferred := 0
 	for _, r := range candidates {
-		// One tier per pass: only a rule that was already StatusActive when the pass began may escalate to [硬].
-		// A rule promoted in this pass waits for a later pass, so active mode never jumps proposed -> hard
-		// in one evaluation and the shadow manifest lists exactly the [硬] escalations active mode would apply.
+		// One tier per pass: only a rule that was already StatusActive when the pass began is evaluated
+		// for Tier 3 shadow diagnostics, keeping active and shadow manifests aligned.
 		startedActive := r.Status == StatusActive
 		if r.Status == StatusProposed {
 			// Tier 1: Band 0 hot-slot candidate check (passes safety gates & 7-day TTL).
@@ -1664,27 +1659,13 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 				manifest.LegacyNonQualifying = append(manifest.LegacyNonQualifying,
 					makeShadowCandidate(s, r, st, asOf, "legacy_active_non_qualifying", reason, true))
 			}
-			// Tier 3: Empirical violation escalation to [硬] (must satisfy MeetsSchemeA or user/seed confirmation).
+			// Tier 3: Empirical violation threshold check recorded as shadow diagnostics only;
+			// automatic violation-count escalation to StatusHard is disabled.
 			if MeetsHardViolationThreshold(r, asOf) {
 				blocked, blockReason := s.IsRuleBlockedBySafetyGates(r, st)
 				if !blocked && (userOrSeed || meetsA) {
 					manifest.HardCandidates = append(manifest.HardCandidates,
 						makeShadowCandidate(s, r, st, asOf, "standing_hard", "", false))
-					if pol.IsActive() {
-						totalOK := maxTotal <= 0 || promotedTotal < maxTotal
-						hardOK := maxHard <= 0 || promotedHard < maxHard
-						if totalOK && hardOK {
-							r.Status = StatusHard
-							r.HardReason = HardViolationPromoted
-							if r.ConfirmedAt == "" {
-								r.ConfirmedAt = asOf
-							}
-							promotedTotal++
-							promotedHard++
-						} else {
-							deferred++
-						}
-					}
 				} else {
 					why := blockReason
 					if why == "" {

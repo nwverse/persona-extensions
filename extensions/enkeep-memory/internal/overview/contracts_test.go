@@ -298,12 +298,13 @@ func TestRootedNeverAutoClosedInMonthly(t *testing.T) {
 	w2 := action("w2", entry.Judgement, "beta", entry.SrcAsk, "2026-10-12", "week 2")
 	w3 := action("w3", entry.Judgement, "alpha", entry.SrcAgent, "2026-10-19", "week 3")
 	w4 := action("w4", entry.Judgement, "beta", entry.SrcAssistant, "2026-10-26", "week 4")
-	// Hard contract bound to a project (2 days within 7d).
+	// Hard contract bound to a project (user-confirmed).
 	hc := &entry.Entry{
 		ID: "hc1", Facet: entry.Interaction, Grain: entry.Action, Type: "correction",
 		Text: "never pick unripe plums", Rejected: "unripe", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 		First: "2026-10-10", Last: "2026-10-12", Count: 2,
-		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "alpha"}},
+		Verdicts: []entry.Verdict{{Mark: "right", By: "user"}},
+		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "alpha"}},
 		Evidence: []entry.Evidence{
 			{Source: entry.SrcAssistant, Ref: "chat/hc1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "以后一律不要摘青李子"},
 			{Source: entry.SrcAssistant, Ref: "chat/hc2", Day: "2026-10-12", Who: entry.WhoSelf, Quote: "说了别摘青李子"},

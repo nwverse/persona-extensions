@@ -57,12 +57,15 @@ func buildRollbackFixture() *State {
 // every v0.6-only field, keeps post-migration rules, user edits and tombstones, and a 0.5.4 replay promotes nothing.
 func TestRollbackV06_LosslessAndLegacyReplay(t *testing.T) {
 	s := buildRollbackFixture()
-	s.EvaluateAutoPromotions(nil, "2026-10-23", activePolicy())
+	m := s.EvaluateAutoPromotions(nil, "2026-10-23", activePolicy())
 	if r := s.Rules["lr-prop-a"]; r.Status != StatusActive || r.PromotionBasis == nil || !IsAutoPromotionMethod(r.PromotionBasis.Method) {
 		t.Fatalf("fixture: expected automatic standing promotion, got %+v", r)
 	}
-	if r := s.Rules["lr-hard-a"]; r.Status != StatusHard || r.HardReason != HardViolationPromoted {
-		t.Fatalf("fixture: expected violation_promoted escalation, got %+v", r)
+	if len(m.HardCandidates) != 1 || m.HardCandidates[0].RuleID != "lr-hard-a" {
+		t.Fatalf("fixture: expected lr-hard-a in HardCandidates, got %+v", m.HardCandidates)
+	}
+	if !s.PromoteHard("lr-hard-a", HardViolationPromoted, "2026-10-23") {
+		t.Fatal("fixture: failed to seed legacy violation_promoted rule")
 	}
 
 	// Post-migration activity: a new rule from a daily sighting, a user wording edit and a mark_wrong tombstone.
@@ -170,7 +173,9 @@ func TestRollbackV06_ShadowModeHasNothingToRevert(t *testing.T) {
 
 func TestStepDownHard_OnlyEngineEscalations(t *testing.T) {
 	s := buildRollbackFixture()
-	s.EvaluateAutoPromotions(nil, "2026-10-23", activePolicy())
+	if !s.PromoteHard("lr-hard-a", HardViolationPromoted, "2026-10-23") {
+		t.Fatal("fixture: failed to seed legacy violation_promoted rule")
+	}
 	if !s.StepDownHard("lr-hard-a", "2026-10-24") {
 		t.Fatal("violation_promoted [硬] should step down")
 	}

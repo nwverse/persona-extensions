@@ -118,7 +118,7 @@ func countCorrectionsInRange(st *store.State, ids []string, from, to string) (re
 		}
 		seenEntry[e.ID] = true
 		isCorr := (e.Facet == entry.Interaction || e.Facet == entry.Tools) &&
-			(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || entry.FastHotDay(e) != "")
+			(strings.EqualFold(e.Type, "correction") || entry.FastHotDay(e) != "")
 		if isCorr {
 			for _, ev := range e.Evidence {
 				if ev.Day == "" || (from != "" && ev.Day < from) || (to != "" && ev.Day > to) {

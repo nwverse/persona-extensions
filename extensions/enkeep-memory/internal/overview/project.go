@@ -330,30 +330,23 @@ func (t tally) sceneCount() int {
 
 // contractHard computes whether a collaboration contract is hard and its violation_count (distinct days the user
 // corrected it across all member entries), respecting cutoff.
-// A contract is hard only when:
-//   - the user corrected it on >=2 distinct days within a 7-day window; OR
-//   - the user corrected it on >=3 distinct days overall; OR
-//   - a ban/anger cue appears AND is backed by repeated sightings (>=2 days or count>=2) or explicit user ownership/confirmation.
-//
-// A single-day casual phrasing cue with violation_count==1 stays a regular (non-hard) contract.
+// A contract is hard only when explicitly owned or confirmed by the user; automatic escalation from correction-day
+// counts or phrasing cues is disabled.
 func contractHard(st *store.State, ids []string, cutoff string) (hard bool, violations int) {
 	seen := map[string]bool{}
 	corrDays := map[string]bool{}
-	cueHits := 0
 	userConfirmed := false
-	totalCount := 0
 	var walk func(e *entry.Entry, depth int)
 	walk = func(e *entry.Entry, depth int) {
 		if e == nil || !e.Live() || seen[e.ID] || entry.IsAssistantNote(e.Origin) {
 			return
 		}
 		seen[e.ID] = true
-		totalCount += max(e.Count, 1)
 		if isUserOwned(e) || lastUserMarkRight(e) {
 			userConfirmed = true
 		}
 		isCorr := (e.Facet == entry.Interaction || e.Facet == entry.Tools) &&
-			(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
+			strings.EqualFold(e.Type, "correction")
 		for _, ev := range e.Evidence {
 			if ev.Day == "" || (cutoff != "" && ev.Day >= cutoff) {
 				continue
@@ -363,9 +356,6 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 			}
 			if isCorr {
 				corrDays[ev.Day] = true
-				if contractHardCue.MatchString(st.QuoteOf(ev)) {
-					cueHits++
-				}
 			}
 		}
 		if depth == 0 && e.MemberSummary != nil && e.MemberSummary.Overview != nil {
@@ -376,11 +366,6 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 			for _, d := range ov.CorrDays {
 				if d != "" && (cutoff == "" || d < cutoff) {
 					corrDays[d] = true
-				}
-			}
-			for _, d := range ov.CueDays {
-				if d != "" && (cutoff == "" || d < cutoff) {
-					cueHits++
 				}
 			}
 		}
@@ -394,26 +379,7 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 	for _, id := range ids {
 		walk(st.Entries[id], 0)
 	}
-	var days []string
-	for d := range corrDays {
-		days = append(days, d)
-	}
-	sort.Strings(days)
-	if len(days) >= 3 {
-		hard = true
-	}
-	for i := 1; !hard && i < len(days); i++ {
-		if a, err1 := time.Parse("2006-01-02", days[i-1]); err1 == nil {
-			if b, err2 := time.Parse("2006-01-02", days[i]); err2 == nil && b.Sub(a) <= 7*24*time.Hour {
-				hard = true
-			}
-		}
-	}
-	if !hard && cueHits > 0 && (len(days) >= 2 || userConfirmed) {
-		hard = true
-	}
-	_ = totalCount
-	return hard, len(days)
+	return userConfirmed, len(corrDays)
 }
 
 func lastUserMarkRight(e *entry.Entry) bool {

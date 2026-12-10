@@ -75,12 +75,8 @@ func TestV061HardWindow_NewAndLongStandingUsers(t *testing.T) {
 				if !tc.hard && len(m.BlockedHardCandidates) != 0 {
 					t.Fatalf("a rule outside the recency window must not even reach blocked [硬]: %+v", m.BlockedHardCandidates)
 				}
-				want := StatusActive
-				if tc.hard && mode.IsActive() {
-					want = StatusHard
-				}
-				if got := s.Rules["lr-w"].Status; got != want {
-					t.Fatalf("%s status = %q, want %q", mode.StandingAutoPromoteMode, got, want)
+				if got := s.Rules["lr-w"].Status; got != StatusActive {
+					t.Fatalf("%s status = %q, want %q (auto hard escalation disabled)", mode.StandingAutoPromoteMode, got, StatusActive)
 				}
 			}
 		})

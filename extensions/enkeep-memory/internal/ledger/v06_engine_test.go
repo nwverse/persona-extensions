@@ -387,12 +387,20 @@ func TestLegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 		t.Fatalf("expected lr-legacy-weak in BlockedHardCandidates, got %+v", manifest.BlockedHardCandidates)
 	}
 
-	// Qualifying and user-confirmed active rules MUST escalate to StatusHard.
-	if s.Rules["lr-scheme-a"].Status != StatusHard || s.Rules["lr-scheme-a"].HardReason != HardViolationPromoted {
-		t.Fatalf("lr-scheme-a expected StatusHard(violation_promoted), got %+v", s.Rules["lr-scheme-a"])
+	// Qualifying and user-confirmed active rules remain StatusActive (auto hard escalation disabled)
+	// while still being reported in shadow manifest HardCandidates.
+	if s.Rules["lr-scheme-a"].Status != StatusActive || s.Rules["lr-scheme-a"].HardReason != "" {
+		t.Fatalf("lr-scheme-a expected StatusActive, got %+v", s.Rules["lr-scheme-a"])
 	}
-	if s.Rules["lr-user-conf"].Status != StatusHard || s.Rules["lr-user-conf"].HardReason != HardViolationPromoted {
-		t.Fatalf("lr-user-conf expected StatusHard(violation_promoted), got %+v", s.Rules["lr-user-conf"])
+	if s.Rules["lr-user-conf"].Status != StatusActive || s.Rules["lr-user-conf"].HardReason != "" {
+		t.Fatalf("lr-user-conf expected StatusActive, got %+v", s.Rules["lr-user-conf"])
+	}
+	hardCandIDs := make([]string, 0, len(manifest.HardCandidates))
+	for _, c := range manifest.HardCandidates {
+		hardCandIDs = append(hardCandIDs, c.RuleID)
+	}
+	if !slices.Contains(hardCandIDs, "lr-scheme-a") || !slices.Contains(hardCandIDs, "lr-user-conf") {
+		t.Fatalf("expected lr-scheme-a and lr-user-conf in HardCandidates, got %v", hardCandIDs)
 	}
 
 	// ExportStandingAsOf excludes lr-legacy-weak; ExportResidentWithPolicy keeps it for recall with StandingDisqualified=true.
@@ -561,17 +569,20 @@ func TestShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 			len(shManifest.StandingCandidates), len(shManifest.HardCandidates), len(shManifest.HotSlotCandidates))
 	}
 
-	// Active mode: all 3 layers engage cleanly.
+	// Active mode: standing and hot-slot layers engage cleanly; hard candidates are recorded without auto-escalating.
 	sActive := buildThreeTierState()
-	sActive.EvaluateAutoPromotions(nil, "2026-10-23", activePolicy())
+	actManifest := sActive.EvaluateAutoPromotions(nil, "2026-10-23", activePolicy())
 	if sActive.Rules["lr-prop-a"].Status != StatusActive ||
 		sActive.Rules["lr-prop-a"].ConfirmedBy != "evidence_auto" ||
 		sActive.Rules["lr-prop-a"].PromotionBasis == nil ||
 		sActive.Rules["lr-prop-a"].PromotionBasis.Method != PromotionMethod1107Strict {
 		t.Fatalf("active mode failed to promote standing candidate cleanly: %+v", sActive.Rules["lr-prop-a"])
 	}
-	if sActive.Rules["lr-hard-a"].Status != StatusHard || sActive.Rules["lr-hard-a"].HardReason != HardViolationPromoted {
-		t.Fatalf("active mode failed to promote hard candidate: %+v", sActive.Rules["lr-hard-a"])
+	if sActive.Rules["lr-hard-a"].Status != StatusActive || sActive.Rules["lr-hard-a"].HardReason != "" {
+		t.Fatalf("active mode auto-escalated hard candidate: %+v", sActive.Rules["lr-hard-a"])
+	}
+	if len(actManifest.HardCandidates) != 1 || actManifest.HardCandidates[0].RuleID != "lr-hard-a" {
+		t.Fatalf("active mode did not record lr-hard-a in HardCandidates: %+v", actManifest.HardCandidates)
 	}
 	if !sActive.HotSlotEligible(sActive.Rules["lr-hot-day1"], nil, "2026-10-23", activePolicy()) {
 		t.Fatal("active mode failed to admit Day-1 high-start correction into Band 0 hot slot")
@@ -1018,11 +1029,11 @@ func TestCircuitBreaker_WhitespaceAndMergedRefAttribution(t *testing.T) {
 	}
 }
 
-// Weekly Map auto-promotion enforces the per-pass cap (max 5 total, max 2 hard escalations)
-// in deterministic priority order (user-explicit origin -> restrict_or_verify polarity -> higher
-// evidence count -> earliest first-seen -> ID ascending), re-evaluates deferred rules on subsequent
-// unchanged passes without Force or new evidence, preserves one-tier-per-pass, and handles over-cap,
-// exact-cap, and under-cap batches cleanly.
+// Weekly Map auto-promotion enforces the per-pass standing cap (max 5 total) in deterministic
+// priority order (user-explicit origin -> restrict_or_verify polarity -> higher evidence count ->
+// earliest first-seen -> ID ascending), re-evaluates deferred rules on subsequent unchanged passes
+// without Force or new evidence, keeps active hard-threshold rules at StatusActive, and handles
+// over-cap, exact-cap, and under-cap batches cleanly.
 func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testing.T) {
 	makeProposed := func(id, text string, kind RuleKind, origin string, userEdited bool, evCount int, firstSeen string, violDays []string) *LedgerRule {
 		var violEvents []SightingEvent
@@ -1066,10 +1077,10 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 
 	pol := activePolicy()
 
-	// 1. Over-cap: 3 eligible hard escalations + 9 eligible proposed rules.
+	// 1. Over-cap: 3 active hard-threshold rules (remain StatusActive, shadow-listed only) + 9 eligible proposed rules.
 	// Priority order: user-explicit origin -> restrict_or_verify -> EvidenceCount DESC -> FirstSeen ASC -> ID ASC.
-	// Pass 1 promotes exactly 2 hard + 3 standing (= 5 total); Pass 2 and Pass 3 run with Force=false and
-	// zero new evidence and must NOT be skipped until all deferred rules have been promoted.
+	// Pass 1 promotes 5 standing rules (deferring 4); Pass 2 runs with Force=false and zero new evidence to promote
+	// the remaining 4; Pass 3 skips unchanged even though active hard-threshold rules remain.
 	sOver := NewState()
 	overRules := []*LedgerRule{
 		makeActiveHard("syn-h-user", "Verify kiln chimney draft before igniting stoneware", KindRule, OriginUserAuthored, 5, "2026-03-20", []string{"2026-04-16", "2026-04-18"}),
@@ -1089,7 +1100,7 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 		sOver.Rules[r.ID] = r
 	}
 
-	// Pass 1 (Force=true seeds MappedSig; promotes 2 hard + 3 standing = 5 total, defers 7).
+	// Pass 1 (Force=true seeds MappedSig; promotes 5 standing rules, hard=0, defers 4).
 	var pass1Logs []string
 	res1, err := Map(context.Background(), nil, sOver, MapOptions{
 		AsOfDay: "2026-04-20",
@@ -1100,33 +1111,28 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 	if err != nil || res1.SkippedUnchanged {
 		t.Fatalf("over-cap Map pass 1 failed: err=%v skipped=%v", err, res1.SkippedUnchanged)
 	}
-	wantPass1Log := "ledger map: auto-promotion promoted=5 hard=2 deferred=7 cap_total=5 cap_hard=2"
+	wantPass1Log := "ledger map: auto-promotion promoted=5 hard=0 deferred=4 cap_total=5 cap_hard=2"
 	if !slices.ContainsFunc(pass1Logs, func(s string) bool { return strings.Contains(s, wantPass1Log) }) {
 		t.Fatalf("pass 1 missing cap log %q in %v", wantPass1Log, pass1Logs)
 	}
-	// Hard cap = 2: syn-h-user and syn-h-restrict escalate; syn-h-extra deferred despite total < 5.
-	if sOver.Rules["syn-h-user"].Status != StatusHard || sOver.Rules["syn-h-restrict"].Status != StatusHard {
-		t.Fatalf("pass 1 expected syn-h-user and syn-h-restrict StatusHard: hu=%q hr=%q",
-			sOver.Rules["syn-h-user"].Status, sOver.Rules["syn-h-restrict"].Status)
+	for _, id := range []string{"syn-h-user", "syn-h-restrict", "syn-h-extra"} {
+		if sOver.Rules[id].Status != StatusActive {
+			t.Fatalf("pass 1 expected active hard-threshold rule %s to stay StatusActive, got %q", id, sOver.Rules[id].Status)
+		}
 	}
-	if sOver.Rules["syn-h-extra"].Status != StatusActive {
-		t.Fatalf("pass 1 expected syn-h-extra deferred at hard cap, got %q", sOver.Rules["syn-h-extra"].Status)
-	}
-	// Standing slots (3): syn-p-user (user-authored; stays Active, one tier per pass),
-	// syn-p-ev6 (ev=6), syn-p-ev5-a (ev=5, earlier FirstSeen beats syn-p-ev5-b).
-	for _, id := range []string{"syn-p-user", "syn-p-ev6", "syn-p-ev5-a"} {
+	// Standing slots (5): syn-p-user, syn-p-ev6, syn-p-ev5-a (earlier FirstSeen), syn-p-ev5-b, syn-p-ev4-early.
+	for _, id := range []string{"syn-p-user", "syn-p-ev6", "syn-p-ev5-a", "syn-p-ev5-b", "syn-p-ev4-early"} {
 		if sOver.Rules[id].Status != StatusActive {
 			t.Fatalf("pass 1 expected %s StatusActive, got %q", id, sOver.Rules[id].Status)
 		}
 	}
-	for _, id := range []string{"syn-p-ev5-b", "syn-p-ev4-early", "syn-p-ev4-id-a", "syn-p-ev4-id-b", "syn-p-neutral", "syn-p-clue"} {
+	for _, id := range []string{"syn-p-ev4-id-a", "syn-p-ev4-id-b", "syn-p-neutral", "syn-p-clue"} {
 		if sOver.Rules[id].Status != StatusProposed {
 			t.Fatalf("pass 1 expected %s deferred as StatusProposed, got %q", id, sOver.Rules[id].Status)
 		}
 	}
 
-	// Pass 2 (Force=false, zero new evidence): must NOT skip; promotes 2 hard (syn-p-user, syn-h-extra)
-	// + 3 standing (syn-p-ev5-b, syn-p-ev4-early [FirstSeen 03-10], syn-p-ev4-id-a [ID ASC beats id-b]).
+	// Pass 2 (Force=false, zero new evidence): must NOT skip; promotes remaining 4 standing rules.
 	var pass2Logs []string
 	res2, err := Map(context.Background(), nil, sOver, MapOptions{
 		AsOfDay: "2026-04-21",
@@ -1139,58 +1145,31 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 	if res2.SkippedUnchanged {
 		t.Fatal("pass 2 skipped unchanged even though deferred rules remained eligible for promotion")
 	}
-	wantPass2Log := "ledger map: auto-promotion promoted=5 hard=2 deferred=3 cap_total=5 cap_hard=2"
+	wantPass2Log := "ledger map: auto-promotion promoted=4 hard=0 deferred=0 cap_total=5 cap_hard=2"
 	if !slices.ContainsFunc(pass2Logs, func(s string) bool { return strings.Contains(s, wantPass2Log) }) {
 		t.Fatalf("pass 2 missing cap log %q in %v", wantPass2Log, pass2Logs)
 	}
-	if sOver.Rules["syn-p-user"].Status != StatusHard || sOver.Rules["syn-h-extra"].Status != StatusHard {
-		t.Fatalf("pass 2 expected syn-p-user and syn-h-extra StatusHard: pu=%q he=%q",
-			sOver.Rules["syn-p-user"].Status, sOver.Rules["syn-h-extra"].Status)
+	for _, id := range []string{"syn-h-user", "syn-h-restrict", "syn-h-extra", "syn-p-user"} {
+		if sOver.Rules[id].Status != StatusActive {
+			t.Fatalf("pass 2 expected %s to stay StatusActive, got %q", id, sOver.Rules[id].Status)
+		}
 	}
-	for _, id := range []string{"syn-p-ev5-b", "syn-p-ev4-early", "syn-p-ev4-id-a"} {
+	for _, id := range []string{"syn-p-ev4-id-a", "syn-p-ev4-id-b", "syn-p-neutral", "syn-p-clue"} {
 		if sOver.Rules[id].Status != StatusActive {
 			t.Fatalf("pass 2 expected %s StatusActive, got %q", id, sOver.Rules[id].Status)
 		}
 	}
-	for _, id := range []string{"syn-p-ev4-id-b", "syn-p-neutral", "syn-p-clue"} {
-		if sOver.Rules[id].Status != StatusProposed {
-			t.Fatalf("pass 2 expected %s deferred to pass 3, got %q", id, sOver.Rules[id].Status)
-		}
-	}
 
-	// Pass 3 (Force=false, zero new evidence): promotes remaining 3 deferred rules.
-	var pass3Logs []string
-	res3, err := Map(context.Background(), nil, sOver, MapOptions{
-		AsOfDay: "2026-04-22",
-		Policy:  &pol,
-		Logf:    func(format string, args ...any) { pass3Logs = append(pass3Logs, fmt.Sprintf(format, args...)) },
-	})
+	// Pass 3 (Force=false, zero new evidence, no remaining pending standing promotions): skips cleanly.
+	res3, err := Map(context.Background(), nil, sOver, MapOptions{AsOfDay: "2026-04-22", Policy: &pol})
 	if err != nil {
 		t.Fatalf("over-cap Map pass 3 failed: %v", err)
 	}
-	if res3.SkippedUnchanged {
-		t.Fatal("pass 3 skipped unchanged even though deferred rules remained eligible for promotion")
-	}
-	wantPass3Log := "ledger map: auto-promotion promoted=3 hard=0 deferred=0 cap_total=5 cap_hard=2"
-	if !slices.ContainsFunc(pass3Logs, func(s string) bool { return strings.Contains(s, wantPass3Log) }) {
-		t.Fatalf("pass 3 missing cap log %q in %v", wantPass3Log, pass3Logs)
-	}
-	for _, id := range []string{"syn-p-ev4-id-b", "syn-p-neutral", "syn-p-clue"} {
-		if sOver.Rules[id].Status != StatusActive {
-			t.Fatalf("pass 3 expected %s StatusActive, got %q", id, sOver.Rules[id].Status)
-		}
+	if !res3.SkippedUnchanged {
+		t.Fatal("pass 3 expected SkippedUnchanged=true once all deferred standing promotions finished")
 	}
 
-	// Pass 4 (Force=false, zero new evidence, no remaining pending promotions): skips cleanly.
-	res4, err := Map(context.Background(), nil, sOver, MapOptions{AsOfDay: "2026-04-23", Policy: &pol})
-	if err != nil {
-		t.Fatalf("over-cap Map pass 4 failed: %v", err)
-	}
-	if !res4.SkippedUnchanged {
-		t.Fatal("pass 4 expected SkippedUnchanged=true once all deferred promotions finished")
-	}
-
-	// 2. Exact-cap: 2 eligible hard escalations + 3 eligible proposed rules (= 5 total, 2 hard) all promote in 1 pass.
+	// 2. Exact-cap: 5 eligible proposed rules (= 5 total) all promote in 1 pass; active hard-threshold rules stay StatusActive.
 	sExact := NewState()
 	for _, r := range []*LedgerRule{
 		makeActiveHard("syn-ex-h1", "Verify kiln chimney draft before igniting stoneware", KindRule, OriginExtracted, 4, "2026-03-01", []string{"2026-04-16", "2026-04-18"}),
@@ -1198,6 +1177,8 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 		makeProposed("syn-ex-p1", "Verify cider press oak slats before crushing apples", KindRule, OriginExtracted, false, 4, "2026-03-03", nil),
 		makeProposed("syn-ex-p2", "Check apricot drying racks before closing barn shutters", KindRule, OriginExtracted, false, 4, "2026-03-04", nil),
 		makeProposed("syn-ex-p3", "Verify beeswax seal temperature before corking honey jars", KindRule, OriginExtracted, false, 4, "2026-03-05", nil),
+		makeProposed("syn-ex-p4", "Verify quince jelly thermometers before skimming kettles", KindRule, OriginExtracted, false, 4, "2026-03-06", nil),
+		makeProposed("syn-ex-p5", "Check walnut harvest baskets before weighing sacks", KindRule, OriginExtracted, false, 4, "2026-03-07", nil),
 	} {
 		sExact.Rules[r.ID] = r
 	}
@@ -1205,17 +1186,17 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 		t.Fatalf("exact-cap Map failed: %v", err)
 	}
 	for _, id := range []string{"syn-ex-h1", "syn-ex-h2"} {
-		if sExact.Rules[id].Status != StatusHard {
-			t.Fatalf("exact-cap expected %s StatusHard, got %q", id, sExact.Rules[id].Status)
+		if sExact.Rules[id].Status != StatusActive {
+			t.Fatalf("exact-cap expected %s to stay StatusActive, got %q", id, sExact.Rules[id].Status)
 		}
 	}
-	for _, id := range []string{"syn-ex-p1", "syn-ex-p2", "syn-ex-p3"} {
+	for _, id := range []string{"syn-ex-p1", "syn-ex-p2", "syn-ex-p3", "syn-ex-p4", "syn-ex-p5"} {
 		if sExact.Rules[id].Status != StatusActive {
 			t.Fatalf("exact-cap expected %s StatusActive, got %q", id, sExact.Rules[id].Status)
 		}
 	}
 
-	// 3. Under-cap: 1 eligible hard escalation + 2 eligible proposed rules (= 3 total, 1 hard) all promote in 1 pass.
+	// 3. Under-cap: 2 eligible proposed rules all promote in 1 pass; active hard-threshold rule stays StatusActive.
 	sUnder := NewState()
 	for _, r := range []*LedgerRule{
 		makeActiveHard("syn-un-h1", "Verify kiln chimney draft before igniting stoneware", KindRule, OriginExtracted, 4, "2026-03-01", []string{"2026-04-16", "2026-04-18"}),
@@ -1227,8 +1208,8 @@ func TestWeeklyMapAutoPromotion_BoundedPerPassCapAndDeterministicOrder(t *testin
 	if _, err := Map(context.Background(), nil, sUnder, MapOptions{AsOfDay: "2026-04-20", Policy: &pol, Force: true}); err != nil {
 		t.Fatalf("under-cap Map failed: %v", err)
 	}
-	if sUnder.Rules["syn-un-h1"].Status != StatusHard {
-		t.Fatalf("under-cap expected syn-un-h1 StatusHard, got %q", sUnder.Rules["syn-un-h1"].Status)
+	if sUnder.Rules["syn-un-h1"].Status != StatusActive {
+		t.Fatalf("under-cap expected syn-un-h1 to stay StatusActive, got %q", sUnder.Rules["syn-un-h1"].Status)
 	}
 	for _, id := range []string{"syn-un-p1", "syn-un-p2"} {
 		if sUnder.Rules[id].Status != StatusActive {
@@ -1412,10 +1393,11 @@ func TestHardEscalation_OneTierPerPassShadowActiveParity(t *testing.T) {
 		t.Fatalf("shadow mode changed status to %q", shadow.Rules["lr-fresh"].Status)
 	}
 
-	// A later pass: the rule began that pass active and satisfies MeetsSchemeA, so it escalates now.
+	// A later pass: the rule began that pass active and satisfies MeetsSchemeA, so it appears in HardCandidates
+	// as shadow diagnostics while staying StatusActive (auto hard escalation disabled).
 	ma2 := active.EvaluateAutoPromotions(nil, "2026-11-13", activePolicy())
-	if got := active.Rules["lr-fresh"]; got.Status != StatusHard || got.HardReason != HardViolationPromoted {
-		t.Fatalf("second active pass must escalate to [硬], got status=%q reason=%q", got.Status, got.HardReason)
+	if got := active.Rules["lr-fresh"]; got.Status != StatusActive || got.HardReason != "" {
+		t.Fatalf("second active pass must stay StatusActive, got status=%q reason=%q", got.Status, got.HardReason)
 	}
 	if len(ma2.HardCandidates) != 1 || ma2.HardCandidates[0].RuleID != "lr-fresh" {
 		t.Fatalf("second pass hard candidates = %+v", ma2.HardCandidates)
@@ -1482,8 +1464,11 @@ func TestAllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
 	if !slices.Equal(blocked, []string{"lr-legacy-old"}) {
 		t.Fatalf("blocked hard = %v, want [lr-legacy-old]", blocked)
 	}
-	if got := s.Rules["lr-seed-old"]; got.Status != StatusHard || got.HardReason != HardViolationPromoted {
-		t.Fatalf("seed-confirmed rule meeting the all-time branch should escalate, got status=%q reason=%q", got.Status, got.HardReason)
+	if got := s.Rules["lr-seed-old"]; got.Status != StatusActive || got.HardReason != "" {
+		t.Fatalf("seed-confirmed rule meeting the all-time branch must remain StatusActive, got status=%q reason=%q", got.Status, got.HardReason)
+	}
+	if len(m.HardCandidates) != 1 || m.HardCandidates[0].RuleID != "lr-seed-old" {
+		t.Fatalf("hard candidates = %+v, want [lr-seed-old]", m.HardCandidates)
 	}
 }
 
@@ -2386,13 +2371,13 @@ func TestPerObservationPromotionRequiresThresholdCrossing(t *testing.T) {
 		v2Probe.LedgerRef = rHardSt.ID
 		arHardSt := AccountFromEntryWithPolicy(sHardSt, stHard, &v2Probe, RelViolation, asOf, pol)
 
-		if !arHardNil.Promoted || rHardNil.Status != StatusHard || rHardNil.HardReason != HardViolationPromoted {
-			t.Fatalf("nil-state threshold-crossing violation failed to escalate: promoted=%t status=%q reason=%q",
-				arHardNil.Promoted, rHardNil.Status, rHardNil.HardReason)
+		if arHardNil.Promoted || rHardNil.Status != StatusActive || rHardNil.HardReason != "" || !hasProposalKind(arHardNil.Proposals, PropRulePromoteHard) {
+			t.Fatalf("nil-state threshold-crossing violation must stay active and emit proposal: promoted=%t status=%q reason=%q proposals=%+v",
+				arHardNil.Promoted, rHardNil.Status, rHardNil.HardReason, arHardNil.Proposals)
 		}
-		if !arHardSt.Promoted || rHardSt.Status != StatusHard || rHardSt.HardReason != HardViolationPromoted {
-			t.Fatalf("live-state threshold-crossing violation failed to escalate: promoted=%t status=%q reason=%q",
-				arHardSt.Promoted, rHardSt.Status, rHardSt.HardReason)
+		if arHardSt.Promoted || rHardSt.Status != StatusActive || rHardSt.HardReason != "" || !hasProposalKind(arHardSt.Proposals, PropRulePromoteHard) {
+			t.Fatalf("live-state threshold-crossing violation must stay active and emit proposal: promoted=%t status=%q reason=%q proposals=%+v",
+				arHardSt.Promoted, rHardSt.Status, rHardSt.HardReason, arHardSt.Proposals)
 		}
 	})
 }
@@ -2684,17 +2669,16 @@ func TestAggregateEntryAttachmentDefersToBoundedBatchPromotion(t *testing.T) {
 		t.Fatalf("aggregate entry violation escalated in-place: promoted=%t status=%q", arHard.Promoted, rHard.Status)
 	}
 
-	// 4. Subsequent bounded batch pass promotes the deferred aggregate-backed rules strictly within the cap.
-	_, prom1, def1 := sAttach.EvaluateAutoPromotionsBounded(st, asOf, pol, 1, 1)
-	if prom1 != 1 || def1 != 1 {
-		t.Fatalf("bounded batch pass 1 mismatch: promoted=%d deferred=%d, want 1 / 1", prom1, def1)
+	// 4. Subsequent bounded batch pass promotes the deferred standing rule while keeping active violation rules active.
+	m1, prom1, def1 := sAttach.EvaluateAutoPromotionsBounded(st, asOf, pol, 1, 1)
+	if prom1 != 1 || def1 != 0 {
+		t.Fatalf("bounded batch pass 1 mismatch: promoted=%d deferred=%d, want 1 / 0", prom1, def1)
 	}
-	_, prom2, def2 := sAttach.EvaluateAutoPromotionsBounded(st, asOf, pol, 1, 1)
-	if prom2 != 1 || def2 != 0 {
-		t.Fatalf("bounded batch pass 2 mismatch: promoted=%d deferred=%d, want 1 / 0", prom2, def2)
+	if rAttach.Status != StatusActive || rHard.Status != StatusActive {
+		t.Fatalf("expected standing rule active and violation rule staying active: attach=%q hard=%q", rAttach.Status, rHard.Status)
 	}
-	if rAttach.Status != StatusActive || rHard.Status != StatusHard {
-		t.Fatalf("expected both deferred rules promoted across two bounded passes: attach=%q hard=%q", rAttach.Status, rHard.Status)
+	if len(m1.HardCandidates) != 1 || m1.HardCandidates[0].RuleID != rHard.ID {
+		t.Fatalf("expected active violation rule listed in shadow HardCandidates: %+v", m1.HardCandidates)
 	}
 
 	// 5. Aggregate Abstract entry without direct inline Evidence also pulls in member provenance
@@ -3114,9 +3098,9 @@ func TestRejectedFieldAloneNotTreatedAsViolation(t *testing.T) {
 			"e-rej-only",
 			"rule",
 			"soak wooden clay brushes overnight in cold buckets",
-			"Always rinse clay brushes in lukewarm water before storing",
+			"Always verify clay brush water temperature before rinsing",
 			"chats/studio-1",
-			"Rinse clay brushes in lukewarm water before storing",
+			"Verify clay brush water temperature before rinsing",
 			[]string{asOf},
 		)
 		st := &store.State{Entries: map[string]*entry.Entry{eRej.ID: eRej}}
@@ -3191,9 +3175,9 @@ func TestRejectedFieldAloneNotTreatedAsViolation(t *testing.T) {
 			"e-corr-only",
 			"correction",
 			"",
-			"Always dry glaze brushes bristles-down after rinsing",
+			"Always verify glaze brush bristles before storing",
 			"chats/studio-4",
-			"Dry glaze brushes bristles-down after rinsing",
+			"Verify glaze brush bristles before storing",
 			[]string{asOf},
 		)
 		st := &store.State{Entries: map[string]*entry.Entry{eCorr.ID: eCorr}}
