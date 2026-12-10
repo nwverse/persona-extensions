@@ -1168,9 +1168,8 @@ func (a *app) memoryReading() string {
 // selfcard_atlas (default false); with it off none of this runs on the read
 // path.
 
-// w2FlagSettleV2W0Retired mirrors curate.flagSettleV2W0Retired (unexported in
-// the curate package): a transition
-// seed retired by the v2 pass must never re-enter the self-card projection.
+// w2FlagSettleV2W0Retired mirrors curate.flagSettleV2W0Retired (unexported in the curate package):
+// a transition seed retired by the v2 pass must never re-enter the self-card projection.
 const w2FlagSettleV2W0Retired = "settle_v2:w0_seed_retired"
 
 // selfcardAtlasEnabled resolves the selfcard_atlas switch with the same nil-safe receiver

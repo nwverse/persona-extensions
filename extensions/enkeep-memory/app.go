@@ -2052,7 +2052,7 @@ func (a *app) serviceAsOfDay() string {
 }
 
 // ledgerResidentItems projects the ledger for portrait builds exactly as memory_source.go projects it for the
-// resident exit: st backs each rule's provenance (standing promotion quotes, scene types, high-start corrections) so
+// resident exit: st backs each rule's provenance (user quotes counted by MeetsSchemeA, scene types, high-start corrections) so
 // StandingQualified and HotSlotEligible agree with the live exit under the same policy.
 func (a *app) ledgerResidentItems(st *store.State) []entry.ResidentLedgerItem {
 	if ls := a.ledgerSnapshot(); ls != nil {

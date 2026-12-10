@@ -249,7 +249,7 @@ func TestManifestDefaults(t *testing.T) {
 	if d := m.Configuration.Properties["mode"].Default; d != "auto" {
 		t.Errorf("mode default %v", d)
 	}
-	// The model route and curator defaults match curate.Defaults().
+	// The manifest's model-route and curator setting defaults match curate.Defaults().
 	d := curate.Defaults()
 	want := map[string]any{
 		"pause_background":             d.PauseBackground,

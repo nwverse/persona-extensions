@@ -22,7 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 )
 
-// Cold tier (v0.8 scheme B″-min): a zero-dependency two-tier layout of the curated entries.
+// Cold tier: a zero-dependency two-tier layout of the curated entries.
 //
 // The hot state.json keeps what the exits (memory.entries, the standing compile, the ledger and portrait views) can
 // reach: stable and shifting entries, everything the user owns, pinned, edited, marked or tied to the ledger, the
@@ -905,7 +905,7 @@ type ColdSelection struct {
 
 // SelectCold applies ColdEligible on asOf and keeps hot every entry a hot entry points at via upward/merge
 // lineage (parent, merged_into, covered_by), every id keep names, and closes over those references.
-// Downward Members and Counters closures are intentionally cut (v0.8 B″-min) and covered by MemberSummary.
+// Downward Members and Counters closures are intentionally cut and covered by MemberSummary.
 func SelectCold(st *State, asOf string, keep map[string]bool) ColdSelection {
 	sel := ColdSelection{ByReason: map[string]int{}, Kept: map[string]int{}, HotWhy: map[string]int{}}
 	if st == nil {

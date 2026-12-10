@@ -127,7 +127,7 @@ func TestHubPageWithStandingUnchanged(t *testing.T) {
 	}
 }
 
-// Admission first + shared 4K/16K compact base (v0.8 B″-min): building the hub's pool from admitted entries only
+// Admission first + shared 4K/16K compact base: building the hub's pool from admitted entries only
 // gives the exact same items, order, and counts as building the full pool and filtering afterwards, at both 4K and
 // 16K budgets and with a tight bound, while sharing one compact base across both budgets.
 func TestHubPoolAdmissionFirstMatchesFullBuild(t *testing.T) {

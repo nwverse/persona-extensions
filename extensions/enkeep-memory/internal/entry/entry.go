@@ -486,7 +486,7 @@ type Entry struct {
 	IngestedAt string `json:"ingested_at,omitempty"`
 
 	// MemberSummary is a read-only projection of Members/Counters materialized on hot entries when cold tiering
-	// moves lower-grain members off the hot heap (v0.8 B″-min). Omitted when all members are in memory.
+	// moves lower-grain members off the hot heap. Omitted when all members are in memory.
 	MemberSummary *MemberSummary `json:"member_summary,omitempty"`
 
 	// Claims holds per-group sighting sets for applicability readings. Omitted when nil so legacy state stays unchanged.

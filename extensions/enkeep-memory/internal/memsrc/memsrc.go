@@ -221,7 +221,7 @@ const (
 	compactBackfilled uint8 = 1 << 1
 )
 
-// compactItem is a 24-byte non-standing pool record shared across 4K and 16K resident budgets (v0.8 B″-min).
+// compactItem is a 24-byte non-standing pool record shared across 4K and 16K resident budgets.
 // Curated entries reference *entry.Entry directly without caching formatted line strings (computed lazily in entryOf).
 type compactItem struct {
 	e     *entry.Entry
@@ -2533,7 +2533,7 @@ func formatBoundedPersonText(prefix string, parts []string, maxBytes int) string
 	return out
 }
 
-// AttachDerivedAliases returns a shallow copy of items with read-only graph DerivedAliases attached from st
+// AttachDerivedAliases returns a shallow copy of items with read-only graph DerivedAliases attached from st.
 // It NEVER mutates st, st.Contacts, Contact.Aliases, or any input item's Aliases slice.
 func AttachDerivedAliases(st *store.State, items []entry.PersonPortraitExport) []entry.PersonPortraitExport {
 	if len(items) == 0 {
