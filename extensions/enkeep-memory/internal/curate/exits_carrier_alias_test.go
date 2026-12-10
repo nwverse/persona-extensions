@@ -70,7 +70,7 @@ func TestCompileExitsFollowsEntryMergeAlias(t *testing.T) {
 		}
 		defer func() { DefaultCarrierAliasAttacher = previous }()
 
-		if err := c.compileExits(context.Background(), nil, &store.Run{ID: "review-alias"}); err != nil {
+		if err := c.compileExits(context.Background(), nil, &store.Run{ID: "review-alias", Counts: map[string]int{}}); err != nil {
 			t.Fatalf("compileExits(withAlias=%v): %v", withAlias, err)
 		}
 		raw, err := os.ReadFile(filepath.Join(c.St.Dir, "agent", "projects", project+".md"))
