@@ -119,6 +119,13 @@ func TestWithdrawResolvesEntryMergeAliasesOnFullState(t *testing.T) {
 
 	a.withdraw(context.Background())
 
+	a.memCacheMu.RLock()
+	withdrawAliases := a.memCache.aliases
+	a.memCacheMu.RUnlock()
+	if len(withdrawAliases[newID]) == 0 {
+		t.Fatalf("withdraw alias resolution has no predecessor for %s (substate-only lookup lost the merged entry)", newID)
+	}
+
 	after := readProject()
 	if !strings.Contains(after, keep) {
 		t.Fatalf("withdraw project file lost the unrelated entry:\n%s", after)
