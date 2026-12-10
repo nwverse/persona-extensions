@@ -1210,12 +1210,22 @@ func TestRunCarrierTransitionsBrokenOrphanedReimportAndDualModeRegression(t *tes
 		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-ret", Day: "2026-12-06"},
 	})
 
+	evMergeReading := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:04:30Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "lr-old-a",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByReading,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-merge-reading", Day: "2026-12-06"},
+	})
+
 	transIn := baseIn()
 	transIn.CarrierGroups = map[string][]string{
 		"lr-succ":           {"synth-ev-1", "synth-ev-2"},
 		"ov:guardrail:pat1": {"synth-ev-2"},
 	}
-	transIn.Log = []settle.ApplicabilityLogEvent{evMergeUser, evClassUser, evCleanRet}
+	transIn.Log = []settle.ApplicabilityLogEvent{evMergeUser, evMergeReading, evClassUser, evCleanRet}
 	transIn.CarrierTransitions = map[string]CarrierTransition{
 		"lr-old-a":        {Reason: "merged", Successor: "lr-succ", OrigBacking: []string{"synth-ev-1"}, HasMergeHop: true, OtherMergedSources: 2},
 		"ov:pattern:pat1": {Reason: "class_changed", Successor: "ov:guardrail:pat1", OrigBacking: []string{"synth-ev-2"}},
@@ -1244,6 +1254,9 @@ func TestRunCarrierTransitionsBrokenOrphanedReimportAndDualModeRegression(t *tes
 	}
 	var sawMergeCand, sawClassCand bool
 	for _, c := range okRep.Log.ReimportCandidates {
+		if c.By != settle.ApplicabilityByUser {
+			t.Fatalf("merge/transition re-import candidate must be a user exclusion only: %+v", c)
+		}
 		switch c.OldGroup {
 		case "lr-old-a":
 			sawMergeCand = true

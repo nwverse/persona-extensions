@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/wire"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func reviewAliasEvent(group, ref string) settle.ApplicabilityLogEvent {
