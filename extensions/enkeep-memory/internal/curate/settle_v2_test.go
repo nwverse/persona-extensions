@@ -357,7 +357,7 @@ func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 		t.Fatalf("transition seed missing retirement flag: %v", gotTransitionSeed.Flags)
 	}
 	if run.Counts["settle_v2_w0_seed_retired"] != 1 || run.Counts["settle_v2_applied_closed"] != 1 {
-		t.Fatalf("on telemetry wrong: w0=%d closed=%d counts=%v",
+		t.Fatalf("on telemetry wrong: transition seeds=%d closed=%d counts=%v",
 			run.Counts["settle_v2_w0_seed_retired"], run.Counts["settle_v2_applied_closed"], run.Counts)
 	}
 

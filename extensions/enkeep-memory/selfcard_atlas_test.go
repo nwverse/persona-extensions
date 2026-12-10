@@ -354,7 +354,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
-		t.Logf("r3 w2 ids (%d): %v; freeze day=%q corrSeq=%d", len(ids), ids, day, selfCardCoreCorrectionSeq(st.Dir))
+		t.Logf("self-card ids (%d): %v; freeze day=%q corrSeq=%d", len(ids), ids, day, selfCardCoreCorrectionSeq(st.Dir))
 		t.Fatalf("C1 correction did not reach the self card after freeze break: %q", nameLine3)
 	}
 	if strings.Contains(nameLine3, "Theta Fixturely (") {
@@ -515,7 +515,7 @@ func TestSelfCardFreezeConcurrentPagesSinglePublish(t *testing.T) {
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
-			t.Fatalf("concurrent w2FrozenSurface %d: %v", i, err)
+			t.Fatalf("concurrent frozen self-card surface %d: %v", i, err)
 		}
 		if surfaces[i] == nil {
 			t.Fatalf("concurrent call %d returned nil surface", i)

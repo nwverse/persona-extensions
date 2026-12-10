@@ -1645,11 +1645,11 @@ func TestSelfCardSurfaceWireApplicability(t *testing.T) {
 		WireApplicability: false,
 	})
 	if err != nil {
-		t.Fatalf("W2 off: %v", err)
+		t.Fatalf("self-card surface off: %v", err)
 	}
 	for _, ent := range resOff.Entries {
 		if ent.Where != nil || ent.Who != nil || ent.When != nil {
-			t.Fatalf("W2 off must emit nil applicability blocks: %+v", ent)
+			t.Fatalf("self-card surface off must emit nil applicability blocks: %+v", ent)
 		}
 	}
 
@@ -1665,20 +1665,20 @@ func TestSelfCardSurfaceWireApplicability(t *testing.T) {
 		WireAudit:         &audit,
 	})
 	if err != nil {
-		t.Fatalf("W2 on: %v", err)
+		t.Fatalf("self-card surface on: %v", err)
 	}
 	byID := map[string]Entry{}
 	for _, ent := range resOn.Entries {
 		byID[ent.ID] = ent
 	}
 	if ent := byID["w2:selfcard:overview"]; ent.Where != nil || ent.Who != nil || ent.When != nil {
-		t.Errorf("pure synthetic W2 selfcard must omit applicability blocks, got %+v", ent)
+		t.Errorf("pure synthetic self-card surface entry must omit applicability blocks, got %+v", ent)
 	}
 	if ent := byID[eBacked.ID]; ent.Where == nil || ent.Where.Mode != settle.WireModeLimited {
-		t.Errorf("backed W2 entry %s must carry limited where, got %+v", eBacked.ID, ent)
+		t.Errorf("backed self-card surface entry %s must carry limited where, got %+v", eBacked.ID, ent)
 	}
 	if audit.NoBacking != 1 || audit.Attached != 1 {
-		t.Errorf("W2 audit = %+v, want NoBacking=1 Attached=1", audit)
+		t.Errorf("self-card surface audit = %+v, want NoBacking=1 Attached=1", audit)
 	}
 
 	// Snapshot caching: multiple paginated and repeated requests on the same
@@ -1719,11 +1719,11 @@ func TestSelfCardSurfaceWireApplicability(t *testing.T) {
 			WireReaderKey:     "w2-cache-count",
 		})
 		if err != nil {
-			t.Fatalf("W2 page %d: %v", pages, err)
+			t.Fatalf("self-card surface page %d: %v", pages, err)
 		}
 		pages++
 		if countsPage.WireAudit == nil || countsPage.WireAudit.Evaluated != 2 || countsPage.WireAudit.Attached != 2 || countsPage.WireAudit.NoBacking != 1 {
-			t.Fatalf("W2 page %d audit = %+v, want Evaluated=2 Attached=2 NoBacking=1", pages, countsPage.WireAudit)
+			t.Fatalf("self-card surface page %d audit = %+v, want Evaluated=2 Attached=2 NoBacking=1", pages, countsPage.WireAudit)
 		}
 		if !resPage.HasMore {
 			break
@@ -1731,7 +1731,7 @@ func TestSelfCardSurfaceWireApplicability(t *testing.T) {
 		after = resPage.After
 	}
 	if pages != 3 {
-		t.Fatalf("W2 pages = %d, want 3 (1 selfcard + 2 backed)", pages)
+		t.Fatalf("self-card surface pages = %d, want 3 (1 selfcard + 2 backed)", pages)
 	}
 	// Repeat read of page 1 on the same snapshot must hit cache with zero extra reader calls.
 	if _, _, err := HubPageWith(stMulti, nil, nil, Params{
@@ -1743,10 +1743,10 @@ func TestSelfCardSurfaceWireApplicability(t *testing.T) {
 		WireReader:        countingReader,
 		WireReaderKey:     "w2-cache-count",
 	}); err != nil {
-		t.Fatalf("W2 repeat page 1: %v", err)
+		t.Fatalf("self-card surface repeat page 1: %v", err)
 	}
 	if got := readerCalls.Load(); got != 2 {
-		t.Fatalf("W2 wire state rebuilt across requests: readerCalls = %d, want 2 (1 per unique backed item)", got)
+		t.Fatalf("self-card surface wire state rebuilt across requests: readerCalls = %d, want 2 (1 per unique backed item)", got)
 	}
 	// Switching to a new snapshot rebuilds once for the new snapshot.
 	stNext := &store.State{
@@ -1762,12 +1762,12 @@ func TestSelfCardSurfaceWireApplicability(t *testing.T) {
 		WireReader:        countingReader,
 		WireReaderKey:     "w2-cache-count",
 	}); err != nil {
-		t.Fatalf("W2 new snapshot: %v", err)
+		t.Fatalf("new self-card surface snapshot: %v", err)
 	} else if countsNext.WireAudit == nil || countsNext.WireAudit.Evaluated != 1 {
-		t.Fatalf("W2 new snapshot audit = %+v, want Evaluated=1", countsNext.WireAudit)
+		t.Fatalf("new self-card surface snapshot audit = %+v, want Evaluated=1", countsNext.WireAudit)
 	}
 	if got := readerCalls.Load(); got != 3 {
-		t.Fatalf("W2 new snapshot readerCalls = %d, want 3 (+1 for new snapshot)", got)
+		t.Fatalf("new self-card surface snapshot readerCalls = %d, want 3 (+1 for new snapshot)", got)
 	}
 }
 

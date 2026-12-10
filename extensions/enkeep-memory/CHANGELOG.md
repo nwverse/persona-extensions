@@ -1,6 +1,6 @@
 # enkeep-memory changelog
 
-## 0.7.39
+## 0.7.40
 
 - **Follow applicability corrections across carrier and curated-entry transitions.**
   - Resolve ledger merges, both overview merge-reason forms, overview exit-class and primary-category changes, and curated entry merges through a bounded chain with cycle detection. Runtime reads under `claims_read=on`, daily static exits, page withdrawal, offline exits, exit-gate, review bundles, and exit-audit share the same alias resolution and attachment path, using the same overview render state as their output and a deterministic cache fingerprint.
@@ -10,7 +10,25 @@
 - **Add offline import rollback and harden backup rotation.**
   - `applicability-strip-import -state <dir>` previews imported lines and their transitive revokes, including affected user-grade groups; `-apply` atomically rewrites the log, preserves kept event bytes, verifies the written prefix while tolerating concurrent appends, and still returns its report when post-write verification fails.
   - `applicability-import -apply` creates the pre-import snapshot only while no `origin="import"` line exists, treats the existing log as a byte snapshot even when it contains malformed lines, rotates prior snapshots by parsed timestamp and sequence, keeps three automatic snapshots, and reports pruning failures as warnings instead of aborting an otherwise valid import.
+  - Rename internal identifiers to behavior-based names without changing runtime behavior, stored values, or persistence formats.
   - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
+## 0.7.39
+
+- **Make historical discovery fair across sources and reliable for incremental and interrupted scans.**
+  - **Raw-count early stop**: day fingerprints record the raw `kb.day` message count, including empty-text entries, and incremental early-stop compares that delta with metadata message growth. Early-stop additionally requires a previous full-chain raw-total/metadata match; legacy watermarks remain unreconciled until a full walk succeeds, `scan_raw_messages` preserves the total across resumed walks, and summaries report `early_stopped`, `delta_mismatch`, and `early_stop_unreconciled`. Legacy unchanged days whose raw and line counts differ refill the raw count and disable early-stop for that walk.
+  - **Fair byte slicing**: the remaining read-byte budget is shared across waiting sources and chats just like the day budget, so one byte-heavy chat cannot consume the round before other sources are visited.
+  - **Overdue reconciliation**: chats outside their daily hash bucket enter the full-chain tier only after at least two full reconciliation intervals, preserving bucket spread through the first interval; summaries report `full_due` and `full_done` with their per-pass and completed-full-scan semantics documented.
+  - **Cancellation progress**: cancellation saves completed watermarks and resume checkpoints before returning and compacts consumed dirty hints only after that save succeeds.
+  - **Regression coverage**: synthetic tests cover full-count mismatches and resume persistence, deleted days before the watermark, a crash continuation that did write its fingerprint and queue replacement, byte-heavy chats, and full-reconcile bucket distribution.
+  - **Safe source labels**: summary source keys are limited to a short lowercase alphanumeric, dot, underscore, and dash alphabet; other values are grouped as `other`.
+  - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
+## 0.7.38
+
+- Reword daily extraction rule headings without changing the rules; the prompt version advances to `daily/23`. Days already in the rerun plan are read once more with this version, and no additional days are queued automatically.
+- Reword an offline audit coverage note. The corresponding line in audit output is no longer byte-identical to earlier releases, and the pinned legacy output is updated accordingly.
+- Use behavior-based names for tests and behavior descriptions in failure diagnostics for the self-card surface and owner-mention paths.
 
 ## 0.7.37
 

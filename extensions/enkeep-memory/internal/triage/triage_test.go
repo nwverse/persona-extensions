@@ -104,10 +104,10 @@ func TestOwnerMentionIgnoresGenericNames(t *testing.T) {
 		t.Fatalf("generic owner_aliases (owner, 我) never match: %s", d.Rule)
 	}
 	if d := group([]string{"用户", "ownerq"}, "10:07 B: @ownerq 帮忙看下"); d.Rule != RMention || d.Action != Window {
-		t.Fatalf("an @-mention of the owner is R3: %s %s", d.Rule, d.Action)
+		t.Fatalf("an @-mention of the owner must count as an owner mention: %s %s", d.Rule, d.Action)
 	}
 	if d := group([]string{"用户", "ownerq"}, "10:07 B: 这个问题问问 ownerq 吧"); d.Rule != RMention {
-		t.Fatalf("the owner's real name written out is R3: %s", d.Rule)
+		t.Fatalf("the owner's real name written out must count as an owner mention: %s", d.Rule)
 	}
 }
 
