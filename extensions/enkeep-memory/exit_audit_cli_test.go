@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // buildExitAuditFixture writes a synthetic state directory with two
@@ -381,6 +382,7 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	e.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
 	e.Text = "Water the sunlit terracotta herbs before breakfast."
 	st.S.Entries[e.ID] = e
+	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}}
 	if err := st.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +417,7 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	}
 	if !repBoth.Pass || repBoth.WireAssumptions == nil || !repBoth.WireAssumptions.HubReincluded ||
 		repBoth.WireAssumptions.Status != exitaudit.WireStatusEvaluated || repBoth.WireAssumptions.Reason != "" ||
-		!slices.Equal(repBoth.WireAssumptions.HubCapabilities, []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}) {
+		!slices.Equal(repBoth.WireAssumptions.HubCapabilities, []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}) {
 		t.Fatalf("default WireAssumptions = %+v (pass=%v), want status=evaluated + both caps + HubReincluded=true", repBoth.WireAssumptions, repBoth.Pass)
 	}
 	if repBoth.WireAudit == nil || repBoth.WireAudit.NoSend != 0 || repBoth.WireAudit.Attached != 1 {
@@ -425,14 +427,14 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	// 2. memory_applicability ONLY (HubReincluded=false): exclusion_not_expressible omits whole entry.
 	repAppOnly, err := runExitAudit(exitAuditOpts{
 		State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes,
-		WireHubCaps: memsrc.HubCapMemoryApplicability,
+		WireHubCaps: wire.HubCapabilityMemoryApplicability,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !repAppOnly.Pass || repAppOnly.WireAssumptions == nil || repAppOnly.WireAssumptions.HubReincluded ||
 		repAppOnly.WireAssumptions.Status != exitaudit.WireStatusEvaluated || repAppOnly.WireAssumptions.Reason != "" ||
-		!slices.Equal(repAppOnly.WireAssumptions.HubCapabilities, []string{memsrc.HubCapMemoryApplicability}) {
+		!slices.Equal(repAppOnly.WireAssumptions.HubCapabilities, []string{wire.HubCapabilityMemoryApplicability}) {
 		t.Fatalf("app-only WireAssumptions = %+v (pass=%v)", repAppOnly.WireAssumptions, repAppOnly.Pass)
 	}
 	if repAppOnly.WireAudit == nil || repAppOnly.WireAudit.NoSend != 1 ||
@@ -463,12 +465,15 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	if repNone.WireAudit != nil {
 		t.Fatalf("none WireAudit must be nil, got %+v", repNone.WireAudit)
 	}
+	if repNone.WireAssumptions.PlacesCacheStatus != "" || repNone.WireAssumptions.PlacesCacheReason != "" {
+		t.Fatalf("none WireAssumptions must leave places_cache fields empty, got %+v", repNone.WireAssumptions)
+	}
 	rawNone, err := json.Marshal(repNone)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(rawNone), `"status":"skipped"`) || strings.Contains(string(rawNone), `"wire_applicability"`) {
-		t.Fatalf("none report JSON must mark wire status=skipped and omit wire_applicability: %s", string(rawNone))
+	if !strings.Contains(string(rawNone), `"status":"skipped"`) || strings.Contains(string(rawNone), `"wire_applicability"`) || strings.Contains(string(rawNone), `"places_cache`) {
+		t.Fatalf("none report JSON must mark wire status=skipped and omit wire_applicability and places_cache fields: %s", string(rawNone))
 	}
 	if cmdNoneErr := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", fmt.Sprintf("%d", memsrc.ResidentBytes), "-wire-hub-caps", "none"}); !errors.Is(cmdNoneErr, ErrExitAuditFailed) {
 		t.Fatalf("exitAuditCmd -wire-hub-caps none = %v, want ErrExitAuditFailed", cmdNoneErr)
@@ -516,7 +521,7 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 		t.Fatalf("error Failures = %+v, want single %s=1", repErr.Failures, exitaudit.CheckWireNotEvaluated)
 	}
 	directErrAssump, directErrAudit, directErrNotEv := exitaudit.ResolveWireEvaluation(
-		[]string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}, nil, injectedErr,
+		[]string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}, nil, injectedErr,
 	)
 	if !directErrNotEv || directErrAudit != nil ||
 		directErrAssump.Status != repErr.WireAssumptions.Status ||
@@ -526,5 +531,161 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	cmdErr := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", fmt.Sprintf("%d", memsrc.ResidentBytes)})
 	if !errors.Is(cmdErr, ErrExitAuditFailed) {
 		t.Fatalf("exitAuditCmd when wire evaluation fails = %v, want ErrExitAuditFailed", cmdErr)
+	}
+}
+
+// TestExitAuditWireAlignmentCategoriesAndGradeSeparation verifies end-to-end
+// offline exit-audit reporting of aligned_exact, aligned_coarsened,
+// aligned_degraded, and aligned_no_send (ID only, never entry text), plus
+// user-grade vs reading-grade unaligned exclusion separation through the shared
+// memsrc.HubPageWith wire boundary.
+func TestExitAuditWireAlignmentCategoriesAndGradeSeparation(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.S.Exits = &entry.Exits{
+		Projects: []entry.KBProject{
+			{ID: "orchard-alpha", Name: "Orchard Alpha", Aliases: []string{"North Orchard"}},
+		},
+	}
+
+	makeScoped := func(id, text, proj string) *entry.Entry {
+		e := synthImportMainEntry(id)
+		e.Text = text
+		e.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: proj}}
+		e.Evidence = []entry.Evidence{{
+			Source: entry.SrcAgent, Ref: "agents/node-north/sess-" + id, Day: "2026-12-05",
+			Workspace: proj, Space: "botanical",
+		}}
+		return e
+	}
+	makeGlobal := func(id, text string) *entry.Entry {
+		e := synthImportMainEntry(id)
+		e.Origin = entry.SelfReport
+		e.Text = text
+		e.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+		return e
+	}
+
+	// 1. Exact project alignment ("orchard-alpha" -> "orchard-alpha").
+	st.S.Entries["synth-exact"] = makeScoped("synth-exact", "Inspect cedar cold-frame hinges before winter.", "orchard-alpha")
+	// 2. Coarsened project alias alignment ("North Orchard" -> "orchard-alpha").
+	st.S.Entries["synth-coarse"] = makeScoped("synth-coarse", "Clean copper watering roses after each bloom.", "North Orchard")
+	// 3. Unaligned limited project with no user exclusions -> aligned_degraded (unaligned_project).
+	st.S.Entries["synth-unaligned-pos"] = makeScoped("synth-unaligned-pos", "Label heirloom squash seed tins every autumn.", "unmapped-shed")
+	// 4. Unaligned USER-GRADE exclusion -> aligned_no_send (unaligned_user_exclusion, ID only, no text).
+	st.S.Entries["synth-user-excl"] = makeGlobal("synth-user-excl", "Store potted lilac cuttings in damp cedar moss.")
+	// 5. Unaligned READING-GRADE exclusion -> aligned_degraded (unaligned_reading_exclusion_dropped, NOT NoSend).
+	st.S.Entries["synth-read-excl"] = makeGlobal("synth-read-excl", "Stack terracotta pots beside the south trellis.")
+	// 6. User-grade exclusion targeting unresolved external coding-agent session -> aligned_no_send + aligned_unaligned_agent_sessions=1.
+	st.S.Entries["synth-agent-excl"] = makeGlobal("synth-agent-excl", "Flush rainwater cistern screen after storms.")
+	// 7. User-grade exclusion targeting segmented conversation remapped to logical root -> aligned_coarsened (logical_root=1), allowed to send.
+	st.S.Entries["synth-logical-root"] = makeGlobal("synth-logical-root", "Turn winter leaf mold piles every third Sunday.")
+
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := &wirePlacesSidecar{
+		Version:   wirePlacesCacheVersion,
+		UpdatedAt: "2026-12-07T10:00:00Z",
+		Sessions: map[string]memsrc.WireSessionPlace{
+			"conv-seg-01":   {Found: true, LogicalID: "conv-root-01", Space: "botanical"},
+			"coding-sess-1": {Found: false},
+		},
+	}
+	if err := saveWirePlacesSidecar(dir, sidecar); err != nil {
+		t.Fatal(err)
+	}
+
+	evs := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-user-excl",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "unmapped-barn"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u-excl", Day: "2026-12-06", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-read-excl",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "unmapped-barn"},
+			By:        settle.ApplicabilityByReading,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Source: entry.SrcAssistant, Ref: "draft/synth-r-excl", Day: "2026-12-06", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-agent-excl",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Task: "agents/node-north/coding-sess-1"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u-agent", Day: "2026-12-06", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-logical-root",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Task: "chats/persona-conv-seg-01"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u-root", Day: "2026-12-06", N: 1},
+		}),
+	}
+	if _, _, err := store.AppendApplicabilityCorrections(dir, evs); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.WireAssumptions == nil || rep.WireAssumptions.Status != exitaudit.WireStatusEvaluated {
+		t.Fatalf("WireAssumptions = %+v, want status=evaluated", rep.WireAssumptions)
+	}
+	wa := rep.WireAudit
+	if wa == nil {
+		t.Fatal("expected WireAudit on report")
+	}
+	if wa.Evaluated != 7 || wa.Attached != 5 || wa.NoSend != 2 || wa.TotalViolations() != 0 {
+		t.Fatalf("WireAudit totals = %+v, want Evaluated=7 Attached=5 NoSend=2 Violations=0", wa)
+	}
+	if wa.AlignedExact != 1 || wa.AlignedCoarsened != 2 || wa.AlignedDegraded != 2 || wa.AlignedNoSend != 2 {
+		t.Fatalf("WireAudit alignment counts = %+v, want exact=1 coarsened=2 degraded=2 no_send=2", wa)
+	}
+	if wa.AlignedCoarsenedReasons[memsrc.WireCoarsenLogicalRoot] != 1 || wa.AlignedCoarsenedReasons[memsrc.WireCoarsenProjectSlug] != 1 {
+		t.Fatalf("AlignedCoarsenedReasons = %+v, want logical_root=1 project_slug=1", wa.AlignedCoarsenedReasons)
+	}
+	if wa.AlignedUnalignedAgents != 1 {
+		t.Fatalf("AlignedUnalignedAgents = %d, want 1", wa.AlignedUnalignedAgents)
+	}
+	if !slices.Contains(wa.AlignedNoSendIDs, "synth-user-excl") || !slices.Contains(wa.AlignedNoSendIDs, "synth-agent-excl") ||
+		len(wa.AlignedNoSendIDs) != 2 ||
+		wa.NoSendReasons[memsrc.WireNoSendUnalignedUserExclusion] != 2 ||
+		wa.DegradedReasons[memsrc.WireDegradeUnalignedProject] != 1 ||
+		wa.DegradedReasons[memsrc.WireDegradeUnalignedReadingExclusionDropped] != 1 {
+		t.Fatalf("WireAudit reasons/IDs = %+v", wa)
+	}
+	rawWire, err := json.Marshal(wa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawWire), `"aligned_unaligned_agent_sessions":1`) ||
+		!strings.Contains(string(rawWire), `"logical_root":1`) ||
+		!strings.Contains(string(rawWire), `"project_slug":1`) {
+		t.Fatalf("WireAudit JSON missing new alignment breakdown fields: %s", string(rawWire))
+	}
+	if strings.Contains(string(rawWire), "lilac cuttings") || strings.Contains(string(rawWire), "cistern screen") {
+		t.Fatalf("WireAudit JSON must never carry entry text: %s", string(rawWire))
+	}
+	for _, f := range rep.Failures {
+		if f.Check == exitaudit.CheckWireFoldViolation || f.Check == exitaudit.CheckWireNotEvaluated {
+			t.Fatalf("alignment omissions must NOT fail wire hard checks: %+v", rep.Failures)
+		}
 	}
 }

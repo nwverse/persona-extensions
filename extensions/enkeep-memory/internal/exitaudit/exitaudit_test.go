@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // Every value here is synthetic: synth-* ids and garden, library and kitchen
@@ -805,7 +806,7 @@ func TestRunWireFoldViolationHardCheck(t *testing.T) {
 	// silently passing with 0 violations, and must record status="error" + reason.
 	inErr := base
 	inErr.WireAssumptions = &WireAssumptions{
-		HubCapabilities: []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded},
+		HubCapabilities: []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded},
 		HubReincluded:   true,
 		Status:          WireStatusError,
 		Reason:          "hub page evaluation failed",
@@ -839,6 +840,42 @@ func TestRunWireFoldViolationHardCheck(t *testing.T) {
 	if repSkip.WireAssumptions == nil || repSkip.WireAssumptions.Status != WireStatusSkipped || repSkip.WireAssumptions.Reason != "hub lacks memory_applicability capability" {
 		t.Fatalf("skipped wire assumptions = %+v, want status=skipped + reason", repSkip.WireAssumptions)
 	}
+
+	// Alignment omission counters (e.g. unaligned_user_exclusion / align_collision_user)
+	// are reported with entry IDs only (never text) and do NOT fail wire_fold_violation.
+	inAligned := base
+	inAligned.WireAssumptions = &WireAssumptions{
+		HubCapabilities: []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded},
+		HubReincluded:   true,
+		Status:          WireStatusEvaluated,
+	}
+	inAligned.WireAudit = &memsrc.WireApplicabilityAudit{
+		Evaluated:        4,
+		Attached:         3,
+		NoSend:           1,
+		NoSendIDs:        []string{"synth-unaligned"},
+		NoSendReasons:    map[string]int{memsrc.WireNoSendUnalignedUserExclusion: 1},
+		DegradedEntries:  1,
+		DegradedReasons:  map[string]int{memsrc.WireDegradeUnalignedProject: 1},
+		AlignedExact:     1,
+		AlignedCoarsened: 1,
+		AlignedDegraded:  1,
+		AlignedNoSend:    1,
+		AlignedNoSendIDs: []string{"synth-unaligned"},
+	}
+	repAligned := Run(inAligned)
+	if !repAligned.Pass || !hasFailure(repAligned, CheckWireFoldViolation, 0) || !hasFailure(repAligned, CheckWireNotEvaluated, 0) {
+		t.Fatalf("alignment counts must NOT fail hard checks: pass=%v failures=%+v", repAligned.Pass, repAligned.Failures)
+	}
+	rawAligned, err := json.Marshal(repAligned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wantTok := range []string{`"aligned_exact":1`, `"aligned_coarsened":1`, `"aligned_degraded":1`, `"aligned_no_send":1`, `"aligned_no_send_ids":["synth-unaligned"]`} {
+		if !strings.Contains(string(rawAligned), wantTok) {
+			t.Fatalf("report JSON missing %s: %s", wantTok, string(rawAligned))
+		}
+	}
 }
 
 func TestResolveWireEvaluationMatchesRunAcrossAllOutcomes(t *testing.T) {
@@ -848,7 +885,7 @@ func TestResolveWireEvaluationMatchesRunAcrossAllOutcomes(t *testing.T) {
 		Entries: entriesOf(garden),
 		Exits:   []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
 	}
-	bothCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	bothCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
 
 	cases := []struct {
 		name       string

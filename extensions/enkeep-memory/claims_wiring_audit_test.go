@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func synthGlobalRule(t *testing.T, id, text string, timeBound *entry.ClaimTime) *entry.Entry {
@@ -729,6 +730,11 @@ func TestAppPersonPortraitsAndExitAuditEnforceUserPartialExclusions(t *testing.T
 	rPartialWho := synthGlobalRule(t, "synth-ca-rwho", "Check greenhouse gauges before dusk", nil)
 	rKeep := synthGlobalRule(t, "synth-ca-rkeep", "Keep watering cans filled overnight", nil)
 
+	st.S.Exits = &entry.Exits{
+		Projects: []entry.KBProject{
+			{ID: "project-shed", Name: "project-shed"},
+		},
+	}
 	st.S.Contacts["person:p1"] = &entry.Contact{
 		Person: "person:p1", Name: "Lin Archivist", Score: 12,
 		First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus,
@@ -774,7 +780,7 @@ func TestAppPersonPortraitsAndExitAuditEnforceUserPartialExclusions(t *testing.T
 		t.Fatal(err)
 	}
 
-	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	fullCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
 	for _, wireOn := range []bool{false, true} {
 		a := newApp()
 		t.Cleanup(a.Close)
@@ -886,7 +892,7 @@ func TestCorrectionLogFailClosedFourCasesAndStatusAndAudit(t *testing.T) {
 	t.Setenv(curate.WireApplicabilityEnv, "")
 	memsrc.ClearPagePoolCache()
 
-	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	fullCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
 
 	line1Ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 		At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
@@ -1677,7 +1683,7 @@ func TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
 		t.Fatal(err)
 	}
 
-	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	fullCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
 	runW2 := func(mode string, wireOn bool) (map[string]string, []byte) {
 		t.Helper()
 		memsrc.ClearPagePoolCache()
