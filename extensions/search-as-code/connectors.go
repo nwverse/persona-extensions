@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"crypto/md5"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -57,6 +59,12 @@ var connectorHome = func() string {
 const (
 	maxConnectorSessions = 600 // per connector, newest first
 	cursorRescanEvery    = time.Minute
+
+	// A Cursor CLI store.db (with its write-ahead log) above maxCursorCLIStoreBytes is skipped; below it, at
+	// most maxCursorCLIBlobBytes of blobs and maxCursorCLIMessages messages are loaded.
+	maxCursorCLIStoreBytes = 256 << 20
+	maxCursorCLIBlobBytes  = 32 << 20
+	maxCursorCLIMessages   = 5000
 )
 
 // harnessLabels names the supported coding agents.
@@ -229,20 +237,31 @@ type stampCache struct {
 
 type stampEntry struct {
 	stamp string
-	at    time.Time
+	at    time.Time // when recs were parsed
+	seen  time.Time // when the source was last asked for; unseen for parseCacheIdle drops the entry
 	recs  []*SessionRecord
 }
 
 var connCache = &stampCache{m: map[string]stampEntry{}}
 
 func (c *stampCache) get(key, stamp string, every time.Duration, parse func() []*SessionRecord) []*SessionRecord {
+	now := time.Now()
 	c.mu.Lock()
 	e, ok := c.m[key]
+	if ok {
+		e.seen = now
+		c.m[key] = e
+	}
 	c.mu.Unlock()
 	if !ok || (e.stamp != stamp && time.Since(e.at) >= every) {
-		e = stampEntry{stamp: stamp, at: time.Now(), recs: parse()}
+		e = stampEntry{stamp: stamp, at: time.Now(), seen: now, recs: parse()}
 		c.mu.Lock()
 		c.m[key] = e
+		for k, old := range c.m {
+			if now.Sub(old.seen) > parseCacheIdle {
+				delete(c.m, k)
+			}
+		}
 		c.mu.Unlock()
 	}
 	out := make([]*SessionRecord, len(e.recs))
@@ -421,15 +440,29 @@ func parseCursorGlobal(path string, workspaces map[string]string) []*SessionReco
 		return nil
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT key, value FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;' AND value IS NOT NULL`)
+	// Pick the newest composers by their timestamps alone (SQLite reads them; Go decodes nothing), then fully
+	// decode only those: a composer can carry its whole conversation inline.
+	rows, err := db.Query(`SELECT key FROM (
+		SELECT key, CAST(value AS TEXT) AS v FROM cursorDiskKV
+		WHERE key >= 'composerData:' AND key < 'composerData;' AND value IS NOT NULL
+	) WHERE json_valid(v)
+	ORDER BY max(coalesce(json_extract(v, '$.lastUpdatedAt'), 0), coalesce(json_extract(v, '$.createdAt'), 0)) DESC
+	LIMIT ?`, maxConnectorSessions)
 	if err != nil {
 		return nil
 	}
-	var comps []cursorComposer
+	var keys []string
 	for rows.Next() {
 		var key string
+		if rows.Scan(&key) == nil {
+			keys = append(keys, key)
+		}
+	}
+	rows.Close()
+	var comps []cursorComposer
+	for _, key := range keys {
 		var val []byte
-		if rows.Scan(&key, &val) != nil {
+		if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key = ?`, key).Scan(&val) != nil {
 			continue
 		}
 		var c cursorComposer
@@ -439,7 +472,6 @@ func parseCursorGlobal(path string, workspaces map[string]string) []*SessionReco
 		c.ComposerID = cmp.Or(c.ComposerID, strings.TrimPrefix(key, "composerData:"))
 		comps = append(comps, c)
 	}
-	rows.Close()
 	sort.Slice(comps, func(i, j int) bool {
 		return max(comps[i].LastUpdatedAt, comps[i].CreatedAt) > max(comps[j].LastUpdatedAt, comps[j].CreatedAt)
 	})
@@ -546,7 +578,21 @@ func cursorCLISessions(home string) []*SessionRecord {
 	return newestFirst(out)
 }
 
+// storeBytes is the size of a SQLite database and its write-ahead log.
+func storeBytes(path string) int64 {
+	var n int64
+	for _, p := range []string{path, path + "-wal"} {
+		if fi, err := os.Stat(p); err == nil {
+			n += fi.Size()
+		}
+	}
+	return n
+}
+
 func parseCursorCLI(path, id string) *SessionRecord {
+	if storeBytes(path) > maxCursorCLIStoreBytes {
+		return nil
+	}
 	db, err := openReadOnly(path)
 	if err != nil {
 		return nil
@@ -569,30 +615,28 @@ func parseCursorCLI(path, id string) *SessionRecord {
 		WorkingDir string  `json:"workspacePath"`
 	}
 	_ = json.Unmarshal(rawMeta, &meta)
-	blobs := map[string][]byte{}
-	rows, err := db.Query(`SELECT id, data FROM blobs`)
-	if err != nil {
-		return nil
-	}
-	var order []string
-	for rows.Next() {
-		var bid string
+	// Blobs are loaded by id as the tree is walked, within a running byte budget.
+	budget := int64(maxCursorCLIBlobBytes)
+	load := func(id string) []byte {
 		var data []byte
-		if rows.Scan(&bid, &data) == nil {
-			blobs[bid] = data
-			order = append(order, bid)
+		if budget <= 0 || db.QueryRow(`SELECT data FROM blobs WHERE id = ? AND length(data) <= ?`, id, budget).Scan(&data) != nil {
+			return nil
 		}
+		budget -= int64(len(data))
+		return data
 	}
-	rows.Close()
 	var msgs [][]byte
 	seen := map[string]bool{}
 	var walk func(id string, depth int)
 	walk = func(id string, depth int) {
-		data, ok := blobs[id]
-		if !ok || len(data) == 0 || seen[id] || depth > 10000 {
+		if seen[id] || depth > 10000 || len(msgs) >= maxCursorCLIMessages {
 			return
 		}
 		seen[id] = true
+		data := load(id)
+		if len(data) == 0 {
+			return
+		}
 		if data[0] == '{' {
 			msgs = append(msgs, data)
 			return
@@ -610,11 +654,18 @@ func parseCursorCLI(path, id string) *SessionRecord {
 		walk(meta.Root, 0)
 	}
 	if len(msgs) == 0 { // no tree: every JSON blob in storage order
-		for _, bid := range order {
-			if d := blobs[bid]; len(d) > 0 && d[0] == '{' {
+		rows, err := db.Query(`SELECT data FROM blobs WHERE hex(substr(data, 1, 1)) = '7B'`)
+		if err != nil {
+			return nil
+		}
+		for rows.Next() && budget > 0 && len(msgs) < maxCursorCLIMessages {
+			var d []byte
+			if rows.Scan(&d) == nil && len(d) > 0 && int64(len(d)) <= budget {
+				budget -= int64(len(d))
 				msgs = append(msgs, d)
 			}
 		}
+		rows.Close()
 	}
 	rec := &SessionRecord{
 		SessionID: cmp.Or(meta.AgentID, id),
@@ -768,14 +819,12 @@ func parseAntigravity(dir, id, layout string) *SessionRecord {
 	}
 	var steps []step
 	if f, err := os.Open(filepath.Join(dir, ".system_generated", "logs", "transcript.jsonl")); err == nil {
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 0, 64<<10), maxSessionFileBytes)
-		for sc.Scan() {
+		_ = eachLine(f, maxSessionFileBytes, func(line []byte) {
 			var s step
-			if json.Unmarshal(sc.Bytes(), &s) == nil {
+			if json.Unmarshal(line, &s) == nil {
 				steps = append(steps, s)
 			}
-		}
+		})
 		f.Close()
 	}
 	slices.SortStableFunc(steps, func(a, b step) int { return cmp.Compare(a.Index, b.Index) })
@@ -820,12 +869,11 @@ func parseAntigravity(dir, id, layout string) *SessionRecord {
 	next := len(steps) + 1000
 	for _, name := range agyArtifacts {
 		path := filepath.Join(dir, name)
-		raw, err := os.ReadFile(path)
+		raw, mod, err := readFileWithMod(path)
 		if err != nil || len(raw) == 0 {
 			continue
 		}
-		fi, _ := os.Stat(path)
-		at := fi.ModTime().UTC()
+		at := mod.UTC()
 		var meta struct {
 			Summary   string `json:"summary"`
 			UpdatedAt string `json:"updatedAt"`
@@ -847,6 +895,52 @@ func parseAntigravity(dir, id, layout string) *SessionRecord {
 		return nil
 	}
 	return finishRecord(rec)
+}
+
+// readFileWithMod reads a file and its modification time through one handle (it may vanish in between).
+func readFileWithMod(path string) ([]byte, time.Time, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	raw, err := io.ReadAll(f)
+	return raw, fi.ModTime(), err
+}
+
+// eachLine calls fn with every line of r (without its line ending) of at most maxLine bytes; a longer line is
+// skipped and reading goes on after it.
+func eachLine(r io.Reader, maxLine int, fn func([]byte)) error {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var buf []byte
+	over := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !over {
+			if len(buf)+len(chunk) > maxLine+1 { // +1: the newline
+				over, buf = true, buf[:0]
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if !over && len(buf) > 0 {
+			fn(bytes.TrimRight(buf, "\r\n"))
+		}
+		buf, over = buf[:0], false
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
 }
 
 // ---- Gemini CLI ----
