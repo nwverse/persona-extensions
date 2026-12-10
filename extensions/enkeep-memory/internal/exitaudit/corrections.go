@@ -22,7 +22,12 @@ type LogReport struct {
 	// ReadingRevokesOfUser counts reading revokes aimed at a user event;
 	// the replay ignores them.
 	ReadingRevokesOfUser int `json:"reading_revokes_of_user"`
-	// MissingGroups lists events whose group no live entry maps to.
+	// ImportedWholeSystemExclusions counts bare system-root place exclusions
+	// written with origin="import". Omitted when zero to preserve existing JSON
+	// output when no imported whole-system exclusions exist.
+	ImportedWholeSystemExclusions int `json:"imported_whole_system_exclusions,omitempty"`
+	// MissingGroups lists events whose group no live entry or active carrier
+	// maps to.
 	MissingGroups []EventRef `json:"missing_groups"`
 	// UserNotMain lists user events whose basis is neither the main
 	// conversation nor a phone confirmation; SupervisorRelayed lists the
@@ -85,7 +90,10 @@ func (a *auditor) log() LogReport {
 		case settle.ApplicabilityByPeriodic:
 			r.Periodic++
 		}
-		if len(a.groups[strings.TrimSpace(ev.Group)]) == 0 {
+		if isImportedWholeSystemExclusion(ev) {
+			r.ImportedWholeSystemExclusions++
+		}
+		if g := strings.TrimSpace(ev.Group); len(a.groups[g]) == 0 && len(a.carriers[g]) == 0 {
 			r.MissingGroups = append(r.MissingGroups, eventRef(ev))
 		}
 		if ev.By != settle.ApplicabilityByUser {
@@ -104,6 +112,17 @@ func (a *auditor) log() LogReport {
 		}
 	}
 	return r
+}
+
+// isImportedWholeSystemExclusion reports whether ev is an imported bare
+// system-root place exclusion (origin="import", not_applicable_here, place
+// naming only a system).
+func isImportedWholeSystemExclusion(ev settle.ApplicabilityLogEvent) bool {
+	if !strings.EqualFold(strings.TrimSpace(ev.Origin), settle.OriginImport) || ev.Type != settle.ApplicabilityNotHere || ev.Dimension != settle.CorrectionDimensionPlace || ev.Place == nil {
+		return false
+	}
+	p := ev.Place
+	return strings.TrimSpace(p.System) != "" && strings.TrimSpace(p.Space) == "" && strings.TrimSpace(p.Project) == "" && strings.TrimSpace(p.Task) == ""
 }
 
 // gradeIndex maps each event id to the grade of its first line.
@@ -203,10 +222,11 @@ func (a *auditor) regression() RegressionReport {
 		answers := a.answers(byGroup[g], by)
 		r.Answers += len(answers)
 		ids := a.groups[g]
+		carrierBacking := a.carriers[g]
 		for i, an := range answers {
 			base := RegressionFinding{Event: strings.TrimSpace(an.ev.ID), Group: g, Type: string(an.ev.Type), Expect: expectOf(an.ev.Type)}
 			why := an.why
-			if why == "" && len(ids) == 0 {
+			if why == "" && len(ids) == 0 && len(carrierBacking) == 0 {
 				why = whyGroupGone
 			}
 			if why != "" {
@@ -232,6 +252,20 @@ func (a *auditor) regression() RegressionReport {
 					m := a.match(a.live(id), p)
 					f := base
 					f.Entry, f.Session, f.Got = id, sessionCopy(p), gotOf(m)
+					switch verdict(an, m) {
+					case verdictViolation:
+						r.Violations = append(r.Violations, f)
+					case verdictExpired:
+						r.Expired = append(r.Expired, f)
+					case verdictUndetermined:
+						r.Undetermined = append(r.Undetermined, f)
+					}
+				}
+				if len(ids) == 0 && len(carrierBacking) > 0 {
+					r.Probes++
+					m := settle.MatchClaims(a.membersReading(g, a.liveEntries(carrierBacking)), p)
+					f := base
+					f.Entry, f.Session, f.Got = g, sessionCopy(p), gotOf(m)
 					switch verdict(an, m) {
 					case verdictViolation:
 						r.Violations = append(r.Violations, f)

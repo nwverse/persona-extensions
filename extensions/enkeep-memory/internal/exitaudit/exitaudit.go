@@ -60,6 +60,10 @@ type Input struct {
 	// Entries are the curated entries by id. Only live entries take part;
 	// an entry missing here is treated as gone.
 	Entries map[string]*entry.Entry
+	// CarrierGroups maps active carrier group IDs (such as ledger rule IDs or
+	// exported overview exit IDs) to their backing curated entry IDs so
+	// correction log and regression checks recognize carrier-keyed events.
+	CarrierGroups map[string][]string
 	// Base carries the context shared by every reading (known projects,
 	// main space names). Its ID, Seed and Corrections are filled per entry;
 	// whether an entry is a fact about the user is read from the entry.
@@ -443,6 +447,7 @@ type auditor struct {
 	today     string
 	useClaims bool
 	groups    map[string][]string // group key -> live entry ids, sorted
+	carriers  map[string][]string // carrier group key -> live backing entry ids
 	corrIdx   *settle.ApplicabilityCorrectionIndex
 }
 
@@ -453,6 +458,7 @@ func newAuditor(in Input) *auditor {
 		today:     strings.TrimSpace(in.Today),
 		useClaims: useClaims,
 		groups:    map[string][]string{},
+		carriers:  map[string][]string{},
 		corrIdx:   settle.NewApplicabilityCorrectionIndex(in.Log),
 	}
 	ids := make([]string, 0, len(in.Entries))
@@ -468,6 +474,24 @@ func newAuditor(in Input) *auditor {
 			continue
 		}
 		a.groups[g] = append(a.groups[g], id)
+	}
+	if len(in.CarrierGroups) > 0 {
+		cids := make([]string, 0, len(in.CarrierGroups))
+		for cid := range in.CarrierGroups {
+			cids = append(cids, cid)
+		}
+		sort.Strings(cids)
+		for _, cid := range cids {
+			g := settle.ApplicabilityGroupOf(cid, in.GroupOf)
+			if g == "" {
+				continue
+			}
+			live := liveIDs(a, in.CarrierGroups[cid])
+			if len(live) == 0 {
+				continue
+			}
+			a.carriers[g] = liveIDs(a, append(a.carriers[g], live...))
+		}
 	}
 	return a
 }

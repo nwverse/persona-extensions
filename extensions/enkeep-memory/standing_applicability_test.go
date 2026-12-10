@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -570,8 +571,213 @@ func TestExitsCLIApplicabilityListAndUpdateConfigHotApply(t *testing.T) {
 		t.Fatalf("memoryPage(legacy rollback) StandingBytes = %d, want 0", resBack.StandingBytes)
 	}
 	for _, e := range resBack.Entries {
-		if e.ID == "lr-synth-core" && e.Standing {
+		if e.Standing && e.ID == "lr-synth-core" {
 			t.Fatal("after rollback to legacy, core_profile-backed rule must return to legacy behavior")
+		}
+	}
+}
+
+func TestExitAuditApplicabilityPassesWithCarrierCorrectionsAndWholeSystemExclusion(t *testing.T) {
+	memsrc.ClearPagePoolCache()
+	const today = "2026-12-09"
+	dir := t.TempDir()
+
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	makeEntry := func(id, text string, origin entry.Origin, count int, direct bool) *entry.Entry {
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: origin,
+			Text: text, Choice: text, Count: count, First: "2026-11-01", Last: "2026-12-08",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-08",
+				SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		ss := entry.ClaimInferred
+		if direct {
+			ss = entry.ClaimStated
+		}
+		e.Claims = buildRootApplicabilityClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: ss, D: direct},
+			mainCoord, "2026-12-08",
+		)
+		return e
+	}
+
+	stH.S.ActiveDays = []string{"2026-12-08", today}
+	stH.S.Entries["synth-keep-main"] = makeEntry("synth-keep-main", "Keep botanical drying trays labeled by harvest week", entry.SelfReport, 3, true)
+	stH.S.Entries["synth-bk-ledger-user"] = makeEntry("synth-bk-ledger-user", "Archive legacy kiln logs to old workshop drawer", entry.Behavior, 1, false)
+	stH.S.Entries["synth-bk-ledger-read"] = makeEntry("synth-bk-ledger-read", "Sort legacy slip samples by old shelf number", entry.Behavior, 1, false)
+	stH.S.Entries["synth-bk-ov-read"] = makeEntry("synth-bk-ov-read", "Sketch studio floor plans in graphite before ink", entry.Behavior, 1, false)
+	if err := stH.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	ls := ledger.NewState()
+	ls.Rules["lr-synth-user-ws"] = &ledger.LedgerRule{
+		ID: "lr-synth-user-ws", Kind: ledger.KindRule, Scope: "global", Polarity: ledger.PolarityCheck,
+		Text: "Archive legacy kiln logs to old workshop drawer", Status: ledger.StatusActive,
+		Origin: ledger.OriginUserAuthored, UserEdited: true,
+		EvidenceIDs: []string{"synth-bk-ledger-user"}, EvidenceCount: 2, LastEvidenceAt: "2026-12-08",
+	}
+	ls.Rules["lr-synth-read-ws"] = &ledger.LedgerRule{
+		ID: "lr-synth-read-ws", Kind: ledger.KindRule, Scope: "global", Polarity: ledger.PolarityCheck,
+		Text: "Sort legacy slip samples by old shelf number", Status: ledger.StatusActive,
+		Origin: ledger.OriginUserAuthored, UserEdited: true,
+		EvidenceIDs: []string{"synth-bk-ledger-read"}, EvidenceCount: 2, LastEvidenceAt: "2026-12-08",
+	}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:aabbcc1122"] = &overview.Pattern{
+			ID: "ov:aabbcc1122", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Core, Text: "Sketch studio floor plans in graphite before ink",
+			EvidenceIDs: []string{"synth-bk-ov-read"}, ScenesCount: 3, SourcesCount: 4, UniqueQuotes: 3, LastEvidence: "2026-12-08",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	evLedgerUserWS := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-08T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: "lr-synth-user-ws",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona},
+		By:     settle.ApplicabilityByUser,
+		Origin: settle.OriginImport,
+		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-ws-u1", Day: "2026-12-08"},
+	})
+	evLedgerReadWS := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-08T10:01:00Z", Type: settle.ApplicabilityNotHere, Group: "lr-synth-read-ws",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona},
+		By:     settle.ApplicabilityByReading,
+		Origin: settle.OriginImport,
+		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-ws-r1", Day: "2026-12-08"},
+	})
+	evOvReadMain := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-08T10:02:00Z", Type: settle.ApplicabilityNotHere, Group: "ov:pattern:aabbcc1122",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona, Space: "main"},
+		By:    settle.ApplicabilityByReading,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-ov-r1", Day: "2026-12-08"},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{evLedgerUserWS, evLedgerReadWS, evOvReadMain}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Under -list applicability with Hub wire applicability enabled (default -wire-hub-caps):
+	// exit-audit must pass completely with zero mismatches, zero missing carrier groups,
+	// zero regression violations, and budget_skipped == 0.
+	rep, err := runExitAudit(exitAuditOpts{
+		State:         dir,
+		Today:         today,
+		Lang:          "en",
+		ResidentBytes: 32768,
+		List:          memsrc.StandingProfileApplicability,
+		ClaimsRead:    curate.ClaimsReadOn,
+	})
+	if err != nil {
+		t.Fatalf("runExitAudit(applicability carrier+whole_system): %v", err)
+	}
+	if !rep.Pass || len(rep.Failures) != 0 {
+		t.Fatalf("exit-audit applicability must pass cleanly: pass=%v failures=%+v per_turn=%+v log=%+v reg=%+v",
+			rep.Pass, rep.Failures, rep.Exits[0], rep.Log, rep.Regression)
+	}
+	if rep.Log.ImportedWholeSystemExclusions != 2 || len(rep.Log.MissingGroups) != 0 {
+		t.Fatalf("log report = %+v, want ImportedWholeSystemExclusions=2 MissingGroups=0", rep.Log)
+	}
+	if len(rep.Regression.Violations) != 0 || len(rep.Regression.Unverifiable) != 0 {
+		t.Fatalf("regression report = %+v, want zero violations/unverifiable", rep.Regression)
+	}
+	if len(rep.Exits) == 0 || rep.Exits[0].Name != exitAuditPerTurn || rep.Exits[0].Lines == 0 {
+		t.Fatalf("per_turn exit missing or empty: %+v", rep.Exits)
+	}
+	if len(rep.Exits[0].Mismatch) != 0 || len(rep.Exits[0].Expired) != 0 || len(rep.Exits[0].ConditionDropped) != 0 {
+		t.Fatalf("per_turn exit had findings: %+v", rep.Exits[0])
+	}
+	if rep.PerTurn.BudgetSkipped == nil || *rep.PerTurn.BudgetSkipped != 0 {
+		t.Fatalf("per_turn.budget_skipped = %v, want 0", rep.PerTurn.BudgetSkipped)
+	}
+
+	// 2. Verify live production non-session boundary:
+	// - Without wire_applicability (Session == nil, WireApplicabilityActive == false), the user-grade
+	//   whole-system excluded carrier (lr-synth-user-ws) is omitted by the extension, whereas
+	//   reading-grade carrier restrictions take effect only when wire_applicability=on and the hub
+	//   filters per session.
+	st, err := readState(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimsIn := buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, true)
+	extras := offlineExitExtrasWithOptions(st, src, nil, today, ledger.DefaultPolicy(), true, true, claimsIn)
+
+	noWireOpts := newResidentCompileOptions(today, memsrc.StandingProfileApplicability, claimsIn)
+	noWireOpts.UnifiedLine = true
+	noWireOpts.WireApplicabilityActive = false
+	noWireCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.ApplicabilityMaxResidentBytes, noWireOpts)
+	noWireIDs := map[string]bool{}
+	for _, c := range noWireCands {
+		noWireIDs[c.ID] = true
+	}
+	if noWireIDs["lr-synth-user-ws"] {
+		t.Fatal("user-grade whole-system excluded carrier lr-synth-user-ws must be omitted when wire is unavailable")
+	}
+	if !noWireIDs["synth-keep-main"] {
+		t.Fatal("active global entry synth-keep-main missing from standing")
+	}
+	if !noWireIDs["lr-synth-read-ws"] || !noWireIDs["ov:pattern:aabbcc1122"] {
+		t.Fatalf("reading-grade carrier restrictions should stay on non-session wire-off path (enforced by hub when wire_applicability=on); got=%v", noWireIDs)
+	}
+
+	// With wire_applicability=on on memory.entries (Session == nil), the reading-grade carriers
+	// carry wire where.excluded so the hub filters them out per session.
+	wireRes, _, err := memsrc.HubPageWith(st, nil, extras, memsrc.Params{
+		Contribution:      memorySourceID,
+		Limit:             200,
+		ResidentBytes:     memsrc.ApplicabilityMaxResidentBytes,
+		AsOfDay:           today,
+		StandingProfile:   memsrc.StandingProfileApplicability,
+		UnifiedLine:       true,
+		ClaimsSource:      claimsIn.Source,
+		WireApplicability: true,
+		WireHubReincluded: true,
+		WireSource:        claimsIn.Source,
+		WireBase: memsrc.WireReadingBase{
+			KnownProjects:  claimsIn.Base.KnownProjects,
+			MainSpaceNames: claimsIn.Base.MainSpaceNames,
+		},
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith(wire on): %v", err)
+	}
+	wireByID := map[string]memsrc.Entry{}
+	for _, e := range wireRes.Entries {
+		wireByID[e.ID] = e
+	}
+	wantWireExcl := map[string]settle.WirePlace{
+		"lr-synth-user-ws":      {Kind: settle.WirePlaceSystem, ID: settle.HubSystemPersona},
+		"lr-synth-read-ws":      {Kind: settle.WirePlaceSystem, ID: settle.HubSystemPersona},
+		"ov:pattern:aabbcc1122": {Kind: settle.WirePlaceSpace, ID: "main"},
+	}
+	for id, wantPlace := range wantWireExcl {
+		ent, ok := wireByID[id]
+		if !ok {
+			t.Fatalf("wire memory.entries missing carrier %s", id)
+		}
+		if ent.Where == nil || len(ent.Where.Excluded) != 1 || ent.Where.Excluded[0].Kind != wantPlace.Kind || ent.Where.Excluded[0].ID != wantPlace.ID {
+			t.Fatalf("wire memory.entries carrier %s where = %+v, want excluded [%+v]", id, ent.Where, wantPlace)
 		}
 	}
 }
