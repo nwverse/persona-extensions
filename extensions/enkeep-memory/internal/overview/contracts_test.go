@@ -575,7 +575,7 @@ func TestContractHard_OnlyUserConfirmedAndIgnoresRejectedFieldAlone(t *testing.T
 		}
 	})
 
-	t.Run("user_confirmed_remains_hard", func(t *testing.T) {
+	t.Run("user_confirmed_requires_a_cue", func(t *testing.T) {
 		eSelf := &entry.Entry{
 			ID:     "e-self-hard",
 			Facet:  entry.Interaction,
@@ -606,8 +606,39 @@ func TestContractHard_OnlyUserConfirmedAndIgnoresRejectedFieldAlone(t *testing.T
 		if hard, _ := contractHard(st, []string{eMarked.ID}, ""); !hard {
 			t.Fatal("user-confirmed contract verdict must remain hard")
 		}
-		if hard, _ := contractHard(st, []string{eSelf.ID}, ""); !hard {
-			t.Fatal("user self-reported contract must remain hard")
+		if hard, _ := contractHard(st, []string{eSelf.ID}, ""); hard {
+			t.Fatal("user self-report without a ban or anger cue must not by itself make a contract hard")
+		}
+	})
+
+	t.Run("cold_user_confirmation_also_requires_cue_days", func(t *testing.T) {
+		makeCold := func(cueDays []string) *entry.Entry {
+			return &entry.Entry{
+				ID:     "e-cold-contract",
+				Facet:  entry.Interaction,
+				Grain:  entry.Class,
+				Type:   "rule",
+				Text:   "Keep the potting shed inventory readable",
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				MemberSummary: &entry.MemberSummary{Overview: &entry.MemberOverviewSummary{
+					HasUserConfirmed: true,
+					CorrDays:         []string{"2026-10-10"},
+					CueDays:          cueDays,
+				}},
+			}
+		}
+
+		withoutCue := makeCold(nil)
+		hard, viols := contractHard(state(withoutCue), []string{withoutCue.ID}, "")
+		if hard || viols != 1 {
+			t.Fatalf("cold user confirmation without cue days must not make a contract hard: hard=%v viols=%d", hard, viols)
+		}
+
+		withCue := makeCold([]string{"2026-10-10"})
+		hard, viols = contractHard(state(withCue), []string{withCue.ID}, "")
+		if !hard || viols != 1 {
+			t.Fatalf("cold user confirmation with cue days must remain hard: hard=%v viols=%d", hard, viols)
 		}
 	})
 

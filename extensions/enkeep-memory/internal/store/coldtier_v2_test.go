@@ -422,3 +422,58 @@ func TestMemberSummary_IgnoresRejectedFieldWithoutCorrectionType(t *testing.T) {
 		t.Fatal("cold leaf with Type=correction must remain IsCorr=true")
 	}
 }
+
+func TestMemberLedgerHydrate_AuthorityAloneDoesNotSetHighStartWithoutCorrectionType(t *testing.T) {
+	cases := []struct {
+		name string
+		typ  string
+		want bool
+	}{
+		{name: "non_correction_with_self_correction_authority", typ: "rule", want: false},
+		{name: "correction_with_self_correction_authority", typ: "correction", want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &entry.Entry{
+				ID:     "e-hydrate-authority",
+				Facet:  entry.Interaction,
+				Grain:  entry.Action,
+				Type:   tc.typ,
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				First:  "2026-09-05",
+				Last:   "2026-09-05",
+				Evidence: []entry.Evidence{{
+					Source:    entry.SrcAssistant,
+					Ref:       "chats/pottery-authority",
+					Day:       "2026-09-05",
+					N:         1,
+					Role:      "user",
+					Who:       entry.WhoSelf,
+					Authority: entry.AuthDirectSelfCorrection,
+					Quote:     "check the glaze bowl before pouring",
+				}},
+			}
+			root := &entry.Entry{
+				ID:      "e-abstract-authority",
+				Facet:   entry.Interaction,
+				Grain:   entry.Abstract,
+				Type:    "rule",
+				Status:  entry.Stable,
+				Origin:  entry.Behavior,
+				Members: []string{m.ID},
+			}
+			entries := map[string]*entry.Entry{m.ID: m, root.ID: root}
+			st := &State{Entries: entries}
+			lg := buildLedgerMemberSummary(st, map[string]bool{}, root, func(id string) *entry.Entry {
+				return entries[id]
+			})
+			if lg == nil || lg.Hydrate == nil {
+				t.Fatalf("expected abstract hydrate summary, got %+v", lg)
+			}
+			if lg.Hydrate.HighStart != tc.want {
+				t.Fatalf("HighStart = %v, want %v for entry type %q", lg.Hydrate.HighStart, tc.want, tc.typ)
+			}
+		})
+	}
+}

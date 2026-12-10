@@ -3103,6 +3103,9 @@ func TestRejectedFieldAloneNotTreatedAsViolation(t *testing.T) {
 			"Verify clay brush water temperature before rinsing",
 			[]string{asOf},
 		)
+		// Observation extraction can attach self-correction authority through a rejected field.
+		// That authority alone must not enable day-one protection for a non-correction entry.
+		eRej.Evidence[0].Authority = entry.AuthDirectSelfCorrection
 		st := &store.State{Entries: map[string]*entry.Entry{eRej.ID: eRej}}
 		s := NewState()
 
@@ -3180,6 +3183,7 @@ func TestRejectedFieldAloneNotTreatedAsViolation(t *testing.T) {
 			"Verify glaze brush bristles before storing",
 			[]string{asOf},
 		)
+		eCorr.Evidence[0].Authority = entry.AuthDirectSelfCorrection
 		st := &store.State{Entries: map[string]*entry.Entry{eCorr.ID: eCorr}}
 		s := NewState()
 
@@ -3206,11 +3210,11 @@ func TestRejectedFieldAloneNotTreatedAsViolation(t *testing.T) {
 	})
 }
 
-func TestPermissionPolarityLock_ObservationHintsNeverFlipOrFill(t *testing.T) {
+func TestPermissionPolarityLock_RestrictionsBlockGrantHints(t *testing.T) {
 	const asOf = "2026-11-10"
 	pol := activePolicy()
 
-	t.Run("restrictive_rule_ignores_grant_hint_and_matched_polarity", func(t *testing.T) {
+	t.Run("restrictive_rule_ignores_grant_hint_and_keeps_type_label", func(t *testing.T) {
 		s := NewState()
 		r := &LedgerRule{
 			ID:                 "lr-lock-restrict",
@@ -3243,12 +3247,12 @@ func TestPermissionPolarityLock_ObservationHintsNeverFlipOrFill(t *testing.T) {
 		if r.PermissionPolarity != PermissionRestrictOrVerify {
 			t.Fatalf("observation grant hint flipped restrictive rule polarity to %q", r.PermissionPolarity)
 		}
-		if r.Polarity != "" {
-			t.Fatalf("matched rule Polarity was backfilled from observation to %q, want empty", r.Polarity)
+		if r.Polarity != PolarityAct {
+			t.Fatalf("matched rule Polarity type label = %q, want %q", r.Polarity, PolarityAct)
 		}
 	})
 
-	t.Run("unset_polarity_trusts_rule_text_only", func(t *testing.T) {
+	t.Run("restrictive_text_blocks_grant_hint_but_neutral_text_does_not", func(t *testing.T) {
 		s := NewState()
 		rRestrictText := &LedgerRule{
 			ID:             "lr-lock-unset-restrict",
@@ -3303,8 +3307,9 @@ func TestPermissionPolarityLock_ObservationHintsNeverFlipOrFill(t *testing.T) {
 			Source:             entry.SrcAssistant,
 			Role:               "user",
 		}, asOf, pol)
-		if rAmbigText.PermissionPolarity != "" {
-			t.Fatalf("unset rule with neutral text adopted observation grant hint: got %q, want empty", rAmbigText.PermissionPolarity)
+		if rAmbigText.PermissionPolarity != PermissionGrantOrRelax {
+			t.Fatalf("unset rule with neutral text did not adopt an observation grant hint: got %q, want %q",
+				rAmbigText.PermissionPolarity, PermissionGrantOrRelax)
 		}
 
 		grantEntry := &entry.Entry{
@@ -3318,9 +3323,17 @@ func TestPermissionPolarityLock_ObservationHintsNeverFlipOrFill(t *testing.T) {
 			First:  asOf,
 			Last:   asOf,
 		}
-		HydrateFromEntry(rAmbigText, &store.State{Entries: map[string]*entry.Entry{grantEntry.ID: grantEntry}}, grantEntry)
-		if rAmbigText.PermissionPolarity != "" {
-			t.Fatalf("HydrateFromEntry filled unset rule polarity from attached entry text: got %q, want empty", rAmbigText.PermissionPolarity)
+		rHydrate := &LedgerRule{
+			ID:     "lr-lock-hydrate-grant",
+			Kind:   KindRule,
+			Scope:  "global",
+			Status: StatusProposed,
+			Text:   "Group jam jars by shelf color",
+		}
+		HydrateFromEntry(rHydrate, &store.State{Entries: map[string]*entry.Entry{grantEntry.ID: grantEntry}}, grantEntry)
+		if rHydrate.PermissionPolarity != PermissionGrantOrRelax {
+			t.Fatalf("HydrateFromEntry did not preserve the attached entry's deterministic grant polarity: got %q, want %q",
+				rHydrate.PermissionPolarity, PermissionGrantOrRelax)
 		}
 	})
 
