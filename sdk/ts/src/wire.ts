@@ -5601,6 +5601,11 @@ export interface ConnectorTool {
    */
   defer_loading?: boolean;
   /**
+   * Marks an explicit user choice that passed visibility and sensitivity checks, keeping the tool loaded rather than
+   * folding it behind tool search. Set by Persona itself on the tool list; a connector does not need to send it.
+   */
+  pinned_loading?: boolean;
+  /**
    * Set by Persona itself on the tool list of an assistant conversation with the work guide on: the tool is found on
    * demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list
    * whatever a connector sent.
@@ -7155,6 +7160,25 @@ export interface ConnectorSentRecordParams {
    * The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters.
    */
   setting?: string;
+  /**
+   * Who wrote the text (#28305): model (a model wrote it and it went out as written), model_edited (the owner changed
+   * the model's text before it went out) or owner (the owner typed it). Without it the hub records model. The
+   * extension's own word, which the hub cannot check; a value outside the list is invalid_params.
+   */
+  authored?: string;
+  /**
+   * The id of the tone (style) card the text was composed with, when one was (#28305): a tone card's id as
+   * style.current gives it (StyleCardID), or the extension's own, as long at most. Opaque to the hub; one it cannot
+   * keep (empty, longer than 64 characters, space at either end, control, format or line-separator characters such as
+   * a bidi override) is invalid_params.
+   */
+  tone_card?: string;
+  /**
+   * The version of that tone card, when the extension knows it (#28305), as style.current numbers a card's versions:
+   * tone cards change, so the id alone does not say which wording was used. Only with tone_card; one below 1, above
+   * 9007199254740991 or without tone_card is invalid_params. A hub from before the field ignores it.
+   */
+  tone_card_version?: number;
 }
 
 export interface ConnectorGhToken {
@@ -7497,6 +7521,15 @@ export interface KBSentMarker {
   n: number;
   sent_by: string;
   recalled_at?: string;
+  /**
+   * Who wrote the marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed
+   * the model's text before it went out).
+   */
+  authored?: string;
+  /** The tone card the marked line was written with, when its ledger row names one. */
+  tone_card?: string;
+  /** That tone card's version, when its ledger row knows it. */
+  tone_card_version?: number;
 }
 
 export interface KBSentMarkersResult {
@@ -8007,12 +8040,25 @@ export interface KBDayMessage {
   /** The message's first line in the day's file, from 1. */
   n: number;
   text: string;
-  /** Present only for a unique match in the sent-as-user ledger, with sent.read. */
+  /**
+   * Present only for a unique match in the sent-as-user ledger of a message a model wrote and Persona sent from the
+   * owner's account, with sent.read. A line the owner typed through Persona is not marked.
+   */
   sent_by?: string;
   /** The matching ledger row. */
   sent_ledger_id?: number;
   /** When this matched send was recalled; the archive may still contain its text. */
   recalled_at?: string;
+  /**
+   * Who wrote a marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed
+   * the model's text before it went out). For a ledger row written before the field existed it is derived from how
+   * the row was let through.
+   */
+  authored?: string;
+  /** The tone card a marked line was written with, when its ledger row names one. */
+  tone_card?: string;
+  /** That tone card's version, when its ledger row knows it. */
+  tone_card_version?: number;
 }
 
 /**
@@ -9094,10 +9140,30 @@ export interface AssistantMessage {
   text: string;
   /** The text was cut for pages (a very long message). */
   truncated?: boolean;
+  /**
+   * How a user message came when the owner did not write it as it stands: voice, a voice call passed it on and text
+   * is the voice assistant's wording.
+   */
+  via?: AssistantMessageVia;
+  /**
+   * With via voice: the owner's own lines the call heard just before, as its transcription has them (a call's later
+   * messages repeat its earlier lines).
+   */
+  spoken?: string[];
+  /** The kinds of text in a user message that look pasted rather than written. Absent: nothing looked pasted. */
+  pasted?: AssistantPastedKind[];
+  /** With pasted: the message without the pasted parts; absent when nothing else is left. */
+  own_text?: string;
 }
 
 export type AssistantRole = "user" | "assistant" | (string & {});
 export const ASSISTANT_ROLES = ["user", "assistant"] as const;
+
+export type AssistantMessageVia = "voice" | (string & {});
+export const ASSISTANT_MESSAGE_VIAS = ["voice"] as const;
+
+export type AssistantPastedKind = "code" | "quote" | "log" | "forward" | (string & {});
+export const ASSISTANT_PASTED_KINDS = ["code", "quote", "log", "forward"] as const;
 
 /**
  * assistant.memory (assistant.memory.read): the assistant's memory entries of its own space (never the health
@@ -11096,9 +11162,9 @@ export interface MemoryPlaceRef {
  * The where dimension of applicability. mode is the three-way value; places is the set of places the entry was said
  * in or has been used at (evidence that it holds there); excluded is the set of places the owner corrected as not
  * applicable to it; reincluded names places where a later correction restores applicability; the deepest
- * excluded/reincluded node covering the session wins and equal depth keeps the exclusion. With the opt-in H2 assembly
- * switch on, the hub matches the receiving conversation's place on the same wide-to-narrow line; unknown facts fail
- * open. Off or absent, the block never filters.
+ * excluded/reincluded node covering the session wins and equal depth keeps the exclusion. With the opt-in
+ * applicability assembly switch on, the hub matches the receiving conversation's place on the same wide-to-narrow
+ * line; unknown facts fail open. Off or absent, the block never filters.
  */
 export interface MemoryWhere {
   mode: MemoryApplicabilityMode;
@@ -11120,9 +11186,9 @@ export interface MemoryWhere {
 /**
  * The who dimension of applicability: which kind of actor the entry is for. executors lists the roles the entry
  * explicitly names when mode is limited: main (the owner's main conversation), leader (a direction or supervisor
- * conversation), worker (an agent dispatched on a task), background (background processing). With the opt-in H2
- * assembly switch on, the hub maps the receiving conversation and dispatch path to these roles and applies a limited
- * list; unknown roles fail open. Off or absent, the block never filters.
+ * conversation), worker (an agent dispatched on a task), background (background processing). With the opt-in
+ * applicability assembly switch on, the hub maps the receiving conversation and dispatch path to these roles and
+ * applies a limited list; unknown roles fail open. Off or absent, the block never filters.
  */
 export interface MemoryWho {
   mode: MemoryApplicabilityMode;
@@ -11149,9 +11215,9 @@ export interface MemoryWhenEnd {
  * The when dimension of applicability: the entry's own validity window, independent of its category. mode is the
  * three-way value: limited carries start and/or end bounds; any is a long-standing rule with no stated end (a
  * statement such as 'from now on' is a time stance, not a place scope); unstated means the entry says nothing about
- * time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in H2 assembly
- * switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose referenced
- * to-do is closed; an unresolved to-do ref stays open. Off or absent, the block never filters.
+ * time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in applicability
+ * assembly switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose
+ * referenced to-do is closed; an unresolved to-do ref stays open. Off or absent, the block never filters.
  */
 export interface MemoryWhen {
   mode: MemoryApplicabilityMode;
@@ -12477,10 +12543,11 @@ export interface MCPToolDescribeResult {
  * invalid_params: tone_conflict (two bindings at one level could match one place, or the proposal's base is not the
  * current revision: read style.current and propose again); tone_invalid (a card or binding broke a rule: an unknown
  * value, a card a binding names that does not exist, a name used twice, text over its limit, a control or invisible
- * character); tone_too_large (the owner's confirmation card could not show the whole change, more than 30000
- * characters: propose it in smaller parts); tone_busy (two proposals of this extension already wait for the owner,
- * all extensions' proposals together reached their limit, or the owner declined one of its proposals within the last
- * hour: try later); not_found (style.proposal: no such approval); assistant_offline (the manager is away: try again).
+ * character, a line or paragraph separator, a character that draws as blank); tone_too_large (the owner's
+ * confirmation card could not show the whole change, more than 30000 characters: propose it in smaller parts);
+ * tone_busy (two proposals of this extension already wait for the owner, all extensions' proposals together reached
+ * their limit, or the owner declined one of its proposals within the last hour: try later); not_found
+ * (style.proposal: no such approval); assistant_offline (the manager is away: try again).
  */
 export type StyleErrorCode = "tone_conflict" | "tone_invalid" | "tone_too_large" | "tone_busy" | "not_found" | "assistant_offline" | (string & {});
 export const STYLE_ERROR_CODES = ["tone_conflict", "tone_invalid", "tone_too_large", "tone_busy", "not_found", "assistant_offline"] as const;

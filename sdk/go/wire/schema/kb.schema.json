@@ -55,7 +55,10 @@
       "properties": {
         "n": {"type": "integer", "minimum": 1, "maximum": 2147483647},
         "sent_by": {"type": "string", "enum": ["assistant"]},
-        "recalled_at": {"type": "string", "format": "date-time", "maxLength": 40}
+        "recalled_at": {"type": "string", "format": "date-time", "maxLength": 40},
+        "authored": {"type": "string", "enum": ["model", "model_edited"], "description": "Who wrote the marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed the model's text before it went out)."},
+        "tone_card": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The tone card the marked line was written with, when its ledger row names one."},
+        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "That tone card's version, when its ledger row knows it."}
       }
     },
     "KBSentMarkersResult": {
@@ -469,9 +472,12 @@
       "properties": {
         "n": {"type": "integer", "description": "The message's first line in the day's file, from 1."},
         "text": {"type": "string"},
-        "sent_by": {"type": "string", "enum": ["assistant"], "description": "Present only for a unique match in the sent-as-user ledger, with sent.read."},
+        "sent_by": {"type": "string", "enum": ["assistant"], "description": "Present only for a unique match in the sent-as-user ledger of a message a model wrote and Persona sent from the owner's account, with sent.read. A line the owner typed through Persona is not marked."},
         "sent_ledger_id": {"type": "integer", "x-go-type": "int64", "description": "The matching ledger row."},
-        "recalled_at": {"type": "string", "format": "date-time", "x-go-pointer": true, "description": "When this matched send was recalled; the archive may still contain its text."}
+        "recalled_at": {"type": "string", "format": "date-time", "x-go-pointer": true, "description": "When this matched send was recalled; the archive may still contain its text."},
+        "authored": {"type": "string", "enum": ["model", "model_edited"], "description": "Who wrote a marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed the model's text before it went out). For a ledger row written before the field existed it is derived from how the row was let through."},
+        "tone_card": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The tone card a marked line was written with, when its ledger row names one."},
+        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "That tone card's version, when its ledger row knows it."}
       },
       "required": ["n", "text"]
     },

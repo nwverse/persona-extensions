@@ -5596,6 +5596,9 @@ type ConnectorTool struct {
 	// with tool search when needed (#7317). A connector does not need to send it; the manager sets it on every list
 	// whatever a connector sent.
 	DeferLoading bool `json:"defer_loading,omitempty"`
+	// Marks an explicit user choice that passed visibility and sensitivity checks, keeping the tool loaded rather than
+	// folding it behind tool search. Set by Persona itself on the tool list; a connector does not need to send it.
+	PinnedLoading bool `json:"pinned_loading,omitempty"`
 	// Set by Persona itself on the tool list of an assistant conversation with the work guide on: the tool is found on
 	// demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list
 	// whatever a connector sent.
@@ -6900,6 +6903,19 @@ type ConnectorSentRecordParams struct {
 	MessageRef string `json:"message_ref,omitempty"`
 	// The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters.
 	Setting string `json:"setting,omitempty"`
+	// Who wrote the text (#28305): model (a model wrote it and it went out as written), model_edited (the owner changed
+	// the model's text before it went out) or owner (the owner typed it). Without it the hub records model. The
+	// extension's own word, which the hub cannot check; a value outside the list is invalid_params.
+	Authored string `json:"authored,omitempty"`
+	// The id of the tone (style) card the text was composed with, when one was (#28305): a tone card's id as
+	// style.current gives it (StyleCardID), or the extension's own, as long at most. Opaque to the hub; one it cannot
+	// keep (empty, longer than 64 characters, space at either end, control, format or line-separator characters such as
+	// a bidi override) is invalid_params.
+	ToneCard string `json:"tone_card,omitempty"`
+	// The version of that tone card, when the extension knows it (#28305), as style.current numbers a card's versions:
+	// tone cards change, so the id alone does not say which wording was used. Only with tone_card; one below 1, above
+	// 9007199254740991 or without tone_card is invalid_params. A hub from before the field ignores it.
+	ToneCardVersion int64 `json:"tone_card_version,omitempty"`
 }
 
 type ConnectorGhToken struct {
@@ -7212,6 +7228,13 @@ type KBSentMarker struct {
 	N          int       `json:"n"`
 	SentBy     string    `json:"sent_by"`
 	RecalledAt time.Time `json:"recalled_at,omitzero"`
+	// Who wrote the marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed
+	// the model's text before it went out).
+	Authored string `json:"authored,omitempty"`
+	// The tone card the marked line was written with, when its ledger row names one.
+	ToneCard string `json:"tone_card,omitempty"`
+	// That tone card's version, when its ledger row knows it.
+	ToneCardVersion int64 `json:"tone_card_version,omitempty"`
 }
 
 type KBSentMarkersResult struct {
@@ -7691,12 +7714,21 @@ type KBDayMessage struct {
 	// The message's first line in the day's file, from 1.
 	N    int    `json:"n"`
 	Text string `json:"text"`
-	// Present only for a unique match in the sent-as-user ledger, with sent.read.
+	// Present only for a unique match in the sent-as-user ledger of a message a model wrote and Persona sent from the
+	// owner's account, with sent.read. A line the owner typed through Persona is not marked.
 	SentBy string `json:"sent_by,omitempty"`
 	// The matching ledger row.
 	SentLedgerID int64 `json:"sent_ledger_id,omitempty"`
 	// When this matched send was recalled; the archive may still contain its text.
 	RecalledAt time.Time `json:"recalled_at,omitzero"`
+	// Who wrote a marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed the
+	// model's text before it went out). For a ledger row written before the field existed it is derived from how the row
+	// was let through.
+	Authored string `json:"authored,omitempty"`
+	// The tone card a marked line was written with, when its ledger row names one.
+	ToneCard string `json:"tone_card,omitempty"`
+	// That tone card's version, when its ledger row knows it.
+	ToneCardVersion int64 `json:"tone_card_version,omitempty"`
 }
 
 // KBSearchParams: kb.search: lines that match, messages too unless messages is false.
@@ -8733,6 +8765,16 @@ type AssistantMessage struct {
 	Text string    `json:"text"`
 	// The text was cut for pages (a very long message).
 	Truncated bool `json:"truncated,omitempty"`
+	// How a user message came when the owner did not write it as it stands: voice, a voice call passed it on and text is
+	// the voice assistant's wording.
+	Via string `json:"via,omitempty"`
+	// With via voice: the owner's own lines the call heard just before, as its transcription has them (a call's later
+	// messages repeat its earlier lines).
+	Spoken []string `json:"spoken,omitempty"`
+	// The kinds of text in a user message that look pasted rather than written. Absent: nothing looked pasted.
+	Pasted []string `json:"pasted,omitempty"`
+	// With pasted: the message without the pasted parts; absent when nothing else is left.
+	OwnText string `json:"own_text,omitempty"`
 }
 
 // Values of AssistantRole.
@@ -8743,6 +8785,25 @@ const (
 
 // AssistantRoles are the values of AssistantRole, in order.
 var AssistantRoles = []string{"user", "assistant"}
+
+// Values of AssistantMessageVia.
+const (
+	AssistantMessageViaVoice = "voice"
+)
+
+// AssistantMessageVias are the values of AssistantMessageVia, in order.
+var AssistantMessageVias = []string{"voice"}
+
+// Values of AssistantPastedKind.
+const (
+	AssistantPastedKindCode    = "code"
+	AssistantPastedKindQuote   = "quote"
+	AssistantPastedKindLog     = "log"
+	AssistantPastedKindForward = "forward"
+)
+
+// AssistantPastedKinds are the values of AssistantPastedKind, in order.
+var AssistantPastedKinds = []string{"code", "quote", "log", "forward"}
 
 // AssistantMemoryParams: assistant.memory (assistant.memory.read): the assistant's memory entries of its own space
 // (never the health space's), by name. Read-only.
@@ -10717,9 +10778,9 @@ type MemoryPlaceRef struct {
 // MemoryWhere: the where dimension of applicability. mode is the three-way value; places is the set of places the
 // entry was said in or has been used at (evidence that it holds there); excluded is the set of places the owner
 // corrected as not applicable to it; reincluded names places where a later correction restores applicability; the
-// deepest excluded/reincluded node covering the session wins and equal depth keeps the exclusion. With the opt-in H2
-// assembly switch on, the hub matches the receiving conversation's place on the same wide-to-narrow line; unknown
-// facts fail open. Off or absent, the block never filters.
+// deepest excluded/reincluded node covering the session wins and equal depth keeps the exclusion. With the opt-in
+// applicability assembly switch on, the hub matches the receiving conversation's place on the same wide-to-narrow
+// line; unknown facts fail open. Off or absent, the block never filters.
 type MemoryWhere struct {
 	Mode string `json:"mode"`
 	// Places where the entry was said or used, most specific evidence first; duplicates are the decoder's to normalize.
@@ -10736,8 +10797,8 @@ type MemoryWhere struct {
 // MemoryWho: the who dimension of applicability: which kind of actor the entry is for. executors lists the roles the
 // entry explicitly names when mode is limited: main (the owner's main conversation), leader (a direction or
 // supervisor conversation), worker (an agent dispatched on a task), background (background processing). With the
-// opt-in H2 assembly switch on, the hub maps the receiving conversation and dispatch path to these roles and applies
-// a limited list; unknown roles fail open. Off or absent, the block never filters.
+// opt-in applicability assembly switch on, the hub maps the receiving conversation and dispatch path to these roles
+// and applies a limited list; unknown roles fail open. Off or absent, the block never filters.
 type MemoryWho struct {
 	Mode string `json:"mode"`
 	// The roles the entry is for; only meaningful with mode limited.
@@ -10760,9 +10821,9 @@ type MemoryWhenEnd struct {
 // MemoryWhen: the when dimension of applicability: the entry's own validity window, independent of its category. mode
 // is the three-way value: limited carries start and/or end bounds; any is a long-standing rule with no stated end (a
 // statement such as 'from now on' is a time stance, not a place scope); unstated means the entry says nothing about
-// time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in H2 assembly
-// switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose referenced
-// to-do is closed; an unresolved to-do ref stays open. Off or absent, the block never filters.
+// time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in applicability
+// assembly switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose
+// referenced to-do is closed; an unresolved to-do ref stays open. Off or absent, the block never filters.
 type MemoryWhen struct {
 	Mode string `json:"mode"`
 	// The window's start at day, month or year precision; left out when the entry has no stated start.
@@ -11992,11 +12053,11 @@ type MCPToolDescribeResult struct {
 // "style.write"}) and invalid_params: tone_conflict (two bindings at one level could match one place, or the
 // proposal's base is not the current revision: read style.current and propose again); tone_invalid (a card or binding
 // broke a rule: an unknown value, a card a binding names that does not exist, a name used twice, text over its limit,
-// a control or invisible character); tone_too_large (the owner's confirmation card could not show the whole change,
-// more than 30000 characters: propose it in smaller parts); tone_busy (two proposals of this extension already wait
-// for the owner, all extensions' proposals together reached their limit, or the owner declined one of its proposals
-// within the last hour: try later); not_found (style.proposal: no such approval); assistant_offline (the manager is
-// away: try again).
+// a control or invisible character, a line or paragraph separator, a character that draws as blank); tone_too_large
+// (the owner's confirmation card could not show the whole change, more than 30000 characters: propose it in smaller
+// parts); tone_busy (two proposals of this extension already wait for the owner, all extensions' proposals together
+// reached their limit, or the owner declined one of its proposals within the last hour: try later); not_found
+// (style.proposal: no such approval); assistant_offline (the manager is away: try again).
 const (
 	StyleErrorCodeToneConflict     = "tone_conflict"
 	StyleErrorCodeToneInvalid      = "tone_invalid"
