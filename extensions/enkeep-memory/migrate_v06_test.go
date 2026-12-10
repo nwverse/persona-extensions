@@ -158,7 +158,7 @@ func TestMigrateV06_DryNeverWritesSource(t *testing.T) {
 			t.Fatalf("[%s] manifest header: %+v", mode, m)
 		}
 		if len(m.Ledger.StandingCandidates) != 1 || m.Ledger.StandingCandidates[0].RuleID != "lr-prop-a" {
-			t.Fatalf("[%s] Scheme A candidates = %+v", mode, m.Ledger.StandingCandidates)
+			t.Fatalf("[%s] standing promotion candidates = %+v", mode, m.Ledger.StandingCandidates)
 		}
 		if b := m.Basis["lr-prop-a"]; b == nil || b.ISOWeeks < 3 || len(b.SceneTypes) < 2 || len(b.QuoteIDs) < 1 {
 			t.Fatalf("[%s] promotion basis = %+v", mode, b)

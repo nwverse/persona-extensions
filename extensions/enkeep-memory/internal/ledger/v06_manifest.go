@@ -89,7 +89,7 @@ func RuleEvidenceDayCount(r *LedgerRule, st *store.State) int {
 	return len(CollectRuleProvenance(r, st).Days)
 }
 
-// SchemeABlockReason returns the reason r fails Scheme A ("" when it passes).
+// SchemeABlockReason returns the reason r fails the automatic standing promotion gate ("" when it passes).
 func (s *State) SchemeABlockReason(r *LedgerRule, st *store.State, asOfDay string) string {
 	ok, _, why := s.MeetsSchemeA(r, st, asOfDay)
 	if ok {
@@ -113,7 +113,7 @@ func (s *State) StepDownHard(id, at string) bool {
 	return true
 }
 
-// ShadowPending counts what shadow mode currently holds back: Scheme A standing candidates, [硬] escalation
+// ShadowPending counts what shadow mode currently holds back: automatic standing promotion candidates, [硬] escalation
 // candidates and Band 0 hot-slot candidates. It evaluates a clone, so s is never mutated.
 func (s *State) ShadowPending(st *store.State, asOfDay string) (standing, hard, hot int) {
 	if s == nil {

@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 )
 
-// fakeLedger is a hub with the ledger (design v2 I1) and nothing else.
+// fakeLedger is a hub stub with only the ledger API implemented.
 type fakeLedger struct {
 	hubapi.None
 	es []hubapi.LedgerEntry
