@@ -837,7 +837,7 @@ func buildAppApplicabilityE2EFixture(t *testing.T) (string, *app) {
 		Text:   "Never label unverified botanical specimens as museum archival stock",
 		Choice: "Never label unverified botanical specimens as museum archival stock",
 		Pinned: true, GuardrailExempt: true,
-		Count:  3, First: "2026-11-01", Last: "2026-12-08",
+		Count: 3, First: "2026-11-01", Last: "2026-12-08",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/synth-e2e-pinned-gr", Day: "2026-12-08",
 			Workspace: "project-shed", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf,
