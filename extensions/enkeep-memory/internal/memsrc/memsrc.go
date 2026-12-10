@@ -45,7 +45,7 @@ const (
 	MaxAfter    = 512
 	// MaxBytes: a page ends before its answer passes this (the hub's limit is 1 MB; room for the envelope).
 	MaxBytes = 900 << 10
-	// ProjectScopePrefix is the H1 project-scope subject marker consumed by Hub projectScopeMatch (Opus P0-5 / G1).
+	// ProjectScopePrefix is the project-scope subject marker consumed by Hub projectScopeMatch.
 	ProjectScopePrefix = "scope:project:"
 )
 
@@ -70,7 +70,7 @@ func NormalizeProjectSlug(raw string) string {
 	}
 }
 
-// ProjectScopeSubject builds the bounded H1 subject tag "scope:project:<slug>" (<= MaxSubject bytes)
+// ProjectScopeSubject builds the bounded subject tag "scope:project:<slug>" (<= MaxSubject bytes)
 // for a ScopeProject name, returning "" when raw yields no valid project slug.
 func ProjectScopeSubject(raw string) string {
 	slug := NormalizeProjectSlug(raw)
@@ -101,14 +101,14 @@ type Params struct {
 	// ExtrasGen is an optional monotonic generation identifying an immutable cached extras slice from
 	// memory_source.go so pagePoolView can take its O(1) pointer fast path even on page 1. Wire-invisible (json:"-").
 	ExtrasGen uint64 `json:"-"`
-	// StandingProfile selects the WP-1.5 standing nucleus ("" / "legacy" = the unchanged v05/v06
+	// StandingProfile selects the standing nucleus ("" / "legacy" = the unchanged v05/v06
 	// selection; "core15" = the deterministic <=15-rule core with standing_bytes=8192). Set server-side
 	// from the extension configuration/environment; wire-invisible (json:"-").
 	StandingProfile string `json:"-"`
-	// W2 is the optional WP-2 frozen first-block surface (self card + core
+	// The optional frozen first-block surface (self card + core
 	// nucleus + value-free atlas) compiled by CompileW2Surface and frozen by
-	// the WP-2.3 gate in memory_source.go. When non-nil with entries, the page's
-	// standing prefix is the W2 surface instead of the allocator standing set;
+	// the once-per-day freeze gate in memory_source.go. When non-nil with entries, the page's
+	// standing prefix is the self-card surface instead of the allocator standing set;
 	// nil (the default, including selfcard_atlas=false) keeps the legacy path
 	// byte-identical. Wire-invisible (json:"-").
 	W2 *W2Surface `json:"-"`
@@ -166,7 +166,7 @@ type Result struct {
 	After   string  `json:"after,omitempty"`
 	// StandingBytes declares the standing-channel byte budget the program wants the Hub to carry
 	// (wire.MemoryEntriesResult.standing_bytes). The legacy profile leaves it 0 so the field is
-	// omitted and behavior is unchanged; the WP-1.5 core15 profile declares Core15TotalBudgetBytes
+	// omitted and behavior is unchanged; the core15 profile declares Core15TotalBudgetBytes
 	// (8192), which the Hub caps at 8192 regardless of the owner's 4096/8192/16384 setting.
 	StandingBytes int `json:"standing_bytes,omitempty"`
 }
@@ -259,7 +259,7 @@ type Extra struct {
 	Kind  string
 	// Evidence are the curated entries it rests on: a pattern resting mostly on template lines never stands.
 	Evidence []string
-	// L1 metadata for three-bucket standing selection (unified design §2.1).
+	// L1 metadata for three-bucket standing selection.
 	L1Kind     string   // "contract" or "principle"
 	Hard       bool     // contract: hard rule
 	Polarity   string   // contract: act / check / communicate / route
@@ -284,7 +284,7 @@ type Extra struct {
 	LedgerItems      []entry.ResidentLedgerItem   // active/hard/proposed ledger rules & guardrails
 	Portrait         *entry.PortraitExportView    // 10-dimension user portrait snapshot
 	PersonPortraits  []entry.PersonPortraitExport // Focus people dual-channel portrait exports
-	RejectedLineages []entry.LineageTombstone     // shared rejection tombstones blocking resurrection (v0.6 P0-8)
+	RejectedLineages []entry.LineageTombstone     // shared rejection tombstones blocking resurrection
 }
 
 func (it item) id() string {
@@ -318,7 +318,7 @@ func before(a, b key) bool {
 	return a.I < b.I
 }
 
-// Relation predicates, in three kinds (0.2.0, design l0-leverage §13; the collaboration gap analysis §4.4):
+// Relation predicates come in three kinds (0.2.0):
 //   - the skeleton (assigned, depends_on, member_of, collaborates_with, with owns, role and reports_to): who is
 //     responsible for what, which team, what depends on what, who works with whom. Never standing (a world entry has
 //     no standing kind), but ranked by its score in recall and fed to the overview and the evaluations like any entry;
@@ -472,7 +472,7 @@ func Status(e *entry.Entry) string {
 // Rank orders entries by how much they matter (0 to 940; pinned 1000), not by how new they are:
 //   - Active ops_runbook entries keep high on-demand recall rank (840–940) modulated by entry.OpsRunbookWeight
 //     (45d demote 0.5x, 60d dormant 0.25x) so operational rules stay out of 4 KB standing yet recall reliably when
-//     relevant and naturally decay when stale (v0.4.0 §1.3/§1.7).
+//     relevant and naturally decay when stale.
 //   - Active genuinely user-owned entries keep rank >= 820; entity-anchored local rules >= 750.
 //   - Weak relation triples rank last (<= 9).
 //   - Standing entries receive their own ranks (995..989 down) in workStandingSet.
@@ -501,7 +501,7 @@ func RankAsOf(e *entry.Entry, asOfDay string) int {
 		r = max(r, 750)
 	} else if e.Facet == entry.World && e.Predicate != "" && entry.IsSkeletonPredicate(e.Predicate) && !IsUserOwned(e) {
 		// Lower pure single-edge skeleton triples below entity-anchored rules and substantive facts
-		// so decisions_query surfaces actionable rules first within Hub's 3,072 B truncation window (v0.6 §3.5.2).
+		// so decisions_query surfaces actionable rules first within Hub's 3,072 B truncation window.
 		r = min(r, 450)
 	}
 	return max(0, min(891, r))
@@ -674,7 +674,7 @@ func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfil
 	return cats, space, true
 }
 
-// backfill classifies untagged legacy entries strictly by Payload-First (v0.4.0 §1.6):
+// backfill classifies untagged legacy entries strictly by Payload-First:
 //   - NEVER scans raw Evidence quotes (ev.Quote), only the entry's own PayloadTexts().
 //   - Work-methodology facets (interaction, tools, workflow, judgement) do NOT inherit OriginSpace or member
 //     conversation-topic sensitivity unless their own payload discloses personal privacy or was explicitly tagged ByUser.
@@ -756,7 +756,7 @@ func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
 }
 
 // Subjects are the names whose mention brings the entry in: the person of a card, its object, the person or project
-// its impact is for, its scopes' names (plus H1 "scope:project:<slug>" markers for ScopeProject, preserving bare names),
+// its impact is for, its scopes' names (plus "scope:project:<slug>" markers for ScopeProject, preserving bare names),
 // skeleton endpoints, occasion words, and 1-hop skeleton neighbors (up to MaxSubjects, reserving 1 slot for
 // scope:project:<slug> via collectBoundedSubjects).
 func Subjects(st *store.State, e *entry.Entry) []string {
@@ -804,7 +804,7 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 		}
 	}
 	addEntity(e.Object)
-	// The person or project a rule is for (impact.object, design l0-leverage §13: rules hang on entities): mentioning
+	// The person or project a rule is for (impact.object: rules hang on entities): mentioning
 	// them brings the rule in. A kind of task named there is a short phrase too and does no harm.
 	if o := strings.TrimSpace(e.Impact.Object); utf8.RuneCountInString(o) <= 24 {
 		addEntity(o)
@@ -834,7 +834,7 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 		}
 	}
 	// Enrich user-owned rules, env_procedure / ops_runbook entries, and open project decisions with concrete
-	// tool/host/command identifiers and occasion cues (v0.4.0 §1.7, v0.6 §3.5.2) so non-standing items stay
+	// tool/host/command identifiers and occasion cues so non-standing items stay
 	// 100% reachable via Hub decisions_query(tag).
 	isOpenDecision := e.Facet == entry.World && e.ValidTo == "" && !entry.IsEphemeral(e) &&
 		substantiveWorldTypes[strings.ToLower(strings.TrimSpace(e.Type))]
@@ -846,7 +846,7 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 	if len(regular) < MaxSubjects && (((IsUserOwned(e) || isEnvProc) && (entry.KindOf(e) != "" || e.Facet == entry.Tools || isEnvProc)) || isOpenDecision) {
 		enrichUserOwnedSubjects(recall.Head(e)+" "+e.Exception+" "+e.Object+" "+e.Pitfall+" "+e.Fix, add)
 	}
-	// 1-hop skeleton neighbors (unified design §2.2): for entity-anchored rules and ops_runbooks, attach up to 4
+	// 1-hop skeleton neighbors: for entity-anchored rules and ops_runbooks, attach up to 4
 	// structural 1-hop neighbor names from the entity graph so querying a related project/person/repo surfaces the rule.
 	if st != nil && st.Graph != nil && len(entityNames) > 0 && len(regular) < MaxSubjects &&
 		(entityAnchoredRule(e) || entry.IsOpsRunbookEntry(e) || (e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate))) {
@@ -1055,9 +1055,9 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			return Result{}, Counts{}, err
 		}
 	}
-	// WP-2 Wave-2 consumption surface: when the app supplies a compiled frozen
+	// Self-card/atlas consumption surface: when the app supplies a compiled frozen
 	// self-card + core + atlas surface, emit it as the standing prefix. The
-	// default (p.W2 == nil) is the untouched legacy/core15 path.
+	// default (no self-card surface supplied) is the untouched legacy/core15 path.
 	if w2Active {
 		return pageWithW2(ctx, st, base, view, p, p.W2, hub, wireOpts, w2WireKey)
 	}
@@ -1074,7 +1074,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	}
 	size := 64
 	emit := func(x Entry, k key) bool {
-		// WP-1.5 §5.2: in core15 mode every emitted rule/fact carries deterministically welded,
+		// In core15 mode every emitted rule/fact carries deterministically welded,
 		// wire-compliant subjects (the existing Subjects() extraction already feeds the same terms;
 		// this final weld enforces the 16 x 80 contract and dedup/order on the wire boundary).
 		if profile == StandingProfileCore15 {
@@ -1430,7 +1430,7 @@ var (
 
 // ClearPagePoolCache releases any cached *store.State, standing set, backfill Tags cache, and recall skeleton
 // graph references immediately so old snapshots become eligible for GC right after Publish instead of waiting
-// for the next RPC (v0.7 PR-1 / PR-0 §4.2 fix).
+// for the next RPC.
 func ClearPagePoolCache() {
 	pagePoolCache.mu.Lock()
 	pagePoolCache.gen++
@@ -2366,7 +2366,7 @@ func validSpace(space string) string {
 }
 
 // collectBoundedSubjects deduplicates and bounds subjects to MaxSubjects (16) and MaxSubject (80 B).
-// When any input carries a valid H1 "scope:project:<slug>" marker (Opus P0-5 / G1), at least 1 slot is
+// When any input carries a valid "scope:project:<slug>" marker, at least 1 slot is
 // strictly reserved for the primary project-scope marker so entity/occasion names can never crowd it out.
 func collectBoundedSubjects(raws ...[]string) []string {
 	var reservedProjectScope string
@@ -2458,7 +2458,7 @@ func clipUTF8BytesEllipsis(s string, maxBytes int) string {
 	return strings.TrimRight(clipUTF8Bytes(s, maxBytes-len(ell)), " 、，,.;；:|") + ell
 }
 
-// maxPersonEntryBytes keeps person:fact and person:portrait bodies compact (<= 280 B each, v0.6 §3.5.2)
+// maxPersonEntryBytes keeps person:fact and person:portrait bodies compact (<= 280 B each)
 // so Hub decisions_query (3,072 B truncation window) reliably fits multiple entities/people in one answer.
 const (
 	maxPersonEntryBytes       = 280
@@ -2534,7 +2534,7 @@ func formatBoundedPersonText(prefix string, parts []string, maxBytes int) string
 }
 
 // AttachDerivedAliases returns a shallow copy of items with read-only graph DerivedAliases attached from st
-// (v0.6 P0-7, I-7). It NEVER mutates st, st.Contacts, Contact.Aliases, or any input item's Aliases slice.
+// It NEVER mutates st, st.Contacts, Contact.Aliases, or any input item's Aliases slice.
 func AttachDerivedAliases(st *store.State, items []entry.PersonPortraitExport) []entry.PersonPortraitExport {
 	if len(items) == 0 {
 		return items
@@ -2728,7 +2728,7 @@ var portraitDimMeta = map[string]struct {
 	entry.PortraitDimFinanceLegal:           {title: "我的画像·财务与身份事务", rank: 920, subjects: []string{"我的画像", "财务", "身份事务", "税务", "portrait", "finance"}},
 }
 
-// portraitPoolItems converts v0.5 PortraitExportView snapshots into memory.entries items (§4.5):
+// portraitPoolItems converts v0.5 PortraitExportView snapshots into memory.entries items:
 //   - portrait:overview & general portrait:<dim> (Standing=false, Categories=nil, Rank 965-990)
 //   - standing-selected Band 1A guardrails and Band 1B core positioning claims (Standing=true)
 //   - sensitive 4 dimensions -> portrait:cat:<cat>:<id> (100% Standing=false, exact sensitive Categories, Rank 920)
@@ -2962,7 +2962,7 @@ func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportVi
 	return out
 }
 
-// personPortraitPoolItems converts v0.5/v0.6 PersonPortraitExports into dual-channel memory.entries items (§5.2, §3.5.2):
+// personPortraitPoolItems converts v0.5/v0.6 PersonPortraitExports into dual-channel memory.entries items:
 //   - person:fact:<id>:     Standing=false, Categories=nil, Rank=860; strictly objective Facts/Commitments/Advice only
 //     (0 PortraitSummary, 0 Inferred, 0 UserEvals, 0 ReportedMentions), body bounded <= 280 B.
 //   - person:portrait:<id>: Standing=false, Categories=["relationships"], Rank=890; Focus people deep portrait
@@ -3151,9 +3151,9 @@ func profileTextMatchesTombstone(text string, tombstones []entry.LineageTombston
 }
 
 // profileItems converts a profile summary into memory.entries items. Profile summaries (general overview, six-facet
-// summaries, and sensitive category summaries) are never standing (unified design §2.1): they stay in the recallable
+// summaries, and sensitive category summaries) are never standing: they stay in the recallable
 // pool for on-demand lookup and UI views, with sensitive summaries carrying their exact categories and origin_space.
-// Any point or overview sentence hitting a shared lineage rejection tombstone (v0.6 P0-8) is suppressed.
+// Any point or overview sentence hitting a shared lineage rejection tombstone is suppressed.
 // When claims_read is active (regardless of wire_applicability), every point is filtered through the shared
 // exitline.CheckSynthesisSources rule, cached summary prose is deterministically rebuilt from kept points whenever
 // any point drops (or model overview may reflect untraceable Recent), and untraceable Recent highlights are omitted
