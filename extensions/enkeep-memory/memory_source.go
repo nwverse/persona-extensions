@@ -84,23 +84,23 @@ type personPortraitsCacheKey struct {
 }
 
 type extrasCacheKey struct {
-	ppKey            personPortraitsCacheKey
-	asOfDay          string
-	ov               *overview.State
-	ovPatternsLen    int
-	led              *ledger.State
-	ledRulesLen      int
-	ledTombstonesLen int
-	ledUpdatedAt     string
-	pt               *portrait.Portrait
-	ptGeneratedAt    string
-	ptBasisHash      string
-	ptTombstonesLen  int
-	rbCacheVersion   uint64
-	includeAllLedger bool
-	promoteMode      string // I-3 standing_auto_promote: shadow and active compile different extras
-	ovStanding       string // v0.7 overview_standing: single keeps overview patterns recall-only
-	ovWithState      bool   // true when overview.ExitStateFor supplies live state to overview exits
+	ppKey               personPortraitsCacheKey
+	asOfDay             string
+	ov                  *overview.State
+	ovPatternsLen       int
+	led                 *ledger.State
+	ledRulesLen         int
+	ledTombstonesLen    int
+	ledUpdatedAt        string
+	pt                  *portrait.Portrait
+	ptGeneratedAt       string
+	ptBasisHash         string
+	ptTombstonesLen     int
+	rbCacheVersion      uint64
+	includeAllLedger    bool
+	promoteMode         string // I-3 standing_auto_promote: shadow and active compile different extras
+	ovStanding          string // v0.7 overview_standing: single keeps overview patterns recall-only
+	ovWithState         bool   // true when overview.ExitStateFor supplies live state to overview exits
 	unifiedLine         bool   // true when upstream carriers emit raw fields for unified exitline formatting
 	preserveCoreProfile bool   // true under applicability standing profile so core_profile-backed ledger rules stay eligible
 	pairVersion         string // active applicability-pairs.jsonl version under applicability standing profile

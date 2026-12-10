@@ -334,9 +334,9 @@ func Run(in Input) Report {
 			WireBytes:     in.PerTurn.WireBytes,
 			YieldedByTier: in.PerTurn.YieldedByTier.Clone(),
 		},
-		Skipped: append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
-		NotSeen:           append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
-		ClaimsAudit:       in.ClaimsAudit,
+		Skipped:     append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
+		NotSeen:     append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
+		ClaimsAudit: in.ClaimsAudit,
 	}
 	var wireNotEvaluated bool
 	if in.WireAssumptions != nil {

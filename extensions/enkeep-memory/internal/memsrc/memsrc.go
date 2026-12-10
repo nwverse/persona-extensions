@@ -1222,23 +1222,23 @@ done:
 // 4K and 16K resident budgets share one base pool (24 B/item, zero cached line strings) and keep only a tiny
 // per-room standing overlay (poolRoomView) on top.
 type poolBaseKey struct {
-	entriesLen         int
-	smallHash          uint64
-	hub                bool
-	hubMost            int
-	today              string
-	hasSum             bool
-	sumHash            [16]byte
-	extrasLen          int
-	extrasHash         [16]byte
-	ledgerLen          int
-	ledgerHash         [16]byte
-	hasPortrait        bool
-	portraitHash       [16]byte
-	peoplePortraitLen  int
-	peoplePortraitHash [16]byte
-	tombstonesLen      int
-	tombstonesHash     [16]byte
+	entriesLen           int
+	smallHash            uint64
+	hub                  bool
+	hubMost              int
+	today                string
+	hasSum               bool
+	sumHash              [16]byte
+	extrasLen            int
+	extrasHash           [16]byte
+	ledgerLen            int
+	ledgerHash           [16]byte
+	hasPortrait          bool
+	portraitHash         [16]byte
+	peoplePortraitLen    int
+	peoplePortraitHash   [16]byte
+	tombstonesLen        int
+	tombstonesHash       [16]byte
 	unifiedKey           string
 	wireBacking          bool
 	applicabilityProfile bool
