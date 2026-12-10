@@ -155,6 +155,12 @@ One read-only extension page: the current cards (version, source, rules), the bi
 - Briefs for Agents cannot be bound.
 - Weekly proposals are listed when the owner asks or opens the page: the extension does not push a chat card.
 - A rule's scope is written into its text; scoped bindings per surface are a later step.
+- While a save is in progress, read-only refreshes do not block on it, so a save in progress (or one allowed during it)
+  can still show as waiting until the next refresh.
+- The SDK has no method to list pending proposals without an approval id (`style.proposal` queries one known id), so if
+  `style.propose` times out or is canceled before the hub answers, a later save or refresh cannot automatically pick up
+  an untracked proposal on the hub; the extension reports the outcome as unknown and asks the owner to check their phone
+  for a confirmation card before retrying.
 
 ## Refusals
 

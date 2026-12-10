@@ -138,8 +138,14 @@ func (p *Plugin) proposeSave(ctx context.Context, s state, a saveArgs, proposalI
 // maxWaiting is how many of this extension's proposals the hub lets wait for the owner at once.
 const maxWaiting = 2
 
-// refusal is a refused style.propose in the owner's words, by its code.
+// refusal is a refused or timed-out style.propose in the owner's words, by its code.
 func refusal(s state, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return coded("timeout", s.t("save_timeout"))
+	}
+	if errors.Is(err, context.Canceled) {
+		return coded("canceled", s.t("save_timeout"))
+	}
 	why := err.Error()
 	var e *ext.Error
 	if errors.As(err, &e) && e.Message != "" {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/cards"
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/clean"
+	"github.com/nwverse/persona-extensions/extensions/persona/internal/i18n"
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
@@ -1251,11 +1252,12 @@ func TestSaveTimeoutAndNonBlockingReadOnlyRefresh(t *testing.T) {
 		t.Fatal("read-only paths blocked behind an in-flight save")
 	}
 
-	// The stalled save must hit saveTimeout and release pendingMu instead of hanging indefinitely.
+	// The stalled save must hit saveTimeout, warn that the outcome is unknown, and release pendingMu.
 	select {
 	case err := <-saveDone:
-		if err == nil || !strings.Contains(err.Error(), "deadline") {
-			t.Fatalf("stalled save = %v, want deadline exceeded error", err)
+		var e *ext.Error
+		if !errors.As(err, &e) || e.Code != "timeout" || !strings.Contains(e.Message, "结果未知") || !strings.Contains(e.Message, "确认卡") || strings.Contains(e.Message, "没能发起保存") {
+			t.Fatalf("stalled save = %v, want timeout error asking owner to check phone before retrying", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("stalled save did not time out")
@@ -1272,4 +1274,168 @@ func TestSaveTimeoutAndNonBlockingReadOnlyRefresh(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save after timeout failed: %v", err)
 	}
+}
+
+func TestSaveProposeDeadlineAndCancelReportUnknownOutcome(t *testing.T) {
+	// Deadline exceeded on style.propose: outcome is unknown (the request may still land on the hub),
+	// so the owner must be told to check their phone before retrying, not told "could not ask to save".
+	oldTimeout := saveTimeout
+	saveTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { saveTimeout = oldTimeout })
+
+	release := make(chan struct{})
+	proposeFinished := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	w := newWorld(t)
+	w.onPropose = func() {
+		<-release
+		close(proposeFinished)
+	}
+	s := start(t, w)
+
+	_, err := s.try(ToolSave, map[string]any{
+		"cards":  []map[string]any{{"id": "to_owner", "rules": "- 简短"}},
+		"reason": "测试提案超时提示",
+	})
+	var e *ext.Error
+	if !errors.As(err, &e) || e.Code != "timeout" {
+		t.Fatalf("deadline error = %v, want *ext.Error with code timeout", err)
+	}
+	if !strings.Contains(e.Message, "结果未知") || !strings.Contains(e.Message, "确认卡") || strings.Contains(e.Message, "没能发起保存") {
+		t.Fatalf("deadline message = %q, want unknown-outcome warning asking to check phone", e.Message)
+	}
+
+	// Unblock the stalled handler and wait for it to finish so the goroutine exits cleanly.
+	unblock()
+	<-proposeFinished
+
+	// Context cancellation on style.propose also reports unknown outcome (all locales).
+	for _, tc := range []struct {
+		lang       string
+		wantSubstr string
+		forbid     string
+	}{
+		{"zh-Hans", "结果未知", "没能发起保存"},
+		{"en", "outcome is unknown", "Could not ask to save"},
+		{"ja", "結果は不明", "保存を依頼できませんでした"},
+	} {
+		st := state{lang: i18n.Resolve(tc.lang)}
+		for _, ctxErr := range []struct {
+			err  error
+			code string
+		}{
+			{context.DeadlineExceeded, "timeout"},
+			{context.Canceled, "canceled"},
+		} {
+			got := refusal(st, fmt.Errorf("rpc: %w", ctxErr.err))
+			var re *ext.Error
+			if !errors.As(got, &re) || re.Code != ctxErr.code {
+				t.Errorf("lang=%s err=%v: got %v, want code %s", tc.lang, ctxErr.err, got, ctxErr.code)
+				continue
+			}
+			if !strings.Contains(re.Message, tc.wantSubstr) || strings.Contains(re.Message, tc.forbid) {
+				t.Errorf("lang=%s err=%v: message = %q, want %q and not %q", tc.lang, ctxErr.err, re.Message, tc.wantSubstr, tc.forbid)
+			}
+		}
+	}
+}
+
+func TestPreviewByDraftKeyAfterAcceptingProposal(t *testing.T) {
+	s := scanned(t)
+	s.call(t, ToolSave, map[string]any{"drafts": []string{"to_owner", "as_owner"}, "reason": "初始保存"})
+	s.w.allow(t, 0)
+	s.call(t, ToolGet, map[string]any{})
+
+	var toMe cards.Draft
+	s.load(t, store.Card(cards.ToOwner), &toMe)
+	if toMe.Saved == "" {
+		t.Fatal("draft did not record saved card id")
+	}
+
+	// Rename the saved card on the hub so we verify accept-by-id keeps hub fields while syncing draft rules.
+	hubName := "搭档自定义"
+	s.w.mu.Lock()
+	for i := range s.w.set.Cards {
+		if string(s.w.set.Cards[i].ID) == toMe.Saved {
+			s.w.set.Cards[i].Name = hubName
+		}
+	}
+	s.w.set.Revision++
+	s.w.history[s.w.set.Revision] = s.w.set
+	for i, day := range []string{"2026-12-11", "2026-12-12"} {
+		s.w.msgs["conv-main"] = append(s.w.msgs["conv-main"], wire.AssistantMessage{
+			Seq: 950 + i, At: at(day, 9), Role: "user", Text: "以后别加表情",
+		})
+	}
+	s.w.mu.Unlock()
+
+	s.pl.now = func() time.Time { return testNow.AddDate(0, 0, 7) }
+	var res wire.ScheduleRunResult
+	if err := s.h.Call("schedule.run", wire.ScheduleRunParams{
+		Contribution: WeeklyJob, Run: "r1", Due: testNow, Attempt: 1, Language: "zh-Hans", TimeZone: "UTC",
+	}, &res); err != nil {
+		t.Fatal(err)
+	}
+	all := loadProposals(s.pl.st)
+	if len(all.Items) != 1 {
+		t.Fatalf("expected 1 proposal, got %+v", all.Items)
+	}
+	pid := all.Items[0].ID
+
+	// A refused accept must not mutate the local draft.
+	s.w.mu.Lock()
+	s.w.proposeErr = &ext.Error{Code: wire.StyleErrorCodeToneBusy, Message: "busy"}
+	s.w.mu.Unlock()
+	if _, err := s.try(ToolProposals, map[string]any{"action": "accept", "ids": []string{pid}}); err == nil {
+		t.Fatal("expected busy error on refused accept")
+	}
+	var afterRefusal cards.Draft
+	s.load(t, store.Card(cards.ToOwner), &afterRefusal)
+	if strings.Contains(afterRefusal.Text(), "不用表情") {
+		t.Fatalf("refused accept should not mirror rules into local draft: %q", afterRefusal.Text())
+	}
+
+	// Now accept succeeds: targets saved card id, keeps hub name, and mirrors accepted rules into local draft.
+	s.w.mu.Lock()
+	s.w.proposeErr = nil
+	s.w.mu.Unlock()
+	s.call(t, ToolProposals, map[string]any{"action": "accept", "ids": []string{pid}})
+
+	prop := s.w.proposed[len(s.w.proposed)-1]
+	if len(prop.Cards) != 1 || string(prop.Cards[0].ID) != toMe.Saved || prop.Cards[0].Name != hubName {
+		t.Fatalf("expected accept-by-id preserving hub name, got %+v", prop.Cards)
+	}
+	s.load(t, store.Card(cards.ToOwner), &toMe)
+	if !strings.Contains(toMe.Text(), "不用表情") || !strings.Contains(toMe.Text(), "不要用表格") {
+		t.Fatalf("local draft was not synced with accepted rules: %q", toMe.Text())
+	}
+
+	// Previewing by draft key ("to_owner") must send the accepted rule in every preview prompt,
+	// both while the proposal is pending and after the owner allows it.
+	checkPreview := func(phase string) {
+		t.Helper()
+		s.w.mu.Lock()
+		before := len(s.w.modelCalls)
+		s.w.mu.Unlock()
+		s.call(t, ToolPreview, map[string]any{"card": "to_owner"})
+		s.w.mu.Lock()
+		calls := append([]wire.ModelCompleteParams(nil), s.w.modelCalls[before:]...)
+		s.w.mu.Unlock()
+		if len(calls) != len(ownerTests) {
+			t.Fatalf("%s: expected %d preview calls, got %d", phase, len(ownerTests), len(calls))
+		}
+		for i, mc := range calls {
+			if !strings.Contains(mc.System, "不用表情") || !strings.Contains(mc.System, "不要用表格") {
+				t.Fatalf("%s: preview call %d system prompt missing accepted rule:\n%s", phase, i, mc.System)
+			}
+		}
+	}
+
+	checkPreview("pending")
+	s.w.allow(t, len(s.w.proposed)-1)
+	s.call(t, ToolGet, map[string]any{})
+	checkPreview("applied")
 }

@@ -391,6 +391,7 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 	scope = strings.TrimSpace(scope)
 	var edits []cardEdit
 	var summary []string
+	acceptedRules := map[string]string{}
 	for _, key := range cards.Keys {
 		lines, d, sid := currentRules(ctx, s, key)
 		if d == nil {
@@ -425,6 +426,7 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 			targetID = sid
 		}
 		edits = append(edits, cardEdit{ID: targetID, Rules: text})
+		acceptedRules[key] = text
 	}
 	if len(edits) == 0 {
 		return "", coded("not_found", s.t("proposals_no_card"))
@@ -437,6 +439,14 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 	text, approvalID, err := p.proposeSave(ctx, s, saveArgs{Cards: edits, Reason: clean.Clip(reason, 500)}, pickedIDs)
 	if err != nil {
 		return "", err
+	}
+	for key, rules := range acceptedRules {
+		if d, _ := loadDraft(s.st, key); d != nil {
+			if trimmed := strings.TrimSpace(rules); d.RulesText != trimmed {
+				d.RulesText = trimmed
+				_ = s.st.Save(store.Card(key), d)
+			}
+		}
 	}
 	all = loadProposals(s.st)
 	for i := range all.Items {
