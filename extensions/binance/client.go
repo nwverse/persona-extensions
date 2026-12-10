@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
@@ -17,6 +18,36 @@ import (
 	"sync"
 	"time"
 )
+
+// objectOrArray decodes the object and array forms of a COIN-M response.
+type objectOrArray[T any] struct {
+	object *T
+	array  []*T
+}
+
+func (r *objectOrArray[T]) UnmarshalJSON(data []byte) error {
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
+		if err := json.Unmarshal(data, &r.array); err != nil {
+			return err
+		}
+		if len(r.array) == 0 {
+			return errors.New("empty response array")
+		}
+		for _, item := range r.array {
+			if item == nil {
+				return errors.New("null item in response array")
+			}
+		}
+		return nil
+	}
+	if err := json.Unmarshal(data, &r.object); err != nil {
+		return err
+	}
+	if r.object == nil {
+		return errors.New("null response object")
+	}
+	return nil
+}
 
 // apiError is Binance's error answer ({"code": -2015, "msg": "…"}) or an HTTP status without one.
 type apiError struct {

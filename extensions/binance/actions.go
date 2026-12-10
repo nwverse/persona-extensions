@@ -248,6 +248,35 @@ func (a *app) queryOrder(ctx context.Context, mkt, symbol string, orderID int64,
 	} else {
 		q.Set("origClientOrderId", clientID)
 	}
+	if mkt == marketCoinM {
+		var reply objectOrArray[struct {
+			orderStatus
+			Symbol string `json:"symbol"`
+		}]
+		if err := a.client().signed(ctx, marketHost(mkt), "GET", orderPath(mkt), q, &reply); err != nil {
+			return orderStatus{}, err
+		}
+		if reply.object != nil {
+			return reply.object.orderStatus, nil
+		}
+		var match *orderStatus
+		for _, row := range reply.array {
+			if row.Symbol != "" && row.Symbol != symbol {
+				continue
+			}
+			if (orderID > 0 && row.OrderID != orderID) || (orderID <= 0 && row.ClientOrderID != clientID) {
+				continue
+			}
+			if match != nil {
+				return orderStatus{}, errors.New("COIN-M order response array contains multiple matching orders")
+			}
+			match = &row.orderStatus
+		}
+		if match == nil || match.Status == "" {
+			return orderStatus{}, errors.New("COIN-M order response array contains no matching order with a status")
+		}
+		return *match, nil
+	}
 	var st orderStatus
 	err := a.client().signed(ctx, marketHost(mkt), "GET", orderPath(mkt), q, &st)
 	return st, err

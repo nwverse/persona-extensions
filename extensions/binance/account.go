@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -155,25 +157,53 @@ func (a *app) earnHoldings(ctx context.Context) ([]holding, error) {
 	return out, nil
 }
 
+type futuresAsset struct {
+	Asset            string `json:"asset"`
+	WalletBalance    string `json:"walletBalance"`
+	UnrealizedProfit string `json:"unrealizedProfit"`
+	MarginBalance    string `json:"marginBalance"`
+}
+
+type futuresAccount struct {
+	Assets []*futuresAsset `json:"assets"`
+}
+
 // futuresHoldings are a futures wallet's assets: margin balance (wallet + unrealized PnL) per asset.
 func (a *app) futuresHoldings(ctx context.Context, mkt string) ([]holding, error) {
-	path := "/fapi/v3/account"
+	var acc futuresAccount
 	if mkt == marketCoinM {
-		path = "/dapi/v1/account"
-	}
-	var acc struct {
-		Assets []struct {
-			Asset            string `json:"asset"`
-			WalletBalance    string `json:"walletBalance"`
-			UnrealizedProfit string `json:"unrealizedProfit"`
-			MarginBalance    string `json:"marginBalance"`
-		} `json:"assets"`
-	}
-	if err := a.client().signed(ctx, marketHost(mkt), "GET", path, nil, &acc); err != nil {
+		var reply objectOrArray[futuresAccount]
+		if err := a.client().signed(ctx, hostCoinM, "GET", "/dapi/v1/account", nil, &reply); err != nil {
+			return nil, err
+		}
+		if reply.object != nil {
+			acc = *reply.object
+		} else {
+			seen := make(map[string]bool)
+			for _, row := range reply.array {
+				if row.Assets == nil {
+					return nil, errors.New("COIN-M account response array item is missing its assets list")
+				}
+				for _, asset := range row.Assets {
+					if asset == nil || asset.Asset == "" {
+						return nil, errors.New("COIN-M account response array contains an invalid asset")
+					}
+					if seen[asset.Asset] {
+						return nil, fmt.Errorf("COIN-M account response array repeats asset %q", asset.Asset)
+					}
+					seen[asset.Asset] = true
+				}
+				acc.Assets = append(acc.Assets, row.Assets...)
+			}
+		}
+	} else if err := a.client().signed(ctx, marketHost(mkt), "GET", "/fapi/v3/account", nil, &acc); err != nil {
 		return nil, err
 	}
 	var out []holding
 	for _, s := range acc.Assets {
+		if s == nil {
+			continue
+		}
 		bal := floatOf(s.MarginBalance)
 		if bal == 0 {
 			bal = floatOf(s.WalletBalance) + floatOf(s.UnrealizedProfit)
