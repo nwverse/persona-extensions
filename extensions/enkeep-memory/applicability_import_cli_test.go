@@ -458,6 +458,9 @@ func TestApplicabilityImportRefusesWholeBatch(t *testing.T) {
 			delete(e, "actor")
 			e["place"] = map[string]any{"system": "persona"}
 		},
+		"unknown entry": func(in map[string]any) {
+			in["events"].([]map[string]any)[0]["entry"] = "synth-not-in-state"
+		},
 		"pairs refused without runtime reader": func(in map[string]any) {
 			in["pairs"] = []map[string]any{
 				{"label": "pair-a", "a": "synth-12", "b": "synth-74", "by": "reading", "basis": readingBasis("draft/synth-pair-1")},
@@ -1217,6 +1220,21 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 			}}},
 			wantSub: "no runtime path reads applicability-pairs.jsonl",
 		},
+		{
+			name: "missing_target_refused",
+			in: map[string]any{"events": []map[string]any{
+				{"label": "ok-ledger", "entry": "lr-1122334455", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-lr-ok")},
+				{"label": "missing-id", "entry": "synth-not-in-state", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-missing")},
+			}},
+			wantSub: "target not found in state, ledger or overview",
+		},
+		{
+			name: "missing_overview_target_refused",
+			in: map[string]any{"events": []map[string]any{{
+				"label": "missing-ov", "entry": "ov:pattern:9988776655", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-missing-ov"),
+			}}},
+			wantSub: "target not found in state, ledger or overview",
+		},
 	}
 	before := snapshotTree(t, dir)
 	for _, tc := range refuseCases {
@@ -1231,7 +1249,7 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 		})
 	}
 
-	// Mixed batch: 2 active carriers + 11 inactive/merged/retired/tombstoned/missing targets.
+	// Mixed batch: 2 active carriers + 10 inactive/merged/retired/tombstoned targets.
 	mixed := map[string]any{
 		"events": []map[string]any{
 			{"label": "ok-ledger", "entry": "lr-1122334455", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-lr-ok")},
@@ -1246,7 +1264,6 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 			{"label": "skip-ov-retired", "entry": "ov:pattern:deadbeef02", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s7")},
 			{"label": "skip-ov-eraclosed", "entry": "ov:pattern:deadbeef03", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s8")},
 			{"label": "skip-ov-cand", "entry": "ov:pattern:deadbeef04", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s9")},
-			{"label": "skip-missing", "entry": "synth-not-in-state", "type": "not_applicable_here", "dimension": "actor", "actor": "main", "by": "reading", "basis": readingBasis("draft/synth-s10")},
 		},
 	}
 	expect := map[string]any{
@@ -1262,7 +1279,7 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 	if err != nil {
 		t.Fatalf("mixed carrier import failed: %v", err)
 	}
-	if rep.Written != 2 || rep.Skipped != 11 || len(rep.Mismatches) != 0 {
+	if rep.Written != 2 || rep.Skipped != 10 || len(rep.Mismatches) != 0 {
 		t.Fatalf("mixed report = written:%d skipped:%d mismatches:%+v", rep.Written, rep.Skipped, rep.Mismatches)
 	}
 	wantSkipped := map[string]struct{ reason, mergedInto string }{
@@ -1276,7 +1293,6 @@ func TestApplicabilityImportCarriersSkipRetiredMergedAndRefuseUnsupported(t *tes
 		"ov:pattern:deadbeef02": {"retired", ""},
 		"ov:pattern:deadbeef03": {"era_closed", ""},
 		"ov:pattern:deadbeef04": {"inactive:candidate", ""},
-		"synth-not-in-state":    {"missing", ""},
 	}
 	if len(rep.SkippedTargets) != len(wantSkipped) {
 		t.Fatalf("skipped_targets count = %d, want %d: %+v", len(rep.SkippedTargets), len(wantSkipped), rep.SkippedTargets)

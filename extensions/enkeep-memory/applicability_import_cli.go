@@ -31,8 +31,10 @@ package main
 // applicability-pairs.jsonl yet. Portrait carriers are refused during import;
 // record user-grade corrections on their backing curated entry IDs instead.
 // Ledger rules and exported overview exit IDs are resolved from their state
-// sidecars; retired, merged, inactive, or missing targets are skipped and
-// reported with their reason and merge target without rewriting to successors.
+// sidecars; retired, merged, tombstoned, inactive, or unbacked targets are
+// skipped and reported with their reason and merge target without rewriting to
+// successors, while unknown targets missing from state, ledger, and overview
+// refuse the whole batch.
 //
 // The input carries entry ids, labels, event fields and basis pointers only,
 // never entry bodies or anyone's words; unknown fields are rejected. The
@@ -906,11 +908,11 @@ func loadApplicabilityImportState(dir string) (*store.State, error) {
 }
 
 // buildApplicabilityBatch turns the input into finalized log lines. Every line
-// is validated before anything is returned; one invalid line refuses the whole
-// batch, so a user line without a main-conversation, phone or relayed basis
-// never gets written next to valid ones. Events targeting retired, merged,
-// inactive, or missing entries/carriers are skipped without rewriting to
-// successors and reported individually.
+// is validated before anything is returned; one invalid line or unknown target
+// refuses the whole batch, so a user line without a main-conversation, phone or
+// relayed basis never gets written next to valid ones. Events targeting
+// retired, merged, tombstoned, inactive, or unbacked entries/carriers are
+// skipped without rewriting to successors and reported individually.
 func buildApplicabilityBatch(
 	spec applicabilityImportInput,
 	at string,
@@ -973,6 +975,10 @@ func buildApplicabilityBatch(
 		tgt := resolveImportTarget(entryID, st, ovSt, src)
 		if tgt.refuse != "" {
 			problems = append(problems, name+": "+tgt.refuse)
+			continue
+		}
+		if tgt.skipReason == "missing" {
+			problems = append(problems, name+": target not found in state, ledger or overview")
 			continue
 		}
 		if tgt.skipReason != "" {
