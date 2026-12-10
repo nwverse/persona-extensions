@@ -1,5 +1,13 @@
 # enkeep-memory changelog
 
+## 0.7.36
+
+- **Stop automatic violation-count hard escalation, narrow correction detection to explicit correction entries, and restrict automatic permission-polarity relaxation.**
+  - Violation thresholds continue to be recorded and surfaced as hard-promotion proposals and shadow candidates, but no automatic path changes an active rule to hard; overview contracts require both cue evidence and user ownership or confirmation.
+  - Entries that only carry a rejected field no longer count as corrections or violations, and self-correction authority alone, including authority recorded from fast-path cue words, does not enable day-one protection unless the entry type is `correction`.
+  - A grant-or-relax observation or model hint is not adopted when the existing polarity or the rule text is restrict-or-verify; other hints retain prior behavior, and deterministic entry-derived polarity still fills an unset rule during hydration. Persisted hot-rule violation counters and cold-tier summary fields written by older versions are not rewritten.
+  - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.35
 
 - **Add the `applicability` per-turn standing profile (`standing_profile=applicability`) with a 32768-byte ceiling, three-tier evidence-ordered yielding into entity recall, unified line formatting without condition truncation, monotonic wire rank alignment, and offline ceiling mismatch guard.**

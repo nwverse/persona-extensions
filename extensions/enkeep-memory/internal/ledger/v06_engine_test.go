@@ -3311,7 +3311,9 @@ func TestPermissionPolarityLock_RestrictionsBlockGrantHints(t *testing.T) {
 			t.Fatalf("unset rule with neutral text did not adopt an observation grant hint: got %q, want %q",
 				rAmbigText.PermissionPolarity, PermissionGrantOrRelax)
 		}
+	})
 
+	t.Run("hydrate_from_entry_preserves_deterministic_grant_polarity", func(t *testing.T) {
 		grantEntry := &entry.Entry{
 			ID:     "e-grant-attached",
 			Facet:  entry.Interaction,
