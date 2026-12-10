@@ -852,10 +852,11 @@ func TestRunDiscoverByteBudgetSliceFairAcrossSources(t *testing.T) {
 }
 
 func TestRunDiscoverFullReconcileOverdueFallbackAndScaleDistribution(t *testing.T) {
-	t.Run("overdue_fallback_fires_off_bucket_at_35_days", func(t *testing.T) {
+	t.Run("overdue_fallback_waits_for_second_interval_off_bucket", func(t *testing.T) {
 		tInit := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
 		tDay28 := tInit.Add(28 * 24 * time.Hour)
 		tDay35 := tInit.Add(35 * 24 * time.Hour)
+		tDay56 := tInit.Add(56 * 24 * time.Hour)
 		b28 := NightBucket(tDay28, DefaultFullReconcileDays)
 		b35 := NightBucket(tDay35, DefaultFullReconcileDays)
 		var id string
@@ -898,29 +899,44 @@ func TestRunDiscoverFullReconcileOverdueFallbackAndScaleDistribution(t *testing.
 			t.Fatalf("off-bucket day 28 must not trigger full reconcile yet: %+v", rep28)
 		}
 
-		// Day 35 (28 + 7 grace days, still off-bucket): overdue fallback admits chat and catches edit.
+		// Day 35 is still only one interval old and off-bucket: overdue fallback must not
+		// bypass the hash bucket yet.
 		cfg35 := DiscoverConfig{Now: tDay35, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "day35", SourceAllowed: allowAllSources}
 		rep35, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg35})
 		if err != nil {
 			t.Fatalf("day35: %v", err)
 		}
-		if rep35.FullReconcileDue != 1 || rep35.FullReconcileDone != 1 || rep35.AppendedDays != 1 || rep35.Enqueued != 1 {
-			t.Fatalf("day-35 overdue fallback mismatch: %+v", rep35)
+		if rep35.FullReconcileDue != 0 || rep35.FullReconcileDone != 0 {
+			t.Fatalf("day 35 off-bucket must not use overdue fallback yet: %+v", rep35)
 		}
-		if !strings.Contains(rep35.SummaryLine(), "full_due=1 full_done=1") {
-			t.Fatalf("SummaryLine missing full_due/full_done: %q", rep35.SummaryLine())
+
+		// Day 56 reaches the second full-reconcile interval while still off-bucket: the
+		// overdue fallback admits the chat and catches the edit.
+		cfg56 := DiscoverConfig{Now: tDay56, DayLoc: time.UTC, Horizon: "2026-03-01", BatchID: "day56", SourceAllowed: allowAllSources}
+		rep56, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg56})
+		if err != nil {
+			t.Fatalf("day56: %v", err)
+		}
+		if rep56.FullReconcileDue != 1 || rep56.FullReconcileDone != 1 || rep56.AppendedDays != 1 || rep56.Enqueued != 1 {
+			t.Fatalf("day-56 overdue fallback mismatch: %+v", rep56)
+		}
+		if !strings.Contains(rep56.SummaryLine(), "full_due=1 full_done=1") {
+			t.Fatalf("SummaryLine missing full_due/full_done: %q", rep56.SummaryLine())
 		}
 	})
 
 	t.Run("legacy_280_chats_spread_across_28_buckets", func(t *testing.T) {
 		tInit := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
 		tDay28 := tInit.Add(28 * 24 * time.Hour)
+		tDay35 := tInit.Add(35 * 24 * time.Hour)
 		store := h2TestStore(t)
 		kb := newFakeKB()
 		wms := map[string]ChatWatermark{}
 		lastAt := time.Date(2025, 5, 1, 9, 0, 0, 0, time.UTC)
 		expectedDue := 0
+		expectedDue35 := 0
 		targetBucket := NightBucket(tDay28, DefaultFullReconcileDays)
+		targetBucket35 := NightBucket(tDay35, DefaultFullReconcileDays)
 		for i := 0; i < 280; i++ {
 			id := "legacy-herd-" + strconv.Itoa(i)
 			kb.chats = append(kb.chats, KBChat{ID: id, Source: "bakery", Updated: lastAt})
@@ -935,6 +951,9 @@ func TestRunDiscoverFullReconcileOverdueFallbackAndScaleDistribution(t *testing.
 			}
 			if StableBucket(id, DefaultFullReconcileDays) == targetBucket {
 				expectedDue++
+			}
+			if StableBucket(id, DefaultFullReconcileDays) == targetBucket35 {
+				expectedDue35++
 			}
 		}
 		if err := store.Watermarks().Save(wms); err != nil {
@@ -951,6 +970,18 @@ func TestRunDiscoverFullReconcileOverdueFallbackAndScaleDistribution(t *testing.
 		}
 		if rep.FullReconcileDone != expectedDue {
 			t.Fatalf("FullReconcileDone = %d, want %d", rep.FullReconcileDone, expectedDue)
+		}
+
+		cfg35 := DiscoverConfig{Now: tDay35, DayLoc: time.UTC, Horizon: "2026-03-01", MaxDaysPerNight: 60, BatchID: "spread35", SourceAllowed: allowAllSources}
+		rep35, err := RunDiscover(context.Background(), DiscoverDeps{KB: kb, Store: store, Config: cfg35})
+		if err != nil {
+			t.Fatalf("day35: %v", err)
+		}
+		if rep35.FullReconcileDue != expectedDue35 || rep35.FullReconcileDue < 1 || rep35.FullReconcileDue > 25 {
+			t.Fatalf("day-35 FullReconcileDue = %d (expected bucket count %d), want ~1/28 without overdue herd", rep35.FullReconcileDue, expectedDue35)
+		}
+		if rep35.FullReconcileDone != expectedDue35 {
+			t.Fatalf("day-35 FullReconcileDone = %d, want %d", rep35.FullReconcileDone, expectedDue35)
 		}
 	})
 }
