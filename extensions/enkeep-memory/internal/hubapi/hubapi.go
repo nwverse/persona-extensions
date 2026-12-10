@@ -1,6 +1,6 @@
-// Package hubapi is how the curator reads the hub beyond the knowledge base (design §3, §12): other agents'
+// Package hubapi is how the curator reads the hub beyond the knowledge base: other agents'
 // sessions and ask_user questions (agents.read), to-dos and their decisions (todos.read), "about me"
-// (assistant.ask), the assistant's hand-written memory (assistant.memory.read, hub change H2) and the phone alert
+// (assistant.ask), the assistant's hand-written memory (assistant.memory.read) and the phone alert
 // (notify). HTTP uses PERSONA_HUB_URL and PERSONA_HUB_TOKEN (Bearer); Offline answers from local copies (replays).
 //
 // A source the hub cannot give yet returns ErrWaitingHub (with the hub change it waits for); a scope the user did
@@ -16,10 +16,10 @@
 // The hub's manifest check knows a closed list of scopes (hub extension/perm.go): listing one it does not know fails
 // the install. These go into persona-extension.json when the hub ships them, not before:
 //
-//   - H2: "assistant.memory.read" in permissions.hub (read the assistant's hand-written memory; Memories here then
+//   - hub memory read: "assistant.memory.read" in permissions.hub (read the assistant's hand-written memory; Memories here then
 //     calls the extension RPC assistant.memory with {include_content}).
 //
-//   - H1, H4, H5: the data contributions, under contributes:
+//   - hub data contributions (instructions/skills, agent project context, inbox context), under contributes:
 //
 //     "assistant": [{"id": "enkeep-memory", "source": "data", "instructions": "assistant/instructions.md",
 //     "skills": "assistant/skills"}],
@@ -27,7 +27,7 @@
 //     "inbox_context": [{"id": "enkeep-memory", "source": "data", "context": "inbox/context.md",
 //     "never_quote": "inbox/never_quote.txt"}]
 //
-//     (the exact keys follow the hub's H1 manifest format when it lands; the paths are internal/export/layout.go's).
+//     (the exact keys follow the hub's data-contribution manifest format when it lands; the paths are internal/export/layout.go's).
 //     Unknown contribution points are skipped by today's hub, but an unknown key inside a known point fails the
 //     strict decode, so they wait too.
 //
@@ -48,7 +48,7 @@ var ErrNoScope = errors.New("scope not granted")
 var ErrNotConnected = errors.New("source not connected")
 
 // WaitingHub is the error for a route or field the hub does not have yet.
-type WaitingHub struct{ Change string } // H1…H5
+type WaitingHub struct{ Change string } // identifier of the required hub capability
 
 func (w *WaitingHub) Error() string { return fmt.Sprintf("waiting for hub change %s", w.Change) }
 
@@ -125,7 +125,7 @@ type Item struct {
 	Call string `json:"call,omitempty"`
 }
 
-// Fold is a folded stretch of work. Errors and Tools come with hub change H3; an older hub leaves them empty and
+// Fold is a folded stretch of work. Errors and Tools require hub fold-metadata support; an older hub leaves them empty and
 // Known false, which the screen treats as "not known" (not as "no errors").
 type Fold struct {
 	From   int      `json:"from_seq"`
@@ -137,7 +137,7 @@ type Fold struct {
 	Known  bool     `json:"-"` // Errors and Tools were given
 }
 
-// InteractionsQuery pages the ask_user history. Since and Before need H3: until then the hub gives only the newest
+// InteractionsQuery pages the ask_user history. Since and Before require hub paging support: until then the hub gives only the newest
 // ≤500, which HTTP filters to the range and returns together with a *WaitingHub{"H3"} (partial, not a failure).
 type InteractionsQuery struct {
 	Since    time.Time
@@ -211,7 +211,7 @@ type Decision struct {
 	Replaced bool      `json:"replaced,omitempty"` // superseded by a later decision
 }
 
-// MemoryFile is one hand-written memory (H2): name, frontmatter description and type, times, body (optional).
+// MemoryFile is one hand-written memory: name, frontmatter description and type, times, body (optional).
 type MemoryFile struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description,omitempty"`
@@ -227,14 +227,14 @@ type MemoryFile struct {
 // assistant_offline). The source is missing for now; it is not an empty memory.
 var ErrOffline = errors.New("assistant offline")
 
-// Adoption is the hub's readback of a data contribution (H1, H4, H5): the hash it uses and when.
+// Adoption is the hub's readback of a data contribution (instructions, skills, project/inbox context): the hash it uses and when.
 type Adoption struct {
 	Exit      string    `json:"exit"` // instructions | skills | project_context | inbox_context
 	Hash      string    `json:"hash"`
 	At        time.Time `json:"at"`
 	Truncated bool      `json:"truncated,omitempty"`
 	// Reason and Earliest: why the current version was not taken, and the earliest time it will be (optional; the
-	// readback's fields are a stub until the hub's H1/H4/H5 land).
+	// readback's fields are a stub until hub data-contribution adoption lands).
 	Reason   string    `json:"reason,omitempty"`
 	Earliest time.Time `json:"earliest,omitempty"`
 	// State is the hub's: adopted (in use), pending (a newer version waits for its window), kept (the older text stays:
@@ -254,8 +254,8 @@ type Hub interface {
 	Todos(ctx context.Context, since time.Time) ([]Todo, error)
 	TodoDecisions(ctx context.Context, id string) ([]Decision, error)
 	AboutMe(ctx context.Context) (string, error)
-	Memories(ctx context.Context, content bool) ([]MemoryFile, error) // H2
-	Adoptions(ctx context.Context) ([]Adoption, error)                // H1/H4/H5 readback
+	Memories(ctx context.Context, content bool) ([]MemoryFile, error) // hub memory read
+	Adoptions(ctx context.Context) ([]Adoption, error)                // hub data-contribution readback
 	Notify(ctx context.Context, title, body string) error
 }
 

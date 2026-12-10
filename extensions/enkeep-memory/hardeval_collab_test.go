@@ -94,15 +94,15 @@ func TestCollabRecall(t *testing.T) {
 // less than the repository's own.
 func TestCollabRecallByIdentifier(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
-		"w-repo": {ID: "w-repo", Facet: entry.World, Type: "decision", Text: "repo-shared-x is a shared repository; personal parts get their own", Status: entry.Stable, Count: 1, First: "2026-11-01", Last: "2026-11-01", Tagged: true, Origin: entry.Behavior},
+		"w-repo": {ID: "w-repo", Facet: entry.World, Type: "decision", Text: "orchard-repo-x is a shared tool shed; personal parts get their own", Status: entry.Stable, Count: 1, First: "2026-11-01", Last: "2026-11-01", Tagged: true, Origin: entry.Behavior},
 	}}
 	for i := 0; i < 30; i++ {
 		id := "j-" + strings.Repeat("a", i+1)
 		st.Entries[id] = &entry.Entry{ID: id, Facet: entry.Judgement, Text: "general rule " + id, Status: entry.Stable, Count: 5, First: "2026-11-01", Last: "2026-11-10", Tagged: true, Origin: entry.Behavior, Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "platform-x"}}}
 	}
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
-	got := collabNames(st).recall(st, f, "2026-11-16", "the user asks whether to create a repo next to repo-shared-x on platform-x", "", 200, true)
-	if !strings.HasPrefix(got, "- repo-shared-x is a shared repository") {
+	got := collabNames(st).recall(st, f, "2026-11-16", "the user asks whether to create a shed next to orchard-repo-x on platform-x", "", 200, true)
+	if !strings.HasPrefix(got, "- orchard-repo-x is a shared tool shed") {
 		t.Fatalf("recall = %q", got)
 	}
 }
@@ -456,16 +456,16 @@ func TestSliceStateBeforeAndOverviewCheckpoint(t *testing.T) {
 func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 	st := &store.State{
 		Contacts: map[string]*entry.Contact{
-			"c-lazuli": {Person: "c-lazuli", Name: "Lazuli"},
+			"c-synthpol": {Person: "c-synthpol", Name: "SynthPol"},
 		},
 		Entries: map[string]*entry.Entry{
 			"w-proj": {
 				ID: "w-proj", Facet: entry.World, Object: "project-apollo",
-				Text: "Lazuli owns project-apollo", Status: entry.Stable, First: "2026-09-20", Last: "2026-09-20", Tagged: true,
+				Text: "SynthPol owns project-apollo", Status: entry.Stable, First: "2026-09-20", Last: "2026-09-20", Tagged: true,
 			},
-			"p-lazuli": {
-				ID: "p-lazuli", Facet: entry.People, Person: "c-lazuli",
-				Text: "Lazuli leads release engineering", Status: entry.Stable, First: "2026-09-10", Last: "2026-09-10", Tagged: true,
+			"p-synthpol": {
+				ID: "p-synthpol", Facet: entry.People, Person: "c-synthpol",
+				Text: "SynthPol leads release engineering", Status: entry.Stable, First: "2026-09-10", Last: "2026-09-10", Tagged: true,
 			},
 			"w-late": {
 				ID: "w-late", Facet: entry.World, Object: "project-future",
@@ -474,7 +474,7 @@ func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 		},
 	}
 	prior := buildCollabPriorEntities(st)
-	if !prior.hasPrior("project-apollo", "2026-11-10") || !prior.hasPrior("Lazuli", "2026-11-10") {
+	if !prior.hasPrior("project-apollo", "2026-11-10") || !prior.hasPrior("SynthPol", "2026-11-10") {
 		t.Fatalf("expected prior entities before 2026-11-10")
 	}
 	if prior.hasPrior("project-future", "2026-11-10") || prior.hasPrior("project-future", "2026-11-15") {
@@ -490,7 +490,7 @@ func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 		// Turn 4-6: Real correction mentioning prior entity "project-apollo" WITHOUT literal collabEntityCue words (must be kept!).
 		`{"type":"user","timestamp":"2026-11-10T02:00:00Z","message":{"content":"推进一下 project-apollo 的发布"}}`,
 		`{"type":"assistant","timestamp":"2026-11-10T02:00:05Z","message":{"content":[{"type":"text","text":"我先发给 Rho 确认"}]}}`,
-		`{"type":"user","timestamp":"2026-11-10T02:01:00Z","message":{"content":"不是，我说的是直接找 Lazuli"}}`,
+		`{"type":"user","timestamp":"2026-11-10T02:01:00Z","message":{"content":"不是，我说的是直接找 SynthPol"}}`,
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(jsonl), 0o600); err != nil {
 		t.Fatal(err)
@@ -500,7 +500,7 @@ func TestCollabPriorEntitiesAndSessionIntersection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cs) != 1 || !strings.Contains(cs[0].Text, "Lazuli") || strings.Contains(cs[0].Text, "有哪些依赖") {
+	if len(cs) != 1 || !strings.Contains(cs[0].Text, "SynthPol") || strings.Contains(cs[0].Text, "有哪些依赖") {
 		t.Fatalf("expected only the real correction mentioning prior entity, got %+v", cs)
 	}
 }
@@ -674,7 +674,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	if strings.Contains(dq, "未来才出现") {
 		t.Fatalf("post-cutoff L1 pattern leaked into hubDecisionsQuery: %q", dq)
 	}
-	// 2. recallTwoLayer brings in non-standing L1 + Block 2 1-hop skeleton edges (time-clean), and entities=false ablates skeleton.
+	// 2. recallTwoLayer brings in non-standing L1 + module 1-hop skeleton edges (time-clean), and entities=false ablates skeleton.
 	idx := collabNames(st)
 	sit := "准备用 loan_plan 给 projz 派发一个借阅整理任务。"
 	withEnt := idx.recallTwoLayer(st, ov, f, "2026-11-20", sit, "", 2048, true)
@@ -682,7 +682,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 		t.Errorf("recallTwoLayer missing non-standing L1 rule: %q", withEnt)
 	}
 	if !strings.Contains(withEnt, "[实体骨架]") || !strings.Contains(withEnt, "Mockel") {
-		t.Errorf("recallTwoLayer missing Block 2 1-hop skeleton edge: %q", withEnt)
+		t.Errorf("recallTwoLayer missing module 1-hop skeleton edge: %q", withEnt)
 	}
 	if strings.Contains(withEnt, "FutureOwner") || strings.Contains(withEnt, "未来才出现") {
 		t.Errorf("recallTwoLayer leaked post-cutoff graph/L1 data: %q", withEnt)
@@ -812,15 +812,15 @@ func TestRecallTwoLayerDedupAndEntityFactPriority(t *testing.T) {
 	st := &store.State{
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-ag":  {ID: "n-ag", Type: "project", Name: "datastore", Status: "active", Created: "2026-10-01"},
-				"n-pg":  {ID: "n-pg", Type: "system", Name: "PG", Status: "active", Created: "2026-10-01"},
-				"n-red": {ID: "n-red", Type: "system", Name: "Redis", Status: "active", Created: "2026-10-01"},
-				"n-cpa": {ID: "n-cpa", Type: "system", Name: "cpa", Status: "active", Created: "2026-10-01"},
+				"n-orch": {ID: "n-orch", Type: "project", Name: "datastore", Status: "active", Created: "2026-10-01"},
+				"n-pg":   {ID: "n-pg", Type: "system", Name: "PG", Status: "active", Created: "2026-10-01"},
+				"n-red":  {ID: "n-red", Type: "system", Name: "Redis", Status: "active", Created: "2026-10-01"},
+				"n-tool": {ID: "n-tool", Type: "system", Name: "tool-alpha", Status: "active", Created: "2026-10-01"},
 			},
 			Assertions: map[string]*store.Assertion{
-				"a1": {ID: "a1", S: "n-ag", P: "depends_on", O: "n-pg", Status: "active", ValidFrom: "2026-10-01"},
-				"a2": {ID: "a2", S: "n-ag", P: "depends_on", O: "n-red", Status: "active", ValidFrom: "2026-10-01"},
-				"a3": {ID: "a3", S: "n-ag", P: "depends_on", O: "n-cpa", Status: "active", ValidFrom: "2026-10-01"},
+				"a1": {ID: "a1", S: "n-orch", P: "depends_on", O: "n-pg", Status: "active", ValidFrom: "2026-10-01"},
+				"a2": {ID: "a2", S: "n-orch", P: "depends_on", O: "n-red", Status: "active", ValidFrom: "2026-10-01"},
+				"a3": {ID: "a3", S: "n-orch", P: "depends_on", O: "n-tool", Status: "active", ValidFrom: "2026-10-01"},
 			},
 		},
 		Entries: map[string]*entry.Entry{
@@ -834,20 +834,20 @@ func TestRecallTwoLayerDedupAndEntityFactPriority(t *testing.T) {
 				Text: "派发 Agent 整理借阅单时一律配置 autoRenewFlag，不向读者提示续借确认。", Count: 3, Kinds: []string{"S3"},
 				First: "2026-10-12", Last: "2026-11-12", Tagged: true, Object: "datastore",
 			},
-			"i-ag-rule1": {
-				ID: "i-ag-rule1", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
+			"i-orch-rule1": {
+				ID: "i-orch-rule1", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
 				Text: "在借阅台判断 datastore 书库是否开放时只看门口告示牌上的时间，禁止翻动 shelves/status 登记册或打电话问远处分馆，避免打扰闭馆值班员。", Count: 3,
 				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "datastore",
 			},
-			"i-ag-rule2": {
-				ID: "i-ag-rule2", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
+			"i-orch-rule2": {
+				ID: "i-orch-rule2", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
 				Text: "排查 datastore 书库借阅排长队时优先查看上游预约名单与通道指示牌，不要盲目重排书架或反复叫号，并把排查记录整理到报告夹。", Count: 3,
 				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "datastore",
 			},
 			"w-repo": {
 				ID: "w-repo", Facet: entry.World, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "shared-repo 是团队共用私有仓库，实验组件不应混入其中，需为实验组件单独建专属私有仓库。", Count: 3,
-				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "shared-repo",
+				Text: "orchard-repo 是果园共用工具棚，试验苗圃工具不应混入其中，需为试验苗圃单独建专属工具棚。", Count: 3,
+				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "orchard-repo",
 			},
 			"hw-unrelated": {
 				ID: "hw-unrelated", Facet: entry.Tools, Origin: entry.Handwritten, Status: entry.Stable,
@@ -858,13 +858,13 @@ func TestRecallTwoLayerDedupAndEntityFactPriority(t *testing.T) {
 	}
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
 	idx := collabNames(st)
-	sit := "用户问要不要把实验组件放进 shared-repo（里面已有 datastore 扩展），需要派发 Agent 调研。"
+	sit := "用户问要不要把试验苗圃工具放进 orchard-repo（里面已有 datastore 扩展），需要派发 Agent 调研。"
 	// Tight budget (760 B) where ec.Rules would previously evict w-repo.
 	got := idx.recallTwoLayer(st, nil, f, "2026-11-20", sit, "", 760, true)
 	if strings.Count(got, "autoRenewFlag") > 1 {
 		t.Errorf("expected cross-pass semantic dedup to keep at most 1 autoRenewFlag line, got:\n%s", got)
 	}
-	if !strings.Contains(got, "团队共用私有仓库") {
+	if !strings.Contains(got, "果园共用工具棚") {
 		t.Errorf("persistent World ownership fact w-repo was evicted by ec.Rules:\n%s", got)
 	}
 	if strings.Contains(got, "不要切换实验分支") {

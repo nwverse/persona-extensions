@@ -1,9 +1,9 @@
 package memsrc
 
-// WP-2.1 self card = projection of the settler's core-slot current values
-// (final master plan §5.1, §6 WP-2.1). The self card is the highest-ranked
-// segment of the frozen first block: one line per core slot whose table row is
-// marked ProjectToSelfCard, rendered strictly from settle.Decision.Current.
+// Self card: deterministic projection of the settler's core-slot current values.
+// The self card is the highest-ranked segment of the frozen first block: one
+// line per core slot whose table row is marked ProjectToSelfCard, rendered
+// strictly from settle.Decision.Current.
 //
 // Hard rules enforced here (all deterministic, no I/O, no clock):
 //   - at most SelfCardMaxLines (12) lines and SelfCardMaxBytes (1200) wire bytes;
@@ -13,10 +13,10 @@ package memsrc
 //     Decision.Current is read, and C3-only unconfirmed candidates
 //     (CurrentValue.Confirmed=false) are excluded;
 //   - every rendered line carries the slot's caliber qualifier (Qual) and a
-//     minimal source label (channel + effective year/month); the WP-2.4 gate
+//     minimal source label (channel + effective year/month); the exit gate
 //     counts lines missing either;
 //   - calendar-anchor slots (bio.birth_year) render the anchor value itself,
-//     never a derived age: no per-year rewrite and no derive call (G8).
+//     never a derived age: no per-year rewrite and no derive call.
 
 import (
 	"crypto/sha256"
@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	// SelfCardMaxLines is the locked self-card line cap (master plan §5.1).
+	// SelfCardMaxLines is the locked self-card line cap.
 	SelfCardMaxLines = 12
 	// SelfCardMaxBytes is the locked self-card segment budget in wire bytes
 	// (line text plus the Hub's "- " / newline overhead is counted by the caller
@@ -40,9 +40,9 @@ const (
 	SelfCardLineMaxBytes = 240
 
 	// SelfCardRankBase is the top wire rank of the self-card band. Up to 12
-	// lines occupy 1000..989, strictly above the W2 core band (988..974) and
+	// lines occupy 1000..989, strictly above the self-card surface core band (988..974) and
 	// the atlas band (973 downward), so the Hub's rank-first budget spend order
-	// is self card -> core nucleus -> map (§5.1).
+	// is self card -> core nucleus -> map.
 	SelfCardRankBase = 1000
 )
 
@@ -96,7 +96,7 @@ var selfCardLabels = map[string]struct {
 }
 
 // IsZhLang reports whether lang selects Chinese fixed wording. Empty defaults
-// to English for the deterministic W2 surface (the service passes the resolved
+// to English for the deterministic self-card surface (the service passes the resolved
 // UI language; tests exercise both).
 func IsZhLang(lang string) bool {
 	l := strings.ToLower(strings.TrimSpace(lang))
@@ -198,8 +198,8 @@ func bestSourceLabel(cvs []settle.CurrentValue) string {
 
 // confirmedCurrents returns the adjudicated currents that may reach the self
 // card: Confirmed=true. A C3-only candidate on an empty core slot is kept as a
-// candidate by the settler but must not be projected (settle.CurrentValue
-// contract; master plan §4.3 C3 floor).
+// candidate by the settler but must not be projected (enforcing the
+// settle.CurrentValue C3 floor).
 func confirmedCurrents(cur []settle.CurrentValue) []settle.CurrentValue {
 	out := make([]settle.CurrentValue, 0, len(cur))
 	for _, cv := range cur {
@@ -212,7 +212,7 @@ func confirmedCurrents(cur []settle.CurrentValue) []settle.CurrentValue {
 
 // projectSlotValue projects one slot's current values into the line's Value,
 // Qual and SourceLabel. Single slots take the single winner; multi slots join
-// the coexisting values (G13) with a localized separator and carry the first
+// the coexisting values with a localized separator and carry the first
 // non-empty qualifier and the strongest source tag.
 func projectSlotValue(spec settle.SlotSpec, cvs []settle.CurrentValue, zh bool) (value, qual, source string) {
 	sep := ", "
@@ -250,7 +250,7 @@ func projectSlotValue(spec settle.SlotSpec, cvs []settle.CurrentValue, zh bool) 
 // preserving the complete label prefix and the full qual/source suffix. Only
 // the middle slot value is UTF-8-safe truncated (with an ellipsis when too
 // long), so a long value can never clip the caliber/source labels off the
-// rendered Text (round-1 P0-3A).
+// rendered Text.
 func renderSelfCardLineBounded(label, value, qual, source string, zh bool, maxBytes int) string {
 	prefix := label
 	if zh {
@@ -319,9 +319,9 @@ func BuildSelfCard(inputs []SelfCardSlotInput, lang string) SelfCard {
 		if strings.TrimSpace(value) == "" {
 			continue
 		}
-		// P0-3B: legacy confirmed slots (e.g. an old city/team row) may carry
-		// no explicit caliber. A deterministic semantic fallback keeps every
-		// card line stably qualified; the WP-2.4 gate still rejects a
+		// Legacy confirmed slots (e.g. an old city/team row) may carry no
+		// explicit caliber. A deterministic semantic fallback keeps every
+		// card line stably qualified; the exit gate still rejects a
 		// hand-built line whose Qual/SourceLabel fields are empty.
 		if strings.TrimSpace(qual) == "" {
 			if zh {
@@ -331,7 +331,7 @@ func BuildSelfCard(inputs []SelfCardSlotInput, lang string) SelfCard {
 			}
 		}
 		label := selfCardLabel(spec.Slot, lang)
-		// P0-3A: truncate only the middle value. The label prefix and the
+		// Truncate only the middle value. The label prefix and the
 		// full "(qual · source)" suffix are reserved in the byte budget, so
 		// the rendered Text always retains the caliber and source labels.
 		text := renderSelfCardLineBounded(label, value, qual, source, zh, SelfCardLineMaxBytes)
@@ -358,7 +358,7 @@ func BuildSelfCard(inputs []SelfCardSlotInput, lang string) SelfCard {
 
 // CoreSlotSignature is a deterministic hash of every adjudicated confirmed
 // core-slot current value (all 15 rows, including the non-projected sensitive
-// family slots). The WP-2.3 freeze gate breaks same-day reuse when this changes
+// family slots). The freeze gate breaks same-day reuse when this changes
 // (a C0/C1 correction that changes a core value).
 func CoreSlotSignature(inputs []SelfCardSlotInput) string {
 	h := sha256.New()
@@ -392,7 +392,7 @@ func CoreSlotSignature(inputs []SelfCardSlotInput) string {
 // C1 correct. Ordinary C2 typed (and lower) intraday fluctuations do not move
 // it, so they keep the same-day frozen snapshot; a C0 confirmation or a C1
 // correction that changes a core value moves it and breaks the freeze
-// (round-1 P0-2B). It covers all 15 core rows, including the non-projected
+// . It covers all 15 core rows, including the non-projected
 // sensitive family slots.
 func CoreCorrectionSignature(inputs []SelfCardSlotInput) string {
 	h := sha256.New()

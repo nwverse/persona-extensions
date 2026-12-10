@@ -135,7 +135,7 @@ func (a SpeakerAuthority) IsTrusted() bool {
 	return false
 }
 
-// ClockKind identifies which of the three lifecycle clocks governs an entry or ledger/portrait item (v0.5 §2.4).
+// ClockKind identifies which of the three lifecycle clocks governs an entry or ledger/portrait item.
 type ClockKind string
 
 const (
@@ -182,7 +182,7 @@ const (
 	// SeedTrustHypothesis marks a historical/imported hypothesis that must stay proposed until user confirmation.
 	SeedTrustHypothesis = "hypothesis"
 
-	// Contact PortraitTier values for Focus Roster tiering (v0.5 §5.2).
+	// Contact PortraitTier values for Focus Roster tiering.
 	PortraitTierFocus    = "focus"
 	PortraitTierStandard = "standard"
 	PortraitTierNormal   = "normal"
@@ -378,7 +378,7 @@ func isUntrustedAgentEvidence(ev Evidence) bool {
 	return ev.Source == SrcAgent || ev.Source == SrcTools
 }
 
-// Shared ledger rule kind and status constants consumed by internal/ledger and internal/memsrc (v0.5 §2.2).
+// Shared ledger rule kind and status constants consumed by internal/ledger and internal/memsrc.
 const (
 	LedgerKindRule             = "rule"
 	LedgerKindGuardrail        = "guardrail"
@@ -401,7 +401,7 @@ type LedgerPole struct {
 }
 
 // ResidentLedgerItem is a lightweight read-only projection of a ledger rule passed into memsrc
-// so resident compilation and ExitTrace stay free of circular imports (v0.5 §2.2, §6.2, §7.2).
+// so resident compilation and ExitTrace stay free of circular imports.
 type ResidentLedgerItem struct {
 	ID              string       `json:"id"`
 	Kind            string       `json:"kind"`                       // rule | guardrail | cognitive_pattern | principle
@@ -428,12 +428,12 @@ type ResidentLedgerItem struct {
 	UserEdited      bool         `json:"user_edited,omitempty"`       // T0 user-edited wording lock
 
 	// v0.6 standing qualification, Band 0 hot-slot, conflict, and ranking metadata (all omitempty).
-	StandingDisqualified bool    `json:"standing_disqualified,omitempty"` // I-1: legacy StatusActive failing Scheme A (stays recall/hot-slot only)
-	HotSlotEligible      bool    `json:"hot_slot_eligible,omitempty"`     // I-2/I-3: 7-day Band 0 high-start correction passing all safety & shadow gates
-	RankScore            float64 `json:"rank_score,omitempty"`            // 11-07 tie-breaking rank score (never a promotion threshold)
+	StandingDisqualified bool    `json:"standing_disqualified,omitempty"` // legacy StatusActive failing the automatic standing promotion gate (stays recall/hot-slot only)
+	HotSlotEligible      bool    `json:"hot_slot_eligible,omitempty"`     // 7-day Band 0 high-start correction passing all safety & shadow gates
+	RankScore            float64 `json:"rank_score,omitempty"`            // tie-breaking rank score (never a promotion threshold)
 	PermissionPolarity   string  `json:"permission_polarity,omitempty"`   // grant_or_relax | restrict_or_verify | neutral
-	SupersedesRuleID     string  `json:"supersedes_rule_id,omitempty"`    // 11-07 conflict-winner chain
-	DemotedByConflict    bool    `json:"demoted_by_conflict,omitempty"`   // loser in 11-07 conflict resolution
+	SupersedesRuleID     string  `json:"supersedes_rule_id,omitempty"`    // conflict-winner chain
+	DemotedByConflict    bool    `json:"demoted_by_conflict,omitempty"`   // loser in conflict resolution
 	MemoryClassV06       string  `json:"memory_class_v06,omitempty"`      // universal_contract | workflow_policy | env_procedure | ephemeral
 }
 
@@ -445,7 +445,7 @@ func (r ResidentLedgerItem) EffectiveText() string {
 	return strings.TrimSpace(r.Text)
 }
 
-// Canonical 10-dimension user portrait keys and claim statuses (v0.5 §4.2).
+// Canonical 10-dimension user portrait keys and claim statuses.
 const (
 	PortraitDimGuardrails             = "guardrails"
 	PortraitDimIdentityStage          = "identity_stage"
@@ -514,7 +514,7 @@ type PortraitBioSentence struct {
 }
 
 // PortraitExportView is a lightweight read-only snapshot of portrait.json consumed by memsrc
-// without importing internal/portrait (v0.5 §4.2, §4.5, §6.2, §7.2).
+// without importing internal/portrait.
 type PortraitExportView struct {
 	GeneratedAt string                `json:"generated_at,omitempty"`
 	DataThrough string                `json:"data_through,omitempty"`
@@ -526,7 +526,7 @@ type PortraitExportView struct {
 }
 
 // PersonPortraitExport is a lightweight read-only view of one Focus person's dual-channel export
-// consumed by memsrc without importing internal/people (v0.5 §5.2, §6.3, §7.2):
+// consumed by memsrc without importing internal/people:
 // objective Facts/Commitments/Advice feed person:fact:<id> (general), while PortraitSummary, Inferred,
 // UserEvals, and attributed ReportedMentions feed person:portrait:<id> (relationships scene-gated).
 type PersonPortraitExport struct {
@@ -549,7 +549,7 @@ type PersonPortraitExport struct {
 	UpdatedAt        string         `json:"updated_at,omitempty"`
 }
 
-// ExitTrace disposition and exclusion reason constants (v0.5 §6.1).
+// ExitTrace disposition and exclusion reason constants.
 const (
 	ExitDispStanding          = "standing"
 	ExitDispCoveredByStanding = "covered_by_standing"
@@ -577,7 +577,7 @@ const (
 )
 
 // ExitTraceItem records the deterministic exit-routing decision for an important entry, ledger rule,
-// portrait claim, or person portrait during resident compilation (v0.5 §6.1, §7.2).
+// portrait claim, or person portrait during resident compilation.
 type ExitTraceItem struct {
 	ID            string `json:"id"`
 	Kind          string `json:"kind"`                     // entry | ledger_rule | guardrail | portrait_claim | person_portrait

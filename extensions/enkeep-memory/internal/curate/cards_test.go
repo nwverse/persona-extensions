@@ -228,7 +228,7 @@ func TestCardWriteBackSwitches(t *testing.T) {
 	t.Run("on", func(t *testing.T) {
 		c := setup(t, nil)
 		facts, cards := props(c, "person_fact"), props(c, "person_card")
-		// v0.5 §5.2: per-fact person_fact pin spam is retired; facts are carried inside person_card.Facts.
+		// Per-fact person_fact proposals are retired; facts are carried inside person_card.Facts.
 		if len(facts) != 0 || len(cards) != 1 {
 			t.Fatalf("proposals %d %d (want 0 person_fact, 1 person_card)", len(facts), len(cards))
 		}

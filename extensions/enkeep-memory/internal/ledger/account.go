@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Accounting thresholds (v0.5 §2.3 & §2.4).
+// Accounting thresholds.
 const (
 	PromoteActiveMinDays     = 2  // extracted rules auto-promote proposed -> active at >= 2 distinct days
 	RecentViolationDays      = 14 // rolling window (inclusive) for RecentViol14d
@@ -84,10 +84,37 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 }
 
 // RecordWithPolicy deterministically accounts ev into s as of asOfDay under pol:
-//   - Checks shared lineage tombstones first so rejected lineages never resurrect (P0-8);
-//   - Canonicalizes event identity to (L0_ID, day, ref) with legacy bare-ID dedup so 3-path cross-replay never double-counts (P0-3);
-//   - Completely replaces the legacy >=2 distinct-day auto-promotion with the 11-07 Scheme A & [硬] engine gated by pol (I-1, I-3).
+//   - Checks shared lineage tombstones first so rejected lineages never resurrect;
+//   - Canonicalizes event identity to (L0_ID, day, ref) with legacy bare-ID dedup so 3-path cross-replay never double-counts;
+//   - Promotes a rule in-place in active mode only when this observation itself transitions the rule from
+//     ineligible to eligible (leaving pre-existing eligible backlog rules for bounded batch re-evaluation).
 func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
+	return recordObservationWithPolicy(s, nil, nil, ev, asOfDay, pol)
+}
+
+func (s *State) standingPromotionEligible(r *LedgerRule, st *store.State, asOf string) (bool, *PromotionBasis) {
+	if r == nil || r.Status != StatusProposed {
+		return false, nil
+	}
+	ok, basis, _ := s.MeetsSchemeA(r, st, asOf)
+	return ok, basis
+}
+
+func (s *State) hardEscalationEligible(r *LedgerRule, st *store.State, asOf string) bool {
+	if r == nil || r.Status != StatusActive || !MeetsHardViolationThreshold(r, asOf) {
+		return false
+	}
+	if blocked, _ := s.IsRuleBlockedBySafetyGates(r, st); blocked {
+		return false
+	}
+	if IsUserOrSeedConfirmed(r) {
+		return true
+	}
+	meetsA, _, _ := s.MeetsSchemeA(r, st, asOf)
+	return meetsA
+}
+
+func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.Entry, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
 	var res AccountResult
 	if s == nil {
 		return res
@@ -134,7 +161,7 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 		origin = OriginExtracted
 	}
 
-	// 0. Shared lineage tombstone gate (P0-8): rejected lineages never resurrect across rewordings or seed re-imports.
+	// 0. Shared lineage tombstone gate: rejected lineages never resurrect across rewordings or seed re-imports.
 	baseEntryID := BaseEntryID(ev.EntryID)
 	candRuleID := strings.TrimSpace(ev.LedgerRef)
 	if candRuleID == "" && ev.Text != "" {
@@ -192,6 +219,16 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 		}
 	}
 	res.RuleID = r.ID
+
+	// Snapshot eligibility BEFORE recording this observation so per-observation in-place promotion
+	// fires only when this observation itself crosses the standing or hard threshold (pre-existing
+	// already-eligible backlog rules remain queued for bounded batch re-evaluation).
+	wasStandingEligible := false
+	wasHardEligible := false
+	if res.Matched {
+		wasStandingEligible, _ = s.standingPromotionEligible(r, st, asOf)
+		wasHardEligible = s.hardEscalationEligible(r, st, asOf)
+	}
 
 	// Upgrade metadata on matched rule without violating T0 UserEdited lock.
 	if res.Matched {
@@ -310,14 +347,26 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 		accumulateEventHydration(r, ev, day, scene)
 	}
 
+	if hydrateEntry != nil {
+		HydrateFromEntry(r, st, hydrateEntry)
+	}
+
 	// 3. Recompute rolling 14-day violation count.
 	r.RecentViol14d = CountRecentViolations(r, asOf, RecentViolationDays)
 
-	// 4. Unified 11-07 tiered promotion engine (replaces legacy >=2 distinct-day auto-promotion; P0-1, I-1, I-3).
+	// 4. Unified tiered promotion engine (replaces legacy >=2 distinct-day auto-promotion).
 	// Shadow mode (default) blocks automatic standing promotion and automatic [硬] escalation.
-	if pol.IsActive() {
-		if r.Status == StatusProposed {
-			if ok, basis, _ := s.MeetsSchemeA(r, nil, asOf); ok {
+	// Per-observation in-place promotion applies only when a single direct observation itself
+	// crosses the bar; attaching an aggregate entry (Class or Abstract) without direct inline
+	// evidence pulls in historical member provenance at once rather than representing a single
+	// new observation, so both standing promotion and hard escalation defer to bounded batch
+	// re-evaluation.
+	isAggregateWithoutInlineEvidence := hydrateEntry != nil &&
+		(hydrateEntry.Grain == entry.Class || hydrateEntry.Grain == entry.Abstract) &&
+		len(hydrateEntry.Evidence) == 0
+	if pol.IsActive() && !isAggregateWithoutInlineEvidence {
+		if r.Status == StatusProposed && !wasStandingEligible {
+			if ok, basis := s.standingPromotionEligible(r, st, asOf); ok {
 				r.Status = StatusActive
 				if r.ConfirmedBy == "" {
 					r.ConfirmedBy = "evidence_auto"
@@ -326,16 +375,14 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 					r.ConfirmedAt = asOf
 				}
 				r.PromotionBasis = basis
-				if RuleMemoryClassV06(r, nil) == entry.ClassWorkflowPolicy && asOf != "" {
+				if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOf != "" {
 					r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
 				}
 				res.Promoted = true
 			}
 		}
-		if rel == RelViolation && r.Status == StatusActive && MeetsHardViolationThreshold(r, asOf) {
-			blocked, _ := s.IsRuleBlockedBySafetyGates(r, nil)
-			meetsA, _, _ := s.MeetsSchemeA(r, nil, asOf)
-			if !blocked && (IsUserOrSeedConfirmed(r) || meetsA) {
+		if rel == RelViolation && r.Status == StatusActive && !wasHardEligible {
+			if s.hardEscalationEligible(r, st, asOf) {
 				r.Status = StatusHard
 				r.HardReason = HardViolationPromoted
 				if r.ConfirmedAt == "" {
@@ -725,7 +772,7 @@ func nonEmptySlice(s string) []string {
 	return []string{strings.TrimSpace(s)}
 }
 
-// EvaluateCounters enforces Clock A counter-example demotion (v0.5 §2.4):
+// EvaluateCounters enforces Clock A counter-example demotion:
 //   - Ledger rules NEVER transition to dormant from quiet days alone;
 //   - When recent 20 active days have >= 3 real counter-examples representing >= 25% of sightings:
 //   - StatusActive transitions to StatusDemoted;
@@ -844,7 +891,7 @@ func AccountFromEntryWith(s *State, st *store.State, e *entry.Entry, rel, asOfDa
 }
 
 // AccountFromEntryWithPolicy accounts an L0 entry into s under pol and hydrates multi-day/week/scene-type
-// sets into Hydrated* without mutating legacy DistinctDays or double-counting sightings (P0-3, N-1).
+// sets into Hydrated* without mutating legacy DistinctDays or double-counting sightings.
 func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, asOfDay string, pol Policy) AccountResult {
 	if s == nil || e == nil || !e.Live() {
 		return AccountResult{}
@@ -903,7 +950,7 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
 	hard := (e.Seed != nil && e.Seed.Hard && origin == OriginSeedConfirmed) || e.Pinned
 
-	res := RecordWithPolicy(s, ObservationEvent{
+	return recordObservationWithPolicy(s, st, e, ObservationEvent{
 		EntryID:            e.ID,
 		LedgerRef:          e.LedgerRef,
 		Rel:                rel,
@@ -931,33 +978,9 @@ func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, 
 		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
 		IsAdhocShell:       entry.IsAdhocIncidentShell(e),
 	}, asOfDay, pol)
-
-	if res.RuleID != "" && !res.Tombstoned {
-		if r := s.Resolve(res.RuleID); r != nil {
-			HydrateFromEntry(r, st, e)
-			if pol.IsActive() && r.Status == StatusProposed {
-				asOf := dayPrefix(asOfDay)
-				if asOf == "" {
-					asOf = day
-				}
-				if ok, basis, _ := s.MeetsSchemeA(r, st, asOf); ok {
-					r.Status = StatusActive
-					if r.ConfirmedBy == "" {
-						r.ConfirmedBy = "evidence_auto"
-					}
-					if r.ConfirmedAt == "" {
-						r.ConfirmedAt = asOf
-					}
-					r.PromotionBasis = basis
-					res.Promoted = true
-				}
-			}
-		}
-	}
-	return res
 }
 
-// AbsorbSeed absorbs a seed rule or guardrail into the ledger under the v0.5 two-tier seed protocol (§3.1):
+// AbsorbSeed absorbs a seed rule or guardrail into the ledger under the v0.5 two-tier seed protocol:
 //   - user_confirmed: guardrail -> StatusActive (GuardrailExempt when non-sensitive); rule -> StatusHard (if hard) or StatusActive;
 //   - hypothesis: ALWAYS StatusProposed (0 resident injection until user confirmation).
 func AbsorbSeed(s *State, seedEntryID, seedKind, text, scope, polarity, confirmed, provenance string, hard, isHypothesis bool, cats []string, nowDay string) AccountResult {
@@ -1090,7 +1113,7 @@ func (s *State) DemoteRule(id, at string) bool {
 	return true
 }
 
-// RetireRule retires a rule (e.g. user rejected it) and records a shared lineage tombstone (P0-8).
+// RetireRule retires a rule (e.g. user rejected it) and records a shared lineage tombstone.
 func (s *State) RetireRule(id, at string) bool {
 	return s.RetireRuleWithTombstone(id, "ledger_retire", at, "retired")
 }
@@ -1210,12 +1233,12 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 }
 
 // CorroboratedS6Candidates returns S6 assistant_note rules eligible for controlled ledger backflow
-// under DefaultPolicy() (Option B-S6 enabled with all three hard conditions).
+// under DefaultPolicy() (corroborated S6 backflow enabled with all three hard conditions).
 func CorroboratedS6Candidates(st *store.State) []*entry.Entry {
 	return CorroboratedS6CandidatesWithPolicy(st, DefaultPolicy())
 }
 
-// CorroboratedS6CandidatesWithPolicy enforces Option B-S6's three mandatory conditions:
+// CorroboratedS6CandidatesWithPolicy enforces the three mandatory S6 backflow conditions:
 //   - Controlled by pol.AllowS6CorroboratedFourFacets (true: 4 behavioral facets; false: Interaction only);
 //   - Condition 1 (hard): EVERY entry MUST carry >= 1 non-S6 direct user quote corroboration (or explicit
 //     user "right" verdict); uncorroborated S6 entries are strictly blocked regardless of count;

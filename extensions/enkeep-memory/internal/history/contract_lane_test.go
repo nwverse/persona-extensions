@@ -1,6 +1,6 @@
 package history
 
-// W3 wiring tests for the lane-specific contract adapter: the dedicated model id
+// History lane wiring tests for the lane-specific contract adapter: the dedicated model id
 // overrides the route chain via model.Request.Models, effort and the configurable
 // max tokens are carried through, and the zero ceiling falls back to the lane
 // default. The capture model is a synthetic double; no Hub or network is used.

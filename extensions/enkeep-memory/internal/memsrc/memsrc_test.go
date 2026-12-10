@@ -354,8 +354,8 @@ func TestPageWithExtras(t *testing.T) {
 	}
 }
 
-// A rule hangs on the person or project it is for: its impact object and project scope are subjects (design
-// l0-leverage §13), so mentioning them brings it in.
+// A rule hangs on the person or project it is for: its impact object and project scope are subjects,
+// so mentioning them brings it in.
 func TestSubjectsHangRules(t *testing.T) {
 	st := &store.State{}
 	e := &entry.Entry{ID: "j-1", Facet: entry.Judgement, Text: "with user-b, settle by a call, not by text",
@@ -379,11 +379,11 @@ func TestSubjectsOccasion(t *testing.T) {
 	}
 }
 
-// TestP2C_PagePoolFastPathBackfillTagsCacheAndCtxCancel verifies P2-C:
+// TestPagePoolFastPathBackfillTagsCacheAndCtxCancel verifies:
 //   - pagePoolView fast path skips FNV-128a hashing on pages 2..N for large immutable snapshots (> 64 entries);
 //   - Tags(st, e) caches backfill regex results for untagged entries within a snapshot and clears on ClearPagePoolCache;
 //   - HubPageWithContext exits promptly on a canceled context.
-func TestP2C_PagePoolFastPathBackfillTagsCacheAndCtxCancel(t *testing.T) {
+func TestPagePoolFastPathBackfillTagsCacheAndCtxCancel(t *testing.T) {
 	ClearPagePoolCache()
 	t.Cleanup(ClearPagePoolCache)
 
@@ -462,7 +462,7 @@ func TestP2C_PagePoolFastPathBackfillTagsCacheAndCtxCancel(t *testing.T) {
 		t.Fatalf("expected %d fast-path hits on pages 2..%d, got %d", pages1-1, pages1, fast1-fast0)
 	}
 
-	// Round 2: every page (including page 1 with ExtrasGen) hits pagePool fast path AND every untagged entry hits backfillTagsCache!
+	// Second pass: every page (including page 1 with ExtrasGen) hits pagePool fast path AND every untagged entry hits backfillTagsCache.
 	tagHitsBefore := backfillTagsHits.Load()
 	tagMissesBefore := backfillTagsMisses.Load()
 	round2, pages2 := readAll(1)

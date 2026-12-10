@@ -358,7 +358,7 @@ func TestResidentTextKeepsExceptionAndPoles(t *testing.T) {
 	}
 }
 
-// v0.4.0 §1.7: 4 KB three-section standing enforces balanced section budgets, <=3 【硬】 contracts,
+// Verify 4 KB three-section standing enforces balanced section budgets, <=3 【硬】 contracts,
 // 0 ops_runbook, 0 S6 assistant_note pass-through, 0 ephemeral, 0 sensitive; ops_runbooks stay in
 // on-demand recall with rank 840-940 (modulating by OpsRunbookWeight) and enriched tool/host Subjects;
 // backfill never scans raw ev.Quote.
@@ -399,7 +399,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		"quote-not-tainted": {
 			ID: "quote-not-tainted", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
 			Text: "记录果园浇水量时直接用每周表格，不要只记一次性总数", Count: 4, Last: "2026-11-22", Tagged: false,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看我体检占位健康事项数据时要例行方案"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看占位人物甲的体检占位健康事项数据时按例行方案"}},
 		},
 	}}
 
@@ -495,7 +495,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 	}
 }
 
-// v0.4.0 §1.7 Blank new-user cold start: 0 S6 handwritten notes, 0 L1 patterns, ONLY S1/S2 T1 behavior entries ->
+// Blank new-user cold start: 0 S6 handwritten notes, 0 L1 patterns, ONLY S1/S2 T1 behavior entries ->
 // all three standing sections (Profile, Principle, Contract) must populate non-empty.
 func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{

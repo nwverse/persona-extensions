@@ -706,7 +706,7 @@ func Sample() RuntimeSample {
 	return out
 }
 
-// FormatHeartbeat renders the structured health/telemetry heartbeat line for logs (design §2.4.3).
+// FormatHeartbeat renders the structured health/telemetry heartbeat line for logs.
 func FormatHeartbeat(stage, progress string, s RuntimeSample, stateBytes, eventsBytes int64, archives int) string {
 	return fmt.Sprintf("stage=%s progress=%s rss_mib=%d hwm_mib=%d swap_mib=%d heap_mib=%d limit_mib=%d state_mb=%.1f events_mb=%.1f archives=%d",
 		stage, progress,

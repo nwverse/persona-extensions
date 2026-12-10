@@ -30,14 +30,14 @@ const (
 type SessionFacts struct {
 	// Place is the current session's coordinate path on the place line.
 	Place Place `json:"place"`
-	// MainConversation marks the user's main dialogue. Per ruling R4③ the
-	// main conversation is checked against the system only (its space slug,
-	// e.g. a configured "main" space, does not conflict with business spaces).
+	// MainConversation marks the user's main dialogue. The main conversation is
+	// checked against the system only (its space slug, e.g. a configured "main"
+	// space, does not conflict with business spaces).
 	MainConversation bool `json:"main_conversation,omitempty"`
 	// Actor is who is doing in the current session. Empty or unrecognized
-	// values (outside main/leader/worker/background; RE1-F9) are treated as
-	// unknown; an actor-limited or actor-excluded entry is then shown with
-	// ActorUnverified=true instead of being hidden (ruling R7).
+	// values (outside main/leader/worker/background) are treated as unknown; an
+	// actor-limited or actor-excluded entry is then shown with
+	// ActorUnverified=true instead of being hidden.
 	Actor ActorRole `json:"actor,omitempty"`
 	// Now is the deterministic current moment at one of the locked
 	// precisions: "YYYY", "YYYY-MM" or "YYYY-MM-DD".
@@ -76,11 +76,10 @@ const (
 // Detail a deterministic English explanation for audits/tests. When Shown is
 // true Cite/CiteReason/CitationNote describe the line-tail provenance
 // decision; Citations are always returned (a defensive copy) for the assembly
-// layer to render localized provenance (ruling R8: the library gives
-// structured results; user-facing copy belongs to E4). PlaceUnverified and
+// layer to render localized provenance (the library returns structured results
+// and leaves user-facing copy to the assembly layer). PlaceUnverified and
 // ActorUnverified mark session facts or entry coordinates that were too
-// incomplete to verify a constraint/exclusion; the entry is still carried per
-// rulings R4④/⑤ and R7.
+// incomplete to verify a constraint or exclusion while still carrying the entry.
 type MatchResult struct {
 	Shown           bool       `json:"shown"`
 	Reason          HideReason `json:"reason,omitempty"`
@@ -107,9 +106,9 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 	r := MatchResult{Shown: true, Citations: cloneCitations(a.Citations)}
 	actor := normalizeActorRole(f.Actor)
 	if actor != "" && !isKnownActorRole(actor) {
-		// RE1-F9: an unrecognized session actor role (outside the four locked
-		// roles main/leader/worker/background) is treated as unknown/empty so
-		// it carries with ActorUnverified rather than hiding as actor_mismatch.
+		// An unrecognized session actor role (outside the four locked roles
+		// main/leader/worker/background) is treated as unknown/empty so it
+		// carries with ActorUnverified rather than hiding as actor_mismatch.
 		actor = ""
 	}
 
@@ -125,7 +124,7 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 		unknownLift := false
 		for _, w := range a.Place.WidenedTo {
 			wn := explicitPlaceNode(w)
-			// RE1-F3: use placeSameLine (the same predicate as LimitedTo) so
+			// Use placeSameLine (the same predicate as LimitedTo) so
 			// "exclude all, then applies here at project B" agrees with a
 			// project-B limited entry in the main conversation.
 			if placeSameLine(wn, sessNode) {
@@ -160,8 +159,8 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 			return hiddenResult(r, HidePlaceCorrected,
 				"corrected as not applicable at "+placeLabel(x))
 		case placeIndeterminate(xn, sessNode):
-			// Ruling R4④/⑤ and N2/N6: cannot verify whether the exclusion covers
-			// this session (e.g. coarse session, missing layer, empty system).
+			// Indeterminate place relation: cannot verify whether the exclusion
+			// covers this session (e.g. coarse session, missing layer, empty system).
 			placeUnverified = true
 		}
 	}
@@ -208,8 +207,8 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 	if len(a.Actor.Excluded) > 0 {
 		switch {
 		case actor == "":
-			// Ruling R7 / N6: session actor unknown -> cannot verify exclusion;
-			// carry and mark instead of silently ignoring.
+			// Session actor unknown: cannot verify exclusion; carry and mark
+			// instead of silently ignoring.
 			actorUnverified = true
 		case roleIn(actor, a.Actor.Excluded):
 			return hiddenResult(r, HideActorCorrected,
@@ -219,7 +218,7 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 	if a.Actor.Value == TriLimited && len(a.Actor.LimitedTo) > 0 {
 		switch {
 		case actor == "":
-			// Ruling R7: session actor unknown -> carry and mark, never hide.
+			// Session actor unknown: carry and mark, never hide.
 			actorUnverified = true
 		case !roleIn(actor, a.Actor.LimitedTo):
 			return hiddenResult(r, HideActorMismatch,
@@ -232,7 +231,7 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 		return hiddenResult(r, HideExpired, why)
 	}
 
-	// --- Citation tail for the unstated place reach, per session (ruling R8) ---
+	// --- Citation tail for the unstated place reach, per session ---
 	if a.Place.Value == TriUnstated && (len(a.Citations) > 0 || len(a.Place.UsedAt) > 0) {
 		if citationEvidencedHere(a.Place, sessNode) {
 			r.Cite = false
@@ -316,7 +315,7 @@ func mainRootSystemSet(systems []string) map[string]bool {
 // holds. True main-conversation origins (recorded in MainRootSystems) project
 // to placeKindSystemRoot and wrap all same-system sessions; unlocated non-main
 // origins and bare seed origins project to placeKindUnlocated and cover
-// nothing (ruling R4①). Empty-system nodes never suppress (ruling R4⑤).
+// nothing. Empty-system nodes never suppress citations.
 func citationEvidencedHere(pa PlaceApplicability, sessNode placeNode) bool {
 	mainRoots := mainRootSystemSet(pa.MainRootSystems)
 	for _, u := range pa.UsedAt {
@@ -345,7 +344,7 @@ func citationsFromPlaces(ps []Place) []Citation {
 
 // timeDimensionActive evaluates the time reading at now. The date interval and
 // the resolved to-do close reference both go through the single locked
-// settle.Valid half-open primitive (S2); an unresolved to-do reference is an
+// settle.Valid half-open primitive; an unresolved to-do reference is an
 // open end and never expires.
 func timeDimensionActive(t TimeApplicability, now string) (bool, string) {
 	tp := TimePoint(strings.TrimSpace(now))
@@ -365,8 +364,7 @@ func timeDimensionActive(t TimeApplicability, now string) (bool, string) {
 // note from citations (evidence rows, uncovered seed origins, and active
 // "applies here too" correction places). It deduplicates identical coordinate
 // paths and sorts the rendered parts; the structured Citations and Place.UsedAt
-// remain the source of truth for localized rendering by the E4 assembly layer
-// (ruling R8).
+// remain the source of truth for localized rendering by the assembly layer.
 func RenderCitationNote(cs []Citation) string {
 	parts := make([]string, 0, len(cs))
 	seen := map[string]bool{}

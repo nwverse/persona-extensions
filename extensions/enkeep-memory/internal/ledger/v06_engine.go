@@ -12,39 +12,39 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// v0.6 standing auto-promotion modes (I-3) and 11-07 tiered governance thresholds (P0-1, P1-4, P1-10).
+// Standing auto-promotion modes and tiered governance thresholds.
 const (
 	// StandingAutoPromoteShadow computes and reports full shadow promotion manifests while preventing
 	// automatic standing promotion, automatic [硬] escalation, and new Band 0 hot-slot rules from
 	// taking live standing effect. This is the safe v0.6 default.
 	StandingAutoPromoteShadow = "shadow"
-	// StandingAutoPromoteActive enables Scheme A automatic standing promotion, [硬] escalation, and
+	// StandingAutoPromoteActive enables automatic standing promotion, [硬] escalation, and
 	// 7-day Band 0 hot-slot admission for rules passing every safety gate.
 	StandingAutoPromoteActive = "active"
 
-	SchemeAMinISOWeeks        = 3  // 11-07: >= 3 distinct user-quote ISO weeks
-	SchemeAMinSceneTypes      = 2  // 11-07: >= 2 distinct SceneType contexts (not raw session count)
-	SchemeAMinNonS6Quotes     = 1  // 11-07: >= 1 non-S6 user quote
-	RecallMediumMinISOWeeks   = 2  // 11-07 Tier 1: medium-start rules take recall effect across >= 2 ISO weeks
-	HotSlotTTLDays            = 7  // 11-07 Tier 1: high-start corrections enter Band 0 hot slot for 7 days
-	WorkflowPolicyReviewDays  = 60 // P1-4: workflow_policy auto-decays after 60 quiet days
-	CircuitBreakerWindowDays  = 14 // §3.4.2(C)-4: 14-day rolling withdrawal window
+	SchemeAMinISOWeeks        = 3  // >= 3 distinct user-quote ISO weeks
+	SchemeAMinSceneTypes      = 2  // >= 2 distinct SceneType contexts (not raw session count)
+	SchemeAMinNonS6Quotes     = 1  // >= 1 non-S6 user quote
+	RecallMediumMinISOWeeks   = 2  // Tier 1: medium-start rules take recall effect across >= 2 ISO weeks
+	HotSlotTTLDays            = 7  // Tier 1: high-start corrections enter Band 0 hot slot for 7 days
+	WorkflowPolicyReviewDays  = 60 // workflow_policy auto-decays after 60 quiet days
+	CircuitBreakerWindowDays  = 14 // 14-day rolling withdrawal window
 	CircuitBreakerWithdrawals = 2  // >= 2 user withdrawals in same (memory_class, origin) trips circuit breaker
 	MaxPromotionQuoteIDs      = 5  // cap stored QuoteIDs on PromotionBasis
 )
 
-// Policy controls v0.6 standing auto-promotion shadow mode (I-3) and Option B-S6 four-facet S6 backflow.
+// Policy controls v0.6 standing auto-promotion shadow mode and corroborated four-facet S6 backflow.
 type Policy struct {
 	// StandingAutoPromoteMode is "shadow" (default) or "active".
 	StandingAutoPromoteMode string
-	// AllowS6CorroboratedFourFacets controls Option B-S6: when true, S6 (assistant_note) entries across all
+	// AllowS6CorroboratedFourFacets controls four-facet S6 backflow: when true, S6 (assistant_note) entries across all
 	// four behavioral facets (interaction/judgement/workflow/tools) may backflow subject to three hard gates:
 	// (1) >= 1 non-S6 user quote corroboration, (2) passes IsAssistantReportingScript & IsAdhocIncidentShell,
 	// (3) in shadow mode recorded only in the shadow manifest, never auto-promoted to standing.
 	AllowS6CorroboratedFourFacets bool
 }
 
-// DefaultPolicy returns the v0.6 default policy: shadow mode enabled (I-3) and Option B-S6 enabled under
+// DefaultPolicy returns the v0.6 default policy: shadow mode enabled and four-facet S6 backflow enabled under
 // its three hard gates.
 func DefaultPolicy() Policy {
 	return Policy{
@@ -151,7 +151,7 @@ func (r *LedgerRule) BaseEvidenceIDs() []string {
 	return entry.NormalizeLineageIDs(raw)
 }
 
-// --- Shared Lineage Tombstone Write & Query API (P0-8; consumed by PR-1 & PR-2) ---
+// --- Shared Lineage Tombstone Write & Query API ---
 
 // AddLineageTombstone records or merges a canonical shared lineage tombstone into s.RejectedLineages.
 // Overlapping tombstones (matching LedgerRef or overlapping EvidenceIDs) are coalesced idempotently.
@@ -328,10 +328,10 @@ func normalizeBaseIDSlice(ids []string) []string {
 	return entry.NormalizeLineageIDs(raw)
 }
 
-// --- Multi-Day / ISO-Week / SceneType Hydration (P0-3, I-4, N-1) ---
+// --- Multi-Day / ISO-Week / SceneType Hydration ---
 
 // expandEntryForHydration returns e plus, when e is an Abstract entry with no direct Evidence, its direct
-// Members in st (1-hop abstract->members penetration, matching W48 Scheme A = 13 exact reproduction).
+// Members in st (1-hop abstract->members expansion).
 func expandEntryForHydration(st *store.State, root *entry.Entry) []*entry.Entry {
 	if root == nil {
 		return nil
@@ -356,9 +356,16 @@ func expandEntryForHydration(st *store.State, root *entry.Entry) []*entry.Entry 
 // hasDistinctCrossDomainEvents reports whether items contain genuine cross-domain provenance across at least two
 // distinct events. Each canonical quote event (day, ref, norm.Q(quote)) collapses to a single primary domain (work
 // wins on legacy work+life splits) so one sentence split into work and life copies can never fabricate cross_domain.
-func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry) bool {
+// Direct class roots with no own Evidence draw domain events from live non-abstract hot and cold member leaves.
+func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry, classRoots []*entry.Entry) bool {
 	if len(items) == 0 {
 		return false
+	}
+	isClassRoot := map[string]bool{}
+	for _, c := range classRoots {
+		if c != nil && c.ID != "" {
+			isClassRoot[c.ID] = true
+		}
 	}
 	domainByEvent := map[string]string{}
 	record := func(eventKey, domain string) {
@@ -380,6 +387,26 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry) bool {
 			item.MemberSummary != nil && item.MemberSummary.Ledger != nil && item.MemberSummary.Ledger.Hydrate != nil {
 			for _, de := range item.MemberSummary.Ledger.Hydrate.DomainEvents {
 				record(de.Key, de.Domain)
+			}
+		}
+		if isClassRoot[item.ID] && item.Grain == entry.Class && len(item.Evidence) == 0 {
+			sawLeaf := false
+			visitClassMemberLeaves(st, item, func(q classLeafQuote) bool {
+				sawLeaf = true
+				if q.Domain != entry.Work && q.Domain != entry.Life {
+					return true
+				}
+				var key string
+				if q.QuoteHash != "" {
+					key = "q|" + q.Day + "|" + q.Ref + "|" + q.QuoteHash
+				} else {
+					key = "e|" + q.LeafID + "|" + q.Day + "|" + q.Ref
+				}
+				record(key, q.Domain)
+				return true
+			})
+			if sawLeaf {
+				continue
 			}
 		}
 		if item.Domain != entry.Work && item.Domain != entry.Life {
@@ -446,34 +473,43 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 	prevScenes := len(r.HydratedSceneTypes)
 
 	workspaces := map[string]bool{}
-	var addDays, addWeeks, addScenes []string
+	daySet := map[string]bool{}
+	weekSet := map[string]bool{}
+	sceneSet := map[string]bool{}
+	addDay := func(s string) {
+		if dp := dayPrefix(s); dp != "" {
+			daySet[dp] = true
+		}
+	}
+	addWeek := func(w string) {
+		if w = strings.TrimSpace(w); w != "" {
+			weekSet[w] = true
+		}
+	}
+	addScene := func(sc string) {
+		if sc = strings.TrimSpace(sc); sc != "" {
+			sceneSet[sc] = true
+		}
+	}
 
 	for _, item := range expanded {
 		for _, d := range item.ActiveDays {
-			if dp := dayPrefix(d); dp != "" {
-				addDays = append(addDays, dp)
-			}
+			addDay(d)
 		}
-		if dp := dayPrefix(item.First); dp != "" {
-			addDays = append(addDays, dp)
+		addDay(item.First)
+		addDay(item.Last)
+		for _, w := range item.ObservedUserWeeks {
+			addWeek(w)
 		}
-		if dp := dayPrefix(item.Last); dp != "" {
-			addDays = append(addDays, dp)
+		for _, sc := range item.ObservedSceneTypes {
+			addScene(sc)
 		}
-		addWeeks = append(addWeeks, item.ObservedUserWeeks...)
-		addScenes = append(addScenes, item.ObservedSceneTypes...)
 		for _, ev := range item.Evidence {
-			if dp := dayPrefix(ev.Day); dp != "" {
-				addDays = append(addDays, dp)
-			}
+			addDay(ev.Day)
 			if entry.IsNonS6UserQuoteEvidence(ev) {
-				if w := entry.ISOWeekOfDay(ev.Day); w != "" {
-					addWeeks = append(addWeeks, w)
-				}
+				addWeek(entry.ISOWeekOfDay(ev.Day))
 			}
-			if sc := entry.SceneTypeOfEvidence(ev); sc != "" {
-				addScenes = append(addScenes, sc)
-			}
+			addScene(entry.SceneTypeOfEvidence(ev))
 			ws := strings.TrimSpace(ev.Workspace)
 			if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
 				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
@@ -481,33 +517,52 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			}
 		}
 	}
+	var classRoots []*entry.Entry
+	if e.Grain == entry.Class && len(e.Evidence) == 0 {
+		classRoots = []*entry.Entry{e}
+		visitClassMemberLeaves(st, e, func(q classLeafQuote) bool {
+			addDay(q.Day)
+			addWeek(entry.ISOWeekOfDay(q.Day))
+			addScene(q.SceneType)
+			if q.Workspace != "" {
+				workspaces[q.Workspace] = true
+			}
+			return true
+		})
+	}
 	if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
 		e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
 		h := e.MemberSummary.Ledger.Hydrate
-		addDays = append(addDays, h.Days...)
-		addWeeks = append(addWeeks, h.Weeks...)
-		addScenes = append(addScenes, h.Scenes...)
+		for _, d := range h.Days {
+			addDay(d)
+		}
+		for _, w := range h.Weeks {
+			addWeek(w)
+		}
+		for _, sc := range h.Scenes {
+			addScene(sc)
+		}
 		for _, ws := range h.Workspaces {
 			if ws != "" {
 				workspaces[ws] = true
 			}
 		}
 	}
-	if hasDistinctCrossDomainEvents(st, expanded) {
-		addScenes = append(addScenes, entry.SceneCrossDomain)
+	if hasDistinctCrossDomainEvents(st, expanded, classRoots) {
+		addScene(entry.SceneCrossDomain)
 	}
 	if len(workspaces) >= 2 {
-		addScenes = append(addScenes, entry.SceneMultiWorkspace)
+		addScene(entry.SceneMultiWorkspace)
 	}
 
-	if len(addDays) > 0 {
-		r.HydratedDays = addSortedUnique(r.HydratedDays, addDays...)
+	if len(daySet) > 0 {
+		r.HydratedDays = mergeSortedUnique(r.HydratedDays, daySet)
 	}
-	if len(addWeeks) > 0 {
-		r.HydratedWeeks = addSortedUnique(r.HydratedWeeks, addWeeks...)
+	if len(weekSet) > 0 {
+		r.HydratedWeeks = mergeSortedUnique(r.HydratedWeeks, weekSet)
 	}
-	if len(addScenes) > 0 {
-		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, addScenes...)
+	if len(sceneSet) > 0 {
+		r.HydratedSceneTypes = mergeSortedUnique(r.HydratedSceneTypes, sceneSet)
 	}
 
 	// Preserve deterministic permission polarity if unset on rule.
@@ -560,6 +615,7 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 	roots := backingEntriesForRule(r, st)
 	changed := false
 	var allExpanded []*entry.Entry
+	var classRoots []*entry.Entry
 	workspaces := map[string]bool{}
 	for _, e := range roots {
 		if HydrateFromEntry(r, st, e) {
@@ -575,6 +631,15 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 				}
 			}
 		}
+		if e.Grain == entry.Class && len(e.Evidence) == 0 {
+			classRoots = append(classRoots, e)
+			visitClassMemberLeaves(st, e, func(q classLeafQuote) bool {
+				if q.Workspace != "" {
+					workspaces[q.Workspace] = true
+				}
+				return true
+			})
+		}
 		if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
 			e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
 			for _, ws := range e.MemberSummary.Ledger.Hydrate.Workspaces {
@@ -585,7 +650,7 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 		}
 	}
 	if len(allExpanded) > 0 {
-		if hasDistinctCrossDomainEvents(st, allExpanded) {
+		if hasDistinctCrossDomainEvents(st, allExpanded, classRoots) {
 			if !slices.Contains(r.HydratedSceneTypes, entry.SceneCrossDomain) {
 				r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneCrossDomain)
 				changed = true
@@ -618,9 +683,9 @@ func HydrateState(s *State, st *store.State) int {
 	return n
 }
 
-// --- 11-07 Tiered Governance, Safety Gates, I-1/I-2/I-3, Conflict Resolution, Circuit Breaker ---
+// --- Tiered Governance, Safety Gates, Promotion Rules, Conflict Resolution, Circuit Breaker ---
 
-// IsUserOrSeedConfirmed reports whether r holds explicit T0 user or confirmed-seed authority (I-1).
+// IsUserOrSeedConfirmed reports whether r holds explicit T0 user or confirmed-seed authority.
 // Auto-promoted (evidence_auto) and hypothesis seeds (OriginSeedHypothesis) return false.
 func IsUserOrSeedConfirmed(r *LedgerRule) bool {
 	if r == nil || r.Origin == OriginSeedHypothesis {
@@ -641,7 +706,7 @@ func EffectivePermissionPolarity(r *LedgerRule) string {
 	if r == nil {
 		return ""
 	}
-	// Deterministic grant_or_relax always overrides weaker stored polarity for safety (P1-2).
+	// Deterministic grant_or_relax always overrides weaker stored polarity for safety.
 	if det := entry.ClassifyPermissionPolarity(r.Text, r.PermissionPolarity); det != "" {
 		return det
 	}
@@ -709,7 +774,7 @@ func RuleMemoryClassV06(r *LedgerRule, st *store.State) entry.MemoryClass {
 }
 
 // CircuitBreakerStatus reports whether a (memory_class, origin) sub-channel has tripped the 14-day >= 2
-// withdrawal circuit breaker (§3.4.2(C)-4).
+// withdrawal circuit breaker.
 type CircuitBreakerStatus struct {
 	Channel         string `json:"channel"`
 	Withdrawals14d  int    `json:"withdrawals_14d"`
@@ -720,7 +785,9 @@ type CircuitBreakerStatus struct {
 }
 
 // CircuitBreakerFor inspects user withdrawals in s.RejectedLineages over the inclusive 14-day window ending
-// on asOfDay for the given (memClass, origin) sub-channel.
+// on asOfDay for the given (memClass, origin) sub-channel. Tombstones without a resolvable ledger rule
+// (empty or unknown LedgerRef) are skipped for circuit-breaker accounting while remaining active for
+// lineage resurrection blocking.
 func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay string) CircuitBreakerStatus {
 	mc := string(memClass)
 	if mc == "" {
@@ -753,15 +820,21 @@ func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay st
 		if d == "" || d < from || d > asOf {
 			continue
 		}
+		ref := strings.TrimSpace(ts.LedgerRef)
+		if ref == "" {
+			continue
+		}
+		r := s.Resolve(ref)
+		if r == nil {
+			continue
+		}
 		tsOrigin := OriginExtracted
+		if r.Origin != "" {
+			tsOrigin = r.Origin
+		}
 		tsClass := entry.ClassUniversalContract
-		if r := s.Rules[ts.LedgerRef]; r != nil {
-			if r.Origin != "" {
-				tsOrigin = r.Origin
-			}
-			if rmc := RuleMemoryClassV06(r, nil); rmc != "" && rmc != entry.ClassEphemeral {
-				tsClass = rmc
-			}
+		if rmc := RuleMemoryClassV06(r, nil); rmc != "" && rmc != entry.ClassEphemeral {
+			tsClass = rmc
 		}
 		if string(tsClass) == mc && tsOrigin == orig {
 			count++
@@ -778,7 +851,7 @@ func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay st
 	return st
 }
 
-// RuleProvenance summarizes deduplicated evidence provenance used by Scheme A, Recall, Hot Slot, and RankScore.
+// RuleProvenance summarizes deduplicated evidence provenance used by MeetsSchemeA, Recall, Hot Slot, and RankScore.
 type RuleProvenance struct {
 	Days              []string
 	UserWeeks         []string
@@ -811,7 +884,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		}
 	}
 
-	// Track deduplicated (BaseEntryID, day) events across EvidenceIDs & ViolationIDs (P0-1: no double count).
+	// Track deduplicated (BaseEntryID, day) events across EvidenceIDs & ViolationIDs without double-counting.
 	eventPairs := map[string]bool{}
 	addPair := func(baseID, day string) {
 		b := BaseEntryID(baseID)
@@ -841,10 +914,15 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		p.HighStart = true
 	}
 
-	// Inspect backing entries in st (including 1-hop abstract->members).
+	// Inspect backing entries in st (1-hop abstract->members and 1-hop class->leaf quotes without 2-hop drilldown).
 	roots := backingEntriesForRule(r, st)
 	var allExpanded []*entry.Entry
+	var classRoots []*entry.Entry
 	workspaces := map[string]bool{}
+	seenQuoteKey := map[string]bool{}
+	leafDays := map[string]bool{}
+	leafWeeks := map[string]bool{}
+	leafScenes := map[string]bool{}
 	for _, root := range roots {
 		if entry.IsAssistantNote(root.Origin) {
 			p.FromS6 = true
@@ -859,21 +937,36 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 			allExpanded = append(allExpanded, item)
 			for _, d := range item.ActiveDays {
 				if dp := dayPrefix(d); dp != "" {
-					p.Days = addSortedUnique(p.Days, dp)
+					leafDays[dp] = true
 					addPair(item.ID, dp)
 				}
 			}
-			p.UserWeeks = addSortedUnique(p.UserWeeks, item.ObservedUserWeeks...)
-			p.SceneTypes = addSortedUnique(p.SceneTypes, item.ObservedSceneTypes...)
+			for _, w := range item.ObservedUserWeeks {
+				if w = strings.TrimSpace(w); w != "" {
+					leafWeeks[w] = true
+				}
+			}
+			for _, sc := range item.ObservedSceneTypes {
+				if sc = strings.TrimSpace(sc); sc != "" {
+					leafScenes[sc] = true
+				}
+			}
 			for _, ev := range item.Evidence {
 				if dp := dayPrefix(ev.Day); dp != "" {
-					p.Days = addSortedUnique(p.Days, dp)
+					leafDays[dp] = true
 					addPair(item.ID, dp)
 				}
 				if entry.IsNonS6UserQuoteEvidence(ev) {
-					p.NonS6UserQuotes++
+					qh := entry.QuoteNormHash(norm.Q(st.QuoteOf(ev)))
+					key := quoteDedupKey(ev.Day, ev.Ref, qh)
+					if key == "" || !seenQuoteKey[key] {
+						if key != "" {
+							seenQuoteKey[key] = true
+						}
+						p.NonS6UserQuotes++
+					}
 					if w := entry.ISOWeekOfDay(ev.Day); w != "" {
-						p.UserWeeks = addSortedUnique(p.UserWeeks, w)
+						leafWeeks[w] = true
 					}
 					qid := item.ID
 					if ev.QuoteRef != "" {
@@ -887,7 +980,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 					}
 				}
 				if sc := entry.SceneTypeOfEvidence(ev); sc != "" {
-					p.SceneTypes = addSortedUnique(p.SceneTypes, sc)
+					leafScenes[sc] = true
 				}
 				ws := strings.TrimSpace(ev.Workspace)
 				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
@@ -896,11 +989,51 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 				}
 			}
 		}
+		if root.Grain == entry.Class && len(root.Evidence) == 0 {
+			classRoots = append(classRoots, root)
+			visitClassMemberLeaves(st, root, func(q classLeafQuote) bool {
+				key := quoteDedupKey(q.Day, q.Ref, q.QuoteHash)
+				if key != "" {
+					if seenQuoteKey[key] {
+						return true
+					}
+					seenQuoteKey[key] = true
+				}
+				p.NonS6UserQuotes++
+				leafDays[q.Day] = true
+				addPair(q.LeafID, q.Day)
+				if w := entry.ISOWeekOfDay(q.Day); w != "" {
+					leafWeeks[w] = true
+				}
+				if q.SceneType != "" {
+					leafScenes[q.SceneType] = true
+				}
+				qid := q.LeafID
+				if q.QuoteRef != "" {
+					qid = q.QuoteRef
+				}
+				if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
+					p.QuoteIDs = addUnique(p.QuoteIDs, qid)
+				}
+				if q.Workspace != "" {
+					workspaces[q.Workspace] = true
+				}
+				return true
+			})
+		}
 		if root.Grain == entry.Abstract && len(root.Evidence) == 0 &&
 			root.MemberSummary != nil && root.MemberSummary.Ledger != nil && root.MemberSummary.Ledger.Hydrate != nil {
 			h := root.MemberSummary.Ledger.Hydrate
-			p.UserWeeks = addSortedUnique(p.UserWeeks, h.Weeks...)
-			p.SceneTypes = addSortedUnique(p.SceneTypes, h.Scenes...)
+			for _, w := range h.Weeks {
+				if w = strings.TrimSpace(w); w != "" {
+					leafWeeks[w] = true
+				}
+			}
+			for _, sc := range h.Scenes {
+				if sc = strings.TrimSpace(sc); sc != "" {
+					leafScenes[sc] = true
+				}
+			}
 			p.NonS6UserQuotes += h.NonS6Quotes
 			if h.HighStart {
 				p.HighStart = true
@@ -913,7 +1046,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 			for _, pair := range h.DayPairs {
 				eventPairs[pair] = true
 				if _, dp, ok := strings.Cut(pair, "|"); ok && dp != "" {
-					p.Days = addSortedUnique(p.Days, dp)
+					leafDays[dp] = true
 				}
 			}
 			for _, ws := range h.Workspaces {
@@ -923,8 +1056,11 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 			}
 		}
 	}
+	p.Days = mergeSortedUnique(p.Days, leafDays)
+	p.UserWeeks = mergeSortedUnique(p.UserWeeks, leafWeeks)
+	p.SceneTypes = mergeSortedUnique(p.SceneTypes, leafScenes)
 	if len(allExpanded) > 0 {
-		if hasDistinctCrossDomainEvents(st, allExpanded) {
+		if hasDistinctCrossDomainEvents(st, allExpanded, classRoots) {
 			p.SceneTypes = addSortedUnique(p.SceneTypes, entry.SceneCrossDomain)
 		} else {
 			p.SceneTypes = slices.DeleteFunc(p.SceneTypes, func(sc string) bool {
@@ -962,8 +1098,8 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 	return p
 }
 
-// IsRuleBlockedBySafetyGates enforces the shared v0.6 hard safety gates across Scheme A auto-promotion,
-// [硬] escalation, and Band 0 hot-slot admission (P1-2, I-2, P0-8):
+// IsRuleBlockedBySafetyGates enforces the shared hard safety gates across automatic standing promotion,
+// [硬] escalation, and Band 0 hot-slot admission:
 //   - Lineage tombstone
 //   - OriginSeedHypothesis
 //   - Adhoc incident shell
@@ -1027,11 +1163,11 @@ func (s *State) IsRuleBlockedBySafetyGates(r *LedgerRule, st *store.State) (bool
 	return false, ""
 }
 
-// MeetsSchemeA evaluates the 11-07 Scheme A standing promotion gate (P0-1, B-S6, P1-2, Circuit Breaker):
+// MeetsSchemeA evaluates the automatic standing promotion gate (safety gates, S6 corroboration, and circuit breaker):
 //   - Passes all safety gates (tombstone, polarity, adhoc shell, S6 script, non-env_procedure, global scope);
 //   - |ISOWeeks_user| >= 3 (+ circuit breaker boost);
 //   - |SceneTypes| >= 2 (+ circuit breaker boost);
-//   - NonS6UserQuotes >= 1 (mandatory for every rule, including B-S6 corroborated_clue).
+//   - NonS6UserQuotes >= 1 (mandatory for every rule, including corroborated S6 clues).
 //
 // Confidence / RankScore is NEVER an admission channel; single-day promotion is strictly 0 by construction.
 func (s *State) MeetsSchemeA(r *LedgerRule, st *store.State, asOfDay string) (bool, *PromotionBasis, string) {
@@ -1058,7 +1194,7 @@ func (s *State) MeetsSchemeA(r *LedgerRule, st *store.State, asOfDay string) (bo
 		return false, nil, fmt.Sprintf("scene_types_%d_below_%d", len(prov.SceneTypes), minScenes)
 	}
 
-	// Enforce 60-day quiet decay for workflow_policy (P1-4).
+	// Enforce 60-day quiet decay for workflow_policy.
 	if mc == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
 		if age, ok := entry.AgeDays(prov.LatestActivityDay, asOfDay); ok && age >= WorkflowPolicyReviewDays {
 			return false, nil, "workflow_policy_expired"
@@ -1078,11 +1214,11 @@ func (s *State) MeetsSchemeA(r *LedgerRule, st *store.State, asOfDay string) (bo
 	return true, basis, ""
 }
 
-// StandingQualified reports whether an active/hard rule qualifies to enter permanent standing (I-1):
+// StandingQualified reports whether an active/hard rule qualifies to enter permanent standing:
 //   - Must not be tombstoned, adhoc shell, or S6 reporting script;
 //   - User/seed-confirmed rules (IsUserOrSeedConfirmed) always qualify;
-//   - Legacy StatusActive / evidence_auto rules MUST satisfy Scheme A (otherwise they remain StatusActive
-//     in recall and hot-slot layers, but are excluded from permanent standing per I-1).
+//   - Legacy StatusActive / evidence_auto rules MUST satisfy MeetsSchemeA (otherwise they remain StatusActive
+//     in recall and hot-slot layers, but are excluded from permanent standing).
 func (s *State) StandingQualified(r *LedgerRule, st *store.State, asOfDay string, pol Policy) bool {
 	if r == nil || r.MergedInto != "" || !r.Status.StandingEligible() {
 		return false
@@ -1093,8 +1229,8 @@ func (s *State) StandingQualified(r *LedgerRule, st *store.State, asOfDay string
 	if IsUserOrSeedConfirmed(r) {
 		return true
 	}
-	// Shadow mode blocks newly v0.6 auto-promoted rules from standing; legacy evidence_auto rules
-	// failing Scheme A are also excluded by MeetsSchemeA below (I-1).
+	// Shadow mode blocks newly auto-promoted rules from standing; legacy evidence_auto rules
+	// failing MeetsSchemeA are also excluded below.
 	ok, _, _ := s.MeetsSchemeA(r, st, asOfDay)
 	if !ok {
 		return false
@@ -1105,7 +1241,7 @@ func (s *State) StandingQualified(r *LedgerRule, st *store.State, asOfDay string
 	return true
 }
 
-// RecallEligible reports whether r has taken effect in the recall pool under the 11-07 Tier 1 model:
+// RecallEligible reports whether r has taken effect in the recall pool under the Tier 1 model:
 //   - Confirmed or active/hard rules (not tombstoned/adhoc/S6-script);
 //   - High-start user correction: effective immediately on sighting 1 (Day 1 cold-start);
 //   - Medium-start rule: effective once it recurs across >= 2 distinct ISO weeks.
@@ -1135,9 +1271,9 @@ func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
 	return len(prov.UserWeeks) >= RecallMediumMinISOWeeks
 }
 
-// HotSlotEligible reports whether r qualifies for Band 0 Hot Slot (7-day TTL) under I-2 & I-3:
-//   - In shadow mode (I-3): new non-user-confirmed rules are blocked from entering live Band 0 hot slot.
-//   - Passes the FULL safety gate suite (I-2): grant_or_relax / unknown polarity, S6 reporting script,
+// HotSlotEligible reports whether r qualifies for Band 0 Hot Slot (7-day TTL):
+//   - In shadow mode: new non-user-confirmed rules are blocked from entering live Band 0 hot slot.
+//   - Passes the FULL safety gate suite: grant_or_relax / unknown polarity, S6 reporting script,
 //     adhoc incident shell, lineage tombstone, seed_hypothesis, env_procedure, non-global scope all blocked.
 //   - Within 7-day TTL of latest correction/evidence activity as of asOfDay.
 //   - Triggered by either a high-start user correction (Day-1 immediate protection!) or an active rule with
@@ -1146,20 +1282,20 @@ func (s *State) HotSlotEligible(r *LedgerRule, st *store.State, asOfDay string, 
 	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
 		return false
 	}
-	// I-3: shadow mode blocks new Band 0 hot-slot rules from entering live standing.
+	// Shadow mode blocks new Band 0 hot-slot rules from entering live standing.
 	if pol.IsShadow() && !IsUserOrSeedConfirmed(r) {
 		return false
 	}
 	return s.hotSlotCandidateCore(r, st, asOfDay)
 }
 
-// hotSlotCandidateCore evaluates I-2 safety gates and 7-day TTL independent of shadow mode (used both for
+// hotSlotCandidateCore evaluates the safety gates and 7-day TTL independent of shadow mode (used both for
 // live HotSlotEligible and for computing ShadowPromotionManifest.HotSlotCandidates).
 func (s *State) hotSlotCandidateCore(r *LedgerRule, st *store.State, asOfDay string) bool {
 	if blocked, _ := s.IsRuleBlockedBySafetyGates(r, st); blocked {
 		return false
 	}
-	// v0.7 D12 / Dispute 6 Band 0 secondary gate for non-user/seed-confirmed ledger rules:
+	// Band 0 secondary gate for non-user/seed-confirmed ledger rules:
 	// exclude rules backed solely by one_off entries, and require at least one backing entry passing the
 	// Band 0 secondary gate (direct self-correction or durable, excluding one_off/ephemeral/adhoc_shell/grant_or_relax)
 	// unless already standing-eligible with repeated recent violations.
@@ -1207,7 +1343,7 @@ func (s *State) hotSlotCandidateCore(r *LedgerRule, st *store.State, asOfDay str
 	return false
 }
 
-// RankScore computes the 11-07 tie-breaking ranking score (NEVER used as an admission threshold; §3.4.2(C)-1):
+// RankScore computes the tie-breaking ranking score (NEVER used as an admission threshold):
 //
 //	0.35*min(1, ISOWeeks_user/4) + 0.25*min(1, SceneTypes/3) + 0.25*min(1, DedupEvents/4) + 0.15*StabilityBonus
 //
@@ -1314,10 +1450,10 @@ func latestViolationDayOnOrBefore(r *LedgerRule, asOfDay string) string {
 }
 
 // HardBlockedSamePassPromotion is the blocked reason of a rule that meets the [硬] violation threshold but was promoted
-// to standing by Scheme A in the same pass; it may escalate in a later pass, never in the one that promoted it.
+// to standing in the same pass; it may escalate in a later pass, never in the one that promoted it.
 const HardBlockedSamePassPromotion = "promoted_to_standing_this_pass"
 
-// ShadowCandidate is an anonymous audit record of one rule evaluated by the 11-07 engine (I-1, I-3, E-2).
+// ShadowCandidate is an anonymous audit record of one rule evaluated by the auto-promotion engine.
 type ShadowCandidate struct {
 	RuleID              string            `json:"rule_id"`
 	Kind                RuleKind          `json:"kind"`
@@ -1337,8 +1473,8 @@ type ShadowCandidate struct {
 	BlockedReason       string            `json:"blocked_reason,omitempty"`
 }
 
-// ShadowPromotionManifest summarizes all 11-07 promotion/escalation/hot-slot decisions and I-1 legacy audits
-// for PR-4 migration tooling and M7 inspection without embedding raw personal text.
+// ShadowPromotionManifest summarizes all promotion/escalation/hot-slot decisions and legacy audits
+// for migration tooling and observability without embedding raw personal text.
 type ShadowPromotionManifest struct {
 	Mode                  string            `json:"mode"`
 	AsOfDay               string            `json:"as_of_day"`
@@ -1372,16 +1508,88 @@ func makeShadowCandidate(s *State, r *LedgerRule, st *store.State, asOfDay, targ
 	}
 }
 
-// EvaluateAutoPromotions runs the unified 11-07 promotion & escalation engine across s as of asOfDay:
-//   - Always computes and returns the complete ShadowPromotionManifest (including I-1 legacy non-qualifying
+// Per-pass caps for batch auto-promotion re-evaluation passes (such as weekly mapping).
+// These caps govern batch re-evaluation only and do not apply to per-observation evidence
+// accounting, rule merges, offline migration, or explicit manifest application.
+// When more rules qualify than fit in one pass, candidates are selected in a fixed 5-key
+// deterministic order (with overflow deferred to later passes): (1) origin tier
+// (user-authored/edited/confirmed, then confirmed seed, then direct extracted/other,
+// then corroborated assistant-note clues), (2) restrict_or_verify polarity before other
+// polarities, (3) higher evidence count, (4) earliest first-seen day, and (5) rule ID ascending.
+const (
+	AutoPromoteMaxTotalPerPass = 5
+	AutoPromoteMaxHardPerPass  = 2
+)
+
+// sortAutoPromotionRules orders candidate rules deterministically for bounded batch auto-promotion:
+// user-explicit origins first, then restriction/verification polarity before other polarities,
+// then higher evidence count, then earliest first-seen day, and finally rule ID ascending.
+func sortAutoPromotionRules(rules []*LedgerRule) {
+	originRank := func(r *LedgerRule) int {
+		if r == nil {
+			return 3
+		}
+		if r.UserEdited || r.Origin == OriginUserAuthored || r.ConfirmedBy == "user" || r.HardReason == HardUserConfirmed {
+			return 0
+		}
+		if IsUserOrSeedConfirmed(r) {
+			return 1
+		}
+		if r.Origin != OriginCorroboratedClue {
+			return 2
+		}
+		return 3
+	}
+	polarityRank := func(r *LedgerRule) int {
+		if EffectivePermissionPolarity(r) == PermissionRestrictOrVerify {
+			return 0
+		}
+		return 1
+	}
+	sort.Slice(rules, func(i, j int) bool {
+		a, b := rules[i], rules[j]
+		if oa, ob := originRank(a), originRank(b); oa != ob {
+			return oa < ob
+		}
+		if pa, pb := polarityRank(a), polarityRank(b); pa != pb {
+			return pa < pb
+		}
+		if a.EvidenceCount != b.EvidenceCount {
+			return a.EvidenceCount > b.EvidenceCount
+		}
+		fa, fb := strings.TrimSpace(a.FirstSeen), strings.TrimSpace(b.FirstSeen)
+		if fa != fb {
+			if fa == "" {
+				return false
+			}
+			if fb == "" {
+				return true
+			}
+			return fa < fb
+		}
+		return a.ID < b.ID
+	})
+}
+
+// EvaluateAutoPromotions runs the unified promotion & escalation engine across s as of asOfDay:
+//   - Always computes and returns the complete ShadowPromotionManifest (including legacy non-qualifying
 //     active rules and blocked [硬] candidates);
-//   - In shadow mode (I-3 default): performs ZERO status mutations (blocks standing auto-promotion, [硬]
+//   - In shadow mode (the default): performs ZERO status mutations (blocks standing auto-promotion, [硬]
 //     escalation, and Band 0 hot-slot admission);
-//   - In active mode: promotes Scheme A proposed rules to StatusActive (ConfirmedBy="evidence_auto",
+//   - In active mode: promotes qualifying proposed rules to StatusActive (ConfirmedBy="evidence_auto",
 //     PromotionBasis=1107_strict) and promotes violation-eligible active rules to StatusHard
-//     (HardReason=HardViolationPromoted) ONLY when they also satisfy Scheme A or IsUserOrSeedConfirmed (I-1) and were
+//     (HardReason=HardViolationPromoted) ONLY when they also satisfy MeetsSchemeA or IsUserOrSeedConfirmed and were
 //     already StatusActive when the pass began (one tier per pass; shadow and active list the same escalations).
 func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Policy) *ShadowPromotionManifest {
+	m, _, _ := s.EvaluateAutoPromotionsBounded(st, asOfDay, pol, 0, 0)
+	return m
+}
+
+// EvaluateAutoPromotionsBounded runs the promotion and escalation pass with optional per-pass caps
+// (maxTotal <= 0 means unbounded total promotions; maxHard <= 0 means unbounded hard escalations
+// within maxTotal). It returns the complete manifest, the number of rules promoted in this pass,
+// and the number of eligible rules deferred to a later pass due to the caps.
+func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, pol Policy, maxTotal, maxHard int) (*ShadowPromotionManifest, int, int) {
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
 	if asOf == "" {
@@ -1393,21 +1601,32 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 		AllowS6FourFacets: pol.AllowS6CorroboratedFourFacets,
 	}
 	if s == nil || len(s.Rules) == 0 {
-		return manifest
+		return manifest, 0, 0
 	}
 
-	for _, r := range s.Sorted(func(r *LedgerRule) bool { return r.MergedInto == "" && r.Status.Live() }) {
+	candidates := make([]*LedgerRule, 0, len(s.Rules))
+	for _, r := range s.Rules {
+		if r != nil && r.MergedInto == "" && r.Status.Live() {
+			candidates = append(candidates, r)
+		}
+	}
+	sortAutoPromotionRules(candidates)
+
+	promotedTotal := 0
+	promotedHard := 0
+	deferred := 0
+	for _, r := range candidates {
 		// One tier per pass: only a rule that was already StatusActive when the pass began may escalate to [硬].
-		// A rule Scheme A promotes in this pass waits for a later pass, so active mode never jumps proposed -> hard
+		// A rule promoted in this pass waits for a later pass, so active mode never jumps proposed -> hard
 		// in one evaluation and the shadow manifest lists exactly the [硬] escalations active mode would apply.
 		startedActive := r.Status == StatusActive
 		if r.Status == StatusProposed {
-			// Tier 1: Band 0 hot-slot candidate check (passes I-2 safety gates & 7-day TTL).
+			// Tier 1: Band 0 hot-slot candidate check (passes safety gates & 7-day TTL).
 			if s.hotSlotCandidateCore(r, st, asOf) {
 				manifest.HotSlotCandidates = append(manifest.HotSlotCandidates,
 					makeShadowCandidate(s, r, st, asOf, "band0_hot", "", false))
 			}
-			// Tier 2: Scheme A standing promotion check.
+			// Tier 2: Standing promotion check.
 			if ok, basis, _ := s.MeetsSchemeA(r, st, asOf); ok {
 				manifest.StandingCandidates = append(manifest.StandingCandidates,
 					makeShadowCandidate(s, r, st, asOf, "standing_active", "", false))
@@ -1416,16 +1635,21 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 						makeShadowCandidate(s, r, st, asOf, "blocked_hard", HardBlockedSamePassPromotion, false))
 				}
 				if pol.IsActive() {
-					r.Status = StatusActive
-					if r.ConfirmedBy == "" {
-						r.ConfirmedBy = "evidence_auto"
-					}
-					if r.ConfirmedAt == "" {
-						r.ConfirmedAt = asOf
-					}
-					r.PromotionBasis = basis
-					if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOf != "" {
-						r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
+					if maxTotal <= 0 || promotedTotal < maxTotal {
+						r.Status = StatusActive
+						if r.ConfirmedBy == "" {
+							r.ConfirmedBy = "evidence_auto"
+						}
+						if r.ConfirmedAt == "" {
+							r.ConfirmedAt = asOf
+						}
+						r.PromotionBasis = basis
+						if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOf != "" {
+							r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
+						}
+						promotedTotal++
+					} else {
+						deferred++
 					}
 				}
 			}
@@ -1435,22 +1659,30 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 			userOrSeed := IsUserOrSeedConfirmed(r)
 			meetsA, _, reason := s.MeetsSchemeA(r, st, asOf)
 			if !userOrSeed && !meetsA {
-				// I-1: existing StatusActive rule failing Scheme A stays StatusActive (recall/hot-slot),
+				// Existing StatusActive rules failing MeetsSchemeA stay StatusActive (recall/hot-slot),
 				// recorded in shadow manifest and excluded from permanent standing & [硬] escalation.
 				manifest.LegacyNonQualifying = append(manifest.LegacyNonQualifying,
 					makeShadowCandidate(s, r, st, asOf, "legacy_active_non_qualifying", reason, true))
 			}
-			// Tier 3: Empirical violation escalation to [硬] (must pass I-1: Scheme A or user/seed confirmed!).
+			// Tier 3: Empirical violation escalation to [硬] (must satisfy MeetsSchemeA or user/seed confirmation).
 			if MeetsHardViolationThreshold(r, asOf) {
 				blocked, blockReason := s.IsRuleBlockedBySafetyGates(r, st)
 				if !blocked && (userOrSeed || meetsA) {
 					manifest.HardCandidates = append(manifest.HardCandidates,
 						makeShadowCandidate(s, r, st, asOf, "standing_hard", "", false))
 					if pol.IsActive() {
-						r.Status = StatusHard
-						r.HardReason = HardViolationPromoted
-						if r.ConfirmedAt == "" {
-							r.ConfirmedAt = asOf
+						totalOK := maxTotal <= 0 || promotedTotal < maxTotal
+						hardOK := maxHard <= 0 || promotedHard < maxHard
+						if totalOK && hardOK {
+							r.Status = StatusHard
+							r.HardReason = HardViolationPromoted
+							if r.ConfirmedAt == "" {
+								r.ConfirmedAt = asOf
+							}
+							promotedTotal++
+							promotedHard++
+						} else {
+							deferred++
 						}
 					}
 				} else {
@@ -1464,10 +1696,13 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 			}
 		}
 	}
-	return manifest
+	if promotedTotal > 0 && asOf != "" {
+		s.UpdatedAt = asOf
+	}
+	return manifest, promotedTotal, deferred
 }
 
-// SelectHardRules orders hard rules for Band 2 hard-slot capacity (P1-10):
+// SelectHardRules orders hard rules for Band 2 hard-slot capacity:
 //  1. Tier 0 user/seed-confirmed hard rules (HardUserConfirmed / HardSeedHard) always come first and are never evicted.
 //  2. Tier 1 violation-promoted hard rules (HardViolationPromoted) are sorted by
 //     (RecentViol14d DESC, len(ViolationDays) DESC, ViolationCount DESC, LastViolationAt DESC, ID ASC).
@@ -1532,7 +1767,7 @@ func SelectHardRules(rules []*LedgerRule, limit int) (selected, overflowBand2 []
 }
 
 // ResolveConflicts detects live opposing-polarity rule pairs in the same scope and kind and applies the
-// 11-07 conflict rule (P1-3): the newer, higher-confidence rule wins (recording SupersedesRuleID) and the
+// conflict rule: the newer, higher-confidence rule wins (recording SupersedesRuleID) and the
 // loser's RankScore is demoted by 0.5x. It NEVER auto-rewrites r.Poles or r.Text; reconciliation is
 // surfaced exclusively via PropRuleReconcile proposals.
 func (s *State) ResolveConflicts(st *store.State, asOfDay string) []RuleProposal {

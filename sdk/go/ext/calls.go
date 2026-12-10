@@ -260,6 +260,12 @@ func (h *Hub) AssistantMessages(ctx context.Context, p wire.AssistantMessagesPar
 	return callHub[wire.AssistantMessagesResult](ctx, h, "assistant.messages", p)
 }
 
+// AssistantSessionPlaces resolves up to 200 known conversation or task-session ids to their logical roots and
+// authoritative main/space/project coordinates (assistant.read). Unknown ids come back found=false.
+func (h *Hub) AssistantSessionPlaces(ctx context.Context, p wire.AssistantSessionPlacesParams) (wire.AssistantSessionPlacesResult, error) {
+	return callHub[wire.AssistantSessionPlacesResult](ctx, h, "assistant.session_places", p)
+}
+
 // AssistantMemory lists the assistant's memory entries (docs/extensions/extensions.md "Assistant memory"): the
 // permission assistant.memory.read, read-only, only the assistant's own space; IncludeContent adds their text.
 func (h *Hub) AssistantMemory(ctx context.Context, p wire.AssistantMemoryParams) (wire.AssistantMemoryResult, error) {

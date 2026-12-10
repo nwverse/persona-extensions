@@ -12,22 +12,22 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 )
 
-// --- Hub v0.8 Minimal Contracts 1:1 Offline Mirror (HC-3 Turn Dedup Ledger, HC-4 Unified Project Match, Cross-Channel Dedup) ---
+// --- Hub v0.8 Offline Mirror (Turn Dedup Ledger, Unified Project Match, Cross-Channel Dedup) ---
 
 const (
 	// Leader bound-project extension memory byte cap (mirrors Hub leader_memory.go leaderProjectMemoryMax).
 	hubLeaderProjectMaxBytes = 1536
 
-	// HC-3 per-call decisions_query budget (UNCHANGED: 3,072 B, never stepped down; P0-6).
+	// Per-call decisions_query budget (fixed at 3,072 B, never stepped down).
 	hubRecallMaxBytes = decisionsQueryMaxBytes
 
-	// HC-3 TurnRecallLedger in-process session LRU cap (Opus §3.4 / §7.4 HC-3).
+	// TurnRecallLedger in-process session LRU cap.
 	hubTurnLedgerMaxSessions = 1024
 
-	// HC-4 same-project score tie-break boost within the same (fullMatch, matchedTerms) tier (mirrors Hub memoryProjectRecallBoost).
+	// Same-project score tie-break boost within the same (fullMatch, matchedTerms) tier (mirrors Hub memoryProjectRecallBoost).
 	hubProjectRecallBoost = 200
 
-	// Entry points supported by unified context assembly and HC-4 project resolution.
+	// Entry points supported by unified context assembly and project resolution.
 	hubEntryPointMain   = "main"
 	hubEntryPointLeader = "leader"
 
@@ -68,7 +68,7 @@ func hubParseWireEntry(raw hubRawWireEntry) memsrc.Entry {
 	}
 }
 
-// --- HC-4 Unified Project Matching & Resolution (Opus §3.2 G2/G3/G4, §7.2 P0-5, §7.4 HC-4) ---
+// --- Unified Project Matching & Resolution ---
 
 // hubNormalizeProject canonicalizes a project slug/identifier (trim, strip leading scope:project:/project:, lowercase).
 func hubNormalizeProject(raw string) string {
@@ -79,8 +79,8 @@ func hubNormalizeProjectName(raw string) string {
 	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(raw)), " "))
 }
 
-// hubEntryProjectMatch implements the single HC-4 project matching function shared by leader project memory
-// and decisions_query recall (Opus §3.2 G3 / §7.4 HC-4):
+// hubEntryProjectMatch implements the unified project matching function shared by leader project memory
+// and decisions_query recall:
 //   - hasProjectScope is true iff the entry carries at least one non-empty "scope:project:<X>" marker.
 //   - When hasProjectScope is true: matchesProject is true iff at least one "scope:project:<X>" marker matches
 //     projectSlug or projectName (preventing entries explicitly scoped to another project from bleeding in via bare mentions).
@@ -125,7 +125,7 @@ func hubEntryProjectMatch(subjects []string, projectSlug, projectName string) (h
 	return false, bareMatched
 }
 
-// hubResolveRecallProject resolves the effective (projectSlug, projectName) for a decisions_query call (Opus §3.2 G2 / HC-4):
+// hubResolveRecallProject resolves the effective (projectSlug, projectName) for a decisions_query call:
 //   - Non-empty explicitProject always takes precedence (normalized slug; if it matches boundSlug on a leader, carries boundName too).
 //   - When explicitProject is empty: leader sessions fall back to their bound direction.Project (boundSlug, boundName);
 //     main chat and agent_start sessions NEVER infer a project.
@@ -148,7 +148,7 @@ func hubResolveRecallProject(entryPoint, explicitProject, boundSlug, boundName s
 	return "", ""
 }
 
-// --- Unified Cross-Channel Dedup Chain (Opus §4 D1, §7.2 P0-7) ---
+// --- Unified Cross-Channel Dedup Chain ---
 
 // hubTurnDedup tracks every entry already delivered in earlier Context() channels of the current turn
 // across the unified chain: standing -> leader rulebook -> entity -> leader project -> recall.
@@ -214,7 +214,7 @@ func (d *hubTurnDedup) AddStanding(pool []memsrc.Entry, visible func(memsrc.Entr
 }
 
 // AddRulebookRules registers active managed rulebook rules delivered by the leader rulebook channel,
-// enabling exact ID/text dedup AND memsrc.HubRulebookDuplicate semantic/lineage dedup (Opus §4 D1).
+// enabling exact ID/text dedup AND memsrc.HubRulebookDuplicate semantic/lineage dedup.
 func (d *hubTurnDedup) AddRulebookRules(rules []memsrc.RulebookRule) {
 	if d == nil || len(rules) == 0 {
 		return
@@ -414,7 +414,7 @@ func hubMainEntityMemorySectionWithDedup(
 }
 
 // hubLeaderProjectMemorySection mirrors Hub leaderProjectMemorySection upgraded to unified cross-channel dedup
-// and HC-4 unified entryProjectMatch (prefix "scope:project:<slug>" OR bare slug/name exact match).
+// and unified entryProjectMatch (prefix "scope:project:<slug>" OR bare slug/name exact match).
 func hubLeaderProjectMemorySection(
 	pool []memsrc.Entry,
 	visible func(memsrc.Entry) bool,
@@ -452,7 +452,7 @@ func hubLeaderProjectMemorySection(
 		if dedup != nil && dedup.HasEntry(e) {
 			continue
 		}
-		// HC-4 unified project match (shared with decisions_query).
+		// Unified project match (shared with decisions_query).
 		_, matchedProj := hubEntryProjectMatch(hubRecallSubjects(e), normSlug, displayName)
 		if !matchedProj {
 			continue
@@ -516,8 +516,8 @@ type hubTurnContextRequest struct {
 	EntryPoint           string // "main" (default) | "leader"
 	Query                string // user turn text for main/leader
 	Lang                 string // "zh-Hans" (default) | "en"
-	Ack                  bool   // HC-3: Ack does NOT increment turnGen or reset ledger
-	RecoveryOnly         bool   // HC-3: RecoveryOnly does NOT increment turnGen or reset ledger
+	Ack                  bool   // Ack does NOT increment turnGen or reset ledger
+	RecoveryOnly         bool   // RecoveryOnly does NOT increment turnGen or reset ledger
 	BoundProjectSlug     string // leader direction.Project slug
 	BoundProjectName     string // leader KB project display name (optional)
 	RulebookRules        []memsrc.RulebookRule
@@ -549,7 +549,7 @@ type hubTurnContextResult struct {
 //
 //	standing -> leader rulebook -> entity -> leader project
 //
-// and commits all delivered IDs/texts into ledger via BeginTurn (skipping BeginTurn on Ack/RecoveryOnly per P0-6).
+// and commits all delivered IDs/texts into ledger via BeginTurn (skipping BeginTurn on Ack/RecoveryOnly).
 func hubAssembleTurnContext(req hubTurnContextRequest, ledger *hubTurnRecallLedger) hubTurnContextResult {
 	entryPoint := strings.ToLower(strings.TrimSpace(req.EntryPoint))
 	if entryPoint == "" {
@@ -593,7 +593,7 @@ func hubAssembleTurnContext(req hubTurnContextRequest, ledger *hubTurnRecallLedg
 			hubMainEntityMemorySectionWithDedup(req.Pool, vis, dedup, req.Query, req.Lang, req.EntityMaxBytes)
 	}
 
-	// 4. Leader bound-project memory channel (leader only, using unified HC-4 hubEntryProjectMatch).
+	// 4. Leader bound-project memory channel (leader only, using unified hubEntryProjectMatch).
 	if entryPoint == hubEntryPointLeader && (strings.TrimSpace(req.BoundProjectSlug) != "" || strings.TrimSpace(req.BoundProjectName) != "") {
 		res.LeaderProjSection, res.LeaderProjEntries, res.LeaderProjBytes =
 			hubLeaderProjectMemorySection(req.Pool, vis, dedup, req.BoundProjectSlug, req.BoundProjectName, req.Lang, req.LeaderProjectMax)
@@ -607,7 +607,7 @@ func hubAssembleTurnContext(req hubTurnContextRequest, ledger *hubTurnRecallLedg
 	return res
 }
 
-// --- HC-3 Turn Deduplication Ledger (Opus §3.4, §7.2 P0-6, §7.4 HC-3) ---
+// --- Turn Deduplication Ledger ---
 
 type hubTurnSessionSlot struct {
 	session   string
@@ -618,7 +618,7 @@ type hubTurnSessionSlot struct {
 	lastSeq   uint64
 }
 
-// hubTurnRecallLedger mirrors Hub's HC-3 TurnRecallLedger:
+// hubTurnRecallLedger mirrors Hub's TurnRecallLedger:
 //   - Deduplication ONLY: never modifies the per-call 3,072 B budget (no budget staircase!).
 //   - Per-session turnGen incremented only by normal Context() calls (never Ack or RecoveryOnly).
 //   - Per-session mutex performs atomic reserve-and-commit across concurrent decisions_query calls (-race safe).
@@ -726,7 +726,7 @@ func (l *hubTurnRecallLedger) BeginTurn(session string, ack, recoveryOnly bool, 
 	return slot.turnGen
 }
 
-// hubRecallRequest configures one decisions_query call against a Hub pool under HC-3 + HC-4.
+// hubRecallRequest configures one decisions_query call against a Hub pool with turn deduplication and project matching.
 type hubRecallRequest struct {
 	Session          string
 	EntryPoint       string // "main" (default) | "leader"
@@ -754,8 +754,8 @@ type hubRecallCallResult struct {
 	TruncatedByBudget    int
 }
 
-// RecallWithLedger executes one decisions_query call with HC-3 atomic per-session deduplication
-// and HC-4 unified entryProjectMatch + leader fallback, preserving exact Hub sort keys (NO R_ctx!)
+// RecallWithLedger executes one decisions_query call with atomic per-session deduplication
+// and unified entryProjectMatch + leader fallback, preserving exact Hub sort keys (NO R_ctx!)
 // and exact 3,072 B per-call budget (NO budget staircase!).
 func (l *hubTurnRecallLedger) RecallWithLedger(req hubRecallRequest) hubRecallCallResult {
 	maxBytes := req.MaxBytes
@@ -911,7 +911,7 @@ func (l *hubTurnRecallLedger) RecallWithLedger(req hubRecallRequest) hubRecallCa
 		return res
 	}
 
-	// Exact Hub sort order (P0-8 / G4: NO R_ctx, NO sort-key promotion):
+	// Exact Hub sort order (no R_ctx, no sort-key promotion):
 	// fullMatch DESC -> matchedTerms DESC -> score DESC -> rank DESC -> order DESC.
 	slices.SortStableFunc(cands, func(x, y scored) int {
 		if x.fullMatch != y.fullMatch {
@@ -961,7 +961,7 @@ func (l *hubTurnRecallLedger) RecallWithLedger(req hubRecallRequest) hubRecallCa
 	return res
 }
 
-// --- Arm-0 vs Arm-V8 Turn Replay Helpers for hardeval car-preflight & delivery-replay (P0-12) ---
+// --- Arm-0 vs Arm-V8 Turn Replay Helpers for hardeval car-preflight & delivery-replay ---
 
 // hubWithinTurnDupCounts breaks down duplicate deliveries observed within a single turn across channels and recall calls.
 type hubWithinTurnDupCounts struct {
@@ -1040,7 +1040,7 @@ func hubRecallArm0PerCallStats(
 	return dup, maxCallBytes
 }
 
-// hubArmV8TurnResult holds the Arm-V8 (HC-3 + HC-4 + unified cross-channel dedup) replay output for one turn.
+// hubArmV8TurnResult holds the Arm-V8 (turn dedup ledger + unified project match + cross-channel dedup) replay output for one turn.
 type hubArmV8TurnResult struct {
 	Context       hubTurnContextResult
 	CallResults   []hubRecallCallResult
@@ -1054,8 +1054,8 @@ type hubArmV8TurnResult struct {
 
 // hubReplayTurnArmV8 runs one turn under Arm-V8:
 //   - Unified Context() dedup: standing -> entity section (<=1,536 B, deduped)
-//   - HC-3: TurnRecallLedger seeded from Context(), each decisions_query keeps unchanged maxBytes (3,072 B)
-//   - HC-4: unified entryProjectMatch when explicitProject (or leader bound project) is provided
+//   - TurnRecallLedger seeded from Context(), each decisions_query keeps unchanged maxBytes (3,072 B)
+//   - Unified entryProjectMatch when explicitProject (or leader bound project) is provided
 //
 // Also independently verifies within-turn duplicate counts across all delivered entries (guaranteed 0).
 func hubReplayTurnArmV8(
@@ -1090,7 +1090,7 @@ func hubReplayTurnArmV8(
 		EntityMaxBytes:     hubMainEntityMaxBytes,
 	}, ledger)
 
-	// Independent duplicate-audit sets to verify HC-3 zero-repeat invariant empirically.
+	// Independent duplicate-audit sets to verify zero within-turn repeats empirically.
 	standIDs := map[string]bool{}
 	standTexts := map[string]bool{}
 	for _, e := range ctxRes.StandingEntries {
@@ -1197,7 +1197,7 @@ func hubReplayTurnArmV8(
 	return out
 }
 
-// loadProjectMapFile loads an optional JSON mapping incident_id -> explicit project slug for HC-4 evaluation.
+// loadProjectMapFile loads an optional JSON mapping incident_id -> explicit project slug for evaluation.
 func loadProjectMapFile(path string) (map[string]string, error) {
 	p := strings.TrimSpace(path)
 	if p == "" {

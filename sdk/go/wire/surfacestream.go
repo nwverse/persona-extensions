@@ -67,13 +67,27 @@ func (r *SurfaceReducer) ReadOnly() bool {
 }
 
 // CanExecuteAction reports whether action a may run right now on this surface.
-// Local Action.set is permitted during streaming and after commit; persistent reply/open actions are blocked while ReadOnly.
+// Local Action.set (without submit/confirm) is permitted during streaming and after commit; persistent reply/open
+// actions are blocked while ReadOnly. Compound or empty actions are always rejected.
 func (r *SurfaceReducer) CanExecuteAction(a *Action) bool {
 	if a == nil || r.State == SurfaceStateAborted || r.State == SurfaceStateIdle {
 		return false
 	}
-	if a.Set != nil && len(a.Set.AdditionalProperties) > 0 {
-		return true
+	hasSet := a.Set != nil && len(a.Set.AdditionalProperties) > 0
+	kinds := 0
+	for _, yes := range []bool{a.Reply != "", a.Open != "", a.Push != nil, a.Pop, hasSet} {
+		if yes {
+			kinds++
+		}
+	}
+	if kinds != 1 {
+		return false
+	}
+	if hasSet {
+		return !a.Submit && a.Confirm == ""
+	}
+	if a.Submit && a.Reply == "" {
+		return false
 	}
 	if a.Reply != "" || a.Open != "" {
 		return !r.ReadOnly()
@@ -240,19 +254,12 @@ func (r *SurfaceReducer) Apply(f SurfaceStreamFrame) error {
 			return errors.New("surface stream: section_key and item_key are required")
 		}
 		secIdx := r.sectionIndex(f.SectionKey)
-		if secIdx < 0 {
-			if f.Remove {
-				r.LastSeq = f.Seq
-				return nil
-			}
-			r.sections = append(r.sections, surfaceSection{key: f.SectionKey})
-			secIdx = len(r.sections) - 1
-		}
-		sec := &r.sections[secIdx]
-		itemIdx := slices.IndexFunc(sec.items, func(c Component) bool { return c.Key == f.ItemKey })
 		if f.Remove {
-			if itemIdx >= 0 {
-				sec.items = slices.Delete(sec.items, itemIdx, itemIdx+1)
+			if secIdx >= 0 {
+				sec := &r.sections[secIdx]
+				if itemIdx := slices.IndexFunc(sec.items, func(c Component) bool { return c.Key == f.ItemKey }); itemIdx >= 0 {
+					sec.items = slices.Delete(sec.items, itemIdx, itemIdx+1)
+				}
 			}
 			r.LastSeq = f.Seq
 			return nil
@@ -273,6 +280,12 @@ func (r *SurfaceReducer) Apply(f SurfaceStreamFrame) error {
 		if err := ValidateJSON("Component", rawItem); err != nil {
 			return fmt.Errorf("surface stream: invalid item %q: %w", f.ItemKey, err)
 		}
+		if secIdx < 0 {
+			r.sections = append(r.sections, surfaceSection{key: f.SectionKey})
+			secIdx = len(r.sections) - 1
+		}
+		sec := &r.sections[secIdx]
+		itemIdx := slices.IndexFunc(sec.items, func(c Component) bool { return c.Key == f.ItemKey })
 		if itemIdx >= 0 {
 			sec.items[itemIdx] = item
 			if f.BeforeItem != "" && f.BeforeItem != f.ItemKey {

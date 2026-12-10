@@ -248,14 +248,14 @@ func TestFormatLinesAuditStatsZeroRawText(t *testing.T) {
 //     corrections intact, and MatchClaims at the excluded project returns Shown=false.
 func TestReadingFromEntriesResolvedContractsClassAndMemberNoBypass(t *testing.T) {
 	evM := []entry.Evidence{{
-		Source: "S1", Ref: "chats/synth-r7-m", Day: "2026-12-01",
+		Source: "S1", Ref: "chats/synth-cls-m", Day: "2026-12-01",
 		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
 		Authority: entry.AuthDirectSelfStatement,
 	}}
 	cM := entry.NewClaims()
 	obsM, err := entry.NewClaimObs(
 		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
-		"", "", "chats/synth-r7-m", "2026-12-01", false,
+		"", "", "chats/synth-cls-m", "2026-12-01", false,
 		[]entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
 	)
 	if err != nil {
@@ -267,12 +267,12 @@ func TestReadingFromEntriesResolvedContractsClassAndMemberNoBypass(t *testing.T)
 	cM.SetSeen(evM)
 
 	member := &entry.Entry{
-		ID: "synth-r7-m1", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
+		ID: "synth-cls-m1", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
 		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic member rule.",
 		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, Evidence: evM, Claims: cM,
 	}
 	cls := &entry.Entry{
-		ID: "synth-r7-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
+		ID: "synth-cls-top", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
 		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic class rule.",
 		Members: []string{member.ID},
 	}
@@ -292,7 +292,7 @@ func TestReadingFromEntriesResolvedContractsClassAndMemberNoBypass(t *testing.T)
 		Dimension: settle.CorrectionDimensionPlace,
 		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
 		By:        settle.ApplicabilityByUser,
-		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-r7-u", Day: "2026-12-02", N: 1},
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-cls-u", Day: "2026-12-02", N: 1},
 	})
 	compostSess := settle.SessionFacts{
 		Place: settle.Place{System: settle.SystemPersona, Project: "project-compost"},
@@ -305,7 +305,7 @@ func TestReadingFromEntriesResolvedContractsClassAndMemberNoBypass(t *testing.T)
 		c, _ := settle.SelectClaimsCorrections([]settle.ApplicabilityLogEvent{clsNotHere}, id, settle.DefaultCorrectionGroupID)
 		return c
 	}, entry.ClaimBirthChannel, true)
-	rFlattened := settle.ReadClaimsMembers(unpruned, settle.ClaimsContext{ID: "ov-synth-r7"})
+	rFlattened := settle.ReadClaimsMembers(unpruned, settle.ClaimsContext{ID: "ov-synth-cls"})
 	mrFlattened := settle.MatchClaims(rFlattened, compostSess)
 	if !mrFlattened.Shown {
 		t.Fatalf("counterexample precondition failed: unpruned flattened [cls, member] should bypass class exclusion (Shown=true), got %+v", mrFlattened)
@@ -321,7 +321,7 @@ func TestReadingFromEntriesResolvedContractsClassAndMemberNoBypass(t *testing.T)
 		CorrectionIndex:   corrIdx,
 		CorrectionsLoaded: true,
 	}
-	rr := ReadingFromEntriesResolved(src, "ov-synth-r7", []*entry.Entry{cls, member}, settle.ClaimsContext{})
+	rr := ReadingFromEntriesResolved(src, "ov-synth-cls", []*entry.Entry{cls, member}, settle.ClaimsContext{})
 	if !rr.PerEntryCorrections {
 		t.Fatal("expected PerEntryCorrections=true")
 	}

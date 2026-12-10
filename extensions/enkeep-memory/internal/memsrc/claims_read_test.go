@@ -258,7 +258,7 @@ func TestMemsrcCorrectionsVersionAndKnownProjectsIsolateCache(t *testing.T) {
 	}
 }
 
-func TestW2FreezeLedgerClaimsModeAndCorrectionBreak(t *testing.T) {
+func TestSelfCardFreezeLedgerClaimsModeAndCorrectionBreak(t *testing.T) {
 	// 1. Pre-upgrade legacy ledger JSON has no claims fields; both "off" and
 	// "shadow" MUST reuse it without re-freezing (and CommitWithClaims under
 	// off/shadow MUST omit claims JSON keys so output stays byte-identical to main).
@@ -388,6 +388,13 @@ func TestMemsrcOmitUserPartialExclusionWhenWireUnavailableOrNoTriples(t *testing
 			eWho.ID:     eWho,
 			eWhen.ID:    eWhen,
 			eReading.ID: eReading,
+		},
+		Exits: &entry.Exits{
+			Projects: []entry.KBProject{
+				{ID: "project-compost", Name: "project-compost"},
+				{ID: "project-garden", Name: "project-garden"},
+				{ID: "project-shed", Name: "project-shed"},
+			},
 		},
 	}
 

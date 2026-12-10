@@ -35,7 +35,7 @@ type DiscoverConfig struct {
 
 	// BatchID labels every queue item of this round; empty derives a timestamp batch id.
 	BatchID string
-	// Shadow is carried into the report so shadow runs are identifiable. H2 itself never
+	// Shadow is carried into the report so shadow runs are identifiable. Discovery itself never
 	// calls a model: discovery and enqueue are the whole shadow loop.
 	Shadow bool
 }
@@ -75,7 +75,7 @@ type DiscoverDeps struct {
 }
 
 // DiscoverReport is the structured outcome of one reconciliation round. Every counter is
-// deterministic and safe to assert in tests and to surface in the H5 status page.
+// deterministic and safe to assert in tests and to surface in the history status view.
 type DiscoverReport struct {
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at,omitempty"`
@@ -160,11 +160,11 @@ type plannedChat struct {
 	priority int
 }
 
-// RunDiscover runs one H2 discovery/reconciliation round:
+// RunDiscover runs one history discovery and reconciliation round:
 //
 //  1. self-heal torn sidecar tails and load the merged dirty set + watermarks;
 //  2. one full kb.list kind=chats pass; list-source allow-list filtering happens here with
-//     zero kb.get (P0-1 starvation fix), and candidates are planned from dirty hits,
+//     zero kb.get calls (preventing budget starvation), and candidates are planned from dirty hits,
 //     watermark changes, resume checkpoints and the stable 1/7 rotation bucket;
 //  3. bounded kb.get meta reads (≤ MaxKBGets) with strict authoritative source filtering
 //     and lightweight skip watermarks for out-of-scope sources;
@@ -271,7 +271,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		wms[id] = ChatWatermark{Source: source, CheckedAt: nowRFC}
 	}
 	// sourceFiltered ids must not be re-added by the dirty-id planning loop below: a dirty
-	// hint for an out-of-scope chat still has to respect the source allow-list (P0-1).
+	// hint for an out-of-scope chat still has to respect the source allow-list.
 	sourceFiltered := map[string]bool{}
 
 	for _, c := range chats {
@@ -279,9 +279,9 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		if inBucket {
 			rep.RotationChats++
 		}
-		// P0-1 ①: filter on the list-projected source before spending any kb.get. This is
-		// what prevents a deployment with sources=["openwechat"] from burning the 400-get
-		// cap on the hundreds of github/lark/mail chats every night.
+		// Filter on the list-projected source before spending any kb.get. This
+		// prevents a deployment with sources=["openwechat"] from burning the 400-get
+		// cap on hundreds of github/lark/mail chats every night.
 		if c.Source != "" && !cfg.SourceAllowed(c.Source) {
 			markSourceSkip(c.ID, c.Source)
 			sourceFiltered[c.ID] = true
@@ -303,7 +303,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		if hasWM && !wm.Scanned && wm.ResumeDay == "" {
 			// A lightweight source-skip marker whose source is now allowed (or an empty
 			// source under an allow-all matcher): re-admit for a meta read so opening the
-			// allow-list automatically brings the chat back (P0-1 ③).
+			// allow-list automatically brings the chat back.
 			addPlanned(c.ID, 1)
 		}
 		if wm.ResumeDay != "" {
@@ -371,7 +371,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		if meta.ID == "" {
 			meta.ID = p.id
 		}
-		// P0-1 ②: authoritative source filter with no empty-source bypass. The matcher is
+		// Authoritative source filter with no empty-source bypass. The matcher is
 		// the configured allow-list (an empty list or "*" allows every source).
 		if !cfg.SourceAllowed(meta.Source) {
 			markSourceSkip(p.id, meta.Source)
@@ -381,7 +381,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		}
 		rep.ChatsChecked++
 		wm, hasWM := wms[p.id]
-		// P0 (round 2): any non-scanned record must go through location; a Scanned=false
+		// Any non-scanned record must go through location; a Scanned=false
 		// lightweight marker or checkpoint must never be mistaken for an unchanged chat.
 		lastChanged := !meta.LastAt.IsZero() && !SameInstant(meta.LastAt, wm.LastAt)
 		needsLocate := !hasWM || !wm.Scanned || wm.ResumeDay != "" || meta.Messages != wm.Messages || lastChanged
@@ -446,7 +446,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 	}
 
 	// Compact the dirty set against the scan-start SeenAt snapshot so a hint that arrived
-	// during this round for an already-consumed chat is preserved (P0-3 ②).
+	// during this round for an already-consumed chat is preserved.
 	consumedSnapshot := make(map[string]string, len(consumed))
 	for id := range consumed {
 		consumedSnapshot[id] = dirtyMap[id].SeenAt

@@ -81,7 +81,7 @@ func TestDailyTriageOnePipeline(t *testing.T) {
 	got := decisions(c, "2026-11-03")
 	want := map[string]int{
 		"R2_dm→include":              1, // Lark DM
-		"R5_owner_active→include":    1, // Atlas group, owner spoke
+		"R5_owner_active→include":    1, // Orchard group, owner spoke
 		"N2_no_intersection→drop":    1, // the company-wide group: nobody the user deals with, nothing of the user's (3.3)
 		"R3_mention→window":          1,
 		"R8_at_all_only→digest_only": 1,
@@ -141,12 +141,12 @@ func TestDailyItemsGraphAndIdempotence(t *testing.T) {
 		}
 	}
 	// Items are the user's business (5.4): every kept item has a line by the user, naming the user, said to the user
-	// in a direct chat, or naming one of the user's projects (Atlas). Nebula's process, said on two days in a group
+	// in a direct chat, or naming one of the user's projects (Orchard). Nebula's process, said on two days in a group
 	// the user is in, is someone else's procedure (NOT_ABOUT_OWNER); the user's own rule is kept.
 	for _, it := range c.St.S.Items {
 		if !slices.ContainsFunc(it.Evidence, func(e store.Evidence) bool {
 			return e.Speaker == "我" || strings.Contains(e.Quote, "Psi") || strings.Contains(e.Chat, "-dm-") ||
-				(it.Class != store.Practice && strings.Contains(e.Quote+it.Claim, "Atlas"))
+				(it.Class != store.Practice && strings.Contains(e.Quote+it.Claim, "Orchard"))
 		}) && !strings.Contains(it.Claim, "Psi") {
 			t.Errorf("an item that is not the user's business: %+v", it)
 		}
@@ -265,7 +265,7 @@ func TestWeeklyHealthPinsApplyUndo(t *testing.T) {
 		}
 	}
 	// A fact about a project, from two chats of the week: the kind of item that is pinned (on the project).
-	seedItem(c, "i-atlas", store.Fact, "Atlas 二期压测方案由用户负责", "projects/atlas", "candidate", "",
+	seedItem(c, "i-atlas", store.Fact, "Orchard 二期负载测试方案由用户负责", "projects/atlas", "candidate", "",
 		"chats/lark-grp-atlas@2026-11-03", "chats/lark-dm-1@2026-11-04")
 	run, err := c.RunWeekly(ctx, "2026-W45", false)
 	if err != nil {
@@ -284,7 +284,7 @@ func TestWeeklyHealthPinsApplyUndo(t *testing.T) {
 		t.Errorf("marking a person as not a person waits for the hub: %s", p[0].Status)
 	}
 	alias := kinds["remove_alias"][0]
-	if !strings.Contains(alias.Title, "Atlas 项目群") || !strings.Contains(alias.Title, "周会") {
+	if !strings.Contains(alias.Title, "Orchard 项目群") || !strings.Contains(alias.Title, "周会") {
 		t.Errorf("alias proposal: %s", alias.Title)
 	}
 	if len(c.St.S.Samples["2026-W45"]) == 0 {
@@ -314,7 +314,7 @@ func TestWeeklyHealthPinsApplyUndo(t *testing.T) {
 	if _, err := c.Decide(ctx, alias.ID, "accept", ""); err != nil {
 		t.Fatal(err)
 	}
-	keep := []string{"Atlas 平台"}
+	keep := []string{"Orchard 平台"}
 	if err := fx.UserUpdate(wire.KBUpdateParams{Kind: "projects", ID: "atlas", Aliases: keep}); err != nil {
 		t.Fatal(err)
 	}
@@ -611,7 +611,7 @@ func TestHoldersEvidenceAndConflict(t *testing.T) {
 	}
 	// Pins go on entities (a project, a person), from items of two chats.
 	two := []string{"chats/lark-grp-atlas@2026-11-03", "chats/lark-dm-1@2026-11-04"}
-	seedItem(c, "i-atlas", store.Fact, "Atlas 二期压测方案由用户负责", "projects/atlas", "candidate", "", two...)
+	seedItem(c, "i-atlas", store.Fact, "Orchard 二期负载测试方案由用户负责", "projects/atlas", "candidate", "", two...)
 	seedItem(c, "i-quasar", store.Fact, "Quasar Mockel 定了发布窗口", "people/lark-u1", "candidate", "", two...)
 	if _, err := c.RunWeekly(ctx, "2026-W45", false); err != nil {
 		t.Fatal(err)

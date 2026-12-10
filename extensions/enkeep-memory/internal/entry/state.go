@@ -67,7 +67,7 @@ func ApplyLifecycleDecay(entries map[string]*Entry, today string) LifecycleDecay
 	return rep
 }
 
-// Contact is one person on the intersection list (5.7): someone the user has dealt with. Being on the list decides
+// Contact is one person on the intersection list: someone the user has dealt with. Being on the list decides
 // whom a card is made for; what goes on the card is everything resolvable to them, not only the exchanges.
 type Contact struct {
 	Person string `json:"person"` // "person:<kb id>": one card per person entry (sources are not merged by the hub)
@@ -95,7 +95,7 @@ type PersonMerge struct {
 	At      string   `json:"at"`
 }
 
-// Correction is one user message judged a correction of the AI (5.1), filed against an entry or as a new issue.
+// Correction is one user message judged a correction of the AI, filed against an entry or as a new issue.
 type Correction struct {
 	ID     string `json:"id"`
 	At     string `json:"at"` // RFC 3339 of the message
@@ -113,7 +113,7 @@ type Correction struct {
 	Verdicts   []Verdict `json:"verdicts,omitempty"`
 }
 
-// Signal kinds of friction (3.1), cheapest first.
+// Signal kinds of friction, cheapest first.
 const (
 	SigCorrection = "correction" // the user corrected the AI
 	SigAskInfra   = "ask_infra"  // the AI asked the user about a machine, port, account or which tool
@@ -144,12 +144,12 @@ type Dig struct {
 	Entries  []string `json:"entries,omitempty"`
 }
 
-// SourceStatus is one row of the sources card (§1.7, 4.2): is it there, how much was read, and why not.
+// SourceStatus is one row of the sources card: is it there, how much was read, and why not.
 type SourceStatus struct {
 	Code      string `json:"code"` // S1…S11
 	Name      string `json:"name"` // the source as shown, e.g. "lark", "Persona 对话"
 	Available bool   `json:"available"`
-	// Waiting names the hub change it waits for (H1…H5); Missing why it is not there otherwise
+	// Waiting names the hub capability code it waits for; Missing why it is not there otherwise
 	// (no_scope, not_connected, empty, error).
 	Waiting  string `json:"waiting,omitempty"`
 	Missing  string `json:"missing,omitempty"`
@@ -178,7 +178,7 @@ type SpeakerCheck struct {
 	Verdict *Verdict `json:"verdict,omitempty"`
 }
 
-// Onboarding is the first-run questions (4.3): all skippable, editable later.
+// Onboarding is the first-run questions: all skippable, editable later.
 type Onboarding struct {
 	Shown   string   `json:"shown,omitempty"`
 	Skipped bool     `json:"skipped,omitempty"`
@@ -197,12 +197,12 @@ type ExitFile struct {
 	Entries int    `json:"entries"`
 }
 
-// Exits is what was written and what the hub took (6.4: read back, warn on failure).
+// Exits is what was written and what the hub took (read back, warn on failure).
 type Exits struct {
 	Files map[string]*ExitFile `json:"files"`
 	// Adopted is the hub's readback per exit (A…E): the hash it uses, when, and whether it truncated.
 	Adopted map[string]Adoption `json:"adopted,omitempty"`
-	// Waiting: exit → the hub change it waits for (H1, H4, H5) while the hub cannot take it yet.
+	// Waiting: exit → the hub capability code it waits for while the hub cannot take it yet.
 	Waiting  map[string]string `json:"waiting,omitempty"`
 	Warnings []string          `json:"warnings,omitempty"`
 	// Projects are the knowledge base's projects the last daily compile matched exit D against (id = the slug the
@@ -211,11 +211,12 @@ type Exits struct {
 	Projects []KBProject `json:"projects,omitempty"`
 }
 
-// KBProject is a knowledge-base project as exit D matches entries to it.
+// KBProject is a knowledge-base project as exit D and wire coordinate alignment match entries to it.
 type KBProject struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
 	Aliases []string `json:"aliases,omitempty"`
+	Dirs    []string `json:"dirs,omitempty"`
 }
 
 // Adoption is the hub's answer on one exit.
@@ -225,14 +226,14 @@ type Adoption struct {
 	Truncated bool   `json:"truncated,omitempty"`
 	// Reason: why the hub did not take the current version (throttled, too large, rejected…), when it says.
 	Reason string `json:"reason,omitempty"`
-	// Earliest: the earliest time the hub will take it (its 24-hour throttle, H1), when it says.
+	// Earliest: the earliest time the hub will take it (its 24-hour throttle), when it says.
 	Earliest string `json:"earliest,omitempty"`
 	// State is the hub's (adopted, pending, kept, none); Current: the hub uses the file as written now.
 	State   string `json:"state,omitempty"`
 	Current bool   `json:"current,omitempty"`
 }
 
-// Reading is one readout (§9.2) for one period: R1…R8, F1, U1…U8. Unmeasurable when chances < 20.
+// Reading is one readout for one period: R1…R8, F1, U1…U8. Unmeasurable when chances < 20.
 type Reading struct {
 	Code    string  `json:"code"`
 	Period  string  `json:"period"` // the two weeks ending on this day

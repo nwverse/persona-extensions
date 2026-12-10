@@ -183,3 +183,158 @@ func TestSurfaceReducerPatchSectionReorderAndPreserveFields(t *testing.T) {
 		t.Fatalf("section a items not reordered: %+v", view.Sections[0].Items)
 	}
 }
+
+func TestSurfaceReducerRejectedPatchItemDoesNotLeakEmptySection(t *testing.T) {
+	r := NewSurfaceReducer("surf_atomic")
+	if err := r.ApplyJSON([]byte(`{
+		"op":"surface_begin","protocol":2,"surface_id":"surf_atomic","seq":1,"ui_version":14,
+		"fallback":"Atomic fallback"
+	}`)); err != nil {
+		t.Fatalf("surface_begin: %v", err)
+	}
+
+	// Each invalid patch_item targets a brand-new section_key and must fail without creating a phantom section.
+	rejected := []SurfaceStreamFrame{
+		{
+			Op:         SurfaceStreamFramePatchItem,
+			Protocol:   SurfaceStreamProtocol,
+			SurfaceID:  "surf_atomic",
+			Seq:        2,
+			SectionKey: "missing_item",
+			ItemKey:    "i1",
+		},
+		{
+			Op:         SurfaceStreamFramePatchItem,
+			Protocol:   SurfaceStreamProtocol,
+			SurfaceID:  "surf_atomic",
+			Seq:        2,
+			SectionKey: "key_mismatch",
+			ItemKey:    "i1",
+			Item:       &Component{Type: ComponentText, Key: "other", Text: "hello"},
+		},
+		{
+			Op:         SurfaceStreamFramePatchItem,
+			Protocol:   SurfaceStreamProtocol,
+			SurfaceID:  "surf_atomic",
+			Seq:        2,
+			SectionKey: "invalid_component",
+			ItemKey:    "i1",
+			Item:       &Component{Type: "not_a_component", Key: "i1"},
+		},
+	}
+	for _, frame := range rejected {
+		if err := r.Apply(frame); err == nil {
+			t.Fatalf("section %q: expected invalid patch_item to be rejected", frame.SectionKey)
+		}
+	}
+
+	view, err := r.BuildView()
+	if err != nil {
+		t.Fatalf("BuildView: %v", err)
+	}
+	if len(view.Sections) != 0 {
+		t.Fatalf("rejected patch_item frames leaked %d empty section(s): %+v", len(view.Sections), view.Sections)
+	}
+
+	// A subsequent valid item and surface_commit must succeed cleanly.
+	if err := r.ApplyJSON([]byte(`{
+		"op":"patch_item","protocol":2,"surface_id":"surf_atomic","seq":2,"section_key":"main","item_key":"ok",
+		"item":{"type":"text","key":"ok","text":"Ready"}
+	}`)); err != nil {
+		t.Fatalf("valid patch_item: %v", err)
+	}
+	if err := r.ApplyJSON([]byte(`{
+		"op":"surface_commit","protocol":2,"surface_id":"surf_atomic","seq":3
+	}`)); err != nil {
+		t.Fatalf("surface_commit failed after rejected patch_item: %v", err)
+	}
+	if r.State != SurfaceStateCommitted || len(r.CommittedView().Sections) != 1 || r.CommittedView().Sections[0].Key != "main" {
+		t.Fatalf("unexpected committed state: state=%q sections=%+v", r.State, r.CommittedView())
+	}
+}
+
+func TestSurfaceReducerCanExecuteActionEnforcesSingleKindAndReadOnlyLock(t *testing.T) {
+	r := NewSurfaceReducer("surf_action_gate")
+	if err := r.ApplyJSON([]byte(`{
+		"op":"surface_begin","protocol":2,"surface_id":"surf_action_gate","seq":1,"ui_version":14,
+		"fallback":"Action gate test","model":{"x":0}
+	}`)); err != nil {
+		t.Fatalf("surface_begin: %v", err)
+	}
+	// Stream a button carrying a compound set+reply action (valid Component JSON schema,
+	// mutual exclusion is only enforced later by CheckAssistantView at surface_commit).
+	if err := r.ApplyJSON([]byte(`{
+		"op":"patch_item","protocol":2,"surface_id":"surf_action_gate","seq":2,"section_key":"main","item_key":"btn",
+		"item":{"type":"button","key":"btn","title":"Go","action":{"id":"a1","set":{"x":1},"reply":"side effect"}}
+	}`)); err != nil {
+		t.Fatalf("patch_item compound action: %v", err)
+	}
+	view, err := r.BuildView()
+	if err != nil {
+		t.Fatalf("BuildView: %v", err)
+	}
+	streamedAct := view.Sections[0].Items[0].Action
+	if r.CanExecuteAction(streamedAct) {
+		t.Fatal("compound set+reply action streamed via patch_item must be blocked while streaming")
+	}
+
+	setMap := &SetActionTarget{AdditionalProperties: map[string]json.RawMessage{"x": json.RawMessage(`1`)}}
+	invalidActions := []struct {
+		name string
+		act  *Action
+	}{
+		{"set+reply", &Action{ID: "sr", Set: setMap, Reply: "send"}},
+		{"set+open", &Action{ID: "so", Set: setMap, Open: "https://example.com"}},
+		{"set+push", &Action{ID: "spu", Set: setMap, Push: &Push{Page: "detail"}}},
+		{"set+pop", &Action{ID: "spo", Set: setMap, Pop: true}},
+		{"set+submit", &Action{ID: "ss", Set: setMap, Submit: true}},
+		{"set+confirm", &Action{ID: "sc", Set: setMap, Confirm: "Proceed?"}},
+		{"reply+open", &Action{ID: "ro", Reply: "send", Open: "https://example.com"}},
+		{"open+submit", &Action{ID: "os", Open: "https://example.com", Submit: true}},
+		{"push+submit", &Action{ID: "pus", Push: &Push{Page: "detail"}, Submit: true}},
+		{"empty action", &Action{ID: "empty"}},
+		{"empty set map", &Action{ID: "empty_set", Set: &SetActionTarget{AdditionalProperties: map[string]json.RawMessage{}}}},
+	}
+	for _, tc := range invalidActions {
+		if r.CanExecuteAction(tc.act) {
+			t.Fatalf("streaming: expected %s action to be rejected", tc.name)
+		}
+	}
+
+	// Replace with a valid button, commit unregistered, and verify invalid actions remain rejected.
+	if err := r.ApplyJSON([]byte(`{
+		"op":"patch_item","protocol":2,"surface_id":"surf_action_gate","seq":3,"section_key":"main","item_key":"btn",
+		"item":{"type":"button","key":"btn","title":"Go","action":{"id":"a1","reply":"ok"}}
+	}`)); err != nil {
+		t.Fatalf("patch_item valid button: %v", err)
+	}
+	if err := r.ApplyJSON([]byte(`{
+		"op":"surface_commit","protocol":2,"surface_id":"surf_action_gate","seq":4
+	}`)); err != nil {
+		t.Fatalf("surface_commit: %v", err)
+	}
+	for _, tc := range invalidActions {
+		if r.CanExecuteAction(tc.act) {
+			t.Fatalf("committed unregistered: expected %s action to be rejected", tc.name)
+		}
+	}
+	if !r.CanExecuteAction(&Action{ID: "push", Push: &Push{Page: "detail"}}) || !r.CanExecuteAction(&Action{ID: "pop", Pop: true}) {
+		t.Fatal("valid push/pop should be permitted once committed")
+	}
+
+	// After durable registration, valid reply/open/set/push/pop pass while invalid/compound actions stay rejected.
+	if err := r.MarkRegistered("view_gate", 1); err != nil {
+		t.Fatalf("MarkRegistered: %v", err)
+	}
+	for _, tc := range invalidActions {
+		if r.CanExecuteAction(tc.act) {
+			t.Fatalf("committed registered: expected %s action to be rejected", tc.name)
+		}
+	}
+	if !r.CanExecuteAction(&Action{ID: "r", Reply: "ok", Submit: true}) {
+		t.Fatal("valid reply+submit should be permitted after durable registration")
+	}
+	if !r.CanExecuteAction(&Action{ID: "s", Set: setMap}) {
+		t.Fatal("valid set action should remain permitted after registration")
+	}
+}

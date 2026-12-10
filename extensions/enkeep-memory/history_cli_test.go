@@ -2,7 +2,7 @@ package main
 
 // Tests for the controlled History Lane ops CLI (history-status / history-purge /
 // history-replay). They build a synthetic sidecar + state in a temp directory and
-// assert the structured reports and the dry-run/apply semantics. No real data.
+// assert the structured reports and the dry-run/apply semantics. synthetic data only.
 
 import (
 	"encoding/json"

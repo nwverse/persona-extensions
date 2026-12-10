@@ -24,7 +24,7 @@ import (
 //
 // Items are made as the hub's node makes them: the user's words, the agent's text, tool calls and results,
 // thoughts; with Fold, every run of tool calls, results and thoughts is one fold with its call count, the files
-// changed, and (simulating H3, unless FoldUnknown) its error count and tool names.
+// changed, and (simulating hub fold metadata, unless FoldUnknown) its error count and tool names.
 type Offline struct {
 	AgentsDir string // e.g. ~/.claude/projects
 	// AssistantDirs are the project directories (base names) of the assistant's own sessions: listed with
@@ -36,10 +36,11 @@ type Offline struct {
 	Machine       string // the machine id sessions are listed under (default "local")
 	// Since: transcripts last written before it are not opened (a replay's first day).
 	Since time.Time
-	// FoldUnknown simulates a hub without H3: folds carry no error count or tool names.
+	// FoldUnknown simulates a hub without fold-metadata support: folds carry no error count or tool names.
 	FoldUnknown bool
-	// HubNow answers as today's hub does, before H2 and H3: no memory (waiting for H2), the cards only the newest 500
-	// with a range asked answered partially (waiting for H3), folds without error counts or tool names.
+	// HubNow simulates a hub without memory-read, paging, or fold-metadata support: no memory (returns WaitingHub),
+	// cards limited to the newest 500 with ranged queries answered partially (returns WaitingHub), and folds without
+	// error counts or tool names.
 	HubNow bool
 
 	mu       sync.Mutex
@@ -150,7 +151,7 @@ func (o *Offline) load() error {
 	return nil
 }
 
-// Sessions lists the sessions with activity since since.
+// Sessions lists the sessions with activity at or after since.
 func (o *Offline) Sessions(_ context.Context, since time.Time) ([]Session, error) {
 	if err := o.load(); err != nil {
 		return nil, err
@@ -295,7 +296,7 @@ func (o *Offline) AboutMeTime() time.Time {
 	return info.ModTime()
 }
 
-// Memories reads the hand-written memory directory as H2 will give it: name, the frontmatter's description and type,
+// Memories reads the hand-written memory directory in the hub memory-read shape: name, the frontmatter's description and type,
 // created (the file's birth time where the system has one) and modified times, size, and the body when asked. The
 // index file MEMORY.md is a list of pointers, not a memory, and is left out. No directory: an empty list.
 func (o *Offline) Memories(_ context.Context, content bool) ([]MemoryFile, error) {

@@ -523,7 +523,7 @@ func loadTagPlanFromRun(runDir, cacheDir, memoriesPath, tagPlanPath, mdl string,
 	return plan, hits, misses, nil
 }
 
-// deliveryReplayCaseReport holds per-incident 0-model replay diagnostics (strictly anonymized: no raw quotes or tags).
+// deliveryReplayCaseReport holds per-incident 0-model replay diagnostics (metadata only: no raw quotes or tags).
 type deliveryReplayCaseReport struct {
 	ID                  string                  `json:"id"`
 	Day                 string                  `json:"day"`
@@ -567,7 +567,7 @@ type deliveryReplayCaseReport struct {
 	Gained              bool                    `json:"gained,omitempty"`
 }
 
-// deliveryReplayBudgetSummary summarizes one budget's 0-model replay and V7-2 gate checks.
+// deliveryReplayBudgetSummary summarizes one budget's 0-model replay and delivery gate checks.
 type deliveryReplayBudgetSummary struct {
 	Budget                    int                        `json:"budget"`
 	TotalIncidents            int                        `json:"total_incidents"`
@@ -779,7 +779,7 @@ func loadBaselineReplayDelivered(path, bk string) (map[string]bool, string, erro
 	return out, "baseline_replay:" + filepath.Base(path), nil
 }
 
-// isAttributionCategorySpec reports whether s is an anonymized category descriptor
+// isAttributionCategorySpec reports whether s is a category-level descriptor
 // (e.g. "L0:behavior/stable", "L0:assistant_note/stable", "ledger:proposed") rather than
 // a concrete snapshot entry/rule ID.
 func isAttributionCategorySpec(s string) bool {
@@ -1127,7 +1127,7 @@ func loadExplicitTargetsFile(path string) (map[string][]string, error) {
 
 // hardevalDeliveryReplay executes a 0-model-call replay of hubRecall using cached collabQueryPlan tags,
 // emitting per-incident admission, term matches, window rank, truncation byte offsets, Tier C shares,
-// Inbox 1 KiB Tier C occupancy, and displacement counts vs baseline (Opus P0-1 / §3 dispute 3 / §4.3 V7-0).
+// Inbox 1 KiB Tier C occupancy, and displacement counts vs baseline.
 func hardevalDeliveryReplay(args []string) error {
 	fs := flag.NewFlagSet("hardeval delivery-replay", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
@@ -1152,13 +1152,13 @@ func hardevalDeliveryReplay(args []string) error {
 	exportTargetsPath := fs.String("export-targets", "", "optional path to write resolved anonymous incident_id -> [target_entry_ids...] JSON")
 	baselinePath := fs.String("baseline", "", "optional prior delivery-replay-*.json for displacement comparison")
 	sliceByFlag := fs.String("slice-by", sliceByFirstSeen, "entry temporal slicing field: first_seen | ingested_at")
-	gateMinDel := fs.Int("gate-min-delivered", 14, "V7-2 gate threshold: minimum prior-memory incidents delivered")
-	gateMaxDisp := fs.Int("gate-max-displacement", 0, "V7-2 gate threshold: maximum baseline-delivered incidents displaced")
-	gateMaxTierCMed := fs.Float64("gate-max-tierc-median", 0.50, "V7-2 gate threshold: maximum median Tier C share in non-empty tag windows")
-	gateMaxInboxTierC := fs.Int("gate-max-inbox-tierc", 1, "V7-2 gate threshold: maximum Tier C items in Inbox 1 KiB window")
-	enforceGate := fs.Bool("enforce-gate", false, "return non-zero error if any V7-2 gate threshold fails")
-	armV8Flag := fs.Bool("arm-v8", false, "run v0.8 mirror Arm-V8 (HC-3 turn dedup + HC-4 H1 project match)")
-	projectMapPath := fs.String("project-map", "", "optional JSON mapping incident_id -> explicit project slug for HC-4 recall")
+	gateMinDel := fs.Int("gate-min-delivered", 14, "delivery gate threshold: minimum prior-memory incidents delivered")
+	gateMaxDisp := fs.Int("gate-max-displacement", 0, "delivery gate threshold: maximum baseline-delivered incidents displaced")
+	gateMaxTierCMed := fs.Float64("gate-max-tierc-median", 0.50, "delivery gate threshold: maximum median Tier C share in non-empty tag windows")
+	gateMaxInboxTierC := fs.Int("gate-max-inbox-tierc", 1, "delivery gate threshold: maximum Tier C items in Inbox 1 KiB window")
+	enforceGate := fs.Bool("enforce-gate", false, "return non-zero error if any delivery gate threshold fails")
+	armV8Flag := fs.Bool("arm-v8", false, "run v0.8 mirror Arm-V8 (turn dedup + project match)")
+	projectMapPath := fs.String("project-map", "", "optional JSON mapping incident_id -> explicit project slug for project recall")
 	outDir := fs.String("out", "", "optional directory to write delivery-replay-<label>.{json,md}")
 	label := fs.String("label", "replay", "output label")
 	promoteModeFlag := addPromoteModeFlag(fs)
@@ -1799,7 +1799,7 @@ func hardevalDeliveryReplay(args []string) error {
 			sum.DeliveryMetrics = &dm
 		}
 
-		// Evaluate V7-2 0-model gate criteria (Opus §3 dispute 3 & §4.4).
+		// Evaluate 0-model delivery replay gate criteria.
 		inboxTierCMax := max(sum.InboxAllMaxTierC, sum.InboxNonStandingMaxTierC)
 		sum.GateChecks["min_delivered"] = sum.DeliveredRepeat0Count >= *gateMinDel
 		sum.GateChecks["max_displacement"] = sum.DisplacementCount <= *gateMaxDisp
@@ -1886,7 +1886,7 @@ func formatDeliveryReplayMarkdown(rep deliveryReplayReport, minDel, maxDisp int,
 			fmt.Fprintf(&b, "| baseline comparison (%s) | base_del=%d, retained=%d, gained=%d, **displaced=%d** |\n",
 				s.BaselineSource, s.BaselineDeliveredCount, len(s.RetainedIDs), len(s.GainedIDs), s.DisplacementCount)
 		}
-		fmt.Fprintf(&b, "| V7-2 gate (del>=%d, disp<=%d, tierC_med<=%.0f%%, inbox<=%d) | pass=%v (%v) |\n",
+		fmt.Fprintf(&b, "| delivery gate (del>=%d, disp<=%d, tierC_med<=%.0f%%, inbox<=%d) | pass=%v (%v) |\n",
 			minDel, maxDisp, 100*maxTierCMed, maxInboxTierC, s.GatePass, s.GateChecks)
 
 		if len(s.WithheldReasonCounts) > 0 {

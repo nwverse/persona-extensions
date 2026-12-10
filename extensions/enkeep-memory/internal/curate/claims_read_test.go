@@ -1235,7 +1235,7 @@ func TestCuratePeopleWritebackAndAccessorsClaimsReadFilteringAndOffShadowLiteral
 // TestProposePeopleSkipsKBWritebackOnCorruptCorrectionLogUnderOn verifies that
 // under claims_read=on, an unreadable or corrupt applicability-corrections.jsonl
 // causes KB person-page writeback (proposePeopleWithKnown) to skip proposals for
-// that pass (recording a sanitized count while leaving prior KB writes intact),
+// that pass (recording a content-free count while leaving prior KB writes intact),
 // rather than falling back to unfiltered off writeback. Under off and shadow,
 // writeback is unaffected; once the log is readable again under on, writeback
 // resumes with filtering active.

@@ -632,7 +632,7 @@ type Counts struct {
 	Paused   int                    `json:"paused"`    // tries the hub held (model_paused): waited out and asked again
 	Models   map[string]*ModelCount `json:"models"`
 	Recent   []Call                 `json:"recent"` // the last recentCalls calls, oldest first
-	// The cost line (design v2 §4.7, 0.2.0-beta.38): calls and tokens per local day, in all and for the reruns
+	// The cost line: calls and tokens per local day, in all and for the reruns
 	// apart, and since CostSince.
 	CostSince string              `json:"cost_since,omitempty"`
 	Days      map[string]*DayCost `json:"days,omitempty"` // YYYY-MM-DD in the hub's time zone
@@ -953,7 +953,7 @@ func (s *Stats) Snapshot() Counts {
 }
 
 // CostLines are the cost lines for the status tool and the run log: the day asked for, the total since the first
-// counted day, and the reruns' total (design v2 §4.7).
+// counted day, and the reruns' total.
 func (s Counts) CostLines(day string) []string {
 	d := s.Days[day]
 	if d == nil {

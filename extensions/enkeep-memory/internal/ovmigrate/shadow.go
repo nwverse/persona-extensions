@@ -237,7 +237,7 @@ func outcomeReason(o Outcome, trace map[string]entry.ExitTraceItem) string {
 // Checks are the single-source invariants of one dry run (all must be 0 except the legacy counts).
 type Checks struct {
 	OvDirectNew          int `json:"ov_direct_standing_new"`       // overview lines standing directly in the new set
-	I1BypassNew          int `json:"i1_bypass_new"`                // new standing lines from the overview's products failing I-1
+	I1BypassNew          int `json:"i1_bypass_new"`                // new standing lines from the overview's products bypassing the qualification gate
 	I1BypassLegacy       int `json:"i1_bypass_legacy"`             // 0.6 overview lines standing without passing the same gate
 	SchemeASwallowedNew  int `json:"scheme_a_swallowed_new"`       // qualified ledger rules covered away by a synth product
 	SchemeASwallowedOld  int `json:"scheme_a_swallowed_legacy"`    // qualified ledger rules covered away by an overview line
@@ -290,7 +290,7 @@ func Evaluate(st *store.State, before *ledger.State, mig *Result, pol ledger.Pol
 			ch.I1BypassLegacy++
 		}
 	}
-	// Scheme A rules (qualified before the migration) covered away from the standing set.
+	// Automatic standing promotion rules (qualified before the migration) covered away from the standing set.
 	qualified := map[string]bool{}
 	if before != nil {
 		for id, r := range before.Rules {

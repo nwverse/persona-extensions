@@ -382,7 +382,7 @@ type QuoteRecord struct {
 }
 
 // QuoteRedactionTombstone marks a legacy quote reference as redacted without rewriting quotes-v3.jsonl
-// or state.json in place (v0.7 D15 / P1-8). No raw secret or quote text is ever persisted here.
+// or state.json in place. No raw secret or quote text is ever persisted here.
 type QuoteRedactionTombstone struct {
 	QuoteRef string `json:"quote_ref"`
 	Reason   string `json:"reason,omitempty"`

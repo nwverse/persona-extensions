@@ -474,7 +474,7 @@ type memprofModuleEstimate struct {
 }
 
 // memprofDropStep records the EXACT Go heap bytes freed (ΔHeapAlloc & ΔHeapInuse after runtime.GC)
-// when one live module or Scheme B' tier is dropped sequentially.
+// when one live module or cold-storage tier is dropped sequentially.
 type memprofDropStep struct {
 	Step               string  `json:"step"`
 	CountDropped       int     `json:"count_dropped,omitempty"`
@@ -934,7 +934,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	// Pointer-deduplicated deep-size walker on pristine st.S.
 	rep.EntriesBreakdown, rep.ModuleEstimates = estimateStateModules(st.S)
 
-	// Sequential GC-measured drop ablation: measures EXACT Go heap MiB freed per component & Scheme B' cut.
+	// Sequential GC-measured drop ablation: measures EXACT Go heap MiB freed per component and cold-storage cut.
 	latestDay := latestActiveDay(st.S)
 	cutoff14d := dayShift(latestDay, -14)
 	cutoff30d := dayShift(latestDay, -30)
@@ -1018,7 +1018,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	prof = nil
 	_ = recordDrop("drop_sidecars_ledger_ov_pt_prof", 4)
 
-	// Auto-compact 14d digests cut (Scheme B' / P1-3).
+	// Auto-compact digests older than 14 days.
 	digOld := 0
 	if cutoff14d != "" {
 		for k, d := range st.S.Digests {
@@ -1067,7 +1067,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	st.S.PersonMerges = nil
 	_ = recordDrop("drop_contacts_rhythm", contactCnt)
 
-	// Scheme B' core cut 1: externalize all Entry.Evidence slices into evidence-v1.seg.
+	// Cold-storage cut 1: externalize all Entry.Evidence slices into evidence-v1.seg.
 	evTotal := 0
 	for _, e := range st.S.Entries {
 		if e != nil && len(e.Evidence) > 0 {
@@ -1077,7 +1077,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	}
 	dEv := recordDrop("drop_entries_evidence_externalize", evTotal)
 
-	// Scheme B' core cut 2: cold-tier retired, dormant, and candidate > 30d into entries-cold-v1.seg.
+	// Cold-storage cut 2: cold-tier retired, dormant, and candidate > 30d into entries-cold-v1.seg.
 	retCnt := 0
 	for id, e := range st.S.Entries {
 		if e != nil && e.Status == entry.Retired {
@@ -1122,11 +1122,11 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	st = nil
 	_ = recordDrop("drop_remaining_state_metadata", 1)
 
-	// Summarize Scheme B' projection based purely on measured GC-drop deltas.
+	// Summarize cold-storage projection based purely on measured GC-drop deltas.
 	savedEv := max(0.0, dEv.FreedHeapAllocMiB)
 	savedCold := max(0.0, dRet.FreedHeapAllocMiB) + max(0.0, dDorm.FreedHeapAllocMiB) + max(0.0, dCandOld.FreedHeapAllocMiB)
 	savedCompact := max(0.0, dDigOld.FreedHeapAllocMiB)
-	// Pool optimization (V7-5: 1-slot + admission-tier only) saves roughly half of 2-slot poolCache.
+	// Pool optimization (1-slot + admission-tier only) saves roughly half of 2-slot poolCache.
 	savedPoolHalf := max(0.0, dPool.FreedHeapAllocMiB) * 0.5
 	projLive := steadySample.HeapAllocMiB - savedEv - savedCold - savedCompact - savedPoolHalf
 	if projLive < 0 {
@@ -1175,7 +1175,7 @@ func hashStringSlice(xs []string) string {
 }
 
 // runMemprofDaily measures heap and OS peak memory across a strictly read-only, zero-model Daily consolidation
-// lifecycle matching production RunDaily (PR-X1b): AcquireDone -> AcquireItems during Digest, immediate release
+// lifecycle matching production RunDaily: AcquireDone -> AcquireItems during Digest, immediate release
 // of digest-only sidecars before Consolidation, bounded-batch Streaming Cold Pass (no AcquireCold), streaming
 // coldKeepIDs + SelectColdStreaming, and post-pass reclaim, while hot ReadProjection and 4K/16K page pool remain
 // live throughout (exact serve steady state).
@@ -1309,7 +1309,7 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 	record("01_prod_steady_pre_daily", true, fmt.Sprintf("hot=%d cold_disk=%d proj+4K/16K pool live", rep.HotEntries, rep.ColdEntriesOnDisk))
 
 	// Stage 2-3: RunDaily Stage 2 digest sidecar sequence (AcquireDone -> AcquireItems) while proj stays live,
-	// then release both digest-only sidecars right before Stage 3 consolidation (matching RunDaily PR-X1b).
+	// then release both digest-only sidecars right before Stage 3 consolidation (matching RunDaily).
 	st.Lock()
 	relDone, err := st.AcquireDone()
 	if err != nil {
@@ -1795,7 +1795,7 @@ func formatMemprofMarkdown(rep memprofFullReport, label string) string {
 			fmt.Fprintf(&b, "- parity vs full `AcquireCold`: **all_equal=`%v`** (pending=%v matches=%v hit_set=%v keep=%v select_cold=%v)\n",
 				d.Parity.AllEqual, d.Parity.MatchPending, d.Parity.MatchCandidateMatches, d.Parity.MatchHitSetSHA256, d.Parity.MatchColdKeep, d.Parity.MatchSelectCold)
 		}
-		fmt.Fprintf(&b, "- **peaks**: HeapAlloc **%.2f MiB**, HeapInuse **%.2f MiB**, LinuxEquivRSS **%.2f MiB**, Sys **%.2f MiB**, VmRSS **%.2f MiB**, VmHWM **%.2f MiB** (peak stage: `%s`, triggers §5.5 >=240 MiB: `%v`)\n",
+		fmt.Fprintf(&b, "- **peaks**: HeapAlloc **%.2f MiB**, HeapInuse **%.2f MiB**, LinuxEquivRSS **%.2f MiB**, Sys **%.2f MiB**, VmRSS **%.2f MiB**, VmHWM **%.2f MiB** (peak stage: `%s`, triggers the memory-yield threshold >=240 MiB: `%v`)\n",
 			d.PeakHeapAllocMiB, d.PeakHeapInuseMiB, d.PeakLinuxEquivRSSMiB, d.PeakSysMiB, d.PeakVmRSSMiB, d.PeakVmHWMMiB, d.PeakStage.Stage, d.TriggersUnfreeze240MiB)
 
 		fmt.Fprintf(&b, "\n### Daily stage-by-stage memory progression\n\n")

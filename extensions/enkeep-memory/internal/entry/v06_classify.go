@@ -11,7 +11,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 )
 
-// PermissionPolarity constants classify whether a rule grants/relaxes or restricts/verifies permissions (v0.6 P1-2).
+// PermissionPolarity constants classify whether a rule grants/relaxes or restricts/verifies permissions.
 // Rules with PermissionGrantOrRelax or empty/unknown polarity must never auto-promote to standing or enter Band 0 hot slot.
 const (
 	PermissionGrantOrRelax     = "grant_or_relax"
@@ -44,7 +44,7 @@ func IsPermissionPolarityAllowedForAutoStanding(polarity string) bool {
 	}
 }
 
-// SceneType constants derived deterministically from entry.Evidence provenance (v0.6 §3.4.2 / I-4).
+// SceneType constants derived deterministically from entry.Evidence provenance.
 const (
 	SceneAssistantChat  = "assistant_chat"
 	SceneDecisionCard   = "decision_card"
@@ -57,7 +57,7 @@ const (
 )
 
 var (
-	// Adhoc incident / one-off troubleshooting shell detectors (v0.6 §3.3.3).
+	// Adhoc incident / one-off troubleshooting shell detectors.
 	adhocNumberedIncidentRe = regexp.MustCompile(`(?i)` +
 		`\b(?:build|job|run|pipeline|deploy(?:ment)?|incident|outage|alert|ticket|bug|pr|pull\s*request|mr|issue|hotfix|release)\s*#?\d{2,}\b|` +
 		`(?:^|[\s（(【\[])#\d{2,7}\b`)
@@ -76,7 +76,7 @@ var (
 		`\bdue\s+to\s+expired\s+(?:tls|ssl|cert|certificate|token|key)\b|` +
 		`(?:临时|单次|一次性|这次|本次)(?:排障|排查|修复|处理|事故|故障|导出)`)
 
-	// Assistant upward-reporting script / canned phrasing detectors (v0.6 §3.3.3 / B-S6 gate).
+	// Assistant upward-reporting script / canned phrasing detectors (S6 backflow gate).
 	assistantScriptENRe = regexp.MustCompile(`(?i)` +
 		`\b(?:canned|verbatim|exact|scripted|boilerplate)\s+(?:phrasing|wording|reply|response|script|template|line|answer)\b|` +
 		`\b(?:when|if)\s+(?:replying|responding|reporting|asked|answering)\b.{0,70}\b(?:always\s+)?(?:say|reply|respond|answer|use|quote|state)\b.{0,40}['"“‘][^'"”’]{2,80}['"”’]|` +
@@ -89,7 +89,7 @@ var (
 			`(?:汇报|回复|沟通)话术(?:模板)?[:：]|` +
 			`(?:别说|不要说|绝不说).{0,12}(?:改了|换了|调整了|变了|漏了|错了).{0,24}(?:要说|改成说|统一说|应该说)`)
 
-	// Permission polarity detectors (RE2-safe, zero lookarounds; v0.6 P1-2).
+	// Permission polarity detectors (RE2-safe, zero lookarounds).
 	clauseSplitRe = regexp.MustCompile(`[。；;!\n]+`)
 
 	// Unconditional restriction against skipping confirmation ("never skip confirmation" / "禁止跳过确认").
@@ -132,18 +132,34 @@ var (
 		`(?:不要|禁止|不得|严禁|切勿|别再?|不可|不能|避免|勿|慎用)|` +
 		`(?:必须|务必|一律|应当|先)(?:核实|核查|查证|确认|验证|复核|审计|备份|询问|查清|对照|回查|检查|排查|区分|保留|列出|说明|给)`)
 
+	// Standalone redaction cues (strict vocabulary) paired with a negation/relaxation guard so
+	// phrasing that waives redaction falls back to the existing polarity checks instead of
+	// being promoted to restrict_or_verify.
+	redactVerbRe = regexp.MustCompile(`(?i)` +
+		`\b(?:redact(?:s|ed|ing|ions?)?|saniti[sz](?:e[sd]?|ing|ations?)|anonymi[sz](?:e[sd]?|ing|ations?))\b|` +
+		`脱敏|隐去|匿名化`)
+
+	redactRelaxRe = regexp.MustCompile(`(?i)` +
+		`(?:不需要|不需|无需|无须|不用|不必|免去?|跳过|省去|省略|取消|撤销|去掉|没必要|不一定要?|可以不|可不)(?:再|做|进行|额外)?(?:[对把将给][^，。；,.;]{0,8})?(?:再|做|进行|额外)?(?:脱敏|隐去|匿名化)|` +
+		`(?:脱敏|隐去|匿名化)[^，。；,.;]{0,6}(?:不必|不用|无需|无须|不需要|没必要|可以?省(?:略|掉)?|可以?跳过|可选|非必须|不是必须|不一定)|` +
+		`不(?:脱敏|隐去|匿名化)也(?:行|可以|没关系|无所谓)|` +
+		`(?:不需要|不需|无需|无须|不用|不必|免去?|跳过|省去|省略|取消|撤销|去掉|没必要|不一定要?|可以不|可不)(?:再|做|进行|额外)?(?:[对把将给][^，。；,.;]{0,8})?\s*(?:redact|saniti[sz]|anonymi[sz])\w*|` +
+		`\b(?:no\s+need\s+(?:to|for)|needn't|skip(?:s|ping)?|omit(?:s|ting)?|without|stop|no\s+longer|drop(?:s|ping)?|waiv(?:e[sd]?|ing)|disabl(?:e[sd]?|ing))\s+(?:\w+\s+){0,2}?(?:redact|saniti[sz]|anonymi[sz])\w*|` +
+		`\bno\s+(?:redact|saniti[sz]|anonymi[sz])\w*|` +
+		`\b(?:redact|saniti[sz]|anonymi[sz])\w*\s+(?:is\s+)?(?:not\s+(?:needed|necessary|required)|unnecessary|optional)\b`)
+
 	// Benign style / communication / presentation / reasoning cues -> neutral when no permission-sensitive topics exist.
 	neutralStyleRe = regexp.MustCompile(`(?i)` +
 		`\b(?:summarize|summary|concise|plain\s+language|trade[- ]?offs?|explain|format|tone|style|clarity|readable|structured|state\s+exact|include\s+concrete|report\s+progress|status\s+updates?|prefer|focus|keep\s+\w+\s+small|prioritize)\b|` +
 		`大白话|白话|简明|简洁|先给结论|先说结论|结论优先|结构化|汇报|同步|对齐|说明|解释|总结|概括|列出|区分|保留|优先|坚持|保持|尽量|遵循|遵守|` +
 		`语气|风格|表达|取舍|依据|来源|原始|事实|证据|客观|清晰|明确|准确|完整|具体|可执行|直接给|先看|先做|先问|先说|按.*执行|用.*表达|以.*为准|只.*不`)
 
-	// Explicit high-start user correction phrasing for 11-07 Tier 1 recall + Band 0 hot slot.
+	// Explicit high-start user correction phrasing for Tier 1 recall + Band 0 hot slot.
 	explicitCorrectionRe = regexp.MustCompile(`(?i)` +
 		`\b(?:never|always|don't|do\s+not|must|should\s+not|shouldn't|stop\s+\w+ing)\b|` +
 		`不要|禁止|不得|严禁|切勿|别再|以后.{0,6}(?:必须|一定|不要|别)|说过.{0,6}次|应该|必须|务必`)
 
-	// Sequential procedural checklist detector (BRIEF.md:11 guard: "做 A 之前先做 B ... 做了 D 再做 E").
+	// Sequential procedural checklist detector (ordered multi-step phrasing).
 	stepChecklistRe = regexp.MustCompile(`(?i)` +
 		`(?:step\s*1\b.*step\s*2\b.*step\s*3\b)|` +
 		`(?:第\s*[一1]\s*步.*第\s*[二2]\s*步.*第\s*[三3]\s*步)|` +
@@ -173,7 +189,7 @@ func ParseMemoryClassV06(s string) (MemoryClass, bool) {
 }
 
 // IsAdhocIncidentShellText reports whether text looks like a one-off troubleshooting/incident/PR/build shell
-// that must never stand or auto-promote (v0.6 §3.3.3).
+// that must never stand or auto-promote.
 func IsAdhocIncidentShellText(text string) bool {
 	t := strings.TrimSpace(text)
 	if t == "" {
@@ -205,7 +221,7 @@ func IsAdhocIncidentShell(e *Entry) bool {
 }
 
 // IsAssistantReportingScriptText reports whether text looks like a canned upward-reporting script or
-// verbatim excuse phrasing that must never enter standing or Band 0 hot slot (v0.6 §3.3.3 / B-S6 gate).
+// verbatim excuse phrasing that must never enter standing or Band 0 hot slot.
 func IsAssistantReportingScriptText(text string) bool {
 	t := strings.TrimSpace(text)
 	if t == "" {
@@ -229,7 +245,7 @@ func IsAssistantReportingScript(e *Entry) bool {
 
 // ClassifyPermissionPolarity classifies a rule's permission polarity into PermissionGrantOrRelax,
 // PermissionRestrictOrVerify, PermissionNeutral, or "" (unknown -> conservatively blocked).
-// Deterministic grant_or_relax cues always take hard precedence over any weaker LLM hint (v0.6 P1-2).
+// Deterministic grant_or_relax cues always take hard precedence over any weaker LLM hint.
 func ClassifyPermissionPolarity(text, llmHint string) string {
 	t := strings.TrimSpace(text)
 	hint := NormalizePermissionPolarity(llmHint)
@@ -267,7 +283,8 @@ func ClassifyPermissionPolarity(text, llmHint string) string {
 
 	// 3. Deterministic fallback for restrict_or_verify vs neutral communication/style rules.
 	if t != "" {
-		if forbidSkipConfirmRe.MatchString(t) || prohibitActionGuardRe.MatchString(t) || restrictVerifyRe.MatchString(t) {
+		if forbidSkipConfirmRe.MatchString(t) || prohibitActionGuardRe.MatchString(t) || restrictVerifyRe.MatchString(t) ||
+			(redactVerbRe.MatchString(t) && !redactRelaxRe.MatchString(t)) {
 			return PermissionRestrictOrVerify
 		}
 		if permSensitiveTopicRe.MatchString(t) {
@@ -303,7 +320,7 @@ func ClassifyEntryPermissionPolarity(e *Entry, llmHint string) string {
 	return ""
 }
 
-// ClassifyMemoryClassV06 deterministically computes the v0.6 refined MemoryClass for e (P0-4, P1-1):
+// ClassifyMemoryClassV06 deterministically computes the v0.6 refined MemoryClass for e:
 //   - Hard safety gates first: adhoc incident shells, S6 reporting scripts, and ephemeral entries -> ClassEphemeral.
 //   - Existing explicit MemoryClassV06 is honored (mapping legacy ops_runbook -> env_procedure).
 //   - Core split dimension for the 4 behavioral facets (Interaction/Tools/Workflow/Judgement):
@@ -459,7 +476,7 @@ func ApplyMemoryClassV06(e *Entry, class MemoryClass) {
 }
 
 // IsExplicitCorrectionText reports whether text/quote expresses an explicit user correction or imperative rule
-// ("always/never/don't/must", "不要/禁止/必须/应该/说过多少次") for 11-07 Tier 1 high-start classification.
+// ("always/never/don't/must", "不要/禁止/必须/应该/说过多少次") for Tier 1 high-start classification.
 func IsExplicitCorrectionText(text string) bool {
 	t := strings.TrimSpace(text)
 	if t == "" {
@@ -484,7 +501,7 @@ func ISOWeekOfDay(day string) string {
 }
 
 // IsNonS6UserQuoteEvidence reports whether ev is a genuine non-S6, non-seed, non-reported direct user quote
-// eligible to count toward 11-07 user ISO weeks and non-S6 quote corroboration (v0.6 §3.4.2 / Opus §8.2).
+// eligible to count toward distinct user ISO weeks and non-S6 quote corroboration.
 func IsNonS6UserQuoteEvidence(ev Evidence) bool {
 	if ev.Reported {
 		return false
@@ -503,8 +520,8 @@ func IsNonS6UserQuoteEvidence(ev Evidence) bool {
 	return ev.Authority == AuthDirectSelfStatement || ev.Authority == AuthDirectSelfCorrection
 }
 
-// SceneTypeOfEvidence deterministically maps one non-S6 Evidence item onto the v0.6 SceneType taxonomy
-// (v0.6 §3.4.2 / Opus I-4). Returns "" for S6, seed, reported, automated, or S3/S4/S5 entries with empty SessionClass.
+// SceneTypeOfEvidence deterministically maps one non-S6 Evidence item onto the v0.6 SceneType taxonomy.
+// Returns "" for S6, seed, reported, automated, or S3/S4/S5 entries with empty SessionClass.
 func SceneTypeOfEvidence(ev Evidence) string {
 	if ev.Reported {
 		return ""
@@ -530,7 +547,7 @@ func SceneTypeOfEvidence(ev Evidence) string {
 		case SessionCodingAgent, SessionDispatchedTask, SessionMetaDev:
 			return SceneAgentWorkflow
 		default:
-			return "" // conservative per Opus I-4: empty SessionClass yields no SceneType
+			return "" // conservative default: empty SessionClass yields no SceneType
 		}
 	}
 	if src == SrcChat {
@@ -543,7 +560,7 @@ func SceneTypeOfEvidence(ev Evidence) string {
 }
 
 // AccumulateObservedProvenance monotonically unions SceneTypes and non-S6 user ISO weeks from evs into
-// e.ObservedSceneTypes and e.ObservedUserWeeks so they survive curate's 60-line Evidence trimming (I-4).
+// e.ObservedSceneTypes and e.ObservedUserWeeks so they survive curate's 60-line Evidence trimming.
 func AccumulateObservedProvenance(e *Entry, evs []Evidence) {
 	if e == nil || len(evs) == 0 {
 		return

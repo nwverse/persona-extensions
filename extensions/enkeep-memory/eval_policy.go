@@ -12,7 +12,7 @@ import (
 
 // addPromoteModeFlag registers -promote-mode on an offline evaluator or export command. The offline tools must
 // project the ledger under the same standing_auto_promote policy the running service uses, otherwise a hard-coded
-// shadow policy hides Scheme A promotions and Band 0 hot-slot rules that are live in active mode.
+// shadow policy hides automatic standing promotions and Band 0 hot-slot rules that are live in active mode.
 func addPromoteModeFlag(fs *flag.FlagSet) *string {
 	return fs.String("promote-mode", "", "standing auto-promotion policy for ledger exports: shadow | active (default: $"+curate.StandingAutoPromoteEnv+", else shadow)")
 }

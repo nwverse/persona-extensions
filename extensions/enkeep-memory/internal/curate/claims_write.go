@@ -14,7 +14,7 @@ import (
 
 // isExpiredRetired reports whether e is retired strictly due to valid-time
 // expiry or supersession (not deleted, not marked wrong, not merged away, not
-// a transitional W0 seed retirement, and carrying a valid-time end bound via
+// a settle-v2 migration retirement, and carrying a valid-time end bound via
 // ValidTo or Vt.T). Manual user retirements (Delete, MarkWrong, hypothesis
 // rejection, Merge, person split) never populate ValidTo or Vt.T.
 func isExpiredRetired(e *entry.Entry) bool {

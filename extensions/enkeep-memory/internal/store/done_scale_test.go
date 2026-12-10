@@ -11,14 +11,14 @@ import (
 	"testing"
 )
 
-// doneScaleN is the synthetic Done population used by the H1 memory evidence
-// (design §5.6: 150k Done records, the scale at which the old full-table AcquireDone
-// path threatened the 320 MiB soft limit and the 240 MiB HWM acceptance line).
+// doneScaleN is the synthetic Done population used by the memory scale test
+// (150k Done records, the scale at which the old full-table AcquireDone
+// path exceeded the 320 MiB soft limit and the 240 MiB HWM budget).
 const doneScaleN = 150000
 
-// writeScaleDoneIndex writes n synthetic English Done records in the production JSONL
+// writeScaleDoneIndex writes n synthetic English Done records in the runtime JSONL
 // shape to <tempdir>/done-index.jsonl and returns the directory and the keys in order.
-// The content is fully synthetic (no real chats, people or messages).
+// The content is fully synthetic.
 func writeScaleDoneIndex(t *testing.T, n int) (string, []string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -91,7 +91,7 @@ func procRSSBytes() (rss, hwm uint64) {
 
 func mb(b uint64) float64 { return float64(b) / (1024 * 1024) }
 
-// loadDoneFullMapLegacy is the pre-H1 AcquireDone hot-file loader: every JSONL record is
+// loadDoneFullMapLegacy is the legacy full-load AcquireDone hot-file loader: every JSONL record is
 // decoded into a map[string]*Done and kept live. It exists only as the comparison
 // baseline for the scale probe.
 func loadDoneFullMapLegacy(path string) (map[string]*Done, error) {
@@ -110,7 +110,7 @@ func loadDoneFullMapLegacy(path string) (map[string]*Done, error) {
 }
 
 // TestDoneIndex150kScale is the always-on scale correctness + bounded-heap test for the
-// H1 offset index. The strict memory thresholds apply to the non-race build; under -race
+// Done byte-offset index. The strict memory thresholds apply to the non-race build; under -race
 // the detector inflates allocations and the gate runs the non-race limit probes separately.
 func TestDoneIndex150kScale(t *testing.T) {
 	dir, keys := writeScaleDoneIndex(t, doneScaleN)
@@ -156,8 +156,8 @@ func TestDoneIndex150kScale(t *testing.T) {
 	if !raceEnabled {
 		// The index itself (key->span map) must stay well under a 96 MiB heap-inuse
 		// delta at 150k records — versus the full record map which decodes and retains
-		// every Done struct. The process-wide 240 MiB HWM red line is measured by the
-		// isolated DONE_SCALE_MODE probe (one phase per process) and recorded in the PR.
+		// every Done struct. The process-wide 240 MiB HWM budget is checked by the
+		// isolated DONE_SCALE_MODE probe (one phase per process).
 		if delta := afterIndexInuse - beforeInuse; delta > 96<<20 {
 			t.Fatalf("offset index heap-inuse delta = %.1f MiB, want < 96 MiB", mb(delta))
 		}
@@ -170,7 +170,7 @@ func TestDoneIndex150kScale(t *testing.T) {
 //	DONE_SCALE_MODE=old go test -run '^TestDoneIndex150kMemoryProbe$' -v ./internal/store/
 //	DONE_SCALE_MODE=new go test -run '^TestDoneIndex150kMemoryProbe$' -v ./internal/store/
 //
-// It prints a machine-readable DONE_SCALE_RESULT line used in the PR evidence.
+// It prints a machine-readable DONE_SCALE_RESULT line for scale verification.
 func TestDoneIndex150kMemoryProbe(t *testing.T) {
 	mode := os.Getenv("DONE_SCALE_MODE")
 	if mode == "" {

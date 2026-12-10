@@ -7,8 +7,8 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 )
 
-// userMsgs counts only the user's words (design v2 §4.2): a session Persona started, a relay and a probe are not
-// the user's; pasted material is taken out; a relayed quote counts once, and only when the ledger has it by the user.
+// userMsgs counts only direct user messages; sessions started by Persona, relays, and probes are excluded,
+// pasted material is taken out, and a relayed quote counts once only when the ledger verifies it.
 func TestUserMsgsByRelay(t *testing.T) {
 	day := time.Date(2026, 3, 14, 0, 0, 0, 0, time.UTC)
 	at := day.Add(10 * time.Hour)
@@ -17,11 +17,11 @@ func TestUserMsgsByRelay(t *testing.T) {
 		{Seq: 2, At: at, Kind: kUser, Text: "不是这个文件"},
 		{Seq: 3, At: at, Kind: kUser, Text: "部署验证：请只回复 OK，不要调用任何工具。"},
 		{Seq: 4, At: at, Kind: kUser, Text: "<pasted_content id=\"p\">占位日志</pasted_content id=\"p\">"},
-		{Seq: 5, At: at, Kind: kUser, Text: "（占位主管经主对话转）## 用户原话\n- 「以后先浇花再出门」"},
+		{Seq: 5, At: at, Kind: kUser, Text: "（经主对话转）## 用户原话\n- 「以后先浇花再出门」"},
 	}}
 	task := &session{Session: hubapi.Session{ID: "task", ByPersona: true}, Ref: "agents/m/task", start: day, end: day.AddDate(0, 0, 1), Items: []hubapi.Item{
 		{Seq: 1, At: at, Kind: kUser, Text: "## 用户原话\n- 「果酱只放冰糖」\n把占位服务升级"},
-		{Seq: 2, At: at, Kind: kUser, Text: "主管：继续，按计划做"},
+		{Seq: 2, At: at, Kind: kUser, Text: "Coordinator: continue with the synthetic plan"},
 	}}
 	g := &gathered{Sessions: []*session{own, task}}
 	ms := g.userMsgs()

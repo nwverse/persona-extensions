@@ -16,38 +16,33 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
-)
-
-// Hub handshake capability identifiers advertising wire applicability support
-// in wire.HubInfo.Capabilities.
-const (
-	// HubCapMemoryApplicability indicates the Hub accepts optional where/who/when
-	// applicability blocks on memory.entries items using opaque place IDs and
-	// per-dimension validation fallback.
-	HubCapMemoryApplicability = "memory_applicability"
-	// HubCapMemoryApplicabilityReincluded indicates the Hub evaluates
-	// where.reincluded alongside where.excluded.
-	HubCapMemoryApplicabilityReincluded = "memory_applicability_reincluded"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // HubSupportsWireApplicability reports whether the Hub advertised the
 // memory_applicability capability during initialize.
 func HubSupportsWireApplicability(caps []string) bool {
-	return slices.Contains(caps, HubCapMemoryApplicability)
+	return slices.Contains(caps, wire.HubCapabilityMemoryApplicability)
 }
 
 // HubSupportsWireReincluded reports whether the Hub advertised the
 // memory_applicability_reincluded capability during initialize.
 func HubSupportsWireReincluded(caps []string) bool {
-	return slices.Contains(caps, HubCapMemoryApplicabilityReincluded)
+	return slices.Contains(caps, wire.HubCapabilityMemoryApplicabilityReincluded)
+}
+
+// HubSupportsAssistantSessionPlaces reports whether the Hub advertised the
+// assistant_session_places capability during initialize.
+func HubSupportsAssistantSessionPlaces(caps []string) bool {
+	return slices.Contains(caps, wire.HubCapabilityAssistantSessionPlaces)
 }
 
 // Wire applicability audit thresholds and Hub memory.entries validation bounds:
 //   - where.mode / who.mode / when.mode: closed enum {limited, any, unstated}
 //   - where.places / where.excluded / where.reincluded: each len <= 32
 //   - place.kind: closed enum {system, space, project, task}
-//   - place.id: opaque string; valid UTF-8, no control characters, non-empty
-//     after trim/collapse-whitespace/lowercase normalization, 1..128 runes
+//   - place.id: opaque string; valid UTF-8, 1..128 runes, at least one
+//     non-whitespace character, and no Unicode control characters (Cc)
 //   - place.name: utf8.RuneCountInString <= 128
 //   - who.executors: len <= 4, each in closed enum {main, leader, worker, background}
 //   - when.start / when.end.date: empty or real calendar date matching YYYY, YYYY-MM, or YYYY-MM-DD
@@ -157,6 +152,13 @@ type WireApplicabilityAudit struct {
 	UnreadableClaims        map[string]int `json:"unreadable_claims,omitempty"`
 	Inexact                 map[string]int `json:"inexact,omitempty"`
 	Violations              map[string]int `json:"violations,omitempty"`
+	AlignedExact            int            `json:"aligned_exact,omitempty"`
+	AlignedCoarsened        int            `json:"aligned_coarsened,omitempty"`
+	AlignedCoarsenedReasons map[string]int `json:"aligned_coarsened_reasons,omitempty"`
+	AlignedDegraded         int            `json:"aligned_degraded,omitempty"`
+	AlignedNoSend           int            `json:"aligned_no_send,omitempty"`
+	AlignedNoSendIDs        []string       `json:"aligned_no_send_ids,omitempty"`
+	AlignedUnalignedAgents  int            `json:"aligned_unaligned_agent_sessions,omitempty"`
 }
 
 func (a *WireApplicabilityAudit) recordNoSend(entryID, reason string) {
@@ -198,6 +200,27 @@ func (a *WireApplicabilityAudit) recordUserExclusionsOver32(entryID string) {
 	if id != "" && !slices.Contains(a.UserExclusionsOver32IDs, id) {
 		a.UserExclusionsOver32IDs = append(a.UserExclusionsOver32IDs, id)
 	}
+}
+
+func (a *WireApplicabilityAudit) recordAlignedNoSend(entryID string) {
+	if a == nil {
+		return
+	}
+	a.AlignedNoSend++
+	id := strings.TrimSpace(entryID)
+	if id != "" && !slices.Contains(a.AlignedNoSendIDs, id) {
+		a.AlignedNoSendIDs = append(a.AlignedNoSendIDs, id)
+	}
+}
+
+func (a *WireApplicabilityAudit) addAlignedCoarsenedReason(reason string) {
+	if a == nil || reason == "" {
+		return
+	}
+	if a.AlignedCoarsenedReasons == nil {
+		a.AlignedCoarsenedReasons = make(map[string]int)
+	}
+	a.AlignedCoarsenedReasons[reason]++
 }
 
 func (a *WireApplicabilityAudit) addDegraded(reason string) {
@@ -317,6 +340,16 @@ func (a *WireApplicabilityAudit) FormatStatusSummary() string {
 	if a.SystemMappingMismatch > 0 {
 		parts = append(parts, fmt.Sprintf("system_mapping_mismatch=%d", a.SystemMappingMismatch))
 	}
+	if a.AlignedExact > 0 || a.AlignedCoarsened > 0 || a.AlignedDegraded > 0 || a.AlignedNoSend > 0 {
+		parts = append(parts, fmt.Sprintf("aligned={exact:%d,coarsened:%d,degraded:%d,no_send:%d}",
+			a.AlignedExact, a.AlignedCoarsened, a.AlignedDegraded, a.AlignedNoSend))
+	}
+	if s := formatAuditCountMap(a.AlignedCoarsenedReasons); s != "" {
+		parts = append(parts, "aligned_coarsened_reasons="+s)
+	}
+	if a.AlignedUnalignedAgents > 0 {
+		parts = append(parts, fmt.Sprintf("aligned_unaligned_agent_sessions=%d", a.AlignedUnalignedAgents))
+	}
 	if s := formatAuditCountMap(a.NoSendReasons); s != "" {
 		parts = append(parts, "no_send_reasons="+s)
 	}
@@ -328,6 +361,9 @@ func (a *WireApplicabilityAudit) FormatStatusSummary() string {
 	}
 	if len(a.NoSendIDs) > 0 {
 		parts = append(parts, "no_send_ids=["+strings.Join(a.NoSendIDs, ",")+"]")
+	}
+	if len(a.AlignedNoSendIDs) > 0 {
+		parts = append(parts, "aligned_no_send_ids=["+strings.Join(a.AlignedNoSendIDs, ",")+"]")
 	}
 	if len(a.UserExclusionsOver32IDs) > 0 {
 		parts = append(parts, "user_exclusions_over_32_ids=["+strings.Join(a.UserExclusionsOver32IDs, ",")+"]")
@@ -398,6 +434,15 @@ func (a *WireApplicabilityAudit) Clone() WireApplicabilityAudit {
 			out.Violations[k] = v
 		}
 	}
+	if len(a.AlignedCoarsenedReasons) > 0 {
+		out.AlignedCoarsenedReasons = make(map[string]int, len(a.AlignedCoarsenedReasons))
+		for k, v := range a.AlignedCoarsenedReasons {
+			out.AlignedCoarsenedReasons[k] = v
+		}
+	}
+	if len(a.AlignedNoSendIDs) > 0 {
+		out.AlignedNoSendIDs = slices.Clone(a.AlignedNoSendIDs)
+	}
 	return out
 }
 
@@ -458,6 +503,22 @@ func (a *WireApplicabilityAudit) Merge(other *WireApplicabilityAudit) {
 		}
 		a.Violations[k] += v
 	}
+	a.AlignedExact += other.AlignedExact
+	a.AlignedCoarsened += other.AlignedCoarsened
+	for k, v := range other.AlignedCoarsenedReasons {
+		if a.AlignedCoarsenedReasons == nil {
+			a.AlignedCoarsenedReasons = make(map[string]int)
+		}
+		a.AlignedCoarsenedReasons[k] += v
+	}
+	a.AlignedDegraded += other.AlignedDegraded
+	a.AlignedNoSend += other.AlignedNoSend
+	a.AlignedUnalignedAgents += other.AlignedUnalignedAgents
+	for _, id := range other.AlignedNoSendIDs {
+		if id != "" && !slices.Contains(a.AlignedNoSendIDs, id) {
+			a.AlignedNoSendIDs = append(a.AlignedNoSendIDs, id)
+		}
+	}
 }
 
 // WireFoldOptions configures how entries are folded into the Hub's optional
@@ -466,7 +527,7 @@ type WireFoldOptions struct {
 	// Now is the evaluation day (YYYY-MM-DD) passed to settle.FoldForWire.
 	Now string
 	// HubReincluded mirrors settle.FoldForWire's hubReincluded parameter.
-	// Driven by HubCapMemoryApplicabilityReincluded; false by default.
+	// Driven by wire.HubCapabilityMemoryApplicabilityReincluded; false by default.
 	HubReincluded bool
 	// ExpectedHubSystemID, when non-empty, is compared against settle.HubSystemPersona.
 	// A mismatch is counted under SystemMappingMismatch; entries carrying exclusions
@@ -486,6 +547,9 @@ type WireFoldOptions struct {
 	// ReaderKey optionally identifies a deterministic non-nil Reader in the
 	// poolRoomView cache key so multi-page snapshot reads reuse one pool build.
 	ReaderKey string
+	// PlaceIndex optionally supplies the immutable deterministic coordinate
+	// alignment index for AlignWireWhereForHub (zero RPCs on hot path).
+	PlaceIndex *WirePlaceIndex
 	// UnifiedLine reports whether the caller already formats per-group deadlines
 	// through exitline (so the non-unified deadlines clause append does not run).
 	UnifiedLine bool
@@ -515,7 +579,7 @@ func CheckWireSystemMapping(expectedHubSystemID string) bool {
 
 // wireApplicabilityCacheKey returns "" when wire applicability is disabled so
 // off-mode pool cache keys stay identical to the legacy path.
-func wireApplicabilityCacheKey(enabled, hubReincluded, unifiedLine bool, expectedSystemID string, base WireReadingBase, readerKey string) string {
+func wireApplicabilityCacheKey(enabled, hubReincluded, unifiedLine bool, expectedSystemID string, base WireReadingBase, readerKey string, placeIndexVersion string) string {
 	if !enabled {
 		return ""
 	}
@@ -536,6 +600,7 @@ func wireApplicabilityCacheKey(enabled, hubReincluded, unifiedLine bool, expecte
 	}
 	writeStr(strings.ToLower(strings.TrimSpace(expectedSystemID)))
 	writeStr(readerKey)
+	writeStr(placeIndexVersion)
 	for _, p := range base.KnownProjects {
 		writeStr("kp:" + p)
 	}
@@ -597,7 +662,7 @@ func WireEndDateInclusive(raw string) (inclusive string, underflow bool, ok bool
 	return prev.Format("2006-01-02"), false, true
 }
 
-func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, opts WireFoldOptions, audit *WireApplicabilityAudit, recordReadingFallback bool) WireFoldResult {
+func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, backing []*entry.Entry, opts WireFoldOptions, audit *WireApplicabilityAudit, recordReadingFallback bool) WireFoldResult {
 	id := strings.TrimSpace(entryID)
 	if id == "" {
 		id = strings.TrimSpace(r.ID)
@@ -609,10 +674,52 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 		}
 	}
 	w := settle.FoldForWire(r, corrections, opts.Now, opts.HubReincluded)
-	return finalizeFoldedWire(id, r, corrections, w, opts, audit)
+	exclDropUserGrade := false
+	if !w.NoSend && len(w.Violations) == 0 && slices.Contains(w.Inexact, settle.FoldInexactExclusionDrop) {
+		exclDropUserGrade = droppedPlaceExclusionIsUserGrade(r, corrections, opts, w)
+	}
+	return finalizeFoldedWireWithContext(id, r, corrections, w, backing, exclDropUserGrade, opts, audit)
 }
 
-func finalizeFoldedWire(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, w settle.WireApplicability, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
+// droppedPlaceExclusionIsUserGrade reports whether a FoldInexactExclusionDrop
+// notice from settle.FoldForWire dropped at least one user-grade place
+// exclusion (rather than purely reading-grade exclusions). Runs only on the
+// rare path where FoldInexactExclusionDrop is present.
+func droppedPlaceExclusionIsUserGrade(r settle.ClaimsReading, corrections []settle.ClaimsCorrection, opts WireFoldOptions, folded settle.WireApplicability) bool {
+	if len(corrections) == 0 {
+		// Without raw corrections we cannot distinguish grade; conservatively
+		// treat as user-grade so user exclusions are never silently dropped.
+		return true
+	}
+	var userOnly []settle.ClaimsCorrection
+	for _, c := range corrections {
+		if !c.Reading {
+			userOnly = append(userOnly, c)
+		}
+	}
+	if len(userOnly) == 0 {
+		return false
+	}
+	wUser := settle.FoldForWire(r, userOnly, opts.Now, opts.HubReincluded)
+	if wUser.NoSend || slices.Contains(wUser.Inexact, settle.FoldInexactExclusionDrop) {
+		return true
+	}
+	if len(wUser.Where.Excluded) == 0 {
+		return false
+	}
+	surviving := make(map[string]bool, len(folded.Where.Excluded))
+	for _, ex := range folded.Where.Excluded {
+		surviving[wirePlaceKey(ex)] = true
+	}
+	for _, uex := range wUser.Where.Excluded {
+		if !surviving[wirePlaceKey(uex)] {
+			return true
+		}
+	}
+	return false
+}
+
+func finalizeFoldedWireWithContext(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, w settle.WireApplicability, backing []*entry.Entry, exclDropUserGrade bool, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
 	if audit != nil {
 		for _, reason := range w.Inexact {
 			audit.addInexact(reason)
@@ -651,6 +758,7 @@ func finalizeFoldedWire(id string, r settle.ClaimsReading, corrections []settle.
 	where := cloneWireWhere(w.Where)
 	who := cloneWireWho(w.Who)
 	when := cloneWireWhen(w.When)
+	meta := newWireWhereGradeMeta(w)
 
 	// Convert exclusive valid-time end date into the Hub's inclusive end date at
 	// the wire boundary without modifying settle.FoldForWire. Underflow and
@@ -679,26 +787,36 @@ func finalizeFoldedWire(id string, r settle.ClaimsReading, corrections []settle.
 		when.End.Date = inc
 	}
 
-	var extraWhereReasons []string
+	var issues wireWhereIssues
+	alignedRan := false
+	var alignStats wireAlignStats
+	if opts.PlaceIndex != nil {
+		alignedRan = true
+		where, meta, issues, alignStats = alignWireWhereForHub(where, meta, backing, opts.PlaceIndex)
+	}
+	if alignedRan && alignStats.unalignedAgentSession && audit != nil {
+		audit.AlignedUnalignedAgents++
+	}
+
 	if !CheckWireSystemMapping(opts.ExpectedHubSystemID) {
 		if audit != nil {
 			audit.SystemMappingMismatch++
 		}
-		extraWhereReasons = append(extraWhereReasons, WireDegradeSystemMapping)
+		issues.addWholeReason(WireDegradeSystemMapping, false)
 	}
-	var droppedExclusionReasons []string
 	if slices.Contains(w.Inexact, settle.FoldInexactExclusionDrop) {
-		droppedExclusionReasons = append(droppedExclusionReasons, WireNoSendExclusionNotExpressible)
+		if exclDropUserGrade {
+			issues.droppedUserExclusions = append(issues.droppedUserExclusions, WireNoSendExclusionNotExpressible)
+		} else {
+			issues.droppedReadingExclusions = append(issues.droppedReadingExclusions, WireDegradeReadingExclusionNotExpressible)
+		}
 	}
 	if slices.Contains(w.Inexact, settle.FoldInexactActorExclusion) {
-		droppedExclusionReasons = append(droppedExclusionReasons, WireNoSendActorExclusionNotExpressible)
+		issues.droppedUserExclusions = append(issues.droppedUserExclusions, WireNoSendActorExclusionNotExpressible)
 	}
 
-	_, _, whenPreErrs := ValidateWireTripleForHub(nil, nil, when)
-	whenDegraded := len(whenPreErrs) > 0
-
-	var guardNoSend, degraded bool
-	where, who, when, guardNoSend, degraded = applyWireBoundaryGuard(id, where, who, when, extraWhereReasons, droppedExclusionReasons, audit)
+	var guardNoSend, degraded, alignDegraded, whenDegraded bool
+	where, who, when, guardNoSend, degraded, alignDegraded, whenDegraded = applyWireBoundaryGuardWithMeta(id, where, who, when, meta, issues, audit)
 	if guardNoSend {
 		return WireFoldResult{
 			NoSend: true,
@@ -737,6 +855,11 @@ func finalizeFoldedWire(id string, r settle.ClaimsReading, corrections []settle.
 		if len(unenforced) > 0 {
 			if audit != nil {
 				audit.recordNoSendReasons(id, unenforced...)
+				if alignedRan && alignDegraded &&
+					(slices.Contains(unenforced, settle.UserPartialExclusionWhere) ||
+						slices.Contains(unenforced, settle.SeedLimitedScopeWhere)) {
+					audit.recordAlignedNoSend(id)
+				}
 			}
 			return WireFoldResult{
 				NoSend: true,
@@ -773,6 +896,19 @@ func finalizeFoldedWire(id string, r settle.ClaimsReading, corrections []settle.
 	if degraded && audit != nil {
 		audit.DegradedEntries++
 	}
+	if alignedRan && audit != nil {
+		switch {
+		case alignDegraded:
+			audit.AlignedDegraded++
+		case alignStats.coarsened:
+			audit.AlignedCoarsened++
+			for _, reason := range alignStats.coarsenedReasons {
+				audit.addAlignedCoarsenedReason(reason)
+			}
+		default:
+			audit.AlignedExact++
+		}
+	}
 	if audit != nil {
 		audit.Attached++
 	}
@@ -786,63 +922,487 @@ func finalizeFoldedWire(id string, r settle.ClaimsReading, corrections []settle.
 	}
 }
 
-// resolveWireWhereIssue is the single wire-boundary disposal function for all
-// where-dimension failures and non-expressible dropped exclusions (Hub bounds
-// or ID validation, places or reincluded over 32, system-mapping mismatch,
-// dropped place exclusions, dropped user-grade actor exclusions, and future
-// node-ID alignment failures).
-//
-// If the entry carries active exclusions (len(where.Excluded) > 0) or folding
-// dropped a non-expressible exclusion (len(droppedExclusionReasons) > 0), the
-// whole entry is omitted (noSend=true) with reason counts and omitted entry ID
-// recorded so exclusions are never silently widened. Only entries without active
-// or dropped exclusions degrade where to explicit {"mode":"unstated"}.
-func resolveWireWhereIssue(entryID string, where *settle.WireWhere, reasons []string, droppedExclusionReasons []string, audit *WireApplicabilityAudit) (*settle.WireWhere, bool, bool) {
-	if len(reasons) == 0 && len(droppedExclusionReasons) == 0 {
-		return where, false, false
+func dropWireExcludedKeys(where *settle.WireWhere, meta *wireWhereGradeMeta, dropKeys map[string]bool) {
+	if where == nil || len(dropKeys) == 0 {
+		return
 	}
-	hasActiveExclusion := where != nil && len(where.Excluded) > 0
-	if hasActiveExclusion || len(droppedExclusionReasons) > 0 {
-		if audit != nil {
-			var noSendReasons []string
-			for _, r := range droppedExclusionReasons {
-				if r != "" && !slices.Contains(noSendReasons, r) {
-					noSendReasons = append(noSendReasons, r)
+	if len(where.Excluded) > 0 {
+		kept := where.Excluded[:0]
+		for _, x := range where.Excluded {
+			xk := wirePlaceKey(x)
+			if dropKeys[xk] {
+				if meta != nil && meta.readingExcluded != nil {
+					delete(meta.readingExcluded, xk)
+				}
+				continue
+			}
+			kept = append(kept, x)
+		}
+		if len(kept) == 0 {
+			where.Excluded = nil
+		} else {
+			where.Excluded = kept
+		}
+	}
+	if len(where.Reincluded) == 0 {
+		return
+	}
+	if len(where.Excluded) == 0 {
+		where.Reincluded = nil
+		if meta != nil {
+			meta.readingReincluded = nil
+			meta.reincludedParents = nil
+		}
+		return
+	}
+	keptReinc := where.Reincluded[:0]
+	for _, r := range where.Reincluded {
+		rk := wirePlaceKey(r)
+		if meta != nil && len(meta.reincludedParents[rk]) > 0 {
+			orig := meta.reincludedParents[rk]
+			surv := make([]string, 0, len(orig))
+			for _, pk := range orig {
+				if !dropKeys[pk] {
+					surv = append(surv, pk)
 				}
 			}
-			if len(reasons) > 0 {
-				noSendReasons = append(noSendReasons, WireNoSendExcludedWhereBounds)
+			if len(surv) == 0 {
+				delete(meta.reincludedParents, rk)
+				if meta.readingReincluded != nil {
+					delete(meta.readingReincluded, rk)
+				}
+				continue // drop orphan reincluded node
 			}
-			if len(noSendReasons) == 0 {
-				noSendReasons = append(noSendReasons, WireNoSendExcludedWhereBounds)
-			}
-			audit.recordNoSendReasons(entryID, noSendReasons...)
+			meta.reincludedParents[rk] = surv
 		}
-		return nil, true, false
+		keptReinc = append(keptReinc, r)
 	}
-	if audit != nil {
-		for _, reason := range reasons {
-			audit.addDegraded(reason)
-		}
+	if len(keptReinc) == 0 {
+		where.Reincluded = nil
+	} else {
+		where.Reincluded = keptReinc
 	}
-	return &settle.WireWhere{Mode: settle.WireModeUnstated}, false, true
 }
 
-// applyWireBoundaryGuard runs the Hub applicability validator and dispatches
-// all where-dimension issues and dropped-exclusion checks through
-// resolveWireWhereIssue. Failing who or when dimensions are degraded
-// independently to explicit mode "unstated".
-func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, extraWhereReasons []string, droppedExclusionReasons []string, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool, bool) {
-	whereReasons, whoReasons, whenReasons := ValidateWireTripleForHub(where, who, when)
-	for _, r := range extraWhereReasons {
-		if r != "" && !slices.Contains(whereReasons, r) {
-			whereReasons = append(whereReasons, r)
+func dropWireReincludedKeys(where *settle.WireWhere, meta *wireWhereGradeMeta, dropKeys map[string]bool) {
+	if where == nil || len(dropKeys) == 0 || len(where.Reincluded) == 0 {
+		return
+	}
+	kept := where.Reincluded[:0]
+	for _, r := range where.Reincluded {
+		rk := wirePlaceKey(r)
+		if dropKeys[rk] {
+			if meta != nil {
+				if meta.readingReincluded != nil {
+					delete(meta.readingReincluded, rk)
+				}
+				if meta.reincludedParents != nil {
+					delete(meta.reincludedParents, rk)
+				}
+			}
+			continue
+		}
+		kept = append(kept, r)
+	}
+	if len(kept) == 0 {
+		where.Reincluded = nil
+	} else {
+		where.Reincluded = kept
+	}
+}
+
+func survivingWireKeySet(places []settle.WirePlace) map[string]bool {
+	if len(places) == 0 {
+		return nil
+	}
+	m := make(map[string]bool, len(places))
+	for _, p := range places {
+		m[wirePlaceKey(p)] = true
+	}
+	return m
+}
+
+func whereHasUserGradeExclusion(where *settle.WireWhere, meta wireWhereGradeMeta) bool {
+	if where == nil {
+		return false
+	}
+	for _, x := range where.Excluded {
+		if !meta.isReadingExcluded(wirePlaceKey(x)) {
+			return true
 		}
 	}
-	var whereNoSend, whereDegraded bool
-	where, whereNoSend, whereDegraded = resolveWireWhereIssue(entryID, where, whereReasons, droppedExclusionReasons, audit)
+	return false
+}
+
+// resolveWireWhereIssue is the single wire-boundary disposal function for all
+// where-dimension failures from both Hub pre-check validation and node-ID
+// alignment (bounds/opaque ID validation, places or reincluded over 32,
+// system-mapping mismatch, dropped non-expressible exclusions, unaligned
+// nodes, and many-to-one cross-set collisions).
+//
+// Grade invariant: user-grade exclusions and reinclusions are never broken
+// (any failing user-grade node, dropped user-grade exclusion, user x user
+// collision, or whole-where failure while carrying surviving user-grade
+// exclusions omits the entry whole with ID only). Reading-grade failures widen
+// cleanly (dropping failing reading-grade nodes and any orphaned reincluded
+// nodes, or dropping reading-grade exclusions alongside whole-where unstated
+// degradation) so the entry still emits.
+func resolveWireWhereIssue(entryID string, where *settle.WireWhere, meta wireWhereGradeMeta, issues wireWhereIssues, audit *WireApplicabilityAudit) (*settle.WireWhere, bool, bool, bool) {
+	hasCapOverflow := where != nil && (len(where.Excluded) > wirePlacesMax || len(where.Reincluded) > wirePlacesMax)
+	if issues.empty() && !hasCapOverflow {
+		return where, false, false, false
+	}
+	degraded := false
+	alignDegraded := false
+
+	// Step A: dropped non-expressible exclusions from FoldForWire.
+	if len(issues.droppedUserExclusions) > 0 {
+		if audit != nil {
+			audit.recordNoSendReasons(entryID, issues.droppedUserExclusions...)
+		}
+		return nil, true, false, false
+	}
+	if len(issues.droppedReadingExclusions) > 0 {
+		degraded = true
+		if audit != nil {
+			for _, reason := range issues.droppedReadingExclusions {
+				audit.addDegraded(reason)
+			}
+		}
+	}
+
+	// Step B: individual failing nodes in where.Excluded (alignment or Hub pre-check).
+	if len(issues.badExcluded) > 0 && where != nil && len(where.Excluded) > 0 {
+		exclKeys := survivingWireKeySet(where.Excluded)
+		var userReasons []string
+		anyAlignNoSend := false
+		dropReading := make(map[string]bool)
+		var readingDropReasons []string
+		for _, f := range issues.badExcluded {
+			if !exclKeys[f.key] {
+				continue
+			}
+			if !meta.isReadingExcluded(f.key) {
+				r := f.reason
+				if r == "" {
+					r = WireNoSendExcludedWhereBounds
+				}
+				if !slices.Contains(userReasons, r) {
+					userReasons = append(userReasons, r)
+				}
+				if f.fromAlign {
+					anyAlignNoSend = true
+				}
+				continue
+			}
+			dropReading[f.key] = true
+			if f.fromAlign {
+				alignDegraded = true
+				if !slices.Contains(readingDropReasons, WireDegradeUnalignedReadingExclusionDropped) {
+					readingDropReasons = append(readingDropReasons, WireDegradeUnalignedReadingExclusionDropped)
+				}
+			} else if !slices.Contains(readingDropReasons, WireDegradeReadingExclusionBoundsDropped) {
+				readingDropReasons = append(readingDropReasons, WireDegradeReadingExclusionBoundsDropped)
+			}
+		}
+		if len(userReasons) > 0 {
+			if audit != nil {
+				audit.recordNoSendReasons(entryID, userReasons...)
+				if anyAlignNoSend {
+					audit.recordAlignedNoSend(entryID)
+				}
+			}
+			return nil, true, false, false
+		}
+		if len(dropReading) > 0 {
+			dropWireExcludedKeys(where, &meta, dropReading)
+			degraded = true
+			if audit != nil {
+				for _, r := range readingDropReasons {
+					audit.addDegraded(r)
+				}
+			}
+		}
+	}
+
+	// Step C: individual failing nodes in where.Reincluded (alignment or Hub pre-check).
+	if len(issues.badReincluded) > 0 && where != nil && len(where.Reincluded) > 0 {
+		reincKeys := survivingWireKeySet(where.Reincluded)
+		var userReasons []string
+		anyAlignNoSend := false
+		var readingFailures []wireNodeFailure
+		for _, f := range issues.badReincluded {
+			if !reincKeys[f.key] {
+				continue
+			}
+			if !meta.isReadingReincluded(f.key) {
+				r := f.reason
+				if r == "" {
+					r = WireNoSendExcludedWhereBounds
+				}
+				if !slices.Contains(userReasons, r) {
+					userReasons = append(userReasons, r)
+				}
+				if f.fromAlign {
+					anyAlignNoSend = true
+				}
+				continue
+			}
+			readingFailures = append(readingFailures, f)
+		}
+		if len(userReasons) > 0 {
+			if audit != nil {
+				audit.recordNoSendReasons(entryID, userReasons...)
+				if anyAlignNoSend {
+					audit.recordAlignedNoSend(entryID)
+				}
+			}
+			return nil, true, false, false
+		}
+		if len(readingFailures) > 0 {
+			exclKeys := survivingWireKeySet(where.Excluded)
+			dropReinc := make(map[string]bool, len(readingFailures))
+			dropReadingParents := make(map[string]bool)
+			var readingDropReasons []string
+			for _, f := range readingFailures {
+				dropReinc[f.key] = true
+				var survParents []string
+				for _, pk := range meta.reincludedParents[f.key] {
+					if exclKeys[pk] {
+						survParents = append(survParents, pk)
+					}
+				}
+				allReadingParents := len(survParents) > 0
+				for _, pk := range survParents {
+					if !meta.isReadingExcluded(pk) {
+						allReadingParents = false
+						break
+					}
+				}
+				if allReadingParents {
+					for _, pk := range survParents {
+						dropReadingParents[pk] = true
+					}
+				}
+				if f.fromAlign {
+					alignDegraded = true
+					if !slices.Contains(readingDropReasons, WireDegradeUnalignedReadingReincludedDropped) {
+						readingDropReasons = append(readingDropReasons, WireDegradeUnalignedReadingReincludedDropped)
+					}
+				} else if !slices.Contains(readingDropReasons, WireDegradeReadingReincludedBoundsDropped) {
+					readingDropReasons = append(readingDropReasons, WireDegradeReadingReincludedBoundsDropped)
+				}
+			}
+			dropWireReincludedKeys(where, &meta, dropReinc)
+			if len(dropReadingParents) > 0 {
+				dropWireExcludedKeys(where, &meta, dropReadingParents)
+			}
+			degraded = true
+			if audit != nil {
+				for _, r := range readingDropReasons {
+					audit.addDegraded(r)
+				}
+			}
+		}
+	}
+
+	// Step D: cross-set alignment collisions (same normalized (kind, id) in
+	// both where.Excluded and where.Reincluded).
+	if len(issues.collisions) > 0 && where != nil && len(where.Excluded) > 0 && len(where.Reincluded) > 0 {
+		for _, ck := range issues.collisions {
+			exclKeys := survivingWireKeySet(where.Excluded)
+			reincKeys := survivingWireKeySet(where.Reincluded)
+			if !exclKeys[ck] || !reincKeys[ck] {
+				continue
+			}
+			xReading := meta.isReadingExcluded(ck)
+			rReading := meta.isReadingReincluded(ck)
+			switch {
+			case !xReading && !rReading:
+				// User exclusion x user reinclusion: omitting whole preserves both.
+				if audit != nil {
+					audit.recordNoSendReasons(entryID, WireNoSendAlignCollisionUser)
+					audit.recordAlignedNoSend(entryID)
+				}
+				return nil, true, false, false
+			case !xReading && rReading:
+				// User exclusion wins over reading-grade reinclusion.
+				dropWireReincludedKeys(where, &meta, map[string]bool{ck: true})
+			case xReading && !rReading:
+				// User reinclusion wins over reading-grade exclusion (orphan cleanup
+				// also drops ck from Reincluded if no other parent exclusion remains).
+				dropWireExcludedKeys(where, &meta, map[string]bool{ck: true})
+			default:
+				// Reading x reading: widen by dropping both.
+				dropWireReincludedKeys(where, &meta, map[string]bool{ck: true})
+				dropWireExcludedKeys(where, &meta, map[string]bool{ck: true})
+			}
+			degraded = true
+			alignDegraded = true
+			if audit != nil {
+				audit.addDegraded(WireDegradeAlignCollisionReadingDropped)
+			}
+		}
+	}
+
+	// Step E: enforce Hub <= 32 cap on surviving Excluded and Reincluded.
+	if where != nil && len(where.Excluded) > wirePlacesMax {
+		dropReading := make(map[string]bool)
+		remaining := len(where.Excluded)
+		for i := len(where.Excluded) - 1; i >= 0 && remaining > wirePlacesMax; i-- {
+			xk := wirePlaceKey(where.Excluded[i])
+			if meta.isReadingExcluded(xk) {
+				dropReading[xk] = true
+				remaining--
+			}
+		}
+		if len(dropReading) > 0 {
+			dropWireExcludedKeys(where, &meta, dropReading)
+			degraded = true
+			if audit != nil {
+				audit.addDegraded(WireDegradeReadingExclusionBoundsDropped)
+			}
+		}
+		if len(where.Excluded) > wirePlacesMax {
+			if audit != nil {
+				audit.recordNoSendReasons(entryID, WireNoSendExcludedWhereBounds)
+			}
+			return nil, true, false, false
+		}
+	}
+	if where != nil && len(where.Reincluded) > wirePlacesMax {
+		dropReinc := make(map[string]bool)
+		dropParents := make(map[string]bool)
+		exclKeys := survivingWireKeySet(where.Excluded)
+		remaining := len(where.Reincluded)
+		for i := len(where.Reincluded) - 1; i >= 0 && remaining > wirePlacesMax; i-- {
+			rk := wirePlaceKey(where.Reincluded[i])
+			if !meta.isReadingReincluded(rk) {
+				continue
+			}
+			dropReinc[rk] = true
+			remaining--
+			var survParents []string
+			for _, pk := range meta.reincludedParents[rk] {
+				if exclKeys[pk] {
+					survParents = append(survParents, pk)
+				}
+			}
+			allReading := len(survParents) > 0
+			for _, pk := range survParents {
+				if !meta.isReadingExcluded(pk) {
+					allReading = false
+					break
+				}
+			}
+			if allReading {
+				for _, pk := range survParents {
+					dropParents[pk] = true
+				}
+			}
+		}
+		if len(dropReinc) > 0 {
+			dropWireReincludedKeys(where, &meta, dropReinc)
+			if len(dropParents) > 0 {
+				dropWireExcludedKeys(where, &meta, dropParents)
+			}
+			degraded = true
+			if audit != nil {
+				audit.addDegraded(WireDegradeReadingReincludedBoundsDropped)
+			}
+		}
+		if len(where.Reincluded) > wirePlacesMax {
+			issues.addWholeReason(WireDegradeReincludedOver32, false)
+		}
+	}
+
+	// Step F: whole-where failures (limited positive Places invalid/unaligned/>32,
+	// unstated Places Hub syntax error, system_mapping_mismatch, invalid Mode,
+	// or user-grade reincluded > 32).
+	if len(issues.wholeWhereReasons) > 0 {
+		if whereHasUserGradeExclusion(where, meta) {
+			if audit != nil {
+				audit.recordNoSendReasons(entryID, WireNoSendExcludedWhereBounds)
+				if issues.wholeWhereFromAlign {
+					audit.recordAlignedNoSend(entryID)
+				}
+			}
+			return nil, true, false, false
+		}
+		if audit != nil {
+			if where != nil && len(where.Excluded) > 0 {
+				if issues.wholeWhereFromAlign {
+					audit.addDegraded(WireDegradeUnalignedReadingExclusionDropped)
+				} else {
+					audit.addDegraded(WireDegradeReadingExclusionBoundsDropped)
+				}
+			}
+			for _, reason := range issues.wholeWhereReasons {
+				audit.addDegraded(reason)
+			}
+		}
+		return &settle.WireWhere{Mode: settle.WireModeUnstated}, false, true, alignDegraded || issues.wholeWhereFromAlign
+	}
+
+	// Step G: enforce zero-orphan reincluded invariant.
+	if where != nil && len(where.Excluded) == 0 {
+		where.Reincluded = nil
+	}
+	return where, false, degraded, alignDegraded
+}
+
+func invalidWirePlaceIDReason(kind string) string {
+	switch kind {
+	case settle.WirePlaceTask:
+		return WireDegradeInvalidTaskPlaceID
+	case settle.WirePlaceProject:
+		return WireDegradeInvalidProjectPlaceID
+	default:
+		return WireDegradeInvalidOtherPlaceID
+	}
+}
+
+func collectWireWhereBoundsIssues(where *settle.WireWhere, issues *wireWhereIssues) {
+	if where == nil || issues == nil {
+		return
+	}
+	if !validWireMode(where.Mode) {
+		issues.addWholeReason(WireDegradeWhereOtherBounds, false)
+	}
+	if len(where.Places) > wirePlacesMax {
+		issues.addWholeReason(WireDegradePlacesOver32, false)
+	}
+	for _, p := range where.Places {
+		if !validWirePlaceKind(p.Kind) || utf8.RuneCountInString(p.Name) > wirePlaceNameMax {
+			issues.addWholeReason(WireDegradeWhereOtherBounds, false)
+		}
+		if !validWirePlaceID(p.ID) {
+			issues.addWholeReason(invalidWirePlaceIDReason(p.Kind), false)
+		}
+	}
+	for _, x := range where.Excluded {
+		if !validWirePlaceKind(x.Kind) || utf8.RuneCountInString(x.Name) > wirePlaceNameMax || !validWirePlaceID(x.ID) {
+			issues.addBadExcluded(wirePlaceKey(x), WireNoSendExcludedWhereBounds, false)
+		}
+	}
+	for _, r := range where.Reincluded {
+		if !validWirePlaceKind(r.Kind) || utf8.RuneCountInString(r.Name) > wirePlaceNameMax || !validWirePlaceID(r.ID) {
+			issues.addBadReincluded(wirePlaceKey(r), WireNoSendExcludedWhereBounds, false)
+		}
+	}
+}
+
+// applyWireBoundaryGuardWithMeta runs the single where-bounds collector and
+// who/when validators, dispatching all where-dimension issues and
+// dropped-exclusion checks through resolveWireWhereIssue. Failing who or when
+// dimensions are degraded independently to explicit mode "unstated".
+func applyWireBoundaryGuardWithMeta(entryID string, where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen, meta wireWhereGradeMeta, issues wireWhereIssues, audit *WireApplicabilityAudit) (*settle.WireWhere, *settle.WireWho, *settle.WireWhen, bool, bool, bool, bool) {
+	collectWireWhereBoundsIssues(where, &issues)
+	whoReasons, whenReasons := validateWireWhoWhenForHub(who, when)
+	var whereNoSend, whereDegraded, alignDegraded bool
+	where, whereNoSend, whereDegraded, alignDegraded = resolveWireWhereIssue(entryID, where, meta, issues, audit)
 	if whereNoSend {
-		return nil, nil, nil, true, false
+		return nil, nil, nil, true, false, false, false
 	}
 	degraded := whereDegraded
 	if len(whoReasons) > 0 {
@@ -854,7 +1414,8 @@ func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle
 		}
 		who = &settle.WireWho{Mode: settle.WireModeUnstated}
 	}
-	if len(whenReasons) > 0 {
+	whenDegraded := len(whenReasons) > 0
+	if whenDegraded {
 		degraded = true
 		if audit != nil {
 			for _, reason := range whenReasons {
@@ -863,7 +1424,7 @@ func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle
 		}
 		when = &settle.WireWhen{Mode: settle.WireModeUnstated}
 	}
-	return where, who, when, false, degraded
+	return where, who, when, false, degraded, alignDegraded, whenDegraded
 }
 
 // FoldResolvedReadingForWire folds a pre-resolved exitline.ResolvedReading for
@@ -871,10 +1432,10 @@ func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle
 // blocks, NoSend=false) so wire output remains byte-for-byte identical to off
 // mode rather than emitting entries without user exclusions.
 func FoldResolvedReadingForWire(id string, rr exitline.ResolvedReading, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
-	return foldResolvedReadingForWire(id, rr, opts, audit, true)
+	return foldResolvedReadingForWire(id, rr, nil, opts, audit, true)
 }
 
-func foldResolvedReadingForWire(id string, rr exitline.ResolvedReading, opts WireFoldOptions, audit *WireApplicabilityAudit, recordReadingFallback bool) WireFoldResult {
+func foldResolvedReadingForWire(id string, rr exitline.ResolvedReading, backing []*entry.Entry, opts WireFoldOptions, audit *WireApplicabilityAudit, recordReadingFallback bool) WireFoldResult {
 	if !rr.PerEntryCorrections {
 		if audit != nil {
 			audit.InactiveNoCorrections = true
@@ -882,7 +1443,7 @@ func foldResolvedReadingForWire(id string, rr exitline.ResolvedReading, opts Wir
 		}
 		return WireFoldResult{}
 	}
-	return foldReadingForWire(id, rr.Reading, rr.Corrections, opts, audit, recordReadingFallback)
+	return foldReadingForWire(id, rr.Reading, rr.Corrections, backing, opts, audit, recordReadingFallback)
 }
 
 // FoldEntriesForWire reads live backing entries' applicability and per-entry
@@ -916,11 +1477,11 @@ func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions,
 	}
 	rr := reader(opts.Source, id, live, opts.Base.claimsContext(id))
 	if !rr.PerEntryCorrections {
-		return foldResolvedReadingForWire(id, rr, opts, audit, true)
+		return foldResolvedReadingForWire(id, rr, live, opts, audit, true)
 	}
 
 	inspectedClaims := inspectEntriesClaimsHealth(live, audit)
-	return foldResolvedReadingForWire(id, rr, opts, audit, !inspectedClaims)
+	return foldResolvedReadingForWire(id, rr, live, opts, audit, !inspectedClaims)
 }
 
 type wirePoolAttached struct {
@@ -1262,13 +1823,9 @@ func cloneWireWhen(in settle.WireWhen) *settle.WireWhen {
 	return out
 }
 
-// ValidateWireTripleForHub is the single Hub memory.entries applicability
-// validator in this module:
-//   - where: mode in {limited, any, unstated}; len(places)<=32, len(excluded)<=32,
-//     len(reincluded)<=32; each place has kind in {system, space, project, task},
-//     opaque id (valid UTF-8, no control characters, 1..128 runes after
-//     trim/collapse-whitespace/lowercase normalization, counted separately by
-//     task/project/other kind), and rune count of name <= 128.
+// validateWireWhoWhenForHub validates the who and when wire applicability
+// dimensions against Hub entry-validation rules (where bounds are validated
+// solely by collectWireWhereBoundsIssues and resolveWireWhereIssue):
 //   - who: mode in {limited, any, unstated}; len(executors)<=4; each executor
 //     in {main, leader, worker, background}.
 //   - when: mode in {limited, any, unstated}; start empty or a real calendar
@@ -1280,43 +1837,12 @@ func cloneWireWhen(in settle.WireWhen) *settle.WireWhen {
 // Each dimension is validated independently and returns deduplicated reason
 // codes when any Hub rule fails; empty slices indicate the dimension satisfies
 // every Hub entry-validation rule.
-func ValidateWireTripleForHub(where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen) (whereReasons, whoReasons, whenReasons []string) {
+func validateWireWhoWhenForHub(who *settle.WireWho, when *settle.WireWhen) (whoReasons, whenReasons []string) {
 	appendUnique := func(dst []string, reason string) []string {
 		if slices.Contains(dst, reason) {
 			return dst
 		}
 		return append(dst, reason)
-	}
-	if where != nil {
-		if !validWireMode(where.Mode) {
-			whereReasons = appendUnique(whereReasons, WireDegradeWhereOtherBounds)
-		}
-		if len(where.Places) > wirePlacesMax {
-			whereReasons = appendUnique(whereReasons, WireDegradePlacesOver32)
-		}
-		if len(where.Excluded) > wirePlacesMax {
-			whereReasons = appendUnique(whereReasons, WireDegradeWhereOtherBounds)
-		}
-		if len(where.Reincluded) > wirePlacesMax {
-			whereReasons = appendUnique(whereReasons, WireDegradeReincludedOver32)
-		}
-		for _, places := range [][]settle.WirePlace{where.Places, where.Excluded, where.Reincluded} {
-			for _, p := range places {
-				if !validWirePlaceKind(p.Kind) || utf8.RuneCountInString(p.Name) > wirePlaceNameMax {
-					whereReasons = appendUnique(whereReasons, WireDegradeWhereOtherBounds)
-				}
-				if !validWirePlaceID(p.ID) {
-					switch p.Kind {
-					case settle.WirePlaceTask:
-						whereReasons = appendUnique(whereReasons, WireDegradeInvalidTaskPlaceID)
-					case settle.WirePlaceProject:
-						whereReasons = appendUnique(whereReasons, WireDegradeInvalidProjectPlaceID)
-					default:
-						whereReasons = appendUnique(whereReasons, WireDegradeInvalidOtherPlaceID)
-					}
-				}
-			}
-		}
 	}
 	if who != nil {
 		if !validWireMode(who.Mode) || len(who.Executors) > wireExecutorsMax {
@@ -1343,7 +1869,7 @@ func ValidateWireTripleForHub(where *settle.WireWhere, who *settle.WireWho, when
 			}
 		}
 	}
-	return whereReasons, whoReasons, whenReasons
+	return whoReasons, whenReasons
 }
 
 // normalizeWirePlaceID mirrors Hub place-coordinate normalization: trim
@@ -1353,21 +1879,28 @@ func normalizeWirePlaceID(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(s), " "))
 }
 
-// validWirePlaceID reports whether s is a valid opaque Hub place ID:
-// valid UTF-8, no control characters, non-empty after normalization, and
-// 1..128 runes.
-func validWirePlaceID(s string) bool {
-	if !utf8.ValidString(s) {
-		return false
-	}
+func hasWireControlChar(s string) bool {
 	for _, r := range s {
 		if unicode.IsControl(r) {
-			return false
+			return true
 		}
 	}
-	norm := normalizeWirePlaceID(s)
-	n := utf8.RuneCountInString(norm)
-	return n >= 1 && n <= wirePlaceIDMax
+	return false
+}
+
+// validWirePlaceID matches Hub's opaque MemoryPlaceID rule (placeIDOK and
+// memory.schema.json): 1..128 Unicode code points before normalization, at
+// least one non-whitespace character, and no Unicode control characters (Cc).
+// Leading and trailing whitespace are allowed and emitted verbatim; the hub's
+// placeCoord owns normalization. Checking utf8.ValidString is an intentional
+// stricter pre-check than Hub's Go placeIDOK: invalid UTF-8 bytes would be
+// coerced to U+FFFD by json.Marshal on the wire, whereas rejecting them fails
+// conservatively so user-grade exclusions never weaken.
+func validWirePlaceID(s string) bool {
+	if s == "" || !utf8.ValidString(s) || utf8.RuneCountInString(s) > wirePlaceIDMax || strings.TrimSpace(s) == "" {
+		return false
+	}
+	return !hasWireControlChar(s)
 }
 
 func validWireMode(m string) bool {

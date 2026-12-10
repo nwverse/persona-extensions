@@ -879,7 +879,7 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 		}
 	})
 
-	t.Run("stage-2 ledger snapshot prevents duplicate call independent of unit order", func(t *testing.T) {
+	t.Run("initial ledger snapshot prevents duplicate call independent of unit order", func(t *testing.T) {
 		const dayDelta = "2026-05-15"
 		dir := t.TempDir()
 		st, err := store.Open(dir)

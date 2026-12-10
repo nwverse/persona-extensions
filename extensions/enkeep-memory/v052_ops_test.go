@@ -177,7 +177,7 @@ func TestPauseBackgroundAndEmptySchedule(t *testing.T) {
 		a.c.Workers = 1 // deterministic batch order for hot-toggle trigger
 		a.c.Live = &curate.Live{}
 
-		// Seed 7 People groups (7 batches -> Wave 1 of 5 + Wave 2 of 2).
+		// Seed 7 People groups (7 batches -> first 5, then remaining 2).
 		st.Lock()
 		for p := 0; p < 7; p++ {
 			person := fmt.Sprintf("person:hp%02d", p)
@@ -211,7 +211,7 @@ func TestPauseBackgroundAndEmptySchedule(t *testing.T) {
 		var toggled atomic.Bool
 		mm := &opsMockModel{
 			onMerge: func(callNum int) {
-				// Hot-toggle pause_background=true during Wave 1 (batch #2); Wave 1 commits its 5 batches, then pauses!
+				// Hot-toggle pause_background=true during the first chunk (batch #2); the first 5 batches commit, then it pauses.
 				if callNum == 2 && toggled.CompareAndSwap(false, true) {
 					_ = a.UpdateConfig(json.RawMessage(`{"daily_at":"","weekly_at":"05:30","pause_background":true}`))
 				}

@@ -87,12 +87,12 @@ type ExecConfig struct {
 	MemorySample   MemorySampler
 
 	// MaxUnitsPerRun bounds the ranked EXECUTION batch of one round (default
-	// 60, aligned with the H0 MaxDaysPerNight default). Remaining items stay
+	// 60, aligned with the HistoryLaneConfig MaxDaysPerNight default). Remaining items stay
 	// pending for later rounds.
 	MaxUnitsPerRun int
 
 	// RankScanLimit bounds the larger deterministic SCAN window used to compute
-	// WP-3.2 priority signals before the four-level ranking and the top
+	// event-priority signals before the four-level ranking and the top
 	// MaxUnitsPerRun execution cut. It defaults to max(MaxUnitsPerRun*8, 500):
 	// enough to lift early high-priority units out of a multi-year backlog,
 	// while each scanned day's full text is released immediately so the
@@ -105,8 +105,8 @@ type ExecConfig struct {
 	PilotMonths []string
 	PilotChats  []string
 
-	// EventPriorityEnabled is the WP-3.2 independent switch. false returns the
-	// plain uniform baseline order (no four-tier reordering).
+	// EventPriorityEnabled enables four-tier event-priority ordering; false
+	// falls back to the plain uniform baseline order (no four-tier reordering).
 	EventPriorityEnabled bool
 
 	// Language is the BCP-47 target language for the contract input.
@@ -138,7 +138,7 @@ type ExecConfig struct {
 // DefaultExecConfig returns the engine config with the locked safe defaults:
 // shadow mode (no state writes), concurrency 2, RPM 8, 240 MiB live-RSS yield
 // with the throttled GC recheck (a nil MemorySample selects the production
-// sampler inside NewMemoryGuard), 60 units/run, WP-3.2 priority ordering on,
+// sampler inside NewMemoryGuard), 60 units/run, event-priority ordering on,
 // English contract language. Callers override Mode and the ports as needed;
 // the production app wiring maps curate.HistoryLaneConfig onto this struct.
 func DefaultExecConfig() ExecConfig {
@@ -299,7 +299,7 @@ func min(a, b int) int {
 	return b
 }
 
-// RunExecute runs one H3 executor round. Per-unit errors are recorded in the
+// RunExecute runs one history executor round. Per-unit errors are recorded in the
 // report and do not abort the round (mirroring RunDiscover); fatal setup errors
 // return a non-nil error together with the partial report.
 func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
@@ -471,7 +471,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	var memYields atomic.Int64
 	memPeak.Store(rep.MemoryPeakMiB)
 	// commitMu serializes the state-touching tail (population read + settle +
-	// sink commit + queue Ack) across workers. The production store.State is
+	// sink commit + queue Ack) across workers. The runtime store.State is
 	// not thread-safe and two workers settling the same slot must observe each
 	// other's committed population; the slow model calls and archive appends
 	// stay concurrent outside this lock.
@@ -611,7 +611,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 
 		// 4-6. State-touching tail serialized across workers: population read,
 		// pure settlement, done marker, sink commit and queue Ack all run under
-		// commitMu so the non-thread-safe production store sees a consistent
+		// commitMu so the non-thread-safe runtime store sees a consistent
 		// order and two workers on the same slot observe each other's commit.
 		commitMu.Lock()
 		defer commitMu.Unlock()
@@ -647,9 +647,9 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		if appendMarker {
 			donePrompt := schema.DailyPrompt
 			if replayed {
-				// RE2-13: zero-model replay preserves the original extraction's
-				// prompt version (including "" for pre-E2 shadow records) and
-				// never stamps the current binary's prompt onto an older answer.
+				// Zero-model replay preserves the original extraction's prompt
+				// version (including "" for older shadow records) and never
+				// stamps the current binary's prompt onto an older answer.
 				donePrompt = existingRec.Prompt
 			}
 			doneRec := ExtractDoneRecord{

@@ -169,7 +169,7 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 				"a-task":  {ID: "a-task", S: "n-p-1", P: "assigned", O: "n-task-1", Status: "active", ValidFrom: "2026-11-10"},
 				"a-about": {ID: "a-about", S: "n-sys-1", P: "about", O: "n-p-2", Status: "archived", ValidFrom: "2026-11-10"},
 			},
-			Merges: []*store.MergeRec{{From: "n-sys-2", Into: "n-sys-1", At: "2026-11-26", Proposal: "auto-haiku-v04"}},
+			Merges: []*store.MergeRec{{From: "n-sys-2", Into: "n-sys-1", At: "2026-11-26", Proposal: "synth-auto-v1"}},
 		},
 	}
 

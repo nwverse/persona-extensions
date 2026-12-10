@@ -43,6 +43,12 @@ var ErrDailyReadRefusedRetry = errors.New("daily read refused: retrying before a
 // (5m, then 15m) when read refusals occur before accepting partial skips on the next attempt (0.7.8).
 const DailyReadRefusalRetries = 2
 
+// dailyCheckpointInterval bounds how frequently Stage 2 unit digestion writes a full
+// state+items checkpoint. Units digested between checkpoints keep their raw answers on disk
+// and are flushed on the next interval boundary, stage completion, pause, model outage, or
+// context cancellation.
+const dailyCheckpointInterval = 60 * time.Second
+
 // RunDaily curates one day: every entity with material that day goes through the same triage, the admitted ones
 // are digested with citations, the answers are checked, and what passes becomes items and graph assertions. It is
 // idempotent: a unit whose admitted lines and prompt did not change since it was last digested is skipped.
@@ -68,11 +74,11 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	defer live.end()
 	c.St.Lock()
 	defer c.St.Unlock()
-	// PR-X1b (Opus §5.4-§5.5): RunDaily no longer loads the full cold tier via holdCold/AcquireCold.
+	// RunDaily no longer loads the full cold tier via holdCold/AcquireCold.
 	// Consolidation and re-tiering stream the cold segments in fixed batches while hot state stays compact.
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
-	// v0.7 D8: drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).
+	// Drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).
 	var pendingDrainSeq uint64
 	if !dry {
 		if seq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
@@ -114,12 +120,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if err != nil {
 		return nil, err
 	}
-	// RR-1 proportional guard: if too many units were refused compared to what was read, leave the day open
+	// Proportional refusal guard: if too many units were refused compared to what was read, leave the day open
 	// and fail before acquiring Done/Items so a widespread refusal never silently drops a day.
 	if refusedSkipped >= 3 && refusedSkipped > len(units) {
 		return nil, fmt.Errorf("daily %s: %d units refused by the platform, only %d read; day left open", day, refusedSkipped, len(units))
 	}
-	// RR-2 retry-before-skip guard: platform transient refusals share Code "bad_request" with permanent
+	// Retry-before-skip guard: platform transient refusals share Code "bad_request" with permanent
 	// segment refusals; retry the first DailyReadRefusalRetries attempts under backoff before accepting skips.
 	if !dry && refusedSkipped > 0 && priorRefusalRetries >= 0 && priorRefusalRetries < DailyReadRefusalRetries {
 		return nil, fmt.Errorf("%w: daily %s had %d refused unit(s) (retry %d/%d before accepting skips)",
@@ -142,6 +148,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	dropDone := func() {
 		if !doneReleased {
 			doneReleased = true
+			// Persistence ordering invariant: never flush uncommitted Done overlay records
+			// into done-index.jsonl if RunDaily exits before state.json commits them. Every
+			// committed path persists state.json strictly before flushing done-index.jsonl
+			// (clearing doneDirty); any remaining dirty keys belong to an uncommitted exit
+			// and must be discarded before releaseDone.
+			c.St.DiscardDirtyDone()
 			releaseDone()
 		}
 	}
@@ -287,6 +299,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		stageLedger = &priorDone.ledgerDigest
 	}
+	dirtyUnits := 0
 	if !dry {
 		if preSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
 			c.logf("daily %s pre-digest live-delta drain: %v", day, derr)
@@ -296,7 +309,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		c.beginDailyClaimsReread(day, schema.DailyPrompt, schema.Ruleset, run.ID)
 		defer c.releaseClaimsReread()
 		if m != nil && !modelDown {
+			droppedBefore := 0
+			if c.claimsReread != nil {
+				droppedBefore = len(c.St.S.ClaimsReread[c.claimsReread.roundKey])
+			}
 			c.forgetDroppedUnitsClaimsReread(day, decisions)
+			if c.claimsReread != nil && len(c.St.S.ClaimsReread[c.claimsReread.roundKey]) != droppedBefore {
+				dirtyUnits++
+			}
 		}
 	}
 	stageLang := c.language()
@@ -312,14 +332,30 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			m = metered
 		}
 	}
+	lastCheckpoint := c.now()
 	if m != nil && !modelDown && c.Workers > 1 {
 		pw = c.newPrefetchWindow(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, stageLedger, priorDone, c.prefetchOpts)
 		m = pw
 		defer closePrefetch()
 	}
 	partSeq := 0
+	flushDailyCheckpoint := func() error {
+		if dry || (dirtyUnits == 0 && !c.St.HasDirtyDone()) {
+			return nil
+		}
+		if err := c.St.Save(); err != nil {
+			return err
+		}
+		dirtyUnits = 0
+		lastCheckpoint = c.now()
+		return nil
+	}
 	for ui, d := range admitted {
 		if err := ctx.Err(); err != nil {
+			closePrefetch()
+			if serr := flushDailyCheckpoint(); serr != nil {
+				c.logf("daily %s shutdown checkpoint save: %v", day, serr)
+			}
 			return nil, err
 		}
 		u := byRef[d.Chat]
@@ -334,8 +370,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			recTrack = c.beginRecordingDigest(ctx, u)
 		}
 		digestedBefore := run.Counts["digested"] + run.Counts["digest_replayed"]
+		refusalsBefore := len(run.Refusals)
+		rejectedBefore := run.Counts["rejected"]
 		skippedBefore := countDailySkipped(run.Refusals)
 		wasMarkedBefore := c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
+		hadBackupBefore := c.claimsReread != nil && claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
+		clearedUnparsedRej := 0
 		if !dry {
 			c.setActiveClaimsRereadUnit(u.Ref, u.Day)
 		}
@@ -363,7 +403,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 					break
 				}
 				if len(wp.staleKeys) > 0 && countDailySkipped(run.Refusals) == wpSkippedBefore {
-					c.clearUnparsedRejectionsForKeys(wp.staleKeys)
+					clearedUnparsedRej += c.clearUnparsedRejectionsForKeys(wp.staleKeys)
 				}
 			}
 			if err != nil {
@@ -378,8 +418,19 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				// forget-then-insert cleanly (including superseding any fast-path event
 				// observed while the model was unavailable).
 				c.finishUnitClaimsReread(u.Ref, u.Day, true)
+				if clearedUnparsedRej > 0 || (c.claimsReread != nil &&
+					(claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != wasMarkedBefore ||
+						claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != hadBackupBefore)) {
+					dirtyUnits++
+				}
 			}
 			closePrefetch()
+			if ctx.Err() != nil {
+				if serr := flushDailyCheckpoint(); serr != nil {
+					c.logf("daily %s shutdown checkpoint save: %v", day, serr)
+				}
+				return nil, ctx.Err()
+			}
 			// A unit the model could not read: unavailable, or an error that held after every fallback model. The day
 			// is not done either way (0.2.0-beta.33): what was read is kept, the rest waits and the day runs again from
 			// where it stopped, as when the model is away. Counting the unit as an error and finishing the day would
@@ -396,12 +447,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			}
 			continue
 		}
+		reingestedCached := false
 		if !dry {
 			hadSkipped := countDailySkipped(run.Refusals) > skippedBefore
 			if !hadSkipped && !wasMarkedBefore && len(cachedParts) > 0 && c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) {
 				for _, cp := range cachedParts {
 					if raw, rerr := c.St.Raw(cp.done.Raw); rerr == nil {
 						c.ingestWithTrack(b, u, cp.d, owner, known, string(raw), cp.done, run, c.storedRewrite(cp.done), recTrack)
+						reingestedCached = true
 					}
 				}
 			}
@@ -419,16 +472,39 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		live.progress(func(p *Progress) { p.Refused = countRefusalsOnly(run.Refusals) })
 		if !dry {
+			claimsMarkerChanged := c.claimsReread != nil &&
+				(claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != wasMarkedBefore ||
+					claimsRereadBackupHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) != hadBackupBefore)
+			unitMutated := run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore ||
+				len(run.Refusals) > refusalsBefore ||
+				run.Counts["rejected"] > rejectedBefore ||
+				clearedUnparsedRej > 0 ||
+				claimsMarkerChanged ||
+				reingestedCached ||
+				recTrack != nil
+			if unitMutated {
+				dirtyUnits++
+			}
 			if c.BackgroundPaused() {
 				closePrefetch()
 				live.progress(func(p *Progress) { p.Paused = true })
 				if derr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); derr != nil {
 					return nil, derr
 				}
+				dirtyUnits = 0
 				return nil, ErrBackgroundPaused
 			}
-			if err := c.St.Save(); err != nil { // checkpoint after every unit (no Publish -> do not truncate LiveDelta)
-				return nil, err
+			if dirtyUnits > 0 {
+				now := c.now()
+				if now.Before(lastCheckpoint) {
+					lastCheckpoint = now
+				}
+				if now.Sub(lastCheckpoint) >= dailyCheckpointInterval {
+					// Throttled checkpoint (no Publish -> do not truncate LiveDelta).
+					if err := flushDailyCheckpoint(); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 	}
@@ -464,7 +540,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		c.logf("daily %s forced rerun: %d done part(s) had unparseable raw answer, re-sent to model", day, n)
 	}
 	// Release digest-only sidecars (Items + Done) and the key-only forced-rerun index immediately
-	// after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation (PR-X1b).
+	// after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation.
 	priorDone = nil
 	stageLedger = nil
 	nUnits := len(units)
@@ -472,6 +548,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	byRef = nil
 	admitted = nil
 	decisions = nil
+	// Flush any units digested since the last throttled checkpoint in strict state-before-done
+	// order before releasing the digest-only sidecars so Stage 3/4 crashes never lose Stage 2
+	// progress and dropDone sees an empty dirty Done overlay.
+	if err := flushDailyCheckpoint(); err != nil {
+		return nil, err
+	}
 	dropItems()
 	dropDone()
 	if !dry {
@@ -481,15 +563,15 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		runtime.GC()
 	}
 	tDigest := time.Now()
-	// 3. Consolidation (design 5.0): the day's new entries recalled, judged and filed, counted, statuses settled.
-	// Only a day the model really read counts as active (design v2 D.5, E4): a day without a model, or one whose
+	// 3. Consolidation: the day's new entries recalled, judged and filed, counted, statuses settled.
+	// Only a day the model really read counts as active: a day without a model, or one whose
 	// units were all screened out before any call, is not counted, or the reruns' empty days would put entries to
 	// sleep early. A unit read before with the same prompt and reused counts as read.
 	if nUnits > 0 && dayRead(metered, run) {
 		c.MarkActive(day)
 	}
 	if !dry {
-		// v0.7 D8: drain any LiveDelta tombstones/fast observations that arrived during digestion before consolidation.
+		// Drain any LiveDelta tombstones/fast observations that arrived during digestion before consolidation.
 		if midSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr != nil {
 			c.logf("daily %s pre-consolidate live-delta drain: %v", day, derr)
 		} else if midSeq > pendingDrainSeq {
@@ -514,9 +596,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		if err := c.consolidateWithTouched(ctx, cm, day, run, histTouched); err != nil {
 			return nil, err
 		}
-		// WP-1.4 settle_v2 wiring (default off = no-op). Runs after the legacy
+		// settle_v2 wiring (default off = no-op). Runs after the legacy
 		// consolidation so it sees the final statuses; shadow is read-only and
-		// writes the sanitized comparison report, on applies settler closures and
+		// writes the content-free comparison report, on applies settler closures and
 		// current statuses through the COW entry API before exits are compiled.
 		if _, err := c.RunSettleV2(day, run); err != nil {
 			c.logf("daily %s settle_v2: %v", day, err)
@@ -524,9 +606,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 	}
 	tCons := time.Now()
-	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged (5.4).
+	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged.
 	if !dry {
-		// v0.7 D8: drain any LiveDelta tombstones/fast observations before signals & exit compilation.
+		// Drain any LiveDelta tombstones/fast observations before signals & exit compilation.
 		if midSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr != nil {
 			c.logf("daily %s pre-exits live-delta drain: %v", day, derr)
 		} else if midSeq > pendingDrainSeq {
@@ -571,7 +653,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if dry {
 		return run, nil
 	}
-	// v0.7 D8 two-phase commit order:
+	// Two-phase LiveDelta commit order:
 	// Phase 1 (without fastMu): Drain LiveDelta -> Re-tier/Save Primary State -> Publish -> Truncate LiveDelta.
 	// Phase 2 (under fastMu.TryLock): Clear quiescent epoch tables via SaveHotStateOnly -> Publish.
 	endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked()
@@ -986,13 +1068,15 @@ func (c *Curator) clearRejectionsForKeys(keys []string) {
 	})
 }
 
-func (c *Curator) clearUnparsedRejectionsForKeys(keys []string) {
+func (c *Curator) clearUnparsedRejectionsForKeys(keys []string) int {
 	if len(keys) == 0 || c == nil || c.St == nil || c.St.S == nil || len(c.St.S.Rejections) == 0 {
-		return
+		return 0
 	}
+	before := len(c.St.S.Rejections)
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
 		return r.Class == "answer" && r.Code == verify.Schema && slices.Contains(keys, r.Key)
 	})
+	return before - len(c.St.S.Rejections)
 }
 
 func dailyPromptVersion(prompt string) int {
@@ -1009,6 +1093,32 @@ func (c *Curator) hasRawFile(name string) bool {
 	}
 	_, err := os.Stat(filepath.Join(c.St.Dir, "raw", filepath.Base(name)))
 	return err == nil
+}
+
+// loadValidRawDaily returns a previously stored, parseable raw daily answer for key so
+// crash recovery can replay units digested inside an uncommitted checkpoint window with
+// zero daily model calls (stored rewrites are reused when present; a unit whose previous
+// rewrite call failed may retry one rewrite call).
+func (c *Curator) loadValidRawDaily(key string) (rawName, text string, ok bool) {
+	if key == "" || c == nil || c.St == nil || c.St.Dir == "" {
+		return "", "", false
+	}
+	name := key + ".json"
+	raw, err := c.St.Raw(name)
+	if err != nil {
+		return "", "", false
+	}
+	if _, err := parseDailyOutput(raw); err != nil {
+		return "", "", false
+	}
+	return name, string(raw), true
+}
+
+// hasValidRawDaily reports whether a parseable raw daily answer for key already exists on disk.
+// Safe to call concurrently from the prefetch producer goroutine.
+func (c *Curator) hasValidRawDaily(key string) bool {
+	_, _, ok := c.loadValidRawDaily(key)
+	return ok
 }
 
 // buildForcedDayDone scans the store's Done set once for day, recording only key strings and distinct
@@ -1287,23 +1397,37 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 			}
 		}
 	}
-	resp, err := m.Complete(ctx, req)
-	if err != nil {
-		return err
-	}
-	if _, perr := parseDailyOutput([]byte(resp.Text)); perr != nil {
-		var models []string
-		if resp.Model != "" {
-			models = []string{resp.Model}
-		}
-		return &model.UnreadableOutputError{
-			Message: "unparseable daily JSON: " + perr.Error(),
-			Models:  models,
+	var (
+		raw       string
+		replyText string
+		reusedRaw bool
+	)
+	if !doneOK && !missingAlreadyCounted && !unparsedAlreadyCounted {
+		if name, text, ok := c.loadValidRawDaily(key); ok {
+			raw, replyText, reusedRaw = name, text, true
 		}
 	}
-	raw, err := c.St.PutRaw(key, []byte(resp.Text))
-	if err != nil {
-		return err
+	if !reusedRaw {
+		resp, err := m.Complete(ctx, req)
+		if err != nil {
+			return err
+		}
+		if _, perr := parseDailyOutput([]byte(resp.Text)); perr != nil {
+			var models []string
+			if resp.Model != "" {
+				models = []string{resp.Model}
+			}
+			return &model.UnreadableOutputError{
+				Message: "unparseable daily JSON: " + perr.Error(),
+				Models:  models,
+			}
+		}
+		var perr error
+		raw, perr = c.St.PutRaw(key, []byte(resp.Text))
+		if perr != nil {
+			return perr
+		}
+		replyText = resp.Text
 	}
 	done := &store.Done{Key: key, Step: "daily", Chat: u.Ref, Day: u.Day, At: c.now().UTC().Format(time.RFC3339), Raw: raw,
 		Prompt: schema.DailyPrompt, Ruleset: schema.Ruleset, Part: part, Tier: d.Tier}
@@ -1311,7 +1435,7 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 		done.Shown = append(done.Shown, n)
 	}
 	sort.Ints(done.Shown)
-	fix := func(in schema.RewriteInput) (schema.RewriteOutput, bool) {
+	liveFix := func(in schema.RewriteInput) (schema.RewriteOutput, bool) {
 		run.Counts["rewrite_calls"]++
 		r, err := m.Complete(ctx, model.Request{Step: "rewrite", Tier: tier(c.Config().DailyTier), System: prompts.Rewrite,
 			User: schema.Must(in), MaxTokens: rewriteMaxTokens, Schema: prompts.RewriteSchema})
@@ -1325,12 +1449,26 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 		}
 		return out, true
 	}
-	if slices.Contains(c.St.S.ForceReruns, u.Day) {
-		c.clearRejectionsForKeys([]string{key})
+	fix := liveFix
+	if reusedRaw {
+		stored := c.storedRewrite(done)
+		fix = func(in schema.RewriteInput) (schema.RewriteOutput, bool) {
+			if out, ok := stored(in); ok {
+				return out, true
+			}
+			return liveFix(in)
+		}
 	}
-	c.ingestWithTrack(b, u, d, owner, k, resp.Text, done, run, fix, recTrack)
+	// Clear prior rejections stamped with this exact part key before ingesting so
+	// re-processing after a post-state/pre-done crash never duplicates rejections while
+	// leaving every other unit's and part's rejections intact.
+	c.clearRejectionsForKeys([]string{key})
+	c.ingestWithTrack(b, u, d, owner, k, replyText, done, run, fix, recTrack)
 	c.St.PutDone(done)
 	run.Counts["digested"]++
+	if reusedRaw {
+		run.Counts["digest_raw_reused"]++
+	}
 	return nil
 }
 
@@ -1413,8 +1551,8 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 		} else {
 			run.Counts["answer_conforming"]++
 		}
-		// WP-1.3 contract v2 is parsed once here, before wording repair: NonReal
-		// observations are deterministically dropped by G10 in ingestObservations,
+		// Extract-v2 metadata is parsed once here, before wording repair: NonReal
+		// observations are deterministically dropped in ingestObservations,
 		// so fixWording must not spend a rewrite model call on them. The same
 		// aligned slice is passed to ingestObservations below.
 		v2 = parseExtractV2Observations(text, len(out.Observations))
@@ -1540,7 +1678,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 	c.ingestRules(w, u, tier, out.Rules, done, run)
 	if current {
 		// v2 was parsed before wording repair (and NonReal items were skipped by
-		// fixWording); ingestObservations applies the G10 hard filter and projection.
+		// fixWording); ingestObservations applies the non-real context hard filter and contract-v2 projection.
 		c.ingestObservations(w, u, k, tier, out.Observations, owner, rewritten, done, run, v2)
 	}
 	if c.Config().Graph {
@@ -1594,7 +1732,7 @@ func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []st
 	assistant, weakSelf := false, false
 	for _, e := range ev {
 		l := w.All[e.N]
-		if speaker.QuotedIn(w.Kind, l.Body, e.Quote) { // mail, and group quote blocks (design v2 §4.2)
+		if speaker.QuotedIn(w.Kind, l.Body, e.Quote) { // mail, and group quote blocks
 			continue
 		}
 		switch role := voice.Role(l, w.Kind); {
@@ -2103,7 +2241,7 @@ func dayRead(metered *model.Metered, run *store.Run) bool {
 	return run.Counts["digested"]+run.Counts["digest_unchanged"]+run.Counts["digest_replayed"] > 0
 }
 
-// dailyInputWithLedger extends schema.DailyInput with an optional compact rule ledger digest (v0.5 §2.3)
+// dailyInputWithLedger extends schema.DailyInput with an optional compact rule ledger digest
 // so empty-ledger requests stay byte-identical while populated ledgers prevent rule fragmentation.
 type dailyInputWithLedger struct {
 	schema.DailyInput
@@ -2264,7 +2402,7 @@ func isDailyLedgerEligible(e *entry.Entry, hasRef bool) bool {
 	if e == nil || !e.Live() || e.Deleted || entry.IsEphemeral(e) || entry.IsAdhocIncidentShell(e) || entry.IsAssistantReportingScript(e) {
 		return false
 	}
-	// S6 assistant notes only backflow into the ledger via corroborated ledger.Map (Option B-S6), never single daily sightings.
+	// S6 assistant notes only backflow into the ledger via corroborated ledger.Map, never single daily sightings.
 	if entry.IsAssistantNote(e.Origin) {
 		return false
 	}
@@ -2278,7 +2416,7 @@ func isDailyLedgerEligible(e *entry.Entry, hasRef bool) bool {
 	case "guardrail", "boundary", "anti_misread", "cognitive_pattern", "communication_pattern":
 		return true
 	}
-	// v0.6 §3.4.2(B)-5: open all four behavioral facets (Interaction, Judgement, Workflow, Tools)
+	// Allow all four behavioral facets (Interaction, Judgement, Workflow, Tools)
 	// when classified as universal_contract or workflow_policy; env_procedure and ephemeral stay out.
 	if entry.IsWorkMethodFacet(e.Facet) && e.Predicate == "" {
 		mc := entry.ClassifyMemoryClassV06(e)
@@ -2293,7 +2431,7 @@ func matchLedgerHint(e *entry.Entry, obs []schema.Observation, hints []dailyLedg
 	}
 	eq := norm.Q(e.Text)
 	cq := norm.Q(e.Choice)
-	// Prefer Block 1B's typed schema.Observation.LedgerRef / LedgerRel fields (already synced with fixWording).
+	// Prefer typed schema.Observation.LedgerRef / LedgerRel fields (already synced with fixWording).
 	for _, o := range obs {
 		oref := strings.TrimSpace(o.LedgerRef)
 		orel := ledger.NormalizeRel(o.LedgerRel)
@@ -2369,7 +2507,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			e.LedgerRef = href
 		}
 		// Unified three-path canonical event identity (L0_ID, day, ref) so daily, ledger.Map, and
-		// S12b_ledger_map never double-count across out-of-order replays (P0-3).
+		// S12b_ledger_map never double-count across out-of-order replays.
 		uRef, uDay := "", ""
 		if u != nil {
 			uRef, uDay = u.Ref, u.Day
@@ -2518,7 +2656,7 @@ func ensureFinancePayloadCategory(it schema.Item, sens []string) []string {
 }
 
 // isFinanceTriagedMail reports whether u is a mail unit admitted through financial/billing/transactional triage
-// (including Block 1A's M4_finance_mail rule, never marketing, newsletter, or bulk-dropped mail), eligible for
+// (including the M4_finance_mail rule, never marketing, newsletter, or bulk-dropped mail), eligible for
 // relaxed NOT_ABOUT_OWNER gating on CatFinance facts.
 func isFinanceTriagedMail(st *store.State, u *Unit, d triage.Decision) bool {
 	if u == nil || u.Meta.Kind != "mail" {
@@ -2573,7 +2711,7 @@ func isFinanceMailRuleOrReason(s string) bool {
 	return false
 }
 
-// Recording version-upgrade tracking and old-entry retirement (source coverage audit §4 B).
+// Recording version-upgrade tracking and old-entry retirement.
 
 type recordingVersionInfo struct {
 	SourceRev      string
@@ -2593,8 +2731,8 @@ type recordingDigestTrack struct {
 // isRecordingUnit reports whether u is a recording/transcript unit. The standard
 // signals are the KB entity kind and the "recordings/" Ref (which unitCode maps to
 // source S11); the adapter meta kind aliases ("recording" / "recordings") are also
-// accepted so a recording unit with a non-standard Ref cannot bypass the I-9
-// no-correction guard in observe.go (round-1 review P1).
+// accepted so a recording unit with a non-standard Ref cannot bypass the
+// recording no-correction guard in observe.go.
 func isRecordingUnit(u *Unit) bool {
 	if u == nil {
 		return false

@@ -8,8 +8,8 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// S6BackflowCandidate is one anonymous Option B-S6 backflow candidate (an S6 assistant_note entry on a behavioral
-// facet that passed all three hard conditions) listed in the migrate-v06 shadow promotion manifest (E-2).
+// S6BackflowCandidate is one anonymous S6 backflow candidate (an S6 assistant_note entry on a behavioral
+// facet that passed all three hard conditions) listed in the migrate-v06 shadow promotion manifest.
 type S6BackflowCandidate struct {
 	EntryID             string            `json:"entry_id"`
 	Facet               string            `json:"facet"`
@@ -62,7 +62,7 @@ func entryIsGlobal(e *entry.Entry) bool {
 	return false
 }
 
-// S6BackflowManifest lists every Option B-S6 candidate under pol, sorted by entry ID.
+// S6BackflowManifest lists every corroborated S6 backflow candidate under pol, sorted by entry ID.
 func S6BackflowManifest(st *store.State, pol Policy) []S6BackflowCandidate {
 	var out []S6BackflowCandidate
 	for _, e := range CorroboratedS6CandidatesWithPolicy(st, pol) {
@@ -84,12 +84,12 @@ func S6BackflowManifest(st *store.State, pol Policy) []S6BackflowCandidate {
 }
 
 // RuleEvidenceDayCount returns how many distinct evidence days back r (legacy, hydrated and live backing entries).
-// A promotion candidate with at most one day is a single-day promotion, which the 11-07 gates must never produce.
+// A promotion candidate with at most one day is a single-day promotion, which the promotion gates must never produce.
 func RuleEvidenceDayCount(r *LedgerRule, st *store.State) int {
 	return len(CollectRuleProvenance(r, st).Days)
 }
 
-// SchemeABlockReason returns the reason r fails Scheme A ("" when it passes).
+// SchemeABlockReason returns the reason r fails the automatic standing promotion gate ("" when it passes).
 func (s *State) SchemeABlockReason(r *LedgerRule, st *store.State, asOfDay string) string {
 	ok, _, why := s.MeetsSchemeA(r, st, asOfDay)
 	if ok {
@@ -113,7 +113,7 @@ func (s *State) StepDownHard(id, at string) bool {
 	return true
 }
 
-// ShadowPending counts what shadow mode currently holds back: Scheme A standing candidates, [硬] escalation
+// ShadowPending counts what shadow mode currently holds back: automatic standing promotion candidates, [硬] escalation
 // candidates and Band 0 hot-slot candidates. It evaluates a clone, so s is never mutated.
 func (s *State) ShadowPending(st *store.State, asOfDay string) (standing, hard, hot int) {
 	if s == nil {

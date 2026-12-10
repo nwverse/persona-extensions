@@ -92,7 +92,7 @@ func TestCollectRuleProvenanceV07_AbstractNeverInherited(t *testing.T) {
 	r := v07Rule("lr-abs", nil, []string{"i-abs"})
 	s.Rules[r.ID] = r
 	if ok, _, why := s.MeetsSchemeA(r, st, "2026-11-30"); ok || why != "no_non_s6_user_quote" {
-		t.Fatalf("a synth rule resting on an abstract only must fail Scheme A, got ok=%t why=%q", ok, why)
+		t.Fatalf("a synth rule resting on an abstract only must fail the automatic standing promotion gate, got ok=%t why=%q", ok, why)
 	}
 }
 
@@ -113,7 +113,7 @@ func TestMeetsSchemeAV07_PassesOnBoundClassAndKeepsStrictMethod(t *testing.T) {
 	if ok, _, why := s.MeetsSchemeAV07(r, nil, "2026-11-30"); !ok {
 		t.Fatalf("stored basis must decide without state, blocked by %q", why)
 	}
-	// Unknown permission polarity still blocks (I-1 safety gates come first).
+	// Unknown permission polarity still blocks (safety gates come first).
 	r.PermissionPolarity = ""
 	r.Text = "Use the shared calendar"
 	if ok, _, _ := s.MeetsSchemeA(r, st, "2026-11-30"); ok {

@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func synthGlobalRule(t *testing.T, id, text string, timeBound *entry.ClaimTime) *entry.Entry {
@@ -729,6 +730,11 @@ func TestAppPersonPortraitsAndExitAuditEnforceUserPartialExclusions(t *testing.T
 	rPartialWho := synthGlobalRule(t, "synth-ca-rwho", "Check greenhouse gauges before dusk", nil)
 	rKeep := synthGlobalRule(t, "synth-ca-rkeep", "Keep watering cans filled overnight", nil)
 
+	st.S.Exits = &entry.Exits{
+		Projects: []entry.KBProject{
+			{ID: "project-shed", Name: "project-shed"},
+		},
+	}
 	st.S.Contacts["person:p1"] = &entry.Contact{
 		Person: "person:p1", Name: "Lin Archivist", Score: 12,
 		First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus,
@@ -774,7 +780,7 @@ func TestAppPersonPortraitsAndExitAuditEnforceUserPartialExclusions(t *testing.T
 		t.Fatal(err)
 	}
 
-	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	fullCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
 	for _, wireOn := range []bool{false, true} {
 		a := newApp()
 		t.Cleanup(a.Close)
@@ -886,7 +892,7 @@ func TestCorrectionLogFailClosedFourCasesAndStatusAndAudit(t *testing.T) {
 	t.Setenv(curate.WireApplicabilityEnv, "")
 	memsrc.ClearPagePoolCache()
 
-	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	fullCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
 
 	line1Ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 		At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
@@ -1018,14 +1024,14 @@ func TestCorrectionLogFailClosedFourCasesAndStatusAndAudit(t *testing.T) {
 	}
 }
 
-// TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral verifies that:
+// TestAppSelfCardDurableFreezeClaimsReadSameDayBreakAndRollbackLiteral verifies that:
 //   - off and shadow share the exact same pre-upgrade durable freeze ledger key
 //     (zero re-freeze under shadow, no claims fields persisted under off/shadow);
 //   - under claims_read=on, appending a user exclusion breaks same-day freeze
 //     immediately and removes the excluded entry;
 //   - switching on -> off same day breaks freeze immediately and serves output
 //     byte-identical to the initial off baseline.
-func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T) {
+func TestAppSelfCardDurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
 	t.Setenv(curate.SelfcardAtlasEnv, "")
 	memsrc.ClearPagePoolCache()
@@ -1086,7 +1092,7 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	}
 	offJSON, _ := json.Marshal(resOff)
 	if !strings.Contains(string(offJSON), "Oil copper watering spouts monthly") {
-		t.Fatalf("precondition failed: off W2 response missing %s: %s", rExcl.ID, offJSON)
+		t.Fatalf("precondition failed: off self-card and atlas response missing %s: %s", rExcl.ID, offJSON)
 	}
 	ledger1, err := memsrc.LoadFreezeLedger(dir)
 	if err != nil {
@@ -1107,7 +1113,7 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	}
 	shadowJSON, _ := json.Marshal(resShadow)
 	if string(shadowJSON) != string(offJSON) {
-		t.Fatalf("shadow W2 output diverged from off:\nshadow: %s\noff:    %s", shadowJSON, offJSON)
+		t.Fatalf("shadow self-card and atlas output diverged from off:\nshadow: %s\noff: %s", shadowJSON, offJSON)
 	}
 	ledger2, err := memsrc.LoadFreezeLedger(dir)
 	if err != nil {
@@ -1150,14 +1156,14 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	foundKeep := false
 	for _, ent := range resOnAfter.Entries {
 		if ent.ID == rExcl.ID || strings.Contains(ent.Text, "Oil copper watering spouts monthly") {
-			t.Fatalf("same-day user exclusion under on did not take effect on W2 surface (including profile:*): surfaced %+v", ent)
+			t.Fatalf("same-day user exclusion under on did not take effect on self-card and atlas surface (including profile:*): surfaced %+v", ent)
 		}
 		if ent.ID == rKeep.ID && strings.Contains(ent.Text, "Keep potting bench swept at dusk") {
 			foundKeep = true
 		}
 	}
 	if !foundKeep {
-		t.Fatalf("unrelated rule %s vanished from W2 surface: %+v", rKeep.ID, resOnAfter.Entries)
+		t.Fatalf("unrelated rule %s vanished from self-card and atlas surface: %+v", rKeep.ID, resOnAfter.Entries)
 	}
 	ledger4, err := memsrc.LoadFreezeLedger(dir)
 	if err != nil {
@@ -1187,10 +1193,10 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 		`Oil copper watering spouts monthly`,
 	} {
 		if !strings.Contains(string(backOffJSON), wantSub) {
-			t.Fatalf("rollback off W2 output missing literal %q:\n%s", wantSub, backOffJSON)
+			t.Fatalf("rollback off self-card and atlas output missing literal %q:\n%s", wantSub, backOffJSON)
 		}
 		if !strings.Contains(string(shadowJSON), wantSub) {
-			t.Fatalf("shadow W2 output missing literal %q:\n%s", wantSub, shadowJSON)
+			t.Fatalf("shadow self-card and atlas output missing literal %q:\n%s", wantSub, shadowJSON)
 		}
 	}
 	ledger5, err := memsrc.LoadFreezeLedger(dir)
@@ -1620,11 +1626,11 @@ func TestPortraitOverviewAndDimClaimsReadSynthesisFilteringAndOffShadowLiteral(t
 	})
 }
 
-// TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
+// TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
 // verifies that under claims_read=on (regardless of wire_applicability),
 // any self-fact entry carrying a user-grade partial exclusion MUST NOT enter a
-// W2 self-card slot; under off and shadow, both slots emit byte-identically.
-func TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral(t *testing.T) {
+// self-card slot; under off and shadow, both slots emit byte-identically.
+func TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
 	t.Setenv(curate.WireApplicabilityEnv, "")
 	t.Setenv(curate.SelfcardAtlasEnv, "")
@@ -1677,7 +1683,7 @@ func TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiter
 		t.Fatal(err)
 	}
 
-	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	fullCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
 	runW2 := func(mode string, wireOn bool) (map[string]string, []byte) {
 		t.Helper()
 		memsrc.ClearPagePoolCache()
@@ -1715,7 +1721,7 @@ func TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiter
 	offSlots, offRaw := runW2(curate.ClaimsReadOff, false)
 	shadowSlots, shadowRaw := runW2(curate.ClaimsReadShadow, false)
 	if string(offRaw) != string(shadowRaw) {
-		t.Fatalf("shadow W2 diverged from off:\nshadow: %s\noff:    %s", shadowRaw, offRaw)
+		t.Fatalf("shadow self-card and atlas output diverged from off:\nshadow: %s\noff: %s", shadowRaw, offRaw)
 	}
 	if _, ok := offSlots["w2:selfcard:career.level"]; !ok || !strings.Contains(offSlots["w2:selfcard:career.level"], "synthetic-level-keep") {
 		t.Fatalf("off self-card missing kept slot: %+v", offSlots)
@@ -1728,7 +1734,7 @@ func TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiter
 	}
 
 	// Under claims_read=on (BOTH wire=false and wire=true): slotExcl MUST NOT
-	// enter the W2 self-card, while slotKeep stays present.
+	// enter the self-card surface, while slotKeep stays present.
 	for _, wireOn := range []bool{false, true} {
 		onSlots, _ := runW2(curate.ClaimsReadOn, wireOn)
 		if _, ok := onSlots["w2:selfcard:career.level"]; !ok || !strings.Contains(onSlots["w2:selfcard:career.level"], "synthetic-level-keep") {

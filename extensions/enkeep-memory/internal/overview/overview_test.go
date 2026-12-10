@@ -642,7 +642,7 @@ func TestPolesText(t *testing.T) {
 	}
 }
 
-// A pattern scores by multi-dimensional leverage (unified design §2.1): cross-scene/user-owned/check hard contracts
+// A pattern scores by multi-dimensional leverage: cross-scene, user-owned, check-polarity hard contracts
 // score highest with progressive CoveredIDs weight, single-scene non-owned contracts are capped at 70, regular
 // contracts and principles reward spread/owned/decision-attention/judgement-workflow/poles, and unused patterns score 0.
 func TestPatternScoreScale(t *testing.T) {

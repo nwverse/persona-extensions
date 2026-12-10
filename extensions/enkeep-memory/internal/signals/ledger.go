@@ -22,7 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
-// The correction ledger (design 5.1): the user's messages in S1, S2 and S3, screened by word lists, judged by the
+// The correction ledger: the user's messages in S1, S2 and S3, screened by word lists, judged by the
 // model (a correction of the AI? about which known entry, in any facet, or which new issue?). A correction later
 // than its entry's Effective time by more than RecurAfter is a recurrence. New issues of one kind seen ≥2 times in
 // ≥2 sessions become a ① entry; with K8 on it is stable at once and goes into exit A at the next compile. With no
@@ -45,10 +45,13 @@ type ledger struct {
 	found []entry.Correction // the day's corrections, kept before or now: the screen's correction signals
 	fresh map[string]bool    // corrections kept by this run
 	mems  map[string]time.Time
+
+	// Content-free diagnostic byte count of messages produced by g.userMsgs(). Never persisted.
+	userOwnBytes int
 }
 
 // shortCorrectionRunes: a reply of the user's to the AI this short goes to the correction judge whatever its words
-// (design v2 §4.4, "用户短句纠正单独抽一遍"): "？？？", "又来了", "不是这个" carry no word of the list, and were
+// (short-reply pass): "？？？", "又来了", "不是这个" carry no word of the list, and were
 // missed before 0.2.0-beta.38. A bare agreement ("好", "ok") is no correction and is not sent.
 const shortCorrectionRunes = 40
 
@@ -76,9 +79,20 @@ func refusedKey(m msg) string {
 	return "r-" + hash(m.Session, fmt.Sprint(m.Seq), m.At.UTC().Format(time.RFC3339))[:10]
 }
 
+// msgBytes sums the text and prior-context byte lengths of messages returned
+// by g.userMsgs() without duplicating message filtering logic.
+func msgBytes(msgs []msg) int {
+	total := 0
+	for _, m := range msgs {
+		total += len(m.Text) + len(m.Prior)
+	}
+	return total
+}
+
 func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	msgs := g.userMsgs()
 	res.UserMsgs = len(msgs)
+	l.userOwnBytes = msgBytes(msgs)
 	now := l.o.now().UTC().Format(time.RFC3339)
 	l.mems = map[string]time.Time{}
 	for _, m := range g.Memories {
@@ -369,7 +383,7 @@ func (l *ledger) merge(key string, members []string, text string) {
 		}
 	}
 	if filed > 1 {
-		return // two filed issues are two entries: merging them is the curator's (P3), not the ledger's
+		return // two filed issues are two entries: merging them belongs to the curator, not the ledger
 	}
 	into := l.sd.Issues[keep]
 	if into.Entry == "" && text != "" {
@@ -586,7 +600,7 @@ func (l *ledger) keep(m msg, v verdict, cat []catItem) entry.Correction {
 }
 
 // effective is when an entry or a memory file took effect: the entry's Effective (set by the exits when it first went
-// out); a memory file's creation time from the hub (H2), else when the plugin first saw it.
+// out); a memory file's creation time from the hub memory-read RPC, else when the plugin first saw it.
 func (l *ledger) effective(target string) (time.Time, bool) {
 	if target == "" {
 		return time.Time{}, false

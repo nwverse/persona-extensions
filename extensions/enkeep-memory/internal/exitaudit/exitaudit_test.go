@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // Every value here is synthetic: synth-* ids and garden, library and kitchen
@@ -805,7 +806,7 @@ func TestRunWireFoldViolationHardCheck(t *testing.T) {
 	// silently passing with 0 violations, and must record status="error" + reason.
 	inErr := base
 	inErr.WireAssumptions = &WireAssumptions{
-		HubCapabilities: []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded},
+		HubCapabilities: []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded},
 		HubReincluded:   true,
 		Status:          WireStatusError,
 		Reason:          "hub page evaluation failed",
@@ -839,6 +840,42 @@ func TestRunWireFoldViolationHardCheck(t *testing.T) {
 	if repSkip.WireAssumptions == nil || repSkip.WireAssumptions.Status != WireStatusSkipped || repSkip.WireAssumptions.Reason != "hub lacks memory_applicability capability" {
 		t.Fatalf("skipped wire assumptions = %+v, want status=skipped + reason", repSkip.WireAssumptions)
 	}
+
+	// Alignment omission counters (e.g. unaligned_user_exclusion / align_collision_user)
+	// are reported with entry IDs only (never text) and do NOT fail wire_fold_violation.
+	inAligned := base
+	inAligned.WireAssumptions = &WireAssumptions{
+		HubCapabilities: []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded},
+		HubReincluded:   true,
+		Status:          WireStatusEvaluated,
+	}
+	inAligned.WireAudit = &memsrc.WireApplicabilityAudit{
+		Evaluated:        4,
+		Attached:         3,
+		NoSend:           1,
+		NoSendIDs:        []string{"synth-unaligned"},
+		NoSendReasons:    map[string]int{memsrc.WireNoSendUnalignedUserExclusion: 1},
+		DegradedEntries:  1,
+		DegradedReasons:  map[string]int{memsrc.WireDegradeUnalignedProject: 1},
+		AlignedExact:     1,
+		AlignedCoarsened: 1,
+		AlignedDegraded:  1,
+		AlignedNoSend:    1,
+		AlignedNoSendIDs: []string{"synth-unaligned"},
+	}
+	repAligned := Run(inAligned)
+	if !repAligned.Pass || !hasFailure(repAligned, CheckWireFoldViolation, 0) || !hasFailure(repAligned, CheckWireNotEvaluated, 0) {
+		t.Fatalf("alignment counts must NOT fail hard checks: pass=%v failures=%+v", repAligned.Pass, repAligned.Failures)
+	}
+	rawAligned, err := json.Marshal(repAligned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wantTok := range []string{`"aligned_exact":1`, `"aligned_coarsened":1`, `"aligned_degraded":1`, `"aligned_no_send":1`, `"aligned_no_send_ids":["synth-unaligned"]`} {
+		if !strings.Contains(string(rawAligned), wantTok) {
+			t.Fatalf("report JSON missing %s: %s", wantTok, string(rawAligned))
+		}
+	}
 }
 
 func TestResolveWireEvaluationMatchesRunAcrossAllOutcomes(t *testing.T) {
@@ -848,7 +885,7 @@ func TestResolveWireEvaluationMatchesRunAcrossAllOutcomes(t *testing.T) {
 		Entries: entriesOf(garden),
 		Exits:   []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
 	}
-	bothCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	bothCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
 
 	cases := []struct {
 		name       string
@@ -921,5 +958,103 @@ func TestResolveWireEvaluationMatchesRunAcrossAllOutcomes(t *testing.T) {
 				t.Fatalf("Run Failures = %+v, want %s=%d", rep.Failures, tc.wantCheck, tc.wantCount)
 			}
 		})
+	}
+}
+
+func TestRunCarrierGroupsRecognizedAndImportedWholeSystemCounted(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	ledgerEv := synthEntry("synth-ledger-ev", "Always run valve dry-run checks before opening the line.")
+	ovEv := synthEntry("synth-ov-ev", "Prefer ceramic pots when repotting winter ferns.")
+
+	ledgerUserActor := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: "lr-1122334455",
+		Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorMain, By: settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u1", Day: "2026-12-06"},
+	})
+	ovImportedWholeSys := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:01:00Z", Type: settle.ApplicabilityNotHere, Group: "ov:pattern:aabbccdd11",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona},
+		By:     settle.ApplicabilityByReading,
+		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-1", Day: "2026-12-06"},
+		Origin: settle.OriginImport,
+	})
+	nonImportBareSys := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:02:00Z", Type: settle.ApplicabilityNotHere, Group: "ov:pattern:aabbccdd11",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona},
+		By:    settle.ApplicabilityByReading,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-2", Day: "2026-12-06"},
+	})
+	concreteImportProj := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:03:00Z", Type: settle.ApplicabilityNotHere, Group: "lr-1122334455",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:     settle.ApplicabilityByReading,
+		Basis:  settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-3", Day: "2026-12-06"},
+		Origin: settle.OriginImport,
+	})
+
+	rep := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+		Entries:    entriesOf(garden, ledgerEv, ovEv),
+		CarrierGroups: map[string][]string{
+			"lr-1122334455":         {"synth-ledger-ev"},
+			"ov:pattern:aabbccdd11": {"synth-ov-ev"},
+		},
+		Log: []settle.ApplicabilityLogEvent{ledgerUserActor, ovImportedWholeSys, nonImportBareSys, concreteImportProj},
+	})
+	if !rep.Pass {
+		t.Fatalf("expected audit pass with active carrier groups, got failures=%+v missing=%+v unverifiable=%+v violations=%+v",
+			rep.Failures, rep.Log.MissingGroups, rep.Regression.Unverifiable, rep.Regression.Violations)
+	}
+	if len(rep.Log.MissingGroups) != 0 {
+		t.Fatalf("MissingGroups = %+v, want empty", rep.Log.MissingGroups)
+	}
+	if rep.Log.ImportedWholeSystemExclusions != 1 {
+		t.Fatalf("ImportedWholeSystemExclusions = %d, want 1", rep.Log.ImportedWholeSystemExclusions)
+	}
+	rawRep, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawRep), `"imported_whole_system_exclusions":1`) {
+		t.Fatalf("expected imported_whole_system_exclusions:1 in JSON: %s", rawRep)
+	}
+	zeroRep := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+		Entries:    entriesOf(garden, ledgerEv),
+		CarrierGroups: map[string][]string{
+			"lr-1122334455": {"synth-ledger-ev"},
+		},
+		Log: []settle.ApplicabilityLogEvent{ledgerUserActor},
+	})
+	rawZero, err := json.Marshal(zeroRep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawZero), `"imported_whole_system_exclusions"`) {
+		t.Fatalf("zero imported_whole_system_exclusions must be omitted from JSON: %s", rawZero)
+	}
+	if rep.Regression.Answers != 1 || rep.Regression.Probes != 1 || len(rep.Regression.Unverifiable) != 0 || len(rep.Regression.Violations) != 0 {
+		t.Fatalf("carrier regression = %+v, want answers=1 probes=1 unverifiable=0 violations=0", rep.Regression)
+	}
+
+	// If an overview pattern later changes exit class (ov:pattern:* -> ov:guardrail:*),
+	// the stale event group must surface under correction_group_missing.
+	stale := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+		Entries:    entriesOf(garden, ovEv),
+		CarrierGroups: map[string][]string{
+			"ov:guardrail:aabbccdd11": {"synth-ov-ev"},
+		},
+		Log: []settle.ApplicabilityLogEvent{ovImportedWholeSys},
+	})
+	if stale.Pass || !hasFailure(stale, CheckGroupMissing, 1) || len(stale.Log.MissingGroups) != 1 || stale.Log.MissingGroups[0].Group != "ov:pattern:aabbccdd11" {
+		t.Fatalf("stale overview exit ID must fail correction_group_missing: pass=%v failures=%+v missing=%+v",
+			stale.Pass, stale.Failures, stale.Log.MissingGroups)
 	}
 }

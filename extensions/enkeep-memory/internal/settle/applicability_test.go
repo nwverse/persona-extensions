@@ -137,8 +137,8 @@ func TestApplicabilityGoldenTable(t *testing.T) {
 	}
 }
 
-// TestPlaceProjectLimitAcrossLine is the A-project / B-project / main
-// conversation example from design section 1 and 3.2.
+// TestPlaceProjectLimitAcrossLine verifies cross-project and main-conversation
+// place-limit matching.
 func TestPlaceProjectLimitAcrossLine(t *testing.T) {
 	in := ApplicabilityInput{
 		ID:            "synth-a-rule",
@@ -465,9 +465,9 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 	}
 
 	// 1) Legacy default global: the adapter is told the global scope is the
-	// old default fill (U1); it must compute unstated and keep the seed
+	// old default fill; it must compute unstated and keep the seed
 	// origin as a citation place. KnownProjects is nil so legacy workspace
-	// entries below rely strictly on evidence Workspace / Seed rules (RE1-F8).
+	// entries below rely strictly on evidence Workspace / Seed rules.
 	legacyGlobal := state.Entries["synth-old-global-default"]
 	if legacyGlobal == nil {
 		t.Fatal("missing synth-old-global-default")
@@ -653,10 +653,9 @@ func containsPlaceWithSystem(set []Place, system string) bool {
 	return false
 }
 
-// TestCitationTailBySessionLine pins the supervisor ruling on the E1 review:
-// for an unstated place reach the line-tail citation is decided per current
-// session against the UsedAt set. The six synthetic geometries from the
-// ruling are pinned:
+// TestCitationTailBySessionLine verifies that for an unstated place reach,
+// the line-tail citation is decided per current session against the UsedAt set.
+// Six synthetic place geometries are covered:
 //
 //	① evidence at project A; session at A or a task under A -> no note;
 //	② same evidence; session at project B -> note naming A;
@@ -785,7 +784,7 @@ func TestCitationTailBySessionLine(t *testing.T) {
 	cSess := SessionFacts{Place: Place{System: SystemPersona, Project: "project-gamma"}, Now: now}
 	gotC := Match(appWiden, cSess)
 	if !gotC.Shown || !gotC.Cite || !strings.Contains(gotC.CitationNote, "project-alpha") || !strings.Contains(gotC.CitationNote, "project-beta") {
-		t.Errorf("⑥ C after B widen (R8): shown=%v cite=%v note=%q want both alpha and beta", gotC.Shown, gotC.Cite, gotC.CitationNote)
+		t.Errorf("⑥ C after B widen: shown=%v cite=%v note=%q want both alpha and beta", gotC.Shown, gotC.Cite, gotC.CitationNote)
 	}
 
 	revoked := widenB

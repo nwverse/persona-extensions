@@ -422,13 +422,14 @@ func (p *prefetchWindow) runProducer(admitted []triage.Decision, byRef map[strin
 				}
 				p.mu.Unlock()
 
-				// Cheap DoneHas check before taking a window credit or building request JSON.
+				// Cheap DoneHas / stored-raw check before taking a window credit or building request JSON.
 				// DoneHas reads s.S.Done / s.doneIdx under store.doneMu.RLock (and ensureDoneIndex
 				// may acquire the write lock if the index needs initial build or torn-tail repair,
-				// serialized against PutDone / flushDoneOverlayLocked).
+				// serialized against PutDone / flushDoneOverlayLocked). Reusing a valid raw/<key>.json
+				// left on disk by an interrupted throttle window avoids redundant daily model calls.
 				if prior == nil && p.c.St != nil {
 					key := dailyDoneKeyWithLang(snap.lang, u, wp.d, k)
-					if ok, err := p.c.St.DoneHas(key); err == nil && ok {
+					if ok, err := p.c.St.DoneHas(key); (err == nil && ok) || p.c.hasValidRawDaily(key) {
 						p.mu.Lock()
 						p.skippedDone++
 						if curSeq > p.producedSeq {

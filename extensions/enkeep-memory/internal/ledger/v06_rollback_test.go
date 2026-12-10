@@ -18,7 +18,7 @@ func legacy054WouldPromote(r *LedgerRule) bool {
 
 func buildRollbackFixture() *State {
 	s := NewState()
-	// Scheme A candidate: one legacy distinct day, three hydrated ISO weeks and two scene types.
+	// Automatic standing promotion candidate: one legacy distinct day, three hydrated ISO weeks and two scene types.
 	s.Rules["lr-prop-a"] = &LedgerRule{
 		ID: "lr-prop-a", Kind: KindRule, Scope: "global",
 		Text: "Verify harvest weights before pricing baskets", Status: StatusProposed, Origin: OriginExtracted,
@@ -53,13 +53,13 @@ func buildRollbackFixture() *State {
 	return s
 }
 
-// N-1: rollback reverts every automatic v0.6 promotion by PromotionBasis.Method, steps engine [硬] down, strips
+// Rollback reverts every automatic v0.6 promotion by PromotionBasis.Method, steps engine [硬] down, strips
 // every v0.6-only field, keeps post-migration rules, user edits and tombstones, and a 0.5.4 replay promotes nothing.
 func TestRollbackV06_LosslessAndLegacyReplay(t *testing.T) {
 	s := buildRollbackFixture()
 	s.EvaluateAutoPromotions(nil, "2026-10-23", activePolicy())
 	if r := s.Rules["lr-prop-a"]; r.Status != StatusActive || r.PromotionBasis == nil || !IsAutoPromotionMethod(r.PromotionBasis.Method) {
-		t.Fatalf("fixture: expected Scheme A auto promotion, got %+v", r)
+		t.Fatalf("fixture: expected automatic standing promotion, got %+v", r)
 	}
 	if r := s.Rules["lr-hard-a"]; r.Status != StatusHard || r.HardReason != HardViolationPromoted {
 		t.Fatalf("fixture: expected violation_promoted escalation, got %+v", r)

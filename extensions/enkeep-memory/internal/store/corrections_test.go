@@ -1,7 +1,7 @@
 package store
 
 // Synthetic, fully offline tests for the corrections.jsonl append/load store
-// (WP-1.4). Every slot, ref and quote is a generic placeholder; no real data.
+// . Every slot, ref and quote is a generic placeholder; synthetic data only.
 
 import (
 	"encoding/json"

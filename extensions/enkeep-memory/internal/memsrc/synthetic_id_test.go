@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestV07PR1SyntheticIDStrictHubRegexAndStability(t *testing.T) {
+func TestV07SyntheticIDStrictHubRegexAndStability(t *testing.T) {
 	hubIDRe := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
 	cases := []struct {

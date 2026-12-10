@@ -1,5 +1,5 @@
 // Package sources adds the curator's sources beyond the knowledge base to the one pipeline every unit goes through
-// (design §3): other agents' sessions (S3, agents/<machine>/<session>), ask_user cards (S2, asks/<day>), to-dos and
+// : other agents' sessions (S3, agents/<machine>/<session>), ask_user cards (S2, asks/<day>), to-dos and
 // their decisions (S5, todos/<id>), "about me" (S7, about/me) and the assistant's hand-written memory (S6,
 // memory/<name>). It wraps a kbsrc.Source as convsrc does: each of them is an entity of its own kind whose day reads
 // like a chat's ("HH:MM speaker: text"), so triage, extraction and the checks need nothing of their own.
@@ -165,7 +165,7 @@ func With(src kbsrc.Source, hub hubapi.Hub, loc *time.Location) *Source {
 
 // CloneForFast returns an independent *Source sharing the underlying kbsrc.Source and hubapi.Hub
 // with fresh per-pass scratch maps so RunFast can read today's units concurrently with RunDaily/RunWeekly
-// without contending on or overwriting the background pass's cursors and session buffers (v0.7 D8).
+// without contending on or overwriting the background pass's cursors and session buffers.
 func (s *Source) CloneForFast() *Source {
 	if s == nil {
 		return nil
@@ -438,7 +438,7 @@ func (s *Source) note(code, name string, err error) {
 	}
 }
 
-// partial records a source read short of what was asked (the cards without H3's paging): there, and waiting.
+// partial records a source read short of what was asked (such as cards when the hub lacks paging): there, and waiting.
 func (s *Source) partial(code, name, change, note string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

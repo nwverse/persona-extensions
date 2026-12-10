@@ -7,7 +7,7 @@ import (
 
 // All fixtures are synthetic, neutral English examples with zero personal data.
 
-// hardWindowRule builds a seed-confirmed active rule (so I-1 passes and only the violation threshold decides)
+// hardWindowRule builds a seed-confirmed active rule (so invariant passes and only the violation threshold decides)
 // with one violation on each of the given days relative to asOf (negative = before).
 func hardWindowRule(id, asOf string, offsets ...int) *LedgerRule {
 	r := &LedgerRule{

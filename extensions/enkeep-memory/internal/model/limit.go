@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// The project's limit on model calls (unified memory design v2 §4.7, 0.2.0-beta.38): at most LimitConcurrent calls at
+// The project's limit on model calls: at most LimitConcurrent calls at
 // once and LimitPerMinute calls in any minute, for everything the extension asks a model in one process: the daily
 // and weekly passes, the reruns, the synthesis, the exits' rewriting, trials and evaluations. The model gateway is
 // shared by every agent and the user; a burst from one extension fills it for all.

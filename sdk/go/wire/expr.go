@@ -33,6 +33,10 @@ const (
 	ExprArgsMost = 16
 	// SetActionKeysMost is the maximum keys mutated by a single Action.set target.
 	SetActionKeysMost = 16
+
+	// exprStringBytesMost caps the UTF-8 byte length returned by fmt and concat so nested expressions
+	// cannot amplify memory exponentially beyond the bounded DataModel size.
+	exprStringBytesMost = DataModelBytesMost
 )
 
 var forbiddenProtoKeys = []string{"__proto__", "constructor", "prototype"}
@@ -605,15 +609,15 @@ func evalCall(arr []any, model map[string]any, item any, depth int, budget *int)
 		if len(vals) == 0 {
 			return "", nil
 		}
-		tpl := exprString(vals[0])
-		for i := 1; i < len(vals); i++ {
-			tpl = strings.ReplaceAll(tpl, "{"+strconv.Itoa(i-1)+"}", exprString(vals[i]))
-		}
-		return tpl, nil
+		return evalFmt(exprString(vals[0]), vals[1:], exprStringBytesMost)
 	case ExprOpConcat:
 		var b strings.Builder
 		for _, v := range vals {
-			b.WriteString(exprString(v))
+			s := exprString(v)
+			if len(s) > exprStringBytesMost-b.Len() {
+				return nil, fmt.Errorf("expr: concatenated string exceeds %d bytes", exprStringBytesMost)
+			}
+			b.WriteString(s)
 		}
 		return b.String(), nil
 	case ExprOpFixed:
@@ -645,7 +649,11 @@ func evalCall(arr []any, model map[string]any, item any, depth int, budget *int)
 				digits = int(math.Max(0, math.Min(10, math.Trunc(d))))
 			}
 		}
-		return strconv.FormatFloat(n*100, 'f', digits, 64) + "%", nil
+		scaled := n * 100
+		if math.IsNaN(scaled) || math.IsInf(scaled, 0) {
+			return "", nil
+		}
+		return strconv.FormatFloat(scaled, 'f', digits, 64) + "%", nil
 	case ExprOpGet:
 		var cur any = model
 		if len(vals) == 1 && vals[0] == "$item" {
@@ -856,4 +864,61 @@ func exprString(v any) string {
 	default:
 		return fmt.Sprint(x)
 	}
+}
+
+// evalFmt performs single-pass left-to-right "{0}".."{N-1}" substitution while refusing to allocate
+// past maxBytes.
+func evalFmt(tpl string, vals []any, maxBytes int) (string, error) {
+	if len(vals) == 0 {
+		if len(tpl) > maxBytes {
+			return "", fmt.Errorf("expr: formatted string exceeds %d bytes", maxBytes)
+		}
+		return tpl, nil
+	}
+	args := make([]string, len(vals))
+	for i, v := range vals {
+		args[i] = exprString(v)
+	}
+	var b strings.Builder
+	for i := 0; i < len(tpl); {
+		if tpl[i] == '{' {
+			if idx, end, ok := matchFmtPlaceholder(tpl, i, len(args)); ok {
+				s := args[idx]
+				if len(s) > maxBytes-b.Len() {
+					return "", fmt.Errorf("expr: formatted string exceeds %d bytes", maxBytes)
+				}
+				b.WriteString(s)
+				i = end
+				continue
+			}
+		}
+		if b.Len() >= maxBytes {
+			return "", fmt.Errorf("expr: formatted string exceeds %d bytes", maxBytes)
+		}
+		b.WriteByte(tpl[i])
+		i++
+	}
+	return b.String(), nil
+}
+
+func matchFmtPlaceholder(tpl string, start, argCount int) (idx, end int, ok bool) {
+	j := start + 1
+	if j >= len(tpl) || tpl[j] < '0' || tpl[j] > '9' {
+		return 0, 0, false
+	}
+	if tpl[j] == '0' && j+1 < len(tpl) && tpl[j+1] >= '0' && tpl[j+1] <= '9' {
+		return 0, 0, false
+	}
+	n := 0
+	for j < len(tpl) && tpl[j] >= '0' && tpl[j] <= '9' {
+		n = n*10 + int(tpl[j]-'0')
+		if n >= argCount {
+			return 0, 0, false
+		}
+		j++
+	}
+	if j >= len(tpl) || tpl[j] != '}' {
+		return 0, 0, false
+	}
+	return n, j + 1, true
 }

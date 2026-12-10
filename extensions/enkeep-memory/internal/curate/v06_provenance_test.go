@@ -10,7 +10,7 @@ import (
 
 // Synthetic neutral English fixtures only.
 
-// I-4: ObservedSceneTypes and ObservedUserWeeks persist monotonically on Entry across >60 sightings
+// ObservedSceneTypes and ObservedUserWeeks persist monotonically on Entry across >60 sightings
 // (bypassing maxEvidence=60 FIFO trimming) and survive v2 EventPatch replay losslessly.
 func TestObservedProvenanceSurvivesMaxEvidenceTrimAndReplay(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")

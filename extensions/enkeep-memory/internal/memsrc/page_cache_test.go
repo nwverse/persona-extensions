@@ -22,7 +22,7 @@ func makeSyntheticState(n int, day string) (*store.State, *profile.Summary, []Ex
 		Entries: make(map[string]*entry.Entry, n),
 		Types:   map[entry.Facet][]entry.TypeDef{},
 		Contacts: map[string]*entry.Contact{
-			"person:lazuli": {Person: "person:lazuli", Name: "Lazuli"},
+			"person:synthpol": {Person: "person:synthpol", Name: "SynthPol"},
 		},
 	}
 	facets := []entry.Facet{
@@ -262,7 +262,7 @@ func makeSyntheticV05Extra(day string) Extra {
 	}
 }
 
-// TestHubPageWithV05CacheInvalidationAndBound verifies §6.3 & §7.2 (Block 4 test point 4):
+// TestHubPageWithV05CacheInvalidationAndBound verifies v0.5 cache invalidation and pool bounds:
 //   - poolCacheKey hashes LedgerItems, Portrait, and PersonPortraits so in-place mutations invalidate cache immediately.
 //   - HubPageWith strictly honors HubPoolMost and withholds non-active (proposed/candidate) entries.
 func TestHubPageWithV05CacheInvalidationAndBound(t *testing.T) {

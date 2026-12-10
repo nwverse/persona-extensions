@@ -138,26 +138,26 @@ func TestOwnLegacyRule(t *testing.T) {
 func TestWorldFactsTakeAnyonesWord(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	lines := []string{
-		"10:00 Quasar: Atlas 的对账模块现在由 Nebula 负责，向 Cygnus 汇报",
+		"10:00 Quasar: Orchard 的对账模块现在由 Nebula 负责，向 Cygnus 汇报",
 		"10:01 Quasar: 支付网关下周三迁移到新集群，由平台组负责",
 		"10:02 Quasar: 我决定把发布挪到周四",
-		"10:03 助手: Atlas 的发布窗口是周五",
+		"10:03 助手: Orchard 的发布窗口是周五",
 	}
 	mk := func(claim, kind, about, impact string, n int, q string) schema.Item {
 		return schema.Item{Claim: claim, Kind: kind, About: about, Impact: impact, Moment: "kb_lookup", ImpactObject: about, Domain: "work",
 			Evidence: []schema.Evidence{{N: n, Quote: q}}, Confidence: "high"}
 	}
 	out := schema.DailyOutput{Facts: []schema.Item{
-		mk("Atlas 的对账模块由 Nebula 负责，向 Cygnus 汇报", "role", "Atlas", "问到对账模块找谁时答 Nebula", 3, "对账模块现在由 Nebula 负责"),
+		mk("Orchard 的对账模块由 Nebula 负责，向 Cygnus 汇报", "role", "Orchard", "问到对账模块找谁时答 Nebula", 3, "对账模块现在由 Nebula 负责"),
 		mk("支付网关下周三迁移到新集群", "status", "支付网关", "问到支付网关时说明下周三迁移", 4, "支付网关下周三迁移到新集群"),
-		mk("发布挪到周四", "decision", "Atlas", "按周四排发布提醒", 5, "我决定把发布挪到周四"),
-		mk("Atlas 的发布窗口是周五", "status", "Atlas", "问到发布窗口时答周五", 6, "Atlas 的发布窗口是周五"),
+		mk("发布挪到周四", "decision", "Orchard", "按周四排发布提醒", 5, "我决定把发布挪到周四"),
+		mk("Orchard 的发布窗口是周五", "status", "Orchard", "问到发布窗口时答周五", 6, "Orchard 的发布窗口是周五"),
 	}}
 	run := ingestOneAs(t, c, []string{"Psi"}, lines, out, schema.DailyPrompt)
-	if !kept(c, "Atlas 的对账模块由 Nebula 负责，向 Cygnus 汇报") {
+	if !kept(c, "Orchard 的对账模块由 Nebula 负责，向 Cygnus 汇报") {
 		t.Errorf("a person's word about a known project is not kept: %v %v", run.Counts, c.St.S.Rejections)
 	}
-	for claim, want := range map[string]string{"支付网关下周三迁移到新集群": verify.NotAboutOwner, "发布挪到周四": verify.NotAboutOwner, "Atlas 的发布窗口是周五": verify.AssistantSource} {
+	for claim, want := range map[string]string{"支付网关下周三迁移到新集群": verify.NotAboutOwner, "发布挪到周四": verify.NotAboutOwner, "Orchard 的发布窗口是周五": verify.AssistantSource} {
 		if got := rejected(c, claim); got != want {
 			t.Errorf("%s: rejected %q, want %q", claim, got, want)
 		}

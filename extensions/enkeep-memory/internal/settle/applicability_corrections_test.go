@@ -8,9 +8,9 @@ import (
 
 // assertNoContradictions pins the global state invariants that must hold after
 // EVERY possible correction sequence on both dimensions:
-//   - never Unlimited + ExcludeAll simultaneously (N4);
-//   - never Unlimited with a non-empty LimitedTo (R1);
-//   - never Limited with an empty LimitedTo (R2).
+//   - never Unlimited + ExcludeAll simultaneously;
+//   - never Unlimited with a non-empty LimitedTo;
+//   - never Limited with an empty LimitedTo.
 func assertNoContradictions(t *testing.T, label string, app Applicability) {
 	t.Helper()
 	if app.Place.Value == TriUnlimited && app.Place.ExcludeAll {
@@ -108,7 +108,7 @@ func TestPlaceCorrectionCombinationMatrix(t *testing.T) {
 			wantValue: TriUnlimited, wantExcludeAll: false, wantBetaShown: true, wantGammaShown: true,
 		},
 		{
-			name: "local-widen(B)->global-narrow (N4-A)",
+			name: "local-widen(B)->global-narrow",
 			events: []ApplicabilityCorrection{
 				locWiden("e1", beta), globNarrow("e2"),
 			},
@@ -145,7 +145,7 @@ func TestPlaceCorrectionCombinationMatrix(t *testing.T) {
 			wantValue: TriUnstated, wantExcludeAll: false, wantBetaShown: false, wantGammaShown: false,
 		},
 		{
-			name: "local-narrow(B)->global-widen-direct (R3)",
+			name: "local-narrow(B)->global-widen-direct",
 			events: []ApplicabilityCorrection{
 				locNarrow("e1", beta), globWidenDirect("e2"),
 			},
@@ -175,7 +175,7 @@ func TestPlaceCorrectionCombinationMatrix(t *testing.T) {
 			wantValue: TriUnlimited, wantExcludeAll: false, wantBetaShown: true, wantGammaShown: true,
 		},
 		{
-			name: "global-widen-direct->local-narrow(B) (R3)",
+			name: "global-widen-direct->local-narrow(B)",
 			events: []ApplicabilityCorrection{
 				globWidenDirect("e1"), locNarrow("e2", beta),
 			},
@@ -189,7 +189,7 @@ func TestPlaceCorrectionCombinationMatrix(t *testing.T) {
 			wantValue: TriUnlimited, wantExcludeAll: false, wantBetaShown: true, wantGammaShown: true,
 		},
 		{
-			name: "global-widen-direct->global-narrow (N4-B)",
+			name: "global-widen-direct->global-narrow",
 			events: []ApplicabilityCorrection{
 				globWidenDirect("e1"), globNarrow("e2"),
 			},
@@ -416,7 +416,7 @@ func TestActorCorrectionCombinationMatrix(t *testing.T) {
 			wantValue: TriUnlimited, wantExcludeAll: false, wantLeaderShown: true, wantWorkerShown: true,
 		},
 		{
-			name: "local-widen(leader)->global-narrow (N4-A actor)",
+			name: "local-widen(leader)->global-narrow",
 			events: []ApplicabilityCorrection{
 				locWiden("a1", ActorLeader), globNarrow("a2"),
 			},
@@ -497,7 +497,7 @@ func TestActorCorrectionCombinationMatrix(t *testing.T) {
 			wantValue: TriUnlimited, wantExcludeAll: false, wantLeaderShown: true, wantWorkerShown: true,
 		},
 		{
-			name: "global-widen-direct->global-narrow (N4-B actor)",
+			name: "global-widen-direct->global-narrow",
 			events: []ApplicabilityCorrection{
 				globWidenDirect("a1"), globNarrow("a2"),
 			},
@@ -587,7 +587,7 @@ func TestActorCorrectionCombinationMatrix(t *testing.T) {
 		t.Errorf("Place.Basis=%v polluted by actor basis", lowActor.Place.Basis)
 	}
 
-	// Case-insensitive Dimension & Type normalization (N4 minor point).
+	// Case-insensitive Dimension & Type normalization.
 	cased := ComputeApplicability(ApplicabilityInput{
 		Corrections: []ApplicabilityCorrection{
 			{ID: "c1", Type: "NOT_APPLICABLE_HERE", Dimension: " ACTOR ", All: true},

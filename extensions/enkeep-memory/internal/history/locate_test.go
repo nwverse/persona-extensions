@@ -46,8 +46,8 @@ func TestLocateChatNewDaysBootstrapAndEra(t *testing.T) {
 	meta := KBMeta{ID: "chat-a", Source: "openwechat", Messages: 3, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
 	kb.metas["chat-a"] = meta
 	kb.setChain("chat-a", map[string][]string{
-		"2025-06-14": {"09:00 Lazuli: older imported day"},
-		"2025-06-15": {"09:00 Lazuli: newest imported day", "09:01 Rho: reply"},
+		"2025-06-14": {"09:00 SynthPol: older imported day"},
+		"2025-06-15": {"09:00 SynthPol: newest imported day", "09:01 Rho: reply"},
 	})
 	store := h2TestStore(t)
 	q := NewTypedQueue(store.QueueLog())
@@ -102,7 +102,7 @@ func TestLocateChatSecondScanUnchanged(t *testing.T) {
 	meta := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 2, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
 	kb.metas["chat-a"] = meta
 	kb.setChain("chat-a", map[string][]string{
-		"2025-06-15": {"09:00 Lazuli: hello", "09:01 Rho: hi"},
+		"2025-06-15": {"09:00 SynthPol: hello", "09:01 Rho: hi"},
 	})
 	store := h2TestStore(t)
 	q := NewTypedQueue(store.QueueLog())
@@ -135,7 +135,7 @@ func TestLocateChatAppendedDaySupersedesOldPending(t *testing.T) {
 	meta := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 2, LastAt: time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)}
 	kb.metas["chat-a"] = meta
 	kb.setChain("chat-a", map[string][]string{
-		"2025-06-15": {"09:00 Lazuli: hello", "09:01 Rho: hi"},
+		"2025-06-15": {"09:00 SynthPol: hello", "09:01 Rho: hi"},
 	})
 	store := h2TestStore(t)
 	q := NewTypedQueue(store.QueueLog())
@@ -148,7 +148,7 @@ func TestLocateChatAppendedDaySupersedesOldPending(t *testing.T) {
 	// A new message is appended to the same day file (OWC tail-append semantics).
 	meta.Messages = 3
 	kb.metas["chat-a"] = meta
-	kb.addDay("chat-a", "2025-06-15", []string{"09:00 Lazuli: hello", "09:01 Rho: hi", "09:02 Lazuli: one more"}, "")
+	kb.addDay("chat-a", "2025-06-15", []string{"09:00 SynthPol: hello", "09:01 Rho: hi", "09:02 SynthPol: one more"}, "")
 	second := locateRound(t, kb, store, q, cfg, meta, first.WM, nil, 0, now)
 	if second.AppendedDays != 1 || second.Enqueued != 1 || second.Superseded != 1 {
 		t.Fatalf("appended scan: %+v", second)
@@ -171,7 +171,7 @@ func TestLocateChatAppendedDaySupersedesOldPending(t *testing.T) {
 	}
 }
 
-// TestLocateChatBudgetResumeConvergesFixedBudget is the P0-2 regression: with a fixed
+// TestLocateChatBudgetResumeConvergesFixedBudget is the check regression: with a fixed
 // MaxDays=2 and NO budget lift between rounds, a 5-day chain converges in exactly three
 // rounds scanning 2+2+1 days, following the resume checkpoint rather than re-walking the
 // already fingerprinted newest days.
@@ -261,7 +261,7 @@ func TestLocateChatResumeInvalidatedByMetaChange(t *testing.T) {
 	cfg := h2Cfg(now)
 	v1Stamp := metaV1.LastAt.UTC().Format(time.RFC3339Nano)
 
-	// Round 1 (MaxDays=2, meta v1): newest two old-chain days scanned, checkpoint 06-03.
+	// First scan (MaxDays=2, meta v1): newest two old-chain days scanned, checkpoint 06-03.
 	r1 := locateRound(t, kb, store, q, cfg, metaV1, ChatWatermark{}, nil, 2, now)
 	if r1.DaysScan != 2 || r1.WM.ResumeDay != "2025-06-03" || r1.WM.ScanMessages != 5 {
 		t.Fatalf("r1 resume state wrong: days=%d wm=%+v", r1.DaysScan, r1.WM)
@@ -272,7 +272,7 @@ func TestLocateChatResumeInvalidatedByMetaChange(t *testing.T) {
 	kb.metas["chat-a"] = metaV2
 	kb.addDay("chat-a", "2025-06-06", []string{"day six new top"}, "2025-06-05")
 
-	// Round 2 (MaxDays=2, meta v2): the checkpoint is honored unconditionally; resume at
+	// Second scan (MaxDays=2, meta v2): the checkpoint is honored unconditionally; resume at
 	// 06-03, scan 06-03/06-02, checkpoint advances to 06-01; snapshot stays v1.
 	r2 := locateRound(t, kb, store, q, cfg, metaV2, r1.WM, nil, 2, now)
 	if r2.StartDay != "2025-06-03" {
@@ -283,7 +283,7 @@ func TestLocateChatResumeInvalidatedByMetaChange(t *testing.T) {
 		t.Fatalf("r2 resume state wrong: days=%d wm=%+v", r2.DaysScan, r2.WM)
 	}
 
-	// Round 3 (MaxDays=2): resume at 06-01 and reach the old chain end. Current meta is v2
+	// Third scan (MaxDays=2): resume at 06-01 and reach the old chain end. Current meta is v2
 	// while the scan snapshot is v1, so the old snapshot is persisted as scanned but the
 	// result is not Complete (the new top is left for the next round).
 	r3 := locateRound(t, kb, store, q, cfg, metaV2, r2.WM, nil, 2, now)
@@ -305,7 +305,7 @@ func TestLocateChatResumeInvalidatedByMetaChange(t *testing.T) {
 		t.Fatalf("old chain calls = %v, want %v", got, wantOldCalls)
 	}
 
-	// Round 4 (next round, unlimited budget): the scanned old-snapshot watermark versus
+	// Fourth scan (next round, unlimited budget): the scanned old-snapshot watermark versus
 	// meta v2 drives a fresh top walk; the new 06-06 day is discovered and the watermark
 	// advances to the new meta.
 	r4 := locateRound(t, kb, store, q, cfg, metaV2, r3.WM, nil, 0, now)

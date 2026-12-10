@@ -23,7 +23,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 )
 
-// LiveDeltaFile is the append-only lock-free delta log beside state.json (v0.7 D8).
+// LiveDeltaFile is the append-only lock-free delta log beside state.json.
 // Mode is strictly 0600; every line is one self-contained JSON LiveDeltaEvent carrying a unique
 // idempotent EventID and monotonic Seq. Fast-Path ingestion and mark_wrong/restore tombstones append
 // here without contending on runMu or Store.Lock(), while Daily/Weekly/Reruns drain in strict order:
@@ -34,7 +34,7 @@ const (
 	maxLiveDeltaLineBytes   = 4 << 20
 	maxAppliedLiveDeltaKeys = 4096
 
-	// FastCueRollingWindowDays and FastCueMinPrecision govern the v0.7 D12 / Dispute 6
+	// FastCueRollingWindowDays and FastCueMinPrecision govern the
 	// 7-day rolling precision circuit breaker for expanded fastCue terms.
 	FastCueRollingWindowDays = 7
 	FastCueMinPrecision      = 0.30
@@ -52,7 +52,7 @@ const (
 	LiveDeltaFastCueStat LiveDeltaKind = "fast_cue_stat"
 )
 
-// FastCueDayStats tracks per-day fastCue hits and kept observations for the 7-day rolling precision gate (D12).
+// FastCueDayStats tracks per-day fastCue hits and kept observations for the 7-day rolling precision gate.
 type FastCueDayStats struct {
 	CueHits         int `json:"cue_hits,omitempty"`
 	ObsKept         int `json:"obs_kept,omitempty"`
