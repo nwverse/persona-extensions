@@ -106,7 +106,7 @@ func TestManifestPatternsCompile(t *testing.T) {
 		}
 	}
 
-	// The original round-1 buggy pattern must remain uncompilable, so the regression
+	// The previously buggy pattern must remain uncompilable, so the regression
 	// cannot silently return.
 	buggy := `^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9)$`
 	if _, err := regexp.Compile(buggy); err == nil {

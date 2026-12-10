@@ -10,14 +10,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // buildExitAuditFixture writes a synthetic state directory with two
@@ -381,6 +384,7 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	e.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
 	e.Text = "Water the sunlit terracotta herbs before breakfast."
 	st.S.Entries[e.ID] = e
+	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}}
 	if err := st.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +419,7 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	}
 	if !repBoth.Pass || repBoth.WireAssumptions == nil || !repBoth.WireAssumptions.HubReincluded ||
 		repBoth.WireAssumptions.Status != exitaudit.WireStatusEvaluated || repBoth.WireAssumptions.Reason != "" ||
-		!slices.Equal(repBoth.WireAssumptions.HubCapabilities, []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}) {
+		!slices.Equal(repBoth.WireAssumptions.HubCapabilities, []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}) {
 		t.Fatalf("default WireAssumptions = %+v (pass=%v), want status=evaluated + both caps + HubReincluded=true", repBoth.WireAssumptions, repBoth.Pass)
 	}
 	if repBoth.WireAudit == nil || repBoth.WireAudit.NoSend != 0 || repBoth.WireAudit.Attached != 1 {
@@ -425,14 +429,14 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	// 2. memory_applicability ONLY (HubReincluded=false): exclusion_not_expressible omits whole entry.
 	repAppOnly, err := runExitAudit(exitAuditOpts{
 		State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes,
-		WireHubCaps: memsrc.HubCapMemoryApplicability,
+		WireHubCaps: wire.HubCapabilityMemoryApplicability,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !repAppOnly.Pass || repAppOnly.WireAssumptions == nil || repAppOnly.WireAssumptions.HubReincluded ||
 		repAppOnly.WireAssumptions.Status != exitaudit.WireStatusEvaluated || repAppOnly.WireAssumptions.Reason != "" ||
-		!slices.Equal(repAppOnly.WireAssumptions.HubCapabilities, []string{memsrc.HubCapMemoryApplicability}) {
+		!slices.Equal(repAppOnly.WireAssumptions.HubCapabilities, []string{wire.HubCapabilityMemoryApplicability}) {
 		t.Fatalf("app-only WireAssumptions = %+v (pass=%v)", repAppOnly.WireAssumptions, repAppOnly.Pass)
 	}
 	if repAppOnly.WireAudit == nil || repAppOnly.WireAudit.NoSend != 1 ||
@@ -463,12 +467,15 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	if repNone.WireAudit != nil {
 		t.Fatalf("none WireAudit must be nil, got %+v", repNone.WireAudit)
 	}
+	if repNone.WireAssumptions.PlacesCacheStatus != "" || repNone.WireAssumptions.PlacesCacheReason != "" {
+		t.Fatalf("none WireAssumptions must leave places_cache fields empty, got %+v", repNone.WireAssumptions)
+	}
 	rawNone, err := json.Marshal(repNone)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(rawNone), `"status":"skipped"`) || strings.Contains(string(rawNone), `"wire_applicability"`) {
-		t.Fatalf("none report JSON must mark wire status=skipped and omit wire_applicability: %s", string(rawNone))
+	if !strings.Contains(string(rawNone), `"status":"skipped"`) || strings.Contains(string(rawNone), `"wire_applicability"`) || strings.Contains(string(rawNone), `"places_cache`) {
+		t.Fatalf("none report JSON must mark wire status=skipped and omit wire_applicability and places_cache fields: %s", string(rawNone))
 	}
 	if cmdNoneErr := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", fmt.Sprintf("%d", memsrc.ResidentBytes), "-wire-hub-caps", "none"}); !errors.Is(cmdNoneErr, ErrExitAuditFailed) {
 		t.Fatalf("exitAuditCmd -wire-hub-caps none = %v, want ErrExitAuditFailed", cmdNoneErr)
@@ -516,7 +523,7 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 		t.Fatalf("error Failures = %+v, want single %s=1", repErr.Failures, exitaudit.CheckWireNotEvaluated)
 	}
 	directErrAssump, directErrAudit, directErrNotEv := exitaudit.ResolveWireEvaluation(
-		[]string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}, nil, injectedErr,
+		[]string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}, nil, injectedErr,
 	)
 	if !directErrNotEv || directErrAudit != nil ||
 		directErrAssump.Status != repErr.WireAssumptions.Status ||
@@ -526,5 +533,425 @@ func TestExitAuditWireHubCapsAssumptionFlag(t *testing.T) {
 	cmdErr := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", fmt.Sprintf("%d", memsrc.ResidentBytes)})
 	if !errors.Is(cmdErr, ErrExitAuditFailed) {
 		t.Fatalf("exitAuditCmd when wire evaluation fails = %v, want ErrExitAuditFailed", cmdErr)
+	}
+}
+
+// TestExitAuditWireAlignmentCategoriesAndGradeSeparation verifies end-to-end
+// offline exit-audit reporting of aligned_exact, aligned_coarsened,
+// aligned_degraded, and aligned_no_send (ID only, never entry text), plus
+// user-grade vs reading-grade unaligned exclusion separation through the shared
+// memsrc.HubPageWith wire boundary.
+func TestExitAuditWireAlignmentCategoriesAndGradeSeparation(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.S.Exits = &entry.Exits{
+		Projects: []entry.KBProject{
+			{ID: "orchard-alpha", Name: "Orchard Alpha", Aliases: []string{"North Orchard"}},
+		},
+	}
+
+	makeScoped := func(id, text, proj string) *entry.Entry {
+		e := synthImportMainEntry(id)
+		e.Text = text
+		e.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: proj}}
+		e.Evidence = []entry.Evidence{{
+			Source: entry.SrcAgent, Ref: "agents/node-north/sess-" + id, Day: "2026-12-05",
+			Workspace: proj, Space: "botanical",
+		}}
+		return e
+	}
+	makeGlobal := func(id, text string) *entry.Entry {
+		e := synthImportMainEntry(id)
+		e.Origin = entry.SelfReport
+		e.Text = text
+		e.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+		return e
+	}
+
+	// 1. Exact project alignment ("orchard-alpha" -> "orchard-alpha").
+	st.S.Entries["synth-exact"] = makeScoped("synth-exact", "Inspect cedar cold-frame hinges before winter.", "orchard-alpha")
+	// 2. Coarsened project alias alignment ("North Orchard" -> "orchard-alpha").
+	st.S.Entries["synth-coarse"] = makeScoped("synth-coarse", "Clean copper watering roses after each bloom.", "North Orchard")
+	// 3. Unaligned limited project with no user exclusions -> aligned_degraded (unaligned_project).
+	st.S.Entries["synth-unaligned-pos"] = makeScoped("synth-unaligned-pos", "Label heirloom squash seed tins every autumn.", "unmapped-shed")
+	// 4. Unaligned USER-GRADE exclusion -> aligned_no_send (unaligned_user_exclusion, ID only, no text).
+	st.S.Entries["synth-user-excl"] = makeGlobal("synth-user-excl", "Store potted lilac cuttings in damp cedar moss.")
+	// 5. Unaligned READING-GRADE exclusion -> aligned_degraded (unaligned_reading_exclusion_dropped, NOT NoSend).
+	st.S.Entries["synth-read-excl"] = makeGlobal("synth-read-excl", "Stack terracotta pots beside the south trellis.")
+	// 6. User-grade exclusion targeting unresolved external coding-agent session -> aligned_no_send + aligned_unaligned_agent_sessions=1.
+	st.S.Entries["synth-agent-excl"] = makeGlobal("synth-agent-excl", "Flush rainwater cistern screen after storms.")
+	// 7. User-grade exclusion targeting segmented conversation remapped to logical root -> aligned_coarsened (logical_root=1), allowed to send.
+	st.S.Entries["synth-logical-root"] = makeGlobal("synth-logical-root", "Turn winter leaf mold piles every third Sunday.")
+
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := &wirePlacesSidecar{
+		Version:   wirePlacesCacheVersion,
+		UpdatedAt: "2026-12-07T10:00:00Z",
+		Sessions: map[string]memsrc.WireSessionPlace{
+			"conv-seg-01":   {Found: true, LogicalID: "conv-root-01", Space: "botanical"},
+			"coding-sess-1": {Found: false},
+		},
+	}
+	if err := saveWirePlacesSidecar(dir, sidecar); err != nil {
+		t.Fatal(err)
+	}
+
+	evs := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-user-excl",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "unmapped-barn"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u-excl", Day: "2026-12-06", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-read-excl",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "unmapped-barn"},
+			By:        settle.ApplicabilityByReading,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Source: entry.SrcAssistant, Ref: "draft/synth-r-excl", Day: "2026-12-06", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-agent-excl",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Task: "agents/node-north/coding-sess-1"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u-agent", Day: "2026-12-06", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-06T10:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     "synth-logical-root",
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Task: "chats/persona-conv-seg-01"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u-root", Day: "2026-12-06", N: 1},
+		}),
+	}
+	if _, _, err := store.AppendApplicabilityCorrections(dir, evs); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.WireAssumptions == nil || rep.WireAssumptions.Status != exitaudit.WireStatusEvaluated {
+		t.Fatalf("WireAssumptions = %+v, want status=evaluated", rep.WireAssumptions)
+	}
+	wa := rep.WireAudit
+	if wa == nil {
+		t.Fatal("expected WireAudit on report")
+	}
+	if wa.Evaluated != 7 || wa.Attached != 5 || wa.NoSend != 2 || wa.TotalViolations() != 0 {
+		t.Fatalf("WireAudit totals = %+v, want Evaluated=7 Attached=5 NoSend=2 Violations=0", wa)
+	}
+	if wa.AlignedExact != 1 || wa.AlignedCoarsened != 2 || wa.AlignedDegraded != 2 || wa.AlignedNoSend != 2 {
+		t.Fatalf("WireAudit alignment counts = %+v, want exact=1 coarsened=2 degraded=2 no_send=2", wa)
+	}
+	if wa.AlignedCoarsenedReasons[memsrc.WireCoarsenLogicalRoot] != 1 || wa.AlignedCoarsenedReasons[memsrc.WireCoarsenProjectSlug] != 1 {
+		t.Fatalf("AlignedCoarsenedReasons = %+v, want logical_root=1 project_slug=1", wa.AlignedCoarsenedReasons)
+	}
+	if wa.AlignedUnalignedAgents != 1 {
+		t.Fatalf("AlignedUnalignedAgents = %d, want 1", wa.AlignedUnalignedAgents)
+	}
+	if !slices.Contains(wa.AlignedNoSendIDs, "synth-user-excl") || !slices.Contains(wa.AlignedNoSendIDs, "synth-agent-excl") ||
+		len(wa.AlignedNoSendIDs) != 2 ||
+		wa.NoSendReasons[memsrc.WireNoSendUnalignedUserExclusion] != 2 ||
+		wa.DegradedReasons[memsrc.WireDegradeUnalignedProject] != 1 ||
+		wa.DegradedReasons[memsrc.WireDegradeUnalignedReadingExclusionDropped] != 1 {
+		t.Fatalf("WireAudit reasons/IDs = %+v", wa)
+	}
+	rawWire, err := json.Marshal(wa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawWire), `"aligned_unaligned_agent_sessions":1`) ||
+		!strings.Contains(string(rawWire), `"logical_root":1`) ||
+		!strings.Contains(string(rawWire), `"project_slug":1`) {
+		t.Fatalf("WireAudit JSON missing new alignment breakdown fields: %s", string(rawWire))
+	}
+	if strings.Contains(string(rawWire), "lilac cuttings") || strings.Contains(string(rawWire), "cistern screen") {
+		t.Fatalf("WireAudit JSON must never carry entry text: %s", string(rawWire))
+	}
+	for _, f := range rep.Failures {
+		if f.Check == exitaudit.CheckWireFoldViolation || f.Check == exitaudit.CheckWireNotEvaluated {
+			t.Fatalf("alignment omissions must NOT fail wire hard checks: %+v", rep.Failures)
+		}
+	}
+}
+
+func TestExitAuditCarrierColdBackingFrontierDoesNotExpandUnrelated(t *testing.T) {
+	const day = "2026-12-07"
+	dir := t.TempDir()
+
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldClass := func(id, text string, members ...string) *entry.Entry {
+		return &entry.Entry{
+			ID: id, Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
+			Status: entry.Dormant, Origin: entry.Behavior, Text: text,
+			First: "2026-09-01", Last: "2026-09-10", Count: 2,
+			Members: members,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/synth-" + id, Day: "2026-09-10",
+				Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+			}},
+		}
+	}
+	stH.Lock()
+	stH.S.ActiveDays = []string{"2026-09-01", "2026-09-10", day}
+	// Carrier backing hierarchy (all cold): cls -> m1 -> m2.
+	stH.S.Entries["synth-cold-carrier-cls"] = coldClass("synth-cold-carrier-cls", "Verify greenhouse valve pressure before opening.", "synth-cold-carrier-m1")
+	stH.S.Entries["synth-cold-carrier-m1"] = coldClass("synth-cold-carrier-m1", "Check valve gauge level one.", "synth-cold-carrier-m2")
+	stH.S.Entries["synth-cold-carrier-m2"] = coldClass("synth-cold-carrier-m2", "Check valve gauge leaf.")
+	// Unrelated 4-level hierarchy: hot-0 -> cold-1 -> cold-2 -> cold-3 (depth 3).
+	stH.S.Entries["synth-hot-unrel-0"] = &entry.Entry{
+		ID: "synth-hot-unrel-0", Facet: entry.Interaction, Grain: entry.Class, Kind: entry.KindRule,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Keep library tables clear.",
+		First: "2026-11-01", Last: day, Count: 2,
+		Members: []string{"synth-cold-unrel-1"},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-unrel-0", Day: day,
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		}},
+	}
+	stH.S.Entries["synth-cold-unrel-1"] = coldClass("synth-cold-unrel-1", "Unrelated cold level 1.", "synth-cold-unrel-2")
+	stH.S.Entries["synth-cold-unrel-2"] = coldClass("synth-cold-unrel-2", "Unrelated cold level 2.", "synth-cold-unrel-3")
+	stH.S.Entries["synth-cold-unrel-3"] = coldClass("synth-cold-unrel-3", "Unrelated cold level 3.")
+	if err := stH.Retier(day); err != nil {
+		stH.Unlock()
+		t.Fatalf("Retier: %v", err)
+	}
+	stH.Unlock()
+
+	ls := ledger.NewState()
+	ls.Rules["lr-cold-1"] = &ledger.LedgerRule{
+		ID: "lr-cold-1", Kind: ledger.KindRule, Scope: "global",
+		Text: "Verify greenhouse valve pressure before opening.", Status: ledger.StatusActive,
+		Origin: ledger.OriginExtracted, EvidenceIDs: []string{"synth-cold-carrier-cls"}, EvidenceCount: 2,
+	}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+
+	stRe, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stRe.S.Entries["synth-cold-carrier-cls"] != nil || stRe.S.Entries["synth-cold-unrel-3"] != nil {
+		t.Fatalf("expected cold entries to be absent from hot Entries map")
+	}
+	if stRe.S.ColdEntryByID("synth-cold-carrier-cls") == nil || stRe.S.ColdEntryByID("synth-cold-unrel-3") == nil {
+		t.Fatalf("expected cold entries to be resolvable from coldStore")
+	}
+
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carrierGroups := exitAuditCarrierGroups(stRe.S, src)
+	if !slices.Equal(carrierGroups["lr-cold-1"], []string{"synth-cold-carrier-cls"}) {
+		t.Fatalf("carrierGroups = %+v, want lr-cold-1 -> [synth-cold-carrier-cls]", carrierGroups)
+	}
+
+	carrierEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: "lr-cold-1",
+		Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorMain, By: settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-cold-u1", Day: "2026-12-06"},
+	})
+	unrelEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:01:00Z", Type: settle.ApplicabilityNotHere, Group: "synth-hot-unrel-0",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-unrel-u1", Day: "2026-12-06"},
+	})
+
+	// Run 1: carrier event present triggers cold loading for lr-cold-1.
+	logWith := []settle.ApplicabilityLogEvent{carrierEv, unrelEv}
+	entriesWith := exitAuditEntries(stRe.S, nil, nil, logWith)
+	exitAuditLoadCarrierColdEntries(stRe.S, entriesWith, carrierGroups, logWith)
+	for _, wantID := range []string{"synth-cold-carrier-cls", "synth-cold-carrier-m1", "synth-cold-carrier-m2"} {
+		if entriesWith[wantID] == nil {
+			t.Fatalf("carrier cold backing/member %s was not loaded", wantID)
+		}
+	}
+	if entriesWith["synth-cold-unrel-1"] == nil || entriesWith["synth-cold-unrel-2"] == nil {
+		t.Fatalf("expected exitAuditEntries to load unrelated depth-1 and depth-2 members")
+	}
+	if entriesWith["synth-cold-unrel-3"] != nil {
+		t.Fatalf("unrelated depth-3 cold member synth-cold-unrel-3 must not be expanded by carrier cold loader")
+	}
+
+	// Run 2: without carrier event; unrelated audit output must match Run 1.
+	logWithout := []settle.ApplicabilityLogEvent{unrelEv}
+	entriesWithout := exitAuditEntries(stRe.S, nil, nil, logWithout)
+	exitAuditLoadCarrierColdEntries(stRe.S, entriesWithout, carrierGroups, logWithout)
+
+	unrelExit := exitaudit.Exit{
+		Name:  exitAuditPerTurn,
+		Facts: settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: day},
+		Lines: []exitaudit.Line{{ID: "synth-cold-unrel-2", Text: "Unrelated cold level 2.", Entries: []string{"synth-cold-unrel-2"}}},
+	}
+	repWithCarrier := exitaudit.Run(exitaudit.Input{
+		Today:         day,
+		ClaimsRead:    exitline.ClaimsReadOn,
+		Exits:         []exitaudit.Exit{unrelExit},
+		Entries:       entriesWith,
+		CarrierGroups: carrierGroups,
+		Log:           logWith,
+	})
+	if len(repWithCarrier.Log.MissingGroups) != 0 || len(repWithCarrier.Regression.Unverifiable) != 0 {
+		t.Fatalf("cold-backed carrier must be recognized and verifiable: missing=%+v unverifiable=%+v",
+			repWithCarrier.Log.MissingGroups, repWithCarrier.Regression.Unverifiable)
+	}
+	repUnrelOnlyWith := exitaudit.Run(exitaudit.Input{
+		Today:      day,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []exitaudit.Exit{unrelExit},
+		Entries:    entriesWith,
+		Log:        logWithout,
+	})
+	repUnrelOnlyWithout := exitaudit.Run(exitaudit.Input{
+		Today:      day,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []exitaudit.Exit{unrelExit},
+		Entries:    entriesWithout,
+		Log:        logWithout,
+	})
+	rawA, err := json.Marshal(repUnrelOnlyWith)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawB, err := json.Marshal(repUnrelOnlyWithout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawA) != string(rawB) {
+		t.Fatalf("unrelated group audit output changed when carrier cold entries loaded:\nwith:    %s\nwithout: %s", rawA, rawB)
+	}
+}
+
+func TestExitAuditZeroCarrierEventsByteIdenticalWithSidecars(t *testing.T) {
+	const today = "2026-12-07"
+	dir := t.TempDir()
+
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stH.S.Entries["synth-garden"] = synthImportMainEntry("synth-garden")
+	stH.S.Entries["synth-ledger-ev"] = synthImportMainEntry("synth-ledger-ev")
+	stH.S.Entries["synth-ov-ev"] = synthImportMainEntry("synth-ov-ev")
+	stH.S.ActiveDays = []string{today}
+	if err := stH.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	ls := ledger.NewState()
+	ls.Rules["lr-1122334455"] = &ledger.LedgerRule{
+		ID: "lr-1122334455", Kind: ledger.KindRule, Scope: "global",
+		Text: "Always run valve dry-run checks before opening the greenhouse line.", Status: ledger.StatusActive,
+		Origin: ledger.OriginExtracted, EvidenceIDs: []string{"synth-ledger-ev"}, EvidenceCount: 2,
+	}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:aabbccdd11"] = &overview.Pattern{
+			ID: "ov:aabbccdd11", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Core, Text: "Prefer ceramic pots when repotting winter ferns.",
+			EvidenceIDs: []string{"synth-ov-ev"}, ScenesCount: 3, SourcesCount: 4, UniqueQuotes: 3, LastEvidence: "2026-12-06",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only a regular entry event in the log (zero carrier events).
+	entryEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T10:00:00Z", Type: settle.ApplicabilityNotHere, Group: "synth-garden",
+		Dimension: settle.CorrectionDimensionPlace, Place: &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-u1", Day: "2026-12-06"},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{entryEv}); err != nil {
+		t.Fatal(err)
+	}
+
+	// CLI runExitAudit must succeed without emitting imported_whole_system_exclusions.
+	cliRep, err := runExitAudit(exitAuditOpts{State: dir, ClaimsRead: curate.ClaimsReadOn, Today: today, ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliJSON, err := json.Marshal(cliRep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cliJSON), `"imported_whole_system_exclusions"`) {
+		t.Fatalf("zero imported_whole_system_exclusions must be omitted from CLI exit-audit JSON: %s", cliJSON)
+	}
+
+	// Compare exitaudit.Run with populated CarrierGroups vs nil CarrierGroups on the exact CLI inputs.
+	st, err := readState(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := loadOfflineExitSources(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimsIn := buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, true)
+	extras := exitAuditExtrasWithClaims(st, src, today, "zh-Hans", claimsIn, nil)
+	cands := exitAuditCandidatesWithExtrasAndClaims(st, extras, today, memsrc.ResidentBytes, "", claimsIn)
+	files, _, err := exitAuditFilesWithClaims(st, today, "zh-Hans", claimsIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := exitAuditEntries(st, cands, files, claimsIn.Corrections)
+	carrierGroups := exitAuditCarrierGroups(st, src)
+	if len(carrierGroups) != 2 {
+		t.Fatalf("carrierGroups = %+v, want 2 active carriers from sidecars", carrierGroups)
+	}
+	facts := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: today}
+	perTurn := exitaudit.Exit{Name: exitAuditPerTurn, Facts: facts, Room: memsrc.ResidentBytes, Lines: exitAuditLinesWithSources(cands, entries, src)}
+	baseIn := exitaudit.Input{
+		Today:      today,
+		ClaimsRead: curate.ClaimsReadOn,
+		Exits:      append([]exitaudit.Exit{perTurn}, files...),
+		Entries:    entries,
+		Base:       claimsIn.Base,
+		Log:        claimsIn.Corrections,
+		LogIssues:  claimsIn.CorrectionsIssues,
+	}
+	withIn := baseIn
+	withIn.CarrierGroups = carrierGroups
+	rawWith, err := json.Marshal(exitaudit.Run(withIn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawNil, err := json.Marshal(exitaudit.Run(baseIn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawWith) != string(rawNil) {
+		t.Fatalf("zero-carrier audit JSON diverged between populated and nil CarrierGroups:\nwith: %s\nnil:  %s", rawWith, rawNil)
 	}
 }

@@ -911,7 +911,7 @@ func (c *Curator) TruncateLiveDeltaAfterPublish(drainSeq uint64) error {
 	return c.truncateLiveDeltaAfterPublish(drainSeq)
 }
 
-// DrainAndCommitLiveDeltaLocked runs the two-phase D8 commit sequence while holding c.runMu and c.St.Lock():
+// DrainAndCommitLiveDeltaLocked runs the two-phase LiveDelta commit sequence while holding c.runMu and c.St.Lock():
 // Phase 1 (without fastMu): Drain LiveDelta -> Save primary state -> Publish -> Truncate LiveDelta.
 // Phase 2 (under fastMu.TryLock): Clear quiescent epoch tables via SaveHotStateOnly -> Publish.
 func (c *Curator) DrainAndCommitLiveDeltaLocked(priorDrainSeq uint64) error {

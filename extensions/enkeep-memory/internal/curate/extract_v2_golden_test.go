@@ -186,7 +186,7 @@ type goldenCase struct {
 
 func goldenCases() []goldenCase {
 	return []goldenCase{
-		// ===== Category A: G9 whole-window self-repair (8) =================
+		// ===== Category A: whole-window self-repair (8) =================
 		{
 			id: "G-A01", group: "A", title: "single-speaker on-the-spot repair keeps final wording only",
 			unit: gChatUnit("synth-a01", "dm",
@@ -365,7 +365,7 @@ func goldenCases() []goldenCase {
 			},
 		},
 
-		// ===== Category B: G10 context isolation (10) ==========================
+		// ===== Category B: context isolation (10) ==========================
 		{
 			id: "G-B01", group: "B", title: "hypothetical scenario is filtered",
 			unit: gChatUnit("synth-b01", "dm", gL(1, "假设我明年换到合成城，通勤会变长")),

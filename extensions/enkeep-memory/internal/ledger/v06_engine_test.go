@@ -7,8 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -1483,4 +1485,1424 @@ func TestAllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
 	if got := s.Rules["lr-seed-old"]; got.Status != StatusHard || got.HardReason != HardViolationPromoted {
 		t.Fatalf("seed-confirmed rule meeting the all-time branch should escalate, got status=%q reason=%q", got.Status, got.HardReason)
 	}
+}
+
+func synthGardenRule(id, backingID string) *LedgerRule {
+	return &LedgerRule{
+		ID:                 id,
+		Kind:               KindRule,
+		Scope:              "global",
+		Text:               "Always rinse watering cans before storing dried herbs",
+		Status:             StatusProposed,
+		Origin:             OriginExtracted,
+		PermissionPolarity: PermissionRestrictOrVerify,
+		EvidenceIDs:        []string{backingID},
+		EvidenceCount:      3,
+		FirstSeen:          "2026-10-05",
+		LastEvidenceAt:     "2026-10-22",
+	}
+}
+
+func synthGardenHotState() *store.State {
+	return &store.State{
+		Entries: map[string]*entry.Entry{
+			"j-cls-garden": {
+				ID:      "j-cls-garden",
+				Facet:   entry.Interaction,
+				Grain:   entry.Class,
+				Type:    "rule",
+				Text:    "Always rinse watering cans before storing dried herbs",
+				Status:  entry.Stable,
+				Origin:  entry.Behavior,
+				Domain:  entry.Work,
+				Members: []string{"j-act-1", "j-act-2", "j-act-3"},
+				Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+				First:   "2026-10-05",
+				Last:    "2026-10-22",
+				Count:   3,
+			},
+			"j-act-1": {
+				ID:     "j-act-1",
+				Facet:  entry.Interaction,
+				Grain:  entry.Action,
+				Type:   "rule",
+				Text:   "Rinse copper watering cans before shelving herb jars",
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				Domain: entry.Work,
+				First:  "2026-10-05",
+				Last:   "2026-10-05",
+				Count:  1,
+				Evidence: []entry.Evidence{{
+					Source:    entry.SrcAssistant,
+					Ref:       "chats/orchard-1",
+					Day:       "2026-10-05",
+					Role:      "user",
+					Authority: entry.AuthDirectSelfStatement,
+					Quote:     "Please rinse the watering can before putting dried thyme away",
+				}},
+			},
+			"j-act-2": {
+				ID:     "j-act-2",
+				Facet:  entry.Interaction,
+				Grain:  entry.Action,
+				Type:   "rule",
+				Text:   "Wash watering spouts before storing garden herbs",
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				Domain: entry.Work,
+				First:  "2026-10-14",
+				Last:   "2026-10-14",
+				Count:  1,
+				Evidence: []entry.Evidence{{
+					Source:       entry.SrcAgent,
+					SessionClass: entry.SessionDirectHuman,
+					Ref:          "agents/greenhouse-2",
+					Day:          "2026-10-14",
+					Role:         "user",
+					Authority:    entry.AuthDirectSelfStatement,
+					Quote:        "Make sure the watering can is rinsed before herb storage",
+				}},
+			},
+			"j-act-3": {
+				ID:     "j-act-3",
+				Facet:  entry.Interaction,
+				Grain:  entry.Action,
+				Type:   "rule",
+				Text:   "Clean watering cans prior to drying rosemary bundles",
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				Domain: entry.Work,
+				First:  "2026-10-22",
+				Last:   "2026-10-22",
+				Count:  1,
+				Evidence: []entry.Evidence{{
+					Source:    entry.SrcAssistant,
+					Ref:       "chats/orchard-3",
+					Day:       "2026-10-22",
+					Role:      "user",
+					Authority: entry.AuthDirectSelfStatement,
+					Quote:     "Always rinse watering cans before storing dried herbs",
+				}},
+			},
+		},
+	}
+}
+
+func synthGardenColdState() *store.State {
+	return &store.State{
+		Entries: map[string]*entry.Entry{
+			"j-cls-garden": {
+				ID:      "j-cls-garden",
+				Facet:   entry.Interaction,
+				Grain:   entry.Class,
+				Type:    "rule",
+				Text:    "Always rinse watering cans before storing dried herbs",
+				Status:  entry.Stable,
+				Origin:  entry.Behavior,
+				Domain:  entry.Work,
+				Members: []string{"j-act-1", "j-act-2", "j-act-3"},
+				Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+				First:   "2026-10-05",
+				Last:    "2026-10-22",
+				Count:   3,
+				MemberSummary: &entry.MemberSummary{
+					Ledger: &entry.MemberLedgerSummary{
+						Leaves: []entry.MemberLeafEvent{
+							{
+								Day:       "2026-10-05",
+								Ref:       "chats/orchard-1",
+								LeafID:    "j-act-1",
+								SceneType: entry.SceneAssistantChat,
+								Domain:    entry.Work,
+								QuoteHash: entry.QuoteNormHash(norm.Q("Please rinse the watering can before putting dried thyme away")),
+							},
+							{
+								Day:       "2026-10-14",
+								Ref:       "agents/greenhouse-2",
+								LeafID:    "j-act-2",
+								SceneType: entry.SceneHumanSession,
+								Domain:    entry.Work,
+								QuoteHash: entry.QuoteNormHash(norm.Q("Make sure the watering can is rinsed before herb storage")),
+							},
+							{
+								Day:       "2026-10-22",
+								Ref:       "chats/orchard-3",
+								LeafID:    "j-act-3",
+								SceneType: entry.SceneAssistantChat,
+								Domain:    entry.Work,
+								QuoteHash: entry.QuoteNormHash(norm.Q("Always rinse watering cans before storing dried herbs")),
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func TestClassBackedRulePassesWithHotAndColdLeaves(t *testing.T) {
+	const asOf = "2026-11-10"
+	pol := activePolicy()
+
+	for _, tc := range []struct {
+		name  string
+		build func() *store.State
+	}{
+		{name: "all_hot", build: synthGardenHotState},
+		{name: "all_cold", build: synthGardenColdState},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := tc.build()
+			s := NewState()
+			r := synthGardenRule("lr-synth-garden", "j-cls-garden")
+			s.Rules[r.ID] = r
+
+			prov := CollectRuleProvenance(r, st)
+			if prov.NonS6UserQuotes != 3 || len(prov.UserWeeks) != 3 || len(prov.SceneTypes) != 2 {
+				t.Fatalf("unexpected provenance: quotes=%d weeks=%v scenes=%v",
+					prov.NonS6UserQuotes, prov.UserWeeks, prov.SceneTypes)
+			}
+			ok, basis, why := s.MeetsSchemeA(r, st, asOf)
+			if !ok || basis == nil || basis.ISOWeeks != 3 || len(basis.SceneTypes) != 2 {
+				t.Fatalf("MeetsSchemeA failed: ok=%t why=%q basis=%+v", ok, why, basis)
+			}
+
+			m, promoted, deferred := s.EvaluateAutoPromotionsBounded(st, asOf, pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+			if promoted != 1 || deferred != 0 || r.Status != StatusActive || len(m.StandingCandidates) != 1 {
+				t.Fatalf("batch evaluation mismatch: promoted=%d deferred=%d status=%q cands=%d",
+					promoted, deferred, r.Status, len(m.StandingCandidates))
+			}
+			if !s.StandingQualified(r, st, asOf, pol) {
+				t.Fatal("promoted class-backed rule must pass StandingQualified")
+			}
+
+			if tc.name == "all_cold" {
+				// Weekly Map with no unmapped candidates must detect class-leaf rehydration and pending auto-promotion.
+				sMap := NewState()
+				rMap := synthGardenRule("lr-synth-garden", "j-cls-garden")
+				sMap.Rules[rMap.ID] = rMap
+				sMap.MappedSig = mapSignature(nil, sMap)
+				mres, err := Map(context.Background(), st, sMap, MapOptions{AsOfDay: asOf, Policy: &pol})
+				if err != nil {
+					t.Fatalf("Map failed: %v", err)
+				}
+				if mres.SkippedUnchanged {
+					t.Fatal("Map skipped despite pending class-backed auto-promotion")
+				}
+				if mres.Hydrated != 1 || rMap.Status != StatusActive {
+					t.Fatalf("Map cold class rule: hydrated=%d status=%q, want 1 / active", mres.Hydrated, rMap.Status)
+				}
+			}
+		})
+	}
+}
+
+func TestClassBackedRuleRejectsAssistantAndDeadChildren(t *testing.T) {
+	const asOf = "2026-11-10"
+
+	t.Run("assistant_and_automated_only", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-cls-nonuser": {
+					ID:      "j-cls-nonuser",
+					Facet:   entry.Interaction,
+					Grain:   entry.Class,
+					Type:    "rule",
+					Text:    "Always rinse watering cans before storing dried herbs",
+					Status:  entry.Stable,
+					Origin:  entry.Behavior,
+					Members: []string{"j-act-s6", "j-act-asst", "j-act-auto"},
+					Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+				},
+				"j-act-s6": {
+					ID:     "j-act-s6",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.OriginAssistantNote,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcMemory,
+						Ref:    "memory/note-1",
+						Day:    "2026-10-05",
+						Role:   "user",
+						Quote:  "Rinse cans before storing herbs",
+					}},
+				},
+				"j-act-asst": {
+					ID:     "j-act-asst",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcAssistant,
+						Ref:    "chats/orchard-2",
+						Day:    "2026-10-14",
+						Role:   "assistant",
+						Quote:  "I rinsed the cans before shelving the herbs",
+					}},
+				},
+				"j-act-auto": {
+					ID:     "j-act-auto",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Evidence: []entry.Evidence{{
+						Source:       entry.SrcAgent,
+						SessionClass: entry.SessionDispatchedTask,
+						Ref:          "agents/job-3",
+						Day:          "2026-10-22",
+						Role:         "user",
+						Authority:    entry.AuthAutomatedDispatch,
+						Quote:        "Automated garden chore checklist",
+					}},
+				},
+			},
+		}
+		s := NewState()
+		r := synthGardenRule("lr-synth-nonuser", "j-cls-nonuser")
+		s.Rules[r.ID] = r
+
+		prov := CollectRuleProvenance(r, st)
+		if prov.NonS6UserQuotes != 0 {
+			t.Fatalf("non-user/S6/automated children counted %d quotes, want 0", prov.NonS6UserQuotes)
+		}
+		if ok, _, why := s.MeetsSchemeA(r, st, asOf); ok || why != "no_non_s6_user_quote" {
+			t.Fatalf("expected no_non_s6_user_quote block, got ok=%t why=%q", ok, why)
+		}
+	})
+
+	t.Run("dead_hot_children_block_despite_hydrated_weeks", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-cls-dead": {
+					ID:      "j-cls-dead",
+					Facet:   entry.Interaction,
+					Grain:   entry.Class,
+					Type:    "rule",
+					Text:    "Always rinse watering cans before storing dried herbs",
+					Status:  entry.Stable,
+					Origin:  entry.Behavior,
+					Members: []string{"j-act-wrong", "j-act-del"},
+					Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+					MemberSummary: &entry.MemberSummary{
+						Ledger: &entry.MemberLedgerSummary{
+							Leaves: []entry.MemberLeafEvent{
+								{Day: "2026-10-05", Ref: "chats/orchard-1", LeafID: "j-act-wrong", SceneType: entry.SceneAssistantChat},
+								{Day: "2026-10-14", Ref: "agents/greenhouse-2", LeafID: "j-act-del", SceneType: entry.SceneHumanSession},
+							},
+						},
+					},
+				},
+				"j-act-wrong": {
+					ID:       "j-act-wrong",
+					Facet:    entry.Interaction,
+					Grain:    entry.Action,
+					Status:   entry.Stable,
+					Origin:   entry.Behavior,
+					Verdicts: []entry.Verdict{{Mark: "wrong", At: "2026-11-01", By: "user"}},
+					Evidence: []entry.Evidence{
+						{Source: entry.SrcAssistant, Ref: "chats/orchard-1", Day: "2026-10-05", Role: "user", Quote: "Rinse the copper can first"},
+						{Source: entry.SrcAssistant, Ref: "chats/orchard-3", Day: "2026-10-22", Role: "user", Quote: "Rinse cans before herb storage"},
+					},
+				},
+				"j-act-del": {
+					ID:      "j-act-del",
+					Facet:   entry.Interaction,
+					Grain:   entry.Action,
+					Status:  entry.Stable,
+					Origin:  entry.Behavior,
+					Deleted: true,
+					Evidence: []entry.Evidence{{
+						Source:       entry.SrcAgent,
+						SessionClass: entry.SessionDirectHuman,
+						Ref:          "agents/greenhouse-2",
+						Day:          "2026-10-14",
+						Role:         "user",
+						Quote:        "Wash spouts before storing herbs",
+					}},
+				},
+			},
+		}
+		s := NewState()
+		r := synthGardenRule("lr-synth-dead", "j-cls-dead")
+		r.HydratedDays = []string{"2026-10-05", "2026-10-14", "2026-10-22"}
+		r.HydratedWeeks = []string{"2026-W41", "2026-W42", "2026-W43"}
+		r.HydratedSceneTypes = []string{entry.SceneAssistantChat, entry.SceneHumanSession}
+		s.Rules[r.ID] = r
+
+		prov := CollectRuleProvenance(r, st)
+		if prov.NonS6UserQuotes != 0 {
+			t.Fatalf("marked-wrong/deleted children counted %d quotes, want 0", prov.NonS6UserQuotes)
+		}
+		if ok, _, why := s.MeetsSchemeA(r, st, asOf); ok || why != "no_non_s6_user_quote" {
+			t.Fatalf("expected no_non_s6_user_quote when children are dead, got ok=%t why=%q", ok, why)
+		}
+	})
+}
+
+func TestClassBackedRuleDeduplicatesSameQuoteAcrossChildren(t *testing.T) {
+	const sharedDay = "2026-10-12"
+	const sharedRef = "chats/orchard-42"
+	const sharedQuote = "Never mix dried lavender petals with warm compost"
+	sharedHash := entry.QuoteNormHash(norm.Q(sharedQuote))
+
+	t.Run("two_hot_children", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-cls-dup": {
+					ID:      "j-cls-dup",
+					Facet:   entry.Interaction,
+					Grain:   entry.Class,
+					Status:  entry.Stable,
+					Origin:  entry.Behavior,
+					Members: []string{"j-act-dup1", "j-act-dup2"},
+				},
+				"j-act-dup1": {
+					ID:     "j-act-dup1",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcAssistant, Ref: sharedRef, Day: sharedDay, Role: "user", Quote: sharedQuote,
+					}},
+				},
+				"j-act-dup2": {
+					ID:     "j-act-dup2",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcAssistant, Ref: sharedRef, Day: sharedDay, Role: "user", Quote: sharedQuote,
+					}},
+				},
+			},
+		}
+		r := synthGardenRule("lr-synth-dup-hot", "j-cls-dup")
+		prov := CollectRuleProvenance(r, st)
+		if prov.NonS6UserQuotes != 1 {
+			t.Fatalf("duplicate quote across two hot children counted %d, want 1", prov.NonS6UserQuotes)
+		}
+	})
+
+	t.Run("hot_and_cold_children", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-cls-dup": {
+					ID:      "j-cls-dup",
+					Facet:   entry.Interaction,
+					Grain:   entry.Class,
+					Status:  entry.Stable,
+					Origin:  entry.Behavior,
+					Members: []string{"j-act-hot", "j-act-cold"},
+					MemberSummary: &entry.MemberSummary{
+						Ledger: &entry.MemberLedgerSummary{
+							Leaves: []entry.MemberLeafEvent{{
+								Day:       sharedDay,
+								Ref:       sharedRef,
+								LeafID:    "j-act-cold",
+								SceneType: entry.SceneAssistantChat,
+								QuoteHash: sharedHash,
+							}},
+						},
+					},
+				},
+				"j-act-hot": {
+					ID:     "j-act-hot",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcAssistant, Ref: sharedRef, Day: sharedDay, Role: "user", Quote: sharedQuote,
+					}},
+				},
+			},
+		}
+		r := synthGardenRule("lr-synth-dup-mix", "j-cls-dup")
+		prov := CollectRuleProvenance(r, st)
+		if prov.NonS6UserQuotes != 1 {
+			t.Fatalf("duplicate quote across hot and cold children counted %d, want 1", prov.NonS6UserQuotes)
+		}
+	})
+
+	t.Run("direct_and_class_child", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-act-direct": {
+					ID:     "j-act-direct",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcAssistant, Ref: sharedRef, Day: sharedDay, Role: "user", Quote: sharedQuote,
+					}},
+				},
+				"j-cls-dup": {
+					ID:      "j-cls-dup",
+					Facet:   entry.Interaction,
+					Grain:   entry.Class,
+					Status:  entry.Stable,
+					Origin:  entry.Behavior,
+					Members: []string{"j-act-cold"},
+					MemberSummary: &entry.MemberSummary{
+						Ledger: &entry.MemberLedgerSummary{
+							Leaves: []entry.MemberLeafEvent{{
+								Day:       sharedDay,
+								Ref:       sharedRef,
+								LeafID:    "j-act-cold",
+								SceneType: entry.SceneAssistantChat,
+								QuoteHash: sharedHash,
+							}},
+						},
+					},
+				},
+			},
+		}
+		r := synthGardenRule("lr-synth-dup-direct", "j-cls-dup")
+		r.EvidenceIDs = []string{"j-act-direct", "j-cls-dup"}
+		prov := CollectRuleProvenance(r, st)
+		if prov.NonS6UserQuotes != 1 {
+			t.Fatalf("duplicate quote across direct entry and class leaf counted %d, want 1", prov.NonS6UserQuotes)
+		}
+	})
+}
+
+func TestClassBackedRuleConsistentBetweenNilAndNonNilState(t *testing.T) {
+	const asOf = "2026-11-10"
+	pol := activePolicy()
+	st := synthGardenHotState()
+	st.Entries["j-abs-umbrella"] = &entry.Entry{
+		ID:      "j-abs-umbrella",
+		Facet:   entry.Interaction,
+		Grain:   entry.Abstract,
+		Type:    "rule",
+		Text:    "Broad greenhouse housekeeping habits",
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Members: []string{"j-cls-garden"},
+		Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+	}
+
+	r := synthGardenRule("lr-synth-garden", "j-cls-garden")
+	if !needsRehydration(r, st, st.Entries["j-cls-garden"]) {
+		t.Fatal("needsRehydration must detect unhydrated class leaves")
+	}
+	if !HydrateRule(r, st) {
+		t.Fatal("HydrateRule must hydrate days, weeks, and scene types from class leaves")
+	}
+	if needsRehydration(r, st, st.Entries["j-cls-garden"]) {
+		t.Fatal("needsRehydration must be false after hydrating class leaves")
+	}
+
+	sBase := NewState()
+	sBase.Rules[r.ID] = r
+
+	sWithSt := sBase.Clone()
+	rWithSt := sWithSt.Rules[r.ID]
+
+	sNilSt := sBase.Clone()
+	rNilSt := sNilSt.Rules[r.ID]
+
+	okSt, basisSt, whySt := sWithSt.MeetsSchemeA(rWithSt, st, asOf)
+	okNil, basisNil, whyNil := sNilSt.MeetsSchemeA(rNilSt, nil, asOf)
+	if !okSt || !okNil || whySt != whyNil {
+		t.Fatalf("MeetsSchemeA parity mismatch: st=(%t,%q) nil=(%t,%q)", okSt, whySt, okNil, whyNil)
+	}
+	if basisSt.ISOWeeks != basisNil.ISOWeeks || !slices.Equal(basisSt.SceneTypes, basisNil.SceneTypes) {
+		t.Fatalf("basis parity mismatch: st=%+v nil=%+v", basisSt, basisNil)
+	}
+
+	mSt, promSt, defSt := sWithSt.EvaluateAutoPromotionsBounded(st, asOf, pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	mNil, promNil, defNil := sNilSt.EvaluateAutoPromotionsBounded(nil, asOf, pol, AutoPromoteMaxTotalPerPass, AutoPromoteMaxHardPerPass)
+	if promSt != promNil || defSt != defNil || rWithSt.Status != rNilSt.Status ||
+		len(mSt.StandingCandidates) != 1 || len(mNil.StandingCandidates) != 1 ||
+		mSt.StandingCandidates[0].TargetLayer != mNil.StandingCandidates[0].TargetLayer ||
+		mSt.StandingCandidates[0].ISOWeeks != mNil.StandingCandidates[0].ISOWeeks ||
+		!slices.Equal(mSt.StandingCandidates[0].SceneTypes, mNil.StandingCandidates[0].SceneTypes) {
+		t.Fatalf("batch promotion parity mismatch: st=(prom=%d def=%d status=%q cands=%+v) nil=(prom=%d def=%d status=%q cands=%+v)",
+			promSt, defSt, rWithSt.Status, mSt.StandingCandidates, promNil, defNil, rNilSt.Status, mNil.StandingCandidates)
+	}
+	if sWithSt.StandingQualified(rWithSt, st, asOf, pol) != sNilSt.StandingQualified(rNilSt, nil, asOf, pol) {
+		t.Fatal("StandingQualified parity mismatch between non-nil and nil state")
+	}
+
+	// An abstract umbrella pointing to the same class must NOT inherit quotes two hops down.
+	sAbs := NewState()
+	rAbs := synthGardenRule("lr-synth-umbrella", "j-abs-umbrella")
+	sAbs.Rules[rAbs.ID] = rAbs
+	if provAbs := CollectRuleProvenance(rAbs, st); provAbs.NonS6UserQuotes != 0 {
+		t.Fatalf("abstract umbrella inherited %d two-hop class quotes, want 0", provAbs.NonS6UserQuotes)
+	}
+	if okAbs, _, whyAbs := sAbs.MeetsSchemeA(rAbs, st, asOf); okAbs || whyAbs != "no_non_s6_user_quote" {
+		t.Fatalf("abstract umbrella must stay blocked under non-nil state, got ok=%t why=%q", okAbs, whyAbs)
+	}
+}
+
+func TestClassBackedRuleMissingColdSummaryFailsClosed(t *testing.T) {
+	const asOf = "2026-11-10"
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			"j-cls-coldmiss": {
+				ID:            "j-cls-coldmiss",
+				Facet:         entry.Interaction,
+				Grain:         entry.Class,
+				Type:          "rule",
+				Text:          "Always rinse watering cans before storing dried herbs",
+				Status:        entry.Stable,
+				Origin:        entry.Behavior,
+				Members:       []string{"j-cold-1", "j-cold-2", "j-cold-3"},
+				Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}},
+				MemberSummary: nil,
+			},
+		},
+	}
+	s := NewState()
+	r := synthGardenRule("lr-synth-coldmiss", "j-cls-coldmiss")
+	s.Rules[r.ID] = r
+
+	prov := CollectRuleProvenance(r, st)
+	if prov.NonS6UserQuotes != 0 {
+		t.Fatalf("missing cold members without MemberSummary counted %d quotes, want 0", prov.NonS6UserQuotes)
+	}
+	if ok, _, why := s.MeetsSchemeA(r, st, asOf); ok || why != "no_non_s6_user_quote" {
+		t.Fatalf("expected fail-closed no_non_s6_user_quote, got ok=%t why=%q", ok, why)
+	}
+}
+
+func TestClassBackedRuleRejectsInactiveClassRoot(t *testing.T) {
+	const asOf = "2026-11-10"
+	for _, tc := range []struct {
+		name   string
+		mutate func(*entry.Entry)
+	}{
+		{name: "retired", mutate: func(e *entry.Entry) { e.Status = entry.Retired }},
+		{name: "merged", mutate: func(e *entry.Entry) { e.MergedInto = "j-cls-target" }},
+		{name: "expired", mutate: func(e *entry.Entry) { e.ValidTo = "2026-10-30" }},
+		{name: "marked_wrong", mutate: func(e *entry.Entry) {
+			e.Verdicts = []entry.Verdict{{Mark: "wrong", At: "2026-11-01", By: "user"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := synthGardenHotState()
+			// Combine live hot member j-act-1 with cold leaves for j-act-2 and j-act-3.
+			delete(st.Entries, "j-act-2")
+			delete(st.Entries, "j-act-3")
+			cls := st.Entries["j-cls-garden"]
+			cls.MemberSummary = &entry.MemberSummary{
+				Ledger: &entry.MemberLedgerSummary{
+					Leaves: []entry.MemberLeafEvent{
+						{Day: "2026-10-14", Ref: "agents/greenhouse-2", LeafID: "j-act-2", SceneType: entry.SceneHumanSession},
+						{Day: "2026-10-22", Ref: "chats/orchard-3", LeafID: "j-act-3", SceneType: entry.SceneAssistantChat},
+					},
+				},
+			}
+			tc.mutate(cls)
+
+			s := NewState()
+			r := synthGardenRule("lr-synth-inactive-"+tc.name, "j-cls-garden")
+			s.Rules[r.ID] = r
+
+			if prov := CollectRuleProvenance(r, st); prov.NonS6UserQuotes != 0 {
+				t.Fatalf("inactive class root (%s) counted %d quotes, want 0", tc.name, prov.NonS6UserQuotes)
+			}
+			if ok, _, why := s.MeetsSchemeA(r, st, asOf); ok || why != "no_non_s6_user_quote" {
+				t.Fatalf("inactive class root (%s) must stay blocked, got ok=%t why=%q", tc.name, ok, why)
+			}
+			if needsRehydration(r, st, cls) {
+				t.Fatalf("inactive class root (%s) must not trigger rehydration from member leaves", tc.name)
+			}
+			HydrateRule(r, st)
+			if len(r.HydratedWeeks) != 0 {
+				t.Fatalf("inactive class root (%s) hydrated weeks %v, want empty", tc.name, r.HydratedWeeks)
+			}
+		})
+	}
+}
+
+func TestPerObservationPromotionRequiresThresholdCrossing(t *testing.T) {
+	const asOf = "2026-11-10"
+	pol := activePolicy()
+
+	t.Run("backlog_already_eligible_does_not_promote_in_place", func(t *testing.T) {
+		// 1. Standing promotion: nil-state RecordWithPolicy.
+		sNil := NewState()
+		rNil := synthGardenRule("lr-backlog-nil", "j-act-1")
+		rNil.HydratedDays = []string{"2026-10-05", "2026-10-14", "2026-10-22"}
+		rNil.HydratedWeeks = []string{"2026-W41", "2026-W42", "2026-W43"}
+		rNil.HydratedSceneTypes = []string{entry.SceneAssistantChat, entry.SceneHumanSession}
+		sNil.Rules[rNil.ID] = rNil
+
+		arNil := RecordWithPolicy(sNil, ObservationEvent{
+			EntryID:   "j-act-4",
+			LedgerRef: rNil.ID,
+			Rel:       RelReinforce,
+			Kind:      KindRule,
+			Scope:     "global",
+			Text:      rNil.Text,
+			Day:       "2026-10-29",
+			Scene:     "chats/orchard-4",
+			Source:    entry.SrcAssistant,
+			Role:      "user",
+			Authority: entry.AuthDirectSelfStatement,
+			Quote:     "Rinse the watering can before storing oregano",
+		}, asOf, pol)
+
+		// 2. Standing promotion: live-state AccountFromEntryWithPolicy on class-backed backlog rule.
+		st := synthGardenHotState()
+		extra := &entry.Entry{
+			ID:     "j-act-4",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "rule",
+			Text:   "Always rinse watering cans before storing dried herbs",
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Domain: entry.Work,
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			First:  "2026-10-29",
+			Last:   "2026-10-29",
+			Count:  1,
+			Evidence: []entry.Evidence{{
+				Source:    entry.SrcAssistant,
+				Ref:       "chats/orchard-4",
+				Day:       "2026-10-29",
+				Role:      "user",
+				Authority: entry.AuthDirectSelfStatement,
+				Quote:     "Rinse the watering can before storing oregano",
+			}},
+		}
+		st.Entries[extra.ID] = extra
+
+		sSt := NewState()
+		rSt := synthGardenRule("lr-backlog-st", "j-cls-garden")
+		sSt.Rules[rSt.ID] = rSt
+		probe := *extra
+		probe.LedgerRef = rSt.ID
+		arSt := AccountFromEntryWithPolicy(sSt, st, &probe, RelReinforce, asOf, pol)
+
+		if arNil.Promoted || rNil.Status != StatusProposed {
+			t.Fatalf("nil-state backlog rule promoted in-place: promoted=%t status=%q", arNil.Promoted, rNil.Status)
+		}
+		if arSt.Promoted || rSt.Status != StatusProposed {
+			t.Fatalf("live-state backlog rule promoted in-place: promoted=%t status=%q", arSt.Promoted, rSt.Status)
+		}
+		if rNil.Status != rSt.Status || arNil.Promoted != arSt.Promoted {
+			t.Fatalf("nil vs live backlog parity mismatch: nil=(%t,%q) st=(%t,%q)", arNil.Promoted, rNil.Status, arSt.Promoted, rSt.Status)
+		}
+
+		// 3. Hard escalation: already-hard-eligible active rule stays active on a 3rd violation across both paths.
+		makeHardBacklog := func(id, backing string) *LedgerRule {
+			r := synthGardenRule(id, backing)
+			r.Status = StatusActive
+			r.HydratedDays = []string{"2026-10-05", "2026-10-14", "2026-10-22"}
+			r.HydratedWeeks = []string{"2026-W41", "2026-W42", "2026-W43"}
+			r.HydratedSceneTypes = []string{entry.SceneAssistantChat, entry.SceneHumanSession}
+			r.ViolationIDs = []string{"v-1", "v-2"}
+			r.ViolationCount = 2
+			r.ViolationDays = []string{"2026-11-02", "2026-11-05"}
+			r.ViolationEvents = []SightingEvent{
+				{ID: "v-1", Day: "2026-11-02", Quote: "missed rinsing the spout"},
+				{ID: "v-2", Day: "2026-11-05", Quote: "left damp rosemary near the can"},
+			}
+			r.RecentViol14d = 2
+			r.LastViolationAt = "2026-11-05"
+			return r
+		}
+
+		sHardNil := NewState()
+		rHardNil := makeHardBacklog("lr-hard-backlog-nil", "j-act-1")
+		sHardNil.Rules[rHardNil.ID] = rHardNil
+		arHardNil := RecordWithPolicy(sHardNil, ObservationEvent{
+			EntryID:     "v-3",
+			LedgerRef:   rHardNil.ID,
+			Rel:         RelViolation,
+			IsViolation: true,
+			Kind:        KindRule,
+			Scope:       "global",
+			Text:        rHardNil.Text,
+			Day:         "2026-11-08",
+			Scene:       "chats/orchard-5",
+			Source:      entry.SrcAssistant,
+			Role:        "user",
+			Authority:   entry.AuthDirectSelfCorrection,
+			Quote:       "forgot to rinse the can a third time",
+		}, asOf, pol)
+
+		stHard := synthGardenHotState()
+		v3 := &entry.Entry{
+			ID:     "v-3",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "correction",
+			Text:   rHardNil.Text,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Domain: entry.Work,
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			First:  "2026-11-08",
+			Last:   "2026-11-08",
+			Count:  1,
+			Evidence: []entry.Evidence{{
+				Source:    entry.SrcAssistant,
+				Ref:       "chats/orchard-5",
+				Day:       "2026-11-08",
+				Role:      "user",
+				Authority: entry.AuthDirectSelfCorrection,
+				Quote:     "forgot to rinse the can a third time",
+			}},
+		}
+		stHard.Entries[v3.ID] = v3
+		sHardSt := NewState()
+		rHardSt := makeHardBacklog("lr-hard-backlog-st", "j-cls-garden")
+		sHardSt.Rules[rHardSt.ID] = rHardSt
+		v3Probe := *v3
+		v3Probe.LedgerRef = rHardSt.ID
+		arHardSt := AccountFromEntryWithPolicy(sHardSt, stHard, &v3Probe, RelViolation, asOf, pol)
+
+		if arHardNil.Promoted || rHardNil.Status != StatusActive {
+			t.Fatalf("nil-state already-hard-eligible rule escalated in-place: promoted=%t status=%q", arHardNil.Promoted, rHardNil.Status)
+		}
+		if arHardSt.Promoted || rHardSt.Status != StatusActive {
+			t.Fatalf("live-state already-hard-eligible rule escalated in-place: promoted=%t status=%q", arHardSt.Promoted, rHardSt.Status)
+		}
+	})
+
+	t.Run("new_observation_crossing_last_week_promotes_in_place", func(t *testing.T) {
+		// 1. Standing promotion: nil-state RecordWithPolicy crosses from 2 weeks to 3 weeks.
+		sNil := NewState()
+		rNil := synthGardenRule("lr-cross-nil", "j-act-1")
+		rNil.EvidenceIDs = []string{"j-act-1", "j-act-2"}
+		rNil.HydratedDays = []string{"2026-10-05", "2026-10-14"}
+		rNil.HydratedWeeks = []string{"2026-W41", "2026-W42"}
+		rNil.HydratedSceneTypes = []string{entry.SceneAssistantChat, entry.SceneHumanSession}
+		sNil.Rules[rNil.ID] = rNil
+
+		arNil := RecordWithPolicy(sNil, ObservationEvent{
+			EntryID:   "j-act-3",
+			LedgerRef: rNil.ID,
+			Rel:       RelReinforce,
+			Kind:      KindRule,
+			Scope:     "global",
+			Text:      rNil.Text,
+			Day:       "2026-10-22",
+			Scene:     "chats/orchard-3",
+			Source:    entry.SrcAssistant,
+			Role:      "user",
+			Authority: entry.AuthDirectSelfStatement,
+			Quote:     "Always rinse watering cans before storing dried herbs",
+		}, asOf, pol)
+
+		// 2. Standing promotion: live-state AccountFromEntryWithPolicy crosses from 2 weeks to 3 weeks.
+		st := synthGardenHotState()
+		delete(st.Entries, "j-cls-garden")
+		sSt := NewState()
+		rSt := synthGardenRule("lr-cross-st", "j-act-1")
+		rSt.EvidenceIDs = []string{"j-act-1", "j-act-2"}
+		sSt.Rules[rSt.ID] = rSt
+
+		e3 := *st.Entries["j-act-3"]
+		e3.LedgerRef = rSt.ID
+		arSt := AccountFromEntryWithPolicy(sSt, st, &e3, RelReinforce, asOf, pol)
+
+		if !arNil.Promoted || rNil.Status != StatusActive {
+			t.Fatalf("nil-state threshold-crossing observation failed to promote: promoted=%t status=%q", arNil.Promoted, rNil.Status)
+		}
+		if !arSt.Promoted || rSt.Status != StatusActive {
+			t.Fatalf("live-state threshold-crossing observation failed to promote: promoted=%t status=%q", arSt.Promoted, rSt.Status)
+		}
+		if rNil.Status != rSt.Status || arNil.Promoted != arSt.Promoted {
+			t.Fatalf("nil vs live crossing parity mismatch: nil=(%t,%q) st=(%t,%q)", arNil.Promoted, rNil.Status, arSt.Promoted, rSt.Status)
+		}
+
+		// 3. Hard escalation: active rule with 1 recent violation crosses to 2 violations on both paths.
+		makeOneViol := func(id, backing string) *LedgerRule {
+			r := synthGardenRule(id, backing)
+			r.Status = StatusActive
+			r.HydratedDays = []string{"2026-10-05", "2026-10-14", "2026-10-22"}
+			r.HydratedWeeks = []string{"2026-W41", "2026-W42", "2026-W43"}
+			r.HydratedSceneTypes = []string{entry.SceneAssistantChat, entry.SceneHumanSession}
+			r.ViolationIDs = []string{"v-1"}
+			r.ViolationCount = 1
+			r.ViolationDays = []string{"2026-11-02"}
+			r.ViolationEvents = []SightingEvent{{ID: "v-1", Day: "2026-11-02", Quote: "missed rinsing the spout"}}
+			r.RecentViol14d = 1
+			r.LastViolationAt = "2026-11-02"
+			return r
+		}
+
+		sHardNil := NewState()
+		rHardNil := makeOneViol("lr-hard-cross-nil", "j-act-1")
+		sHardNil.Rules[rHardNil.ID] = rHardNil
+		arHardNil := RecordWithPolicy(sHardNil, ObservationEvent{
+			EntryID:     "v-2",
+			LedgerRef:   rHardNil.ID,
+			Rel:         RelViolation,
+			IsViolation: true,
+			Kind:        KindRule,
+			Scope:       "global",
+			Text:        rHardNil.Text,
+			Day:         "2026-11-06",
+			Scene:       "chats/orchard-6",
+			Source:      entry.SrcAssistant,
+			Role:        "user",
+			Authority:   entry.AuthDirectSelfCorrection,
+			Quote:       "skipped rinsing the watering can again",
+		}, asOf, pol)
+
+		stHard := synthGardenHotState()
+		v2 := &entry.Entry{
+			ID:     "v-2",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "correction",
+			Text:   rHardNil.Text,
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Domain: entry.Work,
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			First:  "2026-11-06",
+			Last:   "2026-11-06",
+			Count:  1,
+			Evidence: []entry.Evidence{{
+				Source:    entry.SrcAssistant,
+				Ref:       "chats/orchard-6",
+				Day:       "2026-11-06",
+				Role:      "user",
+				Authority: entry.AuthDirectSelfCorrection,
+				Quote:     "skipped rinsing the watering can again",
+			}},
+		}
+		stHard.Entries[v2.ID] = v2
+		sHardSt := NewState()
+		rHardSt := makeOneViol("lr-hard-cross-st", "j-cls-garden")
+		sHardSt.Rules[rHardSt.ID] = rHardSt
+		v2Probe := *v2
+		v2Probe.LedgerRef = rHardSt.ID
+		arHardSt := AccountFromEntryWithPolicy(sHardSt, stHard, &v2Probe, RelViolation, asOf, pol)
+
+		if !arHardNil.Promoted || rHardNil.Status != StatusHard || rHardNil.HardReason != HardViolationPromoted {
+			t.Fatalf("nil-state threshold-crossing violation failed to escalate: promoted=%t status=%q reason=%q",
+				arHardNil.Promoted, rHardNil.Status, rHardNil.HardReason)
+		}
+		if !arHardSt.Promoted || rHardSt.Status != StatusHard || rHardSt.HardReason != HardViolationPromoted {
+			t.Fatalf("live-state threshold-crossing violation failed to escalate: promoted=%t status=%q reason=%q",
+				arHardSt.Promoted, rHardSt.Status, rHardSt.HardReason)
+		}
+	})
+}
+
+func TestClassBackedRuleColdTierRetierProjectionAndMap(t *testing.T) {
+	const asOf = "2026-11-30"
+	pol := activePolicy()
+
+	t.Run("retier_projection_map_all_cold", func(t *testing.T) {
+		st, err := store.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Lock()
+		st.S.ActiveDays = []string{"2026-09-01", "2026-09-10", "2026-09-18", asOf}
+		st.S.Entries["j-cold-1"] = &entry.Entry{
+			ID:      "j-cold-1",
+			Facet:   entry.Interaction,
+			Grain:   entry.Action,
+			Type:    "rule",
+			Text:    "Rinse copper watering cans before shelving herb jars",
+			Status:  entry.Dormant,
+			Origin:  entry.Behavior,
+			Domain:  entry.Work,
+			First:   "2026-09-01",
+			Last:    "2026-09-01",
+			Updated: "2026-09-01T00:00:00Z",
+			Count:   1,
+			Evidence: []entry.Evidence{{
+				Source:    entry.SrcAssistant,
+				Ref:       "chats/orchard-1",
+				Day:       "2026-09-01",
+				Role:      "user",
+				Authority: entry.AuthDirectSelfStatement,
+				Quote:     "Please rinse the watering can before putting dried thyme away",
+			}},
+		}
+		st.S.Entries["j-cold-2"] = &entry.Entry{
+			ID:      "j-cold-2",
+			Facet:   entry.Interaction,
+			Grain:   entry.Action,
+			Type:    "rule",
+			Text:    "Wash watering spouts before storing garden herbs",
+			Status:  entry.Dormant,
+			Origin:  entry.Behavior,
+			Domain:  entry.Work,
+			First:   "2026-09-10",
+			Last:    "2026-09-10",
+			Updated: "2026-09-10T00:00:00Z",
+			Count:   1,
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcAgent,
+				SessionClass: entry.SessionDirectHuman,
+				Ref:          "agents/greenhouse-2",
+				Day:          "2026-09-10",
+				Role:         "user",
+				Authority:    entry.AuthDirectSelfStatement,
+				Quote:        "Make sure the watering can is rinsed before herb storage",
+			}},
+		}
+		st.S.Entries["j-cold-3"] = &entry.Entry{
+			ID:      "j-cold-3",
+			Facet:   entry.Interaction,
+			Grain:   entry.Action,
+			Type:    "rule",
+			Text:    "Clean watering cans prior to drying rosemary bundles",
+			Status:  entry.Dormant,
+			Origin:  entry.Behavior,
+			Domain:  entry.Work,
+			First:   "2026-09-18",
+			Last:    "2026-09-18",
+			Updated: "2026-09-18T00:00:00Z",
+			Count:   1,
+			Evidence: []entry.Evidence{{
+				Source:    entry.SrcAssistant,
+				Ref:       "chats/orchard-3",
+				Day:       "2026-09-18",
+				Role:      "user",
+				Authority: entry.AuthDirectSelfStatement,
+				Quote:     "Always rinse watering cans before storing dried herbs",
+			}},
+		}
+		st.S.Entries["j-cls-e2e"] = &entry.Entry{
+			ID:      "j-cls-e2e",
+			Facet:   entry.Interaction,
+			Grain:   entry.Class,
+			Type:    "rule",
+			Text:    "Always rinse watering cans before storing dried herbs",
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Domain:  entry.Work,
+			Members: []string{"j-cold-1", "j-cold-2", "j-cold-3"},
+			Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+			First:   "2026-09-01",
+			Last:    asOf,
+			Updated: asOf + "T00:00:00Z",
+			Count:   3,
+		}
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		if err := st.Retier(asOf); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		for _, id := range []string{"j-cold-1", "j-cold-2", "j-cold-3"} {
+			if st.S.Entries[id] != nil {
+				st.Unlock()
+				t.Fatalf("expected %s to move to cold tier during Retier", id)
+			}
+		}
+		proj := st.ReadProjection(time.Now())
+		st.Unlock()
+
+		cls := proj.Entries["j-cls-e2e"]
+		if cls == nil || cls.MemberSummary == nil || cls.MemberSummary.Ledger == nil || len(cls.MemberSummary.Ledger.Leaves) != 3 {
+			t.Fatalf("store Retier did not materialize 3 cold ledger leaves on projection: %+v", cls)
+		}
+
+		s := NewState()
+		r := synthGardenRule("lr-e2e-cold", "j-cls-e2e")
+		r.FirstSeen = "2026-09-01"
+		r.LastEvidenceAt = "2026-09-18"
+		s.Rules[r.ID] = r
+		s.MappedSig = mapSignature(nil, s)
+
+		mres, err := Map(context.Background(), proj, s, MapOptions{AsOfDay: asOf, Policy: &pol, ReadOnlyEntries: true})
+		if err != nil {
+			t.Fatalf("Map on tiered projection failed: %v", err)
+		}
+		if mres.SkippedUnchanged {
+			t.Fatal("Map skipped despite pending cold class-backed auto-promotion")
+		}
+		if mres.Hydrated != 1 || r.Status != StatusActive || !s.StandingQualified(r, proj, asOf, pol) {
+			t.Fatalf("end-to-end Retier->ReadProjection->Map mismatch: hydrated=%d status=%q standing=%t",
+				mres.Hydrated, r.Status, s.StandingQualified(r, proj, asOf, pol))
+		}
+	})
+
+	t.Run("retier_projection_hot_cold_quote_dedup", func(t *testing.T) {
+		const sharedDay = "2026-09-18"
+		const sharedRef = "chats/orchard-99"
+		const sharedQuote = "Never mix dried lavender petals with warm compost"
+
+		st, err := store.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Lock()
+		st.S.ActiveDays = []string{sharedDay, asOf}
+		st.S.Entries["j-cold-dup"] = &entry.Entry{
+			ID:      "j-cold-dup",
+			Facet:   entry.Interaction,
+			Grain:   entry.Action,
+			Type:    "rule",
+			Text:    "Keep dried lavender petals separate from warm compost",
+			Status:  entry.Dormant,
+			Origin:  entry.Behavior,
+			Domain:  entry.Work,
+			First:   sharedDay,
+			Last:    sharedDay,
+			Updated: sharedDay + "T00:00:00Z",
+			Count:   1,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant,
+				Ref:    sharedRef,
+				Day:    sharedDay,
+				Role:   "user",
+				Quote:  sharedQuote,
+			}},
+		}
+		st.S.Entries["j-hot-dup"] = &entry.Entry{
+			ID:      "j-hot-dup",
+			Facet:   entry.Interaction,
+			Grain:   entry.Action,
+			Type:    "rule",
+			Text:    "Separate dried lavender petals from warm compost heaps",
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Domain:  entry.Work,
+			First:   sharedDay,
+			Last:    asOf,
+			Updated: asOf + "T00:00:00Z",
+			Count:   1,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant,
+				Ref:    sharedRef,
+				Day:    sharedDay,
+				Role:   "user",
+				Quote:  sharedQuote,
+			}},
+		}
+		st.S.Entries["j-cls-dedup-e2e"] = &entry.Entry{
+			ID:      "j-cls-dedup-e2e",
+			Facet:   entry.Interaction,
+			Grain:   entry.Class,
+			Type:    "rule",
+			Text:    "Always keep dried lavender petals out of warm compost",
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Domain:  entry.Work,
+			Members: []string{"j-cold-dup", "j-hot-dup"},
+			Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+			First:   sharedDay,
+			Last:    asOf,
+			Updated: asOf + "T00:00:00Z",
+			Count:   2,
+		}
+		if err := st.Save(); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		if err := st.Retier(asOf); err != nil {
+			st.Unlock()
+			t.Fatal(err)
+		}
+		if st.S.Entries["j-cold-dup"] != nil || st.S.Entries["j-hot-dup"] == nil {
+			st.Unlock()
+			t.Fatalf("unexpected tier split: cold=%v hot=%v", st.S.Entries["j-cold-dup"] != nil, st.S.Entries["j-hot-dup"] != nil)
+		}
+		proj := st.ReadProjection(time.Now())
+		st.Unlock()
+
+		cls := proj.Entries["j-cls-dedup-e2e"]
+		if cls == nil || cls.MemberSummary == nil || cls.MemberSummary.Ledger == nil || len(cls.MemberSummary.Ledger.Leaves) != 1 || cls.MemberSummary.Ledger.Leaves[0].QuoteHash == "" {
+			t.Fatalf("store Retier did not materialize cold leaf with QuoteHash: %+v", cls)
+		}
+
+		r := synthGardenRule("lr-e2e-dedup", "j-cls-dedup-e2e")
+		prov := CollectRuleProvenance(r, proj)
+		if prov.NonS6UserQuotes != 1 {
+			t.Fatalf("store-written cold leaf and sidecar-backed hot member double-counted quote: got %d, want 1", prov.NonS6UserQuotes)
+		}
+	})
+}
+
+func TestAggregateEntryAttachmentDefersToBoundedBatchPromotion(t *testing.T) {
+	const asOf = "2026-11-10"
+	pol := activePolicy()
+
+	// 1. Creating a new rule from an unmapped aggregate entry (Class without inline Evidence)
+	// must NOT promote in-place, and must release under the per-pass cap on the next batch pass.
+	st := synthGardenHotState()
+	s := NewState()
+	cls := st.Entries["j-cls-garden"]
+	arNew := AccountFromEntryWithPolicy(s, st, cls, "", asOf, pol)
+	if arNew.RuleID == "" || !arNew.Created {
+		t.Fatalf("expected new rule creation from aggregate entry, got %+v", arNew)
+	}
+	rNew := s.Rules[arNew.RuleID]
+	if arNew.Promoted || rNew.Status != StatusProposed {
+		t.Fatalf("aggregate entry creation promoted in-place: promoted=%t status=%q", arNew.Promoted, rNew.Status)
+	}
+	if len(rNew.HydratedWeeks) != 3 {
+		t.Fatalf("expected aggregate entry leaves hydrated onto new rule, got weeks=%v", rNew.HydratedWeeks)
+	}
+
+	// 2. First-time attachment of an aggregate entry to an existing proposed rule must NOT promote in-place.
+	sAttach := NewState()
+	rAttach := synthGardenRule("lr-attach-agg", "j-seed-single")
+	rAttach.HydratedDays = []string{"2026-10-01"}
+	rAttach.HydratedWeeks = []string{"2026-W40"}
+	rAttach.HydratedSceneTypes = []string{entry.SceneAssistantChat}
+	sAttach.Rules[rAttach.ID] = rAttach
+	probe := *cls
+	probe.LedgerRef = rAttach.ID
+	arAttach := AccountFromEntryWithPolicy(sAttach, st, &probe, RelReinforce, asOf, pol)
+	if arAttach.Promoted || rAttach.Status != StatusProposed {
+		t.Fatalf("aggregate entry attach promoted in-place: promoted=%t status=%q", arAttach.Promoted, rAttach.Status)
+	}
+
+	// 3. First-time violation attachment of an aggregate entry to an active rule must NOT escalate in-place.
+	rHard := synthGardenRule("lr-attach-agg-hard", "j-seed-single")
+	rHard.Status = StatusActive
+	rHard.ViolationIDs = []string{"v-prev"}
+	rHard.ViolationCount = 1
+	rHard.ViolationDays = []string{"2026-11-02"}
+	rHard.ViolationEvents = []SightingEvent{{ID: "v-prev", Day: "2026-11-02", Quote: "forgot to rinse the spout"}}
+	rHard.RecentViol14d = 1
+	rHard.LastViolationAt = "2026-11-02"
+	sAttach.Rules[rHard.ID] = rHard
+	probeHard := *cls
+	probeHard.Type = "correction"
+	probeHard.Last = "2026-11-08"
+	probeHard.LedgerRef = rHard.ID
+	arHard := AccountFromEntryWithPolicy(sAttach, st, &probeHard, RelViolation, asOf, pol)
+	if arHard.Promoted || rHard.Status != StatusActive {
+		t.Fatalf("aggregate entry violation escalated in-place: promoted=%t status=%q", arHard.Promoted, rHard.Status)
+	}
+
+	// 4. Subsequent bounded batch pass promotes the deferred aggregate-backed rules strictly within the cap.
+	_, prom1, def1 := sAttach.EvaluateAutoPromotionsBounded(st, asOf, pol, 1, 1)
+	if prom1 != 1 || def1 != 1 {
+		t.Fatalf("bounded batch pass 1 mismatch: promoted=%d deferred=%d, want 1 / 1", prom1, def1)
+	}
+	_, prom2, def2 := sAttach.EvaluateAutoPromotionsBounded(st, asOf, pol, 1, 1)
+	if prom2 != 1 || def2 != 0 {
+		t.Fatalf("bounded batch pass 2 mismatch: promoted=%d deferred=%d, want 1 / 0", prom2, def2)
+	}
+	if rAttach.Status != StatusActive || rHard.Status != StatusHard {
+		t.Fatalf("expected both deferred rules promoted across two bounded passes: attach=%q hard=%q", rAttach.Status, rHard.Status)
+	}
+
+	// 5. Aggregate Abstract entry without direct inline Evidence also pulls in member provenance
+	// at once rather than representing a single observation, so it defers to bounded batch passes.
+	stAbs := synthGardenHotState()
+	absEntry := &entry.Entry{
+		ID:      "j-abs-garden",
+		Facet:   entry.Interaction,
+		Grain:   entry.Abstract,
+		Type:    "rule",
+		Text:    "Always rinse watering cans before storing dried herbs",
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Domain:  entry.Work,
+		Members: []string{"j-act-1", "j-act-2", "j-act-3"},
+		Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+		First:   "2026-10-05",
+		Last:    "2026-10-22",
+		Count:   3,
+	}
+	stAbs.Entries[absEntry.ID] = absEntry
+
+	sAbs := NewState()
+	rAbs := synthGardenRule("lr-attach-abs", "j-seed-single")
+	rAbs.HydratedDays = []string{"2026-10-01"}
+	rAbs.HydratedWeeks = []string{"2026-W40"}
+	rAbs.HydratedSceneTypes = []string{entry.SceneAssistantChat}
+	sAbs.Rules[rAbs.ID] = rAbs
+	absProbe := *absEntry
+	absProbe.LedgerRef = rAbs.ID
+	arAbs := AccountFromEntryWithPolicy(sAbs, stAbs, &absProbe, RelReinforce, asOf, pol)
+	if arAbs.Promoted || rAbs.Status != StatusProposed {
+		t.Fatalf("aggregate abstract entry attach promoted in-place: promoted=%t status=%q", arAbs.Promoted, rAbs.Status)
+	}
+	if len(rAbs.HydratedWeeks) < 3 {
+		t.Fatalf("expected abstract member weeks hydrated onto rule, got %v", rAbs.HydratedWeeks)
+	}
+	_, promAbs, defAbs := sAbs.EvaluateAutoPromotionsBounded(stAbs, asOf, pol, 1, 1)
+	if promAbs != 1 || defAbs != 0 || rAbs.Status != StatusActive {
+		t.Fatalf("bounded batch pass for abstract-backed rule mismatch: promoted=%d deferred=%d status=%q", promAbs, defAbs, rAbs.Status)
+	}
+}
+
+func TestClassBackedRuleMissingColdSummaryPreservesCrossDomainFallback(t *testing.T) {
+	const asOf = "2026-11-10"
+	makeWorkDirect := func() *entry.Entry {
+		return &entry.Entry{
+			ID:     "j-act-work",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "rule",
+			Text:   "Always rinse watering cans before storing dried herbs",
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			Domain: entry.Work,
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			First:  "2026-10-05",
+			Last:   "2026-10-22",
+			Count:  3,
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-1", Day: "2026-10-05", Role: "user", Quote: "Rinse watering cans before storing thyme"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-2", Day: "2026-10-14", Role: "user", Quote: "Wash cans before shelving rosemary"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-3", Day: "2026-10-22", Role: "user", Quote: "Clean watering spouts before drying herbs"},
+			},
+		}
+	}
+
+	t.Run("missing_cold_summary", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-act-work": makeWorkDirect(),
+				"j-cls-life-coldmiss": {
+					ID:            "j-cls-life-coldmiss",
+					Facet:         entry.Interaction,
+					Grain:         entry.Class,
+					Type:          "rule",
+					Text:          "Always rinse watering cans before storing dried herbs",
+					Status:        entry.Stable,
+					Origin:        entry.Behavior,
+					Domain:        entry.Life,
+					Members:       []string{"j-cold-missing-1"},
+					Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}},
+					First:         "2026-10-06",
+					Last:          "2026-10-20",
+					MemberSummary: nil,
+				},
+			},
+		}
+
+		s := NewState()
+		r := synthGardenRule("lr-cross-coldmiss", "j-act-work")
+		r.EvidenceIDs = []string{"j-act-work", "j-cls-life-coldmiss"}
+		s.Rules[r.ID] = r
+
+		HydrateRule(r, st)
+		provSt := CollectRuleProvenance(r, st)
+		provNil := CollectRuleProvenance(r, nil)
+		if !slices.Contains(provSt.SceneTypes, entry.SceneCrossDomain) || !slices.Contains(provNil.SceneTypes, entry.SceneCrossDomain) {
+			t.Fatalf("missing-summary class must preserve cross_domain fallback across st and nil: st=%v nil=%v",
+				provSt.SceneTypes, provNil.SceneTypes)
+		}
+		okSt, _, whySt := s.MeetsSchemeA(r, st, asOf)
+		okNil, _, whyNil := s.MeetsSchemeA(r, nil, asOf)
+		if !okSt || !okNil {
+			t.Fatalf("MeetsSchemeA mismatch with missing-summary cross_domain fallback: st=(%t,%q) nil=(%t,%q)", okSt, whySt, okNil, whyNil)
+		}
+	})
+
+	// Pins current fallback behavior: when hot members exist but contain no qualifying non-S6
+	// user quotes, visitClassMemberLeaves yields zero leaves and hasDistinctCrossDomainEvents
+	// falls back to the class entry's own domain (whether to narrow this fallback is deferred
+	// to separate offline impact evaluation).
+	t.Run("hot_members_without_qualifying_user_quotes", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-act-work": makeWorkDirect(),
+				"j-cls-life-nonuser": {
+					ID:      "j-cls-life-nonuser",
+					Facet:   entry.Interaction,
+					Grain:   entry.Class,
+					Type:    "rule",
+					Text:    "Always rinse watering cans before storing dried herbs",
+					Status:  entry.Stable,
+					Origin:  entry.Behavior,
+					Domain:  entry.Life,
+					Members: []string{"j-act-nonuser-1"},
+					Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+					First:   "2026-10-06",
+					Last:    "2026-10-20",
+				},
+				"j-act-nonuser-1": {
+					ID:     "j-act-nonuser-1",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Domain: entry.Life,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcAssistant,
+						Ref:    "chats/orchard-asst",
+						Day:    "2026-10-12",
+						Role:   "assistant",
+						Quote:  "I rinsed the cans after potting thyme",
+					}},
+				},
+			},
+		}
+
+		r := synthGardenRule("lr-cross-nonuser", "j-act-work")
+		r.EvidenceIDs = []string{"j-act-work", "j-cls-life-nonuser"}
+		prov := CollectRuleProvenance(r, st)
+		if prov.NonS6UserQuotes != 3 {
+			t.Fatalf("non-user hot member should contribute 0 quotes (only 3 from direct entry), got %d", prov.NonS6UserQuotes)
+		}
+		if !slices.Contains(prov.SceneTypes, entry.SceneCrossDomain) {
+			t.Fatalf("expected current fallback to record class own domain when zero qualifying leaves exist: scenes=%v", prov.SceneTypes)
+		}
+	})
+
+	// Pins current fallback behavior: an inactive class root contributes zero leaf quotes,
+	// days, or weeks via visitClassMemberLeaves, while hasDistinctCrossDomainEvents currently
+	// falls back to the inactive class root's own domain (whether to narrow this fallback is
+	// deferred to separate offline impact evaluation).
+	t.Run("inactive_class_root_domain_fallback", func(t *testing.T) {
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"j-act-work": makeWorkDirect(),
+				"j-cls-life-retired": {
+					ID:      "j-cls-life-retired",
+					Facet:   entry.Interaction,
+					Grain:   entry.Class,
+					Type:    "rule",
+					Text:    "Always rinse watering cans before storing dried herbs",
+					Status:  entry.Retired,
+					Origin:  entry.Behavior,
+					Domain:  entry.Life,
+					Members: []string{"j-act-live-child"},
+					Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+					First:   "2026-10-06",
+					Last:    "2026-10-20",
+				},
+				"j-act-live-child": {
+					ID:     "j-act-live-child",
+					Facet:  entry.Interaction,
+					Grain:  entry.Action,
+					Status: entry.Stable,
+					Origin: entry.Behavior,
+					Domain: entry.Life,
+					Evidence: []entry.Evidence{{
+						Source: entry.SrcAsk,
+						Ref:    "asks/orchard-retired-child",
+						Day:    "2026-10-28",
+						Role:   "user",
+						Quote:  "Wash copper cans after mint harvest",
+					}},
+				},
+			},
+		}
+
+		r := synthGardenRule("lr-cross-retired", "j-act-work")
+		r.EvidenceIDs = []string{"j-act-work", "j-cls-life-retired"}
+		prov := CollectRuleProvenance(r, st)
+		if prov.NonS6UserQuotes != 3 || slices.Contains(prov.Days, "2026-10-28") || slices.Contains(prov.SceneTypes, entry.SceneDecisionCard) {
+			t.Fatalf("inactive class root must not leak child quotes/days/scenes: quotes=%d days=%v scenes=%v",
+				prov.NonS6UserQuotes, prov.Days, prov.SceneTypes)
+		}
+		if !slices.Contains(prov.SceneTypes, entry.SceneCrossDomain) {
+			t.Fatalf("expected current fallback to record inactive class root own domain: scenes=%v", prov.SceneTypes)
+		}
+	})
 }

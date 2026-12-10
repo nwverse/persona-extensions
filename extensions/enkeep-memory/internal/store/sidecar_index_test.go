@@ -359,7 +359,7 @@ func countOSOpenFDsForPath(path string) (int, bool) {
 	return n, true
 }
 
-// TestQuoteSidecarReuseHandleThrottleStatBoundedLRUAndConcurrent1000 verifies P2-A:
+// TestQuoteSidecarReuseHandleThrottleStatBoundedLRUAndConcurrent1000 verifies:
 //   - 1,000 concurrent Lookups return 100% identical quotes while reusing a single read-only fd (<= 1);
 //   - os.Stat change checks are throttled within 1s;
 //   - AppendBatch makes newly appended quotes immediately visible without exceeding 1 open handle;

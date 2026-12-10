@@ -2,8 +2,8 @@ package entry
 
 import "testing"
 
-// TestChannelOfGuardMatrix is the defense-in-depth property check for the round-1
-// review hardening: for every structural derived-taint condition and every explicit
+// TestChannelOfGuardMatrix is the defense-in-depth property check for channel
+// classification hardening: for every structural derived-taint condition and every explicit
 // channel value, ChannelOf must return C4 derived; for every clean speech condition
 // and every explicit channel value it must return C3 asr. The explicit checklist
 // counterexamples live in TestChannelOfTable (channel_test.go).

@@ -389,6 +389,13 @@ func TestMemsrcOmitUserPartialExclusionWhenWireUnavailableOrNoTriples(t *testing
 			eWhen.ID:    eWhen,
 			eReading.ID: eReading,
 		},
+		Exits: &entry.Exits{
+			Projects: []entry.KBProject{
+				{ID: "project-compost", Name: "project-compost"},
+				{ID: "project-garden", Name: "project-garden"},
+				{ID: "project-shed", Name: "project-shed"},
+			},
+		},
 	}
 
 	log := []settle.ApplicabilityLogEvent{

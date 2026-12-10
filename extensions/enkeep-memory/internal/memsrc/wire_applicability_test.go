@@ -17,7 +17,49 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+func finalizeFoldedWire(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, w settle.WireApplicability, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
+	// Direct callers without raw corrections conservatively treat
+	// FoldInexactExclusionDrop as user-grade.
+	return finalizeFoldedWireWithContext(id, r, corrections, w, nil, true, opts, audit)
+}
+
+// ValidateWireTripleForHub validates all three wire applicability blocks in
+// tests by delegating where checks to collectWireWhereBoundsIssues (plus the
+// Hub <= 32 caps on excluded and reincluded enforced by resolveWireWhereIssue)
+// and who/when checks to validateWireWhoWhenForHub, avoiding any second copy
+// of production where validation rules.
+func ValidateWireTripleForHub(where *settle.WireWhere, who *settle.WireWho, when *settle.WireWhen) (whereReasons, whoReasons, whenReasons []string) {
+	appendUnique := func(dst []string, reason string) []string {
+		if reason == "" || slices.Contains(dst, reason) {
+			return dst
+		}
+		return append(dst, reason)
+	}
+	if where != nil {
+		var issues wireWhereIssues
+		collectWireWhereBoundsIssues(where, &issues)
+		for _, r := range issues.wholeWhereReasons {
+			whereReasons = appendUnique(whereReasons, r)
+		}
+		for _, f := range issues.badExcluded {
+			whereReasons = appendUnique(whereReasons, f.reason)
+		}
+		for _, f := range issues.badReincluded {
+			whereReasons = appendUnique(whereReasons, f.reason)
+		}
+		if len(where.Excluded) > wirePlacesMax {
+			whereReasons = appendUnique(whereReasons, WireDegradeWhereOtherBounds)
+		}
+		if len(where.Reincluded) > wirePlacesMax {
+			whereReasons = appendUnique(whereReasons, WireDegradeReincludedOver32)
+		}
+	}
+	whoReasons, whenReasons = validateWireWhoWhenForHub(who, when)
+	return whereReasons, whoReasons, whenReasons
+}
 
 func synthWireEntry(id, text, scopeKind, scopeName string, ev []entry.Evidence) *entry.Entry {
 	e := &entry.Entry{
@@ -727,7 +769,7 @@ func TestValidateAndDegradeEveryHubRuleBound(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var audit WireApplicabilityAudit
-			gotWhere, gotWho, gotWhen, noSend, degraded := applyWireBoundaryGuard("e-bound-"+tc.name, tc.where, tc.who, tc.when, nil, nil, &audit)
+			gotWhere, gotWho, gotWhen, noSend, degraded, _, _ := applyWireBoundaryGuardWithMeta("e-bound-"+tc.name, tc.where, tc.who, tc.when, wireWhereGradeMeta{}, wireWhereIssues{}, &audit)
 			if noSend {
 				t.Fatalf("unexpected noSend=true for %s (audit=%+v)", tc.name, audit)
 			}
@@ -992,7 +1034,10 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 				Space:     "botanical",
 			}},
 		)
-		st := &store.State{Entries: map[string]*entry.Entry{e.ID: e, eKeep.ID: eKeep}}
+		st := &store.State{
+			Entries: map[string]*entry.Entry{e.ID: e, eKeep.ID: eKeep},
+			Exits:   &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}},
+		}
 		var pageAudit WireApplicabilityAudit
 		resPage, _, err := HubPageWith(st, nil, nil, Params{
 			Contribution:      "memory",
@@ -1369,7 +1414,10 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 	eGlobal.Origin = entry.SelfReport
 	entries[eGlobal.ID] = eGlobal
 
-	st := &store.State{Entries: entries}
+	st := &store.State{
+		Entries: entries,
+		Exits:   &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}},
+	}
 	sum := &profile.Summary{
 		Version:     1,
 		GeneratedAt: "2026-08-14T10:00:00Z",
@@ -1577,7 +1625,10 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 			Space:     "botanical",
 		}},
 	)
-	st := &store.State{Entries: map[string]*entry.Entry{eBacked.ID: eBacked}}
+	st := &store.State{
+		Entries: map[string]*entry.Entry{eBacked.ID: eBacked},
+		Exits:   &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}},
+	}
 	w2 := &W2Surface{
 		AsOf: now,
 		Entries: []Entry{
@@ -1645,7 +1696,10 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 			Space:     "botanical",
 		}},
 	)
-	stMulti := &store.State{Entries: map[string]*entry.Entry{eBacked.ID: eBacked, eExtra.ID: eExtra}}
+	stMulti := &store.State{
+		Entries: map[string]*entry.Entry{eBacked.ID: eBacked, eExtra.ID: eExtra},
+		Exits:   &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}},
+	}
 	var readerCalls atomic.Int64
 	countingReader := func(src *exitline.ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
 		readerCalls.Add(1)
@@ -1695,7 +1749,10 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 		t.Fatalf("W2 wire state rebuilt across requests: readerCalls = %d, want 2 (1 per unique backed item)", got)
 	}
 	// Switching to a new snapshot rebuilds once for the new snapshot.
-	stNext := &store.State{Entries: map[string]*entry.Entry{eBacked.ID: eBacked}}
+	stNext := &store.State{
+		Entries: map[string]*entry.Entry{eBacked.ID: eBacked},
+		Exits:   &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}},
+	}
 	if _, countsNext, err := HubPageWith(stNext, nil, nil, Params{
 		Contribution:      "memory",
 		Limit:             50,
@@ -1772,9 +1829,9 @@ func TestHubCapabilityHelpers(t *testing.T) {
 	}{
 		{"nil_caps", nil, false, false},
 		{"unrelated_caps", []string{"inbox_group", "tool_views"}, false, false},
-		{"applicability_only", []string{"inbox_group", HubCapMemoryApplicability}, true, false},
-		{"reincluded_only", []string{HubCapMemoryApplicabilityReincluded}, false, true},
-		{"both_caps", []string{HubCapMemoryApplicability, HubCapMemoryApplicabilityReincluded}, true, true},
+		{"applicability_only", []string{"inbox_group", wire.HubCapabilityMemoryApplicability}, true, false},
+		{"reincluded_only", []string{wire.HubCapabilityMemoryApplicabilityReincluded}, false, true},
+		{"both_caps", []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}, true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2237,7 +2294,10 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 				DirectUser: true,
 			},
 		}}
-		st := &store.State{Entries: map[string]*entry.Entry{eBadWithExcl.ID: eBadWithExcl}}
+		st := &store.State{
+			Entries: map[string]*entry.Entry{eBadWithExcl.ID: eBadWithExcl},
+			Exits:   &entry.Exits{Projects: []entry.KBProject{{ID: "north-plot", Name: "North Plot"}}},
+		}
 		var audit WireApplicabilityAudit
 		res, _, err := HubPageWith(st, nil, nil, Params{
 			Contribution:      "memory",
@@ -2687,7 +2747,10 @@ func TestWireReaderReadinessAndSnapshotDeduplicatedAudit(t *testing.T) {
 				Source: entry.SrcAgent, Ref: fmt.Sprintf("agent/orchard-alpha-%02d", i), Day: "2026-08-10", Workspace: "orchard-alpha", Space: "botanical",
 			}})
 		}
-		return &store.State{Entries: m}
+		return &store.State{
+			Entries: m,
+			Exits:   &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}},
+		}
 	}
 
 	// Snapshot 1 (6 entries): read across 3 pages of Limit=2 -> every page reports deduplicated Evaluated=6.
@@ -2798,11 +2861,14 @@ func TestWireApplicabilityHardcodedLiteralBaseline(t *testing.T) {
 			Space:     "botanical",
 		}},
 	}
-	st := &store.State{Entries: map[string]*entry.Entry{
-		ePlain.ID:    ePlain,
-		eDeadline.ID: eDeadline,
-		eProject.ID:  eProject,
-	}}
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			ePlain.ID:    ePlain,
+			eDeadline.ID: eDeadline,
+			eProject.ID:  eProject,
+		},
+		Exits: &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}},
+	}
 
 	const wantBaselineJSON = `{"entries":[` +
 		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha"]},` +
@@ -2810,7 +2876,15 @@ func TestWireApplicabilityHardcodedLiteralBaseline(t *testing.T) {
 		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234}` +
 		`],"tagged":true,"has_more":false}`
 
-	// Both switch-off and switch-on with the default non-correction reader must match the hardcoded literal byte-for-byte.
+	populatedPlaceIdx := BuildWirePlaceIndex(
+		[]entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}},
+		map[string][]string{"orchard-alpha": {"/work/orchard-alpha"}},
+		map[string]WireSessionPlace{"sess-01": {Found: true, LogicalID: "conv-root-01", Space: "botanical", Project: "orchard-alpha"}},
+		map[string]WireConversationPlace{"conv-01": {Space: "botanical", Project: "orchard-alpha"}},
+	)
+
+	// Switch-off (with or without a populated WirePlaceIndex) and switch-on with
+	// the default non-correction reader must match the hardcoded literal byte-for-byte.
 	for _, tc := range []struct {
 		name   string
 		params Params
@@ -2820,8 +2894,12 @@ func TestWireApplicabilityHardcodedLiteralBaseline(t *testing.T) {
 			params: Params{Contribution: "memory", Limit: 50, AsOfDay: now, WireApplicability: false},
 		},
 		{
+			name:   "switch_off_with_populated_place_index",
+			params: Params{Contribution: "memory", Limit: 50, AsOfDay: now, WireApplicability: false, WirePlaceIndex: populatedPlaceIdx},
+		},
+		{
 			name:   "switch_on_default_reader_without_corrections",
-			params: Params{Contribution: "memory", Limit: 50, AsOfDay: now, WireApplicability: true, WireHubReincluded: true},
+			params: Params{Contribution: "memory", Limit: 50, AsOfDay: now, WireApplicability: true, WireHubReincluded: true, WirePlaceIndex: populatedPlaceIdx},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3092,4 +3170,278 @@ func TestWireDifferingDeadlinesClauseNeverTruncatesAndOmitsOnOverflow(t *testing
 			t.Fatalf("HubPageWith must omit synth-dl-over when deadlines clause exceeds MaxText, got entry=%+v", ent)
 		}
 	}
+}
+
+// TestWirePlaceIndexVersionBustsPoolCache verifies that when all other pool
+// cache inputs (UnifiedLine, WireBase, WireReaderKey, HubReincluded, system ID)
+// stay constant, changing only WirePlaceIndex.Version misses the pool cache and
+// rebuilds wire coordinates, while reusing the same index hits the cache.
+func TestWirePlaceIndexVersionBustsPoolCache(t *testing.T) {
+	ClearPagePoolCache()
+	const asOf = "2026-12-05"
+
+	e := synthWireEntry(
+		"e-idx-cache-miss",
+		"Check north trellis latches after gusty nights",
+		entry.ScopeProject, "shared-wt",
+		[]entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/persona-conv-cache-1", Day: "2026-12-01",
+			Workspace: "shared-wt", Space: "botanical",
+		}},
+	)
+	st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
+
+	idxA := BuildWirePlaceIndex(
+		[]entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha", Dirs: []string{"/work/shared-wt"}}},
+		nil, nil, nil,
+	)
+	idxB := BuildWirePlaceIndex(
+		[]entry.KBProject{{ID: "orchard-beta", Name: "Orchard Beta", Dirs: []string{"/work/shared-wt"}}},
+		nil, nil, nil,
+	)
+	if idxA.Version == idxB.Version {
+		t.Fatalf("expected distinct versions, got %q", idxA.Version)
+	}
+
+	var reads atomic.Int32
+	countingReader := func(src *exitline.ClaimsSource, id string, backing []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
+		reads.Add(1)
+		return exitline.ResolvedReading{
+			Reading:             exitline.ReadingFromEntries(id, backing, base),
+			PerEntryCorrections: true,
+		}
+	}
+	baseParams := func(idx *WirePlaceIndex) Params {
+		return Params{
+			Contribution:      "memory",
+			Limit:             20,
+			AsOfDay:           asOf,
+			UnifiedLine:       true,
+			WireApplicability: true,
+			WireHubReincluded: true,
+			WireSystemID:      settle.HubSystemPersona,
+			WireBase:          WireReadingBase{KnownProjects: []string{"shared-wt"}, MainSpaceNames: []string{"main"}},
+			WireReader:        countingReader,
+			WireReaderKey:     "same-reader-key",
+			WirePlaceIndex:    idx,
+		}
+	}
+
+	res1, _, err := HubPageWith(st, nil, nil, baseParams(idxA))
+	if err != nil {
+		t.Fatalf("HubPageWith idxA #1: %v", err)
+	}
+	if reads.Load() != 1 {
+		t.Fatalf("reads after idxA #1 = %d, want 1", reads.Load())
+	}
+	if len(res1.Entries) != 1 || res1.Entries[0].Where == nil || len(res1.Entries[0].Where.Places) != 1 || res1.Entries[0].Where.Places[0].ID != "orchard-alpha" {
+		t.Fatalf("idxA #1 entries = %+v, want orchard-alpha", res1.Entries)
+	}
+
+	// Same WirePlaceIndex hits cache (reader not invoked again).
+	res1Hit, _, err := HubPageWith(st, nil, nil, baseParams(idxA))
+	if err != nil {
+		t.Fatalf("HubPageWith idxA #2: %v", err)
+	}
+	if reads.Load() != 1 {
+		t.Fatalf("reads after idxA cache hit = %d, want 1", reads.Load())
+	}
+	if len(res1Hit.Entries) != 1 || res1Hit.Entries[0].Where.Places[0].ID != "orchard-alpha" {
+		t.Fatalf("idxA #2 entries = %+v, want orchard-alpha", res1Hit.Entries)
+	}
+
+	// Changing ONLY WirePlaceIndex.Version misses cache and emits orchard-beta.
+	res2, _, err := HubPageWith(st, nil, nil, baseParams(idxB))
+	if err != nil {
+		t.Fatalf("HubPageWith idxB: %v", err)
+	}
+	if reads.Load() != 2 {
+		t.Fatalf("reads after idxB cache miss = %d, want 2", reads.Load())
+	}
+	if len(res2.Entries) != 1 || res2.Entries[0].Where == nil || len(res2.Entries[0].Where.Places) != 1 || res2.Entries[0].Where.Places[0].ID != "orchard-beta" {
+		t.Fatalf("idxB entries = %+v, want orchard-beta", res2.Entries)
+	}
+}
+
+// TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden verifies
+// that when positive limited places fail node-ID alignment and degrade to
+// unstated:
+//   - pure-seed limited place scopes omit the whole entry (seed_limited_scope_where);
+//   - user-grade partial place exclusions narrowed to a limited positive scope
+//     omit the whole entry (user_partial_exclusion_where);
+//   - reading-grade limited place scopes widen to unstated and emit normally.
+func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testing.T) {
+	const asOf = "2026-12-05"
+	emptyIdx := BuildWirePlaceIndex(nil, nil, nil, nil)
+
+	t.Run("pure_seed_limited_scope_unaligned_omits_whole", func(t *testing.T) {
+		ev := []entry.Evidence{{
+			Source: "seed", Ref: "seed/persona/proj-unmapped", Day: "2026-12-01",
+		}}
+		c := entry.NewClaims()
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{
+				Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "unmapped-seed-proj"}},
+				Ss: entry.ClaimStated,
+				B:  entry.ClaimBornSeedConfirmed,
+			},
+			"", "", "seed/persona/proj-unmapped", "2026-12-01", false,
+			[]entry.ClaimCoord{{S: "seed", RK: "seed/persona", T: "seed/persona/proj-unmapped"}},
+		)
+		if err != nil {
+			t.Fatalf("NewClaimObs: %v", err)
+		}
+		if _, err := c.Observe(obs); err != nil {
+			t.Fatalf("Observe: %v", err)
+		}
+		c.SetSeen(ev)
+		r := settle.ReadClaims(c, settle.ClaimsContext{
+			ID:            "e-seed-unaligned",
+			KnownProjects: []string{"unmapped-seed-proj"},
+			Seed:          &entry.SeedInfo{Source: "persona", ID: "proj-unmapped", Kind: "rule", Confirmed: "2026-12-01"},
+		})
+
+		var audit WireApplicabilityAudit
+		res := FoldResolvedReadingForWire("e-seed-unaligned", exitline.ResolvedReading{
+			Reading:             r,
+			PerEntryCorrections: true,
+		}, WireFoldOptions{Now: asOf, PlaceIndex: emptyIdx}, &audit)
+		if !res.NoSend {
+			t.Fatalf("pure-seed limited positive scope with unaligned project must omit whole, got res=%+v audit=%+v", res, audit)
+		}
+		if audit.NoSend != 1 || audit.NoSendReasons[settle.SeedLimitedScopeWhere] != 1 {
+			t.Fatalf("audit = %+v, want NoSend=1 reason=%s", audit, settle.SeedLimitedScopeWhere)
+		}
+		if audit.Inexact[settle.FoldInexactSystemUnknown] != 0 {
+			t.Fatalf("unexpected system_unknown_sent_unstated in audit = %+v", audit)
+		}
+		if audit.AlignedNoSend != 1 || !slices.Equal(audit.AlignedNoSendIDs, []string{"e-seed-unaligned"}) {
+			t.Fatalf("audit alignment omission = %+v, want AlignedNoSend=1 ID=[e-seed-unaligned]", audit)
+		}
+	})
+
+	t.Run("user_grade_limited_scope_with_user_exclusion_unaligned_omits_whole", func(t *testing.T) {
+		// Entry is limited to unmapped-keep-proj while user also explicitly excluded
+		// aligned other-proj: alignment fails on unmapped-keep-proj; with a surviving
+		// user exclusion, resolveWireWhereIssue omits whole (never widening into other-proj).
+		idxWithOther := BuildWirePlaceIndex([]entry.KBProject{{ID: "other-proj", Name: "other-proj"}}, nil, nil, nil)
+		ev := []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/persona-c1", Day: "2026-12-01",
+			Workspace: "unmapped-keep-proj", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf,
+		}}
+		c := entry.NewClaims()
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{
+				Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "unmapped-keep-proj"}},
+				Ss: entry.ClaimStated,
+				D:  true,
+			},
+			"", "", "chats/persona-c1", "2026-12-01", false,
+			[]entry.ClaimCoord{{S: entry.SrcAssistant, RK: "chats", Ws: "unmapped-keep-proj", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatalf("NewClaimObs: %v", err)
+		}
+		if _, err := c.Observe(obs); err != nil {
+			t.Fatalf("Observe: %v", err)
+		}
+		c.SetSeen(ev)
+		corrs := []settle.ClaimsCorrection{{
+			Event: settle.ApplicabilityCorrection{
+				ID: "u-excl-other-proj", At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+				Dimension: settle.CorrectionDimensionPlace, DirectUser: true,
+				Place: &settle.Place{System: settle.SystemPersona, Project: "other-proj"},
+			},
+		}}
+		r := settle.ReadClaims(c, settle.ClaimsContext{
+			ID:            "e-user-limited-unaligned",
+			KnownProjects: []string{"unmapped-keep-proj", "other-proj"},
+			Corrections:   corrs,
+		})
+
+		var audit WireApplicabilityAudit
+		res := FoldResolvedReadingForWire("e-user-limited-unaligned", exitline.ResolvedReading{
+			Reading:             r,
+			Corrections:         corrs,
+			PerEntryCorrections: true,
+		}, WireFoldOptions{Now: asOf, PlaceIndex: idxWithOther}, &audit)
+		if !res.NoSend {
+			t.Fatalf("user-grade limited scope with aligned user exclusion and unaligned positive project must omit whole, got res=%+v audit=%+v", res, audit)
+		}
+		if audit.NoSend != 1 || audit.NoSendReasons[WireNoSendExcludedWhereBounds] != 1 {
+			t.Fatalf("audit = %+v, want NoSend=1 reason=%s", audit, WireNoSendExcludedWhereBounds)
+		}
+		if audit.AlignedNoSend != 1 || !slices.Equal(audit.AlignedNoSendIDs, []string{"e-user-limited-unaligned"}) {
+			t.Fatalf("audit alignment omission = %+v, want AlignedNoSend=1 ID=[e-user-limited-unaligned]", audit)
+		}
+
+		// Also verify the post-guard ReadingUserPartialExclusionReasons backstop directly
+		// when folded Where carries only limited positive places (no Excluded node)
+		// alongside a user-grade place exclusion on r: degrading limited -> unstated
+		// omits whole with user_partial_exclusion_where and AlignedNoSend=1.
+		var backstopAudit WireApplicabilityAudit
+		backstopRes := finalizeFoldedWireWithContext(
+			"e-user-backstop-unaligned",
+			r, corrs,
+			settle.WireApplicability{
+				Where: settle.WireWhere{
+					Mode:   settle.WireModeLimited,
+					Places: []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "unmapped-keep-proj"}},
+				},
+				Who:  settle.WireWho{Mode: settle.WireModeUnstated},
+				When: settle.WireWhen{Mode: settle.WireModeUnstated},
+			},
+			nil, false,
+			WireFoldOptions{Now: asOf, PlaceIndex: idxWithOther},
+			&backstopAudit,
+		)
+		if !backstopRes.NoSend {
+			t.Fatalf("post-guard backstop must omit whole when limited positive degrades under user exclusion, got res=%+v audit=%+v", backstopRes, backstopAudit)
+		}
+		if backstopAudit.NoSend != 1 || backstopAudit.NoSendReasons[settle.UserPartialExclusionWhere] != 1 {
+			t.Fatalf("backstopAudit = %+v, want NoSend=1 reason=%s", backstopAudit, settle.UserPartialExclusionWhere)
+		}
+		if backstopAudit.AlignedNoSend != 1 || !slices.Equal(backstopAudit.AlignedNoSendIDs, []string{"e-user-backstop-unaligned"}) {
+			t.Fatalf("backstopAudit alignment omission = %+v, want AlignedNoSend=1 ID=[e-user-backstop-unaligned]", backstopAudit)
+		}
+	})
+
+	t.Run("reading_grade_limited_scope_unaligned_widens_and_emits", func(t *testing.T) {
+		ev := []entry.Evidence{{
+			Source: entry.SrcAgent, Ref: "agents/node-north/sess-read-1", Day: "2026-12-01",
+			Workspace: "unmapped-read-proj",
+		}}
+		c := entry.NewClaims()
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{
+				Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "unmapped-read-proj"}},
+				Ss: entry.ClaimStated,
+			},
+			"", "", "agents/node-north/sess-read-1", "2026-12-01", false,
+			[]entry.ClaimCoord{{S: entry.SrcAgent, RK: "agents", Ws: "unmapped-read-proj"}},
+		)
+		if err != nil {
+			t.Fatalf("NewClaimObs: %v", err)
+		}
+		if _, err := c.Observe(obs); err != nil {
+			t.Fatalf("Observe: %v", err)
+		}
+		c.SetSeen(ev)
+		r := settle.ReadClaims(c, settle.ClaimsContext{
+			ID:            "e-reading-unaligned",
+			KnownProjects: []string{"unmapped-read-proj"},
+		})
+
+		var audit WireApplicabilityAudit
+		res := FoldResolvedReadingForWire("e-reading-unaligned", exitline.ResolvedReading{
+			Reading:             r,
+			PerEntryCorrections: true,
+		}, WireFoldOptions{Now: asOf, PlaceIndex: emptyIdx}, &audit)
+		if res.NoSend || !res.Degraded || res.Where == nil || res.Where.Mode != settle.WireModeUnstated || len(res.Where.Places) != 0 {
+			t.Fatalf("reading-grade limited scope with unaligned project must widen to unstated and emit, got res=%+v audit=%+v", res, audit)
+		}
+		if audit.AlignedDegraded != 1 || audit.AlignedNoSend != 0 || audit.DegradedReasons[WireDegradeUnalignedProject] != 1 {
+			t.Fatalf("audit = %+v, want AlignedDegraded=1 AlignedNoSend=0 unaligned_project=1", audit)
+		}
+	})
 }

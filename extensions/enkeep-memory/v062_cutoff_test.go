@@ -65,7 +65,7 @@ func TestSliceDropsRuleFirstSeenAfterCutoff(t *testing.T) {
 }
 
 // 4B: undated scene types and the promotion basis written over the full history are dropped and recounted from
-// the sliced state, so post-cutoff scenes cannot carry Scheme A's two-scene gate.
+// the sliced state, so post-cutoff scenes cannot satisfy the automatic standing promotion two-scene gate.
 func TestSliceRecountsSceneTypesBeforeCutoff(t *testing.T) {
 	e := pr9Entry("i-sc", "2026-10-05",
 		pr7Ev("2026-10-05", entry.SrcAssistant, "chats/a", entry.AuthDirectSelfStatement),
@@ -110,7 +110,7 @@ func TestSliceRecountsSceneTypesBeforeCutoff(t *testing.T) {
 		t.Fatalf("provenance on the day still counts a post-cutoff scene: %v", prov.SceneTypes)
 	}
 	if ok, _, _ := out.MeetsSchemeA(r, daySt, prevDay(pr9Cutoff)); ok {
-		t.Fatal("one scene type before the cutoff must not satisfy Scheme A")
+		t.Fatal("one scene type before the cutoff must not satisfy the automatic standing promotion gate")
 	}
 	if src := ls.Rules["lr-sc"]; len(src.HydratedSceneTypes) != 2 || len(src.PromotionBasis.SceneTypes) != 2 {
 		t.Fatal("slicing mutated the source ledger")
@@ -187,5 +187,86 @@ func TestSliceDropsViolationIDsByEventDay(t *testing.T) {
 	}
 	if src := ls.Rules["lr-v"]; src.ViolationCount != 3 || len(src.ViolationIDs) != 3 || src.Status != ledger.StatusHard {
 		t.Fatal("slicing mutated the source ledger")
+	}
+}
+
+func TestSliceFiltersMemberSummaryLedgerLeavesBeforeCutoff(t *testing.T) {
+	cls := &entry.Entry{
+		ID:      "j-cls-cold-slice",
+		Facet:   entry.Interaction,
+		Grain:   entry.Class,
+		Type:    "rule",
+		Text:    pr7SchemeAText,
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Members: []string{"j-cold-1", "j-cold-2", "j-cold-3", "j-cold-late"},
+		Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+		First:   "2026-10-05",
+		Last:    "2026-11-10",
+		Count:   4,
+		MemberSummary: &entry.MemberSummary{
+			Ledger: &entry.MemberLedgerSummary{
+				Leaves: []entry.MemberLeafEvent{
+					{Day: "2026-10-05", Ref: "chats/pantry-1", LeafID: "j-cold-1", SceneType: entry.SceneAssistantChat},
+					{Day: "2026-10-14", Ref: "chats/pantry-2", LeafID: "j-cold-2", SceneType: entry.SceneAssistantChat},
+					{Day: "2026-10-22", Ref: "chats/pantry-3", LeafID: "j-cold-3", SceneType: entry.SceneAssistantChat},
+					{Day: "2026-11-10", Ref: "asks/pantry-4", LeafID: "j-cold-late", SceneType: entry.SceneDecisionCard},
+				},
+			},
+		},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{cls.ID: cls}}
+
+	for _, tc := range []struct {
+		name   string
+		sliced *store.State
+	}{
+		{name: "copied", sliced: sliceStateBefore(st, pr9Cutoff)},
+		{name: "shared", sliced: sliceStateBeforeShared(st, pr9Cutoff, sliceByFirstSeen)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.sliced.Entries[cls.ID]
+			if got == nil || got.MemberSummary == nil || got.MemberSummary.Ledger == nil {
+				t.Fatalf("sliced class missing MemberSummary.Ledger: %+v", got)
+			}
+			if len(got.MemberSummary.Ledger.Leaves) != 3 {
+				t.Fatalf("sliced leaves count = %d, want 3 (post-cutoff leaf must be dropped): %+v",
+					len(got.MemberSummary.Ledger.Leaves), got.MemberSummary.Ledger.Leaves)
+			}
+			for _, ml := range got.MemberSummary.Ledger.Leaves {
+				if ml.Day >= pr9Cutoff {
+					t.Fatalf("post-cutoff leaf leaked through slice: %+v", ml)
+				}
+			}
+			if len(cls.MemberSummary.Ledger.Leaves) != 4 {
+				t.Fatal("slicing mutated the source entry MemberSummary")
+			}
+
+			ls := ledger.NewState()
+			r := &ledger.LedgerRule{
+				ID:                 "lr-cold-slice",
+				Kind:               ledger.KindRule,
+				Scope:              "global",
+				Text:               pr7SchemeAText,
+				Status:             ledger.StatusProposed,
+				Origin:             ledger.OriginExtracted,
+				PermissionPolarity: ledger.PermissionRestrictOrVerify,
+				EvidenceIDs:        []string{cls.ID},
+				EvidenceCount:      4,
+				FirstSeen:          "2026-10-05",
+				LastEvidenceAt:     "2026-10-22",
+			}
+			ls.Rules[r.ID] = r
+			prov := ledger.CollectRuleProvenance(r, tc.sliced)
+			if slices.Contains(prov.Days, "2026-11-10") || slices.Contains(prov.SceneTypes, entry.SceneDecisionCard) {
+				t.Fatalf("sliced provenance leaked post-cutoff cold leaf: days=%v scenes=%v", prov.Days, prov.SceneTypes)
+			}
+			if ok, _, _ := ls.MeetsSchemeA(r, tc.sliced, prevDay(pr9Cutoff)); ok {
+				t.Fatal("single pre-cutoff scene type must not satisfy the automatic standing promotion gate before cutoff")
+			}
+			if ok, _, why := ls.MeetsSchemeA(r, st, "2026-11-15"); !ok {
+				t.Fatalf("unsliced state with pre+post cutoff scenes should satisfy the automatic standing promotion gate, blocked by %q", why)
+			}
+		})
 	}
 }
