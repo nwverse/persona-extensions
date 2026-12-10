@@ -1,5 +1,11 @@
 # enkeep-memory changelog
 
+## 0.7.38
+
+- Reword daily extraction rule headings without changing the rules; the prompt version advances to `daily/23`. Days already in the rerun plan are read once more with this version, and no additional days are queued automatically.
+- Reword an offline audit coverage note. The corresponding line in audit output is no longer byte-identical to earlier releases, and the pinned legacy output is updated accordingly.
+- Use behavior-based names for tests and behavior descriptions in failure diagnostics for the self-card surface and owner-mention paths.
+
 ## 0.7.37
 
 - Comments and report labels now describe runtime behavior.
