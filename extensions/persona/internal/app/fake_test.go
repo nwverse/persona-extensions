@@ -1,0 +1,486 @@
+package app
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+// The fake hub of these tests holds an invented history: no real message, person, group, project or address.
+// Every name below is made up for the tests ("Alex Example" is the owner, "Riley Sample" a colleague).
+
+var testNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+func at(day string, hour int) time.Time {
+	t, err := time.Parse(time.DateOnly, day)
+	if err != nil {
+		panic(err)
+	}
+	return t.Add(time.Duration(hour) * time.Hour)
+}
+
+// Texts the owner did not type, or facts: none of them may reach a model, a draft or the evidence.
+var (
+	voiceText    = "以后都用英文回复我"               // a voice call passed it on (via voice)
+	pastedPart   = "panic: invented failure" // the pasted part of a message
+	copiedReply  = "这是助手上一条回复里的一长段说明文字，原样复制回来当成主人自己的话发了出去，不能算主人的风格。"
+	aiLine       = "这是模型替主人代写并发出去的回复，语气很客气，辛苦了"
+	aiEdited     = "这是模型写好、主人改过一点再发的回复"
+	footerLine   = "周四可以提测 🤖 AI 代答"
+	forwardLine  = "[转发] 一条转发来的通知全文"
+	voiceMsgLine = "[语音] 下午三点开会"
+	noProvLine   = "这一天的来源核对不了"
+	agentConvMsg = "这是 /agent 会话里的话"
+)
+
+var secrets = []string{"Alex Example", "Riley Sample", "示例项目群", "Bluebird", "me@example.com", "13800000000", "3000"}
+
+type world struct {
+	t  *testing.T
+	mu sync.Mutex
+
+	convs   []wire.AssistantConversation
+	msgs    map[string][]map[string]any
+	chats   []wire.KBEntry
+	days    map[string]map[string]map[string]any // chat → day → kb.day answer
+	set     wire.StyleSet
+	history map[int64]wire.StyleSet
+
+	proposed   []wire.StyleProposal
+	approvals  map[string]wire.StyleProposalState
+	modelCalls []wire.ModelCompleteParams
+	calls      map[string]int
+	noStyle    bool
+	gate       chan struct{} // when set, model calls wait for it to close
+	kbDown     bool          // kb.list answers kb_unavailable
+}
+
+func newWorld(t *testing.T) *world {
+	w := &world{t: t, msgs: map[string][]map[string]any{}, days: map[string]map[string]map[string]any{},
+		history: map[int64]wire.StyleSet{}, approvals: map[string]wire.StyleProposalState{}, calls: map[string]int{}}
+	w.set = wire.StyleSet{Revision: 0, Cards: []wire.StyleCard{}, Bindings: []wire.StyleBinding{}}
+	w.history[0] = w.set
+	w.convs = []wire.AssistantConversation{
+		{ID: "conv-main", Title: "", Main: true, Origin: "user", Updated: at("2026-12-09", 9)},
+		{ID: "conv-agent", Title: "", Origin: "lark_agent", Updated: at("2026-12-09", 9)},
+	}
+	seq := 0
+	msg := func(conv, day string, hour int, role, text string, extra map[string]any) {
+		seq++
+		m := map[string]any{"seq": seq, "at": at(day, hour).Format(time.RFC3339), "role": role, "text": text}
+		for k, v := range extra {
+			m[k] = v
+		}
+		w.msgs[conv] = append(w.msgs[conv], m)
+	}
+	reply := "好的，下面是今天的安排，一共分三部分，每部分都有详细的说明和背景，供你参考。"
+	msg("conv-main", "2026-11-02", 9, "assistant", reply, nil)
+	msg("conv-main", "2026-11-02", 9, "user", "太长了，说重点", nil)
+	msg("conv-main", "2026-11-20", 9, "assistant", reply, nil)
+	msg("conv-main", "2026-11-20", 9, "user", "又啰嗦了，太长了", nil)
+	msg("conv-main", "2026-11-25", 9, "assistant", "这是一张表格……", nil)
+	msg("conv-main", "2026-11-25", 9, "user", "以后别用表格，Riley Sample 看不惯", nil)
+	msg("conv-main", "2026-11-28", 9, "assistant", reply, nil)
+	msg("conv-main", "2026-11-28", 9, "user", "烦死了，又是这么长的废话", nil)
+	msg("conv-main", "2026-11-29", 9, "user", voiceText, map[string]any{"via": "voice", "spoken": []string{"以后都用英文"}})
+	msg("conv-main", "2026-11-30", 9, "user", "帮我看看这个报错，记住以后报错先说结论\n"+pastedPart, map[string]any{"pasted": []string{"log"}, "own_text": "帮我看看这个报错，记住以后报错先说结论"})
+	msg("conv-main", "2026-12-01", 9, "assistant", copiedReply, nil)
+	msg("conv-main", "2026-12-01", 9, "user", "以后注意："+copiedReply, nil)
+	msg("conv-main", "2026-12-02", 9, "user", "这个总结写得好，预算 3000 那段尤其清楚", nil)
+	msg("conv-agent", "2026-12-02", 9, "user", agentConvMsg+"，以后别用表格", nil)
+
+	w.chats = []wire.KBEntry{
+		{Kind: "chats", ID: "chat-dm", Name: "Riley Sample", Extra: "dm", Source: "lark", Updated: at("2026-12-05", 10), Relevance: 50},
+		{Kind: "chats", ID: "chat-group", Name: "示例项目群", Extra: "group", Source: "lark", Updated: at("2026-12-04", 10), Relevance: 50},
+		{Kind: "chats", ID: "chat-bot", Name: "Some bot", Extra: "bot", Source: "lark", Updated: at("2026-12-04", 10), Relevance: 10},
+	}
+	line := func(n int, text string, extra map[string]any) map[string]any {
+		m := map[string]any{"n": n, "text": text}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	ai := map[string]any{"sent_by": "assistant", "sent_ledger_id": 7, "authored": "model"}
+	aiEd := map[string]any{"sent_by": "assistant", "sent_ledger_id": 8, "authored": "model_edited"}
+	w.day("chat-dm", "2026-12-05", "2026-12-03", "", "available",
+		line(1, "10:00 Riley Sample: 那份接口文档你看了吗", nil),
+		line(2, "10:01 我: 看了 有两处要改 我晚点标出来", nil),
+		line(3, "10:02 我: "+aiLine, ai),
+		line(4, "10:03 我: "+footerLine, nil),
+		line(5, "10:04 我: 好的我看下哈", nil),
+	)
+	w.day("chat-dm", "2026-12-03", "2026-12-01", "2026-12-05", "available",
+		line(1, "09:00 Riley Sample: 明天的会还开吗", nil),
+		line(2, "09:01 我: 开 改到下午了", nil),
+		line(3, "09:02 我: "+aiEdited, aiEd),
+		line(4, "09:03 我: "+voiceMsgLine, nil),
+		line(5, "09:04 我: 行吧 我看下哈", nil),
+	)
+	w.day("chat-dm", "2026-12-01", "", "2026-12-03", "unavailable",
+		line(1, "09:00 我: "+noProvLine, nil),
+	)
+	w.day("chat-group", "2026-12-04", "2026-12-02", "", "available",
+		line(1, "15:00 我: 登录联调完了 支付还差回调", nil),
+		line(2, "15:01 我: "+forwardLine, nil),
+		line(3, "15:02 Riley Sample: 收到", nil),
+		line(4, "15:03 我: Thanks, merged. Will follow up on the cache task.", nil),
+		line(5, "15:04 我: 有问题打 13800000000 或者发 me@example.com 找 Alex Example", nil),
+	)
+	w.day("chat-group", "2026-12-02", "", "2026-12-04", "available",
+		line(1, "11:00 我: 这个我晚点看 先合了", nil),
+		line(2, "11:01 我: Bluebird 那边周四再说", nil),
+	)
+	return w
+}
+
+func (w *world) day(chat, day, prev, next, origin string, msgs ...map[string]any) {
+	if w.days[chat] == nil {
+		w.days[chat] = map[string]map[string]any{}
+	}
+	if msgs == nil {
+		msgs = []map[string]any{}
+	}
+	w.days[chat][day] = map[string]any{"day": day, "messages": msgs, "prev": prev, "next": next, "sent_origin": origin}
+}
+
+func (w *world) count(method string) {
+	w.mu.Lock()
+	w.calls[method]++
+	w.mu.Unlock()
+}
+
+// answer wires the world into the host's answers.
+func (w *world) answer(h *exttest.Host) {
+	h.Answer("assistant.conversations", func(raw json.RawMessage) (any, error) {
+		w.count("assistant.conversations")
+		return wire.AssistantConversationsResult{Items: w.convs, Total: len(w.convs)}, nil
+	})
+	h.Answer("assistant.messages", func(raw json.RawMessage) (any, error) {
+		w.count("assistant.messages")
+		var p wire.AssistantMessagesParams
+		_ = json.Unmarshal(raw, &p)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		since, _ := time.Parse(time.RFC3339, p.Since)
+		out := []map[string]any{}
+		for _, m := range w.msgs[p.ID] {
+			t, _ := time.Parse(time.RFC3339, m["at"].(string))
+			if !t.Before(since) {
+				out = append(out, m)
+			}
+		}
+		return map[string]any{"messages": out}, nil
+	})
+	h.Answer("assistant.memory", func(json.RawMessage) (any, error) {
+		w.count("assistant.memory")
+		return wire.AssistantMemoryResult{Entries: []wire.AssistantMemoryEntry{{Name: "dreaming.md", Size: 40, Modified: at("2026-12-01", 0),
+			Content: "- 偏好：回答先给结论。Riley Sample 是同事。"}}}, nil
+	})
+	h.Answer("kb.owner", func(json.RawMessage) (any, error) {
+		return wire.KBOwner{Name: "Alex Example", Aliases: []string{"Alex"}, Handles: []wire.KBHandle{{Kind: "email", Value: "me@example.com"}}}, nil
+	})
+	h.Answer("kb.list", func(raw json.RawMessage) (any, error) {
+		w.count("kb.list")
+		if w.kbDown {
+			return nil, &ext.Error{Code: "kb_unavailable", Message: "the knowledge base is not open yet"}
+		}
+		var p wire.KBListParams
+		_ = json.Unmarshal(raw, &p)
+		switch p.Kind {
+		case "chats":
+			return wire.KBListResult{Items: w.chats, Tags: []string{}, Total: len(w.chats)}, nil
+		case "people":
+			return wire.KBListResult{Items: []wire.KBEntry{{Kind: "people", ID: "p1", Name: "Riley Sample", Updated: at("2026-12-01", 0)}}, Tags: []string{}, Total: 1}, nil
+		case "projects":
+			return wire.KBListResult{Items: []wire.KBEntry{{Kind: "projects", ID: "pr1", Name: "Bluebird", Updated: at("2026-12-01", 0)}}, Tags: []string{}, Total: 1}, nil
+		}
+		return wire.KBListResult{Items: []wire.KBEntry{}, Tags: []string{}}, nil
+	})
+	h.Answer("kb.day", func(raw json.RawMessage) (any, error) {
+		w.count("kb.day")
+		var p wire.KBDayParams
+		_ = json.Unmarshal(raw, &p)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if d, ok := w.days[p.ID][p.Day]; ok {
+			return d, nil
+		}
+		// A day without messages points at the newest earlier day that has some.
+		prev := ""
+		for d := range w.days[p.ID] {
+			if d < p.Day && d > prev {
+				prev = d
+			}
+		}
+		return map[string]any{"day": p.Day, "messages": []any{}, "prev": prev, "next": "", "sent_origin": "available"}, nil
+	})
+	h.Answer("style.resolve", func(raw json.RawMessage) (any, error) {
+		w.count("style.resolve")
+		var p wire.StylePlace
+		_ = json.Unmarshal(raw, &p)
+		res := wire.StyleResolution{Revision: w.set.Revision, Surface: string(p.Surface), Speaker: "as_owner", Level: "none", AssistantName: "Nova"}
+		if p.Surface == "main_chat" {
+			res.Speaker = "persona_to_owner"
+		}
+		if p.Audience == "contact" {
+			res.Audience, res.Setting = "contact", "familiar"
+		} else if p.Audience == "group" {
+			res.Audience, res.Setting = "group", "large_group"
+		}
+		return res, nil
+	})
+	h.Answer("style.current", func(raw json.RawMessage) (any, error) {
+		w.count("style.current")
+		var q wire.StyleCurrentQuery
+		_ = json.Unmarshal(raw, &q)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if q.Revision == 0 {
+			return w.set, nil
+		}
+		s, ok := w.history[q.Revision]
+		if !ok {
+			return nil, fmt.Errorf("no revision %d", q.Revision)
+		}
+		return s, nil
+	})
+	h.Answer("style.propose", func(raw json.RawMessage) (any, error) {
+		w.count("style.propose")
+		var p wire.StyleProposal
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.proposed = append(w.proposed, p)
+		id := fmt.Sprintf("ix_tone_proposal_%d", len(w.proposed))
+		w.approvals[id] = "pending"
+		return wire.StyleProposalStatus{ApprovalID: wire.StyleApprovalID(id), Status: "pending"}, nil
+	})
+	h.Answer("style.proposal", func(raw json.RawMessage) (any, error) {
+		w.count("style.proposal")
+		var q wire.StyleProposalQuery
+		_ = json.Unmarshal(raw, &q)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		st, ok := w.approvals[string(q.ApprovalID)]
+		if !ok {
+			return nil, &ext.Error{Code: "not_found", Message: "no such approval"}
+		}
+		res := wire.StyleProposalStatus{ApprovalID: q.ApprovalID, Status: st}
+		if st == "applied" {
+			res.Revision = w.set.Revision
+		}
+		return res, nil
+	})
+	h.Answer("model.complete", func(raw json.RawMessage) (any, error) {
+		var p wire.ModelCompleteParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		w.mu.Lock()
+		w.modelCalls = append(w.modelCalls, p)
+		gate := w.gate
+		w.mu.Unlock()
+		if gate != nil {
+			<-gate
+		}
+		return fakeModel(w.t, p)
+	})
+}
+
+// allow answers the owner's confirmation: the proposal's change becomes the next revision.
+func (w *world) allow(t *testing.T, i int) {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	p := w.proposed[i]
+	next := wire.StyleSet{Revision: w.set.Revision + 1, At: testNow, Cards: append([]wire.StyleCard{}, w.set.Cards...), Bindings: append([]wire.StyleBinding{}, w.set.Bindings...)}
+	if p.RollbackTo > 0 {
+		old := w.history[p.RollbackTo]
+		next.Cards, next.Bindings = old.Cards, old.Bindings
+	}
+	for _, c := range p.Cards {
+		found := false
+		for j, old := range next.Cards {
+			if old.ID == c.ID && c.ID != "" {
+				next.Cards[j] = wire.StyleCard{ID: c.ID, Version: old.Version + 1, Name: c.Name, Rules: c.Rules, Examples: c.Examples, Source: c.Source, DefaultUse: c.DefaultUse}
+				found = true
+			}
+		}
+		if !found {
+			id := wire.StyleCardID(fmt.Sprintf("tc_%016x", len(next.Cards)+1))
+			next.Cards = append(next.Cards, wire.StyleCard{ID: id, Version: 1, Name: c.Name, Rules: c.Rules, Examples: c.Examples, Source: c.Source, DefaultUse: c.DefaultUse})
+		}
+	}
+	if p.Bindings != nil {
+		next.Bindings = p.Bindings.Bindings
+	} else if len(w.set.Bindings) == 0 && len(next.Cards) > 0 {
+		for _, c := range next.Cards {
+			switch c.DefaultUse {
+			case "owner":
+				next.Bindings = append(next.Bindings, wire.StyleBinding{Audience: "owner", Card: c.ID})
+			case "outward":
+				for _, s := range []wire.StyleSetting{"familiar", "large_group", "public_professional"} {
+					next.Bindings = append(next.Bindings, wire.StyleBinding{Setting: s, Card: c.ID})
+				}
+			}
+		}
+		next.Bindings = append(next.Bindings, wire.StyleBinding{Audience: "agent"})
+	}
+	w.set = next
+	w.history[next.Revision] = next
+	w.approvals[fmt.Sprintf("ix_tone_proposal_%d", i+1)] = "applied"
+}
+
+// modelInputs is everything the models were sent, for leak checks.
+func (w *world) modelInputs() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var b strings.Builder
+	for _, p := range w.modelCalls {
+		b.WriteString(p.System)
+		for _, m := range p.Messages {
+			b.WriteString(m.Content)
+		}
+	}
+	return b.String()
+}
+
+// ownerInputs are the owner's words the models were sent: classify's "said", group's statements, voice's lines.
+func (w *world) ownerInputs(t *testing.T) string {
+	var b strings.Builder
+	for _, p := range w.callsLabelled("persona.classify") {
+		var in []classifyIn
+		_ = json.Unmarshal([]byte(p.Messages[0].Content), &in)
+		for _, c := range in {
+			b.WriteString(c.Said + "\n")
+		}
+	}
+	for _, p := range w.callsLabelled("persona.group") {
+		var in struct {
+			Statements []groupIn `json:"statements"`
+		}
+		_ = json.Unmarshal([]byte(p.Messages[0].Content), &in)
+		for _, c := range in.Statements {
+			b.WriteString(c.Said + "\n")
+		}
+	}
+	for _, p := range w.callsLabelled("persona.voice") {
+		var in struct {
+			Messages []sampleIn `json:"messages"`
+		}
+		_ = json.Unmarshal([]byte(p.Messages[0].Content), &in)
+		for _, c := range in.Messages {
+			b.WriteString(c.Text + "\n")
+		}
+	}
+	if b.Len() == 0 {
+		t.Fatal("no owner input reached a model")
+	}
+	return b.String()
+}
+
+func (w *world) callsLabelled(label string) []wire.ModelCompleteParams {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []wire.ModelCompleteParams
+	for _, p := range w.modelCalls {
+		if p.Label == label {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// started is a program on a fake hub with a data directory the test can read.
+type started struct {
+	h    *exttest.Host
+	w    *world
+	pl   *Plugin
+	data string
+}
+
+func manifestBytes(t testing.TB) []byte {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "persona-extension.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pluginkit.PackagedManifest(raw)
+}
+
+func start(t *testing.T, w *world, adjust ...func(*wire.InitializeParams)) *started {
+	t.Helper()
+	m := manifestBytes(t)
+	pl := New(log.New(testWriter{t}, "", 0))
+	pl.now = func() time.Time { return testNow }
+	data := t.TempDir()
+	h := exttest.StartWith(t, m, exttest.Serve(t, Program("0.1.0", m, pl)), func(p *wire.InitializeParams) {
+		p.Extension.DataDir, p.Plugin.DataDir = data, data
+		p.Hub.Locale = "zh-Hans"
+		if w.noStyle {
+			p.Hub.Capabilities = nil
+		}
+		for _, a := range adjust {
+			a(p)
+		}
+	})
+	w.answer(h)
+	return &started{h: h, w: w, pl: pl, data: data}
+}
+
+type testWriter struct{ t *testing.T }
+
+func (tw testWriter) Write(b []byte) (int, error) {
+	tw.t.Log(strings.TrimSpace(string(b)))
+	return len(b), nil
+}
+
+// call runs a tool and returns its text, failing on an error.
+func (s *started) call(t *testing.T, tool string, args any) string {
+	t.Helper()
+	text, err := s.try(tool, args)
+	if err != nil {
+		t.Fatalf("%s: %v", tool, err)
+	}
+	return text
+}
+
+func (s *started) try(tool string, args any) (string, error) {
+	raw, _ := json.Marshal(args)
+	var res wire.MCPToolCallResult
+	err := s.h.Call("mcp_tools.call", wire.MCPToolCallParams{Contribution: wire.MCPToolName(tool), Args: wire.MCPToolArguments(raw)}, &res)
+	return res.Text, err
+}
+
+func (s *started) load(t *testing.T, name string, v any) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(s.data, filepath.FromSlash(name)))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+}
+
+func (s *started) file(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(s.data, filepath.FromSlash(name)))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return string(raw)
+}

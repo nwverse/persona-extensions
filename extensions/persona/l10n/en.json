@@ -1,0 +1,59 @@
+{
+  "name": "Persona",
+  "description": "Drafts two tone cards from your own history: \"To me\" holds how Persona should talk to you (from your corrections, complaints, praise and explicit requests to it), and \"My voice\" how you write to colleagues (only lines you typed yourself; AI-written, pasted and voice-transcribed lines are left out). Every rule carries 1–2 quotes with the date and source, and only style is taken: never facts, names, projects or numbers. At most 3 questions about conflicts or gaps. Each card gets 5 trial replies written in a clean context, with an optional blind test (which lines did you write?). Saving, changing bindings and rolling back take effect only after you tap Allow on your phone's confirmation card; afterwards you get weekly proposals for what is new, never silent edits. Without history it drafts from an interview. A read-only page shows the current cards, bindings and versions.",
+  "tags": [
+    "Persona",
+    "Tone",
+    "Style",
+    "Assistant"
+  ],
+  "configuration": {
+    "months": {
+      "title": "Months of history to read the first time",
+      "description": "Persona chats may be kept for less; what is gone cannot be read."
+    },
+    "read_chats": {
+      "title": "Read what I sent to others (to draft \"My voice\")",
+      "description": "Reads the lines you typed yourself in the knowledge base's chat archive; lines Persona sent for you are always skipped. Off drafts only \"To me\"."
+    },
+    "max_chats": {
+      "title": "Most chats to read",
+      "description": "The most recently active chats first; more chats is slower and uses more of the model allowance."
+    },
+    "max_batches": {
+      "title": "Most batches the first time (40 messages each)",
+      "description": "Model calls have no cap of their own, so this one bounds them. Each weekly pass uses at most a third of it."
+    },
+    "cheap_models": {
+      "title": "Models for sorting (optional)",
+      "description": "Cheap models that label messages one by one, tried in order; empty uses this extension's model in Model configuration."
+    },
+    "strong_models": {
+      "title": "Models for drafting and previews (optional)",
+      "description": "Models that write rules, examples and previews, tried in order; empty uses this extension's model in Model configuration."
+    }
+  },
+  "ui": {
+    "cards": "Persona"
+  },
+  "schedules": {
+    "weekly": "Weekly: read new evidence and propose card changes"
+  },
+  "mcp_tools": {
+    "persona_get": {
+      "description": "Read the persona: the saved tone cards (each card's version, rules and examples), the bindings, saves waiting for the owner's confirmation, the drafts (each rule's quotes with date and source, the watching list and the questions), weekly proposals waiting and recent versions. revision reads an earlier revision; templates lists the three starter templates."
+    },
+    "persona_scan": {
+      "description": "Draft two cards from the owner's history: \"To me\" reads the corrections, complaints, praise and explicit style requests the owner made to Persona; \"My voice\" reads the messages the owner typed to colleagues. AI-written, pasted and voice-transcribed lines are left out; only style is taken, never facts, names, projects or numbers; statements are counted by day. It runs in the background and finishes within minutes: start begins (or keeps waiting for a running scan), status waits for the result, which reads like persona_get's drafts. Read-only; changes no setting."
+    },
+    "persona_preview": {
+      "description": "Trial replies: a card (the draft, the saved card, or rules/examples given as a change) answers 5 prompts, each written on its own in a clean context with no chat history. \"To me\" gets 5 owner-facing prompts (a briefing paragraph, bad news, an action to confirm, small talk, a question in English); \"My voice\" gets 5 outward ones (a reply to a colleague, a progress update in a group, declining a request, a technical update in English, an /agent reply). compare adds the replies without a card side by side. blind starts a \"which did you write?\" test mixing the owner's held-out real lines with generated ones; blind_check sends the owner's picks and gives the answer."
+    },
+    "persona_save": {
+      "description": "Save cards and bindings: this only asks. A confirmation card appears on the owner's phone and nothing changes until they tap Allow (declined or unanswered, nothing changes; it expires after 24 hours). drafts saves drafts (to_owner / as_owner); cards changes saved cards (an id with new rules, examples or name); bindings replaces all bindings (omitted keeps them; on the first save it defaults to: To me → the owner, My voice → outward, Agents → no card); retire retires cards; rollback_to goes back to an earlier revision (on its own). reason is one sentence the owner reads."
+    },
+    "persona_proposals": {
+      "description": "Weekly proposals: rules the new evidence supports that the card does not have yet. list shows the waiting ones (each with quotes, dates and sources); accept takes some (scope can narrow one to a place) and asks to save, effective after the owner confirms on the phone; decline drops them and they are not proposed again for 30 days (unless the owner explicitly asks again); refresh reads new history now. Never edits a card silently."
+    }
+  }
+}

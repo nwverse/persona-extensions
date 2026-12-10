@@ -2406,5 +2406,27 @@
         "Volcengine"
       ]
     }
+  },
+  "persona": {
+    "en": {
+      "name": "Persona",
+      "description": "Drafts two tone cards from your own history: \"To me\" (how Persona talks to you, from your corrections, complaints, praise and explicit requests) and \"My voice\" (how you write to colleagues, from lines you typed yourself; AI-written, pasted and voice-transcribed lines are left out). Every rule has 1–2 quotes with date and source; style only, never facts or names. Previews in a clean context and an optional blind test; every save, binding change and rollback waits for your Allow on the phone; weekly proposals, never silent edits.",
+      "tags": [
+        "Persona",
+        "Tone",
+        "Style",
+        "Assistant"
+      ]
+    },
+    "ja": {
+      "name": "ペルソナ",
+      "description": "あなた自身の履歴から口調カードを 2 枚下書きします。「私に」は Persona があなたに話す方法（あなたの訂正・不満・称賛・明確な指示から）、「私の口調」は同僚への書き方（自分で打った行だけ。AI が書いたもの、貼り付け、音声の書き起こしは除外）。各ルールに引用 1〜2 件と日付・出どころ。取るのは口調だけで、事実や人名は取りません。会話履歴なしのプレビューとブラインドテスト。保存・割り当ての変更・ロールバックはスマートフォンで許可してから。毎週は提案だけで、黙って書き換えません。",
+      "tags": [
+        "ペルソナ",
+        "口調",
+        "スタイル",
+        "アシスタント"
+      ]
+    }
   }
 }
