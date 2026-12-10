@@ -408,8 +408,12 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 					if ar.RuleID != "" {
 						targetID = ar.RuleID
 					}
-					if tr := s.Resolve(targetID); tr != nil {
-						lockPermissionPolarityFromText(tr)
+					if tr := s.Resolve(targetID); tr != nil && tr.PermissionPolarity != PermissionGrantOrRelax {
+						if pp := entry.ClassifyPermissionPolarity(tr.Text, m.PermissionPolarity); pp != "" {
+							if pp != PermissionGrantOrRelax || !grantHintBlockedByRestriction(tr.PermissionPolarity, tr.Text) {
+								tr.PermissionPolarity = pp
+							}
+						}
 					}
 					if !opt.ReadOnlyEntries {
 						if mc, ok := entry.ParseMemoryClassV06(m.MemoryClass); ok {
@@ -459,7 +463,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if mcOK {
 					ev.MemoryClassV06 = mc
 				}
-				if pp := entry.ClassifyPermissionPolarity(text, ""); pp != "" {
+				if pp := resolveObservationPermissionPolarity("", text, m.PermissionPolarity); pp != "" {
 					ev.PermissionPolarity = pp
 				}
 				ar := RecordWithPolicy(s, ev, asOf, pol)

@@ -330,11 +330,12 @@ func (t tally) sceneCount() int {
 
 // contractHard computes whether a collaboration contract is hard and its violation_count (distinct days the user
 // corrected it across all member entries), respecting cutoff.
-// A contract is hard only when explicitly owned or confirmed by the user; automatic escalation from correction-day
-// counts or phrasing cues is disabled.
+// A contract is hard only when corrected evidence contains a ban/anger cue and at least one member is explicitly
+// owned or confirmed by the user. Correction-day counts alone do not promote it.
 func contractHard(st *store.State, ids []string, cutoff string) (hard bool, violations int) {
 	seen := map[string]bool{}
 	corrDays := map[string]bool{}
+	cueHits := 0
 	userConfirmed := false
 	var walk func(e *entry.Entry, depth int)
 	walk = func(e *entry.Entry, depth int) {
@@ -356,6 +357,9 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 			}
 			if isCorr {
 				corrDays[ev.Day] = true
+				if contractHardCue.MatchString(st.QuoteOf(ev)) {
+					cueHits++
+				}
 			}
 		}
 		if depth == 0 && e.MemberSummary != nil && e.MemberSummary.Overview != nil {
@@ -366,6 +370,11 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 			for _, d := range ov.CorrDays {
 				if d != "" && (cutoff == "" || d < cutoff) {
 					corrDays[d] = true
+				}
+			}
+			for _, d := range ov.CueDays {
+				if d != "" && (cutoff == "" || d < cutoff) {
+					cueHits++
 				}
 			}
 		}
@@ -379,7 +388,8 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 	for _, id := range ids {
 		walk(st.Entries[id], 0)
 	}
-	return userConfirmed, len(corrDays)
+	hard = cueHits > 0 && userConfirmed
+	return hard, len(corrDays)
 }
 
 func lastUserMarkRight(e *entry.Entry) bool {

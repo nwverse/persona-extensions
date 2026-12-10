@@ -100,24 +100,33 @@ func (s *State) standingPromotionEligible(r *LedgerRule, st *store.State, asOf s
 	return ok, basis
 }
 
-// lockPermissionPolarityFromText derives permission polarity strictly from r.Text without
-// adopting incoming observation hints. An existing grant_or_relax rule is never weakened
-// automatically, an existing restrict_or_verify rule is never flipped, and an unset polarity
-// trusts r.Text alone.
-func lockPermissionPolarityFromText(r *LedgerRule) {
-	if r == nil || r.PermissionPolarity == PermissionGrantOrRelax {
-		return
+// grantHintBlockedByRestriction reports whether an existing polarity or the rule's own text
+// classifies as restrictive, in which case an observation grant hint must not be adopted.
+func grantHintBlockedByRestriction(existing, text string) bool {
+	return existing == PermissionRestrictOrVerify ||
+		entry.ClassifyPermissionPolarity(text, "") == PermissionRestrictOrVerify
+}
+
+// resolveObservationPermissionPolarity applies an observation hint without weakening an existing
+// grant_or_relax rule. A grant hint is not adopted when the existing polarity or the rule's own
+// text classifies as restrict_or_verify; other hints follow the normal classification precedence.
+func resolveObservationPermissionPolarity(existing, text, hint string) string {
+	if existing == PermissionGrantOrRelax {
+		return existing
 	}
-	textPol := entry.ClassifyPermissionPolarity(r.Text, "")
-	if r.PermissionPolarity == "" {
-		if textPol != "" {
-			r.PermissionPolarity = textPol
+	permPol := entry.ClassifyPermissionPolarity(text, hint)
+	if permPol == PermissionGrantOrRelax && grantHintBlockedByRestriction(existing, text) {
+		if existing == "" {
+			if textPol := entry.ClassifyPermissionPolarity(text, ""); textPol == PermissionRestrictOrVerify {
+				return textPol
+			}
 		}
-		return
+		return existing
 	}
-	if r.PermissionPolarity != PermissionRestrictOrVerify && textPol == PermissionGrantOrRelax {
-		r.PermissionPolarity = PermissionGrantOrRelax
+	if permPol == PermissionGrantOrRelax || existing == "" {
+		return permPol
 	}
+	return existing
 }
 
 func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.Entry, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
@@ -234,8 +243,11 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 		wasStandingEligible, _ = s.standingPromotionEligible(r, st, asOf)
 	}
 
-	// Upgrade metadata on matched rule without violating T0 UserEdited lock or overwriting polarity from observations.
+	// Upgrade metadata on matched rule without violating T0 UserEdited lock.
 	if res.Matched {
+		if r.Polarity == "" && rulePol != "" {
+			r.Polarity = rulePol
+		}
 		if r.Exception == "" && strings.TrimSpace(ev.Exception) != "" {
 			r.Exception = strings.TrimSpace(ev.Exception)
 		}
@@ -268,8 +280,9 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 	}
 	r.Subjects = addUnique(r.Subjects, ev.Subjects...)
 
-	// Lock permission polarity to rule text alone so observation hints never flip or fill it.
-	lockPermissionPolarityFromText(r)
+	// Update permission polarity conservatively: grant_or_relax can never be weakened automatically,
+	// and restrictive existing values or rule text do not adopt a grant hint.
+	r.PermissionPolarity = resolveObservationPermissionPolarity(r.PermissionPolarity, r.Text, ev.PermissionPolarity)
 	if ev.MemoryClassV06 == entry.ClassWorkflowPolicy && r.ReviewBy == "" && asOf != "" {
 		r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
 	}

@@ -545,7 +545,7 @@ func TestAbstractAndOwnedCandidatesIncluded(t *testing.T) {
 	}
 }
 
-func TestContractHard_OnlyUserConfirmedAndIgnoresRejectedFieldAlone(t *testing.T) {
+func TestContractHard_CueAndConfirmationAndIgnoresRejectedFieldAlone(t *testing.T) {
 	t.Run("correction_days_and_cues_without_user_confirmation_not_hard", func(t *testing.T) {
 		e := &entry.Entry{
 			ID:     "e-corr-cue",

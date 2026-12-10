@@ -1083,7 +1083,7 @@ func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Ent
 				if len(quoteIDs) < summaryMaxLedgerQuoteIDs && !slices.Contains(quoteIDs, qid) {
 					quoteIDs = append(quoteIDs, qid)
 				}
-				if ev.Authority == entry.AuthDirectSelfCorrection {
+				if ev.Authority == entry.AuthDirectSelfCorrection && strings.EqualFold(m.Type, "correction") {
 					highStart = true
 				}
 			}

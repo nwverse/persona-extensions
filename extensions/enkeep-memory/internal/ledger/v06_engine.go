@@ -565,8 +565,12 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 		r.HydratedSceneTypes = mergeSortedUnique(r.HydratedSceneTypes, sceneSet)
 	}
 
-	// Preserve deterministic permission polarity strictly from the rule's own text.
-	lockPermissionPolarityFromText(r)
+	// Preserve deterministic permission polarity if unset on rule.
+	if r.PermissionPolarity == "" {
+		if pol := entry.ClassifyEntryPermissionPolarity(e, ""); pol != "" {
+			r.PermissionPolarity = pol
+		}
+	}
 
 	return len(r.HydratedDays) != prevDays || len(r.HydratedWeeks) != prevWeeks || len(r.HydratedSceneTypes) != prevScenes
 }
@@ -971,7 +975,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 					if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
 						p.QuoteIDs = addUnique(p.QuoteIDs, qid)
 					}
-					if ev.Authority == entry.AuthDirectSelfCorrection {
+					if ev.Authority == entry.AuthDirectSelfCorrection && strings.EqualFold(item.Type, "correction") {
 						p.HighStart = true
 					}
 				}
@@ -1573,17 +1577,17 @@ func sortAutoPromotionRules(rules []*LedgerRule) {
 //   - In shadow mode (the default): performs ZERO status mutations (blocks standing auto-promotion, [硬]
 //     escalation, and Band 0 hot-slot admission);
 //   - In active mode: promotes qualifying proposed rules to StatusActive (ConfirmedBy="evidence_auto",
-//     PromotionBasis=1107_strict) and promotes violation-eligible active rules to StatusHard
-//     (HardReason=HardViolationPromoted) ONLY when they also satisfy MeetsSchemeA or IsUserOrSeedConfirmed and were
-//     already StatusActive when the pass began (one tier per pass; shadow and active list the same escalations).
+//     PromotionBasis=1107_strict); violation-threshold candidates are recorded only as shadow
+//     HardCandidates and are never escalated to StatusHard automatically.
 func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Policy) *ShadowPromotionManifest {
 	m, _, _ := s.EvaluateAutoPromotionsBounded(st, asOfDay, pol, 0, 0)
 	return m
 }
 
-// EvaluateAutoPromotionsBounded runs the promotion and escalation pass with optional per-pass caps
-// (maxTotal <= 0 means unbounded total promotions; maxHard <= 0 means unbounded hard escalations
-// within maxTotal). It returns the complete manifest, the number of rules promoted in this pass,
+// EvaluateAutoPromotionsBounded runs the promotion pass with optional per-pass caps
+// (maxTotal <= 0 means unbounded total promotions). maxHard is retained for call-site
+// compatibility; automatic hard escalation is disabled, so it does not cap shadow diagnostics.
+// It returns the complete manifest, the number of rules promoted in this pass,
 // and the number of eligible rules deferred to a later pass due to the caps.
 func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, pol Policy, maxTotal, maxHard int) (*ShadowPromotionManifest, int, int) {
 	pol = pol.Normalized()
@@ -1608,7 +1612,7 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 	}
 	sortAutoPromotionRules(candidates)
 
-	_ = maxHard
+	_ = maxHard // Retained in the signature for call-site compatibility; automatic hard escalation is disabled.
 	promotedTotal := 0
 	deferred := 0
 	for _, r := range candidates {
