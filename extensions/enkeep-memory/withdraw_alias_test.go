@@ -117,6 +117,9 @@ func TestWithdrawResolvesEntryMergeAliasesOnFullState(t *testing.T) {
 	if len(exitIndex(dir)) == 0 {
 		t.Fatalf("initial exit manifest has no indexed entries; withdrawal would skip recompilation")
 	}
+	if len(exitIndex(dir)[newID]) == 0 {
+		t.Fatalf("successor %s is not in the exit index; the withdrawal substate would omit it", newID)
+	}
 
 	a.withdraw(context.Background())
 
