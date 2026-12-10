@@ -135,15 +135,51 @@ func offlinePersonPortraitsWithClaims(st *store.State, idx *people.CardIndex, to
 // merges the hub's rulebook cache and shared tombstones, which an offline
 // read does not see.
 func offlineExitExtras(st *store.State, src offlineExitSources, persons []entry.PersonPortraitExport, today string, pol ledger.Policy) []memsrc.Extra {
-	extras := overview.ExitsWithState(overview.ExitStateFor(st, false), src.Overview)
+	return offlineExitExtrasWithOptions(st, src, persons, today, pol, false, false, sharedClaimsInput{})
+}
+
+// offlineExitExtrasWithOptions mirrors memory_source.go's unifiedLine and
+// preserveCoreProfile toggles for offline commands: when both are false it
+// produces byte-identical legacy extras; when unifiedLine is true upstream
+// carriers emit raw fields so downstream memsrc formats every line once.
+func offlineExitExtrasWithOptions(st *store.State, src offlineExitSources, persons []entry.PersonPortraitExport, today string, pol ledger.Policy, unifiedLine, preserveCoreProfile bool, claimsIn sharedClaimsInput) []memsrc.Extra {
+	var extras []memsrc.Extra
+	if unifiedLine {
+		extras = overview.ExitsWithOptions(overview.ExitStateFor(st, true), src.Overview, overview.ExitOptions{
+			UnifiedLine:  true,
+			ClaimsCtx:    claimsIn.Base,
+			ClaimsSource: claimsIn.Source,
+		})
+	} else {
+		extras = overview.ExitsWithState(overview.ExitStateFor(st, false), src.Overview)
+	}
 	var carrier memsrc.Extra
 	if src.Ledger != nil {
-		if items := src.Ledger.ExportResidentWithPolicy(st, today, pol); len(items) > 0 {
+		if unifiedLine {
+			lOpts := ledger.ExportOptions{
+				UnifiedLine:              true,
+				PreserveCoreProfileClass: preserveCoreProfile,
+				ClaimsCtx:                claimsIn.Base,
+				ClaimsSource:             claimsIn.Source,
+			}
+			if items := src.Ledger.ExportResidentWithOptions(st, today, pol, lOpts); len(items) > 0 {
+				carrier.LedgerItems = items
+			}
+		} else if items := src.Ledger.ExportResidentWithPolicy(st, today, pol); len(items) > 0 {
 			carrier.LedgerItems = items
 		}
 	}
 	if src.Portrait != nil {
-		pv := src.Portrait.ExportView()
+		var pv entry.PortraitExportView
+		if unifiedLine {
+			pv = src.Portrait.ExportViewWithOptions(st, portrait.ExportOptions{
+				UnifiedLine:  true,
+				ClaimsCtx:    claimsIn.Base,
+				ClaimsSource: claimsIn.Source,
+			})
+		} else {
+			pv = src.Portrait.ExportView()
+		}
 		if pv.BioOverview != "" || len(pv.Claims) > 0 {
 			carrier.Portrait = &pv
 		}
@@ -278,11 +314,15 @@ func buildSharedClaimsInputWithStat(
 ) sharedClaimsInput {
 	reqMode := curate.NormalizeClaimsRead(claimsRead)
 	known := stateKnownProjects(st)
+	knownSet := settle.BindKnownProjectSet(known)
 	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
+	mainSet := settle.BindMainSpaceNameSet(mains)
 	base := settle.ClaimsContext{
-		KnownProjects:  known,
-		MainSpaceNames: mains,
-		TodoClosed:     todoClosed,
+		KnownProjects:    known,
+		KnownProjectSet:  knownSet,
+		MainSpaceNames:   mains,
+		MainSpaceNameSet: mainSet,
+		TodoClosed:       todoClosed,
 	}
 	out := sharedClaimsInput{
 		ConfiguredMode: reqMode,
@@ -317,12 +357,14 @@ func buildSharedClaimsInputWithStat(
 	}
 	if out.Mode != curate.ClaimsReadOn {
 		out.Source = &exitline.ClaimsSource{
-			Mode:           out.Mode,
-			Lookup:         lookup,
-			GroupOf:        settle.DefaultCorrectionGroupID,
-			KnownProjects:  known,
-			MainSpaceNames: mains,
-			TodoClosed:     todoClosed,
+			Mode:             out.Mode,
+			Lookup:           lookup,
+			GroupOf:          settle.DefaultCorrectionGroupID,
+			KnownProjects:    known,
+			KnownProjectSet:  knownSet,
+			MainSpaceNames:   mains,
+			MainSpaceNameSet: mainSet,
+			TodoClosed:       todoClosed,
 		}
 		return out
 	}
@@ -335,7 +377,9 @@ func buildSharedClaimsInputWithStat(
 		CorrectionsVersion: out.CorrectionsVersion,
 		GroupOf:            settle.DefaultCorrectionGroupID,
 		KnownProjects:      known,
+		KnownProjectSet:    knownSet,
 		MainSpaceNames:     mains,
+		MainSpaceNameSet:   mainSet,
 		TodoClosed:         todoClosed,
 	}
 	return out
@@ -354,11 +398,15 @@ func buildSharedClaimsInputFromLog(
 ) sharedClaimsInput {
 	mode := curate.NormalizeClaimsRead(claimsRead)
 	known := stateKnownProjects(st)
+	knownSet := settle.BindKnownProjectSet(known)
 	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
+	mainSet := settle.BindMainSpaceNameSet(mains)
 	base := settle.ClaimsContext{
-		KnownProjects:  known,
-		MainSpaceNames: mains,
-		TodoClosed:     todoClosed,
+		KnownProjects:    known,
+		KnownProjectSet:  knownSet,
+		MainSpaceNames:   mains,
+		MainSpaceNameSet: mainSet,
+		TodoClosed:       todoClosed,
 	}
 	ver := fmt.Sprintf("v1:0:0:%d:%s", len(log), correctionsDigest(log))
 	idx := settle.NewApplicabilityCorrectionIndex(log)
@@ -374,12 +422,14 @@ func buildSharedClaimsInputFromLog(
 	}
 	if mode != curate.ClaimsReadOn {
 		out.Source = &exitline.ClaimsSource{
-			Mode:           mode,
-			Lookup:         lookup,
-			GroupOf:        settle.DefaultCorrectionGroupID,
-			KnownProjects:  known,
-			MainSpaceNames: mains,
-			TodoClosed:     todoClosed,
+			Mode:             mode,
+			Lookup:           lookup,
+			GroupOf:          settle.DefaultCorrectionGroupID,
+			KnownProjects:    known,
+			KnownProjectSet:  knownSet,
+			MainSpaceNames:   mains,
+			MainSpaceNameSet: mainSet,
+			TodoClosed:       todoClosed,
 		}
 		return out
 	}
@@ -392,10 +442,59 @@ func buildSharedClaimsInputFromLog(
 		CorrectionsVersion: ver,
 		GroupOf:            settle.DefaultCorrectionGroupID,
 		KnownProjects:      known,
+		KnownProjectSet:    knownSet,
 		MainSpaceNames:     mains,
+		MainSpaceNameSet:   mainSet,
 		TodoClosed:         todoClosed,
 	}
 	return out
+}
+
+// attachActivePairs loads active side-by-side pair records from dir and
+// attaches them onto claimsIn.Source. Called only when StandingProfileApplicability
+// is active so legacy and core15 incur zero extra disk reads.
+func attachActivePairs(dir string, claimsIn *sharedClaimsInput) {
+	if claimsIn == nil || strings.TrimSpace(dir) == "" {
+		return
+	}
+	evs, _, err := store.LoadApplicabilityPairs(dir)
+	if err != nil || len(evs) == 0 {
+		return
+	}
+	active := store.ActiveApplicabilityPairs(evs)
+	if len(active) == 0 {
+		return
+	}
+	pairs := make([]exitline.SideBySidePair, 0, len(active))
+	h := fnv.New64a()
+	for _, ev := range active {
+		pairs = append(pairs, exitline.SideBySidePair{
+			A:    ev.A,
+			B:    ev.B,
+			Note: ev.Reason,
+		})
+		_, _ = h.Write([]byte(ev.ID))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(ev.A))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(ev.B))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(ev.Reason))
+		_, _ = h.Write([]byte{0})
+	}
+	if claimsIn.Source == nil {
+		claimsIn.Source = &exitline.ClaimsSource{
+			Mode:             claimsIn.Mode,
+			GroupOf:          settle.DefaultCorrectionGroupID,
+			KnownProjects:    claimsIn.Base.KnownProjects,
+			KnownProjectSet:  claimsIn.Base.KnownProjectSet,
+			MainSpaceNames:   claimsIn.Base.MainSpaceNames,
+			MainSpaceNameSet: claimsIn.Base.MainSpaceNameSet,
+			TodoClosed:       claimsIn.Base.TodoClosed,
+		}
+	}
+	claimsIn.Source.Pairs = pairs
+	claimsIn.Source.PairVersion = fmt.Sprintf("p1:%d:%s", len(pairs), strconv.FormatUint(h.Sum64(), 16))
 }
 
 // newResidentCompileOptions constructs memsrc.CompileOptions from the shared
@@ -403,10 +502,17 @@ func buildSharedClaimsInputFromLog(
 // commands (exit-audit, exit-gate) pass identical UnifiedLineContext and
 // ClaimsSource into memsrc.CompileResidentWithOptions.
 func newResidentCompileOptions(asOfDay, allocMode string, claimsIn sharedClaimsInput) memsrc.CompileOptions {
-	return memsrc.CompileOptions{
+	opts := memsrc.CompileOptions{
 		AsOfDay:            asOfDay,
 		AllocMode:          allocMode,
 		UnifiedLineContext: claimsIn.Base,
 		ClaimsSource:       claimsIn.Source,
 	}
+	if p := memsrc.NormalizeStandingProfile(allocMode); p != memsrc.StandingProfileLegacy {
+		opts.StandingProfile = p
+		if p == memsrc.StandingProfileApplicability {
+			opts.UnifiedLine = true
+		}
+	}
+	return opts
 }

@@ -38,9 +38,17 @@ type ClaimsContext struct {
 	// used only when there is no entry to derive it from: a member without
 	// Entry, or a direct ClaimGroupInput call. Wherever an entry is at hand
 	// (ReadEntryClaims, a member with Entry) the entry's own value wins.
-	PersonFact     bool
-	KnownProjects  []string
-	MainSpaceNames []string
+	PersonFact    bool
+	KnownProjects []string
+	// KnownProjectSet is an optional normalized lookup set bound to
+	// KnownProjects via BindKnownProjectSet. Callers must NOT mutate elements
+	// of KnownProjects in place after binding; assign a new slice instead.
+	KnownProjectSet BoundStringSet `json:"-"`
+	MainSpaceNames  []string
+	// MainSpaceNameSet is an optional normalized lookup set bound to
+	// MainSpaceNames via BindMainSpaceNameSet. Callers must NOT mutate elements
+	// of MainSpaceNames in place after binding; assign a new slice instead.
+	MainSpaceNameSet BoundStringSet `json:"-"`
 	// Seed is the entry's seed record; it is given to seed-born groups only.
 	Seed *entry.SeedInfo
 	// TodoClosed maps a to-do id to its close day, for groups ending with a to-do.
@@ -270,7 +278,9 @@ func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
 		LegacyDefaultGlobal: ClaimGroupLegacyDefaultGlobal(g),
 		PersonFact:          ctx.PersonFact,
 		KnownProjects:       ctx.KnownProjects,
+		KnownProjectSet:     ctx.KnownProjectSet,
 		MainSpaceNames:      ctx.MainSpaceNames,
+		MainSpaceNameSet:    ctx.MainSpaceNameSet,
 		Reach:               g.K.R,
 		Corrections:         claimGroupCorrections(g, ctx.Corrections),
 		Evidence:            make([]entry.Evidence, 0, len(g.P)),
@@ -326,11 +336,21 @@ func ReadClaims(c *entry.Claims, ctx ClaimsContext) ClaimsReading {
 	return readClaims(c, ctx, ClaimsSupersession)
 }
 
+func ensureClaimsContextSets(ctx *ClaimsContext) {
+	if !ctx.MainSpaceNameSet.ValidFor(ctx.MainSpaceNames) {
+		ctx.MainSpaceNameSet = BindMainSpaceNameSet(ctx.MainSpaceNames)
+	}
+	if len(ctx.KnownProjects) > 0 && !ctx.KnownProjectSet.ValidFor(ctx.KnownProjects) {
+		ctx.KnownProjectSet = BindKnownProjectSet(ctx.KnownProjects)
+	}
+}
+
 func readClaims(c *entry.Claims, ctx ClaimsContext, supersede bool) ClaimsReading {
 	r := ClaimsReading{ID: ctx.ID, supersede: supersede}
 	if c == nil {
 		return r
 	}
+	ensureClaimsContextSets(&ctx)
 	for _, g := range c.G {
 		in := ClaimGroupInput(g, ctx)
 		r.Groups = append(r.Groups, ClaimGroupReading{Group: g, Input: in, App: ComputeApplicability(in)})
@@ -359,9 +379,12 @@ func readEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsCon
 	if err != nil {
 		// The entry's own fields hold a value the key cannot (a date outside
 		// the domain): read those fields as before, with the global unknown.
+		ensureClaimsContextSets(&ctx)
 		in := ApplicabilityFromEntry(e, true, allEvents(ctx.Corrections), ctx.KnownProjects)
 		in.ID = ctx.ID
+		in.KnownProjectSet = ctx.KnownProjectSet
 		in.MainSpaceNames = ctx.MainSpaceNames
+		in.MainSpaceNameSet = ctx.MainSpaceNameSet
 		r := ClaimsReading{ID: ctx.ID, supersede: supersede, Fallback: ClaimsFallbackEntryFields}
 		r.Groups = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
 		return r
@@ -380,6 +403,7 @@ const ClaimsFallbackEntryFields = "legacy_freeze_refused"
 // corrections act on every member group; a member's own user-grade
 // exclusions act on that member's groups only. Members are read two levels deep.
 func ReadClaimsMembers(members []ClaimsMember, ctx ClaimsContext) ClaimsReading {
+	ensureClaimsContextSets(&ctx)
 	r := ClaimsReading{ID: ctx.ID, supersede: ClaimsSupersession}
 	collectMembers(&r, members, ctx, nil, 1)
 	return r
@@ -705,7 +729,17 @@ func claimLastDirectDay(g entry.ClaimGroup) string {
 // at this session.
 func claimSuperseded(r ClaimsReading, sess placeNode, now string) []bool {
 	out := make([]bool, len(r.Groups))
-	if !r.supersede {
+	if !r.supersede || len(r.Groups) < 2 {
+		return out
+	}
+	hasLimited := false
+	for _, gl := range r.Groups {
+		if gl.App.Place.Value == TriLimited && claimGroupDirect(gl.Group) && gl.Group.ChangeDay() != "" {
+			hasLimited = true
+			break
+		}
+	}
+	if !hasLimited {
 		return out
 	}
 	for i, ge := range r.Groups {
@@ -747,9 +781,15 @@ func claimCounting(r ClaimsReading, f SessionFacts) ([]bool, []MatchResult) {
 	for i, g := range r.Groups {
 		noTime := g.App
 		noTime.Time = TimeApplicability{Value: TriUnstated, Basis: []string{}}
-		res[i] = Match(noTime, f)
-		if res[i].Shown && claimMainNamedExcluded(g.App.Place, f, mainNameSet(g.Input.MainSpaceNames)) {
-			res[i] = hiddenResult(res[i], HidePlaceCorrected, "corrected as not applicable at the main space")
+		res[i] = matchApplicability(noTime, f, false)
+		if res[i].Shown {
+			mset, ok := g.Input.MainSpaceNameSet.Lookup(g.Input.MainSpaceNames)
+			if !ok || len(mset) == 0 {
+				mset = mainNameSet(g.Input.MainSpaceNames)
+			}
+			if claimMainNamedExcluded(g.App.Place, f, mset) {
+				res[i] = hiddenResult(res[i], HidePlaceCorrected, "corrected as not applicable at the main space")
+			}
 		}
 		counts[i] = res[i].Shown && !superseded[i]
 	}
@@ -854,6 +894,9 @@ func MatchClaims(r ClaimsReading, f SessionFacts) MatchResult {
 	}
 	if active, why := claimTimeActive(r, sess, f.Now, counts); !active {
 		return hiddenResult(best, HideExpired, why)
+	}
+	if best.Cite && best.CitationNote == "" {
+		best.CitationNote = RenderCitationNote(best.Citations)
 	}
 	return best
 }
