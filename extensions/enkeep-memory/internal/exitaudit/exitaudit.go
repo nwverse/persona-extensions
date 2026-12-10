@@ -460,6 +460,12 @@ type auditor struct {
 
 func newAuditor(in Input) *auditor {
 	useClaims := exitline.NormalizeClaimsRead(in.ClaimsRead) == exitline.ClaimsReadOn
+	if len(in.Base.KnownProjects) > 0 && !in.Base.KnownProjectSet.ValidFor(in.Base.KnownProjects) {
+		in.Base.KnownProjectSet = settle.BindKnownProjectSet(in.Base.KnownProjects)
+	}
+	if !in.Base.MainSpaceNameSet.ValidFor(in.Base.MainSpaceNames) {
+		in.Base.MainSpaceNameSet = settle.BindMainSpaceNameSet(in.Base.MainSpaceNames)
+	}
 	a := &auditor{
 		in:        in,
 		today:     strings.TrimSpace(in.Today),

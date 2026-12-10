@@ -36,6 +36,8 @@ func BuildClaimsSource(
 	if corrIdx == nil && corrLoaded && len(corrLog) > 0 {
 		corrIdx = settle.NewApplicabilityCorrectionIndex(corrLog)
 	}
+	known := stateKnownProjects(st)
+	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
 	return &exitline.ClaimsSource{
 		Mode:              ClaimsReadOn,
 		Lookup:            store.EntryLookup(st),
@@ -43,8 +45,10 @@ func BuildClaimsSource(
 		CorrectionIndex:   corrIdx,
 		CorrectionsLoaded: corrLoaded,
 		GroupOf:           settle.DefaultCorrectionGroupID,
-		KnownProjects:     stateKnownProjects(st),
-		MainSpaceNames:    settle.NormalizeMainSpaceNames(mainSpaceNames),
+		KnownProjects:     known,
+		KnownProjectSet:   settle.BindKnownProjectSet(known),
+		MainSpaceNames:    mains,
+		MainSpaceNameSet:  settle.BindMainSpaceNameSet(mains),
 		TodoClosed:        todoClosed,
 	}
 }
@@ -143,6 +147,9 @@ func compareEntryClaimsShadowWithReading(
 	corrIdx *settle.ApplicabilityCorrectionIndex,
 	groupOf func(string) string,
 	mainNames []string,
+	mainNameSet settle.BoundStringSet,
+	knownProjects []string,
+	knownProjectSet settle.BoundStringSet,
 	opts ClaimsAuditOptions,
 ) ClaimsShadowEntryDiff {
 	diff := ClaimsShadowEntryDiff{EntryID: e.ID}
@@ -158,8 +165,10 @@ func compareEntryClaimsShadowWithReading(
 			legacyCorr[i] = c.Event
 		}
 	}
-	legacyIn := settle.ApplicabilityFromEntry(e, EntryLegacyDefaultGlobalInState(st, e), legacyCorr, stateKnownProjects(st))
+	legacyIn := settle.ApplicabilityFromEntry(e, EntryLegacyDefaultGlobalInState(st, e), legacyCorr, knownProjects)
+	legacyIn.KnownProjectSet = knownProjectSet
 	legacyIn.MainSpaceNames = mainNames
+	legacyIn.MainSpaceNameSet = mainNameSet
 	legacyApp := settle.ComputeApplicability(legacyIn)
 
 	sessions := shadowProbeSessions(st, e, corrIdx, groupOf, opts.Now)
@@ -256,7 +265,7 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 			}
 		}
 
-		d := compareEntryClaimsShadowWithReading(st, e, reading, ownCorr, corrIdx, groupOf, mainNames, opts)
+		d := compareEntryClaimsShadowWithReading(st, e, reading, ownCorr, corrIdx, groupOf, src.MainSpaceNames, src.MainSpaceNameSet, src.KnownProjects, src.KnownProjectSet, opts)
 		if len(d.MemberWidensDropped) > 0 {
 			sum.MemberWidensDropped[id] = d.MemberWidensDropped
 		}

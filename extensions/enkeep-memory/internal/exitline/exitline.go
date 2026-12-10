@@ -314,10 +314,22 @@ type ClaimsSource struct {
 	CorrectionsVersion string
 	GroupOf            func(id string) string
 	KnownProjects      []string
-	MainSpaceNames     []string
-	TodoClosed         map[string]string
-	Pairs              []SideBySidePair
-	PairVersion        string
+	// KnownProjectSet is an optional normalized lookup set bound to
+	// KnownProjects via settle.BindKnownProjectSet. Replacing KnownProjects
+	// automatically invalidates this cache so concurrent readers rebuild
+	// locally without mutating ClaimsSource. Callers must NOT mutate elements
+	// of KnownProjects in place after binding; assign a new slice instead.
+	KnownProjectSet settle.BoundStringSet
+	MainSpaceNames  []string
+	// MainSpaceNameSet is an optional normalized lookup set bound to
+	// MainSpaceNames via settle.BindMainSpaceNameSet. Replacing MainSpaceNames
+	// automatically invalidates this cache so concurrent readers rebuild
+	// locally without mutating ClaimsSource. Callers must NOT mutate elements
+	// of MainSpaceNames in place after binding; assign a new slice instead.
+	MainSpaceNameSet settle.BoundStringSet
+	TodoClosed       map[string]string
+	Pairs            []SideBySidePair
+	PairVersion      string
 }
 
 // SideBySideNoteFor returns the side-by-side contradiction reminder for id (or
@@ -442,6 +454,107 @@ func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsCon
 //     corrections via settle.SelectClaimsCorrections (setting
 //     PerEntryCorrections = true). When !PerEntryCorrections, any page-wide
 //     base.Corrections is cleared so Reading never carries unselected events.
+func sameStringSliceHeader(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return (a == nil) == (b == nil)
+	}
+	return &a[0] == &b[0]
+}
+
+func isNormalizedMainSpaceNames(names []string) bool {
+	if len(names) == 0 {
+		return false
+	}
+	prev := ""
+	for i, s := range names {
+		if s == "" || s != strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ") {
+			return false
+		}
+		if i > 0 && s <= prev {
+			return false
+		}
+		prev = s
+	}
+	return true
+}
+
+func mergeKnownProjectsForClaims(base settle.ClaimsContext, src *ClaimsSource) ([]string, settle.BoundStringSet) {
+	var srcKP []string
+	var srcSet settle.BoundStringSet
+	if src != nil {
+		srcKP = src.KnownProjects
+		srcSet = src.KnownProjectSet
+	}
+	if len(base.KnownProjects) == 0 {
+		if len(srcKP) == 0 {
+			return nil, settle.BoundStringSet{}
+		}
+		if srcSet.ValidFor(srcKP) {
+			return srcKP, srcSet
+		}
+	} else if len(srcKP) == 0 {
+		if base.KnownProjectSet.ValidFor(base.KnownProjects) {
+			return base.KnownProjects, base.KnownProjectSet
+		}
+	} else if sameStringSliceHeader(base.KnownProjects, srcKP) {
+		if base.KnownProjectSet.ValidFor(base.KnownProjects) {
+			return base.KnownProjects, base.KnownProjectSet
+		}
+		if srcSet.ValidFor(srcKP) {
+			return srcKP, srcSet
+		}
+	}
+	knownProjects := make([]string, 0, len(base.KnownProjects)+len(srcKP))
+	seenProj := make(map[string]bool, len(base.KnownProjects)+len(srcKP))
+	addProj := func(list []string) {
+		for _, p := range list {
+			p = strings.TrimSpace(p)
+			if p == "" || seenProj[p] {
+				continue
+			}
+			seenProj[p] = true
+			knownProjects = append(knownProjects, p)
+		}
+	}
+	addProj(base.KnownProjects)
+	addProj(srcKP)
+	if len(knownProjects) == 0 {
+		return nil, settle.BoundStringSet{}
+	}
+	return knownProjects, settle.BindKnownProjectSet(knownProjects)
+}
+
+func mergeMainSpacesForClaims(base settle.ClaimsContext, src *ClaimsSource) ([]string, settle.BoundStringSet) {
+	var srcMS []string
+	var srcSet settle.BoundStringSet
+	if src != nil {
+		srcMS = src.MainSpaceNames
+		srcSet = src.MainSpaceNameSet
+	}
+	if len(base.MainSpaceNames) == 0 && len(srcMS) > 0 && srcSet.ValidFor(srcMS) && isNormalizedMainSpaceNames(srcMS) {
+		return srcMS, srcSet
+	}
+	if len(srcMS) == 0 && len(base.MainSpaceNames) > 0 && base.MainSpaceNameSet.ValidFor(base.MainSpaceNames) && isNormalizedMainSpaceNames(base.MainSpaceNames) {
+		return base.MainSpaceNames, base.MainSpaceNameSet
+	}
+	if len(base.MainSpaceNames) > 0 && sameStringSliceHeader(base.MainSpaceNames, srcMS) && isNormalizedMainSpaceNames(base.MainSpaceNames) {
+		if base.MainSpaceNameSet.ValidFor(base.MainSpaceNames) {
+			return base.MainSpaceNames, base.MainSpaceNameSet
+		}
+		if srcSet.ValidFor(srcMS) {
+			return srcMS, srcSet
+		}
+	}
+	mainNames := make([]string, 0, len(base.MainSpaceNames)+len(srcMS))
+	mainNames = append(mainNames, base.MainSpaceNames...)
+	mainNames = append(mainNames, srcMS...)
+	norm := settle.NormalizeMainSpaceNames(mainNames)
+	return norm, settle.BindMainSpaceNameSet(norm)
+}
+
 func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ResolvedReading {
 	return readingFromEntriesInternal(src, id, entries, base, true)
 }
@@ -464,31 +577,8 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	}
 
 	ctx := base
-	var knownProjects []string
-	seenProj := map[string]bool{}
-	addProj := func(list []string) {
-		for _, p := range list {
-			p = strings.TrimSpace(p)
-			if p == "" || seenProj[p] {
-				continue
-			}
-			seenProj[p] = true
-			knownProjects = append(knownProjects, p)
-		}
-	}
-	addProj(base.KnownProjects)
-	if src != nil && len(src.KnownProjects) > 0 {
-		addProj(src.KnownProjects)
-	}
-	if len(knownProjects) > 0 {
-		ctx.KnownProjects = knownProjects
-	}
-	var mainNames []string
-	mainNames = append(mainNames, base.MainSpaceNames...)
-	if src != nil && len(src.MainSpaceNames) > 0 {
-		mainNames = append(mainNames, src.MainSpaceNames...)
-	}
-	ctx.MainSpaceNames = settle.NormalizeMainSpaceNames(mainNames)
+	ctx.KnownProjects, ctx.KnownProjectSet = mergeKnownProjectsForClaims(base, src)
+	ctx.MainSpaceNames, ctx.MainSpaceNameSet = mergeMainSpacesForClaims(base, src)
 	if src != nil && len(src.TodoClosed) > 0 && len(ctx.TodoClosed) == 0 {
 		ctx.TodoClosed = src.TodoClosed
 	}

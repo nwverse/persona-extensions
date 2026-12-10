@@ -314,11 +314,15 @@ func buildSharedClaimsInputWithStat(
 ) sharedClaimsInput {
 	reqMode := curate.NormalizeClaimsRead(claimsRead)
 	known := stateKnownProjects(st)
+	knownSet := settle.BindKnownProjectSet(known)
 	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
+	mainSet := settle.BindMainSpaceNameSet(mains)
 	base := settle.ClaimsContext{
-		KnownProjects:  known,
-		MainSpaceNames: mains,
-		TodoClosed:     todoClosed,
+		KnownProjects:    known,
+		KnownProjectSet:  knownSet,
+		MainSpaceNames:   mains,
+		MainSpaceNameSet: mainSet,
+		TodoClosed:       todoClosed,
 	}
 	out := sharedClaimsInput{
 		ConfiguredMode: reqMode,
@@ -353,12 +357,14 @@ func buildSharedClaimsInputWithStat(
 	}
 	if out.Mode != curate.ClaimsReadOn {
 		out.Source = &exitline.ClaimsSource{
-			Mode:           out.Mode,
-			Lookup:         lookup,
-			GroupOf:        settle.DefaultCorrectionGroupID,
-			KnownProjects:  known,
-			MainSpaceNames: mains,
-			TodoClosed:     todoClosed,
+			Mode:             out.Mode,
+			Lookup:           lookup,
+			GroupOf:          settle.DefaultCorrectionGroupID,
+			KnownProjects:    known,
+			KnownProjectSet:  knownSet,
+			MainSpaceNames:   mains,
+			MainSpaceNameSet: mainSet,
+			TodoClosed:       todoClosed,
 		}
 		return out
 	}
@@ -371,7 +377,9 @@ func buildSharedClaimsInputWithStat(
 		CorrectionsVersion: out.CorrectionsVersion,
 		GroupOf:            settle.DefaultCorrectionGroupID,
 		KnownProjects:      known,
+		KnownProjectSet:    knownSet,
 		MainSpaceNames:     mains,
+		MainSpaceNameSet:   mainSet,
 		TodoClosed:         todoClosed,
 	}
 	return out
@@ -390,11 +398,15 @@ func buildSharedClaimsInputFromLog(
 ) sharedClaimsInput {
 	mode := curate.NormalizeClaimsRead(claimsRead)
 	known := stateKnownProjects(st)
+	knownSet := settle.BindKnownProjectSet(known)
 	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
+	mainSet := settle.BindMainSpaceNameSet(mains)
 	base := settle.ClaimsContext{
-		KnownProjects:  known,
-		MainSpaceNames: mains,
-		TodoClosed:     todoClosed,
+		KnownProjects:    known,
+		KnownProjectSet:  knownSet,
+		MainSpaceNames:   mains,
+		MainSpaceNameSet: mainSet,
+		TodoClosed:       todoClosed,
 	}
 	ver := fmt.Sprintf("v1:0:0:%d:%s", len(log), correctionsDigest(log))
 	idx := settle.NewApplicabilityCorrectionIndex(log)
@@ -410,12 +422,14 @@ func buildSharedClaimsInputFromLog(
 	}
 	if mode != curate.ClaimsReadOn {
 		out.Source = &exitline.ClaimsSource{
-			Mode:           mode,
-			Lookup:         lookup,
-			GroupOf:        settle.DefaultCorrectionGroupID,
-			KnownProjects:  known,
-			MainSpaceNames: mains,
-			TodoClosed:     todoClosed,
+			Mode:             mode,
+			Lookup:           lookup,
+			GroupOf:          settle.DefaultCorrectionGroupID,
+			KnownProjects:    known,
+			KnownProjectSet:  knownSet,
+			MainSpaceNames:   mains,
+			MainSpaceNameSet: mainSet,
+			TodoClosed:       todoClosed,
 		}
 		return out
 	}
@@ -428,7 +442,9 @@ func buildSharedClaimsInputFromLog(
 		CorrectionsVersion: ver,
 		GroupOf:            settle.DefaultCorrectionGroupID,
 		KnownProjects:      known,
+		KnownProjectSet:    knownSet,
 		MainSpaceNames:     mains,
+		MainSpaceNameSet:   mainSet,
 		TodoClosed:         todoClosed,
 	}
 	return out
@@ -468,11 +484,13 @@ func attachActivePairs(dir string, claimsIn *sharedClaimsInput) {
 	}
 	if claimsIn.Source == nil {
 		claimsIn.Source = &exitline.ClaimsSource{
-			Mode:           claimsIn.Mode,
-			GroupOf:        settle.DefaultCorrectionGroupID,
-			KnownProjects:  claimsIn.Base.KnownProjects,
-			MainSpaceNames: claimsIn.Base.MainSpaceNames,
-			TodoClosed:     claimsIn.Base.TodoClosed,
+			Mode:             claimsIn.Mode,
+			GroupOf:          settle.DefaultCorrectionGroupID,
+			KnownProjects:    claimsIn.Base.KnownProjects,
+			KnownProjectSet:  claimsIn.Base.KnownProjectSet,
+			MainSpaceNames:   claimsIn.Base.MainSpaceNames,
+			MainSpaceNameSet: claimsIn.Base.MainSpaceNameSet,
+			TodoClosed:       claimsIn.Base.TodoClosed,
 		}
 	}
 	claimsIn.Source.Pairs = pairs

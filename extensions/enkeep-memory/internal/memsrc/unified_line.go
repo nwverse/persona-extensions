@@ -127,10 +127,23 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 		return src
 	}
 	out := src.WithLookup(store.EntryLookup(st))
-	if out != nil && len(out.KnownProjects) == 0 && st.Exits != nil && len(st.Exits.Projects) > 0 {
-		cp := *out
-		cp.KnownProjects = settle.KnownProjectsFromKB(st.Exits.Projects)
-		out = &cp
+	if out != nil {
+		needKP := len(out.KnownProjects) == 0 && st.Exits != nil && len(st.Exits.Projects) > 0
+		needKPSet := (needKP || len(out.KnownProjects) > 0) && !out.KnownProjectSet.ValidFor(out.KnownProjects)
+		needMSSet := len(out.MainSpaceNames) > 0 && !out.MainSpaceNameSet.ValidFor(out.MainSpaceNames)
+		if needKP || needKPSet || needMSSet {
+			cp := *out
+			if needKP {
+				cp.KnownProjects = settle.KnownProjectsFromKB(st.Exits.Projects)
+			}
+			if len(cp.KnownProjects) > 0 && !cp.KnownProjectSet.ValidFor(cp.KnownProjects) {
+				cp.KnownProjectSet = settle.BindKnownProjectSet(cp.KnownProjects)
+			}
+			if len(cp.MainSpaceNames) > 0 && !cp.MainSpaceNameSet.ValidFor(cp.MainSpaceNames) {
+				cp.MainSpaceNameSet = settle.BindMainSpaceNameSet(cp.MainSpaceNames)
+			}
+			out = &cp
+		}
 	}
 	return out
 }

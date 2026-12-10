@@ -399,20 +399,30 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 //     enforced (never breached);
 //   - reading-grade-only restrictions (reading-grade NotHere or non-direct
 //     model-inferred scope limits) are widened and allowed.
-func ExportAllowsReadingAtSession(r ClaimsReading, corrections []ClaimsCorrection, sess SessionFacts) (bool, string) {
+//
+// ExportPrecheckReading runs the session-independent checks shared by
+// ExportAllowsReadingAtSession (no groups, wire NoSend, all expired at now)
+// so callers checking one reading across many project sessions run them once.
+func ExportPrecheckReading(r ClaimsReading, corrections []ClaimsCorrection, now string) (blocked bool, reason string) {
 	if len(r.Groups) == 0 {
-		return false, FoldNoSendNoGroups
+		return true, FoldNoSendNoGroups
 	}
-	w := FoldForWire(r, corrections, sess.Now, true)
+	w := FoldForWire(r, corrections, now, true)
 	if w.NoSend {
 		if w.NoSendReason != "" {
-			return false, w.NoSendReason
+			return true, w.NoSendReason
 		}
-		return false, FoldNoSendExcludedEverywhere
+		return true, FoldNoSendExcludedEverywhere
 	}
-	if exp, notYet := ClaimsAllExpired(r, corrections, sess.Now); exp || notYet {
-		return false, string(HideExpired)
+	if exp, notYet := ClaimsAllExpired(r, corrections, now); exp || notYet {
+		return true, string(HideExpired)
 	}
+	return false, ""
+}
+
+// ExportAllowsReadingAtSessionPrechecked evaluates the per-session part of
+// ExportAllowsReadingAtSession after ExportPrecheckReading returned blocked=false.
+func ExportAllowsReadingAtSessionPrechecked(r ClaimsReading, corrections []ClaimsCorrection, sess SessionFacts) (bool, string) {
 	m := MatchClaims(r, sess)
 	if m.Shown {
 		return true, ""
@@ -443,6 +453,13 @@ func ExportAllowsReadingAtSession(r ClaimsReading, corrections []ClaimsCorrectio
 	default:
 		return false, string(m.Reason)
 	}
+}
+
+func ExportAllowsReadingAtSession(r ClaimsReading, corrections []ClaimsCorrection, sess SessionFacts) (bool, string) {
+	if blocked, reason := ExportPrecheckReading(r, corrections, sess.Now); blocked {
+		return false, reason
+	}
+	return ExportAllowsReadingAtSessionPrechecked(r, corrections, sess)
 }
 
 func sessionBlockedByUserPlaceExclusion(r ClaimsReading, corrections []ClaimsCorrection, sess SessionFacts) bool {
@@ -640,14 +657,32 @@ func ClaimsEffectiveValidTime(r ClaimsReading, corrections []ClaimsCorrection, n
 	if len(live.Groups) == 0 {
 		return nil, false, false
 	}
+	hasLimitedTime := false
+	for _, g := range live.Groups {
+		if g.App.Time.Value == TriLimited {
+			hasLimitedTime = true
+			break
+		}
+	}
+	if !hasLimitedTime {
+		return nil, false, false
+	}
 	var windows []WireWhen
 	for _, p := range claimCandidateSessions(r, corrections) {
 		for _, actor := range claimCheckActors() {
 			for _, f := range claimSessionsFor(p, actor, now) {
-				if !claimsShownIgnoringTime(r, f) {
+				counts, _ := claimCounting(r, f)
+				shown := false
+				for _, c := range counts {
+					if c {
+						shown = true
+						break
+					}
+				}
+				if !shown {
 					continue
 				}
-				windows = append(windows, claimEffectiveWindowAt(r, f))
+				windows = append(windows, claimEffectiveWindowAtWithCounts(r, f, counts))
 			}
 		}
 	}
@@ -705,6 +740,10 @@ func ClaimsAllExpired(r ClaimsReading, corrections []ClaimsCorrection, now strin
 
 func claimEffectiveWindowAt(r ClaimsReading, f SessionFacts) WireWhen {
 	counts, _ := claimCounting(r, f)
+	return claimEffectiveWindowAtWithCounts(r, f, counts)
+}
+
+func claimEffectiveWindowAtWithCounts(r ClaimsReading, f SessionFacts, counts []bool) WireWhen {
 	w, n := claimTimeChoose(r, sessionPlaceNode(f), counts)
 	if w < 0 {
 		return WireWhen{Mode: WireModeUnstated}

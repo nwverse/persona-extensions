@@ -966,9 +966,11 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 		}
 		if len(p.WireBase.KnownProjects) == 0 && len(p.WireBase.MainSpaceNames) == 0 && len(p.WireBase.TodoClosed) == 0 {
 			p.WireBase = memsrc.WireReadingBase{
-				KnownProjects:  claimsIn.Base.KnownProjects,
-				MainSpaceNames: claimsIn.Base.MainSpaceNames,
-				TodoClosed:     claimsIn.Base.TodoClosed,
+				KnownProjects:    claimsIn.Base.KnownProjects,
+				KnownProjectSet:  claimsIn.Base.KnownProjectSet,
+				MainSpaceNames:   claimsIn.Base.MainSpaceNames,
+				MainSpaceNameSet: claimsIn.Base.MainSpaceNameSet,
+				TodoClosed:       claimsIn.Base.TodoClosed,
 			}
 		}
 		if p.WireSource == nil {
@@ -1056,9 +1058,11 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if active {
 		wp.WirePlaceIndex = a.wirePlaceIndexSnapshot()
 		wp.WireBase = memsrc.WireReadingBase{
-			KnownProjects:  claimsIn.Base.KnownProjects,
-			MainSpaceNames: claimsIn.Base.MainSpaceNames,
-			TodoClosed:     claimsIn.Base.TodoClosed,
+			KnownProjects:    claimsIn.Base.KnownProjects,
+			KnownProjectSet:  claimsIn.Base.KnownProjectSet,
+			MainSpaceNames:   claimsIn.Base.MainSpaceNames,
+			MainSpaceNameSet: claimsIn.Base.MainSpaceNameSet,
+			TodoClosed:       claimsIn.Base.TodoClosed,
 		}
 		wp.WireSource = claimsIn.Source
 		if a.wireReader != nil {

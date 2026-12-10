@@ -634,9 +634,11 @@ func collectStandingEntriesWithProfile(st *store.State, prof *profile.Summary, e
 		WireApplicability: isApp,
 		WireSource:        claimsIn.Source,
 		WireBase: memsrc.WireReadingBase{
-			KnownProjects:  claimsIn.Base.KnownProjects,
-			MainSpaceNames: claimsIn.Base.MainSpaceNames,
-			TodoClosed:     claimsIn.Base.TodoClosed,
+			KnownProjects:    claimsIn.Base.KnownProjects,
+			KnownProjectSet:  claimsIn.Base.KnownProjectSet,
+			MainSpaceNames:   claimsIn.Base.MainSpaceNames,
+			MainSpaceNameSet: claimsIn.Base.MainSpaceNameSet,
+			TodoClosed:       claimsIn.Base.TodoClosed,
 		},
 	})
 	if err != nil {
