@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"sync"
 	"time"
 )
@@ -15,8 +16,10 @@ type vecService struct {
 	idx               *vectorIndex
 	lastRefresh       time.Time
 	refreshEveryLocal time.Duration
-	// readOnly: another process (the hub's extension) owns the index file; never refresh or write it.
+	// readOnly: another process (the hub's extension) owns the index file; never refresh or write it, but load
+	// it again once that process has saved it since (loaded is the file as it was when last loaded).
 	readOnly bool
+	loaded   stamp
 }
 
 const vecRefreshEvery = 5 * time.Minute
@@ -33,7 +36,36 @@ func (v *vecService) configure(dir, mode, url, model string) {
 	v.dir, v.mode, v.url, v.model = dir, mode, url, model
 	v.idx, v.lastRefresh = nil, time.Time{}
 	if emb := newEmbedder(mode, url, model); emb != nil {
+		if dir != "" {
+			v.loaded = vecFileStamp(vectorPath(dir, emb)) // before the load: a save in between is loaded next time
+		}
 		v.idx = openVectorIndex(dir, emb)
+	}
+}
+
+// vecFileStamp is the modification time and size of path (zero when it cannot be read).
+func vecFileStamp(path string) stamp {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return stamp{}
+	}
+	return stamp{mod: fi.ModTime(), size: fi.Size()}
+}
+
+// reloadIfChanged loads a read-only index again when its file changed since it was last loaded: one stat per
+// search (the owning process replaces the file atomically when it saves).
+func (v *vecService) reloadIfChanged() {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.readOnly || v.idx == nil || v.idx.path == "" {
+		return
+	}
+	if cur := vecFileStamp(v.idx.path); cur != v.loaded {
+		v.loaded = cur
+		v.idx = openVectorIndex(v.dir, v.idx.emb)
 	}
 }
 
@@ -118,7 +150,12 @@ func (v *vecService) loop(stop chan struct{}, st func() *State, f *fleet) {
 }
 
 // hints runs the vector stage of a search over the given computers (keys of targets; "" the hub's own).
+//
+// Targets were resolved from the program's machine filter already (the hub's own computer answering to its
+// alias among them), so the vector stage keeps to exactly those computers rather than matching the filter
+// against each session again: the hub's sessions carry no machine id and would answer to hub only.
 func (v *vecService) hints(ctx context.Context, st *State, f *fleet, prog SearchProgram, now time.Time, targets []target) semanticResult {
+	v.reloadIfChanged()
 	idx := v.index()
 	if idx == nil {
 		return semanticResult{}
@@ -137,6 +174,8 @@ func (v *vecService) hints(ctx context.Context, st *State, f *fleet, prog Search
 	}
 	if len(targets) == 0 {
 		allowed[""] = true
+	} else if programMachine(prog) != "" {
+		prog = retargetMachine(prog, "")
 	}
 	return idx.semanticHints(ctx, prog, now, func(id string) string { return names[id] }, func(id string) bool { return allowed[id] })
 }

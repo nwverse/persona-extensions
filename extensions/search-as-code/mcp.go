@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,6 +24,7 @@ const mcpProtocol = "2025-06-18"
 
 type mcpServer struct {
 	store *store
+	vecMu sync.Mutex
 	vec   *vecService // the hub's vector index, read-only here (the hub's extension keeps it fresh)
 }
 
@@ -240,16 +243,15 @@ func (m *mcpServer) call(name string, args map[string]any) (any, error) {
 		return out, err
 
 	case "sac_execute":
-		var out any
-		err := m.store.update(func(st *State, now time.Time) error {
+		return m.search(func(st *State) (SearchProgram, error) {
 			var rec *Recipe
 			if rid := strArg("recipe"); rid != "" {
 				rec = st.recipe(rid)
 				if rec == nil {
-					return fmt.Errorf("找不到搜索配方 %q（可用 sac_recipes_list 查看）", rid)
+					return SearchProgram{}, fmt.Errorf("找不到搜索配方 %q（可用 sac_recipes_list 查看）", rid)
 				}
 			}
-			prog, err := CompileProgram(CompileInput{
+			return CompileProgram(CompileInput{
 				Query:   strArg("query"),
 				Code:    strArg("code"),
 				Mode:    strArg("mode"),
@@ -261,24 +263,15 @@ func (m *mcpServer) call(name string, args map[string]any) (any, error) {
 				Since:   strArg("since"),
 				Limit:   intArg("limit", defaultLim),
 			})
-			if err != nil {
-				return err
-			}
-			res := m.run(st, prog, now)
-			st.recordRun(res, now)
-			out = res
-			return nil
 		})
-		return out, err
 
 	case "sac_session_search":
-		var out any
-		err := m.store.update(func(st *State, now time.Time) error {
+		return m.search(func(st *State) (SearchProgram, error) {
 			var excl *bool
 			if b, ok := args["exclude_tools"].(bool); ok {
 				excl = &b
 			}
-			prog, err := CompileProgram(CompileInput{
+			return CompileProgram(CompileInput{
 				Query:        strArg("query"),
 				Scope:        cmp.Or(strArg("scope"), st.DefaultScope),
 				Project:      strArg("project"),
@@ -289,15 +282,7 @@ func (m *mcpServer) call(name string, args map[string]any) (any, error) {
 				Mode:         strArg("mode"),
 				Limit:        intArg("limit", defaultLim),
 			})
-			if err != nil {
-				return err
-			}
-			res := m.run(st, prog, now)
-			st.recordRun(res, now)
-			out = res
-			return nil
 		})
-		return out, err
 
 	case "sac_recipe_upsert":
 		var out any
@@ -340,15 +325,65 @@ func (m *mcpServer) call(name string, args map[string]any) (any, error) {
 	}
 }
 
-// run executes prog on this computer, with the hub's vector index when the settings turn vectors on and the
+// search compiles a program from the stored state, runs it and records the run.
+//
+// The vector stage (an embedding request of up to 8 seconds, and loading the index) runs before the store's
+// exclusive cross-process lock is taken, on the program compiled from a read of the state; under the lock the
+// program is compiled again from the state as it is then, and only if it or the vector settings changed in
+// between is the vector stage run again there.
+func (m *mcpServer) search(compile func(st *State) (SearchProgram, error)) (any, error) {
+	var (
+		prog       SearchProgram
+		cerr       error
+		pre        *State
+		sem        semanticResult
+		haveHints  bool
+		preparedAt = m.store.now().UTC()
+	)
+	if err := m.store.read(func(st *State) {
+		prog, cerr = compile(st)
+		pre = st
+	}); err == nil && cerr == nil {
+		sem, haveHints = m.hints(pre, prog, preparedAt), true
+	}
+	var out any
+	err := m.store.update(func(st *State, now time.Time) error {
+		p, err := compile(st)
+		if err != nil {
+			return err
+		}
+		s := sem
+		if !haveHints || !reflect.DeepEqual(p, prog) || !sameVectorSettings(st, pre) {
+			s = m.hints(st, p, now)
+		}
+		res := m.run(st, p, now, s)
+		st.recordRun(res, now)
+		out = res
+		return nil
+	})
+	return out, err
+}
+
+func sameVectorSettings(a, b *State) bool {
+	return a != nil && b != nil && a.Semantic == b.Semantic && a.EmbedURL == b.EmbedURL && a.EmbedModel == b.EmbedModel
+}
+
+// hints is the vector stage of prog with the hub's vector index, when the settings turn vectors on and the
 // index is in this data directory (the MCP server on the hub's computer).
-func (m *mcpServer) run(st *State, prog SearchProgram, now time.Time) *ExecutionResult {
+func (m *mcpServer) hints(st *State, prog SearchProgram, now time.Time) semanticResult {
+	m.vecMu.Lock()
 	if m.vec == nil {
 		m.vec = newVecService()
 		m.vec.readOnly = true
 	}
-	m.vec.configure(m.store.dir, st.Semantic, st.EmbedURL, st.EmbedModel)
-	sem := m.vec.hints(context.Background(), st, nil, prog, now, nil)
+	vec := m.vec
+	m.vecMu.Unlock()
+	vec.configure(m.store.dir, st.Semantic, st.EmbedURL, st.EmbedModel)
+	return vec.hints(context.Background(), st, nil, prog, now, nil)
+}
+
+// run executes prog on this computer with the vector stage's result.
+func (m *mcpServer) run(st *State, prog SearchProgram, now time.Time, sem semanticResult) *ExecutionResult {
 	local := *st
 	local.semHints, local.semActive = sem.hints[""], sem.hints != nil
 	return sem.apply(ExecuteProgram(&local, prog, now))
