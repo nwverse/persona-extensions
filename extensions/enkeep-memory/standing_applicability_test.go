@@ -464,8 +464,13 @@ func TestReviewBundleAndCLIValidationForApplicability(t *testing.T) {
 	}
 
 	// 3. Deprecated core15 remains functional with its 8192 B / <=15 rules contract.
-	// The shared fixture carries no rule core15 accepts, so add one user-authored
-	// active ledger rule backed by an ordinary rule entry to this test's own state.
+	// The shared fixture carries no line core15 can take. Its rule entries are longer
+	// than memsrc.HotTextMost with no sentence or clause break before that limit, so
+	// memsrc.ResidentText is empty and the cold-start path never makes them candidates.
+	// Its only ledger rule is backed by a core-profile entry alone and is excluded as
+	// ephemeral outside applicability, and its portrait claims are profile lines, which
+	// core15 does not select. Add one user-authored active ledger rule backed by an
+	// ordinary rule entry to this test's own state.
 	coreLedger, err := ledger.LoadState(dir)
 	if err != nil {
 		t.Fatal(err)
