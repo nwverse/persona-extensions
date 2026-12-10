@@ -947,7 +947,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		if root.Status == entry.Stable {
 			p.StableBacking = true
 		}
-		if strings.EqualFold(root.Type, "correction") || strings.TrimSpace(root.Rejected) != "" {
+		if strings.EqualFold(root.Type, "correction") {
 			p.HighStart = true
 		}
 		for _, item := range expandEntryForHydration(st, root) {
@@ -992,7 +992,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 					if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
 						p.QuoteIDs = addUnique(p.QuoteIDs, qid)
 					}
-					if ev.Authority == entry.AuthDirectSelfCorrection {
+					if ev.Authority == entry.AuthDirectSelfCorrection && strings.EqualFold(item.Type, "correction") {
 						p.HighStart = true
 					}
 				}
@@ -1615,17 +1615,17 @@ func sortAutoPromotionRules(rules []*LedgerRule) {
 //   - In shadow mode (the default): performs ZERO status mutations (blocks standing auto-promotion, [硬]
 //     escalation, and Band 0 hot-slot admission);
 //   - In active mode: promotes qualifying proposed rules to StatusActive (ConfirmedBy="evidence_auto",
-//     PromotionBasis=1107_strict) and promotes violation-eligible active rules to StatusHard
-//     (HardReason=HardViolationPromoted) ONLY when they also satisfy MeetsSchemeA or IsUserOrSeedConfirmed and were
-//     already StatusActive when the pass began (one tier per pass; shadow and active list the same escalations).
+//     PromotionBasis=1107_strict); violation-threshold candidates are recorded only as shadow
+//     HardCandidates and are never escalated to StatusHard automatically.
 func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Policy) *ShadowPromotionManifest {
 	m, _, _ := s.EvaluateAutoPromotionsBounded(st, asOfDay, pol, 0, 0)
 	return m
 }
 
-// EvaluateAutoPromotionsBounded runs the promotion and escalation pass with optional per-pass caps
-// (maxTotal <= 0 means unbounded total promotions; maxHard <= 0 means unbounded hard escalations
-// within maxTotal). It returns the complete manifest, the number of rules promoted in this pass,
+// EvaluateAutoPromotionsBounded runs the promotion pass with optional per-pass caps
+// (maxTotal <= 0 means unbounded total promotions). maxHard is retained for call-site
+// compatibility; automatic hard escalation is disabled, so it does not cap shadow diagnostics.
+// It returns the complete manifest, the number of rules promoted in this pass,
 // and the number of eligible rules deferred to a later pass due to the caps.
 func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, pol Policy, maxTotal, maxHard int) (*ShadowPromotionManifest, int, int) {
 	pol = pol.Normalized()
@@ -1650,13 +1650,12 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 	}
 	sortAutoPromotionRules(candidates)
 
+	_ = maxHard // Retained in the signature for call-site compatibility; automatic hard escalation is disabled.
 	promotedTotal := 0
-	promotedHard := 0
 	deferred := 0
 	for _, r := range candidates {
-		// One tier per pass: only a rule that was already StatusActive when the pass began may escalate to [硬].
-		// A rule promoted in this pass waits for a later pass, so active mode never jumps proposed -> hard
-		// in one evaluation and the shadow manifest lists exactly the [硬] escalations active mode would apply.
+		// One tier per pass: only a rule that was already StatusActive when the pass began is evaluated
+		// for Tier 3 shadow diagnostics, keeping active and shadow manifests aligned.
 		startedActive := r.Status == StatusActive
 		if r.Status == StatusProposed {
 			// Tier 1: Band 0 hot-slot candidate check (passes safety gates & 7-day TTL).
@@ -1702,27 +1701,13 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 				manifest.LegacyNonQualifying = append(manifest.LegacyNonQualifying,
 					makeShadowCandidate(s, r, st, asOf, "legacy_active_non_qualifying", reason, true))
 			}
-			// Tier 3: Empirical violation escalation to [硬] (must satisfy MeetsSchemeA or user/seed confirmation).
+			// Tier 3: Empirical violation threshold check recorded as shadow diagnostics only;
+			// automatic violation-count escalation to StatusHard is disabled.
 			if MeetsHardViolationThreshold(r, asOf) {
 				blocked, blockReason := s.IsRuleBlockedBySafetyGates(r, st)
 				if !blocked && (userOrSeed || meetsA) {
 					manifest.HardCandidates = append(manifest.HardCandidates,
 						makeShadowCandidate(s, r, st, asOf, "standing_hard", "", false))
-					if pol.IsActive() {
-						totalOK := maxTotal <= 0 || promotedTotal < maxTotal
-						hardOK := maxHard <= 0 || promotedHard < maxHard
-						if totalOK && hardOK {
-							r.Status = StatusHard
-							r.HardReason = HardViolationPromoted
-							if r.ConfirmedAt == "" {
-								r.ConfirmedAt = asOf
-							}
-							promotedTotal++
-							promotedHard++
-						} else {
-							deferred++
-						}
-					}
 				} else {
 					why := blockReason
 					if why == "" {

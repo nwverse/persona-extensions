@@ -843,7 +843,7 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 					ov.HasUserConfirmed = true
 				}
 				isCorrHard := (x.Facet == entry.Interaction || x.Facet == entry.Tools) &&
-					(strings.EqualFold(x.Type, "correction") || strings.TrimSpace(x.Rejected) != "")
+					strings.EqualFold(x.Type, "correction")
 				if isCorrHard {
 					for _, ev := range x.Evidence {
 						if ev.Day == "" || ev.Who != entry.WhoSelf || ev.Reported {
@@ -857,7 +857,7 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 				}
 			}
 			isCorrViol := (x.Facet == entry.Interaction || x.Facet == entry.Tools) &&
-				(strings.EqualFold(x.Type, "correction") || strings.TrimSpace(x.Rejected) != "" || entry.FastHotDay(x) != "")
+				(strings.EqualFold(x.Type, "correction") || entry.FastHotDay(x) != "")
 			if isCorrViol {
 				for _, ev := range x.Evidence {
 					if ev.Day == "" || ev.Reported || (ev.Who != "" && ev.Who != entry.WhoSelf) {
@@ -959,7 +959,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry,
 				continue
 			}
 			isCorr := (m.Facet == entry.Interaction || m.Facet == entry.Tools) &&
-				(strings.EqualFold(m.Type, "correction") || strings.TrimSpace(m.Rejected) != "" || entry.FastHotDay(m) != "")
+				(strings.EqualFold(m.Type, "correction") || entry.FastHotDay(m) != "")
 			seenLeafKey := map[string]bool{}
 			for _, ev := range m.Evidence {
 				if !entry.IsNonS6UserQuoteEvidence(ev) {
@@ -1083,7 +1083,7 @@ func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Ent
 				if len(quoteIDs) < summaryMaxLedgerQuoteIDs && !slices.Contains(quoteIDs, qid) {
 					quoteIDs = append(quoteIDs, qid)
 				}
-				if ev.Authority == entry.AuthDirectSelfCorrection {
+				if ev.Authority == entry.AuthDirectSelfCorrection && strings.EqualFold(m.Type, "correction") {
 					highStart = true
 				}
 			}
