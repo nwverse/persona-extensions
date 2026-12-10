@@ -1066,9 +1066,9 @@ func TestAppWireApplicabilityStatusExcludesNonServingPoolWhenSelfcardAtlasActive
 	if buildsAfterServe != buildsAfterWarm {
 		t.Fatalf("first self-card surface read missed warmed poolBase cache: afterWarm=%d afterServe=%d", buildsAfterWarm, buildsAfterServe)
 	}
-	seqW2, poolsW2 := a.latestWireApplicabilityPoolAudits()
-	if seqW2 != 1 || len(poolsW2) != 1 || poolsW2[0].Pool != "w2/legacy/4096B" {
-		t.Fatalf("expected single serving pool w2/legacy/4096B on snapshot=1, got seq=%d pools=%+v", seqW2, poolsW2)
+	surfacePoolSeq, surfacePools := a.latestWireApplicabilityPoolAudits()
+	if surfacePoolSeq != 1 || len(surfacePools) != 1 || surfacePools[0].Pool != "w2/legacy/4096B" {
+		t.Fatalf("expected single serving pool w2/legacy/4096B on snapshot=1, got seq=%d pools=%+v", surfacePoolSeq, surfacePools)
 	}
 
 	// A subsequent background warm still reuses poolBase and does not add standard/... beside w2/....

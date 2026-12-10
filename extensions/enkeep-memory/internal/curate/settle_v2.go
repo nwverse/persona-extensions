@@ -51,8 +51,8 @@ const (
 	// state directory. It never contains quotes or evidence text.
 	SettleShadowSummaryFile = "settle-v2-shadow.json"
 
-	// flagSettleV2W0Retired marks a transition seed retired by the v2 pass.
-	flagSettleV2W0Retired = "settle_v2:w0_seed_retired"
+	// flagSettleV2TransitionSeedRetired marks a transition seed retired by the v2 pass.
+	flagSettleV2TransitionSeedRetired = "settle_v2:w0_seed_retired"
 
 	// slotFlagPrefix is an explicit deterministic slot marker an entry may carry
 	// in Flags ("slot:self|career.level" or "slot:career.level"). It is the
@@ -584,19 +584,19 @@ type SettleV2SlotReport struct {
 
 // SettleV2Totals aggregates the per-slot report.
 type SettleV2Totals struct {
-	Slots            int `json:"slots"`
-	CoreSlots        int `json:"core_slots"`
-	Records          int `json:"records"`
-	Flips            int `json:"flips"`
-	Filled           int `json:"filled"`
-	Disputed         int `json:"disputed"`
-	Closed           int `json:"closed"`
-	Dropped          int `json:"dropped"`
-	AppliedClosed    int `json:"applied_closed,omitempty"`
-	W0Retired        int `json:"w0_retired,omitempty"`
-	SkippedUserOwned int `json:"skipped_user_owned,omitempty"`
-	CorrectionIssues int `json:"correction_issues,omitempty"`
-	ClaimsVtMismatch int `json:"claims_vt_mismatch,omitempty"`
+	Slots                  int `json:"slots"`
+	CoreSlots              int `json:"core_slots"`
+	Records                int `json:"records"`
+	Flips                  int `json:"flips"`
+	Filled                 int `json:"filled"`
+	Disputed               int `json:"disputed"`
+	Closed                 int `json:"closed"`
+	Dropped                int `json:"dropped"`
+	AppliedClosed          int `json:"applied_closed,omitempty"`
+	TransitionSeedsRetired int `json:"w0_retired,omitempty"`
+	SkippedUserOwned       int `json:"skipped_user_owned,omitempty"`
+	CorrectionIssues       int `json:"correction_issues,omitempty"`
+	ClaimsVtMismatch       int `json:"claims_vt_mismatch,omitempty"`
 }
 
 // SettleV2Report is the structured ShadowReport for one daily pass.
@@ -652,10 +652,10 @@ func legacySlotIncumbent(es []*entry.Entry) *entry.Entry {
 	return best
 }
 
-// isW0TransitionSeed identifies a user-confirmed imported seed on a core slot:
+// isTransitionSeed identifies a user-confirmed imported seed on a core slot:
 // the bootstrap stopgap entries that the v2 pipeline retires once regular
 // extracted evidence deterministically owns the slot.
-func isW0TransitionSeed(e *entry.Entry) bool {
+func isTransitionSeed(e *entry.Entry) bool {
 	return e != nil && e.Origin == entry.Seed && e.Seed != nil &&
 		strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) &&
 		e.Kind != entry.KindRule && e.Kind != entry.KindTrait
@@ -705,7 +705,7 @@ func settleV2EntryEligible(e *entry.Entry) bool {
 	if e.Deleted {
 		return false
 	}
-	if slices.Contains(e.Flags, flagSettleV2W0Retired) {
+	if slices.Contains(e.Flags, flagSettleV2TransitionSeedRetired) {
 		return false
 	}
 	if n := len(e.Verdicts); n > 0 && e.Verdicts[n-1].Mark == ActWrong {
@@ -898,8 +898,8 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 		if rep.Totals.AppliedClosed > 0 {
 			run.Counts["settle_v2_applied_closed"] = rep.Totals.AppliedClosed
 		}
-		if rep.Totals.W0Retired > 0 {
-			run.Counts["settle_v2_w0_seed_retired"] = rep.Totals.W0Retired
+		if rep.Totals.TransitionSeedsRetired > 0 {
+			run.Counts["settle_v2_w0_seed_retired"] = rep.Totals.TransitionSeedsRetired
 		}
 		if rep.Totals.SkippedUserOwned > 0 {
 			run.Counts["settle_v2_closure_skipped_user_owned"] = rep.Totals.SkippedUserOwned
@@ -953,7 +953,7 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 				continue
 			}
 			e := c.St.S.Entries[rec.ID]
-			if e == nil || slices.Contains(e.Flags, flagSettleV2W0Retired) {
+			if e == nil || slices.Contains(e.Flags, flagSettleV2TransitionSeedRetired) {
 				continue
 			}
 			if e.Status == target {
@@ -971,13 +971,13 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 	//    corroborates the adjudicated value, the seed stays (recovery failed).
 	if len(d.Current) > 0 && regularSupportsCurrent(g, d) {
 		for _, e := range g.entries {
-			if !isW0TransitionSeed(e) {
+			if !isTransitionSeed(e) {
 				continue
 			}
 			ci := settle.ClosedInterval{ID: e.ID, ValidTo: day}
-			switch c.applySettleClosure(ci, runID, flagSettleV2W0Retired) {
+			switch c.applySettleClosure(ci, runID, flagSettleV2TransitionSeedRetired) {
 			case settleClosureApplied:
-				rep.Totals.W0Retired++
+				rep.Totals.TransitionSeedsRetired++
 			case settleClosureSkippedUserOwned:
 				rep.Totals.SkippedUserOwned++
 			}

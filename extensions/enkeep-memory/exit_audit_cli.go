@@ -524,7 +524,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		}
 		synthAudit := memsrc.AuditSynthesisDrops(st, prof, extras, today, auditSrc)
 		var selfCardSynthAudit exitline.SynthesisFilterAudit
-		_ = w2SlotInputsFromStateWithSharedClaims(st, dir, today, auditClaimsIn, &selfCardSynthAudit)
+		_ = selfCardSlotInputsFromStateWithSharedClaims(st, dir, today, auditClaimsIn, &selfCardSynthAudit)
 		synthAudit.Merge(&selfCardSynthAudit)
 		synthAudit.Merge(&exitline.SynthesisFilterAudit{
 			Total:       personAudit.Total,

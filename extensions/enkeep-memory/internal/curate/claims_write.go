@@ -21,7 +21,7 @@ func isExpiredRetired(e *entry.Entry) bool {
 	if e == nil || e.Deleted || markedWrong(e) || e.MergedInto != "" {
 		return false
 	}
-	if slices.Contains(e.Flags, flagSettleV2W0Retired) {
+	if slices.Contains(e.Flags, flagSettleV2TransitionSeedRetired) {
 		return false
 	}
 	if e.Status != entry.Retired && strings.TrimSpace(e.ValidTo) == "" {

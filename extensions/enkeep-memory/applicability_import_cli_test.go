@@ -573,7 +573,7 @@ func TestApplicabilityImportLeavesFactCorrectionReadersUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		selfCard, _ = json.Marshal(w2SlotInputsFromStateWithSharedClaims(st, dir, "2026-12-07", buildSharedClaimsInput(st, dir, curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv)), nil, nil, false), nil))
+		selfCard, _ = json.Marshal(selfCardSlotInputsFromStateWithSharedClaims(st, dir, "2026-12-07", buildSharedClaimsInput(st, dir, curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv)), nil, nil, false), nil))
 		return raw, read, selfCard
 	}
 	raw1, read1, card1 := snapshot()

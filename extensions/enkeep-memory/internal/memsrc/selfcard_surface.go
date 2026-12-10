@@ -1,6 +1,6 @@
 package memsrc
 
-// Self-card and atlas consumption surface and exit gate. CompileW2Surface is
+// Self-card and atlas consumption surface and exit gate. CompileSelfCardSurface is
 // the single deterministic assembly of the frozen first block from three
 // already-computed pure projections:
 //
@@ -12,8 +12,8 @@ package memsrc
 // > core nucleus (988..974) > atlas (973 downward), all Standing=true, and the
 // whole surface is capped by construction at well under the 8192 B outer
 // limit. RunExitGate evaluates the four deterministic hard checks on the
-// compiled surface. pageWithW2 is the memory.entries page path used only when
-// the app passes a compiled W2Surface on Params; a nil surface keeps the legacy
+// compiled surface. pageWithSelfCardSurface is the memory.entries page path used only when
+// the app passes a compiled SelfCardSurface on Params; a nil surface keeps the legacy
 // path byte-identical.
 
 import (
@@ -33,8 +33,8 @@ import (
 
 // Self-card and atlas rank bands (see selfcard.go / atlas.go for the top bands).
 const (
-	// W2CoreRankBase starts the core-nucleus band at 988 (15 lines -> 988..974).
-	W2CoreRankBase = 988
+	// SurfaceCoreRankBase starts the core-nucleus band at 988 (15 lines -> 988..974).
+	SurfaceCoreRankBase = 988
 
 	// Gate limits (locked thresholds).
 	GateResidentBytesLimit = 8192
@@ -46,9 +46,9 @@ const (
 
 // Segment identifiers used in reports/tests.
 const (
-	W2SegmentSelfCard = "selfcard"
-	W2SegmentCore     = "core"
-	W2SegmentAtlas    = "atlas"
+	SurfaceSegmentSelfCard = "selfcard"
+	SurfaceSegmentCore     = "core"
+	SurfaceSegmentAtlas    = "atlas"
 )
 
 // CoreSlotValue is one adjudicated confirmed current core-slot value and its
@@ -58,8 +58,8 @@ type CoreSlotValue struct {
 	Value string `json:"value"`
 }
 
-// W2Surface is the compiled self-card and atlas first block.
-type W2Surface struct {
+// SelfCardSurface is the compiled self-card and atlas first block.
+type SelfCardSurface struct {
 	AsOf       string          `json:"as_of"`
 	Lang       string          `json:"lang"`
 	SelfCard   *SelfCard       `json:"selfcard"`
@@ -74,9 +74,9 @@ type W2Surface struct {
 	SurfaceHash   string `json:"surface_hash"`
 }
 
-// W2CompileInput is the assembly input. The adapter runs settlement and the
+// SurfaceCompileInput is the assembly input. The adapter runs settlement and the
 // core15 compiler; this type stays data-only so the surface is pure.
-type W2CompileInput struct {
+type SurfaceCompileInput struct {
 	AsOfDay        string
 	Lang           string
 	SlotInputs     []SelfCardSlotInput
@@ -84,8 +84,8 @@ type W2CompileInput struct {
 	CoreCandidates []Candidate
 }
 
-// CompileW2Surface assembles the self-card and atlas first block. It never performs I/O.
-func CompileW2Surface(in W2CompileInput) *W2Surface {
+// CompileSelfCardSurface assembles the self-card and atlas first block. It never performs I/O.
+func CompileSelfCardSurface(in SurfaceCompileInput) *SelfCardSurface {
 	lang := strings.TrimSpace(in.Lang)
 	if lang == "" {
 		lang = "en"
@@ -136,7 +136,7 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 			Facet:    c.Facet,
 			Status:   "active",
 			Standing: true,
-			Rank:     W2CoreRankBase - i,
+			Rank:     SurfaceCoreRankBase - i,
 			Subjects: Core15WeldSubjects(c.Subjects, c.AnchorTerms),
 		})
 	}
@@ -175,7 +175,7 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 	// normal assembly under the limit; this trims lowest-priority tails if a
 	// future input ever exceeds the outer cap: atlas non-tool rows first
 	// (the two data-guide lines are preserved), then core tail rows.
-	entries = enforceW2OuterCap(entries)
+	entries = enforceSurfaceOuterCap(entries)
 
 	var seg [3]int
 	total := 0
@@ -192,7 +192,7 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 		}
 	}
 
-	surf := &W2Surface{
+	surf := &SelfCardSurface{
 		AsOf:          strings.TrimSpace(in.AsOfDay),
 		Lang:          lang,
 		SelfCard:      &card,
@@ -204,13 +204,13 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 		ResidentBytes: total,
 		CoreSig:       CoreSlotSignature(in.SlotInputs),
 	}
-	surf.SurfaceHash = hashW2Surface(surf)
+	surf.SurfaceHash = hashSelfCardSurface(surf)
 	return surf
 }
 
-// w2AtlasEntrySection parses the section tag from an atlas entry ID of the
+// selfCardAtlasEntrySection parses the section tag from an atlas entry ID of the
 // form "w2:atlas:<section>:<nn>".
-func w2AtlasEntrySection(id string) string {
+func selfCardAtlasEntrySection(id string) string {
 	rest, ok := strings.CutPrefix(id, "w2:atlas:")
 	if !ok {
 		return ""
@@ -219,13 +219,13 @@ func w2AtlasEntrySection(id string) string {
 	return section
 }
 
-// enforceW2OuterCap trims rank-sorted surface entries from the lowest-priority tail
+// enforceSurfaceOuterCap trims rank-sorted surface entries from the lowest-priority tail
 // until the wire measure is at most GateResidentBytesLimit. Removal order:
 // atlas non-tool rows (newest/lowest atlas ranks first), then core rows, then
 // any remaining atlas rows (including the two tool guides), then self-card
 // rows as a last resort. It never removes an entry while the total already
 // fits.
-func enforceW2OuterCap(entries []Entry) []Entry {
+func enforceSurfaceOuterCap(entries []Entry) []Entry {
 	wire := func(es []Entry) int {
 		n := 0
 		for _, e := range es {
@@ -238,7 +238,7 @@ func enforceW2OuterCap(entries []Entry) []Entry {
 		// 1. Last atlas entry that is not a tool-guide line.
 		for i := len(entries) - 1; i >= 0; i-- {
 			id := entries[i].ID
-			if strings.HasPrefix(id, "w2:atlas:") && w2AtlasEntrySection(id) != "tools" {
+			if strings.HasPrefix(id, "w2:atlas:") && selfCardAtlasEntrySection(id) != "tools" {
 				idx = i
 				break
 			}
@@ -261,8 +261,8 @@ func enforceW2OuterCap(entries []Entry) []Entry {
 	return entries
 }
 
-// hashW2Surface fingerprints the emitted wire entries (id + text + rank).
-func hashW2Surface(s *W2Surface) string {
+// hashSelfCardSurface fingerprints the emitted wire entries (id + text + rank).
+func hashSelfCardSurface(s *SelfCardSurface) string {
 	h := sha256.New()
 	for _, e := range s.Entries {
 		h.Write([]byte(e.ID))
@@ -335,7 +335,7 @@ func capFailureDetails(in []string) []string {
 //  2. resident rule count <= 15;
 //  3. atlas substring leaks of any core slot current value == 0;
 //  4. every self-card line carries qual and source label (missing == 0).
-func RunExitGate(surf *W2Surface) ExitGateReport {
+func RunExitGate(surf *SelfCardSurface) ExitGateReport {
 	rep := ExitGateReport{
 		Schema:             "enkeep-exit-gate/1",
 		AsOf:               surf.AsOf,
@@ -438,12 +438,12 @@ func truncateGateDetail(s string, maxRunes int) string {
 	return string(r[:maxRunes]) + "…"
 }
 
-// pageWithW2 serves a memory.entries page whose standing prefix is the frozen
+// pageWithSelfCardSurface serves a memory.entries page whose standing prefix is the frozen
 // self-card and atlas surface instead of the allocator-selected standing set. Non-standing pool
 // items come from the same cached base view as the legacy path, skipping both
 // the legacy promoted IDs and the surface IDs (the surface core segment reuses rule
 // candidate IDs that may also be promoted by the underlying view).
-func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *poolRoomView, p Params, w2 *W2Surface, hub bool, wireOpts *WireFoldOptions, w2WireKey string) (Result, Counts, error) {
+func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBase, view *poolRoomView, p Params, selfCardSurface *SelfCardSurface, hub bool, wireOpts *WireFoldOptions, selfCardWireKey string) (Result, Counts, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
@@ -459,15 +459,15 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 	limit := min(max(p.Limit, 1), MaxLimit)
 	res := Result{Entries: []Entry{}, Tagged: true, StandingBytes: Core15TotalBudgetBytes}
 
-	w2Items := make([]item, 0, len(w2.Entries))
-	w2IDs := make(map[string]bool, len(w2.Entries))
-	for _, e := range w2.Entries {
+	selfCardItems := make([]item, 0, len(selfCardSurface.Entries))
+	selfCardIDs := make(map[string]bool, len(selfCardSurface.Entries))
+	for _, e := range selfCardSurface.Entries {
 		ee := e
 		ee.Standing = true
-		w2IDs[ee.ID] = true
-		w2Items = append(w2Items, item{x: &ee, standing: true, rank: ee.Rank, last: w2.AsOf})
+		selfCardIDs[ee.ID] = true
+		selfCardItems = append(selfCardItems, item{x: &ee, standing: true, rank: ee.Rank, last: selfCardSurface.AsOf})
 	}
-	sort.Slice(w2Items, func(i, j int) bool { return before(w2Items[i].key(), w2Items[j].key()) })
+	sort.Slice(selfCardItems, func(i, j int) bool { return before(selfCardItems[i].key(), selfCardItems[j].key()) })
 
 	size := 64
 	emit := func(x Entry, k key) bool {
@@ -493,7 +493,7 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 	}
 
 	skipBase := func(id string) bool {
-		if w2IDs[id] {
+		if selfCardIDs[id] {
 			return true
 		}
 		return len(view.promotedIDs) > 0 && view.promotedIDs[id]
@@ -501,28 +501,28 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 
 	var wireState *wirePoolState
 	if wireOpts != nil {
-		if w2WireKey != "" {
-			ck := w2WireCacheKey{w2Hash: w2SurfaceFingerprint(w2), wireAppKey: w2WireKey}
-			wireState = view.getOrBuildW2WireState(ck, func() *wirePoolState {
-				return buildW2WirePoolState(st, w2Items, base.items, view.baseEnd, skipBase, *wireOpts)
+		if selfCardWireKey != "" {
+			ck := selfCardWireCacheKey{selfCardHash: selfCardSurfaceFingerprint(selfCardSurface), wireAppKey: selfCardWireKey}
+			wireState = view.getOrBuildSelfCardWireState(ck, func() *wirePoolState {
+				return buildSelfCardWirePoolState(st, selfCardItems, base.items, view.baseEnd, skipBase, *wireOpts)
 			})
 		} else {
-			wireState = buildW2WirePoolState(st, w2Items, base.items, view.baseEnd, skipBase, *wireOpts)
+			wireState = buildSelfCardWirePoolState(st, selfCardItems, base.items, view.baseEnd, skipBase, *wireOpts)
 		}
 	}
 
 	if from == nil || from.S {
 		startStand := 0
 		if from != nil {
-			startStand = sort.Search(len(w2Items), func(i int) bool { return before(*from, w2Items[i].key()) })
+			startStand = sort.Search(len(selfCardItems), func(i int) bool { return before(*from, selfCardItems[i].key()) })
 		}
-		for i := startStand; i < len(w2Items); i++ {
+		for i := startStand; i < len(selfCardItems); i++ {
 			if ctx != nil {
 				if err := ctx.Err(); err != nil {
 					return Result{}, Counts{}, err
 				}
 			}
-			it := w2Items[i]
+			it := selfCardItems[i]
 			ent := entryOf(st, it)
 			if wireState != nil {
 				var keep bool
@@ -588,7 +588,7 @@ done:
 	}
 
 	var n Counts
-	for _, it := range w2Items {
+	for _, it := range selfCardItems {
 		n.Entries++
 		n.Standing++
 		if it.status() == "active" {

@@ -8,8 +8,8 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
-// w2TestCurrent builds one settled CurrentValue for self-card projection tests.
-func w2TestCurrent(slot, value, qual, day string, ch entry.Channel, confirmed bool) settle.CurrentValue {
+// selfCardTestCurrent builds one settled CurrentValue for self-card projection tests.
+func selfCardTestCurrent(slot, value, qual, day string, ch entry.Channel, confirmed bool) settle.CurrentValue {
 	cv := settle.CurrentValue{
 		Slot:      "self|" + slot,
 		Value:     value,
@@ -24,7 +24,7 @@ func w2TestCurrent(slot, value, qual, day string, ch entry.Channel, confirmed bo
 	return cv
 }
 
-func w2TestSlotInput(slot string, cvs ...settle.CurrentValue) SelfCardSlotInput {
+func selfCardTestSlotInput(slot string, cvs ...settle.CurrentValue) SelfCardSlotInput {
 	spec, ok := settle.CoreSlot(slot)
 	if !ok {
 		panic("unknown core slot " + slot)
@@ -32,9 +32,9 @@ func w2TestSlotInput(slot string, cvs ...settle.CurrentValue) SelfCardSlotInput 
 	return SelfCardSlotInput{Spec: spec, Decision: settle.Decision{Current: cvs}}
 }
 
-// w2AllProjectedInputs builds one confirmed current per projected core slot
+// allProjectedSelfCardInputs builds one confirmed current per projected core slot
 // with short synthetic English values and complete qual/source labels.
-func w2AllProjectedInputs() []SelfCardSlotInput {
+func allProjectedSelfCardInputs() []SelfCardSlotInput {
 	values := map[string]string{
 		"identity.name":           "Theta Fixturely",
 		"identity.aliases":        "Thetty, T. Fixturely",
@@ -56,14 +56,14 @@ func w2AllProjectedInputs() []SelfCardSlotInput {
 			continue
 		}
 		v := values[spec.Slot]
-		inputs = append(inputs, w2TestSlotInput(spec.Slot,
-			w2TestCurrent(spec.Slot, v, "synthetic caliber for "+spec.Slot, "2026-11", entry.ChannelTyped, true)))
+		inputs = append(inputs, selfCardTestSlotInput(spec.Slot,
+			selfCardTestCurrent(spec.Slot, v, "synthetic caliber for "+spec.Slot, "2026-11", entry.ChannelTyped, true)))
 	}
 	return inputs
 }
 
 func TestBuildSelfCardCapsAndLabels(t *testing.T) {
-	card := BuildSelfCard(w2AllProjectedInputs(), "en")
+	card := BuildSelfCard(allProjectedSelfCardInputs(), "en")
 	if card.LineCount > SelfCardMaxLines {
 		t.Fatalf("self card lines %d exceed cap %d", card.LineCount, SelfCardMaxLines)
 	}
@@ -115,7 +115,7 @@ func TestBuildSelfCardCapsAndLabels(t *testing.T) {
 }
 
 func TestBuildSelfCardZhWording(t *testing.T) {
-	card := BuildSelfCard(w2AllProjectedInputs()[:3], "zh-Hans")
+	card := BuildSelfCard(allProjectedSelfCardInputs()[:3], "zh-Hans")
 	if len(card.Lines) != 3 {
 		t.Fatalf("got %d lines", len(card.Lines))
 	}
@@ -130,12 +130,12 @@ func TestBuildSelfCardZhWording(t *testing.T) {
 func TestBuildSelfCardExcludesDisputedAndUnconfirmed(t *testing.T) {
 	// A disputed challenger lives in Decision.Disputed and must never appear;
 	// a C3-only unconfirmed current is a candidate but must not project.
-	in := w2TestSlotInput("career.level",
-		w2TestCurrent("career.level", "synth-level-e", "confirmed caliber", "2026-11", entry.ChannelTyped, true),
+	in := selfCardTestSlotInput("career.level",
+		selfCardTestCurrent("career.level", "synth-level-e", "confirmed caliber", "2026-11", entry.ChannelTyped, true),
 	)
 	in.Decision.Disputed = []settle.DisputedValue{{Slot: "self|career.level", Value: "synth-level-g-rumor", Reason: "fuse_not_met"}}
-	asrOnly := w2TestSlotInput("loc.city",
-		w2TestCurrent("loc.city", "Synth ASR Town", "speech candidate", "2026-11", entry.ChannelASR, false),
+	asrOnly := selfCardTestSlotInput("loc.city",
+		selfCardTestCurrent("loc.city", "Synth ASR Town", "speech candidate", "2026-11", entry.ChannelASR, false),
 	)
 	card := BuildSelfCard([]SelfCardSlotInput{in, asrOnly}, "en")
 	if len(card.Lines) != 1 || card.Lines[0].Slot != "career.level" {
@@ -150,8 +150,8 @@ func TestBuildSelfCardExcludesDisputedAndUnconfirmed(t *testing.T) {
 }
 
 func TestBuildSelfCardBirthYearAnchorNotDerived(t *testing.T) {
-	in := w2TestSlotInput("bio.birth_year",
-		w2TestCurrent("bio.birth_year", "1901", "stated birth year anchor", "1901", entry.ChannelConfirm, true),
+	in := selfCardTestSlotInput("bio.birth_year",
+		selfCardTestCurrent("bio.birth_year", "1901", "stated birth year anchor", "1901", entry.ChannelConfirm, true),
 	)
 	card1 := BuildSelfCard([]SelfCardSlotInput{in}, "en")
 	card2 := BuildSelfCard([]SelfCardSlotInput{in}, "en")
@@ -172,7 +172,7 @@ func TestBuildSelfCardBirthYearAnchorNotDerived(t *testing.T) {
 }
 
 func TestBuildSelfCardBudgetAlwaysHolds(t *testing.T) {
-	inputs := w2AllProjectedInputs()
+	inputs := allProjectedSelfCardInputs()
 	// Inflate every value and qualifier with long synthetic runs.
 	for i := range inputs {
 		for j := range inputs[i].Decision.Current {
@@ -202,17 +202,17 @@ func TestBuildSelfCardBudgetAlwaysHolds(t *testing.T) {
 }
 
 func TestCoreSlotSignatureCoversNonProjectedSlots(t *testing.T) {
-	base := w2AllProjectedInputs()
+	base := allProjectedSelfCardInputs()
 	sig1 := CoreSlotSignature(base)
-	sig2 := CoreSlotSignature(w2AllProjectedInputs())
+	sig2 := CoreSlotSignature(allProjectedSelfCardInputs())
 	if sig1 != sig2 {
 		t.Fatal("same inputs must give the same core signature")
 	}
 	// Change a NON-projected sensitive slot (family.partner_status): the freeze
 	// break signal must still move.
-	changed := w2AllProjectedInputs()
-	changed = append(changed, w2TestSlotInput("family.partner_status",
-		w2TestCurrent("family.partner_status", "partnered", "user confirmed", "2026-11", entry.ChannelConfirm, true)))
+	changed := allProjectedSelfCardInputs()
+	changed = append(changed, selfCardTestSlotInput("family.partner_status",
+		selfCardTestCurrent("family.partner_status", "partnered", "user confirmed", "2026-11", entry.ChannelConfirm, true)))
 	if CoreSlotSignature(changed) == sig1 {
 		t.Fatal("signature must include non-projected core slot changes")
 	}
@@ -223,8 +223,8 @@ func TestCoreSlotSignatureCoversNonProjectedSlots(t *testing.T) {
 // C0 confirmation must.
 func TestCoreCorrectionSignatureOnlyTracksC0C1(t *testing.T) {
 	mk := func(ch entry.Channel, value string) []SelfCardSlotInput {
-		return []SelfCardSlotInput{w2TestSlotInput("loc.city",
-			w2TestCurrent("loc.city", value, "q", "2026-11", ch, true))}
+		return []SelfCardSlotInput{selfCardTestSlotInput("loc.city",
+			selfCardTestCurrent("loc.city", value, "q", "2026-11", ch, true))}
 	}
 	c2a := CoreCorrectionSignature(mk(entry.ChannelTyped, "Synthville"))
 	c2b := CoreCorrectionSignature(mk(entry.ChannelTyped, "Synth Town B"))

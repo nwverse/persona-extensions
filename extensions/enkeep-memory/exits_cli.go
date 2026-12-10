@@ -284,9 +284,9 @@ func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*mems
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
 	attachCarrierAliasesToClaimsInput(&claimsIn, st, src, false, true)
 	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsIn)
-	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn, nil)
-	atlasIn := buildW2AtlasInput(st, ov, ledState, lang)
-	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
+	slotInputs := selfCardSlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn, nil)
+	atlasIn := buildSelfCardAtlasInput(st, ov, ledState, lang)
+	surf := memsrc.CompileSelfCardSurface(memsrc.SurfaceCompileInput{
 		AsOfDay:        today,
 		Lang:           lang,
 		SlotInputs:     slotInputs,
