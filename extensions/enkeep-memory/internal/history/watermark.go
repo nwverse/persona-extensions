@@ -19,23 +19,35 @@ import (
 //     source-filter skip record sets Source+CheckedAt with Scanned=false, so a restrictive
 //     source allow-list does not re-spend kb.get on the same out-of-scope chat every round;
 //     opening the allow-list later makes Scanned=false chats re-enter planning.
-//   - Scanned is true only after the whole prev chain was scanned and Messages/LastAt
-//     reflect the meta snapshot.
+//   - Scanned is true after a chat has completed its chain walk (or incremental early-stop
+//     walk on an already-scanned chat) and Messages/LastAt reflect the meta snapshot.
+//   - FullScannedAt records when the chat last completed a full-chain walk all the way to
+//     the oldest day (not bumped by incremental early-stop walks). Empty on legacy Scanned
+//     records falls back to CheckedAt because earlier builds always walked full chains.
 //   - ResumeDay is the next oldest day still to scan when a round budget truncated the
-//     prev-chain walk; ScanMessages/ScanLastAt are the meta snapshot that scan started from.
-//     On the next round the walk resumes at ResumeDay; if meta moved since the snapshot the
-//     resume is discarded and the new top is re-walked instead (never advancing the watermark
-//     to an unverified snapshot).
+//     prev-chain walk; ResumeFullScan preserves full-chain mode across resumed rounds;
+//     ScanMessages/ScanLastAt are the meta snapshot that scan started from and
+//     ScanAccountedDelta carries the cumulative message-count delta already observed above
+//     ResumeDay so incremental early-stop stays exact across resumed rounds.
+//   - FullCountMatched records that the last completed full-chain walk's raw per-day message
+//     total equaled the scan snapshot's meta message count. Legacy records leave it false,
+//     which disables early-stop until a full-chain reconciliation establishes the match.
+//     ScanRawMessages carries the raw message total already read by a resumed walk.
 type ChatWatermark struct {
-	Messages  int64  `json:"messages"`
-	LastAt    string `json:"last_at,omitempty"`
-	CheckedAt string `json:"checked_at,omitempty"`
-	Source    string `json:"source,omitempty"`
-	Scanned   bool   `json:"scanned,omitempty"`
+	Messages      int64  `json:"messages"`
+	LastAt        string `json:"last_at,omitempty"`
+	CheckedAt     string `json:"checked_at,omitempty"`
+	Source        string `json:"source,omitempty"`
+	Scanned       bool   `json:"scanned,omitempty"`
+	FullScannedAt string `json:"full_scanned_at,omitempty"`
 
-	ResumeDay    string `json:"resume_day,omitempty"`
-	ScanMessages int64  `json:"scan_messages,omitempty"`
-	ScanLastAt   string `json:"scan_last_at,omitempty"`
+	ResumeDay          string `json:"resume_day,omitempty"`
+	ResumeFullScan     bool   `json:"resume_full_scan,omitempty"`
+	ScanMessages       int64  `json:"scan_messages,omitempty"`
+	ScanLastAt         string `json:"scan_last_at,omitempty"`
+	ScanAccountedDelta int64  `json:"scan_accounted_delta,omitempty"`
+	FullCountMatched   bool   `json:"full_count_matched,omitempty"`
+	ScanRawMessages    int64  `json:"scan_raw_messages,omitempty"`
 }
 
 // WatermarkStore is the atomic JSON sidecar history/watermark.json mapping chat id to
