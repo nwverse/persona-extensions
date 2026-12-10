@@ -179,8 +179,9 @@ func (h *Hub) ChannelStatus(ctx context.Context, p wire.ChannelStatusParams) err
 // hub does not try again.
 func CannotSend(why string) error { return &Error{Code: wire.ChannelErrorCodeCannotSend, Message: why} }
 
-// The knowledge base (docs/extensions/extensions.md "Knowledge base RPC"): the permission kb.read (kb.write for KBUpdate and KBPutRecording) in
-// the manifest's permissions.hub, granted by the user. Errors carry wire.KBErrorCode* or permission_denied.
+// The knowledge base (docs/extensions/extensions.md "Knowledge base RPC"): the permission kb.read (kb.write for KBUpdate,
+// KBPutRecording and KBPutDoc) in the manifest's permissions.hub, granted by the user. The recording enhancement calls
+// each need their own same-named, explicitly granted scope. Errors carry wire.KBErrorCode* or permission_denied.
 
 // KBList is one kind's entities, a page at a time (next_offset).
 func (h *Hub) KBList(ctx context.Context, p wire.KBListParams) (wire.KBListResult, error) {
@@ -231,6 +232,25 @@ func (h *Hub) KBPutRecording(ctx context.Context, p wire.KBPutRecordingParams) (
 // KBPutDoc creates or idempotently updates the extension's own controlled document (kb.write).
 func (h *Hub) KBPutDoc(ctx context.Context, p wire.KBPutDocParams) (wire.KBPutDocResult, error) {
 	return callHub[wire.KBPutDocResult](ctx, h, "kb.put_doc", p)
+}
+
+// KBPutSpeakerTurns imports a raw speaker timeline into a supported recording. It needs the kb.put_speaker_turns
+// scope, granted by name only. Same run and body are idempotent; a reused run with another body returns run_reused.
+func (h *Hub) KBPutSpeakerTurns(ctx context.Context, p wire.KBPutSpeakerTurnsParams) (wire.KBPutSpeakerTurnsResult, error) {
+	return callHub[wire.KBPutSpeakerTurnsResult](ctx, h, "kb.put_speaker_turns", p)
+}
+
+// KBReadRecordingAudio reads bounded raw PCM16 16 kHz mono audio and the held spans. It needs the
+// kb.read_recording_audio scope, granted by name only. Missing audio returns audio_not_found; a gap at the requested
+// position returns no bytes and a next_from_seconds position.
+func (h *Hub) KBReadRecordingAudio(ctx context.Context, p wire.KBReadRecordingAudioParams) (wire.KBReadRecordingAudioResult, error) {
+	return callHub[wire.KBReadRecordingAudioResult](ctx, h, "kb.read_recording_audio", p)
+}
+
+// KBRegenerateRecap asks the existing asynchronous round to regenerate a recording's minutes or day recap. It needs
+// the kb.regenerate_recap scope, granted by name only. The result is an acknowledgment, not the new recap.
+func (h *Hub) KBRegenerateRecap(ctx context.Context, p wire.KBRegenerateRecapParams) (wire.KBRegenerateRecapResult, error) {
+	return callHub[wire.KBRegenerateRecapResult](ctx, h, "kb.regenerate_recap", p)
 }
 
 // KBOwner is the user's name, aliases and identities.
