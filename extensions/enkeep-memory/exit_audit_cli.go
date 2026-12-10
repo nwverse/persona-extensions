@@ -373,6 +373,10 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	carrierTransitions, carrierAliases := resolveCarrierTransitionsAndAliases(log, st, ovSt, src, groupOf)
 	if claimsIn.Mode == curate.ClaimsReadOn && claimsIn.Source != nil && len(carrierAliases) > 0 {
 		claimsIn.Source.CarrierAliases = carrierAliases
+		if fp := carrierAliasesFingerprint(carrierAliases); fp != "" {
+			claimsIn.CorrectionsVersion += "|ca:" + fp
+			claimsIn.Source.CorrectionsVersion = claimsIn.CorrectionsVersion
+		}
 	}
 	var personAudit people.ClaimsFilterAudit
 	extras := exitAuditExtrasWithClaims(st, src, today, lang, claimsIn, &personAudit)
@@ -449,6 +453,10 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 			shadowOn := buildSharedClaimsInputFromLog(st, curate.ClaimsReadOn, log, claimsIn.Base.MainSpaceNames, claimsIn.Base.TodoClosed)
 			if shadowOn.Source != nil && len(carrierAliases) > 0 {
 				shadowOn.Source.CarrierAliases = carrierAliases
+				if fp := carrierAliasesFingerprint(carrierAliases); fp != "" {
+					shadowOn.CorrectionsVersion += "|ca:" + fp
+					shadowOn.Source.CorrectionsVersion = shadowOn.CorrectionsVersion
+				}
 			}
 			auditSrc = shadowOn.Source
 			auditClaimsIn = shadowOn

@@ -715,3 +715,214 @@ func TestApplicabilityImportBatchSkippedRevokeNote(t *testing.T) {
 		t.Fatalf("expected explicit note for skipped batch revoke pointing to -revoke, got notes=%+v", rep.Notes)
 	}
 }
+
+// TestRuntimeCarrierAliasCacheDeterministicAndSingleSnapshot verifies:
+//  1. Alias resolution is cached O(1) across repeated requests without rebuilding.
+//  2. The alias fingerprint appended to CorrectionsVersion is deterministic across
+//     independent app instances and omitted when zero transitions exist or when
+//     claims_read is off/shadow.
+//  3. Mutating overview mid-request (via onAfterClaimsSnapshot) does not produce
+//     split-brain "new overview + old aliases": both alias resolution and extras
+//     rendering read from the single pre-captured (ov, led) snapshot pair, and
+//     the following request invalidates the cache and serves the transitioned ID
+//     with its alias attached.
+func TestRuntimeCarrierAliasCacheDeterministicAndSingleSnapshot(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	t.Setenv(curate.OverviewStandingEnv, "")
+	memsrc.ClearPagePoolCache()
+	const today = "2026-12-07"
+	dir := t.TempDir()
+
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := []entry.KBProject{{ID: "project-orchard", Name: "Orchard"}}
+	stH.S.Exits = &entry.Exits{Projects: projects}
+	stH.S.ActiveDays = []string{today}
+	eOv := synthFollowEntry(t, "e-synth-snap", "Never assume silence means approval when reviewing schedules.", entry.Interaction, entry.KindRule, false)
+	stH.S.Entries[eOv.ID] = eOv
+	if err := stH.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:pat1"] = &overview.Pattern{
+			ID:           "ov:pat1",
+			Facet:        string(entry.Interaction),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "Never assume silence means approval when reviewing schedules.",
+			EvidenceIDs:  []string{eOv.ID},
+			ScenesCount:  3,
+			SourcesCount: 4,
+			UniqueQuotes: 3,
+			LastEvidence: "2026-12-06",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Correction recorded on active ov:pattern:pat1 (zero transitions initially).
+	ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "ov:pattern:pat1",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-orchard"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-snap", Day: "2026-12-06"},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &app{
+		c:       &curate.Curator{St: stH, Cfg: curate.Config{ClaimsRead: curate.ClaimsReadOn, WireApplicability: true, ResidentBytes: memsrc.ResidentBytes}, Live: &curate.Live{}},
+		ov:      ovH,
+		dataDir: dir,
+	}
+	a.setHubCapabilities([]string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded})
+	a.c.Publish()
+
+	// Zero transitions: CorrectionsVersion has no "|ca:" suffix and matches bare buildSharedClaimsInput.
+	bareIn := buildSharedClaimsInput(stH.S, dir, curate.ClaimsReadOn, nil, nil, false)
+	initIn := a.claimsInputForState(stH.S)
+	if strings.Contains(initIn.CorrectionsVersion, "|ca:") || initIn.CorrectionsVersion != bareIn.CorrectionsVersion {
+		t.Fatalf("zero-transition CorrectionsVersion = %q, want bare %q", initIn.CorrectionsVersion, bareIn.CorrectionsVersion)
+	}
+	if initIn.Source.CarrierAliases != nil {
+		t.Fatalf("zero-transition CarrierAliases = %+v, want nil", initIn.Source.CarrierAliases)
+	}
+	if a.memCache.aliasBuilds != 1 {
+		t.Fatalf("aliasBuilds after first call = %d, want 1", a.memCache.aliasBuilds)
+	}
+	// Second call on identical snapshots hits cache without rebuilding.
+	_ = a.claimsInputForState(stH.S)
+	if a.memCache.aliasBuilds != 1 {
+		t.Fatalf("aliasBuilds after cached hit = %d, want 1", a.memCache.aliasBuilds)
+	}
+
+	// Single-snapshot consistency: mutate ovH to guardrail mid-request right after claims snapshot.
+	mutated := false
+	a.onAfterClaimsSnapshot = func() {
+		if mutated {
+			return
+		}
+		mutated = true
+		if err := ovH.Update(func(s *overview.State) (bool, error) {
+			s.Patterns["ov:pat1"].RuleType = entry.LedgerKindGuardrail
+			return true, nil
+		}); err != nil {
+			t.Errorf("mid-request ovH.Update: %v", err)
+		}
+	}
+	wantExcl := []settle.WirePlace{{Kind: settle.WirePlaceProject, ID: "project-orchard"}}
+	res1, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution:   memorySourceID,
+		Limit:          200,
+		ResidentBytes:  memsrc.ResidentBytes,
+		AsOfDay:        today,
+		WirePlaceIndex: memsrc.BuildWirePlaceIndex(projects, nil, nil, nil),
+	})
+	if err != nil {
+		t.Fatalf("mid-mutation memoryPageCtx: %v", err)
+	}
+	// Request 1 must consistently serve the pre-mutation ov:pattern:pat1 (NOT split-brain ov:guardrail:pat1 without alias).
+	var sawOld, sawNew bool
+	for _, ent := range res1.Entries {
+		if ent.ID == "ov:pattern:pat1" {
+			sawOld = true
+			if ent.Where == nil || !slices.Equal(ent.Where.Excluded, wantExcl) {
+				t.Fatalf("request 1 ov:pattern:pat1 Where = %+v, want excluded %+v", ent.Where, wantExcl)
+			}
+		}
+		if ent.ID == "ov:guardrail:pat1" {
+			sawNew = true
+		}
+	}
+	if !sawOld || sawNew {
+		t.Fatalf("request 1 must serve consistent pre-mutation snapshot (sawOld=%v sawNew=%v)", sawOld, sawNew)
+	}
+	buildsAfterRes1 := a.memCache.aliasBuilds
+
+	// Request 2 sees the new ovH snapshot, invalidates alias cache, appends deterministic |ca:<fp>,
+	// and delivers ov:guardrail:pat1 with its inherited exclusion intact.
+	a.onAfterClaimsSnapshot = nil
+	res2, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution:   memorySourceID,
+		Limit:          200,
+		ResidentBytes:  memsrc.ResidentBytes,
+		AsOfDay:        today,
+		WirePlaceIndex: memsrc.BuildWirePlaceIndex(projects, nil, nil, nil),
+	})
+	if err != nil {
+		t.Fatalf("post-mutation memoryPageCtx: %v", err)
+	}
+	var gotNew memsrc.Entry
+	var foundNew bool
+	for _, ent := range res2.Entries {
+		if ent.ID == "ov:guardrail:pat1" {
+			gotNew = ent
+			foundNew = true
+		}
+	}
+	if !foundNew {
+		t.Fatalf("request 2 missing transitioned ov:guardrail:pat1")
+	}
+	if gotNew.Where == nil || !slices.Equal(gotNew.Where.Excluded, wantExcl) {
+		t.Fatalf("request 2 ov:guardrail:pat1 Where = %+v, want excluded %+v", gotNew.Where, wantExcl)
+	}
+	if a.memCache.aliasBuilds != buildsAfterRes1+1 {
+		t.Fatalf("aliasBuilds after ov transition = %d, want %d", a.memCache.aliasBuilds, buildsAfterRes1+1)
+	}
+	// Request 3 on the same post-transition snapshots must hit the alias cache (no rebuild).
+	if _, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution:   memorySourceID,
+		Limit:          200,
+		ResidentBytes:  memsrc.ResidentBytes,
+		AsOfDay:        today,
+		WirePlaceIndex: memsrc.BuildWirePlaceIndex(projects, nil, nil, nil),
+	}); err != nil {
+		t.Fatalf("cached post-mutation memoryPageCtx: %v", err)
+	}
+	if a.memCache.aliasBuilds != buildsAfterRes1+1 {
+		t.Fatalf("aliasBuilds after cached post-transition read = %d, want %d", a.memCache.aliasBuilds, buildsAfterRes1+1)
+	}
+
+	// Determinism across fresh app instances.
+	inA := a.claimsInputForState(stH.S)
+	if !strings.Contains(inA.CorrectionsVersion, "|ca:") {
+		t.Fatalf("transitioned CorrectionsVersion = %q, want |ca:<fp> suffix", inA.CorrectionsVersion)
+	}
+	b := &app{
+		c:       &curate.Curator{St: stH, Cfg: curate.Config{ClaimsRead: curate.ClaimsReadOn, ResidentBytes: memsrc.ResidentBytes}, Live: &curate.Live{}},
+		ov:      ovH,
+		dataDir: dir,
+	}
+	b.c.Publish()
+	inB := b.claimsInputForState(stH.S)
+	if inA.CorrectionsVersion != inB.CorrectionsVersion {
+		t.Fatalf("alias fingerprint not deterministic across apps: A=%q B=%q", inA.CorrectionsVersion, inB.CorrectionsVersion)
+	}
+
+	// claims_read=off and shadow must keep aliasBuilds=0 and empty CorrectionsVersion.
+	for _, mode := range []string{curate.ClaimsReadOff, curate.ClaimsReadShadow} {
+		other := &app{
+			c:       &curate.Curator{St: stH, Cfg: curate.Config{ClaimsRead: mode, ResidentBytes: memsrc.ResidentBytes}, Live: &curate.Live{}},
+			ov:      ovH,
+			dataDir: dir,
+		}
+		other.c.Publish()
+		in := other.claimsInputForState(stH.S)
+		if in.CorrectionsVersion != "" || in.Source.CarrierAliases != nil || other.memCache.aliasBuilds != 0 {
+			t.Fatalf("mode=%s must skip alias work: ver=%q aliases=%+v builds=%d", mode, in.CorrectionsVersion, in.Source.CarrierAliases, other.memCache.aliasBuilds)
+		}
+	}
+}

@@ -398,6 +398,26 @@ func buildSharedClaimsInputFromLog(
 	return out
 }
 
+// attachCarrierAliasesToClaimsInput populates Source.CarrierAliases and
+// appends the deterministic alias fingerprint to CorrectionsVersion when
+// claims_read is "on" and at least one active transition alias exists. Under
+// "off", "shadow", or zero transitions, in is left completely unchanged.
+func attachCarrierAliasesToClaimsInput(in *sharedClaimsInput, st *store.State, src offlineExitSources) {
+	if in == nil || in.Mode != curate.ClaimsReadOn || in.Source == nil || len(in.Corrections) == 0 {
+		return
+	}
+	ovSt := overview.ExitStateFor(st, false)
+	_, aliases := resolveCarrierTransitionsAndAliases(in.Corrections, st, ovSt, src, in.Source.GroupOf)
+	if len(aliases) == 0 {
+		return
+	}
+	in.Source.CarrierAliases = aliases
+	if fp := carrierAliasesFingerprint(aliases); fp != "" {
+		in.CorrectionsVersion += "|ca:" + fp
+		in.Source.CorrectionsVersion = in.CorrectionsVersion
+	}
+}
+
 // newResidentCompileOptions constructs memsrc.CompileOptions from the shared
 // claims input so live service paths (exitTraces, self-card and atlas surface) and offline
 // commands (exit-audit, exit-gate) pass identical UnifiedLineContext and

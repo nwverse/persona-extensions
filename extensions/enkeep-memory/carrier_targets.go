@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -381,6 +383,52 @@ func resolveCarrierTransitionsAndAliases(
 		aliases[toGroup] = list
 	}
 	return transitions, aliases
+}
+
+// carrierAliasesFingerprint returns a deterministic 16-hex SHA-256 digest over
+// the sorted (from, to, kind) alias triples, or "" when aliases is empty. It
+// never includes timestamps or depends on map iteration order so cache keys
+// and same-day resident freeze decisions stay stable across requests and
+// unchanged when zero transitions exist.
+func carrierAliasesFingerprint(aliases map[string][]settle.CorrectionAlias) string {
+	if len(aliases) == 0 {
+		return ""
+	}
+	targets := make([]string, 0, len(aliases))
+	for to := range aliases {
+		targets = append(targets, to)
+	}
+	sort.Strings(targets)
+	h := sha256.New()
+	wrote := false
+	for _, to := range targets {
+		list := aliases[to]
+		if len(list) == 0 {
+			continue
+		}
+		cp := make([]settle.CorrectionAlias, len(list))
+		copy(cp, list)
+		sort.Slice(cp, func(i, j int) bool {
+			if cp[i].From != cp[j].From {
+				return cp[i].From < cp[j].From
+			}
+			return cp[i].Kind < cp[j].Kind
+		})
+		for _, a := range cp {
+			wrote = true
+			_, _ = h.Write([]byte(a.From))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(to))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(a.Kind))
+			_, _ = h.Write([]byte{'\n'})
+		}
+	}
+	if !wrote {
+		return ""
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
 }
 
 // countOtherMergedSources counts other predecessors (outside tgt's own merge

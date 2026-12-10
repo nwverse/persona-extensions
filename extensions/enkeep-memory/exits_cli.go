@@ -65,6 +65,7 @@ func exitsCmd(args []string) error {
 		stateDir = filepath.Dir(*statePath)
 	}
 	claimsIn := buildSharedClaimsInput(st, stateDir, claimsRead, nil, nil, false)
+	attachCarrierAliasesToClaimsInput(&claimsIn, st, offlineExitSources{})
 	var ps []entry.KBProject
 	if *projects != "" {
 		raw, err := os.ReadFile(*projects)
@@ -199,6 +200,7 @@ func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*mems
 	ov, ledState := src.Overview, src.Ledger
 
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
+	attachCarrierAliasesToClaimsInput(&claimsIn, st, src)
 	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsIn)
 	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn, nil)
 	atlasIn := buildW2AtlasInput(st, ov, ledState, lang)
@@ -441,6 +443,7 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		return nil, err
 	}
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
+	attachCarrierAliasesToClaimsInput(&claimsIn, st, src)
 
 	cardIdx := people.NewCardIndex(offlinePeopleInputWithClaims(st, today, claimsIn, nil))
 	ppExports := offlinePersonPortraitsWithClaims(st, cardIdx, today, lang, claimsIn, nil)
