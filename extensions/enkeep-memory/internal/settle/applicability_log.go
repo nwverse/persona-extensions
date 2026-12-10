@@ -82,6 +82,10 @@ const (
 	BasisPeriodicSuggestion = "periodic_suggestion"
 )
 
+// OriginImport marks a correction log event written through applicability-import
+// (recorded on explicit whole-system exclusions so offline audits can count them).
+const OriginImport = "import"
+
 // ApplicabilityBasis points at where the evidence for an event lives. It never
 // carries the words themselves.
 type ApplicabilityBasis struct {
@@ -113,6 +117,7 @@ type ApplicabilityLogEvent struct {
 	By        ApplicabilityLogBy  `json:"by"`
 	Basis     ApplicabilityBasis  `json:"basis"`
 	Reason    string              `json:"reason,omitempty"`
+	Origin    string              `json:"origin,omitempty"`
 }
 
 // ApplicabilityLogIssue reports one unreadable or invalid line with its
@@ -172,6 +177,7 @@ func NormalizeApplicabilityLogEvent(ev ApplicabilityLogEvent) ApplicabilityLogEv
 	ev.Actor = ActorRole(strings.ToLower(strings.TrimSpace(string(ev.Actor))))
 	ev.Revokes = strings.TrimSpace(ev.Revokes)
 	ev.Reason = strings.TrimSpace(ev.Reason)
+	ev.Origin = strings.ToLower(strings.TrimSpace(ev.Origin))
 	ev.Basis = normalizeApplicabilityBasis(ev.Basis)
 	if ev.Place != nil {
 		p := Place{
@@ -343,6 +349,9 @@ func ValidateApplicabilityLogEvent(ev ApplicabilityLogEvent) string {
 	}
 	if n := utf8.RuneCountInString(ev.Reason); n > MaxApplicabilityReasonRunes {
 		return fmt.Sprintf("reason exceeds %d runes (got %d)", MaxApplicabilityReasonRunes, n)
+	}
+	if ev.Origin != "" && ev.Origin != OriginImport {
+		return fmt.Sprintf("unknown origin %q", ev.Origin)
 	}
 
 	if ev.Type == ApplicabilityRevoke {

@@ -632,3 +632,73 @@ func TestApplicabilityLogMaxLineLengthAligned(t *testing.T) {
 		t.Fatalf("expected Stopped=true issue for oversized line, got %+v", issues)
 	}
 }
+
+func TestApplicabilityLogOriginOptionalAndContentIDStability(t *testing.T) {
+	base := synthUserNotHere("synth-g1", Place{System: SystemPersona, Project: "project-orchard"}, "chats/synth-u1")
+	if base.Origin != "" {
+		t.Fatalf("default Origin = %q, want empty", base.Origin)
+	}
+	var baseBuf bytes.Buffer
+	if err := EncodeApplicabilityLogEvent(&baseBuf, base); err != nil {
+		t.Fatalf("encode base: %v", err)
+	}
+	if strings.Contains(baseBuf.String(), `"origin"`) {
+		t.Fatalf("empty Origin must be omitted from JSON: %s", baseBuf.String())
+	}
+
+	imported := base
+	imported.Origin = " IMPORT "
+	imported = FinalizeApplicabilityLogEvent(imported)
+	if imported.Origin != OriginImport {
+		t.Fatalf("normalized Origin = %q, want %q", imported.Origin, OriginImport)
+	}
+	if r := ValidateApplicabilityLogAppend(imported); r != "" {
+		t.Fatalf("valid OriginImport rejected: %s", r)
+	}
+	if imported.ID == base.ID {
+		t.Fatalf("imported origin must yield a distinct content ID from unset origin (%s)", imported.ID)
+	}
+	var impBuf bytes.Buffer
+	if err := EncodeApplicabilityLogEvent(&impBuf, imported); err != nil {
+		t.Fatalf("encode imported: %v", err)
+	}
+	if !strings.Contains(impBuf.String(), `"origin":"import"`) {
+		t.Fatalf("expected origin:import in JSON: %s", impBuf.String())
+	}
+	decoded, issues := DecodeApplicabilityLog(&impBuf)
+	if len(issues) != 0 || len(decoded) != 1 || decoded[0].Origin != OriginImport || decoded[0].ID != imported.ID {
+		t.Fatalf("round-trip decoded=%+v issues=%+v", decoded, issues)
+	}
+
+	bad := base
+	bad.Origin = "manual"
+	bad = FinalizeApplicabilityLogEvent(bad)
+	if r := ValidateApplicabilityLogEvent(bad); !strings.Contains(r, "unknown origin") {
+		t.Fatalf("unknown origin validation = %q, want unknown origin error", r)
+	}
+	if r := ValidateApplicabilityLogAppend(bad); !strings.Contains(r, "unknown origin") {
+		t.Fatalf("unknown origin append validation = %q, want unknown origin error", r)
+	}
+
+	// Frozen pre-origin log literal: decoding must produce zero issues and
+	// re-finalizing/re-encoding must preserve the exact content ID and bytes.
+	const legacyID = "ac-5db2ff997d1cf4333626dab519bae1f3"
+	const legacyLine = `{"v":1,"id":"ac-5db2ff997d1cf4333626dab519bae1f3","at":"2026-12-07T10:00:00Z","type":"not_applicable_here","group":"synth-3","dimension":"place","place":{"system":"persona","project":"project-orchard"},"by":"user","basis":{"kind":"user_said","source":"S1","ref":"chats/synth-main-u10","day":"2026-12-06","n":1},"reason":"synthetic project exclusion"}`
+	legacyDecoded, legacyIssues := DecodeApplicabilityLog(strings.NewReader(legacyLine + "\n"))
+	if len(legacyIssues) != 0 || len(legacyDecoded) != 1 {
+		t.Fatalf("legacy literal decode = %d events issues=%+v, want 1 event and 0 issues", len(legacyDecoded), legacyIssues)
+	}
+	if legacyDecoded[0].ID != legacyID || legacyDecoded[0].Origin != "" {
+		t.Fatalf("legacy literal decoded id/origin = (%q, %q), want (%q, \"\")", legacyDecoded[0].ID, legacyDecoded[0].Origin, legacyID)
+	}
+	if refinalized := FinalizeApplicabilityLogEvent(legacyDecoded[0]); refinalized.ID != legacyID {
+		t.Fatalf("re-finalized legacy ID = %q, want %q", refinalized.ID, legacyID)
+	}
+	var reenc bytes.Buffer
+	if err := EncodeApplicabilityLogEvent(&reenc, legacyDecoded[0]); err != nil {
+		t.Fatalf("re-encode legacy literal: %v", err)
+	}
+	if reenc.String() != legacyLine+"\n" {
+		t.Fatalf("re-encoded legacy literal changed:\nwant: %s\ngot:  %s", legacyLine+"\n", reenc.String())
+	}
+}
