@@ -31,7 +31,7 @@ func TestSelfCardLongValuePreservesSuffixAndGatePasses(t *testing.T) {
 	if !strings.Contains(l.Text, "…") {
 		t.Fatalf("the over-long value should be ellipsized: %q", l.Text)
 	}
-	surf := CompileSelfCardSurface(SelfCardCompileInput{
+	surf := CompileSelfCardSurface(SurfaceCompileInput{
 		AsOfDay:    "2026-12-05",
 		Lang:       "en",
 		SlotInputs: []SelfCardSlotInput{in},
@@ -97,7 +97,7 @@ func TestCompileSelfCardSurfaceOuterByteCap(t *testing.T) {
 	}
 	slotIn := selfCardTestSlotInput("identity.name",
 		selfCardTestCurrent("identity.name", "Theta", "cal", "2026-11", entry.ChannelTyped, true))
-	surf := CompileSelfCardSurface(SelfCardCompileInput{
+	surf := CompileSelfCardSurface(SurfaceCompileInput{
 		AsOfDay:        "2026-12-05",
 		Lang:           "en",
 		SlotInputs:     []SelfCardSlotInput{slotIn},

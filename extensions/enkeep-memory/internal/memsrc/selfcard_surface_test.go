@@ -22,7 +22,7 @@ func selfCardTestCoreCandidates(n int) []Candidate {
 }
 
 func TestCompileSelfCardSurfaceAndExitGatePass(t *testing.T) {
-	surf := CompileSelfCardSurface(SelfCardCompileInput{
+	surf := CompileSelfCardSurface(SurfaceCompileInput{
 		AsOfDay:        "2026-12-05",
 		Lang:           "en",
 		SlotInputs:     allProjectedSelfCardInputs(),
@@ -176,7 +176,7 @@ func TestPageWithSelfCardPaginationAndOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := stStore.S
-	surf := CompileSelfCardSurface(SelfCardCompileInput{
+	surf := CompileSelfCardSurface(SurfaceCompileInput{
 		AsOfDay:        "2026-12-05",
 		Lang:           "en",
 		SlotInputs:     allProjectedSelfCardInputs(),

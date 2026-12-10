@@ -1501,9 +1501,9 @@ func selfCardCoreCorrectionSeq(dir string) int {
 	return n
 }
 
-// sortedSelfCardEntryIDs returns the state's entry IDs in sorted order for
+// sortedSurfaceEntryIDs returns the state's entry IDs in sorted order for
 // deterministic projection.
-func sortedSelfCardEntryIDs(st *store.State) []string {
+func sortedSurfaceEntryIDs(st *store.State) []string {
 	if st == nil {
 		return nil
 	}
@@ -1515,9 +1515,9 @@ func sortedSelfCardEntryIDs(st *store.State) []string {
 	return ids
 }
 
-// selfCardYearPrefix returns the four-digit year prefix of a YYYY/YYYY-MM/YYYY-MM-DD
+// surfaceYearPrefix returns the four-digit year prefix of a YYYY/YYYY-MM/YYYY-MM-DD
 // date string, or "" when absent/malformed.
-func selfCardYearPrefix(d string) string {
+func surfaceYearPrefix(d string) string {
 	d = strings.TrimSpace(d)
 	if len(d) < 4 {
 		return ""
@@ -1544,7 +1544,7 @@ func selfCardSlotInputsFromStateWithSharedClaims(st *store.State, dir, day strin
 		recs []settle.Record
 	}
 	groups := map[string]*group{}
-	for _, id := range sortedSelfCardEntryIDs(st) {
+	for _, id := range sortedSurfaceEntryIDs(st) {
 		e := st.Entries[id]
 		if !selfCardSlotEntryEligible(e) {
 			continue
@@ -1599,10 +1599,10 @@ func selfCardSlotInputsFromStateWithSharedClaims(st *store.State, dir, day strin
 	return inputs
 }
 
-// selfCardRuleClusters groups active ledger rules into at most 10 cluster directory
+// atlasRuleClusters groups active ledger rules into at most 10 cluster directory
 // rows (cluster name + count; never rule body). Global rules group by
 // guardrail/permission polarity; project/runtime-scoped rules group by scope.
-func selfCardRuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleCluster {
+func atlasRuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleCluster {
 	type acc struct {
 		name  string
 		count int
@@ -1718,7 +1718,7 @@ func selfCardRuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleClus
 func buildSelfCardAtlasInput(st *store.State, ov *overview.State, led *ledger.State, lang string) memsrc.AtlasInput {
 	in := memsrc.AtlasInput{Lang: lang}
 	if st == nil {
-		in.RuleClusters = selfCardRuleClusters(led, lang)
+		in.RuleClusters = atlasRuleClusters(led, lang)
 		return in
 	}
 
@@ -1740,19 +1740,19 @@ func buildSelfCardAtlasInput(st *store.State, ov *overview.State, led *ledger.St
 		}
 		return g
 	}
-	for _, id := range sortedSelfCardEntryIDs(st) {
+	for _, id := range sortedSurfaceEntryIDs(st) {
 		e := st.Entries[id]
 		if e == nil || e.Deleted {
 			continue
 		}
 		touched := map[string]bool{}
 		for _, d := range []string{e.First, e.Last} {
-			if y := selfCardYearPrefix(d); y != "" {
+			if y := surfaceYearPrefix(d); y != "" {
 				touched[y] = true
 			}
 		}
 		for _, ev := range e.Evidence {
-			if y := selfCardYearPrefix(ev.Day); y != "" {
+			if y := surfaceYearPrefix(ev.Day); y != "" {
 				touched[y] = true
 				getYear(y).raw++
 			}
@@ -1886,7 +1886,7 @@ func buildSelfCardAtlasInput(st *store.State, ov *overview.State, led *ledger.St
 	}
 
 	// 4. Rule-cluster directory.
-	in.RuleClusters = selfCardRuleClusters(led, lang)
+	in.RuleClusters = atlasRuleClusters(led, lang)
 	return in
 }
 
@@ -1971,7 +1971,7 @@ func (a *app) compileAndFreezeSelfCardSurfaceWithClaims(st *store.State, day str
 	compileOpts := newResidentCompileOptions(day, memsrc.StandingProfileCore15, claimsIn)
 	compileOpts.WireApplicabilityActive = wireActive
 	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, compileOpts)
-	surf := memsrc.CompileSelfCardSurface(memsrc.SelfCardCompileInput{
+	surf := memsrc.CompileSelfCardSurface(memsrc.SurfaceCompileInput{
 		AsOfDay:        day,
 		Lang:           lang,
 		SlotInputs:     slotInputs,

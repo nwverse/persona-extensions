@@ -33,8 +33,8 @@ import (
 
 // Self-card and atlas rank bands (see selfcard.go / atlas.go for the top bands).
 const (
-	// SelfCardCoreRankBase starts the core-nucleus band at 988 (15 lines -> 988..974).
-	SelfCardCoreRankBase = 988
+	// SurfaceCoreRankBase starts the core-nucleus band at 988 (15 lines -> 988..974).
+	SurfaceCoreRankBase = 988
 
 	// Gate limits (locked thresholds).
 	GateResidentBytesLimit = 8192
@@ -74,9 +74,9 @@ type SelfCardSurface struct {
 	SurfaceHash   string `json:"surface_hash"`
 }
 
-// SelfCardCompileInput is the assembly input. The adapter runs settlement and the
+// SurfaceCompileInput is the assembly input. The adapter runs settlement and the
 // core15 compiler; this type stays data-only so the surface is pure.
-type SelfCardCompileInput struct {
+type SurfaceCompileInput struct {
 	AsOfDay        string
 	Lang           string
 	SlotInputs     []SelfCardSlotInput
@@ -85,7 +85,7 @@ type SelfCardCompileInput struct {
 }
 
 // CompileSelfCardSurface assembles the self-card and atlas first block. It never performs I/O.
-func CompileSelfCardSurface(in SelfCardCompileInput) *SelfCardSurface {
+func CompileSelfCardSurface(in SurfaceCompileInput) *SelfCardSurface {
 	lang := strings.TrimSpace(in.Lang)
 	if lang == "" {
 		lang = "en"
@@ -136,7 +136,7 @@ func CompileSelfCardSurface(in SelfCardCompileInput) *SelfCardSurface {
 			Facet:    c.Facet,
 			Status:   "active",
 			Standing: true,
-			Rank:     SelfCardCoreRankBase - i,
+			Rank:     SurfaceCoreRankBase - i,
 			Subjects: Core15WeldSubjects(c.Subjects, c.AnchorTerms),
 		})
 	}
@@ -175,7 +175,7 @@ func CompileSelfCardSurface(in SelfCardCompileInput) *SelfCardSurface {
 	// normal assembly under the limit; this trims lowest-priority tails if a
 	// future input ever exceeds the outer cap: atlas non-tool rows first
 	// (the two data-guide lines are preserved), then core tail rows.
-	entries = enforceSelfCardOuterCap(entries)
+	entries = enforceSurfaceOuterCap(entries)
 
 	var seg [3]int
 	total := 0
@@ -219,13 +219,13 @@ func selfCardAtlasEntrySection(id string) string {
 	return section
 }
 
-// enforceSelfCardOuterCap trims rank-sorted surface entries from the lowest-priority tail
+// enforceSurfaceOuterCap trims rank-sorted surface entries from the lowest-priority tail
 // until the wire measure is at most GateResidentBytesLimit. Removal order:
 // atlas non-tool rows (newest/lowest atlas ranks first), then core rows, then
 // any remaining atlas rows (including the two tool guides), then self-card
 // rows as a last resort. It never removes an entry while the total already
 // fits.
-func enforceSelfCardOuterCap(entries []Entry) []Entry {
+func enforceSurfaceOuterCap(entries []Entry) []Entry {
 	wire := func(es []Entry) int {
 		n := 0
 		for _, e := range es {

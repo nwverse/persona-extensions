@@ -284,7 +284,7 @@ func runExitGateWithClaims(statePath, claimsReadFlag, lang, today string) (*mems
 	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsIn)
 	slotInputs := selfCardSlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn, nil)
 	atlasIn := buildSelfCardAtlasInput(st, ov, ledState, lang)
-	surf := memsrc.CompileSelfCardSurface(memsrc.SelfCardCompileInput{
+	surf := memsrc.CompileSelfCardSurface(memsrc.SurfaceCompileInput{
 		AsOfDay:        today,
 		Lang:           lang,
 		SlotInputs:     slotInputs,
