@@ -74,15 +74,17 @@ func (c *conversation) newCallTTSBridge(tts TTSEndpoint, outRate int) *ttsBridge
 		model:       tts.Model(),
 		voice:       tts.DefaultVoice(),
 		defaultRate: tts.SampleRate(),
+		logf:        c.logf,
 	})
 	return newTTSBridge(ttsBridgeConfig{
-		client:     client,
-		outputRate: outRate,
-		onStart:    c.onTTSStart,
-		onFrame:    c.onTTSFrame,
-		onDone:     c.onTTSDone,
-		onError:    c.onTTSError,
-		logf:       c.logf,
+		client:      client,
+		outputRate:  outRate,
+		sharedSpeed: true,
+		onStart:     c.onTTSStart,
+		onFrame:     c.onTTSFrame,
+		onDone:      c.onTTSDone,
+		onError:     c.onTTSError,
+		logf:        c.logf,
 	})
 }
 

@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -21,16 +23,23 @@ import (
 // (POST <speechURL> with JSON {model, input, voice, response_format:"pcm"}, issue #17843).
 
 const (
-	ttsDefaultRate          = 24000
-	ttsMinRate              = 8000
-	ttsMaxRate              = 48000
-	ttsFrameDurationMs      = 20
-	ttsReadChunkBytes       = 4096
-	ttsMaxWAVHeaderBytes    = 64 * 1024
-	ttsMaxErrBodyBytes      = 4096
-	ttsErrClipRunes         = 200
-	ttsDefaultHeaderTimeout = 10 * time.Second
-	ttsDefaultIdleTimeout   = 10 * time.Second
+	ttsDefaultRate       = 24000
+	ttsMinRate           = 8000
+	ttsMaxRate           = 48000
+	ttsFrameDurationMs   = 20
+	ttsReadChunkBytes    = 4096
+	ttsMaxWAVHeaderBytes = 64 * 1024
+	ttsMaxErrBodyBytes   = 4096
+	ttsErrClipRunes      = 200
+	// ttsDefaultHeaderTimeout bounds the wait for a piece's first audio once the endpoint can work on it.
+	// Measured self-hosted voices synthesize a whole 70-character piece in about 15 s before the first
+	// byte when they do not stream, so the old 10 s dropped every long sentence; the bridge adds more
+	// time per speech unit (ttsPieceWait).
+	ttsDefaultHeaderTimeout = 20 * time.Second
+	// ttsDefaultIdleTimeout bounds the silence between two reads once audio flows. A streaming endpoint
+	// that sends one chunk per internal clause can take several seconds per clause when it is slower
+	// than real time.
+	ttsDefaultIdleTimeout = 30 * time.Second
 )
 
 type ttsSpeechRequest struct {
@@ -39,6 +48,10 @@ type ttsSpeechRequest struct {
 	Voice          string  `json:"voice"`
 	ResponseFormat string  `json:"response_format"`
 	Speed          float64 `json:"speed,omitempty"`
+	// Stream asks endpoints that synthesize a whole piece before answering to send audio as each
+	// internal clause is ready. Endpoints that refuse it (HTTP 400/422 or an event stream) get
+	// pieces without it for the rest of the call.
+	Stream bool `json:"stream,omitempty"`
 }
 
 type ttsClientConfig struct {
@@ -48,9 +61,11 @@ type ttsClientConfig struct {
 	voice         string        // default voice when a turn does not specify one
 	speed         float64       // optional; omitted when <= 0
 	defaultRate   int           // fallback sample rate when no header/WAV rate is present (default 24000)
-	headerTimeout time.Duration // max wait for response headers before failing the piece (0 -> 10s)
-	idleTimeout   time.Duration // max wait without a byte once streaming before failing the piece (0 -> 10s)
+	headerTimeout time.Duration // max wait for a piece's first audio once its clock starts (0 -> 20s)
+	idleTimeout   time.Duration // max wait without a byte once streaming before failing the piece (0 -> 30s)
+	noStream      bool          // never send "stream": true
 	httpClient    *http.Client  // optional; nil creates a pool matching dial.go's directClient
+	logf          func(format string, args ...any)
 }
 
 // ttsClient streams headerless PCM16 mono audio from an OpenAI-compatible speech endpoint.
@@ -65,6 +80,10 @@ type ttsClient struct {
 	idleTimeout   time.Duration
 	httpClient    *http.Client
 	ownedHTTP     bool
+	logf          func(format string, args ...any)
+
+	noStream      bool
+	streamRefused atomic.Bool // the endpoint refused "stream": true once; later pieces go without it
 }
 
 func newTTSClient(cfg ttsClientConfig) *ttsClient {
@@ -115,6 +134,8 @@ func newTTSClient(cfg ttsClientConfig) *ttsClient {
 		idleTimeout:   idleTimeout,
 		httpClient:    hc,
 		ownedHTTP:     owned,
+		logf:          cfg.logf,
+		noStream:      cfg.noStream,
 	}
 }
 
@@ -131,8 +152,9 @@ func validTTSRate(rate int) bool {
 // ttsStatusError represents a non-2xx HTTP response from the TTS endpoint.
 // Its message is clipped and scrubbed so the configured API key can never appear in it.
 type ttsStatusError struct {
-	status  int
-	message string
+	status     int
+	message    string
+	retryAfter time.Duration // from Retry-After, when sent
 }
 
 func (e *ttsStatusError) Error() string {
@@ -142,9 +164,54 @@ func (e *ttsStatusError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s", e.status, e.message)
 }
 
+// ttsPieceOpts tunes one piece's request.
+type ttsPieceOpts struct {
+	// firstAudio bounds the wait for the piece's first audio byte (0 -> the client's headerTimeout).
+	firstAudio time.Duration
+	// startClock, when set, holds that clock until it is closed: a piece sent ahead waits in the
+	// endpoint's queue while the piece before it is synthesized, and that wait is not the endpoint
+	// failing this piece.
+	startClock <-chan struct{}
+	// onFirstAudio, when set, runs once when the clock stops because the first audio byte arrived.
+	onFirstAudio func()
+}
+
+// ttsFirstAudioError is a piece whose first audio did not arrive in time.
+type ttsFirstAudioError struct {
+	after   time.Duration
+	headers bool // response headers had arrived
+}
+
+func (e *ttsFirstAudioError) Error() string {
+	if e.headers {
+		return fmt.Sprintf("tts: no audio within %s", e.after)
+	}
+	return fmt.Sprintf("tts: response header timeout after %s", e.after)
+}
+
+// errTTSStreamRefused marks a response that refused "stream": true; streamPiece retries without it.
+var errTTSStreamRefused = errors.New("tts: stream refused")
+
 // streamPCM posts text to the configured speech URL and invokes onChunk as 2-byte aligned
 // PCM16 mono bytes arrive. Cancelling ctx closes resp.Body immediately.
 func (c *ttsClient) streamPCM(ctx context.Context, text, voice string, onChunk func(pcm []byte, rate int) error) error {
+	return c.streamPiece(ctx, text, voice, ttsPieceOpts{}, onChunk)
+}
+
+// streamPiece is streamPCM with per-piece options.
+func (c *ttsClient) streamPiece(ctx context.Context, text, voice string, opts ttsPieceOpts, onChunk func(pcm []byte, rate int) error) error {
+	stream := !c.noStream && !c.streamRefused.Load()
+	err := c.streamOnce(ctx, text, voice, stream, opts, onChunk)
+	if errors.Is(err, errTTSStreamRefused) {
+		if !c.streamRefused.Swap(true) && c.logf != nil {
+			c.logf("tts: the speech endpoint refused \"stream\": true; sending pieces without it")
+		}
+		err = c.streamOnce(ctx, text, voice, false, opts, onChunk)
+	}
+	return err
+}
+
+func (c *ttsClient) streamOnce(ctx context.Context, text, voice string, stream bool, opts ttsPieceOpts, onChunk func(pcm []byte, rate int) error) error {
 	if c.speechURL == "" {
 		return errors.New("tts: empty speech URL")
 	}
@@ -157,13 +224,14 @@ func (c *ttsClient) streamPCM(ctx context.Context, text, voice string, onChunk f
 		Voice:          voice,
 		ResponseFormat: "pcm",
 		Speed:          c.speed,
+		Stream:         stream,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	// Derive a per-piece cancellable context (with no whole-stream deadline) so headerTimeout
-	// and idleTimeout abort only this piece's request and close its connection without
+	// Derive a per-piece cancellable context (with no whole-stream deadline) so the first-audio
+	// and idle timeouts abort only this piece's request and close its connection without
 	// cancelling the turn's parent context.
 	reqCtx, reqCancel := context.WithCancel(ctx)
 	defer reqCancel()
@@ -178,22 +246,60 @@ func (c *ttsClient) streamPCM(ctx context.Context, text, voice string, onChunk f
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
 
-	var headerTimedOut atomic.Bool
-	headerTimer := time.AfterFunc(c.headerTimeout, func() {
-		headerTimedOut.Store(true)
-		reqCancel()
-	})
+	// The first-audio clock runs from opts.startClock (or now) until the first body byte.
+	firstWait := opts.firstAudio
+	if firstWait <= 0 {
+		firstWait = c.headerTimeout
+	}
+	var firstTimedOut, gotHeaders atomic.Bool
+	gotFirst := make(chan struct{})
+	var firstOnce sync.Once
+	stopFirst := func(audio bool) {
+		firstOnce.Do(func() {
+			close(gotFirst)
+			if audio && opts.onFirstAudio != nil {
+				opts.onFirstAudio()
+			}
+		})
+	}
+	clockDone := make(chan struct{})
+	go func() {
+		defer close(clockDone)
+		if opts.startClock != nil {
+			select {
+			case <-opts.startClock:
+			case <-gotFirst:
+				return
+			}
+		}
+		t := time.NewTimer(firstWait)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			firstTimedOut.Store(true)
+			reqCancel()
+		case <-gotFirst:
+		}
+	}()
+	defer func() {
+		stopFirst(false)
+		<-clockDone
+	}()
+	firstErr := func() error {
+		return &ttsFirstAudioError{after: firstWait, headers: gotHeaders.Load()}
+	}
+
 	resp, err := c.httpClient.Do(req)
-	stoppedHeader := headerTimer.Stop()
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if headerTimedOut.Load() {
-			return fmt.Errorf("tts: response header timeout after %s", c.headerTimeout)
+		if firstTimedOut.Load() {
+			return firstErr()
 		}
 		return scrubTTSKey(err, c.apiKey)
 	}
+	gotHeaders.Store(true)
 	defer resp.Body.Close()
 
 	// Force-close the response body immediately if either the parent context or a piece
@@ -203,14 +309,15 @@ func (c *ttsClient) streamPCM(ctx context.Context, text, voice string, onChunk f
 	})
 	defer stopClose()
 
-	if !stoppedHeader && headerTimedOut.Load() {
+	if firstTimedOut.Load() {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("tts: response header timeout after %s", c.headerTimeout)
+		return firstErr()
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		stopFirst(false)
 		var errBodyTimedOut atomic.Bool
 		errTimer := time.AfterFunc(c.idleTimeout, func() {
 			errBodyTimedOut.Store(true)
@@ -222,11 +329,20 @@ func (c *ttsClient) streamPCM(ctx context.Context, text, voice string, onChunk f
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if stream && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) &&
+			strings.Contains(strings.ToLower(string(raw)), "stream") {
+			return errTTSStreamRefused
+		}
+		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 		if errBodyTimedOut.Load() && len(raw) == 0 {
-			return &ttsStatusError{status: resp.StatusCode}
+			return &ttsStatusError{status: resp.StatusCode, retryAfter: retryAfter}
 		}
 		msg := extractTTSErrorMessage(raw, c.apiKey)
-		return &ttsStatusError{status: resp.StatusCode, message: msg}
+		return &ttsStatusError{status: resp.StatusCode, message: msg, retryAfter: retryAfter}
+	}
+	if stream && strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/event-stream") {
+		stopFirst(false)
+		return errTTSStreamRefused
 	}
 
 	rate := resolveTTSHeaderRate(resp.Header, c.defaultRate)
@@ -262,7 +378,7 @@ func (c *ttsClient) streamPCM(ctx context.Context, text, voice string, onChunk f
 
 	// Arm idleTimeout strictly around resp.Body.Read (stopped before onChunk runs) so a
 	// stalled upstream fails the piece while slow downstream playback/prefetch backpressure
-	// never triggers a false timeout.
+	// never triggers a false timeout. Until the first byte the first-audio clock governs instead.
 	var idleTimedOut atomic.Bool
 	idleTimer := time.AfterFunc(c.idleTimeout, func() {
 		idleTimedOut.Store(true)
@@ -272,9 +388,10 @@ func (c *ttsClient) streamPCM(ctx context.Context, text, voice string, onChunk f
 	idleTimer.Stop()
 	defer idleTimer.Stop()
 	idleArmed := false
+	first := true
 
 	for {
-		if !idleArmed {
+		if !idleArmed && !first {
 			idleTimer.Reset(c.idleTimeout)
 			idleArmed = true
 		}
@@ -282,6 +399,16 @@ func (c *ttsClient) streamPCM(ctx context.Context, text, voice string, onChunk f
 		if n > 0 || rerr != nil {
 			idleTimer.Stop()
 			idleArmed = false
+		}
+		if n > 0 && first {
+			first = false
+			stopFirst(true)
+		}
+		if first && firstTimedOut.Load() {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return firstErr()
 		}
 		if n > 0 {
 			pcm, wavRate, serr := sniffer.feed(buf[:n])
@@ -321,14 +448,29 @@ func (c *ttsClient) streamPCM(ctx context.Context, text, voice string, onChunk f
 	}
 }
 
+// parseRetryAfter reads a Retry-After header in seconds (an HTTP date is ignored).
+func parseRetryAfter(v string) time.Duration {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return time.Duration(n) * time.Second
+}
+
 // resolveTTSHeaderRate picks the sample rate from X-Audio-Sample-Rate, then
-// X-Persona-Audio-Rate, then the configured fallback, then 24000.
+// X-Persona-Audio-Rate, then the "rate" parameter of an audio Content-Type
+// ("audio/L16; rate=22050; channels=1"), then the configured fallback, then 24000.
 func resolveTTSHeaderRate(h http.Header, fallback int) int {
 	for _, name := range []string{"X-Audio-Sample-Rate", "X-Persona-Audio-Rate"} {
 		if v := strings.TrimSpace(h.Get(name)); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && validTTSRate(n) {
 				return n
 			}
+		}
+	}
+	if mt, params, err := mime.ParseMediaType(h.Get("Content-Type")); err == nil && strings.HasPrefix(mt, "audio/") {
+		if n, err := strconv.Atoi(strings.TrimSpace(params["rate"])); err == nil && validTTSRate(n) {
+			return n
 		}
 	}
 	if validTTSRate(fallback) {

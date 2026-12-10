@@ -13,8 +13,11 @@ import (
 // Accumulates streamed text deltas from a realtime model and emits plain-text pieces for
 // speech synthesis. The first piece of a turn cuts early at a weak pause once it holds
 // about 6 CJK characters or a few English words (minimizing time-to-first-audio). Later
-// pieces cut at sentence ends and newlines, with an upper length bound that splits cleanly
-// on a weak pause, word boundary, or character boundary. Decimals, numeric punctuation,
+// pieces cut at sentence ends and newlines, growing: the second holds at least secondMinUnits
+// before a sentence end cuts it, later ones laterMinUnits, so a speech endpoint that charges a
+// fixed cost per request (and may synthesize slower than real time) gets fewer, longer pieces once
+// the first audio is on its way. An upper length bound splits cleanly at the last sentence end,
+// else on a weak pause, word boundary, or character boundary. Decimals, numeric punctuation,
 // common abbreviations, and URLs are not split, and light Markdown cleanup keeps syntax
 // characters from being read aloud.
 
@@ -29,8 +32,14 @@ type ttsChunkerConfig struct {
 	firstMaxUnits int
 	// firstMaxRunes is the hard rune cap for the first piece (handles unspaced non-CJK runs).
 	firstMaxRunes int
-	// maxUnits is the upper speech-weight bound for subsequent pieces without a sentence end.
+	// maxUnits is the upper speech-weight bound for the second piece without a sentence end.
 	maxUnits int
+	// secondMinUnits is the speech weight the second piece reaches before a sentence end cuts it.
+	secondMinUnits int
+	// laterMinUnits is the speech weight later pieces reach before a sentence end cuts them.
+	laterMinUnits int
+	// laterMaxUnits is the upper speech-weight bound for the third piece on.
+	laterMaxUnits int
 	// maxRunes is the hard rune cap for subsequent pieces.
 	maxRunes int
 }
@@ -43,6 +52,9 @@ func defaultTTSChunkerConfig() ttsChunkerConfig {
 		firstMaxUnits:     24,
 		firstMaxRunes:     120,
 		maxUnits:          60,
+		secondMinUnits:    12,
+		laterMinUnits:     30,
+		laterMaxUnits:     90,
 		maxRunes:          240,
 	}
 }
@@ -63,6 +75,15 @@ func (c ttsChunkerConfig) normalized() ttsChunkerConfig {
 	}
 	if c.maxRunes <= 0 {
 		c.maxRunes = def.maxRunes
+	}
+	if c.secondMinUnits <= 0 {
+		c.secondMinUnits = def.secondMinUnits
+	}
+	if c.laterMinUnits <= 0 {
+		c.laterMinUnits = def.laterMinUnits
+	}
+	if c.laterMaxUnits <= 0 {
+		c.laterMaxUnits = max(def.laterMaxUnits, c.maxUnits)
 	}
 	return c
 }
@@ -140,6 +161,14 @@ func (c *ttsChunker) findCut(s string, eof bool) int {
 		return len(s)
 	}
 	first := c.emitted == 0
+	minUnits, maxUnits := 0, c.cfg.maxUnits
+	switch {
+	case c.emitted == 1:
+		minUnits = c.cfg.secondMinUnits
+	case c.emitted > 1:
+		minUnits, maxUnits = c.cfg.laterMinUnits, c.cfg.laterMaxUnits
+	}
+	lastStrong := -1
 	units := 0
 	runes := 0
 	inWord := false
@@ -257,7 +286,12 @@ func (c *ttsChunker) findCut(s string, eof bool) int {
 				i = next
 				continue
 			}
-			return end
+			if units >= minUnits {
+				return end
+			}
+			lastStrong = end
+			i = next
+			continue
 		}
 
 		if isWeakPunct(r) {
@@ -287,7 +321,10 @@ func (c *ttsChunker) findCut(s string, eof bool) int {
 			}
 			return next
 		}
-		if !first && (units > c.cfg.maxUnits || runes >= c.cfg.maxRunes) {
+		if !first && (units > maxUnits || runes >= c.cfg.maxRunes) {
+			if lastStrong > 0 {
+				return lastStrong
+			}
 			if lastWeak > 0 {
 				return lastWeak
 			}

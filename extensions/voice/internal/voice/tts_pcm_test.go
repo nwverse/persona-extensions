@@ -11,8 +11,10 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -336,6 +338,24 @@ func TestTTSClientRateResolutionPriority(t *testing.T) {
 			name:       "defaults to 24000 when nothing valid configured",
 			headers:    nil,
 			defaultSet: 0,
+			wantRate:   24000,
+		},
+		{
+			name:       "rate parameter of an audio Content-Type wins over fallback",
+			headers:    map[string]string{"Content-Type": "audio/L16; rate=22050; channels=1"},
+			defaultSet: 24000,
+			wantRate:   22050,
+		},
+		{
+			name:       "rate headers win over the Content-Type rate",
+			headers:    map[string]string{"Content-Type": "audio/L16; rate=22050", "X-Audio-Sample-Rate": "16000"},
+			defaultSet: 24000,
+			wantRate:   16000,
+		},
+		{
+			name:       "a rate on a non-audio Content-Type is ignored",
+			headers:    map[string]string{"Content-Type": "application/octet-stream; rate=22050"},
+			defaultSet: 24000,
 			wantRate:   24000,
 		},
 	}
@@ -825,5 +845,92 @@ func TestTTSFramerSizesAndFinalPadding(t *testing.T) {
 				t.Fatalf("empty flush emitted extra frame (total %d)", len(frames))
 			}
 		})
+	}
+}
+
+func TestTTSClientAsksToStreamAndFallsBackWhenRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		refuse func(w http.ResponseWriter)
+	}{
+		{"422 naming the field", func(w http.ResponseWriter) {
+			http.Error(w, `{"detail":[{"loc":["body","stream"],"msg":"extra fields not permitted"}]}`, http.StatusUnprocessableEntity)
+		}},
+		{"event stream", func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {}\n\n"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var streams []bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req ttsSpeechRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				streams = append(streams, req.Stream)
+				mu.Unlock()
+				if req.Stream {
+					tc.refuse(w)
+					return
+				}
+				w.Header().Set("Content-Type", "audio/pcm")
+				_, _ = w.Write(buildTestPCM(10, 1))
+			}))
+			defer srv.Close()
+			var logs []string
+			cli := newTTSClient(ttsClientConfig{
+				speechURL:  srv.URL + "/v1/audio/speech",
+				httpClient: srv.Client(),
+				logf:       func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			})
+			for i := range 2 {
+				got := 0
+				if err := cli.streamPCM(context.Background(), "Stream test.", "voice-a", func(pcm []byte, _ int) error {
+					got += len(pcm)
+					return nil
+				}); err != nil || got != 20 {
+					t.Fatalf("piece %d: err %v, %d bytes", i+1, err, got)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(streams, []bool{true, false, false}) {
+				t.Fatalf("stream flags sent = %v, want [true false false]: refused once, then never asked again", streams)
+			}
+			if len(logs) != 1 {
+				t.Fatalf("logs = %q, want one line about the refusal", logs)
+			}
+		})
+	}
+}
+
+func TestTTSClientFirstAudioClockStartsLate(t *testing.T) {
+	// The endpoint answers after 300 ms; the limit is 200 ms, but its clock only starts 150 ms in.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.Header().Set("Content-Type", "audio/pcm")
+		_, _ = w.Write(buildTestPCM(10, 1))
+	}))
+	defer srv.Close()
+	cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+
+	start := make(chan struct{})
+	time.AfterFunc(150*time.Millisecond, func() { close(start) })
+	first := 0
+	if err := cli.streamPiece(context.Background(), "Late clock.", "voice-a", ttsPieceOpts{
+		firstAudio: 200 * time.Millisecond, startClock: start, onFirstAudio: func() { first++ },
+	}, nil); err != nil {
+		t.Fatalf("streamPiece: %v (the wait before the clock started must not count)", err)
+	}
+	if first != 1 {
+		t.Fatalf("onFirstAudio ran %d times, want 1", first)
+	}
+
+	// Started at once, the same limit fails the piece.
+	err := cli.streamPiece(context.Background(), "Late clock.", "voice-a", ttsPieceOpts{firstAudio: 200 * time.Millisecond}, nil)
+	var fe *ttsFirstAudioError
+	if !errors.As(err, &fe) {
+		t.Fatalf("err = %v, want a first-audio timeout", err)
 	}
 }
