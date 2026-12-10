@@ -991,7 +991,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	p.AsOfDay = asOfDay
 	p.StandingProfile = a.standingProfile()
 	// Capture carrier snapshots (overview + ledger) and claims_read input ONCE
-	// at request entry so aliases, extras, and W2 atlas read one consistent pair.
+	// at request entry so aliases, extras, and self-card/atlas read one consistent pair.
 	snaps := a.captureCarrierSnapshots()
 	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps)
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
