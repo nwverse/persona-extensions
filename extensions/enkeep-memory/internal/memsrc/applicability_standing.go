@@ -192,7 +192,8 @@ func wirePlaceCoversCurrentRoot(p settle.WirePlace, mainNames []string) bool {
 // hierarchy (higher tier/subtier is retained longer; lower is yielded first):
 //   - tier 3 (evidence_here): unlimited place reach, limited reach covering the
 //     current system root, unstated reach with current-system root provenance,
-//     or basic identity without subordinate place confinement.
+//     or basic identity, pinned entries, or confirmed/exempt guardrails without
+//     subordinate place confinement.
 //   - tier 2 (no_evidence_here): unstated place reach with no root provenance
 //     here (subtier 0 = external-system origin yields before subtier 1 =
 //     same-system subordinate/unlocated origin).
@@ -276,7 +277,7 @@ func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) 
 		if sawRootHere {
 			return 3, 1, YieldTierEvidenceHere
 		}
-		if c.BasicIdentity {
+		if c.BasicIdentity || c.Pinned || (c.bucket() == BucketGuardrail && (c.UserOwned || c.SeedConfirmed || c.GuardrailExempt)) {
 			return 3, 1, YieldTierEvidenceHere
 		}
 		// External-system-only unstated origins yield before same-system or unlocated unstated origins.
