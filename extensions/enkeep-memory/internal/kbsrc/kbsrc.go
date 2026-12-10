@@ -90,7 +90,7 @@ type Meta struct {
 	// origin space, with the space's default categories (0.2.0-beta.40).
 	Space  string `json:"space,omitempty"`
 	Origin string `json:"origin,omitempty"`
-	// Single-file entity fields (docs, meetings, events) and recording provenance/version fields (v0.5 P0-1/P0-2).
+	// Single-file entity fields (docs, meetings, events) and recording provenance/version fields.
 	Title          string    `json:"title,omitempty"`
 	URL            string    `json:"url,omitempty"`
 	Where          string    `json:"where,omitempty"`

@@ -369,7 +369,7 @@ func (a *app) runLiveDeltaDrainWorker(closeCh <-chan struct{}) {
 	}
 }
 
-// drainLiveDeltaPrimaryLocked executes strict v0.7 D8 drain order while holding c.runMu + c.St.Lock():
+// drainLiveDeltaPrimaryLocked executes strict LiveDelta drain order while holding c.runMu + c.St.Lock():
 // Drain LiveDelta -> optional withdraw (when tombstones drained) -> Save primary state -> Publish -> Truncate LiveDelta.
 func (a *app) drainLiveDeltaPrimaryLocked(ctx context.Context) error {
 	a.ensureLiveDeltaHooks()

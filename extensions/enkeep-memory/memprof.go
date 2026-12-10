@@ -474,7 +474,7 @@ type memprofModuleEstimate struct {
 }
 
 // memprofDropStep records the EXACT Go heap bytes freed (ΔHeapAlloc & ΔHeapInuse after runtime.GC)
-// when one live module or Scheme B' tier is dropped sequentially.
+// when one live module or cold-storage tier is dropped sequentially.
 type memprofDropStep struct {
 	Step               string  `json:"step"`
 	CountDropped       int     `json:"count_dropped,omitempty"`
@@ -934,7 +934,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	// Pointer-deduplicated deep-size walker on pristine st.S.
 	rep.EntriesBreakdown, rep.ModuleEstimates = estimateStateModules(st.S)
 
-	// Sequential GC-measured drop ablation: measures EXACT Go heap MiB freed per component & Scheme B' cut.
+	// Sequential GC-measured drop ablation: measures EXACT Go heap MiB freed per component and cold-storage cut.
 	latestDay := latestActiveDay(st.S)
 	cutoff14d := dayShift(latestDay, -14)
 	cutoff30d := dayShift(latestDay, -30)
@@ -1067,7 +1067,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	st.S.PersonMerges = nil
 	_ = recordDrop("drop_contacts_rhythm", contactCnt)
 
-	// Scheme B' core cut 1: externalize all Entry.Evidence slices into evidence-v1.seg.
+	// Cold-storage cut 1: externalize all Entry.Evidence slices into evidence-v1.seg.
 	evTotal := 0
 	for _, e := range st.S.Entries {
 		if e != nil && len(e.Evidence) > 0 {
@@ -1077,7 +1077,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	}
 	dEv := recordDrop("drop_entries_evidence_externalize", evTotal)
 
-	// Scheme B' core cut 2: cold-tier retired, dormant, and candidate > 30d into entries-cold-v1.seg.
+	// Cold-storage cut 2: cold-tier retired, dormant, and candidate > 30d into entries-cold-v1.seg.
 	retCnt := 0
 	for id, e := range st.S.Entries {
 		if e != nil && e.Status == entry.Retired {
@@ -1122,7 +1122,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	st = nil
 	_ = recordDrop("drop_remaining_state_metadata", 1)
 
-	// Summarize Scheme B' projection based purely on measured GC-drop deltas.
+	// Summarize cold-storage projection based purely on measured GC-drop deltas.
 	savedEv := max(0.0, dEv.FreedHeapAllocMiB)
 	savedCold := max(0.0, dRet.FreedHeapAllocMiB) + max(0.0, dDorm.FreedHeapAllocMiB) + max(0.0, dCandOld.FreedHeapAllocMiB)
 	savedCompact := max(0.0, dDigOld.FreedHeapAllocMiB)

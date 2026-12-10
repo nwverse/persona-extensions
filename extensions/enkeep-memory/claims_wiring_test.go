@@ -611,7 +611,7 @@ func TestCorrectionLogAppendInvalidatesCacheAndChangesReading(t *testing.T) {
 }
 
 // TestMemoryEntriesWireApplicabilityRequiresAllThreeGates verifies end-to-end
-// through the real production app.memoryPageCtx -> exitline.ReadingFromEntriesResolved
+// through the full app.memoryPageCtx -> exitline.ReadingFromEntriesResolved
 // -> wire_applicability path (no WireReader test stub) that:
 //   - when claims_read=on, wire_applicability=on, and Hub advertises
 //     memory_applicability, memory.entries really emits hand-written expected
