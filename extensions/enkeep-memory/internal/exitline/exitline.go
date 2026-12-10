@@ -304,6 +304,7 @@ type ClaimsSource struct {
 	CorrectionsLoaded  bool
 	CorrectionsVersion string
 	GroupOf            func(id string) string
+	CarrierAliases     map[string][]settle.CorrectionAlias
 	KnownProjects      []string
 	MainSpaceNames     []string
 	TodoClosed         map[string]string
@@ -446,11 +447,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		if !perEntryCorr {
 			return nil
 		}
-		if src.CorrectionIndex != nil {
-			return src.CorrectionIndex.Select(entryID, groupOf)
-		}
-		cs, _ := settle.SelectClaimsCorrections(src.Corrections, entryID, groupOf)
-		return cs
+		return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
 	}
 	var liveFn func(string) *entry.Entry
 	if src != nil && src.Lookup != nil {

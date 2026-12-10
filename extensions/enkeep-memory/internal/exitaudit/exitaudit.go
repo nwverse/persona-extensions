@@ -64,6 +64,9 @@ type Input struct {
 	// exported overview exit IDs) to their backing curated entry IDs so
 	// correction log and regression checks recognize carrier-keyed events.
 	CarrierGroups map[string][]string
+	// CarrierAliases maps active carrier or entry group IDs to predecessor
+	// aliases resolved from merge and exit-class transition chains.
+	CarrierAliases map[string][]settle.CorrectionAlias
 	// Base carries the context shared by every reading (known projects,
 	// main space names). Its ID, Seed and Corrections are filled per entry;
 	// whether an entry is a fact about the user is read from the entry.
@@ -459,7 +462,7 @@ func (a *auditor) live(id string) *entry.Entry {
 // otherwise the legacy selector runs.
 func (a *auditor) corrections(id string) []settle.ClaimsCorrection {
 	if a.useClaims {
-		return a.corrIdx.Select(id, a.in.GroupOf)
+		return a.corrIdx.SelectWithAliases(id, a.in.GroupOf, a.in.CarrierAliases)
 	}
 	sel, _ := settle.SelectApplicabilityCorrections(a.in.Log, id, a.in.GroupOf)
 	out := make([]settle.ClaimsCorrection, 0, len(sel))

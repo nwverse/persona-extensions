@@ -266,8 +266,12 @@ func exitAuditWireApplicabilityWithPlaces(st *store.State, extras []memsrc.Extra
 		if claimsIn.Source != nil && claimsIn.Source.GroupOf != nil {
 			groupOf = claimsIn.Source.GroupOf
 		}
+		var aliases map[string][]settle.CorrectionAlias
+		if claimsIn.Source != nil {
+			aliases = claimsIn.Source.CarrierAliases
+		}
 		selectCorrs := func(id string) []settle.ClaimsCorrection {
-			return corrIdx.Select(id, groupOf)
+			return corrIdx.SelectWithAliases(id, groupOf, aliases)
 		}
 		params.WireReader = func(_ *exitline.ClaimsSource, id string, backing []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
 			var corrs []settle.ClaimsCorrection
@@ -738,58 +742,10 @@ func loadExitAuditLineStats(path string) (*exitline.AuditStats, error) {
 }
 
 // exitAuditCarrierGroups builds the active ledger and overview carrier group
-// backing map for exitaudit log-group and regression checks. Only live,
-// unmerged ledger rules and exported overview exit IDs are registered.
+// backing map for exitaudit log-group and regression checks by delegating to
+// the shared collectActiveCarrierGroups predicate used by applicability-import.
 func exitAuditCarrierGroups(st *store.State, src offlineExitSources) map[string][]string {
-	out := map[string][]string{}
-	lookup := store.EntryLookup(st)
-	if src.Ledger != nil {
-		for _, r := range src.Ledger.Rules {
-			if r == nil || strings.TrimSpace(r.MergedInto) != "" || !r.Status.Live() {
-				continue
-			}
-			id := strings.TrimSpace(r.ID)
-			if id == "" || (lookup != nil && lookup(id) != nil) {
-				continue
-			}
-			base := r.BaseEvidenceIDs()
-			if len(base) == 0 || src.Ledger.IsLineageTombstoned(r.ID, base, r.Text) {
-				continue
-			}
-			out[id] = base
-		}
-	}
-	if src.Overview != nil {
-		ovSt := overview.ExitStateFor(st, false)
-		for _, p := range src.Overview.Patterns {
-			if p == nil || !p.Used() {
-				continue
-			}
-			exitID := overview.ExitID(ovSt, p)
-			if exitID == "" || (lookup != nil && lookup(exitID) != nil) {
-				continue
-			}
-			var backing []string
-			seen := map[string]bool{}
-			for _, list := range [][]string{p.EvidenceIDs, p.CoveredIDs} {
-				for _, eid := range list {
-					eid = strings.TrimSpace(eid)
-					if eid == "" || seen[eid] {
-						continue
-					}
-					seen[eid] = true
-					backing = append(backing, eid)
-				}
-			}
-			if len(backing) > 0 {
-				out[exitID] = backing
-			}
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return collectActiveCarrierGroups(st, overview.ExitStateFor(st, false), src)
 }
 
 // exitAuditLoadCarrierColdEntries pulls cold backing entries (and up to two

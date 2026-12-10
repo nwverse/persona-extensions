@@ -63,9 +63,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -335,7 +333,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		var expectProblems []string
 		for i, row := range expect.Entries {
 			id := strings.TrimSpace(row.Entry)
-			if tgt := resolveImportTarget(id, st, ovSt, src); tgt.refuse != "" {
+			if tgt := resolveCarrierTarget(id, st, ovSt, src); tgt.refuse != "" {
 				expectProblems = append(expectProblems, fmt.Sprintf("expect row %d: %s", i+1, tgt.refuse))
 			}
 		}
@@ -389,7 +387,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		if targetID == "" {
 			targetID = ev.Group
 		}
-		if tgt := resolveImportTarget(targetID, st, ovSt, src); tgt.kind == importTargetLedger || tgt.kind == importTargetOverview {
+		if tgt := resolveCarrierTarget(targetID, st, ovSt, src); tgt.kind == carrierTargetLedger || tgt.kind == carrierTargetOverview {
 			row.Scope = applicabilityImportCarrierScopeNote
 			hasCarrier = true
 		}
@@ -450,7 +448,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		}
 	}
 	for g := range touched {
-		if tgt := resolveImportTarget(g, st, ovSt, src); tgt.refuse == "" && tgt.skipReason == "" {
+		if tgt := resolveCarrierTarget(g, st, ovSt, src); tgt.refuse == "" && tgt.skipReason == "" {
 			targets[g] = true
 		}
 	}
@@ -470,7 +468,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	beforeIdx := settle.NewApplicabilityCorrectionIndex(existing)
 	afterIdx := settle.NewApplicabilityCorrectionIndex(after)
 	for _, id := range ids {
-		tgt := resolveImportTarget(id, st, ovSt, src)
+		tgt := resolveCarrierTarget(id, st, ovSt, src)
 		if tgt.refuse != "" || tgt.skipReason != "" {
 			continue
 		}
@@ -558,8 +556,8 @@ func applicabilityImportMode(write, revoke bool) string {
 	return "write"
 }
 
-func applicabilityMainMatchTarget(tgt importTarget, claimsIn sharedClaimsInput, idx *settle.ApplicabilityCorrectionIndex, legacyGlobal bool, day, claimsRead string) applicabilityMainResult {
-	if tgt.kind == importTargetEntry && tgt.entry != nil {
+func applicabilityMainMatchTarget(tgt carrierTarget, claimsIn sharedClaimsInput, idx *settle.ApplicabilityCorrectionIndex, legacyGlobal bool, day, claimsRead string) applicabilityMainResult {
+	if tgt.kind == carrierTargetEntry && tgt.entry != nil {
 		return applicabilityMainMatchIndexed(tgt.entry, claimsIn, idx, legacyGlobal, day, claimsRead)
 	}
 	mainSess := settle.SessionFacts{
@@ -585,266 +583,6 @@ func applicabilityMainMatchTarget(tgt importTarget, claimsIn sharedClaimsInput, 
 	ctx.Corrections = idx.Select(tgt.id, settle.DefaultCorrectionGroupID)
 	m := settle.MatchClaims(settle.ReadClaimsMembers(members, ctx), mainSess)
 	return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
-}
-
-type importTargetKind string
-
-const (
-	importTargetEntry    importTargetKind = "entry"
-	importTargetLedger   importTargetKind = "ledger"
-	importTargetOverview importTargetKind = "overview"
-)
-
-type importTarget struct {
-	id         string
-	kind       importTargetKind
-	entry      *entry.Entry
-	backing    []*entry.Entry
-	skipReason string
-	mergedInto string
-	refuse     string
-}
-
-func resolveImportTarget(id string, st, ovSt *store.State, src offlineExitSources) importTarget {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return importTarget{skipReason: "missing"}
-	}
-	lookup := store.EntryLookup(st)
-	if lookup != nil {
-		if e := lookup(id); e != nil {
-			if e.Live() {
-				return importTarget{id: id, kind: importTargetEntry, entry: e, backing: []*entry.Entry{e}}
-			}
-			if mi := resolveEntryMergedInto(st, e); mi != "" {
-				return importTarget{id: id, kind: importTargetEntry, skipReason: "merged", mergedInto: mi}
-			}
-			return importTarget{id: id, kind: importTargetEntry, skipReason: inactiveEntryReason(e)}
-		}
-	}
-	if isPortraitCarrierID(id, src.Portrait) {
-		return importTarget{
-			id:     id,
-			refuse: fmt.Sprintf("portrait carrier %q is not supported by applicability-import; record user-grade corrections on the backing curated entry IDs instead", id),
-		}
-	}
-	if strings.HasPrefix(id, "ov:") {
-		baseID, hasExitClass, valid := parseOverviewCarrierID(id)
-		if !valid || src.Overview == nil {
-			return importTarget{id: id, kind: importTargetOverview, skipReason: "missing"}
-		}
-		p := src.Overview.Patterns[baseID]
-		if p == nil {
-			return importTarget{id: id, kind: importTargetOverview, skipReason: "missing"}
-		}
-		if p.Lifecycle == overview.Retired {
-			if mi := resolveOverviewMergedInto(ovSt, src.Overview, p); mi != "" {
-				return importTarget{id: id, kind: importTargetOverview, skipReason: "merged", mergedInto: mi}
-			}
-			return importTarget{id: id, kind: importTargetOverview, skipReason: "retired"}
-		}
-		if p.Lifecycle == overview.EraClosed {
-			return importTarget{id: id, kind: importTargetOverview, skipReason: "era_closed"}
-		}
-		if !p.Used() {
-			return importTarget{id: id, kind: importTargetOverview, skipReason: "inactive:" + strings.TrimSpace(p.Lifecycle)}
-		}
-		wantExitID := overview.ExitID(ovSt, p)
-		if wantExitID == "" {
-			return importTarget{id: id, kind: importTargetOverview, skipReason: "not_exported"}
-		}
-		if !hasExitClass || id != wantExitID {
-			return importTarget{
-				id:     id,
-				kind:   importTargetOverview,
-				refuse: fmt.Sprintf("overview carrier %q does not match its runtime exit ID %q (use the exported exit ID with its exit class)", id, wantExitID),
-			}
-		}
-		backing := liveEntriesByIDs(st, p.EvidenceIDs, p.CoveredIDs)
-		if len(backing) == 0 {
-			return importTarget{id: id, kind: importTargetOverview, skipReason: "no_live_backing"}
-		}
-		return importTarget{id: id, kind: importTargetOverview, backing: backing}
-	}
-	if src.Ledger != nil {
-		if r := src.Ledger.Rules[id]; r != nil {
-			if mi := strings.TrimSpace(r.MergedInto); mi != "" {
-				target := mi
-				if resolved := src.Ledger.Resolve(id); resolved != nil && strings.TrimSpace(resolved.ID) != "" && resolved.ID != id {
-					target = resolved.ID
-				}
-				return importTarget{id: id, kind: importTargetLedger, skipReason: "merged", mergedInto: target}
-			}
-			if r.Status == ledger.StatusRetired {
-				return importTarget{id: id, kind: importTargetLedger, skipReason: "retired"}
-			}
-			if r.Status == ledger.StatusDemoted {
-				return importTarget{id: id, kind: importTargetLedger, skipReason: "demoted"}
-			}
-			if !r.Status.Live() {
-				return importTarget{id: id, kind: importTargetLedger, skipReason: "inactive:" + string(r.Status)}
-			}
-			baseIDs := r.BaseEvidenceIDs()
-			if src.Ledger.IsLineageTombstoned(r.ID, baseIDs, r.Text) {
-				return importTarget{id: id, kind: importTargetLedger, skipReason: "tombstoned"}
-			}
-			backing := liveEntriesByIDs(st, baseIDs)
-			if len(backing) == 0 {
-				return importTarget{id: id, kind: importTargetLedger, skipReason: "no_live_backing"}
-			}
-			return importTarget{id: id, kind: importTargetLedger, backing: backing}
-		}
-	}
-	return importTarget{id: id, skipReason: "missing"}
-}
-
-func resolveEntryMergedInto(st *store.State, e *entry.Entry) string {
-	if e == nil {
-		return ""
-	}
-	cur := strings.TrimSpace(e.MergedInto)
-	if cur == "" {
-		return ""
-	}
-	lookup := store.EntryLookup(st)
-	for hop := 0; hop < 5 && lookup != nil; hop++ {
-		next := lookup(cur)
-		if next == nil || strings.TrimSpace(next.MergedInto) == "" || next.MergedInto == cur {
-			break
-		}
-		cur = strings.TrimSpace(next.MergedInto)
-	}
-	return cur
-}
-
-func inactiveEntryReason(e *entry.Entry) string {
-	if e == nil {
-		return "missing"
-	}
-	switch {
-	case e.Deleted:
-		return "deleted"
-	case e.Status == entry.Retired:
-		return "retired"
-	case len(e.Verdicts) > 0 && e.Verdicts[len(e.Verdicts)-1].Mark == "wrong":
-		return "marked_wrong"
-	case e.ValidTo != "":
-		return "expired_valid_to"
-	default:
-		return "inactive"
-	}
-}
-
-func isPortraitCarrierID(id string, pt *portrait.Portrait) bool {
-	if strings.HasPrefix(id, "pt-") || strings.HasPrefix(id, "portrait:") {
-		return true
-	}
-	if pt == nil {
-		return false
-	}
-	for _, sec := range pt.Sections {
-		for _, cl := range sec.Claims {
-			if strings.TrimSpace(cl.ID) == id {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func parseOverviewCarrierID(id string) (baseID string, hasExitClass bool, valid bool) {
-	if !strings.HasPrefix(id, "ov:") {
-		return "", false, false
-	}
-	rest := strings.TrimPrefix(id, "ov:")
-	if rest == "" {
-		return "", false, false
-	}
-	parts := strings.Split(rest, ":")
-	switch len(parts) {
-	case 1:
-		if parts[0] == "" {
-			return "", false, false
-		}
-		return "ov:" + parts[0], false, true
-	case 2:
-		switch parts[0] {
-		case "pattern", "guardrail", "profile", "runbook":
-			if parts[1] == "" {
-				return "", false, false
-			}
-			return "ov:" + parts[1], true, true
-		default:
-			return "", false, false
-		}
-	case 3:
-		if parts[0] == "cat" && parts[1] != "" && parts[2] != "" {
-			return "ov:" + parts[2], true, true
-		}
-		return "", false, false
-	default:
-		return "", false, false
-	}
-}
-
-func resolveOverviewMergedInto(ovSt *store.State, s *overview.State, p *overview.Pattern) string {
-	if p == nil {
-		return ""
-	}
-	const prefix = "merged into "
-	reason := strings.TrimSpace(p.Reason)
-	if !strings.HasPrefix(reason, prefix) {
-		return ""
-	}
-	cur := strings.TrimSpace(strings.TrimPrefix(reason, prefix))
-	if cur == "" {
-		return ""
-	}
-	for hop := 0; hop < 5 && s != nil; hop++ {
-		next := s.Patterns[cur]
-		if next == nil || next.Lifecycle != overview.Retired {
-			break
-		}
-		nr := strings.TrimSpace(next.Reason)
-		if !strings.HasPrefix(nr, prefix) {
-			break
-		}
-		after := strings.TrimSpace(strings.TrimPrefix(nr, prefix))
-		if after == "" || after == cur {
-			break
-		}
-		cur = after
-	}
-	if s != nil {
-		if target := s.Patterns[cur]; target != nil && target.Used() {
-			if exitID := overview.ExitID(ovSt, target); exitID != "" {
-				return exitID
-			}
-		}
-	}
-	return cur
-}
-
-func liveEntriesByIDs(st *store.State, idLists ...[]string) []*entry.Entry {
-	lookup := store.EntryLookup(st)
-	if lookup == nil {
-		return nil
-	}
-	var out []*entry.Entry
-	seen := map[string]bool{}
-	for _, list := range idLists {
-		for _, id := range list {
-			id = strings.TrimSpace(id)
-			if id == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
-			if e := lookup(id); e != nil && e.Live() {
-				out = append(out, e)
-			}
-		}
-	}
-	return out
 }
 
 // applicabilityMainMatchIndexed is the reading an exit will make: take the
@@ -1010,9 +748,13 @@ func buildApplicabilityBatch(
 			problems = append(problems, name+": "+applicabilityMainPlaceExclusionRefusal)
 			continue
 		}
-		tgt := resolveImportTarget(entryID, st, ovSt, src)
+		tgt := resolveCarrierTarget(entryID, st, ovSt, src)
 		if tgt.refuse != "" {
 			problems = append(problems, name+": "+tgt.refuse)
+			continue
+		}
+		if tgt.mergeChainBroken {
+			problems = append(problems, name+": "+tgt.skipReason+" while resolving merge chain")
 			continue
 		}
 		if tgt.skipReason == "missing" {
