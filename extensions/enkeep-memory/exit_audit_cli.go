@@ -143,7 +143,7 @@ var exitAuditNotSeen = []string{
 	"todo_closed: to-do close days, for lines that end with a to-do",
 	"worker_handoff: what the hub hands a worker",
 	"history_lane_projection: history-lane entries carry no post-hoc applicability corrections and use legacy valid-time projection (tracked separately)",
-	"snapshot_memory_entries_path: offline audit reads state.json and compiles per-turn candidates via CompileResidentWithOptions (which keeps EvidenceIDs/CoveredIDs for backing-entry checks) rather than paging app.memoryPageCtx/HubPageWith on a live snapshot, so it does not cover HubPageWith wire filters (Pageable/idRe/non-active withholding/HubPoolMost), live profile summary, selfcard_atlas W2 surface, or overview_standing=single",
+	"snapshot_memory_entries_path: offline audit reads state.json and compiles per-turn candidates via CompileResidentWithOptions (which keeps EvidenceIDs/CoveredIDs for backing-entry checks) rather than paging app.memoryPageCtx/HubPageWith on a live snapshot, so it does not cover HubPageWith wire filters (Pageable/idRe/non-active withholding/HubPoolMost), live profile summary, the compiled self-card and atlas surface, or overview_standing=single",
 }
 
 // exitAuditNotSeenLineStats is listed when the line formatter's counts are
