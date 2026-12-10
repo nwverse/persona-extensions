@@ -7,7 +7,9 @@ package main
 // purge CLI core then removes. All data is synthetic.
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -644,5 +646,97 @@ func TestHistoryLaneConfigSignatureIncludesMemoryYield(t *testing.T) {
 	hl2.MemoryYieldMiB = 300
 	if historyLaneConfigSignature(hl2) == sig {
 		t.Fatal("changing memory_yield_mib must change the lane config signature")
+	}
+}
+
+// TestRunHistoryRoundLogsDiscoverSummaryWithoutChatIDs verifies that scheduled discovery
+// inside runHistoryRound logs a single-line per-source summary without leaking chat IDs
+// or message text.
+func TestRunHistoryRoundLogsDiscoverSummaryWithoutChatIDs(t *testing.T) {
+	root := t.TempDir()
+	mkChat := func(id, source, day, line string) {
+		dir := filepath.Join(root, "chats", id)
+		if err := os.MkdirAll(filepath.Join(dir, "messages"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		meta := `{"source":"` + source + `","kind":"dm","name":"Synthetic ` + id + `","messages":1,"last_at":"` + day + `T09:00:00Z"}`
+		if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte(meta), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "messages", day+".md"), []byte("- 09:00 Keeper: "+line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkChat("bakery-secret-thread-99", "bakery", "2025-05-10", "Apricot jam jars cooled on the shelf")
+	mkChat("orchard-secret-thread-88", "orchard", "2025-05-11", "Plum baskets stacked by the gate")
+
+	fx, err := kbsrc.LoadFixture(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := curate.Defaults()
+	cfg.HistoryLane.Enabled = true
+	cfg.HistoryLane.Mode = curate.HistoryModeShadow
+	cfg.HistoryLane.HistoryHorizon = "2026-03-01"
+	cfg.HistoryLane.Windows = []string{"00:00-23:59"}
+	pinned := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+
+	a := newApp()
+	a.c = &curate.Curator{Src: fx, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return pinned }}
+	t.Cleanup(a.Close)
+
+	fake := &wiringFakeCaller{}
+	done := make(chan struct{})
+	a.histSeams = &historyRunSeams{
+		Caller:       fake,
+		Sink:         &wiringRecordingSink{},
+		Now:          func() time.Time { return pinned },
+		MemorySample: func() int64 { return 12 },
+		AfterRound: func(_ *history.ExecReport, _ error) {
+			close(done)
+		},
+	}
+
+	var logBuf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&logBuf)
+	restored := false
+	restoreLog := func() {
+		if !restored {
+			log.SetOutput(prevOut)
+			restored = true
+		}
+	}
+	t.Cleanup(restoreLog)
+
+	a.histMu.Lock()
+	a.histRunning = true
+	a.histMu.Unlock()
+	a.runHistoryRound(t.Context(), "2026-12-05")
+	<-done
+	restoreLog()
+
+	var discoverLines []string
+	for _, line := range strings.Split(logBuf.String(), "\n") {
+		if strings.Contains(line, "enkeep-memory history: discover done ") {
+			discoverLines = append(discoverLines, line)
+		}
+	}
+	if len(discoverLines) != 1 {
+		t.Fatalf("expected exactly 1 discovery summary log line, got %d; full log:\n%s", len(discoverLines), logBuf.String())
+	}
+	line := discoverLines[0]
+	wantSub := "by_source=[bakery:checked=1/enq=1/trunc=0,orchard:checked=1/enq=1/trunc=0]"
+	if !strings.Contains(line, wantSub) {
+		t.Fatalf("discovery summary line = %q, missing %q", line, wantSub)
+	}
+	for _, forbidden := range []string{"bakery-secret-thread-99", "orchard-secret-thread-88", "Apricot jam", "Plum baskets"} {
+		if strings.Contains(line, forbidden) {
+			t.Fatalf("discovery summary line leaked %q: %q", forbidden, line)
+		}
 	}
 }

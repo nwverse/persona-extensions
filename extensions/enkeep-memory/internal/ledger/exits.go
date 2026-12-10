@@ -107,6 +107,10 @@ func (s *State) ExportAllWithPolicy(st *store.State, asOfDay string, pol Policy)
 }
 
 func exportFilteredWith(s *State, st *store.State, asOf string, pol Policy, keep func(*LedgerRule) bool) []entry.ResidentLedgerItem {
+	return exportFilteredWithOptions(s, st, asOf, pol, false, keep)
+}
+
+func exportFilteredWithOptions(s *State, st *store.State, asOf string, pol Policy, preserveCoreProfile bool, keep func(*LedgerRule) bool) []entry.ResidentLedgerItem {
 	if s == nil || len(s.Rules) == 0 {
 		return nil
 	}
@@ -116,12 +120,16 @@ func exportFilteredWith(s *State, st *store.State, asOf string, pol Policy, keep
 	}
 	out := make([]entry.ResidentLedgerItem, 0, len(rules))
 	for _, r := range rules {
-		out = append(out, toResidentItemWith(s, st, r, asOf, pol))
+		out = append(out, toResidentItemWithOptions(s, st, r, asOf, pol, preserveCoreProfile))
 	}
 	return out
 }
 
 func toResidentItemWith(s *State, st *store.State, r *LedgerRule, asOfDay string, pol Policy) entry.ResidentLedgerItem {
+	return toResidentItemWithOptions(s, st, r, asOfDay, pol, false)
+}
+
+func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay string, pol Policy, preserveCoreProfile bool) entry.ResidentLedgerItem {
 	compact := strings.TrimSpace(r.CompactText)
 	if compact == "" {
 		if poles := compactPolesText(r.Poles); poles != "" {
@@ -147,11 +155,11 @@ func toResidentItemWith(s *State, st *store.State, r *LedgerRule, asOfDay string
 
 	standingDisqualified := false
 	if r.Status.StandingEligible() {
-		standingDisqualified = !s.StandingQualified(r, st, asOfDay, pol)
+		standingDisqualified = !s.standingQualified(r, st, asOfDay, pol, preserveCoreProfile)
 	} else {
 		standingDisqualified = true
 	}
-	hotEligible := s.HotSlotEligible(r, st, asOfDay, pol)
+	hotEligible := s.hotSlotEligible(r, st, asOfDay, pol, preserveCoreProfile)
 
 	return entry.ResidentLedgerItem{
 		ID:                   r.ID,
@@ -182,7 +190,7 @@ func toResidentItemWith(s *State, st *store.State, r *LedgerRule, asOfDay string
 		PermissionPolarity:   EffectivePermissionPolarity(r),
 		SupersedesRuleID:     r.SupersedesRuleID,
 		DemotedByConflict:    IsSupersededByLiveRule(s, r.ID),
-		MemoryClassV06:       string(RuleMemoryClassV06(r, st)),
+		MemoryClassV06:       string(ruleMemoryClassV06(r, st, preserveCoreProfile)),
 	}
 }
 

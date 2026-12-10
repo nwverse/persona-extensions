@@ -92,6 +92,17 @@ type compiler struct {
 	madeTexts map[string][]string
 	// claimsSrc caches the lookup-equipped ClaimsSource for this compile pass when active.
 	claimsSrc *exitline.ClaimsSource
+	// claimsCache caches per-entry resolved reading and session-independent precheck
+	// across all exit files and project aliases in one single-threaded compile/preview pass.
+	claimsCache map[*entry.Entry]compilerClaimsEntry
+}
+
+type compilerClaimsEntry struct {
+	rr         exitline.ResolvedReading
+	preChecked bool
+	preToday   string
+	preBlocked bool
+	preReason  string
 }
 
 func (c *compiler) claimsActive() bool {
@@ -106,10 +117,23 @@ func (c *compiler) claimsSource() *exitline.ClaimsSource {
 		return c.claimsSrc
 	}
 	src := c.o.ClaimsSource.WithLookup(store.EntryLookup(c.st))
-	if src != nil && len(src.KnownProjects) == 0 && len(c.o.Projects) > 0 {
-		cp := *src
-		cp.KnownProjects = settle.KnownProjectsFromKB(c.o.Projects)
-		src = &cp
+	if src != nil {
+		needKP := len(src.KnownProjects) == 0 && len(c.o.Projects) > 0
+		needKPSet := (needKP || len(src.KnownProjects) > 0) && !src.KnownProjectSet.ValidFor(src.KnownProjects)
+		needMSSet := len(src.MainSpaceNames) > 0 && !src.MainSpaceNameSet.ValidFor(src.MainSpaceNames)
+		if needKP || needKPSet || needMSSet {
+			cp := *src
+			if needKP {
+				cp.KnownProjects = settle.KnownProjectsFromKB(c.o.Projects)
+			}
+			if len(cp.KnownProjects) > 0 && !cp.KnownProjectSet.ValidFor(cp.KnownProjects) {
+				cp.KnownProjectSet = settle.BindKnownProjectSet(cp.KnownProjects)
+			}
+			if len(cp.MainSpaceNames) > 0 && !cp.MainSpaceNameSet.ValidFor(cp.MainSpaceNames) {
+				cp.MainSpaceNameSet = settle.BindMainSpaceNameSet(cp.MainSpaceNames)
+			}
+			src = &cp
+		}
 	}
 	c.claimsSrc = src
 	return src
@@ -119,12 +143,32 @@ func (c *compiler) claimsToday() string {
 	return c.now().In(c.loc()).Format("2006-01-02")
 }
 
+func (c *compiler) claimsEntryPrechecked(e *entry.Entry, today string) compilerClaimsEntry {
+	if c.claimsCache == nil {
+		c.claimsCache = make(map[*entry.Entry]compilerClaimsEntry, 256)
+	}
+	ce, ok := c.claimsCache[e]
+	if !ok {
+		ce.rr = exitline.ReadingFromEntriesResolved(c.claimsSource(), e.ID, []*entry.Entry{e}, c.o.ClaimsBase)
+	}
+	if !ce.preChecked || ce.preToday != today {
+		ce.preBlocked, ce.preReason = settle.ExportPrecheckReading(ce.rr.Reading, ce.rr.Corrections, today)
+		ce.preChecked = true
+		ce.preToday = today
+		c.claimsCache[e] = ce
+	}
+	return ce
+}
+
 func (c *compiler) claimsAllowsSession(e *entry.Entry, sess settle.SessionFacts) bool {
 	if !c.claimsActive() || e == nil {
 		return true
 	}
-	rr := exitline.ReadingFromEntriesResolved(c.claimsSource(), e.ID, []*entry.Entry{e}, c.o.ClaimsBase)
-	ok, _ := settle.ExportAllowsReadingAtSession(rr.Reading, rr.Corrections, sess)
+	ce := c.claimsEntryPrechecked(e, sess.Now)
+	if ce.preBlocked {
+		return false
+	}
+	ok, _ := settle.ExportAllowsReadingAtSessionPrechecked(ce.rr.Reading, ce.rr.Corrections, sess)
 	return ok
 }
 
@@ -154,8 +198,12 @@ func (c *compiler) claimsAllowsProject(e *entry.Entry, r projRef) bool {
 	if !c.claimsActive() || e == nil {
 		return true
 	}
-	rr := exitline.ReadingFromEntriesResolved(c.claimsSource(), e.ID, []*entry.Entry{e}, c.o.ClaimsBase)
 	today := c.claimsToday()
+	ce := c.claimsEntryPrechecked(e, today)
+	if ce.preBlocked {
+		return false
+	}
+	rr := ce.rr
 	seen := map[string]bool{}
 	var names []string
 	for _, raw := range append([]string{r.slug, r.name}, r.aliases...) {
@@ -167,7 +215,7 @@ func (c *compiler) claimsAllowsProject(e *entry.Entry, r projRef) bool {
 		names = append(names, n)
 	}
 	if len(names) == 0 {
-		ok, _ := settle.ExportAllowsReadingAtSession(rr.Reading, rr.Corrections, settle.SessionFacts{
+		ok, _ := settle.ExportAllowsReadingAtSessionPrechecked(rr.Reading, rr.Corrections, settle.SessionFacts{
 			Place: settle.Place{System: settle.SystemPersona},
 			Now:   today,
 		})
@@ -182,7 +230,7 @@ func (c *compiler) claimsAllowsProject(e *entry.Entry, r projRef) bool {
 			Place: settle.Place{System: settle.SystemPersona, Project: name},
 			Now:   today,
 		}
-		ok, reason := settle.ExportAllowsReadingAtSession(rr.Reading, rr.Corrections, sess)
+		ok, reason := settle.ExportAllowsReadingAtSessionPrechecked(rr.Reading, rr.Corrections, sess)
 		if ok {
 			anyAllowed = true
 			continue

@@ -237,3 +237,75 @@ func TestHighLeverageTier2ConfirmationsAndBatchAccept(t *testing.T) {
 	}
 	_ = store.Proposal{}
 }
+
+func TestRecordLedgerObservations_IgnoresRejectedFieldWithoutCorrectionType(t *testing.T) {
+	c, _ := newCurator(t, nil, "review")
+	c.St.Lock()
+	eRej := &entry.Entry{
+		ID:       "e-daily-rej",
+		Facet:    entry.Interaction,
+		Grain:    entry.Action,
+		Type:     "rule",
+		Text:     "Always dust flour off baking stones before preheating",
+		Rejected: "preheat dusty baking stones without brushing",
+		Status:   entry.Stable,
+		Origin:   entry.Behavior,
+		Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+		First:    "2026-11-10",
+		Last:     "2026-11-10",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant,
+			Ref:    "chats/bakery-1",
+			Day:    "2026-11-10",
+			Role:   "user",
+			Who:    entry.WhoSelf,
+			Quote:  "Dust flour off baking stones before preheating",
+		}},
+	}
+	eCorr := &entry.Entry{
+		ID:     "e-daily-corr",
+		Facet:  entry.Interaction,
+		Grain:  entry.Action,
+		Type:   "correction",
+		Text:   "Never stack warm sourdough loaves inside sealed tins",
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		First:  "2026-11-10",
+		Last:   "2026-11-10",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant,
+			Ref:    "chats/bakery-1",
+			Day:    "2026-11-10",
+			Role:   "user",
+			Who:    entry.WhoSelf,
+			Quote:  "Do not stack warm loaves in sealed tins",
+		}},
+	}
+	c.St.S.Entries[eRej.ID] = eRej
+	c.St.S.Entries[eCorr.ID] = eCorr
+
+	c.recordLedgerObservations(
+		&Unit{Ref: "chats/bakery-1", Day: "2026-11-10"},
+		nil,
+		nil,
+		map[string]bool{eRej.ID: true, eCorr.ID: true},
+		newRunT(),
+	)
+	refRej := c.St.S.Entries[eRej.ID].LedgerRef
+	refCorr := c.St.S.Entries[eCorr.ID].LedgerRef
+	c.St.Unlock()
+
+	ls, err := ledger.LoadState(c.St.Dir)
+	if err != nil {
+		t.Fatalf("load ledger: %v", err)
+	}
+	rRej := ls.Resolve(refRej)
+	if rRej == nil || rRej.ViolationCount != 0 || rRej.EvidenceCount != 1 {
+		t.Fatalf("non-correction daily observation with Rejected counted as violation: %+v", rRej)
+	}
+	rCorr := ls.Resolve(refCorr)
+	if rCorr == nil || rCorr.ViolationCount != 1 {
+		t.Fatalf("explicit correction daily observation did not record violation: %+v", rCorr)
+	}
+}

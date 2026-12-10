@@ -716,8 +716,19 @@ func EffectivePermissionPolarity(r *LedgerRule) string {
 	return ""
 }
 
-// RuleMemoryClassV06 resolves the v0.6 memory class of r using its backing entries when available or its text/kind.
+// RuleMemoryClassV06 resolves the memory class of r using its backing entries when available or its text/kind.
 func RuleMemoryClassV06(r *LedgerRule, st *store.State) entry.MemoryClass {
+	return ruleMemoryClassV06(r, st, false)
+}
+
+// RuleMemoryClassV06PreservingCoreProfile resolves the memory class of r like
+// RuleMemoryClassV06 while preserving entry.ClassCoreProfile when all backing
+// entries classify as core_profile instead of falling through to ClassEphemeral.
+func RuleMemoryClassV06PreservingCoreProfile(r *LedgerRule, st *store.State) entry.MemoryClass {
+	return ruleMemoryClassV06(r, st, true)
+}
+
+func ruleMemoryClassV06(r *LedgerRule, st *store.State, preserveCoreProfile bool) entry.MemoryClass {
 	if r == nil {
 		return ""
 	}
@@ -731,7 +742,7 @@ func RuleMemoryClassV06(r *LedgerRule, st *store.State) entry.MemoryClass {
 	if st != nil {
 		bks := backingEntriesForRule(r, st)
 		if len(bks) > 0 {
-			var sawUniversal, sawWorkflow, sawPrinciple, sawEnv bool
+			var sawUniversal, sawWorkflow, sawPrinciple, sawCoreProfile, sawEnv bool
 			for _, e := range bks {
 				switch entry.ClassifyMemoryClassV06(e) {
 				case entry.ClassUniversalContract:
@@ -740,6 +751,10 @@ func RuleMemoryClassV06(r *LedgerRule, st *store.State) entry.MemoryClass {
 					sawWorkflow = true
 				case entry.ClassPrinciple:
 					sawPrinciple = true
+				case entry.ClassCoreProfile:
+					if preserveCoreProfile {
+						sawCoreProfile = true
+					}
 				case entry.ClassEnvProcedure, entry.ClassOpsRunbook:
 					sawEnv = true
 				}
@@ -751,6 +766,8 @@ func RuleMemoryClassV06(r *LedgerRule, st *store.State) entry.MemoryClass {
 				return entry.ClassWorkflowPolicy
 			case sawPrinciple:
 				return entry.ClassPrinciple
+			case sawCoreProfile:
+				return entry.ClassCoreProfile
 			case sawEnv:
 				return entry.ClassEnvProcedure
 			default:
@@ -930,7 +947,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 		if root.Status == entry.Stable {
 			p.StableBacking = true
 		}
-		if strings.EqualFold(root.Type, "correction") || strings.TrimSpace(root.Rejected) != "" {
+		if strings.EqualFold(root.Type, "correction") {
 			p.HighStart = true
 		}
 		for _, item := range expandEntryForHydration(st, root) {
@@ -975,7 +992,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 					if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
 						p.QuoteIDs = addUnique(p.QuoteIDs, qid)
 					}
-					if ev.Authority == entry.AuthDirectSelfCorrection {
+					if ev.Authority == entry.AuthDirectSelfCorrection && strings.EqualFold(item.Type, "correction") {
 						p.HighStart = true
 					}
 				}
@@ -1108,6 +1125,10 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 //     but grant_or_relax is STILL blocked from Band 0 auto-admission!)
 //   - env_procedure / ephemeral classification & non-global scope
 func (s *State) IsRuleBlockedBySafetyGates(r *LedgerRule, st *store.State) (bool, string) {
+	return s.isRuleBlockedBySafetyGates(r, st, false)
+}
+
+func (s *State) isRuleBlockedBySafetyGates(r *LedgerRule, st *store.State, preserveCoreProfile bool) (bool, string) {
 	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
 		return true, "inactive"
 	}
@@ -1155,7 +1176,7 @@ func (s *State) IsRuleBlockedBySafetyGates(r *LedgerRule, st *store.State) (bool
 		return true, "non_global_scope"
 	}
 	if !r.GuardrailExempt && !IsUserOrSeedConfirmed(r) {
-		mc := RuleMemoryClassV06(r, st)
+		mc := ruleMemoryClassV06(r, st, preserveCoreProfile)
 		if mc == entry.ClassEnvProcedure || mc == entry.ClassOpsRunbook || mc == entry.ClassEphemeral {
 			return true, string(mc)
 		}
@@ -1171,14 +1192,18 @@ func (s *State) IsRuleBlockedBySafetyGates(r *LedgerRule, st *store.State) (bool
 //
 // Confidence / RankScore is NEVER an admission channel; single-day promotion is strictly 0 by construction.
 func (s *State) MeetsSchemeA(r *LedgerRule, st *store.State, asOfDay string) (bool, *PromotionBasis, string) {
+	return s.meetsSchemeA(r, st, asOfDay, false)
+}
+
+func (s *State) meetsSchemeA(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool) (bool, *PromotionBasis, string) {
 	if UsesV07Provenance(r) {
 		// v0.7: rules handed over by the overview or re-bound from an abstract entry count same-source leaf evidence.
-		return s.MeetsSchemeAV07(r, st, asOfDay)
+		return s.meetsSchemeAV07(r, st, asOfDay, preserveCoreProfile)
 	}
-	if blocked, reason := s.IsRuleBlockedBySafetyGates(r, st); blocked {
+	if blocked, reason := s.isRuleBlockedBySafetyGates(r, st, preserveCoreProfile); blocked {
 		return false, nil, reason
 	}
-	mc := RuleMemoryClassV06(r, st)
+	mc := ruleMemoryClassV06(r, st, preserveCoreProfile)
 	cb := s.CircuitBreakerFor(mc, r.Origin, asOfDay)
 	minWeeks := SchemeAMinISOWeeks + cb.ISOWeeksBoost
 	minScenes := SchemeAMinSceneTypes + cb.SceneTypesBoost
@@ -1194,8 +1219,9 @@ func (s *State) MeetsSchemeA(r *LedgerRule, st *store.State, asOfDay string) (bo
 		return false, nil, fmt.Sprintf("scene_types_%d_below_%d", len(prov.SceneTypes), minScenes)
 	}
 
-	// Enforce 60-day quiet decay for workflow_policy.
-	if mc == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
+	// Enforce 60-day quiet decay for workflow_policy under legacy allocation;
+	// applicability profile removes category-based quiet decay in favor of valid-time readings.
+	if !preserveCoreProfile && mc == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
 		if age, ok := entry.AgeDays(prov.LatestActivityDay, asOfDay); ok && age >= WorkflowPolicyReviewDays {
 			return false, nil, "workflow_policy_expired"
 		}
@@ -1220,6 +1246,10 @@ func (s *State) MeetsSchemeA(r *LedgerRule, st *store.State, asOfDay string) (bo
 //   - Legacy StatusActive / evidence_auto rules MUST satisfy MeetsSchemeA (otherwise they remain StatusActive
 //     in recall and hot-slot layers, but are excluded from permanent standing).
 func (s *State) StandingQualified(r *LedgerRule, st *store.State, asOfDay string, pol Policy) bool {
+	return s.standingQualified(r, st, asOfDay, pol, false)
+}
+
+func (s *State) standingQualified(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool) bool {
 	if r == nil || r.MergedInto != "" || !r.Status.StandingEligible() {
 		return false
 	}
@@ -1231,7 +1261,7 @@ func (s *State) StandingQualified(r *LedgerRule, st *store.State, asOfDay string
 	}
 	// Shadow mode blocks newly auto-promoted rules from standing; legacy evidence_auto rules
 	// failing MeetsSchemeA are also excluded below.
-	ok, _, _ := s.MeetsSchemeA(r, st, asOfDay)
+	ok, _, _ := s.meetsSchemeA(r, st, asOfDay, preserveCoreProfile)
 	if !ok {
 		return false
 	}
@@ -1279,6 +1309,10 @@ func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
 //   - Triggered by either a high-start user correction (Day-1 immediate protection!) or an active rule with
 //     RecentViol14d >= 2.
 func (s *State) HotSlotEligible(r *LedgerRule, st *store.State, asOfDay string, pol Policy) bool {
+	return s.hotSlotEligible(r, st, asOfDay, pol, false)
+}
+
+func (s *State) hotSlotEligible(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool) bool {
 	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
 		return false
 	}
@@ -1286,13 +1320,17 @@ func (s *State) HotSlotEligible(r *LedgerRule, st *store.State, asOfDay string, 
 	if pol.IsShadow() && !IsUserOrSeedConfirmed(r) {
 		return false
 	}
-	return s.hotSlotCandidateCore(r, st, asOfDay)
+	return s.hotSlotCandidateCoreWith(r, st, asOfDay, preserveCoreProfile)
 }
 
 // hotSlotCandidateCore evaluates the safety gates and 7-day TTL independent of shadow mode (used both for
 // live HotSlotEligible and for computing ShadowPromotionManifest.HotSlotCandidates).
 func (s *State) hotSlotCandidateCore(r *LedgerRule, st *store.State, asOfDay string) bool {
-	if blocked, _ := s.IsRuleBlockedBySafetyGates(r, st); blocked {
+	return s.hotSlotCandidateCoreWith(r, st, asOfDay, false)
+}
+
+func (s *State) hotSlotCandidateCoreWith(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool) bool {
+	if blocked, _ := s.isRuleBlockedBySafetyGates(r, st, preserveCoreProfile); blocked {
 		return false
 	}
 	// Band 0 secondary gate for non-user/seed-confirmed ledger rules:
@@ -1577,17 +1615,17 @@ func sortAutoPromotionRules(rules []*LedgerRule) {
 //   - In shadow mode (the default): performs ZERO status mutations (blocks standing auto-promotion, [硬]
 //     escalation, and Band 0 hot-slot admission);
 //   - In active mode: promotes qualifying proposed rules to StatusActive (ConfirmedBy="evidence_auto",
-//     PromotionBasis=1107_strict) and promotes violation-eligible active rules to StatusHard
-//     (HardReason=HardViolationPromoted) ONLY when they also satisfy MeetsSchemeA or IsUserOrSeedConfirmed and were
-//     already StatusActive when the pass began (one tier per pass; shadow and active list the same escalations).
+//     PromotionBasis=1107_strict); violation-threshold candidates are recorded only as shadow
+//     HardCandidates and are never escalated to StatusHard automatically.
 func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Policy) *ShadowPromotionManifest {
 	m, _, _ := s.EvaluateAutoPromotionsBounded(st, asOfDay, pol, 0, 0)
 	return m
 }
 
-// EvaluateAutoPromotionsBounded runs the promotion and escalation pass with optional per-pass caps
-// (maxTotal <= 0 means unbounded total promotions; maxHard <= 0 means unbounded hard escalations
-// within maxTotal). It returns the complete manifest, the number of rules promoted in this pass,
+// EvaluateAutoPromotionsBounded runs the promotion pass with optional per-pass caps
+// (maxTotal <= 0 means unbounded total promotions). maxHard is retained for call-site
+// compatibility; automatic hard escalation is disabled, so it does not cap shadow diagnostics.
+// It returns the complete manifest, the number of rules promoted in this pass,
 // and the number of eligible rules deferred to a later pass due to the caps.
 func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, pol Policy, maxTotal, maxHard int) (*ShadowPromotionManifest, int, int) {
 	pol = pol.Normalized()
@@ -1612,13 +1650,12 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 	}
 	sortAutoPromotionRules(candidates)
 
+	_ = maxHard // Retained in the signature for call-site compatibility; automatic hard escalation is disabled.
 	promotedTotal := 0
-	promotedHard := 0
 	deferred := 0
 	for _, r := range candidates {
-		// One tier per pass: only a rule that was already StatusActive when the pass began may escalate to [硬].
-		// A rule promoted in this pass waits for a later pass, so active mode never jumps proposed -> hard
-		// in one evaluation and the shadow manifest lists exactly the [硬] escalations active mode would apply.
+		// One tier per pass: only a rule that was already StatusActive when the pass began is evaluated
+		// for Tier 3 shadow diagnostics, keeping active and shadow manifests aligned.
 		startedActive := r.Status == StatusActive
 		if r.Status == StatusProposed {
 			// Tier 1: Band 0 hot-slot candidate check (passes safety gates & 7-day TTL).
@@ -1664,27 +1701,13 @@ func (s *State) EvaluateAutoPromotionsBounded(st *store.State, asOfDay string, p
 				manifest.LegacyNonQualifying = append(manifest.LegacyNonQualifying,
 					makeShadowCandidate(s, r, st, asOf, "legacy_active_non_qualifying", reason, true))
 			}
-			// Tier 3: Empirical violation escalation to [硬] (must satisfy MeetsSchemeA or user/seed confirmation).
+			// Tier 3: Empirical violation threshold check recorded as shadow diagnostics only;
+			// automatic violation-count escalation to StatusHard is disabled.
 			if MeetsHardViolationThreshold(r, asOf) {
 				blocked, blockReason := s.IsRuleBlockedBySafetyGates(r, st)
 				if !blocked && (userOrSeed || meetsA) {
 					manifest.HardCandidates = append(manifest.HardCandidates,
 						makeShadowCandidate(s, r, st, asOf, "standing_hard", "", false))
-					if pol.IsActive() {
-						totalOK := maxTotal <= 0 || promotedTotal < maxTotal
-						hardOK := maxHard <= 0 || promotedHard < maxHard
-						if totalOK && hardOK {
-							r.Status = StatusHard
-							r.HardReason = HardViolationPromoted
-							if r.ConfirmedAt == "" {
-								r.ConfirmedAt = asOf
-							}
-							promotedTotal++
-							promotedHard++
-						} else {
-							deferred++
-						}
-					}
 				} else {
 					why := blockReason
 					if why == "" {

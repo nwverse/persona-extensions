@@ -1,5 +1,45 @@
 # enkeep-memory changelog
 
+## 0.7.39
+
+- **Make historical discovery fair across sources and reliable for incremental and interrupted scans.**
+  - **Raw-count early stop**: day fingerprints record the raw `kb.day` message count, including empty-text entries, and incremental early-stop compares that delta with metadata message growth. Early-stop additionally requires a previous full-chain raw-total/metadata match; legacy watermarks remain unreconciled until a full walk succeeds, `scan_raw_messages` preserves the total across resumed walks, and summaries report `early_stopped`, `delta_mismatch`, and `early_stop_unreconciled`. Legacy unchanged days whose raw and line counts differ refill the raw count and disable early-stop for that walk.
+  - **Fair byte slicing**: the remaining read-byte budget is shared across waiting sources and chats just like the day budget, so one byte-heavy chat cannot consume the round before other sources are visited.
+  - **Overdue reconciliation**: chats outside their daily hash bucket enter the full-chain tier only after at least two full reconciliation intervals, preserving bucket spread through the first interval; summaries report `full_due` and `full_done` with their per-pass and completed-full-scan semantics documented.
+  - **Cancellation progress**: cancellation saves completed watermarks and resume checkpoints before returning and compacts consumed dirty hints only after that save succeeds.
+  - **Regression coverage**: synthetic tests cover full-count mismatches and resume persistence, deleted days before the watermark, a crash continuation that did write its fingerprint and queue replacement, byte-heavy chats, and full-reconcile bucket distribution.
+  - **Safe source labels**: summary source keys are limited to a short lowercase alphanumeric, dot, underscore, and dash alphabet; other values are grouped as `other`.
+  - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
+## 0.7.38
+
+- Reword daily extraction rule headings without changing the rules; the prompt version advances to `daily/23`. Days already in the rerun plan are read once more with this version, and no additional days are queued automatically.
+- Reword an offline audit coverage note. The corresponding line in audit output is no longer byte-identical to earlier releases, and the pinned legacy output is updated accordingly.
+- Use behavior-based names for tests and behavior descriptions in failure diagnostics for the self-card surface and owner-mention paths.
+
+## 0.7.37
+
+- Comments and report labels now describe runtime behavior.
+
+## 0.7.36
+
+- **Stop automatic violation-count hard escalation, narrow correction detection to explicit correction entries, and restrict automatic permission-polarity relaxation.**
+  - Violation thresholds continue to be recorded and surfaced as hard-promotion proposals and shadow candidates, but no automatic path changes an active rule to hard; overview contracts require both cue evidence and user ownership or confirmation.
+  - Entries that only carry a rejected field no longer count as corrections or violations, and self-correction authority alone, including authority recorded from fast-path cue words, does not enable day-one protection unless the entry type is `correction`.
+  - A grant-or-relax observation or model hint is not adopted when the existing polarity or the rule text is restrict-or-verify; other hints retain prior behavior, and deterministic entry-derived polarity still fills an unset rule during hydration. Persisted hot-rule violation counters and cold-tier summary fields written by older versions are not rewritten.
+  - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
+## 0.7.35
+
+- **Add the `applicability` per-turn standing profile (`standing_profile=applicability`) with a 32768-byte ceiling, three-tier evidence-ordered yielding into entity recall, unified line formatting without condition truncation, monotonic wire rank alignment, and offline ceiling mismatch guard.**
+  - Add `StandingProfileApplicability` (`"applicability"`) and `ApplicabilityMaxResidentBytes` (`32768`) in `internal/memsrc` (`applicability_standing.go`, `resident.go`, `trace.go`, `memsrc.go`, `unified_line.go`) while keeping defaults (`standing_profile=legacy`, `resident_bytes=1400`, legacy clamping at `16384`) and default legacy outputs byte-for-byte unchanged (pinned by previous-release test literals for `memory.entries`, compiled standing candidates and their trace, `exits.Preview` files, and `exit-audit -list legacy`, for both `claims_read=off` and `claims_read=on` with `wire_applicability=false`). Note on non-production recall filtering: `claimsRecallAllowBacking` (`internal/memsrc/unified_line.go`) now also applies when `UnifiedLine=true` is explicitly enabled alongside `claims_read=on` and `wire_applicability=false`; production `legacy` keeps `UnifiedLine=false` and is unaffected. Mark `core15` deprecated in manifest description and documentation while keeping it intact for compatibility.
+  - Under `applicability`, select per-turn standing entries by applicability triple (`where`, `who`, `when`) and complete conditions through unified line formatting (`UnifiedLine=true`, `MaxBytes=MaxText`, never truncating body, situations, exceptions, poles, or active `applicability-pairs.jsonl` side-by-side notes; suppressing duplicate unstated citation tails on the wire when hub rendering is active). Preserve all hard safety gates (tombstones, rulebook dedup, ephemeral/incident shells, reporting scripts, sensitive categories and sensitive portrait dimensions, person portraits, ops runbooks, hypothesis seeds, unconfirmed `grant_or_relax` polarity) while removing legacy four-band percentage slicing, fixed item caps, and category-based quiet decay.
+  - Evict whole lines from the weakest evidence tier first when over budget (`primarily_elsewhere` → `no_evidence_here` [external-system origins before same-system or unlocated origins] → `evidence_here`, including basic identity, pinned entries, and confirmed/exempt guardrails without subordinate place confinement), assign strictly descending wire `rank` values (`990` downward) and matching send order so hub-side tail skips also drop weakest tiers first, and preserve yielded entries in `memory.entries` as non-standing recall (`standing: false`) with their `subjects` (including project slugs and `scope:project:<slug>`) intact. Declare fixed `standing_bytes=32768` on `memory.entries` while `resident_bytes` (up to `32768`, hot-reloaded via `UpdateConfig`) controls compiled size and reserves `32768 - resident_bytes` headroom for hub-rendered citation tails; log deduplicated warnings when `applicability` runs with `claims_read != on` (including unreadable correction-log downgrade) or default `resident_bytes <= 1400`.
+  - Retain non-sensitive confirmed personal details in standing until non-main entity recall is verified (`NonMainEntityRecallVerified=false` by default; basic identity always remains standing).
+  - Fix ledger rules backed solely by `core_profile` entries falling through to `ephemeral` (`internal/ledger/v06_engine.go`, `v07_provenance.go`, `exits.go`, `unified_line.go`) and disable `workflow_policy` quiet decay when `PreserveCoreProfileClass` is enabled under `applicability`, leaving `legacy` byte-identical.
+  - Extend `exit-audit` (`internal/exitaudit/exitaudit.go`, `exit_audit_cli.go`), `exits`, and `review-bundle` (`exits_cli.go`) to support `-list applicability` and budgets up to `32768`. Report `per_turn.yielded_by_tier`, `per_turn.budget_skipped`, and top-level `line_over_budget` (omitted when zero) separately, failing non-zero (`per_turn_budget_skipped`) whenever `-resident-bytes` is smaller than actual compiled applicability output; document the mandatory hub-first switch order and two-step rollback (reset both `standing_profile` and `resident_bytes`) in `docs/extensions/enkeep-memory.md` and `persona-extension.json`. Prompt versions, ruleset versions, `sdk/`, and the root marketplace catalog are unchanged.
+  - Speed up reading under `claims_read=on` without changing any output: `settle.BoundStringSet` binds the normalized known-project and main-space lookup sets to the exact slice they were built from (replacing the slice invalidates the set, and readers rebuild locally without writing back), the exit compiler reuses one resolved reading and session-independent precheck per entry within a compile pass, and supersession and effective valid-time scans return early when no group can trigger them.
+
 ## 0.7.34
 
 - **Carrier target resolution and explicit whole-system exclusions in `applicability-import` and `exit-audit`.**

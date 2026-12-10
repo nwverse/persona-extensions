@@ -529,7 +529,7 @@ class CiScriptSelectionTests(unittest.TestCase):
         self.assertIn("<-C> <tools> <test> <-race>", go)
         self.assertIn("<-C> <extensions/alpha> <mod> <tidy> <-diff>", go)
         self.assertIn("<-C> <extensions/alpha> <vet> <./...>", go)
-        self.assertIn("<-C> <extensions/alpha> <test> <-race> <./...>", go)
+        self.assertIn("<-C> <extensions/alpha> <test> <-race> <-timeout=20m> <./...>", go)
         for excluded in ("extensions/beta", "enkeep-memory", "pluginkit", "sdk/go"):
             self.assertNotIn(excluded, go)
 

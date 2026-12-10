@@ -1024,7 +1024,12 @@ func (c *Curator) cardInputWithClaims(today string, audit *people.ClaimsFilterAu
 	}
 	src := BuildClaimsSource(s, ClaimsReadOn, loaded, corrIdx, true, nil, nil)
 	in.ClaimsSource = src
-	in.ClaimsBase = settle.ClaimsContext{KnownProjects: src.KnownProjects, MainSpaceNames: src.MainSpaceNames}
+	in.ClaimsBase = settle.ClaimsContext{
+		KnownProjects:    src.KnownProjects,
+		KnownProjectSet:  src.KnownProjectSet,
+		MainSpaceNames:   src.MainSpaceNames,
+		MainSpaceNameSet: src.MainSpaceNameSet,
+	}
 	in.ClaimsAudit = audit
 	return in, true
 }

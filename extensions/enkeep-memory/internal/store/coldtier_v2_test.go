@@ -324,3 +324,156 @@ func TestColdTierOpensV1ManifestCleanly(t *testing.T) {
 		t.Fatal("expected Open to reject cold manifest version 3")
 	}
 }
+
+func TestMemberSummary_IgnoresRejectedFieldWithoutCorrectionType(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	defer st.Unlock()
+
+	st.S.ActiveDays = []string{"2026-09-01", coldAsOf}
+	coldRej := &entry.Entry{
+		ID:       "e-cold-rej-only",
+		Facet:    entry.Interaction,
+		Grain:    entry.Action,
+		Type:     "rule",
+		Status:   entry.Dormant,
+		Origin:   entry.Behavior,
+		Text:     "Always pre-warm ceramic bowls before pouring glaze",
+		Rejected: "pour glaze into cold ceramic bowls",
+		First:    "2026-09-05",
+		Last:     "2026-09-05",
+		Updated:  "2026-09-05T00:00:00Z",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant,
+			Ref:    "chats/pottery-1",
+			Day:    "2026-09-05",
+			N:      1,
+			Role:   "user",
+			Who:    entry.WhoSelf,
+			Quote:  "pre-warm ceramic bowls before glazing",
+		}},
+	}
+	coldCorr := &entry.Entry{
+		ID:      "e-cold-corr",
+		Facet:   entry.Interaction,
+		Grain:   entry.Action,
+		Type:    "correction",
+		Status:  entry.Dormant,
+		Origin:  entry.Behavior,
+		Text:    "Never leave clay trimmings dry on the wheel head",
+		First:   "2026-09-06",
+		Last:    "2026-09-06",
+		Updated: "2026-09-06T00:00:00Z",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant,
+			Ref:    "chats/pottery-2",
+			Day:    "2026-09-06",
+			N:      1,
+			Role:   "user",
+			Who:    entry.WhoSelf,
+			Quote:  "you left dry clay trimmings on the wheel again",
+		}},
+	}
+	cls := &entry.Entry{
+		ID:      "e-cls-pottery",
+		Facet:   entry.Interaction,
+		Grain:   entry.Class,
+		Type:    "rule",
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Text:    "Pottery wheel preparation habits",
+		Members: []string{coldRej.ID, coldCorr.ID},
+		First:   "2026-09-05",
+		Last:    coldAsOf,
+		Updated: coldAsOf + "T00:00:00Z",
+	}
+	st.S.Entries[coldRej.ID] = coldRej
+	st.S.Entries[coldCorr.ID] = coldCorr
+	st.S.Entries[cls.ID] = cls
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Retier(coldAsOf); err != nil {
+		t.Fatal(err)
+	}
+
+	hotCls := st.S.Entries[cls.ID]
+	if hotCls == nil || hotCls.MemberSummary == nil || hotCls.MemberSummary.Overview == nil || hotCls.MemberSummary.Ledger == nil {
+		t.Fatalf("expected materialized MemberSummary on hot class, got %+v", hotCls)
+	}
+	if want := []string{"2026-09-06"}; !slices.Equal(hotCls.MemberSummary.Overview.CorrDays, want) {
+		t.Fatalf("Overview.CorrDays = %v, want %v", hotCls.MemberSummary.Overview.CorrDays, want)
+	}
+	if want := []string{"chats/pottery-2@2026-09-06"}; !slices.Equal(hotCls.MemberSummary.Overview.CorrRefs, want) {
+		t.Fatalf("Overview.CorrRefs = %v, want %v", hotCls.MemberSummary.Overview.CorrRefs, want)
+	}
+	leafCorr := map[string]bool{}
+	for _, lf := range hotCls.MemberSummary.Ledger.Leaves {
+		leafCorr[lf.LeafID] = lf.IsCorr
+	}
+	if leafCorr[coldRej.ID] {
+		t.Fatal("cold leaf with non-correction Type and Rejected field marked IsCorr=true")
+	}
+	if !leafCorr[coldCorr.ID] {
+		t.Fatal("cold leaf with Type=correction must remain IsCorr=true")
+	}
+}
+
+func TestMemberLedgerHydrate_AuthorityAloneDoesNotSetHighStartWithoutCorrectionType(t *testing.T) {
+	cases := []struct {
+		name string
+		typ  string
+		want bool
+	}{
+		{name: "non_correction_with_self_correction_authority", typ: "rule", want: false},
+		{name: "correction_with_self_correction_authority", typ: "correction", want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &entry.Entry{
+				ID:     "e-hydrate-authority",
+				Facet:  entry.Interaction,
+				Grain:  entry.Action,
+				Type:   tc.typ,
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				First:  "2026-09-05",
+				Last:   "2026-09-05",
+				Evidence: []entry.Evidence{{
+					Source:    entry.SrcAssistant,
+					Ref:       "chats/pottery-authority",
+					Day:       "2026-09-05",
+					N:         1,
+					Role:      "user",
+					Who:       entry.WhoSelf,
+					Authority: entry.AuthDirectSelfCorrection,
+					Quote:     "check the glaze bowl before pouring",
+				}},
+			}
+			root := &entry.Entry{
+				ID:      "e-abstract-authority",
+				Facet:   entry.Interaction,
+				Grain:   entry.Abstract,
+				Type:    "rule",
+				Status:  entry.Stable,
+				Origin:  entry.Behavior,
+				Members: []string{m.ID},
+			}
+			entries := map[string]*entry.Entry{m.ID: m, root.ID: root}
+			st := &State{Entries: entries}
+			lg := buildLedgerMemberSummary(st, map[string]bool{}, root, func(id string) *entry.Entry {
+				return entries[id]
+			})
+			if lg == nil || lg.Hydrate == nil {
+				t.Fatalf("expected abstract hydrate summary, got %+v", lg)
+			}
+			if lg.Hydrate.HighStart != tc.want {
+				t.Fatalf("HighStart = %v, want %v for entry type %q", lg.Hydrate.HighStart, tc.want, tc.typ)
+			}
+		})
+	}
+}

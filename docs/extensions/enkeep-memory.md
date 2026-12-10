@@ -233,6 +233,37 @@ new/appended/bootstrap/superseded/enqueued days, bytes read, truncation, repaire
 logs and pending queue depth), which is what the `shadow=true` observation run reconciles
 against the KB day files.
 
+Since 0.7.39, incremental early-stop compares raw `kb.day` message counts, including
+empty-text entries, with the metadata message delta. It also requires the previous
+full-chain walk to have reconciled the accumulated raw day total with the metadata count;
+legacy watermarks without that successful result stay on full-chain walks, and the summary
+reports `early_stop_unreconciled` when this guard blocks an otherwise eligible stop. A
+sustained increase in that counter for one source indicates that the source's metadata
+message-count convention disagrees with the sum of its per-day message counts. The raw
+total used by a resumed full-chain walk persists in the checkpoint. An unchanged day
+from a legacy fingerprint whose raw count differs from its line count refreshes the stored
+raw count and disables early-stop for that walk. The summary also reports `early_stopped`
+and `delta_mismatch`. Remaining day and byte budgets are shared fairly across waiting
+sources and chats.
+
+Full-chain reconciliation admits chats outside their daily hash bucket only after at
+least two full reconciliation intervals. `full_due` is a per-planning-pass count, not a
+unique-chat total: the same chat can be counted in repeated rounds, and resumed or
+truncated full scans are included. `full_done` counts only full-reconcile candidates that
+completed without early-stop, truncation, a missing start, or a chain gap; an incremental
+walk whose delta mismatch still reaches the oldest day refreshes `FullScannedAt` but is not
+counted in `full_done`.
+
+Cancellation saves completed watermarks and resume checkpoints before returning and
+compacts consumed dirty hints only after that save succeeds; a save failure leaves the
+hints pending. Summary source keys are restricted to a short lowercase alphanumeric, dot,
+underscore, and dash alphabet, with other values grouped as `other`. Regression coverage
+includes deleted days before the watermark, a discarded continuation that did write its
+fingerprint and queue replacement before the simulated crash, byte-heavy chats,
+full-count mismatches and resume persistence, and full-reconcile bucket distribution.
+Prompt versions, ruleset versions, ledger schema version, and the manifest settings schema
+are unchanged.
+
 The settings form exposes one nested `history_lane` object (also accepted as the raw
 `history_lane` JSON configuration):
 
@@ -300,7 +331,11 @@ See the extension's [README](../../extensions/enkeep-memory/README.md) for the o
 
 ## Neutral prompt examples
 
-Since 0.7.11, the daily and memory prompts are `daily/22` and `memory/3`: only their example sentences changed, to neutral wording, together with the examples in the tier-2 disambiguation prompt. A day counts as rerun once per prompt version, so days in the rerun plan (the `rerun_range` setting plus days queued with `enkeep_rerun`) are read once more with `daily/22`; with an empty `rerun_range` and nothing queued, no extra days are read. Since 0.7.25, the memory prompt is `memory/4` with refreshed illustrative examples alongside updated examples in the tier-2 disambiguation prompt; prompt rules, `daily/22`, and runtime behavior are unchanged.
+Since 0.7.11, the daily and memory prompts have used neutral example wording (`daily/22` and `memory/3` at that release), together with the examples in the tier-2 disambiguation prompt. A day counts as rerun once per prompt version, so days in the rerun plan (the `rerun_range` setting plus days queued with `enkeep_rerun`) are read once more with the current daily prompt; with an empty `rerun_range` and nothing queued, no extra days are read. Since 0.7.25, the memory prompt is `memory/4` with refreshed illustrative examples alongside updated examples in the tier-2 disambiguation prompt.
+
+## Daily prompt heading wording
+
+Since 0.7.38, the daily prompt is `daily/23`; it only rewords extraction-rule headings without changing the rules. Days already in the rerun plan are read once more with this version under the once-per-version rule, and no additional days are queued automatically.
 
 ## Refusal fallback, live route reload, and forced-rerun backfill
 
@@ -401,3 +436,34 @@ Since 0.7.27, paginated session reads and `signals.Run` reduce multi-page tempor
 
 1. **Bounded cross-page response buffer (`internal/hubapi`)**: `HTTP.items` reuses a single response byte slice across pages whenever the next page fits in the existing capacity (probing one byte on exact-capacity fits) and falls back to `io.ReadAll` otherwise. Retained cross-page buffers are capped at `4 MiB` (`maxReusableResponseBytes`) and released when `HTTP.items` returns; pages whose buffer capacity exceeds `4 MiB` are not retained, and non-paged `HTTP.do` calls delegate directly to `io.ReadAll`.
 2. **Integer-only `signals.Run` diagnostics (`internal/signals`)**: When `Options.Logf` is configured, `signals.Run` emits three integer-only lines (`signals diag gather:`, `signals diag ledger:`, `signals diag dig:`) summarizing session counts, raw HTTP item/page bytes (from `hubapi.ItemsPagedHub`, or `0` when unavailable), folded byte shares, and `VmRSS` / Go heap samples taken only at gather end and dig end. Prompt versions, ruleset versions, manifest settings schema, and the root marketplace catalog are unchanged.
+
+## Applicability-driven per-turn standing profile (`standing_profile=applicability`)
+
+Since 0.7.35, `enkeep-memory` provides the `applicability` option on `standing_profile` (`legacy` | `applicability` | `core15`, default `legacy`, overridable via `ENKEEP_STANDING_PROFILE`, hot-reloaded on `UpdateConfig` alongside `resident_bytes`). The default remains `standing_profile=legacy` and `resident_bytes=1400` (capped at `16384` under `legacy`); when `applicability` is not selected, the default `legacy` outputs stay byte-for-byte identical to the previous release. Test literals captured on the previous release pin, for `claims_read=off` and for `claims_read=on` with `wire_applicability=false`: `memory.entries` through `UpdateConfig` and the page reader, the ids and text of `CompileResidentWithOptions` candidates and its exit trace (compiled from offline extras), static exit files rendered by `exits.Preview` (not the `exits.Compile` write path), and the `exit-audit -list legacy` report. `review-bundle`, `claims_read=shadow`, and `exit-audit` without `-list` are not pinned by those literals. The older `core15` profile is retained for compatibility and marked deprecated in favor of `applicability`.
+
+When `standing_profile=applicability` is selected:
+- **Applicability and complete-condition selection**: Per-turn standing admission is governed by each item's applicability triple (`where`, `who`, `when`), active side-by-side pair notes (`applicability-pairs.jsonl`), and complete conditions via unified line formatting (`UnifiedLine=true`). Hard safety iron laws remain enforced (lineage tombstones, hub rulebook deduplication, ephemeral/incident shells, reporting scripts, sensitive categories and sensitive portrait dimensions, person portraits, ops runbooks, hypothesis seeds, and unconfirmed `grant_or_relax` polarity), while legacy four-band percentage slicing, fixed item caps, and category-based quiet decay are removed. Ledger rules backed solely by `core_profile` entries preserve `core_profile` classification instead of falling through to `ephemeral`.
+- **32768-byte ceiling, headroom split, and zero condition truncation**: `resident_bytes` controls how many bytes the extension compiles (up to `32768` under `applicability`), while `memory.entries` declares a fixed `standing_bytes=32768` to the hub. Because the hub's effective budget is `min(standing_bytes, max(hub_tier, 8192))`, setting `resident_bytes` below `32768` reserves `32768 - resident_bytes` bytes of headroom for hub-rendered unstated citation tails without shrinking the hub budget. Lines and condition clauses (situations, exceptions, poles, side-by-side notes) are never truncated; under wire applicability without a fixed session, duplicate unstated citation tails are suppressed on the wire so the hub renders citations once.
+- **Three-tier evidence-ordered yielding and monotonic wire rank**: When eligible standing lines exceed the budget, whole lines yield from the weakest evidence tier first until the remaining standing lines fit within budget:
+  1. `primarily_elsewhere` (positively limited solely to subordinate projects, non-main spaces, or tasks);
+  2. `no_evidence_here` (unstated place reach with no provenance at the current system root; external-system origins yield before same-system or unlocated origins);
+  3. `evidence_here` (unlimited reach, limited reach covering the current system root, unstated reach with main-conversation root provenance, basic identity, pinned entries, and confirmed/exempt guardrails without subordinate place confinement).
+  Standing entries are assigned strictly descending wire `rank` values (`990` downward) and sent in exact retention-priority order so even if hub-rendered citation tails cause the hub to skip trailing standing items, the skipped items come from the weakest tier first. Yielded entries are never dropped from recall: they remain in `memory.entries` as non-standing items (`standing: false`) with their `subjects` (including project slugs and `scope:project:<slug>`) preserved for entity-triggered recall.
+- **Personal-detail retention gate**: Non-sensitive confirmed personal details remain in standing until non-main entity recall is verified (`NonMainEntityRecallVerified=false` by default); once verified, basic identity remains standing while personal details move to on-demand recall.
+- **Startup and config warnings**: When `standing_profile=applicability` is active while `claims_read` is not effective `on` (including automatic downgrade when `applicability-corrections.jsonl` is unreadable) or while `resident_bytes` remains at or below the `1400`-byte default, the extension logs a deduplicated warning.
+
+**Mandatory switch order and two-step rollback:** Extensions cannot observe the hub's active standing-memory ceiling on `memory.entries`. If the extension's compiled standing bytes plus hub-rendered citation tails exceed the hub's effective ceiling, the hub keeps the most important entries and drops the rest without emitting a skip counter. The protocol only states that the most important entries are kept; that the hub skips whole entries and continues, and that it orders them by standing, descending `rank`, then send order, is an inference from the protocol and is not confirmed from the hub side (the offline rank simulation tests use the same assumption). Always follow this sequence:
+1. Raise the hub's standing-memory ceiling to `32768` first.
+2. Run offline verification with the target hub budget: `enkeep-memory exit-audit -state <dir> -list applicability -resident-bytes 32768 -claims-read on`. Confirm exit `0`, inspect `per_turn.yielded_by_tier` (`primarily_elsewhere`, `no_evidence_here`, `evidence_here`), confirm `per_turn.budget_skipped == 0`, and confirm `line_over_budget` is omitted (`0`). Passing a `-resident-bytes` smaller than the compiled applicability output triggers the `per_turn_budget_skipped` hard check and exits non-zero.
+3. Raise the extension's `resident_bytes` (up to `32768`, optionally leaving headroom below `32768` for hub-rendered citation tails) and switch `standing_profile` to `applicability` (after `claims_read=on` and `wire_applicability=true` are active).
+4. **Two-step rollback**: To roll back to `legacy`, update `standing_profile` back to `legacy` **and** restore `resident_bytes` to its previous value in the same configuration update. Switching only `standing_profile` while `resident_bytes` remains at `32768` clamps `legacy` to `16384` rather than the previous budget.
+
+Offline commands `exit-audit`, `exits` (with optional `-list applicability -resident-bytes 32768` writing `standing-per-turn.md`), and `review-bundle` (`-list applicability -resident-bytes 32768`) all support the new profile and 32768-byte ceiling while keeping their default invocations unchanged. Prompt versions, ruleset versions, and `sdk/` are unchanged.
+
+## Automatic ledger hardening and correction signals
+
+Since 0.7.36, violation-count thresholds no longer change an active ledger rule to hard automatically in per-observation accounting, bounded batch evaluation, or overview migration. Threshold hits remain visible through hard-promotion proposals and shadow hard candidates, and explicit user or seed confirmation and manual promotion are unchanged. Overview contracts become hard only when corrected evidence contains a ban or anger cue and at least one member is explicitly owned or confirmed by the user; correction-day counts alone no longer promote a contract.
+
+Entries whose only correction signal is a populated rejected field are no longer counted as corrections or violations in ledger accounting, map candidate ordering, day-one provenance, class-member leaves, overview counters, or cold-tier summaries. Self-correction authority recorded by the observation path, including authority from fast-path cue words, enables hot and cold day-one protection only when the backing entry type is `correction`; the observation classification itself is unchanged.
+
+A `grant_or_relax` observation or model hint is not adopted when the rule's existing permission polarity or its own text classifies as `restrict_or_verify`. Other hints retain their previous behavior, and `HydrateFromEntry` still fills an unset polarity from deterministic entry classification. The separate `Polarity` type label (`act`, `check`, and similar values) is backfilled as before. Existing hard rules are not demoted, and persisted hot-rule violation IDs, events, counts, and latest violation days are not recalculated or reduced; older cold-tier summary fields also remain until the next summary rebuild. Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
