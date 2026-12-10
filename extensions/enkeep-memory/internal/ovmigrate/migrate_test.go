@@ -99,7 +99,7 @@ func TestMigrate_RoutesEveryPatternToItsHome(t *testing.T) {
 	}
 	if r.Origin != ledger.OriginOverviewSynth || r.Status != ledger.StatusActive ||
 		r.PromotionBasis == nil || r.PromotionBasis.Method != ledger.PromotionMethodOverviewSynth {
-		t.Fatalf("principle rule must be a synth rule promoted through Scheme A: %+v", r)
+		t.Fatalf("principle rule must be a synth rule promoted through the automatic standing promotion gate: %+v", r)
 	}
 	if pr.ValidFrom != "2026-11-20" || r.FirstSeen != "2026-11-20" {
 		t.Fatalf("valid_from %q first_seen %q: the first version starts on the pattern's created day", pr.ValidFrom, r.FirstSeen)
@@ -108,7 +108,7 @@ func TestMigrate_RoutesEveryPatternToItsHome(t *testing.T) {
 	ct := outcomeOf(t, res, "ov:bbbbbbbbbb")
 	cr := res.Ledger.Rules[ct.TargetID]
 	if ct.Route != RouteBoth || cr == nil || cr.Status != ledger.StatusActive || cr.HardReason != "" {
-		t.Fatalf("contract with Scheme A and the violation route must stay active without auto-marking hard: %+v %+v", ct, cr)
+		t.Fatalf("contract with automatic standing promotion and the violation route must stay active without auto-marking hard: %+v %+v", ct, cr)
 	}
 
 	gr := outcomeOf(t, res, "ov:cccccccccc")

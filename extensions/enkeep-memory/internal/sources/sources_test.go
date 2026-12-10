@@ -832,7 +832,7 @@ func (s *spyHub) Ledger(ctx context.Context, q hubapi.LedgerQuery) ([]hubapi.Led
 	return nil, nil
 }
 
-// TestRecentForKindsSkipsUnrequestedSources verifies P2-B: RunFast's RecentForKinds(["chats", "agents"])
+// TestRecentForKindsSkipsUnrequestedSources verifies that RunFast's RecentForKinds(["chats", "agents"])
 // only fetches chats and agent sessions without invoking asks, todos, about, assistant.memory, ledger,
 // or recording privacy lookups.
 func TestRecentForKindsSkipsUnrequestedSources(t *testing.T) {

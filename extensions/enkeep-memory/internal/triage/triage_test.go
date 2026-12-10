@@ -126,7 +126,7 @@ func TestPersonaConversationIncluded(t *testing.T) {
 	}
 }
 
-func TestEventsAndDocsTriageP02(t *testing.T) {
+func TestEventsAndDocsTriage(t *testing.T) {
 	tcfg := Config{ActivityDays: 3, MentionWindow: 2, AIMinRelevance: 60, Tiers: true, EngagedDays: 30}
 	cases := []struct {
 		name   string
@@ -227,7 +227,7 @@ func TestEventsAndDocsTriageP02(t *testing.T) {
 	}
 }
 
-func TestFinanceBillingMailTriageP11(t *testing.T) {
+func TestFinanceBillingMailTriage(t *testing.T) {
 	tcfg := Config{ActivityDays: 3, MentionWindow: 2, AIMinRelevance: 60, Tiers: true, EngagedDays: 30}
 	cases := []struct {
 		name   string

@@ -62,7 +62,7 @@ func TestModelDownDoesNotCommitSourceLedger(t *testing.T) {
 	}
 }
 
-// E4 (design v2 D.5): a day the model never read is not an active day, so a long run of empty reruns cannot put
+// A day the model never read is not an active day, so a long run of empty reruns cannot put
 // entries to sleep. Without any model the pass finishes, reads nothing and leaves the active days as they were.
 func TestDayWithoutModelIsNotActive(t *testing.T) {
 	fx, err := kbsrc.LoadFixture("../../testdata/sample")

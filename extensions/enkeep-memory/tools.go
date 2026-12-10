@@ -916,7 +916,7 @@ func (a *app) recallCounts() string {
 	return "enkeep_recall: " + strings.Join(parts, "; ") + "."
 }
 
-// markWrongTool answers enkeep_mark_wrong (v0.7 D8 lock-free LiveDelta fast path + Path C lineage writeback):
+// markWrongTool answers enkeep_mark_wrong (lock-free LiveDelta fast path + shared lineage writeback):
 //  1. Durably appends LiveDeltaMarkWrong event(s) to live-delta.jsonl WITHOUT acquiring c.runMu or c.St.Lock(),
 //     invalidating memory caches immediately so extension local exits suppress the targets in < 1s even while
 //     Daily/Weekly holds runMu.

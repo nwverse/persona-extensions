@@ -487,7 +487,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		}
 	}
 
-	// P2-B: Pure cursor / cue-stat updates (0 substantive LiveDeltaFastObserve entries) NEVER touch
+	// Pure cursor / cue-stat updates (0 substantive LiveDeltaFastObserve entries) NEVER touch
 	// live-delta.jsonl, liveDeltaChangeHook() (invalidateMemoryCaches), state.json, Publish, or Reclaim.
 	// Cursors are atomically persisted to the lightweight fast-seen.json sidecar and synced on the next
 	// substantive write or daily pass.

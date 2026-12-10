@@ -856,7 +856,7 @@ func claimLookupIDs(cl PortraitClaim) []string {
 	return out
 }
 
-// isClaimExemptFromMandatoryQuote reports whether cl is exempt from the v0.7 D14 mandatory quote gate:
+// isClaimExemptFromMandatoryQuote reports whether cl is exempt from the mandatory quote gate:
 // user hand-edited claims, explicitly confirmed seeds, and sensitive dimensions are exempt.
 func isClaimExemptFromMandatoryQuote(cl PortraitClaim, spec DimSpec) bool {
 	if spec.Group == GroupSensitive || len(cl.Categories) > 0 {

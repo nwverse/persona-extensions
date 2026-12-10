@@ -300,7 +300,7 @@ func TestDailyFinanceMailRelaxationAndNonFinanceBlock(t *testing.T) {
 		t.Fatalf("assistant line in finance mail must be rejected with ASSISTANT_SOURCE, got %q (owner=%v k=%v)", code, owner, k != nil)
 	}
 
-	// 4. Block 1A M4_finance_mail rule (triage.MFinance, TierEngaged) admits CatFinance bill fact directly
+	// 4. M4_finance_mail rule (triage.MFinance, TierEngaged) admits CatFinance bill fact directly
 	// without needing a pre-existing AI triage tag in st.Triage, and keeps it out of general resident exits.
 	uM4 := &Unit{
 		Ref:    "chats/mail-bank-m4",
@@ -419,7 +419,7 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 	})
 
 	// Digest recording v2 with corrected minutes covering only "project-x 本周五冻结发布分支" + a new decision.
-	// Populates Block 1A PrevRev/CurrRev so IsRecordingUpgrade() is exercised end-to-end.
+	// Populates PrevRev/CurrRev so IsRecordingUpgrade() is exercised end-to-end.
 	uV2 := &Unit{
 		Ref:     recRef,
 		Entity:  "recordings",
@@ -525,7 +525,7 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 		t.Errorf("v2 entry %s must not be retired on same-version re-digest", newID)
 	}
 
-	// Same minutes_version=2 but newer revision/writer_sum resolved via Block 1A RecordingVersionSig
+	// Same minutes_version=2 but newer revision/writer_sum resolved via RecordingVersionSig
 	// MUST retire uncovered v2 candidate and commit the new cursor via CommitRecordingUnit.
 	revV2b := "3|2|sha256:v2b|2026-11-21T08:00:00Z"
 	c.Src = &recordingMetaSource{

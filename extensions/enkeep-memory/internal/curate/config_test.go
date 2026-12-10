@@ -58,7 +58,7 @@ func TestConfigRoute(t *testing.T) {
 	}
 }
 
-// v0.5 Option A: Tier 1 person_card safe auto-writeback is enabled by default while explicit [] still opts out.
+// Tier 1 person_card safe auto-writeback is enabled by default while explicit [] still opts out.
 func TestConfigDefaultAutoApplyKinds(t *testing.T) {
 	if got := Defaults().AutoApplyKinds; !slices.Equal(got, []string{"person_card"}) {
 		t.Fatalf("Defaults().AutoApplyKinds = %v, want [person_card]", got)
@@ -73,7 +73,7 @@ func TestConfigDefaultAutoApplyKinds(t *testing.T) {
 	}
 }
 
-// v0.5 Option A defaults: Focus Roster defaults to Top 25 and dual-channel people portrait export is enabled by default.
+// Focus Roster defaults to Top 25 and dual-channel people portrait export is enabled by default.
 func TestConfigV05PeopleDefaults(t *testing.T) {
 	d := Defaults()
 	if d.FocusPeopleLimit != 25 || d.FocusLimit() != 25 {
