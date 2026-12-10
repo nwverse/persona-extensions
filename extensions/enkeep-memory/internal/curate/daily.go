@@ -1678,7 +1678,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 	c.ingestRules(w, u, tier, out.Rules, done, run)
 	if current {
 		// v2 was parsed before wording repair (and NonReal items were skipped by
-		// fixWording); ingestObservations applies the context-isolation hard filter and projection.
+		// fixWording); ingestObservations applies the non-real context hard filter and contract-v2 projection.
 		c.ingestObservations(w, u, k, tier, out.Observations, owner, rewritten, done, run, v2)
 	}
 	if c.Config().Graph {
