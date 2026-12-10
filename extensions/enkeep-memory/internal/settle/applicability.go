@@ -166,12 +166,24 @@ type ApplicabilityInput struct {
 	// unverified model-authored strings cannot hide entries. ReachProject uses
 	// code-stamped Evidence.Workspace directly and is unaffected.
 	KnownProjects []string `json:"known_projects,omitempty"`
+	// KnownProjectSet is an optional normalized, read-only lookup set bound to
+	// KnownProjects' slice header via BindKnownProjectSet. Replacing
+	// KnownProjects automatically invalidates this cache so readers rebuild
+	// locally without mutating shared structs. Callers must NOT mutate elements
+	// of KnownProjects in place after binding; assign a new slice instead.
+	KnownProjectSet BoundStringSet `json:"-"`
 
 	// MainSpaceNames lists the space slugs that denote the main conversation
 	// space in the caller's deployment (supplied rather than hard-coded). The
 	// unstamped empty space always counts as the main/default origin; when
 	// the list is empty the library uses ["main"].
 	MainSpaceNames []string `json:"main_space_names,omitempty"`
+	// MainSpaceNameSet is an optional normalized, read-only lookup set bound to
+	// MainSpaceNames' slice header via BindMainSpaceNameSet. Replacing
+	// MainSpaceNames automatically invalidates this cache so readers rebuild
+	// locally without mutating shared structs. Callers must NOT mutate elements
+	// of MainSpaceNames in place after binding; assign a new slice instead.
+	MainSpaceNameSet BoundStringSet `json:"-"`
 
 	// Reach and Horizon mirror entry.Leverage.Reach/Horizon, the daily pass's
 	// reading of how far/how long the sentence claimed to reach. They are
@@ -435,8 +447,18 @@ func ActorFromSessionClass(source string, c entry.SessionClass) (ActorRole, bool
 // clock. The result is deterministic for a given input; output order never
 // depends on evidence row order.
 func ComputeApplicability(in ApplicabilityInput) Applicability {
-	mainNames := mainSpaceNameSet(in.MainSpaceNames)
-	knownProjects := knownProjectNameSet(in.KnownProjects)
+	mainNames, ok := in.MainSpaceNameSet.Lookup(in.MainSpaceNames)
+	if !ok || len(mainNames) == 0 {
+		mainNames = mainSpaceNameSet(in.MainSpaceNames)
+	}
+	var knownProjects map[string]bool
+	if len(in.KnownProjects) > 0 {
+		if kp, ok := in.KnownProjectSet.Lookup(in.KnownProjects); ok {
+			knownProjects = kp
+		} else {
+			knownProjects = knownProjectNameSet(in.KnownProjects)
+		}
+	}
 	corr := replayApplicabilityCorrections(in.Corrections)
 
 	extraCitations := make([]Citation, 0, 1+len(corr.placeWidened))
@@ -456,10 +478,62 @@ func ComputeApplicability(in ApplicabilityInput) Applicability {
 	return app
 }
 
+// BoundStringSet binds a read-only normalized lookup map to the exact []string
+// slice header (backing array pointer, length, and nil-ness) from which it was
+// computed. If a caller replaces the accompanying []string field after
+// construction, Lookup/ValidFor return false and readers rebuild a fresh local
+// map without writing back to any shared struct (safe for concurrent reads).
+//
+// Contract: callers must NOT mutate elements of the bound []string slice in
+// place after binding; assign a new slice instead.
+type BoundStringSet struct {
+	built bool
+	src   []string
+	set   map[string]bool
+}
+
+func sameStringSliceHeader(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return (a == nil) == (b == nil)
+	}
+	return &a[0] == &b[0]
+}
+
+// Lookup returns the cached read-only normalized map iff it was built from the
+// exact same slice header as cur.
+func (b BoundStringSet) Lookup(cur []string) (map[string]bool, bool) {
+	if !b.built || !sameStringSliceHeader(b.src, cur) {
+		return nil, false
+	}
+	return b.set, true
+}
+
+// ValidFor reports whether b is built and still bound to the slice header of cur.
+func (b BoundStringSet) ValidFor(cur []string) bool {
+	return b.built && sameStringSliceHeader(b.src, cur)
+}
+
+// BindKnownProjectSet builds a read-only normalized lookup set of caller-verified
+// project/workspace names bound to names' slice header.
+// Callers must NOT mutate elements of names in place after binding.
+func BindKnownProjectSet(names []string) BoundStringSet {
+	return BoundStringSet{
+		built: true,
+		src:   names,
+		set:   knownProjectNameSet(names),
+	}
+}
+
 // knownProjectNameSet builds the normalized set of caller-verified project or
 // workspace names.
 func knownProjectNameSet(names []string) map[string]bool {
-	out := map[string]bool{}
+	if len(names) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(names))
 	for _, n := range names {
 		if k := normCoord(n); k != "" {
 			out[k] = true
@@ -481,11 +555,22 @@ func evidenceWorkspaceSet(evs []entry.Evidence) map[string]bool {
 	return out
 }
 
+// BindMainSpaceNameSet builds a read-only normalized lookup set of main-space
+// slugs bound to names' slice header.
+// Callers must NOT mutate elements of names in place after binding.
+func BindMainSpaceNameSet(names []string) BoundStringSet {
+	return BoundStringSet{
+		built: true,
+		src:   names,
+		set:   mainSpaceNameSet(names),
+	}
+}
+
 // mainSpaceNameSet builds the normalized set of space slugs that denote the
 // main conversation space. An empty caller list falls back to ["main"]; the
 // unstamped empty coordinate is handled separately as the default origin.
 func mainSpaceNameSet(names []string) map[string]bool {
-	out := map[string]bool{}
+	out := make(map[string]bool, len(names)+1)
 	for _, n := range names {
 		if k := normCoord(n); k != "" {
 			out[k] = true
