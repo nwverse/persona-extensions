@@ -29,6 +29,7 @@ const (
 	AIWritten  Reason = "ai_written"
 	Pasted     Reason = "pasted"
 	Voice      Reason = "voice"
+	Via        Reason = "via"
 	TooLong    Reason = "too_long"
 	CopiedBack Reason = "copied_back"
 )

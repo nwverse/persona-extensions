@@ -61,7 +61,8 @@ for 30 days unless the owner gives the same explicit instruction again. A card i
 (origin `user`), and the assistant's own `dreaming.md` note (`assistant.memory.read`) as context only, never as a
 quote. Only user messages count, and of those it leaves out:
 
-- messages a voice call passed on (`via: "voice"`, nwverse/persona#28344): their text is the voice assistant's wording;
+- messages a voice call passed on (`via: "voice"`, nwverse/persona#28344) or any other non-empty `via` mark: the owner
+  did not write their text as it stands;
 - the pasted parts the hub marks (`pasted`, keeping `own_text`); quoted lines, code blocks, Persona's paste wrapper,
   forwards, slash commands and messages that are only links;
 - text copied back from Persona's previous reply.
@@ -80,10 +81,10 @@ and lines from chats whose setting cannot be resolved, teach only the formal car
 statistics, model call, held-out lines and evidence file, and a quote counts only when it is found among that
 setting's lines.
 
-**Style only.** Before anything is stored or sent to a model, people's names (the owner's, from `kb.owner`, and the
-people and chats the knowledge base knows), group and project names, mentions, links, email addresses, phone numbers,
-dates and numbers become placeholders. Rules and examples the model writes are scrubbed again; a "my voice" quote must
-be found in the owner's real lines, and an example that copies one is refused.
+**Style only.** Before anything is stored or sent to a model, people's names (the owner's, from `kb.owner`, plus at most
+400 people, 400 chats and 400 projects loaded from the knowledge base), group and project names, mentions, links, email
+addresses, phone numbers, dates and numbers become placeholders. Rules and examples the model writes are scrubbed again;
+a "my voice" quote must be found in the owner's real lines, and an example that copies one is refused.
 
 ## Counting
 
@@ -157,10 +158,12 @@ One read-only extension page: the current cards (version, source, rules), the bi
 
 ## Refusals
 
-Before asking, `persona_save` removes characters the hub refuses in card text (bidi controls, zero-width and tag
-characters, line and paragraph separators, blank-drawing characters, supplementary and stray variation selectors, and
-line breaks or tabs in card names) from card names, rules and examples, and does not send a third proposal while two
-of its own are still waiting. The hub's refusals reach the owner in plain words, in en, zh-Hans and ja: `tone_busy`
+Before asking, `persona_save` removes characters the hub refuses in card text (control and format characters such as
+bidi controls, zero-width spaces, BOM and tag characters — keeping ZWJ `U+200D` and ZWNJ `U+200C` for emoji sequences
+and scripts that need them — plus line and paragraph separators, blank-drawing characters, supplementary and stray
+variation selectors, and line breaks or tabs in card names) from card names, rules and examples it authors or edits
+(unchanged fields of an existing saved card are forwarded verbatim), and does not send a third proposal while two of
+its own are still waiting. The hub's refusals reach the owner in plain words, in en, zh-Hans and ja: `tone_busy`
 (two proposals already waiting, or one declined within the last hour: try later), `tone_too_large` (the confirmation
 card would pass 30,000 characters: save in parts), `tone_invalid` (a rule the hub refuses, such as invisible or
 blank-drawing characters, line or paragraph separators, text over a limit or a duplicate name) and `tone_conflict`
@@ -172,8 +175,9 @@ A hub with tone cards (`style_cards` in `hub.capabilities`, nwverse/persona#2842
 `nwverse/persona` `main`, see `sdk/VERSION`). `style.current` needs `style.read` granted by name; the legacy full-hub
 grant does not cover it. The owner-words marks (nwverse/persona#28344) and the authorship marks on archive lines
 (nwverse/persona#28377) are decoded from the SDK's `wire.AssistantMessage` and `wire.KBDayMessage` types to make the
-exclusions above exact; without them on an older hub, the extension falls back to its own rules (pasted-looking parts,
-overlong lines) and to `sent_by`, and skips any day whose provenance is not available.
+exclusions above far more reliable; the hub marks only unique sent-ledger matches, so an ambiguous match or a message
+sent outside Persona remains unmarked. Without those marks on an older hub, the extension falls back to its own rules
+(pasted-looking parts, overlong lines) and to `sent_by`, and skips any day whose provenance is not available.
 
 ## Development
 

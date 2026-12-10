@@ -96,11 +96,15 @@ func collectToOwner(ctx context.Context, s state, since time.Time, wm *watermark
 	return out, nil
 }
 
-// ownerWords is the part of a message the owner typed, with the hub's marks first: via voice is the voice
-// assistant's wording, so none of it is; pasted parts are cut, own_text being the rest.
+// ownerWords is the part of a message the owner typed, with the hub's marks first: any non-empty via means the owner
+// did not write the text as it stands (via voice is the voice assistant's wording, and future via values are dropped
+// too); pasted parts are cut, own_text being the rest.
 func ownerWords(m wire.AssistantMessage) (string, clean.Reason) {
 	if m.Via == wire.AssistantMessageViaVoice {
 		return "", clean.Voice
+	}
+	if strings.TrimSpace(m.Via) != "" {
+		return "", clean.Via
 	}
 	text := m.Text
 	if len(m.Pasted) > 0 {

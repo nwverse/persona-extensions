@@ -51,47 +51,42 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 	if err := decodeArgs(raw, &a); err != nil {
 		return "", err
 	}
+	text, _, err := p.proposeSave(ctx, s, a, nil)
+	return text, err
+}
+
+// proposeSave validates a save, holds pendingMu across the waiting-limit check, style.propose and addPending, and
+// returns the owner-facing answer and approval id. proposalIDs ties weekly proposals to the pending save atomically.
+func (p *Plugin) proposeSave(ctx context.Context, s state, a saveArgs, proposalIDs []string) (string, string, error) {
 	if !s.styleOK || !s.granted["style.read"] || !s.granted["style.write"] {
-		return "", coded("unsupported", s.t("no_style"))
+		return "", "", coded("unsupported", s.t("no_style"))
 	}
 	a.Reason = strings.TrimSpace(a.Reason)
 	if a.Reason == "" {
-		return "", coded("invalid_params", "reason is required")
+		return "", "", coded("invalid_params", "reason is required")
 	}
 	if a.RollbackTo > 0 && (len(a.Drafts) > 0 || len(a.Cards) > 0 || a.Bindings != nil || len(a.Retire) > 0) {
-		return "", coded("invalid_params", "rollback_to comes alone")
+		return "", "", coded("invalid_params", "rollback_to comes alone")
 	}
 	if a.RollbackTo == 0 && len(a.Drafts) == 0 && len(a.Cards) == 0 && a.Bindings == nil && len(a.Retire) == 0 {
-		return "", coded("invalid_params", "nothing to save: give drafts, cards, bindings, retire or rollback_to")
+		return "", "", coded("invalid_params", "nothing to save: give drafts, cards, bindings, retire or rollback_to")
 	}
-	p.refreshPending(ctx, s)
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	p.refreshPendingLocked(ctx, s)
 	if n := len(waiting(loadPending(s.st))); n >= maxWaiting {
 		// The hub refuses a third waiting proposal of one extension (tone_busy): say so before asking.
-		return "", coded("tone_busy", s.t("save_busy"))
+		return "", "", coded("tone_busy", s.t("save_busy"))
 	}
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
 		set, err := styleCurrent(ctx, s.hub, 0)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		prop, how, drafts, err := buildProposal(s, set, a)
 		if err != nil {
-			return "", err
-		}
-		for i := range prop.Cards {
-			c := &prop.Cards[i]
-			c.Name, c.Rules = cards.VisibleLine(c.Name), cards.Visible(c.Rules)
-			if len(c.Examples) > 0 {
-				var kept []wire.StyleExample
-				for _, e := range c.Examples {
-					if text := strings.TrimSpace(cards.Visible(e.Text)); text != "" {
-						e.Text = text
-						kept = append(kept, e)
-					}
-				}
-				c.Examples = kept
-			}
+			return "", "", err
 		}
 		status, err := stylePropose(ctx, s.hub, prop)
 		if errCode(err) == "tone_conflict" && attempt == 0 {
@@ -102,12 +97,15 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 			}
 		}
 		if err != nil {
-			return "", refusal(s, err)
+			return "", "", refusal(s, err)
+		}
+		if len(proposalIDs) > 0 {
+			how = "proposal"
 		}
 		ps := pendingSave{ApprovalID: string(status.ApprovalID), At: p.now(), Base: set.Revision, How: how, Summary: clean.Clip(a.Reason, 200),
-			Drafts: drafts, Status: string(status.Status), Revision: status.Revision, Reason: status.Reason}
+			Drafts: drafts, Proposals: proposalIDs, Status: string(status.Status), Revision: status.Revision, Reason: status.Reason}
 		if err := addPending(s.st, ps); err != nil {
-			return "", err
+			return "", "", err
 		}
 		for _, e := range a.Cards {
 			if slices.Contains(cards.Keys, e.ID) && strings.TrimSpace(e.Rules) != "" {
@@ -121,15 +119,15 @@ func (p *Plugin) toolSave(ctx context.Context, s state, raw json.RawMessage, _ s
 			}
 		}
 		if status.Status == "applied" {
-			p.refreshPending(ctx, s)
+			p.refreshPendingLocked(ctx, s)
 		}
 		text := s.t("save_sent", i18n.Args{"id": string(status.ApprovalID), "status": word(s.lang, "status_", string(status.Status))})
 		if note := unboundNote(s, set, prop); note != "" {
 			text += "\n" + note
 		}
-		return text, nil
+		return text, ps.ApprovalID, nil
 	}
-	return "", refusal(s, last)
+	return "", "", refusal(s, last)
 }
 
 // maxWaiting is how many of this extension's proposals the hub lets wait for the owner at once.
@@ -271,13 +269,13 @@ func buildProposal(s state, set wire.StyleSet, a saveArgs) (wire.StyleProposal, 
 			c = wire.StyleCardDraft{ID: old.ID, Name: old.Name, Rules: old.Rules, Examples: old.Examples, Voice: old.Voice, Source: old.Source, DefaultUse: old.DefaultUse}
 		}
 		if n := strings.TrimSpace(e.Name); n != "" {
-			c.Name = n
+			c.Name = cards.VisibleLine(n)
 		}
 		if r := strings.TrimSpace(e.Rules); r != "" {
-			c.Rules = r
+			c.Rules = cards.Visible(r)
 		}
 		if e.Examples != nil {
-			c.Examples = styleExamples(cards.CleanExamples(e.Examples))
+			c.Examples = sanitizeExamples(styleExamples(cards.CleanExamples(e.Examples)))
 		}
 		add(c)
 	}
@@ -357,8 +355,9 @@ func savedID(set wire.StyleSet, d *cards.Draft) string {
 
 // draftCard is a draft as a proposal's card: the next version of its saved card, or a new card.
 func draftCard(set wire.StyleSet, d *cards.Draft) wire.StyleCardDraft {
-	c := wire.StyleCardDraft{Name: clean.Clip(d.Name, cards.MaxNameRunes), Rules: d.Text(), Examples: styleExamples(d.Examples),
-		Source: wire.StyleCardSource(sourceOr(d.Source)), DefaultUse: wire.StyleDefaultUse(d.DefaultUse)}
+	c := wire.StyleCardDraft{Name: cards.VisibleLine(clean.Clip(d.Name, cards.MaxNameRunes)), Rules: cards.Visible(d.Text()),
+		Examples: sanitizeExamples(styleExamples(d.Examples)),
+		Source:   wire.StyleCardSource(sourceOr(d.Source)), DefaultUse: wire.StyleDefaultUse(d.DefaultUse)}
 	if id := savedID(set, d); id != "" {
 		c.ID = wire.StyleCardID(id)
 		for _, old := range set.Cards {
@@ -368,6 +367,20 @@ func draftCard(set wire.StyleSet, d *cards.Draft) wire.StyleCardDraft {
 		}
 	}
 	return c
+}
+
+func sanitizeExamples(in []wire.StyleExample) []wire.StyleExample {
+	if len(in) == 0 {
+		return in
+	}
+	var kept []wire.StyleExample
+	for _, e := range in {
+		if text := strings.TrimSpace(cards.Visible(e.Text)); text != "" {
+			e.Text = text
+			kept = append(kept, e)
+		}
+	}
+	return kept
 }
 
 func sourceOr(s string) string {
@@ -414,6 +427,13 @@ func (p *Plugin) refreshPending(ctx context.Context, s state) {
 	}
 	p.pendingMu.Lock()
 	defer p.pendingMu.Unlock()
+	p.refreshPendingLocked(ctx, s)
+}
+
+func (p *Plugin) refreshPendingLocked(ctx context.Context, s state) {
+	if !s.styleOK || !s.granted["style.write"] {
+		return
+	}
 	all := loadPending(s.st)
 	changed := false
 	for i, ps := range all {

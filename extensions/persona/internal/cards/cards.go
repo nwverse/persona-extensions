@@ -297,9 +297,10 @@ func NormalizeLang(s string) string {
 }
 
 // Visible drops what the hub refuses in a card's multiline text (tone_invalid): control and invisible format
-// characters (bidi controls, zero-width spaces, BOM, tag characters), line and paragraph separators (U+2028, U+2029),
-// characters that draw as blank (Hangul fillers, braille blank, combining grapheme joiner, Khmer inherent vowels),
-// supplementary variation selectors, stray variation selectors and invalid UTF-8 bytes. Line breaks and tabs stay.
+// characters (bidi controls, zero-width spaces, BOM, tag characters) other than ZWJ (U+200D) and ZWNJ (U+200C), which
+// stay for emoji sequences and scripts that need them; line and paragraph separators (U+2028, U+2029); characters that
+// draw as blank (Hangul fillers, braille blank, combining grapheme joiner, Khmer inherent vowels); supplementary
+// variation selectors; stray variation selectors; and invalid UTF-8 bytes. Line breaks and tabs stay.
 func Visible(s string) string { return visible(s, true) }
 
 // VisibleLine is Visible for single-line fields such as a card's name, where the hub also refuses line breaks and tabs.
@@ -348,6 +349,8 @@ func isUnseen(r rune) bool {
 	switch r {
 	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0:
 		return true
+	case 0x200C, 0x200D:
+		return false
 	}
 	if r >= 0xE0000 && r <= 0xE007F || r >= 0xE0100 && r <= 0xE01EF {
 		return true

@@ -50,7 +50,7 @@ func messages(ctx context.Context, h caller, id string, since time.Time) ([]wire
 			return out, err
 		}
 		out = append(out, res.Messages...)
-		if res.NextSeq == nil || (after != nil && *res.NextSeq == *after) {
+		if res.NextSeq == nil || len(res.Messages) == 0 || (after != nil && *res.NextSeq == *after) {
 			break
 		}
 		next := *res.NextSeq

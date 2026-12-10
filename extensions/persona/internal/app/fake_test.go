@@ -10,7 +10,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/extensions/persona/internal/cards"
 	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
@@ -69,6 +72,7 @@ type world struct {
 	kbDown     bool          // kb.list answers kb_unavailable
 	config     string        // the extension's settings
 	proposeErr *ext.Error    // style.propose refuses with it
+	onPropose  func()        // optional hook run inside style.propose before recording
 	members    map[string]int
 	places     []wire.StylePlace
 	gets       []wire.KBGetParams
@@ -329,11 +333,17 @@ func (w *world) answer(h *exttest.Host) {
 	})
 	h.Answer("style.propose", func(raw json.RawMessage) (any, error) {
 		w.count("style.propose")
+		if w.onPropose != nil {
+			w.onPropose()
+		}
 		if w.proposeErr != nil {
 			return nil, w.proposeErr
 		}
 		var p wire.StyleProposal
 		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if err := checkFakeProposalCards(p.Cards); err != nil {
 			return nil, err
 		}
 		w.mu.Lock()
@@ -582,4 +592,50 @@ func (s *started) file(t *testing.T, name string) string {
 		t.Fatalf("%s: %v", name, err)
 	}
 	return string(raw)
+}
+
+// corePlain is a verbatim copy of core plain() from nwverse/persona commit b02ec7bf,
+// server/internal/assistant/tonecard/tonecardadapt/tonecardadapt.go:249-271.
+func corePlain(s string, lines bool) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	prev := rune(-1)
+	for _, r := range s {
+		switch {
+		case lines && (r == '\n' || r == '\t' || r == '\r'):
+		case unicode.IsControl(r), unicode.In(r, unicode.Zl, unicode.Zp), r >= 0xE0100 && r <= 0xE01EF:
+			return false
+		case r == 0x034F, r == 0x115F, r == 0x1160, r == 0x17B4, r == 0x17B5, r == 0x2800, r == 0x3164, r == 0xFFA0:
+			return false
+		case unicode.Is(unicode.Variation_Selector, r):
+			if prev < 0 || unicode.Is(unicode.Variation_Selector, prev) || unicode.IsSpace(prev) || unicode.IsControl(prev) {
+				return false
+			}
+		case unicode.Is(unicode.Cf, r) && r != 0x200C && r != 0x200D:
+			return false
+		}
+		prev = r
+	}
+	return true
+}
+
+// checkFakeProposalCards enforces core's tone_invalid text and limit checks on proposed cards.
+func checkFakeProposalCards(cs []wire.StyleCardDraft) error {
+	for _, c := range cs {
+		switch {
+		case strings.TrimSpace(c.Name) == "", utf8.RuneCountInString(c.Name) > cards.MaxNameRunes, !corePlain(c.Name, false):
+			return &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "invalid card name"}
+		case strings.TrimSpace(c.Rules) == "", utf8.RuneCountInString(c.Rules) > cards.MaxRulesRunes, !corePlain(c.Rules, true):
+			return &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "invalid card rules"}
+		case len(c.Examples) > cards.MaxExamples:
+			return &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "too many examples"}
+		}
+		for _, e := range c.Examples {
+			if strings.TrimSpace(e.Text) == "" || utf8.RuneCountInString(e.Text) > cards.MaxExampleRunes || !corePlain(e.Text, true) {
+				return &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "invalid example text"}
+			}
+		}
+	}
+	return nil
 }

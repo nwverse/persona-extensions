@@ -3,6 +3,7 @@ package cards
 import (
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/i18n"
@@ -110,5 +111,106 @@ func TestVisibleAndVisibleLine(t *testing.T) {
 	}
 	if got := VisibleLine("\uFE0F搭\n\uFE0F档"); got != "搭 档" {
 		t.Fatalf("VisibleLine stray VS after newline = %q, want %q", got, "搭 档")
+	}
+}
+
+func TestVisiblePreservesZWJAndZWNJ(t *testing.T) {
+	cases := []string{
+		"👨‍👩‍👧",
+		"🏳️‍🌈",
+		"می\u200cخواهم",
+		"क\u094d\u200dष",
+		"简短直接 👨‍👩‍👧 🏳️‍🌈 می‌خواهم क्‍ष",
+	}
+	for _, s := range cases {
+		if got := Visible(s); got != s {
+			t.Errorf("Visible(%q) = %q, want unchanged", s, got)
+		}
+		if got := VisibleLine(s); got != s {
+			t.Errorf("VisibleLine(%q) = %q, want unchanged", s, got)
+		}
+	}
+}
+
+// corePlain is a verbatim copy of core plain() from nwverse/persona commit b02ec7bf,
+// server/internal/assistant/tonecard/tonecardadapt/tonecardadapt.go:249-271.
+func corePlain(s string, lines bool) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	prev := rune(-1)
+	for _, r := range s {
+		switch {
+		case lines && (r == '\n' || r == '\t' || r == '\r'):
+		case unicode.IsControl(r), unicode.In(r, unicode.Zl, unicode.Zp), r >= 0xE0100 && r <= 0xE01EF:
+			return false
+		case r == 0x034F, r == 0x115F, r == 0x1160, r == 0x17B4, r == 0x17B5, r == 0x2800, r == 0x3164, r == 0xFFA0:
+			return false
+		case unicode.Is(unicode.Variation_Selector, r):
+			if prev < 0 || unicode.Is(unicode.Variation_Selector, prev) || unicode.IsSpace(prev) || unicode.IsControl(prev) {
+				return false
+			}
+		case unicode.Is(unicode.Cf, r) && r != 0x200C && r != 0x200D:
+			return false
+		}
+		prev = r
+	}
+	return true
+}
+
+func TestVisibleParityWithCorePlain(t *testing.T) {
+	dirty := []string{
+		"",
+		"\x00\x07\x1b\x7f\u0085",
+		"a\u200bb\u202ec\u2066d\ufeffe\u00adf",
+		"a\u2028b\u2029c",
+		"a\u034fb\u115fc\u1160d\u17b4e\u17b5f\u2800g\u3164h\uffa0i",
+		"\U000E0001\U000E0041\U000E007F\U000E0100\U000E01EFok",
+		"\uFE0Fstart",
+		"space \uFE0Fafter",
+		"double ❤\uFE0F\uFE0F",
+		"tab\t\uFE0Fline\n\uFE0Fcr\r\n",
+		"bad\xff\xfeutf8",
+		"mix 👨‍👩‍👧\u200b 🏳️‍🌈\u2028 می‌خواهم\u3164 क्‍ष\u2800\nnext",
+		"\u200c\uFE0F\u200d\uFE0F",
+		"\u200b\uFE0F",
+	}
+	for _, in := range dirty {
+		got := Visible(in)
+		if !corePlain(got, true) {
+			t.Errorf("corePlain(Visible(%q), true) = false; got %q", in, got)
+		}
+		gotLine := VisibleLine(in)
+		if !corePlain(gotLine, false) {
+			t.Errorf("corePlain(VisibleLine(%q), false) = false; got %q", in, gotLine)
+		}
+	}
+
+	// Valid text corePlain accepts (without \r, which Visible strips) passes through unchanged.
+	validMultiline := []string{
+		"- 先说结论\n- 不用表格\t保持简洁",
+		"👨‍👩‍👧 🏳️‍🌈 ❤️\nمی‌خواهم क्‍ष",
+		"Plain ASCII, 日本語, 한국어, العربية",
+	}
+	for _, s := range validMultiline {
+		if !corePlain(s, true) {
+			t.Fatalf("test fixture not corePlain: %q", s)
+		}
+		if got := Visible(s); got != s {
+			t.Errorf("Visible altered valid text %q -> %q", s, got)
+		}
+	}
+	validSingleLine := []string{
+		"我的语气·熟人",
+		"My voice · casual 👨‍👩‍👧 🏳️‍🌈",
+		"می‌خواهم क्‍ष",
+	}
+	for _, s := range validSingleLine {
+		if !corePlain(s, false) {
+			t.Fatalf("test fixture not corePlain single-line: %q", s)
+		}
+		if got := VisibleLine(s); got != s {
+			t.Errorf("VisibleLine altered valid single-line text %q -> %q", s, got)
+		}
 	}
 }

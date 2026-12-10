@@ -424,27 +424,21 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 		return "", coded("not_found", s.t("proposals_no_card"))
 	}
 	reason := s.t("proposal_reason", i18n.Args{"rules": strings.Join(summary, s.t("list_sep"))})
-	raw, _ := json.Marshal(saveArgs{Cards: edits, Reason: clean.Clip(reason, 500)})
-	text, err := p.toolSave(ctx, s, raw, "")
+	pickedIDs := make([]string, 0, len(picked))
+	for _, pr := range picked {
+		pickedIDs = append(pickedIDs, pr.ID)
+	}
+	text, approvalID, err := p.proposeSave(ctx, s, saveArgs{Cards: edits, Reason: clean.Clip(reason, 500)}, pickedIDs)
 	if err != nil {
 		return "", err
 	}
-	// The save just added is the last pending one: tie the proposals to it.
-	pend := loadPending(s.st)
-	if len(pend) > 0 {
-		last := &pend[len(pend)-1]
-		last.How = "proposal"
-		for _, pr := range picked {
-			last.Proposals = append(last.Proposals, pr.ID)
+	all = loadProposals(s.st)
+	for i := range all.Items {
+		if slices.Contains(pickedIDs, all.Items[i].ID) && all.Items[i].Status == "pending" {
+			all.Items[i].Status, all.Items[i].ApprovalID, all.Items[i].Decided = "accepted", approvalID, p.now()
 		}
-		_ = s.st.Save(store.Pending, pend)
-		for i := range all.Items {
-			if slices.Contains(last.Proposals, all.Items[i].ID) {
-				all.Items[i].Status, all.Items[i].ApprovalID, all.Items[i].Decided = "accepted", last.ApprovalID, p.now()
-			}
-		}
-		_ = s.st.Save(store.Proposals, all)
 	}
+	_ = s.st.Save(store.Proposals, all)
 	return text, nil
 }
 

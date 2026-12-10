@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,11 +10,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/cards"
+	"github.com/nwverse/persona-extensions/extensions/persona/internal/clean"
 	"github.com/nwverse/persona-extensions/extensions/persona/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
@@ -883,5 +886,170 @@ func TestInvisibleCharactersAreStripped(t *testing.T) {
 	c := s.w.proposed[0].Cards[0]
 	if c.Name != "搭 档" || c.Rules != "- 短一点\n- 不用表情" || len(c.Examples) != 1 || c.Examples[0].Text != "好的" {
 		t.Fatalf("invisible characters stripped: %q %q %+v", c.Name, c.Rules, c.Examples)
+	}
+}
+
+func TestRenameSavedCardPreservesRulesAndExamplesVerbatim(t *testing.T) {
+	w := newWorld(t)
+	origRules := "- 用简短句 👨‍👩‍👧 🏳️‍🌈\r\n- می‌خواهم क्‍ष"
+	origExamples := []wire.StyleExample{
+		{Lang: "zh-Hans", Text: "好 👨‍👩‍👧 🏳️‍🌈\r\nمی‌خواهم क्‍ष"},
+	}
+	w.set = wire.StyleSet{
+		Revision: 1,
+		Cards: []wire.StyleCard{{
+			ID: "tc_0000000000000042", Version: 1, Name: "旧名字",
+			Rules: origRules, Examples: origExamples, Source: "hand_written", DefaultUse: "owner",
+		}},
+		Bindings: []wire.StyleBinding{{Audience: "owner", Card: "tc_0000000000000042"}},
+	}
+	w.history[1] = w.set
+	s := start(t, w)
+	s.call(t, ToolSave, map[string]any{
+		"cards":  []map[string]any{{"id": "tc_0000000000000042", "name": "新名字 👨‍👩‍👧"}},
+		"reason": "改卡名",
+	})
+	if len(w.proposed) != 1 || len(w.proposed[0].Cards) != 1 {
+		t.Fatalf("proposed: %+v", w.proposed)
+	}
+	c := w.proposed[0].Cards[0]
+	if c.Name != "新名字 👨‍👩‍👧" {
+		t.Fatalf("name = %q, want %q", c.Name, "新名字 👨‍👩‍👧")
+	}
+	if c.Rules != origRules {
+		t.Fatalf("rules changed on rename:\ngot:  %q\nwant: %q", c.Rules, origRules)
+	}
+	if !slices.Equal(c.Examples, origExamples) {
+		t.Fatalf("examples changed on rename:\ngot:  %+v\nwant: %+v", c.Examples, origExamples)
+	}
+}
+
+type futureViaCaller struct {
+	convs []wire.AssistantConversation
+	msgs  []wire.AssistantMessage
+}
+
+func (f *futureViaCaller) Call(_ context.Context, method string, _ any, out any) error {
+	switch method {
+	case "assistant.conversations":
+		*out.(*wire.AssistantConversationsResult) = wire.AssistantConversationsResult{Items: f.convs, Total: len(f.convs)}
+		return nil
+	case "assistant.messages":
+		*out.(*wire.AssistantMessagesResult) = wire.AssistantMessagesResult{Messages: f.msgs}
+		return nil
+	default:
+		return fmt.Errorf("unexpected method %s", method)
+	}
+}
+
+func TestCollectToOwnerDropsUnknownVia(t *testing.T) {
+	// ownerWords drops any non-empty via: voice under clean.Voice, future values under clean.Via.
+	if text, why := ownerWords(wire.AssistantMessage{Text: "以后别用项目符号", Via: "delegated"}); text != "" || why != clean.Via {
+		t.Fatalf("ownerWords(via=delegated) = (%q, %q), want (\"\", %q)", text, why, clean.Via)
+	}
+	if text, why := ownerWords(wire.AssistantMessage{Text: "以后别用项目符号", Via: wire.AssistantMessageViaVoice}); text != "" || why != clean.Voice {
+		t.Fatalf("ownerWords(via=voice) = (%q, %q), want (\"\", %q)", text, why, clean.Voice)
+	}
+
+	unknownViaText := "这是一条来自未来渠道标记的改写内容，以后别用项目符号"
+	fc := &futureViaCaller{
+		convs: []wire.AssistantConversation{{ID: "conv-main", Main: true, Origin: "user", Updated: at("2026-12-02", 12)}},
+		msgs: []wire.AssistantMessage{
+			{Seq: 1, At: at("2026-12-02", 9), Role: "user", Text: "以后回答短一点"},
+			{Seq: 2, At: at("2026-12-02", 10), Role: "user", Text: voiceText, Via: wire.AssistantMessageViaVoice},
+			{Seq: 3, At: at("2026-12-02", 11), Role: "user", Text: unknownViaText, Via: "delegated"},
+		},
+	}
+	s := state{hub: fc, tz: time.UTC}
+	wm := watermarks{Assistant: map[string]time.Time{}}
+	rep := &scanReport{}
+	got, err := collectToOwner(context.Background(), s, at("2026-11-01", 0), &wm, false, rep)
+	if err != nil {
+		t.Fatalf("collectToOwner: %v", err)
+	}
+	if len(got) != 1 || got[0].Text != "以后回答短一点" {
+		t.Fatalf("kept messages = %+v, want only the owner's direct message", got)
+	}
+	if rep.Counts["dropped_via"] != 1 || rep.Counts["dropped_voice"] != 1 {
+		t.Fatalf("counts = %v, want dropped_via=1 and dropped_voice=1", rep.Counts)
+	}
+}
+
+func TestConcurrentSaveHoldsPendingLock(t *testing.T) {
+	w := newWorld(t)
+	w.onPropose = func() { time.Sleep(25 * time.Millisecond) }
+	s := start(t, w)
+	const n = 5
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = s.try(ToolSave, map[string]any{
+				"cards":  []map[string]any{{"id": "to_owner", "rules": fmt.Sprintf("- 规则 %d", i)}},
+				"reason": fmt.Sprintf("并发保存 %d", i),
+			})
+		}(i)
+	}
+	wg.Wait()
+	okCount, busyCount := 0, 0
+	for _, err := range errs {
+		if err == nil {
+			okCount++
+			continue
+		}
+		var e *ext.Error
+		if errors.As(err, &e) && e.Code == wire.StyleErrorCodeToneBusy {
+			busyCount++
+		} else {
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if okCount != maxWaiting || busyCount != n-maxWaiting {
+		t.Fatalf("ok=%d busy=%d, want ok=%d busy=%d", okCount, busyCount, maxWaiting, n-maxWaiting)
+	}
+	if len(w.proposed) != maxWaiting {
+		t.Fatalf("hub received %d proposals, want %d", len(w.proposed), maxWaiting)
+	}
+	if got := len(waiting(loadPending(s.pl.st))); got != maxWaiting {
+		t.Fatalf("pending store holds %d waiting saves, want %d", got, maxWaiting)
+	}
+}
+
+type fakePagerCaller struct {
+	calls int
+}
+
+func (f *fakePagerCaller) Call(_ context.Context, method string, _ any, out any) error {
+	if method != "assistant.messages" {
+		return fmt.Errorf("unexpected method %s", method)
+	}
+	f.calls++
+	res := out.(*wire.AssistantMessagesResult)
+	next := f.calls + 1
+	if f.calls == 1 {
+		*res = wire.AssistantMessagesResult{
+			Messages: []wire.AssistantMessage{{Seq: 1, At: at("2026-12-01", 9), Role: "user", Text: "第一条"}},
+			NextSeq:  &next,
+		}
+		return nil
+	}
+	// Empty page with an advancing next_seq: pager must stop instead of looping.
+	*res = wire.AssistantMessagesResult{Messages: []wire.AssistantMessage{}, NextSeq: &next}
+	return nil
+}
+
+func TestMessagesPagerStopsOnEmptyPage(t *testing.T) {
+	fc := &fakePagerCaller{}
+	got, err := messages(context.Background(), fc, "conv-1", at("2026-11-01", 0))
+	if err != nil {
+		t.Fatalf("messages: %v", err)
+	}
+	if fc.calls != 2 {
+		t.Fatalf("calls = %d, want 2 (stop on empty page even when next_seq advances)", fc.calls)
+	}
+	if len(got) != 1 || got[0].Text != "第一条" {
+		t.Fatalf("got %+v", got)
 	}
 }
