@@ -137,13 +137,19 @@ class GuestDMTest(unittest.TestCase):
         self.assertEqual(self.handed()["text"], AGENT_EMPTY % AGENT_PREFIX)
 
     def test_group_history_old_topic_quote_and_plain_messages_do_not_report(self):
+        topic = {"position": -3, "root": "topic_root", "parent": "topic_root", "in_topic": True}
         cases = [
             guest_message("g_group", kind="group"),
+            guest_message("g_group_topic", kind="group", **topic),
             guest_message("g_old", at=time.time() - 3600),
+            guest_message("g_old_topic", at=time.time() - 3600, **topic),
             guest_message("g_root", root="g_root"),
             guest_message("g_parent", parent="g_parent"),
+            guest_message("g_quote", position=952, root="quoted_root", parent="quoted_root"),
             guest_message("g_topic", in_topic=True),
             guest_message("g_negative", position=-2),
+            guest_message("g_topic_missing_root", position=-3, in_topic=True),
+            guest_message("g_topic_self_root", position=-3, root="g_topic_self_root", in_topic=True),
             dict(guest_message("g_topic_id"), topic_id="g_topic_root"),
             guest_message("g_plain", text="hello"),
             guest_message("g_ai", text="/agent done\n\n" + AGENT_SUFFIX),
@@ -158,6 +164,46 @@ class GuestDMTest(unittest.TestCase):
         self.assertIsNone(self.store.guest_request("g_history"))
         with self.assertRaises(RpcError):
             self.answer(reply_to="g_history")
+
+    def test_allowlisted_dm_topic_mention_is_reported_without_context_and_answers_under_root(self):
+        self.allow_chats(CHAT)
+        self.c.on_message(message("topic_root", CHAT, 870, sender=ME, text="private owner topic context"))
+        m = owner_mention("g_topic", OWNER_LABEL + " what is the conclusion?")
+        m.update(position=-3, root="topic_root", parent="topic_root", in_topic=True)
+        m["media"] = [{"kind": "image", "key": "synthetic-image"}]
+        downloads = []
+        self.backend.download = lambda *args: downloads.append(args) or ("image/png", b"png")
+        self.c._on_live(m)
+        got = self.handed()
+        self.assertEqual(set(got), {"id", "text", "chat_id", "chat_kind", "owner", "guest"})
+        self.assertEqual(got["text"], "what is the conclusion?")
+        self.assertEqual(got["guest"], {"version": 1, "sender_id": GUEST, "chat_id": CHAT,
+                                        "trigger": "mention", "request_id": "g_topic"})
+        for key in ("thread", "topic", "topic_id", "root", "parent", "forward", "quote", "context",
+                    "images", "files"):
+            self.assertNotIn(key, got)
+        self.assertEqual(downloads, [])
+        self.answer(reply_to="g_topic", ref="topic_answer")
+        sent = self.backend.sent_calls[-1]
+        self.assertEqual(sent["chat"], CHAT)
+        self.assertEqual(sent["root"], "topic_root")
+        self.assertTrue(sent["reply_in_thread"])
+
+    def test_non_allowlisted_topic_and_other_chat_topic_do_not_report(self):
+        topic = {"position": -3, "root": "topic_root", "parent": "topic_root", "in_topic": True}
+        self.c._on_live(guest_message("g_other_sender", sender=OTHER, **topic))
+        self.allow_chats(OTHER_CHAT)
+        self.c._on_live(guest_message("g_other_chat", **topic))
+        self.nothing_handed()
+        self.assertIsNone(self.store.guest_request("g_other_sender"))
+        self.assertIsNone(self.store.guest_request("g_other_chat"))
+
+    def test_historical_topic_never_reports_even_when_fresh(self):
+        m = owner_mention("g_history_topic")
+        m.update(position=-3, root="topic_root", parent="topic_root", in_topic=True)
+        self.c.on_message(m)
+        self.nothing_handed()
+        self.assertIsNone(self.store.guest_request("g_history_topic"))
 
     def test_owner_message_and_self_chat_never_become_guest_requests(self):
         self.c._on_live(message("owner_agent", CHAT, 1, sender=ME, text="/agent owner still works"))

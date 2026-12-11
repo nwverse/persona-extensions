@@ -546,11 +546,15 @@ class Connector:
             return None
         if time.time() - (m.get("at") or 0) > AGENT_FRESH_SECONDS:
             return None
-        # First version: no topic/reply-chain or quoted context. A zero root is the upstream empty value; a negative
-        # position is a topic reply even if a future decoder omits root.
-        if ((m.get("position") or 0) < 0 or m.get("in_topic")
-                or any(str(m.get(key) or "") not in ("", "0")
-                       for key in ("root", "parent", "topic_id", "thread_id"))):
+        # A direct-chat topic reply is the one supported chain: the decoder marks it with a negative position and a
+        # distinct root. Main-stream quotes keep a positive position, and group topics stay excluded. Require all
+        # the topic evidence so a malformed or ambiguous message fails closed; no prior topic content is forwarded.
+        root = str(m.get("root") or "")
+        dm_topic = ((m.get("position") or 0) < 0 and bool(m.get("in_topic"))
+                    and root not in ("", "0", str(m.get("id") or "")))
+        if not dm_topic and ((m.get("position") or 0) < 0 or m.get("in_topic") or root
+                             or any(str(m.get(key) or "") not in ("", "0")
+                                    for key in ("parent", "topic_id", "thread_id"))):
             return None
         text = m.get("text") or ""
         if text.rstrip().endswith(self.suffix) or self.store.claimed(HOOK_KEY + m["id"]):
@@ -817,13 +821,19 @@ class Connector:
         return out
 
     def _guest_channel_send(self, p, ref, text, guest, signed_in):
-        """A hub-authorized answer to a reported visitor request: text only, in that exact DM, quoted under the
-        request in the main stream. No mentions or topic routing are derived from owner context."""
+        """A hub-authorized answer to a reported visitor request: text only, in that exact DM, under the request's
+        topic root when it had one and otherwise quoted under the request in the main stream. No mentions or topic
+        content are derived from owner context."""
         if (not signed_in or p.get("kind") != "answer" or p.get("chat_id") not in (None, "", guest["chat"])
                 or p.get("chat") not in (None, "", guest["chat"]) or p.get("images")
                 or p.get("files") or p.get("mentions")):
             raise RpcError("访客回复只能是回到原私聊请求的文本答案", CANNOT_SEND)
-        out = self._channel_out("channel:" + ref, guest["chat"], text, guest["id"], reply_in_thread=False)
+        request = self.store.message(guest["id"])
+        root = str(request.get("root") or "") if request else ""
+        in_topic = (request is not None and (request.get("position") or 0) < 0 and bool(request.get("in_topic"))
+                    and root not in ("", "0", str(request.get("id") or "")))
+        out = self._channel_out("channel:" + ref, guest["chat"], text,
+                                root if in_topic else guest["id"], reply_in_thread=in_topic)
         self.store.mark_guest_answered(guest["id"])
         return out
 

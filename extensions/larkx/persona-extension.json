@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.4.24",
+  "version": "0.4.25",
   "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录，全部消息进收件箱和知识库，经手机确认后以你的身份发送；在任意会话里以配置的触发前缀（默认 /agent）或 @自己交给助手。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
@@ -150,7 +150,7 @@
         "type": "boolean",
         "title": "允许指定访客私聊唤起助手",
         "section": "channel",
-        "description": "默认关闭。开启后，下面名单里的非本人私聊消息使用配置的触发前缀（默认 /agent）或真实 @登录账号本人时，才作为访客请求上报；群聊、历史消息、话题或引用中的消息不触发。这里只减少无效上报，Hub 的访客策略仍决定是否处理以及回答是否需要确认。",
+        "description": "默认关闭。开启后，下面名单里的非本人私聊消息使用配置的触发前缀（默认 /agent）或真实 @登录账号本人时，才作为访客请求上报；一对一私聊话题内的回复也可触发，回答回到原话题，但不会携带话题历史。群聊、历史消息、普通引用及无法确认的话题消息不触发。这里只减少无效上报，Hub 的访客策略仍决定是否处理以及回答是否需要确认。",
         "default": false
       },
       "guest_dm_allowed_senders": {
