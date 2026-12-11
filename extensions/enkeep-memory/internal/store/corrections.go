@@ -25,11 +25,16 @@ const CorrectionsFile = "corrections.jsonl"
 // file additionally coordinates any second process (the extension normally runs
 // one process per hub).
 var (
-	correctionsLocksMu sync.Mutex
-	correctionsLocks   = map[string]*sync.Mutex{}
+	correctionsLocksMu             sync.Mutex
+	correctionsLocks               = map[string]*sync.Mutex{}
+	correctionsProcessLocksEnabled = true
 )
 
 func correctionsLockFor(dir string) *sync.Mutex {
+	if !correctionsProcessLocksEnabled {
+		// Tests use this to model two OS processes; flock remains the only lock.
+		return &sync.Mutex{}
+	}
 	correctionsLocksMu.Lock()
 	defer correctionsLocksMu.Unlock()
 	mu, ok := correctionsLocks[dir]

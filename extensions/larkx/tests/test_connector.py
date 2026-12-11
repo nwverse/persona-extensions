@@ -18,7 +18,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from larkx_persona import connector as connector_mod  # noqa: E402
 from larkx_persona import main as main_mod  # noqa: E402
 from larkx_persona.connector import (  # noqa: E402
-    AGENT_PREFIX,
     AGENT_SUFFIX,
     ARCHIVE_IDLE_SECONDS,
     DM_UNKNOWN,
@@ -1943,9 +1942,9 @@ class NormalizeTest(unittest.TestCase):
         self.assertIn("[docs](https://example.com/a)", m["markdown"])
         self.assertNotIn("<script>", m["markdown"])
         self.assertNotIn("javascript:", m["markdown"])
-        fake_conn = type("C", (), {"suffix": AGENT_SUFFIX, "prefix": AGENT_PREFIX, "mention": True,
-                                   "store": type("S", (), {"claimed": lambda *_: False})()})()
-        self.assertIsNone(Connector._agent_request(fake_conn, m, ME))
+        connector = Connector(Backend(), mock.Mock(spec=Store), Hub())
+        self.assertIsNone(connector._agent_request(m, ME))
+        connector.store.claimed.assert_not_called()
 
     def test_tag49_mixed_with_at_and_links_keeps_mention_spans_aligned(self):
         nodes = {

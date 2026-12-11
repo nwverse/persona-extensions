@@ -179,12 +179,22 @@ const (
 // The selected list is runtime data derived from each entry's pin/priority metadata; no personal rule
 // text or concrete roster is ever written into this repository.
 const (
-	StandingProfileLegacy = "legacy"
-	StandingProfileCore15 = "core15"
+	StandingProfileLegacy        = "legacy"
+	StandingProfileCore15        = "core15"
+	StandingProfileApplicability = "applicability"
 
 	// StandingProfileEnv overrides the resolved profile, following the extension's existing
 	// ENKEEP_OVERVIEW_STANDING / ENKEEP_STANDING_AUTO_PROMOTE env-override convention.
 	StandingProfileEnv = "ENKEEP_STANDING_PROFILE"
+
+	// ApplicabilityMaxResidentBytes is the standing byte ceiling for the
+	// applicability standing profile (matching the hub's 32768-byte tier).
+	ApplicabilityMaxResidentBytes = 32768
+	// ApplicabilityRankBase is the top wire rank assigned in descending retention
+	// priority order under the applicability standing profile.
+	ApplicabilityRankBase = 990
+	// ApplicabilitySlot is the ExitTrace slot label for applicability standing lines.
+	ApplicabilitySlot = "applicability"
 
 	Core15MaxRules            = 15
 	Core15RuleBudgetBytes     = 1600
@@ -214,10 +224,14 @@ const (
 // NormalizeStandingProfile canonicalizes the standing profile; empty or unknown values default
 // to legacy so every existing caller and serialized output stays unchanged.
 func NormalizeStandingProfile(s string) string {
-	if strings.EqualFold(strings.TrimSpace(s), StandingProfileCore15) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case StandingProfileCore15:
 		return StandingProfileCore15
+	case StandingProfileApplicability:
+		return StandingProfileApplicability
+	default:
+		return StandingProfileLegacy
 	}
-	return StandingProfileLegacy
 }
 
 // ClampResidentBytes bounds a resident_bytes setting to [MinResidentBytes, MaxResidentBytes]; 0 or less means the
@@ -225,6 +239,19 @@ func NormalizeStandingProfile(s string) string {
 func ClampResidentBytes(n int) int {
 	if n <= 0 {
 		return ResidentBytes
+	}
+	return max(MinResidentBytes, min(MaxResidentBytes, n))
+}
+
+// ClampResidentBytesForProfile bounds a resident_bytes setting for profile:
+// applicability allows up to ApplicabilityMaxResidentBytes (32768), while legacy
+// and core15 keep the existing [MinResidentBytes, MaxResidentBytes] (16384) cap.
+func ClampResidentBytesForProfile(n int, profile string) int {
+	if n <= 0 {
+		return ResidentBytes
+	}
+	if NormalizeStandingProfile(profile) == StandingProfileApplicability {
+		return max(MinResidentBytes, min(ApplicabilityMaxResidentBytes, n))
 	}
 	return max(MinResidentBytes, min(MaxResidentBytes, n))
 }
@@ -418,6 +445,15 @@ type ResidentOptions struct {
 	// claims_read=on, context-unaware exits omit entries carrying user-grade
 	// partial exclusions (where/who/when) so those exclusions are never breached.
 	WireApplicabilityActive bool
+	// NonMainEntityRecallVerified reports whether entity-triggered recall has been
+	// verified outside the main conversation. While false (the default under
+	// StandingProfileApplicability), non-sensitive confirmed personal detail items
+	// stay in the standing list alongside basic identity; once true, basic identity
+	// remains standing while personal details move to on-demand entity recall.
+	NonMainEntityRecallVerified bool
+	// YieldStats, when non-nil under StandingProfileApplicability, receives the
+	// per-tier count of candidates yielded due to the standing byte budget.
+	YieldStats *StandingYieldStats
 }
 
 const (
@@ -427,14 +463,16 @@ const (
 )
 
 // NormalizeStandingAllocMode canonicalizes a standing allocator mode string ("v05" or "v06", defaulting to "v06").
-// The reserved profile value "core15" passes through so the profile survives the
-// compileStandingWithOptions effective-options projection and reaches the core15 branch.
+// Reserved profile values ("core15", "applicability") pass through so the profile survives the
+// compileStandingWithOptions effective-options projection and reaches the corresponding branch.
 func NormalizeStandingAllocMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case StandingAllocV05:
 		return StandingAllocV05
 	case StandingProfileCore15:
 		return StandingProfileCore15
+	case StandingProfileApplicability:
+		return StandingProfileApplicability
 	default:
 		return StandingAllocV06
 	}
@@ -570,6 +608,20 @@ type Candidate struct {
 	// core15 no-anchor ranking key; the legacy allocator never reads it, so legacy selection is
 	// unchanged. Synthetic/direct callers may instead populate Subjects.
 	AnchorTerms []string
+	// ApplicabilityReading and ApplicabilityCorrections carry the resolved reading
+	// populated under StandingProfileApplicability so evidence-ordered budget
+	// yielding reuses the single reading pass. Unused by legacy and core15.
+	ApplicabilityReading     *settle.ClaimsReading
+	ApplicabilityCorrections []settle.ClaimsCorrection
+	// BasicIdentity marks basic user identity lines that always remain standing
+	// under StandingProfileApplicability. PersonalDetail marks non-sensitive
+	// personal detail lines retained in standing until non-main entity recall is
+	// verified, then moved to on-demand recall. Scope carries optional ledger
+	// scope metadata ("project:<slug>") for tier classification when no backing
+	// reading is present. Unused by legacy and core15.
+	BasicIdentity  bool
+	PersonalDetail bool
+	Scope          string
 }
 
 // polarityShareOf returns the anti-monopoly polarity cap within Band 2:
@@ -687,6 +739,13 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 	}
 	if asOfDay == "" {
 		asOfDay = nowFn().Format("2006-01-02")
+	}
+
+	// applicability standing profile: applicability-first selector with unified line
+	// formatting, 32768-byte ceiling, evidence-ordered yielding, and personal-detail
+	// retention gating. The legacy v05/v06 path below stays untouched for ""/"legacy".
+	if NormalizeStandingProfile(opts.StandingProfile) == StandingProfileApplicability || allocMode == StandingProfileApplicability {
+		return applicabilityResident(cands, total, asOfDay, wantTrace, opts)
 	}
 
 	// core15 standing profile: a separate deterministic selector with its own safety gates and hard caps.

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import queue
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -69,6 +70,10 @@ AGENT_PREFIX = "/agent"
 # or colons so ordinary messages, URLs or delimiters cannot trigger an agent reply. Anything invalid keeps AGENT_PREFIX.
 AGENT_PREFIX_LEAST = 2
 AGENT_PREFIX_MOST = 32
+COMMAND_THREAD_PREFIX = "cmd:"
+COMMAND_THREADS_MOST = 20
+COMMAND_THREAD_RE = re.compile(r"/[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+RESERVED_COMMAND_THREADS = frozenset({"/agent", "/help", "/new", "/main", "/stop", "/status"})
 REPLY_TARGET_REQUEST = "request"
 REPLY_TARGET_QUOTED = "quoted"
 AGENT_SUFFIX = "🤖 AI 代答，仅供参考"
@@ -200,7 +205,7 @@ def media_ref(msg_id, key):
 
 
 class Connector:
-    def __init__(self, backend, store, hub, rules="", suffix="", prefix="", retention_days=KEEP_DAYS):
+    def __init__(self, backend, store, hub, rules="", suffix="", prefix="", retention_days=KEEP_DAYS, command_threads=()):
         self.backend = backend
         # The user's own triage rules (setting triage_rules): handed over with every inbox item, the hub uses them
         # instead of its global ones. The hub reads at most 4000 characters.
@@ -208,6 +213,7 @@ class Connector:
         # The trigger prefix (setting agent_prefix). Blank or invalid values keep AGENT_PREFIX so ordinary messages
         # cannot accidentally trigger an agent reply.
         self.prefix = normalize_agent_prefix(prefix)
+        self.command_threads = normalize_command_threads(command_threads, self.prefix)
         self.retention_days = normalize_retention_days(retention_days)
         self.inbox_triage_chats = frozenset()
         # The line every /agent answer ends with (setting agent_reply_suffix). Blank or too short keeps AGENT_SUFFIX: an
@@ -469,19 +475,32 @@ class Connector:
     # /agent: the channel (docs/extensions/channels.md "Contributing a channel" in Persona)
 
     def _agent_request(self, m, me):
-        """The request in a user's own message, or None. A real self-mention and /agent share the answer-marker guard,
-        and channel.send uses this same rule as live receipt, so a request can always be answered. A command that went
-        to its hook is never one, even with a self-mention in it."""
+        """Use the same request rules for channel.send and live receipt."""
+        resolved = self._resolve_agent_request(m, me)
+        return resolved[0] if resolved is not None else None
+
+    def _resolve_agent_request(self, m, me):
+        """Return the request, its trigger, and its custom thread, if any."""
         text = m.get("text") or ""
         if text.rstrip().endswith(self.suffix):
             return None
         if self.store.claimed(HOOK_KEY + m["id"]):
             return None
-        for source in _command_texts(m):
+        sources = _command_texts(m)
+        for source in sources:
             request = agent_request(source, self.prefix)
             if request is not None:
-                return request
-        return mention_request(text, m.get("mentions"), me) if self.mention else None
+                return request, self.prefix, ""
+        for source in sources:
+            for command in self.command_threads:
+                request = agent_request(source, command, normalized=True)
+                if request is not None:
+                    return request, command, command_thread_key(command)
+        if self.mention:
+            request = mention_request(text, m.get("mentions"), me)
+            if request is not None:
+                return request, self.prefix, ""
+        return None
 
     def _own_fresh(self, m):
         """The signed-in account when m is its own fresh text or rich text, else "": what a request has to be."""
@@ -494,24 +513,33 @@ class Connector:
         return me
 
     def _maybe_agent(self, m):
-        """Hands the user's own fresh "/agent …" or self-mention to the hub, which puts it in the assistant's chat and
+        """Hands the user's own fresh assistant command or self-mention to the hub, which puts it in the assistant's chat and
         answers through channel.send. Someone else's request, an old one, and our own answers never count."""
         me = self._own_fresh(m)
         if not me:
             return
-        request = self._agent_request(m, me)
-        if request is None:
+        resolved = self._resolve_agent_request(m, me)
+        if resolved is None:
             return
-        threading.Thread(target=self._hand_over, args=(m, request), daemon=True).start()
+        request, trigger, custom_thread = resolved
+        threading.Thread(target=self._hand_over, args=(m, request),
+                         kwargs={"trigger": trigger, "custom_thread": custom_thread}, daemon=True).start()
 
-    def _hand_over(self, m, request):
+    def _hand_over(self, m, request, trigger=None, custom_thread=""):
+        trigger = trigger or self.prefix
         self._react(m["id"], REACT_ON_IT)
-        message = {"id": m["id"], "text": request or (AGENT_EMPTY % self.prefix)}
-        message.update(_channel_routing(m, topics=self.topics))
-        thread = self._thread(m)
+        message = {"id": m["id"], "text": request or (AGENT_EMPTY % trigger)}
+        if custom_thread:
+            chat_id = str(m.get("chat") or "").strip()
+            if chat_id:
+                message["chat_id"] = chat_id
+            thread = custom_thread
+        else:
+            message.update(_channel_routing(m, topics=self.topics))
+            thread = self._thread(m)
         if thread:
             message["thread"] = thread
-        context = self._agent_context(m)
+        context = self._agent_context(m, trigger)
         if context:
             message["forward"] = context
         parent = self.store.message(m.get("parent") or "") if m.get("parent") else None
@@ -531,7 +559,7 @@ class Connector:
                 return
             except Exception as e:
                 if wait is None:
-                    self._log("handing /agent to the hub failed: %s" % type(e).__name__)
+                    self._log("handing %s to the hub failed: %s" % (trigger, type(e).__name__))
                     return
                 time.sleep(wait)
 
@@ -619,13 +647,23 @@ class Connector:
                 self.store.set_name(uid, real_name)
         return list(members[:limit])
 
-    def _agent_context(self, m):
-        """Where the request was written and what was said there just before it, for the assistant."""
+    def _agent_context(self, m, trigger=None):
+        """Where the request was written, for the assistant: the chat (its name, or the other person in a direct chat),
+        its ids and kind, the group's members, and what was said there just before: inside a topic, the topic's root
+        message and the replies before the request; elsewhere, the chat's latest messages."""
+        trigger = trigger or self.prefix
         chat = self.store.chat(m["chat"]) or {}
-        before = [x for x in self.store.messages(m["chat"], m.get("position") or 0, AGENT_CONTEXT_MESSAGES) if x["id"] != m["id"]]
         chat_kind = chat.get("kind") or m.get("chat_kind") or "group"
         where = "飞书%s「%s」" % (_kind_label(chat_kind), chat.get("name") or "未命名")
-        members_line = ""
+        routing = _channel_routing(m)
+        topic_root = _topic_root(m) if routing.get("topic_id") else ""
+        lines = ["会话信息：%s" % where]
+        if chat_kind == "dm" and chat.get("name"):
+            lines.append("私聊对象：%s" % chat["name"])
+        lines.append("chat_id=%s chat_kind=%s" % (m["chat"], routing.get("chat_kind") or ("direct" if chat_kind == "dm" else "group")))
+        if routing.get("topic_id"):
+            lines.append("topic_id=%s（话题根消息 id=%s）" % (routing["topic_id"], topic_root or routing["topic_id"]))
+        head = "\n".join(lines) + "\n"
         if chat_kind == "group" and self._signed_in:
             members = self._chat_members_cached(m["chat"], limit=60)
             if members:
@@ -633,10 +671,28 @@ class Connector:
                 users = [x for x in members if x.get("kind") != "bot"]
                 shown = bots[:20] + users[:20]
                 tags = ["%s[%s](id=%s)" % (x["name"], "BOT" if x.get("kind") == "bot" else "成员", x["id"]) for x in shown]
-                members_line = "本群成员与机器人（回复中写 @显示名 可直接触发真艾特）：" + "、".join(tags) + "\n"
+                head += "本群成员与机器人（回复中写 @显示名 可直接触发真艾特）：" + "、".join(tags) + "\n"
+        if topic_root:
+            return head + self._topic_context(m, topic_root, where, trigger)
+        before = [x for x in self.store.messages(m["chat"], m.get("position") or 0, AGENT_CONTEXT_MESSAGES) if x["id"] != m["id"]]
         if not before:
-            return members_line + "这条 %s 写在%s里。" % (self.prefix, where)
-        return members_line + "这条 %s 写在%s里，之前的 %d 条消息：\n%s" % (self.prefix, where, len(before), "\n".join(_line(x) for x in before))
+            return head + "这条 %s 写在%s里。" % (trigger, where)
+        return head + "这条 %s 写在%s里，之前的 %d 条消息：\n%s" % (trigger, where, len(before), "\n".join(_line(x) for x in before))
+
+    def _topic_context(self, m, root, where, trigger):
+        """A topic request's context: the topic's root message and the replies written in the topic before it."""
+        out = "这条 %s 写在%s的一个话题里。" % (trigger, where)
+        first = self.store.message(root)
+        out += "\n话题根消息：%s" % (_line(first) if first else "（没有留存）")
+        at = m.get("at") or time.time()
+        rows = self.store.topic_messages(m["chat"], root, 0, AGENT_CONTEXT_MESSAGES * 5)
+        before = [x for x in rows if x["id"] not in (m["id"], root) and x["type"] != "SYSTEM" and (x["at"] or 0) <= at]
+        before = before[-AGENT_CONTEXT_MESSAGES:]
+        if before:
+            out += "\n话题内之前的 %d 条消息：\n%s" % (len(before), "\n".join(_line(x) for x in before))
+        else:
+            out += "\n话题内在它之前没有别的消息。"
+        return out
 
     def channel_send(self, p):
         """An answer for one /agent: in the chat it was written in, under it, as the user, marked as written by AI. A
@@ -1714,10 +1770,38 @@ def normalize_agent_prefix(value):
     return p
 
 
-def agent_request(text, prefix=AGENT_PREFIX):
+def normalize_command_threads(values, agent_prefix=AGENT_PREFIX):
+    if isinstance(values, str):
+        values = re.split(r"[,，\r\n]", values)
+    if not isinstance(values, (list, tuple)):
+        return ()
+    ap = normalize_agent_prefix(agent_prefix)
+    reserved = RESERVED_COMMAND_THREADS
+    if COMMAND_THREAD_RE.fullmatch(ap):
+        reserved = reserved | {ap.lower()}
+    commands = {}
+    for item in values:
+        if not isinstance(item, str):
+            continue
+        raw = item.strip()
+        if not COMMAND_THREAD_RE.fullmatch(raw):
+            continue
+        command = raw.lower()
+        if command not in reserved:
+            commands[command] = None
+            if len(commands) == COMMAND_THREADS_MOST:
+                break
+    return tuple(sorted(commands, key=len, reverse=True))
+
+
+def command_thread_key(command):
+    return COMMAND_THREAD_PREFIX + command[1:]
+
+
+def agent_request(text, prefix=AGENT_PREFIX, *, normalized=False):
     """What the user asks with "<prefix> …" (case aside, then a space, a colon, a line or nothing), or None when the
-    text is not one: "/agents" is not for "/agent"."""
-    p = normalize_agent_prefix(prefix)
+    text is not one: "/agents" is not for "/agent". A configured command thread already has a validated prefix."""
+    p = prefix if normalized else normalize_agent_prefix(prefix)
     s = (text or "").lstrip()
     if s[:len(p)].lower() != p.lower():
         return None
@@ -1791,6 +1875,12 @@ def _mention_spans(text, name):
     return spans
 
 
+def _topic_root(m):
+    """The root message id of the topic or reply chain m was written under ("" when none)."""
+    root = str(m.get("root") or "").strip()
+    return "" if root in ("", "0") else root
+
+
 def _kind_label(kind):
     return "私聊" if kind == "dm" else "群"
 
@@ -1804,6 +1894,11 @@ def _channel_routing(m, topics=True):
     raw_kind = str(m.get("chat_kind") or "").strip().lower()
     if raw_kind in ("dm", "direct", "p2p"):
         out["chat_kind"] = "direct"
+        # A reply inside a direct chat's topic names that topic: the hub's per_chat_and_topic mode gives it a
+        # conversation of its own, and the other modes keep every direct chat on the channel's target.
+        root = _topic_root(m)
+        if topics and root and m.get("in_topic"):
+            out["topic_id"] = root
         return out
     if not topics:
         # agent_group_topics=False sends all requests to the channel's default target: keep chat_id,

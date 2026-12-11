@@ -28,8 +28,14 @@ const (
 	DefaultMaxKBGetsPerRun = 400
 
 	// RotationBuckets is the nightly rotation width: each chat lands in one of seven stable
-	// buckets and every bucket is reconciled once per week.
+	// buckets and every bucket gets a routine metadata check once per week.
 	RotationBuckets = 7
+
+	// DefaultFullReconcileDays is the periodic full-chain reconciliation interval (28 days):
+	// each scanned chat lands in one of 28 stable daily buckets so steady-state full walks
+	// stay well within per-day discovery capacity while still catching in-place edits whose
+	// message count and last_at did not change.
+	DefaultFullReconcileDays = 28
 
 	// DayLayout is the accepted KB calendar-day format (Hub day files are YYYY-MM-DD).
 	DayLayout = "2006-01-02"
@@ -155,13 +161,57 @@ func SameInstant(t time.Time, stamped string) bool {
 	if stamped == "" {
 		return t.IsZero()
 	}
-	if wm, err := time.Parse(time.RFC3339Nano, stamped); err == nil {
-		return t.Equal(wm)
-	}
-	if wm, err := time.Parse(time.RFC3339, stamped); err == nil {
+	if wm, ok := parseWatermarkTime(stamped); ok {
 		return t.Equal(wm)
 	}
 	return t.UTC().Format(time.RFC3339Nano) == stamped
+}
+
+// parseWatermarkTime parses an RFC3339Nano or RFC3339 timestamp stored in watermark.json.
+func parseWatermarkTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+// utcDayNumber returns the UTC calendar-day index of t (days since Unix epoch).
+func utcDayNumber(t time.Time) int64 {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).Unix() / 86400
+}
+
+// normalizeSourceKey canonicalizes a KB source identifier for grouping and reporting.
+func normalizeSourceKey(src string) string {
+	return strings.ToLower(strings.TrimSpace(src))
+}
+
+// safeSummarySourceKey restricts source keys emitted into discovery summary logs to a
+// strict character/length allow-list ([a-z0-9._-]{1,32}), bucketing unexpected values
+// under "other" so malformed or account-bearing strings never appear in logs.
+func safeSummarySourceKey(src string) string {
+	s := normalizeSourceKey(src)
+	if s == "" {
+		return "unknown"
+	}
+	if len(s) > 32 {
+		return "other"
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return "other"
+	}
+	return s
 }
 
 // RunBudget accumulates the read budget of one discovery round across all chats. A zero

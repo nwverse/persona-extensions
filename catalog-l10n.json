@@ -123,6 +123,28 @@
       ]
     }
   },
+  "binance": {
+    "en": {
+      "name": "Binance",
+      "description": "View Binance balances, positions, open orders, and trades in Persona. Place or cancel allowlisted spot, USD-M, and COIN-M orders with phone confirmation and configurable risk limits. Optional paper trading simulates orders without sending them to Binance.",
+      "tags": [
+        "Binance",
+        "Cryptocurrency",
+        "Trading",
+        "Paper trading"
+      ]
+    },
+    "ja": {
+      "name": "Binance",
+      "description": "Persona で Binance の残高、ポジション、未約定注文、取引履歴を確認できます。許可リストにある現物・USD 建て・コイン建ての注文の発注と取消にはスマートフォンでの確認が必要で、リスク上限を設定できます。ペーパートレードでは Binance に注文を送らずに取引をシミュレーションできます。",
+      "tags": [
+        "Binance",
+        "暗号資産",
+        "取引",
+        "ペーパートレード"
+      ]
+    }
+  },
   "anytype": {
     "en": {
       "name": "Anytype Knowledge Base",
@@ -2404,6 +2426,50 @@
         "動画生成",
         "AI",
         "Volcengine"
+      ]
+    }
+  },
+  "persona-phone": {
+    "en": {
+      "name": "Persona Phone Control",
+      "description": "Let the assistant operate your paired Android phone through the hub: multi-step tasks planned by a hub model on the accessibility tree, with an on-demand screenshot when needed. Payments, biometrics, captchas and verification codes stay gated on the phone, and starting or changing a task asks for confirmation.",
+      "tags": [
+        "Android",
+        "Phone control",
+        "Automation",
+        "Self-hosted"
+      ]
+    },
+    "ja": {
+      "name": "Persona スマホ操作",
+      "description": "Hub 経由でペアリング済みの Android スマホをアシスタントに操作させます。Hub のモデルがアクセシビリティツリーをもとに複数ステップの操作を計画し、必要なときだけスクリーンショットを使います。支払い・生体認証・CAPTCHA・認証コードはスマホ側で保護され、タスクの開始や変更には確認が必要です。",
+      "tags": [
+        "Android",
+        "スマホ操作",
+        "自動化",
+        "セルフホスト"
+      ]
+    }
+  },
+  "persona-cards": {
+    "en": {
+      "name": "Persona",
+      "description": "Drafts tone cards from your history: \"To me\" (how Persona talks to you, from your corrections, complaints, praise and explicit requests) and \"My voice\" as two cards, casual for direct chats and small groups and formal for big groups and outside, each learned only from lines you typed in that setting (AI-written, pasted and voice-transcribed lines left out). Every rule has 1–2 dated quotes; style only, never facts or names. Previews in a clean context and a blind test per setting; every save, binding change and rollback waits for your Allow on the phone; weekly proposals, never silent edits.",
+      "tags": [
+        "Persona",
+        "Tone",
+        "Style",
+        "Assistant"
+      ]
+    },
+    "ja": {
+      "name": "ペルソナ",
+      "description": "あなた自身の履歴から口調カードを下書きします。「私に」は Persona があなたに話す方法（あなたの訂正・不満・称賛・明確な指示から）、「私の口調」は親しい相手用（個別チャット・小さなグループ）と改まった場用（大人数・社外）の 2 枚で、それぞれその場面で自分で打った行だけから学びます（AI が書いたもの、貼り付け、音声の書き起こしは除外）。各ルールに引用 1〜2 件と日付・出どころ。取るのは口調だけで、事実や人名は取りません。会話履歴なしのプレビューと場面ごとのブラインドテスト。保存・割り当ての変更・ロールバックはスマートフォンで許可してから。毎週は提案だけで、黙って書き換えません。",
+      "tags": [
+        "ペルソナ",
+        "口調",
+        "スタイル",
+        "アシスタント"
       ]
     }
   }

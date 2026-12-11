@@ -390,7 +390,7 @@ func lastUserMark(e *Entry) string {
 	return ""
 }
 
-// Rooted says whether e is a core principle that holds whether or not it comes up (design l0-leverage 10.3, after
+// Rooted says whether e is a core principle that holds whether or not it comes up (after
 // cogpipe's core patterns): its evidence falls in at least four ISO weeks, or it reaches across projects (or every
 // turn), lasts, states a principle and rests on at least two days. A rooted entry is not put to sleep by quiet days
 // alone: the user is asked once instead.

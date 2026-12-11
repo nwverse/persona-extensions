@@ -26,6 +26,41 @@ func (c *conversation) runTool(gen int, e event) {
 		label = e.name
 	}
 	switch e.name {
+	case "remain_silent":
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal([]byte(e.args), &in)
+		c.logf("call %s: remain_silent (%s)", firstNonEmpty(e.callID, "-"), clipRunes(strings.TrimSpace(in.Reason), 120))
+		delete(c.delegations, e.id)
+		now := time.Now()
+		c.silencedTurn = true
+		c.asst = nil
+		if c.tts != nil {
+			c.ttsDropText = true
+			if c.ttsCurGen != 0 || c.ttsReplyHadTurn {
+				c.ttsCutLocked(now, true)
+				c.pace.playEnd = now
+				c.barge = barge{}
+			}
+		} else {
+			c.dropAudio = true
+			if c.replyVoiced {
+				c.pace.playEnd = now
+				c.barge = barge{}
+				c.clearApp()
+				c.closeReply(true)
+			} else if c.replyOpen {
+				c.closeReply(false)
+			}
+		}
+		if e.id != "" {
+			frames := c.w.reply(e.id, `{"status":"silent"}`, false, "")
+			if len(frames) > 0 {
+				go c.sendUp(gen, frames...)
+			}
+		}
+		return
 	case "ask_persona", "delegate_task":
 		// A handover: protocol 2 reports it with run frames, protocol 1 with a tool line.
 		var in struct {

@@ -13,9 +13,13 @@ type VoiceLine struct {
 
 // VoiceInstructions is what the built-in voice plugin's realtime model is told about itself (voice/instructions).
 type VoiceInstructions struct {
-	Lang  string
-	Owner string // "" is the word for "user" in Lang
-	Notes string
+	Lang      string
+	Owner     string // "" is the word for "user" in Lang
+	Assistant string // what the owner calls the assistant (the style resolve answer's assistant_name); "" is Persona
+	Notes     string
+	// ToneCard is the voice surface's tone card block (RenderToneCard, the style resolve answer's block), told before the
+	// owner's notes, which keep the last word; "" adds nothing (docs/assistant/tone-cards.md).
+	ToneCard string
 	// Tools is which of the plugin's function tools (mcp/voice) the session declares: "all"; "ask_persona" (only that
 	// one: another extension calling, docs/assistant/voice.md "Permissions"); "bound" (a call bound to a conversation, protocol 2:
 	// search_knowledge, list_agents and delegate_task, which hands work to it); "" none, the model delegates.
@@ -70,6 +74,8 @@ func RenderVoiceInstructions(d VoiceInstructions) string { return render("voice/
 type VoiceMeeting struct {
 	Lang  string
 	Owner string // "" is the word for "user" in Lang
+	// Assistant is what the owner calls the assistant, also the name the room calls it by; "" is Persona.
+	Assistant string
 	// Tool: the session declares delegate_task, its only tool; false: the model delegates (a dialect without tools).
 	Tool bool
 	// Title is the room conversation's title; Recent its last questions and answers, oldest first (user: the owner's
@@ -83,6 +89,8 @@ type VoiceMeeting struct {
 	Waiting []string
 	// TTS: external streaming TTS speaks this meeting call's text output (#17843, voice/tts_after_ack).
 	TTS bool
+	// Continuous: always-listening full-duplex online meeting call (no push-to-talk; model uses remain_silent when not addressed).
+	Continuous bool
 }
 
 func RenderVoiceMeeting(d VoiceMeeting) string { return render("voice/meeting", d) }
@@ -160,8 +168,9 @@ func RenderVoiceNudge(d VoiceNudge) string { return render("voice/nudge", d) }
 // POST /speak: the iPhone's spoken meeting answers outside a call, #5004). Others hear it, so it takes only the owner's
 // name, never their notes.
 type VoiceReadAloud struct {
-	Lang  string
-	Owner string // "" is the word for "user" in Lang
+	Lang      string
+	Owner     string // "" is the word for "user" in Lang
+	Assistant string // what the owner calls the assistant; "" is Persona
 	// TextLang is the language the texts are usually in (BCP 47, the hub's word for the answer's), "" when not known:
 	// the text's own language still wins.
 	TextLang string

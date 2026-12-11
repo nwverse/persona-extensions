@@ -919,27 +919,27 @@ func TestOverviewPrincipleV2ReconcileAndMonthlyBranchByKindAndProtect(t *testing
 	s.Weeks["2026-W48"] = &Run{Period: "2026-W48", At: "2026-11-30T00:00:00Z"}
 	s.Patterns["ov:p-judg"] = &Pattern{
 		ID: "ov:p-judg", Facet: string(entry.Judgement), Kind: KindPrinciple, Lifecycle: Scoped,
-		Text: "For high-rework batch changes, validate on a small reversible sample first",
+		Text:      "For high-rework batch changes, validate on a small reversible sample first",
 		Situation: "High-rework batch changes", Choice: "Validate small sample", Exception: "Skip for instant-undo tweaks",
 		DefaultContrast: "Change the entire batch at once", ContrastQuoteRef: "gc1",
 		EvidenceIDs: []string{"g1", "g2", "g3"}, Created: "2026-11-20T00:00:00Z", LastEvidence: "2026-12-02",
 	}
 	s.Patterns["ov:p-work"] = &Pattern{
 		ID: "ov:p-work", Facet: string(entry.Workflow), Kind: KindPrinciple, Lifecycle: Scoped,
-		Text: "When constrained between core safety and extra polish, protect core safety and margin first",
+		Text:      "When constrained between core safety and extra polish, protect core safety and margin first",
 		Situation: "Resource-constrained safety vs polish trade-offs", Choice: "Protect core safety first", Exception: "Pure decorative displays prioritize visual polish",
 		DefaultContrast: "Balance polish and safety equally", ContrastQuoteRef: "wc1",
 		EvidenceIDs: []string{"w1", "w2", "w3"}, Created: "2026-11-20T00:00:00Z", LastEvidence: "2026-12-01",
 	}
 	s.Patterns["ov:c-prot"] = &Pattern{
 		ID: "ov:c-prot", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Core, Hard: true,
-		Text: "In MapleGreenhouse, never skip soil moisture readings before proposing watering",
+		Text:      "In MapleGreenhouse, never skip soil moisture readings before proposing watering",
 		Situation: "MapleGreenhouse watering", Choice: "Report readings", CoveredIDs: []string{"hp1"},
 		EvidenceIDs: []string{"hp1"}, Created: "2026-11-20T00:00:00Z", LastEvidence: "2026-11-18",
 	}
 	s.Patterns["ov:c-norm"] = &Pattern{
 		ID: "ov:c-norm", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Core,
-		Text: "In MapleGreenhouse, show humidity numbers before vent changes",
+		Text:      "In MapleGreenhouse, show humidity numbers before vent changes",
 		Situation: "MapleGreenhouse vents", Choice: "Show humidity",
 		EvidenceIDs: []string{"r1", "r2"}, Created: "2026-11-20T00:00:00Z", LastEvidence: "2026-12-01",
 	}

@@ -255,11 +255,18 @@ func refuses(m *wire.Manifest, method string, params json.RawMessage) error {
 	switch ns, rest, _ := strings.Cut(method, "."); ns {
 	case "kb":
 		scope := "kb.read"
-		if rest == "update" {
+		namedOnly := false
+		switch rest {
+		case "update", "put_recording", "put_doc":
 			scope = "kb.write"
+		case "put_speaker_turns", "read_recording_audio", "regenerate_recap":
+			// These three scopes have the same name as their RPC and are never implied by the legacy grant.
+			scope, namedOnly = method, true
 		}
-		// hub_api is the legacy full grant only without scopes (the hub's FullHub).
-		if !(perms.HubAPI && len(perms.Hub) == 0) && !slices.Contains(perms.Hub, scope) {
+		// hub_api is the legacy full grant only without scopes (the hub's FullHub); named-only scopes still need
+		// their exact permission.
+		legacyFull := perms.HubAPI && len(perms.Hub) == 0 && !namedOnly
+		if !legacyFull && !slices.Contains(perms.Hub, scope) {
 			return denied(scope)
 		}
 	case "assistant":

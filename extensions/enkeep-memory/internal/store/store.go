@@ -469,6 +469,12 @@ type State struct {
 	coldTpl      map[string][]string
 	coldPageable int
 	coldStore    ColdStore
+
+	// ColdLookupHook and ColdScanHook are optional read-side observers used by
+	// tests to count on-demand cold lookups and full cold-segment stream scans.
+	// They are never serialized and never affect returned entries.
+	ColdLookupHook func(id string) `json:"-"`
+	ColdScanHook   func()          `json:"-"`
 }
 
 // AttachQuoteSidecar attaches a read-only QuoteSidecar at path to s (used by offline loaders so QuoteOf resolves
@@ -1352,7 +1358,7 @@ func (s *State) Proposal(id string) *Proposal {
 const Version = 2
 
 // CurrentReaderVersion is the highest state.json min_reader_version this binary understands.
-// v2 introduces B″-min MemberSummary projections and cold format v2 person_index.
+// v2 introduces MemberSummary projections and cold format v2 person_index.
 const CurrentReaderVersion = 2
 
 func checkMinReaderVersion(minVer int) error {

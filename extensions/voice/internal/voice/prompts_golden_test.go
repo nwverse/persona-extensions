@@ -83,6 +83,15 @@ func TestGoldenVoicePrompts(t *testing.T) {
 		render("tools", prompts.VoiceInstructions{Owner: x.owner, Notes: x.notes, Tools: "all"})
 		render("ask_persona", prompts.VoiceInstructions{Tools: "ask_persona"})
 		render("reconnected", prompts.VoiceInstructions{Owner: x.owner, History: x.history})
+		// With a tone card and a name (the style resolve answer, tone.go): the name in the identity line, the card after
+		// the measured sentence and before the owner's notes, which keep the last word.
+		card := prompts.RenderToneCard(prompts.ToneCard{Lang: lang, Assistant: "Nova", Owner: x.owner, Name: "calm",
+			Rules: "Short, warm sentences.", Examples: []string{"Sure, on it."}})
+		toned := render("tone", prompts.VoiceInstructions{Owner: x.owner, Notes: x.notes, Tools: "all", Assistant: "Nova", ToneCard: card})
+		if plain := prompts.RenderVoiceInstructions(prompts.VoiceInstructions{Lang: lang, Owner: x.owner, Notes: x.notes, Tools: "all"}); strings.Replace(strings.Replace(toned, "\n\n"+card, "", 1), "Nova", "Persona", 1) != plain ||
+			!strings.Contains(toned, card+"\n\n"+x.notes) {
+			t.Errorf("instructions.tone.%s: the card is not just before the notes, or the name is not only in the identity line", lang)
+		}
 		bound := map[string]string{
 			"bound_agent": render("bound_agent", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent}),
 			"bound_main":  render("bound_main", prompts.VoiceInstructions{Tools: "bound", Target: x.main}),

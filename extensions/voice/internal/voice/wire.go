@@ -86,6 +86,8 @@ func newWire(dialect string) wire {
 		return codexWire{}
 	case DialectRealtime:
 		return realtimeWire{}
+	case DialectVolc:
+		return volcWire{}
 	}
 	return liveWire{}
 }

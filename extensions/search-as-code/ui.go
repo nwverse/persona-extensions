@@ -53,6 +53,7 @@ type draw struct {
 	loc   *time.Location
 	fleet *fleet // nil: no other computers
 	ctx   context.Context
+	vec   *vectorIndex // nil: vectors off
 }
 
 func (p *page) clean() {
@@ -106,7 +107,7 @@ func (a *app) drawer(ctx context.Context, st *State, r *ext.UIRequest) draw {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return draw{st: st, now: a.now(), loc: loc, fleet: f, ctx: ctx}
+	return draw{st: st, now: a.now(), loc: loc, fleet: f, ctx: ctx, vec: a.vec.index()}
 }
 
 func (d draw) activeExecution(p page) *ExecutionResult {
@@ -400,7 +401,7 @@ func (d draw) resultsSections(p page, res *ExecutionResult, recipes []*Recipe) [
 }
 
 // noSessionsDetail says where chats are read from and what to do when none were found.
-const noSessionsDetail = "这里会自动读取这台电脑上 Claude Code（~/.claude/projects）和 Codex（~/.codex/sessions）的聊天记录。先用它们聊几次再回来；记录放在别的文件夹的话，到「搜哪些地方」把文件夹填上；在别的电脑上的话，到「" + settingsPlace + "」的「" + machinesSetting + "」里选上那台电脑。"
+const noSessionsDetail = "这里会自动读取这台电脑上 Claude Code（~/.claude/projects）、Codex（~/.codex/sessions）、Cursor、Antigravity 和 Gemini CLI 的聊天记录。先用它们聊几次再回来；记录放在别的文件夹的话，到「搜哪些地方」把文件夹填上；在别的电脑上的话，到「" + settingsPlace + "」的「" + machinesSetting + "」里选上那台电脑。"
 
 // introSection says what the page is for, gives one example and the ways to start a search.
 func introSection() wire.Section {
@@ -410,7 +411,7 @@ func introSection() wire.Section {
 			{
 				Type: wire.ComponentText,
 				Key:  "intro-what",
-				Text: "在你以前和 Claude Code、Codex 的聊天记录里找东西。比如想知道「上次那个 429 报错是怎么修好的？」，在上面的搜索框输入「429」，就能找到当时的聊天，还会标出是哪个项目、哪台电脑上的。",
+				Text: "在你以前和 Claude Code、Codex、Cursor、Antigravity 等 AI 工具的聊天记录里找东西。比如想知道「上次那个 429 报错是怎么修好的？」，在上面的搜索框输入「429」，就能找到当时的聊天，还会标出是哪个项目、哪台电脑上的。",
 			},
 			{
 				Type:  wire.ComponentText,
@@ -427,7 +428,15 @@ func snippetPrefix(sn EvidenceSnippet) string {
 	if sn.Role == "File" && sn.Line > 0 {
 		return fmt.Sprintf("文件 第 %d 行：", sn.Line)
 	}
-	return roleLabel(sn.Role) + "："
+	return roleLabel(sn.Role) + semanticMark(sn) + "："
+}
+
+// semanticMark marks the snippet the semantic index found closest in meaning.
+func semanticMark(sn EvidenceSnippet) string {
+	if sn.Semantic {
+		return "（意思最接近）"
+	}
+	return ""
 }
 
 // durationLabel is a run's duration in plain words.
@@ -674,6 +683,16 @@ func (d draw) sourcesSections(p page) []wire.Section {
 			Text:  fmt.Sprintf("还有 %d 个聊天记录文件夹未展开。", len(stats.SessionDirs)-maxSourceDirRows),
 		})
 	}
+	for i, src := range connectorSources() {
+		overview.Items = append(overview.Items, wire.Component{
+			Type:     wire.ComponentRow,
+			Key:      fmt.Sprintf("conn-%d", i),
+			Icon:     "folder",
+			Title:    clipRunes(cmp.Or(shortenHome(src), src), 200),
+			Subtitle: "Cursor / Antigravity / Gemini CLI 的聊天记录（只读）",
+			Badge:    &wire.Badge{Text: "聊天记录"},
+		})
+	}
 	for i, dir := range stats.ColdTextDirs[:min(len(stats.ColdTextDirs), maxSourceDirRows)] {
 		overview.Items = append(overview.Items, wire.Component{
 			Type:     wire.ComponentRow,
@@ -732,6 +751,26 @@ func (d draw) sourcesSections(p page) []wire.Section {
 	secs := []wire.Section{overview}
 	if d.fleet != nil {
 		secs = append(secs, d.machinesSection())
+	}
+	if d.vec != nil {
+		vs := d.vec.stats()
+		sec := wire.Section{
+			Title:  "按意思搜的索引",
+			Footer: "运行 Persona 的电脑给所有电脑的聊天建了这份索引。搜索时先在这里找意思相近的聊天，再和按词找到的一起排序（按词占 60%，按意思占 40%）。",
+			Items: []wire.Component{{Type: wire.ComponentStatGrid, Key: "vec-stats", Stats: []wire.Stat{
+				{Label: "用的模型", Value: embedderLabel(d.vec.emb)},
+				{Label: "聊天", Value: strconv.Itoa(vs.Sessions)},
+				{Label: "片段", Value: strconv.Itoa(vs.Chunks)},
+				{Label: "电脑", Value: strconv.Itoa(vs.Machines)},
+			}}},
+		}
+		if !vs.BuiltAt.IsZero() {
+			sec.Items = append(sec.Items, wire.Component{Type: wire.ComponentText, Key: "vec-built", Style: wire.TextStyleSecondary, Text: "更新于 " + d.formatTime(vs.BuiltAt)})
+		}
+		if vs.Error != "" {
+			sec.Items = append(sec.Items, wire.Component{Type: wire.ComponentText, Key: "vec-err", Style: wire.TextStyleSecondary, Text: "建索引出错：" + vs.Error})
+		}
+		secs = append(secs, sec)
 	}
 	if len(distRows) > 0 {
 		secs = append(secs, wire.Section{
@@ -793,7 +832,7 @@ func (d draw) sourcesSections(p page) []wire.Section {
 	}
 	cfgSec := wire.Section{
 		Title:  "再加几个文件夹（一般不用填）",
-		Footer: "默认已经会搜 ~/.claude/projects、~/.codex/sessions，以及 disklessly 留在本机的云端聊天索引。只有聊天记录放在别处，或者想连代码一起搜时才需要填。多个文件夹用逗号隔开。",
+		Footer: "默认已经会搜 ~/.claude/projects、~/.codex/sessions、Cursor、Antigravity、Gemini CLI 的聊天记录，以及 disklessly 留在本机的云端聊天索引。只有聊天记录放在别处，或者想连代码一起搜时才需要填。多个文件夹用逗号隔开。",
 		Items:  cfgItems,
 	}
 	secs = append(secs, cfgSec)
@@ -951,7 +990,7 @@ func (d draw) hitDetailView(p page) *wire.View {
 				Type:     wire.ComponentRow,
 				Key:      fmt.Sprintf("det-snip-%d", i),
 				Icon:     roleIcon(sn.Role),
-				Title:    fmt.Sprintf("%s · 第 %d 行", roleLabel(sn.Role), max(sn.Line, 1)),
+				Title:    fmt.Sprintf("%s · 第 %d 行%s", roleLabel(sn.Role), max(sn.Line, 1), semanticMark(sn)),
 				Subtitle: clipRunes(sn.Text, 1200),
 			})
 		}
@@ -1413,7 +1452,7 @@ func cardIntro() wire.Component {
 	return wire.Component{
 		Type: wire.ComponentText,
 		Key:  "card-intro",
-		Text: "在以前和 Claude Code、Codex 的聊天记录里找东西。点开输入几个词就能搜，也可以直接问 Persona 助手。",
+		Text: "在以前和 Claude Code、Codex、Cursor、Antigravity 等 AI 工具的聊天记录里找东西。点开输入几个词就能搜，也可以直接问 Persona 助手。",
 	}
 }
 

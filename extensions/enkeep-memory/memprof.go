@@ -1765,15 +1765,15 @@ func formatMemprofMarkdown(rep memprofFullReport, label string) string {
 		}
 
 		bp := p.SchemeBPrimeEst
-		fmt.Fprintf(&b, "\n### Scheme B' viability summary (from measured GC drops)\n\n")
+		fmt.Fprintf(&b, "\n### Cold-storage tiering viability summary (from measured GC drops)\n\n")
 		fmt.Fprintf(&b, "| metric | MiB |\n|---|---:|\n")
 		fmt.Fprintf(&b, "| full prod steady live HeapAlloc | %.2f |\n", bp.FullSteadyLiveHeapMiB)
 		fmt.Fprintf(&b, "| saved by externalizing Evidence (`evidence-v1.seg`) | %.2f |\n", bp.SavedByEvidenceExtMiB)
 		fmt.Fprintf(&b, "| saved by cold-tiering retired + dormant + candidate>30d (`entries-cold-v1.seg`) | %.2f |\n", bp.SavedByColdEntriesMiB)
 		fmt.Fprintf(&b, "| saved by auto-compact digests (>14d) | %.2f |\n", bp.SavedByAutoCompact14dMiB)
-		fmt.Fprintf(&b, "| projected B' live HeapAlloc | **%.2f** |\n", bp.ProjectedBPrimeLiveHeapMiB)
-		fmt.Fprintf(&b, "| projected B' GOGC=50 heap target (1.5x) | %.2f |\n", bp.ProjectedBPrimeGOGC50MiB)
-		fmt.Fprintf(&b, "| projected B' steady VmRSS range | **%.1f – %.1f** (meets <180: %v) |\n", bp.ProjectedBPrimeRSSLowMiB, bp.ProjectedBPrimeRSSHighMiB, bp.Meets180MiBTarget)
+		fmt.Fprintf(&b, "| projected tiered live HeapAlloc | **%.2f** |\n", bp.ProjectedBPrimeLiveHeapMiB)
+		fmt.Fprintf(&b, "| projected tiered GOGC=50 heap target (1.5x) | %.2f |\n", bp.ProjectedBPrimeGOGC50MiB)
+		fmt.Fprintf(&b, "| projected tiered steady VmRSS range | **%.1f – %.1f** (meets <180: %v) |\n", bp.ProjectedBPrimeRSSLowMiB, bp.ProjectedBPrimeRSSHighMiB, bp.Meets180MiBTarget)
 
 		if len(p.SteadyTopFuncs) > 0 {
 			fmt.Fprintf(&b, "\n### Top live allocation sites at steady state (`runtime.MemProfile`)\n\n")

@@ -112,17 +112,27 @@ var wireWhenDateRe = regexp.MustCompile(`^[0-9]{4}(-[0-9]{2})?(-[0-9]{2})?$`)
 // WireReadingBase carries read-only deployment context shared across a page
 // (never per-entry corrections, which must come from the per-entry reader).
 type WireReadingBase struct {
-	KnownProjects  []string
-	MainSpaceNames []string
-	TodoClosed     map[string]string
+	KnownProjects []string
+	// KnownProjectSet is an optional lookup set bound to KnownProjects via
+	// settle.BindKnownProjectSet. Callers must NOT mutate elements of
+	// KnownProjects in place after binding; assign a new slice instead.
+	KnownProjectSet settle.BoundStringSet
+	MainSpaceNames  []string
+	// MainSpaceNameSet is an optional lookup set bound to MainSpaceNames via
+	// settle.BindMainSpaceNameSet. Callers must NOT mutate elements of
+	// MainSpaceNames in place after binding; assign a new slice instead.
+	MainSpaceNameSet settle.BoundStringSet
+	TodoClosed       map[string]string
 }
 
 func (b WireReadingBase) claimsContext(id string) settle.ClaimsContext {
 	return settle.ClaimsContext{
-		ID:             id,
-		KnownProjects:  b.KnownProjects,
-		MainSpaceNames: b.MainSpaceNames,
-		TodoClosed:     b.TodoClosed,
+		ID:               id,
+		KnownProjects:    b.KnownProjects,
+		KnownProjectSet:  b.KnownProjectSet,
+		MainSpaceNames:   b.MainSpaceNames,
+		MainSpaceNameSet: b.MainSpaceNameSet,
+		TodoClosed:       b.TodoClosed,
 	}
 }
 
@@ -1671,7 +1681,7 @@ func buildWirePoolState(st *store.State, standing []item, baseItems []compactIte
 	return &wirePoolState{byID: byID, audit: audit}
 }
 
-// buildSelfCardWirePoolState evaluates every unique item in a SelfCardSurface surface + base pool
+// buildSelfCardWirePoolState evaluates every unique item in a self-card surface + base pool
 // snapshot once, producing the same deduplicated audit semantics as buildWirePoolState.
 func buildSelfCardWirePoolState(st *store.State, selfCardItems []item, baseItems []compactItem, baseEnd int, skipBase func(string) bool, opts WireFoldOptions) *wirePoolState {
 	seen := make(map[string]bool, len(selfCardItems)+baseEnd)

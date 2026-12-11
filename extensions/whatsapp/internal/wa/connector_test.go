@@ -3,6 +3,7 @@ package wa
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -448,5 +449,172 @@ func TestSessionCachesClearedOnLogoutAndAccountSwitch(t *testing.T) {
 	}
 	if len(be3.sentTexts) != 2 || be3.sentTexts[1].text != "Reply from second account" {
 		t.Fatalf("Account B reply suppressed by Account A dedup cache: sent=%+v", be3.sentTexts)
+	}
+}
+
+// searchToolOut mirrors the whatsapp_search_messages JSON for assertions.
+type searchToolOut struct {
+	Query   string `json:"query"`
+	Results []struct {
+		Chat struct {
+			ID              string `json:"id"`
+			Name            string `json:"name"`
+			LocalMessages   int    `json:"local_messages"`
+			MayNeedBackfill bool   `json:"may_need_backfill"`
+		} `json:"chat"`
+		Message struct {
+			ID   string `json:"id"`
+			Text string `json:"text"`
+		} `json:"message"`
+	} `json:"results"`
+	MatchedChats []struct {
+		Chat struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Last *struct {
+				ID string `json:"id"`
+			} `json:"last"`
+		} `json:"chat"`
+		MatchedBy       []string `json:"matched_by"`
+		LocalMessages   int      `json:"local_messages"`
+		MayNeedBackfill bool     `json:"may_need_backfill"`
+	} `json:"matched_chats"`
+	BackfillHint string `json:"backfill_hint"`
+}
+
+func callSearch(t *testing.T, conn *Conn, args string) (searchToolOut, string) {
+	t.Helper()
+	raw, err := conn.Call(context.Background(), "whatsapp_search_messages", json.RawMessage(args))
+	if err != nil {
+		t.Fatalf("search %s: %v", args, err)
+	}
+	var out searchToolOut
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("search %s: bad JSON %s: %v", args, raw, err)
+	}
+	return out, raw
+}
+
+func TestSearchToolMatchesChatNamesAndFlagsSparseChats(t *testing.T) {
+	conn, _, st, now := setupSeededConn(t, DefaultConfig())
+
+	const sparseJID = "15550001234@s.whatsapp.net"
+	// A business chat the index only holds a text-less invoice for.
+	_, _ = st.UpsertMessage(Message{
+		ChatJID: sparseJID, ID: "INV1", SenderJID: sparseJID, Type: "DOCUMENT",
+		At:    now.Add(-30 * time.Minute),
+		Media: &MediaMeta{Kind: "file", Mime: "application/pdf", Name: "invoice-0001.pdf"},
+	}, Chat{Kind: "dm", Name: "Example Air Cleaning Services"}, false)
+	// A busy chat whose name and text both match.
+	for i := 0; i < SparseChatThreshold+1; i++ {
+		text := fmt.Sprintf("routine note %d", i)
+		if i == 0 {
+			text = "cleaning crew arrives at ten"
+		}
+		_, _ = st.UpsertMessage(Message{
+			ChatJID: "120363000000003@g.us", ID: fmt.Sprintf("CC%d", i), SenderJID: "12025550102@s.whatsapp.net",
+			Type: "TEXT", Text: text, At: now.Add(-time.Hour + time.Duration(i)*time.Minute),
+		}, Chat{Kind: "group", Name: "Cleaning Crew"}, false)
+	}
+	// A number-named chat known only by its contact's business name.
+	_, _ = st.UpsertMessage(Message{
+		ChatJID: "15550001235@s.whatsapp.net", ID: "B1", SenderJID: "15550001235@s.whatsapp.net",
+		Type: "TEXT", Text: "Quote attached", At: now.Add(-2 * time.Hour),
+	}, Chat{Kind: "dm", Name: "+15550001235"}, false)
+	_ = st.UpsertContact(Contact{JID: "15550001235@s.whatsapp.net", BusinessName: "Example Coolant Supplies"})
+	// Keep the bare number as the chat name so only the business name can match.
+	if _, err := st.db.Exec(`UPDATE chats SET name = '+15550001235' WHERE jid = '15550001235@s.whatsapp.net'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. "clean": the sparse chat by name only, the busy chat by name and text.
+	out, raw := callSearch(t, conn, `{"query":"clean"}`)
+	if len(out.Results) != 1 || out.Results[0].Message.ID != "CC0" {
+		t.Fatalf("results: %s", raw)
+	}
+	if r := out.Results[0].Chat; r.ID != "120363000000003@g.us" || r.LocalMessages != SparseChatThreshold+1 || r.MayNeedBackfill {
+		t.Fatalf("result chat: %s", raw)
+	}
+	if len(out.MatchedChats) != 2 {
+		t.Fatalf("matched_chats: %s", raw)
+	}
+	sparse := out.MatchedChats[0]
+	if sparse.Chat.ID != sparseJID || sparse.LocalMessages != 1 || !sparse.MayNeedBackfill ||
+		fmt.Sprint(sparse.MatchedBy) != "[chat_name]" || sparse.Chat.Last == nil || sparse.Chat.Last.ID != "INV1" {
+		t.Fatalf("sparse match: %s", raw)
+	}
+	busy := out.MatchedChats[1]
+	if busy.Chat.ID != "120363000000003@g.us" || busy.LocalMessages != SparseChatThreshold+1 || busy.MayNeedBackfill {
+		t.Fatalf("busy match: %s", raw)
+	}
+	if !strings.Contains(out.BackfillHint, "whatsapp_history_backfill") || !strings.Contains(out.BackfillHint, "Example Air Cleaning Services") ||
+		strings.Contains(out.BackfillHint, "Cleaning Crew") {
+		t.Fatalf("backfill_hint: %q", out.BackfillHint)
+	}
+	if strings.Contains(raw, `"may_need_backfill":false`) {
+		t.Fatalf("may_need_backfill false must be omitted: %s", raw)
+	}
+
+	// 2. Business name on a number-named chat.
+	out, raw = callSearch(t, conn, `{"query":"Coolant"}`)
+	if len(out.Results) != 0 || len(out.MatchedChats) != 1 || out.MatchedChats[0].Chat.ID != "15550001235@s.whatsapp.net" ||
+		fmt.Sprint(out.MatchedChats[0].MatchedBy) != "[business_name]" || out.BackfillHint == "" {
+		t.Fatalf("business name: %s", raw)
+	}
+
+	// 3. Message-only match in a sparse chat flags it in results too.
+	out, raw = callSearch(t, conn, `{"query":"quote attached"}`)
+	if len(out.Results) != 1 || !out.Results[0].Chat.MayNeedBackfill || out.Results[0].Chat.LocalMessages != 1 ||
+		len(out.MatchedChats) != 0 || out.BackfillHint == "" {
+		t.Fatalf("sparse result chat: %s", raw)
+	}
+
+	// 4. Backward compatibility: a plain text hit keeps chat id/name and message fields;
+	// its two-message chat is flagged as sparse.
+	out, raw = callSearch(t, conn, `{"query":"deployment"}`)
+	if len(out.Results) != 1 || out.Results[0].Chat.ID != "120363000000001@g.us" || out.Results[0].Chat.Name != "Release Team" ||
+		out.Results[0].Message.ID != "GRP2" || out.MatchedChats == nil || len(out.MatchedChats) != 0 {
+		t.Fatalf("plain hit: %s", raw)
+	}
+	if out.Results[0].Chat.LocalMessages != 2 || !out.Results[0].Chat.MayNeedBackfill {
+		t.Fatalf("plain hit counts: %s", raw)
+	}
+
+	// 5. chat filter scopes both halves.
+	out, raw = callSearch(t, conn, `{"query":"clean","chat":"Cleaning Crew"}`)
+	if len(out.MatchedChats) != 1 || out.MatchedChats[0].Chat.ID != "120363000000003@g.us" || out.BackfillHint != "" {
+		t.Fatalf("scoped: %s", raw)
+	}
+
+	// 6. Contact names: full name of an existing DM; CJK and special characters do not error.
+	out, raw = callSearch(t, conn, `{"query":"alice chen"}`)
+	if m := out.MatchedChats; len(m) == 0 || m[0].Chat.ID != "12025550101@s.whatsapp.net" || !strings.Contains(fmt.Sprint(m[0].MatchedBy), "full_name") {
+		t.Fatalf("full name: %s", raw)
+	}
+	for _, q := range []string{`空调`, `\"clean\"`, `clean-up`, `100%`, `NEAR(`, `*`} {
+		callSearch(t, conn, `{"query":"`+q+`"}`)
+	}
+
+	// 7. limit bounds matched_chats; empty query is rejected.
+	out, raw = callSearch(t, conn, `{"query":"clean","limit":1}`)
+	if len(out.MatchedChats) != 1 || out.MatchedChats[0].Chat.ID != sparseJID {
+		t.Fatalf("limit: %s", raw)
+	}
+	if _, err := conn.Call(context.Background(), "whatsapp_search_messages", json.RawMessage(`{"query":"  "}`)); err == nil {
+		t.Fatal("empty query must fail")
+	}
+}
+
+func TestBackfillHintListsAtMostThreeChats(t *testing.T) {
+	if backfillHint(nil) != "" {
+		t.Fatal("no sparse chat, no hint")
+	}
+	var chats []Chat
+	for i := 0; i < 5; i++ {
+		chats = append(chats, Chat{JID: fmt.Sprintf("1555000120%d@s.whatsapp.net", i), Name: fmt.Sprintf("Example Shop %d", i)})
+	}
+	h := backfillHint(chats)
+	if !strings.Contains(h, "Example Shop 2") || strings.Contains(h, "Example Shop 3") || !strings.Contains(h, "5 个会话") {
+		t.Fatalf("hint = %q", h)
 	}
 }

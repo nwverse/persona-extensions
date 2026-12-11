@@ -16,6 +16,7 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.validateTTS()
+	c.validateAvatar()
 	seen := map[string]bool{}
 	for i := range c.Providers {
 		p := &c.Providers[i]

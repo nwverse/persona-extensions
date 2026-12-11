@@ -21,6 +21,7 @@ class ManifestTest(unittest.TestCase):
             "region": "connection",
             "triage_rules": "inbox",
             "agent_prefix": "channel",
+            "agent_command_threads": "channel",
             "inbox_triage_chats": "inbox",
             "agent_reply_suffix": "channel",
             "agent_mention": "channel",

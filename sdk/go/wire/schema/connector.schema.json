@@ -518,6 +518,10 @@
           "type": "boolean",
           "description": "Set by Persona itself on an assistant conversation's tool list: a rarely used tool is sent by name only and loaded with tool search when needed (#7317). A connector does not need to send it; the manager sets it on every list whatever a connector sent."
         },
+        "pinned_loading": {
+          "type": "boolean",
+          "description": "Marks an explicit user choice that passed visibility and sensitivity checks, keeping the tool loaded rather than folding it behind tool search. Set by Persona itself on the tool list; a connector does not need to send it."
+        },
         "work_guide_tool": {
           "type": "boolean",
           "description": "Set by Persona itself on the tool list of an assistant conversation with the work guide on: the tool is found on demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list whatever a connector sent."
@@ -1697,7 +1701,10 @@
         "session_id": {"type": "string", "description": "The Persona conversation that asked for the send, when one did. The extension's own word, which the hub cannot check; cut to 200 characters."},
         "machine_id": {"type": "string", "description": "The computer that conversation ran on, when it names one. The extension's own word, which the hub cannot check; cut to 200 characters."},
         "message_ref": {"type": "string", "description": "The sent message's id on the other side, when the service gave one. The hub trims it; one longer than 200 characters is dropped (the row has none), not cut."},
-        "setting": {"type": "string", "description": "The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters."}
+        "setting": {"type": "string", "description": "The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters."},
+        "authored": {"type": "string", "enum": ["model", "model_edited", "owner"], "description": "Who wrote the text (#28305): model (a model wrote it and it went out as written), model_edited (the owner changed the model's text before it went out) or owner (the owner typed it). Without it the hub records model. The extension's own word, which the hub cannot check; a value outside the list is invalid_params."},
+        "tone_card": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The id of the tone (style) card the text was composed with, when one was (#28305): a tone card's id as style.current gives it (StyleCardID), or the extension's own, as long at most. Opaque to the hub; one it cannot keep (empty, longer than 64 characters, space at either end, control, format or line-separator characters such as a bidi override) is invalid_params."},
+        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "The version of that tone card, when the extension knows it (#28305), as style.current numbers a card's versions: tone cards change, so the id alone does not say which wording was used. Only with tone_card; one below 1, above 9007199254740991 or without tone_card is invalid_params. A hub from before the field ignores it."}
       },
       "required": ["contribution", "target", "text"]
     },

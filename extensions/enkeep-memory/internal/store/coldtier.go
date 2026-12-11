@@ -22,7 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 )
 
-// Cold tier (v0.8 scheme B″-min): a zero-dependency two-tier layout of the curated entries.
+// Cold tier: a zero-dependency two-tier layout of the curated entries.
 //
 // The hot state.json keeps what the exits (memory.entries, the standing compile, the ledger and portrait views) can
 // reach: stable and shifting entries, everything the user owns, pinned, edited, marked or tied to the ledger, the
@@ -507,11 +507,41 @@ func (s *State) ColdEntryByID(id string) *entry.Entry {
 	if s == nil || s.coldStore == nil || id == "" {
 		return nil
 	}
+	if s.ColdLookupHook != nil {
+		s.ColdLookupHook(id)
+	}
+	if s.ColdScanHook != nil {
+		s.ColdScanHook()
+	}
 	e, ok, err := s.coldStore.LookupEntry(id)
 	if err != nil || !ok {
 		return nil
 	}
 	return e
+}
+
+// ColdEntriesByIDSet streams the cold tier at most once and returns the full
+// entries whose IDs are in ids, plus every merged entry so chain walking can
+// continue without a second scan. It is intended for one alias-resolution pass
+// over a bounded set of correction groups and carrier backing IDs.
+func (s *State) ColdEntriesByIDSet(ids map[string]bool) map[string]*entry.Entry {
+	if s == nil || s.coldStore == nil || len(ids) == 0 {
+		return nil
+	}
+	if s.ColdScanHook != nil {
+		s.ColdScanHook()
+	}
+	out := make(map[string]*entry.Entry)
+	_ = s.coldStore.StreamEntries(func(e *entry.Entry) error {
+		if e == nil {
+			return nil
+		}
+		if ids[e.ID] || strings.TrimSpace(e.MergedInto) != "" {
+			out[e.ID] = e
+		}
+		return nil
+	})
+	return out
 }
 
 // StreamEntries calls fn with every cold entry, its evidence attached, in id order. Evidence records are read side
@@ -905,7 +935,7 @@ type ColdSelection struct {
 
 // SelectCold applies ColdEligible on asOf and keeps hot every entry a hot entry points at via upward/merge
 // lineage (parent, merged_into, covered_by), every id keep names, and closes over those references.
-// Downward Members and Counters closures are intentionally cut (v0.8 B″-min) and covered by MemberSummary.
+// Downward Members and Counters closures are intentionally cut and covered by MemberSummary.
 func SelectCold(st *State, asOf string, keep map[string]bool) ColdSelection {
 	sel := ColdSelection{ByReason: map[string]int{}, Kept: map[string]int{}, HotWhy: map[string]int{}}
 	if st == nil {

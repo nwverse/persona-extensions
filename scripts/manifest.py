@@ -7,8 +7,10 @@
   scripts/manifest.py ids             every extension in extensions/
   scripts/manifest.py check           every manifest is sound (what CI runs): id, version, tags, no retired files,
                                       its files and pack members are here, no reserved module feature names, no
-                                      reserved first-party id taken over, .github/CODEOWNERS owns every reserved
-                                      path, and its planned market release fits the Hub schema
+                                      reserved first-party id taken over, no mcp_tools name a hub refuses (its
+                                      id-derived prefix, the hub's own tool families: scripts/hub_tools.py),
+                                      .github/CODEOWNERS owns every reserved path, and its planned market release
+                                      fits the Hub schema
   scripts/manifest.py changed <ref>   the extensions whose version is not what it was at <ref> (new ones too)
   scripts/manifest.py last-released   the commit CI last released for (its newest "market: index after" commit)
   scripts/manifest.py base <ref>…     the first ref HEAD descends from: where a push's release diffs from
@@ -377,6 +379,12 @@ def check():
         print(f"could not verify the signed catalog for manifest compatibility: {error}", file=sys.stderr)
         return False
     previous = {entry["manifest"]["id"]: entry for entry in market["extensions"]}
+    import hub_tools  # here, not at the top: scripts/package.sh's copies of this file (and their tests) never check
+    try:
+        tools = hub_tools.load()
+    except (ValueError, OSError) as error:
+        print(f"could not read the hub's tool names (scripts/hub-tools.json): {error}", file=sys.stderr)
+        return False
     bad, inventory, sources = [], [], []
     for id in ids():
         try:
@@ -401,6 +409,9 @@ def check():
             if os.path.exists(os.path.join(ROOT, "extensions", id, gone)):
                 bad.append("extensions/%s: no %s (one manifest: %s; see docs/reference.md)" % (id, gone, NEW))
         bad += check_files(id, m) + check_pack(id, m) + check_junk(id) + check_features(id, m) + check_reserved(id, m)
+        # A hub refuses these at install (HTTP 400), after the package is built and published (nwverse/persona
+        # server/internal/extension/mcp_tools.go): catch them before merge.
+        bad += hub_tools.check_manifest(id, m, tools)
     bad += check_codeowners()
     try:
         icons.validate_registry(ROOT, sources)

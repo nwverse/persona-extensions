@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -50,5 +51,32 @@ func TestNoArchiveIsWrittenYet(t *testing.T) {
 	}
 	if pl.cfg.ArchiveMachine != "mac" || pl.cfg.ArchiveDir != "~/PersonaCalls" {
 		t.Fatalf("the archive settings were not kept: %+v", pl.cfg)
+	}
+}
+
+// The settings form's archive_dir is normalized and a traversal turns the archive off, as for the built-in
+// (TestArchiveDirNormalizationAndTraversalRejection there, which also writes an archive: the package writes none).
+func TestArchiveDirNormalizationAndTraversalRejection(t *testing.T) {
+	form := func(dir string) []byte {
+		return []byte(`{"url":"wss://x/v1/live","archive_machine":"m1","archive_dir":"` + dir + `"}`)
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{"~", "~"},
+		{"~/", "~"},
+		{"/", "/"},
+		{"///", "/"},
+		{"/data/calls/", "/data/calls"},
+		{"~/notes//calls/./", "~/notes/calls"},
+	} {
+		c, err := Merge(Sources{Form: form(tc.raw), Key: "k"})
+		if err != nil || c.ArchiveMachine != "m1" || c.ArchiveDir != tc.want || slices.Contains(c.Warnings, WarnArchiveDir) {
+			t.Errorf("Merge archive_dir %q: cfg=%+v err=%v, want dir=%q without WarnArchiveDir", tc.raw, c, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"~/..", "~/calls/../outside", "/data/../etc", "~other/calls"} {
+		c, err := Merge(Sources{Form: form(bad), Key: "k"})
+		if err != nil || c.ArchiveMachine != "" || c.ArchiveDir != "" || !slices.Contains(c.Warnings, WarnArchiveDir) {
+			t.Errorf("Merge bad archive_dir %q: cfg=%+v err=%v, want archive disabled with WarnArchiveDir", bad, c, err)
+		}
 	}
 }

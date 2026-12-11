@@ -20,8 +20,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -50,6 +53,20 @@ func EntryLookup(st *State) func(string) *entry.Entry {
 // ApplicabilityCorrectionsFile is the applicability correction log inside the
 // state directory.
 const ApplicabilityCorrectionsFile = "applicability-corrections.jsonl"
+
+// ApplicabilityCorrectionsPreImportBackupFile is the automatic pre-import
+// backup created before appending the first origin="import" line when the live
+// log currently contains zero origin="import" lines.
+const ApplicabilityCorrectionsPreImportBackupFile = "applicability-corrections.pre-import.bak.jsonl"
+
+const (
+	applicabilityPreImportBackupRotatedPrefix = "applicability-corrections.pre-import.bak."
+	applicabilityPreImportBackupRotatedSuffix = ".jsonl"
+	maxApplicabilityPreImportBackups          = 3
+	maxLiveFileLockRetries                    = 8
+)
+
+var applicabilityRotatedBackupRE = regexp.MustCompile(`^applicability-corrections\.pre-import\.bak\.(\d{8}T\d{6}Z)(?:-(\d{3}))?\.jsonl$`)
 
 // ApplicabilityPairsFile is the side-by-side pair record inside the state
 // directory.
@@ -94,6 +111,67 @@ func AppendApplicabilityCorrections(dir string, evs []settle.ApplicabilityLogEve
 		}
 	}
 	return appendJSONLDedup(dir, ApplicabilityCorrectionsFile, batch, applicabilityCorrectionIndex)
+}
+
+// AppendApplicabilityCorrectionsWithPreImportBackup behaves identically to
+// AppendApplicabilityCorrections, except that when at least one newly written
+// event carries origin="import" and the live log currently contains zero
+// origin="import" lines, it creates (or rotates and prunes to at most three)
+// applicability-corrections.pre-import.bak.jsonl under the exact same file
+// lock immediately before appending.
+func AppendApplicabilityCorrectionsWithPreImportBackup(dir string, evs []settle.ApplicabilityLogEvent, now time.Time) (written, skipped []string, backup ApplicabilityBackupResult, err error) {
+	written, skipped = []string{}, []string{}
+	if len(evs) == 0 {
+		return written, skipped, backup, nil
+	}
+	hasImport := false
+	for i, ev := range evs {
+		if reason := settle.ValidateApplicabilityLogAppend(ev); reason != "" {
+			return written, skipped, backup, fmt.Errorf("store: applicability correction %d invalid: %s", i, reason)
+		}
+		if strings.EqualFold(strings.TrimSpace(ev.Origin), settle.OriginImport) {
+			hasImport = true
+		}
+	}
+	batch := make([]jsonlLine, len(evs))
+	for i, ev := range evs {
+		var buf bytes.Buffer
+		if err := settle.EncodeApplicabilityLogEvent(&buf, ev); err != nil {
+			return written, skipped, backup, err
+		}
+		batch[i] = jsonlLine{
+			id:     ev.ID,
+			by:     ev.By,
+			origin: ev.Origin,
+			line:   buf.Bytes(),
+		}
+		if ev.Type == settle.ApplicabilityRevoke {
+			batch[i].revokes = ev.Revokes
+		}
+	}
+	var hook func(abs string, f *os.File, writing []jsonlLine) error
+	if hasImport {
+		hook = func(abs string, f *os.File, writing []jsonlLine) error {
+			needBackup := false
+			for _, ln := range writing {
+				if strings.EqualFold(strings.TrimSpace(ln.origin), settle.OriginImport) {
+					needBackup = true
+					break
+				}
+			}
+			if !needBackup {
+				return nil
+			}
+			res, berr := backupOpenLogLocked(abs, f, now)
+			if berr != nil {
+				return berr
+			}
+			backup = res
+			return nil
+		}
+	}
+	written, skipped, err = appendJSONLDedupWithHook(dir, ApplicabilityCorrectionsFile, batch, applicabilityCorrectionIndex, hook)
+	return written, skipped, backup, err
 }
 
 // LoadApplicabilityCorrections reads the log in append order. A missing file
@@ -441,12 +519,455 @@ type jsonlLine struct {
 	id      string
 	by      settle.ApplicabilityLogBy
 	revokes string
+	origin  string
 	line    []byte
 }
 
 // applicabilityAppendWrite writes the batch to the open file; tests replace it
 // to simulate a failing write.
 var applicabilityAppendWrite = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+
+// applicabilityFlock wraps syscall.Flock on the production locking path so
+// concurrent rename-vs-append tests can deterministically synchronize right
+// after open and before lock acquisition without sleeps. Production always
+// uses syscall.Flock.
+var applicabilityFlock = func(fd int, how int) error { return syscall.Flock(fd, how) }
+
+// openAndLockLiveFile opens path with flags (0600), acquires an exclusive
+// advisory flock on the open descriptor, and verifies via os.SameFile that
+// path still resolves to the locked inode. If a concurrent atomic rename
+// replaced the file while waiting for the lock, the stale descriptor is
+// unlocked/closed and open+lock retries up to maxLiveFileLockRetries times.
+func openAndLockLiveFile(path string, flags int) (*os.File, os.FileInfo, error) {
+	for attempt := 0; attempt < maxLiveFileLockRetries; attempt++ {
+		f, err := os.OpenFile(path, flags, 0o600)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := applicabilityFlock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			_ = f.Close()
+			return nil, nil, err
+		}
+		fdInfo, fErr := f.Stat()
+		pathInfo, pErr := os.Stat(path)
+		if fErr == nil && pErr == nil && os.SameFile(fdInfo, pathInfo) {
+			return f, fdInfo, nil
+		}
+		_ = applicabilityFlock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+		if fErr != nil {
+			return nil, nil, fErr
+		}
+	}
+	return nil, nil, fmt.Errorf("store: %s replaced concurrently more than %d times while acquiring lock", filepath.Base(path), maxLiveFileLockRetries)
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+// writeFileAtomic0600 writes data to a 0600 temporary file inside dir, fsyncs
+// the temporary file, atomically renames it to targetPath, and fsyncs dir. Any
+// temporary file is removed on error.
+func writeFileAtomic0600(dir, targetPath string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, ".applicability-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = os.Remove(tmpPath)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if len(data) > 0 {
+		if _, err := tmp.Write(data); err != nil {
+			_ = tmp.Close()
+			cleanup()
+			return err
+		}
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		cleanup()
+		return err
+	}
+	return syncDir(dir)
+}
+
+// ApplicabilityBackupResult reports whether an automatic pre-import backup
+// created a new pre-import backup and rotated or pruned older backup files.
+type ApplicabilityBackupResult struct {
+	Created       bool     `json:"created"`
+	Path          string   `json:"path,omitempty"`
+	RotatedTo     string   `json:"rotated_to,omitempty"`
+	PrunedBackups []string `json:"pruned_backups,omitempty"`
+	Warnings      []string `json:"warnings,omitempty"`
+}
+
+func backupOpenLogLocked(abs string, f *os.File, now time.Time) (ApplicabilityBackupResult, error) {
+	var res ApplicabilityBackupResult
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return res, fmt.Errorf("store: rewind %s: %w", ApplicabilityCorrectionsFile, err)
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return res, fmt.Errorf("store: read %s for backup: %w", ApplicabilityCorrectionsFile, err)
+	}
+	evs, _ := settle.DecodeApplicabilityLog(bytes.NewReader(raw))
+	// A malformed existing line must not make -apply fail after a dry run that
+	// only reports log_issues. The backup is a byte-for-byte snapshot, so it is
+	// still useful for recovery; valid decoded events only decide whether an
+	// origin="import" line is already present.
+	for _, ev := range evs {
+		if strings.EqualFold(strings.TrimSpace(ev.Origin), settle.OriginImport) {
+			return res, nil
+		}
+	}
+
+	bakPath := filepath.Join(abs, ApplicabilityCorrectionsPreImportBackupFile)
+	if _, statErr := os.Stat(bakPath); statErr == nil {
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+		rotatedPath, rErr := uniqueRotatedBackupPath(abs, now.UTC())
+		if rErr != nil {
+			return res, fmt.Errorf("store: choose rotated backup path: %w", rErr)
+		}
+		if err := os.Rename(bakPath, rotatedPath); err != nil {
+			return res, fmt.Errorf("store: rotate existing pre-import backup: %w", err)
+		}
+		if err := syncDir(abs); err != nil {
+			return res, fmt.Errorf("store: sync dir after backup rotation: %w", err)
+		}
+		res.RotatedTo = rotatedPath
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return res, fmt.Errorf("store: stat pre-import backup: %w", statErr)
+	}
+
+	if err := writeFileAtomic0600(abs, bakPath, raw); err != nil {
+		return res, fmt.Errorf("store: write pre-import backup: %w", err)
+	}
+	res.Created = true
+	res.Path = bakPath
+	pruned, err := pruneRotatedPreImportBackups(abs, maxApplicabilityPreImportBackups-1)
+	if err != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("pre-import backup was written but pruning older backups failed: %v", err))
+		return res, nil
+	}
+	res.PrunedBackups = pruned
+	return res, nil
+}
+
+func uniqueRotatedBackupPath(abs string, ts time.Time) (string, error) {
+	stamp := ts.Format("20060102T150405Z")
+	base := applicabilityPreImportBackupRotatedPrefix + stamp + applicabilityPreImportBackupRotatedSuffix
+	cand := filepath.Join(abs, base)
+	if _, err := os.Stat(cand); errors.Is(err, os.ErrNotExist) {
+		return cand, nil
+	} else if err != nil {
+		return "", err
+	}
+	for i := 1; i <= 999; i++ {
+		name := fmt.Sprintf("%s%s-%03d%s", applicabilityPreImportBackupRotatedPrefix, stamp, i, applicabilityPreImportBackupRotatedSuffix)
+		cand = filepath.Join(abs, name)
+		if _, err := os.Stat(cand); errors.Is(err, os.ErrNotExist) {
+			return cand, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", errors.New("exhausted unique rotated backup filenames for timestamp " + stamp)
+}
+
+func pruneRotatedPreImportBackups(abs string, keepRotated int) ([]string, error) {
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, err
+	}
+	type rotatedBackup struct {
+		name string
+		when time.Time
+		seq  int
+	}
+	var rotated []rotatedBackup
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if name == ApplicabilityCorrectionsPreImportBackupFile {
+			continue
+		}
+		m := applicabilityRotatedBackupRE.FindStringSubmatch(name)
+		if m == nil {
+			// Manually named backups are outside the automatic rotation quota.
+			continue
+		}
+		when, err := time.Parse("20060102T150405Z", m[1])
+		if err != nil {
+			continue
+		}
+		seq := 0
+		if m[2] != "" {
+			_, _ = fmt.Sscanf(m[2], "%d", &seq)
+		}
+		rotated = append(rotated, rotatedBackup{name: name, when: when, seq: seq})
+	}
+	sort.Slice(rotated, func(i, j int) bool {
+		if !rotated[i].when.Equal(rotated[j].when) {
+			return rotated[i].when.Before(rotated[j].when)
+		}
+		if rotated[i].seq != rotated[j].seq {
+			return rotated[i].seq < rotated[j].seq
+		}
+		return rotated[i].name < rotated[j].name
+	})
+	if len(rotated) <= keepRotated {
+		return nil, nil
+	}
+	dropCount := len(rotated) - keepRotated
+	var pruned []string
+	for _, item := range rotated[:dropCount] {
+		full := filepath.Join(abs, item.name)
+		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return pruned, err
+		}
+		pruned = append(pruned, full)
+	}
+	if len(pruned) > 0 {
+		if err := syncDir(abs); err != nil {
+			return pruned, err
+		}
+	}
+	return pruned, nil
+}
+
+// ApplicabilityStripUserWarning warns operators that stripping imported lines
+// also removes any user-grade whole-system exclusions written with origin="import".
+const ApplicabilityStripUserWarning = "stripping imported lines also removes user-grade whole-system exclusions listed in stripped_user_by_group; older versions will no longer enforce those exclusions"
+
+// ApplicabilityStripReport summarizes a preview or applied strip of
+// origin="import" events (and transitive revokes pointing at them) from
+// applicability-corrections.jsonl.
+type ApplicabilityStripReport struct {
+	Command             string         `json:"command"`
+	Mode                string         `json:"mode"`
+	LogPath             string         `json:"log_path"`
+	TotalLines          int            `json:"total_lines"`
+	KeptLines           int            `json:"kept_lines"`
+	StrippedTotal       int            `json:"stripped_total"`
+	StrippedImported    int            `json:"stripped_imported"`
+	StrippedRevokes     int            `json:"stripped_revokes"`
+	StrippedUserTotal   int            `json:"stripped_user_total"`
+	StrippedUserByGroup map[string]int `json:"stripped_user_by_group,omitempty"`
+	StrippedIDs         []string       `json:"stripped_ids,omitempty"`
+	Warning             string         `json:"warning,omitempty"`
+	Written             bool           `json:"written,omitempty"`
+}
+
+// StripImportedApplicabilityCorrections previews (apply=false) or atomically
+// rewrites (apply=true) applicability-corrections.jsonl to remove all lines
+// carrying origin="import" together with any revoke_applicability lines that
+// transitively reference a stripped event ID. Kept lines retain their exact
+// original raw JSON bytes and content-derived IDs. Any unreadable or truncated
+// log line fails closed without touching disk.
+func StripImportedApplicabilityCorrections(dir string, apply bool) (*ApplicabilityStripReport, error) {
+	if strings.TrimSpace(dir) == "" {
+		return nil, errors.New("store: state directory is empty")
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("store: resolve state dir %q: %w", dir, err)
+	}
+	path := filepath.Join(abs, ApplicabilityCorrectionsFile)
+	mode := "dry_run"
+	if apply {
+		mode = "apply"
+	}
+	rep := &ApplicabilityStripReport{
+		Command: "applicability-strip-import",
+		Mode:    mode,
+		LogPath: path,
+	}
+
+	var raw []byte
+	if !apply {
+		raw, err = os.ReadFile(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return rep, nil
+			}
+			return nil, fmt.Errorf("store: read %s: %w", ApplicabilityCorrectionsFile, err)
+		}
+	} else {
+		mu := correctionsLockFor(path)
+		mu.Lock()
+		defer mu.Unlock()
+		f, _, lerr := openAndLockLiveFile(path, os.O_RDWR)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				return rep, nil
+			}
+			return nil, fmt.Errorf("store: open/lock %s for strip: %w", ApplicabilityCorrectionsFile, lerr)
+		}
+		defer func() {
+			_ = applicabilityFlock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+		}()
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, fmt.Errorf("store: rewind %s: %w", ApplicabilityCorrectionsFile, err)
+		}
+		raw, err = io.ReadAll(f)
+		if err != nil {
+			return nil, fmt.Errorf("store: read %s: %w", ApplicabilityCorrectionsFile, err)
+		}
+	}
+
+	evs, issues := settle.DecodeApplicabilityLog(bytes.NewReader(raw))
+	if len(issues) > 0 {
+		cnt, stopped, reason := FormatApplicabilityLogIssues(issues, nil)
+		return nil, fmt.Errorf("store: %s has %d unreadable line(s) (stopped=%t reason=%s); refusing to strip", ApplicabilityCorrectionsFile, cnt, stopped, reason)
+	}
+	rawLines, err := scanNonBlankRawLines(raw)
+	if err != nil {
+		return nil, fmt.Errorf("store: scan %s: %w", ApplicabilityCorrectionsFile, err)
+	}
+	if len(rawLines) != len(evs) {
+		return nil, fmt.Errorf("store: %s raw line count (%d) disagrees with decoded event count (%d); refusing to strip", ApplicabilityCorrectionsFile, len(rawLines), len(evs))
+	}
+
+	stripIdx := make([]bool, len(evs))
+	strippedSet := map[string]bool{}
+	for i, ev := range evs {
+		if strings.EqualFold(strings.TrimSpace(ev.Origin), settle.OriginImport) {
+			stripIdx[i] = true
+			if id := strings.TrimSpace(ev.ID); id != "" {
+				strippedSet[id] = true
+			}
+		}
+	}
+	for {
+		changed := false
+		for i, ev := range evs {
+			if stripIdx[i] || ev.Type != settle.ApplicabilityRevoke {
+				continue
+			}
+			if strippedSet[strings.TrimSpace(ev.Revokes)] {
+				stripIdx[i] = true
+				if id := strings.TrimSpace(ev.ID); id != "" {
+					strippedSet[id] = true
+				}
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	rep.TotalLines = len(evs)
+	var keptBuf bytes.Buffer
+	for i, ev := range evs {
+		if !stripIdx[i] {
+			rep.KeptLines++
+			keptBuf.Write(rawLines[i])
+			keptBuf.WriteByte('\n')
+			continue
+		}
+		rep.StrippedTotal++
+		if strings.EqualFold(strings.TrimSpace(ev.Origin), settle.OriginImport) {
+			rep.StrippedImported++
+		} else {
+			rep.StrippedRevokes++
+		}
+		if id := strings.TrimSpace(ev.ID); id != "" {
+			rep.StrippedIDs = append(rep.StrippedIDs, id)
+		}
+		if ev.By == settle.ApplicabilityByUser {
+			rep.StrippedUserTotal++
+			if rep.StrippedUserByGroup == nil {
+				rep.StrippedUserByGroup = map[string]int{}
+			}
+			rep.StrippedUserByGroup[strings.TrimSpace(ev.Group)]++
+		}
+	}
+	if rep.StrippedUserTotal > 0 {
+		rep.Warning = ApplicabilityStripUserWarning
+	}
+	if !apply || rep.StrippedTotal == 0 {
+		return rep, nil
+	}
+
+	if err := writeFileAtomic0600(abs, path, keptBuf.Bytes()); err != nil {
+		rep.Warning = joinApplicabilityStripWarning(rep.Warning, "strip apply failed; inspect the live log and directory before restoring a backup")
+		return rep, fmt.Errorf("store: rewrite %s: %w", ApplicabilityCorrectionsFile, err)
+	}
+	rep.Written = true
+	// A new writer may append to the replacement inode immediately after the
+	// rename. Verify only the prefix this rewrite wrote, not the final line
+	// count, so a concurrent valid append cannot turn the self-check into a
+	// false failure after the command has already replaced the file.
+	if keptBuf.Len() > 0 {
+		f, err := os.Open(path)
+		if err != nil {
+			rep.Warning = joinApplicabilityStripWarning(rep.Warning, "strip rewrite was written but post-write verification could not reopen the log; inspect it before restoring a backup")
+			return rep, fmt.Errorf("store: reopen rewritten %s: %w", ApplicabilityCorrectionsFile, err)
+		}
+		prefix := make([]byte, keptBuf.Len())
+		_, readErr := io.ReadFull(f, prefix)
+		_ = f.Close()
+		if readErr != nil || !bytes.Equal(prefix, keptBuf.Bytes()) {
+			rep.Warning = joinApplicabilityStripWarning(rep.Warning, "strip rewrite was written but its prefix did not verify; inspect the live log before restoring a backup")
+			return rep, fmt.Errorf("store: post-strip prefix verification failed for %s (read err=%v)", ApplicabilityCorrectionsFile, readErr)
+		}
+	}
+	return rep, nil
+}
+
+func joinApplicabilityStripWarning(existing, extra string) string {
+	if strings.TrimSpace(existing) == "" {
+		return extra
+	}
+	return existing + " " + extra
+}
+
+func scanNonBlankRawLines(raw []byte) ([][]byte, error) {
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	scanner.Buffer(make([]byte, 0, 64*1024), settle.MaxApplicabilityLogLineBytes)
+	var out [][]byte
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		out = append(out, bytes.Clone(line))
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
 // appendJSONLDedup appends the lines whose id is neither earlier in the batch
 // nor already in the file. The in-process mutex (keyed by the absolute file
@@ -458,6 +979,10 @@ var applicabilityAppendWrite = func(f *os.File, b []byte) (int, error) { return 
 // and a failed write is cut back to the size the file had, so a torn line
 // never swallows a valid one.
 func appendJSONLDedup(dir, name string, batch []jsonlLine, index func(io.Reader) (map[string]settle.ApplicabilityLogBy, error)) (written, skipped []string, err error) {
+	return appendJSONLDedupWithHook(dir, name, batch, index, nil)
+}
+
+func appendJSONLDedupWithHook(dir, name string, batch []jsonlLine, index func(io.Reader) (map[string]settle.ApplicabilityLogBy, error), beforeWrite func(abs string, f *os.File, writing []jsonlLine) error) (written, skipped []string, err error) {
 	written, skipped = []string{}, []string{}
 	if strings.TrimSpace(dir) == "" {
 		return written, skipped, errors.New("store: state directory is empty")
@@ -474,26 +999,16 @@ func appendJSONLDedup(dir, name string, batch []jsonlLine, index func(io.Reader)
 	if err := os.MkdirAll(abs, 0o700); err != nil {
 		return written, skipped, fmt.Errorf("store: create state dir %q: %w", abs, err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	f, info, err := openAndLockLiveFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND)
 	if err != nil {
-		return written, skipped, fmt.Errorf("store: open %s for append: %w", name, err)
-	}
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return written, skipped, fmt.Errorf("store: chmod %s: %w", name, err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		_ = f.Close()
-		return written, skipped, fmt.Errorf("store: lock %s: %w", name, err)
+		return written, skipped, fmt.Errorf("store: open/lock %s for append: %w", name, err)
 	}
 	defer func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = applicabilityFlock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 	}()
-
-	info, err := f.Stat()
-	if err != nil {
-		return written, skipped, fmt.Errorf("store: stat %s: %w", name, err)
+	if err := f.Chmod(0o600); err != nil {
+		return written, skipped, fmt.Errorf("store: chmod %s: %w", name, err)
 	}
 	origSize := info.Size()
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -518,6 +1033,7 @@ func appendJSONLDedup(dir, name string, batch []jsonlLine, index func(io.Reader)
 	}
 
 	var out bytes.Buffer
+	var writing []jsonlLine
 	seen := make(map[string]bool, len(batch))
 	for _, ln := range batch {
 		if _, ok := present[ln.id]; ok || seen[ln.id] {
@@ -526,10 +1042,16 @@ func appendJSONLDedup(dir, name string, batch []jsonlLine, index func(io.Reader)
 		}
 		seen[ln.id] = true
 		out.Write(ln.line)
+		writing = append(writing, ln)
 		written = append(written, ln.id)
 	}
 	if out.Len() == 0 {
 		return written, skipped, nil
+	}
+	if beforeWrite != nil {
+		if err := beforeWrite(abs, f, writing); err != nil {
+			return []string{}, skipped, err
+		}
 	}
 	payload := out.Bytes()
 	if origSize > 0 {

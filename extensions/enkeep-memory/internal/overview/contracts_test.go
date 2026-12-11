@@ -298,12 +298,13 @@ func TestRootedNeverAutoClosedInMonthly(t *testing.T) {
 	w2 := action("w2", entry.Judgement, "beta", entry.SrcAsk, "2026-10-12", "week 2")
 	w3 := action("w3", entry.Judgement, "alpha", entry.SrcAgent, "2026-10-19", "week 3")
 	w4 := action("w4", entry.Judgement, "beta", entry.SrcAssistant, "2026-10-26", "week 4")
-	// Hard contract bound to a project (2 days within 7d).
+	// Hard contract bound to a project (user-confirmed).
 	hc := &entry.Entry{
 		ID: "hc1", Facet: entry.Interaction, Grain: entry.Action, Type: "correction",
 		Text: "never pick unripe plums", Rejected: "unripe", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 		First: "2026-10-10", Last: "2026-10-12", Count: 2,
-		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "alpha"}},
+		Verdicts: []entry.Verdict{{Mark: "right", By: "user"}},
+		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "alpha"}},
 		Evidence: []entry.Evidence{
 			{Source: entry.SrcAssistant, Ref: "chat/hc1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "以后一律不要摘青李子"},
 			{Source: entry.SrcAssistant, Ref: "chat/hc2", Day: "2026-10-12", Who: entry.WhoSelf, Quote: "说了别摘青李子"},
@@ -542,4 +543,128 @@ func TestAbstractAndOwnedCandidatesIncluded(t *testing.T) {
 	if len(batches) == 0 || batches[0][0].label != "core_owned" {
 		t.Fatalf("expected user-owned principle in core_owned cluster, got %+v", batches)
 	}
+}
+
+func TestContractHard_CueAndConfirmationAndIgnoresRejectedFieldAlone(t *testing.T) {
+	t.Run("correction_days_and_cues_without_user_confirmation_not_hard", func(t *testing.T) {
+		e := &entry.Entry{
+			ID:     "e-corr-cue",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "correction",
+			Text:   "never pick unripe plums from the south orchard",
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			First:  "2026-10-10",
+			Last:   "2026-10-15",
+			Count:  4,
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "以后一律不要摘青李子"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-2", Day: "2026-10-11", Who: entry.WhoSelf, Quote: "说了别摘青李子"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-3", Day: "2026-10-13", Who: entry.WhoSelf, Quote: "禁止摘青李子"},
+				{Source: entry.SrcAssistant, Ref: "chats/orchard-4", Day: "2026-10-15", Who: entry.WhoSelf, Quote: "再强调一遍别摘青李子"},
+			},
+		}
+		st := state(e)
+		hard, viols := contractHard(st, []string{e.ID}, "")
+		if hard {
+			t.Fatalf("correction days and cue hits without user confirmation must not mark contract hard (viols=%d)", viols)
+		}
+		if viols != 4 {
+			t.Fatalf("expected 4 correction days, got %d", viols)
+		}
+	})
+
+	t.Run("user_confirmed_requires_a_cue", func(t *testing.T) {
+		eSelf := &entry.Entry{
+			ID:     "e-self-hard",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Type:   "rule",
+			Text:   "Always weigh apricot baskets before loading the cart",
+			Status: entry.Stable,
+			Origin: entry.SelfReport,
+			First:  "2026-10-10",
+			Last:   "2026-10-10",
+		}
+		eMarked := &entry.Entry{
+			ID:       "e-verdict-hard",
+			Facet:    entry.Interaction,
+			Grain:    entry.Action,
+			Type:     "correction",
+			Text:     "Always latch the greenhouse shutters before dusk",
+			Status:   entry.Stable,
+			Origin:   entry.Behavior,
+			First:    "2026-10-10",
+			Last:     "2026-10-10",
+			Verdicts: []entry.Verdict{{Mark: "right", By: "user"}},
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/greenhouse-1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "以后一律先锁好棚门"},
+			},
+		}
+		st := state(eSelf, eMarked)
+		if hard, _ := contractHard(st, []string{eMarked.ID}, ""); !hard {
+			t.Fatal("user-confirmed contract verdict must remain hard")
+		}
+		if hard, _ := contractHard(st, []string{eSelf.ID}, ""); hard {
+			t.Fatal("user self-report without a ban or anger cue must not by itself make a contract hard")
+		}
+	})
+
+	t.Run("cold_user_confirmation_also_requires_cue_days", func(t *testing.T) {
+		makeCold := func(cueDays []string) *entry.Entry {
+			return &entry.Entry{
+				ID:     "e-cold-contract",
+				Facet:  entry.Interaction,
+				Grain:  entry.Class,
+				Type:   "rule",
+				Text:   "Keep the potting shed inventory readable",
+				Status: entry.Stable,
+				Origin: entry.Behavior,
+				MemberSummary: &entry.MemberSummary{Overview: &entry.MemberOverviewSummary{
+					HasUserConfirmed: true,
+					CorrDays:         []string{"2026-10-10"},
+					CueDays:          cueDays,
+				}},
+			}
+		}
+
+		withoutCue := makeCold(nil)
+		hard, viols := contractHard(state(withoutCue), []string{withoutCue.ID}, "")
+		if hard || viols != 1 {
+			t.Fatalf("cold user confirmation without cue days must not make a contract hard: hard=%v viols=%d", hard, viols)
+		}
+
+		withCue := makeCold([]string{"2026-10-10"})
+		hard, viols = contractHard(state(withCue), []string{withCue.ID}, "")
+		if !hard || viols != 1 {
+			t.Fatalf("cold user confirmation with cue days must remain hard: hard=%v viols=%d", hard, viols)
+		}
+	})
+
+	t.Run("non_correction_with_rejected_field_zero_violations", func(t *testing.T) {
+		e := &entry.Entry{
+			ID:       "e-rej-rule",
+			Facet:    entry.Interaction,
+			Grain:    entry.Action,
+			Type:     "rule",
+			Text:     "Always rinse clay bowls before stacking",
+			Rejected: "stack unwashed clay bowls overnight",
+			Status:   entry.Stable,
+			Origin:   entry.Behavior,
+			First:    "2026-10-10",
+			Last:     "2026-10-13",
+			Count:    3,
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/studio-1", Day: "2026-10-10", Who: entry.WhoSelf, Quote: "rinse clay bowls first"},
+				{Source: entry.SrcAssistant, Ref: "chats/studio-2", Day: "2026-10-11", Who: entry.WhoSelf, Quote: "rinse clay bowls before stacking"},
+				{Source: entry.SrcAssistant, Ref: "chats/studio-3", Day: "2026-10-13", Who: entry.WhoSelf, Quote: "always rinse clay bowls"},
+			},
+		}
+		st := state(e)
+		hard, viols := contractHard(st, []string{e.ID}, "")
+		if hard || viols != 0 {
+			t.Fatalf("non-correction entry with Rejected got hard=%t viols=%d, want false / 0", hard, viols)
+		}
+	})
 }

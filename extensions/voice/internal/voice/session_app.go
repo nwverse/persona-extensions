@@ -2,9 +2,11 @@ package voice
 
 import (
 	"encoding/json"
-	"github.com/coder/websocket"
 	"strings"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/nwverse/persona-extensions/extensions/voice/internal/i18n"
 )
 
 // readApp pumps the app's frames until it hangs up.
@@ -44,11 +46,12 @@ func (c *conversation) readApp() {
 			continue
 		}
 		var msg struct {
-			Type       string `json:"type"`
-			Text       string `json:"text"`
-			ID         string `json:"id"`
-			ClearDraft string `json:"clear_draft"`
-			On         bool   `json:"on"`
+			Type             string `json:"type"`
+			Text             string `json:"text"`
+			ID               string `json:"id"`
+			ClearDraft       string `json:"clear_draft"`
+			On               bool   `json:"on"`
+			EchoCancellation *bool  `json:"echo_cancellation"`
 		}
 		if json.Unmarshal(b, &msg) != nil {
 			continue
@@ -67,7 +70,7 @@ func (c *conversation) readApp() {
 				c.ttsCutLocked(now, false) // clear and closeReply happen right below
 			}
 			c.closeAsst()
-			c.sendApp(map[string]any{"type": "clear"})
+			c.clearApp()
 			c.closeReply(true)
 			c.mu.Unlock()
 		case "text":
@@ -88,10 +91,16 @@ func (c *conversation) readApp() {
 			}
 			c.mu.Unlock()
 			if !held && !c.sendUp(-1, w.text(text)) {
-				c.fail("语音会话还没连上，这句没发出去", false)
+				c.failCode(codeTextNotSent, i18n.T(c.language(), "voice-session.text_not_sent"), false)
+			}
+		case "audio_capabilities":
+			if c.version >= 2 && msg.EchoCancellation != nil {
+				c.updateEchoCancellation(*msg.EchoCancellation)
 			}
 		case "talk":
 			c.talkFrame(msg.On) // a Talk span opens or closes (meeting.go)
+		case "avatar_view":
+			c.avatarView(msg.On) // the app shows the avatar's video or stops (avatar_stage.go)
 		case "hold":
 			c.holdFrame(msg.On) // the call goes on hold or comes back (suspend.go, #9290)
 		case "resend":
@@ -101,6 +110,17 @@ func (c *conversation) readApp() {
 				c.runs.resend(msg.ID, msg.ClearDraft)
 			}
 		}
+	}
+}
+
+func (c *conversation) updateEchoCancellation(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gate.echoes != !on {
+		c.gate.echoes = !on
+		c.gate.caption = time.Time{}
+		c.gate.user = c.gate.typed
+		c.barge, c.bargeHeld = barge{}, time.Time{}
 	}
 }
 
@@ -137,7 +157,9 @@ func (c *conversation) frameLen(n int) time.Duration {
 // calls this runs only on an upstream that does not signal its own interruptions (signals): there clear follows its
 // word. With external TTS, the upstream finishes its text seconds before TTS speech finishes playing, so the energy
 // rule stays armed whenever TTS is still active or playing (unless echo_cancellation is false, where speaker echo
-// would otherwise cut TTS off). Protocol 1 does as it always did.
+// would otherwise cut TTS off); a stretch that begins in the speech's first ttsEchoSettle, its echo maybe not cancelled
+// yet, is held until the service hears the user too (confirmCutIn) or it lasts bargeSettling. Protocol 1 does as it
+// always did.
 func (c *conversation) cutIn(now time.Time, voiced bool, n int) {
 	if c.version < 2 || c.p == nil {
 		return
@@ -149,18 +171,27 @@ func (c *conversation) cutIn(now time.Time, voiced bool, n int) {
 	d := time.Duration(n/2) * time.Second / time.Duration(rate)
 	if c.tts != nil {
 		if c.gate.echoes || !c.ttsPlaying(now) {
-			c.barge = barge{}
+			c.barge, c.bargeHeld = barge{}, time.Time{}
 			return
+		}
+		if voiced && c.barge.voiced == 0 {
+			c.bargeFrom = now
 		}
 		talked := c.barge.add(voiced, d)
 		if talked < bargeMin {
 			return
 		}
-		c.logf("the user cut in on the model (%v of voice): TTS speech is dropped", talked.Round(10*time.Millisecond))
-		c.barge = barge{}
-		c.pace.playEnd = now // the app drops what it had not played
-		c.ttsCutLocked(now, true)
-		c.closeAsst()
+		if talked < bargeSettling && c.echoSettling() {
+			if voiced {
+				if c.bargeHeld.Before(c.bargeFrom) { // once a stretch
+					c.logf("voice %v into TTS speech (%v of it): held until the service hears the user too or it lasts %v",
+						logDur(c.bargeFrom.Sub(c.ttsRunAt)), talked.Round(10*time.Millisecond), bargeSettling)
+				}
+				c.bargeHeld = now
+			}
+			return
+		}
+		c.ttsCutIn(now, talked.Round(10*time.Millisecond).String()+" of voice")
 		return
 	}
 	talked := c.barge.add(voiced, d)
@@ -172,8 +203,42 @@ func (c *conversation) cutIn(now time.Time, voiced bool, n int) {
 	c.dropAudio, c.lastAudio, c.cutAt = true, now, now
 	c.pace.playEnd = now // the app drops what it had not played
 	c.closeAsst()
-	c.sendApp(map[string]any{"type": "clear"})
+	c.clearApp()
 	c.closeReply(true)
+}
+
+// echoSettling: the energy rule's stretch began in the first ttsEchoSettle of the app's playing TTS speech, when the
+// phone's echo canceller may still let that speech through (mu held). One that began before it is the user going on;
+// a continuous meeting call's audio is the room's from a meeting service, which does not send its own voice back.
+func (c *conversation) echoSettling() bool {
+	if c.meeting != nil && c.meeting.continuous {
+		return false
+	}
+	return !c.ttsRunAt.IsZero() && !c.bargeFrom.Before(c.ttsRunAt) && c.bargeFrom.Sub(c.ttsRunAt) < ttsEchoSettle
+}
+
+// confirmCutIn: the service heard the user (by: their caption, the model's next reply) within bargeConfirm of voice
+// the energy rule held back while TTS speech still plays (mu held): it was them, and the speech is dropped.
+func (c *conversation) confirmCutIn(now time.Time, by string) {
+	if c.bargeHeld.IsZero() || c.gate.echoes || now.Sub(c.bargeHeld) > bargeConfirm || !c.ttsPlaying(now) {
+		return
+	}
+	c.ttsCutIn(now, by+" "+logDur(now.Sub(c.bargeHeld)).String()+" after their voice")
+}
+
+// ttsCutIn drops the TTS speech the user cut in on (mu held); why is what told, for the log, with how far into the
+// speech the app was (as the extension sent it) or that none of it had come yet. The avatar's speech comes at real
+// time, so between two of its packets the app may have nothing queued (jitter): its reply is still under way.
+func (c *conversation) ttsCutIn(now time.Time, why string) {
+	into := "before its audio"
+	if (now.Before(c.pace.playEnd) || c.avatarHeard()) && !c.ttsRunAt.IsZero() {
+		into = logDur(now.Sub(c.ttsRunAt)).String() + " into its speech"
+	}
+	c.logf("the user cut in on the model (%s, %s): TTS speech is dropped", why, into)
+	c.barge = barge{}
+	c.pace.playEnd = now // the app drops what it had not played
+	c.ttsCutLocked(now, true)
+	c.closeAsst()
 }
 
 // replyAfterCut: after the energy rule cut the model off (cutAt), audio coming now is its next reply, not the rest of the

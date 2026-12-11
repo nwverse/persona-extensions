@@ -762,7 +762,11 @@ func TestTTSCallCancellations(t *testing.T) {
 	})
 
 	t.Run("reconnect cancels bridge and keeps fixed output rate", func(t *testing.T) {
-		r1Stalled := make(chan struct{}, 1)
+		// The upstream drops only once the app has heard r1's frame: a reconnect that came first would cancel r1
+		// before its frame left the bridge, rightly drop it, and the app would hear r2's in its place (#19488).
+		heardR1 := make(chan struct{})
+		dropNow := sync.OnceFunc(func() { close(heardR1) })
+		t.Cleanup(dropNow)
 		r1Cancelled := make(chan struct{}, 1)
 		ttsSrv := newMockTTSServer(t, `{"voices":["af_heart"]}`, func(w http.ResponseWriter, r *http.Request, req ttsSpeechRequest) {
 			w.Header().Set("Content-Type", "audio/pcm")
@@ -772,10 +776,6 @@ func TestTTSCallCancellations(t *testing.T) {
 			if strings.Contains(req.Input, "Before drop") {
 				_, _ = w.Write(taggedPCM(480, 1111))
 				fl.Flush()
-				select {
-				case r1Stalled <- struct{}{}:
-				default:
-				}
 				<-r.Context().Done()
 				select {
 				case r1Cancelled <- struct{}{}:
@@ -806,7 +806,7 @@ func TestTTSCallCancellations(t *testing.T) {
 				u.send(c, replyLifecycleEvent("r1", "response.created"))
 				u.send(c, map[string]any{"type": "response.event", "delegation_id": "r1", "event": map[string]any{"type": "response.output_text.delta", "delta": "Before drop text."}})
 				go func() {
-					<-r1Stalled
+					<-heardR1
 					_ = c.Close(websocket.StatusGoingAway, "drop")
 				}()
 				return
@@ -819,7 +819,15 @@ func TestTTSCallCancellations(t *testing.T) {
 		logs := captureLog(t, pl)
 		a := dialApp(t, pl, boundStart("a1", nil))
 		a.until(ofType("ready"))
-		a.heardAudio() // r1's first frame
+		select {
+		case fr := <-a.audio:
+			if tag := int16(binary.LittleEndian.Uint16(fr[:2])); tag != 1111 {
+				t.Fatalf("first frame tag = %d, want r1's 1111", tag)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no audio of r1")
+		}
+		dropNow()
 
 		var seq []string
 		for len(seq) < 7 {
@@ -835,7 +843,12 @@ func TestTTSCallCancellations(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("r1 TTS request was not cancelled on reconnect")
 		}
-		fr := <-a.audio
+		var fr []byte
+		select {
+		case fr = <-a.audio:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no audio of r2 after the reconnect")
+		}
 		if len(fr) != 960 || int16(binary.LittleEndian.Uint16(fr[:2])) != 4444 {
 			t.Fatalf("post-reconnect frame len=%d tag=%d, want 960 / 4444", len(fr), int16(binary.LittleEndian.Uint16(fr[:2])))
 		}

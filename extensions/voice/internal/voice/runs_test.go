@@ -507,7 +507,11 @@ func TestExtensionCallerGetsOnlyAskPersona(t *testing.T) {
 	})
 	pl := testPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Models: []string{"m1"}, Tools: new(true)}}}, hub.server(t))
 	for role, want := range map[string][]string{"extension": {"ask_persona"}, "full": toolNames, "": toolNames} {
-		a := dialApp(t, pl, map[string]any{"type": "start"}, http.Header{"X-Persona-Role": {role}})
+		var hdr []http.Header
+		if role != "" {
+			hdr = []http.Header{{"X-Persona-Role": {role}}}
+		}
+		a := dialApp(t, pl, map[string]any{"type": "start"}, hdr...)
 		a.until(ofType("ready"))
 		start := up.next("session.start")["session"].(map[string]any)
 		decls, _ := start["tools"].([]any)

@@ -18,6 +18,12 @@ The name Relingo is also the name of an existing commercial English-vocabulary p
 
 Relingo needs no command line: the dictionary and rules are built into the program and it starts no other program. The separate CLI `s546126/termwise` is neither called nor required; it should stay named `termwise`, and this release does not rename any repository.
 
+### Persona (人设) 0.1.1: persona-cards (formerly persona)
+
+`persona-cards` 0.1.1 is the `persona` extension (published once as 0.1.0) under a new id, with nothing else changed. No current hub could install `persona` 0.1.0: a hub requires every assistant tool name to start with the id-derived prefix (`persona_`), and it refuses any tool in the family of one of its own tools (`persona_settings`, `persona_tool_call`, `persona_tools_search`), so the dry run failed with HTTP 400 `mcp_tools: "persona_get" starts like the hub's own tools (persona_settings)` for each of its five tools. Its tools are now `personacards_get`, `personacards_scan`, `personacards_preview`, `personacards_save` and `personacards_proposals`.
+
+The source manifest declares `replaces: "persona"` and publication follows [Renamed identities](#renamed-identities): a new package namespace (it needs the [visibility step](#human-visibility-step)), and the next generated catalog drops the `persona` entry. A hub then offers only `persona-cards`, and an install of `persona` from the official market resolves to it as the declared successor. No hub has a `persona` installation to carry over. The catalog-update PR that drops `persona` also removes its key from `catalog-l10n.json` ([Catalog translations](#catalog-translations)). `scripts/manifest.py check` now refuses a tool name a hub would refuse this way (`scripts/hub_tools.py`).
+
 ## Market and indexes
 
 The repository has one catalog, `persona-extensions.json`, with embedded signatures:

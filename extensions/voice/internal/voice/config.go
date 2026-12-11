@@ -34,6 +34,11 @@ const (
 	// session.update, input_audio_buffer.append, response.audio.delta / response.output_audio.delta,
 	// conversation.item.create and response.create.
 	DialectRealtime = "realtime"
+	// DialectVolc: Volcengine's realtime dialogue, Seeduplex (volc_wire.go, #1229): session.create, the key as
+	// X-Api-Key, input_audio_buffer.append, conversation.item.create, response.function_call_arguments.done. Its upstream
+	// comes from the Volcengine Speech extension's key, which the hub gives the built-in only: the settings form never
+	// names it, so the package has the dialect's code but no upstream of it.
+	DialectVolc = "volc"
 )
 
 // Config is the extension's configuration, made of its settings form and its secrets (Merge, docs/assistant/voice.md
@@ -58,15 +63,26 @@ type Config struct {
 	TTSDefaultVoice string `json:"tts_default_voice,omitempty"`
 	TTSSampleRate   int    `json:"tts_sample_rate,omitempty"`
 	TTSKey          string `json:"-"`
+	// The avatar stage's settings (#29340, avatar_config.go): empty AvatarURL leaves calls without an avatar. The
+	// service's key and the room's API key and secret come only from extension secrets (never JSON).
+	AvatarURL           string `json:"avatar_url,omitempty"`
+	AvatarDialect       string `json:"avatar_dialect,omitempty"`
+	AvatarID            string `json:"avatar_id,omitempty"`
+	AvatarRoomURL       string `json:"avatar_room_url,omitempty"`
+	AvatarVideo         string `json:"avatar_video,omitempty"`
+	AvatarKey           string `json:"-"`
+	AvatarRoomAPIKey    string `json:"-"`
+	AvatarRoomAPISecret string `json:"-"`
 
 	// Setup is what is missing before a conversation can start when no upstream is usable (SetupURLAndKey, SetupKey,
 	// SetupURL); "" when one is. The plugin runs either way.
 	Setup string `json:"-"`
 	// Warnings are settings that were not taken (WarnArchiveDir, WarnTTSURL, WarnTTSModel, WarnTTSDefaultVoice,
-	// WarnTTSSampleRate).
+	// WarnTTSSampleRate, and the avatar's WarnAvatar…).
 	Warnings []string `json:"-"`
 
-	tts TTSEndpoint
+	tts    TTSEndpoint
+	avatar AvatarEndpoint
 }
 
 // What a configuration without a usable upstream lacks (Config.Setup).
@@ -103,15 +119,23 @@ type Form struct {
 	TTSModel        string `json:"tts_model"`
 	TTSDefaultVoice string `json:"tts_default_voice"`
 	TTSSampleRate   int    `json:"tts_sample_rate"`
+	// The avatar stage's settings (#29340, avatar_config.go).
+	AvatarURL     string `json:"avatar_url"`
+	AvatarDialect string `json:"avatar_dialect"`
+	AvatarID      string `json:"avatar_id"`
+	AvatarRoomURL string `json:"avatar_room_url"`
+	AvatarVideo   string `json:"avatar_video"`
 }
 
-// Sources are where the extension's settings come from: its settings form, and Key and TTSKey its secrets, as
-// initialize hands them over (docs/assistant/voice.md "How the extension receives config"). The built-in had two more,
-// hub.json's entry and a quota gateway's upstream; both stay with the built-in.
+// Sources are where the extension's settings come from: its settings form, and Key, TTSKey and the avatar's its
+// secrets, as initialize hands them over (docs/assistant/voice.md "How the extension receives config"). The built-in
+// has three more, hub.json's entry, a quota gateway's upstream and Volcengine Speech's; they stay with the built-in.
 type Sources struct {
 	Form   json.RawMessage
 	Key    string
 	TTSKey string
+	// The avatar's secrets (#29340): the service's key and the room's API key and secret.
+	AvatarKey, AvatarRoomAPIKey, AvatarRoomAPISecret string
 }
 
 // Merge makes one configuration of the sources: the form's upstream (id custom) once it has an address and a key. No
@@ -138,6 +162,10 @@ func Merge(s Sources) (Config, error) {
 		c.TTSKey = strings.TrimSpace(s.TTSKey)
 	}
 	c.validateTTS()
+	// The avatar is the form's only: its secrets are the extension's.
+	c.AvatarURL, c.AvatarDialect, c.AvatarID, c.AvatarRoomURL, c.AvatarVideo = f.AvatarURL, f.AvatarDialect, f.AvatarID, f.AvatarRoomURL, f.AvatarVideo
+	c.AvatarKey, c.AvatarRoomAPIKey, c.AvatarRoomAPISecret = s.AvatarKey, s.AvatarRoomAPIKey, s.AvatarRoomAPISecret
+	c.validateAvatar()
 	if f.URL != "" && s.Key != "" {
 		p := Provider{ID: FormProvider, Name: f.Name, URL: f.URL, Dialect: f.Dialect, Key: s.Key, Models: f.Models,
 			DefaultModel: f.DefaultModel, InputRate: f.InputRate}
@@ -161,7 +189,9 @@ func Merge(s Sources) (Config, error) {
 
 // FromSettings is the configuration of the settings and secrets initialize hands over (Init.Config, Init.Secrets).
 func FromSettings(form json.RawMessage, secrets map[string]string) (Config, error) {
-	return Merge(Sources{Form: form, Key: secrets["key"], TTSKey: secrets["tts_key"]})
+	return Merge(Sources{Form: form, Key: secrets["key"], TTSKey: secrets["tts_key"],
+		AvatarKey: secrets["avatar_key"], AvatarRoomAPIKey: secrets["avatar_room_api_key"],
+		AvatarRoomAPISecret: secrets["avatar_room_api_secret"]})
 }
 
 // Provider is one upstream realtime service.
@@ -193,14 +223,56 @@ var (
 	voicePattern      = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 )
 
-// validateArchive: the archive's folder is in the home (~/…) or absolute, as the computer's file writes take it; any
-// other turns the archive off (WarnArchiveDir) and leaves the rest of the configuration as it is.
+// cleanArchiveDir normalizes a non-empty archive_dir (~, ~/…, or /…) for remote file writes.
+// It returns "", false when d is relative or contains any ".." path segment.
+func cleanArchiveDir(d string) (string, bool) {
+	d = strings.TrimSpace(d)
+	var root, rest string
+	switch {
+	case d == "~":
+		return "~", true
+	case strings.HasPrefix(d, "~/"):
+		root, rest = "~", d[2:]
+	case strings.HasPrefix(d, "/"):
+		root, rest = "/", d[1:]
+	default:
+		return "", false
+	}
+	var parts []string
+	for _, seg := range strings.Split(rest, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			return "", false
+		default:
+			parts = append(parts, seg)
+		}
+	}
+	if len(parts) == 0 {
+		return root, true
+	}
+	if root == "/" {
+		return "/" + strings.Join(parts, "/"), true
+	}
+	return "~/" + strings.Join(parts, "/"), true
+}
+
+// validateArchive: the archive's folder is in the home (~ or ~/…) or absolute, with no ".." segments, as the
+// computer's file writes take it; any other turns the archive off (WarnArchiveDir) and leaves the rest of the
+// configuration as it is.
 func (c *Config) validateArchive() error {
 	c.ArchiveMachine, c.ArchiveDir = strings.TrimSpace(c.ArchiveMachine), strings.TrimSpace(c.ArchiveDir)
-	if d := c.ArchiveDir; d != "" && !strings.HasPrefix(d, "~/") && !strings.HasPrefix(d, "/") {
+	if c.ArchiveDir == "" {
+		return nil
+	}
+	clean, ok := cleanArchiveDir(c.ArchiveDir)
+	if !ok {
 		c.ArchiveMachine, c.ArchiveDir = "", ""
 		c.Warnings = append(c.Warnings, WarnArchiveDir)
+		return nil
 	}
+	c.ArchiveDir = clean
 	return nil
 }
 
@@ -216,8 +288,8 @@ func (p *Provider) validate() error {
 			p.Dialect = DialectLive
 		}
 	}
-	if p.Dialect != DialectLive && p.Dialect != DialectCodex && p.Dialect != DialectRealtime {
-		return fmt.Errorf("config: provider %s: dialect %q (live, codex or realtime)", p.ID, p.Dialect)
+	if p.Dialect != DialectLive && p.Dialect != DialectCodex && p.Dialect != DialectRealtime && p.Dialect != DialectVolc {
+		return fmt.Errorf("config: provider %s: dialect %q (live, codex, realtime or volc)", p.ID, p.Dialect)
 	}
 	if !strings.HasPrefix(p.URL, "wss://") && !strings.HasPrefix(p.URL, "ws://") {
 		return fmt.Errorf("config: provider %s: url must be ws:// or wss://", p.ID)
@@ -244,7 +316,7 @@ func (p *Provider) name() string {
 // unset): only then does a session the service refuses them on start again without them (connect).
 func (p *Provider) toolsMode() (declare, auto bool) {
 	switch {
-	case p.Dialect != DialectLive && p.Dialect != DialectRealtime:
+	case p.Dialect != DialectLive && p.Dialect != DialectRealtime && p.Dialect != DialectVolc:
 		return false, false
 	case p.Tools == nil:
 		return true, true
@@ -274,6 +346,8 @@ func (p *Provider) defaultModel() string {
 		return "gpt-live-1-codex"
 	case p.Dialect == DialectRealtime:
 		return "gpt-realtime"
+	case p.Dialect == DialectVolc:
+		return volcModel
 	}
 	return ""
 }

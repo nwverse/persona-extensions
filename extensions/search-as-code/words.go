@@ -44,6 +44,8 @@ func harnessLabel(h string) string {
 		return "Codex"
 	case "file":
 		return "代码文件"
+	case "cursor", "cursor-cli", "antigravity", "gemini-cli":
+		return harnessLabels[h]
 	case "":
 		return "未知工具"
 	default:
