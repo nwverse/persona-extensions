@@ -17,6 +17,7 @@ The apps pick the running `voice` extension by kind, so no client changes.
 1. Have a GPT-Live-compatible realtime endpoint (`wss://<host>/v1/live`; the `codex` and OpenAI `realtime` dialects work too) and its API key.
 2. Install the extension, set **服务地址** (the address) and paste the key into **API Key**. The key is a required secret: until it is saved the hub shows the extension as needing setup and does not start it.
 3. Optionally set a streaming TTS endpoint (`tts_url`, OpenAI-compatible `…/v1/audio/speech`) and its own key (`tts_key`).
+   Requests carry `"stream": true` (dropped for the call if the endpoint refuses it), and the sample rate is also read from an audio `Content-Type` (`audio/L16; rate=22050`). A voice that synthesizes slower than real time, one request at a time, still plays without stop-start. The extension keeps one piece queued ahead and sends a piece that brought no audio once more. It holds a reply until the measured speed says the rest will arrive in time (at most 20 s), so such a voice starts a little later. Each reply logs one numbers-only line (`tts pieces (turn N): …`).
 
 Each key is bound to its address: changing the host of `url` (or of `tts_url`) clears its key, and a key cannot be saved while its address is empty. The hub keeps this for the official package as for the built-in.
 
