@@ -23,7 +23,6 @@ type trSlot struct {
 	cur     *trSession
 	old     []*trSession
 	pending *trSession
-	drops   int // windows in a row it was not trusted in
 	tries   int // reconnects in a row
 	retryAt time.Time
 	rollAt  time.Time
@@ -209,6 +208,9 @@ func (j *trJob) sessionUp(u trUp) {
 	s.run(u.up, feed)
 	j.all = append(j.all, s)
 	j.started++
+	if s.why == "rollover" {
+		j.rollovers++
+	}
 	if old := sl.cur; old != nil {
 		old.last, old.retireAt = s.window-1, time.Now().Add(trRollOverlap)
 		sl.old = append(sl.old, old)
@@ -227,6 +229,9 @@ func (j *trJob) startFailed(sl *trSlot, s *trSession, err error) {
 		j.memo().captions.Store(trNotGranted)
 	}
 	switch {
+	case !j.readySent && keyRefused(err):
+		j.fatalErr(err)
+		return
 	case !j.readySent && sl.kind == trCaption:
 		j.noCaptions(fmt.Sprintf("session %d (caption) did not start", s.no))
 		return
@@ -260,6 +265,9 @@ func (j *trJob) startFailed(sl *trSlot, s *trSession, err error) {
 
 // keyRefused: the service refused the key (401, 403): opening the session again would not help.
 func keyRefused(err error) bool {
+	if errCode(err) == codeUpstreamForbidden {
+		return true
+	}
 	var hs *httpStatusError
 	return errors.As(err, &hs) && (hs.status == 401 || hs.status == 403)
 }
@@ -793,6 +801,7 @@ func (j *trJob) finalizeOne(w *trWin) bool {
 		check = "" // windows cut without speech to cut at split sentences unlike the captions do: the sessions agree among themselves
 	}
 	pick, dropped := pickLive(check, texts)
+	tally := trWinTally{speech: j.vad.speechIn(w.from, w.to), captions: -1}
 	var out []string
 	from := "sent nothing"
 	switch {
@@ -800,6 +809,7 @@ func (j *trJob) finalizeOne(w *trWin) bool {
 		out, from = pieces[pick], fmt.Sprintf("sent session %d's text", cands[pick].s.no)
 	case trHasText(capText):
 		out, from = splitSentences(capText), "sent the captions' text"
+		tally.captionsSent = true
 	}
 	sentences := spreadSentences(out, speech, trSeconds(w.from), trSeconds(w.to))
 	j.emit(sentences)
@@ -812,27 +822,30 @@ func (j *trJob) finalizeOne(w *trWin) bool {
 		switch {
 		case dropped[i]:
 			d += " (dropped)"
+			tally.dropped++
 			if !quietWin {
-				c.sl.drops++
+				c.s.drops++
 			}
 		case !quietWin:
-			c.sl.drops = 0
+			c.s.drops = 0
 		}
 		dist = append(dist, d)
 	}
 	captions := "no captions"
 	if caption != nil {
-		captions = fmt.Sprintf("captions %d characters", runeLen(capText))
+		tally.captions = runeLen(capText)
+		captions = fmt.Sprintf("captions %d characters", tally.captions)
 	}
+	j.live = append(j.live, tally)
 	j.logf("window %d [%.1f-%.1f s, %.1f s of speech]: %s; %s; %s, %d sentences%s", w.n, trSeconds(w.from), trSeconds(w.to),
-		j.vad.speechIn(w.from, w.to), captions, firstNonEmpty(strings.Join(dist, ", "), "no verbatim session"), from, len(sentences),
+		tally.speech, captions, firstNonEmpty(strings.Join(dist, ", "), "no verbatim session"), from, len(sentences),
 		behindNote(behind+late))
 	if behind+late > 0 && now.Sub(j.behindAt) >= trBehindEvery {
 		j.behindAt = now
 		j.warn(extwire.TWBehind, fmt.Sprintf("%d sessions had not answered for a window in time", behind+late))
 	}
 	for _, c := range cands {
-		if c.sl.drops >= 2 {
+		if c.s.drops >= 2 && c.s == c.sl.cur {
 			j.replace(c.sl, w)
 		}
 	}
@@ -866,7 +879,7 @@ func (j *trJob) replace(sl *trSlot, w *trWin) {
 	if old == nil || sl.pending != nil {
 		return
 	}
-	sl.cur, sl.drops = nil, 0
+	sl.cur = nil
 	old.close(false)
 	j.replaced++
 	j.logf("session %d (%s) was not trusted in two windows in a row: replaced", old.no, old.kind)

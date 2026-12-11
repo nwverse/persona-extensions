@@ -4,7 +4,8 @@
 //
 //	portcheck check   <persona checkout>  every ported file is the source with its imports rewritten (gofmt'ed on
 //	                                      both sides), every declaration of a minimal copy is the source's, every
-//	                                      other Go file is listed as changed or new with its reason; prints the table
+//	                                      other Go file is listed as changed or new with its reason, and the
+//	                                      package's version is the one the source records for it; prints the table
 //	portcheck table <persona checkout>    only the table of intentional changes (Markdown), with each changed
 //	                                      file's lines added and removed against its source
 //	portcheck rewrite <file>...           gives the files' imports their port.json paths, in place
@@ -311,6 +312,10 @@ func check(root string) error {
 		nData += n
 		listed[m.Dst] = true
 	}
+	version, err := sameVersion(root)
+	if err != nil {
+		problems = append(problems, err.Error())
+	}
 	all, err := goFiles(".", true)
 	if err != nil {
 		return err
@@ -324,12 +329,44 @@ func check(root string) error {
 		return errors.New(strings.Join(problems, "\n"))
 	}
 	fmt.Printf("portcheck: ok against persona %s\n", p.Source)
+	fmt.Printf("  version %s: the one %s records at the source\n", version, recordPath)
 	fmt.Printf("  %d files ported as they are (%d lines): imports rewritten, otherwise identical\n", nFiles, nLines)
 	fmt.Printf("  %d declarations in %d files of minimal copies (%d lines): each identical to the source's\n", nDecls, nDeclFiles, nDeclLines)
 	fmt.Printf("  %d declarations changed on purpose (%d of them the source's with struct fields left out, checked so)\n", len(p.ChangedDecls), nTrimmed)
 	fmt.Printf("  %d files changed on purpose; %d new files; %d source files dropped\n", len(p.Changed), len(p.New), len(p.Dropped))
 	fmt.Printf("  %d templates and catalogs copied as they are\n", nData)
 	return nil
+}
+
+// recordPath is the source's record of the official package version that carries its voice code (docs/assistant/voice.md
+// "The official package and this module", nwverse/persona#28665).
+const recordPath = "server/internal/modules/voice/official_package.json"
+
+// sameVersion checks that persona-extension.json's version is exactly the one the source revision records for the
+// package: a port is published under that version and no other (a higher one would pass for later persona changes
+// recorded under a lower version; a packaging-only republish re-ports from a newer revision).
+func sameVersion(root string) (string, error) {
+	var record, manifest struct {
+		Version string `json:"version"`
+	}
+	b, err := os.ReadFile(filepath.Join(root, recordPath))
+	if err != nil {
+		return "", fmt.Errorf("the source's package record: %w", err)
+	}
+	if err := json.Unmarshal(b, &record); err != nil || record.Version == "" {
+		return "", fmt.Errorf("%s: no version (%v)", recordPath, err)
+	}
+	b, err = os.ReadFile("persona-extension.json")
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(b, &manifest); err != nil {
+		return "", fmt.Errorf("persona-extension.json: %w", err)
+	}
+	if manifest.Version != record.Version {
+		return "", fmt.Errorf("persona-extension.json: version %q, but %s at the source says %q: publish the port under exactly that version", manifest.Version, recordPath, record.Version)
+	}
+	return manifest.Version, nil
 }
 
 func changedFile(p *Port, f string) (Change, bool) {

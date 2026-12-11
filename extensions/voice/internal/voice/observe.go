@@ -403,7 +403,7 @@ func (t *tracker) untilTriaged(ctx context.Context, r *voiceRun, s *proto.Sessio
 	switch {
 	case w != nil && w.Phase == proto.WorkBlocked && w.On == proto.WaitTransient:
 		r.transient = r.transient || r.Seen
-		return w.WakeAt != nil && now.Sub(r.stopAt) < channel.QueuedMost // none: the manager does not go on
+		return !w.WakeAt.IsZero() && now.Sub(r.stopAt) < channel.QueuedMost // none: the manager does not go on
 	case outside(w) && r.Seen: // its own turn, not one before its message
 		t.waitOutside(r, w)
 		return true
@@ -461,6 +461,7 @@ func (t *tracker) afterTold(r *voiceRun, s *proto.Session, now time.Time) {
 // once a wait (voice/progress#waiting), and it goes on being followed: the manager wakes the agent, and its answer is
 // told when it is done.
 func (t *tracker) waitOutside(r *voiceRun, w *proto.WorkState) {
+	r.FollowContinuations = true
 	t.set(r, runBlocked)
 	wait := clipRunes(oneLine(firstNonEmpty(w.Wait, w.Line)), 200)
 	agent := ""
@@ -514,7 +515,8 @@ func (r *voiceRun) failureOf(s *proto.Session) string {
 }
 
 // withoutError is a turn's answer without the model error it ends on: Claude Code writes the error as its last words
-// (the hub's TurnError is read off them, cut), a part of the answer of its own.
+// (the hub's TurnError is read off them, cut), a part of the answer of its own, and Codex failure items carry the
+// client card prefix ("API Error: ") before an unprefixed TurnError.
 func withoutError(answer, turnError string) string {
 	head := []rune(strings.TrimSuffix(strings.TrimSpace(turnError), "…"))
 	if len(head) == 0 {
@@ -522,8 +524,16 @@ func withoutError(answer, turnError string) string {
 	}
 	head = head[:min(len(head), 40)]
 	i := strings.LastIndex(answer, string(head))
-	if i < 0 || i > 0 && !strings.HasSuffix(answer[:i], "\n\n") {
+	if i < 0 {
 		return answer
 	}
-	return strings.TrimSpace(answer[:i])
+	before := answer[:i]
+	if before != "" && !strings.HasSuffix(before, "\n\n") {
+		trimmed := strings.TrimSuffix(before, "API Error: ")
+		if trimmed == before || trimmed != "" && !strings.HasSuffix(trimmed, "\n\n") {
+			return answer
+		}
+		before = trimmed
+	}
+	return strings.TrimSpace(before)
 }

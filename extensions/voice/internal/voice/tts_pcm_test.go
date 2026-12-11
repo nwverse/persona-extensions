@@ -11,8 +11,10 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -338,6 +340,48 @@ func TestTTSClientRateResolutionPriority(t *testing.T) {
 			defaultSet: 0,
 			wantRate:   24000,
 		},
+		{
+			name:       "rate parameter of an audio Content-Type wins over fallback",
+			headers:    map[string]string{"Content-Type": "audio/L16; rate=22050; channels=1"},
+			defaultSet: 24000,
+			wantRate:   22050,
+		},
+		{
+			name:       "rate headers win over the Content-Type rate",
+			headers:    map[string]string{"Content-Type": "audio/L16; rate=22050", "X-Audio-Sample-Rate": "16000"},
+			defaultSet: 24000,
+			wantRate:   16000,
+		},
+		{
+			name:       "Content-Type type and parameter names in any case",
+			headers:    map[string]string{"Content-Type": "AUDIO/L16; RATE=22050; Channels=1"},
+			defaultSet: 24000,
+			wantRate:   22050,
+		},
+		{
+			name:       "quoted Content-Type rate",
+			headers:    map[string]string{"Content-Type": `audio/L16; channels=1; rate="22050"`},
+			defaultSet: 24000,
+			wantRate:   22050,
+		},
+		{
+			name:       "audio Content-Type without a rate falls back",
+			headers:    map[string]string{"Content-Type": "audio/L16; channels=1"},
+			defaultSet: 16000,
+			wantRate:   16000,
+		},
+		{
+			name:       "an invalid rate header falls through to the Content-Type rate",
+			headers:    map[string]string{"Content-Type": "audio/L16; rate=22050", "X-Audio-Sample-Rate": "fast"},
+			defaultSet: 24000,
+			wantRate:   22050,
+		},
+		{
+			name:       "a rate on a non-audio Content-Type is ignored",
+			headers:    map[string]string{"Content-Type": "application/octet-stream; rate=22050"},
+			defaultSet: 24000,
+			wantRate:   24000,
+		},
 	}
 
 	pcm := buildTestPCM(10, 1)
@@ -654,16 +698,19 @@ func TestTTSClientHeaderAndIdleTimeouts(t *testing.T) {
 	})
 
 	t.Run("long steady stream outlives both header and idle timeouts", func(t *testing.T) {
-		// 5 chunks spaced 30ms apart = ~150ms total (> 80ms headerTimeout and > 80ms idleTimeout).
+		// Chunks 10ms apart against 300ms timeouts: the stream lasts at least 400ms, longer than both, so a header
+		// timer left running after the headers, or an idle timer not re-armed per read, cuts it. The gap is a thirtieth
+		// of the idle timeout, so a stall of either side under a whole-suite load does not (30ms against 80ms did, #27937).
+		const chunks, gap, timeout = 41, 10 * time.Millisecond, 300 * time.Millisecond
 		chunk := buildTestPCM(80, 1)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "audio/pcm")
 			w.Header().Set("X-Audio-Sample-Rate", "16000")
 			w.WriteHeader(http.StatusOK)
 			fl := w.(http.Flusher)
-			tk := time.NewTicker(30 * time.Millisecond)
+			tk := time.NewTicker(gap)
 			defer tk.Stop()
-			for i := range 5 {
+			for i := range chunks {
 				if i > 0 {
 					select {
 					case <-tk.C:
@@ -679,19 +726,23 @@ func TestTTSClientHeaderAndIdleTimeouts(t *testing.T) {
 
 		cli := newTTSClient(ttsClientConfig{
 			speechURL:     srv.URL + "/v1/audio/speech",
-			headerTimeout: 80 * time.Millisecond,
-			idleTimeout:   80 * time.Millisecond,
+			headerTimeout: timeout,
+			idleTimeout:   timeout,
 			httpClient:    srv.Client(),
 		})
 		var got int
+		began := time.Now()
 		if err := cli.streamPCM(context.Background(), "Long steady stream.", "voice-a", func(pcm []byte, _ int) error {
 			got += len(pcm)
 			return nil
 		}); err != nil {
 			t.Fatalf("steady stream should not time out: %v", err)
 		}
-		if got != len(chunk)*5 {
-			t.Fatalf("got %d bytes, want %d", got, len(chunk)*5)
+		if took := time.Since(began); took <= timeout {
+			t.Fatalf("stream took %v, not longer than the %v timeouts it should outlive", took, timeout)
+		}
+		if got != len(chunk)*chunks {
+			t.Fatalf("got %d bytes, want %d", got, len(chunk)*chunks)
 		}
 	})
 }
@@ -825,5 +876,315 @@ func TestTTSFramerSizesAndFinalPadding(t *testing.T) {
 				t.Fatalf("empty flush emitted extra frame (total %d)", len(frames))
 			}
 		})
+	}
+}
+
+func TestTTSClientAsksToStreamAndFallsBackWhenRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		refuse func(w http.ResponseWriter)
+	}{
+		{"422 naming the field", func(w http.ResponseWriter) {
+			http.Error(w, `{"detail":[{"loc":["body","stream"],"msg":"extra fields not permitted"}]}`, http.StatusUnprocessableEntity)
+		}},
+		{"event stream", func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {}\n\n"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var streams []bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req ttsSpeechRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				streams = append(streams, req.Stream)
+				mu.Unlock()
+				if req.Stream {
+					tc.refuse(w)
+					return
+				}
+				w.Header().Set("Content-Type", "audio/pcm")
+				_, _ = w.Write(buildTestPCM(10, 1))
+			}))
+			defer srv.Close()
+			var logs []string
+			cli := newTTSClient(ttsClientConfig{
+				speechURL:  srv.URL + "/v1/audio/speech",
+				httpClient: srv.Client(),
+				logf:       func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			})
+			for i := range 2 {
+				got := 0
+				if err := cli.streamPCM(context.Background(), "Stream test.", "voice-a", func(pcm []byte, _ int) error {
+					got += len(pcm)
+					return nil
+				}); err != nil || got != 20 {
+					t.Fatalf("piece %d: err %v, %d bytes", i+1, err, got)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(streams, []bool{true, false, false}) {
+				t.Fatalf("stream flags sent = %v, want [true false false]: refused once, then never asked again", streams)
+			}
+			if len(logs) != 1 {
+				t.Fatalf("logs = %q, want one line about the refusal", logs)
+			}
+		})
+	}
+}
+
+func TestTTSClientFirstAudioClockStartsLate(t *testing.T) {
+	// The endpoint answers after 300 ms; the limit is 200 ms, but its clock only starts 150 ms in.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(300 * time.Millisecond): // synthesis
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "audio/pcm")
+		_, _ = w.Write(buildTestPCM(10, 1))
+	}))
+	defer srv.Close()
+	cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+
+	start := make(chan struct{})
+	time.AfterFunc(150*time.Millisecond, func() { close(start) })
+	first := 0
+	if err := cli.streamPiece(context.Background(), "Late clock.", "voice-a", ttsPieceOpts{
+		firstAudio: 200 * time.Millisecond, startClock: start, onFirstAudio: func() { first++ },
+	}, nil); err != nil {
+		t.Fatalf("streamPiece: %v (the wait before the clock started must not count)", err)
+	}
+	if first != 1 {
+		t.Fatalf("onFirstAudio ran %d times, want 1", first)
+	}
+
+	// Started at once, the same limit fails the piece.
+	err := cli.streamPiece(context.Background(), "Late clock.", "voice-a", ttsPieceOpts{firstAudio: 200 * time.Millisecond}, nil)
+	var fe *ttsFirstAudioError
+	if !errors.As(err, &fe) {
+		t.Fatalf("err = %v, want a first-audio timeout", err)
+	}
+}
+
+func TestTTSClientStreamFallbackWithoutTheFieldNamed(t *testing.T) {
+	// Endpoints that reject unknown fields with a generic 400/422: until "stream" has worked once, any
+	// 400/422 is resent without it, and streaming stops when that resend works.
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"generic 400", http.StatusBadRequest, `{"error":"invalid request body"}`},
+		{"empty 400", http.StatusBadRequest, ""},
+		{"422 extra fields", http.StatusUnprocessableEntity, `{"detail":"extra fields not permitted"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var streams []bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req ttsSpeechRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				streams = append(streams, req.Stream)
+				mu.Unlock()
+				if req.Stream {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				w.Header().Set("Content-Type", "audio/pcm")
+				_, _ = w.Write(buildTestPCM(10, 1))
+			}))
+			defer srv.Close()
+			var logs []string
+			cli := newTTSClient(ttsClientConfig{
+				speechURL:  srv.URL + "/v1/audio/speech",
+				httpClient: srv.Client(),
+				logf:       func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			})
+			for i := range 2 {
+				got := 0
+				if err := cli.streamPCM(context.Background(), "Generic refusal.", "voice-a", func(pcm []byte, _ int) error {
+					got += len(pcm)
+					return nil
+				}); err != nil || got != 20 {
+					t.Fatalf("piece %d: err %v, %d bytes: no speech", i+1, err, got)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(streams, []bool{true, false, false}) || len(logs) != 1 {
+				t.Fatalf("stream flags %v, logs %q: want [true false false] and one log line", streams, logs)
+			}
+		})
+	}
+}
+
+func TestTTSClientUnrelatedBadRequestKeepsStreaming(t *testing.T) {
+	// The endpoint streams; one piece is refused for another reason whose text merely contains
+	// "upstream". That must not turn streaming off for the call.
+	serve := func(t *testing.T) (*httptest.Server, func() []bool) {
+		var mu sync.Mutex
+		var streams []bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req ttsSpeechRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			streams = append(streams, req.Stream)
+			mu.Unlock()
+			if strings.HasPrefix(req.Input, "Bad") {
+				http.Error(w, `{"error":"upstream rejected voice"}`, http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write(buildTestPCM(10, 1))
+		}))
+		t.Cleanup(srv.Close)
+		return srv, func() []bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(streams)
+		}
+	}
+	speak := func(cli *ttsClient, text string) error {
+		return cli.streamPCM(context.Background(), text, "voice-a", func([]byte, int) error { return nil })
+	}
+
+	t.Run("before streaming worked", func(t *testing.T) {
+		srv, streams := serve(t)
+		var logs []string
+		cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client(),
+			logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }})
+		if err := speak(cli, "Bad voice."); err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+			t.Fatalf("err %v, want the 400", err)
+		}
+		if err := speak(cli, "Good."); err != nil {
+			t.Fatal(err)
+		}
+		// The 400 was resent plainly once, failed the same way, so the field was not the problem.
+		if got := streams(); !slices.Equal(got, []bool{true, false, true}) || cli.streamRefused.Load() || len(logs) != 0 {
+			t.Fatalf("stream flags %v, refused %v, logs %q: want [true false true], streaming kept", got, cli.streamRefused.Load(), logs)
+		}
+	})
+	t.Run("after streaming worked", func(t *testing.T) {
+		srv, streams := serve(t)
+		cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+		if err := speak(cli, "Good."); err != nil {
+			t.Fatal(err)
+		}
+		if err := speak(cli, "Bad voice."); err == nil {
+			t.Fatal("want the 400")
+		}
+		if err := speak(cli, "Good again."); err != nil {
+			t.Fatal(err)
+		}
+		// Once streaming worked, a 400 that does not name the field is not resent at all.
+		if got := streams(); !slices.Equal(got, []bool{true, true, true}) || cli.streamRefused.Load() {
+			t.Fatalf("stream flags %v, refused %v: want [true true true]", got, cli.streamRefused.Load())
+		}
+	})
+	t.Run("after streaming worked, a refusal naming the field", func(t *testing.T) {
+		var mu sync.Mutex
+		var streams []bool
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req ttsSpeechRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			streams = append(streams, req.Stream)
+			calls++
+			n := calls
+			mu.Unlock()
+			if req.Stream && n > 1 { // the endpoint changed and now refuses the field
+				http.Error(w, `{"error":"stream is not supported"}`, http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write(buildTestPCM(10, 1))
+		}))
+		defer srv.Close()
+		cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+		for _, text := range []string{"One.", "Two.", "Three."} {
+			if err := speak(cli, text); err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Equal(streams, []bool{true, true, false, false}) || !cli.streamRefused.Load() {
+			t.Fatalf("stream flags %v, refused %v: want [true true false false] and streaming off", streams, cli.streamRefused.Load())
+		}
+	})
+}
+
+func TestTTSNamesStream(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"error":"stream is not supported"}`:                        true,
+		`{"detail":[{"loc":["body","stream"],"msg":"extra field"}]}`: true,
+		"Streaming responses are disabled":                           true,
+		"body.stream: unknown field":                                 true,
+		`{"error":"upstream rejected voice"}`:                        false,
+		"downstream timeout":                                         false,
+		"stream_format must be audio":                                false,
+		"invalid request body":                                       false,
+		"":                                                           false,
+	} {
+		if got := ttsNamesStream([]byte(body)); got != want {
+			t.Errorf("ttsNamesStream(%q) = %v, want %v", body, got, want)
+		}
+	}
+}
+
+func TestTTSClientNetworkErrorOnPlainResendKeepsStreaming(t *testing.T) {
+	// The plain resend of a refused piece meets a dropped connection: that proves nothing about the field,
+	// so streaming stays on until a plain resend is actually answered.
+	var mu sync.Mutex
+	var streams []bool
+	plain := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req ttsSpeechRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		streams = append(streams, req.Stream)
+		if !req.Stream {
+			plain++
+		}
+		n := plain
+		mu.Unlock()
+		switch {
+		case req.Stream:
+			http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+		case n == 1:
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		default:
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write(buildTestPCM(10, 1))
+		}
+	}))
+	defer srv.Close()
+	cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+	speak := func(text string) error {
+		return cli.streamPCM(context.Background(), text, "voice-a", func([]byte, int) error { return nil })
+	}
+	if err := speak("Dropped."); err == nil {
+		t.Fatal("want the dropped connection's error")
+	}
+	if cli.streamRefused.Load() {
+		t.Fatal("a network error on the plain resend turned streaming off")
+	}
+	if err := speak("Answered."); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(streams, []bool{true, false, true, false}) || !cli.streamRefused.Load() {
+		t.Fatalf("stream flags %v, refused %v: want [true false true false], streaming off after the answered resend", streams, cli.streamRefused.Load())
 	}
 }

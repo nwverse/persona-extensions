@@ -43,13 +43,12 @@ func TestTTSChunkerChineseEarlyFirstCut(t *testing.T) {
 		t.Fatalf("second cut = %v, want %v", second, wantSecond)
 	}
 
-	third := c.Push("还有别的事吗？")
-	wantThird := []string{"还有别的事吗？"}
-	if !slices.Equal(third, wantThird) {
-		t.Fatalf("third cut = %v, want %v", third, wantThird)
+	// From the third piece on, short sentences merge until laterMinUnits; the turn's end flushes them.
+	if third := c.Push("还有别的事吗？"); len(third) != 0 {
+		t.Fatalf("third cut = %v, want the short sentence held for the next one", third)
 	}
-	if rem := c.Flush(); len(rem) != 0 {
-		t.Fatalf("expected empty flush, got %v", rem)
+	if rem, want := c.Flush(), []string{"还有别的事吗？"}; !slices.Equal(rem, want) {
+		t.Fatalf("flush = %v, want %v", rem, want)
 	}
 }
 
@@ -287,4 +286,80 @@ func TestTTSChunkerFlushAndWhitespaceOnly(t *testing.T) {
 			t.Fatalf("after Reset: got %v, want %v", got, want)
 		}
 	})
+}
+
+func TestTTSChunkerMarkdownLinkLabelsIntact(t *testing.T) {
+	t.Run("weak pause inside link label does not sever link", func(t *testing.T) {
+		c := newTTSChunker(defaultTTSChunkerConfig())
+		got := feedChunker(c, "Check out [Hello, world](https://tts.example.com/guide) now.")
+		want := []string{"Check out Hello, world now."}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("strong punctuation mid-label does not sever link", func(t *testing.T) {
+		c := newTTSChunker(defaultTTSChunkerConfig())
+		got := feedChunker(c, "See [What's new? User guide](https://tts.example.com/guide) today. Done.")
+		want := []string{"See What's new? User guide today.", "Done."}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("streamed boundary inside label and between bracket and paren", func(t *testing.T) {
+		c := newTTSChunker(defaultTTSChunkerConfig())
+		got := feedChunker(c, "Read [Click ", "here!]", "(https://tts.example.com/a?b=1) today. Thanks!")
+		want := []string{"Read Click here! today.", "Thanks!"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("length cap inside link label cuts before opening bracket", func(t *testing.T) {
+		c := newTTSChunker(defaultTTSChunkerConfig())
+		got := feedChunker(c, "Let me tell you a very detailed story about [the four changing seasons](https://tts.example.com/story) today.")
+		for _, p := range got {
+			if strings.Contains(p, "[") || strings.Contains(p, "tts.example.com") {
+				t.Fatalf("link severed into piece %q (all=%#v)", p, got)
+			}
+		}
+		if joined := strings.Join(got, " "); joined != "Let me tell you a very detailed story about the four changing seasons today." {
+			t.Fatalf("joined = %q (pieces=%#v)", joined, got)
+		}
+	})
+
+	t.Run("plain brackets not followed by paren still allow early cut", func(t *testing.T) {
+		c := newTTSChunker(defaultTTSChunkerConfig())
+		got := c.Push("[注意：请先保存文件，然后再继续] 谢谢。")
+		if len(got) == 0 || !strings.HasPrefix(got[0], "[注意：请先保存文件，") {
+			t.Fatalf("expected early weak cut inside plain non-link brackets, got %#v", got)
+		}
+	})
+}
+
+func TestTTSChunkerLaterPiecesGrow(t *testing.T) {
+	c := newTTSChunker(ttsChunkerConfig{})
+	var got []string
+	for _, r := range "好的，我来看一下。测试已经跑完了。全部通过。没有失败的用例。日志我也看过了。可以合并了。还有别的事情吗？" {
+		got = append(got, c.Push(string(r))...)
+	}
+	got = append(got, c.Flush()...)
+	want := []string{
+		"好的，我来看一下。",              // first piece: ends at the first sentence end (too short for an earlier cut)
+		"测试已经跑完了。全部通过。没有失败的用例。",  // second: sentences merge until at least 12 units
+		"日志我也看过了。可以合并了。还有别的事情吗？", // later: would merge to 30 units; the turn's end flushes it
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("pieces = %q, want %q", got, want)
+	}
+
+	// A run-on piece past laterMaxUnits cuts at its last sentence end, not mid-sentence.
+	c = newTTSChunker(ttsChunkerConfig{laterMinUnits: 40, laterMaxUnits: 45})
+	c.Push("一二三四五六七八，")
+	c.Push("一二三四五六七八九十一二三四五。")
+	long := c.Push("一二三四五六七八九十一二三四五六七八九十。一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十")
+	if len(long) == 0 || !strings.HasSuffix(long[len(long)-1], "。") {
+		t.Fatalf("pieces %q: the over-long piece should end at its last sentence end", long)
+	}
 }

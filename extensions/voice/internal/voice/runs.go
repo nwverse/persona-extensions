@@ -353,6 +353,9 @@ func (t *tracker) check(ctx context.Context, r *voiceRun) {
 		}
 	case look.Working:
 		r.waiting, r.owed, r.continued, r.stopAt = false, time.Time{}, r.continued || r.transient, time.Time{}
+		if r.continued {
+			r.FollowContinuations = true
+		}
 		if !r.Held {
 			t.set(r, runWorking)
 			t.heartbeat(r, sess, now)
@@ -373,6 +376,9 @@ func (t *tracker) check(ctx context.Context, r *voiceRun) {
 			// Stopped, or stopped again: a turn may come and go between two looks (woken, gone on from) with its
 			// transcript the only sign.
 			r.continued = r.continued || r.transient && !r.stopAt.IsZero()
+			if r.continued {
+				r.FollowContinuations = true
+			}
 			r.stopAt, r.stopRev = now, sess.Rev
 		}
 		if t.untilTriaged(ctx, r, sess, now) {
@@ -496,7 +502,7 @@ func (t *tracker) finish(r *voiceRun, res *channel.Result, look channel.Look) {
 		t.c.tell(r, reportWords(i18n.Lang(l), rep, res.Answer), true, true)
 	}
 	if res.Held {
-		r.Hold(res.Last, time.Now())
+		r.HoldIn(res.Last, res.History, res.Rescanned, time.Now())
 		r.Delegation, r.waiting, r.foldedCalls = "", false, 0
 		t.set(r, runHeld) // with its new base
 		return
@@ -510,6 +516,25 @@ func (t *tracker) finish(r *voiceRun, res *channel.Result, look channel.Look) {
 	t.set(r, state)
 }
 
+// mainScreenApprovalWaiting reports whether the main conversation has a pending approval card that requires
+// selecting a sender identity or reviewing/editing outbound text on a screen surface (Web or Lark card).
+func (c *conversation) mainScreenApprovalWaiting(ctx context.Context) bool {
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	machine, main, err := c.pl.hub.assistant(qctx)
+	if err != nil || main == "" {
+		return false
+	}
+	ixs, err := c.pl.hub.interactions(qctx)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(ixs, func(ix proto.Interaction) bool {
+		return ix.MachineID == machine && ix.SessionID == main &&
+			slices.Contains(approvalCards, ix.Kind) && requiresScreenConfirm(ix)
+	})
+}
+
 // handOver sends task to the main conversation and follows the run it starts, in the background. delegation is where
 // its words go back (of upstream session gen); appID the app's line for it.
 func (t *tracker) handOver(task, delegation string, gen int, appID string, history []prompts.VoiceLine) {
@@ -521,11 +546,21 @@ func (t *tracker) handOver(task, delegation string, gen int, appID string, histo
 	message := prompts.RenderVoiceDelegated(prompts.VoiceDelegated{Lang: string(l), Task: task, History: history})
 	c.runState(r, runSending)
 	go func() {
+		if channel.IsApprovalWord(answerText(r.task)) && c.mainScreenApprovalWaiting(c.ctx) {
+			c.logf("run %s: approval word blocked while outbound approval card waits on main conversation", r.ID)
+			reason := i18n.T(l, "voice-session.outbound_approval_on_screen")
+			r.Code, r.Message = "on_screen", reason
+			c.runState(r, runRefused)
+			c.toolsDone(r.appIDs)
+			c.tell(r, plainWords(prompts.RenderVoiceRefused(prompts.VoiceRefused{Lang: string(l), Code: "failed", Task: r.Tasks[0], Reason: reason})), true, false)
+			return
+		}
 		if err := t.send(c.ctx, r, message); err != nil {
 			if c.ctx.Err() != nil {
 				return
 			}
 			code, reason := sendFailure(err)
+			reason, _ = localizeVoiceHubError(l, reason)
 			r.Code = code
 			if code == "unknown" {
 				c.runState(r, runUnknown)
@@ -571,12 +606,12 @@ func (t *tracker) send(ctx context.Context, r *voiceRun, message string) error {
 	if sess != nil {
 		r.rev = sess.Rev
 	}
-	base, err := hub.lastSeq(ctx, machine, main)
+	base, watch, history, committed, err := hub.lastBase(ctx, machine, main)
 	if err != nil {
 		t.c.logf("run %s: the conversation's last line: %s (its message is found from the start)", r.ID, hubOutcome(err))
 	}
-	r.Base = base
-	t.link.watch(key, base)
+	r.Base, r.BaseHistory = base, history
+	t.link.watch(key, watch)
 	id := voiceMessageID()
 	sctx, cancel := context.WithTimeout(ctx, sendTimeout(sess))
 	defer cancel()
@@ -588,6 +623,9 @@ func (t *tracker) send(ctx context.Context, r *voiceRun, message string) error {
 		return maybeSent(err)
 	}
 	r.MsgIDs = []string{id}
+	if committed {
+		r.Probe = ""
+	}
 	return nil
 }
 

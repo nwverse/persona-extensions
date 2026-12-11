@@ -59,13 +59,17 @@ func authorManifestOf(t *testing.T) map[string]json.RawMessage {
 }
 
 // The package's settings are the built-in voice extension's (a frozen copy of the hub's voiceConfigSchema at the
-// persona revision port.json names, its TTS fields in English, testdata/builtin-config.schema.json): every key of
+// persona revision port.json names, in its canonical English, testdata/builtin-config.schema.json): every key of
 // it and no other, the same types, choices, defaults, patterns and bounds. A hub that rolls the package back to its
 // built-in checks the saved settings against the built-in's form (CheckSaved), and a handoff keeps the built-in's
 // saved settings as they are, so neither side may have a key the other lacks. The only addition is "format": "uri"
-// on url and tts_url, which permissions.network's config: entries need (extension.Parse refuses them otherwise);
-// every address either pattern allows is a URI with a host. No setting is required: CheckSaved would refuse an old row
-// without it. Keep the copy frozen until the built-in is retired.
+// on the addresses the program reaches (networkFields), which permissions.network's config: entries need
+// (extension.Parse refuses them otherwise); every address those patterns allow is a URI with a host. No setting is
+// required: CheckSaved would refuse an old row without it. Keep the copy frozen until the built-in is retired.
+// networkFields are the settings whose address the program reaches: the service, the TTS endpoint, the avatar service
+// and the avatar's LiveKit server (permissions.network's config:<field>:http, ws:// and http:// allowed).
+var networkFields = []string{"url", "tts_url", "avatar_url", "avatar_room_url"}
+
 func TestConfigWithinBuiltinSchema(t *testing.T) {
 	frozen, err := os.ReadFile("testdata/builtin-config.schema.json")
 	if err != nil {
@@ -94,7 +98,7 @@ func TestConfigWithinBuiltinSchema(t *testing.T) {
 			t.Errorf("%s: type %q, the built-in's is %q", at, p.Type, b.Type)
 		}
 		wantFormat := b.Format
-		if at == "url" || at == "tts_url" {
+		if slices.Contains(networkFields, at) {
 			wantFormat = "uri"
 		}
 		if p.Format != wantFormat {
@@ -119,12 +123,14 @@ func TestConfigWithinBuiltinSchema(t *testing.T) {
 	}
 }
 
-// The manifest keeps the built-in's contract (extmgr's voiceManifest: the id, both contributions' ids, both secrets'
-// names) and asks for the scoped permissions of #17851 only: the five hub scopes (TestVoiceRoutesNeedOnlyTheVoiceScopes
-// in the hub), never hub_api; outbound access to the addresses the owner writes in url and tts_url (http and ws
-// allowed too); the agent.changed event in place of the apps' socket. engines.persona is the first build with all
-// three host changes (S1 #17859, M3 #17856, S1b #17894; S1b merged last, at 2026-11-28T16:12:35Z, and build numbers
-// are UTC YYYYMMDDHHMM build times).
+// The manifest keeps the built-in's contract (extmgr's voiceManifest: the id, both contributions' ids, the secrets'
+// names: key, tts_key and the avatar's three) and asks for scoped permissions only: the five hub scopes of #17851
+// (TestVoiceRoutesNeedOnlyTheVoiceScopes in the hub) and style.read for the tone card a call speaks with (tone.go, GET
+// /api/v1/style/resolve), never hub_api; outbound access to the addresses the owner writes in url, tts_url,
+// avatar_url and avatar_room_url (http and ws allowed too); the agent.changed event in place of the apps' socket.
+// engines.persona is the first build with the style.read scope (nwverse/persona#28422, merged at 2026-12-10T12:04:13Z,
+// after the three host changes S1 #17859, M3 #17856 and S1b #17894): a hub refuses a manifest naming a scope it does
+// not know. Build numbers are UTC YYYYMMDDHHMM build times.
 func TestManifestMatchesBuiltinContract(t *testing.T) {
 	var m struct {
 		ID      string `json:"id"`
@@ -156,12 +162,12 @@ func TestManifestMatchesBuiltinContract(t *testing.T) {
 	if err := json.Unmarshal(authorManifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != voice.ExtensionID || m.Version != "1.0.1" || m.Engines.Protocol != 1 {
+	if m.ID != voice.ExtensionID || m.Version != "1.1.1" || m.Engines.Protocol != 1 {
 		t.Fatalf("id %q version %q protocol %d", m.ID, m.Version, m.Engines.Protocol)
 	}
 	build, ok := strings.CutPrefix(m.Engines.Persona, ">=")
-	if n, err := strconv.ParseInt(build, 10, 64); !ok || err != nil || n < 202611281613 {
-		t.Errorf("engines.persona %q: the first build with S1, M3 and S1b is 202611281613", m.Engines.Persona)
+	if n, err := strconv.ParseInt(build, 10, 64); !ok || err != nil || n < 202612101205 {
+		t.Errorf("engines.persona %q: the first build with style.read is 202612101205", m.Engines.Persona)
 	}
 	if !m.Runtime.HTTP || m.Runtime.RPC == "none" || len(m.Runtime.Command) != 4 || !slices.Equal(m.Activation, []string{"on_startup"}) {
 		t.Errorf("runtime %+v, activation %v: the protocol (events need it) and the API on the hub's socket", m.Runtime, m.Activation)
@@ -174,10 +180,14 @@ func TestManifestMatchesBuiltinContract(t *testing.T) {
 	if m.Permissions.HubAPI != nil {
 		t.Error("permissions.hub_api: the package runs on named scopes only")
 	}
-	if want := []string{"kb.read", "agents.read", "agents.control", "machines.read", "assistant.ask"}; !slices.Equal(m.Permissions.Hub, want) {
+	if want := []string{"kb.read", "agents.read", "agents.control", "machines.read", "assistant.ask", "style.read"}; !slices.Equal(m.Permissions.Hub, want) {
 		t.Errorf("permissions.hub %v, want %v", m.Permissions.Hub, want)
 	}
-	if want := []string{"config:url:http", "config:tts_url:http"}; !slices.Equal(m.Permissions.Network, want) {
+	var want []string
+	for _, f := range networkFields {
+		want = append(want, "config:"+f+":http")
+	}
+	if !slices.Equal(m.Permissions.Network, want) {
 		t.Errorf("permissions.network %v, want %v", m.Permissions.Network, want)
 	}
 	ids := func(point string) []string {
@@ -196,34 +206,94 @@ func TestManifestMatchesBuiltinContract(t *testing.T) {
 	if len(m.Contributes) != 3 {
 		t.Errorf("contributes %v: voice, transcription and events only", m.Contributes)
 	}
-	if len(m.Secrets) != 2 || m.Secrets[0].Name != "key" || !m.Secrets[0].Required || m.Secrets[1].Name != "tts_key" || m.Secrets[1].Required {
-		t.Errorf("secrets %+v: key (required) and tts_key (optional), the built-in's names", m.Secrets)
+	var names []string
+	for i, s := range m.Secrets {
+		names = append(names, s.Name)
+		if s.Required != (i == 0) {
+			t.Errorf("secrets %+v: only key is required", m.Secrets)
+		}
+	}
+	if want := []string{"key", "tts_key", "avatar_key", "avatar_room_api_key", "avatar_room_api_secret"}; !slices.Equal(names, want) {
+		t.Errorf("secrets %v, the built-in's names in its order %v", names, want)
 	}
 }
 
-// The translations name only settings and secrets the manifest has (the built-in's TTS texts in English and Japanese).
+// The translations name only settings, choices and secrets the manifest has, and translate every one of them into
+// English and Japanese (the manifest's own text is the Simplified Chinese, which the hub shows for zh-Hans): a title
+// for each, a description where the manifest has one, every choice of a field with choices.
 func TestTranslationsNameTheManifestsFields(t *testing.T) {
-	pkg := readSchema(t, authorManifestOf(t)["configuration"])
+	var m struct {
+		Configuration struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+				OneOf       []struct {
+					Const string `json:"const"`
+				} `json:"oneOf"`
+			} `json:"properties"`
+		} `json:"configuration"`
+		Secrets []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"secrets"`
+	}
+	if err := json.Unmarshal(authorManifest, &m); err != nil {
+		t.Fatal(err)
+	}
+	type text struct {
+		Title, Description string
+		Choices            map[string]string
+	}
 	for _, lang := range []string{"en", "ja"} {
 		raw, err := os.ReadFile("l10n/" + lang + ".json")
 		if err != nil {
 			t.Fatal(err)
 		}
 		var tr struct {
-			Configuration map[string]struct{ Title, Description string } `json:"configuration"`
-			Secrets       map[string]struct{ Title, Description string } `json:"secrets"`
+			Name, Description string
+			Configuration     map[string]text `json:"configuration"`
+			Secrets           map[string]text `json:"secrets"`
 		}
 		if err := json.Unmarshal(raw, &tr); err != nil {
 			t.Fatal(err)
 		}
-		for k, v := range tr.Configuration {
-			if pkg.Properties[k] == nil || v.Title == "" || v.Description == "" {
-				t.Errorf("%s: configuration.%s", lang, k)
+		if tr.Name == "" || tr.Description == "" {
+			t.Errorf("%s: name %q description %q", lang, tr.Name, tr.Description)
+		}
+		for k := range tr.Configuration {
+			if _, ok := m.Configuration.Properties[k]; !ok {
+				t.Errorf("%s: configuration.%s is not a setting", lang, k)
+			}
+		}
+		for k, p := range m.Configuration.Properties {
+			v := tr.Configuration[k]
+			if v.Title == "" || (p.Description != "") != (v.Description != "") {
+				t.Errorf("%s: configuration.%s %+v", lang, k, v)
+			}
+			var want, got []string
+			for _, c := range p.OneOf {
+				want = append(want, c.Const)
+			}
+			for c, label := range v.Choices {
+				if label != "" {
+					got = append(got, c)
+				}
+			}
+			slices.Sort(want)
+			slices.Sort(got)
+			if !slices.Equal(want, got) {
+				t.Errorf("%s: configuration.%s choices %v, the manifest's %v", lang, k, got, want)
+			}
+		}
+		var names []string
+		for _, s := range m.Secrets {
+			names = append(names, s.Name)
+			if v := tr.Secrets[s.Name]; v.Title == "" || (s.Description != "") != (v.Description != "") {
+				t.Errorf("%s: secrets.%s %+v", lang, s.Name, v)
 			}
 		}
 		for k := range tr.Secrets {
-			if k != "tts_key" {
-				t.Errorf("%s: secrets.%s", lang, k)
+			if !slices.Contains(names, k) {
+				t.Errorf("%s: secrets.%s is not a secret", lang, k)
 			}
 		}
 	}

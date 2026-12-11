@@ -3,19 +3,19 @@
   "properties": {
     "url": {
       "type": "string",
-      "title": "服务地址",
-      "description": "GPT-Live 兼容的会话地址，wss://<主机>/v1/live；ws:// 只用于内网，Key 会明文传输。换了主机，设置的 Key 会被清掉",
+      "title": "Service address",
+      "description": "A GPT-Live-compatible session address, wss://\u003chost\u003e/v1/live; use ws:// only on a trusted LAN because the key is sent in plain text.",
       "pattern": "^wss?://[^/?#\\s]+"
     },
     "name": {
       "type": "string",
-      "title": "名字",
-      "description": "有几个服务时显示在模型名后面",
+      "title": "Name",
+      "description": "Shown after the model name when several services are configured.",
       "default": "GPT-Live"
     },
     "dialect": {
       "type": "string",
-      "title": "协议",
+      "title": "Protocol",
       "oneOf": [
         {
           "const": "live",
@@ -23,19 +23,19 @@
         },
         {
           "const": "codex",
-          "title": "Codex（gpt-live-1-codex）"
+          "title": "Codex (gpt-live-1-codex)"
         },
         {
           "const": "realtime",
-          "title": "OpenAI Realtime（gpt-realtime）"
+          "title": "OpenAI Realtime (gpt-realtime)"
         }
       ],
       "default": "live"
     },
     "models": {
       "type": "array",
-      "title": "模型",
-      "description": "不填时读服务自己的模型列表",
+      "title": "Models",
+      "description": "Leave empty to read the model list from the service itself.",
       "items": {
         "type": "string",
         "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
@@ -44,13 +44,13 @@
     },
     "default_model": {
       "type": "string",
-      "title": "默认模型",
+      "title": "Default model",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
     },
     "input_rate": {
       "type": "integer",
-      "title": "麦克风采样率",
-      "description": "不填时 GPT-Live 用 16000，Codex 用 24000",
+      "title": "Microphone sample rate",
+      "description": "When empty, GPT-Live uses 16000 and Codex uses 24000.",
       "enum": [
         16000,
         24000
@@ -58,49 +58,85 @@
     },
     "owner": {
       "type": "string",
-      "title": "语音里怎么称呼你"
+      "title": "How the voice addresses you"
     },
     "notes": {
       "type": "string",
-      "title": "给语音助手的补充说明"
+      "title": "Extra instructions for the voice assistant"
     },
     "archive_machine": {
       "type": "string",
       "format": "machine",
-      "title": "通话存档到哪台电脑",
-      "description": "选一台电脑：每通电话挂断后，两边说的话按先后、带时间写成一份 Markdown 存到那台电脑上；hub 不落盘。不选不存"
+      "title": "Archive calls to which computer",
+      "description": "Pick a computer: after each call hangs up, both sides' words are written in order with timestamps into one Markdown file on that computer; the Persona server does not store them. Leave unset to keep no archive."
     },
     "archive_dir": {
       "type": "string",
-      "title": "存档目录",
-      "description": "那台电脑上的目录，~/ 开头或绝对路径；空着是 ~/PersonaCalls",
+      "title": "Archive directory",
+      "description": "A directory on that computer starting with ~/ or an absolute path; empty defaults to ~/PersonaCalls.",
       "pattern": "^(~/|/)"
     },
     "tts_url": {
-      "type": "string",
+      "description": "Optional OpenAI-compatible streaming TTS address (http:// or https://, base URL or full …/v1/audio/speech). Leave empty to use the realtime service's own voice",
+      "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$",
       "title": "TTS Endpoint",
-      "description": "Optional OpenAI-compatible streaming TTS address (http:// or https://, base URL or full …/v1/audio/speech). Leave empty to use the realtime service's own voice; changing the host clears the TTS key",
-      "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"
+      "type": "string"
     },
     "tts_model": {
-      "type": "string",
-      "title": "TTS Model",
       "description": "Model name sent to the TTS endpoint; leave empty to send \"default\"",
       "maxLength": 128,
-      "pattern": "^\\S+$"
+      "pattern": "^\\S+$",
+      "title": "TTS Model",
+      "type": "string"
     },
     "tts_default_voice": {
-      "type": "string",
-      "title": "TTS Default Voice",
       "description": "Fallback voice ID used when the app picks none or picks one the TTS endpoint does not list",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+      "title": "TTS Default Voice",
+      "type": "string"
     },
     "tts_sample_rate": {
-      "type": "integer",
-      "title": "TTS Sample Rate",
       "description": "Optional fallback PCM sample rate in Hz (8000–48000) when the TTS endpoint sends no rate header",
+      "maximum": 48000,
       "minimum": 8000,
-      "maximum": 48000
+      "title": "TTS Sample Rate",
+      "type": "integer"
+    },
+    "avatar_url": {
+      "description": "Optional talking-head avatar service (http:// or https://) that speaks the replies with a face on the call page. Leave empty for voice only",
+      "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$",
+      "title": "Avatar service",
+      "type": "string"
+    },
+    "avatar_dialect": {
+      "default": "generic",
+      "description": "How a call starts and ends its avatar at the service",
+      "oneOf": [
+        {
+          "const": "generic",
+          "title": "LiveKit avatar (generic)"
+        }
+      ],
+      "title": "Avatar service type",
+      "type": "string"
+    },
+    "avatar_id": {
+      "description": "Which of the service's avatars to use; leave empty for its default",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+      "title": "Avatar ID",
+      "type": "string"
+    },
+    "avatar_room_url": {
+      "description": "The LiveKit server where calls meet the avatar (ws:// or wss://). A cloud avatar service must be able to reach it",
+      "pattern": "^wss?://[^/?#@\\s]+(/[^?#\\s]*)?$",
+      "title": "LiveKit server",
+      "type": "string"
+    },
+    "avatar_video": {
+      "description": "Longest side and frame rate asked of the service, such as 720@25 (the default)",
+      "pattern": "^[0-9]{3,4}@[0-9]{1,2}$",
+      "title": "Avatar video",
+      "type": "string"
     }
   }
 }
