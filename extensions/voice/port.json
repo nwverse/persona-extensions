@@ -699,7 +699,7 @@
     {
       "src": "server/internal/modules/voice/session.go",
       "dst": "internal/voice/session.go",
-      "why": "The call archive's plumbing is gone (the kept lines, the archive taken at shutdown): 1.0.0 writes none (archive.go not ported)."
+      "why": "The call archive's plumbing is gone (the kept lines, the archive taken at shutdown): 1.1.1, like 1.0.1, writes none (archive.go not ported)."
     },
     {
       "src": "server/internal/modules/voice/session_lines.go",
@@ -840,7 +840,7 @@
   "dropped": [
     {
       "src": "server/internal/modules/voice/archive.go",
-      "why": "The call archive (#13249) is not written in 1.0.0: it went through POST /api/v1/machines/{mid}/files/write, which no extension scope opens (#17851). archive_machine and archive_dir stay in the form (needs 1.1.0's file delivery); session.go and session_lines.go no longer call it."
+      "why": "The call archive (#13249) is not written by 1.1.1, the version the source's official_package.json records, as it was not by 1.0.1: it went through POST /api/v1/machines/{mid}/files/write, which no extension scope opens (#17851). archive_machine and archive_dir stay in the form, marked as not written by the package, so an upgrade and a rollback keep them; a hub whose built-in has an archive computer set is not offered the hand-off to the package (docs/assistant/voice.md 5.8). session.go and session_lines.go no longer call it."
     },
     {
       "src": "server/internal/modules/voice/fake.go",
