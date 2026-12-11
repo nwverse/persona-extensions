@@ -336,7 +336,7 @@ func TestManifestValidationAndDeviceRelaySchema(t *testing.T) {
 	if err := wire.Validate("Manifest", json.RawMessage(manifest)); err != nil {
 		t.Fatalf("packaged manifest failed schema validation: %v", err)
 	}
-	if about.ID != "persona-phone" || about.Version != "0.4.5" {
+	if about.ID != "persona-phone" || about.Version != "0.4.6" {
 		t.Fatalf("unexpected manifest id/version: %+v", about)
 	}
 

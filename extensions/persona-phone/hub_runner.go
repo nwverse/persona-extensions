@@ -238,7 +238,16 @@ type hubManagedTask struct {
 	visionFallback        bool
 	visionFallbackReason  string
 	maxStepsOverride      int
+	txt                   *runTexts     // phone-facing texts, fixed when the task starts
 	notifyCh              chan struct{} // closed and replaced on every state mutation
+}
+
+// text is the task's phone-facing texts; a task built without them (tests) uses zh-Hans.
+func (mt *hubManagedTask) text() *runTexts {
+	if mt.txt == nil {
+		return runTextsFor("")
+	}
+	return mt.txt
 }
 
 func (mt *hubManagedTask) addSecretLocked(secret string) {
@@ -326,6 +335,20 @@ type hubRunner struct {
 	handoverTimeout  time.Duration
 	handoverReminder time.Duration
 	preferredModels  []string
+	locale           string // the hub user's language (initialize's hub.locale)
+}
+
+func (r *hubRunner) setLocale(locale string) {
+	r.mu.Lock()
+	r.locale = strings.TrimSpace(locale)
+	r.mu.Unlock()
+}
+
+// texts are the phone-facing texts for a new task, in the hub user's language.
+func (r *hubRunner) texts() *runTexts {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return runTextsFor(r.locale)
 }
 
 func (r *hubRunner) setDefaultMaxSteps(n int) {
@@ -525,7 +548,9 @@ func (r *hubRunner) startWithOriginAndMaxSteps(
 	if dev.safetyPolicy != nil {
 		initPolicy = *dev.safetyPolicy
 	}
+	txt := r.texts()
 	mt := &hubManagedTask{
+		txt:                   txt,
 		deviceID:              dev.id,
 		deviceName:            dev.name,
 		deviceModel:           dev.model,
@@ -543,7 +568,7 @@ func (r *hubRunner) startWithOriginAndMaxSteps(
 			StartedAtMs:  time.Now().UnixMilli(),
 			RunID:        runID,
 			Step:         &step0,
-			Progress:     "正在通过 Persona Hub 加密长连接启动手机任务...",
+			Progress:     txt.startingTask,
 			ModelMode:    "hub_proxy",
 		},
 		answerCh:         make(chan string, 1),
@@ -741,7 +766,7 @@ func (r *hubRunner) cancel(deviceID, taskID string) (cancelResponse, bool, error
 	devID := mt.deviceID
 	curStep := stepVal(mt.task.Step)
 	mt.task.Status = "cancelled"
-	mt.task.Reason = "Cancelled remotely"
+	mt.task.Reason = mt.text().cancelledRemotely
 	mt.task.Answerable = false
 	mt.finishedAtMs = time.Now().UnixMilli()
 	mt.addEventLocked(curStep, "cancelled", "Cancelled remotely")
@@ -761,7 +786,7 @@ func (r *hubRunner) cancel(deviceID, taskID string) (cancelResponse, bool, error
 			TaskID:  taskID,
 			Status:  "cancelled",
 			Step:    curStep,
-			Summary: "已远程取消任务",
+			Summary: mt.text().cancelledRemotelySummary,
 		})
 	}
 	return cancelResponse{TaskID: taskID, Accepted: true}, true, nil
@@ -870,22 +895,23 @@ func isFatalDeviceErr(err error) bool {
 		errors.Is(err, errDeviceNotFound)
 }
 
-func formatDeviceFailureReason(op string, err error) (string, string) {
+// formatDeviceFailureReason is a device error's failure kind and its reason in the task's language.
+func formatDeviceFailureReason(txt *runTexts, op string, err error) (string, string) {
 	switch {
 	case errors.Is(err, errControlDisabled):
-		return "device_unavailable", "手机端已关闭「远程屏幕操控」总开关，任务已停止；请在 Persona App › 设置 › 连接器 › 这台手机 重新开启后重试。"
+		return "device_unavailable", txt.failControlDisabled
 	case errors.Is(err, errDeviceDisconnected):
-		return "device_unavailable", fmt.Sprintf("手机在执行 %s 期间断开 Hub 长连接，已快速失败停止任务；请检查手机网络与后台保活设置后重试。", op)
+		return "device_unavailable", fmt.Sprintf(txt.failDisconnectedFmt, op)
 	case errors.Is(err, errDeviceOffline), errors.Is(err, errDeviceNotFound):
-		return "device_unavailable", "目标手机已离线或未连接 Hub，任务已停止；请确认手机 Persona App 在线后重试。"
+		return "device_unavailable", txt.failOffline
 	case errors.Is(err, errAccessibilityOffline):
-		return "device_unavailable", "手机端无障碍服务未开启或已断开，请在系统「无障碍」设置中重新开启 Persona 远程操控服务。"
+		return "device_unavailable", txt.failA11yOffline
 	case errors.Is(err, errPermissionDenied):
-		return "device_unavailable", "缺少 Persona Hub 权限 device.relay:phone_control，请在扩展设置中授予该权限后重试。"
+		return "device_unavailable", txt.failNoPermission
 	case errors.Is(err, errTimeout):
-		return "timeout", fmt.Sprintf("手机端执行 %s 超时：%v", op, err)
+		return "timeout", fmt.Sprintf(txt.failTimeoutFmt, op, err)
 	default:
-		return "device_unavailable", fmt.Sprintf("phone %s failed: %v", op, err)
+		return "device_unavailable", fmt.Sprintf(txt.failOtherFmt, op, err)
 	}
 }
 
@@ -902,19 +928,19 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 	default:
 		r.setState(mt, func(t *remoteTask) {
 			t.Status = "queued"
-			t.Progress = "正在等待前一个手机任务完成"
+			t.Progress = mt.text().waitingPrevious
 		})
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
-			r.finishCancelled(mt, 0, "Task cancelled while queued")
+			r.finishCancelled(mt, 0, mt.text().cancelledQueued)
 			return
 		}
 	}
 	defer func() { <-sem }()
 
 	if ctx.Err() != nil {
-		r.finishCancelled(mt, 0, "Task cancelled")
+		r.finishCancelled(mt, 0, mt.text().cancelled)
 		return
 	}
 
@@ -927,20 +953,20 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		TaskID:     mt.task.TaskID,
 		Status:     "running",
 		Step:       0,
-		Summary:    "已连接 Persona Hub 模型，开始执行",
+		Summary:    mt.text().connected,
 		ClearFlags: true,
 	})
 	r.reportDeviceErr(mt, initErr)
 	if initErr != nil {
 		if ctx.Err() != nil {
-			r.finishCancelled(mt, 0, "Task cancelled")
+			r.finishCancelled(mt, 0, mt.text().cancelled)
 			return
 		}
 		if isFatalDeviceErr(initErr) {
 			mt.mu.Lock()
 			mt.skipFinalSession = true
 			mt.mu.Unlock()
-			kind, msg := formatDeviceFailureReason("session", initErr)
+			kind, msg := formatDeviceFailureReason(mt.text(), "session", initErr)
 			r.finishFailed(mt, 0, kind, msg)
 			return
 		}
@@ -983,7 +1009,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 
 	for step := 1; step <= maxSteps; step++ {
 		if ctx.Err() != nil {
-			r.finishCancelled(mt, step-1, "Task cancelled")
+			r.finishCancelled(mt, step-1, mt.text().cancelled)
 			return
 		}
 
@@ -1003,7 +1029,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			s := step
 			t.Status = "running"
 			t.Step = &s
-			t.Progress = "正在读取手机界面状态..."
+			t.Progress = mt.text().readingState
 			t.WaitingFor = ""
 			t.HandoverPhase = ""
 			t.HandoverMode = ""
@@ -1019,7 +1045,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			obs, oerr = bridge.Observe(ctx, dev.id, callID, screenObserveRequest{
 				TaskID:            mt.task.TaskID,
 				Step:              step,
-				Narration:         "正在读取屏幕...",
+				Narration:         mt.text().readingScreen,
 				IncludeScreenshot: false,
 				IncludeOtpMeta:    true,
 				SinceMs:           startedAtMs - 15_000,
@@ -1029,7 +1055,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		r.reportDeviceErr(mt, err)
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, errCancelled) {
-				r.finishCancelled(mt, step, "Task cancelled")
+				r.finishCancelled(mt, step, mt.text().cancelled)
 				return
 			}
 			if isFatalDeviceErr(err) {
@@ -1037,7 +1063,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 				mt.skipFinalSession = true
 				mt.mu.Unlock()
 			}
-			kind, msg := formatDeviceFailureReason("observe", err)
+			kind, msg := formatDeviceFailureReason(mt.text(), "observe", err)
 			r.finishFailed(mt, step, kind, msg)
 			return
 		}
@@ -1051,11 +1077,11 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 
 		// React to phone floating overlay controls (stop / pause / manual takeover)
 		if obs.OverlayControl.StopRequested || obs.OverlayControl.UserCancelled {
-			r.finishCancelled(mt, step, "用户在手机悬浮窗急停取消")
+			r.finishCancelled(mt, step, mt.text().stoppedFromOverlay)
 			return
 		}
 		if obs.OverlayControl.Paused {
-			if !r.waitPhoneResume(ctx, mt, dev, bridge, step, "paused", "paused", "已在手机悬浮窗暂停", "", nil, "") {
+			if !r.waitPhoneResume(ctx, mt, dev, bridge, step, "paused", "paused", mt.text().pausedOnPhone, "", nil, "") {
 				return
 			}
 			lastFeedback = "User resumed task from phone overlay."
@@ -1063,7 +1089,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			continue
 		}
 		if obs.OverlayControl.TakeoverRequested {
-			if !r.waitPhoneResume(ctx, mt, dev, bridge, step, "waiting_on_phone", "manual_takeover", "用户通过手机悬浮窗发起人工接管", obs.TopPackage, nil, "") {
+			if !r.waitPhoneResume(ctx, mt, dev, bridge, step, "waiting_on_phone", "manual_takeover", mt.text().manualTakeover, obs.TopPackage, nil, "") {
 				return
 			}
 			lastFeedback = "User completed manual takeover on phone and handed control back."
@@ -1093,7 +1119,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 						mt.mu.Lock()
 						mt.addEventLocked(step, "empty_screen_helper_offline", "Accessibility helper went offline while screen tree was empty")
 						mt.mu.Unlock()
-						kind, msg := formatDeviceFailureReason("observe", errAccessibilityOffline)
+						kind, msg := formatDeviceFailureReason(mt.text(), "observe", errAccessibilityOffline)
 						r.finishFailed(mt, step, kind, msg)
 						return
 					}
@@ -1103,7 +1129,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 							mt.addEventLocked(step, "empty_screen_locked", fmt.Sprintf("Detected locked/off main display during empty tree (interactive=%t locked=%t keyguard=%t)", ds.Device.Interactive, ds.Device.DeviceLocked, ds.Device.KeyguardShowing))
 							mt.mu.Unlock()
 							reqFg := true
-							if !r.waitPhoneResume(ctx, mt, dev, bridge, step, "waiting_on_phone", "screen_locked", "手机屏幕已息屏或锁定，请解锁手机并在完成后点击「已完成，交回控制」", obs.TopPackage, &reqFg, "fullscreen") {
+							if !r.waitPhoneResume(ctx, mt, dev, bridge, step, "waiting_on_phone", "screen_locked", mt.text().screenLocked, obs.TopPackage, &reqFg, "fullscreen") {
 								return
 							}
 							consecutiveEmptyObs = 0
@@ -1120,7 +1146,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 					diagObs, diagErr := bridge.Observe(ctx, dev.id, newCallID(), screenObserveRequest{
 						TaskID:            mt.task.TaskID,
 						Step:              step,
-						Narration:         "空界面自检诊断...",
+						Narration:         mt.text().emptyScreenCheck,
 						IncludeScreenshot: true,
 						ScreenshotMaxEdge: 720,
 						ScreenshotQuality: 65,
@@ -1181,7 +1207,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 					shotObs, shotErr := bridge.Observe(ctx, dev.id, newCallID(), screenObserveRequest{
 						TaskID:            mt.task.TaskID,
 						Step:              step,
-						Narration:         "按需截屏视觉核对...",
+						Narration:         mt.text().visionCheck,
 						IncludeScreenshot: true,
 						ScreenshotMaxEdge: hubVisionScreenshotMaxEdge,
 						ScreenshotQuality: hubVisionScreenshotQuality,
@@ -1191,7 +1217,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 					r.reportDeviceErr(mt, shotErr)
 					if shotErr != nil {
 						if ctx.Err() != nil || errors.Is(shotErr, errCancelled) {
-							r.finishCancelled(mt, step, "Task cancelled")
+							r.finishCancelled(mt, step, mt.text().cancelled)
 							return
 						}
 						noShotReason = "capture_failed"
@@ -1263,7 +1289,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		}
 
 		r.setState(mt, func(t *remoteTask) {
-			t.Progress = "Persona Hub 模型正在规划下一步..."
+			t.Progress = mt.text().planning
 		})
 
 		modelStart := time.Now()
@@ -1336,10 +1362,10 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		modelElapsedMs := time.Since(modelStart).Milliseconds()
 		if err != nil {
 			if ctx.Err() != nil {
-				r.finishCancelled(mt, step, "Task cancelled")
+				r.finishCancelled(mt, step, mt.text().cancelled)
 				return
 			}
-			r.finishFailed(mt, step, "model_error", fmt.Sprintf("Persona Hub model call failed: %v", err))
+			r.finishFailed(mt, step, "model_error", fmt.Sprintf(mt.text().modelFailedFmt, err))
 			return
 		}
 
@@ -1371,7 +1397,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		case "finish":
 			ans := strings.TrimSpace(planned.Answer)
 			if ans == "" {
-				ans = "任务已完成"
+				ans = mt.text().taskDone
 			}
 			verified := true
 			if planned.Verified != nil {
@@ -1393,7 +1419,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			} else {
 				mt.task.Unconfirmed = nil
 			}
-			mt.task.Progress = "已完成"
+			mt.task.Progress = mt.text().done
 			mt.task.Answerable = false
 			mt.finishedAtMs = time.Now().UnixMilli()
 			mt.addEventLocked(step, "done", fmt.Sprintf("Task completed (verified=%t)", verified))
@@ -1405,7 +1431,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		case "ask_user":
 			q := mt.scrub(strings.TrimSpace(planned.Question))
 			if q == "" {
-				q = "请提供进一步信息"
+				q = mt.text().needMoreInfo
 			}
 			r.setState(mt, func(t *remoteTask) {
 				t.Status = "waiting_for_answer"
@@ -1418,7 +1444,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 				TaskID:  mt.task.TaskID,
 				Status:  "waiting_for_answer",
 				Step:    step,
-				Summary: "等待远端回答：" + clipText(q, 24),
+				Summary: mt.text().waitingAnswerPrefix + clipText(q, 24),
 			})
 			pollPeriod := r.overlayPollMs
 			if pollPeriod <= 0 {
@@ -1433,7 +1459,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 					answered = true
 				case <-ctx.Done():
 					answerPoll.Stop()
-					r.finishCancelled(mt, step, "Task cancelled while waiting for answer")
+					r.finishCancelled(mt, step, mt.text().cancelledWaitingAnswer)
 					return
 				case <-answerPoll.C:
 					ds, derr := bridge.DeviceState(ctx, dev.id)
@@ -1443,7 +1469,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 							mt.mu.Lock()
 							mt.skipFinalSession = true
 							mt.mu.Unlock()
-							kind, msg := formatDeviceFailureReason("device_state", derr)
+							kind, msg := formatDeviceFailureReason(mt.text(), "device_state", derr)
 							r.finishFailed(mt, step, kind, msg)
 							return
 						}
@@ -1451,7 +1477,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 					}
 					if ds.OverlayControl != nil && ds.OverlayControl.StopRequested {
 						answerPoll.Stop()
-						r.finishCancelled(mt, step, "用户在手机悬浮窗急停取消")
+						r.finishCancelled(mt, step, mt.text().stoppedFromOverlay)
 						return
 					}
 				}
@@ -1466,7 +1492,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			continue
 
 		case "hand_to_user":
-			reason := mt.scrub(firstNonEmpty(planned.Reason, planned.Message, "需要在手机上亲自完成当前步骤"))
+			reason := mt.scrub(firstNonEmpty(planned.Reason, planned.Message, mt.text().handToUserDefault))
 			reqFg := false
 			if planned.RequiresForeground != nil {
 				reqFg = *planned.RequiresForeground
@@ -1562,7 +1588,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 			r.reportDeviceErr(mt, err)
 			if err != nil {
 				if ctx.Err() != nil || errors.Is(err, errCancelled) {
-					r.finishCancelled(mt, step, "Task cancelled")
+					r.finishCancelled(mt, step, mt.text().cancelled)
 					return
 				}
 				if isFatalDeviceErr(err) {
@@ -1570,7 +1596,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 					mt.skipFinalSession = true
 					mt.mu.Unlock()
 				}
-				kind, msg := formatDeviceFailureReason("otp_consume", err)
+				kind, msg := formatDeviceFailureReason(mt.text(), "otp_consume", err)
 				r.finishFailed(mt, step, kind, msg)
 				return
 			}
@@ -1666,7 +1692,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		r.reportDeviceErr(mt, err)
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, errCancelled) {
-				r.finishCancelled(mt, step, "Task cancelled")
+				r.finishCancelled(mt, step, mt.text().cancelled)
 				return
 			}
 			if isFatalDeviceErr(err) {
@@ -1674,17 +1700,17 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 				mt.skipFinalSession = true
 				mt.mu.Unlock()
 			}
-			kind, msg := formatDeviceFailureReason("action", err)
+			kind, msg := formatDeviceFailureReason(mt.text(), "action", err)
 			r.finishFailed(mt, step, kind, msg)
 			return
 		}
 
 		if actRes.CancelledOnPhone || actRes.OverlayControl.StopRequested || actRes.OverlayControl.UserCancelled {
-			r.finishCancelled(mt, step, "用户在手机悬浮窗急停取消")
+			r.finishCancelled(mt, step, mt.text().stoppedFromOverlay)
 			return
 		}
 		if actRes.PausedOnPhone {
-			if !r.waitPhoneResume(ctx, mt, dev, bridge, step, "paused", "paused", "已在手机悬浮窗暂停", obs.TopPackage, nil, "") {
+			if !r.waitPhoneResume(ctx, mt, dev, bridge, step, "paused", "paused", mt.text().pausedOnPhone, obs.TopPackage, nil, "") {
 				return
 			}
 			lastFeedback = "User resumed task from phone overlay."
@@ -1756,7 +1782,7 @@ func (r *hubRunner) runLoop(ctx context.Context, mt *hubManagedTask, dev deviceE
 		lastFeedback = feedback
 	}
 
-	r.finishFailed(mt, maxSteps, "max_steps", fmt.Sprintf("Reached maximum step limit (%d) before completing goal.", maxSteps))
+	r.finishFailed(mt, maxSteps, "max_steps", fmt.Sprintf(mt.text().maxStepsFmt, maxSteps))
 }
 
 func (r *hubRunner) waitPhoneResume(
@@ -1835,7 +1861,7 @@ func (r *hubRunner) waitPhoneResume(
 	for {
 		select {
 		case <-ctx.Done():
-			r.finishCancelled(mt, step, "Task cancelled while waiting on phone")
+			r.finishCancelled(mt, step, mt.text().cancelledWaitingPhone)
 			return false
 		case <-timeoutCh:
 			mt.mu.Lock()
@@ -1846,10 +1872,10 @@ func (r *hubRunner) waitPhoneResume(
 				TaskID:  mt.task.TaskID,
 				Status:  "failed",
 				Step:    step,
-				Summary: "等待处理超时已自动停止",
+				Summary: mt.text().handoverTimedOut,
 			})
 			tcancel()
-			r.finishFailed(mt, step, "user_handover_timeout", fmt.Sprintf("等待手机端人工处理超时（超过 %d 秒未处理），任务已自动停止。", timeoutS))
+			r.finishFailed(mt, step, "user_handover_timeout", fmt.Sprintf(mt.text().handoverTimeoutFmt, timeoutS))
 			return false
 		case <-ticker.C:
 			if status == "waiting_on_phone" && !reminded && reminderAfter > 0 && time.Since(waitStarted) >= reminderAfter {
@@ -1869,7 +1895,7 @@ func (r *hubRunner) waitPhoneResume(
 			}
 			ctrl := res.OverlayControl
 			if ctrl.StopRequested || ctrl.UserCancelled {
-				r.finishCancelled(mt, step, "用户在手机端取消了任务")
+				r.finishCancelled(mt, step, mt.text().cancelledOnPhone)
 				return false
 			}
 			if status == "waiting_on_phone" && ctrl.HandoverPhase != "" && ctrl.HandoverPhase != lastPhase {
@@ -1887,7 +1913,7 @@ func (r *hubRunner) waitPhoneResume(
 					TaskID:     mt.task.TaskID,
 					Status:     "running",
 					Step:       step,
-					Summary:    "已恢复执行",
+					Summary:    mt.text().resumed,
 					ClearFlags: true,
 				})
 				return true
@@ -1902,7 +1928,7 @@ func (r *hubRunner) waitPhoneResume(
 					TaskID:     mt.task.TaskID,
 					Status:     "running",
 					Step:       step,
-					Summary:    "手机端已交回控制，继续执行",
+					Summary:    mt.text().handedBack,
 					ClearFlags: true,
 				})
 				r.maybeNotifyHandback(mt, step)

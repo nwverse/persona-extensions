@@ -36,8 +36,8 @@ func TestV037ManifestDefaultDeviceAndPermissions(t *testing.T) {
 	if err := json.Unmarshal(manifest, &parsed); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	if parsed.Version != "0.4.5" {
-		t.Fatalf("manifest version = %q, want 0.4.5", parsed.Version)
+	if parsed.Version != "0.4.6" {
+		t.Fatalf("manifest version = %q, want 0.4.6", parsed.Version)
 	}
 	prop, ok := parsed.Configuration.Properties["default_device"]
 	if !ok {

@@ -73,7 +73,7 @@ func TestV039MaxStepsConfigAndValidation(t *testing.T) {
 		t.Fatalf("default max steps = (%d, %d), want (40, 40)", hubDefaultMaxSteps, defaultMaxSteps)
 	}
 
-	// Manifest declares version 0.4.5 and default_max_steps (10-60, default 40)
+	// Manifest declares version 0.4.6 and default_max_steps (10-60, default 40)
 	var parsed struct {
 		Version       string `json:"version"`
 		Configuration struct {
@@ -83,8 +83,8 @@ func TestV039MaxStepsConfigAndValidation(t *testing.T) {
 	if err := json.Unmarshal(manifest, &parsed); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	if parsed.Version != "0.4.5" {
-		t.Fatalf("manifest version = %q, want 0.4.5", parsed.Version)
+	if parsed.Version != "0.4.6" {
+		t.Fatalf("manifest version = %q, want 0.4.6", parsed.Version)
 	}
 	rawProp, ok := parsed.Configuration.Properties["default_max_steps"]
 	if !ok {
@@ -242,7 +242,7 @@ func TestV039MaxStepsPriorityRuntimeAndStagnationGuard(t *testing.T) {
 	if task.Status != "failed" || task.FailureKind != "max_steps" {
 		t.Fatalf("task = (status=%s, kind=%s, reason=%q), want failed/max_steps", task.Status, task.FailureKind, task.Reason)
 	}
-	if !strings.Contains(task.Reason, "(5)") {
+	if task.Reason != fmt.Sprintf(runTextsFor("").maxStepsFmt, 5) {
 		t.Fatalf("expected task reason to mention limit (5), got %q", task.Reason)
 	}
 

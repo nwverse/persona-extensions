@@ -227,3 +227,160 @@ func textsFor(locale string) *texts {
 	}
 	return locales["en"]
 }
+
+// runTexts is what a running task shows on the phone (the status capsule's summary and narration, the handover
+// reason) and records as its progress and its cancel or failure reason. The language is the hub user's
+// (initialize's hub.locale); the phone does not report its own.
+type runTexts struct {
+	startingTask, waitingPrevious, connected, readingState string
+	readingScreen, emptyScreenCheck, visionCheck, planning string
+	done, taskDone, needMoreInfo, waitingAnswerPrefix      string
+	resumed, handedBack, handoverTimedOut                  string
+	handoverTimeoutFmt, maxStepsFmt, modelFailedFmt        string
+	cancelled, cancelledQueued, cancelledWaitingAnswer     string
+	cancelledWaitingPhone, cancelledRemotely               string
+	cancelledRemotelySummary                               string
+	stoppedFromOverlay, cancelledOnPhone, pausedOnPhone    string
+	manualTakeover, screenLocked, handToUserDefault        string
+	failControlDisabled, failDisconnectedFmt, failOffline  string
+	failA11yOffline, failNoPermission, failTimeoutFmt      string
+	failOtherFmt                                           string
+}
+
+var runLocales = map[string]*runTexts{
+	"en": {
+		startingTask:             "Starting the phone task over the Persona Hub link...",
+		waitingPrevious:          "Waiting for the previous phone task to finish",
+		connected:                "Connected to the Persona Hub model, starting",
+		readingState:             "Reading the phone screen...",
+		readingScreen:            "Reading the screen...",
+		emptyScreenCheck:         "Checking an empty screen...",
+		visionCheck:              "Taking a screenshot to check...",
+		planning:                 "Planning the next step...",
+		done:                     "Done",
+		taskDone:                 "Task completed",
+		needMoreInfo:             "Please provide more information",
+		waitingAnswerPrefix:      "Waiting for an answer: ",
+		resumed:                  "Resumed",
+		handedBack:               "Control handed back, continuing",
+		handoverTimedOut:         "Stopped: no one handled it in time",
+		handoverTimeoutFmt:       "Nobody handled the step on the phone within %d seconds; the task stopped.",
+		maxStepsFmt:              "Reached the step limit (%d) before completing the goal.",
+		modelFailedFmt:           "Persona Hub model call failed: %v",
+		cancelled:                "Task cancelled",
+		cancelledQueued:          "Task cancelled while queued",
+		cancelledWaitingAnswer:   "Task cancelled while waiting for an answer",
+		cancelledWaitingPhone:    "Task cancelled while waiting on the phone",
+		cancelledRemotely:        "Cancelled remotely",
+		cancelledRemotelySummary: "Task cancelled remotely",
+		stoppedFromOverlay:       "Stopped from the phone overlay",
+		cancelledOnPhone:         "Cancelled on the phone",
+		pausedOnPhone:            "Paused from the phone overlay",
+		manualTakeover:           "Taken over from the phone overlay",
+		screenLocked:             "The screen is off or locked. Unlock the phone, then tap Hand back.",
+		handToUserDefault:        "This step needs you on the phone",
+		failControlDisabled:      "Remote screen control was turned off on the phone, so the task stopped. Turn it back on in Persona App › Settings › Connectors › This Phone and try again.",
+		failDisconnectedFmt:      "The phone dropped its Hub connection during %s, so the task stopped. Check the phone's network and background settings and try again.",
+		failOffline:              "The phone is offline or not connected to the Hub, so the task stopped. Make sure the Persona app is online and try again.",
+		failA11yOffline:          "The phone's accessibility service is off or disconnected. Turn Persona remote control back on in the system Accessibility settings.",
+		failNoPermission:         "The Hub permission device.relay:phone_control is missing. Grant it in the extension settings and try again.",
+		failTimeoutFmt:           "The phone timed out running %s: %v",
+		failOtherFmt:             "phone %s failed: %v",
+	},
+	"zh-Hans": {
+		startingTask:             "正在通过 Persona Hub 加密长连接启动手机任务...",
+		waitingPrevious:          "正在等待前一个手机任务完成",
+		connected:                "已连接 Persona Hub 模型，开始执行",
+		readingState:             "正在读取手机界面状态...",
+		readingScreen:            "正在读取屏幕...",
+		emptyScreenCheck:         "空界面自检诊断...",
+		visionCheck:              "按需截屏视觉核对...",
+		planning:                 "Persona Hub 模型正在规划下一步...",
+		done:                     "已完成",
+		taskDone:                 "任务已完成",
+		needMoreInfo:             "请提供进一步信息",
+		waitingAnswerPrefix:      "等待远端回答：",
+		resumed:                  "已恢复执行",
+		handedBack:               "手机端已交回控制，继续执行",
+		handoverTimedOut:         "等待处理超时已自动停止",
+		handoverTimeoutFmt:       "等待手机端人工处理超时（超过 %d 秒未处理），任务已自动停止。",
+		maxStepsFmt:              "已达到最大步数（%d），目标尚未完成。",
+		modelFailedFmt:           "Persona Hub 模型调用失败：%v",
+		cancelled:                "任务已取消",
+		cancelledQueued:          "任务在排队时被取消",
+		cancelledWaitingAnswer:   "任务在等待回答时被取消",
+		cancelledWaitingPhone:    "任务在等待手机端处理时被取消",
+		cancelledRemotely:        "已远程取消",
+		cancelledRemotelySummary: "已远程取消任务",
+		stoppedFromOverlay:       "用户在手机悬浮窗急停取消",
+		cancelledOnPhone:         "用户在手机端取消了任务",
+		pausedOnPhone:            "已在手机悬浮窗暂停",
+		manualTakeover:           "用户通过手机悬浮窗发起人工接管",
+		screenLocked:             "手机屏幕已息屏或锁定，请解锁手机并在完成后点击「已完成，交回控制」",
+		handToUserDefault:        "需要在手机上亲自完成当前步骤",
+		failControlDisabled:      "手机端已关闭「远程屏幕操控」总开关，任务已停止；请在 Persona App › 设置 › 连接器 › 这台手机 重新开启后重试。",
+		failDisconnectedFmt:      "手机在执行 %s 期间断开 Hub 长连接，已快速失败停止任务；请检查手机网络与后台保活设置后重试。",
+		failOffline:              "目标手机已离线或未连接 Hub，任务已停止；请确认手机 Persona App 在线后重试。",
+		failA11yOffline:          "手机端无障碍服务未开启或已断开，请在系统「无障碍」设置中重新开启 Persona 远程操控服务。",
+		failNoPermission:         "缺少 Persona Hub 权限 device.relay:phone_control，请在扩展设置中授予该权限后重试。",
+		failTimeoutFmt:           "手机端执行 %s 超时：%v",
+		failOtherFmt:             "手机端执行 %s 失败：%v",
+	},
+	"ja": {
+		startingTask:             "Persona Hub の暗号化接続でスマホのタスクを開始しています...",
+		waitingPrevious:          "前のスマホのタスクの完了を待っています",
+		connected:                "Persona Hub のモデルに接続しました。開始します",
+		readingState:             "スマホの画面を読み取っています...",
+		readingScreen:            "画面を読み取っています...",
+		emptyScreenCheck:         "空の画面を確認しています...",
+		visionCheck:              "スクリーンショットで確認しています...",
+		planning:                 "次の手順を計画しています...",
+		done:                     "完了",
+		taskDone:                 "タスクが完了しました",
+		needMoreInfo:             "追加の情報を入力してください",
+		waitingAnswerPrefix:      "回答待ち：",
+		resumed:                  "再開しました",
+		handedBack:               "操作が戻されました。続行します",
+		handoverTimedOut:         "対応がなかったため停止しました",
+		handoverTimeoutFmt:       "スマホでの操作が %d 秒以内に行われなかったため、タスクを停止しました。",
+		maxStepsFmt:              "目標を達成する前に最大ステップ数（%d）に達しました。",
+		modelFailedFmt:           "Persona Hub のモデル呼び出しに失敗しました：%v",
+		cancelled:                "タスクをキャンセルしました",
+		cancelledQueued:          "待機中にタスクがキャンセルされました",
+		cancelledWaitingAnswer:   "回答待ちの間にタスクがキャンセルされました",
+		cancelledWaitingPhone:    "スマホでの操作待ちの間にタスクがキャンセルされました",
+		cancelledRemotely:        "リモートでキャンセルされました",
+		cancelledRemotelySummary: "リモートでタスクをキャンセルしました",
+		stoppedFromOverlay:       "スマホのオーバーレイから緊急停止しました",
+		cancelledOnPhone:         "スマホでタスクがキャンセルされました",
+		pausedOnPhone:            "スマホのオーバーレイから一時停止しました",
+		manualTakeover:           "スマホのオーバーレイから手動操作に切り替えました",
+		screenLocked:             "画面がオフかロックされています。ロックを解除し、終わったら「戻す」をタップしてください。",
+		handToUserDefault:        "この手順はスマホで直接操作してください",
+		failControlDisabled:      "スマホでリモート画面操作がオフになったため、タスクを停止しました。Persona アプリ › 設定 › コネクタ › このスマホ でオンにしてから再試行してください。",
+		failDisconnectedFmt:      "%s の実行中にスマホと Hub の接続が切れたため、タスクを停止しました。スマホのネットワークとバックグラウンド設定を確認して再試行してください。",
+		failOffline:              "スマホがオフラインか Hub に接続されていないため、タスクを停止しました。Persona アプリがオンラインか確認して再試行してください。",
+		failA11yOffline:          "スマホのユーザー補助サービスがオフか切断されています。システムのユーザー補助設定で Persona のリモート操作をオンにしてください。",
+		failNoPermission:         "Hub の権限 device.relay:phone_control がありません。拡張機能の設定で付与してから再試行してください。",
+		failTimeoutFmt:           "スマホでの %s の実行がタイムアウトしました：%v",
+		failOtherFmt:             "スマホでの %s に失敗しました：%v",
+	},
+}
+
+// runTextsFor picks a task's phone-facing texts for the hub user's language. An empty locale is zh-Hans, as the
+// hub's initialize defines it; another language falls back to English.
+func runTextsFor(locale string) *runTexts {
+	locale = strings.TrimSpace(locale)
+	if locale == "" || strings.HasPrefix(strings.ToLower(locale), "zh") {
+		return runLocales["zh-Hans"]
+	}
+	if t := runLocales[locale]; t != nil {
+		return t
+	}
+	if i := strings.IndexAny(locale, "-_"); i > 0 {
+		if t := runLocales[strings.ToLower(locale[:i])]; t != nil {
+			return t
+		}
+	}
+	return runLocales["en"]
+}
