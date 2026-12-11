@@ -17,9 +17,10 @@ import (
 )
 
 // The program on a computer (the manifest's node section): while it runs, the hook's entry is in each configured
-// CLI config directory and its heartbeat is fresh; when it stops (switched off for this computer, extension
-// disabled, upgraded, uninstalled, the hub gone past its lease) it takes the entries out again. If it is killed
-// before it can, the heartbeat goes stale and the hook allows nothing (hook.go).
+// CLI config directory and its heartbeat is fresh. Claude and AGY entries are removed when it stops; Codex and
+// TRAE entries stay in place across a node restart because their heartbeat disappears and the hook allows nothing
+// without a fresh one. Explicit uninstall and failed-probe cleanup still remove those entries. If the process is
+// killed, the heartbeat goes stale and the hook allows nothing (hook.go).
 
 // config is the extension's settings, as the hub sends them.
 type config struct {
@@ -660,6 +661,13 @@ func (n *node) cleanup() {
 		n.dirs = append(n.dirs, s)
 	}
 	for _, s := range n.dirs {
+		// A node/extension restart runs this cleanup too. Removing the Codex and TRAE groups here and reinstalling
+		// them at startup replaces hooks.json twice per handoff and invalidates Codex's file-watching state. Leave
+		// those declarations in place: removing the heartbeat above makes them fail closed until the next process
+		// reconciles successfully. Explicit disable and uninstall call removeHook directly and still remove them.
+		if isCodexHarness(s.harness()) {
+			continue
+		}
 		if err := n.removeHook(s); err != nil {
 			logDirError(s.Dir, sanitizeDirError(err))
 		}
