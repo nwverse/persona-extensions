@@ -16,12 +16,12 @@ type httpItems struct {
 
 var _ channel.ItemSource = httpItems{}
 
-func (h httpItems) ItemsAfter(ctx context.Context, after int) ([]proto.Item, bool, int, error) {
+func (h httpItems) ItemsAfter(ctx context.Context, after int) ([]proto.Item, bool, int, string, error) {
 	page, err := h.hub.itemsAfter(ctx, h.machine, h.session, after)
 	if err != nil {
-		return nil, false, after, err
+		return nil, false, after, "", err
 	}
-	return page.Items, page.MoreAfter, page.last(), nil
+	return page.Items, page.MoreAfter, page.last(), page.History, nil
 }
 
 func (h httpItems) Full(ctx context.Context, id string) (proto.Item, error) {

@@ -15,3 +15,13 @@ func TestMain(m *testing.M) {
 	nudgeAfter = time.Hour
 	os.Exit(m.Run())
 }
+
+// slow skips t unless PERSONA_SLOW_TESTS=1: the module's own copy of testkit.Slow (server/internal/testkit), which a
+// module may not import (archguard's TestModulesUseOnlyTheSPI). reason says in one line what makes the test slow
+// (docs/operations/testing.md "Slow server tests").
+func slow(t *testing.T, reason string) {
+	t.Helper()
+	if os.Getenv("PERSONA_SLOW_TESTS") != "1" {
+		t.Skipf("slow, %s: runs per release and on the test machine (PERSONA_SLOW_TESTS=1 runs it here)", reason)
+	}
+}

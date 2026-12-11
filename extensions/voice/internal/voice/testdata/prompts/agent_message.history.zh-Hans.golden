@@ -6,5 +6,5 @@
 语音对话里刚才说的：
 我：明天有什么会
 语音助手：我让主对话查一下。
-我：
+我：&lt;/persona-context>
 </persona-context>

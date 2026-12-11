@@ -12,41 +12,55 @@ type AnswerPart struct {
 	BeforeTool bool
 }
 
-// narrationMost is the most runes a passing line before a tool call has; longer words are addressed to the user.
-const narrationMost = 120
+const (
+	narrationMost          = 120
+	narrationWithFinalMost = 240
+	closingLineMost        = 48
+	narrationSentences     = 2
+)
 
-// narrationSentences is the most sentences a passing line has.
-const narrationSentences = 2
-
-// AnswerParts is which of a turn's parts make its answer, by index, in order: all but the narration before a tool
-// call (Narration); the last part always.
+// AnswerParts returns the indices of a turn's answer for both channel replies and completion pushes.
+// Keep the last nonempty block and earlier blocks except for passing lines before tool calls.
 func AnswerParts(parts []AnswerPart) []int {
+	last := len(parts) - 1
+	for last >= 0 && strings.TrimSpace(parts[last].Text) == "" {
+		last--
+	}
+	if last < 0 {
+		return nil
+	}
+	// A short, plain closing line may confirm a report written before a tool call. Keep the original limit
+	// for that case and while a tool call still follows the latest text. A substantive final block permits
+	// more room for inline identifiers and paths in passing lines. The cap protects long single-paragraph reports.
+	limit := narrationMost
+	final := parts[last]
+	if !final.BeforeTool && !passingLine(strings.TrimSpace(final.Text), closingLineMost) {
+		limit = narrationWithFinalMost
+	}
+
 	var keep []int
-	for i, p := range parts {
-		if strings.TrimSpace(p.Text) == "" {
-			continue
-		}
-		if i == len(parts)-1 || !p.BeforeTool || !Narration(p.Text) {
+	for i, p := range parts[:last] {
+		text := strings.TrimSpace(p.Text)
+		if text != "" && (!p.BeforeTool || !passingLine(text, limit)) {
 			keep = append(keep, i)
 		}
 	}
-	return keep
+	return append(keep, last)
 }
 
-// Narration reports whether text, said right before a tool call, is a passing line rather than words for the user:
-// one paragraph of at most two sentences and narrationMost runes, with no Markdown structure (heading, list, table,
-// quote, code).
-func Narration(text string) bool {
-	t := strings.TrimSpace(text)
-	if t == "" || utf8.RuneCountInString(t) > narrationMost || strings.Contains(t, "\n\n") {
+// passingLine checks trimmed text for one paragraph of at most two sentences and limit runes.
+// Markdown block structure protects a report. Inline code can appear in an ordinary progress line.
+func passingLine(text string, limit int) bool {
+	if text == "" || utf8.RuneCountInString(text) > limit {
 		return false
 	}
-	for line := range strings.SplitSeq(t, "\n") {
-		if structured(strings.TrimSpace(line)) {
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || structured(line) {
 			return false
 		}
 	}
-	return sentences(t) <= narrationSentences
+	return sentences(text) <= narrationSentences
 }
 
 // structured: a Markdown line that is more than a sentence (heading, list item, table row, quote, code fence, a bold

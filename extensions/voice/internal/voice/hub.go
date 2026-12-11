@@ -109,6 +109,44 @@ func hubReason(err error) string {
 	return ""
 }
 
+// localizeVoiceHubError maps known raw English permission/outbound validation errors from the hub
+// into localized voice guidance so voice never surfaces raw English Go error strings.
+func localizeVoiceHubError(l i18n.Lang, msg string) (string, bool) {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	if low == "" {
+		return "", false
+	}
+	switch {
+	case strings.Contains(low, "selected_sender is invalid or unavailable"),
+		strings.Contains(low, "selected sender is unavailable"):
+		return i18n.T(l, "voice-session.sender_invalid"), true
+	case strings.Contains(low, "edited_text requires an editable permission card"),
+		strings.Contains(low, "edited message text must not be blank"),
+		strings.Contains(low, "edited message text exceeds the 16000"),
+		strings.Contains(low, "edited message text must be valid utf-8"),
+		strings.Contains(low, "invalid mention in message_send"):
+		return i18n.T(l, "voice-session.edited_text_invalid"), true
+	case strings.Contains(low, "permission resolution requires allow"),
+		strings.Contains(low, "voice_lint_ack_required"),
+		strings.Contains(low, "review and acknowledge the highlighted fact warnings"),
+		strings.Contains(low, "approved_text_mismatch"),
+		strings.Contains(low, "approved text did not match the draft on this card"),
+		strings.Contains(low, "invalid_edit_reason"),
+		strings.Contains(low, "invalid edit reason"):
+		return i18n.T(l, "voice-session.outbound_approval_on_screen"), true
+	}
+	return msg, false
+}
+
+// localizeVoiceHubCodeOrError checks structured hub error codes first, then falls back to message matching.
+func localizeVoiceHubCodeOrError(l i18n.Lang, code, msg string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "voice_lint_ack_required", "approved_text_mismatch", "invalid_edit_reason":
+		return i18n.T(l, "voice-session.outbound_approval_on_screen"), true
+	}
+	return localizeVoiceHubError(l, msg)
+}
+
 func (h *hubClient) call(ctx context.Context, method, path string, body, out any) error {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -288,9 +326,11 @@ func sessionPath(machine, session string) string {
 
 // itemsPage is a page of a conversation's transcript as the hub serves it.
 type itemsPage struct {
-	Items     []proto.Item `json:"items"`
-	MoreAfter bool         `json:"more_after"`
-	ToSeq     int          `json:"to_seq"`
+	Items          []proto.Item `json:"items"`
+	MoreAfter      bool         `json:"more_after"`
+	ToSeq          int          `json:"to_seq"`
+	CommittedToSeq *int         `json:"committed_to_seq,omitempty"`
+	History        string       `json:"history,omitempty"`
 }
 
 // last is the last seq the page covers.
@@ -309,6 +349,21 @@ func (h *hubClient) lastSeq(ctx context.Context, machine, session string) (int, 
 		return 0, err
 	}
 	return page.last(), nil
+}
+
+// lastBase returns the conversation's tail cursor for a channel run (preferring committed_to_seq when a synthetic
+// live projection is active), the watch cursor (always the current tail), its history generation, and whether
+// committed_to_seq anchored the base.
+func (h *hubClient) lastBase(ctx context.Context, machine, session string) (base, watch int, history string, committed bool, err error) {
+	page, err := h.lastTurns(ctx, machine, session, 1)
+	if err != nil {
+		return 0, 0, "", false, err
+	}
+	watch = page.last()
+	if page.CommittedToSeq != nil && *page.CommittedToSeq >= 0 && *page.CommittedToSeq < watch {
+		return *page.CommittedToSeq, watch, page.History, true, nil
+	}
+	return watch, watch, page.History, false, nil
 }
 
 // lastTurns is the conversation's last n exchanges.

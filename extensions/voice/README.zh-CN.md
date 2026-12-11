@@ -2,11 +2,13 @@
 
 [English](README.md) · [扩展开发](../../docs/development.md) · [安装](../../docs/installation.md)
 
-在 App 里和 Persona 实时语音对话，并在 hub 上做会议转写，语音来自**你自己的 GPT-Live 兼容实时服务**。这是 hub 原内置 `voice` 扩展（`personad voice`，hub 的 `server/internal/modules/voice`）的官方扩展包：ID、贡献点、密钥和设置都与内置相同，程序用官方 Go SDK 构建。需要 hub 构建号 `202611281613` 或更新（`engines.persona`）：这样的 hub 会把已用表单配置的内置 `voice` 原地交给本包，并给本包它所依赖的具名 hub 权限和 `agent.changed` 事件（nwverse/persona#17859、#17856、#17894）。
+在 App 里和 Persona 实时语音对话（可选实时数字人），并在 hub 上做会议转写，语音来自**你自己的 GPT-Live 兼容实时服务**。这是 hub 原内置 `voice` 扩展（`personad voice`，hub 的 `server/internal/modules/voice`）的官方扩展包：ID、贡献点、密钥和设置都与内置相同，程序用官方 Go SDK 构建。需要 hub 构建号 `202612101205` 或更新（`engines.persona`）：这样的 hub 会把已用表单配置的内置 `voice` 原地交给本包，给本包它所依赖的具名 hub 权限和 `agent.changed` 事件（nwverse/persona#17859、#17856、#17894），并认识 `style.read` 权限（nwverse/persona#28422）。
+
+1.1.1 就是 nwverse/persona 为本包记录的版本（`port.json` 的 `source` 处的 `server/internal/modules/voice/official_package.json`）：hub 自带的语音代码比已装的包新时，会用内置代替这个包运行，直到包跟上（docs/assistant/voice.md「The official package and this module」）。
 
 | 扩展点 | 贡献 | 行为 |
 | --- | --- | --- |
-| `voice` | `voice` | App 的通话：`GET /ws`（通话协议 1 和 2）、`GET /info`（能力：target、runs、asks、resume、suspend、speak、meeting、dictation 等）、`GET /models`、`GET /voices`、`POST /speak`。 |
+| `voice` | `voice` | App 的通话：`GET /ws`（通话协议 1 和 2）、`GET /info`（能力：target、runs、asks、resume、suspend、speak、meeting、meeting_duplex、dictation 等）、`GET /models`、`GET /voices`、`POST /speak`，以及 `GET /avatar/ws`（协商了数字人的通话的画面）。 |
 | `transcription` | `gpt-live` | hub 上的会议转写任务（`GET /transcription/gpt-live/ws`、`…/info`），实时与回放。 |
 | `events` | `runs` | 订阅 `agent.changed`：不带内容的「这个对话变了 / 这一轮结束了」，让通话里的任务立刻知道。 |
 
@@ -17,12 +19,13 @@
 1. 准备一个 GPT-Live 兼容的实时服务地址（`wss://<主机>/v1/live`；`codex` 和 OpenAI `realtime` 协议也可以）和它的 API Key。
 2. 安装扩展，填「服务地址」，把 Key 粘到「API Key」。Key 是必填密钥：没存之前 hub 显示「需要设置」，不启动扩展。
 3. 可选：填流式 TTS 地址（`tts_url`，OpenAI 兼容的 `…/v1/audio/speech`）和它自己的 Key（`tts_key`）。
+4. 可选：实时数字人（docs/assistant/voice.md「Avatar」）：数字人服务的启动地址（`avatar_url`，LiveKit 数字人参与者服务；`avatar_dialect` 为 `generic`）、它的可选 Key（`avatar_key`）、LiveKit 服务器（`avatar_room_url`，`ws://` 或 `wss://`）及其 API Key 和 Secret（`avatar_room_api_key`、`avatar_room_api_secret`），还可以填 `avatar_id` 和 `avatar_video`（默认 `720@25`）。`avatar_url`、`avatar_room_url` 和两个 LiveKit 密钥都设好时数字人才开；没设，或 App 没要，通话和以前一样。扩展通过 WebRTC 进房间，所以要用数字人就不能在沙箱里运行；云端数字人服务也必须能连到这个 LiveKit 服务器。
 
-每个 Key 都绑定在它的地址上：`url`（或 `tts_url`）换了主机，对应的 Key 会被清掉；地址为空时不能存 Key。hub 对官方包和内置一样保证这一点。
+每个 Key 只发给它自己的地址：`key` 发给 `url`，`tts_key` 发给 `tts_url`，`avatar_key` 发给 `avatar_url`。LiveKit 的 API Key 和 Secret 从不离开本机：只在本机给每通电话的房间签发进入凭证。
 
 ## 权限
 
-不要 hub 完整令牌（`hub_api`）。只要下面 5 个具名权限：
+不要 hub 完整令牌（`hub_api`）。只要下面 6 个具名权限：
 
 | 权限 | 用途 |
 | --- | --- |
@@ -31,8 +34,11 @@
 | `agents.control` | 发出交代的任务、回答卡片、停止 |
 | `machines.read` | 电脑的名字和是否在线 |
 | `assistant.ask` | 主对话（在哪台电脑、新开一个） |
+| `style.read` | 通话用的语气卡和助手的名字（`GET /api/v1/style/resolve`，只读） |
 
-出网：只到你在 `url` 和 `tts_url` 里写的地址（`config:url:http`、`config:tts_url:http`：自己网络里的服务可以用 `ws://` 和 `http://`）。
+出网：只到你在 `url`、`tts_url`、`avatar_url` 和 `avatar_room_url` 里写的地址（`config:<字段>:http`：自己网络里的服务可以用 `ws://` 和 `http://`）。数字人的音视频通过 WebRTC 走 LiveKit 服务器，沙箱的出网代理不转发。
+
+1.1.1 比 1.0.1 多要了权限（`style.read` 和两个数字人地址），所以升级要主人重新同意。
 
 ## 与内置的差异
 
@@ -41,16 +47,17 @@
 1. 专题（如健康空间）里的对话不能通话；私密卡不播报，也不能用语音代答。
 2. 通话发给主对话的话，不再算作你本人的输入来参与「漏回复找回」。
 3. 别处来的一轮，只有内置的飞书机器人会说出名字，其余都说「别的渠道」（hub 的渠道列表不对扩展开放）。
-4. **1.0.0 不写通话存档。**`archive_machine`、`archive_dir` 两个设置保留在表单里（标注「需要 1.1.0」），升级和回滚都不丢；内置设了存档电脑的 hub 看不到升级入口，继续用内置。存档在 1.1.0 通过 hub 的「只新建」文件投递补上。
-5. 只认设置表单：hub.json 里的上游、`ssh`、`key_file`、`key_command`、`fake` 协议和配额网关上游都留在内置（有这些的 hub 看不到升级入口）。
+4. **不写通话存档。**还没有哪个扩展权限能往电脑上写文件，所以 `archive_machine`、`archive_dir` 两个设置保留在表单里（标注本包还不写存档），升级和回滚都不丢；内置设了存档电脑的 hub 看不到升级入口，继续用内置。
+5. 只认设置表单：hub.json 里的上游、`ssh`、`key_file`、`key_command`、`fake` 协议、配额网关上游和火山引擎语音的实时对话都留在内置（有这些的 hub 看不到升级入口）。`volc` 协议的代码照原样移植，但本包里没有东西会给出它的上游。
 6. 会议通话按会话行判断房间（`origin` 为 `meeting`、`origin_ref` 为录音）；会议已结束的房间（`409 meeting_ended`）按「不是会议房间」结束通话。
 7. 变化通过 `agent.changed` 送到通话，内置的 5 秒轮询保留作兜底；别的 manager 的电脑上的对话只靠轮询。
-8. 主人的语言取 hub 启动时给的（`initialize` 的 locale）；设置表单是中文，TTS 字段另有英文和日文，与内置相同。
+8. 主人的语言取 hub 启动时给的（`initialize` 的 locale）；设置表单是中文（清单自己的文字，简体中文时显示），每个设置和密钥另有英文和日文（`l10n/`），用的是内置的措辞。
 9. 没有 Key 时本包显示「需要设置」且不启动；内置是照常运行，在 `/info` 里说明。
+10. 通话不会出现在主人各设备的「正在进行的通话」里（助手的 live-calls 登记，nwverse/persona#21362）：没有扩展权限能访问它，所以别的设备既看不到这通电话，也挂不断它。
 
 ## 移植保真
 
-程序就是内置的代码。`tools/portcheck/check.sh` 对照 `port.json` 里记录的 persona 版本检查：57 个文件与 hub 的完全相同（只改 import 路径）；hub 私有包的最小副本（`internal/{channel,transcript,compat,nodeproto,prompts,i18n,lazyre}`）逐个声明与 hub 的逐字节相同；`internal/hubapi` 是 hub 的 `proto` 类型裁到只剩读到的字段（检查它恰好如此）；模板和词条逐字节复制；其余每个文件都在表里写明改了什么、为什么。`tools/portcheck/extract.sh` 重新生成副本；`tools/portcheck/hub-fixtures.sh` 重新生成 `testdata/hub`（hub 自己编码出的这些类型），由 `TestHubTypesDecodeHubFixtures` 解码检查。
+程序就是内置的代码。`tools/portcheck/check.sh` 对照 `port.json` 里记录的 persona 版本检查：83 个文件与 hub 的完全相同（只改 import 路径）；hub 私有包的最小副本（`internal/{channel,transcript,compat,nodeproto,prompts,i18n,lazyre,assistantwire,wireids}`）逐个声明与 hub 的逐字节相同；`internal/hubapi` 是 hub 的 `proto` 类型裁到只剩读到的字段（检查它恰好如此）；模板和词条逐字节复制；其余每个文件都在表里写明改了什么、为什么；`persona-extension.json` 的版本必须正好是该版本 `official_package.json` 记录的那个。`tools/portcheck/extract.sh` 重新生成副本；`tools/portcheck/hub-fixtures.sh` 重新生成 `testdata/hub`（hub 自己编码出的这些类型），由 `TestHubTypesDecodeHubFixtures` 解码检查。
 
 ## 开发
 

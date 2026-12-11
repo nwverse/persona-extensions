@@ -18,13 +18,17 @@
   "last_seen": "2026-11-28T16:13:16Z",
   "node_version": "machine.NodeVersion",
   "node_mismatch": true,
+  "node_pinned": true,
   "node_protocol": 20,
   "node_incompatible": "machine.NodeIncompatible",
+  "session_image_preview": true,
+  "session_clear": "machine.SessionClear",
   "deploying": true,
   "deploy_error": "machine.DeployError",
   "can_deploy": true,
   "deploy_source": "machine.DeploySource",
   "deploy_reason": "machine.DeployReason",
+  "update_managed_by": "machine.UpdateManagedBy",
   "deploy_no_package": true,
   "deploy_phase": "machine.DeployPhase",
   "link_switch": {
@@ -48,7 +52,8 @@
     "cpu": "machine.System.CPU",
     "cores": 20,
     "memory": 21,
-    "boot_time": 23
+    "boot_time": 23,
+    "timezone": "machine.System.Timezone"
   },
   "link": {
     "version": "machine.Link.Version",
@@ -80,6 +85,15 @@
     "default": "machine.EngineSuggested.Default"
   },
   "engine_sets_unsupported": true,
+  "desktop": {
+    "vnc": true,
+    "port": 20,
+    "version": "machine.Desktop.Version",
+    "security_types": [
+      32
+    ],
+    "checked": "2026-11-28T16:13:23Z"
+  },
   "computer": {
     "enabled": true,
     "installed": true,
@@ -257,6 +271,12 @@
     "checked_at": "2026-11-28T16:13:30Z",
     "next_check": "2026-11-28T16:13:30Z"
   },
+  "node_instance": {
+    "id": "machine.NodeInstance.ID",
+    "pid": 24,
+    "started_at": "2026-11-28T16:13:30Z"
+  },
+  "legacy_runners": 21,
   "hub_id": "machine.HubID",
   "hub_name": "machine.HubName",
   "machine_uid": "machine.MachineUID",
