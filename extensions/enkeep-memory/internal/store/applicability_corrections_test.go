@@ -9,9 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
@@ -763,4 +767,489 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func synthImportedWholeSystemEvent(group string, by settle.ApplicabilityLogBy, ref string) settle.ApplicabilityLogEvent {
+	basis := settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: ref, Day: "2026-12-06"}
+	if by == settle.ApplicabilityByReading {
+		basis = settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: ref, Day: "2026-12-06"}
+	}
+	return settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T10:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     group,
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona},
+		By:        by,
+		Basis:     basis,
+		Origin:    settle.OriginImport,
+	})
+}
+
+func TestAppendJSONLDedupReopensOnConcurrentAtomicRename(t *testing.T) {
+	dir := t.TempDir()
+	path := ApplicabilityCorrectionsPath(dir)
+
+	evKeep := synthApplicabilityEvent("synth-keep", settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, "chats/synth-keep")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{evKeep}); err != nil {
+		t.Fatal(err)
+	}
+	keptBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold an open handle to the original inode before atomic rename.
+	oldFile, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldFile.Close()
+	if err := syscall.Flock(int(oldFile.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	origFlock := applicabilityFlock
+	defer func() { applicabilityFlock = origFlock }()
+	var lockCalls atomic.Int32
+	openedOldCh := make(chan struct{})
+	renamedCh := make(chan struct{})
+	applicabilityFlock = func(fd int, how int) error {
+		if how == syscall.LOCK_EX && lockCalls.Add(1) == 1 {
+			close(openedOldCh)
+			<-renamedCh
+		}
+		return origFlock(fd, how)
+	}
+
+	evNew := synthApplicabilityEvent("synth-new", settle.Place{System: settle.SystemPersona, Project: "project-meadow"}, "chats/synth-new")
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, aerr := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{evNew})
+		errCh <- aerr
+	}()
+
+	// Wait deterministically until the writer opened the old inode.
+	<-openedOldCh
+	// Atomically replace path with a brand new inode, then release old flock.
+	if err := writeFileAtomic0600(dir, path, keptBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := origFlock(int(oldFile.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	close(renamedCh)
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("AppendApplicabilityCorrections across atomic rename: %v", err)
+	}
+	if got := lockCalls.Load(); got != 2 {
+		t.Fatalf("lock attempts = %d, want 2 (stale inode reopen retry)", got)
+	}
+
+	// Verify the replacement file has BOTH evKeep and evNew.
+	evs, issues, ok, err := LoadApplicabilityCorrectionsStrict(dir)
+	if err != nil || !ok || len(issues) != 0 {
+		t.Fatalf("strict load after rename race: ok=%v issues=%+v err=%v", ok, issues, err)
+	}
+	if len(evs) != 2 || evs[0].ID != evKeep.ID || evs[1].ID != evNew.ID {
+		t.Fatalf("events in replacement file = %+v, want [%s, %s]", evs, evKeep.ID, evNew.ID)
+	}
+	// Verify zero bytes were appended to the unlinked old inode.
+	if _, err := oldFile.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	var oldBuf bytes.Buffer
+	if _, err := oldBuf.ReadFrom(oldFile); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(oldBuf.Bytes(), keptBytes) {
+		t.Fatalf("unlinked old inode received writes: got %d bytes, want %d", oldBuf.Len(), len(keptBytes))
+	}
+}
+
+func TestStripImportedConcurrentWithAppendZeroLostLines(t *testing.T) {
+	dir := t.TempDir()
+	evKeep := synthApplicabilityEvent("synth-base", settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, "chats/synth-base")
+	evImp := synthImportedWholeSystemEvent("synth-imp", settle.ApplicabilityByReading, "draft/synth-imp")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{evKeep, evImp}); err != nil {
+		t.Fatal(err)
+	}
+
+	const writers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, writers+2)
+	wantIDs := make([]string, 0, writers+1)
+	wantIDs = append(wantIDs, evKeep.ID)
+	for i := 0; i < writers; i++ {
+		ev := synthApplicabilityEvent(fmt.Sprintf("synth-conc-%d", i), settle.Place{System: settle.SystemPersona, Project: "project-meadow"}, fmt.Sprintf("chats/synth-conc-%d", i))
+		wantIDs = append(wantIDs, ev.ID)
+		wg.Add(1)
+		go func(e settle.ApplicabilityLogEvent) {
+			defer wg.Done()
+			if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{e}); err != nil {
+				errs <- err
+			}
+		}(ev)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := StripImportedApplicabilityCorrections(dir, true); err != nil {
+			errs <- err
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent strip/append error: %v", err)
+	}
+
+	evs, issues, ok, err := LoadApplicabilityCorrectionsStrict(dir)
+	if err != nil || !ok || len(issues) != 0 {
+		t.Fatalf("strict load after concurrent strip/append: ok=%v issues=%+v err=%v", ok, issues, err)
+	}
+	gotSet := map[string]bool{}
+	for _, ev := range evs {
+		gotSet[ev.ID] = true
+		if ev.Origin == settle.OriginImport {
+			t.Fatalf("imported line %s survived strip", ev.ID)
+		}
+	}
+	for _, id := range wantIDs {
+		if !gotSet[id] {
+			t.Fatalf("concurrently appended line %s lost during strip", id)
+		}
+	}
+}
+
+func TestBackupApplicabilityCorrectionsRotationAndPruneToThree(t *testing.T) {
+	dir := t.TempDir()
+	baseTime := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+
+	for cycle := 0; cycle < 4; cycle++ {
+		reg := synthApplicabilityEvent(fmt.Sprintf("synth-cyc-%d", cycle), settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, fmt.Sprintf("chats/synth-cyc-%d", cycle))
+		if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{reg}); err != nil {
+			t.Fatal(err)
+		}
+		preBytes, err := os.ReadFile(ApplicabilityCorrectionsPath(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		imp := synthImportedWholeSystemEvent(fmt.Sprintf("synth-imp-%d", cycle), settle.ApplicabilityByUser, fmt.Sprintf("chats/synth-imp-%d", cycle))
+		_, _, bak, err := AppendApplicabilityCorrectionsWithPreImportBackup(dir, []settle.ApplicabilityLogEvent{imp}, baseTime.Add(time.Duration(cycle)*time.Hour))
+		if err != nil {
+			t.Fatalf("cycle %d append with backup: %v", cycle, err)
+		}
+		if !bak.Created {
+			t.Fatalf("cycle %d expected backup creation when log had zero import lines", cycle)
+		}
+		if cycle > 0 && bak.RotatedTo == "" {
+			t.Fatalf("cycle %d expected prior backup rotation", cycle)
+		}
+		gotBak, err := os.ReadFile(bak.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(gotBak, preBytes) {
+			t.Fatalf("cycle %d backup bytes differ from pre-import log", cycle)
+		}
+		info, err := os.Stat(bak.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("cycle %d backup perm = %o, want 0600", cycle, info.Mode().Perm())
+		}
+
+		// A second import while origin="import" is already in the log must NOT create or rotate backups.
+		imp2 := synthImportedWholeSystemEvent(fmt.Sprintf("synth-imp2-%d", cycle), settle.ApplicabilityByReading, fmt.Sprintf("draft/synth-imp2-%d", cycle))
+		_, _, bak2, err := AppendApplicabilityCorrectionsWithPreImportBackup(dir, []settle.ApplicabilityLogEvent{imp2}, baseTime.Add(time.Duration(cycle)*time.Hour+time.Minute))
+		if err != nil {
+			t.Fatalf("cycle %d second import: %v", cycle, err)
+		}
+		if bak2.Created || bak2.RotatedTo != "" {
+			t.Fatalf("cycle %d second import must not overwrite or rotate backup: %+v", cycle, bak2)
+		}
+
+		// Strip imported lines to start the next import round with zero origin="import" lines.
+		if _, err := StripImportedApplicabilityCorrections(dir, true); err != nil {
+			t.Fatalf("cycle %d strip: %v", cycle, err)
+		}
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var backups []string
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), "applicability-corrections.pre-import.bak.") {
+			backups = append(backups, ent.Name())
+		}
+	}
+	if len(backups) != maxApplicabilityPreImportBackups {
+		t.Fatalf("total backup files after 4 cycles = %d (%v), want %d", len(backups), backups, maxApplicabilityPreImportBackups)
+	}
+	// Oldest timestamp (10:00Z, rotated at 11:00Z) must have been pruned, leaving 12:00Z, 13:00Z, and active .bak.jsonl.
+	for _, name := range backups {
+		if strings.Contains(name, "20261206T110000Z") {
+			t.Fatalf("oldest rotated backup %s was not pruned: %v", name, backups)
+		}
+	}
+}
+
+func TestStripImportedApplicabilityCorrectionsTransitiveAndFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	keep1 := synthApplicabilityEvent("synth-keep-1", settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, "chats/synth-k1")
+	impUser := synthImportedWholeSystemEvent("synth-ws-user", settle.ApplicabilityByUser, "chats/synth-ws-u")
+	impReading := synthImportedWholeSystemEvent("synth-ws-read", settle.ApplicabilityByReading, "draft/synth-ws-r")
+	// Normal non-import revoke of impUser, plus a revoke of that revoke (depth 2 transitive chain).
+	rev1 := synthApplicabilityRevoke(impUser, "chats/synth-rev1")
+	rev2 := synthApplicabilityRevoke(rev1, "chats/synth-rev2")
+	keep2 := synthApplicabilityEvent("synth-keep-2", settle.Place{System: settle.SystemPersona, Project: "project-meadow"}, "chats/synth-k2")
+
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{keep1, impUser, impReading, rev1, rev2, keep2}); err != nil {
+		t.Fatal(err)
+	}
+	origBytes, err := os.ReadFile(ApplicabilityCorrectionsPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origLines := strings.Split(strings.TrimSuffix(string(origBytes), "\n"), "\n")
+
+	// Dry-run preview must list stripped_user_by_group and warning without modifying disk.
+	preview, err := StripImportedApplicabilityCorrections(dir, false)
+	if err != nil {
+		t.Fatalf("dry-run strip: %v", err)
+	}
+	if preview.Mode != "dry_run" || preview.TotalLines != 6 || preview.KeptLines != 2 || preview.StrippedTotal != 4 || preview.StrippedImported != 2 || preview.StrippedRevokes != 2 {
+		t.Fatalf("preview counts = %+v, want total=6 kept=2 stripped=4 (imported=2 revokes=2)", preview)
+	}
+	if preview.StrippedUserTotal != 3 || preview.StrippedUserByGroup["synth-ws-user"] != 3 {
+		t.Fatalf("preview user breakdown = total:%d by_group:%+v, want 3 on synth-ws-user", preview.StrippedUserTotal, preview.StrippedUserByGroup)
+	}
+	if preview.Warning != ApplicabilityStripUserWarning {
+		t.Fatalf("preview warning = %q, want %q", preview.Warning, ApplicabilityStripUserWarning)
+	}
+	afterPreview, err := os.ReadFile(ApplicabilityCorrectionsPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterPreview, origBytes) {
+		t.Fatalf("dry-run modified file on disk")
+	}
+
+	// Apply must strip all 4 lines and preserve exact raw bytes of keep1 and keep2.
+	applied, err := StripImportedApplicabilityCorrections(dir, true)
+	if err != nil {
+		t.Fatalf("apply strip: %v", err)
+	}
+	if applied.Mode != "apply" || applied.KeptLines != 2 || applied.StrippedTotal != 4 {
+		t.Fatalf("applied report = %+v", applied)
+	}
+	gotBytes, err := os.ReadFile(ApplicabilityCorrectionsPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBytes := origLines[0] + "\n" + origLines[5] + "\n"
+	if string(gotBytes) != wantBytes {
+		t.Fatalf("kept raw bytes mismatch:\nwant: %s\ngot:  %s", wantBytes, gotBytes)
+	}
+	evs, issues, ok, err := LoadApplicabilityCorrectionsStrict(dir)
+	if err != nil || !ok || len(issues) != 0 || len(evs) != 2 || evs[0].ID != keep1.ID || evs[1].ID != keep2.ID {
+		t.Fatalf("strict load after strip: ok=%v issues=%+v evs=%+v err=%v", ok, issues, evs, err)
+	}
+
+	// Corrupt log must fail closed and leave bytes untouched.
+	badDir := t.TempDir()
+	badPath := filepath.Join(badDir, ApplicabilityCorrectionsFile)
+	badRaw := []byte(origLines[0] + "\n{\"broken\":\n")
+	if err := os.WriteFile(badPath, badRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StripImportedApplicabilityCorrections(badDir, true); err == nil {
+		t.Fatalf("expected fail-closed error on corrupt log, got nil")
+	}
+	afterBad, err := os.ReadFile(badPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterBad, badRaw) {
+		t.Fatalf("corrupt log was modified on failed strip")
+	}
+}
+
+func TestBackupRotationSequenceWithinOneSecondIgnoresManualFiles(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	manual := filepath.Join(dir, "applicability-corrections.pre-import.bak.manual.jsonl")
+	if err := os.WriteFile(manual, []byte("manual\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for cycle := 0; cycle < 4; cycle++ {
+		regular := synthApplicabilityEvent(fmt.Sprintf("synth-same-sec-%d", cycle), settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, fmt.Sprintf("chats/synth-same-sec-%d", cycle))
+		if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{regular}); err != nil {
+			t.Fatal(err)
+		}
+		imp := synthImportedWholeSystemEvent(fmt.Sprintf("synth-same-sec-imp-%d", cycle), settle.ApplicabilityByUser, fmt.Sprintf("chats/synth-same-sec-imp-%d", cycle))
+		if _, _, _, err := AppendApplicabilityCorrectionsWithPreImportBackup(dir, []settle.ApplicabilityLogEvent{imp}, now); err != nil {
+			t.Fatalf("cycle %d backup: %v", cycle, err)
+		}
+		if _, err := StripImportedApplicabilityCorrections(dir, true); err != nil {
+			t.Fatalf("cycle %d strip: %v", cycle, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rotated []string
+	for _, ent := range entries {
+		name := ent.Name()
+		if applicabilityRotatedBackupRE.MatchString(name) {
+			rotated = append(rotated, name)
+		}
+	}
+	if len(rotated) != 2 {
+		t.Fatalf("rotated backups = %v, want the newest two sequence files", rotated)
+	}
+	for _, name := range rotated {
+		if strings.HasSuffix(name, "Z.jsonl") {
+			t.Fatalf("oldest no-sequence backup %s survived; rotated=%v", name, rotated)
+		}
+	}
+	if _, err := os.Stat(manual); err != nil {
+		t.Fatalf("manual backup must not be pruned: %v", err)
+	}
+}
+
+func TestPreImportBackupSnapshotsBytesWhenLogHasBadLine(t *testing.T) {
+	dir := t.TempDir()
+	regular := synthApplicabilityEvent("synth-bad-line-keep", settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, "chats/synth-bad-line-keep")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{regular}); err != nil {
+		t.Fatal(err)
+	}
+	path := ApplicabilityCorrectionsPath(dir)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{\"broken\":\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	preBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp := synthImportedWholeSystemEvent("synth-bad-line-import", settle.ApplicabilityByUser, "chats/synth-bad-line-import")
+	_, _, bak, err := AppendApplicabilityCorrectionsWithPreImportBackup(dir, []settle.ApplicabilityLogEvent{imp}, time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("bad existing line must not reject import backup: %v", err)
+	}
+	if !bak.Created {
+		t.Fatalf("backup was not created: %+v", bak)
+	}
+	gotBak, err := os.ReadFile(bak.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotBak, preBytes) {
+		t.Fatalf("backup is not the exact pre-import byte snapshot")
+	}
+}
+
+func TestStripImportedAppendAcrossInodeWithoutProcessMutex(t *testing.T) {
+	dir := t.TempDir()
+	path := ApplicabilityCorrectionsPath(dir)
+	keep := synthApplicabilityEvent("synth-strip-race-keep", settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, "chats/synth-strip-race-keep")
+	imp := synthImportedWholeSystemEvent("synth-strip-race-imp", settle.ApplicabilityByReading, "draft/synth-strip-race-imp")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{keep, imp}); err != nil {
+		t.Fatal(err)
+	}
+	oldFile, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldFile.Close()
+	if err := syscall.Flock(int(oldFile.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	oldProcessLocking := correctionsProcessLocksEnabled
+	correctionsProcessLocksEnabled = false
+	defer func() { correctionsProcessLocksEnabled = oldProcessLocking }()
+	origFlock := applicabilityFlock
+	defer func() { applicabilityFlock = origFlock }()
+	var lockCalls atomic.Int32
+	openedWriter := make(chan struct{})
+	allowWriter := make(chan struct{})
+	stripAttempt := make(chan struct{})
+	applicabilityFlock = func(fd int, how int) error {
+		if how == syscall.LOCK_EX {
+			switch lockCalls.Add(1) {
+			case 1:
+				close(openedWriter)
+				<-allowWriter
+			case 2:
+				close(stripAttempt)
+			}
+		}
+		return origFlock(fd, how)
+	}
+
+	newEvent := synthApplicabilityEvent("synth-strip-race-new", settle.Place{System: settle.SystemPersona, Project: "project-meadow"}, "chats/synth-strip-race-new")
+	writerErr := make(chan error, 1)
+	go func() {
+		_, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{newEvent})
+		writerErr <- err
+	}()
+	<-openedWriter
+	stripErr := make(chan error, 1)
+	go func() {
+		_, err := StripImportedApplicabilityCorrections(dir, true)
+		stripErr <- err
+	}()
+	<-stripAttempt
+	if err := origFlock(int(oldFile.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-stripErr:
+		if err != nil {
+			t.Fatalf("strip across inode: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("strip did not finish")
+	}
+	close(allowWriter)
+	select {
+	case err := <-writerErr:
+		if err != nil {
+			t.Fatalf("append across inode: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("writer did not finish")
+	}
+	if lockCalls.Load() < 3 {
+		t.Fatalf("lock attempts = %d, want stale-inode retry after strip rename", lockCalls.Load())
+	}
+	evs, issues, ok, err := LoadApplicabilityCorrectionsStrict(dir)
+	if err != nil || !ok || len(issues) != 0 {
+		t.Fatalf("strict load: ok=%v issues=%+v err=%v", ok, issues, err)
+	}
+	got := map[string]bool{}
+	for _, ev := range evs {
+		got[ev.ID] = true
+		if ev.Origin == settle.OriginImport {
+			t.Fatalf("imported line survived strip: %s", ev.ID)
+		}
+	}
+	if !got[keep.ID] || !got[newEvent.ID] {
+		t.Fatalf("kept or concurrently appended line lost: %+v", got)
+	}
 }

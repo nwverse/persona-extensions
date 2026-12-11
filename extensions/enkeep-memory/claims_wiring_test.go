@@ -350,7 +350,7 @@ func TestExitAuditCLIClaimsReadOnZeroContractMismatch(t *testing.T) {
 }
 
 // TestSelfCardSlotInputsClaimsReadOnUsesPerGroupValidTime verifies that the
-// self-card slot projection (w2SlotInputsFromStateWithSharedClaims) routes
+// self-card slot projection (selfCardSlotInputsFromStateWithSharedClaims) routes
 // through curate.EntryToSettleRecordWithClaimsSource so claims_read=on honors
 // per-group valid-time bounds while off and shadow remain byte-identical.
 func TestSelfCardSlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
@@ -373,14 +373,14 @@ func TestSelfCardSlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 	)
 	st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
 
-	offIn := w2SlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadOff, nil, nil, false), nil)
-	shadowIn := w2SlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadShadow, nil, nil, false), nil)
+	offIn := selfCardSlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadOff, nil, nil, false), nil)
+	shadowIn := selfCardSlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadShadow, nil, nil, false), nil)
 	offB, _ := json.Marshal(offIn)
 	shadowB, _ := json.Marshal(shadowIn)
 	if string(offB) != string(shadowB) {
 		t.Fatalf("self-card slot inputs under shadow must match off:\noff: %s\nshadow: %s", offB, shadowB)
 	}
-	onIn := w2SlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, false), nil)
+	onIn := selfCardSlotInputsFromStateWithSharedClaims(st, dir, "2026-12-15", buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, false), nil)
 	res, ok := curate.ResolveEntrySlot(e)
 	if !ok || !res.Core {
 		t.Fatalf("precondition failed: entry %s must resolve to a core slot (ok=%v res=%+v)", e.ID, ok, res)

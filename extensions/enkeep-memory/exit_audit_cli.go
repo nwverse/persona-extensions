@@ -224,14 +224,14 @@ var exitAuditWireHubPage = func(st *store.State, extras []memsrc.Extra, p memsrc
 // the shared offline extras, the shared claims input constructor, and the
 // assumed Hub capability list.
 func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today string, room int, mode string, claimsIn sharedClaimsInput, hubCaps []string) (*exitaudit.WireAssumptions, *memsrc.WireApplicabilityAudit) {
-	return exitAuditWireApplicabilityWithPlaces(st, extras, today, room, mode, claimsIn, hubCaps, nil)
+	return exitAuditWireApplicabilityWithPlaces(st, extras, today, room, mode, claimsIn, hubCaps, nil, nil)
 }
 
-func exitAuditWireApplicabilityWithPlaces(st *store.State, extras []memsrc.Extra, today string, room int, mode string, claimsIn sharedClaimsInput, hubCaps []string, sidecar *wirePlacesSidecar) (*exitaudit.WireAssumptions, *memsrc.WireApplicabilityAudit) {
-	return exitAuditWireApplicabilityWithOptions(st, extras, today, room, mode, false, false, claimsIn, hubCaps, sidecar)
+func exitAuditWireApplicabilityWithPlaces(st *store.State, extras []memsrc.Extra, today string, room int, mode string, claimsIn sharedClaimsInput, hubCaps []string, sidecar *wirePlacesSidecar, carrierAliases map[string][]settle.CorrectionAlias) (*exitaudit.WireAssumptions, *memsrc.WireApplicabilityAudit) {
+	return exitAuditWireApplicabilityWithOptions(st, extras, today, room, mode, false, false, claimsIn, hubCaps, sidecar, carrierAliases)
 }
 
-func exitAuditWireApplicabilityWithOptions(st *store.State, extras []memsrc.Extra, today string, room int, mode string, unifiedLine, nonMainVerified bool, claimsIn sharedClaimsInput, hubCaps []string, sidecar *wirePlacesSidecar) (*exitaudit.WireAssumptions, *memsrc.WireApplicabilityAudit) {
+func exitAuditWireApplicabilityWithOptions(st *store.State, extras []memsrc.Extra, today string, room int, mode string, unifiedLine, nonMainVerified bool, claimsIn sharedClaimsInput, hubCaps []string, sidecar *wirePlacesSidecar, carrierAliases map[string][]settle.CorrectionAlias) (*exitaudit.WireAssumptions, *memsrc.WireApplicabilityAudit) {
 	if !memsrc.HubSupportsWireApplicability(hubCaps) {
 		assumptions, audit, _ := exitaudit.ResolveWireEvaluation(hubCaps, nil, nil)
 		return assumptions, audit
@@ -283,8 +283,12 @@ func exitAuditWireApplicabilityWithOptions(st *store.State, extras []memsrc.Extr
 		if claimsIn.Source != nil && claimsIn.Source.GroupOf != nil {
 			groupOf = claimsIn.Source.GroupOf
 		}
+		aliases := carrierAliases
+		if len(aliases) == 0 && claimsIn.Source != nil {
+			aliases = claimsIn.Source.CarrierAliases
+		}
 		selectCorrs := func(id string) []settle.ClaimsCorrection {
-			return corrIdx.Select(id, groupOf)
+			return corrIdx.SelectWithAliases(id, groupOf, aliases)
 		}
 		params.WireReader = func(_ *exitline.ClaimsSource, id string, backing []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
 			var corrs []settle.ClaimsCorrection
@@ -379,6 +383,18 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	log, issues := claimsIn.Corrections, claimsIn.CorrectionsIssues
 	isApp := mode == memsrc.StandingProfileApplicability
 	wireHubActive := memsrc.HubSupportsWireApplicability(wireHubCaps)
+	ovSt := overview.ExitStateFor(st, isApp)
+	carrierGroups := collectActiveCarrierGroups(st, ovSt, src)
+	var groupOf func(string) string
+	if claimsIn.Source != nil {
+		groupOf = claimsIn.Source.GroupOf
+	}
+	carrierTransitions, carrierAliases := resolveCarrierTransitionsAndAliases(log, st, ovSt, src, groupOf)
+	carrierAliasFP := carrierAliasesFingerprint(carrierAliases)
+	if claimsIn.Mode == curate.ClaimsReadOn && claimsIn.Source != nil {
+		claimsIn.Source.AttachCarrierAliases(carrierAliases, carrierAliasFP)
+		claimsIn.CorrectionsVersion = claimsIn.Source.CorrectionsVersion
+	}
 	facts := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
@@ -426,8 +442,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		return nil, err
 	}
 	entries := exitAuditEntries(st, cands, files, log)
-	carrierGroups := exitAuditCarrierGroups(st, src)
-	exitAuditLoadCarrierColdEntries(st, entries, carrierGroups, log)
+	exitAuditLoadCarrierColdEntriesWithTransitions(st, entries, carrierGroups, carrierTransitions, log)
 	wireRoom := room
 	if isApp {
 		wireRoom = memsrc.ApplicabilityMaxResidentBytes
@@ -442,7 +457,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		}
 		wirePlaces, wirePlacesStatus, wirePlacesErr = loadWirePlacesSidecarStatusAt(dir, auditRefTime)
 	}
-	wireAssumptions, wireAudit := exitAuditWireApplicabilityWithOptions(st, extras, today, wireRoom, mode, isApp, o.NonMainRecallVerified, claimsIn, wireHubCaps, wirePlaces)
+	wireAssumptions, wireAudit := exitAuditWireApplicabilityWithOptions(st, extras, today, wireRoom, mode, isApp, o.NonMainRecallVerified, claimsIn, wireHubCaps, wirePlaces, carrierAliases)
 	if wireAssumptions != nil && wireHubActive {
 		wireAssumptions.PlacesCacheStatus = wirePlacesStatus
 		if wirePlacesErr != nil {
@@ -475,9 +490,11 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		}
 	default:
 		sum := curate.AuditClaimsState(st, log, curate.ClaimsAuditOptions{
-			Now:            today,
-			MainSpaceNames: claimsIn.Base.MainSpaceNames,
-			GroupOf:        claimsIn.Source.GroupOf,
+			Now:                     today,
+			MainSpaceNames:          claimsIn.Base.MainSpaceNames,
+			GroupOf:                 claimsIn.Source.GroupOf,
+			CarrierAliases:          carrierAliases,
+			CarrierAliasFingerprint: carrierAliasFP,
 		})
 		auditSrc := claimsIn.Source
 		auditClaimsIn := claimsIn
@@ -490,6 +507,10 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 			// exclusion counts read-only against an on-mode ClaimsSource without
 			// altering the byte-identical shadow exits above.
 			shadowOn := buildSharedClaimsInputFromLog(st, curate.ClaimsReadOn, log, claimsIn.Base.MainSpaceNames, claimsIn.Base.TodoClosed)
+			if shadowOn.Source != nil {
+				shadowOn.Source.AttachCarrierAliases(carrierAliases, carrierAliasFP)
+				shadowOn.CorrectionsVersion = shadowOn.Source.CorrectionsVersion
+			}
 			auditSrc = shadowOn.Source
 			auditClaimsIn = shadowOn
 			var shadowPersonAudit people.ClaimsFilterAudit
@@ -503,7 +524,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		}
 		synthAudit := memsrc.AuditSynthesisDrops(st, prof, extras, today, auditSrc)
 		var selfCardSynthAudit exitline.SynthesisFilterAudit
-		_ = w2SlotInputsFromStateWithSharedClaims(st, dir, today, auditClaimsIn, &selfCardSynthAudit)
+		_ = selfCardSlotInputsFromStateWithSharedClaims(st, dir, today, auditClaimsIn, &selfCardSynthAudit)
 		synthAudit.Merge(&selfCardSynthAudit)
 		synthAudit.Merge(&exitline.SynthesisFilterAudit{
 			Total:       personAudit.Total,
@@ -556,16 +577,18 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		}
 	}
 	rep := exitaudit.Run(exitaudit.Input{
-		Today:         today,
-		Exits:         append([]exitaudit.Exit{perTurn}, files...),
-		Entries:       entries,
-		CarrierGroups: carrierGroups,
-		Base:          claimsIn.Base,
-		Log:           log,
-		LogIssues:     issues,
-		GroupOf:       claimsIn.Source.GroupOf,
-		LineStats:     stats,
-		Skipped:       skipped,
+		Today:              today,
+		Exits:              append([]exitaudit.Exit{perTurn}, files...),
+		Entries:            entries,
+		CarrierGroups:      carrierGroups,
+		CarrierAliases:     carrierAliases,
+		CarrierTransitions: carrierTransitions,
+		Base:               claimsIn.Base,
+		Log:                log,
+		LogIssues:          issues,
+		GroupOf:            claimsIn.Source.GroupOf,
+		LineStats:          stats,
+		Skipped:            skipped,
 		PerTurn: exitaudit.PerTurn{
 			List:          list,
 			Room:          room,
@@ -799,58 +822,11 @@ func loadExitAuditLineStats(path string) (*exitline.AuditStats, error) {
 }
 
 // exitAuditCarrierGroups builds the active ledger and overview carrier group
-// backing map for exitaudit log-group and regression checks. Only live,
-// unmerged ledger rules and exported overview exit IDs are registered.
-func exitAuditCarrierGroups(st *store.State, src offlineExitSources) map[string][]string {
-	out := map[string][]string{}
-	lookup := store.EntryLookup(st)
-	if src.Ledger != nil {
-		for _, r := range src.Ledger.Rules {
-			if r == nil || strings.TrimSpace(r.MergedInto) != "" || !r.Status.Live() {
-				continue
-			}
-			id := strings.TrimSpace(r.ID)
-			if id == "" || (lookup != nil && lookup(id) != nil) {
-				continue
-			}
-			base := r.BaseEvidenceIDs()
-			if len(base) == 0 || src.Ledger.IsLineageTombstoned(r.ID, base, r.Text) {
-				continue
-			}
-			out[id] = base
-		}
-	}
-	if src.Overview != nil {
-		ovSt := overview.ExitStateFor(st, false)
-		for _, p := range src.Overview.Patterns {
-			if p == nil || !p.Used() {
-				continue
-			}
-			exitID := overview.ExitID(ovSt, p)
-			if exitID == "" || (lookup != nil && lookup(exitID) != nil) {
-				continue
-			}
-			var backing []string
-			seen := map[string]bool{}
-			for _, list := range [][]string{p.EvidenceIDs, p.CoveredIDs} {
-				for _, eid := range list {
-					eid = strings.TrimSpace(eid)
-					if eid == "" || seen[eid] {
-						continue
-					}
-					seen[eid] = true
-					backing = append(backing, eid)
-				}
-			}
-			if len(backing) > 0 {
-				out[exitID] = backing
-			}
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+// backing map for exitaudit log-group and regression checks by delegating to
+// the shared collectActiveCarrierGroups predicate used by applicability-import.
+func exitAuditCarrierGroups(st *store.State, src offlineExitSources, unifiedLine ...bool) map[string][]string {
+	unified := len(unifiedLine) > 0 && unifiedLine[0]
+	return collectActiveCarrierGroups(st, overview.ExitStateFor(st, unified), src)
 }
 
 // exitAuditLoadCarrierColdEntries pulls cold backing entries (and up to two
@@ -859,7 +835,14 @@ func exitAuditCarrierGroups(st *store.State, src offlineExitSources) map[string]
 // cold-backed carriers the same as hot-backed ones without expanding unrelated
 // entries beyond exitAuditEntries' own depth bound.
 func exitAuditLoadCarrierColdEntries(st *store.State, entries map[string]*entry.Entry, carrierGroups map[string][]string, log []settle.ApplicabilityLogEvent) {
-	if st == nil || entries == nil || len(carrierGroups) == 0 || len(log) == 0 {
+	exitAuditLoadCarrierColdEntriesWithTransitions(st, entries, carrierGroups, nil, log)
+}
+
+func exitAuditLoadCarrierColdEntriesWithTransitions(st *store.State, entries map[string]*entry.Entry, carrierGroups map[string][]string, transitions map[string]exitaudit.CarrierTransition, log []settle.ApplicabilityLogEvent) {
+	if st == nil || entries == nil || len(log) == 0 {
+		return
+	}
+	if len(carrierGroups) == 0 && len(transitions) == 0 {
 		return
 	}
 	loadCold := func(id string) *entry.Entry {
@@ -874,12 +857,21 @@ func exitAuditLoadCarrierColdEntries(st *store.State, entries map[string]*entry.
 		return e
 	}
 	var frontier []*entry.Entry
-	for _, ev := range log {
-		g := strings.TrimSpace(ev.Group)
+	loadGroup := func(g string) {
 		for _, eid := range carrierGroups[g] {
 			if e := loadCold(eid); e != nil {
 				frontier = append(frontier, e)
 			}
+		}
+	}
+	for _, ev := range log {
+		g := strings.TrimSpace(ev.Group)
+		loadGroup(g)
+		if tr, ok := transitions[g]; ok && tr.Successor != "" {
+			if e := loadCold(tr.Successor); e != nil {
+				frontier = append(frontier, e)
+			}
+			loadGroup(tr.Successor)
 		}
 	}
 	for level := 0; level < 2 && len(frontier) > 0; level++ {

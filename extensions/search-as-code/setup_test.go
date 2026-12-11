@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -135,7 +136,7 @@ func TestCardSaysWhatToSetUp(t *testing.T) {
 		"01-empty-card":                "还没设置好：还没选要搜哪台电脑",
 		"08-picked-not-searched-card":  "已经选了 2 台电脑，还没去那里搜过",
 		"09-picked-none-answered-card": "选的电脑都没连上",
-		"10-picked-no-chats-card":      "上面还没有 Claude Code 或 Codex 的聊天记录",
+		"10-picked-no-chats-card":      "上面还没有 AI 编程工具的聊天记录",
 	} {
 		s := states[name]
 		if !strings.Contains(s.text, want) || strings.Contains(s.text, "最近的报错") {
@@ -255,7 +256,7 @@ func TestComputerConfirmSaysWhatHappens(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := m.Configuration.Properties["machines"].Confirm
-	for _, want := range []string{"小程序", "你自己的账号权限", "~/.claude/projects", "~/.codex/sessions", "只读", "不会改", "不会删", "不连外网", "运行 Persona 的电脑", "280", "每 15 分钟", "恢复", "先问你"} {
+	for _, want := range []string{"小程序", "你自己的账号权限", "~/.claude/projects", "~/.codex/sessions", "只读", "不会改", "不会删", "不连外网", "运行 Persona 的电脑", strconv.Itoa(maxCachedTurnRunes), strconv.Itoa(maxCachedSessions), "每 15 分钟", "Cursor", "Antigravity", "Gemini CLI", "恢复", "先问你"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("confirm lacks %q: %s", want, c)
 		}

@@ -702,3 +702,77 @@ func TestApplicabilityLogOriginOptionalAndContentIDStability(t *testing.T) {
 		t.Fatalf("re-encoded legacy literal changed:\nwant: %s\ngot:  %s", legacyLine+"\n", reenc.String())
 	}
 }
+
+func TestSelectWithAliasesLogOrderAndGradeRules(t *testing.T) {
+	evPredAExcl := synthUserNotHere("lr-old-a", Place{System: SystemPersona, Project: "project-orchard"}, "chats/synth-a1")
+	evPredBHere := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: "2026-12-06T10:05:00Z", Type: ApplicabilityHereToo, Group: "lr-old-b",
+		Dimension: CorrectionDimensionPlace, Place: &Place{System: SystemPersona, Project: "project-orchard"},
+		By:    ApplicabilityByUser,
+		Basis: ApplicabilityBasis{Kind: BasisUserSaid, Source: "S1", Ref: "chats/synth-b1", Day: "2026-12-06"},
+	})
+	evPredAReading := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: "2026-12-06T10:06:00Z", Type: ApplicabilityNotHere, Group: "lr-old-a",
+		Dimension: CorrectionDimensionActor, Actor: ActorMain,
+		By:    ApplicabilityByReading,
+		Basis: ApplicabilityBasis{Kind: BasisDraftRuling, Ref: "draft/synth-r1", Day: "2026-12-06"},
+	})
+	evSuccHere := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: "2026-12-06T10:10:00Z", Type: ApplicabilityHereToo, Group: "lr-succ",
+		Dimension: CorrectionDimensionPlace, Place: &Place{System: SystemPersona, Project: "project-orchard"},
+		By:    ApplicabilityByUser,
+		Basis: ApplicabilityBasis{Kind: BasisUserSaid, Source: "S1", Ref: "chats/synth-s1", Day: "2026-12-06"},
+	})
+	evOvOldReading := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: "2026-12-06T10:11:00Z", Type: ApplicabilityNotHere, Group: "ov:pattern:aabb",
+		Dimension: CorrectionDimensionActor, Actor: ActorMain,
+		By:    ApplicabilityByReading,
+		Basis: ApplicabilityBasis{Kind: BasisDraftRuling, Ref: "draft/synth-ov1", Day: "2026-12-06"},
+	})
+	evOvOldHere := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: "2026-12-06T10:12:00Z", Type: ApplicabilityHereToo, Group: "ov:pattern:aabb",
+		Dimension: CorrectionDimensionPlace, Place: &Place{System: SystemPersona, Project: "project-orchard"},
+		By:    ApplicabilityByUser,
+		Basis: ApplicabilityBasis{Kind: BasisUserSaid, Source: "S1", Ref: "chats/synth-ov2", Day: "2026-12-06"},
+	})
+
+	// Order in log: [0]=predAExcl, [1]=predBHere, [2]=predAReading, [3]=succHere, [4]=ovOldReading, [5]=ovOldHere
+	log := []ApplicabilityLogEvent{evPredAExcl, evPredBHere, evPredAReading, evSuccHere, evOvOldReading, evOvOldHere}
+	idx := NewApplicabilityCorrectionIndex(log)
+
+	// Nil aliases must match Select identically.
+	if got, want := idx.SelectWithAliases("lr-succ", DefaultCorrectionGroupID, nil), idx.Select("lr-succ", DefaultCorrectionGroupID); len(got) != len(want) || got[0].Event.ID != want[0].Event.ID {
+		t.Fatalf("nil aliases mismatch: got=%+v want=%+v", got, want)
+	}
+
+	// Many-to-one merged aliases: predA user exclusion inherited; predB user
+	// applies_here_too NOT inherited; predA reading exclusion NOT inherited;
+	// successor's own later applies_here_too follows in exact log order.
+	aliases := map[string][]CorrectionAlias{
+		"lr-succ": {
+			{From: "lr-old-a", Kind: CorrectionAliasMerged},
+			{From: "lr-old-b", Kind: CorrectionAliasMerged},
+		},
+		"ov:guardrail:aabb": {
+			{From: "ov:pattern:aabb", Kind: CorrectionAliasOneToOne},
+		},
+	}
+	gotMerged := idx.SelectWithAliases("lr-succ", DefaultCorrectionGroupID, aliases)
+	if len(gotMerged) != 2 || gotMerged[0].Event.ID != evPredAExcl.ID || gotMerged[1].Event.ID != evSuccHere.ID {
+		t.Fatalf("merged alias selection = %+v, want [%s, %s] in log order", gotMerged, evPredAExcl.ID, evSuccHere.ID)
+	}
+
+	// Without successor's own applies_here_too, predB's later applies_here_too
+	// still must NOT leak onto lr-succ and override predA's user exclusion.
+	idxNoSucc := NewApplicabilityCorrectionIndex([]ApplicabilityLogEvent{evPredAExcl, evPredBHere, evPredAReading})
+	gotNoSucc := idxNoSucc.SelectWithAliases("lr-succ", DefaultCorrectionGroupID, aliases)
+	if len(gotNoSucc) != 1 || gotNoSucc[0].Event.ID != evPredAExcl.ID {
+		t.Fatalf("merged without successor = %+v, want only predA user exclusion %s", gotNoSucc, evPredAExcl.ID)
+	}
+
+	// 1-to-1 alias inherits both reading-grade and user applies_here_too in exact log order.
+	gotOneToOne := SelectClaimsCorrectionsWithAliases(log, idx, "ov:guardrail:aabb", DefaultCorrectionGroupID, aliases)
+	if len(gotOneToOne) != 2 || gotOneToOne[0].Event.ID != evOvOldReading.ID || gotOneToOne[1].Event.ID != evOvOldHere.ID {
+		t.Fatalf("one-to-one alias selection = %+v, want [%s, %s]", gotOneToOne, evOvOldReading.ID, evOvOldHere.ID)
+	}
+}

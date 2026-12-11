@@ -2428,5 +2428,27 @@
         "Volcengine"
       ]
     }
+  },
+  "persona-phone": {
+    "en": {
+      "name": "Persona Phone Control",
+      "description": "Let the assistant operate your paired Android phone through the hub: multi-step tasks planned by a hub model on the accessibility tree, with an on-demand screenshot when needed. Payments, biometrics, captchas and verification codes stay gated on the phone, and starting or changing a task asks for confirmation.",
+      "tags": [
+        "Android",
+        "Phone control",
+        "Automation",
+        "Self-hosted"
+      ]
+    },
+    "ja": {
+      "name": "Persona スマホ操作",
+      "description": "Hub 経由でペアリング済みの Android スマホをアシスタントに操作させます。Hub のモデルがアクセシビリティツリーをもとに複数ステップの操作を計画し、必要なときだけスクリーンショットを使います。支払い・生体認証・CAPTCHA・認証コードはスマホ側で保護され、タスクの開始や変更には確認が必要です。",
+      "tags": [
+        "Android",
+        "スマホ操作",
+        "自動化",
+        "セルフホスト"
+      ]
+    }
   }
 }

@@ -555,3 +555,229 @@ func TestUpsertChatPreservesSummaryOnMetadataHint(t *testing.T) {
 		}
 	})
 }
+
+// seedChatSearchStore builds a synthetic index for SearchChats: a sparse business chat
+// holding one text-less invoice, chats whose own name is only a number but whose contact
+// carries a business, push, full or first name, a busy group, a CJK chat, a contact keyed
+// by LID only, and a contact without any chat.
+func seedChatSearchStore(t *testing.T) (*Store, time.Time) {
+	t.Helper()
+	st, err := OpenStore("")
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	base := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+
+	put := func(chatJID, id, sender, text string, at time.Time, hint Chat, media *MediaMeta) {
+		t.Helper()
+		typ := "TEXT"
+		if media != nil {
+			typ = "DOCUMENT"
+		}
+		if _, err := st.UpsertMessage(Message{
+			ChatJID: chatJID, ID: id, SenderJID: chatJID, SenderName: sender,
+			Type: typ, Text: text, At: at, Media: media,
+		}, hint, false); err != nil {
+			t.Fatalf("UpsertMessage %s: %v", id, err)
+		}
+	}
+
+	// 1. Sparse business chat: only a text-less invoice, matched by chats.name only.
+	put("15550001234@s.whatsapp.net", "INV1", "", "", base.Add(-1*time.Hour),
+		Chat{Kind: "dm", Name: "Example Air Cleaning Services"},
+		&MediaMeta{Kind: "file", Mime: "application/pdf", Name: "invoice-0001.pdf"})
+
+	// 2. Chat named by number only; the contact has a business name.
+	put("15550001235@s.whatsapp.net", "BIZ1", "", "Your order is ready", base.Add(-2*time.Hour), Chat{Kind: "dm", Name: "+15550001235"}, nil)
+	if err := st.UpsertContact(Contact{JID: "15550001235@s.whatsapp.net", BusinessName: "Example Coolant Supplies"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Chat named by number only; the contact has only a push name.
+	put("15550001236@s.whatsapp.net", "PUSH1", "", "See you at nine", base.Add(-3*time.Hour), Chat{Kind: "dm", Name: "+15550001236"}, nil)
+	if err := st.UpsertContact(Contact{JID: "15550001236@s.whatsapp.net", PushName: "Sparkle Washers"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Saved full name and first name.
+	put("15550001237@s.whatsapp.net", "FULL1", "", "Thanks", base.Add(-4*time.Hour), Chat{Kind: "dm", Name: "+15550001237"}, nil)
+	if err := st.UpsertContact(Contact{JID: "15550001237@s.whatsapp.net", FullName: "Dana Rivers", FirstName: "Dana"}); err != nil {
+		t.Fatal(err)
+	}
+	put("15550001238@s.whatsapp.net", "FIRST1", "", "Ok", base.Add(-5*time.Hour), Chat{Kind: "dm", Name: "+15550001238"}, nil)
+	if err := st.UpsertContact(Contact{JID: "15550001238@s.whatsapp.net", FirstName: "Quincy"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Busy group: name and message text both match "clean"; more than SparseChatThreshold messages.
+	for i := 0; i < SparseChatThreshold+3; i++ {
+		text := fmt.Sprintf("status update %d", i)
+		if i == 0 {
+			text = "Please clean the filters before Friday"
+		}
+		put("120363000000009@g.us", fmt.Sprintf("GRP%02d", i), "", text, base.Add(time.Duration(i)*time.Minute),
+			Chat{Kind: "group", Name: "Clean Team 清洁小组", MemberCount: 4}, nil)
+	}
+
+	// 6. CJK chat name with two messages.
+	put("15550001239@s.whatsapp.net", "ZH1", "", "明天上午到", base.Add(-6*time.Hour), Chat{Kind: "dm", Name: "示例空调清洗服务"}, nil)
+	put("15550001239@s.whatsapp.net", "ZH2", "", "好的", base.Add(-5*time.Hour-30*time.Minute), Chat{Kind: "dm", Name: "示例空调清洗服务"}, nil)
+
+	// 7. LID-keyed contact linked to a phone chat only through the LID mapping.
+	put("15550001240@s.whatsapp.net", "LID1", "", "Pickup at noon", base.Add(-7*time.Hour), Chat{Kind: "dm", Name: "+15550001240"}, nil)
+	if err := st.PutLIDMapping("88880001@lid", "15550001240@s.whatsapp.net"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO contacts(jid, lid, phone, push_name, full_name, first_name, business_name, updated_at)
+		VALUES('88880001@lid', '', '', '', '', '', 'Example Laundry Works', 1)`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 8. Contact without any chat or message.
+	if err := st.UpsertContact(Contact{JID: "15550001241@s.whatsapp.net", BusinessName: "Example Garden Care"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// UpsertContact renames number-named chats after their contact; keep the bare numbers
+	// the index often holds so only the contact fields can match.
+	if _, err := st.db.Exec(`UPDATE chats SET name = '+' || phone WHERE jid IN
+		('15550001235@s.whatsapp.net', '15550001236@s.whatsapp.net', '15550001237@s.whatsapp.net', '15550001238@s.whatsapp.net', '15550001240@s.whatsapp.net')`); err != nil {
+		t.Fatal(err)
+	}
+	return st, base
+}
+
+func findChatMatch(ms []ChatMatch, jid string) (ChatMatch, bool) {
+	for _, m := range ms {
+		if m.Chat.JID == jid {
+			return m, true
+		}
+	}
+	return ChatMatch{}, false
+}
+
+func TestSearchChatsMatchesChatContactAndBusinessNames(t *testing.T) {
+	st, _ := seedChatSearchStore(t)
+
+	cases := []struct {
+		name, query, jid string
+		by               []string
+		local            int
+		backfill         bool
+	}{
+		{"chat name only, sparse invoice chat", "clean", "15550001234@s.whatsapp.net", []string{MatchChatName}, 1, true},
+		{"upper case", "EXAMPLE AIR", "15550001234@s.whatsapp.net", []string{MatchChatName}, 1, true},
+		{"multi word across name", "air services", "15550001234@s.whatsapp.net", []string{MatchChatName}, 1, true},
+		{"business name", "coolant", "15550001235@s.whatsapp.net", []string{MatchBusinessName}, 1, true},
+		{"push name", "sparkle", "15550001236@s.whatsapp.net", []string{MatchPushName}, 1, true},
+		{"full name", "rivers", "15550001237@s.whatsapp.net", []string{MatchFullName}, 1, true},
+		{"full and first name", "dana", "15550001237@s.whatsapp.net", []string{MatchFullName, MatchFirstName}, 1, true},
+		{"first name only", "quincy", "15550001238@s.whatsapp.net", []string{MatchFirstName}, 1, true},
+		{"busy group not flagged", "clean team", "120363000000009@g.us", []string{MatchChatName}, SparseChatThreshold + 3, false},
+		{"CJK substring", "空调", "15550001239@s.whatsapp.net", []string{MatchChatName}, 2, true},
+		{"CJK in mixed group name", "清洁", "120363000000009@g.us", []string{MatchChatName}, SparseChatThreshold + 3, false},
+		{"LID-keyed contact", "laundry", "15550001240@s.whatsapp.net", []string{MatchBusinessName}, 1, true},
+		{"contact without chat", "garden", "15550001241@s.whatsapp.net", []string{MatchBusinessName}, 0, false},
+		{"phone digits", "+1 555-000-1235", "15550001235@s.whatsapp.net", []string{MatchPhone}, 1, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ms, err := st.SearchChats(tc.query, "", 20)
+			if err != nil {
+				t.Fatalf("SearchChats(%q): %v", tc.query, err)
+			}
+			m, ok := findChatMatch(ms, tc.jid)
+			if !ok {
+				t.Fatalf("SearchChats(%q) missed %s: %+v", tc.query, tc.jid, ms)
+			}
+			if fmt.Sprint(m.MatchedBy) != fmt.Sprint(tc.by) {
+				t.Fatalf("MatchedBy = %v, want %v", m.MatchedBy, tc.by)
+			}
+			if m.LocalMessages != tc.local || m.MayNeedBackfill != tc.backfill {
+				t.Fatalf("local=%d backfill=%v, want %d %v", m.LocalMessages, m.MayNeedBackfill, tc.local, tc.backfill)
+			}
+		})
+	}
+
+	// The contact-only match is reported under a readable name.
+	ms, _ := st.SearchChats("garden", "", 20)
+	if m, _ := findChatMatch(ms, "15550001241@s.whatsapp.net"); m.Chat.Name != "Example Garden Care" || m.Chat.Kind != "dm" {
+		t.Fatalf("contact-only chat summary = %+v", m.Chat)
+	}
+}
+
+func TestSearchChatsOrderLimitScopeAndEdges(t *testing.T) {
+	st, _ := seedChatSearchStore(t)
+
+	// "clean" matches the busy group (newest), the sparse business chat; ordered by latest activity.
+	ms, err := st.SearchChats("clean", "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 2 || ms[0].Chat.JID != "120363000000009@g.us" || ms[1].Chat.JID != "15550001234@s.whatsapp.net" {
+		t.Fatalf("order: %+v", ms)
+	}
+	// limit
+	if ms, _ := st.SearchChats("clean", "", 1); len(ms) != 1 || ms[0].Chat.JID != "120363000000009@g.us" {
+		t.Fatalf("limit 1: %+v", ms)
+	}
+	// chat scope
+	if ms, _ := st.SearchChats("clean", "15550001234@s.whatsapp.net", 20); len(ms) != 1 || ms[0].Chat.JID != "15550001234@s.whatsapp.net" {
+		t.Fatalf("scoped: %+v", ms)
+	}
+	if ms, _ := st.SearchChats("coolant", "15550001234@s.whatsapp.net", 20); len(ms) != 0 {
+		t.Fatalf("scope leaked another chat: %+v", ms)
+	}
+	// LID input for the scope resolves to the phone chat.
+	if ms, _ := st.SearchChats("laundry", "88880001@lid", 20); len(ms) != 1 || ms[0].Chat.JID != "15550001240@s.whatsapp.net" {
+		t.Fatalf("LID scope: %+v", ms)
+	}
+	// Every word must match somewhere.
+	if ms, _ := st.SearchChats("air bakery", "", 20); len(ms) != 0 {
+		t.Fatalf("partial multi-word match: %+v", ms)
+	}
+	// Empty query is an error, not a full listing.
+	if _, err := st.SearchChats("   ", "", 20); err == nil {
+		t.Fatal("empty query must fail")
+	}
+	// LIKE wildcards and FTS syntax are literal and never error.
+	for _, q := range []string{`%`, `_`, `"clean"`, `clean-up`, `NEAR(clean`, `*`, `\`, `100% 'x'`, `a OR b`} {
+		ms, err := st.SearchChats(q, "", 20)
+		if err != nil {
+			t.Fatalf("SearchChats(%q): %v", q, err)
+		}
+		if (q == `%` || q == `_` || q == `\`) && len(ms) != 0 {
+			t.Fatalf("SearchChats(%q) treated a wildcard as a pattern: %+v", q, ms)
+		}
+		if _, err := st.SearchMessages(q, "", time.Time{}, time.Time{}, 20); err != nil {
+			t.Fatalf("SearchMessages(%q): %v", q, err)
+		}
+	}
+	// A quoted keyword still finds the chat name; a lone quote matches nothing.
+	if ms, _ := st.SearchChats(`"clean"`, "15550001234@s.whatsapp.net", 20); len(ms) != 1 {
+		t.Fatalf("quoted keyword: %+v", ms)
+	}
+	if ms, err := st.SearchChats(`"`, "", 20); err != nil || len(ms) != 0 {
+		t.Fatalf("lone quote: %+v %v", ms, err)
+	}
+}
+
+func TestLocalMessageCountsAndNeedsBackfill(t *testing.T) {
+	st, _ := seedChatSearchStore(t)
+	counts, err := st.LocalMessageCounts([]string{"15550001234@s.whatsapp.net", "120363000000009@g.us", "15550001241@s.whatsapp.net", "15550001234@s.whatsapp.net", ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["15550001234@s.whatsapp.net"] != 1 || counts["120363000000009@g.us"] != SparseChatThreshold+3 || counts["15550001241@s.whatsapp.net"] != 0 || len(counts) != 3 {
+		t.Fatalf("counts = %v", counts)
+	}
+	if empty, err := st.LocalMessageCounts(nil); err != nil || len(empty) != 0 {
+		t.Fatalf("empty counts = %v %v", empty, err)
+	}
+	for n, want := range map[int]bool{0: false, 1: true, SparseChatThreshold: true, SparseChatThreshold + 1: false} {
+		if NeedsBackfill(n) != want {
+			t.Fatalf("NeedsBackfill(%d) = %v, want %v", n, !want, want)
+		}
+	}
+}

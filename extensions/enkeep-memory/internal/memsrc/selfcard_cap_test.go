@@ -12,8 +12,8 @@ import (
 // passes on the compiled surface.
 func TestSelfCardLongValuePreservesSuffixAndGatePasses(t *testing.T) {
 	long := strings.Repeat("Z", 400)
-	in := w2TestSlotInput("career.employer",
-		w2TestCurrent("career.employer", long, "synthetic long caliber qualifier", "2026-11", entry.ChannelTyped, true))
+	in := selfCardTestSlotInput("career.employer",
+		selfCardTestCurrent("career.employer", long, "synthetic long caliber qualifier", "2026-11", entry.ChannelTyped, true))
 	card := BuildSelfCard([]SelfCardSlotInput{in}, "en")
 	if len(card.Lines) != 1 {
 		t.Fatalf("lines = %d, want 1", len(card.Lines))
@@ -31,7 +31,7 @@ func TestSelfCardLongValuePreservesSuffixAndGatePasses(t *testing.T) {
 	if !strings.Contains(l.Text, "…") {
 		t.Fatalf("the over-long value should be ellipsized: %q", l.Text)
 	}
-	surf := CompileW2Surface(W2CompileInput{
+	surf := CompileSelfCardSurface(SurfaceCompileInput{
 		AsOfDay:    "2026-12-05",
 		Lang:       "en",
 		SlotInputs: []SelfCardSlotInput{in},
@@ -47,8 +47,8 @@ func TestSelfCardLongValuePreservesSuffixAndGatePasses(t *testing.T) {
 // An empty Qual on a confirmed current gets the
 // deterministic semantic fallback in both languages.
 func TestSelfCardEmptyQualFallback(t *testing.T) {
-	in := w2TestSlotInput("loc.city",
-		w2TestCurrent("loc.city", "Synthville", "", "2026-11", entry.ChannelTyped, true))
+	in := selfCardTestSlotInput("loc.city",
+		selfCardTestCurrent("loc.city", "Synthville", "", "2026-11", entry.ChannelTyped, true))
 	en := BuildSelfCard([]SelfCardSlotInput{in}, "en")
 	if en.Lines[0].Qual != "current" {
 		t.Fatalf("en fallback qual = %q, want \"current\"; text=%q", en.Lines[0].Qual, en.Lines[0].Text)
@@ -63,7 +63,7 @@ func TestSelfCardEmptyQualFallback(t *testing.T) {
 // from the rendered Text (the old whole-line truncation defect) must fail
 // Check 4 with a source_label_in_text detail.
 func TestExitGateCheck4CatchesMissingLabelInText(t *testing.T) {
-	surf := &W2Surface{
+	surf := &SelfCardSurface{
 		AsOf: "2026-12-05",
 		SelfCard: &SelfCard{Lines: []SelfCardLine{{
 			Slot:        "career.level",
@@ -83,7 +83,7 @@ func TestExitGateCheck4CatchesMissingLabelInText(t *testing.T) {
 	}
 }
 
-// CompileW2Surface enforces the 8192 B outer cap by
+// CompileSelfCardSurface enforces the 8192 B outer cap by
 // trimming low-priority core tails when oversized candidates are supplied
 // directly; the self card and the two atlas tool guides survive.
 func TestCompileSelfCardSurfaceOuterByteCap(t *testing.T) {
@@ -95,9 +95,9 @@ func TestCompileSelfCardSurfaceOuterByteCap(t *testing.T) {
 			Bucket: BucketGuardrail,
 		}
 	}
-	slotIn := w2TestSlotInput("identity.name",
-		w2TestCurrent("identity.name", "Theta", "cal", "2026-11", entry.ChannelTyped, true))
-	surf := CompileW2Surface(W2CompileInput{
+	slotIn := selfCardTestSlotInput("identity.name",
+		selfCardTestCurrent("identity.name", "Theta", "cal", "2026-11", entry.ChannelTyped, true))
+	surf := CompileSelfCardSurface(SurfaceCompileInput{
 		AsOfDay:        "2026-12-05",
 		Lang:           "en",
 		SlotInputs:     []SelfCardSlotInput{slotIn},
@@ -111,7 +111,7 @@ func TestCompileSelfCardSurfaceOuterByteCap(t *testing.T) {
 	toolCount := 0
 	for _, e := range surf.Entries {
 		ids[e.ID] = true
-		if w2AtlasEntrySection(e.ID) == "tools" {
+		if selfCardAtlasEntrySection(e.ID) == "tools" {
 			toolCount++
 		}
 	}

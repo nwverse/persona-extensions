@@ -329,7 +329,7 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 		Language:             a.historyLanguage(),
 		InWindow:             func(at time.Time) bool { return hl.InWindow(at, loc) },
 		YieldCheck:           a.historyYieldCheck,
-		VacantSlots:          nil, // tier-2 vacancy signal stays off until the W4 slot projection is wired
+		VacantSlots:          nil, // tier-2 vacancy signal stays off until the slot projection is wired
 		PilotMonths:          hl.PilotMonths,
 		PilotChats:           hl.PilotChats,
 		Corrections:          corrections,

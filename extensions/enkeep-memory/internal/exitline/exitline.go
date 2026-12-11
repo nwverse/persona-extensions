@@ -313,6 +313,7 @@ type ClaimsSource struct {
 	CorrectionsLoaded  bool
 	CorrectionsVersion string
 	GroupOf            func(id string) string
+	CarrierAliases     map[string][]settle.CorrectionAlias
 	KnownProjects      []string
 	// KnownProjectSet is an optional normalized lookup set bound to
 	// KnownProjects via settle.BindKnownProjectSet. Replacing KnownProjects
@@ -330,6 +331,24 @@ type ClaimsSource struct {
 	TodoClosed       map[string]string
 	Pairs            []SideBySidePair
 	PairVersion      string
+}
+
+// AttachCarrierAliases is the single entry point for adding resolved carrier
+// or entry merge aliases to a claims source and its deterministic version.
+// Callers must resolve aliases from the same render-state snapshot used for
+// output and then attach them here; an empty result leaves src untouched.
+func (s *ClaimsSource) AttachCarrierAliases(aliases map[string][]settle.CorrectionAlias, fingerprint string) {
+	if s == nil || len(aliases) == 0 {
+		return
+	}
+	s.CarrierAliases = aliases
+	if fingerprint == "" {
+		return
+	}
+	suffix := "|ca:" + fingerprint
+	if !strings.HasSuffix(s.CorrectionsVersion, suffix) {
+		s.CorrectionsVersion += suffix
+	}
 }
 
 // SideBySideNoteFor returns the side-by-side contradiction reminder for id (or
@@ -592,11 +611,7 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		if !perEntryCorr {
 			return nil
 		}
-		if src.CorrectionIndex != nil {
-			return src.CorrectionIndex.Select(entryID, groupOf)
-		}
-		cs, _ := settle.SelectClaimsCorrections(src.Corrections, entryID, groupOf)
-		return cs
+		return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
 	}
 	var liveFn func(string) *entry.Entry
 	if src != nil && src.Lookup != nil {

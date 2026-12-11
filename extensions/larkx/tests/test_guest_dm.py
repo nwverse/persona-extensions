@@ -269,7 +269,7 @@ class GuestSettingsAndMigrationTest(unittest.TestCase):
         got = {}
 
         class Recorder:
-            def __init__(self, *args):
+            def __init__(self, *args, **kwargs):
                 got["connector"] = self
 
             def start(self):

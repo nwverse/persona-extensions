@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"hash/fnv"
+	stdlog "log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -448,6 +449,40 @@ func buildSharedClaimsInputFromLog(
 		TodoClosed:         todoClosed,
 	}
 	return out
+}
+
+// attachCarrierAliasesToClaimsInput resolves aliases with the same render
+// state selected by the caller's unified-line mode and is the only main-package
+// path that attaches them to a shared claims input.
+func attachCarrierAliasesToClaimsInput(in *sharedClaimsInput, st *store.State, src offlineExitSources, unifiedLine, runtimeOnly bool) {
+	if in == nil || in.Mode != curate.ClaimsReadOn || in.Source == nil || len(in.Corrections) == 0 {
+		return
+	}
+	ovSt := overview.ExitStateFor(st, unifiedLine)
+	_, aliases := resolveCarrierTransitionsAndAliases(in.Corrections, st, ovSt, src, in.Source.GroupOf, runtimeOnly)
+	fp := carrierAliasesFingerprint(aliases)
+	in.Source.AttachCarrierAliases(aliases, fp)
+	in.CorrectionsVersion = in.Source.CorrectionsVersion
+}
+
+func init() {
+	curate.DefaultCarrierAliasAttacher = attachStaticExitCarrierAliases
+}
+
+// attachStaticExitCarrierAliases feeds daily static exit compilation through
+// the same resolver and attachment method as runtime reads.
+func attachStaticExitCarrierAliases(src *exitline.ClaimsSource, dir string, st *store.State, log []settle.ApplicabilityLogEvent, unifiedLine bool) {
+	if src == nil || len(log) == 0 {
+		return
+	}
+	offline, err := loadOfflineExitSources(dir)
+	if err != nil {
+		stdlog.Printf("enkeep-memory: static exits: overview or ledger sidecar unavailable; using entry transition aliases only")
+		offline = offlineExitSources{}
+	}
+	ovSt := overview.ExitStateFor(st, unifiedLine)
+	_, aliases := resolveCarrierTransitionsAndAliases(log, st, ovSt, offline, settle.DefaultCorrectionGroupID, true)
+	src.AttachCarrierAliases(aliases, carrierAliasesFingerprint(aliases))
 }
 
 // attachActivePairs loads active side-by-side pair records from dir and

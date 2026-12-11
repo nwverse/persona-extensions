@@ -1,5 +1,18 @@
 # enkeep-memory changelog
 
+## 0.7.40
+
+- **Follow applicability corrections across carrier and curated-entry transitions.**
+  - Resolve ledger merges, both overview merge-reason forms, overview exit-class and primary-category changes, and curated entry merges through a bounded chain with cycle detection. Runtime reads under `claims_read=on`, daily static exits, page withdrawal, offline exits, exit-gate, review bundles, and exit-audit share the same alias resolution and attachment path, using the same overview render state as their output and a deterministic cache fingerprint.
+  - Many-to-one merges inherit only active user-grade exclusions and revokes, never predecessor reinclusions or reading-grade events; one-to-one exit-class and category changes inherit both grades and all event types. Successor events keep their original log order and can override inherited exclusions.
+  - `exit-audit` reports broken chains and unprotected overlapping retired exclusions as hard failures, marks potential over-exclusion in re-import candidates, and probes active successors in both wire-on and wire-off modes. Non-merged inactive curated entries remain `correction_group_missing` failures, while orphan overlap follows entry merge chains and ignores exclusions the user later lifted.
+  - Carrier-shaped IDs skip curated-entry lookup, cold backing reads are batched into at most one stream per transition pass, runtime resolution skips operator-only source counts, and alias cache builds are single-flight and stable across equivalent shallow state copies.
+- **Add offline import rollback and harden backup rotation.**
+  - `applicability-strip-import -state <dir>` previews imported lines and their transitive revokes, including affected user-grade groups; `-apply` atomically rewrites the log, preserves kept event bytes, verifies the written prefix while tolerating concurrent appends, and still returns its report when post-write verification fails.
+  - `applicability-import -apply` creates the pre-import snapshot only while no `origin="import"` line exists, treats the existing log as a byte snapshot even when it contains malformed lines, rotates prior snapshots by parsed timestamp and sequence, keeps three automatic snapshots, and reports pruning failures as warnings instead of aborting an otherwise valid import.
+  - Rename internal identifiers to behavior-based names without changing runtime behavior, stored values, or persistence formats.
+  - Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.39
 
 - **Make historical discovery fair across sources and reliable for incremental and interrupted scans.**

@@ -106,12 +106,12 @@ type Params struct {
 	// from the extension configuration/environment; wire-invisible (json:"-").
 	StandingProfile string `json:"-"`
 	// The optional frozen first-block surface (self card + core
-	// nucleus + value-free atlas) compiled by CompileW2Surface and frozen by
+	// nucleus + value-free atlas) compiled by CompileSelfCardSurface and frozen by
 	// the once-per-day freeze gate in memory_source.go. When non-nil with entries, the page's
 	// standing prefix is the self-card surface instead of the allocator standing set;
 	// nil (the default, including selfcard_atlas=false) keeps the legacy path
 	// byte-identical. Wire-invisible (json:"-").
-	W2 *W2Surface `json:"-"`
+	SelfCardSurface *SelfCardSurface `json:"-"`
 	// UnifiedLine switches standing line formatting onto the shared exitline formatter
 	// (false keeps the legacy path byte-identical). Wire-invisible (json:"-").
 	UnifiedLine bool `json:"-"`
@@ -1003,11 +1003,11 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	effectiveUnified := p.UnifiedLine || profile == StandingProfileApplicability
 	nonMainVerified := profile == StandingProfileApplicability && p.NonMainEntityRecallVerified
 	room := ClampResidentBytesForProfile(p.ResidentBytes, profile)
-	w2Active := p.W2 != nil && len(p.W2.Entries) > 0
+	selfCardSurfaceActive := p.SelfCardSurface != nil && len(p.SelfCardSurface.Entries) > 0
 	var wireOpts *WireFoldOptions
 	var poolWireOpts *WireFoldOptions
 	wireAppKey := ""
-	w2WireKey := ""
+	selfCardWireKey := ""
 	wireBacking := p.WireApplicability
 	if p.WireApplicability {
 		placeIndex := p.WirePlaceIndex
@@ -1041,8 +1041,8 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		cacheable := p.WireReader == nil || wireReaderKey != ""
 		if cacheable {
 			ck := wireApplicabilityCacheKey(true, p.WireHubReincluded, effectiveUnified, p.WireSystemID, p.WireBase, wireReaderKey, placeIndex.Version)
-			if w2Active {
-				w2WireKey = ck
+			if selfCardSurfaceActive {
+				selfCardWireKey = ck
 			} else {
 				wireAppKey = ck
 				poolWireOpts = wireOpts
@@ -1058,8 +1058,8 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	// Self-card/atlas consumption surface: when the app supplies a compiled frozen
 	// self-card + core + atlas surface, emit it as the standing prefix. The
 	// default (no self-card surface supplied) is the untouched legacy/core15 path.
-	if w2Active {
-		return pageWithW2(ctx, st, base, view, p, p.W2, hub, wireOpts, w2WireKey)
+	if selfCardSurfaceActive {
+		return pageWithSelfCardSurface(ctx, st, base, view, p, p.SelfCardSurface, hub, wireOpts, selfCardWireKey)
 	}
 	// Every entry's categories and space are decided (Tags), so the page keeps the protocol's promise: tagged.
 	res := Result{Entries: []Entry{}, Tagged: true}
@@ -1254,18 +1254,18 @@ type poolBase struct {
 
 // poolRoomView holds the small per-room standing overlay (typically 20-100 items) over a shared poolBase.
 type poolRoomView struct {
-	room            int
-	profile         string // standing profile ("legacy" | "core15" | "applicability"); views are cached per room AND profile
-	nonMainVerified bool
-	unifiedKey      string // "" for legacy formatting; non-empty when UnifiedLine is enabled
-	wireAppKey      string // "" when wire applicability is off; non-empty when enabled
-	standing        []item
-	promotedIDs     map[string]bool
-	baseEnd         int
-	counts          Counts
-	wireState       *wirePoolState
-	w2WireCache     atomic.Pointer[[]w2WireCacheEntry]
-	w2WireSF        poolSFGroup[w2WireCacheKey, *wirePoolState]
+	room              int
+	profile           string // standing profile ("legacy" | "core15" | "applicability"); views are cached per room AND profile
+	nonMainVerified   bool
+	unifiedKey        string // "" for legacy formatting; non-empty when UnifiedLine is enabled
+	wireAppKey        string // "" when wire applicability is off; non-empty when enabled
+	standing          []item
+	promotedIDs       map[string]bool
+	baseEnd           int
+	counts            Counts
+	wireState         *wirePoolState
+	selfCardWireCache atomic.Pointer[[]selfCardWireCacheEntry]
+	selfCardWireSF    poolSFGroup[selfCardWireCacheKey, *wirePoolState]
 }
 
 type poolFastKey struct {

@@ -109,7 +109,7 @@ func (d draw) setupSections(res *ExecutionResult, r readiness) []wire.Section {
 				Key:    "setup-empty",
 				Icon:   "settings",
 				Title:  "还没选要搜哪台电脑",
-				Detail: "运行 Persona 的这台电脑上没有聊天记录，要选一台你平时用 Claude Code 或 Codex 的电脑。",
+				Detail: "运行 Persona 的这台电脑上没有聊天记录，要选一台你平时用 AI 编程工具的电脑。",
 			},
 			text("setup-where", "去「"+settingsPlace+"」的「"+machinesSetting+"」里选上，然后保存。"),
 			text("setup-after", "选好后回到这里，点「再找一次」。"),
@@ -148,7 +148,7 @@ func (d draw) setupSections(res *ExecutionResult, r readiness) []wire.Section {
 		if names, n := machineNames(res.Machines, machineOnline); n > 0 {
 			where = names + "都回应了，但它们上面"
 		}
-		detail := where + "和运行 Persona 的这台电脑上，都没有找到 Claude Code 或 Codex 的聊天记录（默认看 ~/.claude/projects 和 ~/.codex/sessions）。"
+		detail := where + "和运行 Persona 的这台电脑上，都没有找到 Claude Code、Codex、Cursor、Antigravity 或 Gemini CLI 的聊天记录（默认看 ~/.claude/projects、~/.codex/sessions、Cursor、~/.gemini）。"
 		if names, n := machineNames(res.Machines, machineUnavailable); n > 0 {
 			detail += "另外" + names + "没连上，没有搜到。"
 		}
@@ -161,7 +161,7 @@ func (d draw) setupSections(res *ExecutionResult, r readiness) []wire.Section {
 				Detail: detail,
 				Button: again,
 			},
-			text("setup-fix", "在你常用的电脑上用 Claude Code 或 Codex 聊几次，再回来点「再找一次」。聊天记录放在别的文件夹的话，到「"+settingsPlace+"」的「"+sessionDirsSetting+"」里填上；要换别的电脑，在同一页的「"+machinesSetting+"」里改。"),
+			text("setup-fix", "在你常用的电脑上用 Claude Code、Codex、Cursor、Antigravity 或 Gemini CLI 聊几次，再回来点「再找一次」。聊天记录放在别的文件夹的话，到「"+settingsPlace+"」的「"+sessionDirsSetting+"」里填上；要换别的电脑，在同一页的「"+machinesSetting+"」里改。"),
 		}}
 	}
 	return []wire.Section{sec}
@@ -190,7 +190,7 @@ func cardSetupText(res *ExecutionResult, picked, foldersEmpty bool, selected int
 	case noPickAnswered:
 		return "上次搜的时候，选的电脑都没连上，什么都没搜到。等它们在线后点开这里，点「再找一次」。", true
 	case picksHaveNoChats:
-		return "上次搜的时候，选的电脑都回应了，但上面还没有 Claude Code 或 Codex 的聊天记录。", true
+		return "上次搜的时候，选的电脑都回应了，但上面还没有 AI 编程工具的聊天记录。", true
 	}
 	return "", false
 }

@@ -17,9 +17,10 @@ from test_connector import ME, Backend, Hub, NormalizeTest, message  # noqa: E40
 
 from larkx_persona import main  # noqa: E402
 from larkx_persona.connector import (  # noqa: E402
-    AGENT_PREFIX, AGENT_PREFIX_LEAST, AGENT_PREFIX_MOST, AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST,
-    Connector, agent_request, normalize_agent_prefix,
+    AGENT_EMPTY, AGENT_PREFIX, AGENT_PREFIX_LEAST, AGENT_PREFIX_MOST, AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST,
+    Connector, agent_request, normalize_agent_prefix, normalize_command_threads,
 )
+from larkx_persona.fixture import FixtureBackend  # noqa: E402
 from larkx_persona.main import Plugin  # noqa: E402
 from larkx_persona.real import SendRejectedError, normalize, own_chat_ok  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
@@ -49,6 +50,230 @@ class AgentRequestTest(unittest.TestCase):
         self.assertIsNone(agent_request("/agents 列表"))
         self.assertIsNone(agent_request("你好 /agent 在中间"))
         self.assertIsNone(agent_request(""))
+
+
+class CommandThreadConfigTest(unittest.TestCase):
+    def test_empty_and_non_array_values_disable_custom_commands(self):
+        for value in (None, [], (), "", " \r\n", 7, True, False, {"/work": True}):
+            with self.subTest(value=value):
+                self.assertEqual(normalize_command_threads(value), ())
+
+    def test_commands_are_lowercased_deduplicated_and_sorted_longest_first(self):
+        self.assertEqual(normalize_command_threads((" /OPS ", "/ops-prod", "/OPS-PROD", "/Notes", "/ops")),
+                         ("/ops-prod", "/notes", "/ops"))
+        self.assertEqual(normalize_command_threads("/work, /OPS，/notes\r/ops-prod\n/WORK"),
+                         ("/ops-prod", "/notes", "/work", "/ops"))
+
+    def test_only_ascii_command_words_within_the_length_limit_are_accepted(self):
+        longest = "/a" + "1" * 31
+        values = [None, 7, True, {}, "work", "//work", "／work", "/.work", "/work.space", "/work now", "/work:",
+                  "/K", "/备注", longest + "2", longest, "/ops_2", "/9"]
+        self.assertEqual(normalize_command_threads(values), (longest, "/ops_2", "/9"))
+
+    def test_reserved_commands_and_current_trigger_are_filtered_before_the_limit(self):
+        commands = ["/work-%02d" % index for index in range(21)]
+        values = ["/AGENT", "/HELP", "/new", "/main", "/stop", "/status", "/OPS", commands[0].upper()] + commands
+        self.assertEqual(normalize_command_threads(values, agent_prefix=" /ops "), tuple(commands[:20]))
+        self.assertEqual(normalize_command_threads(["/agent", "/work"]), ("/work",))
+
+    def test_non_ascii_agent_prefix_does_not_reserve_ascii_command(self):
+        self.assertEqual(normalize_command_threads(["/k"], agent_prefix="/K"), ("/k",))
+
+
+class CommandThreadTest(unittest.TestCase):
+    def initialize(self, config=None):
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        self.backend = FixtureBackend()
+        self.hub = ChannelHub()
+        self.plugin = Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: self.backend)
+        self.plugin.peer = self.hub
+        self.plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": fixture.name},
+                                "config": {"agent_command_threads": ["/WORK", "/ops", "/ops-prod"], **(config or {})}})
+        self.c = self.plugin.connector
+        self.addCleanup(self.c.close)
+        self.assertTrue(self.c._ready.wait(2))
+        self.plugin.handle("connector.login.step", {})
+        self.assertEqual(self.plugin.handle("connector.login.step", {"step": "scan"})["step"], "scan")
+        self.assertTrue(self.plugin.handle("connector.login.step", {"step": "scan"})["done"])
+
+    def receive(self, request):
+        received_count = len(self.hub.received)
+        self.hub.got.clear()
+        self.c._on_live(request)
+        self.assertTrue(self.hub.got.wait(2), "nothing was handed to the hub")
+        self.assertEqual(len(self.hub.received), received_count + 1)
+        received = self.hub.received[-1]
+        self.assertEqual(received["contribution"], "larkx")
+        self.assertEqual(received["message"]["id"], request["id"])
+        return received["message"]
+
+    def assert_route(self, received, chat, thread="cmd:work"):
+        self.assertEqual(received["thread"], thread)
+        self.assertEqual(received["chat_id"], chat)
+        self.assertNotIn("chat_kind", received)
+        self.assertNotIn("topic_id", received)
+
+    def test_text_delimiters_empty_requests_and_longest_command(self):
+        self.initialize()
+        cases = (
+            (" 　/WoRk　review", "review", "cmd:work"),
+            ("/work: review", "review", "cmd:work"),
+            ("/work：review", "review", "cmd:work"),
+            ("/work\nreview", "review", "cmd:work"),
+            ("/work", AGENT_EMPTY % "/work", "cmd:work"),
+            ("/work:", AGENT_EMPTY % "/work", "cmd:work"),
+            ("/work   ", AGENT_EMPTY % "/work", "cmd:work"),
+            ("/OPS-PROD review", "review", "cmd:ops-prod"),
+            ("/ops review", "review", "cmd:ops"),
+            ("/work /new", "/new", "cmd:work"),
+        )
+        for index, (text, expected, thread) in enumerate(cases, 1):
+            with self.subTest(text=text):
+                received = self.receive(message("request-%d" % index, "direct", index, sender=ME, text=text))
+                self.assert_route(received, "direct", thread)
+                self.assertEqual(received["text"], expected)
+                self.assertIn("这条 /%s 写在" % thread.removeprefix("cmd:"), received["forward"])
+
+    def test_invalid_boundaries_full_width_slash_and_answer_suffix_do_not_dispatch(self):
+        self.initialize()
+        for index, text in enumerate(("/worker review", "／work review", "/ops-production review",
+                                      "review /work", "/work review\n\n" + AGENT_SUFFIX + " \n"), 1):
+            with self.subTest(text=text):
+                request = message("request-%d" % index, "direct", index, sender=ME, text=text)
+                self.assertIsNone(self.c._agent_request(request, ME))
+                self.c._on_live(request)
+        self.assertEqual(self.hub.received, [])
+        self.assertEqual(self.backend.reactions, [])
+
+    def test_work_command_with_custom_reply_suffix_does_not_dispatch(self):
+        suffix = "— AI 代答"
+        self.initialize({"agent_reply_suffix": suffix})
+        request = message("reply", "direct", 1, sender=ME, text="/work review\n\n" + suffix)
+        self.assertIsNone(self.c._agent_request(request, ME))
+        self.c._on_live(request)
+        self.assertEqual(self.hub.received, [])
+        self.assertEqual(self.backend.reactions, [])
+
+    def test_a_32_character_command_name_routes_at_the_schema_limit(self):
+        command = "/work-" + "1" * 27
+        self.initialize({"agent_command_threads": [command]})
+        received = self.receive(message("request", "direct", 1, sender=ME, text=command + " review"))
+        self.assert_route(received, "direct", "cmd:" + command[1:])
+        self.assertEqual(received["text"], "review")
+
+    def test_post_accepts_titles_blank_lines_and_images(self):
+        self.initialize()
+        cases = (
+            ("[富文本] Summary\n/work review", "review", []),
+            ("[富文本]\n/work review", "review", []),
+            ("[富文本] \n\n\n /work review", "review", []),
+            ("/work review", "review", []),
+            ("[富文本] Summary\n/work\n[图片]", "[图片]", [{"kind": "image", "key": "inline"}]),
+        )
+        for index, (text, expected, media) in enumerate(cases, 1):
+            with self.subTest(text=text):
+                received = self.receive(message("post-%d" % index, "direct", index, sender=ME, msg_type="POST",
+                                                text=text, media=media))
+                self.assert_route(received, "direct")
+                self.assertEqual(received["text"], expected)
+                if media:
+                    self.assertEqual(received["images"], [{"mime": "image/png", "data": "iVBORw0KGgo="}])
+                else:
+                    self.assertNotIn("images", received)
+
+    def test_prefix_and_self_mention_priority(self):
+        self.initialize()
+        cases = (
+            ("/agent /work review", "/work review", "direct:request-1", "/agent"),
+            ("@自己 /work review", "/work review", "direct:request-2", "/agent"),
+            ("/work review @自己", "review @自己", "cmd:work", "/work"),
+        )
+        for index, (text, expected, thread, trigger) in enumerate(cases, 1):
+            with self.subTest(text=text):
+                request = message("request-%d" % index, "direct", index, sender=ME, text=text)
+                if "@自己" in text:
+                    start = text.index("@自己")
+                    request["mentions"] = [{"id": ME, "start": start, "end": start + len("@自己"), "label": "@自己"}]
+                received = self.receive(request)
+                self.assertEqual((received["text"], received["thread"]), (expected, thread))
+                self.assertIn("这条 %s 写在" % trigger, received["forward"])
+
+    def test_configured_trigger_is_reserved_and_uses_ordinary_routing(self):
+        self.initialize({"agent_prefix": "/OPS"})
+        self.assertEqual(self.c.command_threads, ("/ops-prod", "/work"))
+        received = self.receive(message("request", "direct", 1, sender=ME, text="/ops review"))
+        self.assertEqual((received["text"], received["thread"], received["chat_kind"]),
+                         ("review", "direct:request", "direct"))
+
+    def test_enabled_hook_claims_the_same_command(self):
+        self.initialize({"command_hooks": ["/work"], "command_hook_url": "https://example.com/hooks"})
+        request = message("hook", "direct", 1, sender=ME, text="/work review")
+        with mock.patch.object(self.c.hooks, "dispatch") as dispatch:
+            self.c._on_live(request)
+        dispatch.assert_called_once()
+        self.assertEqual(dispatch.call_args.args[0]["command"], "/work")
+        self.assertEqual(self.hub.received, [])
+        with self.assertRaises(RpcError) as raised:
+            self.plugin.handle("channel.send", {"ref": "hook-ref", "reply_to": "hook", "text": "Done"})
+        self.assertEqual(raised.exception.code, "cannot_send")
+        self.assertEqual(self.backend.sent, [])
+
+    def test_disabled_hook_allows_the_same_command_to_reach_the_assistant(self):
+        self.initialize({"command_hooks": ["/work"]})
+        self.assertFalse(self.c.hooks.enabled)
+        received = self.receive(message("request", "direct", 1, sender=ME, text="/work review"))
+        self.assert_route(received, "direct")
+
+    def test_empty_configuration_leaves_custom_commands_disabled(self):
+        self.initialize({"agent_command_threads": []})
+        self.assertEqual(self.c.command_threads, ())
+        self.c._on_live(message("request", "direct", 1, sender=ME, text="/work review"))
+        self.assertEqual(self.hub.received, [])
+        self.assertEqual(self.backend.reactions, [])
+
+    def test_custom_thread_survives_disabling_group_topics(self):
+        self.initialize({"agent_group_topics": False})
+        self.assertFalse(self.c.topics)
+        request = message("request", "group", -1, kind="group", sender=ME, text="/work review",
+                          root="topic-root", in_topic=True)
+        request["topic_id"] = "topic-root"
+        self.assert_route(self.receive(request), "group")
+
+    def test_initialize_receive_and_send_in_direct_group_and_topic_chats(self):
+        self.initialize()
+        cases = (
+            ("direct", "dm", "direct-request", "", 1),
+            ("group", "group", "group-request", "", 1),
+            ("group", "group", "topic-request", "topic-root", -1),
+            ("direct", "dm", "direct-topic-request", "direct-topic-root", -1),
+        )
+        for index, (chat, kind, request_id, root, position) in enumerate(cases, 1):
+            with self.subTest(request=request_id):
+                request = message(request_id, chat, position, kind=kind, sender=ME, text="/work review",
+                                  root=root, in_topic=bool(root))
+                if root:
+                    request["topic_id"] = root
+                received = self.receive(request)
+                self.assert_route(received, chat)
+                if root:
+                    self.assertIn("chat_id=%s" % chat, received["forward"])
+                    self.assertIn("topic_id=%s" % root, received["forward"])
+                    self.assertIn("这条 /work 写在", received["forward"])
+                self.assertEqual(received["text"], "review")
+                self.assertEqual(self.backend.reactions[-1:], [("+", request_id, "OnIt")])
+                reply = {"contribution": "larkx", "ref": request_id + "-ref", "reply_to": request_id,
+                         "kind": "answer", "text": "Done"}
+                expected = {"message_id": "m_sent_%d" % index}
+                with mock.patch.object(self.backend, "send", wraps=self.backend.send) as send:
+                    self.assertEqual(self.plugin.handle("channel.send", reply), expected)
+                    self.assertEqual(self.plugin.handle("channel.send", reply), expected)
+                send.assert_called_once()
+                self.assertIs(send.call_args.kwargs.get("reply_in_thread", True), True)
+                self.assertEqual(self.backend.sent[-1], (chat, "Done\n\n" + AGENT_SUFFIX, root or request_id))
+                self.assertEqual(len(self.backend.sent), index)
+                self.assertEqual(self.backend.reactions[-3:],
+                                 [("+", request_id, "OnIt"), ("-", request_id, "OnIt"), ("+", request_id, "DONE")])
 
 
 class AgentTest(unittest.TestCase):
@@ -389,6 +614,60 @@ class AgentTopicTest(unittest.TestCase):
         self.assertNotIn("topic_id", got)
         self.assertEqual(got["thread"], "c_dm:m1")
 
+    def test_direct_chat_topic_reply_names_its_topic_and_quotes_do_not(self):
+        # In a direct chat's topic: topic_id names the topic (per_chat_and_topic gives it its own conversation).
+        self.c._on_live(message("m2", "c_dm", -1, kind="dm", sender=ME, text="/agent 话题里追问", root="m1", in_topic=True))
+        got = self.handed()["message"]
+        self.assertEqual((got["chat_id"], got["chat_kind"], got["topic_id"], got["thread"]), ("c_dm", "direct", "m1", "c_dm:m1"))
+
+        # A main-stream quote is not a topic: it stays with the direct chat's conversation.
+        self.hub.got.clear()
+        self.c._on_live(message("m3", "c_dm", 3, kind="dm", sender=ME, text="/agent 引用追问", root="m1", in_topic=False))
+        got = self.handed()["message"]
+        self.assertEqual((got["chat_id"], got["chat_kind"]), ("c_dm", "direct"))
+        self.assertNotIn("topic_id", got)
+
+        # agent_group_topics off: no topic for a direct chat either.
+        self.c.topics = False
+        self.hub.got.clear()
+        self.c._on_live(message("m4", "c_dm", -2, kind="dm", sender=ME, text="/agent 关掉后", root="m1", in_topic=True))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_kind"], "direct")
+        self.assertNotIn("topic_id", got)
+
+    def test_topic_request_context_carries_chat_ids_topic_root_and_earlier_topic_replies(self):
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
+        self.backend.members["g1"] = [{"id": "7001", "name": "小明", "real_name": "小明", "kind": "user"}]
+        self.c._on_live(message("r1", "g1", 1, kind="group", sender="u_a", text="周五要发布吗"))
+        self.c._on_live(message("x1", "g1", 2, kind="group", sender="u_b", text="主聊天里别的事"))
+        self.c._on_live(message("t1", "g1", -1, kind="group", sender="u_b", text="还差回归测试", root="r1", in_topic=True))
+        self.c._on_live(message("y1", "g2", 1, kind="group", sender="u_b", text="别的群的话题回复", root="r1", in_topic=True))
+        self.c._on_live(message("t2", "g1", -1, kind="group", sender=ME, text="/agent 帮我总结这个话题", root="r1", in_topic=True))
+        got = self.handed()["message"]
+        self.assertEqual((got["chat_id"], got["chat_kind"], got["topic_id"]), ("g1", "topic", "r1"))
+        forward = got["forward"]
+        self.assertIn("项目群", forward)
+        self.assertIn("chat_id=g1 chat_kind=topic", forward)
+        self.assertIn("topic_id=r1", forward)
+        self.assertIn("小明[成员](id=7001)", forward)
+        self.assertIn("话题根消息：", forward)
+        self.assertIn("周五要发布吗", forward)
+        self.assertIn("还差回归测试", forward)
+        self.assertNotIn("主聊天里别的事", forward)
+        self.assertNotIn("别的群的话题回复", forward)
+        self.assertNotIn("帮我总结这个话题", forward)
+
+    def test_direct_chat_context_names_the_other_person_and_chat_id(self):
+        self.backend.chats["c_dm"] = {"name": "小明", "last_position": 0}
+        self.c._on_live(message("d1", "c_dm", 1, kind="dm", sender="u_a", text="明天开会吗"))
+        self.c._on_live(message("d2", "c_dm", 2, kind="dm", sender=ME, text="/agent 帮我回一下"))
+        got = self.handed()["message"]
+        forward = got["forward"]
+        self.assertIn("私聊对象：小明", forward)
+        self.assertIn("chat_id=c_dm chat_kind=direct", forward)
+        self.assertNotIn("topic_id", forward)
+        self.assertIn("明天开会吗", forward)
+
     def test_regular_group_emits_group_routing_and_keeps_legacy_thread(self):
         self.c._on_live(message("m1", "g_reg", 1, kind="group", sender=ME, text="/agent 群里普通消息"))
         got = self.handed()["message"]
@@ -474,6 +753,7 @@ class AgentTopicTest(unittest.TestCase):
                 "region",
                 "triage_rules",
                 "agent_prefix",
+                "agent_command_threads",
                 "inbox_triage_chats",
                 "agent_reply_suffix",
                 "agent_mention",
@@ -507,6 +787,12 @@ class AgentTopicTest(unittest.TestCase):
         self.assertEqual(props["region"]["default"], "feishu")
         self.assertEqual(props["triage_rules"]["default"], "")
         self.assertEqual(props["agent_prefix"]["default"], AGENT_PREFIX)
+        command_threads = props["agent_command_threads"]
+        self.assertEqual(command_threads["type"], "array")
+        self.assertEqual(command_threads["items"], {"type": "string", "pattern": "^/[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"})
+        self.assertEqual(command_threads["maxItems"], 20)
+        self.assertIs(command_threads["uniqueItems"], True)
+        self.assertEqual(command_threads["default"], [])
         self.assertEqual(props["inbox_triage_chats"]["default"], [])
         self.assertEqual(props["agent_reply_suffix"]["default"], AGENT_SUFFIX)
         self.assertIs(props["agent_mention"]["default"], True)
@@ -682,7 +968,7 @@ class AgentSuffixTest(unittest.TestCase):
         got = {}
 
         class Recorder:
-            def __init__(self, backend, store, hub, rules="", suffix="", prefix=""):
+            def __init__(self, backend, store, hub, rules="", suffix="", prefix="", command_threads=()):
                 got.update(rules=rules, suffix=suffix, prefix=prefix)
 
             def start(self):
@@ -1009,8 +1295,7 @@ class AgentReplyInThreadTest(unittest.TestCase):
         self.assertEqual(followup["topic_id"], "")
         self.c._on_live(followup)
         got = self.handed()["message"]
-        self.assertEqual((got["id"], got["chat_kind"]), ("dm_followup", "direct"))
-        self.assertNotIn("topic_id", got)
+        self.assertEqual((got["id"], got["chat_kind"], got["topic_id"]), ("dm_followup", "direct", "dm_root"))
         # The answer goes under the topic's root, never under the follow-up itself (Feishu rejects a topic opened
         # under a message that is already inside one), whatever the reply settings are.
         for threading_enabled in (True, False):

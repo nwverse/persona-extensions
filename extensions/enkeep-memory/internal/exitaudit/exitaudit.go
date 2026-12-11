@@ -64,6 +64,12 @@ type Input struct {
 	// exported overview exit IDs) to their backing curated entry IDs so
 	// correction log and regression checks recognize carrier-keyed events.
 	CarrierGroups map[string][]string
+	// CarrierAliases maps active carrier or entry group IDs to predecessor
+	// aliases resolved from merge and exit-class transition chains.
+	CarrierAliases map[string][]settle.CorrectionAlias
+	// CarrierTransitions describes inactive, transitioned, or broken-chain
+	// correction-log group IDs resolved through the shared carrier resolver.
+	CarrierTransitions map[string]CarrierTransition
 	// Base carries the context shared by every reading (known projects,
 	// main space names). Its ID, Seed and Corrections are filled per entry;
 	// whether an entry is a fact about the user is read from the entry.
@@ -253,20 +259,48 @@ type PerTurn struct {
 // Hard check names, in report order. A report passes only when every one
 // of them is zero.
 const (
-	CheckUnchecked         = "lines_unchecked"
-	CheckNothingChecked    = "no_line_checked"
-	CheckMismatch          = "applicability_mismatch"
-	CheckDangling          = "dangling_reference"
-	CheckExpired           = "expired"
-	CheckConditionDropped  = "condition_dropped"
-	CheckLogUnreadable     = "log_unreadable"
-	CheckGroupMissing      = "correction_group_missing"
-	CheckRegression        = "correction_regression"
-	CheckUnverifiable      = "correction_unverifiable"
-	CheckWireFoldViolation = "wire_fold_violation"
-	CheckWireNotEvaluated  = "wire_not_evaluated"
-	CheckBudgetSkipped     = "per_turn_budget_skipped"
+	CheckUnchecked          = "lines_unchecked"
+	CheckNothingChecked     = "no_line_checked"
+	CheckMismatch           = "applicability_mismatch"
+	CheckDangling           = "dangling_reference"
+	CheckExpired            = "expired"
+	CheckConditionDropped   = "condition_dropped"
+	CheckLogUnreadable      = "log_unreadable"
+	CheckGroupMissing       = "correction_group_missing"
+	CheckRegression         = "correction_regression"
+	CheckUnverifiable       = "correction_unverifiable"
+	CheckWireFoldViolation  = "wire_fold_violation"
+	CheckWireNotEvaluated   = "wire_not_evaluated"
+	CheckBudgetSkipped      = "per_turn_budget_skipped"
+	CheckCarrierChainBroken = "carrier_chain_broken"
+	CheckCorrectionOrphaned = "correction_orphaned"
 )
+
+// CarrierTransition describes the resolved inactive or transitioned state of a
+// correction-log group ID that no longer maps to a live entry or active carrier
+// under its original ID.
+type CarrierTransition struct {
+	// Reason is the mutually exclusive transition or inactivation reason.
+	Reason string
+	// Successor is the active successor group ID when a merge or 1-to-1
+	// exit-class/category transition resolved to an active target, or "".
+	Successor string
+	// OrigBacking lists the original carrier or entry's backing entry IDs,
+	// used to detect orphaned active user exclusions whose backing overlaps an
+	// active carrier without a merge link.
+	OrigBacking []string
+	// ChainBroken is true when resolving the merge chain hit a cycle or the
+	// hop limit. Broken chains always fail CheckCarrierChainBroken and never
+	// produce aliases.
+	ChainBroken bool
+	// HasMergeHop is true when at least one hop in the transition chain was a
+	// merge (many-to-one semantics: only user-grade exclusions/revokes follow).
+	HasMergeHop bool
+	// OtherMergedSources counts other merged predecessors or additional backing
+	// entries on Successor besides this transitioned group, used to mark
+	// potential over-exclusion on re-import candidates.
+	OtherMergedSources int
+}
 
 // Report is the audit's result.
 type Report struct {
@@ -392,6 +426,8 @@ func Run(in Input) Report {
 	}
 	counts[CheckLogUnreadable] = len(rep.Log.Unreadable)
 	counts[CheckGroupMissing] = len(rep.Log.MissingGroups)
+	counts[CheckCarrierChainBroken] = len(rep.Log.BrokenCarrierChains)
+	counts[CheckCorrectionOrphaned] = len(rep.Log.OrphanedCorrections)
 	counts[CheckRegression] = len(rep.Regression.Violations)
 	counts[CheckUnverifiable] = len(rep.Regression.Unverifiable)
 	if wireNotEvaluated {
@@ -414,7 +450,7 @@ func Run(in Input) Report {
 		}
 	}
 	rep.Failures = make([]Failure, 0)
-	for _, c := range []string{CheckUnchecked, CheckNothingChecked, CheckMismatch, CheckDangling, CheckExpired, CheckConditionDropped, CheckLogUnreadable, CheckGroupMissing, CheckRegression, CheckUnverifiable, CheckWireFoldViolation, CheckWireNotEvaluated, CheckBudgetSkipped} {
+	for _, c := range []string{CheckUnchecked, CheckNothingChecked, CheckMismatch, CheckDangling, CheckExpired, CheckConditionDropped, CheckLogUnreadable, CheckGroupMissing, CheckRegression, CheckUnverifiable, CheckWireFoldViolation, CheckWireNotEvaluated, CheckBudgetSkipped, CheckCarrierChainBroken, CheckCorrectionOrphaned} {
 		if n := counts[c]; n > 0 {
 			rep.Failures = append(rep.Failures, Failure{Check: c, Count: n})
 		}
@@ -518,20 +554,26 @@ func (a *auditor) live(id string) *entry.Entry {
 	return e
 }
 
-// corrections are the entry's group corrections with their grade, as the
-// selection orders them. When claims_read is on, the pre-built O(1) index
-// preserves log order and exact grade identically to SelectClaimsCorrections;
-// otherwise the legacy selector runs.
+// corrections are the entry's group corrections with their grade, selected
+// through the shared alias-aware index selector. When claims_read is on, log
+// order is preserved directly for two-grade claims reading; otherwise reading
+// events are ordered ahead of user events for legacy ApplicabilityFromEntry
+// replay while still honoring any resolved CarrierAliases.
 func (a *auditor) corrections(id string) []settle.ClaimsCorrection {
-	if a.useClaims {
-		return a.corrIdx.Select(id, a.in.GroupOf)
+	sel := a.corrIdx.SelectWithAliases(id, a.in.GroupOf, a.in.CarrierAliases)
+	if a.useClaims || len(sel) == 0 {
+		return sel
 	}
-	sel, _ := settle.SelectApplicabilityCorrections(a.in.Log, id, a.in.GroupOf)
-	out := make([]settle.ClaimsCorrection, 0, len(sel))
+	reading := make([]settle.ClaimsCorrection, 0, len(sel))
+	user := make([]settle.ClaimsCorrection, 0, len(sel))
 	for _, c := range sel {
-		out = append(out, settle.ClaimsCorrection{Event: c, Reading: !c.DirectUser})
+		if c.Reading {
+			reading = append(reading, c)
+		} else {
+			user = append(user, c)
+		}
 	}
-	return out
+	return append(reading, user...)
 }
 
 // reading reads one entry with its group corrections: persisted e.Claims when

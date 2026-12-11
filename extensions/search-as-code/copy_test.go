@@ -193,7 +193,7 @@ func TestManifestSpeaksPlainChinese(t *testing.T) {
 	if m.Name != pageTitle {
 		t.Errorf("name %q, want %q", m.Name, pageTitle)
 	}
-	keys := []string{"machines", "session_dirs", "cold_text_dirs", "repo_dirs", "default_scope"}
+	keys := []string{"machines", "session_dirs", "cold_text_dirs", "repo_dirs", "default_scope", "semantic", "embedding_url", "embedding_model"}
 	if len(m.Configuration.Properties) != len(keys) {
 		t.Errorf("settings %v, want %v", m.Configuration.Properties, keys)
 	}
@@ -206,7 +206,7 @@ func TestManifestSpeaksPlainChinese(t *testing.T) {
 		findJargon(t, k, p.Title+"\n"+p.Description+"\n"+p.Confirm)
 		for _, o := range p.OneOf {
 			findJargon(t, k+" "+o.Const, o.Title)
-			if o.Title != scopeLabels[o.Const] && !strings.HasPrefix(o.Title, scopeLabels[o.Const]) {
+			if k == "default_scope" && o.Title != scopeLabels[o.Const] && !strings.HasPrefix(o.Title, scopeLabels[o.Const]) {
 				t.Errorf("%s option %s %q does not match the page's %q", k, o.Const, o.Title, scopeLabels[o.Const])
 			}
 		}

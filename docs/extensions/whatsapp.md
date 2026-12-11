@@ -42,7 +42,7 @@ Read-only tools (available directly to the assistant and through the `catalog` c
 | --- | --- |
 | `whatsapp_list_chats` | List synced private chats and groups (newest first) with canonical JID, unread/mention counts, mute/archive flags, and last message preview. |
 | `whatsapp_read_messages` | Paginate one chat's messages oldest-first (`before`, `since`, `until`); never marks messages read. |
-| `whatsapp_search_messages` | Full-text search across all chats or one chat in the local SQLite index. |
+| `whatsapp_search_messages` | Full-text search of message text and sender names across all chats or one chat in the local SQLite index; also matches chats by chat name and linked contact names (saved, push, business name, phone number) in `matched_chats`. Each result chat reports `local_messages`; chats with at most 5 local messages are flagged `may_need_backfill` with a `backfill_hint` pointing to `whatsapp_history_backfill`. |
 | `whatsapp_get_message` | Fetch one message by chat and message id. |
 | `whatsapp_list_contacts` | List or filter synced contacts with normalized phone JIDs, mapped LIDs, push names, and saved names. |
 | `whatsapp_history_backfill` | Request older history for one chat from the user's primary phone into the local index only. |

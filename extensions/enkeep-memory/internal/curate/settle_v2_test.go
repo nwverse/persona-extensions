@@ -121,14 +121,14 @@ func TestResolveEntrySlot(t *testing.T) {
 	}
 
 	// Text/type alias fallback maps a text-only transition seed to the core slot.
-	w0 := &entry.Entry{
+	transitionSeed := &entry.Entry{
 		ID: "e-w0-text", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
 		Type: "fact", Text: "合成种子过渡条目：本人职级按公司口径为 synth-level-n",
 		Flags: []string{"seed:enkeep/w0", "portrait_dim:identity_stage"},
 		Seed:  &entry.SeedInfo{ID: "w0", Kind: "fact"},
 	}
-	res4, ok := ResolveEntrySlot(w0)
+	res4, ok := ResolveEntrySlot(transitionSeed)
 	if !ok || res4.Slot != "self|career.level" || !res4.Core {
 		t.Fatalf("transition seed alias resolution wrong: ok=%v res=%+v", ok, res4)
 	}
@@ -299,7 +299,7 @@ func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
 
-	w0 := &entry.Entry{
+	transitionSeed := &entry.Entry{
 		ID: "e-suite-a-w0-seed", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed, MemoryClass: entry.ClassCoreProfile,
 		Type: "fact", Text: "合成种子过渡职级条目", Subject: "self", Predicate: "career.level", Target: "synth-level-n",
@@ -316,7 +316,7 @@ func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 	reg.Vt = &entry.ValidTime{F: "2026-12-02", P: entry.VTPrecDay, B: entry.VTBasisStated}
 	oldWrong := wp14LevelEntry("e-suite-a-old-wrong", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/synth-oldwrong", "2026-10-01", 1, entry.WhoSelf, "user", nil))
-	for _, e := range []*entry.Entry{w0, reg, oldWrong} {
+	for _, e := range []*entry.Entry{transitionSeed, reg, oldWrong} {
 		c.St.PutNewEntry(e)
 	}
 	run := wp14Run()
@@ -346,18 +346,18 @@ func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 		t.Fatalf("regular current entry status = %s want stable", gotReg.Status)
 	}
 	// The transition seed is retired at the as-of day while remaining in state.
-	gotW0 := c.St.S.Entries[w0.ID]
-	if gotW0 == nil {
+	gotTransitionSeed := c.St.S.Entries[transitionSeed.ID]
+	if gotTransitionSeed == nil {
 		t.Fatal("transition seed must be retained, not deleted")
 	}
-	if gotW0.ValidTo != "2026-12-05" || gotW0.Status != entry.Retired {
-		t.Fatalf("transition seed not retired at as-of: validTo=%q status=%s", gotW0.ValidTo, gotW0.Status)
+	if gotTransitionSeed.ValidTo != "2026-12-05" || gotTransitionSeed.Status != entry.Retired {
+		t.Fatalf("transition seed not retired at as-of: validTo=%q status=%s", gotTransitionSeed.ValidTo, gotTransitionSeed.Status)
 	}
-	if !slices.Contains(gotW0.Flags, flagSettleV2W0Retired) {
-		t.Fatalf("transition seed missing retirement flag: %v", gotW0.Flags)
+	if !slices.Contains(gotTransitionSeed.Flags, flagSettleV2TransitionSeedRetired) {
+		t.Fatalf("transition seed missing retirement flag: %v", gotTransitionSeed.Flags)
 	}
 	if run.Counts["settle_v2_w0_seed_retired"] != 1 || run.Counts["settle_v2_applied_closed"] != 1 {
-		t.Fatalf("on telemetry wrong: w0=%d closed=%d counts=%v",
+		t.Fatalf("on telemetry wrong: transition seeds=%d closed=%d counts=%v",
 			run.Counts["settle_v2_w0_seed_retired"], run.Counts["settle_v2_applied_closed"], run.Counts)
 	}
 
@@ -369,7 +369,7 @@ func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	if re := reopened.S.Entries[w0.ID]; re == nil || re.Status != entry.Retired || re.ValidTo != "2026-12-05" {
+	if re := reopened.S.Entries[transitionSeed.ID]; re == nil || re.Status != entry.Retired || re.ValidTo != "2026-12-05" {
 		t.Fatalf("transition seed retirement did not persist: %+v", re)
 	}
 	if re := reopened.S.Entries[oldWrong.ID]; re == nil || re.Status != entry.Retired || re.ValidTo != "2026-12-01" {
@@ -381,7 +381,7 @@ func TestOnAppliesDecisionAndRetiresSeed(t *testing.T) {
 func TestOnRetainsSeedWithoutRegularEvidence(t *testing.T) {
 	c, _ := newCurator(t, nil, "review")
 	c.Cfg.SettleV2 = SettleV2On
-	w0 := &entry.Entry{
+	transitionSeed := &entry.Entry{
 		ID: "e-suite-a-w0-alone", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
 		Subject: "self", Predicate: "career.level", Target: "synth-level-n",
@@ -389,12 +389,12 @@ func TestOnRetainsSeedWithoutRegularEvidence(t *testing.T) {
 		Evidence: []entry.Evidence{wp14Evidence("seed", "seed/enkeep/w0-alone", "2026-12-01", 0, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Authority = entry.AuthUserConfirmedSeed })},
 	}
-	c.St.PutNewEntry(w0)
+	c.St.PutNewEntry(transitionSeed)
 	run := wp14Run()
 	if _, err := c.RunSettleV2("2026-12-05", run); err != nil {
 		t.Fatal(err)
 	}
-	got := c.St.S.Entries[w0.ID]
+	got := c.St.S.Entries[transitionSeed.ID]
 	if got.Status == entry.Retired || got.ValidTo != "" {
 		t.Fatalf("transition seed without regular support must be retained: status=%s validTo=%q", got.Status, got.ValidTo)
 	}
@@ -841,7 +841,7 @@ func TestClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	c.Cfg.SettleV2 = SettleV2On
 	oldWrong := wp14LevelEntry("e-suite-b-day-old", "synth-level-m", entry.Stable, "",
 		wp14Evidence(entry.SrcChat, "chats/suite-b-day-old", "2026-10-01", 1, entry.WhoSelf, "user", nil))
-	w0 := &entry.Entry{
+	transitionSeed := &entry.Entry{
 		ID: "e-suite-b-day-w0", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed, MemoryClass: entry.ClassCoreProfile,
 		Type: "fact", Text: "合成过渡种子职级", Subject: "self", Predicate: "career.level", Target: "synth-level-n",
@@ -856,7 +856,7 @@ func TestClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 		wp14Evidence(entry.SrcChat, "chats/suite-b-day-reg", "2026-12-02", 1, entry.WhoSelf, "user",
 			func(ev *entry.Evidence) { ev.Chg = true }))
 	reg.Vt = &entry.ValidTime{F: "2026-12-02", P: entry.VTPrecDay, B: entry.VTBasisStated}
-	for _, e := range []*entry.Entry{oldWrong, w0, reg} {
+	for _, e := range []*entry.Entry{oldWrong, transitionSeed, reg} {
 		c.St.PutNewEntry(e)
 	}
 
@@ -865,19 +865,19 @@ func TestClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep1.Totals.AppliedClosed != 1 || rep1.Totals.W0Retired != 1 {
+	if rep1.Totals.AppliedClosed != 1 || rep1.Totals.TransitionSeedsRetired != 1 {
 		t.Fatalf("day1 totals wrong: %+v", rep1.Totals)
 	}
 	gotOld := c.St.S.Entries[oldWrong.ID]
 	if gotOld.Vt == nil || gotOld.Vt.T != "2026-12-01" {
 		t.Fatalf("old closure must sync Vt.T=2026-12-01, got Vt=%+v", gotOld.Vt)
 	}
-	gotW0 := c.St.S.Entries[w0.ID]
-	if gotW0.Vt == nil || gotW0.Vt.T != "2026-12-05" {
-		t.Fatalf("transition seed retirement must sync Vt.T=2026-12-05, got Vt=%+v", gotW0.Vt)
+	gotTransitionSeed := c.St.S.Entries[transitionSeed.ID]
+	if gotTransitionSeed.Vt == nil || gotTransitionSeed.Vt.T != "2026-12-05" {
+		t.Fatalf("transition seed retirement must sync Vt.T=2026-12-05, got Vt=%+v", gotTransitionSeed.Vt)
 	}
-	if gotW0.Status != entry.Retired || !slices.Contains(gotW0.Flags, flagSettleV2W0Retired) {
-		t.Fatalf("transition seed not retired/flagged: status=%s flags=%v", gotW0.Status, gotW0.Flags)
+	if gotTransitionSeed.Status != entry.Retired || !slices.Contains(gotTransitionSeed.Flags, flagSettleV2TransitionSeedRetired) {
+		t.Fatalf("transition seed not retired/flagged: status=%s flags=%v", gotTransitionSeed.Status, gotTransitionSeed.Flags)
 	}
 	if gotReg := c.St.S.Entries[reg.ID]; gotReg.Status != entry.Stable {
 		t.Fatalf("regular current should be stable after day1: %s", gotReg.Status)
@@ -892,13 +892,13 @@ func TestClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
 	if rep2.Totals.Slots != 1 || rep2.Totals.Records != 1 {
 		t.Fatalf("day2 should settle only the live regular entry: %+v", rep2.Totals)
 	}
-	if rep2.Totals.Closed != 0 || rep2.Totals.AppliedClosed != 0 || rep2.Totals.W0Retired != 0 {
+	if rep2.Totals.Closed != 0 || rep2.Totals.AppliedClosed != 0 || rep2.Totals.TransitionSeedsRetired != 0 {
 		t.Fatalf("day2 must not re-close anything: %+v", rep2.Totals)
 	}
 	if got := c.St.S.Entries[oldWrong.ID]; got.Status != entry.Retired || got.Vt.T != "2026-12-01" {
 		t.Fatalf("old entry oscillated: status=%s vt=%+v", got.Status, got.Vt)
 	}
-	if got := c.St.S.Entries[w0.ID]; got.Status != entry.Retired || got.Vt.T != "2026-12-05" {
+	if got := c.St.S.Entries[transitionSeed.ID]; got.Status != entry.Retired || got.Vt.T != "2026-12-05" {
 		t.Fatalf("transition seed oscillated: status=%s vt=%+v", got.Status, got.Vt)
 	}
 	if got := c.St.S.Entries[reg.ID]; got.Status != entry.Stable {

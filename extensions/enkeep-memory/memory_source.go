@@ -161,6 +161,36 @@ type exitTraceCacheKey struct {
 	profile   string // standing profile (legacy | core15 | applicability)
 }
 
+// carrierSnapshots bundles immutable overview and ledger snapshots captured
+// once per request so alias resolution, extras rendering, and atlas inputs all
+// read from the exact same snapshot pair.
+type carrierSnapshots struct {
+	ov  *overview.State
+	led *ledger.State
+}
+
+// carrierAliasCacheKey uses the state generation and entry count rather than
+// the state pointer so equivalent snapshots do not miss. It does not prove that
+// differently filtered substates are interchangeable: page withdrawal passes
+// the complete state explicitly because merged predecessors are absent from
+// its rendering projection.
+type carrierAliasCacheKey struct {
+	gen          uint64
+	stEntriesLen int
+	corrVersion  string
+	led          *ledger.State
+	ledUpdatedAt string
+	ledRulesLen  int
+	ov           *overview.State
+	ovPatterns   int
+	unifiedLine  bool
+}
+
+type carrierAliasResult struct {
+	aliases map[string][]settle.CorrectionAlias
+	fp      string
+}
+
 // sfGroup is a lightweight stdlib-only singleflight coalescer preventing duplicate concurrent cold
 // rebuilds of cachedPersonPortraits and buildExtras without introducing external dependencies.
 type sfCall[V any] struct {
@@ -221,6 +251,12 @@ type memorySourceCache struct {
 	exitValid        bool
 	exitCands        []memsrc.Candidate
 	exitTraces       []entry.ExitTraceItem
+	aliasKey         carrierAliasCacheKey
+	aliasValid       bool
+	aliases          map[string][]settle.CorrectionAlias
+	aliasFP          string
+	aliasBuilds      uint64
+	aliasSF          sfGroup[carrierAliasCacheKey, carrierAliasResult]
 }
 
 func (a *app) invalidateMemoryCaches() {
@@ -242,6 +278,10 @@ func (a *app) invalidateMemoryCaches() {
 	a.memCache.exitValid = false
 	a.memCache.exitCands = nil
 	a.memCache.exitTraces = nil
+	a.memCache.aliasKey = carrierAliasCacheKey{}
+	a.memCache.aliasValid = false
+	a.memCache.aliases = nil
+	a.memCache.aliasFP = ""
 	a.memCacheMu.Unlock()
 	if a.c != nil && a.c.St != nil {
 		a.c.St.LiveDelta().ClearOverlayCache()
@@ -249,9 +289,9 @@ func (a *app) invalidateMemoryCaches() {
 	memsrc.ClearPagePoolCache()
 	// Drop the process-local self-card/atlas freeze dedup cache; the on-disk freeze ledger
 	// and frozen surface remain the durable same-day snapshot.
-	a.w2FreezeMu.Lock()
-	a.w2FreezeCache = nil
-	a.w2FreezeMu.Unlock()
+	a.selfCardFreezeMu.Lock()
+	a.selfCardFreezeCache = nil
+	a.selfCardFreezeMu.Unlock()
 	a.clearWireApplicabilityAudit()
 }
 
@@ -471,17 +511,104 @@ func (a *app) cachedRulebookDedupRules() []memsrc.RulebookRule {
 	return out
 }
 
-func (a *app) buildExtrasKeyWithClaims(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool, preserveCoreProfile bool, gen uint64, claimsIn sharedClaimsInput) (extrasCacheKey, *overview.State, *store.State, *ledger.State, *portrait.Portrait) {
-	ppKey := a.personPortraitsKey(st, gen, asOfDay, claimsIn)
+func (a *app) captureCarrierSnapshots() carrierSnapshots {
+	if a == nil {
+		return carrierSnapshots{}
+	}
 	var ov *overview.State
-	ovLen := 0
 	if a.ov != nil {
 		ov = a.ov.Snapshot()
-		if ov != nil {
-			ovLen = len(ov.Patterns)
-		}
 	}
-	led := a.ledgerSnapshot()
+	return carrierSnapshots{
+		ov:  ov,
+		led: a.ledgerSnapshot(),
+	}
+}
+
+func (a *app) cachedCarrierAliases(st *store.State, memGen uint64, snaps carrierSnapshots, in sharedClaimsInput, unifiedLine bool) (map[string][]settle.CorrectionAlias, string) {
+	if in.Mode != curate.ClaimsReadOn || in.Source == nil || len(in.Corrections) == 0 {
+		return nil, ""
+	}
+	var stLen, ledLen, ovLen int
+	var ledUpdated string
+	if st != nil {
+		stLen = len(st.Entries)
+	}
+	if snaps.led != nil {
+		ledLen = len(snaps.led.Rules)
+		ledUpdated = snaps.led.UpdatedAt
+	}
+	if snaps.ov != nil {
+		ovLen = len(snaps.ov.Patterns)
+	}
+	key := carrierAliasCacheKey{
+		gen:          memGen,
+		stEntriesLen: stLen,
+		corrVersion:  in.CorrectionsVersion,
+		led:          snaps.led,
+		ledUpdatedAt: ledUpdated,
+		ledRulesLen:  ledLen,
+		ov:           snaps.ov,
+		ovPatterns:   ovLen,
+		unifiedLine:  unifiedLine,
+	}
+	checkCache := func() (map[string][]settle.CorrectionAlias, string, bool) {
+		if a == nil {
+			return nil, "", false
+		}
+		a.memCacheMu.RLock()
+		defer a.memCacheMu.RUnlock()
+		if a.memCache.aliasValid && a.memCache.aliasKey == key {
+			return a.memCache.aliases, a.memCache.aliasFP, true
+		}
+		return nil, "", false
+	}
+	if aliases, fp, ok := checkCache(); ok {
+		return aliases, fp
+	}
+	compute := func() carrierAliasResult {
+		if aliases, fp, ok := checkCache(); ok {
+			return carrierAliasResult{aliases: aliases, fp: fp}
+		}
+		ovSt := overview.ExitStateFor(st, unifiedLine)
+		_, aliases := resolveCarrierTransitionsAndAliases(
+			in.Corrections,
+			st,
+			ovSt,
+			offlineExitSources{Overview: snaps.ov, Ledger: snaps.led},
+			in.Source.GroupOf,
+			true,
+		)
+		fp := carrierAliasesFingerprint(aliases)
+		if a != nil {
+			a.memCacheMu.Lock()
+			if a.memCache.gen == memGen {
+				a.memCache.aliasKey = key
+				a.memCache.aliasValid = true
+				a.memCache.aliases = aliases
+				a.memCache.aliasFP = fp
+				a.memCache.aliasBuilds++
+			}
+			a.memCacheMu.Unlock()
+		}
+		return carrierAliasResult{aliases: aliases, fp: fp}
+	}
+	if a != nil {
+		res := a.memCache.aliasSF.Do(key, compute)
+		return res.aliases, res.fp
+	}
+	res := compute()
+	return res.aliases, res.fp
+}
+
+func (a *app) buildExtrasKeyWithSnapshots(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool, preserveCoreProfile bool, gen uint64, claimsIn sharedClaimsInput, snaps carrierSnapshots) (extrasCacheKey, *overview.State, *store.State, *ledger.State, *portrait.Portrait) {
+	ppKey := a.personPortraitsKey(st, gen, asOfDay, claimsIn)
+	ov := snaps.ov
+	ovLen := 0
+	if ov != nil {
+		ovLen = len(ov.Patterns)
+	}
+	led := snaps.led
 	ledLen := 0
 	ledTombLen := 0
 	ledUpdated := ""
@@ -605,8 +732,39 @@ func (a *app) claimsCorrectionLogStatusLine() string {
 // request entry through the single shared buildSharedClaimsInputWithStat
 // constructor also used by offline commands.
 func (a *app) claimsInputForState(st *store.State) sharedClaimsInput {
+	unified := a != nil && a.standingProfile() == memsrc.StandingProfileApplicability
+	return a.claimsInputForStateWithSnapshots(st, a.memCacheGeneration(), a.captureCarrierSnapshots(), unified)
+}
+
+// claimsInputForStateWithSnapshots builds the authoritative claims-reading
+// input using a caller-captured (ov, led) snapshot pair so resolved carrier
+// aliases and downstream extras/atlas rendering always come from the same
+// snapshot. Under off, shadow, or zero transitions, CarrierAliases stays nil
+// and CorrectionsVersion stays byte-identical to main.
+func (a *app) claimsInputForStateWithSnapshots(st *store.State, memGen uint64, snaps carrierSnapshots, unifiedLine bool) sharedClaimsInput {
 	in := buildSharedClaimsInputWithStat(st, a.stateDir(), a.claimsReadMode(), nil, nil, false, a.statCorrectionLog)
 	a.recordClaimsLogHealth(in)
+	if in.Mode == curate.ClaimsReadOn && in.Source != nil && len(in.Corrections) > 0 {
+		aliases, fp := a.cachedCarrierAliases(st, memGen, snaps, in, unifiedLine)
+		in.Source.AttachCarrierAliases(aliases, fp)
+		in.CorrectionsVersion = in.Source.CorrectionsVersion
+	}
+	return in
+}
+
+// claimsInputForWithdrawal builds the page-action claims source for the
+// filtered substate while resolving carrier aliases on the complete state.
+// Merged predecessors are absent from the projection but must still be found.
+func (a *app) claimsInputForWithdrawal(sub, full *store.State) sharedClaimsInput {
+	memGen := a.memCacheGeneration()
+	snaps := a.captureCarrierSnapshots()
+	in := buildSharedClaimsInputWithStat(sub, a.stateDir(), a.claimsReadMode(), nil, nil, false, a.statCorrectionLog)
+	a.recordClaimsLogHealth(in)
+	if in.Mode == curate.ClaimsReadOn && in.Source != nil && len(in.Corrections) > 0 {
+		aliases, fp := a.cachedCarrierAliases(full, memGen, snaps, in, false)
+		in.Source.AttachCarrierAliases(aliases, fp)
+		in.CorrectionsVersion = in.Source.CorrectionsVersion
+	}
 	return in
 }
 
@@ -621,12 +779,13 @@ func (a *app) claimsSourceForState(st *store.State) *exitline.ClaimsSource {
 // asOfDay is passed explicitly all the way through ledger, Focus people, and memsrc compilation.
 func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string) []memsrc.Extra {
 	gen := a.memCacheGeneration()
-	claimsIn := a.claimsInputForState(st)
 	isApp := a.standingProfile() == memsrc.StandingProfileApplicability
+	snaps := a.captureCarrierSnapshots()
+	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps, isApp)
 	if isApp {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
-	return a.buildExtrasWithClaims(st, includeAllLedger, asOfDay, isApp, isApp, gen, claimsIn)
+	return a.buildExtrasWithSnapshots(st, includeAllLedger, asOfDay, isApp, isApp, gen, claimsIn, snaps)
 }
 
 // buildExtrasWithUnifiedLine builds the cached extras slice sharing a single
@@ -635,19 +794,24 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string
 // unformatted fields so downstream memsrc formats every line once.
 func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool) []memsrc.Extra {
 	gen := a.memCacheGeneration()
-	claimsIn := a.claimsInputForState(st)
+	snaps := a.captureCarrierSnapshots()
+	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps, unifiedLine)
 	preserveCore := a.standingProfile() == memsrc.StandingProfileApplicability
 	if preserveCore {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
-	return a.buildExtrasWithClaims(st, includeAllLedger, asOfDay, unifiedLine, preserveCore, gen, claimsIn)
+	return a.buildExtrasWithSnapshots(st, includeAllLedger, asOfDay, unifiedLine, preserveCore, gen, claimsIn, snaps)
 }
 
 // buildExtrasWithClaims builds the cached extras slice using a single
 // pre-captured (gen, claimsIn) snapshot so the cache key and built content
 // always originate from the exact same claims_read state.
 func (a *app) buildExtrasWithClaims(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool, preserveCoreProfile bool, gen uint64, claimsIn sharedClaimsInput) []memsrc.Extra {
-	key, ov, ovSt, led, pt := a.buildExtrasKeyWithClaims(st, includeAllLedger, asOfDay, unifiedLine, preserveCoreProfile, gen, claimsIn)
+	return a.buildExtrasWithSnapshots(st, includeAllLedger, asOfDay, unifiedLine, preserveCoreProfile, gen, claimsIn, a.captureCarrierSnapshots())
+}
+
+func (a *app) buildExtrasWithSnapshots(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool, preserveCoreProfile bool, gen uint64, claimsIn sharedClaimsInput, snaps carrierSnapshots) []memsrc.Extra {
+	key, ov, ovSt, led, pt := a.buildExtrasKeyWithSnapshots(st, includeAllLedger, asOfDay, unifiedLine, preserveCoreProfile, gen, claimsIn, snaps)
 
 	a.memCacheMu.RLock()
 	if includeAllLedger {
@@ -780,17 +944,19 @@ func (a *app) memoryExtras(st *store.State, asOfDay string) []memsrc.Extra {
 // so memsrc.HubPageWithContext can take the O(1) pointer/gen fast path even on page 1.
 func (a *app) memoryExtrasWithGen(st *store.State, asOfDay string) ([]memsrc.Extra, uint64) {
 	gen := a.memCacheGeneration()
-	claimsIn := a.claimsInputForState(st)
 	profile := a.standingProfile()
-	if profile == memsrc.StandingProfileApplicability {
+	isApp := profile == memsrc.StandingProfileApplicability
+	snaps := a.captureCarrierSnapshots()
+	claimsIn := a.claimsInputForStateWithSnapshots(st, gen, snaps, isApp)
+	if isApp {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
-	return a.memoryExtrasWithGenAndClaims(st, asOfDay, profile, gen, claimsIn)
+	return a.memoryExtrasWithGenAndSnapshots(st, asOfDay, profile, gen, claimsIn, snaps)
 }
 
-func (a *app) memoryExtrasWithGenAndClaims(st *store.State, asOfDay string, profile string, memGen uint64, claimsIn sharedClaimsInput) ([]memsrc.Extra, uint64) {
+func (a *app) memoryExtrasWithGenAndSnapshots(st *store.State, asOfDay string, profile string, memGen uint64, claimsIn sharedClaimsInput, snaps carrierSnapshots) ([]memsrc.Extra, uint64) {
 	isApp := memsrc.NormalizeStandingProfile(profile) == memsrc.StandingProfileApplicability
-	extras := a.buildExtrasWithClaims(st, false, asOfDay, isApp, isApp, memGen, claimsIn)
+	extras := a.buildExtrasWithSnapshots(st, false, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
 	a.memCacheMu.RLock()
 	var gen uint64
 	if a.memCache.memValid && len(a.memCache.memExtras) == len(extras) && (len(extras) == 0 || &a.memCache.memExtras[0] == &extras[0]) {
@@ -871,14 +1037,15 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	isApp := profile == memsrc.StandingProfileApplicability
 	room = memsrc.ClampResidentBytesForProfile(room, profile)
 	memGen := a.memCacheGeneration()
-	claimsIn := a.claimsInputForState(eff)
+	snaps := a.captureCarrierSnapshots()
+	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, profile == memsrc.StandingProfileApplicability)
 	if isApp {
 		attachActivePairs(a.stateDir(), &claimsIn)
 	}
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
-	extrasKey, _, _, _, _ := a.buildExtrasKeyWithClaims(eff, true, asOfDay, isApp, isApp, memGen, claimsIn)
+	extrasKey, _, _, _, _ := a.buildExtrasKeyWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
 	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile}
 
 	a.memCacheMu.RLock()
@@ -889,7 +1056,7 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	a.memCacheMu.RUnlock()
 
-	extras := a.buildExtrasWithClaims(eff, true, asOfDay, isApp, isApp, memGen, claimsIn)
+	extras := a.buildExtrasWithSnapshots(eff, true, asOfDay, isApp, isApp, memGen, claimsIn, snaps)
 	allocMode := ""
 	if profile != memsrc.StandingProfileLegacy {
 		allocMode = profile
@@ -947,8 +1114,10 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	if profile == memsrc.StandingProfileApplicability {
 		p.UnifiedLine = true
 	}
-	// Capture claims_read mode, source, and correction log version ONCE at request entry.
-	claimsIn := a.claimsInputForState(eff)
+	// Capture carrier snapshots (overview + ledger) and claims_read input ONCE
+	// at request entry so aliases, extras, and self-card/atlas read one consistent pair.
+	snaps := a.captureCarrierSnapshots()
+	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, profile == memsrc.StandingProfileApplicability)
 	a.logApplicabilityProfileWarnings(profile, a.cfg(), &claimsIn)
 	if profile == memsrc.StandingProfileApplicability {
 		attachActivePairs(a.stateDir(), &claimsIn)
@@ -983,7 +1152,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 			p.WireReaderKey = claimsIn.Mode + "|" + claimsIn.CorrectionsVersion
 		}
 	}
-	extras, extrasGen := a.memoryExtrasWithGenAndClaims(eff, asOfDay, profile, memGen, claimsIn)
+	extras, extrasGen := a.memoryExtrasWithGenAndSnapshots(eff, asOfDay, profile, memGen, claimsIn, snaps)
 	p.ExtrasGen = extrasGen
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -994,11 +1163,11 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	// nucleus), frozen per day with C0/C1 correction break. Off by default;
 	// when disabled the self-card surface field stays nil and the standard path runs unchanged.
 	if a.selfcardAtlasEnabled() && a.c != nil && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != "" {
-		surface, err := a.w2FrozenSurfaceWithClaims(eff, asOfDay, extras, memGen, claimsIn, active)
+		surface, err := a.frozenSelfCardSurfaceWithSnapshots(eff, asOfDay, extras, memGen, claimsIn, active, snaps)
 		if err != nil {
 			log.Printf("enkeep-memory: selfcard_atlas surface build failed; serving the standard standing set: %v", err)
 		} else {
-			p.W2 = surface
+			p.SelfCardSurface = surface
 		}
 	}
 	res, counts, err := memsrc.HubPageWithContext(ctx, eff, snap.Profile, extras, p)
@@ -1025,8 +1194,9 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	eff := a.effectiveState(snap.State)
 	asOfDay := a.serviceAsOfDay()
 	profile := a.standingProfile()
-	// Capture claims_read mode, source, and correction log version ONCE at entry.
-	claimsIn := a.claimsInputForState(eff)
+	// Capture carrier snapshots (overview + ledger) and claims_read input ONCE at entry.
+	snaps := a.captureCarrierSnapshots()
+	claimsIn := a.claimsInputForStateWithSnapshots(eff, memGen, snaps, profile == memsrc.StandingProfileApplicability)
 	a.logApplicabilityProfileWarnings(profile, a.cfg(), &claimsIn)
 	if profile == memsrc.StandingProfileApplicability {
 		attachActivePairs(a.stateDir(), &claimsIn)
@@ -1034,7 +1204,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if hook := a.onAfterClaimsSnapshot; hook != nil {
 		hook()
 	}
-	extras, extrasGen := a.memoryExtrasWithGenAndClaims(eff, asOfDay, profile, memGen, claimsIn)
+	extras, extrasGen := a.memoryExtrasWithGenAndSnapshots(eff, asOfDay, profile, memGen, claimsIn, snaps)
 	if a.isClosed() || a.c.Live.Snapshot() != snap {
 		return
 	}
@@ -1042,7 +1212,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	// Keep WireApplicability intact so warm builds the wireBacking=true poolBase
 	// reused by the first self-card surface read; only gate audit board publication when
 	// selfcard_atlas is active so status lists only Hub-serving pools.
-	w2Serving := a.selfcardAtlasEnabled() && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != ""
+	selfCardServing := a.selfcardAtlasEnabled() && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != ""
 	wp := memsrc.Params{
 		Contribution:      memorySourceID,
 		Limit:             1,
@@ -1073,7 +1243,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		}
 	}
 	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, wp)
-	if err == nil && active && !w2Serving && counts.WireAudit != nil {
+	if err == nil && active && !selfCardServing && counts.WireAudit != nil {
 		a.recordWireApplicabilityAudit(auditEpoch, snap.Seq, wireApplicabilityPoolKey(wp), counts.WireAudit)
 	}
 }
@@ -1168,9 +1338,9 @@ func (a *app) memoryReading() string {
 // selfcard_atlas (default false); with it off none of this runs on the read
 // path.
 
-// w2FlagSettleV2W0Retired mirrors curate.flagSettleV2W0Retired (unexported in the curate package):
+// selfCardFlagSettleV2TransitionSeedRetired mirrors curate.flagSettleV2TransitionSeedRetired (unexported in the curate package):
 // a transition seed retired by the v2 pass must never re-enter the self-card projection.
-const w2FlagSettleV2W0Retired = "settle_v2:w0_seed_retired"
+const selfCardFlagSettleV2TransitionSeedRetired = "settle_v2:w0_seed_retired"
 
 // selfcardAtlasEnabled resolves the selfcard_atlas switch with the same nil-safe receiver
 // convention as standingProfile.
@@ -1255,7 +1425,7 @@ type wireAuditBoard struct {
 
 func wireApplicabilityPoolKey(p memsrc.Params) string {
 	surface := "standard"
-	if p.W2 != nil && len(p.W2.Entries) > 0 {
+	if p.SelfCardSurface != nil && len(p.SelfCardSurface.Entries) > 0 {
 		surface = "w2"
 	}
 	profile := memsrc.NormalizeStandingProfile(p.StandingProfile)
@@ -1442,16 +1612,16 @@ func (a *app) wireApplicabilityStatusLine() string {
 		reincluded, snapSeq, strings.Join(segs, "; "))
 }
 
-// w2SlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only
+// selfCardSlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only
 // self-card projection: deleted entries, v2-retired transition seeds, entries whose last verdict
 // is wrong and non-live rows are excluded so counter-examples cannot reach the
 // self card.
-func w2SlotEntryEligible(e *entry.Entry) bool {
+func selfCardSlotEntryEligible(e *entry.Entry) bool {
 	if e == nil || e.Deleted {
 		return false
 	}
 	for _, f := range e.Flags {
-		if f == w2FlagSettleV2W0Retired {
+		if f == selfCardFlagSettleV2TransitionSeedRetired {
 			return false
 		}
 	}
@@ -1461,10 +1631,10 @@ func w2SlotEntryEligible(e *entry.Entry) bool {
 	return e.Live()
 }
 
-// w2IsSelfCoreSlot reports whether a canonical slot key is one of the locked 15
+// isSelfCardCoreSlot reports whether a canonical slot key is one of the locked 15
 // user "self" core rows. Namespaced keys such as "person:x|career.level" stay
 // isolated generic slots even when the bare attribute matches.
-func w2IsSelfCoreSlot(slot string) bool {
+func isSelfCardCoreSlot(slot string) bool {
 	canon := settle.CanonicalSlotKey(slot)
 	ns, bare := "", canon
 	if i := strings.Index(canon, "|"); i >= 0 {
@@ -1477,12 +1647,12 @@ func w2IsSelfCoreSlot(slot string) bool {
 	return ok
 }
 
-// w2CoreCorrectionSeq counts append-only freeze-breaking correction-log events
+// selfCardCoreCorrectionSeq counts append-only freeze-breaking correction-log events
 // touching the user's self core slots: explicit correct (C1), tombstone and
 // untombstone governance events. Ordinary typed chat fluctuations never append
 // to corrections.jsonl, so they do not advance this sequence; the companion
 // memsrc.CoreCorrectionSignature narrows the content break to C0/C1 currents.
-func w2CoreCorrectionSeq(dir string) int {
+func selfCardCoreCorrectionSeq(dir string) int {
 	evs, _, err := store.LoadCorrections(dir)
 	if err != nil {
 		return 0
@@ -1494,16 +1664,16 @@ func w2CoreCorrectionSeq(dir string) int {
 		default:
 			continue
 		}
-		if w2IsSelfCoreSlot(ev.Slot) {
+		if isSelfCardCoreSlot(ev.Slot) {
 			n++
 		}
 	}
 	return n
 }
 
-// w2SortedEntryIDs returns the state's entry IDs in sorted order for
+// sortedSurfaceEntryIDs returns the state's entry IDs in sorted order for
 // deterministic projection.
-func w2SortedEntryIDs(st *store.State) []string {
+func sortedSurfaceEntryIDs(st *store.State) []string {
 	if st == nil {
 		return nil
 	}
@@ -1515,9 +1685,9 @@ func w2SortedEntryIDs(st *store.State) []string {
 	return ids
 }
 
-// w2YearPrefix returns the four-digit year prefix of a YYYY/YYYY-MM/YYYY-MM-DD
+// surfaceYearPrefix returns the four-digit year prefix of a YYYY/YYYY-MM/YYYY-MM-DD
 // date string, or "" when absent/malformed.
-func w2YearPrefix(d string) string {
+func surfaceYearPrefix(d string) string {
 	d = strings.TrimSpace(d)
 	if len(d) < 4 {
 		return ""
@@ -1530,23 +1700,23 @@ func w2YearPrefix(d string) string {
 	return d[:4]
 }
 
-// w2SlotInputsFromStateWithSharedClaims runs the pure settler once per locked
+// selfCardSlotInputsFromStateWithSharedClaims runs the pure settler once per locked
 // core slot over the eligible slot-resolved entries, reusing
 // curate.ResolveEntrySlot (the same single resolver as the daily bridge and the
 // correction writer) and curate.EntryToSettleRecord*. Under claims_read=on,
 // entries failing exitline.CheckSynthesisSources (expired, NoSend, user-grade
 // partial exclusions, or pure-seed limited place scope) are omitted from the
 // synthesized self-card regardless of wire applicability, and recorded in audit.
-func w2SlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, claimsIn sharedClaimsInput, audit *exitline.SynthesisFilterAudit) []memsrc.SelfCardSlotInput {
+func selfCardSlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, claimsIn sharedClaimsInput, audit *exitline.SynthesisFilterAudit) []memsrc.SelfCardSlotInput {
 	corrections, _, _ := store.LoadCorrections(dir)
 	useClaims := claimsIn.Mode == curate.ClaimsReadOn && claimsIn.Source != nil && claimsIn.Source.Active()
 	type group struct {
 		recs []settle.Record
 	}
 	groups := map[string]*group{}
-	for _, id := range w2SortedEntryIDs(st) {
+	for _, id := range sortedSurfaceEntryIDs(st) {
 		e := st.Entries[id]
-		if !w2SlotEntryEligible(e) {
+		if !selfCardSlotEntryEligible(e) {
 			continue
 		}
 		// rule/trait keep the legacy promotion channel and never project to the
@@ -1599,10 +1769,10 @@ func w2SlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, cla
 	return inputs
 }
 
-// w2RuleClusters groups active ledger rules into at most 10 cluster directory
+// atlasRuleClusters groups active ledger rules into at most 10 cluster directory
 // rows (cluster name + count; never rule body). Global rules group by
 // guardrail/permission polarity; project/runtime-scoped rules group by scope.
-func w2RuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleCluster {
+func atlasRuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleCluster {
 	type acc struct {
 		name  string
 		count int
@@ -1711,14 +1881,14 @@ func w2RuleClusters(led *ledger.State, lang string) []memsrc.AtlasRuleCluster {
 	return out
 }
 
-// buildW2AtlasInput projects the value-free atlas source data from state,
+// buildSelfCardAtlasInput projects the value-free atlas source data from state,
 // overview and ledger. Every dynamic field is counts, stable IDs/handles or
 // controlled category placeholders; the memsrc builder applies the value-leak
 // substring defense against the settled core values.
-func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, lang string) memsrc.AtlasInput {
+func buildSelfCardAtlasInput(st *store.State, ov *overview.State, led *ledger.State, lang string) memsrc.AtlasInput {
 	in := memsrc.AtlasInput{Lang: lang}
 	if st == nil {
-		in.RuleClusters = w2RuleClusters(led, lang)
+		in.RuleClusters = atlasRuleClusters(led, lang)
 		return in
 	}
 
@@ -1740,19 +1910,19 @@ func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, l
 		}
 		return g
 	}
-	for _, id := range w2SortedEntryIDs(st) {
+	for _, id := range sortedSurfaceEntryIDs(st) {
 		e := st.Entries[id]
 		if e == nil || e.Deleted {
 			continue
 		}
 		touched := map[string]bool{}
 		for _, d := range []string{e.First, e.Last} {
-			if y := w2YearPrefix(d); y != "" {
+			if y := surfaceYearPrefix(d); y != "" {
 				touched[y] = true
 			}
 		}
 		for _, ev := range e.Evidence {
-			if y := w2YearPrefix(ev.Day); y != "" {
+			if y := surfaceYearPrefix(ev.Day); y != "" {
 				touched[y] = true
 				getYear(y).raw++
 			}
@@ -1886,15 +2056,15 @@ func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, l
 	}
 
 	// 4. Rule-cluster directory.
-	in.RuleClusters = w2RuleClusters(led, lang)
+	in.RuleClusters = atlasRuleClusters(led, lang)
 	return in
 }
 
-// w2FreezeCacheEntry is the process-local dedup of one frozen self-card/atlas surface for a
+// selfCardFreezeCacheEntry is the process-local dedup of one frozen self-card/atlas surface for a
 // freeze key (natural day + core correction sequence + memory-cache generation).
-type w2FreezeCacheEntry struct {
+type selfCardFreezeCacheEntry struct {
 	key     string
-	surface *memsrc.W2Surface
+	surface *memsrc.SelfCardSurface
 }
 
 // memCacheGeneration returns the monotonic memory-cache generation under its
@@ -1909,22 +2079,24 @@ func (a *app) memCacheGeneration() uint64 {
 	return a.memCache.gen
 }
 
-// w2FrozenSurface compiles the self-card/atlas surface for the current state and applies the
+// frozenSelfCardSurface compiles the self-card/atlas surface for the current state and applies the
 // once-per-day freeze gate. Concurrent memory.entries pages serialize on
-// w2FreezeMu and reuse the process-local cache for the same freeze key, so a
+// selfCardFreezeMu and reuse the process-local cache for the same freeze key, so a
 // 38-page hub read compiles once instead of 38 times and cannot race the freeze
 // sidecars. Only the first call per key compiles and persists; a new day, a
 // new core C0/C1 correction event, or a cache invalidation is a cache miss.
-func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra) (*memsrc.W2Surface, error) {
+func (a *app) frozenSelfCardSurface(st *store.State, day string, extras []memsrc.Extra) (*memsrc.SelfCardSurface, error) {
 	memGen := a.memCacheGeneration()
-	claimsIn := a.claimsInputForState(st)
+	snaps := a.captureCarrierSnapshots()
+	unified := a.standingProfile() == memsrc.StandingProfileApplicability
+	claimsIn := a.claimsInputForStateWithSnapshots(st, memGen, snaps, unified)
 	wireActive, _ := a.wireApplicabilityFlags()
-	return a.w2FrozenSurfaceWithClaims(st, day, extras, memGen, claimsIn, wireActive)
+	return a.frozenSelfCardSurfaceWithSnapshots(st, day, extras, memGen, claimsIn, wireActive, snaps)
 }
 
-func (a *app) w2FrozenSurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, memGen uint64, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.W2Surface, error) {
+func (a *app) frozenSelfCardSurfaceWithSnapshots(st *store.State, day string, extras []memsrc.Extra, memGen uint64, claimsIn sharedClaimsInput, wireActive bool, snaps carrierSnapshots) (*memsrc.SelfCardSurface, error) {
 	dir := strings.TrimSpace(a.c.St.Dir)
-	corrSeq := w2CoreCorrectionSeq(dir)
+	corrSeq := selfCardCoreCorrectionSeq(dir)
 	crMode := claimsIn.Mode
 	var corrSize, corrMod int64
 	corrVer := ""
@@ -1939,39 +2111,35 @@ func (a *app) w2FrozenSurfaceWithClaims(st *store.State, day string, extras []me
 	}
 	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(memGen, 10) + "|" + crMode + "|" + strconv.FormatInt(corrSize, 10) + "|" + strconv.FormatInt(corrMod, 10) + "|" + corrVer + wireTag
 
-	a.w2FreezeMu.Lock()
-	defer a.w2FreezeMu.Unlock()
-	if a.w2FreezeCache != nil && a.w2FreezeCache.key == cacheKey && a.w2FreezeCache.surface != nil {
-		return a.w2FreezeCache.surface, nil
+	a.selfCardFreezeMu.Lock()
+	defer a.selfCardFreezeMu.Unlock()
+	if a.selfCardFreezeCache != nil && a.selfCardFreezeCache.key == cacheKey && a.selfCardFreezeCache.surface != nil {
+		return a.selfCardFreezeCache.surface, nil
 	}
 
-	served, err := a.compileAndFreezeW2SurfaceWithClaims(st, day, extras, dir, corrSeq, claimsIn, wireActive)
+	served, err := a.compileAndFreezeSelfCardSurfaceWithSnapshots(st, day, extras, dir, corrSeq, claimsIn, wireActive, snaps)
 	if err != nil {
 		return nil, err
 	}
 	// Cache only if no invalidation (e.g. concurrent UpdateConfig) bumped gen
 	// while this request was compiling, preventing stale surface cache poisoning.
 	if a.memCacheGeneration() == memGen {
-		a.w2FreezeCache = &w2FreezeCacheEntry{key: cacheKey, surface: served}
+		a.selfCardFreezeCache = &selfCardFreezeCacheEntry{key: cacheKey, surface: served}
 	}
 	return served, nil
 }
 
-// compileAndFreezeW2SurfaceWithClaims runs the full deterministic projection
-// using the request's single pre-captured claimsIn snapshot and applies the
-// durable freeze ledger/sidecar decision. The caller holds w2FreezeMu.
-func (a *app) compileAndFreezeW2SurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, dir string, corrSeq int, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.W2Surface, error) {
+// compileAndFreezeSelfCardSurfaceWithSnapshots runs the full deterministic projection
+// using the request's single pre-captured claimsIn and carrier snapshots and
+// applies the durable freeze ledger/sidecar decision. The caller holds selfCardFreezeMu.
+func (a *app) compileAndFreezeSelfCardSurfaceWithSnapshots(st *store.State, day string, extras []memsrc.Extra, dir string, corrSeq int, claimsIn sharedClaimsInput, wireActive bool, snaps carrierSnapshots) (*memsrc.SelfCardSurface, error) {
 	lang := a.prefLang()
-	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, day, claimsIn, nil)
-	var ovSnap *overview.State
-	if a.ov != nil {
-		ovSnap = a.ov.Snapshot()
-	}
-	atlasIn := buildW2AtlasInput(st, ovSnap, a.ledgerSnapshot(), lang)
+	slotInputs := selfCardSlotInputsFromStateWithSharedClaims(st, dir, day, claimsIn, nil)
+	atlasIn := buildSelfCardAtlasInput(st, snaps.ov, snaps.led, lang)
 	compileOpts := newResidentCompileOptions(day, memsrc.StandingProfileCore15, claimsIn)
 	compileOpts.WireApplicabilityActive = wireActive
 	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, compileOpts)
-	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
+	surf := memsrc.CompileSelfCardSurface(memsrc.SurfaceCompileInput{
 		AsOfDay:        day,
 		Lang:           lang,
 		SlotInputs:     slotInputs,
