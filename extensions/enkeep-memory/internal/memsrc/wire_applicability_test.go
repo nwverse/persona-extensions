@@ -1610,7 +1610,7 @@ func TestHubPageWithWireApplicabilityOffByteIdenticalAndOnBehavior(t *testing.T)
 	}
 }
 
-func TestPageWithW2WireApplicability(t *testing.T) {
+func TestSelfCardSurfaceWireApplicability(t *testing.T) {
 	ClearPagePoolCache()
 	now := "2026-08-15"
 	eBacked := synthWireEntry(
@@ -1629,7 +1629,7 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 		Entries: map[string]*entry.Entry{eBacked.ID: eBacked},
 		Exits:   &entry.Exits{Projects: []entry.KBProject{{ID: "orchard-alpha", Name: "Orchard Alpha"}}},
 	}
-	w2 := &W2Surface{
+	selfCardSurface := &SelfCardSurface{
 		AsOf: now,
 		Entries: []Entry{
 			{ID: "w2:selfcard:overview", Text: "Botanical workshop steward", Status: "active", Standing: true, Rank: 1000},
@@ -1641,7 +1641,7 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 		Contribution:      "memory",
 		Limit:             50,
 		AsOfDay:           now,
-		W2:                w2,
+		SelfCardSurface:   selfCardSurface,
 		WireApplicability: false,
 	})
 	if err != nil {
@@ -1658,7 +1658,7 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 		Contribution:      "memory",
 		Limit:             50,
 		AsOfDay:           now,
-		W2:                w2,
+		SelfCardSurface:   selfCardSurface,
 		WireApplicability: true,
 		WireReader:        testReadyWireReader(),
 		WireReaderKey:     "test-w2-ready",
@@ -1682,7 +1682,7 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 	}
 
 	// Snapshot caching: multiple paginated and repeated requests on the same
-	// snapshot + W2Surface must build wirePoolState ONCE (zero per-request rebuild),
+	// snapshot + SelfCardSurface must build wirePoolState ONCE (zero per-request rebuild),
 	// and must rebuild cleanly when the snapshot changes.
 	eExtra := synthWireEntry(
 		"e-w2-orchard-2",
@@ -1713,7 +1713,7 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 			Limit:             1,
 			After:             after,
 			AsOfDay:           now,
-			W2:                w2,
+			SelfCardSurface:   selfCardSurface,
 			WireApplicability: true,
 			WireReader:        countingReader,
 			WireReaderKey:     "w2-cache-count",
@@ -1738,7 +1738,7 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 		Contribution:      "memory",
 		Limit:             1,
 		AsOfDay:           now,
-		W2:                w2,
+		SelfCardSurface:   selfCardSurface,
 		WireApplicability: true,
 		WireReader:        countingReader,
 		WireReaderKey:     "w2-cache-count",
@@ -1757,7 +1757,7 @@ func TestPageWithW2WireApplicability(t *testing.T) {
 		Contribution:      "memory",
 		Limit:             50,
 		AsOfDay:           now,
-		W2:                w2,
+		SelfCardSurface:   selfCardSurface,
 		WireApplicability: true,
 		WireReader:        countingReader,
 		WireReaderKey:     "w2-cache-count",

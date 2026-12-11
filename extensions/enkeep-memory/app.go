@@ -79,14 +79,14 @@ type app struct {
 	memCache       memorySourceCache  // immutable snapshot-keyed cache (memory_source.go)
 	ppSF           personPortraitsSF  // singleflight guard for cold PersonPortraits rebuilds
 	extrasSF       extrasBuildSF      // singleflight guard for cold buildExtras rebuilds
-	// WP-2.3 frozen W2 surface: w2FreezeMu serializes compilation and the
+	// WP-2.3 frozen SelfCardSurface surface: selfCardFreezeMu serializes compilation and the
 	// freeze sidecar writes so concurrent memory.entries pages (the hub pages
 	// the pool) cannot race the ledger or rebuild the surface per page.
-	// w2FreezeCache is the process-local dedup for one freeze key;
+	// selfCardFreezeCache is the process-local dedup for one freeze key;
 	// invalidateMemoryCaches clears it (the disk sidecars stay the durable
 	// same-day freeze across restarts).
-	w2FreezeMu             sync.Mutex
-	w2FreezeCache          *w2FreezeCacheEntry
+	selfCardFreezeMu       sync.Mutex
+	selfCardFreezeCache    *selfCardFreezeCacheEntry
 	lastFast               time.Time           // the correction fast path's last look (curate.RunFast)
 	fastRunning            bool                // true while RunFast executes concurrently with Daily/Weekly (v0.7 D8)
 	deltaHooksOnce         sync.Once           // binds LiveDelta callbacks onto a.c once

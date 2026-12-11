@@ -197,7 +197,7 @@ func TestAppUpdateConfigNormalizedClaimsReadNoOpDoesNotInvalidateCache(t *testin
 
 // TestAppShadowZeroDiskReadsAndZeroStatCalls verifies that under both "off"
 // and "shadow", correctionLogStat, buildSharedClaimsInputWithStat,
-// memoryPageCtx, and w2SlotInputsFromStateWithSharedClaims perform ZERO
+// memoryPageCtx, and selfCardSlotInputsFromStateWithSharedClaims perform ZERO
 // os.Stat calls and ZERO correction-log reads (with a positive control under
 // "on").
 func TestAppShadowZeroDiskReadsAndZeroStatCalls(t *testing.T) {
@@ -256,7 +256,7 @@ func TestAppShadowZeroDiskReadsAndZeroStatCalls(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("%s memoryPageCtx: %v", mode, err)
 		}
-		_ = w2SlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-15", claimsIn, nil)
+		_ = selfCardSlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-15", claimsIn, nil)
 		if statCalls.Load() != 0 {
 			t.Fatalf("mode %s performed %d os.Stat calls on correction log, want 0", mode, statCalls.Load())
 		}
@@ -273,7 +273,7 @@ func TestAppShadowZeroDiskReadsAndZeroStatCalls(t *testing.T) {
 		t.Fatalf("on memoryPageCtx: %v", err)
 	}
 	claimsOn := buildSharedClaimsInputWithStat(st.S, dir, curate.ClaimsReadOn, nil, nil, false, countingStat)
-	_ = w2SlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-15", claimsOn, nil)
+	_ = selfCardSlotInputsFromStateWithSharedClaims(st.S, dir, "2026-12-15", claimsOn, nil)
 	if statCalls.Load() == 0 || !claimsOn.CorrectionsLoaded {
 		t.Fatalf("positive control under on failed: statCalls=%d correctionsLoaded=%v, want >0 and true",
 			statCalls.Load(), claimsOn.CorrectionsLoaded)
@@ -1684,7 +1684,7 @@ func TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
 	}
 
 	fullCaps := []string{wire.HubCapabilityMemoryApplicability, wire.HubCapabilityMemoryApplicabilityReincluded}
-	runW2 := func(mode string, wireOn bool) (map[string]string, []byte) {
+	runSelfCardSurface := func(mode string, wireOn bool) (map[string]string, []byte) {
 		t.Helper()
 		memsrc.ClearPagePoolCache()
 		a := newApp()
@@ -1718,8 +1718,8 @@ func TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
 		return sc, raw
 	}
 
-	offSlots, offRaw := runW2(curate.ClaimsReadOff, false)
-	shadowSlots, shadowRaw := runW2(curate.ClaimsReadShadow, false)
+	offSlots, offRaw := runSelfCardSurface(curate.ClaimsReadOff, false)
+	shadowSlots, shadowRaw := runSelfCardSurface(curate.ClaimsReadShadow, false)
 	if string(offRaw) != string(shadowRaw) {
 		t.Fatalf("shadow self-card and atlas output diverged from off:\nshadow: %s\noff: %s", shadowRaw, offRaw)
 	}
@@ -1736,7 +1736,7 @@ func TestSelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
 	// Under claims_read=on (BOTH wire=false and wire=true): slotExcl MUST NOT
 	// enter the self-card surface, while slotKeep stays present.
 	for _, wireOn := range []bool{false, true} {
-		onSlots, _ := runW2(curate.ClaimsReadOn, wireOn)
+		onSlots, _ := runSelfCardSurface(curate.ClaimsReadOn, wireOn)
 		if _, ok := onSlots["w2:selfcard:career.level"]; !ok || !strings.Contains(onSlots["w2:selfcard:career.level"], "synthetic-level-keep") {
 			t.Fatalf("on(wire=%v) self-card dropped unrelated slotKeep: %+v", wireOn, onSlots)
 		}

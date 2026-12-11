@@ -105,13 +105,13 @@ type Params struct {
 	// selection; "core15" = the deterministic <=15-rule core with standing_bytes=8192). Set server-side
 	// from the extension configuration/environment; wire-invisible (json:"-").
 	StandingProfile string `json:"-"`
-	// W2 is the optional WP-2 frozen first-block surface (self card + core
-	// nucleus + value-free atlas) compiled by CompileW2Surface and frozen by
+	// SelfCardSurface is the optional WP-2 frozen first-block surface (self card + core
+	// nucleus + value-free atlas) compiled by CompileSelfCardSurface and frozen by
 	// the WP-2.3 gate in memory_source.go. When non-nil with entries, the page's
-	// standing prefix is the W2 surface instead of the allocator standing set;
+	// standing prefix is the SelfCardSurface surface instead of the allocator standing set;
 	// nil (the default, including selfcard_atlas=false) keeps the legacy path
 	// byte-identical. Wire-invisible (json:"-").
-	W2 *W2Surface `json:"-"`
+	SelfCardSurface *SelfCardSurface `json:"-"`
 	// UnifiedLine switches standing line formatting onto the shared exitline formatter
 	// (false keeps the legacy path byte-identical). Wire-invisible (json:"-").
 	UnifiedLine bool `json:"-"`
@@ -997,11 +997,11 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	limit := min(max(p.Limit, 1), MaxLimit)
 	asOfDay, _ := resolveAsOf(p.AsOfDay)
 	profile := NormalizeStandingProfile(p.StandingProfile)
-	w2Active := p.W2 != nil && len(p.W2.Entries) > 0
+	selfCardSurfaceActive := p.SelfCardSurface != nil && len(p.SelfCardSurface.Entries) > 0
 	var wireOpts *WireFoldOptions
 	var poolWireOpts *WireFoldOptions
 	wireAppKey := ""
-	w2WireKey := ""
+	selfCardWireKey := ""
 	wireBacking := p.WireApplicability
 	if p.WireApplicability {
 		placeIndex := p.WirePlaceIndex
@@ -1035,8 +1035,8 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		cacheable := p.WireReader == nil || wireReaderKey != ""
 		if cacheable {
 			ck := wireApplicabilityCacheKey(true, p.WireHubReincluded, p.UnifiedLine, p.WireSystemID, p.WireBase, wireReaderKey, placeIndex.Version)
-			if w2Active {
-				w2WireKey = ck
+			if selfCardSurfaceActive {
+				selfCardWireKey = ck
 			} else {
 				wireAppKey = ck
 				poolWireOpts = wireOpts
@@ -1051,9 +1051,9 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	}
 	// WP-2 Wave-2 consumption surface: when the app supplies a compiled frozen
 	// self-card + core + atlas surface, emit it as the standing prefix. The
-	// default (p.W2 == nil) is the untouched legacy/core15 path.
-	if w2Active {
-		return pageWithW2(ctx, st, base, view, p, p.W2, hub, wireOpts, w2WireKey)
+	// default (p.SelfCardSurface == nil) is the untouched legacy/core15 path.
+	if selfCardSurfaceActive {
+		return pageWithSelfCardSurface(ctx, st, base, view, p, p.SelfCardSurface, hub, wireOpts, selfCardWireKey)
 	}
 	// Every entry's categories and space are decided (Tags), so the page keeps the protocol's promise: tagged.
 	res := Result{Entries: []Entry{}, Tagged: true}
@@ -1240,17 +1240,17 @@ type poolBase struct {
 
 // poolRoomView holds the small per-room standing overlay (typically 20-100 items) over a shared poolBase.
 type poolRoomView struct {
-	room        int
-	profile     string // WP-1.5 standing profile ("legacy" | "core15"); views are cached per room AND profile
-	unifiedKey  string // "" for legacy formatting; non-empty when UnifiedLine is enabled
-	wireAppKey  string // "" when wire applicability is off; non-empty when enabled
-	standing    []item
-	promotedIDs map[string]bool
-	baseEnd     int
-	counts      Counts
-	wireState   *wirePoolState
-	w2WireCache atomic.Pointer[[]w2WireCacheEntry]
-	w2WireSF    poolSFGroup[w2WireCacheKey, *wirePoolState]
+	room              int
+	profile           string // WP-1.5 standing profile ("legacy" | "core15"); views are cached per room AND profile
+	unifiedKey        string // "" for legacy formatting; non-empty when UnifiedLine is enabled
+	wireAppKey        string // "" when wire applicability is off; non-empty when enabled
+	standing          []item
+	promotedIDs       map[string]bool
+	baseEnd           int
+	counts            Counts
+	wireState         *wirePoolState
+	selfCardWireCache atomic.Pointer[[]selfCardWireCacheEntry]
+	selfCardWireSF    poolSFGroup[selfCardWireCacheKey, *wirePoolState]
 }
 
 type poolFastKey struct {
