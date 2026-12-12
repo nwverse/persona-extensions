@@ -1345,7 +1345,7 @@ func findGameInSnapshot(appID uint32, recent, library *gameList) (game, string, 
 }
 
 func todayTonightCard(t *text, games []backlogGame, entries map[uint32]BacklogEntry) (*wire.Section, []uint32) {
-	picks := tonightPicks(games, entries, tonightArgs{
+	picks := newTonightPool(games, entries).picks(tonightArgs{
 		AvailableMinutes: tonightMinutesForBudget(tonightBudget2h),
 		Mood:             moodContinue,
 		Limit:            tonightViewLimit,

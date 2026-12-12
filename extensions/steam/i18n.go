@@ -417,6 +417,7 @@ type backlogText struct {
 	statuses                                                         map[BacklogStatus]string
 	pickFamiliar, pickRecent, pickTime, pickPlaying, pickQueued      string
 	pickPaused, pickUnplayed, pickTried, pickLongTerm, pickCompleted string
+	pickRating, pickTags                                             string
 }
 
 type wishlistTargetText struct {
@@ -1598,6 +1599,7 @@ var english = text{
 		pickQueued: "You queued it to play next.", pickPaused: "You marked it as paused.",
 		pickUnplayed: "An unopened game from your library.", pickTried: "You have spent under two hours on it.",
 		pickLongTerm: "You have spent at least 20 hours on it.", pickCompleted: "You previously marked it as completed.",
+		pickRating: "You rated it %d★.", pickTags: "It shares tags with games you played recently or rated highly.",
 	},
 }
 
@@ -2462,6 +2464,7 @@ var chinese = text{
 		pickQueued: "你已把这款游戏排入待玩清单。", pickPaused: "你把这款游戏标记为暂停。",
 		pickUnplayed: "游戏库里还没打开过的一款游戏。", pickTried: "你在这款游戏上试水不足两小时。",
 		pickLongTerm: "你已在这款游戏上投入至少 20 小时。", pickCompleted: "你之前把这款游戏标记为已通关。",
+		pickRating: "你给了它 %d★。", pickTags: "与最近玩过或给过高分的游戏有相同标签。",
 	},
 }
 

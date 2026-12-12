@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,7 +40,7 @@ const (
 
 	problemBacklogStore problem = "backlog_store_unavailable"
 	backlogStatusSchema         = `"type":"string","enum":["unplayed","playing","queued","paused","completed","dropped"]`
-	pickGameDescription         = "Rank owned Steam games for the time and mood you have tonight. Optionally filter by local tag or title. Reasons use your playtime and local status."
+	pickGameDescription         = "Rank owned Steam games for the time and mood you have tonight. Optionally filter by local tag or title. Reasons use playtime, status, personal ratings and shared tags."
 	pickGameSchema              = `{"type":"object","properties":{
 		"available_minutes":{"type":"integer","minimum":1,"maximum":1440,"default":60},
 		"mood":{"type":"string","enum":["any","quick_session","continue_playing","clear_backlog","hidden_gem"],"default":"any"},
@@ -405,7 +406,7 @@ func (a *app) callBacklogTool(ctx context.Context, d *steamData, t *text, name s
 		games, entries, ok := a.readBacklog(ctx, d, t, out)
 		if ok {
 			out["available_minutes"], out["mood"] = args.AvailableMinutes, args.Mood
-			out["picks"] = tonightPicks(games, entries, args, &t.backlog)
+			out["picks"] = newTonightPool(games, entries).picks(args, &t.backlog)
 		}
 	}
 	return nil
@@ -437,7 +438,34 @@ type tonightPick struct {
 	Reason string `json:"reason"`
 }
 
-func tonightPicks(games []backlogGame, entries map[uint32]BacklogEntry, args tonightArgs, t *backlogText) []tonightPick {
+type tonightPool struct {
+	games       []backlogGame
+	tags        map[uint32][]string
+	preferences map[string]int
+}
+
+func (g backlogGame) preferenceSource() bool {
+	return g.Status != BacklogDropped && (g.Rating >= 4 || g.Playtime2Weeks > 0 && (g.Rating == 0 || g.Rating >= 3))
+}
+
+func newTonightPool(games []backlogGame, entries map[uint32]BacklogEntry) tonightPool {
+	pool := tonightPool{games: games, tags: make(map[uint32][]string), preferences: make(map[string]int)}
+	for _, item := range games {
+		for _, raw := range entries[item.AppID].Tags {
+			tag := strings.ToLower(strings.TrimSpace(raw))
+			if tag == "" || slices.Contains(pool.tags[item.AppID], tag) {
+				continue
+			}
+			pool.tags[item.AppID] = append(pool.tags[item.AppID], tag)
+			if item.preferenceSource() {
+				pool.preferences[tag]++
+			}
+		}
+	}
+	return pool
+}
+
+func (pool tonightPool) picks(args tonightArgs, t *backlogText) []tonightPick {
 	tag := strings.TrimSpace(args.Tag)
 	query := strings.ToLower(strings.TrimSpace(args.Query))
 	type candidate struct {
@@ -445,18 +473,40 @@ func tonightPicks(games []backlogGame, entries map[uint32]BacklogEntry, args ton
 		reason string
 		score  int
 	}
-	candidates := make([]candidate, 0, min(len(games), args.Limit))
-	for _, g := range games {
+	candidates := make([]candidate, 0, min(len(pool.games), args.Limit))
+	for _, g := range pool.games {
 		if g.Status == BacklogDropped || (g.Status == BacklogCompleted && !args.IncludeCompleted) ||
 			!strings.Contains(strings.ToLower(g.Name), query) {
 			continue
 		}
-		if tag != "" && !slices.ContainsFunc(entries[g.AppID].Tags, func(value string) bool {
-			return strings.EqualFold(strings.TrimSpace(value), tag)
+		tags := pool.tags[g.AppID]
+		if tag != "" && !slices.ContainsFunc(tags, func(value string) bool {
+			return strings.EqualFold(value, tag)
 		}) {
 			continue
 		}
 		score, reason := scoreTonight(g, args, t)
+		switch g.Rating {
+		case 4, 5:
+			score += 12 + 6*(g.Rating-4)
+			reason = joinText(reason, fmt.Sprintf(t.pickRating, g.Rating))
+		case 1, 2:
+			score -= 12 + 6*(2-g.Rating)
+		}
+		matches := 0
+		for _, value := range tags {
+			sources := pool.preferences[value]
+			if g.preferenceSource() {
+				sources--
+			}
+			if sources > 0 {
+				matches++
+			}
+		}
+		if matches > 0 {
+			score += 6 * min(matches, 3)
+			reason = joinText(reason, t.pickTags)
+		}
 		candidates = append(candidates, candidate{backlogGame: g, reason: reason, score: score})
 	}
 	slices.SortFunc(candidates, func(a, b candidate) int {

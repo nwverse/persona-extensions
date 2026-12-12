@@ -79,8 +79,8 @@ func tonightMoodArg(mood string) string {
 	}
 }
 
-func tonightBatchPicks(games []backlogGame, entries map[uint32]BacklogEntry, budget, mood string, batch int, t *backlogText) (picks []tonightPick, rankOffset, batchIndex, batchCount int) {
-	pool := tonightPicks(games, entries, tonightArgs{
+func (library tonightPool) batchPicks(budget, mood string, batch int, t *backlogText) (picks []tonightPick, rankOffset, batchIndex, batchCount int) {
+	pool := library.picks(tonightArgs{
 		AvailableMinutes: tonightMinutesForBudget(budget),
 		Mood:             tonightMoodArg(mood),
 		Limit:            tonightPoolLimit,
@@ -241,6 +241,7 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 	}
 
 	games := backlogGames(owned.Data, recent, entries)
+	pool := newTonightPool(games, entries)
 
 	// Build bottom actions section (shuffle + AI library picker when library is non-empty).
 	buildActionsSection := func(useLocalBindings bool) *wire.Section {
@@ -301,7 +302,7 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 		seenArtwork := make(map[uint32]bool)
 		for _, b := range tonightBudgets {
 			for _, m := range tonightMoods {
-				picks, rankOffset, batchIndex, batchCount := tonightBatchPicks(games, entries, b, m, st.TonightBatch, &t.backlog)
+				picks, rankOffset, batchIndex, batchCount := pool.batchPicks(b, m, st.TonightBatch, &t.backlog)
 				secKey := "tonight-picks-" + b + "-" + m
 				keyPrefix := "tonight-pick-" + b + "-" + m
 				vis := modelAndEqExpr(tonightBudgetField, b, tonightMoodField, m)
@@ -333,7 +334,7 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 	}
 
 	// <v15 fallback (or item budget guard): single active candidate group, server-backed segmented switchers.
-	picks, rankOffset, batchIndex, batchCount := tonightBatchPicks(games, entries, budget, mood, st.TonightBatch, &t.backlog)
+	picks, rankOffset, batchIndex, batchCount := pool.batchPicks(budget, mood, st.TonightBatch, &t.backlog)
 	picksSection, artworkIDs := tonightPicksSection(t, "tonight-picks", "tonight-pick", picks, rankOffset, batchIndex, batchCount, entries, baseFooter, nil)
 	if a.images != nil && len(artworkIDs) > 0 {
 		a.images.prewarmArtwork(artworkIDs, epoch)
