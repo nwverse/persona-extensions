@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
@@ -633,6 +634,14 @@ func generateReviewBundleWithProfileOptions(stateDir, outDir, lang string, resid
 	if isApp {
 		attachActivePairs(dir, &claimsIn)
 	}
+	lookupCache := store.NewEntryLookupCache(st)
+	defer func() { _ = lookupCache.Close() }()
+	readCache := exitline.NewClaimsReadCache(0)
+	defer readCache.Clear()
+	if claimsIn.Source != nil {
+		claimsIn.Source.Lookup = lookupCache.Func()
+		claimsIn.Source.ReadCache = readCache
+	}
 
 	cardIdx := people.NewCardIndex(offlinePeopleInputWithClaims(st, today, claimsIn, nil))
 	ppExports := offlinePersonPortraitsWithClaims(st, cardIdx, today, lang, claimsIn, nil)
@@ -720,7 +729,7 @@ func collectStandingEntriesWithExtrasAndClaims(st *store.State, prof *profile.Su
 func collectStandingEntriesWithProfile(st *store.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, standingProfile string, asOfDay string, claimsIn sharedClaimsInput) ([]memsrc.Entry, error) {
 	standingProfile = memsrc.NormalizeStandingProfile(standingProfile)
 	isApp := standingProfile == memsrc.StandingProfileApplicability
-	res, _, err := memsrc.PageWith(st, prof, extras, memsrc.Params{
+	return memsrc.StandingEntriesWith(st, prof, extras, memsrc.Params{
 		Contribution:      memorySourceID,
 		Limit:             memsrc.MaxLimit,
 		ResidentBytes:     residentBytes,
@@ -738,16 +747,6 @@ func collectStandingEntriesWithProfile(st *store.State, prof *profile.Summary, e
 			TodoClosed:       claimsIn.Base.TodoClosed,
 		},
 	})
-	if err != nil {
-		return nil, err
-	}
-	var standing []memsrc.Entry
-	for _, e := range res.Entries {
-		if e.Standing {
-			standing = append(standing, e)
-		}
-	}
-	return standing, nil
 }
 
 func classifyStandingSection(e memsrc.Entry, ov *overview.State) string {

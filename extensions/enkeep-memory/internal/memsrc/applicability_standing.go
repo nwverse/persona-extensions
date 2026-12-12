@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -215,6 +216,81 @@ func wirePlaceCoversCurrentRoot(p settle.WirePlace, mainNames []string) bool {
 	}
 }
 
+func claimGroupIsLive(g settle.ClaimGroupReading) bool {
+	if g.App.Place.ExcludeAll && len(g.App.Place.WidenedTo) == 0 {
+		return false
+	}
+	if g.App.Actor.ExcludeAll && len(g.App.Actor.WidenedTo) == 0 {
+		return false
+	}
+	return true
+}
+
+func readingGroupSystemUnknown(a settle.Applicability) bool {
+	if a.Place.SystemUnknown {
+		return true
+	}
+	for _, lp := range a.Place.LimitedTo {
+		if strings.TrimSpace(lp.System) == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func applicabilityEvictionTierUnstated(r settle.ClaimsReading, mainNames []string) (tier int, subtier int, tierKey string) {
+	sawRootHere := false
+	sawPersonaNonRoot := false
+	sawOtherSystem := false
+	for _, gr := range r.Groups {
+		if gr.App.Place.Value == settle.TriUnlimited {
+			return 3, 1, YieldTierEvidenceHere
+		}
+		for _, ms := range gr.App.Place.MainRootSystems {
+			if strings.EqualFold(strings.TrimSpace(ms), settle.SystemPersona) {
+				sawRootHere = true
+			}
+		}
+		for _, up := range gr.App.Place.UsedAt {
+			sys := strings.ToLower(strings.TrimSpace(up.System))
+			if sys == "" {
+				continue
+			}
+			if sys != settle.SystemPersona {
+				sawOtherSystem = true
+				continue
+			}
+			if strings.TrimSpace(up.Project) != "" || strings.TrimSpace(up.Task) != "" || !isMainRootSpace(up.Space, mainNames) {
+				sawPersonaNonRoot = true
+			}
+		}
+		for _, ct := range gr.App.Citations {
+			sys := strings.ToLower(strings.TrimSpace(ct.System))
+			if sys == "" {
+				sys = strings.ToLower(strings.TrimSpace(ct.Place.System))
+			}
+			if sys == "" {
+				continue
+			}
+			if sys != settle.SystemPersona {
+				sawOtherSystem = true
+				continue
+			}
+			if strings.TrimSpace(ct.Place.Project) != "" || strings.TrimSpace(ct.Place.Task) != "" || !isMainRootSpace(ct.Place.Space, mainNames) {
+				sawPersonaNonRoot = true
+			}
+		}
+	}
+	if sawRootHere {
+		return 3, 1, YieldTierEvidenceHere
+	}
+	// External-system-only unstated origins yield before same-system or unlocated unstated origins.
+	if sawOtherSystem && !sawPersonaNonRoot {
+		return 2, 0, YieldTierNoEvidenceHere
+	}
+	return 2, 1, YieldTierNoEvidenceHere
+}
+
 // applicabilityEvictionTier classifies c strictly by its evidence tier
 // (higher tier/subtier is retained longer within an importance class):
 //   - tier 3 (evidence_here): unlimited place reach, limited reach covering the
@@ -229,6 +305,16 @@ func wirePlaceCoversCurrentRoot(p settle.WirePlace, mainNames []string) bool {
 // so an inferred subordinate WireModeLimited annotation never demotes them out
 // of the main conversation.
 func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) (tier int, subtier int, tierKey string) {
+	return applicabilityEvictionTierWithFold(c, asOfDay, mainNames, nil, nil)
+}
+
+func applicabilityEvictionTierWithFold(
+	c Candidate,
+	asOfDay string,
+	mainNames []string,
+	cachedFold *settle.WireApplicability,
+	foldFn func() settle.WireApplicability,
+) (tier int, subtier int, tierKey string) {
 	if c.ApplicabilityReading == nil || len(c.ApplicabilityReading.Groups) == 0 {
 		if sc := strings.TrimSpace(c.Scope); sc != "" && !strings.EqualFold(sc, "global") {
 			return 1, 0, YieldTierPrimarilyElsewhere
@@ -236,7 +322,74 @@ func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) 
 		return 3, 1, YieldTierEvidenceHere
 	}
 	r := *c.ApplicabilityReading
-	w := settle.FoldForWire(r, c.ApplicabilityCorrections, asOfDay, false)
+
+	// Exact O(G) fast paths when no cached fold is already present.
+	if cachedFold == nil {
+		if r.NoGroupReason == settle.NoGroupUserRejected || r.NoGroupReason == settle.NoGroupExpired {
+			return applicabilityEvictionTierUnstated(r, mainNames)
+		}
+		hasLive := false
+		anyUnlimited := false
+		anyUnstated := false
+		totalLimited := 0
+		totalExcl := len(c.ApplicabilityCorrections)
+		for _, gr := range r.Groups {
+			if !claimGroupIsLive(gr) {
+				continue
+			}
+			hasLive = true
+			totalExcl += len(gr.App.Place.Excluded)
+			switch {
+			case gr.App.Place.Value == settle.TriUnlimited:
+				anyUnlimited = true
+			case gr.App.Place.Value == settle.TriLimited && readingGroupSystemUnknown(gr.App):
+				anyUnstated = true
+			case gr.App.Place.Value == settle.TriLimited:
+				totalLimited += len(gr.App.Place.LimitedTo)
+			default:
+				anyUnstated = true
+			}
+		}
+		if !hasLive {
+			// FoldForWire sets NoSend with empty Where.Mode -> default (unstated) branch.
+			return applicabilityEvictionTierUnstated(r, mainNames)
+		}
+		const wireLimitCap = 32
+		if anyUnlimited && totalExcl <= wireLimitCap {
+			// foldWhere produces WireModeAny and foldExcluded cannot overflow 32 exclusions.
+			return 3, 1, YieldTierEvidenceHere
+		}
+		if !anyUnlimited && anyUnstated {
+			// Whether foldExcluded overflows or not, Where.Mode is WireModeUnstated or "",
+			// both of which enter the default (unstated) branch.
+			return applicabilityEvictionTierUnstated(r, mainNames)
+		}
+		if !anyUnlimited && !anyUnstated && totalLimited <= wireLimitCap && totalExcl <= wireLimitCap {
+			// Every live group is TriLimited with known systems and bounded places/exclusions,
+			// so foldWhere strictly produces WireModeLimited whose WirePlace root-coverage
+			// matches placeCoversCurrentRoot on LimitedTo.
+			for _, gr := range r.Groups {
+				if gr.App.Place.Value == settle.TriUnlimited {
+					return 3, 1, YieldTierEvidenceHere
+				}
+				for _, lp := range gr.App.Place.LimitedTo {
+					if placeCoversCurrentRoot(lp, mainNames) {
+						return 3, 1, YieldTierEvidenceHere
+					}
+				}
+			}
+			return 1, 0, YieldTierPrimarilyElsewhere
+		}
+	}
+
+	var w settle.WireApplicability
+	if cachedFold != nil {
+		w = *cachedFold
+	} else if foldFn != nil {
+		w = foldFn()
+	} else {
+		w = memsrcFoldForWire(nil, c.ID, r, c.ApplicabilityCorrections, asOfDay, false)
+	}
 
 	switch w.Where.Mode {
 	case settle.WireModeAny:
@@ -261,56 +414,7 @@ func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) 
 		return 1, 0, YieldTierPrimarilyElsewhere
 
 	default: // WireModeUnstated
-		sawRootHere := false
-		sawPersonaNonRoot := false
-		sawOtherSystem := false
-		for _, gr := range r.Groups {
-			if gr.App.Place.Value == settle.TriUnlimited {
-				return 3, 1, YieldTierEvidenceHere
-			}
-			for _, ms := range gr.App.Place.MainRootSystems {
-				if strings.EqualFold(strings.TrimSpace(ms), settle.SystemPersona) {
-					sawRootHere = true
-				}
-			}
-			for _, up := range gr.App.Place.UsedAt {
-				sys := strings.ToLower(strings.TrimSpace(up.System))
-				if sys == "" {
-					continue
-				}
-				if sys != settle.SystemPersona {
-					sawOtherSystem = true
-					continue
-				}
-				if strings.TrimSpace(up.Project) != "" || strings.TrimSpace(up.Task) != "" || !isMainRootSpace(up.Space, mainNames) {
-					sawPersonaNonRoot = true
-				}
-			}
-			for _, ct := range gr.App.Citations {
-				sys := strings.ToLower(strings.TrimSpace(ct.System))
-				if sys == "" {
-					sys = strings.ToLower(strings.TrimSpace(ct.Place.System))
-				}
-				if sys == "" {
-					continue
-				}
-				if sys != settle.SystemPersona {
-					sawOtherSystem = true
-					continue
-				}
-				if strings.TrimSpace(ct.Place.Project) != "" || strings.TrimSpace(ct.Place.Task) != "" || !isMainRootSpace(ct.Place.Space, mainNames) {
-					sawPersonaNonRoot = true
-				}
-			}
-		}
-		if sawRootHere {
-			return 3, 1, YieldTierEvidenceHere
-		}
-		// External-system-only unstated origins yield before same-system or unlocated unstated origins.
-		if sawOtherSystem && !sawPersonaNonRoot {
-			return 2, 0, YieldTierNoEvidenceHere
-		}
-		return 2, 1, YieldTierNoEvidenceHere
+		return applicabilityEvictionTierUnstated(r, mainNames)
 	}
 }
 
@@ -355,6 +459,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	var confirmedHardPool []Candidate
 	var guardPool []Candidate
 	var otherPool []Candidate
+	cachedFolds := map[string]settle.WireApplicability{}
 
 	for _, c := range cands {
 		if strings.TrimSpace(c.Text) == "" {
@@ -395,11 +500,13 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 		// Entries positively limited solely to a foreign system never belong
 		// in this system's per-turn standing set.
-		if isForeignSystemOnlyReading(c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay) {
+		if foreign, folded, hasFold := isForeignSystemOnlyReadingWithFold(c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay, opts.ClaimsSource, c.ID); foreign {
 			if c.ID != "" {
 				blockedForeignSystem[c.ID] = true
 			}
 			continue
+		} else if hasFold && c.ID != "" {
+			cachedFolds[c.ID] = folded
 		}
 
 		// Personal detail retention gate: keep confirmed non-sensitive personal
@@ -460,7 +567,14 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	ranked := make([]applicabilityRanked, 0, len(guardPool)+len(otherPool))
 	for _, pool := range [][]Candidate{guardPool, otherPool} {
 		for _, c := range pool {
-			tier, subtier, tierKey := applicabilityEvictionTier(c, asOfDay, mainNames)
+			var cf *settle.WireApplicability
+			if w, ok := cachedFolds[c.ID]; ok {
+				cf = &w
+			}
+			foldFn := func() settle.WireApplicability {
+				return memsrcFoldForWire(opts.ClaimsSource, c.ID, *c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay, false)
+			}
+			tier, subtier, tierKey := applicabilityEvictionTierWithFold(c, asOfDay, mainNames, cf, foldFn)
 			ranked = append(ranked, applicabilityRanked{
 				cand:    c,
 				tier:    tier,
@@ -596,51 +710,68 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 
 // isExcludedEverywhereReading reports whether r folds to NoSend with
 // FoldNoSendExcludedEverywhere (all groups explicitly excluded everywhere).
-func isExcludedEverywhereReading(r *settle.ClaimsReading, corrs []settle.ClaimsCorrection, asOfDay string) bool {
+func isExcludedEverywhereReading(r *settle.ClaimsReading, _ []settle.ClaimsCorrection, _ string) bool {
 	if r == nil || len(r.Groups) == 0 {
 		return false
 	}
-	w := settle.FoldForWire(*r, corrs, asOfDay, false)
-	return w.NoSend && w.NoSendReason == settle.FoldNoSendExcludedEverywhere
+	if r.NoGroupReason == settle.NoGroupUserRejected || r.NoGroupReason == settle.NoGroupExpired {
+		return false
+	}
+	for _, gr := range r.Groups {
+		if claimGroupIsLive(gr) {
+			return false
+		}
+	}
+	return true
 }
 
 // isForeignSystemOnlyReading reports whether r is positively limited solely to
 // external system(s) with no current-system (persona), unlimited, or unstated
 // group, so it cannot apply in any session of the current system.
 func isForeignSystemOnlyReading(r *settle.ClaimsReading, corrs []settle.ClaimsCorrection, asOfDay string) bool {
+	foreign, _, _ := isForeignSystemOnlyReadingWithFold(r, corrs, asOfDay, nil, "")
+	return foreign
+}
+
+func isForeignSystemOnlyReadingWithFold(
+	r *settle.ClaimsReading,
+	corrs []settle.ClaimsCorrection,
+	asOfDay string,
+	src *exitline.ClaimsSource,
+	cacheID string,
+) (bool, settle.WireApplicability, bool) {
 	if r == nil || len(r.Groups) == 0 {
-		return false
+		return false, settle.WireApplicability{}, false
 	}
-	w := settle.FoldForWire(*r, corrs, asOfDay, false)
-	if w.Where.Mode != settle.WireModeLimited {
-		return false
-	}
+	// Exact O(G) pre-filter: unless every live group is TriLimited solely to
+	// external systems, FoldForWire is never needed.
 	sawLiveGroup := false
 	for _, gr := range r.Groups {
-		if gr.App.Place.ExcludeAll && len(gr.App.Place.WidenedTo) == 0 {
-			continue
-		}
-		if gr.App.Actor.ExcludeAll && len(gr.App.Actor.WidenedTo) == 0 {
+		if !claimGroupIsLive(gr) {
 			continue
 		}
 		sawLiveGroup = true
 		if gr.App.Place.Value != settle.TriLimited {
-			return false
+			return false, settle.WireApplicability{}, false
 		}
 		for _, lp := range gr.App.Place.LimitedTo {
 			sys := strings.ToLower(strings.TrimSpace(lp.System))
 			if sys == "" || sys == settle.SystemPersona {
-				return false
+				return false, settle.WireApplicability{}, false
 			}
 		}
 		for _, wp := range gr.App.Place.WidenedTo {
 			sys := strings.ToLower(strings.TrimSpace(wp.System))
 			if sys == "" || sys == settle.SystemPersona {
-				return false
+				return false, settle.WireApplicability{}, false
 			}
 		}
 	}
-	return sawLiveGroup
+	if !sawLiveGroup {
+		return false, settle.WireApplicability{}, false
+	}
+	w := memsrcFoldForWire(src, cacheID, *r, corrs, asOfDay, false)
+	return w.Where.Mode == settle.WireModeLimited, w, true
 }
 
 // ledgerBackedOnlyByCoreProfile reports whether coveredIDs resolve to at least
@@ -648,10 +779,16 @@ func isForeignSystemOnlyReading(r *settle.ClaimsReading, corrs []settle.ClaimsCo
 // ClassCoreProfile (so StandingProfileApplicability keeps core-profile-backed
 // ledger rules eligible instead of treating them as ClassEphemeral).
 func ledgerBackedOnlyByCoreProfile(st *store.State, coveredIDs []string) bool {
+	return ledgerBackedOnlyByCoreProfileWithLookup(st, coveredIDs, nil)
+}
+
+func ledgerBackedOnlyByCoreProfileWithLookup(st *store.State, coveredIDs []string, lookup func(string) *entry.Entry) bool {
 	if st == nil || len(coveredIDs) == 0 {
 		return false
 	}
-	lookup := store.EntryLookup(st)
+	if lookup == nil {
+		lookup = store.EntryLookup(st)
+	}
 	seen := make(map[string]bool, len(coveredIDs))
 	found := false
 	for _, raw := range coveredIDs {
@@ -714,16 +851,10 @@ func isPersonalDetailEntry(e *entry.Entry) bool {
 	return e.Status == entry.Stable || entry.IsTrueUserOwned(e) || isSeedConfirmedEntry(e)
 }
 
-// enrichRecallProjectSubjects ensures any project slugs present in reading's
-// LimitedTo places are attached to ent.Subjects (both bare slug and
-// scope:project:<slug>) so entries yielded from the main standing list remain
-// reachable via entity-triggered recall when that project is named or dispatched.
-func enrichRecallProjectSubjects(ent Entry, reading *settle.ClaimsReading) Entry {
+func extractRecallProjectSubjects(reading *settle.ClaimsReading) (bare []string, scoped []string) {
 	if reading == nil || len(reading.Groups) == 0 {
-		return ent
+		return nil, nil
 	}
-	var bare []string
-	var scoped []string
 	for _, gr := range reading.Groups {
 		for _, lp := range gr.App.Place.LimitedTo {
 			proj := strings.TrimSpace(lp.Project)
@@ -736,6 +867,15 @@ func enrichRecallProjectSubjects(ent Entry, reading *settle.ClaimsReading) Entry
 			}
 		}
 	}
+	return bare, scoped
+}
+
+// enrichRecallProjectSubjects ensures any project slugs present in reading's
+// LimitedTo places are attached to ent.Subjects (both bare slug and
+// scope:project:<slug>) so entries yielded from the main standing list remain
+// reachable via entity-triggered recall when that project is named or dispatched.
+func enrichRecallProjectSubjects(ent Entry, reading *settle.ClaimsReading) Entry {
+	bare, scoped := extractRecallProjectSubjects(reading)
 	if len(bare) == 0 && len(scoped) == 0 {
 		return ent
 	}

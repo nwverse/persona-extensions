@@ -260,9 +260,12 @@ func Exception(e *entry.Entry) string {
 // names are the canonical names an entry is about: its object, subject, target, scopes and card's person (plus aliases),
 // enriched with canonical names of merged graph entities when available.
 func names(st *store.State, e *entry.Entry) []string {
+	return namesWithSkeleton(st, getSkeletonIdx(st), e)
+}
+
+func namesWithSkeleton(st *store.State, idx *skeletonIdx, e *entry.Entry) []string {
 	var out []string
 	seen := map[string]bool{}
-	idx := getSkeletonIdx(st)
 	add := func(s string) {
 		clean := graph.CanonicalName(s, "")
 		if clean == "" {
@@ -769,6 +772,10 @@ func Search(st *store.State, q Query) Result {
 		cs = append(cs, searchCand{e: e, score: s * w, text: line, auth: entryAuthorityWeight(e)})
 	}
 	entities, hopCands := expandEntities(st, q, qq, words, today)
+	return finalizeSearchResult(st, res, cs, directIDs, entities, hopCands, limit)
+}
+
+func finalizeSearchResult(st *store.State, res Result, cs []searchCand, directIDs map[string]bool, entities []EntityContext, hopCands map[string]hopCand, limit int) Result {
 	res.Entities = entities
 	for id, hc := range hopCands {
 		if directIDs[id] {
@@ -797,6 +804,877 @@ func Search(st *store.State, q Query) Result {
 		res.Hits = append(res.Hits, h)
 	}
 	return res
+}
+
+// Index is an immutable, concurrency-safe inverted index over a read-only
+// *store.State snapshot. Building it scans st.Entries once; repeated queries
+// via SearchWithIndex narrow candidates through character-bigram and entity
+// posting lists while running the exact same scoring, demotion, deduplication,
+// and truncation logic as Search.
+type Index struct {
+	st                *store.State
+	skel              *skeletonIdx
+	docs              []indexedDoc
+	byBigram          map[uint64][]int32
+	byEntityNorm      map[string][]int32
+	generalByFacet    map[entry.Facet]int
+	generalTotal      int
+	gatedDocs         []int32 // docs with categories or private-people gating
+	dynamicExpiryDocs []int32 // un-gated docs subject to weak-passing or ephemeral decay
+	graphEnts         []indexedEntity
+	contactEnts       []indexedEntity
+	fallbackEnts      []indexedFallbackEntity
+	buildScans        int
+}
+
+type indexedDoc struct {
+	e               *entry.Entry
+	line            string
+	body            string
+	nameNorms       []string // non-empty norm.Q(n) for n in names+impact.object
+	entityNorms     []string // graph.NormKey(n, "") in entryEntityNames order
+	auth            int
+	isPrivatePeople bool
+	hasCats         bool
+	isWeakPassing   bool
+	isEphemeral     bool
+	isAnchored      bool
+	isSkeletonWorld bool
+	worldPred       string
+	worldSubj       string
+	worldTgt        string
+}
+
+type indexedEntity struct {
+	name       string
+	typ        string
+	nodeID     string
+	canonNorm  string
+	aliasNorms []string
+	norms      map[string]bool
+}
+
+type indexedFallbackEntity struct {
+	normKey string
+	canon   string
+}
+
+// BuildScans reports how many full st.Entries scans NewIndex performed (1 for a
+// non-nil state, 0 for nil).
+func (idx *Index) BuildScans() int {
+	if idx == nil {
+		return 0
+	}
+	return idx.buildScans
+}
+
+func packBigram(a, b rune) uint64 {
+	return (uint64(uint32(a)) << 32) | uint64(uint32(b))
+}
+
+func coverPacked(qb map[uint64]int, qTotal int, body string) float64 {
+	if qTotal == 0 {
+		return 0
+	}
+	hits := make(map[uint64]int, min(len(qb), 16))
+	hit := 0
+	var prev rune
+	hasPrev := false
+	for _, r := range body {
+		if hasPrev {
+			k := packBigram(prev, r)
+			if want, ok := qb[k]; ok && hits[k] < want {
+				hits[k]++
+				hit++
+				if hit == qTotal {
+					return 1
+				}
+			}
+		}
+		prev = r
+		hasPrev = true
+	}
+	return float64(hit) / float64(qTotal)
+}
+
+func cleanEntityRefWithSkeleton(st *store.State, skel *skeletonIdx, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(raw), "person:") && st != nil {
+		if k := st.Contacts[raw]; k != nil && k.Manual != "removed" && k.Name != "" {
+			raw = k.Name
+		}
+	}
+	clean := graph.CanonicalName(raw, "")
+	if skel != nil && clean != "" {
+		if ids := skel.byNorm[norm.Q(clean)]; len(ids) == 1 {
+			if cn := graphNodeName(skel.g, ids[0]); cn != "" {
+				return cn
+			}
+		}
+	}
+	return clean
+}
+
+func classifyStaticWeakRelation(st *store.State, e *entry.Entry) (reject bool, passing bool) {
+	if e == nil || e.Facet != entry.World || strings.TrimSpace(e.Predicate) == "" {
+		return false, false
+	}
+	if e.Pinned || (e.User != nil && strings.TrimSpace(e.User.Text) != "") || userConfirmedRight(e) {
+		return false, false
+	}
+	p := strings.ToLower(strings.TrimSpace(e.Predicate))
+	if weakNoisePredicates[p] || graph.IsStoppedPredicate(p) {
+		return true, false
+	}
+	if weakPassingPredicates[p] {
+		return false, true
+	}
+	if p == "collaborates_with" {
+		return isWeakRelationEntry(st, e, ""), false
+	}
+	return false, false
+}
+
+// NewIndex builds an immutable recall inverted index over st in a single pass
+// over st.Entries. The caller must treat st as read-only while using the index.
+func NewIndex(st *store.State) *Index {
+	if st == nil {
+		return &Index{}
+	}
+	skel := getSkeletonIdx(st)
+	idx := &Index{
+		st:             st,
+		skel:           skel,
+		docs:           make([]indexedDoc, 0, len(st.Entries)),
+		byBigram:       make(map[uint64][]int32, min(len(st.Entries)*4, 65536)),
+		byEntityNorm:   make(map[string][]int32),
+		generalByFacet: make(map[entry.Facet]int, len(entry.Facets)),
+		buildScans:     1,
+	}
+
+	// Precompute graph entities in deterministic sorted ID order (mirrors matchEntities).
+	if st.Graph != nil {
+		allNames := map[string][]string{}
+		var ids []string
+		for id, n := range st.Graph.Nodes {
+			if n == nil || n.Status == "not_entity" || n.Status == "archived" || id == "me" {
+				continue
+			}
+			rootID := st.Graph.Resolve(id)
+			root := st.Graph.Nodes[rootID]
+			if rootID == "me" || !isActiveGraphNode(root) {
+				continue
+			}
+			if id == rootID {
+				ids = append(ids, id)
+			}
+			allNames[rootID] = append(allNames[rootID], n.Name)
+			for _, a := range n.Aliases {
+				allNames[rootID] = append(allNames[rootID], a.Name)
+			}
+		}
+		sort.Strings(ids)
+		idx.graphEnts = make([]indexedEntity, 0, len(ids))
+		for _, id := range ids {
+			n := st.Graph.Nodes[id]
+			canon := graph.CanonicalName(n.Name, n.Type)
+			if canon == "" {
+				continue
+			}
+			key := norm.Q(canon)
+			ns := map[string]bool{}
+			if key != "" {
+				ns[key] = true
+			}
+			aliasNorms := make([]string, 0, len(allNames[id]))
+			for _, raw := range allNames[id] {
+				aq := graph.NormKey(raw, n.Type)
+				aliasNorms = append(aliasNorms, aq)
+				if utf8.RuneCountInString(aq) >= 2 {
+					ns[aq] = true
+				}
+			}
+			idx.graphEnts = append(idx.graphEnts, indexedEntity{
+				name:       canon,
+				typ:        n.Type,
+				nodeID:     id,
+				canonNorm:  key,
+				aliasNorms: aliasNorms,
+				norms:      ns,
+			})
+		}
+	}
+
+	// Precompute contacts in deterministic sorted key order (mirrors matchEntities).
+	if len(st.Contacts) > 0 {
+		contactKeys := make([]string, 0, len(st.Contacts))
+		for k := range st.Contacts {
+			contactKeys = append(contactKeys, k)
+		}
+		sort.Strings(contactKeys)
+		idx.contactEnts = make([]indexedEntity, 0, len(contactKeys))
+		for _, k := range contactKeys {
+			ct := st.Contacts[k]
+			if ct == nil || ct.Manual == "removed" {
+				continue
+			}
+			cn := graph.CanonicalName(ct.Name, "person")
+			if cn == "" || entry.IsGenericPersonName(cn) {
+				continue
+			}
+			nq := norm.Q(cn)
+			ns := map[string]bool{nq: true}
+			aliasNorms := make([]string, 0, len(ct.Aliases))
+			for _, alias := range ct.Aliases {
+				aq := graph.NormKey(alias, "person")
+				aliasNorms = append(aliasNorms, aq)
+				if !isGenericOrHexEntity(aq) {
+					ns[aq] = true
+				}
+			}
+			idx.contactEnts = append(idx.contactEnts, indexedEntity{
+				name:       cn,
+				typ:        "person",
+				canonNorm:  nq,
+				aliasNorms: aliasNorms,
+				norms:      ns,
+			})
+		}
+	}
+
+	// Single full scan over st.Entries in deterministic ID order.
+	eids := make([]string, 0, len(st.Entries))
+	for id := range st.Entries {
+		eids = append(eids, id)
+	}
+	sort.Strings(eids)
+
+	workOnly := st.Onboarding != nil && st.Onboarding.Use == entry.Work
+	seenFallback := map[string]bool{}
+	seenBG := map[uint64]struct{}{}
+	seenEnt := map[string]struct{}{}
+
+	for _, id := range eids {
+		e := st.Entries[id]
+		if e == nil {
+			continue
+		}
+		baseNames := namesWithSkeleton(st, skel, e)
+		for _, raw := range baseNames {
+			nq := graph.NormKey(raw, "")
+			if nq == "" || seenFallback[nq] {
+				continue
+			}
+			seenFallback[nq] = true
+			if !isGenericOrHexEntity(nq) {
+				idx.fallbackEnts = append(idx.fallbackEnts, indexedFallbackEntity{
+					normKey: nq,
+					canon:   graph.CanonicalName(raw, ""),
+				})
+			}
+		}
+
+		// Static usability gate (independent of query and today).
+		if !e.Live() {
+			continue
+		}
+		if _, ok := statusWeight[e.Status]; !ok && !e.Pinned {
+			continue
+		}
+		if e.Domain == entry.Life && workOnly {
+			continue
+		}
+		isWeakPassing := false
+		if !e.Pinned && e.User == nil {
+			reject, passing := classifyStaticWeakRelation(st, e)
+			if reject {
+				continue
+			}
+			isWeakPassing = passing
+			if e.Facet == entry.People && entry.IsGenericPeopleNoise(e, contactName(st, e.Person)) {
+				continue
+			}
+		}
+
+		line := strings.Join(strings.Fields(Line(e)), " ")
+		body := norm.Q(line + " " + e.Situation + " " + e.Choice + " " + strings.Join(baseNames, " "))
+
+		var nameNorms []string
+		if len(baseNames) > 0 {
+			nameNorms = make([]string, 0, len(baseNames))
+			for _, n := range baseNames {
+				if nq := norm.Q(n); nq != "" {
+					nameNorms = append(nameNorms, nq)
+				}
+			}
+		}
+		var entityNorms []string
+		entNames := baseNames
+		if o := graph.CanonicalName(e.Impact.Object, ""); o != "" {
+			entNames = append(slices.Clone(baseNames), o)
+		}
+		if len(entNames) > 0 {
+			entityNorms = make([]string, 0, len(entNames))
+			for _, n := range entNames {
+				if ek := graph.NormKey(n, ""); ek != "" {
+					entityNorms = append(entityNorms, ek)
+				}
+			}
+		}
+
+		isPrivatePeople := e.Facet == entry.People && (e.Part == entry.PartUserEval || e.Part == entry.PartInferred || e.Inferred)
+		hasCats := len(e.Cats()) > 0
+		isEphemeral := !e.Pinned && !entry.NeverDormant(e) && entry.IsEphemeral(e)
+		isAnchored := isAnchoredRuleOrDecision(e)
+		isSkelWorld := e.Facet == entry.World && !graph.IsStoppedPredicate(e.Predicate) && entry.IsSkeletonPredicate(e.Predicate)
+		var worldPred, worldSubj, worldTgt string
+		if isSkelWorld {
+			worldPred = strings.ToLower(strings.TrimSpace(e.Predicate))
+			worldSubj = cleanEntityRefWithSkeleton(st, skel, e.Subject)
+			worldTgt = cleanEntityRefWithSkeleton(st, skel, e.Target)
+		}
+
+		docIdx := int32(len(idx.docs))
+		idx.docs = append(idx.docs, indexedDoc{
+			e:               e,
+			line:            line,
+			body:            body,
+			nameNorms:       nameNorms,
+			entityNorms:     entityNorms,
+			auth:            entryAuthorityWeight(e),
+			isPrivatePeople: isPrivatePeople,
+			hasCats:         hasCats,
+			isWeakPassing:   isWeakPassing,
+			isEphemeral:     isEphemeral,
+			isAnchored:      isAnchored,
+			isSkeletonWorld: isSkelWorld,
+			worldPred:       worldPred,
+			worldSubj:       worldSubj,
+			worldTgt:        worldTgt,
+		})
+
+		if hasCats || isPrivatePeople {
+			idx.gatedDocs = append(idx.gatedDocs, docIdx)
+		} else {
+			idx.generalTotal++
+			idx.generalByFacet[e.Facet]++
+			if isWeakPassing || isEphemeral {
+				idx.dynamicExpiryDocs = append(idx.dynamicExpiryDocs, docIdx)
+			}
+		}
+
+		// Populate character-bigram inverted posting lists (deduped per doc).
+		clear(seenBG)
+		var prev rune
+		hasPrev := false
+		for _, r := range body {
+			if hasPrev {
+				k := packBigram(prev, r)
+				if _, dup := seenBG[k]; !dup {
+					seenBG[k] = struct{}{}
+					idx.byBigram[k] = append(idx.byBigram[k], docIdx)
+				}
+			}
+			prev = r
+			hasPrev = true
+		}
+
+		// Populate normalized entity-name posting lists (deduped per doc).
+		if len(entityNorms) > 0 {
+			clear(seenEnt)
+			for _, ek := range entityNorms {
+				if _, dup := seenEnt[ek]; !dup {
+					seenEnt[ek] = struct{}{}
+					idx.byEntityNorm[ek] = append(idx.byEntityNorm[ek], docIdx)
+				}
+			}
+		}
+	}
+
+	return idx
+}
+
+func docDynamicExpired(d *indexedDoc, today string, tNow time.Time, hasTNow bool) bool {
+	if today == "" {
+		return false
+	}
+	if d.isWeakPassing && hasTNow && d.e.Last != "" {
+		if tLast, err := time.Parse("2006-01-02", d.e.Last); err == nil && tNow.Sub(tLast) > weakPassingStaleDays*24*time.Hour {
+			return true
+		}
+	}
+	if d.isEphemeral && entry.EphemeralExpiredRecall(d.e, today) {
+		return true
+	}
+	return false
+}
+
+func docUsableDynamic(d *indexedDoc, q Query, today string, tNow time.Time, hasTNow bool) bool {
+	if d.hasCats && !d.e.Named(q.Categories) {
+		return false
+	}
+	if d.isPrivatePeople {
+		if !(q.IncludePrivatePeople && slices.Contains(q.Categories, entry.CatRelationships)) {
+			return false
+		}
+	}
+	return !docDynamicExpired(d, today, tNow, hasTNow)
+}
+
+func (idx *Index) poolCount(q Query, today string, tNow time.Time, hasTNow bool) int {
+	pool := 0
+	if len(q.Facets) == 0 {
+		pool = idx.generalTotal
+	} else {
+		seenF := make(map[entry.Facet]bool, len(q.Facets))
+		for _, f := range q.Facets {
+			if !seenF[f] {
+				seenF[f] = true
+				pool += idx.generalByFacet[f]
+			}
+		}
+	}
+	if today != "" {
+		for _, di := range idx.dynamicExpiryDocs {
+			d := &idx.docs[di]
+			if len(q.Facets) > 0 && !slices.Contains(q.Facets, d.e.Facet) {
+				continue
+			}
+			if docDynamicExpired(d, today, tNow, hasTNow) {
+				pool--
+			}
+		}
+	}
+	for _, di := range idx.gatedDocs {
+		d := &idx.docs[di]
+		if len(q.Facets) > 0 && !slices.Contains(q.Facets, d.e.Facet) {
+			continue
+		}
+		if docUsableDynamic(d, q, today, tNow, hasTNow) {
+			pool++
+		}
+	}
+	return pool
+}
+
+func matchEntitiesWithIndex(idx *Index, qq string, words []string) []matchedEntity {
+	var cands []matchedEntity
+	seen := map[string]bool{}
+	matches := func(nq string) (ok, exact bool) {
+		if isGenericOrHexEntity(nq) {
+			return false, false
+		}
+		if isPureASCII(nq) {
+			if len(nq) < 3 {
+				return false, false
+			}
+			if nq == qq || slices.Contains(words, nq) {
+				return true, true
+			}
+			return false, false
+		}
+		if nq == qq || slices.Contains(words, nq) {
+			return true, true
+		}
+		if strings.Contains(qq, nq) {
+			return true, false
+		}
+		return false, false
+	}
+
+	for i := range idx.graphEnts {
+		ge := &idx.graphEnts[i]
+		ok, exact := matches(ge.canonNorm)
+		if !ok {
+			for _, aq := range ge.aliasNorms {
+				if aok, aex := matches(aq); aok {
+					ok, exact = true, exact || aex
+					break
+				}
+			}
+		}
+		if !ok || ge.canonNorm == "" || seen[ge.canonNorm] {
+			continue
+		}
+		seen[ge.canonNorm] = true
+		cands = append(cands, matchedEntity{
+			name:   ge.name,
+			typ:    ge.typ,
+			nodeID: ge.nodeID,
+			norms:  ge.norms,
+			exact:  exact,
+		})
+	}
+
+	for i := range idx.contactEnts {
+		ce := &idx.contactEnts[i]
+		if seen[ce.canonNorm] {
+			continue
+		}
+		ok, exact := matches(ce.canonNorm)
+		if !ok {
+			for _, aq := range ce.aliasNorms {
+				if aok, aex := matches(aq); aok {
+					ok, exact = true, exact || aex
+					break
+				}
+			}
+		}
+		if ok {
+			seen[ce.canonNorm] = true
+			cands = append(cands, matchedEntity{
+				name:  ce.name,
+				typ:   ce.typ,
+				norms: ce.norms,
+				exact: exact,
+			})
+		}
+	}
+
+	if len(cands) == 0 {
+		for i := range idx.fallbackEnts {
+			fe := &idx.fallbackEnts[i]
+			if seen[fe.normKey] {
+				continue
+			}
+			if ok, exact := matches(fe.normKey); ok {
+				seen[fe.normKey] = true
+				cands = append(cands, matchedEntity{
+					name:  fe.canon,
+					norms: map[string]bool{fe.normKey: true},
+					exact: exact,
+				})
+			}
+		}
+	}
+
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].exact != cands[j].exact {
+			return cands[i].exact
+		}
+		li, lj := utf8.RuneCountInString(cands[i].name), utf8.RuneCountInString(cands[j].name)
+		if li != lj {
+			return li > lj
+		}
+		if (cands[i].nodeID != "") != (cands[j].nodeID != "") {
+			return cands[i].nodeID != ""
+		}
+		return cands[i].name < cands[j].name
+	})
+	if len(cands) > maxMatchedEnts {
+		cands = cands[:maxMatchedEnts]
+	}
+	return cands
+}
+
+func collectDocsByEntityNorms(byEntityNorm map[string][]int32, keys map[string]bool) []int32 {
+	var out []int32
+	seen := make(map[int32]struct{})
+	for k := range keys {
+		for _, di := range byEntityNorm[k] {
+			if _, ok := seen[di]; !ok {
+				seen[di] = struct{}{}
+				out = append(out, di)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func collectDocsByNeighborMap(byEntityNorm map[string][]int32, neighbors map[string]string) []int32 {
+	var out []int32
+	seen := make(map[int32]struct{})
+	for k := range neighbors {
+		for _, di := range byEntityNorm[k] {
+			if _, ok := seen[di]; !ok {
+				seen[di] = struct{}{}
+				out = append(out, di)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func expandEntitiesWithIndex(idx *Index, q Query, qq string, words []string, today string, tNow time.Time, hasTNow bool) ([]EntityContext, map[string]hopCand) {
+	matched := matchEntitiesWithIndex(idx, qq, words)
+	if len(matched) == 0 {
+		return nil, nil
+	}
+	skel := idx.skel
+	st := idx.st
+	var contexts []EntityContext
+	hopCands := map[string]hopCand{}
+
+	for _, ent := range matched {
+		ec := EntityContext{Name: ent.name, Type: ent.typ}
+		edgeSeen := map[string]bool{}
+		neighbors := map[string]string{}
+
+		addEdge := func(se SkeletonEdge, otherName string) {
+			u, v := norm.Q(se.From), norm.Q(se.To)
+			key := u + "|" + se.Predicate + "|" + v
+			if se.Predicate == "collaborates_with" && u > v {
+				key = v + "|" + se.Predicate + "|" + u
+			}
+			if edgeSeen[key] || len(ec.Skeleton) >= maxSkeletonOut {
+				return
+			}
+			edgeSeen[key] = true
+			ec.Skeleton = append(ec.Skeleton, se)
+			if otherName != "" && otherName != "用户" {
+				if oq := norm.Q(otherName); !isGenericOrHexEntity(oq) && !ent.norms[oq] {
+					neighbors[oq] = otherName
+				}
+			}
+		}
+
+		// 1. Structural skeleton edges from st.Graph.
+		if skel != nil && ent.nodeID != "" {
+			inDeps := 0
+			for _, ae := range skel.adj[ent.nodeID] {
+				if ae.edge.Predicate == "depends_on" && ent.norms[norm.Q(ae.edge.To)] && !ent.norms[norm.Q(ae.edge.From)] {
+					inDeps++
+				}
+			}
+			for _, ae := range skel.adj[ent.nodeID] {
+				if inDeps > 2 && ae.edge.Predicate == "depends_on" && ent.norms[norm.Q(ae.edge.To)] && !ent.norms[norm.Q(ae.edge.From)] {
+					continue
+				}
+				addEdge(ae.edge, ae.otherName)
+			}
+		}
+
+		// 2. Structural skeleton edges & local rules / ops_runbooks anchored on ent.
+		var ruleDocs []*indexedDoc
+		for _, di := range collectDocsByEntityNorms(idx.byEntityNorm, ent.norms) {
+			d := &idx.docs[di]
+			if !docUsableDynamic(d, q, today, tNow, hasTNow) {
+				continue
+			}
+			if d.isSkeletonWorld && d.worldSubj != "" && d.worldTgt != "" {
+				if !(d.worldPred == "collaborates_with" && (isSelfEndpoint(d.worldSubj) || isSelfEndpoint(d.worldTgt))) {
+					other := d.worldTgt
+					if ent.norms[norm.Q(d.worldTgt)] {
+						other = d.worldSubj
+					}
+					addEdge(SkeletonEdge{
+						From:      d.worldSubj,
+						Predicate: d.worldPred,
+						To:        d.worldTgt,
+						ValidFrom: firstNonEmptyStr(d.e.ValidFrom, d.e.Last),
+					}, other)
+				}
+			}
+			if len(q.Facets) > 0 && !slices.Contains(q.Facets, d.e.Facet) {
+				continue
+			}
+			if d.isAnchored {
+				ruleDocs = append(ruleDocs, d)
+			}
+		}
+
+		sort.SliceStable(ruleDocs, func(i, j int) bool {
+			wi, wj := entryRankWeight(ruleDocs[i].e, today), entryRankWeight(ruleDocs[j].e, today)
+			if wi != wj {
+				return wi > wj
+			}
+			if ruleDocs[i].e.Last != ruleDocs[j].e.Last {
+				return ruleDocs[i].e.Last > ruleDocs[j].e.Last
+			}
+			return ruleDocs[i].e.ID < ruleDocs[j].e.ID
+		})
+
+		quoteSeen := map[string]bool{}
+		for _, d := range ruleDocs {
+			e := d.e
+			qs := UserQuotesWith(st, e, quotesPerEntity)
+			for _, qsItem := range qs {
+				if len(ec.Quotes) >= quotesPerEntity {
+					break
+				}
+				qk := norm.Q(qsItem)
+				if !quoteSeen[qk] {
+					quoteSeen[qk] = true
+					ec.Quotes = append(ec.Quotes, qsItem)
+				}
+			}
+			if len(ec.Rules) < maxRulesPerEnt {
+				ruleText := d.line
+				nearDup := false
+				for _, prev := range ec.Rules {
+					if prev.Text == ruleText || norm.Jaccard(prev.Text, ruleText) >= recallNearDupJaccard {
+						nearDup = true
+						break
+					}
+				}
+				if nearDup {
+					continue
+				}
+				ec.Rules = append(ec.Rules, Hit{
+					ID:     e.ID,
+					Facet:  e.Facet,
+					Status: e.Status,
+					Last:   e.Last,
+					Kinds:  e.Kinds,
+					Text:   ruleText,
+					Cats:   e.Cats(),
+					Quotes: qs,
+				})
+			}
+		}
+
+		// 3. 1-hop neighbor rules/decisions anchored on a 1-hop structural neighbor of ent.
+		if len(neighbors) > 0 {
+			for _, di := range collectDocsByNeighborMap(idx.byEntityNorm, neighbors) {
+				d := &idx.docs[di]
+				if !docUsableDynamic(d, q, today, tNow, hasTNow) {
+					continue
+				}
+				if len(q.Facets) > 0 && !slices.Contains(q.Facets, d.e.Facet) {
+					continue
+				}
+				if !d.isAnchored && !d.isSkeletonWorld {
+					continue
+				}
+				nbName := ""
+				for _, ek := range d.entityNorms {
+					if nb, ok := neighbors[ek]; ok {
+						nbName = nb
+						break
+					}
+				}
+				if nbName == "" {
+					continue
+				}
+				e := d.e
+				w := statusWeight[e.Status]
+				if e.Pinned {
+					w = 1
+				}
+				if today != "" {
+					w *= entry.OpsRunbookWeight(e, today)
+				}
+				sc := 0.55 * w
+				if old, ok := hopCands[e.ID]; !ok || sc > old.score {
+					hopCands[e.ID] = hopCand{e: e, score: sc, via: ent.name + "→" + nbName}
+				}
+			}
+		}
+
+		if len(ec.Skeleton) > 0 || len(ec.Rules) > 0 {
+			contexts = append(contexts, ec)
+		}
+	}
+	return contexts, hopCands
+}
+
+// SearchWithIndex executes q against a prebuilt immutable Index, narrowing
+// direct candidates via the inverted bigram index and entity expansion via the
+// entity posting lists while preserving exact Search parity.
+func SearchWithIndex(idx *Index, q Query) Result {
+	var res Result
+	if idx == nil || idx.st == nil {
+		return res
+	}
+	qq := graph.NormKey(q.Text, "")
+	if qq == "" {
+		return res
+	}
+	today := referenceDay(idx.st, q)
+	var tNow time.Time
+	hasTNow := false
+	if today != "" {
+		if t, err := time.Parse("2006-01-02", today); err == nil {
+			tNow = t
+			hasTNow = true
+		}
+	}
+	words := terms(q.Text)
+	limit := q.Limit
+	if limit <= 0 {
+		limit = DefaultLimit
+	}
+	limit = min(limit, MostLimit)
+
+	res.Pool = idx.poolCount(q, today, tNow, hasTNow)
+
+	qRunes := []rune(qq)
+	singleRune := len(qRunes) == 1
+	var qbPacked map[uint64]int
+	qTotal := 0
+	var candDocs []int32
+	if singleRune {
+		candDocs = make([]int32, len(idx.docs))
+		for i := range idx.docs {
+			candDocs[i] = int32(i)
+		}
+	} else {
+		qTotal = len(qRunes) - 1
+		qbPacked = make(map[uint64]int, qTotal)
+		for i := 0; i+1 < len(qRunes); i++ {
+			qbPacked[packBigram(qRunes[i], qRunes[i+1])]++
+		}
+		seen := make(map[int32]struct{})
+		for k := range qbPacked {
+			for _, di := range idx.byBigram[k] {
+				if _, ok := seen[di]; !ok {
+					seen[di] = struct{}{}
+					candDocs = append(candDocs, di)
+				}
+			}
+		}
+		slices.Sort(candDocs)
+	}
+
+	var cs []searchCand
+	directIDs := map[string]bool{}
+	for _, di := range candDocs {
+		d := &idx.docs[di]
+		e := d.e
+		if len(q.Facets) > 0 && !slices.Contains(q.Facets, e.Facet) {
+			continue
+		}
+		if !docUsableDynamic(d, q, today, tNow, hasTNow) {
+			continue
+		}
+		var s float64
+		if singleRune {
+			if d.body == qq {
+				s = 1
+			}
+		} else {
+			s = coverPacked(qbPacked, qTotal, d.body)
+		}
+		if strings.Contains(d.body, qq) {
+			s += 0.5
+		}
+		for _, nq := range d.nameNorms {
+			if nq == qq || slices.Contains(words, nq) || (utf8.RuneCountInString(nq) >= 2 && strings.Contains(qq, nq)) {
+				s *= 2
+				break
+			}
+		}
+		if s < 0.2 {
+			continue
+		}
+		w := statusWeight[e.Status]
+		if e.Pinned {
+			w = 1
+		}
+		if today != "" {
+			w *= entry.OpsRunbookWeight(e, today)
+		}
+		directIDs[e.ID] = true
+		cs = append(cs, searchCand{e: e, score: s * w, text: d.line, auth: d.auth})
+	}
+
+	entities, hopCands := expandEntitiesWithIndex(idx, q, qq, words, today, tNow, hasTNow)
+	return finalizeSearchResult(idx.st, res, cs, directIDs, entities, hopCands, limit)
 }
 
 var facetName = map[entry.Facet]string{entry.Interaction: "和AI打交道", entry.Tools: "机器和工具", entry.Judgement: "默认判断",
