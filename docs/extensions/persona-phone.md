@@ -39,11 +39,16 @@ With `require_confirmation` on (the default), starting, answering, steering and 
 
 Without a `device` argument a task goes to, in order: the phone the request came from (when the assistant was reached from an Android client), the configured `default_device` (a device id or a unique name/model match), then the first ready online phone. The control panel (**Settings › Extensions › Persona Phone**) shows the phones, their status and the current default.
 
+## Language
+
+What a task shows on the phone (the status overlay's progress lines, the reason for handing a step to the user) and its progress, cancel and failure reasons are in the hub user's language from `initialize` (`hub.locale`): English, Simplified Chinese or Japanese, Simplified Chinese when the hub sends none, English for any other language. A task keeps the language it started with. The phone does not report its own language yet, so a phone set to another language than the hub user's still gets the hub user's.
+
 ## Safety
 
 - Phone-side gates are configured only on the phone and are read only here: verification-code auto-fill from notifications, blocking real payments, and always handing biometric prompts, graphic captchas and system PIN screens to the user. A step that hits a gate pauses the task as `waiting_on_phone`; it resumes only from the phone, never from a remote answer.
 - Goals and planned actions that carry a URI scheme or deep link are refused; the planner navigates by normal taps.
 - Verification codes are filled on the phone and redacted from task answers, events and exports.
+- While a verification code it handed out is on screen, the phone covers the code on a screenshot (`screenshot_redacted`) or leaves the screenshot out (`screenshot_omitted_reason`, for example `verification_code_on_screen`; nwverse/persona#29487, #29535). The task's model and `personaphone_screenshot` are then told that there is no screenshot this time and why, and to judge from the accessibility tree only; a covered screenshot comes with a note that the code was covered.
 
 ## Configuration
 

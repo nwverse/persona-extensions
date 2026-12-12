@@ -52,7 +52,7 @@ func TestManifestExtensionPageAndConfirmationContract(t *testing.T) {
 		if err := json.Unmarshal(raw, &parsed); err != nil {
 			t.Fatalf("%s manifest unmarshal: %v", label, err)
 		}
-		if parsed.ID != "persona-phone" || parsed.Version != "0.4.2" {
+		if parsed.ID != "persona-phone" || parsed.Version != "0.4.6" {
 			t.Fatalf("%s manifest unexpected id/version: %s %s", label, parsed.ID, parsed.Version)
 		}
 		if len(parsed.Contributes.UI) != 1 {

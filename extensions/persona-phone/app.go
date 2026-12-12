@@ -307,6 +307,7 @@ func (a *app) initWithHub(_ context.Context, in *ext.Init, hub hubClient) (map[s
 	a.runner.setDefaultMaxSteps(maxStepsCfg)
 	a.runner.setPreferredModels(preferredModels)
 	a.runner.setHandoverTimeout(time.Duration(handoverTimeoutS) * time.Second)
+	a.runner.setLocale(in.Hub.Locale)
 	a.health = map[string]deviceHealth{}
 	a.cachedRaw = nil
 	a.cachedAt = time.Time{}

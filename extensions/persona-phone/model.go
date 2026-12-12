@@ -201,6 +201,7 @@ type screenObserveResponse struct {
 	Otp                     *screenOtpInfo      `json:"otp,omitempty"`
 	Screenshot              *screenScreenshot   `json:"screenshot,omitempty"`
 	ScreenshotOmittedReason string              `json:"screenshot_omitted_reason,omitempty"`
+	ScreenshotRedacted      bool                `json:"screenshot_redacted,omitempty"` // the phone covered a verification code on it
 	ScreenGate              *screenGateInfo     `json:"screen_gate,omitempty"`
 	OverlayControl          overlayControlState `json:"overlay_control"`
 }

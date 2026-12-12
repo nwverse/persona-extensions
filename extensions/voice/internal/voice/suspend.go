@@ -79,9 +79,10 @@ type suspension struct {
 	pauses int       // how often the call paused (the log)
 	// onHold: the app put the call on hold (holdFrame): it pauses at once and nothing wakes it till the hold is off.
 	// holdAt is when the last hold began, holds how many there were (the log).
-	onHold bool
-	holdAt time.Time
-	holds  int
+	onHold   bool
+	holdAt   time.Time
+	holds    int
+	wakeHold chan struct{} // buffered(1): notifies wakeUp waiting in wakeBackoff when hold turns on
 
 	// Closed once the buffered text write is committed to history or restored for replay.
 	textWrite chan struct{}
@@ -196,7 +197,8 @@ func (c *conversation) pause(now time.Time) {
 	c.closeAsst()
 	c.closeUser()
 	c.closeReply(true)
-	c.owed = owedAnswer{} // nothing is owed by a session that is gone after a minute's quiet (nudge.go)
+	c.avatarStopLocked(avatarPaused, false) // a service that bills by the minute bills nothing while paused; the wake builds it again
+	c.owed = owedAnswer{}                   // nothing is owed by a session that is gone after a minute's quiet (nudge.go)
 	c.sendApp(map[string]any{"type": "link", "state": linkPaused})
 	if s.onHold {
 		c.logf("paused the upstream (%d): session %d closed, the call is on hold", s.pauses, sessionNo(c.gen-1))
@@ -268,10 +270,18 @@ func (c *conversation) rouse(why string) {
 	if s.state != linkPaused || c.closed || s.onHold {
 		return
 	}
+	if s.wakeHold == nil {
+		s.wakeHold = make(chan struct{}, 1)
+	}
+	select {
+	case <-s.wakeHold:
+	default:
+	}
 	s.state, s.at = linkWaking, time.Now()
 	c.sendApp(map[string]any{"type": "link", "state": linkWaking})
 	c.logf("waking the upstream: %s", why)
-	go c.wakeUp()
+	c.avatarBeginLocked() // in parallel with the wake (avatar_stage.go)
+	go c.wakeUp(s.wakeHold)
 }
 
 // holdFrame takes the app's hold frame (#9290): the call goes on hold (on) or comes back. On hold the upstream is
@@ -298,10 +308,22 @@ func (c *conversation) holdFrame(on bool) {
 	if on {
 		s.holds++
 		s.holdAt = now
+		if s.wakeHold != nil {
+			select {
+			case s.wakeHold <- struct{}{}:
+			default:
+			}
+		}
 		c.logf("hold %d: on", s.holds)
 		c.mu.Unlock()
 		c.maybePause(now) // live: paused now; reconnecting or waking: once it is up (the speaker's next look)
 		return
+	}
+	if s.wakeHold != nil {
+		select {
+		case <-s.wakeHold:
+		default:
+		}
 	}
 	c.logf("hold %d: off after %v", s.holds, logDur(now.Sub(s.holdAt)))
 	c.rouse("the call is off hold")
@@ -318,16 +340,42 @@ func (c *conversation) holdFrame(on bool) {
 	}
 }
 
+// pauseHeldWakeLocked resets an unsuccessful wake back to linkPaused when the call is on hold (mu held).
+// Lines typed on hold stay queued for hold-off; audio kept while waking is discarded, matching pause.
+func (c *conversation) pauseHeldWakeLocked() {
+	s := &c.sus
+	s.state, s.at, s.voice, s.ring, s.spoke, s.failed = linkPaused, time.Now(), barge{}, ring{}, false, 0
+	c.sendApp(map[string]any{"type": "link", "state": linkPaused})
+}
+
 // wakeUp opens the new session (connect: its instructions tell it what was said and what is waited on, and link{live}
 // goes once it is up), wakeMost tries in a row before the call ends; then sends it what the ring kept.
-func (c *conversation) wakeUp() {
+// If the call goes on hold while a wake dial fails or waits to retry, wakeUp returns to linkPaused instead of
+// dialing or failing while held.
+func (c *conversation) wakeUp(holdCh <-chan struct{}) {
 	for try := 0; ; try++ {
 		if try > 0 {
+			timer := time.NewTimer(time.Duration(try) * wakeBackoff)
 			select {
 			case <-c.ctx.Done():
+				timer.Stop()
 				return
-			case <-time.After(time.Duration(try) * wakeBackoff):
+			case <-holdCh:
+				timer.Stop()
+			case <-timer.C:
 			}
+			c.mu.Lock()
+			if c.closed {
+				c.mu.Unlock()
+				return
+			}
+			if c.sus.onHold {
+				c.pauseHeldWakeLocked()
+				c.mu.Unlock()
+				c.logf("wake paused: the call is on hold")
+				return
+			}
+			c.mu.Unlock()
 		}
 		err := c.connect(true)
 		if err == nil {
@@ -338,6 +386,16 @@ func (c *conversation) wakeUp() {
 			return
 		}
 		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return
+		}
+		if c.sus.onHold {
+			c.pauseHeldWakeLocked()
+			c.mu.Unlock()
+			c.logf("wake paused: the call is on hold (%s)", failure(err))
+			return
+		}
 		c.sus.failed++
 		failed := c.sus.failed
 		c.mu.Unlock()

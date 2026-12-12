@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS guest_requests (
   id TEXT PRIMARY KEY, chat TEXT NOT NULL, sender TEXT NOT NULL, claimed INTEGER NOT NULL DEFAULT 0,
   created_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS command_threads (
+  command_group TEXT NOT NULL, chat TEXT NOT NULL, thread TEXT NOT NULL, created_at REAL NOT NULL,
+  PRIMARY KEY (command_group, chat));
 CREATE TABLE IF NOT EXISTS reactions (
   id TEXT PRIMARY KEY, mine TEXT NOT NULL DEFAULT '[]', checked_at REAL NOT NULL DEFAULT 0);
 """
@@ -204,6 +207,21 @@ class Store:
     def name(self, key):
         row = self._one("SELECT name FROM names WHERE id = ?", key)
         return row["name"] if row else ""
+
+    def command_thread(self, group, chat, thread, now, ttl_seconds, reset):
+        """Keep the active thread until its fixed lifetime ends, or replace it on reset."""
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO command_threads (command_group, chat, thread, created_at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (command_group, chat) DO UPDATE"
+                " SET thread = excluded.thread, created_at = excluded.created_at"
+                " WHERE ? OR command_threads.created_at <= ?",
+                (group, chat, thread, now, reset, now - ttl_seconds),
+            )
+            row = self._db.execute(
+                "SELECT thread FROM command_threads WHERE command_group = ? AND chat = ?", (group, chat),
+            ).fetchone()
+        return row["thread"]
 
     def set_name(self, key, name):
         self._do("INSERT INTO names (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name", key, name)

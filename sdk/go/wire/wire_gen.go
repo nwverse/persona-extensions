@@ -37,6 +37,8 @@ type Manifest struct {
 	// Source-only square PNG artwork: 256–4096 pixels, at most 2 MiB. Catalog entry icon carries this path; strip it
 	// from packaged and runtime manifests for compatibility.
 	Icon string `json:"icon,omitempty"`
+	// Open category ids for the capability catalog, in primary-first order. Omit to classify by contributions.
+	Categories []string `json:"categories,omitempty"`
 	// What the market shows and searches (docs "Extension market"): at most 16, each 1 to 24 characters. Packages and
 	// indexes carry the manifest without them (hubs before tags refuse an unknown field); the index entry carries them
 	// instead.
@@ -1791,10 +1793,11 @@ const (
 	HubCapabilityMemoryApplicability           = "memory_applicability"
 	HubCapabilityMemoryApplicabilityReincluded = "memory_applicability_reincluded"
 	HubCapabilityAssistantSessionPlaces        = "assistant_session_places"
+	HubCapabilityStyleCards                    = "style_cards"
 )
 
 // HubCapabilities are the values of HubCapability, in order.
-var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places"}
+var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards"}
 
 // InitializeParams: what the hub sends first. The extension is under extension; hubs before the rename (#1844) send
 // it as plugin, newer hubs send both.
@@ -5593,6 +5596,9 @@ type ConnectorTool struct {
 	// with tool search when needed (#7317). A connector does not need to send it; the manager sets it on every list
 	// whatever a connector sent.
 	DeferLoading bool `json:"defer_loading,omitempty"`
+	// Marks an explicit user choice that passed visibility and sensitivity checks, keeping the tool loaded rather than
+	// folding it behind tool search. Set by Persona itself on the tool list; a connector does not need to send it.
+	PinnedLoading bool `json:"pinned_loading,omitempty"`
 	// Set by Persona itself on the tool list of an assistant conversation with the work guide on: the tool is found on
 	// demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list
 	// whatever a connector sent.
@@ -6897,6 +6903,19 @@ type ConnectorSentRecordParams struct {
 	MessageRef string `json:"message_ref,omitempty"`
 	// The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters.
 	Setting string `json:"setting,omitempty"`
+	// Who wrote the text (#28305): model (a model wrote it and it went out as written), model_edited (the owner changed
+	// the model's text before it went out) or owner (the owner typed it). Without it the hub records model. The
+	// extension's own word, which the hub cannot check; a value outside the list is invalid_params.
+	Authored string `json:"authored,omitempty"`
+	// The id of the tone (style) card the text was composed with, when one was (#28305): a tone card's id as
+	// style.current gives it (StyleCardID), or the extension's own, as long at most. Opaque to the hub; one it cannot
+	// keep (empty, longer than 64 characters, space at either end, control, format or line-separator characters such as
+	// a bidi override) is invalid_params.
+	ToneCard string `json:"tone_card,omitempty"`
+	// The version of that tone card, when the extension knows it (#28305), as style.current numbers a card's versions:
+	// tone cards change, so the id alone does not say which wording was used. Only with tone_card; one below 1, above
+	// 9007199254740991 or without tone_card is invalid_params. A hub from before the field ignores it.
+	ToneCardVersion int64 `json:"tone_card_version,omitempty"`
 }
 
 type ConnectorGhToken struct {
@@ -7209,6 +7228,13 @@ type KBSentMarker struct {
 	N          int       `json:"n"`
 	SentBy     string    `json:"sent_by"`
 	RecalledAt time.Time `json:"recalled_at,omitzero"`
+	// Who wrote the marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed
+	// the model's text before it went out).
+	Authored string `json:"authored,omitempty"`
+	// The tone card the marked line was written with, when its ledger row names one.
+	ToneCard string `json:"tone_card,omitempty"`
+	// That tone card's version, when its ledger row knows it.
+	ToneCardVersion int64 `json:"tone_card_version,omitempty"`
 }
 
 type KBSentMarkersResult struct {
@@ -7234,19 +7260,31 @@ var KBKinds = []string{"projects", "chats", "people", "docs", "meetings", "event
 // KBErrorCode: error.code of a knowledge-base call besides permission_denied (data {scope}, the one missing):
 // invalid_params, not_found, assistant_offline (the manager is away), kb_unavailable (not open yet), conflict
 // (kb.update touches fields the user or another extension holds; data KBConflict, nothing was written).
-// assistant_offline and kb_unavailable are worth trying again; conflict is for the user to decide. deleted:
-// kb.put_recording of a recording the user deleted, which is not made again.
+// assistant_offline and kb_unavailable are worth trying again; conflict is for the user to decide. deleted: a
+// recording the user deleted, which is not made again. Recording enhancement errors: audio_not_found (no stored
+// audio), recording_unavailable (the recording module is off), unsupported_recording (the generic speaker layer does
+// not accept this recording), run_reused (one speaker-import run id with another body), speakers_cleared (the owner
+// cleared the roster), transcript_expired (only minutes remain), recording_incomplete (no usable transcript yet),
+// recording_error (an unexpected storage failure; the message contains no host path).
 const (
-	KBErrorCodeInvalidParams    = "invalid_params"
-	KBErrorCodeNotFound         = "not_found"
-	KBErrorCodeAssistantOffline = "assistant_offline"
-	KBErrorCodeKbUnavailable    = "kb_unavailable"
-	KBErrorCodeConflict         = "conflict"
-	KBErrorCodeDeleted          = "deleted"
+	KBErrorCodeInvalidParams        = "invalid_params"
+	KBErrorCodeNotFound             = "not_found"
+	KBErrorCodeAssistantOffline     = "assistant_offline"
+	KBErrorCodeKbUnavailable        = "kb_unavailable"
+	KBErrorCodeConflict             = "conflict"
+	KBErrorCodeDeleted              = "deleted"
+	KBErrorCodeAudioNotFound        = "audio_not_found"
+	KBErrorCodeRecordingUnavailable = "recording_unavailable"
+	KBErrorCodeUnsupportedRecording = "unsupported_recording"
+	KBErrorCodeRunReused            = "run_reused"
+	KBErrorCodeSpeakersCleared      = "speakers_cleared"
+	KBErrorCodeTranscriptExpired    = "transcript_expired"
+	KBErrorCodeRecordingIncomplete  = "recording_incomplete"
+	KBErrorCodeRecordingError       = "recording_error"
 )
 
 // KBErrorCodes are the values of KBErrorCode, in order.
-var KBErrorCodes = []string{"invalid_params", "not_found", "assistant_offline", "kb_unavailable", "conflict", "deleted"}
+var KBErrorCodes = []string{"invalid_params", "not_found", "assistant_offline", "kb_unavailable", "conflict", "deleted", "audio_not_found", "recording_unavailable", "unsupported_recording", "run_reused", "speakers_cleared", "transcript_expired", "recording_incomplete", "recording_error"}
 
 // KBConflict: the data of a conflict error: field → who holds it (user, or ext:<extension id>); a linked entity's
 // field is <kind>/<id>.<field>.
@@ -7432,6 +7470,29 @@ var KBSpeakerStates = []KBSpeakerState{KBSpeakerStateWaiting, KBSpeakerStateRead
 func (v KBSpeakerState) Valid() bool {
 	switch v {
 	case KBSpeakerStateWaiting, KBSpeakerStateReady, KBSpeakerStateFailed, KBSpeakerStateCleared:
+		return true
+	}
+	return false
+}
+
+// KBMinutesState: the lifecycle of a recording's minutes or day recap: pending until the round writes it, ready once
+// written, failed when the round gave up.
+// A value this side does not know keeps its raw string and is not Valid.
+type KBMinutesState string
+
+const (
+	KBMinutesStatePending KBMinutesState = "pending"
+	KBMinutesStateReady   KBMinutesState = "ready"
+	KBMinutesStateFailed  KBMinutesState = "failed"
+)
+
+// KBMinutesStates are the values of KBMinutesState, in order.
+var KBMinutesStates = []KBMinutesState{KBMinutesStatePending, KBMinutesStateReady, KBMinutesStateFailed}
+
+// Valid reports whether v is one of KBMinutesStates.
+func (v KBMinutesState) Valid() bool {
+	switch v {
+	case KBMinutesStatePending, KBMinutesStateReady, KBMinutesStateFailed:
 		return true
 	}
 	return false
@@ -7653,12 +7714,21 @@ type KBDayMessage struct {
 	// The message's first line in the day's file, from 1.
 	N    int    `json:"n"`
 	Text string `json:"text"`
-	// Present only for a unique match in the sent-as-user ledger, with sent.read.
+	// Present only for a unique match in the sent-as-user ledger of a message a model wrote and Persona sent from the
+	// owner's account, with sent.read. A line the owner typed through Persona is not marked.
 	SentBy string `json:"sent_by,omitempty"`
 	// The matching ledger row.
 	SentLedgerID int64 `json:"sent_ledger_id,omitempty"`
 	// When this matched send was recalled; the archive may still contain its text.
 	RecalledAt time.Time `json:"recalled_at,omitzero"`
+	// Who wrote a marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed the
+	// model's text before it went out). For a ledger row written before the field existed it is derived from how the row
+	// was let through.
+	Authored string `json:"authored,omitempty"`
+	// The tone card a marked line was written with, when its ledger row names one.
+	ToneCard string `json:"tone_card,omitempty"`
+	// That tone card's version, when its ledger row knows it.
+	ToneCardVersion int64 `json:"tone_card_version,omitempty"`
 }
 
 // KBSearchParams: kb.search: lines that match, messages too unless messages is false.
@@ -7788,6 +7858,91 @@ type KBRecordingMeetingID string
 
 // String returns the ID as it is on the wire.
 func (v KBRecordingMeetingID) String() string { return string(v) }
+
+// KBRawSpeakerTurn: one engine-labelled speaking interval encoded as [start_seconds, end_seconds, cluster]. The hub
+// validates the finite, nonnegative times and nonempty cluster, then assigns its own speaker ids; no names or
+// voiceprints are accepted.
+// It stays opaque: Heterogeneous JSON tuple [start, end, cluster].
+type KBRawSpeakerTurn json.RawMessage
+
+// MarshalJSON writes the JSON as it is (null when empty).
+func (v KBRawSpeakerTurn) MarshalJSON() ([]byte, error) { return json.RawMessage(v).MarshalJSON() }
+
+// UnmarshalJSON keeps a copy of the JSON as it is.
+func (v *KBRawSpeakerTurn) UnmarshalJSON(data []byte) error {
+	return (*json.RawMessage)(v).UnmarshalJSON(data)
+}
+
+// KBPutSpeakerTurnsParams: kb.put_speaker_turns (permission kb.put_speaker_turns, granted by name only): import a
+// generic raw speaker timeline into a day recording or a meeting accepted by the existing speaker layer. run
+// identifies this attempt for idempotent retries: the same run and body change nothing, and the same run with another
+// body returns run_reused. engine names the producing tool. covered optionally lists the analyzed spans in recording
+// seconds. Only times and raw cluster labels are accepted; the hub never stores embeddings, voiceprint vectors,
+// speaker names or extension-specific profile fields. A cleared roster, expired transcript, unsupported recording,
+// deleted recording or read-only knowledge base is refused with a structured code.
+type KBPutSpeakerTurnsParams struct {
+	ID KBRecordingID `json:"id"`
+	// Stable id of this import attempt; a retry must repeat the exact body.
+	Run string `json:"run"`
+	// Name and optional version of the audio-analysis tool, stored as provenance only.
+	Engine string `json:"engine"`
+	// Analyzed [start, end] spans in recording seconds; omitted when unknown.
+	Covered [][]float64        `json:"covered,omitempty"`
+	Turns   []KBRawSpeakerTurn `json:"turns"`
+}
+
+type KBPutSpeakerTurnsResult struct {
+	ID KBRecordingID `json:"id"`
+	// False for an exact idempotent retry that wrote nothing.
+	Changed bool `json:"changed"`
+}
+
+// KBReadRecordingAudioParams: kb.read_recording_audio (permission kb.read_recording_audio, granted by name only):
+// read the audio the hub holds for one recording. The id is a recording UUID; there is no path, chunk name or host
+// file parameter. from_seconds is a recording-time offset (default 0), rounded to the nearest PCM sample. max_bytes
+// is the even PCM byte budget (default 524288, maximum 4194304). A recording with no held audio returns
+// audio_not_found; a gap at from_seconds returns zero bytes and the next held position rather than crossing the gap.
+type KBReadRecordingAudioParams struct {
+	ID          KBRecordingID `json:"id"`
+	FromSeconds float64       `json:"from_seconds,omitempty"`
+	// Must be even: the audio is 16-bit mono samples.
+	MaxBytes int `json:"max_bytes,omitempty"`
+}
+
+type KBReadRecordingAudioResult struct {
+	ID KBRecordingID `json:"id"`
+	// Always pcm_s16le: signed 16-bit little-endian PCM.
+	Format string `json:"format"`
+	// Always 16000.
+	SampleRate int `json:"sample_rate"`
+	// Always 1 (mono).
+	Channels int `json:"channels"`
+	// The sample-aligned position the bytes start at.
+	FromSeconds float64 `json:"from_seconds"`
+	// Standard base64 of the contiguous PCM bytes; empty when the requested position is in a gap.
+	Data string `json:"data"`
+	// Number of decoded PCM bytes before base64 encoding.
+	Bytes int `json:"bytes"`
+	// Every currently held audio span [start, end] in recording seconds.
+	Held [][]float64 `json:"held"`
+	// The next position to request: the current position while more contiguous audio may remain, or the next held span
+	// after a gap. Absent when no held audio remains at or after this read.
+	NextFromSeconds *float64 `json:"next_from_seconds,omitempty"`
+}
+
+// KBRegenerateRecapParams: kb.regenerate_recap (permission kb.regenerate_recap, granted by name only): ask the
+// existing asynchronous minutes/day-recap round to regenerate this recording's text. A day recording's recap is
+// regenerated; a supported meeting's minutes are. The call only marks the existing state due and wakes the round; it
+// neither writes the recap directly nor waits for the model.
+type KBRegenerateRecapParams struct {
+	ID KBRecordingID `json:"id"`
+}
+
+type KBRegenerateRecapResult struct {
+	ID KBRecordingID `json:"id"`
+	// Always pending: the existing round will write the result and notify clients.
+	State KBMinutesState `json:"state"`
+}
 
 // KBPutRecordingParams: kb.put_recording (kb.write): create or update the extension's own recording with its minutes
 // and, optionally, its transcript (docs/extensions/extensions.md "Writing recordings and minutes"). It is the
@@ -8610,6 +8765,16 @@ type AssistantMessage struct {
 	Text string    `json:"text"`
 	// The text was cut for pages (a very long message).
 	Truncated bool `json:"truncated,omitempty"`
+	// How a user message came when the owner did not write it as it stands: voice, a voice call passed it on and text is
+	// the voice assistant's wording.
+	Via string `json:"via,omitempty"`
+	// With via voice: the owner's own lines the call heard just before, as its transcription has them (a call's later
+	// messages repeat its earlier lines).
+	Spoken []string `json:"spoken,omitempty"`
+	// The kinds of text in a user message that look pasted rather than written. Absent: nothing looked pasted.
+	Pasted []string `json:"pasted,omitempty"`
+	// With pasted: the message without the pasted parts; absent when nothing else is left.
+	OwnText string `json:"own_text,omitempty"`
 }
 
 // Values of AssistantRole.
@@ -8620,6 +8785,25 @@ const (
 
 // AssistantRoles are the values of AssistantRole, in order.
 var AssistantRoles = []string{"user", "assistant"}
+
+// Values of AssistantMessageVia.
+const (
+	AssistantMessageViaVoice = "voice"
+)
+
+// AssistantMessageVias are the values of AssistantMessageVia, in order.
+var AssistantMessageVias = []string{"voice"}
+
+// Values of AssistantPastedKind.
+const (
+	AssistantPastedKindCode    = "code"
+	AssistantPastedKindQuote   = "quote"
+	AssistantPastedKindLog     = "log"
+	AssistantPastedKindForward = "forward"
+)
+
+// AssistantPastedKinds are the values of AssistantPastedKind, in order.
+var AssistantPastedKinds = []string{"code", "quote", "log", "forward"}
 
 // AssistantMemoryParams: assistant.memory (assistant.memory.read): the assistant's memory entries of its own space
 // (never the health space's), by name. Read-only.
@@ -10594,9 +10778,9 @@ type MemoryPlaceRef struct {
 // MemoryWhere: the where dimension of applicability. mode is the three-way value; places is the set of places the
 // entry was said in or has been used at (evidence that it holds there); excluded is the set of places the owner
 // corrected as not applicable to it; reincluded names places where a later correction restores applicability; the
-// deepest excluded/reincluded node covering the session wins and equal depth keeps the exclusion. With the opt-in H2
-// assembly switch on, the hub matches the receiving conversation's place on the same wide-to-narrow line; unknown
-// facts fail open. Off or absent, the block never filters.
+// deepest excluded/reincluded node covering the session wins and equal depth keeps the exclusion. With the opt-in
+// applicability assembly switch on, the hub matches the receiving conversation's place on the same wide-to-narrow
+// line; unknown facts fail open. Off or absent, the block never filters.
 type MemoryWhere struct {
 	Mode string `json:"mode"`
 	// Places where the entry was said or used, most specific evidence first; duplicates are the decoder's to normalize.
@@ -10613,8 +10797,8 @@ type MemoryWhere struct {
 // MemoryWho: the who dimension of applicability: which kind of actor the entry is for. executors lists the roles the
 // entry explicitly names when mode is limited: main (the owner's main conversation), leader (a direction or
 // supervisor conversation), worker (an agent dispatched on a task), background (background processing). With the
-// opt-in H2 assembly switch on, the hub maps the receiving conversation and dispatch path to these roles and applies
-// a limited list; unknown roles fail open. Off or absent, the block never filters.
+// opt-in applicability assembly switch on, the hub maps the receiving conversation and dispatch path to these roles
+// and applies a limited list; unknown roles fail open. Off or absent, the block never filters.
 type MemoryWho struct {
 	Mode string `json:"mode"`
 	// The roles the entry is for; only meaningful with mode limited.
@@ -10637,9 +10821,9 @@ type MemoryWhenEnd struct {
 // MemoryWhen: the when dimension of applicability: the entry's own validity window, independent of its category. mode
 // is the three-way value: limited carries start and/or end bounds; any is a long-standing rule with no stated end (a
 // statement such as 'from now on' is a time stance, not a place scope); unstated means the entry says nothing about
-// time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in H2 assembly
-// switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose referenced
-// to-do is closed; an unresolved to-do ref stays open. Off or absent, the block never filters.
+// time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in applicability
+// assembly switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose
+// referenced to-do is closed; an unresolved to-do ref stays open. Off or absent, the block never filters.
 type MemoryWhen struct {
 	Mode string `json:"mode"`
 	// The window's start at day, month or year precision; left out when the entry has no stated start.
@@ -11865,6 +12049,466 @@ type MCPToolDescribeResult struct {
 	Summary string `json:"summary"`
 }
 
+// StyleErrorCode: error.code of the style calls besides permission_denied (data {scope: "style.read"} or {scope:
+// "style.write"}) and invalid_params: tone_conflict (two bindings at one level could match one place, or the
+// proposal's base is not the current revision: read style.current and propose again); tone_invalid (a card or binding
+// broke a rule: an unknown value, a card a binding names that does not exist, a name used twice, text over its limit,
+// a control or invisible character, a line or paragraph separator, a character that draws as blank); tone_too_large
+// (the owner's confirmation card could not show the whole change, more than 30000 characters: propose it in smaller
+// parts); tone_busy (two proposals of this extension already wait for the owner, all extensions' proposals together
+// reached their limit, or the owner declined one of its proposals within the last hour: try later); not_found
+// (style.proposal: no such approval); assistant_offline (the manager is away: try again).
+const (
+	StyleErrorCodeToneConflict     = "tone_conflict"
+	StyleErrorCodeToneInvalid      = "tone_invalid"
+	StyleErrorCodeToneTooLarge     = "tone_too_large"
+	StyleErrorCodeToneBusy         = "tone_busy"
+	StyleErrorCodeNotFound         = "not_found"
+	StyleErrorCodeAssistantOffline = "assistant_offline"
+)
+
+// StyleErrorCodes are the values of StyleErrorCode, in order.
+var StyleErrorCodes = []string{"tone_conflict", "tone_invalid", "tone_too_large", "tone_busy", "not_found", "assistant_offline"}
+
+// StyleCardID: A card's id; it stays the same across the card's versions.
+type StyleCardID string
+
+// String returns the ID as it is on the wire.
+func (v StyleCardID) String() string { return string(v) }
+
+// StyleApprovalID: the owner's confirmation card for one proposal.
+type StyleApprovalID string
+
+// String returns the ID as it is on the wire.
+func (v StyleApprovalID) String() string { return string(v) }
+
+// StyleVoiceID: A speech voice a card prefers where Persona speaks aloud; empty is the default voice.
+type StyleVoiceID string
+
+// String returns the ID as it is on the wire.
+func (v StyleVoiceID) String() string { return string(v) }
+
+// StyleChannel: the channel a message goes through: app, voice, lark, wechat, mail, imessage, or a connector or
+// extension channel id.
+type StyleChannel string
+
+// String returns the ID as it is on the wire.
+func (v StyleChannel) String() string { return string(v) }
+
+// StyleConversation: one conversation: a Persona session id, or a chat on a channel written channel:chat id. Opaque
+// to the resolver.
+type StyleConversation string
+
+// String returns the ID as it is on the wire.
+func (v StyleConversation) String() string { return string(v) }
+
+// StyleContact: one person, written channel:contact id. Opaque to the resolver.
+type StyleContact string
+
+// String returns the ID as it is on the wire.
+func (v StyleContact) String() string { return string(v) }
+
+// StyleSurface: where Persona speaks. main_chat, briefing, voice and push: Persona to the owner; inbox_draft,
+// tone_adapt and channel_reply: the owner in first person. Supervision traffic, briefs for Agents and Agent-to-Agent
+// messages are no surface: no card ever reaches them.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleSurface string
+
+const (
+	StyleSurfaceMainChat     StyleSurface = "main_chat"
+	StyleSurfaceBriefing     StyleSurface = "briefing"
+	StyleSurfaceVoice        StyleSurface = "voice"
+	StyleSurfacePush         StyleSurface = "push"
+	StyleSurfaceInboxDraft   StyleSurface = "inbox_draft"
+	StyleSurfaceToneAdapt    StyleSurface = "tone_adapt"
+	StyleSurfaceChannelReply StyleSurface = "channel_reply"
+)
+
+// StyleSurfaces are the values of StyleSurface, in order.
+var StyleSurfaces = []StyleSurface{StyleSurfaceMainChat, StyleSurfaceBriefing, StyleSurfaceVoice, StyleSurfacePush, StyleSurfaceInboxDraft, StyleSurfaceToneAdapt, StyleSurfaceChannelReply}
+
+// Valid reports whether v is one of StyleSurfaces.
+func (v StyleSurface) Valid() bool {
+	switch v {
+	case StyleSurfaceMainChat, StyleSurfaceBriefing, StyleSurfaceVoice, StyleSurfacePush, StyleSurfaceInboxDraft, StyleSurfaceToneAdapt, StyleSurfaceChannelReply:
+		return true
+	}
+	return false
+}
+
+// StyleAudience: who reads the words.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleAudience string
+
+const (
+	StyleAudienceOwner   StyleAudience = "owner"
+	StyleAudienceContact StyleAudience = "contact"
+	StyleAudienceGroup   StyleAudience = "group"
+	StyleAudienceAgent   StyleAudience = "agent"
+)
+
+// StyleAudiences are the values of StyleAudience, in order.
+var StyleAudiences = []StyleAudience{StyleAudienceOwner, StyleAudienceContact, StyleAudienceGroup, StyleAudienceAgent}
+
+// Valid reports whether v is one of StyleAudiences.
+func (v StyleAudience) Valid() bool {
+	switch v {
+	case StyleAudienceOwner, StyleAudienceContact, StyleAudienceGroup, StyleAudienceAgent:
+		return true
+	}
+	return false
+}
+
+// StyleSetting: the social setting of an outward message: familiar (a direct chat or small group the owner writes in
+// often), large_group (a bigger group, or one the owner rarely writes in) or public_professional (announcement or
+// broadcast channels, external or cross-organisation chats, mail outside the owner's organisation).
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleSetting string
+
+const (
+	StyleSettingFamiliar           StyleSetting = "familiar"
+	StyleSettingLargeGroup         StyleSetting = "large_group"
+	StyleSettingPublicProfessional StyleSetting = "public_professional"
+)
+
+// StyleSettings are the values of StyleSetting, in order.
+var StyleSettings = []StyleSetting{StyleSettingFamiliar, StyleSettingLargeGroup, StyleSettingPublicProfessional}
+
+// Valid reports whether v is one of StyleSettings.
+func (v StyleSetting) Valid() bool {
+	switch v {
+	case StyleSettingFamiliar, StyleSettingLargeGroup, StyleSettingPublicProfessional:
+		return true
+	}
+	return false
+}
+
+// StyleSpeaker: who speaks at a surface; the surface fixes it, a card never changes it.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleSpeaker string
+
+const (
+	StyleSpeakerPersonaToOwner StyleSpeaker = "persona_to_owner"
+	StyleSpeakerAsOwner        StyleSpeaker = "as_owner"
+)
+
+// StyleSpeakers are the values of StyleSpeaker, in order.
+var StyleSpeakers = []StyleSpeaker{StyleSpeakerPersonaToOwner, StyleSpeakerAsOwner}
+
+// Valid reports whether v is one of StyleSpeakers.
+func (v StyleSpeaker) Valid() bool {
+	switch v {
+	case StyleSpeakerPersonaToOwner, StyleSpeakerAsOwner:
+		return true
+	}
+	return false
+}
+
+// StyleLevel: how specific the binding that decided a resolution is, most specific first; none is no card.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleLevel string
+
+const (
+	StyleLevelConversation StyleLevel = "conversation"
+	StyleLevelContact      StyleLevel = "contact"
+	StyleLevelSetting      StyleLevel = "setting"
+	StyleLevelChannel      StyleLevel = "channel"
+	StyleLevelSurface      StyleLevel = "surface"
+	StyleLevelAudience     StyleLevel = "audience"
+	StyleLevelNone         StyleLevel = "none"
+)
+
+// StyleLevels are the values of StyleLevel, in order.
+var StyleLevels = []StyleLevel{StyleLevelConversation, StyleLevelContact, StyleLevelSetting, StyleLevelChannel, StyleLevelSurface, StyleLevelAudience, StyleLevelNone}
+
+// Valid reports whether v is one of StyleLevels.
+func (v StyleLevel) Valid() bool {
+	switch v {
+	case StyleLevelConversation, StyleLevelContact, StyleLevelSetting, StyleLevelChannel, StyleLevelSurface, StyleLevelAudience, StyleLevelNone:
+		return true
+	}
+	return false
+}
+
+// StyleCardSource: where a card's text came from; a label only.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleCardSource string
+
+const (
+	StyleCardSourceHandWritten StyleCardSource = "hand_written"
+	StyleCardSourceFromHistory StyleCardSource = "from_history"
+	StyleCardSourceTemplate    StyleCardSource = "template"
+	StyleCardSourceImport      StyleCardSource = "import"
+)
+
+// StyleCardSources are the values of StyleCardSource, in order.
+var StyleCardSources = []StyleCardSource{StyleCardSourceHandWritten, StyleCardSourceFromHistory, StyleCardSourceTemplate, StyleCardSourceImport}
+
+// Valid reports whether v is one of StyleCardSources.
+func (v StyleCardSource) Valid() bool {
+	switch v {
+	case StyleCardSourceHandWritten, StyleCardSourceFromHistory, StyleCardSourceTemplate, StyleCardSourceImport:
+		return true
+	}
+	return false
+}
+
+// StyleDefaultUse: what a card is for when the first save makes the default bindings: owner, outward (every outward
+// setting), outward_casual (familiar) or outward_formal (large_group and public_professional). Absent is no default.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleDefaultUse string
+
+const (
+	StyleDefaultUseOwner         StyleDefaultUse = "owner"
+	StyleDefaultUseOutward       StyleDefaultUse = "outward"
+	StyleDefaultUseOutwardCasual StyleDefaultUse = "outward_casual"
+	StyleDefaultUseOutwardFormal StyleDefaultUse = "outward_formal"
+)
+
+// StyleDefaultUses are the values of StyleDefaultUse, in order.
+var StyleDefaultUses = []StyleDefaultUse{StyleDefaultUseOwner, StyleDefaultUseOutward, StyleDefaultUseOutwardCasual, StyleDefaultUseOutwardFormal}
+
+// Valid reports whether v is one of StyleDefaultUses.
+func (v StyleDefaultUse) Valid() bool {
+	switch v {
+	case StyleDefaultUseOwner, StyleDefaultUseOutward, StyleDefaultUseOutwardCasual, StyleDefaultUseOutwardFormal:
+		return true
+	}
+	return false
+}
+
+// StyleLang: A language: en, zh-Hans or ja.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleLang string
+
+const (
+	StyleLangEn     StyleLang = "en"
+	StyleLangZhHans StyleLang = "zh-Hans"
+	StyleLangJa     StyleLang = "ja"
+)
+
+// StyleLangs are the values of StyleLang, in order.
+var StyleLangs = []StyleLang{StyleLangEn, StyleLangZhHans, StyleLangJa}
+
+// Valid reports whether v is one of StyleLangs.
+func (v StyleLang) Valid() bool {
+	switch v {
+	case StyleLangEn, StyleLangZhHans, StyleLangJa:
+		return true
+	}
+	return false
+}
+
+// StyleChatShape: the kind of chat a message goes to, as the channel reports it; absent is unknown.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleChatShape string
+
+const (
+	StyleChatShapeDirect       StyleChatShape = "direct"
+	StyleChatShapeGroup        StyleChatShape = "group"
+	StyleChatShapeTopic        StyleChatShape = "topic"
+	StyleChatShapeAnnouncement StyleChatShape = "announcement"
+	StyleChatShapeBroadcast    StyleChatShape = "broadcast"
+	StyleChatShapeMail         StyleChatShape = "mail"
+)
+
+// StyleChatShapes are the values of StyleChatShape, in order.
+var StyleChatShapes = []StyleChatShape{StyleChatShapeDirect, StyleChatShapeGroup, StyleChatShapeTopic, StyleChatShapeAnnouncement, StyleChatShapeBroadcast, StyleChatShapeMail}
+
+// Valid reports whether v is one of StyleChatShapes.
+func (v StyleChatShape) Valid() bool {
+	switch v {
+	case StyleChatShapeDirect, StyleChatShapeGroup, StyleChatShapeTopic, StyleChatShapeAnnouncement, StyleChatShapeBroadcast, StyleChatShapeMail:
+		return true
+	}
+	return false
+}
+
+// StyleReach: whether a chat or address stays inside the owner's organisation; absent is unknown.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleReach string
+
+const (
+	StyleReachInternal StyleReach = "internal"
+	StyleReachExternal StyleReach = "external"
+)
+
+// StyleReachs are the values of StyleReach, in order.
+var StyleReachs = []StyleReach{StyleReachInternal, StyleReachExternal}
+
+// Valid reports whether v is one of StyleReachs.
+func (v StyleReach) Valid() bool {
+	switch v {
+	case StyleReachInternal, StyleReachExternal:
+		return true
+	}
+	return false
+}
+
+// StyleProposalState: where a proposal stands.
+// A value this side does not know keeps its raw string and is not Valid.
+type StyleProposalState string
+
+const (
+	StyleProposalStatePending  StyleProposalState = "pending"
+	StyleProposalStateApplied  StyleProposalState = "applied"
+	StyleProposalStateDeclined StyleProposalState = "declined"
+	StyleProposalStateExpired  StyleProposalState = "expired"
+	StyleProposalStateFailed   StyleProposalState = "failed"
+)
+
+// StyleProposalStates are the values of StyleProposalState, in order.
+var StyleProposalStates = []StyleProposalState{StyleProposalStatePending, StyleProposalStateApplied, StyleProposalStateDeclined, StyleProposalStateExpired, StyleProposalStateFailed}
+
+// Valid reports whether v is one of StyleProposalStates.
+func (v StyleProposalState) Valid() bool {
+	switch v {
+	case StyleProposalStatePending, StyleProposalStateApplied, StyleProposalStateDeclined, StyleProposalStateExpired, StyleProposalStateFailed:
+		return true
+	}
+	return false
+}
+
+// StyleSignals: the facts a setting is derived from when the place names none; each may be unknown, and an unknown
+// one never makes a setting more casual than any known value of it would. Only a chat whose reach is internal can be
+// familiar or large_group: an unknown reach is public_professional, as an external one is. Thresholds: more than 10
+// members (the owner included) is large_group; familiar needs the owner to have written in the chat on at least 3 of
+// the last 30 days.
+type StyleSignals struct {
+	Chat StyleChatShape `json:"chat,omitempty"`
+	// The chat's members, the owner included.
+	Members *int `json:"members,omitempty"`
+	// Distinct days in the last 30 on which the owner wrote in the chat.
+	OwnerDays *int       `json:"owner_days,omitempty"`
+	Reach     StyleReach `json:"reach,omitempty"`
+}
+
+// StylePlace: style.resolve (style.read): a place Persona is about to speak at. A setting, when absent, is derived
+// from signals for the contact and group audiences; the owner and agent audiences have none.
+type StylePlace struct {
+	Surface      StyleSurface      `json:"surface"`
+	Audience     StyleAudience     `json:"audience,omitempty"`
+	Channel      StyleChannel      `json:"channel,omitempty"`
+	Setting      StyleSetting      `json:"setting,omitempty"`
+	Signals      *StyleSignals     `json:"signals,omitempty"`
+	Conversation StyleConversation `json:"conversation,omitempty"`
+	Contact      StyleContact      `json:"contact,omitempty"`
+	// Picks the card's examples and the guardrail's language; absent is the owner's language.
+	Lang StyleLang `json:"lang,omitempty"`
+}
+
+type StyleExample struct {
+	Lang StyleLang `json:"lang"`
+	Text string    `json:"text"`
+}
+
+// StyleCard: one version of one card.
+type StyleCard struct {
+	ID         StyleCardID     `json:"id"`
+	Version    int64           `json:"version"`
+	Name       string          `json:"name"`
+	Rules      string          `json:"rules"`
+	Examples   []StyleExample  `json:"examples,omitempty"`
+	Voice      StyleVoiceID    `json:"voice,omitempty"`
+	Source     StyleCardSource `json:"source"`
+	DefaultUse StyleDefaultUse `json:"default_use,omitempty"`
+}
+
+// StyleBinding: puts a card at the places it names. An absent part matches any place; a binding names at least one
+// part and at most one of conversation and contact; a setting goes only with the contact or group audience or none.
+// An absent card is an explicit "no card" that stops less specific bindings. Most specific first: conversation,
+// contact, setting, channel, surface, audience.
+type StyleBinding struct {
+	Surface      StyleSurface      `json:"surface,omitempty"`
+	Audience     StyleAudience     `json:"audience,omitempty"`
+	Channel      StyleChannel      `json:"channel,omitempty"`
+	Setting      StyleSetting      `json:"setting,omitempty"`
+	Conversation StyleConversation `json:"conversation,omitempty"`
+	Contact      StyleContact      `json:"contact,omitempty"`
+	Card         StyleCardID       `json:"card,omitempty"`
+}
+
+// StyleSet: style.current's answer: one immutable revision, every card's current version and every binding. Revision
+// 0 is the empty state before any save.
+type StyleSet struct {
+	Revision int64          `json:"revision"`
+	At       time.Time      `json:"at,omitzero"`
+	Cards    []StyleCard    `json:"cards"`
+	Bindings []StyleBinding `json:"bindings"`
+}
+
+// StyleCurrentQuery: style.current (style.read): an earlier revision to read, or none for the current one.
+type StyleCurrentQuery struct {
+	Revision int64 `json:"revision,omitempty"`
+}
+
+// StyleResolution: style.resolve's answer: the card that speaks at a place, if any, and the guardrail block a prompt
+// carries verbatim.
+type StyleResolution struct {
+	Revision int64  `json:"revision"`
+	Surface  string `json:"surface"`
+	// A StyleSpeaker; empty when the place was invalid.
+	Speaker  string        `json:"speaker"`
+	Audience StyleAudience `json:"audience,omitempty"`
+	// The setting the place resolved with, given or derived; absent for the owner and agent audiences.
+	Setting StyleSetting `json:"setting,omitempty"`
+	Level   StyleLevel   `json:"level"`
+	Card    *StyleCard   `json:"card,omitempty"`
+	// The rendered card inside the core guardrail; absent when no card applies.
+	Block string `json:"block,omitempty"`
+	// The name the owner gave the assistant; absent is the default, Persona.
+	AssistantName string `json:"assistant_name,omitempty"`
+}
+
+// StyleCardDraft: A card a proposal adds or changes: no id adds a new card, a known id makes its next version.
+type StyleCardDraft struct {
+	ID StyleCardID `json:"id,omitempty"`
+	// Unique within the set, ignoring case.
+	Name       string          `json:"name"`
+	Rules      string          `json:"rules"`
+	Examples   []StyleExample  `json:"examples,omitempty"`
+	Voice      StyleVoiceID    `json:"voice,omitempty"`
+	Source     StyleCardSource `json:"source"`
+	DefaultUse StyleDefaultUse `json:"default_use,omitempty"`
+}
+
+// StyleBindingsChange: replaces every binding with bindings (at most 200).
+type StyleBindingsChange struct {
+	Bindings []StyleBinding `json:"bindings"`
+}
+
+// StyleProposal: style.propose (style.write): one change to save once the owner allows it. base must be the current
+// revision. rollback_to makes a new revision equal to that earlier one and comes alone. Absent bindings keep the
+// bindings as they are; the first save into a set without bindings, with none proposed, binds each card by its
+// default_use (plus no card for Agents).
+type StyleProposal struct {
+	Base       int64                `json:"base"`
+	Cards      []StyleCardDraft     `json:"cards,omitempty"`
+	Retire     []StyleCardID        `json:"retire,omitempty"`
+	Bindings   *StyleBindingsChange `json:"bindings,omitempty"`
+	RollbackTo int64                `json:"rollback_to,omitempty"`
+	// The one conversation the owner asked about, named on the card.
+	Conversation StyleConversation `json:"conversation,omitempty"`
+	// Why, shown on the owner's card.
+	Reason string `json:"reason,omitempty"`
+}
+
+// StyleProposalQuery: style.proposal (style.write): where a proposal stands.
+type StyleProposalQuery struct {
+	ApprovalID StyleApprovalID `json:"approval_id"`
+}
+
+// StyleProposalStatus: style.propose's and style.proposal's answer. A pending proposal lasts 24 hours, then expires;
+// failed means the cards changed in between (propose again on the new revision).
+type StyleProposalStatus struct {
+	ApprovalID StyleApprovalID    `json:"approval_id"`
+	Status     StyleProposalState `json:"status"`
+	// The revision the proposal made, once applied.
+	Revision int64 `json:"revision,omitempty"`
+	// Why a proposal failed.
+	Reason string `json:"reason,omitempty"`
+}
+
 // requiredJSONComponent preserves required fields only inside stream payloads.
 type requiredJSONComponent Component
 
@@ -13017,6 +13661,12 @@ var newDef = map[string]func() any{
 	"KBHit":                           func() any { return new(KBHit) },
 	"KBUpdateParams":                  func() any { return new(KBUpdateParams) },
 	"KBUpdateResult":                  func() any { return new(KBUpdateResult) },
+	"KBPutSpeakerTurnsParams":         func() any { return new(KBPutSpeakerTurnsParams) },
+	"KBPutSpeakerTurnsResult":         func() any { return new(KBPutSpeakerTurnsResult) },
+	"KBReadRecordingAudioParams":      func() any { return new(KBReadRecordingAudioParams) },
+	"KBReadRecordingAudioResult":      func() any { return new(KBReadRecordingAudioResult) },
+	"KBRegenerateRecapParams":         func() any { return new(KBRegenerateRecapParams) },
+	"KBRegenerateRecapResult":         func() any { return new(KBRegenerateRecapResult) },
 	"KBPutRecordingParams":            func() any { return new(KBPutRecordingParams) },
 	"KBRecordingMinutes":              func() any { return new(KBRecordingMinutes) },
 	"KBMinutesItem":                   func() any { return new(KBMinutesItem) },
@@ -13278,6 +13928,19 @@ var newDef = map[string]func() any{
 	"MCPToolDoParams":                 func() any { return new(MCPToolDoParams) },
 	"MCPToolCallResult":               func() any { return new(MCPToolCallResult) },
 	"MCPToolDescribeResult":           func() any { return new(MCPToolDescribeResult) },
+	"StyleSignals":                    func() any { return new(StyleSignals) },
+	"StylePlace":                      func() any { return new(StylePlace) },
+	"StyleExample":                    func() any { return new(StyleExample) },
+	"StyleCard":                       func() any { return new(StyleCard) },
+	"StyleBinding":                    func() any { return new(StyleBinding) },
+	"StyleSet":                        func() any { return new(StyleSet) },
+	"StyleCurrentQuery":               func() any { return new(StyleCurrentQuery) },
+	"StyleResolution":                 func() any { return new(StyleResolution) },
+	"StyleCardDraft":                  func() any { return new(StyleCardDraft) },
+	"StyleBindingsChange":             func() any { return new(StyleBindingsChange) },
+	"StyleProposal":                   func() any { return new(StyleProposal) },
+	"StyleProposalQuery":              func() any { return new(StyleProposalQuery) },
+	"StyleProposalStatus":             func() any { return new(StyleProposalStatus) },
 }
 
 // Call is one call or event of an extension point's protocol (the schemas' x-methods and x-events): who
@@ -13354,6 +14017,9 @@ var Calls = map[string]Call{
 	"kb.sent_markers":                  {Name: "kb.sent_markers", From: "program", Params: "KBSentMarkersParams", Result: "KBSentMarkersResult"},
 	"kb.put_recording":                 {Name: "kb.put_recording", From: "program", Params: "KBPutRecordingParams", Result: "KBPutRecordingResult"},
 	"kb.put_doc":                       {Name: "kb.put_doc", From: "program", Params: "KBPutDocParams", Result: "KBPutDocResult"},
+	"kb.put_speaker_turns":             {Name: "kb.put_speaker_turns", From: "program", Params: "KBPutSpeakerTurnsParams", Result: "KBPutSpeakerTurnsResult"},
+	"kb.read_recording_audio":          {Name: "kb.read_recording_audio", From: "program", Params: "KBReadRecordingAudioParams", Result: "KBReadRecordingAudioResult"},
+	"kb.regenerate_recap":              {Name: "kb.regenerate_recap", From: "program", Params: "KBRegenerateRecapParams", Result: "KBRegenerateRecapResult"},
 	"event.kb.changed":                 {Name: "event.kb.changed", From: "hub", Params: "KBChangedEvent", Result: "", Event: true},
 	"event.kb.forgotten":               {Name: "event.kb.forgotten", From: "hub", Params: "KBForgottenEvent", Result: "", Event: true},
 	"event.todo.changed":               {Name: "event.todo.changed", From: "hub", Params: "TodoChangedEvent", Result: "", Event: true},
@@ -13430,4 +14096,8 @@ var Calls = map[string]Call{
 	"mcp_tools.call":                   {Name: "mcp_tools.call", From: "hub", Params: "MCPToolCallParams", Result: "MCPToolCallResult"},
 	"mcp_tools.describe":               {Name: "mcp_tools.describe", From: "hub", Params: "MCPToolCallParams", Result: "MCPToolDescribeResult"},
 	"mcp_tools.do":                     {Name: "mcp_tools.do", From: "hub", Params: "MCPToolDoParams", Result: "MCPToolCallResult"},
+	"style.resolve":                    {Name: "style.resolve", From: "program", Params: "StylePlace", Result: "StyleResolution"},
+	"style.current":                    {Name: "style.current", From: "program", Params: "StyleCurrentQuery", Result: "StyleSet"},
+	"style.propose":                    {Name: "style.propose", From: "program", Params: "StyleProposal", Result: "StyleProposalStatus"},
+	"style.proposal":                   {Name: "style.proposal", From: "program", Params: "StyleProposalQuery", Result: "StyleProposalStatus"},
 }

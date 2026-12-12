@@ -53,6 +53,9 @@ type Session struct {
 	// the assistant's snapshot (internal/assistant/fleet.go).
 	Origin    string `json:"origin,omitempty"`
 	OriginRef string `json:"origin_ref,omitempty"`
+	// Compaction describes standalone context maintenance, such as /compact or an idle compaction.
+	// The node may retain the completed run after it settles (docs/assistant/assistant.md "Manual compaction").
+	Compaction *Compaction `json:"compaction,omitempty"`
 	// State is the unified agent state the apps render (needs_you, working, unread, idle, offline, unknown),
 	// computed by the hub from the host status, pending interactions and whether the user has seen the result.
 	State string `json:"state"`
@@ -113,8 +116,9 @@ type Session struct {
 	Activity string `json:"activity,omitempty"`
 	// Rev changes whenever the transcript does (its size): the app pulls new items for every session whose rev
 	// differs from what it has, without opening it. Changes travel as the light `revs` event.
-	Rev                 int64 `json:"rev,omitempty"`
-	PendingInteractions int   `json:"pending_interactions"`
+	Rev                 int64  `json:"rev,omitempty"`
+	PendingInteractions int    `json:"pending_interactions"`
+	Topic               string `json:"topic,omitempty"`
 	// Host is the engine host the session lives in (#2576): the kind of its pane (herdr, herdr-core, orca, botmux) or
 	// paseo for the Paseo runtime's; empty for transcripts with no live host and for other runtimes. The apps label a
 	// row with it when the machine enables more than one host.
@@ -152,7 +156,32 @@ const (
 	// consecutive upstream 5xx turns with no assistant progress in between (#13372). Visibility label: TurnErrorKind stays
 	// transient unless another rule marks it.
 	TurnErrorUpstreamUnavailable = "upstream_unavailable"
+	// TurnErrorCapacityUnavailable: the upstream model service temporarily has no capacity for the requested model
+	// (such as Antigravity HTTP 503 "No capacity available for model ..."; #26409). TurnErrorKind stays transient;
+	// the hub applies short per-model capacity cooldowns, rotates across healthy accounts or candidates, and surfaces
+	// a capacity-queued status instead of an unclassified step error.
+	TurnErrorCapacityUnavailable = "capacity_unavailable"
 	// TurnErrorImagesTooLarge: accumulated pictures in the conversation exceed the model API's size, count or dimension
 	// limit (#13045). Compacting the conversation clears older pictures so the failed turn can be sent again.
 	TurnErrorImagesTooLarge = "images_too_large"
+	// TurnErrorContextTooLong: the conversation's input (prompt, messages or tool history) exceeds the model or
+	// gateway's context-length ceiling, including gateway forms such as "prompt length <N> exceeds max length <M>"
+	// (#24951). Compacting the conversation or starting a new one is the recovery; the node also heals a trailing
+	// overflow turn from the Claude Code transcript before a compaction. Like images_too_large it is a user error
+	// with no automatic Continue or retry.
+	TurnErrorContextTooLong = "context_too_long"
+	// TurnErrorRuntimeStepDesync: the agent runtime itself cancelled the turn's queued tool steps and then failed on them
+	// (agy 1.5.19's "expected pending tool step at index N, got status CORTEX_STEP_STATUS_CANCELED" when another agy
+	// process revived the running conversation, #18239). The runtime sets it only when it did not cancel the turn itself
+	// and the error follows the turn's last input, with TurnErrorKind transient: the cancelled steps never ran, so the
+	// manager continues the conversation once per input (docs/assistant/agent-work.md "Runtime step desync").
+	TurnErrorRuntimeStepDesync = "runtime_step_desync"
+	// TurnErrorUpstreamInvalidArgument: the model service answered the turn with its bare generic HTTP 400 ("Request
+	// contains an invalid argument." and nothing naming a cause: no reason, no field violation, no other words), after
+	// which none of the turn's planned tool calls ran. The runtime sets it with TurnErrorKind transient: it is nothing
+	// the user set up wrong, and the same conversation usually goes on when asked again. The code wins over the
+	// permanent words of a 400; readiness ignores it and it never selects a backup launcher. No tier continues it by
+	// itself: the turn stops and the apps offer switching the model and retrying (docs/assistant/agent-work.md
+	// "Upstream invalid argument").
+	TurnErrorUpstreamInvalidArgument = "upstream_invalid_argument"
 )

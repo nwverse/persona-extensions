@@ -1432,6 +1432,17 @@
       "source_path": "assets/icon-source.svg",
       "source_sha256": "f15c977e1bfade978a95c318c803d4741ff790fe194c2f839ac767da7f7dd564",
       "transformation": "The official Volcengine mark SVG (identical in Dify's volcengine and volcengine_maas model plugins) rasterized with Google Chrome 147.0.7727.137 at 512x512, preserving its artwork, white background and aspect ratio; no paths or colors were changed."
+    },
+    "persona-cards": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     }
   }
 }

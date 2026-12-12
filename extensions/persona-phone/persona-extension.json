@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "persona-phone",
   "name": "Persona 手机操控",
-  "version": "0.4.2",
+  "version": "0.4.6",
   "icon": "assets/icon.png",
   "description": "远程操控已配对的安卓手机，支持后台虚拟屏运行、小屏预览与通知验证码自动登录，敏感与支付操作保留手机端确认。",
   "publisher": "nwverse",

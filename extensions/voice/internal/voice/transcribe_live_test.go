@@ -1,11 +1,22 @@
 package voice
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"log"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+
+	extwire "github.com/nwverse/persona/sdk/go/wire"
 )
 
 // trCaptionJob is a live job with one open window and its caption session, to give caption frames to caption() as
@@ -213,4 +224,245 @@ func TestTrAssignReplies(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) { assignReplies(t, spans, 15.5, tt.steps) })
 	}
+}
+
+// newLiveFinalizeJob sets up a hermetic live trJob connected to an in-process manager WebSocket
+// so finalizeOne can be driven deterministically without wall-clock sleeps or external dials.
+func newLiveFinalizeJob(t *testing.T) (*trJob, func() []extwire.TranscriptionFrame) {
+	t.Helper()
+	var mu sync.Mutex
+	var frames []extwire.TranscriptionFrame
+	accepted := make(chan *websocket.Conn, 1)
+	mgrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		accepted <- c
+		<-r.Context().Done()
+	}))
+	t.Cleanup(mgrSrv.Close)
+
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(upSrv.Close)
+
+	clientConn, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(mgrSrv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverConn := <-accepted
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for {
+			_, b, err := clientConn.Read(t.Context())
+			if err != nil {
+				return
+			}
+			var f extwire.TranscriptionFrame
+			if json.Unmarshal(b, &f) == nil {
+				mu.Lock()
+				frames = append(frames, f)
+				mu.Unlock()
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		_ = serverConn.CloseNow()
+		_ = clientConn.CloseNow()
+		<-readDone
+	})
+
+	j := &trJob{
+		pl:     &Plugin{logger: log.New(io.Discard, "", 0)},
+		c:      serverConn,
+		ctx:    ctx,
+		cancel: cancel,
+		p:      &Provider{ID: "test-drops", URL: "ws" + strings.TrimPrefix(upSrv.URL, "http") + "/v1/live", Dialect: DialectLive, Key: "k"},
+		model:  "m1",
+		mode:   modeLive,
+		lang:   "en",
+		ups:    make(chan trUp, 8),
+	}
+	getFrames := func() []extwire.TranscriptionFrame {
+		_ = serverConn.Close(websocket.StatusNormalClosure, "")
+		<-readDone
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]extwire.TranscriptionFrame(nil), frames...)
+	}
+	return j, getFrames
+}
+
+func newSettledLiveSession(j *trJob, kind string, sl *trSlot, firstWin, lastWin int, upto int64) *trSession {
+	s := newTrSession(j, kind, sl, firstWin, "test")
+	s.started = true
+	s.last = lastWin
+	s.pos.Store(upto)
+	s.clock.Store(upto)
+	s.claimed = upto
+	s.marks = []trMark{{clock: 0, at: 0, n: upto}}
+	return s
+}
+
+func settleWindowFor(s *trSession, w *trWin) {
+	s.passed[w.n] = time.Now().Add(-time.Minute)
+}
+
+// Consecutive untrusted window drops belong to each session, not the slot: a retiring rolled-over
+// session failing its final window must not kill its fresh replacement (sl.cur), and a fresh
+// session after rollover or reconnect must not inherit a prior session's drop count.
+func TestLiveUntrustedDropsTrackedPerSession(t *testing.T) {
+	const (
+		goodText  = "Let us review the release checklist and sign off today."
+		rogueText = "Completely unrelated hallucinated transcript words here."
+	)
+
+	t.Run("retiring rollover session does not replace fresh current", func(t *testing.T) {
+		j, getFrames := newLiveFinalizeJob(t)
+		upto := trAt(20)
+		j.edge = upto
+		j.vad.spans = [][2]int64{{trAt(1), trAt(4)}, {trAt(6), trAt(9)}}
+
+		capSlot := &trSlot{kind: trCaption}
+		vSlot0 := &trSlot{kind: trVerbatim}
+		vSlot1 := &trSlot{kind: trVerbatim}
+		j.slots = []*trSlot{capSlot, vSlot0, vSlot1}
+
+		capSess := newSettledLiveSession(j, trCaption, capSlot, 0, -1, upto)
+		capSlot.cur = capSess
+		s1 := newSettledLiveSession(j, trVerbatim, vSlot0, 0, -1, upto)
+		vSlot0.cur = s1
+		peer := newSettledLiveSession(j, trVerbatim, vSlot1, 0, -1, upto)
+		vSlot1.cur = peer
+
+		w0 := &trWin{n: 0, from: 0, to: trAt(5)}
+		w1 := &trWin{n: 1, from: trAt(5), to: trAt(10)}
+		j.windows, j.nextWin = []*trWin{w0, w1, {n: 2, from: trAt(10), to: -1}}, 3
+
+		capSess.items = []*trItem{
+			{id: "c0", start: trAt(1), text: goodText, parts: []trPart{{window: 0, from: 0}}, closed: true},
+			{id: "c1", start: trAt(6), text: goodText, parts: []trPart{{window: 1, from: 0}}, closed: true},
+		}
+		s1.replies = []*trReply{
+			{window: 0, whole: rogueText, done: true},
+			{window: 1, whole: rogueText, done: true},
+		}
+		peer.replies = []*trReply{
+			{window: 0, whole: goodText, done: true},
+			{window: 1, whole: goodText, done: true},
+		}
+		for _, s := range []*trSession{capSess, s1, peer} {
+			settleWindowFor(s, w0)
+			settleWindowFor(s, w1)
+		}
+
+		// Window 0: s1 is untrusted once (below the 2-drop replacement threshold).
+		if !j.finalizeOne(w0) {
+			t.Fatal("window 0 did not finalize")
+		}
+		if j.replaced != 0 || vSlot0.cur != s1 {
+			t.Fatalf("after 1 drop: replaced=%d cur=%v, want 0 and s1", j.replaced, vSlot0.cur)
+		}
+
+		// Rollover completes before window 1 finalizes: s1 retires in old (last=1), fresh s2 owns window 2+.
+		s1.last = 1
+		vSlot0.old = []*trSession{s1}
+		s2 := newSettledLiveSession(j, trVerbatim, vSlot0, 2, -1, upto)
+		vSlot0.cur = s2
+
+		// Window 1: retiring s1 is untrusted a second time, but s2 is already the active replacement.
+		if !j.finalizeOne(w1) {
+			t.Fatal("window 1 did not finalize")
+		}
+		if vSlot0.cur != s2 || s2.closing.Load() || j.replaced != 0 {
+			t.Fatalf("retiring session replaced healthy rolled-over session: cur_is_s2=%v s2_closing=%v replaced=%d",
+				vSlot0.cur == s2, s2.closing.Load(), j.replaced)
+		}
+		for _, f := range getFrames() {
+			if f.Type == extwire.TFWarning && f.Code == extwire.TWSessionDropped {
+				t.Fatalf("unexpected session_dropped warning for retiring rollover session: %+v", f)
+			}
+		}
+	})
+
+	t.Run("fresh session gets full two-drop budget after rollover", func(t *testing.T) {
+		j, _ := newLiveFinalizeJob(t)
+		upto := trAt(25)
+		j.edge = upto
+		j.vad.spans = [][2]int64{{trAt(1), trAt(4)}, {trAt(6), trAt(9)}, {trAt(11), trAt(14)}}
+
+		capSlot := &trSlot{kind: trCaption}
+		vSlot0 := &trSlot{kind: trVerbatim}
+		vSlot1 := &trSlot{kind: trVerbatim}
+		j.slots = []*trSlot{capSlot, vSlot0, vSlot1}
+
+		capSess := newSettledLiveSession(j, trCaption, capSlot, 0, -1, upto)
+		capSlot.cur = capSess
+		s1 := newSettledLiveSession(j, trVerbatim, vSlot0, 0, -1, upto)
+		vSlot0.cur = s1
+		peer := newSettledLiveSession(j, trVerbatim, vSlot1, 0, -1, upto)
+		vSlot1.cur = peer
+
+		w0 := &trWin{n: 0, from: 0, to: trAt(5)}
+		w1 := &trWin{n: 1, from: trAt(5), to: trAt(10)}
+		w2 := &trWin{n: 2, from: trAt(10), to: trAt(15)}
+		j.windows, j.nextWin = []*trWin{w0, w1, w2, {n: 3, from: trAt(15), to: -1}}, 4
+
+		capSess.items = []*trItem{
+			{id: "c0", start: trAt(1), text: goodText, parts: []trPart{{window: 0, from: 0}}, closed: true},
+			{id: "c1", start: trAt(6), text: goodText, parts: []trPart{{window: 1, from: 0}}, closed: true},
+			{id: "c2", start: trAt(11), text: goodText, parts: []trPart{{window: 2, from: 0}}, closed: true},
+		}
+		s1.replies = []*trReply{{window: 0, whole: rogueText, done: true}}
+		peer.replies = []*trReply{
+			{window: 0, whole: goodText, done: true},
+			{window: 1, whole: goodText, done: true},
+			{window: 2, whole: goodText, done: true},
+		}
+		for _, s := range []*trSession{capSess, s1, peer} {
+			settleWindowFor(s, w0)
+			settleWindowFor(s, w1)
+			settleWindowFor(s, w2)
+		}
+
+		// Window 0: s1 is untrusted once.
+		if !j.finalizeOne(w0) {
+			t.Fatal("window 0 did not finalize")
+		}
+
+		// Fresh session s2 takes over slot 0 (e.g. after reconnect or rollover) starting at window 1.
+		s2 := newSettledLiveSession(j, trVerbatim, vSlot0, 1, -1, upto)
+		s2.replies = []*trReply{
+			{window: 1, whole: rogueText, done: true},
+			{window: 2, whole: rogueText, done: true},
+		}
+		settleWindowFor(s2, w1)
+		settleWindowFor(s2, w2)
+		vSlot0.cur = s2
+
+		// Window 1: s2's first untrusted window must not replace it (must not inherit s1's drop count).
+		if !j.finalizeOne(w1) {
+			t.Fatal("window 1 did not finalize")
+		}
+		if vSlot0.cur != s2 || s2.closing.Load() || j.replaced != 0 {
+			t.Fatalf("fresh session replaced after only 1 untrusted window: cur_is_s2=%v s2_closing=%v replaced=%d",
+				vSlot0.cur == s2, s2.closing.Load(), j.replaced)
+		}
+
+		// Window 2: s2's second consecutive untrusted window must replace s2.
+		if !j.finalizeOne(w2) {
+			t.Fatal("window 2 did not finalize")
+		}
+		if j.replaced != 1 || vSlot0.cur != nil || !s2.closing.Load() {
+			t.Fatalf("session not replaced after 2 consecutive untrusted windows: replaced=%d cur=%v s2_closing=%v",
+				j.replaced, vSlot0.cur, s2.closing.Load())
+		}
+	})
 }

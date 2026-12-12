@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/voice/internal/channel"
+	proto "github.com/nwverse/persona-extensions/extensions/voice/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/voice/internal/i18n"
 	"github.com/nwverse/persona-extensions/extensions/voice/internal/prompts"
 )
@@ -33,7 +36,7 @@ var toolLabels = map[string]string{
 // call's marks, which a meeting call does not read, meeting.go).
 func toolDecls(names []string, meeting bool, language ...string) []toolDecl {
 	out := make([]toolDecl, 0, len(names))
-	for _, n := range append(slices.Clone(toolNames), "delegate_task") {
+	for _, n := range append(slices.Clone(toolNames), "delegate_task", "remain_silent") {
 		if !slices.Contains(names, n) {
 			continue
 		}
@@ -97,6 +100,23 @@ func runTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string
 			res.Code = "bad_args"
 			break
 		}
+		if channel.IsApprovalWord(answerText(in.Text)) {
+			qctx, qcancel := context.WithTimeout(ctx, 5*time.Second)
+			ixs, ierr := hub.interactions(qctx)
+			qcancel()
+			if ierr == nil && slices.ContainsFunc(ixs, func(ix proto.Interaction) bool {
+				return ix.MachineID == in.MachineID && ix.SessionID == in.SessionID &&
+					slices.Contains(approvalCards, ix.Kind) && requiresScreenConfirm(ix)
+			}) {
+				return prompts.RenderVoiceRefused(prompts.VoiceRefused{
+					Lang:   string(l),
+					Code:   "failed",
+					Task:   task,
+					Reason: i18n.T(l, "voice-session.outbound_approval_on_screen"),
+					Agent:  true,
+				})
+			}
+		}
 		// As long as a send to the main conversation may take (sendTimeout): an agent that is offline is resumed first.
 		sess, _ := hub.session(ctx, in.MachineID, in.SessionID)
 		sctx, cancel := context.WithTimeout(ctx, sendTimeout(sess))
@@ -104,6 +124,7 @@ func runTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string
 		cancel()
 		if err != nil {
 			code, reason := sendFailure(maybeSent(err))
+			reason, _ = localizeVoiceHubError(l, reason)
 			return prompts.RenderVoiceRefused(prompts.VoiceRefused{Lang: string(l), Code: code, Task: task, Reason: reason, Agent: true})
 		}
 	default:

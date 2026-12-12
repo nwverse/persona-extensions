@@ -17,11 +17,16 @@ import (
 
 // ttsCallTurn tracks one queued or active TTS bridge turn for a conversation (under conversation.mu).
 type ttsCallTurn struct {
-	gen       uint64    // ttsBridge turn generation
-	replyID   string    // upstream evReply id, if any
-	startedAt time.Time // when the upstream reply began (for ttfa in replyAudio log)
-	voiced    bool      // at least one TTS PCM frame reached the app
-	opened    bool      // reply{start} was sent for this turn (protocol 2)
+	gen       uint64        // ttsBridge turn generation
+	replyID   string        // upstream evReply id, if any
+	startedAt time.Time     // when the upstream reply began (for ttfa in replyAudio log)
+	voiced    bool          // at least one TTS PCM frame reached the app
+	opened    bool          // reply{start} was sent for this turn (protocol 2)
+	cancelCh  chan struct{} // closed when this turn is cancelled or the call shuts down
+	// routed: where it is spoken was decided, at its start or first frame; avatar: the avatar speaks it (its frames go
+	// to the avatar, and its reply frames follow the avatar's playback: avatar_stage.go). A reply the avatar does not
+	// answer in time, or one under way when the avatar goes away, is spoken as before from then on (avatar false).
+	routed, avatar bool
 }
 
 // ttsCallOutputRate returns the fixed call output rate announced in ready.output_rate when TTS is
@@ -74,15 +79,17 @@ func (c *conversation) newCallTTSBridge(tts TTSEndpoint, outRate int) *ttsBridge
 		model:       tts.Model(),
 		voice:       tts.DefaultVoice(),
 		defaultRate: tts.SampleRate(),
+		logf:        c.logf,
 	})
 	return newTTSBridge(ttsBridgeConfig{
-		client:     client,
-		outputRate: outRate,
-		onStart:    c.onTTSStart,
-		onFrame:    c.onTTSFrame,
-		onDone:     c.onTTSDone,
-		onError:    c.onTTSError,
-		logf:       c.logf,
+		client:      client,
+		outputRate:  outRate,
+		sharedSpeed: true,
+		onStart:     c.onTTSStart,
+		onFrame:     c.onTTSFrame,
+		onDone:      c.onTTSDone,
+		onError:     c.onTTSError,
+		logf:        c.logf,
 	})
 }
 
@@ -97,6 +104,10 @@ func (c *conversation) onTTSStart(gen uint64) {
 	if t == nil || t.opened {
 		return
 	}
+	if c.ttsRoute(t) {
+		c.ttsCutAt = time.Time{} // its reply opens as the avatar plays it
+		return
+	}
 	t.opened = true
 	c.ttsCutAt = time.Time{}
 	startedAt := t.startedAt
@@ -107,37 +118,99 @@ func (c *conversation) onTTSStart(gen uint64) {
 }
 
 // onTTSFrame delivers one 20 ms PCM16 frame from the TTS bridge along the same app audio path as evAudio.
+// It never blocks on a full c.out while holding c.mu, and exits immediately if the turn is cancelled or
+// the conversation shuts down.
 func (c *conversation) onTTSFrame(gen uint64, pcm []byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed || gen <= c.ttsCancelGen || len(pcm) == 0 {
+	if len(pcm) == 0 {
 		return
 	}
-	t := c.ttsTurnLocked(gen)
-	if t == nil {
-		return
+	reserve := 0
+	if cap(c.out) > 64 {
+		reserve = 32
 	}
-	now := time.Now()
-	if !t.opened {
-		t.opened = true
-		startedAt := t.startedAt
-		if startedAt.IsZero() {
-			startedAt = now
+	for {
+		c.mu.Lock()
+		if c.closed || gen <= c.ttsCancelGen {
+			c.mu.Unlock()
+			return
 		}
-		c.openReply(startedAt)
-	}
-	t.voiced = true
-	c.ttsCutAt = time.Time{}
-	if t.replyID == "" || t.replyID == c.reply {
-		c.replyVoiced = true
-	}
-	c.replyAudio.add(now, len(pcm), c.outRate)
-	c.modelActed(now) // before its caption of the user's line closes, if that is still open: this answers it
-	c.pace.played(now, len(pcm), c.outRate)
-	c.closeUser()
-	select {
-	case c.out <- outFrame{audio: pcm}:
-	case <-c.ctx.Done():
+		t := c.ttsTurnLocked(gen)
+		if t == nil {
+			c.mu.Unlock()
+			return
+		}
+		if c.ttsRoute(t) {
+			if c.avatarPush(gen, pcm, time.Now()) { // only to the avatar: it counts as played as the avatar's audio comes back
+				t.voiced = true
+				c.ttsCutAt = time.Time{}
+				if t.replyID == "" || t.replyID == c.reply {
+					c.replyVoiced = true
+				}
+				c.mu.Unlock()
+				return
+			}
+			t.avatar = false // the avatar is not live any more: the rest is spoken as before
+		}
+		cancelCh := t.cancelCh
+		closedCh := c.closedSignalLocked()
+		outSpace := c.outSpace
+		need := 1
+		if !t.opened {
+			need++
+		}
+		if c.user != nil {
+			need++
+		}
+		if outSpace != nil {
+			// Drain any stale space notification before inspecting len(c.out) so a concurrent writeApp pop is not missed.
+			select {
+			case <-outSpace:
+			default:
+			}
+			wantFree := min(need+reserve, cap(c.out))
+			if cap(c.out)-len(c.out) < wantFree {
+				c.mu.Unlock()
+				select {
+				case <-outSpace:
+					continue
+				case <-cancelCh:
+					return
+				case <-closedCh:
+					return
+				case <-c.ctx.Done():
+					return
+				}
+			}
+		}
+		now := time.Now()
+		if !t.opened {
+			t.opened = true
+			startedAt := t.startedAt
+			if startedAt.IsZero() {
+				startedAt = now
+			}
+			c.openReply(startedAt)
+		}
+		t.voiced = true
+		c.ttsCutAt = time.Time{}
+		if t.replyID == "" || t.replyID == c.reply {
+			c.replyVoiced = true
+		}
+		c.speakOut(now, len(pcm), !now.Before(c.pace.playEnd))
+		select {
+		case c.out <- outFrame{audio: pcm}:
+			c.mu.Unlock()
+			return
+		default:
+		}
+		c.mu.Unlock()
+		select {
+		case c.out <- outFrame{audio: pcm}:
+		case <-cancelCh:
+		case <-closedCh:
+		case <-c.ctx.Done():
+		}
+		return
 	}
 }
 
@@ -154,9 +227,23 @@ func (c *conversation) onTTSDone(gen uint64, cancelled bool, _ error) {
 	if !t.voiced && t.replyID != "" {
 		c.markSilentLocked(t.replyID)
 	}
+	if t.avatar {
+		c.avatarEnd(gen) // its reply ends as the avatar finishes playing it
+		return
+	}
 	if t.opened {
 		c.closeReply(false)
 	}
+}
+
+// ttsRoute decides, once, whether turn t is spoken by the avatar (mu held): it is when the avatar is live as the turn
+// starts.
+func (c *conversation) ttsRoute(t *ttsCallTurn) bool {
+	if !t.routed {
+		t.routed = true
+		t.avatar = c.avatarLive()
+	}
+	return t.avatar
 }
 
 // onTTSError logs a failed piece (skipped by the bridge) without exposing the TTS URL, key or speech text.
@@ -217,7 +304,7 @@ func (c *conversation) feedTTSLocked(e event) {
 		if startedAt.IsZero() {
 			startedAt = time.Now()
 		}
-		c.ttsTurns = append(c.ttsTurns, &ttsCallTurn{gen: gen, replyID: c.ttsCurReply, startedAt: startedAt})
+		c.ttsTurns = append(c.ttsTurns, &ttsCallTurn{gen: gen, replyID: c.ttsCurReply, startedAt: startedAt, cancelCh: make(chan struct{})})
 	}
 	if delta != "" {
 		c.tts.Feed(c.ttsCurGen, delta)
@@ -251,24 +338,31 @@ func (c *conversation) cancelTTSLocked(sendClear bool) {
 		return
 	}
 	c.tts.Cancel()
+	c.bargeHeld = time.Time{} // the speech it was held for is gone (confirmCutIn)
 	c.ttsCancelGen = c.ttsLastGen
 	c.ttsCurGen = 0
 	c.ttsReplyHadTurn = false
 	c.ttsCurReply = ""
 	c.ttsCurStart = time.Time{}
 	c.ttsFedText = ""
+	for _, t := range c.ttsTurns {
+		if t.cancelCh != nil {
+			close(t.cancelCh)
+		}
+	}
 	c.ttsTurns = nil
 	if sendClear {
-		c.sendApp(map[string]any{"type": "clear"})
+		c.clearApp()
 		c.closeReply(true)
 	}
 }
 
 // ttsPlaying reports whether TTS speech is still playing or queued for the app (mu held): either
 // the bridge still has an active/queued turn or the app is still playing frames already sent
-// (now < c.pace.playEnd). Used to keep the energy cut-in armed even when c.signals is true.
+// (now < c.pace.playEnd), or the avatar has a reply of it not over yet (pushed, still to come back). Used to keep the
+// energy cut-in armed even when c.signals is true.
 func (c *conversation) ttsPlaying(now time.Time) bool {
-	return c.tts != nil && (c.tts.Active() || now.Before(c.pace.playEnd))
+	return c.tts != nil && (c.tts.Active() || now.Before(c.pace.playEnd) || c.avatarSpeaking())
 }
 
 // ttsAlreadyCutLocked reports whether an upstream evInterrupted refers to TTS speech that was

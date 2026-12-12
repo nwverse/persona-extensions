@@ -4,7 +4,9 @@ import os
 import sys
 import tempfile
 
-from .connector import ID, Connector, normalize_guest_ids, normalize_quoted_reply_target, normalize_retention_days
+from .command_routes import normalize_command_threads
+from .connector import (ID, Connector, normalize_agent_prefix, normalize_guest_ids, normalize_quoted_reply_target,
+                        normalize_retention_days)
 from .hooks import Hooks
 from .store import Store
 from .wire import Peer, RpcError
@@ -69,12 +71,16 @@ class Plugin:
                         or tempfile.mkdtemp(prefix="larkx-"))
             os.makedirs(data_dir, mode=0o700, exist_ok=True)
             config = params.get("config") or {}
+            prefix = normalize_agent_prefix(config.get("agent_prefix"))
+            try:
+                command_threads = normalize_command_threads(config.get("agent_command_threads"), prefix)
+            except ValueError as error:
+                raise RpcError(str(error), "invalid_params") from error
             backend = self.make_backend(data_dir, config.get("region") or "feishu")
             hub = Hub(self.peer)
             self.connector = Connector(backend, Store(os.path.join(data_dir, "larkx.db")), hub,
                                        config.get("triage_rules") or "", config.get("agent_reply_suffix") or "",
-                                       config.get("agent_prefix") or "",
-                                       command_threads=config.get("agent_command_threads") or ())
+                                       prefix, command_threads=command_threads)
             self.connector.inbox_triage_chats = frozenset(config.get("inbox_triage_chats") or ())
             self.connector.mention = config.get("agent_mention", True) is not False
             self.connector.guest_dm_enabled = config.get("guest_dm_enabled", False) is True

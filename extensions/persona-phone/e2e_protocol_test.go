@@ -287,11 +287,11 @@ func TestStdioPluginProtocolFakeHubE2E(t *testing.T) {
 		"config":   map[string]any{"default_wait_seconds": 10, "require_confirmation": true},
 		"extension": map[string]any{
 			"id":       "persona-phone",
-			"version":  "0.4.2",
+			"version":  "0.4.6",
 			"data_dir": t.TempDir(),
 		},
 	})
-	if initErr != nil || !strings.Contains(string(initRes), `"version":"0.4.2"`) {
+	if initErr != nil || !strings.Contains(string(initRes), `"version":"0.4.6"`) {
 		t.Fatalf("initialize failed: res=%s err=%v", string(initRes), initErr)
 	}
 

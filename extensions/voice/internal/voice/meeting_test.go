@@ -303,6 +303,7 @@ func TestMeetingTalkGatesTheAudio(t *testing.T) {
 // the meeting call keeps its session through the same quiet, and the answer comes on the delegation it was asked on.
 // A turn of the room's it did not hand over (a batch) is never said.
 func TestMeetingCallNeverPauses(t *testing.T) {
+	slow(t, "watches seconds of quiet to show the meeting call never pauses")
 	quick(t)
 	hub := roomHub(t)
 	hub.manual = true

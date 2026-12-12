@@ -45,8 +45,11 @@ const (
 	roomTurns = 12
 )
 
-// meetingTools are a meeting call's function tools: only the one that hands the question to the room.
+// meetingTools are a push-to-talk meeting call's function tools: only the one that hands the question to the room.
 var meetingTools = []string{"delegate_task"}
+
+// meetingDuplexTools are a continuous online meeting call's function tools: room lookup and explicit silence.
+var meetingDuplexTools = []string{"delegate_task", "remain_silent"}
 
 // silenceTick is how often, and how much, silence the extension feeds the upstream between Talk spans.
 var silenceTick = 100 * time.Millisecond
@@ -58,15 +61,16 @@ var talkMost = 90 * time.Second
 
 // meetingCall is a meeting call's state beyond its target (under conversation.mu).
 type meetingCall struct {
-	recording string
-	talk      bool      // a Talk span is open (talk on, not yet off)
-	talkAt    time.Time // it opened
-	spans     int       // Talk spans so far
-	frames    int       // the app's audio frames of the open span
-	inside    int       // the app's audio frames forwarded, in every span
-	outside   int       // the app's audio frames outside a span: dropped, the extension's silence went instead
-	stray     bool      // the frames outside a span now were logged (once a gap between spans)
-	capped    int       // spans the extension closed itself, open past talkMost
+	recording  string
+	continuous bool      // always-listening full-duplex online meeting (no Talk gate or silence feeder)
+	talk       bool      // a Talk span is open (talk on, not yet off)
+	talkAt     time.Time // it opened
+	spans      int       // Talk spans so far
+	frames     int       // the app's audio frames of the open span
+	inside     int       // the app's audio frames forwarded, in every span
+	outside    int       // the app's audio frames outside a span: dropped, the extension's silence went instead
+	stray      bool      // the frames outside a span now were logged (once a gap between spans)
+	capped     int       // spans the extension closed itself, open past talkMost
 }
 
 // checkRoom is nil when s, the target's session row (nil: not there), is recording's room; else the call's fatal
@@ -147,9 +151,10 @@ func roomRecent(l i18n.Lang, items []proto.Item) []prompts.VoiceLine {
 }
 
 // meetingInstructions is what a meeting call's session is told (voice/meeting), from what any call's would be (in):
-// the owner's name, the language, the room's title and last turns, what this call said and waits for. Never in.Notes.
-func meetingInstructions(in prompts.VoiceInstructions, tool bool) prompts.VoiceMeeting {
-	m := prompts.VoiceMeeting{Lang: in.Lang, Owner: in.Owner, Tool: tool, History: in.History, Waiting: in.Waiting, TTS: in.TTS}
+// the owner's and the assistant's names, the language, the room's title and last turns, what this call said and waits
+// for. Never in.Notes or in.ToneCard: the room hears it.
+func meetingInstructions(in prompts.VoiceInstructions, tool, continuous bool) prompts.VoiceMeeting {
+	m := prompts.VoiceMeeting{Lang: in.Lang, Owner: in.Owner, Assistant: in.Assistant, Tool: tool, History: in.History, Waiting: in.Waiting, TTS: in.TTS, Continuous: continuous}
 	if in.Target != nil {
 		m.Title, m.Recent = in.Target.Title, in.Target.Recent
 	}
@@ -200,7 +205,7 @@ func (c *conversation) talkFrame(on bool) {
 // feedSilence) and logged, once a gap.
 func (c *conversation) talkGate(n int) bool {
 	m := c.meeting
-	if m == nil {
+	if m == nil || m.continuous {
 		return true
 	}
 	c.capTalk(time.Now())

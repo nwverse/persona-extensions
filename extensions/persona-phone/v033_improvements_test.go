@@ -52,8 +52,8 @@ func TestV033ManifestConciseAndPreferredModels(t *testing.T) {
 	if err := json.Unmarshal(manifest, &parsed); err != nil {
 		t.Fatalf("parse manifest: %v", err)
 	}
-	if parsed.Version != "0.4.2" {
-		t.Fatalf("expected version 0.4.2, got %s", parsed.Version)
+	if parsed.Version != "0.4.6" {
+		t.Fatalf("expected version 0.4.6, got %s", parsed.Version)
 	}
 	if n := utf8.RuneCountInString(parsed.Description); n > 100 {
 		t.Fatalf("description should be concise (<=100 runes), got %d: %s", n, parsed.Description)
@@ -275,5 +275,31 @@ func TestV033ScreenshotToolSavesImageAndStats(t *testing.T) {
 				t.Fatalf("saved screenshot file missing or empty: %s (%v)", p, err)
 			}
 		}
+	}
+}
+
+func TestFillVerificationCodeKeepsANamedFieldThatCannotTakeText(t *testing.T) {
+	// A read-only code field and a browser address bar, the only editable element, which is not focused.
+	obs := screenObserveResponse{
+		Elements: []screenElement{
+			{Ref: "@e1", Role: "edit_text", Name: "Address bar", Editable: true},
+			{Ref: "@e2", Role: "edit_text", Name: "Verification code"},
+		},
+	}
+	fill := normalizeActionParams("fill_verification_code", map[string]any{"ref": "@e2"}, obs)
+	if fill["ref"] != "@e2" {
+		t.Fatalf("fill_verification_code must keep the named field, got %v", fill["ref"])
+	}
+	// Without a named field, or for ordinary text, the only editable field is still used.
+	if got := normalizeActionParams("fill_verification_code", map[string]any{}, obs); got["ref"] != "@e1" {
+		t.Fatalf("expected the only editable field without a ref, got %v", got["ref"])
+	}
+	if got := normalizeActionParams("input_text", map[string]any{"ref": "@e2", "text": "hello"}, obs); got["ref"] != "@e1" {
+		t.Fatalf("expected input_text to keep its editable fallback, got %v", got["ref"])
+	}
+	// A focused editable field still wins, as before.
+	obs.Elements[0].Focused = true
+	if got := normalizeActionParams("fill_verification_code", map[string]any{"ref": "@e2"}, obs); got["ref"] != "@e1" {
+		t.Fatalf("expected the focused field, got %v", got["ref"])
 	}
 }

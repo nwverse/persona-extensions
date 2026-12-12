@@ -42,6 +42,9 @@ type startFrame struct {
 	// "dictation" (protocol 2) is an unbound, text-only dictation session (dictation.go). Any other mode is an ordinary call.
 	Mode        string `json:"mode"`
 	RecordingID string `json:"recording_id"`
+	// Continuous (protocol 2, mode "meeting"): stream continuous meeting room audio without push-to-talk
+	// talk frames and enable the remain_silent tool so the model decides when to answer or stay silent.
+	Continuous bool `json:"continuous,omitempty"`
 	// SpeechGate false: the user turned the user-speech gate off on this device (#5904, gate.go; true or absent: on).
 	// Only a full device's ordinary call can: another extension's call and a meeting call keep it. Said at all, the app
 	// has Send Anyway (conversation.sendsAnyway): an app from before #5904 says nothing.
@@ -49,6 +52,9 @@ type startFrame struct {
 	// Surface "call" (#9290): the app places this call as a system call (the iPhone's call to Persona); absent for an
 	// in-app or CarPlay call. Informational: only the call's log says it (logStart), and only "call", never the raw value.
 	Surface string `json:"surface"`
+	// Avatar (protocol 2, not dictation or a meeting call): the app takes the avatar's video and audio in these codecs
+	// (avatar_stage.go, docs/assistant/voice.md "Avatar"); absent from an app that does not show one.
+	Avatar *avatarAsk `json:"avatar"`
 }
 
 // surfaceCall is start.surface of a system call (#9290).
@@ -75,7 +81,8 @@ type resumeRun struct {
 // (#9290): the app's hold frame pauses the upstream at once and nothing wakes it until the hold is off (suspend.go).
 // dictation (#2083): start mode dictation opens one unbound, text-only transcription session (dictation.go).
 // reply (#14932): paired reply{start/end} frames on protocol 2 calls when the upstream reports reply boundaries.
-var features = []string{"target", "runs", "asks", "resume", "suspend", "speak", "speech_gate", "meeting", "hold", "dictation", "reply"}
+// meeting_duplex: continuous full-duplex meeting calls (start mode "meeting" with continuous: true and remain_silent).
+var features = []string{"target", "runs", "asks", "resume", "suspend", "speak", "speech_gate", "meeting", "meeting_duplex", "hold", "dictation", "reply"}
 
 const (
 	// snapshotWait is how long the snapshot's parts that may be left out are waited for (docs/assistant/voice.md 4.5): it is
@@ -331,12 +338,38 @@ func cardsOf(ixs []proto.Interaction, t *boundTarget) []prompts.VoiceCard {
 	return out
 }
 
+// requiresScreenConfirm reports whether ix requires choosing a sender identity, reviewing/editing
+// outbound text, or acknowledging voice-lint hard blocks on a screen surface (Web or Lark card) rather than voice.
+func requiresScreenConfirm(ix proto.Interaction) bool {
+	return len(ix.SenderOptions) > 0 || ix.EditableText != "" || ix.HasVoiceLintHardBlocks()
+}
+
+const sessionReviewTool = "persona_session_review"
+
+func questionVoiceText(ix proto.Interaction, q proto.Question) string {
+	if ix.ToolName == sessionReviewTool {
+		if s := strings.TrimSpace(ix.Summary); s != "" {
+			return s
+		}
+		if h := strings.TrimSpace(q.Header); h != "" {
+			return h
+		}
+		for _, line := range strings.Split(q.Question, "\n") {
+			if s := strings.TrimSpace(line); s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	return q.Question
+}
+
 func cardOf(ix proto.Interaction) prompts.VoiceCard {
 	c := prompts.VoiceCard{Kind: ix.Kind}
 	switch ix.Kind {
 	case proto.IxQuestion:
 		if len(ix.Questions) > 0 {
-			c.Text = clipRunes(oneLine(ix.Questions[0].Question), 120)
+			c.Text = clipRunes(oneLine(questionVoiceText(ix, ix.Questions[0])), 120)
 		}
 	case proto.IxPermission:
 		c.Tool = permissionKind(ix.ToolName)

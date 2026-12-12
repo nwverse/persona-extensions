@@ -23,7 +23,10 @@
     "lazy": true,
     "size": 15,
     "width": 16,
-    "height": 17
+    "height": 17,
+    "version": "item.Image.Version",
+    "source_machine": "item.Image.SourceMachine",
+    "preview": 18
   },
   "queued": true,
   "question_replies": [
@@ -81,7 +84,21 @@
       "item.Outcome.Answers.key": "item.Outcome.Answers.value"
     }
   },
+  "plan_snapshot": {
+    "items": [
+      {
+        "id": "item.PlanSnapshot.Items[0].ID",
+        "subject": "item.PlanSnapshot.Items[0].Subject",
+        "status": "item.PlanSnapshot.Items[0].Status",
+        "active_form": "item.PlanSnapshot.Items[0].ActiveForm"
+      }
+    ],
+    "done": 22,
+    "total": 23,
+    "current": "item.PlanSnapshot.Current"
+  },
   "client_msg_id": "item.ClientMsgID",
+  "withdrawn": true,
   "full_size": 13,
   "source_fingerprint": "item.SourceFingerprint",
   "wake": true,
@@ -103,7 +120,10 @@
     "conversation_id": "item.Source.ConversationID",
     "title": "item.Source.Title",
     "push": "item.Source.Push",
-    "schedule_run_id": "item.Source.ScheduleRunID"
+    "schedule_run_id": "item.Source.ScheduleRunID",
+    "task_result_turn_id": "item.Source.TaskResultTurnID",
+    "owner_subscribed": true,
+    "owner_quoted": true
   },
   "fold": {
     "items": 15,
@@ -133,6 +153,19 @@
         "source_seq": 28
       }
     ],
+    "plan_snapshot": {
+      "items": [
+        {
+          "id": "item.Fold.PlanSnapshot.Items[0].ID",
+          "subject": "item.Fold.PlanSnapshot.Items[0].Subject",
+          "status": "item.Fold.PlanSnapshot.Items[0].Status",
+          "active_form": "item.Fold.PlanSnapshot.Items[0].ActiveForm"
+        }
+      ],
+      "done": 27,
+      "total": 28,
+      "current": "item.Fold.PlanSnapshot.Current"
+    },
     "images": [
       {
         "item_id": "item.Fold.Images[0].ItemID",
@@ -144,7 +177,9 @@
         "mime": "item.Fold.Images[0].Mime",
         "size": 24,
         "width": 25,
-        "height": 26
+        "height": 26,
+        "version": "item.Fold.Images[0].Version",
+        "source_machine": "item.Fold.Images[0].SourceMachine"
       }
     ],
     "botmux": [
@@ -198,7 +233,10 @@
         "lazy": true,
         "size": 35,
         "width": 36,
-        "height": 37
+        "height": 37,
+        "version": "item.Fold.LatestThinking.Image.Version",
+        "source_machine": "item.Fold.LatestThinking.Image.SourceMachine",
+        "preview": 38
       },
       "queued": true,
       "question_replies": [
@@ -245,7 +283,21 @@
           "item.Fold.LatestThinking.Outcome.Answers.key": "item.Fold.LatestThinking.Outcome.Answers.value"
         }
       },
+      "plan_snapshot": {
+        "items": [
+          {
+            "id": "item.Fold.LatestThinking.PlanSnapshot.Items[0].ID",
+            "subject": "item.Fold.LatestThinking.PlanSnapshot.Items[0].Subject",
+            "status": "item.Fold.LatestThinking.PlanSnapshot.Items[0].Status",
+            "active_form": "item.Fold.LatestThinking.PlanSnapshot.Items[0].ActiveForm"
+          }
+        ],
+        "done": 42,
+        "total": 43,
+        "current": "item.Fold.LatestThinking.PlanSnapshot.Current"
+      },
       "client_msg_id": "item.Fold.LatestThinking.ClientMsgID",
+      "withdrawn": true,
       "full_size": 33,
       "source_fingerprint": "item.Fold.LatestThinking.SourceFingerprint",
       "wake": true,
@@ -267,7 +319,10 @@
         "conversation_id": "item.Fold.LatestThinking.Source.ConversationID",
         "title": "item.Fold.LatestThinking.Source.Title",
         "push": "item.Fold.LatestThinking.Source.Push",
-        "schedule_run_id": "item.Fold.LatestThinking.Source.ScheduleRunID"
+        "schedule_run_id": "item.Fold.LatestThinking.Source.ScheduleRunID",
+        "task_result_turn_id": "item.Fold.LatestThinking.Source.TaskResultTurnID",
+        "owner_subscribed": true,
+        "owner_quoted": true
       },
       "fold": {
         "items": 35,
@@ -294,6 +349,18 @@
             "source_seq": 48
           }
         ],
+        "plan_snapshot": {
+          "items": [
+            {
+              "id": "",
+              "subject": "",
+              "status": ""
+            }
+          ],
+          "done": 47,
+          "total": 48,
+          "current": "item.Fold.LatestThinking.Fold.PlanSnapshot.Current"
+        },
         "images": [
           {
             "item_id": "item.Fold.LatestThinking.Fold.Images[0].ItemID",
@@ -305,7 +372,9 @@
             "mime": "item.Fold.LatestThinking.Fold.Images[0].Mime",
             "size": 44,
             "width": 45,
-            "height": 46
+            "height": 46,
+            "version": "item.Fold.LatestThinking.Fold.Images[0].Version",
+            "source_machine": "item.Fold.LatestThinking.Fold.Images[0].SourceMachine"
           }
         ],
         "botmux": [
@@ -363,7 +432,13 @@
           ],
           "question_replies_cut": true,
           "outcome": {},
+          "plan_snapshot": {
+            "items": null,
+            "done": 0,
+            "total": 0
+          },
           "client_msg_id": "item.Fold.LatestThinking.Fold.LatestThinking.ClientMsgID",
+          "withdrawn": true,
           "full_size": 53,
           "source_fingerprint": "item.Fold.LatestThinking.Fold.LatestThinking.SourceFingerprint",
           "wake": true,
@@ -389,6 +464,21 @@
             "changes": null
           },
           "supervision_user": true,
+          "before_compact": true,
+          "retired_segment": true,
+          "branch_group": {
+            "group_id": "",
+            "anchor_item_id": "",
+            "current_index": 0,
+            "total": 0,
+            "versions": null
+          },
+          "branch_ref": {
+            "branch_id": "",
+            "group_id": "",
+            "version_index": 0,
+            "total": 0
+          },
           "task": {
             "kind": "",
             "title": ""
@@ -403,6 +493,8 @@
           },
           "codex_heartbeat_quiet": true,
           "model": "item.Fold.LatestThinking.Fold.LatestThinking.Model",
+          "model_switch": "item.Fold.LatestThinking.Fold.LatestThinking.ModelSwitch",
+          "text_lang": "item.Fold.LatestThinking.Fold.LatestThinking.TextLang",
           "usage": [
             {}
           ],
@@ -459,6 +551,33 @@
         ]
       },
       "supervision_user": true,
+      "before_compact": true,
+      "retired_segment": true,
+      "branch_group": {
+        "group_id": "item.Fold.LatestThinking.BranchGroup.GroupID",
+        "anchor_item_id": "item.Fold.LatestThinking.BranchGroup.AnchorItemID",
+        "current_index": 49,
+        "total": 42,
+        "versions": [
+          {
+            "branch_id": "item.Fold.LatestThinking.BranchGroup.Versions[0].BranchID",
+            "version_index": 61,
+            "current": true,
+            "item_id": "item.Fold.LatestThinking.BranchGroup.Versions[0].ItemID",
+            "kind": "item.Fold.LatestThinking.BranchGroup.Versions[0].Kind",
+            "preview": "item.Fold.LatestThinking.BranchGroup.Versions[0].Preview",
+            "item_count": 58,
+            "created_at": "2026-11-28T16:13:58Z",
+            "source": "item.Fold.LatestThinking.BranchGroup.Versions[0].Source"
+          }
+        ]
+      },
+      "branch_ref": {
+        "branch_id": "item.Fold.LatestThinking.BranchRef.BranchID",
+        "group_id": "item.Fold.LatestThinking.BranchRef.GroupID",
+        "version_index": 47,
+        "total": 40
+      },
       "task": {
         "kind": "item.Fold.LatestThinking.Task.Kind",
         "status": "item.Fold.LatestThinking.Task.Status",
@@ -491,10 +610,13 @@
         "recovery_reset": "2026-11-28T16:13:51Z",
         "recovery_exhausted": true,
         "recovery_returning": true,
-        "recovery_tried": "item.Fold.LatestThinking.ModelRefusal.RecoveryTried"
+        "recovery_tried": "item.Fold.LatestThinking.ModelRefusal.RecoveryTried",
+        "fallback_answered": true
       },
       "codex_heartbeat_quiet": true,
       "model": "item.Fold.LatestThinking.Model",
+      "model_switch": "item.Fold.LatestThinking.ModelSwitch",
+      "text_lang": "item.Fold.LatestThinking.TextLang",
       "usage": [
         {
           "id": "item.Fold.LatestThinking.Usage[0].ID",
@@ -542,6 +664,7 @@
           "title": "item.Fold.LatestThinking.ToolViews[0].Title",
           "sections": [
             {
+              "visible": null,
               "key": "item.Fold.LatestThinking.ToolViews[0].Sections[0].Key",
               "title": "item.Fold.LatestThinking.ToolViews[0].Sections[0].Title",
               "footer": "item.Fold.LatestThinking.ToolViews[0].Sections[0].Footer",
@@ -662,9 +785,30 @@
                 "": {
                   "sections": null
                 }
-              }
+              },
+              "model": {},
+              "display_mode": "item.Fold.LatestThinking.ToolViews[0].Pages.value.DisplayMode",
+              "counts": [
+                {
+                  "label": "",
+                  "count": 0
+                }
+              ],
+              "entry_count": 60,
+              "needs_look": true
             }
-          }
+          },
+          "model": {},
+          "display_mode": "item.Fold.LatestThinking.ToolViews[0].DisplayMode",
+          "counts": [
+            {
+              "label": "item.Fold.LatestThinking.ToolViews[0].Counts[0].Label",
+              "count": 53,
+              "color": "item.Fold.LatestThinking.ToolViews[0].Counts[0].Color"
+            }
+          ],
+          "entry_count": 48,
+          "needs_look": true
         }
       ]
     },
@@ -704,6 +848,7 @@
           "title": "item.Fold.ToolViews[0].View.Title",
           "sections": [
             {
+              "visible": "item.Fold.ToolViews[0].View.Sections[0].Visible",
               "key": "item.Fold.ToolViews[0].View.Sections[0].Key",
               "title": "item.Fold.ToolViews[0].View.Sections[0].Title",
               "footer": "item.Fold.ToolViews[0].View.Sections[0].Footer",
@@ -743,6 +888,7 @@
               "open": "item.Fold.ToolViews[0].View.Search.Action.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "": ""
               }
@@ -765,6 +911,7 @@
               "open": "item.Fold.ToolViews[0].View.Filter.Action.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "": ""
               }
@@ -786,6 +933,7 @@
               "open": "item.Fold.ToolViews[0].View.Tabs.Action.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "": ""
               }
@@ -851,14 +999,62 @@
                 "item.Fold.ToolViews[0].View.Pages.value.Pages.key": {
                   "sections": null
                 }
-              }
+              },
+              "model": {},
+              "display_mode": "item.Fold.ToolViews[0].View.Pages.value.DisplayMode",
+              "counts": [
+                {
+                  "label": "",
+                  "count": 0
+                }
+              ],
+              "entry_count": 50,
+              "needs_look": true
             }
-          }
+          },
+          "model": {},
+          "display_mode": "item.Fold.ToolViews[0].View.DisplayMode",
+          "counts": [
+            {
+              "label": "item.Fold.ToolViews[0].View.Counts[0].Label",
+              "count": 43,
+              "color": "item.Fold.ToolViews[0].View.Counts[0].Color"
+            }
+          ],
+          "entry_count": 38,
+          "needs_look": true
         }
       }
     ]
   },
   "supervision_user": true,
+  "before_compact": true,
+  "retired_segment": true,
+  "branch_group": {
+    "group_id": "item.BranchGroup.GroupID",
+    "anchor_item_id": "item.BranchGroup.AnchorItemID",
+    "current_index": 29,
+    "total": 22,
+    "versions": [
+      {
+        "branch_id": "item.BranchGroup.Versions[0].BranchID",
+        "version_index": 41,
+        "current": true,
+        "item_id": "item.BranchGroup.Versions[0].ItemID",
+        "kind": "item.BranchGroup.Versions[0].Kind",
+        "preview": "item.BranchGroup.Versions[0].Preview",
+        "item_count": 38,
+        "created_at": "2026-11-28T16:13:38Z",
+        "source": "item.BranchGroup.Versions[0].Source"
+      }
+    ]
+  },
+  "branch_ref": {
+    "branch_id": "item.BranchRef.BranchID",
+    "group_id": "item.BranchRef.GroupID",
+    "version_index": 27,
+    "total": 20
+  },
   "task": {
     "kind": "item.Task.Kind",
     "status": "item.Task.Status",
@@ -891,10 +1087,13 @@
     "recovery_reset": "2026-11-28T16:13:31Z",
     "recovery_exhausted": true,
     "recovery_returning": true,
-    "recovery_tried": "item.ModelRefusal.RecoveryTried"
+    "recovery_tried": "item.ModelRefusal.RecoveryTried",
+    "fallback_answered": true
   },
   "codex_heartbeat_quiet": true,
   "model": "item.Model",
+  "model_switch": "item.ModelSwitch",
+  "text_lang": "item.TextLang",
   "usage": [
     {
       "id": "item.Usage[0].ID",
@@ -942,12 +1141,14 @@
       "title": "item.ToolViews[0].Title",
       "sections": [
         {
+          "visible": "item.ToolViews[0].Sections[0].Visible",
           "key": "item.ToolViews[0].Sections[0].Key",
           "title": "item.ToolViews[0].Sections[0].Title",
           "footer": "item.ToolViews[0].Sections[0].Footer",
           "items": [
             {
               "type": "item.ToolViews[0].Sections[0].Items[0].Type",
+              "visible": "item.ToolViews[0].Sections[0].Items[0].Visible",
               "key": "item.ToolViews[0].Sections[0].Items[0].Key",
               "text": "item.ToolViews[0].Sections[0].Items[0].Text",
               "style": "item.ToolViews[0].Sections[0].Items[0].Style",
@@ -981,6 +1182,7 @@
                 "open": "item.ToolViews[0].Sections[0].Items[0].Action.Open",
                 "pop": true,
                 "push": {},
+                "set": {},
                 "values": {
                   "": ""
                 }
@@ -1076,6 +1278,17 @@
                 ]
               ],
               "caption": "item.ToolViews[0].Sections[0].Items[0].Caption",
+              "sortable": true,
+              "cell_styles": [
+                {
+                  "row": 56,
+                  "col": 56,
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].CellStyles[0].Tone",
+                  "badge": {
+                    "text": ""
+                  }
+                }
+              ],
               "button": {
                 "title": "item.ToolViews[0].Sections[0].Items[0].Button.Title",
                 "action": {
@@ -1130,6 +1343,7 @@
                 "open": "item.ToolViews[0].Sections[0].Items[0].Expand.Open",
                 "pop": true,
                 "push": {},
+                "set": {},
                 "values": {
                   "": ""
                 }
@@ -1150,6 +1364,7 @@
                 "open": "item.ToolViews[0].Sections[0].Items[0].Load.Open",
                 "pop": true,
                 "push": {},
+                "set": {},
                 "values": {
                   "": ""
                 }
@@ -1163,6 +1378,7 @@
                 "open": "item.ToolViews[0].Sections[0].Items[0].Navigate.Open",
                 "pop": true,
                 "push": {},
+                "set": {},
                 "values": {
                   "": ""
                 }
@@ -1213,6 +1429,7 @@
                 "open": "item.ToolViews[0].Sections[0].Items[0].Comment.Open",
                 "pop": true,
                 "push": {},
+                "set": {},
                 "values": {
                   "": ""
                 }
@@ -1225,6 +1442,7 @@
                 "open": "item.ToolViews[0].Sections[0].Items[0].Context.Open",
                 "pop": true,
                 "push": {},
+                "set": {},
                 "values": {
                   "": ""
                 }
@@ -1238,6 +1456,7 @@
                 "open": "item.ToolViews[0].Sections[0].Items[0].MarkViewed.Open",
                 "pop": true,
                 "push": {},
+                "set": {},
                 "values": {
                   "": ""
                 }
@@ -1253,6 +1472,7 @@
                 "open": "item.ToolViews[0].Sections[0].Items[0].Draft.Open",
                 "pop": true,
                 "push": {},
+                "set": {},
                 "values": {
                   "": ""
                 }
@@ -1280,6 +1500,7 @@
                 "open": "item.ToolViews[0].Sections[0].Items[0].Reply.Open",
                 "pop": true,
                 "push": {},
+                "set": {},
                 "values": {
                   "": ""
                 }
@@ -1380,7 +1601,24 @@
               "edges": [
                 {
                   "from": "item.ToolViews[0].Sections[0].Items[0].Edges[0].From",
-                  "to": "item.ToolViews[0].Sections[0].Items[0].Edges[0].To"
+                  "to": "item.ToolViews[0].Sections[0].Items[0].Edges[0].To",
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Edges[0].Label",
+                  "tone": "item.ToolViews[0].Sections[0].Items[0].Edges[0].Tone"
+                }
+              ],
+              "steps": [
+                {
+                  "title": "item.ToolViews[0].Sections[0].Items[0].Steps[0].Title",
+                  "detail": "item.ToolViews[0].Sections[0].Items[0].Steps[0].Detail",
+                  "nodes": [
+                    ""
+                  ],
+                  "edges": [
+                    {
+                      "from": "",
+                      "to": ""
+                    }
+                  ]
                 }
               ],
               "layout": "item.ToolViews[0].Sections[0].Items[0].Layout",
@@ -1500,7 +1738,62 @@
                 }
               ],
               "static": true,
-              "show_list": true
+              "show_list": true,
+              "cells": [
+                {
+                  "id": "item.ToolViews[0].Sections[0].Items[0].Cells[0].ID",
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Cells[0].Label",
+                  "value": null,
+                  "tone": null,
+                  "color": null,
+                  "active": null,
+                  "width_ratio": null
+                }
+              ],
+              "row_labels": [
+                "item.ToolViews[0].Sections[0].Items[0].RowLabels[0]"
+              ],
+              "col_labels": [
+                "item.ToolViews[0].Sections[0].Items[0].ColLabels[0]"
+              ],
+              "view_box": [
+                49.5
+              ],
+              "terms": [
+                {
+                  "kind": "item.ToolViews[0].Sections[0].Items[0].Terms[0].Kind",
+                  "text": null,
+                  "sub": null,
+                  "sup": null,
+                  "tone": null,
+                  "color": null,
+                  "num": [
+                    {
+                      "kind": ""
+                    }
+                  ],
+                  "den": [
+                    {
+                      "kind": ""
+                    }
+                  ],
+                  "children": [
+                    {
+                      "kind": ""
+                    }
+                  ]
+                }
+              ],
+              "bind": "item.ToolViews[0].Sections[0].Items[0].Bind",
+              "options": [
+                {
+                  "label": "item.ToolViews[0].Sections[0].Items[0].Options[0].Label",
+                  "value": "item.ToolViews[0].Sections[0].Items[0].Options[0].Value"
+                }
+              ],
+              "min": 42.5,
+              "max": 42.5,
+              "step": 43.5
             }
           ],
           "more": {
@@ -1513,6 +1806,7 @@
               "open": "item.ToolViews[0].Sections[0].More.Action.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "item.ToolViews[0].Sections[0].More.Action.Values.key": "item.ToolViews[0].Sections[0].More.Action.Values.value"
               }
@@ -1532,6 +1826,7 @@
               "open": "item.ToolViews[0].Sections[0].Link.Action.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "item.ToolViews[0].Sections[0].Link.Action.Values.key": "item.ToolViews[0].Sections[0].Link.Action.Values.value"
               }
@@ -1558,6 +1853,7 @@
             "state": "item.ToolViews[0].Search.Action.Push.State",
             "title": "item.ToolViews[0].Search.Action.Push.Title"
           },
+          "set": {},
           "values": {
             "item.ToolViews[0].Search.Action.Values.key": "item.ToolViews[0].Search.Action.Values.value"
           }
@@ -1586,6 +1882,7 @@
             "state": "item.ToolViews[0].Filter.Action.Push.State",
             "title": "item.ToolViews[0].Filter.Action.Push.Title"
           },
+          "set": {},
           "values": {
             "item.ToolViews[0].Filter.Action.Values.key": "item.ToolViews[0].Filter.Action.Values.value"
           }
@@ -1614,6 +1911,7 @@
             "state": "item.ToolViews[0].Tabs.Action.Push.State",
             "title": "item.ToolViews[0].Tabs.Action.Push.Title"
           },
+          "set": {},
           "values": {
             "item.ToolViews[0].Tabs.Action.Values.key": "item.ToolViews[0].Tabs.Action.Values.value"
           }
@@ -1635,6 +1933,7 @@
               "open": "item.ToolViews[0].Review.Buttons[0].Action.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "item.ToolViews[0].Review.Buttons[0].Action.Values.key": "item.ToolViews[0].Review.Buttons[0].Action.Values.value"
               }
@@ -1655,6 +1954,7 @@
             "state": "item.ToolViews[0].Review.Discard.Push.State",
             "title": "item.ToolViews[0].Review.Discard.Push.Title"
           },
+          "set": {},
           "values": {
             "item.ToolViews[0].Review.Discard.Values.key": "item.ToolViews[0].Review.Discard.Values.value"
           }
@@ -1666,12 +1966,14 @@
           "title": "item.ToolViews[0].Pages.value.Title",
           "sections": [
             {
+              "visible": "item.ToolViews[0].Pages.value.Sections[0].Visible",
               "key": "item.ToolViews[0].Pages.value.Sections[0].Key",
               "title": "item.ToolViews[0].Pages.value.Sections[0].Title",
               "footer": "item.ToolViews[0].Pages.value.Sections[0].Footer",
               "items": [
                 {
                   "type": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Type",
+                  "visible": null,
                   "key": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Key",
                   "text": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Text",
                   "style": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Style",
@@ -1746,6 +2048,13 @@
                     null
                   ],
                   "caption": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Caption",
+                  "sortable": true,
+                  "cell_styles": [
+                    {
+                      "row": 0,
+                      "col": 0
+                    }
+                  ],
                   "button": {
                     "title": "",
                     "action": {
@@ -1871,6 +2180,11 @@
                       "to": ""
                     }
                   ],
+                  "steps": [
+                    {
+                      "title": ""
+                    }
+                  ],
                   "layout": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Layout",
                   "direction": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Direction",
                   "folded": [
@@ -1923,7 +2237,36 @@
                     }
                   ],
                   "static": true,
-                  "show_list": true
+                  "show_list": true,
+                  "cells": [
+                    {
+                      "label": null
+                    }
+                  ],
+                  "row_labels": [
+                    null
+                  ],
+                  "col_labels": [
+                    null
+                  ],
+                  "view_box": [
+                    0
+                  ],
+                  "terms": [
+                    {
+                      "kind": ""
+                    }
+                  ],
+                  "bind": "item.ToolViews[0].Pages.value.Sections[0].Items[0].Bind",
+                  "options": [
+                    {
+                      "label": "",
+                      "value": null
+                    }
+                  ],
+                  "min": 0,
+                  "max": 0,
+                  "step": 0
                 }
               ],
               "more": {
@@ -1958,6 +2301,7 @@
               "open": "item.ToolViews[0].Pages.value.Search.Action.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "item.ToolViews[0].Pages.value.Search.Action.Values.key": "item.ToolViews[0].Pages.value.Search.Action.Values.value"
               }
@@ -1981,6 +2325,7 @@
               "open": "item.ToolViews[0].Pages.value.Filter.Action.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "item.ToolViews[0].Pages.value.Filter.Action.Values.key": "item.ToolViews[0].Pages.value.Filter.Action.Values.value"
               }
@@ -2004,6 +2349,7 @@
               "open": "item.ToolViews[0].Pages.value.Tabs.Action.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "item.ToolViews[0].Pages.value.Tabs.Action.Values.key": "item.ToolViews[0].Pages.value.Tabs.Action.Values.value"
               }
@@ -2031,6 +2377,7 @@
               "open": "item.ToolViews[0].Pages.value.Review.Discard.Open",
               "pop": true,
               "push": {},
+              "set": {},
               "values": {
                 "": ""
               }
@@ -2042,6 +2389,7 @@
               "title": "item.ToolViews[0].Pages.value.Pages.value.Title",
               "sections": [
                 {
+                  "visible": null,
                   "key": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].Key",
                   "title": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].Title",
                   "footer": "item.ToolViews[0].Pages.value.Pages.value.Sections[0].Footer",
@@ -2162,13 +2510,56 @@
                     "": {
                       "sections": null
                     }
-                  }
+                  },
+                  "model": {},
+                  "display_mode": "item.ToolViews[0].Pages.value.Pages.value.Pages.value.DisplayMode",
+                  "counts": [
+                    {
+                      "label": "",
+                      "count": 0
+                    }
+                  ],
+                  "entry_count": 64,
+                  "needs_look": true
                 }
-              }
+              },
+              "model": {},
+              "display_mode": "item.ToolViews[0].Pages.value.Pages.value.DisplayMode",
+              "counts": [
+                {
+                  "label": "item.ToolViews[0].Pages.value.Pages.value.Counts[0].Label",
+                  "count": 57,
+                  "color": "item.ToolViews[0].Pages.value.Pages.value.Counts[0].Color"
+                }
+              ],
+              "entry_count": 52,
+              "needs_look": true
             }
-          }
+          },
+          "model": {},
+          "display_mode": "item.ToolViews[0].Pages.value.DisplayMode",
+          "counts": [
+            {
+              "label": "item.ToolViews[0].Pages.value.Counts[0].Label",
+              "count": 45,
+              "color": "item.ToolViews[0].Pages.value.Counts[0].Color"
+            }
+          ],
+          "entry_count": 40,
+          "needs_look": true
         }
-      }
+      },
+      "model": {},
+      "display_mode": "item.ToolViews[0].DisplayMode",
+      "counts": [
+        {
+          "label": "item.ToolViews[0].Counts[0].Label",
+          "count": 33,
+          "color": "item.ToolViews[0].Counts[0].Color"
+        }
+      ],
+      "entry_count": 28,
+      "needs_look": true
     }
   ]
 }

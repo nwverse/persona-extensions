@@ -5,6 +5,7 @@ import hashlib
 import json
 import queue
 import re
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -70,10 +71,6 @@ AGENT_PREFIX = "/agent"
 # or colons so ordinary messages, URLs or delimiters cannot trigger an agent reply. Anything invalid keeps AGENT_PREFIX.
 AGENT_PREFIX_LEAST = 2
 AGENT_PREFIX_MOST = 32
-COMMAND_THREAD_PREFIX = "cmd:"
-COMMAND_THREADS_MOST = 20
-COMMAND_THREAD_RE = re.compile(r"/[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
-RESERVED_COMMAND_THREADS = frozenset({"/agent", "/help", "/new", "/main", "/stop", "/status"})
 REPLY_TARGET_REQUEST = "request"
 REPLY_TARGET_QUOTED = "quoted"
 AGENT_SUFFIX = "🤖 AI 代答，仅供参考"
@@ -213,7 +210,7 @@ class Connector:
         # The trigger prefix (setting agent_prefix). Blank or invalid values keep AGENT_PREFIX so ordinary messages
         # cannot accidentally trigger an agent reply.
         self.prefix = normalize_agent_prefix(prefix)
-        self.command_threads = normalize_command_threads(command_threads, self.prefix)
+        self.command_threads = command_threads
         self.retention_days = normalize_retention_days(retention_days)
         self.inbox_triage_chats = frozenset()
         # The line every /agent answer ends with (setting agent_reply_suffix). Blank or too short keeps AGENT_SUFFIX: an
@@ -486,7 +483,7 @@ class Connector:
         return resolved[0] if resolved is not None else None
 
     def _resolve_agent_request(self, m, me):
-        """Return the request, its trigger, and its custom thread, if any."""
+        """Return the request, its trigger, and its custom routing rule, if any."""
         text = m.get("text") or ""
         if text.rstrip().endswith(self.suffix):
             return None
@@ -496,16 +493,16 @@ class Connector:
         for source in sources:
             request = agent_request(source, self.prefix)
             if request is not None:
-                return request, self.prefix, ""
+                return request, self.prefix, None
         for source in sources:
-            for command in self.command_threads:
-                request = agent_request(source, command, normalized=True)
+            for route in self.command_threads:
+                request = agent_request(source, route.command, normalized=True)
                 if request is not None:
-                    return request, command, command_thread_key(command)
+                    return request, route.command, route
         if self.mention:
             request = mention_request(text, m.get("mentions"), me)
             if request is not None:
-                return request, self.prefix, ""
+                return request, self.prefix, None
         return None
 
     def _own_fresh(self, m):
@@ -527,9 +524,18 @@ class Connector:
         resolved = self._resolve_agent_request(m, me)
         if resolved is None:
             return
-        request, trigger, custom_thread = resolved
+        request, trigger, route = resolved
+        custom_thread = ack = ""
+        if route is not None:
+            request, reset = route.request(request)
+            try:
+                custom_thread = route.thread(self.store, m.get("chat"), m["id"], time.time(), reset)
+            except (ValueError, sqlite3.Error) as error:
+                self._log("routing %s failed: %s" % (trigger, type(error).__name__))
+                return
+            ack = route.ack_text
         threading.Thread(target=self._hand_over, args=(m, request),
-                         kwargs={"trigger": trigger, "custom_thread": custom_thread}, daemon=True).start()
+                         kwargs={"trigger": trigger, "custom_thread": custom_thread, "ack": ack}, daemon=True).start()
 
     def _guest_request(self, m, me):
         """The trigger and stripped request text from an allowed visitor, or None. The owner and their own chat never
@@ -608,8 +614,18 @@ class Connector:
                     self._log("recording a guest request failed: %s" % type(e).__name__)
                 return
 
-    def _hand_over(self, m, request, trigger=None, custom_thread=""):
+    def _send_command_ack(self, m, ack):
+        root = (m.get("root") or "").strip()
+        target = root if root not in ("", "0") and self._in_topic(m, root) else m["id"]
+        try:
+            self._channel_out("command-ack:" + m["id"], m["chat"], ack, target, parent=m["id"])
+        except (RpcError, sqlite3.Error) as error:
+            self._log("custom command acknowledgement failed: %s" % type(error).__name__)
+
+    def _hand_over(self, m, request, trigger=None, custom_thread="", ack=""):
         trigger = trigger or self.prefix
+        if ack:
+            self._send_command_ack(m, ack)
         self._react(m["id"], REACT_ON_IT)
         message = {"id": m["id"], "text": request or (AGENT_EMPTY % trigger)}
         if custom_thread:
@@ -880,7 +896,7 @@ class Connector:
         self._react(msg_id, REACT_ON_IT, remove=True)
         self._react(msg_id, REACT_DONE)
 
-    def _channel_out(self, key, chat, text, root, mentions=None, reply_in_thread=True):
+    def _channel_out(self, key, chat, text, root, mentions=None, reply_in_thread=True, *, parent=None):
         """Sends one channel message once, keyed on its ref: again, it answers what the first send ended with."""
         claimed, result = self.store.claim_send(key)
         if not claimed:
@@ -889,7 +905,9 @@ class Connector:
             raise RpcError(_UNKNOWN_SEND)
         try:
             resolved_mentions = mentions() if mentions else []
-            if reply_in_thread:
+            if parent is not None:
+                msg_id = self.backend.send(chat, text, root, plain_reply_to=parent)
+            elif reply_in_thread:
                 msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions)
             else:
                 msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions, reply_in_thread=False)
@@ -1884,34 +1902,6 @@ def normalize_agent_prefix(value):
     if any(ch.isspace() or ch in ":：" or ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in p):
         return AGENT_PREFIX
     return p
-
-
-def normalize_command_threads(values, agent_prefix=AGENT_PREFIX):
-    if isinstance(values, str):
-        values = re.split(r"[,，\r\n]", values)
-    if not isinstance(values, (list, tuple)):
-        return ()
-    ap = normalize_agent_prefix(agent_prefix)
-    reserved = RESERVED_COMMAND_THREADS
-    if COMMAND_THREAD_RE.fullmatch(ap):
-        reserved = reserved | {ap.lower()}
-    commands = {}
-    for item in values:
-        if not isinstance(item, str):
-            continue
-        raw = item.strip()
-        if not COMMAND_THREAD_RE.fullmatch(raw):
-            continue
-        command = raw.lower()
-        if command not in reserved:
-            commands[command] = None
-            if len(commands) == COMMAND_THREADS_MOST:
-                break
-    return tuple(sorted(commands, key=len, reverse=True))
-
-
-def command_thread_key(command):
-    return COMMAND_THREAD_PREFIX + command[1:]
 
 
 def agent_request(text, prefix=AGENT_PREFIX, *, normalized=False):

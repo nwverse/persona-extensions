@@ -1,21 +1,83 @@
 {
-  "source": "532cbe7c267f7b0b1aa0e4c8f602c7fb46a8e74d",
+  "source": "b6f37e7c36bafa63c07cda09715a2d9daa89c79d",
   "imports": {
+    "github.com/nwverse/persona/server/internal/assistantwire": "github.com/nwverse/persona-extensions/extensions/voice/internal/assistantwire",
     "github.com/nwverse/persona/server/internal/channel": "github.com/nwverse/persona-extensions/extensions/voice/internal/channel",
     "github.com/nwverse/persona/server/internal/compat": "github.com/nwverse/persona-extensions/extensions/voice/internal/compat",
     "github.com/nwverse/persona/server/internal/extwire": "extwire github.com/nwverse/persona/sdk/go/wire",
     "github.com/nwverse/persona/server/internal/i18n": "github.com/nwverse/persona-extensions/extensions/voice/internal/i18n",
     "github.com/nwverse/persona/server/internal/lazyre": "github.com/nwverse/persona-extensions/extensions/voice/internal/lazyre",
+    "github.com/nwverse/persona/server/internal/modules/voice/voicetest": "github.com/nwverse/persona-extensions/extensions/voice/internal/voice/voicetest",
     "github.com/nwverse/persona/server/internal/nodeproto": "github.com/nwverse/persona-extensions/extensions/voice/internal/nodeproto",
     "github.com/nwverse/persona/server/internal/prompts": "github.com/nwverse/persona-extensions/extensions/voice/internal/prompts",
     "github.com/nwverse/persona/server/internal/proto": "proto github.com/nwverse/persona-extensions/extensions/voice/internal/hubapi",
     "github.com/nwverse/persona/server/internal/transcript": "github.com/nwverse/persona-extensions/extensions/voice/internal/transcript",
-    "github.com/nwverse/persona/server/internal/modules/voice/voicetest": "github.com/nwverse/persona-extensions/extensions/voice/internal/voice/voicetest"
+    "github.com/nwverse/persona/server/internal/wireids": "github.com/nwverse/persona-extensions/extensions/voice/internal/wireids"
   },
   "files": [
     {
       "src": "server/internal/modules/voice/asks.go",
       "dst": "internal/voice/asks.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_clear_answer_test.go",
+      "dst": "internal/voice/avatar_clear_answer_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_clear_test.go",
+      "dst": "internal/voice/avatar_clear_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_config.go",
+      "dst": "internal/voice/avatar_config.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_dialects.go",
+      "dst": "internal/voice/avatar_dialects.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_e2e_test.go",
+      "dst": "internal/voice/avatar_e2e_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_link.go",
+      "dst": "internal/voice/avatar_link.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_livekit.go",
+      "dst": "internal/voice/avatar_livekit.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_livekit_test.go",
+      "dst": "internal/voice/avatar_livekit_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_relay.go",
+      "dst": "internal/voice/avatar_relay.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_relay_test.go",
+      "dst": "internal/voice/avatar_relay_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_stage.go",
+      "dst": "internal/voice/avatar_stage.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_stage_edges_test.go",
+      "dst": "internal/voice/avatar_stage_edges_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_stage_test.go",
+      "dst": "internal/voice/avatar_stage_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_stream_test.go",
+      "dst": "internal/voice/avatar_stream_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_warmup_test.go",
+      "dst": "internal/voice/avatar_warmup_test.go"
     },
     {
       "src": "server/internal/modules/voice/bound_resumed_speech_test.go",
@@ -28,10 +90,6 @@
     {
       "src": "server/internal/modules/voice/calllog_test.go",
       "dst": "internal/voice/calllog_test.go"
-    },
-    {
-      "src": "server/internal/modules/voice/dial_test.go",
-      "dst": "internal/voice/dial_test.go"
     },
     {
       "src": "server/internal/modules/voice/dictation.go",
@@ -58,12 +116,20 @@
       "dst": "internal/voice/items.go"
     },
     {
+      "src": "server/internal/modules/voice/live_call.go",
+      "dst": "internal/voice/live_call.go"
+    },
+    {
       "src": "server/internal/modules/voice/main_test.go",
       "dst": "internal/voice/main_test.go"
     },
     {
       "src": "server/internal/modules/voice/mcp_language_test.go",
       "dst": "internal/voice/mcp_language_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/meeting_duplex_test.go",
+      "dst": "internal/voice/meeting_duplex_test.go"
     },
     {
       "src": "server/internal/modules/voice/nudge.go",
@@ -76,6 +142,10 @@
     {
       "src": "server/internal/modules/voice/order_test.go",
       "dst": "internal/voice/order_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/permission_sender_guard_test.go",
+      "dst": "internal/voice/permission_sender_guard_test.go"
     },
     {
       "src": "server/internal/modules/voice/prompts_golden_test.go",
@@ -106,8 +176,16 @@
       "dst": "internal/voice/session_app.go"
     },
     {
+      "src": "server/internal/modules/voice/session_app_test.go",
+      "dst": "internal/voice/session_app_test.go"
+    },
+    {
       "src": "server/internal/modules/voice/session_handover.go",
       "dst": "internal/voice/session_handover.go"
+    },
+    {
+      "src": "server/internal/modules/voice/session_review_test.go",
+      "dst": "internal/voice/session_review_test.go"
     },
     {
       "src": "server/internal/modules/voice/session_speak.go",
@@ -142,8 +220,20 @@
       "dst": "internal/voice/suspend_test.go"
     },
     {
+      "src": "server/internal/modules/voice/tone.go",
+      "dst": "internal/voice/tone.go"
+    },
+    {
+      "src": "server/internal/modules/voice/tone_test.go",
+      "dst": "internal/voice/tone_test.go"
+    },
+    {
       "src": "server/internal/modules/voice/tools.go",
       "dst": "internal/voice/tools.go"
+    },
+    {
+      "src": "server/internal/modules/voice/transcribe_key_refused_test.go",
+      "dst": "internal/voice/transcribe_key_refused_test.go"
     },
     {
       "src": "server/internal/modules/voice/transcribe_live_test.go",
@@ -160,6 +250,10 @@
     {
       "src": "server/internal/modules/voice/transcribe_prompts_test.go",
       "dst": "internal/voice/transcribe_prompts_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/transcribe_replay_test.go",
+      "dst": "internal/voice/transcribe_replay_test.go"
     },
     {
       "src": "server/internal/modules/voice/transcribe_session.go",
@@ -222,6 +316,14 @@
       "dst": "internal/voice/tts_e2e_test.go"
     },
     {
+      "src": "server/internal/modules/voice/tts_echo_settle_test.go",
+      "dst": "internal/voice/tts_echo_settle_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/tts_pacing_test.go",
+      "dst": "internal/voice/tts_pacing_test.go"
+    },
+    {
       "src": "server/internal/modules/voice/tts_pcm.go",
       "dst": "internal/voice/tts_pcm.go"
     },
@@ -240,6 +342,10 @@
     {
       "src": "server/internal/modules/voice/voicetest/live.go",
       "dst": "internal/voice/voicetest/live.go"
+    },
+    {
+      "src": "server/internal/modules/voice/volc_wire.go",
+      "dst": "internal/voice/volc_wire.go"
     }
   ],
   "decls": [
@@ -274,6 +380,14 @@
     {
       "src": "server/internal/proto",
       "dst": "internal/hubapi"
+    },
+    {
+      "src": "server/internal/assistantwire",
+      "dst": "internal/assistantwire"
+    },
+    {
+      "src": "server/internal/wireids",
+      "dst": "internal/wireids"
     }
   ],
   "changed_decls": [
@@ -323,6 +437,13 @@
       "src": "server/internal/proto/interaction.go",
       "dst": "internal/hubapi/interaction.go",
       "decl": "Resolution",
+      "trim": true,
+      "why": "Cut down to the fields the voice program reads (and decoded by encoding/json alone): the rest of the hub's type stays in the hub."
+    },
+    {
+      "src": "server/internal/proto/interaction.go",
+      "dst": "internal/hubapi/interaction.go",
+      "decl": "SenderOption",
       "trim": true,
       "why": "Cut down to the fields the voice program reads (and decoded by encoding/json alone): the rest of the hub's type stays in the hub."
     },
@@ -390,6 +511,13 @@
       "why": "Cut down to the fields the voice program reads (and decoded by encoding/json alone): the rest of the hub's type stays in the hub."
     },
     {
+      "src": "server/internal/proto/item.go",
+      "dst": "internal/hubapi/item.go",
+      "decl": "Compaction",
+      "trim": true,
+      "why": "Cut down to the fields the voice program reads (and decoded by encoding/json alone): the rest of the hub's type stays in the hub."
+    },
+    {
       "src": "server/internal/proto/machine.go",
       "dst": "internal/hubapi/machine.go",
       "decl": "Machine",
@@ -407,6 +535,20 @@
       "src": "server/internal/proto/tool.go",
       "dst": "internal/hubapi/tool.go",
       "decl": "Content",
+      "trim": true,
+      "why": "Cut down to the fields the voice program reads (and decoded by encoding/json alone): the rest of the hub's type stays in the hub."
+    },
+    {
+      "src": "server/internal/proto/voice_lint_gen.go",
+      "dst": "internal/hubapi/voice_lint_gen.go",
+      "decl": "VoiceLintHardBlock",
+      "trim": true,
+      "why": "Cut down to the fields the voice program reads (and decoded by encoding/json alone): the rest of the hub's type stays in the hub."
+    },
+    {
+      "src": "server/internal/proto/voice_lint_gen.go",
+      "dst": "internal/hubapi/voice_lint_gen.go",
+      "decl": "VoiceLintReport",
       "trim": true,
       "why": "Cut down to the fields the voice program reads (and decoded by encoding/json alone): the rest of the hub's type stays in the hub."
     },
@@ -435,19 +577,24 @@
       "src": "server/internal/prompts/prompts.go",
       "dst": "internal/prompts/prompts.go",
       "decl": "files",
-      "why": "Embeds only the templates copied: voice, mcp (its voice tools) and shared (the one template they include)."
+      "why": "Embeds only the templates copied: voice, mcp (its voice tools), shared (the one template they include) and tone (the tone card block a call speaks with)."
     }
   ],
   "changed": [
     {
       "src": "server/internal/modules/voice/archive_test.go",
       "dst": "internal/voice/archive_test.go",
-      "why": "Replaced by TestNoArchiveIsWrittenYet: with archive_machine set the hub's file routes are never asked and the settings stay (the built-in's write, retry and file-name tests are for code not ported)."
+      "why": "Replaced by TestNoArchiveIsWrittenYet: with archive_machine set the hub's file routes are never asked and the settings stay (the built-in's write, retry and file-name tests are for code not ported). TestArchiveDirNormalizationAndTraversalRejection keeps the built-in's normalization and traversal cases, through the settings form."
     },
     {
       "src": "server/internal/modules/voice/asks_test.go",
       "dst": "internal/voice/asks_test.go",
       "why": "TestBoundCatchesUpFromTheLinesSeen dropped: it is about the socket's since_seq catch-up, which events do not have."
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_config_test.go",
+      "dst": "internal/voice/avatar_config_test.go",
+      "why": "TestAvatarConfigMerge's hub.json half is gone (the package has no hub.json source); the form and secrets half is the built-in's."
     },
     {
       "src": "server/internal/modules/voice/bound_test.go",
@@ -462,17 +609,22 @@
     {
       "src": "server/internal/modules/voice/config.go",
       "dst": "internal/voice/config.go",
-      "why": "The settings form is the only source: hub.json's upstreams (PERSONA_VOICE_HUB_CONFIG), the quota gateway's (PERSONA_VOICE_GATEWAY_CONFIG, GatewayLiveURL, GatewayProviderFromConfig), the old whole-config format, key_file, key_command, ssh and the fake dialect are gone, with LoadConfig and the warnings only hub.json caused (form_id_taken, form_no_key, default_unknown). FromSettings reads initialize's settings and secrets. Provider, its checks and defaults are the built-in's."
+      "why": "The settings form is the only source: hub.json's upstreams (PERSONA_VOICE_HUB_CONFIG), the quota gateway's (PERSONA_VOICE_GATEWAY_CONFIG, GatewayLiveURL, GatewayProviderFromConfig), Volcengine Speech's (PERSONA_VOICE_VOLC_CONFIG), the old whole-config format, key_file, key_command, ssh and the fake dialect are gone, with LoadConfig and the warnings only hub.json caused (form_id_taken, form_no_key, default_unknown). The volc dialect stays (volc_wire.go is ported as it is) but nothing supplies its upstream. FromSettings reads initialize's settings and secrets, the avatar's three included. Provider, its checks and defaults are the built-in's."
     },
     {
       "src": "server/internal/modules/voice/config_test.go",
       "dst": "internal/voice/config_test.go",
-      "why": "The hub.json, gateway, old-format, LoadConfig and fake-dialect tests are replaced by TestMergeTheForm, TestMergeTakesOnlyTheForm, TestFromSettings and the form's own refusals; TestRealtimeDialect keeps the realtime half of the gateway test."
+      "why": "The hub.json, gateway, old-format, LoadConfig, fake-dialect and ssh-target tests (TestProviderValidateSSHTarget) are replaced by TestMergeTheForm, TestMergeTakesOnlyTheForm, TestFromSettings and the form's own refusals; TestRealtimeDialect keeps the realtime half of the gateway test."
     },
     {
       "src": "server/internal/modules/voice/dial.go",
       "dst": "internal/voice/dial.go",
       "why": "credential is the secret key alone (no key_file, no key_command: no osproc); httpClient is the direct client (no ssh -W, cmdConn, tailBuffer). The TLS dialing is the built-in's."
+    },
+    {
+      "src": "server/internal/modules/voice/dial_test.go",
+      "dst": "internal/voice/dial_test.go",
+      "why": "The ssh dialer's tests (installFakeSSH, TestSSHDialerCmdConnDeadlinesAndClose, TestSSHArgs, TestSSHDialerRejectsInvalidInputsWithoutSpawningSSH, TestSSHDialerPassesOptionTerminatorBeforeTarget) dropped: ssh is hub.json's only (dial.go)."
     },
     {
       "src": "server/internal/modules/voice/dictation_test.go",
@@ -482,7 +634,7 @@
     {
       "src": "server/internal/modules/voice/fakehub_test.go",
       "dst": "internal/voice/fakehub_test.go",
-      "why": "The fake hub sends agent.changed to the plugins' links as nwverse/persona#17894's hub does (a state change, with ended when the conversation leaves working; a turn's end; a card raised or answered; never a line), instead of serving /api/v1/ws. No …/live, /channels or files routes, nor the socket's backlog (lastExchanges): any route the program does not call is answered 403 and noted (otherRoutes), as a scoped token's would be; a Persona node's probe of a new local port (GET /, User-Agent persona-ports) is not noted."
+      "why": "The fake hub sends agent.changed to the plugins' links as nwverse/persona#17894's hub does (a state change, with ended when the conversation leaves working; a turn's end; a card raised or answered; never a line), instead of serving /api/v1/ws. No …/live, /channels, files or live-calls routes, nor the socket's backlog (lastExchanges): any route the program does not call is answered 403 and noted (otherRoutes), as a scoped token's would be; a Persona node's probe of a new local port (GET /, User-Agent persona-ports) is not noted. GET /api/v1/style/resolve is served (the package asks for style.read)."
     },
     {
       "src": "server/internal/modules/voice/hub.go",
@@ -527,7 +679,12 @@
     {
       "src": "server/internal/modules/voice/plugin.go",
       "dst": "internal/voice/plugin.go",
-      "why": "Run is the SDK's ext.Main with Program: initialize gives the settings, secrets, hub URL and token, and locale (start); agent.changed goes to the link (as the manager sends it: event.agent.changed, the SDK's event namespace); the API is served on the hub's socket by the SDK, 503 until initialize. Every call and transcription job ends with initialize's context (callContext), endOpenCalls cancels the calls open, and a socket asked for once it ended is 503 (stopping). No PERSONA_* environment, no socket of its own (osproc, identity), no archive bookkeeping."
+      "why": "Run is the SDK's ext.Main with Program: initialize gives the settings, secrets, hub URL and token, and locale (start); agent.changed goes to the link (as the manager sends it: event.agent.changed, the SDK's event namespace); the API is served on the hub's socket by the SDK, 503 until initialize. Every call and transcription job ends with initialize's context (callContext), endOpenCalls cancels the calls open, and a socket asked for once it ended is 503 (stopping). A call is never one of the calls going on now (no device passed to converse: no extension scope opens the assistant's live-calls registry, so live_call.go reports nothing and the link has no live_calls message). No PERSONA_* environment, no socket of its own (osproc, identity), no archive bookkeeping."
+    },
+    {
+      "src": "server/internal/modules/voice/role_header_test.go",
+      "dst": "internal/voice/role_header_test.go",
+      "why": "The allowed /speak and transcription cases run against a live upstream (speakingUpstream, trLive) instead of the fake dialect; the refusals are the built-in's."
     },
     {
       "src": "server/internal/modules/voice/runs_test.go",
@@ -542,7 +699,7 @@
     {
       "src": "server/internal/modules/voice/session.go",
       "dst": "internal/voice/session.go",
-      "why": "The call archive's plumbing is gone (the kept lines, the archive taken at shutdown): 1.0.0 writes none (archive.go not ported)."
+      "why": "The call archive's plumbing is gone (the kept lines, the archive taken at shutdown): 1.1.1, like 1.0.1, writes none (archive.go not ported)."
     },
     {
       "src": "server/internal/modules/voice/session_lines.go",
@@ -605,6 +762,11 @@
       "why": "The fake dialect's rows are a live upstream's."
     },
     {
+      "src": "server/internal/modules/voice/tts_backpressure_test.go",
+      "dst": "internal/voice/tts_backpressure_test.go",
+      "why": "TestUpstreamAudioBackpressureShutdownDoesNotDeadlock feeds a live audio delta through the live wire instead of the fake dialect's fake.voice through fakeWire."
+    },
+    {
       "src": "server/internal/modules/voice/tts_config_test.go",
       "dst": "internal/voice/tts_config_test.go",
       "why": "The TTS settings come from the form alone (no hub.json source to merge or fall back to); TestFromSettingsReadsTTSKey replaces TestLoadConfigReadsTTSKey."
@@ -613,6 +775,11 @@
       "src": "server/internal/modules/voice/voice_test.go",
       "dst": "internal/voice/voice_test.go",
       "why": "testPlugin attaches the plugin's link to its fake hub's events; dialAt dials an API by its address (the program's, in program_test.go)."
+    },
+    {
+      "src": "server/internal/modules/voice/volc_wire_test.go",
+      "dst": "internal/voice/volc_wire_test.go",
+      "why": "TestVolcProvider validates the provider instead of merging it as PERSONA_VOICE_VOLC_CONFIG (no such source in the package); the wire's tests are the built-in's."
     },
     {
       "src": "server/internal/modules/voice/wire.go",
@@ -635,7 +802,7 @@
     },
     {
       "dst": "internal/voice/uplink_test.go",
-      "why": "A do-nothing upstream socket under the fake dialect's old name (newFakeLink), for the unit tests that need a session up."
+      "why": "A do-nothing upstream socket under the fake dialect's old name (newFakeLink), for the unit tests that need a session up; it says only what a test puts in its out channel."
     },
     {
       "dst": "internal/voice/whole_config_test.go",
@@ -663,17 +830,17 @@
     },
     {
       "dst": "main_test.go",
-      "why": "TestConfigWithinBuiltinSchema, TestManifestMatchesBuiltinContract, TestTranslationsNameTheManifestsFields, TestProtocol (exttest.Check)."
+      "why": "TestConfigWithinBuiltinSchema (the frozen copy testdata/builtin-config.schema.json, regenerated from the hub's voiceConfigSchema at the source), TestManifestMatchesBuiltinContract, TestTranslationsNameTheManifestsFields (every setting, choice and secret in English and Japanese), TestProtocol (exttest.Check)."
     },
     {
       "dst": "tools/portcheck/main.go",
-      "why": "This check, the minimal copies' extraction and the table."
+      "why": "This check, the minimal copies' extraction and the table; check also holds persona-extension.json's version to the source's official_package.json."
     }
   ],
   "dropped": [
     {
       "src": "server/internal/modules/voice/archive.go",
-      "why": "The call archive (#13249) is not written in 1.0.0: it went through POST /api/v1/machines/{mid}/files/write, which no extension scope opens (#17851). archive_machine and archive_dir stay in the form (needs 1.1.0's file delivery); session.go and session_lines.go no longer call it."
+      "why": "The call archive (#13249) is not written by 1.1.1, the version the source's official_package.json records, as it was not by 1.0.1: it went through POST /api/v1/machines/{mid}/files/write, which no extension scope opens (#17851). archive_machine and archive_dir stay in the form, marked as not written by the package, so an upgrade and a rollback keep them; a hub whose built-in has an archive computer set is not offered the hand-off to the package (docs/assistant/voice.md 5.8). session.go and session_lines.go no longer call it."
     },
     {
       "src": "server/internal/modules/voice/fake.go",
@@ -706,25 +873,29 @@
     {
       "src": "server/internal/modules/voice/setup_words_test.go",
       "why": "Tests the hub's own texts for the built-in's setup and warnings (hub-voice_extension), which the hub shows only for the built-in."
+    },
+    {
+      "src": "server/internal/modules/voice/dial_powershell_windows_test.go",
+      "why": "Tests key_command under PowerShell (hub.json only)."
+    },
+    {
+      "src": "server/internal/modules/voice/live_call_test.go",
+      "why": "Tests the reports to the assistant's live-calls registry, which no extension scope opens: the package makes none (plugin.go)."
+    },
+    {
+      "src": "server/internal/modules/voice/official_package.go",
+      "why": "The hub's record of the package version that carries this code, read by the hub's stand-in: the package's version is persona-extension.json's, which portcheck holds to that record at the source."
+    },
+    {
+      "src": "server/internal/modules/voice/official_package.json",
+      "why": "The record itself (see official_package.go); portcheck reads it at the source."
+    },
+    {
+      "src": "server/internal/modules/voice/official_package_test.go",
+      "why": "Holds the hub's record to the module's digest (the hub's check)."
     }
   ],
   "data": [
-    {
-      "src": "server/internal/prompts/voice",
-      "dst": "internal/prompts/voice"
-    },
-    {
-      "src": "server/internal/prompts/mcp/voice",
-      "dst": "internal/prompts/mcp/voice"
-    },
-    {
-      "src": "server/internal/prompts/shared/mcp_language.md",
-      "dst": "internal/prompts/shared/mcp_language.md"
-    },
-    {
-      "src": "server/internal/modules/voice/testdata",
-      "dst": "internal/voice/testdata"
-    },
     {
       "src": "server/internal/i18n/locales/en/_meta.json",
       "dst": "internal/i18n/locales/en/_meta.json"
@@ -736,6 +907,10 @@
     {
       "src": "server/internal/i18n/locales/en/channel-asks.json",
       "dst": "internal/i18n/locales/en/channel-asks.json"
+    },
+    {
+      "src": "server/internal/prompts/tone",
+      "dst": "internal/prompts/tone"
     },
     {
       "src": "server/internal/i18n/locales/en/channel-turns.json",
@@ -752,6 +927,10 @@
     {
       "src": "server/internal/i18n/locales/en/voice-runs.json",
       "dst": "internal/i18n/locales/en/voice-runs.json"
+    },
+    {
+      "src": "server/internal/i18n/locales/en/voice-session.json",
+      "dst": "internal/i18n/locales/en/voice-session.json"
     },
     {
       "src": "server/internal/i18n/locales/en/voice-suspend.json",
@@ -790,6 +969,10 @@
       "dst": "internal/i18n/locales/ja/voice-runs.json"
     },
     {
+      "src": "server/internal/i18n/locales/ja/voice-session.json",
+      "dst": "internal/i18n/locales/ja/voice-session.json"
+    },
+    {
       "src": "server/internal/i18n/locales/ja/voice-suspend.json",
       "dst": "internal/i18n/locales/ja/voice-suspend.json"
     },
@@ -826,12 +1009,32 @@
       "dst": "internal/i18n/locales/zh-Hans/voice-runs.json"
     },
     {
+      "src": "server/internal/i18n/locales/zh-Hans/voice-session.json",
+      "dst": "internal/i18n/locales/zh-Hans/voice-session.json"
+    },
+    {
       "src": "server/internal/i18n/locales/zh-Hans/voice-suspend.json",
       "dst": "internal/i18n/locales/zh-Hans/voice-suspend.json"
     },
     {
       "src": "server/internal/i18n/locales/zh-Hans/voice-upstream.json",
       "dst": "internal/i18n/locales/zh-Hans/voice-upstream.json"
+    },
+    {
+      "src": "server/internal/prompts/mcp/voice",
+      "dst": "internal/prompts/mcp/voice"
+    },
+    {
+      "src": "server/internal/prompts/shared/mcp_language.md",
+      "dst": "internal/prompts/shared/mcp_language.md"
+    },
+    {
+      "src": "server/internal/prompts/voice",
+      "dst": "internal/prompts/voice"
+    },
+    {
+      "src": "server/internal/modules/voice/testdata",
+      "dst": "internal/voice/testdata"
     }
   ]
 }

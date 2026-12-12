@@ -21,6 +21,7 @@ import (
 // faster than real time so audio is still buffered on the app (now < pace.playEnd).
 func TestTTSBargeInAfterUpstreamTurnEnd(t *testing.T) {
 	t.Run("while bridge is actively synthesizing after evTurnEnd", func(t *testing.T) {
+		setVar(t, &ttsEchoSettle, 0) // past the speech's first seconds (TestTTSBargeInEchoAtPlaybackStart)
 		r1Stalled := make(chan struct{}, 1)
 		r1Cancelled := make(chan struct{}, 1)
 		ttsSrv := newMockTTSServer(t, `{"voices":["af_heart"]}`, func(w http.ResponseWriter, r *http.Request, req ttsSpeechRequest) {
@@ -143,6 +144,7 @@ func TestTTSBargeInAfterUpstreamTurnEnd(t *testing.T) {
 	})
 
 	t.Run("while audio is still buffered on app after bridge finishes fast", func(t *testing.T) {
+		setVar(t, &ttsEchoSettle, 0) // past the speech's first seconds (TestTTSBargeInEchoAtPlaybackStart)
 		// TTS synthesizes 3 seconds of PCM immediately (< 5 ms), so onTTSDone closes reply{end} and
 		// bridge.Active() becomes false, while now < pace.playEnd for ~3 seconds. Energy cut-in must
 		// STILL fire and send clear (without emitting a second unpaired reply{end}).
@@ -202,6 +204,7 @@ func TestTTSBargeInAfterUpstreamTurnEnd(t *testing.T) {
 // input_audio_buffer.speech_started, and in reverse order when evInterrupted arrives first).
 func TestTTSBargeInDuringStreamingAndNoDoubleClear(t *testing.T) {
 	t.Run("energy cut-in during streaming then keyed evInterrupted does not double-clear", func(t *testing.T) {
+		setVar(t, &ttsEchoSettle, 0) // past the speech's first seconds (TestTTSBargeInEchoAtPlaybackStart)
 		r1Stalled := make(chan struct{}, 1)
 		var r2Synthesized atomic.Bool
 		ttsSrv := newMockTTSServer(t, `{"voices":["af_heart"]}`, func(w http.ResponseWriter, r *http.Request, req ttsSpeechRequest) {
@@ -329,6 +332,7 @@ func TestTTSBargeInDuringStreamingAndNoDoubleClear(t *testing.T) {
 	})
 
 	t.Run("energy cut-in then OpenAI Realtime unkeyed speech_started does not double-clear", func(t *testing.T) {
+		setVar(t, &ttsEchoSettle, 0) // past the speech's first seconds (TestTTSBargeInEchoAtPlaybackStart)
 		r1Stalled := make(chan struct{}, 1)
 		ttsSrv := newMockTTSServer(t, `{"voices":["af_heart"]}`, func(w http.ResponseWriter, r *http.Request, req ttsSpeechRequest) {
 			w.Header().Set("Content-Type", "audio/pcm")
@@ -749,7 +753,9 @@ func TestTTSInstructionsIncludeAfterAckOnlyWithTTS(t *testing.T) {
 			})
 			plTTS := ttsPlugin(t, upTTS, ttsSrv, agentHub(t).server(t), nil)
 			aTTS := dialApp(t, plTTS, boundStart("a1", nil), hdr)
-			aTTS.until(ofType("ready"))
+			if ready := aTTS.until(ofType("ready")); ready["streaming_tts"] != true {
+				t.Fatalf("streaming TTS was not announced: %v", ready)
+			}
 			instTTS := upTTS.next("session.start")["session"].(map[string]any)["instructions"].(string)
 			if !strings.Contains(instTTS, wantByLang[lang]) {
 				t.Fatalf("TTS bound call (%s) instructions missing %q", lang, wantByLang[lang])
@@ -763,7 +769,9 @@ func TestTTSInstructionsIncludeAfterAckOnlyWithTTS(t *testing.T) {
 			})
 			plNoTTS := testPlugin(t, liveProvider(upNoTTS), agentHub(t).server(t))
 			aNoTTS := dialApp(t, plNoTTS, boundStart("a1", nil), hdr)
-			aNoTTS.until(ofType("ready"))
+			if ready := aNoTTS.until(ofType("ready")); ready["streaming_tts"] != false {
+				t.Fatalf("non-streaming call must announce false: %v", ready)
+			}
 			instNoTTS := upNoTTS.next("session.start")["session"].(map[string]any)["instructions"].(string)
 			if strings.Contains(instNoTTS, wantByLang[lang]) {
 				t.Fatalf("non-TTS bound call (%s) instructions unexpectedly included %q", lang, wantByLang[lang])
@@ -781,7 +789,9 @@ func TestTTSInstructionsIncludeAfterAckOnlyWithTTS(t *testing.T) {
 			})
 			plTTS := ttsPlugin(t, upTTS, ttsSrv, roomHub(t).server(t), nil)
 			aTTS := dialApp(t, plTTS, meetingStart("rec1", "room1", nil), hdr)
-			aTTS.until(ofType("ready"))
+			if ready := aTTS.until(ofType("ready")); ready["streaming_tts"] != true {
+				t.Fatalf("streaming TTS was not announced: %v", ready)
+			}
 			instTTS := upTTS.next("session.start")["session"].(map[string]any)["instructions"].(string)
 			if !strings.Contains(instTTS, wantByLang[lang]) {
 				t.Fatalf("TTS meeting call (%s) instructions missing %q", lang, wantByLang[lang])
@@ -794,7 +804,9 @@ func TestTTSInstructionsIncludeAfterAckOnlyWithTTS(t *testing.T) {
 			})
 			plNoTTS := testPlugin(t, liveProvider(upNoTTS), roomHub(t).server(t))
 			aNoTTS := dialApp(t, plNoTTS, meetingStart("rec1", "room1", nil), hdr)
-			aNoTTS.until(ofType("ready"))
+			if ready := aNoTTS.until(ofType("ready")); ready["streaming_tts"] != false {
+				t.Fatalf("non-streaming call must announce false: %v", ready)
+			}
 			instNoTTS := upNoTTS.next("session.start")["session"].(map[string]any)["instructions"].(string)
 			if strings.Contains(instNoTTS, wantByLang[lang]) {
 				t.Fatalf("non-TTS meeting call (%s) instructions unexpectedly included %q", lang, wantByLang[lang])

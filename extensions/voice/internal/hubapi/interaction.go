@@ -2,6 +2,8 @@ package hubapi
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -19,10 +21,36 @@ const (
 // one ask_user card that is Resumable (a waiting one lives in the manager's memory and is not).
 func (ix Interaction) AskedWithoutWaiting() bool { return ix.ToolName == "ask_user" && ix.Resumable }
 
+// HasVoiceLintHardBlocks reports whether the card carries at least one deterministic hard-block lint finding.
+func (ix Interaction) HasVoiceLintHardBlocks() bool {
+	return ix.LintReport != nil && len(ix.LintReport.HardBlocks) > 0
+}
+
+// HasQuestionBody reports whether the card carries a non-blank preview to read before answering.
+func (ix Interaction) HasQuestionBody() bool {
+	return slices.ContainsFunc(ix.Questions, func(q Question) bool { return strings.TrimSpace(q.Body) != "" })
+}
+
+// HasOptionPreview reports whether an option of the card shows what it would look like (QuestionOption.Preview):
+// like a body, something to look at before answering, so a notification's one tap does not answer it.
+func (ix Interaction) HasOptionPreview() bool {
+	return slices.ContainsFunc(ix.Questions, func(q Question) bool {
+		return slices.ContainsFunc(q.Options, func(o QuestionOption) bool { return strings.TrimSpace(o.Preview) != "" })
+	})
+}
+
+// QuestionOptionDefer dismisses a triage question without sending an agent reply.
+// Other question runtimes do not interpret this triage-only action.
+const QuestionOptionDefer = "defer"
+
 type QuestionOption struct {
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
 	Action      string `json:"action,omitempty"` // Optional triage intent; empty means a normal answer.
+	// Preview is what the option would look like (a mockup, a snippet, a config), as the asker drew it: Claude Code's
+	// AskUserQuestion `preview`, which T3 Code passes on too. Plain text the clients show whole, in monospace, under the
+	// option; absent when the asker gave none.
+	Preview string `json:"preview,omitempty"`
 }
 
 type Question struct {
@@ -30,22 +58,53 @@ type Question struct {
 	Header      string           `json:"header,omitempty"`
 	MultiSelect bool             `json:"multi_select"`
 	Options     []QuestionOption `json:"options"`
+	// Body is optional manager-owned context displayed before the options. Question alone keys Resolution.Answers.
+	Body string `json:"body,omitempty"`
+	// BodyFormat opts Body into "markdown"; absent or unrecognized means literal text.
+	BodyFormat string `json:"body_format,omitempty"`
 }
 
+// ReviewKind distinguishes independent code review cards from plan and decision second-opinion cards.
+type ReviewKind string
+
+const (
+	ReviewKindCode     ReviewKind = "code"
+	ReviewKindPlan     ReviewKind = "plan"
+	ReviewKindDecision ReviewKind = "decision"
+)
+
 type Interaction struct {
-	ID           string          `json:"id"`
-	MachineID    string          `json:"machine_id"`
-	SessionID    string          `json:"session_id"`
-	SessionTitle string          `json:"session_title,omitempty"`
-	Cwd          string          `json:"cwd,omitempty"`
-	Kind         string          `json:"kind"`
-	CreatedAt    time.Time       `json:"created_at"`
-	ExpiresAt    time.Time       `json:"expires_at"`
-	ToolName     string          `json:"tool_name,omitempty"`
-	ToolUseID    string          `json:"tool_use_id,omitempty"`
-	Questions    []Question      `json:"questions,omitempty"`
-	Plan         string          `json:"plan,omitempty"`
-	ToolInput    json.RawMessage `json:"tool_input,omitempty"`
+	ID           string     `json:"id"`
+	MachineID    string     `json:"machine_id"`
+	SessionID    string     `json:"session_id"`
+	SessionTitle string     `json:"session_title,omitempty"`
+	Cwd          string     `json:"cwd,omitempty"`
+	Kind         string     `json:"kind"`
+	CreatedAt    time.Time  `json:"created_at"`
+	ExpiresAt    time.Time  `json:"expires_at"`
+	ToolName     string     `json:"tool_name,omitempty"`
+	ToolUseID    string     `json:"tool_use_id,omitempty"`
+	Questions    []Question `json:"questions,omitempty"`
+	Plan         string     `json:"plan,omitempty"`
+	// An explicit independent session review (tool persona_session_review) keeps the report beside its ordinary
+	// question-card fallback. Older clients ignore these additive fields and retain every other card's decoding.
+	ReviewReport      string          `json:"review_report,omitempty"`
+	ReviewKind        ReviewKind      `json:"review_kind,omitempty"`
+	ReviewContentHash string          `json:"review_content_hash,omitempty"`
+	ToolInput         json.RawMessage `json:"tool_input,omitempty"`
+	// EditableText is the outgoing body text an eligible Lark send/reply approval card (Claude Code Bash PreToolUse,
+	// a local assistant_environment runtime command gate, or the node's MCP command-gate tool) may let the user edit
+	// before allowing. Only those command gates set it; untrusted runtimes and other cards cannot declare it.
+	EditableText string `json:"editable_text,omitempty"`
+	// SenderOptions lists manager-prepared sender choices for an outbound approval card, and DefaultSender names
+	// the initial default matching the owner's configured channel identity (never auto-promoted from bot to user
+	// or to another connector's personal option). Only manager-internal outbound send preparation sets these fields;
+	// untrusted runtimes, nodes, and hub/extension bridges cannot declare them.
+	SenderOptions []SenderOption `json:"sender_options,omitempty"`
+	DefaultSender SenderKey      `json:"default_sender,omitempty"`
+	// LintReport holds the server-computed deterministic voice and fact lint findings for an outbound approval card.
+	// Manager-owned: untrusted runtimes, nodes, and extension bridges cannot declare it.
+	LintReport *VoiceLintReport `json:"lint_report,omitempty"`
 	// Format is a script ask's opt-in card rendering. Only "markdown" is emitted; absent keeps literal text.
 	Format  string `json:"format,omitempty"`
 	Summary string `json:"summary,omitempty"`
@@ -83,6 +142,27 @@ type Field struct {
 	Key    string `json:"key"`
 	Label  string `json:"label"`
 	Secret bool   `json:"secret,omitempty"` // a password: a secure field, redacted in the history
+}
+
+// SenderKey identifies one sender option on an outbound approval card ("<connector>:<option_key>").
+type SenderKey string
+
+// OutboundIdentity names whether an outbound sender option sends as a bot or as the owner's own account.
+type OutboundIdentity string
+
+const (
+	OutboundIdentityBot  OutboundIdentity = "bot"
+	OutboundIdentityUser OutboundIdentity = "user"
+)
+
+// SenderOption is one manager-prepared sender choice shown on an outbound approval card.
+type SenderOption struct {
+	Key               SenderKey        `json:"key"`
+	Label             string           `json:"label"`
+	Detail            string           `json:"detail,omitempty"`
+	Identity          OutboundIdentity `json:"identity"`
+	Disabled          bool             `json:"disabled,omitempty"`
+	UnavailableReason string           `json:"unavailable_reason,omitempty"`
 }
 
 type Resolution struct {

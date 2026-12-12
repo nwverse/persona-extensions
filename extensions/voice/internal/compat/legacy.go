@@ -2,6 +2,8 @@ package compat
 
 import (
 	"github.com/nwverse/persona-extensions/extensions/voice/internal/nodeproto"
+	"regexp"
+	"sync"
 )
 
 const (
@@ -29,6 +31,9 @@ const (
 	DBName              = "jarvis"
 	DaemonBinary        = "jarvisd"
 	ConnectorBinary     = "jarvis-link"
+	// ProductName is the product's name before the cutover, as the prompts of the time wrote it into the
+	// conversations' own text. Only for reading such text back (prompts.ParseRelaySource); never product copy.
+	ProductName = "Jarvis"
 )
 
 func Tool(name string) string {
@@ -44,3 +49,8 @@ func Tool(name string) string {
 func ContextPattern() string { return `(?:jarvis|persona)-context` }
 
 func ContextNames() []string { return []string{"jarvis-context", "persona-context"} }
+
+// lazy is regexp.MustCompile(src) on first use.
+func lazy(src string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(src) })
+}

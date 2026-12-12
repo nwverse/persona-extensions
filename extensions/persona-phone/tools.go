@@ -988,7 +988,8 @@ func formatScreenshotCapture(dev deviceEntry, obs screenObserveResponse, dataDir
 	fmt.Fprintf(&b, "Display: id=%d | virtual=%t | size=%dx%d | top_package=%s | password_field=%t\n",
 		obs.DisplayID, obs.UsingVirtualDisplay, obs.Width, obs.Height, firstNonEmpty(obs.TopPackage, "(unknown)"), obs.HasPasswordField)
 	if obs.Screenshot == nil || strings.TrimSpace(obs.Screenshot.DataBase64) == "" {
-		fmt.Fprintf(&b, "Screenshot: omitted (%s)\n", firstNonEmpty(obs.ScreenshotOmittedReason, "unavailable"))
+		b.WriteString("Screenshot: none. " + noScreenshotNote(obs.ScreenshotOmittedReason) + "\n")
+		writeVisibleTextSample(&b, obs.VisibleTexts)
 		return b.String(), nil
 	}
 	rawBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(obs.Screenshot.DataBase64))
@@ -1021,14 +1022,22 @@ func formatScreenshotCapture(dev deviceEntry, obs screenObserveResponse, dataDir
 		fmt.Fprintf(&b, " | non_black=%.1f%% | avg_luma=%.1f/255", nonBlackPct, avgLuma)
 	}
 	b.WriteString("\n")
-	if len(obs.VisibleTexts) > 0 {
-		preview := obs.VisibleTexts
-		if len(preview) > 12 {
-			preview = preview[:12]
-		}
-		fmt.Fprintf(&b, "Visible texts (sample): %s\n", strings.Join(preview, " | "))
+	if obs.ScreenshotRedacted {
+		b.WriteString(redactedScreenshotNote + "\n")
 	}
+	writeVisibleTextSample(&b, obs.VisibleTexts)
 	return b.String(), nil
+}
+
+func writeVisibleTextSample(b *strings.Builder, texts []string) {
+	if len(texts) == 0 {
+		return
+	}
+	preview := texts
+	if len(preview) > 12 {
+		preview = preview[:12]
+	}
+	fmt.Fprintf(b, "Visible texts (sample): %s\n", strings.Join(preview, " | "))
 }
 
 func analyzeScreenshotLuma(data []byte) (nonBlackPct float64, avgLuma float64, ok bool) {

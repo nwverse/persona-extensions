@@ -302,6 +302,28 @@
         "truncated": {
           "type": "boolean",
           "description": "The text was cut for pages (a very long message)."
+        },
+        "via": {
+          "$ref": "#/$defs/AssistantMessageVia",
+          "description": "How a user message came when the owner did not write it as it stands: voice, a voice call passed it on and text is the voice assistant's wording."
+        },
+        "spoken": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "With via voice: the owner's own lines the call heard just before, as its transcription has them (a call's later messages repeat its earlier lines)."
+        },
+        "pasted": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssistantPastedKind"
+          },
+          "description": "The kinds of text in a user message that look pasted rather than written. Absent: nothing looked pasted."
+        },
+        "own_text": {
+          "type": "string",
+          "description": "With pasted: the message without the pasted parts; absent when nothing else is left."
         }
       },
       "required": [
@@ -316,6 +338,21 @@
       "enum": [
         "user",
         "assistant"
+      ]
+    },
+    "AssistantMessageVia": {
+      "type": "string",
+      "enum": [
+        "voice"
+      ]
+    },
+    "AssistantPastedKind": {
+      "type": "string",
+      "enum": [
+        "code",
+        "quote",
+        "log",
+        "forward"
       ]
     },
     "AssistantMemoryParams": {

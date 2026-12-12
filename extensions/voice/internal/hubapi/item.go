@@ -56,6 +56,7 @@ type FoldTaskSnapshot struct {
 type Item struct {
 	ID        string          `json:"id"`
 	Seq       int             `json:"seq"`
+	TS        time.Time       `json:"ts,omitzero"`
 	Role      string          `json:"role"`
 	Kind      string          `json:"kind"`
 	Text      string          `json:"text,omitempty"`
@@ -71,8 +72,6 @@ type Item struct {
 	// FullSize: Text was cut for pages and pushes (it ends in a "truncated, open for the full text" line, in Chinese); the whole of it, this many
 	// bytes, comes from GET /api/v1/sessions/{mid}/{sid}/items/{item id}/full.
 	FullSize int `json:"full_size,omitempty"`
-	// Narration marks public progress text (Claude narration or Codex commentary), including on unfolded pages.
-	Narration bool `json:"narration,omitempty"`
 	// From names the Claude session that sent this message (cross-session messaging), not the user.
 	From string `json:"from,omitempty"`
 	// Injected: this user line is a message Persona put into the conversation for the model (a task's notice, a
@@ -92,6 +91,11 @@ type Item struct {
 	// (never its "<synthetic>" placeholder), a Codex turn's turn_context model. Absent when the transcript does not
 	// say, on other roles, and from older nodes. Clients draw a divider where the model of the replies changes.
 	Model string `json:"model,omitempty"`
+	// TextLang is the language an assistant text item is written in: "zh", "ja" or "en" (textlang.Of). Set by the
+	// node on every path that hands items to the hub, which forwards it to the apps; they offer Translate under a reply
+	// only when it is not in their language (#21695). Absent when the node can't tell, on other items, and from older
+	// nodes and hubs: the apps then offer it.
+	TextLang string `json:"text_lang,omitempty"`
 	// Usage: the tokens of the model requests this item stands for, one entry per model and speed (TokenUsage, #5426).
 	// Claude Code: a request's usage once, on the first item its lines made. Codex: the turn's total, on its
 	// turn_duration item (on its interrupted notice when the user stopped it). A finished subagent's result or
@@ -125,7 +129,8 @@ type MessageSource struct {
 }
 
 const (
-	A2ADeliveryPrefix   = "persona-a2a-" // Manager-assigned client message IDs for A2A deliveries.
+	SegmentOnceIDPrefix = "segment-once:" // Manager-assigned client message IDs for logical once-only delivery.
+	A2ADeliveryPrefix   = "persona-a2a-"  // Manager-assigned client message IDs for A2A deliveries.
 	SourceConversation  = "conversation"
 	SourcePatrol        = "patrol"
 	SourceFollowup      = "followup"
@@ -141,35 +146,60 @@ const (
 	// SourceSideConversation is an agent_send request wrapped by RenderSideConversation: another conversation's
 	// request to an Agent that already holds a task, never the owner answering that task (prompts/assistant/side_conversation.md).
 	SourceSideConversation = "side_conversation"
+	// SourceWeeklyReview is a weekly review meeting's first message (#19127): the review the call walks through, written
+	// by Persona, never the owner's words.
+	SourceWeeklyReview = "weekly_review"
+	// SourceOwnerWordsProgress is a progress run's brief, the first message of the conversation it starts
+	// (docs/assistant/owner-utterances.md "Progress"): written by Persona, never the owner's words.
+	SourceOwnerWordsProgress = "owner_words_progress"
 )
 
 // Injected says what a message Persona wrote for the model is, for the apps to show one line instead of it.
 type Injected struct {
 	// Level classifies supervision: info updates only, triage folds the turn, user is visible.
 	Level   string `json:"level,omitempty"`
-	Kind    string `json:"kind"`              // InjectedTaskNotice | InjectedFollowup | InjectedSystem
-	State   string `json:"state,omitempty"`   // task_notice: done|needs|interrupted|failed; followup: once|daily|interval|wake; system: lost_tasks|supervise|inbox|ask_answered|ask_expired|ask_closed
-	Title   string `json:"title,omitempty"`   // the task's, the scheduled task's, the inbox item's, what a woken agent waits for, or a question's answers
+	Kind    string `json:"kind"`              // InjectedTaskNotice | InjectedFollowup | InjectedSystem | InjectedExtensionEvent
+	State   string `json:"state,omitempty"`   // task_notice: done|needs|interrupted|failed; followup: once|daily|interval|wake; system: lost_tasks|supervise|inbox|ask_answered|ask_expired|ask_closed|ask_todo_answered|ask_todo_defaulted|ask_todo_dropped; extension_event: info|warning|critical
+	Title   string `json:"title,omitempty"`   // the task's, the scheduled task's, the inbox item's, the extension event's, what a woken agent waits for, or a question's answers
 	Machine string `json:"machine,omitempty"` // task_notice: where its agent runs (a name)
 	Line    string `json:"line"`              // the one line to show
-	Detail  string `json:"detail,omitempty"`  // followup once|daily|interval: what the task asks, as the user wrote it
+	Detail  string `json:"detail,omitempty"`  // followup once|daily|interval: what the task asks; extension_event: event body/action hint
 }
 
 // Injected kinds.
 const (
-	InjectedTaskNotice = "task_notice"
-	InjectedFollowup   = "followup"
-	InjectedSystem     = "system"
+	InjectedTaskNotice     = "task_notice"
+	InjectedFollowup       = "followup"
+	InjectedSystem         = "system"
+	InjectedExtensionEvent = "extension_event"
 )
 
 // Compact says how a compaction came about: Trigger "manual" (/compact) or "auto", and the context's size before it.
 type Compact struct {
 }
 
+// Compaction states.
+const (
+	CompactionRunning = "running"
+	CompactionDone    = "done"
+	CompactionFailed  = "failed"
+)
+
+// Compaction tracks standalone context maintenance. Compaction within an ordinary turn does not set it.
+type Compaction struct {
+	State     string    `json:"state"`
+	Error     string    `json:"error,omitempty"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// Running reports whether the session is performing standalone context maintenance.
+func (c *Compaction) Running() bool { return c != nil && c.State == CompactionRunning }
+
 // TurnDuration preserves a recorded whole-turn duration and its native association.
 type TurnDuration struct {
 	DurationMS int64  `json:"duration_ms"`
 	Source     string `json:"source"`
+	UserItemID string `json:"user_item_id,omitempty"`
 }
 
 // TaskNote is what a <task-notification> says, read from the notification alone (the call it came from is found by

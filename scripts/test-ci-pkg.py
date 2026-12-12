@@ -31,6 +31,8 @@ PYTHON_STEPS = (
     "test-source-rebuild.py",
     "source-rebuild.py",
     "test-manifest.py",
+    "hub_tools.py",
+    "test-hub-tools.py",
     "test-config-form.py",
     "test-icons.py",
     "test-package.py",
