@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -25,6 +29,7 @@ const (
 	screenSubjectForm = "subject_form"
 	screenRecordForm  = "record_form"
 	screenProfileForm = "profile_form"
+	screenSecurity    = "security"
 
 	tabAll      = "all"
 	tabProfiles = "profiles"
@@ -32,10 +37,14 @@ const (
 	recipeAll    = "_all"
 	recipeCustom = "_custom"
 
-	maxSegmentedPresets = 5
-	maxSearchLen        = 120
-	maxStateIDLen       = 64
+	maxSegmentedPresets   = 5
+	maxSearchLen          = 120
+	maxStateIDLen         = 64
+	idleLockTimeout       = 15 * time.Minute
+	expiryAlertWindowDays = 90
 )
+
+var errVaultKeyNotConfigured = errors.New("vault_key is not configured")
 
 type pageState struct {
 	Screen         string   `json:"sc,omitempty"`
@@ -80,15 +89,36 @@ func trimCut(s string, maxRunes int) string {
 }
 
 type vaultApp struct {
-	mu       sync.RWMutex
-	dataDir  string
-	vaultKey string
-	locale   string
-	state    openResult
+	mu         sync.Mutex
+	dataDir    string
+	vaultKey   string
+	locale     string
+	state      openResult
+	lastActive time.Time
+	autoLocked bool
+	now        func() time.Time
+	idleLock   time.Duration
 }
 
 func newVaultApp() *vaultApp {
-	return &vaultApp{}
+	return &vaultApp{
+		now:      time.Now,
+		idleLock: idleLockTimeout,
+	}
+}
+
+func (app *vaultApp) currentTime() time.Time {
+	if app.now != nil {
+		return app.now()
+	}
+	return time.Now()
+}
+
+func (app *vaultApp) lockTimeout() time.Duration {
+	if app.idleLock > 0 {
+		return app.idleLock
+	}
+	return idleLockTimeout
 }
 
 func (app *vaultApp) configure(dataDir, vaultKey, locale string) {
@@ -97,30 +127,141 @@ func (app *vaultApp) configure(dataDir, vaultKey, locale string) {
 	app.dataDir = dataDir
 	app.vaultKey = vaultKey
 	app.locale = locale
+	app.lastActive = time.Time{}
+	app.autoLocked = false
 	app.state = openVault(dataDir, vaultKey)
 }
 
 func (app *vaultApp) reload() openResult {
 	app.mu.Lock()
 	defer app.mu.Unlock()
+	app.lastActive = time.Time{}
+	app.autoLocked = false
 	app.state = openVault(app.dataDir, app.vaultKey)
 	return app.state
 }
 
 func (app *vaultApp) snapshot() (openResult, string) {
-	app.mu.RLock()
-	defer app.mu.RUnlock()
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.state.status == vaultReady && app.state.store != nil && app.state.store.KeyMode() == store.KeyModePassphrase {
+		if app.state.store.IsLocked() {
+			app.state.status = vaultLockedPassphrase
+			app.state.service = nil
+			app.lastActive = time.Time{}
+		} else {
+			now := app.currentTime()
+			if !app.lastActive.IsZero() && now.Sub(app.lastActive) >= app.lockTimeout() {
+				app.state.store.Lock()
+				app.state.status = vaultLockedPassphrase
+				app.state.service = nil
+				app.lastActive = time.Time{}
+				app.autoLocked = true
+			} else {
+				app.lastActive = now
+			}
+		}
+	}
 	return app.state, app.locale
 }
 
-func (app *vaultApp) lang(request *ext.UIRequest) uiLang {
-	_, defaultLocale := app.snapshot()
-	return langFor(cmp.Or(request.Locale, defaultLocale, "zh-Hans"))
+func (app *vaultApp) wasAutoLocked() bool {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.autoLocked
+}
+
+func (app *vaultApp) configuredKeyStatus() keyStatus {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return checkKey(app.vaultKey)
+}
+
+func (app *vaultApp) unlock(passphrase string) (openResult, error) {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.state.status != vaultLockedPassphrase || app.state.store == nil {
+		return app.state, store.ErrKeyMode
+	}
+	if err := app.state.store.Unlock(passphrase); err != nil {
+		return app.state, err
+	}
+	svc := vault.NewService(app.state.store)
+	if _, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI}); err != nil {
+		app.state.store.Lock()
+		return app.state, err
+	}
+	app.state.status = vaultReady
+	app.state.service = svc
+	app.lastActive = app.currentTime()
+	app.autoLocked = false
+	return app.state, nil
+}
+
+func (app *vaultApp) lockNow() bool {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.state.status != vaultReady || app.state.store == nil || app.state.store.KeyMode() != store.KeyModePassphrase {
+		return false
+	}
+	app.state.store.Lock()
+	app.state.status = vaultLockedPassphrase
+	app.state.service = nil
+	app.lastActive = time.Time{}
+	app.autoLocked = false
+	return true
+}
+
+func (app *vaultApp) enablePassphrase(newPass string) error {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.state.status != vaultReady || app.state.store == nil || app.state.store.KeyMode() != store.KeyModeVaultKey {
+		return store.ErrKeyMode
+	}
+	if _, err := app.state.store.EnablePassphrase(newPass); err != nil {
+		return err
+	}
+	app.lastActive = app.currentTime()
+	app.autoLocked = false
+	return nil
+}
+
+func (app *vaultApp) changePassphrase(curPass, newPass string) error {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.state.status != vaultReady || app.state.store == nil || app.state.store.KeyMode() != store.KeyModePassphrase || app.state.store.IsLocked() {
+		return store.ErrLocked
+	}
+	if _, err := app.state.store.ChangePassphrase(curPass, newPass); err != nil {
+		return err
+	}
+	app.lastActive = app.currentTime()
+	return nil
+}
+
+func (app *vaultApp) disablePassphrase(curPass string) error {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.state.status != vaultReady || app.state.store == nil || app.state.store.KeyMode() != store.KeyModePassphrase || app.state.store.IsLocked() {
+		return store.ErrLocked
+	}
+	if checkKey(app.vaultKey) != keyReady {
+		return errVaultKeyNotConfigured
+	}
+	if _, err := app.state.store.DisablePassphrase(curPass, app.vaultKey); err != nil {
+		return err
+	}
+	app.lastActive = time.Time{}
+	app.autoLocked = false
+	return nil
 }
 
 func (app *vaultApp) render(_ context.Context, request *ext.UIRequest) (*wire.View, error) {
-	open, _ := app.snapshot()
-	l := app.lang(request)
+	open, defaultLocale := app.snapshot()
+	l := langFor(cmp.Or(request.Locale, defaultLocale, "zh-Hans"))
+	if open.status == vaultLockedPassphrase {
+		return renderPassphraseUnlockView("", "", app.wasAutoLocked(), l), nil
+	}
 	if open.status != vaultReady || open.service == nil {
 		return renderBlockedView(open, l), nil
 	}
@@ -129,15 +270,18 @@ func (app *vaultApp) render(_ context.Context, request *ext.UIRequest) (*wire.Vi
 		st = pageState{}
 	}
 	st.clean()
-	return app.renderState(open.service, request, st, l), nil
+	return app.renderState(open, request, st, l), nil
 }
 
 func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.ActionResult, error) {
-	open, _ := app.snapshot()
-	l := app.lang(request)
+	open, defaultLocale := app.snapshot()
+	l := langFor(cmp.Or(request.Locale, defaultLocale, "zh-Hans"))
 
 	if request.Action == "refresh" {
 		open = app.reload()
+		if open.status == vaultLockedPassphrase {
+			return &wire.ActionResult{View: renderPassphraseUnlockView("", "", false, l)}, nil
+		}
 		if open.status != vaultReady || open.service == nil {
 			return &wire.ActionResult{View: renderBlockedView(open, l)}, nil
 		}
@@ -146,7 +290,14 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		st.clean()
 		st.Notice = ""
 		st.NoticeTone = ""
-		return &wire.ActionResult{View: app.renderState(open.service, request, st, l)}, nil
+		return &wire.ActionResult{View: app.renderState(open, request, st, l)}, nil
+	}
+
+	if open.status == vaultLockedPassphrase {
+		if request.Action == "unlock" {
+			return app.handleUnlockAction(request, l)
+		}
+		return nil, &ext.Error{Code: "invalid", Message: "Vault is locked"}
 	}
 
 	if open.status != vaultReady || open.service == nil {
@@ -179,6 +330,11 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		st.Screen = screenHome
 		st.Tab = tab
 		st.Reveal = false
+	case "filter":
+		tab := cmp.Or(arg, request.Values["category"], tabAll)
+		st.Screen = screenHome
+		st.Tab = tab
+		st.Reveal = false
 	case "back":
 		switch {
 		case arg == "subjects":
@@ -195,7 +351,7 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		}
 	case "open_profile", "open_pinned_profile":
 		st = pageState{Screen: screenProfile, Tab: st.Tab, Query: st.Query, ID: arg}
-	case "open_record", "open_pinned_record":
+	case "open_record", "open_pinned_record", "open_expiry_record":
 		st = pageState{Screen: screenRecord, Tab: st.Tab, Query: st.Query, ID: arg}
 	case "open_slot_record":
 		_, recID, _ := strings.Cut(arg, ":")
@@ -205,6 +361,8 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		st = pageState{Screen: screenSensitivity, Tab: st.Tab, Query: st.Query, ID: recID}
 	case "nav":
 		switch {
+		case arg == "security":
+			st = pageState{Screen: screenSecurity, Tab: st.Tab}
 		case arg == "subjects":
 			st = pageState{Screen: screenSubjects, Tab: st.Tab}
 		case arg == "subject_new":
@@ -226,6 +384,28 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		default:
 			return nil, &ext.Error{Code: "invalid", Message: "Unknown navigation target"}
 		}
+	case "lock_now":
+		if app.lockNow() {
+			return &wire.ActionResult{
+				View: renderPassphraseUnlockView(
+					l.t("资料库已立即锁定，输入主密码可重新解锁。", "Vault locked. Enter your master passphrase to unlock again."),
+					wire.ToneNeutral, false, l,
+				),
+				Toast: l.t("资料库已锁定", "Vault locked"),
+			}, nil
+		}
+		st.Screen = screenSecurity
+		st.Notice = l.t("当前处于免密模式，启用主密码保护后可使用立即锁定与自动锁定。", "Immediate lock is available when master passphrase mode is enabled.")
+		st.NoticeTone = wire.ToneCaution
+	case "enable_passphrase":
+		st.Screen = screenSecurity
+		toast = app.handleEnablePassphrase(request, &st, l)
+	case "change_passphrase":
+		st.Screen = screenSecurity
+		toast = app.handleChangePassphrase(request, &st, l)
+	case "disable_passphrase":
+		st.Screen = screenSecurity
+		toast = app.handleDisablePassphrase(request, &st, l)
 	case "pick_template":
 		st.Screen = screenRecordForm
 		st.ID = ""
@@ -296,8 +476,97 @@ func (app *vaultApp) action(_ context.Context, request *ext.UIRequest) (*wire.Ac
 		return nil, &ext.Error{Code: "invalid", Message: "Unknown action"}
 	}
 
-	view := app.renderState(svc, request, st, l)
+	view := app.renderState(open, request, st, l)
 	return &wire.ActionResult{View: view, Toast: toast}, nil
+}
+
+func (app *vaultApp) handleUnlockAction(request *ext.UIRequest, l uiLang) (*wire.ActionResult, error) {
+	pass := request.Values["passphrase"]
+	if strings.TrimSpace(pass) == "" {
+		return &wire.ActionResult{
+			View: renderPassphraseUnlockView(
+				l.t("请输入主密码后再点击解锁。", "Enter your master passphrase to unlock."),
+				wire.ToneCaution, false, l,
+			),
+		}, nil
+	}
+	open, err := app.unlock(pass)
+	if err != nil {
+		var msg string
+		switch {
+		case errors.Is(err, store.ErrInvalidPassphrase):
+			msg = l.t("主密码格式不正确（至少 8 个非空字符），请核对后重试。", "Passphrase must be at least 8 non-blank characters. Check and try again.")
+		case errors.Is(err, store.ErrInvalidKey), errors.Is(err, store.ErrCorruptedVault):
+			msg = l.t("主密码不正确或密文校验失败，资料库仍保持锁定，原文件未被修改。", "Incorrect passphrase or integrity check failed. The vault remains locked and untouched.")
+		case errors.Is(err, store.ErrUnsupportedFormat):
+			msg = l.t("资料库格式版本不受支持，原文件已完整保留。", "Unsupported vault format version. Original file preserved.")
+		default:
+			msg = l.t("解锁资料库失败，请检查本地存储权限后重试。", "Could not unlock the vault. Check local storage permissions and try again.")
+		}
+		return &wire.ActionResult{
+			View: renderPassphraseUnlockView(msg, wire.ToneDanger, false, l),
+		}, nil
+	}
+	st := pageState{Screen: screenHome, Tab: tabAll}
+	return &wire.ActionResult{
+		View:  app.renderState(open, request, st, l),
+		Toast: l.t("资料库已解锁", "Vault unlocked"),
+	}, nil
+}
+
+func renderPassphraseUnlockView(notice, noticeTone string, autoLocked bool, l uiLang) *wire.View {
+	view := &wire.View{Title: l.appTitle()}
+	if notice != "" {
+		view.Sections = append(view.Sections, noticeSection(notice, noticeTone, l))
+	} else if autoLocked {
+		view.Sections = append(view.Sections, noticeSection(
+			l.t("超过 15 分钟无操作，资料库已自动锁定。请输入主密码重新解锁。", "Vault auto-locked after 15 minutes of inactivity. Enter your master passphrase to unlock."),
+			wire.ToneCaution, l,
+		))
+	}
+	view.Sections = append(view.Sections, wire.Section{
+		Key: "passphrase-unlock-sec",
+		Footer: l.t(
+			"锁定期间助手与所有查询工具均无法读取资料；主密码无法找回，请妥善保留离线备份。",
+			"Assistant tools cannot access any data while locked. Master passphrases cannot be recovered; keep an offline backup.",
+		),
+		Items: []wire.Component{
+			{
+				Type:     wire.ComponentHeader,
+				Key:      "unlock-header",
+				Title:    l.t("个人资料库已锁定（Argon2id 主密码保护）", "Personal Vault locked (Argon2id passphrase)"),
+				Subtitle: l.t("本地 AES-256-GCM 加密 · 15 分钟无操作自动锁定", "Local AES-256-GCM encryption · 15-minute idle auto-lock"),
+				Badges: []wire.Badge{
+					{Text: l.t("已锁定", "Locked"), Tone: wire.ToneCaution},
+					{Text: l.t("仅本地解密", "Local only"), Tone: wire.ToneNeutral},
+				},
+			},
+			{
+				Type:  wire.ComponentText,
+				Style: wire.TextStyleBody,
+				Key:   "unlock-desc",
+				Text: l.t(
+					"输入主密码解锁本地加密文件 vault.pv。主密码仅在本机内存参与密钥派生，不回显、不落盘、不会上传云端。",
+					"Enter your master passphrase to unlock local encrypted vault.pv. Your passphrase is used only in local memory and is never echoed, saved, or uploaded.",
+				),
+			},
+			{
+				Type:        wire.ComponentField,
+				Key:         "unlock-passphrase",
+				Name:        "passphrase",
+				Label:       l.t("主密码", "Master passphrase"),
+				Kind:        wire.FieldKindSecret,
+				Placeholder: l.t("输入主密码（至少 8 位）", "Enter master passphrase (8+ chars)"),
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "unlock-submit",
+				Title:  l.t("解锁", "Unlock"),
+				Action: &wire.Action{ID: "unlock", Submit: true},
+			},
+		},
+	})
+	return view
 }
 
 func renderBlockedView(open openResult, l uiLang) *wire.View {
@@ -413,7 +682,8 @@ func renderBlockedView(open openResult, l uiLang) *wire.View {
 	}
 }
 
-func (app *vaultApp) renderState(svc *vault.Service, request *ext.UIRequest, st pageState, l uiLang) *wire.View {
+func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pageState, l uiLang) *wire.View {
+	svc := open.service
 	owner, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
 	if err != nil {
 		return renderBlockedView(openResult{status: classifyStoreError(err), vaultExists: true}, l)
@@ -421,6 +691,9 @@ func (app *vaultApp) renderState(svc *vault.Service, request *ext.UIRequest, st 
 
 	var view *wire.View
 	switch st.Screen {
+	case screenSecurity:
+		st.Version = owner.Version
+		view = app.renderSecurityView(open, owner, &st, l)
 	case screenProfile:
 		if p, ok := findProfile(owner.Profiles, st.ID); ok {
 			st.Version = owner.Version
@@ -460,14 +733,16 @@ func (app *vaultApp) renderState(svc *vault.Service, request *ext.UIRequest, st 
 		st.Screen = screenHome
 		st.Reveal = false
 		st.Version = owner.Version
-		view = renderHomeView(svc, owner, &st, l)
+		view = app.renderHomeView(open, owner, &st, l)
 	}
 	st.clean()
 	view.State = ext.EncodeState(st)
 	return view
 }
 
-func renderHomeView(svc *vault.Service, owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
+func (app *vaultApp) renderHomeView(open openResult, owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
+	svc := open.service
+	passphraseMode := open.store != nil && open.store.KeyMode() == store.KeyModePassphrase
 	view := &wire.View{
 		Title: l.appTitle(),
 		Search: &wire.Search{
@@ -475,7 +750,8 @@ func renderHomeView(svc *vault.Service, owner vault.OwnerState, st *pageState, l
 			Value:       st.Query,
 			Action:      wire.Action{ID: "search"},
 		},
-		Tabs: homeTabs(owner, st.Tab, l),
+		Filter: homeFilter(owner, st.Tab, l),
+		Tabs:   homeTabs(owner, st.Tab, l),
 	}
 
 	if st.Notice != "" {
@@ -488,37 +764,56 @@ func renderHomeView(svc *vault.Service, owner vault.OwnerState, st *pageState, l
 
 	// First-use clean welcome when the vault has no records and no profiles yet.
 	if len(owner.Profiles) == 0 && len(owner.Records) == 0 {
-		view.Sections = append(view.Sections, wire.Section{
-			Key: "home-empty",
-			Items: []wire.Component{
-				{
-					Type:     wire.ComponentHeader,
-					Key:      "empty-header",
-					Title:    l.appTitle(),
-					Subtitle: l.t("本地加密管理收件、联系、地址与开票资料，默认掩码防肩窥", "Locally encrypted addresses, contacts and invoices, masked by default"),
-					Badges: []wire.Badge{
-						{Text: l.t("AES-256-GCM 已解锁", "Encrypted · Ready"), Tone: wire.TonePositive},
-						{Text: l.t("默认从严密级", "Conservative L1–L3"), Tone: wire.ToneNeutral},
-					},
-				},
-				{
-					Type:   wire.ComponentEmpty,
-					Key:    "empty-cta",
-					Icon:   wire.NavIconLock,
-					Title:  l.t("资料库还是空的", "Your vault is empty"),
-					Detail: l.t("先添加一条姓名、手机、地址或开票记录，再组合成「公司收件」「家里收货」等常用场景，3 秒完成复制填表。", "Add your first identity, contact, address, or invoice record, then combine them into pinned scenarios for 3-second form filling."),
-					Button: &wire.EmptyButton{
-						Title:  l.t("新建第一条记录", "Add first record"),
-						Action: wire.Action{ID: "nav:record_new"},
-					},
-				},
-				{
-					Type:   wire.ComponentButton,
-					Key:    "empty-subjects",
-					Title:  l.t("主体管理（人物 / 组织）", "Manage subjects"),
-					Action: &wire.Action{ID: "nav:subjects"},
+		modeBadge := wire.Badge{Text: l.t("AES-256-GCM 已解锁", "Encrypted · Ready"), Tone: wire.TonePositive}
+		if passphraseMode {
+			modeBadge = wire.Badge{Text: l.t("Argon2id 主密码已解锁", "Passphrase · Unlocked"), Tone: wire.TonePositive}
+		}
+		emptyItems := []wire.Component{
+			{
+				Type:     wire.ComponentHeader,
+				Key:      "empty-header",
+				Title:    l.appTitle(),
+				Subtitle: l.t("本地加密管理收件、银行卡、证件、开票与紧急资料，默认掩码防肩窥", "Locally encrypted addresses, bank cards, documents, invoices and health info, masked by default"),
+				Badges: []wire.Badge{
+					modeBadge,
+					{Text: l.t("默认从严密级", "Conservative L1–L3"), Tone: wire.ToneNeutral},
 				},
 			},
+			{
+				Type:   wire.ComponentEmpty,
+				Key:    "empty-cta",
+				Icon:   wire.NavIconLock,
+				Title:  l.t("资料库还是空的", "Your vault is empty"),
+				Detail: l.t("先添加一条姓名、手机、地址、银行卡或证件记录，再组合成常用场景，3 秒完成复制填表。", "Add your first identity, contact, address, bank card, or document record, then combine them into pinned profiles for 3-second form filling."),
+				Button: &wire.EmptyButton{
+					Title:  l.t("新建第一条记录", "Add first record"),
+					Action: wire.Action{ID: "nav:record_new"},
+				},
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "empty-subjects",
+				Title:  l.t("主体管理（人物 / 组织）", "Manage subjects"),
+				Action: &wire.Action{ID: "nav:subjects"},
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "empty-security",
+				Title:  l.t("安全与密钥设置", "Security & key settings"),
+				Action: &wire.Action{ID: "nav:security"},
+			},
+		}
+		if passphraseMode {
+			emptyItems = append(emptyItems, wire.Component{
+				Type:   wire.ComponentButton,
+				Key:    "empty-lock-now",
+				Title:  l.t("立即锁定", "Lock now"),
+				Action: &wire.Action{ID: "lock_now"},
+			})
+		}
+		view.Sections = append(view.Sections, wire.Section{
+			Key:   "home-empty",
+			Items: emptyItems,
 		})
 		return view
 	}
@@ -548,33 +843,43 @@ func renderHomeView(svc *vault.Service, owner vault.OwnerState, st *pageState, l
 		view.Sections = append(view.Sections, sec)
 		return view
 
-	case "identity", "contact", "address", "invoice":
-		filtered := filterRecordsByTemplate(owner.Records, st.Tab)
-		items := recordRows(filtered, "open_record", l)
-		if len(items) == 0 {
-			items = []wire.Component{{
-				Type:   wire.ComponentEmpty,
-				Key:    "empty-cat-" + st.Tab,
-				Icon:   l.templateIcon(st.Tab),
-				Title:  l.t("暂无"+l.templateName(st.Tab)+"记录", "No "+l.templateName(st.Tab)+" records"),
-				Detail: l.t("点击下方按钮添加一条记录，默认采用偏安全密级保护。", "Add a record below with conservative default sensitivity."),
-				Button: &wire.EmptyButton{Title: l.t("新建"+l.templateName(st.Tab), "Add "+l.templateShort(st.Tab)), Action: wire.Action{ID: "nav:record_new:" + st.Tab}},
-			}}
+	case tabAll:
+		// Handled below.
+
+	default:
+		if _, ok := findTemplate(st.Tab); ok {
+			filtered := filterRecordsByTemplate(owner.Records, st.Tab)
+			items := recordRows(filtered, "open_record", l)
+			if len(items) == 0 {
+				items = []wire.Component{{
+					Type:   wire.ComponentEmpty,
+					Key:    "empty-cat-" + st.Tab,
+					Icon:   l.templateIcon(st.Tab),
+					Title:  l.t("暂无"+l.templateName(st.Tab)+"记录", "No "+l.templateName(st.Tab)+" records"),
+					Detail: l.t("点击下方按钮添加一条记录，默认采用偏安全密级保护。", "Add a record below with conservative default sensitivity."),
+					Button: &wire.EmptyButton{Title: l.t("新建"+l.templateName(st.Tab), "Add "+l.templateShort(st.Tab)), Action: wire.Action{ID: "nav:record_new:" + st.Tab}},
+				}}
+			}
+			sec := wire.Section{
+				Key:   "tab-rec-" + st.Tab,
+				Title: l.templateName(st.Tab),
+				Icon:  l.templateIcon(st.Tab),
+				Items: items,
+			}
+			if len(filtered) > 0 {
+				sec.Link = &wire.SectionLink{Title: l.t("新建", "Add"), Action: wire.Action{ID: "nav:record_new:" + st.Tab}}
+			}
+			view.Sections = append(view.Sections, sec)
+			return view
 		}
-		sec := wire.Section{
-			Key:   "tab-rec-" + st.Tab,
-			Title: l.templateName(st.Tab),
-			Icon:  l.templateIcon(st.Tab),
-			Items: items,
-		}
-		if len(filtered) > 0 {
-			sec.Link = &wire.SectionLink{Title: l.t("新建", "Add"), Action: wire.Action{ID: "nav:record_new:" + st.Tab}}
-		}
-		view.Sections = append(view.Sections, sec)
-		return view
 	}
 
 	// Default tab: "all"
+	// 0. Non-sensitive document expiry alerts banner right at the top when any document is expired or expiring within 90 days.
+	if alerts, err := svc.ExpiryAlerts(app.currentTime(), expiryAlertWindowDays); err == nil && len(alerts) > 0 {
+		view.Sections = append(view.Sections, expiryAlertsSection(alerts, l))
+	}
+
 	// 1. Pinned high-frequency area right on the first screen.
 	var pinnedItems []wire.Component
 	var unpinnedProfiles []vault.ProfileInfo
@@ -640,8 +945,23 @@ func renderHomeView(svc *vault.Service, owner vault.OwnerState, st *pageState, l
 		})
 	}
 
-	// 4. Compact quick management bar (ensuring unique action IDs with sections above).
+	// 4. Compact quick management & security bar (ensuring unique action IDs with sections above).
+	secBadge := wire.Badge{Text: l.t("免密", "Vault key"), Tone: wire.ToneNeutral}
+	secSub := l.t("免密模式（vault_key）· 可升级主密码保护", "Key mode (vault_key) · Upgrade to passphrase")
+	if passphraseMode {
+		secBadge = wire.Badge{Text: l.t("主密码", "Passphrase"), Tone: wire.TonePositive}
+		secSub = l.t("Argon2id 主密码保护 · 15 分钟无操作自动锁定", "Argon2id passphrase · 15m idle auto-lock")
+	}
 	manageItems := []wire.Component{
+		{
+			Type:     wire.ComponentRow,
+			Key:      "manage-security",
+			Icon:     wire.NavIconShield,
+			Title:    l.t("安全与密钥设置", "Security & key settings"),
+			Subtitle: secSub,
+			Badge:    &secBadge,
+			Action:   &wire.Action{ID: "nav:security"},
+		},
 		{
 			Type:   wire.ComponentRow,
 			Key:    "manage-subjects",
@@ -650,6 +970,14 @@ func renderHomeView(svc *vault.Service, owner vault.OwnerState, st *pageState, l
 			Value:  strconv.Itoa(len(owner.Subjects)),
 			Action: &wire.Action{ID: "nav:subjects"},
 		},
+	}
+	if passphraseMode {
+		manageItems = append(manageItems, wire.Component{
+			Type:   wire.ComponentButton,
+			Key:    "manage-lock-now",
+			Title:  l.t("立即锁定资料库", "Lock vault now"),
+			Action: &wire.Action{ID: "lock_now"},
+		})
 	}
 	if len(unpinnedRecords) == 0 {
 		manageItems = append(manageItems, wire.Component{
@@ -669,11 +997,501 @@ func renderHomeView(svc *vault.Service, owner vault.OwnerState, st *pageState, l
 	}
 	view.Sections = append(view.Sections, wire.Section{
 		Key:   "home-manage",
-		Title: l.t("管理", "Manage"),
+		Title: l.t("管理与安全", "Manage & security"),
 		Icon:  wire.NavIconSettings,
 		Items: manageItems,
 	})
 	return view
+}
+
+func expiryAlertBadge(alert vault.ExpiryAlert, l uiLang) wire.Badge {
+	switch {
+	case alert.DaysLeft < 0:
+		days := -alert.DaysLeft
+		return wire.Badge{
+			Text: l.t(fmt.Sprintf("已过期 %d 天", days), fmt.Sprintf("Expired %dd ago", days)),
+			Tone: wire.ToneDanger,
+		}
+	case alert.DaysLeft == 0:
+		return wire.Badge{
+			Text: l.t("今天到期", "Expires today"),
+			Tone: wire.ToneDanger,
+		}
+	default:
+		return wire.Badge{
+			Text: l.t(fmt.Sprintf("剩余 %d 天", alert.DaysLeft), fmt.Sprintf("%dd left", alert.DaysLeft)),
+			Tone: wire.ToneCaution,
+		}
+	}
+}
+
+// expiryAlertsSection renders a compact, non-sensitive document expiry banner.
+// It uses only ExpiryAlert metadata (doc_type, expiry_date, days_left) and never displays doc_number or any L3 value.
+func expiryAlertsSection(alerts []vault.ExpiryAlert, l uiLang) wire.Section {
+	hasExpired := false
+	items := make([]wire.Component, 0, len(alerts))
+	for _, a := range alerts {
+		badge := expiryAlertBadge(a, l)
+		title := strings.TrimSpace(a.DocType)
+		if title == "" {
+			title = l.t("个人证件", "Personal Document")
+		}
+		icon := wire.NavIconCalendar
+		iconColor := "amber"
+		if a.DaysLeft <= 0 {
+			hasExpired = true
+			icon = wire.NavIconWarning
+			iconColor = "red"
+		} else if a.DaysLeft <= 30 {
+			icon = wire.NavIconWarning
+			iconColor = "amber"
+		}
+		items = append(items, wire.Component{
+			Type:      wire.ComponentRow,
+			Key:       "expiry-alert-" + a.RecordID,
+			Icon:      icon,
+			IconColor: iconColor,
+			Title:     title,
+			Subtitle:  l.t("到期日期：", "Expires: ") + a.ExpiryDate,
+			Badge:     &badge,
+			Action:    &wire.Action{ID: "open_expiry_record:" + a.RecordID},
+		})
+	}
+	secColor := "amber"
+	if hasExpired {
+		secColor = "red"
+	}
+	return wire.Section{
+		Key:       "home-expiry-alerts",
+		Title:     l.t(fmt.Sprintf("证件到期提醒（%d）", len(alerts)), fmt.Sprintf("Document expiry alerts (%d)", len(alerts))),
+		Icon:      wire.NavIconWarning,
+		IconColor: secColor,
+		Footer:    l.t("点击证件进入详情页核对或更新；提醒卡片绝不展示证件号等 L3 敏感信息。", "Tap a document to view or update details; document numbers and L3 fields are never displayed here."),
+		Items:     items,
+	}
+}
+
+func (app *vaultApp) renderSecurityView(open openResult, owner vault.OwnerState, st *pageState, l uiLang) *wire.View {
+	passphraseMode := open.store != nil && open.store.KeyMode() == store.KeyModePassphrase
+	keySt := app.configuredKeyStatus()
+
+	view := &wire.View{Title: l.t("安全与密钥设置", "Security & key settings")}
+	if st.Notice != "" {
+		view.Sections = append(view.Sections, noticeSection(st.Notice, st.NoticeTone, l))
+	}
+
+	// Section 1: Current protection status + immediate lock when in passphrase mode.
+	var statusItems []wire.Component
+	var statusFooter string
+	if passphraseMode {
+		statusItems = append(statusItems,
+			wire.Component{
+				Type:     wire.ComponentHeader,
+				Key:      "sec-header",
+				Title:    l.t("Argon2id 主密码保护已启用", "Argon2id master passphrase enabled"),
+				Subtitle: l.t("主密码仅在本机内存派生密钥；每次解锁后 15 分钟无操作将自动重新锁定", "Derived locally in memory via Argon2id; auto-locks after 15 minutes of inactivity"),
+				Badges: []wire.Badge{
+					{Text: l.t("Argon2id 主密码", "Argon2id Passphrase"), Tone: wire.TonePositive},
+					{Text: l.t("15 分钟自动锁定", "15m auto-lock"), Tone: wire.ToneNeutral},
+				},
+				Facts: []wire.Fact{
+					{Label: l.t("当前保护模式", "Protection mode"), Value: l.t("Argon2id 主密码（已解锁）", "Argon2id passphrase (unlocked)")},
+					{Label: l.t("空闲自动锁定", "Idle auto-lock"), Value: l.t("15 分钟无操作自动锁定", "15 minutes idle")},
+					{Label: l.t("资料库版本", "Vault version"), Value: strconv.FormatUint(owner.Version, 10)},
+				},
+			},
+			wire.Component{
+				Type:   wire.ComponentButton,
+				Key:    "sec-lock-now",
+				Title:  l.t("立即锁定", "Lock now"),
+				Action: &wire.Action{ID: "lock_now"},
+			},
+		)
+		statusFooter = l.t(
+			"锁定后将立即清除内存密钥，所有页面与助手工具均无法读取资料，直至重新输入主密码。",
+			"Locking clears the in-memory derived key immediately; pages and assistant tools cannot read data until unlocked again.",
+		)
+	} else {
+		statusItems = append(statusItems, wire.Component{
+			Type:     wire.ComponentHeader,
+			Key:      "sec-header",
+			Title:    l.t("当前为免密模式（vault_key）", "Key mode active (vault_key)"),
+			Subtitle: l.t("由扩展设置中的 32 字节随机密钥解封本地数据密钥（DEK），适合高频日常使用", "Unlocked by the 32-byte random vault_key in extension settings for frictionless daily use"),
+			Badges: []wire.Badge{
+				{Text: l.t("免密模式", "Vault key"), Tone: wire.ToneNeutral},
+				{Text: l.t("可升级主密码", "Passphrase optional"), Tone: wire.ToneCaution},
+			},
+			Facts: []wire.Fact{
+				{Label: l.t("当前保护模式", "Protection mode"), Value: l.t("免密模式（vault_key）", "Key mode (vault_key)")},
+				{Label: l.t("自动锁定", "Auto-lock"), Value: l.t("启用主密码后开启（15 分钟）", "Active after enabling passphrase (15m)")},
+				{Label: l.t("资料库版本", "Vault version"), Value: strconv.FormatUint(owner.Version, 10)},
+			},
+		})
+	}
+	view.Sections = append(view.Sections, wire.Section{
+		Key:    "sec-status",
+		Link:   &wire.SectionLink{Title: l.t("返回首页", "Back"), Action: wire.Action{ID: "back:home"}},
+		Footer: statusFooter,
+		Items:  statusItems,
+	})
+
+	if !passphraseMode {
+		// Enable master passphrase section
+		if owner.Version == 0 {
+			view.Sections = append(view.Sections, wire.Section{
+				Key:   "sec-enable",
+				Title: l.t("启用主密码保护", "Enable master passphrase"),
+				Icon:  wire.NavIconLock,
+				Items: []wire.Component{
+					{
+						Type:  wire.ComponentText,
+						Style: wire.TextStyleBody,
+						Key:   "sec-enable-empty",
+						Text: l.t(
+							"资料库尚未写入加密文件 vault.pv。请先在首页新建第一条记录或主体，再返回此处启用主密码保护。",
+							"No encrypted vault.pv file exists yet. Create your first record or subject on the home screen before enabling a master passphrase.",
+						),
+					},
+					{
+						Type:   wire.ComponentButton,
+						Key:    "sec-create-first",
+						Title:  l.t("去新建第一条记录", "Create first record"),
+						Action: &wire.Action{ID: "nav:record_new"},
+					},
+				},
+			})
+			return view
+		}
+
+		warnBadge := wire.Badge{Text: l.t("不可逆警示", "Important"), Tone: wire.ToneDanger}
+		view.Sections = append(view.Sections, wire.Section{
+			Key:   "sec-enable",
+			Title: l.t("启用主密码保护", "Enable master passphrase"),
+			Icon:  wire.NavIconLock,
+			Footer: l.t(
+				"主密码至少 8 位且不会回显、不会上传；启用后每次重启或空闲 15 分钟需重新输入主密码解锁。",
+				"Passphrase must be at least 8 characters and is never echoed or uploaded; the vault locks on restart and after 15 minutes idle.",
+			),
+			Items: []wire.Component{
+				{
+					Type:      wire.ComponentRow,
+					Key:       "sec-enable-warn",
+					Icon:      wire.NavIconWarning,
+					IconColor: "red",
+					Title:     l.t("启用前必读安全警示", "Read carefully before enabling"),
+					Subtitle: l.t(
+						"启用主密码将轮换全新数据密钥并重新加密全库；历史托管密钥将永久失效；主密码无法找回，请确保已有离线备份。",
+						"Enabling a master passphrase rotates a fresh data key (DEK) and re-encrypts the vault; previous vault_key secrets will permanently stop working; a forgotten passphrase cannot be recovered, so keep an offline backup.",
+					),
+					Badge: &warnBadge,
+				},
+				{
+					Type:        wire.ComponentField,
+					Key:         "sec-new-pass",
+					Name:        "new_passphrase",
+					Label:       l.t("新主密码（至少 8 位）", "New master passphrase (8+ chars)"),
+					Kind:        wire.FieldKindSecret,
+					Placeholder: l.t("输入至少 8 位主密码", "At least 8 non-blank characters"),
+				},
+				{
+					Type:        wire.ComponentField,
+					Key:         "sec-confirm-pass",
+					Name:        "confirm_passphrase",
+					Label:       l.t("确认新主密码", "Confirm new passphrase"),
+					Kind:        wire.FieldKindSecret,
+					Placeholder: l.t("再次输入新主密码", "Re-enter new passphrase"),
+				},
+				{
+					Type:  wire.ComponentField,
+					Key:   "sec-ack-rotate",
+					Name:  "ack_rotate",
+					Label: l.t("我已知晓：将轮换数据密钥、历史托管密钥永久失效、主密码无法找回且已做好离线备份", "I understand: DEK will rotate, old vault_key will stop working, passphrase cannot be recovered, and I have an offline backup"),
+					Kind:  wire.FieldKindToggle,
+					Value: "false",
+				},
+				{
+					Type:  wire.ComponentButton,
+					Key:   "sec-enable-btn",
+					Title: l.t("启用主密码并轮换密钥", "Enable passphrase & rotate DEK"),
+					Action: &wire.Action{
+						ID:     "enable_passphrase",
+						Submit: true,
+						Confirm: l.t(
+							"确认启用主密码？系统将生成全新数据密钥并重新加密全库，历史托管密钥将永久失效，且主密码无法找回。",
+							"Enable master passphrase now? A fresh DEK will re-encrypt the entire vault, old vault_key secrets will permanently stop working, and forgotten passphrases cannot be recovered.",
+						),
+					},
+				},
+			},
+		})
+		return view
+	}
+
+	// Passphrase mode: Section 2 (Change passphrase) + Section 3 (Disable passphrase).
+	view.Sections = append(view.Sections, wire.Section{
+		Key:   "sec-change",
+		Title: l.t("修改主密码", "Change master passphrase"),
+		Icon:  wire.NavIconEdit,
+		Footer: l.t(
+			"修改主密码会同步轮换全新数据密钥并重新加密全库，旧主密码将立即失效。",
+			"Changing your passphrase also rotates a brand-new DEK and re-encrypts the vault; your previous passphrase stops working immediately.",
+		),
+		Items: []wire.Component{
+			{
+				Type:        wire.ComponentField,
+				Key:         "sec-chg-cur",
+				Name:        "change_current_passphrase",
+				Label:       l.t("当前主密码", "Current master passphrase"),
+				Kind:        wire.FieldKindSecret,
+				Placeholder: l.t("输入当前主密码", "Enter current passphrase"),
+			},
+			{
+				Type:        wire.ComponentField,
+				Key:         "sec-chg-new",
+				Name:        "change_new_passphrase",
+				Label:       l.t("新主密码（至少 8 位）", "New master passphrase (8+ chars)"),
+				Kind:        wire.FieldKindSecret,
+				Placeholder: l.t("输入至少 8 位新主密码", "At least 8 non-blank characters"),
+			},
+			{
+				Type:        wire.ComponentField,
+				Key:         "sec-chg-confirm",
+				Name:        "change_confirm_passphrase",
+				Label:       l.t("确认新主密码", "Confirm new passphrase"),
+				Kind:        wire.FieldKindSecret,
+				Placeholder: l.t("再次输入新主密码", "Re-enter new passphrase"),
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "sec-chg-btn",
+				Title:  l.t("更新主密码", "Update passphrase"),
+				Action: &wire.Action{ID: "change_passphrase", Submit: true},
+			},
+		},
+	})
+
+	if keySt != keyReady {
+		noKeyBadge := wire.Badge{Text: l.t("需先配置 vault_key", "vault_key required"), Tone: wire.ToneCaution}
+		view.Sections = append(view.Sections, wire.Section{
+			Key:   "sec-disable",
+			Title: l.t("关闭主密码并切回免密模式", "Disable passphrase (switch to key mode)"),
+			Icon:  wire.NavIconUnlock,
+			Items: []wire.Component{{
+				Type:      wire.ComponentRow,
+				Key:       "sec-dis-nokey",
+				Icon:      wire.NavIconWarning,
+				IconColor: "amber",
+				Title:     l.t("尚未配置有效的 vault_key", "Valid vault_key not configured"),
+				Subtitle: l.t(
+					"切回免密模式需要先在「设置 › 扩展 › 个人资料库」中配置有效的 64 位十六进制 vault_key，配置完成后再返回此处关闭主密码。",
+					"Configure a valid 64-character hexadecimal vault_key in Settings › Extensions › Personal Vault before disabling the master passphrase.",
+				),
+				Badge: &noKeyBadge,
+			}},
+		})
+		return view
+	}
+
+	disBadge := wire.Badge{Text: l.t("切回免密", "Key mode"), Tone: wire.ToneCaution}
+	view.Sections = append(view.Sections, wire.Section{
+		Key:   "sec-disable",
+		Title: l.t("关闭主密码并切回免密模式", "Disable passphrase (switch to key mode)"),
+		Icon:  wire.NavIconUnlock,
+		Footer: l.t(
+			"切回免密模式将轮换数据密钥并改用扩展设置中的 vault_key 加密；15 分钟自动锁定将停止。",
+			"Switching to key mode rotates the DEK and wraps it with your configured vault_key; 15-minute idle auto-lock will stop.",
+		),
+		Items: []wire.Component{
+			{
+				Type:      wire.ComponentRow,
+				Key:       "sec-dis-warn",
+				Icon:      wire.NavIconWarning,
+				IconColor: "amber",
+				Title:     l.t("将改由扩展设置中的 vault_key 自动解锁", "Will unlock automatically using vault_key"),
+				Subtitle: l.t(
+					"关闭主密码后，资料库将用全新的数据密钥重加密并由当前 vault_key 托管，不再需要输入主密码。",
+					"Disabling the passphrase re-encrypts the vault with a new DEK wrapped by your configured vault_key.",
+				),
+				Badge: &disBadge,
+			},
+			{
+				Type:        wire.ComponentField,
+				Key:         "sec-dis-cur",
+				Name:        "disable_current_passphrase",
+				Label:       l.t("当前主密码", "Current master passphrase"),
+				Kind:        wire.FieldKindSecret,
+				Placeholder: l.t("输入当前主密码以确认身份", "Enter current passphrase to verify"),
+			},
+			{
+				Type:  wire.ComponentField,
+				Key:   "sec-ack-disable",
+				Name:  "ack_disable",
+				Label: l.t("确认关闭主密码并切回 vault_key 免密模式", "Confirm disabling passphrase and switching to vault_key mode"),
+				Kind:  wire.FieldKindToggle,
+				Value: "false",
+			},
+			{
+				Type:  wire.ComponentButton,
+				Key:   "sec-dis-btn",
+				Title: l.t("关闭主密码并切回免密模式", "Disable passphrase"),
+				Role:  wire.ButtonRoleDestructive,
+				Action: &wire.Action{
+					ID:     "disable_passphrase",
+					Submit: true,
+					Confirm: l.t(
+						"确定关闭主密码并切回免密模式？全库将轮换全新数据密钥并改用当前 vault_key 保护。",
+						"Disable master passphrase and switch back to vault_key mode? The vault will re-encrypt with a fresh DEK.",
+					),
+				},
+			},
+		},
+	})
+	return view
+}
+
+func validPassphraseInput(pass string) bool {
+	return len(pass) <= 1024 && utf8.RuneCountInString(pass) >= 8 && strings.TrimSpace(pass) != ""
+}
+
+func (app *vaultApp) handleEnablePassphrase(request *ext.UIRequest, st *pageState, l uiLang) string {
+	if request.Values["ack_rotate"] != "true" {
+		st.Notice = l.t(
+			"请先勾选确认选项，知晓启用主密码将轮换数据密钥、历史托管密钥永久失效且主密码无法找回。",
+			"Please check the acknowledgement toggle confirming DEK rotation, invalidation of old vault_key secrets, and that forgotten passphrases cannot be recovered.",
+		)
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	newPass := request.Values["new_passphrase"]
+	confirmPass := request.Values["confirm_passphrase"]
+	if !validPassphraseInput(newPass) {
+		st.Notice = l.t(
+			"主密码至少需要 8 个非空字符（且不超过 1024 字节），请重新输入。",
+			"Master passphrase must be at least 8 non-blank characters (and at most 1024 bytes).",
+		)
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	if newPass != confirmPass {
+		st.Notice = l.t("两次输入的新主密码不一致，请核对后重试。", "New passphrase and confirmation do not match.")
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	if err := app.enablePassphrase(newPass); err != nil {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			st.Notice = l.t("请先创建至少一条记录或主体以初始化 vault.pv，再启用主密码。", "Create at least one record or subject to initialize vault.pv before enabling a passphrase.")
+			st.NoticeTone = wire.ToneCaution
+		case errors.Is(err, store.ErrInvalidPassphrase):
+			st.Notice = l.t("主密码不符合安全要求（至少 8 个非空字符）。", "Passphrase does not meet requirements (at least 8 non-blank characters).")
+			st.NoticeTone = wire.ToneCaution
+		case errors.Is(err, store.ErrKeyMode):
+			st.Notice = l.t("当前已处于主密码模式，无需重复启用。", "Master passphrase mode is already enabled.")
+			st.NoticeTone = wire.ToneCaution
+		default:
+			st.Notice = l.t("启用主密码失败，现有资料库未被覆盖，请稍后重试。", "Could not enable master passphrase. Existing vault was preserved.")
+			st.NoticeTone = wire.ToneDanger
+		}
+		return ""
+	}
+	st.Notice = l.t(
+		"主密码已启用：已生成全新数据密钥并重新加密全库，历史托管密钥已永久失效，15 分钟无操作将自动锁定。",
+		"Master passphrase enabled: vault re-encrypted with a fresh DEK, old vault_key secrets invalidated, and 15-minute auto-lock is active.",
+	)
+	st.NoticeTone = wire.TonePositive
+	return l.t("主密码已启用", "Passphrase enabled")
+}
+
+func (app *vaultApp) handleChangePassphrase(request *ext.UIRequest, st *pageState, l uiLang) string {
+	curPass := request.Values["change_current_passphrase"]
+	newPass := request.Values["change_new_passphrase"]
+	confirmPass := request.Values["change_confirm_passphrase"]
+	if strings.TrimSpace(curPass) == "" {
+		st.Notice = l.t("请输入当前主密码。", "Enter your current master passphrase.")
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	if !validPassphraseInput(newPass) {
+		st.Notice = l.t(
+			"新主密码至少需要 8 个非空字符（且不超过 1024 字节），请重新输入。",
+			"New passphrase must be at least 8 non-blank characters (and at most 1024 bytes).",
+		)
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	if newPass != confirmPass {
+		st.Notice = l.t("两次输入的新主密码不一致，请核对后重试。", "New passphrase and confirmation do not match.")
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	if err := app.changePassphrase(curPass, newPass); err != nil {
+		switch {
+		case errors.Is(err, store.ErrInvalidKey):
+			st.Notice = l.t("当前主密码不正确，未修改资料库。", "Current passphrase is incorrect. No changes were made.")
+			st.NoticeTone = wire.ToneDanger
+		case errors.Is(err, store.ErrInvalidPassphrase):
+			st.Notice = l.t("新主密码不符合安全要求（至少 8 个非空字符）。", "New passphrase does not meet requirements (at least 8 non-blank characters).")
+			st.NoticeTone = wire.ToneCaution
+		default:
+			st.Notice = l.t("修改主密码失败，原主密码仍有效，请稍后重试。", "Could not change passphrase. Your existing passphrase remains active.")
+			st.NoticeTone = wire.ToneDanger
+		}
+		return ""
+	}
+	st.Notice = l.t(
+		"主密码已更新，全库已使用全新数据密钥（DEK）重新加密。",
+		"Master passphrase updated and vault re-encrypted with a fresh DEK.",
+	)
+	st.NoticeTone = wire.TonePositive
+	return l.t("主密码已更新", "Passphrase updated")
+}
+
+func (app *vaultApp) handleDisablePassphrase(request *ext.UIRequest, st *pageState, l uiLang) string {
+	if app.configuredKeyStatus() != keyReady {
+		st.Notice = l.t(
+			"未检测到有效的 64 位十六进制 vault_key。请先在「设置 › 扩展 › 个人资料库」中配置有效的 vault_key 后再关闭主密码。",
+			"No valid 64-character hexadecimal vault_key is configured. Configure vault_key in Settings › Extensions › Personal Vault first.",
+		)
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	if request.Values["ack_disable"] != "true" {
+		st.Notice = l.t(
+			"请先勾选确认关闭主密码并切回免密模式。",
+			"Please check the confirmation toggle before disabling the master passphrase.",
+		)
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	curPass := request.Values["disable_current_passphrase"]
+	if strings.TrimSpace(curPass) == "" {
+		st.Notice = l.t("请输入当前主密码以确认关闭。", "Enter your current master passphrase to confirm.")
+		st.NoticeTone = wire.ToneCaution
+		return ""
+	}
+	if err := app.disablePassphrase(curPass); err != nil {
+		switch {
+		case errors.Is(err, errVaultKeyNotConfigured), errors.Is(err, store.ErrMissingKey):
+			st.Notice = l.t(
+				"未检测到有效的 64 位十六进制 vault_key，请先在扩展设置中配置。",
+				"Configure a valid 64-character hexadecimal vault_key in extension settings first.",
+			)
+			st.NoticeTone = wire.ToneCaution
+		case errors.Is(err, store.ErrInvalidKey):
+			st.Notice = l.t("当前主密码不正确，主密码保护仍保持开启。", "Current passphrase is incorrect. Passphrase protection remains enabled.")
+			st.NoticeTone = wire.ToneDanger
+		default:
+			st.Notice = l.t("关闭主密码失败，原加密方式未变更，请稍后重试。", "Could not disable passphrase. Existing protection remains active.")
+			st.NoticeTone = wire.ToneDanger
+		}
+		return ""
+	}
+	st.Notice = l.t(
+		"已关闭主密码并轮换全新数据密钥，资料库已切回 vault_key 免密模式。",
+		"Master passphrase disabled and DEK rotated. The vault is back in vault_key mode.",
+	)
+	st.NoticeTone = wire.TonePositive
+	return l.t("已切回免密模式", "Switched to key mode")
 }
 
 func renderSearchResults(svc *vault.Service, owner vault.OwnerState, view *wire.View, st *pageState, l uiLang) *wire.View {
@@ -763,6 +1581,7 @@ func homeTabs(owner vault.OwnerState, active string, l uiLang) *wire.Tabs {
 	for _, r := range owner.Records {
 		counts[r.TemplateID]++
 	}
+	// Tabs allows at most 8 items in wire schema; show high-frequency tabs here and all 10 templates in Filter.
 	tabs := []wire.Tab{
 		{Value: tabAll, Title: l.t("全部", "All"), Badge: countBadge(len(owner.Profiles) + len(owner.Records))},
 		{Value: tabProfiles, Title: l.t("场景", "Profiles"), Badge: countBadge(len(owner.Profiles))},
@@ -770,6 +1589,8 @@ func homeTabs(owner vault.OwnerState, active string, l uiLang) *wire.Tabs {
 		{Value: "contact", Title: l.templateShort("contact"), Badge: countBadge(counts["contact"])},
 		{Value: "address", Title: l.templateShort("address"), Badge: countBadge(counts["address"])},
 		{Value: "invoice", Title: l.templateShort("invoice"), Badge: countBadge(counts["invoice"])},
+		{Value: "bank_card", Title: l.templateShort("bank_card"), Badge: countBadge(counts["bank_card"])},
+		{Value: "document", Title: l.templateShort("document"), Badge: countBadge(counts["document"])},
 	}
 	valid := false
 	for _, t := range tabs {
@@ -786,6 +1607,46 @@ func homeTabs(owner vault.OwnerState, active string, l uiLang) *wire.Tabs {
 		Value:  active,
 		Items:  tabs,
 		Action: wire.Action{ID: "tab"},
+	}
+}
+
+func homeFilter(owner vault.OwnerState, active string, l uiLang) *wire.Filter {
+	counts := map[string]int{}
+	for _, r := range owner.Records {
+		counts[r.TemplateID]++
+	}
+	withCount := func(title string, n int) string {
+		if n <= 0 {
+			return title
+		}
+		return fmt.Sprintf("%s (%d)", title, n)
+	}
+	choices := []wire.Choice{
+		{Value: tabAll, Title: withCount(l.t("全部分类", "All categories"), len(owner.Profiles)+len(owner.Records))},
+		{Value: tabProfiles, Title: withCount(l.t("使用场景", "Profiles"), len(owner.Profiles))},
+	}
+	for _, tmpl := range vault.Templates() {
+		choices = append(choices, wire.Choice{
+			Value: tmpl.ID,
+			Title: withCount(l.templateName(tmpl.ID), counts[tmpl.ID]),
+		})
+	}
+	valid := false
+	for _, ch := range choices {
+		if ch.Value == active {
+			valid = true
+			break
+		}
+	}
+	if !valid {
+		active = tabAll
+	}
+	return &wire.Filter{
+		Name:    "category",
+		Title:   l.t("分类", "Category"),
+		Value:   active,
+		Choices: choices,
+		Action:  wire.Action{ID: "filter"},
 	}
 }
 
@@ -1043,6 +1904,16 @@ func (app *vaultApp) renderRecordDetail(svc *vault.Service, request *ext.UIReque
 	}
 	if r.Pinned {
 		badges = append(badges, wire.Badge{Text: l.t("已置顶", "Pinned"), Color: "amber"})
+	}
+	if r.TemplateID == "document" {
+		if alerts, err := svc.ExpiryAlerts(app.currentTime(), expiryAlertWindowDays); err == nil {
+			for _, a := range alerts {
+				if a.RecordID == r.ID {
+					badges = append(badges, expiryAlertBadge(a, l))
+					break
+				}
+			}
+		}
 	}
 
 	subParts := []string{l.templateName(r.TemplateID)}

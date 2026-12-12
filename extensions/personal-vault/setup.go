@@ -23,6 +23,7 @@ type vaultStatus int
 const (
 	vaultMissingKey vaultStatus = iota
 	vaultLockedMissingKey
+	vaultLockedPassphrase
 	vaultInvalidKey
 	vaultWrongKeyOrCorrupted
 	vaultUnsupportedFormat
@@ -52,12 +53,14 @@ func isTrustedDevice(deviceID string) bool {
 type openResult struct {
 	status      vaultStatus
 	vaultExists bool
+	store       *store.Store
 	service     *vault.Service
 }
 
 // openVault opens the encrypted vault strictly fail-closed.
 // It inspects whether vault.pv already exists before touching the filesystem, never creates or overwrites
 // ciphertext when the key is missing/invalid/wrong or the file is corrupted, and verifies snapshot integrity.
+// When vault.pv is protected by an Argon2id master passphrase, it opens in a locked state without requiring vault_key.
 func openVault(dataDir, keyHex string) openResult {
 	var vaultExists bool
 	if dataDir != "" {
@@ -65,6 +68,19 @@ func openVault(dataDir, keyHex string) openResult {
 			vaultExists = true
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return openResult{status: vaultIOError}
+		}
+	}
+	if vaultExists {
+		probe, err := store.Probe(dataDir)
+		if err != nil {
+			return openResult{status: classifyStoreError(err), vaultExists: true}
+		}
+		if probe.Exists && probe.KeyMode == store.KeyModePassphrase {
+			st, err := store.OpenLocked(dataDir)
+			if err != nil {
+				return openResult{status: classifyStoreError(err), vaultExists: true}
+			}
+			return openResult{status: vaultLockedPassphrase, vaultExists: true, store: st}
 		}
 	}
 	switch checkKey(keyHex) {
@@ -81,17 +97,24 @@ func openVault(dataDir, keyHex string) openResult {
 	}
 	st, err := store.Open(dataDir, keyHex)
 	if err != nil {
+		if errors.Is(err, store.ErrPassphraseRequired) {
+			if locked, lerr := store.OpenLocked(dataDir); lerr == nil {
+				return openResult{status: vaultLockedPassphrase, vaultExists: true, store: locked}
+			}
+		}
 		return openResult{status: classifyStoreError(err), vaultExists: vaultExists}
 	}
 	svc := vault.NewService(st)
 	if _, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI}); err != nil {
 		return openResult{status: classifyStoreError(err), vaultExists: vaultExists}
 	}
-	return openResult{status: vaultReady, vaultExists: vaultExists, service: svc}
+	return openResult{status: vaultReady, vaultExists: vaultExists, store: st, service: svc}
 }
 
 func classifyStoreError(err error) vaultStatus {
 	switch {
+	case errors.Is(err, store.ErrPassphraseRequired), errors.Is(err, store.ErrLocked):
+		return vaultLockedPassphrase
 	case errors.Is(err, store.ErrUnsupportedFormat):
 		return vaultUnsupportedFormat
 	case errors.Is(err, store.ErrInvalidKey), errors.Is(err, store.ErrCorruptedVault), errors.Is(err, vault.ErrInvalid):

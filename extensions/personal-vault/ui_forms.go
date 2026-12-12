@@ -8,11 +8,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+func isDateField(key string) bool {
+	return key == "issue_date" || key == "expiry_date" || key == "birthday"
+}
 
 const (
 	autoSelfSubjectID = "__auto_self__"
@@ -305,7 +310,7 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 			Label:       l.t("记录名称", "Record title"),
 			Kind:        wire.FieldKindText,
 			Value:       existing.Title,
-			Placeholder: l.t("例如：公司地址 / 常用手机号 / 公司开票", "e.g. Work Address / Mobile / Billing"),
+			Placeholder: l.templateTitlePlaceholder(tmpl.ID),
 		},
 		{
 			Type:        wire.ComponentField,
@@ -337,16 +342,20 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 
 	for _, spec := range tmpl.Fields {
 		kind := wire.FieldKindText
-		if spec.Type == vault.Number {
-			kind = wire.FieldKindText // keep leading zeros (e.g. postal_code, bank_account) intact
+		if isDateField(spec.Key) {
+			kind = wire.FieldKindDate
+		} else if spec.Type == vault.Number {
+			kind = wire.FieldKindText // keep leading zeros (e.g. postal_code, bank_account, card_number) intact
 		}
 		items = append(items, wire.Component{
-			Type:  wire.ComponentField,
-			Key:   "rf-f-" + spec.Key,
-			Name:  "f_" + spec.Key,
-			Label: l.fieldLabel(spec.Key, spec.Label) + " (" + l.sensitivityCode(spec.DefaultSensitivity) + ")",
-			Kind:  kind,
-			Value: existingFieldValues[spec.Key],
+			Type:        wire.ComponentField,
+			Key:         "rf-f-" + spec.Key,
+			Name:        "f_" + spec.Key,
+			Label:       l.fieldLabel(spec.Key, spec.Label) + " (" + l.sensitivityCode(spec.DefaultSensitivity) + ")",
+			Kind:        kind,
+			Value:       existingFieldValues[spec.Key],
+			Placeholder: l.fieldPlaceholder(spec.Key),
+			Detail:      l.fieldDetail(spec),
 		})
 	}
 
@@ -357,12 +366,20 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 		Action: &wire.Action{ID: "save_record", Submit: true},
 	})
 
+	footer := l.t("至少填写一个字段；保存后可在详情页按条目或字段独立调整 L1/L2/L3 密级。", "Fill at least one field; you can fine-tune L1/L2/L3 sensitivity per record or field after saving.")
+	switch tmpl.ID {
+	case "document":
+		footer = l.t("日期请按 YYYY-MM-DD 格式填写；填写到期日期后，首页将在到期前 90 天自动提醒（不展示证件号）。", "Use YYYY-MM-DD for dates; setting Expiry Date enables automatic non-sensitive 90-day home reminders.")
+	case "custom":
+		footer = l.t("自定义模板禁止存放密码、验证码、PIN、CVV 或门禁口令等凭据；保存后可按字段调整 L1/L2/L3 密级。", "Custom records reject passwords, OTP, PIN, CVV, and door codes; adjust L1/L2/L3 sensitivity per field after saving.")
+	}
+
 	view.Sections = append(view.Sections, wire.Section{
 		Key:    "record-form-sec",
 		Title:  l.templateName(tmpl.ID),
 		Icon:   l.templateIcon(tmpl.ID),
 		Link:   &wire.SectionLink{Title: l.t("取消", "Cancel"), Action: wire.Action{ID: "back:record_cancel"}},
-		Footer: l.t("至少填写一个字段；保存后可在详情页按条目或字段独立调整 L1/L2/L3 密级。", "Fill at least one field; you can fine-tune L1/L2/L3 sensitivity per record or field after saving."),
+		Footer: footer,
 		Items:  items,
 	})
 	return view
@@ -568,9 +585,21 @@ func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest
 	}
 	fields := make(map[string]string)
 	for _, spec := range tmpl.Fields {
-		if val := strings.TrimSpace(request.Values["f_"+spec.Key]); val != "" {
-			fields[spec.Key] = val
+		val := strings.TrimSpace(request.Values["f_"+spec.Key])
+		if val == "" {
+			continue
 		}
+		if isDateField(spec.Key) {
+			if parsed, err := time.Parse(time.DateOnly, val); err != nil || parsed.Format(time.DateOnly) != val {
+				st.Notice = l.t(
+					fmt.Sprintf("「%s」日期格式无效，请使用 YYYY-MM-DD（例如 2030-05-01）。", l.fieldLabel(spec.Key, spec.Label)),
+					fmt.Sprintf("%s must use YYYY-MM-DD format (e.g. 2030-05-01).", l.fieldLabel(spec.Key, spec.Label)),
+				)
+				st.NoticeTone = wire.ToneCaution
+				return ""
+			}
+		}
+		fields[spec.Key] = val
 	}
 	if len(fields) == 0 {
 		st.Notice = l.t("请至少填写一个有效字段。", "Please fill in at least one field.")
@@ -719,6 +748,12 @@ func applyWriteError(err error, st *pageState, l uiLang) {
 			"The vault changed in another request. Save was rejected to prevent overwriting; review the latest data and retry.",
 		)
 		st.NoticeTone = wire.ToneCaution
+	case errors.Is(err, vault.ErrForbidden):
+		st.Notice = l.t(
+			"该模板不允许保存密码、验证码、PIN、CVV 或门禁口令等凭据，请交由专业密码管理器保存。",
+			"Passwords, OTP, PIN, CVV, and door codes are not allowed here; use a dedicated password manager.",
+		)
+		st.NoticeTone = wire.ToneDanger
 	case errors.Is(err, vault.ErrInvalid):
 		st.Notice = l.t("提交内容不完整或引用无效，请检查后重试。", "Invalid or incomplete input. Check the fields and try again.")
 		st.NoticeTone = wire.ToneCaution
