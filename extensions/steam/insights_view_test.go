@@ -213,6 +213,110 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 	}
 }
 
+func TestAchievementSprintPins(t *testing.T) {
+	for _, version := range []int{12, 15} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			fake := newFakeSteam(t, time.Second)
+			dir := t.TempDir()
+			games := []game{{AppID: firstApp, Name: "Long shot", PlaytimeForever: 1}}
+			for index := range achievementShowcaseLimit {
+				games = append(games, game{AppID: secondApp + uint32(index), Name: fmt.Sprintf("Regular %02d", index), PlaytimeForever: 90})
+			}
+			seedBacklogGames(t, fake, games, nil, len(games))
+			id := appIDText(firstApp)
+			setProgress := func(done int) {
+				fake.handle(achievementsPath, func(writer http.ResponseWriter, request *http.Request) {
+					unlocked := 8
+					if request.URL.Query().Get("appid") == id {
+						unlocked = done
+					}
+					items := make([]legacyAchievement, 10)
+					for index := range items {
+						items[index] = legacyAchievement{ID: fmt.Sprintf("STEP_%d", index), Achieved: new(0)}
+						if index < unlocked {
+							items[index].Achieved = new(1)
+						}
+					}
+					_ = json.NewEncoder(writer).Encode(map[string]legacyAchievements{"playerstats": {Success: true, Achievements: items}})
+				})
+			}
+			setProgress(1)
+			fake.reply(keyAchievementSchema, http.StatusOK, `{"game":{"availableGameStats":{"achievements":[{"name":"STEP_5","hidden":1,"displayName":"Secret ending"}]}}}`)
+			application := &app{}
+			host := startCacheHost(t, application, fake.http, fake.key, dir, fmt.Sprintf(`{"steam_id":%q}`, fixtureID), time.Now)
+			nav := dslNav(version, "en")
+			home := viewAnswer(t, host, nav)
+			detail := detailActionView(t, application, nav, home, "library-game-"+id, nil)
+			target := func(index int) wire.Action {
+				t.Helper()
+				row := findComponentByKey(detail, fmt.Sprintf("ach-locked-%d", index))
+				if row == nil || len(row.Actions) != 1 {
+					t.Fatalf("missing sprint action: %+v", row)
+				}
+				return row.Actions[0].Action
+			}
+			apply := func(action wire.Action) {
+				detail = detailActionView(t, application, nav, detail, action.ID, action.Values)
+				requireStoreOK(t, checkDSLVersion(detail, version))
+			}
+			pin := target(4)
+			apply(pin)
+			row := findComponentByKey(detail, "ach-locked-0")
+			if row.Badge == nil || row.Title != english.achDetail.hiddenTitle || target(0).ID == pin.ID {
+				t.Fatalf("hidden pin not promoted: %+v", row)
+			}
+			raw, _ := json.Marshal(detail)
+			assertHidden(t, string(raw), "STEP_5", "Secret ending")
+			apply(target(0))
+			if _, exists, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || exists {
+				t.Fatalf("unpin left an empty annotation: %v, %v", exists, err)
+			}
+			apply(pin)
+			for index := 1; index < 5; index++ {
+				apply(target(index))
+			}
+			tryInvalid := func(action wire.Action) {
+				request := nav
+				request.State, request.Action, request.Values = detail.State, action.ID, action.Values
+				var failure *ext.Error
+				if err := host.Call("ui.action", request, nil); !errors.As(err, &failure) || failure.Code != "invalid" {
+					t.Fatalf("unexpected pin result: %v", err)
+				}
+			}
+			tryInvalid(target(5))
+			assertHidden(t, markAnswer(t, host, firstApp, `"note":"Continue"`), "STEP_5", "pinned_achievements")
+			markAnswer(t, host, firstApp, `"clear":true`)
+			entry, _, err := NewBacklogStore(dir).Get(fixtureID, firstApp)
+			requireStoreOK(t, err)
+			if len(entry.PinnedAchievements) != 5 || entry.PinnedAchievements[0] != "STEP_5" || entry.Note != "" {
+				t.Fatalf("annotation editing changed pins: %+v", entry)
+			}
+			insights := detailActionView(t, application, nav, home, recapAction, nil)
+			board := detailActionView(t, application, nav, insights, insightsViewAction, map[string]string{insightsViewField: insightsViewAchievements})
+			requireStoreOK(t, checkDSLVersion(board, version))
+			rows := componentRows(*findSectionByKey(board, "insights-ach-sprint"))
+			if len(rows) != achievementShowcaseLimit || rows[0].Key != "ach-sprint-"+id || rows[0].Value != "10%" || rows[0].Badge.Text != "5 pinned" {
+				t.Fatalf("pinned game missing from bounded sprint: %+v", rows)
+			}
+			setProgress(6)
+			board = refreshDetail(t, application, nav, board, nil)
+			if findComponentByKey(board, "ach-sprint-"+id) != nil {
+				t.Fatal("completed targets still on sprint board")
+			}
+			tryInvalid(pin)
+			if _, exists, err := NewBacklogStore(dir).Get(fixtureID, firstApp); exists || err != nil {
+				t.Fatalf("completed pins not cleaned up: %v, %v", exists, err)
+			}
+			apply(target(5))
+			setProgress(7)
+			detail = refreshDetail(t, application, nav, detail, nil)
+			if findComponentByKey(detail, "ach-locked-0").Badge != nil {
+				t.Fatal("completed target still pinned on game detail")
+			}
+		})
+	}
+}
+
 func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	games := []game{

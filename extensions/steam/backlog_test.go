@@ -243,12 +243,12 @@ func TestTonightPicksUseMoodTimeAndFilters(t *testing.T) {
 	h := startTestHost(t, f, fixtureID, "", dir)
 	for _, tc := range []struct{ args, first, reason string }{
 		{`{"available_minutes":30,"mood":"quick_session","limit":1}`, "Arcade", english.backlog.pickTime},
-		{`{"available_minutes":120,"mood":"quick_session","limit":1}`, "Campaign", english.backlog.pickTime},
-		{`{"mood":"continue_playing","limit":1}`, "Campaign", english.backlog.pickPlaying},
+		{`{"available_minutes":120,"mood":"quick_session","limit":1}`, "Campaign", joinText(english.backlog.pickTime, english.backlog.pickTags)},
+		{`{"mood":"continue_playing","limit":1}`, "Campaign", joinText(english.backlog.pickPlaying, english.backlog.pickTags)},
 		{`{"mood":"clear_backlog","limit":1}`, "Queued", english.backlog.pickQueued},
-		{`{"mood":"hidden_gem","limit":1}`, "Hidden Café", english.backlog.pickTried},
-		{`{"mood":"any","tag":" solo ","query":"cAFÉ","limit":1}`, "Hidden Café", english.backlog.pickTried},
-		{`{"include_completed":true,"query":"Completed","limit":1}`, "Completed", english.backlog.pickCompleted},
+		{`{"mood":"hidden_gem","limit":1}`, "Hidden Café", joinText(english.backlog.pickTried, english.backlog.pickTags)},
+		{`{"mood":"any","tag":" solo ","query":"cAFÉ","limit":1}`, "Hidden Café", joinText(english.backlog.pickTried, english.backlog.pickTags)},
+		{`{"include_completed":true,"query":"Completed","limit":1}`, "Completed", joinText(english.backlog.pickCompleted, english.backlog.pickTags)},
 	} {
 		raw := toolAnswer(t, h, "steam_tonight_pick", tc.args)
 		var reply struct {
@@ -273,6 +273,50 @@ func TestTonightPicksUseMoodTimeAndFilters(t *testing.T) {
 	}
 	assertHidden(t, raw, "Completed", "Dropped")
 	contains(t, toolAnswer(t, h, "steam_tonight_pick", `{"include_completed":true,"query":"Dropped"}`), `"picks":[]`)
+}
+
+func TestTonightPersonalSignals(t *testing.T) {
+	fake := newFakeSteam(t, time.Second)
+	games := []game{{AppID: 501, Name: "A low"}, {AppID: 502, Name: "B neutral"}, {AppID: 503, Name: "C one match"},
+		{AppID: 504, Name: "D two matches"}, {AppID: 505, Name: "E favorite"}, {AppID: 506, Name: "Recent", PlaytimeForever: 60}}
+	seedBacklogGames(t, fake, games, []game{{AppID: 506, Playtime2Weeks: 60}}, len(games))
+	dir := t.TempDir()
+	store := NewBacklogStore(dir)
+	for appID, entry := range map[uint32]BacklogEntry{
+		501: {Rating: 1, Tags: []string{"avoid"}}, 502: {Rating: 3, Tags: []string{"avoid"}},
+		503: {Tags: []string{"solo", "SOLO"}}, 504: {Tags: []string{" Solo ", "deck"}},
+		505: {Rating: 5, Tags: []string{"Solo", "solo"}}, 506: {Status: BacklogCompleted, Tags: []string{"Deck"}},
+	} {
+		requireStoreOK(t, store.Set(fixtureID, appID, entry))
+	}
+	application := &app{}
+	host := startCacheHost(t, application, fake.http, fake.key, dir, fmt.Sprintf(`{"steam_id":%q}`, fixtureID), time.Now)
+	result := readDiscoveryResult[struct{ Picks []tonightPick }](t, host, tonightPickTool, `{}`)
+	for index, id := range []uint32{505, 504, 503, 502, 501} {
+		pick := result.Picks[index]
+		if pick.AppID != id || strings.Contains(pick.Reason, english.backlog.pickTags) != (id == 503 || id == 504) ||
+			strings.Contains(pick.Reason, "5★") != (id == 505) {
+			t.Fatalf("unexpected preference rank or explanation: %+v", result.Picks)
+		}
+	}
+	for _, version := range []int{12, 15} {
+		nav := dslNav(version, "zh-Hans")
+		today := viewAnswer(t, host, nav)
+		view := detailActionView(t, application, nav, today, tonightAction, nil)
+		requireStoreOK(t, checkDSLVersion(view, version))
+		rows := componentRows(view.Sections[1])
+		contains(t, rows[0].Subtitle, "5★")
+		contains(t, rows[1].Subtitle, chinese.backlog.pickTags)
+		contains(t, findComponentByKey(today, "today-tonight-505").Subtitle, "5★")
+		if version == 15 {
+			model, err := json.Marshal(view.Model)
+			requireStoreOK(t, err)
+			if view.Model == nil || len(model) > 1024 || countWireSectionItems(view.Sections) > v15LocalMultiTabItemBudget {
+				t.Fatalf("local recommendation budget exceeded: %s", model)
+			}
+			assertHidden(t, string(model), "solo", "deck", "rating")
+		}
+	}
 }
 
 func TestBacklogRejectsInvalidArgumentsBeforeRequestsOrWrites(t *testing.T) {

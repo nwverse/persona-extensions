@@ -329,6 +329,8 @@ type coopViewText struct {
 }
 
 type achievementDetailText struct {
+	pin, unpin, pinned            string
+	pinLimit, sprintTargets       string
 	easiestLocked, recentUnlocked string
 	hiddenTitle, hiddenDetail     string
 	unlockedOn                    string
@@ -368,6 +370,7 @@ type insightsText struct {
 	perfectedEmptyDetail string
 	sprintTitle          string
 	sprintSubtitle       string
+	sprintPinned         string
 	sprintLeftBadge      string
 	sprintClickHint      string
 	sprintEmpty          string
@@ -417,6 +420,7 @@ type backlogText struct {
 	statuses                                                         map[BacklogStatus]string
 	pickFamiliar, pickRecent, pickTime, pickPlaying, pickQueued      string
 	pickPaused, pickUnplayed, pickTried, pickLongTerm, pickCompleted string
+	pickRating, pickTags                                             string
 }
 
 type wishlistTargetText struct {
@@ -513,6 +517,8 @@ type topicsText struct {
 	libraryGallerySection   string
 	customSection           string
 	readyBadge              string
+	pin, unpin, pinned      string
+	resumeFmt               string
 	featuredBadge           string
 	mahjongTableBadge       string
 	mahjongFeaturedSubtitle string
@@ -568,9 +574,8 @@ type topicsText struct {
 	modeDrills   string
 	modeSources  string
 
-	patchStaleBadge     string
-	patchStaleTitle     string
-	patchStaleDetailFmt string
+	patchStaleBadge string
+	patchStaleTitle string
 
 	sectionsListTitle string
 	activeSection     string
@@ -860,6 +865,11 @@ var english = text{
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "Easiest locked achievements",
+		pin:            "Pin for sprint",
+		unpin:          "Unpin",
+		pinned:         "Pinned",
+		pinLimit:       "Unpin a target first. Each game can have up to %d pinned achievements.",
+		sprintTargets:  "Sprint targets and other locked achievements",
 		recentUnlocked: "Recently unlocked",
 		hiddenTitle:    "Hidden achievement",
 		hiddenDetail:   "Unlock to reveal details",
@@ -973,23 +983,24 @@ var english = text{
 		backlogConsumedDetail:  "%d of %d backlog games started or completed",
 		achTitle:               "Achievement showcase",
 		achScannedLabel:        "Scanned games",
-		achCandidateDetail:     "Top %d recent & played",
+		achCandidateDetail:     "Up to %d games",
 		achUnlockedLabel:       "Unlocked",
 		achCompletionDetail:    "%.0f%% across scanned",
 		achPerfectedLabel:      "100% Perfected",
-		achSprintLabel:         "Sprint (≥75%)",
-		achScopeHint:           "Scans up to 12 recently played and most-played games using cached progress.",
+		achSprintLabel:         "Sprint games",
+		achScopeHint:           "Scans up to 12 games, starting with pinned targets, then recent and most-played games.",
 		achPartialNotice:       "Progress loaded for %d of %d candidate games.",
 		perfectedTitle:         "100% Perfected showcase",
 		perfectedSubtitle:      "%d achievements · %s",
 		perfectedEmpty:         "No 100% perfected games among scanned titles yet.",
 		perfectedEmptyDetail:   "Complete every achievement in a recently played or top-played game to feature it here.",
-		sprintTitle:            "Achievement sprint board (≥75%)",
+		sprintTitle:            "Achievement sprint board",
+		sprintPinned:           "%d pinned",
 		sprintSubtitle:         "%d / %d unlocked · %d left",
 		sprintLeftBadge:        "%d left",
-		sprintClickHint:        "Tap any game to open its detail page and view the easiest locked achievements.",
-		sprintEmpty:            "No games between 75% and 99% completion right now.",
-		sprintEmptyDetail:      "Play games close to completion to track your remaining achievements here.",
+		sprintClickHint:        "Pinned targets come first, followed by games at least 75% complete. Open a game to adjust your targets.",
+		sprintEmpty:            "No active sprints yet.",
+		sprintEmptyDetail:      "Pin a locked achievement in game details or reach 75% completion to start a sprint.",
 		valueTitle:             "Library value & cost per hour",
 		valuePricedLabel:       "Cached prices",
 		valueUnpricedDetail:    "%d unpriced",
@@ -1292,6 +1303,10 @@ var english = text{
 		libraryGallerySection:   "From your Steam library",
 		customSection:           "Create a guide for another game",
 		readyBadge:              "Topic Ready",
+		pin:                     "Pin guide",
+		unpin:                   "Unpin guide",
+		pinned:                  "Pinned",
+		resumeFmt:               "Resume: %s",
 		featuredBadge:           "Featured",
 		mahjongTableBadge:       "Mahjong Table",
 		mahjongFeaturedSubtitle: "14-tile Riichi efficiency drills & WWYD hand analyzer",
@@ -1347,9 +1362,8 @@ var english = text{
 		modeDrills:   "Drills",
 		modeSources:  "Sources",
 
-		patchStaleBadge:     "Update",
-		patchStaleTitle:     "New patch detected — refresh topic with AI",
-		patchStaleDetailFmt: "%s (%s) is newer than the last synced update (%s).",
+		patchStaleBadge: "Revise with AI",
+		patchStaleTitle: "Update since this guide",
 
 		sectionsListTitle: "Chapters",
 		activeSection:     "Reading",
@@ -1563,10 +1577,10 @@ var english = text{
 	backlog: backlogText{
 		title: "Backlog & local progress", annotation: "Local backlog annotation", status: "Status", statusUnset: "Not set",
 		rating: "Personal rating", unrated: "Unrated",
-		note: "Note", tags: "Tags", unmarked: "No local annotation", overlap: "A game can count in more than one category.",
+		note: "Next session", tags: "Tags", unmarked: "No local annotation", overlap: "A game can count in more than one category.",
 		updatedAt:        "Annotation updated · %s (local)",
 		updatedAtUnknown: "Annotation updated · Not recorded (local)",
-		notePlaceholder:  "Write your progress notes or thoughts (up to 240 characters)",
+		notePlaceholder:  "Where did you stop? What’s next? (up to 240 characters)",
 		noteDetail:       "Saved locally on this device (up to 240 characters).",
 		tagsPlaceholder:  "e.g. solo, co-op, weekend",
 		tagsDetail:       "Separate multiple tags with commas or spaces (up to 8 tags, 32 characters each).",
@@ -1592,6 +1606,7 @@ var english = text{
 		pickQueued: "You queued it to play next.", pickPaused: "You marked it as paused.",
 		pickUnplayed: "An unopened game from your library.", pickTried: "You have spent under two hours on it.",
 		pickLongTerm: "You have spent at least 20 hours on it.", pickCompleted: "You previously marked it as completed.",
+		pickRating: "You rated it %d★.", pickTags: "It matches your preferred tags.",
 	},
 }
 
@@ -1720,6 +1735,11 @@ var chinese = text{
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "最容易冲的未解锁成就",
+		pin:            "钉住冲刺",
+		unpin:          "取消钉住",
+		pinned:         "已钉住",
+		pinLimit:       "每款游戏最多钉住 %d 项成就，请先取消一个目标。",
+		sprintTargets:  "冲刺目标与其他未解锁成就",
 		recentUnlocked: "近期解锁",
 		hiddenTitle:    "隐藏成就",
 		hiddenDetail:   "解锁后查看详情",
@@ -1833,23 +1853,24 @@ var chinese = text{
 		backlogConsumedDetail:  "已消化 %d / %d 款期初吃灰游戏",
 		achTitle:               "成就展示与冲刺",
 		achScannedLabel:        "已扫描游戏",
-		achCandidateDetail:     "最多 %d 款近期与常玩",
+		achCandidateDetail:     "最多 %d 款游戏",
 		achUnlockedLabel:       "已解锁成就",
 		achCompletionDetail:    "已扫样本达成 %.0f%%",
 		achPerfectedLabel:      "100% 完美通关",
-		achSprintLabel:         "冲刺候选（≥75%）",
-		achScopeHint:           "从近期游玩与总时长最高的游戏里精选最多 12 款统计，优先复用本地缓存。",
+		achSprintLabel:         "冲刺候选",
+		achScopeHint:           "最多统计 12 款游戏，优先查看已钉住的目标，再看近期游玩和总时长最高的游戏。",
 		achPartialNotice:       "已读取 %d / %d 款候选游戏的成就进度。",
 		perfectedTitle:         "100% 完美通关展示柜",
 		perfectedSubtitle:      "全 %d 项成就 · 游玩 %s",
 		perfectedEmpty:         "当前扫描的游戏中暂无 100% 全成就游戏。",
 		perfectedEmptyDetail:   "在近期游玩或常玩游戏中解锁全部成就后，会自动展示在这里。",
-		sprintTitle:            "成就冲刺榜（≥75%）",
+		sprintTitle:            "成就冲刺榜",
+		sprintPinned:           "已钉住 %d 项",
 		sprintSubtitle:         "已解锁 %d / %d · 还差 %d 项",
 		sprintLeftBadge:        "差 %d 项",
-		sprintClickHint:        "点击任意游戏直达详情页，即可查看全球达成率最高的最易冲刺未解锁成就。",
-		sprintEmpty:            "当前没有处于 75%–99% 冲刺区间的游戏。",
-		sprintEmptyDetail:      "当常玩或近期游戏的成就进度达到 75% 及以上时，会自动进入冲刺榜。",
+		sprintClickHint:        "已钉住的目标排在前面，其次是进度达到 75% 的游戏。点击游戏可调整目标。",
+		sprintEmpty:            "暂无冲刺目标。",
+		sprintEmptyDetail:      "在游戏详情里钉住未解锁成就，或将成就进度推进到 75%，即可开始冲刺。",
 		valueTitle:             "库值与单小时性价比",
 		valuePricedLabel:       "已缓存报价",
 		valueUnpricedDetail:    "%d 款暂无缓存价",
@@ -2152,6 +2173,10 @@ var chinese = text{
 		libraryGallerySection:   "来自你的 Steam 游戏库",
 		customSection:           "为其他游戏创建攻略",
 		readyBadge:              "攻略已就绪",
+		pin:                     "固定攻略",
+		unpin:                   "取消固定",
+		pinned:                  "已固定",
+		resumeFmt:               "续读：%s",
 		featuredBadge:           "精选",
 		mahjongTableBadge:       "牌桌练习台",
 		mahjongFeaturedSubtitle: "14 张日麻牌效练习与何切手牌分析",
@@ -2207,9 +2232,8 @@ var chinese = text{
 		modeDrills:   "决策练习",
 		modeSources:  "来源",
 
-		patchStaleBadge:     "有更新",
-		patchStaleTitle:     "检测到新补丁 — 建议用 AI 刷新专题",
-		patchStaleDetailFmt: "「%s」（%s）晚于本专题已同步的官方更新日期（%s）。",
+		patchStaleBadge: "AI 修订攻略",
+		patchStaleTitle: "游戏更新晚于攻略",
 
 		sectionsListTitle: "章节目录",
 		activeSection:     "阅读中",
@@ -2423,7 +2447,7 @@ var chinese = text{
 	backlog: backlogText{
 		title: "吃灰盘点与标注", annotation: "本机游戏标注", status: "游玩状态", statusUnset: "未设置",
 		rating: "个人评分", unrated: "未评分",
-		note: "个人备注", tags: "自定义标签", unmarked: "暂无本机标注", overlap: "同一款游戏可能计入多个分类。",
+		note: "下次游玩备注", tags: "自定义标签", unmarked: "暂无本机标注", overlap: "同一款游戏可能计入多个分类。",
 		updatedAt:        "标注更新时间 · %s（本机）",
 		updatedAtUnknown: "标注更新时间 · 暂无记录（本机）",
 		notePlaceholder:  "记录游玩进度、攻略心得或下次打开提醒（最多 240 字）",
@@ -2452,6 +2476,7 @@ var chinese = text{
 		pickQueued: "你已把这款游戏排入待玩清单。", pickPaused: "你把这款游戏标记为暂停。",
 		pickUnplayed: "游戏库里还没打开过的一款游戏。", pickTried: "你在这款游戏上试水不足两小时。",
 		pickLongTerm: "你已在这款游戏上投入至少 20 小时。", pickCompleted: "你之前把这款游戏标记为已通关。",
+		pickRating: "你给了它 %d★。", pickTags: "匹配你的偏好标签。",
 	},
 }
 

@@ -39,6 +39,9 @@ type GameTopic struct {
 	Subtitle         string                   `json:"subtitle,omitempty"`
 	Tags             []string                 `json:"tags,omitempty"`
 	UpdatedAt        time.Time                `json:"updated_at"`
+	LastSectionID    string                   `json:"last_section_id,omitempty"`
+	LastReadAt       time.Time                `json:"last_read_at,omitempty,omitzero"`
+	Pinned           bool                     `json:"pinned,omitempty"`
 	LastSyncedNewsAt int64                    `json:"last_synced_news_at,omitempty"`
 	Modules          []string                 `json:"modules,omitempty"`
 	Sections         []TopicSection           `json:"sections,omitempty"`
@@ -121,14 +124,17 @@ type GameTopicUpdate struct {
 }
 
 type GameTopicSummary struct {
-	AppID     uint32    `json:"appid"`
-	GameName  string    `json:"game_name"`
-	Subtitle  string    `json:"subtitle,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Sections  int       `json:"sections"`
-	Tables    int       `json:"tables"`
-	Drills    int       `json:"drills"`
-	Modules   int       `json:"modules"`
+	LastSectionTitle string    `json:"-"`
+	LastReadAt       time.Time `json:"last_read_at,omitempty,omitzero"`
+	Pinned           bool      `json:"pinned,omitempty"`
+	AppID            uint32    `json:"appid"`
+	GameName         string    `json:"game_name"`
+	Subtitle         string    `json:"subtitle,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	Sections         int       `json:"sections"`
+	Tables           int       `json:"tables"`
+	Drills           int       `json:"drills"`
+	Modules          int       `json:"modules"`
 }
 
 // Topics use decimal AppIDs, with two reserved keys for the handoff and trainer.
@@ -147,10 +153,18 @@ func NewGameTopicStore(dataDir string) *GameTopicStore {
 }
 
 func (t GameTopic) summary() GameTopicSummary {
-	return GameTopicSummary{
+	summary := GameTopicSummary{
 		AppID: t.AppID, GameName: t.GameName, Subtitle: t.Subtitle, UpdatedAt: t.UpdatedAt,
+		LastReadAt: t.LastReadAt, Pinned: t.Pinned,
 		Sections: len(t.Sections), Tables: len(t.Tables), Drills: len(t.Drills), Modules: len(t.Modules),
 	}
+	for _, section := range t.Sections {
+		if section.ID == t.LastSectionID {
+			summary.LastSectionTitle = section.Title
+			break
+		}
+	}
+	return summary
 }
 
 func (s *GameTopicStore) List() ([]GameTopicSummary, error) {
@@ -163,12 +177,35 @@ func (s *GameTopicStore) List() ([]GameTopicSummary, error) {
 		}
 	})
 	slices.SortFunc(out, func(a, b GameTopicSummary) int {
+		if a.Pinned != b.Pinned {
+			if a.Pinned {
+				return -1
+			}
+			return 1
+		}
+		if order := b.LastReadAt.Compare(a.LastReadAt); order != 0 {
+			return order
+		}
 		if order := b.UpdatedAt.Compare(a.UpdatedAt); order != 0 {
 			return order
 		}
 		return cmp.Compare(a.AppID, b.AppID)
 	})
 	return out, err
+}
+
+func (s *GameTopicStore) editReader(appID uint32, edit func(*GameTopic)) error {
+	key := appIDText(appID)
+	return s.file.update(func(entries map[string]gameTopicRecord) (bool, error) {
+		prior := entries[key].Topic
+		if prior == nil {
+			return false, topicInputError("game topic does not exist")
+		}
+		topic := *prior
+		edit(&topic)
+		entries[key] = gameTopicRecord{Topic: &topic}
+		return true, nil
+	})
 }
 
 func (t GameTopic) clone() GameTopic {
@@ -300,6 +337,10 @@ func (s *GameTopicStore) Upsert(update GameTopicUpdate, at time.Time) (*GameTopi
 		topic.Sources = upsertTopicItems(topic.Sources, update.Sources, func(item TopicSource) string { return item.URL })
 		topic.Modules = upsertTopicItems(topic.Modules, update.Modules, func(item string) string { return item })
 		if prior != nil && update.Replace {
+			topic.Pinned, topic.LastReadAt = prior.Pinned, prior.LastReadAt
+			if slices.ContainsFunc(topic.Sections, func(section TopicSection) bool { return section.ID == prior.LastSectionID }) {
+				topic.LastSectionID = prior.LastSectionID
+			}
 			topic.DrillStats = make(map[string]DrillProgress)
 			for _, drill := range topic.Drills {
 				if progress, ok := prior.DrillStats[drill.ID]; ok {
@@ -354,6 +395,9 @@ func (s *GameTopicStore) Delete(appID uint32, kind, id string, at time.Time) (bo
 		switch kind {
 		case "section":
 			topic.Sections = slices.DeleteFunc(topic.Sections, func(item TopicSection) bool { return item.ID == id })
+			if topic.LastSectionID == id {
+				topic.LastSectionID = ""
+			}
 		case "table":
 			topic.Tables = slices.DeleteFunc(topic.Tables, func(item TopicTable) bool { return item.ID == id })
 		case "drill":

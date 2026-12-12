@@ -6,6 +6,8 @@ Steam displays saved snapshots immediately and refreshes expired entries in the 
 
 The four tabs are **Today**, **Library**, **Wishlist**, and **Discover**. Today and Library both open **My guides**, Mahjong Soul and, when personal game data is available, **Insights & recap**. Without an account, Steam opens Discover first; local guides and Mahjong Soul are still available.
 
+**My guides** puts pinned guides first, then recently read guides. Open a saved guide from there, **Today**, or a game page to resume the last chapter. If that chapter is gone, the guide opens at the beginning. Reading and pinning do not change the revision date. When a cached official update is newer than the guide, the guide shows the headline and date. Opening a guide never waits for Steam news or starts an AI conversation.
+
 ## Setup
 
 Steam 0.3.16 uses zero-session read-only access (introduced in 0.3.8 after retiring server-side QR sign-in, which could trigger Steam's unusual sign-in alerts on remote hosts or proxies). When no account is configured, **Personal › Steam** leads with a compact Connect card (with a one-tap **Open Settings** action and an on-demand **Setup steps** sub-view) above live public Steam Store search and highlights, while keeping targeted bilingual recovery cards with one-tap **Open Settings** jumps for account issues. The extension makes read-only requests, creates no Steam login sessions, and reports its active read-only mode (unconfigured Store research, public no-key read-only, or personal Web API key read-only) in connector status. Existing profile settings and Web API keys continue to work, and the retired sign-in setting is ignored. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467) · [Issue #1480](https://github.com/nwverse/persona-extensions/issues/1480)
@@ -29,12 +31,15 @@ Leave **Store country or region override** blank or select **Automatic** to use 
 
 ## Achievements and game updates
 
+- In game details, pin up to five locked achievements per game. **Insights & recap** checks games with pinned targets first within its 12-game scan, even below 75% completion. Pins are local to your Steam account. Steam-confirmed unlocks remove them; clearing a backlog annotation does not.
 - Ask `steam_achievement_hunter` for one game's AppID to find the most commonly unlocked achievements you still need and see your recent unlocks. If Steam supplies only counts or the public unlock rates, the tool shows the progress Steam shares and global rankings. Locked hidden achievements display their hidden status with their names and descriptions withheld.
 - Open **Personal › Steam › Recent official updates** to browse the latest headlines for your played games. Ask `steam_game_news` for a specific AppID or omit it to check up to four games by default. The tool uses recent playtime first and falls back to lifetime playtime if the recent list is empty or unavailable. [Tool arguments and limits](../../docs/extensions/steam.md#assistant-tools)
 
 ## Backlog and tonight's picks
 
-In **Personal › Steam**, sort **Game library** by **Playtime**, **Last played**, or **Name**, and filter by play status (**All**, **Played**, or **Unplayed 0m**) alongside search. Library rows show the official Steam last-played date when recorded and a compact personal star rating (`★ 1`–`★ 5`) harmonized with any local status badge. Open a game from the library or recently played list to view official Steam **Last played** separately from local **Annotation updated**, and edit its optional local status, personal rating (Unrated or 1–5 ★), personal note (up to 240 characters), and custom tags (comma- or space-separated, up to eight tags). The **Backlog & local progress** section shows library counts. Use **Clear annotation** in game details to remove all local fields, including status, rating, note, and tags.
+Use **Next session** in the annotation editor to remember where to resume. The note appears in game details and on the current or most recent game in **Today**. **Tonight's Pick** ranks games locally: 4–5 stars raise a game's score, 1–2 stars lower it, and shared custom tags with other recent or highly rated games add a small bonus. The time and mood controls switch between precomputed picks on UI v15; older clients use the same ranking on the extension.
+
+In **Personal › Steam**, sort **Game library** by **Playtime**, **Last played**, or **Name**, and filter by play status (**All**, **Played**, or **Unplayed 0m**) alongside search. Library rows show the official Steam last-played date when recorded and a compact personal star rating (`★ 1`–`★ 5`) harmonized with any local status badge. Open a game from the library or recently played list to view official Steam **Last played** separately from local **Annotation updated**, and edit its optional local status, personal rating (Unrated or 1–5 ★), personal note (up to 240 characters), and custom tags (comma- or space-separated, up to eight tags). The **Backlog & local progress** section shows library counts. Use **Clear annotation** in game details to remove status, rating, note, and tags without changing pinned achievements.
 
 - `steam_library` lists or searches owned games. Sort by `playtime` (default), `last_played`, or `name` and use `play_status` to choose `all` (default), `played`, or `unplayed`. Steam supplies the optional `last_played_at` in UTC. Use lifetime minutes to identify zero-minute titles.
 - `steam_backlog_summary` counts games by lifetime minutes, recent activity and local status. Pass `bucket`, `status`, or a page size to list games. Counts can overlap.
@@ -57,7 +62,7 @@ Use `steam_store_tags` to find localized Store tags, `steam_store_search` to fil
 
 The **Steam game discovery** skill is an optional contribution. Enable it under **Settings › Extensions › Steam › Contributions**. Turning off **Steam game research tools and skill** hides the three tools and withdraws the skill from the assistant's next refresh.
 
-**Tonight's Pick** asks AI to choose only from games you own. This uses library tools, not Store research. **Today** and **Discover** instead ask AI to find new games and exclude owned titles. If Steam cannot confirm ownership, check the shortlist against your library.
+The optional AI action in **Tonight's Pick** asks AI to choose only from games you own. This uses library tools, not Store research. **Today** and **Discover** instead ask AI to find new games and exclude owned titles. If Steam cannot confirm ownership, check the shortlist against your library.
 
 Store discovery and guide creation use separate opt-in skills. If a required contribution is off or the extension cannot publish its skill, the entry opens Steam settings instead. An enabled entry opens an editable draft in a new Persona conversation without sending it. The extension can confirm local setup, but the Hub decides which tools and skills reach that conversation.
 

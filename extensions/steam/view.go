@@ -712,6 +712,18 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			st.TopicDrillIdx++
 		}
 		st.TopicDrillPick = 0
+	case topicPinAction, topicUnpinAction:
+		if st.TopicAppID == 0 || a.stores.topics == nil {
+			return nil, invalid(t.invalidAction)
+		}
+		if err := a.stores.topics.editReader(st.TopicAppID, func(topic *GameTopic) {
+			topic.Pinned = r.Action == topicPinAction
+		}); err != nil {
+			return nil, &ext.Error{Code: "internal", Message: t.topics.storeUnavailable}
+		}
+		if tab := r.Values[topicViewModelKey]; validTopicView(tab) {
+			st.TopicView = tab
+		}
 	case topicRefreshAction:
 		return a.topicRefreshComposeAction(t, st)
 	case topicBuildSubmitAction:
@@ -794,6 +806,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WishPage--
 	case "backlog-save", "backlog-clear":
 		return a.backlogAction(ctx, r, t, st)
+	case achievementPinAction, achievementUnpinAction:
+		return a.changeAchievementPin(ctx, r, t, st)
 	case wishlistTargetSaveAction, wishlistTargetClearAction:
 		if st.From == storeSection {
 			return a.storeTargetAction(ctx, r, t, st)
@@ -1196,6 +1210,12 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 			focusRow.Badge = badge
 		}
 		focusItems = append(focusItems, focusRow)
+		if note := strings.Join(strings.Fields(entries[focusGame.AppID].Note), " "); note != "" {
+			focusItems = append(focusItems, wire.Component{
+				Type: wire.ComponentText, Key: "today-focus-note", Style: "secondary",
+				Text: joinWithDot(t.backlog.note, truncateRunes(note, 48)),
+			})
+		}
 
 		if steamID != "" {
 			if cached := d.progress.peek(steamID+"/"+id, maxStaleAge); cached != nil && cached.Total > 0 {
@@ -1330,7 +1350,7 @@ func findGameInSnapshot(appID uint32, recent, library *gameList) (game, string, 
 }
 
 func todayTonightCard(t *text, games []backlogGame, entries map[uint32]BacklogEntry) (*wire.Section, []uint32) {
-	picks := tonightPicks(games, entries, tonightArgs{
+	picks := newTonightPool(games, entries).picks(tonightArgs{
 		AvailableMinutes: tonightMinutesForBudget(tonightBudget2h),
 		Mood:             moodContinue,
 		Limit:            tonightViewLimit,
@@ -1342,20 +1362,7 @@ func todayTonightCard(t *text, games []backlogGame, entries map[uint32]BacklogEn
 	ids := make([]uint32, 0, len(picks))
 	for _, pick := range picks {
 		ids = append(ids, pick.AppID)
-		id := appIDText(pick.AppID)
-		row := wire.Component{
-			Type:      wire.ComponentRow,
-			Key:       "today-tonight-" + id,
-			Title:     t.gameName(pick.AppID, pick.Name),
-			Subtitle:  pick.Reason,
-			Value:     t.playtime(uint64(pick.PlaytimeForever)),
-			Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(pick.AppID), Aspect: wire.ThumbnailAspectWide},
-			Action:    &wire.Action{ID: tonightSection + "-game-" + id},
-		}
-		if badge := backlogBadge(t, entries[pick.AppID].Status); badge != nil {
-			row.Badge = badge
-		}
-		items = append(items, row)
+		items = append(items, tonightPickRow(t, pick, "today-tonight", 0))
 	}
 	return &wire.Section{
 		Key:       "today-tonight",
@@ -1402,7 +1409,13 @@ func (a *app) todayGuidesSection(d *steamData, t *text) (*wire.Section, []uint32
 		if !item.UpdatedAt.IsZero() {
 			row.Value = item.UpdatedAt.UTC().Format(time.DateOnly)
 		}
-		if item.AppID == mahjongSoulAppID {
+		if item.LastSectionTitle != "" {
+			row.Subtitle = truncateRunes(fmt.Sprintf(t.topics.resumeFmt, item.LastSectionTitle), 80)
+			row.Value = item.LastReadAt.UTC().Format(time.DateOnly)
+		}
+		if item.Pinned {
+			row.Badge = &wire.Badge{Text: t.topics.pinned, Tone: wire.TonePositive}
+		} else if item.AppID == mahjongSoulAppID {
 			row.Badge = &wire.Badge{Text: t.topics.mahjongTableBadge, Tone: wire.TonePositive}
 		} else {
 			row.Badge = &wire.Badge{Text: t.topics.readyBadge, Tone: wire.TonePositive}
@@ -2382,11 +2395,13 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	}
 
 	steamID, _ := d.readID(p)
+	entry, _, backlogErr := a.backlog.Get(steamID, item.AppID)
+	marked := entry.hasAnnotation()
 	var highlights achievementHighlights
 	newsRes := newGameNewsResult(d.config.TokenConfig.AllowsPatchNotesSummary())
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		highlights = a.readAchievementHighlights(ctx, p, item.AppID, t.storeLanguage, refresh)
+		highlights = a.readAchievementHighlights(ctx, p, item.AppID, t.storeLanguage, refresh, entry.PinnedAchievements)
 	})
 	reads.Go(func() {
 		if a.publicData == nil {
@@ -2406,7 +2421,6 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	if d.stores.topics != nil {
 		savedTopic, _ = d.stores.topics.Get(item.AppID, "")
 	}
-	entry, marked, backlogErr := a.backlog.Get(steamID, item.AppID)
 	reads.Wait()
 	summary := summarizeGame(item.AppID, item.Name, games.Data, nil, highlights.progress.Data, savedTopic)
 	id := appIDText(item.AppID)
@@ -2480,13 +2494,17 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 			}
 		case len(highlights.easiestLocked) > 0:
 			next := highlights.easiestLocked[0]
+			focusTitle := t.achDetail.nextSprint
+			if len(highlights.pins) > 0 {
+				focusTitle = t.achDetail.pinned
+			}
 			val := fmt.Sprintf(t.achDetail.remainingFmt, remaining)
 			if next.GlobalPercent != nil {
 				val = fmt.Sprintf("%.1f%%", *next.GlobalPercent)
 			}
 			focusTile = wire.Tile{
 				Key:      "game-ach-focus-" + id,
-				Title:    truncateRunes(t.achDetail.nextSprint, 40),
+				Title:    truncateRunes(focusTitle, 40),
 				Subtitle: truncateRunes(achievementRowTitle(t, next), 80),
 				Value:    truncateRunes(val, 40),
 				Icon:     wire.NavIconStar,
@@ -2522,10 +2540,14 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 			})
 		}
 		if len(highlights.easiestLocked) > 0 {
+			heading := t.achDetail.easiestLocked
+			if len(highlights.pins) > 0 {
+				heading = t.achDetail.sprintTargets
+			}
 			achievement.Items = append(achievement.Items, wire.Component{
 				Type:  wire.ComponentText,
 				Key:   "ach-easiest-heading",
-				Text:  t.achDetail.easiestLocked,
+				Text:  heading,
 				Style: "headline",
 			})
 			for idx, ach := range highlights.easiestLocked {
@@ -2546,6 +2568,14 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 				}
 				if ach.GlobalPercent != nil {
 					row.Value = fmt.Sprintf("%.1f%%", *ach.GlobalPercent)
+				}
+				if backlogErr == nil {
+					label, action := t.achDetail.pin, achievementPinAction
+					if slices.Contains(highlights.pins, ach.id) {
+						row.Badge = &wire.Badge{Text: t.achDetail.pinned, Tone: wire.TonePositive}
+						label, action = t.achDetail.unpin, achievementUnpinAction
+					}
+					row.Actions = []wire.RowAction{{Title: label, Action: wire.Action{ID: action, Values: map[string]string{"target": achievementToken(ach.id)}}}}
 				}
 				achievement.Items = append(achievement.Items, row)
 			}
@@ -2635,6 +2665,9 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	if summary.Topic != nil {
 		topicTitle = t.topics.openTopicBtn
 		topicSub = fmt.Sprintf(t.topics.countsFmt, summary.Topic.Sections, summary.Topic.Tables, summary.Topic.Drills)
+		if summary.Topic.LastSectionTitle != "" {
+			topicSub = truncateRunes(fmt.Sprintf(t.topics.resumeFmt, summary.Topic.LastSectionTitle), 80)
+		}
 	} else if item.AppID == mahjongSoulAppID {
 		topicTitle = t.topics.openMahjongHubBtn
 	}
@@ -2657,6 +2690,9 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 		SectionIcon:  wire.NavIconDoc,
 		Footer:       t.message(games.Issue, games.Stale),
 		HeaderKey:    "game-header-" + id,
+	}
+	if note := truncateRunes(entry.Note, 100); note != "" && !st.EditBacklog {
+		identity.ExtraItems = []wire.Component{{Type: wire.ComponentText, Key: "backlog-summary-note", Text: t.backlog.note + " · " + note, Style: "secondary"}}
 	}
 	sideSpec := gameDetailSideSpec{
 		Key:      "game-side-info",
@@ -2759,14 +2795,6 @@ func backlogDetailSection(t *text, entry BacklogEntry, marked bool, loadErr erro
 				Title:    t.backlog.tags,
 				Subtitle: strings.Join(entry.Tags, ", "),
 				Icon:     wire.NavIconList,
-			})
-		}
-		if entry.Note != "" {
-			section.Items = append(section.Items, wire.Component{
-				Type:  wire.ComponentText,
-				Key:   "backlog-summary-note",
-				Text:  entry.Note,
-				Style: "secondary",
 			})
 		}
 		section.Items = append(section.Items, wire.Component{

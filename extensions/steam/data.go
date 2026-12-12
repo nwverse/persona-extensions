@@ -55,6 +55,7 @@ type steamData struct {
 	cache       cacheEnv
 	images      *imageProxy
 	stores      steamStores
+	backlog     *BacklogStore
 	memory      memoryObservations
 	lastAccount atomic.Pointer[reading[player]]
 	inbox       atomic.Pointer[wishlistInbox]
@@ -79,6 +80,7 @@ func newSteamData(cfg config, key, dir string, httpClient *http.Client, cache ca
 		publicStore: newPublicStoreService(httpClient, cache),
 		cache:       cache,
 		stores:      newSteamStores(dir),
+		backlog:     NewBacklogStore(dir),
 	}
 	d.wishes.mergeStale = mergeStaleWishlist
 	if cfg.CountryCode == "" {

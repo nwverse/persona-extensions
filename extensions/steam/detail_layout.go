@@ -231,16 +231,19 @@ func buildGameDetailView(
 }
 
 func detailRefreshLink(t *text, model *wire.DataModel) *wire.SectionLink {
-	action := wire.Action{ID: "refresh"}
+	return &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh", ValueBindings: detailTabBindings(model)}}
+}
+
+func detailTabBindings(model *wire.DataModel) wire.ExprBindings {
 	if model != nil {
 		for _, key := range []string{storeTabModelKey, topicViewModelKey} {
 			if _, ok := model.AdditionalProperties[key]; ok {
 				binding, _ := json.Marshal(map[string][]string{"$expr": {wire.ExprOpGet, key}})
-				action.ValueBindings = wire.ExprBindings{key: binding}
+				return wire.ExprBindings{key: binding}
 			}
 		}
 	}
-	return &wire.SectionLink{Title: t.refresh, Action: action}
+	return nil
 }
 
 // detailMetaRow creates a concise read-only key/value metadata row for side
