@@ -588,6 +588,73 @@ func TestCollectionThreeLayerPreferencesAndHardExcludeGuard(t *testing.T) {
 	if mobilePrefs.Layout != "" {
 		t.Fatalf("mobile preferences should degrade to stack, got %q", mobilePrefs.Layout)
 	}
+
+	decodeViewState := func(v wire.View) pageState {
+		t.Helper()
+		var st pageState
+		req := &ext.UIRequest{UIParams: wire.UIParams{State: v.State}}
+		if err := req.DecodeState(&st); err != nil {
+			t.Fatalf("DecodeState(%q): %v", v.State, err)
+		}
+		return st
+	}
+
+	// Regression test: col-open-prefs-<id> must not be shadowed by col-open-<id>.
+	// Entry 1: From the My Collections list card row action.
+	listNav := wire.UIParams{
+		Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformWeb, Locale: "zh-Hans-CN",
+		State: ext.EncodeState(pageState{Collections: true, CollectionView: colViewList}),
+	}
+	listView := viewAnswer(t, host, listNav)
+	cardRow := findComponentByKey(listView, "collection-card-friday-prefs")
+	if cardRow == nil {
+		t.Fatalf("expected collection-card-friday-prefs on collections list view")
+	}
+	prefsActionID := collectionOpenPrefsPrefix + "friday-prefs"
+	foundCardAction := false
+	for _, ra := range cardRow.Actions {
+		if ra.Action.ID == prefsActionID {
+			foundCardAction = true
+			break
+		}
+	}
+	if !foundCardAction {
+		t.Fatalf("expected card row action %q on collection-card-friday-prefs, got %+v", prefsActionID, cardRow.Actions)
+	}
+	fromCard := act(t, host, listNav, listView, prefsActionID, nil)
+	fromCardState := decodeViewState(fromCard)
+	if !fromCardState.Collections || fromCardState.CollectionView != colViewPrefs || fromCardState.CollectionID != "friday-prefs" {
+		t.Fatalf("col-open-prefs from list card landed on wrong state: %+v", fromCardState)
+	}
+	if findSectionByKey(fromCard, "prefs-scene-rules") == nil {
+		t.Fatalf("col-open-prefs from list card missing prefs-scene-rules section")
+	}
+
+	// Entry 2: From the standalone Preferences Profile page collection picker.
+	standalonePrefsNav := wire.UIParams{
+		Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformWeb, Locale: "zh-Hans-CN",
+		State: ext.EncodeState(pageState{Collections: true, CollectionView: colViewPrefs}),
+	}
+	standalonePrefs := viewAnswer(t, host, standalonePrefsNav)
+	pickerRow := findComponentByKey(standalonePrefs, "prefs-pick-col-friday-prefs")
+	if pickerRow == nil || pickerRow.Action == nil || pickerRow.Action.ID != prefsActionID {
+		t.Fatalf("expected prefs-pick-col-friday-prefs row with action %q, got %+v", prefsActionID, pickerRow)
+	}
+	fromPicker := act(t, host, standalonePrefsNav, standalonePrefs, prefsActionID, nil)
+	fromPickerState := decodeViewState(fromPicker)
+	if !fromPickerState.Collections || fromPickerState.CollectionView != colViewPrefs || fromPickerState.CollectionID != "friday-prefs" {
+		t.Fatalf("col-open-prefs from prefs picker landed on wrong state: %+v", fromPickerState)
+	}
+	if findSectionByKey(fromPicker, "prefs-scene-rules") == nil {
+		t.Fatalf("col-open-prefs from prefs picker missing prefs-scene-rules section")
+	}
+
+	// Ensure regular col-open-<id> still opens collection detail view.
+	detailView := detailActionView(t, a, listNav, listView, collectionOpenPrefix+"friday-prefs", nil)
+	detailState := decodeViewState(detailView)
+	if !detailState.Collections || detailState.CollectionView != colViewDetail || detailState.CollectionID != "friday-prefs" {
+		t.Fatalf("col-open-<id> did not open detail view: %+v", detailState)
+	}
 }
 
 func TestCollectionRenderPreviewFixtures(t *testing.T) {

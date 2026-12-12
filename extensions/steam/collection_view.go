@@ -955,6 +955,16 @@ func (a *app) handleCollectionAction(ctx context.Context, r *ext.UIRequest, t *t
 		}
 		return &wire.ActionResult{View: a.page(ctx, t, *st, false)}, true, nil
 	}
+	if colID, ok := strings.CutPrefix(action, collectionOpenPrefsPrefix); ok {
+		if !workspace.ObjectID(colID).Valid() {
+			return nil, true, invalid(t.invalidAction)
+		}
+		st.Collections = true
+		st.CollectionView = colViewPrefs
+		st.CollectionID = colID
+		st.CollectionItemAppID = 0
+		return &wire.ActionResult{View: a.page(ctx, t, *st, false)}, true, nil
+	}
 	if colID, ok := strings.CutPrefix(action, collectionOpenPrefix); ok {
 		if !workspace.ObjectID(colID).Valid() {
 			return nil, true, invalid(t.invalidAction)
@@ -966,15 +976,6 @@ func (a *app) handleCollectionAction(ctx context.Context, r *ext.UIRequest, t *t
 		st.CollectionID = colID
 		st.CollectionState = colStateAll
 		st.CollectionItemAppID = 0
-		return &wire.ActionResult{View: a.page(ctx, t, *st, false)}, true, nil
-	}
-	if colID, ok := strings.CutPrefix(action, collectionOpenPrefsPrefix); ok {
-		if !workspace.ObjectID(colID).Valid() {
-			return nil, true, invalid(t.invalidAction)
-		}
-		st.Collections = true
-		st.CollectionView = colViewPrefs
-		st.CollectionID = colID
 		return &wire.ActionResult{View: a.page(ctx, t, *st, false)}, true, nil
 	}
 	if colID, ok := strings.CutPrefix(action, collectionArchivePrefix); ok {
