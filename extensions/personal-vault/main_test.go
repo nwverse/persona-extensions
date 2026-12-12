@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -26,8 +27,8 @@ func TestManifestAndHandshake(t *testing.T) {
 	if spec.Runtime == nil || spec.Runtime.Mode != "process" || spec.Runtime.RPC != "stdio" || !slices.Equal(spec.ActivationEvents, []string{"on_call"}) {
 		t.Fatal("expected an on-demand local process speaking protocol 1 over stdio")
 	}
-	if spec.Permissions != nil || spec.Upgrade == nil || spec.Upgrade.Backup != "required" {
-		t.Fatal("setup must require upgrade backups and request no permissions")
+	if spec.Permissions != nil || spec.Upgrade != nil {
+		t.Fatal("the read-only compatibility release must omit permissions and upgrade")
 	}
 	if len(spec.Secrets) != 1 || spec.Secrets[0].Name != "vault_key" || spec.Secrets[0].Required || spec.Secrets[0].Hint != nil {
 		t.Fatal("the setup page must work without a key and never show a hint")
@@ -60,7 +61,9 @@ func TestSetupPage(t *testing.T) {
 		{"ready in Chinese", key, "zh-Hans-CN", viewer, []string{"密钥已就绪", "资料库引擎"}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			var dataDir string
 			host := exttest.StartWith(t, manifest, exttest.Serve(t, program()), func(params *wire.InitializeParams) {
+				dataDir = params.Extension.DataDir
 				if test.key != "" {
 					params.Secrets = map[string]string{"vault_key": test.key}
 				}
@@ -73,6 +76,13 @@ func TestSetupPage(t *testing.T) {
 			}
 			if err := wire.CheckView(&view); err != nil {
 				t.Fatal(err)
+			}
+			entries, err := os.ReadDir(dataDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Error("setup must leave the extension data directory empty")
 			}
 			raw, err := json.Marshal(view)
 			if err != nil {

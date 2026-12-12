@@ -23,6 +23,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -47,6 +49,146 @@ func EntryLookup(st *State) func(string) *entry.Entry {
 			return e
 		}
 		return st.ColdEntryByID(id)
+	}
+}
+
+const (
+	defaultEntryLookupCacheCap = 4096
+	defaultEntryLookupMissCap  = 16384
+)
+
+// EntryLookupCache is a short-lived, pass-scoped, concurrency-safe hot+cold
+// entry lookup backed by a ColdEntryBatchLookup offset index and bounded
+// decoded-entry / negative caches. Always call Close when the pass finishes to
+// release open file handles and transient index memory.
+type EntryLookupCache struct {
+	st         *State
+	batch      *ColdEntryBatchLookup
+	ownsBatch  bool
+	maxEntries int
+	maxMisses  int
+
+	mu     sync.Mutex
+	closed atomic.Bool
+	hits   map[string]*entry.Entry
+	misses map[string]struct{}
+}
+
+// NewEntryLookupCache creates a pass-scoped hot+cold lookup cache owning its
+// own ColdEntryBatchLookup. Call Close when the pass ends.
+func NewEntryLookupCache(st *State) *EntryLookupCache {
+	if st == nil {
+		return nil
+	}
+	return &EntryLookupCache{
+		st:         st,
+		batch:      st.NewColdEntryBatchLookup(),
+		ownsBatch:  true,
+		maxEntries: defaultEntryLookupCacheCap,
+		maxMisses:  defaultEntryLookupMissCap,
+	}
+}
+
+// EntryLookupWithBatch returns a hot+cold lookup function backed by batch
+// (which remains owned by the caller) with bounded per-pass decoded-entry and
+// negative caches.
+func EntryLookupWithBatch(st *State, batch *ColdEntryBatchLookup) func(string) *entry.Entry {
+	if st == nil {
+		return nil
+	}
+	c := &EntryLookupCache{
+		st:         st,
+		batch:      batch,
+		ownsBatch:  false,
+		maxEntries: defaultEntryLookupCacheCap,
+		maxMisses:  defaultEntryLookupMissCap,
+	}
+	return c.Lookup
+}
+
+// Func returns c.Lookup as a lookup callback, or nil when c is nil.
+func (c *EntryLookupCache) Func() func(string) *entry.Entry {
+	if c == nil {
+		return nil
+	}
+	return c.Lookup
+}
+
+// Lookup resolves id hot-first from st.Entries, then from c's bounded cold
+// hit/miss caches, falling back to the pass's O(1) ColdEntryBatchLookup.
+func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
+	if c == nil || c.st == nil || c.closed.Load() {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	if e := c.st.Entries[id]; e != nil {
+		return e
+	}
+	c.mu.Lock()
+	if c.closed.Load() {
+		c.mu.Unlock()
+		return nil
+	}
+	if e, ok := c.hits[id]; ok {
+		c.mu.Unlock()
+		return e
+	}
+	if _, missed := c.misses[id]; missed {
+		c.mu.Unlock()
+		return nil
+	}
+	batch := c.batch
+	c.mu.Unlock()
+
+	var e *entry.Entry
+	if batch != nil {
+		e = batch.Lookup(id)
+	} else if c.st.HasColdStore() {
+		e = c.st.ColdEntryByID(id)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed.Load() {
+		return nil
+	}
+	if e != nil {
+		if c.hits == nil {
+			c.hits = make(map[string]*entry.Entry)
+		}
+		if len(c.hits) < c.maxEntries {
+			c.hits[id] = e
+		}
+		return e
+	}
+	if c.misses == nil {
+		c.misses = make(map[string]struct{})
+	}
+	if len(c.misses) < c.maxMisses {
+		c.misses[id] = struct{}{}
+	}
+	return nil
+}
+
+// Close releases all cached references and closes the underlying
+// ColdEntryBatchLookup when owned by c. Subsequent Lookup calls return nil.
+func (c *EntryLookupCache) Close() {
+	if c == nil {
+		return
+	}
+	c.closed.Store(true)
+	c.mu.Lock()
+	c.hits = nil
+	c.misses = nil
+	batch := c.batch
+	owns := c.ownsBatch
+	c.batch = nil
+	c.mu.Unlock()
+	if owns && batch != nil {
+		batch.Close()
 	}
 }
 

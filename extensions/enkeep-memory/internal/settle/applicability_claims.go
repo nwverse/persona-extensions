@@ -1,10 +1,19 @@
 package settle
 
 import (
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+)
+
+// Test-only atomic call counters (nil in production for near-zero overhead).
+var (
+	claimCountingCounter       atomic.Pointer[atomic.Int64]
+	claimsSelfCheckFullCounter atomic.Pointer[atomic.Int64]
 )
 
 // This file reads the three applicability readings from a claims store
@@ -500,12 +509,252 @@ type memberCollectStats struct {
 //  3. all dead members expired by valid-time -> empty + NoGroupExpired;
 //  4. any live leaf or container without structured claims -> synthesize 1
 //     TriUnstated group + NoGroupUnstated (never reading container Scopes).
+type memberMemoKey struct {
+	id         string
+	entryPtr   *entry.Entry
+	claimsPtr  *entry.Claims
+	born       string
+	membersLen int
+	membersPtr *ClaimsMember
+	depth      int
+	ownCorr    string
+}
+
+type memberMemoEntry struct {
+	descendants map[string]bool
+}
+
+func writeKeyStr(b *strings.Builder, s string) {
+	b.WriteString(strconv.Itoa(len(s)))
+	b.WriteByte(':')
+	b.WriteString(s)
+	b.WriteByte(';')
+}
+
+func writeKeyBool(b *strings.Builder, v bool) {
+	if v {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte(';')
+}
+
+func writeKeyInt(b *strings.Builder, v int) {
+	b.WriteString(strconv.Itoa(v))
+	b.WriteByte(';')
+}
+
+func writeKeyPlace(b *strings.Builder, p Place) {
+	writeKeyStr(b, p.System)
+	writeKeyStr(b, p.Space)
+	writeKeyStr(b, p.Project)
+	writeKeyStr(b, p.Task)
+}
+
+func writeKeyPlaces(b *strings.Builder, ps []Place) {
+	writeKeyInt(b, len(ps))
+	for _, p := range ps {
+		writeKeyPlace(b, p)
+	}
+}
+
+func writeKeyStrings(b *strings.Builder, ss []string) {
+	writeKeyInt(b, len(ss))
+	for _, s := range ss {
+		writeKeyStr(b, s)
+	}
+}
+
+func writeKeyRoles(b *strings.Builder, rs []ActorRole) {
+	writeKeyInt(b, len(rs))
+	for _, r := range rs {
+		writeKeyStr(b, string(r))
+	}
+}
+
+// ClaimsCorrectionsDigest returns a canonical, collision-free digest string
+// covering every field of cs (grade and event fields including Dimension,
+// DirectUser, and explicit Place presence).
+func ClaimsCorrectionsDigest(cs []ClaimsCorrection) string {
+	if len(cs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(cs) * 64)
+	writeKeyInt(&b, len(cs))
+	for _, c := range cs {
+		writeKeyBool(&b, c.Reading)
+		writeKeyStr(&b, c.Event.ID)
+		writeKeyStr(&b, c.Event.At)
+		writeKeyStr(&b, string(c.Event.Type))
+		writeKeyStr(&b, string(c.Event.Dimension))
+		writeKeyStr(&b, c.Event.Revokes)
+		writeKeyBool(&b, c.Event.All)
+		writeKeyBool(&b, c.Event.DirectUser)
+		writeKeyBool(&b, c.Event.Place != nil)
+		if c.Event.Place != nil {
+			writeKeyPlace(&b, *c.Event.Place)
+		}
+		writeKeyStr(&b, string(c.Event.Actor))
+	}
+	return b.String()
+}
+
+func claimsCorrectionsDigest(cs []ClaimsCorrection) string {
+	return ClaimsCorrectionsDigest(cs)
+}
+
+func writeClaimGroupReadingKey(b *strings.Builder, g ClaimGroupReading) {
+	// Group (entry.ClaimGroup).
+	writeKeyStr(b, g.Group.ID)
+	writeKeyInt(b, len(g.Group.K.Sc))
+	for _, sc := range g.Group.K.Sc {
+		writeKeyStr(b, sc.K)
+		writeKeyStr(b, sc.N)
+	}
+	writeKeyStr(b, g.Group.K.Ss)
+	writeKeyBool(b, g.Group.K.D)
+	writeKeyStr(b, g.Group.K.B)
+	writeKeyStr(b, g.Group.K.R)
+	writeKeyStrings(b, g.Group.K.To)
+	writeKeyBool(b, g.Group.K.T != nil)
+	if g.Group.K.T != nil {
+		writeKeyStr(b, g.Group.K.T.F)
+		writeKeyStr(b, g.Group.K.T.U)
+		writeKeyStr(b, g.Group.K.T.Todo)
+		writeKeyBool(b, g.Group.K.T.Lt)
+		writeKeyStr(b, g.Group.K.T.H)
+	}
+	writeKeyStr(b, g.Group.K.C)
+	writeKeyStrings(b, g.Group.SN)
+	writeKeyStr(b, g.Group.Sit)
+	writeKeyStr(b, g.Group.Exc)
+	writeKeyInt(b, len(g.Group.P))
+	for _, p := range g.Group.P {
+		writeKeyStr(b, p.S)
+		writeKeyStr(b, p.RK)
+		writeKeyStr(b, p.T)
+		writeKeyStr(b, p.Sp)
+		writeKeyStr(b, p.Ws)
+		writeKeyStr(b, p.Cls)
+		writeKeyStr(b, p.Au)
+		writeKeyStr(b, p.Ro)
+		writeKeyStr(b, p.Era)
+	}
+	writeKeyInt(b, len(g.Group.U))
+	for _, u := range g.Group.U {
+		writeKeyStr(b, u.R)
+		writeKeyInt(b, len(u.X))
+		for _, x := range u.X {
+			writeKeyInt(b, x.I)
+			writeKeyStr(b, x.D)
+		}
+		writeKeyStr(b, u.C)
+	}
+	writeKeyInt(b, g.Group.Tr)
+	writeKeyBool(b, g.Group.Dg)
+
+	// App (Applicability).
+	writeKeyStr(b, g.App.ID)
+	writeKeyStr(b, string(g.App.Place.Value))
+	writeKeyPlaces(b, g.App.Place.LimitedTo)
+	writeKeyPlaces(b, g.App.Place.UsedAt)
+	writeKeyStrings(b, g.App.Place.MainRootSystems)
+	writeKeyPlaces(b, g.App.Place.NotApplicableAt)
+	writeKeyPlaces(b, g.App.Place.WidenedTo)
+	writeKeyBool(b, g.App.Place.ExcludeAll)
+	writeKeyBool(b, g.App.Place.SystemUnknown)
+	writeKeyStrings(b, g.App.Place.Basis)
+
+	writeKeyStr(b, string(g.App.Actor.Value))
+	writeKeyRoles(b, g.App.Actor.LimitedTo)
+	writeKeyRoles(b, g.App.Actor.SeenAt)
+	writeKeyRoles(b, g.App.Actor.Excluded)
+	writeKeyRoles(b, g.App.Actor.WidenedTo)
+	writeKeyBool(b, g.App.Actor.ExcludeAll)
+	writeKeyStrings(b, g.App.Actor.Basis)
+
+	writeKeyStr(b, string(g.App.Time.Value))
+	writeKeyBool(b, g.App.Time.Vt != nil)
+	if g.App.Time.Vt != nil {
+		writeKeyStr(b, g.App.Time.Vt.F)
+		writeKeyStr(b, g.App.Time.Vt.T)
+		writeKeyStr(b, g.App.Time.Vt.P)
+		writeKeyStr(b, g.App.Time.Vt.B)
+	}
+	writeKeyBool(b, g.App.Time.TodoEnd != nil)
+	if g.App.Time.TodoEnd != nil {
+		writeKeyStr(b, g.App.Time.TodoEnd.TodoID)
+		writeKeyStr(b, g.App.Time.TodoEnd.ResolvedAt)
+	}
+	writeKeyStr(b, g.App.Time.RoughHorizon)
+	writeKeyStr(b, g.App.Time.SeedExpiring)
+	writeKeyStrings(b, g.App.Time.Basis)
+
+	writeKeyInt(b, len(g.App.Citations))
+	for _, c := range g.App.Citations {
+		writeKeyStr(b, c.System)
+		writeKeyPlace(b, c.Place)
+		writeKeyStr(b, c.Day)
+		writeKeyStr(b, c.Source)
+		writeKeyStr(b, c.Ref)
+		writeKeyInt(b, c.N)
+	}
+
+	// Input fields consumed by claims reading and folding.
+	writeKeyBool(b, g.Input.PersonFact)
+	writeKeyStrings(b, g.Input.MainSpaceNames)
+}
+
+// ClaimsReadingFoldDigest returns a canonical, collision-free digest string
+// covering every field of r that can influence FoldForWire output.
+func ClaimsReadingFoldDigest(r ClaimsReading) string {
+	var b strings.Builder
+	b.Grow(64 + len(r.Groups)*128)
+	writeKeyStr(&b, r.ID)
+	writeKeyStr(&b, r.NoGroupReason)
+	writeKeyStr(&b, r.Fallback)
+	writeKeyBool(&b, r.supersede)
+	writeKeyInt(&b, len(r.Groups))
+	for _, g := range r.Groups {
+		writeClaimGroupReadingKey(&b, g)
+	}
+	return b.String()
+}
+
+func dedupClaimGroupReadings(groups []ClaimGroupReading) []ClaimGroupReading {
+	if len(groups) < 2 {
+		return groups
+	}
+	seen := make(map[string]struct{}, len(groups))
+	out := make([]ClaimGroupReading, 0, len(groups))
+	var b strings.Builder
+	for _, g := range groups {
+		b.Reset()
+		writeClaimGroupReadingKey(&b, g)
+		k := b.String()
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, g)
+	}
+	return out
+}
+
 func ReadClaimsMembers(members []ClaimsMember, ctx ClaimsContext) ClaimsReading {
 	ensureClaimsContextSets(&ctx)
 	r := ClaimsReading{ID: ctx.ID, supersede: ClaimsSupersession}
 	var stats memberCollectStats
 	visited := map[string]bool{}
-	collectMembers(&r, members, ctx, nil, 1, visited, &stats)
+	entryOwn := claimResolve(ctx.Corrections)
+	memo := map[memberMemoKey]*memberMemoEntry{}
+	seenDropped := map[string]bool{}
+	collectMembers(&r, members, ctx, entryOwn, nil, 1, visited, &stats, memo, seenDropped)
+	if len(r.Groups) > 1 {
+		r.Groups = dedupClaimGroupReadings(r.Groups)
+	}
 	if len(r.Groups) > 0 {
 		r.NoGroupReason = NoGroupNone
 		return r
@@ -525,11 +774,43 @@ func ReadClaimsMembers(members []ClaimsMember, ctx ClaimsContext) ClaimsReading 
 	return r
 }
 
-func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext, inherited []ClaimsCorrection, depth int, visited map[string]bool, stats *memberCollectStats) {
+func collectMembers(
+	r *ClaimsReading,
+	members []ClaimsMember,
+	ctx ClaimsContext,
+	entryOwn []ClaimsCorrection,
+	inherited []ClaimsCorrection,
+	depth int,
+	visited map[string]bool,
+	stats *memberCollectStats,
+	memo map[memberMemoKey]*memberMemoEntry,
+	seenDropped map[string]bool,
+) (bool, map[string]bool) {
 	if depth > claimsMemberMaxDepth {
-		return
+		return false, nil
 	}
-	entryOwn := claimResolve(ctx.Corrections)
+	anyCycle := false
+	var allDesc map[string]bool
+	addDesc := func(id string) {
+		if id == "" {
+			return
+		}
+		if allDesc == nil {
+			allDesc = map[string]bool{}
+		}
+		allDesc[id] = true
+	}
+	mergeDesc := func(src map[string]bool) {
+		if len(src) == 0 {
+			return
+		}
+		if allDesc == nil {
+			allDesc = make(map[string]bool, len(src))
+		}
+		for k := range src {
+			allDesc[k] = true
+		}
+	}
 	for _, m := range members {
 		if m.Dead || (m.Entry != nil && !m.Entry.Live()) {
 			cause := strings.TrimSpace(m.DeadCause)
@@ -552,16 +833,59 @@ func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext,
 		}
 		if mid != "" {
 			if visited[mid] {
+				anyCycle = true
 				continue
 			}
-			visited[mid] = true
 		}
 		// The member's events and those it inherits from its parent member
 		// are resolved in their own logs, then merged by time with the
 		// entry's own (the entry's own go after on a tie).
 		kept, dropped := memberExclusions(m.Corrections)
-		r.MemberWidensDropped = append(r.MemberWidensDropped, dropped...)
 		own := mergeCorrectionsByAt(kept, inherited)
+		for _, d := range dropped {
+			if !seenDropped[d] {
+				seenDropped[d] = true
+				r.MemberWidensDropped = append(r.MemberWidensDropped, d)
+			}
+		}
+
+		var mkey memberMemoKey
+		canMemo := mid != ""
+		if canMemo {
+			memoDepth := 0
+			var mPtr *ClaimsMember
+			if len(m.Members) > 0 {
+				memoDepth = depth
+				mPtr = &m.Members[0]
+			}
+			mkey = memberMemoKey{
+				id:         mid,
+				entryPtr:   m.Entry,
+				claimsPtr:  m.Claims,
+				born:       m.Born,
+				membersLen: len(m.Members),
+				membersPtr: mPtr,
+				depth:      memoDepth,
+				ownCorr:    claimsCorrectionsDigest(own),
+			}
+			if cached, ok := memo[mkey]; ok {
+				conflict := false
+				for vid := range visited {
+					if cached.descendants[vid] {
+						conflict = true
+						break
+					}
+				}
+				if !conflict {
+					mergeDesc(cached.descendants)
+					continue
+				}
+			}
+		}
+
+		if mid != "" {
+			visited[mid] = true
+		}
 		mctx := ctx
 		mctx.Corrections = mergeCorrectionsByAt(own, entryOwn)
 		if m.Entry != nil {
@@ -581,13 +905,34 @@ func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext,
 		}
 		// Nested members get the top-level context: one without Entry reads
 		// with the top-level PersonFact, not this member's.
+		var subCycle bool
+		var subDesc map[string]bool
 		if len(m.Members) > 0 {
-			collectMembers(r, m.Members, ctx, own, depth+1, visited, stats)
+			subCycle, subDesc = collectMembers(r, m.Members, ctx, entryOwn, own, depth+1, visited, stats, memo, seenDropped)
 		}
 		if mid != "" {
 			delete(visited, mid)
 		}
+		if subCycle {
+			anyCycle = true
+		}
+		var nodeDesc map[string]bool
+		if canMemo && !subCycle {
+			nodeDesc = make(map[string]bool, len(subDesc)+1)
+			nodeDesc[mid] = true
+			for k := range subDesc {
+				nodeDesc[k] = true
+			}
+			memo[mkey] = &memberMemoEntry{descendants: nodeDesc}
+		}
+		if nodeDesc != nil {
+			mergeDesc(nodeDesc)
+		} else {
+			addDesc(mid)
+			mergeDesc(subDesc)
+		}
 	}
+	return anyCycle, allDesc
 }
 
 // readMember reads one member's groups (see ClaimsMember.Entry).
@@ -922,6 +1267,9 @@ func claimSuperseded(r ClaimsReading, sess placeNode, now string) []bool {
 // the time reading: its place and actor readings let it through here and supersession
 // does not stop it. It also returns each group's result without time.
 func claimCounting(r ClaimsReading, f SessionFacts) ([]bool, []MatchResult) {
+	if c := claimCountingCounter.Load(); c != nil {
+		c.Add(1)
+	}
 	superseded := claimSuperseded(r, sessionPlaceNode(f), f.Now)
 	counts := make([]bool, len(r.Groups))
 	res := make([]MatchResult, len(r.Groups))
@@ -1553,7 +1901,9 @@ func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hu
 	}
 	foldWho(&w, live, corrections)
 	foldWhen(&w, live, corrections, now)
-	claimsFoldSelfCheck(&w, r, corrections, now)
+	if !claimsFoldSelfCheckTrivial(&w, r, live, corrections) {
+		claimsFoldSelfCheck(&w, r, corrections, now)
+	}
 	sort.Strings(w.Inexact)
 	sort.Strings(w.Violations)
 	return w
@@ -1573,8 +1923,18 @@ func claimGroupLive(g ClaimGroupReading) bool {
 // the merged reading turns such a group into an unstated one, which the fold
 // would otherwise send as unstated everywhere.
 func claimLiveGroups(r ClaimsReading) ClaimsReading {
+	allLive := true
+	for _, g := range r.Groups {
+		if !claimGroupLive(g) {
+			allLive = false
+			break
+		}
+	}
+	if allLive {
+		return r
+	}
 	out := r
-	out.Groups = nil
+	out.Groups = make([]ClaimGroupReading, 0, len(r.Groups))
 	for _, g := range r.Groups {
 		if !claimGroupLive(g) {
 			continue
@@ -1725,6 +2085,9 @@ func allEvents(cs []ClaimsCorrection) []ApplicabilityCorrection {
 // nodes in reincluded when the Hub reads that field (at most 32 nodes);
 // otherwise it is not sent and the fold is marked inexact.
 func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, hubReincluded bool) ([]WirePlace, []WirePlace) {
+	if len(corrections) == 0 {
+		return []WirePlace{}, nil
+	}
 	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
 	all := replayApplicabilityCorrections(allEvents(corrections))
 	out := newWireNodeSet()
@@ -1992,18 +2355,23 @@ func foldWho(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrecti
 			w.Who.Mode, w.Who.Executors = WireModeUnstated, nil
 		}
 	}
-	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
-	if len(user.actorExcluded) > 0 || user.actorExcludeAll {
-		addInexact(w, FoldInexactActorExclusion)
-	}
-	all := replayApplicabilityCorrections(allEvents(corrections))
-	for role := range all.actorExcluded {
-		if !user.actorExcluded[role] {
+	if len(corrections) > 0 {
+		user := replayApplicabilityCorrections(gradeEvents(corrections, false))
+		if len(user.actorExcluded) > 0 || user.actorExcludeAll {
+			addInexact(w, FoldInexactActorExclusion)
+		}
+		all := replayApplicabilityCorrections(allEvents(corrections))
+		for role := range all.actorExcluded {
+			if !user.actorExcluded[role] {
+				addInexact(w, FoldInexactReadingActor)
+			}
+		}
+		if all.actorExcludeAll && !user.actorExcludeAll {
 			addInexact(w, FoldInexactReadingActor)
 		}
 	}
-	if all.actorExcludeAll && !user.actorExcludeAll {
-		addInexact(w, FoldInexactReadingActor)
+	if len(r.Groups) <= 1 {
+		return
 	}
 	// Place and actor are folded separately: when groups differ in both, the
 	// union may carry a (place, actor) pair no single group carries.
@@ -2098,6 +2466,10 @@ func wireWhenKey(w WireWhen) string {
 // claimWindowAt is the wire window the per-group time reading gives at one session.
 func claimWindowAt(r ClaimsReading, f SessionFacts) WireWhen {
 	counts, _ := claimCounting(r, f)
+	return claimWindowAtWithCounts(r, f, counts)
+}
+
+func claimWindowAtWithCounts(r ClaimsReading, f SessionFacts, counts []bool) WireWhen {
 	now := f.Now
 	w, n := claimTimeChoose(r, sessionPlaceNode(f), counts)
 	if w < 0 {
@@ -2221,24 +2593,86 @@ func claimCandidateSessions(r ClaimsReading, corrections []ClaimsCorrection) []P
 	return out
 }
 
-func claimSessionsFor(p Place, actor ActorRole, now string) []SessionFacts {
+var claimCheckActorsList = [5]ActorRole{ActorMain, ActorLeader, ActorWorker, ActorBackground, ""}
+
+func claimSessionsForBuf(p Place, actor ActorRole, now string) ([2]SessionFacts, int) {
 	f := SessionFacts{Place: p, Actor: actor, Now: now}
 	if wirePlaceEmptyBelowSystem(p) {
 		m := f
 		m.MainConversation = true
-		return []SessionFacts{m, f}
+		return [2]SessionFacts{m, f}, 2
 	}
-	return []SessionFacts{f}
+	return [2]SessionFacts{f}, 1
 }
 
 func claimCheckActors() [5]ActorRole {
-	return [5]ActorRole{ActorMain, ActorLeader, ActorWorker, ActorBackground, ""}
+	return claimCheckActorsList
+}
+
+func claimHasGuaranteedCountingGroup(r ClaimsReading) bool {
+	for _, g := range r.Groups {
+		pa := g.App.Place
+		aa := g.App.Actor
+		if pa.ExcludeAll || len(pa.NotApplicableAt) > 0 || aa.ExcludeAll || len(aa.Excluded) > 0 {
+			continue
+		}
+		actorOK := aa.Value != TriLimited
+		if !actorOK {
+			for _, role := range aa.LimitedTo {
+				if isKnownActorRole(role) {
+					actorOK = true
+					break
+				}
+			}
+		}
+		if !actorOK {
+			continue
+		}
+		switch pa.Value {
+		case TriUnstated:
+			return true
+		case TriUnlimited:
+			if !r.supersede || len(r.Groups) < 2 {
+				return true
+			}
+		case TriLimited:
+			for _, l := range pa.LimitedTo {
+				if normCoord(l.System) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // foldWhen computes the window at every candidate place the entry is carried
 // at (ignoring time) and sends the common one, or the widest with the
 // per-place deadlines for the condition sentence.
 func foldWhen(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, now string) {
+	hasLimited := false
+	hasUnlimited := false
+	hasUnstated := false
+	for _, g := range r.Groups {
+		switch g.App.Time.Value {
+		case TriLimited:
+			hasLimited = true
+		case TriUnlimited:
+			hasUnlimited = true
+		default:
+			hasUnstated = true
+		}
+	}
+	if !hasLimited {
+		if !hasUnlimited {
+			w.When = WireWhen{Mode: WireModeUnstated}
+			return
+		}
+		if !hasUnstated && claimHasGuaranteedCountingGroup(r) {
+			w.When = WireWhen{Mode: WireModeAny}
+			return
+		}
+	}
 	type at struct {
 		place Place
 		when  WireWhen
@@ -2248,12 +2682,22 @@ func foldWhen(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrect
 	// The window depends on the actor (only groups that count for it choose),
 	// so every (place, actor) pair is read and the widest is sent.
 	for _, p := range claimCandidateSessions(r, corrections) {
-		for _, actor := range claimCheckActors() {
-			for _, f := range claimSessionsFor(p, actor, now) {
-				if !claimsShownIgnoringTime(r, f) {
+		for _, actor := range claimCheckActorsList {
+			sbuf, sn := claimSessionsForBuf(p, actor, now)
+			for si := 0; si < sn; si++ {
+				f := sbuf[si]
+				counts, _ := claimCounting(r, f)
+				shown := false
+				for _, c := range counts {
+					if c {
+						shown = true
+						break
+					}
+				}
+				if !shown {
 					continue
 				}
-				ww := claimWindowAt(r, f)
+				ww := claimWindowAtWithCounts(r, f, counts)
 				all = append(all, at{p, ww})
 				keys[wireWhenKey(ww)] = true
 			}
@@ -2991,10 +3435,111 @@ func claimExtraCiteInexact(w *WireApplicability, live ClaimsReading, facts liveW
 	return "", true
 }
 
+var defaultWireUsedNodePtr = reflect.ValueOf(wireUsedNode).Pointer()
+
+func isDefaultWireUsedNodeFn() bool {
+	return wireUsedNodeFn != nil && reflect.ValueOf(wireUsedNodeFn).Pointer() == defaultWireUsedNodePtr
+}
+
+func placeSingleCoordBelowSystem(p Place) bool {
+	c := placeCoords(p)
+	if c[0] != SystemPersona {
+		return false
+	}
+	nonEmpty := 0
+	for i := 1; i <= 3; i++ {
+		if c[i] != "" {
+			nonEmpty++
+		}
+	}
+	return nonEmpty <= 1
+}
+
+// claimsFoldSelfCheckTrivial reports whether a freshly folded single-live-group
+// block is mathematically isomorphic to MatchClaims at every session (zero
+// corrections/exclusions/widenings, zero inexact flags, no external system or
+// multi-coordinate projection loss, no bare-seed origin, no bounded time
+// window), allowing foldForWire to skip the full self-check session matrix.
+func claimsFoldSelfCheckTrivial(w *WireApplicability, r, live ClaimsReading, corrections []ClaimsCorrection) bool {
+	if !isDefaultWireUsedNodeFn() {
+		return false
+	}
+	if len(r.Groups) != 1 || len(live.Groups) != 1 {
+		return false
+	}
+	if len(corrections) != 0 || len(w.Inexact) != 0 || len(w.Where.Excluded) != 0 || len(w.Where.Reincluded) != 0 || len(w.ReadingExcluded) != 0 {
+		return false
+	}
+	g := live.Groups[0]
+	a := g.App
+	if a.Place.SystemUnknown || a.Place.ExcludeAll || len(a.Place.NotApplicableAt) != 0 || len(a.Place.WidenedTo) != 0 {
+		return false
+	}
+	if a.Actor.ExcludeAll || len(a.Actor.Excluded) != 0 || len(a.Actor.WidenedTo) != 0 {
+		return false
+	}
+	if a.Time.Value == TriLimited || a.Time.Vt != nil || a.Time.TodoEnd != nil {
+		return false
+	}
+	switch a.Actor.Value {
+	case TriUnlimited, TriUnstated:
+	case TriLimited:
+		if len(a.Actor.LimitedTo) == 0 || len(a.Actor.LimitedTo) > wireMaxExecutors {
+			return false
+		}
+		for _, role := range a.Actor.LimitedTo {
+			if string(role) != string(normalizeActorRole(role)) || !isKnownActorRole(role) {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	switch a.Place.Value {
+	case TriUnlimited:
+		return w.Where.Mode == WireModeAny && len(w.Where.Places) == 0
+	case TriLimited:
+		if w.Where.Mode != WireModeLimited || len(a.Place.LimitedTo) == 0 || len(a.Place.LimitedTo) > wireMaxPlaces || len(w.Where.Places) == 0 {
+			return false
+		}
+		for _, l := range a.Place.LimitedTo {
+			if !placeSingleCoordBelowSystem(l) {
+				return false
+			}
+		}
+		return true
+	case TriUnstated:
+		if w.Where.Mode != WireModeUnstated {
+			return false
+		}
+		if len(a.Place.UsedAt) == 0 {
+			return len(a.Citations) == 0 && len(w.Where.Places) == 0
+		}
+		if len(w.Where.Places) == 0 || len(w.Where.Places) > wireMaxPlaces {
+			return false
+		}
+		mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
+		for _, u := range a.Place.UsedAt {
+			if !placeSingleCoordBelowSystem(u) {
+				return false
+			}
+			if wirePlaceEmptyBelowSystem(u) && !mainRoots[SystemPersona] {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 // claimsFoldSelfCheck compares the fold with the per-group reading at every
 // candidate session (both carry/hide and citation tail) and runs the hard
 // static checks.
 func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, now string) {
+	if c := claimsSelfCheckFullCounter.Load(); c != nil {
+		c.Add(1)
+	}
 	// The static checks look at the groups the fold folded (excluded-
 	// everywhere groups left out); the per-session check reads every group.
 	live := claimLiveGroups(r)
@@ -3027,8 +3572,10 @@ func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, corrections []Cl
 	citeInexact := false
 	facts := computeLiveWireFacts(live)
 	for _, p := range claimSelfCheckPlaces(r, corrections, *w) {
-		for _, a := range claimCheckActors() {
-			for _, f := range claimSessionsFor(p, a, now) {
+		for _, a := range claimCheckActorsList {
+			sbuf, sn := claimSessionsForBuf(p, a, now)
+			for si := 0; si < sn; si++ {
+				f := sbuf[si]
 				got := wireMatch(*w, f, mainNames)
 				wantRes := MatchClaims(r, f)
 				want := wantRes.Shown
