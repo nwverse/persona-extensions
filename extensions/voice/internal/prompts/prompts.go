@@ -10,7 +10,7 @@ import (
 	"text/template/parse"
 )
 
-//go:embed mcp shared tone voice
+//go:embed meeting mcp shared tone voice
 var files embed.FS
 
 // templates is every template parsed so far, in one text/template set so {{template}} finds the ones it includes.

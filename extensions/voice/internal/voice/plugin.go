@@ -46,6 +46,8 @@ type Plugin struct {
 	// avatarDial opens an avatar session (avatar_livekit.go; tests put a fake in its place).
 	avatarCalls sync.Map // string -> *conversation
 	avatarDial  avatarDialer
+	// posters is the avatar's poster (avatar_poster.go; nil without an avatar).
+	posters *avatarPosters
 }
 
 func New(cfg Config, hubURL, hubToken string, logger *log.Logger) *Plugin {
@@ -54,6 +56,10 @@ func New(cfg Config, hubURL, hubToken string, logger *log.Logger) *Plugin {
 		stop: context.Background(), avatarDial: dialLiveKitAvatar}
 	pl.link = newHubLink(pl.logf)
 	pl.cat.logf = pl.logf
+	pl.posters = newAvatarPosters(c.Avatar(), avatarPosterHTTP, pl.logf, pl.posterChanged)
+	if pl.posters != nil {
+		pl.posters.base = func() context.Context { return pl.stop } // Run sets stop: a request ends with the extension
+	}
 	return pl
 }
 
@@ -105,8 +111,8 @@ func (pl *Plugin) forgoTools(id string) bool {
 }
 
 // Handler is the plugin's API (docs/extensions/extensions.md "Voice"): /health, /info, /models, /voices, /speak, /ws,
-// /avatar/ws. The SDK answers GET /health on the hub's socket itself (ext.ServeHTTP); this one is the built-in's, for
-// the tests.
+// /avatar/ws, /avatar/poster. The SDK answers GET /health on the hub's socket itself (ext.ServeHTTP); this one is the
+// built-in's, for the tests.
 func (pl *Plugin) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -169,8 +175,9 @@ func (pl *Plugin) Handler() http.Handler {
 		// (live_call.go), so the package reports none.
 		pl.converse(ctx, c, role, lang, "")
 	})
-	mux.HandleFunc("GET /avatar/ws", pl.serveAvatarVideo) // a call's avatar video (avatar_stage.go)
-	pl.transcriptionRoutes(mux)                           // meeting transcription (transcribe.go)
+	mux.HandleFunc("GET /avatar/ws", pl.serveAvatarVideo)      // a call's avatar video (avatar_stage.go)
+	mux.HandleFunc("GET /avatar/poster", pl.serveAvatarPoster) // the avatar's poster (avatar_poster.go)
+	pl.transcriptionRoutes(mux)                                // meeting transcription (transcribe.go)
 	return mux
 }
 
@@ -302,6 +309,7 @@ func (s *server) start(ctx context.Context, p extwire.InitializeParams) error {
 	}
 	if av := cfg.Avatar(); av.Configured() {
 		logger.Printf("avatar: enabled (%s dialect, %d@%d, key set: %t)", av.dialect, av.maxSide, av.fps, av.key != "")
+		pl.posters.refresh() // its poster, asked again from nothing each start: a settings change restarts the extension
 	}
 	if cfg.ArchiveMachine != "" {
 		logger.Printf("archive: archive_machine is set, but the package writes no call archive (no extension scope writes a computer's files)")
