@@ -1,5 +1,17 @@
 # enkeep-memory changelog
 
+## 0.7.43
+
+- **Record content-free shadow settlement differences.**
+  - When `claims_read=shadow` is active, classify settlement status differences into a closed set of categories and append text-free counters to run notes and logs on both the consolidation and streaming daily paths. With shadow reading disabled, existing behavior and output are unchanged.
+- **Resolve zero-group applicability readings and follow merged carriers.**
+  - Distinguish unstated live leaves, explicit user rejection, and valid-time expiration when no applicability group is produced, with deterministic precedence and a separate rejection path. Bounded member-tree traversal detects cycles and follows successor links through merged carriers across runtime reads, audits, and imports; unstated containers no longer revive legacy scopes, blocked no-group readings remain filtered when session data is absent, and overview targets are validated against current store state during import. Exclusion rendering and localized messages now reflect the resolved reason.
+- **Unify applicability standing admission and prioritize important rules under budget pressure.**
+  - Reuse the shared standing admission safeguards across standing profiles and suppress duplicate non-ledger guardrails covered by confirmed-hard rules. Confirmed-hard ledger rules are reserved in a separate first allocation, and any unexpected absence, including insufficient total budget, emits a content-free alert. Remaining candidates are ranked by importance class before evidence tier so higher-importance material is retained first. Yield statistics retain per-tier yielded identifiers without rule text, and offline exit audits can probe yielded-recall reachability through overview carrier resolution and multi-place recall checks with `-probe-yielded-recall`.
+- **Deduplicate synthesized carrier exit lines and apply rune-based two-level degradation.**
+  - Shared exceptions and polarity lines are rendered once at the carrier level instead of being repeated or combined into member situations. Empty situations use a deterministic shortest representative sample with a count suffix, while hard rules and active guardrails record missing-situation markers. Line limits and citation trimming count UTF-8 runes consistently while preserving non-positive values as uncapped; deterministic exception-preserving two-level degradation packs whole clauses, and over-budget exit audits report content-free categorized counts.
+- Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.42
 
 - **Preserve confirmed hard rules through ledger writes, overview synthesis, and standing export.**
