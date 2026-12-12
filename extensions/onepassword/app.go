@@ -167,7 +167,11 @@ func (a *app) clean(err error) error {
 		return &ext.Error{Code: c, Message: msg}
 	}
 	if kindOf(err) == errRate {
-		return &ext.Error{Code: "rate_limited", Message: "1Password rate limit reached: " + msg}
+		const prefix = "1Password rate limit reached"
+		if !strings.HasPrefix(msg, prefix) {
+			msg = prefix + ": " + msg
+		}
+		return &ext.Error{Code: codeRateLimited, Message: msg}
 	}
 	return errors.New(msg)
 }

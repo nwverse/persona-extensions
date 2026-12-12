@@ -36,14 +36,14 @@ func (a *app) serviceStoreError(err error) error {
 	switch {
 	case errors.As(err, &rate), hasAny(err, "rate limit", "too many requests", "status 429", "http 429"):
 		clean = storeError(&ext.Error{Code: codeRateLimited})
-	case hasAny(err, "permission", "read-only", "read only", "forbidden", "access denied", "not authorized", "insufficient access", "not allowed", "status 403", "http 403"):
-		clean = &ext.Error{Code: codeRefused, Message: "The service account needs Read & Write access to the target vault"}
-	case notFound(err), hasAny(err, "404", "no vault", "no item"):
-		clean = storeError(&ext.Error{Code: codeNotFound})
 	case kindOf(err) == errAuth, hasAny(err, "status 401", "http 401"):
 		clean = &ext.Error{Code: codeNotSignedIn, Message: "1Password refused the service account token"}
+	case hasAny(err, "permission", "read-only", "read only", "forbidden", "access denied", "not authorized", "insufficient access", "not allowed", "status 403", "http 403"):
+		clean = &ext.Error{Code: codeRefused, Message: "The service account needs Read & Write access to the target vault"}
+	case notFound(err), hasAny(err, "status 404", "http 404", "no vault", "no item"):
+		clean = storeError(&ext.Error{Code: codeNotFound})
 	case hasAny(err, "conflict", "version mismatch", "status 409", "http 409"):
-		clean = itemChanged()
+		clean = errItemChanged
 	default:
 		clean = storeFailure()
 	}
@@ -51,9 +51,8 @@ func (a *app) serviceStoreError(err error) error {
 	return clean
 }
 
-func itemChanged() error {
-	return &ext.Error{Code: codeRefused, Message: "The item changed before commit"}
-}
+// Keep conflicts distinct from other refusals without matching user-facing text.
+var errItemChanged = &ext.Error{Code: codeRefused, Message: "The item changed before commit"}
 
 func (a *app) storeClient(ctx context.Context) (storeAPI, error) {
 	if limited, _ := a.limited(); limited {
@@ -84,6 +83,9 @@ func (a *app) describeStore(ctx context.Context, t wire.SecretStoreTarget) (wire
 	if !ok || !opID.MatchString(v.ID) {
 		return t, "", &ext.Error{Code: codeNotFound, Message: "No unique accessible vault was found. Check the vault ID and service account access."}
 	}
+	a.mu.Lock()
+	token := a.token
+	a.mu.Unlock()
 	t.Vault = v.ID
 	if t.Operation == "edit" {
 		if !opID.MatchString(t.Item) {
@@ -94,16 +96,16 @@ func (a *app) describeStore(ctx context.Context, t wire.SecretStoreTarget) (wire
 		if err != nil {
 			return t, "", a.serviceStoreError(err)
 		}
-		if it.ID != t.Item || it.VaultID != t.Vault || it.Title == "" || itemFromSDK(it).Title != it.Title {
+		if it.ID != t.Item || it.VaultID != t.Vault || it.Title == "" || itemFromSDK(it).Title != it.Title || redact(it.Title, token) != it.Title {
 			return t, "", &ext.Error{Code: codeRefused, Message: "The item cannot be safely identified on the approval card"}
+		}
+		if err := checkEditable(it); err != nil {
+			return t, "", err
 		}
 		t.Title = it.Title
 	}
-	a.mu.Lock()
-	title := redact(v.Title, a.token)
-	a.mu.Unlock()
 	a.record(nil)
-	return t, title, nil
+	return t, redact(v.Title, token), nil
 }
 
 // SDK values are strings. Drop references immediately after use. The SDK and Go runtime
@@ -129,7 +131,8 @@ func (a *app) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals []s
 			return nil, a.serviceStoreError(err)
 		}
 		if it.ID != t.Item || it.VaultID != t.Vault || it.Title != t.Title || t.Title == "" {
-			return nil, itemChanged()
+			_ = a.forgetMeta()
+			return nil, errItemChanged
 		}
 		if err := checkEditable(it); err != nil {
 			return nil, err
@@ -145,9 +148,9 @@ func (a *app) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals []s
 	refs, detail, err := a.saveServiceItem(ctx, api, it, plan)
 	dropStoreItem(&it)
 	if err != nil {
-		// An uncertain reply or a failed readback may follow a committed change.
-		// Never retry a mutation or serve an old snapshot in that case.
-		if opCode(err) == codeFailed || plan.otp {
+		// A conflict proves the snapshot is stale. An uncertain reply or a
+		// failed readback may also follow a committed change. Never retry.
+		if errors.Is(err, errItemChanged) || opCode(err) == codeFailed || plan.otp {
 			_ = a.forgetMeta()
 		}
 		return nil, err

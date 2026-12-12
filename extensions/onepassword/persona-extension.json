@@ -40,7 +40,7 @@
   "secrets": [{
     "name": "service_account_token",
     "title": "服务账号令牌",
-    "description": "Grant Read access for queries or Read & Write access for phone or web approved storage in a dedicated vault. Paste the service account token here and leave the computer selection empty. A selected computer takes precedence."
+    "description": "请为服务账号选择专用保险库。仅查询时授予「读取」权限；如需在手机或网页上批准写入，请授予「读写」权限。在这里粘贴以 ops_ 开头的令牌，并清空下方的电脑选择。如果同时配置了令牌和电脑，优先使用已选电脑。"
   }],
   "configuration": {
     "type": "object",

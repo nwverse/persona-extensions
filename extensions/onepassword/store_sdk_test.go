@@ -309,9 +309,15 @@ func TestServiceStoreFixedErrorsAndNoRetry(t *testing.T) {
 		{"forbidden", "list", "forbidden", codeRefused},
 		{"missing-vault", "list", "vault not found", codeNotFound},
 		{"missing-item", "get", "item does not exist", codeNotFound},
+		{"missing-status", "list", "status 404", codeNotFound},
+		{"missing-http", "list", "HTTP 404", codeNotFound},
+		{"transport", "create", "connection reset on port 54040", codeFailed},
+		{"unauthorized", "create", "status 401: not authorized", codeNotSignedIn},
+		{"invalid-token", "connect", "access denied: invalid service account token", codeNotSignedIn},
 		{"expired", "connect", "invalid service account token", codeNotSignedIn},
 		{"rate", "create", "rate limit exceeded", codeRateLimited},
 		{"conflict", "edit", "version mismatch", codeRefused},
+		{"conflict-status", "edit", "status 409", codeRefused},
 		{"unknown", "create", "upstream diagnostic", codeFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -324,6 +330,8 @@ func TestServiceStoreFixedErrorsAndNoRetry(t *testing.T) {
 			fault := &ext.Error{Code: codeRefused, Message: tc.message + " " + privateMarker, Data: json.RawMessage(`"synthetic-private-content"`)}
 			in := wire.SecretStoreParams{Phase: "describe", Target: storeTarget(), Machine: "source", Session: "writer"}
 			writes := 0
+			slot := &memoryMetadata{}
+			restoreMetadata(t, a, slot, metadataSource("", testToken))
 			switch tc.phase {
 			case "connect":
 				a.connect = func(context.Context, string) (opAPI, error) { return nil, errors.New(fault.Message) }
@@ -340,10 +348,26 @@ func TestServiceStoreFixedErrorsAndNoRetry(t *testing.T) {
 				in = prepareAccount(t, a, storeTarget(), storeValue{"credential", []byte(privateMarker)})
 				api.writeErr, writes = fault, 1
 			}
+			if writes != 0 {
+				if _, err := a.listItems(t.Context(), fixVault); err != nil || len(a.meta.items) == 0 || len(slot.bytes()) == 0 {
+					t.Fatal("could not warm the in-memory and sealed indexes")
+				}
+			}
 			_, err := accountCall(t, a, in)
 			var e *ext.Error
 			if !errors.As(err, &e) || e.Code != tc.code || len(e.Data) != 0 || api.creates+api.puts != writes {
 				t.Fatal("unexpected error classification or write count")
+			}
+			if tc.code == codeFailed || tc.name == "conflict" || tc.name == "conflict-status" {
+				if len(a.meta.items) != 0 || len(slot.bytes()) != 0 {
+					t.Fatal("uncertain or conflicting write left stale metadata")
+				}
+			}
+			if tc.code == codeNotSignedIn && a.status()["state"] != codeNotSignedIn {
+				t.Fatal("authentication failure did not update connection status")
+			}
+			if tc.code == codeRateLimited && a.status()["error"] != e.Message {
+				t.Fatal("rate limit status duplicated or changed the provider message")
 			}
 			if tc.name == "permission" || tc.name == "read-only" {
 				if !strings.Contains(e.Message, "Read & Write") {
@@ -393,6 +417,9 @@ func TestServiceStoreRejectsUnsafeEdits(t *testing.T) {
 			in := prepareAccount(t, a, target, vals...)
 			switch fault {
 			case "title":
+				if _, err := a.getItem(t.Context(), fixVault, fixItem); err != nil {
+					t.Fatal("could not warm the original title")
+				}
 				api.item.Title = "Renamed"
 			case "item":
 				api.item.ID = fixVault
@@ -413,6 +440,11 @@ func TestServiceStoreRejectsUnsafeEdits(t *testing.T) {
 			}
 			if _, err := accountCall(t, a, in); err == nil || api.puts != 0 {
 				t.Fatal("unsafe edit reached Put")
+			}
+			if fault == "title" {
+				if d, err := a.getItem(t.Context(), fixVault, fixItem); err != nil || d.Title != api.item.Title {
+					t.Fatal("title conflict left the old item in the cache")
+				}
 			}
 		})
 	}
@@ -692,5 +724,75 @@ func TestServiceStoreRejectsUnsealedAndUnboundRequests(t *testing.T) {
 			t.Fatal("invalid request issued a key or changed the vault")
 		}
 		checkStorePublic(t, []byte(err.Error()))
+	}
+}
+
+func TestServiceStoreRefusesUnsafeApprovalTitles(t *testing.T) {
+	for name, value := range map[string]string{
+		"field":        privateMarker + "-old",
+		"notes":        privateMarker + "-original",
+		"token":        testToken,
+		"token-prefix": testToken[:12],
+		"token-suffix": testToken[len(testToken)-12:],
+		"token-shape":  "ops_" + strings.Repeat("x", 24),
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &memoryStoreAPI{item: existingLogin()}
+			api.item.Title = "Example " + value
+			a := accountApp(t, api)
+			target, vault, err := a.describeStore(t.Context(), accountEdit())
+			if opCode(err) != codeRefused || target.Title != "" || vault != "" || strings.Contains(err.Error(), value) {
+				t.Fatal("unsafe title reached the approval description or error")
+			}
+		})
+	}
+}
+
+func TestServiceStoreChecksEditabilityBeforeApproval(t *testing.T) {
+	for name, change := range map[string]func(*op.Item){
+		"attachment":  func(it *op.Item) { it.Files = []op.ItemFile{{}} },
+		"document":    func(it *op.Item) { it.Document = &op.FileAttributes{} },
+		"passkey":     func(it *op.Item) { it.Fields[0].FieldType = "Passkey" },
+		"unsupported": func(it *op.Item) { it.Fields[0].FieldType = op.ItemFieldTypeUnsupported },
+		"unversioned": func(it *op.Item) { it.Version = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &memoryStoreAPI{item: existingLogin()}
+			change(&api.item)
+			a := accountApp(t, api)
+			in := wire.SecretStoreParams{Phase: "describe", Machine: "source", Session: "writer", Target: accountEdit()}
+			if _, err := accountCall(t, a, in); opCode(err) != codeRefused || api.gets != 1 || api.puts != 0 || len(a.storeKeys) != 0 {
+				t.Fatal("uneditable item reached approval")
+			}
+		})
+	}
+}
+
+func TestServiceStoreConfigurationAndRateLimitGates(t *testing.T) {
+	in := wire.SecretStoreParams{Phase: "describe", Machine: "source", Session: "writer", Target: storeTarget()}
+	a := newApp(func(context.Context, string) (opAPI, error) {
+		t.Fatal("storage gate opened a client")
+		return nil, storeFailure()
+	})
+	if _, err := accountCall(t, a, in); opCode(err) != codeRefused {
+		t.Fatal("unconfigured storage was not refused")
+	}
+	a.token = testToken
+	a.record(&op.RateLimitExceededError{})
+	if _, err := accountCall(t, a, in); opCode(err) != codeRateLimited {
+		t.Fatal("rate-limited storage did not short-circuit")
+	}
+}
+
+func TestServiceStoreRejectsInvalidTagSuffix(t *testing.T) {
+	for _, name := range []string{"add_tag.", "add_tag. demo"} {
+		api := &memoryStoreAPI{}
+		a := accountApp(t, api)
+		target := storeTarget()
+		target.Fields = []wire.SecretStoreField{{Name: name, Type: "STRING"}}
+		in := prepareAccount(t, a, target, storeValue{name, []byte(privateMarker)})
+		if _, err := accountCall(t, a, in); opCode(err) != codeFailed || api.creates != 0 {
+			t.Fatal("invalid tag reached the SDK")
+		}
 	}
 }
