@@ -1099,26 +1099,22 @@ func NewIndex(st *store.State) *Index {
 			}
 		}
 
+		ns := baseNames
+		if o := graph.CanonicalName(e.Impact.Object, ""); o != "" {
+			ns = append(slices.Clone(baseNames), o)
+		}
 		line := strings.Join(strings.Fields(Line(e)), " ")
-		body := norm.Q(line + " " + e.Situation + " " + e.Choice + " " + strings.Join(baseNames, " "))
+		body := norm.Q(line + " " + e.Situation + " " + e.Choice + " " + strings.Join(ns, " "))
 
 		var nameNorms []string
-		if len(baseNames) > 0 {
-			nameNorms = make([]string, 0, len(baseNames))
-			for _, n := range baseNames {
+		var entityNorms []string
+		if len(ns) > 0 {
+			nameNorms = make([]string, 0, len(ns))
+			entityNorms = make([]string, 0, len(ns))
+			for _, n := range ns {
 				if nq := norm.Q(n); nq != "" {
 					nameNorms = append(nameNorms, nq)
 				}
-			}
-		}
-		var entityNorms []string
-		entNames := baseNames
-		if o := graph.CanonicalName(e.Impact.Object, ""); o != "" {
-			entNames = append(slices.Clone(baseNames), o)
-		}
-		if len(entNames) > 0 {
-			entityNorms = make([]string, 0, len(entNames))
-			for _, n := range entNames {
 				if ek := graph.NormKey(n, ""); ek != "" {
 					entityNorms = append(entityNorms, ek)
 				}

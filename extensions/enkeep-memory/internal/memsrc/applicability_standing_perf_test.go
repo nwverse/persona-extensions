@@ -44,7 +44,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		key := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}
 		coord := mainCoord
 		if i%3 == 0 {
-			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, V: "proj-alpha"}}, Ss: entry.ClaimStated, D: true}
+			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "proj-alpha"}}, Ss: entry.ClaimStated, D: true}
 			coord = projAlphaCoord
 		}
 		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, coord)
@@ -74,7 +74,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		text := fmt.Sprintf("Never skip checksum validation on pipeline stage %02d", i)
 		key := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}
 		if i%2 == 1 {
-			key = entry.ClaimKey{Ss: entry.ClaimUnstated, D: false}
+			key = entry.ClaimKey{Ss: entry.ClaimStated, D: true}
 		}
 		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, mainCoord)
 		st.Entries[eid] = e
@@ -99,7 +99,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		eid := fmt.Sprintf("e-prof-%02d", i)
 		cid := fmt.Sprintf("pc-prof-%02d", i)
 		text := fmt.Sprintf("Maintains build telemetry service module %02d", i)
-		key := entry.ClaimKey{Ss: entry.ClaimUnstated, D: false}
+		key := entry.ClaimKey{Ss: entry.ClaimStated, D: true}
 		if i%2 == 0 {
 			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}
 		}
@@ -127,15 +127,15 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		eid := fmt.Sprintf("e-prin-%02d", i)
 		lid := fmt.Sprintf("lp-prin-%02d", i)
 		text := fmt.Sprintf("Prefer deterministic replay fixtures for module %02d", i)
-		key := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, V: "proj-beta"}}, Ss: entry.ClaimStated, D: true}
+		key := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "proj-beta"}}, Ss: entry.ClaimStated, D: true}
 		coord := projBetaCoord
 		switch {
 		case i >= 8:
 			// External system only -> exercises foreign-system fold path.
-			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, V: "proj-ext"}}, Ss: entry.ClaimStated, D: true}
+			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "proj-ext"}}, Ss: entry.ClaimStated, D: true}
 			coord = extCoord
 		case i%2 == 0:
-			key = entry.ClaimKey{Ss: entry.ClaimUnstated, D: false}
+			key = entry.ClaimKey{Ss: entry.ClaimStated, D: true}
 			coord = mainCoord
 		}
 		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, coord)
@@ -165,7 +165,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		if i%3 == 0 {
 			exc = "unless running an emergency read-only rollback"
 		}
-		key := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, V: "proj-alpha"}}, Ss: entry.ClaimStated, D: true}
+		key := entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "proj-alpha"}}, Ss: entry.ClaimStated, D: true}
 		coord := projAlphaCoord
 		if i%2 == 0 {
 			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}
@@ -192,8 +192,9 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 	extras := []Extra{{
 		LedgerItems: ledgerItems,
 		Portrait: &entry.PortraitExportView{
-			Day:    asOf,
-			Claims: portraitClaims,
+			GeneratedAt: asOf + "T00:00:00Z",
+			DataThrough: asOf,
+			Claims:      portraitClaims,
 		},
 	}}
 	src := synthAppClaimsSource(st, []string{"proj-alpha", "proj-beta"}, nil, nil)
@@ -332,7 +333,7 @@ func TestMemoryEntries_ApplicabilityWarmPageZeroFold(t *testing.T) {
 			day  string
 			rows []entry.ClaimCoord
 		}{
-			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, V: "proj-alpha"}}, Ss: entry.ClaimStated, D: true},
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "proj-alpha"}}, Ss: entry.ClaimStated, D: true},
 			unit: "chats/" + cid,
 			day:  "2026-08-05",
 			rows: []entry.ClaimCoord{projCoord},
@@ -361,7 +362,7 @@ func TestMemoryEntries_ApplicabilityWarmPageZeroFold(t *testing.T) {
 		coord := mainCoord
 		exc := ""
 		if i%3 == 0 {
-			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, V: "proj-alpha"}}, Ss: entry.ClaimStated, D: true}
+			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "proj-alpha"}}, Ss: entry.ClaimStated, D: true}
 			coord = projCoord
 			exc = "unless running read-only audit"
 		}

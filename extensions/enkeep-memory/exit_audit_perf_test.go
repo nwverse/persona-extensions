@@ -163,11 +163,11 @@ func TestProbeYieldedRecall_IndexedParity(t *testing.T) {
 		if i < 15 {
 			coord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: projID, Cls: string(entry.SessionCodingAgent), Ro: "user"}
 			e.Claims = buildRootApplicabilityClaims(t, e,
-				entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, V: projID}}, Ss: entry.ClaimStated, D: true},
+				entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: projID}}, Ss: entry.ClaimStated, D: true},
 				coord, today)
 		} else if i < 30 {
 			e.Claims = buildRootApplicabilityClaims(t, e,
-				entry.ClaimKey{Ss: entry.ClaimUnstated, D: false},
+				entry.ClaimKey{Ss: entry.ClaimStated, D: true},
 				mainCoord, today)
 			if i%5 == 0 {
 				// Short token entry.
@@ -192,7 +192,7 @@ func TestProbeYieldedRecall_IndexedParity(t *testing.T) {
 				Scope:          "project:" + projects[i%len(projects)],
 				Text:           st.Entries[eid].Text,
 				Status:         ledger.StatusActive,
-				CoveredIDs:     []string{eid},
+				EvidenceIDs:    []string{eid},
 				LastEvidenceAt: today,
 			}
 			tier1IDs = append(tier1IDs, lid)
