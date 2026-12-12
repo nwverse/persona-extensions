@@ -695,10 +695,11 @@ func (r *Runner) synthesizePrincipleV2(ctx context.Context, st *store.State, s *
 				p.Exception = x
 			}
 			if ref := strings.TrimSpace(prop.ContrastQuoteRef); ref != "" {
+				// Only accept a local item ID from this batch. An unmapped or
+				// malformed model value must never overwrite an existing valid
+				// contrast reference or inject an arbitrary store entry ID.
 				if id, ok := local[ref]; ok && strings.HasPrefix(ref, "i") {
 					p.ContrastQuoteRef = id
-				} else {
-					p.ContrastQuoteRef = ref
 				}
 			}
 			if len(prop.SubSituations) > 0 {
@@ -1080,7 +1081,7 @@ func (r *Runner) reconcilePrincipleV2(ctx context.Context, st *store.State, s *S
 			keep.Exception = x.Exception
 		}
 		if len(keep.Poles) == 0 && len(x.Poles) > 0 {
-			keep.Poles = x.Poles
+			keep.Poles = slices.Clone(x.Poles)
 		}
 		if keep.Polarity == "" {
 			keep.Polarity = x.Polarity
@@ -1317,7 +1318,7 @@ func (r *Runner) monthlyMergePrincipleV2(ctx context.Context, st *store.State, s
 					keep.Exception = x.Exception
 				}
 				if len(keep.Poles) == 0 && len(x.Poles) > 0 {
-					keep.Poles = x.Poles
+					keep.Poles = slices.Clone(x.Poles)
 				}
 				if keep.Polarity == "" {
 					keep.Polarity = x.Polarity
@@ -1742,22 +1743,123 @@ func principleHasVerifiableContrastQuote(st *store.State, p *Pattern, live []str
 	return false
 }
 
-// verifyContrastQuoteEntry checks that id resolves to a live, non-assistant
-// entry in st that is distinct from the principle's supporting members and
-// carries at least one verifiable direct user quote (WhoSelf && !Reported).
+// principleQuoteSupportIndex is the set of entry IDs (including member trees)
+// and direct-user quote units already used by a principle's supporting evidence.
+// A contrast entry must be separate from all of them so the same evidence cannot
+// certify itself as a counter-example.
+type principleQuoteSupportIndex struct {
+	entryIDs map[string]bool
+	units    map[string]bool
+	texts    map[string]bool
+}
+
+func principleQuoteUnitKey(ev entry.Evidence) string {
+	ref, day := strings.TrimSpace(ev.Ref), strings.TrimSpace(ev.Day)
+	if ref == "" || day == "" {
+		return ""
+	}
+	return ref + "@" + day
+}
+
+func buildPrincipleQuoteSupportIndex(st *store.State, liveMembers []string, cutoff string) *principleQuoteSupportIndex {
+	idx := &principleQuoteSupportIndex{entryIDs: map[string]bool{}, units: map[string]bool{}, texts: map[string]bool{}}
+	if st == nil {
+		return idx
+	}
+	visited := map[string]bool{}
+	var walk func(x *entry.Entry, depth int)
+	walk = func(x *entry.Entry, depth int) {
+		if x == nil || visited[x.ID] {
+			return
+		}
+		visited[x.ID] = true
+		idx.entryIDs[x.ID] = true
+		for _, ev := range x.Evidence {
+			if !isPrincipleDirectUserQuote(st, ev, cutoff) {
+				continue
+			}
+			if unit := principleQuoteUnitKey(ev); unit != "" {
+				idx.units[unit] = true
+			}
+			if text := norm.Q(st.QuoteOf(ev)); text != "" {
+				idx.texts[text] = true
+			}
+		}
+		if depth >= 2 {
+			return
+		}
+		for _, mid := range x.Members {
+			if m := st.Entries[mid]; m != nil && m.Live() {
+				walk(m, depth+1)
+			}
+		}
+	}
+	for _, id := range liveMembers {
+		id = followSingleMerge(st, id)
+		if id != "" {
+			walk(st.Entries[id], 0)
+		}
+	}
+	return idx
+}
+
+// verifyContrastQuoteEntry checks that id resolves to a live, usable, non-seed,
+// non-assistant entry outside the supporting members' full member trees, and
+// carries at least one verifiable direct user quote whose unit/text is not
+// already used by those supporting members.
 func verifyContrastQuoteEntry(st *store.State, id, cutoff string, liveMembers []string) bool {
 	if st == nil {
 		return false
 	}
 	resolved := followSingleMerge(st, id)
-	if resolved == "" || slices.Contains(liveMembers, resolved) {
+	if resolved == "" {
 		return false
 	}
 	e := st.Entries[resolved]
-	if e == nil || !e.Live() || entry.IsAssistantNote(e.Origin) {
+	if e == nil || !e.Live() || e.Origin == entry.Seed || entry.IsAssistantNote(e.Origin) || !usable(st, e) {
 		return false
 	}
-	return hasDirectUserQuote(st, e, cutoff)
+	support := buildPrincipleQuoteSupportIndex(st, liveMembers, cutoff)
+	if support.entryIDs[resolved] {
+		return false
+	}
+	visited := map[string]bool{}
+	sharedTree := false
+	foundDistinctQuote := false
+	var walk func(x *entry.Entry, depth int)
+	walk = func(x *entry.Entry, depth int) {
+		if x == nil || visited[x.ID] || entry.IsAssistantNote(x.Origin) || x.Origin == entry.Seed {
+			return
+		}
+		if support.entryIDs[x.ID] {
+			sharedTree = true
+			return
+		}
+		visited[x.ID] = true
+		for _, ev := range x.Evidence {
+			if !isPrincipleDirectUserQuote(st, ev, cutoff) {
+				continue
+			}
+			unit := principleQuoteUnitKey(ev)
+			text := norm.Q(st.QuoteOf(ev))
+			unitOverlap := unit != "" && support.units[unit]
+			textOverlap := text != "" && support.texts[text]
+			if unitOverlap || textOverlap {
+				continue
+			}
+			foundDistinctQuote = true
+		}
+		if depth >= 2 {
+			return
+		}
+		for _, mid := range x.Members {
+			if m := st.Entries[mid]; m != nil && m.Live() {
+				walk(m, depth+1)
+			}
+		}
+	}
+	walk(e, 0)
+	return !sharedTree && foundDistinctQuote
 }
 
 func filterNonS6UserQuoteCandidates(st *store.State, cands []candidate, cutoff string) ([]candidate, int) {
@@ -1783,7 +1885,7 @@ func hasDirectUserQuote(st *store.State, e *entry.Entry, cutoff string) bool {
 	visited := map[string]bool{}
 	var walk func(x *entry.Entry, depth int) bool
 	walk = func(x *entry.Entry, depth int) bool {
-		if x == nil || visited[x.ID] || entry.IsAssistantNote(x.Origin) {
+		if x == nil || visited[x.ID] || entry.IsAssistantNote(x.Origin) || x.Origin == entry.Seed {
 			return false
 		}
 		visited[x.ID] = true

@@ -884,6 +884,149 @@ func TestOverviewPrincipleV2ThreeGuards(t *testing.T) {
 	})
 }
 
+func TestOverviewPrincipleV2ContrastBindingRejectsSupportOverlap(t *testing.T) {
+	st := pv2WeeklyFixture()
+	live := []string{"g1", "g2", "g3"}
+	if !verifyContrastQuoteEntry(st, "gc1", "", live) {
+		t.Fatalf("distinct synthetic counter-example must remain valid")
+	}
+
+	// Parent/child member-tree overlap in both directions.
+	parent := pv2UserAction("g-parent", entry.Judgement, "SyntheticParentProject", entry.SrcChat, "2026-12-03",
+		"Review the whole synthetic class", "Parent class for overlap test", "Review child", "Parent class quote for overlap test.")
+	child := pv2UserAction("g-child", entry.Judgement, "SyntheticParentProject", entry.SrcChat, "2026-12-03",
+		"Review one synthetic child", "Child action for overlap test", "Review child", "Child action quote for overlap test.")
+	parent.Members = []string{child.ID}
+	st.Entries[parent.ID], st.Entries[child.ID] = parent, child
+	if verifyContrastQuoteEntry(st, child.ID, "", []string{parent.ID}) {
+		t.Fatalf("child of a supporting member must not certify itself as a contrast quote")
+	}
+	if verifyContrastQuoteEntry(st, parent.ID, "", []string{child.ID}) {
+		t.Fatalf("parent containing a supporting member must not certify itself as a contrast quote")
+	}
+
+	// Same quote text under a different entry ID.
+	sameText := pv2UserAction("g-same-text", entry.Judgement, "SyntheticDuplicateProject", entry.SrcChat, "2026-12-03",
+		"Duplicate the first supporting quote", "Duplicate quote test", "Duplicate", st.Entries["g1"].Evidence[0].Quote)
+	st.Entries[sameText.ID] = sameText
+	if verifyContrastQuoteEntry(st, sameText.ID, "", []string{"g1"}) {
+		t.Fatalf("entry carrying the same quote text as a supporting member must be rejected")
+	}
+
+	// Same source unit (Ref@Day) with different wording.
+	sameUnit := pv2UserAction("g-same-unit", entry.Judgement, "SyntheticUnitProject", entry.SrcChat, "2026-12-03",
+		"Another line from the same source unit", "Same unit test", "Different wording", "Different wording from the same source unit.")
+	sameUnit.Evidence[0].Ref = st.Entries["g1"].Evidence[0].Ref
+	sameUnit.Evidence[0].Day = st.Entries["g1"].Evidence[0].Day
+	st.Entries[sameUnit.ID] = sameUnit
+	if verifyContrastQuoteEntry(st, sameUnit.ID, "", []string{"g1"}) {
+		t.Fatalf("entry referencing a supporting source unit must be rejected")
+	}
+
+	// Seed-origin and unusable/inferred entries are not independent counter-examples.
+	seed := pv2UserAction("g-seed", entry.Judgement, "SyntheticSeedProject", entry.SrcChat, "2026-12-03",
+		"Seed-origin contrast", "Seed origin test", "Reject seed", "A distinct seed-origin quotation for the contrast test.")
+	seed.Origin = entry.Seed
+	st.Entries[seed.ID] = seed
+	if verifyContrastQuoteEntry(st, seed.ID, "", live) {
+		t.Fatalf("seed-origin entry must be rejected as a contrast quote")
+	}
+	inferred := pv2UserAction("g-inferred", entry.Judgement, "SyntheticInferredProject", entry.SrcChat, "2026-12-03",
+		"Inferred contrast", "Inferred entry test", "Reject inference", "A distinct inferred quotation for the contrast test.")
+	inferred.Inferred = true
+	st.Entries[inferred.ID] = inferred
+	if verifyContrastQuoteEntry(st, inferred.ID, "", live) {
+		t.Fatalf("unusable/inferred entry must be rejected as a contrast quote")
+	}
+
+	// Unresolved/empty speaker is not proof of a direct user quote.
+	emptyWho := pv2UserAction("g-empty-who", entry.Judgement, "SyntheticSpeakerProject", entry.SrcChat, "2026-12-03",
+		"Unresolved speaker contrast", "Empty who test", "Reject unresolved speaker", "A quotation whose speaker was not resolved to the user.")
+	emptyWho.Evidence[0].Who = ""
+	st.Entries[emptyWho.ID] = emptyWho
+	if verifyContrastQuoteEntry(st, emptyWho.ID, "", live) {
+		t.Fatalf("evidence with empty Who must be rejected as a direct user contrast quote")
+	}
+	ev := st.Entries["g1"].Evidence[0]
+	ev.Who = ""
+	if isPrincipleDirectUserQuote(st, ev, "") {
+		t.Fatalf("isPrincipleDirectUserQuote must require WhoSelf exactly")
+	}
+}
+
+func TestOverviewPrincipleV2SynthIgnoresUnmappedContrastRef(t *testing.T) {
+	runCase := func(t *testing.T, extends, hallucinated string) *State {
+		t.Helper()
+		st := pv2WeeklyFixture()
+		s := newState()
+		if extends != "" {
+			s.Patterns["ov:extends"] = &Pattern{
+				ID: "ov:extends", Facet: string(entry.Judgement), Kind: KindPrinciple, Lifecycle: Core,
+				Text: "Existing generalized pilot methodology", Situation: "Batch changes", Choice: "Pilot first",
+				DefaultContrast: "Roll out directly", ContrastQuoteRef: "gc1", EvidenceIDs: []string{"g1", "g2", "g3"},
+			}
+		}
+		cands := candidates(st, entry.Judgement, "2026-11-01", "", nil)
+		if len(cands) < 3 {
+			t.Fatalf("need at least 3 synthetic candidates, got %d", len(cands))
+		}
+		stub := &pv2StubModel{handler: func(_ context.Context, req model.Request) (model.Response, error) {
+			if req.Step != "overview_synth" {
+				return model.Response{Text: `{}`}, nil
+			}
+			var in synthInput
+			_ = json.Unmarshal([]byte(req.User), &in)
+			var members []string
+			for _, item := range in.Items {
+				if len(members) == 3 {
+					break
+				}
+				members = append(members, item.ID)
+			}
+			out := synthOutputV2{Patterns: []synthProposalV2{{
+				Extends: extends, Members: members,
+				Text:      "For high-rework batch changes, run a reversible sample before scaling",
+				Situation: "High-rework batch changes", Choice: "Run a reversible sample first",
+				DefaultContrast:  "Roll out the full batch directly",
+				ContrastQuoteRef: hallucinated,
+			}}}
+			return model.Response{Text: pv2MustJSON(out)}, nil
+		}}
+		r := &Runner{M: stub, Lang: "en", Now: func() time.Time { return pv2Now }}
+		run := &Run{Counts: map[string]int{}}
+		if _, err := r.synthesizePrincipleV2(context.Background(), st, s, run, entry.Judgement, cands, "", stamp(pv2Now)); err != nil {
+			t.Fatalf("synthesizePrincipleV2: %v", err)
+		}
+		return s
+	}
+
+	for _, bad := range []string{"i99", "g2", "p1"} {
+		s := runCase(t, "p1", bad)
+		p := s.Patterns["ov:extends"]
+		if p == nil {
+			t.Fatalf("existing pattern disappeared for unmapped ref %q", bad)
+		}
+		if got := p.ContrastQuoteRef; got != "gc1" {
+			t.Fatalf("unmapped ref %q overwrote existing contrast ref: got %q, want gc1", bad, got)
+		}
+	}
+
+	s := runCase(t, "", "g2")
+	created := 0
+	for id, p := range s.Patterns {
+		created++
+		if p.ContrastQuoteRef == "g2" {
+			t.Fatalf("unmapped store ID was injected into new pattern %s", id)
+		}
+		if p.ContrastQuoteRef != "" {
+			t.Fatalf("new pattern %s gained unmapped contrast ref %q", id, p.ContrastQuoteRef)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("expected exactly one new pattern for the unmapped-ref regression, got %d", created)
+	}
+}
+
 func TestOverviewPrincipleV2ParaphraseMaxConfig(t *testing.T) {
 	t.Setenv(PrincipleParaphraseMaxEnv, "")
 	r := &Runner{}

@@ -193,7 +193,9 @@ func isPrincipleDirectUserQuote(st *store.State, ev entry.Evidence, cutoff strin
 	if !entry.IsNonS6UserQuoteEvidence(ev) {
 		return false
 	}
-	if ev.Who != "" && ev.Who != entry.WhoSelf {
+	// Require an explicitly resolved user speaker. An empty Who is not proof
+	// that the line came from the user (notably in multi-person chats).
+	if ev.Who != entry.WhoSelf {
 		return false
 	}
 	return strings.TrimSpace(st.QuoteOf(ev)) != ""
