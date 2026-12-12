@@ -103,6 +103,14 @@ func TestGoldenVoicePrompts(t *testing.T) {
 				Waiting: x.waiting, Paused: true}),
 			// With external streaming TTS (#17843): adds voice/tts_after_ack; non-TTS goldens stay byte-for-byte identical.
 			"bound_tts": render("bound_tts", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent, TTS: true}),
+			// With the avatar on the user's screen (docs/assistant/voice.md 5.13): adds voice/avatar after the identity
+			// line, and nothing else.
+			"bound_avatar": render("bound_avatar", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent, TTS: true,
+				Avatar: true}),
+		}
+		if line := "\n" + avatarLine(t, l, x.owner); strings.Count(bound["bound_avatar"], line) != 1 ||
+			strings.Replace(bound["bound_avatar"], line, "", 1) != bound["bound_tts"] {
+			t.Errorf("instructions.bound_avatar.%s is not instructions.bound_tts.%s with one line after the identity line", lang, lang)
 		}
 		for name, got := range bound {
 			// The three marks, the measured sentence, and other people's words inside one block they cannot close.

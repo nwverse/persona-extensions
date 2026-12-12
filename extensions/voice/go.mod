@@ -12,6 +12,7 @@ require (
 	github.com/pion/rtcp v1.2.20
 	github.com/pion/rtp v1.10.6
 	github.com/pion/webrtc/v4 v4.2.26
+	golang.org/x/image v0.41.0
 	golang.org/x/text v0.43.0
 	google.golang.org/protobuf v1.36.12
 )

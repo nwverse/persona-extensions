@@ -16,47 +16,48 @@ import (
 )
 
 const (
-	pageSize             = 12
-	recentSection        = "recent"
-	librarySection       = "library"
-	wishSection          = "wishlist"
-	tabOverview          = "overview"
-	tabLibrary           = "library"
-	tabWishlist          = "wishlist"
-	tabStore             = "store"
-	tabInsights          = "insights"
-	tabAction            = "tab"
-	tabField             = "tab"
-	openWishlistAction   = "open-wishlist"
-	wishFilterAction     = "wishlist-filter"
-	wishFilterField      = "wishlist_filter"
-	wishFilterAll        = "all"
-	wishFilterDiscount   = "discounted"
-	wishFilterTargetMet  = "target_met"
-	wishFilterHasTarget  = "has_target"
-	playStatusAction     = "play-status"
-	playStatusField      = "play_status"
-	ratingFilterAction   = "rating-filter"
-	ratingFilterField    = "rating_filter"
-	backlogFilterAction  = "backlog-filter"
-	backlogFilterField   = "backlog_filter"
-	tagFilterAction      = "tag-filter"
-	tagFilterField       = "tag_filter"
-	libraryFilterAction  = "library-filters-apply"
-	libraryFilterClear   = "library-filters-clear"
-	gameRecommendAction  = "game-recommend"
-	gameNewsAction       = "game-news"
-	newsPageLimit        = 5
-	detailNewsLimit      = 3
-	detailLockedAchLimit = 5
-	detailUnlockedLimit  = 3
-	dealsSpotlightLimit  = 4
-	backlogStatusField   = "backlog_status"
-	backlogRatingField   = "backlog_rating"
-	backlogNoteField     = "backlog_note"
-	backlogTagsField     = "backlog_tags"
-	recapAction          = "playtime-recap"
-	recapPeriodAction    = "recap-period"
+	pageSize                = 12
+	recentSection           = "recent"
+	librarySection          = "library"
+	wishSection             = "wishlist"
+	tabOverview             = "overview"
+	tabLibrary              = "library"
+	tabWishlist             = "wishlist"
+	tabStore                = "store"
+	tabInsights             = "insights"
+	tabAction               = "tab"
+	tabField                = "tab"
+	openWishlistAction      = "open-wishlist"
+	wishFilterAction        = "wishlist-filter"
+	wishFilterField         = "wishlist_filter"
+	wishFilterAll           = "all"
+	wishFilterDiscount      = "discounted"
+	wishFilterTargetMet     = "target_met"
+	wishFilterHasTarget     = "has_target"
+	playStatusAction        = "play-status"
+	playStatusField         = "play_status"
+	ratingFilterAction      = "rating-filter"
+	ratingFilterField       = "rating_filter"
+	backlogFilterAction     = "backlog-filter"
+	backlogFilterField      = "backlog_filter"
+	tagFilterAction         = "tag-filter"
+	tagFilterField          = "tag_filter"
+	libraryFilterAction     = "library-filters-apply"
+	libraryFilterClear      = "library-filters-clear"
+	gameRecommendAction     = "game-recommend"
+	gameNewsAction          = "game-news"
+	newsPageLimit           = 5
+	detailNewsLimit         = 3
+	detailLockedAchLimit    = 5
+	detailUnlockedLimit     = 3
+	dealsSpotlightLimit     = 4
+	backlogStatusField      = "backlog_status"
+	backlogRatingField      = "backlog_rating"
+	backlogNoteField        = "backlog_note"
+	backlogTagsField        = "backlog_tags"
+	backlogEditToggleAction = "backlog-edit-toggle"
+	recapAction             = "playtime-recap"
+	recapPeriodAction       = "recap-period"
 )
 
 type pageState struct {
@@ -67,8 +68,11 @@ type pageState struct {
 	StorePlatform      string      `json:"store_plat,omitempty"`
 	StoreTag           string      `json:"store_tag,omitempty"`
 	StoreReturnFrom    string      `json:"store_ret,omitempty"`
+	StoreTab           string      `json:"store_tab,omitempty"`
 	StoreRegions       bool        `json:"store_reg,omitempty"`
 	StoreAboutFull     bool        `json:"store_about,omitempty"`
+	EditBacklog        bool        `json:"edit_backlog,omitempty"`
+	EditTarget         bool        `json:"edit_target,omitempty"`
 	Sort               string      `json:"sort,omitempty"`
 	PlayStatus         string      `json:"play_status,omitempty"`
 	BacklogFilter      string      `json:"backlog_filter,omitempty"`
@@ -115,8 +119,11 @@ func (st *pageState) clearSubViews() {
 	st.AppID = 0
 	st.From = ""
 	st.StoreReturnFrom = ""
+	st.StoreTab = ""
 	st.StoreRegions = false
 	st.StoreAboutFull = false
+	st.EditBacklog = false
+	st.EditTarget = false
 	st.News = false
 	st.SetupGuide = false
 	st.Storage = false
@@ -339,17 +346,30 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	}
 	if st.AppID == 0 {
 		st.From, st.BacklogAccount, st.TargetAccount, st.TargetCurrency = "", "", "", ""
+		st.EditBacklog, st.EditTarget = false, false
+	}
+	if st.AppID == 0 || st.From == wishSection || st.From == storeSection {
+		st.EditBacklog = false
+	}
+	if st.AppID == 0 || (st.From != wishSection && st.From != storeSection) {
+		st.EditTarget = false
 	}
 	if st.AppID == 0 || st.From != storeSection {
 		st.StoreReturnFrom = ""
+		st.StoreTab = ""
 		st.StoreRegions = false
 		st.StoreAboutFull = false
-	} else if st.StoreReturnFrom != "" &&
-		st.StoreReturnFrom != recentSection &&
-		st.StoreReturnFrom != librarySection &&
-		st.StoreReturnFrom != wishSection &&
-		st.StoreReturnFrom != tonightSection {
-		return pageState{}, invalid(t.invalidPage)
+	} else {
+		if st.StoreTab != "" && !validStoreTab(st.StoreTab) {
+			return pageState{}, invalid(t.invalidPage)
+		}
+		if st.StoreReturnFrom != "" &&
+			st.StoreReturnFrom != recentSection &&
+			st.StoreReturnFrom != librarySection &&
+			st.StoreReturnFrom != wishSection &&
+			st.StoreReturnFrom != tonightSection {
+			return pageState{}, invalid(t.invalidPage)
+		}
 	}
 	if st.TopicView != "" && !validTopicView(st.TopicView) {
 		return pageState{}, invalid(t.invalidPage)
@@ -497,16 +517,37 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		}
 		st.StoreTag = tag
 		st.clearSubViews()
+	case storeTabAction:
+		tab := r.Values[storeTabField]
+		if st.AppID == 0 || st.From != storeSection || !validStoreTab(tab) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.StoreTab = tab
 	case storeRegionalPricesAction:
 		if st.AppID == 0 || st.From != storeSection {
 			return nil, invalid(t.invalidAction)
 		}
 		st.StoreRegions = !st.StoreRegions
+		st.StoreTab = storeTabOverview
 	case storeAboutToggleAction:
 		if st.AppID == 0 || st.From != storeSection {
 			return nil, invalid(t.invalidAction)
 		}
 		st.StoreAboutFull = !st.StoreAboutFull
+		st.StoreTab = storeTabAbout
+	case backlogEditToggleAction:
+		if st.AppID == 0 || st.From == wishSection || st.From == storeSection {
+			return nil, invalid(t.invalidAction)
+		}
+		st.EditBacklog = !st.EditBacklog
+	case wishlistTargetEditToggleAction:
+		if st.AppID == 0 || (st.From != wishSection && st.From != storeSection) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.EditTarget = !st.EditTarget
+		if st.From == storeSection {
+			st.StoreTab = storeTabOverview
+		}
 	case setupGuideAction:
 		st.clearSubViews()
 		st.SetupGuide = true
@@ -1779,6 +1820,7 @@ func achievementRowTitle(t *text, item rankedAchievement) string {
 }
 
 func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageState) *wire.View {
+	reqMeta := uiReqMetaFrom(ctx)
 	view := &wire.View{Title: t.details, State: ext.EncodeState(st)}
 	p := d.account(ctx, profileTTL, false)
 	var games reading[gameList]
@@ -1818,37 +1860,6 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 			}
 		}
 	}
-	view.Title = t.gameName(item.AppID, item.Name)
-	stats := []wire.Stat{{Label: t.totalTime, Value: t.playtime(uint64(item.PlaytimeForever))}}
-	if st.From == recentSection || item.Playtime2Weeks > 0 {
-		stats = append(stats, wire.Stat{Label: t.recentTime, Value: t.playtime(uint64(item.Playtime2Weeks))})
-	}
-	stats = append(stats, lastPlayedStat(t, item))
-	section := wire.Section{
-		Footer: t.message(games.Issue, games.Stale),
-		Items: []wire.Component{
-			{
-				Type:   wire.ComponentImage,
-				Key:    "hero-" + appIDText(item.AppID),
-				Src:    &wire.ImageSource{Ref: appHeaderRef(item.AppID), Width: 460, Height: 215},
-				Alt:    truncateRunes(view.Title, 200),
-				Aspect: wire.ImageAspectAuto,
-				Fit:    wire.ImageFitFill,
-				NoZoom: true,
-			},
-			{Type: wire.ComponentStatGrid, Stats: stats},
-			{
-				Type:   wire.ComponentButton,
-				Key:    "open-store-page-" + appIDText(item.AppID),
-				Title:  t.storeUI.openStorePageBtn,
-				Action: &wire.Action{ID: openStorePagePrefix + appIDText(item.AppID)},
-			},
-			topicEntryButton(t, item.AppID, a.hasTopic(item.AppID)),
-			{Type: wire.ComponentLink, Title: t.store, URL: storeLink(item.AppID)},
-			{Type: wire.ComponentLink, Title: t.communityHub, URL: communityLink(item.AppID)},
-			button(t.back, "back"),
-		},
-	}
 
 	steamID, _ := d.readID(p)
 	var highlights achievementHighlights
@@ -1870,22 +1881,125 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	})
 	reads.Wait()
 
+	var savedTopic *GameTopic
+	if d.stores.topics != nil {
+		savedTopic, _ = d.stores.topics.Get(item.AppID, "")
+	}
+	summary := summarizeGame(item.AppID, item.Name, games.Data, nil, highlights.progress.Data, savedTopic)
+	id := appIDText(item.AppID)
+	title := t.gameName(item.AppID, summary.Name)
+
+	entry, marked, backlogErr := a.backlog.Get(steamID, item.AppID)
+
+	badges := []wire.Badge{{Text: t.storeUI.inLibraryBadge, Color: "blue"}}
+	if backlogErr == nil && marked {
+		if b := backlogBadge(t, entry.Status); b != nil {
+			badges = append(badges, *b)
+		}
+		if b := ratingBadge(entry.Rating); b != nil {
+			badges = append(badges, *b)
+		}
+	}
+
+	lastStat := lastPlayedStat(t, item)
+	headerFacts := []wire.Fact{
+		{Icon: wire.NavIconClock, Label: t.totalTime, Value: t.playtime(uint64(item.PlaytimeForever))},
+	}
+	if st.From == recentSection || item.Playtime2Weeks > 0 {
+		headerFacts = append(headerFacts, wire.Fact{
+			Icon:  wire.NavIconClock,
+			Label: t.recentTime,
+			Value: t.playtime(uint64(item.Playtime2Weeks)),
+		})
+	}
+	headerFacts = append(headerFacts, wire.Fact{
+		Icon:  wire.NavIconCalendar,
+		Label: lastStat.Label,
+		Value: lastStat.Value,
+	})
+	if summary.Achievements != nil && summary.Achievements.Total > 0 {
+		headerFacts = append(headerFacts, wire.Fact{
+			Icon:  wire.NavIconStar,
+			Label: t.achievements,
+			Value: fmt.Sprintf("%d / %d", summary.Achievements.Unlocked, summary.Achievements.Total),
+		})
+	}
+
 	progress := highlights.progress
-	achievement := wire.Section{Title: t.achievements, Icon: wire.NavIconStar}
+	achievement := wire.Section{Key: "game-achievements", Title: t.achievements, Icon: wire.NavIconStar}
 	if progress.Data != nil {
 		achievement.Footer = t.message(progress.Issue, progress.Stale)
 	}
 	switch {
 	case progress.Data == nil:
-		achievement.Items = []wire.Component{empty(t.message(progress.Issue, false))}
+		achievement.Items = []wire.Component{emptyWithIcon(t.message(progress.Issue, false), wire.NavIconStar)}
 	case progress.Data.Total == 0:
-		achievement.Items = []wire.Component{empty(t.noAchievements)}
+		achievement.Items = []wire.Component{emptyWithIcon(t.noAchievements, wire.NavIconStar)}
 	default:
-		achievement.Items = []wire.Component{{
-			Type: wire.ComponentProgress, Label: t.achievements,
-			Ratio:  pluginkit.Ratio(float64(progress.Data.Unlocked) / float64(progress.Data.Total)),
-			Detail: fmt.Sprintf(t.unlocked, progress.Data.Unlocked, progress.Data.Total),
-		}}
+		ratio := float64(progress.Data.Unlocked) / float64(progress.Data.Total)
+		gaugeColor := wire.ColorAmber
+		if ratio >= 0.75 {
+			gaugeColor = wire.ColorGreen
+		} else if ratio >= 0.25 {
+			gaugeColor = wire.ColorBlue
+		}
+		unlockedText := fmt.Sprintf(t.unlocked, progress.Data.Unlocked, progress.Data.Total)
+		remaining := progress.Data.Total - progress.Data.Unlocked
+
+		var focusTile wire.Tile
+		switch {
+		case remaining <= 0:
+			focusTile = wire.Tile{
+				Key:      "game-ach-focus-" + id,
+				Title:    truncateRunes(t.achDetail.perfected, 40),
+				Subtitle: truncateRunes(unlockedText, 80),
+				Value:    "100%",
+				Icon:     wire.NavIconCheck,
+				Color:    wire.ColorGreen,
+			}
+		case len(highlights.easiestLocked) > 0:
+			next := highlights.easiestLocked[0]
+			val := fmt.Sprintf(t.achDetail.remainingFmt, remaining)
+			if next.GlobalPercent != nil {
+				val = fmt.Sprintf("%.1f%%", *next.GlobalPercent)
+			}
+			focusTile = wire.Tile{
+				Key:      "game-ach-focus-" + id,
+				Title:    truncateRunes(t.achDetail.nextSprint, 40),
+				Subtitle: truncateRunes(achievementRowTitle(t, next), 80),
+				Value:    truncateRunes(val, 40),
+				Icon:     wire.NavIconStar,
+				Color:    wire.ColorAmber,
+			}
+		default:
+			focusTile = wire.Tile{
+				Key:      "game-ach-focus-" + id,
+				Title:    truncateRunes(t.achievements, 40),
+				Subtitle: truncateRunes(unlockedText, 80),
+				Value:    truncateRunes(fmt.Sprintf(t.achDetail.remainingFmt, remaining), 40),
+				Icon:     wire.NavIconStar,
+				Color:    wire.ColorBlue,
+			}
+		}
+
+		achievement.Items = append(achievement.Items, wire.Component{
+			Type:       wire.ComponentGrid,
+			Key:        "game-ach-summary-" + id,
+			MaxColumns: 2,
+			Tiles: []wire.Tile{
+				gaugeTile("game-ach-gauge-"+id, t.achievements, unlockedText, "", "", gaugeColor, ratio),
+				focusTile,
+			},
+		})
+		if len(highlights.easiestLocked) == 0 && len(highlights.recentUnlocked) == 0 {
+			achievement.Items = append(achievement.Items, wire.Component{
+				Type:   wire.ComponentProgress,
+				Key:    "game-ach-progress-" + id,
+				Label:  t.achievements,
+				Ratio:  pluginkit.Ratio(ratio),
+				Detail: unlockedText,
+			})
+		}
 		if len(highlights.easiestLocked) > 0 {
 			achievement.Items = append(achievement.Items, wire.Component{
 				Type:  wire.ComponentText,
@@ -1944,7 +2058,7 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 		}
 	}
 
-	newsSection := wire.Section{Title: t.recentNews, Icon: wire.NavIconDoc}
+	newsSection := wire.Section{Key: "game-news", Title: t.recentNews, Icon: wire.NavIconDoc}
 	if len(newsRes.Updates) > 0 {
 		for _, post := range newsRes.Updates {
 			date := time.Unix(post.Date, 0).UTC().Format(time.DateOnly)
@@ -1983,10 +2097,64 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 		}
 	}
 
+	sideFacts := []wire.Component{
+		detailMetaRow("game-side-playtime-"+id, t.totalTime, t.playtime(uint64(item.PlaytimeForever)), wire.NavIconClock),
+	}
+	if item.Playtime2Weeks > 0 {
+		sideFacts = append(sideFacts, detailMetaRow("game-side-recent-"+id, t.recentTime, t.playtime(uint64(item.Playtime2Weeks)), wire.NavIconClock))
+	}
+	lastRow := detailMetaRow("game-side-last-"+id, lastStat.Label, lastStat.Value, wire.NavIconCalendar)
+	if lastStat.Detail != "" {
+		lastRow.Subtitle = lastStat.Detail
+	}
+	sideFacts = append(sideFacts, lastRow)
+
+	topicTitle := t.topics.openGameHubBtn
+	topicSub := ""
+	if summary.Topic != nil {
+		topicTitle = t.topics.openTopicBtn
+		topicSub = fmt.Sprintf(t.topics.countsFmt, summary.Topic.Sections, summary.Topic.Tables, summary.Topic.Drills)
+	} else if item.AppID == mahjongSoulAppID {
+		topicTitle = t.topics.openMahjongHubBtn
+	}
+	sideLinks := []wire.Component{
+		detailActionRow(openTopicPrefix+id, topicTitle, topicSub, wire.NavIconDoc, "blue", openTopicPrefix+id),
+		detailActionRow("open-store-page-"+id, t.storeUI.openStorePageBtn, "", wire.NavIconTag, "green", openStorePagePrefix+id),
+		{Type: wire.ComponentLink, Key: "game-store-link-" + id, Title: t.store, URL: storeLink(item.AppID)},
+		{Type: wire.ComponentLink, Key: "game-community-link-" + id, Title: t.communityHub, URL: communityLink(item.AppID)},
+	}
+
+	identity := gameDetailIdentity{
+		AppID:        item.AppID,
+		Title:        title,
+		Subtitle:     t.storeUI.ownershipOwnedNote,
+		Badges:       badges,
+		Facts:        headerFacts,
+		BackTitle:    t.back,
+		SectionKey:   "game-overview",
+		SectionTitle: t.details,
+		SectionIcon:  wire.NavIconDoc,
+		Footer:       t.message(games.Issue, games.Stale),
+		HeaderKey:    "game-header-" + id,
+	}
+	sideSpec := gameDetailSideSpec{
+		Key:      "game-side-info",
+		Title:    t.topics.gameInfoTitle,
+		Icon:     wire.NavIconInfo,
+		AppID:    item.AppID,
+		CoverKey: "hero-" + id,
+		CoverAlt: title,
+		Facts:    sideFacts,
+		Links:    sideLinks,
+	}
+
 	st.BacklogAccount = steamID
-	view.State = ext.EncodeState(st)
-	view.Sections = []wire.Section{section, achievement, newsSection, a.backlogDetail(t, steamID, item.AppID)}
-	return view
+	mainSections := []wire.Section{
+		achievement,
+		newsSection,
+		backlogDetailSection(t, entry, marked, backlogErr, st.EditBacklog),
+	}
+	return buildGameDetailView(reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
 }
 
 func backlogSection(t *text, owned *gameList, recent reading[gameList], entries map[uint32]BacklogEntry, issue problem) wire.Section {
@@ -2010,27 +2178,91 @@ func backlogSection(t *text, owned *gameList, recent reading[gameList], entries 
 	return section
 }
 
-func (a *app) backlogDetail(t *text, steamID string, appID uint32) wire.Section {
-	section := wire.Section{Title: t.backlog.annotation, Icon: wire.NavIconTag}
-	entry, marked, err := a.backlog.Get(steamID, appID)
-	if err != nil {
+func backlogDetailSection(t *text, entry BacklogEntry, marked bool, loadErr error, editing bool) wire.Section {
+	section := wire.Section{Key: "game-backlog", Title: t.backlog.annotation, Icon: wire.NavIconTag}
+	if loadErr != nil {
 		section.Items = []wire.Component{emptyWithIcon(t.message(problemBacklogStore, false), wire.NavIconWarning)}
 		return section
 	}
 	status := entry.Status
-	if !marked {
-		section.Items = append(section.Items, wire.Component{Type: wire.ComponentText, Text: t.backlog.unmarked, Style: "secondary"})
-	} else {
-		updatedText := t.backlog.updatedAtUnknown
+	if t.backlog.statuses[status] == "" {
+		status = ""
+	}
+	updatedText := ""
+	if marked {
+		updatedText = t.backlog.updatedAtUnknown
 		if !entry.UpdatedAt.IsZero() {
 			updatedText = fmt.Sprintf(t.backlog.updatedAt, entry.UpdatedAt.UTC().Format(time.DateOnly))
 		}
+	}
+
+	if !editing {
+		if !marked {
+			section.Items = []wire.Component{
+				{Type: wire.ComponentText, Key: "backlog-unmarked", Text: t.backlog.unmarked, Style: "secondary"},
+				{
+					Type:   wire.ComponentButton,
+					Key:    "backlog-edit-open",
+					Title:  t.backlog.addBtn,
+					Action: &wire.Action{ID: backlogEditToggleAction},
+				},
+			}
+			return section
+		}
+
+		statusVal := t.backlog.statusUnset
+		if status != "" {
+			statusVal = t.backlog.statuses[status]
+		}
+		summaryRow := wire.Component{
+			Type:     wire.ComponentRow,
+			Key:      "backlog-summary-status",
+			Title:    t.backlog.status,
+			Value:    statusVal,
+			Subtitle: updatedText,
+			Icon:     wire.NavIconTag,
+		}
+		if b := backlogBadge(t, status); b != nil {
+			summaryRow.Badge = b
+			summaryRow.Value = ""
+		}
+		if stars := formatRatingStars(entry.Rating); stars != "" {
+			summaryRow.Value = stars
+		}
+		section.Items = append(section.Items, summaryRow)
+
+		if len(entry.Tags) > 0 {
+			section.Items = append(section.Items, wire.Component{
+				Type:     wire.ComponentRow,
+				Key:      "backlog-summary-tags",
+				Title:    t.backlog.tags,
+				Subtitle: strings.Join(entry.Tags, ", "),
+				Icon:     wire.NavIconList,
+			})
+		}
+		if entry.Note != "" {
+			section.Items = append(section.Items, wire.Component{
+				Type:  wire.ComponentText,
+				Key:   "backlog-summary-note",
+				Text:  entry.Note,
+				Style: "secondary",
+			})
+		}
+		section.Items = append(section.Items, wire.Component{
+			Type:   wire.ComponentButton,
+			Key:    "backlog-edit-open",
+			Title:  t.backlog.editBtn,
+			Action: &wire.Action{ID: backlogEditToggleAction},
+		})
+		return section
+	}
+
+	if !marked {
+		section.Items = append(section.Items, wire.Component{Type: wire.ComponentText, Key: "backlog-unmarked", Text: t.backlog.unmarked, Style: "secondary"})
+	} else {
 		section.Items = append(section.Items, wire.Component{
 			Type: wire.ComponentText, Key: "backlog-updated-at", Text: updatedText, Style: "secondary",
 		})
-	}
-	if t.backlog.statuses[status] == "" {
-		status = ""
 	}
 	choices := make([]wire.Choice, 0, len(backlogStatuses)+1)
 	choices = append(choices, wire.Choice{Value: "", Title: t.backlog.statusUnset})
@@ -2051,28 +2283,31 @@ func (a *app) backlogDetail(t *text, steamID string, appID uint32) wire.Section 
 	}
 	section.Items = append(section.Items,
 		wire.Component{
-			Type: wire.ComponentField, Kind: wire.FieldKindChoice, Label: t.backlog.status, Name: backlogStatusField,
+			Type: wire.ComponentField, Key: "backlog-field-status", Kind: wire.FieldKindChoice, Label: t.backlog.status, Name: backlogStatusField,
 			Value: string(status), Choices: choices,
 		},
 		wire.Component{
-			Type: wire.ComponentField, Kind: wire.FieldKindChoice, Label: t.backlog.rating, Name: backlogRatingField,
+			Type: wire.ComponentField, Key: "backlog-field-rating", Kind: wire.FieldKindChoice, Label: t.backlog.rating, Name: backlogRatingField,
 			Value: ratingValue, Choices: ratingChoices,
 		},
 		wire.Component{
-			Type: wire.ComponentField, Kind: wire.FieldKindMultiline, Label: t.backlog.note, Name: backlogNoteField,
+			Type: wire.ComponentField, Key: "backlog-field-note", Kind: wire.FieldKindMultiline, Label: t.backlog.note, Name: backlogNoteField,
 			Value: entry.Note, Placeholder: t.backlog.notePlaceholder, Detail: t.backlog.noteDetail,
 		},
 		wire.Component{
-			Type: wire.ComponentField, Kind: wire.FieldKindText, Label: t.backlog.tags, Name: backlogTagsField,
+			Type: wire.ComponentField, Key: "backlog-field-tags", Kind: wire.FieldKindText, Label: t.backlog.tags, Name: backlogTagsField,
 			Value: strings.Join(entry.Tags, ", "), Placeholder: t.backlog.tagsPlaceholder, Detail: t.backlog.tagsDetail,
 		},
 		wire.Component{
-			Type: wire.ComponentButton, Title: t.backlog.save, Action: &wire.Action{ID: "backlog-save", Submit: true},
+			Type: wire.ComponentButton, Key: "backlog-save-btn", Title: t.backlog.save, Action: &wire.Action{ID: "backlog-save", Submit: true},
+		},
+		wire.Component{
+			Type: wire.ComponentButton, Key: "backlog-edit-cancel", Title: t.backlog.cancelEdit, Action: &wire.Action{ID: backlogEditToggleAction},
 		},
 	)
 	if marked {
 		section.Items = append(section.Items, wire.Component{
-			Type: wire.ComponentButton, Title: t.backlog.clear, Role: "destructive",
+			Type: wire.ComponentButton, Key: "backlog-clear-btn", Title: t.backlog.clear, Role: "destructive",
 			Action: &wire.Action{ID: "backlog-clear", Confirm: t.backlog.confirmClear},
 		})
 	}
@@ -2135,6 +2370,7 @@ func (a *app) backlogAction(ctx context.Context, r *ext.UIRequest, t *text, st p
 	if args.Clear || saved == nil {
 		toast = t.backlog.cleared
 	}
+	st.EditBacklog = false
 	return &wire.ActionResult{View: a.accountPage(ctx, d, t, st, false), Toast: toast}, nil
 }
 

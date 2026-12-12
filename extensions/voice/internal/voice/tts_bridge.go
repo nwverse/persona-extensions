@@ -38,8 +38,10 @@ import (
 // being received, starts a piece's first-audio clock only once the piece before it has arrived (time
 // queued behind it at the endpoint is not the endpoint failing this piece), sends a piece that produced
 // no audio once more instead of skipping it, and holds a turn's audio back until the measured synthesis
-// speed says the rest will arrive before playback catches up (pre-roll): a slow voice starts a little
-// later and then plays without stop-start.
+// speed says the rest will arrive before playback catches up (pre-roll), judging the hold again as time
+// passes (ttsPrerollRecheck), not only when audio arrives: a slow voice starts a little later and then
+// plays without stop-start. For a voice measured to answer whole pieces, a turn's first piece is cut
+// smaller and its second grows from it (ttsChunker.whole), since nothing plays until a piece is done.
 const (
 	ttsPieceAttempts     = 2                      // a piece that produced no audio is sent once more
 	ttsBusyAttempts      = 3                      // HTTP 429 (endpoint busy) is sent up to this many times
@@ -48,6 +50,7 @@ const (
 	ttsWaitPerUnit       = 250 * time.Millisecond // first-audio allowance per speech unit on top of the base
 	ttsMaxPreroll        = 20 * time.Second       // a turn's holds together never keep ready audio back longer than this
 	ttsPrerollMargin     = 300 * time.Millisecond // spare audio kept in hand when releasing
+	ttsPrerollRecheck    = 50 * time.Millisecond  // a hold is judged again this often while it keeps audio back
 	ttsGiveUpAfterFailed = 2                      // pieces in a row with no audio before the rest of the turn is not sent
 	ttsMaxPieceBytes     = 16 << 20               // a piece's audio beyond this is cut off (an endpoint that never stops)
 )
@@ -99,6 +102,7 @@ type ttsBridge struct {
 
 	sharedSpeed bool
 	speeds      map[string]*ttsSynthStats // the endpoint's speed per voice; touched only by the worker goroutine
+	whole       map[string]bool           // per voice: the endpoint was measured to answer whole pieces (mu)
 
 	mu        sync.Mutex
 	closed    bool
@@ -153,6 +157,7 @@ func newTTSBridge(cfg ttsBridgeConfig) *ttsBridge {
 		disablePreroll:  cfg.disablePreroll,
 		sharedSpeed:     cfg.sharedSpeed,
 		speeds:          map[string]*ttsSynthStats{},
+		whole:           map[string]bool{},
 		maxPreroll:      maxPreroll,
 		waitPerUnit:     perUnit,
 		retryBackoff:    backoff,
@@ -205,12 +210,14 @@ func (b *ttsBridge) EnqueueTurn(voice string) uint64 {
 func (b *ttsBridge) enqueueLocked(voice string) uint64 {
 	gen := b.nextGen.Add(1)
 	ctx, cancel := context.WithCancel(context.Background())
+	chunker := newTTSChunker(b.chunkerCfg)
+	chunker.whole = b.answersWholeLocked(voice)
 	t := &ttsTurn{
 		gen:     gen,
 		voice:   voice,
 		ctx:     ctx,
 		cancel:  cancel,
-		chunker: newTTSChunker(b.chunkerCfg),
+		chunker: chunker,
 		notify:  make(chan struct{}, 1),
 	}
 	b.pending = append(b.pending, t)
@@ -281,6 +288,43 @@ func (b *ttsBridge) Cancel() {
 	signalChan(b.wake)
 }
 
+// CancelTurn aborts a single queued or active turn by generation without disturbing other turns.
+// Never blocks.
+func (b *ttsBridge) CancelTurn(gen uint64) bool {
+	if gen == 0 {
+		return false
+	}
+	b.mu.Lock()
+	if b.closed || gen <= b.cancelBefore.Load() {
+		b.mu.Unlock()
+		return false
+	}
+	if b.running != nil && b.running.gen == gen {
+		cancel := b.running.cancel
+		b.mu.Unlock()
+		cancel()
+		b.mu.Lock()
+		b.updateActiveLocked()
+		b.mu.Unlock()
+		signalChan(b.wake)
+		return true
+	}
+	for i, p := range b.pending {
+		if p.gen == gen {
+			b.pending = append(b.pending[:i], b.pending[i+1:]...)
+			b.cancelled = append(b.cancelled, p.gen)
+			cancel := p.cancel
+			b.updateActiveLocked()
+			b.mu.Unlock()
+			cancel()
+			signalChan(b.wake)
+			return true
+		}
+	}
+	b.mu.Unlock()
+	return false
+}
+
 // Active reports whether any uncancelled turn is currently running or queued. Never blocks.
 func (b *ttsBridge) Active() bool {
 	return b.active.Load()
@@ -324,15 +368,30 @@ func (b *ttsBridge) cancelAllLocked() context.CancelFunc {
 }
 
 func (b *ttsBridge) updateActiveLocked() {
-	hasRunning := b.running != nil && b.running.gen > b.cancelBefore.Load()
+	hasRunning := b.running != nil && b.running.gen > b.cancelBefore.Load() && b.running.ctx.Err() == nil
 	b.active.Store(!b.closed && (hasRunning || len(b.pending) > 0))
+}
+
+// answersWholeLocked says whether the endpoint was measured to answer voice's pieces whole (b.mu held): in this
+// call, else in an earlier one (ttsSpeeds). Nothing measured yet counts as streaming, today's piece shape.
+func (b *ttsBridge) answersWholeLocked(voice string) bool {
+	if w, ok := b.whole[voice]; ok {
+		return w
+	}
+	if !b.sharedSpeed {
+		return false
+	}
+	ttsSpeeds.Lock()
+	s := ttsSpeeds.m[b.speedKey(voice)]
+	ttsSpeeds.Unlock()
+	return s.answersWhole()
 }
 
 func (b *ttsBridge) turnForGenLocked(gen uint64) *ttsTurn {
 	if b.closed || gen == 0 || gen <= b.cancelBefore.Load() {
 		return nil
 	}
-	if b.running != nil && b.running.gen == gen {
+	if b.running != nil && b.running.gen == gen && b.running.ctx.Err() == nil {
 		return b.running
 	}
 	for _, p := range b.pending {
@@ -690,16 +749,16 @@ func (b *ttsBridge) runTurn(t *ttsTurn) {
 						cancelled()
 						return
 					}
-					capC, stopCap := hold.capTimer()
+					recheckC, stopRecheck := hold.recheckTimer()
 					select {
 					case <-t.notify:
-					case <-capC:
+					case <-recheckC:
 					case <-t.ctx.Done():
-						stopCap()
+						stopRecheck()
 						cancelled()
 						return
 					}
-					stopCap()
+					stopRecheck()
 					continue
 				}
 				if !started {
@@ -779,22 +838,32 @@ func (b *ttsBridge) runTurn(t *ttsTurn) {
 			if fin {
 				break
 			}
-			capC, stopCap := hold.capTimer()
+			// While audio is held and this piece has not answered yet, the hold is judged again on a timer, not only
+			// when audio arrives: the endpoint keeps working on the pieces in flight, so with time alone the rest is
+			// predicted to arrive sooner. An endpoint that answers whole pieces sends nothing until a piece is done,
+			// and a hold that only just missed would otherwise last until the whole next piece had been synthesized.
+			// Once the piece answers, its arrivals judge the hold: the prediction takes the rest of a piece to come
+			// evenly, and an endpoint that streams by punctuation sends it a clause at a time.
+			wait := hold.recheckTimer
+			if gotAudio {
+				wait = hold.capTimer
+			}
+			recheckC, stopRecheck := wait()
 			select {
 			case <-head.more:
 			case <-head.done:
-			case <-capC:
-				if err := hold.releaseCapped(true); err != nil || isStale() {
-					stopCap()
+			case <-recheckC:
+				if err := checkPreroll(pcmDuration(outBytes, b.outputRate)); err != nil || isStale() {
+					stopRecheck()
 					cancelled()
 					return
 				}
 			case <-t.ctx.Done():
-				stopCap()
+				stopRecheck()
 				cancelled()
 				return
 			}
-			stopCap()
+			stopRecheck()
 		}
 		if isStale() {
 			cancelled()
@@ -831,9 +900,14 @@ func (b *ttsBridge) runTurn(t *ttsTurn) {
 				}
 				burst = now.Sub(firstAt)
 			}
-			if err == nil {
-				speed.add(audio, busy, first, head.piece.units)
+			// A piece too short to measure changes nothing: storing the unchanged speed would put this call's
+			// (possibly empty) copy over what another call measured in the meantime.
+			if err == nil && speed.add(audio, busy, first, head.piece.units) {
+				speed.shape(busy, first, ttsHasPause(head.piece.text))
 				b.storeSpeed(t.voice, speed)
+				b.mu.Lock()
+				b.whole[t.voice] = speed.answersWhole()
+				b.mu.Unlock()
 			}
 			ts.piece(head.piece.units, audio, busy, first, burst)
 		}
@@ -990,7 +1064,8 @@ func (b *ttsBridge) queueState(t *ttsTurn) (empty, ended bool) {
 // synthesis, then sends them and lets every later frame through at once. The turn's holds together
 // last at most max (the budget), and never more audio than max is kept back. Used only by the bridge's
 // worker goroutine (runTurn), so frames always reach onFrame from there; runTurn's waits include the
-// hold's deadline (capTimer) and release it when due.
+// hold's deadline (capTimer), or the deadline and a re-check every ttsPrerollRecheck (recheckTimer), and
+// release it when due or ready.
 type ttsHold struct {
 	on      bool
 	rate    int
@@ -1075,6 +1150,16 @@ func (h *ttsHold) capTimer() (<-chan time.Time, func()) {
 	return t.C, func() { t.Stop() }
 }
 
+// recheckTimer is capTimer that also fires ttsPrerollRecheck from now, so the hold is judged again (and released
+// when due or ready) while it keeps audio back.
+func (h *ttsHold) recheckTimer() (<-chan time.Time, func()) {
+	if !h.on || h.since.IsZero() {
+		return nil, func() {}
+	}
+	t := time.NewTimer(min(max(h.left(h.now()), 0), ttsPrerollRecheck))
+	return t.C, func() { t.Stop() }
+}
+
 func (h *ttsHold) release() error { return h.releaseCapped(false) }
 
 func (h *ttsHold) releaseCapped(capped bool) error {
@@ -1126,9 +1211,18 @@ func (h *ttsHold) heldWall() time.Duration {
 type ttsSynthStats struct {
 	w, x, y, xx, xy float64 // weighted sums over pieces of audio seconds (x) and synthesis seconds (y)
 	first, units    float64
+	// How pieces' audio came (shape), for answersWhole. streamed: a piece's audio began well before the piece was done
+	// (ttsStreamedEarly), which an endpoint that answers whole pieces never does; kept for good. wholePaused: a piece with
+	// a pause inside it came whole, which an endpoint that streams clause by clause would not have done.
+	streamed, wholePaused bool
 }
 
-type ttsSynthModel struct{ a, k, f float64 }
+// ttsSynthModel is a + k*d per piece of d audio seconds, f of it before the first audio; fit says a and k come
+// from pieces of different lengths (else a is 0 and k the plain ratio, the fixed cost folded into it).
+type ttsSynthModel struct {
+	a, k, f float64
+	fit     bool
+}
 
 const (
 	ttsStatsDecay     = 0.7
@@ -1138,13 +1232,19 @@ const (
 	ttsMinSPU         = 0.05       // audio seconds per speech unit
 	ttsMaxSPU         = 1.0
 	ttsDefaultSPU     = 0.2
+	ttsWholeShare     = 0.75 // net of the fixed cost, the share of synthesis before the first audio of whole pieces
+	ttsWholeMinK      = 0.25 // and the least synthesis per audio second (ttsSynthStats.answersWhole)
 )
+
+// ttsStreamedEarly: a piece whose audio began this long (and a quarter of its time) before it was done streamed.
+const ttsStreamedEarly = 300 * time.Millisecond
 
 func clampFloat(v, lo, hi float64) float64 { return math.Min(math.Max(v, lo), hi) }
 
-func (s *ttsSynthStats) add(audio, busy, first time.Duration, units int) {
+// add measures one piece; it says false, changing nothing, for a piece too short to measure.
+func (s *ttsSynthStats) add(audio, busy, first time.Duration, units int) bool {
 	if audio < ttsMinSampleAudio || busy <= 0 || units <= 0 {
-		return
+		return false
 	}
 	x := audio.Seconds()
 	y := clampFloat(busy.Seconds(), ttsMinK*x, ttsMaxK*x+ttsMaxA)
@@ -1156,6 +1256,20 @@ func (s *ttsSynthStats) add(audio, busy, first time.Duration, units int) {
 	s.xy = s.xy*ttsStatsDecay + x*y
 	s.first = s.first*ttsStatsDecay + clampFloat(first.Seconds(), 0, y)
 	s.units = s.units*ttsStatsDecay + u
+	return true
+}
+
+// shape records how a measured piece's audio came: paused says the piece had a pause inside it (ttsHasPause).
+func (s *ttsSynthStats) shape(busy, first time.Duration, paused bool) {
+	if first <= 0 || busy <= 0 {
+		return
+	}
+	switch early := busy - first; {
+	case early >= ttsStreamedEarly && early >= busy/4:
+		s.streamed = true
+	case paused && first.Seconds() >= ttsWholeShare*busy.Seconds():
+		s.wholePaused = true
+	}
 }
 
 func (s *ttsSynthStats) model() (ttsSynthModel, bool) {
@@ -1166,10 +1280,27 @@ func (s *ttsSynthStats) model() (ttsSynthModel, bool) {
 	if den := s.w*s.xx - s.x*s.x; den > 0.05*s.w*s.xx {
 		k := clampFloat((s.w*s.xy-s.x*s.y)/den, ttsMinK, ttsMaxK)
 		if a := (s.y - k*s.x) / s.w; a >= 0 && a <= ttsMaxA {
-			m.a, m.k = a, k
+			m.a, m.k, m.fit = a, k, true
 		}
 	}
 	return m, true
+}
+
+// answersWhole says whether the endpoint was measured to answer pieces whole, so a smaller first piece is heard
+// sooner (ttsChunker.whole): net of the fixed cost per request, its first audio comes after at least ttsWholeShare of a
+// piece's synthesis, and that synthesis takes at least ttsWholeMinK per audio second. The fixed cost is known only from
+// pieces of different lengths (m.fit); until then the answer is no, since a round trip would look like synthesis
+// before the first audio and a fast endpoint that streams would count as whole. An endpoint that streams clause by
+// clause answers a one-clause piece whole, so the answer also waits for a piece with a pause inside it to come whole
+// (s.wholePaused), and once any piece has streamed (s.streamed) it is no for good: the shape never flips back and forth
+// with the replies.
+func (s *ttsSynthStats) answersWhole() bool {
+	m, ok := s.model()
+	if s.streamed || !s.wholePaused || !ok || !m.fit || m.k < ttsWholeMinK {
+		return false
+	}
+	synth := s.y - m.a*s.w
+	return synth > 0 && s.first-m.a*s.w >= ttsWholeShare*synth
 }
 
 // secondsPerUnit is audio seconds per speech unit (ttsDefaultSPU before anything is measured).
@@ -1218,13 +1349,35 @@ func (b *ttsBridge) storeSpeed(voice string, s *ttsSynthStats) {
 	key := b.speedKey(voice)
 	ttsSpeeds.Lock()
 	defer ttsSpeeds.Unlock()
-	if _, ok := ttsSpeeds.m[key]; !ok && len(ttsSpeeds.m) >= ttsSpeedsMax {
+	old, ok := ttsSpeeds.m[key]
+	if !ok && len(ttsSpeeds.m) >= ttsSpeedsMax {
 		for k := range ttsSpeeds.m {
 			delete(ttsSpeeds.m, k)
 			break
 		}
 	}
-	ttsSpeeds.m[key] = *s
+	stored := *s // another call may have seen how pieces come since this one started
+	stored.streamed = stored.streamed || old.streamed
+	stored.wholePaused = stored.wholePaused || old.wholePaused
+	ttsSpeeds.m[key] = stored
+}
+
+// ttsHasPause says whether text has a pause inside it: a sentence end or weak pause with more to say after it (not one
+// inside a number or word, such as "3.14" or "1,000").
+func ttsHasPause(text string) bool {
+	runes := []rune(text)
+	for i, r := range runes {
+		if !isStrongPunct(r) && !isWeakPunct(r) {
+			continue
+		}
+		if i > 0 && i+1 < len(runes) && isWordRune(runes[i-1]) && isWordRune(runes[i+1]) {
+			continue
+		}
+		if hasTTSSpeakableRune(string(runes[i+1:])) {
+			return true
+		}
+	}
+	return false
 }
 
 // ttsSpeechUnits weighs text as the chunker does: 1 per CJK character, 2 per other word.

@@ -199,3 +199,34 @@ func (a *app) metaNameKey(name string) string {
 	a.metaMu.Unlock()
 	return keyedName(seed, name)
 }
+
+// Publish a verified SDK result without a second list request. Patch only complete
+// lists and keep their original age. A cold list must still fetch the other items.
+// Fence pre-write fetches and replace the sealed snapshot before acknowledging.
+func (a *app) storeMetadata(d itemDetail) error {
+	a.metaMu.Lock()
+	a.metaGen++
+	gen := a.metaGen
+	a.metaRev++
+	a.meta.vaults = nil // counts and vault timestamps may have changed
+	if k, ok := a.meta.items[d.VaultID]; ok {
+		k.v = slices.Clone(k.v)
+		if i := slices.IndexFunc(k.v, func(it itemInfo) bool { return it.ID == d.ID }); i >= 0 {
+			k.v[i] = d.itemInfo
+		} else {
+			k.v = append(k.v, d.itemInfo)
+		}
+		a.meta.items[d.VaultID] = k
+	}
+	if a.meta.details == nil {
+		a.meta.details = make(map[string]kept[itemDetail])
+	}
+	putBounded(a.meta.details, d.VaultID+"/"+d.ID, kept[itemDetail]{v: d, at: a.now()})
+	a.metaMu.Unlock()
+	if err := a.saveMeta(context.Background(), gen); err != nil {
+		// A failed replacement must not resurrect the pre-write snapshot on restart.
+		_ = a.forgetMeta()
+		return err
+	}
+	return nil
+}

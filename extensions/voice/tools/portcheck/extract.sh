@@ -33,19 +33,21 @@ one nodeproto nodeproto nodeproto
 one prompts prompts prompts
 one i18n i18n i18n
 one lazyre lazyre lazyre
-PORT_EXCLUDE="Session.MarshalJSON,Session.MarshalJSONTo,Session.UnmarshalJSON,Session.UnmarshalJSONFrom,Session.StartedAt,Interaction.MarshalJSON,Interaction.UnmarshalJSON,Interaction.card,Interaction.cardClass" PORT_DROP="Interaction.Dialog,Session.Hierarchy" one proto hubapi proto hubapi trim
+PORT_EXCLUDE="Session.MarshalJSON,Session.MarshalJSONTo,Session.UnmarshalJSON,Session.UnmarshalJSONFrom,Session.StartedAt,Interaction.MarshalJSON,Interaction.UnmarshalJSON,Interaction.card,Interaction.cardClass" PORT_DROP="Interaction.Dialog,Session.Hierarchy,WorkState.Artifacts" one proto hubapi proto hubapi trim
 one assistantwire assistantwire assistantwire # the calls going on now's wire (live_call.go)
 one wireids wireids wireids                   # the typed ids hubapi and assistantwire use
 "$pc" rewrite internal/{channel,transcript,compat,nodeproto,prompts,i18n,lazyre,hubapi,assistantwire,wireids}/*.go
 # Templates and catalogs, as they are (port.json "data"): the voice templates and its function tools' (with the one
-# shared template they include), the tone card's (a call's tone card block, RenderToneCard), and the catalogs the
-# code here reads.
-rm -rf internal/prompts/{voice,mcp,shared,tone}
-mkdir -p internal/prompts/mcp internal/prompts/shared
+# shared template they include), the tone card's (a call's tone card block, RenderToneCard), the one meeting template
+# a continuous meeting call wraps its questions in (meeting/room_speech, RenderMeetingRoomSpeech), and the catalogs
+# the code here reads.
+rm -rf internal/prompts/{voice,mcp,shared,tone,meeting}
+mkdir -p internal/prompts/mcp internal/prompts/shared internal/prompts/meeting
 cp -R "$src/server/internal/prompts/voice" internal/prompts/voice
 cp -R "$src/server/internal/prompts/tone" internal/prompts/tone
 cp -R "$src/server/internal/prompts/mcp/voice" internal/prompts/mcp/voice
 cp "$src/server/internal/prompts/shared/mcp_language.md" internal/prompts/shared/
+cp "$src/server/internal/prompts/meeting/room_speech.md" internal/prompts/meeting/
 for lang in en ja zh-Hans; do
   mkdir -p "internal/i18n/locales/$lang"
   for c in _meta apierr-apierr channel-asks channel-turns hub-transcript_text voice-meeting voice-runs voice-session voice-suspend voice-upstream; do
@@ -54,6 +56,6 @@ for lang in en ja zh-Hans; do
 done
 # The one change to a copy that the extraction cannot make (port.json changed_decls): the templates embedded are those
 # copied.
-sed -i.bak 's|^//go:embed agents assistant bot channel inbox kb tools shared mcp voice todo meeting subscriptions tone$|//go:embed mcp shared tone voice|' internal/prompts/prompts.go
+sed -i.bak 's|^//go:embed agents assistant bot channel inbox kb tools shared mcp voice todo meeting subscriptions tone$|//go:embed meeting mcp shared tone voice|' internal/prompts/prompts.go
 rm -f internal/prompts/prompts.go.bak
 gofmt -l internal | (! grep .)

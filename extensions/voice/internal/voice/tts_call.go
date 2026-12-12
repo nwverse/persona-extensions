@@ -17,12 +17,14 @@ import (
 
 // ttsCallTurn tracks one queued or active TTS bridge turn for a conversation (under conversation.mu).
 type ttsCallTurn struct {
-	gen       uint64        // ttsBridge turn generation
-	replyID   string        // upstream evReply id, if any
-	startedAt time.Time     // when the upstream reply began (for ttfa in replyAudio log)
-	voiced    bool          // at least one TTS PCM frame reached the app
-	opened    bool          // reply{start} was sent for this turn (protocol 2)
-	cancelCh  chan struct{} // closed when this turn is cancelled or the call shuts down
+	gen         uint64        // ttsBridge turn generation
+	replyID     string        // upstream evReply id, if any
+	startedAt   time.Time     // when the upstream reply began (for ttfa in replyAudio log)
+	voiced      bool          // at least one TTS PCM frame reached the app
+	opened      bool          // reply{start} was sent for this turn (protocol 2)
+	holding     bool          // local fallback holding line for a slow continuous-meeting delegation
+	holdingText string        // assistant transcript text emitted when a holding turn first voices
+	cancelCh    chan struct{} // closed when this turn is cancelled or the call shuts down
 	// routed: where it is spoken was decided, at its start or first frame; avatar: the avatar speaks it (its frames go
 	// to the avatar, and its reply frames follow the avatar's playback: avatar_stage.go). A reply the avatar does not
 	// answer in time, or one under way when the avatar goes away, is spoken as before from then on (avatar false).
@@ -101,7 +103,7 @@ func (c *conversation) onTTSStart(gen uint64) {
 		return
 	}
 	t := c.ttsTurnLocked(gen)
-	if t == nil || t.opened {
+	if t == nil || t.opened || t.holding {
 		return
 	}
 	if c.ttsRoute(t) {
@@ -158,6 +160,9 @@ func (c *conversation) onTTSFrame(gen uint64, pcm []byte) {
 		if !t.opened {
 			need++
 		}
+		if t.holding && !t.voiced && t.holdingText != "" {
+			need++
+		}
 		if c.user != nil {
 			need++
 		}
@@ -191,12 +196,15 @@ func (c *conversation) onTTSFrame(gen uint64, pcm []byte) {
 			}
 			c.openReply(startedAt)
 		}
+		if t.holding && !t.voiced && t.holdingText != "" {
+			c.sendApp(map[string]any{"type": "transcript", "role": "assistant", "text": t.holdingText, "final": true})
+		}
 		t.voiced = true
 		c.ttsCutAt = time.Time{}
 		if t.replyID == "" || t.replyID == c.reply {
 			c.replyVoiced = true
 		}
-		c.speakOut(now, len(pcm), !now.Before(c.pace.playEnd))
+		c.speakOutFor(now, len(pcm), !now.Before(c.pace.playEnd), t.holding)
 		select {
 		case c.out <- outFrame{audio: pcm}:
 			c.mu.Unlock()
@@ -221,6 +229,9 @@ func (c *conversation) onTTSDone(gen uint64, cancelled bool, _ error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	t := c.popTTSTurnLocked(gen)
+	if c.meeting != nil && c.meeting.holdingGen == gen {
+		c.meeting.holdingGen = 0
+	}
 	if c.closed || cancelled || gen <= c.ttsCancelGen || t == nil {
 		return
 	}
@@ -300,6 +311,13 @@ func (c *conversation) feedTTSLocked(e event) {
 		c.ttsLastGen = gen
 		c.ttsCurGen = gen
 		c.ttsReplyHadTurn = true
+		if c.meeting != nil && c.meeting.continuous && c.meeting.holdingTimer != nil {
+			c.cancelMeetingHoldingLocked()
+			c.meeting.holdingSpoke = true
+			if c.meeting.turnKind == "direct" {
+				c.meeting.turnKind = "holding"
+			}
+		}
 		startedAt := c.ttsCurStart
 		if startedAt.IsZero() {
 			startedAt = time.Now()
@@ -351,6 +369,9 @@ func (c *conversation) cancelTTSLocked(sendClear bool) {
 		}
 	}
 	c.ttsTurns = nil
+	if c.meeting != nil {
+		c.meeting.holdingGen = 0
+	}
 	if sendClear {
 		c.clearApp()
 		c.closeReply(true)

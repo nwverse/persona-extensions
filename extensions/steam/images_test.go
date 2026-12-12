@@ -684,8 +684,10 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 			t.Fatalf("locale %s overview missing recent gallery tile", locale)
 		}
 		detail := act(t, h, nav, overview, recentTileAction, nil)
-		if detail.Sections[0].Items[0].Type != wire.ComponentImage {
-			t.Fatalf("detail view did not open with hero image")
+		side := findSectionByKey(detail, "game-side-info")
+		if detail.Layout != wire.LayoutSplit || side == nil || side.Pane != wire.PaneSide ||
+			len(side.Items) == 0 || side.Items[0].Type != wire.ComponentImage {
+			t.Fatalf("detail view did not place compact cover image in split side pane: layout=%q side=%+v", detail.Layout, side)
 		}
 		for _, ref := range wire.ImageRefs(&detail) {
 			var img wire.UIImage

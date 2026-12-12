@@ -204,7 +204,12 @@ func (c *conversation) finishReplyAudio(cut bool) {
 // left to play (callers pass !now.Before(c.pace.playEnd)); the avatar's audio comes at real time, so only a reply's
 // first relayed packet starts it.
 func (c *conversation) speakOut(now time.Time, n int, starts bool) {
+	c.speakOutFor(now, n, starts, false)
+}
+
+func (c *conversation) speakOutFor(now time.Time, n int, starts, holding bool) {
 	c.replyAudio.add(now, n, c.outRate)
+	c.logMeetingLatencyLocked(now, holding)
 	c.modelActed(now) // before its caption of the user's line closes, if that is still open: this answers it
 	if c.tts != nil && starts {
 		c.ttsRunAt = now // the app had nothing of it left to play: it starts again, and so does its echo (cutIn)
