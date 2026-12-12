@@ -90,7 +90,7 @@ func TestSavedGuideRefreshIsLocal(t *testing.T) {
 			save("Old strategy")
 			nav := dslNav(version, "en")
 			guide := detailActionView(t, application, nav, wire.View{}, openTopicPrefix+id, nil)
-			guide = detailActionView(t, application, nav, guide, topicSelectSectionPrefix+"1", nil)
+			guide = detailActionView(t, application, nav, guide, topicActionID(t, guide, "topic-sec-pick-1"), nil)
 			save("Updated local strategy")
 			var model map[string]any
 			if version >= 15 {

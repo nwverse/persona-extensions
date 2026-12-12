@@ -108,11 +108,12 @@ func TestGameTopicStoreCRUDAndSearch(t *testing.T) {
 	if created.AppID != appID || created.GameName != "Mahjong Soul" || !created.Sections[0].UpdatedAt.Equal(at) {
 		t.Fatalf("created topic: %+v", created)
 	}
-	progress, err := store.RecordDrillAttempt(appID, "wait-test", 1, at)
+	correct, err := store.RecordDrillAttempt(appID, "wait-test", topicDigest(created.Drills[0]), 1, at)
 	requireStoreOK(t, err)
-	if progress.Attempts != 1 || progress.Correct != 0 {
-		t.Fatalf("graded attempt: %+v", progress)
+	if correct {
+		t.Fatal("wrong choice graded as correct")
 	}
+	progress := DrillProgress{Attempts: 1, LastAttemptAt: at.UTC()}
 
 	later := at.Add(time.Hour)
 	updated, err := store.Upsert(GameTopicUpdate{

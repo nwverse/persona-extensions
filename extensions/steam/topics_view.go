@@ -29,8 +29,6 @@ const (
 	topicViewField           = "topic_view"
 	topicSearchAction        = "topic-wiki-search"
 	topicClearSearchAction   = "topic-wiki-clear"
-	topicDrillPrevAction     = "topic-drill-prev"
-	topicDrillNextAction     = "topic-drill-next"
 	topicRefreshAction       = "topic-refresh-ai"
 	topicPinAction           = "topic-pin"
 	topicUnpinAction         = "topic-unpin"
@@ -40,8 +38,8 @@ const (
 	topicBuildNameField      = "topic_name"
 	openTopicPrefix          = "open-topic-"
 	buildTopicPrefix         = "build-topic-"
-	topicSelectSectionPrefix = "topic-section-"
-	topicDrillSelectPrefix   = "topic-drill-select-"
+	topicSelectSectionPrefix = "topic-section-id-"
+	topicDrillSelectPrefix   = "topic-drill-select-id-"
 	topicDrillAnswerPrefix   = "topic-drill-answer-"
 
 	topicLibraryStartersLimit = 6
@@ -648,8 +646,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 
 	subView := normalizedTopicView(st.TopicView)
 	st.TopicView = subView
-	opening := st.TopicSection == ""
-	if opening {
+	if st.TopicSection == "" {
 		st.TopicSection = topic.LastSectionID
 	}
 	title := a.resolveTopicGameTitle(t, topic.AppID, topic.GameName)
@@ -821,14 +818,6 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 		}
 	}
 
-	if subView == topicViewSections && (opening || st.TopicSection != topic.LastSectionID) {
-		err := d.stores.topics.editReader(topic.AppID, func(saved *GameTopic) {
-			saved.LastSectionID, saved.LastReadAt = st.TopicSection, a.clock().UTC()
-		})
-		if err != nil {
-			headerExtras = append(headerExtras, wire.Component{Type: wire.ComponentText, Text: t.topics.storeUnavailable, Style: "secondary"})
-		}
-	}
 	identity := gameDetailIdentity{
 		AppID:        topic.AppID,
 		Title:        title,
@@ -1014,12 +1003,7 @@ func topicGuideSections(t *text, topic *GameTopic, st *pageState) []wire.Section
 		}}
 	}
 
-	selectedIdx := 0
-	if st.TopicSection != "" {
-		if i := slices.IndexFunc(topic.Sections, func(s TopicSection) bool { return s.ID == st.TopicSection }); i >= 0 {
-			selectedIdx = i
-		}
-	}
+	selectedIdx := max(0, topic.sectionIndex(st.TopicSection))
 	selected := topic.Sections[selectedIdx]
 	st.TopicSection = selected.ID
 
@@ -1038,7 +1022,7 @@ func topicGuideSections(t *text, topic *GameTopic, st *pageState) []wire.Section
 				Value:     kindLabel,
 				Icon:      wire.NavIconDoc,
 				IconColor: "blue",
-				Action:    &wire.Action{ID: fmt.Sprintf("%s%d", topicSelectSectionPrefix, i)},
+				Action:    &wire.Action{ID: topicSelectSectionPrefix + sec.ID},
 			}
 			if i == selectedIdx {
 				row.Badge = &wire.Badge{Text: t.topics.activeSection, Tone: wire.TonePositive}
@@ -1227,6 +1211,7 @@ func topicTablesSections(t *text, tables []TopicTable, query string, sortable, i
 
 func topicDrillsSections(t *text, topic *GameTopic, st *pageState) []wire.Section {
 	if len(topic.Drills) == 0 {
+		st.TopicDrillID, st.TopicDrillRevision, st.TopicDrillPick = "", "", 0
 		return []wire.Section{{
 			Title: t.topics.modeDrills,
 			Icon:  wire.NavIconStar,
@@ -1239,12 +1224,13 @@ func topicDrillsSections(t *text, topic *GameTopic, st *pageState) []wire.Sectio
 		}}
 	}
 
-	idx := min(max(st.TopicDrillIdx, 0), len(topic.Drills)-1)
-	st.TopicDrillIdx = idx
+	idx := max(topic.drillIndex(st.TopicDrillID), 0)
 	drill := topic.Drills[idx]
-	if st.TopicDrillPick > len(drill.Choices) {
+	revision := topicDigest(drill)
+	if st.TopicDrillRevision != revision || st.TopicDrillPick > len(drill.Choices) {
 		st.TopicDrillPick = 0
 	}
+	st.TopicDrillID, st.TopicDrillRevision = drill.ID, revision
 
 	var totalAttempts, totalCorrect int
 	for _, d := range topic.Drills {
@@ -1306,7 +1292,7 @@ func topicDrillsSections(t *text, topic *GameTopic, st *pageState) []wire.Sectio
 			Title:     truncateRunes(fmt.Sprintf("%s. %s", letter, choice), 400),
 			Icon:      wire.NavIconList,
 			IconColor: "blue",
-			Action:    &wire.Action{ID: fmt.Sprintf("%s%d", topicDrillAnswerPrefix, ci)},
+			Action:    &wire.Action{ID: fmt.Sprintf("%s%d:%s:%s", topicDrillAnswerPrefix, ci, revision, drill.ID)},
 		}
 		if answered {
 			switch {
@@ -1352,7 +1338,7 @@ func topicDrillsSections(t *text, topic *GameTopic, st *pageState) []wire.Sectio
 			Type:   wire.ComponentButton,
 			Key:    "topic-drill-prev",
 			Title:  t.topics.drillPrevBtn,
-			Action: &wire.Action{ID: topicDrillPrevAction},
+			Action: &wire.Action{ID: topicDrillSelectPrefix + topic.Drills[idx-1].ID},
 		})
 	}
 	if idx < len(topic.Drills)-1 {
@@ -1360,7 +1346,7 @@ func topicDrillsSections(t *text, topic *GameTopic, st *pageState) []wire.Sectio
 			Type:   wire.ComponentButton,
 			Key:    "topic-drill-next",
 			Title:  t.topics.drillNextBtn,
-			Action: &wire.Action{ID: topicDrillNextAction},
+			Action: &wire.Action{ID: topicDrillSelectPrefix + topic.Drills[idx+1].ID},
 		})
 	}
 
@@ -1380,7 +1366,7 @@ func topicDrillsSections(t *text, topic *GameTopic, st *pageState) []wire.Sectio
 				Title:     truncateRunes(fmt.Sprintf("%d. %s", di+1, item.Title), 120),
 				Icon:      wire.NavIconStar,
 				IconColor: "amber",
-				Action:    &wire.Action{ID: fmt.Sprintf("%s%d", topicDrillSelectPrefix, di)},
+				Action:    &wire.Action{ID: topicDrillSelectPrefix + item.ID},
 			}
 			if prog, ok := topic.DrillStats[item.ID]; ok && prog.Attempts > 0 {
 				row.Value = fmt.Sprintf("%d/%d", prog.Correct, prog.Attempts)
@@ -1583,27 +1569,34 @@ func (a *app) topicBuildSubmitComposeAction(r *ext.UIRequest, t *text) (*wire.Ac
 	return a.triggerTopicCompose(t, "topic_build", appID, gameName, "")
 }
 
-func (a *app) topicDrillAnswerAction(ctx context.Context, t *text, st pageState, choiceIdx int) (*wire.ActionResult, error) {
+func (a *app) topicChanged(ctx context.Context, t *text, st pageState) *wire.ActionResult {
+	st.TopicDrillPick = 0
+	return &wire.ActionResult{View: a.topicDetailPage(ctx, a.steamData, t, st), Toast: t.topics.itemChanged}
+}
+
+func (a *app) topicDrillAnswerAction(ctx context.Context, t *text, st pageState, answer string) (*wire.ActionResult, error) {
 	if st.TopicAppID == 0 || a.stores.topics == nil {
 		return nil, invalid(t.invalidAction)
 	}
-	topic, err := a.stores.topics.Get(st.TopicAppID, "")
-	if err != nil || topic == nil || len(topic.Drills) == 0 {
+	st.TopicView = topicViewDrills
+	rawChoice, target, _ := strings.Cut(answer, ":")
+	choiceIdx, err := strconv.Atoi(rawChoice)
+	if err != nil || choiceIdx < 0 || choiceIdx >= maxTopicChoices {
 		return nil, invalid(t.invalidAction)
 	}
-	idx := min(max(st.TopicDrillIdx, 0), len(topic.Drills)-1)
-	drill := topic.Drills[idx]
-	if choiceIdx < 0 || choiceIdx >= len(drill.Choices) {
-		return nil, invalid(t.invalidAction)
+	if target != st.TopicDrillRevision+":"+st.TopicDrillID {
+		return a.topicChanged(ctx, t, st), nil
 	}
-	if _, err := a.stores.topics.RecordDrillAttempt(st.TopicAppID, drill.ID, choiceIdx, a.clock()); err != nil {
+	correct, err := a.stores.topics.RecordDrillAttempt(st.TopicAppID, st.TopicDrillID, st.TopicDrillRevision, choiceIdx, a.clock())
+	if err == errTopicChanged {
+		return a.topicChanged(ctx, t, st), nil
+	}
+	if err != nil {
 		return nil, &ext.Error{Code: "internal", Message: t.topics.drillAttemptFailed}
 	}
-	st.TopicView = topicViewDrills
-	st.TopicDrillIdx = idx
 	st.TopicDrillPick = choiceIdx + 1
 	toast := t.topics.drillWrongToast
-	if choiceIdx == drill.AnswerIndex {
+	if correct {
 		toast = t.topics.drillCorrectToast
 	}
 	return &wire.ActionResult{

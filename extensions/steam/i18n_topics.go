@@ -100,6 +100,7 @@ type topicsText struct {
 	drillsListTitle    string
 	drillActiveBadge   string
 	drillAttemptFailed string
+	itemChanged        string
 
 	sourcesTitle       string
 	noSources          string
@@ -225,6 +226,7 @@ func englishTopics() topicsText {
 		drillsListTitle:    "All drills",
 		drillActiveBadge:   "Current",
 		drillAttemptFailed: "Could not record drill attempt.",
+		itemChanged:        "This guide has changed. Please review the refreshed content and try again.",
 
 		sourcesTitle:       "Reference sources",
 		noSources:          "No external reference sources have been recorded for this topic.",
@@ -351,6 +353,7 @@ func chineseTopics() topicsText {
 		drillsListTitle:    "全部练习题",
 		drillActiveBadge:   "当前",
 		drillAttemptFailed: "暂时无法记录练习作答。",
+		itemChanged:        "攻略内容已变化，请查看刷新后的内容再试。",
 
 		sourcesTitle:       "参考来源",
 		noSources:          "该专题尚未记录外部参考来源。",

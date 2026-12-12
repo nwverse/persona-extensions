@@ -113,7 +113,8 @@ type pageState struct {
 	TopicView          string      `json:"topic_view,omitempty"`
 	TopicSection       string      `json:"topic_sec,omitempty"`
 	TopicQuery         string      `json:"topic_q,omitempty"`
-	TopicDrillIdx      int         `json:"topic_drill,omitempty"`
+	TopicDrillID       string      `json:"topic_drill_id,omitempty"`
+	TopicDrillRevision string      `json:"topic_drill_revision,omitempty"`
 	TopicDrillPick     int         `json:"topic_pick,omitempty"`
 	Mahjong            bool        `json:"mj,omitempty"`
 	MahjongMode        string      `json:"mj_mode,omitempty"`
@@ -146,7 +147,7 @@ func (st *pageState) clearSubViews() {
 	st.TopicView = ""
 	st.TopicSection = ""
 	st.TopicQuery = ""
-	st.TopicDrillIdx = 0
+	st.TopicDrillID, st.TopicDrillRevision = "", ""
 	st.TopicDrillPick = 0
 	st.Mahjong = false
 	st.MahjongMode = ""
@@ -379,13 +380,14 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if st.TopicView != "" && !validTopicView(st.TopicView) {
 		return pageState{}, invalid(t.invalidPage)
 	}
-	if st.TopicDrillIdx < 0 || st.TopicDrillIdx >= maxTopicDrills ||
+	if checkTopicText("section", st.TopicSection, maxTopicIDRunes, false) != nil ||
+		checkTopicText("drill", st.TopicDrillID, maxTopicIDRunes, false) != nil ||
 		st.TopicDrillPick < 0 || st.TopicDrillPick > maxTopicChoices {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.TopicAppID == 0 {
 		st.TopicView, st.TopicSection, st.TopicQuery = "", "", ""
-		st.TopicDrillIdx, st.TopicDrillPick = 0, 0
+		st.TopicDrillID, st.TopicDrillRevision, st.TopicDrillPick = "", "", 0
 	}
 	if st.MahjongMode != "" && !validMahjongMode(st.MahjongMode) {
 		return pageState{}, invalid(t.invalidPage)
@@ -402,7 +404,6 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	st.Query = a.viewQuery(st.Query)
 	st.StoreQuery = a.viewQuery(st.StoreQuery)
 	st.TopicQuery = a.viewQuery(st.TopicQuery)
-	st.TopicSection = cleanText(st.TopicSection, maxTopicIDRunes)
 	st.TagFilter = a.viewTagFilter(st.TagFilter)
 	return st, nil
 }
@@ -707,31 +708,11 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		}
 		st.TopicView = topicViewTables
 		st.TopicQuery = ""
-	case topicDrillPrevAction:
-		if st.TopicAppID == 0 {
-			return nil, invalid(t.invalidAction)
-		}
-		st.TopicView = topicViewDrills
-		if st.TopicDrillIdx > 0 {
-			st.TopicDrillIdx--
-		}
-		st.TopicDrillPick = 0
-	case topicDrillNextAction:
-		if st.TopicAppID == 0 {
-			return nil, invalid(t.invalidAction)
-		}
-		st.TopicView = topicViewDrills
-		if st.TopicDrillIdx+1 < maxTopicDrills {
-			st.TopicDrillIdx++
-		}
-		st.TopicDrillPick = 0
 	case topicPinAction, topicUnpinAction:
 		if st.TopicAppID == 0 || a.stores.topics == nil {
 			return nil, invalid(t.invalidAction)
 		}
-		if err := a.stores.topics.editReader(st.TopicAppID, func(topic *GameTopic) {
-			topic.Pinned = r.Action == topicPinAction
-		}); err != nil {
+		if err := a.stores.topics.setPinned(st.TopicAppID, r.Action == topicPinAction); err != nil {
 			return nil, &ext.Error{Code: "internal", Message: t.topics.storeUnavailable}
 		}
 		if tab := r.Values[topicViewModelKey]; validTopicView(tab) {
@@ -931,38 +912,45 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			if parseErr != nil || id == 0 {
 				return nil, invalid(t.invalidAction)
 			}
-			return pushPage(pageState{TopicAppID: uint32(id), TopicView: topicViewSections}), nil
+			sectionID, readErr := a.stores.topics.recordRead(uint32(id), "", a.clock())
+			opened := pushPage(pageState{TopicAppID: uint32(id), TopicView: topicViewSections, TopicSection: sectionID})
+			if readErr != nil {
+				opened.Toast = t.topics.storeUnavailable
+			}
+			return opened, nil
 		} else if rawID, ok := strings.CutPrefix(r.Action, buildTopicPrefix); ok {
 			id, parseErr := strconv.ParseUint(rawID, 10, 32)
 			if parseErr != nil || id == 0 {
 				return nil, invalid(t.invalidAction)
 			}
 			return a.triggerTopicCompose(t, "topic_build", uint32(id), "", "")
-		} else if rawIdx, ok := strings.CutPrefix(r.Action, topicSelectSectionPrefix); ok {
-			idx, parseErr := strconv.Atoi(rawIdx)
-			if st.TopicAppID == 0 || parseErr != nil || idx < 0 || a.stores.topics == nil {
-				return nil, invalid(t.invalidAction)
-			}
-			topic, getErr := a.stores.topics.Get(st.TopicAppID, "")
-			if getErr != nil || topic == nil || idx >= len(topic.Sections) {
+		} else if sectionID, ok := strings.CutPrefix(r.Action, topicSelectSectionPrefix); ok {
+			if st.TopicAppID == 0 || sectionID == "" {
 				return nil, invalid(t.invalidAction)
 			}
 			st.TopicView = topicViewSections
-			st.TopicSection = topic.Sections[idx].ID
-		} else if rawIdx, ok := strings.CutPrefix(r.Action, topicDrillSelectPrefix); ok {
-			idx, parseErr := strconv.Atoi(rawIdx)
-			if st.TopicAppID == 0 || parseErr != nil || idx < 0 || idx >= maxTopicDrills {
+			if _, readErr := a.stores.topics.recordRead(st.TopicAppID, sectionID, a.clock()); readErr == errTopicChanged {
+				return a.topicChanged(ctx, t, st), nil
+			} else if readErr != nil {
+				return nil, &ext.Error{Code: "internal", Message: t.topics.storeUnavailable}
+			}
+			st.TopicSection = sectionID
+		} else if drillID, ok := strings.CutPrefix(r.Action, topicDrillSelectPrefix); ok {
+			if st.TopicAppID == 0 || drillID == "" {
 				return nil, invalid(t.invalidAction)
 			}
 			st.TopicView = topicViewDrills
-			st.TopicDrillIdx = idx
-			st.TopicDrillPick = 0
-		} else if rawChoice, ok := strings.CutPrefix(r.Action, topicDrillAnswerPrefix); ok {
-			choice, parseErr := strconv.Atoi(rawChoice)
-			if parseErr != nil {
-				return nil, invalid(t.invalidAction)
+			topic, getErr := a.stores.topics.Get(st.TopicAppID, "")
+			if getErr != nil {
+				return nil, &ext.Error{Code: "internal", Message: t.topics.storeUnavailable}
 			}
-			return a.topicDrillAnswerAction(ctx, t, st, choice)
+			if topic == nil || topic.drillIndex(drillID) < 0 {
+				return a.topicChanged(ctx, t, st), nil
+			}
+			st.TopicDrillID = drillID
+			st.TopicDrillPick = 0
+		} else if answer, ok := strings.CutPrefix(r.Action, topicDrillAnswerPrefix); ok {
+			return a.topicDrillAnswerAction(ctx, t, st, answer)
 		} else if rawTile, ok := strings.CutPrefix(r.Action, mahjongDiscardPrefix); ok {
 			return a.mahjongDiscardAction(t, st, rawTile)
 		} else if missedHand, ok := strings.CutPrefix(r.Action, mahjongRetryMissedPrefix); ok {

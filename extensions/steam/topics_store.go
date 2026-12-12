@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -146,6 +147,30 @@ type gameTopicRecord struct {
 	Mahjong *MahjongPracticeStats `json:"mahjong_stats,omitempty"`
 }
 
+func topicDigest(value any) string {
+	raw, _ := json.Marshal(value)
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("%x", sum[:16])
+}
+
+func (record *gameTopicRecord) UnmarshalJSON(raw []byte) error {
+	type snapshot gameTopicRecord
+	if err := json.Unmarshal(raw, (*snapshot)(record)); err != nil || record.Topic == nil {
+		return err
+	}
+	for index, section := range record.Topic.Sections {
+		if section.ID == "" {
+			record.Topic.Sections[index].ID = "legacy-" + topicDigest([]string{section.Kind, section.Title, section.Markdown})
+		}
+	}
+	for index, drill := range record.Topic.Drills {
+		if drill.ID == "" {
+			record.Topic.Drills[index].ID = "legacy-" + topicDigest(drill)
+		}
+	}
+	return nil
+}
+
 type GameTopicStore struct {
 	file *local.File[gameTopicRecord]
 }
@@ -196,7 +221,36 @@ func (s *GameTopicStore) List() ([]GameTopicSummary, error) {
 	return out, err
 }
 
-func (s *GameTopicStore) editReader(appID uint32, edit func(*GameTopic)) error {
+const errTopicChanged topicInputError = "topic item changed"
+
+func (s *GameTopicStore) recordRead(appID uint32, sectionID string, at time.Time) (string, error) {
+	key := appIDText(appID)
+	err := s.file.Update(func(entries map[string]gameTopicRecord) (bool, error) {
+		prior := entries[key].Topic
+		if prior == nil {
+			if sectionID != "" {
+				return false, errTopicChanged
+			}
+			return false, nil
+		}
+		topic := *prior
+		if sectionID == "" && len(topic.Sections) > 0 {
+			sectionID = topic.Sections[max(0, topic.sectionIndex(topic.LastSectionID))].ID
+		} else if sectionID != "" && topic.sectionIndex(sectionID) < 0 {
+			return false, errTopicChanged
+		}
+		topic.LastSectionID, topic.LastReadAt = sectionID, at.UTC()
+		entries[key] = gameTopicRecord{Topic: &topic}
+		return true, nil
+	})
+	return sectionID, err
+}
+
+func (topic GameTopic) sectionIndex(id string) int {
+	return slices.IndexFunc(topic.Sections, func(section TopicSection) bool { return section.ID == id })
+}
+
+func (s *GameTopicStore) setPinned(appID uint32, pinned bool) error {
 	key := appIDText(appID)
 	return s.file.Update(func(entries map[string]gameTopicRecord) (bool, error) {
 		prior := entries[key].Topic
@@ -204,7 +258,7 @@ func (s *GameTopicStore) editReader(appID uint32, edit func(*GameTopic)) error {
 			return false, topicInputError("game topic does not exist")
 		}
 		topic := *prior
-		edit(&topic)
+		topic.Pinned = pinned
 		entries[key] = gameTopicRecord{Topic: &topic}
 		return true, nil
 	})
@@ -416,26 +470,27 @@ func (s *GameTopicStore) Delete(appID uint32, kind, id string, at time.Time) (bo
 	return deleted && err == nil, err
 }
 
-func (s *GameTopicStore) RecordDrillAttempt(appID uint32, id string, choice int, at time.Time) (DrillProgress, error) {
+func (s *GameTopicStore) RecordDrillAttempt(appID uint32, id, revision string, choice int, at time.Time) (bool, error) {
 	key := appIDText(appID)
-	var progress DrillProgress
+	var correct bool
 	err := s.file.Update(func(entries map[string]gameTopicRecord) (bool, error) {
 		prior := entries[key].Topic
 		if prior == nil {
-			return false, topicInputError("game topic does not exist")
+			return false, errTopicChanged
 		}
-		i := slices.IndexFunc(prior.Drills, func(drill TopicDrill) bool { return drill.ID == id })
-		if i < 0 || choice < 0 || choice >= len(prior.Drills[i].Choices) {
-			return false, topicInputError("select a choice from a saved drill")
+		index := prior.drillIndex(id)
+		if index < 0 || topicDigest(prior.Drills[index]) != revision || choice < 0 || choice >= len(prior.Drills[index].Choices) {
+			return false, errTopicChanged
 		}
 		topic := *prior
 		topic.DrillStats = maps.Clone(prior.DrillStats)
 		if topic.DrillStats == nil {
 			topic.DrillStats = make(map[string]DrillProgress)
 		}
-		progress = topic.DrillStats[id]
+		progress := topic.DrillStats[id]
 		progress.Attempts++
-		if choice == topic.Drills[i].AnswerIndex {
+		correct = choice == topic.Drills[index].AnswerIndex
+		if correct {
 			progress.Correct++
 		}
 		progress.LastAttemptAt = at.UTC()
@@ -443,7 +498,11 @@ func (s *GameTopicStore) RecordDrillAttempt(appID uint32, id string, choice int,
 		entries[key] = gameTopicRecord{Topic: &topic}
 		return true, nil
 	})
-	return progress, err
+	return correct, err
+}
+
+func (topic GameTopic) drillIndex(id string) int {
+	return slices.IndexFunc(topic.Drills, func(drill TopicDrill) bool { return drill.ID == id })
 }
 
 func (s *GameTopicStore) Context() (*ActiveTopicContext, error) {
