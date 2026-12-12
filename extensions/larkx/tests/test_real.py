@@ -201,6 +201,23 @@ class MuteStateTest(unittest.TestCase):
         backend._client.api.return_value = None
         self.assertEqual(backend.chat_infos(["6001"]), {"6001": {"name": "", "last_position": 0, "mute": "unknown"}})
 
+    def test_chat_info_says_a_member_count_only_when_feishu_does(self):
+        # memberCount (Chat field 12 of the pinned proto) becomes members; anything but a positive whole number is no
+        # count at all, so the connector leaves chat_members out instead of guessing.
+        backend = RealBackend(ROOT, "", "test")
+        backend._client = mock.Mock()
+        for count, want in ((6, 6), ("12", 12), (" 3 ", 3), (0, None), (-2, None), (True, None), (2.5, None),
+                            ("6人", None), ("²", None), ("", None), (None, None)):
+            with self.subTest(memberCount=count):
+                backend._client.get_chat_info.return_value = {"name": "项目群", "lastMessagePosition": 4, "memberCount": count}
+                got = backend.chat_info("6001")
+                self.assertEqual(got.get("members"), want)
+                self.assertEqual((got["name"], got["last_position"]), ("项目群", 4))
+        backend._client.api.return_value = {"chats": {"6001": {"id": "6001", "memberCount": 40}, "6002": {"id": "6002"}}}
+        got = backend.chat_infos(["6001", "6002"])
+        self.assertEqual(got["6001"]["members"], 40)
+        self.assertNotIn("members", got["6002"])
+
 
 class OwnerReactionsTest(unittest.TestCase):
     def test_only_the_users_current_reactions_count(self):

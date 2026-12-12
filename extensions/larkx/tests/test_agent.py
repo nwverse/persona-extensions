@@ -20,7 +20,7 @@ from larkx_persona import main  # noqa: E402
 from larkx_persona.command_routes import normalize_command_threads  # noqa: E402
 from larkx_persona.connector import (  # noqa: E402
     AGENT_EMPTY, AGENT_PREFIX, AGENT_PREFIX_LEAST, AGENT_PREFIX_MOST, AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST,
-    Connector, agent_request, normalize_agent_prefix,
+    MEMBERS_CACHE_SECONDS, Connector, agent_request, normalize_agent_prefix,
 )
 from larkx_persona.fixture import FixtureBackend  # noqa: E402
 from larkx_persona.main import Plugin  # noqa: E402
@@ -964,6 +964,83 @@ class AgentTopicTest(unittest.TestCase):
             manifest = json.load(f)
         self.assertIs(manifest["configuration"]["properties"]["agent_group_topics"]["default"], True)
         self.assertIs(manifest["contributes"]["channel"][0]["capabilities"]["threads"], True)
+
+
+class AgentChatMembersTest(unittest.TestCase):
+    """A request carries chat_members, how many members its chat has with the user included: the hub tells a small
+    group from a large one by it. A direct chat is two people without a lookup; a group's or topic group's count is
+    its chat info's, looked up once per chat and kept for a while; anything not known is left out, never guessed."""
+    handed = AgentTest.handed
+
+    def setUp(self):
+        AgentTest.setUp(self)
+        # The sign-in's catch-up reads chat infos too: let it finish so it cannot count as a member lookup below.
+        self.assertTrue(self.backend.linked_done.wait(5))
+        self.c._catch_queue.join()
+
+    def ask(self, mid, chat, position, kind="group", **kwargs):
+        self.hub.got.clear()
+        self.c._on_live(message(mid, chat, position, kind=kind, sender=ME, text="/agent 看看", **kwargs))
+        return self.handed()["message"]
+
+    def lookups(self, chat):
+        return self.backend.chat_info_calls.count(chat)
+
+    def test_a_group_with_a_known_count_sends_it(self):
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "members": 6}
+        got = self.ask("m1", "g1", 1)
+        self.assertEqual((got["chat_id"], got["chat_kind"], got["chat_members"]), ("g1", "group", 6))
+
+    def test_a_topic_sends_its_group_s_count(self):
+        self.backend.chats["t1"] = {"name": "话题群", "last_position": 0, "members": 12}
+        got = self.ask("m2", "t1", 2, root="m1", in_topic=True)
+        self.assertEqual((got["chat_kind"], got["topic_id"], got["chat_members"]), ("topic", "m1", 12))
+
+    def test_a_direct_chat_is_two_without_a_lookup(self):
+        with mock.patch.object(self.backend, "chat_info", side_effect=RuntimeError("no lookup expected")):
+            got = self.ask("m1", "c_dm", 1, kind="dm")
+        self.assertEqual((got["chat_kind"], got["chat_members"]), ("direct", 2))
+
+    def test_an_unknown_count_is_left_out(self):
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "members": 6}
+        with mock.patch.object(self.backend, "chat_info", side_effect=RuntimeError("offline")):
+            got = self.ask("m1", "g1", 2)
+        self.assertEqual((got["chat_id"], got["chat_kind"]), ("g1", "group"))
+        self.assertNotIn("chat_members", got)
+        # A failed lookup is not kept: the next request in the chat looks again and finds the count.
+        self.assertEqual(self.ask("m2", "g1", 3)["chat_members"], 6)
+        # Chat infos without a usable count say nothing either.
+        for i, info in enumerate(({"name": "x"}, {"members": 0}, {"members": -3}, {"members": True}, {"members": "6"}, None)):
+            with self.subTest(info=info):
+                chat = "gx%d" % i
+                self.backend.chats[chat] = info
+                self.assertNotIn("chat_members", self.ask("mx%d" % i, chat, 10 + i))
+
+    def test_a_chat_s_count_is_looked_up_once_and_kept_for_a_while(self):
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "members": 6}
+        self.c._on_live(message("m0", "g1", 1, kind="group", text="早"))  # the chat is named from its chat info first
+        before = self.lookups("g1")
+        for i in range(3):
+            self.assertEqual(self.ask("m%d" % (i + 1), "g1", i + 2)["chat_members"], 6)
+        self.assertEqual(self.lookups("g1"), before + 1)
+        # An unknown answer is kept the same way: one lookup for repeated requests.
+        self.backend.chats["g2"] = {"name": "没有人数", "last_position": 0}
+        self.c._on_live(message("n0", "g2", 1, kind="group", text="早"))
+        before = self.lookups("g2")
+        for i in range(2):
+            self.assertNotIn("chat_members", self.ask("n%d" % (i + 1), "g2", i + 2))
+        self.assertEqual(self.lookups("g2"), before + 1)
+        # Once it is older than MEMBERS_CACHE_SECONDS, the next request reads the count again.
+        self.backend.chats["g1"]["members"] = 7
+        fetched, count = self.c._member_counts["g1"]
+        self.c._member_counts["g1"] = (fetched - MEMBERS_CACHE_SECONDS - 1, count)
+        before = self.lookups("g1")
+        self.assertEqual(self.ask("m9", "g1", 9)["chat_members"], 7)
+        self.assertEqual(self.lookups("g1"), before + 1)
+        # A sign-in starts over with no counts kept.
+        self.backend.linked_done.clear()
+        self.assertTrue(self.c.login_step({"step": "scan"})["done"])
+        self.assertEqual(self.c._member_counts, {})
 
 
 class AgentPushTest(unittest.TestCase):

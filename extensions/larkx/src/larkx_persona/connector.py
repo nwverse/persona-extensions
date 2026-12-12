@@ -87,6 +87,10 @@ AGENT_FRESH_SECONDS = 600
 AGENT_CONTEXT_MESSAGES = 20
 MENTION_CONTEXT_MESSAGES = 50
 MEMBERS_CACHE_SECONDS = 300
+# channel.receive's chat_members: a direct chat is the user and one other person; a group's or topic group's count
+# comes from its chat info, read at most once per chat every MEMBERS_CACHE_SECONDS (_chat_member_count).
+DIRECT_KINDS = ("dm", "direct", "p2p")
+DIRECT_MEMBERS = 2
 AGENT_RETRY_SECONDS = [2, 5, 15]
 # Reactions the user's own request gets: "on it" as soon as it is handed to the hub, swapped for "done" once an
 # answer went out under it. Feishu's own reaction keys.
@@ -257,6 +261,9 @@ class Connector:
         # Group member/bot roster cache, keyed by chat id: (fetched_at, fetched_limit, list[member]).
         # Cleared on sign-in and sign-out; _account_gen prevents an in-flight fetch from repopulating after account change.
         self._members_cache = {}
+        # Group member counts for chat_members, keyed by chat id: (fetched_at, count), count 0 when unknown. Cleared
+        # with the roster cache and guarded by the same _account_gen.
+        self._member_counts = {}
         self._account_gen = 0
         self._unreachable = False
         self._last_event = 0.0
@@ -356,6 +363,7 @@ class Connector:
             self._expired = False
             self._own_chats = {}
             self._members_cache = {}
+            self._member_counts = {}
             self._account_gen += 1
         self._stop.set()
         self._stop = threading.Event()
@@ -555,6 +563,9 @@ class Connector:
             thread = self._thread(m)
         if thread:
             message["thread"] = thread
+        members = self._chat_member_count(m) if message.get("chat_id") else 0
+        if members:
+            message["chat_members"] = members
         context = self._agent_context(m, trigger)
         if context:
             message["forward"] = context
@@ -662,6 +673,36 @@ class Connector:
             if uid.isdigit() and real_name and not self.store.name(uid):
                 self.store.set_name(uid, real_name)
         return list(members[:limit])
+
+    def _chat_member_count(self, m):
+        """channel.receive's chat_members for m: how many members its chat has, the user included, 0 when that is not
+        known (then it is left out, never guessed). A direct chat is DIRECT_MEMBERS without a lookup. A group's or topic
+        group's count is the memberCount of its chat info (chats.PullChatsByIdsRequest, which names chats and reads
+        their mute states already), read at most once per chat every MEMBERS_CACHE_SECONDS: an answer without a count
+        is kept as 0 like any other, and a failed lookup is 0 and is tried again on the next request."""
+        chat_id = str(m.get("chat") or "").strip()
+        if not chat_id:
+            return 0
+        if str(m.get("chat_kind") or "").strip().lower() in DIRECT_KINDS:
+            return DIRECT_MEMBERS
+        now = time.time()
+        with self._lock:
+            if not self._signed_in:
+                return 0
+            gen = self._account_gen
+            cached = self._member_counts.get(chat_id)
+            if cached and now - cached[0] < MEMBERS_CACHE_SECONDS:
+                return cached[1]
+        try:
+            count = (self.backend.chat_info(chat_id) or {}).get("members")
+        except Exception as e:
+            self._log("reading the chat's member count failed: %s" % type(e).__name__)
+            return 0
+        count = count if type(count) is int and count > 0 else 0
+        with self._lock:
+            if self._signed_in and self._account_gen == gen:
+                self._member_counts[chat_id] = (now, count)
+        return count
 
     def _agent_context(self, m, trigger=None):
         """Where the request was written, for the assistant: the chat (its name, or the other person in a direct chat),
@@ -1704,6 +1745,7 @@ class Connector:
                 self._account_id = ""
                 self._own_chats = {}
                 self._members_cache = {}
+                self._member_counts = {}
                 self._account_gen += 1
         return {}
 
@@ -1882,7 +1924,7 @@ def _channel_routing(m, topics=True):
     if chat_id:
         out["chat_id"] = chat_id
     raw_kind = str(m.get("chat_kind") or "").strip().lower()
-    if raw_kind in ("dm", "direct", "p2p"):
+    if raw_kind in DIRECT_KINDS:
         out["chat_kind"] = "direct"
         # A reply inside a direct chat's topic names that topic: the hub's per_chat_and_topic mode gives it a
         # conversation of its own, and the other modes keep every direct chat on the channel's target.
