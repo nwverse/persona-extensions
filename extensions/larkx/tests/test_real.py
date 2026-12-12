@@ -831,6 +831,25 @@ class RealTest(unittest.TestCase):
             backend.send("6001", "**bold**", None)
         self.assertEqual(len(sent), 1)
 
+    def test_plain_ack_uses_exact_parent_and_native_topic_reply(self):
+        from larkx_persona.real import RealBackend
+        backend = RealBackend(ROOT, self.home.name, "feishu")
+        backend._client = mock.Mock()
+        backend._client.is_thread_chat.return_value = True
+        response = self.P.PutMessageResponse()
+        response.message.id = "9003"
+        backend._client._gateway_post.return_value = self.P.Packet(
+            payload=response.SerializeToString()).SerializeToString()
+
+        self.assertEqual(backend.send("6001", "**收到**", "9001", plain_reply_to="9002"), "9003")
+        backend._client.send_msg.assert_not_called()
+        packet = backend._client._gateway_post.call_args.args[0]
+        request = self.P.PutMessageRequest.FromString(packet.payload)
+        self.assertEqual((request.type, request.rootId, request.parentId), (4, "9001", "9002"))
+        self.assertFalse(request.HasField("isReplyInThread"))
+        self.assertEqual(request.content.richText.innerText, "**收到**")
+        self.assertEqual(list(request.content.richText.atIds), [])
+
     def test_reply_in_thread_false_without_mentions_sends_quoted_reply_in_main_chat(self):
         from larkx_persona.real import RealBackend
         from larkx.proto import lark_all_pb2 as L

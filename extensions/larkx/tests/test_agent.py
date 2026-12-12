@@ -3,6 +3,7 @@ Run them: python3 -m unittest discover -s tests, in extensions/larkx."""
 import base64
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -16,9 +17,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_connector import ME, Backend, Hub, NormalizeTest, message  # noqa: E402
 
 from larkx_persona import main  # noqa: E402
+from larkx_persona.command_routes import normalize_command_threads  # noqa: E402
 from larkx_persona.connector import (  # noqa: E402
     AGENT_EMPTY, AGENT_PREFIX, AGENT_PREFIX_LEAST, AGENT_PREFIX_MOST, AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST,
-    Connector, agent_request, normalize_agent_prefix, normalize_command_threads,
+    Connector, agent_request, normalize_agent_prefix,
 )
 from larkx_persona.fixture import FixtureBackend  # noqa: E402
 from larkx_persona.main import Plugin  # noqa: E402
@@ -53,42 +55,47 @@ class AgentRequestTest(unittest.TestCase):
 
 
 class CommandThreadConfigTest(unittest.TestCase):
+    def commands(self, values, agent_prefix=AGENT_PREFIX):
+        return tuple(rule.command for rule in normalize_command_threads(values, normalize_agent_prefix(agent_prefix)))
+
     def test_empty_and_non_array_values_disable_custom_commands(self):
         for value in (None, [], (), "", " \r\n", 7, True, False, {"/work": True}):
             with self.subTest(value=value):
-                self.assertEqual(normalize_command_threads(value), ())
+                self.assertEqual(self.commands(value), ())
 
     def test_commands_are_lowercased_deduplicated_and_sorted_longest_first(self):
-        self.assertEqual(normalize_command_threads((" /OPS ", "/ops-prod", "/OPS-PROD", "/Notes", "/ops")),
+        self.assertEqual(self.commands((" /OPS ", "/ops-prod", "/OPS-PROD", "/Notes", "/ops")),
                          ("/ops-prod", "/notes", "/ops"))
-        self.assertEqual(normalize_command_threads("/work, /OPS，/notes\r/ops-prod\n/WORK"),
+        self.assertEqual(self.commands("/work, /OPS，/notes\r/ops-prod\n/WORK"),
                          ("/ops-prod", "/notes", "/work", "/ops"))
 
     def test_only_ascii_command_words_within_the_length_limit_are_accepted(self):
         longest = "/a" + "1" * 31
         values = [None, 7, True, {}, "work", "//work", "／work", "/.work", "/work.space", "/work now", "/work:",
                   "/K", "/备注", longest + "2", longest, "/ops_2", "/9"]
-        self.assertEqual(normalize_command_threads(values), (longest, "/ops_2", "/9"))
+        self.assertEqual(self.commands(values), (longest, "/ops_2", "/9"))
 
     def test_reserved_commands_and_current_trigger_are_filtered_before_the_limit(self):
         commands = ["/work-%02d" % index for index in range(21)]
         values = ["/AGENT", "/HELP", "/new", "/main", "/stop", "/status", "/OPS", commands[0].upper()] + commands
-        self.assertEqual(normalize_command_threads(values, agent_prefix=" /ops "), tuple(commands[:20]))
-        self.assertEqual(normalize_command_threads(["/agent", "/work"]), ("/work",))
+        self.assertEqual(self.commands(values, agent_prefix=" /ops "), tuple(commands[:20]))
+        self.assertEqual(self.commands(["/agent", "/work"]), ("/work",))
 
     def test_non_ascii_agent_prefix_does_not_reserve_ascii_command(self):
-        self.assertEqual(normalize_command_threads(["/k"], agent_prefix="/K"), ("/k",))
+        self.assertEqual(self.commands(["/k"], agent_prefix="/K"), ("/k",))
 
 
 class CommandThreadTest(unittest.TestCase):
-    def initialize(self, config=None):
-        fixture = tempfile.TemporaryDirectory()
-        self.addCleanup(fixture.cleanup)
+    def initialize(self, config=None, data_dir=None):
+        if data_dir is None:
+            fixture = tempfile.TemporaryDirectory()
+            self.addCleanup(fixture.cleanup)
+            data_dir = fixture.name
         self.backend = FixtureBackend()
         self.hub = ChannelHub()
         self.plugin = Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: self.backend)
         self.plugin.peer = self.hub
-        self.plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": fixture.name},
+        self.plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": data_dir},
                                 "config": {"agent_command_threads": ["/WORK", "/ops", "/ops-prod"], **(config or {})}})
         self.c = self.plugin.connector
         self.addCleanup(self.c.close)
@@ -107,6 +114,147 @@ class CommandThreadTest(unittest.TestCase):
         self.assertEqual(received["contribution"], "larkx")
         self.assertEqual(received["message"]["id"], request["id"])
         return received["message"]
+
+    def test_structured_global_aliases_share_across_direct_chats_and_groups(self):
+        self.initialize({"agent_command_threads": [
+            "/work", '{"command":"/WORK","group":"Projects"}',
+            '{"command":"/review","mode":"global","group":"projects"}',
+        ]})
+        direct = self.receive(message("direct-first", "direct", 1, sender=ME, text="/work plan"))
+        group = self.receive(message("group-first", "group", 1, kind="group", sender=ME, text="/review plan"))
+        self.assert_route(direct, "direct", "cmd:projects")
+        self.assert_route(group, "group", "cmd:projects")
+
+    def test_per_message_uses_message_ids_and_omits_whitespace_ack(self):
+        self.initialize({"agent_command_threads": ['{"command":"/once","mode":"per_message","ack_text":" "}']})
+        for index in (1, 2):
+            msg_id = f"request-{index}"
+            received = self.receive(message(msg_id, "direct", index, sender=ME, text="/once plan"))
+            self.assert_route(received, "direct", f"cmd:once:direct:{msg_id}")
+        self.assertEqual(self.backend.sent, [])
+
+    def test_per_chat_ttl_is_shared_by_alias_and_expires_at_creation_plus_three_days(self):
+        self.initialize({"agent_command_threads": [
+            '{"command":"/work","mode":"per_chat_ttl","group":"projects"}',
+            '{"command":"/review","mode":"per_chat_ttl","group":"projects","ttl_hours":72}',
+        ]})
+        created_at = time.time()
+        expires_at = created_at + 72 * 3600
+        cases = (
+            (created_at, "direct", "dm", "/work", "req-1"),
+            (created_at, "group", "group", "/work", "req-2"),
+            (created_at + 24 * 3600, "direct", "dm", "/review", "req-1"),
+            (expires_at - 1, "direct", "dm", "/work", "req-1"),
+            (expires_at, "direct", "dm", "/review", "req-5"),
+            (expires_at + 1, "direct", "dm", "/work", "req-5"),
+        )
+        for index, (when, chat, kind, command, origin) in enumerate(cases, 1):
+            with self.subTest(index=index), mock.patch("larkx_persona.connector.time.time", return_value=when):
+                request = message(f"req-{index}", chat, index, kind=kind, sender=ME, text=f"{command} plan")
+                self.assert_route(self.receive(request), chat, f"cmd:projects:{chat}:{origin}")
+
+    def test_custom_ttl_survives_reopening_a_pre_feature_database(self):
+        config = {"agent_command_threads": ['{"command":"/work","mode":"per_chat_ttl","ttl_hours":1}']}
+        with tempfile.TemporaryDirectory() as data_dir:
+            db_path = os.path.join(data_dir, "larkx.db")
+            old_store = Store(db_path)
+            old_store.claim_send("channel:already-sent")
+            old_store.finish_send("channel:already-sent", "old-reply")
+            old_store.close()
+            with sqlite3.connect(db_path) as connection:
+                connection.execute("DROP TABLE command_threads")
+            connection.close()
+            created_at = time.time()
+            self.initialize(config, data_dir)
+            with mock.patch("larkx_persona.connector.time.time", return_value=created_at):
+                first = self.receive(message("first", "direct", 1, sender=ME, text="/work"))
+            self.assertTrue(self.doCleanups())
+            self.initialize(config, data_dir)
+            self.assertEqual(self.c.store.claim_send("channel:already-sent"), (False, "old-reply"))
+            for seconds, expected in ((3599, first["thread"]), (3600, "cmd:work:direct:next-3600")):
+                with mock.patch("larkx_persona.connector.time.time", return_value=created_at + seconds):
+                    request = message(f"next-{seconds}", "direct", seconds, sender=ME, text="/work")
+                    self.assert_route(self.receive(request), "direct", expected)
+            self.assertTrue(self.doCleanups())
+
+    def test_replying_to_previous_reset_request_keeps_the_current_thread(self):
+        self.initialize({"agent_command_threads": ['{"command":"/work","mode":"per_chat_ttl","reset_flag":"--new"}']})
+        old = message("old", "direct", 1, sender=ME, text="/work --new plan")
+        self.receive(old)
+        newer = message("newer", "direct", 2, sender=ME, text="/work --new plan")
+        active = self.receive(newer)
+        reply = self.plugin.handle("channel.send", {"ref": "ref", "reply_to": "old", "text": "Done"})
+        self.assertIn("message_id", reply)
+        self.assertEqual(self.backend.sent, [("direct", "Done\n\n" + AGENT_SUFFIX, "old")])
+        followup = self.receive(message("followup", "direct", 3, sender=ME, text="/work continue"))
+        self.assert_route(followup, "direct", active["thread"])
+
+    def test_reset_flag_rotates_shared_thread_and_is_stripped_only_as_a_token(self):
+        self.initialize({"agent_command_threads": [
+            '{"command":"/work","mode":"per_chat_ttl","group":"projects","reset_flag":"--new"}',
+            '{"command":"/review","mode":"per_chat_ttl","group":"projects"}',
+        ]})
+        cases = (
+            ("/work code --newer and --NEW", "code --newer and --NEW", "first"),
+            ("/work --new revise --new\nsecond line", "revise \nsecond line", "second"),
+            ("/review look", "look", "second"),
+            ("/work --new", AGENT_EMPTY % "/work", "fourth"),
+        )
+        for index, (text, body, origin) in enumerate(cases, 1):
+            msg_id = ("first", "second", "third", "fourth")[index - 1]
+            received = self.receive(message(msg_id, "direct", index, sender=ME, text=text))
+            self.assertEqual(received["text"], body)
+            self.assert_route(received, "direct", f"cmd:projects:direct:{origin}")
+
+    def test_ack_targets_the_request_inside_a_topic_and_is_sent_once(self):
+        self.initialize({"agent_command_threads": ['{"command":"/work","ack_text":"收到"}']})
+        request = message("request", "group", -1, kind="group", sender=ME, text="/work plan",
+                          root="topic-root", in_topic=True)
+        with mock.patch.object(self.backend, "send", wraps=self.backend.send) as send:
+            self.receive(request)
+            self.c._on_live(request)
+        send.assert_called_once_with("group", "收到", "topic-root", plain_reply_to="request")
+        self.assertEqual(len(self.hub.received), 1)
+
+    def test_ack_rejection_does_not_prevent_dispatch(self):
+        self.initialize({"agent_command_threads": ['{"command":"/work","ack_text":"收到"}']})
+        request = message("request", "direct", 1, sender=ME, text="/work plan")
+        with mock.patch.object(self.backend, "send", side_effect=SendRejectedError()) as send:
+            received = self.receive(request)
+        self.assert_route(received, "direct")
+        send.assert_called_once_with("direct", "收到", "request", plain_reply_to="request")
+
+    def test_invalid_structured_config_is_rejected_before_startup(self):
+        invalid = [
+            ['{invalid}'],
+            ['{"mode":"global"}'],
+            ['{"command":"/work","mode":"daily"}'],
+            ['{"command":"/work","mode":"per_chat_ttl","mode":"global"}'],
+            ['{"command":"work"}'],
+            ['{"command":"/help"}'],
+            ['{"command":"/custom"}'],
+            ['{"command":"/work","extra":true}'],
+            ['{"command":"/work","ttl_hours":72}'],
+            ['{"command":"/work","mode":"per_chat_ttl","ttl_hours":true}'],
+            ['{"command":"/work","mode":"per_chat_ttl","ttl_hours":0}'],
+            ['{"command":"/work","mode":"per_chat_ttl","ttl_hours":8761}'],
+            ['{"command":"/work","mode":"per_chat_ttl","reset_flag":"new"}'],
+            ['{"command":"/work","mode":"per_chat_ttl","group":"bad:group"}'],
+            ['{"command":"/work","mode":"per_message","group":"projects"}'],
+            ['{"command":"/work","ack_text":"/work again"}'],
+            ['{"command":"/work","ack_text":"got it\\nagain"}'],
+            ['{"command":"/work","ack_text":3}'],
+            ['{"command":"/work"}', '{"command":"/WORK"}'],
+            ['{"command":"/work","mode":"per_chat_ttl","group":"projects"}',
+             '{"command":"/review","mode":"per_chat_ttl","group":"PROJECTS","ttl_hours":80}'],
+        ]
+        with tempfile.TemporaryDirectory() as data_dir:
+            for commands in invalid:
+                with self.subTest(commands=commands):
+                    with self.assertRaisesRegex(RpcError, r"agent_command_threads item [12]:") as raised:
+                        self.initialize({"agent_prefix": "/custom", "agent_command_threads": commands}, data_dir)
+                    self.assertEqual(raised.exception.code, "invalid_params")
+                    self.assertIsNone(self.plugin.connector)
 
     def assert_route(self, received, chat, thread="cmd:work"):
         self.assertEqual(received["thread"], thread)
@@ -201,13 +349,14 @@ class CommandThreadTest(unittest.TestCase):
 
     def test_configured_trigger_is_reserved_and_uses_ordinary_routing(self):
         self.initialize({"agent_prefix": "/OPS"})
-        self.assertEqual(self.c.command_threads, ("/ops-prod", "/work"))
+        self.assertEqual(tuple(rule.command for rule in self.c.command_threads), ("/ops-prod", "/work"))
         received = self.receive(message("request", "direct", 1, sender=ME, text="/ops review"))
         self.assertEqual((received["text"], received["thread"], received["chat_kind"]),
                          ("review", "direct:request", "direct"))
 
     def test_enabled_hook_claims_the_same_command(self):
-        self.initialize({"command_hooks": ["/work"], "command_hook_url": "https://example.com/hooks"})
+        self.initialize({"command_hooks": ["/work"], "command_hook_url": "https://example.com/hooks",
+                         "agent_command_threads": ['{"command":"/work","mode":"per_chat_ttl","ack_text":"收到"}']})
         request = message("hook", "direct", 1, sender=ME, text="/work review")
         with mock.patch.object(self.c.hooks, "dispatch") as dispatch:
             self.c._on_live(request)
@@ -773,7 +922,11 @@ class AgentTopicTest(unittest.TestCase):
         self.assertEqual(props["agent_prefix"]["default"], AGENT_PREFIX)
         command_threads = props["agent_command_threads"]
         self.assertEqual(command_threads["type"], "array")
-        self.assertEqual(command_threads["items"], {"type": "string", "pattern": "^/[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"})
+        self.assertEqual(command_threads["items"]["type"], "string")
+        pattern = command_threads["items"]["pattern"]
+        self.assertRegex("/work", pattern)
+        self.assertRegex('{"command":"/work","mode":"per_message"}', pattern)
+        self.assertNotRegex("/work now", pattern)
         self.assertEqual(command_threads["maxItems"], 20)
         self.assertIs(command_threads["uniqueItems"], True)
         self.assertEqual(command_threads["default"], [])
