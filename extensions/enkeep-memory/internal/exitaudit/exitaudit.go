@@ -342,6 +342,15 @@ type Report struct {
 	// formatted line exceeded MaxText (populated from LineStats.OverBudgetDropped;
 	// omitted when zero so legacy JSON remains unchanged).
 	LineOverBudget int `json:"line_over_budget,omitempty"`
+	// OverBudgetBuckets partitions over-budget dropped line IDs by protection
+	// class (pure ID lists, zero raw text; omitted when empty).
+	OverBudgetBuckets *OverBudgetBuckets `json:"over_budget_buckets,omitempty"`
+	// MissingCarrierSituationIDs lists protected synthesized carriers whose own
+	// situation was empty and fell back to backing member situations (zero raw text).
+	MissingCarrierSituationIDs []string `json:"missing_carrier_situation_ids,omitempty"`
+	// HardProtectedTrimmedIDs lists confirmed-hard lines whose protected clauses
+	// exceeded the line cap and omitted whole trailing clauses (zero raw text).
+	HardProtectedTrimmedIDs []string `json:"hard_protected_trimmed_ids,omitempty"`
 	// ClaimsAudit reports per-group claims health, fold, and legacy-vs-claims
 	// comparison counts (or explicit not_applicable / error status).
 	ClaimsAudit *ClaimsAuditReport `json:"claims_audit,omitempty"`
@@ -351,6 +360,40 @@ type Report struct {
 	// WireAudit holds the wire applicability omission, degradation, and fold
 	// self-check violation counts when recomputed offline.
 	WireAudit *memsrc.WireApplicabilityAudit `json:"wire_applicability,omitempty"`
+}
+
+// OverBudgetBuckets partitions over-budget dropped line IDs by protection class.
+// Pure ID lists only; never raw text.
+type OverBudgetBuckets struct {
+	Hard           []string `json:"hard,omitempty"`
+	Guardrail      []string `json:"guardrail,omitempty"`
+	PinnedIdentity []string `json:"pinned_identity,omitempty"`
+	Other          []string `json:"other,omitempty"`
+}
+
+func (b *OverBudgetBuckets) isEmpty() bool {
+	return b == nil || (len(b.Hard) == 0 && len(b.Guardrail) == 0 && len(b.PinnedIdentity) == 0 && len(b.Other) == 0)
+}
+
+func sortedUniqueAuditIDs(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, id := range in {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Failure is one hard check that is not at zero.
@@ -380,8 +423,21 @@ func Run(in Input) Report {
 		NotSeen:     append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
 		ClaimsAudit: in.ClaimsAudit,
 	}
-	if in.LineStats != nil && in.LineStats.OverBudgetDropped > 0 {
-		rep.LineOverBudget = in.LineStats.OverBudgetDropped
+	if in.LineStats != nil {
+		if in.LineStats.OverBudgetDropped > 0 {
+			rep.LineOverBudget = in.LineStats.OverBudgetDropped
+		}
+		buckets := &OverBudgetBuckets{
+			Hard:           sortedUniqueAuditIDs(in.LineStats.OverBudgetHardIDs),
+			Guardrail:      sortedUniqueAuditIDs(in.LineStats.OverBudgetGuardrailIDs),
+			PinnedIdentity: sortedUniqueAuditIDs(in.LineStats.OverBudgetPinnedIDs),
+			Other:          sortedUniqueAuditIDs(in.LineStats.OverBudgetOtherIDs),
+		}
+		if !buckets.isEmpty() {
+			rep.OverBudgetBuckets = buckets
+		}
+		rep.MissingCarrierSituationIDs = sortedUniqueAuditIDs(in.LineStats.MissingCarrierSituationIDs)
+		rep.HardProtectedTrimmedIDs = sortedUniqueAuditIDs(in.LineStats.HardProtectedTrimmedIDs)
 	}
 	var wireNotEvaluated bool
 	if in.WireAssumptions != nil {

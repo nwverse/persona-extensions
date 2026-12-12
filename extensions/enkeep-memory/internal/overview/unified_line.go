@@ -221,14 +221,17 @@ func patternToExitItem(st *store.State, p *Pattern, prefix string, ctx settlepkg
 
 func patternToExitItemWithSource(st *store.State, p *Pattern, prefix string, ctx settlepkg.ClaimsContext, src *exitline.ClaimsSource) exitline.Item {
 	item := exitline.Item{
-		ID:        p.ID,
-		Lane:      patternLane(st, p),
-		Identity:  patternIdentity(st, p),
-		Prefix:    prefix,
-		Body:      strings.TrimSpace(p.Text),
-		Situation: strings.TrimSpace(p.Situation),
-		Exception: strings.TrimSpace(p.Exception),
-		Poles:     patternExitPoles(p.Poles),
+		ID:                   p.ID,
+		Lane:                 patternLane(st, p),
+		Identity:             patternIdentity(st, p),
+		Prefix:               prefix,
+		Body:                 strings.TrimSpace(p.Text),
+		Situation:            strings.TrimSpace(p.Situation),
+		Exception:            strings.TrimSpace(p.Exception),
+		Poles:                patternExitPoles(p.Poles),
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        p.Hard || patternIsGuardrailExempt(st, p),
+		IsConfirmedHard:      false,
 	}
 	// Under claims_read=on, pass the pattern's unflattened backing IDs so
 	// class/abstract containers expand via the member contract with container

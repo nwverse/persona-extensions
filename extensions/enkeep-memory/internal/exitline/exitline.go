@@ -19,6 +19,7 @@ package exitline
 import (
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -153,10 +154,22 @@ type Item struct {
 	UnstatedCitations []settle.Citation
 	// Deadlines optionally supplies per-place deadlines computed by the caller.
 	Deadlines []settle.WireDeadline
+	// IsSynthesizedCarrier marks higher-level carriers synthesized over backing
+	// entries (ledger rules, overview patterns, portrait claims) so carrier-level
+	// situation, poles, and exception clauses are rendered once rather than
+	// multiplied across backing groups.
+	IsSynthesizedCarrier bool
+	// ProtectedCore marks lines whose protected clauses are preserved by budget
+	// compaction (hard rules, guardrails, pinned items, basic identity).
+	ProtectedCore bool
+	// IsConfirmedHard marks explicit user- or confirmed-seed hard ledger rules
+	// that must still emit within MaxBytes even when protected clauses alone
+	// exceed the cap.
+	IsConfirmedHard bool
 }
 
 // Options controls unified line evaluation, merging, and formatting.
-// Its zero value uses safe defaults: Chinese copy, no byte cap, hidden items
+// Its zero value uses safe defaults: Chinese copy, no length cap, hidden items
 // omitted, same-body items merged, and unstated tails emitted when Session is nil.
 type Options struct {
 	// Session, when non-nil, evaluates readings against this session via
@@ -170,10 +183,12 @@ type Options struct {
 	HubReincluded bool
 	// Lang chooses formatting copy: "" or "zh" (default) for Chinese, "en" for English.
 	Lang string
-	// MaxBytes caps the rendered UTF-8 byte length (0 disables the cap).
-	// Citation tails are shortened or dropped first; protected clauses and body
-	// are never truncated. Lines still exceeding MaxBytes are omitted whole and
-	// counted in AuditStats.OverBudgetDropped.
+	// MaxBytes caps the rendered Unicode character (UTF-8 rune) length (<= 0 disables the cap).
+	// Citation tails are shortened or dropped first. When the remaining core still
+	// exceeds MaxBytes, non-protected lines are omitted whole; protected lines compact
+	// body text while preserving protected clauses, and confirmed-hard lines whose
+	// protected clauses alone exceed MaxBytes pack whole clauses in priority order with
+	// a visible omission marker so emitted text strictly stays within MaxBytes runes.
 	MaxBytes int
 	// SuppressUnstatedTail disables citation tails in session-agnostic mode
 	// (Session == nil), e.g. when a downstream renderer appends tails itself.
@@ -187,26 +202,30 @@ type Options struct {
 
 // LineResult is the rendered line and audit metadata for one emitted or dropped item/group.
 type LineResult struct {
-	ID              string
-	MergedIDs       []string
-	Lane            string
-	Identity        Identity
-	Prefix          string
-	Body            string
-	BodyKey         string
-	Text            string
-	Dropped         bool
-	DropReason      string
-	TailTrimmed     bool
-	TailDropped     bool
-	Cite            bool
-	Citations       []settle.Citation
-	PlaceUnverified bool
-	ActorUnverified bool
-	FallbackReasons []string
-	Inexact         []string
-	Violations      []string
-	NoSendReasons   []string
+	ID                       string
+	MergedIDs                []string
+	Lane                     string
+	Identity                 Identity
+	Prefix                   string
+	Body                     string
+	BodyKey                  string
+	Text                     string
+	Dropped                  bool
+	DropReason               string
+	TailTrimmed              bool
+	TailDropped              bool
+	Cite                     bool
+	Citations                []settle.Citation
+	PlaceUnverified          bool
+	ActorUnverified          bool
+	FallbackReasons          []string
+	Inexact                  []string
+	Violations               []string
+	NoSendReasons            []string
+	HardLineCompacted        bool `json:"hard_line_compacted,omitempty"`
+	HardLineProtectedTrimmed bool `json:"hard_line_protected_trimmed,omitempty"`
+	OmittedProtectedCount    int  `json:"omitted_protected_count,omitempty"`
+	MissingCarrierSituation  bool `json:"missing_carrier_situation,omitempty"`
 }
 
 // AuditStats summarizes unified line-formatting outcomes for exit audits.
@@ -227,6 +246,14 @@ type AuditStats struct {
 	FoldInexactByReason          map[string]int `json:"fold_inexact_by_reason,omitempty"`
 	UserPartialExclusionByReason map[string]int `json:"user_partial_exclusion_by_reason,omitempty"`
 	UserPartialExclusionIDs      []string       `json:"user_partial_exclusion_ids,omitempty"`
+	HardLineCompacted            int            `json:"hard_line_compacted,omitempty"`
+	OmittedProtectedClauses      int            `json:"omitted_protected_clauses,omitempty"`
+	HardProtectedTrimmedIDs      []string       `json:"hard_protected_trimmed_ids,omitempty"`
+	MissingCarrierSituationIDs   []string       `json:"missing_carrier_situation_ids,omitempty"`
+	OverBudgetHardIDs            []string       `json:"over_budget_hard_ids,omitempty"`
+	OverBudgetGuardrailIDs       []string       `json:"over_budget_guardrail_ids,omitempty"`
+	OverBudgetPinnedIDs          []string       `json:"over_budget_pinned_identity_ids,omitempty"`
+	OverBudgetOtherIDs           []string       `json:"over_budget_other_ids,omitempty"`
 }
 
 // Merge adds other's counters and dropped IDs into s.
@@ -267,11 +294,24 @@ func (s *AuditStats) Merge(other AuditStats) {
 			s.UserPartialExclusionByReason[k] += v
 		}
 	}
-	for _, id := range other.UserPartialExclusionIDs {
-		if id != "" && !slices.Contains(s.UserPartialExclusionIDs, id) {
-			s.UserPartialExclusionIDs = append(s.UserPartialExclusionIDs, id)
+	s.UserPartialExclusionIDs = appendUniqueIDs(s.UserPartialExclusionIDs, other.UserPartialExclusionIDs)
+	s.HardLineCompacted += other.HardLineCompacted
+	s.OmittedProtectedClauses += other.OmittedProtectedClauses
+	s.HardProtectedTrimmedIDs = appendUniqueIDs(s.HardProtectedTrimmedIDs, other.HardProtectedTrimmedIDs)
+	s.MissingCarrierSituationIDs = appendUniqueIDs(s.MissingCarrierSituationIDs, other.MissingCarrierSituationIDs)
+	s.OverBudgetHardIDs = appendUniqueIDs(s.OverBudgetHardIDs, other.OverBudgetHardIDs)
+	s.OverBudgetGuardrailIDs = appendUniqueIDs(s.OverBudgetGuardrailIDs, other.OverBudgetGuardrailIDs)
+	s.OverBudgetPinnedIDs = appendUniqueIDs(s.OverBudgetPinnedIDs, other.OverBudgetPinnedIDs)
+	s.OverBudgetOtherIDs = appendUniqueIDs(s.OverBudgetOtherIDs, other.OverBudgetOtherIDs)
+}
+
+func appendUniqueIDs(dst, src []string) []string {
+	for _, id := range src {
+		if id != "" && !slices.Contains(dst, id) {
+			dst = append(dst, id)
 		}
 	}
+	return dst
 }
 
 // ClaimsContextForEntry fills entry-derived fields on a base settle.ClaimsContext
@@ -876,7 +916,7 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 			results = append(results, r)
 			continue
 		}
-		r := formatBucket(b.lane, b.key, b.items, opts)
+		r, obBucket := formatBucket(b.lane, b.key, b.items, opts)
 		if len(b.items) > 1 {
 			stats.MergedGroups++
 			stats.MergedItems += len(b.items)
@@ -896,6 +936,9 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 			stats.UserExclusionsOver32++
 			stats.UserExclusionsOver32IDs = append(stats.UserExclusionsOver32IDs, dropAuditIDs(r)...)
 		}
+		if r.MissingCarrierSituation {
+			stats.MissingCarrierSituationIDs = appendUniqueIDs(stats.MissingCarrierSituationIDs, dropAuditIDs(r))
+		}
 		switch {
 		case !r.Dropped:
 			stats.Emitted++
@@ -905,9 +948,27 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 			if r.TailDropped {
 				stats.TailDropped++
 			}
+			if r.HardLineCompacted {
+				stats.HardLineCompacted++
+			}
+			if r.HardLineProtectedTrimmed {
+				stats.HardProtectedTrimmedIDs = appendUniqueIDs(stats.HardProtectedTrimmedIDs, dropAuditIDs(r))
+				stats.OmittedProtectedClauses += r.OmittedProtectedCount
+			}
 		case r.DropReason == DropOverBudget:
 			stats.OverBudgetDropped++
-			stats.DroppedIDs = append(stats.DroppedIDs, dropAuditIDs(r)...)
+			ids := dropAuditIDs(r)
+			stats.DroppedIDs = append(stats.DroppedIDs, ids...)
+			switch obBucket {
+			case overBudgetBucketHard:
+				stats.OverBudgetHardIDs = appendUniqueIDs(stats.OverBudgetHardIDs, ids)
+			case overBudgetBucketGuardrail:
+				stats.OverBudgetGuardrailIDs = appendUniqueIDs(stats.OverBudgetGuardrailIDs, ids)
+			case overBudgetBucketPinnedIdentity:
+				stats.OverBudgetPinnedIDs = appendUniqueIDs(stats.OverBudgetPinnedIDs, ids)
+			default:
+				stats.OverBudgetOtherIDs = appendUniqueIDs(stats.OverBudgetOtherIDs, ids)
+			}
 		case r.DropReason == DropEmptyBody:
 			stats.EmptyDropped++
 		default:
@@ -918,38 +979,53 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 	return results, stats
 }
 
+const (
+	overBudgetBucketHard           = "hard"
+	overBudgetBucketGuardrail      = "guardrail"
+	overBudgetBucketPinnedIdentity = "pinned_identity"
+	overBudgetBucketOther          = "other"
+)
+
+type carrierException struct {
+	text   string
+	origin string
+}
+
 type evaluatedItem struct {
-	item            Item
-	active          bool
-	hideReason      string
-	citeKnown       bool
-	needsCite       bool
-	citations       []settle.Citation
-	placeUnverified bool
-	actorUnverified bool
-	fallback        string
-	inexact         []string
-	violations      []string
-	noSendReason    string
-	variants        []conditionVariant
+	item              Item
+	active            bool
+	hideReason        string
+	citeKnown         bool
+	needsCite         bool
+	citations         []settle.Citation
+	placeUnverified   bool
+	actorUnverified   bool
+	fallback          string
+	inexact           []string
+	violations        []string
+	noSendReason      string
+	carrierSit        string
+	missingCarrierSit bool
+	itemPoles         []Pole
+	itemExc           string
+	itemExcOrigin     string
+	variants          []conditionVariant
 }
 
 type conditionVariant struct {
-	places          []string
-	excludedPlaces  []string
-	reincluded      []string
-	actors          []string
-	excludedActors  []string
-	timeBounds      []string
-	roughTime       []string
-	situation       string
-	poles           []Pole
-	exception       string
-	exceptionOrigin string
-	unconditional   bool
+	places         []string
+	excludedPlaces []string
+	reincluded     []string
+	actors         []string
+	excludedActors []string
+	timeBounds     []string
+	roughTime      []string
+	situation      string
+	exception      string
+	unconditional  bool
 }
 
-func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
+func formatBucket(lane, bodyKey string, items []Item, opts Options) (LineResult, string) {
 	lang := normalizeLang(opts.Lang)
 	evals := make([]evaluatedItem, 0, len(items))
 	var active []evaluatedItem
@@ -982,7 +1058,7 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 			firstHide = DropNoSend
 		}
 		res.DropReason = firstHide
-		return res
+		return res, ""
 	}
 
 	// Pick the primary active item by strongest Identity (Hard > Guardrail > Normal,
@@ -1018,7 +1094,7 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 	if body == "" {
 		res.Dropped = true
 		res.DropReason = DropEmptyBody
-		return res
+		return res, ""
 	}
 	res.Prefix = prefix
 	res.Body = body
@@ -1029,9 +1105,18 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 	// Items with neither Reading nor UnstatedCitations abstain instead of suppressing.
 	hasKnownCite := false
 	anyKnownNoCite := false
+	protectedCore := false
+	isConfirmedHard := false
+	missingCarrierSit := false
 	var mergedCitations []settle.Citation
 	var sideNotes []string
 	seenSideNotes := map[string]bool{}
+	var carrierSits []string
+	seenCarrierSits := map[string]bool{}
+	var carrierPoles []Pole
+	seenCarrierPoles := map[string]bool{}
+	var carrierExcs []carrierException
+	seenCarrierExcs := map[string]int{}
 	var allVariants []conditionVariant
 
 	for _, ev := range active {
@@ -1040,6 +1125,15 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 			if !ev.needsCite {
 				anyKnownNoCite = true
 			}
+		}
+		if ev.item.ProtectedCore {
+			protectedCore = true
+		}
+		if ev.item.IsConfirmedHard {
+			isConfirmedHard = true
+		}
+		if ev.missingCarrierSit {
+			missingCarrierSit = true
 		}
 		if ev.placeUnverified {
 			res.PlaceUnverified = true
@@ -1055,8 +1149,39 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 				sideNotes = append(sideNotes, sn)
 			}
 		}
+		if ev.carrierSit != "" {
+			k := norm.Q(ev.carrierSit)
+			if k != "" && !seenCarrierSits[k] {
+				seenCarrierSits[k] = true
+				carrierSits = append(carrierSits, ev.carrierSit)
+			}
+		}
+		for _, p := range ev.itemPoles {
+			k := norm.Q(p.Context) + "\x1f" + norm.Q(p.Choice)
+			if k != "\x1f" && !seenCarrierPoles[k] {
+				seenCarrierPoles[k] = true
+				carrierPoles = append(carrierPoles, p)
+			}
+		}
+		if ev.itemExc != "" {
+			k := norm.Q(ev.itemExc)
+			if k != "" {
+				if idx, ok := seenCarrierExcs[k]; ok {
+					if carrierExcs[idx].origin == "" && ev.itemExcOrigin != "" {
+						carrierExcs[idx].origin = ev.itemExcOrigin
+					}
+				} else {
+					seenCarrierExcs[k] = len(carrierExcs)
+					carrierExcs = append(carrierExcs, carrierException{
+						text:   ev.itemExc,
+						origin: ev.itemExcOrigin,
+					})
+				}
+			}
+		}
 		allVariants = append(allVariants, ev.variants...)
 	}
+	res.MissingCarrierSituation = missingCarrierSit
 
 	if hasKnownCite && !anyKnownNoCite {
 		mergedCitations = dedupSortCitations(mergedCitations)
@@ -1066,7 +1191,7 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 		}
 	}
 
-	protected := renderProtectedBlock(body, allVariants, sideNotes, res.PlaceUnverified, res.ActorUnverified, lang)
+	protected := renderProtectedBlock(body, allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes, res.PlaceUnverified, res.ActorUnverified, lang)
 	core := prefix + body + protected
 
 	var citeParts []string
@@ -1075,31 +1200,77 @@ func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 	}
 	fullTail := formatCitationTail(citeParts, false, lang)
 
-	if opts.MaxBytes <= 0 || len(core)+len(fullTail) <= opts.MaxBytes {
+	coreRunes := utf8.RuneCountInString(core)
+	tailRunes := utf8.RuneCountInString(fullTail)
+	if opts.MaxBytes <= 0 || coreRunes+tailRunes <= opts.MaxBytes {
 		res.Text = core + fullTail
-		return res
+		return res, ""
 	}
 
-	// Over MaxBytes: trim or drop citation tail first; NEVER truncate core.
+	// Level 1: trim or drop citation tail first (measured in UTF-8 runes).
 	if fullTail != "" {
-		if len(core) <= opts.MaxBytes {
-			if shortTail := fitCitationTail(citeParts, opts.MaxBytes-len(core), lang); shortTail != "" {
+		if coreRunes <= opts.MaxBytes {
+			if shortTail := fitCitationTail(citeParts, opts.MaxBytes-coreRunes, lang); shortTail != "" {
 				res.Text = core + shortTail
 				res.TailTrimmed = true
-				return res
+				return res, ""
 			}
 			res.Text = core
 			res.TailDropped = true
-			return res
+			return res, ""
 		}
 		res.TailDropped = true
 	}
 
-	// Core itself exceeds MaxBytes even without a tail: omit the whole line.
-	res.Dropped = true
-	res.DropReason = DropOverBudget
-	res.Text = ""
-	return res
+	// Level 2: core itself exceeds MaxBytes runes even without a tail.
+	if !protectedCore {
+		res.Dropped = true
+		res.DropReason = DropOverBudget
+		res.Text = ""
+		return res, overBudgetBucketOther
+	}
+
+	const truncMarker = "[已截断]"
+	bodyAvail := opts.MaxBytes - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(protected) - utf8.RuneCountInString(truncMarker)
+	if bodyAvail > 0 {
+		res.Text = prefix + truncateRunes(body, bodyAvail) + truncMarker + protected
+		res.HardLineCompacted = true
+		return res, ""
+	}
+
+	if !isConfirmedHard {
+		res.Dropped = true
+		res.DropReason = DropOverBudget
+		res.Text = ""
+		return res, classifyOverBudgetBucket(protectedCore, res.Identity)
+	}
+
+	text, omitted := compactConfirmedHardProtected(
+		prefix, body, truncMarker, opts.MaxBytes,
+		allVariants, carrierSits, carrierPoles, carrierExcs, sideNotes,
+		res.PlaceUnverified, res.ActorUnverified, lang,
+	)
+	res.Text = text
+	res.HardLineCompacted = true
+	if omitted > 0 {
+		res.HardLineProtectedTrimmed = true
+		res.OmittedProtectedCount = omitted
+	}
+	return res, ""
+}
+
+func classifyOverBudgetBucket(protectedCore bool, ident Identity) string {
+	if !protectedCore {
+		return overBudgetBucketOther
+	}
+	switch ident.Tier {
+	case IdentityHard:
+		return overBudgetBucketHard
+	case IdentityGuardrail:
+		return overBudgetBucketGuardrail
+	default:
+		return overBudgetBucketPinnedIdentity
+	}
 }
 
 func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
@@ -1108,6 +1279,10 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 	exc := cleanText(it.Exception)
 	excOrigin := cleanText(it.ExceptionOrigin)
 	poles := cleanPoles(it.Poles)
+
+	ev.itemPoles = poles
+	ev.itemExc = exc
+	ev.itemExcOrigin = excOrigin
 
 	if it.Reading == nil || (opts.Session == nil && len(it.Reading.Groups) == 0 && it.Reading.NoGroupReason == settle.NoGroupNone) {
 		if it.Reading != nil {
@@ -1121,12 +1296,9 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 			}
 		}
 		v := conditionVariant{
-			timeBounds:      formatWireDeadlines(it.Deadlines, lang),
-			situation:       sit,
-			poles:           poles,
-			exception:       exc,
-			exceptionOrigin: excOrigin,
+			timeBounds: formatWireDeadlines(it.Deadlines, lang),
 		}
+		applyNoGroupSituation(&ev, &v, sit, lang)
 		v.unconditional = variantIsEmpty(v)
 		ev.variants = []conditionVariant{v}
 		return ev
@@ -1155,25 +1327,26 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 		ev.actorUnverified = mr.ActorUnverified
 
 		// Collect condition variants from the groups that count at this session.
+		var matchedGroups []settle.ClaimGroupReading
 		for _, g := range r.Groups {
 			gm := settle.Match(g.App, *opts.Session)
 			if !gm.Shown && !opts.KeepHidden {
 				continue
 			}
-			v := variantFromGroup(g, nil, sit, poles, exc, excOrigin, lang)
+			matchedGroups = append(matchedGroups, g)
+			v := variantFromGroup(g, nil, exc, lang)
 			ev.variants = append(ev.variants, v)
 		}
 		if len(ev.variants) == 0 {
 			v := conditionVariant{
-				timeBounds:      formatWireDeadlines(it.Deadlines, lang),
-				situation:       sit,
-				poles:           poles,
-				exception:       exc,
-				exceptionOrigin: excOrigin,
+				timeBounds: formatWireDeadlines(it.Deadlines, lang),
 			}
+			applyNoGroupSituation(&ev, &v, sit, lang)
 			v.unconditional = variantIsEmpty(v)
 			ev.variants = []conditionVariant{v}
+			return ev
 		}
+		applyItemSituations(&ev, matchedGroups, sit, lang)
 		return ev
 	}
 
@@ -1221,7 +1394,7 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 		if g.App.Place.SystemUnknown {
 			ev.placeUnverified = true
 		}
-		v := variantFromGroup(g, it.Deadlines, sit, poles, exc, excOrigin, lang)
+		v := variantFromGroup(g, it.Deadlines, exc, lang)
 		ev.variants = append(ev.variants, v)
 	}
 	if len(ev.variants) == 0 {
@@ -1230,16 +1403,146 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 			dls = it.Deadlines
 		}
 		v := conditionVariant{
-			timeBounds:      formatWireDeadlines(dls, lang),
-			situation:       sit,
-			poles:           poles,
-			exception:       exc,
-			exceptionOrigin: excOrigin,
+			timeBounds: formatWireDeadlines(dls, lang),
 		}
+		applyNoGroupSituation(&ev, &v, sit, lang)
 		v.unconditional = variantIsEmpty(v)
 		ev.variants = []conditionVariant{v}
+		return ev
 	}
+	applyItemSituations(&ev, liveGroups, sit, lang)
 	return ev
+}
+
+func applyNoGroupSituation(ev *evaluatedItem, v *conditionVariant, itemSit, lang string) {
+	if itemSit == "" {
+		return
+	}
+	if ev.item.IsSynthesizedCarrier {
+		ev.carrierSit = itemSit
+		return
+	}
+	v.situation = compactOwnSituation(itemSit, lang)
+}
+
+func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, itemSit, lang string) {
+	if ev.item.IsSynthesizedCarrier {
+		if itemSit != "" {
+			ev.carrierSit = itemSit
+			return
+		}
+		var memberSits []string
+		for _, g := range groups {
+			if s := cleanText(g.Group.Sit); s != "" {
+				memberSits = append(memberSits, s)
+			}
+		}
+		if len(memberSits) == 0 {
+			return
+		}
+		ev.carrierSit = compactSituations(memberSits, true, lang)
+		if ev.item.ProtectedCore &&
+			(ev.item.IsConfirmedHard ||
+				ev.item.Identity.Tier == IdentityHard ||
+				(ev.item.Identity.Tier == IdentityGuardrail && ev.item.Identity.Status == StatusActive)) {
+			ev.missingCarrierSit = true
+		}
+		return
+	}
+
+	if itemSit != "" {
+		ownSit := compactOwnSituation(itemSit, lang)
+		if len(ev.variants) == 1 {
+			ev.variants[0].situation = ownSit
+			ev.variants[0].unconditional = variantIsEmpty(ev.variants[0])
+		} else {
+			ev.carrierSit = ownSit
+		}
+		return
+	}
+
+	var groupSits []string
+	seen := map[string]bool{}
+	for _, g := range groups {
+		if s := cleanText(g.Group.Sit); s != "" {
+			k := norm.Q(s)
+			if k != "" && !seen[k] {
+				seen[k] = true
+				groupSits = append(groupSits, s)
+			}
+		}
+	}
+	if len(groupSits) == 0 {
+		return
+	}
+	if len(groupSits) <= 2 && len(ev.variants) == len(groups) {
+		for i, g := range groups {
+			if s := cleanText(g.Group.Sit); s != "" {
+				ev.variants[i].situation = s
+				ev.variants[i].unconditional = variantIsEmpty(ev.variants[i])
+			}
+		}
+		return
+	}
+	ev.carrierSit = compactSituations(groupSits, true, lang)
+}
+
+func compactOwnSituation(itemSit, lang string) string {
+	parts := splitClauseParts(itemSit)
+	if len(parts) <= 1 {
+		return itemSit
+	}
+	return compactSituations(parts, false, lang)
+}
+
+func compactSituations(raws []string, alwaysSort bool, lang string) string {
+	var uniq []string
+	seen := map[string]bool{}
+	for _, raw := range raws {
+		s := cleanText(raw)
+		if s == "" {
+			continue
+		}
+		k := norm.Q(s)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		uniq = append(uniq, s)
+	}
+	if len(uniq) == 0 {
+		return ""
+	}
+	if alwaysSort || len(uniq) > 2 {
+		sort.Slice(uniq, func(i, j int) bool {
+			ri, rj := utf8.RuneCountInString(uniq[i]), utf8.RuneCountInString(uniq[j])
+			if ri != rj {
+				return ri < rj
+			}
+			return uniq[i] < uniq[j]
+		})
+	}
+	sep := "；"
+	if lang == "en" {
+		sep = "; "
+	}
+	if len(uniq) <= 2 {
+		return strings.Join(uniq, sep)
+	}
+	if lang == "en" {
+		return uniq[0] + "; " + uniq[1] + " (" + strconv.Itoa(len(uniq)) + " situations total)"
+	}
+	return uniq[0] + "；" + uniq[1] + " 等 " + strconv.Itoa(len(uniq)) + " 种情形"
+}
+
+func splitClauseParts(s string) []string {
+	var parts []string
+	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return r == '；' || r == ';' }) {
+		if c := cleanText(seg); c != "" {
+			parts = append(parts, c)
+		}
+	}
+	return parts
 }
 
 func liveClaimGroups(r settle.ClaimsReading) []settle.ClaimGroupReading {
@@ -1290,16 +1593,10 @@ func wireWindowExpired(w settle.WireWhen, now string) bool {
 func variantFromGroup(
 	g settle.ClaimGroupReading,
 	deadlines []settle.WireDeadline,
-	itemSit string,
-	itemPoles []Pole,
 	itemExc string,
-	itemExcOrigin string,
 	lang string,
 ) conditionVariant {
-	v := conditionVariant{
-		poles:           itemPoles,
-		exceptionOrigin: itemExcOrigin,
-	}
+	var v conditionVariant
 
 	if g.App.Place.Value == settle.TriLimited {
 		for _, p := range g.App.Place.LimitedTo {
@@ -1347,8 +1644,14 @@ func variantFromGroup(
 		v.roughTime = appendUniqueStr(v.roughTime, se)
 	}
 
-	v.situation = combineUniqueText(cleanText(g.Group.Sit), itemSit, lang)
-	v.exception = combineUniqueText(cleanText(g.Group.Exc), itemExc, lang)
+	// Carrier-level poles, exception, and situation are lifted out of per-group
+	// variants so they render once per line instead of repeating per group.
+	// Keep group-level exception only when distinct from carrier-level exception.
+	if gExc := cleanText(g.Group.Exc); gExc != "" {
+		if itemExc == "" || (norm.Q(gExc) != norm.Q(itemExc) && !norm.Contains(itemExc, gExc)) {
+			v.exception = gExc
+		}
+	}
 	v.unconditional = variantIsEmpty(v)
 	return v
 }
@@ -1361,25 +1664,48 @@ func variantIsEmpty(v conditionVariant) bool {
 		len(v.timeBounds) == 0 &&
 		len(v.roughTime) == 0 &&
 		v.situation == "" &&
-		len(v.poles) == 0 &&
 		v.exception == ""
+}
+
+func carrierExcCovers(excs []carrierException, text string) bool {
+	qt := norm.Q(text)
+	if qt == "" {
+		return true
+	}
+	for _, ex := range excs {
+		if norm.Q(ex.text) == qt || norm.Contains(ex.text, text) {
+			return true
+		}
+	}
+	return false
 }
 
 func renderProtectedBlock(
 	body string,
 	rawVariants []conditionVariant,
+	carrierSits []string,
+	carrierPoles []Pole,
+	carrierExcs []carrierException,
 	sideNotes []string,
 	placeUnverified bool,
 	actorUnverified bool,
 	lang string,
 ) string {
+	var keptCarrierExcs []carrierException
+	for _, ex := range carrierExcs {
+		if ex.text != "" && !bodyAlreadyContainsException(body, ex.text) {
+			keptCarrierExcs = append(keptCarrierExcs, ex)
+		}
+	}
+
 	var conditional []conditionVariant
 	seenVar := map[string]bool{}
 	hasUnconditional := false
 
 	for _, v := range rawVariants {
-		// Suppress exact exception duplicate only when body already embeds an explicit exception cue + text.
-		if v.exception != "" && bodyAlreadyContainsException(body, v.exception) {
+		// Suppress exact exception duplicate only when body already embeds an explicit
+		// exception cue + text or when carrier-level exception already covers it.
+		if v.exception != "" && (bodyAlreadyContainsException(body, v.exception) || carrierExcCovers(keptCarrierExcs, v.exception)) {
 			v.exception = ""
 		}
 		if variantIsEmpty(v) {
@@ -1394,57 +1720,111 @@ func renderProtectedBlock(
 		conditional = append(conditional, v)
 	}
 
+	addCarrierExc := func(text string) {
+		if text == "" || bodyAlreadyContainsException(body, text) || carrierExcCovers(keptCarrierExcs, text) {
+			return
+		}
+		keptCarrierExcs = append(keptCarrierExcs, carrierException{text: text})
+	}
+
 	var sections []string
 	switch len(conditional) {
 	case 0:
-		// No condition/exception clauses.
+		if len(carrierSits) > 0 {
+			if lang == "en" {
+				sections = append(sections, "Applies: "+strings.Join(carrierSits, "; "))
+			} else {
+				sections = append(sections, "适用："+strings.Join(carrierSits, "；"))
+			}
+		}
 	case 1:
 		v := conditional[0]
+		applies := renderAppliesParts(v, lang)
 		if hasUnconditional {
-			// One unconditional active claim alongside one conditional variant: keep both visible side-by-side.
-			generalLbl := "通用"
-			appliesLbl := "适用："
-			barSep := " ｜ "
-			if lang == "en" {
-				generalLbl = "general"
-				appliesLbl = "Applies: "
-				barSep = " | "
-			}
-			compact := renderVariantCompact(v, lang)
-			if compact != "" {
-				sections = append(sections, appliesLbl+generalLbl+barSep+compact)
+			if len(applies) == 0 && v.exception != "" {
+				if len(carrierSits) > 0 {
+					if lang == "en" {
+						sections = append(sections, "Applies: "+strings.Join(carrierSits, "; "))
+					} else {
+						sections = append(sections, "适用："+strings.Join(carrierSits, "；"))
+					}
+				}
+				addCarrierExc(v.exception)
+			} else {
+				// One unconditional active claim alongside one conditional variant: keep both visible side-by-side.
+				generalLbl := "通用"
+				appliesLbl := "适用："
+				barSep := " ｜ "
+				if lang == "en" {
+					generalLbl = "general"
+					appliesLbl = "Applies: "
+					barSep = " | "
+				}
+				compact := renderVariantCompact(v, lang)
+				if compact != "" {
+					sections = append(sections, appliesLbl+generalLbl+barSep+compact)
+				}
+				var extraSits []string
+				for _, s := range carrierSits {
+					if v.situation == "" || (norm.Q(s) != norm.Q(v.situation) && !norm.Contains(v.situation, s)) {
+						extraSits = append(extraSits, s)
+					}
+				}
+				if len(extraSits) > 0 {
+					if lang == "en" {
+						sections = append(sections, "Situation: "+strings.Join(extraSits, "; "))
+					} else {
+						sections = append(sections, "情境："+strings.Join(extraSits, "；"))
+					}
+				}
 			}
 		} else {
-			sections = append(sections, renderSingleVariantSections(v, lang)...)
+			for _, s := range carrierSits {
+				if v.situation == "" || (norm.Q(s) != norm.Q(v.situation) && !norm.Contains(v.situation, s)) {
+					applies = append(applies, s)
+				}
+			}
+			if len(applies) > 0 {
+				if lang == "en" {
+					sections = append(sections, "Applies: "+strings.Join(applies, ", "))
+				} else {
+					sections = append(sections, "适用："+strings.Join(applies, "，"))
+				}
+			}
+			if v.exception != "" {
+				addCarrierExc(v.exception)
+			}
 		}
 	default:
 		// Multiple differing condition variants on the same body: render side-by-side without losing pairings.
-		branches := make([]string, 0, len(conditional)+1)
-		if hasUnconditional {
-			if lang == "en" {
-				branches = append(branches, "general")
-			} else {
-				branches = append(branches, "通用")
-			}
-		}
 		allOnlyException := !hasUnconditional
 		for _, v := range conditional {
 			if len(v.places) > 0 || len(v.excludedPlaces) > 0 || len(v.actors) > 0 || len(v.excludedActors) > 0 ||
-				len(v.timeBounds) > 0 || len(v.roughTime) > 0 || v.situation != "" || len(v.poles) > 0 {
+				len(v.timeBounds) > 0 || len(v.roughTime) > 0 || v.situation != "" {
 				allOnlyException = false
 				break
 			}
 		}
 		if allOnlyException {
-			for _, v := range conditional {
-				branches = append(branches, formatExceptionText(v.exception, v.exceptionOrigin, lang))
+			if len(carrierSits) > 0 {
+				if lang == "en" {
+					sections = append(sections, "Applies: "+strings.Join(carrierSits, "; "))
+				} else {
+					sections = append(sections, "适用："+strings.Join(carrierSits, "；"))
+				}
 			}
-			if lang == "en" {
-				sections = append(sections, "Except: "+strings.Join(branches, " | "))
-			} else {
-				sections = append(sections, "例外："+strings.Join(branches, " ｜ "))
+			for _, v := range conditional {
+				addCarrierExc(v.exception)
 			}
 		} else {
+			branches := make([]string, 0, len(conditional)+1)
+			if hasUnconditional {
+				if lang == "en" {
+					branches = append(branches, "general")
+				} else {
+					branches = append(branches, "通用")
+				}
+			}
 			for _, v := range conditional {
 				if c := renderVariantCompact(v, lang); c != "" {
 					branches = append(branches, c)
@@ -1457,6 +1837,44 @@ func renderProtectedBlock(
 					sections = append(sections, "适用："+strings.Join(branches, " ｜ "))
 				}
 			}
+			if len(carrierSits) > 0 {
+				joinedBranches := strings.Join(branches, " ")
+				var extraSits []string
+				for _, s := range carrierSits {
+					if !norm.Contains(joinedBranches, s) {
+						extraSits = append(extraSits, s)
+					}
+				}
+				if len(extraSits) > 0 {
+					if lang == "en" {
+						sections = append(sections, "Situation: "+strings.Join(extraSits, "; "))
+					} else {
+						sections = append(sections, "情境："+strings.Join(extraSits, "；"))
+					}
+				}
+			}
+		}
+	}
+
+	if len(carrierPoles) > 0 {
+		if pt := renderPoles(carrierPoles, lang); pt != "" {
+			if lang == "en" {
+				sections = append(sections, "Poles: "+pt)
+			} else {
+				sections = append(sections, "两端："+pt)
+			}
+		}
+	}
+
+	if len(keptCarrierExcs) > 0 {
+		excParts := make([]string, 0, len(keptCarrierExcs))
+		for _, ex := range keptCarrierExcs {
+			excParts = append(excParts, formatExceptionText(ex.text, ex.origin, lang))
+		}
+		if lang == "en" {
+			sections = append(sections, "Except: "+strings.Join(excParts, "; "))
+		} else {
+			sections = append(sections, "例外："+strings.Join(excParts, "；"))
 		}
 	}
 
@@ -1492,60 +1910,280 @@ func renderProtectedBlock(
 	return "（" + strings.Join(sections, "；") + "）"
 }
 
-func renderSingleVariantSections(v conditionVariant, lang string) []string {
-	var sections []string
-	applies := renderAppliesParts(v, lang)
-	if len(applies) > 0 {
-		if lang == "en" {
-			sections = append(sections, "Applies: "+strings.Join(applies, ", "))
-		} else {
-			sections = append(sections, "适用："+strings.Join(applies, "，"))
-		}
-	}
-	if len(v.poles) > 0 {
-		pt := renderPoles(v.poles, lang)
-		if pt != "" {
-			if lang == "en" {
-				sections = append(sections, "Poles: "+pt)
-			} else {
-				sections = append(sections, "两端："+pt)
-			}
-		}
-	}
-	if v.exception != "" {
-		ex := formatExceptionText(v.exception, v.exceptionOrigin, lang)
-		if lang == "en" {
-			sections = append(sections, "Except: "+ex)
-		} else {
-			sections = append(sections, "例外："+ex)
-		}
-	}
-	return sections
-}
-
 func renderVariantCompact(v conditionVariant, lang string) string {
 	parts := renderAppliesParts(v, lang)
-	if len(v.poles) > 0 {
-		if pt := renderPoles(v.poles, lang); pt != "" {
-			if lang == "en" {
-				parts = append(parts, "poles: "+pt)
-			} else {
-				parts = append(parts, "两端："+pt)
-			}
-		}
-	}
 	if v.exception != "" {
-		ex := formatExceptionText(v.exception, v.exceptionOrigin, lang)
 		if lang == "en" {
-			parts = append(parts, "except: "+ex)
+			parts = append(parts, "except: "+v.exception)
 		} else {
-			parts = append(parts, "例外："+ex)
+			parts = append(parts, "例外："+v.exception)
 		}
 	}
 	if lang == "en" {
 		return strings.Join(parts, ", ")
 	}
 	return strings.Join(parts, "，")
+}
+
+type protectedClauseKind int
+
+const (
+	clauseUserExclusion protectedClauseKind = iota
+	clauseCarrierException
+	clauseCarrierPole
+	clauseOtherApplies
+	clauseSideNote
+)
+
+type protectedClause struct {
+	kind protectedClauseKind
+	text string
+}
+
+func compactConfirmedHardProtected(
+	prefix, body, truncMarker string,
+	maxRunes int,
+	rawVariants []conditionVariant,
+	carrierSits []string,
+	carrierPoles []Pole,
+	carrierExcs []carrierException,
+	sideNotes []string,
+	placeUnverified, actorUnverified bool,
+	lang string,
+) (string, int) {
+	var clauses []protectedClause
+	addClause := func(seen map[string]bool, kind protectedClauseKind, text string) {
+		k := norm.Q(text)
+		if k == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		clauses = append(clauses, protectedClause{kind: kind, text: text})
+	}
+
+	// Priority 1: user-level exclusions (excluded places, excluded actors).
+	seenExcl := map[string]bool{}
+	for _, v := range rawVariants {
+		for _, pl := range v.excludedPlaces {
+			var s string
+			if lang == "en" {
+				s = "not in " + pl
+				if len(v.reincluded) > 0 {
+					s += " (re-included: " + strings.Join(v.reincluded, ", ") + ")"
+				}
+			} else {
+				s = "不适用于" + pl
+				if len(v.reincluded) > 0 {
+					s += "（其中" + strings.Join(v.reincluded, "、") + "仍适用）"
+				}
+			}
+			addClause(seenExcl, clauseUserExclusion, s)
+		}
+		for _, ac := range v.excludedActors {
+			if lang == "en" {
+				addClause(seenExcl, clauseUserExclusion, "not for "+ac)
+			} else {
+				addClause(seenExcl, clauseUserExclusion, "不用于"+ac)
+			}
+		}
+	}
+
+	// Priority 2: carrier exceptions (whole sub-clauses) and carrier poles.
+	seenExc := map[string]bool{}
+	for _, ex := range carrierExcs {
+		for _, part := range splitClauseParts(ex.text) {
+			if bodyAlreadyContainsException(body, part) {
+				continue
+			}
+			addClause(seenExc, clauseCarrierException, formatExceptionText(part, ex.origin, lang))
+		}
+	}
+	for _, v := range rawVariants {
+		for _, part := range splitClauseParts(v.exception) {
+			if bodyAlreadyContainsException(body, part) {
+				continue
+			}
+			addClause(seenExc, clauseCarrierException, part)
+		}
+	}
+	seenPole := map[string]bool{}
+	for _, p := range carrierPoles {
+		if pt := renderPoles([]Pole{p}, lang); pt != "" {
+			addClause(seenPole, clauseCarrierPole, pt)
+		}
+	}
+
+	// Priority 3: remaining protected clauses (places, actors, time, situations, side notes).
+	seenOther := map[string]bool{}
+	for _, v := range rawVariants {
+		if len(v.places) > 0 {
+			if lang == "en" {
+				addClause(seenOther, clauseOtherApplies, "only in "+strings.Join(v.places, ", "))
+			} else {
+				addClause(seenOther, clauseOtherApplies, "仅限"+strings.Join(v.places, "、"))
+			}
+		}
+		if len(v.actors) > 0 {
+			if lang == "en" {
+				addClause(seenOther, clauseOtherApplies, "for "+strings.Join(v.actors, ", "))
+			} else {
+				addClause(seenOther, clauseOtherApplies, "仅限"+strings.Join(v.actors, "、"))
+			}
+		}
+		for _, tb := range v.timeBounds {
+			addClause(seenOther, clauseOtherApplies, tb)
+		}
+		for _, rt := range v.roughTime {
+			addClause(seenOther, clauseOtherApplies, rt)
+		}
+		if v.situation != "" {
+			addClause(seenOther, clauseOtherApplies, v.situation)
+		}
+	}
+	for _, s := range carrierSits {
+		addClause(seenOther, clauseOtherApplies, s)
+	}
+	seenNote := map[string]bool{}
+	for _, sn := range sideNotes {
+		addClause(seenNote, clauseSideNote, sn)
+	}
+	if placeUnverified {
+		if lang == "en" {
+			addClause(seenOther, clauseOtherApplies, "scope unverified")
+		} else {
+			addClause(seenOther, clauseOtherApplies, "适用范围待核实")
+		}
+	}
+	if actorUnverified {
+		if lang == "en" {
+			addClause(seenOther, clauseOtherApplies, "actor unverified")
+		} else {
+			addClause(seenOther, clauseOtherApplies, "适用对象待核实")
+		}
+	}
+
+	const confirmedHardMinBodyRunes = 40
+	head := prefix + truncateRunes(body, confirmedHardMinBodyRunes) + truncMarker
+	total := len(clauses)
+
+	// Check the full clause list without an omission tail first because length
+	// is non-monotonic at the final step (m == total drops the omission marker).
+	if total > 0 {
+		fullCand := head + renderTrimmedProtectedClauses(clauses, lang)
+		if utf8.RuneCountInString(fullCand) <= maxRunes {
+			return fullCand, 0
+		}
+	}
+
+	packed := 0
+	best := ""
+	for m := 1; m < total; m++ {
+		k := total - m
+		cand := head + renderTrimmedProtectedClauses(clauses[:m], lang) + formatOmittedProtectedTail(k, lang)
+		if utf8.RuneCountInString(cand) <= maxRunes {
+			packed = m
+			best = cand
+		} else {
+			break
+		}
+	}
+	if best != "" {
+		return best, total - packed
+	}
+
+	omitTail := formatOmittedProtectedTail(total, lang)
+	if utf8.RuneCountInString(head+omitTail) <= maxRunes {
+		return head + omitTail, total
+	}
+	availBody := maxRunes - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(truncMarker) - utf8.RuneCountInString(omitTail)
+	if availBody >= 0 {
+		return prefix + truncateRunes(body, availBody) + truncMarker + omitTail, total
+	}
+	return truncateRunes(head+omitTail, maxRunes), total
+}
+
+func renderTrimmedProtectedClauses(clauses []protectedClause, lang string) string {
+	if len(clauses) == 0 {
+		return ""
+	}
+	var excls, excs, poles, others, notes []string
+	for _, c := range clauses {
+		switch c.kind {
+		case clauseUserExclusion:
+			excls = append(excls, c.text)
+		case clauseCarrierException:
+			excs = append(excs, c.text)
+		case clauseCarrierPole:
+			poles = append(poles, c.text)
+		case clauseOtherApplies:
+			others = append(others, c.text)
+		case clauseSideNote:
+			notes = append(notes, c.text)
+		}
+	}
+	var sections []string
+	if len(excls) > 0 || len(others) > 0 {
+		applies := make([]string, 0, len(excls)+len(others))
+		applies = append(applies, excls...)
+		applies = append(applies, others...)
+		if lang == "en" {
+			sections = append(sections, "Applies: "+strings.Join(applies, ", "))
+		} else {
+			sections = append(sections, "适用："+strings.Join(applies, "，"))
+		}
+	}
+	if len(poles) > 0 {
+		if lang == "en" {
+			sections = append(sections, "Poles: "+strings.Join(poles, "; "))
+		} else {
+			sections = append(sections, "两端："+strings.Join(poles, "；"))
+		}
+	}
+	if len(excs) > 0 {
+		if lang == "en" {
+			sections = append(sections, "Except: "+strings.Join(excs, "; "))
+		} else {
+			sections = append(sections, "例外："+strings.Join(excs, "；"))
+		}
+	}
+	if len(notes) > 0 {
+		if lang == "en" {
+			sections = append(sections, "Note: "+strings.Join(notes, "; "))
+		} else {
+			sections = append(sections, "并排："+strings.Join(notes, "；"))
+		}
+	}
+	if len(sections) == 0 {
+		return ""
+	}
+	if lang == "en" {
+		return " (" + strings.Join(sections, "; ") + ")"
+	}
+	return "（" + strings.Join(sections, "；") + "）"
+}
+
+func formatOmittedProtectedTail(k int, lang string) string {
+	if k <= 0 {
+		return ""
+	}
+	if lang == "en" {
+		return " (" + strconv.Itoa(k) + " more clauses omitted; see rulebook)"
+	}
+	return "（另有 " + strconv.Itoa(k) + " 条例外未列，完整内容见规则页）"
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 func renderAppliesParts(v conditionVariant, lang string) []string {
@@ -1637,16 +2275,7 @@ func variantKey(v conditionVariant) string {
 	writeSlice(v.roughTime)
 	b.WriteString(norm.Q(v.situation))
 	b.WriteByte('\x1f')
-	for _, p := range v.poles {
-		b.WriteString(norm.Q(p.Context))
-		b.WriteByte('=')
-		b.WriteString(norm.Q(p.Choice))
-		b.WriteByte(';')
-	}
-	b.WriteByte('\x1f')
 	b.WriteString(norm.Q(v.exception))
-	b.WriteByte('\x1f')
-	b.WriteString(norm.Q(v.exceptionOrigin))
 	return b.String()
 }
 
@@ -2023,14 +2652,14 @@ func formatCitationTail(parts []string, truncated bool, lang string) string {
 }
 
 // fitCitationTail keeps the largest prefix of complete citation parts that fits
-// within budget bytes, returning "" if even one complete citation does not fit.
+// within budget UTF-8 runes, returning "" if even one complete citation does not fit.
 func fitCitationTail(parts []string, budget int, lang string) string {
 	if len(parts) == 0 || budget <= 0 {
 		return ""
 	}
 	for n := len(parts); n >= 1; n-- {
 		cand := formatCitationTail(parts[:n], n < len(parts), lang)
-		if len(cand) <= budget {
+		if utf8.RuneCountInString(cand) <= budget {
 			return cand
 		}
 	}

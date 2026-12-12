@@ -3445,3 +3445,89 @@ func TestWireAlignUnalignedPositiveScopeUserAndSeedNoSendVsReadingWiden(t *testi
 		}
 	})
 }
+
+func TestWireApplicabilityDeadlinesClauseCountsRunesNotBytes(t *testing.T) {
+	// 1. Multi-place deadlines clause with ~2,000 CJK runes (~6,000 UTF-8 bytes > MaxText bytes,
+	//    yet < MaxText runes) must NOT trigger WireNoSendDeadlinesClauseOverflow.
+	makeDeadlines := func(count, nameRunes int) []settle.WireDeadline {
+		dls := make([]settle.WireDeadline, 0, count)
+		for i := 0; i < count; i++ {
+			proj := fmt.Sprintf("工程线%02d-%s", i, strings.Repeat("项", nameRunes))
+			dls = append(dls, settle.WireDeadline{
+				Place: settle.Place{System: settle.SystemPersona, Project: proj},
+				When:  settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{Date: "2026-12-31"}},
+			})
+		}
+		return dls
+	}
+
+	dls2000 := makeDeadlines(20, 90)
+	clause2000 := exitline.FormatWireDeadlinesClause(dls2000, "")
+	if len(clause2000) <= MaxText {
+		t.Fatalf("fixture bug: expected CJK deadlines clause byte len > %d, got %d", MaxText, len(clause2000))
+	}
+	if rc := utf8.RuneCountInString(clause2000); rc >= MaxText {
+		t.Fatalf("fixture bug: expected CJK deadlines clause rune len < %d, got %d", MaxText, rc)
+	}
+
+	rUserDeadline := settle.ClaimsReading{
+		ID: "e-dl-2000",
+		Groups: []settle.ClaimGroupReading{{
+			Group: entry.ClaimGroup{
+				K: entry.ClaimKey{B: entry.ClaimBornAboutMe},
+			},
+			App: settle.Applicability{
+				Place: settle.PlaceApplicability{Value: settle.TriUnlimited},
+				Actor: settle.ActorApplicability{Value: settle.TriUnlimited},
+				Time: settle.TimeApplicability{
+					Value: settle.TriLimited,
+					Vt:    &entry.ValidTime{T: "2026-12-31"},
+				},
+			},
+		}},
+	}
+	var audit2000 WireApplicabilityAudit
+	res2000 := finalizeFoldedWire(
+		"e-dl-2000",
+		rUserDeadline,
+		nil,
+		settle.WireApplicability{
+			Where:     settle.WireWhere{Mode: settle.WireModeAny},
+			Who:       settle.WireWho{Mode: settle.WireModeAny},
+			When:      settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{Date: "2026-12-31"}},
+			Deadlines: dls2000,
+		},
+		WireFoldOptions{Now: "2026-12-10", UnifiedLine: false},
+		&audit2000,
+	)
+	if res2000.NoSend || len(res2000.Raw.Deadlines) != len(dls2000) {
+		t.Fatalf("2,000-rune CJK deadlines clause must not overflow MaxText runes: res=%+v audit=%+v", res2000, audit2000)
+	}
+	if audit2000.NoSendReasons[WireNoSendDeadlinesClauseOverflow] != 0 {
+		t.Fatalf("unexpected overflow reason on 2,000-rune CJK deadlines clause: %+v", audit2000)
+	}
+
+	// 2. User-grade deadlines clause >= MaxText runes must omit whole with WireNoSendDeadlinesClauseOverflow.
+	dlsOver := makeDeadlines(45, 95)
+	clauseOver := exitline.FormatWireDeadlinesClause(dlsOver, "")
+	if rc := utf8.RuneCountInString(clauseOver); rc < MaxText {
+		t.Fatalf("fixture bug: expected CJK deadlines clause rune len >= %d, got %d", MaxText, rc)
+	}
+	var auditOver WireApplicabilityAudit
+	resOver := finalizeFoldedWire(
+		"e-dl-over",
+		rUserDeadline,
+		nil,
+		settle.WireApplicability{
+			Where:     settle.WireWhere{Mode: settle.WireModeAny},
+			Who:       settle.WireWho{Mode: settle.WireModeAny},
+			When:      settle.WireWhen{Mode: settle.WireModeLimited, End: &settle.WireWhenEnd{Date: "2026-12-31"}},
+			Deadlines: dlsOver,
+		},
+		WireFoldOptions{Now: "2026-12-10", UnifiedLine: false},
+		&auditOver,
+	)
+	if !resOver.NoSend || auditOver.NoSendReasons[WireNoSendDeadlinesClauseOverflow] != 1 {
+		t.Fatalf("deadlines clause >= MaxText runes must omit whole with %s: res=%+v audit=%+v", WireNoSendDeadlinesClauseOverflow, resOver, auditOver)
+	}
+}
