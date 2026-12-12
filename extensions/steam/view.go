@@ -90,6 +90,7 @@ type pageState struct {
 	FriendCoopName     string      `json:"friend_coop_name,omitempty"`
 	BacklogAccount     string      `json:"backlog_account,omitempty"`
 	TargetAccount      string      `json:"target_account,omitempty"`
+	TargetCurrency     string      `json:"target_currency,omitempty"`
 	Recap              recapPeriod `json:"recap,omitempty"`
 	InsightsView       string      `json:"insights_view,omitempty"`
 	TopicAppID         uint32      `json:"topic_appid,omitempty"`
@@ -123,7 +124,7 @@ func (st *pageState) clearSubViews() {
 	st.FriendCoopID = ""
 	st.FriendCoopName = ""
 	st.BacklogAccount = ""
-	st.TargetAccount = ""
+	st.TargetAccount, st.TargetCurrency = "", ""
 	st.TopicAppID = 0
 	st.TopicView = ""
 	st.TopicSection = ""
@@ -337,7 +338,7 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.AppID == 0 {
-		st.From, st.BacklogAccount, st.TargetAccount = "", "", ""
+		st.From, st.BacklogAccount, st.TargetAccount, st.TargetCurrency = "", "", "", ""
 	}
 	if st.AppID == 0 || st.From != storeSection {
 		st.StoreReturnFrom = ""
@@ -900,7 +901,7 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	}
 	ctx = context.WithValue(ctx, viewReadKey{}, true)
 	st.SetupGuide = false
-	st.BacklogAccount, st.TargetAccount = "", ""
+	st.BacklogAccount, st.TargetAccount, st.TargetCurrency = "", "", ""
 
 	switch {
 	case st.Mahjong:
@@ -1246,7 +1247,7 @@ func wishlistDealsSpotlightSection(t *text, r reading[wishList], targets map[uin
 	deals := make([]dealCandidate, 0)
 	for i, item := range r.Data.Items {
 		target, hasTarget := targets[item.AppID]
-		met := hasTarget && wishlistTargetMet(item.Price, target, true)
+		met := hasTarget && target.metBy(item.Price)
 		discount := 0
 		if item.Price != nil {
 			discount = item.Price.DiscountPercent
