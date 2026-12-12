@@ -166,7 +166,7 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 				t.Fatalf("expected 3-point area trend chart for month, got %+v", trend)
 			}
 			pts := trend.Series[0].Points
-			if pts[0].Label != "11-01" || pts[0].Value != 0 || pts[1].Label != "11-14" || pts[2].Label != "11-27" || pts[2].Value != 3.5 {
+			if pts[0].Label != "11-01" || pts[0].Value != 5 || pts[1].Label != "11-14" || pts[2].Label != "11-27" || pts[2].Value != 8.5 {
 				t.Fatalf("unexpected month trend points: %+v", pts)
 			}
 
@@ -410,6 +410,7 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 				t.Fatalf("unexpected achievement showcase stats: %+v", statsComp)
 			}
 			contains(t, achView.Sections[1].Footer, fmt.Sprintf(tc.txt.insights.achPartialNotice, 4, 5))
+			contains(t, string(raw), fmt.Sprintf(tc.txt.insights.achCoverage, 4, 5), tc.txt.insights.achCompletionGauge)
 
 			// Verify 100% Perfected row.
 			perfRow := findComponentByKey(achView, "ach-perfected-701")
@@ -772,6 +773,7 @@ func TestV09V10ColumnsGaugesTablesAndLocalFiltersBilingual(t *testing.T) {
 			if val15.Layout != wire.LayoutColumns || tbl15 == nil || tbl15.Type != wire.ComponentTable || !tbl15.Sortable {
 				t.Fatalf("V10 value v15 missing layout=columns or sortable table: layout=%q tbl=%+v", val15.Layout, tbl15)
 			}
+			contains(t, tbl15.Caption, "USD")
 
 			// V10: Friends Co-op v15 uses layout=columns + local mode filter control_bar across Online Co-op & PvP.
 			coop15 := detailActionView(t, steam, nav15, overview, friendCoopPrefix+friendID, nil)

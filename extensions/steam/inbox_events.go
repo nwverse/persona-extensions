@@ -512,7 +512,7 @@ func (d *steamData) startWishlistInbox(hub *ext.Hub, t *text) {
 	})
 }
 
-func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (id, country string, list *wishList, issue problem) {
+func (d *steamData) readWishlistSignals(ctx context.Context, t *text, includeWatches bool) (id, country string, list *wishList, issue problem) {
 	p := d.account(ctx, profileTTL, true)
 	id, issue = d.wishlistID(p)
 	country = d.storeCountry(ctx, id)
@@ -523,6 +523,19 @@ func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (id, count
 		return id, country, nil, issue
 	}
 	list, issue = d.client.wishlist(ctx, id, country, t.storeLanguage)
+	if includeWatches {
+		watches := d.localWatches(ctx, id, country, t.storeLanguage, p, reading[wishList]{Data: list, Issue: issue}, true)
+		if watches.Data != nil && !watches.Stale {
+			if list == nil {
+				list = &wishList{Store: make(map[uint32]storeBrowseItem)}
+			}
+			list.Items = append(list.Items, watches.Data.Items...)
+			list.Total += watches.Data.Total
+			list.Checked += watches.Data.Checked
+			maps.Copy(list.Store, watches.Data.Store)
+		}
+		issue = cmp.Or(issue, watches.Issue)
+	}
 	if list != nil {
 		for i := range list.Items {
 			item := &list.Items[i]
@@ -540,7 +553,7 @@ func (d *steamData) scanWishlistInbox(ctx context.Context, t *text, notify func(
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, readBudget)
-	id, country, list, issue := d.readWishlistSignals(readCtx, t)
+	id, country, list, issue := d.readWishlistSignals(readCtx, t, true)
 	cancel()
 	if ctx.Err() != nil {
 		return
@@ -599,7 +612,7 @@ func (a *app) wishlistDeals(ctx context.Context, raw json.RawMessage) (map[strin
 	defer cancel()
 	d := a.steamData
 	t := textFor(a.locale)
-	id, country, list, issue := d.readWishlistSignals(ctx, t)
+	id, country, list, issue := d.readWishlistSignals(ctx, t, false)
 	out := map[string]any{"available": false, "country_code": country}
 	describeReading(out, "wishlist", reading[wishList]{Issue: issue}, t)
 	if list == nil {

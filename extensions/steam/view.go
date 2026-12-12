@@ -85,6 +85,12 @@ type pageState struct {
 	LibraryPage        int         `json:"library_page,omitempty"`
 	WishFilter         string      `json:"wishlist_filter,omitempty"`
 	WishPage           int         `json:"wishlist_page,omitempty"`
+	WatchPage          int         `json:"watch_page,omitempty"`
+	WatchScope         string      `json:"watch_scope,omitempty"`
+	SaleOpen           bool        `json:"sale_open,omitempty"`
+	SaleCurrency       string      `json:"sale_currency,omitempty"`
+	SaleBudget         uint32      `json:"sale_budget,omitempty"`
+	SalePage           int         `json:"sale_page,omitempty"`
 	AppID              uint32      `json:"appid,omitempty"`
 	From               string      `json:"from,omitempty"`
 	News               bool        `json:"news,omitempty"`
@@ -95,7 +101,10 @@ type pageState struct {
 	TonightMood        string      `json:"tonight_mood,omitempty"`
 	TonightBatch       int         `json:"tonight_batch,omitempty"`
 	FriendCoopID       string      `json:"friend_coop_id,omitempty"`
-	FriendCoopName     string      `json:"friend_coop_name,omitempty"`
+	CoopPeers          []string    `json:"coop_peers,omitempty"`
+	CoopPicking        bool        `json:"coop_picking,omitempty"`
+	CoopPage           int         `json:"coop_page,omitempty"`
+	CoopMode           string      `json:"coop_mode,omitempty"`
 	BacklogAccount     string      `json:"backlog_account,omitempty"`
 	TargetAccount      string      `json:"target_account,omitempty"`
 	TargetCurrency     string      `json:"target_currency,omitempty"`
@@ -124,13 +133,14 @@ func (st *pageState) clearSubViews() {
 	st.StoreAboutFull = false
 	st.EditBacklog = false
 	st.EditTarget = false
+	st.WatchScope = ""
 	st.News = false
 	st.SetupGuide = false
 	st.Storage = false
 	st.Tonight = false
 	st.TonightBatch = 0
 	st.FriendCoopID = ""
-	st.FriendCoopName = ""
+	st.CoopPeers, st.CoopPicking, st.CoopPage, st.CoopMode = nil, false, 0, ""
 	st.BacklogAccount = ""
 	st.TargetAccount, st.TargetCurrency = "", ""
 	st.TopicAppID = 0
@@ -235,6 +245,8 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if len(r.State) > 2048 || r.DecodeState(&st) != nil ||
 		st.RecentPage < 0 || st.RecentPage > maxGames/pageSize ||
 		st.LibraryPage < 0 || st.LibraryPage > maxGames/pageSize ||
+		st.WatchPage < 0 || st.WatchPage > maxWishlistTargetsPerAccount/pageSize ||
+		st.SalePage < 0 || st.SalePage > (maxWishlistItems+maxWishlistTargetsPerAccount)/pageSize ||
 		st.WishPage < 0 || st.WishPage > maxWishlistItems/pageSize {
 		return pageState{}, invalid(t.invalidPage)
 	}
@@ -252,13 +264,13 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if st.Tonight {
 		subViews++
 	}
-	if st.FriendCoopID != "" {
-		if !validSteamID(st.FriendCoopID) {
+	if st.FriendCoopID != "" || st.CoopPicking || len(st.CoopPeers) > 0 {
+		selection := st.coopSelection()
+		args := coopOverlapArgs{FriendIDs: selection}
+		if len(st.CoopPeers) >= maxGroupFriends || st.FriendCoopID == "" && len(st.CoopPeers) > 0 || len(selection) > 0 && !args.normalizeSelection() || st.CoopPage < 0 || st.CoopPage > maxGames/pageSize {
 			return pageState{}, invalid(t.invalidPage)
 		}
 		subViews++
-	} else {
-		st.FriendCoopName = ""
 	}
 	if st.AppID != 0 {
 		if st.From != recentSection && st.From != librarySection && st.From != wishSection && st.From != storeSection && st.From != tonightSection {
@@ -393,7 +405,6 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	st.TopicQuery = a.viewQuery(st.TopicQuery)
 	st.TopicSection = cleanText(st.TopicSection, maxTopicIDRunes)
 	st.TagFilter = a.viewTagFilter(st.TagFilter)
-	st.FriendCoopName = cleanText(st.FriendCoopName, nameRunes)
 	return st, nil
 }
 
@@ -460,6 +471,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WishFilter, st.WishPage = wf, 0
 	case "refresh":
 		refresh = true
+		if mode := r.Values[coopModeModelKey]; st.FriendCoopID != "" && validCoopMode(mode) {
+			st.CoopMode = mode
+		}
 		if tab := r.Values[storeTabModelKey]; st.From == storeSection && validStoreTab(tab) {
 			st.StoreTab = tab
 		}
@@ -804,6 +818,55 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WishPage++
 	case "wishlist-previous":
 		st.WishPage--
+	case coopPickAction:
+		if !a.config.FriendsRadarEnabled || !a.hasKey() {
+			return nil, invalid(t.invalidAction)
+		}
+		if st.FriendCoopID == "" {
+			return pushPage(pageState{CoopPicking: true}), nil
+		}
+		st.CoopPicking, st.CoopPage = true, 0
+	case coopCompareAction:
+		if !st.CoopPicking || st.FriendCoopID == "" {
+			return nil, invalid(t.invalidAction)
+		}
+		st.CoopPicking, st.CoopPage, st.CoopMode = false, 0, coopModeAll
+	case coopModeAction:
+		mode := r.Values[coopModeModelKey]
+		if st.FriendCoopID == "" || !validCoopMode(mode) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.CoopMode = mode
+	case "coop-next", "coop-previous":
+		if r.Action == "coop-next" {
+			st.CoopPage++
+		} else {
+			st.CoopPage--
+		}
+		if mode := r.Values[coopModeModelKey]; validCoopMode(mode) {
+			st.CoopMode = mode
+		}
+	case "watch-next":
+		st.WatchPage++
+	case "watch-previous":
+		st.WatchPage--
+	case saleToggleAction:
+		st.SaleOpen = !st.SaleOpen
+	case salePlanAction:
+		amount, ok := parsePriceUnits(r.Values[saleBudgetField])
+		if st.Tab != tabWishlist || !st.SaleOpen || !validCurrencyCode(st.SaleCurrency) {
+			return nil, invalid(t.invalidAction)
+		}
+		if !ok {
+			return nil, invalid(t.sale.invalid)
+		}
+		st.SaleBudget, st.SalePage = amount, 0
+	case "sale-next":
+		st.SalePage++
+	case "sale-previous":
+		st.SalePage--
+	case watchAddAction, watchRemoveAction, watchSaveAction:
+		return a.storeTargetAction(ctx, r, t, st)
 	case "backlog-save", "backlog-clear":
 		return a.backlogAction(ctx, r, t, st)
 	case achievementPinAction, achievementUnpinAction:
@@ -814,12 +877,50 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		}
 		return a.wishlistTargetAction(ctx, r, t, st)
 	default:
-		if friendID, ok := strings.CutPrefix(r.Action, friendCoopPrefix); ok {
+		if strings.HasPrefix(r.Action, watchRemovePrefix) || strings.HasPrefix(r.Action, watchEditPrefix) {
+			id, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(r.Action, watchRemovePrefix), watchEditPrefix), 10, 32)
+			if err != nil || id == 0 || st.Tab != tabWishlist {
+				return nil, invalid(t.invalidAction)
+			}
+			scope := publicTargetScope
+			if a.setup == "" {
+				var issue problem
+				scope, issue = a.confirmedAccountID(ctx, true)
+				if issue != "" {
+					return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
+				}
+			}
+			if st.WatchScope != scope {
+				return nil, invalid(t.wishTarget.accountChanged)
+			}
+			if strings.HasPrefix(r.Action, watchEditPrefix) {
+				return pushPage(pageState{From: storeSection, AppID: uint32(id), EditTarget: true}), nil
+			}
+			if err := a.setPriceWatch(scope, uint32(id), "", false); err != nil {
+				return nil, &ext.Error{Code: string(problemWishlistTargetStore), Message: t.message(problemWishlistTargetStore, false)}
+			}
+		} else if friendID, ok := strings.CutPrefix(r.Action, coopTogglePrefix); ok {
+			if !st.CoopPicking || !validSteamID(friendID) {
+				return nil, invalid(t.invalidAction)
+			}
+			selected := st.coopSelection()
+			if index := slices.Index(selected, friendID); index >= 0 {
+				selected = slices.Delete(selected, index, index+1)
+			} else {
+				if len(selected) >= maxGroupFriends {
+					return nil, invalid(t.coopUI.choose)
+				}
+				selected = append(selected, friendID)
+			}
+			st.FriendCoopID, st.CoopPeers = "", nil
+			if len(selected) > 0 {
+				st.FriendCoopID, st.CoopPeers = selected[0], selected[1:]
+			}
+		} else if friendID, ok := strings.CutPrefix(r.Action, friendCoopPrefix); ok {
 			if !validSteamID(friendID) || !a.steamData.config.FriendsRadarEnabled || !a.steamData.hasKey() {
 				return nil, invalid(t.invalidAction)
 			}
-			st.clearSubViews()
-			st.FriendCoopID = friendID
+			return pushPage(pageState{FriendCoopID: friendID}), nil
 		} else if rawID, ok := strings.CutPrefix(r.Action, openStorePagePrefix); ok {
 			id, parseErr := strconv.ParseUint(rawID, 10, 32)
 			if parseErr != nil || id == 0 {
@@ -973,7 +1074,7 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 		return a.gameNewsPage(ctx, d, t, st)
 	case st.Tonight:
 		return a.tonightPage(ctx, d, t, st, refresh)
-	case st.FriendCoopID != "":
+	case st.FriendCoopID != "" || st.CoopPicking:
 		return a.friendCoopPage(ctx, d, t, st, refresh)
 	case st.AppID != 0 && st.From == wishSection:
 		return a.wishlistDetail(ctx, d, t, st, refresh)
@@ -1012,6 +1113,9 @@ func (a *app) workspacePage(ctx context.Context, d *steamData, t *text, st pageS
 	if d.setup == problemSetup {
 		if st.Tab == tabStore {
 			return a.publicStoreHomeView(ctx, d, t, st, refresh)
+		}
+		if st.Tab == tabWishlist {
+			return a.wishlistTab(ctx, d, t, st, refresh, true)
 		}
 		return &wire.View{Title: "Steam", Sections: []wire.Section{compactConnectSection(t, st.Tab)}}
 	}
@@ -1315,7 +1419,7 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 	artworkIDs = append(artworkIDs, updateIDs...)
 	sections = append(sections, updatesSec)
 
-	progressSec := a.todayProgressSection(d, t, steamID, s.library.Data, entries, focusGame, focusAch)
+	progressSec := a.todayProgressSection(d, t, steamID, s.library, entries, focusGame, focusAch)
 	discoverSec := wire.Section{
 		Key:       "today-discover",
 		Title:     t.overviewUI.discoverSection,
@@ -1512,93 +1616,41 @@ func (a *app) todayProgressSection(
 	d *steamData,
 	t *text,
 	steamID string,
-	owned *gameList,
+	library reading[gameList],
 	entries map[uint32]BacklogEntry,
 	focusGame *game,
 	focusAch *achievementProgress,
 ) *wire.Section {
-	if d == nil || d.stores.playtime == nil || !validSteamID(steamID) || owned == nil {
+	owned := library.Data
+	if owned == nil || owned.Truncated || library.Stale || library.Issue != "" {
 		return nil
 	}
-	history, err := d.stores.playtime.History(steamID)
-	if err != nil || len(history) < 2 {
+	history, err := d.stores.playtime.RecapHistory(steamID)
+	if err != nil || len(history) == 0 {
 		return nil
 	}
-	now := a.clock().UTC()
-	// Pick a real observed baseline within the last 7-31 days (strictly prior UTC day).
-	todayDay := utcDay(now)
-	weekCutoff := todayDay.AddDate(0, 0, -7)
-	var base PlaytimeSnapshot
-	found := false
-	for _, snap := range history {
-		if !validSnapshotTime(snap.At) || !utcDay(snap.At).Before(todayDay) {
-			continue
-		}
-		if !snap.At.UTC().Before(weekCutoff) {
-			base = snap
-			found = true
-			break
+	current := recapSnapshot{At: library.At, Minutes: make(map[uint32]uint32, len(owned.Games))}
+	if entries != nil {
+		current.Statuses = make(map[uint32]BacklogStatus, len(entries))
+	}
+	for _, game := range owned.Games {
+		current.Minutes[game.AppID] = game.PlaytimeForever
+		if status := entries[game.AppID].Status; status != "" {
+			current.Statuses[game.AppID] = status
 		}
 	}
-	if !found {
-		for i := len(history) - 1; i >= 0; i-- {
-			if validSnapshotTime(history[i].At) && utcDay(history[i].At).Before(todayDay) {
-				base = history[i]
-				found = true
-				break
-			}
-		}
-	}
-	if !found {
+	delta := recapSince(history, utcDay(library.At).AddDate(0, 0, -31), current, owned.Games, t, 0)
+	if delta == nil {
 		return nil
 	}
-	curSnap := snapshotPlaytime(owned, now)
-	var addedMinutes uint64
-	if curSnap.TotalMinutes > base.TotalMinutes {
-		addedMinutes = curSnap.TotalMinutes - base.TotalMinutes
-	}
-	addedGames := 0
-	if curSnap.OwnedGames > base.OwnedGames {
-		addedGames = int(curSnap.OwnedGames - base.OwnedGames)
-	}
-
-	// Check real local recap backlog consumption rate when per-game recap history exists.
 	var gauge *wire.Tile
-	if recaps, rErr := d.stores.playtime.RecapHistory(steamID); rErr == nil && len(recaps) > 0 {
-		current := recapSnapshot{
-			At:       now,
-			Minutes:  make(map[uint32]uint32, len(owned.Games)),
-			Statuses: make(map[uint32]BacklogStatus, len(entries)),
+	if progress := delta.Progress; progress != nil && progress.Rate != nil {
+		color := wire.ColorBlue
+		if *progress.Rate >= 0.5 {
+			color = wire.ColorGreen
 		}
-		for _, g := range owned.Games {
-			current.Minutes[g.AppID] = g.PlaytimeForever
-			if st := entries[g.AppID].Status; slices.Contains(backlogStatuses[:], st) {
-				current.Statuses[g.AppID] = st
-			}
-		}
-		for _, prior := range recaps {
-			if prior.Minutes != nil && prior.Statuses != nil && utcDay(prior.At).Before(todayDay) {
-				delta := compareRecap(prior, current, owned.Games, t, 3)
-				if delta.Progress != nil && delta.Progress.Rate != nil {
-					rate := *delta.Progress.Rate
-					color := wire.ColorBlue
-					if rate >= 0.5 {
-						color = wire.ColorGreen
-					}
-					tile := gaugeTile(
-						"today-progress-gauge",
-						t.recap.consumption,
-						fmt.Sprintf("%d / %d", delta.Progress.Consumed, delta.Progress.AtStart),
-						"",
-						"",
-						color,
-						rate,
-					)
-					gauge = &tile
-				}
-				break
-			}
-		}
+		tile := gaugeTile("today-progress-gauge", t.recap.consumption, fmt.Sprintf("%d / %d", progress.Consumed, progress.AtStart), "", "", color, *progress.Rate)
+		gauge = &tile
 	}
 	// Fallback to real cached achievement ratio on the focus game if no backlog consumption ratio exists.
 	if gauge == nil && focusGame != nil && focusAch != nil && focusAch.Total > 0 {
@@ -1621,15 +1673,15 @@ func (a *app) todayProgressSection(
 		gauge = &tile
 	}
 
-	windowSub := fmt.Sprintf("%s – %s", base.At.UTC().Format("01-02"), now.Format("01-02"))
-	if addedGames > 0 {
-		windowSub = joinWithDot(windowSub, fmt.Sprintf(t.overviewUI.addedGames, addedGames))
+	windowSub := fmt.Sprintf("%s – %s", delta.From.UTC().Format("01-02"), delta.To.UTC().Format("01-02"))
+	if delta.NewGames > 0 {
+		windowSub = joinWithDot(windowSub, fmt.Sprintf(t.overviewUI.addedGames, delta.NewGames))
 	}
 	playTile := wire.Tile{
 		Key:      "today-progress-playtime",
 		Title:    truncateRunes(t.overviewUI.addedPlaytime, 40),
 		Subtitle: truncateRunes(windowSub, 80),
-		Value:    truncateRunes("+"+t.playtime(addedMinutes), 40),
+		Value:    truncateRunes("+"+t.playtime(delta.PlaytimeMinutes), 40),
 		Icon:     wire.NavIconClock,
 		Color:    wire.ColorBlue,
 	}
@@ -1737,18 +1789,34 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 		}
 	}
 
-	wishes, wishCountry := d.wishlistWithCountry(ctx, p, t.storeLanguage, refresh)
-	var wishTargets map[uint32]WishlistTarget
-	var histories map[uint32]PriceHistory
+	var wishes reading[wishList]
+	steamID, wishCountry := publicTargetScope, d.publicStoreCountry()
+	if d.setup == "" {
+		steamID, _ = d.wishlistID(p)
+		wishes, wishCountry = d.wishlistWithCountry(ctx, p, t.storeLanguage, refresh)
+	}
+	var watches reading[wishList]
+	if d.setup == problemSetup || d.canObserve(steamID, p) {
+		watches = d.localWatches(ctx, steamID, wishCountry, t.storeLanguage, p, wishes, refresh)
+	}
+	var items []wishItem
 	if wishes.Data != nil {
-		if steamID, issue := d.wishlistID(p); issue == "" {
-			wishTargets, _ = d.effectiveWishlistTargetsForView(steamID, wishCountry, wishes.Data.Items)
-			histories = d.wishlistPriceHistories(steamID, wishCountry, wishes.Data.Items)
+		items = wishes.Data.Items
+	}
+	if watches.Data != nil {
+		items = slices.Concat(items, watches.Data.Items)
+		if validSteamID(steamID) && !watches.Stale && !watches.At.IsZero() {
+			_ = d.stores.prices.Observe(steamID, wishCountry, watches.At, wishlistQuotes(watches.Data))
 		}
 	}
+	wishTargets, _ := d.effectiveWishlistTargetsForView(steamID, wishCountry, items)
+	histories := d.wishlistPriceHistories(steamID, wishCountry, items)
 
 	now := d.wishlistNow()
 	wl, visibleIDs := wishlistTabListSection(t, wishes, &st, wishTargets, histories, now)
+	if d.setup == problemSetup {
+		wl = compactConnectSection(t, tabWishlist)
+	}
 	wl.Link = &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}}
 
 	var sections []wire.Section
@@ -1757,6 +1825,27 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 		if radar, ids := wishlistDealRadarSection(t, wishes, wishTargets, histories, now); radar != nil {
 			sections = append(sections, *radar)
 			artworkIDs = append(artworkIDs, ids...)
+		}
+	}
+	st.WatchScope = ""
+	if st.SaleOpen {
+		sections = append(sections, saleBudgetSection(t, &st, storeCurrency(wishCountry), wishTargets, histories, now, wishes, watches))
+	}
+	if watches.Data != nil {
+		st.WatchScope = steamID
+		if d.setup == "" {
+			wl.Title = "Steam " + t.wishlist
+		}
+		sections = append(sections, watchSection(t, watches, &st, wishTargets, histories, d.setup == "" && d.config.AllowsInboxEvents(), now))
+	} else if watches.Issue != "" {
+		wl.Footer = joinText(wl.Footer, t.message(watches.Issue, false))
+	}
+	if !st.SaleOpen && len(items) > 0 {
+		title := t.sale.title + " · " + storeCurrency(wishCountry)
+		if len(sections) > 0 {
+			sections[0].Link = &wire.SectionLink{Title: title, Action: wire.Action{ID: saleToggleAction}}
+		} else {
+			wl.Items = append(wl.Items, button(title, saleToggleAction))
 		}
 	}
 	sections = append(sections, wl)

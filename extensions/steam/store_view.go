@@ -146,6 +146,7 @@ type publicStoreSearchResult struct {
 }
 
 type publicStoreGameDetail struct {
+	CategoryIDs      []uint32 `json:"category_ids,omitempty"`
 	AppID            uint32
 	Name             string
 	ShortDescription string
@@ -593,15 +594,19 @@ func (s *publicStoreService) fetchGameDetail(ctx context.Context, appID uint32, 
 }
 
 func (s *publicStoreService) loadAppDetail(ctx context.Context, appID uint32, country, language string) (*publicStoreGameDetail, problem) {
-	raw, issue := s.readAppDetails(ctx, appID, country, language, "basic,price_overview,release_date,platforms")
+	raw, issue := s.readAppDetails(ctx, appID, country, language, "basic,price_overview,release_date,platforms,categories")
 	if issue != "" {
 		return nil, issue
 	}
-	var data storeBasicDetailsWire
-	if json.Unmarshal(raw, &data) != nil {
+	var data struct {
+		storeBasicDetailsWire
+		Categories []discoveryCategory `json:"categories"`
+	}
+	if json.Unmarshal(raw, &data) != nil || data.AppID != 0 && data.AppID != appID {
 		return nil, problemResponse
 	}
-	detail := s.basicStoreDetail(appID, country, data)
+	detail := s.basicStoreDetail(appID, country, data.storeBasicDetailsWire)
+	detail.CategoryIDs = storeCategoryIDs(data.Categories)
 	return &detail, ""
 }
 
@@ -1287,7 +1292,7 @@ func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target Wish
 	}
 
 	targetMet := false
-	if hasTarget {
+	if hasTarget && target.MaxUnits > 0 {
 		targetHint := t.targetHint(target, item.Price)
 		if target.metBy(item.Price) {
 			targetMet = true
@@ -1400,6 +1405,7 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 	var targetErr error
 	if d.stores.targets != nil {
 		target, hasTarget, targetErr = d.stores.targets.Get(targetScope, st.AppID)
+		hasTarget = hasTarget && target.MaxUnits > 0
 	}
 
 	// Assemble shared GameSummary + OfferEvaluation so ownership, target-met,
@@ -1439,7 +1445,7 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 			hist = histories[st.AppID]
 		}
 	}
-	offer := summary.evaluateOffer(detail.Price, targetPtr, hist, a.clock().UTC(), country, d.config.AllowsInboxEvents())
+	offer := summary.evaluateOffer(detail.Price, targetPtr, hist, a.clock().UTC(), country, d.setup == "" && d.config.AllowsInboxEvents())
 	currency := offer.Currency
 	st.TargetCurrency = currency
 
@@ -1556,6 +1562,9 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 	if d.setup == "" {
 		defaultTargetDesc = t.storeUI.accountTargetDesc
 	}
+	if target.Watched {
+		defaultTargetDesc = t.wishTarget.watchOnly
+	}
 	targetSection := d.offerTargetSection(
 		t,
 		"store-target",
@@ -1563,13 +1572,25 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 		hasTarget,
 		true,
 		hasTarget,
-		onWishlist,
-		own.wishlistUnavailable,
+		onWishlist || target.Watched,
+		own.wishlistUnavailable && !target.Watched,
 		targetErr,
 		st.EditTarget,
 		defaultTargetDesc,
 		t.storeUI.confirmClearTarget,
 	)
+	if !onWishlist && !isOwned && targetErr == nil && (validSteamID(targetScope) || d.setup == problemSetup) {
+		switch {
+		case target.Watched:
+			targetSection.Items = append(targetSection.Items, button(t.wishTarget.watchRemove, watchRemoveAction))
+		case st.EditTarget:
+			save := button(t.wishTarget.watchSave, watchSaveAction)
+			save.Action.Submit = true
+			targetSection.Items = append(targetSection.Items, save)
+		default:
+			targetSection.Items = append(targetSection.Items, button(t.wishTarget.watchAdd, watchAddAction))
+		}
+	}
 	overviewSecs = append(overviewSecs, targetSection)
 
 	// Build About & Specs tab sections (offloaded from the first screen so long descriptions don't flood the viewport).
@@ -2290,6 +2311,9 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 
 	targetScope := publicTargetScope
 	country := d.publicStoreCountry()
+	if d.setup != "" && st.TargetAccount != "" {
+		return nil, invalid(t.wishTarget.accountChanged)
+	}
 	renderBack := func() *wire.View { return a.accountPage(ctx, d, t, st, false) }
 	if d.setup == "" {
 		if !validSteamID(st.TargetAccount) {
@@ -2306,6 +2330,13 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 		country = d.storeCountry(ctx, id)
 	}
 
+	if r.Action == watchAddAction || r.Action == watchRemoveAction {
+		if err := d.setPriceWatch(targetScope, st.AppID, storeCurrency(country), r.Action == watchAddAction); err != nil {
+			return nil, &ext.Error{Code: string(problemWishlistTargetStore), Message: t.message(problemWishlistTargetStore, false)}
+		}
+		st.EditTarget = false
+		return &wire.ActionResult{View: renderBack()}, nil
+	}
 	if r.Action == wishlistTargetClearAction {
 		if issue := d.clearWishlistTarget(ctx, targetScope, st.AppID); issue != "" {
 			return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
@@ -2335,7 +2366,7 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 	if a.publicStore != nil && a.publicStore.now != nil {
 		now = a.publicStore.now().UTC()
 	}
-	target := WishlistTarget{AppID: st.AppID, Currency: currency, MaxUnits: units, UpdatedAt: now}
+	target := WishlistTarget{AppID: st.AppID, Currency: currency, MaxUnits: units, UpdatedAt: now, Watched: r.Action == watchSaveAction}
 	if issue := d.saveWishlistTarget(ctx, targetScope, target); issue != "" {
 		return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
 	}

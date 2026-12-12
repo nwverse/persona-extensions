@@ -154,11 +154,11 @@ func wishlistRowWithSignals(t *text, item wishItem, target WishlistTarget, hasTa
 		targetHint := t.targetHint(target, item.Price)
 		if target.metBy(item.Price) {
 			row.Badge = &wire.Badge{Text: t.wishTarget.metBadge, Tone: wire.TonePositive}
-			var parts []string
+			parts := []string{targetHint}
 			if item.Price.DiscountPercent > 0 {
 				parts = append(parts, fmt.Sprintf(t.discount, item.Price.DiscountPercent))
 			}
-			parts = append(parts, t.lowBadge(sig.low), targetHint)
+			parts = append(parts, t.lowBadge(sig.low))
 			row.Subtitle = joinWithDot(parts...)
 		} else {
 			row.Subtitle = joinWithDot(row.Subtitle, targetHint)

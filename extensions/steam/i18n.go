@@ -40,6 +40,7 @@ type text struct {
 	wishTarget                             wishlistTargetText
 	wishRadar                              wishlistRadarText
 	wishHistory                            wishlistHistoryText
+	sale                                   saleBudgetText
 	recap                                  recapText
 	insights                               insightsText
 	memory                                 memoryText
@@ -318,14 +319,15 @@ type tonightText struct {
 }
 
 type coopViewText struct {
-	title, titleWithFriend, subtitle          string
-	sharedCount, coopCount, listSection       string
-	combinedTime, everyonePlayed, coopUnknown string
-	noSharedGames, privateLibrary             string
-	friendsRadarTitle, friendsTapHint         string
-	noActiveFriends, moreActiveFriends        string
-	modeLabel, modeAll, modeOnlineCoop        string
-	modePvP, modeLocal                        string
+	pick, choose, compare, selected, included, skipped, unavailable, solo, emptyMode, multiplayer, coop, localCoop, groupPlayed string
+	title, titleWithFriend, subtitle                                                                                            string
+	sharedCount, coopCount, listSection                                                                                         string
+	combinedTime, everyonePlayed, coopUnknown                                                                                   string
+	noSharedGames, privateLibrary                                                                                               string
+	friendsRadarTitle, friendsTapHint                                                                                           string
+	noActiveFriends, moreActiveFriends                                                                                          string
+	modeLabel, modeAll, modeOnlineCoop                                                                                          string
+	modePvP, modeLocal, lanCoop                                                                                                 string
 }
 
 type achievementDetailText struct {
@@ -339,6 +341,7 @@ type achievementDetailText struct {
 }
 
 type recapText struct {
+	coverage, noStatus                             string
 	title, period, invalidArgs, noBaseline, window string
 	topGames, addedTime, newGames, annotations     string
 	progress, backlog, movedInto, consumption      string
@@ -355,26 +358,27 @@ type insightsText struct {
 	topGamesSeries        string
 	backlogConsumedDetail string
 
-	achTitle             string
-	achScannedLabel      string
-	achCandidateDetail   string
-	achUnlockedLabel     string
-	achCompletionDetail  string
-	achPerfectedLabel    string
-	achSprintLabel       string
-	achScopeHint         string
-	achPartialNotice     string
-	perfectedTitle       string
-	perfectedSubtitle    string
-	perfectedEmpty       string
-	perfectedEmptyDetail string
-	sprintTitle          string
-	sprintSubtitle       string
-	sprintPinned         string
-	sprintLeftBadge      string
-	sprintClickHint      string
-	sprintEmpty          string
-	sprintEmptyDetail    string
+	achTitle                string
+	achScannedLabel         string
+	achCoverage, achUnknown string
+	achCandidateDetail      string
+	achUnlockedLabel        string
+	achCompletionDetail     string
+	achPerfectedLabel       string
+	achSprintLabel          string
+	achScopeHint            string
+	achPartialNotice        string
+	perfectedTitle          string
+	perfectedSubtitle       string
+	perfectedEmpty          string
+	perfectedEmptyDetail    string
+	sprintTitle             string
+	sprintSubtitle          string
+	sprintPinned            string
+	sprintLeftBadge         string
+	sprintClickHint         string
+	sprintEmpty             string
+	sprintEmptyDetail       string
 
 	valueTitle             string
 	valuePricedLabel       string
@@ -397,8 +401,8 @@ type insightsText struct {
 	achPerfectedGauge      string
 	valueColGame           string
 	valueColHours          string
-	valueColPriceFmt       string
-	valueColRateFmt        string
+	valueColPrice          string
+	valueColRate           string
 	valueTableCaption      string
 }
 
@@ -423,7 +427,13 @@ type backlogText struct {
 	pickRating, pickTags                                             string
 }
 
+type saleBudgetText struct {
+	title, amount, calculate, collapse, changed, invalid, order string
+	total, left, saved, excluded, unknown, empty                string
+}
+
 type wishlistTargetText struct {
+	watchList, watchAdd, watchSave, watchRemove, watchOnly, watchOff  string
 	detailTitle, marketOverview, currentPrice, observedLow, noHistory string
 	regionCurrency, viewInStore, comingSoon, unreleasedHint, unpriced string
 	wasPriceDiscount, sectionTitle, description, legacyHint           string
@@ -842,16 +852,17 @@ var english = text{
 		batchFooterFmt: "Set %d of %d",
 	},
 	coopUI: coopViewText{
+		pick: "Choose friends", choose: "Choose 1–4 friends", compare: "Compare libraries", selected: "Selected", included: "Compared with %d of %d friends", skipped: "Skipped: %s · %s", unavailable: "Library unavailable", solo: "Single-player", emptyMode: "No matches on this page.", multiplayer: "Multiplayer", coop: "Co-op", localCoop: "Local Co-op", groupPlayed: "All played",
 		title:             "Shared co-op games",
 		titleWithFriend:   "Shared with %s",
-		subtitle:          "Games owned by both of you with multiplayer or co-op support.",
+		subtitle:          "Shared ownership, with modes listed by the Steam Store.",
 		sharedCount:       "Shared games",
-		coopCount:         "Co-op / Multiplayer",
-		listSection:       "Play together",
+		coopCount:         "Multiplayer on this page",
+		listSection:       "Games in common",
 		combinedTime:      "Combined %s",
 		everyonePlayed:    "Both played",
-		coopUnknown:       "Multiplayer unverified",
-		noSharedGames:     "No shared multiplayer or co-op games were found with this friend.",
+		coopUnknown:       "Unclassified",
+		noSharedGames:     "No games in common across the visible libraries.",
 		privateLibrary:    "This friend's Steam game library is private or unavailable.",
 		friendsRadarTitle: "Friends Radar",
 		friendsTapHint:    "Tap a friend to view shared co-op games.",
@@ -862,6 +873,7 @@ var english = text{
 		modeOnlineCoop:    "Online Co-op",
 		modePvP:           "PvP",
 		modeLocal:         "Local",
+		lanCoop:           "LAN Co-op",
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "Easiest locked achievements",
@@ -878,7 +890,13 @@ var english = text{
 		perfected:      "100% Perfected",
 		remainingFmt:   "%d left",
 	},
+	sale: saleBudgetText{
+		title: "Sale budget", amount: "Budget (%s)", calculate: "Plan purchases", collapse: "Collapse", changed: "Store currency changed. Enter a new budget.", invalid: "Enter a positive budget with up to two decimal places.", order: "Next in list order",
+		total: "Total (%d games)", left: "Remaining", saved: "Savings", excluded: "Excluded: %d free · %d unpriced · %d other currencies.", unknown: "%d missing original prices are not counted toward savings.", empty: "No priced games fit this budget.",
+	},
 	wishTarget: wishlistTargetText{
+		watchList: "Local price watchlist", watchAdd: "Watch price locally", watchSave: "Save and watch locally", watchRemove: "Stop watching",
+		watchOnly: "Tracking prices and discounts", watchOff: "Local prices refresh here. Background alerts are off.",
 		detailTitle:      "Wishlist game",
 		marketOverview:   "Price & store info",
 		currentPrice:     "Current price",
@@ -907,7 +925,7 @@ var english = text{
 		savedDevice:      "Saved only on this device. No Steam account is connected for background alerts.",
 		savedOnly:        "Saved only. This game is not on the wishlist checked by Steam Inbox.",
 		unverified:       "Paused · Your target is saved, but the wishlist could not be verified.",
-		monitoring:       "Monitoring · Steam Inbox checks this saved target when it scans your wishlist.",
+		monitoring:       "Monitoring · Steam Inbox checks this target during price updates.",
 		paused:           "Paused · Your target is saved. Turn on Steam Inbox events to monitor it.",
 		rowHint:          "Target ≤ %s",
 		metBadge:         "Target met",
@@ -966,23 +984,25 @@ var english = text{
 	},
 	recap: recapText{
 		title: "Playtime recap", period: "Period", invalidArgs: "Use month, quarter, year or all, with top_n from 1 to 20.",
-		noBaseline: "This period needs a start snapshot. Open the recap on another day to track playtime changes automatically.",
-		window:     "Observed %s through %s (UTC).", topGames: "Most played in this period", addedTime: "Playtime added", newGames: "New in library",
+		noBaseline: "No comparison baseline yet. A local start snapshot and a comparable library at least 24 hours later are needed to track changes automatically.",
+		coverage:   "Local baseline: %d comparable games (%d then, %d now). New games' lifetime hours are excluded.", noStatus: "No comparable backlog history.",
+		window: "Observed %s through %s (UTC).", topGames: "Most played in this period", addedTime: "Playtime added", newGames: "New in library",
 		annotations: "Current local annotations", progress: "Backlog progress", backlog: "Backlog", movedInto: "%d moved in", consumption: "Backlog started or completed",
 		periods: map[recapPeriod]string{recapMonth: "Monthly", recapQuarter: "Quarterly", recapYear: "Yearly", recapAll: "All time"},
 	},
 	insights: insightsText{
-		tabRecap:               "Recap",
-		tabAchievements:        "Achievements",
-		tabValue:               "Value",
-		hoursUnit:              "h",
-		trendTitle:             "Playtime growth trend",
-		trendSeries:            "Added playtime",
-		trendFooter:            "%s → %s (UTC) · +%s",
-		topGamesSeries:         "Playtime",
-		backlogConsumedDetail:  "%d of %d backlog games started or completed",
-		achTitle:               "Achievement showcase",
-		achScannedLabel:        "Scanned games",
+		tabRecap:              "Recap",
+		tabAchievements:       "Achievements",
+		tabValue:              "Value",
+		hoursUnit:             "h",
+		trendTitle:            "Library lifetime playtime",
+		trendSeries:           "Total hours",
+		trendFooter:           "%s → %s (UTC) · %d snapshots. Totals reflect changes in ownership, not just recent play.",
+		topGamesSeries:        "Playtime",
+		backlogConsumedDetail: "%d of %d backlog games started or completed",
+		achTitle:              "Achievement showcase",
+		achScannedLabel:       "Scanned games",
+		achCoverage:           "Scanned %d / %d owned games.", achUnknown: "Owned total unavailable. Only scanned games are shown.",
 		achCandidateDetail:     "Up to %d games",
 		achUnlockedLabel:       "Unlocked",
 		achCompletionDetail:    "%.0f%% across scanned",
@@ -1002,8 +1022,8 @@ var english = text{
 		sprintEmpty:            "No active sprints yet.",
 		sprintEmptyDetail:      "Pin a locked achievement in game details or reach 75% completion to start a sprint.",
 		valueTitle:             "Library value & cost per hour",
-		valuePricedLabel:       "Cached prices",
-		valueUnpricedDetail:    "%d unpriced",
+		valuePricedLabel:       "Priced paid games",
+		valueUnpricedDetail:    "%d unpriced · %d free · %d priced in other currencies and excluded.",
 		valueKnownTotalLabel:   "Known library value",
 		valueRegionDetail:      "%s · %s (cached)",
 		valueBestRateLabel:     "Best cost / hour",
@@ -1011,20 +1031,20 @@ var english = text{
 		valueMinPlaytimeDetail: "Played ≥ 1 h & paid",
 		hydrateValueButton:     "Fetch top games' prices",
 		hydrateValueToast:      "Updated cached prices for top played games (%d priced).",
-		valueCacheNote:         "Calculated from locally cached Steam Store prices with zero extra network requests on open.",
+		valueCacheNote:         "Value and hourly cost use cached prices for paid games in this currency only, not purchase history.",
 		valueAllCachedNote:     "All visible library games have locally cached prices for this region.",
 		valueRankingTitle:      "Best value ranking",
 		valueBestBadge:         "Best value",
 		valueRankingFooter:     "Includes paid games with cached prices and at least 1 hour played. Tap a game for full details.",
 		valueEmptyTitle:        "No priced games with 1+ hour played in local cache yet.",
 		valueEmptyDetail:       "Click \"Fetch top games' prices\" above to look up current Store prices for your top played games.",
-		achCompletionGauge:     "Overall completion",
-		achPerfectedGauge:      "Perfected ratio",
+		achCompletionGauge:     "Sample completion",
+		achPerfectedGauge:      "Perfected in sample",
 		valueColGame:           "Game",
 		valueColHours:          "Hours",
-		valueColPriceFmt:       "Price (%s)",
-		valueColRateFmt:        "Cost/h (%s)",
-		valueTableCaption:      "Reference estimate based on cached Store prices. Click a column header to sort.",
+		valueColPrice:          "Price",
+		valueColRate:           "Cost/h",
+		valueTableCaption:      "Estimates in %s using cached Store prices. Click a column header to sort.",
 	},
 	memory: memoryText{
 		favorites: "Most-played Steam games include %s.", genres: "Frequently played Steam genres include %s, based on available Store details.",
@@ -1712,16 +1732,17 @@ var chinese = text{
 		batchFooterFmt: "第 %d / %d 组候选",
 	},
 	coopUI: coopViewText{
+		pick: "选择好友", choose: "选择 1–4 位好友", compare: "查看共同游戏", selected: "已选", included: "已对比 %d / %d 位好友的游戏库", skipped: "已跳过 %s · %s", unavailable: "暂时无法读取游戏库", solo: "单人游戏", emptyMode: "本页暂无该模式的游戏。", multiplayer: "多人联机", coop: "合作", localCoop: "本地同屏合作", groupPlayed: "所有人都玩过",
 		title:             "共同联机游戏",
 		titleWithFriend:   "与 %s 的共同游戏",
-		subtitle:          "你与对方共同拥有、且支持联机或合作的游戏。",
+		subtitle:          "按共同拥有的游戏对比，联机方式来自 Steam 商店。",
 		sharedCount:       "共同拥有",
-		coopCount:         "可联机游戏",
-		listSection:       "一起开黑",
+		coopCount:         "本页支持多人",
+		listSection:       "共同游戏",
 		combinedTime:      "合计 %s",
 		everyonePlayed:    "双方都玩过",
-		coopUnknown:       "联机支持待确认",
-		noSharedGames:     "暂未找到与这位好友共同拥有的联机或合作游戏。",
+		coopUnknown:       "未分类",
+		noSharedGames:     "可见的游戏库中暂无共同游戏。",
 		privateLibrary:    "该好友的 Steam 游戏库为私密或暂不可访问。",
 		friendsRadarTitle: "好友开黑雷达",
 		friendsTapHint:    "点击好友即可查看共同联机游戏。",
@@ -1730,8 +1751,9 @@ var chinese = text{
 		modeLabel:         "联机方式",
 		modeAll:           "全部",
 		modeOnlineCoop:    "在线合作",
-		modePvP:           "在线对战",
+		modePvP:           "对战",
 		modeLocal:         "本地多人",
+		lanCoop:           "局域网合作",
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "最容易冲的未解锁成就",
@@ -1748,7 +1770,13 @@ var chinese = text{
 		perfected:      "全成就达成",
 		remainingFmt:   "还差 %d 项",
 	},
+	sale: saleBudgetText{
+		title: "大促预算", amount: "本次预算（%s）", calculate: "计算购买组合", collapse: "收起", changed: "商店币种已变化，请重新输入预算。", invalid: "请输入大于零的预算，最多保留两位小数。", order: "按清单顺序选入",
+		total: "合计（%d 款）", left: "剩余预算", saved: "共节省", excluded: "已排除：免费 %d 款 · 无现价 %d 款 · 跨币种 %d 款。", unknown: "另有 %d 款缺少原价，未计入节省额。", empty: "暂无符合预算的在售游戏。",
+	},
 	wishTarget: wishlistTargetText{
+		watchList: "本地价格关注清单", watchAdd: "加入本地价格关注", watchSave: "保存并加入本地关注", watchRemove: "移出本地关注",
+		watchOnly: "跟踪价格与折扣变化", watchOff: "在此刷新价格，后台提醒未开启。",
 		detailTitle:      "愿望单游戏详情",
 		marketOverview:   "价格与商店行情",
 		currentPrice:     "当前售价",
@@ -1777,7 +1805,7 @@ var chinese = text{
 		savedDevice:      "已保存，未监控。目标价仅保存在本机，尚未连接 Steam 账号。",
 		savedOnly:        "已保存，未监控。这款游戏不在收件箱检查的愿望单中。",
 		unverified:       "已暂停 · 目标价已保存，暂时无法确认愿望单状态。",
-		monitoring:       "监控中 · 目标价已保存，Steam 收件箱扫描愿望单时会检查是否达标。",
+		monitoring:       "监控中 · Steam 收件箱更新价格时会检查是否达标。",
 		paused:           "已暂停 · 目标价已保存，开启 Steam 收件箱事件后才会监控。",
 		rowHint:          "目标价 ≤ %s",
 		metBadge:         "已达目标价",
@@ -1836,23 +1864,25 @@ var chinese = text{
 	},
 	recap: recapText{
 		title: "游玩复盘", period: "周期", invalidArgs: "请选择 month、quarter、year 或 all，top_n 可设为 1–20。",
-		noBaseline: "尚缺可对比的周期起点快照。改天再打开复盘，即可自动累计游玩增量。",
-		window:     "观测区间为 %s 至 %s（UTC）。", topGames: "周期内最常玩", addedTime: "新增游玩时长", newGames: "新入库游戏",
+		noBaseline: "暂无对比基准。需要本地周期起点快照和至少 24 小时后的可比记录，才能自动累计游玩增量。",
+		coverage:   "两次均在库 %d 款（基准 %d 款，当前 %d 款）。新入库游戏的历史时长不计入增量。", noStatus: "吃灰进度暂无对比基准。",
+		window: "本地基准 %s，统计至 %s（UTC）。", topGames: "区间内最常玩", addedTime: "新增游玩时长", newGames: "新入库游戏",
 		annotations: "当前本机标注", progress: "吃灰消化与进度", backlog: "待消化", movedInto: "%d 款移入", consumption: "吃灰消化率",
 		periods: map[recapPeriod]string{recapMonth: "月度", recapQuarter: "季度", recapYear: "年度", recapAll: "全部"},
 	},
 	insights: insightsText{
-		tabRecap:               "游玩复盘",
-		tabAchievements:        "成就冲刺",
-		tabValue:               "性价比",
-		hoursUnit:              "小时",
-		trendTitle:             "游玩时长走势",
-		trendSeries:            "累计新增时长",
-		trendFooter:            "%s → %s（UTC）· +%s",
-		topGamesSeries:         "游玩时长",
-		backlogConsumedDetail:  "已消化 %d / %d 款期初吃灰游戏",
-		achTitle:               "成就展示与冲刺",
-		achScannedLabel:        "已扫描游戏",
+		tabRecap:              "游玩复盘",
+		tabAchievements:       "成就冲刺",
+		tabValue:              "性价比",
+		hoursUnit:             "小时",
+		trendTitle:            "游戏库累计时长",
+		trendSeries:           "累计时长",
+		trendFooter:           "%s → %s（UTC）· %d 次快照。总时长受游戏进出库影响，不代表期间新增游玩。",
+		topGamesSeries:        "游玩时长",
+		backlogConsumedDetail: "已消化 %d / %d 款期初吃灰游戏",
+		achTitle:              "成就展示与冲刺",
+		achScannedLabel:       "已扫描游戏",
+		achCoverage:           "已扫描 %d / 共拥有 %d 款游戏。", achUnknown: "暂时无法确认拥有总数，仅展示已扫描样本。",
 		achCandidateDetail:     "最多 %d 款游戏",
 		achUnlockedLabel:       "已解锁成就",
 		achCompletionDetail:    "已扫样本达成 %.0f%%",
@@ -1872,8 +1902,8 @@ var chinese = text{
 		sprintEmpty:            "暂无冲刺目标。",
 		sprintEmptyDetail:      "在游戏详情里钉住未解锁成就，或将成就进度推进到 75%，即可开始冲刺。",
 		valueTitle:             "库值与单小时性价比",
-		valuePricedLabel:       "已缓存报价",
-		valueUnpricedDetail:    "%d 款暂无缓存价",
+		valuePricedLabel:       "已计价付费游戏",
+		valueUnpricedDetail:    "未计价 %d · 免费 %d · 跨币种排除 %d。",
 		valueKnownTotalLabel:   "已知缓存库值",
 		valueRegionDetail:      "%s 区 · %s（本地缓存）",
 		valueBestRateLabel:     "最优单小时成本",
@@ -1881,20 +1911,20 @@ var chinese = text{
 		valueMinPlaytimeDetail: "已玩 ≥ 1 小时且有标价",
 		hydrateValueButton:     "补充常玩游戏价格",
 		hydrateValueToast:      "已补充常玩游戏商店价格（当前已缓存 %d 款报价）。",
-		valueCacheNote:         "默认仅基于本地已缓存的 Steam 商店价格计算，打开页面不会发起额外网络请求。",
+		valueCacheNote:         "库价值与每小时成本只计入同币种的付费游戏，按已缓存的商店价格估算，不代表实际花费。",
 		valueAllCachedNote:     "当前区域下可见游戏库已全部拥有本地缓存报价。",
 		valueRankingTitle:      "单小时性价比榜单",
 		valueBestBadge:         "最值回票价",
 		valueRankingFooter:     "按当前商店缓存价 ÷ 总游玩小时计算（仅统计已玩满 1 小时的付费游戏），点击可查看游戏详情。",
 		valueEmptyTitle:        "本地缓存中暂无已玩满 1 小时的计价游戏。",
 		valueEmptyDetail:       "点击上方「补充常玩游戏价格」，按需拉取最常玩游戏的商店价格即可生成榜单。",
-		achCompletionGauge:     "总体达成率",
-		achPerfectedGauge:      "全成就占比",
+		achCompletionGauge:     "样本达成率",
+		achPerfectedGauge:      "样本全成就占比",
 		valueColGame:           "游戏",
 		valueColHours:          "时长 (h)",
-		valueColPriceFmt:       "参考价 (%s)",
-		valueColRateFmt:        "单小时 (%s)",
-		valueTableCaption:      "仅作当前参考估值，基于本机缓存商店价计算；点击列标题可排序。",
+		valueColPrice:          "参考价",
+		valueColRate:           "每小时",
+		valueTableCaption:      "按本机缓存商店价估算（%s），点击列标题可排序。",
 	},
 	memory: memoryText{
 		favorites: "Steam 最常玩的游戏包括 %s。", genres: "根据已有商店资料，Steam 常玩的游戏类型包括 %s。",
