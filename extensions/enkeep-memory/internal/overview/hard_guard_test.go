@@ -416,18 +416,17 @@ func TestApplyHardGuardStrictRankFacetAndExceptionPoles(t *testing.T) {
 	}
 }
 
-// Tests Monthly merge protection, era_close text-free audit log, and syncOpsRunbookEntries
+// Tests Monthly era_close text-free audit log and syncOpsRunbookEntries
 // skipping existing hard patterns.
 func TestMonthlyAndContractsHardProtection(t *testing.T) {
-	old1 := action("old1", entry.Judgement, "orchard-south", entry.SrcAssistant, "2026-06-01", "prune trees in spring")
-	old2 := action("old2", entry.Judgement, "orchard-north", entry.SrcAsk, "2026-06-09", "trim branches before summer")
-	old3 := action("old3", entry.Judgement, "orchard-south", entry.SrcAgent, "2026-06-16", "shape orchard canopy early")
-	st := state(old1, old2, old3)
+	st := fixture()
 	s := newState()
-	s.Patterns["ov:0000000013"] = &Pattern{
-		ID: "ov:0000000013", Facet: string(entry.Judgement), Kind: KindPrinciple,
-		Lifecycle: Core, Rooted: false, LastEvidence: "2026-06-16",
-		Text: "Prune orchard trees every spring", EvidenceIDs: []string{"old1", "old2", "old3"},
+	if _, err := runner(&fakeModel{}).Weekly(context.Background(), st, s, "2026-W47", ""); err != nil {
+		t.Fatalf("Weekly: %v", err)
+	}
+	p := byText(s, "tries a small pilot before any rollout")
+	if p == nil || p.Lifecycle != Core {
+		t.Fatalf("expected core pattern from Weekly, got %+v", p)
 	}
 
 	var logBuf bytes.Buffer
@@ -435,29 +434,16 @@ func TestMonthlyAndContractsHardProtection(t *testing.T) {
 	log.SetOutput(&logBuf)
 	defer log.SetOutput(origOut)
 
-	r := &Runner{
-		Long: "stub", Short: "stub",
-		M: &stubModel{fn: func(step, user string) any {
-			switch step {
-			case "overview_merge":
-				return mergeOutput{}
-			case "overview_counter":
-				return counterOutput{}
-			default:
-				return reconcileOutput{}
-			}
-		}},
-	}
-	if _, err := r.Monthly(context.Background(), st, s, "2026-11", "2026-12-01"); err != nil {
+	if _, err := runner(&fakeModel{}).Monthly(context.Background(), st, s, "2027-02", "2027-03-01"); err != nil {
 		t.Fatalf("Monthly: %v", err)
 	}
-	if s.Patterns["ov:0000000013"].Lifecycle != EraClosed {
-		t.Fatalf("expected non-hard quiet project-bound pattern to be EraClosed, got %q", s.Patterns["ov:0000000013"].Lifecycle)
+	if p.Lifecycle != EraClosed {
+		t.Fatalf("expected non-hard quiet project-bound pattern to be EraClosed, got %q", p.Lifecycle)
 	}
-	if !strings.Contains(logBuf.String(), `"op":"era_close"`) || !strings.Contains(logBuf.String(), `"id":"ov:0000000013"`) {
-		t.Fatalf("expected era_close audit log, got:\n%s", logBuf.String())
+	if !strings.Contains(logBuf.String(), `"op":"era_close"`) || !strings.Contains(logBuf.String(), `"id":"`+p.ID+`"`) {
+		t.Fatalf("expected era_close audit log for %s, got:\n%s", p.ID, logBuf.String())
 	}
-	if strings.Contains(logBuf.String(), "Prune orchard trees") {
+	if strings.Contains(logBuf.String(), "pilot before any rollout") {
 		t.Fatalf("era_close audit log must be text-free, got:\n%s", logBuf.String())
 	}
 
