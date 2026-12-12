@@ -222,8 +222,9 @@ func TestFoldForWire_FastPathZeroSessionEnum(t *testing.T) {
 		}
 
 		// 4. Limited time window must run full self-check and keep exact window.
+		// Use a start date strictly after the sighting day so ClaimKey normalization preserves F.
 		rTimed := readOne(t, buildClaims(t, obsSpec{
-			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{F: "2026-12-01", U: "2026-12-31"}},
+			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{F: "2026-12-05", U: "2026-12-31"}},
 			unit: "chats/synth-fp-c4",
 			day:  "2026-12-01",
 			rows: []entry.ClaimCoord{mainRow()},
@@ -233,7 +234,7 @@ func TestFoldForWire_FastPathZeroSessionEnum(t *testing.T) {
 		if selfCheck.Load() == 0 {
 			t.Fatal("TriLimited group must run full self-check")
 		}
-		if wTimed.When.Mode != WireModeLimited || wTimed.When.Start != "2026-12-01" || wTimed.When.End == nil || wTimed.When.End.Date != "2026-12-31" {
+		if wTimed.When.Mode != WireModeLimited || wTimed.When.Start != "2026-12-05" || wTimed.When.End == nil || wTimed.When.End.Date != "2026-12-31" {
 			t.Fatalf("TriLimited fold when = %+v", wTimed.When)
 		}
 	})
