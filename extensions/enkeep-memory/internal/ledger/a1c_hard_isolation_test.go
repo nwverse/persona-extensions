@@ -283,3 +283,41 @@ func TestA1CResidentProjectionCarriesConfirmationAndDisqualificationReason(t *te
 		t.Fatalf("confirmed-hard projection = %+v", got)
 	}
 }
+
+func TestA1CUnifiedLinePathsUseRuleTombstonePolicy(t *testing.T) {
+	s := NewState()
+	hard := a1cConfirmedHard("lr-aaaaaaaaaa")
+	s.Rules[hard.ID] = hard
+	s.RejectedLineages = []entry.LineageTombstone{
+		{
+			LedgerRef: hard.ID, EvidenceIDs: hard.BaseEvidenceIDs(),
+			MarkedBy: "portrait_reject", MarkedAt: "2026-12-11", Reason: "portrait_rejected",
+		},
+		{
+			EvidenceIDs: hard.BaseEvidenceIDs(),
+			MarkedBy:    "hub_mark_wrong", MarkedAt: "2026-12-11", Reason: "wrong",
+		},
+	}
+
+	day := "2026-12-11"
+	opts := ExportOptions{UnifiedLine: true}
+	items := s.ExportResidentWithOptions(nil, day, DefaultPolicy(), opts)
+	if len(items) != 1 || items[0].ID != hard.ID {
+		t.Fatalf("unified export with non-rule tombstones = %+v, want the confirmed-hard rule", items)
+	}
+	formatted := s.FormatResidentLines(nil, day, DefaultPolicy(), opts)
+	if len(formatted) != 1 || formatted[0].Primary == nil || formatted[0].Primary.ID != hard.ID {
+		t.Fatalf("unified formatting with non-rule tombstones = %+v, want the confirmed-hard rule", formatted)
+	}
+
+	s.AddLineageTombstone(entry.LineageTombstone{
+		LedgerRef: hard.ID, EvidenceIDs: hard.BaseEvidenceIDs(),
+		MarkedBy: "ledger_retire", MarkedAt: day, Reason: "retired",
+	})
+	if items = s.ExportResidentWithOptions(nil, day, DefaultPolicy(), opts); len(items) != 0 {
+		t.Fatalf("unified export after explicit retirement = %+v, want none", items)
+	}
+	if formatted = s.FormatResidentLines(nil, day, DefaultPolicy(), opts); len(formatted) != 0 {
+		t.Fatalf("unified formatting after explicit retirement = %+v, want none", formatted)
+	}
+}
