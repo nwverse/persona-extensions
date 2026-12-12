@@ -18,7 +18,7 @@
     },
     "max_chats": {
       "title": "Most chats to read",
-      "description": "The most recently active chats first; more chats is slower and uses more of the model allowance."
+      "description": "The highest-ranked chats within the window (importance then relevance; recent activity only breaks ties); non direct/group entries are skipped. More chats is slower and uses more of the model allowance."
     },
     "max_batches": {
       "title": "Most batches the first time (40 messages each)",
