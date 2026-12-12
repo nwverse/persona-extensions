@@ -112,8 +112,9 @@ func TestHardMergeProtectionAndInheritance(t *testing.T) {
 	defer log.SetOutput(origOut)
 
 	r := &Runner{
-		Route: &model.Route{Medium: []string{"stub"}},
-		Model: &stubModel{fn: func(step, user string) any {
+		Long:  "stub",
+		Short: "stub",
+		M: &stubModel{fn: func(step, user string) any {
 			var in reconcileInput
 			_ = json.Unmarshal([]byte(user), &in)
 			byText := map[string]string{}
@@ -202,7 +203,7 @@ func TestHardOpsRunbookHeuristicExemptAndSamePattern(t *testing.T) {
 
 	s := newState()
 	s.Patterns[p.ID] = p
-	r := &Runner{Route: &model.Route{Medium: []string{"stub"}}, Model: &stubModel{fn: func(string, string) any { return reconcileOutput{} }}}
+	r := &Runner{Long: "stub", Short: "stub", M: &stubModel{fn: func(string, string) any { return reconcileOutput{} }}}
 	if _, err := r.Reconcile(context.Background(), st, s, &Run{Counts: map[string]int{}}, "", "2026-12-12T00:00:00Z"); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}

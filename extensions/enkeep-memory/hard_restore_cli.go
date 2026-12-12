@@ -160,7 +160,7 @@ func hardRestoreExportIDs(fromPath, outPath string, expect int, out io.Writer) e
 		buf.WriteString(id)
 		buf.WriteByte('\n')
 	}
-	if err := writeAtomicBytes(outPath, []byte(buf.String())); err != nil {
+	if err := writeHardRestoreAtomicBytes(outPath, []byte(buf.String())); err != nil {
 		return err
 	}
 	summary := map[string]any{
@@ -204,7 +204,7 @@ func hardRestoreRollback(stateDir, backupPath string, out io.Writer) error {
 		return err
 	}
 	afterSHA := sha256Hex(backupRaw)
-	if err := writeAtomicBytes(stateFile, backupRaw); err != nil {
+	if err := writeHardRestoreAtomicBytes(stateFile, backupRaw); err != nil {
 		return err
 	}
 	summary := hardRestoreSummary{
@@ -348,11 +348,11 @@ func hardRestoreRun(stateDir, idsPath, fromBackupPath, backupPath string, apply 
 			if bp == "" {
 				bp = filepath.Join(stateDir, fmt.Sprintf("overview-state.pre-hard-restore-%s.json", time.Now().UTC().Format("20060102T150405Z")))
 			}
-			if err := writeAtomicBytes(bp, raw); err != nil {
+			if err := writeHardRestoreAtomicBytes(bp, raw); err != nil {
 				return fmt.Errorf("write backup %s: %w", bp, err)
 			}
 			summary.BackupFile = bp
-			if err := writeAtomicBytes(stateFile, newRaw); err != nil {
+			if err := writeHardRestoreAtomicBytes(stateFile, newRaw); err != nil {
 				return fmt.Errorf("write state %s: %w", stateFile, err)
 			}
 		}
@@ -392,7 +392,7 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func writeAtomicBytes(path string, b []byte) error {
+func writeHardRestoreAtomicBytes(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
