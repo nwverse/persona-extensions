@@ -23,6 +23,21 @@ const (
 // newer fingerprint for the same (chat, day).
 const SkipReasonSuperseded = "superseded"
 
+// SkipReasonCurrentEra marks a pending current-era item that the history executor would
+// never consume because current days belong to the online daily lane. The terminal record
+// is intentionally preserved with this distinct reason so an operator can find it and
+// enqueue it again if the horizon or the channel's scope changes.
+const SkipReasonCurrentEra = "current_era_online_lane"
+
+// Automatic queue compaction thresholds. The event log stays append-only between
+// compactions: once it has more than twice as many lines as pending keys plus a fixed
+// baseline, a full rewrite is cheaper than retaining the terminal history. The bound is
+// O(pending) rather than O(all events); it never drops a pending item.
+const (
+	queueCompactBaselineLines = 1024
+	queueCompactPendingFactor = 2
+)
+
 // Era labels stamped on every queued (chat, day) pair. The epoch boundary comes from
 // history_lane.history_horizon via DiscoverConfig; slot adjudication lives in internal/settle
 // (history_era.go) and the active-day and frequency-promotion halves live in internal/curate.
@@ -97,6 +112,9 @@ func chatDayKey(chat, day string) string { return chat + "\x00" + day }
 type queueReplay struct {
 	items map[string]QueueItem // key -> latest enqueued item still pending
 	order []string             // first-seen key order (may repeat across re-enqueue cycles)
+	// lines is the number of JSONL records folded into this replay, including terminal
+	// events and stale order entries. Compaction resets it to len(items).
+	lines int
 	// byChatDay maps chatDayKey(chat, day) to the set of pending QueueKeys for that day,
 	// making same-(chat,day) supersession an O(1) lookup instead of scanning all pending.
 	byChatDay map[string]map[string]struct{}
@@ -137,6 +155,7 @@ func replayQueue(q *Queue) (*queueReplay, error) {
 		if err := json.Unmarshal(raw, &it); err != nil {
 			return err
 		}
+		r.lines++
 		key := QueueKey(it.Chat, it.Day, it.Fingerprint)
 		if it.Chat == "" || it.Day == "" {
 			return nil
@@ -318,6 +337,7 @@ func (t *TypedQueue) EnqueueIfNew(item QueueItem) (bool, error) {
 	r.items[key] = item
 	r.order = append(r.order, key)
 	r.addIndex(key, item)
+	r.lines++
 	t.refreshStatLocked()
 	return true, nil
 }
@@ -361,6 +381,7 @@ func (t *TypedQueue) EnqueueSuperseding(item QueueItem) (bool, int, error) {
 		}
 		delete(r.items, prevKey)
 		r.removeIndex(prevKey, prev)
+		r.lines++
 	}
 	item.Kind = QueueKindEnqueued
 	if item.EnqueuedAt == "" {
@@ -372,6 +393,7 @@ func (t *TypedQueue) EnqueueSuperseding(item QueueItem) (bool, int, error) {
 	r.items[key] = item
 	r.order = append(r.order, key)
 	r.addIndex(key, item)
+	r.lines++
 	t.refreshStatLocked()
 	return true, len(old), nil
 }
@@ -404,9 +426,70 @@ func (t *TypedQueue) appendTerminalLocked(item QueueItem, kind, reason string) e
 		key := QueueKey(item.Chat, item.Day, item.Fingerprint)
 		delete(t.cache.items, key)
 		t.cache.removeIndex(key, item)
+		t.cache.lines++
 	}
 	t.refreshStatLocked()
 	return nil
+}
+
+// SkipPendingEra terminates every pending item with the given era using reason. It is used
+// to remove current-era backlog that the history executor never consumes. Each terminal
+// event is appended (never deleted), so the reason remains searchable and the item can be
+// explicitly enqueued again later. The returned count is the number of items skipped
+// before an append error, if any.
+func (t *TypedQueue) SkipPendingEra(era, reason string) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r, err := t.replayLocked()
+	if err != nil {
+		return 0, err
+	}
+	defer t.refreshStatLocked()
+	targets := make([]QueueItem, 0)
+	for _, it := range r.items {
+		if it.Era == era {
+			targets = append(targets, it)
+		}
+	}
+	sort.Slice(targets, func(i, j int) bool {
+		return QueueKey(targets[i].Chat, targets[i].Day, targets[i].Fingerprint) <
+			QueueKey(targets[j].Chat, targets[j].Day, targets[j].Fingerprint)
+	})
+	at := nowRFC3339Nano()
+	skipped := 0
+	for _, it := range targets {
+		ev := it
+		ev.Kind = QueueKindSkipped
+		ev.Reason = reason
+		ev.EventAt = at
+		if err := t.q.Enqueue(ev); err != nil {
+			return skipped, err
+		}
+		key := QueueKey(it.Chat, it.Day, it.Fingerprint)
+		delete(r.items, key)
+		r.removeIndex(key, it)
+		r.lines++
+		skipped++
+	}
+	return skipped, nil
+}
+
+// CompactIfNeeded rewrites the event log when its line count exceeds the pending-set
+// bound. It reports whether a rewrite ran and how many pending records it kept. Calling it
+// repeatedly is cheap: one cached stat check and, when below the threshold, no rewrite.
+func (t *TypedQueue) CompactIfNeeded() (bool, int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r, err := t.replayLocked()
+	if err != nil {
+		return false, 0, err
+	}
+	limit := queueCompactBaselineLines + queueCompactPendingFactor*len(r.items)
+	if r.lines <= limit {
+		return false, len(r.items), nil
+	}
+	kept, err := t.compactLocked(r)
+	return true, kept, err
 }
 
 // Compact rewrites queue.jsonl as one enqueued record per currently pending key, dropping
@@ -420,12 +503,18 @@ func (t *TypedQueue) Compact() (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return t.compactLocked(r)
+}
+
+// compactLocked implements Compact while t.mu is held and r is the current replay.
+func (t *TypedQueue) compactLocked(r *queueReplay) (int, error) {
 	pending := r.pendingList()
 	lines := make([][]byte, 0, len(pending))
 	next := &queueReplay{
 		items:     map[string]QueueItem{},
 		order:     make([]string, 0, len(pending)),
 		byChatDay: map[string]map[string]struct{}{},
+		lines:     len(pending),
 	}
 	for _, it := range pending {
 		it.Kind = QueueKindEnqueued
