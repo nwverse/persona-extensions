@@ -411,7 +411,7 @@ func TestHardevalStandingTraceKeepsDemotedTombstonedAndGuardrailCoverage(t *test
 		coverA    = "lg-3333333333"
 		coverB    = "lg-4444444444"
 	)
-	addRule := func(id, kind, status, text string) *ledger.LedgerRule {
+	addRule := func(id string, kind ledger.RuleKind, status ledger.RuleStatus, text string) *ledger.LedgerRule {
 		r := &ledger.LedgerRule{ID: id, Kind: kind, Scope: "global", Polarity: ledger.PolarityCheck, Text: text, Status: status, Origin: ledger.OriginUserAuthored, HardReason: ledger.HardUserConfirmed}
 		ls.Rules[id] = r
 		return r
