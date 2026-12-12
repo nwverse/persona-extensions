@@ -82,6 +82,14 @@ func TestOfferEvaluationTargetScope(t *testing.T) {
 	if moved := game.evaluateOffer(nil, target, PriceHistory{}, time.Time{}, "CN", true); !moved.CurrencyMismatch || moved.Monitored || moved.TargetMet {
 		t.Fatalf("unpriced target must still be checked against the current region: %+v", moved)
 	}
+	game.InWishlist = new(false)
+	target.Watched = true
+	if watched := game.evaluateOffer(price, target, PriceHistory{}, time.Time{}, "US", true); !watched.Monitored || !watched.TargetMet {
+		t.Fatalf("local watch did not activate the target: %+v", watched)
+	}
+	if moved := game.evaluateOffer(&storePrice{Currency: "CNY", Final: 100}, target, PriceHistory{}, time.Time{}, "CN", true); !moved.CurrencyMismatch || moved.Monitored || moved.TargetMet {
+		t.Fatalf("local watch must reconfirm a changed currency: %+v", moved)
+	}
 }
 
 func TestOfferEvaluationObservedLows(t *testing.T) {

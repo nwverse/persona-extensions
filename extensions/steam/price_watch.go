@@ -71,7 +71,7 @@ func (d *steamData) localWatches(ctx context.Context, scope, country, language s
 		return reading[wishList]{}
 	}
 	slices.Sort(ids)
-	key := fmt.Sprintf("watch/%s/%s/%s/%v", scope, country, language, ids)
+	key := keyedCacheName("watch", fmt.Sprintf("%s/%s/%s/%v", scope, country, language, ids))
 	refresh = refresh && d.storeBrowse.peek(key, retryDelay) == nil
 	read := d.storeBrowse.read(ctx, key, wishlistTTL, refresh, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
 		items, issue := d.client.browseStore(ctx, ids, country, language, storeDataRequest{BestPurchase: true, Release: true, Assets: true})

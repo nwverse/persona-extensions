@@ -1833,19 +1833,23 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 	st.WatchScope = ""
 	if st.SaleOpen {
 		sections = append(sections, saleBudgetSection(t, &st, storeCurrency(wishCountry), wishTargets, histories, now, wishes, watches))
-	} else if len(items) > 0 {
+	}
+	if watches.Data != nil {
+		st.WatchScope = steamID
+		if d.setup == "" {
+			wl.Title = "Steam " + t.wishlist
+		}
+		sections = append(sections, watchSection(t, watches, &st, wishTargets, histories, d.setup == "" && d.config.AllowsInboxEvents(), now))
+	} else if watches.Issue != "" {
+		wl.Footer = joinText(wl.Footer, t.message(watches.Issue, false))
+	}
+	if !st.SaleOpen && len(items) > 0 {
 		title := t.sale.title + " · " + storeCurrency(wishCountry)
 		if len(sections) > 0 {
 			sections[0].Link = &wire.SectionLink{Title: title, Action: wire.Action{ID: saleToggleAction}}
 		} else {
 			wl.Items = append(wl.Items, button(title, saleToggleAction))
 		}
-	}
-	if watches.Data != nil {
-		st.WatchScope = steamID
-		sections = append(sections, watchSection(t, watches, &st, wishTargets, histories, d.setup == "" && d.config.AllowsInboxEvents(), now))
-	} else if watches.Issue != "" {
-		wl.Footer = joinText(wl.Footer, t.message(watches.Issue, false))
 	}
 	sections = append(sections, wl)
 	if st.WishPage > 0 || st.WishFilter != wishFilterAll {

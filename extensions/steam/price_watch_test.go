@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -46,6 +47,14 @@ func TestLocalWatchActionsAndDSL(t *testing.T) {
 				t.Fatalf("local group: %+v", row)
 			}
 			calls := server.dataHit(storeBrowsePath)
+			var stale pageState
+			requireStoreOK(t, json.Unmarshal([]byte(list.State), &stale))
+			stale.WatchScope = fixtureID2
+			request := nav
+			request.Action, request.State = row.Actions[1].Action.ID, ext.EncodeState(stale)
+			if _, err := steam.action(t.Context(), &ext.UIRequest{UIParams: request}); err == nil {
+				t.Fatal("accepted a watch action from another account")
+			}
 			edit := step(list, row.Actions[0].Action.ID, nil)
 			saved := step(edit, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "4"})
 			check(400)
@@ -59,8 +68,48 @@ func TestLocalWatchActionsAndDSL(t *testing.T) {
 			if findComponentByKey(removed, row.Key) != nil {
 				t.Fatal("watch still listed")
 			}
+			form := step(store, wishlistTargetEditToggleAction, nil)
+			if !viewHasAction(&form, watchSaveAction) {
+				t.Fatal("missing save-and-watch action")
+			}
+			saved = step(form, watchSaveAction, map[string]string{wishlistTargetPriceField: "3.25"})
+			check(325)
+			step(saved, watchRemoveAction, nil)
+			target, found, err := steam.stores.targets.Get(fixtureID, firstApp)
+			if err != nil || !found || target.Watched || target.MaxUnits != 325 {
+				t.Fatal("stopping a watch should retain the saved threshold")
+			}
 		})
 	}
+}
+
+func TestWatchOnlyWithUnavailableWishlist(t *testing.T) {
+	server := newFakeSteam(t, time.Second)
+	now := time.Now().UTC()
+	steam := newInboxTestApp(server, t.TempDir(), func() time.Time { return now }, config{CountryCode: "US", TokenConfig: TokenConfig{InboxEventsEnabled: true}})
+	seedInboxWishlist(t, server, inboxFixtureGame{777, 500, 60, ""})
+	server.reply(wishlistPath, http.StatusForbidden, `{}`)
+	requireStoreOK(t, steam.setPriceWatch(fixtureID, 777, "USD", true))
+	things, changed := scanTestInbox(t, steam, &english)
+	if !changed || len(things) != 1 || things[0].URL != storeLink(777) {
+		t.Fatalf("missing watch-only discount: %+v", things)
+	}
+	raw, _ := json.Marshal(things)
+	assertHidden(t, string(raw), english.inboxTarget, english.inboxNewLow)
+	calls := server.dataHit(storeBrowsePath)
+	if _, changed := scanTestInbox(t, steam, &english); changed || server.dataHit(storeBrowsePath) != calls {
+		t.Fatal("immediate repeat scan bypassed throttling or deduplication")
+	}
+	now = now.Add(wishlistTTL)
+	seedInboxWishlist(t, server, inboxFixtureGame{777, 300, 75, ""})
+	server.reply(wishlistPath, http.StatusForbidden, `{}`)
+	things, changed = scanTestInbox(t, steam, &english)
+	if !changed || server.dataHit(storeBrowsePath) != calls+1 {
+		t.Fatal("expired watch was not refreshed")
+	}
+	raw, _ = json.Marshal(things)
+	contains(t, string(raw), english.inboxNewLow)
+	assertHidden(t, string(raw), english.inboxTarget)
 }
 
 func TestLocalWatchInboxAndCleanup(t *testing.T) {
