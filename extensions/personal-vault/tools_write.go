@@ -18,8 +18,7 @@ import (
 
 var draftKeyMaterial = regexp.MustCompile(`(?i)(^|[^a-z])(pass[ _-]?phrase|(api|access|private|secret|vault)[ _-]?key|(access|refresh)[ _-]?token)([^a-z]|$)|密钥|私钥|令牌`)
 
-func (app *vaultApp) prepareDraft(raw wire.MCPToolArguments) (any, error) {
-	open, _ := app.snapshot()
+func (open openResult) prepareDraft(raw wire.MCPToolArguments) (any, error) {
 	if open.status != vaultReady || open.service == nil {
 		return nil, unavailable()
 	}
@@ -80,11 +79,14 @@ func (app *vaultApp) describeDraft(_ context.Context, raw json.RawMessage) (any,
 	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil {
 		return nil, draftError(vault.ErrInvalid)
 	}
+	open, locale, err := app.toolSnapshot()
+	if err != nil {
+		return nil, err
+	}
 	args, err := commitTarget(params.Contribution, params.Args)
 	if err != nil {
 		return nil, err
 	}
-	open, locale := app.snapshot()
 	if open.status != vaultReady || open.service == nil {
 		return nil, unavailable()
 	}
@@ -111,11 +113,14 @@ func (app *vaultApp) commitDraft(_ context.Context, raw json.RawMessage) (any, e
 	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil || strings.TrimSpace(string(params.RequestID)) == "" || utf8.RuneCountInString(string(params.RequestID)) > 64 {
 		return nil, &ext.Error{Code: "invalid_params", Message: "仅接受宿主批准并附带 request_id 的写入请求。"}
 	}
+	open, _, err := app.toolSnapshot()
+	if err != nil {
+		return nil, err
+	}
 	args, err := commitTarget(params.Contribution, params.Args)
 	if err != nil {
 		return nil, err
 	}
-	open, _ := app.snapshot()
 	if open.status != vaultReady || open.service == nil {
 		return nil, unavailable()
 	}

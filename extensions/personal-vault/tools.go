@@ -6,7 +6,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -28,14 +27,30 @@ func (args toolArgs) text(key string) string {
 	return value
 }
 
+func (app *vaultApp) toolSnapshot() (openResult, string, error) {
+	open, locale := app.snapshot()
+	if open.status == vaultLockedPassphrase {
+		return openResult{}, "", &ext.Error{
+			Code:    "not_ready",
+			Data:    json.RawMessage(`{"reason":"locked"}`),
+			Message: "资料库已启用主密码且当前已锁定。请本人在主导航「个人资料库」页面输入主密码解锁后再试，切勿在聊天中发送主密码。",
+		}
+	}
+	return open, locale, nil
+}
+
 func (app *vaultApp) callTool(_ context.Context, raw json.RawMessage) (any, error) {
 	var params wire.MCPToolCallParams
 	if jsonv2.Unmarshal(raw, &params, jsonv2.RejectUnknownMembers(true)) != nil || params.Contribution == "" {
 		return nil, invalidLookup()
 	}
+	open, _, err := app.toolSnapshot()
+	if err != nil {
+		return nil, err
+	}
 	switch params.Contribution {
 	case "personalvault_prepare_draft":
-		return app.prepareDraft(params.Args)
+		return open.prepareDraft(params.Args)
 	case "personalvault_commit_draft":
 		return nil, ext.Unsupported("提交草稿必须先由宿主发起手机审批。")
 	case "personalvault_lookup":
@@ -49,7 +64,6 @@ func (app *vaultApp) callTool(_ context.Context, raw json.RawMessage) (any, erro
 	if len(args) == 1 && string(args["catalog"]) == "true" {
 		return wire.MCPToolCallResult{Text: lookupCatalog()}, nil
 	}
-	open, _ := app.snapshot()
 	if open.status != vaultReady || open.service == nil {
 		return nil, unavailable()
 	}
@@ -58,7 +72,7 @@ func (app *vaultApp) callTool(_ context.Context, raw json.RawMessage) (any, erro
 		if len(args) != 1 || json.Unmarshal(window, &days) != nil || days < 1 || days > 365 {
 			return nil, &ext.Error{Code: "invalid_params", Message: "请单独提供 expiring_within_days，取值为 1 至 365 的整数。"}
 		}
-		alerts, err := open.service.ExpiryAlerts(time.Now(), days)
+		alerts, err := open.service.ExpiryAlerts(app.currentTime(), days)
 		if err != nil {
 			return nil, unavailable()
 		}

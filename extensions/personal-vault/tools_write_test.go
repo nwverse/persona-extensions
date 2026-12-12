@@ -382,7 +382,7 @@ func TestDraftRequiresHostRequestID(test *testing.T) {
 	app := newVaultApp()
 	dir := test.TempDir()
 	app.configure(dir, testVaultKey, "en")
-	result, err := app.prepareDraft(wire.MCPToolArguments(createArgs))
+	result, err := app.callTool(test.Context(), json.RawMessage(`{"contribution":"personalvault_prepare_draft","args":`+createArgs+`}`))
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -435,6 +435,37 @@ func TestDraftFailsClosed(test *testing.T) {
 	}
 	check(host)
 	check(lookupHost(test, dir, testVaultKey))
+}
+
+func assertLockedDrafts(test *testing.T, host *exttest.Host, pending string) {
+	test.Helper()
+	assertToolLocked(test, host, "call", prepareTool, createArgs)
+	for _, method := range []string{"call", "describe", "do"} {
+		assertToolLocked(test, host, method, commitTool, pending)
+	}
+}
+
+func TestDraftIdleLockBeforeCommit(test *testing.T) {
+	app := newVaultApp()
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	app.now = func() time.Time { return now }
+	page := startVaultHostWithApp(test, app, "zh-Hans", testVaultKey, nil)
+	args, _ := prepare(test, page.host, createArgs, 0)
+	draftRPC(test, page.host, "describe", commitTool, args, "", "")
+	draftRPC(test, page.host, "do", commitTool, args, "mt_initial", "")
+	page.render()
+	page.act("nav:security", nil)
+	page.act("enable_passphrase", map[string]string{
+		"new_passphrase": "test-idle-passphrase", "confirm_passphrase": "test-idle-passphrase", "ack_rotate": "true",
+	})
+	pending, _ := prepare(test, page.host, createArgs, 2)
+	draftRPC(test, page.host, "describe", commitTool, pending, "", "")
+	before := ciphertext(test, page.dataDir)
+	now = now.Add(15 * time.Minute)
+	assertToolLocked(test, page.host, "do", commitTool, pending)
+	if !app.wasAutoLocked() || !bytes.Equal(before, ciphertext(test, page.dataDir)) {
+		test.Fatal("commit failed to enforce idle locking before writing")
+	}
 }
 
 type lostAckStore struct {

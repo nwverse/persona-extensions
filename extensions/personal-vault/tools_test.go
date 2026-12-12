@@ -481,6 +481,117 @@ func TestLookupCatalogHasOnlyStaticDefinitions(test *testing.T) {
 	}
 }
 
+func assertToolLocked(test *testing.T, host *exttest.Host, method, name, args string) {
+	test.Helper()
+	params := map[string]any{"contribution": name, "args": json.RawMessage(args)}
+	if method == "do" {
+		params["request_id"] = "mt_locked"
+	}
+	var result json.RawMessage
+	var refusal *ext.Error
+	err := host.Call("mcp_tools."+method, params, &result)
+	if !errors.As(err, &refusal) || refusal.Code != "not_ready" || string(refusal.Data) != `{"reason":"locked"}` || result != nil {
+		test.Fatalf("%s %s: expected only a locked refusal, got %v", method, name, err)
+	}
+	assertRedacted(test, refusal.Message)
+	for _, part := range []string{"已锁定", "主导航「个人资料库」", "输入主密码解锁"} {
+		if !strings.Contains(refusal.Message, part) {
+			test.Fatalf("missing unlock guidance: %q", refusal.Message)
+		}
+	}
+}
+
+func TestToolPassphraseLifecycle(test *testing.T) {
+	const (
+		passphrase = "test-only-vault-passphrase"
+		create     = `{"template_id":"custom","title":"Travel","fields":{"category":"Trips","label_1":"Guest","value_1":"Synthetic Person"}}`
+		expiry     = `{"expiring_within_days":30}`
+	)
+	dir := test.TempDir()
+	var public, private, number, pending string
+	var sealed []byte
+	checkLocked := func(test *testing.T, host *exttest.Host) {
+		test.Helper()
+		for _, args := range []string{`{"catalog":true}`, `{"query":"Travel"}`, expiry, public, private, number, `{"profile_id":"work","recipe":"delivery_full"}`} {
+			assertToolLocked(test, host, "call", "personalvault_lookup", args)
+		}
+		assertLockedDrafts(test, host, pending)
+		if !bytes.Equal(sealed, ciphertext(test, dir)) {
+			test.Fatal("locked tools modified the vault")
+		}
+	}
+	checkReads := func(test *testing.T, host *exttest.Host) {
+		test.Helper()
+		if lookupCall(test, host, public, "") != "Trips" {
+			test.Fatal("missing L1 category")
+		}
+		masked := lookupCall(test, host, private, "")
+		assertRedacted(test, masked)
+		if !strings.Contains(masked, "L2") {
+			test.Fatal("missing L2 summary")
+		}
+		alerts := lookupCall(test, host, expiry, "")
+		if !strings.Contains(alerts, `"doc_type":"Passport"`) || !strings.Contains(alerts, `"status":"expiring_soon"`) || strings.Contains(alerts, "doc_number") || strings.Contains(alerts, "8765") {
+			test.Fatal("missing or unsafe expiry alert")
+		}
+		lookupCall(test, host, number, "forbidden")
+	}
+	test.Run("passwordless creation and manual lock", func(test *testing.T) {
+		host := lookupHost(test, dir, testVaultKey)
+		args, id := prepare(test, host, create, 0)
+		draftRPC(test, host, "describe", commitTool, args, "", "")
+		draftRPC(test, host, "do", commitTool, args, "mt_create", "")
+		public = fmt.Sprintf(`{"record_id":%q,"fields":["category"]}`, id)
+		private = fmt.Sprintf(`{"record_id":%q,"fields":["value_1"]}`, id)
+		page := &uiHarness{t: test, host: host, locale: "zh-Hans", viewer: testDeviceID}
+		page.render()
+		page.act("nav:record_new:document", nil)
+		_, detail := page.act("save_record", map[string]string{
+			"subject_id": "subj_self", "title": "Travel ID", "f_doc_type": "Passport", "f_doc_number": "DOC-8765",
+			"f_expiry_date": time.Now().AddDate(0, 0, 10).Format(time.DateOnly),
+		})
+		var state pageState
+		if err := json.Unmarshal([]byte(detail.State), &state); err != nil || state.ID == "" {
+			test.Fatal("document did not open after saving")
+		}
+		number = fmt.Sprintf(`{"record_id":%q,"fields":["doc_number"]}`, state.ID)
+		checkReads(test, host)
+		page.act("back:home", nil)
+		page.act("nav:security", nil)
+		_, enabled := page.act("enable_passphrase", map[string]string{
+			"new_passphrase": passphrase, "confirm_passphrase": passphrase, "ack_rotate": "true",
+		})
+		assertValidView(test, enabled, passphrase)
+		pending, _ = prepare(test, host, createArgs, 3)
+		draftRPC(test, host, "describe", commitTool, pending, "", "")
+		sealed = ciphertext(test, dir)
+		page.act("lock_now", nil)
+		checkLocked(test, host)
+		page.act("unlock", map[string]string{"passphrase": passphrase})
+		draftRPC(test, host, "do", commitTool, pending, "mt_stale", "invalid_params")
+		checkReads(test, host)
+	})
+	if test.Failed() {
+		return
+	}
+	test.Run("restart with old key and unlock on page", func(test *testing.T) {
+		host := lookupHost(test, dir, testVaultKey)
+		checkLocked(test, host)
+		page := &uiHarness{t: test, host: host, locale: "zh-Hans", viewer: testDeviceID}
+		if findAction(page.render(), "unlock") == nil {
+			test.Fatal("missing owner unlock action")
+		}
+		page.act("unlock", map[string]string{"passphrase": "wrong-passphrase"})
+		checkLocked(test, host)
+		_, home := page.act("unlock", map[string]string{"passphrase": passphrase})
+		assertValidView(test, home, passphrase, "DOC-8765", "Synthetic Person")
+		checkReads(test, host)
+		if !bytes.Equal(sealed, ciphertext(test, dir)) {
+			test.Fatal("restarting or unlocking changed the vault")
+		}
+	})
+}
+
 func TestAssistantLookupSkill(test *testing.T) {
 	var spec wire.Manifest
 	if err := json.Unmarshal(manifest, &spec); err != nil {

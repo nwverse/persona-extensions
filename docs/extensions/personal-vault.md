@@ -16,7 +16,7 @@ In passwordless mode, a missing, malformed or wrong key leaves an existing vault
 
 After saving your first record, you can enable a master passphrase in **Personal Vault**. Use a unique passphrase of at least eight characters. Argon2id derives a wrapping key from the passphrase and a random salt. Enabling or changing the passphrase, or returning to passwordless mode, generates a fresh data encryption key (DEK), re-encrypts the entire vault and advances its version. **The old `vault_key` cannot unlock a passphrase-protected vault.**
 
-The vault locks again after inactivity or a process restart. Unlock it on the **Personal Vault** page, never in chat. While locked, the assistant cannot look up records or expiry alerts, stage drafts, request approval or commit changes. Unlocking does not authorize a pending write.
+The vault locks again after 15 minutes of inactivity or a process restart. You can also lock it immediately. Unlock it on the **Personal Vault** page, never in chat. While locked, the assistant cannot look up records or expiry alerts, stage drafts, request approval or commit changes. Locking discards pending drafts. Review the record before requesting a fresh draft and approval.
 
 Keep an encrypted backup of `vault.pv` and store its credential separately. Verify the backup with the key or passphrase in use **when that copy was made**. Changing the live passphrase does not update older backups. Restore a verified copy to a fresh data directory before replacing any working data. The local recovery routines can also re-encrypt a verified backup under a new passphrase or a new passwordless key. There is no reset that recovers a file without its original credential.
 
