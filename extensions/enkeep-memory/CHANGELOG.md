@@ -1,5 +1,9 @@
 # enkeep-memory changelog
 
+## 0.7.41
+
+- Publish the already-merged dual-lane overview principle v2 shadow switch (`overview_principle_v2`: `off` default / `shadow`) together with its manifest setting. The 0.7.40 catalog manifest predates that configuration addition, so the immutable 0.7.40 package is unchanged and this patch bump carries the current source manifest; default `off` behavior stays byte-for-byte identical to 0.7.40.
+
 ## 0.7.40
 
 - **Follow applicability corrections across carrier and curated-entry transitions.**
