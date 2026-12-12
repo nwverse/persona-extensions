@@ -72,11 +72,11 @@ type OfferEvaluation struct {
 
 func (summary GameSummary) evaluateOffer(price *storePrice, target *WishlistTarget, history PriceHistory, asOf time.Time, country string, inboxEnabled bool) OfferEvaluation {
 	offer := OfferEvaluation{Price: price, Currency: wishlistTargetCurrency(price, country)}
-	if target != nil && target.AppID == summary.AppID {
+	if target != nil && target.MaxUnits > 0 && target.AppID == summary.AppID {
 		offer.Target = target
 		offer.TargetMet = target.metBy(price)
 		offer.CurrencyMismatch = offer.Currency != target.Currency
-		offer.Monitored = !offer.CurrencyMismatch && inboxEnabled && summary.InWishlist != nil && *summary.InWishlist
+		offer.Monitored = !offer.CurrencyMismatch && inboxEnabled && (target.Watched || summary.InWishlist != nil && *summary.InWishlist)
 	}
 	if history.ObservedLowestAt.IsZero() || offer.Currency != history.Latest.Currency {
 		return offer

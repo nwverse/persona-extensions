@@ -57,6 +57,10 @@ func (c steamClient) wishlist(ctx context.Context, id, country, language string)
 	}
 
 	store, issue := c.browseStore(ctx, ids, country, language, storeDataRequest{BestPurchase: true, Release: true, Assets: true})
+	return list, c.fillWishlist(list, store, country, issue)
+}
+
+func (c steamClient) fillWishlist(list *wishList, store map[uint32]storeBrowseItem, country string, issue problem) problem {
 	list.Store = make(map[uint32]storeBrowseItem, len(store))
 	for i := range list.Items {
 		item := &list.Items[i]
@@ -101,7 +105,7 @@ func (c steamClient) wishlist(ctx context.Context, id, country, language string)
 			list.Discounted++
 		}
 	}
-	return list, issue
+	return issue
 }
 
 // Reuse prior names and quotes only for missing fields in the current wishlist.

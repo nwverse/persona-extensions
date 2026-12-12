@@ -85,6 +85,8 @@ type pageState struct {
 	LibraryPage        int         `json:"library_page,omitempty"`
 	WishFilter         string      `json:"wishlist_filter,omitempty"`
 	WishPage           int         `json:"wishlist_page,omitempty"`
+	WatchPage          int         `json:"watch_page,omitempty"`
+	WatchScope         string      `json:"watch_scope,omitempty"`
 	AppID              uint32      `json:"appid,omitempty"`
 	From               string      `json:"from,omitempty"`
 	News               bool        `json:"news,omitempty"`
@@ -124,6 +126,7 @@ func (st *pageState) clearSubViews() {
 	st.StoreAboutFull = false
 	st.EditBacklog = false
 	st.EditTarget = false
+	st.WatchScope = ""
 	st.News = false
 	st.SetupGuide = false
 	st.Storage = false
@@ -235,6 +238,7 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if len(r.State) > 2048 || r.DecodeState(&st) != nil ||
 		st.RecentPage < 0 || st.RecentPage > maxGames/pageSize ||
 		st.LibraryPage < 0 || st.LibraryPage > maxGames/pageSize ||
+		st.WatchPage < 0 || st.WatchPage > maxWishlistTargetsPerAccount/pageSize ||
 		st.WishPage < 0 || st.WishPage > maxWishlistItems/pageSize {
 		return pageState{}, invalid(t.invalidPage)
 	}
@@ -804,6 +808,12 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WishPage++
 	case "wishlist-previous":
 		st.WishPage--
+	case "watch-next":
+		st.WatchPage++
+	case "watch-previous":
+		st.WatchPage--
+	case watchAddAction, watchRemoveAction, watchSaveAction:
+		return a.storeTargetAction(ctx, r, t, st)
 	case "backlog-save", "backlog-clear":
 		return a.backlogAction(ctx, r, t, st)
 	case achievementPinAction, achievementUnpinAction:
@@ -814,7 +824,29 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		}
 		return a.wishlistTargetAction(ctx, r, t, st)
 	default:
-		if friendID, ok := strings.CutPrefix(r.Action, friendCoopPrefix); ok {
+		if strings.HasPrefix(r.Action, watchRemovePrefix) || strings.HasPrefix(r.Action, watchEditPrefix) {
+			id, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(r.Action, watchRemovePrefix), watchEditPrefix), 10, 32)
+			if err != nil || id == 0 || st.Tab != tabWishlist {
+				return nil, invalid(t.invalidAction)
+			}
+			scope := publicTargetScope
+			if a.setup == "" {
+				var issue problem
+				scope, issue = a.confirmedAccountID(ctx, true)
+				if issue != "" {
+					return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
+				}
+			}
+			if st.WatchScope != scope {
+				return nil, invalid(t.wishTarget.accountChanged)
+			}
+			if strings.HasPrefix(r.Action, watchEditPrefix) {
+				return pushPage(pageState{From: storeSection, AppID: uint32(id), EditTarget: true}), nil
+			}
+			if err := a.setPriceWatch(scope, uint32(id), "", false); err != nil {
+				return nil, &ext.Error{Code: string(problemWishlistTargetStore), Message: t.message(problemWishlistTargetStore, false)}
+			}
+		} else if friendID, ok := strings.CutPrefix(r.Action, friendCoopPrefix); ok {
 			if !validSteamID(friendID) || !a.steamData.config.FriendsRadarEnabled || !a.steamData.hasKey() {
 				return nil, invalid(t.invalidAction)
 			}
@@ -1012,6 +1044,9 @@ func (a *app) workspacePage(ctx context.Context, d *steamData, t *text, st pageS
 	if d.setup == problemSetup {
 		if st.Tab == tabStore {
 			return a.publicStoreHomeView(ctx, d, t, st, refresh)
+		}
+		if st.Tab == tabWishlist {
+			return a.wishlistTab(ctx, d, t, st, refresh, true)
 		}
 		return &wire.View{Title: "Steam", Sections: []wire.Section{compactConnectSection(t, st.Tab)}}
 	}
@@ -1737,18 +1772,34 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 		}
 	}
 
-	wishes, wishCountry := d.wishlistWithCountry(ctx, p, t.storeLanguage, refresh)
-	var wishTargets map[uint32]WishlistTarget
-	var histories map[uint32]PriceHistory
+	var wishes reading[wishList]
+	steamID, wishCountry := publicTargetScope, d.publicStoreCountry()
+	if d.setup == "" {
+		steamID, _ = d.wishlistID(p)
+		wishes, wishCountry = d.wishlistWithCountry(ctx, p, t.storeLanguage, refresh)
+	}
+	var watches reading[wishList]
+	if d.setup == problemSetup || d.canObserve(steamID, p) {
+		watches = d.localWatches(ctx, steamID, wishCountry, t.storeLanguage, p, wishes, refresh)
+	}
+	var items []wishItem
 	if wishes.Data != nil {
-		if steamID, issue := d.wishlistID(p); issue == "" {
-			wishTargets, _ = d.effectiveWishlistTargetsForView(steamID, wishCountry, wishes.Data.Items)
-			histories = d.wishlistPriceHistories(steamID, wishCountry, wishes.Data.Items)
+		items = wishes.Data.Items
+	}
+	if watches.Data != nil {
+		items = slices.Concat(items, watches.Data.Items)
+		if validSteamID(steamID) && !watches.Stale && !watches.At.IsZero() {
+			_ = d.stores.prices.Observe(steamID, wishCountry, watches.At, wishlistQuotes(watches.Data))
 		}
 	}
+	wishTargets, _ := d.effectiveWishlistTargetsForView(steamID, wishCountry, items)
+	histories := d.wishlistPriceHistories(steamID, wishCountry, items)
 
 	now := d.wishlistNow()
 	wl, visibleIDs := wishlistTabListSection(t, wishes, &st, wishTargets, histories, now)
+	if d.setup == problemSetup {
+		wl = compactConnectSection(t, tabWishlist)
+	}
 	wl.Link = &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}}
 
 	var sections []wire.Section
@@ -1758,6 +1809,13 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 			sections = append(sections, *radar)
 			artworkIDs = append(artworkIDs, ids...)
 		}
+	}
+	st.WatchScope = ""
+	if watches.Data != nil {
+		st.WatchScope = steamID
+		sections = append(sections, watchSection(t, watches, &st, wishTargets, histories, d.setup == "" && d.config.AllowsInboxEvents(), now))
+	} else if watches.Issue != "" {
+		wl.Footer = joinText(wl.Footer, t.message(watches.Issue, false))
 	}
 	sections = append(sections, wl)
 	if st.WishPage > 0 || st.WishFilter != wishFilterAll {

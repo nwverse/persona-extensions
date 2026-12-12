@@ -424,6 +424,7 @@ type backlogText struct {
 }
 
 type wishlistTargetText struct {
+	watchList, watchAdd, watchSave, watchRemove, watchOnly, watchOff  string
 	detailTitle, marketOverview, currentPrice, observedLow, noHistory string
 	regionCurrency, viewInStore, comingSoon, unreleasedHint, unpriced string
 	wasPriceDiscount, sectionTitle, description, legacyHint           string
@@ -879,6 +880,8 @@ var english = text{
 		remainingFmt:   "%d left",
 	},
 	wishTarget: wishlistTargetText{
+		watchList: "Local price watchlist", watchAdd: "Watch price locally", watchSave: "Save and watch locally", watchRemove: "Stop watching",
+		watchOnly: "Tracking prices and discounts", watchOff: "Local prices refresh here. Background alerts are off.",
 		detailTitle:      "Wishlist game",
 		marketOverview:   "Price & store info",
 		currentPrice:     "Current price",
@@ -907,7 +910,7 @@ var english = text{
 		savedDevice:      "Saved only on this device. No Steam account is connected for background alerts.",
 		savedOnly:        "Saved only. This game is not on the wishlist checked by Steam Inbox.",
 		unverified:       "Paused · Your target is saved, but the wishlist could not be verified.",
-		monitoring:       "Monitoring · Steam Inbox checks this saved target when it scans your wishlist.",
+		monitoring:       "Monitoring · Steam Inbox checks this target during price updates.",
 		paused:           "Paused · Your target is saved. Turn on Steam Inbox events to monitor it.",
 		rowHint:          "Target ≤ %s",
 		metBadge:         "Target met",
@@ -1749,6 +1752,8 @@ var chinese = text{
 		remainingFmt:   "还差 %d 项",
 	},
 	wishTarget: wishlistTargetText{
+		watchList: "本地价格关注清单", watchAdd: "加入本地价格关注", watchSave: "保存并加入本地关注", watchRemove: "移出本地关注",
+		watchOnly: "跟踪价格与折扣变化", watchOff: "在此刷新价格，后台提醒未开启。",
 		detailTitle:      "愿望单游戏详情",
 		marketOverview:   "价格与商店行情",
 		currentPrice:     "当前售价",
@@ -1777,7 +1782,7 @@ var chinese = text{
 		savedDevice:      "已保存，未监控。目标价仅保存在本机，尚未连接 Steam 账号。",
 		savedOnly:        "已保存，未监控。这款游戏不在收件箱检查的愿望单中。",
 		unverified:       "已暂停 · 目标价已保存，暂时无法确认愿望单状态。",
-		monitoring:       "监控中 · 目标价已保存，Steam 收件箱扫描愿望单时会检查是否达标。",
+		monitoring:       "监控中 · Steam 收件箱更新价格时会检查是否达标。",
 		paused:           "已暂停 · 目标价已保存，开启 Steam 收件箱事件后才会监控。",
 		rowHint:          "目标价 ≤ %s",
 		metBadge:         "已达目标价",
