@@ -43,7 +43,7 @@ func TestManifestAndTranslations(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	const release = "0.3.37"
+	const release = "0.3.38"
 	if m.Version != release || version != release {
 		t.Fatalf("manifest version = %q, runtime version = %q, want %q", m.Version, version, release)
 	}
@@ -696,8 +696,12 @@ func TestDeclarativeViews(t *testing.T) {
 	fromLibrary := act(t, h, nav, libView, libraryRows[1].Action.ID, nil)
 	fromRecent := act(t, h, nav, v, v.Sections[2].Items[0].Tiles[0].Action.ID, nil)
 	for idx, detail := range []wire.View{fromLibrary, fromRecent} {
-		if len(detail.Sections) != 4 || detail.Sections[0].Items[0].Type != wire.ComponentImage || detail.Sections[0].Items[0].Src == nil {
-			t.Fatalf("game detail[%d] is missing the top hero artwork or sections (got %d)", idx, len(detail.Sections))
+		side := findSectionByKey(detail, "game-side-info")
+		if detail.Layout != wire.LayoutSplit || len(detail.Sections) != 5 ||
+			detail.Sections[0].Items[0].Type != wire.ComponentHeader ||
+			side == nil || side.Pane != wire.PaneSide || len(side.Items) == 0 ||
+			side.Items[0].Type != wire.ComponentImage || side.Items[0].Src == nil {
+			t.Fatalf("game detail[%d] missing split layout, header, or compact side cover (got %d sections)", idx, len(detail.Sections))
 		}
 		raw, _ := json.Marshal(detail)
 		contains(t, string(raw), "Synthetic Adventure", "2 of 3 unlocked", storeLink(firstApp))

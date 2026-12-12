@@ -297,9 +297,14 @@ func TestTargetCurrencyChangeRequiresFreshAmount(t *testing.T) {
 				t.Fatalf("old target changed without confirmation: %+v, %v", target, err)
 			}
 			saved := act(t, gb, nav, current, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "4"})
+			assertNoFields(t, saved)
 			raw, err = json.Marshal(saved)
 			requireStoreOK(t, err)
-			contains(t, string(raw), english.wishTarget.metBannerTitle, `"value":"4.00"`, "Paused")
+			contains(t, string(raw), english.wishTarget.metBannerTitle, "£4.00", "Paused")
+			editing := act(t, gb, nav, saved, wishlistTargetEditToggleAction, nil)
+			editRaw, err := json.Marshal(editing)
+			requireStoreOK(t, err)
+			contains(t, string(editRaw), `"value":"4.00"`)
 			if target, ok, err := store.Get(fixtureID, firstApp); err != nil || !ok || target.Currency != "GBP" || target.MaxUnits != 400 {
 				t.Fatalf("new target not confirmed: %+v, %v", target, err)
 			}
@@ -332,38 +337,52 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 		t.Fatalf("wishlist rows should be clickable with wish-game-<appid>, got %+v", wishRows)
 	}
 
-	// Open wishlist game detail page for firstApp.
+	// Open wishlist game detail page for firstApp (target form collapsed by default).
 	detail := act(t, h, nav, wishTab, wishRows[0].Action.ID, nil)
+	assertNoFields(t, detail)
 	raw, err := json.Marshal(detail)
 	requireStoreOK(t, err)
 	contains(t, string(raw),
 		"Wishlist Alpha", "¥ 99.00", "原价 ¥165.00 · 优惠 40%",
 		"¥79.00", "CN · CNY", storeLink(firstApp), communityLink(firstApp),
+		wishlistTargetEditToggleAction,
+	)
+	assertHidden(t, string(raw), wishlistTargetClearAction)
+
+	// Expand target editor form.
+	editing := act(t, h, nav, detail, wishlistTargetEditToggleAction, nil)
+	editRaw, err := json.Marshal(editing)
+	requireStoreOK(t, err)
+	contains(t, string(editRaw),
 		"目标提醒价格（CNY）", `"kind":"number"`, `"name":"target_price"`,
 		`"id":"wishlist-target-save","submit":true`,
 	)
-	assertHidden(t, string(raw), wishlistTargetClearAction)
+	assertHidden(t, string(editRaw), wishlistTargetClearAction)
 
 	// Invalid price inputs are rejected with a friendly error.
 	for _, bad := range []string{"", "0", "-5", "19.999", "abc", "99999999999"} {
 		badReq := nav
-		badReq.Action, badReq.State, badReq.Values = wishlistTargetSaveAction, detail.State, map[string]string{wishlistTargetPriceField: bad}
+		badReq.Action, badReq.State, badReq.Values = wishlistTargetSaveAction, editing.State, map[string]string{wishlistTargetPriceField: bad}
 		var e *ext.Error
 		if err := h.Call("ui.action", badReq, nil); !errors.As(err, &e) || e.Code != "invalid" {
 			t.Errorf("invalid target_price %q was accepted: %v", bad, err)
 		}
 	}
 
-	// Save a target price that is NOT yet met (¥80.00 < ¥99.00).
+	// Save a target price that is NOT yet met (¥80.00 < ¥99.00) -> collapses back cleanly.
 	saveReq := nav
-	saveReq.Action, saveReq.State, saveReq.Values = wishlistTargetSaveAction, detail.State, map[string]string{wishlistTargetPriceField: "80"}
+	saveReq.Action, saveReq.State, saveReq.Values = wishlistTargetSaveAction, editing.State, map[string]string{wishlistTargetPriceField: "80"}
 	var saveRes wire.ActionResult
 	requireStoreOK(t, h.Call("ui.action", saveReq, &saveRes))
 	requireStoreOK(t, wire.CheckView(saveRes.View))
 	contains(t, saveRes.Toast, "¥80.00")
 	detail = *saveRes.View
+	assertNoFields(t, detail)
 	raw, _ = json.Marshal(detail)
-	contains(t, string(raw), `"value":"80.00"`, `"id":"wishlist-target-clear"`)
+	contains(t, string(raw), "¥80.00")
+	editing = act(t, h, nav, detail, wishlistTargetEditToggleAction, nil)
+	editRaw, _ = json.Marshal(editing)
+	contains(t, string(editRaw), `"value":"80.00"`, `"id":"wishlist-target-clear"`)
 
 	// Verify back to wishlist tab shows target hint without losing discount badge and retains wide thumbnail.
 	wishTab = act(t, h, nav, detail, "back", nil)
@@ -376,8 +395,12 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	// Save a target price that IS met (¥100.50 >= ¥99.00).
 	detail = act(t, h, nav, wishTab, row0.Action.ID, nil)
 	detail = act(t, h, nav, detail, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "100.5"})
+	assertNoFields(t, detail)
 	raw, _ = json.Marshal(detail)
-	contains(t, string(raw), "已达到目标价", "已达目标价", `"value":"100.50"`)
+	contains(t, string(raw), "已达到目标价", "已达目标价", "¥100.50")
+	editingMet := act(t, h, nav, detail, wishlistTargetEditToggleAction, nil)
+	editMetRaw, _ := json.Marshal(editingMet)
+	contains(t, string(editMetRaw), `"value":"100.50"`)
 
 	wishTab = act(t, h, nav, detail, "back", nil)
 	row0 = componentRows(wishTab.Sections[len(wishTab.Sections)-1])[0]
@@ -411,9 +434,13 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 
 	// Upcoming unpriced game allows presetting a target price using the region's currency (CN -> CNY).
 	upcomingDetail := act(t, h, nav, overview, "wish-game-"+appIDText(thirdApp), nil)
+	assertNoFields(t, upcomingDetail)
 	raw, _ = json.Marshal(upcomingDetail)
-	contains(t, string(raw), "Wishlist Upcoming", "即将推出", "暂无历史记录", "CN · CNY", "目标提醒价格（CNY）")
-	upcomingDetail = act(t, h, nav, upcomingDetail, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "128.00"})
+	contains(t, string(raw), "Wishlist Upcoming", "即将推出", "暂无历史记录", "CN · CNY")
+	upcomingEditing := act(t, h, nav, upcomingDetail, wishlistTargetEditToggleAction, nil)
+	raw, _ = json.Marshal(upcomingEditing)
+	contains(t, string(raw), "目标提醒价格（CNY）")
+	upcomingDetail = act(t, h, nav, upcomingEditing, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "128.00"})
 	got, ok, err := NewWishlistTargetStore(dir).Get(fixtureID, thirdApp)
 	if err != nil || !ok || got.Currency != "CNY" || got.MaxUnits != 12800 {
 		t.Fatalf("upcoming target was not saved with regional currency: %+v, ok=%t, err=%v", got, ok, err)
@@ -421,6 +448,10 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	gb := startTestHost(t, f, fixtureID, "GB", dir)
 	unpriced := act(t, gb, nav, viewAnswer(t, gb, nav), "wish-game-"+appIDText(thirdApp), nil)
 	raw, _ = json.Marshal(unpriced)
+	contains(t, string(raw), "CNY", "需重新确认")
+	assertHidden(t, string(raw), `"value":"128.00"`)
+	unpricedEdit := act(t, gb, nav, unpriced, wishlistTargetEditToggleAction, nil)
+	raw, _ = json.Marshal(unpricedEdit)
 	contains(t, string(raw), "目标提醒价格（GBP）", "CNY", "需重新确认")
 	assertHidden(t, string(raw), `"value":"128.00"`)
 }
@@ -495,23 +526,29 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 	}
 	contains(t, wishRows[0].Subtitle, "JPY 1500.00")
 
-	// Open wishlist detail for priced game in auto-resolved JP region.
+	// Open wishlist detail for priced game in auto-resolved JP region (split layout with compact side cover).
 	detail := act(t, h, nav, wishTab, wishRows[0].Action.ID, nil)
 	requireStoreOK(t, wire.CheckView(&detail))
-	if len(detail.Sections) < 2 || len(detail.Sections[0].Items) < 2 ||
-		detail.Sections[0].Items[0].Type != wire.ComponentButton ||
-		detail.Sections[0].Items[1].Type != wire.ComponentImage ||
-		detail.Sections[0].Items[1].Src == nil || !strings.HasPrefix(detail.Sections[0].Items[1].Src.Ref, appHeaderRef(firstApp)+":") {
-		t.Fatalf("wishlist detail did not place hero banner directly below back button: %+v", detail.Sections[0].Items)
+	wishSide := findSectionByKey(detail, "wish-side-info")
+	if detail.Layout != wire.LayoutSplit || len(detail.Sections) < 4 ||
+		detail.Sections[0].Items[0].Type != wire.ComponentHeader ||
+		wishSide == nil || wishSide.Pane != wire.PaneSide || len(wishSide.Items) == 0 ||
+		wishSide.Items[0].Type != wire.ComponentImage ||
+		wishSide.Items[0].Src == nil || !strings.HasPrefix(wishSide.Items[0].Src.Ref, appHeaderRef(firstApp)+":") {
+		t.Fatalf("wishlist detail did not place compact cover in split side pane: layout=%q side=%+v", detail.Layout, wishSide)
 	}
+	wishHeroRef := wishSide.Items[0].Src.Ref
 	raw, err := json.Marshal(detail)
 	requireStoreOK(t, err)
-	contains(t, string(raw), "JP · JPY", "JPY 1200.00", "目标提醒价格（JPY）", `"value":"1500.00"`)
+	contains(t, string(raw), "JP · JPY", "JPY 1200.00", "JPY 1500.00")
 	assertHidden(t, string(raw), " · USD")
+	editJP := act(t, h, nav, detail, wishlistTargetEditToggleAction, nil)
+	editJPRaw, _ := json.Marshal(editJP)
+	contains(t, string(editJPRaw), "目标提醒价格（JPY）", `"value":"1500.00"`)
 
 	// Verify ui.image serves the wishlist hero image using the recorded hashed StoreBrowse artwork path.
 	var img wire.UIImage
-	requireStoreOK(t, h.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: detail.Sections[0].Items[1].Src.Ref, Width: 460}, &img))
+	requireStoreOK(t, h.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: wishHeroRef, Width: 460}, &img))
 	if _, err := wire.CheckImage(&img); err != nil {
 		t.Fatalf("wishlist detail hero image failed wire.CheckImage: %v", err)
 	}
@@ -522,24 +559,29 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 	// Open upcoming unpriced wishlist item under auto-resolved JP region and save a target price in JPY.
 	upcoming := act(t, h, nav, overview, "wish-game-"+appIDText(secondApp), nil)
 	requireStoreOK(t, wire.CheckView(&upcoming))
-	raw, _ = json.Marshal(upcoming)
+	upcomingEdit := act(t, h, nav, upcoming, wishlistTargetEditToggleAction, nil)
+	raw, _ = json.Marshal(upcomingEdit)
 	contains(t, string(raw), "JP · JPY", "目标提醒价格（JPY）")
 	assertHidden(t, string(raw), " · USD")
-	upcoming = act(t, h, nav, upcoming, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "3500"})
+	upcoming = act(t, h, nav, upcomingEdit, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "3500"})
 	requireStoreOK(t, wire.CheckView(&upcoming))
 	saved, ok, err := NewWishlistTargetStore(dir).Get(fixtureID, secondApp)
 	if err != nil || !ok || saved.Currency != "JPY" || saved.MaxUnits != 350000 {
 		t.Fatalf("auto-region upcoming target saved as %+v (ok=%t err=%v), want JPY 350000", saved, ok, err)
 	}
 
-	// Verify owned game detail simultaneously retains Slice 3 hero banner and Slice 4 in-page note/tag editing.
+	// Verify owned game detail simultaneously retains split side cover and expandable in-page note/tag editing.
 	ownedDetail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
 	requireStoreOK(t, wire.CheckView(&ownedDetail))
-	if len(ownedDetail.Sections) < 3 || ownedDetail.Sections[0].Items[0].Type != wire.ComponentImage ||
-		ownedDetail.Sections[0].Items[0].Src == nil || ownedDetail.Sections[0].Items[0].Src.Ref != detail.Sections[0].Items[1].Src.Ref {
-		t.Fatalf("owned game detail missing Slice 3 hero banner: %+v", ownedDetail.Sections[0].Items)
+	ownedSide := findSectionByKey(ownedDetail, "game-side-info")
+	if ownedDetail.Layout != wire.LayoutSplit || ownedSide == nil || len(ownedSide.Items) == 0 ||
+		ownedSide.Items[0].Type != wire.ComponentImage ||
+		ownedSide.Items[0].Src == nil || ownedSide.Items[0].Src.Ref != wishHeroRef {
+		t.Fatalf("owned game detail missing split side cover: %+v", ownedSide)
 	}
-	ownedRaw, _ := json.Marshal(ownedDetail)
+	assertNoFields(t, ownedDetail)
+	ownedEditing := act(t, h, nav, ownedDetail, backlogEditToggleAction, nil)
+	ownedRaw, _ := json.Marshal(ownedEditing)
 	contains(t, string(ownedRaw), `"name":"backlog_note"`, `"kind":"multiline"`, `"name":"backlog_tags"`, communityLink(firstApp))
 }
 
@@ -594,8 +636,8 @@ func TestWishlistDetailPriceHistoryChartAndFallbackBilingual(t *testing.T) {
 			}
 			assertNoPlayIconInView(t, "wish-detail-chart-"+tc.locale, &detail)
 
-			if len(detail.Sections) != 3 {
-				t.Fatalf("expected 3 sections (overview, history, target), got %d", len(detail.Sections))
+			if len(detail.Sections) != 4 {
+				t.Fatalf("expected 4 sections (overview, history, target, side-info), got %d", len(detail.Sections))
 			}
 			histSec := detail.Sections[1]
 			if histSec.Title != tc.txt.wishHistory.sectionTitle || len(histSec.Items) != 2 {

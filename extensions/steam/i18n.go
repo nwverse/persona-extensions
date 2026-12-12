@@ -265,11 +265,17 @@ type publicStoreText struct {
 	targetDesc            string
 	accountTargetDesc     string
 	confirmClearTarget    string
-	detailFallbackNote    string
-	inLibraryBadge        string
-	onWishlistBadge       string
-	ownershipOwnedNote    string
-	ownershipWishlistNote string
+	detailFallbackNote        string
+	inLibraryBadge            string
+	onWishlistBadge           string
+	ownershipOwnedNote        string
+	ownershipWishlistNote     string
+	tabOverview               string
+	tabAbout                  string
+	tabMedia                  string
+	reviewsPosNegFmt          string
+	regionalLocalCurrencyNote string
+	regionalSortedNote        string
 }
 
 type aiText struct {
@@ -316,6 +322,8 @@ type achievementDetailText struct {
 	easiestLocked, recentUnlocked string
 	hiddenTitle, hiddenDetail     string
 	unlockedOn                    string
+	nextSprint, perfected         string
+	remainingFmt                  string
 }
 
 type recapText struct {
@@ -386,6 +394,7 @@ type backlogText struct {
 	updatedAt, updatedAtUnknown                                      string
 	notePlaceholder, noteDetail, tagsPlaceholder, tagsDetail         string
 	invalidNote, invalidTags, invalidRating                          string
+	editBtn, addBtn, cancelEdit                                      string
 	save, clear, confirmClear, saved, cleared, accountChanged        string
 	activity                                                         map[string]string
 	statuses                                                         map[BacklogStatus]string
@@ -402,6 +411,9 @@ type wishlistTargetText struct {
 	currencyChanged, savedDevice, savedOnly, unverified               string
 	monitoring, paused                                                string
 	rowHint, metBadge, metBannerTitle, metBannerDetail                string
+	editBtn, setBtn, reconfirmBtn, cancelEdit                         string
+	reconfirmBadge, monitoringBadge, pausedBadge, savedBadge          string
+	statusLabel, sideInfoTitle, sampleRangeLabel                      string
 }
 
 type wishlistRadarText struct {
@@ -774,7 +786,7 @@ var english = text{
 	},
 	tonight: tonightText{
 		title:        "Tonight's Pick",
-		subtitle:     "Local picks from your library. No tokens used.",
+		subtitle:     "Instant picks from your library based on your playtime and progress.",
 		recommend:    "Ask AI to pick from your library",
 		budgetLabel:  "Time budget",
 		budget30m:    "30m",
@@ -811,6 +823,9 @@ var english = text{
 		hiddenTitle:    "Hidden achievement",
 		hiddenDetail:   "Unlock to reveal details",
 		unlockedOn:     "Unlocked %s",
+		nextSprint:     "Next easiest",
+		perfected:      "100% Perfected",
+		remainingFmt:   "%d left",
 	},
 	wishTarget: wishlistTargetText{
 		detailTitle:      "Wishlist game",
@@ -847,6 +862,17 @@ var english = text{
 		metBadge:         "Target met",
 		metBannerTitle:   "Target price reached",
 		metBannerDetail:  "Current Steam Store price is at or below your target (%s).",
+		editBtn:          "Edit target price",
+		setBtn:           "Set target price",
+		reconfirmBtn:     "Reconfirm target in %s",
+		cancelEdit:       "Cancel",
+		reconfirmBadge:   "Reconfirm",
+		monitoringBadge:  "Monitoring",
+		pausedBadge:      "Paused",
+		savedBadge:       "Saved",
+		statusLabel:      "Alert status",
+		sideInfoTitle:    "Wishlist info",
+		sampleRangeLabel: "Recorded range",
 	},
 	wishRadar: wishlistRadarText{
 		sectionTitle:     "Deal Radar spotlight",
@@ -1157,11 +1183,17 @@ var english = text{
 		targetDesc:            "Saved locally on this device — no Steam account required. If the current Store price already meets your target, it is highlighted immediately here.",
 		accountTargetDesc:     "Saved locally for your Steam account. If the current Store price already meets your target, it is highlighted immediately here.",
 		confirmClearTarget:    "Remove the local price target for this game?",
-		detailFallbackNote:    "Showing basic Store info. Open the official Steam Store page for complete details.",
-		inLibraryBadge:        "In Library",
-		onWishlistBadge:       "On Wishlist",
-		ownershipOwnedNote:    "Already in your Steam library.",
-		ownershipWishlistNote: "On your Steam wishlist.",
+		detailFallbackNote:        "Showing basic Store info. Open the official Steam Store page for complete details.",
+		inLibraryBadge:            "In Library",
+		onWishlistBadge:           "On Wishlist",
+		ownershipOwnedNote:        "Already in your Steam library.",
+		ownershipWishlistNote:     "On your Steam wishlist.",
+		tabOverview:               "Overview",
+		tabAbout:                  "About",
+		tabMedia:                  "Screenshots",
+		reviewsPosNegFmt:          "%s positive · %s negative",
+		regionalLocalCurrencyNote: "Prices are shown in each region's local currency without cross-currency conversion.",
+		regionalSortedNote:        "Sorted by %s price (lowest first).",
 	},
 	storage: storageText{
 		title:            "Storage & cache",
@@ -1326,7 +1358,7 @@ var english = text{
 		hubStatsFmt: "%d drills · %.0f%% hit",
 
 		pageTitle:    "Riichi Mahjong Trainer",
-		pageSubtitle: "100% local, deterministic shanten & ukeire calculator for Mahjong Soul / Riichi Mahjong. Zero tokens for drills and WWYD analysis.",
+		pageSubtitle: "Local deterministic shanten & ukeire calculator for Mahjong Soul / Riichi Mahjong drills and WWYD analysis.",
 		modeTrainer:  "Trainer",
 		modeAnalyzer: "WWYD Solver",
 
@@ -1491,6 +1523,9 @@ var english = text{
 		invalidNote:      "Notes must be valid text of at most 240 characters.",
 		invalidTags:      "Use at most 8 tags, each up to 32 characters, separated by commas or spaces.",
 		invalidRating:    "Choose a personal rating from 1 to 5 stars, or Unrated.",
+		editBtn:          "Edit note & status",
+		addBtn:           "Add note & status",
+		cancelEdit:       "Cancel",
 		save:             "Save annotation", clear: "Clear annotation", confirmClear: "Clear this game's local status, rating, note and tags?",
 		saved: "Local Steam annotation saved.", cleared: "Local Steam annotation cleared.",
 		accountChanged: "Your Steam account changed. Reopen this game to edit its annotation.",
@@ -1578,7 +1613,7 @@ var chinese = text{
 	},
 	tonight: tonightText{
 		title:        "今晚玩什么",
-		subtitle:     "根据游玩记录和进度在本地挑选库中游戏，零 Token。",
+		subtitle:     "根据游玩记录和进度在本地快速挑选库中游戏。",
 		recommend:    "让 AI 从我的游戏库里挑",
 		budgetLabel:  "时间预算",
 		budget30m:    "30 分钟",
@@ -1615,6 +1650,9 @@ var chinese = text{
 		hiddenTitle:    "隐藏成就",
 		hiddenDetail:   "解锁后查看详情",
 		unlockedOn:     "解锁于 %s",
+		nextSprint:     "最易冲刺",
+		perfected:      "全成就达成",
+		remainingFmt:   "还差 %d 项",
 	},
 	wishTarget: wishlistTargetText{
 		detailTitle:      "愿望单游戏详情",
@@ -1651,6 +1689,17 @@ var chinese = text{
 		metBadge:         "已达目标价",
 		metBannerTitle:   "已达到目标价",
 		metBannerDetail:  "当前 Steam 商店售价已低于或等于你设定的目标价（%s）。",
+		editBtn:          "修改目标价",
+		setBtn:           "设置目标价",
+		reconfirmBtn:     "用 %s 重新确认",
+		cancelEdit:       "收起编辑",
+		reconfirmBadge:   "需重确认",
+		monitoringBadge:  "监控中",
+		pausedBadge:      "已暂停",
+		savedBadge:       "已保存",
+		statusLabel:      "监控状态",
+		sideInfoTitle:    "愿望单资料",
+		sampleRangeLabel: "记录区间",
 	},
 	wishRadar: wishlistRadarText{
 		sectionTitle:     "促销雷达精选",
@@ -1961,11 +2010,17 @@ var chinese = text{
 		targetDesc:            "仅保存在本机，无需连接 Steam 账号；若当前商店售价已达到目标价，将在此立即高亮提示。",
 		accountTargetDesc:     "保存在你当前 Steam 账号的本机目标价中；若当前商店售价已达到目标价，将在此立即高亮提示。",
 		confirmClearTarget:    "确认清除这款游戏的本机目标价监控？",
-		detailFallbackNote:    "当前显示基础商店信息，可前往 Steam 官方商店页查看完整详情。",
-		inLibraryBadge:        "已在库中",
-		onWishlistBadge:       "已在愿望单",
-		ownershipOwnedNote:    "这款游戏已在你的 Steam 游戏库中。",
-		ownershipWishlistNote: "这款游戏已在你的 Steam 愿望单中。",
+		detailFallbackNote:        "当前显示基础商店信息，可前往 Steam 官方商店页查看完整详情。",
+		inLibraryBadge:            "已在库中",
+		onWishlistBadge:           "已在愿望单",
+		ownershipOwnedNote:        "这款游戏已在你的 Steam 游戏库中。",
+		ownershipWishlistNote:     "这款游戏已在你的 Steam 愿望单中。",
+		tabOverview:               "概览",
+		tabAbout:                  "简介与配置",
+		tabMedia:                  "截图",
+		reviewsPosNegFmt:          "%s 好评 · %s 差评",
+		regionalLocalCurrencyNote: "各区报价均以当地币种展示，不跨币种直接比较或折算。",
+		regionalSortedNote:        "已按 %s 报价从低到高排序。",
 	},
 	storage: storageText{
 		title:            "存储与缓存",
@@ -2130,7 +2185,7 @@ var chinese = text{
 		hubStatsFmt: "%d 题 · %.0f%% 命中",
 
 		pageTitle:    "日麻牌效练习台",
-		pageSubtitle: "雀魂 / 立直麻将本地精确向听与有效进张计算器，练习与何切分析完全零 Token。",
+		pageSubtitle: "雀魂 / 立直麻将本地向听与有效进张计算器，支持牌效练习与何切手牌分析。",
 		modeTrainer:  "牌效练习",
 		modeAnalyzer: "何切分析",
 
@@ -2295,6 +2350,9 @@ var chinese = text{
 		invalidNote:      "个人备注需为有效文本且不超过 240 字。",
 		invalidTags:      "最多填写 8 个标签，每个不超过 32 字（用逗号或空格分隔）。",
 		invalidRating:    "个人评分请选择 1–5 星或未评分。",
+		editBtn:          "编辑记录",
+		addBtn:           "记录进度与短评",
+		cancelEdit:       "收起编辑",
 		save:             "保存标注", clear: "清除标注", confirmClear: "清除这款游戏的本机状态、评分、备注和标签？",
 		saved: "已保存本机 Steam 游戏标注。", cleared: "已清除本机 Steam 游戏标注。",
 		accountChanged: "Steam 账号已切换，请重新打开游戏详情再编辑标注。",
