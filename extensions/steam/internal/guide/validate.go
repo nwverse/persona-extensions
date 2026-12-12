@@ -122,8 +122,14 @@ func (book Guide) Validate() error {
 			return errors.New("invalid patch review")
 		}
 		seen[review.PatchID] = true
+		candidates, reviewed := ids{}, ids{}
+		for _, id := range review.CandidateIDs {
+			if !candidates.add(id) {
+				return errors.New("duplicate patch candidate")
+			}
+		}
 		for _, id := range review.ReviewedIDs {
-			if !slices.Contains(review.CandidateIDs, id) {
+			if !candidates[id] || !reviewed.add(id) {
 				return errors.New("reviewed entry is not a patch candidate")
 			}
 		}
