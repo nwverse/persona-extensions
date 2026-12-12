@@ -432,6 +432,10 @@ func recountScopedWithClaims(st *store.State, p *Pattern, cutoff, claimsMode str
 		}
 	}
 	applyScopedWithClaims(st, p, live, count(st, live, cutoff), countScoped(st, live, cutoff), claimsMode, claimsSrc)
+	if p.HardSource != HardSourceNone {
+		p.Gate = ""
+		p.Rooted = true
+	}
 	p.Categories, p.OriginSpace = tags(st, p, append(live, liveIDs(st, p.CounterIDs)...))
 	if guardrailExempt {
 		p.Categories = nil
