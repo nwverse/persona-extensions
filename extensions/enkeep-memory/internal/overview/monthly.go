@@ -24,11 +24,11 @@ var mergeSchema []byte
 // Bounds of the monthly pass (design 2.6): per facet one rescue synthesis, one merge call, and the counter-search
 // again for every pattern through the gate.
 const (
-	rescueMinCount = 4   // a quiet class looked at again when it was seen at least this often
-	rescueDays     = 365 // ... with evidence in the year before
-	eraDays        = 90  // a project-bound pattern quiet this long is era-closed
-	mergeMost      = 60
-	mergeMaxTok    = 4000
+	rescueMinCount            = 4   // a quiet class looked at again when it was seen at least this often
+	rescueDays                = 365 // ... with evidence in the year before
+	eraDays                   = 90  // a project-bound pattern quiet this long is era-closed
+	mergeMost                 = 60
+	mergeMaxTok               = 4000
 	driftRetire               = 2 // monthly passes in a row drifting before it is retired
 	eraCloseBreakerMaxCount   = 5 // trip batch breaker when > 5 patterns would era-close at once
 	eraCloseBreakerRatioDen   = 5 // trip batch breaker when a batch (>= 2) exceeds 20% (1/5) of active contracts

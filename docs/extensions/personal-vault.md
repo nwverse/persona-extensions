@@ -18,6 +18,12 @@ Open the page on a paired device with Hub build `202612070714` or later. A missi
 
 ## Security boundary
 
-The on-demand Go process exposes one read-only page over stdio. It requests no network, storage or Hub permissions and contributes no memory sources or assistant tools. It never opens `vault.pv`. The manifest requires a successful data snapshot before an automatic upgrade when there is data to back up.
+The on-demand Go process exposes one read-only page over stdio. It requests no network, storage or Hub permissions and contributes no memory sources or assistant tools. It never opens `vault.pv` or writes local data.
 
 The planned engine will encrypt the whole vault. Each record and field will have a user-selected sensitivity level with conservative defaults: **L1** allows plaintext in chat, **L2** limits chat to safe summaries, and **L3** keeps values out of model context. Only the owner will be able to change levels in the extension UI. Moving private data to L1 will require explicit confirmation. Assistant tools cannot lower sensitivity.
+
+## Release compatibility
+
+Version 0.1.0 has no persistent data, so it omits `upgrade` to meet the [first-release compatibility rules](../releases.md#compatible-releases) for pre-#14833 Hubs. Once 0.1.0 is in the signed catalog, the first release with persistent storage will raise the minimum Hub build in `engines.persona` and set `upgrade.backup` to `"required"`.
+
+The planned storage layer will use a portable, encrypted `vault.pv` file. If that file exists but the key is missing, the vault will stay locked. The extension will not create a replacement or overwrite the ciphertext.
