@@ -195,7 +195,7 @@ process.stdout.write(JSON.stringify(out));
 		t.Fatalf("decode JS parity response: %v\nraw: %s", err, stdout.String())
 	}
 
-	// Verify 13-tile hands against Go MahjongShanten + Go trial draws.
+	// Verify 13-tile hands against Go trial draws.
 	for i, tc := range shanten13Cases {
 		hand, err := ParseMahjongHand(tc.Hand)
 		if err != nil {
@@ -205,25 +205,10 @@ process.stdout.write(JSON.stringify(out));
 		if err != nil {
 			t.Fatalf("%s: Go visible parse: %v", tc.Name, err)
 		}
-		goShanten := MahjongShanten(hand)
-		wantTiles := []jsUkeire{}
-		wantCount := 0
-		solver := make(mahjongSolver)
-		for tile := 0; tile < mahjongTileTypes; tile++ {
-			copies := mahjongCopies - int(hand[tile]) - int(vis[tile])
-			if copies <= 0 {
-				continue
-			}
-			hand[tile]++
-			if solver.shanten(hand) < goShanten {
-				wantTiles = append(wantTiles, jsUkeire{
-					Tile:      tile,
-					Code:      MahjongTile(tile).String(),
-					Remaining: copies,
-				})
-				wantCount += copies
-			}
-			hand[tile]--
+		goShanten, wantCount, draws := analyzeMahjong13TileHand(hand, vis)
+		wantTiles := make([]jsUkeire, len(draws))
+		for index, draw := range draws {
+			wantTiles[index] = jsUkeire{Tile: int(draw.Tile), Code: draw.Tile.String(), Remaining: draw.Remaining}
 		}
 		got := resp.Shanten13[i]
 		if got.Hand != hand.MPSZ() || got.Shanten != goShanten || got.UkeireCount != wantCount || !reflect.DeepEqual(got.UkeireTiles, wantTiles) {
