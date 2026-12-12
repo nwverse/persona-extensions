@@ -266,6 +266,12 @@ func (a *app) itemTool(ctx context.Context, vault, item string) (string, error) 
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s (ID %s) · %s · vault %s (ID %s)", clip(d.Title, 200), d.ID, category(d.Category), clip(v.Title, 100), v.ID)
+	a.mu.Lock()
+	serviceAccount := a.machine == ""
+	a.mu.Unlock()
+	if serviceAccount && d.Version != 0 {
+		fmt.Fprintf(&b, " · version %d", d.Version)
+	}
 	if !d.Updated.IsZero() {
 		fmt.Fprintf(&b, " · changed %s", day(d.Updated))
 	}
