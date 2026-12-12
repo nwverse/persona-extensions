@@ -121,6 +121,13 @@ func TestLookupUsesCurrentChatPolicy(test *testing.T) {
 	dir, key := test.TempDir(), strings.Repeat("ab", 32)
 	owner, version := seedLookup(test, dir, key)
 	host := lookupHost(test, dir, key)
+	page := &uiHarness{t: test, host: host, locale: "zh-Hans", viewer: testDeviceID}
+	page.render()
+	page.act("open_record:mobile", nil)
+	_, revealed := page.act("reveal:on", nil)
+	if viewCodeText(revealed) != "00012345678" {
+		test.Fatal("expected a verified owner preview before testing chat isolation")
+	}
 	const delivery = `{"profile_id":"work","recipe":"delivery_full"}`
 	const phone = `{"record_id":"mobile","recipe":"phone_only"}`
 	if _, err := owner.SetSensitivity(vault.ActorAssistant, version, vault.SensitivityChange{RecordID: "mobile", Level: vault.L1, ConfirmedChatDisclosure: true}); !errors.Is(err, vault.ErrForbidden) {
@@ -135,16 +142,14 @@ func TestLookupUsesCurrentChatPolicy(test *testing.T) {
 	if got := lookupCall(test, host, `{"record_id":"billing","fields":["title"]}`, ""); got != "Sample Co" {
 		test.Fatalf("unselected secret affected public subset: %q", got)
 	}
-	for _, change := range []vault.SensitivityChange{
-		{RecordID: "mobile", FieldKey: "phone", Level: vault.L1, ConfirmedChatDisclosure: true},
-		{RecordID: "office", Level: vault.L1, ConfirmedChatDisclosure: true},
-		{RecordID: "billing", Level: vault.L1, ConfirmedChatDisclosure: true},
-	} {
-		var err error
-		version, err = owner.SetSensitivity(vault.ActorOwnerUI, version, change)
-		if err != nil {
-			test.Fatal(err)
+	for _, target := range []string{"mobile:phone", "office:", "billing:"} {
+		recordID, _, _ := strings.Cut(target, ":")
+		_, settings := page.act("nav:sensitivity:"+recordID, nil)
+		confirm := findAction(settings, "set_sens_confirm:"+target+":1")
+		if confirm == nil || confirm.Confirm == "" {
+			test.Fatalf("missing disclosure warning for %s", target)
 		}
+		page.act(confirm.ID, nil)
 	}
 	for args, want := range map[string]string{
 		delivery: "Sample 00012345678 甲省乙市丙区示例路42号",
@@ -160,6 +165,9 @@ func TestLookupUsesCurrentChatPolicy(test *testing.T) {
 			test.Errorf("%s: got %q, want %q", args, got, want)
 		}
 	}
+	page.act("nav:sensitivity:mobile", nil)
+	page.act("set_sens:mobile:phone:3", nil)
+	lookupCall(test, host, delivery, "forbidden")
 }
 
 func TestLookupBlocksSecretsAndReverseProbes(test *testing.T) {
