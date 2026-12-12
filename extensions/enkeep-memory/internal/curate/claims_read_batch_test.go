@@ -68,8 +68,8 @@ func TestColdLookupBatch_NoPerMissFullScan(t *testing.T) {
 		st.S.Entries[cid] = &entry.Entry{
 			ID: cid, Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Class,
 			Status: entry.Stable, Origin: entry.Behavior,
-			Text:    fmt.Sprintf("Synthetic hot container %03d", i),
-			First:   "2026-12-01", Last: today, Count: 3,
+			Text:  fmt.Sprintf("Synthetic hot container %03d", i),
+			First: "2026-12-01", Last: today, Count: 3,
 			Members: []string{coldMemberIDs[i%len(coldMemberIDs)], fmt.Sprintf("synth-missing-mem-%03d", i)},
 		}
 	}
