@@ -329,6 +329,25 @@ func TestHardevalStandingPromoteModeTraceAndReadOnlyRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	diagAssertSnapshotUnchanged(t, dir, before)
+
+	noRefreshOut, err := diagCaptureStdout(t, func() error {
+		return hardevalStanding([]string{
+			"-state", filepath.Join(dir, "state.json"), "-overview", filepath.Join(dir, "overview-state.json"),
+			"-ledger", dir, "-portrait", dir, "-as-of", diagTestDay,
+			"-room", "4096", "-promote-mode", "shadow",
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const refreshedPatternID = "ov:pattern:aaaaaaaaaa"
+	if !strings.Contains(noRefreshOut, refreshedPatternID) {
+		t.Fatalf("unrefreshed report should contain %s", refreshedPatternID)
+	}
+	if strings.Contains(shadowOut, refreshedPatternID) {
+		t.Fatalf("-with-refresh did not remove the evidence-gone pattern from the in-memory report")
+	}
+
 	standingPrefix := func(out string) string {
 		if i := strings.Index(out, "  total:"); i >= 0 {
 			return out[:i]
@@ -368,6 +387,107 @@ func TestHardevalStandingPromoteModeTraceAndReadOnlyRefresh(t *testing.T) {
 	}
 	if !strings.Contains(shadowOut, "exit traces (id-only, non-standing):") {
 		t.Fatal("diagnostic run did not print the full non-standing table")
+	}
+}
+
+func TestHardevalStandingTraceKeepsDemotedTombstonedAndGuardrailCoverage(t *testing.T) {
+	t.Setenv(curate.StandingAutoPromoteEnv, "")
+	dir := t.TempDir()
+	st := &store.State{ActiveDays: []string{diagTestDay}, Entries: map[string]*entry.Entry{}}
+	rawState, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), rawState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls := ledger.NewState()
+	const (
+		demotedID = "lr-dddddddddd"
+		tombID    = "lr-eeeeeeeeee"
+		guardID   = "lg-fffffffff0"
+		catID     = "lr-1111111111"
+		spaceID   = "lr-2222222222"
+		coverA    = "lg-3333333333"
+		coverB    = "lg-4444444444"
+	)
+	addRule := func(id, kind, status, text string) *ledger.LedgerRule {
+		r := &ledger.LedgerRule{ID: id, Kind: kind, Scope: "global", Polarity: ledger.PolarityCheck, Text: text, Status: status, Origin: ledger.OriginUserAuthored, HardReason: ledger.HardUserConfirmed}
+		ls.Rules[id] = r
+		return r
+	}
+	addRule(demotedID, ledger.KindRule, ledger.StatusDemoted, "Synthetic demoted boundary rule")
+	addRule(tombID, ledger.KindRule, ledger.StatusHard, "Synthetic tombstoned hard boundary rule")
+	guard := addRule(guardID, ledger.KindGuardrail, ledger.StatusHard, "Synthetic standalone guardrail")
+	guard.GuardrailExempt = true
+	catRule := addRule(catID, ledger.KindRule, ledger.StatusHard, "Synthetic category-gated hard rule")
+	catRule.Categories = []string{entry.CatHealth}
+	spaceRule := addRule(spaceID, ledger.KindRule, ledger.StatusHard, "Synthetic space-gated hard rule")
+	spaceRule.OriginSpace = "space-synthetic"
+	for _, id := range []string{coverA, coverB} {
+		r := addRule(id, ledger.KindGuardrail, ledger.StatusHard, "Synthetic duplicate guardrail wording")
+		r.GuardrailExempt = true
+		r.EvidenceIDs = []string{"i-shared0000"}
+	}
+	ls.RejectedLineages = []entry.LineageTombstone{{MarkedBy: "ledger_retire", LedgerRef: tombID}}
+	if err := ledger.SaveState(dir, ls); err != nil {
+		t.Fatal(err)
+	}
+
+	tracePath := filepath.Join(t.TempDir(), "standing-trace.jsonl")
+	stdout, err := diagCaptureStdout(t, func() error {
+		return hardevalStanding([]string{
+			"-state", filepath.Join(dir, "state.json"), "-ledger", dir, "-as-of", diagTestDay,
+			"-room", "16384", "-promote-mode", "active", "-trace-out", tracePath,
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := diagTraceByID(diagReadTraceLines(t, tracePath))
+
+	demoted := byID[demotedID]
+	if demoted["disposition"] != entry.ExitDispExcluded || demoted["exclude_reason"] != entry.ExitReasonDemotedByCounter {
+		t.Fatalf("demoted trace = %v", demoted)
+	}
+	tombed := byID[tombID]
+	if tombed["disposition"] != entry.ExitDispRecallOnly || tombed["exclude_reason"] != entry.ExitReasonPendingUserConfirm {
+		t.Fatalf("tombstoned hard trace = %v", tombed)
+	}
+	loaded, err := loadLedgerFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := pr7Items(loaded.ExportAllWithPolicy(st, diagTestDay, ledgerPolicyFor("active")))
+	if item := items[tombID]; !item.StandingDisqualified {
+		t.Fatalf("tombstoned hard projection is not disqualified: %+v", item)
+	}
+	if guard := byID[guardID]; guard["kind"] != memsrc.TraceKindGuardrail {
+		t.Fatalf("guardrail trace = %v", guard)
+	}
+	for _, id := range []string{catID, spaceID} {
+		line := byID[id]
+		if line["disposition"] != entry.ExitDispRecallOnly || line["exclude_reason"] != entry.ExitReasonSensitiveSceneGated {
+			t.Fatalf("category/space gated trace %s = %v", id, line)
+		}
+	}
+	covered := false
+	for _, id := range []string{coverA, coverB} {
+		line := byID[id]
+		if line["disposition"] == entry.ExitDispCoveredByStanding {
+			covered = true
+			if line["covered_by"] == "" {
+				t.Fatalf("covered guardrail %s has empty covered_by: %v", id, line)
+			}
+		}
+	}
+	if !covered {
+		t.Fatalf("duplicate guardrails were not coverage-deduplicated: %v / %v", byID[coverA], byID[coverB])
+	}
+	for _, id := range []string{demotedID, tombID, guardID, catID, spaceID, coverA, coverB} {
+		if !strings.Contains(stdout, id) {
+			t.Fatalf("non-standing table does not mention %s", id)
+		}
 	}
 }
 

@@ -197,6 +197,9 @@ func hardevalStanding(args []string) error {
 		bucketCount[memsrc.BucketContract], bucketBytes[memsrc.BucketContract])
 	fmt.Printf("  contract polarities: %v | principle dimensions: %v\n\npatterns:\n", polCount, dimCount)
 	tpl := entry.TemplateQuotesWith(st.Entries, st.QuoteOf)
+	// Sort a shallow copy so the carrier slice retained for trace compilation keeps
+	// its original order and remains independently replaceable.
+	extras = append([]memsrc.Extra(nil), extras...)
 	sort.Slice(extras, func(i, j int) bool { return extras[i].Score > extras[j].Score })
 	for _, x := range extras {
 		if x.Entry.ID == "" {
@@ -218,19 +221,11 @@ func hardevalStanding(args []string) error {
 	}
 	if diagnosticDetails {
 		traceExtras := extras
-		traceLedger := bundle.dayLedger
-		traceState := bundle.daySt
-		traceAsOf := bundle.asOfDay
-		if traceLedger == nil && ls != nil {
-			traceLedger = ls
-			traceState = st
-			traceAsOf = asOfDay
-		}
-		if traceLedger != nil {
-			if traceAsOf == "" {
-				traceAsOf = asOfDay
-			}
-			allItems := traceLedger.ExportAllWithPolicy(traceState, traceAsOf, v05.policy())
+		if ls != nil {
+			// Use the original ledger state, not the as-of-sliced copy: slicing
+			// intentionally drops demoted rules and does not retain lineage
+			// tombstones, both of which the full disposition report must show.
+			allItems := ls.ExportAllWithPolicy(st, asOfDay, v05.policy())
 			traceExtras = extrasWithAllLedgerItems(extras, allItems)
 		}
 		traceRoom := memsrc.ClampResidentBytesForProfile(*room, memsrc.StandingProfileLegacy)

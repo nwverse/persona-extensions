@@ -148,6 +148,23 @@ func TestFormatHardAuditLogIsTextFree(t *testing.T) {
 	assertNoFreeFormFields(t, reflect.TypeOf(HardAuditEvent{}))
 }
 
+func TestFormatHardAuditLogFillsTimestampAndAcceptsNewOp(t *testing.T) {
+	line := FormatHardAuditLog(HardAuditEvent{
+		Layer: "ledger", ID: "lr-aaaaaaaaaa", Op: "explicit_user_update",
+	})
+	raw := strings.TrimPrefix(line, HardAuditLogPrefix)
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if ts, _ := payload["ts"].(string); ts == "" {
+		t.Fatalf("empty timestamp was not filled: %v", payload)
+	}
+	if op, _ := payload["op"].(string); op != "explicit_user_update" {
+		t.Fatalf("new op = %v, want explicit_user_update", payload["op"])
+	}
+}
+
 func assertNoFreeFormFields(t *testing.T, typ reflect.Type) {
 	t.Helper()
 	for typ.Kind() == reflect.Pointer {
