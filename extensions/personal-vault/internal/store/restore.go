@@ -30,17 +30,16 @@ func backupInfo(raw []byte, state *snapshot) BackupInfo {
 }
 
 func readBackup(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
+	if _, err := regularFile(path); err != nil {
 		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, ErrCorruptedVault
 	}
 	return os.ReadFile(path)
 }
 
 func (store *Store) exportBackup() ([]byte, BackupInfo, error) {
+	if store.key.material == nil {
+		return nil, BackupInfo{}, ErrLocked
+	}
 	raw, err := readBackup(store.path)
 	if err != nil {
 		return nil, BackupInfo{}, err
@@ -49,6 +48,7 @@ func (store *Store) exportBackup() ([]byte, BackupInfo, error) {
 	if err != nil {
 		return nil, BackupInfo{}, err
 	}
+	defer state.wipe()
 	if state.id != store.id {
 		return nil, BackupInfo{}, ErrCorruptedVault
 	}
@@ -150,10 +150,7 @@ func installBackup(dataDir string, raw []byte, replace bool) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(dataDir, 0o700); err != nil {
+	if err := prepareDir(dataDir); err != nil {
 		return err
 	}
 	return writeAtomic(path, raw)

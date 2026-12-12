@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,8 @@ import (
 var (
 	ErrVersionConflict = errors.New("vault version conflict")
 	ErrVaultExists     = fmt.Errorf("%w: vault already exists", ErrVersionConflict)
+	ErrLocked          = errors.New("vault is locked")
+	errReplaced        = errors.New("vault replaced but directory sync failed; reload before retrying")
 )
 
 var fileMu sync.RWMutex
@@ -24,31 +27,101 @@ type Store struct {
 	id   [16]byte
 }
 
+type ProbeInfo struct {
+	Exists        bool
+	KeyMode       KeyMode
+	VaultID       string
+	FormatVersion uint32
+	Version       uint64
+}
+
+func regularFile(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, ErrCorruptedVault
+	}
+	return info, nil
+}
+
+func probeHeader(path string) (envelopeHeader, error) {
+	info, err := regularFile(path)
+	if err != nil {
+		return envelopeHeader{}, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return envelopeHeader{}, err
+	}
+	defer file.Close()
+	return readHeader(file, info.Size())
+}
+
+func Probe(dataDir string) (ProbeInfo, error) {
+	fileMu.RLock()
+	defer fileMu.RUnlock()
+	meta, err := probeHeader(filepath.Join(dataDir, "vault.pv"))
+	if errors.Is(err, os.ErrNotExist) {
+		return ProbeInfo{}, nil
+	}
+	if err != nil {
+		return ProbeInfo{}, err
+	}
+	return ProbeInfo{
+		Exists: true, KeyMode: meta.KeyMode, VaultID: hex.EncodeToString(meta.ID[:]),
+		FormatVersion: meta.Format, Version: meta.Version,
+	}, nil
+}
+
+func prepareDir(dataDir string) error {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(dataDir, 0o700)
+}
+
 func Open(dataDir, keyHex string) (*Store, error) {
+	fileMu.Lock()
+	defer fileMu.Unlock()
+	path := filepath.Join(dataDir, "vault.pv")
+	raw, err := readBackup(path)
+	var meta envelopeHeader
+	if err == nil {
+		meta, err = readHeader(bytes.NewReader(raw), int64(len(raw)))
+		if err != nil {
+			return nil, err
+		}
+		if meta.KeyMode == KeyModePassphrase {
+			return nil, ErrPassphraseRequired
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	key, err := parseKey(keyHex)
 	if err != nil {
 		return nil, err
 	}
-	fileMu.Lock()
-	defer fileMu.Unlock()
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(dataDir, 0o700); err != nil {
-		return nil, err
-	}
-	store := &Store{path: filepath.Join(dataDir, "vault.pv"), key: key}
-	state, err := store.read()
-	if err != nil {
-		return nil, err
-	}
-	if state == nil {
+	store := &Store{path: path, key: key}
+	if raw == nil {
 		rand.Read(store.id[:])
 	} else {
-		store.id = state.id
-		if err := os.Chmod(store.path, 0o600); err != nil {
+		state, err := meta.decrypt(key, raw)
+		if err != nil {
+			key.wipe()
 			return nil, err
 		}
+		store.id = state.id
+		state.wipe()
+		if err := os.Chmod(store.path, 0o600); err != nil {
+			key.wipe()
+			return nil, err
+		}
+	}
+	if err := prepareDir(dataDir); err != nil {
+		key.wipe()
+		return nil, err
 	}
 	return store, nil
 }
@@ -62,17 +135,13 @@ func (store *Store) FormatVersion() uint32 {
 }
 
 func (store *Store) read() (*snapshot, error) {
-	info, err := os.Lstat(store.path)
-	if errors.Is(err, os.ErrNotExist) {
+	if store.key.material == nil {
+		return nil, ErrLocked
+	}
+	raw, err := readBackup(store.path)
+	if errors.Is(err, os.ErrNotExist) && store.key.mode == KeyModeVaultKey {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, ErrCorruptedVault
-	}
-	raw, err := os.ReadFile(store.path)
 	if err != nil {
 		return nil, err
 	}
@@ -87,8 +156,10 @@ func (store *Store) Load() ([]byte, uint64, bool, error) {
 		return nil, 0, false, err
 	}
 	if state.id != store.id {
+		state.wipe()
 		return nil, 0, false, ErrCorruptedVault
 	}
+	clear(state.dek[:])
 	return state.payload, state.version, true, nil
 }
 
@@ -106,8 +177,11 @@ func (store *Store) Save(expectedVersion uint64, payload []byte) (uint64, error)
 		state = &snapshot{id: store.id}
 		rand.Read(state.dek[:])
 	} else if expectedVersion == 0 {
+		state.wipe()
 		return 0, ErrVaultExists
 	}
+	clear(state.payload)
+	defer clear(state.dek[:])
 	if state.id != store.id || state.version != expectedVersion || expectedVersion == math.MaxUint64 {
 		return 0, ErrVersionConflict
 	}
@@ -147,7 +221,7 @@ func writeAtomic(path string, raw []byte) error {
 		return err
 	}
 	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("vault replaced but directory sync failed; reload before retrying: %w", err)
+		return fmt.Errorf("%w: %w", errReplaced, err)
 	}
 	return nil
 }

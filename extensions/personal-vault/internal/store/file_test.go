@@ -206,6 +206,8 @@ func TestSaveRejectsVersionConflicts(t *testing.T) {
 	}
 	_, err = store.Save(math.MaxUint64, nil)
 	requireError(t, err, ErrVersionConflict, keyHex)
+	_, err = store.EnablePassphrase(testPassphrase)
+	requireError(t, err, ErrVersionConflict, keyHex)
 	if !bytes.Equal(last, readVault(t, dir)) {
 		t.Fatal("version wrapped around")
 	}
@@ -300,6 +302,7 @@ func TestPartialWritePreservesSnapshot(t *testing.T) {
 		}
 		return
 	}
+	fastKDF(t)
 	dir := t.TempDir()
 	keyHex := randomKey()
 	store := openStore(t, dir, keyHex)
@@ -314,10 +317,15 @@ func TestPartialWritePreservesSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := store.Save(1, []byte(testPayload))
+	_, rotationErr := store.EnablePassphrase(testPassphrase)
 	if restoreErr := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); restoreErr != nil {
 		t.Fatal(restoreErr)
 	}
 	requireError(t, err, syscall.EFBIG, keyHex)
+	requireError(t, rotationErr, syscall.EFBIG, keyHex, testPassphrase)
+	if store.IsLocked() || store.KeyMode() != KeyModeVaultKey {
+		t.Fatal("failed rotation changed the active key")
+	}
 	if !bytes.Equal(original, readVault(t, dir)) {
 		t.Fatal("partial write replaced the previous snapshot")
 	}
