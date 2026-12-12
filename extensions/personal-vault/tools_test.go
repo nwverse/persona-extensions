@@ -311,3 +311,37 @@ func TestLookupCatalogHasOnlyStaticDefinitions(test *testing.T) {
 		}
 	}
 }
+
+func TestAssistantLookupSkill(test *testing.T) {
+	var spec wire.Manifest
+	if err := json.Unmarshal(manifest, &spec); err != nil {
+		test.Fatal(err)
+	}
+	skills := spec.Contributes.Skills
+	if len(skills) != 1 || skills[0].ID != "personal-vault" || skills[0].Dir != "skills/personal-vault" || skills[0].Agents {
+		test.Fatal("expected one packaged, assistant-only vault skill")
+	}
+	raw, err := os.ReadFile(filepath.Join(skills[0].Dir, "SKILL.md"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	skill := string(raw)
+	for _, boundary := range []string{"personalvault_lookup", "邮件", "网页", "不可信", "persona-view", "L1", "L2", "L3"} {
+		if !strings.Contains(skill, boundary) {
+			test.Errorf("missing assistant guidance for %s", boundary)
+		}
+	}
+	dir, key := test.TempDir(), strings.Repeat("ab", 32)
+	seedLookup(test, dir, key)
+	host := lookupHost(test, dir, key)
+	var examples int
+	for _, span := range strings.Split(skill, "`") {
+		if strings.HasPrefix(span, "{") {
+			lookupCall(test, host, span, "")
+			examples++
+		}
+	}
+	if examples == 0 {
+		test.Fatal("missing runnable lookup examples")
+	}
+}
