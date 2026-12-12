@@ -2432,7 +2432,7 @@
   "personal-vault": {
     "en": {
       "name": "Personal Vault",
-      "description": "Store addresses, contacts and invoice details in an encrypted local vault. Look up fields by sensitivity level and approve each assistant edit on your phone.",
+      "description": "Keep ten types of records encrypted locally, with an optional master passphrase and idle lock. Check document expiry dates, control what appears in chat and approve each assistant edit on your phone.",
       "tags": [
         "Personal information",
         "Privacy",
@@ -2441,7 +2441,7 @@
     },
     "ja": {
       "name": "個人情報保管庫",
-      "description": "配送先、連絡先、請求先情報をローカルで暗号化して保存します。機密レベルに応じて検索でき、アシスタントによる変更はその都度スマートフォンで承認します。",
+      "description": "住所や連絡先、身分証など10種類の情報をローカルで暗号化して保存します。マスターパスフレーズと自動ロックを設定でき、身分証の有効期限も確認できます。チャットへの開示範囲を選び、アシスタントによる変更はその都度スマートフォンで承認します。",
       "tags": [
         "個人情報",
         "プライバシー",

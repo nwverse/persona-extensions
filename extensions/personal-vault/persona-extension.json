@@ -4,7 +4,7 @@
   "name": "个人资料库",
   "version": "0.1.0",
   "icon": "assets/icon.png",
-  "description": "在本地加密保存收货地址、联系方式和开票资料。按密级查询和填表，助手代为建档或更新时每次都需手机确认。",
+  "description": "在本地加密保存地址、联系人、证件等十类资料，可选主密码和空闲锁定。按密级查询和填表，查看证件到期提醒，助手每次写入都需手机确认。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/personal-vault.md",
   "tags": ["个人资料", "隐私", "本地"],
@@ -23,7 +23,7 @@
   "secrets": [{
     "name": "vault_key",
     "title": "本地加密密钥",
-    "description": "请生成 32 字节随机密钥，以 64 位十六进制填写一次，用于解锁资料库。请在设备和 Persona 之外独立备份，切勿发到聊天中。"
+    "description": "免密模式使用 32 字节随机密钥，以 64 位十六进制填写一次。请在设备和 Persona 之外独立备份，切勿发到聊天中。启用主密码后，此密钥不能解锁当前资料库。"
   }],
   "contributes": {
     "skills": [{"id": "personal-vault", "dir": "skills/personal-vault"}],
