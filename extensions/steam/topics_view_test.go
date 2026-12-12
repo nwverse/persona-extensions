@@ -406,7 +406,22 @@ func TestGuideReadingLoop(t *testing.T) {
 			guide = open(guide, topicSelectSectionPrefix+"1")
 			readAt := now()
 			advance(time.Minute)
-			guide = open(guide, "topic-pin")
+			if version == 15 {
+				var tabBinding json.RawMessage
+				for _, action := range wire.Actions(&guide) {
+					if action.ID == topicPinAction {
+						tabBinding = action.ValueBindings[topicViewModelKey]
+					}
+				}
+				tab, err := wire.EvalExpr(tabBinding, map[string]any{topicViewModelKey: topicViewTables})
+				requireStoreOK(t, err)
+				guide = detailActionView(t, application, nav, guide, topicPinAction, map[string]string{topicViewModelKey: tab.(string)})
+				if guide.Model == nil || string(guide.Model.AdditionalProperties[topicViewModelKey]) != `"tables"` {
+					t.Fatal("pinning lost the locally selected guide tab")
+				}
+			} else {
+				guide = open(guide, topicPinAction)
+			}
 			saved, err := NewGameTopicStore(dir).Get(firstApp, "")
 			requireStoreOK(t, err)
 			if !saved.Pinned || saved.LastSectionID != "rules" || !saved.LastReadAt.Equal(readAt) || !saved.UpdatedAt.Equal(created) {
@@ -423,8 +438,9 @@ func TestGuideReadingLoop(t *testing.T) {
 			if hasAction(detail, "backlog-save") || findComponentByKey(detail, "backlog-summary-note") == nil {
 				t.Fatal("expected a note preview without the editor")
 			}
+			guide = open(hub, tiles[0].Action.ID)
 			for _, resumed := range []wire.View{
-				open(hub, tiles[0].Action.ID), open(today, findComponentByKey(today, "today-guide-"+id).Action.ID),
+				guide, open(today, findComponentByKey(today, "today-guide-"+id).Action.ID),
 				open(detail, findComponentByKey(detail, openTopicPrefix+id).Action.ID),
 			} {
 				contains(t, findComponentByKey(resumed, "topic-section-md-"+id).Text, "yaku")
