@@ -44,6 +44,7 @@ const (
 	tagFilterField       = "tag_filter"
 	libraryFilterAction  = "library-filters-apply"
 	libraryFilterClear   = "library-filters-clear"
+	gameRecommendAction  = "game-recommend"
 	gameNewsAction       = "game-news"
 	newsPageLimit        = 5
 	detailNewsLimit      = 3
@@ -422,6 +423,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 	switch r.Action {
 	case openSettingsAction:
 		return &wire.ActionResult{OpenURL: steamSettingsURL}, nil
+	case gameRecommendAction:
+		return &wire.ActionResult{OpenURL: topicComposeURL(gameRecommendPromptID, gameRecommendPromptText)}, nil
 	case tabAction:
 		tab := r.Values[tabField]
 		if !validTab(tab) {
@@ -1022,7 +1025,7 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 	profile := wire.Section{Title: t.overview}
 	if !p.Public {
 		header.Badges = []wire.Badge{{Text: t.guide.privateBadge, Tone: wire.ToneCaution}}
-		profile.Items = []wire.Component{header}
+		profile.Items = []wire.Component{header, aiComposeRow(t, t.overviewUI.recommend, gameRecommendAction)}
 		profile.Footer = t.message(s.player.Issue, s.player.Stale)
 		view.Sections = []wire.Section{profile, privacyRecoverySection(t, problemPrivate, "private-overview", true)}
 		return view
@@ -1058,6 +1061,7 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 		button(t.recentNews, gameNewsAction),
 		button(t.refresh, "refresh"),
 		button(t.storage.title, storageAction),
+		aiComposeRow(t, t.overviewUI.recommend, gameRecommendAction),
 	}
 	profile.Footer = t.message(s.player.Issue, s.player.Stale)
 
@@ -2146,6 +2150,19 @@ func addPager(t *text, section *wire.Section, kind string, start, end, total int
 
 func button(title, action string) wire.Component {
 	return wire.Component{Type: wire.ComponentButton, Title: title, Action: &wire.Action{ID: action}}
+}
+
+func aiComposeRow(t *text, title, action string) wire.Component {
+	return wire.Component{
+		Type:      wire.ComponentRow,
+		Key:       action,
+		Title:     title,
+		Subtitle:  t.composeHint,
+		Icon:      wire.NavIconBolt,
+		IconColor: "blue",
+		Badge:     &wire.Badge{Text: t.aiBadge, Color: "blue"},
+		Action:    &wire.Action{ID: action},
+	}
 }
 
 func empty(message string) wire.Component {

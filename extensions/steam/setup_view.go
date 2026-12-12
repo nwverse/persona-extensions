@@ -207,6 +207,7 @@ func publicOverviewSection(t *text) wire.Section {
 					{Text: g.zeroSession, Color: "blue"},
 				},
 			},
+			aiComposeRow(t, t.overviewUI.recommend, gameRecommendAction),
 			{
 				Type:      wire.ComponentRow,
 				Key:       "public-mode-unlock",

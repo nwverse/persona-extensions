@@ -52,6 +52,7 @@ func TestTopicComposeURLMatchesManifestPrompts(t *testing.T) {
 		id   string
 		text string
 	}{
+		{gameRecommendPromptID, gameRecommendPromptText},
 		{topicBuildPromptID, topicBuildPromptText},
 		{topicRefreshPromptID, topicRefreshPromptText},
 		{mahjongReviewPromptID, mahjongReviewPromptText},
@@ -233,9 +234,10 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 				hero.Src == nil || !strings.HasPrefix(hero.Src.Ref, appHeaderRef(646570)) {
 				t.Fatalf("unbuilt landing missing wide NoZoom hero banner: %+v", hero)
 			}
-			if findComponentByKey(spireLanding, "build-topic-646570") == nil ||
+			build := findComponentByKey(spireLanding, "build-topic-646570")
+			if build == nil || build.Subtitle != tc.txt.composeHint ||
 				findComponentByKey(spireLanding, "topic-open-store-646570") == nil {
-				t.Fatal("unbuilt landing missing AI build or store page actions")
+				t.Fatal("unbuilt landing missing AI build hint or store page action")
 			}
 			if findComponentByKey(spireLanding, "topic-open-game-646570") != nil {
 				t.Fatal("unowned featured game landing should not show owned playtime detail row")
@@ -494,6 +496,9 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 				t.Fatalf("missing patch staleness hint banner: %+v", staleRow)
 			}
 			contains(t, staleRow.Subtitle, "Patch 2.4 Balance Update")
+			if refresh := findComponentByKey(detail, topicRefreshAction); refresh == nil || refresh.Subtitle != tc.txt.composeHint {
+				t.Fatalf("missing AI refresh hint: %+v", refresh)
+			}
 			if findComponentByKey(detail, "topic-module-mahjong-"+appIDText(firstApp)) != nil {
 				t.Fatal("legacy plain-text topic-module-mahjong row should be replaced by Mahjong showcase")
 			}

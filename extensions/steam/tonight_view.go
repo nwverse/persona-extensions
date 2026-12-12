@@ -135,6 +135,7 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 		Icon:   wire.NavIconStar,
 		Footer: t.message(owned.Issue, owned.Stale),
 	}
+	recommendSection := wire.Section{Items: []wire.Component{aiComposeRow(t, t.tonight.recommend, gameRecommendAction)}}
 
 	if owned.Data == nil {
 		if owned.Issue == problemGameDetails {
@@ -142,7 +143,7 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 		} else {
 			picksSection.Items, picksSection.Footer = []wire.Component{emptyWithIcon(picksSection.Footer, wire.NavIconInfo)}, ""
 		}
-		view.Sections = []wire.Section{controls, picksSection}
+		view.Sections = []wire.Section{controls, picksSection, recommendSection}
 		return view
 	}
 
@@ -187,6 +188,6 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 		}
 	}
 
-	view.Sections = []wire.Section{controls, picksSection}
+	view.Sections = []wire.Section{controls, picksSection, recommendSection}
 	return view
 }

@@ -728,8 +728,8 @@ func TestMahjongWWYDAnalyzerPresetsVisible13TileAndErrorsBilingual(t *testing.T)
 				!strings.Contains(vTable.Rows[0][3], "6m(1)") {
 				t.Fatalf("visible tiles did not deduct ukeire accurately: %+v", vTable)
 			}
-			if findComponentByKey(withVis, "mahjong-ask-ai") == nil {
-				t.Fatal("14-tile analysis missing Ask AI button")
+			if review := findComponentByKey(withVis, mahjongAskAIAction); review == nil || review.Subtitle != tc.txt.composeHint {
+				t.Fatalf("14-tile analysis missing Ask AI hint: %+v", review)
 			}
 
 			// 4. Custom 13-tile hand (tenpai ryanmen wait on 3m/6m, with visible tiles deduction).

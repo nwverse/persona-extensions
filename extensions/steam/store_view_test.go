@@ -17,6 +17,12 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+func storeGameRows(section wire.Section) []wire.Component {
+	return slices.DeleteFunc(componentRows(section), func(row wire.Component) bool {
+		return row.Action == nil || !strings.HasPrefix(row.Action.ID, storeSection+"-game-")
+	})
+}
+
 func checkPublicStoreView(t *testing.T, v wire.View) {
 	t.Helper()
 	if err := wire.CheckView(&v); err != nil {
@@ -108,7 +114,7 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 			contains(t, string(homeRaw), tc.connectTitle, tc.settingsPath, tc.openSettings, tc.setupBtn, tc.specialsSec, "Synthetic Adventure", "-40%", "$3.99")
 
 			// Verify highlight rows include cover thumbnails and detail actions.
-			specialRows := componentRows(home.Sections[1])
+			specialRows := storeGameRows(home.Sections[1])
 			if len(specialRows) != 1 {
 				t.Fatalf("special rows = %d, want 1", len(specialRows))
 			}
@@ -222,7 +228,7 @@ func TestPublicStoreSearchFlowBilingual(t *testing.T) {
 			if len(matched.Sections) != 2 {
 				t.Fatalf("search results view has %d sections, want 2 (connect card + results)", len(matched.Sections))
 			}
-			resRows := componentRows(matched.Sections[1])
+			resRows := storeGameRows(matched.Sections[1])
 			if len(resRows) != 2 {
 				t.Fatalf("search results rows = %d, want 2: %+v", len(resRows), resRows)
 			}
@@ -321,12 +327,12 @@ func TestPublicStoreHighlightsCacheCappingAndGracefulDegradation(t *testing.T) {
 		if f.hit(featuredCategoriesPath) != 1 {
 			t.Fatalf("hits after first render = %d, want 1", f.hit(featuredCategoriesPath))
 		}
-		if got := len(componentRows(v1.Sections[1])); got != featuredCategoryLimit {
+		if got := len(storeGameRows(v1.Sections[1])); got != featuredCategoryLimit {
 			t.Fatalf("specials capped count = %d, want %d", got, featuredCategoryLimit)
 		}
 		v1Top := act(t, h, nav, v1, storeCategoryAction, map[string]string{storeCategoryField: storeCatTopSellers})
 		checkPublicStoreView(t, v1Top)
-		if got := len(componentRows(v1Top.Sections[1])); got != featuredCategoryLimit {
+		if got := len(storeGameRows(v1Top.Sections[1])); got != featuredCategoryLimit {
 			t.Fatalf("top sellers capped count = %d, want %d", got, featuredCategoryLimit)
 		}
 		raw1, _ := json.Marshal(v1)
