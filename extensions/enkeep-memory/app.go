@@ -661,6 +661,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	settleV2Changed := old.SettleV2 != cfg.SettleV2
 	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
 	claimsReadChanged := old.ClaimsReadMode() != cfg.ClaimsReadMode()
+	overviewPrincipleV2Changed := old.OverviewPrincipleV2 != cfg.OverviewPrincipleV2 ||
+		old.OverviewPrincipleV2Error != cfg.OverviewPrincipleV2Error
 	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
 	wireApplicabilityChanged := old.WireApplicability != cfg.WireApplicability
 	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
@@ -690,6 +692,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.ApplicabilityMerge = cfg.ApplicabilityMerge
 		cf.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
 		cf.ClaimsRead = cfg.ClaimsRead
+		cf.OverviewPrincipleV2 = cfg.OverviewPrincipleV2
+		cf.OverviewPrincipleV2Error = cfg.OverviewPrincipleV2Error
 		cf.SelfcardAtlas = cfg.SelfcardAtlas
 		cf.WireApplicability = cfg.WireApplicability
 		cf.ModelRoute = cfg.ModelRoute
@@ -771,6 +775,13 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		a.portraitMu.Unlock()
 		a.invalidateMemoryCaches()
 		log.Printf("enkeep-memory: claims_read is now %s", mode)
+	}
+	if overviewPrincipleV2Changed {
+		mode, source, perr := a.cfg().ResolveOverviewPrincipleV2()
+		if perr != nil {
+			log.Printf("enkeep-memory: config error (%s): %v", source, perr)
+		}
+		log.Printf("enkeep-memory: overview_principle_v2 is now %s", mode)
 	}
 	if selfcardAtlasChanged {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
@@ -2142,6 +2153,9 @@ func parseAppConfig(raw json.RawMessage) (curate.Config, error) {
 		return curate.Config{}, err
 	}
 	cfg.ApplicabilityMerge, cfg.ApplicabilityMergeCoercedFromConfig = foldConfiguredApplicabilityMergeWithFlag(cfg.ApplicabilityMerge)
+	if cfg.OverviewPrincipleV2Error != "" {
+		log.Printf("enkeep-memory: config error: %s", cfg.OverviewPrincipleV2Error)
+	}
 	return cfg, nil
 }
 
@@ -2180,6 +2194,21 @@ func (a *app) claimsReadMode() string {
 		return curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv))
 	}
 	return a.cfg().ClaimsReadMode()
+}
+
+// overviewPrincipleV2Mode resolves the effective overview_principle_v2 mode
+// ("off" | "shadow") through the Config accessor guard. Invalid values (including
+// "on") fall back to "off" and log a configuration error.
+func (a *app) overviewPrincipleV2Mode() string {
+	var cfg curate.Config
+	if a != nil && a.c != nil {
+		cfg = a.cfg()
+	}
+	mode, source, err := cfg.ResolveOverviewPrincipleV2()
+	if err != nil && source == "env" {
+		log.Printf("enkeep-memory: config error (env %s): %v", curate.OverviewPrincipleV2Env, err)
+	}
+	return mode
 }
 
 // portraitSnapshot returns the cached portrait.json snapshot or builds a deterministic in-memory view without blocking.

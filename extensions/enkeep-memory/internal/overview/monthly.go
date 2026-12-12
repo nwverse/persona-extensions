@@ -58,9 +58,31 @@ type (
 // patterns merged, every pattern through the gate put to its counter-examples again over the ninety days before end,
 // and lifecycles settled: drifting two months running → retired; project-bound and quiet for ninety days → era-closed.
 func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, end string) (*Run, error) {
-	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
-		return r.monthlyScoped(ctx, st, s, month, end)
+	pv2Mode, pv2Err := r.resolveOverviewPrincipleV2()
+	var pv2Scratch *State
+	if pv2Mode == OverviewPrincipleV2Shadow {
+		pv2Scratch = cloneOverviewForPrincipleV2Shadow(s)
 	}
+	var (
+		run *Run
+		err error
+	)
+	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
+		run, err = r.monthlyScoped(ctx, st, s, month, end)
+	} else {
+		run, err = r.monthlyLegacy(ctx, st, s, month, end)
+	}
+	if pv2Err != nil && run != nil {
+		r.logf("enkeep-memory: overview: config error: %v", pv2Err)
+		run.Notes = append(run.Notes, "overview_principle_v2: "+pv2Err.Error())
+	}
+	if err == nil && pv2Mode == OverviewPrincipleV2Shadow && pv2Scratch != nil {
+		r.executeMonthlyPrincipleV2Shadow(ctx, st, s, pv2Scratch, month, end)
+	}
+	return run, err
+}
+
+func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, month, end string) (*Run, error) {
 	run := &Run{Period: month, At: stamp(r.now()), Counts: map[string]int{}}
 	now := stamp(r.now())
 	r, startUsed := r.beginPeriodic(s, run, "")
