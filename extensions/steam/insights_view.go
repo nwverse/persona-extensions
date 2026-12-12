@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,6 +18,8 @@ const (
 	insightsViewRecap        = "recap"
 	insightsViewAchievements = "achievements"
 	insightsViewValue        = "value"
+
+	recapPeriodModelKey = "recap_period"
 
 	insightsViewAction         = "insights-view"
 	insightsViewField          = "insights_view"
@@ -38,6 +42,7 @@ func validInsightsView(v string) bool {
 func insightsNavSection(t *text, activeView string) wire.Section {
 	return wire.Section{
 		Key:  "steam-insights-nav",
+		Span: wire.SectionSpanFull,
 		Link: &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
 		Items: []wire.Component{{
 			Type:   wire.ComponentSegmented,
@@ -72,6 +77,7 @@ func (a *app) insightsTab(ctx context.Context, d *steamData, t *text, st pageSta
 }
 
 func (a *app) insightsRecapTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	meta := uiReqMetaFrom(ctx)
 	epoch := d.cache.disk.generation()
 	period := st.Recap
 	if period == "" {
@@ -80,15 +86,237 @@ func (a *app) insightsRecapTab(ctx context.Context, d *steamData, t *text, st pa
 	}
 	r := a.readPlaytimeRecap(ctx, d, t, period, defaultRecapTop, refresh)
 	choices := make([]wire.Choice, 0, len(recapPeriods))
+	pillOpts := make([]wire.ControlBarOption, 0, len(recapPeriods))
 	for _, p := range recapPeriods {
 		choices = append(choices, wire.Choice{Value: string(p), Title: t.recap.periods[p]})
+		pillOpts = append(pillOpts, pillOption(t.recap.periods[p], string(p)))
 	}
 
+	var stats []wire.Stat
+	if library := r.Library; library != nil {
+		stats = append(stats,
+			wire.Stat{Label: t.owned, Value: strconv.FormatUint(uint64(library.OwnedGames), 10)},
+			wire.Stat{Label: t.totalTime, Value: t.playtime(library.TotalMinutes)},
+			wire.Stat{Label: t.backlog.bucketTitle(neverPlayed), Value: strconv.FormatUint(uint64(library.UnplayedGames), 10)})
+	}
+	if r.Recent != nil {
+		stats = append(stats, wire.Stat{Label: t.recentTime, Value: t.playtime(r.Recent.Playtime)})
+	}
+
+	baseFooter := r.Hint
+	if r.Library != nil && r.Truncated {
+		baseFooter = joinText(baseFooter, t.message(problemPartialLibrary, false))
+	}
+	for _, warning := range r.Warnings {
+		baseFooter = joinText(baseFooter, warning.Message)
+	}
+
+	buildPeriodSections := func(per recapPeriod, delta *recapDelta, keySuffix string, vis *wire.BindableBoolean) ([]wire.Section, []uint32) {
+		var out []wire.Section
+		var ids []uint32
+		if trend := a.recapTrendSection(d, t, per, r.Library, keySuffix); trend != nil {
+			trend.Span = wire.SectionSpanFull
+			trend.Visible = vis
+			out = append(out, *trend)
+		}
+		if delta != nil {
+			win := fmt.Sprintf(t.recap.window, delta.From.UTC().Format(time.DateOnly), delta.To.UTC().Format(time.DateOnly))
+			topSec := wire.Section{
+				Key:     "recap-top-" + keySuffix,
+				Title:   t.recap.topGames,
+				Icon:    wire.NavIconClock,
+				Footer:  win,
+				Visible: vis,
+				Items: []wire.Component{{Type: wire.ComponentStatGrid, Key: "recap-delta-stats-" + keySuffix, Stats: []wire.Stat{
+					{Label: t.recap.addedTime, Value: t.playtime(delta.PlaytimeMinutes)},
+					{Label: t.recap.newGames, Value: strconv.Itoa(delta.NewGames)},
+				}}},
+			}
+			chartKey := "recap-top-games-chart"
+			if keySuffix != "" {
+				chartKey += "-" + keySuffix
+			}
+			if chart := topGamesBarChart(chartKey, t, delta.TopGames); chart != nil {
+				topSec.Items = append(topSec.Items, *chart)
+			}
+			ids = append(ids, addRecapGames(&topSec, t, delta.TopGames, keySuffix)...)
+			if delta.Progress == nil {
+				topSec.Span = wire.SectionSpanFull
+			}
+			out = append(out, topSec)
+			if p := delta.Progress; p != nil {
+				pItems := make([]wire.Component, 0, 3)
+				if p.Rate != nil {
+					tone := wire.ToneNeutral
+					color := wire.ColorBlue
+					if *p.Rate >= 0.5 {
+						tone = wire.TonePositive
+						color = wire.ColorGreen
+					}
+					gaugeKey := "recap-backlog-gauge"
+					progKey := "recap-backlog-progress"
+					if keySuffix != "" {
+						gaugeKey += "-" + keySuffix
+						progKey += "-" + keySuffix
+					}
+					pItems = append(pItems,
+						wire.Component{
+							Type:       wire.ComponentGrid,
+							Key:        gaugeKey + "-grid",
+							MaxColumns: 2,
+							Tiles: []wire.Tile{
+								gaugeTile(gaugeKey, t.recap.consumption, fmt.Sprintf("%d / %d", p.Consumed, p.AtStart), "", "", color, *p.Rate),
+								{
+									Key:      gaugeKey + "-time",
+									Title:    truncateRunes(t.recap.addedTime, 40),
+									Subtitle: truncateRunes(fmt.Sprintf("%d %s", delta.NewGames, t.recap.newGames), 80),
+									Value:    truncateRunes(t.playtime(delta.PlaytimeMinutes), 40),
+									Icon:     wire.NavIconClock,
+									Color:    wire.ColorIndigo,
+								},
+							},
+						},
+						wire.Component{
+							Type:   wire.ComponentProgress,
+							Key:    progKey,
+							Style:  wire.ProgressStyleBar,
+							Label:  t.recap.consumption,
+							Value:  fmt.Sprintf("%.0f%%", *p.Rate*100),
+							Ratio:  pluginkit.Ratio(*p.Rate),
+							Detail: fmt.Sprintf(t.insights.backlogConsumedDetail, p.Consumed, p.AtStart),
+							Tone:   tone,
+						},
+					)
+				}
+				pStats := make([]wire.Stat, 0, len(recapBuckets))
+				for _, bucket := range recapBuckets {
+					label := t.backlog.statuses[BacklogStatus(bucket)]
+					if bucket == recapBacklog {
+						label = t.recap.backlog
+					}
+					pStats = append(pStats, wire.Stat{Label: label, Value: fmt.Sprintf("%+d", p.CountChanges[bucket]),
+						Detail: fmt.Sprintf(t.recap.movedInto, p.MovedInto[bucket])})
+				}
+				pItems = append(pItems, wire.Component{Type: wire.ComponentStatGrid, Key: "recap-progress-stats-" + keySuffix, Stats: pStats})
+				out = append(out, wire.Section{
+					Key:     "recap-progress-" + keySuffix,
+					Title:   t.recap.progress,
+					Icon:    wire.NavIconCheck,
+					Visible: vis,
+					Items:   pItems,
+				})
+			}
+		} else if r.Recent != nil {
+			recSec := wire.Section{
+				Key:     "recap-recent-" + keySuffix,
+				Title:   t.recent,
+				Icon:    wire.NavIconClock,
+				Span:    wire.SectionSpanFull,
+				Visible: vis,
+			}
+			chartKey := "recap-recent-games-chart"
+			if keySuffix != "" {
+				chartKey += "-" + keySuffix
+			}
+			if chart := topGamesBarChart(chartKey, t, r.Recent.TopGames); chart != nil {
+				recSec.Items = append(recSec.Items, *chart)
+			}
+			ids = append(ids, addRecapGames(&recSec, t, r.Recent.TopGames, keySuffix)...)
+			if len(recSec.Items) == 0 {
+				emptyItem := emptyWithIcon(t.noRecent, wire.NavIconClock)
+				emptyItem.Key = "recap-recent-empty-" + keySuffix
+				recSec.Items = []wire.Component{emptyItem}
+			}
+			out = append(out, recSec)
+		}
+		return out, ids
+	}
+
+	var annotationsSec *wire.Section
+	if r.Annotations != nil {
+		aStats := make([]wire.Stat, 0, len(backlogStatuses))
+		for _, status := range backlogStatuses {
+			aStats = append(aStats, wire.Stat{Label: t.backlog.statuses[status], Value: strconv.Itoa(r.Annotations[status])})
+		}
+		sec := wire.Section{
+			Key:   "insights-recap-annotations",
+			Title: t.recap.annotations,
+			Icon:  wire.NavIconTag,
+			Items: []wire.Component{{Type: wire.ComponentStatGrid, Key: "insights-recap-ann-stats", Stats: aStats}},
+		}
+		if r.Delta == nil || r.Delta.Progress == nil {
+			sec.Span = wire.SectionSpanFull
+		}
+		annotationsSec = &sec
+	}
+
+	// UI v15: zero-roundtrip local period switching when multi-day local history exists.
+	if meta.supportsLocalVisible() && r.Library != nil && a.hasMultiDayPlaytimeHistory(d) {
+		periodDeltas := a.localRecapPeriodDeltas(d, t, r.Library, defaultRecapTop)
+		periodBind, _ := json.Marshal(map[string][]string{"$expr": {wire.ExprOpGet, recapPeriodModelKey}})
+		summaryItems := []wire.Component{
+			pillsControlBar("recap-period-bar", recapPeriodModelKey, t.recap.period, pillOpts),
+		}
+		if len(stats) > 0 {
+			summaryItems = append(summaryItems, wire.Component{Type: wire.ComponentStatGrid, Key: "insights-recap-stats", Stats: stats})
+		}
+		summary := wire.Section{
+			Key:   "insights-recap-summary",
+			Title: t.recap.title,
+			Icon:  wire.NavIconChart,
+			Span:  wire.SectionSpanFull,
+			Link: &wire.SectionLink{
+				Title:  t.refresh,
+				Action: wire.Action{ID: "refresh", ValueBindings: wire.ExprBindings{recapPeriodModelKey: periodBind}},
+			},
+			Footer: baseFooter,
+			Items:  summaryItems,
+		}
+		localSections := []wire.Section{
+			insightsNavSection(t, insightsViewRecap),
+			summary,
+		}
+		var artworkIDs []uint32
+		seenID := make(map[uint32]bool)
+		for _, per := range recapPeriods {
+			delta := periodDeltas[per]
+			if per == period && delta == nil {
+				delta = r.Delta
+			}
+			secs, ids := buildPeriodSections(per, delta, string(per), modelEqExpr(recapPeriodModelKey, string(per)))
+			localSections = append(localSections, secs...)
+			for _, id := range ids {
+				if !seenID[id] {
+					seenID[id] = true
+					artworkIDs = append(artworkIDs, id)
+				}
+			}
+		}
+		if annotationsSec != nil {
+			localSections = append(localSections, *annotationsSec)
+		}
+		if countWireSectionItems(localSections) <= v15LocalMultiTabItemBudget {
+			if a.images != nil && len(artworkIDs) > 0 {
+				a.images.prewarmArtwork(artworkIDs, epoch)
+			}
+			return &wire.View{
+				Title:    t.tabs.insights,
+				Layout:   wire.LayoutColumns,
+				Model:    stringDataModel(map[string]string{recapPeriodModelKey: string(period)}),
+				State:    ext.EncodeState(st),
+				Sections: localSections,
+			}
+		}
+	}
+
+	// <v15 fallback (or single-day history): single active period, server-backed segmented switcher.
 	summary := wire.Section{
+		Key:    "insights-recap-summary",
 		Title:  t.recap.title,
 		Icon:   wire.NavIconChart,
+		Span:   wire.SectionSpanFull,
 		Link:   &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}},
-		Footer: r.Hint,
+		Footer: baseFooter,
 		Items: []wire.Component{{
 			Type:    wire.ComponentSegmented,
 			Key:     "recap-period",
@@ -98,112 +326,18 @@ func (a *app) insightsRecapTab(ctx context.Context, d *steamData, t *text, st pa
 			Choices: choices,
 		}},
 	}
-
-	var stats []wire.Stat
-	if library := r.Library; library != nil {
-		if r.Truncated {
-			summary.Footer = joinText(summary.Footer, t.message(problemPartialLibrary, false))
-		}
-		stats = append(stats,
-			wire.Stat{Label: t.owned, Value: strconv.FormatUint(uint64(library.OwnedGames), 10)},
-			wire.Stat{Label: t.totalTime, Value: t.playtime(library.TotalMinutes)},
-			wire.Stat{Label: t.backlog.bucketTitle(neverPlayed), Value: strconv.FormatUint(uint64(library.UnplayedGames), 10)})
-	}
-	if r.Recent != nil {
-		stats = append(stats, wire.Stat{Label: t.recentTime, Value: t.playtime(r.Recent.Playtime)})
-	}
 	if len(stats) > 0 {
-		summary.Items = append(summary.Items, wire.Component{Type: wire.ComponentStatGrid, Stats: stats})
-	}
-	for _, warning := range r.Warnings {
-		summary.Footer = joinText(summary.Footer, warning.Message)
+		summary.Items = append(summary.Items, wire.Component{Type: wire.ComponentStatGrid, Key: "insights-recap-stats", Stats: stats})
 	}
 
 	sections := []wire.Section{
 		insightsNavSection(t, insightsViewRecap),
 		summary,
 	}
-
-	if trend := a.recapTrendSection(d, t, period, r.Library); trend != nil {
-		sections = append(sections, *trend)
-	}
-
-	var artworkIDs []uint32
-	if delta := r.Delta; delta != nil {
-		win := fmt.Sprintf(t.recap.window, delta.From.UTC().Format(time.DateOnly), delta.To.UTC().Format(time.DateOnly))
-		section := wire.Section{
-			Title:  t.recap.topGames,
-			Icon:   wire.NavIconClock,
-			Footer: win,
-			Items: []wire.Component{{Type: wire.ComponentStatGrid, Stats: []wire.Stat{
-				{Label: t.recap.addedTime, Value: t.playtime(delta.PlaytimeMinutes)},
-				{Label: t.recap.newGames, Value: strconv.Itoa(delta.NewGames)},
-			}}},
-		}
-		if chart := topGamesBarChart("recap-top-games-chart", t, delta.TopGames); chart != nil {
-			section.Items = append(section.Items, *chart)
-		}
-		artworkIDs = append(artworkIDs, addRecapGames(&section, t, delta.TopGames)...)
-		sections = append(sections, section)
-		if p := delta.Progress; p != nil {
-			pItems := make([]wire.Component, 0, 2)
-			if p.Rate != nil {
-				tone := wire.ToneNeutral
-				if *p.Rate >= 0.5 {
-					tone = wire.TonePositive
-				}
-				pItems = append(pItems, wire.Component{
-					Type:   wire.ComponentProgress,
-					Key:    "recap-backlog-progress",
-					Style:  wire.ProgressStyleBar,
-					Label:  t.recap.consumption,
-					Value:  fmt.Sprintf("%.0f%%", *p.Rate*100),
-					Ratio:  pluginkit.Ratio(*p.Rate),
-					Detail: fmt.Sprintf(t.insights.backlogConsumedDetail, p.Consumed, p.AtStart),
-					Tone:   tone,
-				})
-			}
-			pStats := make([]wire.Stat, 0, len(recapBuckets)+1)
-			for _, bucket := range recapBuckets {
-				label := t.backlog.statuses[BacklogStatus(bucket)]
-				if bucket == recapBacklog {
-					label = t.recap.backlog
-				}
-				pStats = append(pStats, wire.Stat{Label: label, Value: fmt.Sprintf("%+d", p.CountChanges[bucket]),
-					Detail: fmt.Sprintf(t.recap.movedInto, p.MovedInto[bucket])})
-			}
-			if p.Rate != nil {
-				pStats = append(pStats, wire.Stat{Label: t.recap.consumption, Value: fmt.Sprintf("%.0f%%", *p.Rate*100),
-					Detail: fmt.Sprintf("%d / %d", p.Consumed, p.AtStart)})
-			}
-			pItems = append(pItems, wire.Component{Type: wire.ComponentStatGrid, Stats: pStats})
-			sections = append(sections, wire.Section{
-				Title: t.recap.progress,
-				Icon:  wire.NavIconCheck,
-				Items: pItems,
-			})
-		}
-	} else if r.Recent != nil {
-		section := wire.Section{Title: t.recent, Icon: wire.NavIconClock}
-		if chart := topGamesBarChart("recap-recent-games-chart", t, r.Recent.TopGames); chart != nil {
-			section.Items = append(section.Items, *chart)
-		}
-		artworkIDs = append(artworkIDs, addRecapGames(&section, t, r.Recent.TopGames)...)
-		if len(section.Items) == 0 {
-			section.Items = []wire.Component{empty(t.noRecent)}
-		}
-		sections = append(sections, section)
-	}
-	if r.Annotations != nil {
-		aStats := make([]wire.Stat, 0, len(backlogStatuses))
-		for _, status := range backlogStatuses {
-			aStats = append(aStats, wire.Stat{Label: t.backlog.statuses[status], Value: strconv.Itoa(r.Annotations[status])})
-		}
-		sections = append(sections, wire.Section{
-			Title: t.recap.annotations,
-			Icon:  wire.NavIconTag,
-			Items: []wire.Component{{Type: wire.ComponentStatGrid, Stats: aStats}},
-		})
+	periodSecs, artworkIDs := buildPeriodSections(period, r.Delta, "", nil)
+	sections = append(sections, periodSecs...)
+	if annotationsSec != nil {
+		sections = append(sections, *annotationsSec)
 	}
 	if a.images != nil && len(artworkIDs) > 0 {
 		a.images.prewarmArtwork(artworkIDs, epoch)
@@ -211,12 +345,76 @@ func (a *app) insightsRecapTab(ctx context.Context, d *steamData, t *text, st pa
 
 	return &wire.View{
 		Title:    t.tabs.insights,
+		Layout:   wire.LayoutColumns,
 		State:    ext.EncodeState(st),
 		Sections: sections,
 	}
 }
 
-func (a *app) recapTrendSection(d *steamData, t *text, period recapPeriod, current *PlaytimeSnapshot) *wire.Section {
+func (a *app) hasMultiDayPlaytimeHistory(d *steamData) bool {
+	if d == nil || d.stores.playtime == nil {
+		return false
+	}
+	last := d.lastAccount.Load()
+	if last == nil {
+		return false
+	}
+	id, issue := d.readID(*last)
+	if issue != "" {
+		return false
+	}
+	history, err := d.stores.playtime.History(id)
+	return err == nil && len(history) >= 2
+}
+
+func (a *app) localRecapPeriodDeltas(d *steamData, t *text, library *PlaytimeSnapshot, top int) map[recapPeriod]*recapDelta {
+	out := make(map[recapPeriod]*recapDelta, len(recapPeriods))
+	if d == nil || d.stores.playtime == nil || library == nil || !validSnapshotTime(library.At) {
+		return out
+	}
+	last := d.lastAccount.Load()
+	if last == nil {
+		return out
+	}
+	id, issue := d.readID(*last)
+	if issue != "" {
+		return out
+	}
+	recaps, err := d.stores.playtime.RecapHistory(id)
+	if err != nil || len(recaps) == 0 {
+		return out
+	}
+	_, ownedGames := d.cachedAccountGames()
+	if len(ownedGames) == 0 {
+		return out
+	}
+	marks, _ := a.backlogEntries(d, *last)
+	current := recapSnapshot{
+		At:       library.At,
+		Minutes:  make(map[uint32]uint32, len(ownedGames)),
+		Statuses: make(map[uint32]BacklogStatus, len(marks)),
+	}
+	for _, g := range ownedGames {
+		current.Minutes[g.AppID] = g.PlaytimeForever
+		if status := marks[g.AppID].Status; slices.Contains(backlogStatuses[:], status) {
+			current.Statuses[g.AppID] = status
+		}
+	}
+	today := utcDay(current.At)
+	for _, per := range recapPeriods {
+		start := per.start(current.At)
+		for _, prior := range recaps {
+			if prior.Minutes != nil && !prior.At.Before(start) && prior.At.Before(today) {
+				delta := compareRecap(prior, current, ownedGames, t, top)
+				out[per] = &delta
+				break
+			}
+		}
+	}
+	return out
+}
+
+func (a *app) recapTrendSection(d *steamData, t *text, period recapPeriod, current *PlaytimeSnapshot, keySuffix string) *wire.Section {
 	if d == nil || d.stores.playtime == nil {
 		return nil
 	}
@@ -287,13 +485,18 @@ func (a *app) recapTrendSection(d *steamData, t *text, period recapPeriod, curre
 		lastSnap.At.UTC().Format(time.DateOnly),
 		t.playtime(totalGrowth),
 	)
+	trendKey := "recap-playtime-trend"
+	if keySuffix != "" {
+		trendKey += "-" + keySuffix
+	}
 	return &wire.Section{
+		Key:    "recap-trend-sec-" + keySuffix,
 		Title:  t.insights.trendTitle,
 		Icon:   wire.NavIconChart,
 		Footer: footer,
 		Items: []wire.Component{{
 			Type: wire.ComponentChart,
-			Key:  "recap-playtime-trend",
+			Key:  trendKey,
 			Kind: wire.ChartKindArea,
 			Unit: t.insights.hoursUnit,
 			Series: []wire.ChartSeries{{
@@ -353,14 +556,18 @@ func minutesToRoundedHours(minutes uint64) float64 {
 	return math.Round(float64(minutes)*100.0/60.0) / 100.0
 }
 
-func addRecapGames(section *wire.Section, t *text, games []recapGame) []uint32 {
+func addRecapGames(section *wire.Section, t *text, games []recapGame, keySuffix string) []uint32 {
 	ids := make([]uint32, 0, len(games))
 	for _, game := range games {
 		id := appIDText(game.AppID)
 		ids = append(ids, game.AppID)
+		rowKey := id
+		if keySuffix != "" {
+			rowKey = keySuffix + "-" + id
+		}
 		section.Items = append(section.Items, wire.Component{
 			Type:      wire.ComponentRow,
-			Key:       id,
+			Key:       rowKey,
 			Title:     game.Name,
 			Value:     t.playtime(uint64(game.Minutes)),
 			Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(game.AppID), Aspect: wire.ThumbnailAspectWide},
@@ -430,38 +637,84 @@ func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text
 		summaryFooter = joinText(summaryFooter, t.stale)
 	}
 
+	summaryItems := []wire.Component{{
+		Type: wire.ComponentStatGrid,
+		Key:  "insights-ach-stats",
+		Stats: []wire.Stat{
+			{
+				Label:  t.insights.achScannedLabel,
+				Value:  strconv.Itoa(showcase.ScannedCount),
+				Detail: fmt.Sprintf(t.insights.achCandidateDetail, achievementShowcaseLimit),
+			},
+			{
+				Label:  t.insights.achUnlockedLabel,
+				Value:  fmt.Sprintf("%d / %d", showcase.TotalUnlocked, showcase.TotalAchievements),
+				Detail: unlockedDetail,
+			},
+			{
+				Label: t.insights.achPerfectedLabel,
+				Value: strconv.Itoa(len(showcase.Perfected)),
+				Tone:  perfectedTone,
+			},
+			{
+				Label: t.insights.achSprintLabel,
+				Value: strconv.Itoa(len(showcase.NearCompletion)),
+				Tone:  sprintTone,
+			},
+		},
+	}}
+	if showcase.TotalAchievements > 0 {
+		overallRatio := float64(showcase.TotalUnlocked) / float64(showcase.TotalAchievements)
+		overallColor := wire.ColorAmber
+		if overallRatio >= 0.75 {
+			overallColor = wire.ColorGreen
+		} else if overallRatio >= 0.35 {
+			overallColor = wire.ColorBlue
+		}
+		gaugeTiles := []wire.Tile{
+			gaugeTile(
+				"insights-ach-completion-gauge",
+				t.insights.achCompletionGauge,
+				fmt.Sprintf("%d / %d", showcase.TotalUnlocked, showcase.TotalAchievements),
+				"",
+				"",
+				overallColor,
+				overallRatio,
+			),
+		}
+		if showcase.ScannedCount > 0 {
+			perfRatio := float64(len(showcase.Perfected)) / float64(showcase.ScannedCount)
+			perfColor := wire.ColorBlue
+			if len(showcase.Perfected) > 0 {
+				perfColor = wire.ColorGreen
+			}
+			gaugeTiles = append(gaugeTiles, gaugeTile(
+				"insights-ach-perfected-gauge",
+				t.insights.achPerfectedGauge,
+				fmt.Sprintf("%d / %d", len(showcase.Perfected), showcase.ScannedCount),
+				"",
+				"",
+				perfColor,
+				perfRatio,
+			))
+		}
+		summaryItems = append(summaryItems, wire.Component{
+			Type:       wire.ComponentGrid,
+			Key:        "insights-ach-gauges",
+			MaxColumns: 2,
+			Tiles:      gaugeTiles,
+		})
+	}
+
 	summarySection := wire.Section{
+		Key:       "insights-ach-summary",
 		Title:     t.insights.achTitle,
 		Icon:      wire.NavIconStar,
 		IconColor: wire.ColorAmber,
+		Span:      wire.SectionSpanFull,
 		Link:      &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}},
 		Footer:    summaryFooter,
-		Items: []wire.Component{{
-			Type: wire.ComponentStatGrid,
-			Key:  "insights-ach-stats",
-			Stats: []wire.Stat{
-				{
-					Label:  t.insights.achScannedLabel,
-					Value:  strconv.Itoa(showcase.ScannedCount),
-					Detail: fmt.Sprintf(t.insights.achCandidateDetail, achievementShowcaseLimit),
-				},
-				{
-					Label:  t.insights.achUnlockedLabel,
-					Value:  fmt.Sprintf("%d / %d", showcase.TotalUnlocked, showcase.TotalAchievements),
-					Detail: unlockedDetail,
-				},
-				{
-					Label: t.insights.achPerfectedLabel,
-					Value: strconv.Itoa(len(showcase.Perfected)),
-					Tone:  perfectedTone,
-				},
-				{
-					Label: t.insights.achSprintLabel,
-					Value: strconv.Itoa(len(showcase.NearCompletion)),
-					Tone:  sprintTone,
-				},
-			},
-		}},
+		Items:     summaryItems,
 	}
 
 	sections := []wire.Section{
@@ -470,12 +723,15 @@ func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text
 	}
 
 	if showcase.ScannedCount == 0 && hasPrivacyWarning {
-		sections = append(sections, privacyRecoverySection(t, problemGameDetails, "insights-ach-privacy", false))
+		priv := privacyRecoverySection(t, problemGameDetails, "insights-ach-privacy", false)
+		priv.Span = wire.SectionSpanFull
+		sections = append(sections, priv)
 	}
 
 	var artworkIDs []uint32
 
 	perfectedSection := wire.Section{
+		Key:       "insights-ach-perfected",
 		Title:     t.insights.perfectedTitle,
 		Icon:      wire.NavIconCheck,
 		IconColor: wire.ColorGreen,
@@ -506,6 +762,7 @@ func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text
 	sections = append(sections, perfectedSection)
 
 	sprintSection := wire.Section{
+		Key:       "insights-ach-sprint",
 		Title:     t.insights.sprintTitle,
 		Icon:      wire.NavIconGauge,
 		IconColor: wire.ColorAmber,
@@ -560,6 +817,7 @@ func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text
 
 	return &wire.View{
 		Title:        t.tabs.insights,
+		Layout:       wire.LayoutColumns,
 		State:        ext.EncodeState(st),
 		Sections:     sections,
 		RefreshAfter: int(achievementsTTL.Seconds()),
@@ -589,7 +847,7 @@ func (a *app) hydrateValueAction(ctx context.Context, _ *ext.UIRequest, t *text,
 	id, _ := d.readID(p)
 	country := d.storeCountry(ctx, id)
 	hydrated := hydrateValueInsights(ctx, d, owned.Data, country, t.storeLanguage)
-	view := a.renderInsightsValueView(d, t, st, owned, country, hydrated)
+	view := a.renderInsightsValueView(uiReqMetaFrom(ctx), d, t, st, owned, country, hydrated)
 	toast := fmt.Sprintf(t.insights.hydrateValueToast, hydrated.PricedCount)
 	return &wire.ActionResult{View: view, Toast: toast}, nil
 }
@@ -608,10 +866,10 @@ func (a *app) insightsValueTab(ctx context.Context, d *steamData, t *text, st pa
 	} else {
 		val = buildValueInsights(d, owned.Data, country)
 	}
-	return a.renderInsightsValueView(d, t, st, owned, country, val)
+	return a.renderInsightsValueView(uiReqMetaFrom(ctx), d, t, st, owned, country, val)
 }
 
-func (a *app) renderInsightsValueView(d *steamData, t *text, st pageState, owned reading[gameList], country string, val valueInsights) *wire.View {
+func (a *app) renderInsightsValueView(meta uiReqMeta, d *steamData, t *text, st pageState, owned reading[gameList], country string, val valueInsights) *wire.View {
 	epoch := d.cache.disk.generation()
 	sections := []wire.Section{
 		insightsNavSection(t, insightsViewValue),
@@ -619,17 +877,22 @@ func (a *app) renderInsightsValueView(d *steamData, t *text, st pageState, owned
 
 	if owned.Data == nil {
 		if owned.Issue == problemGameDetails {
-			sections = append(sections, privacyRecoverySection(t, problemGameDetails, "insights-value-privacy", false))
+			priv := privacyRecoverySection(t, problemGameDetails, "insights-value-privacy", false)
+			priv.Span = wire.SectionSpanFull
+			sections = append(sections, priv)
 		} else {
 			sections = append(sections, wire.Section{
+				Key:   "insights-value-summary",
 				Title: t.insights.valueTitle,
 				Icon:  wire.NavIconMoney,
+				Span:  wire.SectionSpanFull,
 				Link:  &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}},
 				Items: []wire.Component{emptyWithIcon(t.message(owned.Issue, owned.Stale), wire.NavIconInfo)},
 			})
 		}
 		return &wire.View{
 			Title:        t.tabs.insights,
+			Layout:       wire.LayoutColumns,
 			State:        ext.EncodeState(st),
 			Sections:     sections,
 			RefreshAfter: int(libraryTTL.Seconds()),
@@ -696,23 +959,53 @@ func (a *app) renderInsightsValueView(d *steamData, t *text, st pageState, owned
 	summaryFooter = joinText(summaryFooter, t.message(owned.Issue, owned.Stale))
 
 	sections = append(sections, wire.Section{
+		Key:       "insights-value-summary",
 		Title:     t.insights.valueTitle,
 		Icon:      wire.NavIconMoney,
 		IconColor: wire.ColorGreen,
+		Span:      wire.SectionSpanFull,
 		Link:      &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}},
 		Footer:    summaryFooter,
 		Items:     summaryItems,
 	})
 
 	rankingSection := wire.Section{
+		Key:       "insights-value-ranking",
 		Title:     t.insights.valueRankingTitle,
 		Icon:      wire.NavIconChart,
 		IconColor: wire.ColorTeal,
+		Span:      wire.SectionSpanFull,
+		Columns:   2,
 		Footer:    t.insights.valueRankingFooter,
 	}
 	var artworkIDs []uint32
 	if len(val.BestValue) > 0 {
 		limit := min(len(val.BestValue), insightsBestValueRowLimit)
+		tableRows := make([][]string, 0, limit)
+		for _, vg := range val.BestValue[:limit] {
+			hours := float64(vg.PlaytimeForever) / 60.0
+			price := float64(vg.PriceUnits) / 100.0
+			rate := vg.CostPerHour / 100.0
+			tableRows = append(tableRows, []string{
+				truncateRunes(t.gameName(vg.AppID, vg.Name), 40),
+				fmt.Sprintf("%.1f", hours),
+				fmt.Sprintf("%.2f", price),
+				fmt.Sprintf("%.2f", rate),
+			})
+		}
+		rankingSection.Items = append(rankingSection.Items, wire.Component{
+			Type:     wire.ComponentTable,
+			Key:      "insights-value-table",
+			Caption:  t.insights.valueTableCaption,
+			Sortable: meta.supportsLocalVisible(),
+			Columns: []wire.TableColumn{
+				{Title: t.insights.valueColGame, Align: wire.TableAlignStart},
+				{Title: t.insights.valueColHours, Align: wire.TableAlignEnd},
+				{Title: fmt.Sprintf(t.insights.valueColPriceFmt, val.Currency), Align: wire.TableAlignEnd},
+				{Title: fmt.Sprintf(t.insights.valueColRateFmt, val.Currency), Align: wire.TableAlignEnd},
+			},
+			Rows: tableRows,
+		})
 		for i, vg := range val.BestValue[:limit] {
 			id := appIDText(vg.AppID)
 			artworkIDs = append(artworkIDs, vg.AppID)
@@ -747,6 +1040,7 @@ func (a *app) renderInsightsValueView(d *steamData, t *text, st pageState, owned
 
 	return &wire.View{
 		Title:        t.tabs.insights,
+		Layout:       wire.LayoutColumns,
 		State:        ext.EncodeState(st),
 		Sections:     sections,
 		RefreshAfter: int(libraryTTL.Seconds()),

@@ -62,14 +62,17 @@ func setupGuideView(t *text, state string, withBack bool) *wire.View {
 		},
 	})
 	intro := wire.Section{
+		Key:       "setup-intro",
 		Title:     g.introSection,
 		Icon:      wire.NavIconShield,
 		IconColor: "green",
+		Span:      wire.SectionSpanFull,
 		Link:      &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}},
 		Items:     introItems,
 	}
 
 	step1 := wire.Section{
+		Key:       "setup-step-1-sec",
 		Title:     g.step1Section,
 		Icon:      wire.NavIconPerson,
 		IconColor: "blue",
@@ -92,6 +95,7 @@ func setupGuideView(t *text, state string, withBack bool) *wire.View {
 	}
 
 	step2 := wire.Section{
+		Key:       "setup-step-2-sec",
 		Title:     g.step2Section,
 		Icon:      wire.NavIconUnlock,
 		IconColor: "indigo",
@@ -124,6 +128,7 @@ func setupGuideView(t *text, state string, withBack bool) *wire.View {
 	}
 
 	step3 := wire.Section{
+		Key:       "setup-step-3-sec",
 		Title:     g.step3Section,
 		Icon:      wire.NavIconLock,
 		IconColor: "amber",
@@ -156,6 +161,7 @@ func setupGuideView(t *text, state string, withBack bool) *wire.View {
 	}
 
 	step4 := wire.Section{
+		Key:       "setup-step-4-sec",
 		Title:     g.step4Section,
 		Icon:      wire.NavIconSettings,
 		IconColor: "blue",
@@ -186,6 +192,7 @@ func setupGuideView(t *text, state string, withBack bool) *wire.View {
 
 	return &wire.View{
 		Title:    "Steam",
+		Layout:   wire.LayoutColumns,
 		State:    state,
 		Sections: []wire.Section{intro, step1, step2, step3, step4},
 	}
@@ -194,7 +201,9 @@ func setupGuideView(t *text, state string, withBack bool) *wire.View {
 func publicOverviewSection(t *text) wire.Section {
 	g := t.guide
 	return wire.Section{
+		Key:    "public-overview",
 		Title:  t.overview,
+		Link:   &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}},
 		Footer: t.message(problemKeyRequired, false),
 		Items: []wire.Component{
 			{

@@ -340,6 +340,31 @@ func modelAndEqExpr(kv ...string) *wire.BindableBoolean {
 	return &expr
 }
 
+// modelInExpr builds a UI v15 BindableBoolean disjunction:
+// {"$expr":["or",{"$expr":["eq",{"$expr":["get",key]},v1]},...]}
+func modelInExpr(key string, vals ...string) *wire.BindableBoolean {
+	if len(vals) == 0 {
+		return nil
+	}
+	if len(vals) == 1 {
+		return modelEqExpr(key, vals[0])
+	}
+	args := make([]any, 0, 1+len(vals))
+	args = append(args, wire.ExprOpOr)
+	for _, val := range vals {
+		args = append(args, map[string]any{
+			"$expr": []any{
+				wire.ExprOpEq,
+				map[string]any{"$expr": []any{wire.ExprOpGet, key}},
+				val,
+			},
+		})
+	}
+	raw, _ := json.Marshal(map[string]any{"$expr": args})
+	expr := wire.BindableBoolean(raw)
+	return &expr
+}
+
 // priceHistorySpark builds a compact UI v6 Sparkline from local same-currency
 // price samples when at least two observations exist.
 func priceHistorySpark(hist PriceHistory, currency string) *wire.Spark {

@@ -474,6 +474,11 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 				st.TonightMood = m
 			}
 		}
+		if st.Tab == tabInsights && st.InsightsView == insightsViewRecap {
+			if p := recapPeriod(r.Values[recapPeriodModelKey]); slices.Contains(recapPeriods[:], p) {
+				st.Recap = p
+			}
+		}
 	case "search":
 		q := a.viewQuery(r.Values["q"])
 		if a.steamData.setup == problemSetup {
@@ -1128,12 +1133,10 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 
 	// 1. Top full-span focus card: identity, key metrics, active/recent game with 1-click guide & progress, and concise shortcuts.
 	focusTitle := t.overview
-	focusIcon := wire.NavIconPerson
 	var focusGame *game
 	focusFrom := recentSection
 	if p.PlayApp != 0 {
 		focusTitle = t.overviewUI.nowPlayingSection
-		focusIcon = wire.NavIconStar
 		if g, from, ok := findGameInSnapshot(p.PlayApp, s.recent.Data, s.library.Data); ok {
 			focusGame = &g
 			focusFrom = from
@@ -1143,13 +1146,11 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 		}
 	} else if s.recent.Data != nil && len(s.recent.Data.Games) > 0 {
 		focusTitle = t.overviewUI.continueSection
-		focusIcon = wire.NavIconClock
 		g := s.recent.Data.Games[0]
 		focusGame = &g
 		focusFrom = recentSection
 	} else {
 		focusTitle = t.overviewUI.focusNoRecent
-		focusIcon = wire.NavIconStar
 	}
 
 	focusItems := []wire.Component{
@@ -1248,7 +1249,6 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 	profile := wire.Section{
 		Key:    "today-focus",
 		Title:  focusTitle,
-		Icon:   focusIcon,
 		Span:   wire.SectionSpanFull,
 		Link:   &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}},
 		Footer: t.message(s.player.Issue, s.player.Stale),
@@ -1305,7 +1305,6 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 	}
 	if progressSec != nil {
 		sections = append(sections, *progressSec)
-		discoverSec.Span = wire.SectionSpanFull
 	}
 	sections = append(sections, discoverSec)
 
@@ -1475,7 +1474,7 @@ func (a *app) todayUpdatesSection(t *text, playApp uint32, recent, library *game
 		date := time.Unix(u.post.Date, 0).UTC().Format(time.DateOnly)
 		sec.Items = append(sec.Items, wire.Component{
 			Type:      wire.ComponentRow,
-			Key:       "today-update-" + u.post.GID,
+			Key:       "today-update-" + appIDText(u.appID) + "-" + u.post.GID,
 			Title:     truncateRunes(u.post.Title, 80),
 			Subtitle:  joinWithDot(t.gameName(u.appID, u.gameName), date),
 			Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(u.appID), Aspect: wire.ThumbnailAspectWide},
@@ -1665,6 +1664,8 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 	}
 
 	library, visibleGames := gamesSection(t, librarySection, lib, &st, entries)
+	library.Key = "library-games"
+	library.Columns = 2
 	library.Link = &wire.SectionLink{Title: t.tonight.title, Action: wire.Action{ID: tonightAction}}
 	library.Items = append([]wire.Component{button(t.tabs.insights, recapAction)}, library.Items...)
 
@@ -1681,6 +1682,8 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 	}
 	if lib.Data != nil {
 		backlog := backlogSection(t, lib.Data, recent, entries, backlogIssue)
+		backlog.Key = "library-backlog"
+		backlog.Link = &wire.SectionLink{Title: t.tabs.insights, Action: wire.Action{ID: recapAction}}
 		backlog.Items = append(backlog.Items, button(t.tonight.title, tonightAction))
 		sections = append(sections, backlog)
 	}
@@ -1848,9 +1851,15 @@ func wishlistDealsSpotlightSection(t *text, r reading[wishList], targets map[uin
 	for _, deal := range deals {
 		row := wishlistRowWithSignals(t, deal.item, deal.target, deal.hasTarget, deal.sig)
 		row.Key = "spotlight-wish-" + appIDText(deal.item.AppID)
+		row.Actions = nil
 		if deal.item.Price != nil {
 			if hist, ok := histories[deal.item.AppID]; ok {
-				row.Spark = priceHistorySpark(hist, deal.item.Price.Currency)
+				if spark := priceHistorySpark(hist, deal.item.Price.Currency); spark != nil {
+					row.Spark = spark
+					row.Thumbnail = nil
+					row.Icon = wire.NavIconTag
+					row.IconColor = "green"
+				}
 			}
 		}
 		items = append(items, row)

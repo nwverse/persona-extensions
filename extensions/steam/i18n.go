@@ -324,6 +324,8 @@ type coopViewText struct {
 	noSharedGames, privateLibrary             string
 	friendsRadarTitle, friendsTapHint         string
 	noActiveFriends, moreActiveFriends        string
+	modeLabel, modeAll, modeOnlineCoop        string
+	modePvP, modeLocal                        string
 }
 
 type achievementDetailText struct {
@@ -388,6 +390,13 @@ type insightsText struct {
 	valueRankingFooter     string
 	valueEmptyTitle        string
 	valueEmptyDetail       string
+	achCompletionGauge     string
+	achPerfectedGauge      string
+	valueColGame           string
+	valueColHours          string
+	valueColPriceFmt       string
+	valueColRateFmt        string
+	valueTableCaption      string
 }
 
 type memoryText struct {
@@ -733,7 +742,7 @@ var english = text{
 	details: "Game details", store: "Open in Steam Store",
 	recent: "Recently played", recentTime: "Last 2 weeks", totalTime: "Total playtime", owned: "Owned games",
 	library: "Game library", wishlist: "Wishlist", discounted: "Wishlist discounts",
-	search: "Search your library by name or AppID", sort: "Sort library",
+	search: "Search your library", sort: "Sort library",
 	byPlaytime: "Playtime", byLastPlayed: "Last played", byName: "Name",
 	playStatusAll: "All", playStatusPlayed: "Played", playStatusUnplayed: "Unplayed 0m",
 	previous: "Previous", next: "Next", showing: "%d–%d of %d", capped: "This snapshot includes %d of %d titles.",
@@ -843,6 +852,11 @@ var english = text{
 		friendsTapHint:    "Tap a friend to view shared co-op games.",
 		noActiveFriends:   "No friends are currently online or in game.",
 		moreActiveFriends: "More friends are online or in game.",
+		modeLabel:         "Mode",
+		modeAll:           "All",
+		modeOnlineCoop:    "Online Co-op",
+		modePvP:           "PvP",
+		modeLocal:         "Local",
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "Easiest locked achievements",
@@ -993,6 +1007,13 @@ var english = text{
 		valueRankingFooter:     "Includes paid games with cached prices and at least 1 hour played. Tap a game for full details.",
 		valueEmptyTitle:        "No priced games with 1+ hour played in local cache yet.",
 		valueEmptyDetail:       "Click \"Fetch top games' prices\" above to look up current Store prices for your top played games.",
+		achCompletionGauge:     "Overall completion",
+		achPerfectedGauge:      "Perfected ratio",
+		valueColGame:           "Game",
+		valueColHours:          "Hours",
+		valueColPriceFmt:       "Price (%s)",
+		valueColRateFmt:        "Cost/h (%s)",
+		valueTableCaption:      "Reference estimate based on cached Store prices. Click a column header to sort.",
 	},
 	memory: memoryText{
 		favorites: "Most-played Steam games include %s.", genres: "Frequently played Steam genres include %s, based on available Store details.",
@@ -1255,7 +1276,7 @@ var english = text{
 		},
 		cacheGroups: map[string]storageGroupText{
 			imageCacheDir:      {title: "Covers & avatars", subtitle: "Cached game artwork and player avatars"},
-			artworkCacheGroup:  {title: "Official cover path index", subtitle: "Verified StoreBrowse artwork paths"},
+			artworkCacheGroup:  {title: "Official cover path index", subtitle: "Official game cover image index"},
 			accountCacheGroup:  {title: "Account, library & recent games", subtitle: "Profile, owned library, and recent playtime snapshots"},
 			wishlistCacheGroup: {title: "Wishlist & prices", subtitle: "Wishlist items and regional Store price quotes"},
 			gameCacheGroup:     {title: "Achievements & official updates", subtitle: "Achievement schemas, unlock rates, and game news"},
@@ -1581,7 +1602,7 @@ var chinese = text{
 	details: "游戏详情", store: "打开 Steam 商店",
 	recent: "最近游玩", recentTime: "近两周", totalTime: "总游玩时长", owned: "拥有游戏",
 	library: "游戏库", wishlist: "愿望单", discounted: "愿望单打折",
-	search: "按名称或 AppID 搜索游戏库", sort: "游戏库排序",
+	search: "搜索游戏库", sort: "游戏库排序",
 	byPlaytime: "游玩时长", byLastPlayed: "最近玩过", byName: "名称",
 	playStatusAll: "全部", playStatusPlayed: "已玩过", playStatusUnplayed: "吃灰未玩（0 分钟）",
 	previous: "上一页", next: "下一页", showing: "第 %d–%d 项，共 %d 项", capped: "此快照包含 %d 款游戏，共 %d 款。",
@@ -1691,6 +1712,11 @@ var chinese = text{
 		friendsTapHint:    "点击好友即可查看共同联机游戏。",
 		noActiveFriends:   "当前没有在线或正在游玩的好友。",
 		moreActiveFriends: "还有其他在线或正在游玩的好友。",
+		modeLabel:         "联机方式",
+		modeAll:           "全部",
+		modeOnlineCoop:    "在线合作",
+		modePvP:           "在线对战",
+		modeLocal:         "本地多人",
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "最容易冲的未解锁成就",
@@ -1841,6 +1867,13 @@ var chinese = text{
 		valueRankingFooter:     "按当前商店缓存价 ÷ 总游玩小时计算（仅统计已玩满 1 小时的付费游戏），点击可查看游戏详情。",
 		valueEmptyTitle:        "本地缓存中暂无已玩满 1 小时的计价游戏。",
 		valueEmptyDetail:       "点击上方「补充常玩游戏价格」，按需拉取最常玩游戏的商店价格即可生成榜单。",
+		achCompletionGauge:     "总体达成率",
+		achPerfectedGauge:      "全成就占比",
+		valueColGame:           "游戏",
+		valueColHours:          "时长 (h)",
+		valueColPriceFmt:       "参考价 (%s)",
+		valueColRateFmt:        "单小时 (%s)",
+		valueTableCaption:      "仅作当前参考估值，基于本机缓存商店价计算；点击列标题可排序。",
 	},
 	memory: memoryText{
 		favorites: "Steam 最常玩的游戏包括 %s。", genres: "根据已有商店资料，Steam 常玩的游戏类型包括 %s。",
@@ -2097,13 +2130,13 @@ var chinese = text{
 		essentialGroups: map[string]storageGroupText{
 			"backlog":          {title: "游戏状态、评分与备注", subtitle: "本机游玩进度、个人评分、备注与标签"},
 			"wishlist_targets": {title: "愿望单目标价", subtitle: "每款游戏的本机降价目标提醒"},
-			"inbox":            {title: "收件箱提醒状态", subtitle: "已提醒记录与每日上限去重游标"},
+			"inbox":            {title: "收件箱提醒状态", subtitle: "已提醒记录与每日提醒上限"},
 			"history":          {title: "价格与游玩历史", subtitle: "本机观测最低价与游玩复盘基线"},
 			"topics":           {title: "游戏专题", subtitle: "本机攻略、速查 Wiki 与练习题进度"},
 		},
 		cacheGroups: map[string]storageGroupText{
 			imageCacheDir:      {title: "封面与头像图片", subtitle: "本地缓存的游戏封面与玩家头像"},
-			artworkCacheGroup:  {title: "官方封面路径索引", subtitle: "经校验的 StoreBrowse 官方封面路径"},
+			artworkCacheGroup:  {title: "官方封面路径索引", subtitle: "官方游戏封面图片索引"},
 			accountCacheGroup:  {title: "账号、游戏库与最近游玩", subtitle: "个人资料、拥有游戏库与近期游玩快照"},
 			wishlistCacheGroup: {title: "愿望单与价格快照", subtitle: "愿望单条目与区域商店报价快照"},
 			gameCacheGroup:     {title: "成就与官方更新", subtitle: "成就架构、达成率与官方更新公告"},
