@@ -147,7 +147,7 @@
     },
     "persona-extensions": {
       "repository": "https://github.com/nwverse/persona-extensions",
-      "revision": "92d5272485f832891c7388021392ce42328c0832",
+      "revision": "3d2b15856edc0826d941741b5d99947cd6356d58",
       "license": "MIT",
       "license_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/LICENSE",
       "license_file": "assets/LICENSE",
@@ -1466,7 +1466,7 @@
     "avatar2d": {
       "path": "assets/icon.png",
       "source_id": "persona-extensions",
-      "source_url": "https://raw.githubusercontent.com/nwverse/persona-extensions/92d5272485f832891c7388021392ce42328c0832/extensions/avatar2d/tools/draw_icon.py",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona-extensions/3d2b15856edc0826d941741b5d99947cd6356d58/extensions/avatar2d/tools/draw_icon.py",
       "sha256": "6c568b05681d48e31c5bcd0593dacd50d588390e770be87f0a29bf48b0ae485d",
       "format": "png",
       "width": 512,

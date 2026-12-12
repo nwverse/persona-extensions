@@ -126,4 +126,3 @@ class BootServer:
             do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = _answer
 
         return Handler
-
