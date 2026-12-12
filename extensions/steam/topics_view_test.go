@@ -371,6 +371,80 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 	})
 }
 
+func TestGuideReadingLoop(t *testing.T) {
+	for _, version := range []int{12, 15} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			dir := t.TempDir()
+			fake := newFakeSteam(t, time.Second)
+			now, advance := syntheticClock()
+			application := &app{}
+			host := startCacheHost(t, application, fake.http, fake.key, dir, fmt.Sprintf(`{"steam_id":%q}`, fixtureID), now)
+			created := now()
+			store := application.stores.topics
+			for _, appID := range []uint32{firstApp, secondApp, thirdApp} {
+				_, err := store.Upsert(exampleTopicUpdate(appID), now())
+				requireStoreOK(t, err)
+				advance(time.Minute)
+			}
+			requireStoreOK(t, application.backlog.Set(fixtureID, firstApp, BacklogEntry{Note: "Find the tower\n" + strings.Repeat("tower ", 30)}))
+			nav := dslNav(version, "en")
+			today := viewAnswer(t, host, nav)
+			focus := findComponentByKey(today, "today-focus-game")
+			contains(t, focus.Subtitle, "Find the tower")
+			if strings.Contains(focus.Subtitle, "\n") || strings.Contains(focus.Subtitle, strings.Repeat("tower ", 15)) {
+				t.Fatalf("note not compact: %s", focus.Subtitle)
+			}
+			id := appIDText(firstApp)
+			open := func(parent wire.View, action string) wire.View {
+				view := detailActionView(t, application, nav, parent, action, nil)
+				requireStoreOK(t, checkDSLVersion(view, version))
+				return view
+			}
+			guide := open(today, focus.Actions[0].Action.ID)
+			contains(t, findComponentByKey(guide, "topic-section-md-"+id).Text, "ryanmen")
+			guide = open(guide, topicSelectSectionPrefix+"1")
+			readAt := now()
+			advance(time.Minute)
+			guide = open(guide, "topic-pin")
+			saved, err := NewGameTopicStore(dir).Get(firstApp, "")
+			requireStoreOK(t, err)
+			if !saved.Pinned || saved.LastSectionID != "rules" || !saved.LastReadAt.Equal(readAt) || !saved.UpdatedAt.Equal(created) {
+				t.Fatalf("unexpected saved guide: %+v", saved)
+			}
+			open(today, openTopicPrefix+appIDText(secondApp))
+			hub := open(today, topicsAction)
+			tiles := findComponentByKey(hub, "topics-featured-grid").Tiles
+			if tiles[0].Key != "topic-tile-"+id || tiles[1].Key != "topic-tile-"+appIDText(secondApp) || tiles[0].Badge.Text != english.topics.pinned {
+				t.Fatalf("expected pinned then recently read: %+v", tiles)
+			}
+			today = viewAnswer(t, host, nav)
+			detail := open(today, focus.Action.ID)
+			if hasAction(detail, "backlog-save") || findComponentByKey(detail, "backlog-summary-note") == nil {
+				t.Fatal("expected a note preview without the editor")
+			}
+			for _, resumed := range []wire.View{
+				open(hub, tiles[0].Action.ID), open(today, findComponentByKey(today, "today-guide-"+id).Action.ID),
+				open(detail, findComponentByKey(detail, openTopicPrefix+id).Action.ID),
+			} {
+				contains(t, findComponentByKey(resumed, "topic-section-md-"+id).Text, "yaku")
+			}
+			update := exampleTopicUpdate(firstApp)
+			update.Replace = true
+			update.Sections = update.Sections[:1]
+			replaced, err := store.Upsert(update, now())
+			requireStoreOK(t, err)
+			if !replaced.Pinned || replaced.LastSectionID != "" {
+				t.Fatalf("replace lost pin or retained a missing chapter: %+v", replaced)
+			}
+			guide = open(guide, "topic-unpin")
+			contains(t, findComponentByKey(guide, "topic-section-md-"+id).Text, "ryanmen")
+			if !hasAction(guide, "topic-pin") {
+				t.Fatal("unpin failed")
+			}
+		})
+	}
+}
+
 func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	dir := t.TempDir()
@@ -513,6 +587,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 			}
 
 			// 1. Guide/Sections mode: switch from section 0 to section 1.
+			detail = act(t, h, nav, detail, topicSelectSectionPrefix+"0", nil)
 			md0 := findComponentByKey(detail, "topic-section-md-"+appIDText(firstApp))
 			if md0 == nil || md0.Type != wire.ComponentMarkdown || !strings.Contains(md0.Text, "Manage energy") {
 				t.Fatalf("expected first section markdown, got %+v", md0)

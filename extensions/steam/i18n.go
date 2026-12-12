@@ -513,6 +513,8 @@ type topicsText struct {
 	libraryGallerySection   string
 	customSection           string
 	readyBadge              string
+	pin, unpin, pinned      string
+	resumeFmt               string
 	featuredBadge           string
 	mahjongTableBadge       string
 	mahjongFeaturedSubtitle string
@@ -1292,6 +1294,10 @@ var english = text{
 		libraryGallerySection:   "From your Steam library",
 		customSection:           "Create a guide for another game",
 		readyBadge:              "Topic Ready",
+		pin:                     "Pin guide",
+		unpin:                   "Unpin guide",
+		pinned:                  "Pinned",
+		resumeFmt:               "Resume: %s",
 		featuredBadge:           "Featured",
 		mahjongTableBadge:       "Mahjong Table",
 		mahjongFeaturedSubtitle: "14-tile Riichi efficiency drills & WWYD hand analyzer",
@@ -1563,10 +1569,10 @@ var english = text{
 	backlog: backlogText{
 		title: "Backlog & local progress", annotation: "Local backlog annotation", status: "Status", statusUnset: "Not set",
 		rating: "Personal rating", unrated: "Unrated",
-		note: "Note", tags: "Tags", unmarked: "No local annotation", overlap: "A game can count in more than one category.",
+		note: "Next session", tags: "Tags", unmarked: "No local annotation", overlap: "A game can count in more than one category.",
 		updatedAt:        "Annotation updated · %s (local)",
 		updatedAtUnknown: "Annotation updated · Not recorded (local)",
-		notePlaceholder:  "Write your progress notes or thoughts (up to 240 characters)",
+		notePlaceholder:  "Where did you stop? What’s next? (up to 240 characters)",
 		noteDetail:       "Saved locally on this device (up to 240 characters).",
 		tagsPlaceholder:  "e.g. solo, co-op, weekend",
 		tagsDetail:       "Separate multiple tags with commas or spaces (up to 8 tags, 32 characters each).",
@@ -2152,6 +2158,10 @@ var chinese = text{
 		libraryGallerySection:   "来自你的 Steam 游戏库",
 		customSection:           "为其他游戏创建攻略",
 		readyBadge:              "攻略已就绪",
+		pin:                     "固定攻略",
+		unpin:                   "取消固定",
+		pinned:                  "已固定",
+		resumeFmt:               "续读：%s",
 		featuredBadge:           "精选",
 		mahjongTableBadge:       "牌桌练习台",
 		mahjongFeaturedSubtitle: "14 张日麻牌效练习与何切手牌分析",
@@ -2423,7 +2433,7 @@ var chinese = text{
 	backlog: backlogText{
 		title: "吃灰盘点与标注", annotation: "本机游戏标注", status: "游玩状态", statusUnset: "未设置",
 		rating: "个人评分", unrated: "未评分",
-		note: "个人备注", tags: "自定义标签", unmarked: "暂无本机标注", overlap: "同一款游戏可能计入多个分类。",
+		note: "下次游玩备注", tags: "自定义标签", unmarked: "暂无本机标注", overlap: "同一款游戏可能计入多个分类。",
 		updatedAt:        "标注更新时间 · %s（本机）",
 		updatedAtUnknown: "标注更新时间 · 暂无记录（本机）",
 		notePlaceholder:  "记录游玩进度、攻略心得或下次打开提醒（最多 240 字）",

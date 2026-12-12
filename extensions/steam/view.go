@@ -712,6 +712,18 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			st.TopicDrillIdx++
 		}
 		st.TopicDrillPick = 0
+	case topicPinAction, topicUnpinAction:
+		if st.TopicAppID == 0 || a.stores.topics == nil {
+			return nil, invalid(t.invalidAction)
+		}
+		if err := a.stores.topics.editReader(st.TopicAppID, func(topic *GameTopic) {
+			topic.Pinned = r.Action == topicPinAction
+		}); err != nil {
+			return nil, &ext.Error{Code: "internal", Message: t.topics.storeUnavailable}
+		}
+		if tab := r.Values[topicViewModelKey]; validTopicView(tab) {
+			st.TopicView = tab
+		}
 	case topicRefreshAction:
 		return a.topicRefreshComposeAction(t, st)
 	case topicBuildSubmitAction:
@@ -1180,6 +1192,9 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 			}},
 		}
 		var subParts []string
+		if note := cleanText(entries[focusGame.AppID].Note, 48); note != "" {
+			subParts = append(subParts, t.backlog.note+" · "+note)
+		}
 		if focusGame.Playtime2Weeks > 0 {
 			subParts = append(subParts, t.recentTime+" · "+t.playtime(uint64(focusGame.Playtime2Weeks)))
 		}
@@ -1402,7 +1417,13 @@ func (a *app) todayGuidesSection(d *steamData, t *text) (*wire.Section, []uint32
 		if !item.UpdatedAt.IsZero() {
 			row.Value = item.UpdatedAt.UTC().Format(time.DateOnly)
 		}
-		if item.AppID == mahjongSoulAppID {
+		if item.LastSectionTitle != "" {
+			row.Subtitle = truncateRunes(fmt.Sprintf(t.topics.resumeFmt, item.LastSectionTitle), 80)
+			row.Value = item.LastReadAt.UTC().Format(time.DateOnly)
+		}
+		if item.Pinned {
+			row.Badge = &wire.Badge{Text: t.topics.pinned, Tone: wire.TonePositive}
+		} else if item.AppID == mahjongSoulAppID {
 			row.Badge = &wire.Badge{Text: t.topics.mahjongTableBadge, Tone: wire.TonePositive}
 		} else {
 			row.Badge = &wire.Badge{Text: t.topics.readyBadge, Tone: wire.TonePositive}
@@ -2635,6 +2656,9 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	if summary.Topic != nil {
 		topicTitle = t.topics.openTopicBtn
 		topicSub = fmt.Sprintf(t.topics.countsFmt, summary.Topic.Sections, summary.Topic.Tables, summary.Topic.Drills)
+		if summary.Topic.LastSectionTitle != "" {
+			topicSub = truncateRunes(fmt.Sprintf(t.topics.resumeFmt, summary.Topic.LastSectionTitle), 80)
+		}
 	} else if item.AppID == mahjongSoulAppID {
 		topicTitle = t.topics.openMahjongHubBtn
 	}
@@ -2657,6 +2681,9 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 		SectionIcon:  wire.NavIconDoc,
 		Footer:       t.message(games.Issue, games.Stale),
 		HeaderKey:    "game-header-" + id,
+	}
+	if note := truncateRunes(entry.Note, 100); note != "" && !st.EditBacklog {
+		identity.ExtraItems = []wire.Component{{Type: wire.ComponentText, Key: "backlog-summary-note", Text: t.backlog.note + " · " + note, Style: "secondary"}}
 	}
 	sideSpec := gameDetailSideSpec{
 		Key:      "game-side-info",
@@ -2759,14 +2786,6 @@ func backlogDetailSection(t *text, entry BacklogEntry, marked bool, loadErr erro
 				Title:    t.backlog.tags,
 				Subtitle: strings.Join(entry.Tags, ", "),
 				Icon:     wire.NavIconList,
-			})
-		}
-		if entry.Note != "" {
-			section.Items = append(section.Items, wire.Component{
-				Type:  wire.ComponentText,
-				Key:   "backlog-summary-note",
-				Text:  entry.Note,
-				Style: "secondary",
 			})
 		}
 		section.Items = append(section.Items, wire.Component{

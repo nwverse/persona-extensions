@@ -32,6 +32,8 @@ const (
 	topicDrillPrevAction     = "topic-drill-prev"
 	topicDrillNextAction     = "topic-drill-next"
 	topicRefreshAction       = "topic-refresh-ai"
+	topicPinAction           = "topic-pin"
+	topicUnpinAction         = "topic-unpin"
 	topicDeleteAction        = "topic-delete"
 	topicBuildSubmitAction   = "topic-build-submit"
 	topicBuildAppIDField     = "topic_appid"
@@ -457,6 +459,13 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 				tile.Value = item.UpdatedAt.UTC().Format(time.DateOnly)
 			}
 		}
+		if item.LastSectionTitle != "" {
+			tile.Subtitle = truncateRunes(fmt.Sprintf(t.topics.resumeFmt, item.LastSectionTitle), 80)
+			tile.Value = item.LastReadAt.UTC().Format(time.DateOnly)
+		}
+		if item.Pinned {
+			tile.Badge = &wire.Badge{Text: t.topics.pinned, Tone: wire.TonePositive}
+		}
 		featuredTiles = append(featuredTiles, tile)
 	}
 
@@ -631,6 +640,10 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 
 	subView := normalizedTopicView(st.TopicView)
 	st.TopicView = subView
+	opening := st.TopicSection == ""
+	if opening {
+		st.TopicSection = topic.LastSectionID
+	}
 	title := a.resolveTopicGameTitle(t, topic.AppID, topic.GameName)
 	hasMahjong := slices.Contains(topic.Modules, mahjongTrainerModule) || topic.AppID == mahjongSoulAppID
 
@@ -660,7 +673,11 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 		})
 	}
 
-	var headerExtras []wire.Component
+	pin := button(t.topics.pin, topicPinAction)
+	if topic.Pinned {
+		pin = button(t.topics.unpin, topicUnpinAction)
+	}
+	headerExtras := []wire.Component{pin}
 	if topic.LastSyncedNewsAt > 0 {
 		if latest := a.latestCachedOfficialNews(topic.AppID); latest != nil && latest.Date > topic.LastSyncedNewsAt {
 			headerExtras = append(headerExtras, wire.Component{
@@ -766,6 +783,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 			mainSections = append(mainSections, drillSecs...)
 			mainSections = append(mainSections, sourceSecs...)
 			model = stringDataModel(map[string]string{topicViewModelKey: subView})
+			pin.Action.ValueBindings = detailTabBindings(model)
 		}
 	}
 
@@ -795,6 +813,14 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 		}
 	}
 
+	if subView == topicViewSections && (opening || st.TopicSection != topic.LastSectionID) {
+		err := d.stores.topics.editReader(topic.AppID, func(saved *GameTopic) {
+			saved.LastSectionID, saved.LastReadAt = st.TopicSection, a.clock().UTC()
+		})
+		if err != nil {
+			headerExtras = append(headerExtras, wire.Component{Type: wire.ComponentText, Text: t.topics.storeUnavailable, Style: "secondary"})
+		}
+	}
 	identity := gameDetailIdentity{
 		AppID:        topic.AppID,
 		Title:        title,
@@ -967,6 +993,7 @@ func (a *app) unbuiltTopicDetailPage(
 
 func topicGuideSections(t *text, topic *GameTopic, st *pageState) []wire.Section {
 	if len(topic.Sections) == 0 {
+		st.TopicSection = ""
 		return []wire.Section{{
 			Title: t.topics.modeSections,
 			Icon:  wire.NavIconDoc,
