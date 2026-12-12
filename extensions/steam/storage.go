@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
 	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -36,8 +37,8 @@ func (a *app) storageBreakdown() storageStats {
 	disk := a.cache.disk
 	stats := storageStats{
 		Essential:       make(map[string]storagePart),
-		Cache:           disk.breakdown(),
-		CacheLimitBytes: disk.limit,
+		Cache:           cacheBreakdown(disk),
+		CacheLimitBytes: disk.Limit,
 	}
 	for group, names := range map[string][]string{
 		"backlog":          {"backlog.json"},
@@ -57,7 +58,7 @@ func (a *app) storageBreakdown() storageStats {
 				part.Files++
 				part.Bytes += info.Size()
 				var snapshot local.Record[json.RawMessage]
-				if json.Unmarshal(readCacheFile(path, local.MaxSize), &snapshot) == nil {
+				if json.Unmarshal(cache.ReadFile(path, local.MaxSize), &snapshot) == nil {
 					part.Items += len(snapshot.Entries)
 				}
 			}
@@ -72,29 +73,26 @@ func (a *app) storageBreakdown() storageStats {
 	return stats
 }
 
-func (d *cacheDisk) breakdown() map[string]storagePart {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+func cacheBreakdown(d *cacheDisk) map[string]storagePart {
 	parts := map[string]storagePart{
 		imageCacheDir: {}, artworkCacheGroup: {}, accountCacheGroup: {},
 		wishlistCacheGroup: {}, gameCacheGroup: {}, publicCacheGroup: {},
 		friendsCacheGroup: {},
 	}
-	for name, file := range d.files {
-		group := cacheKinds[cacheKindName(name)].group
+	d.Visit(func(name, path, group string, size int64) {
 		part := parts[group]
-		part.Bytes += file.size
+		part.Bytes += size
 		part.Files++
 		if name == artworkFile {
 			var index []json.RawMessage
-			if json.Unmarshal(readCacheFile(filepath.Join(d.root, name), artworkMaxSize), &index) == nil {
+			if json.Unmarshal(cache.ReadFile(path, artworkMaxSize), &index) == nil {
 				part.Items += len(index)
 			}
 		} else {
 			part.Items++
 		}
 		parts[group] = part
-	}
+	})
 	return parts
 }
 
@@ -102,7 +100,7 @@ func (d *cacheDisk) breakdown() map[string]storagePart {
 // disk generation, so an in-flight fetch from before the reset cannot store
 // a result into the cleared cache.
 func (a *app) clearCache() error {
-	if err := a.cache.disk.clear(); err != nil {
+	if err := a.cache.disk.Clear(); err != nil {
 		return err
 	}
 	a.lastAccount.Store(nil)

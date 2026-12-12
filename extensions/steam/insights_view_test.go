@@ -138,7 +138,7 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 	// first run's background jobs (artwork prewarm, cache writes) are stopped
 	// and waited for first, as on a real process exit, so they never run next
 	// to the second run on the same data directory.
-	first.work.close()
+	first.work.Close()
 	h = startInboxTestHost(t, f, &app{}, clock, dir, "en", `"discovery_tools_enabled":false`)
 
 	for _, tc := range []struct {
@@ -502,7 +502,7 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 	// Pre-seed local persistent Store cache with 1 game's CN price BEFORE starting the host!
 	seedDisk := newCacheDisk(dir, config{}.cacheLimit())
 	seedData := newSteamData(config{SteamID: fixtureID, CountryCode: "CN"}, f.key, dir, f.http, cacheEnv{disk: seedDisk, now: time.Now})
-	seedData.publicStore.details.read(context.Background(), "CN/schinese/901", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
+	seedData.publicStore.details.Read(context.Background(), "CN/schinese/901", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
 		return &publicStoreGameDetail{AppID: 901, Price: &storePrice{Currency: "CNY", Final: 1000}}, ""
 	})
 
@@ -715,7 +715,7 @@ func TestV09V10ColumnsGaugesTablesAndLocalFiltersBilingual(t *testing.T) {
 	// Seed cached price so Insights Value emits sortable table + clickable rows.
 	seedDisk := newCacheDisk(dir, config{}.cacheLimit())
 	seedData := newSteamData(config{SteamID: fixtureID, CountryCode: "US"}, f.key, dir, f.http, cacheEnv{disk: seedDisk, now: func() time.Time { return now }})
-	seedData.publicStore.details.read(context.Background(), "US/english/"+appIDText(firstApp), publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
+	seedData.publicStore.details.Read(context.Background(), "US/english/"+appIDText(firstApp), publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
 		return &publicStoreGameDetail{AppID: firstApp, Price: &storePrice{Currency: "USD", Final: 1999}}, ""
 	})
 

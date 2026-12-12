@@ -25,7 +25,7 @@ import (
 func serveSteam(t testing.TB, a *app, client *http.Client, now func() time.Time) exttest.Run {
 	t.Helper()
 	run := exttest.Serve(t, a.program(client, now))
-	t.Cleanup(a.work.close)
+	t.Cleanup(a.work.Close)
 	return run
 }
 

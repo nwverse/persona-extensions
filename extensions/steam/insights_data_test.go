@@ -63,8 +63,8 @@ func TestAchievementShowcaseBoundsCandidatesAndReusesProgress(t *testing.T) {
 			owned.Games = append(owned.Games, recent.Games[len(recent.Games)-1])
 		}
 	}
-	d.library.read(t.Context(), fixtureID, libraryTTL, false, func(context.Context) (*gameList, problem) { return &owned, "" })
-	d.recent.read(t.Context(), fixtureID, recentTTL, false, func(context.Context) (*gameList, problem) { return &recent, "" })
+	d.library.Read(t.Context(), fixtureID, libraryTTL, false, func(context.Context) (*gameList, problem) { return &owned, "" })
+	d.recent.Read(t.Context(), fixtureID, recentTTL, false, func(context.Context) (*gameList, problem) { return &recent, "" })
 
 	seen := make(chan uint32, 20)
 	release := make(chan struct{})
@@ -137,11 +137,11 @@ func TestAchievementShowcaseReportsPartialSourcesAndStaleProgress(t *testing.T) 
 	d := newSteamData(config{SteamID: fixtureID}, f.key, "", f.http, cacheEnv{now: now})
 	p := reading[player]{Data: &player{SteamID: fixtureID, Public: true}}
 	before := now()
-	d.progress.read(t.Context(), fixtureID+"/"+appIDText(firstApp), achievementsTTL, false, func(context.Context) (*achievementProgress, problem) {
+	d.progress.Read(t.Context(), fixtureID+"/"+appIDText(firstApp), achievementsTTL, false, func(context.Context) (*achievementProgress, problem) {
 		return &achievementProgress{AppID: firstApp, Unlocked: 3, Total: 3}, ""
 	})
 	advance(achievementsTTL)
-	d.recent.read(t.Context(), fixtureID, recentTTL, false, func(context.Context) (*gameList, problem) {
+	d.recent.Read(t.Context(), fixtureID, recentTTL, false, func(context.Context) (*gameList, problem) {
 		return &gameList{Games: []game{{AppID: firstApp, PlaytimeForever: 200}}}, ""
 	})
 	f.reply(ownedPath, http.StatusServiceUnavailable, "down")
@@ -167,34 +167,34 @@ func TestValueInsightsUsesCachedPricesAcrossRestartAndIgnoresOtherCurrencies(t *
 	d := makeData(fixtureID)
 	s := d.publicStore
 	ctx := t.Context()
-	s.details.read(ctx, "CN/schinese/6", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
+	s.details.Read(ctx, "CN/schinese/6", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
 		return &publicStoreGameDetail{AppID: 6, Price: &storePrice{Currency: "CNY", Final: 100}}, ""
 	})
 
 	advance(maxStaleAge + time.Second)
-	d.wishes.read(ctx, fixtureID+"/CN/schinese", wishlistTTL, false, func(context.Context) (*wishList, problem) {
+	d.wishes.Read(ctx, fixtureID+"/CN/schinese", wishlistTTL, false, func(context.Context) (*wishList, problem) {
 		return &wishList{Items: []wishItem{
 			{AppID: 1, PriceChecked: true, Price: &storePrice{Currency: "CNY", Final: 900}},
 			{AppID: 2, PriceChecked: true, Price: &storePrice{Currency: "CNY", Final: 900}},
 			{AppID: 7, Price: &storePrice{Currency: "CNY", Final: 300}},
 		}}, ""
 	})
-	s.details.read(ctx, "CN/schinese/3", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
+	s.details.Read(ctx, "CN/schinese/3", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
 		return &publicStoreGameDetail{AppID: 3, IsFree: true}, ""
 	})
-	s.searches.read(ctx, "CN/english/fixture", storeSearchCacheTTL, false, func(context.Context) (*publicStoreSearchResult, problem) {
+	s.searches.Read(ctx, "CN/english/fixture", storeSearchCacheTTL, false, func(context.Context) (*publicStoreSearchResult, problem) {
 		return &publicStoreSearchResult{Items: []publicStoreItem{{AppID: 4, Price: &storePrice{Currency: "CNY", Final: 600}},
 			{AppID: 5, Price: &storePrice{Currency: "USD", Final: 500}}}}, ""
 	})
-	s.highlights.read(ctx, "US/english", featuredHighlightsTTL, false, func(context.Context) (*publicStoreHighlights, problem) {
+	s.highlights.Read(ctx, "US/english", featuredHighlightsTTL, false, func(context.Context) (*publicStoreHighlights, problem) {
 		return &publicStoreHighlights{NewReleases: []publicStoreItem{{AppID: 5, Price: &storePrice{Currency: "USD", Final: 800}}}}, ""
 	})
 	advance(time.Minute)
-	s.richDetails.read(ctx, "CN/english/1", publicStoreDetailTTL, false, func(context.Context) (*richStoreDetail, problem) {
+	s.richDetails.Read(ctx, "CN/english/1", publicStoreDetailTTL, false, func(context.Context) (*richStoreDetail, problem) {
 		return &richStoreDetail{publicStoreGameDetail: publicStoreGameDetail{AppID: 1, Price: &storePrice{Currency: "CNY", Final: 600}}}, ""
 	})
 	advance(time.Minute)
-	s.regionalPrices.read(ctx, "CN/schinese/1", regionalPricesTTL, false, func(context.Context) (*storeRegionalPrice, problem) {
+	s.regionalPrices.Read(ctx, "CN/schinese/1", regionalPricesTTL, false, func(context.Context) (*storeRegionalPrice, problem) {
 		return &storeRegionalPrice{Price: &storePrice{Currency: "CNY", Final: 450}}, ""
 	})
 	owned := &gameList{Total: 8, Truncated: true, Games: []game{
@@ -224,7 +224,7 @@ func TestValueInsightsHydratesOnlyMissingTopEightPlayedGames(t *testing.T) {
 	env := cacheEnv{now: time.Now}
 	d := newSteamData(config{}, "", "", f.http, env)
 	ctx := t.Context()
-	d.publicStore.details.read(ctx, "US/english/1", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
+	d.publicStore.details.Read(ctx, "US/english/1", publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
 		return &publicStoreGameDetail{AppID: 1, Price: &storePrice{Currency: "USD", Final: 300}}, ""
 	})
 	var mu sync.Mutex

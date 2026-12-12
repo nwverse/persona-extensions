@@ -231,7 +231,7 @@ func (a *app) callDiscoveryTool(ctx context.Context, name string, raw json.RawMe
 	case storeSearchTool:
 		err = a.searchStore(ctx, raw, account, fallbackLanguage, limit, t, out)
 	case gameDetailsTool:
-		epoch := account.cache.disk.generation()
+		epoch := account.cache.disk.Generation()
 		err = a.discovery.gameDetails(ctx, raw, account, fallbackLanguage, min(limit, detailBatchLimit), t, out)
 		if games, ok := out["games"].([]discoveryGame); err == nil && ok &&
 			a.config.exportsMemoryDimension(memoryPlaystyle) && account.memoryReadIssue() == "" {
@@ -289,7 +289,7 @@ func builtInTags(language string) []discoveryTag {
 }
 
 func (d *steamDiscovery) catalog(ctx context.Context, language string) reading[[]discoveryTag] {
-	return d.tags.read(ctx, language, tagCatalogTTL, false, func(ctx context.Context) (*[]discoveryTag, problem) {
+	return d.tags.Read(ctx, language, tagCatalogTTL, false, func(ctx context.Context) (*[]discoveryTag, problem) {
 		var reply []discoveryTag
 		if p := d.get(ctx, tagCatalogTimeout, tagCatalogBytes, storeBase+tagCatalogPath+language, nil, &reply); p != "" {
 			return nil, p
@@ -557,7 +557,7 @@ func (d *steamDiscovery) searchPage(ctx context.Context, query url.Values, limit
 	// The Store frontend's search honors combined filters and sorts. The
 	// /api/storesearch title lookup does not offer that contract.
 	key := query.Encode()
-	return d.search.read(ctx, key, searchTTL, false, func(ctx context.Context) (*discoveryPage, problem) {
+	return d.search.Read(ctx, key, searchTTL, false, func(ctx context.Context) (*discoveryPage, problem) {
 		var reply struct {
 			Success int     `json:"success"`
 			Total   *int    `json:"total_count"`
@@ -719,7 +719,7 @@ func (d *steamData) annotateCandidates(ctx context.Context, games []discoveryCan
 }
 
 func (d *steamData) discoveryWishIDs(ctx context.Context, id string) reading[map[uint32]struct{}] {
-	return d.wishIDs.read(ctx, id, wishlistTTL, false, func(ctx context.Context) (*map[uint32]struct{}, problem) {
+	return d.wishIDs.Read(ctx, id, wishlistTTL, false, func(ctx context.Context) (*map[uint32]struct{}, problem) {
 		items, issue := d.client.wishlistItems(ctx, id)
 		if issue != "" {
 			return nil, issue
@@ -808,7 +808,7 @@ func (d *steamDiscovery) gameDetails(ctx context.Context, raw json.RawMessage, a
 	}
 	country := account.storeCountry(ctx, "")
 	browseKey := country + "/" + language + "/" + fmt.Sprint(slices.Sorted(slices.Values(selected)))
-	browseRead := account.storeBrowse.read(ctx, browseKey, wishlistTTL, false, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
+	browseRead := account.storeBrowse.Read(ctx, browseKey, wishlistTTL, false, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
 		items, issue := d.client.browseStore(ctx, selected, country, language, storeDataRequest{
 			BestPurchase: true, BasicInfo: true, Platforms: true, Release: true, TagCount: detailTagLimit,
 		})
@@ -835,7 +835,7 @@ func (d *steamDiscovery) gameDetails(ctx context.Context, raw json.RawMessage, a
 		reviews = runBatches(ctx, queries, 1, batchTimeout, func(ctx context.Context, batch []reviewQuery) (reading[discoveryReviews], problem) {
 			q := batch[0]
 			key := fmt.Sprintf("%d/%s/%t", q.appID, language, q.recent)
-			r := d.reviews.read(ctx, key, newsTTL, false, func(ctx context.Context) (*discoveryReviews, problem) {
+			r := d.reviews.Read(ctx, key, newsTTL, false, func(ctx context.Context) (*discoveryReviews, problem) {
 				end := int64(0)
 				if q.recent {
 					end = d.now().Unix()
@@ -908,19 +908,19 @@ func (d *steamDiscovery) gameDetails(ctx context.Context, raw json.RawMessage, a
 		g.Details, priceIssue = d.storeMetadata(store, country, categoryNames)
 		older := legacy[i]
 		if g.Details == nil {
-			g.Details = older.value.Data
-			g.warn(t, "details", older.issue, older.value.Stale, older.value.At)
+			g.Details = older.Value.Data
+			g.warn(t, "details", older.Issue, older.Value.Stale, older.Value.At)
 		} else {
-			if older.value.Data != nil {
-				g.Details.Genres = older.value.Data.Genres
+			if older.Value.Data != nil {
+				g.Details.Genres = older.Value.Data.Genres
 			}
-			g.warn(t, "genres", older.issue, older.value.Stale, older.value.At)
+			g.warn(t, "genres", older.Issue, older.Value.Stale, older.Value.At)
 			g.warn(t, "price", priceIssue, false, time.Time{})
 		}
 		overall, recent := reviews[2*i], reviews[2*i+1]
-		g.Overall, g.Recent = overall.value.Data, recent.value.Data
-		g.warn(t, "overall_reviews", overall.issue, overall.value.Stale, overall.value.At)
-		g.warn(t, "recent_30_days", recent.issue, recent.value.Stale, recent.value.At)
+		g.Overall, g.Recent = overall.Value.Data, recent.Value.Data
+		g.warn(t, "overall_reviews", overall.Issue, overall.Value.Stale, overall.Value.At)
+		g.warn(t, "recent_30_days", recent.Issue, recent.Value.Stale, recent.Value.At)
 		available = available || g.Details != nil || g.SteamDeck != "" || g.Overall != nil || g.Recent != nil
 	}
 	out["available"], out["games"], out["country_code"], out["language"] = available, games, country, language
@@ -932,7 +932,7 @@ func (g *discoveryGame) warn(t *text, dataset string, issue problem, stale bool,
 }
 
 func (d *steamDiscovery) categoryLabels(ctx context.Context, language string) reading[map[uint32]string] {
-	return d.categories.read(ctx, language, profileTTL, false, func(ctx context.Context) (*map[uint32]string, problem) {
+	return d.categories.Read(ctx, language, profileTTL, false, func(ctx context.Context) (*map[uint32]string, problem) {
 		var reply struct {
 			Response struct {
 				Categories []struct {
@@ -1005,7 +1005,7 @@ func (d *steamDiscovery) legacyDetails(ctx context.Context, id uint32, country, 
 	if full {
 		key += "/full"
 	}
-	return d.legacy.read(ctx, key, publicStoreDetailTTL, false, func(ctx context.Context) (*discoveryMetadata, problem) {
+	return d.legacy.Read(ctx, key, publicStoreDetailTTL, false, func(ctx context.Context) (*discoveryMetadata, problem) {
 		return d.legacyGameMetadata(ctx, id, country, language, full)
 	})
 }

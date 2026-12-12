@@ -33,7 +33,7 @@ func (a *app) changeAchievementPin(ctx context.Context, request *ext.UIRequest, 
 	if account != state.BacklogAccount {
 		return nil, invalid(text.backlog.accountChanged)
 	}
-	history := a.hunter.peek(account+"/"+appIDText(state.AppID), maxStaleAge)
+	history := a.hunter.Peek(account+"/"+appIDText(state.AppID), maxStaleAge)
 	states := achievementPersonalRead{legacy: history}.states()
 	var name string
 	for id, item := range states {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -177,13 +178,13 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 			}
 
 			// Populate rebuildable disk caches across groups.
-			epoch := a.cache.disk.generation()
-			a.cache.disk.write("profile.json", epoch, bytes.Repeat([]byte("a"), 2048))
-			a.cache.disk.write("wishlist.json", epoch, bytes.Repeat([]byte("w"), 3072))
-			a.cache.disk.write(keyedCacheName("news", "k1"), epoch, bytes.Repeat([]byte("n"), 1536))
-			a.cache.disk.write(keyedCacheName("store_highlights", "US/english"), epoch, bytes.Repeat([]byte("s"), 4096))
-			a.cache.disk.write(imageCacheDir+"/cover1", epoch, bytes.Repeat([]byte("i"), 8192))
-			a.cache.disk.write(artworkFile, epoch, []byte(`[{"app_id":100}]`))
+			epoch := a.cache.disk.Generation()
+			a.cache.disk.Write("profile.json", epoch, bytes.Repeat([]byte("a"), 2048))
+			a.cache.disk.Write("wishlist.json", epoch, bytes.Repeat([]byte("w"), 3072))
+			a.cache.disk.Write(cache.KeyedName("news", "k1"), epoch, bytes.Repeat([]byte("n"), 1536))
+			a.cache.disk.Write(cache.KeyedName("store_highlights", "US/english"), epoch, bytes.Repeat([]byte("s"), 4096))
+			a.cache.disk.Write(imageCacheDir+"/cover1", epoch, bytes.Repeat([]byte("i"), 8192))
+			a.cache.disk.Write(artworkFile, epoch, []byte(`[{"app_id":100}]`))
 
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)

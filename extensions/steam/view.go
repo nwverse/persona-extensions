@@ -1133,7 +1133,7 @@ func (a *app) workspacePage(ctx context.Context, d *steamData, t *text, st pageS
 		if d.hasKey() {
 			return a.overviewTab(ctx, d, t, st, refresh)
 		}
-		epoch := d.cache.disk.generation()
+		epoch := d.cache.disk.Generation()
 		p := reading[player]{Issue: problemKeyRequired}
 		wishes, wishCountry := d.wishlistWithCountry(ctx, p, t.storeLanguage, refresh)
 		var wishTargets map[uint32]WishlistTarget
@@ -1171,7 +1171,7 @@ func (a *app) workspacePage(ctx context.Context, d *steamData, t *text, st pageS
 }
 
 func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	var friends *wire.Section
 	var reads sync.WaitGroup
 	if d.config.FriendsRadarEnabled && d.hasKey() {
@@ -1322,7 +1322,7 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 		}
 
 		if steamID != "" {
-			if cached := d.progress.peek(steamID+"/"+id, maxStaleAge); cached != nil && cached.Total > 0 {
+			if cached := d.progress.Peek(steamID+"/"+id, maxStaleAge); cached != nil && cached.Total > 0 {
 				focusAch = cached
 				ratio := float64(cached.Unlocked) / float64(cached.Total)
 				tone := wire.ToneNeutral
@@ -1707,7 +1707,7 @@ func (a *app) todayProgressSection(
 }
 
 func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	p := d.account(ctx, profileTTL, refresh)
 	if p.Data == nil {
 		return unavailablePage(t, p.Issue)
@@ -1775,7 +1775,7 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 }
 
 func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageState, refresh, publicOnly bool) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	var p reading[player]
 	if publicOnly {
 		p = reading[player]{Issue: problemKeyRequired}
@@ -1979,7 +1979,7 @@ func wishlistDealsSpotlightSection(t *text, r reading[wishList], targets map[uin
 }
 
 func (a *app) gameNewsPage(ctx context.Context, d *steamData, t *text, st pageState) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	options := gameNewsOptions{
 		limit:        newsPageLimit,
 		gamesLimit:   defaultNewsGames,

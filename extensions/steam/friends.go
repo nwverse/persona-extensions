@@ -100,9 +100,9 @@ func (d *steamData) readFriendRoster(ctx context.Context, ui, refresh bool) (str
 	}
 	fetch := func(ctx context.Context) (*friendRoster, problem) { return d.client.friendsList(ctx, id) }
 	if ui {
-		return id, d.friendList.read(ctx, id, friendListTTL, refresh, fetch)
+		return id, d.friendList.Read(ctx, id, friendListTTL, refresh, fetch)
 	}
-	return id, d.friendList.readThrough(ctx, id, friendListTTL, false, 0, fetch)
+	return id, d.friendList.ReadThrough(ctx, id, friendListTTL, false, 0, fetch)
 }
 
 func (c steamClient) friendsList(ctx context.Context, id string) (*friendRoster, problem) {
@@ -154,9 +154,9 @@ func (d *steamData) readFriendPresence(ctx context.Context, id string, roster *f
 		return d.client.friendsPresence(ctx, roster.IDs)
 	}
 	if ui {
-		return d.friendState.read(ctx, scope, friendStateTTL, refresh, fetch)
+		return d.friendState.Read(ctx, scope, friendStateTTL, refresh, fetch)
 	}
-	return d.friendState.readThrough(ctx, scope, friendStateTTL, false, friendMaxStaleAge, fetch)
+	return d.friendState.ReadThrough(ctx, scope, friendStateTTL, false, friendMaxStaleAge, fetch)
 }
 
 func (c steamClient) friendsPresence(ctx context.Context, ids []string) (*[]player, problem) {
@@ -166,10 +166,10 @@ func (c steamClient) friendsPresence(ctx context.Context, ids []string) (*[]play
 	available := len(ids) == 0
 	for _, batch := range runBatches(ctx, ids, friendBatchSize, batchTimeout, c.friendSummaries) {
 		if issue == "" {
-			issue = batch.issue
+			issue = batch.Issue
 		}
-		available = available || batch.issue == "" || len(batch.value) > 0
-		for _, p := range batch.value {
+		available = available || batch.Issue == "" || len(batch.Value) > 0
+		for _, p := range batch.Value {
 			if seen[p.SteamID] {
 				continue
 			}
@@ -556,7 +556,7 @@ func (d *steamData) sharedLibraries(ctx context.Context, out map[string]any, t *
 	}
 	own, peers := d.client.overlapLibraries(ctx, account, friends)
 	if own.Data == nil && own.Issue.temporary() {
-		own = d.library.interruptedRead(account, own.Issue)
+		own = d.library.InterruptedRead(account, own.Issue)
 	}
 	describeReading(out, "library", own, t)
 	visible := make([]*gameList, 0, verified)
@@ -606,10 +606,10 @@ func (c steamClient) overlapLibraries(ctx context.Context, account string, frien
 		}
 		return list, issue
 	})
-	own := reading[gameList]{Data: reads[0].value, Issue: reads[0].issue}
+	own := reading[gameList]{Data: reads[0].Value, Issue: reads[0].Issue}
 	peers := make([]reading[gameList], len(friends))
 	for i, read := range reads[1:] {
-		peers[queries[i+1].index] = reading[gameList]{Data: read.value, Issue: read.issue}
+		peers[queries[i+1].index] = reading[gameList]{Data: read.Value, Issue: read.Issue}
 	}
 	return own, peers
 }
@@ -700,7 +700,7 @@ func (d *steamData) coopPage(ctx context.Context, sorted []sharedGame, args coop
 		ids = append(ids, game.AppID)
 	}
 	key := fmt.Sprintf("coop/%s/%s/%v", country, language, ids)
-	read := d.storeBrowse.read(ctx, key, publicStoreDetailTTL, false, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
+	read := d.storeBrowse.Read(ctx, key, publicStoreDetailTTL, false, func(ctx context.Context) (*map[uint32]storeBrowseItem, problem) {
 		items, issue := d.client.browseStore(ctx, ids, country, language, storeDataRequest{})
 		return &items, issue
 	})

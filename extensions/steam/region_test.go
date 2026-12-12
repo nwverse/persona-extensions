@@ -45,7 +45,7 @@ func TestWebStoreCountryRefreshesOlderProfileSnapshot(t *testing.T) {
 	raw, _ := json.Marshal(cacheRecord[player]{
 		Scope: fixtureID, At: now(), Data: &player{SteamID: fixtureID, Name: "Cached Pilot", Public: true},
 	})
-	newCacheDisk(dir, config{}.cacheLimit()).write("profile.json", 0, raw)
+	newCacheDisk(dir, config{}.cacheLimit()).Write("profile.json", 0, raw)
 	f.reply(playerPath, http.StatusServiceUnavailable, "")
 	d := f.data(dir, fixtureID, "", now)
 	if got := d.storeCountry(t.Context(), ""); got != "US" {

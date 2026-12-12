@@ -141,19 +141,19 @@ func (d *steamData) cachedAccountGames() (recent, library []game) {
 	}
 	id := d.config.SteamID
 	if d.config.steamIDIsVanity {
-		resolved := d.vanity.peek(id, vanityTTL)
+		resolved := d.vanity.Peek(id, vanityTTL)
 		if resolved == nil || !validSteamID(*resolved) {
 			return nil, nil
 		}
 		id = *resolved
 	}
-	if profile := d.profile.peek(id, maxStaleAge); profile == nil || !profile.Public || profile.SteamID != id {
+	if profile := d.profile.Peek(id, maxStaleAge); profile == nil || !profile.Public || profile.SteamID != id {
 		return nil, nil
 	}
-	if list := d.recent.peek(id, maxStaleAge); list != nil {
+	if list := d.recent.Peek(id, maxStaleAge); list != nil {
 		recent = list.Games
 	}
-	if list := d.library.peek(id, maxStaleAge); list != nil {
+	if list := d.library.Peek(id, maxStaleAge); list != nil {
 		library = list.Games
 	}
 	return recent, library
@@ -266,7 +266,7 @@ func (a *app) latestCachedOfficialNews(appID uint32) *gameNewsItem {
 	var latest *gameNewsItem
 	for _, summary := range []bool{false, true} {
 		key := fmt.Sprintf("%d/true/%t", appID, summary)
-		items := a.publicData.news.peek(key, maxStaleAge)
+		items := a.publicData.news.Peek(key, maxStaleAge)
 		if items == nil {
 			continue
 		}
@@ -400,7 +400,7 @@ func (a *app) openMahjongFromTopic(r *ext.UIRequest) *wire.ActionResult {
 }
 
 func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	var topics []GameTopicSummary
 	var listErr error
 	var mahjongStats MahjongPracticeStats
@@ -613,7 +613,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 	meta := uiReqMetaFrom(ctx)
 	id := appIDText(st.TopicAppID)
 	if a.images != nil && st.TopicAppID != 0 {
-		a.images.prewarmArtwork([]uint32{st.TopicAppID}, d.cache.disk.generation())
+		a.images.prewarmArtwork([]uint32{st.TopicAppID}, d.cache.disk.Generation())
 	}
 
 	var topic *GameTopic

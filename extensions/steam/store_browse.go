@@ -101,9 +101,9 @@ func (c steamClient) browseStore(ctx context.Context, ids []uint32, country, lan
 	for _, batch := range runBatches(ctx, ids, storeBatchSize, batchTimeout, func(ctx context.Context, batch []uint32) (map[uint32]storeBrowseItem, problem) {
 		return c.browseStoreBatch(ctx, batch, country, language, request)
 	}) {
-		maps.Copy(items, batch.value)
+		maps.Copy(items, batch.Value)
 		if issue == "" {
-			issue = batch.issue
+			issue = batch.Issue
 		}
 	}
 	return items, issue

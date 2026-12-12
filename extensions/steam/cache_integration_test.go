@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -81,7 +82,7 @@ func TestSteamNetworkResourcesSurviveRestart(t *testing.T) {
 	first := &app{}
 	h := startCacheHost(t, first, f.http, f.key, dir, cfg, now)
 	readAll(first, h)
-	first.work.close()
+	first.work.Close()
 	paths := []string{vanityPath, playerPath, ownedPath, recentPath, wishlistPath, storeBrowsePath, friendListPath,
 		achievementsPath, newsForAppPath, featuredCategoriesPath, storeSearchAPIPath, appDetailsPath}
 	hits := make(map[string]int)
@@ -101,7 +102,7 @@ func TestSteamNetworkResourcesSurviveRestart(t *testing.T) {
 	if friends := second.storageBreakdown().Cache[friendsCacheGroup]; friends.Files != 2 {
 		t.Fatalf("friends cache was not accounted for: %+v", friends)
 	}
-	second.work.close()
+	second.work.Close()
 
 	disabled := &app{}
 	startCacheHost(t, disabled, f.http, f.key, dir, fmt.Sprintf(`{"steam_id":%q}`, fixtureVanity), now)
@@ -135,7 +136,7 @@ func TestSteamProtocolRendersPersistedStateBeforeAsyncInvalidation(t *testing.T)
 	first := &app{}
 	startCacheHost(t, first, f.http, f.key, dir, cfg, now)
 	first.snapshot(t.Context(), "english", false, true)
-	first.work.close()
+	first.work.Close()
 	advance(presenceTTL)
 
 	started, release := make(chan struct{}), make(chan struct{})
@@ -348,30 +349,30 @@ func syncClose(ch chan struct{}) func() {
 func TestCacheDiskGlobalAndPerKindLRUEviction(t *testing.T) {
 	dir := t.TempDir()
 	d := newCacheDisk(dir, 24)
-	a, b, c := "profile.json", "wishlist.json", keyedCacheName("news", "a")
+	a, b, c := "profile.json", "wishlist.json", cache.KeyedName("news", "a")
 	for _, key := range []string{a, b} {
-		d.write(key, 0, []byte("0123456789"))
+		d.Write(key, 0, []byte("0123456789"))
 	}
-	d.touch(a, 0)
+	d.Touch(a, 0)
 	d = newCacheDisk(dir, 24)
-	d.write(c, 0, []byte("0123456789"))
-	if d.read(b, 0) != nil || d.read(a, 0) == nil || d.read(c, 0) == nil || d.size != 20 {
+	d.Write(c, 0, []byte("0123456789"))
+	if d.Read(b, 0) != nil || d.Read(a, 0) == nil || d.Read(c, 0) == nil || d.Size() != 20 {
 		t.Fatal("the shared disk budget did not evict the least-recent file across resource types")
 	}
 	d = newCacheDisk(dir, 1<<20)
 	var first, second string
 	for i := range gameCacheSize {
-		path := keyedCacheName("news", fmt.Sprint(i))
+		path := cache.KeyedName("news", fmt.Sprint(i))
 		if i == 0 {
 			first = path
 		} else if i == 1 {
 			second = path
 		}
-		d.write(path, 0, []byte("fixture"))
+		d.Write(path, 0, []byte("fixture"))
 	}
-	d.touch(first, 0)
-	d.write(keyedCacheName("news", "new"), 0, []byte("fixture"))
-	if d.read(second, 0) != nil || d.read(first, 0) == nil || d.breakdown()[gameCacheGroup].Files != gameCacheSize {
+	d.Touch(first, 0)
+	d.Write(cache.KeyedName("news", "new"), 0, []byte("fixture"))
+	if d.Read(second, 0) != nil || d.Read(first, 0) == nil || cacheBreakdown(d)[gameCacheGroup].Files != gameCacheSize {
 		t.Fatal("the per-kind bound did not retain the recently used game record")
 	}
 	if (config{}).cacheLimit() != 256<<20 || (config{CacheMaxMB: 2}).cacheLimit() != 32<<20 ||

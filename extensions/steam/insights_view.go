@@ -77,7 +77,7 @@ func (a *app) insightsTab(ctx context.Context, d *steamData, t *text, st pageSta
 
 func (a *app) insightsRecapTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	meta := uiReqMetaFrom(ctx)
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	period := st.Recap
 	if period == "" {
 		period = recapMonth
@@ -533,7 +533,7 @@ func (a *app) insightsRecovery(t *text, p reading[player], st pageState) *wire.V
 }
 
 func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	p := d.account(ctx, profileTTL, refresh)
 	if p.Data == nil || !p.Data.Public {
 		return a.insightsRecovery(t, p, st)
@@ -822,7 +822,7 @@ func (a *app) insightsValueTab(ctx context.Context, d *steamData, t *text, st pa
 }
 
 func (a *app) renderInsightsValueView(meta uiReqMeta, d *steamData, t *text, st pageState, owned reading[gameList], country string, val valueInsights) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	sections := []wire.Section{
 		insightsNavSection(t, insightsViewValue),
 	}

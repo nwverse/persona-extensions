@@ -498,7 +498,7 @@ func (d *steamData) startWishlistInbox(hub *ext.Hub, t *text) {
 	if !d.config.AllowsInboxEvents() || d.setup != "" {
 		return
 	}
-	d.cache.work.start(func(ctx context.Context) {
+	d.cache.work.jobs().Start(func(ctx context.Context) {
 		ticker := time.NewTicker(wishlistPollInterval)
 		defer ticker.Stop()
 		for ctx.Err() == nil {
@@ -566,7 +566,7 @@ func (d *steamData) scanWishlistInbox(ctx context.Context, t *text, notify func(
 		}
 		return
 	}
-	at := d.wishes.now().UTC()
+	at := d.wishes.Now().UTC()
 	quotes := wishlistQuotes(list)
 	history, _ := d.stores.prices.Histories(id, country, slices.Collect(maps.Keys(quotes))...)
 	targets := d.resolvedWishlistTargets(id)
@@ -589,7 +589,7 @@ func (a *app) collectWishlistInbox() wire.ConnectorCollectResult {
 	}
 	var out wire.ConnectorCollectResult
 	if inbox := d.inbox.Load(); inbox != nil {
-		at := d.wishes.now()
+		at := d.wishes.Now()
 		for _, event := range inbox.deliveries {
 			if at.Before(event.Until) && (d.config.AllowsSaleRoundup() || event.Thing.Kind != wishlistRoundupKind) {
 				thing := event.Thing
@@ -618,7 +618,7 @@ func (a *app) wishlistDeals(ctx context.Context, raw json.RawMessage) (map[strin
 	if list == nil {
 		return out, nil
 	}
-	at := d.wishes.now().UTC()
+	at := d.wishes.Now().UTC()
 	quotes := wishlistQuotes(list)
 	histories, _ := d.stores.prices.Histories(id, country, slices.Collect(maps.Keys(quotes))...)
 	targets := d.resolvedWishlistTargets(id)

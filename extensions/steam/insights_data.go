@@ -156,9 +156,9 @@ func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[playe
 	})
 	for i, result := range results {
 		candidate := candidates[i]
-		progress := result.value.progress
-		if result.issue != "" {
-			progress.Issue = result.issue
+		progress := result.Value.progress
+		if result.Issue != "" {
+			progress.Issue = result.Issue
 		}
 		out.warn("achievements", candidate.AppID, progress.Issue, progress.Stale, progress.At)
 		if progress.Data == nil {
@@ -166,7 +166,7 @@ func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[playe
 		}
 		out.ScannedCount++
 		unlocked, total := progress.Data.Unlocked, progress.Data.Total
-		pins := d.backlog.activePins(account, candidate.AppID, entries[candidate.AppID].PinnedAchievements, result.value.states())
+		pins := d.backlog.activePins(account, candidate.AppID, entries[candidate.AppID].PinnedAchievements, result.Value.states())
 		out.TotalUnlocked += unlocked
 		out.TotalAchievements += total
 		if total > 0 {
@@ -307,8 +307,8 @@ func hydrateValueInsights(ctx context.Context, d *steamData, owned *gameList, co
 	for i, batch := range runBatches(ctx, missing, 1, valueHydrationBudget, func(ctx context.Context, ids []uint32) (reading[storeRegionalPrice], problem) {
 		return d.publicStore.fetchRegionalPrice(ctx, ids[0], country, language, false), ""
 	}) {
-		if quote := batch.value.Data; quote != nil {
-			prices.observe(missing[i], quote.Price, quote.IsFree, batch.value.At)
+		if quote := batch.Value.Data; quote != nil {
+			prices.observe(missing[i], quote.Price, quote.IsFree, batch.Value.At)
 		}
 	}
 	return prices.summarize(owned)
@@ -332,14 +332,14 @@ func collectValuePrices(d *steamData, owned *gameList, country string) cachedVal
 	}
 	s := d.publicStore
 	scope := country + "/"
-	s.highlights.visitSnapshots(scope, func(_ string, r cacheRecord[publicStoreHighlights]) {
+	s.highlights.VisitSnapshots(scope, func(_ string, r cacheRecord[publicStoreHighlights]) {
 		for _, bucket := range [][]publicStoreItem{r.Data.NewReleases, r.Data.Specials, r.Data.TopSellers, r.Data.FreeHighlights} {
 			for _, item := range bucket {
 				prices.observe(item.AppID, item.Price, item.IsFree, r.At)
 			}
 		}
 	})
-	s.searches.visitSnapshots(scope, func(_ string, r cacheRecord[publicStoreSearchResult]) {
+	s.searches.VisitSnapshots(scope, func(_ string, r cacheRecord[publicStoreSearchResult]) {
 		for _, item := range r.Data.Items {
 			prices.observe(item.AppID, item.Price, item.IsFree, r.At)
 		}
@@ -351,13 +351,13 @@ func collectValuePrices(d *steamData, owned *gameList, country string) cachedVal
 			}
 		}
 	}
-	s.details.visitSnapshots(scope, func(_ string, r cacheRecord[publicStoreGameDetail]) {
+	s.details.VisitSnapshots(scope, func(_ string, r cacheRecord[publicStoreGameDetail]) {
 		prices.observe(r.Data.AppID, r.Data.Price, r.Data.IsFree, r.At)
 	})
-	s.richDetails.visitSnapshots(scope, func(_ string, r cacheRecord[richStoreDetail]) {
+	s.richDetails.VisitSnapshots(scope, func(_ string, r cacheRecord[richStoreDetail]) {
 		prices.observe(r.Data.AppID, r.Data.Price, r.Data.IsFree, r.At)
 	})
-	s.regionalPrices.visitSnapshots(scope, func(key string, r cacheRecord[storeRegionalPrice]) {
+	s.regionalPrices.VisitSnapshots(scope, func(key string, r cacheRecord[storeRegionalPrice]) {
 		_, rawID, _ := strings.Cut(key, "/")
 		if id, ok := parseStrictAppID(rawID); ok {
 			prices.observe(id, r.Data.Price, r.Data.IsFree, r.At)
@@ -372,13 +372,13 @@ func (d *steamData) cachedValueWishlist(country string) cacheRecord[wishList] {
 	}
 	id := d.config.SteamID
 	if d.config.steamIDIsVanity {
-		resolved := d.vanity.peek(id, vanityTTL)
+		resolved := d.vanity.Peek(id, vanityTTL)
 		if resolved == nil {
 			return cacheRecord[wishList]{}
 		}
 		id = *resolved
 	}
-	r := d.wishes.snapshot()
+	r := d.wishes.Snapshot()
 	age := d.cache.now().Sub(r.At)
 	if strings.HasPrefix(r.Scope, id+"/"+country+"/") && age >= 0 && age <= maxStaleAge {
 		return r

@@ -485,7 +485,8 @@ func TestStorePriceBatchesAreBounded(t *testing.T) {
 
 func TestSteamRedirectAndEchoCannotExposeKey(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
-	d := f.data(t.TempDir(), fixtureID, "", time.Now)
+	dir := t.TempDir()
+	d := f.data(dir, fixtureID, "", time.Now)
 	ctx := t.Context()
 	f.handle(playerPath, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, storeBase+appDetailsPath, http.StatusFound)
@@ -498,7 +499,7 @@ func TestSteamRedirectAndEchoCannotExposeKey(t *testing.T) {
 	if p.Data == nil || p.Data.Name != "[redacted]" || p.Data.Playing != "[redacted]" {
 		t.Fatal("API response could expose the credential")
 	}
-	raw, err := os.ReadFile(filepath.Join(d.cache.disk.root, d.profile.name))
+	raw, err := os.ReadFile(filepath.Join(dir, cacheDirName, "profile.json"))
 	if err != nil || strings.Contains(string(raw), f.key) {
 		t.Fatal("unsafe cache record")
 	}

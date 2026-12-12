@@ -2,56 +2,29 @@ package main
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
-	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
 )
 
-const cacheDebounce = 200 * time.Millisecond
-
-// cacheWork owns the background jobs of one extension run.
 type cacheWork struct {
-	mu     sync.Mutex
-	ctx    context.Context
-	cancel context.CancelFunc
-	closed bool
-	wg     sync.WaitGroup
-
+	cache.Work
 	notify func(string) error
 	views  atomic.Uint32
-	push   cacheBatch
+	push   cache.Batch
 }
 
 func (w *cacheWork) init(parent context.Context, notify func(string) error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.closed {
-		w.ctx, w.cancel = context.WithCancel(parent)
+	if w.Work.Init(parent) {
 		w.notify = notify
 	}
 }
 
-func (w *cacheWork) start(run func(context.Context)) bool {
+func (w *cacheWork) jobs() *cache.Work {
 	if w == nil {
-		return false
+		return nil
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed || w.ctx == nil || w.ctx.Err() != nil {
-		return false
-	}
-	w.wg.Go(func() { run(w.ctx) })
-	return true
-}
-
-func (w *cacheWork) close() {
-	w.mu.Lock()
-	w.closed = true
-	if w.cancel != nil {
-		w.cancel()
-	}
-	w.mu.Unlock()
-	w.wg.Wait()
+	return &w.Work
 }
 
 const (
@@ -65,7 +38,7 @@ func (w *cacheWork) invalidate(views uint32) {
 		return
 	}
 	w.views.Or(views)
-	w.push.schedule(w, func(ctx context.Context) {
+	w.push.Schedule(&w.Work, func(ctx context.Context) {
 		pending := w.views.Swap(0)
 		if ctx.Err() != nil {
 			return
@@ -81,43 +54,4 @@ func (w *cacheWork) invalidate(views uint32) {
 			_ = w.notify(summaryID)
 		}
 	})
-}
-
-// cacheBatch collects a burst of requests into one job and serializes its runs.
-// A queued disk write can flush on cancellation. Network and UI jobs honor ctx.
-type cacheBatch struct {
-	mu      sync.Mutex
-	running bool
-	pending bool
-}
-
-func (b *cacheBatch) schedule(w *cacheWork, run func(context.Context)) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.pending = true
-	if !b.running {
-		b.running = w.start(func(ctx context.Context) {
-			for {
-				timer := time.NewTimer(cacheDebounce)
-				select {
-				case <-timer.C:
-				case <-ctx.Done():
-					timer.Stop()
-				}
-
-				b.mu.Lock()
-				b.pending = false
-				b.mu.Unlock()
-				run(ctx)
-
-				b.mu.Lock()
-				if !b.pending {
-					b.running = false
-					b.mu.Unlock()
-					return
-				}
-				b.mu.Unlock()
-			}
-		})
-	}
 }

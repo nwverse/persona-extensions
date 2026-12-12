@@ -243,9 +243,9 @@ func TestGameTopicsAreEssentialAcrossLRUAndClear(t *testing.T) {
 	before, err := os.ReadFile(path)
 	requireStoreOK(t, err)
 	disk := a.cache.disk
-	disk.limit = 64
-	disk.write("profile.json", disk.generation(), make([]byte, 48))
-	disk.write("library.json", disk.generation(), make([]byte, 48))
+	disk.Limit = 64
+	disk.Write("profile.json", disk.Generation(), make([]byte, 48))
+	disk.Write("library.json", disk.Generation(), make([]byte, 48))
 	stats := a.storageBreakdown()
 	if stats.Essential["topics"] != (storagePart{Bytes: int64(len(before)), Files: 1, Items: 3}) ||
 		stats.EssentialBytes != int64(len(before)) || stats.CacheBytes != 48 {

@@ -25,8 +25,8 @@ type wishRowSignals struct {
 }
 
 func (d *steamData) wishlistNow() time.Time {
-	if d != nil && d.wishes != nil && d.wishes.now != nil {
-		return d.wishes.now().UTC()
+	if d != nil && d.wishes != nil && d.wishes.Now != nil {
+		return d.wishes.Now().UTC()
 	}
 	return time.Now().UTC()
 }

@@ -192,7 +192,7 @@ func newPublicStoreService(client *http.Client, env cacheEnv) *publicStoreServic
 }
 
 func (s *publicStoreService) syncKnownLocked() {
-	if epoch := s.disk.generation(); epoch != s.knownEpoch {
+	if epoch := s.disk.Generation(); epoch != s.knownEpoch {
 		clear(s.known)
 		s.knownOrder = nil
 		s.knownEpoch = epoch
@@ -244,8 +244,8 @@ func (s *publicStoreService) lookupKnown(appID uint32) (publicStoreItem, bool) {
 
 func (s *publicStoreService) fetchHighlights(ctx context.Context, country, language string, refresh bool) reading[publicStoreHighlights] {
 	scope := country + "/" + language
-	epoch := s.disk.generation()
-	r := s.highlights.read(ctx, scope, featuredHighlightsTTL, refresh, func(ctx context.Context) (*publicStoreHighlights, problem) {
+	epoch := s.disk.Generation()
+	r := s.highlights.Read(ctx, scope, featuredHighlightsTTL, refresh, func(ctx context.Context) (*publicStoreHighlights, problem) {
 		return s.loadFeaturedCategories(ctx, country, language)
 	})
 	if r.Data != nil {
@@ -365,8 +365,8 @@ func (s *publicStoreService) loadFeaturedCategories(ctx context.Context, country
 func (s *publicStoreService) fetchSearch(ctx context.Context, query, country, language string, refresh bool) reading[publicStoreSearchResult] {
 	trimmed := strings.TrimSpace(query)
 	scope := country + "/" + language + "/" + strings.ToLower(trimmed)
-	epoch := s.disk.generation()
-	r := s.searches.read(ctx, scope, storeSearchCacheTTL, refresh, func(ctx context.Context) (*publicStoreSearchResult, problem) {
+	epoch := s.disk.Generation()
+	r := s.searches.Read(ctx, scope, storeSearchCacheTTL, refresh, func(ctx context.Context) (*publicStoreSearchResult, problem) {
 		return s.loadStoreSearch(ctx, trimmed, country, language)
 	})
 	if r.Data != nil {
@@ -379,8 +379,8 @@ func (s *publicStoreService) fetchFilteredSearch(ctx context.Context, query, pla
 	trimmed := strings.TrimSpace(query)
 	lang := storePageLanguage(language)
 	scope := country + "/filter/" + lang + "/" + platform + "/" + tagID + "/" + strings.ToLower(trimmed)
-	epoch := s.disk.generation()
-	r := s.searches.read(ctx, scope, storeSearchCacheTTL, refresh, func(ctx context.Context) (*publicStoreSearchResult, problem) {
+	epoch := s.disk.Generation()
+	r := s.searches.Read(ctx, scope, storeSearchCacheTTL, refresh, func(ctx context.Context) (*publicStoreSearchResult, problem) {
 		return s.loadFilteredStoreSearch(ctx, trimmed, platform, tagID, country, lang)
 	})
 	if r.Data != nil {
@@ -588,7 +588,7 @@ func parseStoreSearchPrice(raw json.RawMessage, country string, client steamClie
 
 func (s *publicStoreService) fetchGameDetail(ctx context.Context, appID uint32, country, language string, refresh bool) reading[publicStoreGameDetail] {
 	scope := country + "/" + language + "/" + appIDText(appID)
-	return s.details.read(ctx, scope, publicStoreDetailTTL, refresh, func(ctx context.Context) (*publicStoreGameDetail, problem) {
+	return s.details.Read(ctx, scope, publicStoreDetailTTL, refresh, func(ctx context.Context) (*publicStoreGameDetail, problem) {
 		return s.loadAppDetail(ctx, appID, country, language)
 	})
 }
@@ -810,7 +810,7 @@ func normalizedStoreTag(v string) string {
 }
 
 func (a *app) storeTabView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	profile, country, scope := d.storeAccount(ctx)
 	own := d.storeOwnership(ctx, profile, t.storeLanguage)
 	var targets map[uint32]WishlistTarget
@@ -834,7 +834,7 @@ func (a *app) storeTabView(ctx context.Context, d *steamData, t *text, st pageSt
 }
 
 func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	country := d.publicStoreCountry()
 	view := &wire.View{
 		Title: "Steam",
@@ -1329,7 +1329,7 @@ func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target Wish
 
 func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	reqMeta := uiReqMetaFrom(ctx)
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	profile, country, targetScope := d.storeAccount(ctx)
 	if d.setup == "" && validSteamID(targetScope) {
 		st.TargetAccount = targetScope
