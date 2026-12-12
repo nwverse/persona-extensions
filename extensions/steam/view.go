@@ -398,6 +398,7 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 }
 
 func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
+	ctx = withUIReqMeta(ctx, r)
 	t := a.viewText(r)
 	st, err := a.readState(r, t)
 	if err != nil {
@@ -409,6 +410,7 @@ func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 }
 
 func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.ActionResult, err error) {
+	ctx = withUIReqMeta(ctx, r)
 	defer func() {
 		if result != nil {
 			a.images.applyArtwork(result.View)
@@ -812,7 +814,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			if parseErr != nil {
 				return nil, invalid(t.invalidAction)
 			}
-			return a.topicDrillAnswerAction(t, st, choice)
+			return a.topicDrillAnswerAction(ctx, t, st, choice)
 		} else if rawTile, ok := strings.CutPrefix(r.Action, mahjongDiscardPrefix); ok {
 			return a.mahjongDiscardAction(t, st, rawTile)
 		} else if missedHand, ok := strings.CutPrefix(r.Action, mahjongRetryMissedPrefix); ok {
@@ -906,7 +908,7 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	case st.Mahjong:
 		return a.mahjongPage(d, t, st, false)
 	case st.TopicAppID != 0:
-		return a.topicDetailPage(d, t, st)
+		return a.topicDetailPage(ctx, d, t, st)
 	case st.News:
 		return a.gameNewsPage(ctx, d, t, st)
 	case st.Tonight:

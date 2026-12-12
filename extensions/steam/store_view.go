@@ -665,7 +665,7 @@ func (a *app) publicStorePage(ctx context.Context, d *steamData, t *text, st pag
 		return a.mahjongPage(d, t, st, false)
 	}
 	if st.TopicAppID != 0 {
-		return a.topicDetailPage(d, t, st)
+		return a.topicDetailPage(ctx, d, t, st)
 	}
 	ctx = context.WithValue(ctx, viewReadKey{}, true)
 	if st.AppID != 0 && st.From == storeSection {
