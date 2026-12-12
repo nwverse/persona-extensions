@@ -748,7 +748,7 @@ func TestCarrierEmptySituationFallbackAndMissingFlag(t *testing.T) {
 		"夜间巡检值班时",
 		"发布",
 		"排障", // duplicate should be deduped before counting
-		"季度容灾演练验收时",
+		"季度容灾切换测试时",
 	}
 	groups := make([]settle.ClaimGroupReading, 0, len(memberSits))
 	for _, s := range memberSits {
@@ -778,20 +778,103 @@ func TestCarrierEmptySituationFallbackAndMissingFlag(t *testing.T) {
 	}
 	res := results[0]
 	if !res.MissingCarrierSituation {
-		t.Fatalf("expected MissingCarrierSituation=true for protected carrier with empty own situation")
+		t.Fatalf("expected MissingCarrierSituation=true for confirmed-hard carrier with empty own situation")
 	}
-	for _, want := range []string{"排障", "发布", "等 5 种情形"} {
-		if !strings.Contains(res.Text, want) {
-			t.Fatalf("carrier fallback situation missing %q: %q", want, res.Text)
-		}
+	wantSit := "适用：发布；排障 等 5 种情形"
+	if !strings.Contains(res.Text, wantSit) {
+		t.Fatalf("carrier fallback situation must match exact shortest-2 lexicographic order %q: got %q", wantSit, res.Text)
 	}
-	for _, omitted := range []string{"夜间巡检值班时", "季度容灾演练验收时", "跨集群配置变更审批时"} {
+	for _, omitted := range []string{"夜间巡检值班时", "季度容灾切换测试时", "跨集群配置变更审批时"} {
 		if strings.Contains(res.Text, omitted) {
 			t.Fatalf("longer member situation %q should not appear: %q", omitted, res.Text)
 		}
 	}
 	if !slices.Equal(stats.MissingCarrierSituationIDs, []string{"lr-empty-sit"}) {
 		t.Fatalf("MissingCarrierSituationIDs = %v, want [lr-empty-sit]", stats.MissingCarrierSituationIDs)
+	}
+
+	// Auto-hard and confirmed/active guardrail carriers also set MissingCarrierSituation=true,
+	// whereas identity_stage, proposed guardrails, and pinned/basic-identity carriers must NOT.
+	scopeCases := []struct {
+		name     string
+		item     Item
+		wantFlag bool
+	}{
+		{
+			name: "auto_hard_carrier",
+			item: Item{
+				ID:                   "lr-auto-hard-nosit",
+				Identity:             Identity{Tier: IdentityHard, Status: StatusActive},
+				Body:                 "变更上线前先备份配置快照",
+				IsSynthesizedCarrier: true,
+				ProtectedCore:        true,
+				Reading:              &r,
+			},
+			wantFlag: true,
+		},
+		{
+			name: "active_guardrail_carrier",
+			item: Item{
+				ID:                   "lg-active-nosit",
+				Identity:             Identity{Tier: IdentityGuardrail, Status: StatusActive},
+				Body:                 "变更上线前先备份配置快照",
+				IsSynthesizedCarrier: true,
+				ProtectedCore:        true,
+				Reading:              &r,
+			},
+			wantFlag: true,
+		},
+		{
+			name: "proposed_guardrail_carrier",
+			item: Item{
+				ID:                   "lg-proposed-nosit",
+				Identity:             Identity{Tier: IdentityGuardrail, Status: StatusProposed},
+				Body:                 "变更上线前先备份配置快照",
+				IsSynthesizedCarrier: true,
+				ProtectedCore:        true,
+				Reading:              &r,
+			},
+			wantFlag: false,
+		},
+		{
+			name: "portrait_identity_stage_carrier",
+			item: Item{
+				ID:                   "pc-identity-nosit",
+				Identity:             Identity{Tier: IdentityNormal, Status: StatusActive},
+				Body:                 "变更上线前先备份配置快照",
+				IsSynthesizedCarrier: true,
+				ProtectedCore:        true,
+				Reading:              &r,
+			},
+			wantFlag: false,
+		},
+		{
+			name: "l1_pinned_or_basic_identity_carrier",
+			item: Item{
+				ID:                   "l1-pinned-nosit",
+				Identity:             Identity{Tier: IdentityNormal, Status: StatusActive},
+				Body:                 "变更上线前先备份配置快照",
+				IsSynthesizedCarrier: true,
+				ProtectedCore:        true,
+				Reading:              &r,
+			},
+			wantFlag: false,
+		},
+	}
+	for _, tc := range scopeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotRes, gotStats := FormatLines([]Item{tc.item}, Options{Now: "2026-12-10"})
+			if len(gotRes) != 1 || gotRes[0].Dropped {
+				t.Fatalf("unexpected drop: %+v", gotRes)
+			}
+			if gotRes[0].MissingCarrierSituation != tc.wantFlag {
+				t.Fatalf("%s: MissingCarrierSituation = %v, want %v", tc.name, gotRes[0].MissingCarrierSituation, tc.wantFlag)
+			}
+			hasID := slices.Contains(gotStats.MissingCarrierSituationIDs, tc.item.ID)
+			if hasID != tc.wantFlag {
+				t.Fatalf("%s: MissingCarrierSituationIDs=%v, want contains=%v", tc.name, gotStats.MissingCarrierSituationIDs, tc.wantFlag)
+			}
+		})
 	}
 
 	// Non-protected carrier still summarizes shortest 2 + count without setting MissingCarrierSituation.
@@ -976,6 +1059,80 @@ func TestLevel2DegradationBranchesAndOverBudgetBuckets(t *testing.T) {
 		}
 		if !slices.Equal(stats.HardProtectedTrimmedIDs, []string{"lr-branch-b"}) {
 			t.Fatalf("HardProtectedTrimmedIDs = %v, want [lr-branch-b]", stats.HardProtectedTrimmedIDs)
+		}
+	})
+
+	// Branch B boundary 1: non-monotonic final step where cand(total-1) + omitTail > maxRunes
+	// yet cand(total) without omitTail <= maxRunes must pack all clauses with omitted=0.
+	t.Run("branch_b_non_monotonic_final_step_packs_all_clauses", func(t *testing.T) {
+		exc1 := strings.Repeat("甲", 100)
+		exc2 := "短"
+		body := strings.Repeat("正", 100)
+		excs := []carrierException{{text: exc1 + "；" + exc2}}
+
+		// Verify fixture invariant: cand(1) + omitTail > 160 while cand(2) <= 160.
+		head := "[硬] " + truncateRunes(body, 40) + "[已截断]"
+		cand1 := head + renderTrimmedProtectedClauses([]protectedClause{{kind: clauseCarrierException, text: exc1}}, "zh") + formatOmittedProtectedTail(1, "zh")
+		cand2 := head + renderTrimmedProtectedClauses([]protectedClause{
+			{kind: clauseCarrierException, text: exc1},
+			{kind: clauseCarrierException, text: exc2},
+		}, "zh")
+		if utf8.RuneCountInString(cand1) <= 160 || utf8.RuneCountInString(cand2) > 160 {
+			t.Fatalf("fixture invariant broken: cand1=%d cand2=%d", utf8.RuneCountInString(cand1), utf8.RuneCountInString(cand2))
+		}
+
+		got, omitted := compactConfirmedHardProtected("[硬] ", body, "[已截断]", 160, nil, nil, nil, excs, nil, false, false, "zh")
+		if omitted != 0 {
+			t.Fatalf("expected all clauses packed (omitted=0), got omitted=%d text=%q", omitted, got)
+		}
+		if n := utf8.RuneCountInString(got); n > 160 {
+			t.Fatalf("output exceeded maxRunes: %d > 160", n)
+		}
+		if !strings.Contains(got, exc1) || !strings.Contains(got, exc2) || strings.Contains(got, "另有") {
+			t.Fatalf("expected both clauses intact without omission marker, got %q", got)
+		}
+	})
+
+	// Branch B boundary 2: single protected clause > 4,096 runes and tiny MaxBytes (availBody < 0)
+	// must stay strictly <= MaxBytes runes without panicking or cutting a clause in half.
+	t.Run("branch_b_extreme_single_clause_and_tiny_cap", func(t *testing.T) {
+		hugeExc := "超长单条特例-" + strings.Repeat("特", 4500)
+		resHuge := FormatLine(Item{
+			ID:                   "lr-huge-single",
+			Prefix:               "[硬] ",
+			Body:                 "发布变更前先核对回滚预案",
+			Exception:            hugeExc,
+			IsSynthesizedCarrier: true,
+			ProtectedCore:        true,
+			IsConfirmedHard:      true,
+		}, Options{MaxBytes: 4096})
+		if resHuge.Dropped || !resHuge.HardLineCompacted || !resHuge.HardLineProtectedTrimmed || resHuge.OmittedProtectedCount != 1 {
+			t.Fatalf("huge single clause unexpected flags: %+v", resHuge)
+		}
+		if n := utf8.RuneCountInString(resHuge.Text); n > 4096 {
+			t.Fatalf("huge single clause exceeded 4096 runes: got %d", n)
+		}
+		if strings.Contains(resHuge.Text, "超长单条特例") {
+			t.Fatalf("huge single clause must be omitted whole, never cut in half")
+		}
+		if !strings.Contains(resHuge.Text, "另有 1 条例外未列，完整内容见规则页") {
+			t.Fatalf("huge single clause missing omission marker: %q", resHuge.Text)
+		}
+
+		resTiny := FormatLine(Item{
+			ID:                   "lr-tiny-cap",
+			Prefix:               "[硬] ",
+			Body:                 "发布变更前先核对回滚预案",
+			Exception:            "紧急止损回滚窗口除外；沙箱环境除外",
+			IsSynthesizedCarrier: true,
+			ProtectedCore:        true,
+			IsConfirmedHard:      true,
+		}, Options{MaxBytes: 12})
+		if resTiny.Dropped || !resTiny.HardLineCompacted || !resTiny.HardLineProtectedTrimmed {
+			t.Fatalf("tiny cap confirmed-hard unexpected flags: %+v", resTiny)
+		}
+		if n := utf8.RuneCountInString(resTiny.Text); n > 12 {
+			t.Fatalf("tiny cap confirmed-hard exceeded MaxBytes=12: got %d (%q)", n, resTiny.Text)
 		}
 	})
 

@@ -1441,7 +1441,10 @@ func applyItemSituations(ev *evaluatedItem, groups []settle.ClaimGroupReading, i
 			return
 		}
 		ev.carrierSit = compactSituations(memberSits, true, lang)
-		if ev.item.ProtectedCore {
+		if ev.item.ProtectedCore &&
+			(ev.item.IsConfirmedHard ||
+				ev.item.Identity.Tier == IdentityHard ||
+				(ev.item.Identity.Tier == IdentityGuardrail && ev.item.Identity.Status == StatusActive)) {
 			ev.missingCarrierSit = true
 		}
 		return
@@ -2063,14 +2066,20 @@ func compactConfirmedHardProtected(
 	head := prefix + truncateRunes(body, confirmedHardMinBodyRunes) + truncMarker
 	total := len(clauses)
 
+	// Check the full clause list without an omission tail first because length
+	// is non-monotonic at the final step (m == total drops the omission marker).
+	if total > 0 {
+		fullCand := head + renderTrimmedProtectedClauses(clauses, lang)
+		if utf8.RuneCountInString(fullCand) <= maxRunes {
+			return fullCand, 0
+		}
+	}
+
 	packed := 0
 	best := ""
-	for m := 1; m <= total; m++ {
+	for m := 1; m < total; m++ {
 		k := total - m
-		cand := head + renderTrimmedProtectedClauses(clauses[:m], lang)
-		if k > 0 {
-			cand += formatOmittedProtectedTail(k, lang)
-		}
+		cand := head + renderTrimmedProtectedClauses(clauses[:m], lang) + formatOmittedProtectedTail(k, lang)
 		if utf8.RuneCountInString(cand) <= maxRunes {
 			packed = m
 			best = cand
