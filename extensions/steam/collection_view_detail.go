@@ -1464,7 +1464,7 @@ func (a *app) handleCollectionDetailAndPrefsPrefixAction(ctx context.Context, r 
 		return pushPage(pageState{From: storeSection, AppID: id, EditTarget: true}), true, nil
 	}
 
-	return nil, false, nil
+	return a.handleCollectionPrefsPrefixAction(ctx, r, t, ct, st)
 }
 
 func (a *app) mutateCollection(ctx context.Context, t *text, ct collectionText, st *pageState, ops []collection.Operation, toast string) (*wire.ActionResult, bool, error) {

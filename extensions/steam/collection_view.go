@@ -334,6 +334,8 @@ func (a *app) collectionsPage(ctx context.Context, d *steamData, t *text, st pag
 	switch st.CollectionView {
 	case colViewCreate:
 		return a.collectionCreatePage(ctx, d, t, st, refresh)
+	case colViewPrefs:
+		return a.collectionPreferencesPage(ctx, d, t, st, refresh)
 	case colViewDetail, colViewAdd, colViewItem, colViewReject, colViewTeam:
 		if st.CollectionID != "" {
 			return a.collectionDetailRouter(ctx, d, t, st, refresh)
@@ -920,6 +922,16 @@ func (a *app) handleCollectionAction(ctx context.Context, r *ext.UIRequest, t *t
 			return nil, true, invalid(ct.rejectRequired)
 		}
 		return a.handleCollectionReject(ctx, t, ct, st, st.CollectionItemAppID, reason)
+	case collectionGlobalRuleAddAction:
+		if !st.Collections || st.CollectionView != colViewPrefs {
+			return nil, true, invalid(t.invalidAction)
+		}
+		return a.handleGlobalRuleForm(ctx, r, t, ct, st)
+	case collectionSceneRuleAddAction:
+		if !st.Collections || st.CollectionView != colViewPrefs || st.CollectionID == "" {
+			return nil, true, invalid(t.invalidAction)
+		}
+		return a.handleSceneRuleForm(ctx, r, t, ct, st)
 	}
 
 	if presetID, ok := strings.CutPrefix(action, collectionCreatePresetPrefix); ok {
