@@ -1,7 +1,6 @@
 package store
 
 import (
-	"crypto/cipher"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -21,7 +20,7 @@ var fileMu sync.RWMutex
 
 type Store struct {
 	path string
-	key  cipher.AEAD
+	key  wrappingKey
 	id   [16]byte
 }
 

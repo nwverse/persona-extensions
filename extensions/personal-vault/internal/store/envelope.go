@@ -1,26 +1,34 @@
 package store
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 )
 
+type KeyMode uint8
+
 const (
-	formatVersion uint32 = 1
-	vaultKeyMode         = 1
-	keySize              = 32
+	formatVersion     uint32  = 1
+	KeyModeVaultKey   KeyMode = 1
+	KeyModePassphrase KeyMode = 2
+	keySize                   = 32
+	gcmOverhead               = 12 + 16
 )
 
 var (
-	ErrMissingKey        = errors.New("missing vault key")
-	ErrInvalidKey        = errors.New("invalid vault key")
-	ErrCorruptedVault    = errors.New("corrupted vault")
-	ErrUnsupportedFormat = errors.New("unsupported vault format")
+	ErrMissingKey         = errors.New("missing vault key")
+	ErrInvalidKey         = errors.New("invalid vault key")
+	ErrCorruptedVault     = errors.New("corrupted vault")
+	ErrUnsupportedFormat  = errors.New("unsupported vault format")
+	ErrPassphraseRequired = errors.New("vault requires a passphrase")
+	ErrKeyMode            = errors.New("unexpected vault key mode")
 )
 
 var magic = [4]byte{'P', 'V', 'L', 'T'}
@@ -28,9 +36,25 @@ var magic = [4]byte{'P', 'V', 'L', 'T'}
 type header struct {
 	Magic   [4]byte
 	Format  uint32
-	KeyMode uint8
+	KeyMode KeyMode
 	ID      [16]byte
 	Version uint64
+}
+
+type envelopeHeader struct {
+	header
+	kdf passphraseHeader
+}
+
+type wrappingKey struct {
+	mode     KeyMode
+	kdf      passphraseHeader
+	material []byte
+}
+
+func (key *wrappingKey) wipe() {
+	clear(key.material)
+	key.material = nil
 }
 
 type snapshot struct {
@@ -40,18 +64,24 @@ type snapshot struct {
 	payload []byte
 }
 
-func parseKey(keyHex string) (cipher.AEAD, error) {
+func (state *snapshot) wipe() {
+	clear(state.dek[:])
+	clear(state.payload)
+}
+
+func parseKey(keyHex string) (wrappingKey, error) {
 	if keyHex == "" {
-		return nil, ErrMissingKey
+		return wrappingKey{}, ErrMissingKey
 	}
 	if len(keyHex) != 2*keySize {
-		return nil, ErrInvalidKey
+		return wrappingKey{}, ErrInvalidKey
 	}
 	key, err := hex.DecodeString(keyHex)
 	if err != nil {
-		return nil, ErrInvalidKey
+		clear(key)
+		return wrappingKey{}, ErrInvalidKey
 	}
-	return newGCM(key)
+	return wrappingKey{mode: KeyModeVaultKey, material: key}, nil
 }
 
 func newGCM(key []byte) (cipher.AEAD, error) {
@@ -62,12 +92,19 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(block)
 }
 
-func (state *snapshot) encode(key cipher.AEAD) ([]byte, error) {
+func (state *snapshot) encode(key wrappingKey) ([]byte, error) {
 	meta := header{
-		Magic: magic, Format: formatVersion, KeyMode: vaultKeyMode,
+		Magic: magic, Format: formatVersion, KeyMode: key.mode,
 		ID: state.id, Version: state.version,
 	}
 	aad, err := binary.Append(nil, binary.BigEndian, meta)
+	if err == nil && key.mode == KeyModePassphrase {
+		aad, err = binary.Append(aad, binary.BigEndian, key.kdf)
+	}
+	if err != nil {
+		return nil, err
+	}
+	wrapper, err := newGCM(key.material)
 	if err != nil {
 		return nil, err
 	}
@@ -75,29 +112,69 @@ func (state *snapshot) encode(key cipher.AEAD) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped := key.Seal(nil, nil, state.dek[:], aad)
+	wrapped := wrapper.Seal(nil, nil, state.dek[:], aad)
 	sealed := dataKey.Seal(nil, nil, state.payload, aad)
 	return slices.Concat(aad, wrapped, sealed), nil
 }
 
-func decodeEnvelope(key cipher.AEAD, raw []byte) (*snapshot, error) {
-	var meta header
-	size, err := binary.Decode(raw, binary.BigEndian, &meta)
-	if err != nil || meta.Magic != magic {
-		return nil, ErrCorruptedVault
+func (meta envelopeHeader) size() int {
+	size := binary.Size(meta.header)
+	if meta.KeyMode == KeyModePassphrase {
+		size += binary.Size(meta.kdf)
+	}
+	return size
+}
+
+func readHeader(reader io.Reader, size int64) (envelopeHeader, error) {
+	var meta envelopeHeader
+	if err := binary.Read(reader, binary.BigEndian, &meta.header); err != nil || meta.Magic != magic {
+		return envelopeHeader{}, ErrCorruptedVault
 	}
 	if meta.Format != formatVersion {
-		return nil, ErrUnsupportedFormat
+		return envelopeHeader{}, ErrUnsupportedFormat
 	}
-	start := size + keySize + key.Overhead()
-	if meta.KeyMode != vaultKeyMode || meta.Version == 0 || len(raw) < start+key.Overhead() {
-		return nil, ErrCorruptedVault
+	switch meta.KeyMode {
+	case KeyModeVaultKey:
+	case KeyModePassphrase:
+		if err := binary.Read(reader, binary.BigEndian, &meta.kdf); err != nil || !meta.kdf.valid() {
+			return envelopeHeader{}, ErrCorruptedVault
+		}
+	default:
+		return envelopeHeader{}, ErrCorruptedVault
 	}
+	if meta.Version == 0 || meta.ID == [16]byte{} || size < int64(meta.size()+keySize+2*gcmOverhead) {
+		return envelopeHeader{}, ErrCorruptedVault
+	}
+	return meta, nil
+}
+
+func decodeEnvelope(key wrappingKey, raw []byte) (*snapshot, error) {
+	meta, err := readHeader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return nil, err
+	}
+	return meta.decrypt(key, raw)
+}
+
+func (meta envelopeHeader) decrypt(key wrappingKey, raw []byte) (*snapshot, error) {
+	if key.mode != meta.KeyMode {
+		if meta.KeyMode == KeyModePassphrase {
+			return nil, ErrPassphraseRequired
+		}
+		return nil, ErrKeyMode
+	}
+	wrapper, err := newGCM(key.material)
+	if err != nil {
+		return nil, err
+	}
+	size := meta.size()
+	start := size + keySize + wrapper.Overhead()
 	aad := raw[:size]
-	dek, err := key.Open(nil, nil, raw[size:start], aad)
+	dek, err := wrapper.Open(nil, nil, raw[size:start], aad)
 	if err != nil {
 		return nil, fmt.Errorf("%w or %w", ErrInvalidKey, ErrCorruptedVault)
 	}
+	defer clear(dek)
 	dataKey, err := newGCM(dek)
 	if err != nil {
 		return nil, err

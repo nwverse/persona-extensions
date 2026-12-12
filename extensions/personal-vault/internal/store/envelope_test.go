@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"crypto/cipher"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -64,7 +63,7 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	const headerSize = 4 + 4 + 1 + 16 + 8
-	payloadStart := headerSize + 32 + key.Overhead()
+	payloadStart := headerSize + 32 + 12 + 16
 	if string(first[:4]) != "PVLT" || binary.BigEndian.Uint32(first[4:]) != 1 || first[8] != 1 ||
 		!bytes.Equal(first[9:25], state.id[:]) || binary.BigEndian.Uint64(first[25:]) != state.version {
 		t.Fatal("unexpected v1 header")
@@ -93,12 +92,29 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 	}
 }
 
-func requireRejected(t *testing.T, key cipher.AEAD, raw []byte, want error, keyHex string) {
+func requireRejected(t *testing.T, key wrappingKey, raw []byte, want error, keyHex string) {
 	t.Helper()
 	got, err := decodeEnvelope(key, raw)
 	requireError(t, err, want, keyHex)
 	if got != nil {
 		t.Fatal("returned unauthenticated data")
+	}
+}
+
+func TestLegacyVaultKeyFixture(t *testing.T) {
+	raw, err := hex.DecodeString("50564c540000000101000102030405060708090a0b0c0d0e0f0000000000000003" +
+		"030303030303030303030303fa631698fd86356baffee465ce1b26aaba31a34f85cdc0b0ae12bf44a8488471053bdef2fc37fa23055dea2996f3cb09" +
+		"0404040404040404040404046829b66f9d32b780e402b924a2845e514e4b42d8b5f7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := parseKey(strings.Repeat("01", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := decodeEnvelope(key, raw)
+	if err != nil || state.version != 3 || string(state.payload) != "legacy" {
+		t.Fatal("could not read the original vault_key wire format")
 	}
 }
 
