@@ -166,9 +166,10 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 		standingDisqualified = true
 	}
 	// Preserve the legacy projection byte-for-byte for ordinary active rules: detailed Scheme A
-	// diagnostics stay internal. Only shared exit reason codes are carried downstream.
+	// diagnostics stay internal. Automatic-hard failures carry their exact shared reason; tombstone
+	// removals are reported separately by the carrier pre-filter as excluded/ledger_tombstoned.
 	switch standingDisqualifiedReason {
-	case entry.ExitReasonAutoHardSafetyBlocked, entry.ExitReasonAutoHardNoUserQuote, entry.ExitReasonLedgerTombstoned:
+	case entry.ExitReasonAutoHardSafetyBlocked, entry.ExitReasonAutoHardNoUserQuote:
 	default:
 		standingDisqualifiedReason = ""
 	}
