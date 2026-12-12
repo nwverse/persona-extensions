@@ -50,6 +50,54 @@ func TestGameTopicReadsLegacySnapshot(t *testing.T) {
 	assertHidden(t, string(raw), "last_section_id", "last_read_at", "pinned")
 }
 
+func TestLegacyTopicSnapshotPreservesReaderAndReservedRecords(t *testing.T) {
+	dir := t.TempDir()
+	requireStoreOK(t, os.Mkdir(filepath.Join(dir, storeDirectory), 0o700))
+	path := filepath.Join(dir, storeDirectory, "game-topics.json")
+	legacy := `{"version":1,"entries":{
+		"42":{"topic":{"appid":42,"game_name":"Legacy","updated_at":"2026-01-01T00:00:00Z",
+			"pinned":true,"last_read_at":"2026-01-02T00:00:00Z","last_section_id":"rules",
+			"sections":[{"id":"rules","title":"Rules","kind":"tips","markdown":"Keep this"}],
+			"tables":[{"id":"items","title":"Items","columns":["Name"],"rows":[["Shield"]]}],
+			"drills":[{"id":"quiz","title":"Quiz","prompt":"Pick","choices":["A","B"],"answer_index":1}],
+			"drill_stats":{"quiz":{"attempts":3,"correct":2}}}},
+		"active":{"context":{"kind":"topic_refresh","appid":42,"notes":"Targeted update"}},
+		"mahjong":{"mahjong_stats":{"total_attempts":7,"recent_missed_hands":["123m"]}}
+	}}`
+	requireStoreOK(t, os.WriteFile(path, []byte(legacy), 0o600))
+	store := NewGameTopicStore(dir)
+	before, err := store.Get(42, "")
+	requireStoreOK(t, err)
+	list, err := store.List()
+	requireStoreOK(t, err)
+	if len(list) != 1 || !list[0].Pinned || list[0].LastSectionTitle != "Rules" || list[0].LastReadAt.IsZero() ||
+		list[0].Tables != 1 || list[0].Drills != 1 || before.DrillStats["quiz"].Correct != 2 {
+		t.Fatalf("legacy reader snapshot: %+v, %+v", list, before)
+	}
+	raw, err := os.ReadFile(path)
+	requireStoreOK(t, err)
+	if string(raw) != legacy {
+		t.Fatal("reading a legacy snapshot rewrote it")
+	}
+	_, err = store.Upsert(GameTopicUpdate{AppID: 42, Subtitle: new("Revised")}, fixtureObservationAt)
+	requireStoreOK(t, err)
+	store = NewGameTopicStore(dir)
+	after, err := store.Get(42, "")
+	requireStoreOK(t, err)
+	before.Subtitle, before.UpdatedAt = "Revised", fixtureObservationAt.UTC()
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("merge changed unrelated fields: %+v", after)
+	}
+	active, err := store.Context()
+	requireStoreOK(t, err)
+	stats, err := store.MahjongStats()
+	requireStoreOK(t, err)
+	if active == nil || active.AppID != 42 || active.Notes != "Targeted update" || stats.TotalAttempts != 7 ||
+		!reflect.DeepEqual(stats.RecentMissedHands, []string{"123m"}) {
+		t.Fatalf("reserved records after reopen: %+v, %+v", active, stats)
+	}
+}
+
 func TestGameTopicStoreCRUDAndSearch(t *testing.T) {
 	dir := t.TempDir()
 	store := NewGameTopicStore(dir)

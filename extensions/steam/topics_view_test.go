@@ -372,7 +372,7 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 }
 
 func TestGuideReadingLoop(t *testing.T) {
-	for _, version := range []int{12, 15} {
+	for _, version := range []int{12, 14, 15} {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
 			dir := t.TempDir()
 			fake := newFakeSteam(t, time.Second)
@@ -403,6 +403,18 @@ func TestGuideReadingLoop(t *testing.T) {
 			}
 			guide := open(today, focus.Actions[0].Action.ID)
 			contains(t, findComponentByKey(guide, "topic-section-md-"+id).Text, "ryanmen")
+			panels := []string{"topic-section-md-" + id, "topic-table-0", "topic-drills-stats", "topic-delete-" + id}
+			for index, tab := range []string{topicViewSections, topicViewTables, topicViewDrills, topicViewSources} {
+				panel := guide
+				if version < 15 {
+					panel = detailActionView(t, application, nav, guide, topicViewAction, map[string]string{topicViewField: tab})
+					requireStoreOK(t, checkDSLVersion(panel, version))
+				}
+				shown := visibleDSLKeys(t, panel, map[string]any{topicViewModelKey: tab}, panels...)
+				if len(shown) != 1 || shown[0] != panels[index] {
+					t.Fatalf("%s: visible guide content %v", tab, shown)
+				}
+			}
 			guide = open(guide, topicSelectSectionPrefix+"1")
 			readAt := now()
 			advance(time.Minute)

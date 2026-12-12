@@ -320,13 +320,15 @@ func TestSteamToolFeatureGateMatrix(t *testing.T) {
 		t.Run(fmt.Sprintf("discovery=%t/friends=%t", tc.discovery, tc.friends), func(t *testing.T) {
 			f := newFakeSteam(t, time.Second)
 			dir := t.TempDir()
-			settings := fmt.Sprintf(`"discovery_tools_enabled":%t,"friends_radar_enabled":%t,"inbox_events_enabled":false`, tc.discovery, tc.friends)
+			requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying, Rating: 5}))
+			settings := fmt.Sprintf(`"discovery_tools_enabled":%t,"friends_radar_enabled":%t,"inbox_events_enabled":false,"memory_export_enabled":false`, tc.discovery, tc.friends)
 			h := startInboxTestHost(t, f, &app{}, time.Now, dir, "en", settings)
 			h.Answer("model.complete", func(json.RawMessage) (any, error) {
 				t.Error("listing tools or invoking gated features called a model")
 				return nil, ext.Unsupported("The test hub has no model.")
 			})
 
+			assertEmptyMemory(t, memoryAnswer(t, h, 100, ""))
 			p := wire.ConnectorParams{Contribution: extensionID}
 			var list wire.ConnectorTools
 			if err := h.Call("connector.tools.list", p, &list); err != nil {
