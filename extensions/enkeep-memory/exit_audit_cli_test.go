@@ -1147,7 +1147,7 @@ func TestExitAuditProbeYieldedRecallOverviewCarrierIDsAndMultiPlace(t *testing.T
 	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
 	shedCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-shed", Cls: string(entry.SessionCodingAgent), Ro: "user"}
 	vineyardCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-vineyard", Cls: string(entry.SessionCodingAgent), Ro: "user"}
-	studioCoord := entry.ClaimCoord{S: entry.SrcAbout, RK: "about", Sp: "studio-north", Ro: "user"}
+	studioCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Sp: "studio-north", Ws: "project-shed", Cls: string(entry.SessionDirectHuman), Ro: "user"}
 	pad := strings.Repeat("ceramic-glaze-catalog ", 18)
 
 	// Fill >32768 B with higher-importance contracts so class-1 overview carriers yield.
@@ -1216,11 +1216,11 @@ func TestExitAuditProbeYieldedRecallOverviewCarrierIDsAndMultiPlace(t *testing.T
 	// Backing entry for ov:profile:ddeeff3344 in Tier 2 (no_evidence_here) from a non-main space.
 	profText := "Catalogs pressed coastal lichen specimens inside the north herbarium " + secretOverviewSentinel
 	profEv := &entry.Entry{
-		ID: "synth-ov-prof-ev", Facet: entry.Persona, Type: "role", Status: entry.Stable, Origin: entry.SelfReport,
-		Text: profText, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+		ID: "synth-ov-prof-ev", Facet: entry.Judgement, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text: profText, Choice: profText, Count: 3, First: "2026-11-01", Last: "2026-12-08",
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAbout, Ref: "about/coastal-herbarium", Space: "studio-north", Day: "2026-12-08",
-			Role: "user", Who: entry.WhoSelf, Quote: profText,
+			Source: entry.SrcAssistant, Ref: "chats/synth-ov-prof-ev", Space: "studio-north", Workspace: "project-shed",
+			SessionClass: entry.SessionDirectHuman, Day: "2026-12-08", Role: "user", Who: entry.WhoSelf, Quote: profText,
 		}},
 	}
 	profEv.Claims = buildRootApplicabilityClaims(t, profEv,
