@@ -1370,6 +1370,15 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 	} else if claimsMode != ClaimsReadOff {
 		claimsSrcOn = BuildClaimsSource(s, ClaimsReadOn, nil, nil, true, nil, nil)
 	}
+	var readCache *exitline.ClaimsReadCache
+	if claimsSrcOn != nil {
+		lookupCache := store.NewEntryLookupCache(s)
+		defer lookupCache.Close()
+		readCache = exitline.NewClaimsReadCache(0)
+		defer readCache.Clear()
+		claimsSrcOn.Lookup = lookupCache.Func()
+		claimsSrcOn.ReadCache = readCache
+	}
 
 	// Step 1: discover which cold entry IDs are referenced by any hot or cold Class/Abstract's Members/Counters.
 	wantedIDs := map[string]bool{}
@@ -1465,6 +1474,9 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			recountWithMode(s, e, mode)
 			t = tally(s, e)
 			recounted = true
+			if readCache != nil {
+				readCache.Clear()
+			}
 		}
 		var d Decision
 		var ask bool
@@ -1513,9 +1525,15 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 		if d.Status != e.Status {
 			run.Counts["status_"+string(d.Status)]++
 			c.setStatusWithPatch(e, d.Status, d.Why, run.ID, patch)
+			if readCache != nil {
+				readCache.Clear()
+			}
 		} else if patch != nil {
 			patch.KeepUpdated = true
 			c.commitPatch(entry.EvStatus, e, "", "ask_dormant", run.ID, patch)
+			if readCache != nil {
+				readCache.Clear()
+			}
 		}
 	}
 
