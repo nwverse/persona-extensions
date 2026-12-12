@@ -546,7 +546,7 @@ func TestApplyContractProposalsAndScopedHardProtection(t *testing.T) {
 	st := state(e1)
 	prop := contractProposal{
 		Extends:   "p1",
-		Members:   []string{"e1"},
+		Rules:     []string{"e1"},
 		Text:      "Model rewritten contract text",
 		Situation: "new model situation",
 		Choice:    "new model choice",
