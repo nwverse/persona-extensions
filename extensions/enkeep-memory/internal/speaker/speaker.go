@@ -385,9 +385,44 @@ var (
 	attendeeSplitRe  = regexp.MustCompile(`[,，、;；/|]+`)
 )
 
+// IsAllDayRecording reports whether u is an all-day ambient/wearable recording unit.
+// All-day recordings capture surrounding conversations from arbitrary people and must
+// never be treated as a single-person voice memo (whole = true).
+func IsAllDayRecording(u Unit) bool {
+	if u.Entity != "" && u.Entity != "recordings" && u.Entity != "meetings" {
+		return false
+	}
+	if isAllDayMarker(u.Kind) {
+		return true
+	}
+	for _, tag := range u.Tags {
+		if isAllDayMarker(tag) {
+			return true
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Source)) {
+	case "all_day", "all-day", "allday", "ambient", "wearable":
+		return true
+	}
+	return false
+}
+
+func isAllDayMarker(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "day", "all_day", "all-day", "allday", "all day",
+		"day_recap", "day-recap", "ambient", "wearable", "continuous",
+		"全天", "全天录音", "日常录音", "环境录音", "随身录音":
+		return true
+	}
+	return false
+}
+
 // memoWithMembers says whether a recording is a single-person voice memo: marked as one by its kind or tags, and
-// with no member other than the user.
+// with no member other than the user. All-day recordings are never treated as single-person voice memos.
 func memoWithMembers(u Unit, others []Person) bool {
+	if IsAllDayRecording(u) {
+		return false
+	}
 	marked := slices.ContainsFunc(append([]string{u.Kind}, u.Tags...), func(t string) bool {
 		t = strings.ToLower(strings.TrimSpace(t))
 		return t == "memo" || t == "voice_memo" || t == "voice memo" || t == "语音备忘" || t == "语音备忘录" || t == "备忘录音"
@@ -575,6 +610,9 @@ func recording(u Unit, o Owner, set func(n int, who, why string, auth entry.Spea
 		}
 	}
 	whole := u.Entity == "recordings" && memoWithMembers(u, others)
+	if IsAllDayRecording(u) {
+		whole = false
+	}
 	idx := index(others)
 	srcLabel := recordingSourceLabel(u)
 

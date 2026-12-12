@@ -1000,17 +1000,31 @@ type recordingRecapDoc struct {
 	Day      string            `json:"day"`
 	Title    string            `json:"title"`
 	Summary  string            `json:"summary"`
+	Timeline []json.RawMessage `json:"timeline"`
+	Actions  []json.RawMessage `json:"actions"`
+	Gaps     []json.RawMessage `json:"gaps"`
 	Entries  []json.RawMessage `json:"entries"`
 	Todos    []json.RawMessage `json:"todos"`
 	Markdown string            `json:"markdown"`
 }
 
+const minimalRecordingSummaryLines = 2
+
 // extractRecordingContent extracts recording lines with strict priority:
 //  1. d.Minutes (minutes.json structured fields or markdown)
-//  2. d.Recap (recap.json summary + entries + todos)
+//  2. d.Recap (recap.json summary + timeline + actions + legacy entries/todos, or markdown)
 //  3. d.Summary (summary.md)
-//  4. d.Recent (transcript.md, fallback strictly only when 1–3 are all empty)
+//  4. d.Recent (transcript.md, fallback when 1–3 are empty, or supplemental excerpt when
+//     a day recap or all-day summary renders only a minimal <=2-line stub)
 func extractRecordingContent(d wire.KBDetail, loc *time.Location) (lines []string, attendees []string, title string, startedAt time.Time) {
+	meta := kbsrc.DecodeMeta(d)
+	isAllDay := speaker.IsAllDayRecording(speaker.Unit{
+		Entity: "recordings",
+		Source: meta.Source,
+		Kind:   meta.Kind,
+		Tags:   meta.Tags,
+	})
+
 	// 1. Minutes (always parse metadata like attendees/title/start first).
 	if len(d.Minutes) > 0 {
 		var rawStr string
@@ -1036,6 +1050,11 @@ func extractRecordingContent(d wire.KBDetail, loc *time.Location) (lines []strin
 		var rawStr string
 		if json.Unmarshal(d.Recap, &rawStr) == nil {
 			if ls := splitNonEmpty(rawStr); len(ls) > 0 {
+				if len(ls) <= minimalRecordingSummaryLines {
+					if recent := splitNonEmpty(d.Recent); len(recent) > 0 {
+						ls = append(ls, recent...)
+					}
+				}
 				return clipRenderedLines(ls, maxRecordingTextRunes), attendees, title, startedAt
 			}
 		} else {
@@ -1047,7 +1066,12 @@ func extractRecordingContent(d wire.KBDetail, loc *time.Location) (lines []strin
 				if startedAt.IsZero() && strings.TrimSpace(rec.Day) != "" {
 					startedAt = parseFlexTime(rec.Day, "", loc)
 				}
-				if ls := renderRecapLines(rec); len(ls) > 0 {
+				if ls, hasStructured := renderRecapContent(rec); len(ls) > 0 {
+					if len(ls) <= minimalRecordingSummaryLines && (!hasStructured || isAllDay) {
+						if recent := splitNonEmpty(d.Recent); len(recent) > 0 {
+							ls = append(ls, recent...)
+						}
+					}
 					return clipRenderedLines(ls, maxRecordingTextRunes), attendees, title, startedAt
 				}
 			}
@@ -1056,6 +1080,11 @@ func extractRecordingContent(d wire.KBDetail, loc *time.Location) (lines []strin
 
 	// 3. Summary (only when Minutes and Recap are empty).
 	if ls := splitNonEmpty(d.Summary); len(ls) > 0 {
+		if len(ls) <= minimalRecordingSummaryLines && isAllDay {
+			if recent := splitNonEmpty(d.Recent); len(recent) > 0 {
+				ls = append(ls, recent...)
+			}
+		}
 		return clipRenderedLines(ls, maxRecordingTextRunes), attendees, title, startedAt
 	}
 
@@ -1143,15 +1172,118 @@ func renderMinutesLines(doc recordingMinutesDoc, attendees []string) []string {
 }
 
 func renderRecapLines(rec recordingRecapDoc) []string {
+	ls, _ := renderRecapContent(rec)
+	return ls
+}
+
+func renderRecapContent(rec recordingRecapDoc) (lines []string, hasStructured bool) {
 	var body []string
 	for _, s := range splitNonEmpty(rec.Summary) {
 		body = append(body, "摘要："+s)
+	}
+	for _, raw := range rec.Timeline {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			if s = strings.TrimSpace(s); s != "" {
+				body = append(body, "记录："+s)
+				hasStructured = true
+			}
+			continue
+		}
+		var ev struct {
+			From    string            `json:"from"`
+			To      string            `json:"to"`
+			Kind    string            `json:"kind"`
+			Title   string            `json:"title"`
+			Points  []json.RawMessage `json:"points"`
+			Meeting json.RawMessage   `json:"meeting"`
+		}
+		if json.Unmarshal(raw, &ev) != nil {
+			continue
+		}
+		from := strings.TrimSpace(ev.From)
+		to := strings.TrimSpace(ev.To)
+		when := ""
+		if from != "" && to != "" && from != to {
+			when = from + "-" + to
+		} else {
+			when = firstNonEmptyStr(from, to)
+		}
+		head := strings.TrimSpace(ev.Title)
+		type pointLine struct {
+			text string
+			who  string
+		}
+		var pts []pointLine
+		for _, pRaw := range ev.Points {
+			if text, who := decodeTextWho(pRaw); text != "" {
+				pts = append(pts, pointLine{text: text, who: who})
+			}
+		}
+		if head == "" && len(pts) == 0 {
+			head = strings.TrimSpace(ev.Kind)
+		}
+		if head != "" {
+			prefix := "记录："
+			if when != "" {
+				prefix += "[" + when + "] "
+			}
+			body = append(body, prefix+head)
+			hasStructured = true
+		}
+		for i, p := range pts {
+			prefix := "要点："
+			if head == "" && i == 0 && when != "" {
+				prefix += "[" + when + "] "
+			}
+			body = append(body, appendWhoSuffix(prefix+p.text, p.who))
+			hasStructured = true
+		}
+	}
+	for _, raw := range rec.Actions {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			if s = strings.TrimSpace(s); s != "" {
+				body = append(body, "行动项："+s)
+				hasStructured = true
+			}
+			continue
+		}
+		var act struct {
+			At      string `json:"at"`
+			ID      string `json:"id"`
+			What    string `json:"what"`
+			Text    string `json:"text"`
+			Title   string `json:"title"`
+			Who     string `json:"who"`
+			Owner   string `json:"owner"`
+			By      string `json:"by"`
+			DueDate string `json:"due_date"`
+			Due     string `json:"due"`
+		}
+		if json.Unmarshal(raw, &act) == nil {
+			what := firstNonEmptyStr(act.What, act.Text, act.Title)
+			if what == "" {
+				continue
+			}
+			line := "行动项："
+			if at := strings.TrimSpace(act.At); at != "" {
+				line += "[" + at + "] "
+			}
+			line += what
+			if due := firstNonEmptyStr(act.DueDate, act.Due, act.By); due != "" {
+				line += " [截止：" + due + "]"
+			}
+			body = append(body, appendWhoSuffix(line, firstNonEmptyStr(act.Who, act.Owner)))
+			hasStructured = true
+		}
 	}
 	for _, raw := range rec.Entries {
 		var s string
 		if json.Unmarshal(raw, &s) == nil {
 			if s = strings.TrimSpace(s); s != "" {
 				body = append(body, "记录："+s)
+				hasStructured = true
 			}
 			continue
 		}
@@ -1184,6 +1316,7 @@ func renderRecapLines(rec recordingRecapDoc) []string {
 				prefix += "[" + when + "] "
 			}
 			body = append(body, appendWhoSuffix(prefix+content, firstNonEmptyStr(item.Who, item.Speaker)))
+			hasStructured = true
 		}
 	}
 	for _, raw := range rec.Todos {
@@ -1191,6 +1324,7 @@ func renderRecapLines(rec recordingRecapDoc) []string {
 		if json.Unmarshal(raw, &s) == nil {
 			if s = strings.TrimSpace(s); s != "" {
 				body = append(body, "待办："+s)
+				hasStructured = true
 			}
 			continue
 		}
@@ -1214,16 +1348,25 @@ func renderRecapLines(rec recordingRecapDoc) []string {
 				line += " [截止：" + due + "]"
 			}
 			body = append(body, appendWhoSuffix(line, firstNonEmptyStr(todo.Who, todo.Owner)))
+			hasStructured = true
 		}
 	}
+	var out []string
 	if len(body) > 0 {
-		var out []string
 		if t := strings.TrimSpace(rec.Title); t != "" {
 			out = append(out, "标题："+t)
 		}
-		return append(out, body...)
+		out = append(out, body...)
 	}
-	return splitNonEmpty(rec.Markdown)
+	if !hasStructured && len(out) <= minimalRecordingSummaryLines {
+		if mdLines := splitNonEmpty(rec.Markdown); len(mdLines) > len(out) {
+			return mdLines, false
+		}
+	}
+	if len(out) > 0 {
+		return out, hasStructured
+	}
+	return splitNonEmpty(rec.Markdown), false
 }
 
 // extractMetaEntityLines renders docs, meetings, and events from d.Summary/d.Recent and/or d.Meta JSON fields
