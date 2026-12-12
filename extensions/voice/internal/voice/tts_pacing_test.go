@@ -36,11 +36,13 @@ func heldMS(t *testing.T, logs []string) []int {
 }
 
 func clearTTSSpeeds(t *testing.T) {
-	t.Cleanup(func() {
+	forget := func() {
 		ttsSpeeds.Lock()
 		clear(ttsSpeeds.m)
 		ttsSpeeds.Unlock()
-	})
+	}
+	forget()
+	t.Cleanup(forget)
 }
 
 func TestTTSBridgePrerollNeverExceedsItsBudget(t *testing.T) {

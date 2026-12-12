@@ -16,6 +16,7 @@ import (
 
 	proto "github.com/nwverse/persona-extensions/extensions/voice/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/voice/internal/i18n"
+	"github.com/nwverse/persona-extensions/extensions/voice/internal/prompts"
 )
 
 // hubClient calls the Persona hub's API with the token initialize hands over (hub.url, hub.token): a token of the
@@ -247,6 +248,14 @@ func (h *hubClient) session(ctx context.Context, machine, id string) (*proto.Ses
 			return &out.Sessions[i], nil
 		}
 	}
+	return nil, nil
+}
+
+// meetingArtifacts would read recording id's shared materials (GET /api/v1/recordings/{id}/artifacts), which no
+// extension scope opens (#17851): the package reads none and asks for none. A meeting call's shared materials come
+// only from the meeting bot's meeting_context frames on the call (meeting.go), where the built-in also loads them from
+// the hub when the call starts and again for each new upstream session.
+func (h *hubClient) meetingArtifacts(context.Context, string) ([]prompts.VoiceMeetingArtifact, error) {
 	return nil, nil
 }
 

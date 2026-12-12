@@ -68,6 +68,16 @@
     "line_count": 34,
     "local_files": true
   },
+  "message_preview": {
+    "target_name": "interaction.MessagePreview.TargetName",
+    "target_id": "interaction.MessagePreview.TargetID",
+    "target_kind": "interaction.MessagePreview.TargetKind",
+    "mentions": [
+      "interaction.MessagePreview.Mentions[0]"
+    ],
+    "body": "interaction.MessagePreview.Body",
+    "truncated": true
+  },
   "read_only_command": true,
   "plan_then": "interaction.PlanThen",
   "editable_text": "interaction.EditableText",
