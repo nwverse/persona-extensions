@@ -1,6 +1,9 @@
 package vault
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 type Recipe struct {
 	ID     string
@@ -15,6 +18,20 @@ func Recipes() []Recipe {
 		{"phone_only", []string{"phone"}},
 		{"invoice_tax_id", []string{"tax_id"}},
 		{"invoice_full", []string{"title", "tax_id", "company_address", "company_phone", "bank", "bank_account"}},
+		{"bank_xfer", []string{"bank", "branch", "holder_name", "card_number"}},
+		{"emerg_card", []string{"emergency_contact_name", "emergency_relation", "emergency_contact_phone"}},
+		{"contact_card", []string{"name", "relation", "phone", "address"}},
+	}
+}
+
+func (recipe Recipe) CanonicalID() string {
+	switch recipe.ID {
+	case "bank_xfer":
+		return "bank_transfer"
+	case "emerg_card":
+		return "emergency_card"
+	default:
+		return recipe.ID
 	}
 }
 
@@ -42,31 +59,38 @@ func (selection Selection) resolve(records map[string]Record, profiles map[strin
 	keys := selection.Fields
 	if selection.RecipeID != "" {
 		for _, recipe := range Recipes() {
-			if recipe.ID == selection.RecipeID {
+			if recipe.ID == selection.RecipeID || recipe.CanonicalID() == selection.RecipeID {
 				keys = recipe.Fields
 				break
 			}
 		}
 	}
-	wanted := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		wanted[key] = true
+	order := make(map[string]int, len(keys))
+	for index, key := range keys {
+		order[key] = index
 	}
 	var result []field
 	for _, item := range available {
-		if wanted[item.spec.Key] {
+		if _, ok := order[item.spec.Key]; ok {
 			result = append(result, item)
 		}
 	}
 	if len(result) == 0 || len(result) != len(keys) {
 		return nil, ErrInvalid
 	}
+	if selection.RecipeID != "" {
+		slices.SortFunc(result, func(left, right field) int {
+			return order[left.spec.Key] - order[right.spec.Key]
+		})
+	}
 	return result, nil
 }
 
 func format(fields []field) string {
+	if len(fields) == 1 {
+		return fields[0].value
+	}
 	var parts []string
-	separator := " "
 	address := false
 	for _, item := range fields {
 		switch item.spec.Semantic {
@@ -77,15 +101,25 @@ func format(fields []field) string {
 				parts = append(parts, item.value)
 			}
 			address = true
-		case "title", "tax_id", "company_address", "company_phone", "bank", "bank_account":
-			if len(fields) == 1 {
-				return item.value
-			}
-			separator = "\n"
-			parts = append(parts, item.spec.Label+"："+item.value)
-		default:
+		case "name", "alias", "phone", "purpose", "email", "postal_code", "address_type":
 			parts = append(parts, item.value)
+		default:
+			return formatLabeled(fields)
 		}
 	}
-	return strings.Join(parts, separator)
+	return strings.Join(parts, " ")
+}
+
+func formatLabeled(fields []field) string {
+	var lines []string
+	for index := 0; index < len(fields); index++ {
+		item := fields[index]
+		label, value := item.spec.Label, item.value
+		if slot, ok := strings.CutPrefix(item.spec.Key, "label_"); ok && index+1 < len(fields) && fields[index+1].spec.Key == "value_"+slot {
+			index++
+			label, value = item.value, fields[index].value
+		}
+		lines = append(lines, label+"："+value)
+	}
+	return strings.Join(lines, "\n")
 }
