@@ -26,14 +26,13 @@ func program() ext.Program {
 	if err := json.Unmarshal(manifest, &spec); err != nil {
 		panic(err)
 	}
-	var page setupPage
+	app := newVaultApp()
 	return ext.Program{
 		ID: spec.ID, Version: spec.Version, Manifest: manifest,
 		Init: func(_ context.Context, init *ext.Init, _ *ext.Hub) (map[string]any, error) {
-			page.key = checkKey(init.Secrets["vault_key"])
-			page.locale = init.Hub.Locale
+			app.configure(init.Info().DataDir, init.Secrets["vault_key"], init.Hub.Locale)
 			return spec.Contributes, nil
 		},
-		UI: map[string]ext.Page{spec.ID: {Render: page.render, Action: action}},
+		UI: map[string]ext.Page{spec.ID: {Render: app.render, Action: app.action}},
 	}
 }

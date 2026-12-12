@@ -1,6 +1,14 @@
 package main
 
-import "regexp"
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+
+	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+)
 
 type keyStatus int
 
@@ -8,6 +16,18 @@ const (
 	keyMissing keyStatus = iota
 	keyInvalid
 	keyReady
+)
+
+type vaultStatus int
+
+const (
+	vaultMissingKey vaultStatus = iota
+	vaultLockedMissingKey
+	vaultInvalidKey
+	vaultWrongKeyOrCorrupted
+	vaultUnsupportedFormat
+	vaultIOError
+	vaultReady
 )
 
 var (
@@ -23,4 +43,64 @@ func checkKey(value string) keyStatus {
 		return keyInvalid
 	}
 	return keyReady
+}
+
+func isTrustedDevice(deviceID string) bool {
+	return deviceFormat.MatchString(deviceID)
+}
+
+type openResult struct {
+	status      vaultStatus
+	vaultExists bool
+	service     *vault.Service
+}
+
+// openVault opens the encrypted vault strictly fail-closed.
+// It inspects whether vault.pv already exists before touching the filesystem, never creates or overwrites
+// ciphertext when the key is missing/invalid/wrong or the file is corrupted, and verifies snapshot integrity.
+func openVault(dataDir, keyHex string) openResult {
+	var vaultExists bool
+	if dataDir != "" {
+		if _, err := os.Lstat(filepath.Join(dataDir, "vault.pv")); err == nil {
+			vaultExists = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return openResult{status: vaultIOError}
+		}
+	}
+	switch checkKey(keyHex) {
+	case keyMissing:
+		if vaultExists {
+			return openResult{status: vaultLockedMissingKey, vaultExists: true}
+		}
+		return openResult{status: vaultMissingKey}
+	case keyInvalid:
+		return openResult{status: vaultInvalidKey, vaultExists: vaultExists}
+	}
+	if dataDir == "" {
+		return openResult{status: vaultIOError, vaultExists: vaultExists}
+	}
+	st, err := store.Open(dataDir, keyHex)
+	if err != nil {
+		return openResult{status: classifyStoreError(err), vaultExists: vaultExists}
+	}
+	svc := vault.NewService(st)
+	if _, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI}); err != nil {
+		return openResult{status: classifyStoreError(err), vaultExists: vaultExists}
+	}
+	return openResult{status: vaultReady, vaultExists: vaultExists, service: svc}
+}
+
+func classifyStoreError(err error) vaultStatus {
+	switch {
+	case errors.Is(err, store.ErrUnsupportedFormat):
+		return vaultUnsupportedFormat
+	case errors.Is(err, store.ErrInvalidKey), errors.Is(err, store.ErrCorruptedVault), errors.Is(err, vault.ErrInvalid):
+		return vaultWrongKeyOrCorrupted
+	default:
+		return vaultIOError
+	}
+}
+
+func isConflictError(err error) bool {
+	return errors.Is(err, vault.ErrConflict) || errors.Is(err, store.ErrVersionConflict)
 }
