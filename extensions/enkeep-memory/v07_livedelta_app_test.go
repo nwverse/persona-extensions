@@ -159,13 +159,14 @@ func TestV07App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResurre
 	a.ensureLiveDeltaHooks()
 
 	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
+		// This exercises ordinary lineage suppression. Confirmed-hard isolation from a single
+		// mark-wrong event is covered by the dedicated hard-rule tombstone isolation tests.
 		ls.Rules["lr-app-wrong"] = &ledger.LedgerRule{
 			ID:             "lr-app-wrong",
 			Kind:           ledger.KindRule,
 			Scope:          "global",
 			Text:           ruleText,
-			Status:         ledger.StatusHard,
-			HardReason:     ledger.HardUserConfirmed,
+			Status:         ledger.StatusActive,
 			EvidenceIDs:    []string{entryID},
 			FirstSeen:      "2026-12-01",
 			LastEvidenceAt: "2026-12-01",

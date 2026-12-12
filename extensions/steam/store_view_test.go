@@ -17,6 +17,12 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+func storeGameRows(section wire.Section) []wire.Component {
+	return slices.DeleteFunc(componentRows(section), func(row wire.Component) bool {
+		return row.Action == nil || !strings.HasPrefix(row.Action.ID, storeSection+"-game-")
+	})
+}
+
 func checkPublicStoreView(t *testing.T, v wire.View) {
 	t.Helper()
 	if err := wire.CheckView(&v); err != nil {
@@ -92,14 +98,14 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 			if len(home.Sections) != 3 {
 				t.Fatalf("landing sections = %d, want 3", len(home.Sections))
 			}
-			if len(home.Sections[0].Items) != 5 {
-				t.Fatalf("connect card items = %d, want 5 (header + open settings + setup + storage + refresh)", len(home.Sections[0].Items))
+			if len(home.Sections[0].Items) != 4 {
+				t.Fatalf("connect card items = %d, want 4 (header + open settings + setup + refresh)", len(home.Sections[0].Items))
 			}
 			if home.Search == nil || home.Search.Action.ID != "search" {
 				t.Fatalf("missing Store search bar: %+v", home.Search)
 			}
-			if !hasActionButton(home, openSettingsAction) || !hasActionButton(home, setupGuideAction) || !hasActionButton(home, storageAction) || !hasActionButton(home, "refresh") {
-				t.Fatal("connect card missing Open Settings, Setup steps, Storage & cache, or Refresh button")
+			if !hasActionButton(home, openSettingsAction) || !hasActionButton(home, setupGuideAction) || hasActionButton(home, storageAction) || !hasActionButton(home, "refresh") {
+				t.Fatal("unexpected connect card actions")
 			}
 			if home.Sections[2].Title != tc.eventsSec {
 				t.Fatalf("calendar section title = %q, want %q", home.Sections[2].Title, tc.eventsSec)
@@ -108,7 +114,7 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 			contains(t, string(homeRaw), tc.connectTitle, tc.settingsPath, tc.openSettings, tc.setupBtn, tc.specialsSec, "Synthetic Adventure", "-40%", "$3.99")
 
 			// Verify highlight rows include cover thumbnails and detail actions.
-			specialRows := componentRows(home.Sections[1])
+			specialRows := storeGameRows(home.Sections[1])
 			if len(specialRows) != 1 {
 				t.Fatalf("special rows = %d, want 1", len(specialRows))
 			}
@@ -222,7 +228,7 @@ func TestPublicStoreSearchFlowBilingual(t *testing.T) {
 			if len(matched.Sections) != 2 {
 				t.Fatalf("search results view has %d sections, want 2 (connect card + results)", len(matched.Sections))
 			}
-			resRows := componentRows(matched.Sections[1])
+			resRows := storeGameRows(matched.Sections[1])
 			if len(resRows) != 2 {
 				t.Fatalf("search results rows = %d, want 2: %+v", len(resRows), resRows)
 			}
@@ -321,12 +327,12 @@ func TestPublicStoreHighlightsCacheCappingAndGracefulDegradation(t *testing.T) {
 		if f.hit(featuredCategoriesPath) != 1 {
 			t.Fatalf("hits after first render = %d, want 1", f.hit(featuredCategoriesPath))
 		}
-		if got := len(componentRows(v1.Sections[1])); got != featuredCategoryLimit {
+		if got := len(storeGameRows(v1.Sections[1])); got != featuredCategoryLimit {
 			t.Fatalf("specials capped count = %d, want %d", got, featuredCategoryLimit)
 		}
 		v1Top := act(t, h, nav, v1, storeCategoryAction, map[string]string{storeCategoryField: storeCatTopSellers})
 		checkPublicStoreView(t, v1Top)
-		if got := len(componentRows(v1Top.Sections[1])); got != featuredCategoryLimit {
+		if got := len(storeGameRows(v1Top.Sections[1])); got != featuredCategoryLimit {
 			t.Fatalf("top sellers capped count = %d, want %d", got, featuredCategoryLimit)
 		}
 		raw1, _ := json.Marshal(v1)
@@ -394,6 +400,28 @@ func TestPublicStoreHighlightsCacheCappingAndGracefulDegradation(t *testing.T) {
 	})
 }
 
+func TestStoreTargetMonitoringRequiresWishlistMembership(t *testing.T) {
+	server := newFakeSteam(t, time.Second)
+	seedInboxWishlist(t, server, inboxFixtureGame{firstApp, 399, 0, ""})
+	server.reply(appDetailsPath, http.StatusOK, `{}`)
+	host := startInboxTestHost(t, server, &app{}, time.Now, t.TempDir(), "en", `"inbox_events_enabled":true`)
+	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
+	home := viewAnswer(t, host, nav)
+	for _, test := range []struct {
+		appID uint32
+		want  string
+	}{
+		{firstApp, "Monitoring"},
+		{secondApp, "Saved only"},
+	} {
+		detail := act(t, host, nav, home, "store-game-"+appIDText(test.appID), nil)
+		saved := act(t, host, nav, detail, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "5"})
+		raw, err := json.Marshal(saved)
+		requireStoreOK(t, err)
+		contains(t, string(raw), test.want)
+	}
+}
+
 func TestPublicStoreGameDetailAndLocalPriceTargetsBilingual(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	f.handle(appDetailsPath, func(w http.ResponseWriter, r *http.Request) {
@@ -453,52 +481,62 @@ func TestPublicStoreGameDetailAndLocalPriceTargetsBilingual(t *testing.T) {
 			searched := act(t, h, nav, home, "search", map[string]string{"q": "synthetic"})
 			checkPublicStoreView(t, searched)
 
-			// Open Store game detail sub-view.
+			// Open Store game detail sub-view (split layout, collapsed target alert by default).
 			detail := act(t, h, nav, searched, storeSection+"-game-"+appIDText(firstApp), nil)
 			checkPublicStoreView(t, detail)
+			assertNoFields(t, detail)
 			if detail.Title != "Synthetic Adventure" {
 				t.Fatalf("detail title = %q, want Synthetic Adventure", detail.Title)
 			}
-			if !hasActionButton(detail, "back") {
-				t.Fatal("Store detail view missing Back button")
+			if !hasAction(detail, "back") {
+				t.Fatal("Store detail view missing Back action")
 			}
 			if !hasLink(detail, storeLink(firstApp)) {
 				t.Fatalf("Store detail view missing official Store link %s", storeLink(firstApp))
 			}
-			hasHero := false
-			for _, item := range detail.Sections[0].Items {
-				if item.Type == wire.ComponentImage && item.Src != nil && item.Src.Ref == appHeaderRef(firstApp) {
-					hasHero = true
-				}
-			}
-			if !hasHero {
-				t.Fatal("Store detail view missing hero artwork component")
+			side := findSectionByKey(detail, "store-side-info")
+			if detail.Layout != wire.LayoutSplit || side == nil || side.Pane != wire.PaneSide ||
+				len(side.Items) == 0 || side.Items[0].Type != wire.ComponentImage ||
+				side.Items[0].Src == nil || side.Items[0].Src.Ref != appHeaderRef(firstApp) {
+				t.Fatalf("Store detail view missing compact side-pane cover: layout=%q side=%+v", detail.Layout, side)
 			}
 			rawDetail, _ := json.Marshal(detail)
-			contains(t, string(rawDetail), "Explore an open-ended synthetic galaxy with friends.", "¥29.00", "CN · CNY", "2026-05-01", tc.saveLabel)
+			contains(t, string(rawDetail), "Explore an open-ended synthetic galaxy with friends.", "¥29.00", "CN · CNY", "2026-05-01")
 			if strings.Contains(string(rawDetail), "<b>") {
 				t.Fatal("short description did not strip HTML tags")
 			}
+			editing := act(t, h, nav, detail, wishlistTargetEditToggleAction, nil)
+			editRaw, _ := json.Marshal(editing)
+			contains(t, string(editRaw), tc.saveLabel)
 
 			// Invalid price input is cleanly rejected.
 			badParams := nav
-			badParams.Action, badParams.State, badParams.Values = wishlistTargetSaveAction, detail.State, map[string]string{wishlistTargetPriceField: "0"}
+			badParams.Action, badParams.State, badParams.Values = wishlistTargetSaveAction, editing.State, map[string]string{wishlistTargetPriceField: "0"}
 			var badRes wire.ActionResult
 			if err := h.Call("ui.action", badParams, &badRes); err == nil {
 				t.Fatal("zero target price should be rejected")
 			}
 
-			// Save local target price (35.00 CNY >= 29.00 CNY -> immediately met!).
-			saved := act(t, h, nav, detail, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "35"})
+			// Save local target price (35.00 CNY >= 29.00 CNY -> immediately met! Collapses cleanly).
+			saved := act(t, h, nav, editing, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "35"})
 			checkPublicStoreView(t, saved)
+			assertNoFields(t, saved)
 			rawSaved, _ := json.Marshal(saved)
-			contains(t, string(rawSaved), tc.metBadge, "35.00", tc.clearBtn)
-			if !hasActionButton(saved, wishlistTargetClearAction) {
-				t.Fatal("saved detail view missing Clear target price button")
+			contains(t, string(rawSaved), tc.metBadge, "35.00")
+			if tc.locale == "en-US" {
+				contains(t, string(rawSaved), "Saved only")
+			} else {
+				contains(t, string(rawSaved), "已保存，未监控")
+			}
+			savedEdit := act(t, h, nav, saved, wishlistTargetEditToggleAction, nil)
+			savedEditRaw, _ := json.Marshal(savedEdit)
+			contains(t, string(savedEditRaw), tc.clearBtn)
+			if !hasActionButton(savedEdit, wishlistTargetClearAction) {
+				t.Fatal("expanded saved detail view missing Clear target price button")
 			}
 
 			// Back returns to the search results and preserves the query & shows target hint.
-			backToSearch := act(t, h, nav, saved, "back", nil)
+			backToSearch := popTo(t, h, nav, saved, searched)
 			checkPublicStoreView(t, backToSearch)
 			if backToSearch.Search == nil || backToSearch.Search.Value != "synthetic" {
 				t.Fatalf("back from detail lost search query: %+v", backToSearch.Search)
@@ -523,8 +561,8 @@ func TestPublicStoreGameDetailAndLocalPriceTargetsBilingual(t *testing.T) {
 	home := viewAnswer(t, h2, nav)
 	fallbackDetail := act(t, h2, nav, home, storeSection+"-game-"+appIDText(firstApp), nil)
 	checkPublicStoreView(t, fallbackDetail)
-	if fallbackDetail.Title != "Synthetic Adventure" || !hasLink(fallbackDetail, storeLink(firstApp)) || !hasActionButton(fallbackDetail, "back") {
-		t.Fatalf("fallback detail view lost cached title, Store link, or Back button: title=%q", fallbackDetail.Title)
+	if fallbackDetail.Title != "Synthetic Adventure" || !hasLink(fallbackDetail, storeLink(firstApp)) || !hasAction(fallbackDetail, "back") {
+		t.Fatalf("fallback detail view lost cached title, Store link, or Back action: title=%q", fallbackDetail.Title)
 	}
 	rawFallback, _ := json.Marshal(fallbackDetail)
 	contains(t, string(rawFallback), english.storeUI.detailFallbackNote, "$3.99")
@@ -880,9 +918,26 @@ func TestRichInPluginStorePageScreenshotsReviewsMarkdownRequirementsAndRegionalP
 				t.Fatalf("regional prices were fetched eagerly before click: hits=%d", regionalHits.Load())
 			}
 
-			// Verify screenshot carousel with 3 verified screenshot refs registered in imageProxy.
-			var foundCarousel, foundMarkdown bool
-			for _, sec := range detail.Sections {
+			// On v12 default Overview tab: first screen stays lean (no dumped carousel, long about, or edit form).
+			assertNoFields(t, detail)
+			if findComponentByKey(detail, "store-screenshots-"+id) != nil || findComponentByKey(detail, "store-about-md-"+id) != nil {
+				t.Fatal("v12 Overview tab should not dump About markdown or Screenshots carousel on first screen")
+			}
+			rawDetail, _ := json.Marshal(detail)
+			contains(t, string(rawDetail),
+				"$11.99", "95%", "Overwhelmingly Positive", tc.wantRev,
+				tc.wantDeck, "2026-08-15",
+				"Clockwork Studio", "Horizon Games", "Action · RPG",
+				"Windows · macOS · Linux",
+				"English*, Simplified Chinese, Japanese", tc.wantDLC,
+				tc.txt.storeUI.compareRegionsBtn,
+			)
+
+			// Switch to Screenshots tab -> verify screenshot carousel with 3 verified screenshot refs registered in imageProxy.
+			mediaTab := act(t, h, nav, detail, storeTabAction, map[string]string{storeTabField: storeTabMedia})
+			checkPublicStoreView(t, mediaTab)
+			var foundCarousel bool
+			for _, sec := range mediaTab.Sections {
 				for _, item := range sec.Items {
 					if item.Type == wire.ComponentCarousel {
 						foundCarousel = true
@@ -899,39 +954,42 @@ func TestRichInPluginStorePageScreenshotsReviewsMarkdownRequirementsAndRegionalP
 							}
 						}
 					}
+				}
+			}
+			if !foundCarousel {
+				t.Fatal("rich Store media tab missing screenshot ComponentCarousel")
+			}
+
+			// Switch to About tab -> verify About markdown, features, and PC system requirements.
+			aboutTab := act(t, h, nav, mediaTab, storeTabAction, map[string]string{storeTabField: storeTabAbout})
+			checkPublicStoreView(t, aboutTab)
+			var foundMarkdown bool
+			for _, sec := range aboutTab.Sections {
+				for _, item := range sec.Items {
 					if item.Type == wire.ComponentMarkdown {
 						foundMarkdown = true
 					}
 				}
 			}
-			if !foundCarousel {
-				t.Fatal("rich Store page missing screenshot ComponentCarousel")
-			}
 			if !foundMarkdown {
-				t.Fatal("rich Store page missing About ComponentMarkdown")
+				t.Fatal("rich Store about tab missing About ComponentMarkdown")
 			}
-
-			rawDetail, _ := json.Marshal(detail)
-			contains(t, string(rawDetail),
-				"$11.99", "95%", "Overwhelmingly Positive", tc.wantRev,
-				tc.wantDeck, "2026-08-15",
-				"Clockwork Studio", "Horizon Games", "Action · RPG",
-				"Windows · macOS · Linux",
+			aboutRaw, _ := json.Marshal(aboutTab)
+			contains(t, string(aboutRaw),
 				tc.txt.storeUI.featSinglePlayer, tc.txt.storeUI.featOnlineCoop, tc.txt.storeUI.featControllerFull,
 				tc.txt.storeUI.featAchievements, tc.txt.storeUI.featCloud, tc.txt.storeUI.featWorkshop,
-				"English*, Simplified Chinese, Japanese", tc.wantDLC,
 				tc.txt.storeUI.pcReqMinimum, "Windows 10", "8 GB RAM",
 				tc.txt.storeUI.pcReqRecommended, "Windows 11", "16 GB RAM",
-				tc.txt.storeUI.showFullAbout, tc.txt.storeUI.compareRegionsBtn,
+				tc.txt.storeUI.showFullAbout,
 			)
 
 			// Expand full About markdown and toggle back.
-			expanded := act(t, h, nav, detail, storeAboutToggleAction, nil)
+			expanded := act(t, h, nav, aboutTab, storeAboutToggleAction, nil)
 			checkPublicStoreView(t, expanded)
 			expRaw, _ := json.Marshal(expanded)
 			contains(t, string(expRaw), tc.txt.storeUI.collapseAbout)
 
-			// Trigger on-demand regional price comparison table (CN / HK / JP / US).
+			// Trigger on-demand regional price comparison table (CN / HK / JP / US) -> switches cleanly to Overview.
 			withRegions := act(t, h, nav, expanded, storeRegionalPricesAction, nil)
 			checkPublicStoreView(t, withRegions)
 			assertNoPlayIconInView(t, "rich-store-regions-"+tc.locale, &withRegions)
@@ -946,6 +1004,9 @@ func TestRichInPluginStorePageScreenshotsReviewsMarkdownRequirementsAndRegionalP
 						if len(item.Columns) != 4 || len(item.Rows) != 4 {
 							t.Fatalf("unexpected regional price table: cols=%d rows=%d", len(item.Columns), len(item.Rows))
 						}
+						if item.Sortable {
+							t.Fatal("multi-currency regional table must not enable naive cross-currency client sorting")
+						}
 					}
 				}
 			}
@@ -953,7 +1014,7 @@ func TestRichInPluginStorePageScreenshotsReviewsMarkdownRequirementsAndRegionalP
 				t.Fatal("regional price comparison missing ComponentTable")
 			}
 			regRaw, _ := json.Marshal(withRegions)
-			contains(t, string(regRaw), "¥58.00", "HK$ 75.00", "¥ 1,200", "$11.99", "-41%", tc.txt.storeUI.hideRegionsBtn)
+			contains(t, string(regRaw), "¥58.00", "HK$ 75.00", "¥ 1,200", "$11.99", "-41%", tc.txt.storeUI.hideRegionsBtn, tc.txt.storeUI.regionalLocalCurrencyNote)
 
 			// Toggle regional prices off again cleanly.
 			hidden := act(t, h, nav, withRegions, storeRegionalPricesAction, nil)

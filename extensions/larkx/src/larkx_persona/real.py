@@ -896,16 +896,22 @@ class RealBackend:
         # Keep LarkAgentX's single-TEXT fast path when there are neither explicit mentions nor Markdown formatting,
         # the caller does not request an in-chat quoted reply (root set with reply_in_thread=False), and the message
         # is not opening a new topic in a topic-mode group (which requires PutMessageRequest.isThreadGroupTopic=True).
-        if plain_reply_to is None:
-            blocks, inner_text, has_rich, has_markdown = parse_markdown_rich_text(text, mentions)
-        else:
-            blocks, inner_text, has_rich, has_markdown = [("line", [("text", text)])], text, False, False
+        try:
+            if plain_reply_to is None:
+                blocks, inner_text, has_rich, has_markdown = parse_markdown_rich_text(text, mentions)
+            else:
+                blocks, inner_text, has_rich, has_markdown = [("line", [("text", text)])], text, False, False
+        except Exception as error:
+            raise SendPreparationError("message formatting failed") from error
         topic_chat = None
 
         def is_topic_chat():
             nonlocal topic_chat
             if topic_chat is None:
-                topic_chat = bool(self._client.is_thread_chat(chat))
+                try:
+                    topic_chat = bool(self._client.is_thread_chat(chat))
+                except Exception as error:
+                    raise SendPreparationError("chat lookup failed") from error
             return topic_chat
 
         if plain_reply_to is None and not has_rich and ((not root and not is_topic_chat()) or (root and reply_in_thread)):
@@ -951,7 +957,7 @@ class RealBackend:
                 out.append("len=%d" % len(raw))
             return " ".join(out)
 
-        def build_and_post(msg_type, use_blocks=None, use_inner=None):
+        def build_packet(msg_type, use_blocks, use_inner):
             req = L.messages.PutMessageRequest()
             req.type = msg_type
             req.chatId = str(chat)
@@ -975,8 +981,15 @@ class RealBackend:
                 tags = _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids)
             else:
                 tags = _populate_rich_text(req, use_blocks, use_inner, L, P, ids, as_post=False)
+            return builders.wrap_packet(5, req, generate_long_request_id()), tags
+
+        def build_and_post(msg_type, use_blocks, use_inner):
             try:
-                content = self._client._gateway_post(builders.wrap_packet(5, req, generate_long_request_id()))
+                packet, tags = build_packet(msg_type, use_blocks, use_inner)
+            except Exception as error:
+                raise SendPreparationError("message assembly failed") from error
+            try:
+                content = self._client._gateway_post(packet)
             except Exception as e:
                 resp = getattr(e, "response", None)
                 if resp is not None:
@@ -985,7 +998,7 @@ class RealBackend:
                     hint = decode_error_hint(raw)
                     # Only explicit 4xx gateway rejections prove nothing was delivered; 5xx errors may have
                     # already delivered the message and must never trigger fallback retries with new cids.
-                    rejected = 400 <= code < 500
+                    rejected = 400 <= code < 500 and code != 408
                     err_code, err_msg = _extract_rejected_error(raw, L, P) if rejected else (None, "")
                     return None, code, rejected, tags, hint, err_code, err_msg
                 raise
@@ -1409,6 +1422,10 @@ def _extract_rejected_error(raw, L, P, *, packet_payload=False):
     return None, ""
 
 
+class SendPreparationError(ValueError):
+    """Building the message failed before the gateway was called."""
+
+
 class SendRejectedError(RuntimeError):
     """Feishu explicitly rejected the send (HTTP 4xx, non-zero Packet.status, or negative message id); nothing went out."""
 
@@ -1453,11 +1470,24 @@ def _remind_state(value):
 def _chat_info(info):
     if not isinstance(info, dict):
         info = {}
-    return {
+    out = {
         "name": info.get("name") or "",
         "last_position": int(info.get("lastMessagePosition") or 0),
         "mute": mute_state(info),
     }
+    members = _member_count(info)
+    if members:
+        out["members"] = members
+    return out
+
+
+def _member_count(info):
+    """A chat's memberCount (its members, the user included, as Feishu counts them) from its chat info, 0 when the info
+    does not say: only a positive whole number (or its decimal string) counts, never a bool or anything else."""
+    value = info.get("memberCount") if isinstance(info, dict) else None
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value.strip())
+    return value if type(value) is int and value > 0 else 0
 
 
 def mute_state(info):

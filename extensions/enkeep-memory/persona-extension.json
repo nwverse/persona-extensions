@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.7.40",
+  "version": "0.7.43",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -464,6 +464,16 @@
           "off",
           "shadow",
           "on"
+        ]
+      },
+      "overview_principle_v2": {
+        "type": "string",
+        "title": "概览原则与硬规矩分轨影子评估",
+        "description": "off（默认）：周度与月度概览提示词、结构校验与产出与改动前逐字节一致。shadow：正式概览状态与会话收到的内容完全不变；仅在最小化副本上试跑分轨原则与契约提示词、三道防退化护栏、子情境门槛、7 项机械检查诊断计数与留出只读读数（留出不作为放行条件），将不含正文与原话的纯编号/计数/读数摘要追加到 overview-principle-v2-shadow.jsonl，并将含成员原话编号与反例原话编号的本机复核记录写入 overview-principle-v2-review.jsonl（仅本机、不发往平台或出口）。其他值（含 on）按配置错误处理，回退为 off 并记录报错。环境变量 ENKEEP_OVERVIEW_PRINCIPLE_V2=off|shadow 优先于本设置。 / Dual-lane overview principle and contract synthesis shadow switch: off (default, byte-identical baseline prompts, schemas, and outputs) | shadow (live overview state and delivered session content stay unchanged; runs transitional v2 prompts, three principle guards, sub-situation gate, seven deterministic diagnostic checks, and read-only holdout readings on a minimal scratch clone—holdout is observational only and not a release gate—appending content-free ID/count/reading summaries to overview-principle-v2-shadow.jsonl and local review items with member/counter quote IDs to overview-principle-v2-review.jsonl). Any other value (including on) is treated as a config error, falls back to off, and is reported. ENKEEP_OVERVIEW_PRINCIPLE_V2=off|shadow overrides this setting.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow"
         ]
       },
       "selfcard_atlas": {

@@ -684,8 +684,10 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 			t.Fatalf("locale %s overview missing recent gallery tile", locale)
 		}
 		detail := act(t, h, nav, overview, recentTileAction, nil)
-		if detail.Sections[0].Items[0].Type != wire.ComponentImage {
-			t.Fatalf("detail view did not open with hero image")
+		side := findSectionByKey(detail, "game-side-info")
+		if detail.Layout != wire.LayoutSplit || side == nil || side.Pane != wire.PaneSide ||
+			len(side.Items) == 0 || side.Items[0].Type != wire.ComponentImage {
+			t.Fatalf("detail view did not place compact cover image in split side pane: layout=%q side=%+v", detail.Layout, side)
 		}
 		for _, ref := range wire.ImageRefs(&detail) {
 			var img wire.UIImage
@@ -766,7 +768,7 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 	})
 	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans"}
 	degradedView := viewAnswer(t, hBroken, nav)
-	if len(degradedView.Sections) != 3 || degradedView.Tabs == nil {
+	if len(degradedView.Sections) < 4 || findSectionByKey(degradedView, "today-recent") == nil || degradedView.Tabs == nil {
 		t.Fatalf("CDN outage blocked or truncated page rendering: %d sections, tabs=%+v", len(degradedView.Sections), degradedView.Tabs)
 	}
 	var img wire.UIImage

@@ -111,6 +111,11 @@ func (a *app) storagePage(t *text, st pageState, notice string) *wire.View {
 	}
 
 	summary := wire.Section{
+		Key:    "storage-summary",
+		Title:  s.title,
+		Icon:   wire.NavIconSettings,
+		Span:   wire.SectionSpanFull,
+		Link:   &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
 		Footer: notice,
 		Items:  summaryItems,
 	}
@@ -130,6 +135,7 @@ func (a *app) storagePage(t *text, st pageState, notice string) *wire.View {
 		})
 	}
 	essentialSection := wire.Section{
+		Key:       "storage-essential",
 		Title:     s.essentialSection,
 		Icon:      wire.NavIconShield,
 		IconColor: "green",
@@ -152,6 +158,7 @@ func (a *app) storagePage(t *text, st pageState, notice string) *wire.View {
 		})
 	}
 	cacheSection := wire.Section{
+		Key:       "storage-cache",
 		Title:     s.cacheSection,
 		Icon:      wire.NavIconFolder,
 		IconColor: "blue",
@@ -161,6 +168,7 @@ func (a *app) storagePage(t *text, st pageState, notice string) *wire.View {
 
 	return &wire.View{
 		Title:    s.title,
+		Layout:   wire.LayoutColumns,
 		State:    ext.EncodeState(st),
 		Sections: []wire.Section{summary, essentialSection, cacheSection},
 	}

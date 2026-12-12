@@ -1,7 +1,10 @@
 package memsrc
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"testing"
@@ -741,8 +744,12 @@ func TestApplicabilityStandingRetainsPinnedAndConfirmedGuardrailWithoutMainProve
 	for _, c := range chosen {
 		gotIDs = append(gotIDs, c.ID)
 	}
+	// Under importance-first ordering: Pinned (class 6: synth-pinned-guardrail tier 2,
+	// synth-limited-guardrail tier 1) and ConfirmedGuardrail (class 4: lr-synth-guardrail tier 2)
+	// outrank ordinary Tier-3 principles (class 1), so principles yield first.
 	wantIDs := []string{
 		"synth-pinned-guardrail",
+		"synth-limited-guardrail",
 		"lr-synth-guardrail",
 		"synth-prin-00",
 		"synth-prin-01",
@@ -752,13 +759,15 @@ func TestApplicabilityStandingRetainsPinnedAndConfirmedGuardrailWithoutMainProve
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("chosen IDs = %v, want %v (stats=%+v, wireBytes=%d)", gotIDs, wantIDs, stats, StandingWireBytes(chosen))
 	}
-	wantStats := StandingYieldStats{
-		PrimarilyElsewhere: 1,
-		NoEvidenceHere:     0,
-		EvidenceHere:       2,
+	if stats.PrimarilyElsewhere != 0 || stats.NoEvidenceHere != 0 || stats.EvidenceHere != 2 || stats.HardYielded != 0 {
+		t.Fatalf("yield stats counts = %+v, want {PrimarilyElsewhere:0 NoEvidenceHere:0 EvidenceHere:2 HardYielded:0}", stats)
 	}
-	if stats != wantStats {
-		t.Fatalf("yield stats = %+v, want %+v", stats, wantStats)
+	if stats.UsedBytes != StandingWireBytes(chosen) {
+		t.Fatalf("yield stats UsedBytes = %d, want %d", stats.UsedBytes, StandingWireBytes(chosen))
+	}
+	wantYielded := []string{"synth-prin-04", "synth-prin-05"}
+	if !slices.Equal(stats.YieldedIDsByTier[YieldTierEvidenceHere], wantYielded) {
+		t.Fatalf("yielded evidence_here IDs = %v, want %v", stats.YieldedIDsByTier[YieldTierEvidenceHere], wantYielded)
 	}
 }
 
@@ -1018,4 +1027,675 @@ func mapKeysBool(m map[string]bool) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func TestApplicabilityTierUnstatedSingleGroupVsNilReading(t *testing.T) {
+	asOf := "2026-12-11"
+	mainNames := []string{"main"}
+
+	// Non-hard contract with a single unstated claim group (zero-group fallback
+	// representation without relying on any external fallback constant) falls into
+	// Tier 2 (no_evidence_here).
+	candA := Candidate{
+		ID:     "synth-unstated-grp",
+		Bucket: BucketContract,
+		Kind:   entry.KindRules,
+		Text:   "Keep hand-glazed pottery labels legible after kiln cooling",
+		Scope:  "global",
+		ApplicabilityReading: &settle.ClaimsReading{
+			ID: "synth-unstated-grp",
+			Groups: []settle.ClaimGroupReading{{
+				Group: entry.ClaimGroup{},
+				App: settle.Applicability{
+					Place: settle.PlaceApplicability{Value: settle.TriUnstated},
+				},
+			}},
+		},
+	}
+	tierA, subA, keyA := applicabilityEvictionTier(candA, asOf, mainNames)
+	if tierA != 2 || subA != 1 || keyA != YieldTierNoEvidenceHere {
+		t.Fatalf("unstated single-group contract = (%d, %d, %q), want (2, 1, %q)", tierA, subA, keyA, YieldTierNoEvidenceHere)
+	}
+
+	// Non-hard contract with nil ApplicabilityReading and global scope remains Tier 3 (evidence_here).
+	candB := Candidate{
+		ID:                   "synth-nil-global",
+		Bucket:               BucketContract,
+		Kind:                 entry.KindRules,
+		Text:                 "Store extra kiln cones in a dry tin box near the bench",
+		Scope:                "global",
+		ApplicabilityReading: nil,
+	}
+	tierB, subB, keyB := applicabilityEvictionTier(candB, asOf, mainNames)
+	if tierB != 3 || subB != 1 || keyB != YieldTierEvidenceHere {
+		t.Fatalf("nil-reading global contract = (%d, %d, %q), want (3, 1, %q)", tierB, subB, keyB, YieldTierEvidenceHere)
+	}
+
+	// Non-hard contract with nil ApplicabilityReading and subordinate project scope remains Tier 1.
+	candC := Candidate{
+		ID:                   "synth-nil-project",
+		Bucket:               BucketContract,
+		Kind:                 entry.KindRules,
+		Text:                 "Record orchard pruning cuts in the seasonal notebook",
+		Scope:                "project:project-orchard",
+		ApplicabilityReading: nil,
+	}
+	tierC, subC, keyC := applicabilityEvictionTier(candC, asOf, mainNames)
+	if tierC != 1 || subC != 0 || keyC != YieldTierPrimarilyElsewhere {
+		t.Fatalf("nil-reading project contract = (%d, %d, %q), want (1, 0, %q)", tierC, subC, keyC, YieldTierPrimarilyElsewhere)
+	}
+
+	// Evidence tier no longer artificially elevates pinned, guardrail, or basic-identity
+	// candidates to Tier 3 when their reading is unstated with no main-root provenance.
+	for _, tc := range []struct {
+		name string
+		cand Candidate
+	}{
+		{
+			name: "pinned",
+			cand: Candidate{ID: "synth-pin-t2", Bucket: BucketContract, Pinned: true, ApplicabilityReading: candA.ApplicabilityReading},
+		},
+		{
+			name: "confirmed_guardrail",
+			cand: Candidate{ID: "synth-gr-t2", Bucket: BucketGuardrail, UserOwned: true, GuardrailExempt: true, ApplicabilityReading: candA.ApplicabilityReading},
+		},
+		{
+			name: "basic_identity",
+			cand: Candidate{ID: "synth-id-t2", Bucket: BucketProfile, BasicIdentity: true, ApplicabilityReading: candA.ApplicabilityReading},
+		},
+	} {
+		tier, _, key := applicabilityEvictionTier(tc.cand, asOf, mainNames)
+		if tier != 2 || key != YieldTierNoEvidenceHere {
+			t.Errorf("%s unstated without main root = (tier=%d, key=%q), want (2, %q)", tc.name, tier, key, YieldTierNoEvidenceHere)
+		}
+	}
+}
+
+func TestApplicabilityPortraitTombstoneDoesNotBlockConfirmedHard(t *testing.T) {
+	asOf := "2026-12-11"
+	lrHard := Candidate{
+		ID:          "lr-hard",
+		Bucket:      BucketContract,
+		Kind:        entry.KindRules,
+		L1:          true,
+		FromLedger:  true,
+		Hard:        true,
+		Origin:      "seed_confirmed",
+		ConfirmedBy: "seed",
+		HardReason:  "seed_hard",
+		LedgerRef:   "lr-hard",
+		EvidenceIDs: []string{"ev-shared-1"},
+		CoveredIDs:  []string{"ev-shared-1"},
+		Score:       180,
+		Text:        "[硬] Verify stoneware kiln vent latches before every evening firing",
+	}
+	ptOther := Candidate{
+		ID:          "pt-shared-1",
+		Bucket:      BucketProfile,
+		Kind:        entry.KindUnderstanding,
+		L1:          true,
+		EvidenceIDs: []string{"ev-shared-1"},
+		CoveredIDs:  []string{"ev-shared-1"},
+		Score:       120,
+		Text:        "[画] Prefers stoneware mugs with iron speckled glazes",
+	}
+
+	portraitTS := entry.LineageTombstone{
+		LedgerRef:       "lr-hard",
+		EvidenceIDs:     []string{"ev-shared-1"},
+		TextFingerprint: lrHard.Text,
+		MarkedBy:        "portrait_reject",
+		MarkedAt:        "2026-12-10",
+		Reason:          "portrait claim rejected",
+	}
+
+	chosen, traces := ResidentWithinWithOptions([]Candidate{lrHard, ptOther}, ApplicabilityMaxResidentBytes, 100, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+		Tombstones:      []entry.LineageTombstone{portraitTS},
+	})
+	chosenSet := map[string]bool{}
+	for _, c := range chosen {
+		chosenSet[c.ID] = true
+	}
+	if !chosenSet["lr-hard"] {
+		t.Fatalf("portrait tombstone sharing EvidenceIDs must not block confirmed-hard lr-hard; chosen=%v", mapKeysBool(chosenSet))
+	}
+	if chosenSet["pt-shared-1"] {
+		t.Fatal("non-hard portrait candidate sharing tombstoned EvidenceIDs should be blocked")
+	}
+	traceByID := map[string]entry.ExitTraceItem{}
+	for _, tr := range traces {
+		traceByID[tr.ID] = tr
+	}
+	if tr := traceByID["pt-shared-1"]; tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != entry.ExitReasonDemotedByCounter {
+		t.Fatalf("pt-shared-1 trace = %+v, want excluded/demoted_by_counter", tr)
+	}
+
+	// Explicit ledger_retire tombstone targeting lr-hard DOES exclude it cleanly without emitting an absence alert.
+	var logBuf bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&logBuf)
+	log.SetFlags(0)
+	defer func() {
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	}()
+
+	retireTS := entry.LineageTombstone{
+		LedgerRef: "lr-hard",
+		MarkedBy:  "ledger_retire",
+		MarkedAt:  "2026-12-10",
+		Reason:    "explicit rule retirement",
+	}
+	chosenRet, tracesRet := ResidentWithinWithOptions([]Candidate{lrHard}, ApplicabilityMaxResidentBytes, 100, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+		Tombstones:      []entry.LineageTombstone{retireTS},
+	})
+	if len(chosenRet) != 0 {
+		t.Fatalf("explicit ledger_retire tombstone should exclude lr-hard, got %+v", chosenRet)
+	}
+	if len(tracesRet) != 1 || tracesRet[0].ExcludeReason != entry.ExitReasonLedgerTombstoned {
+		t.Fatalf("retired lr-hard trace = %+v, want ledger_tombstoned", tracesRet)
+	}
+	if strings.TrimSpace(logBuf.String()) != "" {
+		t.Fatalf("whitelisted ledger_retire exclusion must not emit hard_absent_alert: %q", logBuf.String())
+	}
+}
+
+func TestApplicabilityImportanceFirst32KOverflowAndYieldStatsClone(t *testing.T) {
+	asOf := "2026-12-11"
+	tier3Reading := func(id string) *settle.ClaimsReading {
+		return &settle.ClaimsReading{
+			ID: id,
+			Groups: []settle.ClaimGroupReading{{
+				Group: entry.ClaimGroup{},
+				App:   settle.Applicability{Place: settle.PlaceApplicability{Value: settle.TriUnlimited}},
+			}},
+		}
+	}
+	tier2Reading := func(id string) *settle.ClaimsReading {
+		return &settle.ClaimsReading{
+			ID: id,
+			Groups: []settle.ClaimGroupReading{{
+				Group: entry.ClaimGroup{},
+				App:   settle.Applicability{Place: settle.PlaceApplicability{Value: settle.TriUnstated}},
+			}},
+		}
+	}
+
+	var cands []Candidate
+	var confirmedHardIDs, confirmedGuardIDs, unconfirmedGuardIDs, seedContractIDs []string
+
+	// 5 confirmed-hard ledger rules (Step 0, never enter tail yield).
+	for i := 0; i < 5; i++ {
+		id := fmt.Sprintf("lr-ch-%02d", i)
+		confirmedHardIDs = append(confirmedHardIDs, id)
+		cands = append(cands, Candidate{
+			ID:                   id,
+			Bucket:               BucketContract,
+			Kind:                 entry.KindRules,
+			L1:                   true,
+			FromLedger:           true,
+			Hard:                 true,
+			Origin:               "user_authored",
+			ConfirmedBy:          "user",
+			HardReason:           "user_confirmed",
+			UserOwned:            true,
+			Score:                180 - i,
+			Days:                 3,
+			Last:                 "2026-12-10",
+			Text:                 fmt.Sprintf("[硬] Confirmed kiln safety check %02d before firing ceramic test tiles", i),
+			ApplicabilityReading: tier2Reading(id),
+		})
+	}
+
+	// 6 confirmed guardrails (4 Tier-2, 2 Tier-3) -> importance class 4.
+	for i := 0; i < 6; i++ {
+		id := fmt.Sprintf("gr-conf-%02d", i)
+		confirmedGuardIDs = append(confirmedGuardIDs, id)
+		rd := tier2Reading(id)
+		if i >= 4 {
+			rd = tier3Reading(id)
+		}
+		c := Candidate{
+			ID:                   id,
+			Bucket:               BucketGuardrail,
+			Kind:                 entry.KindRules,
+			L1:                   true,
+			Score:                140 - i,
+			Days:                 2,
+			Last:                 "2026-12-10",
+			Text:                 fmt.Sprintf("[界] Confirmed botanical labeling guardrail %02d against specimen mix-ups", i),
+			ApplicabilityReading: rd,
+		}
+		switch i % 3 {
+		case 0:
+			c.UserOwned = true
+		case 1:
+			c.SeedConfirmed = true
+		case 2:
+			c.GuardrailExempt = true
+		}
+		if got := standingImportanceClass(c); got != 4 {
+			t.Fatalf("confirmed guardrail %s importance class = %d, want 4", id, got)
+		}
+		cands = append(cands, c)
+	}
+
+	// 2 unconfirmed proposal guardrails -> importance class 1 (must NOT enter class 4).
+	for i := 0; i < 2; i++ {
+		id := fmt.Sprintf("gr-unconf-%02d", i)
+		unconfirmedGuardIDs = append(unconfirmedGuardIDs, id)
+		c := Candidate{
+			ID:                   id,
+			Bucket:               BucketGuardrail,
+			Kind:                 entry.KindRules,
+			L1:                   true,
+			UserOwned:            false,
+			SeedConfirmed:        false,
+			GuardrailExempt:      false,
+			Score:                10,
+			Days:                 1,
+			Last:                 "2026-12-01",
+			Text:                 fmt.Sprintf("[界] Unconfirmed proposal guardrail %02d awaiting user review", i),
+			ApplicabilityReading: tier2Reading(id),
+		}
+		if got := standingImportanceClass(c); got != 1 {
+			t.Fatalf("unconfirmed proposal guardrail %s importance class = %d, want 1", id, got)
+		}
+		cands = append(cands, c)
+	}
+
+	// 12 Tier-2 seed-confirmed non-hard contracts -> importance class 3.
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("ct-seed-%02d", i)
+		seedContractIDs = append(seedContractIDs, id)
+		c := Candidate{
+			ID:                   id,
+			Bucket:               BucketContract,
+			Kind:                 entry.KindRules,
+			L1:                   true,
+			SeedConfirmed:        true,
+			Hard:                 false,
+			Score:                130 - i,
+			Days:                 2,
+			Last:                 "2026-12-09",
+			Text:                 fmt.Sprintf("Seed-confirmed studio workflow contract %02d for seasonal pigment cataloging", i),
+			ApplicabilityReading: tier2Reading(id),
+		}
+		if got := standingImportanceClass(c); got != 3 {
+			t.Fatalf("seed-confirmed contract %s importance class = %d, want 3", id, got)
+		}
+		cands = append(cands, c)
+	}
+
+	// 600 Tier-3 ordinary principles -> importance class 1 (~100 B each -> ~60 KB >> 32768 B).
+	for i := 0; i < 600; i++ {
+		id := fmt.Sprintf("pr-ord-%03d", i)
+		cands = append(cands, Candidate{
+			ID:                   id,
+			Bucket:               BucketPrinciple,
+			Kind:                 entry.KindUnderstanding,
+			L1:                   true,
+			Score:                100 - (i % 50),
+			Days:                 2,
+			Last:                 "2026-12-08",
+			Text:                 fmt.Sprintf("[原] Ordinary terrace pottery principle %03d about balancing glaze thickness and clay shrinkage", i),
+			ApplicabilityReading: tier3Reading(id),
+		})
+	}
+
+	var stats StandingYieldStats
+	chosen, _ := ResidentWithinWithOptions(cands, ApplicabilityMaxResidentBytes, 1000, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+		YieldStats:      &stats,
+	})
+
+	used := StandingWireBytes(chosen)
+	if used > ApplicabilityMaxResidentBytes {
+		t.Fatalf("standing wire bytes = %d, want <= %d", used, ApplicabilityMaxResidentBytes)
+	}
+	if stats.UsedBytes != used {
+		t.Fatalf("stats.UsedBytes = %d, want %d", stats.UsedBytes, used)
+	}
+	if stats.HardYielded != 0 {
+		t.Fatalf("stats.HardYielded = %d, want 0", stats.HardYielded)
+	}
+	if stats.Total() == 0 {
+		t.Fatal("expected 600-principle overflow fixture to yield tail entries")
+	}
+
+	posByID := make(map[string]int, len(chosen))
+	for i, c := range chosen {
+		posByID[c.ID] = i
+	}
+	// 1. All 5 confirmed-hard rules survive 100% at the very front (Step 0).
+	for _, id := range confirmedHardIDs {
+		pos, ok := posByID[id]
+		if !ok {
+			t.Fatalf("confirmed-hard rule %s was not retained", id)
+		}
+		if pos >= len(confirmedHardIDs) {
+			t.Fatalf("confirmed-hard rule %s at position %d, want < %d (Step 0 head)", id, pos, len(confirmedHardIDs))
+		}
+	}
+	// 2. Find first ordinary principle position; every confirmed guardrail and seed-confirmed
+	//    contract must survive 100% and precede every ordinary principle.
+	firstPrinciplePos := len(chosen)
+	for i, c := range chosen {
+		if strings.HasPrefix(c.ID, "pr-ord-") {
+			firstPrinciplePos = i
+			break
+		}
+	}
+	for _, id := range confirmedGuardIDs {
+		pos, ok := posByID[id]
+		if !ok || pos >= firstPrinciplePos {
+			t.Fatalf("confirmed guardrail %s ok=%v pos=%d, want retained ahead of first principle pos=%d", id, ok, pos, firstPrinciplePos)
+		}
+	}
+	for _, id := range seedContractIDs {
+		pos, ok := posByID[id]
+		if !ok || pos >= firstPrinciplePos {
+			t.Fatalf("seed-confirmed contract %s ok=%v pos=%d, want retained ahead of first principle pos=%d", id, ok, pos, firstPrinciplePos)
+		}
+	}
+	// 3. The 2 unconfirmed Tier-2 proposal guardrails (class 1, tier 2) yield ahead of Tier-3 principles (class 1, tier 3).
+	for _, id := range unconfirmedGuardIDs {
+		if _, ok := posByID[id]; ok {
+			t.Fatalf("unconfirmed Tier-2 proposal guardrail %s should have yielded under class 1 before Tier-3 principles", id)
+		}
+	}
+	if !slices.Equal(stats.YieldedIDsByTier[YieldTierNoEvidenceHere], unconfirmedGuardIDs) {
+		t.Fatalf("yielded no_evidence_here IDs = %v, want %v", stats.YieldedIDsByTier[YieldTierNoEvidenceHere], unconfirmedGuardIDs)
+	}
+	if len(stats.YieldedIDsByTier[YieldTierEvidenceHere]) != stats.EvidenceHere || stats.EvidenceHere == 0 {
+		t.Fatalf("yielded evidence_here IDs len=%d vs count=%d", len(stats.YieldedIDsByTier[YieldTierEvidenceHere]), stats.EvidenceHere)
+	}
+	if !slices.IsSorted(stats.YieldedIDsByTier[YieldTierEvidenceHere]) {
+		t.Fatalf("YieldedIDsByTier[evidence_here] is not sorted: %v", stats.YieldedIDsByTier[YieldTierEvidenceHere])
+	}
+
+	// 4. Verify Clone() deep-copies YieldedIDsByTier so mutating the clone never mutates the original.
+	cloned := stats.Clone()
+	origFirst := stats.YieldedIDsByTier[YieldTierEvidenceHere][0]
+	cloned.YieldedIDsByTier[YieldTierEvidenceHere][0] = "mutated-id"
+	cloned.YieldedIDsByTier["synthetic_extra"] = []string{"x"}
+	if stats.YieldedIDsByTier[YieldTierEvidenceHere][0] != origFirst {
+		t.Fatalf("Clone() aliased slice backing array: got %q, want %q", stats.YieldedIDsByTier[YieldTierEvidenceHere][0], origFirst)
+	}
+	if _, leaked := stats.YieldedIDsByTier["synthetic_extra"]; leaked {
+		t.Fatal("Clone() aliased YieldedIDsByTier map")
+	}
+}
+
+func TestApplicabilityConfirmedHardLimitedKeptExplicitExcludedAndBudgetOverflowAlert(t *testing.T) {
+	asOf := "2026-12-11"
+
+	// Part 1: Confirmed-hard rule inferred as WireModeLimited(project:project-foo) stays in
+	// the main standing set with its reading preserved, while explicit excluded_everywhere
+	// excludes even a confirmed-hard rule without emitting an absence alert.
+	limitedReading := &settle.ClaimsReading{
+		ID: "lr-1",
+		Groups: []settle.ClaimGroupReading{{
+			Group: entry.ClaimGroup{},
+			App: settle.Applicability{
+				Place: settle.PlaceApplicability{
+					Value:     settle.TriLimited,
+					LimitedTo: []settle.Place{{System: settle.SystemPersona, Project: "project-foo"}},
+				},
+			},
+		}},
+	}
+	excludedEverywhereReading := &settle.ClaimsReading{
+		ID: "lr-excl-all",
+		Groups: []settle.ClaimGroupReading{{
+			Group: entry.ClaimGroup{},
+			App: settle.Applicability{
+				Place: settle.PlaceApplicability{
+					Value:      settle.TriUnstated,
+					ExcludeAll: true,
+				},
+			},
+		}},
+	}
+
+	lrLimited := Candidate{
+		ID:                   "lr-1",
+		Bucket:               BucketContract,
+		Kind:                 entry.KindRules,
+		L1:                   true,
+		FromLedger:           true,
+		Hard:                 true,
+		Origin:               "user_authored",
+		ConfirmedBy:          "user",
+		HardReason:           "user_confirmed",
+		UserOwned:            true,
+		Score:                180,
+		Text:                 "[硬] Check kiln damper seal before starting reduction atmosphere",
+		ApplicabilityReading: limitedReading,
+	}
+	lrExclAll := Candidate{
+		ID:                   "lr-excl-all",
+		Bucket:               BucketContract,
+		Kind:                 entry.KindRules,
+		L1:                   true,
+		FromLedger:           true,
+		Hard:                 true,
+		Origin:               "user_authored",
+		ConfirmedBy:          "user",
+		HardReason:           "user_confirmed",
+		UserOwned:            true,
+		Score:                175,
+		Text:                 "[硬] Explicitly excluded everywhere synthetic rule",
+		ApplicabilityReading: excludedEverywhereReading,
+	}
+
+	var logBuf bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&logBuf)
+	log.SetFlags(0)
+	defer func() {
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	}()
+
+	chosen, traces := ResidentWithinWithOptions([]Candidate{lrLimited, lrExclAll}, ApplicabilityMaxResidentBytes, 100, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	if len(chosen) != 1 || chosen[0].ID != "lr-1" {
+		t.Fatalf("chosen = %+v, want only lr-1", chosen)
+	}
+	if chosen[0].ApplicabilityReading == nil || len(chosen[0].ApplicabilityReading.Groups) != 1 {
+		t.Fatalf("lr-1 lost its ApplicabilityReading annotation: %+v", chosen[0].ApplicabilityReading)
+	}
+	traceByID := map[string]entry.ExitTraceItem{}
+	for _, tr := range traces {
+		traceByID[tr.ID] = tr
+	}
+	if tr := traceByID["lr-excl-all"]; tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != entry.ExitReasonApplicabilityNoSend {
+		t.Fatalf("lr-excl-all trace = %+v, want excluded/applicability_no_send", tr)
+	}
+	if strings.TrimSpace(logBuf.String()) != "" {
+		t.Fatalf("explicit excluded_everywhere must not trigger hard_absent_alert: %q", logBuf.String())
+	}
+
+	// Part 2: Total budget smaller than the sum of 3 confirmed-hard rules packs strictly in
+	// sortContracts order and emits a text-free hard_absent_alert for any rule that cannot fit.
+	logBuf.Reset()
+	secretBody := "SYNTHETIC_SECRET_BODY_MUST_NOT_LEAK_TO_AUDIT_LOG"
+	c1 := Candidate{
+		ID: "lr-fit-1", Bucket: BucketContract, Kind: entry.KindRules, L1: true, FromLedger: true,
+		Hard: true, Origin: "user_authored", ConfirmedBy: "user", HardReason: "user_confirmed",
+		Score: 200, Text: "[硬] " + strings.Repeat("A", 310),
+	}
+	c2 := Candidate{
+		ID: "lr-fit-2", Bucket: BucketContract, Kind: entry.KindRules, L1: true, FromLedger: true,
+		Hard: true, Origin: "seed_confirmed", ConfirmedBy: "seed", HardReason: "seed_hard",
+		Score: 180, Text: "[硬] " + strings.Repeat("B", 310),
+	}
+	c3 := Candidate{
+		ID: "lr-overflow-3", Bucket: BucketContract, Kind: entry.KindRules, L1: true, FromLedger: true,
+		Hard: true, Origin: "seed_confirmed", ConfirmedBy: "seed", HardReason: "seed_hard",
+		Score: 120, Text: "[硬] " + secretBody + " " + strings.Repeat("C", 280),
+	}
+
+	var stats StandingYieldStats
+	// MinResidentBytes (800 B) fits c1 (~319 B) + c2 (~319 B) = 638 B, forcing c3 out.
+	chosenSmall, _ := ResidentWithinWithOptions([]Candidate{c3, c1, c2}, MinResidentBytes, 10, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+		YieldStats:      &stats,
+	})
+	if len(chosenSmall) != 2 || chosenSmall[0].ID != "lr-fit-1" || chosenSmall[1].ID != "lr-fit-2" {
+		t.Fatalf("small-budget chosen = %+v, want [lr-fit-1, lr-fit-2] in sortContracts order", chosenSmall)
+	}
+	if stats.HardYielded != 1 {
+		t.Fatalf("stats.HardYielded = %d, want 1", stats.HardYielded)
+	}
+	rawLog := strings.TrimSpace(logBuf.String())
+	if rawLog == "" {
+		t.Fatal("expected text-free hard_absent_alert for lr-overflow-3")
+	}
+	if strings.Contains(rawLog, secretBody) {
+		t.Fatalf("hard_absent_alert leaked rule text: %q", rawLog)
+	}
+	lines := strings.Split(rawLog, "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], entry.HardAuditLogPrefix) {
+		t.Fatalf("unexpected audit log output: %q", rawLog)
+	}
+	var ev entry.HardAuditEvent
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(lines[0], entry.HardAuditLogPrefix)), &ev); err != nil {
+		t.Fatalf("invalid audit JSON %q: %v", lines[0], err)
+	}
+	if ev.Layer != "memsrc" || ev.ID != "lr-overflow-3" || ev.Op != "hard_absent_alert" || !ev.HardBefore || !ev.HardAfter || ev.Reason != entry.ExitReasonBudgetFull {
+		t.Fatalf("unexpected hard_absent_alert event: %+v", ev)
+	}
+
+	// Part 3: A confirmed-hard rule excluded by isForeignSystemOnlyReading must still emit
+	// a text-free hard_absent_alert rather than being silently swallowed by sensitive_scene_gated.
+	logBuf.Reset()
+	foreignSecret := "SYNTHETIC_FOREIGN_HARD_BODY_MUST_NOT_LEAK"
+	foreignOnlyReading := &settle.ClaimsReading{
+		ID: "lr-foreign-only",
+		Groups: []settle.ClaimGroupReading{{
+			Group: entry.ClaimGroup{},
+			App: settle.Applicability{
+				Place: settle.PlaceApplicability{
+					Value:     settle.TriLimited,
+					LimitedTo: []settle.Place{{System: "external_system", Project: "studio-ext"}},
+				},
+			},
+		}},
+	}
+	lrForeign := Candidate{
+		ID:                   "lr-foreign-only",
+		Bucket:               BucketContract,
+		Kind:                 entry.KindRules,
+		L1:                   true,
+		FromLedger:           true,
+		Hard:                 true,
+		Origin:               "user_authored",
+		ConfirmedBy:          "user",
+		HardReason:           "user_confirmed",
+		UserOwned:            true,
+		Score:                190,
+		Text:                 "[硬] " + foreignSecret + " keep kiln damper records",
+		ApplicabilityReading: foreignOnlyReading,
+	}
+	chosenForeign, _ := ResidentWithinWithOptions([]Candidate{lrForeign}, ApplicabilityMaxResidentBytes, 100, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	if len(chosenForeign) != 0 {
+		t.Fatalf("foreign-only confirmed-hard rule should be excluded from standing, got %+v", chosenForeign)
+	}
+	rawForeignLog := strings.TrimSpace(logBuf.String())
+	if rawForeignLog == "" {
+		t.Fatal("expected text-free hard_absent_alert for foreign-system-only confirmed-hard rule")
+	}
+	if strings.Contains(rawForeignLog, foreignSecret) {
+		t.Fatalf("foreign-only hard_absent_alert leaked rule text: %q", rawForeignLog)
+	}
+	foreignLines := strings.Split(rawForeignLog, "\n")
+	if len(foreignLines) != 1 || !strings.HasPrefix(foreignLines[0], entry.HardAuditLogPrefix) {
+		t.Fatalf("unexpected foreign-only audit log output: %q", rawForeignLog)
+	}
+	var foreignEv entry.HardAuditEvent
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(foreignLines[0], entry.HardAuditLogPrefix)), &foreignEv); err != nil {
+		t.Fatalf("invalid foreign-only audit JSON %q: %v", foreignLines[0], err)
+	}
+	if foreignEv.Layer != "memsrc" || foreignEv.ID != "lr-foreign-only" || foreignEv.Op != "hard_absent_alert" || !foreignEv.HardBefore || !foreignEv.HardAfter || foreignEv.Reason != "foreign_system_only" {
+		t.Fatalf("unexpected foreign-only hard_absent_alert event: %+v", foreignEv)
+	}
+}
+
+func TestApplicabilitySuppressGuardrailsByConfirmedHard(t *testing.T) {
+	asOf := "2026-12-11"
+	lrHard := Candidate{
+		ID:          "lr-1",
+		Bucket:      BucketContract,
+		Kind:        entry.KindRules,
+		L1:          true,
+		FromLedger:  true,
+		Hard:        true,
+		Origin:      "user_authored",
+		ConfirmedBy: "user",
+		HardReason:  "user_confirmed",
+		LedgerRef:   "lr-1",
+		EvidenceIDs: []string{"ev-g-1"},
+		CoveredIDs:  []string{"ev-g-1"},
+		Score:       180,
+		Text:        "[硬] Never glaze stoneware rims before bisque inspection",
+	}
+	ptDup := Candidate{
+		ID:              "pt-1",
+		Bucket:          BucketGuardrail,
+		Kind:            entry.KindRules,
+		L1:              true,
+		FromLedger:      false,
+		GuardrailExempt: true,
+		LedgerRef:       "lr-1",
+		EvidenceIDs:     []string{"ev-g-1"},
+		CoveredIDs:      []string{"ev-g-1"},
+		Score:           140,
+		Text:            "[界] Avoid glazing rims before bisque check",
+	}
+	ptDistinct := Candidate{
+		ID:              "pt-keep",
+		Bucket:          BucketGuardrail,
+		Kind:            entry.KindRules,
+		L1:              true,
+		FromLedger:      false,
+		GuardrailExempt: true,
+		EvidenceIDs:     []string{"ev-g-2"},
+		Score:           135,
+		Text:            "[界] Do not mistake sample clay tiles for archival pieces",
+	}
+
+	chosen, traces := ResidentWithinWithOptions([]Candidate{lrHard, ptDup, ptDistinct}, ApplicabilityMaxResidentBytes, 100, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	chosenSet := map[string]bool{}
+	for _, c := range chosen {
+		chosenSet[c.ID] = true
+	}
+	if !chosenSet["lr-1"] || !chosenSet["pt-keep"] {
+		t.Fatalf("expected lr-1 and pt-keep to remain standing; got %v", mapKeysBool(chosenSet))
+	}
+	if chosenSet["pt-1"] {
+		t.Fatal("non-ledger guardrail pt-1 sharing identity with confirmed-hard lr-1 must be suppressed")
+	}
+	traceByID := map[string]entry.ExitTraceItem{}
+	for _, tr := range traces {
+		traceByID[tr.ID] = tr
+	}
+	if tr := traceByID["pt-1"]; tr.Disposition != entry.ExitDispCoveredByStanding || tr.ExcludeReason != entry.ExitReasonSupersededByHard || tr.CoveredBy != "lr-1" {
+		t.Fatalf("suppressed guardrail pt-1 trace = %+v, want covered_by_standing/superseded_by_hard/lr-1", tr)
+	}
 }

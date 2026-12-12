@@ -413,6 +413,7 @@ type ResidentLedgerItem struct {
 	Poles           []LedgerPole `json:"poles,omitempty"`            // raw two-pole branches when carried for unified exit formatting
 	Status          string       `json:"status"`                     // proposed | active | hard | demoted | retired
 	Origin          string       `json:"origin,omitempty"`           // extracted | seed_confirmed | user_authored | corroborated_clue
+	ConfirmedBy     string       `json:"confirmed_by,omitempty"`     // user | seed | evidence_auto; declared for downstream projection
 	HardReason      string       `json:"hard_reason,omitempty"`      // user_confirmed | violation_promoted | seed_hard
 	GuardrailExempt bool         `json:"guardrail_exempt,omitempty"` // true only for pure interaction guardrails
 	EvidenceCount   int          `json:"evidence_count,omitempty"`   // total supporting evidence count
@@ -435,6 +436,8 @@ type ResidentLedgerItem struct {
 	SupersedesRuleID     string  `json:"supersedes_rule_id,omitempty"`    // conflict-winner chain
 	DemotedByConflict    bool    `json:"demoted_by_conflict,omitempty"`   // loser in conflict resolution
 	MemoryClassV06       string  `json:"memory_class_v06,omitempty"`      // universal_contract | workflow_policy | env_procedure | ephemeral
+
+	StandingDisqualifiedReason string `json:"standing_disqualified_reason,omitempty"` // ExitReason* when StandingDisqualified; declared for a follow-up projection change
 }
 
 // EffectiveText returns the curated compact wording when present, falling back to full Text.
@@ -574,6 +577,15 @@ const (
 	ExitReasonPlaceCorrected       = "place_corrected"
 	ExitReasonActorMismatch        = "actor_mismatch"
 	ExitReasonActorCorrected       = "actor_corrected"
+)
+
+// Additional exit reasons shared by later policy and trace consumers.
+const (
+	ExitReasonSupersededByAuthority = "superseded_by_authority"
+	ExitReasonLedgerTombstoned      = "ledger_tombstoned"
+	ExitReasonAutoHardSafetyBlocked = "auto_hard_safety_blocked"
+	ExitReasonAutoHardNoUserQuote   = "auto_hard_no_user_quote"
+	ExitReasonNoGroupUserRejected   = "no_group_user_rejected"
 )
 
 // ExitTraceItem records the deterministic exit-routing decision for an important entry, ledger rule,

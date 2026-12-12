@@ -118,7 +118,7 @@ func (r *Runner) monthlyScoped(ctx context.Context, st *store.State, s *State, m
 		}
 		if p.Gate == "" {
 			check = append(check, p.ID)
-		} else if p.Used() {
+		} else if p.Used() && p.HardSource == HardSourceNone {
 			// Stock leaving use keeps its lifecycle in Withdrawn, as the refresh
 			// does, so it stays stock and the legacy gate can restore it.
 			p.Withdrawn, p.Lifecycle, p.Reason = p.Lifecycle, Candidate, "no longer through the gate: "+p.Gate

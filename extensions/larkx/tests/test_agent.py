@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
@@ -20,11 +21,11 @@ from larkx_persona import main  # noqa: E402
 from larkx_persona.command_routes import normalize_command_threads  # noqa: E402
 from larkx_persona.connector import (  # noqa: E402
     AGENT_EMPTY, AGENT_PREFIX, AGENT_PREFIX_LEAST, AGENT_PREFIX_MOST, AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST,
-    Connector, agent_request, normalize_agent_prefix,
+    MEMBERS_CACHE_SECONDS, Connector, agent_request, normalize_agent_prefix,
 )
 from larkx_persona.fixture import FixtureBackend  # noqa: E402
 from larkx_persona.main import Plugin  # noqa: E402
-from larkx_persona.real import SendRejectedError, normalize, own_chat_ok  # noqa: E402
+from larkx_persona.real import SendPreparationError, SendRejectedError, normalize, own_chat_ok  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
@@ -556,16 +557,51 @@ class AgentTest(unittest.TestCase):
             self.assertEqual(e.exception.code, "cannot_send")
         self.assertEqual(self.backend.sent, [])
 
-    def test_an_unknown_result_is_never_sent_again(self):
+    def test_channel_answer_does_not_repeat_after_disconnect(self):
         self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 发"))
         self.handed()
-        self.backend.send_error = OSError("cut off")
-        with self.assertRaises(RpcError):
-            self.c.channel_send({"ref": "r1", "text": "x", "kind": "answer", "reply_to": "m1"})
-        self.backend.send_error = None
-        with self.assertRaises(RpcError):
-            self.c.channel_send({"ref": "r1", "text": "x", "kind": "answer", "reply_to": "m1"})
+        params = {"ref": "r1", "text": "x", "kind": "answer", "reply_to": "m1"}
+        with mock.patch.object(self.backend, "send", side_effect=OSError("cut off")) as send:
+            for _ in range(4):
+                with self.assertRaises(RpcError) as error:
+                    self.c.channel_send(params)
+                self.assertIn("不要重发", error.exception.message)
+            send.assert_called_once()
+        self.assertTrue(self.c.store.claimed("channel:r1"))
+
+    def test_channel_answer_retries_after_preparation_failure(self):
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent test"))
+        self.handed()
+        params = {"ref": "r1", "text": "x", "kind": "answer", "reply_to": "m1"}
+        with mock.patch.object(self.c, "_context_mentions", side_effect=TimeoutError("lookup")):
+            with self.assertRaises(RpcError) as error:
+                self.c.channel_send(params)
+            self.assertEqual(error.exception.code, "cannot_send")
+        self.assertFalse(self.c.store.claimed("channel:r1"))
         self.assertEqual(self.backend.sent, [])
+        self.assertEqual(self.c.channel_send(params), {"message_id": "m_new"})
+        self.c.store.release_send("channel:r1")
+        self.assertEqual(self.c.channel_send(params), {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent), 1)
+
+    def test_channel_answer_does_not_release_another_senders_claim(self):
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent test"))
+        self.handed()
+        key = "channel:r1"
+        store = self.c.store
+        self.assertTrue(store.claim_send(key, account=ME, owner="first")[0])
+        store.release_send(key, owner="first")
+        self.assertTrue(store.claim_send(key, account=ME, owner="next")[0])
+        store.release_send(key)
+        store.release_send(key, owner="first")
+        store.finish_send(key, "stale", owner="first")
+        with self.assertRaises(RpcError):
+            self.c.channel_send({"ref": "r1", "text": "x", "kind": "answer", "reply_to": "m1"})
+        self.assertTrue(store.claimed(key))
+        self.assertEqual(self.backend.sent, [])
+        store.finish_send(key, "confirmed", owner="next")
+        store.release_send(key, owner="next")
+        self.assertEqual(store.claim_send(key, account=ME, owner="later"), (False, "confirmed"))
 
     def test_channel_send_explicit_rejection_releases_ref_and_reports_cannot_send(self):
         self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 发"))
@@ -982,6 +1018,83 @@ class AgentTopicTest(unittest.TestCase):
         self.assertIs(manifest["contributes"]["channel"][0]["capabilities"]["threads"], True)
 
 
+class AgentChatMembersTest(unittest.TestCase):
+    """A request carries chat_members, how many members its chat has with the user included: the hub tells a small
+    group from a large one by it. A direct chat is two people without a lookup; a group's or topic group's count is
+    its chat info's, looked up once per chat and kept for a while; anything not known is left out, never guessed."""
+    handed = AgentTest.handed
+
+    def setUp(self):
+        AgentTest.setUp(self)
+        # The sign-in's catch-up reads chat infos too: let it finish so it cannot count as a member lookup below.
+        self.assertTrue(self.backend.linked_done.wait(5))
+        self.c._catch_queue.join()
+
+    def ask(self, mid, chat, position, kind="group", **kwargs):
+        self.hub.got.clear()
+        self.c._on_live(message(mid, chat, position, kind=kind, sender=ME, text="/agent 看看", **kwargs))
+        return self.handed()["message"]
+
+    def lookups(self, chat):
+        return self.backend.chat_info_calls.count(chat)
+
+    def test_a_group_with_a_known_count_sends_it(self):
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "members": 6}
+        got = self.ask("m1", "g1", 1)
+        self.assertEqual((got["chat_id"], got["chat_kind"], got["chat_members"]), ("g1", "group", 6))
+
+    def test_a_topic_sends_its_group_s_count(self):
+        self.backend.chats["t1"] = {"name": "话题群", "last_position": 0, "members": 12}
+        got = self.ask("m2", "t1", 2, root="m1", in_topic=True)
+        self.assertEqual((got["chat_kind"], got["topic_id"], got["chat_members"]), ("topic", "m1", 12))
+
+    def test_a_direct_chat_is_two_without_a_lookup(self):
+        with mock.patch.object(self.backend, "chat_info", side_effect=RuntimeError("no lookup expected")):
+            got = self.ask("m1", "c_dm", 1, kind="dm")
+        self.assertEqual((got["chat_kind"], got["chat_members"]), ("direct", 2))
+
+    def test_an_unknown_count_is_left_out(self):
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "members": 6}
+        with mock.patch.object(self.backend, "chat_info", side_effect=RuntimeError("offline")):
+            got = self.ask("m1", "g1", 2)
+        self.assertEqual((got["chat_id"], got["chat_kind"]), ("g1", "group"))
+        self.assertNotIn("chat_members", got)
+        # A failed lookup is not kept: the next request in the chat looks again and finds the count.
+        self.assertEqual(self.ask("m2", "g1", 3)["chat_members"], 6)
+        # Chat infos without a usable count say nothing either.
+        for i, info in enumerate(({"name": "x"}, {"members": 0}, {"members": -3}, {"members": True}, {"members": "6"}, None)):
+            with self.subTest(info=info):
+                chat = "gx%d" % i
+                self.backend.chats[chat] = info
+                self.assertNotIn("chat_members", self.ask("mx%d" % i, chat, 10 + i))
+
+    def test_a_chat_s_count_is_looked_up_once_and_kept_for_a_while(self):
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "members": 6}
+        self.c._on_live(message("m0", "g1", 1, kind="group", text="早"))  # the chat is named from its chat info first
+        before = self.lookups("g1")
+        for i in range(3):
+            self.assertEqual(self.ask("m%d" % (i + 1), "g1", i + 2)["chat_members"], 6)
+        self.assertEqual(self.lookups("g1"), before + 1)
+        # An unknown answer is kept the same way: one lookup for repeated requests.
+        self.backend.chats["g2"] = {"name": "没有人数", "last_position": 0}
+        self.c._on_live(message("n0", "g2", 1, kind="group", text="早"))
+        before = self.lookups("g2")
+        for i in range(2):
+            self.assertNotIn("chat_members", self.ask("n%d" % (i + 1), "g2", i + 2))
+        self.assertEqual(self.lookups("g2"), before + 1)
+        # Once it is older than MEMBERS_CACHE_SECONDS, the next request reads the count again.
+        self.backend.chats["g1"]["members"] = 7
+        fetched, count = self.c._member_counts["g1"]
+        self.c._member_counts["g1"] = (fetched - MEMBERS_CACHE_SECONDS - 1, count)
+        before = self.lookups("g1")
+        self.assertEqual(self.ask("m9", "g1", 9)["chat_members"], 7)
+        self.assertEqual(self.lookups("g1"), before + 1)
+        # A sign-in starts over with no counts kept.
+        self.backend.linked_done.clear()
+        self.assertTrue(self.c.login_step({"step": "scan"})["done"])
+        self.assertEqual(self.c._member_counts, {})
+
+
 class AgentPushTest(unittest.TestCase):
     """A push (kind push, no reply_to: a background task's report, a main-chat turn, a reminder) may carry anything the
     assistant knows, so it goes only to the user's own chat with themself, marked like an answer."""
@@ -1033,14 +1146,114 @@ class AgentPushTest(unittest.TestCase):
         self.assertEqual(e.exception.code, "cannot_send")
         self.assertEqual(self.backend.sent, [])
 
-    def test_an_unknown_push_result_is_never_sent_again(self):
-        self.backend.send_error = OSError("cut off")
-        with self.assertRaises(RpcError):
-            self.c.channel_send({"ref": "p1", "text": "x", "kind": "push"})
+    def test_channel_push_blocks_missing_message_id_even_after_restart(self):
+        for index, missing in enumerate((None, "", " ")):
+            params = {"ref": str(index), "text": "x", "kind": "push"}
+            self.backend.send_result = missing
+            with self.assertRaises(RpcError):
+                self.c.channel_send(params)
+            self.assertTrue(self.c.store.claimed("channel:" + str(index)))
+            reopened = Store(os.path.join(self.dir.name, "x.db"))
+            self.addCleanup(reopened.close)
+            self.assertEqual(reopened.claim_send("channel:" + str(index), account=ME, owner="retry"), (False, ""))
+            self.backend.send_result = "confirmed"
+            for _ in range(3):
+                with self.assertRaises(RpcError):
+                    self.c.channel_send(params)
+        self.assertEqual(len(self.backend.sent), 3)
+
+    def test_channel_push_retries_only_a_known_failure(self):
+        params = {"ref": "p1", "text": "x", "kind": "push"}
+        for failure in (RpcError("refused", "cannot_send"), SendPreparationError("no packet")):
+            self.backend.send_error = failure
+            with self.assertRaises(RpcError) as error:
+                self.c.channel_send(params)
+            self.assertEqual(error.exception.code, "cannot_send")
+            self.assertFalse(self.c.store.claimed("channel:p1"))
         self.backend.send_error = None
+        self.backend.send_result = "confirmed"
+        for _ in range(2):
+            self.assertEqual(self.c.channel_send(params), {"message_id": "confirmed"})
+        self.assertEqual(len(self.backend.sent), 1)
+
+    def test_channel_push_never_replays_an_old_accounts_ref(self):
+        def push(ref):
+            return self.c.channel_send({"ref": ref, "text": "private", "kind": "push"})
+
+        push("confirmed")
+        for ref, error in (("unknown", TimeoutError()), ("released", SendRejectedError())):
+            self.backend.send_error = error
+            with self.assertRaises(RpcError):
+                push(ref)
+        self.backend.send_error = None
+        self.c.logout({})
+        self.backend.login_finish = lambda: ({"id": "another", "name": "Other"}, {})
+        self.c.login_step({"step": "scan"})
+        self.backend.own_chat = lambda: "other-chat"
+        for ref in ("confirmed", "unknown", "released"):
+            with self.assertRaises(RpcError) as error:
+                push(ref)
+            self.assertEqual(error.exception.code, "cannot_send")
+        push("new")
+        self.assertEqual([sent[0] for sent in self.backend.sent], ["c_me", "other-chat"])
+
+    def test_channel_push_rechecks_the_account_after_claim(self):
+        claim = self.c.store.claim_send
+
+        def rebind(*args, **kwargs):
+            result = claim(*args, **kwargs)
+            self.c.logout({})
+            self.backend.login_finish = lambda: ({"id": "another", "name": "Other"}, {})
+            self.c.login_step({"step": "scan"})
+            return result
+
+        params = {"ref": "p1", "text": "private", "kind": "push"}
+        with mock.patch.object(self.c.store, "claim_send", side_effect=rebind):
+            with self.assertRaises(RpcError):
+                self.c.channel_send(params)
         with self.assertRaises(RpcError):
-            self.c.channel_send({"ref": "p1", "text": "x", "kind": "push"})
+            self.c.channel_send(params)
         self.assertEqual(self.backend.sent, [])
+
+    def test_concurrent_channel_push_and_lost_receipt_post_once(self):
+        params = {"ref": "p1", "text": "private", "kind": "push"}
+        entered, resume = threading.Event(), threading.Event()
+        send = self.backend.send
+
+        def lost_receipt(*args, **kwargs):
+            send(*args, **kwargs)
+            entered.set()
+            resume.wait(5)
+            raise TimeoutError("response lost")
+
+        with mock.patch.object(self.backend, "send", side_effect=lost_receipt), ThreadPoolExecutor(1) as pool:
+            worker = pool.submit(self.c.channel_send, params)
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.assertRaises(RpcError):
+                    self.c.channel_send(params)
+            finally:
+                resume.set()
+            with self.assertRaises(RpcError):
+                worker.result(timeout=5)
+        for _ in range(3):
+            with self.assertRaises(RpcError):
+                self.c.channel_send(params)
+        self.assertEqual(len(self.backend.sent), 1)
+
+    def test_legacy_send_claims_are_never_reassigned(self):
+        path = os.path.join(self.dir.name, "legacy.db")
+        connection = sqlite3.connect(path)
+        connection.execute("CREATE TABLE sends (key TEXT PRIMARY KEY, result TEXT)")
+        connection.executemany("INSERT INTO sends VALUES (?, ?)", [("channel:pending", None), ("channel:done", "id")])
+        connection.commit()
+        connection.close()
+        migrated = Store(path)
+        self.addCleanup(migrated.close)
+        for key in ("channel:pending", "channel:done"):
+            migrated.release_send(key)
+            self.assertEqual(migrated.claim_send(key, account=ME, owner="new"), (False, None))
+            self.assertTrue(migrated.claimed(key))
 
     def test_my_pushed_message_coming_back_is_not_a_request(self):
         self.c._on_live(message("m1", "c_me", 1, sender=ME, text="/agent 看一下\n\n" + AGENT_SUFFIX))

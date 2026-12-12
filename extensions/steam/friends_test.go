@@ -122,7 +122,8 @@ func newFriendsClient(t *testing.T, key string, handler http.HandlerFunc) *http.
 			return nil, fmt.Errorf("unexpected Steam route")
 		}
 		wantKey := key
-		if req.URL.Path == storeBrowsePath || req.URL.Path == wishlistPath {
+		switch req.URL.Path {
+		case storeBrowsePath, wishlistPath, globalAchievementsPath, gameAchievementsPath, newsForAppPath:
 			wantKey = ""
 		}
 		if req.Header.Get("X-WebAPI-Key") != wantKey || req.URL.Query().Has("key") ||
@@ -265,17 +266,15 @@ func TestFriendsRadarPresence(t *testing.T) {
 	}
 	nav := wire.UIParams{Contribution: extensionID, Locale: "zh-Hans"}
 	view := viewAnswer(t, h, nav)
-	section := view.Sections[len(view.Sections)-1]
-	if section.Title != chinese.coopUI.friendsRadarTitle || len(section.Items) != 3 ||
+	section := findSectionByKey(view, "today-friends")
+	if section == nil || section.Title != chinese.coopUI.friendsRadarTitle || len(section.Items) != 3 ||
 		section.Items[0].Subtitle != "Synthetic co-op game" || section.Items[0].Action == nil ||
 		section.Items[0].Action.ID != friendCoopPrefix+ids[0] ||
 		section.Items[2].Title != "Online Fixture" ||
 		listHits.Load() != 1 || presenceHits.Load() != 2 {
 		t.Fatalf("the navigation summary did not use the cached, sorted active friends: %+v", section)
 	}
-	if !slices.ContainsFunc(view.Sections[0].Items, func(item wire.Component) bool {
-		return item.Type == wire.ComponentButton && item.Title == "近期官方更新" && item.Action != nil && item.Action.ID == gameNewsAction
-	}) {
+	if !hasAction(view, gameNewsAction) {
 		t.Fatal("the enabled radar hid the official updates entry")
 	}
 	clock.Add(int64(friendListTTL/time.Second) + 1)

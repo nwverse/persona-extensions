@@ -5,6 +5,7 @@ import hashlib
 import json
 import queue
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -12,7 +13,7 @@ from datetime import datetime, timezone
 
 from . import outbound, transport
 from .hooks import delivery_id
-from .real import SendRejectedError, UploadError, parse_markdown_rich_text
+from .real import SendPreparationError, SendRejectedError, UploadError, parse_markdown_rich_text
 from .wire import RpcError
 
 ID = "larkx"
@@ -87,6 +88,10 @@ AGENT_FRESH_SECONDS = 600
 AGENT_CONTEXT_MESSAGES = 20
 MENTION_CONTEXT_MESSAGES = 50
 MEMBERS_CACHE_SECONDS = 300
+# channel.receive's chat_members: a direct chat is the user and one other person; a group's or topic group's count
+# comes from its chat info, read at most once per chat every MEMBERS_CACHE_SECONDS (_chat_member_count).
+DIRECT_KINDS = ("dm", "direct", "p2p")
+DIRECT_MEMBERS = 2
 AGENT_RETRY_SECONDS = [2, 5, 15]
 # Reactions the user's own request gets: "on it" as soon as it is handed to the hub, swapped for "done" once an
 # answer went out under it. Feishu's own reaction keys.
@@ -262,6 +267,9 @@ class Connector:
         # Group member/bot roster cache, keyed by chat id: (fetched_at, fetched_limit, list[member]).
         # Cleared on sign-in and sign-out; _account_gen prevents an in-flight fetch from repopulating after account change.
         self._members_cache = {}
+        # Group member counts for chat_members, keyed by chat id: (fetched_at, count), count 0 when unknown. Cleared
+        # with the roster cache and guarded by the same _account_gen.
+        self._member_counts = {}
         self._account_gen = 0
         self._unreachable = False
         self._last_event = 0.0
@@ -361,6 +369,7 @@ class Connector:
             self._expired = False
             self._own_chats = {}
             self._members_cache = {}
+            self._member_counts = {}
             self._account_gen += 1
         self._stop.set()
         self._stop = threading.Event()
@@ -618,7 +627,7 @@ class Connector:
         root = (m.get("root") or "").strip()
         target = root if root not in ("", "0") and self._in_topic(m, root) else m["id"]
         try:
-            self._channel_out("command-ack:" + m["id"], m["chat"], ack, target, parent=m["id"])
+            self._channel_out("command-ack:" + m["id"], m["chat"], ack, target, account=m["sender"], parent=m["id"])
         except (RpcError, sqlite3.Error) as error:
             self._log("custom command acknowledgement failed: %s" % type(error).__name__)
 
@@ -638,6 +647,9 @@ class Connector:
             thread = self._thread(m)
         if thread:
             message["thread"] = thread
+        members = self._chat_member_count(m) if message.get("chat_id") else 0
+        if members:
+            message["chat_members"] = members
         context = self._agent_context(m, trigger)
         if context:
             message["forward"] = context
@@ -746,6 +758,36 @@ class Connector:
                 self.store.set_name(uid, real_name)
         return list(members[:limit])
 
+    def _chat_member_count(self, m):
+        """channel.receive's chat_members for m: how many members its chat has, the user included, 0 when that is not
+        known (then it is left out, never guessed). A direct chat is DIRECT_MEMBERS without a lookup. A group's or topic
+        group's count is the memberCount of its chat info (chats.PullChatsByIdsRequest, which names chats and reads
+        their mute states already), read at most once per chat every MEMBERS_CACHE_SECONDS: an answer without a count
+        is kept as 0 like any other, and a failed lookup is 0 and is tried again on the next request."""
+        chat_id = str(m.get("chat") or "").strip()
+        if not chat_id:
+            return 0
+        if str(m.get("chat_kind") or "").strip().lower() in DIRECT_KINDS:
+            return DIRECT_MEMBERS
+        now = time.time()
+        with self._lock:
+            if not self._signed_in:
+                return 0
+            gen = self._account_gen
+            cached = self._member_counts.get(chat_id)
+            if cached and now - cached[0] < MEMBERS_CACHE_SECONDS:
+                return cached[1]
+        try:
+            count = (self.backend.chat_info(chat_id) or {}).get("members")
+        except Exception as e:
+            self._log("reading the chat's member count failed: %s" % type(e).__name__)
+            return 0
+        count = count if type(count) is int and count > 0 else 0
+        with self._lock:
+            if self._signed_in and self._account_gen == gen:
+                self._member_counts[chat_id] = (now, count)
+        return count
+
     def _agent_context(self, m, trigger=None):
         """Where the request was written, for the assistant: the chat (its name, or the other person in a direct chat),
         its ids and kind, the group's members, and what was said there just before: inside a topic, the topic's root
@@ -795,8 +837,8 @@ class Connector:
 
     def channel_send(self, p):
         """An answer for one /agent: in the chat it was written in, under it, as the user, marked as written by AI. A
-        push (kind push, no reply_to) goes only to the user's own chat with themself. A ref is sent once; a send whose
-        result is unknown is never tried again."""
+        push (kind push, no reply_to) goes only to the user's own chat with themself. A confirmed ref returns its
+        message id on retry."""
         ref = p.get("ref") or ""
         if not ref:
             raise RpcError("channel.send without a ref", "invalid_params")
@@ -806,14 +848,14 @@ class Connector:
         if not p.get("reply_to") and p.get("kind") == PUSH:
             if not signed_in:
                 raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
-            return self._channel_out("channel:" + ref, self._own_chat(me), text, None)
+            return self._channel_out("channel:" + ref, None, text, None, account=me)
         guest = self.store.guest_request(p.get("reply_to") or "") if p.get("reply_to") else None
         if guest is not None:
             kept = self.store.message(guest["id"])
             if (kept is None or kept["chat"] != guest["chat"] or kept["sender"] != guest["sender"]
                     or kept["sender"] == me):
                 raise RpcError("访客请求与原消息不一致", CANNOT_SEND)
-            return self._guest_channel_send(p, ref, text, guest, signed_in)
+            return self._guest_channel_send(p, ref, text, guest, signed_in, me)
         request = self.store.message(p.get("reply_to") or "") if p.get("reply_to") else None
         if not signed_in or request is None or request["sender"] != me or self._agent_request(request, me) is None:
             # Only an answer to one of the user's own /agent goes out: nothing in a chat they did not ask in.
@@ -831,12 +873,14 @@ class Connector:
             target_root = request["id"]
         out = self._channel_out(
             "channel:" + ref, request["chat"], text, target_root,
-            lambda: self._context_mentions(request, text), reply_in_thread=reply_in_thread,
+            lambda: self._context_mentions(request, text), reply_in_thread=reply_in_thread, account=me,
         )
-        self._react_done(request["id"])
+        with self._session_lock:
+            if self._signed_in and self._account_id == me:
+                self._react_done(request["id"])
         return out
 
-    def _guest_channel_send(self, p, ref, text, guest, signed_in):
+    def _guest_channel_send(self, p, ref, text, guest, signed_in, me):
         """A hub-authorized answer to a reported visitor request: text only, in that exact DM, under the request's
         topic root when it had one and otherwise quoted under the request in the main stream. No mentions or topic
         content are derived from owner context."""
@@ -849,7 +893,7 @@ class Connector:
         in_topic = (request is not None and (request.get("position") or 0) < 0 and bool(request.get("in_topic"))
                     and root not in ("", "0", str(request.get("id") or "")))
         out = self._channel_out("channel:" + ref, guest["chat"], text,
-                                root if in_topic else guest["id"], reply_in_thread=in_topic)
+                                root if in_topic else guest["id"], reply_in_thread=in_topic, account=me)
         self.store.mark_guest_answered(guest["id"])
         return out
 
@@ -896,36 +940,61 @@ class Connector:
         self._react(msg_id, REACT_ON_IT, remove=True)
         self._react(msg_id, REACT_DONE)
 
-    def _channel_out(self, key, chat, text, root, mentions=None, reply_in_thread=True, *, parent=None):
-        """Sends one channel message once, keyed on its ref: again, it answers what the first send ended with."""
-        claimed, result = self.store.claim_send(key)
+    def _channel_out(self, key, chat, text, root, mentions=None, reply_in_thread=True, *, account, parent=None):
+        """Keep the claim while sending and cache the confirmed message id by ref."""
+        owner = secrets.token_hex(16)
+        claimed, result = self.store.claim_send(key, account=account, owner=owner)
         if not claimed:
+            if result is None:
+                raise RpcError("无法核对原发送账号，请重新发起请求。", CANNOT_SEND)
             if result:
                 return {"message_id": result}
             raise RpcError(_UNKNOWN_SEND)
+        with self._session_lock:
+            try:
+                generation = self._account_gen
+                if not self._signed_in or self._account_id != account:
+                    raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
+                if chat is None:
+                    chat = self._own_chat(account)
+                resolved_mentions = mentions() if mentions else []
+                if not self._signed_in or self._account_gen != generation:
+                    raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
+            except Exception as error:
+                self.store.release_send(key, owner=owner)
+                if isinstance(error, RpcError):
+                    raise
+                raise RpcError("消息准备失败，没有发出。", CANNOT_SEND) from error
+            return self._send_channel_claim(key, owner, chat, text, root, resolved_mentions, reply_in_thread, parent)
+
+    def _send_channel_claim(self, key, owner, chat, text, root, mentions, reply_in_thread, parent):
         try:
-            resolved_mentions = mentions() if mentions else []
             if parent is not None:
                 msg_id = self.backend.send(chat, text, root, plain_reply_to=parent)
             elif reply_in_thread:
-                msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions)
+                msg_id = self.backend.send(chat, text, root, mentions=mentions)
             else:
-                msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions, reply_in_thread=False)
+                msg_id = self.backend.send(chat, text, root, mentions=mentions, reply_in_thread=False)
+        except SendPreparationError as error:
+            self.store.release_send(key, owner=owner)
+            raise RpcError("消息准备失败，没有发出。", CANNOT_SEND) from error
         except SendRejectedError as e:
+            self.store.release_send(key, owner=owner)
             self._log("channel send rejected: %s" % e)
-            self.store.release_send(key)
             raise RpcError("飞书拒收了这条消息（%s），消息没有发出。" % e, CANNOT_SEND) from e
+        except RpcError as error:
+            if error.code == CANNOT_SEND:
+                self.store.release_send(key, owner=owner)
+                raise
+            raise RpcError(_UNKNOWN_SEND) from error
         except Exception as e:
             self._log("channel send failed: %s" % type(e).__name__)
-            msg_id = None
-        else:
-            if not msg_id:
-                # The backend turned the send down or could not confirm it without raising: say so, never silently.
-                self._log("channel send failed: no message id (%s)" % (
-                    ("in a thread" if reply_in_thread else "quoting a message") if root else "top level"))
-        if not msg_id:
+            raise RpcError(_UNKNOWN_SEND) from e
+        if not msg_id or not str(msg_id).strip():
+            self._log("channel send failed: no message id (%s)" % (
+                ("in a thread" if reply_in_thread else "quoting a message") if root else "top level"))
             raise RpcError(_UNKNOWN_SEND)
-        self.store.finish_send(key, str(msg_id))
+        self.store.finish_send(key, str(msg_id), owner=owner)
         return {"message_id": str(msg_id)}
 
     def _own_chat(self, me):
@@ -1811,6 +1880,7 @@ class Connector:
                 self._account_id = ""
                 self._own_chats = {}
                 self._members_cache = {}
+                self._member_counts = {}
                 self._account_gen += 1
         return {}
 
@@ -1998,7 +2068,7 @@ def _channel_routing(m, topics=True):
     if chat_id:
         out["chat_id"] = chat_id
     raw_kind = str(m.get("chat_kind") or "").strip().lower()
-    if raw_kind in ("dm", "direct", "p2p"):
+    if raw_kind in DIRECT_KINDS:
         out["chat_kind"] = "direct"
         # A reply inside a direct chat's topic names that topic: the hub's per_chat_and_topic mode gives it a
         # conversation of its own, and the other modes keep every direct chat on the channel's target.

@@ -96,6 +96,7 @@ type app struct {
 	deltaCloseCh           chan struct{}       // closed by Close() to unblock waiting LiveDelta drainer
 	deltaDrainWG           sync.WaitGroup      // tracks active runLiveDeltaDrainWorker goroutine
 	readOnly               bool                // the page subcommand draws views without changing state
+	serveLock              *os.File            // shared process flock (enkeep-memory.serve.lock) held while writable service is running
 	pendingShown           map[string]struct{} // proposal ids displayed while the store lock was busy
 	flushingShown          bool                // one background worker is waiting to flush pendingShown
 	shownWG                sync.WaitGroup      // tracks any active flushPendingShown worker
@@ -152,6 +153,10 @@ type app struct {
 	// a default install creates no history/ directory and performs zero sidecar writes.
 	histMu    sync.Mutex
 	histStore *history.Store
+	// histSink is shared by executor rounds so unsaved history-entry byte accounting and
+	// the last observed state-save generation survive across rounds. Its fields are
+	// guarded by the runtime store lock.
+	histSink *historyStateSink
 	// histBundle is the mounted lane model chain (dedicated model override + private
 	// model.Limiter), rebuilt only when the lane routing/limit signature changes.
 	histBundle *historyLaneBundle
@@ -159,6 +164,8 @@ type app struct {
 	// histNightCalls implement the per-night model-call budget across rounds;
 	// histLastDiscover throttles the scheduled discovery reconciliation.
 	histRunning      bool
+	histClosed       bool
+	histWG           sync.WaitGroup
 	histNightKey     string
 	histNightCalls   int
 	histLastDiscover time.Time
@@ -219,12 +226,21 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 			return nil, err
 		}
 	}
+	if info.DataDir != "" && !a.readOnly {
+		lock, lerr := acquireServeSharedLock(dir)
+		if lerr != nil {
+			return nil, lerr
+		}
+		a.serveLock = lock
+	}
 	installOpsTerms(dir) // before the store loads: classification reads the deployment's own ops terms
 	if fi, serr := os.Stat(filepath.Join(dir, "state.json")); serr == nil && fi.Size() > 0 {
 		memguard.PrepareStartupLimit(fi.Size())
 	}
 	st, err := store.Open(dir)
 	if err != nil {
+		releaseServeLock(a.serveLock)
+		a.serveLock = nil
 		return nil, err
 	}
 	memguard.ConvergeAfterStartup()
@@ -406,6 +422,11 @@ func (a *app) Close() {
 		if cancelRun != nil {
 			cancelRun()
 		}
+		// Stop new scheduled history rounds before waiting for the already-running one.
+		// histWG.Add and this flag are serialized by histMu, so Wait cannot race an Add.
+		a.histMu.Lock()
+		a.histClosed = true
+		a.histMu.Unlock()
 
 		a.pubMu.Lock()
 		a.pubClosed = true
@@ -463,6 +484,7 @@ func (a *app) Close() {
 		}
 
 		if !runWithTimeout(func() {
+			a.histWG.Wait()
 			a.pubWG.Wait()
 			a.warmWG.Wait()
 			a.forgetWG.Wait()
@@ -478,12 +500,24 @@ func (a *app) Close() {
 			return
 		}
 
+		// The executor's own round-end flush has completed with the goroutine. This is a
+		// best-effort retry for a checkpoint left pending by an earlier failed round; it
+		// runs only after histWG.Wait, so it cannot race an active executor.
+		if !runWithTimeout(a.flushHistoryOnClose, time.Until(deadline)) {
+			log.Printf("enkeep-memory: shutdown timed out flushing the history checkpoint; skipping store close")
+			return
+		}
+
 		if a.c != nil && a.c.St != nil {
 			st := a.c.St
 			if !runWithTimeout(func() { _ = st.Close() }, time.Until(deadline)) {
 				log.Printf("enkeep-memory: shutdown timed out closing store within %s total deadline", totalWait)
 				return
 			}
+		}
+		if a.serveLock != nil {
+			releaseServeLock(a.serveLock)
+			a.serveLock = nil
 		}
 	})
 }
@@ -661,6 +695,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	settleV2Changed := old.SettleV2 != cfg.SettleV2
 	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
 	claimsReadChanged := old.ClaimsReadMode() != cfg.ClaimsReadMode()
+	overviewPrincipleV2Changed := old.OverviewPrincipleV2 != cfg.OverviewPrincipleV2 ||
+		old.OverviewPrincipleV2Error != cfg.OverviewPrincipleV2Error
 	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
 	wireApplicabilityChanged := old.WireApplicability != cfg.WireApplicability
 	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
@@ -690,6 +726,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.ApplicabilityMerge = cfg.ApplicabilityMerge
 		cf.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
 		cf.ClaimsRead = cfg.ClaimsRead
+		cf.OverviewPrincipleV2 = cfg.OverviewPrincipleV2
+		cf.OverviewPrincipleV2Error = cfg.OverviewPrincipleV2Error
 		cf.SelfcardAtlas = cfg.SelfcardAtlas
 		cf.WireApplicability = cfg.WireApplicability
 		cf.ModelRoute = cfg.ModelRoute
@@ -771,6 +809,13 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		a.portraitMu.Unlock()
 		a.invalidateMemoryCaches()
 		log.Printf("enkeep-memory: claims_read is now %s", mode)
+	}
+	if overviewPrincipleV2Changed {
+		mode, source, perr := a.cfg().ResolveOverviewPrincipleV2()
+		if perr != nil {
+			log.Printf("enkeep-memory: config error (%s): %v", source, perr)
+		}
+		log.Printf("enkeep-memory: overview_principle_v2 is now %s", mode)
 	}
 	if selfcardAtlasChanged {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
@@ -2142,6 +2187,9 @@ func parseAppConfig(raw json.RawMessage) (curate.Config, error) {
 		return curate.Config{}, err
 	}
 	cfg.ApplicabilityMerge, cfg.ApplicabilityMergeCoercedFromConfig = foldConfiguredApplicabilityMergeWithFlag(cfg.ApplicabilityMerge)
+	if cfg.OverviewPrincipleV2Error != "" {
+		log.Printf("enkeep-memory: config error: %s", cfg.OverviewPrincipleV2Error)
+	}
 	return cfg, nil
 }
 
@@ -2180,6 +2228,21 @@ func (a *app) claimsReadMode() string {
 		return curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv))
 	}
 	return a.cfg().ClaimsReadMode()
+}
+
+// overviewPrincipleV2Mode resolves the effective overview_principle_v2 mode
+// ("off" | "shadow") through the Config accessor guard. Invalid values (including
+// "on") fall back to "off" and log a configuration error.
+func (a *app) overviewPrincipleV2Mode() string {
+	var cfg curate.Config
+	if a != nil && a.c != nil {
+		cfg = a.cfg()
+	}
+	mode, source, err := cfg.ResolveOverviewPrincipleV2()
+	if err != nil && source == "env" {
+		log.Printf("enkeep-memory: config error (env %s): %v", curate.OverviewPrincipleV2Env, err)
+	}
+	return mode
 }
 
 // portraitSnapshot returns the cached portrait.json snapshot or builds a deterministic in-memory view without blocking.

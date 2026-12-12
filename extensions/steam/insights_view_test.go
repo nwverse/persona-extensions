@@ -73,13 +73,13 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 		t.Run("fallback_single_snapshot/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
-			insights := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabInsights})
+			insights := act(t, h, nav, overview, recapAction, nil)
 			raw, _ := json.Marshal(insights)
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("insights fallback failed exttest.CheckView: %v", err)
 			}
 			assertNoPlayIconInView(t, "insights-fallback-"+tc.locale, &insights)
-			if insights.Tabs == nil || insights.Tabs.Value != tabInsights ||
+			if insights.Tabs != nil || findSectionByKey(insights, "steam-insights-nav") == nil ||
 				len(insights.Sections[0].Items) != 1 || insights.Sections[0].Items[0].Key != "insights-subview" ||
 				insights.Sections[0].Items[0].Value != insightsViewRecap {
 				t.Fatalf("missing insights subview segmented switcher: tabs=%+v items=%+v", insights.Tabs, insights.Sections[0].Items)
@@ -151,7 +151,7 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 		t.Run("charts_and_progress/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
-			insights := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabInsights})
+			insights := act(t, h, nav, overview, recapAction, nil)
 
 			// Month period: 3 daily snapshots in Nov 2026 -> area trend chart with MM-DD labels + bar chart + 50% progress bar.
 			raw, _ := json.Marshal(insights)
@@ -166,7 +166,7 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 				t.Fatalf("expected 3-point area trend chart for month, got %+v", trend)
 			}
 			pts := trend.Series[0].Points
-			if pts[0].Label != "11-01" || pts[0].Value != 0 || pts[1].Label != "11-14" || pts[2].Label != "11-27" || pts[2].Value != 3.5 {
+			if pts[0].Label != "11-01" || pts[0].Value != 5 || pts[1].Label != "11-14" || pts[2].Label != "11-27" || pts[2].Value != 8.5 {
 				t.Fatalf("unexpected month trend points: %+v", pts)
 			}
 
@@ -204,10 +204,114 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 			if detail.Title != "Fixture Quest" {
 				t.Fatalf("recap game click opened %q, want Fixture Quest", detail.Title)
 			}
-			back := act(t, h, nav, detail, "back", nil)
-			if back.Tabs == nil || back.Tabs.Value != tabInsights || back.Sections[0].Items[0].Value != insightsViewRecap ||
+			back := popTo(t, h, nav, detail, allView)
+			if back.Tabs != nil || findSectionByKey(back, "steam-insights-nav") == nil || back.Sections[0].Items[0].Value != insightsViewRecap ||
 				back.Sections[1].Items[0].Value != string(recapAll) {
 				t.Fatalf("back from game detail did not restore Insights Recap (all): tabs=%+v sections=%+v", back.Tabs, back.Sections[:2])
+			}
+		})
+	}
+}
+
+func TestAchievementSprintPins(t *testing.T) {
+	for _, version := range []int{12, 15} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			fake := newFakeSteam(t, time.Second)
+			dir := t.TempDir()
+			games := []game{{AppID: firstApp, Name: "Long shot", PlaytimeForever: 1}}
+			for index := range achievementShowcaseLimit {
+				games = append(games, game{AppID: secondApp + uint32(index), Name: fmt.Sprintf("Regular %02d", index), PlaytimeForever: 90})
+			}
+			seedBacklogGames(t, fake, games, nil, len(games))
+			id := appIDText(firstApp)
+			setProgress := func(done int) {
+				fake.handle(achievementsPath, func(writer http.ResponseWriter, request *http.Request) {
+					unlocked := 8
+					if request.URL.Query().Get("appid") == id {
+						unlocked = done
+					}
+					items := make([]legacyAchievement, 10)
+					for index := range items {
+						items[index] = legacyAchievement{ID: fmt.Sprintf("STEP_%d", index), Achieved: new(0)}
+						if index < unlocked {
+							items[index].Achieved = new(1)
+						}
+					}
+					_ = json.NewEncoder(writer).Encode(map[string]legacyAchievements{"playerstats": {Success: true, Achievements: items}})
+				})
+			}
+			setProgress(1)
+			fake.reply(keyAchievementSchema, http.StatusOK, `{"game":{"availableGameStats":{"achievements":[{"name":"STEP_5","hidden":1,"displayName":"Secret ending"}]}}}`)
+			application := &app{}
+			host := startCacheHost(t, application, fake.http, fake.key, dir, fmt.Sprintf(`{"steam_id":%q}`, fixtureID), time.Now)
+			nav := dslNav(version, "en")
+			home := viewAnswer(t, host, nav)
+			detail := detailActionView(t, application, nav, home, "library-game-"+id, nil)
+			target := func(index int) wire.Action {
+				t.Helper()
+				row := findComponentByKey(detail, fmt.Sprintf("ach-locked-%d", index))
+				if row == nil || len(row.Actions) != 1 {
+					t.Fatalf("missing sprint action: %+v", row)
+				}
+				return row.Actions[0].Action
+			}
+			apply := func(action wire.Action) {
+				detail = detailActionView(t, application, nav, detail, action.ID, action.Values)
+				requireStoreOK(t, checkDSLVersion(detail, version))
+			}
+			pin := target(4)
+			apply(pin)
+			row := findComponentByKey(detail, "ach-locked-0")
+			if row.Badge == nil || row.Title != english.achDetail.hiddenTitle || target(0).ID == pin.ID {
+				t.Fatalf("hidden pin not promoted: %+v", row)
+			}
+			raw, _ := json.Marshal(detail)
+			assertHidden(t, string(raw), "STEP_5", "Secret ending")
+			apply(target(0))
+			if _, exists, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || exists {
+				t.Fatalf("unpin left an empty annotation: %v, %v", exists, err)
+			}
+			apply(pin)
+			for index := 1; index < 5; index++ {
+				apply(target(index))
+			}
+			tryInvalid := func(action wire.Action) {
+				request := nav
+				request.State, request.Action, request.Values = detail.State, action.ID, action.Values
+				var failure *ext.Error
+				if err := host.Call("ui.action", request, nil); !errors.As(err, &failure) || failure.Code != "invalid" {
+					t.Fatalf("unexpected pin result: %v", err)
+				}
+			}
+			tryInvalid(target(5))
+			assertHidden(t, markAnswer(t, host, firstApp, `"note":"Continue"`), "STEP_5", "pinned_achievements")
+			markAnswer(t, host, firstApp, `"clear":true`)
+			entry, _, err := NewBacklogStore(dir).Get(fixtureID, firstApp)
+			requireStoreOK(t, err)
+			if len(entry.PinnedAchievements) != 5 || entry.PinnedAchievements[0] != "STEP_5" || entry.Note != "" {
+				t.Fatalf("annotation editing changed pins: %+v", entry)
+			}
+			insights := detailActionView(t, application, nav, home, recapAction, nil)
+			board := detailActionView(t, application, nav, insights, insightsViewAction, map[string]string{insightsViewField: insightsViewAchievements})
+			requireStoreOK(t, checkDSLVersion(board, version))
+			rows := componentRows(*findSectionByKey(board, "insights-ach-sprint"))
+			if len(rows) != achievementShowcaseLimit || rows[0].Key != "ach-sprint-"+id || rows[0].Value != "10%" || rows[0].Badge.Text != "5 pinned" {
+				t.Fatalf("pinned game missing from bounded sprint: %+v", rows)
+			}
+			setProgress(6)
+			board = refreshDetail(t, application, nav, board, nil)
+			if findComponentByKey(board, "ach-sprint-"+id) != nil {
+				t.Fatal("completed targets still on sprint board")
+			}
+			tryInvalid(pin)
+			if _, exists, err := NewBacklogStore(dir).Get(fixtureID, firstApp); exists || err != nil {
+				t.Fatalf("completed pins not cleaned up: %v, %v", exists, err)
+			}
+			apply(target(5))
+			setProgress(7)
+			detail = refreshDetail(t, application, nav, detail, nil)
+			if findComponentByKey(detail, "ach-locked-0").Badge != nil {
+				t.Fatal("completed target still pinned on game detail")
 			}
 		})
 	}
@@ -286,7 +390,7 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 		t.Run(tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
-			insights := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabInsights})
+			insights := act(t, h, nav, overview, recapAction, nil)
 			achView := act(t, h, nav, insights, insightsViewAction, map[string]string{insightsViewField: insightsViewAchievements})
 
 			raw, _ := json.Marshal(achView)
@@ -306,6 +410,7 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 				t.Fatalf("unexpected achievement showcase stats: %+v", statsComp)
 			}
 			contains(t, achView.Sections[1].Footer, fmt.Sprintf(tc.txt.insights.achPartialNotice, 4, 5))
+			contains(t, string(raw), fmt.Sprintf(tc.txt.insights.achCoverage, 4, 5), tc.txt.insights.achCompletionGauge)
 
 			// Verify 100% Perfected row.
 			perfRow := findComponentByKey(achView, "ach-perfected-701")
@@ -341,8 +446,8 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 				t.Fatalf("sprint click-through detail failed exttest.CheckView: %v", err)
 			}
 			contains(t, string(dRaw), "Almost There RPG", "Final Boss Sprint", "68.5%")
-			back := act(t, h, nav, detail, "back", nil)
-			if back.Tabs == nil || back.Tabs.Value != tabInsights || back.Sections[0].Items[0].Value != insightsViewAchievements {
+			back := popTo(t, h, nav, detail, achView)
+			if back.Tabs != nil || findSectionByKey(back, "steam-insights-nav") == nil || back.Sections[0].Items[0].Value != insightsViewAchievements {
 				t.Fatalf("back from sprint detail did not return to Insights Achievements: tabs=%+v sec0=%+v", back.Tabs, back.Sections[0])
 			}
 		})
@@ -357,7 +462,7 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 		fEmpty.reply(achievementsPath, http.StatusOK, `{"playerstats":{"success":true,"gameName":"Just Started","achievements":[{"apiname":"A1","achieved":1},{"apiname":"A2","achieved":0},{"apiname":"A3","achieved":0},{"apiname":"A4","achieved":0}]}}`)
 		hEmpty := startTestHost(t, fEmpty, fixtureID, "US", t.TempDir())
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en"}
-		v := act(t, hEmpty, nav, viewAnswer(t, hEmpty, nav), tabAction, map[string]string{tabField: tabInsights})
+		v := act(t, hEmpty, nav, viewAnswer(t, hEmpty, nav), recapAction, nil)
 		v = act(t, hEmpty, nav, v, insightsViewAction, map[string]string{insightsViewField: insightsViewAchievements})
 		raw, _ := json.Marshal(v)
 		if err := exttest.CheckView(raw, false); err != nil {
@@ -413,7 +518,7 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 	} {
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 		overview := viewAnswer(t, h, nav)
-		insights := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabInsights})
+		insights := act(t, h, nav, overview, recapAction, nil)
 		valView := act(t, h, nav, insights, insightsViewAction, map[string]string{insightsViewField: insightsViewValue})
 
 		raw, _ := json.Marshal(valView)
@@ -443,7 +548,7 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 	// Step 2: Explicitly trigger insights-hydrate-value button -> fetches missing played games (902 & 903) and returns Toast!
 	navZH := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans-CN"}
 	overview := viewAnswer(t, h, navZH)
-	insights := act(t, h, navZH, overview, tabAction, map[string]string{tabField: tabInsights})
+	insights := act(t, h, navZH, overview, recapAction, nil)
 	valView := act(t, h, navZH, insights, insightsViewAction, map[string]string{insightsViewField: insightsViewValue})
 
 	var res wire.ActionResult
@@ -488,8 +593,8 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 	if detail.Title != "Marathon Epic" {
 		t.Fatalf("value row click opened %q, want Marathon Epic", detail.Title)
 	}
-	back := act(t, h, navZH, detail, "back", nil)
-	if back.Tabs == nil || back.Tabs.Value != tabInsights || back.Sections[0].Items[0].Value != insightsViewValue {
+	back := popTo(t, h, navZH, detail, *res.View)
+	if back.Tabs != nil || findSectionByKey(back, "steam-insights-nav") == nil || back.Sections[0].Items[0].Value != insightsViewValue {
 		t.Fatalf("back from value detail did not return to Insights Value: tabs=%+v sec0=%+v", back.Tabs, back.Sections[0])
 	}
 
@@ -519,7 +624,7 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 		fEmpty.reply(wishlistPath, http.StatusOK, `{"response":{"items":[]}}`)
 		hEmpty := startTestHost(t, fEmpty, fixtureID, "US", t.TempDir())
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
-		v := act(t, hEmpty, nav, viewAnswer(t, hEmpty, nav), tabAction, map[string]string{tabField: tabInsights})
+		v := act(t, hEmpty, nav, viewAnswer(t, hEmpty, nav), recapAction, nil)
 		v = act(t, hEmpty, nav, v, insightsViewAction, map[string]string{insightsViewField: insightsViewValue})
 		raw, _ := json.Marshal(v)
 		if err := exttest.CheckView(raw, false); err != nil {
@@ -564,5 +669,134 @@ func TestInsightsValueAndChartHelpers(t *testing.T) {
 	sampled := downsamplePlaytimeSnapshots(snaps, insightsTrendChartMaxPoints)
 	if len(sampled) != insightsTrendChartMaxPoints || !sampled[0].At.Equal(snaps[0].At) || !sampled[len(sampled)-1].At.Equal(snaps[89].At) {
 		t.Fatalf("unexpected downsampled snapshots: len=%d first=%v last=%v", len(sampled), sampled[0].At, sampled[len(sampled)-1].At)
+	}
+}
+
+func TestV09V10ColumnsGaugesTablesAndLocalFiltersBilingual(t *testing.T) {
+	now := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
+	friendID := syntheticFriendID(1)
+	f := newFakeSteam(t, time.Second)
+	games := []game{
+		{AppID: firstApp, Name: "Coop Odyssey", PlaytimeForever: 600, Playtime2Weeks: 120},
+		{AppID: secondApp, Name: "Arena Clash", PlaytimeForever: 300},
+	}
+	ownedRaw, _ := json.Marshal(map[string]any{"response": map[string]any{"game_count": len(games), "games": games}})
+	f.reply(ownedPath, http.StatusOK, string(ownedRaw))
+	f.reply(recentPath, http.StatusOK, fmt.Sprintf(`{"response":{"total_count":1,"games":[{"appid":%d,"name":"Coop Odyssey","playtime_2weeks":120,"playtime_forever":600}]}}`, firstApp))
+	f.reply(wishlistPath, http.StatusOK, `{"response":{"items":[]}}`)
+	f.reply(friendListPath, http.StatusOK, fmt.Sprintf(`{"friendslist":{"friends":[{"steamid":%q,"relationship":"friend"}]}}`, friendID))
+	f.handle(playerPath, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("steamids") == fixtureID {
+			_, _ = fmt.Fprintf(w, `{"response":{"players":[{"steamid":%q,"personaname":"Self","communityvisibilitystate":3,"personastate":1}]}}`, fixtureID)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"response":{"players":[{"steamid":%q,"personaname":"SquadMate","communityvisibilitystate":3,"personastate":1,"gameid":%q,"gameextrainfo":"Coop Odyssey"}]}}`, friendID, appIDText(firstApp))
+	})
+	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
+		sendFriendCategories(w, []uint32{firstApp, secondApp}, map[uint32][]int{
+			firstApp:  {1, 38}, // Multi-player + Online Co-op
+			secondApp: {1, 36}, // Multi-player + Online PvP
+		})
+	})
+
+	dir := t.TempDir()
+	// Seed multi-day playtime + recap snapshots so Insights Recap activates v15 local period switching.
+	ptStore := NewPlaytimeSnapshotStore(dir)
+	requireStoreOK(t, ptStore.Record(fixtureID, PlaytimeSnapshot{At: now.AddDate(0, 0, -20), OwnedGames: 2, TotalMinutes: 700, UnplayedGames: 0}))
+	requireStoreOK(t, ptStore.Record(fixtureID, PlaytimeSnapshot{At: now.AddDate(0, 0, -2), OwnedGames: 2, TotalMinutes: 840, UnplayedGames: 0}))
+	_, err := ptStore.observeRecap(fixtureID, recapSnapshot{
+		At:       now.AddDate(0, 0, -10),
+		Minutes:  map[uint32]uint32{firstApp: 420, secondApp: 280},
+		Statuses: map[uint32]BacklogStatus{firstApp: BacklogQueued, secondApp: BacklogPlaying},
+	})
+	requireStoreOK(t, err)
+	requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying}))
+
+	// Seed cached price so Insights Value emits sortable table + clickable rows.
+	seedDisk := newCacheDisk(dir, config{}.cacheLimit())
+	seedData := newSteamData(config{SteamID: fixtureID, CountryCode: "US"}, f.key, dir, f.http, cacheEnv{disk: seedDisk, now: func() time.Time { return now }})
+	seedData.publicStore.details.read(context.Background(), "US/english/"+appIDText(firstApp), publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
+		return &publicStoreGameDetail{AppID: firstApp, Price: &storePrice{Currency: "USD", Final: 1999}}, ""
+	})
+
+	steam := &app{}
+	h := startInboxTestHost(t, f, steam, func() time.Time { return now }, dir, "zh-Hans", `"country_code":"US","friends_radar_enabled":true`)
+
+	for _, locale := range []string{"en-US", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			nav15 := dslNav(15, locale)
+			overview := viewAnswer(t, h, nav15)
+
+			// V09: Library uses Section.Columns=2 and NEVER puts library games in View.Model.
+			lib := act(t, h, nav15, overview, tabAction, map[string]string{tabField: tabLibrary})
+			requireStoreOK(t, checkDSLVersion(lib, 15))
+			assertNoDevJargonInView(t, "v09-library-"+locale, lib)
+			if lib.Model != nil {
+				t.Fatalf("V09 library must not pack full library into View.Model: %+v", lib.Model)
+			}
+			if libSec := findSectionByKey(lib, "library-games"); libSec == nil || libSec.Columns != 2 {
+				t.Fatalf("V09 library-games expected Columns=2: %+v", libSec)
+			}
+
+			// V09: My Guides uses layout=columns.
+			guides := detailActionView(t, steam, nav15, overview, topicsAction, nil)
+			requireStoreOK(t, checkDSLVersion(guides, 15))
+			assertNoDevJargonInView(t, "v09-guides-"+locale, guides)
+			if guides.Layout != wire.LayoutColumns {
+				t.Fatalf("V09 My Guides expected layout=columns, got %q", guides.Layout)
+			}
+
+			// V10: Insights Recap v15 uses layout=columns + local control_bar + visible period switching.
+			recap15 := detailActionView(t, steam, nav15, overview, recapAction, nil)
+			requireStoreOK(t, checkDSLVersion(recap15, 15))
+			assertNoDevJargonInView(t, "v10-recap15-"+locale, recap15)
+			if recap15.Layout != wire.LayoutColumns || recap15.Model == nil || findComponentByKey(recap15, "recap-period-bar") == nil {
+				t.Fatalf("V10 recap v15 missing columns layout, model, or period control_bar: layout=%q model=%+v", recap15.Layout, recap15.Model)
+			}
+
+			// V10: Insights Achievements uses layout=columns + Tile.gauge for completion ratio.
+			ach15 := detailActionView(t, steam, nav15, recap15, insightsViewAction, map[string]string{insightsViewField: insightsViewAchievements})
+			requireStoreOK(t, checkDSLVersion(ach15, 15))
+			assertNoDevJargonInView(t, "v10-ach15-"+locale, ach15)
+			if ach15.Layout != wire.LayoutColumns {
+				t.Fatalf("V10 achievements expected layout=columns, got %q", ach15.Layout)
+			}
+			if g := findTileByKey(ach15, "insights-ach-gauges", "insights-ach-completion-gauge"); g == nil || g.Gauge == nil || g.Image != nil || g.Spark != nil {
+				t.Fatalf("V10 achievements missing valid completion gauge tile: %+v", g)
+			}
+
+			// V10: Insights Value uses layout=columns + sortable table on v15 (and non-sortable on v12).
+			val15 := detailActionView(t, steam, nav15, recap15, insightsViewAction, map[string]string{insightsViewField: insightsViewValue})
+			requireStoreOK(t, checkDSLVersion(val15, 15))
+			assertNoDevJargonInView(t, "v10-val15-"+locale, val15)
+			tbl15 := findComponentByKey(val15, "insights-value-table")
+			if val15.Layout != wire.LayoutColumns || tbl15 == nil || tbl15.Type != wire.ComponentTable || !tbl15.Sortable {
+				t.Fatalf("V10 value v15 missing layout=columns or sortable table: layout=%q tbl=%+v", val15.Layout, tbl15)
+			}
+			contains(t, tbl15.Caption, "USD")
+
+			// V10: Friends Co-op v15 uses layout=columns + local mode filter control_bar across Online Co-op & PvP.
+			coop15 := detailActionView(t, steam, nav15, overview, friendCoopPrefix+friendID, nil)
+			requireStoreOK(t, checkDSLVersion(coop15, 15))
+			assertNoDevJargonInView(t, "v10-coop15-"+locale, coop15)
+			if coop15.Layout != wire.LayoutColumns || findComponentByKey(coop15, "coop-mode-bar") == nil {
+				t.Fatalf("V10 coop v15 missing layout=columns or coop-mode-bar: layout=%q", coop15.Layout)
+			}
+			coopKeys := []string{"coop-game-" + appIDText(firstApp), "coop-game-" + appIDText(secondApp)}
+			if got := visibleDSLKeys(t, coop15, map[string]any{coopModeModelKey: coopModeOnlineCoop}, coopKeys...); len(got) != 1 || got[0] != coopKeys[0] {
+				t.Fatalf("V10 coop online_coop filter = %v, want [%s]", got, coopKeys[0])
+			}
+			if got := visibleDSLKeys(t, coop15, map[string]any{coopModeModelKey: coopModePvP}, coopKeys...); len(got) != 1 || got[0] != coopKeys[1] {
+				t.Fatalf("V10 coop pvp filter = %v, want [%s]", got, coopKeys[1])
+			}
+
+			// V10: Storage page uses layout=columns.
+			storage := act(t, h, nav15, lib, storageAction, nil)
+			requireStoreOK(t, checkDSLVersion(storage, 15))
+			assertNoDevJargonInView(t, "v10-storage-"+locale, storage)
+			if storage.Layout != wire.LayoutColumns {
+				t.Fatalf("V10 storage expected layout=columns, got %q", storage.Layout)
+			}
+		})
 	}
 }

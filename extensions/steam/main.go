@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	_ "embed"
-	"log"
 	"net/http"
 	"os"
 	"slices"
@@ -16,7 +15,7 @@ import (
 
 const (
 	extensionID = "steam"
-	version     = "0.3.34"
+	version     = "0.3.42"
 	summaryID   = "steam-summary"
 )
 
@@ -28,8 +27,8 @@ var manifest = pluginkit.PackagedManifest(authorManifest)
 type app struct {
 	*steamData
 	publicData  *steamPublicData
-	backlog     *BacklogStore
 	discovery   *steamDiscovery
+	ai          steamAI
 	images      *imageProxy
 	now         func() time.Time
 	locale      string
@@ -82,7 +81,6 @@ func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
 			a.dataDir = dir
 			a.steamData = newSteamData(cfg, in.Secrets[keyName], dir, client, cache)
 			a.publicData = newSteamPublicData(a.client, cache)
-			a.backlog = NewBacklogStore(dir)
 			a.images = newImageProxy(client, now)
 			a.images.disk, a.images.work = cache.disk, cache.work
 			a.steamData.images = a.images
@@ -94,14 +92,7 @@ func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
 			if cfg.AllowsDiscoveryTools() {
 				a.discovery = newSteamDiscovery(client, cache)
 			}
-			activeSkills := in.Active["skills"]
-			if err := syncSteamSkill(dir, discoverySkillDir, discoverySkillID, discoverySkill,
-				cfg.AllowsDiscoveryTools() && slices.Contains(activeSkills, discoverySkillID)); err != nil {
-				log.Print("steam: could not update the game discovery skill")
-			}
-			if err := syncSteamSkill(dir, guideSkillDir, guideSkillID, guideSkill, slices.Contains(activeSkills, guideSkillID)); err != nil {
-				log.Print("steam: could not update the game guide skill")
-			}
+			a.ai = initSteamAI(dir, in.Active, cfg.AllowsDiscoveryTools())
 			a.steamData.startWishlistInbox(hub, textFor(a.locale))
 			return nil, nil
 		},

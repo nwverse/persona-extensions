@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 
@@ -58,9 +59,31 @@ type (
 // patterns merged, every pattern through the gate put to its counter-examples again over the ninety days before end,
 // and lifecycles settled: drifting two months running → retired; project-bound and quiet for ninety days → era-closed.
 func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, end string) (*Run, error) {
-	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
-		return r.monthlyScoped(ctx, st, s, month, end)
+	pv2Mode, pv2Err := r.resolveOverviewPrincipleV2()
+	var pv2Scratch *State
+	if pv2Mode == OverviewPrincipleV2Shadow {
+		pv2Scratch = cloneOverviewForPrincipleV2Shadow(s)
 	}
+	var (
+		run *Run
+		err error
+	)
+	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
+		run, err = r.monthlyScoped(ctx, st, s, month, end)
+	} else {
+		run, err = r.monthlyLegacy(ctx, st, s, month, end)
+	}
+	if pv2Err != nil && run != nil {
+		r.logf("enkeep-memory: overview: config error: %v", pv2Err)
+		run.Notes = append(run.Notes, "overview_principle_v2: "+pv2Err.Error())
+	}
+	if err == nil && pv2Mode == OverviewPrincipleV2Shadow && pv2Scratch != nil {
+		r.executeMonthlyPrincipleV2Shadow(ctx, st, s, pv2Scratch, month, end)
+	}
+	return run, err
+}
+
+func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, month, end string) (*Run, error) {
 	run := &Run{Period: month, At: stamp(r.now()), Counts: map[string]int{}}
 	now := stamp(r.now())
 	r, startUsed := r.beginPeriodic(s, run, "")
@@ -120,6 +143,20 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 				if x == nil || x == keep || x.Lifecycle == Retired || x.KindOf() != keep.KindOf() {
 					continue
 				}
+				if x.HardSource != HardSourceNone {
+					log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+						Layer:      "overview",
+						ID:         x.ID,
+						Op:         "merge_blocked",
+						From:       x.Lifecycle,
+						To:         Retired,
+						HardBefore: x.Hard,
+						HardAfter:  x.Hard,
+						Reason:     "hard_source_protected",
+						CoveredBy:  keep.ID,
+					}))
+					continue
+				}
 				keep.EvidenceIDs = union(keep.EvidenceIDs, x.EvidenceIDs...)
 				keep.CounterIDs = union(keep.CounterIDs, x.CounterIDs...)
 				keep.CoveredIDs = union(keep.CoveredIDs, x.CoveredIDs...)
@@ -135,6 +172,7 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 				if keep.Dimension == "" {
 					keep.Dimension = x.Dimension
 				}
+				mergeHardSource(keep, x)
 				if x.Hard {
 					keep.Hard = true
 				}
@@ -145,8 +183,10 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 			if n == 0 {
 				continue
 			}
-			if t := strings.TrimSpace(g.Text); t != "" {
-				keep.Text = t
+			if keep.HardSource == HardSourceNone {
+				if t := strings.TrimSpace(g.Text); t != "" {
+					keep.Text = t
+				}
 			}
 			keep.UpdatedAt = now
 			recount(st, keep, "")
@@ -166,7 +206,7 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 		recount(st, p, "")
 		if p.Gate == "" {
 			check = append(check, p.ID)
-		} else if p.Used() {
+		} else if p.Used() && p.HardSource == HardSourceNone {
 			p.Lifecycle, p.Reason = Candidate, "no longer through the gate: "+p.Gate
 			touched = union(touched, p.ID)
 		}
@@ -192,7 +232,7 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 		}
 		if p.Lifecycle == Drifting {
 			p.DriftMonths++
-			if p.DriftMonths >= driftRetire {
+			if p.DriftMonths >= driftRetire && p.HardSource == HardSourceNone {
 				p.Lifecycle, p.Reason = Retired, fmt.Sprintf("drifting %d months running", p.DriftMonths)
 				if run.shadow != nil {
 					run.shadow.avoided("drift_retire", p.ID)
@@ -201,8 +241,19 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 		} else {
 			p.DriftMonths = 0
 		}
-		if p.Used() && !p.Rooted && p.LastEvidence < since && projectBound(st, p) {
+		if p.Used() && !p.Rooted && p.HardSource == HardSourceNone && p.LastEvidence < since && projectBound(st, p) {
+			beforeLC := p.Lifecycle
 			p.Lifecycle, p.Reason = EraClosed, "its projects have been quiet for 90 days"
+			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+				Layer:      "overview",
+				ID:         p.ID,
+				Op:         "era_close",
+				From:       beforeLC,
+				To:         EraClosed,
+				HardBefore: p.Hard,
+				HardAfter:  p.Hard,
+				Reason:     "quiet_90d_project_bound",
+			}))
 			if run.shadow != nil {
 				run.shadow.avoided("era_close", p.ID)
 			}

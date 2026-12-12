@@ -1,9 +1,11 @@
 package curate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"reflect"
 	"runtime"
@@ -743,4 +745,178 @@ func TestConsolidateRecallPrecomputedScoreDeterminismAndAlloc(t *testing.T) {
 	if gotAllocs*4 > refAllocs {
 		t.Fatalf("expected precomputed recall mallocs (%d) to be < 25%% of comparator-rescore (%d)", gotAllocs, refAllocs)
 	}
+}
+
+func TestClassifyClaimsShadowDiffClosedSet(t *testing.T) {
+	tests := []struct {
+		name   string
+		mode   string
+		oldDec Decision
+		newDec Decision
+		want   string
+	}{
+		{
+			name:   "claims expired",
+			mode:   ApplicabilityMergeOff,
+			oldDec: Decision{Status: entry.Stable},
+			newDec: Decision{Status: entry.Retired, Why: "all claim groups expired"},
+			want:   "claims_expired",
+		},
+		{
+			name:   "claims not yet started",
+			mode:   ApplicabilityMergeOff,
+			oldDec: Decision{Status: entry.Stable},
+			newDec: Decision{Status: entry.Candidate, Why: "claim group start not yet reached"},
+			want:   "claims_not_yet_started",
+		},
+		{
+			name:   "legacy valid time superseded by claims",
+			mode:   ApplicabilityMergeOn,
+			oldDec: Decision{Status: entry.Retired, Why: "expired"},
+			newDec: Decision{Status: entry.Stable},
+			want:   "legacy_vt_superseded_by_claims",
+		},
+		{
+			name:   "unexpected difference",
+			mode:   ApplicabilityMergeOff,
+			oldDec: Decision{Status: entry.Stable},
+			newDec: Decision{Status: entry.Retired, Why: "unexpected"},
+			want:   "unexplained",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyClaimsShadowDiff(tc.mode, tc.oldDec, tc.newDec); got != tc.want {
+				t.Fatalf("classifyClaimsShadowDiff() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func captureClaimsShadowDiffLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return &buf
+}
+
+func TestRecordClaimsShadowDiffOmitsTextAndWhy(t *testing.T) {
+	const (
+		id     = "synth-shadow-zero-body"
+		oldWhy = "SYNTHETIC-OLD-FREE-WHY"
+		newWhy = "SYNTHETIC-NEW-FREE-WHY"
+	)
+	logs := captureClaimsShadowDiffLog(t)
+	run := &store.Run{Counts: map[string]int{}}
+	oldDec := Decision{Status: entry.Stable, Why: oldWhy}
+	newDec := Decision{Status: entry.Retired, Why: newWhy}
+	recordClaimsShadowDiff(run, id, ApplicabilityMergeOn, oldDec, newDec)
+
+	want := fmt.Sprintf("claims_read_settle_diff id=%s old=%s new=%s cat=unexplained",
+		id, entry.Stable, entry.Retired)
+	if len(run.Notes) != 1 || run.Notes[0] != want {
+		t.Fatalf("run.Notes = %#v, want exactly %q", run.Notes, want)
+	}
+	if !strings.Contains(logs.String(), want) {
+		t.Fatalf("standard log does not contain %q: %q", want, logs.String())
+	}
+	joinedNotes := strings.Join(run.Notes, "\n")
+	for _, leaked := range []string{oldWhy, newWhy} {
+		if strings.Contains(joinedNotes, leaked) || strings.Contains(logs.String(), leaked) {
+			t.Fatalf("difference output leaked Decision.Why %q: notes=%q log=%q", leaked, joinedNotes, logs.String())
+		}
+	}
+
+	// A nil run must not panic; the text-free log line is still safe to emit.
+	recordClaimsShadowDiff(nil, id, ApplicabilityMergeOn, oldDec, newDec)
+	if len(run.Notes) != 1 {
+		t.Fatalf("nil-run recording mutated the existing run: %#v", run.Notes)
+	}
+}
+
+func newClaimsShadowDiffExpiringEntry(t *testing.T, id, text string) *entry.Entry {
+	t.Helper()
+	ev := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-shadow-1", Day: "2026-12-01",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+	specs := []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{{
+		key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+		unit: "chats/synth-shadow-1", day: "2026-12-01",
+		rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	}}
+	e := synthClaimsEntry(t, id, text, ev, specs)
+	e.Origin = entry.SelfReport
+	e.Status = entry.Stable
+	e.Vt = nil
+	return e
+}
+
+func assertClaimsShadowDiffRecorded(t *testing.T, run *store.Run, logs, id, text string, oldDec, newDec Decision, category string) {
+	t.Helper()
+	if got := run.Counts["claims_read_settle_diff"]; got != 1 {
+		t.Fatalf("claims_read_settle_diff count = %d, want 1 (counts=%+v)", got, run.Counts)
+	}
+	want := fmt.Sprintf("claims_read_settle_diff id=%s old=%s new=%s cat=%s",
+		id, oldDec.Status, newDec.Status, category)
+	if !slices.Contains(run.Notes, want) {
+		t.Fatalf("run.Notes missing %q: %#v", want, run.Notes)
+	}
+	if !strings.Contains(logs, want) {
+		t.Fatalf("standard log missing %q: %q", want, logs)
+	}
+	joinedNotes := strings.Join(run.Notes, "\n")
+	for _, leaked := range []string{text, oldDec.Why, newDec.Why} {
+		if leaked == "" {
+			continue
+		}
+		if strings.Contains(joinedNotes, leaked) {
+			t.Fatalf("run.Notes leaked entry text or Decision.Why %q: %#v", leaked, run.Notes)
+		}
+		if strings.Contains(logs, leaked) {
+			t.Fatalf("standard log leaked entry text or Decision.Why %q: %q", leaked, logs)
+		}
+	}
+}
+
+func TestSettleSubsetRecordsClaimsShadowDiffWithoutPayload(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+	t.Setenv(ApplicabilityMergeEnv, "")
+	const (
+		today = "2026-12-15"
+		id    = "synth-shadow-consolidate"
+		text  = "SYNTHETIC-CLAIMS-SHADOW-TEXT-CONSOLIDATE"
+	)
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	e := newClaimsShadowDiffExpiringEntry(t, id, text)
+	st.S.Entries[id] = e
+	st.S.ActiveDays = []string{"2026-12-01", today}
+
+	cfg := Defaults()
+	cfg.ClaimsRead = ClaimsReadShadow
+	cfg.ApplicabilityMerge = ApplicabilityMergeOff
+	c := &Curator{St: st, Cfg: cfg}
+	oldDec, _ := SettleWithMode(st.S, e, tally(st.S, e), today, ApplicabilityMergeOff)
+	if oldDec.Status != entry.Stable {
+		t.Fatalf("legacy fixture status = %q, want stable", oldDec.Status)
+	}
+	newDec := Decision{Status: entry.Retired, Why: "all claim groups expired"}
+	run := &store.Run{ID: "run-shadow-consolidate", Counts: map[string]int{}}
+	logs := captureClaimsShadowDiffLog(t)
+
+	c.settleSubset(today, run, map[string]bool{id: true})
+
+	assertClaimsShadowDiffRecorded(t, run, logs.String(), id, text, oldDec, newDec, "claims_expired")
 }

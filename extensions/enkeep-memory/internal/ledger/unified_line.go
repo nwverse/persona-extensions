@@ -94,7 +94,7 @@ func (s *State) FormatResidentLines(st *store.State, asOfDay string, pol Policy,
 		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
 			return false
 		}
-		if s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+		if s.IsRuleTombstoned(r) {
 			return false
 		}
 		if r.Status.StandingEligible() {
@@ -140,7 +140,7 @@ func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol P
 		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
 			return false
 		}
-		if s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+		if s.IsRuleTombstoned(r) {
 			return false
 		}
 		if r.Status.StandingEligible() {
@@ -244,12 +244,15 @@ func ruleToExitItemWithSource(st *store.State, r *LedgerRule, ctx settle.ClaimsC
 		}
 	}
 	item := exitline.Item{
-		ID:        r.ID,
-		Lane:      ruleLane(r),
-		Identity:  ruleIdentity(r),
-		Body:      body,
-		Exception: strings.TrimSpace(r.Exception),
-		Poles:     poles,
+		ID:                   r.ID,
+		Lane:                 ruleLane(r),
+		Identity:             ruleIdentity(r),
+		Body:                 body,
+		Exception:            strings.TrimSpace(r.Exception),
+		Poles:                poles,
+		IsSynthesizedCarrier: true,
+		ProtectedCore:        r.Status == StatusHard || r.Kind == KindGuardrail,
+		IsConfirmedHard:      entry.IsConfirmedHardLedger(string(r.Status), r.Origin, r.ConfirmedBy, r.HardReason, r.UserEdited),
 	}
 	backing := ledgerBackingEntries(st, r.BaseEvidenceIDs())
 	if len(backing) > 0 {

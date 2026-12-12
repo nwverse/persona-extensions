@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -197,11 +198,29 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		if err == nil {
 			// Path A: synchronously write shared tombstone, retire & counter-mark matching ledger rules,
 			// and invalidate memory caches so rejected claims never resurrect from ledger sync.
+			// A confirmed-hard rule is deliberately isolated: rejecting its derived portrait claim must
+			// never retire or counter-mark the rule itself.
 			today := a.localDay()
-			a.syncLedgerRejection(rejRef, rejEvIDs, rejText, "portrait_reject", today, "portrait_rejected", "portrait_reject:"+id+"@"+today)
+			isolatedHard := rejRef != "" && a.ledgerRuleIsConfirmedHard(rejRef)
+			if isolatedHard {
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "page_actions",
+					ID:         rejRef,
+					Op:         "tombstone_isolated",
+					HardBefore: true,
+					HardAfter:  true,
+					Reason:     "portrait_reject",
+				}))
+			} else {
+				a.syncLedgerRejection(rejRef, rejEvIDs, rejText, "portrait_reject", today, "portrait_rejected", "portrait_reject:"+id+"@"+today)
+			}
 			a.invalidateMemoryCaches()
 			a.warmMemoryPoolAsync()
-			toast = t.s("已移出画像", "Removed from portrait")
+			if isolatedHard {
+				toast = t.s("该条目关联已确认硬规矩，仅移出画像；如需撤销请到规则页操作", "This claim is linked to a confirmed hard rule and was removed from the portrait only. To retire the rule, use the rules page.")
+			} else {
+				toast = t.s("已移出画像", "Removed from portrait")
+			}
 			if s.Open == "pt:"+id {
 				s.Open = "portrait"
 			}
@@ -830,6 +849,21 @@ func (a *app) withdraw(ctx context.Context) {
 	if rep.Deferred {
 		a.logf("enkeep-memory: withdraw: exit A held back (it would add entries)")
 	}
+}
+
+// ledgerRuleIsConfirmedHard resolves ref against a freshly reloaded ledger snapshot so portrait rejection
+// never applies the lineage retirement path to a confirmed-hard rule.
+func (a *app) ledgerRuleIsConfirmedHard(ref string) bool {
+	if a == nil || strings.TrimSpace(ref) == "" {
+		return false
+	}
+	h := a.ensureLedger()
+	if h == nil {
+		return false
+	}
+	_ = h.Reload()
+	s := h.Snapshot()
+	return s != nil && ledger.IsConfirmedHardRule(s.Resolve(ref))
 }
 
 // mutatePortrait loads (or deterministically initializes) portrait.json, applies fn under the store lock,

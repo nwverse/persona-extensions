@@ -3,6 +3,7 @@ package exitaudit
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -543,8 +544,9 @@ func TestRunClassEntryReadsItsMembers(t *testing.T) {
 
 // An abstract entry is read through its class down to the class's actions;
 // the class's own fields are never read. When every action is excluded the
-// line is not let through, and a class whose members are all gone stands
-// for nothing.
+// line is not let through, and a live class whose members are missing
+// synthesizes an unstated reading (NoGroupUnstated) instead of hiding as a
+// place mismatch.
 func TestRunAbstractReadsTwoLevels(t *testing.T) {
 	a := synthEntry("synth-shelf-a", "Shelve the returned library books by noon.")
 	b := synthEntry("synth-shelf-b", "Shelve the new library books by evening.")
@@ -562,11 +564,11 @@ func TestRunAbstractReadsTwoLevels(t *testing.T) {
 	)}}
 	in.Log = []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-shelf-a", settle.ApplicabilityByUser)}
 	x := Run(in).Exits[0]
-	if x.Checked != 2 || len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-kitchen-tidy" || x.Mismatch[0].Reason != string(settle.HidePlaceMismatch) {
+	if x.Checked != 2 || len(x.Mismatch) != 0 {
 		t.Fatalf("one action excluded: checked %d mismatch %+v", x.Checked, x.Mismatch)
 	}
-	if len(x.MemberDetail) != 1 || x.MemberDetail[0].Line != "synth-kitchen-tidy" {
-		t.Fatalf("member detail: %+v", x.MemberDetail)
+	if x.NoGroupByReason[settle.NoGroupUnstated] != 1 || len(x.NoGroupUnstatedIDs) != 1 || x.NoGroupUnstatedIDs[0] != "synth-kitchen-tidy" {
+		t.Fatalf("hollow live container should record NoGroupUnstated: reasons=%+v ids=%+v", x.NoGroupByReason, x.NoGroupUnstatedIDs)
 	}
 	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-shelf-b", settle.ApplicabilityByUser))
 	x = Run(in).Exits[0]
@@ -574,7 +576,7 @@ func TestRunAbstractReadsTwoLevels(t *testing.T) {
 	for _, m := range x.Mismatch {
 		got[m.Line] = m.Reason
 	}
-	if len(got) != 2 || got["synth-tidy"] != string(settle.HideActorCorrected) {
+	if len(got) != 1 || got["synth-tidy"] != string(settle.HideActorCorrected) {
 		t.Fatalf("every action excluded: %+v", x.Mismatch)
 	}
 	detail := map[string]string{}
@@ -1347,5 +1349,76 @@ func TestRunSummarizesLineOverBudget(t *testing.T) {
 	}
 	if repOver.LineOverBudget != 2 || !strings.Contains(string(rawOver), `"line_over_budget":2`) {
 		t.Fatalf("LineOverBudget = %d, want 2 in JSON: %s", repOver.LineOverBudget, rawOver)
+	}
+}
+
+func TestRunSurfacesOverBudgetBucketsAndReviewListsTextFree(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	base := Input{
+		Today:   auditToday,
+		Entries: entriesOf(garden),
+		Exits:   []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+	}
+
+	// Empty LineStats omits over_budget_buckets, missing_carrier_situation_ids, and hard_protected_trimmed_ids.
+	repEmpty := Run(base)
+	rawEmpty, err := json.Marshal(repEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"over_budget_buckets"`, `"missing_carrier_situation_ids"`, `"hard_protected_trimmed_ids"`} {
+		if strings.Contains(string(rawEmpty), key) {
+			t.Fatalf("empty audit must omit %s from JSON: %s", key, rawEmpty)
+		}
+	}
+
+	// Populated LineStats surfaces all four buckets and both review ID lists sorted, deduplicated, and text-free.
+	in := base
+	in.LineStats = &exitline.AuditStats{
+		Total:                      6,
+		Emitted:                    2,
+		OverBudgetDropped:          4,
+		OverBudgetHardIDs:          []string{"lr-auto-2", "lr-auto-1", "lr-auto-2"},
+		OverBudgetGuardrailIDs:     []string{"lg-1"},
+		OverBudgetPinnedIDs:        []string{"pin-1"},
+		OverBudgetOtherIDs:         []string{"ov-other-1"},
+		MissingCarrierSituationIDs: []string{"lr-nosit-b", "lr-nosit-a", "lr-nosit-a"},
+		HardProtectedTrimmedIDs:    []string{"lr-trim-1"},
+	}
+	rep := Run(in)
+	if rep.OverBudgetBuckets == nil {
+		t.Fatalf("expected non-nil OverBudgetBuckets")
+	}
+	if !slices.Equal(rep.OverBudgetBuckets.Hard, []string{"lr-auto-1", "lr-auto-2"}) {
+		t.Fatalf("Hard bucket = %v, want [lr-auto-1 lr-auto-2]", rep.OverBudgetBuckets.Hard)
+	}
+	if !slices.Equal(rep.OverBudgetBuckets.Guardrail, []string{"lg-1"}) {
+		t.Fatalf("Guardrail bucket = %v, want [lg-1]", rep.OverBudgetBuckets.Guardrail)
+	}
+	if !slices.Equal(rep.OverBudgetBuckets.PinnedIdentity, []string{"pin-1"}) {
+		t.Fatalf("PinnedIdentity bucket = %v, want [pin-1]", rep.OverBudgetBuckets.PinnedIdentity)
+	}
+	if !slices.Equal(rep.OverBudgetBuckets.Other, []string{"ov-other-1"}) {
+		t.Fatalf("Other bucket = %v, want [ov-other-1]", rep.OverBudgetBuckets.Other)
+	}
+	if !slices.Equal(rep.MissingCarrierSituationIDs, []string{"lr-nosit-a", "lr-nosit-b"}) {
+		t.Fatalf("MissingCarrierSituationIDs = %v, want [lr-nosit-a lr-nosit-b]", rep.MissingCarrierSituationIDs)
+	}
+	if !slices.Equal(rep.HardProtectedTrimmedIDs, []string{"lr-trim-1"}) {
+		t.Fatalf("HardProtectedTrimmedIDs = %v, want [lr-trim-1]", rep.HardProtectedTrimmedIDs)
+	}
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wantKey := range []string{
+		`"over_budget_buckets"`, `"hard":["lr-auto-1","lr-auto-2"]`,
+		`"guardrail":["lg-1"]`, `"pinned_identity":["pin-1"]`, `"other":["ov-other-1"]`,
+		`"missing_carrier_situation_ids":["lr-nosit-a","lr-nosit-b"]`,
+		`"hard_protected_trimmed_ids":["lr-trim-1"]`,
+	} {
+		if !strings.Contains(string(raw), wantKey) {
+			t.Fatalf("Report JSON missing %s: %s", wantKey, raw)
+		}
 	}
 }

@@ -336,11 +336,19 @@ func TestClaimsMembers(t *testing.T) {
 	r4 := ReadClaimsMembers(members, ClaimsContext{ID: "synth-class", Corrections: []ClaimsCorrection{{Event: notHere("cx", "project-alpha")}}})
 	expectMatch(t, "alpha entry excluded", r4, sessProject("project-alpha", now15), want{shown: false})
 
-	// Members deeper than two levels are not read.
-	deep := []ClaimsMember{{Members: []ClaimsMember{{Members: []ClaimsMember{{Claims: dead}}}}}}
-	r5 := ReadClaimsMembers(deep, ClaimsContext{ID: "synth-deep"})
-	if len(r5.Groups) != 0 {
-		t.Fatalf("third-level member read: %d groups", len(r5.Groups))
+	// Members up to claimsMemberMaxDepth (6) levels are read; deeper nesting is capped.
+	three := []ClaimsMember{{Members: []ClaimsMember{{Members: []ClaimsMember{{Claims: dead}}}}}}
+	if r3Lvl := ReadClaimsMembers(three, ClaimsContext{ID: "synth-three"}); len(r3Lvl.Groups) != 1 || r3Lvl.NoGroupReason != NoGroupNone {
+		t.Fatalf("third-level member not read: groups=%d reason=%q", len(r3Lvl.Groups), r3Lvl.NoGroupReason)
+	}
+	six := []ClaimsMember{{Members: []ClaimsMember{{Members: []ClaimsMember{{Members: []ClaimsMember{{Members: []ClaimsMember{{Members: []ClaimsMember{{Claims: dead}}}}}}}}}}}}
+	if r6Lvl := ReadClaimsMembers(six, ClaimsContext{ID: "synth-six"}); len(r6Lvl.Groups) != 1 || r6Lvl.NoGroupReason != NoGroupNone {
+		t.Fatalf("sixth-level member not read: groups=%d reason=%q", len(r6Lvl.Groups), r6Lvl.NoGroupReason)
+	}
+	seven := []ClaimsMember{{Members: six}}
+	r7Lvl := ReadClaimsMembers(seven, ClaimsContext{ID: "synth-seven"})
+	if r7Lvl.NoGroupReason != NoGroupUnstated || len(r7Lvl.Groups) != 1 || r7Lvl.Groups[0].App.Place.Value != TriUnstated {
+		t.Fatalf("seventh-level member must not expose stored unlimited group: reason=%q groups=%+v", r7Lvl.NoGroupReason, r7Lvl.Groups)
 	}
 	two := []ClaimsMember{{Members: []ClaimsMember{{Claims: dead}}}}
 	if r6 := ReadClaimsMembers(two, ClaimsContext{ID: "synth-two"}); len(r6.Groups) != 1 {
@@ -1013,8 +1021,11 @@ func TestClaimsMemberUnknownVersionReadsLegacy(t *testing.T) {
 	r := ReadClaimsMembers([]ClaimsMember{{Entry: e, Claims: newer}}, ClaimsContext{ID: "synth-mvc"})
 	expectMatch(t, "legacy alpha", r, sessProject("project-alpha", now15), want{shown: true, cite: false})
 	expectMatch(t, "legacy gamma", r, sessProject("project-gamma", now15), want{shown: false})
-	if r2 := ReadClaimsMembers([]ClaimsMember{{Claims: newer}}, ClaimsContext{ID: "synth-mvc"}); len(r2.Groups) != 0 {
-		t.Fatalf("an unknown version without its entry must add no group: %d", len(r2.Groups))
+	// Without Entry, an unknown-version store adds no stored group (does not
+	// expose its TriUnlimited global), falling back to synthesized NoGroupUnstated.
+	r2 := ReadClaimsMembers([]ClaimsMember{{Claims: newer}}, ClaimsContext{ID: "synth-mvc"})
+	if r2.NoGroupReason != NoGroupUnstated || len(r2.Groups) != 1 || r2.Groups[0].App.Place.Value != TriUnstated {
+		t.Fatalf("unknown version without entry: reason=%q groups=%+v, want NoGroupUnstated with 1 TriUnstated group", r2.NoGroupReason, r2.Groups)
 	}
 }
 
@@ -1636,14 +1647,22 @@ func TestClaimsUserWidenBeatsReadingExclusion(t *testing.T) {
 	}
 }
 
-// A member store whose groups are malformed adds nothing when it is read
-// without its entry.
+// A member store whose groups are malformed adds no stored group when it is
+// read without its entry: it is classified as a live unstructured leaf
+// (NoGroupUnstated with a single TriUnstated group, never misclassified as
+// user-rejected and never exposing the malformed store's TriUnlimited scope).
 func TestClaimsMemberMalformedStoreAddsNothing(t *testing.T) {
 	m := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-mm1", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}})
 	m.G[0].U[0].X[0].D = "2026-12-01:1"
 	r := ReadClaimsMembers([]ClaimsMember{{Claims: m}}, ClaimsContext{ID: "synth-mm"})
-	if len(r.Groups) != 0 {
-		t.Fatalf("a malformed member store must add no group: %d", len(r.Groups))
+	if r.NoGroupReason != NoGroupUnstated || len(r.Groups) != 1 || r.Groups[0].App.Place.Value != TriUnstated {
+		t.Fatalf("malformed member store: reason=%q groups=%+v, want NoGroupUnstated with 1 TriUnstated group", r.NoGroupReason, r.Groups)
+	}
+	// Alongside a valid sibling, the malformed member contributes 0 stored groups.
+	valid := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-mm2", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-alpha")}})
+	rPair := ReadClaimsMembers([]ClaimsMember{{Claims: m}, {Claims: valid}}, ClaimsContext{ID: "synth-mm-pair"})
+	if rPair.NoGroupReason != NoGroupNone || len(rPair.Groups) != 1 {
+		t.Fatalf("malformed + valid sibling: reason=%q groups=%d, want NoGroupNone with 1 group", rPair.NoGroupReason, len(rPair.Groups))
 	}
 }
 
@@ -2939,5 +2958,109 @@ func TestFoldCiteNodeWithoutSpaceDistinctFromSameNameProject(t *testing.T) {
 	wantBoth := []string{FoldInexactCiteNodeWithoutSpace, FoldInexactSameNameProject}
 	if wTwoSpacesUnstated.NoSend || !reflect.DeepEqual(wTwoSpacesUnstated.Inexact, wantBoth) {
 		t.Fatalf("two-space unstated: nosend=%v inexact=%v, want %v", wTwoSpacesUnstated.NoSend, wTwoSpacesUnstated.Inexact, wantBoth)
+	}
+}
+
+func TestReadClaimsMembersNoGroupPrecedenceAndUnstatedFlow(t *testing.T) {
+	mainSess := sessMain(now15)
+
+	// 1. All members user-rejected -> empty + NoGroupUserRejected; MatchClaims
+	// returns HideUserRejected (never HidePlaceMismatch); FoldForWire blocks.
+	rRej := ReadClaimsMembers([]ClaimsMember{
+		{ID: "synth-rej-1", Dead: true, DeadCause: DeadCauseUserRejected},
+		{ID: "synth-rej-2", Dead: true, DeadCause: DeadCauseUserRejected},
+	}, ClaimsContext{ID: "synth-nogroup-rej"})
+	if rRej.NoGroupReason != NoGroupUserRejected || len(rRej.Groups) != 0 {
+		t.Fatalf("user_rejected reading: reason=%q groups=%d", rRej.NoGroupReason, len(rRej.Groups))
+	}
+	mRej := MatchClaims(rRej, mainSess)
+	if mRej.Shown || mRej.Reason != HideUserRejected || mRej.Reason == HidePlaceMismatch {
+		t.Fatalf("MatchClaims(user_rejected) = %+v, want Shown=false Reason=HideUserRejected", mRej)
+	}
+	wRej := FoldForWire(rRej, nil, now15, true)
+	if !wRej.NoSend || wRej.NoSendReason != NoGroupUserRejected {
+		t.Fatalf("FoldForWire(user_rejected) = (NoSend=%v Reason=%q), want true/%q", wRej.NoSend, wRej.NoSendReason, NoGroupUserRejected)
+	}
+	if exp, notYet := ClaimsAllExpired(rRej, nil, now15); exp || notYet {
+		t.Fatalf("ClaimsAllExpired(user_rejected) = (%v, %v), want (false, false)", exp, notYet)
+	}
+	if blocked, reason := ExportPrecheckReading(rRej, nil, now15); !blocked || reason != NoGroupUserRejected {
+		t.Fatalf("ExportPrecheckReading(user_rejected) = (%v, %q), want (true, %q)", blocked, reason, NoGroupUserRejected)
+	}
+
+	// 2. All dead members expired -> empty + NoGroupExpired; ClaimsAllExpired=(true,false).
+	rExp := ReadClaimsMembers([]ClaimsMember{
+		{ID: "synth-exp-1", Dead: true, DeadCause: DeadCauseExpired},
+		{ID: "synth-exp-2", Dead: true, DeadCause: DeadCauseExpired},
+	}, ClaimsContext{ID: "synth-nogroup-exp"})
+	if rExp.NoGroupReason != NoGroupExpired || len(rExp.Groups) != 0 {
+		t.Fatalf("expired reading: reason=%q groups=%d", rExp.NoGroupReason, len(rExp.Groups))
+	}
+	mExp := MatchClaims(rExp, mainSess)
+	if mExp.Shown || mExp.Reason != HideExpired {
+		t.Fatalf("MatchClaims(expired) = %+v, want Shown=false Reason=HideExpired", mExp)
+	}
+	wExp := FoldForWire(rExp, nil, now15, true)
+	if !wExp.NoSend || wExp.NoSendReason != NoGroupExpired {
+		t.Fatalf("FoldForWire(expired) = (NoSend=%v Reason=%q), want true/%q", wExp.NoSend, wExp.NoSendReason, NoGroupExpired)
+	}
+	if exp, notYet := ClaimsAllExpired(rExp, nil, now15); !exp || notYet {
+		t.Fatalf("ClaimsAllExpired(expired) = (%v, %v), want (true, false)", exp, notYet)
+	}
+	if blocked, reason := ExportPrecheckReading(rExp, nil, now15); !blocked || reason != string(HideExpired) {
+		t.Fatalf("ExportPrecheckReading(expired) = (%v, %q), want (true, %q)", blocked, reason, HideExpired)
+	}
+
+	// 3. Mixed dead causes: user_rejected strictly beats expired.
+	rMixed := ReadClaimsMembers([]ClaimsMember{
+		{ID: "synth-mix-exp", Dead: true, DeadCause: DeadCauseExpired},
+		{ID: "synth-mix-rej", Dead: true, DeadCause: DeadCauseUserRejected},
+	}, ClaimsContext{ID: "synth-nogroup-mixed"})
+	if rMixed.NoGroupReason != NoGroupUserRejected || len(rMixed.Groups) != 0 {
+		t.Fatalf("mixed dead reading: reason=%q groups=%d, want NoGroupUserRejected/0", rMixed.NoGroupReason, len(rMixed.Groups))
+	}
+
+	// 4. Live leaf with empty structured claims -> NoGroupUnstated with 1
+	// synthesized TriUnstated group; MatchClaims Shown=true, ClaimsAllExpired=(false,false),
+	// FoldForWire emits WireModeUnstated, ExportPrecheckReading allows.
+	emptyStore := entry.NewClaims()
+	emptyStore.SetSeen(nil)
+	liveNoClaims := &entry.Entry{
+		ID: "synth-live-empty", Status: entry.Stable, Grain: entry.Action,
+		Origin: entry.Behavior, Claims: emptyStore,
+	}
+	rUnstated := ReadEntryClaims(liveNoClaims, liveNoClaims.Claims, "", ClaimsContext{ID: liveNoClaims.ID})
+	if rUnstated.NoGroupReason != NoGroupUnstated || len(rUnstated.Groups) != 1 || rUnstated.Groups[0].App.Place.Value != TriUnstated {
+		t.Fatalf("live empty claims: reason=%q groups=%+v, want NoGroupUnstated/1 TriUnstated", rUnstated.NoGroupReason, rUnstated.Groups)
+	}
+	mUnstated := MatchClaims(rUnstated, mainSess)
+	if !mUnstated.Shown {
+		t.Fatalf("MatchClaims(NoGroupUnstated, main) = %+v, want Shown=true", mUnstated)
+	}
+	if exp, notYet := ClaimsAllExpired(rUnstated, nil, now15); exp || notYet {
+		t.Fatalf("ClaimsAllExpired(NoGroupUnstated) = (%v, %v), want (false, false)", exp, notYet)
+	}
+	wUnstated := FoldForWire(rUnstated, nil, now15, true)
+	foldNoViolation(t, "synthesized unstated", wUnstated)
+	if wUnstated.NoSend || wUnstated.Where.Mode != WireModeUnstated {
+		t.Fatalf("FoldForWire(NoGroupUnstated) = (NoSend=%v Where=%+v), want NoSend=false unstated", wUnstated.NoSend, wUnstated.Where)
+	}
+	if blocked, reason := ExportPrecheckReading(rUnstated, nil, now15); blocked || reason != "" {
+		t.Fatalf("ExportPrecheckReading(NoGroupUnstated) = (%v, %q), want (false, empty)", blocked, reason)
+	}
+
+	// 5. Path-scoped cycle detection in collectMembers terminates cleanly.
+	cyclic := []ClaimsMember{{
+		ID: "synth-cyc-a",
+		Members: []ClaimsMember{{
+			ID: "synth-cyc-b",
+			Members: []ClaimsMember{{
+				ID: "synth-cyc-a",
+			}},
+		}},
+	}}
+	rCyc := ReadClaimsMembers(cyclic, ClaimsContext{ID: "synth-cyc"})
+	if rCyc.NoGroupReason != NoGroupUnstated || len(rCyc.Groups) != 1 {
+		t.Fatalf("cyclic live containers without leaf: reason=%q groups=%d", rCyc.NoGroupReason, len(rCyc.Groups))
 	}
 }

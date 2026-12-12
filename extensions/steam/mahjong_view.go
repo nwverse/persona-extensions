@@ -73,19 +73,6 @@ func normalizedMahjongMode(v string) string {
 	return mahjongModeTrainer
 }
 
-func parseSingleMahjongTile(code string) (MahjongTile, bool) {
-	hand, count, err := parseMahjongTiles(strings.TrimSpace(code))
-	if err != nil || count != 1 {
-		return 0, false
-	}
-	for tile, n := range hand {
-		if n == 1 {
-			return MahjongTile(tile), true
-		}
-	}
-	return 0, false
-}
-
 func (a *app) nextMahjongDrill(st *pageState) MahjongAnalysis {
 	seed := st.MahjongSeed
 	if seed == 0 {
@@ -287,28 +274,6 @@ func mahjongDiscardTable(t *text, key string, analysis MahjongAnalysis, picked *
 		Rows:    rows,
 		Caption: caption,
 	}
-}
-
-func analyzeMahjong13TileHand(hand, visible MahjongHand) (shanten int, ukeireCount int, ukeireTiles []MahjongUkeire) {
-	solver := make(mahjongSolver)
-	shanten = solver.shanten(hand)
-	ukeireTiles = []MahjongUkeire{}
-	for tile, count := range hand {
-		copies := mahjongCopies - int(count) - int(visible[tile])
-		if copies <= 0 {
-			continue
-		}
-		hand[tile]++
-		if solver.shanten(hand) < shanten {
-			ukeireCount += copies
-			ukeireTiles = append(ukeireTiles, MahjongUkeire{
-				Tile:      MahjongTile(tile),
-				Remaining: copies,
-			})
-		}
-		hand[tile]--
-	}
-	return shanten, ukeireCount, ukeireTiles
 }
 
 func mahjongStatGrid(t *text, key string, stats MahjongPracticeStats) wire.Component {
@@ -525,12 +490,7 @@ func (a *app) mahjongTrainerSections(t *text, st *pageState, stats MahjongPracti
 					Title:  m.analyzeInWWYDBtn,
 					Action: &wire.Action{ID: mahjongOpenInAnalyzerAction},
 				},
-				{
-					Type:   wire.ComponentButton,
-					Key:    "mahjong-ask-ai",
-					Title:  m.askAIBtn,
-					Action: &wire.Action{ID: mahjongAskAIAction},
-				},
+				aiComposeRow(t, m.askAIBtn, mahjongAskAIAction),
 				mahjongDiscardTable(t, "mahjong-discard-table", analysis, pickedTile, 0),
 			},
 		})
@@ -662,12 +622,7 @@ func mahjongAnalyzerSections(t *text, st pageState, analyzeAttempted bool) []wir
 		visible, visibleCount, handErr = parseMahjongTiles(st.MahjongAnalyzeVis)
 	}
 	if handErr == nil {
-		for tile, count := range hand {
-			if count+visible[tile] > mahjongCopies {
-				handErr = fmt.Errorf("hand and visible tiles exceed four copies of %s", MahjongTile(tile))
-				break
-			}
-		}
+		handErr = hand.ValidateVisible(visible)
 	}
 
 	if handErr != nil {
@@ -743,12 +698,7 @@ func mahjongAnalyzerSections(t *text, st pageState, analyzeAttempted bool) []wir
 		}
 		resultItems = append(resultItems,
 			mahjongDiscardTable(t, "mahjong-analyzer-table", analysis, nil, visibleCount),
-			wire.Component{
-				Type:   wire.ComponentButton,
-				Key:    "mahjong-ask-ai",
-				Title:  m.askAIBtn,
-				Action: &wire.Action{ID: mahjongAskAIAction},
-			},
+			aiComposeRow(t, m.askAIBtn, mahjongAskAIAction),
 		)
 
 		out = append(out, wire.Section{

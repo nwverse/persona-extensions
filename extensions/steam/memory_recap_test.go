@@ -68,13 +68,13 @@ func TestPlaytimeRecapPeriodsFromLocalHistory(t *testing.T) {
 		start  string
 		mins   int
 	}{
-		{"month", "2026-11-01", 170}, {"quarter", "2026-10-02", 220}, {"year", "2026-01-01", 320}, {"all", "2025-12-10", 370},
+		{"month", "2026-11-01", 160}, {"quarter", "2026-10-02", 210}, {"year", "2026-01-01", 310}, {"all", "2025-12-10", 360},
 	} {
 		answer := toolAnswer(t, h, "steam_playtime_recap", fmt.Sprintf(`{"period":%q,"top_n":1}`, tc.period))
 		contains(t, answer, `"from":"`+tc.start, fmt.Sprintf(`"playtime_minutes":%d`, tc.mins), `"new_games":1`,
-			`"top_games":[`, `"backlog_at_start":2`, `"backlog_consumed":1`, `"backlog_consumption_rate":0.5`,
-			`"count_changes":{"backlog":-2,"completed":1,"dropped":1,"playing":0}`,
-			`"moved_into":{"backlog":0,"completed":1,"dropped":1,"playing":1}`)
+			`"compared_games":2`, `"baseline_games":3`, `"backlog_at_start":1`, `"backlog_consumed":1`, `"backlog_consumption_rate":1`,
+			`"count_changes":{"backlog":-1,"completed":1,"dropped":0,"playing":0}`,
+			`"moved_into":{"backlog":0,"completed":1,"dropped":0,"playing":1}`)
 		var result playtimeRecap
 		if err := json.Unmarshal([]byte(answer), &result); err != nil {
 			t.Fatal(err)
@@ -102,7 +102,7 @@ func TestPlaytimeRecapPeriodsFromLocalHistory(t *testing.T) {
 	view := act(t, h, nav, viewAnswer(t, h, nav), recapAction, nil)
 	view = act(t, h, nav, view, recapPeriodAction, map[string]string{"period": "year"})
 	page, _ := json.Marshal(view)
-	contains(t, string(page), "Observed 2026-01-01 through 2026-11-27", "5 h 20 min", "50%", "Fixture Quest")
+	contains(t, string(page), "Observed 2026-01-01 through 2026-11-27", "5 h 10 min", "100%", "Fixture Quest")
 }
 
 func TestPlaytimeRecapPageLoadsOnDemand(t *testing.T) {
@@ -116,7 +116,7 @@ func TestPlaytimeRecapPageLoadsOnDemand(t *testing.T) {
 	}
 	lib := act(t, h, nav, first, tabAction, map[string]string{tabField: tabLibrary})
 	filtered := act(t, h, nav, lib, "search", map[string]string{"q": "rally"})
-	insights := act(t, h, nav, filtered, tabAction, map[string]string{tabField: tabInsights})
+	insights := act(t, h, nav, filtered, recapAction, nil)
 	if len(insights.Sections) < 2 || len(insights.Sections[1].Items) == 0 ||
 		insights.Sections[1].Items[0].Type != wire.ComponentSegmented ||
 		insights.Sections[1].Items[0].Value != "month" || len(insights.Sections[1].Items[0].Choices) != 4 {
@@ -134,7 +134,7 @@ func TestPlaytimeRecapPageLoadsOnDemand(t *testing.T) {
 	if f.hit(ownedPath) != 1 || f.hit(recentPath) != 1 || f.hit(wishlistPath) != 1 {
 		t.Fatal("recap period changes should reuse the library and recent cache")
 	}
-	if back := act(t, h, nav, insights, tabAction, map[string]string{tabField: tabLibrary}); back.Search == nil || back.Search.Value != "rally" {
+	if back := popTo(t, h, nav, insights, filtered); back.Search == nil || back.Search.Value != "rally" {
 		t.Fatal("switching back from insights lost the library search state")
 	}
 }

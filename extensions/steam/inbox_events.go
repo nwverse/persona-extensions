@@ -161,6 +161,7 @@ type wishlistDeal struct {
 	wishItem
 	Giveaway bool   `json:"giveaway,omitempty"`
 	NewLow   bool   `json:"observed_new_low,omitempty"`
+	TiedLow  bool   `json:"observed_tied_low,omitempty"`
 	Target   bool   `json:"target_price_met,omitempty"`
 	URL      string `json:"url,omitempty"`
 }
@@ -169,10 +170,13 @@ func (d wishlistDeal) paidDiscount() bool {
 	return !d.Giveaway && d.Price != nil && d.Price.Final > 0 && d.Price.DiscountPercent > 0 && d.Price.DiscountPercent < 100
 }
 
-func wishlistNewLow(p *storePrice, history PriceHistory, after, at time.Time) bool {
-	return p != nil && p.Currency == history.Latest.Currency && !history.ObservedLowestAt.IsZero() && !history.Latest.At.After(at) &&
-		(p.Final < history.ObservedLowestFinal || p.Final == history.ObservedLowestFinal &&
-			history.ObservedLowestImproved && history.ObservedLowestAt.After(after))
+func (deal *wishlistDeal) evaluateLow(history PriceHistory, after, at time.Time) {
+	low := history.compareLow(deal.Price, at)
+	unseenDrop := !after.IsZero() && history.ObservedLowestImproved && history.ObservedLowestAt.After(after)
+	if low == tiedLow && unseenDrop && history.Latest.Final == deal.Price.Final {
+		low = newLow
+	}
+	deal.NewLow, deal.TiedLow = low == newLow, low == tiedLow
 }
 
 func compareWishlistDeals(a, b wishlistDeal) int {
@@ -249,9 +253,9 @@ func (t *text) wishlistPrice(deal wishlistDeal) string {
 	return price
 }
 
-func (t *text) wishlistRoundup(country string, started time.Time, deals []wishlistDeal) wishlistCandidate {
+func (t *text) wishlistRoundup(country string, started time.Time, total int, deals []wishlistDeal) wishlistCandidate {
 	top := deals[:min(len(deals), roundupTopDeals)]
-	preview := fmt.Sprintf(t.inboxTop, len(deals), country, len(top))
+	preview := fmt.Sprintf(t.inboxTop, total, country, len(top))
 	rows := make([]string, 0, len(top))
 	for i, deal := range top {
 		name := deal.Name
@@ -261,9 +265,8 @@ func (t *text) wishlistRoundup(country string, started time.Time, deals []wishli
 		price := t.wishlistPrice(deal)
 		if deal.NewLow {
 			price += " · " + t.inboxNewLow
-		}
-		if deal.Target {
-			price += " · " + t.inboxTarget
+		} else if deal.TiedLow {
+			price += " · " + t.wishRadar.tiedLowBadge
 		}
 		rows = append(rows, fmt.Sprintf("%d. %s · %s · %s", i+1, name, price, storeLink(deal.AppID)))
 	}
@@ -279,9 +282,9 @@ func (state *wishlistWatchState) candidates(cfg config, country string, t *text,
 	if targets == nil {
 		targets = cfg.wishlistTargets()
 	}
-	var giveaways, releasesAndDemos, priceAlerts, saleAlerts []wishlistCandidate
-	var sales []wishlistDeal
-	var uncertainSales int
+	var targetAlerts, giveaways, releasesAndDemos, priceAlerts, saleAlerts []wishlistCandidate
+	var roundupDeals []wishlistDeal
+	var saleCount, uncertainSales int
 	var ongoingSale bool
 	for _, item := range list.Items {
 		id := appIDText(item.AppID)
@@ -290,7 +293,9 @@ func (state *wishlistWatchState) candidates(cfg config, country string, t *text,
 		giveaway, ends := meta.promotion(item.Price, at)
 		deal := wishlistDeal{wishItem: item, Giveaway: giveaway}
 		if p := item.Price; p != nil {
-			deal.NewLow = cfg.wishlistTrigger("local_low") && wishlistNewLow(p, history[item.AppID], old.PriceAt, at)
+			if cfg.wishlistTrigger("local_low") {
+				deal.evaluateLow(history[item.AppID], old.PriceAt, at)
+			}
 			target, ok := targets[wishlistTargetKey{item.AppID, p.Currency}]
 			deal.Target = ok && p.Final <= target
 			old.PriceAt = at
@@ -304,7 +309,10 @@ func (state *wishlistWatchState) candidates(cfg config, country string, t *text,
 		old.Seen = at
 		window := old.SaleStarted.Format(time.RFC3339Nano)
 		if sale {
-			sales = append(sales, deal)
+			saleCount++
+			if !deal.Target {
+				roundupDeals = append(roundupDeals, deal)
+			}
 			ongoingSale = ongoingSale || !old.SaleStarted.After(previous)
 		} else if item.Price == nil && !old.Giveaway && !old.SaleStarted.IsZero() && (old.SaleEnd == 0 || int64(old.SaleEnd) > at.Unix()) {
 			uncertainSales++
@@ -339,11 +347,15 @@ func (state *wishlistWatchState) candidates(cfg config, country string, t *text,
 		}
 		if deal.NewLow {
 			reasons = append(reasons, t.inboxNewLow)
+		} else if deal.TiedLow && len(reasons) > 0 {
+			reasons = append(reasons, t.wishRadar.tiedLowBadge)
 		}
 		if len(reasons) != 0 {
 			key := fmt.Sprintf("%s/%s/%d", id, p.Currency, p.Final)
 			candidate := t.wishlistNotice(wishlistPriceKind, key, window, ends, item, t.wishlistPrice(deal)+" · "+strings.Join(reasons, " · "))
-			if sale {
+			if deal.Target {
+				targetAlerts = append(targetAlerts, candidate)
+			} else if sale {
 				saleAlerts = append(saleAlerts, candidate)
 			} else {
 				priceAlerts = append(priceAlerts, candidate)
@@ -352,18 +364,18 @@ func (state *wishlistWatchState) candidates(cfg config, country string, t *text,
 	}
 	trimOldest(state.Items, maxPriceHistories, func(item wishlistItemState) time.Time { return item.Seen })
 
-	if cfg.AllowsSaleRoundup() && len(sales) >= roundupMinDeals {
+	if cfg.AllowsSaleRoundup() && saleCount >= roundupMinDeals && len(roundupDeals) > 0 {
 		if state.Roundup.IsZero() || !ongoingSale {
 			state.Roundup = at
 		}
-		slices.SortFunc(sales, compareWishlistDeals)
-		giveaways = append(giveaways, t.wishlistRoundup(country, state.Roundup, sales))
+		slices.SortFunc(roundupDeals, compareWishlistDeals)
+		giveaways = append(giveaways, t.wishlistRoundup(country, state.Roundup, saleCount, roundupDeals))
 		saleAlerts = nil
 	}
-	if complete && len(sales)+uncertainSales < roundupMinDeals {
+	if complete && saleCount+uncertainSales < roundupMinDeals {
 		state.Roundup = time.Time{}
 	}
-	return slices.Concat(giveaways, releasesAndDemos, saleAlerts, priceAlerts)
+	return slices.Concat(targetAlerts, giveaways, releasesAndDemos, saleAlerts, priceAlerts)
 }
 
 func (s *EventCursorStore) observeWishlist(id, country string, cfg config, t *text, at time.Time, list *wishList, complete bool, histories map[uint32]PriceHistory, targets map[wishlistTargetKey]uint32) (out []wishlistDelivery, created int, err error) {
@@ -500,7 +512,7 @@ func (d *steamData) startWishlistInbox(hub *ext.Hub, t *text) {
 	})
 }
 
-func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (id, country string, list *wishList, issue problem) {
+func (d *steamData) readWishlistSignals(ctx context.Context, t *text, includeWatches bool) (id, country string, list *wishList, issue problem) {
 	p := d.account(ctx, profileTTL, true)
 	id, issue = d.wishlistID(p)
 	country = d.storeCountry(ctx, id)
@@ -511,6 +523,19 @@ func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (id, count
 		return id, country, nil, issue
 	}
 	list, issue = d.client.wishlist(ctx, id, country, t.storeLanguage)
+	if includeWatches {
+		watches := d.localWatches(ctx, id, country, t.storeLanguage, p, reading[wishList]{Data: list, Issue: issue}, true)
+		if watches.Data != nil && !watches.Stale {
+			if list == nil {
+				list = &wishList{Store: make(map[uint32]storeBrowseItem)}
+			}
+			list.Items = append(list.Items, watches.Data.Items...)
+			list.Total += watches.Data.Total
+			list.Checked += watches.Data.Checked
+			maps.Copy(list.Store, watches.Data.Store)
+		}
+		issue = cmp.Or(issue, watches.Issue)
+	}
 	if list != nil {
 		for i := range list.Items {
 			item := &list.Items[i]
@@ -528,7 +553,7 @@ func (d *steamData) scanWishlistInbox(ctx context.Context, t *text, notify func(
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, readBudget)
-	id, country, list, issue := d.readWishlistSignals(readCtx, t)
+	id, country, list, issue := d.readWishlistSignals(readCtx, t, true)
 	cancel()
 	if ctx.Err() != nil {
 		return
@@ -587,7 +612,7 @@ func (a *app) wishlistDeals(ctx context.Context, raw json.RawMessage) (map[strin
 	defer cancel()
 	d := a.steamData
 	t := textFor(a.locale)
-	id, country, list, issue := d.readWishlistSignals(ctx, t)
+	id, country, list, issue := d.readWishlistSignals(ctx, t, false)
 	out := map[string]any{"available": false, "country_code": country}
 	describeReading(out, "wishlist", reading[wishList]{Issue: issue}, t)
 	if list == nil {
@@ -602,7 +627,7 @@ func (a *app) wishlistDeals(ctx context.Context, raw json.RawMessage) (map[strin
 		giveaway, _ := list.Store[item.AppID].promotion(item.Price, at)
 		deal := wishlistDeal{wishItem: item, Giveaway: giveaway, URL: storeLink(item.AppID)}
 		if p := item.Price; p != nil && p.DiscountPercent < 100 {
-			deal.NewLow = wishlistNewLow(p, histories[item.AppID], time.Time{}, at)
+			deal.evaluateLow(histories[item.AppID], time.Time{}, at)
 			target, ok := targets[wishlistTargetKey{item.AppID, p.Currency}]
 			deal.Target = ok && p.Final <= target
 		}

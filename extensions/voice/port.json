@@ -1,5 +1,5 @@
 {
-  "source": "b6f37e7c36bafa63c07cda09715a2d9daa89c79d",
+  "source": "40da3e42860d4294bb72d317674daded66e5ce8a",
   "imports": {
     "github.com/nwverse/persona/server/internal/assistantwire": "github.com/nwverse/persona-extensions/extensions/voice/internal/assistantwire",
     "github.com/nwverse/persona/server/internal/channel": "github.com/nwverse/persona-extensions/extensions/voice/internal/channel",
@@ -40,6 +40,14 @@
       "dst": "internal/voice/avatar_e2e_test.go"
     },
     {
+      "src": "server/internal/modules/voice/avatar_instructions.go",
+      "dst": "internal/voice/avatar_instructions.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_instructions_test.go",
+      "dst": "internal/voice/avatar_instructions_test.go"
+    },
+    {
       "src": "server/internal/modules/voice/avatar_link.go",
       "dst": "internal/voice/avatar_link.go"
     },
@@ -50,6 +58,14 @@
     {
       "src": "server/internal/modules/voice/avatar_livekit_test.go",
       "dst": "internal/voice/avatar_livekit_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_poster.go",
+      "dst": "internal/voice/avatar_poster.go"
+    },
+    {
+      "src": "server/internal/modules/voice/avatar_poster_test.go",
+      "dst": "internal/voice/avatar_poster_test.go"
     },
     {
       "src": "server/internal/modules/voice/avatar_relay.go",
@@ -126,10 +142,6 @@
     {
       "src": "server/internal/modules/voice/mcp_language_test.go",
       "dst": "internal/voice/mcp_language_test.go"
-    },
-    {
-      "src": "server/internal/modules/voice/meeting_duplex_test.go",
-      "dst": "internal/voice/meeting_duplex_test.go"
     },
     {
       "src": "server/internal/modules/voice/nudge.go",
@@ -318,6 +330,10 @@
     {
       "src": "server/internal/modules/voice/tts_echo_settle_test.go",
       "dst": "internal/voice/tts_echo_settle_test.go"
+    },
+    {
+      "src": "server/internal/modules/voice/tts_first_audio_test.go",
+      "dst": "internal/voice/tts_first_audio_test.go"
     },
     {
       "src": "server/internal/modules/voice/tts_pacing_test.go",
@@ -577,7 +593,7 @@
       "src": "server/internal/prompts/prompts.go",
       "dst": "internal/prompts/prompts.go",
       "decl": "files",
-      "why": "Embeds only the templates copied: voice, mcp (its voice tools), shared (the one template they include) and tone (the tone card block a call speaks with)."
+      "why": "Embeds only the templates copied: voice, mcp (its voice tools), shared (the one template they include), tone (the tone card block a call speaks with) and meeting (the one template a continuous meeting call wraps its questions in, meeting/room_speech)."
     }
   ],
   "changed": [
@@ -634,12 +650,12 @@
     {
       "src": "server/internal/modules/voice/fakehub_test.go",
       "dst": "internal/voice/fakehub_test.go",
-      "why": "The fake hub sends agent.changed to the plugins' links as nwverse/persona#17894's hub does (a state change, with ended when the conversation leaves working; a turn's end; a card raised or answered; never a line), instead of serving /api/v1/ws. No …/live, /channels, files or live-calls routes, nor the socket's backlog (lastExchanges): any route the program does not call is answered 403 and noted (otherRoutes), as a scoped token's would be; a Persona node's probe of a new local port (GET /, User-Agent persona-ports) is not noted. GET /api/v1/style/resolve is served (the package asks for style.read)."
+      "why": "The fake hub sends agent.changed to the plugins' links as nwverse/persona#17894's hub does (a state change, with ended when the conversation leaves working; a turn's end; a card raised or answered; never a line), instead of serving /api/v1/ws. No …/live, …/artifacts, /channels, files or live-calls routes, nor the socket's backlog (lastExchanges): any route the program does not call is answered 403 and noted (otherRoutes), as a scoped token's would be; a Persona node's probe of a new local port (GET /, User-Agent persona-ports) is not noted. GET /api/v1/style/resolve is served (the package asks for style.read)."
     },
     {
       "src": "server/internal/modules/voice/hub.go",
       "dst": "internal/voice/hub.go",
-      "why": "The hub client carries initialize's scoped token (not the hub's own). meetingRoom (GET /api/v1/recordings/{id}/live) and channels (GET /api/v1/channels) are gone: no extension scope opens either (#17851)."
+      "why": "The hub client carries initialize's scoped token (not the hub's own). meetingRoom (GET /api/v1/recordings/{id}/live) and channels (GET /api/v1/channels) are gone: no extension scope opens either (#17851). meetingArtifacts asks for nothing and has none: no extension scope opens GET /api/v1/recordings/{id}/artifacts, so a meeting call's shared materials come only from the meeting bot's meeting_context frames on the call."
     },
     {
       "src": "server/internal/modules/voice/hublink.go",
@@ -655,6 +671,11 @@
       "src": "server/internal/modules/voice/meeting.go",
       "dst": "internal/voice/meeting.go",
       "why": "A meeting call checks its room by the target's session row (origin meeting, origin_ref the recording): no GET …/live, no directory fallback. codeMeetingEnded is the hub's 409 for an ended room."
+    },
+    {
+      "src": "server/internal/modules/voice/meeting_duplex_test.go",
+      "dst": "internal/voice/meeting_duplex_test.go",
+      "why": "The package reads no shared artifacts from the hub (hub.go): TestContinuousMeetingWakeNamesAndInitialArtifacts checks that the start's instructions list none and that the hub is not asked; the live dialect's second reconnect carries the pushed artifact again instead of one refreshed from the hub; \"refreshSnapshot keeps a pushed meeting_context\" replaces the race with a blocking hub read (and its proxy, newBlockingArtifactsProxy), since there is no such read. The rest is the built-in's."
     },
     {
       "src": "server/internal/modules/voice/meeting_test.go",
@@ -699,7 +720,7 @@
     {
       "src": "server/internal/modules/voice/session.go",
       "dst": "internal/voice/session.go",
-      "why": "The call archive's plumbing is gone (the kept lines, the archive taken at shutdown): 1.1.1, like 1.0.1, writes none (archive.go not ported)."
+      "why": "The call archive's plumbing is gone (the kept lines, the archive taken at shutdown): 1.1.7, like 1.0.1 and 1.1.1, writes none (archive.go not ported)."
     },
     {
       "src": "server/internal/modules/voice/session_lines.go",
@@ -719,7 +740,7 @@
     {
       "src": "server/internal/modules/voice/target.go",
       "dst": "internal/voice/target.go",
-      "why": "prepare checks the room from the session row it reads anyway (checkRoom), not a second read of …/live."
+      "why": "prepare checks the room from the session row it reads anyway (checkRoom), not a second read of …/live; it still asks hub.meetingArtifacts, which has none (hub.go)."
     },
     {
       "src": "server/internal/modules/voice/text_only_wire_test.go",
@@ -784,7 +805,7 @@
     {
       "src": "server/internal/modules/voice/wire.go",
       "dst": "internal/voice/wire.go",
-      "why": "The fake dialect's wire is gone."
+      "why": "The fake dialect's wire is gone, and quietContextWire's comment says no wire of the package implements it (the built-in's fake dialect was the only one; the tests' fakeWire stands in)."
     }
   ],
   "new": [
@@ -802,7 +823,7 @@
     },
     {
       "dst": "internal/voice/uplink_test.go",
-      "why": "A do-nothing upstream socket under the fake dialect's old name (newFakeLink), for the unit tests that need a session up; it says only what a test puts in its out channel."
+      "why": "A do-nothing upstream socket under the fake dialect's old name (newFakeLink), for the unit tests that need a session up; it says only what a test puts in its out channel. fakeWire, also under the fake dialect's old name, frames what it is given as that dialect did and decodes nothing: the one wire that takes quiet context within a session (quietContextWire), for the meeting call's tests of it."
     },
     {
       "dst": "internal/voice/whole_config_test.go",
@@ -840,11 +861,11 @@
   "dropped": [
     {
       "src": "server/internal/modules/voice/archive.go",
-      "why": "The call archive (#13249) is not written by 1.1.1, the version the source's official_package.json records, as it was not by 1.0.1: it went through POST /api/v1/machines/{mid}/files/write, which no extension scope opens (#17851). archive_machine and archive_dir stay in the form, marked as not written by the package, so an upgrade and a rollback keep them; a hub whose built-in has an archive computer set is not offered the hand-off to the package (docs/assistant/voice.md 5.8). session.go and session_lines.go no longer call it."
+      "why": "The call archive (#13249) is not written by 1.1.7, the version the source's official_package.json records, as it was not by 1.0.1 and 1.1.1: it went through POST /api/v1/machines/{mid}/files/write, which no extension scope opens (#17851). archive_machine and archive_dir stay in the form, marked as not written by the package, so an upgrade and a rollback keep them; a hub whose built-in has an archive computer set is not offered the hand-off to the package (docs/assistant/voice.md 5.8). session.go and session_lines.go no longer call it."
     },
     {
       "src": "server/internal/modules/voice/fake.go",
-      "why": "The fake dialect (hub.json only, never the settings form)."
+      "why": "The fake dialect (hub.json only, never the settings form), with its wire's quiet context (the tests' fakeWire stands in, uplink_test.go)."
     },
     {
       "src": "server/internal/modules/voice/transcribe_fake.go",
@@ -1035,6 +1056,10 @@
     {
       "src": "server/internal/modules/voice/testdata",
       "dst": "internal/voice/testdata"
+    },
+    {
+      "src": "server/internal/prompts/meeting/room_speech.md",
+      "dst": "internal/prompts/meeting/room_speech.md"
     }
   ]
 }

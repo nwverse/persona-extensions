@@ -28,6 +28,8 @@ type text struct {
 	problems                                                            map[problem]string
 
 	recentNews, noRecentNews, communityHub string
+	aiBadge, composeHint                   string
+	ai                                     aiText
 	tabs                                   workspaceTabsText
 	overviewUI                             overviewUIText
 	libraryFilters                         libraryFilterText
@@ -38,6 +40,7 @@ type text struct {
 	wishTarget                             wishlistTargetText
 	wishRadar                              wishlistRadarText
 	wishHistory                            wishlistHistoryText
+	sale                                   saleBudgetText
 	recap                                  recapText
 	insights                               insightsText
 	memory                                 memoryText
@@ -160,121 +163,142 @@ type setupGuideText struct {
 }
 
 type publicStoreText struct {
-	connectSection        string
-	connectTitle          string
-	connectSubtitle       string
-	publicStoreBadge      string
-	setupSteps            string
-	searchPlaceholder     string
-	searchSection         string
-	searchSectionQuery    string
-	filteredSectionTitle  string
-	noSearchResults       string
-	noFilterResults       string
-	clearSearch           string
-	resetFilters          string
-	searchUnavailable     string
-	specialsSection       string
-	topSellersSection     string
-	comingSoonSection     string
-	newReleasesSection    string
-	freeSection           string
-	highlightsSection     string
-	highlightsEmpty       string
-	categoryEmpty         string
-	retry                 string
-	catSpecials           string
-	catTopSellers         string
-	catComingSoon         string
-	catNewReleases        string
-	catFree               string
-	platformAll           string
-	platformDeck          string
-	tagAll                string
-	tagCoop               string
-	tagRoguelike          string
-	tagRPG                string
-	tagIndie              string
-	eventsSection         string
-	eventsFooter          string
-	eventActiveOne        string
-	eventActiveMany       string
-	eventUpcomingOne      string
-	eventUpcomingMany     string
-	eventSpringSale       string
-	eventSummerSale       string
-	eventAutumnSale       string
-	eventWinterSale       string
-	eventNextFest         string
-	eventFallbackSale     string
-	detailTitle           string
-	openStorePageBtn      string
-	aboutSection          string
-	showFullAbout         string
-	collapseAbout         string
-	screenshotsSection    string
-	screenshotLabel       string
-	reviewsLabel          string
-	reviewsCountOne       string
-	reviewsCountMany      string
-	noReviews             string
-	deckLabel             string
-	deckVerified          string
-	deckPlayable          string
-	deckUnsupported       string
-	deckUnknown           string
-	compareRegionsBtn     string
-	hideRegionsBtn        string
-	regionalSection       string
-	regionalTableCaption  string
-	regionalPartialNote   string
-	colRegion             string
-	colFinalPrice         string
-	colOriginalPrice      string
-	colDiscount           string
-	regionNames           map[string]string
-	metadataSection       string
-	developers            string
-	publishers            string
-	genres                string
-	features              string
-	languages             string
-	dlcLabel              string
-	dlcCountOne           string
-	dlcCountMany          string
-	dlcHint               string
-	featSinglePlayer      string
-	featMultiplayer       string
-	featOnlineCoop        string
-	featLocalCoop         string
-	featCoop              string
-	featControllerFull    string
-	featControllerPartial string
-	featAchievements      string
-	featCloud             string
-	featWorkshop          string
-	featTradingCards      string
-	pcReqSection          string
-	pcReqMinimum          string
-	pcReqRecommended      string
-	releaseDate           string
-	platforms             string
-	targetDesc            string
-	accountTargetDesc     string
-	confirmClearTarget    string
-	detailFallbackNote    string
-	inLibraryBadge        string
-	onWishlistBadge       string
-	ownershipOwnedNote    string
-	ownershipWishlistNote string
+	connectSection            string
+	connectTitle              string
+	connectSubtitle           string
+	connectToday              string
+	connectLibrary            string
+	publicStoreBadge          string
+	setupSteps                string
+	searchPlaceholder         string
+	recommend                 string
+	searchSection             string
+	searchSectionQuery        string
+	filteredSectionTitle      string
+	noSearchResults           string
+	noFilterResults           string
+	clearSearch               string
+	resetFilters              string
+	searchUnavailable         string
+	specialsSection           string
+	topSellersSection         string
+	comingSoonSection         string
+	newReleasesSection        string
+	freeSection               string
+	highlightsSection         string
+	highlightsEmpty           string
+	categoryEmpty             string
+	retry                     string
+	catSpecials               string
+	catTopSellers             string
+	catComingSoon             string
+	catNewReleases            string
+	catFree                   string
+	platformAll               string
+	platformDeck              string
+	tagAll                    string
+	tagCoop                   string
+	tagRoguelike              string
+	tagRPG                    string
+	tagIndie                  string
+	eventsSection             string
+	eventsFooter              string
+	eventActiveOne            string
+	eventActiveMany           string
+	eventUpcomingOne          string
+	eventUpcomingMany         string
+	eventSpringSale           string
+	eventSummerSale           string
+	eventAutumnSale           string
+	eventWinterSale           string
+	eventNextFest             string
+	eventFallbackSale         string
+	detailTitle               string
+	openStorePageBtn          string
+	aboutSection              string
+	showFullAbout             string
+	collapseAbout             string
+	screenshotsSection        string
+	screenshotLabel           string
+	reviewsLabel              string
+	reviewsCountOne           string
+	reviewsCountMany          string
+	noReviews                 string
+	deckLabel                 string
+	deckVerified              string
+	deckPlayable              string
+	deckUnsupported           string
+	deckUnknown               string
+	compareRegionsBtn         string
+	hideRegionsBtn            string
+	regionalSection           string
+	regionalTableCaption      string
+	regionalPartialNote       string
+	colRegion                 string
+	colFinalPrice             string
+	colOriginalPrice          string
+	colDiscount               string
+	regionNames               map[string]string
+	metadataSection           string
+	developers                string
+	publishers                string
+	genres                    string
+	features                  string
+	languages                 string
+	dlcLabel                  string
+	dlcCountOne               string
+	dlcCountMany              string
+	dlcHint                   string
+	featSinglePlayer          string
+	featMultiplayer           string
+	featOnlineCoop            string
+	featLocalCoop             string
+	featCoop                  string
+	featControllerFull        string
+	featControllerPartial     string
+	featAchievements          string
+	featCloud                 string
+	featWorkshop              string
+	featTradingCards          string
+	pcReqSection              string
+	pcReqMinimum              string
+	pcReqRecommended          string
+	releaseDate               string
+	platforms                 string
+	targetDesc                string
+	accountTargetDesc         string
+	confirmClearTarget        string
+	detailFallbackNote        string
+	inLibraryBadge            string
+	onWishlistBadge           string
+	ownershipOwnedNote        string
+	ownershipWishlistNote     string
+	tabOverview               string
+	tabAbout                  string
+	tabMedia                  string
+	reviewsPosNegFmt          string
+	regionalLocalCurrencyNote string
+	regionalSortedNote        string
+}
+
+type aiText struct {
+	discoveryReady, libraryReady      string
+	connectorOff, promptOff, toolsOff string
+	discoveryOff, guideOff            string
+	unknown, publishFailed            string
 }
 
 type workspaceTabsText struct {
-	overview, library, wishlist, store, topics, insights string
+	overview, library, wishlist, store, topics, insights, settings string
 }
 
 type overviewUIText struct {
-	playingCount, dealsSpotlight, viewAllWishlist string
+	playingCount, dealsSpotlight, viewAllWishlist, recommend string
+	nowPlayingSection, continueSection, focusNoRecent        string
+	exploreStore, exploreStoreHint                           string
+	tonightLink, updatesLink, updatesPrompt, updatesHint     string
+	guidesTitle, progressTitle, addedPlaytime, addedGames    string
+	guideAction, discoverSection                             string
 }
 
 type libraryFilterText struct {
@@ -290,25 +314,34 @@ type tonightText struct {
 	title, subtitle                                            string
 	budgetLabel, budget30m, budget2h, budget3h                 string
 	moodLabel, moodContinue, moodBacklog, moodShort, moodFresh string
-	picksSection, noPicks                                      string
+	picksSection, noPicks, recommend                           string
+	shuffleBtn, actionsSection, batchFooterFmt                 string
 }
 
 type coopViewText struct {
-	title, titleWithFriend, subtitle          string
-	sharedCount, coopCount, listSection       string
-	combinedTime, everyonePlayed, coopUnknown string
-	noSharedGames, privateLibrary             string
-	friendsRadarTitle, friendsTapHint         string
-	noActiveFriends, moreActiveFriends        string
+	pick, choose, compare, selected, included, skipped, unavailable, solo, emptyMode, multiplayer, coop, localCoop, groupPlayed string
+	title, titleWithFriend, subtitle                                                                                            string
+	sharedCount, coopCount, listSection                                                                                         string
+	combinedTime, everyonePlayed, coopUnknown                                                                                   string
+	noSharedGames, privateLibrary                                                                                               string
+	friendsRadarTitle, friendsTapHint                                                                                           string
+	noActiveFriends, moreActiveFriends                                                                                          string
+	modeLabel, modeAll, modeOnlineCoop                                                                                          string
+	modePvP, modeLocal, lanCoop                                                                                                 string
 }
 
 type achievementDetailText struct {
+	pin, unpin, pinned            string
+	pinLimit, sprintTargets       string
 	easiestLocked, recentUnlocked string
 	hiddenTitle, hiddenDetail     string
 	unlockedOn                    string
+	nextSprint, perfected         string
+	remainingFmt                  string
 }
 
 type recapText struct {
+	coverage, noStatus                             string
 	title, period, invalidArgs, noBaseline, window string
 	topGames, addedTime, newGames, annotations     string
 	progress, backlog, movedInto, consumption      string
@@ -325,25 +358,27 @@ type insightsText struct {
 	topGamesSeries        string
 	backlogConsumedDetail string
 
-	achTitle             string
-	achScannedLabel      string
-	achCandidateDetail   string
-	achUnlockedLabel     string
-	achCompletionDetail  string
-	achPerfectedLabel    string
-	achSprintLabel       string
-	achScopeHint         string
-	achPartialNotice     string
-	perfectedTitle       string
-	perfectedSubtitle    string
-	perfectedEmpty       string
-	perfectedEmptyDetail string
-	sprintTitle          string
-	sprintSubtitle       string
-	sprintLeftBadge      string
-	sprintClickHint      string
-	sprintEmpty          string
-	sprintEmptyDetail    string
+	achTitle                string
+	achScannedLabel         string
+	achCoverage, achUnknown string
+	achCandidateDetail      string
+	achUnlockedLabel        string
+	achCompletionDetail     string
+	achPerfectedLabel       string
+	achSprintLabel          string
+	achScopeHint            string
+	achPartialNotice        string
+	perfectedTitle          string
+	perfectedSubtitle       string
+	perfectedEmpty          string
+	perfectedEmptyDetail    string
+	sprintTitle             string
+	sprintSubtitle          string
+	sprintPinned            string
+	sprintLeftBadge         string
+	sprintClickHint         string
+	sprintEmpty             string
+	sprintEmptyDetail       string
 
 	valueTitle             string
 	valuePricedLabel       string
@@ -362,6 +397,13 @@ type insightsText struct {
 	valueRankingFooter     string
 	valueEmptyTitle        string
 	valueEmptyDetail       string
+	achCompletionGauge     string
+	achPerfectedGauge      string
+	valueColGame           string
+	valueColHours          string
+	valueColPrice          string
+	valueColRate           string
+	valueTableCaption      string
 }
 
 type memoryText struct {
@@ -376,20 +418,33 @@ type backlogText struct {
 	updatedAt, updatedAtUnknown                                      string
 	notePlaceholder, noteDetail, tagsPlaceholder, tagsDetail         string
 	invalidNote, invalidTags, invalidRating                          string
+	editBtn, addBtn, cancelEdit                                      string
 	save, clear, confirmClear, saved, cleared, accountChanged        string
 	activity                                                         map[string]string
 	statuses                                                         map[BacklogStatus]string
 	pickFamiliar, pickRecent, pickTime, pickPlaying, pickQueued      string
 	pickPaused, pickUnplayed, pickTried, pickLongTerm, pickCompleted string
+	pickRating, pickTags                                             string
+}
+
+type saleBudgetText struct {
+	title, amount, calculate, collapse, changed, invalid, order string
+	total, left, saved, excluded, unknown, empty                string
 }
 
 type wishlistTargetText struct {
+	watchList, watchAdd, watchSave, watchRemove, watchOnly, watchOff  string
 	detailTitle, marketOverview, currentPrice, observedLow, noHistory string
 	regionCurrency, viewInStore, comingSoon, unreleasedHint, unpriced string
 	wasPriceDiscount, sectionTitle, description, legacyHint           string
 	priceLabel, placeholder, inputDetail, save, clear, confirmClear   string
 	savedToast, cleared, invalidPrice, accountChanged                 string
+	currencyChanged, savedDevice, savedOnly, unverified               string
+	monitoring, paused                                                string
 	rowHint, metBadge, metBannerTitle, metBannerDetail                string
+	editBtn, setBtn, reconfirmBtn, cancelEdit                         string
+	reconfirmBadge, monitoringBadge, pausedBadge, savedBadge          string
+	statusLabel, sideInfoTitle, sampleRangeLabel                      string
 }
 
 type wishlistRadarText struct {
@@ -401,6 +456,7 @@ type wishlistRadarText struct {
 	statFree         string
 	noDealsHint      string
 	localLowBadge    string
+	tiedLowBadge     string
 	giveawayBadge    string
 	filterAll        string
 	filterDiscounted string
@@ -413,6 +469,8 @@ type wishlistRadarText struct {
 
 type wishlistHistoryText struct {
 	sectionTitle     string
+	scope            string
+	lowDetail        string
 	observedSeries   string
 	targetSeries     string
 	chartDetail      string
@@ -469,6 +527,8 @@ type topicsText struct {
 	libraryGallerySection   string
 	customSection           string
 	readyBadge              string
+	pin, unpin, pinned      string
+	resumeFmt               string
 	featuredBadge           string
 	mahjongTableBadge       string
 	mahjongFeaturedSubtitle string
@@ -477,7 +537,6 @@ type topicsText struct {
 	storeUnavailable        string
 	countsFmt               string
 	updatedOn               string
-	aiBadge                 string
 	appIDLabel              string
 	appIDPlaceholder        string
 	appIDDetail             string
@@ -489,6 +548,12 @@ type topicsText struct {
 	contextSaveFailed       string
 
 	gameHubTitle             string
+	gameInfoTitle            string
+	inLibraryBadge           string
+	noGuideStatus            string
+	playtimeLabel            string
+	recentPlaytimeLabel      string
+	guideContentsLabel       string
 	openTopicBtn             string
 	openGameHubBtn           string
 	openMahjongHubBtn        string
@@ -496,34 +561,39 @@ type topicsText struct {
 	refreshWithAI            string
 	playtimeBadgeFmt         string
 	landingSubtitle          string
+	landingGuideHint         string
 	mahjongLandingSubtitle   string
 	landingActionsTitle      string
-	landingBuildDetail       string
 	landingStoreDetail       string
 	landingPlaytimeTitle     string
 	landingPlaytimeDetailFmt string
 
-	mahjongShowcaseTitle  string
-	mahjongShowcaseFooter string
-	mahjongPreviewAlt     string
-	mahjongPreviewCaption string
-	mahjongEnterTableBtn  string
-	mahjongOpenWWYDBtn    string
+	mahjongShowcaseTitle        string
+	mahjongPracticeSection      string
+	mahjongGuideSection         string
+	mahjongWebEnterTableBtn     string
+	mahjongWebStandardTitle     string
+	mahjongWebStandardSubtitle  string
+	mahjongNativeTrainerBtn     string
+	mahjongNativeAnalyzerTitle  string
+	mahjongNativeAnalyzerDetail string
+	mahjongBestStreakFmt        string
 
 	modeSections string
 	modeTables   string
 	modeDrills   string
 	modeSources  string
 
-	patchStaleBadge     string
-	patchStaleTitle     string
-	patchStaleDetailFmt string
+	patchStaleBadge string
+	patchStaleTitle string
 
 	sectionsListTitle string
 	activeSection     string
 	noSections        string
 	sectionKinds      map[string]string
 
+	wikiSearchLabel       string
+	wikiSearchBtn         string
 	wikiSearchPlaceholder string
 	wikiQueryBannerFmt    string
 	wikiClearSearch       string
@@ -687,7 +757,7 @@ var english = text{
 	details: "Game details", store: "Open in Steam Store",
 	recent: "Recently played", recentTime: "Last 2 weeks", totalTime: "Total playtime", owned: "Owned games",
 	library: "Game library", wishlist: "Wishlist", discounted: "Wishlist discounts",
-	search: "Search your library by name or AppID", sort: "Sort library",
+	search: "Search your library", sort: "Sort library",
 	byPlaytime: "Playtime", byLastPlayed: "Last played", byName: "Name",
 	playStatusAll: "All", playStatusPlayed: "Played", playStatusUnplayed: "Unplayed 0m",
 	previous: "Previous", next: "Next", showing: "%d–%d of %d", capped: "This snapshot includes %d of %d titles.",
@@ -703,18 +773,48 @@ var english = text{
 	game: "App %d", playing: "Playing %s", unknown: "Status unavailable",
 	recentNews: "Recent official updates", noRecentNews: "No recent official game updates were found.",
 	communityHub: "Steam Community Hub",
+	aiBadge:      "AI",
+	composeHint:  "Guide skill enabled. Opens a new Persona conversation with an editable draft.",
+	ai: aiText{
+		discoveryReady: "Research tools and discovery skill enabled. Opens a new Persona conversation with an editable draft.",
+		libraryReady:   "Uses your library, not the Store. Opens a new Persona conversation with an editable draft.",
+		connectorOff:   "Steam connector is off. Open Steam settings to enable it under Contributions.",
+		promptOff:      "Quick prompt is off. Open Steam settings to enable it under Contributions.",
+		toolsOff:       "Research tools are off. Open Steam settings to enable them, then check the discovery skill under Contributions.",
+		discoveryOff:   "Research tools are on, but the discovery skill is off. Open Steam settings to enable it under Contributions.",
+		guideOff:       "Guide skill is off. Open Steam settings to enable it under Contributions.",
+		unknown:        "Skill status is unknown. Open Steam settings to check Contributions.",
+		publishFailed:  "Skill could not be published. Open Steam settings and check the extension.",
+	},
 	tabs: workspaceTabsText{
-		overview: "Overview",
+		overview: "Today",
 		library:  "Library",
 		wishlist: "Wishlist",
-		store:    "Store",
-		topics:   "Topics",
-		insights: "Insights",
+		store:    "Discover",
+		topics:   "My guides",
+		insights: "Insights & recap",
+		settings: "Steam settings",
 	},
 	overviewUI: overviewUIText{
-		playingCount:    "Playing",
-		dealsSpotlight:  "Wishlist deals spotlight",
-		viewAllWishlist: "View all wishlist",
+		playingCount:      "Playing",
+		dealsSpotlight:    "Notable wishlist deals",
+		viewAllWishlist:   "All wishlist",
+		recommend:         "Discover new games with AI",
+		nowPlayingSection: "Playing now",
+		continueSection:   "Jump back in",
+		focusNoRecent:     "Pick your next game",
+		exploreStore:      "Explore Steam Store",
+		exploreStoreHint:  "Browse specials, top sellers, and upcoming releases.",
+		tonightLink:       "Filter & shuffle",
+		updatesLink:       "All updates",
+		updatesPrompt:     "Check recent official updates",
+		updatesHint:       "Patch notes and announcements for your games.",
+		guidesTitle:       "Recent guides",
+		progressTitle:     "Recent progress",
+		addedPlaytime:     "Added playtime",
+		addedGames:        "+%d new",
+		guideAction:       "Guide",
+		discoverSection:   "Discover more",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "Progress status",
@@ -733,49 +833,74 @@ var english = text{
 		clearFilters:     "Reset filters",
 	},
 	tonight: tonightText{
-		title:        "Tonight's Pick",
-		subtitle:     "Ranked locally from your playtime, recent activity, and backlog status.",
-		budgetLabel:  "Time budget",
-		budget30m:    "30m",
-		budget2h:     "1–2h",
-		budget3h:     "3h+",
-		moodLabel:    "Mood",
-		moodContinue: "Continue",
-		moodBacklog:  "Backlog",
-		moodShort:    "Quick",
-		moodFresh:    "Fresh",
-		picksSection: "Top picks for tonight",
-		noPicks:      "No matching games in your visible library for this mood.",
+		title:          "Tonight's Pick",
+		subtitle:       "Instant picks from your library based on your playtime and progress.",
+		recommend:      "Ask AI to pick from your library",
+		budgetLabel:    "Time budget",
+		budget30m:      "30m",
+		budget2h:       "90m",
+		budget3h:       "3h",
+		moodLabel:      "Mood",
+		moodContinue:   "Continue",
+		moodBacklog:    "Backlog",
+		moodShort:      "Quick",
+		moodFresh:      "Fresh",
+		picksSection:   "Top picks for tonight",
+		noPicks:        "No matching games in your visible library for this mood.",
+		shuffleBtn:     "Another set",
+		actionsSection: "More options",
+		batchFooterFmt: "Set %d of %d",
 	},
 	coopUI: coopViewText{
+		pick: "Choose friends", choose: "Choose 1–4 friends", compare: "Compare libraries", selected: "Selected", included: "Compared with %d of %d friends", skipped: "Skipped: %s · %s", unavailable: "Library unavailable", solo: "Single-player", emptyMode: "No matches on this page.", multiplayer: "Multiplayer", coop: "Co-op", localCoop: "Local Co-op", groupPlayed: "All played",
 		title:             "Shared co-op games",
 		titleWithFriend:   "Shared with %s",
-		subtitle:          "Games owned by both of you with multiplayer or co-op support.",
+		subtitle:          "Shared ownership, with modes listed by the Steam Store.",
 		sharedCount:       "Shared games",
-		coopCount:         "Co-op / Multiplayer",
-		listSection:       "Play together",
+		coopCount:         "Multiplayer on this page",
+		listSection:       "Games in common",
 		combinedTime:      "Combined %s",
 		everyonePlayed:    "Both played",
-		coopUnknown:       "Multiplayer unverified",
-		noSharedGames:     "No shared multiplayer or co-op games were found with this friend.",
+		coopUnknown:       "Unclassified",
+		noSharedGames:     "No games in common across the visible libraries.",
 		privateLibrary:    "This friend's Steam game library is private or unavailable.",
 		friendsRadarTitle: "Friends Radar",
 		friendsTapHint:    "Tap a friend to view shared co-op games.",
 		noActiveFriends:   "No friends are currently online or in game.",
 		moreActiveFriends: "More friends are online or in game.",
+		modeLabel:         "Mode",
+		modeAll:           "All",
+		modeOnlineCoop:    "Online Co-op",
+		modePvP:           "PvP",
+		modeLocal:         "Local",
+		lanCoop:           "LAN Co-op",
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "Easiest locked achievements",
+		pin:            "Pin for sprint",
+		unpin:          "Unpin",
+		pinned:         "Pinned",
+		pinLimit:       "Unpin a target first. Each game can have up to %d pinned achievements.",
+		sprintTargets:  "Sprint targets and other locked achievements",
 		recentUnlocked: "Recently unlocked",
 		hiddenTitle:    "Hidden achievement",
 		hiddenDetail:   "Unlock to reveal details",
 		unlockedOn:     "Unlocked %s",
+		nextSprint:     "Next easiest",
+		perfected:      "100% Perfected",
+		remainingFmt:   "%d left",
+	},
+	sale: saleBudgetText{
+		title: "Sale budget", amount: "Budget (%s)", calculate: "Plan purchases", collapse: "Collapse", changed: "Store currency changed. Enter a new budget.", invalid: "Enter a positive budget with up to two decimal places.", order: "Next in list order",
+		total: "Total (%d games)", left: "Remaining", saved: "Savings", excluded: "Excluded: %d free · %d unpriced · %d other currencies.", unknown: "%d missing original prices are not counted toward savings.", empty: "No priced games fit this budget.",
 	},
 	wishTarget: wishlistTargetText{
+		watchList: "Local price watchlist", watchAdd: "Watch price locally", watchSave: "Save and watch locally", watchRemove: "Stop watching",
+		watchOnly: "Tracking prices and discounts", watchOff: "Local prices refresh here. Background alerts are off.",
 		detailTitle:      "Wishlist game",
 		marketOverview:   "Price & store info",
 		currentPrice:     "Current price",
-		observedLow:      "Observed local low",
+		observedLow:      "Lowest recorded here",
 		noHistory:        "No local history",
 		regionCurrency:   "Store region / currency",
 		viewInStore:      "View in Steam Store",
@@ -784,7 +909,7 @@ var english = text{
 		unpriced:         "No price listed",
 		wasPriceDiscount: "Was %s · %d%% off",
 		sectionTitle:     "Target price alert",
-		description:      "When the Steam Store price drops to or below this amount, you will receive a notification if Steam Inbox wishlist alerts are enabled. If the current price already meets your target, it is highlighted immediately here.",
+		description:      "Save a target to highlight matching prices here. Turn on Steam Inbox events for background wishlist checks.",
 		legacyHint:       "Currently loaded from legacy settings; saving stores it locally for this account.",
 		priceLabel:       "Target alert price (%s)",
 		placeholder:      "e.g. 99 or 19.99",
@@ -796,20 +921,38 @@ var english = text{
 		cleared:          "Target price cleared.",
 		invalidPrice:     "Enter a positive target price with at most two decimal places (for example, 99 or 19.99).",
 		accountChanged:   "Your Steam account changed. Reopen this game to update its target price.",
+		currencyChanged:  "The Store currency changed. Reopen this game and enter a target in the new currency.",
+		savedDevice:      "Saved only on this device. No Steam account is connected for background alerts.",
+		savedOnly:        "Saved only. This game is not on the wishlist checked by Steam Inbox.",
+		unverified:       "Paused · Your target is saved, but the wishlist could not be verified.",
+		monitoring:       "Monitoring · Steam Inbox checks this target during price updates.",
+		paused:           "Paused · Your target is saved. Turn on Steam Inbox events to monitor it.",
 		rowHint:          "Target ≤ %s",
 		metBadge:         "Target met",
 		metBannerTitle:   "Target price reached",
 		metBannerDetail:  "Current Steam Store price is at or below your target (%s).",
+		editBtn:          "Edit target price",
+		setBtn:           "Set target price",
+		reconfirmBtn:     "Reconfirm target in %s",
+		cancelEdit:       "Cancel",
+		reconfirmBadge:   "Reconfirm",
+		monitoringBadge:  "Monitoring",
+		pausedBadge:      "Paused",
+		savedBadge:       "Saved",
+		statusLabel:      "Alert status",
+		sideInfoTitle:    "Wishlist info",
+		sampleRangeLabel: "Recorded range",
 	},
 	wishRadar: wishlistRadarText{
 		sectionTitle:     "Deal Radar spotlight",
 		statTotal:        "Wishlist",
 		statDiscounted:   "Discounted",
 		statTargetMet:    "Target met",
-		statLocalLow:     "Local low",
+		statLocalLow:     "New recorded lows",
 		statFree:         "Free / Giveaway",
 		noDealsHint:      "No active wishlist deals right now. Open any game below to set a target price.",
-		localLowBadge:    "Local low",
+		localLowBadge:    "New recorded low",
+		tiedLowBadge:     "Tied recorded low",
 		giveawayBadge:    "Free",
 		filterAll:        "All",
 		filterDiscounted: "Discounted",
@@ -821,6 +964,8 @@ var english = text{
 	},
 	wishHistory: wishlistHistoryText{
 		sectionTitle:     "Local price history",
+		scope:            "Only prices recorded here for this region and currency are compared. This is not Steam’s full price history.",
+		lowDetail:        "First seen %s · Daily snapshots kept: %d",
 		observedSeries:   "Observed price",
 		targetSeries:     "Target price",
 		chartDetail:      "Observed %s to %s (%s)",
@@ -831,7 +976,7 @@ var english = text{
 		setTargetHint:    "Set below to track drops",
 		targetMetBelow:   "Target met · %s below",
 		targetGap:        "%s above target",
-		currencyMismatch: "Saved in %s",
+		currencyMismatch: "Paused · Reconfirm your %s target by entering and saving a new amount in %s.",
 		observations:     "Snapshots",
 		obsNone:          "No snapshots yet",
 		obsSingle:        "Observed on %s",
@@ -839,43 +984,46 @@ var english = text{
 	},
 	recap: recapText{
 		title: "Playtime recap", period: "Period", invalidArgs: "Use month, quarter, year or all, with top_n from 1 to 20.",
-		noBaseline: "This period needs a start snapshot. Open the recap on another day to track playtime changes automatically.",
-		window:     "Observed %s through %s (UTC).", topGames: "Most played in this period", addedTime: "Playtime added", newGames: "New in library",
+		noBaseline: "No comparison baseline yet. A local start snapshot and a comparable library at least 24 hours later are needed to track changes automatically.",
+		coverage:   "Local baseline: %d comparable games (%d then, %d now). New games' lifetime hours are excluded.", noStatus: "No comparable backlog history.",
+		window: "Observed %s through %s (UTC).", topGames: "Most played in this period", addedTime: "Playtime added", newGames: "New in library",
 		annotations: "Current local annotations", progress: "Backlog progress", backlog: "Backlog", movedInto: "%d moved in", consumption: "Backlog started or completed",
 		periods: map[recapPeriod]string{recapMonth: "Monthly", recapQuarter: "Quarterly", recapYear: "Yearly", recapAll: "All time"},
 	},
 	insights: insightsText{
-		tabRecap:               "Recap",
-		tabAchievements:        "Achievements",
-		tabValue:               "Value",
-		hoursUnit:              "h",
-		trendTitle:             "Playtime growth trend",
-		trendSeries:            "Added playtime",
-		trendFooter:            "%s → %s (UTC) · +%s",
-		topGamesSeries:         "Playtime",
-		backlogConsumedDetail:  "%d of %d backlog games started or completed",
-		achTitle:               "Achievement showcase",
-		achScannedLabel:        "Scanned games",
-		achCandidateDetail:     "Top %d recent & played",
+		tabRecap:              "Recap",
+		tabAchievements:       "Achievements",
+		tabValue:              "Value",
+		hoursUnit:             "h",
+		trendTitle:            "Library lifetime playtime",
+		trendSeries:           "Total hours",
+		trendFooter:           "%s → %s (UTC) · %d snapshots. Totals reflect changes in ownership, not just recent play.",
+		topGamesSeries:        "Playtime",
+		backlogConsumedDetail: "%d of %d backlog games started or completed",
+		achTitle:              "Achievement showcase",
+		achScannedLabel:       "Scanned games",
+		achCoverage:           "Scanned %d / %d owned games.", achUnknown: "Owned total unavailable. Only scanned games are shown.",
+		achCandidateDetail:     "Up to %d games",
 		achUnlockedLabel:       "Unlocked",
 		achCompletionDetail:    "%.0f%% across scanned",
 		achPerfectedLabel:      "100% Perfected",
-		achSprintLabel:         "Sprint (≥75%)",
-		achScopeHint:           "Scans up to 12 recently played and most-played games using cached progress.",
+		achSprintLabel:         "Sprint games",
+		achScopeHint:           "Scans up to 12 games, starting with pinned targets, then recent and most-played games.",
 		achPartialNotice:       "Progress loaded for %d of %d candidate games.",
 		perfectedTitle:         "100% Perfected showcase",
 		perfectedSubtitle:      "%d achievements · %s",
 		perfectedEmpty:         "No 100% perfected games among scanned titles yet.",
 		perfectedEmptyDetail:   "Complete every achievement in a recently played or top-played game to feature it here.",
-		sprintTitle:            "Achievement sprint board (≥75%)",
+		sprintTitle:            "Achievement sprint board",
+		sprintPinned:           "%d pinned",
 		sprintSubtitle:         "%d / %d unlocked · %d left",
 		sprintLeftBadge:        "%d left",
-		sprintClickHint:        "Tap any game to open its detail page and view the easiest locked achievements.",
-		sprintEmpty:            "No games between 75% and 99% completion right now.",
-		sprintEmptyDetail:      "Play games close to completion to track your remaining achievements here.",
+		sprintClickHint:        "Pinned targets come first, followed by games at least 75% complete. Open a game to adjust your targets.",
+		sprintEmpty:            "No active sprints yet.",
+		sprintEmptyDetail:      "Pin a locked achievement in game details or reach 75% completion to start a sprint.",
 		valueTitle:             "Library value & cost per hour",
-		valuePricedLabel:       "Cached prices",
-		valueUnpricedDetail:    "%d unpriced",
+		valuePricedLabel:       "Priced paid games",
+		valueUnpricedDetail:    "%d unpriced · %d free · %d priced in other currencies and excluded.",
 		valueKnownTotalLabel:   "Known library value",
 		valueRegionDetail:      "%s · %s (cached)",
 		valueBestRateLabel:     "Best cost / hour",
@@ -883,13 +1031,20 @@ var english = text{
 		valueMinPlaytimeDetail: "Played ≥ 1 h & paid",
 		hydrateValueButton:     "Fetch top games' prices",
 		hydrateValueToast:      "Updated cached prices for top played games (%d priced).",
-		valueCacheNote:         "Calculated from locally cached Steam Store prices with zero extra network requests on open.",
+		valueCacheNote:         "Value and hourly cost use cached prices for paid games in this currency only, not purchase history.",
 		valueAllCachedNote:     "All visible library games have locally cached prices for this region.",
 		valueRankingTitle:      "Best value ranking",
 		valueBestBadge:         "Best value",
 		valueRankingFooter:     "Includes paid games with cached prices and at least 1 hour played. Tap a game for full details.",
 		valueEmptyTitle:        "No priced games with 1+ hour played in local cache yet.",
 		valueEmptyDetail:       "Click \"Fetch top games' prices\" above to look up current Store prices for your top played games.",
+		achCompletionGauge:     "Sample completion",
+		achPerfectedGauge:      "Perfected in sample",
+		valueColGame:           "Game",
+		valueColHours:          "Hours",
+		valueColPrice:          "Price",
+		valueColRate:           "Cost/h",
+		valueTableCaption:      "Estimates in %s using cached Store prices. Click a column header to sort.",
 	},
 	memory: memoryText{
 		favorites: "Most-played Steam games include %s.", genres: "Frequently played Steam genres include %s, based on available Store details.",
@@ -1001,10 +1156,13 @@ var english = text{
 	storeUI: publicStoreText{
 		connectSection:       "Public Store mode",
 		connectTitle:         "Browse Steam Store · No account needed",
+		connectToday:         "Read your saved guides or practice Mahjong Soul. Add a Steam profile and Web API key to see recent games here.",
+		connectLibrary:       "Your guides are available without an account. To see owned games, add your Steam profile and Web API key and make your game details public.",
 		connectSubtitle:      "Zero-account public Store mode — no Steam login session, zero ban risk. Paste your Steam profile URL or SteamID64 (and optional read-only Web API key) in Settings › Extensions › Steam to unlock Wishlist, Library, Playtime, and Achievements.",
 		publicStoreBadge:     "Public Store",
 		setupSteps:           "Setup steps",
 		searchPlaceholder:    "Search Steam Store games",
+		recommend:            "Find new games on Steam with AI",
 		searchSection:        "Store search results",
 		searchSectionQuery:   "Search · %s",
 		filteredSectionTitle: "Store discovery · %s",
@@ -1077,40 +1235,46 @@ var english = text{
 			"JP": "Japan (JP)",
 			"US": "United States (US)",
 		},
-		metadataSection:       "Game details",
-		developers:            "Developers",
-		publishers:            "Publishers",
-		genres:                "Genres",
-		features:              "Key features",
-		languages:             "Supported languages",
-		dlcLabel:              "Downloadable content (DLC)",
-		dlcCountOne:           "1 DLC",
-		dlcCountMany:          "%d DLCs",
-		dlcHint:               "Available add-ons and expansions on Steam Store",
-		featSinglePlayer:      "Single-player",
-		featMultiplayer:       "Multi-player",
-		featOnlineCoop:        "Online Co-op",
-		featLocalCoop:         "Local Co-op",
-		featCoop:              "Co-op",
-		featControllerFull:    "Full Controller Support",
-		featControllerPartial: "Partial Controller Support",
-		featAchievements:      "Steam Achievements",
-		featCloud:             "Steam Cloud",
-		featWorkshop:          "Steam Workshop",
-		featTradingCards:      "Steam Trading Cards",
-		pcReqSection:          "PC system requirements",
-		pcReqMinimum:          "Minimum",
-		pcReqRecommended:      "Recommended",
-		releaseDate:           "Release date",
-		platforms:             "Platforms",
-		targetDesc:            "Saved locally on this device — no Steam account required. If the current Store price already meets your target, it is highlighted immediately here.",
-		accountTargetDesc:     "Saved locally for your Steam account. If the current Store price already meets your target, it is highlighted immediately here.",
-		confirmClearTarget:    "Remove the local price target for this game?",
-		detailFallbackNote:    "Showing basic Store info. Open the official Steam Store page for complete details.",
-		inLibraryBadge:        "In Library",
-		onWishlistBadge:       "On Wishlist",
-		ownershipOwnedNote:    "Already in your Steam library.",
-		ownershipWishlistNote: "On your Steam wishlist.",
+		metadataSection:           "Game details",
+		developers:                "Developers",
+		publishers:                "Publishers",
+		genres:                    "Genres",
+		features:                  "Key features",
+		languages:                 "Supported languages",
+		dlcLabel:                  "Downloadable content (DLC)",
+		dlcCountOne:               "1 DLC",
+		dlcCountMany:              "%d DLCs",
+		dlcHint:                   "Available add-ons and expansions on Steam Store",
+		featSinglePlayer:          "Single-player",
+		featMultiplayer:           "Multi-player",
+		featOnlineCoop:            "Online Co-op",
+		featLocalCoop:             "Local Co-op",
+		featCoop:                  "Co-op",
+		featControllerFull:        "Full Controller Support",
+		featControllerPartial:     "Partial Controller Support",
+		featAchievements:          "Steam Achievements",
+		featCloud:                 "Steam Cloud",
+		featWorkshop:              "Steam Workshop",
+		featTradingCards:          "Steam Trading Cards",
+		pcReqSection:              "PC system requirements",
+		pcReqMinimum:              "Minimum",
+		pcReqRecommended:          "Recommended",
+		releaseDate:               "Release date",
+		platforms:                 "Platforms",
+		targetDesc:                "Saved locally on this device — no Steam account required. If the current Store price already meets your target, it is highlighted immediately here.",
+		accountTargetDesc:         "Saved locally for your Steam account. If the current Store price already meets your target, it is highlighted immediately here.",
+		confirmClearTarget:        "Remove the local price target for this game?",
+		detailFallbackNote:        "Showing basic Store info. Open the official Steam Store page for complete details.",
+		inLibraryBadge:            "In Library",
+		onWishlistBadge:           "On Wishlist",
+		ownershipOwnedNote:        "Already in your Steam library.",
+		ownershipWishlistNote:     "On your Steam wishlist.",
+		tabOverview:               "Overview",
+		tabAbout:                  "About",
+		tabMedia:                  "Screenshots",
+		reviewsPosNegFmt:          "%s positive · %s negative",
+		regionalLocalCurrencyNote: "Prices are shown in each region's local currency without cross-currency conversion.",
+		regionalSortedNote:        "Sorted by %s price (lowest first).",
 	},
 	storage: storageText{
 		title:            "Storage & cache",
@@ -1143,7 +1307,7 @@ var english = text{
 		},
 		cacheGroups: map[string]storageGroupText{
 			imageCacheDir:      {title: "Covers & avatars", subtitle: "Cached game artwork and player avatars"},
-			artworkCacheGroup:  {title: "Official cover path index", subtitle: "Verified StoreBrowse artwork paths"},
+			artworkCacheGroup:  {title: "Official cover path index", subtitle: "Official game cover image index"},
 			accountCacheGroup:  {title: "Account, library & recent games", subtitle: "Profile, owned library, and recent playtime snapshots"},
 			wishlistCacheGroup: {title: "Wishlist & prices", subtitle: "Wishlist items and regional Store price quotes"},
 			gameCacheGroup:     {title: "Achievements & official updates", subtitle: "Achievement schemas, unlock rates, and game news"},
@@ -1153,61 +1317,73 @@ var english = text{
 	},
 	topics: topicsText{
 		hubTitle:                "Game Topics",
-		hubSubtitle:             "Tap any game cover to enter its hub — built-in practice tables, saved local guides, searchable Wiki tables, and drills run 100% locally with zero tokens.",
-		localBadge:              "Local · 0 Token",
+		hubSubtitle:             "Open a game to browse saved guides, reference tables, and practice drills.",
+		localBadge:              "Saved",
 		featuredSection:         "Featured & built game hubs",
 		libraryGallerySection:   "From your Steam library",
-		customSection:           "Open or build any game",
+		customSection:           "Create a guide for another game",
 		readyBadge:              "Topic Ready",
+		pin:                     "Pin guide",
+		unpin:                   "Unpin guide",
+		pinned:                  "Pinned",
+		resumeFmt:               "Resume: %s",
 		featuredBadge:           "Featured",
 		mahjongTableBadge:       "Mahjong Table",
-		mahjongFeaturedSubtitle: "Built-in 14-tile Riichi table & WWYD solver",
-		featuredEnterHint:       "Tap to open game hub & build AI guide",
+		mahjongFeaturedSubtitle: "14-tile Riichi efficiency drills & WWYD hand analyzer",
+		featuredEnterHint:       "Open game workspace & build a guide",
 		libraryTilePlaytimeFmt:  "Played %s",
 		storeUnavailable:        "Could not read saved game topics.",
-		countsFmt:               "%d sections · %d tables · %d drills",
+		countsFmt:               "%d chapters · %d tables · %d drills",
 		updatedOn:               "Updated %s",
-		aiBadge:                 "AI",
-		appIDLabel:              "Steam AppID or Store URL",
-		appIDPlaceholder:        "e.g. 646570",
-		appIDDetail:             "Enter any positive Steam AppID or Steam Store game URL.",
+		appIDLabel:              "Steam Store URL or Game ID",
+		appIDPlaceholder:        "e.g. 2868840",
+		appIDDetail:             "Paste a Steam Store game link or enter its Steam ID.",
 		gameNameLabel:           "Game name (optional)",
-		gameNamePlaceholder:     "e.g. Slay the Spire",
-		buildCustomBtn:          "Build Topic with AI",
-		composeFooter:           "Tapping an AI build or refresh action saves local handoff context and opens Persona compose with the matching quick prompt.",
-		invalidAppID:            "Enter a valid positive Steam AppID or Steam Store /app/<id> URL.",
-		contextSaveFailed:       "Could not save local topic handoff context.",
+		gameNamePlaceholder:     "e.g. Slay the Spire 2",
+		buildCustomBtn:          "Build Guide with AI",
+		composeFooter:           "",
+		invalidAppID:            "Enter a valid Steam Store /app/<id> link or game ID.",
+		contextSaveFailed:       "Could not prepare the game guide request.",
 
-		gameHubTitle:             "Game Hub",
+		gameHubTitle:             "Game Topic",
+		gameInfoTitle:            "Game Info",
+		inLibraryBadge:           "In Library",
+		noGuideStatus:            "No guide saved yet",
+		playtimeLabel:            "Playtime",
+		recentPlaytimeLabel:      "Last 2 weeks",
+		guideContentsLabel:       "Contents",
 		openTopicBtn:             "Open Topic",
-		openGameHubBtn:           "Open Game Topic Hub",
+		openGameHubBtn:           "Open Game Topic",
 		openMahjongHubBtn:        "Open Mahjong Table & Topic",
-		buildTopicBtn:            "Generate AI Strategy Guide & Wiki",
-		refreshWithAI:            "Refresh topic with AI",
+		buildTopicBtn:            "Generate Strategy Guide with AI",
+		refreshWithAI:            "Refresh Guide with AI",
 		playtimeBadgeFmt:         "Played %s",
-		landingSubtitle:          "No local guide saved yet. Generate a structured strategy guide, searchable Wiki tables, and decision drills anytime, or browse the store page below.",
-		mahjongLandingSubtitle:   "Sit down at the local 14-tile Riichi Mahjong table right away with zero tokens, or generate an AI strategy guide & Wiki below.",
-		landingActionsTitle:      "Strategy guide & quick actions",
-		landingBuildDetail:       "Creates local chapters, searchable Wiki tables, and decision drills via Persona compose.",
-		landingStoreDetail:       "Inspect pricing, reviews, screenshots, and regional quotes inside Steam.",
-		landingPlaytimeTitle:     "Open Playtime & Achievements",
+		landingSubtitle:          "No saved guide yet",
+		landingGuideHint:         "Generate a tailored strategy guide, quick-reference tables, and decision drills in a new conversation, or open the store page below.",
+		mahjongLandingSubtitle:   "Riichi Mahjong tile-efficiency drills & hand analyzer",
+		landingActionsTitle:      "Get started",
+		landingStoreDetail:       "Check current price, reviews, screenshots, and regional quotes.",
+		landingPlaytimeTitle:     "View Playtime & Achievements",
 		landingPlaytimeDetailFmt: "In your Steam library · %s played",
 
-		mahjongShowcaseTitle:  "Mahjong Soul Practice Table",
-		mahjongShowcaseFooter: "100% local deterministic shanten & ukeire engine · zero tokens.",
-		mahjongPreviewAlt:     "Mahjong Soul 14-tile practice table preview",
-		mahjongPreviewCaption: "3D emerald felt Riichi table · 14-tile efficiency drills & custom MPSZ WWYD solver",
-		mahjongEnterTableBtn:  "Sit at the Table — Start Drills",
-		mahjongOpenWWYDBtn:    "Open WWYD Hand Analyzer",
+		mahjongShowcaseTitle:        "Practice & Analysis",
+		mahjongPracticeSection:      "My Practice",
+		mahjongGuideSection:         "Guide & More",
+		mahjongWebEnterTableBtn:     "Enter 2.5D Mahjong Table",
+		mahjongWebStandardTitle:     "Standard Hand Analyzer & Drills",
+		mahjongWebStandardSubtitle:  "Analyze custom 14-tile hands & track saved practice stats",
+		mahjongNativeTrainerBtn:     "Start Efficiency Drills",
+		mahjongNativeAnalyzerTitle:  "WWYD Hand Analyzer",
+		mahjongNativeAnalyzerDetail: "Evaluate any 14-tile hand and compare discard efficiency",
+		mahjongBestStreakFmt:        "Best %d",
 
 		modeSections: "Guide",
-		modeTables:   "Wiki Tables",
+		modeTables:   "Tables",
 		modeDrills:   "Drills",
 		modeSources:  "Sources",
 
-		patchStaleBadge:     "Update",
-		patchStaleTitle:     "New patch detected — refresh topic with AI",
-		patchStaleDetailFmt: "%s (%s) is newer than the last synced update (%s).",
+		patchStaleBadge: "Revise with AI",
+		patchStaleTitle: "Update since this guide",
 
 		sectionsListTitle: "Chapters",
 		activeSection:     "Reading",
@@ -1220,6 +1396,8 @@ var english = text{
 			"custom":       "Guide",
 		},
 
+		wikiSearchLabel:       "Keyword search",
+		wikiSearchBtn:         "Search",
 		wikiSearchPlaceholder: "Search Wiki tables by keyword",
 		wikiQueryBannerFmt:    "Filtered Wiki tables by %q",
 		wikiClearSearch:       "Clear search",
@@ -1264,7 +1442,7 @@ var english = text{
 		hubStatsFmt: "%d drills · %.0f%% hit",
 
 		pageTitle:    "Riichi Mahjong Trainer",
-		pageSubtitle: "100% local, deterministic shanten & ukeire calculator for Mahjong Soul / Riichi Mahjong. Zero tokens for drills and WWYD analysis.",
+		pageSubtitle: "Local deterministic shanten & ukeire calculator for Mahjong Soul / Riichi Mahjong drills and WWYD analysis.",
 		modeTrainer:  "Trainer",
 		modeAnalyzer: "WWYD Solver",
 
@@ -1419,16 +1597,19 @@ var english = text{
 	backlog: backlogText{
 		title: "Backlog & local progress", annotation: "Local backlog annotation", status: "Status", statusUnset: "Not set",
 		rating: "Personal rating", unrated: "Unrated",
-		note: "Note", tags: "Tags", unmarked: "No local annotation", overlap: "A game can count in more than one category.",
+		note: "Next session", tags: "Tags", unmarked: "No local annotation", overlap: "A game can count in more than one category.",
 		updatedAt:        "Annotation updated · %s (local)",
 		updatedAtUnknown: "Annotation updated · Not recorded (local)",
-		notePlaceholder:  "Write your progress notes or thoughts (up to 240 characters)",
+		notePlaceholder:  "Where did you stop? What’s next? (up to 240 characters)",
 		noteDetail:       "Saved locally on this device (up to 240 characters).",
 		tagsPlaceholder:  "e.g. solo, co-op, weekend",
 		tagsDetail:       "Separate multiple tags with commas or spaces (up to 8 tags, 32 characters each).",
 		invalidNote:      "Notes must be valid text of at most 240 characters.",
 		invalidTags:      "Use at most 8 tags, each up to 32 characters, separated by commas or spaces.",
 		invalidRating:    "Choose a personal rating from 1 to 5 stars, or Unrated.",
+		editBtn:          "Edit note & status",
+		addBtn:           "Add note & status",
+		cancelEdit:       "Cancel",
 		save:             "Save annotation", clear: "Clear annotation", confirmClear: "Clear this game's local status, rating, note and tags?",
 		saved: "Local Steam annotation saved.", cleared: "Local Steam annotation cleared.",
 		accountChanged: "Your Steam account changed. Reopen this game to edit its annotation.",
@@ -1445,6 +1626,7 @@ var english = text{
 		pickQueued: "You queued it to play next.", pickPaused: "You marked it as paused.",
 		pickUnplayed: "An unopened game from your library.", pickTried: "You have spent under two hours on it.",
 		pickLongTerm: "You have spent at least 20 hours on it.", pickCompleted: "You previously marked it as completed.",
+		pickRating: "You rated it %d★.", pickTags: "It matches your preferred tags.",
 	},
 }
 
@@ -1455,7 +1637,7 @@ var chinese = text{
 	details: "游戏详情", store: "打开 Steam 商店",
 	recent: "最近游玩", recentTime: "近两周", totalTime: "总游玩时长", owned: "拥有游戏",
 	library: "游戏库", wishlist: "愿望单", discounted: "愿望单打折",
-	search: "按名称或 AppID 搜索游戏库", sort: "游戏库排序",
+	search: "搜索游戏库", sort: "游戏库排序",
 	byPlaytime: "游玩时长", byLastPlayed: "最近玩过", byName: "名称",
 	playStatusAll: "全部", playStatusPlayed: "已玩过", playStatusUnplayed: "吃灰未玩（0 分钟）",
 	previous: "上一页", next: "下一页", showing: "第 %d–%d 项，共 %d 项", capped: "此快照包含 %d 款游戏，共 %d 款。",
@@ -1471,18 +1653,48 @@ var chinese = text{
 	game: "应用 %d", playing: "游戏中 · %s", unknown: "状态不可用",
 	recentNews: "近期官方更新", noRecentNews: "暂未找到近期官方游戏更新。",
 	communityHub: "Steam 社区中心",
+	aiBadge:      "AI",
+	composeHint:  "攻略技能已启用。打开全新 Persona 对话，草稿可编辑。",
+	ai: aiText{
+		discoveryReady: "调研工具和游戏发现技能已启用。打开全新 Persona 对话，草稿可编辑。",
+		libraryReady:   "只从游戏库中选择，不搜索商店。打开全新 Persona 对话，草稿可编辑。",
+		connectorOff:   "Steam 连接器已关闭。打开 Steam 扩展设置，在贡献列表中启用。",
+		promptOff:      "快捷指令已关闭。打开 Steam 扩展设置，在贡献列表中启用。",
+		toolsOff:       "调研工具已关闭。打开 Steam 扩展设置启用工具，再到贡献列表检查游戏发现技能。",
+		discoveryOff:   "调研工具已开启，游戏发现技能未开启。打开 Steam 扩展设置，在贡献列表中启用技能。",
+		guideOff:       "攻略技能未开启。打开 Steam 扩展设置，在贡献列表中启用技能。",
+		unknown:        "无法确认技能状态。打开 Steam 扩展设置，检查贡献列表。",
+		publishFailed:  "技能发布失败。打开 Steam 扩展设置，检查扩展状态。",
+	},
 	tabs: workspaceTabsText{
-		overview: "总览",
+		overview: "今天",
 		library:  "游戏库",
 		wishlist: "愿望单",
-		store:    "商店",
-		topics:   "专题",
-		insights: "洞察",
+		store:    "发现",
+		topics:   "我的攻略",
+		insights: "洞察与复盘",
+		settings: "Steam 设置",
 	},
 	overviewUI: overviewUIText{
-		playingCount:    "正在游玩",
-		dealsSpotlight:  "愿望单折扣速览",
-		viewAllWishlist: "查看全部愿望单",
+		playingCount:      "正在游玩",
+		dealsSpotlight:    "值得关注的优惠",
+		viewAllWishlist:   "全部愿望单",
+		recommend:         "让 AI 发现新游戏",
+		nowPlayingSection: "正在游玩",
+		continueSection:   "最近在玩",
+		focusNoRecent:     "挑选下一款游戏",
+		exploreStore:      "发现 Steam 商店",
+		exploreStoreHint:  "浏览近期特惠、热销与新品，找到下一款想玩的游戏。",
+		tonightLink:       "筛选与换一组",
+		updatesLink:       "全部更新",
+		updatesPrompt:     "查看常玩游戏的近期官方更新",
+		updatesHint:       "官方补丁说明与版本公告。",
+		guidesTitle:       "最近攻略",
+		progressTitle:     "近期进展",
+		addedPlaytime:     "新增游玩",
+		addedGames:        "新增 %d 款",
+		guideAction:       "攻略",
+		discoverSection:   "发现更多",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "进度状态",
@@ -1501,49 +1713,74 @@ var chinese = text{
 		clearFilters:     "重置筛选",
 	},
 	tonight: tonightText{
-		title:        "今晚玩什么",
-		subtitle:     "根据你的游玩时长、近期活跃与本机进度标注，在本地即时选游。",
-		budgetLabel:  "时间预算",
-		budget30m:    "30 分钟",
-		budget2h:     "1–2 小时",
-		budget3h:     "3 小时+",
-		moodLabel:    "偏好模式",
-		moodContinue: "继续玩",
-		moodBacklog:  "清吃灰",
-		moodShort:    "短局",
-		moodFresh:    "尝鲜",
-		picksSection: "今晚推荐",
-		noPicks:      "当前可见游戏库中没有符合此偏好的推荐游戏。",
+		title:          "今晚玩什么",
+		subtitle:       "按你的可用时间和心情，从游戏库即时挑选今晚适合开玩的游戏。",
+		recommend:      "让 AI 从我的游戏库里挑",
+		budgetLabel:    "可用时间",
+		budget30m:      "30 分钟",
+		budget2h:       "90 分钟",
+		budget3h:       "3 小时",
+		moodLabel:      "今天想",
+		moodContinue:   "继续玩",
+		moodBacklog:    "清吃灰",
+		moodShort:      "轻松一局",
+		moodFresh:      "换换口味",
+		picksSection:   "今晚推荐",
+		noPicks:        "当前可见游戏库中没有符合此偏好的推荐游戏。",
+		shuffleBtn:     "换一组",
+		actionsSection: "更多选择",
+		batchFooterFmt: "第 %d / %d 组候选",
 	},
 	coopUI: coopViewText{
+		pick: "选择好友", choose: "选择 1–4 位好友", compare: "查看共同游戏", selected: "已选", included: "已对比 %d / %d 位好友的游戏库", skipped: "已跳过 %s · %s", unavailable: "暂时无法读取游戏库", solo: "单人游戏", emptyMode: "本页暂无该模式的游戏。", multiplayer: "多人联机", coop: "合作", localCoop: "本地同屏合作", groupPlayed: "所有人都玩过",
 		title:             "共同联机游戏",
 		titleWithFriend:   "与 %s 的共同游戏",
-		subtitle:          "你与对方共同拥有、且支持联机或合作的游戏。",
+		subtitle:          "按共同拥有的游戏对比，联机方式来自 Steam 商店。",
 		sharedCount:       "共同拥有",
-		coopCount:         "可联机游戏",
-		listSection:       "一起开黑",
+		coopCount:         "本页支持多人",
+		listSection:       "共同游戏",
 		combinedTime:      "合计 %s",
 		everyonePlayed:    "双方都玩过",
-		coopUnknown:       "联机支持待确认",
-		noSharedGames:     "暂未找到与这位好友共同拥有的联机或合作游戏。",
+		coopUnknown:       "未分类",
+		noSharedGames:     "可见的游戏库中暂无共同游戏。",
 		privateLibrary:    "该好友的 Steam 游戏库为私密或暂不可访问。",
 		friendsRadarTitle: "好友开黑雷达",
 		friendsTapHint:    "点击好友即可查看共同联机游戏。",
 		noActiveFriends:   "当前没有在线或正在游玩的好友。",
 		moreActiveFriends: "还有其他在线或正在游玩的好友。",
+		modeLabel:         "联机方式",
+		modeAll:           "全部",
+		modeOnlineCoop:    "在线合作",
+		modePvP:           "对战",
+		modeLocal:         "本地多人",
+		lanCoop:           "局域网合作",
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "最容易冲的未解锁成就",
+		pin:            "钉住冲刺",
+		unpin:          "取消钉住",
+		pinned:         "已钉住",
+		pinLimit:       "每款游戏最多钉住 %d 项成就，请先取消一个目标。",
+		sprintTargets:  "冲刺目标与其他未解锁成就",
 		recentUnlocked: "近期解锁",
 		hiddenTitle:    "隐藏成就",
 		hiddenDetail:   "解锁后查看详情",
 		unlockedOn:     "解锁于 %s",
+		nextSprint:     "最易冲刺",
+		perfected:      "全成就达成",
+		remainingFmt:   "还差 %d 项",
+	},
+	sale: saleBudgetText{
+		title: "大促预算", amount: "本次预算（%s）", calculate: "计算购买组合", collapse: "收起", changed: "商店币种已变化，请重新输入预算。", invalid: "请输入大于零的预算，最多保留两位小数。", order: "按清单顺序选入",
+		total: "合计（%d 款）", left: "剩余预算", saved: "共节省", excluded: "已排除：免费 %d 款 · 无现价 %d 款 · 跨币种 %d 款。", unknown: "另有 %d 款缺少原价，未计入节省额。", empty: "暂无符合预算的在售游戏。",
 	},
 	wishTarget: wishlistTargetText{
+		watchList: "本地价格关注清单", watchAdd: "加入本地价格关注", watchSave: "保存并加入本地关注", watchRemove: "移出本地关注",
+		watchOnly: "跟踪价格与折扣变化", watchOff: "在此刷新价格，后台提醒未开启。",
 		detailTitle:      "愿望单游戏详情",
 		marketOverview:   "价格与商店行情",
 		currentPrice:     "当前售价",
-		observedLow:      "本机观测最低价",
+		observedLow:      "自记录以来最低价",
 		noHistory:        "暂无历史记录",
 		regionCurrency:   "商店区域 / 币种",
 		viewInStore:      "在 Steam 商店查看",
@@ -1552,7 +1789,7 @@ var chinese = text{
 		unpriced:         "暂无报价",
 		wasPriceDiscount: "原价 %s · 优惠 %d%%",
 		sectionTitle:     "目标价提醒",
-		description:      "当 Steam 商店售价降到该金额或以下时，若已开启收件箱愿望单提醒将收到通知；若当前售价已达标，也会在本页立即提示。",
+		description:      "保存目标价后，本页会标出已达标的报价。开启 Steam 收件箱事件后才会在后台检查愿望单。",
 		legacyHint:       "当前沿用旧配置中的目标价，保存后将转为本机账号独立管理。",
 		priceLabel:       "目标提醒价格（%s）",
 		placeholder:      "例如 99 或 19.99",
@@ -1564,20 +1801,38 @@ var chinese = text{
 		cleared:          "已清除目标价提醒。",
 		invalidPrice:     "请输入有效的正数金额（最多两位小数，例如 99 或 19.99）。",
 		accountChanged:   "Steam 账号已切换，请重新打开愿望单详情再修改目标价。",
+		currencyChanged:  "商店币种已变更，请重新打开游戏详情，用新币种填写目标价。",
+		savedDevice:      "已保存，未监控。目标价仅保存在本机，尚未连接 Steam 账号。",
+		savedOnly:        "已保存，未监控。这款游戏不在收件箱检查的愿望单中。",
+		unverified:       "已暂停 · 目标价已保存，暂时无法确认愿望单状态。",
+		monitoring:       "监控中 · Steam 收件箱更新价格时会检查是否达标。",
+		paused:           "已暂停 · 目标价已保存，开启 Steam 收件箱事件后才会监控。",
 		rowHint:          "目标价 ≤ %s",
 		metBadge:         "已达目标价",
 		metBannerTitle:   "已达到目标价",
 		metBannerDetail:  "当前 Steam 商店售价已低于或等于你设定的目标价（%s）。",
+		editBtn:          "修改目标价",
+		setBtn:           "设置目标价",
+		reconfirmBtn:     "用 %s 重新确认",
+		cancelEdit:       "收起编辑",
+		reconfirmBadge:   "需重确认",
+		monitoringBadge:  "监控中",
+		pausedBadge:      "已暂停",
+		savedBadge:       "已保存",
+		statusLabel:      "监控状态",
+		sideInfoTitle:    "愿望单资料",
+		sampleRangeLabel: "记录区间",
 	},
 	wishRadar: wishlistRadarText{
 		sectionTitle:     "促销雷达精选",
 		statTotal:        "愿望单总数",
 		statDiscounted:   "打折中",
 		statTargetMet:    "已达目标价",
-		statLocalLow:     "破本地低价",
+		statLocalLow:     "本次新低",
 		statFree:         "限时免费 / 免费",
 		noDealsHint:      "当前愿望单暂无促销，点击下方任意游戏即可设置目标价持续追踪。",
-		localLowBadge:    "破本地低价",
+		localLowBadge:    "本次新低",
+		tiedLowBadge:     "持平记录最低价",
 		giveawayBadge:    "限时免费",
 		filterAll:        "全部",
 		filterDiscounted: "打折中",
@@ -1589,6 +1844,8 @@ var chinese = text{
 	},
 	wishHistory: wishlistHistoryText{
 		sectionTitle:     "本机价格走势",
+		scope:            "仅比较本机在该地区、该币种下记录的报价，不能据此判断 Steam 历史最低价。",
+		lowDetail:        "首次出现于 %s · 保留 %d 天样本",
 		observedSeries:   "观测价格",
 		targetSeries:     "目标价",
 		chartDetail:      "观测区间 %s 至 %s（%s）",
@@ -1599,7 +1856,7 @@ var chinese = text{
 		setTargetHint:    "可在下方设置降价提醒",
 		targetMetBelow:   "已达标 · 低于目标 %s",
 		targetGap:        "距目标还差 %s",
-		currencyMismatch: "已设为 %s 目标价",
+		currencyMismatch: "已暂停 · 原 %s 目标价需重新确认，请用 %s 重新填写并保存。",
 		observations:     "观测样本",
 		obsNone:          "暂未记录",
 		obsSingle:        "已记录 %s",
@@ -1607,43 +1864,46 @@ var chinese = text{
 	},
 	recap: recapText{
 		title: "游玩复盘", period: "周期", invalidArgs: "请选择 month、quarter、year 或 all，top_n 可设为 1–20。",
-		noBaseline: "尚缺可对比的周期起点快照。改天再打开复盘，即可自动累计游玩增量。",
-		window:     "观测区间为 %s 至 %s（UTC）。", topGames: "周期内最常玩", addedTime: "新增游玩时长", newGames: "新入库游戏",
+		noBaseline: "暂无对比基准。需要本地周期起点快照和至少 24 小时后的可比记录，才能自动累计游玩增量。",
+		coverage:   "两次均在库 %d 款（基准 %d 款，当前 %d 款）。新入库游戏的历史时长不计入增量。", noStatus: "吃灰进度暂无对比基准。",
+		window: "本地基准 %s，统计至 %s（UTC）。", topGames: "区间内最常玩", addedTime: "新增游玩时长", newGames: "新入库游戏",
 		annotations: "当前本机标注", progress: "吃灰消化与进度", backlog: "待消化", movedInto: "%d 款移入", consumption: "吃灰消化率",
 		periods: map[recapPeriod]string{recapMonth: "月度", recapQuarter: "季度", recapYear: "年度", recapAll: "全部"},
 	},
 	insights: insightsText{
-		tabRecap:               "游玩复盘",
-		tabAchievements:        "成就冲刺",
-		tabValue:               "性价比",
-		hoursUnit:              "小时",
-		trendTitle:             "游玩时长走势",
-		trendSeries:            "累计新增时长",
-		trendFooter:            "%s → %s（UTC）· +%s",
-		topGamesSeries:         "游玩时长",
-		backlogConsumedDetail:  "已消化 %d / %d 款期初吃灰游戏",
-		achTitle:               "成就展示与冲刺",
-		achScannedLabel:        "已扫描游戏",
-		achCandidateDetail:     "最多 %d 款近期与常玩",
+		tabRecap:              "游玩复盘",
+		tabAchievements:       "成就冲刺",
+		tabValue:              "性价比",
+		hoursUnit:             "小时",
+		trendTitle:            "游戏库累计时长",
+		trendSeries:           "累计时长",
+		trendFooter:           "%s → %s（UTC）· %d 次快照。总时长受游戏进出库影响，不代表期间新增游玩。",
+		topGamesSeries:        "游玩时长",
+		backlogConsumedDetail: "已消化 %d / %d 款期初吃灰游戏",
+		achTitle:              "成就展示与冲刺",
+		achScannedLabel:       "已扫描游戏",
+		achCoverage:           "已扫描 %d / 共拥有 %d 款游戏。", achUnknown: "暂时无法确认拥有总数，仅展示已扫描样本。",
+		achCandidateDetail:     "最多 %d 款游戏",
 		achUnlockedLabel:       "已解锁成就",
 		achCompletionDetail:    "已扫样本达成 %.0f%%",
 		achPerfectedLabel:      "100% 完美通关",
-		achSprintLabel:         "冲刺候选（≥75%）",
-		achScopeHint:           "从近期游玩与总时长最高的游戏里精选最多 12 款统计，优先复用本地缓存。",
+		achSprintLabel:         "冲刺候选",
+		achScopeHint:           "最多统计 12 款游戏，优先查看已钉住的目标，再看近期游玩和总时长最高的游戏。",
 		achPartialNotice:       "已读取 %d / %d 款候选游戏的成就进度。",
 		perfectedTitle:         "100% 完美通关展示柜",
 		perfectedSubtitle:      "全 %d 项成就 · 游玩 %s",
 		perfectedEmpty:         "当前扫描的游戏中暂无 100% 全成就游戏。",
 		perfectedEmptyDetail:   "在近期游玩或常玩游戏中解锁全部成就后，会自动展示在这里。",
-		sprintTitle:            "成就冲刺榜（≥75%）",
+		sprintTitle:            "成就冲刺榜",
+		sprintPinned:           "已钉住 %d 项",
 		sprintSubtitle:         "已解锁 %d / %d · 还差 %d 项",
 		sprintLeftBadge:        "差 %d 项",
-		sprintClickHint:        "点击任意游戏直达详情页，即可查看全球达成率最高的最易冲刺未解锁成就。",
-		sprintEmpty:            "当前没有处于 75%–99% 冲刺区间的游戏。",
-		sprintEmptyDetail:      "当常玩或近期游戏的成就进度达到 75% 及以上时，会自动进入冲刺榜。",
+		sprintClickHint:        "已钉住的目标排在前面，其次是进度达到 75% 的游戏。点击游戏可调整目标。",
+		sprintEmpty:            "暂无冲刺目标。",
+		sprintEmptyDetail:      "在游戏详情里钉住未解锁成就，或将成就进度推进到 75%，即可开始冲刺。",
 		valueTitle:             "库值与单小时性价比",
-		valuePricedLabel:       "已缓存报价",
-		valueUnpricedDetail:    "%d 款暂无缓存价",
+		valuePricedLabel:       "已计价付费游戏",
+		valueUnpricedDetail:    "未计价 %d · 免费 %d · 跨币种排除 %d。",
 		valueKnownTotalLabel:   "已知缓存库值",
 		valueRegionDetail:      "%s 区 · %s（本地缓存）",
 		valueBestRateLabel:     "最优单小时成本",
@@ -1651,13 +1911,20 @@ var chinese = text{
 		valueMinPlaytimeDetail: "已玩 ≥ 1 小时且有标价",
 		hydrateValueButton:     "补充常玩游戏价格",
 		hydrateValueToast:      "已补充常玩游戏商店价格（当前已缓存 %d 款报价）。",
-		valueCacheNote:         "默认仅基于本地已缓存的 Steam 商店价格计算，打开页面不会发起额外网络请求。",
+		valueCacheNote:         "库价值与每小时成本只计入同币种的付费游戏，按已缓存的商店价格估算，不代表实际花费。",
 		valueAllCachedNote:     "当前区域下可见游戏库已全部拥有本地缓存报价。",
 		valueRankingTitle:      "单小时性价比榜单",
 		valueBestBadge:         "最值回票价",
 		valueRankingFooter:     "按当前商店缓存价 ÷ 总游玩小时计算（仅统计已玩满 1 小时的付费游戏），点击可查看游戏详情。",
 		valueEmptyTitle:        "本地缓存中暂无已玩满 1 小时的计价游戏。",
 		valueEmptyDetail:       "点击上方「补充常玩游戏价格」，按需拉取最常玩游戏的商店价格即可生成榜单。",
+		achCompletionGauge:     "样本达成率",
+		achPerfectedGauge:      "样本全成就占比",
+		valueColGame:           "游戏",
+		valueColHours:          "时长 (h)",
+		valueColPrice:          "参考价",
+		valueColRate:           "每小时",
+		valueTableCaption:      "按本机缓存商店价估算（%s），点击列标题可排序。",
 	},
 	memory: memoryText{
 		favorites: "Steam 最常玩的游戏包括 %s。", genres: "根据已有商店资料，Steam 常玩的游戏类型包括 %s。",
@@ -1769,10 +2036,13 @@ var chinese = text{
 	storeUI: publicStoreText{
 		connectSection:       "公开商店模式",
 		connectTitle:         "免账号浏览 Steam 商店",
+		connectToday:         "现在就可以查看本地攻略或练习雀魂。添加 Steam 个人主页和 Web API 密钥后，这里会显示最近玩过的游戏。",
+		connectLibrary:       "无需配置账号即可查看本地攻略。要查看已拥有的游戏，请添加 Steam 个人主页和 Web API 密钥，并公开游戏详情。",
 		connectSubtitle:      "当前处于零账号公开商店模式 —— 无需登录 Steam、零风控风险。前往「设置 › 扩展 › Steam」粘贴个人主页链接或 SteamID64（及可选只读 Web API 密钥），即可解锁愿望单、游戏库、游玩时长与成就。",
 		publicStoreBadge:     "公开商店",
 		setupSteps:           "查看获取步骤",
 		searchPlaceholder:    "搜索 Steam 商店游戏",
+		recommend:            "让 AI 在商店找新游戏",
 		searchSection:        "商店搜索结果",
 		searchSectionQuery:   "搜索 · %s",
 		filteredSectionTitle: "商店发现 · %s",
@@ -1845,40 +2115,46 @@ var chinese = text{
 			"JP": "日本 (JP)",
 			"US": "美国 (US)",
 		},
-		metadataSection:       "游戏信息",
-		developers:            "开发商",
-		publishers:            "发行商",
-		genres:                "类型",
-		features:              "支持特性",
-		languages:             "支持语言",
-		dlcLabel:              "DLC 扩展内容",
-		dlcCountOne:           "1 个 DLC",
-		dlcCountMany:          "共 %d 个 DLC",
-		dlcHint:               "可在 Steam 商店页查看全部扩展包与 DLC",
-		featSinglePlayer:      "单人",
-		featMultiplayer:       "多人",
-		featOnlineCoop:        "在线合作",
-		featLocalCoop:         "本地合作",
-		featCoop:              "合作",
-		featControllerFull:    "完全支持控制器",
-		featControllerPartial: "部分支持控制器",
-		featAchievements:      "Steam 成就",
-		featCloud:             "Steam 云",
-		featWorkshop:          "Steam 创意工坊",
-		featTradingCards:      "Steam 集换式卡牌",
-		pcReqSection:          "PC 系统配置要求",
-		pcReqMinimum:          "最低配置",
-		pcReqRecommended:      "推荐配置",
-		releaseDate:           "发售日期",
-		platforms:             "支持平台",
-		targetDesc:            "仅保存在本机，无需连接 Steam 账号；若当前商店售价已达到目标价，将在此立即高亮提示。",
-		accountTargetDesc:     "保存在你当前 Steam 账号的本机目标价中；若当前商店售价已达到目标价，将在此立即高亮提示。",
-		confirmClearTarget:    "确认清除这款游戏的本机目标价监控？",
-		detailFallbackNote:    "当前显示基础商店信息，可前往 Steam 官方商店页查看完整详情。",
-		inLibraryBadge:        "已在库中",
-		onWishlistBadge:       "已在愿望单",
-		ownershipOwnedNote:    "这款游戏已在你的 Steam 游戏库中。",
-		ownershipWishlistNote: "这款游戏已在你的 Steam 愿望单中。",
+		metadataSection:           "游戏信息",
+		developers:                "开发商",
+		publishers:                "发行商",
+		genres:                    "类型",
+		features:                  "支持特性",
+		languages:                 "支持语言",
+		dlcLabel:                  "DLC 扩展内容",
+		dlcCountOne:               "1 个 DLC",
+		dlcCountMany:              "共 %d 个 DLC",
+		dlcHint:                   "可在 Steam 商店页查看全部扩展包与 DLC",
+		featSinglePlayer:          "单人",
+		featMultiplayer:           "多人",
+		featOnlineCoop:            "在线合作",
+		featLocalCoop:             "本地合作",
+		featCoop:                  "合作",
+		featControllerFull:        "完全支持控制器",
+		featControllerPartial:     "部分支持控制器",
+		featAchievements:          "Steam 成就",
+		featCloud:                 "Steam 云",
+		featWorkshop:              "Steam 创意工坊",
+		featTradingCards:          "Steam 集换式卡牌",
+		pcReqSection:              "PC 系统配置要求",
+		pcReqMinimum:              "最低配置",
+		pcReqRecommended:          "推荐配置",
+		releaseDate:               "发售日期",
+		platforms:                 "支持平台",
+		targetDesc:                "仅保存在本机，无需连接 Steam 账号；若当前商店售价已达到目标价，将在此立即高亮提示。",
+		accountTargetDesc:         "保存在你当前 Steam 账号的本机目标价中；若当前商店售价已达到目标价，将在此立即高亮提示。",
+		confirmClearTarget:        "确认清除这款游戏的本机目标价监控？",
+		detailFallbackNote:        "当前显示基础商店信息，可前往 Steam 官方商店页查看完整详情。",
+		inLibraryBadge:            "已在库中",
+		onWishlistBadge:           "已在愿望单",
+		ownershipOwnedNote:        "这款游戏已在你的 Steam 游戏库中。",
+		ownershipWishlistNote:     "这款游戏已在你的 Steam 愿望单中。",
+		tabOverview:               "概览",
+		tabAbout:                  "简介与配置",
+		tabMedia:                  "截图",
+		reviewsPosNegFmt:          "%s 好评 · %s 差评",
+		regionalLocalCurrencyNote: "各区报价均以当地币种展示，不跨币种直接比较或折算。",
+		regionalSortedNote:        "已按 %s 报价从低到高排序。",
 	},
 	storage: storageText{
 		title:            "存储与缓存",
@@ -1905,13 +2181,13 @@ var chinese = text{
 		essentialGroups: map[string]storageGroupText{
 			"backlog":          {title: "游戏状态、评分与备注", subtitle: "本机游玩进度、个人评分、备注与标签"},
 			"wishlist_targets": {title: "愿望单目标价", subtitle: "每款游戏的本机降价目标提醒"},
-			"inbox":            {title: "收件箱提醒状态", subtitle: "已提醒记录与每日上限去重游标"},
+			"inbox":            {title: "收件箱提醒状态", subtitle: "已提醒记录与每日提醒上限"},
 			"history":          {title: "价格与游玩历史", subtitle: "本机观测最低价与游玩复盘基线"},
 			"topics":           {title: "游戏专题", subtitle: "本机攻略、速查 Wiki 与练习题进度"},
 		},
 		cacheGroups: map[string]storageGroupText{
 			imageCacheDir:      {title: "封面与头像图片", subtitle: "本地缓存的游戏封面与玩家头像"},
-			artworkCacheGroup:  {title: "官方封面路径索引", subtitle: "经校验的 StoreBrowse 官方封面路径"},
+			artworkCacheGroup:  {title: "官方封面路径索引", subtitle: "官方游戏封面图片索引"},
 			accountCacheGroup:  {title: "账号、游戏库与最近游玩", subtitle: "个人资料、拥有游戏库与近期游玩快照"},
 			wishlistCacheGroup: {title: "愿望单与价格快照", subtitle: "愿望单条目与区域商店报价快照"},
 			gameCacheGroup:     {title: "成就与官方更新", subtitle: "成就架构、达成率与官方更新公告"},
@@ -1921,61 +2197,73 @@ var chinese = text{
 	},
 	topics: topicsText{
 		hubTitle:                "游戏专题",
-		hubSubtitle:             "点击游戏封面即可进入专属游戏页：内置练习牌桌、本地结构化攻略、速查 Wiki 与互动练习完全本地零 Token 运行，仅在主动点击 AI 构建或刷新时触发对话。",
-		localBadge:              "本地 · 零 Token",
+		hubSubtitle:             "选择游戏查看已保存的攻略、速查表与决策练习。",
+		localBadge:              "已保存",
 		featuredSection:         "精选与已建游戏专题",
 		libraryGallerySection:   "来自你的 Steam 游戏库",
-		customSection:           "按 AppID 或链接构建任意游戏",
-		readyBadge:              "专题已就绪",
+		customSection:           "为其他游戏创建攻略",
+		readyBadge:              "攻略已就绪",
+		pin:                     "固定攻略",
+		unpin:                   "取消固定",
+		pinned:                  "已固定",
+		resumeFmt:               "续读：%s",
 		featuredBadge:           "精选",
 		mahjongTableBadge:       "牌桌练习台",
-		mahjongFeaturedSubtitle: "内置 14 张日麻牌桌练习台与何切分析器",
-		featuredEnterHint:       "点击进入游戏主页 · 可一键生成 AI 攻略",
+		mahjongFeaturedSubtitle: "14 张日麻牌效练习与何切手牌分析",
+		featuredEnterHint:       "进入游戏专题 · 可一键生成攻略",
 		libraryTilePlaytimeFmt:  "总游玩 %s",
-		storeUnavailable:        "暂时无法读取本地游戏专题数据。",
+		storeUnavailable:        "暂时无法读取已保存的游戏专题。",
 		countsFmt:               "%d 章节 · %d 速查表 · %d 练习题",
 		updatedOn:               "更新于 %s",
-		aiBadge:                 "AI",
-		appIDLabel:              "Steam AppID 或商店链接",
-		appIDPlaceholder:        "例如 646570",
-		appIDDetail:             "输入任意正整数 Steam AppID 或 Steam 商店游戏链接。",
+		appIDLabel:              "Steam 商店链接或游戏编号",
+		appIDPlaceholder:        "例如 2868840",
+		appIDDetail:             "粘贴 Steam 商店游戏链接，或输入游戏编号。",
 		gameNameLabel:           "游戏名称（可选）",
-		gameNamePlaceholder:     "例如 杀戮尖塔",
-		buildCustomBtn:          "用 AI 构建专题",
-		composeFooter:           "点击 AI 构建或刷新会先写入本地上下文，再打开 Persona 对话框并填入对应的快捷指令。",
-		invalidAppID:            "请输入有效的正整数 Steam AppID 或包含 /app/<id> 的 Steam 商店链接。",
-		contextSaveFailed:       "暂时无法保存专题上下文。",
+		gameNamePlaceholder:     "例如 杀戮尖塔 2",
+		buildCustomBtn:          "用 AI 生成攻略",
+		composeFooter:           "",
+		invalidAppID:            "请输入有效的 Steam 商店 /app/<id> 链接或游戏编号。",
+		contextSaveFailed:       "暂时无法准备该游戏的攻略请求。",
 
 		gameHubTitle:             "游戏专题",
+		gameInfoTitle:            "游戏资料",
+		inLibraryBadge:           "已在库中",
+		noGuideStatus:            "暂未建立攻略",
+		playtimeLabel:            "总游玩",
+		recentPlaytimeLabel:      "近两周",
+		guideContentsLabel:       "攻略内容",
 		openTopicBtn:             "打开专题",
 		openGameHubBtn:           "进入游戏专题页",
 		openMahjongHubBtn:        "进入雀魂牌桌与专题",
-		buildTopicBtn:            "用 AI 构建专属攻略专题",
-		refreshWithAI:            "用 AI 刷新专题",
+		buildTopicBtn:            "用 AI 生成专属攻略",
+		refreshWithAI:            "用 AI 修订攻略",
 		playtimeBadgeFmt:         "已玩 %s",
-		landingSubtitle:          "暂未保存本地攻略专题。可随时一键让 AI 生成结构化攻略、速查 Wiki 表与决策练习台，或直接前往商店与游玩详情。",
-		mahjongLandingSubtitle:   "无需先建攻略，立即零 Token 上桌开练 14 张日麻牌效与何切分析；也可在下方一键用 AI 定制专属攻略专题。",
-		landingActionsTitle:      "攻略专题与快捷入口",
-		landingBuildDetail:       "打开 Persona 对话框一键生成结构化攻略、速查表与练习题，保存到本地零 Token 查阅。",
-		landingStoreDetail:       "在扩展内查看价格、好评率、截图与跨区比价。",
+		landingSubtitle:          "暂未建立攻略",
+		landingGuideHint:         "一键在新对话中生成专属攻略、速查表与决策练习，或先查看商店与游玩记录。",
+		mahjongLandingSubtitle:   "立直麻将牌效练习与何切分析工作台",
+		landingActionsTitle:      "开始使用",
+		landingStoreDetail:       "查看价格、评价、截图与跨区报价。",
 		landingPlaytimeTitle:     "查看游玩记录与成就",
 		landingPlaytimeDetailFmt: "已在你的游戏库中 · 总游玩 %s",
 
-		mahjongShowcaseTitle:  "雀魂牌桌练习台",
-		mahjongShowcaseFooter: "本地精确向听与进张引擎实时驱动 · 牌效练习与何切分析完全零 Token。",
-		mahjongPreviewAlt:     "雀魂 14 张日麻牌效练习牌桌预览",
-		mahjongPreviewCaption: "翡翠绒布 3D 立直麻将牌桌 · 14 张牌效训练与自定义 MPSZ 何切分析",
-		mahjongEnterTableBtn:  "立即上桌开练（牌效练习台）",
-		mahjongOpenWWYDBtn:    "打开何切分析器（MPSZ）",
+		mahjongShowcaseTitle:        "上桌练习与分析",
+		mahjongPracticeSection:      "我的练习",
+		mahjongGuideSection:         "攻略与更多",
+		mahjongWebEnterTableBtn:     "进入 2.5D 雀魂牌桌",
+		mahjongWebStandardTitle:     "标准视图：何切分析与练习",
+		mahjongWebStandardSubtitle:  "输入自定义 14 张手牌分析进张，并记录历史战绩",
+		mahjongNativeTrainerBtn:     "开始牌效练习",
+		mahjongNativeAnalyzerTitle:  "何切手牌分析",
+		mahjongNativeAnalyzerDetail: "评估任意 14 张手牌，对比最优切与有效进张",
+		mahjongBestStreakFmt:        "最高 %d 连胜",
 
-		modeSections: "攻略",
+		modeSections: "章节",
 		modeTables:   "速查表",
-		modeDrills:   "练习台",
+		modeDrills:   "决策练习",
 		modeSources:  "来源",
 
-		patchStaleBadge:     "有更新",
-		patchStaleTitle:     "检测到新补丁 — 建议用 AI 刷新专题",
-		patchStaleDetailFmt: "「%s」（%s）晚于本专题已同步的官方更新日期（%s）。",
+		patchStaleBadge: "AI 修订攻略",
+		patchStaleTitle: "游戏更新晚于攻略",
 
 		sectionsListTitle: "章节目录",
 		activeSection:     "阅读中",
@@ -1988,6 +2276,8 @@ var chinese = text{
 			"custom":       "攻略",
 		},
 
+		wikiSearchLabel:       "关键词搜索",
+		wikiSearchBtn:         "搜索",
 		wikiSearchPlaceholder: "按关键词搜索速查表",
 		wikiQueryBannerFmt:    "已按关键词 %q 过滤速查表",
 		wikiClearSearch:       "清除搜索",
@@ -2032,7 +2322,7 @@ var chinese = text{
 		hubStatsFmt: "%d 题 · %.0f%% 命中",
 
 		pageTitle:    "日麻牌效练习台",
-		pageSubtitle: "雀魂 / 立直麻将本地精确向听与有效进张计算器，练习与何切分析完全零 Token。",
+		pageSubtitle: "雀魂 / 立直麻将本地向听与有效进张计算器，支持牌效练习与何切手牌分析。",
 		modeTrainer:  "牌效练习",
 		modeAnalyzer: "何切分析",
 
@@ -2187,7 +2477,7 @@ var chinese = text{
 	backlog: backlogText{
 		title: "吃灰盘点与标注", annotation: "本机游戏标注", status: "游玩状态", statusUnset: "未设置",
 		rating: "个人评分", unrated: "未评分",
-		note: "个人备注", tags: "自定义标签", unmarked: "暂无本机标注", overlap: "同一款游戏可能计入多个分类。",
+		note: "下次游玩备注", tags: "自定义标签", unmarked: "暂无本机标注", overlap: "同一款游戏可能计入多个分类。",
 		updatedAt:        "标注更新时间 · %s（本机）",
 		updatedAtUnknown: "标注更新时间 · 暂无记录（本机）",
 		notePlaceholder:  "记录游玩进度、攻略心得或下次打开提醒（最多 240 字）",
@@ -2197,6 +2487,9 @@ var chinese = text{
 		invalidNote:      "个人备注需为有效文本且不超过 240 字。",
 		invalidTags:      "最多填写 8 个标签，每个不超过 32 字（用逗号或空格分隔）。",
 		invalidRating:    "个人评分请选择 1–5 星或未评分。",
+		editBtn:          "编辑记录",
+		addBtn:           "记录进度与短评",
+		cancelEdit:       "收起编辑",
 		save:             "保存标注", clear: "清除标注", confirmClear: "清除这款游戏的本机状态、评分、备注和标签？",
 		saved: "已保存本机 Steam 游戏标注。", cleared: "已清除本机 Steam 游戏标注。",
 		accountChanged: "Steam 账号已切换，请重新打开游戏详情再编辑标注。",
@@ -2213,6 +2506,7 @@ var chinese = text{
 		pickQueued: "你已把这款游戏排入待玩清单。", pickPaused: "你把这款游戏标记为暂停。",
 		pickUnplayed: "游戏库里还没打开过的一款游戏。", pickTried: "你在这款游戏上试水不足两小时。",
 		pickLongTerm: "你已在这款游戏上投入至少 20 小时。", pickCompleted: "你之前把这款游戏标记为已通关。",
+		pickRating: "你给了它 %d★。", pickTags: "匹配你的偏好标签。",
 	},
 }
 

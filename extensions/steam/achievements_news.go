@@ -111,11 +111,11 @@ type achievementSchema struct {
 	Definitions map[string]achievementDefinition
 }
 
-func (a *app) hunterSchema(ctx context.Context, key achievementSchemaKey) reading[achievementSchema] {
+func (a *app) hunterSchema(ctx context.Context, key achievementSchemaKey, refresh bool) reading[achievementSchema] {
 	ctx, cancel := context.WithTimeout(ctx, 2*batchTimeout)
 	defer cancel()
 	p := a.publicData
-	return p.schemas.read(ctx, appIDText(key.appID)+"/"+key.language, profileTTL, false, func(ctx context.Context) (*achievementSchema, problem) {
+	return p.schemas.read(ctx, appIDText(key.appID)+"/"+key.language, profileTTL, refresh, func(ctx context.Context) (*achievementSchema, problem) {
 		var legacyIssue problem
 		if a.keyReadIssue() == "" {
 			attempt, stop := context.WithTimeout(ctx, batchTimeout)
@@ -279,15 +279,15 @@ type achievementPersonalRead struct {
 	legacy   *legacyAchievements
 }
 
-func (d *steamData) hunterPersonal(ctx context.Context, appID uint32) (r achievementPersonalRead) {
-	r.account = d.account(ctx, profileTTL, false)
+func (d *steamData) hunterPersonal(ctx context.Context, account reading[player], appID uint32, refresh bool) (r achievementPersonalRead) {
+	r.account = account
 	id, issue := d.readID(r.account)
 	if issue != "" {
 		r.progress.Issue = issue
 		return r
 	}
 	epoch := d.cache.disk.generation()
-	history := d.hunter.read(ctx, id+"/"+appIDText(appID), achievementsTTL, false, func(ctx context.Context) (*legacyAchievements, problem) {
+	history := d.hunter.read(ctx, id+"/"+appIDText(appID), achievementsTTL, refresh, func(ctx context.Context) (*legacyAchievements, problem) {
 		ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 		defer cancel()
 		history, issue := d.client.legacyPlayerAchievements(ctx, id, appID)
@@ -406,10 +406,10 @@ func (a *app) achievementHunter(parent context.Context, raw json.RawMessage) (ma
 		})
 	})
 	reads.Go(func() {
-		schema = a.hunterSchema(ctx, achievementSchemaKey{args.AppID, t.storeLanguage})
+		schema = a.hunterSchema(ctx, achievementSchemaKey{args.AppID, t.storeLanguage}, false)
 	})
 	reads.Go(func() {
-		personal = a.hunterPersonal(ctx, args.AppID)
+		personal = a.hunterPersonal(ctx, a.account(ctx, profileTTL, false), args.AppID, false)
 	})
 	reads.Wait()
 	return p.client.achievementHunterResult(args.AppID, args.listArgs, personal, schema, global, t), nil
@@ -510,30 +510,31 @@ func (c steamClient) addPersonalAchievementRanks(out map[string]any, args listAr
 
 type achievementHighlights struct {
 	progress       reading[achievementProgress]
+	pins           []string
 	easiestLocked  []rankedAchievement
 	recentUnlocked []rankedAchievement
 }
 
-func (a *app) readAchievementHighlights(ctx context.Context, appID uint32, language string, lockedLimit, unlockedLimit int) achievementHighlights {
+func (a *app) readAchievementHighlights(ctx context.Context, account reading[player], appID uint32, language string, refresh bool, pins []string) achievementHighlights {
 	p := a.publicData
+	supplement, cancel := context.WithTimeout(ctx, detailSupplementBudget)
+	defer cancel()
 	var global reading[map[string]float64]
 	var schema reading[achievementSchema]
 	var personal achievementPersonalRead
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		ctx, cancel := context.WithTimeout(ctx, batchTimeout)
-		defer cancel()
-		global = p.rates.read(ctx, appIDText(appID), globalAchievementsTTL, false, func(ctx context.Context) (*map[string]float64, problem) {
+		global = p.rates.read(supplement, appIDText(appID), globalAchievementsTTL, refresh, func(ctx context.Context) (*map[string]float64, problem) {
 			ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 			defer cancel()
 			return p.client.globalAchievementRates(ctx, appID)
 		})
 	})
 	reads.Go(func() {
-		schema = a.hunterSchema(ctx, achievementSchemaKey{appID, language})
+		schema = a.hunterSchema(supplement, achievementSchemaKey{appID, language}, refresh)
 	})
 	reads.Go(func() {
-		personal = a.hunterPersonal(ctx, appID)
+		personal = a.hunterPersonal(ctx, account, appID, refresh)
 	})
 	reads.Wait()
 
@@ -542,6 +543,7 @@ func (a *app) readAchievementHighlights(ctx context.Context, appID uint32, langu
 	if states == nil {
 		return out
 	}
+	out.pins = a.backlog.activePins(account.Data.SteamID, appID, pins, states)
 	var rates map[string]float64
 	if global.Data != nil {
 		rates = *global.Data
@@ -559,21 +561,24 @@ func (a *app) readAchievementHighlights(ctx context.Context, appID uint32, langu
 			unlocked = append(unlocked, p.client.rankedAchievement(id, rate, state.at, schema.Data))
 		}
 	}
-	slices.SortFunc(locked, compareGlobalRate)
+	slices.SortFunc(locked, func(left, right rankedAchievement) int {
+		leftPin, rightPin := slices.Contains(out.pins, left.id), slices.Contains(out.pins, right.id)
+		if leftPin != rightPin {
+			if leftPin {
+				return -1
+			}
+			return 1
+		}
+		return compareGlobalRate(left, right)
+	})
 	slices.SortFunc(unlocked, func(a, b rankedAchievement) int {
 		if byTime := cmp.Compare(b.UnlockTime, a.UnlockTime); byTime != 0 {
 			return byTime
 		}
 		return cmp.Compare(a.id, b.id)
 	})
-	if len(locked) > lockedLimit {
-		locked = locked[:lockedLimit]
-	}
-	if len(unlocked) > unlockedLimit {
-		unlocked = unlocked[:unlockedLimit]
-	}
-	out.easiestLocked = locked
-	out.recentUnlocked = unlocked
+	out.easiestLocked = locked[:min(len(locked), detailLockedAchLimit+len(out.pins))]
+	out.recentUnlocked = unlocked[:min(len(unlocked), detailUnlockedLimit)]
 	return out
 }
 
@@ -732,6 +737,7 @@ type gameNewsOptions struct {
 	limit, gamesLimit int
 	officialOnly      bool
 	summary           bool
+	refresh           bool
 }
 
 type gameNewsResult struct {
@@ -831,7 +837,7 @@ func (p *steamPublicData) collectGameNews(ctx context.Context, games []game, opt
 	replies := runBatches(ctx, games, 1, batchTimeout, func(ctx context.Context, batch []game) (newsRead, problem) {
 		g := batch[0]
 		key := newsCacheKey{g.AppID, options.officialOnly, options.summary}
-		reply := p.news.read(ctx, fmt.Sprintf("%d/%t/%t", key.appID, key.officialOnly, key.summary), newsTTL, false, func(ctx context.Context) (*[]gameNewsItem, problem) {
+		reply := p.news.read(ctx, fmt.Sprintf("%d/%t/%t", key.appID, key.officialOnly, key.summary), newsTTL, options.refresh, func(ctx context.Context) (*[]gameNewsItem, problem) {
 			ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 			defer cancel()
 			return p.client.fetchGameNews(ctx, key)

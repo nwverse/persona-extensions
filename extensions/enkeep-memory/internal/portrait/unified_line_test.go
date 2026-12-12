@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -178,7 +179,7 @@ func TestPortraitFormatViewLinesMergeAndAudit(t *testing.T) {
 	var tightAudit exitline.AuditStats
 	tight := p.FormatViewLines(st, ExportOptions{
 		UnifiedLine: true,
-		LineOptions: exitline.Options{Now: "2026-12-01", MaxBytes: 30},
+		LineOptions: exitline.Options{Now: "2026-12-01", MaxBytes: 20},
 		Audit:       &tightAudit,
 	})
 	if len(tight) != 0 || tightAudit.OverBudgetDropped == 0 {
@@ -266,5 +267,60 @@ func TestPortraitFormatViewLinesConfirmedBeatsProposedAndDimensionsStaySeparate(
 	}
 	if !gotValues || !gotGuard {
 		t.Fatalf("expected both values_beliefs (%v) and guardrails (%v)", gotValues, gotGuard)
+	}
+}
+
+func TestPortraitClaimToExitItemFlags(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	cases := []struct {
+		name      string
+		claim     PortraitClaim
+		wantSynth bool
+		wantProt  bool
+		wantConf  bool
+	}{
+		{
+			name: "confirmed_guardrail",
+			claim: PortraitClaim{
+				ID: "pc-guard-ok", Dimension: entry.PortraitDimGuardrails,
+				Status: entry.PortraitStatusConfirmed, Text: "Do not mistake draft notes for final specs",
+			},
+			wantSynth: true, wantProt: true, wantConf: false,
+		},
+		{
+			name: "proposed_guardrail",
+			claim: PortraitClaim{
+				ID: "pc-guard-prop", Dimension: entry.PortraitDimGuardrails,
+				Status: entry.PortraitStatusProposed, Text: "Tentative boundary awaiting confirmation",
+			},
+			wantSynth: true, wantProt: false, wantConf: false,
+		},
+		{
+			name: "identity_stage",
+			claim: PortraitClaim{
+				ID: "pc-ident", Dimension: entry.PortraitDimIdentityStage,
+				Status: entry.PortraitStatusConfirmed, Text: "Synthetic botanical archive curator",
+			},
+			wantSynth: true, wantProt: true, wantConf: false,
+		},
+		{
+			name: "normal_values_beliefs",
+			claim: PortraitClaim{
+				ID: "pc-val", Dimension: entry.PortraitDimValuesBeliefs,
+				Status: entry.PortraitStatusConfirmed, Text: "Prefers concise release checklists",
+			},
+			wantSynth: true, wantProt: false, wantConf: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, _ := DimSpecOf(tc.claim.Dimension)
+			it := claimToExitItem(st, spec, tc.claim, settle.ClaimsContext{})
+			if it.IsSynthesizedCarrier != tc.wantSynth || it.ProtectedCore != tc.wantProt || it.IsConfirmedHard != tc.wantConf {
+				t.Fatalf("claimToExitItem(%s) = (synth=%v prot=%v conf=%v), want (%v %v %v)",
+					tc.name, it.IsSynthesizedCarrier, it.ProtectedCore, it.IsConfirmedHard,
+					tc.wantSynth, tc.wantProt, tc.wantConf)
+			}
+		})
 	}
 }

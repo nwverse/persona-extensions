@@ -20,9 +20,10 @@ const (
 	problemWishlistTargetStore problem = "wishlist_target_store_unavailable"
 )
 
-// WishlistTarget stores an explicit per-game price alert threshold in Steam minor currency units.
+// WishlistTarget stores an optional watch and/or a threshold in Steam minor currency units.
 type WishlistTarget struct {
 	AppID     uint32    `json:"appid"`
+	Watched   bool      `json:"watched,omitempty"`
 	Currency  string    `json:"currency"`
 	MaxUnits  uint32    `json:"max_units"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -67,7 +68,7 @@ func validateWishlistTarget(target WishlistTarget) error {
 	if !validCurrencyCode(target.Currency) {
 		return errors.New("wishlist target requires a three-letter uppercase currency code")
 	}
-	if target.MaxUnits == 0 {
+	if target.MaxUnits == 0 && !target.Watched {
 		return errors.New("wishlist target price must be positive")
 	}
 	if !validSnapshotTime(target.UpdatedAt) {
@@ -280,21 +281,15 @@ func formatCurrencyAmount(currency string, units uint32) string {
 	}
 }
 
-func wishlistTargetCurrency(item *wishItem, saved *WishlistTarget, country string) string {
-	if item != nil && item.Price != nil && validCurrencyCode(item.Price.Currency) {
-		return item.Price.Currency
-	}
-	if saved != nil && validCurrencyCode(saved.Currency) {
-		return saved.Currency
-	}
-	if !validCountryCode(country) {
-		country = defaultCountry
+func wishlistTargetCurrency(price *storePrice, country string) string {
+	if price != nil && validCurrencyCode(price.Currency) {
+		return price.Currency
 	}
 	return storeCurrency(country)
 }
 
-func wishlistTargetMet(price *storePrice, target WishlistTarget, ok bool) bool {
-	return ok && price != nil && price.Currency == target.Currency && price.Final <= target.MaxUnits
+func (target WishlistTarget) metBy(price *storePrice) bool {
+	return target.MaxUnits > 0 && price != nil && price.Currency == target.Currency && price.Final <= target.MaxUnits
 }
 
 // resolvedWishlistTargets combines per-account local targets with any legacy
@@ -312,6 +307,9 @@ func (d *steamData) resolvedWishlistTargets(steamID string) map[wishlistTargetKe
 		return merged
 	}
 	for appID, target := range local {
+		if target.MaxUnits == 0 {
+			continue
+		}
 		for key := range merged {
 			if key.AppID == appID {
 				delete(merged, key)
@@ -355,11 +353,11 @@ func (d *steamData) effectiveWishlistTarget(steamID, country string, item *wishI
 		if getErr != nil {
 			return WishlistTarget{}, false, false, getErr
 		}
-		if found {
+		if found && local.MaxUnits > 0 {
 			return local, true, true, nil
 		}
 	}
-	preferred := wishlistTargetCurrency(item, nil, country)
+	preferred := wishlistTargetCurrency(item.Price, country)
 	if legacy, found := d.legacyWishlistTarget(item.AppID, preferred); found {
 		return legacy, true, false, nil
 	}
@@ -369,7 +367,7 @@ func (d *steamData) effectiveWishlistTarget(steamID, country string, item *wishI
 func (d *steamData) effectiveWishlistTargetsForView(steamID, country string, items []wishItem) (map[uint32]WishlistTarget, problem) {
 	out := make(map[uint32]WishlistTarget)
 	var local map[uint32]WishlistTarget
-	if d.stores.targets != nil && validSteamID(steamID) {
+	if d.stores.targets != nil && validTargetScope(steamID) {
 		var err error
 		local, err = d.stores.targets.List(steamID)
 		if err != nil {
@@ -378,11 +376,11 @@ func (d *steamData) effectiveWishlistTargetsForView(steamID, country string, ite
 	}
 	for i := range items {
 		item := &items[i]
-		if target, ok := local[item.AppID]; ok {
+		if target := local[item.AppID]; target.MaxUnits > 0 {
 			out[item.AppID] = target
 			continue
 		}
-		preferred := wishlistTargetCurrency(item, nil, country)
+		preferred := wishlistTargetCurrency(item.Price, country)
 		if legacy, ok := d.legacyWishlistTarget(item.AppID, preferred); ok {
 			out[item.AppID] = legacy
 		}
@@ -396,12 +394,13 @@ func (d *steamData) saveWishlistTarget(ctx context.Context, steamID string, targ
 		return problemWishlistTargetStore
 	}
 	var issue problem
-	err := store.edit(steamID, target.AppID, func(WishlistTarget) (*WishlistTarget, error) {
+	err := store.edit(steamID, target.AppID, func(current WishlistTarget) (*WishlistTarget, error) {
 		if err := ctx.Err(); err != nil {
 			issue = sanitizeError(err)
 			return nil, err
 		}
 		next := target
+		next.Watched = current.Watched || target.Watched
 		return &next, nil
 	})
 	if issue != "" {
@@ -419,10 +418,14 @@ func (d *steamData) clearWishlistTarget(ctx context.Context, steamID string, app
 		return problemWishlistTargetStore
 	}
 	var issue problem
-	err := store.edit(steamID, appID, func(WishlistTarget) (*WishlistTarget, error) {
+	err := store.edit(steamID, appID, func(current WishlistTarget) (*WishlistTarget, error) {
 		if err := ctx.Err(); err != nil {
 			issue = sanitizeError(err)
 			return nil, err
+		}
+		if current.Watched {
+			current.MaxUnits, current.UpdatedAt = 0, d.wishlistNow()
+			return &current, nil
 		}
 		return nil, nil
 	})

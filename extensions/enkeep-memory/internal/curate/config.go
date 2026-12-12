@@ -87,6 +87,13 @@ type Config struct {
 	// "off"). ENKEEP_CLAIMS_READ overrides this setting when non-empty;
 	// unknown values normalize to off.
 	ClaimsRead string `json:"claims_read,omitempty"`
+	// OverviewPrincipleV2 controls the dual-lane overview synthesis shadow
+	// evaluation separating hard collaboration contracts from bounded cognitive
+	// principles ("off" | "shadow", default "off"). ENKEEP_OVERVIEW_PRINCIPLE_V2
+	// overrides this setting when non-empty; any other value (including "on")
+	// is treated as a config error, falls back to "off", and records the error.
+	OverviewPrincipleV2      string `json:"overview_principle_v2,omitempty"`
+	OverviewPrincipleV2Error string `json:"-"`
 
 	BackfillDays int    `json:"backfill_days"` // the first-run replay's reach in days (4.1); 0: none
 	RerunRange   string `json:"rerun_range"`   // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
@@ -284,6 +291,7 @@ func Defaults() Config {
 		SettleV2:            SettleV2Off,
 		ApplicabilityMerge:  ApplicabilityMergeOff,
 		ClaimsRead:          ClaimsReadOff,
+		OverviewPrincipleV2: OverviewPrincipleV2Off,
 		SelfcardAtlas:       false,
 		WireApplicability:   false,
 		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
@@ -325,6 +333,13 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 		return c, err
 	}
 	c.HistoryLane = c.HistoryLane.Normalize()
+	if mode, err := ParseOverviewPrincipleV2(c.OverviewPrincipleV2); err != nil {
+		c.OverviewPrincipleV2 = OverviewPrincipleV2Off
+		c.OverviewPrincipleV2Error = err.Error()
+	} else {
+		c.OverviewPrincipleV2 = mode
+		c.OverviewPrincipleV2Error = ""
+	}
 	return c, nil
 }
 

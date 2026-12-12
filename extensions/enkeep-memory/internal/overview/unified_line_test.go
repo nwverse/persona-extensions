@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	settlepkg "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -425,5 +426,58 @@ func TestExitStateForGuardrailInRestrictedSpaceUnderMergeOn(t *testing.T) {
 	extras := ExitsWithState(ExitStateFor(st, false), ov)
 	if len(extras) != 1 || !strings.HasPrefix(extras[0].Entry.ID, "ov:guardrail:") || !extras[0].GuardrailExempt {
 		t.Fatalf("expected guardrail-exempt pattern in restricted space to export as ov:guardrail under merge=on, got %+v", extras)
+	}
+}
+
+func TestOverviewPatternToExitItemFlags(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"ev-g": {
+			ID: "ev-g", Facet: entry.Persona, Type: entry.LedgerKindGuardrail,
+			Status: entry.Stable, Origin: entry.SelfReport, GuardrailExempt: true,
+			Choice: "Do not infer outage severity from test alerts",
+		},
+	}}
+	cases := []struct {
+		name      string
+		pat       *Pattern
+		wantSynth bool
+		wantProt  bool
+		wantConf  bool
+	}{
+		{
+			name: "hard_pattern",
+			pat: &Pattern{
+				ID: "ov:hard", Facet: string(entry.Workflow), Kind: KindContract,
+				Lifecycle: Core, Hard: true, Text: "Verify migration script before cutover",
+			},
+			wantSynth: true, wantProt: true, wantConf: false,
+		},
+		{
+			name: "guardrail_exempt_pattern",
+			pat: &Pattern{
+				ID: "ov:guard", Facet: string(entry.Persona), Kind: KindProfileCore,
+				RuleType: "guardrail", Lifecycle: Core, Text: "Do not infer outage severity from test alerts",
+				EvidenceIDs: []string{"ev-g"},
+			},
+			wantSynth: true, wantProt: true, wantConf: false,
+		},
+		{
+			name: "normal_principle_pattern",
+			pat: &Pattern{
+				ID: "ov:norm", Facet: string(entry.Workflow), Kind: KindPrinciple,
+				Lifecycle: Core, Text: "Tag release commits with build metadata",
+			},
+			wantSynth: true, wantProt: false, wantConf: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			it := patternToExitItem(st, tc.pat, patternPrefix(tc.pat, ""), settlepkg.ClaimsContext{})
+			if it.IsSynthesizedCarrier != tc.wantSynth || it.ProtectedCore != tc.wantProt || it.IsConfirmedHard != tc.wantConf {
+				t.Fatalf("patternToExitItem(%s) = (synth=%v prot=%v conf=%v), want (%v %v %v)",
+					tc.name, it.IsSynthesizedCarrier, it.ProtectedCore, it.IsConfirmedHard,
+					tc.wantSynth, tc.wantProt, tc.wantConf)
+			}
+		})
 	}
 }

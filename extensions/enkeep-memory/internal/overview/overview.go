@@ -22,9 +22,11 @@ package overview
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,6 +64,14 @@ const (
 	KindPrinciple   = "principle"
 	KindContract    = "contract"
 	KindOpsRunbook  = "ops_runbook"
+)
+
+// HardSource values describe the authority behind a hard contract.
+const (
+	HardSourceNone                = ""
+	HardSourceUserConfirmed       = "user_confirmed"
+	HardSourceSeedHard            = "seed_hard"
+	HardSourceLegacyGrandfathered = "legacy_grandfathered"
 )
 
 // Contract polarities: action direction of a collaboration contract so downstream
@@ -105,6 +115,7 @@ type Pattern struct {
 	Polarity        string   `json:"polarity,omitempty"`        // contract polarity (act/check/communicate/route)
 	RuleType        string   `json:"rule_type,omitempty"`       // contract occasion/type (e.g. correction, dispatch, report)
 	Hard            bool     `json:"hard,omitempty"`            // contract: hard rule (corrected >=2 days within 7d or ban/anger)
+	HardSource      string   `json:"hard_source,omitempty"`     // "" | user_confirmed | seed_hard | legacy_grandfathered
 	ViolationCount  int      `json:"violation_count,omitempty"` // contract: distinct days the user had to correct it
 	CoveredIDs      []string `json:"covered_ids,omitempty"`     // contract: user-edited/handwritten entries covered (never deleted)
 	Rooted          bool     `json:"rooted,omitempty"`          // core >=4 ISO weeks or hard contract: never auto-closed by silence
@@ -125,6 +136,9 @@ type Pattern struct {
 	Withdrawn       string   `json:"withdrawn,omitempty"`     // the lifecycle L3 took it out of when its evidence was withdrawn
 	Created         string   `json:"created"`
 	UpdatedAt       string   `json:"updated_at"`
+	// Principle v2 shadow fields (empty under overview_principle_v2=off).
+	ContrastQuoteRef string   `json:"contrast_quote_ref,omitempty"`
+	SubSituations    []string `json:"sub_situations,omitempty"`
 }
 
 // KindOf returns the pattern's L1 kind (profile_core, principle, contract, or ops_runbook), inferring from Facet for
@@ -322,15 +336,35 @@ func (h *Holder) Snapshot() *State {
 	return h.snap.s
 }
 
-// Update changes a copy of the state with f and, when f says it changed something, saves and publishes it.
+// Update changes a copy of the state with f and, when f says it changed something, enforces
+// hard-pattern invariants via applyHardGuard before saving and publishing it.
 func (h *Holder) Update(f func(s *State) (bool, error)) error {
+	return h.updateWithGuard("", nil, f)
+}
+
+// UpdateExplicitUser applies an explicit user-initiated mutation to the overview state.
+// Only pattern IDs listed in allowedIDs bypass applyHardGuard (and are logged with
+// op="explicit_user_update" and reason=actor); all other hard patterns remain guarded.
+func (h *Holder) UpdateExplicitUser(actor string, allowedIDs []string, f func(s *State) (bool, error)) error {
+	allowed := make(map[string]bool, len(allowedIDs))
+	for _, id := range allowedIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			allowed[id] = true
+		}
+	}
+	return h.updateWithGuard(actor, allowed, f)
+}
+
+func (h *Holder) updateWithGuard(actor string, allowedIDs map[string]bool, f func(s *State) (bool, error)) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	n := h.Snapshot().clone()
+	prev := h.Snapshot()
+	n := prev.clone()
 	changed, err := f(n)
 	if err != nil || !changed {
 		return err
 	}
+	applyHardGuardWithActor(prev, n, actor, allowedIDs, log.Printf)
 	if err := writeAtomic(filepath.Join(h.dir, File), n); err != nil {
 		return err
 	}

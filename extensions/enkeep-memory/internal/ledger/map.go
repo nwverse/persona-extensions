@@ -517,6 +517,10 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				seenDrop := map[string]bool{}
 				for _, rawDropID := range mg.DropIDs {
 					dr := s.Resolve(rawDropID)
+					if dr != nil && dr.ID != keep.ID && dr.Status == StatusHard {
+						logHardPolicyEvent(dr, "hard_merge_blocked", "status_hard")
+						continue
+					}
 					if dr == nil || dr.ID == keep.ID || dr.Status == StatusRetired || dr.UserEdited || seenDrop[dr.ID] {
 						continue
 					}
@@ -567,7 +571,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		// Apply curated compact text updates (never overwriting T0 UserEdited rules).
 		for _, cp := range out.Compacts {
 			r := s.Resolve(cp.RuleID)
-			if r == nil || r.Status == StatusRetired || r.UserEdited {
+			if r == nil || r.Status == StatusRetired || r.UserEdited || r.Status == StatusHard {
 				continue
 			}
 			ct := cleanModelText(cp.CompactText, "", lang, &res.ScriptContaminated)

@@ -23,6 +23,8 @@ const (
 	topicViewDrills   = "drills"
 	topicViewSources  = "sources"
 
+	topicViewModelKey = "topic_tab"
+
 	topicViewAction          = "topic-view"
 	topicViewField           = "topic_view"
 	topicSearchAction        = "topic-wiki-search"
@@ -30,6 +32,8 @@ const (
 	topicDrillPrevAction     = "topic-drill-prev"
 	topicDrillNextAction     = "topic-drill-next"
 	topicRefreshAction       = "topic-refresh-ai"
+	topicPinAction           = "topic-pin"
+	topicUnpinAction         = "topic-unpin"
 	topicDeleteAction        = "topic-delete"
 	topicBuildSubmitAction   = "topic-build-submit"
 	topicBuildAppIDField     = "topic_appid"
@@ -48,10 +52,12 @@ const (
 
 	// Prompt IDs and texts MUST match extensions/steam/persona-extension.json
 	// contributes.prompts character-for-character for Persona Core checkOpenURL compliance.
-	topicBuildPromptID     = "steam-topic-build"
-	topicBuildPromptText   = "请用 steam_topic_context 读取 topic_build 的游戏，结合可用的 Steam 游玩进度和可靠攻略来源，用 steam_topic_upsert 保存一个结构化专题。"
-	topicRefreshPromptID   = "steam-topic-refresh"
-	topicRefreshPromptText = "请用 steam_topic_context 读取 topic_refresh 的游戏。检查已有专题、近期官方更新和可用的成就进度，用 steam_topic_upsert 更新需要修订的内容。"
+	gameRecommendPromptID   = "steam-game-recommend"
+	gameRecommendPromptText = "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若调研工具不可用或返回 discovery_disabled，请停止调研，提示我在 Steam 扩展中开启 discovery_tools_enabled 和该技能。"
+	topicBuildPromptID      = "steam-topic-build"
+	topicBuildPromptText    = "请用 steam_topic_context 读取 topic_build 的游戏，结合可用的 Steam 游玩进度和可靠攻略来源，用 steam_topic_upsert 保存一个结构化专题。"
+	topicRefreshPromptID    = "steam-topic-refresh"
+	topicRefreshPromptText  = "请用 steam_topic_context 读取 topic_refresh 的游戏。检查已有专题、近期官方更新和可用的成就进度，用 steam_topic_upsert 更新需要修订的内容。"
 )
 
 type topicShowcaseGame struct {
@@ -278,59 +284,119 @@ func (a *app) latestCachedOfficialNews(appID uint32) *gameNewsItem {
 	return latest
 }
 
-func mahjongShowcaseSection(t *text, stats MahjongPracticeStats) wire.Section {
-	items := []wire.Component{
-		mahjongBoardComponent(
-			"topic-mahjong-preview",
-			"p",
-			mahjongFallbackDrillHand,
-			"",
-			"",
-			t.topics.mahjongPreviewAlt,
-			t.topics.mahjongPreviewCaption,
-		),
+func (a *app) newerGuidePatch(topic *GameTopic) *gameNewsItem {
+	latest := a.latestCachedOfficialNews(topic.AppID)
+	if latest == nil || topic.UpdatedAt.IsZero() || latest.Date <= topic.UpdatedAt.Unix() {
+		return nil
 	}
-	if stats.TotalAttempts > 0 {
-		items = append(items, mahjongStatGrid(t, "topic-mahjong-stats", stats))
+	return latest
+}
+
+func mahjongPracticeSections(t *text, stats MahjongPracticeStats, meta uiReqMeta) []wire.Section {
+	var launchItems []wire.Component
+	if meta.isWeb() {
+		launchItems = []wire.Component{
+			{
+				Type:   wire.ComponentButton,
+				Key:    "topic-mahjong-open-trainer",
+				Title:  t.topics.mahjongWebEnterTableBtn,
+				Action: &wire.Action{ID: openMahjongAction},
+			},
+			detailActionRow(
+				"topic-mahjong-open-analyzer",
+				t.topics.mahjongWebStandardTitle,
+				t.topics.mahjongWebStandardSubtitle,
+				wire.NavIconChart,
+				"blue",
+				openMahjongAnalyzerAction,
+			),
+		}
+	} else {
+		launchItems = []wire.Component{
+			{
+				Type:   wire.ComponentButton,
+				Key:    "topic-mahjong-open-trainer",
+				Title:  t.topics.mahjongNativeTrainerBtn,
+				Action: &wire.Action{ID: openMahjongAction},
+			},
+			detailActionRow(
+				"topic-mahjong-open-analyzer",
+				t.topics.mahjongNativeAnalyzerTitle,
+				t.topics.mahjongNativeAnalyzerDetail,
+				wire.NavIconChart,
+				"blue",
+				openMahjongAnalyzerAction,
+			),
+		}
 	}
-	items = append(items,
-		wire.Component{
-			Type:   wire.ComponentButton,
-			Key:    "topic-mahjong-open-trainer",
-			Title:  t.topics.mahjongEnterTableBtn,
-			Action: &wire.Action{ID: openMahjongAction},
-		},
-		wire.Component{
-			Type:   wire.ComponentButton,
-			Key:    "topic-mahjong-open-analyzer",
-			Title:  t.topics.mahjongOpenWWYDBtn,
-			Action: &wire.Action{ID: openMahjongAnalyzerAction},
-		},
-	)
-	return wire.Section{
-		Key:       "topic-mahjong-showcase",
+
+	out := []wire.Section{{
+		Key:       "topic-mahjong-launch",
 		Title:     t.topics.mahjongShowcaseTitle,
 		Icon:      wire.NavIconExtension,
 		IconColor: "indigo",
-		Footer:    t.topics.mahjongShowcaseFooter,
-		Items:     items,
+		Items:     launchItems,
+	}}
+
+	if stats.TotalAttempts > 0 {
+		hitRatio := float64(stats.OptimalHits) / float64(stats.TotalAttempts)
+		hitColor := wire.ColorAmber
+		if hitRatio >= 0.70 {
+			hitColor = wire.ColorGreen
+		}
+		tiles := []wire.Tile{
+			gaugeTile(
+				"topic-mahjong-hit-gauge",
+				t.mahjong.statHitRate,
+				fmt.Sprintf("%d / %d", stats.OptimalHits, stats.TotalAttempts),
+				"",
+				"",
+				hitColor,
+				hitRatio,
+			),
+			{
+				Key:   "topic-mahjong-attempts-tile",
+				Title: truncateRunes(t.mahjong.statAttempts, 40),
+				Value: strconv.Itoa(stats.TotalAttempts),
+				Icon:  wire.NavIconChart,
+				Color: wire.ColorIndigo,
+			},
+			{
+				Key:      "topic-mahjong-streak-tile",
+				Title:    truncateRunes(t.mahjong.statStreak, 40),
+				Subtitle: truncateRunes(fmt.Sprintf(t.topics.mahjongBestStreakFmt, stats.BestStreak), 80),
+				Value:    strconv.Itoa(stats.CurrentStreak),
+				Icon:     wire.NavIconStar,
+				Color:    wire.ColorAmber,
+			},
+		}
+		out = append(out, wire.Section{
+			Key:       "topic-mahjong-stats-section",
+			Title:     t.topics.mahjongPracticeSection,
+			Icon:      wire.NavIconGauge,
+			IconColor: "green",
+			Items: []wire.Component{{
+				Type:       wire.ComponentGrid,
+				Key:        "topic-mahjong-stats",
+				MaxColumns: 3,
+				Tiles:      tiles,
+			}},
+		})
 	}
+
+	return out
 }
 
-func (a *app) openMahjongFromTopic(ctx context.Context, r *ext.UIRequest, t *text, st pageState) *wire.ActionResult {
-	if strings.EqualFold(r.Platform, wire.PlatformWeb) {
+func (a *app) openMahjongFromTopic(r *ext.UIRequest) *wire.ActionResult {
+	if strings.EqualFold(r.Platform, wire.PlatformWeb) && r.Action == openMahjongAction {
 		return &wire.ActionResult{Push: &wire.Push{UI: "mahjong-table"}}
 	}
-	retTopic, retFrom := st.TopicAppID, st.TopicReturnFrom
-	st.clearSubViews()
-	st.Mahjong = true
-	st.MahjongMode = mahjongModeAnalyzer
-	st.MahjongReturnTopic, st.MahjongReturnFrom = retTopic, retFrom
+	st := pageState{Mahjong: true, MahjongMode: mahjongModeAnalyzer}
 	if r.Action == openMahjongAction {
 		st.MahjongMode = mahjongModeTrainer
 		a.nextMahjongDrill(&st)
 	}
-	return &wire.ActionResult{View: a.page(ctx, t, st, false)}
+	return pushPage(st)
 }
 
 func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *wire.View {
@@ -344,7 +410,9 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 	}
 
 	headerSection := wire.Section{
-		Key: "topics-hub-intro",
+		Key:  "topics-hub-intro",
+		Span: wire.SectionSpanFull,
+		Link: &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
 		Items: []wire.Component{{
 			Type:     wire.ComponentHeader,
 			Key:      "topics-hub-header",
@@ -399,6 +467,13 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 				tile.Value = item.UpdatedAt.UTC().Format(time.DateOnly)
 			}
 		}
+		if item.LastSectionTitle != "" {
+			tile.Subtitle = truncateRunes(fmt.Sprintf(t.topics.resumeFmt, item.LastSectionTitle), 80)
+			tile.Value = item.LastReadAt.UTC().Format(time.DateOnly)
+		}
+		if item.Pinned {
+			tile.Badge = &wire.Badge{Text: t.topics.pinned, Tone: wire.TonePositive}
+		}
 		featuredTiles = append(featuredTiles, tile)
 	}
 
@@ -447,6 +522,7 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 		Key:   "topics-gallery-featured",
 		Title: t.topics.featuredSection,
 		Icon:  wire.NavIconDoc,
+		Span:  wire.SectionSpanFull,
 		Items: featuredItems,
 	}
 
@@ -475,6 +551,7 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 				Key:   "topics-gallery-library",
 				Title: t.topics.libraryGallerySection,
 				Icon:  wire.NavIconList,
+				Span:  wire.SectionSpanFull,
 				Items: []wire.Component{{
 					Type:       wire.ComponentGrid,
 					Key:        "topics-library-grid",
@@ -490,7 +567,7 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 		Title:     t.topics.customSection,
 		Icon:      wire.NavIconBolt,
 		IconColor: "blue",
-		Footer:    t.topics.composeFooter,
+		Span:      wire.SectionSpanFull,
 		Items: []wire.Component{
 			{
 				Type:        wire.ComponentField,
@@ -525,14 +602,15 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 
 	st.Tab = tabTopics
 	return &wire.View{
-		Title:    "Steam",
-		Tabs:     workspaceTabs(t, tabTopics, publicOnly),
+		Title:    t.tabs.topics,
+		Layout:   wire.LayoutColumns,
 		State:    ext.EncodeState(st),
 		Sections: sections,
 	}
 }
 
-func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
+func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pageState) *wire.View {
+	meta := uiReqMetaFrom(ctx)
 	id := appIDText(st.TopicAppID)
 	if a.images != nil && st.TopicAppID != 0 {
 		a.images.prewarmArtwork([]uint32{st.TopicAppID}, d.cache.disk.generation())
@@ -556,6 +634,7 @@ func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
 				Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
 				Items: []wire.Component{
 					emptyWithIcon(t.topics.storeUnavailable, wire.NavIconWarning),
+					button(t.refresh, "refresh"),
 				},
 			}},
 		}
@@ -564,110 +643,19 @@ func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
 	ownedGame, ownedFrom, isOwned := d.cachedOwnedGame(st.TopicAppID)
 
 	if topic == nil {
-		title := a.resolveTopicGameTitle(t, st.TopicAppID, "")
-		isMahjong := st.TopicAppID == mahjongSoulAppID
-
-		badges := make([]wire.Badge, 0, 3)
-		if isMahjong {
-			badges = append(badges, wire.Badge{Text: t.topics.mahjongTableBadge, Tone: wire.TonePositive})
-		}
-		if isOwned {
-			badges = append(badges, wire.Badge{
-				Text:  fmt.Sprintf(t.topics.playtimeBadgeFmt, t.playtime(uint64(ownedGame.PlaytimeForever))),
-				Color: "blue",
-			})
-		}
-		badges = append(badges, wire.Badge{Text: "AppID " + id, Tone: wire.ToneNeutral})
-
-		subtitle := t.topics.landingSubtitle
-		if isMahjong {
-			subtitle = t.topics.mahjongLandingSubtitle
-		}
-
-		overviewSection := wire.Section{
-			Key:   "topic-overview",
-			Title: t.topics.gameHubTitle,
-			Icon:  wire.NavIconDoc,
-			Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
-			Items: []wire.Component{
-				{
-					Type:   wire.ComponentImage,
-					Key:    "topic-hero-" + id,
-					Src:    &wire.ImageSource{Ref: appHeaderRef(st.TopicAppID), Width: 460, Height: 215},
-					Alt:    truncateRunes(title, 200),
-					Aspect: wire.ImageAspectWide,
-					Fit:    wire.ImageFitFill,
-					NoZoom: true,
-				},
-				{
-					Type:     wire.ComponentHeader,
-					Key:      "topic-header-" + id,
-					Title:    truncateRunes(title, 120),
-					Subtitle: truncateRunes(subtitle, 240),
-					Badges:   badges,
-				},
-			},
-		}
-
-		sections := []wire.Section{overviewSection}
-		if isMahjong {
-			sections = append(sections, mahjongShowcaseSection(t, mahjongStats))
-		}
-
-		actionItems := []wire.Component{
-			{
-				Type:      wire.ComponentRow,
-				Key:       "build-topic-" + id,
-				Title:     t.topics.buildTopicBtn,
-				Subtitle:  t.topics.landingBuildDetail,
-				Icon:      wire.NavIconBolt,
-				IconColor: "blue",
-				Badge:     &wire.Badge{Text: t.topics.aiBadge, Color: "blue"},
-				Action:    &wire.Action{ID: buildTopicPrefix + id},
-			},
-			{
-				Type:      wire.ComponentRow,
-				Key:       "topic-open-store-" + id,
-				Title:     t.storeUI.openStorePageBtn,
-				Subtitle:  t.topics.landingStoreDetail,
-				Icon:      wire.NavIconTag,
-				IconColor: "green",
-				Action:    &wire.Action{ID: openStorePagePrefix + id},
-			},
-		}
-		if isOwned {
-			actionItems = append(actionItems, wire.Component{
-				Type:      wire.ComponentRow,
-				Key:       "topic-open-game-" + id,
-				Title:     t.topics.landingPlaytimeTitle,
-				Subtitle:  fmt.Sprintf(t.topics.landingPlaytimeDetailFmt, t.playtime(uint64(ownedGame.PlaytimeForever))),
-				Icon:      wire.NavIconClock,
-				IconColor: "indigo",
-				Action:    &wire.Action{ID: ownedFrom + "-game-" + id},
-			})
-		}
-		sections = append(sections, wire.Section{
-			Key:       "topic-landing-actions",
-			Title:     t.topics.landingActionsTitle,
-			Icon:      wire.NavIconBolt,
-			IconColor: "blue",
-			Footer:    t.topics.composeFooter,
-			Items:     actionItems,
-		})
-
-		return &wire.View{
-			Title:    truncateRunes(title, 120),
-			State:    ext.EncodeState(st),
-			Sections: sections,
-		}
+		return a.unbuiltTopicDetailPage(meta, t, st, ownedGame, ownedFrom, isOwned, mahjongStats)
 	}
 
 	subView := normalizedTopicView(st.TopicView)
 	st.TopicView = subView
+	opening := st.TopicSection == ""
+	if opening {
+		st.TopicSection = topic.LastSectionID
+	}
 	title := a.resolveTopicGameTitle(t, topic.AppID, topic.GameName)
 	hasMahjong := slices.Contains(topic.Modules, mahjongTrainerModule) || topic.AppID == mahjongSoulAppID
 
-	subtitle := topic.Subtitle
+	subtitle := strings.TrimSpace(topic.Subtitle)
 	if subtitle == "" && !topic.UpdatedAt.IsZero() {
 		subtitle = fmt.Sprintf(t.topics.updatedOn, topic.UpdatedAt.UTC().Format(time.DateOnly))
 	}
@@ -676,55 +664,139 @@ func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
 	if hasMahjong {
 		badges = append(badges, wire.Badge{Text: t.topics.mahjongTableBadge, Tone: wire.TonePositive})
 	}
+
+	var headerFacts []wire.Fact
 	if isOwned {
-		badges = append(badges, wire.Badge{
-			Text:  fmt.Sprintf(t.topics.playtimeBadgeFmt, t.playtime(uint64(ownedGame.PlaytimeForever))),
-			Color: "blue",
+		headerFacts = append(headerFacts, wire.Fact{
+			Icon:  wire.NavIconClock,
+			Label: t.topics.playtimeLabel,
+			Value: t.playtime(uint64(ownedGame.PlaytimeForever)),
+		})
+	}
+	if len(topic.Sections) > 0 || len(topic.Tables) > 0 || len(topic.Drills) > 0 {
+		headerFacts = append(headerFacts, wire.Fact{
+			Icon:  wire.NavIconDoc,
+			Label: t.topics.guideContentsLabel,
+			Value: fmt.Sprintf(t.topics.countsFmt, len(topic.Sections), len(topic.Tables), len(topic.Drills)),
 		})
 	}
 
-	overviewItems := []wire.Component{
-		{
-			Type:   wire.ComponentImage,
-			Key:    "topic-hero-" + id,
-			Src:    &wire.ImageSource{Ref: appHeaderRef(topic.AppID), Width: 460, Height: 215},
-			Alt:    truncateRunes(title, 200),
-			Aspect: wire.ImageAspectWide,
-			Fit:    wire.ImageFitFill,
-			NoZoom: true,
-		},
-		{
-			Type:     wire.ComponentHeader,
-			Key:      "topic-header-" + id,
-			Title:    truncateRunes(title, 120),
-			Subtitle: truncateRunes(subtitle, 240),
-			Badges:   badges,
-		},
+	pin := button(t.topics.pin, topicPinAction)
+	if topic.Pinned {
+		pin = button(t.topics.unpin, topicUnpinAction)
+	}
+	headerExtras := []wire.Component{pin}
+	if latest := a.newerGuidePatch(topic); latest != nil {
+		hint := wire.Component{
+			Type:     wire.ComponentRow,
+			Key:      "topic-patch-stale-" + id,
+			Title:    t.topics.patchStaleTitle,
+			Subtitle: joinWithDot(time.Unix(latest.Date, 0).UTC().Format(time.DateOnly), truncateRunes(latest.Title, 80)),
+			Icon:     wire.NavIconInfo,
+		}
+		if a.ai.setupHint(t, topicRefreshAction) == "" {
+			hint.Badge = &wire.Badge{Text: t.topics.patchStaleBadge, Tone: wire.ToneNeutral}
+			hint.Action = &wire.Action{ID: topicRefreshAction}
+		}
+		headerExtras = append(headerExtras, hint)
 	}
 
-	if topic.LastSyncedNewsAt > 0 {
-		if latest := a.latestCachedOfficialNews(topic.AppID); latest != nil && latest.Date > topic.LastSyncedNewsAt {
-			overviewItems = append(overviewItems, wire.Component{
-				Type:      wire.ComponentRow,
-				Key:       "topic-patch-stale-" + id,
-				Title:     t.topics.patchStaleTitle,
-				Subtitle:  fmt.Sprintf(t.topics.patchStaleDetailFmt, truncateRunes(latest.Title, 80), time.Unix(latest.Date, 0).UTC().Format(time.DateOnly), time.Unix(topic.LastSyncedNewsAt, 0).UTC().Format(time.DateOnly)),
-				Icon:      wire.NavIconWarning,
-				IconColor: "amber",
-				Badge:     &wire.Badge{Text: t.topics.patchStaleBadge, Tone: wire.ToneCaution},
-				Action:    &wire.Action{ID: topicRefreshAction},
-			})
+	var sideFacts []wire.Component
+	if isOwned {
+		sideFacts = append(sideFacts, detailMetaRow("topic-side-playtime-"+id, t.topics.playtimeLabel, t.playtime(uint64(ownedGame.PlaytimeForever)), wire.NavIconClock))
+		if ownedGame.Playtime2Weeks > 0 {
+			sideFacts = append(sideFacts, detailMetaRow("topic-side-recent-"+id, t.topics.recentPlaytimeLabel, t.playtime(uint64(ownedGame.Playtime2Weeks)), wire.NavIconClock))
+		}
+	}
+	if !topic.UpdatedAt.IsZero() {
+		sideFacts = append(sideFacts, detailMetaRow("topic-side-updated-"+id, t.topics.metaUpdated, topic.UpdatedAt.UTC().Format(time.DateOnly), wire.NavIconCalendar))
+	}
+	if len(topic.Tags) > 0 {
+		sideFacts = append(sideFacts, wire.Component{
+			Type:     wire.ComponentRow,
+			Key:      "topic-side-tags-" + id,
+			Title:    t.topics.metaTags,
+			Subtitle: truncateRunes(strings.Join(topic.Tags, " · "), 160),
+			Icon:     wire.NavIconTag,
+		})
+	}
+
+	sideLinks := []wire.Component{
+		detailActionRow("topic-side-store-"+id, t.storeUI.openStorePageBtn, "", wire.NavIconTag, "green", openStorePagePrefix+id),
+	}
+	if isOwned {
+		sideLinks = append(sideLinks, detailActionRow("topic-side-game-"+id, t.topics.landingPlaytimeTitle, "", wire.NavIconClock, "indigo", ownedFrom+"-game-"+id))
+	}
+	sideLinks = append(sideLinks, aiComposeRow(t, t.topics.refreshWithAI, topicRefreshAction))
+
+	sideSpec := gameDetailSideSpec{
+		Key:      "topic-side-info",
+		Title:    t.topics.gameInfoTitle,
+		Icon:     wire.NavIconInfo,
+		AppID:    topic.AppID,
+		CoverKey: "topic-hero-" + id,
+		CoverAlt: title,
+		Facts:    sideFacts,
+		Links:    sideLinks,
+	}
+
+	tables := topic.Tables
+	if st.TopicQuery != "" && d.stores.topics != nil {
+		if filtered, err := d.stores.topics.Get(st.TopicAppID, st.TopicQuery); err == nil && filtered != nil {
+			tables = filtered.Tables
 		}
 	}
 
-	overviewItems = append(overviewItems,
-		wire.Component{
-			Type:   wire.ComponentButton,
-			Key:    "topic-refresh-ai",
-			Title:  t.topics.refreshWithAI,
-			Action: &wire.Action{ID: topicRefreshAction},
-		},
-		wire.Component{
+	sortableTables := meta.supportsLocalVisible()
+	buildGuideSecs := func() []wire.Section {
+		var secs []wire.Section
+		if hasMahjong {
+			secs = append(secs, mahjongPracticeSections(t, mahjongStats, meta)...)
+		}
+		secs = append(secs, topicGuideSections(t, topic, &st)...)
+		return secs
+	}
+
+	var mainSections []wire.Section
+	var model *wire.DataModel
+	useLocalTabs := false
+
+	if meta.supportsLocalVisible() {
+		guideSecs := withSectionVisible(buildGuideSecs(), modelEqExpr(topicViewModelKey, topicViewSections))
+		tableSecs := withSectionVisible(topicTablesSections(t, tables, st.TopicQuery, sortableTables, true), modelEqExpr(topicViewModelKey, topicViewTables))
+		drillSecs := withSectionVisible(topicDrillsSections(t, topic, &st), modelEqExpr(topicViewModelKey, topicViewDrills))
+		sourceSecs := withSectionVisible(a.topicSourcesSections(d, t, topic), modelEqExpr(topicViewModelKey, topicViewSources))
+
+		totalItems := len(headerExtras) + 2 + len(sideFacts) + len(sideLinks) +
+			countWireSectionItems(guideSecs) +
+			countWireSectionItems(tableSecs) +
+			countWireSectionItems(drillSecs) +
+			countWireSectionItems(sourceSecs)
+
+		if totalItems <= v15LocalMultiTabItemBudget {
+			useLocalTabs = true
+			headerExtras = append(headerExtras, pillsControlBar(
+				"topic-subview",
+				topicViewModelKey,
+				"",
+				[]wire.ControlBarOption{
+					pillOption(t.topics.modeSections, topicViewSections),
+					pillOption(t.topics.modeTables, topicViewTables),
+					pillOption(t.topics.modeDrills, topicViewDrills),
+					pillOption(t.topics.modeSources, topicViewSources),
+				},
+			))
+			mainSections = append(mainSections, guideSecs...)
+			mainSections = append(mainSections, tableSecs...)
+			mainSections = append(mainSections, drillSecs...)
+			mainSections = append(mainSections, sourceSecs...)
+			model = stringDataModel(map[string]string{topicViewModelKey: subView})
+			pin.Action.ValueBindings = detailTabBindings(model)
+		}
+	}
+
+	if !useLocalTabs {
+		headerExtras = append(headerExtras, wire.Component{
 			Type:   wire.ComponentSegmented,
 			Key:    "topic-subview",
 			Name:   topicViewField,
@@ -736,52 +808,200 @@ func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
 				{Value: topicViewDrills, Title: t.topics.modeDrills},
 				{Value: topicViewSources, Title: t.topics.modeSources},
 			},
-		},
-	)
-
-	sections := []wire.Section{{
-		Key:   "topic-overview",
-		Title: t.topics.gameHubTitle,
-		Icon:  wire.NavIconDoc,
-		Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
-		Items: overviewItems,
-	}}
-
-	if hasMahjong && subView == topicViewSections {
-		sections = append(sections, mahjongShowcaseSection(t, mahjongStats))
+		})
+		switch subView {
+		case topicViewTables:
+			mainSections = append(mainSections, topicTablesSections(t, tables, st.TopicQuery, sortableTables, false)...)
+		case topicViewDrills:
+			mainSections = append(mainSections, topicDrillsSections(t, topic, &st)...)
+		case topicViewSources:
+			mainSections = append(mainSections, a.topicSourcesSections(d, t, topic)...)
+		default:
+			mainSections = append(mainSections, buildGuideSecs()...)
+		}
 	}
 
-	view := &wire.View{Title: truncateRunes(title, 120)}
+	if subView == topicViewSections && (opening || st.TopicSection != topic.LastSectionID) {
+		err := d.stores.topics.editReader(topic.AppID, func(saved *GameTopic) {
+			saved.LastSectionID, saved.LastReadAt = st.TopicSection, a.clock().UTC()
+		})
+		if err != nil {
+			headerExtras = append(headerExtras, wire.Component{Type: wire.ComponentText, Text: t.topics.storeUnavailable, Style: "secondary"})
+		}
+	}
+	identity := gameDetailIdentity{
+		AppID:        topic.AppID,
+		Title:        title,
+		Subtitle:     subtitle,
+		Badges:       badges,
+		Facts:        headerFacts,
+		BackTitle:    t.back,
+		SectionKey:   "topic-overview",
+		SectionTitle: t.topics.gameHubTitle,
+		SectionIcon:  wire.NavIconDoc,
+		HeaderKey:    "topic-header-" + id,
+		ExtraItems:   headerExtras,
+	}
 
-	switch subView {
-	case topicViewTables:
+	view := buildGameDetailView(t, meta, identity, mainSections, sideSpec, ext.EncodeState(st), model)
+	if !useLocalTabs && (subView == topicViewTables || st.TopicQuery != "") {
 		view.Search = &wire.Search{
 			Placeholder: t.topics.wikiSearchPlaceholder,
 			Value:       st.TopicQuery,
 			Action:      wire.Action{ID: topicSearchAction},
 		}
-		tables := topic.Tables
-		if st.TopicQuery != "" && d.stores.topics != nil {
-			if filtered, err := d.stores.topics.Get(st.TopicAppID, st.TopicQuery); err == nil && filtered != nil {
-				tables = filtered.Tables
-			}
-		}
-		sections = append(sections, topicTablesSections(t, tables, st.TopicQuery)...)
-	case topicViewDrills:
-		sections = append(sections, topicDrillsSections(t, topic, &st)...)
-	case topicViewSources:
-		sections = append(sections, a.topicSourcesSections(d, t, topic)...)
-	default:
-		sections = append(sections, topicGuideSections(t, topic, &st)...)
+	}
+	return view
+}
+
+func (a *app) unbuiltTopicDetailPage(
+	meta uiReqMeta,
+	t *text,
+	st pageState,
+	ownedGame game,
+	ownedFrom string,
+	isOwned bool,
+	mahjongStats MahjongPracticeStats,
+) *wire.View {
+	id := appIDText(st.TopicAppID)
+	title := a.resolveTopicGameTitle(t, st.TopicAppID, "")
+	isMahjong := st.TopicAppID == mahjongSoulAppID
+
+	badges := make([]wire.Badge, 0, 2)
+	if isMahjong {
+		badges = append(badges, wire.Badge{Text: t.topics.mahjongTableBadge, Tone: wire.TonePositive})
+	} else if isOwned {
+		badges = append(badges, wire.Badge{Text: t.topics.inLibraryBadge, Tone: wire.TonePositive})
 	}
 
-	view.State = ext.EncodeState(st)
-	view.Sections = sections
-	return view
+	var headerFacts []wire.Fact
+	if isOwned {
+		headerFacts = append(headerFacts, wire.Fact{
+			Icon:  wire.NavIconClock,
+			Label: t.topics.playtimeLabel,
+			Value: t.playtime(uint64(ownedGame.PlaytimeForever)),
+		})
+	}
+	if isMahjong && mahjongStats.TotalAttempts > 0 {
+		pct := float64(mahjongStats.OptimalHits) * 100 / float64(mahjongStats.TotalAttempts)
+		headerFacts = append(headerFacts, wire.Fact{
+			Icon:  wire.NavIconStar,
+			Label: t.topics.mahjongPracticeSection,
+			Value: fmt.Sprintf(t.mahjong.hubStatsFmt, mahjongStats.TotalAttempts, pct),
+		})
+	}
+
+	subtitle := t.topics.landingSubtitle
+	if isMahjong {
+		subtitle = t.topics.mahjongLandingSubtitle
+	}
+
+	var sideFacts []wire.Component
+	if isOwned {
+		sideFacts = append(sideFacts, detailMetaRow("topic-side-playtime-"+id, t.topics.playtimeLabel, t.playtime(uint64(ownedGame.PlaytimeForever)), wire.NavIconClock))
+		if ownedGame.Playtime2Weeks > 0 {
+			sideFacts = append(sideFacts, detailMetaRow("topic-side-recent-"+id, t.topics.recentPlaytimeLabel, t.playtime(uint64(ownedGame.Playtime2Weeks)), wire.NavIconClock))
+		}
+	} else if !isMahjong {
+		sideFacts = append(sideFacts, detailMetaRow("topic-side-status-"+id, t.topics.guideContentsLabel, t.topics.noGuideStatus, wire.NavIconDoc))
+	}
+
+	var mainSections []wire.Section
+	var sideLinks []wire.Component
+	if isMahjong {
+		mainSections = append(mainSections, mahjongPracticeSections(t, mahjongStats, meta)...)
+		mainSections = append(mainSections, wire.Section{
+			Key:   "topic-landing-actions",
+			Title: t.topics.mahjongGuideSection,
+			Icon:  wire.NavIconDoc,
+			Items: []wire.Component{
+				aiComposeRow(t, t.topics.buildTopicBtn, buildTopicPrefix+id),
+			},
+		})
+		sideLinks = append(sideLinks, detailActionRow(
+			"topic-open-store-"+id,
+			t.storeUI.openStorePageBtn,
+			"",
+			wire.NavIconTag,
+			"green",
+			openStorePagePrefix+id,
+		))
+		if isOwned {
+			sideLinks = append(sideLinks, detailActionRow(
+				"topic-open-game-"+id,
+				t.topics.landingPlaytimeTitle,
+				"",
+				wire.NavIconClock,
+				"indigo",
+				ownedFrom+"-game-"+id,
+			))
+		}
+	} else {
+		actionItems := []wire.Component{
+			{
+				Type:  wire.ComponentText,
+				Key:   "topic-landing-hint-" + id,
+				Text:  t.topics.landingGuideHint,
+				Style: "secondary",
+			},
+			aiComposeRow(t, t.topics.buildTopicBtn, buildTopicPrefix+id),
+			detailActionRow(
+				"topic-open-store-"+id,
+				t.storeUI.openStorePageBtn,
+				t.topics.landingStoreDetail,
+				wire.NavIconTag,
+				"green",
+				openStorePagePrefix+id,
+			),
+		}
+		if isOwned {
+			actionItems = append(actionItems, detailActionRow(
+				"topic-open-game-"+id,
+				t.topics.landingPlaytimeTitle,
+				fmt.Sprintf(t.topics.landingPlaytimeDetailFmt, t.playtime(uint64(ownedGame.PlaytimeForever))),
+				wire.NavIconClock,
+				"indigo",
+				ownedFrom+"-game-"+id,
+			))
+		}
+		mainSections = append(mainSections, wire.Section{
+			Key:       "topic-landing-actions",
+			Title:     t.topics.landingActionsTitle,
+			Icon:      wire.NavIconBolt,
+			IconColor: "blue",
+			Items:     actionItems,
+		})
+	}
+
+	identity := gameDetailIdentity{
+		AppID:        st.TopicAppID,
+		Title:        title,
+		Subtitle:     subtitle,
+		Badges:       badges,
+		Facts:        headerFacts,
+		BackTitle:    t.back,
+		SectionKey:   "topic-overview",
+		SectionTitle: t.topics.gameHubTitle,
+		SectionIcon:  wire.NavIconDoc,
+		HeaderKey:    "topic-header-" + id,
+	}
+	sideSpec := gameDetailSideSpec{
+		Key:      "topic-side-info",
+		Title:    t.topics.gameInfoTitle,
+		Icon:     wire.NavIconInfo,
+		AppID:    st.TopicAppID,
+		CoverKey: "topic-hero-" + id,
+		CoverAlt: title,
+		Facts:    sideFacts,
+		Links:    sideLinks,
+	}
+
+	return buildGameDetailView(t, meta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
 }
 
 func topicGuideSections(t *text, topic *GameTopic, st *pageState) []wire.Section {
 	if len(topic.Sections) == 0 {
+		st.TopicSection = ""
 		return []wire.Section{{
 			Title: t.topics.modeSections,
 			Icon:  wire.NavIconDoc,
@@ -826,9 +1046,11 @@ func topicGuideSections(t *text, topic *GameTopic, st *pageState) []wire.Section
 			pickerItems = append(pickerItems, row)
 		}
 		out = append(out, wire.Section{
-			Title: t.topics.sectionsListTitle,
-			Icon:  wire.NavIconList,
-			Items: pickerItems,
+			Key:     "topic-sections-picker",
+			Title:   t.topics.sectionsListTitle,
+			Icon:    wire.NavIconList,
+			Columns: 2,
+			Items:   pickerItems,
 		})
 	}
 
@@ -841,6 +1063,7 @@ func topicGuideSections(t *text, topic *GameTopic, st *pageState) []wire.Section
 		footer = joinText(footer, "· "+fmt.Sprintf(t.topics.updatedOn, selected.UpdatedAt.UTC().Format(time.DateOnly)))
 	}
 	out = append(out, wire.Section{
+		Key:    "topic-section-body",
 		Title:  truncateRunes(selected.Title, 120),
 		Icon:   wire.NavIconDoc,
 		Footer: footer,
@@ -851,9 +1074,65 @@ func topicGuideSections(t *text, topic *GameTopic, st *pageState) []wire.Section
 	return out
 }
 
-func topicTablesSections(t *text, tables []TopicTable, query string) []wire.Section {
+func columnLooksNumeric(rows [][]string, col int) bool {
+	seen := false
+	for _, r := range rows {
+		if col >= len(r) {
+			continue
+		}
+		val := strings.TrimSpace(r[col])
+		if val == "" {
+			continue
+		}
+		if _, err := strconv.ParseFloat(val, 64); err != nil {
+			return false
+		}
+		seen = true
+	}
+	return seen
+}
+
+func topicTablesSections(t *text, tables []TopicTable, query string, sortable, inlineSearch bool) []wire.Section {
 	var out []wire.Section
-	if query != "" {
+	if inlineSearch && (len(tables) > 0 || query != "") {
+		searchItems := []wire.Component{
+			{
+				Type:        wire.ComponentField,
+				Key:         "topic-wiki-search-input",
+				Kind:        wire.FieldKindText,
+				Name:        "q",
+				Label:       t.topics.wikiSearchLabel,
+				Value:       query,
+				Placeholder: t.topics.wikiSearchPlaceholder,
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "topic-wiki-search-submit",
+				Title:  t.topics.wikiSearchBtn,
+				Action: &wire.Action{ID: topicSearchAction, Submit: true},
+			},
+		}
+		if query != "" {
+			searchItems = append(searchItems,
+				wire.Component{
+					Type:   wire.ComponentButton,
+					Key:    "topic-wiki-clear",
+					Title:  t.topics.wikiClearSearch,
+					Action: &wire.Action{ID: topicClearSearchAction},
+				},
+				wire.Component{
+					Type:  wire.ComponentText,
+					Key:   "topic-wiki-query-banner",
+					Text:  fmt.Sprintf(t.topics.wikiQueryBannerFmt, truncateRunes(query, 40)),
+					Style: "secondary",
+				},
+			)
+		}
+		out = append(out, wire.Section{
+			Key:   "topic-wiki-search",
+			Items: searchItems,
+		})
+	} else if query != "" {
 		out = append(out, wire.Section{
 			Key: "topic-wiki-query",
 			Items: []wire.Component{
@@ -881,6 +1160,7 @@ func topicTablesSections(t *text, tables []TopicTable, query string) []wire.Sect
 			icon = wire.NavIconSearch
 		}
 		out = append(out, wire.Section{
+			Key:   "topic-tables-empty-section",
 			Title: t.topics.modeTables,
 			Icon:  icon,
 			Items: []wire.Component{{
@@ -898,13 +1178,6 @@ func topicTablesSections(t *text, tables []TopicTable, query string) []wire.Sect
 		if colCount == 0 {
 			continue
 		}
-		cols := make([]wire.TableColumn, colCount)
-		for c := 0; c < colCount; c++ {
-			cols[c] = wire.TableColumn{
-				Title: truncateRunes(tbl.Columns[c], 200),
-				Align: wire.TableAlignStart,
-			}
-		}
 		rowCount := min(len(tbl.Rows), maxWireTableRows)
 		rows := make([][]string, rowCount)
 		for r := 0; r < rowCount; r++ {
@@ -916,6 +1189,17 @@ func topicTablesSections(t *text, tables []TopicTable, query string) []wire.Sect
 			}
 			rows[r] = row
 		}
+		cols := make([]wire.TableColumn, colCount)
+		for c := 0; c < colCount; c++ {
+			align := wire.TableAlignStart
+			if columnLooksNumeric(rows, c) {
+				align = wire.TableAlignEnd
+			}
+			cols[c] = wire.TableColumn{
+				Title: truncateRunes(tbl.Columns[c], 200),
+				Align: align,
+			}
+		}
 
 		var footer string
 		if len(tbl.Columns) > maxWireTableCols || len(tbl.Rows) > maxWireTableRows {
@@ -925,14 +1209,16 @@ func topicTablesSections(t *text, tables []TopicTable, query string) []wire.Sect
 			footer = joinText(footer, fmt.Sprintf(t.topics.tableTagsFmt, truncateRunes(strings.Join(tbl.Tags, ", "), 200)))
 		}
 		out = append(out, wire.Section{
+			Key:    fmt.Sprintf("topic-table-sec-%d", idx),
 			Title:  truncateRunes(tbl.Title, 120),
 			Icon:   wire.NavIconList,
 			Footer: footer,
 			Items: []wire.Component{{
-				Type:    wire.ComponentTable,
-				Key:     fmt.Sprintf("topic-table-%d", idx),
-				Columns: cols,
-				Rows:    rows,
+				Type:     wire.ComponentTable,
+				Key:      fmt.Sprintf("topic-table-%d", idx),
+				Columns:  cols,
+				Rows:     rows,
+				Sortable: sortable,
 			}},
 		})
 	}
@@ -1242,6 +1528,7 @@ func (a *app) topicSourcesSections(d *steamData, t *text, topic *GameTopic) []wi
 	)
 
 	manageSection := wire.Section{
+		Key:   "topic-manage",
 		Title: t.topics.manageTitle,
 		Icon:  wire.NavIconInfo,
 		Items: manageItems,
@@ -1277,12 +1564,10 @@ func (a *app) topicRefreshComposeAction(t *text, st pageState) (*wire.ActionResu
 	if a.stores.topics != nil {
 		if topic, err := a.stores.topics.Get(st.TopicAppID, ""); err == nil && topic != nil {
 			gameName = topic.GameName
-			if topic.LastSyncedNewsAt > 0 {
-				if latest := a.latestCachedOfficialNews(topic.AppID); latest != nil && latest.Date > topic.LastSyncedNewsAt {
-					notes = fmt.Sprintf("Newer official update detected: %s (%s)",
-						truncateRunes(latest.Title, 120),
-						time.Unix(latest.Date, 0).UTC().Format(time.DateOnly))
-				}
+			if latest := a.newerGuidePatch(topic); latest != nil {
+				notes = fmt.Sprintf("Newer official update detected: %s (%s)",
+					truncateRunes(latest.Title, 120),
+					time.Unix(latest.Date, 0).UTC().Format(time.DateOnly))
 			}
 		}
 	}
@@ -1298,7 +1583,7 @@ func (a *app) topicBuildSubmitComposeAction(r *ext.UIRequest, t *text) (*wire.Ac
 	return a.triggerTopicCompose(t, "topic_build", appID, gameName, "")
 }
 
-func (a *app) topicDrillAnswerAction(t *text, st pageState, choiceIdx int) (*wire.ActionResult, error) {
+func (a *app) topicDrillAnswerAction(ctx context.Context, t *text, st pageState, choiceIdx int) (*wire.ActionResult, error) {
 	if st.TopicAppID == 0 || a.stores.topics == nil {
 		return nil, invalid(t.invalidAction)
 	}
@@ -1322,7 +1607,7 @@ func (a *app) topicDrillAnswerAction(t *text, st pageState, choiceIdx int) (*wir
 		toast = t.topics.drillCorrectToast
 	}
 	return &wire.ActionResult{
-		View:  a.topicDetailPage(a.steamData, t, st),
+		View:  a.topicDetailPage(ctx, a.steamData, t, st),
 		Toast: toast,
 	}, nil
 }
@@ -1334,19 +1619,13 @@ func (a *app) topicDeleteConfirmAction(ctx context.Context, t *text, st pageStat
 	if _, err := a.stores.topics.Delete(st.TopicAppID, "", "", a.clock()); err != nil {
 		return nil, &ext.Error{Code: "internal", Message: t.topics.deleteFailed}
 	}
+	if st.Pushed {
+		return &wire.ActionResult{Pop: true, Toast: t.topics.deletedToast}, nil
+	}
 	st.clearSubViews()
 	st.Tab = tabTopics
-	if a.steamData.setup == problemSetup {
-		ctx, cancel := context.WithTimeout(ctx, readBudget)
-		defer cancel()
-		return &wire.ActionResult{
-			View:  a.publicStoreHomeView(ctx, a.steamData, t, st, false),
-			Toast: t.topics.deletedToast,
-		}, nil
-	}
-	publicOnly := !a.steamData.hasKey()
 	return &wire.ActionResult{
-		View:  a.topicsTab(a.steamData, t, st, publicOnly),
+		View:  a.page(ctx, t, st, false),
 		Toast: t.topics.deletedToast,
 	}, nil
 }

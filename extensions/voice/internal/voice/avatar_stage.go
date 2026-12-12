@@ -97,11 +97,18 @@ type avatarStage struct {
 	relaying bool
 	view     bool            // the app shows the video (avatar_view)
 	out      *avatarVideoOut // the app's video socket
+	// viewSaid: an avatar_view came (apps send their first after ready, after the call's first session started);
+	// viewWhileOff: the last one came while the avatar was off (apps stop showing an avatar that is off, and say again
+	// once it starts), so it says nothing of the page once the avatar is starting again (avatar_instructions.go).
+	viewSaid, viewWhileOff bool
 	// lastKey is when a keyframe was last asked for; keyOwed: none came since.
 	lastKey time.Time
 	keyOwed bool
 	// failedAt: the last session that did not start (a wake within avatarRetryAfter does not try again).
 	failedAt time.Time
+	// poster is the poster's version the app was last told (ready.avatar, the avatar frame; "" none): a new one sends
+	// the avatar frame again (avatar_poster.go).
+	poster string
 }
 
 // avatarTurn is one reply pushed to the avatar.
@@ -142,11 +149,14 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// readyFrame is ready.avatar.
-func (a *avatarStage) readyFrame() map[string]any {
+// readyFrame is ready.avatar, with poster, the poster's version ("" none).
+func (a *avatarStage) readyFrame(poster string) map[string]any {
 	f := map[string]any{"state": a.state, "token": a.token}
 	if a.state == avatarOff && a.reason != "" {
 		f["reason"] = a.reason
+	}
+	if a.poster = poster; poster != "" {
+		f["poster"] = poster
 	}
 	return f
 }
@@ -228,14 +238,24 @@ func (c *conversation) avatarState(state, reason string) {
 		return
 	}
 	a.state, a.reason = state, reason
+	c.avatarTellLocked() // the upstream session is told whether its face is seen (avatar_instructions.go)
 	if !c.started {
 		return // ready says it
 	}
-	f := map[string]any{"type": "avatar", "state": state}
-	if reason != "" {
-		f["reason"] = reason
+	c.sendApp(c.avatarFrame())
+}
+
+// avatarFrame is the avatar frame of the state as it is, with the poster's version as it is now (mu held).
+func (c *conversation) avatarFrame() map[string]any {
+	a := c.av
+	f := map[string]any{"type": "avatar", "state": a.state}
+	if a.reason != "" {
+		f["reason"] = a.reason
 	}
-	c.sendApp(f)
+	if a.poster = c.pl.posters.version(); a.poster != "" {
+		f["poster"] = a.poster
+	}
+	return f
 }
 
 // avatarBeginLocked starts an avatar session in the background (mu held): at the call's start, in parallel with the
@@ -927,10 +947,15 @@ func (c *conversation) avatarView(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a := c.av
-	if a == nil || a.view == on {
+	if a == nil {
+		return
+	}
+	a.viewSaid, a.viewWhileOff = true, a.state == avatarOff
+	if a.view == on {
 		return
 	}
 	a.view = on
+	c.avatarTellLocked()
 	switch {
 	case on:
 		c.avatarRun(time.Now())

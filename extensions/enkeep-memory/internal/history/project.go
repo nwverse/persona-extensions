@@ -152,7 +152,7 @@ func mapDomain(d string) string {
 
 // projectObservation builds one history entry (or nil when the observation is
 // non-real context). Every evidence row is stamped EraHistory.
-func projectObservation(item QueueItem, idx int, o contractObsWire, nowRFC string) *entry.Entry {
+func projectObservation(item QueueItem, idx int, o contractObsWire, nowRFC, promptVersion string) *entry.Entry {
 	evs := make([]entry.Evidence, 0, len(o.Evidence))
 	for _, ce := range o.Evidence {
 		who, role := whoFromSpeaker(ce.Speaker)
@@ -202,7 +202,7 @@ func projectObservation(item QueueItem, idx int, o contractObsWire, nowRFC strin
 		Count:         len(evs),
 		Status:        entry.Candidate,
 		Origin:        entry.Behavior,
-		OriginVersion: schema.DailyPrompt + "@" + schema.Ruleset + "+history-h3",
+		OriginVersion: historyOriginVersion(promptVersion),
 		Updated:       nowRFC,
 	}
 	if k := entry.EntryKind(strings.TrimSpace(o.Kind)); k.Valid() {
@@ -297,11 +297,32 @@ func parseContractObservations(raw string) ([]contractObsWire, int, error) {
 	return out, len(head.Observations), nil
 }
 
-// ProjectUnit parses one raw contract answer and builds the history entries.
-// Non-real ctx observations (hypothetical/quote/test/joke/fiction) are counted
-// and excluded from entries exactly as the daily pipeline filters them; the
-// raw answer remains in the archive for audit.
+// historyOriginVersion labels a projected history entry with the prompt that actually
+// produced the answer. Legacy replays without prompt metadata pass an empty string: the
+// unknown prompt segment is omitted rather than stamping the current version. The ruleset
+// has no per-answer archive field, so the binary's current ruleset remains the best
+// available label for that suffix.
+func historyOriginVersion(promptVersion string) string {
+	promptVersion = strings.TrimSpace(promptVersion)
+	if promptVersion == "" {
+		return schema.Ruleset + "+history-h3"
+	}
+	return promptVersion + "@" + schema.Ruleset + "+history-h3"
+}
+
+// ProjectUnit parses one raw contract answer and builds the history entries using the
+// current daily prompt version. Callers replaying an archived answer should use
+// ProjectUnitWithPrompt with the answer's stored version instead.
 func ProjectUnit(item QueueItem, rawAnswer, nowRFC string) (*UnitProjection, error) {
+	return ProjectUnitWithPrompt(item, rawAnswer, nowRFC, schema.DailyPrompt)
+}
+
+// ProjectUnitWithPrompt is ProjectUnit with the answer's original prompt version. An
+// empty promptVersion means the version is unknown and is omitted from OriginVersion.
+// Non-real ctx observations (hypothetical/quote/test/joke/fiction) are counted and
+// excluded from entries exactly as the daily pipeline filters them; the raw answer
+// remains in the archive for audit.
+func ProjectUnitWithPrompt(item QueueItem, rawAnswer, nowRFC, promptVersion string) (*UnitProjection, error) {
 	obs, total, err := parseContractObservations(rawAnswer)
 	if err != nil {
 		return nil, err
@@ -322,7 +343,7 @@ func ProjectUnit(item QueueItem, rawAnswer, nowRFC string) (*UnitProjection, err
 		if strings.TrimSpace(o.Text) == "" && len(o.Evidence) == 0 {
 			continue
 		}
-		p.Entries = append(p.Entries, projectObservation(item, i, o, nowRFC))
+		p.Entries = append(p.Entries, projectObservation(item, i, o, nowRFC, promptVersion))
 	}
 	return p, nil
 }

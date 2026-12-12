@@ -1663,3 +1663,129 @@ func TestApplicabilityImportCarrierProductionEndToEnd(t *testing.T) {
 		t.Fatalf("audit mismatch line IDs = %v, want %v", mismatchIDs, wantMismatchIDs)
 	}
 }
+
+func TestApplicabilityImportAcceptsGuardrailOverviewCarrierAndThreeLevelBacking(t *testing.T) {
+	fixedImportClock(t)
+	t.Setenv(overview.ApplicabilityMergeEnv, "")
+	dir := t.TempDir()
+
+	// L0 guardrail-exempt leaf nested under a 3-level Abstract -> Class -> Action tree.
+	act := &entry.Entry{
+		ID: "synth-ovg-act", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, GuardrailExempt: true,
+		Text:  "Never run production database migrations without a verified backup.",
+		First: "2026-12-01",
+		Last:  "2026-12-01",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-ovg-1", Day: "2026-12-01",
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+			Authority: entry.AuthDirectSelfCorrection,
+		}},
+	}
+	cls := &entry.Entry{
+		ID: "synth-ovg-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Database migration backup guardrail class.",
+		Members: []string{act.ID},
+	}
+	abs := &entry.Entry{
+		ID: "synth-ovg-abs", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Abstract,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Database migration safety guardrail abstract.",
+		Members: []string{cls.ID},
+	}
+
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.S.Entries[act.ID] = act
+	st.S.Entries[cls.ID] = cls
+	st.S.Entries[abs.ID] = abs
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pattern has empty RuleType/Dimension; its ov:guardrail:* exit ID relies on
+	// resolving GuardrailExempt from st.Entries[act.ID]. Passing nil state would
+	// misclassify it as ov:pattern:* and wrongly refuse the import.
+	pat := &overview.Pattern{
+		ID:           "ov:1122aabbcc",
+		Facet:        string(entry.Interaction),
+		Kind:         overview.KindContract,
+		Text:         "Never run production database migrations without a verified backup.",
+		Lifecycle:    overview.Core,
+		EvidenceIDs:  []string{act.ID, abs.ID},
+		CoveredIDs:   []string{abs.ID},
+		ScenesCount:  3,
+		SourcesCount: 3,
+		UniqueQuotes: 3,
+		LastEvidence: "2026-12-01",
+	}
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns[pat.ID] = pat
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Precondition: ExitID(nil, pat) != ov:guardrail:*, while ExitID(st, pat) == ov:guardrail:1122aabbcc.
+	if gotNil := overview.ExitID(nil, pat); gotNil == "ov:guardrail:1122aabbcc" {
+		t.Fatalf("precondition failed: expected nil-state ExitID to differ from ov:guardrail:1122aabbcc, got %q", gotNil)
+	}
+	if gotLive := overview.ExitID(st.S, pat); gotLive != "ov:guardrail:1122aabbcc" {
+		t.Fatalf("ExitID(st, pat) = %q, want ov:guardrail:1122aabbcc", gotLive)
+	}
+
+	inPath := filepath.Join(dir, "in.json")
+	rawIn, err := json.Marshal(map[string]any{
+		"events": []map[string]any{{
+			"label":     "guardrail-actor-main",
+			"entry":     "ov:guardrail:1122aabbcc",
+			"type":      "not_applicable_here",
+			"dimension": "actor",
+			"actor":     "main",
+			"by":        "user",
+			"basis":     userBasis("chats/synth-ovg-u1"),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inPath, rawIn, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dryOff, err := runApplicabilityImport(applicabilityImportOpts{
+		StateDir:   dir,
+		ClaimsRead: curate.ClaimsReadOff,
+		InputPath:  inPath,
+		Day:        "2026-12-07",
+		DryRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("dry-run (claims_read=off) wrongly refused ov:guardrail:* carrier: %v", err)
+	}
+	if len(dryOff.Entries) != 1 || dryOff.Entries[0].Entry != "ov:guardrail:1122aabbcc" || !dryOff.Entries[0].Before.Shown || dryOff.Entries[0].After.Shown {
+		t.Fatalf("unexpected dry-run (off) main-match transition for ov:guardrail:*: %+v", dryOff.Entries)
+	}
+
+	rep, err := runApplicabilityImport(applicabilityImportOpts{
+		StateDir:   dir,
+		ClaimsRead: curate.ClaimsReadOn,
+		InputPath:  inPath,
+		Day:        "2026-12-07",
+		Apply:      true,
+	})
+	if err != nil {
+		t.Fatalf("runApplicabilityImport wrongly refused ov:guardrail:* carrier: %v", err)
+	}
+	if rep.Written != 1 || len(rep.SkippedTargets) != 0 {
+		t.Fatalf("unexpected import result: written=%d skipped=%+v", rep.Written, rep.SkippedTargets)
+	}
+	if len(rep.Entries) != 1 || rep.Entries[0].Entry != "ov:guardrail:1122aabbcc" || !rep.Entries[0].Before.Shown || rep.Entries[0].After.Shown {
+		t.Fatalf("unexpected main-match transition for ov:guardrail:*: %+v", rep.Entries)
+	}
+}

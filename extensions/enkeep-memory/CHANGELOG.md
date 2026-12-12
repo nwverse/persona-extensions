@@ -1,5 +1,35 @@
 # enkeep-memory changelog
 
+## 0.7.43
+
+- **Record content-free shadow settlement differences.**
+  - When `claims_read=shadow` is active, classify settlement status differences into a closed set of categories and append text-free counters to run notes and logs on both the consolidation and streaming daily paths. With shadow reading disabled, existing behavior and output are unchanged.
+- **Resolve zero-group applicability readings and follow merged carriers.**
+  - Distinguish unstated live leaves, explicit user rejection, and valid-time expiration when no applicability group is produced, with deterministic precedence and a separate rejection path. Bounded member-tree traversal detects cycles and follows successor links through merged carriers across runtime reads, audits, and imports; unstated containers no longer revive legacy scopes, blocked no-group readings remain filtered when session data is absent, and overview targets are validated against current store state during import. Exclusion rendering and localized messages now reflect the resolved reason.
+- **Unify applicability standing admission and prioritize important rules under budget pressure.**
+  - Reuse the shared standing admission safeguards across standing profiles and suppress duplicate non-ledger guardrails covered by confirmed-hard rules. Confirmed-hard ledger rules are reserved in a separate first allocation, and any unexpected absence, including insufficient total budget, emits a content-free alert. Remaining candidates are ranked by importance class before evidence tier so higher-importance material is retained first. Yield statistics retain per-tier yielded identifiers without rule text, and offline exit audits can probe yielded-recall reachability through overview carrier resolution and multi-place recall checks with `-probe-yielded-recall`.
+- **Deduplicate synthesized carrier exit lines and apply rune-based two-level degradation.**
+  - Shared exceptions and polarity lines are rendered once at the carrier level instead of being repeated or combined into member situations. Empty situations use a deterministic shortest representative sample with a count suffix, while hard rules and active guardrails record missing-situation markers. Line limits and citation trimming count UTF-8 runes consistently while preserving non-positive values as uncapped; deterministic exception-preserving two-level degradation packs whole clauses, and over-budget exit audits report content-free categorized counts.
+- Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
+## 0.7.42
+
+- **Preserve confirmed hard rules through ledger writes, overview synthesis, and standing export.**
+  - Stop copying observation-only categories and origin spaces onto aggregated rule rows. Protect hard rules from automatic merges and compact-text overwrites, and isolate portrait rejection and derived tombstones so a hard rule is withdrawn only by an explicit retirement of that rule. Confirmed-hard and automatically hardened rules now have separate standing qualification, including same-source leaf provenance and projected confirmation and disqualification reasons, while text-free exit traces identify tombstoned or absent rules without exporting rule text.
+  - Add overview hard-pattern ratchets and write guards across recount, settlement, contract proposals, reconciliation, monthly archival, and refresh. Hard patterns keep their hard and rooted state and their stronger confirmation source through merges, cannot be diverted into operational-runbook handling or retired as merge sources, and only declared explicit user updates may bypass the guard; blocked transitions emit text-free audit events.
+  - Align standing selection and wire export around payload-derived categories, origin handling, and operational-runbook classification so confirmed-hard ledger rules survive budget pressure. Reserve them before proportional budget reduction, suppress duplicate non-ledger guardrail lines, preserve line suffixes when truncation is unavoidable, and report unexpected absences with content-free alerts. Sensitive-scene handling remains based on the actual rule payload, and the wire-export sensitive-content stripping invariant is unchanged.
+- **Make history checkpoints recoverable and bound the current-era queue.**
+  - Batch full state saves and publication until round end, cancellation, shutdown, a periodic interval, or a pending-size threshold, and append queue acknowledgements only after the covering save succeeds. Save failures leave entries unacknowledged for retry and stop taking new units once the cap is reached; shutdown drains the active round and flushes a final checkpoint before the state store closes. Archived prompt versions are preserved during projection replay.
+  - When a history horizon is configured, current-era fingerprints are recorded without enqueueing those days, stale pending current-era items are terminated with a retained skip reason, and the queue event log is compacted as the pending set grows. Existing state-file and queue-log formats are unchanged.
+- **Add offline hard-rule recovery and read-only evaluation traces.**
+  - Add an offline `hard-restore` command with dry-run inspection, apply, identifier export, and rollback modes, an exclusive state lock, strict overview identifier validation, atomic backup and write, and content-free JSON summaries. The serve path now takes a shared process lock so offline recovery cannot race a running extension.
+  - Extend offline standing evaluation and review bundles with promotion-mode, refresh, and text-free trace-output options. Refresh runs on an in-memory overview copy, and the auxiliary trace contains identifiers, routing values, and wire byte counts without changing default reports.
+- Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
+## 0.7.41
+
+- Publish the already-merged dual-lane overview principle v2 shadow switch (`overview_principle_v2`: `off` default / `shadow`) together with its manifest setting. The 0.7.40 catalog manifest predates that configuration addition, so the immutable 0.7.40 package is unchanged and this patch bump carries the current source manifest; default `off` behavior stays byte-for-byte identical to 0.7.40.
+
 ## 0.7.40
 
 - **Follow applicability corrections across carrier and curated-entry transitions.**

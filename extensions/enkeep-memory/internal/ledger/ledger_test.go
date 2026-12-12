@@ -243,6 +243,12 @@ func TestDigestAndExportResidentContract(t *testing.T) {
 		Origin: OriginSeedConfirmed, UserConfirmed: true, Categories: []string{entry.CatHealth},
 	}, "2026-11-20")
 	s.Rules[h.RuleID].CompactText = "剪枝按树形留主枝，禁只剪细枝"
+	// Digest sensitivity is tested independently: observation categories no longer propagate to rule rows.
+	sensRule := s.Resolve(sens.RuleID)
+	if sensRule == nil {
+		t.Fatalf("sensitive rule %q not found", sens.RuleID)
+	}
+	sensRule.Categories = []string{entry.CatHealth}
 
 	digest := s.Digest(80)
 	if !strings.Contains(digest, g.RuleID) || !strings.Contains(digest, h.RuleID) || !strings.Contains(digest, "剪枝按树形留主枝") {

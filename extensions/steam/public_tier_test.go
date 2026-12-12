@@ -42,9 +42,11 @@ func TestPublicWishlistAndTargetPrices(t *testing.T) {
 	raw, _ := json.Marshal(overview)
 	contains(t, string(raw), english.message(problemKeyRequired, false), english.wishlist, "Synthetic Adventure")
 	detail := act(t, h, nav, overview, "wish-game-"+appIDText(firstApp), nil)
+	assertNoFields(t, detail)
 	raw, _ = json.Marshal(detail)
-	contains(t, string(raw), "Synthetic Adventure", "GB · GBP", wishlistTargetSaveAction)
-	if !slices.ContainsFunc(detail.Sections[0].Items, func(item wire.Component) bool {
+	contains(t, string(raw), "Synthetic Adventure", "GB · GBP", wishlistTargetEditToggleAction)
+	histSec := findSectionByKey(detail, "wish-price-history")
+	if histSec == nil || !slices.ContainsFunc(histSec.Items, func(item wire.Component) bool {
 		return slices.ContainsFunc(item.Stats, func(stat wire.Stat) bool {
 			return stat.Label == english.wishTarget.observedLow && stat.Value == "£3.99" && stat.Detail != ""
 		})
@@ -55,15 +57,22 @@ func TestPublicWishlistAndTargetPrices(t *testing.T) {
 	if stats := card.Sections[0].Items[0].Stats; len(stats) != 1 || stats[0].Label != english.discounted || stats[0].Value != "1" {
 		t.Fatal("public overview card did not show the wishlist discount count")
 	}
-	saved := act(t, h, nav, detail, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "4.50"})
+	editing := act(t, h, nav, detail, wishlistTargetEditToggleAction, nil)
+	editRaw, _ := json.Marshal(editing)
+	contains(t, string(editRaw), wishlistTargetSaveAction)
+	saved := act(t, h, nav, editing, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "4.50"})
+	assertNoFields(t, saved)
 	raw, _ = json.Marshal(saved)
-	contains(t, string(raw), english.wishTarget.metBadge, wishlistTargetClearAction)
+	contains(t, string(raw), english.wishTarget.metBadge)
+	savedEdit := act(t, h, nav, saved, wishlistTargetEditToggleAction, nil)
+	savedEditRaw, _ := json.Marshal(savedEdit)
+	contains(t, string(savedEditRaw), wishlistTargetClearAction)
 	store := NewWishlistTargetStore(dir)
 	if target, ok, err := store.Get(fixtureID, firstApp); err != nil || !ok || target.MaxUnits != 450 || target.Currency != "GBP" {
 		t.Fatalf("the public wishlist target was not saved for the configured account: %+v, %t, %v", target, ok, err)
 	}
 	contains(t, toolAnswer(t, h, wishlistDealsName, "{}"), `"available":true`, `"target_price_met":true`)
-	act(t, h, nav, saved, wishlistTargetClearAction, nil)
+	act(t, h, nav, savedEdit, wishlistTargetClearAction, nil)
 	if _, ok, err := store.Get(fixtureID, firstApp); ok || err != nil {
 		t.Fatalf("the public wishlist target was not cleared: %t, %v", ok, err)
 	}

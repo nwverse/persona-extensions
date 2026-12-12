@@ -173,12 +173,14 @@ func TestExitAuditIndependentContractCatchesMemberBypass(t *testing.T) {
 	}
 }
 
-// TestExitAuditIndependentContractCatchesThreeLevelOverPruning verifies that
-// exitaudit's independent contract side does not over-prune a 3-level chain
-// A (abstract) -> C (class) -> L (leaf) when Entries lists [A, C, L]:
-// if an exit over-pruned [A, C, L] to [A] alone (yielding NoSend),
-// MembersContractMismatch MUST be 1; when both sides keep [A, C, L], it is 0.
-func TestExitAuditIndependentContractCatchesThreeLevelOverPruning(t *testing.T) {
+// TestExitAuditIndependentContractThreeLevelConsistencyAndNoGroupCounts
+// verifies that with depth-6 member expansion:
+//  1. A 3-level chain A (abstract) -> C (class) -> L (leaf) produces zero
+//     MembersContractMismatch whether the exit passes [A] or [A, C, L].
+//  2. NoGroupReason audit counters record no_group_unstated,
+//     no_group_user_rejected, and no_group_expired accurately while
+//     non-live member cycles terminate cleanly.
+func TestExitAuditIndependentContractThreeLevelConsistencyAndNoGroupCounts(t *testing.T) {
 	leaf := synthEntry("synth-3lvl-audit-leaf", "Sweep potting bench before closing greenhouse.")
 	leaf.Claims = mustClaimsForEntry(t, leaf,
 		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
@@ -192,29 +194,13 @@ func TestExitAuditIndependentContractCatchesThreeLevelOverPruning(t *testing.T) 
 	abs.Grain = entry.Abstract
 	abs.Members = []string{cls.ID}
 
-	// 1. Over-pruned exit passing only [abs] (0 groups -> NoSend) while contract
-	// owns [abs, cls, leaf] (leaf is live global) MUST trigger mismatch == 1.
-	overPrunedLine := Line{
-		ID:          "ov-synth-3lvl-overpruned",
+	// 1. Both [abs] alone and [abs, cls, leaf] expand to leaf with 0 mismatch.
+	singleRootLine := Line{
+		ID:          "ov-synth-3lvl-root",
 		Text:        abs.Text,
 		Entries:     []string{abs.ID, cls.ID, leaf.ID},
 		ExitEntries: []string{abs.ID},
 	}
-	repBad := Run(Input{
-		Today:      auditToday,
-		ClaimsRead: exitline.ClaimsReadOn,
-		Exits:      []Exit{perTurn(overPrunedLine)},
-		Entries:    entriesOf(leaf, cls, abs),
-		GroupOf:    settle.DefaultCorrectionGroupID,
-		PerTurn:    PerTurn{List: "legacy", Room: 1400},
-	})
-	if repBad.MembersContractMismatch != 1 {
-		t.Fatalf("independent audit must catch 3-level over-pruning to [A]: MembersContractMismatch=%d, want 1 (exits=%+v)",
-			repBad.MembersContractMismatch, repBad.Exits)
-	}
-
-	// 2. Consistent line with [abs, cls, leaf] on both sides yields 0 mismatch
-	// and does not hide the line.
 	healthyLine := Line{
 		ID:      "ov-synth-3lvl-healthy",
 		Text:    abs.Text,
@@ -223,14 +209,72 @@ func TestExitAuditIndependentContractCatchesThreeLevelOverPruning(t *testing.T) 
 	repOK := Run(Input{
 		Today:      auditToday,
 		ClaimsRead: exitline.ClaimsReadOn,
-		Exits:      []Exit{perTurn(healthyLine)},
+		Exits:      []Exit{perTurn(singleRootLine, healthyLine)},
 		Entries:    entriesOf(leaf, cls, abs),
 		GroupOf:    settle.DefaultCorrectionGroupID,
 		PerTurn:    PerTurn{List: "legacy", Room: 1400},
 	})
-	if repOK.MembersContractMismatch != 0 {
-		t.Fatalf("healthy 3-level [A,C,L] line MembersContractMismatch=%d, want 0 (exits=%+v)",
-			repOK.MembersContractMismatch, repOK.Exits)
+	if repOK.MembersContractMismatch != 0 || !repOK.Pass {
+		t.Fatalf("3-level lines must pass with 0 mismatch: pass=%v mismatch=%d exits=%+v",
+			repOK.Pass, repOK.MembersContractMismatch, repOK.Exits)
+	}
+
+	// 2. Audit counters for NoGroupUnstated, NoGroupUserRejected, NoGroupExpired,
+	// plus cyclic container termination.
+	emptyStore := entry.NewClaims()
+	emptyStore.SetSeen(nil)
+	unstatedLeaf := synthEntry("synth-ng-unstated", "Label seed trays clearly.")
+	unstatedLeaf.Evidence = nil
+	unstatedLeaf.Claims = emptyStore
+
+	wrongMember := synthEntry("synth-ng-wrong", "Wrong member.")
+	wrongMember.Verdicts = []entry.Verdict{{Mark: "wrong", At: "2026-12-05T00:00:00Z", By: "user"}}
+	rejCls := synthEntry("synth-ng-rej-cls", "Rejected class rule.")
+	rejCls.Grain = entry.Class
+	rejCls.Members = []string{wrongMember.ID}
+
+	expMember := synthEntry("synth-ng-exp", "Expired member.")
+	expMember.Status = entry.Retired
+	expMember.ValidTo = "2026-11-01"
+	expCls := synthEntry("synth-ng-exp-cls", "Expired class rule.")
+	expCls.Grain = entry.Class
+	expCls.Members = []string{expMember.ID}
+
+	cycA := synthEntry("synth-ng-cyc-a", "Cyclic container A.")
+	cycA.Grain = entry.Abstract
+	cycA.Members = []string{"synth-ng-cyc-b"}
+	cycB := synthEntry("synth-ng-cyc-b", "Cyclic container B.")
+	cycB.Grain = entry.Class
+	cycB.Members = []string{"synth-ng-cyc-a"}
+
+	repNG := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits: []Exit{perTurn(
+			line(unstatedLeaf.ID, unstatedLeaf.Text, unstatedLeaf.ID),
+			line(rejCls.ID, rejCls.Text, rejCls.ID),
+			line(expCls.ID, expCls.Text, expCls.ID),
+			line(cycA.ID, cycA.Text, cycA.ID),
+		)},
+		Entries: entriesOf(unstatedLeaf, wrongMember, rejCls, expMember, expCls, cycA, cycB),
+		GroupOf: settle.DefaultCorrectionGroupID,
+		PerTurn: PerTurn{List: "legacy", Room: 1400},
+	})
+	if repNG.MembersContractMismatch != 0 {
+		t.Fatalf("NoGroup audit lines MembersContractMismatch=%d, want 0 (exits=%+v)", repNG.MembersContractMismatch, repNG.Exits)
+	}
+	x := repNG.Exits[0]
+	if x.NoGroupByReason[settle.NoGroupUnstated] != 2 || x.NoGroupByReason[settle.NoGroupUserRejected] != 1 || x.NoGroupByReason[settle.NoGroupExpired] != 1 {
+		t.Fatalf("NoGroupByReason = %+v, want unstated=2 user_rejected=1 expired=1", x.NoGroupByReason)
+	}
+	if len(x.NoGroupUnstatedIDs) != 2 || x.NoGroupUnstatedIDs[0] != unstatedLeaf.ID || x.NoGroupUnstatedIDs[1] != cycA.ID {
+		t.Fatalf("NoGroupUnstatedIDs = %+v, want [%s %s]", x.NoGroupUnstatedIDs, unstatedLeaf.ID, cycA.ID)
+	}
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != rejCls.ID || x.Mismatch[0].Reason != string(settle.HideUserRejected) {
+		t.Fatalf("Mismatch = %+v, want [%s:%s]", x.Mismatch, rejCls.ID, settle.HideUserRejected)
+	}
+	if len(x.Expired) != 1 || x.Expired[0].Line != expCls.ID || x.Expired[0].Reason != string(settle.HideExpired) {
+		t.Fatalf("Expired = %+v, want [%s:%s]", x.Expired, expCls.ID, settle.HideExpired)
 	}
 }
 

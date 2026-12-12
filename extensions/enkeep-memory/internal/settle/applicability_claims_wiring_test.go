@@ -177,28 +177,27 @@ func TestContractTopEntriesPrunesCoveredMembers(t *testing.T) {
 		t.Fatalf("ContractTopEntries(two-level) = %v, want %v", gotTwoIDs, wantTwoIDs)
 	}
 
-	// Three-level [outer, inner, leaf, standalone] MUST NOT prune inner:
-	// BuildContractMembers only expands one container level below a top container
-	// (depth 1 -> depth 2), so outer treats sub-container inner as empty.
-	// Only leaf (direct leaf child of inner) is covered -> [outer, inner, standalone].
+	// Three-level [outer, inner, leaf, standalone] contracts to [outer, standalone]
+	// because BuildContractMembers expands up to claimsMemberMaxDepth (6), so
+	// outer reaches both inner and leaf directly.
 	gotThree := ContractTopEntries([]*entry.Entry{outer, inner, leaf, standalone, leaf}, lookup)
 	gotThreeIDs := make([]string, len(gotThree))
 	for i, e := range gotThree {
 		gotThreeIDs[i] = e.ID
 	}
-	wantThreeIDs := []string{outer.ID, inner.ID, standalone.ID}
+	wantThreeIDs := []string{outer.ID, standalone.ID}
 	if !reflect.DeepEqual(gotThreeIDs, wantThreeIDs) {
 		t.Fatalf("ContractTopEntries(three-level) = %v, want %v", gotThreeIDs, wantThreeIDs)
 	}
 
-	// [outer, leaf] has no direct leaf link under outer -> keeps [outer, leaf].
+	// [outer, leaf] contracts to [outer] because outer reaches leaf via inner within depth 6.
 	gotSkip := ContractTopEntries([]*entry.Entry{outer, leaf}, lookup)
 	gotSkipIDs := make([]string, len(gotSkip))
 	for i, e := range gotSkip {
 		gotSkipIDs[i] = e.ID
 	}
-	if !reflect.DeepEqual(gotSkipIDs, []string{outer.ID, leaf.ID}) {
-		t.Fatalf("ContractTopEntries(outer+leaf) = %v, want [%s %s]", gotSkipIDs, outer.ID, leaf.ID)
+	if !reflect.DeepEqual(gotSkipIDs, []string{outer.ID}) {
+		t.Fatalf("ContractTopEntries(outer+leaf) = %v, want [%s]", gotSkipIDs, outer.ID)
 	}
 
 	// Standalone leaf without its container stays intact.
@@ -229,15 +228,15 @@ func TestContractTopEntriesThreeLevelChainDoesNotOverPrune(t *testing.T) {
 	for i, e := range tops {
 		gotTopIDs[i] = e.ID
 	}
-	wantTopIDs := []string{abs.ID, cls.ID}
+	wantTopIDs := []string{abs.ID}
 	if !reflect.DeepEqual(gotTopIDs, wantTopIDs) {
 		t.Fatalf("ContractTopEntries([A,C,L]) = %v, want %v", gotTopIDs, wantTopIDs)
 	}
 
 	members := BuildContractMembers(tops, lookup, nil, nil, true)
 	r := ReadClaimsMembers(members, ClaimsContext{ID: "synth-3lvl-line"})
-	if len(r.Groups) != 1 {
-		t.Fatalf("ReadClaimsMembers([A,C]) groups = %d, want 1 (must not lose leaf L)", len(r.Groups))
+	if len(r.Groups) != 1 || r.NoGroupReason != NoGroupNone {
+		t.Fatalf("ReadClaimsMembers([A]) groups=%d reason=%q, want 1/none (must reach leaf L through C)", len(r.Groups), r.NoGroupReason)
 	}
 	w := FoldForWire(r, nil, "2026-12-15", false)
 	if w.NoSend || w.Where.Mode != WireModeAny {
@@ -495,5 +494,62 @@ func TestReadingHasUserPartialExclusionWhenActiveAllAndTodoEnd(t *testing.T) {
 	rTodo := ReadClaims(cTodo, ClaimsContext{ID: "synth-wa-todo"})
 	if ok, reason := ReadingHasUserPartialExclusion(rTodo, nil, "2026-12-05"); !ok || reason != UserPartialExclusionWhen {
 		t.Fatalf("direct unresolved to-do bound = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWhen)
+	}
+}
+
+func TestMemberCycleAndMergeChainInBuildContractMembers(t *testing.T) {
+	// 1. Direct two-node cycle A <-> B terminates cleanly without stack overflow.
+	nodeA := &entry.Entry{ID: "synth-cyc-a", Status: entry.Stable, Grain: entry.Abstract, Members: []string{"synth-cyc-b"}}
+	nodeB := &entry.Entry{ID: "synth-cyc-b", Status: entry.Stable, Grain: entry.Class, Members: []string{"synth-cyc-a"}}
+	byID := map[string]*entry.Entry{nodeA.ID: nodeA, nodeB.ID: nodeB}
+	lookup := func(id string) *entry.Entry { return byID[id] }
+
+	tops := ContractTopEntries([]*entry.Entry{nodeA, nodeB}, lookup)
+	if len(tops) != 1 || tops[0].ID != nodeA.ID {
+		t.Fatalf("ContractTopEntries(cycle [A,B]) = %+v, want [A]", tops)
+	}
+	members := BuildContractMembers(tops, lookup, nil, nil, true)
+	rCyc := ReadClaimsMembers(members, ClaimsContext{ID: "synth-cyc-line"})
+	if rCyc.NoGroupReason != NoGroupUnstated || len(rCyc.Groups) != 1 {
+		t.Fatalf("cyclic containers without leaf: reason=%q groups=%d", rCyc.NoGroupReason, len(rCyc.Groups))
+	}
+
+	// 2. Cycle A <-> B with a live leaf under B still reads the leaf's group.
+	cLeaf := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scProject("project-greenhouse"), Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-cyc-leaf", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-greenhouse")},
+	})
+	leaf := &entry.Entry{
+		ID: "synth-cyc-leaf", Status: entry.Stable, Grain: entry.Action,
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-cyc-leaf", Day: "2026-12-01", Workspace: "project-greenhouse", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf}},
+		Claims:   cLeaf,
+	}
+	leaf.Claims.SetSeen(leaf.Evidence)
+	nodeB.Members = []string{nodeA.ID, leaf.ID}
+	byID[leaf.ID] = leaf
+	rCycLeaf := ReadClaimsMembers(BuildContractMembers([]*entry.Entry{nodeA}, lookup, nil, nil, true), ClaimsContext{ID: "synth-cyc-leaf-line", KnownProjects: []string{"project-greenhouse"}})
+	if rCycLeaf.NoGroupReason != NoGroupNone || len(rCycLeaf.Groups) != 1 {
+		t.Fatalf("cyclic container with live leaf: reason=%q groups=%d, want none/1", rCycLeaf.NoGroupReason, len(rCycLeaf.Groups))
+	}
+
+	// 3. Seven-level chain preserves the 7th node in ContractTopEntries so deep
+	// chains beyond claimsMemberMaxDepth are not over-pruned.
+	chain := make([]*entry.Entry, 7)
+	chain[6] = &entry.Entry{ID: "synth-depth-7", Status: entry.Stable, Grain: entry.Action, Claims: cLeaf, Evidence: leaf.Evidence}
+	for i := 5; i >= 0; i-- {
+		chain[i] = &entry.Entry{
+			ID:      "synth-depth-" + string(rune('1'+i)),
+			Status:  entry.Stable,
+			Grain:   entry.Class,
+			Members: []string{chain[i+1].ID},
+		}
+	}
+	chainMap := map[string]*entry.Entry{}
+	for _, e := range chain {
+		chainMap[e.ID] = e
+	}
+	deepTops := ContractTopEntries(chain, func(id string) *entry.Entry { return chainMap[id] })
+	if len(deepTops) != 2 || deepTops[0].ID != "synth-depth-1" || deepTops[1].ID != "synth-depth-7" {
+		t.Fatalf("ContractTopEntries(7-level chain) = %+v, want [synth-depth-1, synth-depth-7]", deepTops)
 	}
 }

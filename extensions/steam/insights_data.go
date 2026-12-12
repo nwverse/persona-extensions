@@ -89,6 +89,7 @@ type achievementShowcase struct {
 	NearCompletion    []achievementShowcaseGame
 	CandidateCount    int
 	ScannedCount      int
+	OwnedCount        *int
 	TotalUnlocked     int
 	TotalAchievements int
 	Warnings          []achievementShowcaseWarning
@@ -96,6 +97,7 @@ type achievementShowcase struct {
 
 type achievementShowcaseGame struct {
 	game
+	Pinned          int
 	Unlocked        int
 	Total           int
 	Remaining       int
@@ -120,7 +122,8 @@ func (s *achievementShowcase) warn(dataset string, appID uint32, issue problem, 
 // and games with zero achievements. CandidateCount includes failed reads.
 func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[player], refresh bool) achievementShowcase {
 	var out achievementShowcase
-	if _, issue := d.readID(p); issue != "" {
+	account, issue := d.readID(p)
+	if issue != "" {
 		out.warn("profile", 0, issue, p.Stale, p.At)
 		return out
 	}
@@ -134,15 +137,26 @@ func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[playe
 	reads.Wait()
 	out.warn("library", 0, gameListIssue(owned), owned.Stale, owned.At)
 	out.warn("recent", 0, gameListIssue(recent), recent.Stale, recent.At)
+	if owned.Data != nil {
+		out.OwnedCount = new(max(owned.Data.Total, len(owned.Data.Games)))
+	}
 
-	candidates := achievementCandidates(recent.Data, owned.Data)
+	entries, err := d.backlog.List(account)
+	if err != nil {
+		out.warn("backlog", 0, problemBacklogStore, false, time.Time{})
+	}
+	candidates := achievementCandidates(recent.Data, owned.Data, entries)
 	out.CandidateCount = len(candidates)
-	results := runBatches(ctx, candidates, 1, batchTimeout, func(ctx context.Context, games []game) (reading[achievementProgress], problem) {
-		return d.achievements(ctx, p, games[0].AppID, refresh), ""
+	results := runBatches(ctx, candidates, 1, batchTimeout, func(ctx context.Context, games []game) (achievementPersonalRead, problem) {
+		appID := games[0].AppID
+		if len(entries[appID].PinnedAchievements) > 0 {
+			return d.hunterPersonal(ctx, p, appID, refresh), ""
+		}
+		return achievementPersonalRead{progress: d.achievements(ctx, p, appID, refresh)}, ""
 	})
 	for i, result := range results {
 		candidate := candidates[i]
-		progress := result.value
+		progress := result.value.progress
 		if result.issue != "" {
 			progress.Issue = result.issue
 		}
@@ -152,17 +166,18 @@ func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[playe
 		}
 		out.ScannedCount++
 		unlocked, total := progress.Data.Unlocked, progress.Data.Total
+		pins := d.backlog.activePins(account, candidate.AppID, entries[candidate.AppID].PinnedAchievements, result.value.states())
 		out.TotalUnlocked += unlocked
 		out.TotalAchievements += total
 		if total > 0 {
 			entry := achievementShowcaseGame{
-				game: candidate, Unlocked: unlocked, Total: total,
+				game: candidate, Unlocked: unlocked, Total: total, Pinned: len(pins),
 				Remaining: total - unlocked, CompletionRatio: float64(unlocked) / float64(total),
 			}
 			switch {
 			case unlocked == total:
 				out.Perfected = append(out.Perfected, entry)
-			case unlocked < total && entry.CompletionRatio >= 0.75:
+			case unlocked < total && (entry.Pinned > 0 || entry.CompletionRatio >= 0.75):
 				out.NearCompletion = append(out.NearCompletion, entry)
 			}
 		}
@@ -171,6 +186,9 @@ func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[playe
 		return cmp.Or(cmp.Compare(b.Total, a.Total), compareName(a.game, b.game))
 	})
 	slices.SortFunc(out.NearCompletion, func(a, b achievementShowcaseGame) int {
+		if (a.Pinned > 0) != (b.Pinned > 0) {
+			return cmp.Compare(b.Pinned, a.Pinned)
+		}
 		return cmp.Or(cmp.Compare(b.CompletionRatio, a.CompletionRatio), cmp.Compare(a.Remaining, b.Remaining), compareName(a.game, b.game))
 	})
 	return out
@@ -183,7 +201,7 @@ func gameListIssue(r reading[gameList]) problem {
 	return r.Issue
 }
 
-func achievementCandidates(recent, owned *gameList) []game {
+func achievementCandidates(recent, owned *gameList, entries map[uint32]BacklogEntry) []game {
 	var recentGames, ownedGames []game
 	if recent != nil {
 		recentGames = slices.Clone(recent.Games)
@@ -192,13 +210,29 @@ func achievementCandidates(recent, owned *gameList) []game {
 	if owned != nil {
 		ownedGames = slices.Clone(owned.Games)
 		slices.SortFunc(ownedGames, comparePlaytime)
+		ids := make(map[uint32]bool, len(ownedGames))
+		for _, item := range ownedGames {
+			ids[item.AppID] = true
+		}
+		recentGames = slices.DeleteFunc(recentGames, func(item game) bool { return !ids[item.AppID] })
 	}
 
 	candidates := make([]game, 0, achievementShowcaseLimit)
 	seen := make(map[uint32]bool, achievementShowcaseLimit)
+	for _, source := range [][]game{ownedGames, recentGames} {
+		for _, item := range source {
+			if !seen[item.AppID] && len(entries[item.AppID].PinnedAchievements) > 0 {
+				candidates = append(candidates, item)
+				seen[item.AppID] = true
+				if len(candidates) == achievementShowcaseLimit {
+					return candidates
+				}
+			}
+		}
+	}
 	add := func(games []game, limit int, recent bool) {
 		for _, g := range games {
-			if len(candidates) == limit {
+			if len(candidates) >= limit {
 				break
 			}
 			if g.AppID != 0 && !seen[g.AppID] && (g.PlaytimeForever > 0 || recent && g.Playtime2Weeks > 0) {
@@ -226,6 +260,8 @@ type valueInsights struct {
 	KnownTotalUnits uint64
 	Currency        string
 	UnpricedCount   int
+	FreeCount       int
+	ForeignCount    int
 }
 
 type valueGame struct {
@@ -235,8 +271,9 @@ type valueGame struct {
 }
 
 type cachedValuePrice struct {
-	units uint32
-	at    time.Time
+	units   uint32
+	foreign bool
+	at      time.Time
 }
 
 type cachedValuePrices struct {
@@ -261,7 +298,7 @@ func hydrateValueInsights(ctx context.Context, d *steamData, owned *gameList, co
 	slices.SortFunc(top, comparePlaytime)
 	var missing []uint32
 	for _, g := range top[:min(len(top), valueHydrationMax)] {
-		if g.PlaytimeForever >= 60 && prices.games[g.AppID].at.IsZero() {
+		if price := prices.games[g.AppID]; g.PlaytimeForever >= 60 && (price.at.IsZero() || price.foreign) {
 			missing = append(missing, g.AppID)
 		}
 	}
@@ -355,10 +392,10 @@ func (p cachedValuePrices) observe(appID uint32, price *storePrice, isFree bool,
 		return
 	}
 	switch {
-	case price != nil && price.Currency == p.currency:
-		p.games[appID] = cachedValuePrice{units: price.Final, at: at}
-	case price == nil && isFree:
+	case isFree || price != nil && price.Final == 0:
 		p.games[appID] = cachedValuePrice{at: at}
+	case price != nil && validCurrencyCode(price.Currency):
+		p.games[appID] = cachedValuePrice{units: price.Final, at: at, foreign: price.Currency != p.currency}
 	}
 }
 
@@ -369,18 +406,25 @@ func (p cachedValuePrices) summarize(owned *gameList) valueInsights {
 	}
 	for _, g := range owned.Games {
 		price := p.games[g.AppID]
-		if price.at.IsZero() {
+		switch {
+		case price.at.IsZero():
+			continue
+		case price.foreign:
+			out.ForeignCount++
+			continue
+		case price.units == 0:
+			out.FreeCount++
 			continue
 		}
 		out.PricedCount++
 		out.KnownTotalUnits += uint64(price.units)
-		if g.PlaytimeForever >= 60 && price.units > 0 {
+		if g.PlaytimeForever >= 60 {
 			out.BestValue = append(out.BestValue, valueGame{
 				game: g, PriceUnits: price.units, CostPerHour: 60 * float64(price.units) / float64(g.PlaytimeForever),
 			})
 		}
 	}
-	out.UnpricedCount = max(owned.Total, len(owned.Games)) - out.PricedCount
+	out.UnpricedCount = max(owned.Total, len(owned.Games)) - out.PricedCount - out.FreeCount - out.ForeignCount
 	slices.SortFunc(out.BestValue, func(a, b valueGame) int {
 		return cmp.Or(cmp.Compare(a.CostPerHour, b.CostPerHour), compareName(a.game, b.game))
 	})

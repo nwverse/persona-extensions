@@ -263,6 +263,12 @@ func withAvatar(c *Config) {
 // piece is speech of samples samples at 24 kHz.
 func newAvatarCall(t *testing.T, configured, ask bool, samples int, fake *fakeAvatar) *avatarCall {
 	t.Helper()
+	return newAvatarCallWith(t, configured, ask, samples, fake, nil)
+}
+
+// newAvatarCallWith is newAvatarCall with edit applied to the plugin's config after the avatar's settings.
+func newAvatarCallWith(t *testing.T, configured, ask bool, samples int, fake *fakeAvatar, edit func(*Config)) *avatarCall {
+	t.Helper()
 	ttsSrv := newMockTTSServer(t, `{"voices":["af_heart"]}`, func(w http.ResponseWriter, r *http.Request, req ttsSpeechRequest) {
 		w.Header().Set("Content-Type", "audio/pcm")
 		w.Header().Set("X-Audio-Sample-Rate", "24000")
@@ -281,6 +287,9 @@ func newAvatarCall(t *testing.T, configured, ask bool, samples int, fake *fakeAv
 		c.Providers[0].ID = "rt-avatar"
 		if configured {
 			withAvatar(c)
+		}
+		if edit != nil {
+			edit(c)
 		}
 	})
 	if fake != nil {

@@ -15,7 +15,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
+func TestWorkspaceFourTabsAndPublicTierBilingual(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	dir := t.TempDir()
 	// Pre-seed a met target on firstApp ($3.99 <= $5.00) and a playing backlog status so Overview stats & spotlight shine.
@@ -31,8 +31,8 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 		txt      *text
 		wantTabs []string
 	}{
-		{"en-US", &english, []string{"Overview", "Library", "Wishlist", "Store", "Topics", "Insights"}},
-		{"zh-Hans-CN", &chinese, []string{"总览", "游戏库", "愿望单", "商店", "专题", "洞察"}},
+		{"en-US", &english, []string{"Today", "Library", "Wishlist", "Discover"}},
+		{"zh-Hans-CN", &chinese, []string{"今天", "游戏库", "愿望单", "发现"}},
 	} {
 		t.Run("configured/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
@@ -42,9 +42,8 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 				t.Fatalf("pageState too large: %d bytes", len(overview.State))
 			}
 
-			// Verify native wire.View.Tabs workspace bar (6 tabs).
-			if overview.Tabs == nil || overview.Tabs.Name != tabField || overview.Tabs.Value != tabOverview || len(overview.Tabs.Items) != 6 {
-				t.Fatalf("expected 6-tab native Tabs bar on overview, got %+v", overview.Tabs)
+			if overview.Tabs == nil || overview.Tabs.Name != tabField || overview.Tabs.Value != tabOverview || len(overview.Tabs.Items) != len(tc.wantTabs) {
+				t.Fatalf("expected four tabs on Today, got %+v", overview.Tabs)
 			}
 			for i, want := range tc.wantTabs {
 				if overview.Tabs.Items[i].Title != want {
@@ -52,29 +51,31 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 				}
 			}
 
-			// Verify 4 key stats on Overview (Recent 2w, Owned, Wishlist discounted, Playing) and Quick Actions strip.
+			// Verify 4 key stats on Today focus card (Recent 2w, Owned, Wishlist discounted, Playing) and actions.
+			if overview.Layout != wire.LayoutColumns || overview.Sections[0].Span != wire.SectionSpanFull {
+				t.Fatalf("expected columns layout with full-span top focus card, got layout=%q span=%q", overview.Layout, overview.Sections[0].Span)
+			}
 			profileStats := overview.Sections[0].Items[1].Stats
 			if len(profileStats) != 4 || profileStats[1].Value != "3" || profileStats[3].Value != "2" {
 				t.Fatalf("unexpected overview 4-stat grid: %+v", profileStats)
 			}
-			for _, actionID := range []string{tonightAction, gameNewsAction, "refresh", storageAction} {
-				if !hasActionButton(overview, actionID) {
-					t.Errorf("overview missing quick action button %q", actionID)
+			for _, actionID := range []string{tonightAction, gameNewsAction, "refresh", recapAction} {
+				if !hasAction(overview, actionID) {
+					t.Errorf("overview missing quick action %q", actionID)
 				}
 			}
 
-			// Verify Wishlist Deals Spotlight strip + "View all wishlist" button switching to Wishlist tab.
-			spotlight := overview.Sections[1]
-			if spotlight.Title != tc.txt.overviewUI.dealsSpotlight || !hasActionButton(overview, openWishlistAction) {
-				t.Fatalf("overview missing deals spotlight or view-all-wishlist button: %+v", spotlight)
+			// Verify Wishlist Deals Spotlight card + "All wishlist" Section.Link switching to Wishlist tab.
+			spotlight := findSectionByKey(overview, "today-deals")
+			if spotlight == nil || spotlight.Title != tc.txt.overviewUI.dealsSpotlight || spotlight.Link == nil || spotlight.Link.Action.ID != openWishlistAction {
+				t.Fatalf("overview missing deals spotlight or view-all-wishlist link: %+v", spotlight)
 			}
 			fromSpotlight := act(t, h, nav, overview, openWishlistAction, nil)
 			if fromSpotlight.Tabs == nil || fromSpotlight.Tabs.Value != tabWishlist {
 				t.Fatalf("view-all-wishlist did not switch to wishlist tab: %+v", fromSpotlight.Tabs)
 			}
 
-			// Visit every one of the 6 tabs and validate wire conformance & no play icon.
-			for _, tab := range []string{tabOverview, tabLibrary, tabWishlist, tabStore, tabTopics, tabInsights} {
+			for _, tab := range []string{tabOverview, tabLibrary, tabWishlist, tabStore} {
 				v := act(t, h, nav, overview, tabAction, map[string]string{tabField: tab})
 				raw, _ := json.Marshal(v)
 				if err := exttest.CheckView(raw, false); err != nil {
@@ -99,8 +100,7 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 		})
 	}
 
-	// Public SteamID-only mode: 3-tab switcher (Overview / Wishlist / Store) with On Wishlist badges on Store tab.
-	t.Run("public_steamid_only_3_tabs", func(t *testing.T) {
+	t.Run("public_steamid_only", func(t *testing.T) {
 		fPub := newFakeSteam(t, time.Second)
 		hPub := startPublicSteamHost(t, fPub, &app{}, t.TempDir(), fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID))
 		for _, tc := range []struct {
@@ -112,10 +112,13 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 		} {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			pubOverview := viewAnswer(t, hPub, nav)
+			if row := findComponentByKey(pubOverview, gameRecommendAction); row == nil || row.Title != tc.txt.overviewUI.recommend {
+				t.Fatalf("public overview missing AI recommendations: %+v", row)
+			}
 			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 4 ||
-				pubOverview.Tabs.Items[0].Value != tabOverview || pubOverview.Tabs.Items[1].Value != tabWishlist ||
-				pubOverview.Tabs.Items[2].Value != tabStore || pubOverview.Tabs.Items[3].Value != tabTopics {
-				t.Fatalf("public mode should show 4 native tabs (overview/wishlist/store/topics), got %+v", pubOverview.Tabs)
+				pubOverview.Tabs.Items[0].Value != tabOverview || pubOverview.Tabs.Items[1].Value != tabLibrary ||
+				pubOverview.Tabs.Items[2].Value != tabWishlist || pubOverview.Tabs.Items[3].Value != tabStore {
+				t.Fatalf("unexpected public mode tabs: %+v", pubOverview.Tabs)
 			}
 			pubStore := act(t, hPub, nav, pubOverview, tabAction, map[string]string{tabField: tabStore})
 			raw, _ := json.Marshal(pubStore)
@@ -131,6 +134,147 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestWorkspaceAccessAndLegacyRoutes(t *testing.T) {
+	for _, mode := range []string{"unconfigured", "public", "private", "full"} {
+		t.Run(mode, func(t *testing.T) {
+			fake := newFakeSteam(t, time.Second)
+			var host *exttest.Host
+			switch mode {
+			case "unconfigured":
+				host = startPublicSteamHost(t, fake, &app{}, t.TempDir(), `{}`)
+			case "public":
+				host = startPublicSteamHost(t, fake, &app{}, t.TempDir(), fmt.Sprintf(`{"steam_id":%q}`, fixtureID))
+			default:
+				if mode == "private" {
+					fake.reply(playerPath, http.StatusOK, fmt.Sprintf(`{"response":{"players":[{"steamid":%q,"communityvisibilitystate":1}]}}`, fixtureID))
+				}
+				host = startTestHost(t, fake, fixtureID, "US", t.TempDir())
+			}
+			for _, version := range []int{12, 15} {
+				nav := dslNav(version, "en")
+				view := viewAnswer(t, host, nav)
+				tabs := []string{tabOverview, tabLibrary, tabWishlist, tabStore}
+				for tabIndex, tab := range tabs {
+					view = act(t, host, nav, view, tabAction, map[string]string{tabField: tab})
+					requireStoreOK(t, checkDSLVersion(view, version))
+					if view.Tabs == nil || view.Tabs.Value != tab || len(view.Tabs.Items) != len(tabs) {
+						t.Fatalf("v%d %s: lost navigation: %+v", version, tab, view.Tabs)
+					}
+					for index, item := range view.Tabs.Items {
+						if item.Value != tabs[index] {
+							t.Fatalf("v%d %s: wrong tab order: %+v", version, tab, view.Tabs.Items)
+						}
+					}
+					if mode == "unconfigured" && tab != tabStore {
+						header := findComponentByKey(view, "store-connect-header")
+						if header == nil || header.Title != view.Tabs.Items[tabIndex].Title || !hasActionButton(view, openSettingsAction) {
+							t.Fatalf("v%d %s: missing page-specific setup guidance", version, tab)
+						}
+					}
+					if hasActionButton(view, storageAction) != (tab == tabLibrary) {
+						t.Fatalf("v%d %s: storage belongs only in Library management", version, tab)
+					}
+					if tab == tabOverview || tab == tabLibrary {
+						if !hasActionButton(view, topicsAction) || !hasActionButton(view, openTopicPrefix+appIDText(mahjongSoulAppID)) || hasActionButton(view, recapAction) != (mode == "full") {
+							t.Fatalf("v%d %s: wrong guide or recap shortcuts", version, tab)
+						}
+					}
+				}
+				nav.State = `{"tab":"topics"}`
+				guides := viewAnswer(t, host, nav)
+				if guides.Tabs != nil || findTileByKey(guides, "topics-featured-grid", "topic-tile-1329410") == nil {
+					t.Fatal("legacy topics route lost its gallery")
+				}
+				nav.State = `{"tab":"insights","insights_view":"achievements"}`
+				insights := viewAnswer(t, host, nav)
+				if mode == "public" || mode == "unconfigured" {
+					if insights.Tabs == nil || insights.Tabs.Value != tabLibrary || !hasActionButton(insights, openSettingsAction) {
+						t.Fatal("legacy insights needs a Library setup path without an API key")
+					}
+				} else if segment := findComponentByKey(insights, "insights-subview"); segment == nil || segment.Value != insightsViewAchievements {
+					t.Fatal("legacy insights lost the active subview")
+				}
+			}
+			if mode != "full" && (fake.hit(ownedPath) != 0 || fake.hit(recentPath) != 0) {
+				t.Fatal("limited access should not query personal games")
+			}
+		})
+	}
+}
+
+func TestGameRecommendComposeBilingual(t *testing.T) {
+	var manifestDoc wire.Manifest
+	requireStoreOK(t, json.Unmarshal(manifest, &manifestDoc))
+	var storeURL, libraryURL string
+	for _, prompt := range manifestDoc.Contributes.Prompts {
+		if prompt.Kind != "quick" {
+			continue
+		}
+		switch prompt.ID {
+		case "steam-game-recommend":
+			contains(t, prompt.Text, "搜索 Steam 商店", "排除已拥有")
+			storeURL = topicComposeURL(prompt.ID, prompt.Text)
+		case "steam-library-recommend":
+			contains(t, prompt.Text, "已拥有", "steam_tonight_pick", "steam_library")
+			assertHidden(t, prompt.Text, "steam-game-discovery", "排除已拥有", "steam_store_search")
+			libraryURL = topicComposeURL(prompt.ID, prompt.Text)
+		}
+	}
+	if storeURL == "" || libraryURL == "" {
+		t.Fatal("missing Store or library quick prompt")
+	}
+	for _, enabled := range []bool{true, false} {
+		f := newFakeSteam(t, time.Second)
+		cfg := fmt.Sprintf(`{"steam_id":%q,"country_code":"US","discovery_tools_enabled":%t}`, fixtureID, enabled)
+		steam := &app{}
+		host := startCacheHost(t, steam, f.http, f.key, t.TempDir(), cfg, time.Now)
+		active := ActiveTopicContext{Kind: "topic_build", AppID: firstApp}
+		requireStoreOK(t, steam.stores.topics.SetContext(active, time.Now()))
+		for _, tc := range []struct {
+			locale, overviewTitle, tonightTitle, storeTitle, ready, disabled string
+		}{
+			{"en-US", "Discover new games with AI", "Ask AI to pick from your library", "Find new games on Steam with AI", "a new Persona conversation", "Research tools are off"},
+			{"zh-Hans", "让 AI 发现新游戏", "让 AI 从我的游戏库里挑", "让 AI 在商店找新游戏", "打开全新 Persona 对话", "调研工具已关闭"},
+		} {
+			t.Run(fmt.Sprintf("%s/discovery=%t", tc.locale, enabled), func(t *testing.T) {
+				nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+				check := func(view wire.View, key, title, wantURL string) {
+					t.Helper()
+					row := findComponentByKey(view, key)
+					if row == nil || row.Type != wire.ComponentRow || row.Title != title || row.Badge == nil || row.Badge.Text != "AI" || row.Action == nil {
+						t.Fatalf("expected AI entry %q, got %+v", title, row)
+					}
+					if !enabled && key == gameRecommendAction {
+						contains(t, row.Subtitle, tc.disabled)
+						wantURL = steamSettingsURL
+					} else {
+						contains(t, row.Subtitle, tc.ready)
+					}
+					result := actionResult(t, host, nav, view, row.Action.ID, nil)
+					if result.OpenURL != wantURL || result.View != nil {
+						t.Fatalf("%q should open %q, got %+v", title, wantURL, result)
+					}
+				}
+				overview := viewAnswer(t, host, nav)
+				check(overview, gameRecommendAction, tc.overviewTitle, storeURL)
+				tonight := act(t, host, nav, overview, tonightAction, nil)
+				check(tonight, "library-recommend", tc.tonightTitle, libraryURL)
+				if findComponentByKey(tonight, gameRecommendAction) != nil {
+					t.Fatal("Tonight still offers the exclude-owned prompt")
+				}
+				store := act(t, host, nav, overview, tabAction, map[string]string{tabField: tabStore})
+				check(store, gameRecommendAction, tc.storeTitle, storeURL)
+				check(act(t, host, nav, store, "search", map[string]string{"q": "adventure"}), gameRecommendAction, tc.storeTitle, storeURL)
+				context, err := steam.stores.topics.Context()
+				requireStoreOK(t, err)
+				if context == nil || context.Kind != active.Kind || context.AppID != active.AppID {
+					t.Fatalf("recommendations changed the active topic: %+v", context)
+				}
+			})
+		}
+	}
 }
 
 func TestLibraryMultiDimensionFiltersBilingual(t *testing.T) {
@@ -273,7 +417,8 @@ func TestTonightPickInteractiveSubViewBilingual(t *testing.T) {
 	requireStoreOK(t, store.Set(fixtureID, 601, BacklogEntry{Status: BacklogPlaying}))
 	requireStoreOK(t, store.Set(fixtureID, 602, BacklogEntry{Status: BacklogQueued}))
 
-	h := startTestHost(t, f, fixtureID, "US", dir)
+	steam := &app{}
+	h := startCacheHost(t, steam, f.http, f.key, dir, fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID), time.Now)
 
 	for _, tc := range []struct {
 		locale string
@@ -337,7 +482,7 @@ func TestTonightPickInteractiveSubViewBilingual(t *testing.T) {
 			if detail.Title != "Hidden Gem" {
 				t.Fatalf("pick click opened %q, want Hidden Gem", detail.Title)
 			}
-			backToTonight := act(t, h, nav, detail, "back", nil)
+			backToTonight := popTo(t, h, nav, detail, tp)
 			if backToTonight.Title != tc.txt.tonight.title ||
 				backToTonight.Sections[0].Items[2].Value != tonightBudget3h ||
 				backToTonight.Sections[0].Items[3].Value != tonightMoodFresh {
@@ -348,6 +493,65 @@ func TestTonightPickInteractiveSubViewBilingual(t *testing.T) {
 			backToOverview := act(t, h, nav, backToTonight, "back", nil)
 			if backToOverview.Tabs == nil || backToOverview.Tabs.Value != tabOverview {
 				t.Fatalf("back from Tonight's Pick did not return to overview: %+v", backToOverview.Tabs)
+			}
+
+			// Verify UI v15 zero-roundtrip local filtering, strict budget bounds, and shuffle preserving client selection.
+			nav15 := dslNav(15, tc.locale)
+			tp15 := detailActionView(t, steam, nav15, viewAnswer(t, h, nav15), tonightAction, nil)
+			requireStoreOK(t, checkDSLVersion(tp15, 15))
+			modelBytes, err := json.Marshal(tp15.Model)
+			requireStoreOK(t, err)
+			if len(modelBytes) > 1024 {
+				t.Fatalf("v15 tonight model unexpectedly large: %d bytes", len(modelBytes))
+			}
+			if total := countWireSectionItems(tp15.Sections); total > v15LocalMultiTabItemBudget {
+				t.Fatalf("v15 tonight item count %d exceeds budget %d", total, v15LocalMultiTabItemBudget)
+			}
+			visiblePickTitle := func(v wire.View, b, m string) string {
+				t.Helper()
+				var matched []wire.Section
+				for _, sec := range v.Sections {
+					if sec.Visible == nil {
+						continue
+					}
+					val, evalErr := wire.EvalExpr(*sec.Visible, map[string]any{tonightBudgetField: b, tonightMoodField: m})
+					requireStoreOK(t, evalErr)
+					if show, _ := val.(bool); show {
+						matched = append(matched, sec)
+					}
+				}
+				if len(matched) != 1 {
+					t.Fatalf("expected 1 visible section for (%s,%s), got %d", b, m, len(matched))
+				}
+				rows := componentRows(matched[0])
+				if len(rows) == 0 {
+					return ""
+				}
+				return rows[0].Title
+			}
+			if got := visiblePickTitle(tp15, tonightBudget2h, tonightMoodContinue); !strings.Contains(got, "Active Campaign") {
+				t.Fatalf("v15 continue top pick = %q, want Active Campaign", got)
+			}
+			if got := visiblePickTitle(tp15, tonightBudget2h, tonightMoodBacklog); !strings.Contains(got, "Queued Backlog") {
+				t.Fatalf("v15 backlog top pick = %q, want Queued Backlog", got)
+			}
+			if got := visiblePickTitle(tp15, tonightBudget30m, tonightMoodShort); !strings.Contains(got, "Quick Arcade") {
+				t.Fatalf("v15 30m+short top pick = %q, want Quick Arcade", got)
+			}
+			if got := visiblePickTitle(tp15, tonightBudget3h, tonightMoodFresh); !strings.Contains(got, "Hidden Gem") {
+				t.Fatalf("v15 3h+fresh top pick = %q, want Hidden Gem", got)
+			}
+			shuffleBtn := findComponentByKey(tp15, "tonight-shuffle")
+			if shuffleBtn == nil || shuffleBtn.Action == nil || shuffleBtn.Action.ID != tonightShuffleAction || len(shuffleBtn.Action.ValueBindings) != 2 {
+				t.Fatalf("v15 tonight missing shuffle button with budget/mood bindings: %+v", shuffleBtn)
+			}
+			shuffled := detailActionView(t, steam, nav15, tp15, tonightShuffleAction, map[string]string{
+				tonightBudgetField: tonightBudget30m,
+				tonightMoodField:   tonightMoodShort,
+			})
+			requireStoreOK(t, checkDSLVersion(shuffled, 15))
+			if got := visiblePickTitle(shuffled, tonightBudget30m, tonightMoodShort); strings.Contains(got, "Quick Arcade") {
+				t.Fatalf("v15 shuffle did not advance batch for 30m+short: still got %q", got)
 			}
 		})
 	}
@@ -380,7 +584,8 @@ func TestConfiguredStoreTabOwnershipBadgesAndTargetsBilingual(t *testing.T) {
 	})
 
 	dir := t.TempDir()
-	h := startTestHost(t, f, fixtureID, "US", dir)
+	steam := &app{}
+	h := startCacheHost(t, steam, f.http, f.key, dir, fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID), time.Now)
 
 	for _, tc := range []struct {
 		locale string
@@ -404,12 +609,12 @@ func TestConfiguredStoreTabOwnershipBadgesAndTargetsBilingual(t *testing.T) {
 				t.Fatalf("configured store tab failed exttest.CheckView: %v", err)
 			}
 			// firstApp should have "In Library" in Specials; switching to Top Sellers shows secondApp "On Wishlist" and 999 "-25%".
-			specialRows := componentRows(storeTab.Sections[0])
+			specialRows := storeGameRows(storeTab.Sections[0])
 			if len(specialRows) != 1 || specialRows[0].Badge == nil || specialRows[0].Badge.Text != tc.txt.storeUI.inLibraryBadge {
 				t.Fatalf("owned store item missing In Library badge: %+v", specialRows)
 			}
 			topSellersTab := act(t, h, nav, storeTab, storeCategoryAction, map[string]string{storeCategoryField: storeCatTopSellers})
-			topRows := componentRows(topSellersTab.Sections[0])
+			topRows := storeGameRows(topSellersTab.Sections[0])
 			if len(topRows) != 2 {
 				t.Fatalf("top sellers rows = %d, want 2: %+v", len(topRows), topRows)
 			}
@@ -495,7 +700,8 @@ func TestFriendsRadarClickableCoopOverlapViewBilingual(t *testing.T) {
 		}
 	})
 
-	h := startFriendsHost(t, client, key, "en", fmt.Sprintf(`{"steam_id":%q,"friends_radar_enabled":true}`, fixtureID), t.TempDir(), time.Now)
+	steam := &app{}
+	h := startCacheHost(t, steam, client, key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q,"friends_radar_enabled":true}`, fixtureID), time.Now)
 
 	for _, tc := range []struct {
 		locale string
@@ -507,20 +713,40 @@ func TestFriendsRadarClickableCoopOverlapViewBilingual(t *testing.T) {
 		t.Run(tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
-			radar := overview.Sections[len(overview.Sections)-1]
-			if radar.Title != tc.txt.coopUI.friendsRadarTitle || len(radar.Items) != 2 {
+			radar := findSectionByKey(overview, "today-friends")
+			if radar == nil || radar.Title != tc.txt.coopUI.friendsRadarTitle || len(radar.Items) != 2 {
 				t.Fatalf("unexpected friends radar section: %+v", radar)
 			}
 
-			// Click public friend -> Shared Co-op Games sub-view lists Coop Quest (excludes single-player Solo Story).
 			coopView := act(t, h, nav, overview, friendCoopPrefix+friendPublic, nil)
 			raw, _ := json.Marshal(coopView)
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("coop view failed exttest.CheckView: %v", err)
 			}
 			assertNoPlayIconInView(t, "coop-"+tc.locale, &coopView)
-			contains(t, string(raw), "Coop Buddy", "Coop Quest", "Online Co-op", tc.txt.coopUI.everyonePlayed)
-			assertHidden(t, string(raw), "Solo Story")
+			contains(t, string(raw), "Coop Buddy", "Coop Quest", tc.txt.coopUI.modeOnlineCoop, tc.txt.coopUI.everyonePlayed)
+			contains(t, string(raw), "Solo Story", tc.txt.coopUI.solo)
+			multi := act(t, h, nav, coopView, coopModeAction, map[string]string{coopModeModelKey: coopModeMultiplayer})
+			if findComponentByKey(multi, "coop-game-"+appIDText(secondApp)) != nil {
+				t.Fatal("single-player game in multiplayer filter")
+			}
+			for _, version := range []int{12, 15} {
+				clientNav := dslNav(version, tc.locale)
+				row := findComponentByKey(coopView, "coop-game-"+appIDText(firstApp))
+				detail := pushedView(t, h, clientNav, actionResult(t, h, clientNav, coopView, row.Action.ID, nil))
+				if result := actionResult(t, h, clientNav, detail, "back", nil); !result.Pop {
+					t.Fatal("expected detail pop")
+				}
+				clientNav.State = coopView.State
+				back, err := steam.render(t.Context(), &ext.UIRequest{UIParams: clientNav})
+				requireStoreOK(t, err)
+				requireStoreOK(t, checkDSLVersion(*back, version))
+				var restored pageState
+				requireStoreOK(t, json.Unmarshal([]byte(back.State), &restored))
+				if detail.Title != "Coop Quest" || restored.FriendCoopID != friendPublic || !strings.Contains(back.Title, "Coop Buddy") || findComponentByKey(*back, row.Key) == nil {
+					t.Fatalf("v%d: Back lost the selected friend or shared game: %s", version, back.State)
+				}
+			}
 
 			// Click private friend -> graceful private library notice.
 			privView := act(t, h, nav, overview, friendCoopPrefix+friendPrivate, nil)
@@ -590,7 +816,7 @@ func TestEnrichedGameDetailAchievementsAndSingleGameNewsBilingual(t *testing.T) 
 				"Patch 2.1 Balance Update", "Hotfix 2.0.1",
 			)
 			// Hidden locked achievement must NEVER leak spoiler name/desc; excerpt must stay hidden when summary toggle is off.
-			assertHidden(t, string(raw), "SECRET_SPOILER_NAME", "SECRET_SPOILER_DESC", "New raid")
+			assertHidden(t, string(raw), "ACH_HIDDEN", "SECRET_SPOILER_NAME", "SECRET_SPOILER_DESC", "New raid")
 		})
 	}
 
@@ -769,7 +995,7 @@ func TestWishlistDealRadarPrioritizationAndFilterBarBilingual(t *testing.T) {
 
 		// Opening detail from a filtered list and clicking Back preserves active filter.
 		d := act(t, h, nav, hasTargetView, hasTargetRows[0].Action.ID, nil)
-		back := act(t, h, nav, d, "back", nil)
+		back := popTo(t, h, nav, d, hasTargetView)
 		if back.Sections[0].Items[0].Value != wishFilterHasTarget {
 			t.Fatalf("back from wishlist detail lost active wishlist filter: %+v", back.Sections[0].Items[0])
 		}
@@ -970,8 +1196,8 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			// 1. Library -> gameDetail -> open-store-page-<appid> -> Back to gameDetail -> Back to Library.
 			lib := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabLibrary})
 			libDetail := act(t, h, nav, lib, librarySection+"-game-"+id, nil)
-			if !hasActionButton(libDetail, openStorePagePrefix+id) {
-				t.Fatalf("library gameDetail missing %q button", openStorePagePrefix+id)
+			if !hasAction(libDetail, openStorePagePrefix+id) {
+				t.Fatalf("library gameDetail missing %q action", openStorePagePrefix+id)
 			}
 			libDetailRaw, _ := json.Marshal(libDetail)
 			contains(t, string(libDetailRaw), tc.txt.storeUI.openStorePageBtn)
@@ -984,11 +1210,11 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			assertNoPlayIconInView(t, "store-from-lib-"+tc.locale, &storePage)
 			contains(t, string(storeRaw), "Full in-plugin Store page opened from game detail.", "Nav Studio", tc.txt.storeUI.inLibraryBadge, "90%")
 
-			backToDetail := act(t, h, nav, storePage, "back", nil)
+			backToDetail := popTo(t, h, nav, storePage, libDetail)
 			backDetailRaw, _ := json.Marshal(backToDetail)
 			contains(t, string(backDetailRaw), tc.txt.achievements, tc.txt.backlog.annotation, tc.txt.storeUI.openStorePageBtn)
 
-			backToLib := act(t, h, nav, backToDetail, "back", nil)
+			backToLib := popTo(t, h, nav, backToDetail, lib)
 			if backToLib.Tabs == nil || backToLib.Tabs.Value != tabLibrary {
 				t.Fatalf("second back did not return to Library tab: %+v", backToLib.Tabs)
 			}
@@ -996,15 +1222,15 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			// 2. Recent game detail -> open-store-page-<appid> -> Back returns to Recent gameDetail.
 			recentDetail := act(t, h, nav, overview, recentSection+"-game-"+id, nil)
 			storeFromRecent := act(t, h, nav, recentDetail, openStorePagePrefix+id, nil)
-			backToRecentDetail := act(t, h, nav, storeFromRecent, "back", nil)
+			backToRecentDetail := popTo(t, h, nav, storeFromRecent, recentDetail)
 			recentBackRaw, _ := json.Marshal(backToRecentDetail)
 			contains(t, string(recentBackRaw), tc.txt.recentTime, tc.txt.storeUI.openStorePageBtn)
 
 			// 3. Wishlist detail -> one-tap open-store-page-<appid> button -> Back returns to wishlistDetail.
 			wlTab := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
 			wlDetail := act(t, h, nav, wlTab, "wish-game-"+id, nil)
-			if !hasActionButton(wlDetail, openStorePagePrefix+id) {
-				t.Fatalf("wishlistDetail missing %q button", openStorePagePrefix+id)
+			if !hasAction(wlDetail, openStorePagePrefix+id) {
+				t.Fatalf("wishlistDetail missing %q action", openStorePagePrefix+id)
 			}
 			wlDetailRaw, _ := json.Marshal(wlDetail)
 			if err := exttest.CheckView(wlDetailRaw, false); err != nil {
@@ -1012,7 +1238,7 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			}
 			contains(t, string(wlDetailRaw), tc.txt.storeUI.openStorePageBtn)
 			storeFromWish := act(t, h, nav, wlDetail, openStorePagePrefix+id, nil)
-			backToWishDetail := act(t, h, nav, storeFromWish, "back", nil)
+			backToWishDetail := popTo(t, h, nav, storeFromWish, wlDetail)
 			wishBackRaw, _ := json.Marshal(backToWishDetail)
 			contains(t, string(wishBackRaw), tc.txt.wishTarget.observedLow, tc.txt.wishTarget.sectionTitle, tc.txt.storeUI.openStorePageBtn)
 
@@ -1027,4 +1253,114 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			}
 		})
 	}
+}
+
+func TestTodayColumnsWorkbenchAdaptiveBilingual(t *testing.T) {
+	now := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
+	t.Run("rich_workbench_spark_gauge_guides", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		dir := t.TempDir()
+		// Seed 2+ price observations for firstApp so Today deals row emits a Sparkline.
+		priceStore := NewPriceHistoryStore(dir)
+		requireStoreOK(t, priceStore.Observe(fixtureID, "US", now.AddDate(0, 0, -10), map[uint32]PriceQuote{
+			firstApp: {Currency: "USD", Final: 699, DiscountPercent: 0},
+		}))
+		requireStoreOK(t, priceStore.Observe(fixtureID, "US", now.AddDate(0, 0, -2), map[uint32]PriceQuote{
+			firstApp: {Currency: "USD", Final: 399, DiscountPercent: 40},
+		}))
+		requireStoreOK(t, NewWishlistTargetStore(dir).Set(fixtureID, WishlistTarget{
+			AppID: firstApp, Currency: "USD", MaxUnits: 500, UpdatedAt: now,
+		}))
+		// Seed a saved local guide so Today renders the full-span Recent Guides section.
+		topicName := "Synthetic Adventure"
+		_, err := NewGameTopicStore(dir).Upsert(GameTopicUpdate{
+			AppID:    firstApp,
+			GameName: &topicName,
+			Sections: []TopicSection{{ID: "s1", Title: "Start", Kind: "overview", Markdown: "Opening guide."}},
+		}, now)
+		requireStoreOK(t, err)
+		// Seed multi-day playtime & recap history so Today renders real Recent Progress with Tile.gauge.
+		ptStore := NewPlaytimeSnapshotStore(dir)
+		requireStoreOK(t, ptStore.Record(fixtureID, PlaytimeSnapshot{
+			At: now.AddDate(0, 0, -5), OwnedGames: 3, TotalMinutes: 800, UnplayedGames: 1,
+		}))
+		requireStoreOK(t, ptStore.Record(fixtureID, PlaytimeSnapshot{
+			At: now.AddDate(0, 0, -1), OwnedGames: 3, TotalMinutes: 900, UnplayedGames: 1,
+		}))
+		_, err = ptStore.observeRecap(fixtureID, recapSnapshot{
+			At:       now.AddDate(0, 0, -5),
+			Minutes:  map[uint32]uint32{firstApp: 100, secondApp: 0, thirdApp: 700},
+			Statuses: map[uint32]BacklogStatus{firstApp: BacklogQueued, secondApp: BacklogUnplayed},
+		})
+		requireStoreOK(t, err)
+		requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying}))
+
+		h := startInboxTestHost(t, f, &app{}, func() time.Time { return now }, dir, "zh-Hans", `"country_code":"US"`)
+		for _, version := range []int{12, 15} {
+			for _, locale := range []string{"en-US", "zh-Hans"} {
+				nav := dslNav(version, locale)
+				v := viewAnswer(t, h, nav)
+				requireStoreOK(t, checkDSLVersion(v, version))
+				if v.Layout != wire.LayoutColumns {
+					t.Fatalf("v%d %s: expected layout=columns, got %q", version, locale, v.Layout)
+				}
+				focus := findSectionByKey(v, "today-focus")
+				if focus == nil || focus.Span != wire.SectionSpanFull || focus.Link == nil || focus.Link.Action.ID != "refresh" {
+					t.Fatalf("missing full-span focus card with refresh link: %+v", focus)
+				}
+				focusRow := findComponentByKey(v, "today-focus-game")
+				if focusRow == nil || len(focusRow.Actions) == 0 || focusRow.Actions[0].Action.ID != openTopicPrefix+appIDText(firstApp) {
+					t.Fatalf("missing focus game row with 1-click guide action: %+v", focusRow)
+				}
+				deals := findSectionByKey(v, "today-deals")
+				if deals == nil || len(deals.Items) == 0 || deals.Items[0].Spark == nil || len(deals.Items[0].Spark.Values) < 2 {
+					t.Fatalf("expected deals row with price Sparkline: %+v", deals)
+				}
+				guides := findSectionByKey(v, "today-guides")
+				if guides == nil || guides.Span != wire.SectionSpanFull || guides.Columns != 2 || len(guides.Items) != 1 {
+					t.Fatalf("expected full-span 2-col guides section: %+v", guides)
+				}
+				progress := findSectionByKey(v, "today-progress")
+				if progress == nil || len(progress.Items) == 0 || progress.Items[0].Type != wire.ComponentGrid {
+					t.Fatalf("expected real progress section: %+v", progress)
+				}
+				gauge := findTileByKey(v, "today-progress-grid", "today-progress-gauge")
+				if gauge == nil || gauge.Gauge == nil || gauge.Image != nil || gauge.Spark != nil {
+					t.Fatalf("expected Tile.gauge mutually exclusive with image/spark: %+v", gauge)
+				}
+				if findSectionByKey(v, "today-friends") != nil {
+					t.Fatal("friends radar disabled should not render today-friends card")
+				}
+				if hasActionButton(v, storageAction) {
+					t.Fatal("low-frequency storage button must not appear on Today")
+				}
+			}
+		}
+	})
+
+	t.Run("adaptive_hide_empty_deals_friends_progress", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		f.reply(playerPath, http.StatusOK, fmt.Sprintf(`{"response":{"players":[{"steamid":%q,"personaname":"Quiet Player","communityvisibilitystate":3,"personastate":1}]}}`, fixtureID))
+		f.reply(recentPath, http.StatusOK, `{"response":{"total_count":0}}`)
+		f.reply(wishlistPath, http.StatusOK, `{"response":{"items":[]}}`)
+		h := startTestHost(t, f, fixtureID, "US", t.TempDir())
+		nav := dslNav(15, "zh-Hans")
+		v := viewAnswer(t, h, nav)
+		requireStoreOK(t, checkDSLVersion(v, 15))
+		if findSectionByKey(v, "today-deals") != nil {
+			t.Fatal("empty wishlist should not occupy an empty deals card on Today")
+		}
+		if findSectionByKey(v, "today-friends") != nil {
+			t.Fatal("disabled friends radar should not render on Today")
+		}
+		if findSectionByKey(v, "today-progress") != nil {
+			t.Fatal("Today must not fabricate weekly progress without real multi-day history")
+		}
+		if findSectionByKey(v, "today-guides") != nil {
+			t.Fatal("Today should omit recent guides band when no guides are saved")
+		}
+		if findComponentByKey(v, "today-focus-tonight") == nil {
+			t.Fatal("with no recent games and non-empty library, Today focus should highlight Tonight's Pick")
+		}
+	})
 }

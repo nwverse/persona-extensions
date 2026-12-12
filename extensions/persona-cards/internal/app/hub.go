@@ -15,8 +15,18 @@ const (
 	maxChatDays          = 60
 	pageConversations    = 50
 	pageMessages         = 200
-	pageKB               = 100
+	pageKB               = 200 // kb.list accepts up to 200 (KBListParams.limit)
 	maxPeopleForScrubber = 400
+	// maxOtherChatNamesForScrubber bounds how many non-dm/group chat names scrubberFor registers as group names.
+	// The pre-paging scrubber registered at most maxPeopleForScrubber chat entries total; the longer walk can
+	// inspect far more rejected entries, so only the top-ranked ones are retained.
+	maxOtherChatNamesForScrubber = maxPeopleForScrubber
+	// maxChatEntriesScanned bounds the "chats" entries a scan walks past when the ranked head is crowded with
+	// entries that are neither dm nor group (for example issue/PR tracker chats). kb.list has no chat-kind/source
+	// filter or recency order (wire.KBListParams: kind, tag, limit, offset, since only), so stopping at MaxChats
+	// entries would read only those crowding entries. Twenty-five full pages of 200 is generous for a
+	// tracker-heavy list while still capping one scan at a bounded number of hub calls.
+	maxChatEntriesScanned = 5000
 )
 
 func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }

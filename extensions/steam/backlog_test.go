@@ -243,12 +243,12 @@ func TestTonightPicksUseMoodTimeAndFilters(t *testing.T) {
 	h := startTestHost(t, f, fixtureID, "", dir)
 	for _, tc := range []struct{ args, first, reason string }{
 		{`{"available_minutes":30,"mood":"quick_session","limit":1}`, "Arcade", english.backlog.pickTime},
-		{`{"available_minutes":120,"mood":"quick_session","limit":1}`, "Campaign", english.backlog.pickTime},
-		{`{"mood":"continue_playing","limit":1}`, "Campaign", english.backlog.pickPlaying},
+		{`{"available_minutes":120,"mood":"quick_session","limit":1}`, "Campaign", joinText(english.backlog.pickTime, english.backlog.pickTags)},
+		{`{"mood":"continue_playing","limit":1}`, "Campaign", joinText(english.backlog.pickPlaying, english.backlog.pickTags)},
 		{`{"mood":"clear_backlog","limit":1}`, "Queued", english.backlog.pickQueued},
-		{`{"mood":"hidden_gem","limit":1}`, "Hidden Café", english.backlog.pickTried},
-		{`{"mood":"any","tag":" solo ","query":"cAFÉ","limit":1}`, "Hidden Café", english.backlog.pickTried},
-		{`{"include_completed":true,"query":"Completed","limit":1}`, "Completed", english.backlog.pickCompleted},
+		{`{"mood":"hidden_gem","limit":1}`, "Hidden Café", joinText(english.backlog.pickTried, english.backlog.pickTags)},
+		{`{"mood":"any","tag":" solo ","query":"cAFÉ","limit":1}`, "Hidden Café", joinText(english.backlog.pickTried, english.backlog.pickTags)},
+		{`{"include_completed":true,"query":"Completed","limit":1}`, "Completed", joinText(english.backlog.pickCompleted, english.backlog.pickTags)},
 	} {
 		raw := toolAnswer(t, h, "steam_tonight_pick", tc.args)
 		var reply struct {
@@ -273,6 +273,50 @@ func TestTonightPicksUseMoodTimeAndFilters(t *testing.T) {
 	}
 	assertHidden(t, raw, "Completed", "Dropped")
 	contains(t, toolAnswer(t, h, "steam_tonight_pick", `{"include_completed":true,"query":"Dropped"}`), `"picks":[]`)
+}
+
+func TestTonightPersonalSignals(t *testing.T) {
+	fake := newFakeSteam(t, time.Second)
+	games := []game{{AppID: 501, Name: "A low"}, {AppID: 502, Name: "B neutral"}, {AppID: 503, Name: "C one match"},
+		{AppID: 504, Name: "D two matches"}, {AppID: 505, Name: "E favorite"}, {AppID: 506, Name: "Recent", PlaytimeForever: 60}}
+	seedBacklogGames(t, fake, games, []game{{AppID: 506, Playtime2Weeks: 60}}, len(games))
+	dir := t.TempDir()
+	store := NewBacklogStore(dir)
+	for appID, entry := range map[uint32]BacklogEntry{
+		501: {Rating: 1, Tags: []string{"avoid"}}, 502: {Rating: 3, Tags: []string{"avoid"}},
+		503: {Tags: []string{"solo", "SOLO"}}, 504: {Tags: []string{" Solo ", "deck"}},
+		505: {Rating: 5, Tags: []string{"Solo", "solo"}}, 506: {Status: BacklogCompleted, Tags: []string{"Deck"}},
+	} {
+		requireStoreOK(t, store.Set(fixtureID, appID, entry))
+	}
+	application := &app{}
+	host := startCacheHost(t, application, fake.http, fake.key, dir, fmt.Sprintf(`{"steam_id":%q}`, fixtureID), time.Now)
+	result := readDiscoveryResult[struct{ Picks []tonightPick }](t, host, tonightPickTool, `{}`)
+	for index, id := range []uint32{505, 504, 503, 502, 501} {
+		pick := result.Picks[index]
+		if pick.AppID != id || strings.Contains(pick.Reason, english.backlog.pickTags) != (id == 503 || id == 504) ||
+			strings.Contains(pick.Reason, "5★") != (id == 505) {
+			t.Fatalf("unexpected preference rank or explanation: %+v", result.Picks)
+		}
+	}
+	for _, version := range []int{12, 15} {
+		nav := dslNav(version, "zh-Hans")
+		today := viewAnswer(t, host, nav)
+		view := detailActionView(t, application, nav, today, tonightAction, nil)
+		requireStoreOK(t, checkDSLVersion(view, version))
+		rows := componentRows(view.Sections[1])
+		contains(t, rows[0].Subtitle, "5★")
+		contains(t, rows[1].Subtitle, chinese.backlog.pickTags)
+		contains(t, findComponentByKey(today, "today-tonight-505").Subtitle, "5★")
+		if version == 15 {
+			model, err := json.Marshal(view.Model)
+			requireStoreOK(t, err)
+			if view.Model == nil || len(model) > 1024 || countWireSectionItems(view.Sections) > v15LocalMultiTabItemBudget {
+				t.Fatalf("local recommendation budget exceeded: %s", model)
+			}
+			assertHidden(t, string(model), "solo", "deck", "rating")
+		}
+	}
 }
 
 func TestBacklogRejectsInvalidArgumentsBeforeRequestsOrWrites(t *testing.T) {
@@ -348,14 +392,19 @@ func TestBacklogViewStatusActions(t *testing.T) {
 		`{"label":"待玩","value":"1"}`, `"badge":{"text":"待玩"}`)
 
 	detail := act(t, h, nav, libView, "library-game-"+appIDText(firstApp), nil)
+	assertNoFields(t, detail)
 	raw, err = json.Marshal(detail)
 	requireStoreOK(t, err)
-	contains(t, string(raw), "本机游戏标注", "合成备注", "单人", `"id":"backlog-save","submit":true`,
-		`"id":"backlog-clear","confirm":`)
-	detail = act(t, h, nav, detail, "backlog-save", map[string]string{"backlog_status": "completed"})
+	contains(t, string(raw), "本机游戏标注", "合成备注", "单人", backlogEditToggleAction)
+	editing := act(t, h, nav, detail, backlogEditToggleAction, nil)
+	editRaw, err := json.Marshal(editing)
+	requireStoreOK(t, err)
+	contains(t, string(editRaw), `"id":"backlog-save","submit":true`, `"id":"backlog-clear","confirm":`)
+	detail = act(t, h, nav, editing, "backlog-save", map[string]string{"backlog_status": "completed"})
+	assertNoFields(t, detail)
 	raw, err = json.Marshal(detail)
 	requireStoreOK(t, err)
-	contains(t, string(raw), `"value":"completed"`)
+	contains(t, string(raw), "已通关")
 	if got, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || !ok ||
 		got.Status != BacklogCompleted || got.Note != "合成备注" || !reflect.DeepEqual(got.Tags, []string{"单人"}) {
 		t.Fatalf("UI status changed or lost the wrong fields: %+v, %t, %v", got, ok, err)
@@ -385,7 +434,9 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 
 	overview := viewAnswer(t, h, nav)
 	detail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
-	raw, err := json.Marshal(detail)
+	assertNoFields(t, detail)
+	editing := act(t, h, nav, detail, backlogEditToggleAction, nil)
+	raw, err := json.Marshal(editing)
 	requireStoreOK(t, err)
 	contains(t, string(raw),
 		`"name":"backlog_status"`, `"kind":"choice"`,
@@ -396,7 +447,7 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 
 	// Save status + multiline note + mixed separator tags with duplicates.
 	saveReq := nav
-	saveReq.Action, saveReq.State = "backlog-save", detail.State
+	saveReq.Action, saveReq.State = "backlog-save", editing.State
 	saveReq.Values = map[string]string{
 		backlogStatusField: string(BacklogPlaying),
 		backlogNoteField:   "  第一行进度\r\n第二行攻略  ",
@@ -413,8 +464,12 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 		t.Fatalf("saved backlog entry mismatch: %+v, ok=%t, err=%v", got, ok, err)
 	}
 	detail = *saveRes.View
+	assertNoFields(t, detail)
 	raw, _ = json.Marshal(detail)
-	contains(t, string(raw), `"value":"RPG, 联机, 短局, 单人"`, "第一行进度\\n第二行攻略", `"id":"backlog-clear"`)
+	contains(t, string(raw), "RPG, 联机, 短局, 单人", "第一行进度\\n第二行攻略")
+	editing = act(t, h, nav, detail, backlogEditToggleAction, nil)
+	editRaw, _ := json.Marshal(editing)
+	contains(t, string(editRaw), `"value":"RPG, 联机, 短局, 单人"`, "第一行进度\\n第二行攻略", `"id":"backlog-clear"`)
 
 	// Reject note > 240 chars, > 8 tags, and tag > 32 chars.
 	for _, values := range []map[string]string{
@@ -442,7 +497,7 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 	}
 
 	// Verify overview library row badge updated to 暂停.
-	overview = act(t, h, nav, detail, "back", nil)
+	overview = popTo(t, h, nav, detail, overview)
 	raw, _ = json.Marshal(overview)
 	contains(t, string(raw), `"badge":{"text":"暂停","tone":"caution"}`)
 }
@@ -503,19 +558,24 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
 
-			// 1. Played game with official Steam RtimeLastPlayed: verify rating-only save & distinct timestamps.
+			// 1. Played game with official Steam RtimeLastPlayed: verify collapsed default, rating-only save & distinct timestamps.
 			detail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
+			assertNoFields(t, detail)
 			raw, _ := json.Marshal(detail)
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("detail view failed exttest.CheckView: %v", err)
 			}
 			contains(t, string(raw),
-				`"label":"`+tc.wantLastPlayed+`"`, `"value":"2025-01-02"`, `"detail":"`+tc.wantSteamDetail+`"`,
+				`"label":"`+tc.wantLastPlayed+`"`, `"value":"2025-01-02"`, tc.wantSteamDetail,
+			)
+			editing := act(t, h, nav, detail, backlogEditToggleAction, nil)
+			editRaw, _ := json.Marshal(editing)
+			contains(t, string(editRaw),
 				`"name":"backlog_rating"`, `"label":"`+tc.wantRatingLabel+`"`, `"title":"`+tc.wantUnrated+`"`, `"title":"5 ★"`, `"title":"1 ★"`,
 			)
 
 			// Rating-only save (status left unset "").
-			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+			detail = act(t, h, nav, editing, "backlog-save", map[string]string{
 				backlogStatusField: "",
 				backlogRatingField: "5",
 				backlogNoteField:   "",
@@ -525,20 +585,25 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			if err != nil || !ok || got.Status != "" || got.Rating != 5 || !got.UpdatedAt.Equal(fixedNow) {
 				t.Fatalf("rating-only save mismatch: %+v, ok=%t, err=%v", got, ok, err)
 			}
+			assertNoFields(t, detail)
 			raw, _ = json.Marshal(detail)
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("detail view after rating-only save failed exttest.CheckView: %v", err)
 			}
-			// Official Steam date (2025-01-02) stays in section 0, local annotation date (2026-11-29) stays in the backlog section.
+			// Official Steam date (2025-01-02) stays in section 0, local annotation date (2026-11-29) stays in game-backlog.
 			sec0, _ := json.Marshal(detail.Sections[0])
-			backlogSec, _ := json.Marshal(detail.Sections[len(detail.Sections)-1])
+			backlogSecObj := findSectionByKey(detail, "game-backlog")
+			if backlogSecObj == nil {
+				t.Fatal("missing game-backlog section")
+			}
+			backlogSec, _ := json.Marshal(backlogSecObj)
 			contains(t, string(sec0), "2025-01-02")
 			assertHidden(t, string(sec0), "2026-11-29")
-			contains(t, string(backlogSec), tc.wantUpdated, `"value":"5"`)
+			contains(t, string(backlogSec), tc.wantUpdated, "★ 5")
 			assertHidden(t, string(backlogSec), "2025-01-02")
 
 			// Verify library row shows positive ★ 5 badge for rating-only entry.
-			back := act(t, h, nav, detail, "back", nil)
+			back := popTo(t, h, nav, detail, overview)
 			libTab := act(t, h, nav, back, tabAction, map[string]string{tabField: tabLibrary})
 			libRaw, _ := json.Marshal(libTab.Sections[0])
 			contains(t, string(libRaw), `"badge":{"text":"★ 5","tone":"positive"}`)
@@ -603,7 +668,11 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			// 2. Played game with RtimeLastPlayed == 0 + legacy annotation (no UpdatedAt).
 			detail2 := act(t, h, nav, overview, "library-game-"+appIDText(secondApp), nil)
 			sec0Unknown, _ := json.Marshal(detail2.Sections[0])
-			backlogLegacy, _ := json.Marshal(detail2.Sections[len(detail2.Sections)-1])
+			backlogLegacyObj := findSectionByKey(detail2, "game-backlog")
+			if backlogLegacyObj == nil {
+				t.Fatal("missing game-backlog section on legacy entry")
+			}
+			backlogLegacy, _ := json.Marshal(backlogLegacyObj)
 			contains(t, string(sec0Unknown), `"label":"`+tc.wantLastPlayed+`"`, `"value":"`+tc.wantUnknown+`"`)
 			contains(t, string(backlogLegacy), tc.wantUpdatedLegacy)
 

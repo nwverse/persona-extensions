@@ -1,12 +1,16 @@
 # Steam
 
-Steam 0.3.16 provides immediate zero-account public Steam Store search, featured specials and top sellers, and Store game details with local price targets right on **Personal › Steam** before you configure an account—paired with a compact Connect card and an on-demand bilingual setup guide sub-view. Configuring a SteamID64 unlocks public wishlist browsing with game artwork and per-game target prices. A personal Web API key adds the player header and avatar, recently played gallery, searchable and filterable library with last-played sorting and star ratings, achievements, local game annotations, and a playtime recap. The Overview card opens the same page. The package ships `assets/icon.png` for Settings and Market surfaces and a thin-line monochrome outline template navigation icon at `assets/nav-icon.png` (keeping `play` as fallback for older Hubs). Friends Radar, wishlist alerts and gaming profile memory are optional.
+Steam 0.3.42 lets you browse the public Store, watch prices locally and plan a sale budget in **Personal › Steam**, even before connecting an account. A SteamID64 adds your public Steam wishlist. A personal Web API key adds your profile, recently played games, searchable library, local game annotations, achievements and playtime recap. Friends Radar, Inbox alerts and gaming profile memory are optional.
 
-Steam displays saved snapshots immediately and refreshes expired entries in the background. Updates redraw the Steam page and Overview card automatically. Steam looks up missing artwork for visible library, recently played, and wishlist games. Cover paths and image bytes survive restarts, including hashed paths for modern titles. The disk budget for images and data defaults to 256 MiB and can be set to 32–2,048 MiB under **Advanced**. The image cache can hold up to 8,192 files. Open **Storage & cache** from the Steam overview, public mode, or Store connect card to inspect protected essential data alongside rebuildable caches, clear only rebuildable caches without touching ratings, notes, price targets, or history, or jump straight to **Settings › Extensions › Steam** to adjust the cache limit. [Refresh and storage behavior](../../docs/extensions/steam.md#refresh-and-storage) · [Issue #1484](https://github.com/nwverse/persona-extensions/issues/1484)
+Steam displays saved snapshots immediately and refreshes expired entries in the background. Updates redraw the Steam page and Overview card automatically. Steam looks up missing artwork for visible library, recently played, and wishlist games. Cover paths and image bytes survive restarts, including hashed paths for modern titles. The disk budget for images and data defaults to 256 MiB and can be set to 32–2,048 MiB under **Advanced**. The image cache can hold up to 8,192 files. Open **Storage & cache** under **Library › Steam settings** in any account mode to inspect protected essential data alongside rebuildable caches, clear only rebuildable caches without touching ratings, notes, price targets, or history, or jump straight to **Settings › Extensions › Steam** to adjust the cache limit. [Refresh and storage behavior](../../docs/extensions/steam.md#refresh-and-storage) · [Issue #1484](https://github.com/nwverse/persona-extensions/issues/1484)
+
+The four tabs are **Today**, **Library**, **Wishlist**, and **Discover**. Today and Library both open **My guides**, Mahjong Soul and, when personal game data is available, **Insights & recap**. Without an account, Steam opens Discover first; local guides and Mahjong Soul are still available.
+
+**My guides** puts pinned guides first, then recently read guides. Open a saved guide from there, **Today**, or a game page to resume the last chapter. If that chapter is gone, the guide opens at the beginning. Reading and pinning do not change the revision date. When a cached official update is newer than the guide, the guide shows the headline and date. Opening a guide never waits for Steam news or starts an AI conversation.
 
 ## Setup
 
-Steam 0.3.16 uses zero-session read-only access (introduced in 0.3.8 after retiring server-side QR sign-in, which could trigger Steam's unusual sign-in alerts on remote hosts or proxies). When no account is configured, **Personal › Steam** leads with a compact Connect card (with a one-tap **Open Settings** action and an on-demand **Setup steps** sub-view) above live public Steam Store search and highlights, while keeping targeted bilingual recovery cards with one-tap **Open Settings** jumps for account issues. The extension makes read-only requests, creates no Steam login sessions, and reports its active read-only mode (unconfigured Store research, public no-key read-only, or personal Web API key read-only) in connector status. Existing profile settings and Web API keys continue to work, and the retired sign-in setting is ignored. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467) · [Issue #1480](https://github.com/nwverse/persona-extensions/issues/1480)
+Steam uses read-only requests and creates no Steam login sessions. Open **Setup steps** or **Open Settings** on the Connect card to choose an access tier. Connector status shows the active mode. Existing profile settings and Web API keys continue to work; the retired server-side QR sign-in setting is ignored. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467) · [Issue #1480](https://github.com/nwverse/persona-extensions/issues/1480)
 
 - **Public Store browse, search, and public news** work with zero account and zero API key. Search Store games, browse Featured Specials and Top Sellers, inspect game details, and save local price targets directly on **Personal › Steam**. Pass an AppID to `steam_game_news` for one game's updates.
 - **Public access** uses a 17-digit SteamID64 or a `steamcommunity.com/profiles/<SteamID64>` URL in **Settings › Extensions › Steam**. Leave the key blank and set **My profile** and **Game details** to **Public** (and uncheck **Always keep my total playtime private even if users can see my game details**) so Steam can share the wishlist and playtime. You can browse prices, save local targets, and opt in to Inbox alerts, while a compact top banner explains how to unlock the full library later. [Your Steam profile](https://steamcommunity.com/my/) · [Steam privacy settings](https://steamcommunity.com/my/edit/settings)
@@ -14,7 +18,7 @@ Steam 0.3.16 uses zero-session read-only access (introduced in 0.3.8 after retir
 
 ## Settings layout
 
-Steam 0.3.16 requires Persona Hub build `202611250000` or later. The Market retains a signed compatibility release for eligible older Hubs. [Compatible releases](../../docs/releases.md#compatible-releases)
+Steam 0.3.42 requires Persona Hub build `202612041932` or later. The Market retains a signed compatibility release for eligible older Hubs. [Compatible releases](../../docs/releases.md#compatible-releases)
 
 Open **Settings › Extensions › Steam** for four groups of controls.
 
@@ -25,14 +29,27 @@ Open **Settings › Extensions › Steam** for four groups of controls.
 
 Leave **Store country or region override** blank or select **Automatic** to use the public profile location when a key is configured and Steam shares it. Prices and searches default to `US` when that location is unavailable or the key is blank. Choose a region to compare prices or research games there. [Store country resolution](../../docs/extensions/steam.md#store-country-or-region)
 
+## Local price watches and sale budgets
+
+Open a Store game outside your wishlist and library. Choose **Watch price locally** to track price changes without a threshold, or edit the target and choose **Save and watch locally**. **Wishlist** lists local watches separately from the Steam wishlist. Open a row for details or use its menu to edit the target or stop watching. Clearing a threshold keeps the watch; stopping a watch keeps any saved threshold. Nothing changes on Steam.
+
+Watches use the existing target file and its 200-entry limit per account. Watches made before setup stay separate. Prices normally refresh every 30 minutes in batches of up to 50 games. After setup, optional Inbox scans also check local watches. A confirmed wishlist or library match removes the duplicate watch. A currency change requires a new target confirmation. Matching an observed low is not a new record, and an individual target alert takes priority over a sale roundup.
+
+Open **Sale budget** to enter an amount in the displayed Store currency. The planner combines the two lists by AppID and reports excluded free games, missing or stale prices, and other currencies. It considers met targets first, then larger discounts, new or matched local lows, and finally wishlist order (local watches follow in AppID order). It skips a game if it would exceed the remaining budget. Savings use known original prices only. This local calculation neither calls AI nor buys games.
+
 ## Achievements and game updates
 
+**Achievements** reports the number of successfully scanned games against the owned library when available. Completion rates describe this sample, not every owned game.
+
+- In game details, pin up to five locked achievements per game. **Insights & recap** checks games with pinned targets first within its 12-game scan, even below 75% completion. Pins are local to your Steam account. Steam-confirmed unlocks remove them; clearing a backlog annotation does not.
 - Ask `steam_achievement_hunter` for one game's AppID to find the most commonly unlocked achievements you still need and see your recent unlocks. If Steam supplies only counts or the public unlock rates, the tool shows the progress Steam shares and global rankings. Locked hidden achievements display their hidden status with their names and descriptions withheld.
 - Open **Personal › Steam › Recent official updates** to browse the latest headlines for your played games. Ask `steam_game_news` for a specific AppID or omit it to check up to four games by default. The tool uses recent playtime first and falls back to lifetime playtime if the recent list is empty or unavailable. [Tool arguments and limits](../../docs/extensions/steam.md#assistant-tools)
 
 ## Backlog and tonight's picks
 
-In **Personal › Steam**, sort **Game library** by **Playtime**, **Last played**, or **Name**, and filter by play status (**All**, **Played**, or **Unplayed 0m**) alongside search. Library rows show the official Steam last-played date when recorded and a compact personal star rating (`★ 1`–`★ 5`) harmonized with any local status badge. Open a game from the library or recently played list to view official Steam **Last played** separately from local **Annotation updated**, and edit its optional local status, personal rating (Unrated or 1–5 ★), personal note (up to 240 characters), and custom tags (comma- or space-separated, up to eight tags). The **Backlog & local progress** section shows library counts. Use **Clear annotation** in game details to remove all local fields, including status, rating, note, and tags.
+Use **Next session** in the annotation editor to remember where to resume. The note appears in game details and on the current or most recent game in **Today**. **Tonight's Pick** ranks games locally: 4–5 stars raise a game's score, 1–2 stars lower it, and shared custom tags with other recent or highly rated games add a small bonus. The time and mood controls switch between precomputed picks on UI v15; older clients use the same ranking on the extension.
+
+In **Personal › Steam**, sort **Game library** by **Playtime**, **Last played**, or **Name**, and filter by play status (**All**, **Played**, or **Unplayed 0m**) alongside search. Library rows show the official Steam last-played date when recorded and a compact personal star rating (`★ 1`–`★ 5`) harmonized with any local status badge. Open a game from the library or recently played list to view official Steam **Last played** separately from local **Annotation updated**, and edit its optional local status, personal rating (Unrated or 1–5 ★), personal note (up to 240 characters), and custom tags (comma- or space-separated, up to eight tags). The **Backlog & local progress** section shows library counts. Use **Clear annotation** in game details to remove status, rating, note, and tags without changing pinned achievements.
 
 - `steam_library` lists or searches owned games. Sort by `playtime` (default), `last_played`, or `name` and use `play_status` to choose `all` (default), `played`, or `unplayed`. Steam supplies the optional `last_played_at` in UTC. Use lifetime minutes to identify zero-minute titles.
 - `steam_backlog_summary` counts games by lifetime minutes, recent activity and local status. Pass `bucket`, `status`, or a page size to list games. Counts can overlap.
@@ -43,7 +60,9 @@ The library, backlog title lists and picks include local ratings and Steam last-
 
 ## Playtime recap
 
-Open **Personal › Steam › Playtime recap** or call `steam_playtime_recap`. Choose `month` (default), `quarter`, `year`, or `all` observed history, and set `top_n` from 1 to 20 (default 5). The recap shows the actual interval between library observations, added playtime by game, new library entries, and changes in local backlog progress. The first visit shows current library totals, the last two weeks, and the distribution of local statuses. Open the recap on another UTC day to accumulate changes automatically. The recap page loads on demand. [Recap periods and calculations](../../docs/extensions/steam.md#playtime-recap)
+Open **Personal › Steam › Library › Insights & recap** or call `steam_playtime_recap`. Choose `month` (default), `quarter`, `year`, or `all` observed history, and set `top_n` from 1 to 20 (default 5). A comparison needs two complete local observations at least 24 hours apart within the selected period. The recap shows the actual UTC dates and the games present in both snapshots. New entries do not contribute their lifetime minutes to playtime gains, and removed games do not count as backlog progress. Without a comparable baseline, current totals and recent playtime are still available. [Recap periods and calculations](../../docs/extensions/steam.md#playtime-recap)
+
+**Value** estimates library value from cached paid prices in the current Store currency, not purchase history. It counts unpriced games, free games and excluded foreign prices separately. The hourly ranking divides the same eligible prices by lifetime hours played, with a one-hour minimum.
 
 ## Gaming profile memory
 
@@ -55,7 +74,15 @@ Use `steam_store_tags` to find localized Store tags, `steam_store_search` to fil
 
 The **Steam game discovery** skill is an optional contribution. Enable it under **Settings › Extensions › Steam › Contributions**. Turning off **Steam game research tools and skill** hides the three tools and withdraws the skill from the assistant's next refresh.
 
+The optional AI action in **Tonight's Pick** asks AI to choose only from games you own. This uses library tools, not Store research. **Today** and **Discover** instead ask AI to find new games and exclude owned titles. If Steam cannot confirm ownership, check the shortlist against your library.
+
+Store discovery and guide creation use separate opt-in skills. If a required contribution is off or the extension cannot publish its skill, the entry opens Steam settings instead. An enabled entry opens an editable draft in a new Persona conversation without sending it. The extension can confirm local setup, but the Hub decides which tools and skills reach that conversation.
+
 ## Friends Radar
+
+From **Today**, tap one friend or choose one to four friends to compare libraries. The result is the intersection of your games and every readable selected library. The page names skipped friends and explains why they were skipped. If none can be read, it does not present your own library as shared.
+
+The mode filters use public Steam Store categories for the current page, with a 24-hour cache and bounded detail lookups. **All** includes single-player and unclassified games; **Co-op**, **Multiplayer** and **PvP** require matching categories. Missing Store data does not hide the ownership match. The UI supports four friends; the existing `steam_coop_overlap` tool still accepts up to five.
 
 **Friends Radar** is off by default. Enable it in **Settings › Extensions › Steam** to show **Friends in game** on the Steam page and expose `steam_friends_radar` and `steam_coop_overlap`. While it is off, the extension sends zero friend requests and adds zero friend tool definitions to assistant context.
 

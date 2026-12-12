@@ -1477,6 +1477,7 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			claimsDec, _ := SettleWithClaimsSource(s, e, t, effectiveToday, mode, claimsSrcOn)
 			if claimsDec.Status != d.Status {
 				run.Counts["claims_read_settle_diff"]++
+				recordClaimsShadowDiff(run, id, mode, d, claimsDec)
 			}
 		}
 		if mode == ApplicabilityMergeShadow && shadowCol != nil {

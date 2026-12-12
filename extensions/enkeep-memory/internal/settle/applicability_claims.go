@@ -64,10 +64,47 @@ type ClaimGroupReading struct {
 	App   Applicability
 }
 
+// NoGroupReason values explain why a claims reading produced no stored or
+// member applicability groups before synthesis or blocking.
+const (
+	NoGroupNone         = ""
+	NoGroupUnstated     = "no_group_unstated"      // live leaves/containers carry no structured applicability -> synthesize 1 unstated group
+	NoGroupUserRejected = "no_group_user_rejected" // any member marked wrong or deleted by user -> block (HideUserRejected / NoSend)
+	NoGroupExpired      = "no_group_expired"       // no user rejection, all dead members expired by valid-time -> HideExpired
+)
+
+// DeadCause values classify why a dead ClaimsMember is not live.
+const (
+	DeadCauseUserRejected = "user_rejected"
+	DeadCauseExpired      = "expired"
+)
+
+// DeadCauseOfEntry classifies a non-live entry into a DeadCause constant, or ""
+// when e is nil, live, or non-live for another reason (such as an unresolved merge).
+func DeadCauseOfEntry(e *entry.Entry) string {
+	if e == nil || e.Live() {
+		return ""
+	}
+	if e.Deleted {
+		return DeadCauseUserRejected
+	}
+	if n := len(e.Verdicts); n > 0 && strings.EqualFold(strings.TrimSpace(e.Verdicts[n-1].Mark), "wrong") {
+		return DeadCauseUserRejected
+	}
+	if strings.TrimSpace(e.ValidTo) != "" || (e.Status == entry.Retired && strings.TrimSpace(e.MergedInto) == "") {
+		return DeadCauseExpired
+	}
+	return ""
+}
+
 // ClaimsReading is an entry's groups, read.
 type ClaimsReading struct {
 	ID     string
 	Groups []ClaimGroupReading
+	// NoGroupReason classifies why no stored/member group was produced before
+	// synthesis or blocking (NoGroupNone, NoGroupUnstated, NoGroupUserRejected,
+	// or NoGroupExpired).
+	NoGroupReason string
 	// Fallback is set when the stored groups could not be trusted and the
 	// entry was read through the legacy freeze (an entry.ClaimsUnreadable* value).
 	Fallback string
@@ -81,6 +118,9 @@ type ClaimsReading struct {
 
 // ClaimsMember is one member of a class or abstract entry.
 type ClaimsMember struct {
+	// ID optionally identifies this member or container node for path-scoped
+	// cycle detection during member traversal.
+	ID string
 	// Entry and Born are the member's own entry and birth channel. With Entry
 	// set the member is read like ReadEntryClaims: its store when that can be
 	// trusted for its evidence, else the legacy freeze of its fields; whether
@@ -88,12 +128,16 @@ type ClaimsMember struct {
 	// parent's context. Without Entry the store is read only when its version
 	// is known and no sighting was refused, with the PersonFact of the
 	// top-level context given to ReadClaimsMembers (at every depth, never that
-	// of the member it sits under); otherwise the member adds no group.
+	// of the member it sits under); otherwise the member counts as a live
+	// unstructured leaf and adds no stored group.
 	Entry  *entry.Entry
 	Born   string
 	Claims *entry.Claims
-	// Dead marks a deleted, merged or wrong-marked member; it is skipped.
+	// Dead marks a deleted, merged, wrong-marked, or expired member; it is skipped.
 	Dead bool
+	// DeadCause classifies why Dead is true: DeadCauseUserRejected ("user_rejected"),
+	// DeadCauseExpired ("expired"), or "" when unknown/other.
+	DeadCause string
 	// Corrections are the member's own events in log order. Only user-grade
 	// events act, only on the member's own groups, and only through the
 	// exclusions still in force after the member's own log is replayed (a
@@ -104,8 +148,8 @@ type ClaimsMember struct {
 	Members     []ClaimsMember
 }
 
-// claimsMemberDepth is how deep members are read (entryHasExplicitGlobalDepth).
-const claimsMemberDepth = 2
+// claimsMemberMaxDepth is the maximum nesting depth read for member trees.
+const claimsMemberMaxDepth = 6
 
 func claimHasGlobal(k entry.ClaimKey) bool {
 	for _, s := range k.Sc {
@@ -365,7 +409,45 @@ func ReadEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsCon
 	return readEntryClaims(e, c, born, ctx, ClaimsSupersession)
 }
 
+func syntheticUnstatedGroup(ctx ClaimsContext) ClaimGroupReading {
+	ensureClaimsContextSets(&ctx)
+	g := entry.ClaimGroup{
+		ID: entry.ClaimGroupID(entry.ClaimKey{}),
+	}
+	in := ClaimGroupInput(g, ctx)
+	return ClaimGroupReading{
+		Group: g,
+		Input: in,
+		App:   ComputeApplicability(in),
+	}
+}
+
 func readEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsContext, supersede bool) ClaimsReading {
+	r := readEntryClaimsRaw(e, c, born, ctx, supersede)
+	if len(r.Groups) > 0 {
+		return r
+	}
+	if e != nil && !e.Live() {
+		switch DeadCauseOfEntry(e) {
+		case DeadCauseUserRejected:
+			r.NoGroupReason = NoGroupUserRejected
+		case DeadCauseExpired:
+			r.NoGroupReason = NoGroupExpired
+		}
+		return r
+	}
+	if e != nil {
+		if ctx.ID == "" {
+			ctx.ID = e.ID
+		}
+		ctx.PersonFact = entryPersonFact(e)
+		r.Groups = []ClaimGroupReading{syntheticUnstatedGroup(ctx)}
+		r.NoGroupReason = NoGroupUnstated
+	}
+	return r
+}
+
+func readEntryClaimsRaw(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsContext, supersede bool) ClaimsReading {
 	var ev []entry.Evidence
 	if e != nil {
 		ev = e.Evidence
@@ -398,25 +480,81 @@ func readEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsCon
 // refused (a key value out of the domain): it is read from its own fields.
 const ClaimsFallbackEntryFields = "legacy_freeze_refused"
 
-// ReadClaimsMembers reads a class or abstract entry from its live members
-// : the entry-level fields are not used; the entry's own
-// corrections act on every member group; a member's own user-grade
-// exclusions act on that member's groups only. Members are read two levels deep.
+type memberCollectStats struct {
+	anyUserRejected bool
+	anyExpired      bool
+	anyDeadOther    bool
+	anyLiveUnstated bool
+}
+
+// ReadClaimsMembers reads a class or abstract entry from its live members:
+// the entry-level fields are not used; the entry's own corrections act on
+// every member group; a member's own user-grade exclusions act on that
+// member's groups only. Members are expanded up to claimsMemberMaxDepth levels
+// with path-scoped cycle detection.
+//
+// When no live structured group is produced, mixed non-live reasons resolve in
+// strict deterministic precedence:
+//  1. any live structured group -> NoGroupNone;
+//  2. any dead member marked wrong or deleted by user -> empty + NoGroupUserRejected;
+//  3. all dead members expired by valid-time -> empty + NoGroupExpired;
+//  4. any live leaf or container without structured claims -> synthesize 1
+//     TriUnstated group + NoGroupUnstated (never reading container Scopes).
 func ReadClaimsMembers(members []ClaimsMember, ctx ClaimsContext) ClaimsReading {
 	ensureClaimsContextSets(&ctx)
 	r := ClaimsReading{ID: ctx.ID, supersede: ClaimsSupersession}
-	collectMembers(&r, members, ctx, nil, 1)
+	var stats memberCollectStats
+	visited := map[string]bool{}
+	collectMembers(&r, members, ctx, nil, 1, visited, &stats)
+	if len(r.Groups) > 0 {
+		r.NoGroupReason = NoGroupNone
+		return r
+	}
+	if stats.anyUserRejected {
+		r.NoGroupReason = NoGroupUserRejected
+		return r
+	}
+	if stats.anyExpired && !stats.anyDeadOther {
+		r.NoGroupReason = NoGroupExpired
+		return r
+	}
+	if stats.anyLiveUnstated {
+		r.Groups = []ClaimGroupReading{syntheticUnstatedGroup(ctx)}
+		r.NoGroupReason = NoGroupUnstated
+	}
 	return r
 }
 
-func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext, inherited []ClaimsCorrection, depth int) {
-	if depth > claimsMemberDepth {
+func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext, inherited []ClaimsCorrection, depth int, visited map[string]bool, stats *memberCollectStats) {
+	if depth > claimsMemberMaxDepth {
 		return
 	}
 	entryOwn := claimResolve(ctx.Corrections)
 	for _, m := range members {
-		if m.Dead {
+		if m.Dead || (m.Entry != nil && !m.Entry.Live()) {
+			cause := strings.TrimSpace(m.DeadCause)
+			if cause == "" && m.Entry != nil && !m.Entry.Live() {
+				cause = DeadCauseOfEntry(m.Entry)
+			}
+			switch cause {
+			case DeadCauseUserRejected:
+				stats.anyUserRejected = true
+			case DeadCauseExpired:
+				stats.anyExpired = true
+			default:
+				stats.anyDeadOther = true
+			}
 			continue
+		}
+		mid := strings.TrimSpace(m.ID)
+		if mid == "" && m.Entry != nil {
+			mid = strings.TrimSpace(m.Entry.ID)
+		}
+		if mid != "" {
+			if visited[mid] {
+				continue
+			}
+			visited[mid] = true
 		}
 		// The member's events and those it inherits from its parent member
 		// are resolved in their own logs, then merged by time with the
@@ -434,19 +572,28 @@ func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext,
 		}
 		baseCtx := mctx
 		baseCtx.Corrections = entryOwn
-		for _, g := range readMember(m, mctx, r.supersede) {
+		groups := readMember(m, mctx, r.supersede)
+		for _, g := range groups {
 			r.Groups = append(r.Groups, memberWidenWithinRange(g, baseCtx, own))
+		}
+		if len(groups) == 0 {
+			stats.anyLiveUnstated = true
 		}
 		// Nested members get the top-level context: one without Entry reads
 		// with the top-level PersonFact, not this member's.
-		collectMembers(r, m.Members, ctx, own, depth+1)
+		if len(m.Members) > 0 {
+			collectMembers(r, m.Members, ctx, own, depth+1, visited, stats)
+		}
+		if mid != "" {
+			delete(visited, mid)
+		}
 	}
 }
 
 // readMember reads one member's groups (see ClaimsMember.Entry).
 func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) []ClaimGroupReading {
 	if m.Entry != nil {
-		return readEntryClaims(m.Entry, m.Claims, m.Born, ctx, supersede).Groups
+		return readEntryClaimsRaw(m.Entry, m.Claims, m.Born, ctx, supersede).Groups
 	}
 	if m.Claims == nil || m.Claims.Rejected() || m.Claims.V < 1 || m.Claims.V > entry.ClaimsVersion || !m.Claims.GroupsWellFormed() {
 		return nil
@@ -884,6 +1031,16 @@ func claimTimeActive(r ClaimsReading, sess placeNode, now string, counts []bool)
 // not stop it; the time reading is chosen per place across the groups; the
 // widest counting group decides the citation tail.
 func MatchClaims(r ClaimsReading, f SessionFacts) MatchResult {
+	switch r.NoGroupReason {
+	case NoGroupUserRejected:
+		return MatchResult{Shown: false, Reason: HideUserRejected, Detail: "supporting members were marked wrong or deleted by user", Citations: []Citation{}}
+	case NoGroupExpired:
+		return MatchResult{Shown: false, Reason: HideExpired, Detail: "supporting members expired", Citations: []Citation{}}
+	case NoGroupUnstated:
+		if len(r.Groups) == 0 {
+			r.Groups = []ClaimGroupReading{syntheticUnstatedGroup(ClaimsContext{ID: r.ID})}
+		}
+	}
 	if len(r.Groups) == 0 {
 		return MatchResult{Shown: false, Reason: HidePlaceMismatch, Detail: "the entry has no readable group", Citations: []Citation{}}
 	}
@@ -1352,6 +1509,20 @@ func hasViolation(w WireApplicability, reason string) bool {
 
 func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hubReincluded bool) WireApplicability {
 	var w WireApplicability
+	switch r.NoGroupReason {
+	case NoGroupUserRejected:
+		w.NoSend = true
+		w.NoSendReason = NoGroupUserRejected
+		return w
+	case NoGroupExpired:
+		w.NoSend = true
+		w.NoSendReason = NoGroupExpired
+		return w
+	case NoGroupUnstated:
+		if len(r.Groups) == 0 {
+			r.Groups = []ClaimGroupReading{syntheticUnstatedGroup(ClaimsContext{ID: r.ID, Corrections: corrections})}
+		}
+	}
 	if len(r.Groups) == 0 {
 		w.NoSend = true
 		w.NoSendReason = FoldNoSendNoGroups

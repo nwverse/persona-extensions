@@ -132,21 +132,25 @@ type ownerLine struct {
 // Persona sent from the owner's account (sent_by), an agent's reply (its "AI 代答" footer), a forward, a voice
 // message, an attachment, a pasted block or a line copied from someone else that day.
 func collectAsOwner(ctx context.Context, s state, since time.Time, wm *watermarks, incremental bool, rep *scanReport) ([]ownerLine, error) {
-	chats, err := kbList(ctx, s.hub, "chats", since, s.cfg.MaxChats)
+	listed, err := kbListChats(ctx, s.hub, since, s.cfg.MaxChats, 0)
 	if err != nil {
 		return nil, err
 	}
+	// Entries that are neither dm nor group never count toward MaxChats: kbListChats pages past them.
+	// chats_skipped_kind counts only rejected entries inspected before the walk stopped (quota met, list end or
+	// the scan cap), not every rejected chat in the whole window: entries past the stopping point are never read.
+	rep.count("chats_skipped_kind", listed.Skipped)
+	rep.count("chats_duplicate_page", listed.Duplicates)
+	if listed.Truncated {
+		rep.count("chats_scan_truncated", 1)
+	}
 	sinceDay := s.day(since)
 	var out []ownerLine
-	for _, c := range chats {
+	for _, c := range listed.Chats {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
 		kind := chatKind(c)
-		if kind == "" {
-			rep.count("chats_skipped_kind", 1)
-			continue
-		}
 		floor := sinceDay
 		if incremental {
 			if d := wm.Chats[c.ID]; d > floor {
@@ -183,6 +187,95 @@ func chatKind(c wire.KBEntry) string {
 		return "group"
 	}
 	return ""
+}
+
+// chatList is the bounded, de-duplicated result of paging kb.list "chats".
+type chatList struct {
+	// Chats are unique dm/group entries in rank order, at most the requested want.
+	Chats []wire.KBEntry
+	// Rejected are unique entries chatKind rejects, retained in rank order up to keepRejected (0 retains none).
+	// Only callers that want the old scrubber coverage (names of channels, mail, bots, …) use them.
+	Rejected []wire.KBEntry
+	// Scanned counts every inspected entry, including duplicates.
+	Scanned int
+	// Skipped counts unique inspected entries chatKind rejects, up to the stopping point.
+	Skipped int
+	// Duplicates counts inspected entries whose ID an earlier page already returned.
+	Duplicates int
+	// Truncated is true when maxChatEntriesScanned was reached while the hub still had another page.
+	Truncated bool
+}
+
+// kbListChats pages kb.list "chats" and keeps dm/group entries. kb.list ranks by importance then relevance and
+// offers no filter on a chat's kind/source and no order by last activity (wire.KBListParams has only kind, tag,
+// limit, offset and since), so tracker entries such as issue/PR chats can fill the ranked head and crowd the
+// real dm/group chats out of the first MaxChats. Those entries are skipped and do not consume want: paging
+// continues until want dm/group chats are collected, the list is exhausted, or maxChatEntriesScanned entries
+// have been inspected. The since window (a chat's last message) is passed unchanged on every page.
+//
+// Pages are not a snapshot, so IDs are de-duplicated across pages: a repeated entry counts toward Scanned and
+// Duplicates but is not appended and does not satisfy want. keepRejected bounds how many rejected entries are
+// retained for name scrubbing (collectAsOwner passes 0 and ignores them).
+func kbListChats(ctx context.Context, h caller, since time.Time, want, keepRejected int) (chatList, error) {
+	var out chatList
+	if want <= 0 {
+		return out, nil
+	}
+	seen := map[string]struct{}{}
+	offset := 0
+	for out.Scanned < maxChatEntriesScanned {
+		limit := min(pageKB, maxChatEntriesScanned-out.Scanned)
+		p := wire.KBListParams{Kind: "chats", Limit: limit, Offset: offset}
+		if !since.IsZero() {
+			p.Since = rfc3339(since)
+		}
+		var res wire.KBListResult
+		if err := h.Call(ctx, "kb.list", p, &res); err != nil {
+			return out, err
+		}
+		if len(res.Items) == 0 {
+			break
+		}
+		for _, e := range res.Items {
+			if out.Scanned >= maxChatEntriesScanned {
+				break
+			}
+			out.Scanned++
+			if e.ID != "" {
+				if _, dup := seen[e.ID]; dup {
+					out.Duplicates++
+					continue
+				}
+				seen[e.ID] = struct{}{}
+			}
+			if chatKind(e) == "" {
+				out.Skipped++
+				if keepRejected > 0 && len(out.Rejected) < keepRejected {
+					out.Rejected = append(out.Rejected, e)
+				}
+				continue
+			}
+			out.Chats = append(out.Chats, e)
+			if len(out.Chats) >= want {
+				return out, nil
+			}
+		}
+		if out.Scanned >= maxChatEntriesScanned {
+			// Stopped at the entry cap. The hub's next_offset says whether more pages existed.
+			out.Truncated = res.NextOffset != nil
+			return out, nil
+		}
+		if res.NextOffset == nil {
+			break
+		}
+		next := *res.NextOffset
+		if next <= offset {
+			// A hub that does not advance the page must not make this walk spin; the entry cap is the backstop.
+			break
+		}
+		offset = next
+	}
+	return out, nil
 }
 
 // readChat walks one chat's days back from its last message to floor (exclusive when incremental), at most
@@ -369,13 +462,20 @@ func scrubberFor(ctx context.Context, s state) *clean.Scrubber {
 				people = append(people, e.Name)
 			}
 		}
-		if es, err := kbList(ctx, s.hub, "chats", time.Time{}, maxPeopleForScrubber); err == nil {
-			for _, e := range es {
+		// Same crowding as collectAsOwner: page past tracker entries so the dm/group chats are reached instead of
+		// spending the whole name budget on the ranked head. The pre-paging scrubber also put every non-dm chat
+		// name (channels, mail, bots, …) into the group list; keep that coverage for inspected rejected names,
+		// but under a separate bounded budget so a tracker-heavy list cannot register thousands of titles.
+		if listed, err := kbListChats(ctx, s.hub, time.Time{}, maxPeopleForScrubber, maxOtherChatNamesForScrubber); err == nil {
+			for _, e := range listed.Chats {
 				if chatKind(e) == "dm" {
 					people = append(people, e.Name)
 				} else {
 					groups = append(groups, e.Name)
 				}
+			}
+			for _, e := range listed.Rejected {
+				groups = append(groups, e.Name)
 			}
 		}
 		if es, err := kbList(ctx, s.hub, "projects", time.Time{}, maxPeopleForScrubber); err == nil {

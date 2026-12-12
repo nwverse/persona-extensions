@@ -615,3 +615,78 @@ func TestObserveAndRunDailyStreamingKeepsColdUnloaded(t *testing.T) {
 		t.Fatalf("merged sighting lost after RunDaily RetierStreaming: %+v", full.Entries[coldObs.ID])
 	}
 }
+
+func TestSettleSubsetStreamingRecordsClaimsShadowDiffWithoutPayload(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+	t.Setenv(ApplicabilityMergeEnv, "")
+	t.Setenv("ENKEEP_COLD_TIER", "on")
+	const (
+		today = "2026-12-15"
+		id    = "synth-shadow-streaming"
+		text  = "SYNTHETIC-CLAIMS-SHADOW-TEXT-STREAMING"
+	)
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := newClaimsShadowDiffExpiringEntry(t, id, text)
+	coldRetired := &entry.Entry{
+		ID: "synth-shadow-cold-retired", Facet: entry.Workflow, Grain: entry.Action,
+		Text: "SYNTHETIC-COLD-RETIRED", Status: entry.Retired, Origin: entry.Behavior,
+		First: "2026-01-01", Last: "2026-01-02", Count: 1,
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcChat, Ref: "chats/synth-shadow-cold", Day: "2026-01-01",
+			Who: entry.WhoSelf, Role: "user",
+		}},
+	}
+	st.S.Entries[id] = target
+	st.S.Entries[coldRetired.ID] = coldRetired
+	st.S.ActiveDays = []string{"2026-12-01", today}
+	st.Lock()
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatalf("save before cold tier: %v", err)
+	}
+	if err := st.Retier(today); err != nil {
+		st.Unlock()
+		t.Fatalf("retier: %v", err)
+	}
+	st.Unlock()
+	if err := st.Close(); err != nil {
+		t.Fatalf("close after retier: %v", err)
+	}
+
+	st2, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("reopen cold store: %v", err)
+	}
+	t.Cleanup(func() { _ = st2.Close() })
+	if !st2.S.HasColdStore() {
+		t.Fatal("test setup did not produce a cold store")
+	}
+	e := st2.S.Entries[id]
+	if e == nil {
+		t.Fatalf("target entry %q is not in the hot state", id)
+	}
+
+	cfg := Defaults()
+	cfg.ClaimsRead = ClaimsReadShadow
+	cfg.ApplicabilityMerge = ApplicabilityMergeOff
+	c := &Curator{St: st2, Cfg: cfg}
+	oldDec, _ := SettleWithMode(st2.S, e, tally(st2.S, e), today, ApplicabilityMergeOff)
+	if oldDec.Status != entry.Stable {
+		t.Fatalf("legacy fixture status = %q, want stable", oldDec.Status)
+	}
+	newDec := Decision{Status: entry.Retired, Why: "all claim groups expired"}
+	run := &store.Run{ID: "run-shadow-streaming", Counts: map[string]int{}}
+	logs := captureClaimsShadowDiffLog(t)
+
+	func() {
+		st2.Lock()
+		defer st2.Unlock()
+		c.settleSubsetStreaming(today, run, nil)
+	}()
+
+	assertClaimsShadowDiffRecorded(t, run, logs.String(), id, text, oldDec, newDec, "claims_expired")
+}

@@ -144,7 +144,15 @@ type DiscoverReport struct {
 	AppendedDays     int `json:"appended_days"`
 	UnchangedDays    int `json:"unchanged_days"`
 	BootstrapSkipped int `json:"bootstrap_skipped"`
-	Enqueued         int `json:"enqueued"`
+	// CurrentSkipped counts newly discovered current-era days whose fingerprints were
+	// recorded without enqueueing them (only when a horizon is configured).
+	CurrentSkipped int `json:"current_skipped"`
+	Enqueued       int `json:"enqueued"`
+	// CurrentBacklogSkipped counts pre-existing pending current-era items terminated at
+	// round start with SkipReasonCurrentEra.
+	CurrentBacklogSkipped int `json:"current_backlog_skipped"`
+	// QueueCompacted reports that the event log was rewritten to drop terminal events.
+	QueueCompacted bool `json:"queue_compacted"`
 	// SupersededDays counts older pending (chat, day) fingerprints terminated by a newer
 	// fingerprint for the same day.
 	SupersededDays int `json:"superseded_days"`
@@ -199,9 +207,10 @@ func (r *DiscoverReport) SummaryLine() string {
 		bySrc = strings.Join(parts, ",")
 	}
 	return fmt.Sprintf(
-		"discover done listed=%d candidates=%d gets=%d checked=%d located=%d days=%d enqueued=%d early_stopped=%d delta_mismatch=%d early_stop_unreconciled=%d full_due=%d full_done=%d truncated=%d budget_truncated=%t queue_pending=%d by_source=[%s]",
+		"discover done listed=%d candidates=%d gets=%d checked=%d located=%d days=%d enqueued=%d current_skipped=%d current_backlog_skipped=%d early_stopped=%d delta_mismatch=%d early_stop_unreconciled=%d full_due=%d full_done=%d truncated=%d budget_truncated=%t queue_pending=%d by_source=[%s]",
 		r.ListedChats, r.Candidates, r.KBGets, r.ChatsChecked, r.ChatsLocated,
-		r.DaysProcessed, r.Enqueued, r.ChatsEarlyStopped, r.ChatsDeltaMismatch,
+		r.DaysProcessed, r.Enqueued, r.CurrentSkipped, r.CurrentBacklogSkipped,
+		r.ChatsEarlyStopped, r.ChatsDeltaMismatch,
 		r.ChatsEarlyStopUnreconciled, r.FullReconcileDue, r.FullReconcileDone,
 		r.ChatsTruncated, r.BudgetTruncated, r.QueuePending, bySrc,
 	)
@@ -301,6 +310,26 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		return rep, fmt.Errorf("repair queue log: %w", err)
 	} else {
 		rep.RepairedQueueTail = repaired
+	}
+
+	// Current-era items are handled by the online lane. With a horizon configured, stop
+	// carrying any backlog left by older builds and keep the event log compacted. The skip
+	// records retain a distinct reason and contain no chat content in the log line.
+	if validHorizon(cfg.Horizon) {
+		skipped, serr := queue.SkipPendingEra(EraCurrent, SkipReasonCurrentEra)
+		if serr != nil {
+			return rep, fmt.Errorf("skip current-era queue items: %w", serr)
+		}
+		rep.CurrentBacklogSkipped = skipped
+		if skipped > 0 {
+			logf("history queue: skipped %d pending current-era item(s), reason=%s", skipped, SkipReasonCurrentEra)
+		}
+	}
+	if compacted, kept, cerr := queue.CompactIfNeeded(); cerr != nil {
+		logf("history queue: automatic compaction failed: %v", cerr)
+	} else if compacted {
+		rep.QueueCompacted = true
+		logf("history queue: compacted to %d pending item(s)", kept)
 	}
 
 	dirtyMap, err := dirty.Merged()
@@ -594,6 +623,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 					rep.AppendedDays += res.AppendedDays
 					rep.UnchangedDays += res.UnchangedDays
 					rep.BootstrapSkipped += res.BootstrapSkip
+					rep.CurrentSkipped += res.CurrentSkipped
 					rep.Enqueued += res.Enqueued
 					rep.SupersededDays += res.Superseded
 					srcStats.Enqueued += res.Enqueued
@@ -615,6 +645,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		rep.AppendedDays += res.AppendedDays
 		rep.UnchangedDays += res.UnchangedDays
 		rep.BootstrapSkipped += res.BootstrapSkip
+		rep.CurrentSkipped += res.CurrentSkipped
 		rep.Enqueued += res.Enqueued
 		rep.SupersededDays += res.Superseded
 		srcStats.Enqueued += res.Enqueued
@@ -704,6 +735,12 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 	rep.DirtyRemaining = kept
 	rep.DirtyCompacted = removed
 
+	if compacted, kept, cerr := queue.CompactIfNeeded(); cerr != nil {
+		logf("history queue: end-of-round compaction failed: %v", cerr)
+	} else if compacted {
+		rep.QueueCompacted = true
+		logf("history queue: compacted to %d pending item(s)", kept)
+	}
 	pending, err := queue.PendingCount()
 	if err != nil {
 		return rep, fmt.Errorf("count queue pending: %w", err)

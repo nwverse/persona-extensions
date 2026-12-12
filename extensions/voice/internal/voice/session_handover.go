@@ -34,6 +34,8 @@ func (c *conversation) runTool(gen int, e event) {
 		c.logf("call %s: remain_silent (%s)", firstNonEmpty(e.callID, "-"), clipRunes(strings.TrimSpace(in.Reason), 120))
 		delete(c.delegations, e.id)
 		now := time.Now()
+		c.cancelMeetingHoldingLocked()
+		c.cancelUnvoicedHoldingTurnLocked()
 		c.silencedTurn = true
 		c.asst = nil
 		if c.tts != nil {
@@ -266,6 +268,13 @@ func (c *conversation) tell(r *voiceRun, w words, final, agent bool) {
 	if final && r.Delegation != "" {
 		delegation = c.claim(r.Delegation, r.Gen)
 		r.Delegation = ""
+	}
+	if final && c.meeting != nil && c.meeting.continuous {
+		if agent {
+			c.noteMeetingAnswerDeliveredLocked(time.Now())
+		} else {
+			c.noteMeetingRefusalDeliveredLocked(time.Now())
+		}
 	}
 	if r.ID != "" {
 		// What is said of the run now says more than a heartbeat of it still waiting to be said.

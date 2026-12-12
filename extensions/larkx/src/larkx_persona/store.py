@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat, position);
 CREATE INDEX IF NOT EXISTS messages_topic ON messages (chat, root) WHERE root NOT IN ('', '0');
 CREATE TABLE IF NOT EXISTS names (id TEXT PRIMARY KEY, name TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, result TEXT);
+CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, result TEXT, account TEXT, owner TEXT);
 CREATE TABLE IF NOT EXISTS guest_requests (
   id TEXT PRIMARY KEY, chat TEXT NOT NULL, sender TEXT NOT NULL, claimed INTEGER NOT NULL DEFAULT 0,
   created_at REAL NOT NULL DEFAULT 0);
@@ -41,6 +41,11 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA secure_delete = ON")
         self._db.executescript(SCHEMA)
+        columns = {r["name"] for r in self._db.execute("PRAGMA table_info(sends)")}
+        if "account" not in columns:
+            self._db.execute("ALTER TABLE sends ADD COLUMN account TEXT")
+        if "owner" not in columns:
+            self._db.execute("ALTER TABLE sends ADD COLUMN owner TEXT")
         # Databases from before self-mentions have no mention metadata column. Keep those messages inert.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}
         if "mentions" not in columns:
@@ -226,20 +231,26 @@ class Store:
     def set_name(self, key, name):
         self._do("INSERT INTO names (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name", key, name)
 
-    def claim_send(self, key):
-        """Takes key for one send. Returns (True, "") the first time, else (False, what that send ended with): a send
-        that was claimed and has no result may or may not have gone out, and is never tried again."""
-        with self._lock:
-            cur = self._db.execute("INSERT OR IGNORE INTO sends (key) VALUES (?)", (key,))
-            self._db.commit()
+    def claim_send(self, key, *, account=None, owner=None):
+        """Claim a new send or a released attempt by the same account. Never replay a different account's result."""
+        if (account is None) != (owner is None):
+            raise ValueError("a channel claim requires both account and owner")
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "INSERT INTO sends (key, account, owner) VALUES (?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET owner = excluded.owner"
+                " WHERE sends.account = excluded.account AND sends.owner IS NULL AND sends.result IS NULL",
+                (key, account, owner))
             if cur.rowcount > 0:
                 return True, ""
-            row = self._db.execute("SELECT result FROM sends WHERE key = ?", (key,)).fetchone()
+            row = self._db.execute("SELECT account, result FROM sends WHERE key = ?", (key,)).fetchone()
+        if row["account"] != account:
+            return False, None
         return False, row["result"] or ""
 
     def claimed(self, key):
         """True when key was taken for a send, whatever that send ended with."""
-        return self._one("SELECT 1 AS one FROM sends WHERE key = ?", key) is not None
+        return self._one("SELECT 1 FROM sends WHERE key = ? AND (account IS NULL OR owner IS NOT NULL)", key) is not None
 
     def register_guest_request(self, msg_id, chat, sender, created_at):
         """Records a request handed to the hub. The row is durable so a later answer can be checked after a restart."""
@@ -255,13 +266,18 @@ class Store:
         """Marks that an answer was sent; delivery idempotency itself stays in the sends table keyed by ref."""
         self._do("UPDATE guest_requests SET claimed = 1 WHERE id = ?", msg_id)
 
-    def finish_send(self, key, result):
-        self._do("UPDATE sends SET result = ? WHERE key = ?", result, key)
+    def finish_send(self, key, result, *, owner=None):
+        self._do("UPDATE sends SET result = ? WHERE key = ? AND owner IS ? AND result IS NULL"
+                 " AND (account IS NULL OR owner IS NOT NULL)",
+                 result, key, owner)
 
-    def release_send(self, key):
-        """Gives key back when its send certainly did not happen (a file did not upload, nothing was sent), so the
-        same request may run again. A send with a result keeps it."""
-        self._do("DELETE FROM sends WHERE key = ? AND result IS NULL", key)
+    def release_send(self, key, *, owner=None):
+        """Release only the failed attempt. Keep a channel ref bound to its original account across retries."""
+        if owner is None:
+            self._do("DELETE FROM sends WHERE key = ? AND account IS NULL AND result IS NULL"
+                     " AND key NOT LIKE 'channel:%' AND key NOT LIKE 'command-ack:%'", key)
+        else:
+            self._do("UPDATE sends SET owner = NULL WHERE key = ? AND owner = ? AND result IS NULL", key, owner)
 
 
 def _message(row):
