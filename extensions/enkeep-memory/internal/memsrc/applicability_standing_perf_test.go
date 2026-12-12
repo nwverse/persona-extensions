@@ -3,6 +3,7 @@ package memsrc
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -237,18 +238,34 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		t.Fatalf("expected yielding under 2048B budget to exercise eviction tiers, got ys=%+v", ys)
 	}
 
-	// Independent direct-FoldForWire parity verification on every compiled candidate:
-	// verify isExcludedEverywhere, isForeignSystemOnly, and applicabilityEvictionTier
-	// match raw settle.FoldForWire results identically.
-	mainNames := []string{"main"}
-	for _, c := range chosen {
+	// Independent direct-FoldForWire parity verification across chosen candidates
+	// AND synthetic edge cases (yielded/excluded candidates, excluded_everywhere,
+	// foreign_system, >32 limited places, >32 exclusions, and multi-space main space names).
+	mainNames := []string{"main", "Main  Desk"}
+	checkCandidateParity := func(c Candidate) {
+		t.Helper()
 		if c.ApplicabilityReading == nil || len(c.ApplicabilityReading.Groups) == 0 {
-			continue
+			return
 		}
 		rawW := settle.FoldForWire(*c.ApplicabilityReading, c.ApplicabilityCorrections, asOf, false)
 		wantExcl := rawW.NoSend && rawW.NoSendReason == settle.FoldNoSendExcludedEverywhere
 		if gotExcl := isExcludedEverywhereReading(c.ApplicabilityReading, c.ApplicabilityCorrections, asOf); gotExcl != wantExcl {
 			t.Fatalf("id=%s isExcludedEverywhereReading=%t, want %t", c.ID, gotExcl, wantExcl)
+		}
+		wantForeign := false
+		if !rawW.NoSend && rawW.Where.Mode == settle.WireModeLimited && len(rawW.Where.Places) > 0 {
+			allForeign := true
+			for _, wp := range rawW.Where.Places {
+				if !strings.EqualFold(strings.TrimSpace(wp.Kind), settle.WirePlaceSystem) || strings.EqualFold(strings.TrimSpace(wp.ID), settle.HubSystemPersona) {
+					allForeign = false
+					break
+				}
+			}
+			wantForeign = allForeign
+		}
+		gotForeign, _, _ := isForeignSystemOnlyReadingWithFold(c.ApplicabilityReading, c.ApplicabilityCorrections, asOf, nil, c.ID)
+		if gotForeign != wantForeign {
+			t.Fatalf("id=%s isForeignSystemOnlyReadingWithFold=%t, want %t (rawW=%+v)", c.ID, gotForeign, wantForeign, rawW.Where)
 		}
 		gotTier, gotSub, gotKey := applicabilityEvictionTier(c, asOf, mainNames)
 		wantTier, wantSub, wantKey := applicabilityEvictionTierWithFold(c, asOf, mainNames, &rawW, nil)
@@ -256,6 +273,126 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 			t.Fatalf("id=%s eviction tier fast-path mismatch: got=(%d,%d,%s) want=(%d,%d,%s)",
 				c.ID, gotTier, gotSub, gotKey, wantTier, wantSub, wantKey)
 		}
+	}
+	for _, c := range chosen {
+		checkCandidateParity(c)
+	}
+	// Also verify yielded candidates from the full-budget compilation (every non-chosen candidate).
+	chosenSet := map[string]bool{}
+	for _, c := range chosen {
+		chosenSet[c.ID] = true
+	}
+	var ysFull StandingYieldStats
+	optsFull := opts
+	optsFull.YieldStats = &ysFull
+	allAdmitted, _ := CompileResidentWithOptions(st, extras, ApplicabilityMaxResidentBytes, optsFull)
+	yieldedChecked := 0
+	for _, c := range allAdmitted {
+		if !chosenSet[c.ID] {
+			yieldedChecked++
+			checkCandidateParity(c)
+		}
+	}
+	if yieldedChecked == 0 {
+		t.Fatalf("expected yielded candidates to be parity-checked against raw FoldForWire")
+	}
+
+	// Edge cases: excluded_everywhere, foreign_system, >32 limited places, >32 exclusions,
+	// and multi-space main space name normalization.
+	over32Places := make([]settle.Place, 35)
+	for i := range over32Places {
+		over32Places[i] = settle.Place{System: settle.SystemPersona, Project: fmt.Sprintf("proj-%02d", i)}
+	}
+	over32Corrs := make([]settle.ClaimsCorrection, 35)
+	for i := range over32Corrs {
+		p := settle.Place{System: settle.SystemPersona, Project: fmt.Sprintf("excl-%02d", i)}
+		over32Corrs[i] = settle.ClaimsCorrection{
+			Event: settle.ApplicabilityCorrection{
+				ID:        fmt.Sprintf("corr-%02d", i),
+				At:        asOf,
+				Type:      settle.ApplicabilityNotHere,
+				Dimension: settle.CorrectionDimensionPlace,
+				Place:     &p,
+			},
+		}
+	}
+	edgeCases := []Candidate{
+		{
+			ID:     "edge-excl-everywhere",
+			Bucket: BucketPrinciple,
+			ApplicabilityReading: &settle.ClaimsReading{
+				ID: "edge-excl-everywhere",
+				Groups: []settle.ClaimGroupReading{{
+					App: settle.Applicability{
+						Place: settle.PlaceApplicability{Value: settle.TriUnlimited, ExcludedEverywhere: true},
+					},
+				}},
+			},
+		},
+		{
+			ID:     "edge-foreign-system",
+			Bucket: BucketPrinciple,
+			ApplicabilityReading: &settle.ClaimsReading{
+				ID: "edge-foreign-system",
+				Groups: []settle.ClaimGroupReading{{
+					App: settle.Applicability{
+						Place: settle.PlaceApplicability{
+							Value:     settle.TriLimited,
+							LimitedTo: []settle.Place{{System: "other-system"}},
+						},
+					},
+				}},
+			},
+		},
+		{
+			ID:     "edge-over32-limited",
+			Bucket: BucketPrinciple,
+			ApplicabilityReading: &settle.ClaimsReading{
+				ID: "edge-over32-limited",
+				Groups: []settle.ClaimGroupReading{{
+					App: settle.Applicability{
+						Place: settle.PlaceApplicability{
+							Value:     settle.TriLimited,
+							LimitedTo: over32Places,
+						},
+					},
+				}},
+			},
+		},
+		{
+			ID:                       "edge-over32-exclusions",
+			Bucket:                   BucketPrinciple,
+			ApplicabilityCorrections: over32Corrs,
+			ApplicabilityReading: &settle.ClaimsReading{
+				ID: "edge-over32-exclusions",
+				Groups: []settle.ClaimGroupReading{{
+					App: settle.Applicability{
+						Place: settle.PlaceApplicability{
+							Value:     settle.TriLimited,
+							LimitedTo: []settle.Place{{System: settle.SystemPersona, Project: "proj-alpha"}},
+						},
+					},
+				}},
+			},
+		},
+		{
+			ID:     "edge-multispace-main",
+			Bucket: BucketPrinciple,
+			ApplicabilityReading: &settle.ClaimsReading{
+				ID: "edge-multispace-main",
+				Groups: []settle.ClaimGroupReading{{
+					App: settle.Applicability{
+						Place: settle.PlaceApplicability{
+							Value:     settle.TriLimited,
+							LimitedTo: []settle.Place{{System: settle.SystemPersona, Space: "  main   desk  "}},
+						},
+					},
+				}},
+			},
+		},
+	}
+	for _, ec := range edgeCases {
+		checkCandidateParity(ec)
 	}
 
 	// Verify foreign-system-only candidates were excluded to recall_only.
@@ -372,8 +509,13 @@ func TestMemoryEntries_ApplicabilityWarmPageZeroFold(t *testing.T) {
 			coord = projCoord
 			exc = "unless running read-only audit"
 		}
+		text := fmt.Sprintf("Shard checkpoint %03d stores replication cursor metadata", i)
+		if i%4 == 0 {
+			// Exercise internal multi-space/tab whitespace folding parity with exitline.cleanText.
+			text = fmt.Sprintf("Shard  checkpoint\t%03d   stores replication cursor metadata", i)
+		}
 		e := synthAppRuleEntry(t, id,
-			fmt.Sprintf("Shard checkpoint %03d stores replication cursor metadata", i),
+			text,
 			"", exc, asOf, key, coord)
 		e.Facet = entry.World
 		e.Kind = entry.KindState
@@ -442,6 +584,11 @@ func TestMemoryEntries_ApplicabilityWarmPageZeroFold(t *testing.T) {
 	}
 	if len(p1.Entries) == 0 || !p1.HasMore || p1.After == "" {
 		t.Fatalf("expected multi-page result on page 1, got entries=%d hasMore=%t after=%q", len(p1.Entries), p1.HasMore, p1.After)
+	}
+	// Cold build must fold each hot entry at most once across standing + wire state + unifiedMeta
+	// (50 hot entries total => <= 55 folds; never 2x full pool ~100 folds).
+	if coldFolds := foldCount.Load(); coldFolds > 55 {
+		t.Fatalf("cold build triggered %d FoldForWire calls for 50 hot entries, want <= 55 (<= 1 fold/entry)", coldFolds)
 	}
 
 	// Reset counters after warmup and paginate pages 2 and 3.
@@ -537,6 +684,69 @@ func TestMemoryEntries_ApplicabilityWarmPageZeroFold(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+
+	// Verify SelfCardSurface cold build skips unifiedMeta construction, and a subsequent
+	// standard (non-SelfCard) request upgrades the cached view cleanly.
+	ClearPagePoolCache()
+	foldCount.Store(0)
+	scParams := baseParams
+	scParams.WireApplicability = false
+	scParams.SelfCardSurface = &SelfCardSurface{
+		SurfaceHash: "synth-surface-v1",
+		Entries: []Entry{{
+			ID:       "sc-card-1",
+			Standing: true,
+			Status:   "active",
+			Rank:     100,
+			Text:     "Synthetic selfcard summary block",
+		}},
+	}
+	if _, _, err := HubPageWith(reopened.S, nil, nil, scParams); err != nil {
+		t.Fatalf("SelfCardSurface HubPageWith error: %v", err)
+	}
+	pagePoolCache.mu.RLock()
+	for _, be := range pagePoolCache.bases {
+		for _, v := range be.views {
+			if v.unifiedMeta != nil {
+				pagePoolCache.mu.RUnlock()
+				t.Fatalf("SelfCardSurface cold build unexpectedly populated view.unifiedMeta")
+			}
+		}
+	}
+	pagePoolCache.mu.RUnlock()
+	// Subsequent standard (non-SelfCard) read on the same snapshot upgrades the cached view with unifiedMeta.
+	stdParams := baseParams
+	stdParams.WireApplicability = false
+	if _, _, err := HubPageWith(reopened.S, nil, nil, stdParams); err != nil {
+		t.Fatalf("post-SelfCard standard HubPageWith error: %v", err)
+	}
+	foundMeta := false
+	pagePoolCache.mu.RLock()
+	for _, be := range pagePoolCache.bases {
+		for _, v := range be.views {
+			if v.unifiedMeta != nil {
+				foundMeta = true
+			}
+		}
+	}
+	pagePoolCache.mu.RUnlock()
+	if !foundMeta {
+		t.Fatalf("expected standard HubPageWith after SelfCardSurface to populate view.unifiedMeta")
+	}
+
+	// Verify withScopedReadCaches preserves an explicit caller Lookup even when st has a cold store.
+	var customLookupCalls atomic.Int64
+	customSrc := synthAppClaimsSource(reopened.S, []string{"proj-alpha"}, nil, nil)
+	customSrc.Lookup = func(id string) *entry.Entry {
+		customLookupCalls.Add(1)
+		return reopened.S.Entries[id]
+	}
+	effCustom, cleanupCustom := withScopedReadCaches(reopened.S, customSrc)
+	defer cleanupCustom()
+	_ = effCustom.Lookup("hot-item-000")
+	if customLookupCalls.Load() != 1 {
+		t.Fatalf("withScopedReadCaches overwrote caller-provided Lookup: customLookupCalls=%d, want 1", customLookupCalls.Load())
+	}
 }
 
 func TestStandingEntriesWith_ParityAndNoFullPoolBuild(t *testing.T) {

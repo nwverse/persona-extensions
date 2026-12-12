@@ -362,6 +362,33 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 	if err != nil {
 		return nil, nil, err
 	}
+	if _, err := exitAuditRoom(mode, o.ResidentBytes); err != nil {
+		return nil, nil, err
+	}
+	if _, err := parseExitAuditWireHubCaps(o.WireHubCaps); err != nil {
+		return nil, nil, err
+	}
+	if _, _, err := resolveOfflineClaimsReadFlag(o.ClaimsRead, curate.ClaimsReadOn); err != nil {
+		return nil, nil, err
+	}
+	stPath, dir := o.State, o.State
+	if info, err := os.Stat(o.State); err == nil && !info.IsDir() {
+		dir = filepath.Dir(o.State)
+	} else {
+		stPath = filepath.Join(o.State, "state.json")
+	}
+	st, err := readState(stPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read state: %w", err)
+	}
+	return runExitAuditWithLoadedState(o, st, dir, true)
+}
+
+func runExitAuditWithLoadedState(o exitAuditOpts, st *store.State, dir string, useSharedCaches bool) (*exitaudit.Report, *yieldedRecallProbe, error) {
+	mode, err := exitAuditAllocMode(o.List)
+	if err != nil {
+		return nil, nil, err
+	}
 	room, err := exitAuditRoom(mode, o.ResidentBytes)
 	if err != nil {
 		return nil, nil, err
@@ -374,21 +401,11 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 	if err != nil {
 		return nil, nil, err
 	}
-	stPath, dir := o.State, o.State
-	if info, err := os.Stat(o.State); err == nil && !info.IsDir() {
-		dir = filepath.Dir(o.State)
-	} else {
-		stPath = filepath.Join(o.State, "state.json")
-	}
 	var stats *exitline.AuditStats
 	if strings.TrimSpace(o.LineStats) != "" {
 		if stats, err = loadExitAuditLineStats(o.LineStats); err != nil {
 			return nil, nil, err
 		}
-	}
-	st, err := readState(stPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read state: %w", err)
 	}
 	today := strings.TrimSpace(o.Today)
 	if today == "" {
@@ -410,13 +427,18 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 	if claimsIn.CorrectionsErr != nil {
 		return nil, nil, fmt.Errorf("read applicability corrections: %w", claimsIn.CorrectionsErr)
 	}
-	lookupCache := store.NewEntryLookupCache(st)
-	defer lookupCache.Close()
-	readCache := exitline.NewClaimsReadCache(0)
-	defer readCache.Clear()
-	if claimsIn.Source != nil {
-		claimsIn.Source.Lookup = lookupCache.Func()
-		claimsIn.Source.ReadCache = readCache
+	var lookupFn func(string) *entry.Entry
+	var readCache *exitline.ClaimsReadCache
+	if useSharedCaches {
+		lookupCache := store.NewEntryLookupCache(st)
+		defer lookupCache.Close()
+		lookupFn = lookupCache.Func()
+		readCache = exitline.NewClaimsReadCache(0)
+		defer readCache.Clear()
+		if claimsIn.Source != nil {
+			claimsIn.Source.Lookup = lookupFn
+			claimsIn.Source.ReadCache = readCache
+		}
 	}
 	log, issues := claimsIn.Corrections, claimsIn.CorrectionsIssues
 	isApp := mode == memsrc.StandingProfileApplicability
@@ -479,8 +501,8 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 	if err != nil {
 		return nil, nil, err
 	}
-	entries := exitAuditEntriesWithLookup(st, cands, files, log, lookupCache.Func())
-	exitAuditLoadCarrierColdEntriesWithLookup(st, entries, carrierGroups, carrierTransitions, log, lookupCache.Func())
+	entries := exitAuditEntriesWithLookup(st, cands, files, log, lookupFn)
+	exitAuditLoadCarrierColdEntriesWithLookup(st, entries, carrierGroups, carrierTransitions, log, lookupFn)
 	wireRoom := room
 	if isApp {
 		wireRoom = memsrc.ApplicabilityMaxResidentBytes
@@ -541,8 +563,10 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 			if shadowOn.Source != nil {
 				shadowOn.Source.AttachCarrierAliases(carrierAliases, carrierAliasFP)
 				shadowOn.CorrectionsVersion = shadowOn.Source.CorrectionsVersion
-				shadowOn.Source.Lookup = lookupCache.Func()
-				shadowOn.Source.ReadCache = readCache
+				if useSharedCaches {
+					shadowOn.Source.Lookup = lookupFn
+					shadowOn.Source.ReadCache = readCache
+				}
 			}
 			auditSrc = shadowOn.Source
 			auditClaimsIn = shadowOn

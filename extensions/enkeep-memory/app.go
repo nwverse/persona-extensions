@@ -840,7 +840,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		log.Printf("enkeep-memory: wire_applicability is now %t (active=%t, reincluded=%t)",
 			enabled, active, reincluded)
 	}
-	if (claimsReadChanged || standingProfileChanged || wireApplicabilityChanged) && a.c.OnPublish != nil {
+	if (claimsReadChanged || standingProfileChanged || wireApplicabilityChanged) && a.c != nil && a.c.OnPublish != nil {
 		a.warmMemoryPoolAsync()
 	}
 	if cfg.PauseBackground {

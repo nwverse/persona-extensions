@@ -182,12 +182,12 @@ func applicabilityRetentionLess(a, b applicabilityRanked) bool {
 }
 
 func isMainRootSpace(space string, mainNames []string) bool {
-	sp := strings.ToLower(strings.TrimSpace(space))
+	sp := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(space))), " ")
 	if sp == "" || sp == "main" {
 		return true
 	}
 	for _, m := range mainNames {
-		if strings.EqualFold(strings.TrimSpace(m), sp) {
+		if strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(m))), " ") == sp {
 			return true
 		}
 	}
@@ -506,7 +506,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			}
 			continue
 		} else if hasFold && c.ID != "" {
-			cachedFolds[c.ID] = folded
+			cachedFolds[itemLaneKey(c.ID, c.Bucket)] = folded
 		}
 
 		// Personal detail retention gate: keep confirmed non-sensitive personal
@@ -568,7 +568,7 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 	for _, pool := range [][]Candidate{guardPool, otherPool} {
 		for _, c := range pool {
 			var cf *settle.WireApplicability
-			if w, ok := cachedFolds[c.ID]; ok {
+			if w, ok := cachedFolds[itemLaneKey(c.ID, c.Bucket)]; ok {
 				cf = &w
 			}
 			foldFn := func() settle.WireApplicability {

@@ -201,6 +201,14 @@ type Options struct {
 	KeepHidden bool
 	// NoMergeSameBody disables grouping items with identical normalized bodies.
 	NoMergeSameBody bool
+	// ReadCache optionally supplies a pass-scoped ClaimsReadCache so
+	// session-agnostic formatting reuses cached FoldForWire results. Callers
+	// must only attach a short-lived cache scoped to one immutable pass.
+	ReadCache *ClaimsReadCache
+	// FoldForWire optionally overrides session-agnostic folding (used only when
+	// Session == nil). When nil, ReadCache.FoldForWire (if ReadCache != nil and
+	// item ID is non-empty) or settle.FoldForWire is used.
+	FoldForWire func(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) settle.WireApplicability
 }
 
 // LineResult is the rendered line and audit metadata for one emitted or dropped item/group.
@@ -486,7 +494,8 @@ func claimsFoldCacheKey(cacheID string, r settle.ClaimsReading, corrections []se
 	b.Grow(len(cacheID) + len(now) + 128)
 	writeCacheKeyStr(&b, cacheID)
 	writeCacheKeyStr(&b, strings.TrimSpace(now))
-	writeCacheKeyBool(&b, hubReincluded)
+	// hubReincluded only affects foldExcluded, which returns immediately when len(corrections) == 0.
+	writeCacheKeyBool(&b, hubReincluded && len(corrections) > 0)
 	writeCacheKeyStr(&b, settle.ClaimsReadingFoldDigest(r))
 	writeCacheKeyStr(&b, settle.ClaimsCorrectionsDigest(corrections))
 	return sha256.Sum256([]byte(b.String()))
@@ -495,15 +504,22 @@ func claimsFoldCacheKey(cacheID string, r settle.ClaimsReading, corrections []se
 // FoldForWire folds r at now using c when non-nil and cacheID is non-empty,
 // falling back directly to settle.FoldForWire otherwise.
 func (c *ClaimsReadCache) FoldForWire(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) settle.WireApplicability {
+	w, _ := c.FoldForWireWithHit(cacheID, r, corrections, now, hubReincluded)
+	return w
+}
+
+// FoldForWireWithHit folds r at now using c when non-nil and cacheID is
+// non-empty, reporting whether the result came from the cache.
+func (c *ClaimsReadCache) FoldForWireWithHit(cacheID string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, now string, hubReincluded bool) (settle.WireApplicability, bool) {
 	if c == nil || cacheID == "" {
-		return settle.FoldForWire(r, corrections, now, hubReincluded)
+		return settle.FoldForWire(r, corrections, now, hubReincluded), false
 	}
 	key := claimsFoldCacheKey(cacheID, r, corrections, now, hubReincluded)
 
 	c.mu.RLock()
 	if w, ok := c.folds[key]; ok {
 		c.mu.RUnlock()
-		return cloneWireApplicability(w)
+		return cloneWireApplicability(w), true
 	}
 	c.mu.RUnlock()
 
@@ -517,7 +533,7 @@ func (c *ClaimsReadCache) FoldForWire(cacheID string, r settle.ClaimsReading, co
 		c.folds[key] = cloneWireApplicability(w)
 	}
 	c.mu.Unlock()
-	return w
+	return w, false
 }
 
 // FoldForWireCached folds r through src.ReadCache when attached, and falls
@@ -1674,8 +1690,16 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 		return ev
 	}
 
-	// Session-agnostic mode: fold via settle.FoldForWire.
-	wire := settle.FoldForWire(r, it.Corrections, opts.Now, opts.HubReincluded)
+	// Session-agnostic mode: fold via opts.FoldForWire, opts.ReadCache, or settle.FoldForWire.
+	var wire settle.WireApplicability
+	switch {
+	case opts.FoldForWire != nil:
+		wire = opts.FoldForWire(it.ID, r, it.Corrections, opts.Now, opts.HubReincluded)
+	case opts.ReadCache != nil && it.ID != "":
+		wire = opts.ReadCache.FoldForWire(it.ID, r, it.Corrections, opts.Now, opts.HubReincluded)
+	default:
+		wire = settle.FoldForWire(r, it.Corrections, opts.Now, opts.HubReincluded)
+	}
 	ev.inexact = append([]string(nil), wire.Inexact...)
 	ev.violations = append([]string(nil), wire.Violations...)
 	ev.noSendReason = wire.NoSendReason

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
@@ -280,8 +282,20 @@ func TestExitAudit_SharedReadAndLookupCacheParity(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	reopened, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if !reopened.S.HasColdStore() {
+		t.Fatal("expected cold store to be present after Retier")
+	}
+
+	var coldScans atomic.Int64
+	reopened.S.ColdScanHook = func() { coldScans.Add(1) }
+
 	for _, mode := range []string{curate.ClaimsReadOn, curate.ClaimsReadShadow} {
-		rep, probe, err := runExitAuditWithProbe(exitAuditOpts{
+		opts := exitAuditOpts{
 			State:              dir,
 			ClaimsRead:         mode,
 			Today:              asOf,
@@ -289,27 +303,63 @@ func TestExitAudit_SharedReadAndLookupCacheParity(t *testing.T) {
 			List:               memsrc.StandingProfileApplicability,
 			WireHubCaps:        exitAuditDefaultWireHubCaps,
 			ProbeYieldedRecall: true,
-		})
+		}
+		memsrc.ClearPagePoolCache()
+		coldScans.Store(0)
+		rep, probe, err := runExitAuditWithLoadedState(opts, reopened.S, dir, true)
+		if err != nil {
+			t.Fatalf("runExitAuditWithLoadedState(%s, cached) error: %v", mode, err)
+		}
+		if scans := coldScans.Load(); scans > 2 {
+			t.Fatalf("mode=%s shared-cache exit-audit triggered %d cold scans, want <= 2", mode, scans)
+		}
+
+		// Compare field-by-field against uncached execution on the exact same state.
+		memsrc.ClearPagePoolCache()
+		wantRep, wantProbe, err := runExitAuditWithLoadedState(opts, reopened.S, dir, false)
+		if err != nil {
+			t.Fatalf("runExitAuditWithLoadedState(%s, uncached) error: %v", mode, err)
+		}
+		gotJSON, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatalf("marshal cached report: %v", err)
+		}
+		wantJSON, err := json.Marshal(wantRep)
+		if err != nil {
+			t.Fatalf("marshal uncached report: %v", err)
+		}
+		if string(gotJSON) != string(wantJSON) {
+			t.Fatalf("mode=%s cached vs uncached exit-audit report mismatch:\ngot:  %s\nwant: %s", mode, gotJSON, wantJSON)
+		}
+		if (probe == nil) != (wantProbe == nil) {
+			t.Fatalf("mode=%s probe nil mismatch: got=%v want=%v", mode, probe, wantProbe)
+		}
+		if probe != nil && (probe.Probed != wantProbe.Probed || probe.Hit != wantProbe.Hit || !slices.Equal(probe.MissedIDs, wantProbe.MissedIDs)) {
+			t.Fatalf("mode=%s probe mismatch: got=%+v want=%+v", mode, probe, wantProbe)
+		}
+
+		// Also verify public runExitAuditWithProbe entrypoint succeeds and reports expected fields.
+		pubRep, pubProbe, err := runExitAuditWithProbe(opts)
 		if err != nil {
 			t.Fatalf("runExitAuditWithProbe(%s) error: %v", mode, err)
 		}
-		if rep == nil || rep.ClaimsAudit == nil {
+		if pubRep == nil || pubRep.ClaimsAudit == nil {
 			t.Fatalf("runExitAuditWithProbe(%s) returned nil report or ClaimsAudit", mode)
 		}
 		wantStatus := exitaudit.ClaimsAuditStatusEvaluated
 		if mode == curate.ClaimsReadShadow {
 			wantStatus = exitaudit.ClaimsAuditStatusNotApplicable
 		}
-		if rep.ClaimsAudit.Status != wantStatus {
-			t.Fatalf("mode=%s ClaimsAudit.Status=%q, want %q", mode, rep.ClaimsAudit.Status, wantStatus)
+		if pubRep.ClaimsAudit.Status != wantStatus {
+			t.Fatalf("mode=%s ClaimsAudit.Status=%q, want %q", mode, pubRep.ClaimsAudit.Status, wantStatus)
 		}
-		if rep.ClaimsAudit.TotalLiveEntries == 0 {
+		if pubRep.ClaimsAudit.TotalLiveEntries == 0 {
 			t.Fatalf("mode=%s expected non-zero TotalLiveEntries", mode)
 		}
-		if rep.WireAudit == nil || rep.WireAssumptions == nil {
+		if pubRep.WireAudit == nil || pubRep.WireAssumptions == nil {
 			t.Fatalf("mode=%s expected non-nil WireAudit and WireAssumptions", mode)
 		}
-		if probe == nil {
+		if pubProbe == nil {
 			t.Fatalf("mode=%s expected non-nil yielded recall probe", mode)
 		}
 	}

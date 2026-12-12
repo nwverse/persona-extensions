@@ -114,3 +114,11 @@ func TestUpdateConfig_ConcurrentHubPageAndWarmPoolRace(t *testing.T) {
 		t.Fatalf("post-legacy StandingBytes = %d, want 0 (stale applicability snapshot leaked)", resLegacy.StandingBytes)
 	}
 }
+
+func TestUpdateConfig_NilContextDoesNotPanic(t *testing.T) {
+	a := &app{}
+	raw := json.RawMessage(`{"pause_background":true,"claims_read":"on","standing_profile":"applicability","wire_applicability":true}`)
+	if err := a.UpdateConfig(raw); err != nil {
+		t.Fatalf("UpdateConfig on nil-context app returned error: %v", err)
+	}
+}

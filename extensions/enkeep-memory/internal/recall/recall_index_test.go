@@ -136,10 +136,16 @@ func buildParityRecallState() *store.State {
 		case i%31 == 0:
 			// Weak passing relation for dynamic date staleness parity.
 			e.Facet = entry.World
-			e.Predicate = "met"
+			e.Predicate = "waiting_on"
 			e.Subject = "Engineer One"
 			e.Target = proj
-			e.Text = fmt.Sprintf("Engineer One met %s regarding %s", proj, en)
+			e.Text = fmt.Sprintf("Engineer One waiting_on %s regarding %s", proj, en)
+		case i%43 == 0:
+			// Ephemeral entry for dynamic recall TTL expiry parity.
+			e.Facet = entry.World
+			e.MemoryClass = entry.ClassEphemeral
+			e.Object = proj
+			e.Text = fmt.Sprintf("临时状态 %s 正在执行 %s 批次 #%d", proj, en, i)
 		case i%37 == 0:
 			// Private people inference entry.
 			e.Facet = entry.People
@@ -231,6 +237,9 @@ func TestProbeYieldedRecall_IndexedParity(t *testing.T) {
 	if idx.BuildScans() != 1 {
 		t.Fatalf("expected exactly 1 full scan in NewIndex, got %d", idx.BuildScans())
 	}
+	if len(idx.dynamicExpiryDocs) == 0 {
+		t.Fatalf("expected non-empty dynamicExpiryDocs to exercise dynamic staleness and ephemeral TTL parity")
+	}
 
 	queries := []Query{
 		{Text: "", Today: "2026-11-30"},
@@ -255,8 +264,10 @@ func TestProbeYieldedRecall_IndexedParity(t *testing.T) {
 		{Text: "校验和", Facets: []entry.Facet{entry.Tools, entry.Workflow}, Today: "2026-11-30"},
 		{Text: "AlphaGrid 分类记录", Categories: []string{entry.CatRelationships}, Today: "2026-11-30"},
 		{Text: "Engineer One 偏好", Categories: []string{entry.CatRelationships}, IncludePrivatePeople: true, Today: "2026-11-30"},
-		{Text: "Engineer One met", Today: "2026-11-30"},
-		{Text: "Engineer One met", Today: "2026-10-20"},
+		{Text: "Engineer One waiting_on", Today: "2026-11-30"},
+		{Text: "Engineer One waiting_on", Today: "2026-10-20"},
+		{Text: "临时状态 正在执行", Today: "2026-10-20"},
+		{Text: "临时状态 正在执行", Today: "2026-12-25"},
 		{Text: "贝塔队列 校验和", Limit: 5, Today: "2026-11-30"},
 		{Text: "发布批次 b042", Today: "2026-11-30"},
 		{Text: "不存在的查询关键词 xyz999", Today: "2026-11-30"},

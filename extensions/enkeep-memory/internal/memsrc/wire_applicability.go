@@ -683,7 +683,7 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 			audit.addUnreadable(r.Fallback)
 		}
 	}
-	w := settle.FoldForWire(r, corrections, opts.Now, opts.HubReincluded)
+	w := memsrcFoldForWire(opts.Source, id, r, corrections, opts.Now, opts.HubReincluded)
 	exclDropUserGrade := false
 	if !w.NoSend && len(w.Violations) == 0 && slices.Contains(w.Inexact, settle.FoldInexactExclusionDrop) {
 		exclDropUserGrade = droppedPlaceExclusionIsUserGrade(r, corrections, opts, w)
@@ -1595,7 +1595,7 @@ func evalWirePoolItem(st *store.State, id string, direct *entry.Entry, backingID
 	if direct != nil {
 		backing = []*entry.Entry{direct}
 	} else if len(backingIDs) > 0 {
-		backing = backingEntriesOf(st, backingIDs)
+		backing = backingEntriesOfWithLookup(st, backingIDs, lookupFromSource(st, opts.Source))
 	}
 	if len(backing) == 0 {
 		audit.NoBacking++
@@ -1620,14 +1620,15 @@ func evalWirePoolItem(st *store.State, id string, direct *entry.Entry, backingID
 	// reason (e.g. a reader withheld per-entry corrections), never let an entry
 	// with user-grade exclusions go out bare without triples.
 	if opts.Source != nil && opts.Source.Active() {
-		rr := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, opts.Source), id, backing, opts.Base.claimsContext(id))
+		effSrc := memsrcClaimsSource(st, opts.Source)
+		rr := exitline.ReadingFromEntriesResolved(effSrc, id, backing, opts.Base.claimsContext(id))
 		if rr.PerEntryCorrections {
 			if exp, notYet := settle.ClaimsAllExpired(rr.Reading, rr.Corrections, opts.Now); exp || notYet {
 				audit.recordNoSend(id, string(settle.HideExpired))
 				byID[id] = wirePoolAttached{noSend: true}
 				return
 			}
-			w := settle.FoldForWire(rr.Reading, rr.Corrections, opts.Now, opts.HubReincluded)
+			w := memsrcFoldForWire(effSrc, id, rr.Reading, rr.Corrections, opts.Now, opts.HubReincluded)
 			if w.NoSend {
 				reason := w.NoSendReason
 				if reason == "" {

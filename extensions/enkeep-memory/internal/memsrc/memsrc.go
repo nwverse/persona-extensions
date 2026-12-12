@@ -982,10 +982,11 @@ func HubPageWithContext(ctx context.Context, st *store.State, sum *profile.Summa
 	return pageWithCtx(ctx, st, sum, extras, p, true)
 }
 
-// StandingEntriesWith compiles and returns only the standing entries for p
-// without scanning or materializing the full non-standing recall pool. Output
-// order, text, subjects, and wire applicability fields match the Standing==true
-// prefix of PageWith byte-for-byte.
+// StandingEntriesWith compiles and returns the full standing entry set for p
+// without scanning or materializing the full non-standing recall pool. Unlike
+// PageWith, it returns all standing entries without p.Limit or MaxBytes
+// pagination truncation; entry order, text, subjects, and wire applicability
+// fields match the Standing==true entries of PageWith byte-for-byte.
 func StandingEntriesWith(st *store.State, sum *profile.Summary, extras []Extra, p Params) ([]Entry, error) {
 	if st == nil {
 		return nil, nil
@@ -1125,7 +1126,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			}
 		}
 	}
-	base, view := pagePoolView(st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts)
+	base, view := pagePoolView(st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts, selfCardSurfaceActive)
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
@@ -1501,6 +1502,7 @@ type poolViewBuildKey struct {
 	nonMainVerified bool
 	unifiedKey      string
 	wireAppKey      string
+	wantUnifiedMeta bool
 }
 
 type poolPair struct {
@@ -1568,9 +1570,10 @@ func unifiedLineCacheKey(unifiedLine bool, session *settle.SessionFacts) string 
 	return "1|" + sessionCacheKey(session)
 }
 
-func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions) (*poolBase, *poolRoomView) {
+func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool) (*poolBase, *poolRoomView) {
 	profile = NormalizeStandingProfile(profile)
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
+	wantUnifiedMeta := unifiedLine && !skipUnifiedMeta
 	// For large immutable snapshots (> 64 entries):
 	//   - Continuation pages (After != "") and callers passing an immutable ExtrasGen take the O(1)
 	//     pointer/header fast path, skipping full FNV-128a hashing on pages 2..95 (and repeat reads);
@@ -1589,7 +1592,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				be := &pagePoolCache.bases[i]
 				if be.hasFastKey(fkey) {
 					for _, v := range be.views {
-						if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey {
+						if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && (!wantUnifiedMeta || v.unifiedMeta != nil) {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							poolFastPathHits.Add(1)
@@ -1619,7 +1622,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			be := &pagePoolCache.bases[i]
 			if be.base.key == bkey {
 				for _, v := range be.views {
-					if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey {
+					if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && (!wantUnifiedMeta || v.unifiedMeta != nil) {
 						base, view := be.base, v
 						needRecordFast := recordFast && !be.hasFastKey(fkey)
 						pagePoolCache.mu.RUnlock()
@@ -1646,7 +1649,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 
 	// Singleflight cold build OUTSIDE pagePoolCache.mu so concurrent cache hits never block
 	// and duplicate concurrent misses coalesce into one build.
-	pair := poolViewSF.Do(poolViewBuildKey{st: st, key: bkey, room: room, profile: profile, nonMainVerified: nonMainVerified, unifiedKey: unifiedKey, wireAppKey: wireAppKey}, func() poolPair {
+	pair := poolViewSF.Do(poolViewBuildKey{st: st, key: bkey, room: room, profile: profile, nonMainVerified: nonMainVerified, unifiedKey: unifiedKey, wireAppKey: wireAppKey, wantUnifiedMeta: wantUnifiedMeta}, func() poolPair {
 		// Re-check cache in case another singleflight build just installed it.
 		pagePoolCache.mu.RLock()
 		curGen := pagePoolCache.gen
@@ -1657,7 +1660,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				if be.base.key == bkey {
 					existingBase = be.base
 					for _, v := range be.views {
-						if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey {
+						if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey && (!wantUnifiedMeta || v.unifiedMeta != nil) {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							return poolPair{base: base, view: view}
@@ -1691,7 +1694,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			})
 		}
 
-		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireAppKey, wireOpts)
+		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireAppKey, wireOpts, wantUnifiedMeta)
 
 		pagePoolCache.mu.Lock()
 		if pagePoolCache.gen == curGen {
@@ -1724,8 +1727,11 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			}
 			be := &pagePoolCache.bases[baseIdx]
 			foundView := false
-			for _, v := range be.views {
+			for i, v := range be.views {
 				if v.room == room && v.profile == profile && v.nonMainVerified == nonMainVerified && v.unifiedKey == unifiedKey && v.wireAppKey == wireAppKey {
+					if v.unifiedMeta == nil && view.unifiedMeta != nil {
+						be.views[i] = view
+					}
 					foundView = true
 					break
 				}
@@ -2027,10 +2033,11 @@ func buildStandingItems(
 }
 
 // buildPoolRoomView computes the small room-specific standing overlay and exact Counts over a shared poolBase.
-func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions) *poolRoomView {
+func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, buildUnifiedMeta bool) *poolRoomView {
 	profile = NormalizeStandingProfile(profile)
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
-	effSrc, cleanupCaches := withScopedReadCaches(st, claimsSrc)
+	cacheSizeHint := len(base.items) + 64
+	effSrc, cleanupCaches := withScopedReadCachesForSize(st, claimsSrc, cacheSizeHint)
 	defer cleanupCaches()
 
 	standingItems, promotedIDs, promotedWithheld := buildStandingItems(st, sum, extras, room, hub, asOfDay, profile, unifiedLine, nonMainVerified, session, effSrc, wireBacking)
@@ -2080,19 +2087,19 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 		if wOpts.Source == nil || wOpts.Source == claimsSrc {
 			wOpts.Source = effSrc
 		} else {
-			wSrc, wCleanup := withScopedReadCaches(st, wOpts.Source)
+			wSrc, wCleanup := withScopedReadCachesForSize(st, wOpts.Source, cacheSizeHint)
 			defer wCleanup()
 			wOpts.Source = wSrc
 		}
 		wireState = buildWirePoolState(st, standingItems, base.items, baseEnd, promotedIDs, wOpts)
 	}
 	var unifiedMeta *unifiedRecallMeta
-	if unifiedLine {
+	if buildUnifiedMeta {
 		recallUOpts := recallUnifiedLineOptions(asOfDay, session)
 		if profile == StandingProfileApplicability && wireBacking && session == nil {
 			recallUOpts.SuppressUnstatedTail = true
 		}
-		unifiedMeta = buildUnifiedRecallMeta(base.items[:baseEnd], recallUOpts, effSrc, profile == StandingProfileApplicability)
+		unifiedMeta = buildUnifiedRecallMeta(base.items[:baseEnd], promotedIDs, wireState, recallUOpts, effSrc, profile == StandingProfileApplicability)
 	}
 	return &poolRoomView{
 		room:            room,
