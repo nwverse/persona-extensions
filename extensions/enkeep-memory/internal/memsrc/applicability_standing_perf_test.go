@@ -324,7 +324,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 				ID: "edge-excl-everywhere",
 				Groups: []settle.ClaimGroupReading{{
 					App: settle.Applicability{
-						Place: settle.PlaceApplicability{Value: settle.TriUnlimited, ExcludedEverywhere: true},
+						Place: settle.PlaceApplicability{Value: settle.TriUnlimited, ExcludeAll: true},
 					},
 				}},
 			},
