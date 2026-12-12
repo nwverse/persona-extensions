@@ -30,9 +30,9 @@ type Template struct {
 
 func defaultSensitivity(semantic string) Sensitivity {
 	switch semantic {
-	case "alias", "title", "company_address":
+	case "alias", "title", "company_address", "account_alias", "category", "label_1", "label_2", "label_3":
 		return L1
-	case "national_id", "passport", "bank_card", "bank_account":
+	case "national_id", "passport", "bank_card", "bank_account", "card_number", "doc_number", "blood_type", "allergies", "medical_notes":
 		return L3
 	default:
 		return L2
@@ -74,6 +74,54 @@ func Templates() []Template {
 			spec("company_phone", "单位电话", Phone, PhoneMask),
 			spec("bank", "开户行", Text, Hidden),
 			spec("bank_account", "银行账号", Number, LastFour),
+		}},
+		{"bank_card", []FieldSpec{
+			spec("account_alias", "账户别名/用途", Text, Hidden),
+			spec("bank", "开户行", Text, Hidden),
+			spec("branch", "开户支行", Text, Hidden),
+			spec("card_type", "卡种", Text, Hidden),
+			spec("holder_name", "持卡人", Text, Hidden),
+			spec("card_number", "卡号", Number, LastFour),
+		}},
+		{"document", []FieldSpec{
+			spec("doc_type", "证件类型", Text, Hidden),
+			spec("holder_name", "持证人", Text, Hidden),
+			spec("doc_number", "证件号", Text, LastFour),
+			spec("issuing_authority", "签发机关/国家", Text, Hidden),
+			spec("issue_date", "签发日期 YYYY-MM-DD", Text, Hidden),
+			spec("expiry_date", "到期日期 YYYY-MM-DD", Text, Hidden),
+		}},
+		{"utility_account", []FieldSpec{
+			spec("service_type", "项目类型", Text, Hidden),
+			spec("provider", "机构/地区", Text, Hidden),
+			spec("account_number", "账号/户号", Text, LastFour),
+			spec("note", "备注", Text, Hidden),
+		}},
+		{"emergency_health", []FieldSpec{
+			spec("blood_type", "血型", Text, Hidden),
+			spec("allergies", "过敏史", Text, Hidden),
+			spec("medical_notes", "病史/常备药", Text, Hidden),
+			spec("emergency_contact_name", "紧急联系人", Text, Hidden),
+			spec("emergency_contact_phone", "紧急联系电话", Phone, PhoneMask),
+			spec("emergency_relation", "关系", Text, Hidden),
+		}},
+		{"key_contact", []FieldSpec{
+			spec("name", "姓名", Text, Hidden),
+			spec("relation", "关系", Text, Hidden),
+			spec("phone", "手机号", Phone, PhoneMask),
+			spec("alt_phone", "备用电话", Phone, PhoneMask),
+			spec("address", "常用地址", Text, Hidden),
+			spec("birthday", "生日 YYYY-MM-DD", Text, Hidden),
+			spec("note", "备注", Text, Hidden),
+		}},
+		{"custom", []FieldSpec{
+			spec("category", "分类", Text, Hidden),
+			spec("label_1", "字段名 1", Text, Hidden),
+			spec("value_1", "字段值 1", Text, Hidden),
+			spec("label_2", "字段名 2", Text, Hidden),
+			spec("value_2", "字段值 2", Text, Hidden),
+			spec("label_3", "字段名 3", Text, Hidden),
+			spec("value_3", "字段值 3", Text, Hidden),
 		}},
 	}
 }
