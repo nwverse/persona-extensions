@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"slices"
 	"sort"
@@ -1141,6 +1142,43 @@ func (c *Curator) settleAll(today string, run *store.Run) {
 	c.settleSubset(today, run, nil)
 }
 
+const (
+	claimsShadowExpiredWhy          = "all claim groups expired"
+	claimsShadowNotStartedWhy       = "claim group start not yet reached"
+	claimsShadowCatExpired          = "claims_expired"
+	claimsShadowCatNotStarted       = "claims_not_yet_started"
+	claimsShadowCatLegacySuperseded = "legacy_vt_superseded_by_claims"
+	claimsShadowCatUnexplained      = "unexplained"
+)
+
+// classifyClaimsShadowDiff assigns a claims_read=shadow settlement difference
+// to a closed set. The two claim reasons must match SettleWithClaimsSource.
+func classifyClaimsShadowDiff(mode string, oldDec, newDec Decision) string {
+	switch {
+	case newDec.Status == entry.Retired && newDec.Why == claimsShadowExpiredWhy:
+		return claimsShadowCatExpired
+	case newDec.Status == entry.Candidate && newDec.Why == claimsShadowNotStartedWhy:
+		return claimsShadowCatNotStarted
+	case mode == ApplicabilityMergeOn && newDec.Status != oldDec.Status &&
+		(oldDec.Status == entry.Retired || oldDec.Status == entry.Candidate):
+		return claimsShadowCatLegacySuperseded
+	default:
+		return claimsShadowCatUnexplained
+	}
+}
+
+// recordClaimsShadowDiff appends one strictly text-free difference line to
+// run.Notes and the standard log. Entry text, quotes and Decision.Why values
+// must never be included.
+func recordClaimsShadowDiff(run *store.Run, id, mode string, oldDec, newDec Decision) {
+	line := fmt.Sprintf("claims_read_settle_diff id=%s old=%s new=%s cat=%s",
+		id, oldDec.Status, newDec.Status, classifyClaimsShadowDiff(mode, oldDec, newDec))
+	if run != nil {
+		run.Notes = append(run.Notes, line)
+	}
+	log.Print(line)
+}
+
 func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]bool) {
 	s := c.St.S
 	effectiveToday := maxDay(today, latestActiveDayOf(s))
@@ -1208,6 +1246,7 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 				claimsDec, _ := SettleWithClaimsSource(s, e, t, effectiveToday, mode, claimsSrcOn)
 				if claimsDec.Status != d.Status {
 					run.Counts["claims_read_settle_diff"]++
+					recordClaimsShadowDiff(run, e.ID, mode, d, claimsDec)
 				}
 			}
 			if mode == ApplicabilityMergeShadow && shadowCol != nil {
