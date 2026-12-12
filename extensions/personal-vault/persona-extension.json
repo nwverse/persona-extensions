@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "id": "personal-vault",
+  "name": "个人资料库",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "检查本地加密密钥格式和当前设备身份，用示例文本测试复制。此版本尚不能保存个人资料。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/personal-vault.md",
+  "tags": ["个人资料", "隐私", "本地"],
+  "engines": {"persona": ">=202612070714", "extension_protocol": 1},
+  "runtime": {
+    "mode": "process",
+    "rpc": "stdio",
+    "command": {
+      "linux-amd64": "bin/personal-vault-linux-amd64",
+      "linux-arm64": "bin/personal-vault-linux-arm64",
+      "darwin-amd64": "bin/personal-vault-darwin-amd64",
+      "darwin-arm64": "bin/personal-vault-darwin-arm64"
+    }
+  },
+  "activation_events": ["on_call"],
+  "secrets": [{
+    "name": "vault_key",
+    "title": "本地加密密钥",
+    "description": "请生成 32 字节随机密钥，以 64 位十六进制填写一次。请在设备和 Persona 之外独立备份。后续版本将用它解锁资料库；当前版本只检查格式。"
+  }],
+  "contributes": {
+    "ui": [{"id": "personal-vault", "title": "个人资料库", "placement": "nav_page", "icon": "lock"}]
+  }
+}

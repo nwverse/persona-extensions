@@ -1,0 +1,11 @@
+{
+  "name": "Personal Vault",
+  "description": "Check the local encryption key format and viewing device, then try copying sample text. This version cannot store personal information.",
+  "secrets": {
+    "vault_key": {
+      "title": "Local encryption key",
+      "description": "Enter 32 random bytes once as 64 hexadecimal digits. Keep a separate backup outside Persona and off this device. A future version will use this key to unlock the vault. This version only checks the format."
+    }
+  },
+  "ui": {"personal-vault": "Personal Vault"}
+}
