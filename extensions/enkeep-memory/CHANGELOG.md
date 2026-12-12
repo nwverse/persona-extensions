@@ -1,5 +1,17 @@
 # enkeep-memory changelog
 
+## 0.7.44
+
+- **Control overview hard rules and review them offline.**
+  - Mark an active overview contract hard or remove that state with a single action scoped to the targeted pattern, mirrored to its overview ledger rule with rollback on synchronization failure. Explicit step-down now accepts every hard-rule origin, and a new offline `hard-review` plan/apply workflow writes default-keep checklists, validates identifiers strictly, applies repeat-safe changes under the exclusive serve lock, and emits text-free receipts. Monthly `era_closed` batch runs gain a circuit breaker with deterministic pending-item closure and precise detection of user-deleted backing evidence.
+- **Extract day recaps and guard all-day recording facts.**
+  - Day-recap documents now decode `timeline[]` and `actions[]` alongside legacy entry and todo lists, tolerate non-array gaps and flexible point values, and fall back to minimal multi-line recap content within the recording text limit. All-day recordings are detected as non-whole units and retain their source metadata. Owner-targeted recording facts must cite a self-attributed speaker line and are otherwise rejected deterministically, preventing another speaker's statements from being attributed to the user.
+- **Reduce repeated claims folding, container traversal, and cold-tier reads without changing results.**
+  - Add semantic-preserving settlement fast paths, memoized bounded-depth container traversal with deterministic group deduplication, `ColdEntryBatchLookup` and `EntryLookupCache` with strict read-length and identifier validation, and a bounded concurrency-safe `ClaimsReadCache` for pass-scoped folds. Existing behavior and output remain unchanged.
+- **Share audit caches and avoid redundant standing, pagination, and recall work.**
+  - Exit-audit stages now share pass-scoped lookup and read caches, and standing-only export can skip full recall-pool materialization. Warm pages reuse prior folds and omit unnecessary wire metadata, while yielded-recall probes use an immutable inverted `recall.Index` with results identical to sequential search. Configuration changes trigger asynchronous pool warmup and discard results from stale generations; output and defaults are unchanged.
+- Prompt versions, ruleset versions, ledger schema version, manifest settings schema, `sdk/`, and the root marketplace catalog are unchanged.
+
 ## 0.7.43
 
 - **Record content-free shadow settlement differences.**
