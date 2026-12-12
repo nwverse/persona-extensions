@@ -116,3 +116,29 @@ func TestDraftNeverRetriesUncertainSave(t *testing.T) {
 		t.Fatal("uncertain save allowed automatic replay", err)
 	}
 }
+
+func TestConcurrentDraftConsumption(t *testing.T) {
+	service, store, version := populated(t)
+	draft, err := service.PrepareDraft(version, phoneEdit())
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 8)
+	for range cap(results) {
+		go func() {
+			_, err := service.CommitDraft(draft.DraftID, version)
+			results <- err
+		}()
+	}
+	var saved int
+	for range cap(results) {
+		if err := <-results; err == nil {
+			saved++
+		} else if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrConflict) {
+			t.Fatal(err)
+		}
+	}
+	if saved != 1 || store.version != version+1 {
+		t.Fatalf("one approval produced %d saves at version %d", saved, store.version)
+	}
+}

@@ -186,3 +186,45 @@ func TestSnapshotFailuresAndConcurrentWriters(t *testing.T) {
 		t.Fatalf("competing writers: %v, %v, version %d", first, second, store.version)
 	}
 }
+
+func TestSubsetUsesOnlySelectedLevelsAndReturnsSafeLocator(t *testing.T) {
+	service, _, version := populated(t)
+	invoice := Record{ID: "billing", SubjectID: "self", TemplateID: "invoice", Title: "Private label", Fields: map[string]string{
+		"title": "Public", "tax_id": "TEST00001234", "bank_account": "000000009999",
+	}}
+	version = save(t, service, version, Change{Record: &invoice})
+	chat := View{Channel: ChannelChat}
+	selection := Selection{RecordID: invoice.ID, Fields: []string{"title"}}
+	if got, err := service.Project(selection, chat); err != nil || got.Text != "Public" || got.Sensitivity != L1 {
+		t.Fatalf("unselected secret changed public selection: %+v, %v", got, err)
+	}
+	selection.Fields = append(selection.Fields, "tax_id")
+	got, err := service.Project(selection, chat)
+	if err != nil || got.RecordID != invoice.ID || got.Text != "" || got.Summary != "抬头：**** 税号：****1234" || got.Sensitivity != L2 {
+		t.Fatalf("unsafe private subset: %+v, %v", got, err)
+	}
+	selection.Fields = append(selection.Fields, "bank_account")
+	if got, err := service.Project(selection, chat); !errors.Is(err, ErrForbidden) || got != (Projection{}) {
+		t.Fatalf("secret subset returned data: %+v, %v", got, err)
+	}
+	change := SensitivityChange{RecordID: invoice.ID, Level: L1, ConfirmedChatDisclosure: true}
+	version, err = service.SetSensitivity(ActorOwnerUI, version, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change = SensitivityChange{RecordID: invoice.ID, FieldKey: "bank_account", Level: L3}
+	version, err = service.SetSensitivity(ActorOwnerUI, version, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.Level = Inherit
+	if _, err := service.SetSensitivity(ActorOwnerUI, version, change); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatal("clearing the override disclosed an inherited L1 field", err)
+	}
+	if _, err := service.SetSensitivity(ActorAssistant, version-1, change); !errors.Is(err, ErrForbidden) {
+		t.Fatal("authorization did not precede the stale version check", err)
+	}
+	if got, err := service.Project(Selection{ProfileID: "delivery", RecipeID: "address_detail"}, chat); err != nil || got.ProfileID != "delivery" || got.Summary != "详细地址：****" {
+		t.Fatalf("missing masked profile locator: %+v, %v", got, err)
+	}
+}

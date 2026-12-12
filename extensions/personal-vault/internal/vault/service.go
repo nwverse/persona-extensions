@@ -190,5 +190,10 @@ func (service *Service) Project(selection Selection, view View) (Projection, err
 	if err != nil {
 		return Projection{}, err
 	}
-	return project(fields, view)
+	result, err := project(fields, view)
+	if err != nil {
+		return Projection{}, err
+	}
+	result.RecordID, result.ProfileID = selection.RecordID, selection.ProfileID
+	return result, nil
 }

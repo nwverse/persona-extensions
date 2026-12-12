@@ -75,6 +75,8 @@ type View struct {
 }
 
 type Projection struct {
+	RecordID    string      `json:"record_id,omitempty"`
+	ProfileID   string      `json:"profile_id,omitempty"`
 	Sensitivity Sensitivity `json:"sensitivity"`
 	Text        string      `json:"text,omitempty"`
 	Summary     string      `json:"summary,omitempty"`
