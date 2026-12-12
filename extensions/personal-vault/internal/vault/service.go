@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -15,12 +16,14 @@ type SnapshotStore interface {
 var ErrConflict = errors.New("vault version changed")
 
 type Service struct {
-	store SnapshotStore
-	now   func() time.Time
+	store   SnapshotStore
+	now     func() time.Time
+	draftMu sync.Mutex
+	drafts  map[string]pendingDraft
 }
 
 func NewService(store SnapshotStore) *Service {
-	return &Service{store: store, now: time.Now}
+	return &Service{store: store, now: time.Now, drafts: make(map[string]pendingDraft)}
 }
 
 type Change struct {
@@ -97,7 +100,7 @@ func (service *Service) loadAt(expectedVersion uint64) (*snapshot, error) {
 	return state, nil
 }
 
-func (state *snapshot) apply(change Change, now time.Time) (string, error) {
+func (state *snapshot) apply(actor Actor, change Change, now time.Time) (string, error) {
 	var action string
 	switch {
 	case change.Subject != nil && change.Record == nil && change.Profile == nil:
@@ -115,6 +118,12 @@ func (state *snapshot) apply(change Change, now time.Time) (string, error) {
 			}
 			record.CreatedAt = prior.CreatedAt
 			record.Sensitivity, record.FieldSensitivity = prior.Sensitivity, prior.FieldSensitivity
+			if actor == ActorAssistant && prior.hasSecret() {
+				return "", ErrForbidden
+			}
+		}
+		if actor == ActorAssistant && record.hasSecret() {
+			return "", ErrForbidden
 		}
 		state.Records[record.ID] = record
 		action = "save_record"
@@ -148,7 +157,7 @@ func (service *Service) Save(actor Actor, expectedVersion uint64, change Change)
 	if err != nil {
 		return 0, err
 	}
-	action, err := state.apply(change, service.now().UTC())
+	action, err := state.apply(actor, change, service.now().UTC())
 	if err != nil {
 		return 0, err
 	}

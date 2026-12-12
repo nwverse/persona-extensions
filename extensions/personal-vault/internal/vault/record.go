@@ -61,6 +61,16 @@ func (record Record) effective(spec FieldSpec) Sensitivity {
 	return spec.DefaultSensitivity
 }
 
+func (record Record) hasSecret() bool {
+	template, _ := lookupTemplate(record.TemplateID)
+	for _, spec := range template.Fields {
+		if _, exists := record.Fields[spec.Key]; exists && record.effective(spec) == L3 {
+			return true
+		}
+	}
+	return false
+}
+
 func (record Record) fields() ([]field, error) {
 	template, ok := lookupTemplate(record.TemplateID)
 	if !ok || len(record.Fields) == 0 || record.Sensitivity > L3 {
