@@ -1575,6 +1575,63 @@ func TestApplicabilityConfirmedHardLimitedKeptExplicitExcludedAndBudgetOverflowA
 	if ev.Layer != "memsrc" || ev.ID != "lr-overflow-3" || ev.Op != "hard_absent_alert" || !ev.HardBefore || !ev.HardAfter || ev.Reason != entry.ExitReasonBudgetFull {
 		t.Fatalf("unexpected hard_absent_alert event: %+v", ev)
 	}
+
+	// Part 3: A confirmed-hard rule excluded by isForeignSystemOnlyReading must still emit
+	// a text-free hard_absent_alert rather than being silently swallowed by sensitive_scene_gated.
+	logBuf.Reset()
+	foreignSecret := "SYNTHETIC_FOREIGN_HARD_BODY_MUST_NOT_LEAK"
+	foreignOnlyReading := &settle.ClaimsReading{
+		ID: "lr-foreign-only",
+		Groups: []settle.ClaimGroupReading{{
+			Group: entry.ClaimGroup{},
+			App: settle.Applicability{
+				Place: settle.PlaceApplicability{
+					Value:     settle.TriLimited,
+					LimitedTo: []settle.Place{{System: "external_system", Project: "studio-ext"}},
+				},
+			},
+		}},
+	}
+	lrForeign := Candidate{
+		ID:                   "lr-foreign-only",
+		Bucket:               BucketContract,
+		Kind:                 entry.KindRules,
+		L1:                   true,
+		FromLedger:           true,
+		Hard:                 true,
+		Origin:               "user_authored",
+		ConfirmedBy:          "user",
+		HardReason:           "user_confirmed",
+		UserOwned:            true,
+		Score:                190,
+		Text:                 "[硬] " + foreignSecret + " keep kiln damper records",
+		ApplicabilityReading: foreignOnlyReading,
+	}
+	chosenForeign, _ := ResidentWithinWithOptions([]Candidate{lrForeign}, ApplicabilityMaxResidentBytes, 100, ResidentOptions{
+		StandingProfile: StandingProfileApplicability,
+		AsOfDay:         asOf,
+	})
+	if len(chosenForeign) != 0 {
+		t.Fatalf("foreign-only confirmed-hard rule should be excluded from standing, got %+v", chosenForeign)
+	}
+	rawForeignLog := strings.TrimSpace(logBuf.String())
+	if rawForeignLog == "" {
+		t.Fatal("expected text-free hard_absent_alert for foreign-system-only confirmed-hard rule")
+	}
+	if strings.Contains(rawForeignLog, foreignSecret) {
+		t.Fatalf("foreign-only hard_absent_alert leaked rule text: %q", rawForeignLog)
+	}
+	foreignLines := strings.Split(rawForeignLog, "\n")
+	if len(foreignLines) != 1 || !strings.HasPrefix(foreignLines[0], entry.HardAuditLogPrefix) {
+		t.Fatalf("unexpected foreign-only audit log output: %q", rawForeignLog)
+	}
+	var foreignEv entry.HardAuditEvent
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(foreignLines[0], entry.HardAuditLogPrefix)), &foreignEv); err != nil {
+		t.Fatalf("invalid foreign-only audit JSON %q: %v", foreignLines[0], err)
+	}
+	if foreignEv.Layer != "memsrc" || foreignEv.ID != "lr-foreign-only" || foreignEv.Op != "hard_absent_alert" || !foreignEv.HardBefore || !foreignEv.HardAfter || foreignEv.Reason != "foreign_system_only" {
+		t.Fatalf("unexpected foreign-only hard_absent_alert event: %+v", foreignEv)
+	}
 }
 
 func TestApplicabilitySuppressGuardrailsByConfirmedHard(t *testing.T) {

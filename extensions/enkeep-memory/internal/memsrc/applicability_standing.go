@@ -539,14 +539,18 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 				continue
 			}
 			disp, reason, covBy := resolveExclusion(c)
-			if !isAllowedConfirmedHardAbsence(disp, reason, covBy) {
+			if blockedForeignSystem[c.ID] || !isAllowedConfirmedHardAbsence(disp, reason, covBy) {
+				alertReason := reason
+				if blockedForeignSystem[c.ID] {
+					alertReason = "foreign_system_only"
+				}
 				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
 					Layer:      "memsrc",
 					ID:         c.ID,
 					Op:         "hard_absent_alert",
 					HardBefore: true,
 					HardAfter:  true,
-					Reason:     reason,
+					Reason:     alertReason,
 					CoveredBy:  covBy,
 				}))
 			}

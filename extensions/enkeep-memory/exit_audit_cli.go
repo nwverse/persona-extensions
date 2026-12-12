@@ -672,25 +672,44 @@ func probeYieldedRecall(st *store.State, src offlineExitSources, claimsIn shared
 			matched := false
 			if tierKey == memsrc.YieldTierPrimarilyElsewhere {
 				places := extractYieldedLimitedPlaces(id, backing, src, claimsIn)
-				placeQuery := strings.Join(places, " ")
-				if placeQuery != "" {
+				for _, place := range places {
 					res := recall.Search(st, recall.Query{
-						Text:  placeQuery,
+						Text:  place,
 						Limit: recall.MostLimit,
 						Today: today,
 					})
-					matched = recallResultHitsAny(res, targetIDs)
+					if recallResultHitsAny(res, targetIDs) {
+						matched = true
+						break
+					}
 				}
 				if !matched {
 					cue := probeYieldedTopicCue(id, backing, src)
-					combined := strings.TrimSpace(placeQuery + " " + cue)
-					if combined != "" && combined != placeQuery {
-						res := recall.Search(st, recall.Query{
-							Text:  combined,
-							Limit: recall.MostLimit,
-							Today: today,
-						})
-						matched = recallResultHitsAny(res, targetIDs)
+					if cue != "" {
+						if len(places) == 0 {
+							res := recall.Search(st, recall.Query{
+								Text:  cue,
+								Limit: recall.MostLimit,
+								Today: today,
+							})
+							matched = recallResultHitsAny(res, targetIDs)
+						} else {
+							for _, place := range places {
+								combined := strings.TrimSpace(place + " " + cue)
+								if combined == "" || combined == place {
+									continue
+								}
+								res := recall.Search(st, recall.Query{
+									Text:  combined,
+									Limit: recall.MostLimit,
+									Today: today,
+								})
+								if recallResultHitsAny(res, targetIDs) {
+									matched = true
+									break
+								}
+							}
+						}
 					}
 				}
 			} else {
@@ -716,12 +735,27 @@ func probeYieldedRecall(st *store.State, src offlineExitSources, claimsIn shared
 	return out
 }
 
+func lookupOverviewPattern(ov *overview.State, id string) *overview.Pattern {
+	if ov == nil {
+		return nil
+	}
+	if p := ov.Patterns[id]; p != nil {
+		return p
+	}
+	if baseID, _, ok := parseOverviewCarrierID(id); ok && baseID != id {
+		return ov.Patterns[baseID]
+	}
+	return nil
+}
+
 func resolveYieldedProbeBacking(st *store.State, id string, src offlineExitSources) (map[string]bool, []*entry.Entry) {
 	targetIDs := map[string]bool{}
 	var backing []*entry.Entry
 	if e := st.Entries[id]; e != nil {
-		targetIDs[id] = true
-		backing = append(backing, e)
+		if e.Live() {
+			targetIDs[id] = true
+			backing = append(backing, e)
+		}
 		return targetIDs, backing
 	}
 	seen := map[string]bool{}
@@ -731,8 +765,8 @@ func resolveYieldedProbeBacking(st *store.State, id string, src offlineExitSourc
 			continue
 		}
 		seen[bid] = true
-		targetIDs[bid] = true
-		if e := st.Entries[bid]; e != nil {
+		if e := st.Entries[bid]; e != nil && e.Live() {
+			targetIDs[bid] = true
 			backing = append(backing, e)
 		}
 	}
@@ -847,8 +881,8 @@ func probeYieldedTopicCue(id string, backing []*entry.Entry, src offlineExitSour
 			raw = r.Text
 		}
 	}
-	if strings.TrimSpace(raw) == "" && src.Overview != nil {
-		if p := src.Overview.Patterns[id]; p != nil {
+	if strings.TrimSpace(raw) == "" {
+		if p := lookupOverviewPattern(src.Overview, id); p != nil {
 			raw = p.Text
 		}
 	}
@@ -1015,23 +1049,21 @@ func exitAuditLinesWithSources(cands []memsrc.Candidate, entries map[string]*ent
 }
 
 func independentLineEntries(id string, src offlineExitSources) []string {
-	if src.Overview != nil {
-		if p := src.Overview.Patterns[id]; p != nil {
-			out := make([]string, 0, len(p.EvidenceIDs)+len(p.CoveredIDs))
-			seen := map[string]bool{}
-			for _, list := range [][]string{p.EvidenceIDs, p.CoveredIDs} {
-				for _, eid := range list {
-					eid = strings.TrimSpace(eid)
-					if eid == "" || seen[eid] {
-						continue
-					}
-					seen[eid] = true
-					out = append(out, eid)
+	if p := lookupOverviewPattern(src.Overview, id); p != nil {
+		out := make([]string, 0, len(p.EvidenceIDs)+len(p.CoveredIDs))
+		seen := map[string]bool{}
+		for _, list := range [][]string{p.EvidenceIDs, p.CoveredIDs} {
+			for _, eid := range list {
+				eid = strings.TrimSpace(eid)
+				if eid == "" || seen[eid] {
+					continue
 				}
+				seen[eid] = true
+				out = append(out, eid)
 			}
-			if len(out) > 0 {
-				return out
-			}
+		}
+		if len(out) > 0 {
+			return out
 		}
 	}
 	if src.Ledger != nil {

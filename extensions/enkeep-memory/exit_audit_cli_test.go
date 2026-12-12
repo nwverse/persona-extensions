@@ -1133,3 +1133,191 @@ func TestExitAuditProbeYieldedRecallSummaryIsTextFree(t *testing.T) {
 		t.Fatalf("missed probe = %+v, want probed=1 hit=0 missed=[synth-missing-entry]", missedProbe)
 	}
 }
+
+func TestExitAuditProbeYieldedRecallOverviewCarrierIDsAndMultiPlace(t *testing.T) {
+	memsrc.ClearPagePoolCache()
+	dir := t.TempDir()
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stH.S.ActiveDays = []string{"2026-12-08", "2026-12-09"}
+
+	const secretOverviewSentinel = "SYNTHETIC_OVERVIEW_SENTINEL_NEVER_IN_PROBE"
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	shedCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-shed", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	vineyardCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-vineyard", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	studioCoord := entry.ClaimCoord{S: entry.SrcAbout, RK: "about", Sp: "studio-north", Ro: "user"}
+	pad := strings.Repeat("ceramic-glaze-catalog ", 18)
+
+	// Fill >32768 B with higher-importance contracts so class-1 overview carriers yield.
+	for i := 0; i < 65; i++ {
+		id := fmt.Sprintf("synth-ovprobe-t3-%02d", i)
+		text := fmt.Sprintf("Main kiln schedule rule %02d for studio log: %s", i, pad)
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Choice: text, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-08",
+				SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		e.Claims = buildRootApplicabilityClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			mainCoord, "2026-12-08",
+		)
+		stH.S.Entries[id] = e
+	}
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("synth-ovprobe-t2-%02d", i)
+		text := fmt.Sprintf("Shed lumber seasoning rule %02d: %s", i, pad)
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Choice: text, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-08",
+				Workspace: "project-shed", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		e.Claims = buildRootApplicabilityClaims(t, e,
+			entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+			shedCoord, "2026-12-08",
+		)
+		stH.S.Entries[id] = e
+	}
+
+	// Backing entry for ov:pattern:aabbcc1122 with two LimitedTo projects (project-orchard, project-vineyard)
+	// while the live entry itself is scoped to project-vineyard, verifying both prefixed overview ID resolution
+	// and per-place recall probing without space-joined dilution.
+	patText := "Brace hillside cedar stakes in project-vineyard before coastal frost " + secretOverviewSentinel
+	patEv := &entry.Entry{
+		ID: "synth-ov-pat-ev", Facet: entry.Judgement, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text: patText, Choice: patText, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-vineyard"}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-ov-pat-ev", Day: "2026-12-08",
+			Workspace: "project-vineyard", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf, Quote: patText,
+		}},
+	}
+	patEv.Claims = buildRootApplicabilityClaims(t, patEv,
+		entry.ClaimKey{
+			Sc: []entry.ClaimScope{
+				{K: entry.ScopeProject, N: "project-orchard"},
+				{K: entry.ScopeProject, N: "project-vineyard"},
+			},
+			Ss: entry.ClaimStated,
+			D:  true,
+		},
+		vineyardCoord, "2026-12-08",
+	)
+	stH.S.Entries[patEv.ID] = patEv
+
+	// Backing entry for ov:profile:ddeeff3344 in Tier 2 (no_evidence_here) from a non-main space.
+	profText := "Catalogs pressed coastal lichen specimens inside the north herbarium " + secretOverviewSentinel
+	profEv := &entry.Entry{
+		ID: "synth-ov-prof-ev", Facet: entry.Persona, Type: "role", Status: entry.Stable, Origin: entry.SelfReport,
+		Text: profText, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAbout, Ref: "about/coastal-herbarium", Space: "studio-north", Day: "2026-12-08",
+			Role: "user", Who: entry.WhoSelf, Quote: profText,
+		}},
+	}
+	profEv.Claims = buildRootApplicabilityClaims(t, profEv,
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		studioCoord, "2026-12-08",
+	)
+	stH.S.Entries[profEv.ID] = profEv
+
+	if err := stH.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	ovH, err := overview.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:aabbcc1122"] = &overview.Pattern{
+			ID: "ov:aabbcc1122", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+			Lifecycle: overview.Core, Text: "Brace hillside cedar stakes before coastal frost " + secretOverviewSentinel,
+			EvidenceIDs: []string{patEv.ID}, ScenesCount: 3, SourcesCount: 4, UniqueQuotes: 3, LastEvidence: "2026-12-08",
+		}
+		s.Patterns["ov:ddeeff3344"] = &overview.Pattern{
+			ID: "ov:ddeeff3344", Facet: string(entry.Persona), Kind: overview.KindProfileCore,
+			Lifecycle: overview.Core, Text: "Catalogs pressed coastal lichen specimens in the north herbarium " + secretOverviewSentinel,
+			EvidenceIDs: []string{profEv.ID}, ScenesCount: 3, SourcesCount: 4, UniqueQuotes: 3, LastEvidence: "2026-12-08",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, probe, err := runExitAuditWithProbe(exitAuditOpts{
+		State:              dir,
+		Today:              "2026-12-09",
+		Lang:               "en",
+		List:               memsrc.StandingProfileApplicability,
+		ResidentBytes:      memsrc.ApplicabilityMaxResidentBytes,
+		ClaimsRead:         curate.ClaimsReadOn,
+		ProbeYieldedRecall: true,
+	})
+	if err != nil {
+		t.Fatalf("runExitAuditWithProbe: %v", err)
+	}
+	if !rep.Pass {
+		t.Fatalf("audit failed unexpectedly: failures=%+v", rep.Failures)
+	}
+	ys := rep.PerTurn.YieldedByTier
+	if ys == nil {
+		t.Fatal("yielded_by_tier must be populated")
+	}
+	tier1IDs := ys.YieldedIDsByTier[memsrc.YieldTierPrimarilyElsewhere]
+	tier2IDs := ys.YieldedIDsByTier[memsrc.YieldTierNoEvidenceHere]
+	if !slices.Contains(tier1IDs, "ov:pattern:aabbcc1122") {
+		t.Fatalf("expected ov:pattern:aabbcc1122 in primarily_elsewhere yielded IDs, got %v", tier1IDs)
+	}
+	if !slices.Contains(tier2IDs, "ov:profile:ddeeff3344") {
+		t.Fatalf("expected ov:profile:ddeeff3344 in no_evidence_here yielded IDs, got %v", tier2IDs)
+	}
+	wantProbed := len(tier1IDs) + len(tier2IDs)
+	if probe == nil || probe.Probed != wantProbed || probe.Hit != wantProbed || len(probe.MissedIDs) != 0 {
+		t.Fatalf("probe = %+v, want probed=%d hit=%d missed=[]", probe, wantProbed, wantProbed)
+	}
+	probeRaw, err := json.Marshal(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(probeRaw), secretOverviewSentinel) {
+		t.Fatalf("probe JSON leaked overview body text: %s", probeRaw)
+	}
+
+	// Verify dead/superseded backing entries are filtered out by resolveYieldedProbeBacking
+	// and both prefixed (ov:guardrail:<hex>) and bare (ov:<hex>) overview IDs resolve cleanly.
+	deadEv := &entry.Entry{
+		ID: "synth-ov-dead-ev", Facet: entry.Judgement, Kind: entry.KindRule, Status: entry.Superseded, Origin: entry.SelfReport,
+		Text: "OBSOLETE_DEAD_BACKING_TEXT_MUST_NOT_BE_USED", Count: 1, First: "2026-10-01", Last: "2026-10-02",
+	}
+	stH.S.Entries[deadEv.ID] = deadEv
+	srcWithDead := offlineExitSources{
+		Overview: &overview.State{
+			Patterns: map[string]*overview.Pattern{
+				"ov:9988776655": {
+					ID:          "ov:9988776655",
+					Text:        "Fallback pattern text for pottery slip sieve",
+					EvidenceIDs: []string{deadEv.ID, patEv.ID},
+				},
+			},
+		},
+	}
+	for _, cid := range []string{"ov:guardrail:9988776655", "ov:9988776655"} {
+		tids, backing := resolveYieldedProbeBacking(stH.S, cid, srcWithDead)
+		if !tids[patEv.ID] || tids[deadEv.ID] || len(backing) != 1 || backing[0].ID != patEv.ID {
+			t.Fatalf("resolveYieldedProbeBacking(%q) = (ids=%v, len=%d), want only live %s", cid, tids, len(backing), patEv.ID)
+		}
+		cue := probeYieldedTopicCue(cid, backing, srcWithDead)
+		if strings.Contains(cue, "OBSOLETE_DEAD_BACKING_TEXT") {
+			t.Fatalf("probeYieldedTopicCue(%q) used dead backing entry text: %q", cid, cue)
+		}
+	}
+}
