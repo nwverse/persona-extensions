@@ -1,10 +1,9 @@
 package settle
 
 import (
-	"crypto/sha256"
-	"encoding/json"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -525,46 +524,201 @@ type memberMemoEntry struct {
 	descendants map[string]bool
 }
 
-func claimsCorrectionsDigest(cs []ClaimsCorrection) string {
+func writeKeyStr(b *strings.Builder, s string) {
+	b.WriteString(strconv.Itoa(len(s)))
+	b.WriteByte(':')
+	b.WriteString(s)
+	b.WriteByte(';')
+}
+
+func writeKeyBool(b *strings.Builder, v bool) {
+	if v {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte(';')
+}
+
+func writeKeyInt(b *strings.Builder, v int) {
+	b.WriteString(strconv.Itoa(v))
+	b.WriteByte(';')
+}
+
+func writeKeyPlace(b *strings.Builder, p Place) {
+	writeKeyStr(b, p.System)
+	writeKeyStr(b, p.Space)
+	writeKeyStr(b, p.Project)
+	writeKeyStr(b, p.Task)
+}
+
+func writeKeyPlaces(b *strings.Builder, ps []Place) {
+	writeKeyInt(b, len(ps))
+	for _, p := range ps {
+		writeKeyPlace(b, p)
+	}
+}
+
+func writeKeyStrings(b *strings.Builder, ss []string) {
+	writeKeyInt(b, len(ss))
+	for _, s := range ss {
+		writeKeyStr(b, s)
+	}
+}
+
+func writeKeyRoles(b *strings.Builder, rs []ActorRole) {
+	writeKeyInt(b, len(rs))
+	for _, r := range rs {
+		writeKeyStr(b, string(r))
+	}
+}
+
+// ClaimsCorrectionsDigest returns a canonical, collision-free digest string
+// covering every field of cs (grade and event fields including Dimension,
+// DirectUser, and explicit Place presence).
+func ClaimsCorrectionsDigest(cs []ClaimsCorrection) string {
 	if len(cs) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	for i, c := range cs {
-		if i > 0 {
-			b.WriteByte('\x1e')
-		}
-		if c.Reading {
-			b.WriteByte('1')
-		} else {
-			b.WriteByte('0')
-		}
-		b.WriteByte('\x1f')
-		b.WriteString(c.Event.ID)
-		b.WriteByte('\x1f')
-		b.WriteString(c.Event.At)
-		b.WriteByte('\x1f')
-		b.WriteString(string(c.Event.Type))
-		b.WriteByte('\x1f')
-		b.WriteString(c.Event.Revokes)
-		b.WriteByte('\x1f')
-		if c.Event.All {
-			b.WriteByte('1')
-		} else {
-			b.WriteByte('0')
-		}
-		b.WriteByte('\x1f')
+	b.Grow(len(cs) * 64)
+	writeKeyInt(&b, len(cs))
+	for _, c := range cs {
+		writeKeyBool(&b, c.Reading)
+		writeKeyStr(&b, c.Event.ID)
+		writeKeyStr(&b, c.Event.At)
+		writeKeyStr(&b, string(c.Event.Type))
+		writeKeyStr(&b, string(c.Event.Dimension))
+		writeKeyStr(&b, c.Event.Revokes)
+		writeKeyBool(&b, c.Event.All)
+		writeKeyBool(&b, c.Event.DirectUser)
+		writeKeyBool(&b, c.Event.Place != nil)
 		if c.Event.Place != nil {
-			b.WriteString(c.Event.Place.System)
-			b.WriteByte('\x1d')
-			b.WriteString(c.Event.Place.Space)
-			b.WriteByte('\x1d')
-			b.WriteString(c.Event.Place.Project)
-			b.WriteByte('\x1d')
-			b.WriteString(c.Event.Place.Task)
+			writeKeyPlace(&b, *c.Event.Place)
 		}
-		b.WriteByte('\x1f')
-		b.WriteString(string(c.Event.Actor))
+		writeKeyStr(&b, string(c.Event.Actor))
+	}
+	return b.String()
+}
+
+func claimsCorrectionsDigest(cs []ClaimsCorrection) string {
+	return ClaimsCorrectionsDigest(cs)
+}
+
+func writeClaimGroupReadingKey(b *strings.Builder, g ClaimGroupReading) {
+	// Group (entry.ClaimGroup).
+	writeKeyStr(b, g.Group.ID)
+	writeKeyInt(b, len(g.Group.K.Sc))
+	for _, sc := range g.Group.K.Sc {
+		writeKeyStr(b, sc.K)
+		writeKeyStr(b, sc.N)
+	}
+	writeKeyStr(b, g.Group.K.Ss)
+	writeKeyBool(b, g.Group.K.D)
+	writeKeyStr(b, g.Group.K.B)
+	writeKeyStr(b, g.Group.K.R)
+	writeKeyStrings(b, g.Group.K.To)
+	writeKeyBool(b, g.Group.K.T != nil)
+	if g.Group.K.T != nil {
+		writeKeyStr(b, g.Group.K.T.F)
+		writeKeyStr(b, g.Group.K.T.U)
+		writeKeyStr(b, g.Group.K.T.Todo)
+		writeKeyBool(b, g.Group.K.T.Lt)
+		writeKeyStr(b, g.Group.K.T.H)
+	}
+	writeKeyStr(b, g.Group.K.C)
+	writeKeyStrings(b, g.Group.SN)
+	writeKeyStr(b, g.Group.Sit)
+	writeKeyStr(b, g.Group.Exc)
+	writeKeyInt(b, len(g.Group.P))
+	for _, p := range g.Group.P {
+		writeKeyStr(b, p.S)
+		writeKeyStr(b, p.RK)
+		writeKeyStr(b, p.T)
+		writeKeyStr(b, p.Sp)
+		writeKeyStr(b, p.Ws)
+		writeKeyStr(b, p.Cls)
+		writeKeyStr(b, p.Au)
+		writeKeyStr(b, p.Ro)
+		writeKeyStr(b, p.Era)
+	}
+	writeKeyInt(b, len(g.Group.U))
+	for _, u := range g.Group.U {
+		writeKeyStr(b, u.R)
+		writeKeyInt(b, len(u.X))
+		for _, x := range u.X {
+			writeKeyInt(b, x.I)
+			writeKeyStr(b, x.D)
+		}
+		writeKeyStr(b, u.C)
+	}
+	writeKeyInt(b, g.Group.Tr)
+	writeKeyBool(b, g.Group.Dg)
+
+	// App (Applicability).
+	writeKeyStr(b, g.App.ID)
+	writeKeyStr(b, string(g.App.Place.Value))
+	writeKeyPlaces(b, g.App.Place.LimitedTo)
+	writeKeyPlaces(b, g.App.Place.UsedAt)
+	writeKeyStrings(b, g.App.Place.MainRootSystems)
+	writeKeyPlaces(b, g.App.Place.NotApplicableAt)
+	writeKeyPlaces(b, g.App.Place.WidenedTo)
+	writeKeyBool(b, g.App.Place.ExcludeAll)
+	writeKeyBool(b, g.App.Place.SystemUnknown)
+	writeKeyStrings(b, g.App.Place.Basis)
+
+	writeKeyStr(b, string(g.App.Actor.Value))
+	writeKeyRoles(b, g.App.Actor.LimitedTo)
+	writeKeyRoles(b, g.App.Actor.SeenAt)
+	writeKeyRoles(b, g.App.Actor.Excluded)
+	writeKeyRoles(b, g.App.Actor.WidenedTo)
+	writeKeyBool(b, g.App.Actor.ExcludeAll)
+	writeKeyStrings(b, g.App.Actor.Basis)
+
+	writeKeyStr(b, string(g.App.Time.Value))
+	writeKeyBool(b, g.App.Time.Vt != nil)
+	if g.App.Time.Vt != nil {
+		writeKeyStr(b, g.App.Time.Vt.F)
+		writeKeyStr(b, g.App.Time.Vt.T)
+		writeKeyStr(b, g.App.Time.Vt.P)
+		writeKeyStr(b, g.App.Time.Vt.B)
+	}
+	writeKeyBool(b, g.App.Time.TodoEnd != nil)
+	if g.App.Time.TodoEnd != nil {
+		writeKeyStr(b, g.App.Time.TodoEnd.TodoID)
+		writeKeyStr(b, g.App.Time.TodoEnd.ResolvedAt)
+	}
+	writeKeyStr(b, g.App.Time.RoughHorizon)
+	writeKeyStr(b, g.App.Time.SeedExpiring)
+	writeKeyStrings(b, g.App.Time.Basis)
+
+	writeKeyInt(b, len(g.App.Citations))
+	for _, c := range g.App.Citations {
+		writeKeyStr(b, c.System)
+		writeKeyPlace(b, c.Place)
+		writeKeyStr(b, c.Day)
+		writeKeyStr(b, c.Source)
+		writeKeyStr(b, c.Ref)
+		writeKeyInt(b, c.N)
+	}
+
+	// Input fields consumed by claims reading and folding.
+	writeKeyBool(b, g.Input.PersonFact)
+	writeKeyStrings(b, g.Input.MainSpaceNames)
+}
+
+// ClaimsReadingFoldDigest returns a canonical, collision-free digest string
+// covering every field of r that can influence FoldForWire output.
+func ClaimsReadingFoldDigest(r ClaimsReading) string {
+	var b strings.Builder
+	b.Grow(64 + len(r.Groups)*128)
+	writeKeyStr(&b, r.ID)
+	writeKeyStr(&b, r.NoGroupReason)
+	writeKeyStr(&b, r.Fallback)
+	writeKeyBool(&b, r.supersede)
+	writeKeyInt(&b, len(r.Groups))
+	for _, g := range r.Groups {
+		writeClaimGroupReadingKey(&b, g)
 	}
 	return b.String()
 }
@@ -573,30 +727,17 @@ func dedupClaimGroupReadings(groups []ClaimGroupReading) []ClaimGroupReading {
 	if len(groups) < 2 {
 		return groups
 	}
-	type dedupShape struct {
-		Group          entry.ClaimGroup
-		App            Applicability
-		PersonFact     bool
-		MainSpaceNames []string
-	}
-	seen := make(map[[32]byte]struct{}, len(groups))
+	seen := make(map[string]struct{}, len(groups))
 	out := make([]ClaimGroupReading, 0, len(groups))
+	var b strings.Builder
 	for _, g := range groups {
-		raw, err := json.Marshal(dedupShape{
-			Group:          g.Group,
-			App:            g.App,
-			PersonFact:     g.Input.PersonFact,
-			MainSpaceNames: g.Input.MainSpaceNames,
-		})
-		if err != nil {
-			out = append(out, g)
+		b.Reset()
+		writeClaimGroupReadingKey(&b, g)
+		k := b.String()
+		if _, dup := seen[k]; dup {
 			continue
 		}
-		sum := sha256.Sum256(raw)
-		if _, dup := seen[sum]; dup {
-			continue
-		}
-		seen[sum] = struct{}{}
+		seen[k] = struct{}{}
 		out = append(out, g)
 	}
 	return out
@@ -701,6 +842,12 @@ func collectMembers(
 		// entry's own (the entry's own go after on a tie).
 		kept, dropped := memberExclusions(m.Corrections)
 		own := mergeCorrectionsByAt(kept, inherited)
+		for _, d := range dropped {
+			if !seenDropped[d] {
+				seenDropped[d] = true
+				r.MemberWidensDropped = append(r.MemberWidensDropped, d)
+			}
+		}
 
 		var mkey memberMemoKey
 		canMemo := mid != ""
@@ -736,12 +883,6 @@ func collectMembers(
 			}
 		}
 
-		for _, d := range dropped {
-			if !seenDropped[d] {
-				seenDropped[d] = true
-				r.MemberWidensDropped = append(r.MemberWidensDropped, d)
-			}
-		}
 		if mid != "" {
 			visited[mid] = true
 		}

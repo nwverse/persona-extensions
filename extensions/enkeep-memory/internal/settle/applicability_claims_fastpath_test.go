@@ -508,3 +508,169 @@ func TestBuildContractMembers_DiamondDAGMemoized(t *testing.T) {
 		t.Fatalf("shared-parent FoldForWire parity failed:\ngot:  %+v\nwant: %+v", gotW, wantW)
 	}
 }
+
+func TestReadClaimsMembers_CorrectionsDigestAllCrossDimension(t *testing.T) {
+	// Verify ClaimsCorrectionsDigest distinguishes Dimension, DirectUser, and
+	// explicit Place presence even when IDs are empty.
+	allPlace := []ClaimsCorrection{{
+		Event: ApplicabilityCorrection{
+			At:        "2026-12-01",
+			Type:      ApplicabilityNotHere,
+			Dimension: CorrectionDimensionPlace,
+			All:       true,
+		},
+	}}
+	allActor := []ClaimsCorrection{{
+		Event: ApplicabilityCorrection{
+			At:        "2026-12-01",
+			Type:      ApplicabilityNotHere,
+			Dimension: CorrectionDimensionActor,
+			All:       true,
+		},
+	}}
+	if ClaimsCorrectionsDigest(allPlace) == ClaimsCorrectionsDigest(allActor) {
+		t.Fatal("ClaimsCorrectionsDigest collided on All:true with different Dimension")
+	}
+
+	directTrue := []ClaimsCorrection{{
+		Event: ApplicabilityCorrection{
+			At:         "2026-12-01",
+			Type:       ApplicabilityHereToo,
+			Dimension:  CorrectionDimensionPlace,
+			All:        true,
+			DirectUser: true,
+		},
+	}}
+	directFalse := []ClaimsCorrection{{
+		Event: ApplicabilityCorrection{
+			At:         "2026-12-01",
+			Type:       ApplicabilityHereToo,
+			Dimension:  CorrectionDimensionPlace,
+			All:        true,
+			DirectUser: false,
+		},
+	}}
+	if ClaimsCorrectionsDigest(directTrue) == ClaimsCorrectionsDigest(directFalse) {
+		t.Fatal("ClaimsCorrectionsDigest collided on DirectUser true vs false")
+	}
+
+	nilPlace := []ClaimsCorrection{{
+		Event: ApplicabilityCorrection{At: "2026-12-01", Type: ApplicabilityNotHere, Place: nil},
+	}}
+	emptyPlace := []ClaimsCorrection{{
+		Event: ApplicabilityCorrection{At: "2026-12-01", Type: ApplicabilityNotHere, Place: &Place{}},
+	}}
+	if ClaimsCorrectionsDigest(nilPlace) == ClaimsCorrectionsDigest(emptyPlace) {
+		t.Fatal("ClaimsCorrectionsDigest collided on nil Place vs empty Place{}")
+	}
+
+	// Two parent containers sharing one child leaf: parentA excludes all places,
+	// parentB excludes all actors, both with empty event IDs. Memoization must
+	// not collide and must match the un-memoized reference field-by-field.
+	ev := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-crossdim-1", Day: "2026-12-01",
+		Workspace: "project-build", Who: entry.WhoSelf, Role: "user",
+		SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+	c := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-crossdim-1",
+		day:  "2026-12-01",
+		rows: []entry.ClaimCoord{{S: "S1", Ws: "project-build", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	})
+	c.SetSeen(ev)
+	leaf := &entry.Entry{
+		ID: "synth-crossdim-leaf", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Synthetic shared leaf", Evidence: ev, Claims: c,
+	}
+	childMember := ClaimsMember{ID: leaf.ID, Entry: leaf, Born: entry.ClaimBirthChannel(leaf)}
+	members := []ClaimsMember{
+		{
+			ID:          "synth-crossdim-parent-a",
+			Corrections: allPlace,
+			Members:     []ClaimsMember{childMember},
+		},
+		{
+			ID:          "synth-crossdim-parent-b",
+			Corrections: allActor,
+			Members:     []ClaimsMember{childMember},
+		},
+	}
+
+	ctx := ClaimsContext{ID: "synth-crossdim-root", KnownProjects: []string{"project-build"}}
+	got := ReadClaimsMembers(members, ctx)
+	ref := readClaimsMembersUnmemoizedRef(members, ctx)
+	if !reflect.DeepEqual(got.Groups, ref.Groups) {
+		t.Fatalf("cross-dimension All:true memoized groups diverged from un-memoized reference:\ngot:  %+v\nwant: %+v", got.Groups, ref.Groups)
+	}
+	if len(got.Groups) != 2 {
+		t.Fatalf("expected 2 distinct groups (place ExcludeAll + actor ExcludeAll), got %d", len(got.Groups))
+	}
+	if !got.Groups[0].App.Place.ExcludeAll || got.Groups[0].App.Actor.ExcludeAll {
+		t.Fatalf("group 0 unexpected flags: place.ExcludeAll=%v actor.ExcludeAll=%v", got.Groups[0].App.Place.ExcludeAll, got.Groups[0].App.Actor.ExcludeAll)
+	}
+	if got.Groups[1].App.Place.ExcludeAll || !got.Groups[1].App.Actor.ExcludeAll {
+		t.Fatalf("group 1 unexpected flags: place.ExcludeAll=%v actor.ExcludeAll=%v", got.Groups[1].App.Place.ExcludeAll, got.Groups[1].App.Actor.ExcludeAll)
+	}
+}
+
+func TestReadClaimsMembers_MemoHitPreservesMemberWidensDropped(t *testing.T) {
+	ev := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-widen-1", Day: "2026-12-01",
+		Workspace: "project-build", Who: entry.WhoSelf, Role: "user",
+		SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+	c := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-widen-1",
+		day:  "2026-12-01",
+		rows: []entry.ClaimCoord{{S: "S1", Ws: "project-build", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	})
+	c.SetSeen(ev)
+	leaf := &entry.Entry{
+		ID: "synth-widen-leaf", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Synthetic leaf with dropped widens", Evidence: ev, Claims: c,
+	}
+	excl := Place{System: SystemPersona, Project: "project-build"}
+	widenA := Place{System: SystemPersona, Project: "project-other-a"}
+	widenB := Place{System: SystemPersona, Project: "project-other-b"}
+	exclCorr := ClaimsCorrection{
+		Event: ApplicabilityCorrection{
+			ID: "excl-shared", At: "2026-12-01T00:00:00Z", Type: ApplicabilityNotHere, Place: &excl,
+		},
+	}
+	// Two direct ClaimsMember entries with the same ID, Entry, and kept exclusion
+	// (so the second hits memo[mkey]) but distinct dropped widen events.
+	members := []ClaimsMember{
+		{
+			ID:    leaf.ID,
+			Entry: leaf,
+			Born:  entry.ClaimBirthChannel(leaf),
+			Corrections: []ClaimsCorrection{
+				exclCorr,
+				{Event: ApplicabilityCorrection{ID: "widen-drop-1", At: "2026-12-02T00:00:00Z", Type: ApplicabilityHereToo, Place: &widenA}},
+			},
+		},
+		{
+			ID:    leaf.ID,
+			Entry: leaf,
+			Born:  entry.ClaimBirthChannel(leaf),
+			Corrections: []ClaimsCorrection{
+				exclCorr,
+				{Event: ApplicabilityCorrection{ID: "widen-drop-2", At: "2026-12-03T00:00:00Z", Type: ApplicabilityHereToo, Place: &widenB}},
+			},
+		},
+	}
+
+	ctx := ClaimsContext{ID: "synth-widen-root", KnownProjects: []string{"project-build"}}
+	got := ReadClaimsMembers(members, ctx)
+	ref := readClaimsMembersUnmemoizedRef(members, ctx)
+	if !reflect.DeepEqual(got.MemberWidensDropped, []string{"widen-drop-1", "widen-drop-2"}) {
+		t.Fatalf("MemberWidensDropped = %v, want [widen-drop-1 widen-drop-2]", got.MemberWidensDropped)
+	}
+	if !reflect.DeepEqual(got.MemberWidensDropped, ref.MemberWidensDropped) {
+		t.Fatalf("MemberWidensDropped diverged from un-memoized reference: got %v, want %v", got.MemberWidensDropped, ref.MemberWidensDropped)
+	}
+}

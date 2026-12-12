@@ -175,3 +175,365 @@ func TestClaimsReadCache_IsolatedAndParity(t *testing.T) {
 		t.Fatalf("cache.Len() after Clear = (%d, %d), want (0, 0)", rAfter, fAfter)
 	}
 }
+
+func TestClaimsReadCache_FoldKeyDistinguishesContent(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+
+	makeReading := func(id, project string) settle.ClaimsReading {
+		ev := []entry.Evidence{{
+			Source: "S1", Ref: "chats/synth-fk-" + project, Day: "2026-12-01",
+			Workspace: project, Who: entry.WhoSelf, Role: "user",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}}
+		c := entry.NewClaims()
+		obs, err := entry.NewClaimObs(
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: project}}, Ss: entry.ClaimStated, D: true},
+			"", "", "chats/synth-fk-"+project, "2026-12-01", false,
+			[]entry.ClaimCoord{{S: "S1", Ws: project, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Observe(obs); err != nil {
+			t.Fatal(err)
+		}
+		c.SetSeen(ev)
+		e := &entry.Entry{
+			ID: id, Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+			Status: entry.Stable, Origin: entry.Behavior,
+			Text: "Synthetic fold key rule for " + project, Evidence: ev, Claims: c,
+		}
+		return settle.ReadEntryClaims(e, c, entry.ClaimBirthChannel(e), settle.ClaimsContext{
+			ID: id, KnownProjects: []string{"project-alpha", "project-beta", "project-gamma"},
+		})
+	}
+
+	rAlpha := makeReading("synth-fk-1", "project-alpha")
+	rBeta := makeReading("synth-fk-1", "project-beta")
+	cache := NewClaimsReadCache(0)
+
+	// Same cacheID with two distinct readings having identical len(Groups)==1.
+	gotAlpha := cache.FoldForWire("synth-fk-1", rAlpha, nil, "2026-12-15", true)
+	gotBeta := cache.FoldForWire("synth-fk-1", rBeta, nil, "2026-12-15", true)
+	wantAlpha := settle.FoldForWire(rAlpha, nil, "2026-12-15", true)
+	wantBeta := settle.FoldForWire(rBeta, nil, "2026-12-15", true)
+	if !reflect.DeepEqual(gotAlpha, wantAlpha) {
+		t.Fatalf("rAlpha fold mismatch:\ngot:  %+v\nwant: %+v", gotAlpha, wantAlpha)
+	}
+	if !reflect.DeepEqual(gotBeta, wantBeta) {
+		t.Fatalf("rBeta fold collided with rAlpha:\ngot:  %+v\nwant: %+v", gotBeta, wantBeta)
+	}
+	if reflect.DeepEqual(gotAlpha, gotBeta) {
+		t.Fatal("expected distinct WireApplicability for rAlpha vs rBeta")
+	}
+
+	// Same cacheID and same rAlpha with distinct 1-element correction slices.
+	corrCases := []struct {
+		name  string
+		corrs []settle.ClaimsCorrection
+	}{
+		{
+			name: "user_place_beta",
+			corrs: []settle.ClaimsCorrection{{
+				Event: settle.ApplicabilityCorrection{
+					ID: "c1", At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+					Dimension: settle.CorrectionDimensionPlace,
+					Place:     &settle.Place{System: settle.SystemPersona, Project: "project-beta"},
+				},
+			}},
+		},
+		{
+			name: "user_place_gamma",
+			corrs: []settle.ClaimsCorrection{{
+				Event: settle.ApplicabilityCorrection{
+					ID: "c2", At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+					Dimension: settle.CorrectionDimensionPlace,
+					Place:     &settle.Place{System: settle.SystemPersona, Project: "project-gamma"},
+				},
+			}},
+		},
+		{
+			name: "reading_place_beta",
+			corrs: []settle.ClaimsCorrection{{
+				Reading: true,
+				Event: settle.ApplicabilityCorrection{
+					ID: "c1", At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+					Dimension: settle.CorrectionDimensionPlace,
+					Place:     &settle.Place{System: settle.SystemPersona, Project: "project-beta"},
+				},
+			}},
+		},
+		{
+			name: "user_all_place",
+			corrs: []settle.ClaimsCorrection{{
+				Event: settle.ApplicabilityCorrection{
+					At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+					Dimension: settle.CorrectionDimensionPlace, All: true,
+				},
+			}},
+		},
+		{
+			name: "user_all_actor",
+			corrs: []settle.ClaimsCorrection{{
+				Event: settle.ApplicabilityCorrection{
+					At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+					Dimension: settle.CorrectionDimensionActor, All: true,
+				},
+			}},
+		},
+	}
+
+	for _, tc := range corrCases {
+		got := cache.FoldForWire("synth-fk-1", rAlpha, tc.corrs, "2026-12-15", true)
+		want := settle.FoldForWire(rAlpha, tc.corrs, "2026-12-15", true)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: FoldForWire cache collided or diverged:\ngot:  %+v\nwant: %+v", tc.name, got, want)
+		}
+	}
+}
+
+func TestClaimsReadCache_SourceFieldsAndReturnIsolation(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+
+	// 1. src.KnownProjects replacement on the same ClaimsSource must take effect immediately.
+	evProj := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-kp-1", Day: "2026-12-01",
+		Workspace: "project-other", Who: entry.WhoSelf, Role: "user",
+		SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+	cProj := entry.NewClaims()
+	obsProj, err := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-alpha"}}, Ss: entry.ClaimStated, D: true},
+		"", "", "chats/synth-kp-1", "2026-12-01", false,
+		[]entry.ClaimCoord{{S: "S1", Ws: "project-other", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cProj.Observe(obsProj); err != nil {
+		t.Fatal(err)
+	}
+	cProj.SetSeen(evProj)
+	eProj := &entry.Entry{
+		ID: "synth-kp-e1", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Synthetic project-scoped rule", Evidence: evProj, Claims: cProj,
+	}
+
+	cache := NewClaimsReadCache(0)
+	src := &ClaimsSource{
+		Mode:      ClaimsReadOn,
+		ReadCache: cache,
+	}
+	rBefore := ReadingFromEntriesResolved(src, eProj.ID, []*entry.Entry{eProj}, settle.ClaimsContext{})
+	if rBefore.Reading.Groups[0].App.Place.Value != settle.TriUnstated {
+		t.Fatalf("without KnownProjects expected TriUnstated, got %s", rBefore.Reading.Groups[0].App.Place.Value)
+	}
+	src.KnownProjects = []string{"project-alpha"}
+	rAfter := ReadingFromEntriesResolved(src, eProj.ID, []*entry.Entry{eProj}, settle.ClaimsContext{})
+	wantAfter := ReadingFromEntriesResolved(&ClaimsSource{Mode: ClaimsReadOn, KnownProjects: src.KnownProjects}, eProj.ID, []*entry.Entry{eProj}, settle.ClaimsContext{})
+	if rAfter.Reading.Groups[0].App.Place.Value != settle.TriLimited || !reflect.DeepEqual(rAfter, wantAfter) {
+		t.Fatalf("after replacing src.KnownProjects got %+v, want %+v", rAfter, wantAfter)
+	}
+
+	// 2. src.MainSpaceNames replacement on the same ClaimsSource must take effect immediately.
+	evSpace := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-ms-1", Day: "2026-12-01",
+		Space: "ops-main", Who: entry.WhoSelf, Role: "user",
+		SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+	cSpace := entry.NewClaims()
+	obsSpace, err := entry.NewClaimObs(
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+		"", "", "chats/synth-ms-1", "2026-12-01", false,
+		[]entry.ClaimCoord{{S: "S1", Sp: "ops-main", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cSpace.Observe(obsSpace); err != nil {
+		t.Fatal(err)
+	}
+	cSpace.SetSeen(evSpace)
+	eSpace := &entry.Entry{
+		ID: "synth-ms-e1", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Synthetic space-scoped rule", Evidence: evSpace, Claims: cSpace,
+	}
+	src.MainSpaceNames = []string{"main"}
+	msBefore := ReadingFromEntriesResolved(src, eSpace.ID, []*entry.Entry{eSpace}, settle.ClaimsContext{})
+	src.MainSpaceNames = []string{"ops-main"}
+	msAfter := ReadingFromEntriesResolved(src, eSpace.ID, []*entry.Entry{eSpace}, settle.ClaimsContext{})
+	wantMSAfter := ReadingFromEntriesResolved(&ClaimsSource{Mode: ClaimsReadOn, KnownProjects: src.KnownProjects, MainSpaceNames: src.MainSpaceNames}, eSpace.ID, []*entry.Entry{eSpace}, settle.ClaimsContext{})
+	if !reflect.DeepEqual(msAfter, wantMSAfter) || reflect.DeepEqual(msBefore, msAfter) {
+		t.Fatalf("after replacing src.MainSpaceNames got %+v, want %+v", msAfter, wantMSAfter)
+	}
+
+	// 3. src.TodoClosed changes must take effect immediately.
+	evTodo := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-td-1", Day: "2026-12-01",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+	}}
+	cTodo := entry.NewClaims()
+	obsTodo, err := entry.NewClaimObs(
+		entry.ClaimKey{Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{Todo: "todo-synth-1"}},
+		"", "", "chats/synth-td-1", "2026-12-01", false,
+		[]entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cTodo.Observe(obsTodo); err != nil {
+		t.Fatal(err)
+	}
+	cTodo.SetSeen(evTodo)
+	eTodo := &entry.Entry{
+		ID: "synth-td-e1", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Synthetic todo-bounded rule", Evidence: evTodo, Claims: cTodo,
+	}
+	tdOpen := ReadingFromEntriesResolved(src, eTodo.ID, []*entry.Entry{eTodo}, settle.ClaimsContext{})
+	if tdOpen.Reading.Groups[0].App.Time.TodoEnd == nil || tdOpen.Reading.Groups[0].App.Time.TodoEnd.ResolvedAt != "" {
+		t.Fatalf("expected unresolved TodoEnd, got %+v", tdOpen.Reading.Groups[0].App.Time.TodoEnd)
+	}
+	src.TodoClosed = map[string]string{"todo-synth-1": "2026-12-10"}
+	tdClosed := ReadingFromEntriesResolved(src, eTodo.ID, []*entry.Entry{eTodo}, settle.ClaimsContext{})
+	if tdClosed.Reading.Groups[0].App.Time.TodoEnd == nil || tdClosed.Reading.Groups[0].App.Time.TodoEnd.ResolvedAt != "2026-12-10" {
+		t.Fatalf("after updating src.TodoClosed expected ResolvedAt=2026-12-10, got %+v", tdClosed.Reading.Groups[0].App.Time.TodoEnd)
+	}
+
+	// 4. src.CarrierAliases and empty CorrectionsVersion across sources sharing one ReadCache.
+	corrOld := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-02T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "synth-old-id",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-beta"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-ca", Day: "2026-12-02", N: 1},
+	})
+	corrOther := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-03T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     eProj.ID,
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-gamma"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-ca2", Day: "2026-12-03", N: 1},
+	})
+	sharedCache := NewClaimsReadCache(0)
+	srcCorrA := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Corrections:       []settle.ApplicabilityLogEvent{corrOld},
+		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex([]settle.ApplicabilityLogEvent{corrOld}),
+		CorrectionsLoaded: true,
+		KnownProjects:     []string{"project-alpha"},
+		ReadCache:         sharedCache,
+	}
+	rNoAlias := ReadingFromEntriesResolved(srcCorrA, eProj.ID, []*entry.Entry{eProj}, settle.ClaimsContext{})
+	if len(rNoAlias.Corrections) != 0 {
+		t.Fatalf("without alias expected 0 corrections, got %d", len(rNoAlias.Corrections))
+	}
+	// Attach alias directly (empty fingerprint) -> cache key must still distinguish.
+	srcCorrA.CarrierAliases = map[string][]settle.CorrectionAlias{
+		eProj.ID: {{From: "synth-old-id", Kind: settle.CorrectionAliasMerged}},
+	}
+	rWithAlias := ReadingFromEntriesResolved(srcCorrA, eProj.ID, []*entry.Entry{eProj}, settle.ClaimsContext{})
+	if len(rWithAlias.Corrections) != 1 {
+		t.Fatalf("after attaching CarrierAliases expected 1 correction, got %d", len(rWithAlias.Corrections))
+	}
+	// Second ClaimsSource with empty CorrectionsVersion and a different 1-element Corrections slice.
+	srcCorrB := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Corrections:       []settle.ApplicabilityLogEvent{corrOther},
+		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex([]settle.ApplicabilityLogEvent{corrOther}),
+		CorrectionsLoaded: true,
+		KnownProjects:     []string{"project-alpha"},
+		ReadCache:         sharedCache,
+	}
+	rCorrB := ReadingFromEntriesResolved(srcCorrB, eProj.ID, []*entry.Entry{eProj}, settle.ClaimsContext{})
+	if len(rCorrB.Corrections) != 1 || rCorrB.Corrections[0].Event.Place.Project != "project-gamma" {
+		t.Fatalf("second ClaimsSource with empty CorrectionsVersion collided: %+v", rCorrB.Corrections)
+	}
+
+	// 5. Return value mutation isolation (both ResolvedReading and WireApplicability) + concurrent -race mutations.
+	isoCache := NewClaimsReadCache(0)
+	srcIso := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Corrections:       []settle.ApplicabilityLogEvent{corrOther},
+		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex([]settle.ApplicabilityLogEvent{corrOther}),
+		CorrectionsLoaded: true,
+		KnownProjects:     []string{"project-alpha", "project-gamma"},
+		TodoClosed:        map[string]string{"todo-synth-1": "2026-12-20"},
+		ReadCache:         isoCache,
+	}
+	baseRR := ReadingFromEntriesResolved(&ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Corrections:       srcIso.Corrections,
+		CorrectionIndex:   srcIso.CorrectionIndex,
+		CorrectionsLoaded: true,
+		KnownProjects:     srcIso.KnownProjects,
+		TodoClosed:        srcIso.TodoClosed,
+	}, eTodo.ID, []*entry.Entry{eTodo}, settle.ClaimsContext{})
+	baseWire := settle.FoldForWire(baseRR.Reading, nil, "2026-12-15", true)
+	baseWireWithExcl := settle.FoldForWire(rCorrB.Reading, rCorrB.Corrections, "2026-12-15", true)
+
+	// Mutate miss result for ReadingFromEntriesResolved and FoldForWireCached.
+	missRR := ReadingFromEntriesResolved(srcIso, eTodo.ID, []*entry.Entry{eTodo}, settle.ClaimsContext{})
+	missRR.Reading.Groups[0].Group.ID = "mutated-group-id"
+	hitRR := ReadingFromEntriesResolved(srcIso, eTodo.ID, []*entry.Entry{eTodo}, settle.ClaimsContext{})
+	if !reflect.DeepEqual(hitRR, baseRR) {
+		t.Fatalf("mutating miss ResolvedReading corrupted cache:\ngot:  %+v\nwant: %+v", hitRR, baseRR)
+	}
+	hitRR.Reading.Groups[0].Group.ID = "mutated-hit-id"
+	hitRR2 := ReadingFromEntriesResolved(srcIso, eTodo.ID, []*entry.Entry{eTodo}, settle.ClaimsContext{})
+	if !reflect.DeepEqual(hitRR2, baseRR) {
+		t.Fatalf("mutating hit ResolvedReading corrupted cache:\ngot:  %+v\nwant: %+v", hitRR2, baseRR)
+	}
+
+	missW := FoldForWireCached(srcIso, eTodo.ID, baseRR.Reading, nil, "2026-12-15", true)
+	if missW.When.End == nil {
+		t.Fatal("expected non-nil When.End on todo-bounded wire block")
+	}
+	missW.When.End.Date = "1999-01-01"
+	hitW := FoldForWireCached(srcIso, eTodo.ID, baseRR.Reading, nil, "2026-12-15", true)
+	if !reflect.DeepEqual(hitW, baseWire) {
+		t.Fatalf("mutating miss WireWhen.End corrupted cache:\ngot:  %+v\nwant: %+v", hitW, baseWire)
+	}
+	hitW.When.End.Date = "1998-01-01"
+	hitW2 := FoldForWireCached(srcIso, eTodo.ID, baseRR.Reading, nil, "2026-12-15", true)
+	if !reflect.DeepEqual(hitW2, baseWire) {
+		t.Fatalf("mutating hit WireWhen.End corrupted cache:\ngot:  %+v\nwant: %+v", hitW2, baseWire)
+	}
+
+	// Concurrent readers mutating their own returned slices and pointers under -race.
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(gid int) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				rr := ReadingFromEntriesResolved(srcCorrB, eProj.ID, []*entry.Entry{eProj}, settle.ClaimsContext{})
+				if len(rr.Corrections) != 1 || rr.Corrections[0].Event.Place.Project != "project-gamma" {
+					t.Errorf("concurrent ResolvedReading corrupted: %+v", rr.Corrections)
+					return
+				}
+				rr.Corrections[0].Event.Place.Project = fmt.Sprintf("mutated-%d-%d", gid, i)
+				rr.Reading.Groups = append(rr.Reading.Groups, settle.ClaimGroupReading{})
+
+				w := FoldForWireCached(srcIso, eProj.ID, rCorrB.Reading, rCorrB.Corrections, "2026-12-15", true)
+				if !reflect.DeepEqual(w, baseWireWithExcl) {
+					t.Errorf("concurrent WireApplicability corrupted:\ngot:  %+v\nwant: %+v", w, baseWireWithExcl)
+					return
+				}
+				if len(w.Where.Places) > 0 {
+					w.Where.Places[0].ID = fmt.Sprintf("mut-%d", gid)
+				}
+				if len(w.Where.Excluded) > 0 {
+					w.Where.Excluded[0].ID = fmt.Sprintf("mut-%d", gid)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}

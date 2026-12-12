@@ -1,8 +1,11 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -169,4 +172,275 @@ func TestColdLookupBatch_NoPerMissFullScan(t *testing.T) {
 	if got := batch.Lookup("synth-cold-item-002"); got != nil {
 		t.Fatalf("batch.Lookup after Close = %+v, want nil", got)
 	}
+}
+
+func makeColdBatchFixture(t *testing.T, coldEntries []*entry.Entry, hotEntries []*entry.Entry) *Store {
+	t.Helper()
+	t.Setenv("ENKEEP_COLD_TIER", "on")
+	const asOf = "2026-12-15"
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	st.S.ActiveDays = []string{"2026-08-01", asOf}
+	for _, e := range coldEntries {
+		st.S.Entries[e.ID] = e
+	}
+	for _, e := range hotEntries {
+		st.S.Entries[e.ID] = e
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	if err := st.Retier(asOf); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st2.Close() })
+	if !st2.S.HasColdStore() {
+		t.Fatal("expected unloaded cold store after reopen")
+	}
+	return st2
+}
+
+func TestColdLookupBatch_TruncatedShortReadNoStaleBuffer(t *testing.T) {
+	makeTwoCold := func() []*entry.Entry {
+		return []*entry.Entry{
+			{
+				ID: "synth-trunc-a", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+				Status: entry.Dormant, Origin: entry.Behavior,
+				Text: "Synthetic record alpha", First: "2026-08-01", Last: "2026-08-05", Count: 1,
+				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-trunc-a", Day: "2026-08-05", N: 1, Who: entry.WhoSelf, Role: "user", Quote: "Quote alpha"}},
+			},
+			{
+				ID: "synth-trunc-b", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+				Status: entry.Dormant, Origin: entry.Behavior,
+				Text: "Synthetic record beta", First: "2026-08-01", Last: "2026-08-05", Count: 1,
+				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-trunc-b", Day: "2026-08-05", N: 2, Who: entry.WhoSelf, Role: "user", Quote: "Quote beta"}},
+			},
+		}
+	}
+
+	t.Run("truncated_entries_segment_never_returns_stale_buf", func(t *testing.T) {
+		st2 := makeColdBatchFixture(t, makeTwoCold(), nil)
+		batch := st2.S.NewColdEntryBatchLookup()
+		defer batch.Close()
+
+		// Warm the index and identify first vs second record by file offset.
+		if got := batch.Lookup("synth-trunc-a"); got == nil || got.ID != "synth-trunc-a" {
+			t.Fatalf("initial warmup lookup failed: %+v", got)
+		}
+		firstID, secondID := "synth-trunc-a", "synth-trunc-b"
+		if batch.offsets[firstID].entryOff > batch.offsets[secondID].entryOff {
+			firstID, secondID = secondID, firstID
+		}
+		// Ensure batch.buf holds firstID's valid JSON bytes right before truncation.
+		if got := batch.Lookup(firstID); got == nil || got.ID != firstID {
+			t.Fatalf("lookup %s before truncation failed: %+v", firstID, got)
+		}
+		entPath := batch.cs.path(batch.cs.man.segment(coldKindEntries))
+		secondOff := batch.offsets[secondID].entryOff
+
+		// Partial short read (n > 0 && n < entryLen, err == io.EOF).
+		if err := os.Truncate(entPath, secondOff+5); err != nil {
+			t.Fatal(err)
+		}
+		if got := batch.Lookup(secondID); got != nil {
+			t.Fatalf("partial truncated lookup(%s) = %+v, want nil", secondID, got)
+		}
+
+		// Re-warm batch.buf with firstID, then truncate to exact boundary (n == 0, err == io.EOF).
+		if got := batch.Lookup(firstID); got == nil || got.ID != firstID {
+			t.Fatalf("lookup %s after partial truncate failed: %+v", firstID, got)
+		}
+		if err := os.Truncate(entPath, secondOff); err != nil {
+			t.Fatal(err)
+		}
+		if got := batch.Lookup(secondID); got != nil {
+			t.Fatalf("zero-byte EOF lookup(%s) returned stale entry %+v, want nil", secondID, got)
+		}
+	})
+
+	t.Run("truncated_evidence_segment_never_attaches_stale_evidence", func(t *testing.T) {
+		st2 := makeColdBatchFixture(t, makeTwoCold(), nil)
+		batch := st2.S.NewColdEntryBatchLookup()
+		defer batch.Close()
+
+		if got := batch.Lookup("synth-trunc-a"); got == nil || got.ID != "synth-trunc-a" {
+			t.Fatalf("initial warmup lookup failed: %+v", got)
+		}
+		firstID, secondID := "synth-trunc-a", "synth-trunc-b"
+		if batch.offsets[firstID].evOff > batch.offsets[secondID].evOff {
+			firstID, secondID = secondID, firstID
+		}
+		if got := batch.Lookup(firstID); got == nil || got.ID != firstID || len(got.Evidence) != 1 {
+			t.Fatalf("lookup %s before evidence truncation failed: %+v", firstID, got)
+		}
+		evPath := batch.cs.path(batch.cs.man.segment(coldKindEvidence))
+		if err := os.Truncate(evPath, batch.offsets[secondID].evOff); err != nil {
+			t.Fatal(err)
+		}
+		if got := batch.Lookup(secondID); got != nil {
+			t.Fatalf("truncated evidence lookup(%s) = %+v, want nil", secondID, got)
+		}
+	})
+}
+
+func TestColdLookupBatch_DuplicateIDFirstWins(t *testing.T) {
+	st2 := makeColdBatchFixture(t, []*entry.Entry{{
+		ID: "synth-dup-cold", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Dormant, Origin: entry.Behavior,
+		Text: "Synthetic first record", First: "2026-08-01", Last: "2026-08-05", Count: 1,
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-dup-1", Day: "2026-08-05", N: 1, Who: entry.WhoSelf, Role: "user", Quote: "Synthetic first quote"}},
+	}}, nil)
+
+	cs, ok := st2.S.coldStore.(*segColdStore)
+	if !ok {
+		t.Fatal("expected *segColdStore")
+	}
+	// Append duplicate entry and evidence records with the same ID.
+	dupEnt, err := json.Marshal(&entry.Entry{
+		ID: "synth-dup-cold", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Dormant, Origin: entry.Behavior,
+		Text: "Synthetic second record", First: "2026-08-01", Last: "2026-08-06", Count: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ef, err := os.OpenFile(cs.path(cs.man.segment(coldKindEntries)), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ef.Write(append(dupEnt, '\n')); err != nil {
+		_ = ef.Close()
+		t.Fatal(err)
+	}
+	_ = ef.Close()
+
+	dupEv, err := json.Marshal(coldEvidenceRec{
+		ID:       "synth-dup-cold",
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-dup-2", Day: "2026-08-06", N: 2, Who: entry.WhoSelf, Role: "user", Quote: "Synthetic second quote"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vf, err := os.OpenFile(cs.path(cs.man.segment(coldKindEvidence)), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vf.Write(append(dupEv, '\n')); err != nil {
+		_ = vf.Close()
+		t.Fatal(err)
+	}
+	_ = vf.Close()
+
+	want := st2.S.ColdEntryByID("synth-dup-cold")
+	batch := st2.S.NewColdEntryBatchLookup()
+	defer batch.Close()
+	got := batch.Lookup("synth-dup-cold")
+	if got == nil || want == nil {
+		t.Fatalf("dup lookup nil: got=%+v want=%+v", got, want)
+	}
+	if got.Text != "Synthetic first record" || len(got.Evidence) != 1 || got.Evidence[0].Quote != "Synthetic first quote" {
+		t.Fatalf("expected first-wins record, got text=%q evidence=%+v", got.Text, got.Evidence)
+	}
+	if got.Text != want.Text || !reflect.DeepEqual(got.Evidence, want.Evidence) {
+		t.Fatalf("batch lookup diverged from ColdEntryByID: got=%+v want=%+v", got, want)
+	}
+}
+
+func TestEntryLookupCache_CloseBlocksHotAndConcurrentRace(t *testing.T) {
+	cold := make([]*entry.Entry, 12)
+	for i := range cold {
+		cold[i] = &entry.Entry{
+			ID: fmt.Sprintf("synth-race-cold-%02d", i), Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+			Status: entry.Dormant, Origin: entry.Behavior,
+			Text: fmt.Sprintf("Synthetic race cold %02d", i), First: "2026-08-01", Last: "2026-08-05", Count: 1,
+			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: fmt.Sprintf("chats/synth-race-%02d", i), Day: "2026-08-05", N: 1, Who: entry.WhoSelf, Role: "user"}},
+		}
+	}
+	hot := []*entry.Entry{{
+		ID: "synth-race-hot-00", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Synthetic race hot", First: "2026-12-01", Last: "2026-12-15", Count: 3,
+	}}
+	st2 := makeColdBatchFixture(t, cold, hot)
+
+	// Close must block both hot and cold lookups uniformly.
+	c := NewEntryLookupCache(st2.S)
+	if got := c.Lookup("synth-race-hot-00"); got == nil || got.ID != "synth-race-hot-00" {
+		t.Fatalf("pre-Close hot lookup = %+v, want non-nil", got)
+	}
+	if got := c.Lookup("synth-race-cold-00"); got == nil || got.ID != "synth-race-cold-00" {
+		t.Fatalf("pre-Close cold lookup = %+v, want non-nil", got)
+	}
+	c.Close()
+	if got := c.Lookup("synth-race-hot-00"); got != nil {
+		t.Fatalf("post-Close hot lookup = %+v, want nil", got)
+	}
+	if got := c.Lookup("synth-race-cold-00"); got != nil {
+		t.Fatalf("post-Close cold lookup = %+v, want nil", got)
+	}
+
+	// Concurrent Lookup + Close race test on EntryLookupCache.
+	cRace := NewEntryLookupCache(st2.S)
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(gid int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				if i == 20 && gid == 0 {
+					cRace.Close()
+				}
+				id := fmt.Sprintf("synth-race-cold-%02d", (gid+i)%len(cold))
+				if got := cRace.Lookup(id); got != nil && got.ID != id {
+					t.Errorf("concurrent cold lookup mismatch: got %q, want %q", got.ID, id)
+					return
+				}
+				if got := cRace.Lookup("synth-race-hot-00"); got != nil && got.ID != "synth-race-hot-00" {
+					t.Errorf("concurrent hot lookup mismatch: got %q", got.ID)
+					return
+				}
+				if got := cRace.Lookup("synth-race-missing"); got != nil {
+					t.Errorf("concurrent missing lookup returned %+v", got)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	cRace.Close()
+
+	// Concurrent Lookup + Close race test on ColdEntryBatchLookup directly.
+	bRace := st2.S.NewColdEntryBatchLookup()
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(gid int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				if i == 20 && gid == 0 {
+					bRace.Close()
+				}
+				id := fmt.Sprintf("synth-race-cold-%02d", (gid+i)%len(cold))
+				if got := bRace.Lookup(id); got != nil && got.ID != id {
+					t.Errorf("concurrent batch lookup mismatch: got %q, want %q", got.ID, id)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	bRace.Close()
 }

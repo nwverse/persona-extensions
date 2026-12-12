@@ -597,16 +597,26 @@ func (l *ColdEntryBatchLookup) buildIndexLocked() {
 	offsets := make(map[string]coldEntryOffset, capHint)
 	if err := l.cs.streamSegmentWithOffset(coldKindEntries, func(off int64, line []byte) error {
 		if id := extractColdRecordID(line); id != "" {
-			offsets[id] = coldEntryOffset{entryOff: off, entryLen: len(line)}
+			if _, exists := offsets[id]; !exists {
+				offsets[id] = coldEntryOffset{entryOff: off, entryLen: len(line)}
+			}
 		}
 		return nil
 	}); err != nil {
 		return
 	}
-	if evSeg := l.cs.man.segment(coldKindEvidence); evSeg != nil && len(offsets) > 0 {
+	if len(offsets) == 0 {
+		return
+	}
+	ef, err := os.Open(l.cs.path(entSeg))
+	if err != nil {
+		return
+	}
+	l.entryFile = ef
+	if evSeg := l.cs.man.segment(coldKindEvidence); evSeg != nil {
 		_ = l.cs.streamSegmentWithOffset(coldKindEvidence, func(off int64, line []byte) error {
 			if id := extractColdRecordID(line); id != "" {
-				if loc, ok := offsets[id]; ok {
+				if loc, ok := offsets[id]; ok && loc.evLen == 0 {
 					loc.evOff = off
 					loc.evLen = len(line)
 					offsets[id] = loc
@@ -616,11 +626,6 @@ func (l *ColdEntryBatchLookup) buildIndexLocked() {
 		})
 		if f, err := os.Open(l.cs.path(evSeg)); err == nil {
 			l.evFile = f
-		}
-	}
-	if len(offsets) > 0 {
-		if f, err := os.Open(l.cs.path(entSeg)); err == nil {
-			l.entryFile = f
 		}
 	}
 	l.offsets = offsets
@@ -654,7 +659,9 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 			l.fallback = map[string]*entry.Entry{}
 			_ = l.st.coldStore.StreamEntries(func(e *entry.Entry) error {
 				if e != nil && e.ID != "" {
-					l.fallback[e.ID] = e
+					if _, exists := l.fallback[e.ID]; !exists {
+						l.fallback[e.ID] = e
+					}
 				}
 				return nil
 			})
@@ -673,11 +680,12 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 	} else {
 		l.buf = l.buf[:loc.entryLen]
 	}
-	if _, err := l.entryFile.ReadAt(l.buf, loc.entryOff); err != nil && !errors.Is(err, io.EOF) {
+	n, err := l.entryFile.ReadAt(l.buf, loc.entryOff)
+	if err != nil || n != loc.entryLen {
 		return nil
 	}
 	e := &entry.Entry{}
-	if err := json.Unmarshal(bytes.TrimSpace(l.buf), e); err != nil {
+	if err := json.Unmarshal(bytes.TrimSpace(l.buf[:n]), e); err != nil || e.ID != id {
 		return nil
 	}
 	if loc.evLen > 0 && loc.evLen <= coldSegMaxLine && l.evFile != nil {
@@ -686,11 +694,12 @@ func (l *ColdEntryBatchLookup) Lookup(id string) *entry.Entry {
 		} else {
 			l.buf = l.buf[:loc.evLen]
 		}
-		if _, err := l.evFile.ReadAt(l.buf, loc.evOff); err != nil && !errors.Is(err, io.EOF) {
+		n, err := l.evFile.ReadAt(l.buf, loc.evOff)
+		if err != nil || n != loc.evLen {
 			return nil
 		}
 		var rec coldEvidenceRec
-		if err := json.Unmarshal(bytes.TrimSpace(l.buf), &rec); err != nil {
+		if err := json.Unmarshal(bytes.TrimSpace(l.buf[:n]), &rec); err != nil || rec.ID != id {
 			return nil
 		}
 		e.Evidence = rec.Evidence

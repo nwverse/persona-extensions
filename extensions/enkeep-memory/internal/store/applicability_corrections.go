@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -68,7 +69,7 @@ type EntryLookupCache struct {
 	maxMisses  int
 
 	mu     sync.Mutex
-	closed bool
+	closed atomic.Bool
 	hits   map[string]*entry.Entry
 	misses map[string]struct{}
 }
@@ -116,7 +117,7 @@ func (c *EntryLookupCache) Func() func(string) *entry.Entry {
 // Lookup resolves id hot-first from st.Entries, then from c's bounded cold
 // hit/miss caches, falling back to the pass's O(1) ColdEntryBatchLookup.
 func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
-	if c == nil || c.st == nil {
+	if c == nil || c.st == nil || c.closed.Load() {
 		return nil
 	}
 	id = strings.TrimSpace(id)
@@ -127,7 +128,7 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 		return e
 	}
 	c.mu.Lock()
-	if c.closed {
+	if c.closed.Load() {
 		c.mu.Unlock()
 		return nil
 	}
@@ -151,8 +152,8 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
-		return e
+	if c.closed.Load() {
+		return nil
 	}
 	if e != nil {
 		if c.hits == nil {
@@ -173,13 +174,13 @@ func (c *EntryLookupCache) Lookup(id string) *entry.Entry {
 }
 
 // Close releases all cached references and closes the underlying
-// ColdEntryBatchLookup when owned by c.
+// ColdEntryBatchLookup when owned by c. Subsequent Lookup calls return nil.
 func (c *EntryLookupCache) Close() {
 	if c == nil {
 		return
 	}
+	c.closed.Store(true)
 	c.mu.Lock()
-	c.closed = true
 	c.hits = nil
 	c.misses = nil
 	batch := c.batch

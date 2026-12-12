@@ -2,10 +2,13 @@ package curate
 
 import (
 	"fmt"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -124,5 +127,74 @@ func TestColdLookupBatch_NoPerMissFullScan(t *testing.T) {
 
 	if got := scans.Load(); got > 2 {
 		t.Fatalf("combined AuditClaimsState + streaming_daily ColdScanHook = %d, want <= 2", got)
+	}
+}
+
+func TestAuditClaimsState_BackfillsCarrierAliasesFromClaimsSource(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+	t.Setenv(ApplicabilityMergeEnv, "")
+
+	const today = "2026-12-15"
+	ev := []entry.Evidence{{
+		Source: entry.SrcChat, Ref: "chats/synth-alias-1", Day: "2026-12-01",
+		Workspace: "project-build", Who: entry.WhoSelf, Role: "user",
+		SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+	c := entry.NewClaims()
+	obs, err := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		"", "", "chats/synth-alias-1", "2026-12-01", false,
+		[]entry.ClaimCoord{{S: "S1", Ws: "project-build", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Observe(obs); err != nil {
+		t.Fatal(err)
+	}
+	c.SetSeen(ev)
+
+	live := &entry.Entry{
+		ID: "synth-alias-live", Facet: entry.Workflow, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Synthetic rule inheriting correction via alias", Evidence: ev, Claims: c,
+	}
+	st := &store.State{
+		Entries: map[string]*entry.Entry{live.ID: live},
+	}
+
+	exclEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-02T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "synth-alias-old",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-staging"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-alias-u", Day: "2026-12-02", N: 1},
+	})
+	corrLog := []settle.ApplicabilityLogEvent{exclEv}
+	corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
+	aliases := map[string][]settle.CorrectionAlias{
+		live.ID: {{From: "synth-alias-old", Kind: settle.CorrectionAliasMerged}},
+	}
+
+	want := AuditClaimsState(st, corrLog, ClaimsAuditOptions{
+		Now:                     today,
+		CarrierAliases:          aliases,
+		CarrierAliasFingerprint: "fp-synth-alias",
+	})
+
+	src := BuildClaimsSource(st, ClaimsReadOn, corrLog, corrIdx, true, nil, nil)
+	src.AttachCarrierAliases(aliases, "fp-synth-alias")
+	src.ReadCache = exitline.NewClaimsReadCache(0)
+	got := AuditClaimsState(st, corrLog, ClaimsAuditOptions{
+		Now:          today,
+		ClaimsSource: src,
+	})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("AuditClaimsState with external ClaimsSource aliases diverged:\ngot:  %+v\nwant: %+v", got, want)
+	}
+	if got.UserPartialExclusionCount != 1 {
+		t.Fatalf("expected alias exclusion to register UserPartialExclusionCount=1, got %d", got.UserPartialExclusionCount)
 	}
 }

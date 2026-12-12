@@ -254,6 +254,9 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 		if opts.GroupOf == nil && src.GroupOf != nil {
 			groupOf = src.GroupOf
 		}
+		if len(opts.CarrierAliases) == 0 && len(src.CarrierAliases) > 0 {
+			opts.CarrierAliases = src.CarrierAliases
+		}
 	} else {
 		src = BuildClaimsSource(st, ClaimsReadOn, corrLog, corrIdx, true, mainNames, opts.TodoClosed)
 		src.GroupOf = groupOf
