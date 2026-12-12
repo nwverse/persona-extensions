@@ -20,6 +20,9 @@ CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat, position);
 CREATE INDEX IF NOT EXISTS messages_topic ON messages (chat, root) WHERE root NOT IN ('', '0');
 CREATE TABLE IF NOT EXISTS names (id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, result TEXT, account TEXT, owner TEXT);
+CREATE TABLE IF NOT EXISTS guest_requests (
+  id TEXT PRIMARY KEY, chat TEXT NOT NULL, sender TEXT NOT NULL, claimed INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS command_threads (
   command_group TEXT NOT NULL, chat TEXT NOT NULL, thread TEXT NOT NULL, created_at REAL NOT NULL,
@@ -188,6 +191,7 @@ class Store:
                 cur = self._db.execute("DELETE FROM messages WHERE at < ? AND seq <= ?", (before_at, upto_seq))
             gone = cur.rowcount
             self._db.execute("DELETE FROM reactions WHERE id NOT IN (SELECT id FROM messages)")
+            self._db.execute("DELETE FROM guest_requests WHERE id NOT IN (SELECT id FROM messages)")
             self._db.commit()
             if gone > 0:
                 self._db.execute("VACUUM")
@@ -247,6 +251,20 @@ class Store:
     def claimed(self, key):
         """True when key was taken for a send, whatever that send ended with."""
         return self._one("SELECT 1 FROM sends WHERE key = ? AND (account IS NULL OR owner IS NOT NULL)", key) is not None
+
+    def register_guest_request(self, msg_id, chat, sender, created_at):
+        """Records a request handed to the hub. The row is durable so a later answer can be checked after a restart."""
+        self._do(
+            "INSERT INTO guest_requests (id, chat, sender, claimed, created_at) VALUES (?, ?, ?, 0, ?)"
+            " ON CONFLICT (id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender",
+            msg_id, chat, sender, created_at)
+
+    def guest_request(self, msg_id):
+        return self._one("SELECT * FROM guest_requests WHERE id = ?", msg_id)
+
+    def mark_guest_answered(self, msg_id):
+        """Marks that an answer was sent; delivery idempotency itself stays in the sends table keyed by ref."""
+        self._do("UPDATE guest_requests SET claimed = 1 WHERE id = ?", msg_id)
 
     def finish_send(self, key, result, *, owner=None):
         self._do("UPDATE sends SET result = ? WHERE key = ? AND owner IS ? AND result IS NULL"

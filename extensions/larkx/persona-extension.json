@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.4.28",
+  "version": "0.4.29",
   "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录，全部消息进收件箱和知识库，经手机确认后以你的身份发送；在任意会话里以配置的触发前缀（默认 /agent）或 @自己交给助手。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
@@ -145,6 +145,146 @@
         "section": "channel",
         "description": "默认开启。本人发的消息里用飞书 at 标签 @登录账号本人，也交给助手，请求中去掉这个 @；规则和触发前缀一致，只认本人发的新鲜消息，别人 @你、助手自己的回复都不算。只 @自己没有内容时结合上下文处理。关闭后，触发前缀（默认 /agent）仍可用，已配置的独立对话命令（agent_command_threads）仍按命令固定路由。",
         "default": true
+      },
+      "guest_dm_enabled": {
+        "type": "boolean",
+        "title": "允许指定访客私聊唤起助手",
+        "section": "channel",
+        "description": "默认关闭。开启后，下面名单里的非本人私聊消息使用配置的触发前缀（默认 /agent）或真实 @登录账号本人时，才作为访客请求上报；一对一私聊话题内的回复也可触发，回答回到原话题，但不会携带话题历史。群聊、历史消息、普通引用及无法确认的话题消息不触发。这里只减少无效上报，Hub 的访客策略仍决定是否处理以及回答是否需要确认。",
+        "default": false
+      },
+      "guest_dm_allowed_senders": {
+        "type": "array",
+        "title": "访客发送者 ID 白名单",
+        "section": "channel",
+        "description": "最多 32 个稳定的发送者 ID，必须填写 larkx 消息里的 sender ID，不使用显示名。仅在「允许指定访客私聊唤起助手」开启时生效；留空不接受任何访客。Hub 会再次校验，本地名单不是权限边界。",
+        "items": {"type": "string"},
+        "maxItems": 32,
+        "uniqueItems": true,
+        "default": []
+      },
+      "guest_dm_allowed_chats": {
+        "type": "array",
+        "title": "访客私聊 ID 白名单",
+        "section": "channel",
+        "description": "最多 32 个私聊 chat ID，可留空。填写后只接受这些私聊中的访客请求；留空表示不额外限制会话，发送者白名单仍然必需。",
+        "items": {"type": "string"},
+        "maxItems": 32,
+        "uniqueItems": true,
+        "default": []
+      },
+      "guest_dm_mode": {
+        "type": "string",
+        "title": "访客处理模式",
+        "section": "advanced",
+        "description": "默认 off，不运行访客回合。shadow 只记录草稿、不发送；all_confirm 的每条回复都先请本人确认；auto 仅发送通过审阅且允许自动发出的回复。需同时开启访客总开关并配置发送者白名单。",
+        "enum": ["off", "shadow", "all_confirm", "auto"],
+        "default": "off"
+      },
+      "guest_dm_project_summaries": {
+        "type": "array",
+        "title": "访客可用项目摘要",
+        "section": "advanced",
+        "description": "最多 32 项，每项是明确允许访客使用的项目摘要标识，留空表示不提供任何项目摘要。不会开放整个项目或读取未选择的内容。",
+        "items": {"type": "string", "maxLength": 200},
+        "maxItems": 32,
+        "default": []
+      },
+      "guest_dm_topic_summaries": {
+        "type": "array",
+        "title": "访客可用话题摘要",
+        "section": "advanced",
+        "description": "最多 32 项，每项是明确允许访客使用的话题摘要标识，留空表示不提供任何话题摘要。",
+        "items": {"type": "string", "maxLength": 200},
+        "maxItems": 32,
+        "default": []
+      },
+      "guest_dm_memory_files": {
+        "type": "array",
+        "title": "访客可用记忆文件",
+        "section": "advanced",
+        "description": "最多 32 项，每项是明确允许访客使用的记忆文件标识，留空表示不提供任何记忆文件。",
+        "items": {"type": "string", "maxLength": 200},
+        "maxItems": 32,
+        "default": []
+      },
+      "guest_dm_main_chat_summaries": {
+        "type": "array",
+        "title": "允许访客使用的主对话摘要",
+        "section": "advanced",
+        "description": "最多 8 项，每项最多 12000 字。只应填写本人明确发布、可让访客看到的主对话摘要；留空不提供主对话内容，也不会开放实时聊天记录。",
+        "items": {"type": "string", "maxLength": 12000},
+        "maxItems": 8,
+        "default": []
+      },
+      "guest_dm_owner_note": {
+        "type": "string",
+        "title": "给访客助手的本人说明",
+        "section": "advanced",
+        "description": "最多 2000 字，可选。仅作为这项访客会话的附加规则或说明，不会开放其他数据或权限。",
+        "maxLength": 2000,
+        "default": ""
+      },
+      "guest_dm_review": {
+        "type": "string",
+        "title": "访客回复审阅",
+        "section": "advanced",
+        "description": "model_and_rules 默认同时使用模型与规则审阅；rules 只使用规则。审阅决定自动回复、请本人确认或阻止。",
+        "enum": ["rules", "model_and_rules"],
+        "default": "model_and_rules"
+      },
+      "guest_dm_on_review_error": {
+        "type": "string",
+        "title": "访客回复审阅失败时",
+        "section": "advanced",
+        "description": "confirm 默认在审阅不可用或失败时转本人确认；block 直接阻止自动发送。任何情况下都不应把未通过审阅的内容当作已批准回复。",
+        "enum": ["confirm", "block"],
+        "default": "confirm"
+      },
+      "guest_dm_per_sender_hourly": {
+        "type": "integer",
+        "title": "每位访客每小时请求上限",
+        "section": "advanced",
+        "description": "每个发送者与私聊组合每小时最多接受的新请求数，1 到 60，默认 8。重复消息和正在处理的回合也会被去重或暂缓。",
+        "default": 8,
+        "minimum": 1,
+        "maximum": 60
+      },
+      "guest_dm_per_sender_daily": {
+        "type": "integer",
+        "title": "每位访客每日请求上限",
+        "section": "advanced",
+        "description": "每个发送者与私聊组合每天最多接受的新请求数，1 到 200，默认 30。",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 200
+      },
+      "guest_dm_question_max_chars": {
+        "type": "integer",
+        "title": "访客问题最大长度",
+        "section": "advanced",
+        "description": "单条访客请求最多接受的字符数，200 到 4000，默认 2000。超长或空请求由 Hub 拒绝。",
+        "default": 2000,
+        "minimum": 200,
+        "maximum": 4000
+      },
+      "guest_dm_max_answer_chars": {
+        "type": "integer",
+        "title": "访客回答最大长度",
+        "section": "advanced",
+        "description": "访客回答的最大字符数，200 到 3500，默认 3000。",
+        "default": 3000,
+        "minimum": 200,
+        "maximum": 3500
+      },
+      "guest_dm_conversation_idle_hours": {
+        "type": "integer",
+        "title": "访客会话空闲保留时间",
+        "section": "advanced",
+        "description": "访客私聊会话的空闲小时数，1 到 168，默认 24。超时后的新请求开启新的独立会话，不继承之前的对话。",
+        "default": 24,
+        "minimum": 1,
+        "maximum": 168
       },
       "agent_group_topics": {
         "type": "boolean",
