@@ -41,7 +41,7 @@ func (s *State) ExportResidentWithPolicy(st *store.State, asOfDay string, pol Po
 		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
 			return false
 		}
-		if s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+		if s.IsRuleTombstoned(r) {
 			return false
 		}
 		if r.Status.StandingEligible() {
@@ -154,43 +154,75 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 	}
 
 	standingDisqualified := false
+	standingDisqualifiedReason := ""
 	if r.Status.StandingEligible() {
-		standingDisqualified = !s.standingQualified(r, st, asOfDay, pol, preserveCoreProfile)
+		var qualified bool
+		qualified, standingDisqualifiedReason = s.standingQualifiedWithReason(r, st, asOfDay, pol, preserveCoreProfile)
+		standingDisqualified = !qualified
+		if qualified {
+			standingDisqualifiedReason = ""
+		}
 	} else {
 		standingDisqualified = true
+	}
+	// Preserve the legacy projection byte-for-byte for ordinary active rules: detailed Scheme A
+	// diagnostics stay internal. Automatic-hard failures carry their exact shared reason; tombstone
+	// removals are reported separately by the carrier pre-filter as excluded/ledger_tombstoned.
+	switch standingDisqualifiedReason {
+	case entry.ExitReasonAutoHardSafetyBlocked, entry.ExitReasonAutoHardNoUserQuote:
+	default:
+		standingDisqualifiedReason = ""
 	}
 	hotEligible := s.hotSlotEligible(r, st, asOfDay, pol, preserveCoreProfile)
 
 	return entry.ResidentLedgerItem{
-		ID:                   r.ID,
-		Kind:                 string(r.Kind),
-		Scope:                normalizeScope(r.Scope),
-		Polarity:             r.Polarity,
-		Text:                 strings.TrimSpace(r.Text),
-		CompactText:          compact,
-		Exception:            strings.TrimSpace(r.Exception),
-		Status:               string(r.Status),
-		Origin:               r.Origin,
-		HardReason:           r.HardReason,
-		GuardrailExempt:      r.GuardrailExempt,
-		EvidenceCount:        r.EvidenceCount,
-		ViolationCount:       EffectiveViolationCount(r),
-		RecentViol14d:        recent14d,
-		CounterCount:         r.CounterCount,
-		CoveredIDs:           covered,
-		Categories:           cats,
-		OriginSpace:          originSpace,
-		Subjects:             slices.Clone(r.Subjects),
-		LastEvidenceAt:       r.LastEvidenceAt,
-		LastViolationAt:      r.LastViolationAt,
-		UserEdited:           r.UserEdited,
-		StandingDisqualified: standingDisqualified,
-		HotSlotEligible:      hotEligible,
-		RankScore:            RankScore(s, r, st, asOfDay),
-		PermissionPolarity:   EffectivePermissionPolarity(r),
-		SupersedesRuleID:     r.SupersedesRuleID,
-		DemotedByConflict:    IsSupersededByLiveRule(s, r.ID),
-		MemoryClassV06:       string(ruleMemoryClassV06(r, st, preserveCoreProfile)),
+		ID:                         r.ID,
+		Kind:                       string(r.Kind),
+		Scope:                      normalizeScope(r.Scope),
+		Polarity:                   r.Polarity,
+		Text:                       strings.TrimSpace(r.Text),
+		CompactText:                compact,
+		Exception:                  strings.TrimSpace(r.Exception),
+		Status:                     string(r.Status),
+		Origin:                     r.Origin,
+		ConfirmedBy:                r.ConfirmedBy,
+		HardReason:                 r.HardReason,
+		GuardrailExempt:            r.GuardrailExempt,
+		EvidenceCount:              r.EvidenceCount,
+		ViolationCount:             EffectiveViolationCount(r),
+		RecentViol14d:              recent14d,
+		CounterCount:               r.CounterCount,
+		CoveredIDs:                 covered,
+		Categories:                 cats,
+		OriginSpace:                originSpace,
+		Subjects:                   slices.Clone(r.Subjects),
+		LastEvidenceAt:             r.LastEvidenceAt,
+		LastViolationAt:            r.LastViolationAt,
+		UserEdited:                 r.UserEdited,
+		StandingDisqualified:       standingDisqualified,
+		StandingDisqualifiedReason: standingDisqualifiedReason,
+		HotSlotEligible:            hotEligible,
+		RankScore:                  RankScore(s, r, st, asOfDay),
+		PermissionPolarity:         EffectivePermissionPolarity(r),
+		SupersedesRuleID:           r.SupersedesRuleID,
+		DemotedByConflict:          IsSupersededByLiveRule(s, r.ID),
+		MemoryClassV06:             string(ruleMemoryClassV06(r, st, preserveCoreProfile)),
+	}
+}
+
+// TombstonedItemExitTrace is the text-free exit trace for a ledger carrier item removed by the
+// consumer-side tombstone filter.
+func TombstonedItemExitTrace(it entry.ResidentLedgerItem) entry.ExitTraceItem {
+	kind := "ledger_rule"
+	normalizedKind := strings.ToLower(strings.TrimSpace(it.Kind))
+	if normalizedKind == entry.LedgerKindGuardrail || it.GuardrailExempt {
+		kind = "guardrail"
+	}
+	return entry.ExitTraceItem{
+		ID:            it.ID,
+		Kind:          kind,
+		Disposition:   entry.ExitDispExcluded,
+		ExcludeReason: entry.ExitReasonLedgerTombstoned,
 	}
 }
 

@@ -182,9 +182,28 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 	if candRuleID == "" && ev.Text != "" {
 		candRuleID = RuleID(kind, scope, ev.Text)
 	}
-	if s.IsLineageTombstoned(candRuleID, nonEmptySlice(baseEntryID), ev.Text) ||
-		(ev.LedgerRef != "" && s.IsLineageTombstoned(ev.LedgerRef, nil, "")) {
-		if existing := s.Resolve(candRuleID); existing != nil {
+	// Resolve the explicit/text-derived target before applying the lineage gate so a confirmed-hard
+	// rule is judged by its own rule-page retirement policy rather than by a shared evidence rejection.
+	var gateRule *LedgerRule
+	if strings.TrimSpace(ev.LedgerRef) != "" {
+		gateRule = s.Resolve(ev.LedgerRef)
+	}
+	if gateRule == nil {
+		gateRule = s.Resolve(candRuleID)
+	}
+	tombstoned := false
+	if IsConfirmedHardRule(gateRule) {
+		tombstoned = s.IsRuleTombstoned(gateRule)
+	} else {
+		tombstoned = s.IsLineageTombstoned(candRuleID, nonEmptySlice(baseEntryID), ev.Text) ||
+			(ev.LedgerRef != "" && s.IsLineageTombstoned(ev.LedgerRef, nil, ""))
+	}
+	if tombstoned {
+		existing := gateRule
+		if existing == nil {
+			existing = s.Resolve(candRuleID)
+		}
+		if existing != nil {
 			existing.Status = StatusRetired
 			res.RuleID = existing.ID
 		} else {
@@ -197,7 +216,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 	// 1. Resolve target rule: explicit LedgerRef (following MergedInto) > provenance > text match.
 	r := findTargetRule(s, ev, kind, scope)
 	if r != nil {
-		if s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+		if s.IsRuleTombstoned(r) {
 			r.Status = StatusRetired
 			res.RuleID = r.ID
 			res.Tombstoned = true
@@ -271,7 +290,7 @@ func recordObservationWithPolicy(s *State, st *store.State, hydrateEntry *entry.
 		}
 		if ev.GuardrailExempt && r.Kind == KindGuardrail {
 			applyGuardrailAndSensitivity(r, true, ev.Categories, ev.OriginSpace)
-		} else if !r.GuardrailExempt {
+		} else if r.Kind != KindRule && !r.GuardrailExempt {
 			r.Categories = addSortedUnique(r.Categories, ev.Categories...)
 			if r.OriginSpace == "" && strings.TrimSpace(ev.OriginSpace) != "" {
 				r.OriginSpace = strings.TrimSpace(ev.OriginSpace)
@@ -515,6 +534,11 @@ func applyAuthorityMetadata(r *LedgerRule, origin string, hard, userConfirmed bo
 }
 
 func applyGuardrailAndSensitivity(r *LedgerRule, wantExempt bool, cats []string, originSpace string) {
+	// Rule rows keep their own payload-derived sensitivity handling. Observation categories and the
+	// originating space describe the source event and must not be copied onto a KindRule aggregate.
+	if r.Kind == KindRule {
+		return
+	}
 	if r.Kind == KindGuardrail && wantExempt && len(cats) == 0 && len(entry.PayloadCategories(entry.Persona, r.Text)) == 0 {
 		r.GuardrailExempt = true
 		r.Categories = nil
@@ -1132,7 +1156,8 @@ func (s *State) EditRuleText(id, newText, at string) bool {
 }
 
 // MergeRules folds dropIDs into keepID, preserving the union of evidence, days, scenes, violations,
-// and counters without overwriting a T0 UserEdited rule's wording or merging away UserEdited rules.
+// and counters without overwriting a T0 UserEdited or hard rule's wording, and without merging away
+// UserEdited or hard rules.
 func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactText, exception string, poles []Pole, asOfDay string) error {
 	keep := s.Resolve(keepID)
 	if keep == nil || keep.Status == StatusRetired {
@@ -1141,6 +1166,10 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 	mergedCount := 0
 	for _, did := range dropIDs {
 		d := s.Resolve(did)
+		if d != nil && d.ID != keep.ID && d.Status == StatusHard {
+			logHardPolicyEvent(d, "hard_merge_blocked", "status_hard")
+			continue
+		}
 		if d == nil || d.ID == keep.ID || d.Status == StatusRetired || d.UserEdited {
 			continue
 		}
@@ -1180,12 +1209,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		if d.LastViolationAt > keep.LastViolationAt {
 			keep.LastViolationAt = d.LastViolationAt
 		}
-		if d.Status == StatusHard && keep.Status != StatusHard {
-			keep.Status = StatusHard
-			if keep.HardReason == "" {
-				keep.HardReason = d.HardReason
-			}
-		} else if d.Status == StatusActive && keep.Status == StatusProposed {
+		if d.Status == StatusActive && keep.Status == StatusProposed {
 			keep.Status = StatusActive
 		}
 		if keep.Polarity == "" && d.Polarity != "" {
@@ -1209,7 +1233,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 	NormalizeViolations(keep)
 	keep.CounterCount = max(keep.CounterCount, len(keep.CounterIDs))
 	keep.RecentViol14d = CountRecentViolations(keep, asOfDay, RecentViolationDays)
-	if !keep.UserEdited {
+	if !keep.UserEdited && keep.Status != StatusHard {
 		if t := strings.TrimSpace(mergedText); t != "" {
 			keep.Text = t
 		}

@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"fmt"
+	"log"
 	"math"
 	"slices"
 	"sort"
@@ -183,6 +184,22 @@ func (s *State) AddLineageTombstone(ts entry.LineageTombstone) bool {
 		if !overlap {
 			continue
 		}
+		curRetire := isRulePageRetirementTombstone(cur)
+		cRetire := isRulePageRetirementTombstone(c)
+		curUntargetedRetire := hasLedgerRetireMark(cur) && strings.TrimSpace(cur.LedgerRef) == ""
+		cUntargetedRetire := hasLedgerRetireMark(c) && strings.TrimSpace(c.LedgerRef) == ""
+		// An ID-less retirement marker must never inherit a target while coalescing with another tombstone.
+		if (curUntargetedRetire || cUntargetedRetire) &&
+			(strings.TrimSpace(cur.LedgerRef) != "" || strings.TrimSpace(c.LedgerRef) != "") {
+			continue
+		}
+		// Rule-page retirements are ID-specific. Do not fold two different explicit targets into one
+		// tombstone, and never let a later lineage rejection overwrite the ledger_retire marker.
+		if (curRetire || cRetire) &&
+			strings.TrimSpace(cur.LedgerRef) != "" && strings.TrimSpace(c.LedgerRef) != "" &&
+			strings.TrimSpace(cur.LedgerRef) != strings.TrimSpace(c.LedgerRef) {
+			continue
+		}
 		if cur.LedgerRef == "" && c.LedgerRef != "" {
 			cur.LedgerRef = c.LedgerRef
 		}
@@ -198,6 +215,12 @@ func (s *State) AddLineageTombstone(ts entry.LineageTombstone) bool {
 			if c.Reason != "" {
 				cur.Reason = c.Reason
 			}
+		}
+		switch {
+		case curRetire:
+			cur.MarkedBy = "ledger_retire"
+		case cRetire:
+			cur.MarkedBy = c.MarkedBy
 		}
 		s.RejectedLineages[i] = cur
 		return true
@@ -250,6 +273,64 @@ func (s *State) IsLineageTombstoned(ledgerRef string, evidenceIDs []string, text
 	return len(s.MatchingTombstones(ledgerRef, evidenceIDs, text)) > 0
 }
 
+// IsConfirmedHardRule reports whether r is a hard rule with explicit user or confirmed-seed authority.
+func IsConfirmedHardRule(r *LedgerRule) bool {
+	if r == nil {
+		return false
+	}
+	return entry.IsConfirmedHardLedger(string(r.Status), r.Origin, r.ConfirmedBy, r.HardReason, r.UserEdited)
+}
+
+// IsAutoHardRule reports whether r is hard without explicit user or confirmed-seed authority.
+func IsAutoHardRule(r *LedgerRule) bool {
+	if r == nil {
+		return false
+	}
+	return entry.IsAutoHardLedger(string(r.Status), r.Origin, r.ConfirmedBy, r.HardReason, r.UserEdited)
+}
+
+// IsRuleTombstoned applies the consumer-side rule tombstone policy. Confirmed-hard rules are blocked only by
+// an explicit rule-page retirement targeting their own ID; all other rules retain the shared lineage match.
+func (s *State) IsRuleTombstoned(r *LedgerRule) bool {
+	if r == nil || s == nil {
+		return false
+	}
+	if IsConfirmedHardRule(r) {
+		for _, ts := range s.RejectedLineages {
+			if entry.TombstoneBlocksConfirmedHard(ts, r.ID) {
+				return true
+			}
+		}
+		return false
+	}
+	return s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text)
+}
+
+// logHardPolicyEvent writes a strictly text-free audit event for hard-rule protection paths.
+func logHardPolicyEvent(r *LedgerRule, op, reason string) {
+	if r == nil {
+		return
+	}
+	log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+		Layer:      "ledger",
+		ID:         r.ID,
+		Op:         op,
+		HardBefore: r.Status == StatusHard,
+		HardAfter:  r.Status == StatusHard,
+		Reason:     reason,
+	}))
+}
+
+// hasLedgerRetireMark reports whether ts carries the rule-page retirement marker, even if its target is malformed/empty.
+func hasLedgerRetireMark(ts entry.LineageTombstone) bool {
+	return strings.EqualFold(strings.TrimSpace(ts.MarkedBy), "ledger_retire")
+}
+
+// isRulePageRetirementTombstone reports whether ts is a valid rule-page retirement with a concrete target.
+func isRulePageRetirementTombstone(ts entry.LineageTombstone) bool {
+	return entry.TombstoneBlocksConfirmedHard(ts, ts.LedgerRef)
+}
+
 // RetireByLineage writes a shared rejection tombstone for (ledgerRef, evidenceIDs, text) and retires every
 // live rule in s matching that lineage, returning the sorted IDs of retired rules.
 func (s *State) RetireByLineage(ledgerRef string, evidenceIDs []string, text, markedBy, at, reason string) []string {
@@ -280,6 +361,10 @@ func (s *State) RetireByLineage(ledgerRef string, evidenceIDs []string, text, ma
 		}
 		if ts.MatchesLineage(r.ID, r.BaseEvidenceIDs()) ||
 			(ts.TextFingerprint != "" && norm.Q(r.Text) == ts.TextFingerprint) {
+			if IsConfirmedHardRule(r) && !entry.TombstoneBlocksConfirmedHard(ts, r.ID) {
+				logHardPolicyEvent(r, "tombstone_isolated", "requires_rule_page_retirement")
+				continue
+			}
 			r.Status = StatusRetired
 			retired = append(retired, r.ID)
 		}
@@ -1135,7 +1220,7 @@ func (s *State) isRuleBlockedBySafetyGates(r *LedgerRule, st *store.State, prese
 	if r.Origin == OriginSeedHypothesis {
 		return true, "seed_hypothesis"
 	}
-	if s != nil && s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+	if s != nil && s.IsRuleTombstoned(r) {
 		return true, "lineage_tombstone"
 	}
 	if entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)) {
@@ -1250,25 +1335,55 @@ func (s *State) StandingQualified(r *LedgerRule, st *store.State, asOfDay string
 }
 
 func (s *State) standingQualified(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool) bool {
+	qualified, _ := s.standingQualifiedWithReason(r, st, asOfDay, pol, preserveCoreProfile)
+	return qualified
+}
+
+// standingQualifiedWithReason returns (qualified, disqualifyReason).
+//   - Confirmed hard: always qualified unless merged, inactive, or blocked by its own rule-page retirement.
+//   - Auto hard: status is retained, but standing admission must pass the safety gates and carry at least one
+//     non-reporting direct user quote. Corroboration breadth, the 60-day decay, and shadow blocking do not apply.
+//   - Non-hard active rules: unchanged MeetsSchemeA and shadow checks.
+func (s *State) standingQualifiedWithReason(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool) (bool, string) {
 	if r == nil || r.MergedInto != "" || !r.Status.StandingEligible() {
-		return false
+		return false, "inactive"
 	}
-	if s != nil && s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
-		return false
+	if s != nil && s.IsRuleTombstoned(r) {
+		return false, entry.ExitReasonLedgerTombstoned
+	}
+	if IsConfirmedHardRule(r) {
+		return true, ""
+	}
+	if IsAutoHardRule(r) {
+		if blocked, _ := s.isRuleBlockedBySafetyGates(r, st, preserveCoreProfile); blocked {
+			return false, entry.ExitReasonAutoHardSafetyBlocked
+		}
+		if UsesV07Provenance(r) {
+			if st != nil {
+				if CollectRuleProvenanceV07(r, st).Quotes < 1 {
+					return false, entry.ExitReasonAutoHardNoUserQuote
+				}
+			} else if r.PromotionBasis == nil || len(r.PromotionBasis.QuoteIDs) < 1 {
+				return false, entry.ExitReasonAutoHardNoUserQuote
+			}
+		} else if CollectRuleProvenance(r, st).NonS6UserQuotes < 1 {
+			return false, entry.ExitReasonAutoHardNoUserQuote
+		}
+		return true, ""
 	}
 	if IsUserOrSeedConfirmed(r) {
-		return true
+		return true, ""
 	}
 	// Shadow mode blocks newly auto-promoted rules from standing; legacy evidence_auto rules
 	// failing MeetsSchemeA are also excluded below.
-	ok, _, _ := s.meetsSchemeA(r, st, asOfDay, preserveCoreProfile)
+	ok, _, reason := s.meetsSchemeA(r, st, asOfDay, preserveCoreProfile)
 	if !ok {
-		return false
+		return false, reason
 	}
 	if pol.IsShadow() && r.PromotionBasis != nil && r.PromotionBasis.Method == PromotionMethod1107Strict {
-		return false
+		return false, entry.ExitReasonPendingUserConfirm
 	}
-	return true
+	return true, ""
 }
 
 // RecallEligible reports whether r has taken effect in the recall pool under the Tier 1 model:
@@ -1282,7 +1397,7 @@ func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
 	if r.Origin == OriginSeedHypothesis {
 		return false
 	}
-	if s != nil && s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+	if s != nil && s.IsRuleTombstoned(r) {
 		return false
 	}
 	if entry.IsAdhocIncidentShellText(r.Text) || entry.IsAssistantReportingScriptText(r.Text) {

@@ -94,7 +94,7 @@ func (s *State) FormatResidentLines(st *store.State, asOfDay string, pol Policy,
 		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
 			return false
 		}
-		if s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+		if s.IsRuleTombstoned(r) {
 			return false
 		}
 		if r.Status.StandingEligible() {
@@ -140,7 +140,7 @@ func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol P
 		if r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
 			return false
 		}
-		if s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+		if s.IsRuleTombstoned(r) {
 			return false
 		}
 		if r.Status.StandingEligible() {
