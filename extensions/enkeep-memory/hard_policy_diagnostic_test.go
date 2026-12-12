@@ -363,8 +363,8 @@ func TestHardevalStandingPromoteModeTraceAndReadOnlyRefresh(t *testing.T) {
 	if !ok {
 		t.Fatalf("trace lacks portrait claim pt-cccccccccc (%d lines)", len(byID))
 	}
-	if ptLine["kind"] != "portrait_claim" {
-		t.Fatalf("portrait claim kind = %v", ptLine["kind"])
+	if ptLine["kind"] != memsrc.TraceKindGuardrail {
+		t.Fatalf("portrait guardrail claim kind = %v, want %q", ptLine["kind"], memsrc.TraceKindGuardrail)
 	}
 	if !strings.Contains(shadowOut, "exit traces (id-only, non-standing):") {
 		t.Fatal("diagnostic run did not print the full non-standing table")
