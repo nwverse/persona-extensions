@@ -268,29 +268,32 @@ func TestReviewBundleDefaultArtifactsMatchLegacyEntryPoint(t *testing.T) {
 	clearAuditOpsEnv(t)
 	t.Setenv(curate.StandingAutoPromoteEnv, "")
 	dir := diagWriteFixtureDir(t, 0, false)
+	out := t.TempDir()
 
-	cliOut := t.TempDir()
-	if err := reviewBundleCmd([]string{"-state", dir, "-out", cliOut, "-today", diagTestDay}); err != nil {
-		t.Fatal(err)
-	}
-	legacyOut := t.TempDir()
-	if _, err := generateReviewBundle(dir, legacyOut, "zh-Hans", 4096, diagTestDay, "", ""); err != nil {
+	if err := reviewBundleCmd([]string{"-state", dir, "-out", out, "-today", diagTestDay}); err != nil {
 		t.Fatal(err)
 	}
 	names := []string{
 		"resident-v04.md", "principles-v04.md", "profile-v04.md", "entities-v04.md",
 		"sensitive-v04.md", "coldstart-v04.md", "v05-acceptance.md", "summary-v04.json",
 	}
+	fromCLI := map[string][]byte{}
 	for _, name := range names {
-		got, err := os.ReadFile(filepath.Join(cliOut, name))
+		raw, err := os.ReadFile(filepath.Join(out, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := os.ReadFile(filepath.Join(legacyOut, name))
+		fromCLI[name] = raw
+	}
+	if _, err := generateReviewBundle(dir, out, "zh-Hans", 4096, diagTestDay, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		want, err := os.ReadFile(filepath.Join(out, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(got) != string(want) {
+		if string(fromCLI[name]) != string(want) {
 			t.Fatalf("%s differs between default CLI and legacy entry point", name)
 		}
 	}
@@ -305,7 +308,8 @@ func TestHardevalStandingPromoteModeTraceAndReadOnlyRefresh(t *testing.T) {
 	shadowTrace := filepath.Join(t.TempDir(), "shadow.jsonl")
 	shadowOut, err := diagCaptureStdout(t, func() error {
 		return hardevalStanding([]string{
-			"-state", dir, "-ledger", dir, "-portrait", dir, "-as-of", diagTestDay,
+			"-state", filepath.Join(dir, "state.json"), "-overview", filepath.Join(dir, "overview-state.json"),
+			"-ledger", dir, "-portrait", dir, "-as-of", diagTestDay,
 			"-room", "4096", "-promote-mode", "shadow", "-with-refresh", "-trace-out", shadowTrace,
 		})
 	})
@@ -316,13 +320,15 @@ func TestHardevalStandingPromoteModeTraceAndReadOnlyRefresh(t *testing.T) {
 
 	activeOut, err := diagCaptureStdout(t, func() error {
 		return hardevalStanding([]string{
-			"-state", dir, "-ledger", dir, "-portrait", dir, "-as-of", diagTestDay,
-			"-room", "4096", "-promote-mode", "active",
+			"-state", filepath.Join(dir, "state.json"), "-overview", filepath.Join(dir, "overview-state.json"),
+			"-ledger", dir, "-portrait", dir, "-as-of", diagTestDay,
+			"-room", "4096", "-promote-mode", "active", "-with-refresh",
 		})
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	diagAssertSnapshotUnchanged(t, dir, before)
 	standingPrefix := func(out string) string {
 		if i := strings.Index(out, "  total:"); i >= 0 {
 			return out[:i]
@@ -362,6 +368,28 @@ func TestHardevalStandingPromoteModeTraceAndReadOnlyRefresh(t *testing.T) {
 	}
 	if !strings.Contains(shadowOut, "exit traces (id-only, non-standing):") {
 		t.Fatal("diagnostic run did not print the full non-standing table")
+	}
+}
+
+func TestHardevalDefaultBytesUnaffectedByAmbientPromoteMode(t *testing.T) {
+	dir := pr7WriteStateDir(t)
+	run := func() string {
+		out, err := diagCaptureStdout(t, func() error {
+			return hardevalStanding([]string{
+				"-state", filepath.Join(dir, "state.json"), "-ledger", dir, "-as-of", diagTestDay, "-room", "4096",
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	t.Setenv(curate.StandingAutoPromoteEnv, "")
+	clean := run()
+	t.Setenv(curate.StandingAutoPromoteEnv, "active")
+	withAmbientActive := run()
+	if clean != withAmbientActive {
+		t.Fatal("ambient promotion mode changed the legacy report even though no new option was supplied")
 	}
 }
 

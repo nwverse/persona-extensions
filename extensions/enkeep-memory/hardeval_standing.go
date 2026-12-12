@@ -84,7 +84,7 @@ func hardevalStanding(args []string) error {
 		Portrait:               pt,
 		IncludePeoplePortraits: parseIncludePeopleFlag(fs, *includePeopleFlag, *ledgerPath, *portraitPath),
 		SourceState:            st,
-		PromoteMode:            promoteMode,
+		PromoteMode:            hardevalPromoteModeForReport(promoteMode, promoteFlagSet, *withRefresh, *traceOut),
 	}
 	var extras []memsrc.Extra
 	var bundle heV05DayBundle
@@ -251,6 +251,17 @@ func hardevalStanding(args []string) error {
 		}
 	}
 	return nil
+}
+
+// hardevalPromoteModeForReport preserves the legacy zero-value policy when no new
+// diagnostic option is present. The previous command always normalized that zero
+// value to shadow and did not read the ambient promotion environment. As soon as a
+// new option is used, the shared resolver's flag/environment default applies.
+func hardevalPromoteModeForReport(resolved string, explicit, withRefresh bool, traceOut string) string {
+	if !explicit && !withRefresh && traceOut == "" {
+		return ""
+	}
+	return resolved
 }
 
 // extrasWithAllLedgerItems replaces the resident-only ledger projection on the
