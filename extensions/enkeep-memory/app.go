@@ -152,6 +152,10 @@ type app struct {
 	// a default install creates no history/ directory and performs zero sidecar writes.
 	histMu    sync.Mutex
 	histStore *history.Store
+	// histSink is shared by executor rounds so unsaved history-entry byte accounting and
+	// the last observed state-save generation survive across rounds. Its fields are
+	// guarded by the runtime store lock.
+	histSink *historyStateSink
 	// histBundle is the mounted lane model chain (dedicated model override + private
 	// model.Limiter), rebuilt only when the lane routing/limit signature changes.
 	histBundle *historyLaneBundle
@@ -159,6 +163,8 @@ type app struct {
 	// histNightCalls implement the per-night model-call budget across rounds;
 	// histLastDiscover throttles the scheduled discovery reconciliation.
 	histRunning      bool
+	histClosed       bool
+	histWG           sync.WaitGroup
 	histNightKey     string
 	histNightCalls   int
 	histLastDiscover time.Time
@@ -406,6 +412,11 @@ func (a *app) Close() {
 		if cancelRun != nil {
 			cancelRun()
 		}
+		// Stop new scheduled history rounds before waiting for the already-running one.
+		// histWG.Add and this flag are serialized by histMu, so Wait cannot race an Add.
+		a.histMu.Lock()
+		a.histClosed = true
+		a.histMu.Unlock()
 
 		a.pubMu.Lock()
 		a.pubClosed = true
@@ -463,6 +474,7 @@ func (a *app) Close() {
 		}
 
 		if !runWithTimeout(func() {
+			a.histWG.Wait()
 			a.pubWG.Wait()
 			a.warmWG.Wait()
 			a.forgetWG.Wait()
@@ -475,6 +487,14 @@ func (a *app) Close() {
 			a.waitWirePlaces()
 		}, time.Until(deadline)) {
 			log.Printf("enkeep-memory: shutdown timed out waiting for background workers within %s total deadline; skipping store close", totalWait)
+			return
+		}
+
+		// The executor's own round-end flush has completed with the goroutine. This is a
+		// best-effort retry for a checkpoint left pending by an earlier failed round; it
+		// runs only after histWG.Wait, so it cannot race an active executor.
+		if !runWithTimeout(a.flushHistoryOnClose, time.Until(deadline)) {
+			log.Printf("enkeep-memory: shutdown timed out flushing the history checkpoint; skipping store close")
 			return
 		}
 

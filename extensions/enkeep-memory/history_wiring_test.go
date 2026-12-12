@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -77,6 +78,12 @@ func (s *wiringRecordingSink) CommitHistoryUnit(_ context.Context, p *history.Un
 	s.modes = append(s.modes, mode)
 	return nil
 }
+
+func (s *wiringRecordingSink) PendingHistoryBytes() int64 { return 0 }
+
+func (s *wiringRecordingSink) NeedsHistoryPublish() bool { return false }
+
+func (s *wiringRecordingSink) FlushHistory() (bool, error) { return false, nil }
 
 func (s *wiringRecordingSink) snapshot() ([]*history.UnitProjection, []history.RunMode) {
 	s.mu.Lock()
@@ -738,5 +745,286 @@ func TestRunHistoryRoundLogsDiscoverSummaryWithoutChatIDs(t *testing.T) {
 		if strings.Contains(line, forbidden) {
 			t.Fatalf("discovery summary line leaked %q: %q", forbidden, line)
 		}
+	}
+}
+
+func synthHistoryProjection() *history.UnitProjection {
+	return &history.UnitProjection{Entries: []*entry.Entry{{
+		ID:     "h3-synthetic-checkpoint",
+		Facet:  entry.World,
+		Text:   "A synthetic checkpoint observation.",
+		Origin: entry.Behavior,
+		Evidence: []entry.Evidence{{
+			Ref: "chats/synthetic",
+			Day: "2025-06-15",
+			Era: entry.EraHistory,
+		}},
+	}}}
+}
+
+func TestHistoryStateSinkBatchesSaveAndReplayIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	st1, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1 := &app{c: &curate.Curator{St: st1}}
+	publishes := 0
+	sink1 := &historyStateSink{a: a1, publish: func() { publishes++ }}
+	p := synthHistoryProjection()
+	if err := sink1.CommitHistoryUnit(context.Background(), p, history.ModePilot); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink1.CommitHistoryUnit(context.Background(), p, history.ModePilot); err != nil {
+		t.Fatal(err)
+	}
+	if publishes != 0 {
+		t.Fatalf("publish calls before checkpoint = %d, want 0", publishes)
+	}
+	if got := st1.StateSaveCount(); got != 0 {
+		t.Fatalf("state saves after two units = %d, want 0", got)
+	}
+	if sink1.PendingHistoryBytes() <= 0 {
+		t.Fatal("pending byte accounting did not record the staged entry")
+	}
+
+	// Another lane saves first. The history flush must observe that generation and avoid
+	// a second full write.
+	st1.Lock()
+	if err := st1.Save(); err != nil {
+		st1.Unlock()
+		t.Fatal(err)
+	}
+	st1.Unlock()
+	gen := st1.StateSaveCount()
+	saved, err := sink1.FlushHistory()
+	if err != nil || saved {
+		t.Fatalf("FlushHistory after external save = saved=%v err=%v, want false/nil", saved, err)
+	}
+	if got := st1.StateSaveCount(); got != gen {
+		t.Fatalf("history flush added a save: count %d -> %d", gen, got)
+	}
+	if publishes != 1 {
+		t.Fatalf("publish calls after one checkpoint = %d, want 1", publishes)
+	}
+	_ = st1.Close()
+
+	// Simulate an unacked unit replayed after a process restart: the saved entry is loaded
+	// and the same deterministic projection is applied again. It replaces rather than
+	// appends, so neither entries nor evidence rows duplicate.
+	st2, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	if len(st2.S.Entries) != 1 {
+		t.Fatalf("reopened entries = %d, want 1", len(st2.S.Entries))
+	}
+	a2 := &app{c: &curate.Curator{St: st2}}
+	sink2 := &historyStateSink{a: a2}
+	if err := sink2.CommitHistoryUnit(context.Background(), p, history.ModePilot); err != nil {
+		t.Fatal(err)
+	}
+	e := st2.S.Entries["h3-synthetic-checkpoint"]
+	if e == nil || len(e.Evidence) != 1 {
+		t.Fatalf("replayed entry = %+v, want exactly one evidence row", e)
+	}
+	if len(st2.S.Entries) != 1 {
+		t.Fatalf("replay duplicated entries: %d", len(st2.S.Entries))
+	}
+	if _, err := sink2.FlushHistory(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHistoryStateSinkPublishSurvivesExternalSaveAndEmptyCommit(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a := &app{c: &curate.Curator{St: st}}
+	publishes := 0
+	sink := &historyStateSink{a: a, publish: func() { publishes++ }}
+	if err := sink.CommitHistoryUnit(context.Background(), synthHistoryProjection(), history.ModePilot); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another lane saves without publishing. The next history unit has no entries.
+	st.Lock()
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+	if err := sink.CommitHistoryUnit(context.Background(), &history.UnitProjection{}, history.ModePilot); err != nil {
+		t.Fatal(err)
+	}
+	if sink.PendingHistoryBytes() != 0 || !sink.NeedsHistoryPublish() {
+		t.Fatalf("bytes/publish-needed = %d/%v, want 0/true", sink.PendingHistoryBytes(), sink.NeedsHistoryPublish())
+	}
+	if _, err := sink.FlushHistory(); err != nil {
+		t.Fatal(err)
+	}
+	if publishes != 1 || sink.NeedsHistoryPublish() {
+		t.Fatalf("publishes/needed after flush = %d/%v, want 1/false", publishes, sink.NeedsHistoryPublish())
+	}
+}
+
+func TestAppCloseDrainsHistoryRoundCheckpoint(t *testing.T) {
+	a, st := newQueuedH2App(t, curate.HistoryModeActive)
+	pinned := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	fake := &wiringFakeCaller{}
+	roundDone := make(chan struct{})
+	var roundOnce sync.Once
+	seams := wiringSeams(fake, nil, pinned)
+	seams.AfterRound = func(_ *history.ExecReport, err error) {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("scheduled round error: %v", err)
+		}
+		roundOnce.Do(func() { close(roundDone) })
+	}
+	a.histSeams = seams
+	a.shutdownWait = 15 * time.Second
+	a.shutdownRunWait = 10 * time.Second
+
+	flushStarted := make(chan struct{})
+	releaseFlush := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFlush) }) }
+	defer release()
+	var flushCalls atomic.Int32
+	sink := &historyStateSink{a: a}
+	sink.beforeFlush = func() {
+		if flushCalls.Add(1) == 1 {
+			close(flushStarted)
+			<-releaseFlush
+		}
+	}
+	a.histMu.Lock()
+	a.histSink = sink
+	a.histLastDiscover = time.Now()
+	a.histMu.Unlock()
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	a.mu.Lock()
+	a.runCancel = cancelRun
+	a.mu.Unlock()
+
+	a.maybeRunHistory(runCtx)
+	select {
+	case <-flushStarted:
+	case <-time.After(20 * time.Second):
+		t.Fatal("history round did not reach its final checkpoint")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		a.Close()
+		close(closeDone)
+	}()
+	closedFlag := false
+	deadline := time.Now().Add(5 * time.Second)
+	for !closedFlag && time.Now().Before(deadline) {
+		a.histMu.Lock()
+		closedFlag = a.histClosed
+		a.histMu.Unlock()
+		if !closedFlag {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if !closedFlag {
+		release()
+		<-closeDone
+		t.Fatal("Close did not mark history shutdown closed")
+	}
+
+	earlyClose := false
+	select {
+	case <-closeDone:
+		earlyClose = true
+	case <-time.After(150 * time.Millisecond):
+	}
+	if earlyClose {
+		release()
+		a.histWG.Wait()
+		<-closeDone
+		t.Fatal("app.Close returned before the history round finished its checkpoint")
+	}
+	release()
+	select {
+	case <-closeDone:
+	case <-time.After(20 * time.Second):
+		t.Fatal("app.Close did not finish after releasing the history checkpoint")
+	}
+	select {
+	case <-roundDone:
+	default:
+		t.Fatal("history round had not completed when Close returned")
+	}
+	if st.StateSaveCount() == 0 {
+		t.Fatal("history checkpoint was not saved during shutdown drain")
+	}
+
+	hs, err := history.Open(st.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, perr := hs.TypedQueue().PendingCount(); perr != nil || pending != 0 {
+		t.Fatalf("pending after shutdown drain = %d, err=%v; want 0", pending, perr)
+	}
+	reopened, err := store.Open(st.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	historyEntries := 0
+	for _, e := range reopened.S.Entries {
+		if strings.HasPrefix(e.ID, "h3-") {
+			historyEntries++
+		}
+	}
+	if historyEntries == 0 {
+		t.Fatal("reopened state has no persisted history entries")
+	}
+}
+
+func TestHistoryStateSinkSaveFailureRetainsPendingAndRetries(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a := &app{c: &curate.Curator{St: st}}
+	sink := &historyStateSink{a: a}
+	if err := sink.CommitHistoryUnit(context.Background(), synthHistoryProjection(), history.ModePilot); err != nil {
+		t.Fatal(err)
+	}
+	// A directory at the state.json path makes the atomic rename fail deterministically.
+	blocked := filepath.Join(dir, "state.json")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sink.FlushHistory(); err == nil {
+		t.Fatal("expected the synthetic checkpoint write failure")
+	}
+	if sink.PendingHistoryBytes() <= 0 {
+		t.Fatal("failed save discarded staged byte accounting")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := sink.FlushHistory()
+	if err != nil || !saved {
+		t.Fatalf("retry flush = saved=%v err=%v, want true/nil", saved, err)
+	}
+	if sink.PendingHistoryBytes() != 0 {
+		t.Fatalf("pending bytes after successful retry = %d, want 0", sink.PendingHistoryBytes())
+	}
+	if st.StateSaveCount() == 0 {
+		t.Fatal("successful retry did not increment the state save count")
 	}
 }
