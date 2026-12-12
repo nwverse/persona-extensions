@@ -70,8 +70,8 @@ func TestManifestAndHandshake(t *testing.T) {
 		t.Fatal("expected a single navigation page")
 	}
 	init := exttest.Check(t, manifest, exttest.Serve(t, program()))
-	if len(init.Contributes) != 1 || init.Contributes["ui"] == nil {
-		t.Fatal("initialize must advertise only the navigation page")
+	if init.Contributes != nil {
+		t.Fatal("initialize must use all contributions from the manifest without a subset override")
 	}
 }
 
