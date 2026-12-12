@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 
@@ -142,6 +143,20 @@ func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, m
 				if x == nil || x == keep || x.Lifecycle == Retired || x.KindOf() != keep.KindOf() {
 					continue
 				}
+				if x.HardSource != HardSourceNone {
+					log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+						Layer:      "overview",
+						ID:         x.ID,
+						Op:         "merge_blocked",
+						From:       x.Lifecycle,
+						To:         Retired,
+						HardBefore: x.Hard,
+						HardAfter:  x.Hard,
+						Reason:     "hard_source_protected",
+						CoveredBy:  keep.ID,
+					}))
+					continue
+				}
 				keep.EvidenceIDs = union(keep.EvidenceIDs, x.EvidenceIDs...)
 				keep.CounterIDs = union(keep.CounterIDs, x.CounterIDs...)
 				keep.CoveredIDs = union(keep.CoveredIDs, x.CoveredIDs...)
@@ -157,6 +172,7 @@ func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, m
 				if keep.Dimension == "" {
 					keep.Dimension = x.Dimension
 				}
+				mergeHardSource(keep, x)
 				if x.Hard {
 					keep.Hard = true
 				}
@@ -167,8 +183,10 @@ func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, m
 			if n == 0 {
 				continue
 			}
-			if t := strings.TrimSpace(g.Text); t != "" {
-				keep.Text = t
+			if keep.HardSource == HardSourceNone {
+				if t := strings.TrimSpace(g.Text); t != "" {
+					keep.Text = t
+				}
 			}
 			keep.UpdatedAt = now
 			recount(st, keep, "")
@@ -188,7 +206,7 @@ func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, m
 		recount(st, p, "")
 		if p.Gate == "" {
 			check = append(check, p.ID)
-		} else if p.Used() {
+		} else if p.Used() && p.HardSource == HardSourceNone {
 			p.Lifecycle, p.Reason = Candidate, "no longer through the gate: "+p.Gate
 			touched = union(touched, p.ID)
 		}
@@ -214,7 +232,7 @@ func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, m
 		}
 		if p.Lifecycle == Drifting {
 			p.DriftMonths++
-			if p.DriftMonths >= driftRetire {
+			if p.DriftMonths >= driftRetire && p.HardSource == HardSourceNone {
 				p.Lifecycle, p.Reason = Retired, fmt.Sprintf("drifting %d months running", p.DriftMonths)
 				if run.shadow != nil {
 					run.shadow.avoided("drift_retire", p.ID)
@@ -223,8 +241,19 @@ func (r *Runner) monthlyLegacy(ctx context.Context, st *store.State, s *State, m
 		} else {
 			p.DriftMonths = 0
 		}
-		if p.Used() && !p.Rooted && p.LastEvidence < since && projectBound(st, p) {
+		if p.Used() && !p.Rooted && p.HardSource == HardSourceNone && p.LastEvidence < since && projectBound(st, p) {
+			beforeLC := p.Lifecycle
 			p.Lifecycle, p.Reason = EraClosed, "its projects have been quiet for 90 days"
+			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+				Layer:      "overview",
+				ID:         p.ID,
+				Op:         "era_close",
+				From:       beforeLC,
+				To:         EraClosed,
+				HardBefore: p.Hard,
+				HardAfter:  p.Hard,
+				Reason:     "quiet_90d_project_bound",
+			}))
 			if run.shadow != nil {
 				run.shadow.avoided("era_close", p.ID)
 			}

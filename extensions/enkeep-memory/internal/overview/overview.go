@@ -22,9 +22,11 @@ package overview
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -334,15 +336,35 @@ func (h *Holder) Snapshot() *State {
 	return h.snap.s
 }
 
-// Update changes a copy of the state with f and, when f says it changed something, saves and publishes it.
+// Update changes a copy of the state with f and, when f says it changed something, enforces
+// hard-pattern invariants via applyHardGuard before saving and publishing it.
 func (h *Holder) Update(f func(s *State) (bool, error)) error {
+	return h.updateWithGuard("", nil, f)
+}
+
+// UpdateExplicitUser applies an explicit user-initiated mutation to the overview state.
+// Only pattern IDs listed in allowedIDs bypass applyHardGuard (and are logged with
+// op="explicit_user_update" and reason=actor); all other hard patterns remain guarded.
+func (h *Holder) UpdateExplicitUser(actor string, allowedIDs []string, f func(s *State) (bool, error)) error {
+	allowed := make(map[string]bool, len(allowedIDs))
+	for _, id := range allowedIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			allowed[id] = true
+		}
+	}
+	return h.updateWithGuard(actor, allowed, f)
+}
+
+func (h *Holder) updateWithGuard(actor string, allowedIDs map[string]bool, f func(s *State) (bool, error)) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	n := h.Snapshot().clone()
+	prev := h.Snapshot()
+	n := prev.clone()
 	changed, err := f(n)
 	if err != nil || !changed {
 		return err
 	}
+	applyHardGuardWithActor(prev, n, actor, allowedIDs, log.Printf)
 	if err := writeAtomic(filepath.Join(h.dir, File), n); err != nil {
 		return err
 	}

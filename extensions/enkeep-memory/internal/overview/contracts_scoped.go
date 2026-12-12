@@ -195,19 +195,23 @@ func (r *Runner) applyContractProposalsScoped(st *store.State, s *State, local m
 		// A candidate takes the new members directly; a retired or era-closed
 		// contract seen again is a candidate again and keeps its old evidence and
 		// counters (their union with the new members), as the legacy sync does.
-		p.Lifecycle, p.Withdrawn = Candidate, ""
+		if p.HardSource == HardSourceNone {
+			p.Lifecycle, p.Withdrawn = Candidate, ""
+			p.Text = text
+		}
 		p.Kind = KindContract
-		p.Text = text
-		if sit := strings.TrimSpace(prop.Situation); sit != "" {
+		if sit := strings.TrimSpace(prop.Situation); sit != "" && (p.HardSource == HardSourceNone || p.Situation == "") {
 			p.Situation = sit
 		}
-		if ch := strings.TrimSpace(prop.Choice); ch != "" {
+		if ch := strings.TrimSpace(prop.Choice); ch != "" && (p.HardSource == HardSourceNone || p.Choice == "") {
 			p.Choice = ch
 		}
 		if pol := normalizePolarity(prop.Polarity); pol != "" {
 			p.Polarity = pol
 		}
-		p.Exception = mergeExceptions(p.Exception, prop.Exception, members)
+		if p.HardSource == HardSourceNone || p.Exception == "" {
+			p.Exception = mergeExceptions(p.Exception, prop.Exception, members)
+		}
 		if p.RuleType == "" {
 			p.RuleType = primaryRuleType(members) // shown only; never part of a decision under on
 		}
@@ -220,7 +224,7 @@ func (r *Runner) applyContractProposalsScoped(st *store.State, s *State, local m
 		p.UpdatedAt = now
 		var exempt bool
 		withEntryBasedExemption(p, func() { exempt = patternIsGuardrailExempt(st, p) })
-		if !exempt && patternIsOpsRunbook(p) {
+		if p.HardSource == HardSourceNone && !exempt && patternIsOpsRunbook(p) {
 			p.Kind = KindOpsRunbook
 			p.Hard = false
 			run.Counts["contracts_diverted_ops"]++
