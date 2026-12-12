@@ -48,6 +48,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 			coord = projAlphaCoord
 		}
 		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, coord)
+		e.Origin = entry.Behavior
 		st.Entries[eid] = e
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
 			ID:             lid,
@@ -104,6 +105,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}
 		}
 		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, mainCoord)
+		e.Origin = entry.Behavior
 		e.Facet = entry.Persona
 		e.Type = "role"
 		st.Entries[eid] = e
@@ -139,6 +141,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 			coord = mainCoord
 		}
 		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, coord)
+		e.Origin = entry.Behavior
 		e.Facet = entry.Judgement
 		st.Entries[eid] = e
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
@@ -172,6 +175,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 			coord = mainCoord
 		}
 		e := synthAppRuleEntry(t, eid, text, "", exc, asOf, key, coord)
+		e.Origin = entry.Behavior
 		st.Entries[eid] = e
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
 			ID:             lid,
