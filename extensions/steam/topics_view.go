@@ -401,6 +401,7 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 
 	headerSection := wire.Section{
 		Key:  "topics-hub-intro",
+		Span: wire.SectionSpanFull,
 		Link: &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
 		Items: []wire.Component{{
 			Type:     wire.ComponentHeader,
@@ -504,6 +505,7 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 		Key:   "topics-gallery-featured",
 		Title: t.topics.featuredSection,
 		Icon:  wire.NavIconDoc,
+		Span:  wire.SectionSpanFull,
 		Items: featuredItems,
 	}
 
@@ -532,6 +534,7 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 				Key:   "topics-gallery-library",
 				Title: t.topics.libraryGallerySection,
 				Icon:  wire.NavIconList,
+				Span:  wire.SectionSpanFull,
 				Items: []wire.Component{{
 					Type:       wire.ComponentGrid,
 					Key:        "topics-library-grid",
@@ -547,6 +550,7 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 		Title:     t.topics.customSection,
 		Icon:      wire.NavIconBolt,
 		IconColor: "blue",
+		Span:      wire.SectionSpanFull,
 		Items: []wire.Component{
 			{
 				Type:        wire.ComponentField,
@@ -582,6 +586,7 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 	st.Tab = tabTopics
 	return &wire.View{
 		Title:    t.tabs.topics,
+		Layout:   wire.LayoutColumns,
 		State:    ext.EncodeState(st),
 		Sections: sections,
 	}

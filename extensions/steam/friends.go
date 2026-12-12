@@ -415,13 +415,55 @@ func (d *steamData) friendsSection(ctx context.Context, t *text, refresh bool) w
 	return section
 }
 
+const (
+	coopModeModelKey   = "coop_mode"
+	coopModeAll        = "all"
+	coopModeOnlineCoop = "online_coop"
+	coopModePvP        = "pvp"
+	coopModeLocal      = "local"
+)
+
+func sharedGameModes(cats []string) []string {
+	modes := []string{coopModeAll}
+	var hasCoop, hasPvP, hasLocal bool
+	for _, c := range cats {
+		switch c {
+		case "Online Co-op", "Co-op", "LAN Co-op":
+			hasCoop = true
+		case "Online PvP", "PvP", "LAN PvP":
+			hasPvP = true
+		case "Shared/Split Screen", "Shared/Split Screen Co-op", "Shared/Split Screen PvP":
+			hasLocal = true
+			if strings.Contains(c, "Co-op") {
+				hasCoop = true
+			}
+			if strings.Contains(c, "PvP") {
+				hasPvP = true
+			}
+		}
+	}
+	if hasCoop {
+		modes = append(modes, coopModeOnlineCoop)
+	}
+	if hasPvP {
+		modes = append(modes, coopModePvP)
+	}
+	if hasLocal {
+		modes = append(modes, coopModeLocal)
+	}
+	return modes
+}
+
 func (a *app) friendCoopPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	meta := uiReqMetaFrom(ctx)
 	epoch := d.cache.disk.generation()
-	view := &wire.View{Title: t.coopUI.title, State: ext.EncodeState(st)}
+	view := &wire.View{Title: t.coopUI.title, Layout: wire.LayoutColumns, State: ext.EncodeState(st)}
 	if !d.config.FriendsRadarEnabled || !d.hasKey() {
 		view.Sections = []wire.Section{{
+			Key:  "coop-disabled",
+			Span: wire.SectionSpanFull,
+			Link: &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
 			Items: []wire.Component{
-				button(t.back, "back"),
 				emptyWithIcon(t.message(problemFriendsDisabled, false), wire.NavIconPerson),
 			},
 		}}
@@ -481,10 +523,12 @@ func (a *app) friendCoopPage(ctx context.Context, d *steamData, t *text, st page
 	}
 
 	summary := wire.Section{
-		Items: []wire.Component{
-			button(t.back, "back"),
-			header,
-		},
+		Key:   "coop-summary",
+		Title: t.coopUI.title,
+		Icon:  wire.NavIconPerson,
+		Span:  wire.SectionSpanFull,
+		Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
+		Items: []wire.Component{header},
 	}
 	if available {
 		summary.Items = append(summary.Items, wire.Component{
@@ -506,7 +550,13 @@ func (a *app) friendCoopPage(ctx context.Context, d *steamData, t *text, st page
 		}
 	}
 
-	listSection := wire.Section{Title: t.coopUI.listSection, Icon: wire.NavIconList}
+	listSection := wire.Section{
+		Key:     "coop-games",
+		Title:   t.coopUI.listSection,
+		Icon:    wire.NavIconList,
+		Span:    wire.SectionSpanFull,
+		Columns: 2,
+	}
 	switch {
 	case friendVis == libraryHidden:
 		listSection.Items = []wire.Component{emptyWithIcon(t.coopUI.privateLibrary, wire.NavIconLock)}
@@ -519,6 +569,32 @@ func (a *app) friendCoopPage(ctx context.Context, d *steamData, t *text, st page
 	case len(games) == 0:
 		listSection.Items = []wire.Component{emptyWithIcon(t.coopUI.noSharedGames, wire.NavIconList)}
 	default:
+		var useLocalModes bool
+		if meta.supportsLocalVisible() {
+			present := map[string]bool{}
+			for _, g := range games {
+				for _, m := range sharedGameModes(g.Categories) {
+					if m != coopModeAll {
+						present[m] = true
+					}
+				}
+			}
+			if len(present) >= 2 {
+				opts := []wire.ControlBarOption{pillOption(t.coopUI.modeAll, coopModeAll)}
+				if present[coopModeOnlineCoop] {
+					opts = append(opts, pillOption(t.coopUI.modeOnlineCoop, coopModeOnlineCoop))
+				}
+				if present[coopModePvP] {
+					opts = append(opts, pillOption(t.coopUI.modePvP, coopModePvP))
+				}
+				if present[coopModeLocal] {
+					opts = append(opts, pillOption(t.coopUI.modeLocal, coopModeLocal))
+				}
+				listSection.Items = append(listSection.Items, pillsControlBar("coop-mode-bar", coopModeModelKey, t.coopUI.modeLabel, opts))
+				view.Model = stringDataModel(map[string]string{coopModeModelKey: coopModeAll})
+				useLocalModes = true
+			}
+		}
 		var artworkIDs []uint32
 		for _, g := range games {
 			artworkIDs = append(artworkIDs, g.AppID)
@@ -540,6 +616,9 @@ func (a *app) friendCoopPage(ctx context.Context, d *steamData, t *text, st page
 				Subtitle:  subtitle,
 				Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(g.AppID), Aspect: wire.ThumbnailAspectWide},
 				Action:    &wire.Action{ID: librarySection + "-game-" + id},
+			}
+			if useLocalModes {
+				row.Visible = modelInExpr(coopModeModelKey, sharedGameModes(g.Categories)...)
 			}
 			if g.EveryonePlayed {
 				row.Badge = &wire.Badge{Text: t.coopUI.everyonePlayed, Tone: wire.TonePositive}

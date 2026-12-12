@@ -566,3 +566,131 @@ func TestInsightsValueAndChartHelpers(t *testing.T) {
 		t.Fatalf("unexpected downsampled snapshots: len=%d first=%v last=%v", len(sampled), sampled[0].At, sampled[len(sampled)-1].At)
 	}
 }
+
+func TestV09V10ColumnsGaugesTablesAndLocalFiltersBilingual(t *testing.T) {
+	now := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
+	friendID := syntheticFriendID(1)
+	f := newFakeSteam(t, time.Second)
+	games := []game{
+		{AppID: firstApp, Name: "Coop Odyssey", PlaytimeForever: 600, Playtime2Weeks: 120},
+		{AppID: secondApp, Name: "Arena Clash", PlaytimeForever: 300},
+	}
+	ownedRaw, _ := json.Marshal(map[string]any{"response": map[string]any{"game_count": len(games), "games": games}})
+	f.reply(ownedPath, http.StatusOK, string(ownedRaw))
+	f.reply(recentPath, http.StatusOK, fmt.Sprintf(`{"response":{"total_count":1,"games":[{"appid":%d,"name":"Coop Odyssey","playtime_2weeks":120,"playtime_forever":600}]}}`, firstApp))
+	f.reply(wishlistPath, http.StatusOK, `{"response":{"items":[]}}`)
+	f.reply(friendListPath, http.StatusOK, fmt.Sprintf(`{"friendslist":{"friends":[{"steamid":%q,"relationship":"friend"}]}}`, friendID))
+	f.handle(playerPath, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("steamids") == fixtureID {
+			_, _ = fmt.Fprintf(w, `{"response":{"players":[{"steamid":%q,"personaname":"Self","communityvisibilitystate":3,"personastate":1}]}}`, fixtureID)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"response":{"players":[{"steamid":%q,"personaname":"SquadMate","communityvisibilitystate":3,"personastate":1,"gameid":%q,"gameextrainfo":"Coop Odyssey"}]}}`, friendID, appIDText(firstApp))
+	})
+	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
+		sendFriendCategories(w, []uint32{firstApp, secondApp}, map[uint32][]int{
+			firstApp:  {1, 38}, // Multi-player + Online Co-op
+			secondApp: {1, 36}, // Multi-player + Online PvP
+		})
+	})
+
+	dir := t.TempDir()
+	// Seed multi-day playtime + recap snapshots so Insights Recap activates v15 local period switching.
+	ptStore := NewPlaytimeSnapshotStore(dir)
+	requireStoreOK(t, ptStore.Record(fixtureID, PlaytimeSnapshot{At: now.AddDate(0, 0, -20), OwnedGames: 2, TotalMinutes: 700, UnplayedGames: 0}))
+	requireStoreOK(t, ptStore.Record(fixtureID, PlaytimeSnapshot{At: now.AddDate(0, 0, -2), OwnedGames: 2, TotalMinutes: 840, UnplayedGames: 0}))
+	_, err := ptStore.observeRecap(fixtureID, recapSnapshot{
+		At:       now.AddDate(0, 0, -10),
+		Minutes:  map[uint32]uint32{firstApp: 420, secondApp: 280},
+		Statuses: map[uint32]BacklogStatus{firstApp: BacklogQueued, secondApp: BacklogPlaying},
+	})
+	requireStoreOK(t, err)
+	requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying}))
+
+	// Seed cached price so Insights Value emits sortable table + clickable rows.
+	seedDisk := newCacheDisk(dir, config{}.cacheLimit())
+	seedData := newSteamData(config{SteamID: fixtureID, CountryCode: "US"}, f.key, dir, f.http, cacheEnv{disk: seedDisk, now: func() time.Time { return now }})
+	seedData.publicStore.details.read(context.Background(), "US/english/"+appIDText(firstApp), publicStoreDetailTTL, false, func(context.Context) (*publicStoreGameDetail, problem) {
+		return &publicStoreGameDetail{AppID: firstApp, Price: &storePrice{Currency: "USD", Final: 1999}}, ""
+	})
+
+	steam := &app{}
+	h := startInboxTestHost(t, f, steam, func() time.Time { return now }, dir, "zh-Hans", `"country_code":"US","friends_radar_enabled":true`)
+
+	for _, locale := range []string{"en-US", "zh-Hans"} {
+		t.Run(locale, func(t *testing.T) {
+			nav15 := dslNav(15, locale)
+			overview := viewAnswer(t, h, nav15)
+
+			// V09: Library uses Section.Columns=2 and NEVER puts library games in View.Model.
+			lib := act(t, h, nav15, overview, tabAction, map[string]string{tabField: tabLibrary})
+			requireStoreOK(t, checkDSLVersion(lib, 15))
+			assertNoDevJargonInView(t, "v09-library-"+locale, lib)
+			if lib.Model != nil {
+				t.Fatalf("V09 library must not pack full library into View.Model: %+v", lib.Model)
+			}
+			if libSec := findSectionByKey(lib, "library-games"); libSec == nil || libSec.Columns != 2 {
+				t.Fatalf("V09 library-games expected Columns=2: %+v", libSec)
+			}
+
+			// V09: My Guides uses layout=columns.
+			guides := detailActionView(t, steam, nav15, overview, topicsAction, nil)
+			requireStoreOK(t, checkDSLVersion(guides, 15))
+			assertNoDevJargonInView(t, "v09-guides-"+locale, guides)
+			if guides.Layout != wire.LayoutColumns {
+				t.Fatalf("V09 My Guides expected layout=columns, got %q", guides.Layout)
+			}
+
+			// V10: Insights Recap v15 uses layout=columns + local control_bar + visible period switching.
+			recap15 := detailActionView(t, steam, nav15, overview, recapAction, nil)
+			requireStoreOK(t, checkDSLVersion(recap15, 15))
+			assertNoDevJargonInView(t, "v10-recap15-"+locale, recap15)
+			if recap15.Layout != wire.LayoutColumns || recap15.Model == nil || findComponentByKey(recap15, "recap-period-bar") == nil {
+				t.Fatalf("V10 recap v15 missing columns layout, model, or period control_bar: layout=%q model=%+v", recap15.Layout, recap15.Model)
+			}
+
+			// V10: Insights Achievements uses layout=columns + Tile.gauge for completion ratio.
+			ach15 := detailActionView(t, steam, nav15, recap15, insightsViewAction, map[string]string{insightsViewField: insightsViewAchievements})
+			requireStoreOK(t, checkDSLVersion(ach15, 15))
+			assertNoDevJargonInView(t, "v10-ach15-"+locale, ach15)
+			if ach15.Layout != wire.LayoutColumns {
+				t.Fatalf("V10 achievements expected layout=columns, got %q", ach15.Layout)
+			}
+			if g := findTileByKey(ach15, "insights-ach-gauges", "insights-ach-completion-gauge"); g == nil || g.Gauge == nil || g.Image != nil || g.Spark != nil {
+				t.Fatalf("V10 achievements missing valid completion gauge tile: %+v", g)
+			}
+
+			// V10: Insights Value uses layout=columns + sortable table on v15 (and non-sortable on v12).
+			val15 := detailActionView(t, steam, nav15, recap15, insightsViewAction, map[string]string{insightsViewField: insightsViewValue})
+			requireStoreOK(t, checkDSLVersion(val15, 15))
+			assertNoDevJargonInView(t, "v10-val15-"+locale, val15)
+			tbl15 := findComponentByKey(val15, "insights-value-table")
+			if val15.Layout != wire.LayoutColumns || tbl15 == nil || tbl15.Type != wire.ComponentTable || !tbl15.Sortable {
+				t.Fatalf("V10 value v15 missing layout=columns or sortable table: layout=%q tbl=%+v", val15.Layout, tbl15)
+			}
+
+			// V10: Friends Co-op v15 uses layout=columns + local mode filter control_bar across Online Co-op & PvP.
+			coop15 := detailActionView(t, steam, nav15, overview, friendCoopPrefix+friendID, nil)
+			requireStoreOK(t, checkDSLVersion(coop15, 15))
+			assertNoDevJargonInView(t, "v10-coop15-"+locale, coop15)
+			if coop15.Layout != wire.LayoutColumns || findComponentByKey(coop15, "coop-mode-bar") == nil {
+				t.Fatalf("V10 coop v15 missing layout=columns or coop-mode-bar: layout=%q", coop15.Layout)
+			}
+			coopKeys := []string{"coop-game-" + appIDText(firstApp), "coop-game-" + appIDText(secondApp)}
+			if got := visibleDSLKeys(t, coop15, map[string]any{coopModeModelKey: coopModeOnlineCoop}, coopKeys...); len(got) != 1 || got[0] != coopKeys[0] {
+				t.Fatalf("V10 coop online_coop filter = %v, want [%s]", got, coopKeys[0])
+			}
+			if got := visibleDSLKeys(t, coop15, map[string]any{coopModeModelKey: coopModePvP}, coopKeys...); len(got) != 1 || got[0] != coopKeys[1] {
+				t.Fatalf("V10 coop pvp filter = %v, want [%s]", got, coopKeys[1])
+			}
+
+			// V10: Storage page uses layout=columns.
+			storage := act(t, h, nav15, lib, storageAction, nil)
+			requireStoreOK(t, checkDSLVersion(storage, 15))
+			assertNoDevJargonInView(t, "v10-storage-"+locale, storage)
+			if storage.Layout != wire.LayoutColumns {
+				t.Fatalf("V10 storage expected layout=columns, got %q", storage.Layout)
+			}
+		})
+	}
+}

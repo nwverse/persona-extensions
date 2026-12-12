@@ -512,6 +512,16 @@ func (s *PlaytimeSnapshotStore) History(steamID string) ([]PlaytimeSnapshot, err
 	return out, err
 }
 
+// RecapHistory returns saved per-game recap snapshots ordered from oldest to newest without mutating disk state.
+func (s *PlaytimeSnapshotStore) RecapHistory(steamID string) ([]recapSnapshot, error) {
+	if !validSteamID(steamID) {
+		return nil, errors.New("playtime recap history requires a SteamID64")
+	}
+	var out []recapSnapshot
+	err := s.recaps.view(func(entries map[string][]recapSnapshot) { out = slices.Clone(entries[steamID]) })
+	return out, err
+}
+
 type recapSnapshot struct {
 	At       time.Time                `json:"at"`
 	Minutes  map[uint32]uint32        `json:"minutes"`

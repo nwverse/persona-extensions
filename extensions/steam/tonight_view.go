@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 
@@ -10,12 +11,13 @@ import (
 )
 
 const (
-	tonightSection      = "tonight"
-	tonightAction       = "tonight"
-	tonightBudgetAction = "tonight-budget"
-	tonightBudgetField  = "budget"
-	tonightMoodAction   = "tonight-mood"
-	tonightMoodField    = "mood"
+	tonightSection       = "tonight"
+	tonightAction        = "tonight"
+	tonightBudgetAction  = "tonight-budget"
+	tonightBudgetField   = "budget"
+	tonightMoodAction    = "tonight-mood"
+	tonightMoodField     = "mood"
+	tonightShuffleAction = "tonight-shuffle"
 
 	tonightBudget30m = "30"
 	tonightBudget2h  = "90"
@@ -27,6 +29,12 @@ const (
 	tonightMoodFresh    = "fresh"
 
 	tonightViewLimit = 3
+	tonightPoolLimit = 12
+)
+
+var (
+	tonightBudgets = [...]string{tonightBudget30m, tonightBudget2h, tonightBudget3h}
+	tonightMoods   = [...]string{tonightMoodContinue, tonightMoodBacklog, tonightMoodShort, tonightMoodFresh}
 )
 
 func validTonightBudget(v string) bool {
@@ -71,7 +79,86 @@ func tonightMoodArg(mood string) string {
 	}
 }
 
+func tonightBatchPicks(games []backlogGame, entries map[uint32]BacklogEntry, budget, mood string, batch int, t *backlogText) (picks []tonightPick, rankOffset, batchIndex, batchCount int) {
+	pool := tonightPicks(games, entries, tonightArgs{
+		AvailableMinutes: tonightMinutesForBudget(budget),
+		Mood:             tonightMoodArg(mood),
+		Limit:            tonightPoolLimit,
+	}, t)
+	if len(pool) == 0 {
+		return nil, 0, 0, 0
+	}
+	batchCount = (len(pool) + tonightViewLimit - 1) / tonightViewLimit
+	if batchCount < 1 {
+		batchCount = 1
+	}
+	batchIndex = ((batch % batchCount) + batchCount) % batchCount
+	start := batchIndex * tonightViewLimit
+	end := min(start+tonightViewLimit, len(pool))
+	return pool[start:end], start, batchIndex, batchCount
+}
+
+func tonightValueBindings() wire.ExprBindings {
+	budgetBind, _ := json.Marshal(map[string][]string{"$expr": {wire.ExprOpGet, tonightBudgetField}})
+	moodBind, _ := json.Marshal(map[string][]string{"$expr": {wire.ExprOpGet, tonightMoodField}})
+	return wire.ExprBindings{
+		tonightBudgetField: budgetBind,
+		tonightMoodField:   moodBind,
+	}
+}
+
+func tonightPicksSection(
+	t *text,
+	key, keyPrefix string,
+	picks []tonightPick,
+	rankOffset, batchIndex, batchCount int,
+	entries map[uint32]BacklogEntry,
+	baseFooter string,
+	visible *wire.BindableBoolean,
+) (wire.Section, []uint32) {
+	footer := baseFooter
+	if batchCount > 1 {
+		footer = joinText(fmt.Sprintf(t.tonight.batchFooterFmt, batchIndex+1, batchCount), footer)
+	}
+	sec := wire.Section{
+		Key:     key,
+		Title:   t.tonight.picksSection,
+		Icon:    wire.NavIconStar,
+		Footer:  footer,
+		Visible: visible,
+	}
+	if len(picks) == 0 {
+		emptyItem := emptyWithIcon(t.tonight.noPicks, wire.NavIconStar)
+		emptyItem.Key = keyPrefix + "-empty"
+		sec.Items = []wire.Component{emptyItem}
+		return sec, nil
+	}
+	artworkIDs := make([]uint32, 0, len(picks))
+	for i, pick := range picks {
+		artworkIDs = append(artworkIDs, pick.AppID)
+		id := appIDText(pick.AppID)
+		row := wire.Component{
+			Type:      wire.ComponentRow,
+			Key:       keyPrefix + "-" + id,
+			Title:     fmt.Sprintf("#%d · %s", rankOffset+i+1, t.gameName(pick.AppID, pick.Name)),
+			Subtitle:  pick.Reason,
+			Value:     t.playtime(uint64(pick.PlaytimeForever)),
+			Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(pick.AppID), Aspect: wire.ThumbnailAspectWide},
+			Action:    &wire.Action{ID: tonightSection + "-game-" + id},
+		}
+		entry := entries[pick.AppID]
+		if badge := backlogBadge(t, entry.Status); badge != nil {
+			row.Badge = badge
+		} else if badge := ratingBadge(entry.Rating); badge != nil {
+			row.Badge = badge
+		}
+		sec.Items = append(sec.Items, row)
+	}
+	return sec, artworkIDs
+}
+
 func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	meta := uiReqMetaFrom(ctx)
 	epoch := d.cache.disk.generation()
 	budget := st.TonightBudget
 	if !validTonightBudget(budget) {
@@ -86,7 +173,8 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 
 	view := &wire.View{Title: t.tonight.title, State: ext.EncodeState(st)}
 
-	controls := wire.Section{
+	serverControls := wire.Section{
+		Key: "tonight-controls",
 		Items: []wire.Component{
 			button(t.back, "back"),
 			{
@@ -130,65 +218,130 @@ func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageSta
 	reads.Go(func() { recent = d.recentGames(ctx, p, refresh) })
 	reads.Wait()
 
-	picksSection := wire.Section{
-		Title:  t.tonight.picksSection,
-		Icon:   wire.NavIconStar,
-		Footer: t.message(owned.Issue, owned.Stale),
-	}
+	baseFooter := t.message(owned.Issue, owned.Stale)
 	if owned.Data == nil {
+		picksSection := wire.Section{
+			Key:    "tonight-picks",
+			Title:  t.tonight.picksSection,
+			Icon:   wire.NavIconStar,
+			Footer: baseFooter,
+		}
 		if owned.Issue == problemGameDetails {
 			picksSection.Items = privacyChecklistItems(t, "tonight-privacy")
 		} else {
 			picksSection.Items, picksSection.Footer = []wire.Component{emptyWithIcon(picksSection.Footer, wire.NavIconInfo)}, ""
 		}
-		view.Sections = []wire.Section{controls, picksSection}
+		view.Sections = []wire.Section{serverControls, picksSection}
 		return view
 	}
 
 	entries, backlogIssue := a.backlogEntries(d, p)
 	if backlogIssue != "" {
-		picksSection.Footer = joinText(picksSection.Footer, t.message(backlogIssue, false))
+		baseFooter = joinText(baseFooter, t.message(backlogIssue, false))
 	}
 
 	games := backlogGames(owned.Data, recent, entries)
-	picks := tonightPicks(games, entries, tonightArgs{
-		AvailableMinutes: tonightMinutesForBudget(budget),
-		Mood:             tonightMoodArg(mood),
-		Limit:            tonightViewLimit,
-	}, &t.backlog)
 
-	if len(picks) == 0 {
-		picksSection.Items = []wire.Component{emptyWithIcon(t.tonight.noPicks, wire.NavIconStar)}
-	} else {
-		artworkIDs := make([]uint32, 0, len(picks))
-		for i, pick := range picks {
-			artworkIDs = append(artworkIDs, pick.AppID)
-			id := appIDText(pick.AppID)
-			row := wire.Component{
-				Type:      wire.ComponentRow,
-				Key:       "tonight-pick-" + id,
-				Title:     fmt.Sprintf("#%d · %s", i+1, t.gameName(pick.AppID, pick.Name)),
-				Subtitle:  pick.Reason,
-				Value:     t.playtime(uint64(pick.PlaytimeForever)),
-				Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(pick.AppID), Aspect: wire.ThumbnailAspectWide},
-				Action:    &wire.Action{ID: tonightSection + "-game-" + id},
-			}
-			entry := entries[pick.AppID]
-			if badge := backlogBadge(t, entry.Status); badge != nil {
-				row.Badge = badge
-			} else if badge := ratingBadge(entry.Rating); badge != nil {
-				row.Badge = badge
-			}
-			picksSection.Items = append(picksSection.Items, row)
+	// Build bottom actions section (shuffle + AI library picker when library is non-empty).
+	buildActionsSection := func(useLocalBindings bool) *wire.Section {
+		if len(owned.Data.Games) == 0 {
+			return nil
 		}
-		if a.images != nil {
-			a.images.prewarmArtwork(artworkIDs, epoch)
+		items := make([]wire.Component, 0, 2)
+		if len(games) > tonightViewLimit {
+			shuffleAction := &wire.Action{ID: tonightShuffleAction}
+			if useLocalBindings {
+				shuffleAction.ValueBindings = tonightValueBindings()
+			}
+			items = append(items, wire.Component{
+				Type:   wire.ComponentButton,
+				Key:    "tonight-shuffle",
+				Title:  t.tonight.shuffleBtn,
+				Action: shuffleAction,
+			})
+		}
+		items = append(items, aiComposeRow(t, t.tonight.recommend, libraryRecommendAction))
+		return &wire.Section{
+			Key:   "tonight-actions",
+			Title: t.tonight.actionsSection,
+			Icon:  wire.NavIconBolt,
+			Items: items,
 		}
 	}
 
-	view.Sections = []wire.Section{controls, picksSection}
-	if len(owned.Data.Games) > 0 {
-		view.Sections = append(view.Sections, wire.Section{Items: []wire.Component{aiComposeRow(t, t.tonight.recommend, libraryRecommendAction)}})
+	// UI v15: true zero-roundtrip local filtering across bounded (budget × mood) candidates.
+	if meta.supportsLocalVisible() {
+		localControls := wire.Section{
+			Key:  "tonight-controls",
+			Link: &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
+			Items: []wire.Component{
+				{
+					Type:     wire.ComponentHeader,
+					Key:      "tonight-header",
+					Title:    t.tonight.title,
+					Subtitle: t.tonight.subtitle,
+				},
+				pillsControlBar("tonight-budget-bar", tonightBudgetField, t.tonight.budgetLabel, []wire.ControlBarOption{
+					pillOption(t.tonight.budget30m, tonightBudget30m),
+					pillOption(t.tonight.budget2h, tonightBudget2h),
+					pillOption(t.tonight.budget3h, tonightBudget3h),
+				}),
+				pillsControlBar("tonight-mood-bar", tonightMoodField, t.tonight.moodLabel, []wire.ControlBarOption{
+					pillOption(t.tonight.moodContinue, tonightMoodContinue),
+					pillOption(t.tonight.moodBacklog, tonightMoodBacklog),
+					pillOption(t.tonight.moodShort, tonightMoodShort),
+					pillOption(t.tonight.moodFresh, tonightMoodFresh),
+				}),
+			},
+		}
+
+		localSections := make([]wire.Section, 0, 1+len(tonightBudgets)*len(tonightMoods)+1)
+		localSections = append(localSections, localControls)
+		var artworkIDs []uint32
+		seenArtwork := make(map[uint32]bool)
+		for _, b := range tonightBudgets {
+			for _, m := range tonightMoods {
+				picks, rankOffset, batchIndex, batchCount := tonightBatchPicks(games, entries, b, m, st.TonightBatch, &t.backlog)
+				secKey := "tonight-picks-" + b + "-" + m
+				keyPrefix := "tonight-pick-" + b + "-" + m
+				vis := modelAndEqExpr(tonightBudgetField, b, tonightMoodField, m)
+				sec, ids := tonightPicksSection(t, secKey, keyPrefix, picks, rankOffset, batchIndex, batchCount, entries, baseFooter, vis)
+				localSections = append(localSections, sec)
+				for _, id := range ids {
+					if !seenArtwork[id] {
+						seenArtwork[id] = true
+						artworkIDs = append(artworkIDs, id)
+					}
+				}
+			}
+		}
+		if actionsSec := buildActionsSection(true); actionsSec != nil {
+			localSections = append(localSections, *actionsSec)
+		}
+
+		if countWireSectionItems(localSections) <= v15LocalMultiTabItemBudget {
+			view.Model = stringDataModel(map[string]string{
+				tonightBudgetField: budget,
+				tonightMoodField:   mood,
+			})
+			view.Sections = localSections
+			if a.images != nil && len(artworkIDs) > 0 {
+				a.images.prewarmArtwork(artworkIDs, epoch)
+			}
+			return view
+		}
+	}
+
+	// <v15 fallback (or item budget guard): single active candidate group, server-backed segmented switchers.
+	picks, rankOffset, batchIndex, batchCount := tonightBatchPicks(games, entries, budget, mood, st.TonightBatch, &t.backlog)
+	picksSection, artworkIDs := tonightPicksSection(t, "tonight-picks", "tonight-pick", picks, rankOffset, batchIndex, batchCount, entries, baseFooter, nil)
+	if a.images != nil && len(artworkIDs) > 0 {
+		a.images.prewarmArtwork(artworkIDs, epoch)
+	}
+
+	view.Sections = []wire.Section{serverControls, picksSection}
+	if actionsSec := buildActionsSection(false); actionsSec != nil {
+		view.Sections = append(view.Sections, *actionsSec)
 	}
 	return view
 }
