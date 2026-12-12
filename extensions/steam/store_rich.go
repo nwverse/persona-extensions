@@ -13,6 +13,8 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 )
 
 const (
@@ -388,11 +390,11 @@ func (s *publicStoreService) storePrice(p *storePriceOverview, country string) (
 	price := &storePrice{
 		Currency:        normalizeCurrency(p.Currency, country),
 		Final:           *p.Final,
-		DiscountPercent: clampDiscount(p.Discount),
+		DiscountPercent: market.ClampDiscount(p.Discount),
 		FinalFormatted:  s.client.text(p.FinalFormatted),
 	}
 	if price.DiscountPercent == 0 {
-		price.DiscountPercent = computeDiscountPercent(p.Initial, price.Final)
+		price.DiscountPercent = market.DiscountPercent(p.Initial, price.Final)
 	}
 	if price.FinalFormatted == "" {
 		price.FinalFormatted = formatCurrencyAmount(price.Currency, price.Final)

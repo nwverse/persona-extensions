@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -305,13 +306,13 @@ func (s *publicStoreService) loadFeaturedCategories(ctx context.Context, country
 			}
 			currency := normalizeCurrency(raw.Currency, country)
 			if raw.FinalPrice != nil {
-				discount := clampDiscount(raw.DiscountPercent)
+				discount := market.ClampDiscount(raw.DiscountPercent)
 				var orig uint32
 				if raw.OriginalPrice != nil {
 					orig = *raw.OriginalPrice
 				}
 				if discount == 0 && orig > *raw.FinalPrice && orig > 0 {
-					discount = computeDiscountPercent(orig, *raw.FinalPrice)
+					discount = market.DiscountPercent(orig, *raw.FinalPrice)
 				}
 				if *raw.FinalPrice == 0 && orig == 0 && !raw.Discounted {
 					// Coming Soon entries use a zero placeholder when no
@@ -467,7 +468,7 @@ func (s *publicStoreService) loadFilteredStoreSearch(ctx context.Context, query,
 					Currency:        currency,
 					Final:           cand.Price.Final,
 					FinalFormatted:  formatted,
-					DiscountPercent: clampDiscount(cand.Price.DiscountPercent),
+					DiscountPercent: market.ClampDiscount(cand.Price.DiscountPercent),
 				}
 			}
 		}
@@ -563,9 +564,9 @@ func parseStoreSearchPrice(raw json.RawMessage, country string, client steamClie
 	}
 	discount := 0
 	if p.DiscountPercent != nil {
-		discount = clampDiscount(*p.DiscountPercent)
+		discount = market.ClampDiscount(*p.DiscountPercent)
 	} else if orig > *p.Final && orig > 0 {
-		discount = computeDiscountPercent(orig, *p.Final)
+		discount = market.DiscountPercent(orig, *p.Final)
 	}
 	if *p.Final == 0 && orig == 0 && discount == 0 {
 		return nil, 0, true
@@ -654,29 +655,10 @@ func firstNonEmpty(a, b string) string {
 
 func normalizeCurrency(code, country string) string {
 	code = strings.ToUpper(strings.TrimSpace(code))
-	if validCurrencyCode(code) {
+	if market.ValidCurrency(code) {
 		return code
 	}
 	return storeCurrency(country)
-}
-
-func clampDiscount(pct int) int {
-	if pct < 0 {
-		return 0
-	}
-	if pct > 100 {
-		return 100
-	}
-	return pct
-}
-
-func computeDiscountPercent(original, final uint32) int {
-	if original == 0 || final >= original {
-		return 0
-	}
-	diff := uint64(original - final)
-	pct := int((diff*100 + uint64(original)/2) / uint64(original))
-	return clampDiscount(pct)
 }
 
 func (d *steamData) publicStoreCountry() string {
@@ -1294,7 +1276,7 @@ func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target Wish
 	targetMet := false
 	if hasTarget && target.MaxUnits > 0 {
 		targetHint := t.targetHint(target, item.Price)
-		if target.metBy(item.Price) {
+		if target.MetBy(item.Price) {
 			targetMet = true
 			row.Badge = &wire.Badge{Text: t.wishTarget.metBadge, Tone: wire.TonePositive}
 			if item.Price != nil && item.Price.DiscountPercent > 0 {
@@ -2345,7 +2327,7 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 		return &wire.ActionResult{View: renderBack(), Toast: t.wishTarget.cleared}, nil
 	}
 
-	units, ok := parsePriceUnits(r.Values[wishlistTargetPriceField])
+	units, ok := market.ParseUnits(r.Values[wishlistTargetPriceField])
 	if !ok {
 		return nil, invalid(t.wishTarget.invalidPrice)
 	}

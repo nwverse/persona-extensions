@@ -97,7 +97,7 @@ func TestOfferEvaluationObservedLows(t *testing.T) {
 	first := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var history PriceHistory
 	observe := func(at time.Time, final uint32) OfferEvaluation {
-		history.observe(PriceSample{At: at, PriceQuote: PriceQuote{Currency: "USD", Final: final}})
+		history.Observe(PriceSample{At: at, PriceQuote: PriceQuote{Currency: "USD", Final: final}})
 		return game.evaluateOffer(&storePrice{Currency: "USD", Final: final}, nil, history, at, "US", true)
 	}
 	if initial := observe(first, 800); initial.RecordedLow == nil || initial.NewLow || initial.TiedLow || initial.Monitored {

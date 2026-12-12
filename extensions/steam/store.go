@@ -13,12 +13,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/series"
 )
 
 const (
 	storeDirectory = local.Directory
 
-	maxPriceSamples     = 32
 	maxPriceHistories   = 2_000
 	maxPlaytimeDays     = 400
 	maxPlaytimeAccounts = 16
@@ -50,28 +51,6 @@ func newSteamStores(dataDir string) steamStores {
 	}
 }
 
-func validSnapshotTime(at time.Time) bool {
-	return !at.IsZero() && at.Year() >= 1 && at.Year() <= 9999
-}
-
-func utcDay(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
-
-// putDaily maintains chronological order and keeps the latest observation on each UTC day.
-func putDaily[T comparable](entries []T, entry T, at func(T) time.Time) ([]T, bool) {
-	when := at(entry)
-	i, exists := slices.BinarySearchFunc(entries, utcDay(when), func(existing T, day time.Time) int {
-		return utcDay(at(existing)).Compare(day)
-	})
-	if !exists {
-		return slices.Insert(entries, i, entry), true
-	}
-	if when.Before(at(entries[i])) || entries[i] == entry {
-		return entries, false
-	}
-	entries[i] = entry
-	return entries, true
-}
-
 func trimOldest[K cmp.Ordered, T any](entries map[K]T, limit int, at func(T) time.Time) {
 	extra := len(entries) - limit
 	if extra <= 0 {
@@ -86,62 +65,6 @@ func trimOldest[K cmp.Ordered, T any](entries map[K]T, limit int, at func(T) tim
 	for _, key := range keys[:extra] {
 		delete(entries, key)
 	}
-}
-
-// PriceQuote uses the Store's minor currency units and discount percentage.
-type PriceQuote struct {
-	Currency        string `json:"currency"`
-	Final           uint32 `json:"final"`
-	DiscountPercent int    `json:"discount_percent"`
-}
-
-type PriceSample struct {
-	PriceQuote
-	At time.Time `json:"at"`
-}
-
-// PriceHistory keeps the latest sample per observed UTC day and the first occurrence of the local low.
-// A newer quote in a different currency starts a new series for the same account, country and app.
-type PriceHistory struct {
-	Samples                []PriceSample `json:"samples"`
-	Latest                 PriceSample   `json:"latest"`
-	ObservedLowestFinal    uint32        `json:"observed_lowest_final"`
-	ObservedLowestDiscount int           `json:"observed_lowest_discount"`
-	ObservedLowestAt       time.Time     `json:"observed_lowest_at"`
-	ObservedLowestImproved bool          `json:"observed_lowest_improved,omitempty"`
-}
-
-type priceLow int
-
-const (
-	noLow priceLow = iota
-	newLow
-	tiedLow
-)
-
-func (h PriceHistory) compareLow(price *storePrice, at time.Time) priceLow {
-	if price == nil || price.DiscountPercent == 100 || price.Currency != h.Latest.Currency || h.ObservedLowestAt.IsZero() || h.Latest.At.After(at) {
-		return noLow
-	}
-	switch {
-	case price.Final < h.ObservedLowestFinal:
-		return newLow
-	case price.Final == h.ObservedLowestFinal:
-		return tiedLow
-	default:
-		return noLow
-	}
-}
-
-func (h PriceHistory) latestLow(price *storePrice, at time.Time) priceLow {
-	low := h.compareLow(price, at)
-	if low == tiedLow && h.Latest.At.Equal(h.ObservedLowestAt) {
-		if h.ObservedLowestImproved {
-			return newLow
-		}
-		return noLow
-	}
-	return low
 }
 
 type PriceHistoryStore struct{ file *local.File[PriceHistory] }
@@ -165,13 +88,11 @@ func (s *PriceHistoryStore) Observe(steamID, country string, at time.Time, price
 		return err
 	}
 	at = at.UTC()
-	if !validSnapshotTime(at) {
+	if !series.ValidTime(at) {
 		return errors.New("price observation requires a timestamp")
 	}
 	for appID, price := range prices {
-		if appID == 0 || len(price.Currency) != 3 || strings.IndexFunc(price.Currency, func(r rune) bool {
-			return r < 'A' || r > 'Z'
-		}) >= 0 || price.DiscountPercent < 0 || price.DiscountPercent > 100 {
+		if appID == 0 || !market.ValidCurrency(price.Currency) || price.DiscountPercent < 0 || price.DiscountPercent > 100 {
 			return errors.New("invalid Steam price observation")
 		}
 	}
@@ -183,7 +104,7 @@ func (s *PriceHistoryStore) Observe(steamID, country string, at time.Time, price
 		for appID, price := range prices {
 			key := scope + appIDText(appID)
 			history := entries[key]
-			if history.observe(PriceSample{PriceQuote: price, At: at}) {
+			if history.Observe(PriceSample{PriceQuote: price, At: at}) {
 				entries[key] = history
 				changed = true
 			}
@@ -191,33 +112,6 @@ func (s *PriceHistoryStore) Observe(steamID, country string, at time.Time, price
 		trimOldest(entries, maxPriceHistories, func(h PriceHistory) time.Time { return h.Latest.At })
 		return changed, nil
 	})
-}
-
-func (h *PriceHistory) observe(sample PriceSample) bool {
-	if h.Latest.Currency != sample.Currency {
-		if sample.At.Before(h.Latest.At) {
-			return false
-		}
-		*h = PriceHistory{}
-	}
-	var changed bool
-	h.Samples, changed = putDaily(h.Samples, sample, func(s PriceSample) time.Time { return s.At })
-	if len(h.Samples) > maxPriceSamples {
-		h.Samples = slices.Delete(h.Samples, 0, len(h.Samples)-maxPriceSamples)
-	}
-	if !sample.At.Before(h.Latest.At) && sample != h.Latest {
-		h.Latest = sample
-		changed = true
-	}
-	if h.ObservedLowestAt.IsZero() || sample.Final < h.ObservedLowestFinal ||
-		sample.Final == h.ObservedLowestFinal && sample.At.Before(h.ObservedLowestAt) {
-		h.ObservedLowestImproved = !h.ObservedLowestAt.IsZero() && sample.Final < h.ObservedLowestFinal && !sample.At.Before(h.Latest.At)
-		h.ObservedLowestFinal = sample.Final
-		h.ObservedLowestDiscount = sample.DiscountPercent
-		h.ObservedLowestAt = sample.At
-		changed = true
-	}
-	return changed
 }
 
 // Histories returns the available histories for the requested AppIDs with one read.
@@ -286,17 +180,17 @@ func NewPlaytimeSnapshotStore(dataDir string) *PlaytimeSnapshotStore {
 // Record keeps one snapshot per UTC day within 400 days of the latest observation.
 func (s *PlaytimeSnapshotStore) Record(steamID string, snapshot PlaytimeSnapshot) error {
 	snapshot.At = snapshot.At.UTC()
-	if !validSteamID(steamID) || !validSnapshotTime(snapshot.At) || snapshot.UnplayedGames > snapshot.OwnedGames {
+	if !validSteamID(steamID) || !series.ValidTime(snapshot.At) || snapshot.UnplayedGames > snapshot.OwnedGames {
 		return errors.New("invalid Steam playtime snapshot")
 	}
 	return s.file.Update(func(entries map[string][]PlaytimeSnapshot) (bool, error) {
-		history, changed := putDaily(entries[steamID], snapshot, func(p PlaytimeSnapshot) time.Time { return p.At })
+		history, changed := series.PutDaily(entries[steamID], snapshot, func(p PlaytimeSnapshot) time.Time { return p.At })
 		if !changed {
 			return false, nil
 		}
-		cutoff := utcDay(history[len(history)-1].At).AddDate(0, 0, 1-maxPlaytimeDays)
+		cutoff := series.UTCDay(history[len(history)-1].At).AddDate(0, 0, 1-maxPlaytimeDays)
 		first, _ := slices.BinarySearchFunc(history, cutoff, func(p PlaytimeSnapshot, day time.Time) int {
-			return utcDay(p.At).Compare(day)
+			return series.UTCDay(p.At).Compare(day)
 		})
 		entries[steamID] = slices.Delete(history, 0, first)
 		trimOldest(entries, maxPlaytimeAccounts, func(history []PlaytimeSnapshot) time.Time {
@@ -342,7 +236,7 @@ func (s *PlaytimeSnapshotStore) observeRecap(id string, current recapSnapshot) (
 	var history []recapSnapshot
 	err := s.recaps.Update(func(entries map[string][]recapSnapshot) (bool, error) {
 		prior := entries[id]
-		cutoff := utcDay(current.At).AddDate(0, 0, 1-maxPlaytimeDays)
+		cutoff := series.UTCDay(current.At).AddDate(0, 0, 1-maxPlaytimeDays)
 		first := slices.IndexFunc(prior, func(p recapSnapshot) bool { return !p.At.Before(cutoff) })
 		if first >= 0 {
 			prior = prior[first:]
@@ -351,7 +245,7 @@ func (s *PlaytimeSnapshotStore) observeRecap(id string, current recapSnapshot) (
 		}
 		history = prior
 		n := len(prior)
-		if n > 0 && !utcDay(current.At).After(utcDay(prior[n-1].At)) {
+		if n > 0 && !series.UTCDay(current.At).After(series.UTCDay(prior[n-1].At)) {
 			return false, nil
 		}
 		if n > 1 && monthStart(prior[n-2].At).Equal(monthStart(prior[n-1].At)) {
@@ -471,7 +365,7 @@ func validateBacklogEntry(entry BacklogEntry) error {
 			return fmt.Errorf("backlog tags must be nonblank UTF-8 strings up to %d characters", maxBacklogTagRunes)
 		}
 	}
-	if !entry.UpdatedAt.IsZero() && !validSnapshotTime(entry.UpdatedAt) {
+	if !entry.UpdatedAt.IsZero() && !series.ValidTime(entry.UpdatedAt) {
 		return errors.New("backlog updated timestamp must be valid")
 	}
 	return nil
@@ -624,7 +518,7 @@ func (s *EventCursorStore) MarkSent(steamID, kind, dedupKey string, cursor Event
 		return err
 	}
 	at := cursor.SentAt.UTC()
-	if !validSnapshotTime(at) {
+	if !series.ValidTime(at) {
 		return errors.New("Steam event cursor requires a sent timestamp")
 	}
 	return s.file.Update(func(entries map[string]eventCursorRecord) (bool, error) {

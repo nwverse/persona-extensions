@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -21,7 +22,7 @@ const (
 
 type wishRowSignals struct {
 	giveaway bool
-	low      priceLow
+	low      market.Low
 }
 
 func (d *steamData) wishlistNow() time.Time {
@@ -57,18 +58,18 @@ func (d *steamData) wishlistPriceHistories(steamID, country string, items []wish
 func wishlistItemSignals(item wishItem, store map[uint32]storeBrowseItem, histories map[uint32]PriceHistory, now time.Time) wishRowSignals {
 	giveaway, _ := store[item.AppID].promotion(item.Price, now)
 	history := histories[item.AppID]
-	low := history.latestLow(item.Price, now)
-	if low == tiedLow && !history.ObservedLowestImproved && item.Price.DiscountPercent == 0 {
-		low = noLow
+	low := history.LatestLow(item.Price, now)
+	if low == market.TiedLow && !history.ObservedLowestImproved && item.Price.DiscountPercent == 0 {
+		low = market.NoLow
 	}
 	return wishRowSignals{giveaway: giveaway, low: low}
 }
 
-func (t *text) lowBadge(low priceLow) string {
+func (t *text) lowBadge(low market.Low) string {
 	switch low {
-	case newLow:
+	case market.NewLow:
 		return t.wishRadar.localLowBadge
-	case tiedLow:
+	case market.TiedLow:
 		return t.wishRadar.tiedLowBadge
 	}
 	return ""
@@ -128,7 +129,7 @@ func wishlistRowWithSignals(t *text, item wishItem, target WishlistTarget, hasTa
 		if row.Value == "" {
 			row.Value = formatCurrencyAmount(item.Price.Currency, item.Price.Final)
 		}
-		if sig.low == newLow {
+		if sig.low == market.NewLow {
 			row.Badge = &wire.Badge{Text: t.lowBadge(sig.low), Tone: wire.TonePositive}
 			if item.Price.DiscountPercent > 0 {
 				row.Subtitle = fmt.Sprintf(t.discount, item.Price.DiscountPercent)
@@ -136,7 +137,7 @@ func wishlistRowWithSignals(t *text, item wishItem, target WishlistTarget, hasTa
 		} else if discount := item.Price.DiscountPercent; discount > 0 {
 			row.Badge = &wire.Badge{Text: fmt.Sprintf("-%d%%", discount), Tone: wire.TonePositive}
 			row.Subtitle = t.lowBadge(sig.low)
-		} else if sig.low == tiedLow {
+		} else if sig.low == market.TiedLow {
 			row.Badge = &wire.Badge{Text: t.lowBadge(sig.low), Tone: wire.TonePositive}
 		}
 	case item.IsFree:
@@ -152,7 +153,7 @@ func wishlistRowWithSignals(t *text, item wishItem, target WishlistTarget, hasTa
 
 	if hasTarget {
 		targetHint := t.targetHint(target, item.Price)
-		if target.metBy(item.Price) {
+		if target.MetBy(item.Price) {
 			row.Badge = &wire.Badge{Text: t.wishTarget.metBadge, Tone: wire.TonePositive}
 			parts := []string{targetHint}
 			if item.Price.DiscountPercent > 0 {
@@ -197,7 +198,7 @@ func filterWishlistItems(items []wishItem, targets map[uint32]WishlistTarget, fi
 	case wishFilterTargetMet:
 		out := make([]wishItem, 0, len(items))
 		for _, item := range items {
-			if target, ok := targets[item.AppID]; ok && target.metBy(item.Price) {
+			if target, ok := targets[item.AppID]; ok && target.MetBy(item.Price) {
 				out = append(out, item)
 			}
 		}
@@ -264,7 +265,7 @@ func wishlistDealRadarSection(t *text, r reading[wishList], targets map[uint32]W
 	deals := make([]radarCandidate, 0)
 	for i, item := range r.Data.Items {
 		target, hasTarget := targets[item.AppID]
-		met := hasTarget && target.metBy(item.Price)
+		met := hasTarget && target.MetBy(item.Price)
 		sig := wishlistItemSignals(item, r.Data.Store, histories, now)
 		discount := 0
 		if item.Price != nil {
@@ -274,13 +275,13 @@ func wishlistDealRadarSection(t *text, r reading[wishList], targets map[uint32]W
 		if met {
 			targetMetCount++
 		}
-		if sig.low == newLow {
+		if sig.low == market.NewLow {
 			localLowCount++
 		}
 		if isFree {
 			freeCount++
 		}
-		if !met && sig.low != newLow && !isFree && discount <= 0 {
+		if !met && sig.low != market.NewLow && !isFree && discount <= 0 {
 			continue
 		}
 		deals = append(deals, radarCandidate{
@@ -298,7 +299,7 @@ func wishlistDealRadarSection(t *text, r reading[wishList], targets map[uint32]W
 		switch {
 		case c.targetMet:
 			return 0
-		case c.sig.low == newLow || c.sig.giveaway:
+		case c.sig.low == market.NewLow || c.sig.giveaway:
 			return 1
 		case c.item.IsFree:
 			return 2
@@ -316,8 +317,8 @@ func wishlistDealRadarSection(t *text, r reading[wishList], targets map[uint32]W
 			}
 			return 1
 		}
-		if (a.sig.low == newLow) != (b.sig.low == newLow) {
-			if a.sig.low == newLow {
+		if (a.sig.low == market.NewLow) != (b.sig.low == market.NewLow) {
+			if a.sig.low == market.NewLow {
 				return -1
 			}
 			return 1
@@ -422,7 +423,7 @@ func wishlistTabListSection(t *text, r reading[wishList], st *pageState, targets
 }
 
 func matchingPriceSamples(hist PriceHistory, hasHist bool, currency string) []PriceSample {
-	if !hasHist || len(hist.Samples) == 0 || !validCurrencyCode(currency) {
+	if !hasHist || len(hist.Samples) == 0 || !market.ValidCurrency(currency) {
 		return nil
 	}
 	samples := make([]PriceSample, 0, len(hist.Samples))
@@ -735,7 +736,7 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 		}
 		if offer.Price.DiscountPercent > 0 {
 			priceStat.Tone = wire.TonePositive
-			if orig, ok := originalPriceUnits(meta, offer.Price.Final); ok {
+			if orig, ok := market.OriginalUnits(meta.originalPrice(), offer.Price.Final); ok {
 				priceStat.Detail = fmt.Sprintf(t.wishTarget.wasPriceDiscount, formatCurrencyAmount(offer.Price.Currency, orig), offer.Price.DiscountPercent)
 				subtitle = priceStat.Detail
 			} else {
@@ -914,17 +915,6 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 	return buildGameDetailView(t, reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
 }
 
-func originalPriceUnits(meta storeBrowseItem, final uint32) (uint32, bool) {
-	if meta.BestPurchase == nil || meta.BestPurchase.Original == "" || meta.BestPurchase.Original == "-1" {
-		return 0, false
-	}
-	orig, err := strconv.ParseUint(meta.BestPurchase.Original.String(), 10, 32)
-	if err != nil || uint32(orig) <= final {
-		return 0, false
-	}
-	return uint32(orig), true
-}
-
 func (a *app) wishlistTargetAction(ctx context.Context, r *ext.UIRequest, t *text, st pageState) (*wire.ActionResult, error) {
 	if st.AppID == 0 || st.From != wishSection || !validSteamID(st.TargetAccount) {
 		return nil, invalid(t.invalidAction)
@@ -949,7 +939,7 @@ func (a *app) wishlistTargetAction(ctx context.Context, r *ext.UIRequest, t *tex
 		return &wire.ActionResult{View: a.accountPage(ctx, d, t, st, false), Toast: t.wishTarget.cleared}, nil
 	}
 
-	units, ok := parsePriceUnits(r.Values[wishlistTargetPriceField])
+	units, ok := market.ParseUnits(r.Values[wishlistTargetPriceField])
 	if !ok {
 		return nil, invalid(t.wishTarget.invalidPrice)
 	}

@@ -57,6 +57,13 @@ type storeBrowseItem struct {
 	purchaseIssue problem
 }
 
+func (item storeBrowseItem) originalPrice() string {
+	if item.BestPurchase == nil {
+		return ""
+	}
+	return item.BestPurchase.Original.String()
+}
+
 type storeRelease struct {
 	ComingSoon        *bool  `json:"is_coming_soon"`
 	SteamDate         uint32 `json:"steam_release_date"`

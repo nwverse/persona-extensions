@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 )
 
 type GameSummary struct {
@@ -74,7 +76,7 @@ func (summary GameSummary) evaluateOffer(price *storePrice, target *WishlistTarg
 	offer := OfferEvaluation{Price: price, Currency: wishlistTargetCurrency(price, country)}
 	if target != nil && target.MaxUnits > 0 && target.AppID == summary.AppID {
 		offer.Target = target
-		offer.TargetMet = target.metBy(price)
+		offer.TargetMet = target.MetBy(price)
 		offer.CurrencyMismatch = offer.Currency != target.Currency
 		offer.Monitored = !offer.CurrencyMismatch && inboxEnabled && (target.Watched || summary.InWishlist != nil && *summary.InWishlist)
 	}
@@ -90,8 +92,8 @@ func (summary GameSummary) evaluateOffer(price *storePrice, target *WishlistTarg
 		offer.SampleStart = samples[0].At
 		offer.SampleEnd = samples[len(samples)-1].At
 	}
-	low := history.latestLow(price, asOf)
-	offer.NewLow, offer.TiedLow = low == newLow, low == tiedLow
+	low := history.LatestLow(price, asOf)
+	offer.NewLow, offer.TiedLow = low == market.NewLow, low == market.TiedLow
 	return offer
 }
 

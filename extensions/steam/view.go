@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/series"
 	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -853,8 +855,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 	case saleToggleAction:
 		st.SaleOpen = !st.SaleOpen
 	case salePlanAction:
-		amount, ok := parsePriceUnits(r.Values[saleBudgetField])
-		if st.Tab != tabWishlist || !st.SaleOpen || !validCurrencyCode(st.SaleCurrency) {
+		amount, ok := market.ParseUnits(r.Values[saleBudgetField])
+		if st.Tab != tabWishlist || !st.SaleOpen || !market.ValidCurrency(st.SaleCurrency) {
 			return nil, invalid(t.invalidAction)
 		}
 		if !ok {
@@ -1639,7 +1641,7 @@ func (a *app) todayProgressSection(
 			current.Statuses[game.AppID] = status
 		}
 	}
-	delta := recapSince(history, utcDay(library.At).AddDate(0, 0, -31), current, owned.Games, t, 0)
+	delta := recapSince(history, series.UTCDay(library.At).AddDate(0, 0, -31), current, owned.Games, t, 0)
 	if delta == nil {
 		return nil
 	}
@@ -1904,13 +1906,13 @@ func wishlistDealsSpotlightSection(t *text, r reading[wishList], targets map[uin
 	deals := make([]dealCandidate, 0)
 	for i, item := range r.Data.Items {
 		target, hasTarget := targets[item.AppID]
-		met := hasTarget && target.metBy(item.Price)
+		met := hasTarget && target.MetBy(item.Price)
 		sig := wishlistItemSignals(item, r.Data.Store, histories, now)
 		discount := 0
 		if item.Price != nil {
 			discount = item.Price.DiscountPercent
 		}
-		if !met && sig.low != newLow && !sig.giveaway && discount <= 0 {
+		if !met && sig.low != market.NewLow && !sig.giveaway && discount <= 0 {
 			continue
 		}
 		deals = append(deals, dealCandidate{
@@ -1933,8 +1935,8 @@ func wishlistDealsSpotlightSection(t *text, r reading[wishList], targets map[uin
 			}
 			return 1
 		}
-		if (a.sig.low == newLow) != (b.sig.low == newLow) {
-			if a.sig.low == newLow {
+		if (a.sig.low == market.NewLow) != (b.sig.low == market.NewLow) {
+			if a.sig.low == market.NewLow {
 				return -1
 			}
 			return 1

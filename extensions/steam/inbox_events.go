@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/series"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -171,12 +173,12 @@ func (d wishlistDeal) paidDiscount() bool {
 }
 
 func (deal *wishlistDeal) evaluateLow(history PriceHistory, after, at time.Time) {
-	low := history.compareLow(deal.Price, at)
+	low := history.CompareLow(deal.Price, at)
 	unseenDrop := !after.IsZero() && history.ObservedLowestImproved && history.ObservedLowestAt.After(after)
-	if low == tiedLow && unseenDrop && history.Latest.Final == deal.Price.Final {
-		low = newLow
+	if low == market.TiedLow && unseenDrop && history.Latest.Final == deal.Price.Final {
+		low = market.NewLow
 	}
-	deal.NewLow, deal.TiedLow = low == newLow, low == tiedLow
+	deal.NewLow, deal.TiedLow = low == market.NewLow, low == market.TiedLow
 }
 
 func compareWishlistDeals(a, b wishlistDeal) int {
@@ -388,7 +390,7 @@ func (s *EventCursorStore) observeWishlist(id, country string, cfg config, t *te
 		return nil, 0, err
 	}
 	at = at.UTC()
-	if !validSnapshotTime(at) {
+	if !series.ValidTime(at) {
 		return nil, 0, fmt.Errorf("invalid Steam wishlist observation time")
 	}
 	// Reserve the daily budget and save the observation and replayable rows in the same transaction.
@@ -415,7 +417,7 @@ func (s *EventCursorStore) observeWishlist(id, country string, cfg config, t *te
 			keys[i] = key
 		}
 		pruneEventCursors(entries, at)
-		day := utcDay(at)
+		day := series.UTCDay(at)
 		accountPrefix := id + "\x00"
 		remaining, today := limit, 0
 		for key, entry := range entries {

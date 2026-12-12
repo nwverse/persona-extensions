@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 )
 
 var fixtureObservationAt = time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC)
@@ -77,11 +78,11 @@ func TestPriceHistoryBoundsInMemory(t *testing.T) {
 	prices := map[uint32]PriceQuote{firstApp: {Currency: "USD", Final: 99, DiscountPercent: 90}}
 	requireStoreOK(t, store.Observe(fixtureID, "US", at, prices))
 	prices[firstApp] = PriceQuote{Currency: "USD", Final: 199}
-	for day := 1; day <= maxPriceSamples; day++ {
+	for day := 1; day <= market.MaxPriceSamples; day++ {
 		requireStoreOK(t, store.Observe(fixtureID, "US", at.AddDate(0, 0, day), prices))
 	}
 	h := priceHistoryFor(t, store, fixtureID, "US", firstApp)
-	if len(h.Samples) != maxPriceSamples || !h.Samples[0].At.Equal(at.AddDate(0, 0, 1)) || h.ObservedLowestFinal != 99 {
+	if len(h.Samples) != market.MaxPriceSamples || !h.Samples[0].At.Equal(at.AddDate(0, 0, 1)) || h.ObservedLowestFinal != 99 {
 		t.Fatalf("sample cap discarded the low or kept excess samples: %+v", h)
 	}
 	h.Samples[0].Final = 0
@@ -96,7 +97,7 @@ func TestPriceHistoryBoundsInMemory(t *testing.T) {
 		ids = append(ids, id)
 	}
 	delete(prices, firstApp)
-	requireStoreOK(t, store.Observe(fixtureID, "US", at.AddDate(0, 0, maxPriceSamples+1), prices))
+	requireStoreOK(t, store.Observe(fixtureID, "US", at.AddDate(0, 0, market.MaxPriceSamples+1), prices))
 	histories, err := store.Histories(fixtureID, "US", ids...)
 	requireStoreOK(t, err)
 	if len(histories) != maxPriceHistories || !histories[firstApp].Latest.At.IsZero() {

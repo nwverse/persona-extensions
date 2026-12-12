@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/series"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -150,7 +151,7 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 	reads.Go(func() {
 		// Start a new observation when the library snapshot predates this UTC day.
 		now := d.library.Now()
-		ttl := min(libraryTTL, now.Sub(utcDay(now))+time.Nanosecond)
+		ttl := min(libraryTTL, now.Sub(series.UTCDay(now))+time.Nanosecond)
 		owned = d.readGames(ctx, account, d.library, ttl, refresh, false)
 	})
 	reads.Go(func() { recent = d.recentGames(ctx, account, refresh) })
@@ -189,7 +190,7 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 			result.Annotations[status]++
 		}
 	}
-	if result.Truncated || owned.Issue != "" || owned.Stale || account.Stale || !validSnapshotTime(current.At) || ctx.Err() != nil {
+	if result.Truncated || owned.Issue != "" || owned.Stale || account.Stale || !series.ValidTime(current.At) || ctx.Err() != nil {
 		return result
 	}
 	history, historyErr := d.stores.playtime.observeRecap(id, current)
@@ -211,7 +212,7 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 
 func recapSince(history []recapSnapshot, start time.Time, current recapSnapshot, games []game, t *text, top int) *recapDelta {
 	for _, prior := range history {
-		if len(prior.Minutes) > 0 && validSnapshotTime(prior.At) && !prior.At.Before(start) && current.At.Sub(prior.At) >= 24*time.Hour {
+		if len(prior.Minutes) > 0 && series.ValidTime(prior.At) && !prior.At.Before(start) && current.At.Sub(prior.At) >= 24*time.Hour {
 			delta := compareRecap(prior, current, games, t, top)
 			if delta.ComparedGames > 0 {
 				return &delta

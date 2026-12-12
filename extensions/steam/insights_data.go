@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 )
 
 type steamEvent struct {
@@ -394,7 +396,7 @@ func (p cachedValuePrices) observe(appID uint32, price *storePrice, isFree bool,
 	switch {
 	case isFree || price != nil && price.Final == 0:
 		p.games[appID] = cachedValuePrice{at: at}
-	case price != nil && validCurrencyCode(price.Currency):
+	case price != nil && market.ValidCurrency(price.Currency):
 		p.games[appID] = cachedValuePrice{units: price.Final, at: at, foreign: price.Currency != p.currency}
 	}
 }
