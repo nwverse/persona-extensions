@@ -419,9 +419,9 @@ func TestApplyHardGuardStrictRankFacetAndExceptionPoles(t *testing.T) {
 // Tests Monthly merge protection, era_close text-free audit log, and syncOpsRunbookEntries
 // skipping existing hard patterns.
 func TestMonthlyAndContractsHardProtection(t *testing.T) {
-	old1 := action("old1", entry.Judgement, "orchard", entry.SrcAssistant, "2026-06-01", "prune trees in spring")
-	old2 := action("old2", entry.Judgement, "orchard", entry.SrcAsk, "2026-06-09", "trim branches before summer")
-	old3 := action("old3", entry.Judgement, "orchard", entry.SrcAgent, "2026-06-16", "shape orchard canopy early")
+	old1 := action("old1", entry.Judgement, "orchard-south", entry.SrcAssistant, "2026-06-01", "prune trees in spring")
+	old2 := action("old2", entry.Judgement, "orchard-north", entry.SrcAsk, "2026-06-09", "trim branches before summer")
+	old3 := action("old3", entry.Judgement, "orchard-south", entry.SrcAgent, "2026-06-16", "shape orchard canopy early")
 	st := state(old1, old2, old3)
 	s := newState()
 	s.Patterns["ov:0000000013"] = &Pattern{
