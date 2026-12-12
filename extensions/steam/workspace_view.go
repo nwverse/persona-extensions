@@ -64,6 +64,8 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 		return a.collectionsPage(ctx, d, t, st, refresh)
 	case st.Mahjong:
 		return a.mahjongPage(d, t, st, false)
+	case st.GuideHub || st.GuideAppID != 0:
+		return a.guideWorkspacePage(ctx, d, t, st, refresh)
 	case st.TopicAppID != 0:
 		return a.topicDetailPage(ctx, d, t, st)
 	case st.SetupGuide && d.setup == problemSetup:
@@ -110,7 +112,9 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 			view.Sections[0].Items = append(view.Sections[0].Items, button(collectionTextFor(t).todayShortcut, collectionsAction))
 		}
 	case tabLibrary:
-		view.Sections[0].Items = append(append(guideShortcuts(t), collectionShortcuts(t)...), view.Sections[0].Items...)
+		libShortcuts := append([]wire.Component{button(guideTextFor(t).entryButton, guideHubAction)}, guideShortcuts(t)...)
+		libShortcuts = append(libShortcuts, collectionShortcuts(t)...)
+		view.Sections[0].Items = append(libShortcuts, view.Sections[0].Items...)
 		mgmtItems := append(a.libraryCollectionsItems(d, t), button(t.storage.title, storageAction))
 		view.Sections = append(view.Sections, wire.Section{
 			Key: "library-management", Title: t.tabs.settings, Icon: wire.NavIconSettings, Columns: 2,
