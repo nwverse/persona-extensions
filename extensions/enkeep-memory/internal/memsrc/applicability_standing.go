@@ -1,6 +1,8 @@
 package memsrc
 
 import (
+	"log"
+	"slices"
 	"sort"
 	"strings"
 
@@ -10,17 +12,19 @@ import (
 )
 
 // Evidence-based budget-yield tiers for StandingProfileApplicability:
-//   - YieldTierPrimarilyElsewhere (evicted first): entries whose reading is
-//     positively limited to subordinate places (projects, non-main spaces, or
-//     tasks) or another system; those places' own sessions carry them every turn,
-//     and yielding from the main standing list keeps them in entity recall.
-//   - YieldTierNoEvidenceHere (evicted second): entries with unstated place
-//     reach and no provenance at the current system root (within this tier,
-//     external-system origins yield before same-system / unlocated origins).
-//   - YieldTierEvidenceHere (evicted last): entries with evidence that they hold
-//     here (unlimited reach, limited reach covering the current system root, or
-//     unstated reach with main-conversation provenance), plus basic identity and
-//     user-pinned guardrails without subordinate place confinement.
+//   - YieldTierPrimarilyElsewhere (evicted first within an importance class):
+//     entries whose reading is positively limited to subordinate places
+//     (projects, non-main spaces, or tasks) or another system; those places'
+//     own sessions carry them every turn, and yielding from the main standing
+//     list keeps them in entity recall.
+//   - YieldTierNoEvidenceHere (evicted second within an importance class):
+//     entries with unstated place reach and no provenance at the current
+//     system root (within this tier, external-system origins yield before
+//     same-system / unlocated origins).
+//   - YieldTierEvidenceHere (evicted last within an importance class): entries
+//     with evidence that they hold here (unlimited reach, limited reach
+//     covering the current system root, or unstated reach with main-conversation
+//     provenance).
 const (
 	YieldTierPrimarilyElsewhere = "primarily_elsewhere"
 	YieldTierNoEvidenceHere     = "no_evidence_here"
@@ -30,11 +34,14 @@ const (
 // StandingYieldStats counts how many eligible candidates were yielded from the
 // per-turn standing list to stay within the byte ceiling, broken down by
 // evidence tier. Yielded entries remain in non-standing recall with their
-// subjects intact.
+// subjects intact. All fields are text-free (counts and sorted unique IDs only).
 type StandingYieldStats struct {
-	PrimarilyElsewhere int `json:"primarily_elsewhere"`
-	NoEvidenceHere     int `json:"no_evidence_here"`
-	EvidenceHere       int `json:"evidence_here"`
+	PrimarilyElsewhere int                 `json:"primarily_elsewhere"`
+	NoEvidenceHere     int                 `json:"no_evidence_here"`
+	EvidenceHere       int                 `json:"evidence_here"`
+	YieldedIDsByTier   map[string][]string `json:"yielded_ids_by_tier,omitempty"`
+	HardYielded        int                 `json:"hard_yielded"`
+	UsedBytes          int                 `json:"used_bytes"`
 }
 
 // Total returns the total number of candidates yielded due to the byte budget.
@@ -42,16 +49,26 @@ func (s StandingYieldStats) Total() int {
 	return s.PrimarilyElsewhere + s.NoEvidenceHere + s.EvidenceHere
 }
 
-// Clone returns a copy of s (nil when s is nil).
+// Clone returns a deep copy of s (nil when s is nil).
 func (s *StandingYieldStats) Clone() *StandingYieldStats {
 	if s == nil {
 		return nil
 	}
 	cp := *s
+	if s.YieldedIDsByTier != nil {
+		cp.YieldedIDsByTier = make(map[string][]string, len(s.YieldedIDsByTier))
+		for k, ids := range s.YieldedIDsByTier {
+			if ids != nil {
+				cp.YieldedIDsByTier[k] = append([]string(nil), ids...)
+			} else {
+				cp.YieldedIDsByTier[k] = nil
+			}
+		}
+	}
 	return &cp
 }
 
-func (s *StandingYieldStats) record(tierKey string) {
+func (s *StandingYieldStats) record(tierKey, id string, isHard bool) {
 	if s == nil {
 		return
 	}
@@ -62,6 +79,25 @@ func (s *StandingYieldStats) record(tierKey string) {
 		s.NoEvidenceHere++
 	case YieldTierEvidenceHere:
 		s.EvidenceHere++
+	}
+	if isHard {
+		s.HardYielded++
+	}
+	if id != "" {
+		if s.YieldedIDsByTier == nil {
+			s.YieldedIDsByTier = make(map[string][]string)
+		}
+		s.YieldedIDsByTier[tierKey] = append(s.YieldedIDsByTier[tierKey], id)
+	}
+}
+
+func (s *StandingYieldStats) finalize() {
+	if s == nil || len(s.YieldedIDsByTier) == 0 {
+		return
+	}
+	for k, ids := range s.YieldedIDsByTier {
+		sort.Strings(ids)
+		s.YieldedIDsByTier[k] = slices.Compact(ids)
 	}
 }
 
@@ -92,54 +128,45 @@ type applicabilityRanked struct {
 	size    int
 }
 
-func applicabilityBucketRank(c Candidate) int {
-	if c.Pinned {
+func isConfirmedGuardrail(c Candidate) bool {
+	return c.bucket() == BucketGuardrail && (c.UserOwned || c.SeedConfirmed || c.GuardrailExempt)
+}
+
+func standingImportanceClass(c Candidate) int {
+	b := c.bucket()
+	switch {
+	case c.Pinned:
 		return 6
-	}
-	switch c.Bucket {
-	case BucketHot:
+	case b == BucketHot:
 		return 5
-	case BucketGuardrail:
+	case c.IsAutoHard() || isConfirmedGuardrail(c):
 		return 4
-	case BucketContract:
-		if c.Hard {
-			return 4
-		}
+	case (b == BucketContract && (c.UserOwned || c.SeedConfirmed)) || c.BasicIdentity:
 		return 3
-	case BucketProfile:
-		if c.BasicIdentity {
-			return 3
-		}
+	case b == BucketContract:
 		return 2
-	case BucketPrinciple:
-		return 2
-	default:
+	case b == BucketPrinciple || b == BucketProfile || b == BucketGuardrail:
 		return 1
+	default:
+		return 0
 	}
 }
 
+// applicabilityRetentionLess orders non-confirmed-hard candidates in descending
+// retention priority:
+//  1. standingImportanceClass(c) DESC
+//  2. tier DESC (3 > 2 > 1), then subtier DESC (1 > 0)
+//  3. Score DESC -> Days DESC -> Last DESC -> ID ASC
 func applicabilityRetentionLess(a, b applicabilityRanked) bool {
+	ca, cb := standingImportanceClass(a.cand), standingImportanceClass(b.cand)
+	if ca != cb {
+		return ca > cb
+	}
 	if a.tier != b.tier {
 		return a.tier > b.tier
 	}
 	if a.subtier != b.subtier {
 		return a.subtier > b.subtier
-	}
-	ba, bb := applicabilityBucketRank(a.cand), applicabilityBucketRank(b.cand)
-	if ba != bb {
-		return ba > bb
-	}
-	if a.cand.Hard != b.cand.Hard {
-		return a.cand.Hard
-	}
-	if a.cand.GuardrailExempt != b.cand.GuardrailExempt {
-		return a.cand.GuardrailExempt
-	}
-	if a.cand.UserOwned != b.cand.UserOwned {
-		return a.cand.UserOwned
-	}
-	if a.cand.SeedConfirmed != b.cand.SeedConfirmed {
-		return a.cand.SeedConfirmed
 	}
 	if a.cand.Score != b.cand.Score {
 		return a.cand.Score > b.cand.Score
@@ -188,17 +215,19 @@ func wirePlaceCoversCurrentRoot(p settle.WirePlace, mainNames []string) bool {
 	}
 }
 
-// applicabilityEvictionTier classifies c into the three-tier evidence eviction
-// hierarchy (higher tier/subtier is retained longer; lower is yielded first):
+// applicabilityEvictionTier classifies c strictly by its evidence tier
+// (higher tier/subtier is retained longer within an importance class):
 //   - tier 3 (evidence_here): unlimited place reach, limited reach covering the
-//     current system root, unstated reach with current-system root provenance,
-//     or basic identity, pinned entries, or confirmed/exempt guardrails without
-//     subordinate place confinement.
+//     current system root, or unstated reach with current-system root provenance.
 //   - tier 2 (no_evidence_here): unstated place reach with no root provenance
 //     here (subtier 0 = external-system origin yields before subtier 1 =
 //     same-system subordinate/unlocated origin).
 //   - tier 1 (primarily_elsewhere): positively limited solely to subordinate
 //     projects, non-main spaces, tasks, or another system.
+//
+// Confirmed-hard ledger rules pack independently in Step 0 before tail yielding
+// so an inferred subordinate WireModeLimited annotation never demotes them out
+// of the main conversation.
 func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) (tier int, subtier int, tierKey string) {
 	if c.ApplicabilityReading == nil || len(c.ApplicabilityReading.Groups) == 0 {
 		if sc := strings.TrimSpace(c.Scope); sc != "" && !strings.EqualFold(sc, "global") {
@@ -277,9 +306,6 @@ func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) 
 		if sawRootHere {
 			return 3, 1, YieldTierEvidenceHere
 		}
-		if c.BasicIdentity || c.Pinned || (c.bucket() == BucketGuardrail && (c.UserOwned || c.SeedConfirmed || c.GuardrailExempt)) {
-			return 3, 1, YieldTierEvidenceHere
-		}
 		// External-system-only unstated origins yield before same-system or unlocated unstated origins.
 		if sawOtherSystem && !sawPersonaNonRoot {
 			return 2, 0, YieldTierNoEvidenceHere
@@ -292,19 +318,22 @@ func applicabilityEvictionTier(c Candidate, asOfDay string, mainNames []string) 
 // StandingProfileApplicability within budget bytes (up to 32768).
 //
 // Invariants:
-//   - Hard safety gates (tombstones, Hub rulebook dedup, ephemeral/adhoc shells,
-//     assistant reporting scripts, unconfirmed grant_or_relax polarity) remain
-//     enforced, while category-based quiet decay is removed (expiry is strictly
-//     governed by each entry's own valid-time reading).
+//   - Hard safety gates share admitStandingCandidate(..., GateSetApplicability)
+//     across standing profiles (no category-based quiet decay).
+//   - Non-ledger guardrails sharing standing identity with a confirmed-hard
+//     ledger rule are suppressed via suppressGuardrailsByConfirmedHard.
+//   - Confirmed-hard ledger rules pack independently in Step 0 in sortContracts
+//     order without entering the tail-yielding loop; any unexpected absence
+//     (including total budget overflow) emits a text-free hard_absent_alert log.
+//   - Remaining candidates are ranked importance-first (standingImportanceClass
+//     DESC), then evidence tier DESC (3 > 2 > 1, subtier 1 > 0), then score/days/
+//     last/ID; whole lines yield from the weakest tail until wire bytes fit
+//     within the remaining budget, and yielded IDs/counts are recorded on
+//     opts.YieldStats.
 //   - No 15-item cap and no legacy four-band percentage slicing.
 //   - Lines are never truncated; condition clauses stay whole.
 //   - Non-sensitive personal details remain standing while
 //     !opts.NonMainEntityRecallVerified, and move to recall_only once verified.
-//   - When total wire bytes exceed budget, candidates yield whole starting from
-//     the weakest evidence tier (primarily_elsewhere -> no_evidence_here
-//     [external system before same-system] -> evidence_here) until total wire
-//     bytes fit within budget; yielded entries remain in entity-triggered recall
-//     and are counted by tier on opts.YieldStats.
 func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTrace bool, opts ResidentOptions) ([]Candidate, []entry.ExitTraceItem) {
 	budget := ClampResidentBytesForProfile(total, StandingProfileApplicability)
 	mainNames := settle.NormalizeMainSpaceNames(opts.UnifiedLineContext.MainSpaceNames)
@@ -312,17 +341,20 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 		mainNames = settle.NormalizeMainSpaceNames(append(mainNames, opts.ClaimsSource.MainSpaceNames...))
 	}
 
-	blockedByTombstone := map[string]bool{}
-	blockedByRulebook := map[string]string{}
-	blockedSafetyDisp := map[string]string{}
-	blockedSafetyReason := map[string]string{}
+	blockedAdmitDisp := map[string]string{}
+	blockedAdmitReason := map[string]string{}
+	blockedAdmitCoveredBy := map[string]string{}
+	blockedExcludedEverywhere := map[string]bool{}
 	blockedForeignSystem := map[string]bool{}
 	movedPersonalDetail := map[string]bool{}
 	yieldedTierByID := map[string]string{}
 
 	seenID := map[string]bool{}
 	allInput := make([]Candidate, 0, len(cands))
-	ranked := make([]applicabilityRanked, 0, len(cands))
+	var confirmedHardInputs []Candidate
+	var confirmedHardPool []Candidate
+	var guardPool []Candidate
+	var otherPool []Candidate
 
 	for _, c := range cands {
 		if strings.TrimSpace(c.Text) == "" {
@@ -338,47 +370,27 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			}
 			seenID[c.ID] = true
 		}
+		if c.IsConfirmedHard() {
+			confirmedHardInputs = append(confirmedHardInputs, c)
+		}
 
-		// Hard safety gates (preserved identically across all profiles).
-		if len(opts.Tombstones) > 0 && matchesLineageTombstone(c, opts.Tombstones) {
+		// Shared admission gates across standing profiles.
+		// When standing_profile=legacy retires, delete StandingGateSet and GateSetLegacyCandidate together.
+		if ok, disp, reason, covBy := admitStandingCandidate(c, opts, asOfDay, GateSetApplicability); !ok {
 			if c.ID != "" {
-				blockedByTombstone[c.ID] = true
+				blockedAdmitDisp[c.ID] = disp
+				blockedAdmitReason[c.ID] = reason
+				blockedAdmitCoveredBy[c.ID] = covBy
 			}
 			continue
 		}
-		if len(opts.HubRulebook) > 0 {
-			if matched, ref := matchesHubRulebook(c, opts.HubRulebook); matched {
-				if c.ID != "" {
-					blockedByRulebook[c.ID] = ref
-				}
-				continue
-			}
-		}
-		stripped := StripStandingTag(c.Text)
-		if strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassEphemeral)) ||
-			entry.IsAdhocIncidentShellText(stripped) {
+
+		// User-explicit excluded_everywhere always excludes the candidate (even confirmed-hard).
+		if isExcludedEverywhereReading(c.ApplicabilityReading, c.ApplicabilityCorrections, asOfDay) {
 			if c.ID != "" {
-				blockedSafetyDisp[c.ID] = entry.ExitDispExcluded
-				blockedSafetyReason[c.ID] = entry.ExitReasonEphemeralExpired
+				blockedExcludedEverywhere[c.ID] = true
 			}
 			continue
-		}
-		if entry.IsAssistantReportingScriptText(stripped) {
-			if c.ID != "" {
-				blockedSafetyDisp[c.ID] = entry.ExitDispExcluded
-				blockedSafetyReason[c.ID] = entry.ExitReasonUntrustedAgentOnly
-			}
-			continue
-		}
-		if !(c.Pinned && c.UserOwned) && !(c.UserOwned || c.SeedConfirmed) {
-			effPol := entry.ClassifyPermissionPolarity(stripped, c.PermissionPolarity)
-			if effPol == entry.PermissionGrantOrRelax {
-				if c.ID != "" {
-					blockedSafetyDisp[c.ID] = entry.ExitDispRecallOnly
-					blockedSafetyReason[c.ID] = entry.ExitReasonPendingUserConfirm
-				}
-				continue
-			}
 		}
 
 		// Entries positively limited solely to a foreign system never belong
@@ -400,48 +412,148 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			continue
 		}
 
-		tier, subtier, tierKey := applicabilityEvictionTier(c, asOfDay, mainNames)
-		ranked = append(ranked, applicabilityRanked{
-			cand:    c,
-			tier:    tier,
-			subtier: subtier,
-			tierKey: tierKey,
-			size:    len(c.Text) + residentOverhead,
-		})
+		if c.IsConfirmedHard() {
+			confirmedHardPool = append(confirmedHardPool, c)
+		} else if c.Bucket == BucketGuardrail {
+			guardPool = append(guardPool, c)
+		} else {
+			otherPool = append(otherPool, c)
+		}
+	}
+
+	sortContracts(confirmedHardPool)
+	var guardrailSuppressedByHard map[string]string
+	guardPool, guardrailSuppressedByHard = suppressGuardrailsByConfirmedHard(confirmedHardPool, guardPool)
+	if guardrailSuppressedByHard == nil {
+		guardrailSuppressedByHard = map[string]string{}
+	}
+
+	chosen := make([]Candidate, 0, len(confirmedHardPool)+len(guardPool)+len(otherPool))
+	chosenIDs := make(map[string]bool, len(confirmedHardPool)+len(guardPool)+len(otherPool))
+	usedBytes := 0
+
+	// Step 0: Confirmed-hard ledger rules pack independently in sortContracts order
+	// and never enter the tail-yielding loop. Any rule that exceeds total budget is
+	// left out and triggers the text-free hard_absent_alert log below.
+	for _, c := range confirmedHardPool {
+		if c.ID != "" && chosenIDs[c.ID] {
+			continue
+		}
+		size := len(c.Text) + residentOverhead
+		if usedBytes+size > budget {
+			if opts.YieldStats != nil {
+				opts.YieldStats.HardYielded++
+			}
+			continue
+		}
+		usedBytes += size
+		chosen = append(chosen, c)
+		if c.ID != "" {
+			chosenIDs[c.ID] = true
+		}
+	}
+
+	// Step 1: Rank remaining non-confirmed-hard candidates by importance class first,
+	// then evidence tier/subtier, then score/days/last/ID, and reverse-evict whole
+	// lines from the weakest tail until wire bytes fit within remaining budget.
+	remBudget := max(0, budget-usedBytes)
+	ranked := make([]applicabilityRanked, 0, len(guardPool)+len(otherPool))
+	for _, pool := range [][]Candidate{guardPool, otherPool} {
+		for _, c := range pool {
+			tier, subtier, tierKey := applicabilityEvictionTier(c, asOfDay, mainNames)
+			ranked = append(ranked, applicabilityRanked{
+				cand:    c,
+				tier:    tier,
+				subtier: subtier,
+				tierKey: tierKey,
+				size:    len(c.Text) + residentOverhead,
+			})
+		}
 	}
 
 	sort.SliceStable(ranked, func(i, j int) bool {
 		return applicabilityRetentionLess(ranked[i], ranked[j])
 	})
 
-	// Reverse-evict whole lines from the weakest retention tail until total wire
-	// bytes fit within budget. This guarantees strict monotone tier ordering
-	// (primarily_elsewhere -> no_evidence_here [other system -> same system] ->
-	// evidence_here) and never truncates any line or condition clause.
-	totalBytes := 0
+	rankedBytes := 0
 	for _, r := range ranked {
-		totalBytes += r.size
+		rankedBytes += r.size
 	}
 	keepCount := len(ranked)
-	for keepCount > 0 && totalBytes > budget {
+	for keepCount > 0 && rankedBytes > remBudget {
 		evicted := ranked[keepCount-1]
-		totalBytes -= evicted.size
+		rankedBytes -= evicted.size
 		keepCount--
 		if opts.YieldStats != nil {
-			opts.YieldStats.record(evicted.tierKey)
+			opts.YieldStats.record(evicted.tierKey, evicted.cand.ID, evicted.cand.IsConfirmedHard() || evicted.cand.IsAutoHard())
 		}
 		if evicted.cand.ID != "" {
 			yieldedTierByID[evicted.cand.ID] = evicted.tierKey
 		}
 	}
 
-	chosen := make([]Candidate, 0, keepCount)
-	chosenIDs := make(map[string]bool, keepCount)
 	for i := 0; i < keepCount; i++ {
 		c := ranked[i].cand
 		chosen = append(chosen, c)
+		usedBytes += ranked[i].size
 		if c.ID != "" {
 			chosenIDs[c.ID] = true
+		}
+	}
+	if opts.YieldStats != nil {
+		opts.YieldStats.UsedBytes = usedBytes
+		opts.YieldStats.finalize()
+	}
+
+	resolveExclusion := func(c Candidate) (disp, reason, covBy string) {
+		if d := blockedAdmitDisp[c.ID]; d != "" {
+			return d, blockedAdmitReason[c.ID], blockedAdmitCoveredBy[c.ID]
+		}
+		if blockedExcludedEverywhere[c.ID] {
+			return entry.ExitDispExcluded, entry.ExitReasonApplicabilityNoSend, ""
+		}
+		if blockedForeignSystem[c.ID] {
+			return entry.ExitDispRecallOnly, entry.ExitReasonSensitiveSceneGated, ""
+		}
+		if movedPersonalDetail[c.ID] {
+			return entry.ExitDispRecallOnly, "", ""
+		}
+		if hardID := guardrailSuppressedByHard[c.ID]; hardID != "" {
+			return entry.ExitDispCoveredByStanding, entry.ExitReasonSupersededByHard, hardID
+		}
+		if yieldedTierByID[c.ID] != "" {
+			return entry.ExitDispRecallOnly, entry.ExitReasonBudgetFull, ""
+		}
+		return entry.ExitDispRecallOnly, entry.ExitReasonBudgetFull, ""
+	}
+
+	// Runtime absence alert for confirmed-hard ledger rules (text-free audit log).
+	if len(confirmedHardInputs) > 0 {
+		checkedAbsent := map[string]bool{}
+		for _, c := range confirmedHardInputs {
+			if c.ID == "" || chosenIDs[c.ID] || checkedAbsent[c.ID] {
+				continue
+			}
+			checkedAbsent[c.ID] = true
+			if blockedExcludedEverywhere[c.ID] {
+				continue
+			}
+			disp, reason, covBy := resolveExclusion(c)
+			if blockedForeignSystem[c.ID] || !isAllowedConfirmedHardAbsence(disp, reason, covBy) {
+				alertReason := reason
+				if blockedForeignSystem[c.ID] {
+					alertReason = "foreign_system_only"
+				}
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "memsrc",
+					ID:         c.ID,
+					Op:         "hard_absent_alert",
+					HardBefore: true,
+					HardAfter:  true,
+					Reason:     alertReason,
+					CoveredBy:  covBy,
+				}))
+			}
 		}
 	}
 
@@ -468,34 +580,28 @@ func applicabilityResident(cands []Candidate, total int, asOfDay string, wantTra
 			}
 		}
 		tr := entry.ExitTraceItem{ID: c.ID, Kind: kind, Text: tracePreview(c.Text)}
-		switch {
-		case chosenIDs[c.ID]:
+		if chosenIDs[c.ID] {
 			tr.Disposition = entry.ExitDispStanding
 			tr.Slot = ApplicabilitySlot
-		case blockedByTombstone[c.ID]:
-			tr.Disposition = entry.ExitDispExcluded
-			tr.ExcludeReason = entry.ExitReasonDemotedByCounter
-		case blockedByRulebook[c.ID] != "":
-			tr.Disposition = entry.ExitDispCoveredByStanding
-			tr.CoveredBy = blockedByRulebook[c.ID]
-		case blockedSafetyDisp[c.ID] != "":
-			tr.Disposition = blockedSafetyDisp[c.ID]
-			tr.ExcludeReason = blockedSafetyReason[c.ID]
-		case blockedForeignSystem[c.ID]:
-			tr.Disposition = entry.ExitDispRecallOnly
-			tr.ExcludeReason = entry.ExitReasonSensitiveSceneGated
-		case movedPersonalDetail[c.ID]:
-			tr.Disposition = entry.ExitDispRecallOnly
-		case yieldedTierByID[c.ID] != "":
-			tr.Disposition = entry.ExitDispRecallOnly
-			tr.ExcludeReason = entry.ExitReasonBudgetFull
-		default:
-			tr.Disposition = entry.ExitDispRecallOnly
-			tr.ExcludeReason = entry.ExitReasonBudgetFull
+		} else {
+			disp, reason, covBy := resolveExclusion(c)
+			tr.Disposition = disp
+			tr.ExcludeReason = reason
+			tr.CoveredBy = covBy
 		}
 		traces = append(traces, tr)
 	}
 	return chosen, traces
+}
+
+// isExcludedEverywhereReading reports whether r folds to NoSend with
+// FoldNoSendExcludedEverywhere (all groups explicitly excluded everywhere).
+func isExcludedEverywhereReading(r *settle.ClaimsReading, corrs []settle.ClaimsCorrection, asOfDay string) bool {
+	if r == nil || len(r.Groups) == 0 {
+		return false
+	}
+	w := settle.FoldForWire(*r, corrs, asOfDay, false)
+	return w.NoSend && w.NoSendReason == settle.FoldNoSendExcludedEverywhere
 }
 
 // isForeignSystemOnlyReading reports whether r is positively limited solely to
