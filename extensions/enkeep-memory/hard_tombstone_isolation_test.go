@@ -13,8 +13,11 @@ import (
 
 // All fixtures in this file are synthetic, neutral examples with invented identifiers.
 
-func portraitWithClaimFixture(t *testing.T, claimID, ruleID, text string) *portrait.Portrait {
+func portraitWithClaimFixture(t *testing.T, claimID, ruleID, text string, evidenceIDs ...string) *portrait.Portrait {
 	t.Helper()
+	if len(evidenceIDs) == 0 {
+		evidenceIDs = []string{"ev-aaaaaaaaaa"}
+	}
 	pt := portrait.New("en")
 	pt.GeneratedAt = "2026-12-11T08:00:00Z"
 	pt.DataThrough = "2026-12-11"
@@ -31,7 +34,7 @@ func portraitWithClaimFixture(t *testing.T, claimID, ruleID, text string) *portr
 		Confidence:      portrait.ConfidenceHigh,
 		GuardrailExempt: true,
 		LedgerRef:       ruleID,
-		EvidenceIDs:     []string{ruleID, "ev-aaaaaaaaaa"},
+		EvidenceIDs:     append([]string{ruleID}, evidenceIDs...),
 		UpdatedAt:       "2026-12-11",
 	})
 	pt.Normalize()
@@ -151,7 +154,7 @@ func TestHardPortraitRejectDoesNotRetireConfirmedHardRule(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pt := portraitWithClaimFixture(t, claimID, ruleID, text)
+	pt := portraitWithClaimFixture(t, claimID, ruleID, text, "ev-bbbbbbbbbb")
 	if err := portrait.Save(a.c.St.Dir, pt); err != nil {
 		t.Fatal(err)
 	}
