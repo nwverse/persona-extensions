@@ -1610,6 +1610,9 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 				}
 			}
 			if rej == "" && class == store.Fact {
+				rej = recordingFactAboutOwnerGateWithKnown(u, k, it, ev, owner)
+			}
+			if rej == "" && class == store.Fact {
 				sens = ensureFinancePayloadCategory(it, sens)
 			}
 			allowFinanceMail := class == store.Fact && slices.Contains(sens, entry.CatFinance) && isFinanceTriagedMail(c.St.S, u, d)
@@ -2744,7 +2747,7 @@ func isRecordingUnit(u *Unit) bool {
 	case "recording", "recordings":
 		return true
 	}
-	return false
+	return speaker.IsAllDayRecording(speakerUnit(u))
 }
 
 func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingDigestTrack {
