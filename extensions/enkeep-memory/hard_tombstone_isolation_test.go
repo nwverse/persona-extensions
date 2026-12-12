@@ -197,11 +197,13 @@ func TestHardPortraitRejectDoesNotRetireConfirmedHardRule(t *testing.T) {
 		t.Fatalf("merged tombstones lack portrait rejection: %+v", tombstones)
 	}
 
-	snap := a.c.Live.Snapshot()
-	if snap == nil || snap.State == nil {
-		t.Fatal("live snapshot unavailable")
+	a.c.St.Lock()
+	st := a.c.St.S
+	a.c.St.Unlock()
+	if st == nil {
+		t.Fatal("store state unavailable")
 	}
-	cands, traces := a.exitTraces(snap.State)
+	cands, traces := a.exitTraces(st)
 	hardChosen := false
 	for _, c := range cands {
 		if c.ID == ruleID {
