@@ -5,24 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/series"
 )
 
 const (
-	storeDirectory = "steam-store-v1"
-	storeVersion   = 1
+	storeDirectory = local.Directory
 
-	maxPriceSamples     = 32
 	maxPriceHistories   = 2_000
 	maxPlaytimeDays     = 400
 	maxPlaytimeAccounts = 16
@@ -54,218 +51,6 @@ func newSteamStores(dataDir string) steamStores {
 	}
 }
 
-// Each dataset has its own file and writer lock. Disk readers see either complete version
-// of an atomic replacement. An empty data directory uses a mutex-protected in-memory map.
-type snapshotFile[T any] struct {
-	path string
-	mu   sync.Mutex
-	mem  map[string]T
-}
-
-type snapshotRecord[T any] struct {
-	Version int          `json:"version"`
-	Entries map[string]T `json:"entries"`
-}
-
-func newSnapshotFile[T any](dataDir, name string) *snapshotFile[T] {
-	s := &snapshotFile[T]{}
-	if dataDir != "" {
-		s.path = filepath.Join(dataDir, storeDirectory, name+".json")
-	}
-	return s
-}
-
-func (s *snapshotFile[T]) view(read func(map[string]T)) error {
-	if s.path == "" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		read(s.mem)
-		return nil
-	}
-	entries, err := s.load()
-	if err != nil {
-		return err
-	}
-	read(entries)
-	return nil
-}
-
-func (s *snapshotFile[T]) update(change func(map[string]T) (bool, error)) error {
-	if s.path == "" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.mem == nil {
-			s.mem = make(map[string]T)
-		}
-		_, err := change(s.mem)
-		return err
-	}
-
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if err := checkStoreDirectory(dir); err != nil {
-		return err
-	}
-	lock, err := lockSnapshot(s.path + ".lock")
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-
-	entries, err := s.load()
-	if err != nil {
-		return err
-	}
-	if entries == nil {
-		entries = make(map[string]T)
-	}
-	changed, err := change(entries)
-	if err != nil || !changed {
-		return err
-	}
-	raw, err := json.Marshal(snapshotRecord[T]{Version: storeVersion, Entries: entries})
-	if err != nil {
-		return err
-	}
-	if len(raw) > cacheMaxSize {
-		return fmt.Errorf("Steam snapshot %s exceeds the size limit", filepath.Base(s.path))
-	}
-	return replaceSnapshot(s.path, raw)
-}
-
-func checkStoreDirectory(dir string) error {
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return errors.New("Steam snapshot directory must be a directory")
-	}
-	return nil
-}
-
-func lockSnapshot(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	info, err := f.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = errors.New("Steam snapshot lock must be a regular file")
-	}
-	if err == nil {
-		for {
-			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-			if !errors.Is(err, syscall.EINTR) {
-				break
-			}
-		}
-	}
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
-func (s *snapshotFile[T]) load() (map[string]T, error) {
-	if err := checkStoreDirectory(filepath.Dir(s.path)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	info, err := os.Lstat(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	badFile := fmt.Errorf("Steam snapshot %s must be a regular file within the size limit", filepath.Base(s.path))
-	if !info.Mode().IsRegular() || info.Size() > cacheMaxSize {
-		return nil, badFile
-	}
-	f, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err = f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > cacheMaxSize {
-		return nil, badFile
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, cacheMaxSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > cacheMaxSize {
-		return nil, badFile
-	}
-	var record snapshotRecord[T]
-	if err := json.Unmarshal(raw, &record); err != nil {
-		return nil, fmt.Errorf("decode Steam snapshot %s: %w", filepath.Base(s.path), err)
-	}
-	if record.Version != storeVersion || record.Entries == nil {
-		return nil, fmt.Errorf("unsupported Steam snapshot format in %s", filepath.Base(s.path))
-	}
-	return record.Entries, nil
-}
-
-func replaceSnapshot(path string, raw []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".snapshot-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(raw); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		return err
-	}
-	if dirFile, err := os.Open(dir); err == nil {
-		// Some file systems cannot sync directories. The replacement has already succeeded.
-		_ = dirFile.Sync()
-		_ = dirFile.Close()
-	}
-	return nil
-}
-
-func validSnapshotTime(at time.Time) bool {
-	return !at.IsZero() && at.Year() >= 1 && at.Year() <= 9999
-}
-
-func utcDay(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
-
-// putDaily maintains chronological order and keeps the latest observation on each UTC day.
-func putDaily[T comparable](entries []T, entry T, at func(T) time.Time) ([]T, bool) {
-	when := at(entry)
-	i, exists := slices.BinarySearchFunc(entries, utcDay(when), func(existing T, day time.Time) int {
-		return utcDay(at(existing)).Compare(day)
-	})
-	if !exists {
-		return slices.Insert(entries, i, entry), true
-	}
-	if when.Before(at(entries[i])) || entries[i] == entry {
-		return entries, false
-	}
-	entries[i] = entry
-	return entries, true
-}
-
 func trimOldest[K cmp.Ordered, T any](entries map[K]T, limit int, at func(T) time.Time) {
 	extra := len(entries) - limit
 	if extra <= 0 {
@@ -282,66 +67,10 @@ func trimOldest[K cmp.Ordered, T any](entries map[K]T, limit int, at func(T) tim
 	}
 }
 
-// PriceQuote uses the Store's minor currency units and discount percentage.
-type PriceQuote struct {
-	Currency        string `json:"currency"`
-	Final           uint32 `json:"final"`
-	DiscountPercent int    `json:"discount_percent"`
-}
-
-type PriceSample struct {
-	PriceQuote
-	At time.Time `json:"at"`
-}
-
-// PriceHistory keeps the latest sample per observed UTC day and the first occurrence of the local low.
-// A newer quote in a different currency starts a new series for the same account, country and app.
-type PriceHistory struct {
-	Samples                []PriceSample `json:"samples"`
-	Latest                 PriceSample   `json:"latest"`
-	ObservedLowestFinal    uint32        `json:"observed_lowest_final"`
-	ObservedLowestDiscount int           `json:"observed_lowest_discount"`
-	ObservedLowestAt       time.Time     `json:"observed_lowest_at"`
-	ObservedLowestImproved bool          `json:"observed_lowest_improved,omitempty"`
-}
-
-type priceLow int
-
-const (
-	noLow priceLow = iota
-	newLow
-	tiedLow
-)
-
-func (h PriceHistory) compareLow(price *storePrice, at time.Time) priceLow {
-	if price == nil || price.DiscountPercent == 100 || price.Currency != h.Latest.Currency || h.ObservedLowestAt.IsZero() || h.Latest.At.After(at) {
-		return noLow
-	}
-	switch {
-	case price.Final < h.ObservedLowestFinal:
-		return newLow
-	case price.Final == h.ObservedLowestFinal:
-		return tiedLow
-	default:
-		return noLow
-	}
-}
-
-func (h PriceHistory) latestLow(price *storePrice, at time.Time) priceLow {
-	low := h.compareLow(price, at)
-	if low == tiedLow && h.Latest.At.Equal(h.ObservedLowestAt) {
-		if h.ObservedLowestImproved {
-			return newLow
-		}
-		return noLow
-	}
-	return low
-}
-
-type PriceHistoryStore struct{ file *snapshotFile[PriceHistory] }
+type PriceHistoryStore struct{ file *local.File[PriceHistory] }
 
 func NewPriceHistoryStore(dataDir string) *PriceHistoryStore {
-	return &PriceHistoryStore{newSnapshotFile[PriceHistory](dataDir, "prices")}
+	return &PriceHistoryStore{local.New[PriceHistory](dataDir, "prices")}
 }
 
 func priceScope(steamID, country string) (string, error) {
@@ -359,25 +88,23 @@ func (s *PriceHistoryStore) Observe(steamID, country string, at time.Time, price
 		return err
 	}
 	at = at.UTC()
-	if !validSnapshotTime(at) {
+	if !series.ValidTime(at) {
 		return errors.New("price observation requires a timestamp")
 	}
 	for appID, price := range prices {
-		if appID == 0 || len(price.Currency) != 3 || strings.IndexFunc(price.Currency, func(r rune) bool {
-			return r < 'A' || r > 'Z'
-		}) >= 0 || price.DiscountPercent < 0 || price.DiscountPercent > 100 {
+		if appID == 0 || !market.ValidCurrency(price.Currency) || price.DiscountPercent < 0 || price.DiscountPercent > 100 {
 			return errors.New("invalid Steam price observation")
 		}
 	}
 	if len(prices) == 0 {
 		return nil
 	}
-	return s.file.update(func(entries map[string]PriceHistory) (bool, error) {
+	return s.file.Update(func(entries map[string]PriceHistory) (bool, error) {
 		changed := false
 		for appID, price := range prices {
 			key := scope + appIDText(appID)
 			history := entries[key]
-			if history.observe(PriceSample{PriceQuote: price, At: at}) {
+			if history.Observe(PriceSample{PriceQuote: price, At: at}) {
 				entries[key] = history
 				changed = true
 			}
@@ -387,33 +114,6 @@ func (s *PriceHistoryStore) Observe(steamID, country string, at time.Time, price
 	})
 }
 
-func (h *PriceHistory) observe(sample PriceSample) bool {
-	if h.Latest.Currency != sample.Currency {
-		if sample.At.Before(h.Latest.At) {
-			return false
-		}
-		*h = PriceHistory{}
-	}
-	var changed bool
-	h.Samples, changed = putDaily(h.Samples, sample, func(s PriceSample) time.Time { return s.At })
-	if len(h.Samples) > maxPriceSamples {
-		h.Samples = slices.Delete(h.Samples, 0, len(h.Samples)-maxPriceSamples)
-	}
-	if !sample.At.Before(h.Latest.At) && sample != h.Latest {
-		h.Latest = sample
-		changed = true
-	}
-	if h.ObservedLowestAt.IsZero() || sample.Final < h.ObservedLowestFinal ||
-		sample.Final == h.ObservedLowestFinal && sample.At.Before(h.ObservedLowestAt) {
-		h.ObservedLowestImproved = !h.ObservedLowestAt.IsZero() && sample.Final < h.ObservedLowestFinal && !sample.At.Before(h.Latest.At)
-		h.ObservedLowestFinal = sample.Final
-		h.ObservedLowestDiscount = sample.DiscountPercent
-		h.ObservedLowestAt = sample.At
-		changed = true
-	}
-	return changed
-}
-
 // Histories returns the available histories for the requested AppIDs with one read.
 func (s *PriceHistoryStore) Histories(steamID, country string, appIDs ...uint32) (map[uint32]PriceHistory, error) {
 	scope, err := priceScope(steamID, country)
@@ -421,7 +121,7 @@ func (s *PriceHistoryStore) Histories(steamID, country string, appIDs ...uint32)
 		return nil, err
 	}
 	out := make(map[uint32]PriceHistory)
-	err = s.file.view(func(entries map[string]PriceHistory) {
+	err = s.file.View(func(entries map[string]PriceHistory) {
 		for _, appID := range appIDs {
 			if history, ok := entries[scope+appIDText(appID)]; ok {
 				history.Samples = slices.Clone(history.Samples)
@@ -466,31 +166,31 @@ func snapshotPlaytime(list *gameList, at time.Time) PlaytimeSnapshot {
 }
 
 type PlaytimeSnapshotStore struct {
-	file   *snapshotFile[[]PlaytimeSnapshot]
-	recaps *snapshotFile[[]recapSnapshot]
+	file   *local.File[[]PlaytimeSnapshot]
+	recaps *local.File[[]recapSnapshot]
 }
 
 func NewPlaytimeSnapshotStore(dataDir string) *PlaytimeSnapshotStore {
 	return &PlaytimeSnapshotStore{
-		file:   newSnapshotFile[[]PlaytimeSnapshot](dataDir, "playtime"),
-		recaps: newSnapshotFile[[]recapSnapshot](dataDir, "playtime-recap"),
+		file:   local.New[[]PlaytimeSnapshot](dataDir, "playtime"),
+		recaps: local.New[[]recapSnapshot](dataDir, "playtime-recap"),
 	}
 }
 
 // Record keeps one snapshot per UTC day within 400 days of the latest observation.
 func (s *PlaytimeSnapshotStore) Record(steamID string, snapshot PlaytimeSnapshot) error {
 	snapshot.At = snapshot.At.UTC()
-	if !validSteamID(steamID) || !validSnapshotTime(snapshot.At) || snapshot.UnplayedGames > snapshot.OwnedGames {
+	if !validSteamID(steamID) || !series.ValidTime(snapshot.At) || snapshot.UnplayedGames > snapshot.OwnedGames {
 		return errors.New("invalid Steam playtime snapshot")
 	}
-	return s.file.update(func(entries map[string][]PlaytimeSnapshot) (bool, error) {
-		history, changed := putDaily(entries[steamID], snapshot, func(p PlaytimeSnapshot) time.Time { return p.At })
+	return s.file.Update(func(entries map[string][]PlaytimeSnapshot) (bool, error) {
+		history, changed := series.PutDaily(entries[steamID], snapshot, func(p PlaytimeSnapshot) time.Time { return p.At })
 		if !changed {
 			return false, nil
 		}
-		cutoff := utcDay(history[len(history)-1].At).AddDate(0, 0, 1-maxPlaytimeDays)
+		cutoff := series.UTCDay(history[len(history)-1].At).AddDate(0, 0, 1-maxPlaytimeDays)
 		first, _ := slices.BinarySearchFunc(history, cutoff, func(p PlaytimeSnapshot, day time.Time) int {
-			return utcDay(p.At).Compare(day)
+			return series.UTCDay(p.At).Compare(day)
 		})
 		entries[steamID] = slices.Delete(history, 0, first)
 		trimOldest(entries, maxPlaytimeAccounts, func(history []PlaytimeSnapshot) time.Time {
@@ -509,7 +209,7 @@ func (s *PlaytimeSnapshotStore) History(steamID string) ([]PlaytimeSnapshot, err
 		return nil, errors.New("playtime history requires a SteamID64")
 	}
 	var out []PlaytimeSnapshot
-	err := s.file.view(func(entries map[string][]PlaytimeSnapshot) { out = slices.Clone(entries[steamID]) })
+	err := s.file.View(func(entries map[string][]PlaytimeSnapshot) { out = slices.Clone(entries[steamID]) })
 	return out, err
 }
 
@@ -519,7 +219,7 @@ func (s *PlaytimeSnapshotStore) RecapHistory(steamID string) ([]recapSnapshot, e
 		return nil, errors.New("playtime recap history requires a SteamID64")
 	}
 	var out []recapSnapshot
-	err := s.recaps.view(func(entries map[string][]recapSnapshot) { out = slices.Clone(entries[steamID]) })
+	err := s.recaps.View(func(entries map[string][]recapSnapshot) { out = slices.Clone(entries[steamID]) })
 	return out, err
 }
 
@@ -534,9 +234,9 @@ type recapSnapshot struct {
 // keep using the small aggregate history. The first recap on a UTC day writes once.
 func (s *PlaytimeSnapshotStore) observeRecap(id string, current recapSnapshot) ([]recapSnapshot, error) {
 	var history []recapSnapshot
-	err := s.recaps.update(func(entries map[string][]recapSnapshot) (bool, error) {
+	err := s.recaps.Update(func(entries map[string][]recapSnapshot) (bool, error) {
 		prior := entries[id]
-		cutoff := utcDay(current.At).AddDate(0, 0, 1-maxPlaytimeDays)
+		cutoff := series.UTCDay(current.At).AddDate(0, 0, 1-maxPlaytimeDays)
 		first := slices.IndexFunc(prior, func(p recapSnapshot) bool { return !p.At.Before(cutoff) })
 		if first >= 0 {
 			prior = prior[first:]
@@ -545,7 +245,7 @@ func (s *PlaytimeSnapshotStore) observeRecap(id string, current recapSnapshot) (
 		}
 		history = prior
 		n := len(prior)
-		if n > 0 && !utcDay(current.At).After(utcDay(prior[n-1].At)) {
+		if n > 0 && !series.UTCDay(current.At).After(series.UTCDay(prior[n-1].At)) {
 			return false, nil
 		}
 		if n > 1 && monthStart(prior[n-2].At).Equal(monthStart(prior[n-1].At)) {
@@ -624,10 +324,10 @@ func (entry BacklogEntry) clone() BacklogEntry {
 }
 
 // BacklogStore writes personal annotations to the extension's local data directory.
-type BacklogStore struct{ file *snapshotFile[BacklogEntry] }
+type BacklogStore struct{ file *local.File[BacklogEntry] }
 
 func NewBacklogStore(dataDir string) *BacklogStore {
-	return &BacklogStore{newSnapshotFile[BacklogEntry](dataDir, "backlog")}
+	return &BacklogStore{local.New[BacklogEntry](dataDir, "backlog")}
 }
 
 func backlogKey(steamID string, appID uint32) (string, error) {
@@ -665,7 +365,7 @@ func validateBacklogEntry(entry BacklogEntry) error {
 			return fmt.Errorf("backlog tags must be nonblank UTF-8 strings up to %d characters", maxBacklogTagRunes)
 		}
 	}
-	if !entry.UpdatedAt.IsZero() && !validSnapshotTime(entry.UpdatedAt) {
+	if !entry.UpdatedAt.IsZero() && !series.ValidTime(entry.UpdatedAt) {
 		return errors.New("backlog updated timestamp must be valid")
 	}
 	return nil
@@ -685,7 +385,7 @@ func (s *BacklogStore) edit(steamID string, appID uint32, change func(BacklogEnt
 	if err != nil {
 		return err
 	}
-	return s.file.update(func(entries map[string]BacklogEntry) (bool, error) {
+	return s.file.Update(func(entries map[string]BacklogEntry) (bool, error) {
 		current, exists := entries[key]
 		next, err := change(current.clone())
 		if err != nil {
@@ -717,7 +417,7 @@ func (s *BacklogStore) Get(steamID string, appID uint32) (BacklogEntry, bool, er
 	}
 	var entry BacklogEntry
 	var exists bool
-	err = s.file.view(func(entries map[string]BacklogEntry) {
+	err = s.file.View(func(entries map[string]BacklogEntry) {
 		entry, exists = entries[key]
 		entry = entry.clone()
 	})
@@ -729,7 +429,7 @@ func (s *BacklogStore) List(steamID string) (map[uint32]BacklogEntry, error) {
 		return nil, errors.New("backlog requires a SteamID64")
 	}
 	out := make(map[uint32]BacklogEntry)
-	err := s.file.view(func(entries map[string]BacklogEntry) {
+	err := s.file.View(func(entries map[string]BacklogEntry) {
 		for key, entry := range entries {
 			if id, ok := strings.CutPrefix(key, steamID+"/"); ok {
 				if appID, err := strconv.ParseUint(id, 10, 32); err == nil && appID != 0 {
@@ -775,11 +475,11 @@ func (r eventCursorRecord) lastSeen() time.Time {
 }
 
 type EventCursorStore struct {
-	file *snapshotFile[eventCursorRecord]
+	file *local.File[eventCursorRecord]
 }
 
 func NewEventCursorStore(dataDir string) *EventCursorStore {
-	return &EventCursorStore{newSnapshotFile[eventCursorRecord](dataDir, "events")}
+	return &EventCursorStore{local.New[eventCursorRecord](dataDir, "events")}
 }
 
 func eventCursorKey(steamID, kind, dedupKey, window string) (string, error) {
@@ -803,7 +503,7 @@ func (s *EventCursorStore) Lookup(steamID, kind, dedupKey, window string, now ti
 	}
 	var cursor EventCursor
 	var seen bool
-	err = s.file.view(func(entries map[string]eventCursorRecord) {
+	err = s.file.View(func(entries map[string]eventCursorRecord) {
 		if record, ok := entries[key]; ok && now.Before(record.lastSeen().Add(eventCursorTTL)) {
 			cursor, seen = EventCursor{Window: window, SentAt: record.SentAt}, true
 		}
@@ -818,10 +518,10 @@ func (s *EventCursorStore) MarkSent(steamID, kind, dedupKey string, cursor Event
 		return err
 	}
 	at := cursor.SentAt.UTC()
-	if !validSnapshotTime(at) {
+	if !series.ValidTime(at) {
 		return errors.New("Steam event cursor requires a sent timestamp")
 	}
-	return s.file.update(func(entries map[string]eventCursorRecord) (bool, error) {
+	return s.file.Update(func(entries map[string]eventCursorRecord) (bool, error) {
 		changed := pruneEventCursors(entries, at)
 		record := entries[key]
 		if !at.After(record.SentAt) {
@@ -836,7 +536,7 @@ func (s *EventCursorStore) MarkSent(steamID, kind, dedupKey string, cursor Event
 
 // Prune removes deliveries whose deduplication TTL has elapsed.
 func (s *EventCursorStore) Prune(now time.Time) error {
-	return s.file.update(func(entries map[string]eventCursorRecord) (bool, error) {
+	return s.file.Update(func(entries map[string]eventCursorRecord) (bool, error) {
 		return pruneEventCursors(entries, now), nil
 	})
 }

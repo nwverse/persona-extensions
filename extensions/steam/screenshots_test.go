@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/cache"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -42,7 +43,7 @@ func TestStoreScreenshotImagePersistsAndAppearsInStorage(t *testing.T) {
 		}
 	}
 	checkImage(first.images)
-	first.work.close()
+	first.work.Close()
 
 	second := &app{}
 	startCacheHost(t, second, client, "", dir, `{}`, now)
@@ -103,21 +104,21 @@ func TestScreenshotsShareDiskLRUWithCoversAndData(t *testing.T) {
 	})
 	p := newImageProxy(cdn.client, time.Now)
 	p.disk = newCacheDisk(t.TempDir(), int64(len(jpeg)+8))
-	p.disk.write("profile.json", p.disk.generation(), []byte("old cached data"))
+	p.disk.Write("profile.json", p.disk.Generation(), []byte("old cached data"))
 	path := artworkPrefix(firstApp) + "ss_gallery.jpg"
 	p.recordArtwork(map[uint32]appArtwork{firstApp: {ScreenshotPaths: [maxStoreScreenshots]string{path}}})
 	ref := appScreenshotRef(firstApp, path)
 	if _, err := p.serve(t.Context(), ref); err != nil {
 		t.Fatal(err)
 	}
-	if parts := p.disk.breakdown(); parts[accountCacheGroup].Files != 0 || parts[imageCacheDir].Files != 1 {
+	if parts := cacheBreakdown(p.disk); parts[accountCacheGroup].Files != 0 || parts[imageCacheDir].Files != 1 {
 		t.Fatalf("screenshot did not use the shared disk budget: %+v", parts)
 	}
 	if _, err := p.serve(t.Context(), appHeaderRef(firstApp)); err != nil {
 		t.Fatal(err)
 	}
-	screenshotKey := keyedCacheName(imageCacheDir, ref+"/"+assetCDNBase+"/"+path)
-	if p.disk.read(screenshotKey, p.disk.generation()) != nil || p.disk.breakdown()[imageCacheDir].Files != 1 {
+	screenshotKey := cache.KeyedName(imageCacheDir, ref+"/"+assetCDNBase+"/"+path)
+	if p.disk.Read(screenshotKey, p.disk.Generation()) != nil || cacheBreakdown(p.disk)[imageCacheDir].Files != 1 {
 		t.Fatal("the newer cover should evict the screenshot from the shared disk cache")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/series"
 	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -77,7 +78,7 @@ func (a *app) insightsTab(ctx context.Context, d *steamData, t *text, st pageSta
 
 func (a *app) insightsRecapTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	meta := uiReqMetaFrom(ctx)
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	period := st.Recap
 	if period == "" {
 		period = recapMonth
@@ -386,18 +387,18 @@ func (a *app) recapTrendSection(d *steamData, t *text, period recapPeriod, curre
 		return nil
 	}
 	refTime := a.clock().UTC()
-	if current != nil && validSnapshotTime(current.At) {
+	if current != nil && series.ValidTime(current.At) {
 		refTime = current.At.UTC()
 	}
 	start := period.start(refTime)
 	filtered := make([]PlaytimeSnapshot, 0, len(history)+1)
 	for _, snap := range history {
-		if validSnapshotTime(snap.At) && !snap.At.Before(start) && !snap.At.After(refTime) {
+		if series.ValidTime(snap.At) && !snap.At.Before(start) && !snap.At.After(refTime) {
 			filtered = append(filtered, snap)
 		}
 	}
-	if current != nil && validSnapshotTime(current.At) && !current.At.UTC().Before(start) {
-		if len(filtered) == 0 || utcDay(current.At).After(utcDay(filtered[len(filtered)-1].At)) {
+	if current != nil && series.ValidTime(current.At) && !current.At.UTC().Before(start) {
+		if len(filtered) == 0 || series.UTCDay(current.At).After(series.UTCDay(filtered[len(filtered)-1].At)) {
 			filtered = append(filtered, *current)
 		}
 	}
@@ -533,7 +534,7 @@ func (a *app) insightsRecovery(t *text, p reading[player], st pageState) *wire.V
 }
 
 func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	p := d.account(ctx, profileTTL, refresh)
 	if p.Data == nil || !p.Data.Public {
 		return a.insightsRecovery(t, p, st)
@@ -822,7 +823,7 @@ func (a *app) insightsValueTab(ctx context.Context, d *steamData, t *text, st pa
 }
 
 func (a *app) renderInsightsValueView(meta uiReqMeta, d *steamData, t *text, st pageState, owned reading[gameList], country string, val valueInsights) *wire.View {
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	sections := []wire.Section{
 		insightsNavSection(t, insightsViewValue),
 	}

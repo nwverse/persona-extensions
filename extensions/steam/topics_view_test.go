@@ -550,7 +550,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 		Date:  now().Add(time.Minute).Unix(),
 		URL:   "https://store.steampowered.com/news/app/100/view/9001",
 	}}
-	a.publicData.news.read(context.Background(), fmt.Sprintf("%d/true/false", firstApp), newsTTL, false, func(context.Context) (*[]gameNewsItem, problem) {
+	a.publicData.news.Read(context.Background(), fmt.Sprintf("%d/true/false", firstApp), newsTTL, false, func(context.Context) (*[]gameNewsItem, problem) {
 		return &newerNews, ""
 	})
 
@@ -1048,7 +1048,7 @@ func TestGuideFreshnessUsesContentTimeAndCachedOfficialUpdates(t *testing.T) {
 				return view
 			}
 			cache := func(scope, title string, date int64) {
-				application.publicData.news.read(t.Context(), id+scope, newsTTL, true, func(context.Context) (*[]gameNewsItem, problem) {
+				application.publicData.news.Read(t.Context(), id+scope, newsTTL, true, func(context.Context) (*[]gameNewsItem, problem) {
 					return &[]gameNewsItem{{AppID: firstApp, Title: title, Date: date}}, ""
 				})
 			}

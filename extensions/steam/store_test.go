@@ -12,6 +12,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/market"
 )
 
 var fixtureObservationAt = time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC)
@@ -75,11 +78,11 @@ func TestPriceHistoryBoundsInMemory(t *testing.T) {
 	prices := map[uint32]PriceQuote{firstApp: {Currency: "USD", Final: 99, DiscountPercent: 90}}
 	requireStoreOK(t, store.Observe(fixtureID, "US", at, prices))
 	prices[firstApp] = PriceQuote{Currency: "USD", Final: 199}
-	for day := 1; day <= maxPriceSamples; day++ {
+	for day := 1; day <= market.MaxPriceSamples; day++ {
 		requireStoreOK(t, store.Observe(fixtureID, "US", at.AddDate(0, 0, day), prices))
 	}
 	h := priceHistoryFor(t, store, fixtureID, "US", firstApp)
-	if len(h.Samples) != maxPriceSamples || !h.Samples[0].At.Equal(at.AddDate(0, 0, 1)) || h.ObservedLowestFinal != 99 {
+	if len(h.Samples) != market.MaxPriceSamples || !h.Samples[0].At.Equal(at.AddDate(0, 0, 1)) || h.ObservedLowestFinal != 99 {
 		t.Fatalf("sample cap discarded the low or kept excess samples: %+v", h)
 	}
 	h.Samples[0].Final = 0
@@ -94,7 +97,7 @@ func TestPriceHistoryBoundsInMemory(t *testing.T) {
 		ids = append(ids, id)
 	}
 	delete(prices, firstApp)
-	requireStoreOK(t, store.Observe(fixtureID, "US", at.AddDate(0, 0, maxPriceSamples+1), prices))
+	requireStoreOK(t, store.Observe(fixtureID, "US", at.AddDate(0, 0, market.MaxPriceSamples+1), prices))
 	histories, err := store.Histories(fixtureID, "US", ids...)
 	requireStoreOK(t, err)
 	if len(histories) != maxPriceHistories || !histories[firstApp].Latest.At.IsZero() {
@@ -306,7 +309,7 @@ func TestSnapshotStoreRefusesUnsafeFiles(t *testing.T) {
 				requireStoreOK(t, os.Mkdir(path, 0o700))
 			case "oversize":
 				requireStoreOK(t, os.WriteFile(path, nil, 0o600))
-				requireStoreOK(t, os.Truncate(path, cacheMaxSize+1))
+				requireStoreOK(t, os.Truncate(path, local.MaxSize+1))
 			case "malformed":
 				content = `{"version":1,"entries":`
 			case "unknown-version":
@@ -340,19 +343,19 @@ func TestSnapshotStoreRefusesUnsafeFiles(t *testing.T) {
 }
 
 func TestSnapshotStorePreservesPreviousRecordOnOversizeWrite(t *testing.T) {
-	file := newSnapshotFile[string](t.TempDir(), "fixture")
-	requireStoreOK(t, file.update(func(entries map[string]string) (bool, error) {
+	file := local.New[string](t.TempDir(), "fixture")
+	requireStoreOK(t, file.Update(func(entries map[string]string) (bool, error) {
 		entries["fixture"] = "original"
 		return true, nil
 	}))
-	err := file.update(func(entries map[string]string) (bool, error) {
-		entries["fixture"] = strings.Repeat("&", cacheMaxSize/6+1) // JSON escapes & as six bytes.
+	err := file.Update(func(entries map[string]string) (bool, error) {
+		entries["fixture"] = strings.Repeat("&", local.MaxSize/6+1) // JSON escapes & as six bytes.
 		return true, nil
 	})
 	if err == nil {
 		t.Fatal("oversized snapshot was accepted")
 	}
-	requireStoreOK(t, file.view(func(entries map[string]string) {
+	requireStoreOK(t, file.View(func(entries map[string]string) {
 		if entries["fixture"] != "original" {
 			t.Fatal("failed write changed the previous snapshot")
 		}

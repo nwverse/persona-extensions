@@ -23,8 +23,8 @@ func TestSalePlanPrefersTargetsAndHonestPrices(t *testing.T) {
 	histories := map[uint32]PriceHistory{}
 	for _, id := range []uint32{3, 4} {
 		history := PriceHistory{}
-		history.observe(PriceSample{At: now.Add(-time.Hour), PriceQuote: PriceQuote{Currency: "USD", Final: 200}})
-		history.observe(PriceSample{At: now, PriceQuote: PriceQuote{Currency: "USD", Final: 200}})
+		history.Observe(PriceSample{At: now.Add(-time.Hour), PriceQuote: PriceQuote{Currency: "USD", Final: 200}})
+		history.Observe(PriceSample{At: now, PriceQuote: PriceQuote{Currency: "USD", Final: 200}})
 		if id == 3 {
 			history.ObservedLowestFinal = 300
 		}
@@ -33,18 +33,18 @@ func TestSalePlanPrefersTargetsAndHonestPrices(t *testing.T) {
 	for _, budget := range []uint32{1, 900, 2000, 4000} {
 		plan := planSale(budget, "USD", targets, histories, now, reading[wishList]{Data: wishes}, reading[wishList]{Data: watches})
 		var ids []uint32
-		for _, pick := range plan.picks {
-			ids = append(ids, pick.item.AppID)
+		for _, pick := range plan.Picks {
+			ids = append(ids, pick.Item.AppID)
 		}
 		want := map[uint32][]uint32{1: nil, 900: {9, 3, 4}, 2000: {9, 1, 3, 4, 2}, 4000: {9, 1, 3, 4, 2}}[budget]
-		if !slices.Equal(ids, want) || plan.total > budget || plan.free != 2 || plan.missing != 1 || plan.foreign != 1 {
+		if !slices.Equal(ids, want) || plan.Total > budget || plan.Free != 2 || plan.Missing != 1 || plan.Foreign != 1 {
 			t.Fatalf("budget %d: %+v", budget, plan)
 		}
-		if budget == 900 && (plan.total != 900 || plan.saved != 200 || plan.unknownSavings != 1) {
+		if budget == 900 && (plan.Total != 900 || plan.Saved != 200 || plan.UnknownSavings != 1) {
 			t.Fatalf("savings: %+v", plan)
 		}
 	}
-	if plan := planSale(1000, "USD", targets, nil, now, reading[wishList]{Data: watches, Stale: true}); len(plan.picks) != 0 || plan.missing != 2 {
+	if plan := planSale(1000, "USD", targets, nil, now, reading[wishList]{Data: watches, Stale: true}); len(plan.Picks) != 0 || plan.Missing != 2 {
 		t.Fatal("reused stale quotes")
 	}
 }

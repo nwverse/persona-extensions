@@ -46,7 +46,7 @@ func (a *app) clock() time.Time {
 
 func main() {
 	a := &app{}
-	defer a.work.close()
+	defer a.work.Close()
 	ext.Main(a.program(nil, time.Now))
 }
 

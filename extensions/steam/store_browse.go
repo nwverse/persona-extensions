@@ -57,6 +57,13 @@ type storeBrowseItem struct {
 	purchaseIssue problem
 }
 
+func (item storeBrowseItem) originalPrice() string {
+	if item.BestPurchase == nil {
+		return ""
+	}
+	return item.BestPurchase.Original.String()
+}
+
 type storeRelease struct {
 	ComingSoon        *bool  `json:"is_coming_soon"`
 	SteamDate         uint32 `json:"steam_release_date"`
@@ -101,9 +108,9 @@ func (c steamClient) browseStore(ctx context.Context, ids []uint32, country, lan
 	for _, batch := range runBatches(ctx, ids, storeBatchSize, batchTimeout, func(ctx context.Context, batch []uint32) (map[uint32]storeBrowseItem, problem) {
 		return c.browseStoreBatch(ctx, batch, country, language, request)
 	}) {
-		maps.Copy(items, batch.value)
+		maps.Copy(items, batch.Value)
 		if issue == "" {
-			issue = batch.issue
+			issue = batch.Issue
 		}
 	}
 	return items, issue

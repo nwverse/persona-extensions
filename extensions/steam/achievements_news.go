@@ -115,7 +115,7 @@ func (a *app) hunterSchema(ctx context.Context, key achievementSchemaKey, refres
 	ctx, cancel := context.WithTimeout(ctx, 2*batchTimeout)
 	defer cancel()
 	p := a.publicData
-	return p.schemas.read(ctx, appIDText(key.appID)+"/"+key.language, profileTTL, refresh, func(ctx context.Context) (*achievementSchema, problem) {
+	return p.schemas.Read(ctx, appIDText(key.appID)+"/"+key.language, profileTTL, refresh, func(ctx context.Context) (*achievementSchema, problem) {
 		var legacyIssue problem
 		if a.keyReadIssue() == "" {
 			attempt, stop := context.WithTimeout(ctx, batchTimeout)
@@ -261,8 +261,8 @@ func (ps *legacyAchievements) progress(appID uint32) *achievementProgress {
 
 func (d *steamData) readAchievementProgress(ctx context.Context, id string, appID uint32, refresh bool,
 	fetch func(context.Context) (*achievementProgress, problem)) reading[achievementProgress] {
-	epoch := d.cache.disk.generation()
-	return d.progress.read(ctx, id+"/"+appIDText(appID), achievementsTTL, refresh, func(ctx context.Context) (*achievementProgress, problem) {
+	epoch := d.cache.disk.Generation()
+	return d.progress.Read(ctx, id+"/"+appIDText(appID), achievementsTTL, refresh, func(ctx context.Context) (*achievementProgress, problem) {
 		ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 		defer cancel()
 		progress, issue := fetch(ctx)
@@ -286,8 +286,8 @@ func (d *steamData) hunterPersonal(ctx context.Context, account reading[player],
 		r.progress.Issue = issue
 		return r
 	}
-	epoch := d.cache.disk.generation()
-	history := d.hunter.read(ctx, id+"/"+appIDText(appID), achievementsTTL, refresh, func(ctx context.Context) (*legacyAchievements, problem) {
+	epoch := d.cache.disk.Generation()
+	history := d.hunter.Read(ctx, id+"/"+appIDText(appID), achievementsTTL, refresh, func(ctx context.Context) (*legacyAchievements, problem) {
 		ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 		defer cancel()
 		history, issue := d.client.legacyPlayerAchievements(ctx, id, appID)
@@ -399,7 +399,7 @@ func (a *app) achievementHunter(parent context.Context, raw json.RawMessage) (ma
 	reads.Go(func() {
 		ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 		defer cancel()
-		global = p.rates.read(ctx, appIDText(args.AppID), globalAchievementsTTL, false, func(ctx context.Context) (*map[string]float64, problem) {
+		global = p.rates.Read(ctx, appIDText(args.AppID), globalAchievementsTTL, false, func(ctx context.Context) (*map[string]float64, problem) {
 			ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 			defer cancel()
 			return p.client.globalAchievementRates(ctx, args.AppID)
@@ -524,7 +524,7 @@ func (a *app) readAchievementHighlights(ctx context.Context, account reading[pla
 	var personal achievementPersonalRead
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		global = p.rates.read(supplement, appIDText(appID), globalAchievementsTTL, refresh, func(ctx context.Context) (*map[string]float64, problem) {
+		global = p.rates.Read(supplement, appIDText(appID), globalAchievementsTTL, refresh, func(ctx context.Context) (*map[string]float64, problem) {
 			ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 			defer cancel()
 			return p.client.globalAchievementRates(ctx, appID)
@@ -837,7 +837,7 @@ func (p *steamPublicData) collectGameNews(ctx context.Context, games []game, opt
 	replies := runBatches(ctx, games, 1, batchTimeout, func(ctx context.Context, batch []game) (newsRead, problem) {
 		g := batch[0]
 		key := newsCacheKey{g.AppID, options.officialOnly, options.summary}
-		reply := p.news.read(ctx, fmt.Sprintf("%d/%t/%t", key.appID, key.officialOnly, key.summary), newsTTL, options.refresh, func(ctx context.Context) (*[]gameNewsItem, problem) {
+		reply := p.news.Read(ctx, fmt.Sprintf("%d/%t/%t", key.appID, key.officialOnly, key.summary), newsTTL, options.refresh, func(ctx context.Context) (*[]gameNewsItem, problem) {
 			ctx, cancel := context.WithTimeout(ctx, batchTimeout)
 			defer cancel()
 			return p.client.fetchGameNews(ctx, key)
@@ -852,8 +852,8 @@ func (p *steamPublicData) collectGameNews(ctx context.Context, games []game, opt
 		return result, reply.Issue
 	})
 	for i, batch := range replies {
-		reply := batch.value
-		result.warn(t, "game_news/"+appIDText(games[i].AppID), batch.issue, reply.Stale, reply.At)
+		reply := batch.Value
+		result.warn(t, "game_news/"+appIDText(games[i].AppID), batch.Issue, reply.Stale, reply.At)
 		if reply.Data == nil {
 			continue
 		}
@@ -880,7 +880,7 @@ func (p *steamPublicData) newsGameName(ctx context.Context, appID uint32, countr
 	ctx, cancel := context.WithTimeout(ctx, newsNameTimeout)
 	defer cancel()
 	key := country + "/" + t.storeLanguage + "/" + appIDText(appID)
-	r := p.names.read(ctx, key, publicStoreDetailTTL, false, func(ctx context.Context) (*string, problem) {
+	r := p.names.Read(ctx, key, publicStoreDetailTTL, false, func(ctx context.Context) (*string, problem) {
 		ctx, cancel := context.WithTimeout(ctx, newsNameTimeout)
 		defer cancel()
 		items, issue := p.client.browseStoreBatch(ctx, []uint32{appID}, country, t.storeLanguage, storeDataRequest{})

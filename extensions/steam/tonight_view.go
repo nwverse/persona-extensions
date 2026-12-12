@@ -163,7 +163,7 @@ func tonightPicksSection(
 
 func (a *app) tonightPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	meta := uiReqMetaFrom(ctx)
-	epoch := d.cache.disk.generation()
+	epoch := d.cache.disk.Generation()
 	budget := st.TonightBudget
 	if !validTonightBudget(budget) {
 		budget = tonightBudget2h

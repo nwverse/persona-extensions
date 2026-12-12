@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
+	"github.com/nwverse/persona-extensions/extensions/steam/internal/series"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -148,8 +150,8 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 	var reads sync.WaitGroup
 	reads.Go(func() {
 		// Start a new observation when the library snapshot predates this UTC day.
-		now := d.library.now()
-		ttl := min(libraryTTL, now.Sub(utcDay(now))+time.Nanosecond)
+		now := d.library.Now()
+		ttl := min(libraryTTL, now.Sub(series.UTCDay(now))+time.Nanosecond)
 		owned = d.readGames(ctx, account, d.library, ttl, refresh, false)
 	})
 	reads.Go(func() { recent = d.recentGames(ctx, account, refresh) })
@@ -188,7 +190,7 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 			result.Annotations[status]++
 		}
 	}
-	if result.Truncated || owned.Issue != "" || owned.Stale || account.Stale || !validSnapshotTime(current.At) || ctx.Err() != nil {
+	if result.Truncated || owned.Issue != "" || owned.Stale || account.Stale || !series.ValidTime(current.At) || ctx.Err() != nil {
 		return result
 	}
 	history, historyErr := d.stores.playtime.observeRecap(id, current)
@@ -210,7 +212,7 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 
 func recapSince(history []recapSnapshot, start time.Time, current recapSnapshot, games []game, t *text, top int) *recapDelta {
 	for _, prior := range history {
-		if len(prior.Minutes) > 0 && validSnapshotTime(prior.At) && !prior.At.Before(start) && current.At.Sub(prior.At) >= 24*time.Hour {
+		if len(prior.Minutes) > 0 && series.ValidTime(prior.At) && !prior.At.Before(start) && current.At.Sub(prior.At) >= 24*time.Hour {
 			delta := compareRecap(prior, current, games, t, top)
 			if delta.ComparedGames > 0 {
 				return &delta
@@ -341,16 +343,16 @@ func (a *app) memoryEntries(ctx context.Context, method string, raw json.RawMess
 	}
 	id := d.config.SteamID
 	if d.config.steamIDIsVanity {
-		resolved := d.vanity.peek(id, vanityTTL)
+		resolved := d.vanity.Peek(id, vanityTTL)
 		if resolved == nil || !validSteamID(*resolved) {
 			return result, nil
 		}
 		id = *resolved
 	}
 	var owned, recent *gameList
-	profile := d.profile.peek(id, maxStaleAge)
+	profile := d.profile.Peek(id, maxStaleAge)
 	if profile != nil && profile.Public && profile.SteamID == id {
-		owned, recent = d.library.peek(id, maxStaleAge), d.recent.peek(id, maxStaleAge)
+		owned, recent = d.library.Peek(id, maxStaleAge), d.recent.Peek(id, maxStaleAge)
 	}
 	marks, _ := a.backlog.List(id)
 	entries := d.gamingProfile(id, textFor(a.locale), owned, recent, marks, limit)
@@ -417,30 +419,30 @@ func (p observedAchievement) nearComplete(now time.Time) bool {
 // Only compact signals from foreground tool calls are retained. These stores
 // live in memory for the lifetime of this extension process.
 type memoryObservations struct {
-	genres       snapshotFile[observedGenres]
-	achievements snapshotFile[observedAchievement]
+	genres       local.File[observedGenres]
+	achievements local.File[observedAchievement]
 }
 
 func (d *steamData) rememberAchievement(id string, p *achievementProgress, epoch uint64) {
 	if !d.config.exportsMemoryDimension(memoryMilestones) || p == nil || p.Total <= 0 || p.Total > maxGames || p.Unlocked < 0 || p.Unlocked > p.Total {
 		return
 	}
-	_ = d.memory.achievements.update(func(entries map[string]observedAchievement) (bool, error) {
-		if d.cache.disk.generation() != epoch {
+	_ = d.memory.achievements.Update(func(entries map[string]observedAchievement) (bool, error) {
+		if d.cache.disk.Generation() != epoch {
 			return false, nil
 		}
-		entries[id+"/"+appIDText(p.AppID)] = observedAchievement{d.library.now(), p.Unlocked, p.Total}
+		entries[id+"/"+appIDText(p.AppID)] = observedAchievement{d.library.Now(), p.Unlocked, p.Total}
 		trimOldest(entries, memoryEvidenceLimit, func(p observedAchievement) time.Time { return p.at })
 		return true, nil
 	})
 }
 
 func (d *steamData) rememberGenres(games []discoveryGame, epoch uint64) {
-	_ = d.memory.genres.update(func(entries map[string]observedGenres) (bool, error) {
-		if d.cache.disk.generation() != epoch {
+	_ = d.memory.genres.Update(func(entries map[string]observedGenres) (bool, error) {
+		if d.cache.disk.Generation() != epoch {
 			return false, nil
 		}
-		now := d.library.now()
+		now := d.library.Now()
 		for _, game := range games {
 			if game.Details == nil || len(game.Details.Genres) == 0 || slices.ContainsFunc(game.Warnings, func(w toolWarning) bool {
 				return w.Stale && (w.Dataset == "genres" || w.Dataset == "details")
@@ -508,7 +510,7 @@ func (d *steamData) gamingProfile(id string, t *text, owned, recent *gameList, m
 		}
 	}
 	if d.config.exportsMemoryDimension(memoryActiveGames) {
-		entries = append(entries, activeMemoryEntries(t, games, d.library.now(), limit)...)
+		entries = append(entries, activeMemoryEntries(t, games, d.library.Now(), limit)...)
 	}
 	if d.config.exportsMemoryDimension(memoryMilestones) {
 		entries = append(entries, d.milestoneEntries(id, t, games, limit)...)
@@ -561,7 +563,7 @@ func ratingMemoryEntry(t *text, games []backlogGame, key, format string, rank in
 
 func (d *steamData) playstyleEntries(t *text, games []backlogGame) []wire.MemoryEntry {
 	var genres map[string]observedGenres
-	_ = d.memory.genres.view(func(entries map[string]observedGenres) { genres = maps.Clone(entries) })
+	_ = d.memory.genres.View(func(entries map[string]observedGenres) { genres = maps.Clone(entries) })
 	slices.SortFunc(games, func(a, b backlogGame) int {
 		if byTime := cmp.Compare(b.PlaytimeForever, a.PlaytimeForever); byTime != 0 {
 			return byTime
@@ -570,7 +572,7 @@ func (d *steamData) playstyleEntries(t *text, games []backlogGame) []wire.Memory
 	})
 	var favorites []string
 	weights := make(map[string]uint64)
-	now := d.library.now()
+	now := d.library.Now()
 	for _, g := range games {
 		if g.PlaytimeForever == 0 {
 			break
@@ -670,9 +672,9 @@ func activeMemoryEntries(t *text, games []backlogGame, now time.Time, limit int)
 }
 
 func (d *steamData) milestoneEntries(id string, t *text, games []backlogGame, limit int) []wire.MemoryEntry {
-	now := d.library.now()
+	now := d.library.Now()
 	var progresses map[string]observedAchievement
-	_ = d.memory.achievements.view(func(entries map[string]observedAchievement) { progresses = maps.Clone(entries) })
+	_ = d.memory.achievements.View(func(entries map[string]observedAchievement) { progresses = maps.Clone(entries) })
 	scores := make(map[uint32]observedAchievement)
 	for key, p := range progresses {
 		if raw, ok := strings.CutPrefix(key, id+"/"); ok && p.nearComplete(now) {

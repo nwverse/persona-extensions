@@ -43,7 +43,7 @@ func hashedCoverTarget(target string, appID uint32) bool {
 }
 
 func (p *imageProxy) syncLocked() {
-	if epoch := p.disk.generation(); epoch != p.epoch {
+	if epoch := p.disk.Generation(); epoch != p.epoch {
 		p.epoch, p.artLoaded = epoch, false
 		clear(p.artwork)
 		clear(p.artworkInFlight)
@@ -57,7 +57,7 @@ func (p *imageProxy) syncLocked() {
 	}
 	p.artLoaded = true
 	var records []artworkRecord
-	if raw := p.disk.read(artworkFile, p.epoch); raw != nil && json.Unmarshal(raw, &records) == nil && len(records) <= artworkRegistryCap {
+	if raw := p.disk.Read(artworkFile, p.epoch); raw != nil && json.Unmarshal(raw, &records) == nil && len(records) <= artworkRegistryCap {
 		for _, record := range records {
 			if art := checkedArtwork(record.AppID, record.Art); record.AppID != 0 && art != (appArtwork{}) {
 				p.putArtworkLocked(record.AppID, cachedArtwork{art: art})
@@ -78,13 +78,13 @@ func (p *imageProxy) flushArtwork(context.Context) {
 	}
 	p.mu.Unlock()
 	if raw, err := json.Marshal(records); err == nil && len(records) > 0 {
-		p.disk.write(artworkFile, epoch, raw)
+		p.disk.Write(artworkFile, epoch, raw)
 	}
 }
 
 func (p *imageProxy) recordArtwork(items map[uint32]appArtwork) {
 	if p != nil {
-		p.recordArtworkAt(items, p.disk.generation())
+		p.recordArtworkAt(items, p.disk.Generation())
 	}
 }
 
@@ -125,7 +125,7 @@ func (p *imageProxy) acceptArtworkLocked(id uint32, art appArtwork) {
 		return
 	}
 	p.putArtworkLocked(id, cachedArtwork{art: art})
-	p.artSave.schedule(p.work, p.flushArtwork)
+	p.artSave.Schedule(p.work.jobs(), p.flushArtwork)
 	if art.HeaderPath != prior.HeaderPath && art.HeaderPath != standardHeaderPath(id) ||
 		art.CapsulePath != prior.CapsulePath && art.CapsulePath != standardCapsulePath(id) {
 		p.work.invalidate(invalidatePage)
@@ -161,7 +161,7 @@ func (p *imageProxy) prewarmArtwork(ids []uint32, epoch uint64) {
 		}
 	}
 	if len(p.artPending) > 0 {
-		p.artPrewarm.schedule(p.work, p.runArtworkBatch)
+		p.artPrewarm.Schedule(p.work.jobs(), p.runArtworkBatch)
 	}
 }
 
