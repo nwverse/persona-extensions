@@ -26,15 +26,36 @@ func hardevalStanding(args []string) error {
 	includePeopleFlag := fs.Bool("include-people-portraits", false, "include Focus people dual-channel exports in memory.entries pool (defaults to true when -ledger or -portrait is set)")
 	asOfFlag := fs.String("as-of", "", "explicit as-of evaluation day (YYYY-MM-DD; default: latest active day in state)")
 	room := fs.Int("room", 4096, "the standing room in bytes (resident_bytes)")
+	promoteModeFlag := addPromoteModeFlag(fs)
+	withRefresh := fs.Bool("with-refresh", false, "run the light overview refresh on an in-memory copy without writing state or sidecars")
+	traceOut := fs.String("trace-out", "", "write every candidate's text-free exit disposition as JSONL to this path")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *statePath == "" {
 		return errors.New("-state is required")
 	}
+	promoteMode, err := resolvePromoteMode(*promoteModeFlag)
+	if err != nil {
+		return err
+	}
+	promoteFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "promote-mode" {
+			promoteFlagSet = true
+		}
+	})
+	// The legacy report stays byte-identical when none of the new diagnostic
+	// options is present. Any explicit diagnostic option enables the full carrier
+	// disposition table in addition to the legacy sections.
+	diagnosticDetails := *traceOut != "" || *withRefresh || promoteFlagSet
 	st, err := readState(*statePath)
 	if err != nil {
 		return err
+	}
+	asOfDay := heDay(*asOfFlag)
+	if asOfDay == "" {
+		asOfDay = asOfDayForCutoff(st, "")
 	}
 	var ov *overview.State
 	if *ovPath != "" {
@@ -46,6 +67,9 @@ func hardevalStanding(args []string) error {
 		if err := json.Unmarshal(b, ov); err != nil {
 			return err
 		}
+	}
+	if *withRefresh {
+		ov = refreshOverviewInMemory(st, ov, asOfDay)
 	}
 	ls, err := loadLedgerFile(*ledgerPath)
 	if err != nil {
@@ -60,14 +84,12 @@ func hardevalStanding(args []string) error {
 		Portrait:               pt,
 		IncludePeoplePortraits: parseIncludePeopleFlag(fs, *includePeopleFlag, *ledgerPath, *portraitPath),
 		SourceState:            st,
-	}
-	asOfDay := heDay(*asOfFlag)
-	if asOfDay == "" {
-		asOfDay = asOfDayForCutoff(st, "")
+		PromoteMode:            promoteMode,
 	}
 	var extras []memsrc.Extra
+	var bundle heV05DayBundle
 	if v05.enabled() {
-		bundle := buildHeV05DayBundle(st, ov, heFilter{}, "", asOfDay, v05)
+		bundle = buildHeV05DayBundle(st, ov, heFilter{}, "", asOfDay, v05)
 		extras = bundle.extras
 	} else if ov != nil {
 		extras = overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
@@ -194,5 +216,69 @@ func hardevalStanding(args []string) error {
 		}
 		fmt.Printf("  score %3d  %-10s %-40s %s | %s\n", x.Score, x.Kind, x.Entry.ID, why, clipRunes(strings.ReplaceAll(x.Entry.Text, "\n", " "), 50))
 	}
+	if diagnosticDetails {
+		traceExtras := extras
+		traceLedger := bundle.dayLedger
+		traceState := bundle.daySt
+		traceAsOf := bundle.asOfDay
+		if traceLedger == nil && ls != nil {
+			traceLedger = ls
+			traceState = st
+			traceAsOf = asOfDay
+		}
+		if traceLedger != nil {
+			if traceAsOf == "" {
+				traceAsOf = asOfDay
+			}
+			allItems := traceLedger.ExportAllWithPolicy(traceState, traceAsOf, v05.policy())
+			traceExtras = extrasWithAllLedgerItems(extras, allItems)
+		}
+		traceRoom := memsrc.ClampResidentBytesForProfile(*room, memsrc.StandingProfileLegacy)
+		cands, traces := memsrc.CompileResidentWithOptions(st, traceExtras, traceRoom, memsrc.CompileOptions{AsOfDay: asOfDay})
+		lines := makeExitTraceIDLines(traces, cands)
+		if *traceOut != "" {
+			if err := writeExitTraceIDLines(*traceOut, lines); err != nil {
+				return err
+			}
+		}
+		fmt.Printf("\nexit traces (id-only, non-standing):\n")
+		for _, tr := range traces {
+			if tr.Disposition == entry.ExitDispStanding {
+				continue
+			}
+			fmt.Printf("  %-24s %-18s %-24s reason=%-30s covered_by=%-24s slot=%s\n",
+				tr.ID, tr.Kind, tr.Disposition, tr.ExcludeReason, tr.CoveredBy, tr.Slot)
+		}
+	}
 	return nil
+}
+
+// extrasWithAllLedgerItems replaces the resident-only ledger projection on the
+// v0.5 carrier with the full non-retired projection so traces can explain proposed,
+// demoted, and otherwise non-standing rules. Other carrier views stay untouched.
+func extrasWithAllLedgerItems(extras []memsrc.Extra, items []entry.ResidentLedgerItem) []memsrc.Extra {
+	out := append([]memsrc.Extra(nil), extras...)
+	carrier := -1
+	for i := range out {
+		if out[i].LedgerItems != nil {
+			carrier = i
+			break
+		}
+	}
+	if carrier < 0 {
+		for i := range out {
+			if out[i].Portrait != nil || len(out[i].PersonPortraits) > 0 {
+				carrier = i
+				break
+			}
+		}
+	}
+	if carrier >= 0 {
+		out[carrier].LedgerItems = items
+		return out
+	}
+	if len(items) > 0 {
+		out = append(out, memsrc.Extra{LedgerItems: items})
+	}
+	return out
 }
