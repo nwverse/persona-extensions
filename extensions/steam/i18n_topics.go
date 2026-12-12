@@ -24,7 +24,6 @@ type topicsText struct {
 	gameNameLabel           string
 	gameNamePlaceholder     string
 	buildCustomBtn          string
-	composeFooter           string
 	invalidAppID            string
 	contextSaveFailed       string
 
@@ -100,6 +99,7 @@ type topicsText struct {
 	drillsListTitle    string
 	drillActiveBadge   string
 	drillAttemptFailed string
+	itemChanged        string
 
 	sourcesTitle       string
 	noSources          string
@@ -143,7 +143,6 @@ func englishTopics() topicsText {
 		gameNameLabel:           "Game name (optional)",
 		gameNamePlaceholder:     "e.g. Slay the Spire 2",
 		buildCustomBtn:          "Build Guide with AI",
-		composeFooter:           "",
 		invalidAppID:            "Enter a valid Steam Store /app/<id> link or game ID.",
 		contextSaveFailed:       "Could not prepare the game guide request.",
 
@@ -161,7 +160,7 @@ func englishTopics() topicsText {
 		refreshWithAI:            "Refresh Guide with AI",
 		playtimeBadgeFmt:         "Played %s",
 		landingSubtitle:          "No saved guide yet",
-		landingGuideHint:         "Generate a tailored strategy guide, quick-reference tables, and decision drills in a new conversation, or open the store page below.",
+		landingGuideHint:         "Ask for a strategy guide, quick-reference tables and drills, or open the Store page below.",
 		mahjongLandingSubtitle:   "Riichi Mahjong tile-efficiency drills & hand analyzer",
 		landingActionsTitle:      "Get started",
 		landingStoreDetail:       "Check current price, reviews, screenshots, and regional quotes.",
@@ -225,6 +224,7 @@ func englishTopics() topicsText {
 		drillsListTitle:    "All drills",
 		drillActiveBadge:   "Current",
 		drillAttemptFailed: "Could not record drill attempt.",
+		itemChanged:        "This guide has changed. Please review the refreshed content and try again.",
 
 		sourcesTitle:       "Reference sources",
 		noSources:          "No external reference sources have been recorded for this topic.",
@@ -269,7 +269,6 @@ func chineseTopics() topicsText {
 		gameNameLabel:           "游戏名称（可选）",
 		gameNamePlaceholder:     "例如 杀戮尖塔 2",
 		buildCustomBtn:          "用 AI 生成攻略",
-		composeFooter:           "",
 		invalidAppID:            "请输入有效的 Steam 商店 /app/<id> 链接或游戏编号。",
 		contextSaveFailed:       "暂时无法准备该游戏的攻略请求。",
 
@@ -287,7 +286,7 @@ func chineseTopics() topicsText {
 		refreshWithAI:            "用 AI 修订攻略",
 		playtimeBadgeFmt:         "已玩 %s",
 		landingSubtitle:          "暂未建立攻略",
-		landingGuideHint:         "一键在新对话中生成专属攻略、速查表与决策练习，或先查看商店与游玩记录。",
+		landingGuideHint:         "可以请 AI 整理攻略、速查表与决策练习，也可以先查看商店与游玩记录。",
 		mahjongLandingSubtitle:   "立直麻将牌效练习与何切分析工作台",
 		landingActionsTitle:      "开始使用",
 		landingStoreDetail:       "查看价格、评价、截图与跨区报价。",
@@ -351,6 +350,7 @@ func chineseTopics() topicsText {
 		drillsListTitle:    "全部练习题",
 		drillActiveBadge:   "当前",
 		drillAttemptFailed: "暂时无法记录练习作答。",
+		itemChanged:        "攻略内容已变化，请查看刷新后的内容再试。",
 
 		sourcesTitle:       "参考来源",
 		noSources:          "该专题尚未记录外部参考来源。",

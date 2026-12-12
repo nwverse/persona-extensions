@@ -97,32 +97,14 @@ func (summary GameSummary) evaluateOffer(price *storePrice, target *WishlistTarg
 	return offer
 }
 
-type skillState uint8
-
-const (
-	skillUnknown skillState = iota
-	skillOff
-	skillPublished
-	skillUnavailable
-)
-
-type aiCapability struct {
-	ToolsEnabled bool
-	Skill        skillState
-}
-
-func (capability aiCapability) ready() bool {
-	return capability.ToolsEnabled && capability.Skill == skillPublished
-}
-
 type TopicCapability struct {
 	Saved      bool
-	Guide      aiCapability
+	Guide      AIAvailability
 	CanBuild   bool
 	CanRefresh bool
 }
 
-func (summary GameSummary) topicCapability(guide aiCapability) TopicCapability {
+func (summary GameSummary) topicCapability(guide AIAvailability) TopicCapability {
 	saved := summary.Topic != nil
-	return TopicCapability{Saved: saved, Guide: guide, CanBuild: !saved && guide.ready(), CanRefresh: saved && guide.ready()}
+	return TopicCapability{Saved: saved, Guide: guide, CanBuild: !saved && guide == aiCollaborative, CanRefresh: saved && guide == aiCollaborative}
 }

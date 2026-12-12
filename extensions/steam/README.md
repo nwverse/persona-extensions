@@ -80,7 +80,7 @@ The **Steam game discovery** skill is an optional contribution. Enable it under 
 
 The optional AI action in **Tonight's Pick** asks AI to choose only from games you own. This uses library tools, not Store research. **Today** and **Discover** instead ask AI to find new games and exclude owned titles. If Steam cannot confirm ownership, check the shortlist against your library.
 
-Store discovery and guide creation use separate opt-in skills. If a required contribution is off or the extension cannot publish its skill, the entry opens Steam settings instead. An enabled entry opens an editable draft in a new Persona conversation without sending it. The extension can confirm local setup, but the Hub decides which tools and skills reach that conversation.
+Store discovery and guide creation use separate opt-in skills. If a required contribution is off or the extension cannot publish its skill, the entry opens Steam settings instead. Local setup enables an editable draft in a new Persona conversation, not automatic sending or confirmed tool access. The current SDK reports active contributions but not the target conversation’s permissions. Only a successful check for that session can confirm collaboration. A missing tool in chat does not mean the skill is off.
 
 ## Friends Radar
 

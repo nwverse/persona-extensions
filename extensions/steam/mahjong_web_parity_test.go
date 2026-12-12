@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"math/rand"
 	"net/http"
@@ -319,6 +320,7 @@ func TestMahjongWebBundleIntegrityAndSafety(t *testing.T) {
 		tiles["assets/tiles/"+name+".webp"] = true
 	}
 	totalBytes := 0
+	bundle := sha256.New()
 	for i, entry := range files {
 		if entry.Path != actualPaths[i] {
 			t.Fatalf("file order/path mismatch at %d: manifest=%q actual=%q", i, entry.Path, actualPaths[i])
@@ -328,6 +330,7 @@ func TestMahjongWebBundleIntegrityAndSafety(t *testing.T) {
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256(data)
+		fmt.Fprintf(bundle, "%s\x00%x\n", entry.Path, sum)
 		if hex.EncodeToString(sum[:]) != entry.Sha256 || int64(len(data)) != entry.Bytes {
 			t.Fatalf("digest/bytes mismatch for %s", entry.Path)
 		}
@@ -344,6 +347,9 @@ func TestMahjongWebBundleIntegrityAndSafety(t *testing.T) {
 				t.Errorf("forbidden pattern %q found in %s", re.String(), entry.Path)
 			}
 		}
+	}
+	if got := hex.EncodeToString(bundle.Sum(nil)); got != "cd4f44a58c3db1d76d8eca69edae52e49484c6f4445eada577a54edac98f43cc" {
+		t.Errorf("protected mahjong-table file set or contents changed: %s", got)
 	}
 
 	if len(tiles) != 0 {
