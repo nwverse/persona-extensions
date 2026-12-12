@@ -201,6 +201,10 @@ Token settings use the documented default when a numeric limit is missing or out
 
 ## Refresh and storage
 
+Open **My guides** or **Insights & recap** from **Today** or **Library**. Selecting a wishlist row opens its price and target details; its Store action goes straight to the Store page. **Back** returns one page at a time, keeping the previous search, filters, page and selected friend.
+
+**Refresh** on a game, wishlist item, Store page or guide keeps that detail open. Saved guides reload from local storage, so you can see edits made in a conversation even if Steam is unavailable. Game details can still show your playtime, achievements and notes without the news feed.
+
 Steam saves network snapshots in `steam-cache-v1` under the extension data directory. A normal view displays a matching snapshot up to seven days old immediately. Past its freshness window, one background request refreshes the snapshot. Views label stale data, and tool warnings include the snapshot's `as_of` time. The Steam page and Overview card redraw when a refresh changes data, clears a stale label shown in a view, or recovers from an error. A confirmed denial removes the affected cached data. Automatic retries wait 30 seconds after a failure. **Refresh** requests updated data in the foreground.
 
 | Dataset | Freshness |

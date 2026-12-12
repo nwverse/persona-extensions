@@ -677,13 +677,13 @@ func (d *steamData) offerTargetSection(
 	return section
 }
 
-func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st pageState) *wire.View {
+func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	reqMeta := uiReqMetaFrom(ctx)
 	view := &wire.View{Title: t.wishTarget.detailTitle, State: ext.EncodeState(st)}
-	overview := wire.Section{Title: t.wishTarget.marketOverview, Icon: wire.NavIconStar, Items: []wire.Component{button(t.back, "back")}}
+	overview := wire.Section{Title: t.wishTarget.marketOverview, Icon: wire.NavIconStar, Link: detailRefreshLink(t, nil), Items: []wire.Component{button(t.back, "back")}}
 
-	p := d.account(ctx, profileTTL, false)
-	wishes, country := d.wishlistWithCountry(ctx, p, t.storeLanguage, false)
+	p := d.account(ctx, profileTTL, refresh)
+	wishes, country := d.wishlistWithCountry(ctx, p, t.storeLanguage, refresh)
 	if !validCountryCode(country) {
 		country = defaultCountry
 	}
@@ -911,7 +911,7 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 	}
 
 	mainSections := []wire.Section{historySection, targetSection}
-	return buildGameDetailView(reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
+	return buildGameDetailView(t, reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
 }
 
 func originalPriceUnits(meta storeBrowseItem, final uint32) (uint32, bool) {

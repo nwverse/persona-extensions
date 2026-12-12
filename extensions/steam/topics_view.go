@@ -612,6 +612,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 				Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
 				Items: []wire.Component{
 					emptyWithIcon(t.topics.storeUnavailable, wire.NavIconWarning),
+					button(t.refresh, "refresh"),
 				},
 			}},
 		}
@@ -803,7 +804,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 		ExtraItems:   headerExtras,
 	}
 
-	view := buildGameDetailView(meta, identity, mainSections, sideSpec, ext.EncodeState(st), model)
+	view := buildGameDetailView(t, meta, identity, mainSections, sideSpec, ext.EncodeState(st), model)
 	if !useLocalTabs && (subView == topicViewTables || st.TopicQuery != "") {
 		view.Search = &wire.Search{
 			Placeholder: t.topics.wikiSearchPlaceholder,
@@ -956,7 +957,7 @@ func (a *app) unbuiltTopicDetailPage(
 		Links:    sideLinks,
 	}
 
-	return buildGameDetailView(meta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
+	return buildGameDetailView(t, meta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
 }
 
 func topicGuideSections(t *text, topic *GameTopic, st *pageState) []wire.Section {

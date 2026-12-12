@@ -779,6 +779,9 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			if findComponentByKey(backSD, "store-hero-"+id) == nil || findComponentByKey(backSD, "open-topic-"+id) == nil {
 				t.Fatal("Back from unbuilt landing did not return to publicStoreGameDetailView")
 			}
+			if restored := popTo(t, h, nav, backSD, gd); restored.State != gd.State || findComponentByKey(restored, "hero-"+id) == nil {
+				t.Fatal("Store lost its parent game after returning from a guide")
+			}
 		})
 	}
 
@@ -902,15 +905,15 @@ func findSectionByKey(v wire.View, key string) *wire.Section {
 	return nil
 }
 
-func actV15View(t *testing.T, a *app, p wire.UIParams, prev wire.View, action string, values map[string]string) wire.View {
+func detailActionView(t *testing.T, a *app, p wire.UIParams, prev wire.View, action string, values map[string]string) wire.View {
 	t.Helper()
 	p.Action, p.State, p.Values = action, prev.State, values
 	res, err := a.action(context.Background(), &ext.UIRequest{UIParams: p})
 	if err != nil {
-		t.Fatalf("v15 ui.action(%s): %v", action, err)
+		t.Fatalf("ui.action(%s): %v", action, err)
 	}
 	if res != nil && res.Push != nil {
-		if res.Push.UI != "" || res.View != nil || res.Pop {
+		if action == "refresh" || res.Push.UI != "" || res.View != nil || res.Pop {
 			t.Fatalf("unexpected detail push: %+v", res)
 		}
 		p.Action, p.State, p.Values = "", res.Push.State, nil
@@ -918,15 +921,15 @@ func actV15View(t *testing.T, a *app, p wire.UIParams, prev wire.View, action st
 		requireStoreOK(t, err)
 	}
 	if res == nil || res.View == nil {
-		t.Fatalf("v15 ui.action(%s) returned nil view: %+v", action, res)
+		t.Fatalf("ui.action(%s) returned nil view: %+v", action, res)
 	}
 	raw, err := json.Marshal(res.View)
 	if err != nil {
-		t.Fatalf("marshal v15 view: %v", err)
+		t.Fatalf("marshal detail view: %v", err)
 	}
 	var roundTripped wire.View
 	if err := json.Unmarshal(raw, &roundTripped); err != nil {
-		t.Fatalf("unmarshal v15 view: %v", err)
+		t.Fatalf("unmarshal detail view: %v", err)
 	}
 	if err := wire.CheckView(&roundTripped); err != nil {
 		t.Fatalf("wire.CheckView(%s): %v", action, err)
@@ -1051,7 +1054,7 @@ func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T
 	for _, locale := range []string{"zh-Hans-CN", "en-US"} {
 		t.Run("built_sts2_v15_local_tabs/"+locale, func(t *testing.T) {
 			nav15 := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 15, Platform: wire.PlatformWeb, Locale: locale}
-			v15 := actV15View(t, a, nav15, overview, openTopicPrefix+appIDText(sts2AppID), nil)
+			v15 := detailActionView(t, a, nav15, overview, openTopicPrefix+appIDText(sts2AppID), nil)
 			checkPublicStoreView(t, v15)
 			assertNoDevJargonInView(t, "built-sts2-v15-"+locale, v15)
 
@@ -1120,7 +1123,7 @@ func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T
 			}
 
 			// Submitting a keyword search on v15 filters rows and keeps model on "tables".
-			searched := actV15View(t, a, nav15, v15, topicSearchAction, map[string]string{"q": "Snecko Eye"})
+			searched := detailActionView(t, a, nav15, v15, topicSearchAction, map[string]string{"q": "Snecko Eye"})
 			checkPublicStoreView(t, searched)
 			if searched.Model == nil || string(searched.Model.AdditionalProperties[topicViewModelKey]) != `"tables"` {
 				t.Fatalf("v15 search should keep View.Model[%q]=\"tables\", got %+v", topicViewModelKey, searched.Model)
@@ -1134,7 +1137,7 @@ func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T
 			}
 
 			// Clearing the v15 search restores all 3 relic rows while staying on "tables".
-			cleared := actV15View(t, a, nav15, searched, topicClearSearchAction, nil)
+			cleared := detailActionView(t, a, nav15, searched, topicClearSearchAction, nil)
 			checkPublicStoreView(t, cleared)
 			if cleared.Model == nil || string(cleared.Model.AdditionalProperties[topicViewModelKey]) != `"tables"` {
 				t.Fatalf("v15 clear search should stay on tables tab, got %+v", cleared.Model)

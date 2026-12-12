@@ -49,6 +49,7 @@ const (
 	gameNewsAction          = "game-news"
 	newsPageLimit           = 5
 	detailNewsLimit         = 3
+	detailSupplementBudget  = 1500 * time.Millisecond
 	detailLockedAchLimit    = 5
 	detailUnlockedLimit     = 3
 	dealsSpotlightLimit     = 4
@@ -450,7 +451,12 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WishFilter, st.WishPage = wf, 0
 	case "refresh":
 		refresh = true
-		st.clearSubViews()
+		if tab := r.Values[storeTabModelKey]; st.From == storeSection && validStoreTab(tab) {
+			st.StoreTab = tab
+		}
+		if tab := r.Values[topicViewModelKey]; st.TopicAppID != 0 && validTopicView(tab) {
+			st.TopicView = tab
+		}
 	case "search":
 		q := a.viewQuery(r.Values["q"])
 		if a.steamData.setup == problemSetup {
@@ -904,9 +910,9 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	case st.FriendCoopID != "":
 		return a.friendCoopPage(ctx, d, t, st, refresh)
 	case st.AppID != 0 && st.From == wishSection:
-		return a.wishlistDetail(ctx, d, t, st)
+		return a.wishlistDetail(ctx, d, t, st, refresh)
 	case st.AppID != 0:
-		return a.gameDetail(ctx, d, t, st)
+		return a.gameDetail(ctx, d, t, st, refresh)
 	}
 
 	if st.Tab == tabInsights {
@@ -948,7 +954,7 @@ func (a *app) workspacePage(ctx context.Context, d *steamData, t *text, st pageS
 		}
 		return a.libraryTab(ctx, d, t, st, refresh)
 	case tabStore:
-		return a.storeTabView(ctx, d, t, st, refresh, !d.hasKey())
+		return a.storeTabView(ctx, d, t, st, refresh)
 	case tabWishlist:
 		return a.wishlistTab(ctx, d, t, st, refresh, !d.hasKey())
 	default:
@@ -1770,15 +1776,15 @@ func achievementRowTitle(t *text, item rankedAchievement) string {
 	return t.achDetail.hiddenTitle
 }
 
-func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageState) *wire.View {
+func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	reqMeta := uiReqMetaFrom(ctx)
 	view := &wire.View{Title: t.details, State: ext.EncodeState(st)}
-	p := d.account(ctx, profileTTL, false)
+	p := d.account(ctx, profileTTL, refresh)
 	var games reading[gameList]
 	if st.From == recentSection {
-		games = d.recentGames(ctx, p, false)
+		games = d.recentGames(ctx, p, refresh)
 	} else {
-		games = d.ownedGames(ctx, p, false)
+		games = d.ownedGames(ctx, p, refresh)
 	}
 	if games.Data == nil {
 		if games.Issue == problemGameDetails {
@@ -1793,22 +1799,20 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 			}}
 			return view
 		}
-		section := wire.Section{Items: []wire.Component{button(t.back, "back"), empty(t.message(games.Issue, games.Stale))}}
+		section := wire.Section{Link: detailRefreshLink(t, nil), Items: []wire.Component{button(t.back, "back"), empty(t.message(games.Issue, games.Stale))}}
 		view.Sections = []wire.Section{section}
 		return view
 	}
 	i := slices.IndexFunc(games.Data.Games, func(g game) bool { return g.AppID == st.AppID })
 	if i < 0 {
-		section := wire.Section{Items: []wire.Component{button(t.back, "back"), empty(t.missingGame)}}
+		section := wire.Section{Link: detailRefreshLink(t, nil), Items: []wire.Component{button(t.back, "back"), empty(t.missingGame)}}
 		view.Sections = []wire.Section{section}
 		return view
 	}
 	item := games.Data.Games[i]
 	if st.From == recentSection && item.RtimeLastPlayed == 0 {
-		if owned := d.ownedGames(ctx, p, false); owned.Data != nil {
-			if j := slices.IndexFunc(owned.Data.Games, func(g game) bool { return g.AppID == st.AppID }); j >= 0 && owned.Data.Games[j].RtimeLastPlayed > 0 {
-				item.RtimeLastPlayed = owned.Data.Games[j].RtimeLastPlayed
-			}
+		if owned, _, ok := d.cachedOwnedGame(item.AppID); ok {
+			item.RtimeLastPlayed = owned.RtimeLastPlayed
 		}
 	}
 
@@ -1817,30 +1821,31 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	newsRes := newGameNewsResult(d.config.TokenConfig.AllowsPatchNotesSummary())
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		highlights = a.readAchievementHighlights(ctx, item.AppID, t.storeLanguage, detailLockedAchLimit, detailUnlockedLimit)
+		highlights = a.readAchievementHighlights(ctx, p, item.AppID, t.storeLanguage, refresh)
 	})
 	reads.Go(func() {
 		if a.publicData == nil {
 			return
 		}
-		a.publicData.collectGameNews(ctx, []game{item}, gameNewsOptions{
+		newsCtx, cancel := context.WithTimeout(ctx, detailSupplementBudget)
+		defer cancel()
+		a.publicData.collectGameNews(newsCtx, []game{item}, gameNewsOptions{
+			refresh:      refresh,
 			limit:        detailNewsLimit,
 			gamesLimit:   1,
 			officialOnly: true,
 			summary:      newsRes.SummaryEnabled,
 		}, d, steamID, t, &newsRes)
 	})
-	reads.Wait()
-
 	var savedTopic *GameTopic
 	if d.stores.topics != nil {
 		savedTopic, _ = d.stores.topics.Get(item.AppID, "")
 	}
+	entry, marked, backlogErr := a.backlog.Get(steamID, item.AppID)
+	reads.Wait()
 	summary := summarizeGame(item.AppID, item.Name, games.Data, nil, highlights.progress.Data, savedTopic)
 	id := appIDText(item.AppID)
 	title := t.gameName(item.AppID, summary.Name)
-
-	entry, marked, backlogErr := a.backlog.Get(steamID, item.AppID)
 
 	badges := []wire.Badge{{Text: t.storeUI.inLibraryBadge, Color: "blue"}}
 	if backlogErr == nil && marked {
@@ -2105,7 +2110,7 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 		newsSection,
 		backlogDetailSection(t, entry, marked, backlogErr, st.EditBacklog),
 	}
-	return buildGameDetailView(reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
+	return buildGameDetailView(t, reqMeta, identity, mainSections, sideSpec, ext.EncodeState(st), nil)
 }
 
 func backlogSection(t *text, owned *gameList, recent reading[gameList], entries map[uint32]BacklogEntry, issue problem) wire.Section {
