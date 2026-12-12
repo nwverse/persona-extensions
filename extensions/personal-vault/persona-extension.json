@@ -20,7 +20,6 @@
     }
   },
   "activation_events": ["on_call"],
-  "upgrade": {"backup": "required"},
   "secrets": [{
     "name": "vault_key",
     "title": "本地加密密钥",
