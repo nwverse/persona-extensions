@@ -249,6 +249,28 @@ func TestWishlistInboxUsesLowSeenByStaticWishlist(t *testing.T) {
 	contains(t, got[0].Preview, "New locally observed low")
 }
 
+func TestWishlistInboxTiedLowIsContextNotATrigger(t *testing.T) {
+	server := newFakeSteam(t, time.Second)
+	now := fixtureObservationAt
+	client := newInboxTestApp(server, t.TempDir(), func() time.Time { return now }, config{TokenConfig: TokenConfig{InboxEventsEnabled: true}})
+	for _, amount := range []uint32{900, 700, 900} {
+		requireStoreOK(t, client.stores.prices.Observe(fixtureID, "US", now, map[uint32]PriceQuote{firstApp: {Currency: "USD", Final: amount}}))
+		now = now.Add(time.Hour)
+	}
+	seedInboxWishlist(t, server, inboxFixtureGame{firstApp, 700, 20, ""})
+	if got, changed := scanTestInbox(t, client, &english); changed || len(got) != 0 {
+		t.Fatalf("return to a previous low triggered an alert: %+v", got)
+	}
+	now = now.Add(time.Hour)
+	seedInboxWishlist(t, server, inboxFixtureGame{firstApp, 700, 50, ""})
+	got, changed := scanTestInbox(t, client, &english)
+	if !changed || len(got) != 1 {
+		t.Fatalf("missing discount notification: %+v", got)
+	}
+	contains(t, got[0].Preview, "At least 50% off", "Tied recorded low")
+	assertHidden(t, got[0].Preview, english.inboxNewLow)
+}
+
 func TestWishlistInboxReleaseDemoAndGiveaways(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	now := fixtureObservationAt
@@ -364,6 +386,81 @@ func TestWishlistInboxRoundup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWishlistRoundupPreservesSixthTargetWithinDailyLimit(t *testing.T) {
+	for _, limit := range []int{1, 2} {
+		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
+			server := newFakeSteam(t, time.Second)
+			var games []inboxFixtureGame
+			for index := range 6 {
+				games = append(games, inboxFixtureGame{firstApp + uint32(index), 100 + index*80, 90 - index*8, ""})
+			}
+			seedInboxWishlist(t, server, games...)
+			now := fixtureObservationAt
+			dir := t.TempDir()
+			cfg := config{TokenConfig: TokenConfig{InboxEventsEnabled: true, SaleRoundupEnabled: true, InboxMaxEventsPerDay: limit}}
+			client := newInboxTestApp(server, dir, func() time.Time { return now }, cfg)
+			sixth := games[5].appid
+			requireStoreOK(t, client.stores.targets.Set(fixtureID, WishlistTarget{AppID: sixth, Currency: "USD", MaxUnits: 500, UpdatedAt: now}))
+			got, changed := scanTestInbox(t, client, &english)
+			price := slices.IndexFunc(got, func(event wire.ConnectorInboxThing) bool { return event.Kind == wishlistPriceKind })
+			if !changed || len(got) != limit || price < 0 || got[price].URL != storeLink(sixth) {
+				t.Fatalf("expected the sixth target before the roundup, within budget: %+v", got)
+			}
+			contains(t, got[price].Preview, english.inboxTarget, "At least 50% off")
+			if limit == 2 {
+				roundup := got[1-price]
+				if roundup.Kind != wishlistRoundupKind || strings.Contains(roundup.Context, storeLink(sixth)) {
+					t.Fatalf("target must survive outside the top five: %+v", roundup)
+				}
+				contains(t, roundup.Preview, "6 wishlist games", "Top 5")
+			}
+			now = now.Add(wishlistPollInterval)
+			client = newInboxTestApp(server, dir, func() time.Time { return now }, cfg)
+			if again, changed := scanTestInbox(t, client, &english); changed || !reflect.DeepEqual(again, got) {
+				t.Fatalf("restart repeated an alert or exceeded today's budget: %+v", again)
+			}
+			now = fixtureObservationAt.Add(24 * time.Hour)
+			next, changed := scanTestInbox(t, client, &english)
+			if limit == 1 {
+				if !changed || len(next) != 1 || next[0].Kind != wishlistRoundupKind {
+					t.Fatalf("deferred roundup missing after budget reset: %+v", next)
+				}
+			} else if changed || len(next) != 0 {
+				t.Fatalf("budget reset repeated an already delivered price or roundup: %+v", next)
+			}
+		})
+	}
+}
+
+func TestWishlistRoundupDoesNotRepeatTargetOrBlockLaterDrop(t *testing.T) {
+	server := newFakeSteam(t, time.Second)
+	now := fixtureObservationAt
+	client := newInboxTestApp(server, t.TempDir(), func() time.Time { return now }, config{
+		TokenConfig:          TokenConfig{InboxEventsEnabled: true, SaleRoundupEnabled: true},
+		WishlistTargetPrices: appIDText(firstApp) + ":USD:400",
+	})
+	games := []inboxFixtureGame{{firstApp, 400, 40, ""}, {secondApp, 800, 20, ""}, {thirdApp, 900, 10, ""}}
+	seedInboxWishlist(t, server, games...)
+	got, changed := scanTestInbox(t, client, &english)
+	if !changed || len(got) != 2 {
+		t.Fatalf("expected a below-threshold target and a roundup: %+v", got)
+	}
+	for _, event := range got {
+		if event.Kind == wishlistRoundupKind {
+			contains(t, event.Context, storeLink(secondApp), storeLink(thirdApp))
+			assertHidden(t, event.Context, storeLink(firstApp))
+		}
+	}
+	now = now.Add(wishlistPollInterval)
+	games[0].final = 350
+	seedInboxWishlist(t, server, games...)
+	got, changed = scanTestInbox(t, client, &english)
+	if !changed || len(got) != 3 || got[0].Kind != wishlistPriceKind || got[0].URL != storeLink(firstApp) {
+		t.Fatalf("an ongoing roundup blocked the lower target price: %+v", got)
+	}
+	contains(t, got[0].Preview, "350", english.inboxTarget, english.inboxNewLow)
 }
 
 func TestWishlistInboxSaleWindowsSurviveRestart(t *testing.T) {
@@ -564,15 +661,17 @@ func TestWishlistDealsToolWithoutInbox(t *testing.T) {
 		firstApp: {Currency: "USD", Final: 400},
 	}))
 	h := startInboxTestHost(t, f, &app{}, func() time.Time { return at }, dir, "en", `"inbox_events_enabled":false`)
-	raw := toolAnswer(t, h, wishlistDealsName, `{"limit":1}`)
+	raw := toolAnswer(t, h, wishlistDealsName, `{"limit":2}`)
+	contains(t, raw, `"observed_new_low":true`, storeLink(firstApp))
+	raw = toolAnswer(t, h, wishlistDealsName, `{"limit":1}`)
 	contains(t, raw, `"matched_count":2`, `"truncated":true`, `"giveaway":true`, storeLink(secondApp))
 	if strings.Contains(raw, storeLink(firstApp)) {
 		t.Fatal("on-demand deals exceeded the requested limit")
 	}
 	raw = toolAnswer(t, h, wishlistDealsName, `{"limit":2}`)
-	contains(t, raw, `"observed_new_low":true`, storeLink(firstApp))
-	assertHidden(t, raw, fixtureID, f.key)
-	if got := collectWishlistInbox(t, h); len(got) != 0 || hasEvent(h, "connector.changed") || f.hit(wishlistPath) != 2 {
+	contains(t, raw, `"observed_tied_low":true`, storeLink(firstApp))
+	assertHidden(t, raw, `"observed_new_low":true`, fixtureID, f.key)
+	if got := collectWishlistInbox(t, h); len(got) != 0 || hasEvent(h, "connector.changed") || f.hit(wishlistPath) != 3 {
 		t.Fatal("on-demand deals produced background activity")
 	}
 }

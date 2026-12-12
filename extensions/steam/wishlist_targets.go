@@ -280,21 +280,15 @@ func formatCurrencyAmount(currency string, units uint32) string {
 	}
 }
 
-func wishlistTargetCurrency(item *wishItem, saved *WishlistTarget, country string) string {
-	if item != nil && item.Price != nil && validCurrencyCode(item.Price.Currency) {
-		return item.Price.Currency
-	}
-	if saved != nil && validCurrencyCode(saved.Currency) {
-		return saved.Currency
-	}
-	if !validCountryCode(country) {
-		country = defaultCountry
+func wishlistTargetCurrency(price *storePrice, country string) string {
+	if price != nil && validCurrencyCode(price.Currency) {
+		return price.Currency
 	}
 	return storeCurrency(country)
 }
 
-func wishlistTargetMet(price *storePrice, target WishlistTarget, ok bool) bool {
-	return ok && price != nil && price.Currency == target.Currency && price.Final <= target.MaxUnits
+func (target WishlistTarget) metBy(price *storePrice) bool {
+	return price != nil && price.Currency == target.Currency && price.Final <= target.MaxUnits
 }
 
 // resolvedWishlistTargets combines per-account local targets with any legacy
@@ -359,7 +353,7 @@ func (d *steamData) effectiveWishlistTarget(steamID, country string, item *wishI
 			return local, true, true, nil
 		}
 	}
-	preferred := wishlistTargetCurrency(item, nil, country)
+	preferred := wishlistTargetCurrency(item.Price, country)
 	if legacy, found := d.legacyWishlistTarget(item.AppID, preferred); found {
 		return legacy, true, false, nil
 	}
@@ -382,7 +376,7 @@ func (d *steamData) effectiveWishlistTargetsForView(steamID, country string, ite
 			out[item.AppID] = target
 			continue
 		}
-		preferred := wishlistTargetCurrency(item, nil, country)
+		preferred := wishlistTargetCurrency(item.Price, country)
 		if legacy, ok := d.legacyWishlistTarget(item.AppID, preferred); ok {
 			out[item.AppID] = legacy
 		}

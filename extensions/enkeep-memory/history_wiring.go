@@ -25,6 +25,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -200,40 +201,160 @@ func (p historySlotPopulation) SlotPopulation(_ context.Context) ([]*entry.Entry
 	return out, nil
 }
 
-// historyStateSink is the production HistorySink. It persists the projection's
-// evidence-backed entries through the store's locked atomic save path and republishes
-// the live snapshot. Only entries carrying at least one (era=history stamped) evidence
-// row are committed, so every persisted lane entry matches the PurgeHistoryEra
-// all-history-evidence rollback shape. Shadow mode never calls the sink (the engine
-// returns before CommitHistoryUnit), so shadow rounds only append raw answers and
-// extract-done markers.
+// historyStateSink is the production HistorySink. CommitHistoryUnit applies the
+// projection's evidence-backed entries to the shared in-memory store immediately so later
+// units settle against them, but does NOT rewrite state.json or publish per unit. The
+// executor calls FlushHistory at its checkpoint boundaries. A full save also covers any
+// save another lane performed after the last commit; StateSaveCount lets Flush observe
+// that without a second write. pendingBytes and observedSaveGen are guarded by the store
+// lock, and the app reuses one sink across rounds so a failed save cannot reset the cap.
+//
+// Re-applying the same projection is idempotent: entry IDs are deterministic and the sink
+// replaces the whole entry (including its evidence slice), so an unacked unit replayed
+// after another path saved state cannot create duplicate entries or evidence rows.
 type historyStateSink struct {
 	a *app
+	// publish is an optional test seam; production uses a.c.Publish.
+	publish func()
+	// beforeFlush is an optional test seam used to hold a round at its final
+	// checkpoint while app.Close tries to stop and drain it.
+	beforeFlush func()
+
+	pendingBytes    int64
+	observedSaveGen int64
+	needsPublish    bool
+}
+
+func (s *historyStateSink) store() (*store.Store, error) {
+	if s == nil || s.a == nil || s.a.c == nil || s.a.c.St == nil {
+		return nil, errors.New("history sink: app store is not available")
+	}
+	return s.a.c.St, nil
+}
+
+// observeExternalSaveLocked clears staged byte accounting when a save completed after the
+// previous observation. Callers hold the store lock.
+func (s *historyStateSink) observeExternalSaveLocked(st *store.Store) {
+	gen := st.StateSaveCount()
+	if gen > s.observedSaveGen {
+		s.pendingBytes = 0
+	}
+	s.observedSaveGen = gen
 }
 
 func (s *historyStateSink) CommitHistoryUnit(_ context.Context, p *history.UnitProjection, _ history.RunMode) error {
-	if s == nil || s.a == nil || s.a.c == nil || s.a.c.St == nil || p == nil {
-		return errors.New("history sink: app store is not available")
+	st, err := s.store()
+	if err != nil {
+		return err
 	}
-	st := s.a.c.St
+	if p == nil {
+		return nil
+	}
 	st.Lock()
 	defer st.Unlock()
-	committed := 0
+	s.observeExternalSaveLocked(st)
 	for _, e := range p.Entries {
 		if e == nil || len(e.Evidence) == 0 {
 			continue
 		}
-		st.S.Entries[e.ID] = e
-		committed++
+		b, merr := json.Marshal(e)
+		if merr != nil {
+			return fmt.Errorf("marshal history entry for checkpoint accounting: %w", merr)
+		}
+		st.PutNewEntry(e)
+		s.pendingBytes += int64(len(b))
+		s.needsPublish = true
 	}
-	if committed == 0 {
-		return nil
-	}
-	if err := st.Save(); err != nil {
-		return err
-	}
-	s.a.c.Publish()
 	return nil
+}
+
+// PendingHistoryBytes reports the serialized entry bytes staged since the last observed
+// save. The store lock makes this safe between concurrent executor rounds.
+func (s *historyStateSink) PendingHistoryBytes() int64 {
+	st, err := s.store()
+	if err != nil {
+		return 0
+	}
+	st.Lock()
+	defer st.Unlock()
+	return s.pendingBytes
+}
+
+// NeedsHistoryPublish reports whether a history mutation is still missing its batched
+// snapshot publication. An external state save may reset pendingBytes without publishing.
+func (s *historyStateSink) NeedsHistoryPublish() bool {
+	st, err := s.store()
+	if err != nil {
+		return false
+	}
+	st.Lock()
+	defer st.Unlock()
+	return s.needsPublish
+}
+
+// FlushHistory performs at most one full state save for the staged history commits. If
+// another path already saved after the last commit, that save is sufficient. On success it
+// publishes one updated snapshot; on failure the pending byte count is retained for the
+// next trigger and the executor withholds queue acknowledgements.
+func (s *historyStateSink) FlushHistory() (bool, error) {
+	st, err := s.store()
+	if err != nil {
+		return false, err
+	}
+	if s.beforeFlush != nil {
+		s.beforeFlush()
+	}
+	st.Lock()
+	defer st.Unlock()
+	gen := st.StateSaveCount()
+	saved := false
+	if gen > s.observedSaveGen {
+		// A save by the daily lane, fast path or another writer already persisted every
+		// commit made before it (the store lock prevents an interleaving here). It may
+		// not have published, so needsPublish deliberately survives this reset.
+		s.pendingBytes = 0
+		s.observedSaveGen = gen
+	} else if s.pendingBytes > 0 {
+		if err := st.Save(); err != nil {
+			return false, err
+		}
+		saved = true
+		s.pendingBytes = 0
+		s.observedSaveGen = st.StateSaveCount()
+	} else {
+		s.observedSaveGen = gen
+	}
+	if s.needsPublish {
+		if s.publish != nil {
+			s.publish()
+		} else if s.a.c != nil {
+			s.a.c.Publish()
+		}
+		s.needsPublish = false
+	}
+	return saved, nil
+}
+
+// flushHistoryOnClose is the final best-effort checkpoint retry after all scheduled
+// history goroutines have drained. Queue acknowledgements owned by a finished round
+// were already written after its successful flush; a failed flush leaves those items
+// pending for zero-model archive replay on the next start.
+func (a *app) flushHistoryOnClose() {
+	if a == nil {
+		return
+	}
+	a.histMu.Lock()
+	sink := a.histSink
+	a.histMu.Unlock()
+	if sink == nil {
+		return
+	}
+	if sink.PendingHistoryBytes() == 0 && !sink.NeedsHistoryPublish() {
+		return
+	}
+	if _, err := sink.FlushHistory(); err != nil {
+		log.Printf("enkeep-memory history: close checkpoint flush failed: %v", err)
+	}
 }
 
 // RunHistoryExecute assembles one executor round from the live app configuration and
@@ -289,7 +410,12 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 	if seams != nil && seams.Sink != nil {
 		sink = seams.Sink
 	} else {
-		sink = &historyStateSink{a: a}
+		a.histMu.Lock()
+		if a.histSink == nil {
+			a.histSink = &historyStateSink{a: a}
+		}
+		sink = a.histSink
+		a.histMu.Unlock()
 	}
 	var population history.SlotPopulationProvider
 	if seams != nil && seams.Population != nil {
@@ -325,6 +451,7 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 		MemoryYieldMiB:       int64(hl.MemoryYieldMiB),
 		MemorySample:         memorySample,
 		MaxUnitsPerRun:       60,
+		Horizon:              hl.HistoryHorizon,
 		EventPriorityEnabled: true, // four-level ranking (correction/conflict, vacancy, event lexicon)
 		Language:             a.historyLanguage(),
 		InWindow:             func(at time.Time) bool { return hl.InWindow(at, loc) },
@@ -379,6 +506,10 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 	}
 	key := now.Format(historyNightKeyLayout)
 	a.histMu.Lock()
+	if a.histClosed {
+		a.histMu.Unlock()
+		return
+	}
 	if a.histRunning {
 		a.histMu.Unlock()
 		return
@@ -394,8 +525,12 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 		return
 	}
 	a.histRunning = true
+	a.histWG.Add(1)
 	a.histMu.Unlock()
-	go a.runHistoryRound(ctx, key)
+	go func() {
+		defer a.histWG.Done()
+		a.runHistoryRound(ctx, key)
+	}()
 }
 
 const historyNightKeyLayout = "2006-01-02"

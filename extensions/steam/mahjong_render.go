@@ -404,10 +404,8 @@ func renderMahjongBoardFromRef(ref string) (*image.NRGBA, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid visible tiles in mahjong-board ref")
 		}
-		for t, n := range hand {
-			if n+visHand[t] > mahjongCopies {
-				return nil, fmt.Errorf("hand and visible exceed four copies")
-			}
+		if err := hand.ValidateVisible(visHand); err != nil {
+			return nil, fmt.Errorf("hand and visible exceed four copies")
 		}
 	}
 
@@ -505,9 +503,7 @@ func composeMahjongBoard(
 	var ukeire13Tiles []MahjongUkeire
 
 	if is14 {
-		solver := make(mahjongSolver)
-		sh := solver.shanten(hand)
-		analysis = solver.analyze(hand, visHand, sh)
+		analysis = analyzeMahjong14TileHand(hand, visHand)
 		for _, opt := range analysis.Discards {
 			if opt.Best {
 				bestSet[opt.Discard] = true

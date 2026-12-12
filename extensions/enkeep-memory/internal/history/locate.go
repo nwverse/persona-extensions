@@ -42,12 +42,13 @@ type ChatLocateResult struct {
 	DaysScan  int
 	BytesRead int
 
-	NewDays       int
-	AppendedDays  int
-	UnchangedDays int
-	BootstrapSkip int
-	Enqueued      int
-	Superseded    int
+	NewDays        int
+	AppendedDays   int
+	UnchangedDays  int
+	BootstrapSkip  int
+	CurrentSkipped int
+	Enqueued       int
+	Superseded     int
 
 	// Complete is true when the walk finished cleanly against the current meta snapshot
 	// (either reaching the oldest day or early-stopping during an incremental rescan) and
@@ -221,6 +222,11 @@ func locateChat(
 	consecutiveUnchangedAfterWM := 0
 	disableEarlyStop := false
 	sawDeltaMismatch := false
+	// An empty horizon keeps its historical meaning ("nothing is classified as history")
+	// and the legacy enqueue behavior. When a horizon is set, current-era days belong to the
+	// online lane: record their fingerprints and advance the watermark without adding
+	// queue items that the history executor would never consume.
+	horizonSet := validHorizon(cfg.Horizon)
 	sawUnreconciled := false
 	buildResumeWM := func(nextDay string) ChatWatermark {
 		return ChatWatermark{
@@ -336,6 +342,13 @@ func locateChat(
 			res.NewDays++
 			observedDelta += int64(fpRec.Msgs)
 			consecutiveUnchangedAfterWM = 0
+			if horizonSet && eraForDay(day, cfg.Horizon) != EraHistory {
+				res.CurrentSkipped++
+				if err := fp.Append(fpRec); err != nil {
+					return res, err
+				}
+				break
+			}
 			coveredDay := false
 			if covered != nil {
 				coveredDay, err = covered(meta.ID, day)
@@ -373,6 +386,13 @@ func locateChat(
 				disableEarlyStop = true
 			}
 			consecutiveUnchangedAfterWM = 0
+			if horizonSet && eraForDay(day, cfg.Horizon) != EraHistory {
+				res.CurrentSkipped++
+				if err := fp.Append(fpRec); err != nil {
+					return res, err
+				}
+				break
+			}
 			// Changed content on a previously seen day always re-enters the queue with
 			// supersession of the older pending fingerprint; the history executor's Done-key cache makes
 			// unchanged units zero-model anyway.

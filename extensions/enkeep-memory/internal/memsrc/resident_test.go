@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
@@ -563,10 +564,14 @@ func TestFormatResidentLineNoEllipsisAndDedupException(t *testing.T) {
 		t.Fatalf("redundant exception suffix should be omitted, got %q", dedup)
 	}
 
-	// 3. Unpunctuated over-budget line returns "" (skipped) rather than emitting "…".
+	// 3. Unpunctuated over-budget line falls back to UTF-8 rune-boundary truncation with visible "[已截断]" (never bare "…").
 	unpunct := strings.Repeat("无标点超长连续中文契约内容测试", 20)
-	if got := FormatResidentLine(unpunct, "", ContractTextMost); got != "" {
-		t.Fatalf("unpunctuated over-budget line should be skipped cleanly, got %q", got)
+	gotUnpunct := FormatResidentLine(unpunct, "", ContractTextMost)
+	if gotUnpunct == "" || len(gotUnpunct) > ContractTextMost || !utf8.ValidString(gotUnpunct) {
+		t.Fatalf("unpunctuated over-budget line should return non-empty valid UTF-8 <= %dB, got len=%d: %q", ContractTextMost, len(gotUnpunct), gotUnpunct)
+	}
+	if !strings.Contains(gotUnpunct, "[已截断]") || strings.Contains(gotUnpunct, "…") {
+		t.Fatalf("unpunctuated over-budget line should include visible truncation marker without bare ellipsis, got %q", gotUnpunct)
 	}
 
 	// 4. End-to-end ResidentWithin produces 0 lines containing "…".

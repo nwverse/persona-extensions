@@ -29,6 +29,7 @@ type text struct {
 
 	recentNews, noRecentNews, communityHub string
 	aiBadge, composeHint                   string
+	ai                                     aiText
 	tabs                                   workspaceTabsText
 	overviewUI                             overviewUIText
 	libraryFilters                         libraryFilterText
@@ -271,6 +272,13 @@ type publicStoreText struct {
 	ownershipWishlistNote string
 }
 
+type aiText struct {
+	discoveryReady, libraryReady      string
+	connectorOff, promptOff, toolsOff string
+	discoveryOff, guideOff            string
+	unknown, publishFailed            string
+}
+
 type workspaceTabsText struct {
 	overview, library, wishlist, store, topics, insights string
 }
@@ -391,6 +399,8 @@ type wishlistTargetText struct {
 	wasPriceDiscount, sectionTitle, description, legacyHint           string
 	priceLabel, placeholder, inputDetail, save, clear, confirmClear   string
 	savedToast, cleared, invalidPrice, accountChanged                 string
+	currencyChanged, savedDevice, savedOnly, unverified               string
+	monitoring, paused                                                string
 	rowHint, metBadge, metBannerTitle, metBannerDetail                string
 }
 
@@ -403,6 +413,7 @@ type wishlistRadarText struct {
 	statFree         string
 	noDealsHint      string
 	localLowBadge    string
+	tiedLowBadge     string
 	giveawayBadge    string
 	filterAll        string
 	filterDiscounted string
@@ -415,6 +426,8 @@ type wishlistRadarText struct {
 
 type wishlistHistoryText struct {
 	sectionTitle     string
+	scope            string
+	lowDetail        string
 	observedSeries   string
 	targetSeries     string
 	chartDetail      string
@@ -490,6 +503,12 @@ type topicsText struct {
 	contextSaveFailed       string
 
 	gameHubTitle             string
+	gameInfoTitle            string
+	inLibraryBadge           string
+	noGuideStatus            string
+	playtimeLabel            string
+	recentPlaytimeLabel      string
+	guideContentsLabel       string
 	openTopicBtn             string
 	openGameHubBtn           string
 	openMahjongHubBtn        string
@@ -497,19 +516,23 @@ type topicsText struct {
 	refreshWithAI            string
 	playtimeBadgeFmt         string
 	landingSubtitle          string
+	landingGuideHint         string
 	mahjongLandingSubtitle   string
 	landingActionsTitle      string
-	landingBuildDetail       string
 	landingStoreDetail       string
 	landingPlaytimeTitle     string
 	landingPlaytimeDetailFmt string
 
-	mahjongShowcaseTitle  string
-	mahjongShowcaseFooter string
-	mahjongPreviewAlt     string
-	mahjongPreviewCaption string
-	mahjongEnterTableBtn  string
-	mahjongOpenWWYDBtn    string
+	mahjongShowcaseTitle        string
+	mahjongPracticeSection      string
+	mahjongGuideSection         string
+	mahjongWebEnterTableBtn     string
+	mahjongWebStandardTitle     string
+	mahjongWebStandardSubtitle  string
+	mahjongNativeTrainerBtn     string
+	mahjongNativeAnalyzerTitle  string
+	mahjongNativeAnalyzerDetail string
+	mahjongBestStreakFmt        string
 
 	modeSections string
 	modeTables   string
@@ -705,7 +728,18 @@ var english = text{
 	recentNews: "Recent official updates", noRecentNews: "No recent official game updates were found.",
 	communityHub: "Steam Community Hub",
 	aiBadge:      "AI",
-	composeHint:  "Opens a new Persona conversation with the quick prompt prefilled.",
+	composeHint:  "Guide skill enabled. Opens a new Persona conversation with an editable draft.",
+	ai: aiText{
+		discoveryReady: "Research tools and discovery skill enabled. Opens a new Persona conversation with an editable draft.",
+		libraryReady:   "Uses your library, not the Store. Opens a new Persona conversation with an editable draft.",
+		connectorOff:   "Steam connector is off. Open Steam settings to enable it under Contributions.",
+		promptOff:      "Quick prompt is off. Open Steam settings to enable it under Contributions.",
+		toolsOff:       "Research tools are off. Open Steam settings to enable them, then check the discovery skill under Contributions.",
+		discoveryOff:   "Research tools are on, but the discovery skill is off. Open Steam settings to enable it under Contributions.",
+		guideOff:       "Guide skill is off. Open Steam settings to enable it under Contributions.",
+		unknown:        "Skill status is unknown. Open Steam settings to check Contributions.",
+		publishFailed:  "Skill could not be published. Open Steam settings and check the extension.",
+	},
 	tabs: workspaceTabsText{
 		overview: "Overview",
 		library:  "Library",
@@ -718,7 +752,7 @@ var english = text{
 		playingCount:    "Playing",
 		dealsSpotlight:  "Wishlist deals spotlight",
 		viewAllWishlist: "View all wishlist",
-		recommend:       "Ask AI to recommend games",
+		recommend:       "Discover new games with AI",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "Progress status",
@@ -739,7 +773,7 @@ var english = text{
 	tonight: tonightText{
 		title:        "Tonight's Pick",
 		subtitle:     "Local picks from your library. No tokens used.",
-		recommend:    "Want a new game? Ask AI",
+		recommend:    "Ask AI to pick from your library",
 		budgetLabel:  "Time budget",
 		budget30m:    "30m",
 		budget2h:     "1–2h",
@@ -780,7 +814,7 @@ var english = text{
 		detailTitle:      "Wishlist game",
 		marketOverview:   "Price & store info",
 		currentPrice:     "Current price",
-		observedLow:      "Observed local low",
+		observedLow:      "Lowest recorded here",
 		noHistory:        "No local history",
 		regionCurrency:   "Store region / currency",
 		viewInStore:      "View in Steam Store",
@@ -789,7 +823,7 @@ var english = text{
 		unpriced:         "No price listed",
 		wasPriceDiscount: "Was %s · %d%% off",
 		sectionTitle:     "Target price alert",
-		description:      "When the Steam Store price drops to or below this amount, you will receive a notification if Steam Inbox wishlist alerts are enabled. If the current price already meets your target, it is highlighted immediately here.",
+		description:      "Save a target to highlight matching prices here. Turn on Steam Inbox events for background wishlist checks.",
 		legacyHint:       "Currently loaded from legacy settings; saving stores it locally for this account.",
 		priceLabel:       "Target alert price (%s)",
 		placeholder:      "e.g. 99 or 19.99",
@@ -801,6 +835,12 @@ var english = text{
 		cleared:          "Target price cleared.",
 		invalidPrice:     "Enter a positive target price with at most two decimal places (for example, 99 or 19.99).",
 		accountChanged:   "Your Steam account changed. Reopen this game to update its target price.",
+		currencyChanged:  "The Store currency changed. Reopen this game and enter a target in the new currency.",
+		savedDevice:      "Saved only on this device. No Steam account is connected for background alerts.",
+		savedOnly:        "Saved only. This game is not on the wishlist checked by Steam Inbox.",
+		unverified:       "Paused · Your target is saved, but the wishlist could not be verified.",
+		monitoring:       "Monitoring · Steam Inbox checks this saved target when it scans your wishlist.",
+		paused:           "Paused · Your target is saved. Turn on Steam Inbox events to monitor it.",
 		rowHint:          "Target ≤ %s",
 		metBadge:         "Target met",
 		metBannerTitle:   "Target price reached",
@@ -811,10 +851,11 @@ var english = text{
 		statTotal:        "Wishlist",
 		statDiscounted:   "Discounted",
 		statTargetMet:    "Target met",
-		statLocalLow:     "Local low",
+		statLocalLow:     "New recorded lows",
 		statFree:         "Free / Giveaway",
 		noDealsHint:      "No active wishlist deals right now. Open any game below to set a target price.",
-		localLowBadge:    "Local low",
+		localLowBadge:    "New recorded low",
+		tiedLowBadge:     "Tied recorded low",
 		giveawayBadge:    "Free",
 		filterAll:        "All",
 		filterDiscounted: "Discounted",
@@ -826,6 +867,8 @@ var english = text{
 	},
 	wishHistory: wishlistHistoryText{
 		sectionTitle:     "Local price history",
+		scope:            "Only prices recorded here for this region and currency are compared. This is not Steam’s full price history.",
+		lowDetail:        "First seen %s · Daily snapshots kept: %d",
 		observedSeries:   "Observed price",
 		targetSeries:     "Target price",
 		chartDetail:      "Observed %s to %s (%s)",
@@ -836,7 +879,7 @@ var english = text{
 		setTargetHint:    "Set below to track drops",
 		targetMetBelow:   "Target met · %s below",
 		targetGap:        "%s above target",
-		currencyMismatch: "Saved in %s",
+		currencyMismatch: "Paused · Reconfirm your %s target by entering and saving a new amount in %s.",
 		observations:     "Snapshots",
 		obsNone:          "No snapshots yet",
 		obsSingle:        "Observed on %s",
@@ -1010,7 +1053,7 @@ var english = text{
 		publicStoreBadge:     "Public Store",
 		setupSteps:           "Setup steps",
 		searchPlaceholder:    "Search Steam Store games",
-		recommend:            "Ask AI for games you’ll like",
+		recommend:            "Find new games on Steam with AI",
 		searchSection:        "Store search results",
 		searchSectionQuery:   "Search · %s",
 		filteredSectionTitle: "Store discovery · %s",
@@ -1159,54 +1202,64 @@ var english = text{
 	},
 	topics: topicsText{
 		hubTitle:                "Game Topics",
-		hubSubtitle:             "Open a game to browse saved guides or practice locally without using tokens. AI actions open a new Persona conversation.",
-		localBadge:              "Local · 0 Token",
+		hubSubtitle:             "Open a game to browse saved guides, reference tables, and practice drills.",
+		localBadge:              "Saved",
 		featuredSection:         "Featured & built game hubs",
 		libraryGallerySection:   "From your Steam library",
-		customSection:           "Open or build any game",
+		customSection:           "Create a guide for another game",
 		readyBadge:              "Topic Ready",
 		featuredBadge:           "Featured",
 		mahjongTableBadge:       "Mahjong Table",
-		mahjongFeaturedSubtitle: "Built-in 14-tile Riichi table & WWYD solver",
-		featuredEnterHint:       "Tap to open game hub & build AI guide",
+		mahjongFeaturedSubtitle: "14-tile Riichi efficiency drills & WWYD hand analyzer",
+		featuredEnterHint:       "Open game workspace & build a guide",
 		libraryTilePlaytimeFmt:  "Played %s",
 		storeUnavailable:        "Could not read saved game topics.",
-		countsFmt:               "%d sections · %d tables · %d drills",
+		countsFmt:               "%d chapters · %d tables · %d drills",
 		updatedOn:               "Updated %s",
-		appIDLabel:              "Steam AppID or Store URL",
-		appIDPlaceholder:        "e.g. 646570",
-		appIDDetail:             "Enter any positive Steam AppID or Steam Store game URL.",
+		appIDLabel:              "Steam Store URL or Game ID",
+		appIDPlaceholder:        "e.g. 2868840",
+		appIDDetail:             "Paste a Steam Store game link or enter its Steam ID.",
 		gameNameLabel:           "Game name (optional)",
-		gameNamePlaceholder:     "e.g. Slay the Spire",
-		buildCustomBtn:          "Build Topic with AI",
-		composeFooter:           "Building or refreshing a topic with AI saves the game context locally, then opens a new Persona conversation with the matching quick prompt prefilled.",
-		invalidAppID:            "Enter a valid positive Steam AppID or Steam Store /app/<id> URL.",
-		contextSaveFailed:       "Could not save local topic handoff context.",
+		gameNamePlaceholder:     "e.g. Slay the Spire 2",
+		buildCustomBtn:          "Build Guide with AI",
+		composeFooter:           "",
+		invalidAppID:            "Enter a valid Steam Store /app/<id> link or game ID.",
+		contextSaveFailed:       "Could not prepare the game guide request.",
 
-		gameHubTitle:             "Game Hub",
+		gameHubTitle:             "Game Topic",
+		gameInfoTitle:            "Game Info",
+		inLibraryBadge:           "In Library",
+		noGuideStatus:            "No guide saved yet",
+		playtimeLabel:            "Playtime",
+		recentPlaytimeLabel:      "Last 2 weeks",
+		guideContentsLabel:       "Contents",
 		openTopicBtn:             "Open Topic",
-		openGameHubBtn:           "Open Game Topic Hub",
+		openGameHubBtn:           "Open Game Topic",
 		openMahjongHubBtn:        "Open Mahjong Table & Topic",
-		buildTopicBtn:            "Build a guide and wiki with AI",
-		refreshWithAI:            "Refresh topic with AI",
+		buildTopicBtn:            "Generate Strategy Guide with AI",
+		refreshWithAI:            "Refresh Guide with AI",
 		playtimeBadgeFmt:         "Played %s",
-		landingSubtitle:          "No local guide saved yet. Generate a structured strategy guide, searchable Wiki tables, and decision drills anytime, or browse the store page below.",
-		mahjongLandingSubtitle:   "Sit down at the local 14-tile Riichi Mahjong table right away with zero tokens, or generate an AI strategy guide & Wiki below.",
-		landingActionsTitle:      "Strategy guide & quick actions",
-		landingBuildDetail:       "Saved guides, searchable tables and drills are available locally without using tokens.",
-		landingStoreDetail:       "Inspect pricing, reviews, screenshots, and regional quotes inside Steam.",
-		landingPlaytimeTitle:     "Open Playtime & Achievements",
+		landingSubtitle:          "No saved guide yet",
+		landingGuideHint:         "Generate a tailored strategy guide, quick-reference tables, and decision drills in a new conversation, or open the store page below.",
+		mahjongLandingSubtitle:   "Riichi Mahjong tile-efficiency drills & hand analyzer",
+		landingActionsTitle:      "Get started",
+		landingStoreDetail:       "Check current price, reviews, screenshots, and regional quotes.",
+		landingPlaytimeTitle:     "View Playtime & Achievements",
 		landingPlaytimeDetailFmt: "In your Steam library · %s played",
 
-		mahjongShowcaseTitle:  "Mahjong Soul Practice Table",
-		mahjongShowcaseFooter: "100% local deterministic shanten & ukeire engine · zero tokens.",
-		mahjongPreviewAlt:     "Mahjong Soul 14-tile practice table preview",
-		mahjongPreviewCaption: "3D emerald felt Riichi table · 14-tile efficiency drills & custom MPSZ WWYD solver",
-		mahjongEnterTableBtn:  "Sit at the Table — Start Drills",
-		mahjongOpenWWYDBtn:    "Open WWYD Hand Analyzer",
+		mahjongShowcaseTitle:        "Practice & Analysis",
+		mahjongPracticeSection:      "My Practice",
+		mahjongGuideSection:         "Guide & More",
+		mahjongWebEnterTableBtn:     "Enter 2.5D Mahjong Table",
+		mahjongWebStandardTitle:     "Standard Hand Analyzer & Drills",
+		mahjongWebStandardSubtitle:  "Analyze custom 14-tile hands & track saved practice stats",
+		mahjongNativeTrainerBtn:     "Start Efficiency Drills",
+		mahjongNativeAnalyzerTitle:  "WWYD Hand Analyzer",
+		mahjongNativeAnalyzerDetail: "Evaluate any 14-tile hand and compare discard efficiency",
+		mahjongBestStreakFmt:        "Best %d",
 
 		modeSections: "Guide",
-		modeTables:   "Wiki Tables",
+		modeTables:   "Tables",
 		modeDrills:   "Drills",
 		modeSources:  "Sources",
 
@@ -1477,7 +1530,18 @@ var chinese = text{
 	recentNews: "近期官方更新", noRecentNews: "暂未找到近期官方游戏更新。",
 	communityHub: "Steam 社区中心",
 	aiBadge:      "AI",
-	composeHint:  "打开全新 Persona 对话并填入对应的快捷指令。",
+	composeHint:  "攻略技能已启用。打开全新 Persona 对话，草稿可编辑。",
+	ai: aiText{
+		discoveryReady: "调研工具和游戏发现技能已启用。打开全新 Persona 对话，草稿可编辑。",
+		libraryReady:   "只从游戏库中选择，不搜索商店。打开全新 Persona 对话，草稿可编辑。",
+		connectorOff:   "Steam 连接器已关闭。打开 Steam 扩展设置，在贡献列表中启用。",
+		promptOff:      "快捷指令已关闭。打开 Steam 扩展设置，在贡献列表中启用。",
+		toolsOff:       "调研工具已关闭。打开 Steam 扩展设置启用工具，再到贡献列表检查游戏发现技能。",
+		discoveryOff:   "调研工具已开启，游戏发现技能未开启。打开 Steam 扩展设置，在贡献列表中启用技能。",
+		guideOff:       "攻略技能未开启。打开 Steam 扩展设置，在贡献列表中启用技能。",
+		unknown:        "无法确认技能状态。打开 Steam 扩展设置，检查贡献列表。",
+		publishFailed:  "技能发布失败。打开 Steam 扩展设置，检查扩展状态。",
+	},
 	tabs: workspaceTabsText{
 		overview: "总览",
 		library:  "游戏库",
@@ -1490,7 +1554,7 @@ var chinese = text{
 		playingCount:    "正在游玩",
 		dealsSpotlight:  "愿望单折扣速览",
 		viewAllWishlist: "查看全部愿望单",
-		recommend:       "让 AI 推荐游戏",
+		recommend:       "让 AI 发现新游戏",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "进度状态",
@@ -1511,7 +1575,7 @@ var chinese = text{
 	tonight: tonightText{
 		title:        "今晚玩什么",
 		subtitle:     "根据游玩记录和进度在本地挑选库中游戏，零 Token。",
-		recommend:    "想找新游戏？让 AI 推荐",
+		recommend:    "让 AI 从我的游戏库里挑",
 		budgetLabel:  "时间预算",
 		budget30m:    "30 分钟",
 		budget2h:     "1–2 小时",
@@ -1552,7 +1616,7 @@ var chinese = text{
 		detailTitle:      "愿望单游戏详情",
 		marketOverview:   "价格与商店行情",
 		currentPrice:     "当前售价",
-		observedLow:      "本机观测最低价",
+		observedLow:      "自记录以来最低价",
 		noHistory:        "暂无历史记录",
 		regionCurrency:   "商店区域 / 币种",
 		viewInStore:      "在 Steam 商店查看",
@@ -1561,7 +1625,7 @@ var chinese = text{
 		unpriced:         "暂无报价",
 		wasPriceDiscount: "原价 %s · 优惠 %d%%",
 		sectionTitle:     "目标价提醒",
-		description:      "当 Steam 商店售价降到该金额或以下时，若已开启收件箱愿望单提醒将收到通知；若当前售价已达标，也会在本页立即提示。",
+		description:      "保存目标价后，本页会标出已达标的报价。开启 Steam 收件箱事件后才会在后台检查愿望单。",
 		legacyHint:       "当前沿用旧配置中的目标价，保存后将转为本机账号独立管理。",
 		priceLabel:       "目标提醒价格（%s）",
 		placeholder:      "例如 99 或 19.99",
@@ -1573,6 +1637,12 @@ var chinese = text{
 		cleared:          "已清除目标价提醒。",
 		invalidPrice:     "请输入有效的正数金额（最多两位小数，例如 99 或 19.99）。",
 		accountChanged:   "Steam 账号已切换，请重新打开愿望单详情再修改目标价。",
+		currencyChanged:  "商店币种已变更，请重新打开游戏详情，用新币种填写目标价。",
+		savedDevice:      "已保存，未监控。目标价仅保存在本机，尚未连接 Steam 账号。",
+		savedOnly:        "已保存，未监控。这款游戏不在收件箱检查的愿望单中。",
+		unverified:       "已暂停 · 目标价已保存，暂时无法确认愿望单状态。",
+		monitoring:       "监控中 · 目标价已保存，Steam 收件箱扫描愿望单时会检查是否达标。",
+		paused:           "已暂停 · 目标价已保存，开启 Steam 收件箱事件后才会监控。",
 		rowHint:          "目标价 ≤ %s",
 		metBadge:         "已达目标价",
 		metBannerTitle:   "已达到目标价",
@@ -1583,10 +1653,11 @@ var chinese = text{
 		statTotal:        "愿望单总数",
 		statDiscounted:   "打折中",
 		statTargetMet:    "已达目标价",
-		statLocalLow:     "破本地低价",
+		statLocalLow:     "本次新低",
 		statFree:         "限时免费 / 免费",
 		noDealsHint:      "当前愿望单暂无促销，点击下方任意游戏即可设置目标价持续追踪。",
-		localLowBadge:    "破本地低价",
+		localLowBadge:    "本次新低",
+		tiedLowBadge:     "持平记录最低价",
 		giveawayBadge:    "限时免费",
 		filterAll:        "全部",
 		filterDiscounted: "打折中",
@@ -1598,6 +1669,8 @@ var chinese = text{
 	},
 	wishHistory: wishlistHistoryText{
 		sectionTitle:     "本机价格走势",
+		scope:            "仅比较本机在该地区、该币种下记录的报价，不能据此判断 Steam 历史最低价。",
+		lowDetail:        "首次出现于 %s · 保留 %d 天样本",
 		observedSeries:   "观测价格",
 		targetSeries:     "目标价",
 		chartDetail:      "观测区间 %s 至 %s（%s）",
@@ -1608,7 +1681,7 @@ var chinese = text{
 		setTargetHint:    "可在下方设置降价提醒",
 		targetMetBelow:   "已达标 · 低于目标 %s",
 		targetGap:        "距目标还差 %s",
-		currencyMismatch: "已设为 %s 目标价",
+		currencyMismatch: "已暂停 · 原 %s 目标价需重新确认，请用 %s 重新填写并保存。",
 		observations:     "观测样本",
 		obsNone:          "暂未记录",
 		obsSingle:        "已记录 %s",
@@ -1782,7 +1855,7 @@ var chinese = text{
 		publicStoreBadge:     "公开商店",
 		setupSteps:           "查看获取步骤",
 		searchPlaceholder:    "搜索 Steam 商店游戏",
-		recommend:            "让 AI 结合口味推荐游戏",
+		recommend:            "让 AI 在商店找新游戏",
 		searchSection:        "商店搜索结果",
 		searchSectionQuery:   "搜索 · %s",
 		filteredSectionTitle: "商店发现 · %s",
@@ -1931,55 +2004,65 @@ var chinese = text{
 	},
 	topics: topicsText{
 		hubTitle:                "游戏专题",
-		hubSubtitle:             "点击游戏封面进入专题。本地查阅攻略和练习不消耗 Token，只有点击 AI 构建或刷新才会打开全新 Persona 对话。",
-		localBadge:              "本地 · 零 Token",
+		hubSubtitle:             "选择游戏查看已保存的攻略、速查表与决策练习。",
+		localBadge:              "已保存",
 		featuredSection:         "精选与已建游戏专题",
 		libraryGallerySection:   "来自你的 Steam 游戏库",
-		customSection:           "按 AppID 或链接构建任意游戏",
-		readyBadge:              "专题已就绪",
+		customSection:           "为其他游戏创建攻略",
+		readyBadge:              "攻略已就绪",
 		featuredBadge:           "精选",
 		mahjongTableBadge:       "牌桌练习台",
-		mahjongFeaturedSubtitle: "内置 14 张日麻牌桌练习台与何切分析器",
-		featuredEnterHint:       "点击进入游戏主页 · 可一键生成 AI 攻略",
+		mahjongFeaturedSubtitle: "14 张日麻牌效练习与何切手牌分析",
+		featuredEnterHint:       "进入游戏专题 · 可一键生成攻略",
 		libraryTilePlaytimeFmt:  "总游玩 %s",
-		storeUnavailable:        "暂时无法读取本地游戏专题数据。",
+		storeUnavailable:        "暂时无法读取已保存的游戏专题。",
 		countsFmt:               "%d 章节 · %d 速查表 · %d 练习题",
 		updatedOn:               "更新于 %s",
-		appIDLabel:              "Steam AppID 或商店链接",
-		appIDPlaceholder:        "例如 646570",
-		appIDDetail:             "输入任意正整数 Steam AppID 或 Steam 商店游戏链接。",
+		appIDLabel:              "Steam 商店链接或游戏编号",
+		appIDPlaceholder:        "例如 2868840",
+		appIDDetail:             "粘贴 Steam 商店游戏链接，或输入游戏编号。",
 		gameNameLabel:           "游戏名称（可选）",
-		gameNamePlaceholder:     "例如 杀戮尖塔",
-		buildCustomBtn:          "用 AI 构建专题",
-		composeFooter:           "点击 AI 构建或刷新会先在本地保存游戏上下文，再打开全新 Persona 对话并填入对应的快捷指令。",
-		invalidAppID:            "请输入有效的正整数 Steam AppID 或包含 /app/<id> 的 Steam 商店链接。",
-		contextSaveFailed:       "暂时无法保存专题上下文。",
+		gameNamePlaceholder:     "例如 杀戮尖塔 2",
+		buildCustomBtn:          "用 AI 生成攻略",
+		composeFooter:           "",
+		invalidAppID:            "请输入有效的 Steam 商店 /app/<id> 链接或游戏编号。",
+		contextSaveFailed:       "暂时无法准备该游戏的攻略请求。",
 
 		gameHubTitle:             "游戏专题",
+		gameInfoTitle:            "游戏资料",
+		inLibraryBadge:           "已在库中",
+		noGuideStatus:            "暂未建立攻略",
+		playtimeLabel:            "总游玩",
+		recentPlaytimeLabel:      "近两周",
+		guideContentsLabel:       "攻略内容",
 		openTopicBtn:             "打开专题",
 		openGameHubBtn:           "进入游戏专题页",
 		openMahjongHubBtn:        "进入雀魂牌桌与专题",
-		buildTopicBtn:            "用 AI 构建专属攻略专题",
-		refreshWithAI:            "用 AI 刷新专题",
+		buildTopicBtn:            "用 AI 生成专属攻略",
+		refreshWithAI:            "用 AI 修订攻略",
 		playtimeBadgeFmt:         "已玩 %s",
-		landingSubtitle:          "暂未保存本地攻略专题。可随时一键让 AI 生成结构化攻略、速查 Wiki 表与决策练习台，或直接前往商店与游玩详情。",
-		mahjongLandingSubtitle:   "无需先建攻略，立即零 Token 上桌开练 14 张日麻牌效与何切分析；也可在下方一键用 AI 定制专属攻略专题。",
-		landingActionsTitle:      "攻略专题与快捷入口",
-		landingBuildDetail:       "攻略、速查表和练习题保存到本地后，查阅不消耗 Token。",
-		landingStoreDetail:       "在扩展内查看价格、好评率、截图与跨区比价。",
+		landingSubtitle:          "暂未建立攻略",
+		landingGuideHint:         "一键在新对话中生成专属攻略、速查表与决策练习，或先查看商店与游玩记录。",
+		mahjongLandingSubtitle:   "立直麻将牌效练习与何切分析工作台",
+		landingActionsTitle:      "开始使用",
+		landingStoreDetail:       "查看价格、评价、截图与跨区报价。",
 		landingPlaytimeTitle:     "查看游玩记录与成就",
 		landingPlaytimeDetailFmt: "已在你的游戏库中 · 总游玩 %s",
 
-		mahjongShowcaseTitle:  "雀魂牌桌练习台",
-		mahjongShowcaseFooter: "本地精确向听与进张引擎实时驱动 · 牌效练习与何切分析完全零 Token。",
-		mahjongPreviewAlt:     "雀魂 14 张日麻牌效练习牌桌预览",
-		mahjongPreviewCaption: "翡翠绒布 3D 立直麻将牌桌 · 14 张牌效训练与自定义 MPSZ 何切分析",
-		mahjongEnterTableBtn:  "立即上桌开练（牌效练习台）",
-		mahjongOpenWWYDBtn:    "打开何切分析器（MPSZ）",
+		mahjongShowcaseTitle:        "上桌练习与分析",
+		mahjongPracticeSection:      "我的练习",
+		mahjongGuideSection:         "攻略与更多",
+		mahjongWebEnterTableBtn:     "进入 2.5D 雀魂牌桌",
+		mahjongWebStandardTitle:     "标准视图：何切分析与练习",
+		mahjongWebStandardSubtitle:  "输入自定义 14 张手牌分析进张，并记录历史战绩",
+		mahjongNativeTrainerBtn:     "开始牌效练习",
+		mahjongNativeAnalyzerTitle:  "何切手牌分析",
+		mahjongNativeAnalyzerDetail: "评估任意 14 张手牌，对比最优切与有效进张",
+		mahjongBestStreakFmt:        "最高 %d 连胜",
 
-		modeSections: "攻略",
+		modeSections: "章节",
 		modeTables:   "速查表",
-		modeDrills:   "练习台",
+		modeDrills:   "决策练习",
 		modeSources:  "来源",
 
 		patchStaleBadge:     "有更新",

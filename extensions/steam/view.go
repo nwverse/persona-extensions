@@ -90,6 +90,7 @@ type pageState struct {
 	FriendCoopName     string      `json:"friend_coop_name,omitempty"`
 	BacklogAccount     string      `json:"backlog_account,omitempty"`
 	TargetAccount      string      `json:"target_account,omitempty"`
+	TargetCurrency     string      `json:"target_currency,omitempty"`
 	Recap              recapPeriod `json:"recap,omitempty"`
 	InsightsView       string      `json:"insights_view,omitempty"`
 	TopicAppID         uint32      `json:"topic_appid,omitempty"`
@@ -123,7 +124,7 @@ func (st *pageState) clearSubViews() {
 	st.FriendCoopID = ""
 	st.FriendCoopName = ""
 	st.BacklogAccount = ""
-	st.TargetAccount = ""
+	st.TargetAccount, st.TargetCurrency = "", ""
 	st.TopicAppID = 0
 	st.TopicView = ""
 	st.TopicSection = ""
@@ -337,7 +338,7 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.AppID == 0 {
-		st.From, st.BacklogAccount, st.TargetAccount = "", "", ""
+		st.From, st.BacklogAccount, st.TargetAccount, st.TargetCurrency = "", "", "", ""
 	}
 	if st.AppID == 0 || st.From != storeSection {
 		st.StoreReturnFrom = ""
@@ -398,26 +399,31 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 }
 
 func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
+	ctx = withUIReqMeta(ctx, r)
 	t := a.viewText(r)
 	st, err := a.readState(r, t)
 	if err != nil {
 		return nil, err
 	}
 	view := a.page(ctx, t, st, false)
-	a.images.applyArtwork(view)
+	a.prepareView(t, view)
 	return view, nil
 }
 
 func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.ActionResult, err error) {
+	ctx = withUIReqMeta(ctx, r)
+	t := a.viewText(r)
 	defer func() {
 		if result != nil {
-			a.images.applyArtwork(result.View)
+			a.prepareView(t, result.View)
 		}
 	}()
-	t := a.viewText(r)
 	st, err := a.readState(r, t)
 	if err != nil {
 		return nil, err
+	}
+	if a.ai.setupHint(t, r.Action) != "" {
+		return &wire.ActionResult{OpenURL: steamSettingsURL}, nil
 	}
 	refresh := false
 	switch r.Action {
@@ -425,6 +431,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		return &wire.ActionResult{OpenURL: steamSettingsURL}, nil
 	case gameRecommendAction:
 		return &wire.ActionResult{OpenURL: topicComposeURL(gameRecommendPromptID, gameRecommendPromptText)}, nil
+	case libraryRecommendAction:
+		return &wire.ActionResult{OpenURL: topicComposeURL(libraryRecommendPromptID, libraryRecommendPromptText)}, nil
 	case tabAction:
 		tab := r.Values[tabField]
 		if !validTab(tab) {
@@ -812,7 +820,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			if parseErr != nil {
 				return nil, invalid(t.invalidAction)
 			}
-			return a.topicDrillAnswerAction(t, st, choice)
+			return a.topicDrillAnswerAction(ctx, t, st, choice)
 		} else if rawTile, ok := strings.CutPrefix(r.Action, mahjongDiscardPrefix); ok {
 			return a.mahjongDiscardAction(t, st, rawTile)
 		} else if missedHand, ok := strings.CutPrefix(r.Action, mahjongRetryMissedPrefix); ok {
@@ -900,13 +908,13 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	}
 	ctx = context.WithValue(ctx, viewReadKey{}, true)
 	st.SetupGuide = false
-	st.BacklogAccount, st.TargetAccount = "", ""
+	st.BacklogAccount, st.TargetAccount, st.TargetCurrency = "", "", ""
 
 	switch {
 	case st.Mahjong:
 		return a.mahjongPage(d, t, st, false)
 	case st.TopicAppID != 0:
-		return a.topicDetailPage(d, t, st)
+		return a.topicDetailPage(ctx, d, t, st)
 	case st.News:
 		return a.gameNewsPage(ctx, d, t, st)
 	case st.Tonight:
@@ -1246,7 +1254,7 @@ func wishlistDealsSpotlightSection(t *text, r reading[wishList], targets map[uin
 	deals := make([]dealCandidate, 0)
 	for i, item := range r.Data.Items {
 		target, hasTarget := targets[item.AppID]
-		met := hasTarget && wishlistTargetMet(item.Price, target, true)
+		met := hasTarget && target.metBy(item.Price)
 		discount := 0
 		if item.Price != nil {
 			discount = item.Price.DiscountPercent
@@ -2153,11 +2161,18 @@ func button(title, action string) wire.Component {
 }
 
 func aiComposeRow(t *text, title, action string) wire.Component {
+	hint := t.composeHint
+	switch action {
+	case gameRecommendAction:
+		hint = t.ai.discoveryReady
+	case libraryRecommendAction:
+		hint = t.ai.libraryReady
+	}
 	return wire.Component{
 		Type:      wire.ComponentRow,
 		Key:       action,
 		Title:     title,
-		Subtitle:  t.composeHint,
+		Subtitle:  hint,
 		Icon:      wire.NavIconBolt,
 		IconColor: "blue",
 		Badge:     &wire.Badge{Text: t.aiBadge, Color: "blue"},
