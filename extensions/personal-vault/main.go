@@ -33,6 +33,14 @@ func program() ext.Program {
 			return nil, nil
 		},
 		UI:         map[string]ext.Page{spec.ID: {Render: app.render, Action: app.action}},
-		Namespaces: map[string]ext.Handler{ext.MCPToolsNamespace: app.mcpTools},
+		Namespaces: map[string]ext.Handler{ext.MCPToolsNamespace: app.mcpTools()},
 	}
+}
+
+func (app *vaultApp) mcpTools() ext.Handler {
+	return ext.Methods{
+		"call":     app.callTool,
+		"describe": app.describeDraft,
+		"do":       app.commitDraft,
+	}.For()
 }

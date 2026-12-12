@@ -1,10 +1,10 @@
 {
   "name": "Personal Vault",
-  "description": "Check the local encryption key format and viewing device, then try copying sample text. This version cannot store personal information.",
+  "description": "Store addresses, contacts and invoice details in an encrypted local vault. Look up fields by sensitivity level and approve each assistant edit on your phone.",
   "secrets": {
     "vault_key": {
       "title": "Local encryption key",
-      "description": "Enter 32 random bytes once as 64 hexadecimal digits. Keep a separate backup outside Persona and off this device. A future version will use this key to unlock the vault. This version only checks the format."
+      "description": "Enter 32 random bytes once as 64 hexadecimal digits to unlock the vault. Keep a separate backup outside Persona and off this device. Never share the key in chat."
     }
   },
   "ui": {"personal-vault": "Personal Vault"}

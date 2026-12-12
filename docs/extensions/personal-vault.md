@@ -21,9 +21,23 @@ Open **Personal Vault** on a paired device with Hub build `202612070714` or late
 - **Masked by default + verified Reveal**: All L2/L3 values stay masked on screen to prevent shoulder surfing. Revealing plaintext or opening an edit form checks the current request's `viewer_device_id` on every call and fails closed if the device cannot be verified.
 - **Owner-controlled L1 / L2 / L3 levels**: Every record and field starts with conservative defaults (**L1** chat plaintext, **L2** masked summary in chat, **L3** local only / never enters model context). Only the owner can change levels in the management page, and lowering any L2/L3 record or field to **L1** requires explicit confirmation warning that plaintext will enter model context and chat history.
 
+## Save a record from chat
+
+Only send information you are comfortable putting in the conversation. Local encryption protects the vault file, not the original chat message. Never send bank account numbers, identity documents, keys, CVVs, one-time codes, PINs, door codes or passwords. Keep credentials in a password manager.
+
+1. **Ask to save or update.** For example, “Save this address as Work delivery” or “Update the tax ID on my office invoice.” The assistant extracts only the requested fields. For an update it identifies one record using masked `personalvault_lookup` results and asks if the target is unclear.
+2. **Review the draft.** `personalvault_prepare_draft` stages one record in memory for 15 minutes. It returns a masked field preview, record ID, draft ID, expiry and current vault version. It does not write a file. A new record uses the default personal subject, created with the record if needed. An update preserves omitted fields, metadata, profile bindings and sensitivity overrides. Addresses and phone numbers use separate templates: approve the first before preparing the next.
+3. **Approve on your phone.** `personalvault_commit_draft` accepts only `draft_id` and `expected_version`, never the field values. The host calls `mcp_tools.describe` for the action, record ID, masked fields and versions, then opens a 15-minute permission card. Declining or ignoring it writes nothing. Each approval authorizes one `mcp_tools.do` with a host-issued `request_id`. The original draft deadline still applies.
+
+The extension rechecks the draft and vault version before saving. If the process restarted, the draft expired or the page changed the vault, review the current record before requesting a fresh draft. The receipt contains the record ID, new version and a sensitivity reminder, not the values. A consumed draft cannot be reused. Successful request IDs are saved atomically with the encrypted record to prevent replay across restarts.
+
+**If the result is uncertain, do not retry.** A timeout can happen after the file was replaced. Check the record in **Personal Vault** first. If a change is still needed, explicitly request a new draft and approve it separately.
+
+New fields use their template defaults. For example, invoice titles default to L1, while tax IDs and home addresses default to L2. The assistant cannot set or lower sensitivity, edit a record containing L3 fields, or add a field whose inherited level conflicts with its default. Only the owner can lower a level to L1 by confirming the disclosure warning in **Personal Vault**.
+
 ## Security boundary
 
-The on-demand Go process exposes one navigation page over stdio. It requests no network, storage, or Hub permissions and contributes no memory sources. All mutations go through `vault.Service` with optimistic version checks so stale forms never overwrite newer changes.
+The on-demand Go process exposes one navigation page and three native assistant tools over stdio. All three tools are high sensitivity and unavailable to coding agents. The extension requests no network, storage, or Hub permissions and contributes no memory sources. All mutations go through `vault.Service` with optimistic version checks so stale forms and approvals never overwrite newer changes.
 
 ## Release compatibility
 
