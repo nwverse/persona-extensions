@@ -7,6 +7,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+var draftKeyMaterial = regexp.MustCompile(`(?i)(^|[^a-z])(pass[ _-]?phrase|(api|access|private|secret|vault)[ _-]?key|(access|refresh)[ _-]?token)([^a-z]|$)|密钥|私钥|令牌`)
 
 func (app *vaultApp) prepareDraft(raw wire.MCPToolArguments) (any, error) {
 	open, _ := app.snapshot()
@@ -32,6 +35,14 @@ func (app *vaultApp) prepareDraft(raw wire.MCPToolArguments) (any, error) {
 		input.ID = args.text("record_id")
 	default:
 		return nil, draftError(vault.ErrInvalid)
+	}
+	if draftKeyMaterial.MatchString(input.Title) {
+		return nil, draftError(vault.ErrForbidden)
+	}
+	for _, value := range input.Fields {
+		if draftKeyMaterial.MatchString(value) {
+			return nil, draftError(vault.ErrForbidden)
+		}
 	}
 	draft, err := open.service.PrepareDraft(input)
 	if err != nil {
@@ -126,7 +137,7 @@ func draftError(err error) error {
 	case errors.Is(err, vault.ErrUncertain):
 		return &ext.Error{Code: "uncertain", Message: "写入结果不确定。请本人先在主导航「个人资料库」核对，勿自动重试。"}
 	case errors.Is(err, vault.ErrForbidden):
-		return &ext.Error{Code: "forbidden", Message: "助手不能处理此内容或调整密级。请本人在「个人资料库」检查，勿发送凭据。"}
+		return &ext.Error{Code: "forbidden", Message: "助手不能处理此内容或调整密级。银行卡、个人证件和健康隐私请本人在主导航「个人资料库」手动录入。勿发送或保存密码、密钥等凭据。"}
 	case errors.Is(err, vault.ErrInvalid):
 		return &ext.Error{Code: "invalid_params", Message: "草稿无效、已失效或字段与模板不符。请核对资料，勿自动重试。"}
 	default:

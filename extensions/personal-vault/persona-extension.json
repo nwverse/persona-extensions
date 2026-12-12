@@ -51,7 +51,7 @@
       }
     }, {
       "id": "personalvault_prepare_draft",
-      "description": "仅在本人明确要求建档或更新时，将一条记录的指定字段暂存为 15 分钟内有效的内存草稿，不落盘。新建传 template_id、title 和 fields；更新仅传 record_id 和 fields。禁止密级参数、L3、验证码、PIN 和任何密码。只返回脱敏预览，提交另需手机批准。",
+      "description": "仅在本人明确要求时，暂存一条记录为 15 分钟有效的内存草稿。新建传 template_id、title 和 fields；更新仅传 record_id 和 fields。银行卡、个人证件和健康隐私请本人在主导航「个人资料库」手动录入，避免原文进入聊天历史。禁止密级参数、L3、密码、密钥、CVV、OTP、PIN 等凭据。只返回脱敏预览，提交另需手机批准。",
       "access": "read",
       "sensitivity": "high",
       "agents": false,
@@ -62,12 +62,12 @@
         "minProperties": 2,
         "maxProperties": 3,
         "properties": {
-          "template_id": {"type": "string", "enum": ["identity", "contact", "address", "invoice"], "description": "仅新建：选择一类资料，归入本人主体。"},
+          "template_id": {"type": "string", "enum": ["identity", "contact", "address", "invoice", "utility_account", "key_contact", "custom"], "description": "仅新建：选择一类资料，归入本人主体。"},
           "title": {"type": "string", "minLength": 1, "description": "仅新建：非敏感记录名，如公司收件。不要填写原文。"},
           "record_id": {"type": "string", "minLength": 1, "description": "仅更新：已确认的记录 ID，未指定的字段保持不变。"},
           "fields": {
             "type": "object",
-            "description": "只传本人指定的同一模板字段，不传原始整段文本。地址与电话分开建档。",
+            "description": "只传本人指定的同一模板字段，不传整段文本。utility_account 的 account_number 仅用于公共服务户号。custom 的 category 和 label_1 至 label_3 默认为 L1，不要填写隐私。",
             "additionalProperties": false,
             "minProperties": 1,
             "properties": {
@@ -76,7 +76,14 @@
               "recipient": {"type": "string"}, "province": {"type": "string"}, "city": {"type": "string"},
               "district": {"type": "string"}, "detail": {"type": "string"}, "postal_code": {"type": "string"}, "address_type": {"type": "string"},
               "title": {"type": "string"}, "tax_id": {"type": "string"}, "company_address": {"type": "string"},
-              "company_phone": {"type": "string"}, "bank": {"type": "string"}
+              "company_phone": {"type": "string"}, "bank": {"type": "string"},
+              "service_type": {"type": "string"}, "provider": {"type": "string"}, "account_number": {"type": "string"}, "note": {"type": "string"},
+              "relation": {"type": "string"}, "alt_phone": {"type": "string"}, "address": {"type": "string"},
+              "birthday": {"type": "string", "description": "YYYY-MM-DD"},
+              "category": {"type": "string"},
+              "label_1": {"type": "string"}, "value_1": {"type": "string"},
+              "label_2": {"type": "string"}, "value_2": {"type": "string"},
+              "label_3": {"type": "string"}, "value_3": {"type": "string"}
             }
           }
         }

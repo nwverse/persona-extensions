@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -23,17 +24,6 @@ const (
 	createArgs = `{"template_id":"address","title":"Home","fields":{"recipient":"Synthetic Person","detail":"42 Test Lane"}}`
 	updateArgs = `{"record_id":"mobile","fields":{"phone":"00022224444"}}`
 )
-
-func draftHost(test *testing.T, dir, key string) *exttest.Host {
-	test.Helper()
-	if binary := os.Getenv("PERSONAL_VAULT_BIN"); binary != "" {
-		return exttest.StartWith(test, manifest, exttest.Program(test, binary), func(params *wire.InitializeParams) {
-			params.Extension.DataDir = dir
-			params.Secrets = map[string]string{"vault_key": key}
-		})
-	}
-	return lookupHost(test, dir, key)
-}
 
 func draftRPC(test *testing.T, host *exttest.Host, method, name, args, requestID, wantCode string) string {
 	test.Helper()
@@ -97,7 +87,7 @@ func TestDraftApprovalRoundTrip(test *testing.T) {
 	dir := test.TempDir()
 	var recordID, args string
 	test.Run("first record", func(test *testing.T) {
-		host := draftHost(test, dir, testVaultKey)
+		host := lookupHost(test, dir, testVaultKey)
 		args, recordID = prepare(test, host, createArgs, 0)
 		summary := draftRPC(test, host, "describe", commitTool, args, "", "")
 		assertRedacted(test, args+summary)
@@ -121,7 +111,7 @@ func TestDraftApprovalRoundTrip(test *testing.T) {
 	if test.Failed() {
 		return
 	}
-	host := draftHost(test, dir, testVaultKey)
+	host := lookupHost(test, dir, testVaultKey)
 	before := ciphertext(test, dir)
 	assertRedacted(test, string(before))
 	text := lookupCall(test, host, fmt.Sprintf(`{"record_id":%q,"recipe":"address_detail"}`, recordID), "")
@@ -144,11 +134,108 @@ func TestDraftApprovalRoundTrip(test *testing.T) {
 	}
 }
 
+func TestDraftTemplateSchema(test *testing.T) {
+	var spec wire.Manifest
+	if err := json.Unmarshal(manifest, &spec); err != nil {
+		test.Fatal(err)
+	}
+	var schema struct {
+		Properties struct {
+			Template struct{ Enum []string } `json:"template_id"`
+			Fields   struct {
+				AdditionalProperties *bool
+				Properties           map[string]struct{ Type string }
+			}
+		}
+	}
+	for _, tool := range spec.Contributes.McpTools {
+		if tool.ID == prepareTool {
+			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+				test.Fatal(err)
+			}
+		}
+	}
+	allowed := []string{"identity", "contact", "address", "invoice", "utility_account", "key_contact", "custom"}
+	fields := schema.Properties.Fields
+	if !slices.Equal(schema.Properties.Template.Enum, allowed) || fields.AdditionalProperties == nil || *fields.AdditionalProperties {
+		test.Fatal("draft schema must allow only the seven chat templates and close the field set")
+	}
+	expected := map[string]bool{}
+	for _, template := range vault.Templates() {
+		if !slices.Contains(allowed, template.ID) {
+			continue
+		}
+		for _, field := range template.Fields {
+			if field.DefaultSensitivity != vault.L3 {
+				expected[field.Key] = true
+			}
+		}
+	}
+	for key := range expected {
+		if fields.Properties[key].Type != "string" {
+			test.Errorf("missing string field %s", key)
+		}
+	}
+	if len(fields.Properties) != len(expected) {
+		test.Fatal("draft field set does not match the permitted templates")
+	}
+}
+
+func TestDraftExtendedTemplateRoundTrip(test *testing.T) {
+	for _, entry := range []struct {
+		template, fields, pick, want string
+	}{
+		{"utility_account", `{"service_type":"Water","provider":"City","account_number":"UTIL-6655","note":"Private"}`, `"fields":["account_number"]`, "****6655"},
+		{"key_contact", `{"name":"Synthetic Person","relation":"Parent","phone":"00022224444","alt_phone":"00011113333","address":"42 Test Lane","birthday":"1990-02-20","note":"Private"}`, `"recipe":"contact_card"`, "000****4444"},
+		{"custom", `{"category":"Library","label_1":"Branch","value_1":"Private","label_2":"Shelf","value_2":"West","label_3":"Row","value_3":"Two"}`, `"fields":["value_1"]`, "****"},
+	} {
+		test.Run(entry.template, func(test *testing.T) {
+			host := lookupHost(test, test.TempDir(), testVaultKey)
+			input := fmt.Sprintf(`{"template_id":%q,"title":"Example","fields":%s}`, entry.template, entry.fields)
+			args, id := prepare(test, host, input, 0)
+			card := draftRPC(test, host, "describe", commitTool, args, "", "")
+			receipt := draftRPC(test, host, "do", commitTool, args, "mt_"+entry.template, "")
+			text := lookupCall(test, host, fmt.Sprintf(`{"record_id":%q,%s}`, id, entry.pick), "")
+			combined := card + receipt + text
+			assertRedacted(test, combined)
+			if !strings.Contains(card, id) || !strings.Contains(receipt, id) || !strings.Contains(text, "L2") || !strings.Contains(text, entry.want) || strings.Contains(combined, "Private") || strings.Contains(combined, "UTIL-6655") {
+				test.Fatal("expected a masked approval, receipt and L2 lookup for the new record")
+			}
+			if entry.template == "custom" && lookupCall(test, host, fmt.Sprintf(`{"record_id":%q,"fields":["category"]}`, id), "") != "Library" {
+				test.Fatal("expected L1 custom category")
+			}
+		})
+	}
+}
+
+func TestDraftRejectsOwnerOnlyTemplatesEvenWithoutSecrets(test *testing.T) {
+	dir := test.TempDir()
+	owner, version := seedLookup(test, dir, testVaultKey)
+	host := lookupHost(test, dir, testVaultKey)
+	for template, field := range map[string]string{"bank_card": "account_alias", "document": "doc_type", "emergency_health": "emergency_relation"} {
+		var err error
+		version, err = owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
+			ID: template, TemplateID: template, SubjectID: "self", Title: "Example", Fields: map[string]string{field: "Example"},
+		}})
+		if err != nil {
+			test.Fatal(err)
+		}
+		before := ciphertext(test, dir)
+		for _, target := range []string{`"template_id":"` + template + `","title":"Example"`, `"record_id":"` + template + `"`} {
+			args := fmt.Sprintf(`{%s,"fields":{%q:"Changed"}}`, target, field)
+			message := draftRPC(test, host, "call", prepareTool, args, "", "forbidden")
+			if !strings.Contains(message, "个人资料库") || strings.Contains(message, "Changed") || !bytes.Equal(before, ciphertext(test, dir)) {
+				test.Fatal("expected a safe refusal directing the owner to the vault page")
+			}
+		}
+	}
+}
+
 func TestDraftDenialAndUIConflict(test *testing.T) {
 	dir := test.TempDir()
 	_, version := seedLookup(test, dir, testVaultKey)
 	before := ciphertext(test, dir)
-	host := draftHost(test, dir, testVaultKey)
+	host := lookupHost(test, dir, testVaultKey)
 	args, _ := prepare(test, host, updateArgs, version)
 	card := draftRPC(test, host, "describe", commitTool, args, "", "")
 	assertRedacted(test, card)
@@ -172,7 +259,7 @@ func TestDraftExpiresAtFifteenMinutes(test *testing.T) {
 		dir := test.TempDir()
 		_, version := seedLookup(test, dir, testVaultKey)
 		before := ciphertext(test, dir)
-		host := draftHost(test, dir, testVaultKey)
+		host := lookupHost(test, dir, testVaultKey)
 		args, _ := prepare(test, host, updateArgs, version)
 		draftRPC(test, host, "describe", commitTool, args, "", "")
 		time.Sleep(15 * time.Minute)
@@ -202,7 +289,7 @@ func TestDraftUpdatesOnlySuppliedFields(test *testing.T) {
 			test.Fatal(err)
 		}
 	}
-	host := draftHost(test, dir, testVaultKey)
+	host := lookupHost(test, dir, testVaultKey)
 	args, _ := prepare(test, host, `{"record_id":"office","fields":{"detail":"42 Test Lane"}}`, version)
 	card := draftRPC(test, host, "describe", commitTool, args, "", "")
 	if !strings.Contains(card, "详细地址") || strings.Contains(card, "收件人") {
@@ -233,7 +320,7 @@ func TestDraftRejectsPolicyCredentialsAndSubstitution(test *testing.T) {
 		test.Fatal(err)
 	}
 	before := ciphertext(test, dir)
-	host := draftHost(test, dir, testVaultKey)
+	host := lookupHost(test, dir, testVaultKey)
 	for _, args := range []string{
 		`{"record_id":"mobile","fields":{"phone":"00022224444"},"sensitivity":1}`,
 		`{"record_id":"mobile","fields":{"phone":"00022224444"},"field_sensitivity":{"phone":1}}`,
@@ -254,6 +341,14 @@ func TestDraftRejectsPolicyCredentialsAndSubstitution(test *testing.T) {
 		assertRedacted(test, draftRPC(test, host, "call", prepareTool, args, "", "invalid_params"))
 	}
 	for _, args := range []string{
+		`{"template_id":"bank_card","title":"Bank","fields":{"card_number":"000000009876"}}`,
+		`{"template_id":"document","title":"Travel","fields":{"doc_number":"000000009876"}}`,
+		`{"template_id":"emergency_health","title":"Health","fields":{"medical_notes":"Synthetic Person"}}`,
+		`{"template_id":"utility_account","title":"Gas","fields":{"note":"PIN 1234"}}`,
+		`{"template_id":"key_contact","title":"Office","fields":{"note":"CVV 123"}}`,
+		`{"template_id":"custom","title":"Test","fields":{"label_1":"OTP","value_1":"123456"}}`,
+		`{"template_id":"custom","title":"Test","fields":{"label_1":"Master passphrase","value_1":"000000009876"}}`,
+		`{"template_id":"custom","title":"API key","fields":{"value_1":"000000009876"}}`,
 		`{"template_id":"invoice","title":"Billing","fields":{"bank_account":"000000009876"}}`,
 		`{"record_id":"billing","fields":{"title":"Changed"}}`,
 		`{"record_id":"mobile","fields":{"email":"test@example.org"}}`,
@@ -312,7 +407,7 @@ func TestDraftRequiresHostRequestID(test *testing.T) {
 func TestDraftFailsClosed(test *testing.T) {
 	dir := test.TempDir()
 	_, version := seedLookup(test, dir, testVaultKey)
-	host := draftHost(test, dir, testVaultKey)
+	host := lookupHost(test, dir, testVaultKey)
 	args, _ := prepare(test, host, updateArgs, version)
 	before := ciphertext(test, dir)
 	check := func(host *exttest.Host) {
@@ -332,14 +427,14 @@ func TestDraftFailsClosed(test *testing.T) {
 		}
 	}
 	for _, key := range []string{"", "bad", strings.Repeat("ef", 32)} {
-		check(draftHost(test, dir, key))
+		check(lookupHost(test, dir, key))
 	}
 	before[len(before)-1] ^= 1
 	if err := os.WriteFile(filepath.Join(dir, "vault.pv"), before, 0o600); err != nil {
 		test.Fatal(err)
 	}
 	check(host)
-	check(draftHost(test, dir, testVaultKey))
+	check(lookupHost(test, dir, testVaultKey))
 }
 
 type lostAckStore struct {
