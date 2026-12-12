@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -58,10 +60,25 @@ type exitAuditOpts struct {
 	LineStats             string
 	WireHubCaps           string
 	NonMainRecallVerified bool
+	ProbeYieldedRecall    bool
+}
+
+// yieldedRecallProbe summarizes text-free recall reachability for standing
+// candidates yielded to recall under -list applicability.
+type yieldedRecallProbe struct {
+	Probed    int      `json:"probed"`
+	Hit       int      `json:"hit"`
+	MissedIDs []string `json:"missed_ids"`
+}
+
+type exitAuditCLIOutput struct {
+	*exitaudit.Report
+	YieldedRecallProbe *yieldedRecallProbe `json:"yielded_recall_probe,omitempty"`
 }
 
 // exitAuditCmd: enkeep-memory exit-audit -state <state dir|state.json> [-claims-read off|shadow|on] [-today YYYY-MM-DD]
 // [-lang zh-Hans|en] [-resident-bytes N] [-list legacy|applicability|core15] [-line-stats <file>] [-wire-hub-caps <caps|none>]
+// [-probe-yielded-recall]
 func exitAuditCmd(args []string) error {
 	fs := flag.NewFlagSet("exit-audit", flag.ContinueOnError)
 	var o exitAuditOpts
@@ -74,6 +91,7 @@ func exitAuditCmd(args []string) error {
 	fs.StringVar(&o.LineStats, "line-stats", "", "optional JSON file with the unified line formatter's counts")
 	fs.StringVar(&o.WireHubCaps, "wire-hub-caps", exitAuditDefaultWireHubCaps, "comma-separated hub capabilities assumed for offline wire-applicability audit (memory_applicability,memory_applicability_reincluded, or none)")
 	fs.BoolVar(&o.NonMainRecallVerified, "non-main-recall-verified", false, "with -list applicability, move non-sensitive personal details out of standing once non-main entity recall is verified")
+	fs.BoolVar(&o.ProbeYieldedRecall, "probe-yielded-recall", false, "with -list applicability, probe recall reachability for yielded primarily_elsewhere and no_evidence_here IDs and emit a text-free summary")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -83,11 +101,18 @@ func exitAuditCmd(args []string) error {
 	if strings.TrimSpace(o.State) == "" {
 		return fmt.Errorf("-state is required")
 	}
-	rep, err := runExitAudit(o)
+	rep, probe, err := runExitAuditWithProbe(o)
 	if err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(rep, "", "  ")
+	var payload any = rep
+	if probe != nil {
+		payload = exitAuditCLIOutput{
+			Report:             rep,
+			YieldedRecallProbe: probe,
+		}
+	}
+	b, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -328,21 +353,26 @@ func exitAuditWireApplicabilityWithOptions(st *store.State, extras []memsrc.Extr
 // runExitAudit loads the state read-only, compiles the per-turn standing set,
 // reads the applicability correction log and runs the audit.
 func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
+	rep, _, err := runExitAuditWithProbe(o)
+	return rep, err
+}
+
+func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallProbe, error) {
 	mode, err := exitAuditAllocMode(o.List)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	room, err := exitAuditRoom(mode, o.ResidentBytes)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	wireHubCaps, err := parseExitAuditWireHubCaps(o.WireHubCaps)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	claimsRead, claimsReadSource, err := resolveOfflineClaimsReadFlag(o.ClaimsRead, curate.ClaimsReadOn)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	stPath, dir := o.State, o.State
 	if info, err := os.Stat(o.State); err == nil && !info.IsDir() {
@@ -353,12 +383,12 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	var stats *exitline.AuditStats
 	if strings.TrimSpace(o.LineStats) != "" {
 		if stats, err = loadExitAuditLineStats(o.LineStats); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	st, err := readState(stPath)
 	if err != nil {
-		return nil, fmt.Errorf("read state: %w", err)
+		return nil, nil, fmt.Errorf("read state: %w", err)
 	}
 	today := strings.TrimSpace(o.Today)
 	if today == "" {
@@ -374,11 +404,11 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	}
 	src, err := loadOfflineExitSources(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, true)
 	if claimsIn.CorrectionsErr != nil {
-		return nil, fmt.Errorf("read applicability corrections: %w", claimsIn.CorrectionsErr)
+		return nil, nil, fmt.Errorf("read applicability corrections: %w", claimsIn.CorrectionsErr)
 	}
 	log, issues := claimsIn.Corrections, claimsIn.CorrectionsIssues
 	isApp := mode == memsrc.StandingProfileApplicability
@@ -439,7 +469,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	}
 	files, skipped, err := exitAuditFilesWithClaims(st, today, lang, claimsIn)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	entries := exitAuditEntries(st, cands, files, log)
 	exitAuditLoadCarrierColdEntriesWithTransitions(st, entries, carrierGroups, carrierTransitions, log)
@@ -520,7 +550,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		wuTotal, wuByReason, wuIDs := memsrc.AuditWireUnavailableDrops(st, extras, today, auditSrc)
 		prof, err := profile.Load(dir)
 		if err != nil {
-			return nil, fmt.Errorf("load profile: %w", err)
+			return nil, nil, fmt.Errorf("load profile: %w", err)
 		}
 		synthAudit := memsrc.AuditSynthesisDrops(st, prof, extras, today, auditSrc)
 		var selfCardSynthAudit exitline.SynthesisFilterAudit
@@ -604,7 +634,240 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	})
 	rep.ClaimsRead = claimsRead
 	rep.ClaimsReadSource = claimsReadSource
-	return &rep, nil
+	var probe *yieldedRecallProbe
+	if o.ProbeYieldedRecall {
+		probe = probeYieldedRecall(st, src, claimsIn, today, yieldStats)
+	}
+	return &rep, probe, nil
+}
+
+// probeYieldedRecall runs recall.Search against every yielded Tier 1
+// (primarily_elsewhere, using each item's own LimitedTo project/space context)
+// and Tier 2 (no_evidence_here, using a main-conversation query) ID and returns
+// a strictly text-free {probed, hit, missed_ids} summary.
+func probeYieldedRecall(st *store.State, src offlineExitSources, claimsIn sharedClaimsInput, today string, yieldStats *memsrc.StandingYieldStats) *yieldedRecallProbe {
+	out := &yieldedRecallProbe{
+		MissedIDs: []string{},
+	}
+	if st == nil || yieldStats == nil || len(yieldStats.YieldedIDsByTier) == 0 {
+		return out
+	}
+
+	seen := map[string]bool{}
+	tiers := []string{
+		memsrc.YieldTierPrimarilyElsewhere,
+		memsrc.YieldTierNoEvidenceHere,
+	}
+	for _, tierKey := range tiers {
+		ids := yieldStats.YieldedIDsByTier[tierKey]
+		for _, rawID := range ids {
+			id := strings.TrimSpace(rawID)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out.Probed++
+
+			targetIDs, backing := resolveYieldedProbeBacking(st, id, src)
+			matched := false
+			if tierKey == memsrc.YieldTierPrimarilyElsewhere {
+				places := extractYieldedLimitedPlaces(id, backing, src, claimsIn)
+				placeQuery := strings.Join(places, " ")
+				if placeQuery != "" {
+					res := recall.Search(st, recall.Query{
+						Text:  placeQuery,
+						Limit: recall.MostLimit,
+						Today: today,
+					})
+					matched = recallResultHitsAny(res, targetIDs)
+				}
+				if !matched {
+					cue := probeYieldedTopicCue(id, backing, src)
+					combined := strings.TrimSpace(placeQuery + " " + cue)
+					if combined != "" && combined != placeQuery {
+						res := recall.Search(st, recall.Query{
+							Text:  combined,
+							Limit: recall.MostLimit,
+							Today: today,
+						})
+						matched = recallResultHitsAny(res, targetIDs)
+					}
+				}
+			} else {
+				cue := probeYieldedTopicCue(id, backing, src)
+				if cue == "" {
+					cue = id
+				}
+				res := recall.Search(st, recall.Query{
+					Text:  cue,
+					Limit: recall.MostLimit,
+					Today: today,
+				})
+				matched = recallResultHitsAny(res, targetIDs)
+			}
+			if matched {
+				out.Hit++
+			} else {
+				out.MissedIDs = append(out.MissedIDs, id)
+			}
+		}
+	}
+	sort.Strings(out.MissedIDs)
+	return out
+}
+
+func resolveYieldedProbeBacking(st *store.State, id string, src offlineExitSources) (map[string]bool, []*entry.Entry) {
+	targetIDs := map[string]bool{}
+	var backing []*entry.Entry
+	if e := st.Entries[id]; e != nil {
+		targetIDs[id] = true
+		backing = append(backing, e)
+		return targetIDs, backing
+	}
+	seen := map[string]bool{}
+	for _, bid := range independentLineEntries(id, src) {
+		bid = strings.TrimSpace(bid)
+		if bid == "" || seen[bid] {
+			continue
+		}
+		seen[bid] = true
+		targetIDs[bid] = true
+		if e := st.Entries[bid]; e != nil {
+			backing = append(backing, e)
+		}
+	}
+	return targetIDs, backing
+}
+
+func recallResultHitsAny(res recall.Result, targetIDs map[string]bool) bool {
+	if len(targetIDs) == 0 {
+		return false
+	}
+	for _, h := range res.Hits {
+		if targetIDs[h.ID] {
+			return true
+		}
+	}
+	for _, ec := range res.Entities {
+		for _, h := range ec.Rules {
+			if targetIDs[h.ID] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractYieldedLimitedPlaces(id string, backing []*entry.Entry, src offlineExitSources, claimsIn sharedClaimsInput) []string {
+	var places []string
+	seen := map[string]bool{}
+	mainNames := settle.NormalizeMainSpaceNames(claimsIn.Base.MainSpaceNames)
+	isMainSpace := func(sp string) bool {
+		sp = strings.ToLower(strings.TrimSpace(sp))
+		if sp == "" || sp == "main" {
+			return true
+		}
+		for _, m := range mainNames {
+			if strings.EqualFold(strings.TrimSpace(m), sp) {
+				return true
+			}
+		}
+		return false
+	}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		k := strings.ToLower(s)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		places = append(places, s)
+	}
+
+	if len(backing) > 0 {
+		rr := exitline.ReadingFromEntriesResolved(claimsIn.Source, id, backing, claimsIn.Base)
+		for _, gr := range rr.Reading.Groups {
+			for _, lp := range gr.App.Place.LimitedTo {
+				if p := strings.TrimSpace(lp.Project); p != "" {
+					add(p)
+				}
+				if sp := strings.TrimSpace(lp.Space); sp != "" && !isMainSpace(sp) {
+					add(sp)
+				}
+				if strings.TrimSpace(lp.Project) == "" && strings.TrimSpace(lp.Space) == "" {
+					if tk := strings.TrimSpace(lp.Task); tk != "" {
+						add(tk)
+					}
+				}
+			}
+		}
+		for _, e := range backing {
+			for _, sc := range e.Scopes {
+				if strings.EqualFold(sc.Kind, entry.ScopeGlobal) {
+					continue
+				}
+				if name := strings.TrimSpace(sc.Name); name != "" && !isMainSpace(name) {
+					add(name)
+				}
+			}
+		}
+	}
+	if src.Ledger != nil {
+		if r := src.Ledger.Rules[id]; r != nil {
+			sc := strings.TrimSpace(r.Scope)
+			if sc != "" && !strings.EqualFold(sc, "global") {
+				for _, pfx := range []string{"project:", "space:", "workspace:"} {
+					if _, ok := strings.CutPrefix(strings.ToLower(sc), pfx); ok {
+						sc = strings.TrimSpace(sc[len(pfx):])
+						break
+					}
+				}
+				if sc != "" && !isMainSpace(sc) {
+					add(sc)
+				}
+			}
+		}
+	}
+	return places
+}
+
+func probeYieldedTopicCue(id string, backing []*entry.Entry, src offlineExitSources) string {
+	var raw string
+	if len(backing) > 0 && backing[0] != nil {
+		raw = recall.Line(backing[0])
+		if strings.TrimSpace(raw) == "" {
+			raw = backing[0].Shown()
+		}
+	}
+	if strings.TrimSpace(raw) == "" && src.Ledger != nil {
+		if r := src.Ledger.Rules[id]; r != nil {
+			raw = r.Text
+		}
+	}
+	if strings.TrimSpace(raw) == "" && src.Overview != nil {
+		if p := src.Overview.Patterns[id]; p != nil {
+			raw = p.Text
+		}
+	}
+	if strings.TrimSpace(raw) == "" && src.Portrait != nil {
+		for _, sec := range src.Portrait.Sections {
+			for _, cl := range sec.Claims {
+				if strings.TrimSpace(cl.ID) == id {
+					raw = cl.Text
+					break
+				}
+			}
+		}
+	}
+	raw = strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	runes := []rune(raw)
+	if len(runes) > 64 {
+		raw = strings.TrimSpace(string(runes[:64]))
+	}
+	return raw
 }
 
 // exitAuditFilesWithClaims are the exit files a compile would write now

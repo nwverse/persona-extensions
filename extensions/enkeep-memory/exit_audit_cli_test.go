@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -953,5 +954,182 @@ func TestExitAuditZeroCarrierEventsByteIdenticalWithSidecars(t *testing.T) {
 	}
 	if string(rawWith) != string(rawNil) {
 		t.Fatalf("zero-carrier audit JSON diverged between populated and nil CarrierGroups:\nwith: %s\nnil:  %s", rawWith, rawNil)
+	}
+}
+
+func TestExitAuditProbeYieldedRecallSummaryIsTextFree(t *testing.T) {
+	memsrc.ClearPagePoolCache()
+	dir := t.TempDir()
+	stH, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stH.S.ActiveDays = []string{"2026-12-08", "2026-12-09"}
+	stH.S.Exits = &entry.Exits{
+		Projects: []entry.KBProject{
+			{ID: "project-orchard", Name: "Orchard"},
+			{ID: "project-shed", Name: "Shed"},
+		},
+	}
+
+	const secretBodySentinel = "SYNTHETIC_BODY_SENTINEL_NEVER_IN_PROBE"
+	mainCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	shedCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-shed", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	orchardCoord := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Ws: "project-orchard", Cls: string(entry.SessionCodingAgent), Ro: "user"}
+	pad := strings.Repeat("botanical-specimen-catalog ", 15)
+
+	// 65 Tier-3 evidence_here contracts (~450 B each -> ~29.2 KB).
+	for i := 0; i < 65; i++ {
+		id := fmt.Sprintf("synth-probe-t3-%02d", i)
+		text := fmt.Sprintf("Main greenhouse log rule %02d for kiln schedule: %s", i, pad)
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Choice: text, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-08",
+				SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		e.Claims = buildRootApplicabilityClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			mainCoord, "2026-12-08",
+		)
+		stH.S.Entries[id] = e
+	}
+
+	// 15 Tier-2 no_evidence_here contracts (~480 B each -> ~7.2 KB; overflows 32768 B so Tier-2 yields).
+	for i := 0; i < 15; i++ {
+		id := fmt.Sprintf("synth-probe-t2-%02d", i)
+		text := fmt.Sprintf("Shed drying bench note %02d %s: %s", i, secretBodySentinel, pad)
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Choice: text, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-08",
+				Workspace: "project-shed", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		e.Claims = buildRootApplicabilityClaims(t, e,
+			entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+			shedCoord, "2026-12-08",
+		)
+		stH.S.Entries[id] = e
+	}
+
+	// 12 Tier-1 primarily_elsewhere contracts (project-orchard, ~480 B each -> all 12 yield).
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("synth-probe-t1-%02d", i)
+		text := fmt.Sprintf("Orchard trellis pruning rule %02d for project-orchard %s: %s", i, secretBodySentinel, pad)
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Choice: text, Count: 3, First: "2026-11-01", Last: "2026-12-08",
+			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-orchard"}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-08",
+				Workspace: "project-orchard", SessionClass: entry.SessionCodingAgent, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		e.Claims = buildRootApplicabilityClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-orchard"}}, Ss: entry.ClaimStated, D: true},
+			orchardCoord, "2026-12-08",
+		)
+		stH.S.Entries[id] = e
+	}
+
+	if err := stH.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, probe, err := runExitAuditWithProbe(exitAuditOpts{
+		State:              dir,
+		Today:              "2026-12-09",
+		Lang:               "en",
+		List:               memsrc.StandingProfileApplicability,
+		ResidentBytes:      memsrc.ApplicabilityMaxResidentBytes,
+		ClaimsRead:         curate.ClaimsReadOn,
+		ProbeYieldedRecall: true,
+	})
+	if err != nil {
+		t.Fatalf("runExitAuditWithProbe: %v", err)
+	}
+	if !rep.Pass {
+		t.Fatalf("audit failed unexpectedly: failures=%+v", rep.Failures)
+	}
+	ys := rep.PerTurn.YieldedByTier
+	if ys == nil {
+		t.Fatal("yielded_by_tier must be populated")
+	}
+	tier1IDs := ys.YieldedIDsByTier[memsrc.YieldTierPrimarilyElsewhere]
+	tier2IDs := ys.YieldedIDsByTier[memsrc.YieldTierNoEvidenceHere]
+	if len(tier1IDs) != 12 || len(tier2IDs) == 0 {
+		t.Fatalf("expected both tier-1 (12) and tier-2 (>0) yielded IDs, got tier1=%d tier2=%d (stats=%+v)", len(tier1IDs), len(tier2IDs), ys)
+	}
+	if ys.HardYielded != 0 || ys.UsedBytes <= memsrc.MaxResidentBytes || ys.UsedBytes > memsrc.ApplicabilityMaxResidentBytes {
+		t.Fatalf("unexpected yield stats totals: %+v", ys)
+	}
+	if probe == nil {
+		t.Fatal("expected non-nil yielded recall probe")
+	}
+	wantProbed := len(tier1IDs) + len(tier2IDs)
+	if probe.Probed != wantProbed || probe.Hit != wantProbed || len(probe.MissedIDs) != 0 {
+		t.Fatalf("probe = %+v, want probed=%d hit=%d missed=[]", probe, wantProbed, wantProbed)
+	}
+	probeJSON, err := json.Marshal(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(probeJSON), secretBodySentinel) {
+		t.Fatalf("probe JSON leaked entry body text: %s", probeJSON)
+	}
+
+	// Verify CLI -probe-yielded-recall flag serializes yielded_recall_probe with {probed, hit, missed_ids} and zero body text.
+	origStdout := os.Stdout
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = wPipe
+	cmdErr := exitAuditCmd([]string{
+		"-state", dir,
+		"-today", "2026-12-09",
+		"-lang", "en",
+		"-list", memsrc.StandingProfileApplicability,
+		"-resident-bytes", "32768",
+		"-claims-read", curate.ClaimsReadOn,
+		"-probe-yielded-recall",
+	})
+	_ = wPipe.Close()
+	os.Stdout = origStdout
+	cliOut, readErr := io.ReadAll(rPipe)
+	_ = rPipe.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if cmdErr != nil {
+		t.Fatalf("exitAuditCmd(-probe-yielded-recall): %v", cmdErr)
+	}
+	var decoded struct {
+		YieldedRecallProbe *yieldedRecallProbe `json:"yielded_recall_probe"`
+	}
+	if err := json.Unmarshal(cliOut, &decoded); err != nil {
+		t.Fatalf("unmarshal CLI output: %v\n%s", err, cliOut)
+	}
+	if decoded.YieldedRecallProbe == nil || decoded.YieldedRecallProbe.Probed != wantProbed || decoded.YieldedRecallProbe.Hit != wantProbed || len(decoded.YieldedRecallProbe.MissedIDs) != 0 {
+		t.Fatalf("CLI yielded_recall_probe = %+v, want probed=%d hit=%d missed=[]", decoded.YieldedRecallProbe, wantProbed, wantProbed)
+	}
+	if strings.Contains(string(cliOut), secretBodySentinel) {
+		t.Fatalf("CLI output leaked yielded body text")
+	}
+
+	// Verify an unrecallable yielded ID is reported in missed_ids cleanly.
+	missedProbe := probeYieldedRecall(stH.S, offlineExitSources{}, sharedClaimsInput{}, "2026-12-09", &memsrc.StandingYieldStats{
+		NoEvidenceHere: 1,
+		YieldedIDsByTier: map[string][]string{
+			memsrc.YieldTierNoEvidenceHere: {"synth-missing-entry"},
+		},
+	})
+	if missedProbe.Probed != 1 || missedProbe.Hit != 0 || !slices.Equal(missedProbe.MissedIDs, []string{"synth-missing-entry"}) {
+		t.Fatalf("missed probe = %+v, want probed=1 hit=0 missed=[synth-missing-entry]", missedProbe)
 	}
 }
