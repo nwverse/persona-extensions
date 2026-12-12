@@ -125,13 +125,19 @@ func TestDSLControlAndVisibilityContract(t *testing.T) {
 
 func TestDSLSteamNavigation(t *testing.T) {
 	fake := newFakeSteam(t, time.Second)
-	host := startCacheHost(t, &app{}, fake.http, fake.key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q}`, fixtureID), time.Now)
+	steam := &app{}
+	host := startCacheHost(t, steam, fake.http, fake.key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q}`, fixtureID), time.Now)
 	for _, version := range []int{12, 14, 15} {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
 			nav := dslNav(version, "en")
 			overview := viewAnswer(t, host, nav)
 			requireStoreOK(t, checkDSLVersion(overview, version))
-			tonight := act(t, host, nav, overview, tonightAction, nil)
+			var tonight wire.View
+			if version < 15 {
+				tonight = act(t, host, nav, overview, tonightAction, nil)
+			} else {
+				tonight = detailActionView(t, steam, nav, overview, tonightAction, nil)
+			}
 			requireStoreOK(t, checkDSLVersion(tonight, version))
 			if version < 15 {
 				mood := findComponentByKey(tonight, "tonight-mood")
@@ -142,6 +148,35 @@ func TestDSLSteamNavigation(t *testing.T) {
 				requireStoreOK(t, checkDSLVersion(changed, version))
 				if got := findComponentByKey(changed, mood.Key); got == nil || got.Value != tonightMoodShort {
 					t.Fatalf("fallback did not switch moods: %+v", got)
+				}
+			} else {
+				if tonight.Model == nil {
+					t.Fatal("v15 tonight view missing local DataModel")
+				}
+				budgetBar := findComponentByKey(tonight, "tonight-budget-bar")
+				moodBar := findComponentByKey(tonight, "tonight-mood-bar")
+				if budgetBar == nil || budgetBar.Type != wire.ComponentControlBar || moodBar == nil || moodBar.Type != wire.ComponentControlBar {
+					t.Fatalf("v15 tonight view missing control_bars: budget=%+v mood=%+v", budgetBar, moodBar)
+				}
+				for _, b := range tonightBudgets {
+					for _, m := range tonightMoods {
+						visibleSections := 0
+						for _, sec := range tonight.Sections {
+							if sec.Visible == nil {
+								continue
+							}
+							val, err := wire.EvalExpr(*sec.Visible, map[string]any{tonightBudgetField: b, tonightMoodField: m})
+							if err != nil {
+								t.Fatalf("eval visible for %s/%s: %v", b, m, err)
+							}
+							if show, _ := val.(bool); show {
+								visibleSections++
+							}
+						}
+						if visibleSections != 1 {
+							t.Fatalf("v15 tonight (%s,%s): expected exactly 1 visible pick section, got %d", b, m, visibleSections)
+						}
+					}
 				}
 			}
 		})

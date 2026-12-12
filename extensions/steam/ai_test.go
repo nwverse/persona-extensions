@@ -81,7 +81,7 @@ func TestAIEntryAvailability(t *testing.T) {
 			if tc.name == "default" {
 				localized := viewAnswer(t, host, dslNav(12, "zh-Hans"))
 				check(localized, gameRecommendAction, gameRecommendAction, "调研工具已开启，游戏发现技能未开启")
-				tonight := act(t, host, nav, overview, tonightAction, nil)
+				tonight := detailActionView(t, steam, nav, overview, tonightAction, nil)
 				check(tonight, libraryRecommendAction, libraryRecommendAction, "")
 				result := actionResult(t, host, nav, tonight, libraryRecommendAction, nil)
 				if result.OpenURL != topicComposeURL(libraryRecommendPromptID, libraryRecommendPromptText) {

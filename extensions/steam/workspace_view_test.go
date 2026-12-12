@@ -417,7 +417,8 @@ func TestTonightPickInteractiveSubViewBilingual(t *testing.T) {
 	requireStoreOK(t, store.Set(fixtureID, 601, BacklogEntry{Status: BacklogPlaying}))
 	requireStoreOK(t, store.Set(fixtureID, 602, BacklogEntry{Status: BacklogQueued}))
 
-	h := startTestHost(t, f, fixtureID, "US", dir)
+	steam := &app{}
+	h := startCacheHost(t, steam, f.http, f.key, dir, fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID), time.Now)
 
 	for _, tc := range []struct {
 		locale string
@@ -493,6 +494,65 @@ func TestTonightPickInteractiveSubViewBilingual(t *testing.T) {
 			if backToOverview.Tabs == nil || backToOverview.Tabs.Value != tabOverview {
 				t.Fatalf("back from Tonight's Pick did not return to overview: %+v", backToOverview.Tabs)
 			}
+
+			// Verify UI v15 zero-roundtrip local filtering, strict budget bounds, and shuffle preserving client selection.
+			nav15 := dslNav(15, tc.locale)
+			tp15 := detailActionView(t, steam, nav15, viewAnswer(t, h, nav15), tonightAction, nil)
+			requireStoreOK(t, checkDSLVersion(tp15, 15))
+			modelBytes, err := json.Marshal(tp15.Model)
+			requireStoreOK(t, err)
+			if len(modelBytes) > 1024 {
+				t.Fatalf("v15 tonight model unexpectedly large: %d bytes", len(modelBytes))
+			}
+			if total := countWireSectionItems(tp15.Sections); total > v15LocalMultiTabItemBudget {
+				t.Fatalf("v15 tonight item count %d exceeds budget %d", total, v15LocalMultiTabItemBudget)
+			}
+			visiblePickTitle := func(v wire.View, b, m string) string {
+				t.Helper()
+				var matched []wire.Section
+				for _, sec := range v.Sections {
+					if sec.Visible == nil {
+						continue
+					}
+					val, evalErr := wire.EvalExpr(*sec.Visible, map[string]any{tonightBudgetField: b, tonightMoodField: m})
+					requireStoreOK(t, evalErr)
+					if show, _ := val.(bool); show {
+						matched = append(matched, sec)
+					}
+				}
+				if len(matched) != 1 {
+					t.Fatalf("expected 1 visible section for (%s,%s), got %d", b, m, len(matched))
+				}
+				rows := componentRows(matched[0])
+				if len(rows) == 0 {
+					return ""
+				}
+				return rows[0].Title
+			}
+			if got := visiblePickTitle(tp15, tonightBudget2h, tonightMoodContinue); !strings.Contains(got, "Active Campaign") {
+				t.Fatalf("v15 continue top pick = %q, want Active Campaign", got)
+			}
+			if got := visiblePickTitle(tp15, tonightBudget2h, tonightMoodBacklog); !strings.Contains(got, "Queued Backlog") {
+				t.Fatalf("v15 backlog top pick = %q, want Queued Backlog", got)
+			}
+			if got := visiblePickTitle(tp15, tonightBudget30m, tonightMoodShort); !strings.Contains(got, "Quick Arcade") {
+				t.Fatalf("v15 30m+short top pick = %q, want Quick Arcade", got)
+			}
+			if got := visiblePickTitle(tp15, tonightBudget3h, tonightMoodFresh); !strings.Contains(got, "Hidden Gem") {
+				t.Fatalf("v15 3h+fresh top pick = %q, want Hidden Gem", got)
+			}
+			shuffleBtn := findComponentByKey(tp15, "tonight-shuffle")
+			if shuffleBtn == nil || shuffleBtn.Action == nil || shuffleBtn.Action.ID != tonightShuffleAction || len(shuffleBtn.Action.ValueBindings) != 2 {
+				t.Fatalf("v15 tonight missing shuffle button with budget/mood bindings: %+v", shuffleBtn)
+			}
+			shuffled := detailActionView(t, steam, nav15, tp15, tonightShuffleAction, map[string]string{
+				tonightBudgetField: tonightBudget30m,
+				tonightMoodField:   tonightMoodShort,
+			})
+			requireStoreOK(t, checkDSLVersion(shuffled, 15))
+			if got := visiblePickTitle(shuffled, tonightBudget30m, tonightMoodShort); strings.Contains(got, "Quick Arcade") {
+				t.Fatalf("v15 shuffle did not advance batch for 30m+short: still got %q", got)
+			}
 		})
 	}
 }
@@ -524,7 +584,8 @@ func TestConfiguredStoreTabOwnershipBadgesAndTargetsBilingual(t *testing.T) {
 	})
 
 	dir := t.TempDir()
-	h := startTestHost(t, f, fixtureID, "US", dir)
+	steam := &app{}
+	h := startCacheHost(t, steam, f.http, f.key, dir, fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID), time.Now)
 
 	for _, tc := range []struct {
 		locale string

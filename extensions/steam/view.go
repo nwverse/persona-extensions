@@ -93,6 +93,7 @@ type pageState struct {
 	Tonight            bool        `json:"tonight,omitempty"`
 	TonightBudget      string      `json:"tonight_budget,omitempty"`
 	TonightMood        string      `json:"tonight_mood,omitempty"`
+	TonightBatch       int         `json:"tonight_batch,omitempty"`
 	FriendCoopID       string      `json:"friend_coop_id,omitempty"`
 	FriendCoopName     string      `json:"friend_coop_name,omitempty"`
 	BacklogAccount     string      `json:"backlog_account,omitempty"`
@@ -127,6 +128,7 @@ func (st *pageState) clearSubViews() {
 	st.SetupGuide = false
 	st.Storage = false
 	st.Tonight = false
+	st.TonightBatch = 0
 	st.FriendCoopID = ""
 	st.FriendCoopName = ""
 	st.BacklogAccount = ""
@@ -325,6 +327,9 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if st.TonightMood != "" && !validTonightMood(st.TonightMood) {
 		return pageState{}, invalid(t.invalidPage)
 	}
+	if st.TonightBatch < 0 || st.TonightBatch > 100 {
+		return pageState{}, invalid(t.invalidPage)
+	}
 	if st.StoreCategory == "" {
 		st.StoreCategory = storeCatSpecials
 	}
@@ -461,6 +466,14 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		if tab := r.Values[topicViewModelKey]; st.TopicAppID != 0 && validTopicView(tab) {
 			st.TopicView = tab
 		}
+		if st.Tonight {
+			if b := r.Values[tonightBudgetField]; validTonightBudget(b) {
+				st.TonightBudget = b
+			}
+			if m := r.Values[tonightMoodField]; validTonightMood(m) {
+				st.TonightMood = m
+			}
+		}
 	case "search":
 		q := a.viewQuery(r.Values["q"])
 		if a.steamData.setup == problemSetup {
@@ -572,6 +585,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			return nil, invalid(t.invalidAction)
 		}
 		st.TonightBudget = budget
+		st.TonightBatch = 0
 	case tonightMoodAction:
 		if !st.Tonight {
 			return nil, invalid(t.invalidAction)
@@ -581,6 +595,18 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			return nil, invalid(t.invalidAction)
 		}
 		st.TonightMood = mood
+		st.TonightBatch = 0
+	case tonightShuffleAction:
+		if !st.Tonight {
+			return nil, invalid(t.invalidAction)
+		}
+		if b := r.Values[tonightBudgetField]; validTonightBudget(b) {
+			st.TonightBudget = b
+		}
+		if m := r.Values[tonightMoodField]; validTonightMood(m) {
+			st.TonightMood = m
+		}
+		st.TonightBatch = (st.TonightBatch + 1) % max(1, tonightPoolLimit/tonightViewLimit)
 	case "sort":
 		order := r.Values["order"]
 		if order != sortPlaytime && order != sortLastPlayed && order != sortName {
