@@ -315,6 +315,61 @@ func modelEqExpr(key, val string) *wire.BindableBoolean {
 	return &expr
 }
 
+// modelAndEqExpr builds a UI v15 BindableBoolean conjunction of key==val pairs:
+// {"$expr":["and",{"$expr":["eq",{"$expr":["get",k1]},v1]},{"$expr":["eq",{"$expr":["get",k2]},v2]},...]}
+func modelAndEqExpr(kv ...string) *wire.BindableBoolean {
+	if len(kv) < 2 || len(kv)%2 != 0 {
+		return nil
+	}
+	if len(kv) == 2 {
+		return modelEqExpr(kv[0], kv[1])
+	}
+	args := make([]any, 0, 1+len(kv)/2)
+	args = append(args, wire.ExprOpAnd)
+	for i := 0; i < len(kv); i += 2 {
+		args = append(args, map[string]any{
+			"$expr": []any{
+				wire.ExprOpEq,
+				map[string]any{"$expr": []any{wire.ExprOpGet, kv[i]}},
+				kv[i+1],
+			},
+		})
+	}
+	raw, _ := json.Marshal(map[string]any{"$expr": args})
+	expr := wire.BindableBoolean(raw)
+	return &expr
+}
+
+// priceHistorySpark builds a compact UI v6 Sparkline from local same-currency
+// price samples when at least two observations exist.
+func priceHistorySpark(hist PriceHistory, currency string) *wire.Spark {
+	samples := matchingPriceSamples(hist, true, currency)
+	if len(samples) < 2 {
+		return nil
+	}
+	const maxSparkPoints = 20
+	if len(samples) > maxSparkPoints {
+		samples = samples[len(samples)-maxSparkPoints:]
+	}
+	values := make([]float64, 0, len(samples))
+	minVal := samples[0].Final
+	for _, s := range samples {
+		if s.Final < minVal {
+			minVal = s.Final
+		}
+		values = append(values, float64(s.Final)/100.0)
+	}
+	tone := wire.ToneNeutral
+	last := samples[len(samples)-1].Final
+	if last < samples[0].Final || last <= minVal {
+		tone = wire.TonePositive
+	}
+	return &wire.Spark{
+		Values: values,
+		Tone:   tone,
+	}
+}
+
 func pillOption(label, value string) wire.ControlBarOption {
 	raw, _ := json.Marshal(value)
 	return wire.ControlBarOption{

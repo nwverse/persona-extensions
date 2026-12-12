@@ -686,12 +686,14 @@ func TestDeclarativeViews(t *testing.T) {
 	v := viewAnswer(t, h, nav)
 	raw, _ := json.Marshal(v)
 	contains(t, string(raw), "Playing Synthetic Adventure", "2 h 10 min", "Fixture Pilot", "-40%", "$3.99")
-	if len(v.Sections) != 3 ||
+	recentSec := findSectionByKey(v, "today-recent")
+	if v.Layout != wire.LayoutColumns ||
 		v.Tabs == nil || len(v.Tabs.Items) != 4 || v.Tabs.Value != tabOverview ||
 		v.Sections[0].Items[0].Type != wire.ComponentHeader || v.Sections[0].Items[0].Avatar == nil ||
 		v.Sections[0].Items[1].Stats[1].Value != "3" ||
-		v.Sections[2].Items[0].Type != wire.ComponentGrid || len(v.Sections[2].Items[0].Tiles) != 2 {
-		t.Fatal("overview tab is missing workspace tabs, profile stats, deals spotlight, or recent gallery")
+		findSectionByKey(v, "today-deals") == nil ||
+		recentSec == nil || recentSec.Items[0].Type != wire.ComponentGrid || len(recentSec.Items[0].Tiles) != 2 {
+		t.Fatal("overview tab is missing columns layout, workspace tabs, profile stats, deals spotlight, or recent gallery")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "steam-cache-v1", "profile.json")); err != nil {
 		t.Fatalf("configured environment did not receive the persistent cache: %v", err)
@@ -712,7 +714,7 @@ func TestDeclarativeViews(t *testing.T) {
 		t.Fatal("library name sort was not applied")
 	}
 	fromLibrary := act(t, h, nav, libView, libraryRows[1].Action.ID, nil)
-	fromRecent := act(t, h, nav, v, v.Sections[2].Items[0].Tiles[0].Action.ID, nil)
+	fromRecent := act(t, h, nav, v, recentSec.Items[0].Tiles[0].Action.ID, nil)
 	for idx, detail := range []wire.View{fromLibrary, fromRecent} {
 		side := findSectionByKey(detail, "game-side-info")
 		if detail.Layout != wire.LayoutSplit || len(detail.Sections) != 5 ||
@@ -974,8 +976,9 @@ func TestNavigationPagerAndEmptySnapshots(t *testing.T) {
 	h := startTestHost(t, f, fixtureID, "", "")
 	p := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, Locale: "en", UIVersion: 12}
 	v := viewAnswer(t, h, p)
-	if v.Sections[1].Items[0].Title != english.noRecent {
-		t.Fatalf("explicit empty recent list was treated as hidden: %+v", v.Sections[1])
+	recentEmptySec := findSectionByKey(v, "today-recent")
+	if recentEmptySec == nil || recentEmptySec.Items[0].Title != english.noRecent {
+		t.Fatalf("explicit empty recent list was treated as hidden: %+v", recentEmptySec)
 	}
 	w := act(t, h, p, v, tabAction, map[string]string{tabField: tabWishlist})
 	if w.Sections[0].Items[0].Title != english.noWishes {

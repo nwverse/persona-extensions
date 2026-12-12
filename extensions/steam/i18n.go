@@ -293,6 +293,11 @@ type workspaceTabsText struct {
 
 type overviewUIText struct {
 	playingCount, dealsSpotlight, viewAllWishlist, recommend string
+	nowPlayingSection, continueSection, focusNoRecent        string
+	exploreStore, exploreStoreHint                           string
+	tonightLink, updatesLink, updatesPrompt, updatesHint     string
+	guidesTitle, progressTitle, addedPlaytime, addedGames    string
+	guideAction, discoverSection                             string
 }
 
 type libraryFilterText struct {
@@ -766,10 +771,25 @@ var english = text{
 		settings: "Steam settings",
 	},
 	overviewUI: overviewUIText{
-		playingCount:    "Playing",
-		dealsSpotlight:  "Wishlist deals spotlight",
-		viewAllWishlist: "View all wishlist",
-		recommend:       "Discover new games with AI",
+		playingCount:      "Playing",
+		dealsSpotlight:    "Notable wishlist deals",
+		viewAllWishlist:   "All wishlist",
+		recommend:         "Discover new games with AI",
+		nowPlayingSection: "Playing now",
+		continueSection:   "Jump back in",
+		focusNoRecent:     "Pick your next game",
+		exploreStore:      "Explore Steam Store",
+		exploreStoreHint:  "Browse specials, top sellers, and upcoming releases.",
+		tonightLink:       "Filter & shuffle",
+		updatesLink:       "All updates",
+		updatesPrompt:     "Check recent official updates",
+		updatesHint:       "Patch notes and announcements for your games.",
+		guidesTitle:       "Recent guides",
+		progressTitle:     "Recent progress",
+		addedPlaytime:     "Added playtime",
+		addedGames:        "+%d new",
+		guideAction:       "Guide",
+		discoverSection:   "Discover more",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "Progress status",
@@ -1596,10 +1616,25 @@ var chinese = text{
 		settings: "Steam 设置",
 	},
 	overviewUI: overviewUIText{
-		playingCount:    "正在游玩",
-		dealsSpotlight:  "愿望单折扣速览",
-		viewAllWishlist: "查看全部愿望单",
-		recommend:       "让 AI 发现新游戏",
+		playingCount:      "正在游玩",
+		dealsSpotlight:    "值得关注的优惠",
+		viewAllWishlist:   "全部愿望单",
+		recommend:         "让 AI 发现新游戏",
+		nowPlayingSection: "正在游玩",
+		continueSection:   "最近在玩",
+		focusNoRecent:     "挑选下一款游戏",
+		exploreStore:      "发现 Steam 商店",
+		exploreStoreHint:  "浏览近期特惠、热销与新品，找到下一款想玩的游戏。",
+		tonightLink:       "筛选与换一组",
+		updatesLink:       "全部更新",
+		updatesPrompt:     "查看常玩游戏的近期官方更新",
+		updatesHint:       "官方补丁说明与版本公告。",
+		guidesTitle:       "最近攻略",
+		progressTitle:     "近期进展",
+		addedPlaytime:     "新增游玩",
+		addedGames:        "新增 %d 款",
+		guideAction:       "攻略",
+		discoverSection:   "发现更多",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "进度状态",

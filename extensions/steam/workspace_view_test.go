@@ -51,21 +51,24 @@ func TestWorkspaceFourTabsAndPublicTierBilingual(t *testing.T) {
 				}
 			}
 
-			// Verify 4 key stats on Overview (Recent 2w, Owned, Wishlist discounted, Playing) and Quick Actions strip.
+			// Verify 4 key stats on Today focus card (Recent 2w, Owned, Wishlist discounted, Playing) and actions.
+			if overview.Layout != wire.LayoutColumns || overview.Sections[0].Span != wire.SectionSpanFull {
+				t.Fatalf("expected columns layout with full-span top focus card, got layout=%q span=%q", overview.Layout, overview.Sections[0].Span)
+			}
 			profileStats := overview.Sections[0].Items[1].Stats
 			if len(profileStats) != 4 || profileStats[1].Value != "3" || profileStats[3].Value != "2" {
 				t.Fatalf("unexpected overview 4-stat grid: %+v", profileStats)
 			}
 			for _, actionID := range []string{tonightAction, gameNewsAction, "refresh", recapAction} {
-				if !hasActionButton(overview, actionID) {
-					t.Errorf("overview missing quick action button %q", actionID)
+				if !hasAction(overview, actionID) {
+					t.Errorf("overview missing quick action %q", actionID)
 				}
 			}
 
-			// Verify Wishlist Deals Spotlight strip + "View all wishlist" button switching to Wishlist tab.
-			spotlight := overview.Sections[1]
-			if spotlight.Title != tc.txt.overviewUI.dealsSpotlight || !hasActionButton(overview, openWishlistAction) {
-				t.Fatalf("overview missing deals spotlight or view-all-wishlist button: %+v", spotlight)
+			// Verify Wishlist Deals Spotlight card + "All wishlist" Section.Link switching to Wishlist tab.
+			spotlight := findSectionByKey(overview, "today-deals")
+			if spotlight == nil || spotlight.Title != tc.txt.overviewUI.dealsSpotlight || spotlight.Link == nil || spotlight.Link.Action.ID != openWishlistAction {
+				t.Fatalf("overview missing deals spotlight or view-all-wishlist link: %+v", spotlight)
 			}
 			fromSpotlight := act(t, h, nav, overview, openWishlistAction, nil)
 			if fromSpotlight.Tabs == nil || fromSpotlight.Tabs.Value != tabWishlist {
@@ -648,8 +651,8 @@ func TestFriendsRadarClickableCoopOverlapViewBilingual(t *testing.T) {
 		t.Run(tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
-			radar := overview.Sections[len(overview.Sections)-1]
-			if radar.Title != tc.txt.coopUI.friendsRadarTitle || len(radar.Items) != 2 {
+			radar := findSectionByKey(overview, "today-friends")
+			if radar == nil || radar.Title != tc.txt.coopUI.friendsRadarTitle || len(radar.Items) != 2 {
 				t.Fatalf("unexpected friends radar section: %+v", radar)
 			}
 
@@ -1179,4 +1182,114 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			}
 		})
 	}
+}
+
+func TestTodayColumnsWorkbenchAdaptiveBilingual(t *testing.T) {
+	now := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
+	t.Run("rich_workbench_spark_gauge_guides", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		dir := t.TempDir()
+		// Seed 2+ price observations for firstApp so Today deals row emits a Sparkline.
+		priceStore := NewPriceHistoryStore(dir)
+		requireStoreOK(t, priceStore.Observe(fixtureID, "US", now.AddDate(0, 0, -10), map[uint32]PriceQuote{
+			firstApp: {Currency: "USD", Final: 699, DiscountPercent: 0},
+		}))
+		requireStoreOK(t, priceStore.Observe(fixtureID, "US", now.AddDate(0, 0, -2), map[uint32]PriceQuote{
+			firstApp: {Currency: "USD", Final: 399, DiscountPercent: 40},
+		}))
+		requireStoreOK(t, NewWishlistTargetStore(dir).Set(fixtureID, WishlistTarget{
+			AppID: firstApp, Currency: "USD", MaxUnits: 500, UpdatedAt: now,
+		}))
+		// Seed a saved local guide so Today renders the full-span Recent Guides section.
+		topicName := "Synthetic Adventure"
+		_, err := NewGameTopicStore(dir).Upsert(GameTopicUpdate{
+			AppID:    firstApp,
+			GameName: &topicName,
+			Sections: []TopicSection{{ID: "s1", Title: "Start", Kind: "overview", Markdown: "Opening guide."}},
+		}, now)
+		requireStoreOK(t, err)
+		// Seed multi-day playtime & recap history so Today renders real Recent Progress with Tile.gauge.
+		ptStore := NewPlaytimeSnapshotStore(dir)
+		requireStoreOK(t, ptStore.Record(fixtureID, PlaytimeSnapshot{
+			At: now.AddDate(0, 0, -5), OwnedGames: 3, TotalMinutes: 800, UnplayedGames: 1,
+		}))
+		requireStoreOK(t, ptStore.Record(fixtureID, PlaytimeSnapshot{
+			At: now.AddDate(0, 0, -1), OwnedGames: 3, TotalMinutes: 900, UnplayedGames: 1,
+		}))
+		_, err = ptStore.observeRecap(fixtureID, recapSnapshot{
+			At:       now.AddDate(0, 0, -5),
+			Minutes:  map[uint32]uint32{firstApp: 100, secondApp: 0, thirdApp: 700},
+			Statuses: map[uint32]BacklogStatus{firstApp: BacklogQueued, secondApp: BacklogUnplayed},
+		})
+		requireStoreOK(t, err)
+		requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying}))
+
+		h := startInboxTestHost(t, f, &app{}, func() time.Time { return now }, dir, "zh-Hans", `"country_code":"US"`)
+		for _, version := range []int{12, 15} {
+			for _, locale := range []string{"en-US", "zh-Hans"} {
+				nav := dslNav(version, locale)
+				v := viewAnswer(t, h, nav)
+				requireStoreOK(t, checkDSLVersion(v, version))
+				if v.Layout != wire.LayoutColumns {
+					t.Fatalf("v%d %s: expected layout=columns, got %q", version, locale, v.Layout)
+				}
+				focus := findSectionByKey(v, "today-focus")
+				if focus == nil || focus.Span != wire.SectionSpanFull || focus.Link == nil || focus.Link.Action.ID != "refresh" {
+					t.Fatalf("missing full-span focus card with refresh link: %+v", focus)
+				}
+				focusRow := findComponentByKey(v, "today-focus-game")
+				if focusRow == nil || len(focusRow.Actions) == 0 || focusRow.Actions[0].Action.ID != openTopicPrefix+appIDText(firstApp) {
+					t.Fatalf("missing focus game row with 1-click guide action: %+v", focusRow)
+				}
+				deals := findSectionByKey(v, "today-deals")
+				if deals == nil || len(deals.Items) == 0 || deals.Items[0].Spark == nil || len(deals.Items[0].Spark.Values) < 2 {
+					t.Fatalf("expected deals row with price Sparkline: %+v", deals)
+				}
+				guides := findSectionByKey(v, "today-guides")
+				if guides == nil || guides.Span != wire.SectionSpanFull || guides.Columns != 2 || len(guides.Items) != 1 {
+					t.Fatalf("expected full-span 2-col guides section: %+v", guides)
+				}
+				progress := findSectionByKey(v, "today-progress")
+				if progress == nil || len(progress.Items) == 0 || progress.Items[0].Type != wire.ComponentGrid {
+					t.Fatalf("expected real progress section: %+v", progress)
+				}
+				gauge := findTileByKey(v, "today-progress-grid", "today-progress-gauge")
+				if gauge == nil || gauge.Gauge == nil || gauge.Image != nil || gauge.Spark != nil {
+					t.Fatalf("expected Tile.gauge mutually exclusive with image/spark: %+v", gauge)
+				}
+				if findSectionByKey(v, "today-friends") != nil {
+					t.Fatal("friends radar disabled should not render today-friends card")
+				}
+				if hasActionButton(v, storageAction) {
+					t.Fatal("low-frequency storage button must not appear on Today")
+				}
+			}
+		}
+	})
+
+	t.Run("adaptive_hide_empty_deals_friends_progress", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		f.reply(playerPath, http.StatusOK, fmt.Sprintf(`{"response":{"players":[{"steamid":%q,"personaname":"Quiet Player","communityvisibilitystate":3,"personastate":1}]}}`, fixtureID))
+		f.reply(recentPath, http.StatusOK, `{"response":{"total_count":0}}`)
+		f.reply(wishlistPath, http.StatusOK, `{"response":{"items":[]}}`)
+		h := startTestHost(t, f, fixtureID, "US", t.TempDir())
+		nav := dslNav(15, "zh-Hans")
+		v := viewAnswer(t, h, nav)
+		requireStoreOK(t, checkDSLVersion(v, 15))
+		if findSectionByKey(v, "today-deals") != nil {
+			t.Fatal("empty wishlist should not occupy an empty deals card on Today")
+		}
+		if findSectionByKey(v, "today-friends") != nil {
+			t.Fatal("disabled friends radar should not render on Today")
+		}
+		if findSectionByKey(v, "today-progress") != nil {
+			t.Fatal("Today must not fabricate weekly progress without real multi-day history")
+		}
+		if findSectionByKey(v, "today-guides") != nil {
+			t.Fatal("Today should omit recent guides band when no guides are saved")
+		}
+		if findComponentByKey(v, "today-focus-tonight") == nil {
+			t.Fatal("with no recent games and non-empty library, Today focus should highlight Tonight's Pick")
+		}
+	})
 }
