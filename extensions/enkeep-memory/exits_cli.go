@@ -335,6 +335,82 @@ func recallCmd(args []string) error {
 	return nil
 }
 
+// exitTraceIDsFile is the text-free full-candidate trace written by review-bundle.
+const exitTraceIDsFile = "exit-trace-ids.jsonl"
+
+// ExitTraceIDLine is one text-free exit-trace record. Do not add text, quote, summary,
+// title, preview, or other free-form content fields.
+type ExitTraceIDLine struct {
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	Disposition   string `json:"disposition"`
+	Slot          string `json:"slot,omitempty"`
+	ExcludeReason string `json:"exclude_reason,omitempty"`
+	CoveredBy     string `json:"covered_by,omitempty"`
+	WireBytes     int    `json:"wire_bytes,omitempty"`
+}
+
+// makeExitTraceIDLines converts every trace without carrying its text preview. Standing
+// candidates get their per-line wire size; non-standing traces leave it zero.
+func makeExitTraceIDLines(traces []entry.ExitTraceItem, cands []memsrc.Candidate) []ExitTraceIDLine {
+	wireByID := make(map[string]int, len(cands))
+	for _, c := range cands {
+		wireByID[c.ID] = len(c.Text) + 3 // the leading "- " and trailing newline
+	}
+	lines := make([]ExitTraceIDLine, 0, len(traces))
+	for _, tr := range traces {
+		lines = append(lines, ExitTraceIDLine{
+			ID:            tr.ID,
+			Kind:          tr.Kind,
+			Disposition:   tr.Disposition,
+			Slot:          tr.Slot,
+			ExcludeReason: tr.ExcludeReason,
+			CoveredBy:     tr.CoveredBy,
+			WireBytes:     wireByID[tr.ID],
+		})
+	}
+	return lines
+}
+
+func marshalExitTraceIDLines(lines []ExitTraceIDLine) ([]byte, error) {
+	var b strings.Builder
+	for _, line := range lines {
+		raw, err := json.Marshal(line)
+		if err != nil {
+			return nil, err
+		}
+		b.Write(raw)
+		b.WriteByte('\n')
+	}
+	return []byte(b.String()), nil
+}
+
+func writeExitTraceIDLines(path string, lines []ExitTraceIDLine) error {
+	data, err := marshalExitTraceIDLines(lines)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic0600(path, data)
+}
+
+// refreshOverviewInMemory runs the light overview refresh on a deep copy. It never
+// supplies a sidecar directory, so refresh cannot persist state or shadow snapshots.
+func refreshOverviewInMemory(st *store.State, ov *overview.State, day string) *overview.State {
+	if ov == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	if t, err := time.Parse("2006-01-02", day); err == nil {
+		now = t
+	}
+	cp := ov.Clone()
+	overview.RefreshWithOptions(st, cp, now, overview.RefreshOptions{
+		ApplicabilityMerge: overview.ApplicabilityMergeOff,
+		ClaimsRead:         curate.ClaimsReadOff,
+	})
+	return cp
+}
+
 // ReviewBundleSummary captures machine-checkable acceptance metrics for the 6 bundle artifacts.
 type ReviewBundleSummary struct {
 	StateDir                   string         `json:"state_dir"`
@@ -398,6 +474,10 @@ type ReviewBundleSummary struct {
 	ExitTraceStanding          int            `json:"exit_trace_standing,omitempty"`
 	ExitTraceExcludedTop       int            `json:"exit_trace_excluded_top,omitempty"`
 	Files                      []string       `json:"files"`
+
+	// exitTraceLines is artifact data, not summary JSON; keeping it out of Files and
+	// the exported fields preserves the legacy summary bytes.
+	exitTraceLines []ExitTraceIDLine
 }
 
 // reviewBundleCmd: enkeep-memory review-bundle -state <dir> -out <dir> [-lang zh-Hans] [-resident-bytes 4096] [-list legacy|applicability|core15] [-today YYYY-MM-DD] [-audit-ops-terms a,b]
@@ -411,6 +491,7 @@ func reviewBundleCmd(args []string) error {
 	today := fs.String("today", "", "reference date YYYY-MM-DD (default: latest active day)")
 	auditOpsTerms := fs.String("audit-ops-terms", "", "optional comma-separated ops terms for the resident audit, merged with "+opsterms.EnvTerms+", "+opsterms.EnvTermsFile+" and <state>/"+opsterms.LocalFileName+" (none by default)")
 	promoteModeFlag := addPromoteModeFlag(fs)
+	withRefresh := fs.Bool("with-refresh", false, "run the light overview refresh on an in-memory copy without writing state or sidecars")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -425,7 +506,7 @@ func reviewBundleCmd(args []string) error {
 	if strings.TrimSpace(*stateDir) == "" || strings.TrimSpace(*outDir) == "" {
 		return fmt.Errorf("-state and -out are required")
 	}
-	sum, err := generateReviewBundleWithProfile(*stateDir, *outDir, *lang, *residentBytes, *today, *auditOpsTerms, promoteMode, listMode)
+	sum, err := generateReviewBundleWithProfileOptions(*stateDir, *outDir, *lang, *residentBytes, *today, *auditOpsTerms, promoteMode, listMode, *withRefresh)
 	if err != nil {
 		return err
 	}
@@ -480,6 +561,10 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 }
 
 func generateReviewBundleWithProfile(stateDir, outDir, lang string, residentBytes int, today string, extraOpsTerms string, promoteMode string, standingProfile string) (*ReviewBundleSummary, error) {
+	return generateReviewBundleWithProfileOptions(stateDir, outDir, lang, residentBytes, today, extraOpsTerms, promoteMode, standingProfile, false)
+}
+
+func generateReviewBundleWithProfileOptions(stateDir, outDir, lang string, residentBytes int, today string, extraOpsTerms string, promoteMode string, standingProfile string, withRefresh bool) (*ReviewBundleSummary, error) {
 	// The ledger projects exactly as the service's memory_source.go does: with the state backing rule provenance,
 	// the latest ledger day, and the standing_auto_promote policy under review.
 	pol := ledgerPolicyFor(promoteMode)
@@ -522,6 +607,10 @@ func generateReviewBundleWithProfile(stateDir, outDir, lang string, residentByte
 		return nil, err
 	}
 	ov, ledState, ptExisting := src.Overview, src.Ledger, src.Portrait
+	if withRefresh {
+		ov = refreshOverviewInMemory(st, ov, today)
+		src.Overview = ov
+	}
 
 	prof, err := profile.Load(dir)
 	if err != nil {
@@ -610,6 +699,11 @@ func generateReviewBundleWithProfile(stateDir, outDir, lang string, residentByte
 	}
 	sumPath := filepath.Join(outDir, "summary-v04.json")
 	if err := writeMigrateJSON(sumPath, sum); err != nil {
+		return nil, err
+	}
+	// This is intentionally not appended to sum.Files: the legacy summary bytes and
+	// reported artifact count stay unchanged when no new option is requested.
+	if err := writeExitTraceIDLines(filepath.Join(outDir, exitTraceIDsFile), sum.exitTraceLines); err != nil {
 		return nil, err
 	}
 	return sum, nil
@@ -1359,6 +1453,9 @@ func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledg
 	}
 	cands, traces := memsrc.CompileResidentWithOptions(st, traceExtras, residentBytes, newResidentCompileOptions(today, "", claimsIn))
 	topExcl := memsrc.TopExcludedTraces(traces, 20)
+	if sum != nil {
+		sum.exitTraceLines = makeExitTraceIDLines(traces, cands)
+	}
 	sum.ExitTraceTotal = len(traces)
 	sum.ExitTraceStanding = len(cands)
 	sum.ExitTraceExcludedTop = len(topExcl)

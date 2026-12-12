@@ -377,6 +377,14 @@ func (t tr) exitReasonLabel(r string) string {
 		return t.s("执行者不符", "outside applicable actor")
 	case entry.ExitReasonActorCorrected:
 		return t.s("已被纠正为此执行者不适用", "corrected not applicable for actor")
+	case entry.ExitReasonSupersededByAuthority:
+		return t.s("已被更高权威规则覆盖", "superseded by a higher-authority rule")
+	case entry.ExitReasonLedgerTombstoned:
+		return t.s("已被账本移除记录屏蔽", "blocked by a ledger retirement record")
+	case entry.ExitReasonAutoHardSafetyBlocked:
+		return t.s("自动硬规则被安全检查拦截", "automatic hard rule blocked by safety checks")
+	case entry.ExitReasonAutoHardNoUserQuote:
+		return t.s("自动硬规则缺少用户原话依据", "automatic hard rule lacks user-quote backing")
 	}
 	if r == "" {
 		return "—"

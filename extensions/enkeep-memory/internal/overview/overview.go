@@ -64,6 +64,14 @@ const (
 	KindOpsRunbook  = "ops_runbook"
 )
 
+// HardSource values describe the authority behind a hard contract.
+const (
+	HardSourceNone                = ""
+	HardSourceUserConfirmed       = "user_confirmed"
+	HardSourceSeedHard            = "seed_hard"
+	HardSourceLegacyGrandfathered = "legacy_grandfathered"
+)
+
 // Contract polarities: action direction of a collaboration contract so downstream
 // standing selection can balance autonomous execution against verification and communication.
 const (
@@ -105,6 +113,7 @@ type Pattern struct {
 	Polarity        string   `json:"polarity,omitempty"`        // contract polarity (act/check/communicate/route)
 	RuleType        string   `json:"rule_type,omitempty"`       // contract occasion/type (e.g. correction, dispatch, report)
 	Hard            bool     `json:"hard,omitempty"`            // contract: hard rule (corrected >=2 days within 7d or ban/anger)
+	HardSource      string   `json:"hard_source,omitempty"`     // "" | user_confirmed | seed_hard | legacy_grandfathered
 	ViolationCount  int      `json:"violation_count,omitempty"` // contract: distinct days the user had to correct it
 	CoveredIDs      []string `json:"covered_ids,omitempty"`     // contract: user-edited/handwritten entries covered (never deleted)
 	Rooted          bool     `json:"rooted,omitempty"`          // core >=4 ISO weeks or hard contract: never auto-closed by silence
