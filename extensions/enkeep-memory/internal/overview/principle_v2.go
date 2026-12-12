@@ -299,15 +299,9 @@ func (r *Runner) ShadowMonthlyPrincipleV2(ctx context.Context, st *store.State, 
 	return r.runMonthlyPrincipleV2OnScratch(ctx, st, s, scratch, month, end)
 }
 
-func (r *Runner) executeWeeklyPrincipleV2Shadow(ctx context.Context, st *store.State, liveState, scratch *State, liveRun *Run, week string) {
-	if liveRun != nil && liveRun.Counts == nil {
-		liveRun.Counts = map[string]int{}
-	}
+func (r *Runner) executeWeeklyPrincipleV2Shadow(ctx context.Context, st *store.State, liveState, scratch *State, week string) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			if liveRun != nil {
-				liveRun.Counts["principle_v2_shadow_panics"]++
-			}
 			r.logf("enkeep-memory: overview: principle_v2 weekly shadow panic: %v", rec)
 			snap := buildPrincipleV2ErrorSnapshot("overview_weekly", week, stamp(r.now()), "panic", liveState, 0, 1, 0, 0, 0)
 			if err := appendSidecarJSONL(r.StateDir, PrincipleV2ShadowFile, snap); err != nil {
@@ -317,9 +311,6 @@ func (r *Runner) executeWeeklyPrincipleV2Shadow(ctx context.Context, st *store.S
 	}()
 	sctx, cancel, skipped := deriveShadowContext(ctx, r.PrincipleV2ShadowTimeout)
 	if skipped {
-		if liveRun != nil {
-			liveRun.Counts["principle_v2_shadow_skipped_deadline"]++
-		}
 		snap := buildPrincipleV2ErrorSnapshot("overview_weekly", week, stamp(r.now()), "skipped_deadline", liveState, 0, 0, 0, 0, 0)
 		if err := appendSidecarJSONL(r.StateDir, PrincipleV2ShadowFile, snap); err != nil {
 			r.logf("enkeep-memory: overview: principle_v2 shadow write: %v", err)
@@ -328,18 +319,12 @@ func (r *Runner) executeWeeklyPrincipleV2Shadow(ctx context.Context, st *store.S
 	}
 	defer cancel()
 	res := r.runWeeklyPrincipleV2OnScratch(sctx, st, liveState, scratch, week, "")
-	r.recordShadowOutcome(liveRun, res, "weekly")
+	r.recordShadowOutcome(res, "weekly")
 }
 
-func (r *Runner) executeMonthlyPrincipleV2Shadow(ctx context.Context, st *store.State, liveState, scratch *State, liveRun *Run, month, end string) {
-	if liveRun != nil && liveRun.Counts == nil {
-		liveRun.Counts = map[string]int{}
-	}
+func (r *Runner) executeMonthlyPrincipleV2Shadow(ctx context.Context, st *store.State, liveState, scratch *State, month, end string) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			if liveRun != nil {
-				liveRun.Counts["principle_v2_shadow_panics"]++
-			}
 			r.logf("enkeep-memory: overview: principle_v2 monthly shadow panic: %v", rec)
 			snap := buildPrincipleV2ErrorSnapshot("overview_monthly", month, stamp(r.now()), "panic", liveState, 0, 1, 0, 0, 0)
 			if err := appendSidecarJSONL(r.StateDir, PrincipleV2ShadowFile, snap); err != nil {
@@ -349,9 +334,6 @@ func (r *Runner) executeMonthlyPrincipleV2Shadow(ctx context.Context, st *store.
 	}()
 	sctx, cancel, skipped := deriveShadowContext(ctx, r.PrincipleV2ShadowTimeout)
 	if skipped {
-		if liveRun != nil {
-			liveRun.Counts["principle_v2_shadow_skipped_deadline"]++
-		}
 		snap := buildPrincipleV2ErrorSnapshot("overview_monthly", month, stamp(r.now()), "skipped_deadline", liveState, 0, 0, 0, 0, 0)
 		if err := appendSidecarJSONL(r.StateDir, PrincipleV2ShadowFile, snap); err != nil {
 			r.logf("enkeep-memory: overview: principle_v2 shadow write: %v", err)
@@ -360,29 +342,12 @@ func (r *Runner) executeMonthlyPrincipleV2Shadow(ctx context.Context, st *store.
 	}
 	defer cancel()
 	res := r.runMonthlyPrincipleV2OnScratch(sctx, st, liveState, scratch, month, end)
-	r.recordShadowOutcome(liveRun, res, "monthly")
+	r.recordShadowOutcome(res, "monthly")
 }
 
-func (r *Runner) recordShadowOutcome(liveRun *Run, res *PrincipleV2ShadowResult, label string) {
+func (r *Runner) recordShadowOutcome(res *PrincipleV2ShadowResult, label string) {
 	if res == nil {
 		return
-	}
-	if liveRun != nil {
-		if liveRun.Counts == nil {
-			liveRun.Counts = map[string]int{}
-		}
-		if res.Snapshot.ShadowErrors > 0 {
-			liveRun.Counts["principle_v2_shadow_errors"] += res.Snapshot.ShadowErrors
-		}
-		if res.Snapshot.ShadowTimeouts > 0 {
-			liveRun.Counts["principle_v2_shadow_timeouts"] += res.Snapshot.ShadowTimeouts
-		}
-		if res.Snapshot.ShadowRefused > 0 {
-			liveRun.Counts["principle_v2_shadow_refused"] += res.Snapshot.ShadowRefused
-		}
-		if res.Snapshot.ShadowUnreadable > 0 {
-			liveRun.Counts["principle_v2_shadow_unreadable"] += res.Snapshot.ShadowUnreadable
-		}
 	}
 	if res.Err != nil {
 		r.logf("enkeep-memory: overview: principle_v2 %s shadow failed (isolated): %v", label, res.Err)

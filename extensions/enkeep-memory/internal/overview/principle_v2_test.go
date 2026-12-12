@@ -1254,6 +1254,15 @@ func TestOverviewPrincipleV2SevenDiagnosticChecksAndTwoWeekStability(t *testing.
 	}
 }
 
+func assertNoPrincipleV2LiveRunCounts(t *testing.T, run *Run) {
+	t.Helper()
+	for k := range run.Counts {
+		if strings.HasPrefix(k, "principle_v2_shadow_") {
+			t.Fatalf("shadow diagnostics must stay out of the live run record, found %q=%d", k, run.Counts[k])
+		}
+	}
+}
+
 func TestOverviewPrincipleV2ShadowFailureIsolation(t *testing.T) {
 	t.Setenv(OverviewPrincipleV2Env, "")
 
@@ -1273,9 +1282,7 @@ func TestOverviewPrincipleV2ShadowFailureIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("live Weekly must not fail on shadow error: %v", err)
 		}
-		if run.Counts["principle_v2_shadow_errors"] != 1 {
-			t.Fatalf("expected principle_v2_shadow_errors=1, got %v", run.Counts)
-		}
+		assertNoPrincipleV2LiveRunCounts(t, run)
 		raw, err := os.ReadFile(filepath.Join(dir, PrincipleV2ShadowFile))
 		if err != nil {
 			t.Fatalf("read shadow file: %v", err)
@@ -1313,9 +1320,7 @@ func TestOverviewPrincipleV2ShadowFailureIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("live Weekly must not fail on shadow timeout: %v", err)
 		}
-		if run.Counts["principle_v2_shadow_timeouts"] != 1 {
-			t.Fatalf("expected principle_v2_shadow_timeouts=1, got %v", run.Counts)
-		}
+		assertNoPrincipleV2LiveRunCounts(t, run)
 		raw, _ := os.ReadFile(filepath.Join(dir, PrincipleV2ShadowFile))
 		var snap PrincipleV2ShadowSnapshot
 		_ = json.Unmarshal(bytes.TrimSpace(raw), &snap)
@@ -1337,13 +1342,18 @@ func TestOverviewPrincipleV2ShadowFailureIsolation(t *testing.T) {
 			}
 			return pv2DualModeHandler(ctx, r)
 		}}
-		r := &Runner{M: stub, Lang: "en", Now: func() time.Time { return pv2Now }, OverviewPrincipleV2: OverviewPrincipleV2Shadow}
+		dir := t.TempDir()
+		r := &Runner{M: stub, Lang: "en", Now: func() time.Time { return pv2Now }, OverviewPrincipleV2: OverviewPrincipleV2Shadow, StateDir: dir}
 		run, err := r.Weekly(context.Background(), st, s, "2026-W49", "")
 		if err != nil {
 			t.Fatalf("live Weekly must not fail on shadow refusal/unreadable: %v", err)
 		}
-		if run.Counts["principle_v2_shadow_refused"] == 0 || run.Counts["principle_v2_shadow_unreadable"] == 0 {
-			t.Fatalf("expected refusal and unreadable shadow counts > 0, got %v", run.Counts)
+		assertNoPrincipleV2LiveRunCounts(t, run)
+		raw, _ := os.ReadFile(filepath.Join(dir, PrincipleV2ShadowFile))
+		var snap PrincipleV2ShadowSnapshot
+		_ = json.Unmarshal(bytes.TrimSpace(raw), &snap)
+		if snap.ShadowRefused == 0 || snap.ShadowUnreadable == 0 {
+			t.Fatalf("expected refusal and unreadable shadow counts > 0, got %+v", snap)
 		}
 	})
 
@@ -1363,9 +1373,7 @@ func TestOverviewPrincipleV2ShadowFailureIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("live Weekly must not fail on shadow panic: %v", err)
 		}
-		if run.Counts["principle_v2_shadow_panics"] != 1 {
-			t.Fatalf("expected principle_v2_shadow_panics=1, got %v", run.Counts)
-		}
+		assertNoPrincipleV2LiveRunCounts(t, run)
 		raw, _ := os.ReadFile(filepath.Join(dir, PrincipleV2ShadowFile))
 		var snap PrincipleV2ShadowSnapshot
 		_ = json.Unmarshal(bytes.TrimSpace(raw), &snap)

@@ -77,7 +77,7 @@ func (r *Runner) Monthly(ctx context.Context, st *store.State, s *State, month, 
 		run.Notes = append(run.Notes, "overview_principle_v2: "+pv2Err.Error())
 	}
 	if err == nil && pv2Mode == OverviewPrincipleV2Shadow && pv2Scratch != nil {
-		r.executeMonthlyPrincipleV2Shadow(ctx, st, s, pv2Scratch, run, month, end)
+		r.executeMonthlyPrincipleV2Shadow(ctx, st, s, pv2Scratch, month, end)
 	}
 	return run, err
 }

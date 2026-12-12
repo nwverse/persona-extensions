@@ -469,7 +469,7 @@ func (r *Runner) Weekly(ctx context.Context, st *store.State, s *State, week, cu
 	}
 	run.Changed = touched
 	if pv2Mode == OverviewPrincipleV2Shadow && pv2Scratch != nil {
-		r.executeWeeklyPrincipleV2Shadow(ctx, st, s, pv2Scratch, run, week)
+		r.executeWeeklyPrincipleV2Shadow(ctx, st, s, pv2Scratch, week)
 	}
 	return run, nil
 }
