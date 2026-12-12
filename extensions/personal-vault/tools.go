@@ -31,9 +31,8 @@ func (app *vaultApp) toolSnapshot() (openResult, string, error) {
 	open, locale := app.snapshot()
 	if open.status == vaultLockedPassphrase {
 		return openResult{}, "", &ext.Error{
-			Code:    "not_ready",
-			Data:    json.RawMessage(`{"reason":"locked"}`),
-			Message: "资料库已启用主密码且当前已锁定。请本人在主导航「个人资料库」页面输入主密码解锁后再试，切勿在聊天中发送主密码。",
+			Code:    "locked",
+			Message: "资料库已锁定。请本人在主导航「个人资料库」页面输入主密码解锁后再试，切勿在聊天中发送主密码。",
 		}
 	}
 	return open, locale, nil

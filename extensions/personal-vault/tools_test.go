@@ -490,7 +490,7 @@ func assertToolLocked(test *testing.T, host *exttest.Host, method, name, args st
 	var result json.RawMessage
 	var refusal *ext.Error
 	err := host.Call("mcp_tools."+method, params, &result)
-	if !errors.As(err, &refusal) || refusal.Code != "not_ready" || string(refusal.Data) != `{"reason":"locked"}` || result != nil {
+	if !errors.As(err, &refusal) || refusal.Code != "locked" || len(refusal.Data) != 0 || result != nil {
 		test.Fatalf("%s %s: expected only a locked refusal, got %v", method, name, err)
 	}
 	assertRedacted(test, refusal.Message)

@@ -326,14 +326,14 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
 		Contribution: "personalvault_lookup",
 		Args:         wire.MCPToolArguments(`{"query":"小示"}`),
-	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "not_ready" {
-		t.Fatalf("locked MCP lookup: got %v, want not_ready", err)
+	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "locked" {
+		t.Fatalf("locked MCP lookup: got %v, want locked", err)
 	}
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
 		Contribution: "personalvault_prepare_draft",
 		Args:         wire.MCPToolArguments(`{"template_id":"identity","title":"草稿","fields":{"alias":"测试"}}`),
-	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "not_ready" {
-		t.Fatalf("locked MCP prepare_draft: got %v, want not_ready", err)
+	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "locked" {
+		t.Fatalf("locked MCP prepare_draft: got %v, want locked", err)
 	}
 
 	// 3. Empty and wrong passphrase must stay locked, keep vault.pv untouched, and NEVER echo input!
@@ -391,8 +391,8 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
 		Contribution: "personalvault_lookup",
 		Args:         wire.MCPToolArguments(`{"query":"小示"}`),
-	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "not_ready" {
-		t.Fatalf("post-lock MCP lookup: got %v, want not_ready", err)
+	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "locked" {
+		t.Fatalf("post-lock MCP lookup: got %v, want locked", err)
 	}
 
 	// 6. Unlock again, verify activity refreshes idle window, and 15m inactivity triggers lazy auto-lock!
@@ -421,8 +421,8 @@ func TestPassphraseProbeUnlockManualAndIdleAutoLock(t *testing.T) {
 	if err := host.Call("mcp_tools.call", wire.MCPToolCallParams{
 		Contribution: "personalvault_lookup",
 		Args:         wire.MCPToolArguments(`{"query":"小示"}`),
-	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "not_ready" {
-		t.Fatalf("idle-locked MCP lookup: got %v, want not_ready", err)
+	}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "locked" {
+		t.Fatalf("idle-locked MCP lookup: got %v, want locked", err)
 	}
 	var autoLockedView wire.View
 	if err := host.Call("ui.render", uiParams("", nil, ""), &autoLockedView); err != nil {
