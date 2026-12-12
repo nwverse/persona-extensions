@@ -414,7 +414,7 @@ func viewAnswer(t *testing.T, h *exttest.Host, p wire.UIParams) wire.View {
 	if err := h.Call("ui.render", p, &raw); err != nil {
 		t.Fatal(err)
 	}
-	if err := exttest.CheckView(raw, p.Size == wire.SizeCompact); err != nil {
+	if err := exttest.CheckView(raw, p.Placement == wire.PlacementOverviewCard); err != nil {
 		t.Fatal(err)
 	}
 	var view wire.View
@@ -429,15 +429,33 @@ func viewAnswer(t *testing.T, h *exttest.Host, p wire.UIParams) wire.View {
 
 func act(t *testing.T, h *exttest.Host, p wire.UIParams, v wire.View, action string, values map[string]string) wire.View {
 	t.Helper()
-	p.Action, p.State, p.Values = action, v.State, values
-	var out wire.ActionResult
-	if err := h.Call("ui.action", p, &out); err != nil {
-		t.Fatal(err)
+	out := actionResult(t, h, p, v, action, values)
+	if out.Push != nil {
+		return pushedView(t, h, p, out)
 	}
 	if err := wire.CheckView(out.View); err != nil {
 		t.Fatalf("after %s: %v", action, err)
 	}
 	return *out.View
+}
+
+func pushedView(t *testing.T, host *exttest.Host, nav wire.UIParams, result wire.ActionResult) wire.View {
+	t.Helper()
+	if result.Push == nil || result.Push.UI != "" || result.Push.State == "" || result.View != nil || result.Pop {
+		t.Fatalf("expected a push without replacing the parent, got %+v", result)
+	}
+	nav.State = result.Push.State
+	return viewAnswer(t, host, nav)
+}
+
+func popTo(t *testing.T, host *exttest.Host, nav wire.UIParams, child, parent wire.View) wire.View {
+	t.Helper()
+	result := actionResult(t, host, nav, child, "back", nil)
+	if !result.Pop || result.Push != nil || result.View != nil {
+		t.Fatalf("expected Back to pop one host page, got %+v", result)
+	}
+	nav.State = parent.State
+	return viewAnswer(t, host, nav)
 }
 
 func contains(t *testing.T, haystack string, wants ...string) {
@@ -705,7 +723,7 @@ func TestDeclarativeViews(t *testing.T) {
 		}
 		raw, _ := json.Marshal(detail)
 		contains(t, string(raw), "Synthetic Adventure", "2 of 3 unlocked", storeLink(firstApp))
-		back := act(t, h, nav, detail, "back", nil)
+		back := popTo(t, h, nav, detail, []wire.View{libView, v}[idx])
 		if idx == 0 && (back.Filter == nil || back.Filter.Value != sortName) {
 			t.Fatal("back lost the library state")
 		}

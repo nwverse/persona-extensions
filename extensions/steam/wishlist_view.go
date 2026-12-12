@@ -114,6 +114,10 @@ func wishlistRowWithSignals(t *text, item wishItem, target WishlistTarget, hasTa
 		Title:     t.gameName(item.AppID, item.Name),
 		Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(item.AppID), Aspect: wire.ThumbnailAspectWide},
 		Action:    &wire.Action{ID: "wish-game-" + id},
+		Actions: []wire.RowAction{{
+			Title: t.storeUI.openStorePageBtn, Icon: wire.NavIconTag,
+			Action: wire.Action{ID: openStorePagePrefix + id},
+		}},
 	}
 	switch {
 	case sig.giveaway:

@@ -478,7 +478,7 @@ func TestTonightPickInteractiveSubViewBilingual(t *testing.T) {
 			if detail.Title != "Hidden Gem" {
 				t.Fatalf("pick click opened %q, want Hidden Gem", detail.Title)
 			}
-			backToTonight := act(t, h, nav, detail, "back", nil)
+			backToTonight := popTo(t, h, nav, detail, tp)
 			if backToTonight.Title != tc.txt.tonight.title ||
 				backToTonight.Sections[0].Items[2].Value != tonightBudget3h ||
 				backToTonight.Sections[0].Items[3].Value != tonightMoodFresh {
@@ -662,6 +662,17 @@ func TestFriendsRadarClickableCoopOverlapViewBilingual(t *testing.T) {
 			assertNoPlayIconInView(t, "coop-"+tc.locale, &coopView)
 			contains(t, string(raw), "Coop Buddy", "Coop Quest", "Online Co-op", tc.txt.coopUI.everyonePlayed)
 			assertHidden(t, string(raw), "Solo Story")
+			for _, version := range []int{12, 15} {
+				clientNav := dslNav(version, tc.locale)
+				row := findComponentByKey(coopView, "coop-game-"+appIDText(firstApp))
+				detail := pushedView(t, h, clientNav, actionResult(t, h, clientNav, coopView, row.Action.ID, nil))
+				back := popTo(t, h, clientNav, detail, coopView)
+				var restored pageState
+				requireStoreOK(t, json.Unmarshal([]byte(back.State), &restored))
+				if detail.Title != "Coop Quest" || restored.FriendCoopID != friendPublic || !strings.Contains(back.Title, "Coop Buddy") || findComponentByKey(back, row.Key) == nil {
+					t.Fatalf("v%d: Back lost the selected friend or shared game: %s", version, back.State)
+				}
+			}
 
 			// Click private friend -> graceful private library notice.
 			privView := act(t, h, nav, overview, friendCoopPrefix+friendPrivate, nil)
@@ -910,7 +921,7 @@ func TestWishlistDealRadarPrioritizationAndFilterBarBilingual(t *testing.T) {
 
 		// Opening detail from a filtered list and clicking Back preserves active filter.
 		d := act(t, h, nav, hasTargetView, hasTargetRows[0].Action.ID, nil)
-		back := act(t, h, nav, d, "back", nil)
+		back := popTo(t, h, nav, d, hasTargetView)
 		if back.Sections[0].Items[0].Value != wishFilterHasTarget {
 			t.Fatalf("back from wishlist detail lost active wishlist filter: %+v", back.Sections[0].Items[0])
 		}
@@ -1125,11 +1136,11 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			assertNoPlayIconInView(t, "store-from-lib-"+tc.locale, &storePage)
 			contains(t, string(storeRaw), "Full in-plugin Store page opened from game detail.", "Nav Studio", tc.txt.storeUI.inLibraryBadge, "90%")
 
-			backToDetail := act(t, h, nav, storePage, "back", nil)
+			backToDetail := popTo(t, h, nav, storePage, libDetail)
 			backDetailRaw, _ := json.Marshal(backToDetail)
 			contains(t, string(backDetailRaw), tc.txt.achievements, tc.txt.backlog.annotation, tc.txt.storeUI.openStorePageBtn)
 
-			backToLib := act(t, h, nav, backToDetail, "back", nil)
+			backToLib := popTo(t, h, nav, backToDetail, lib)
 			if backToLib.Tabs == nil || backToLib.Tabs.Value != tabLibrary {
 				t.Fatalf("second back did not return to Library tab: %+v", backToLib.Tabs)
 			}
@@ -1137,7 +1148,7 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			// 2. Recent game detail -> open-store-page-<appid> -> Back returns to Recent gameDetail.
 			recentDetail := act(t, h, nav, overview, recentSection+"-game-"+id, nil)
 			storeFromRecent := act(t, h, nav, recentDetail, openStorePagePrefix+id, nil)
-			backToRecentDetail := act(t, h, nav, storeFromRecent, "back", nil)
+			backToRecentDetail := popTo(t, h, nav, storeFromRecent, recentDetail)
 			recentBackRaw, _ := json.Marshal(backToRecentDetail)
 			contains(t, string(recentBackRaw), tc.txt.recentTime, tc.txt.storeUI.openStorePageBtn)
 
@@ -1153,7 +1164,7 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			}
 			contains(t, string(wlDetailRaw), tc.txt.storeUI.openStorePageBtn)
 			storeFromWish := act(t, h, nav, wlDetail, openStorePagePrefix+id, nil)
-			backToWishDetail := act(t, h, nav, storeFromWish, "back", nil)
+			backToWishDetail := popTo(t, h, nav, storeFromWish, wlDetail)
 			wishBackRaw, _ := json.Marshal(backToWishDetail)
 			contains(t, string(wishBackRaw), tc.txt.wishTarget.observedLow, tc.txt.wishTarget.sectionTitle, tc.txt.storeUI.openStorePageBtn)
 

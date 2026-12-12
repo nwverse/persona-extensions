@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
-	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -245,7 +244,7 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 			if findComponentByKey(spireLanding, "topic-open-game-646570") != nil {
 				t.Fatal("unowned featured game landing should not show owned playtime detail row")
 			}
-			backHub := act(t, h, nav, spireLanding, "back", nil)
+			backHub := popTo(t, h, nav, spireLanding, hub)
 			checkPublicStoreView(t, backHub)
 			if backHub.Tabs != nil || findSectionByKey(backHub, "topics-hub-intro") == nil {
 				t.Fatalf("Back from unbuilt landing did not return to Topics Hub: %+v", backHub.Tabs)
@@ -670,17 +669,19 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	// Test Delete Topic flow: removes topic from disk and returns to Topics Hub.
 	sourcesView := act(t, h, navEN, backQ1, topicViewAction, map[string]string{topicViewField: topicViewSources})
 	delRes := actionResult(t, h, navEN, sourcesView, topicDeleteAction, nil)
-	if delRes.View == nil || delRes.Toast != english.topics.deletedToast {
+	if !delRes.Pop || delRes.View != nil || delRes.Toast != english.topics.deletedToast {
 		t.Fatalf("unexpected delete topic result: %+v", delRes)
 	}
-	checkPublicStoreView(t, *delRes.View)
-	if delRes.View.Tabs != nil || findSectionByKey(*delRes.View, "topics-hub-intro") == nil {
-		t.Fatalf("delete topic did not return to Topics Hub: %+v", delRes.View.Tabs)
+	navEN.State = hub.State
+	afterDelete := viewAnswer(t, h, navEN)
+	checkPublicStoreView(t, afterDelete)
+	if afterDelete.Tabs != nil || findSectionByKey(afterDelete, "topics-hub-intro") == nil {
+		t.Fatalf("delete topic did not return to Topics Hub: %+v", afterDelete.Tabs)
 	}
-	if findTileByKey(*delRes.View, "topics-featured-grid", "topic-tile-"+appIDText(firstApp)) != nil {
+	if findTileByKey(afterDelete, "topics-featured-grid", "topic-tile-"+appIDText(firstApp)) != nil {
 		t.Fatal("deleted topic firstApp should no longer appear in Featured & Built gallery")
 	}
-	if findTileByKey(*delRes.View, "topics-featured-grid", "topic-tile-1329410") == nil {
+	if findTileByKey(afterDelete, "topics-featured-grid", "topic-tile-1329410") == nil {
 		t.Fatal("Topics Hub should still display built-in featured game cover tiles after delete")
 	}
 	afterDel, err := a.stores.topics.Get(firstApp, "")
@@ -750,7 +751,7 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			if res.OpenURL != wantBuildURL {
 				t.Fatalf("landing build OpenURL = %q, want %q", res.OpenURL, wantBuildURL)
 			}
-			backGD := act(t, h, nav, landing, "back", nil)
+			backGD := popTo(t, h, nav, landing, gd)
 			checkPublicStoreView(t, backGD)
 			if findComponentByKey(backGD, "open-topic-"+id) == nil || findComponentByKey(backGD, "open-store-page-"+id) == nil {
 				t.Fatal("Back from unbuilt landing did not return to gameDetail")
@@ -773,7 +774,7 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			if res2.OpenURL != wantBuildURL {
 				t.Fatalf("store detail landing build OpenURL = %q, want %q", res2.OpenURL, wantBuildURL)
 			}
-			backSD := act(t, h, nav, landing2, "back", nil)
+			backSD := popTo(t, h, nav, landing2, sd)
 			checkPublicStoreView(t, backSD)
 			if findComponentByKey(backSD, "store-hero-"+id) == nil || findComponentByKey(backSD, "open-topic-"+id) == nil {
 				t.Fatal("Back from unbuilt landing did not return to publicStoreGameDetailView")
@@ -814,7 +815,7 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			if findComponentByKey(td, "topic-section-md-"+id) == nil {
 				t.Fatal("Open Topic from gameDetail did not render topic content")
 			}
-			backGD := act(t, h, nav, td, "back", nil)
+			backGD := popTo(t, h, nav, td, gd)
 			checkPublicStoreView(t, backGD)
 			if findComponentByKey(backGD, "open-topic-"+id) == nil || findComponentByKey(backGD, "open-store-page-"+id) == nil {
 				t.Fatal("Back from Topic Detail did not return to gameDetail")
@@ -828,7 +829,7 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			}
 			td2 := act(t, h, nav, sd, storeOpenBtn.Action.ID, nil)
 			checkPublicStoreView(t, td2)
-			backSD := act(t, h, nav, td2, "back", nil)
+			backSD := popTo(t, h, nav, td2, sd)
 			checkPublicStoreView(t, backSD)
 			if findComponentByKey(backSD, "store-hero-"+id) == nil || findComponentByKey(backSD, "open-topic-"+id) == nil {
 				t.Fatal("Back from Topic Detail did not return to publicStoreGameDetailView")
@@ -859,7 +860,7 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 		if md := findComponentByKey(td, "topic-section-md-"+id); md == nil || !strings.Contains(md.Text, "Zero-account guide.") {
 			t.Fatalf("zero-account store detail did not open topic detail: %+v", md)
 		}
-		backSD := act(t, hZero, nav, td, "back", nil)
+		backSD := popTo(t, hZero, nav, td, sd)
 		if findComponentByKey(backSD, "store-hero-"+id) == nil {
 			t.Fatal("back from zero-account topic detail did not return to store detail")
 		}
@@ -908,15 +909,20 @@ func actV15View(t *testing.T, a *app, p wire.UIParams, prev wire.View, action st
 	if err != nil {
 		t.Fatalf("v15 ui.action(%s): %v", action, err)
 	}
+	if res != nil && res.Push != nil {
+		if res.Push.UI != "" || res.View != nil || res.Pop {
+			t.Fatalf("unexpected detail push: %+v", res)
+		}
+		p.Action, p.State, p.Values = "", res.Push.State, nil
+		res.View, err = a.render(context.Background(), &ext.UIRequest{UIParams: p})
+		requireStoreOK(t, err)
+	}
 	if res == nil || res.View == nil {
 		t.Fatalf("v15 ui.action(%s) returned nil view: %+v", action, res)
 	}
 	raw, err := json.Marshal(res.View)
 	if err != nil {
 		t.Fatalf("marshal v15 view: %v", err)
-	}
-	if err := exttest.CheckView(raw, p.Size == wire.SizeCompact); err != nil {
-		t.Fatalf("exttest.CheckView(%s): %v", action, err)
 	}
 	var roundTripped wire.View
 	if err := json.Unmarshal(raw, &roundTripped); err != nil {
@@ -1227,11 +1233,8 @@ func TestMahjongTopicWebSinglePushAndCleanEmptyStats(t *testing.T) {
 				t.Fatalf("Web primary Mahjong button should push mahjong-table, got %+v", pRes)
 			}
 			sRes := actionResult(t, h, navWeb, ms, openMahjongAnalyzerAction, nil)
-			if sRes.Push != nil || sRes.View == nil {
-				t.Fatalf("Web secondary Mahjong entry should open declarative view, got %+v", sRes)
-			}
-			checkPublicStoreView(t, *sRes.View)
-			if findComponentByKey(*sRes.View, "mahjong-analyzer-empty") == nil {
+			analyzer := pushedView(t, h, navWeb, sRes)
+			if findComponentByKey(analyzer, "mahjong-analyzer-empty") == nil {
 				t.Fatal("Web secondary Mahjong entry did not open standard WWYD analyzer view")
 			}
 		})

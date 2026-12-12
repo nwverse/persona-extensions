@@ -134,7 +134,7 @@ func TestPlaytimeRecapPageLoadsOnDemand(t *testing.T) {
 	if f.hit(ownedPath) != 1 || f.hit(recentPath) != 1 || f.hit(wishlistPath) != 1 {
 		t.Fatal("recap period changes should reuse the library and recent cache")
 	}
-	if back := act(t, h, nav, insights, tabAction, map[string]string{tabField: tabLibrary}); back.Search == nil || back.Search.Value != "rally" {
+	if back := popTo(t, h, nav, insights, filtered); back.Search == nil || back.Search.Value != "rally" {
 		t.Fatal("switching back from insights lost the library search state")
 	}
 }

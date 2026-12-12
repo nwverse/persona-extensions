@@ -377,20 +377,16 @@ func mahjongPracticeSections(t *text, stats MahjongPracticeStats, meta uiReqMeta
 	return out
 }
 
-func (a *app) openMahjongFromTopic(ctx context.Context, r *ext.UIRequest, t *text, st pageState) *wire.ActionResult {
+func (a *app) openMahjongFromTopic(r *ext.UIRequest) *wire.ActionResult {
 	if strings.EqualFold(r.Platform, wire.PlatformWeb) && r.Action == openMahjongAction {
 		return &wire.ActionResult{Push: &wire.Push{UI: "mahjong-table"}}
 	}
-	retTopic, retFrom := st.TopicAppID, st.TopicReturnFrom
-	st.clearSubViews()
-	st.Mahjong = true
-	st.MahjongMode = mahjongModeAnalyzer
-	st.MahjongReturnTopic, st.MahjongReturnFrom = retTopic, retFrom
+	st := pageState{Mahjong: true, MahjongMode: mahjongModeAnalyzer}
 	if r.Action == openMahjongAction {
 		st.MahjongMode = mahjongModeTrainer
 		a.nextMahjongDrill(&st)
 	}
-	return &wire.ActionResult{View: a.page(ctx, t, st, false)}
+	return pushPage(st)
 }
 
 func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *wire.View {
@@ -1584,19 +1580,13 @@ func (a *app) topicDeleteConfirmAction(ctx context.Context, t *text, st pageStat
 	if _, err := a.stores.topics.Delete(st.TopicAppID, "", "", a.clock()); err != nil {
 		return nil, &ext.Error{Code: "internal", Message: t.topics.deleteFailed}
 	}
+	if st.Pushed {
+		return &wire.ActionResult{Pop: true, Toast: t.topics.deletedToast}, nil
+	}
 	st.clearSubViews()
 	st.Tab = tabTopics
-	if a.steamData.setup == problemSetup {
-		ctx, cancel := context.WithTimeout(ctx, readBudget)
-		defer cancel()
-		return &wire.ActionResult{
-			View:  a.publicStoreHomeView(ctx, a.steamData, t, st, false),
-			Toast: t.topics.deletedToast,
-		}, nil
-	}
-	publicOnly := !a.steamData.hasKey()
 	return &wire.ActionResult{
-		View:  a.topicsTab(a.steamData, t, st, publicOnly),
+		View:  a.page(ctx, t, st, false),
 		Toast: t.topics.deletedToast,
 	}, nil
 }

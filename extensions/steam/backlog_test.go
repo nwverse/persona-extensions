@@ -453,7 +453,7 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 	}
 
 	// Verify overview library row badge updated to 暂停.
-	overview = act(t, h, nav, detail, "back", nil)
+	overview = popTo(t, h, nav, detail, overview)
 	raw, _ = json.Marshal(overview)
 	contains(t, string(raw), `"badge":{"text":"暂停","tone":"caution"}`)
 }
@@ -559,7 +559,7 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			assertHidden(t, string(backlogSec), "2025-01-02")
 
 			// Verify library row shows positive ★ 5 badge for rating-only entry.
-			back := act(t, h, nav, detail, "back", nil)
+			back := popTo(t, h, nav, detail, overview)
 			libTab := act(t, h, nav, back, tabAction, map[string]string{tabField: tabLibrary})
 			libRaw, _ := json.Marshal(libTab.Sections[0])
 			contains(t, string(libRaw), `"badge":{"text":"★ 5","tone":"positive"}`)

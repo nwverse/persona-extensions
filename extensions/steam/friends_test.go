@@ -122,7 +122,8 @@ func newFriendsClient(t *testing.T, key string, handler http.HandlerFunc) *http.
 			return nil, fmt.Errorf("unexpected Steam route")
 		}
 		wantKey := key
-		if req.URL.Path == storeBrowsePath || req.URL.Path == wishlistPath {
+		switch req.URL.Path {
+		case storeBrowsePath, wishlistPath, globalAchievementsPath, gameAchievementsPath, newsForAppPath:
 			wantKey = ""
 		}
 		if req.Header.Get("X-WebAPI-Key") != wantKey || req.URL.Query().Has("key") ||

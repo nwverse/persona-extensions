@@ -203,13 +203,8 @@ func TestMahjongEntryActionsByPlatform(t *testing.T) {
 						}
 						return
 					}
-					if result.Push != nil || result.View == nil {
-						t.Fatalf("want declarative view, got push %+v, view present %t", result.Push, result.View != nil)
-					}
-					if err := wire.CheckView(result.View); err != nil {
-						t.Fatal(err)
-					}
-					if findComponentByKey(*result.View, entry.viewKey) == nil {
+					standard := pushedView(t, h, nav, result)
+					if findComponentByKey(standard, entry.viewKey) == nil {
 						t.Fatalf("missing declarative component %q", entry.viewKey)
 					}
 				})
@@ -284,7 +279,7 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			assertAllMahjongImagesServePNG(t, h, trainer)
 
 			// First Back returns to Mahjong Soul landing page; second Back returns to Topics Hub.
-			backLanding := act(t, h, nav, trainer, "back", nil)
+			backLanding := popTo(t, h, nav, trainer, landing)
 			checkPublicStoreView(t, backLanding)
 			if findComponentByKey(backLanding, "topic-mahjong-open-trainer") == nil {
 				t.Fatalf("Back from trainer did not return to Mahjong Soul landing page (%s)", tc.locale)
@@ -295,11 +290,11 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			if findComponentByKey(wwyd, "mahjong-analyzer-empty") == nil {
 				t.Fatalf("direct open-mahjong-analyzer did not open Analyzer mode (%s)", tc.locale)
 			}
-			backLanding2 := act(t, h, nav, wwyd, "back", nil)
+			backLanding2 := popTo(t, h, nav, wwyd, backLanding)
 			if findComponentByKey(backLanding2, "topic-mahjong-open-trainer") == nil {
 				t.Fatalf("Back from direct WWYD did not return to Mahjong Soul landing page (%s)", tc.locale)
 			}
-			backHub := act(t, h, nav, backLanding2, "back", nil)
+			backHub := popTo(t, h, nav, backLanding2, hub)
 			checkPublicStoreView(t, backHub)
 			if backHub.Tabs != nil || findSectionByKey(backHub, "topics-hub-intro") == nil || findTileByKey(backHub, "topics-featured-grid", "topic-tile-1329410") == nil {
 				t.Fatalf("Second Back did not return to Topics Hub (%s): %+v", tc.locale, backHub.Tabs)
@@ -347,13 +342,13 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			}
 
 			// First Back returns to Mahjong Soul Topic Detail, second Back returns to Topics Hub.
-			backDetail := act(t, h, nav, trainer, "back", nil)
+			backDetail := popTo(t, h, nav, trainer, detail)
 			checkPublicStoreView(t, backDetail)
 			if findComponentByKey(backDetail, "topic-mahjong-open-trainer") == nil ||
 				findComponentByKey(backDetail, "topic-section-md-"+appIDText(mahjongSoulAppID)) == nil {
 				t.Fatalf("Back from trainer did not return to Mahjong Soul Topic Detail (%s)", tc.locale)
 			}
-			backHub := act(t, h, nav, backDetail, "back", nil)
+			backHub := popTo(t, h, nav, backDetail, hub)
 			checkPublicStoreView(t, backHub)
 			if backHub.Tabs != nil || findSectionByKey(backHub, "topics-hub-intro") == nil {
 				t.Fatalf("Second Back did not return to Topics Hub (%s)", tc.locale)
@@ -387,12 +382,12 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			trainer := act(t, hPub, nav, msPage, openMahjongAction, nil)
 			checkPublicStoreView(t, trainer)
 			assertNoPlayIconInView(t, "public-mahjong-"+loc, &trainer)
-			backMS := act(t, hPub, nav, trainer, "back", nil)
+			backMS := popTo(t, hPub, nav, trainer, msPage)
 			checkPublicStoreView(t, backMS)
 			if findComponentByKey(backMS, "topic-mahjong-open-trainer") == nil {
 				t.Fatalf("public mode Back did not return to Mahjong Soul page (%s)", loc)
 			}
-			backTopics := act(t, hPub, nav, backMS, "back", nil)
+			backTopics := popTo(t, hPub, nav, backMS, pubTopics)
 			checkPublicStoreView(t, backTopics)
 			if backTopics.Tabs != nil || findSectionByKey(backTopics, "topics-hub-intro") == nil {
 				t.Fatalf("public mode second Back did not return to Topics Hub (%s)", loc)
@@ -451,12 +446,12 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 		if findComponentByKey(trainer, "mahjong-board") == nil {
 			t.Fatal("unconfigured mode failed to open Mahjong Trainer from Mahjong Soul landing")
 		}
-		backTD := act(t, hZero, nav, trainer, "back", nil)
+		backTD := popTo(t, hZero, nav, trainer, td)
 		checkPublicStoreView(t, backTD)
 		if findComponentByKey(backTD, "topic-mahjong-open-trainer") == nil {
 			t.Fatal("unconfigured mode Back did not return to Mahjong Soul landing")
 		}
-		backSD := act(t, hZero, nav, backTD, "back", nil)
+		backSD := popTo(t, hZero, nav, backTD, sd)
 		checkPublicStoreView(t, backSD)
 		if findComponentByKey(backSD, "store-hero-"+appIDText(mahjongSoulAppID)) == nil {
 			t.Fatal("unconfigured mode second Back did not return to Store detail")
@@ -635,7 +630,7 @@ func TestMahjongTrainerLifecycleAndPersistenceBilingual(t *testing.T) {
 	assertAllMahjongImagesServePNG(t, h, wwydView)
 
 	// Return to Mahjong Soul page (verifying compact practice Gauge grid) and then Topics Hub (verifying live stats subtitle on cover tile).
-	backMS := act(t, h, navEN, wwydView, "back", nil)
+	backMS := popTo(t, h, navEN, wwydView, msPage)
 	checkPublicStoreView(t, backMS)
 	showcaseStats := findComponentByKey(backMS, "topic-mahjong-stats")
 	if showcaseStats == nil || showcaseStats.Type != wire.ComponentGrid || len(showcaseStats.Tiles) != 3 {
@@ -649,7 +644,7 @@ func TestMahjongTrainerLifecycleAndPersistenceBilingual(t *testing.T) {
 	if attemptsTile == nil || attemptsTile.Value != "2" {
 		t.Fatalf("unexpected Mahjong attempts tile: %+v", attemptsTile)
 	}
-	backHub := act(t, h, navEN, backMS, "back", nil)
+	backHub := popTo(t, h, navEN, backMS, hub)
 	checkPublicStoreView(t, backHub)
 	msTile := findTileByKey(backHub, "topics-featured-grid", "topic-tile-1329410")
 	if msTile == nil || !strings.Contains(msTile.Subtitle, "2") || !strings.Contains(msTile.Subtitle, "50%") {

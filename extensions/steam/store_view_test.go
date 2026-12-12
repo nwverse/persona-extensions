@@ -536,7 +536,7 @@ func TestPublicStoreGameDetailAndLocalPriceTargetsBilingual(t *testing.T) {
 			}
 
 			// Back returns to the search results and preserves the query & shows target hint.
-			backToSearch := act(t, h, nav, saved, "back", nil)
+			backToSearch := popTo(t, h, nav, saved, searched)
 			checkPublicStoreView(t, backToSearch)
 			if backToSearch.Search == nil || backToSearch.Search.Value != "synthetic" {
 				t.Fatalf("back from detail lost search query: %+v", backToSearch.Search)

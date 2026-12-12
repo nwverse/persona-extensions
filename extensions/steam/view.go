@@ -62,13 +62,13 @@ const (
 )
 
 type pageState struct {
+	Pushed             bool        `json:"pushed,omitempty"`
 	Tab                string      `json:"tab,omitempty"`
 	Query              string      `json:"query,omitempty"`
 	StoreQuery         string      `json:"store_query,omitempty"`
 	StoreCategory      string      `json:"store_cat,omitempty"`
 	StorePlatform      string      `json:"store_plat,omitempty"`
 	StoreTag           string      `json:"store_tag,omitempty"`
-	StoreReturnFrom    string      `json:"store_ret,omitempty"`
 	StoreTab           string      `json:"store_tab,omitempty"`
 	StoreRegions       bool        `json:"store_reg,omitempty"`
 	StoreAboutFull     bool        `json:"store_about,omitempty"`
@@ -104,7 +104,6 @@ type pageState struct {
 	TopicQuery         string      `json:"topic_q,omitempty"`
 	TopicDrillIdx      int         `json:"topic_drill,omitempty"`
 	TopicDrillPick     int         `json:"topic_pick,omitempty"`
-	TopicReturnFrom    string      `json:"topic_ret,omitempty"`
 	Mahjong            bool        `json:"mj,omitempty"`
 	MahjongMode        string      `json:"mj_mode,omitempty"`
 	MahjongHand        string      `json:"mj_hand,omitempty"`
@@ -112,14 +111,11 @@ type pageState struct {
 	MahjongSeed        int64       `json:"mj_seed,omitempty"`
 	MahjongAnalyzeHand string      `json:"mj_ah,omitempty"`
 	MahjongAnalyzeVis  string      `json:"mj_av,omitempty"`
-	MahjongReturnTopic uint32      `json:"mj_ret_topic,omitempty"`
-	MahjongReturnFrom  string      `json:"mj_ret_from,omitempty"`
 }
 
 func (st *pageState) clearSubViews() {
 	st.AppID = 0
 	st.From = ""
-	st.StoreReturnFrom = ""
 	st.StoreTab = ""
 	st.StoreRegions = false
 	st.StoreAboutFull = false
@@ -139,7 +135,6 @@ func (st *pageState) clearSubViews() {
 	st.TopicQuery = ""
 	st.TopicDrillIdx = 0
 	st.TopicDrillPick = 0
-	st.TopicReturnFrom = ""
 	st.Mahjong = false
 	st.MahjongMode = ""
 	st.MahjongHand = ""
@@ -147,8 +142,6 @@ func (st *pageState) clearSubViews() {
 	st.MahjongSeed = 0
 	st.MahjongAnalyzeHand = ""
 	st.MahjongAnalyzeVis = ""
-	st.MahjongReturnTopic = 0
-	st.MahjongReturnFrom = ""
 }
 
 func validTab(tab string) bool {
@@ -359,21 +352,11 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.EditTarget = false
 	}
 	if st.AppID == 0 || st.From != storeSection {
-		st.StoreReturnFrom = ""
 		st.StoreTab = ""
 		st.StoreRegions = false
 		st.StoreAboutFull = false
-	} else {
-		if st.StoreTab != "" && !validStoreTab(st.StoreTab) {
-			return pageState{}, invalid(t.invalidPage)
-		}
-		if st.StoreReturnFrom != "" &&
-			st.StoreReturnFrom != recentSection &&
-			st.StoreReturnFrom != librarySection &&
-			st.StoreReturnFrom != wishSection &&
-			st.StoreReturnFrom != tonightSection {
-			return pageState{}, invalid(t.invalidPage)
-		}
+	} else if st.StoreTab != "" && !validStoreTab(st.StoreTab) {
+		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.TopicView != "" && !validTopicView(st.TopicView) {
 		return pageState{}, invalid(t.invalidPage)
@@ -383,15 +366,8 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.TopicAppID == 0 {
-		st.TopicView, st.TopicSection, st.TopicQuery, st.TopicReturnFrom = "", "", "", ""
+		st.TopicView, st.TopicSection, st.TopicQuery = "", "", ""
 		st.TopicDrillIdx, st.TopicDrillPick = 0, 0
-	} else if st.TopicReturnFrom != "" &&
-		st.TopicReturnFrom != recentSection &&
-		st.TopicReturnFrom != librarySection &&
-		st.TopicReturnFrom != wishSection &&
-		st.TopicReturnFrom != storeSection &&
-		st.TopicReturnFrom != tonightSection {
-		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.MahjongMode != "" && !validMahjongMode(st.MahjongMode) {
 		return pageState{}, invalid(t.invalidPage)
@@ -400,14 +376,6 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.MahjongMode, st.MahjongHand, st.MahjongPick = "", "", ""
 		st.MahjongSeed = 0
 		st.MahjongAnalyzeHand, st.MahjongAnalyzeVis = "", ""
-		st.MahjongReturnTopic, st.MahjongReturnFrom = 0, ""
-	} else if st.MahjongReturnFrom != "" &&
-		st.MahjongReturnFrom != recentSection &&
-		st.MahjongReturnFrom != librarySection &&
-		st.MahjongReturnFrom != wishSection &&
-		st.MahjongReturnFrom != storeSection &&
-		st.MahjongReturnFrom != tonightSection {
-		return pageState{}, invalid(t.invalidPage)
 	}
 	st.MahjongHand = cleanText(st.MahjongHand, 64)
 	st.MahjongPick = cleanText(st.MahjongPick, 8)
@@ -420,6 +388,11 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	st.TagFilter = a.viewTagFilter(st.TagFilter)
 	st.FriendCoopName = cleanText(st.FriendCoopName, nameRunes)
 	return st, nil
+}
+
+func pushPage(page pageState) *wire.ActionResult {
+	page.Pushed = true
+	return &wire.ActionResult{Push: &wire.Push{State: ext.EncodeState(page)}}
 }
 
 func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
@@ -468,8 +441,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.Tab = tabWishlist
 		st.clearSubViews()
 	case topicsAction:
-		st.clearSubViews()
-		st.Tab = tabTopics
+		return pushPage(pageState{Tab: tabTopics}), nil
 	case wishFilterAction:
 		wf := r.Values[wishFilterField]
 		if !validWishFilter(wf) {
@@ -656,31 +628,13 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.TagFilter = ""
 		st.LibraryPage = 0
 	case "back":
-		if st.Mahjong && st.MahjongReturnTopic != 0 {
-			topicID, retFrom := st.MahjongReturnTopic, st.MahjongReturnFrom
-			st.clearSubViews()
-			st.TopicAppID, st.TopicReturnFrom, st.TopicView = topicID, retFrom, topicViewSections
-		} else if st.Mahjong {
-			st.clearSubViews()
-			if a.steamData.setup == "" {
-				st.Tab = tabTopics
-			}
-		} else if st.TopicAppID != 0 && st.TopicReturnFrom != "" {
-			appID, returnFrom := st.TopicAppID, st.TopicReturnFrom
-			st.clearSubViews()
-			st.AppID, st.From = appID, returnFrom
-		} else if st.AppID != 0 && st.From == storeSection && st.StoreReturnFrom != "" {
-			appID, returnFrom := st.AppID, st.StoreReturnFrom
-			st.clearSubViews()
-			st.AppID, st.From = appID, returnFrom
-		} else if st.AppID != 0 && st.From == tonightSection {
-			st.clearSubViews()
-			st.Tonight = true
-		} else if (st.Tab == tabTopics || st.Tab == tabInsights) && st.AppID == 0 && st.TopicAppID == 0 {
-			st.Tab = tabLibrary
-		} else {
-			st.clearSubViews()
+		if st.Pushed {
+			return &wire.ActionResult{Pop: true}, nil
 		}
+		if (st.Tab == tabTopics || st.Tab == tabInsights) && st.AppID == 0 && st.TopicAppID == 0 {
+			st.Tab = tabLibrary
+		}
+		st.clearSubViews()
 	case topicViewAction:
 		tv := r.Values[topicViewField]
 		if st.TopicAppID == 0 || !validTopicView(tv) {
@@ -724,7 +678,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 	case topicDeleteAction:
 		return a.topicDeleteConfirmAction(ctx, t, st)
 	case openMahjongAction, openMahjongAnalyzerAction:
-		return a.openMahjongFromTopic(ctx, r, t, st), nil
+		return a.openMahjongFromTopic(r), nil
 	case mahjongModeAction:
 		mode := r.Values[mahjongModeField]
 		if !st.Mahjong || !validMahjongMode(mode) {
@@ -768,12 +722,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.clearSubViews()
 		st.News = true
 	case recapAction:
-		st.clearSubViews()
-		st.Tab = tabInsights
-		st.InsightsView = insightsViewRecap
-		if st.Recap == "" {
-			st.Recap = recapMonth
-		}
+		return pushPage(pageState{Tab: tabInsights, InsightsView: insightsViewRecap}), nil
 	case recapPeriodAction:
 		period := recapPeriod(r.Values["period"])
 		if st.Tab != tabInsights || !slices.Contains(recapPeriods[:], period) {
@@ -821,25 +770,13 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			if parseErr != nil || id == 0 {
 				return nil, invalid(t.invalidAction)
 			}
-			returnFrom := ""
-			if st.AppID == uint32(id) &&
-				(st.From == recentSection || st.From == librarySection || st.From == wishSection || st.From == tonightSection) {
-				returnFrom = st.From
-			}
-			st.clearSubViews()
-			st.AppID, st.From, st.StoreReturnFrom = uint32(id), storeSection, returnFrom
+			return pushPage(pageState{AppID: uint32(id), From: storeSection}), nil
 		} else if rawID, ok := strings.CutPrefix(r.Action, openTopicPrefix); ok {
 			id, parseErr := strconv.ParseUint(rawID, 10, 32)
 			if parseErr != nil || id == 0 {
 				return nil, invalid(t.invalidAction)
 			}
-			returnFrom := ""
-			if st.AppID == uint32(id) &&
-				(st.From == recentSection || st.From == librarySection || st.From == wishSection || st.From == storeSection || st.From == tonightSection) {
-				returnFrom = st.From
-			}
-			st.clearSubViews()
-			st.TopicAppID, st.TopicReturnFrom, st.TopicView = uint32(id), returnFrom, topicViewSections
+			return pushPage(pageState{TopicAppID: uint32(id), TopicView: topicViewSections}), nil
 		} else if rawID, ok := strings.CutPrefix(r.Action, buildTopicPrefix); ok {
 			id, parseErr := strconv.ParseUint(rawID, 10, 32)
 			if parseErr != nil || id == 0 {
@@ -904,8 +841,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			if !ok || parseErr != nil || id == 0 || (from != recentSection && from != librarySection && from != wishSection && from != storeSection && from != tonightSection) {
 				return nil, invalid(t.invalidAction)
 			}
-			st.clearSubViews()
-			st.AppID, st.From = uint32(id), from
+			return pushPage(pageState{AppID: uint32(id), From: from}), nil
 		}
 	}
 	view := a.page(ctx, t, st, refresh)

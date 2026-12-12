@@ -204,7 +204,7 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 			if detail.Title != "Fixture Quest" {
 				t.Fatalf("recap game click opened %q, want Fixture Quest", detail.Title)
 			}
-			back := act(t, h, nav, detail, "back", nil)
+			back := popTo(t, h, nav, detail, allView)
 			if back.Tabs != nil || findSectionByKey(back, "steam-insights-nav") == nil || back.Sections[0].Items[0].Value != insightsViewRecap ||
 				back.Sections[1].Items[0].Value != string(recapAll) {
 				t.Fatalf("back from game detail did not restore Insights Recap (all): tabs=%+v sections=%+v", back.Tabs, back.Sections[:2])
@@ -341,7 +341,7 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 				t.Fatalf("sprint click-through detail failed exttest.CheckView: %v", err)
 			}
 			contains(t, string(dRaw), "Almost There RPG", "Final Boss Sprint", "68.5%")
-			back := act(t, h, nav, detail, "back", nil)
+			back := popTo(t, h, nav, detail, achView)
 			if back.Tabs != nil || findSectionByKey(back, "steam-insights-nav") == nil || back.Sections[0].Items[0].Value != insightsViewAchievements {
 				t.Fatalf("back from sprint detail did not return to Insights Achievements: tabs=%+v sec0=%+v", back.Tabs, back.Sections[0])
 			}
@@ -488,7 +488,7 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 	if detail.Title != "Marathon Epic" {
 		t.Fatalf("value row click opened %q, want Marathon Epic", detail.Title)
 	}
-	back := act(t, h, navZH, detail, "back", nil)
+	back := popTo(t, h, navZH, detail, *res.View)
 	if back.Tabs != nil || findSectionByKey(back, "steam-insights-nav") == nil || back.Sections[0].Items[0].Value != insightsViewValue {
 		t.Fatalf("back from value detail did not return to Insights Value: tabs=%+v sec0=%+v", back.Tabs, back.Sections[0])
 	}
