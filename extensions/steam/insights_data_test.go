@@ -59,6 +59,9 @@ func TestAchievementShowcaseBoundsCandidatesAndReusesProgress(t *testing.T) {
 	}
 	for i := range 10 {
 		recent.Games = append(recent.Games, game{AppID: uint32(101 + i), Name: "Recent", Playtime2Weeks: uint32(10 - i)})
+		if i != 0 {
+			owned.Games = append(owned.Games, recent.Games[len(recent.Games)-1])
+		}
 	}
 	d.library.read(t.Context(), fixtureID, libraryTTL, false, func(context.Context) (*gameList, problem) { return &owned, "" })
 	d.recent.read(t.Context(), fixtureID, recentTTL, false, func(context.Context) (*gameList, problem) { return &recent, "" })
@@ -200,7 +203,7 @@ func TestValueInsightsUsesCachedPricesAcrossRestartAndIgnoresOtherCurrencies(t *
 	}}
 	for _, candidate := range []*steamData{d, makeData(fixtureID)} {
 		got := buildValueInsights(candidate, owned, "CN")
-		if got.Currency != "CNY" || got.PricedCount != 4 || got.UnpricedCount != 4 || got.KnownTotalUnits != 1950 ||
+		if got.Currency != "CNY" || got.PricedCount != 3 || got.UnpricedCount != 3 || got.FreeCount != 1 || got.ForeignCount != 1 || got.KnownTotalUnits != 1950 ||
 			len(got.BestValue) != 2 || got.BestValue[0].AppID != 2 || got.BestValue[0].CostPerHour != 300 ||
 			got.BestValue[1].AppID != 1 || got.BestValue[1].CostPerHour != 450 {
 			t.Fatalf("incorrect cache-only value calculation: %+v", got)
@@ -211,7 +214,7 @@ func TestValueInsightsUsesCachedPricesAcrossRestartAndIgnoresOtherCurrencies(t *
 		t.Fatalf("unexpected US result from regional caches: %+v", us)
 	}
 	other := buildValueInsights(makeData(fixtureID2), owned, "CN")
-	if other.PricedCount != 3 || other.KnownTotalUnits != 1050 {
+	if other.PricedCount != 2 || other.KnownTotalUnits != 1050 {
 		t.Fatalf("prices from another account's wishlist were included: %+v", other)
 	}
 }

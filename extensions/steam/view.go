@@ -1419,7 +1419,7 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 	artworkIDs = append(artworkIDs, updateIDs...)
 	sections = append(sections, updatesSec)
 
-	progressSec := a.todayProgressSection(d, t, steamID, s.library.Data, entries, focusGame, focusAch)
+	progressSec := a.todayProgressSection(d, t, steamID, s.library, entries, focusGame, focusAch)
 	discoverSec := wire.Section{
 		Key:       "today-discover",
 		Title:     t.overviewUI.discoverSection,
@@ -1616,93 +1616,41 @@ func (a *app) todayProgressSection(
 	d *steamData,
 	t *text,
 	steamID string,
-	owned *gameList,
+	library reading[gameList],
 	entries map[uint32]BacklogEntry,
 	focusGame *game,
 	focusAch *achievementProgress,
 ) *wire.Section {
-	if d == nil || d.stores.playtime == nil || !validSteamID(steamID) || owned == nil {
+	owned := library.Data
+	if owned == nil || owned.Truncated || library.Stale || library.Issue != "" {
 		return nil
 	}
-	history, err := d.stores.playtime.History(steamID)
-	if err != nil || len(history) < 2 {
+	history, err := d.stores.playtime.RecapHistory(steamID)
+	if err != nil || len(history) == 0 {
 		return nil
 	}
-	now := a.clock().UTC()
-	// Pick a real observed baseline within the last 7-31 days (strictly prior UTC day).
-	todayDay := utcDay(now)
-	weekCutoff := todayDay.AddDate(0, 0, -7)
-	var base PlaytimeSnapshot
-	found := false
-	for _, snap := range history {
-		if !validSnapshotTime(snap.At) || !utcDay(snap.At).Before(todayDay) {
-			continue
-		}
-		if !snap.At.UTC().Before(weekCutoff) {
-			base = snap
-			found = true
-			break
+	current := recapSnapshot{At: library.At, Minutes: make(map[uint32]uint32, len(owned.Games))}
+	if entries != nil {
+		current.Statuses = make(map[uint32]BacklogStatus, len(entries))
+	}
+	for _, game := range owned.Games {
+		current.Minutes[game.AppID] = game.PlaytimeForever
+		if status := entries[game.AppID].Status; status != "" {
+			current.Statuses[game.AppID] = status
 		}
 	}
-	if !found {
-		for i := len(history) - 1; i >= 0; i-- {
-			if validSnapshotTime(history[i].At) && utcDay(history[i].At).Before(todayDay) {
-				base = history[i]
-				found = true
-				break
-			}
-		}
-	}
-	if !found {
+	delta := recapSince(history, utcDay(library.At).AddDate(0, 0, -31), current, owned.Games, t, 0)
+	if delta == nil {
 		return nil
 	}
-	curSnap := snapshotPlaytime(owned, now)
-	var addedMinutes uint64
-	if curSnap.TotalMinutes > base.TotalMinutes {
-		addedMinutes = curSnap.TotalMinutes - base.TotalMinutes
-	}
-	addedGames := 0
-	if curSnap.OwnedGames > base.OwnedGames {
-		addedGames = int(curSnap.OwnedGames - base.OwnedGames)
-	}
-
-	// Check real local recap backlog consumption rate when per-game recap history exists.
 	var gauge *wire.Tile
-	if recaps, rErr := d.stores.playtime.RecapHistory(steamID); rErr == nil && len(recaps) > 0 {
-		current := recapSnapshot{
-			At:       now,
-			Minutes:  make(map[uint32]uint32, len(owned.Games)),
-			Statuses: make(map[uint32]BacklogStatus, len(entries)),
+	if progress := delta.Progress; progress != nil && progress.Rate != nil {
+		color := wire.ColorBlue
+		if *progress.Rate >= 0.5 {
+			color = wire.ColorGreen
 		}
-		for _, g := range owned.Games {
-			current.Minutes[g.AppID] = g.PlaytimeForever
-			if st := entries[g.AppID].Status; slices.Contains(backlogStatuses[:], st) {
-				current.Statuses[g.AppID] = st
-			}
-		}
-		for _, prior := range recaps {
-			if prior.Minutes != nil && prior.Statuses != nil && utcDay(prior.At).Before(todayDay) {
-				delta := compareRecap(prior, current, owned.Games, t, 3)
-				if delta.Progress != nil && delta.Progress.Rate != nil {
-					rate := *delta.Progress.Rate
-					color := wire.ColorBlue
-					if rate >= 0.5 {
-						color = wire.ColorGreen
-					}
-					tile := gaugeTile(
-						"today-progress-gauge",
-						t.recap.consumption,
-						fmt.Sprintf("%d / %d", delta.Progress.Consumed, delta.Progress.AtStart),
-						"",
-						"",
-						color,
-						rate,
-					)
-					gauge = &tile
-				}
-				break
-			}
-		}
+		tile := gaugeTile("today-progress-gauge", t.recap.consumption, fmt.Sprintf("%d / %d", progress.Consumed, progress.AtStart), "", "", color, *progress.Rate)
+		gauge = &tile
 	}
 	// Fallback to real cached achievement ratio on the focus game if no backlog consumption ratio exists.
 	if gauge == nil && focusGame != nil && focusAch != nil && focusAch.Total > 0 {
@@ -1725,15 +1673,15 @@ func (a *app) todayProgressSection(
 		gauge = &tile
 	}
 
-	windowSub := fmt.Sprintf("%s – %s", base.At.UTC().Format("01-02"), now.Format("01-02"))
-	if addedGames > 0 {
-		windowSub = joinWithDot(windowSub, fmt.Sprintf(t.overviewUI.addedGames, addedGames))
+	windowSub := fmt.Sprintf("%s – %s", delta.From.UTC().Format("01-02"), delta.To.UTC().Format("01-02"))
+	if delta.NewGames > 0 {
+		windowSub = joinWithDot(windowSub, fmt.Sprintf(t.overviewUI.addedGames, delta.NewGames))
 	}
 	playTile := wire.Tile{
 		Key:      "today-progress-playtime",
 		Title:    truncateRunes(t.overviewUI.addedPlaytime, 40),
 		Subtitle: truncateRunes(windowSub, 80),
-		Value:    truncateRunes("+"+t.playtime(addedMinutes), 40),
+		Value:    truncateRunes("+"+t.playtime(delta.PlaytimeMinutes), 40),
 		Icon:     wire.NavIconClock,
 		Color:    wire.ColorBlue,
 	}

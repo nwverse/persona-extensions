@@ -84,6 +84,8 @@ type recapProgress struct {
 }
 
 type recapDelta struct {
+	ComparedGames   int            `json:"compared_games"`
+	BaselineGames   int            `json:"baseline_games"`
 	From            time.Time      `json:"from"`
 	To              time.Time      `json:"to"`
 	PlaytimeMinutes uint64         `json:"playtime_minutes"`
@@ -93,15 +95,16 @@ type recapDelta struct {
 }
 
 type playtimeRecap struct {
-	Period      recapPeriod           `json:"period"`
-	Available   bool                  `json:"available"`
-	Library     *PlaytimeSnapshot     `json:"library,omitempty"`
-	Truncated   bool                  `json:"library_truncated,omitempty"`
-	Recent      *recapRecent          `json:"recent,omitempty"`
-	Annotations map[BacklogStatus]int `json:"annotation_counts,omitempty"`
-	Delta       *recapDelta           `json:"delta,omitempty"`
-	Hint        string                `json:"hint,omitempty"`
-	Warnings    []toolWarning         `json:"warnings,omitempty"`
+	periodDeltas map[recapPeriod]*recapDelta
+	Period       recapPeriod           `json:"period"`
+	Available    bool                  `json:"available"`
+	Library      *PlaytimeSnapshot     `json:"library,omitempty"`
+	Truncated    bool                  `json:"library_truncated,omitempty"`
+	Recent       *recapRecent          `json:"recent,omitempty"`
+	Annotations  map[BacklogStatus]int `json:"annotation_counts,omitempty"`
+	Delta        *recapDelta           `json:"delta,omitempty"`
+	Hint         string                `json:"hint,omitempty"`
+	Warnings     []toolWarning         `json:"warnings,omitempty"`
 }
 
 func (r *playtimeRecap) warn(t *text, dataset string, issue problem, stale bool, at time.Time) {
@@ -131,7 +134,7 @@ func (a *app) callPlaytimeRecap(ctx context.Context, raw json.RawMessage) (playt
 }
 
 func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, period recapPeriod, top int, refresh bool) playtimeRecap {
-	result := playtimeRecap{Period: period}
+	result := playtimeRecap{Period: period, Hint: t.recap.noBaseline}
 	account := d.account(ctx, profileTTL, refresh)
 	result.warn(t, "profile", account.Issue, account.Stale, account.At)
 	id, issue := d.readID(account)
@@ -185,32 +188,47 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 			result.Annotations[status]++
 		}
 	}
-	result.Hint = t.recap.noBaseline
-	if result.Truncated || owned.Issue != "" || account.Stale || !validSnapshotTime(current.At) || ctx.Err() != nil {
+	if result.Truncated || owned.Issue != "" || owned.Stale || account.Stale || !validSnapshotTime(current.At) || ctx.Err() != nil {
 		return result
 	}
 	history, historyErr := d.stores.playtime.observeRecap(id, current)
 	if historyErr != nil {
 		result.warn(t, "playtime_history", problemRecapStore, false, time.Time{})
 	}
-	start, today := period.start(current.At), utcDay(current.At)
-	for _, prior := range history {
-		if prior.Minutes != nil && !prior.At.Before(start) && prior.At.Before(today) {
-			delta := compareRecap(prior, current, owned.Data.Games, t, top)
-			result.Delta, result.Hint = &delta, ""
-			break
+	result.periodDeltas = make(map[recapPeriod]*recapDelta)
+	for _, window := range recapPeriods {
+		if window == period || uiReqMetaFrom(ctx).supportsLocalVisible() {
+			result.periodDeltas[window] = recapSince(history, window.start(current.At), current, owned.Data.Games, t, top)
 		}
+	}
+	result.Delta = result.periodDeltas[period]
+	if result.Delta != nil {
+		result.Hint = ""
 	}
 	return result
 }
 
+func recapSince(history []recapSnapshot, start time.Time, current recapSnapshot, games []game, t *text, top int) *recapDelta {
+	for _, prior := range history {
+		if len(prior.Minutes) > 0 && validSnapshotTime(prior.At) && !prior.At.Before(start) && current.At.Sub(prior.At) >= 24*time.Hour {
+			delta := compareRecap(prior, current, games, t, top)
+			if delta.ComparedGames > 0 {
+				return &delta
+			}
+		}
+	}
+	return nil
+}
+
 func compareRecap(prior, current recapSnapshot, games []game, t *text, top int) recapDelta {
-	out := recapDelta{From: prior.At, To: current.At, TopGames: make([]recapGame, 0)}
+	out := recapDelta{From: prior.At, To: current.At, BaselineGames: len(prior.Minutes), TopGames: make([]recapGame, 0)}
 	for _, g := range games {
 		before, existed := prior.Minutes[g.AppID]
 		if !existed {
 			out.NewGames++
+			continue
 		}
+		out.ComparedGames++
 		if g.PlaytimeForever > before {
 			minutes := g.PlaytimeForever - before
 			out.PlaytimeMinutes += uint64(minutes)
@@ -257,25 +275,25 @@ func compareRecapProgress(prior, current recapSnapshot) *recapProgress {
 		out.CountChanges[key], out.MovedInto[key] = 0, 0
 	}
 	for id, minutes := range prior.Minutes {
+		after, stillOwned := current.Minutes[id]
+		if !stillOwned {
+			continue
+		}
 		bucket := prior.bucket(id)
 		if bucket != "" {
 			out.CountChanges[bucket]--
 		}
+		next := current.bucket(id)
 		if bucket == recapBacklog {
 			out.AtStart++
-			if after, stillOwned := current.Minutes[id]; stillOwned {
-				next := current.bucket(id)
-				if next == string(BacklogPlaying) || next == string(BacklogCompleted) || after > minutes {
-					out.Consumed++
-				}
+			if next == string(BacklogPlaying) || next == string(BacklogCompleted) || after > minutes {
+				out.Consumed++
 			}
 		}
-	}
-	for id := range current.Minutes {
-		if bucket := current.bucket(id); bucket != "" {
-			out.CountChanges[bucket]++
-			if _, existed := prior.Minutes[id]; !existed || prior.bucket(id) != bucket {
-				out.MovedInto[bucket]++
+		if next != "" {
+			out.CountChanges[next]++
+			if bucket != next {
+				out.MovedInto[next]++
 			}
 		}
 	}

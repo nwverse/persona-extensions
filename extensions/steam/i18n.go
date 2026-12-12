@@ -341,6 +341,7 @@ type achievementDetailText struct {
 }
 
 type recapText struct {
+	coverage, noStatus                             string
 	title, period, invalidArgs, noBaseline, window string
 	topGames, addedTime, newGames, annotations     string
 	progress, backlog, movedInto, consumption      string
@@ -357,26 +358,27 @@ type insightsText struct {
 	topGamesSeries        string
 	backlogConsumedDetail string
 
-	achTitle             string
-	achScannedLabel      string
-	achCandidateDetail   string
-	achUnlockedLabel     string
-	achCompletionDetail  string
-	achPerfectedLabel    string
-	achSprintLabel       string
-	achScopeHint         string
-	achPartialNotice     string
-	perfectedTitle       string
-	perfectedSubtitle    string
-	perfectedEmpty       string
-	perfectedEmptyDetail string
-	sprintTitle          string
-	sprintSubtitle       string
-	sprintPinned         string
-	sprintLeftBadge      string
-	sprintClickHint      string
-	sprintEmpty          string
-	sprintEmptyDetail    string
+	achTitle                string
+	achScannedLabel         string
+	achCoverage, achUnknown string
+	achCandidateDetail      string
+	achUnlockedLabel        string
+	achCompletionDetail     string
+	achPerfectedLabel       string
+	achSprintLabel          string
+	achScopeHint            string
+	achPartialNotice        string
+	perfectedTitle          string
+	perfectedSubtitle       string
+	perfectedEmpty          string
+	perfectedEmptyDetail    string
+	sprintTitle             string
+	sprintSubtitle          string
+	sprintPinned            string
+	sprintLeftBadge         string
+	sprintClickHint         string
+	sprintEmpty             string
+	sprintEmptyDetail       string
 
 	valueTitle             string
 	valuePricedLabel       string
@@ -399,8 +401,8 @@ type insightsText struct {
 	achPerfectedGauge      string
 	valueColGame           string
 	valueColHours          string
-	valueColPriceFmt       string
-	valueColRateFmt        string
+	valueColPrice          string
+	valueColRate           string
 	valueTableCaption      string
 }
 
@@ -982,23 +984,25 @@ var english = text{
 	},
 	recap: recapText{
 		title: "Playtime recap", period: "Period", invalidArgs: "Use month, quarter, year or all, with top_n from 1 to 20.",
-		noBaseline: "This period needs a start snapshot. Open the recap on another day to track playtime changes automatically.",
-		window:     "Observed %s through %s (UTC).", topGames: "Most played in this period", addedTime: "Playtime added", newGames: "New in library",
+		noBaseline: "No comparison baseline yet. A local start snapshot and a comparable library at least 24 hours later are needed to track changes automatically.",
+		coverage:   "Local baseline: %d comparable games (%d then, %d now). New games' lifetime hours are excluded.", noStatus: "No comparable backlog history.",
+		window: "Observed %s through %s (UTC).", topGames: "Most played in this period", addedTime: "Playtime added", newGames: "New in library",
 		annotations: "Current local annotations", progress: "Backlog progress", backlog: "Backlog", movedInto: "%d moved in", consumption: "Backlog started or completed",
 		periods: map[recapPeriod]string{recapMonth: "Monthly", recapQuarter: "Quarterly", recapYear: "Yearly", recapAll: "All time"},
 	},
 	insights: insightsText{
-		tabRecap:               "Recap",
-		tabAchievements:        "Achievements",
-		tabValue:               "Value",
-		hoursUnit:              "h",
-		trendTitle:             "Playtime growth trend",
-		trendSeries:            "Added playtime",
-		trendFooter:            "%s → %s (UTC) · +%s",
-		topGamesSeries:         "Playtime",
-		backlogConsumedDetail:  "%d of %d backlog games started or completed",
-		achTitle:               "Achievement showcase",
-		achScannedLabel:        "Scanned games",
+		tabRecap:              "Recap",
+		tabAchievements:       "Achievements",
+		tabValue:              "Value",
+		hoursUnit:             "h",
+		trendTitle:            "Library lifetime playtime",
+		trendSeries:           "Total hours",
+		trendFooter:           "%s → %s (UTC) · %d snapshots. Totals reflect changes in ownership, not just recent play.",
+		topGamesSeries:        "Playtime",
+		backlogConsumedDetail: "%d of %d backlog games started or completed",
+		achTitle:              "Achievement showcase",
+		achScannedLabel:       "Scanned games",
+		achCoverage:           "Scanned %d / %d owned games.", achUnknown: "Owned total unavailable. Only scanned games are shown.",
 		achCandidateDetail:     "Up to %d games",
 		achUnlockedLabel:       "Unlocked",
 		achCompletionDetail:    "%.0f%% across scanned",
@@ -1018,8 +1022,8 @@ var english = text{
 		sprintEmpty:            "No active sprints yet.",
 		sprintEmptyDetail:      "Pin a locked achievement in game details or reach 75% completion to start a sprint.",
 		valueTitle:             "Library value & cost per hour",
-		valuePricedLabel:       "Cached prices",
-		valueUnpricedDetail:    "%d unpriced",
+		valuePricedLabel:       "Priced paid games",
+		valueUnpricedDetail:    "%d unpriced · %d free · %d priced in other currencies and excluded.",
 		valueKnownTotalLabel:   "Known library value",
 		valueRegionDetail:      "%s · %s (cached)",
 		valueBestRateLabel:     "Best cost / hour",
@@ -1027,20 +1031,20 @@ var english = text{
 		valueMinPlaytimeDetail: "Played ≥ 1 h & paid",
 		hydrateValueButton:     "Fetch top games' prices",
 		hydrateValueToast:      "Updated cached prices for top played games (%d priced).",
-		valueCacheNote:         "Calculated from locally cached Steam Store prices with zero extra network requests on open.",
+		valueCacheNote:         "Value and hourly cost use cached prices for paid games in this currency only, not purchase history.",
 		valueAllCachedNote:     "All visible library games have locally cached prices for this region.",
 		valueRankingTitle:      "Best value ranking",
 		valueBestBadge:         "Best value",
 		valueRankingFooter:     "Includes paid games with cached prices and at least 1 hour played. Tap a game for full details.",
 		valueEmptyTitle:        "No priced games with 1+ hour played in local cache yet.",
 		valueEmptyDetail:       "Click \"Fetch top games' prices\" above to look up current Store prices for your top played games.",
-		achCompletionGauge:     "Overall completion",
-		achPerfectedGauge:      "Perfected ratio",
+		achCompletionGauge:     "Sample completion",
+		achPerfectedGauge:      "Perfected in sample",
 		valueColGame:           "Game",
 		valueColHours:          "Hours",
-		valueColPriceFmt:       "Price (%s)",
-		valueColRateFmt:        "Cost/h (%s)",
-		valueTableCaption:      "Reference estimate based on cached Store prices. Click a column header to sort.",
+		valueColPrice:          "Price",
+		valueColRate:           "Cost/h",
+		valueTableCaption:      "Estimates in %s using cached Store prices. Click a column header to sort.",
 	},
 	memory: memoryText{
 		favorites: "Most-played Steam games include %s.", genres: "Frequently played Steam genres include %s, based on available Store details.",
@@ -1860,23 +1864,25 @@ var chinese = text{
 	},
 	recap: recapText{
 		title: "游玩复盘", period: "周期", invalidArgs: "请选择 month、quarter、year 或 all，top_n 可设为 1–20。",
-		noBaseline: "尚缺可对比的周期起点快照。改天再打开复盘，即可自动累计游玩增量。",
-		window:     "观测区间为 %s 至 %s（UTC）。", topGames: "周期内最常玩", addedTime: "新增游玩时长", newGames: "新入库游戏",
+		noBaseline: "暂无对比基准。需要本地周期起点快照和至少 24 小时后的可比记录，才能自动累计游玩增量。",
+		coverage:   "两次均在库 %d 款（基准 %d 款，当前 %d 款）。新入库游戏的历史时长不计入增量。", noStatus: "吃灰进度暂无对比基准。",
+		window: "本地基准 %s，统计至 %s（UTC）。", topGames: "区间内最常玩", addedTime: "新增游玩时长", newGames: "新入库游戏",
 		annotations: "当前本机标注", progress: "吃灰消化与进度", backlog: "待消化", movedInto: "%d 款移入", consumption: "吃灰消化率",
 		periods: map[recapPeriod]string{recapMonth: "月度", recapQuarter: "季度", recapYear: "年度", recapAll: "全部"},
 	},
 	insights: insightsText{
-		tabRecap:               "游玩复盘",
-		tabAchievements:        "成就冲刺",
-		tabValue:               "性价比",
-		hoursUnit:              "小时",
-		trendTitle:             "游玩时长走势",
-		trendSeries:            "累计新增时长",
-		trendFooter:            "%s → %s（UTC）· +%s",
-		topGamesSeries:         "游玩时长",
-		backlogConsumedDetail:  "已消化 %d / %d 款期初吃灰游戏",
-		achTitle:               "成就展示与冲刺",
-		achScannedLabel:        "已扫描游戏",
+		tabRecap:              "游玩复盘",
+		tabAchievements:       "成就冲刺",
+		tabValue:              "性价比",
+		hoursUnit:             "小时",
+		trendTitle:            "游戏库累计时长",
+		trendSeries:           "累计时长",
+		trendFooter:           "%s → %s（UTC）· %d 次快照。总时长受游戏进出库影响，不代表期间新增游玩。",
+		topGamesSeries:        "游玩时长",
+		backlogConsumedDetail: "已消化 %d / %d 款期初吃灰游戏",
+		achTitle:              "成就展示与冲刺",
+		achScannedLabel:       "已扫描游戏",
+		achCoverage:           "已扫描 %d / 共拥有 %d 款游戏。", achUnknown: "暂时无法确认拥有总数，仅展示已扫描样本。",
 		achCandidateDetail:     "最多 %d 款游戏",
 		achUnlockedLabel:       "已解锁成就",
 		achCompletionDetail:    "已扫样本达成 %.0f%%",
@@ -1896,8 +1902,8 @@ var chinese = text{
 		sprintEmpty:            "暂无冲刺目标。",
 		sprintEmptyDetail:      "在游戏详情里钉住未解锁成就，或将成就进度推进到 75%，即可开始冲刺。",
 		valueTitle:             "库值与单小时性价比",
-		valuePricedLabel:       "已缓存报价",
-		valueUnpricedDetail:    "%d 款暂无缓存价",
+		valuePricedLabel:       "已计价付费游戏",
+		valueUnpricedDetail:    "未计价 %d · 免费 %d · 跨币种排除 %d。",
 		valueKnownTotalLabel:   "已知缓存库值",
 		valueRegionDetail:      "%s 区 · %s（本地缓存）",
 		valueBestRateLabel:     "最优单小时成本",
@@ -1905,20 +1911,20 @@ var chinese = text{
 		valueMinPlaytimeDetail: "已玩 ≥ 1 小时且有标价",
 		hydrateValueButton:     "补充常玩游戏价格",
 		hydrateValueToast:      "已补充常玩游戏商店价格（当前已缓存 %d 款报价）。",
-		valueCacheNote:         "默认仅基于本地已缓存的 Steam 商店价格计算，打开页面不会发起额外网络请求。",
+		valueCacheNote:         "库价值与每小时成本只计入同币种的付费游戏，按已缓存的商店价格估算，不代表实际花费。",
 		valueAllCachedNote:     "当前区域下可见游戏库已全部拥有本地缓存报价。",
 		valueRankingTitle:      "单小时性价比榜单",
 		valueBestBadge:         "最值回票价",
 		valueRankingFooter:     "按当前商店缓存价 ÷ 总游玩小时计算（仅统计已玩满 1 小时的付费游戏），点击可查看游戏详情。",
 		valueEmptyTitle:        "本地缓存中暂无已玩满 1 小时的计价游戏。",
 		valueEmptyDetail:       "点击上方「补充常玩游戏价格」，按需拉取最常玩游戏的商店价格即可生成榜单。",
-		achCompletionGauge:     "总体达成率",
-		achPerfectedGauge:      "全成就占比",
+		achCompletionGauge:     "样本达成率",
+		achPerfectedGauge:      "样本全成就占比",
 		valueColGame:           "游戏",
 		valueColHours:          "时长 (h)",
-		valueColPriceFmt:       "参考价 (%s)",
-		valueColRateFmt:        "单小时 (%s)",
-		valueTableCaption:      "仅作当前参考估值，基于本机缓存商店价计算；点击列标题可排序。",
+		valueColPrice:          "参考价",
+		valueColRate:           "每小时",
+		valueTableCaption:      "按本机缓存商店价估算（%s），点击列标题可排序。",
 	},
 	memory: memoryText{
 		favorites: "Steam 最常玩的游戏包括 %s。", genres: "根据已有商店资料，Steam 常玩的游戏类型包括 %s。",
