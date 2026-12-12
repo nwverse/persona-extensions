@@ -28,6 +28,7 @@ type app struct {
 	*steamData
 	publicData  *steamPublicData
 	discovery   *steamDiscovery
+	collections *collectionStore
 	ai          steamAI
 	images      *imageProxy
 	now         func() time.Time
@@ -81,6 +82,7 @@ func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
 			a.dataDir = dir
 			a.steamData = newSteamData(cfg, in.Secrets[keyName], dir, client, cache)
 			a.publicData = newSteamPublicData(a.client, cache)
+			a.collections = newCollectionStore(dir)
 			a.images = newImageProxy(client, now)
 			a.images.disk, a.images.work = cache.disk, cache.work
 			a.steamData.images = a.images

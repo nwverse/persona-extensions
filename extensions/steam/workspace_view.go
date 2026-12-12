@@ -60,6 +60,8 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	switch {
 	case st.Storage:
 		return a.storagePage(t, st, "")
+	case st.Collections:
+		return a.collectionsPage(ctx, d, t, st, refresh)
 	case st.Mahjong:
 		return a.mahjongPage(d, t, st, false)
 	case st.TopicAppID != 0:
@@ -104,12 +106,16 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 		if len(view.Sections) > 0 && !viewHasAction(view, topicsAction) {
 			view.Sections[0].Items = append(view.Sections[0].Items, guideShortcuts(t)...)
 		}
+		if len(view.Sections) > 0 && !viewHasAction(view, collectionsAction) {
+			view.Sections[0].Items = append(view.Sections[0].Items, button(collectionTextFor(t).todayShortcut, collectionsAction))
+		}
 	case tabLibrary:
-		view.Sections[0].Items = append(guideShortcuts(t), view.Sections[0].Items...)
+		view.Sections[0].Items = append(append(guideShortcuts(t), collectionShortcuts(t)...), view.Sections[0].Items...)
+		mgmtItems := append(a.libraryCollectionsItems(d, t), button(t.storage.title, storageAction))
 		view.Sections = append(view.Sections, wire.Section{
-			Key: "library-management", Title: t.tabs.settings, Icon: wire.NavIconSettings,
+			Key: "library-management", Title: t.tabs.settings, Icon: wire.NavIconSettings, Columns: 2,
 			Link:  &wire.SectionLink{Title: t.guide.openSettings, Action: wire.Action{ID: openSettingsAction}},
-			Items: []wire.Component{button(t.storage.title, storageAction)},
+			Items: mgmtItems,
 		})
 	}
 	return view
