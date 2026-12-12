@@ -460,6 +460,34 @@ func TestRunExecuteSkipsNonHistoryQueueItems(t *testing.T) {
 	if !chats["synth-current"] {
 		t.Fatalf("current-era item must not be consumed: %+v", pending)
 	}
+
+	// With a horizon configured, the next round clears the stale current-era backlog and
+	// emits a count-only log line without the synthetic chat id.
+	cfg2 := cfg
+	cfg2.Horizon = "2026-01-01"
+	var logs strings.Builder
+	cfg2.Logf = func(format string, args ...any) {
+		fmt.Fprintf(&logs, format+"\n", args...)
+	}
+	rep2, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.CurrentEraSkipped != 1 {
+		t.Fatalf("current-era skipped = %d, want 1", rep2.CurrentEraSkipped)
+	}
+	if !strings.Contains(logs.String(), "skipped 1 pending current-era item(s)") {
+		t.Fatalf("missing count-only cleanup log: %q", logs.String())
+	}
+	if strings.Contains(logs.String(), "synth-current") {
+		t.Fatalf("cleanup log leaked the chat id: %q", logs.String())
+	}
+	pending, _ = q.Pending()
+	for _, it := range pending {
+		if it.Era == EraCurrent {
+			t.Fatalf("current-era item survived cleanup: %+v", it)
+		}
+	}
 }
 
 func TestHistoryCheckpointDueTriggers(t *testing.T) {
