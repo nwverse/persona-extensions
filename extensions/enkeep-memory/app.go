@@ -96,6 +96,7 @@ type app struct {
 	deltaCloseCh           chan struct{}       // closed by Close() to unblock waiting LiveDelta drainer
 	deltaDrainWG           sync.WaitGroup      // tracks active runLiveDeltaDrainWorker goroutine
 	readOnly               bool                // the page subcommand draws views without changing state
+	serveLock              *os.File            // shared process flock (enkeep-memory.serve.lock) held while writable service is running
 	pendingShown           map[string]struct{} // proposal ids displayed while the store lock was busy
 	flushingShown          bool                // one background worker is waiting to flush pendingShown
 	shownWG                sync.WaitGroup      // tracks any active flushPendingShown worker
@@ -225,12 +226,21 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 			return nil, err
 		}
 	}
+	if info.DataDir != "" && !a.readOnly {
+		lock, lerr := acquireServeSharedLock(dir)
+		if lerr != nil {
+			return nil, lerr
+		}
+		a.serveLock = lock
+	}
 	installOpsTerms(dir) // before the store loads: classification reads the deployment's own ops terms
 	if fi, serr := os.Stat(filepath.Join(dir, "state.json")); serr == nil && fi.Size() > 0 {
 		memguard.PrepareStartupLimit(fi.Size())
 	}
 	st, err := store.Open(dir)
 	if err != nil {
+		releaseServeLock(a.serveLock)
+		a.serveLock = nil
 		return nil, err
 	}
 	memguard.ConvergeAfterStartup()
@@ -504,6 +514,10 @@ func (a *app) Close() {
 				log.Printf("enkeep-memory: shutdown timed out closing store within %s total deadline", totalWait)
 				return
 			}
+		}
+		if a.serveLock != nil {
+			releaseServeLock(a.serveLock)
+			a.serveLock = nil
 		}
 	})
 }

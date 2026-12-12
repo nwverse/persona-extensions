@@ -70,9 +70,13 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 		recount(st, p, "")
 		switch {
 		case gone(st, p):
-			p.Lifecycle, p.Reason, p.Withdrawn = Retired, "its evidence is gone", ""
+			if p.HardSource == HardSourceNone {
+				p.Lifecycle, p.Reason, p.Withdrawn = Retired, "its evidence is gone", ""
+			}
 		case p.Used() && p.Gate != "":
-			p.Withdrawn, p.Lifecycle, p.Reason = p.Lifecycle, Candidate, "evidence withdrawn: "+p.Gate
+			if p.HardSource == HardSourceNone {
+				p.Withdrawn, p.Lifecycle, p.Reason = p.Lifecycle, Candidate, "evidence withdrawn: "+p.Gate
+			}
 		case p.Withdrawn != "" && p.Gate == "" && p.Lifecycle == Candidate:
 			p.Lifecycle, p.Withdrawn, p.Reason = p.Withdrawn, "", "evidence restored"
 		}
@@ -135,9 +139,13 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 			widened := recountLegacyOn(st, p, "")
 			switch {
 			case gone(st, p):
-				p.Lifecycle, p.Reason, p.Withdrawn = Retired, "its evidence is gone", ""
+				if p.HardSource == HardSourceNone {
+					p.Lifecycle, p.Reason, p.Withdrawn = Retired, "its evidence is gone", ""
+				}
 			case p.Used() && p.Gate != "":
-				p.Withdrawn, p.Lifecycle, p.Reason = p.Lifecycle, Candidate, "evidence withdrawn: "+p.Gate
+				if p.HardSource == HardSourceNone {
+					p.Withdrawn, p.Lifecycle, p.Reason = p.Lifecycle, Candidate, "evidence withdrawn: "+p.Gate
+				}
 			case p.Withdrawn != "" && p.Gate == "" && p.Lifecycle == Candidate:
 				p.Lifecycle, p.Withdrawn, p.Reason = p.Withdrawn, "", "evidence restored"
 			}
@@ -166,7 +174,7 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 			// refresh, promotion is left to the counter-example review of the
 			// weekly and monthly passes.
 			recountScopedWithClaims(st, p, "", claimsMode, claimsSrc)
-			if gone(st, p) {
+			if gone(st, p) && p.HardSource == HardSourceNone {
 				p.Lifecycle, p.Reason = Retired, "its evidence is gone"
 			}
 		}
@@ -206,7 +214,7 @@ func gone(st *store.State, p *Pattern) bool {
 func samePattern(a, b *Pattern) bool {
 	return a.Lifecycle == b.Lifecycle && a.Gate == b.Gate && a.ScenesCount == b.ScenesCount && a.SourcesCount == b.SourcesCount &&
 		a.UniqueQuotes == b.UniqueQuotes && a.Kind == b.Kind && a.Dimension == b.Dimension && a.Polarity == b.Polarity &&
-		a.Hard == b.Hard && a.ViolationCount == b.ViolationCount && a.Rooted == b.Rooted &&
+		a.Hard == b.Hard && a.HardSource == b.HardSource && a.ViolationCount == b.ViolationCount && a.Rooted == b.Rooted &&
 		slices.Equal(a.EvidenceIDs, b.EvidenceIDs) && slices.Equal(a.CounterIDs, b.CounterIDs) &&
 		slices.Equal(a.CoveredIDs, b.CoveredIDs) && slices.Equal(a.Categories, b.Categories) &&
 		a.OriginSpace == b.OriginSpace && slices.Equal(a.ActiveWeeks, b.ActiveWeeks) && a.Withdrawn == b.Withdrawn &&

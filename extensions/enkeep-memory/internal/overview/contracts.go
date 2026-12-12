@@ -252,6 +252,9 @@ func syncOpsRunbookEntries(st *store.State, s *State, opsRules []*entry.Entry, c
 			s.Patterns[id] = p
 			run.Counts["ops_runbooks_new"]++
 		}
+		if p.HardSource != HardSourceNone {
+			continue
+		}
 		p.Kind = KindOpsRunbook
 		p.Hard = false
 		p.Text = text
@@ -454,7 +457,9 @@ func applyContractProposals(st *store.State, s *State, local map[string]*entry.E
 			p.Lifecycle = Candidate
 		}
 		p.Kind = KindContract
-		p.Text = text
+		if p.HardSource == HardSourceNone {
+			p.Text = text
+		}
 		if sit := strings.TrimSpace(prop.Situation); sit != "" {
 			p.Situation = sit
 		}
@@ -487,7 +492,7 @@ func applyContractProposals(st *store.State, s *State, local map[string]*entry.E
 		// Code-level proper-noun / ops guard AFTER de-shelling and aggregation: single-incident shells or
 		// concrete host/tool rules are diverted to KindOpsRunbook and never inherit cross-month Hard status,
 		// while pure anti-misread guardrails remain exempt from diversion.
-		if !patternIsGuardrailExempt(st, p) && patternIsOpsRunbook(p) {
+		if p.HardSource == HardSourceNone && !patternIsGuardrailExempt(st, p) && patternIsOpsRunbook(p) {
 			p.Kind = KindOpsRunbook
 			p.Hard = false
 			run.Counts["contracts_diverted_ops"]++

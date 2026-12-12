@@ -199,7 +199,10 @@ func (r *Runner) synthesizeScoped(ctx context.Context, st *store.State, s *State
 			if p.Kind == "" {
 				p.Kind = KindPrinciple
 			}
-			p.Text, p.Situation, p.Choice = text, strings.TrimSpace(prop.Situation), strings.TrimSpace(prop.Choice)
+			if p.HardSource == HardSourceNone {
+				p.Text = text
+			}
+			p.Situation, p.Choice = strings.TrimSpace(prop.Situation), strings.TrimSpace(prop.Choice)
 			p.Rejected, p.DefaultContrast = strings.TrimSpace(prop.Rejected), strings.TrimSpace(prop.DefaultContrast)
 			p.HoldsForAnyone = prop.HoldsForAnyone
 			if d := strings.TrimSpace(prop.Dimension); slices.Contains(entry.Dimensions, d) {
@@ -217,7 +220,7 @@ func (r *Runner) synthesizeScoped(ctx context.Context, st *store.State, s *State
 			sort.Strings(p.CoveredIDs)
 			p.Reason = strings.TrimSpace(prop.Reason)
 			p.UpdatedAt = now
-			if !patternIsGuardrailExempt(st, p) && patternIsOpsRunbook(p) {
+			if p.HardSource == HardSourceNone && !patternIsGuardrailExempt(st, p) && patternIsOpsRunbook(p) {
 				p.Kind = KindOpsRunbook
 				p.Hard = false
 				run.Counts["principle_diverted_ops"]++
@@ -411,13 +414,17 @@ func recountScopedWithClaims(st *store.State, p *Pattern, cutoff, claimsMode str
 	withEntryBasedExemption(p, func() { guardrailExempt = patternIsGuardrailExempt(st, p) })
 	switch {
 	case p.IsProfileCore(), p.IsOpsRunbook():
-		p.Hard = false
+		if p.HardSource == HardSourceNone {
+			p.Hard = false
+		}
 	case p.IsContract():
-		if !guardrailExempt && patternIsOpsRunbook(p) {
+		if p.HardSource == HardSourceNone && !guardrailExempt && patternIsOpsRunbook(p) {
 			p.Kind = KindOpsRunbook
 			p.Hard = false
 		} else {
-			p.Hard, p.ViolationCount = contractHard(st, live, cutoff)
+			computedHard, viols := contractHard(st, live, cutoff)
+			p.Hard = computedHard || p.HardSource != HardSourceNone
+			p.ViolationCount = viols
 		}
 	default:
 		if evDim := inferDimension(st, live); evDim != "" {

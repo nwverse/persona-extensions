@@ -195,9 +195,11 @@ func (r *Runner) applyContractProposalsScoped(st *store.State, s *State, local m
 		// A candidate takes the new members directly; a retired or era-closed
 		// contract seen again is a candidate again and keeps its old evidence and
 		// counters (their union with the new members), as the legacy sync does.
-		p.Lifecycle, p.Withdrawn = Candidate, ""
+		if p.HardSource == HardSourceNone {
+			p.Lifecycle, p.Withdrawn = Candidate, ""
+			p.Text = text
+		}
 		p.Kind = KindContract
-		p.Text = text
 		if sit := strings.TrimSpace(prop.Situation); sit != "" {
 			p.Situation = sit
 		}
@@ -220,7 +222,7 @@ func (r *Runner) applyContractProposalsScoped(st *store.State, s *State, local m
 		p.UpdatedAt = now
 		var exempt bool
 		withEntryBasedExemption(p, func() { exempt = patternIsGuardrailExempt(st, p) })
-		if !exempt && patternIsOpsRunbook(p) {
+		if p.HardSource == HardSourceNone && !exempt && patternIsOpsRunbook(p) {
 			p.Kind = KindOpsRunbook
 			p.Hard = false
 			run.Counts["contracts_diverted_ops"]++
