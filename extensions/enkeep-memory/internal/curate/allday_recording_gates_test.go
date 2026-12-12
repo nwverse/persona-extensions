@@ -1,6 +1,7 @@
 package curate
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -381,6 +382,7 @@ func TestAllDayRecordingCorrectionStaysChannelASR(t *testing.T) {
 	}
 
 	// Variant 2: explicit isCorrection=true on a non-standard-Ref all-day recording.
+	// isRecordingUnit must still detect it via Kind="day" and cap authority at AuthDirectSelfStatement.
 	uNonStd := &Unit{
 		Ref:    "archive/synth-day-asr-02",
 		Entity: "",
@@ -389,11 +391,356 @@ func TestAllDayRecordingCorrectionStaysChannelASR(t *testing.T) {
 		Lines:  []norm.Line{{N: 1, Speaker: norm.Me, Body: correctionQuote}},
 		Who:    map[int]string{1: entry.WhoSelf},
 	}
+	if !isRecordingUnit(uNonStd) {
+		t.Fatal("isRecordingUnit must detect non-standard-ref all-day recording via Kind=day")
+	}
 	ev2 := deriveOneEvidence(t, uNonStd, correctionQuote, true)
 	if ev2.Authority != entry.AuthDirectSelfStatement {
 		t.Fatalf("non-standard-ref day recording authority = %q, want %q", ev2.Authority, entry.AuthDirectSelfStatement)
 	}
-	if ch := entry.ChannelOf(ev2, entry.UnitMeta{Kind: "recordings"}); ch != entry.ChannelASR {
-		t.Fatalf("non-standard-ref day recording channel = %q, want %q", ch, entry.ChannelASR)
+	// When Entity is "recordings" (standard recording unit), ChannelOf also enforces C3 even on a non-standard Ref.
+	uNonStdRec := *uNonStd
+	uNonStdRec.Entity = "recordings"
+	ev3 := deriveOneEvidence(t, &uNonStdRec, correctionQuote, true)
+	if ev3.Authority != entry.AuthDirectSelfStatement {
+		t.Fatalf("non-standard-ref recording entity authority = %q, want %q", ev3.Authority, entry.AuthDirectSelfStatement)
+	}
+	if ch := entry.ChannelOf(ev3, entry.UnitMeta{Kind: uNonStdRec.Entity}); ch != entry.ChannelASR {
+		t.Fatalf("non-standard-ref recording entity channel = %q, want %q", ch, entry.ChannelASR)
+	}
+}
+
+func TestMeetingsEntityWithDayTagNotRecordingUnit(t *testing.T) {
+	u := &Unit{
+		Ref:    "meetings/synth-mtg-day-01",
+		Entity: "meetings",
+		Day:    "2026-12-08",
+		Meta:   kbsrc.Meta{ID: "synth-mtg-day-01", Kind: "day", Tags: []string{"全天"}},
+	}
+	if speaker.IsAllDayRecording(speakerUnit(u)) {
+		t.Fatal("speaker.IsAllDayRecording(meetings, kind=day, tag=全天) = true, want false")
+	}
+	if isRecordingUnit(u) {
+		t.Fatal("isRecordingUnit(meetings, kind=day, tag=全天) = true, want false")
+	}
+}
+
+func TestExtractRecordingContentFlexiblePointsNonArrayGapsAndMinimalStructuredMarkdown(t *testing.T) {
+	// 1. timeline[].points as single string, array of objects, single object, and null,
+	// paired with a non-array gaps field so none of these shapes drop events or break recap decoding.
+	detail := wire.KBDetail{
+		Kind: "recordings",
+		ID:   "rec-synth-flex-201",
+		Meta: json.RawMessage(`{"id":"rec-synth-flex-201","kind":"day"}`),
+		Recap: json.RawMessage(`{
+			"day": "2026-12-08",
+			"summary": "Reviewed cluster failover and storage replication.",
+			"gaps": {"reason": "non_array_gap_payload"},
+			"timeline": [
+				{
+					"from": "09:00",
+					"to": "09:30",
+					"kind": "work",
+					"title": "Single String Points Block",
+					"points": "Verified leader election timeout\nChecked quorum recovery logs"
+				},
+				{
+					"from": "10:00",
+					"to": "10:30",
+					"kind": "meeting",
+					"title": "Object Array Points Block",
+					"points": [
+						{"text": "Trimmed stale snapshots on replica-2", "who": "Kappa Fauxley"},
+						{"text": "Confirmed WAL flush interval"}
+					]
+				},
+				{
+					"from": "11:00",
+					"to": "11:20",
+					"kind": "work",
+					"title": "Single Object Point Block",
+					"points": {"text": "Updated staging alert rule", "who": "Kappa Fauxley"}
+				},
+				{
+					"from": "15:00",
+					"to": "15:20",
+					"kind": "work",
+					"title": "Null Points Block",
+					"points": null
+				}
+			]
+		}`),
+	}
+	lines, _, _, _ := extractRecordingContent(detail, time.UTC)
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"记录：[09:00-09:30] Single String Points Block",
+		"要点：Verified leader election timeout",
+		"要点：Checked quorum recovery logs",
+		"记录：[10:00-10:30] Object Array Points Block",
+		"要点：Trimmed stale snapshots on replica-2 (who: Kappa Fauxley)",
+		"要点：Confirmed WAL flush interval",
+		"记录：[11:00-11:20] Single Object Point Block",
+		"要点：Updated staging alert rule (who: Kappa Fauxley)",
+		"记录：[15:00-15:20] Null Points Block",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("flexible recap missing %q in:\n%s", want, joined)
+		}
+	}
+
+	// 2. Minimal structured recap (<=2 lines: 1-line summary + 1 point-less timeline title)
+	// prefers multi-line markdown over noisy raw Recent transcript.
+	minStructDetail := wire.KBDetail{
+		Kind: "recordings",
+		ID:   "rec-synth-minstruct-202",
+		Meta: json.RawMessage(`{"id":"rec-synth-minstruct-202","kind":"day"}`),
+		Recap: json.RawMessage(`{
+			"day": "2026-12-08",
+			"summary": "Brief recap headline.",
+			"gaps": "none",
+			"timeline": [{"from": "09:30", "to": "10:00", "title": "Storage Sync"}],
+			"markdown": "## Day Recap\n- 09:30 Storage Sync: validated compaction queue depth\n- 14:00 Pipeline Review: adjusted retry backoff\n- 16:00 Action: publish rollout checklist"
+		}`),
+		Recent: "RAW_TRANSCRIPT_MUST_NOT_APPEAR",
+	}
+	minLines, _, _, _ := extractRecordingContent(minStructDetail, time.UTC)
+	if len(minLines) <= 2 {
+		t.Fatalf("minimal structured recap with markdown returned %d lines (%v), want > 2", len(minLines), minLines)
+	}
+	minJoined := strings.Join(minLines, "\n")
+	if !strings.Contains(minJoined, "validated compaction queue depth") {
+		t.Errorf("expected multi-line markdown content in:\n%s", minJoined)
+	}
+	if strings.Contains(minJoined, "RAW_TRANSCRIPT_MUST_NOT_APPEAR") {
+		t.Errorf("minimal structured recap with rich markdown should not append raw Recent:\n%s", minJoined)
+	}
+}
+
+func TestRecordingFactAboutOwnerGateResolvesOwnerPersonID(t *testing.T) {
+	owner := []string{"Psi Synthex", "Psi"}
+	k := &known{
+		people: map[string]string{
+			"p-owner-1": "Psi Synthex",
+			"p-other-1": "Kappa Fauxley",
+		},
+	}
+	recUnit := &Unit{
+		Ref:    "recordings/synth-day-pid-01",
+		Entity: "recordings",
+		Day:    "2026-12-08",
+		Meta:   kbsrc.Meta{ID: "synth-day-pid-01", Kind: "day"},
+		Who: map[int]string{
+			1: "",
+			2: entry.WhoSelf,
+		},
+	}
+
+	for _, about := range []string{"people/p-owner-1", "person:p-owner-1"} {
+		it := schema.Item{About: about, Claim: "下季度负责存储网关迁移排期"}
+		if got := recordingFactAboutOwnerGateWithKnown(recUnit, k, it, []store.Evidence{{N: 1}}, owner); got != RejRecordingSelfFactNoSelfSpeaker {
+			t.Errorf("owner person ID %q without self speaker: got %q, want %q", about, got, RejRecordingSelfFactNoSelfSpeaker)
+		}
+		if got := recordingFactAboutOwnerGateWithKnown(recUnit, k, it, []store.Evidence{{N: 1}, {N: 2}}, owner); got != "" {
+			t.Errorf("owner person ID %q with self speaker: got %q, want empty", about, got)
+		}
+	}
+
+	itOther := schema.Item{About: "people/p-other-1", Claim: "下季度负责监控告警改造"}
+	if got := recordingFactAboutOwnerGateWithKnown(recUnit, k, itOther, []store.Evidence{{N: 1}}, owner); got != "" {
+		t.Errorf("third-party person ID should be allowed: got %q", got)
+	}
+
+	// End-to-end ingest check with k.people mapping p-owner-1 -> owner name.
+	c, _ := newCurator(t, nil, "shadow")
+	u := &Unit{
+		Ref:    "recordings/synth-day-pid-02",
+		Entity: "recordings",
+		Day:    "2026-12-08",
+		Meta:   kbsrc.Meta{ID: "synth-day-pid-02", Kind: "day"},
+		Lines:  []norm.Line{{N: 1, Speaker: "", Body: "会议讨论提到 Psi Synthex 下季度接手配置中心迁移"}},
+		Who:    map[int]string{1: ""},
+	}
+	d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true}, Tier: triage.TierOwn}
+	fOwnerID := schema.Item{
+		About:        "people/p-owner-1",
+		Kind:         "role",
+		Claim:        "下季度接手配置中心迁移",
+		Moment:       "kb_lookup",
+		Impact:       "查询配置中心迁移排期时核对负责人安排",
+		ImpactObject: "配置中心迁移",
+		Domain:       entry.Work,
+		Confidence:   "high",
+		Evidence:     []schema.Evidence{{N: 1, Quote: "Psi Synthex 下季度接手配置中心迁移"}},
+	}
+	raw, _ := json.Marshal(schema.DailyOutput{Summary: []schema.Point{}, Facts: []schema.Item{fOwnerID}})
+	run := &store.Run{ID: "run-pid", Counts: map[string]int{}}
+	done := &store.Done{Key: "k-" + u.Ref, Prompt: schema.DailyPrompt, Day: u.Day}
+	c.ingest(c.builder(u.Day, nil), u, d, owner, k, string(raw), done, run, nil)
+	if got := rejected(c, fOwnerID.Claim); got != RejRecordingSelfFactNoSelfSpeaker {
+		t.Fatalf("ingest with people/<owner-id> rejected = %q, want %q (all=%+v)", got, RejRecordingSelfFactNoSelfSpeaker, c.St.S.Rejections)
+	}
+	if kept(c, fOwnerID.Claim) || entryWith(c, fOwnerID.Claim) != nil {
+		t.Errorf("blocked people/<owner-id> recording fact must not be persisted")
+	}
+}
+
+func TestRecordingUnitEndToEndWearableMemoAndDayRecap(t *testing.T) {
+	kb := &syntheticKB{
+		owner: wire.KBOwner{Name: "Psi Synthex", Aliases: []string{"Psi"}},
+		details: map[string]wire.KBDetail{
+			"recordings/rec-wearable-memo": {
+				Kind:    "recordings",
+				ID:      "rec-wearable-memo",
+				Meta:    json.RawMessage(`{"id":"rec-wearable-memo","source":"wearable","kind":"memo","started_at":"2026-12-08T08:30:00Z","revision":1}`),
+				Summary: "Short ambient capture summary.",
+				Recent:  "会议讨论提到 Psi Synthex 下季度接手缓存集群巡检\n同事确认预发节点带宽已经扩容\n计划周四演练读写分离切换",
+			},
+			"recordings/rec-day-full": {
+				Kind: "recordings",
+				ID:   "rec-day-full",
+				Meta: json.RawMessage(`{"id":"rec-day-full","kind":"day","started_at":"2026-12-08T09:00:00Z","revision":1}`),
+				Recap: json.RawMessage(`{
+					"day": "2026-12-08",
+					"summary": "Reviewed deployment pipeline and load test schedule.",
+					"timeline": [
+						{
+							"from": "09:30",
+							"to": "10:15",
+							"kind": "meeting",
+							"title": "Release Pipeline Sync",
+							"points": [
+								"会议讨论提到 Psi Synthex 下季度接手镜像构建流水线维护，project-x 下周三开启压测",
+								"确认回滚脚本在预发环境验证通过"
+							]
+						}
+					],
+					"actions": [
+						{"at": "10:10", "id": "act-1", "what": "更新发布检查清单", "by": "2026-12-10"}
+					]
+				}`),
+				Summary: "Reviewed deployment pipeline and load test schedule.",
+			},
+		},
+	}
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Curator{Src: kb, St: st, Cfg: Defaults(), Loc: time.UTC}
+	ctx := context.Background()
+
+	// Path 1: meta.source="wearable" + kind="memo" must unify across extractRecordingContent,
+	// speakerUnit -> speaker.Resolve (whole=false, 0 WhoSelf), and ingestWithTrack gate.
+	uWear, ok, err := c.recordingUnit(ctx, wire.KBEntry{Kind: "recordings", ID: "rec-wearable-memo"}, "2026-12-08", true)
+	if err != nil || !ok {
+		t.Fatalf("recordingUnit(rec-wearable-memo): ok=%v err=%v", ok, err)
+	}
+	if !speaker.IsAllDayRecording(speakerUnit(&uWear)) {
+		t.Fatal("wearable memo unit must satisfy speaker.IsAllDayRecording via speakerUnit")
+	}
+	if len(uWear.Lines) <= 2 {
+		t.Fatalf("wearable memo unit got %d lines, want > 2 (supplemented with Recent)", len(uWear.Lines))
+	}
+	wearTargetN := 0
+	for _, l := range uWear.Lines {
+		if uWear.Who[l.N] != "" {
+			t.Errorf("wearable memo line %d (%q): who=%q, want empty (whole=false)", l.N, l.Body, uWear.Who[l.N])
+		}
+		if uWear.WhoAuthority[l.N] != entry.AuthReportedByOther {
+			t.Errorf("wearable memo line %d: authority=%q, want %q", l.N, uWear.WhoAuthority[l.N], entry.AuthReportedByOther)
+		}
+		if strings.Contains(l.Body, "缓存集群巡检") {
+			wearTargetN = l.N
+		}
+	}
+	if wearTargetN == 0 {
+		t.Fatalf("wearable memo unit missing expected Recent line: %+v", uWear.Lines)
+	}
+	dWear := triage.Decision{Chat: uWear.Ref, Shown: map[int]bool{}, Tier: triage.TierOwn}
+	for _, l := range uWear.Lines {
+		dWear.Shown[l.N] = true
+	}
+	fWearBlocked := schema.Item{
+		About:        "Psi Synthex",
+		Kind:         "role",
+		Claim:        "下季度接手缓存集群巡检",
+		Moment:       "kb_lookup",
+		Impact:       "查询缓存集群巡检安排时核对值守负责人",
+		ImpactObject: "缓存集群巡检",
+		Domain:       entry.Work,
+		Confidence:   "high",
+		Evidence:     []schema.Evidence{{N: wearTargetN, Quote: "Psi Synthex 下季度接手缓存集群巡检"}},
+	}
+	d8ingest(t, c, &uWear, dWear, schema.DailyOutput{Facts: []schema.Item{fWearBlocked}}, nil)
+	if got := rejected(c, fWearBlocked.Claim); got != RejRecordingSelfFactNoSelfSpeaker {
+		t.Fatalf("wearable memo owner fact rejected = %q, want %q", got, RejRecordingSelfFactNoSelfSpeaker)
+	}
+	if kept(c, fWearBlocked.Claim) {
+		t.Errorf("wearable memo blocked owner fact must not be persisted")
+	}
+
+	// Path 2: kind="day" with recap.json timeline[] + actions[] end-to-end through recordingUnit -> d8ingest.
+	uDay, ok, err := c.recordingUnit(ctx, wire.KBEntry{Kind: "recordings", ID: "rec-day-full"}, "2026-12-08", true)
+	if err != nil || !ok {
+		t.Fatalf("recordingUnit(rec-day-full): ok=%v err=%v", ok, err)
+	}
+	if !speaker.IsAllDayRecording(speakerUnit(&uDay)) {
+		t.Fatal("day recap unit must satisfy speaker.IsAllDayRecording via speakerUnit")
+	}
+	if len(uDay.Lines) <= 2 {
+		t.Fatalf("day recap unit got %d lines, want > 2", len(uDay.Lines))
+	}
+	dayTargetN := 0
+	for _, l := range uDay.Lines {
+		if uDay.Who[l.N] != "" {
+			t.Errorf("day recap line %d (%q): who=%q, want empty", l.N, l.Body, uDay.Who[l.N])
+		}
+		if uDay.WhoAuthority[l.N] != entry.AuthReportedByOther {
+			t.Errorf("day recap line %d: authority=%q, want %q", l.N, uDay.WhoAuthority[l.N], entry.AuthReportedByOther)
+		}
+		if strings.Contains(l.Body, "镜像构建流水线维护") {
+			dayTargetN = l.N
+		}
+	}
+	if dayTargetN == 0 {
+		t.Fatalf("day recap unit missing expected timeline point line: %+v", uDay.Lines)
+	}
+	dDay := triage.Decision{Chat: uDay.Ref, Shown: map[int]bool{}, Tier: triage.TierOwn}
+	for _, l := range uDay.Lines {
+		dDay.Shown[l.N] = true
+	}
+	fDayBlocked := schema.Item{
+		About:        "Psi Synthex",
+		Kind:         "role",
+		Claim:        "下季度接手镜像构建流水线维护",
+		Moment:       "kb_lookup",
+		Impact:       "查询镜像构建维护归属时给出负责人安排",
+		ImpactObject: "镜像构建流水线",
+		Domain:       entry.Work,
+		Confidence:   "high",
+		Evidence:     []schema.Evidence{{N: dayTargetN, Quote: "Psi Synthex 下季度接手镜像构建流水线维护"}},
+	}
+	fDayProject := schema.Item{
+		About:        "project-x",
+		Kind:         "status",
+		Claim:        "project-x 下周三开启压测",
+		Moment:       "kb_lookup",
+		Impact:       "安排发布窗口时核对 project-x 的压测日期",
+		ImpactObject: "project-x",
+		Domain:       entry.Work,
+		Confidence:   "high",
+		Evidence:     []schema.Evidence{{N: dayTargetN, Quote: "project-x 下周三开启压测"}},
+	}
+	d8ingest(t, c, &uDay, dDay, schema.DailyOutput{Facts: []schema.Item{fDayBlocked, fDayProject}}, nil)
+	if got := rejected(c, fDayBlocked.Claim); got != RejRecordingSelfFactNoSelfSpeaker {
+		t.Fatalf("day recap owner fact rejected = %q, want %q", got, RejRecordingSelfFactNoSelfSpeaker)
+	}
+	if kept(c, fDayBlocked.Claim) {
+		t.Errorf("day recap blocked owner fact must not be persisted")
+	}
+	if !kept(c, fDayProject.Claim) {
+		t.Errorf("day recap external project fact should be persisted; rejected=%q", rejected(c, fDayProject.Claim))
 	}
 }

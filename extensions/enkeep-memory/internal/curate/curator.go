@@ -1002,7 +1002,6 @@ type recordingRecapDoc struct {
 	Summary  string            `json:"summary"`
 	Timeline []json.RawMessage `json:"timeline"`
 	Actions  []json.RawMessage `json:"actions"`
-	Gaps     []json.RawMessage `json:"gaps"`
 	Entries  []json.RawMessage `json:"entries"`
 	Todos    []json.RawMessage `json:"todos"`
 	Markdown string            `json:"markdown"`
@@ -1191,12 +1190,12 @@ func renderRecapContent(rec recordingRecapDoc) (lines []string, hasStructured bo
 			continue
 		}
 		var ev struct {
-			From    string            `json:"from"`
-			To      string            `json:"to"`
-			Kind    string            `json:"kind"`
-			Title   string            `json:"title"`
-			Points  []json.RawMessage `json:"points"`
-			Meeting json.RawMessage   `json:"meeting"`
+			From    string          `json:"from"`
+			To      string          `json:"to"`
+			Kind    string          `json:"kind"`
+			Title   string          `json:"title"`
+			Points  json.RawMessage `json:"points"`
+			Meeting json.RawMessage `json:"meeting"`
 		}
 		if json.Unmarshal(raw, &ev) != nil {
 			continue
@@ -1210,16 +1209,7 @@ func renderRecapContent(rec recordingRecapDoc) (lines []string, hasStructured bo
 			when = firstNonEmptyStr(from, to)
 		}
 		head := strings.TrimSpace(ev.Title)
-		type pointLine struct {
-			text string
-			who  string
-		}
-		var pts []pointLine
-		for _, pRaw := range ev.Points {
-			if text, who := decodeTextWho(pRaw); text != "" {
-				pts = append(pts, pointLine{text: text, who: who})
-			}
-		}
+		pts := decodeRecapPoints(ev.Points)
 		if head == "" && len(pts) == 0 {
 			head = strings.TrimSpace(ev.Kind)
 		}
@@ -1358,15 +1348,52 @@ func renderRecapContent(rec recordingRecapDoc) (lines []string, hasStructured bo
 		}
 		out = append(out, body...)
 	}
-	if !hasStructured && len(out) <= minimalRecordingSummaryLines {
+	if len(out) <= minimalRecordingSummaryLines {
 		if mdLines := splitNonEmpty(rec.Markdown); len(mdLines) > len(out) {
-			return mdLines, false
+			return mdLines, hasStructured
 		}
 	}
 	if len(out) > 0 {
 		return out, hasStructured
 	}
 	return splitNonEmpty(rec.Markdown), false
+}
+
+type recapPointLine struct {
+	text string
+	who  string
+}
+
+// decodeRecapPoints decodes timeline[].points tolerating array (string or object elements),
+// single string (split on non-empty lines), single object, or null/malformed shapes so a
+// non-array points field never causes the enclosing timeline event to be dropped.
+func decodeRecapPoints(raw json.RawMessage) []recapPointLine {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) == nil {
+		var pts []recapPointLine
+		for _, item := range list {
+			if text, who := decodeTextWho(item); text != "" {
+				pts = append(pts, recapPointLine{text: text, who: who})
+			}
+		}
+		return pts
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		var pts []recapPointLine
+		for _, line := range splitNonEmpty(s) {
+			pts = append(pts, recapPointLine{text: line})
+		}
+		return pts
+	}
+	if text, who := decodeTextWho(raw); text != "" {
+		return []recapPointLine{{text: text, who: who}}
+	}
+	return nil
 }
 
 // extractMetaEntityLines renders docs, meetings, and events from d.Summary/d.Recent and/or d.Meta JSON fields

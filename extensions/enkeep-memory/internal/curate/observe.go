@@ -194,6 +194,32 @@ func aboutRefersToOwner(about string, owner []string) bool {
 	return false
 }
 
+// aboutRefersToOwnerWithKnown extends aboutRefersToOwner to also resolve KB person IDs
+// ("people/<id>" or "person:<id>") via k.people[id] when known entities are available.
+func aboutRefersToOwnerWithKnown(about string, k *known, owner []string) bool {
+	if aboutRefersToOwner(about, owner) {
+		return true
+	}
+	if k == nil || len(k.people) == 0 {
+		return false
+	}
+	s := strings.TrimSpace(about)
+	var id string
+	switch {
+	case len(s) >= len("people/") && strings.EqualFold(s[:len("people/")], "people/"):
+		id = strings.TrimSpace(s[len("people/"):])
+	case len(s) >= len("person:") && strings.EqualFold(s[:len("person:")], "person:"):
+		id = strings.TrimSpace(s[len("person:"):])
+	}
+	if id == "" {
+		return false
+	}
+	if name := strings.TrimSpace(k.people[id]); name != "" && aboutRefersToOwner(name, owner) {
+		return true
+	}
+	return false
+}
+
 // recordingFactAboutOwnerGate checks facts extracted from a recording unit
 // (u.Entity == "recordings", isRecordingUnit(u), or speaker.IsAllDayRecording(speakerUnit(u))).
 // Because store.Evidence has no Who field, speaker identity is looked up by line number in
@@ -201,13 +227,20 @@ func aboutRefersToOwner(about string, owner []string) bool {
 // u.Who[e.N] == entry.WhoSelf; otherwise the fact is deterministically rejected with
 // RejRecordingSelfFactNoSelfSpeaker (never cleared and accepted).
 func recordingFactAboutOwnerGate(u *Unit, it schema.Item, ev []store.Evidence, owner []string) string {
+	return recordingFactAboutOwnerGateWithKnown(u, nil, it, ev, owner)
+}
+
+// recordingFactAboutOwnerGateWithKnown runs recordingFactAboutOwnerGate with optional known-entity
+// resolution so facts targeting a KB person ID ("people/<owner-id>" / "person:<owner-id>") that
+// maps to the owner's display name are subject to the same self-speaker citation requirement.
+func recordingFactAboutOwnerGateWithKnown(u *Unit, k *known, it schema.Item, ev []store.Evidence, owner []string) string {
 	if u == nil {
 		return ""
 	}
 	if u.Entity != "recordings" && !isRecordingUnit(u) && !speaker.IsAllDayRecording(speakerUnit(u)) {
 		return ""
 	}
-	if !aboutRefersToOwner(it.About, owner) {
+	if !aboutRefersToOwnerWithKnown(it.About, k, owner) {
 		return ""
 	}
 	for _, e := range ev {

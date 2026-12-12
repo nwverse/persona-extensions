@@ -1610,7 +1610,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 				}
 			}
 			if rej == "" && class == store.Fact {
-				rej = recordingFactAboutOwnerGate(u, it, ev, owner)
+				rej = recordingFactAboutOwnerGateWithKnown(u, k, it, ev, owner)
 			}
 			if rej == "" && class == store.Fact {
 				sens = ensureFinancePayloadCategory(it, sens)

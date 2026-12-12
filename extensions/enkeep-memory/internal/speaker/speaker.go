@@ -389,7 +389,7 @@ var (
 // All-day recordings capture surrounding conversations from arbitrary people and must
 // never be treated as a single-person voice memo (whole = true).
 func IsAllDayRecording(u Unit) bool {
-	if u.Entity != "" && u.Entity != "recordings" && u.Entity != "meetings" {
+	if u.Entity != "" && u.Entity != "recordings" {
 		return false
 	}
 	if isAllDayMarker(u.Kind) {

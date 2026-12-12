@@ -222,10 +222,15 @@ func TestAllDayRecordingNeverWholeSelf(t *testing.T) {
 		}
 	}
 
-	// Case 4: Non-recording entities are never flagged as all-day recordings.
+	// Case 4: Non-recording entities (including meetings documents with day/all-day tags)
+	// are never flagged as all-day recordings.
 	chatUnit := Unit{Entity: "chats", Source: "lark", Kind: "group", Tags: []string{"day"}}
 	if IsAllDayRecording(chatUnit) {
 		t.Fatal("IsAllDayRecording(chats) = true, want false")
+	}
+	meetingDocUnit := Unit{Entity: "meetings", Kind: "day", Tags: []string{"全天"}}
+	if IsAllDayRecording(meetingDocUnit) {
+		t.Fatal("IsAllDayRecording(meetings, kind=day, tag=全天) = true, want false")
 	}
 }
 
