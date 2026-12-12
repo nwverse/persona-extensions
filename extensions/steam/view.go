@@ -27,6 +27,7 @@ const (
 	tabInsights             = "insights"
 	tabAction               = "tab"
 	tabField                = "tab"
+	topicsAction            = "open-topics"
 	openWishlistAction      = "open-wishlist"
 	wishFilterAction        = "wishlist-filter"
 	wishFilterField         = "wishlist_filter"
@@ -152,7 +153,7 @@ func (st *pageState) clearSubViews() {
 
 func validTab(tab string) bool {
 	switch tab {
-	case tabOverview, tabLibrary, tabWishlist, tabStore, tabTopics, tabInsights:
+	case tabOverview, tabLibrary, tabWishlist, tabStore:
 		return true
 	default:
 		return false
@@ -280,8 +281,11 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 
 	if st.Tab == "" {
 		st.Tab = tabOverview
+		if a.steamData.setup == problemSetup {
+			st.Tab = tabStore
+		}
 	}
-	if !validTab(st.Tab) {
+	if !validTab(st.Tab) && st.Tab != tabTopics && st.Tab != tabInsights {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.Recap != "" && !slices.Contains(recapPeriods[:], st.Recap) {
@@ -463,6 +467,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 	case openWishlistAction:
 		st.Tab = tabWishlist
 		st.clearSubViews()
+	case topicsAction:
+		st.clearSubViews()
+		st.Tab = tabTopics
 	case wishFilterAction:
 		wf := r.Values[wishFilterField]
 		if !validWishFilter(wf) {
@@ -669,6 +676,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		} else if st.AppID != 0 && st.From == tonightSection {
 			st.clearSubViews()
 			st.Tonight = true
+		} else if (st.Tab == tabTopics || st.Tab == tabInsights) && st.AppID == 0 && st.TopicAppID == 0 {
+			st.Tab = tabLibrary
 		} else {
 			st.clearSubViews()
 		}
@@ -912,22 +921,12 @@ func (a *app) page(ctx context.Context, t *text, st pageState, refresh bool) *wi
 	return a.accountPage(ctx, a.steamData, t, st, refresh)
 }
 
-func workspaceTabs(t *text, activeTab string, publicOnly bool) *wire.Tabs {
+func workspaceTabs(t *text, activeTab string) *wire.Tabs {
 	items := []wire.Tab{
 		{Value: tabOverview, Title: t.tabs.overview},
 		{Value: tabLibrary, Title: t.tabs.library},
 		{Value: tabWishlist, Title: t.tabs.wishlist},
 		{Value: tabStore, Title: t.tabs.store},
-		{Value: tabTopics, Title: t.tabs.topics},
-		{Value: tabInsights, Title: t.tabs.insights},
-	}
-	if publicOnly {
-		items = []wire.Tab{
-			{Value: tabOverview, Title: t.tabs.overview},
-			{Value: tabWishlist, Title: t.tabs.wishlist},
-			{Value: tabStore, Title: t.tabs.store},
-			{Value: tabTopics, Title: t.tabs.topics},
-		}
 	}
 	return &wire.Tabs{
 		Name:   tabField,
@@ -937,70 +936,89 @@ func workspaceTabs(t *text, activeTab string, publicOnly bool) *wire.Tabs {
 	}
 }
 
-func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	if st.Storage {
-		return a.storagePage(t, st, "")
-	}
-	if d.setup != "" {
-		if d.setup == problemSetup {
-			return a.publicStorePage(ctx, d, t, st, refresh)
-		}
-		return unavailablePage(t, d.setup)
-	}
-	ctx = context.WithValue(ctx, viewReadKey{}, true)
-	st.SetupGuide = false
-	st.BacklogAccount, st.TargetAccount, st.TargetCurrency = "", "", ""
+func guideShortcuts(t *text) []wire.Component {
+	return []wire.Component{button(t.tabs.topics, topicsAction), button(t.topics.openMahjongHubBtn, openTopicPrefix+appIDText(mahjongSoulAppID))}
+}
 
+func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	ctx = context.WithValue(ctx, viewReadKey{}, true)
 	switch {
+	case st.Storage:
+		return a.storagePage(t, st, "")
 	case st.Mahjong:
 		return a.mahjongPage(d, t, st, false)
 	case st.TopicAppID != 0:
 		return a.topicDetailPage(ctx, d, t, st)
+	case st.SetupGuide && d.setup == problemSetup:
+		return setupGuideView(t, ext.EncodeState(st), true)
+	}
+	st.SetupGuide = false
+	st.BacklogAccount, st.TargetAccount, st.TargetCurrency = "", "", ""
+	switch {
+	case st.AppID != 0 && st.From == storeSection:
+		return a.publicStoreGameDetailView(ctx, d, t, st, refresh)
+	case st.Tab == tabTopics && st.AppID == 0:
+		return a.topicsTab(d, t, st, d.keyReadIssue() != "")
+	case d.setup != "" && d.setup != problemSetup:
+		return unavailablePage(t, d.setup)
 	case st.News:
 		return a.gameNewsPage(ctx, d, t, st)
 	case st.Tonight:
 		return a.tonightPage(ctx, d, t, st, refresh)
 	case st.FriendCoopID != "":
 		return a.friendCoopPage(ctx, d, t, st, refresh)
-	case st.AppID != 0 && st.From == storeSection:
-		return a.publicStoreGameDetailView(ctx, d, t, st, refresh)
 	case st.AppID != 0 && st.From == wishSection:
 		return a.wishlistDetail(ctx, d, t, st)
 	case st.AppID != 0:
 		return a.gameDetail(ctx, d, t, st)
 	}
 
-	if !d.hasKey() {
-		return a.publicTierWorkspace(ctx, d, t, st, refresh)
+	if st.Tab == tabInsights {
+		if d.keyReadIssue() == "" {
+			return a.insightsTab(ctx, d, t, st, refresh)
+		}
+		st.Tab = tabLibrary
 	}
-
+	view := a.workspacePage(ctx, d, t, st, refresh)
+	view.Tabs = workspaceTabs(t, st.Tab)
+	if view.State == "" {
+		view.State = ext.EncodeState(st)
+	}
 	switch st.Tab {
+	case tabOverview:
+		view.Sections[0].Items = append(view.Sections[0].Items, guideShortcuts(t)...)
 	case tabLibrary:
-		return a.libraryTab(ctx, d, t, st, refresh)
-	case tabWishlist:
-		return a.wishlistTab(ctx, d, t, st, refresh, false)
-	case tabStore:
-		return a.storeTabView(ctx, d, t, st, refresh, false)
-	case tabTopics:
-		return a.topicsTab(d, t, st, false)
-	case tabInsights:
-		return a.insightsTab(ctx, d, t, st, refresh)
-	default:
-		st.Tab = tabOverview
-		return a.overviewTab(ctx, d, t, st, refresh)
+		view.Sections[0].Items = append(guideShortcuts(t), view.Sections[0].Items...)
+		view.Sections = append(view.Sections, wire.Section{
+			Key: "library-management", Title: t.tabs.settings, Icon: wire.NavIconSettings,
+			Link:  &wire.SectionLink{Title: t.guide.openSettings, Action: wire.Action{ID: openSettingsAction}},
+			Items: []wire.Component{button(t.storage.title, storageAction)},
+		})
 	}
+	return view
 }
 
-func (a *app) publicTierWorkspace(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+func (a *app) workspacePage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	if d.setup == problemSetup {
+		if st.Tab == tabStore {
+			return a.publicStoreHomeView(ctx, d, t, st, refresh)
+		}
+		return &wire.View{Title: "Steam", Sections: []wire.Section{compactConnectSection(t, st.Tab)}}
+	}
 	switch st.Tab {
+	case tabLibrary:
+		if !d.hasKey() {
+			return &wire.View{Title: "Steam", Sections: []wire.Section{publicOverviewSection(t)}}
+		}
+		return a.libraryTab(ctx, d, t, st, refresh)
 	case tabStore:
-		return a.storeTabView(ctx, d, t, st, refresh, true)
+		return a.storeTabView(ctx, d, t, st, refresh, !d.hasKey())
 	case tabWishlist:
-		return a.wishlistTab(ctx, d, t, st, refresh, true)
-	case tabTopics:
-		return a.topicsTab(d, t, st, true)
+		return a.wishlistTab(ctx, d, t, st, refresh, !d.hasKey())
 	default:
-		st.Tab = tabOverview
+		if d.hasKey() {
+			return a.overviewTab(ctx, d, t, st, refresh)
+		}
 		epoch := d.cache.disk.generation()
 		p := reading[player]{Issue: problemKeyRequired}
 		wishes, wishCountry := d.wishlistWithCountry(ctx, p, t.storeLanguage, refresh)
@@ -1023,7 +1041,6 @@ func (a *app) publicTierWorkspace(ctx context.Context, d *steamData, t *text, st
 		}
 		return &wire.View{
 			Title:        "Steam",
-			Tabs:         workspaceTabs(t, tabOverview, true),
 			Sections:     sections,
 			State:        ext.EncodeState(st),
 			RefreshAfter: int(wishlistTTL.Seconds()),
@@ -1109,7 +1126,7 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 		button(t.tonight.title, tonightAction),
 		button(t.recentNews, gameNewsAction),
 		button(t.refresh, "refresh"),
-		button(t.storage.title, storageAction),
+		button(t.tabs.insights, recapAction),
 		aiComposeRow(t, t.overviewUI.recommend, gameRecommendAction),
 	}
 	profile.Footer = t.message(s.player.Issue, s.player.Stale)
@@ -1131,7 +1148,6 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 		sections = append(sections, *friends)
 	}
 
-	view.Tabs = workspaceTabs(t, tabOverview, false)
 	view.Sections = sections
 	view.State = ext.EncodeState(st)
 	view.RefreshAfter = int(presenceTTL.Seconds())
@@ -1162,6 +1178,7 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 
 	library, visibleGames := gamesSection(t, librarySection, lib, &st, entries)
 	library.Link = &wire.SectionLink{Title: t.tonight.title, Action: wire.Action{ID: tonightAction}}
+	library.Items = append([]wire.Component{button(t.tabs.insights, recapAction)}, library.Items...)
 
 	if a.images != nil && len(visibleGames) > 0 {
 		ids := make([]uint32, 0, len(visibleGames))
@@ -1182,7 +1199,6 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 
 	return &wire.View{
 		Title: "Steam",
-		Tabs:  workspaceTabs(t, tabLibrary, false),
 		Search: &wire.Search{
 			Placeholder: t.search,
 			Value:       st.Query,
@@ -1249,7 +1265,6 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 
 	return &wire.View{
 		Title:        "Steam",
-		Tabs:         workspaceTabs(t, tabWishlist, publicOnly),
 		Sections:     sections,
 		State:        ext.EncodeState(st),
 		RefreshAfter: int(wishlistTTL.Seconds()),

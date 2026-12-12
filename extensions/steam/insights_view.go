@@ -37,7 +37,8 @@ func validInsightsView(v string) bool {
 
 func insightsNavSection(t *text, activeView string) wire.Section {
 	return wire.Section{
-		Key: "steam-insights-nav",
+		Key:  "steam-insights-nav",
+		Link: &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
 		Items: []wire.Component{{
 			Type:   wire.ComponentSegmented,
 			Key:    "insights-subview",
@@ -209,8 +210,7 @@ func (a *app) insightsRecapTab(ctx context.Context, d *steamData, t *text, st pa
 	}
 
 	return &wire.View{
-		Title:    "Steam",
-		Tabs:     workspaceTabs(t, tabInsights, false),
+		Title:    t.tabs.insights,
 		State:    ext.EncodeState(st),
 		Sections: sections,
 	}
@@ -370,14 +370,23 @@ func addRecapGames(section *wire.Section, t *text, games []recapGame) []uint32 {
 	return ids
 }
 
+func (a *app) insightsRecovery(t *text, p reading[player], st pageState) *wire.View {
+	var view *wire.View
+	if p.Data == nil {
+		view = unavailablePage(t, p.Issue)
+	} else {
+		view = a.privateProfileTabView(t, p, st)
+	}
+	view.State = ext.EncodeState(st)
+	view.Sections = append([]wire.Section{insightsNavSection(t, st.InsightsView)}, view.Sections...)
+	return view
+}
+
 func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	epoch := d.cache.disk.generation()
 	p := d.account(ctx, profileTTL, refresh)
-	if p.Data == nil {
-		return unavailablePage(t, p.Issue)
-	}
-	if !p.Data.Public {
-		return a.privateProfileTabView(t, p, st)
+	if p.Data == nil || !p.Data.Public {
+		return a.insightsRecovery(t, p, st)
 	}
 
 	showcase := buildAchievementShowcase(ctx, d, p, refresh)
@@ -550,8 +559,7 @@ func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text
 	}
 
 	return &wire.View{
-		Title:        "Steam",
-		Tabs:         workspaceTabs(t, tabInsights, false),
+		Title:        t.tabs.insights,
 		State:        ext.EncodeState(st),
 		Sections:     sections,
 		RefreshAfter: int(achievementsTTL.Seconds()),
@@ -574,11 +582,8 @@ func (a *app) hydrateValueAction(ctx context.Context, _ *ext.UIRequest, t *text,
 		return &wire.ActionResult{View: a.accountPage(ctx, d, t, st, false)}, nil
 	}
 	p := d.account(ctx, profileTTL, false)
-	if p.Data == nil {
-		return &wire.ActionResult{View: unavailablePage(t, p.Issue)}, nil
-	}
-	if !p.Data.Public {
-		return &wire.ActionResult{View: a.privateProfileTabView(t, p, st)}, nil
+	if p.Data == nil || !p.Data.Public {
+		return &wire.ActionResult{View: a.insightsRecovery(t, p, st)}, nil
 	}
 	owned := d.ownedGames(ctx, p, false)
 	id, _ := d.readID(p)
@@ -591,11 +596,8 @@ func (a *app) hydrateValueAction(ctx context.Context, _ *ext.UIRequest, t *text,
 
 func (a *app) insightsValueTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool, precomputed *valueInsights) *wire.View {
 	p := d.account(ctx, profileTTL, refresh)
-	if p.Data == nil {
-		return unavailablePage(t, p.Issue)
-	}
-	if !p.Data.Public {
-		return a.privateProfileTabView(t, p, st)
+	if p.Data == nil || !p.Data.Public {
+		return a.insightsRecovery(t, p, st)
 	}
 	owned := d.ownedGames(ctx, p, refresh)
 	id, _ := d.readID(p)
@@ -627,8 +629,7 @@ func (a *app) renderInsightsValueView(d *steamData, t *text, st pageState, owned
 			})
 		}
 		return &wire.View{
-			Title:        "Steam",
-			Tabs:         workspaceTabs(t, tabInsights, false),
+			Title:        t.tabs.insights,
 			State:        ext.EncodeState(st),
 			Sections:     sections,
 			RefreshAfter: int(libraryTTL.Seconds()),
@@ -745,8 +746,7 @@ func (a *app) renderInsightsValueView(d *steamData, t *text, st pageState, owned
 	}
 
 	return &wire.View{
-		Title:        "Steam",
-		Tabs:         workspaceTabs(t, tabInsights, false),
+		Title:        t.tabs.insights,
 		State:        ext.EncodeState(st),
 		Sections:     sections,
 		RefreshAfter: int(libraryTTL.Seconds()),

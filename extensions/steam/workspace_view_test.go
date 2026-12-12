@@ -15,7 +15,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
+func TestWorkspaceFourTabsAndPublicTierBilingual(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	dir := t.TempDir()
 	// Pre-seed a met target on firstApp ($3.99 <= $5.00) and a playing backlog status so Overview stats & spotlight shine.
@@ -31,8 +31,8 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 		txt      *text
 		wantTabs []string
 	}{
-		{"en-US", &english, []string{"Overview", "Library", "Wishlist", "Store", "Topics", "Insights"}},
-		{"zh-Hans-CN", &chinese, []string{"总览", "游戏库", "愿望单", "商店", "专题", "洞察"}},
+		{"en-US", &english, []string{"Today", "Library", "Wishlist", "Discover"}},
+		{"zh-Hans-CN", &chinese, []string{"今天", "游戏库", "愿望单", "发现"}},
 	} {
 		t.Run("configured/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
@@ -42,9 +42,8 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 				t.Fatalf("pageState too large: %d bytes", len(overview.State))
 			}
 
-			// Verify native wire.View.Tabs workspace bar (6 tabs).
-			if overview.Tabs == nil || overview.Tabs.Name != tabField || overview.Tabs.Value != tabOverview || len(overview.Tabs.Items) != 6 {
-				t.Fatalf("expected 6-tab native Tabs bar on overview, got %+v", overview.Tabs)
+			if overview.Tabs == nil || overview.Tabs.Name != tabField || overview.Tabs.Value != tabOverview || len(overview.Tabs.Items) != len(tc.wantTabs) {
+				t.Fatalf("expected four tabs on Today, got %+v", overview.Tabs)
 			}
 			for i, want := range tc.wantTabs {
 				if overview.Tabs.Items[i].Title != want {
@@ -57,7 +56,7 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 			if len(profileStats) != 4 || profileStats[1].Value != "3" || profileStats[3].Value != "2" {
 				t.Fatalf("unexpected overview 4-stat grid: %+v", profileStats)
 			}
-			for _, actionID := range []string{tonightAction, gameNewsAction, "refresh", storageAction} {
+			for _, actionID := range []string{tonightAction, gameNewsAction, "refresh", recapAction} {
 				if !hasActionButton(overview, actionID) {
 					t.Errorf("overview missing quick action button %q", actionID)
 				}
@@ -73,8 +72,7 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 				t.Fatalf("view-all-wishlist did not switch to wishlist tab: %+v", fromSpotlight.Tabs)
 			}
 
-			// Visit every one of the 6 tabs and validate wire conformance & no play icon.
-			for _, tab := range []string{tabOverview, tabLibrary, tabWishlist, tabStore, tabTopics, tabInsights} {
+			for _, tab := range []string{tabOverview, tabLibrary, tabWishlist, tabStore} {
 				v := act(t, h, nav, overview, tabAction, map[string]string{tabField: tab})
 				raw, _ := json.Marshal(v)
 				if err := exttest.CheckView(raw, false); err != nil {
@@ -99,8 +97,7 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 		})
 	}
 
-	// Public SteamID-only mode: 3-tab switcher (Overview / Wishlist / Store) with On Wishlist badges on Store tab.
-	t.Run("public_steamid_only_3_tabs", func(t *testing.T) {
+	t.Run("public_steamid_only", func(t *testing.T) {
 		fPub := newFakeSteam(t, time.Second)
 		hPub := startPublicSteamHost(t, fPub, &app{}, t.TempDir(), fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID))
 		for _, tc := range []struct {
@@ -116,9 +113,9 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 				t.Fatalf("public overview missing AI recommendations: %+v", row)
 			}
 			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 4 ||
-				pubOverview.Tabs.Items[0].Value != tabOverview || pubOverview.Tabs.Items[1].Value != tabWishlist ||
-				pubOverview.Tabs.Items[2].Value != tabStore || pubOverview.Tabs.Items[3].Value != tabTopics {
-				t.Fatalf("public mode should show 4 native tabs (overview/wishlist/store/topics), got %+v", pubOverview.Tabs)
+				pubOverview.Tabs.Items[0].Value != tabOverview || pubOverview.Tabs.Items[1].Value != tabLibrary ||
+				pubOverview.Tabs.Items[2].Value != tabWishlist || pubOverview.Tabs.Items[3].Value != tabStore {
+				t.Fatalf("unexpected public mode tabs: %+v", pubOverview.Tabs)
 			}
 			pubStore := act(t, hPub, nav, pubOverview, tabAction, map[string]string{tabField: tabStore})
 			raw, _ := json.Marshal(pubStore)
@@ -134,6 +131,74 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestWorkspaceAccessAndLegacyRoutes(t *testing.T) {
+	for _, mode := range []string{"unconfigured", "public", "private", "full"} {
+		t.Run(mode, func(t *testing.T) {
+			fake := newFakeSteam(t, time.Second)
+			var host *exttest.Host
+			switch mode {
+			case "unconfigured":
+				host = startPublicSteamHost(t, fake, &app{}, t.TempDir(), `{}`)
+			case "public":
+				host = startPublicSteamHost(t, fake, &app{}, t.TempDir(), fmt.Sprintf(`{"steam_id":%q}`, fixtureID))
+			default:
+				if mode == "private" {
+					fake.reply(playerPath, http.StatusOK, fmt.Sprintf(`{"response":{"players":[{"steamid":%q,"communityvisibilitystate":1}]}}`, fixtureID))
+				}
+				host = startTestHost(t, fake, fixtureID, "US", t.TempDir())
+			}
+			for _, version := range []int{12, 15} {
+				nav := dslNav(version, "en")
+				view := viewAnswer(t, host, nav)
+				tabs := []string{tabOverview, tabLibrary, tabWishlist, tabStore}
+				for tabIndex, tab := range tabs {
+					view = act(t, host, nav, view, tabAction, map[string]string{tabField: tab})
+					requireStoreOK(t, checkDSLVersion(view, version))
+					if view.Tabs == nil || view.Tabs.Value != tab || len(view.Tabs.Items) != len(tabs) {
+						t.Fatalf("v%d %s: lost navigation: %+v", version, tab, view.Tabs)
+					}
+					for index, item := range view.Tabs.Items {
+						if item.Value != tabs[index] {
+							t.Fatalf("v%d %s: wrong tab order: %+v", version, tab, view.Tabs.Items)
+						}
+					}
+					if mode == "unconfigured" && tab != tabStore {
+						header := findComponentByKey(view, "store-connect-header")
+						if header == nil || header.Title != view.Tabs.Items[tabIndex].Title || !hasActionButton(view, openSettingsAction) {
+							t.Fatalf("v%d %s: missing page-specific setup guidance", version, tab)
+						}
+					}
+					if hasActionButton(view, storageAction) != (tab == tabLibrary) {
+						t.Fatalf("v%d %s: storage belongs only in Library management", version, tab)
+					}
+					if tab == tabOverview || tab == tabLibrary {
+						if !hasActionButton(view, topicsAction) || !hasActionButton(view, openTopicPrefix+appIDText(mahjongSoulAppID)) || hasActionButton(view, recapAction) != (mode == "full") {
+							t.Fatalf("v%d %s: wrong guide or recap shortcuts", version, tab)
+						}
+					}
+				}
+				nav.State = `{"tab":"topics"}`
+				guides := viewAnswer(t, host, nav)
+				if guides.Tabs != nil || findTileByKey(guides, "topics-featured-grid", "topic-tile-1329410") == nil {
+					t.Fatal("legacy topics route lost its gallery")
+				}
+				nav.State = `{"tab":"insights","insights_view":"achievements"}`
+				insights := viewAnswer(t, host, nav)
+				if mode == "public" || mode == "unconfigured" {
+					if insights.Tabs == nil || insights.Tabs.Value != tabLibrary || !hasActionButton(insights, openSettingsAction) {
+						t.Fatal("legacy insights needs a Library setup path without an API key")
+					}
+				} else if segment := findComponentByKey(insights, "insights-subview"); segment == nil || segment.Value != insightsViewAchievements {
+					t.Fatal("legacy insights lost the active subview")
+				}
+			}
+			if mode != "full" && (fake.hit(ownedPath) != 0 || fake.hit(recentPath) != 0) {
+				t.Fatal("limited access should not query personal games")
+			}
+		})
+	}
 }
 
 func TestGameRecommendComposeBilingual(t *testing.T) {

@@ -404,7 +404,8 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 	}
 
 	headerSection := wire.Section{
-		Key: "topics-hub-intro",
+		Key:  "topics-hub-intro",
+		Link: &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
 		Items: []wire.Component{{
 			Type:     wire.ComponentHeader,
 			Key:      "topics-hub-header",
@@ -584,8 +585,7 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 
 	st.Tab = tabTopics
 	return &wire.View{
-		Title:    "Steam",
-		Tabs:     workspaceTabs(t, tabTopics, publicOnly),
+		Title:    t.tabs.topics,
 		State:    ext.EncodeState(st),
 		Sections: sections,
 	}

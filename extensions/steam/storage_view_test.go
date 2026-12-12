@@ -187,8 +187,9 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
-			if !hasActionButton(overview, storageAction) {
-				t.Fatalf("configured overview missing %s action button", storageAction)
+			library := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabLibrary})
+			if hasActionButton(overview, storageAction) || !hasActionButton(library, storageAction) {
+				t.Fatalf("expected %s only in Library management", storageAction)
 			}
 
 			essentialBefore := map[string][]byte{}
@@ -205,7 +206,7 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 			ownedHits := f.hit(ownedPath)
 			wishHits := f.hit(wishlistPath)
 
-			storageView := act(t, h, nav, overview, storageAction, nil)
+			storageView := act(t, h, nav, library, storageAction, nil)
 			checkPublicStoreView(t, storageView)
 			assertNoFields(t, storageView)
 			assertNoPlayIconInView(t, "storage-view-"+tc.locale, &storageView)
@@ -324,11 +325,11 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 				}
 			}
 
-			// Back button returns cleanly to the main Steam overview.
+			// Back returns to Library management.
 			backView := act(t, h, nav, clearedView, "back", nil)
 			checkPublicStoreView(t, backView)
 			if backView.Title != "Steam" || !hasActionButton(backView, storageAction) {
-				t.Fatalf("back from storage did not return to main overview: title=%q", backView.Title)
+				t.Fatalf("back from storage did not return to Library: title=%q", backView.Title)
 			}
 		})
 	}
@@ -346,11 +347,12 @@ func TestStorageViewEntriesOnPublicAndUnconfiguredViews(t *testing.T) {
 
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
 		pubHome := viewAnswer(t, h, nav)
-		if !hasActionButton(pubHome, storageAction) {
-			t.Fatal("public mode overview missing Storage & cache button")
+		library := act(t, h, nav, pubHome, tabAction, map[string]string{tabField: tabLibrary})
+		if hasActionButton(pubHome, storageAction) || !hasActionButton(library, storageAction) {
+			t.Fatal("expected public storage only in Library management")
 		}
 
-		storageView := act(t, h, nav, pubHome, storageAction, nil)
+		storageView := act(t, h, nav, library, storageAction, nil)
 		checkPublicStoreView(t, storageView)
 		assertNoPlayIconInView(t, "public-storage", &storageView)
 		if storageView.Title != "Storage & cache" {
@@ -365,8 +367,8 @@ func TestStorageViewEntriesOnPublicAndUnconfiguredViews(t *testing.T) {
 
 		returned := act(t, h, nav, *clearRes.View, "back", nil)
 		checkPublicStoreView(t, returned)
-		if len(returned.Sections) != 2 || returned.Tabs == nil || !hasActionButton(returned, storageAction) {
-			t.Fatalf("back from public storage did not return to public overview: sections=%d tabs=%+v", len(returned.Sections), returned.Tabs)
+		if returned.Tabs == nil || returned.Tabs.Value != tabLibrary || !hasActionButton(returned, storageAction) {
+			t.Fatalf("back from public storage did not return to Library: sections=%d tabs=%+v", len(returned.Sections), returned.Tabs)
 		}
 	})
 
@@ -381,15 +383,16 @@ func TestStorageViewEntriesOnPublicAndUnconfiguredViews(t *testing.T) {
 
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans-CN"}
 		storeHome := viewAnswer(t, h, nav)
-		if !hasActionButton(storeHome, storageAction) {
-			t.Fatal("unconfigured Store home missing Storage & cache button")
+		library := act(t, h, nav, storeHome, tabAction, map[string]string{tabField: tabLibrary})
+		if hasActionButton(storeHome, storageAction) || !hasActionButton(library, storageAction) {
+			t.Fatal("expected unconfigured storage only in Library management")
 		}
 		if a.storageBreakdown().Cache[publicCacheGroup].Bytes <= 0 {
 			t.Fatal("expected public Store highlights cache to be populated")
 		}
 
 		featuredHits := f.hit(featuredCategoriesPath)
-		storageView := act(t, h, nav, storeHome, storageAction, nil)
+		storageView := act(t, h, nav, library, storageAction, nil)
 		checkPublicStoreView(t, storageView)
 		assertNoPlayIconInView(t, "unconfigured-storage", &storageView)
 		if f.hit(featuredCategoriesPath) != featuredHits {
@@ -407,8 +410,8 @@ func TestStorageViewEntriesOnPublicAndUnconfiguredViews(t *testing.T) {
 
 		returned := act(t, h, nav, *clearRes.View, "back", nil)
 		checkPublicStoreView(t, returned)
-		if len(returned.Sections) != 3 || returned.Search == nil {
-			t.Fatalf("back from unconfigured storage did not return to Store home: sections=%d", len(returned.Sections))
+		if returned.Tabs == nil || returned.Tabs.Value != tabLibrary || !hasActionButton(returned, storageAction) {
+			t.Fatalf("back from unconfigured storage did not return to Library: sections=%d", len(returned.Sections))
 		}
 	})
 }

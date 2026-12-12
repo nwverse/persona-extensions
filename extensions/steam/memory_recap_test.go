@@ -116,7 +116,7 @@ func TestPlaytimeRecapPageLoadsOnDemand(t *testing.T) {
 	}
 	lib := act(t, h, nav, first, tabAction, map[string]string{tabField: tabLibrary})
 	filtered := act(t, h, nav, lib, "search", map[string]string{"q": "rally"})
-	insights := act(t, h, nav, filtered, tabAction, map[string]string{tabField: tabInsights})
+	insights := act(t, h, nav, filtered, recapAction, nil)
 	if len(insights.Sections) < 2 || len(insights.Sections[1].Items) == 0 ||
 		insights.Sections[1].Items[0].Type != wire.ComponentSegmented ||
 		insights.Sections[1].Items[0].Value != "month" || len(insights.Sections[1].Items[0].Choices) != 4 {

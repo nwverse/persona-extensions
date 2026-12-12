@@ -669,7 +669,7 @@ func TestDeclarativeViews(t *testing.T) {
 	raw, _ := json.Marshal(v)
 	contains(t, string(raw), "Playing Synthetic Adventure", "2 h 10 min", "Fixture Pilot", "-40%", "$3.99")
 	if len(v.Sections) != 3 ||
-		v.Tabs == nil || len(v.Tabs.Items) != 6 || v.Tabs.Value != tabOverview ||
+		v.Tabs == nil || len(v.Tabs.Items) != 4 || v.Tabs.Value != tabOverview ||
 		v.Sections[0].Items[0].Type != wire.ComponentHeader || v.Sections[0].Items[0].Avatar == nil ||
 		v.Sections[0].Items[1].Stats[1].Value != "3" ||
 		v.Sections[2].Items[0].Type != wire.ComponentGrid || len(v.Sections[2].Items[0].Tiles) != 2 {
@@ -680,7 +680,7 @@ func TestDeclarativeViews(t *testing.T) {
 	}
 	// Switch to Library tab for search, sort, and backlog summary.
 	libView := act(t, h, nav, v, tabAction, map[string]string{tabField: tabLibrary})
-	if len(libView.Sections) != 2 || libView.Sections[1].Title != english.backlog.title || libView.Search == nil || libView.Filter == nil {
+	if len(libView.Sections) != 3 || libView.Sections[1].Title != english.backlog.title || libView.Search == nil || libView.Filter == nil {
 		t.Fatal("library tab is missing backlog summary, search, or sort control")
 	}
 	libView = act(t, h, nav, libView, libView.Search.Action.ID, map[string]string{"q": "rally"})
@@ -965,7 +965,7 @@ func TestNavigationPagerAndEmptySnapshots(t *testing.T) {
 	}
 	lib := act(t, h, p, v, tabAction, map[string]string{tabField: tabLibrary})
 	libRows := componentRows(lib.Sections[0])
-	if lib.Sections[0].Items[0].Type != wire.ComponentSegmented || len(libRows) != pageSize || libRows[0].Title != "Fixture 13" ||
+	if findComponentByKey(lib, "library-play-status") == nil || len(libRows) != pageSize || libRows[0].Title != "Fixture 13" ||
 		lib.Sections[0].Items[len(lib.Sections[0].Items)-1].Action.ID != "library-next" {
 		t.Fatal("expected the first library page sorted by playtime")
 	}
@@ -1029,8 +1029,8 @@ func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 			if v.Filter == nil || len(v.Filter.Choices) != 3 || v.Filter.Choices[1].Value != sortLastPlayed || v.Filter.Choices[1].Title != tc.wantLastPlayedLabel {
 				t.Fatalf("missing last_played sort choice: %+v", v.Filter)
 			}
-			seg := v.Sections[0].Items[0]
-			if seg.Type != wire.ComponentSegmented || seg.Name != playStatusField || seg.Value != playStatusAll ||
+			seg := findComponentByKey(v, "library-play-status")
+			if seg == nil || seg.Type != wire.ComponentSegmented || seg.Name != playStatusField || seg.Value != playStatusAll ||
 				len(seg.Choices) != 3 || seg.Choices[2].Title != tc.wantUnplayedChoice {
 				t.Fatalf("unexpected play status segmented control: %+v", seg)
 			}
@@ -1060,7 +1060,7 @@ func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 			v = act(t, h, nav, v, "library-next", nil)
 			v = act(t, h, nav, v, playStatusAction, map[string]string{playStatusField: playStatusPlayed})
 			rows = componentRows(v.Sections[0])
-			if v.Sections[0].Items[0].Value != playStatusPlayed || rows[0].Title != "Beta Recent" {
+			if findComponentByKey(v, "library-play-status").Value != playStatusPlayed || rows[0].Title != "Beta Recent" {
 				t.Fatalf("played filter did not exclude 0-min game or reset page: %+v", rows[:2])
 			}
 			raw, _ := json.Marshal(v.Sections[0])
@@ -1098,7 +1098,7 @@ func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 
 			// Search + filter empty state keeps segmented control visible.
 			v = act(t, h, nav, v, "search", map[string]string{"q": "Beta"})
-			if v.Sections[0].Items[0].Type != wire.ComponentSegmented {
+			if status := findComponentByKey(v, "library-play-status"); status == nil || status.Type != wire.ComponentSegmented {
 				t.Fatalf("expected segmented control to stay visible on empty search+filter, got %+v", v.Sections[0].Items)
 			}
 			lastItem := v.Sections[0].Items[len(v.Sections[0].Items)-1]

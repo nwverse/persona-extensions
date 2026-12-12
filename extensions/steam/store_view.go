@@ -681,25 +681,17 @@ func (d *steamData) publicStoreCountry() string {
 	return defaultCountry
 }
 
-func (a *app) publicStorePage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	if st.SetupGuide {
-		return setupGuideView(t, ext.EncodeState(st), true)
-	}
-	if st.Mahjong {
-		return a.mahjongPage(d, t, st, false)
-	}
-	if st.TopicAppID != 0 {
-		return a.topicDetailPage(ctx, d, t, st)
-	}
-	ctx = context.WithValue(ctx, viewReadKey{}, true)
-	if st.AppID != 0 && st.From == storeSection {
-		return a.publicStoreGameDetailView(ctx, d, t, st, refresh)
-	}
-	return a.publicStoreHomeView(ctx, d, t, st, refresh)
-}
-
-func compactConnectSection(t *text) wire.Section {
+func compactConnectSection(t *text, tab string) wire.Section {
 	s := t.storeUI
+	title, subtitle := s.connectTitle, s.connectSubtitle
+	switch tab {
+	case tabOverview:
+		title, subtitle = t.tabs.overview, s.connectToday
+	case tabLibrary:
+		title, subtitle = t.tabs.library, s.connectLibrary
+	case tabWishlist:
+		title, subtitle = t.tabs.wishlist, t.guide.step2PublicDetail
+	}
 	return wire.Section{
 		Title:     s.connectSection,
 		Icon:      wire.NavIconShield,
@@ -710,8 +702,8 @@ func compactConnectSection(t *text) wire.Section {
 			{
 				Type:     wire.ComponentHeader,
 				Key:      "store-connect-header",
-				Title:    s.connectTitle,
-				Subtitle: s.connectSubtitle,
+				Title:    title,
+				Subtitle: subtitle,
 				Badges: []wire.Badge{
 					{Text: t.guide.zeroSession, Tone: wire.TonePositive},
 					{Text: s.publicStoreBadge, Color: "blue"},
@@ -728,12 +720,6 @@ func compactConnectSection(t *text) wire.Section {
 				Key:    "store-setup-guide",
 				Title:  s.setupSteps,
 				Action: &wire.Action{ID: setupGuideAction},
-			},
-			{
-				Type:   wire.ComponentButton,
-				Key:    "store-storage",
-				Title:  t.storage.title,
-				Action: &wire.Action{ID: storageAction},
 			},
 			{
 				Type:   wire.ComponentButton,
@@ -835,7 +821,6 @@ func (a *app) storeTabView(ctx context.Context, d *steamData, t *text, st pageSt
 	country, _, targets, own := a.loadStoreContext(ctx, d, t, publicOnly)
 	view := &wire.View{
 		Title: "Steam",
-		Tabs:  workspaceTabs(t, tabStore, publicOnly),
 		Search: &wire.Search{
 			Placeholder: t.storeUI.searchPlaceholder,
 			Value:       st.StoreQuery,
@@ -869,7 +854,7 @@ func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st
 	}
 	var own storeOwnership
 
-	sections := []wire.Section{compactConnectSection(t)}
+	sections := []wire.Section{compactConnectSection(t, tabStore)}
 	discoverySections, refreshAfter := a.buildStoreDiscoverySections(ctx, epoch, t, st, st.Query, country, targets, own, refresh, false)
 	view.Sections = append(sections, discoverySections...)
 	view.RefreshAfter = refreshAfter
@@ -2304,7 +2289,7 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 
 	targetScope := publicTargetScope
 	country := d.publicStoreCountry()
-	renderBack := func() *wire.View { return a.publicStorePage(ctx, d, t, st, false) }
+	renderBack := func() *wire.View { return a.accountPage(ctx, d, t, st, false) }
 	if d.setup == "" {
 		if !validSteamID(st.TargetAccount) {
 			return nil, invalid(t.invalidAction)
@@ -2318,7 +2303,6 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 		}
 		targetScope = id
 		country = d.storeCountry(ctx, id)
-		renderBack = func() *wire.View { return a.accountPage(ctx, d, t, st, false) }
 	}
 
 	if r.Action == wishlistTargetClearAction {

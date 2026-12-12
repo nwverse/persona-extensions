@@ -236,12 +236,6 @@ func publicOverviewSection(t *text) wire.Section {
 			},
 			{
 				Type:   wire.ComponentButton,
-				Key:    "public-storage",
-				Title:  t.storage.title,
-				Action: &wire.Action{ID: storageAction},
-			},
-			{
-				Type:   wire.ComponentButton,
 				Key:    "public-refresh",
 				Title:  t.refresh,
 				Action: &wire.Action{ID: "refresh"},

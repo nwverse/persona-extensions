@@ -53,7 +53,7 @@ func TestAIEntryAvailability(t *testing.T) {
 			})
 			nav := dslNav(15, "en")
 			overview := viewAnswer(t, host, nav)
-			topics := act(t, host, nav, overview, tabAction, map[string]string{tabField: tabTopics})
+			topics := act(t, host, nav, overview, topicsAction, nil)
 			landing := act(t, host, nav, topics, openTopicPrefix+"646570", nil)
 			check := func(view wire.View, key, action, hint string) {
 				t.Helper()

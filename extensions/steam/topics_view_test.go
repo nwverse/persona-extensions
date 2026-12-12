@@ -150,8 +150,8 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 	// Warm library & recent caches via Overview first, then snapshot network hits so Topics stays 100% local.
 	navEN := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
 	overview := viewAnswer(t, h, navEN)
-	if overview.Tabs == nil || len(overview.Tabs.Items) != 6 {
-		t.Fatalf("expected 6 tabs in configured mode, got %+v", overview.Tabs)
+	if overview.Tabs == nil || len(overview.Tabs.Items) != 4 {
+		t.Fatalf("expected 4 tabs in configured mode, got %+v", overview.Tabs)
 	}
 
 	playerHits := f.hit(playerPath)
@@ -170,10 +170,10 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 	} {
 		t.Run("gallery_hub/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
-			hub := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabTopics})
+			hub := act(t, h, nav, overview, topicsAction, nil)
 			checkPublicStoreView(t, hub)
 			assertNoPlayIconInView(t, "topics-gallery-"+tc.locale, &hub)
-			if hub.Tabs == nil || hub.Tabs.Value != tabTopics || len(hub.Tabs.Items) != 6 {
+			if hub.Tabs != nil || findSectionByKey(hub, "topics-hub-intro") == nil {
 				t.Fatalf("topics tab header mismatch: %+v", hub.Tabs)
 			}
 			// Legacy standalone tool row and plain-text showcase buttons must be removed.
@@ -247,7 +247,7 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 			}
 			backHub := act(t, h, nav, spireLanding, "back", nil)
 			checkPublicStoreView(t, backHub)
-			if backHub.Tabs == nil || backHub.Tabs.Value != tabTopics {
+			if backHub.Tabs != nil || findSectionByKey(backHub, "topics-hub-intro") == nil {
 				t.Fatalf("Back from unbuilt landing did not return to Topics Hub: %+v", backHub.Tabs)
 			}
 
@@ -265,7 +265,7 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 	}
 
 	// Clicking AI Build on an unbuilt game landing page persists ActiveTopicContext and opens exact compose URL.
-	hubEN := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
+	hubEN := act(t, h, navEN, overview, topicsAction, nil)
 	spireLanding := act(t, h, navEN, hubEN, openTopicPrefix+"646570", nil)
 	buildRes := actionResult(t, h, navEN, spireLanding, buildTopicPrefix+"646570", nil)
 	wantBuildURL := topicComposeURL(topicBuildPromptID, topicBuildPromptText)
@@ -322,7 +322,7 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 		t.Fatalf("seed firstApp topic: %v", err)
 	}
 
-	hubPop := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
+	hubPop := act(t, h, navEN, overview, topicsAction, nil)
 	checkPublicStoreView(t, hubPop)
 	popFeatured := findComponentByKey(hubPop, "topics-featured-grid")
 	if popFeatured == nil || len(popFeatured.Tiles) != 3 {
@@ -350,10 +350,10 @@ func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 		for _, loc := range []string{"en-US", "zh-Hans-CN"} {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: loc}
 			pubOverview := viewAnswer(t, hPub, nav)
-			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 4 || pubOverview.Tabs.Items[3].Value != tabTopics {
-				t.Fatalf("public mode should have 4 tabs ending with topics, got %+v", pubOverview.Tabs)
+			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 4 || !hasActionButton(pubOverview, topicsAction) {
+				t.Fatalf("public mode should have 4 tabs and a guides shortcut, got %+v", pubOverview.Tabs)
 			}
-			pubTopics := act(t, hPub, nav, pubOverview, tabAction, map[string]string{tabField: tabTopics})
+			pubTopics := act(t, hPub, nav, pubOverview, topicsAction, nil)
 			checkPublicStoreView(t, pubTopics)
 			assertNoPlayIconInView(t, "public-topics-"+loc, &pubTopics)
 			if findTileByKey(pubTopics, "topics-featured-grid", "topic-tile-1329410") == nil ||
@@ -475,7 +475,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
-			hub := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabTopics})
+			hub := act(t, h, nav, overview, topicsAction, nil)
 			detail := act(t, h, nav, hub, openTopicPrefix+appIDText(firstApp), nil)
 			checkPublicStoreView(t, detail)
 			assertNoPlayIconInView(t, "topic-detail-"+tc.locale, &detail)
@@ -584,7 +584,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	}
 
 	// Verify Interactive Drills answering, immediate feedback, Explanation, and persistence via RecordDrillAttempt.
-	hub := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
+	hub := act(t, h, navEN, overview, topicsAction, nil)
 	detail := act(t, h, navEN, hub, openTopicPrefix+appIDText(firstApp), nil)
 	drillsView := act(t, h, navEN, detail, topicViewAction, map[string]string{topicViewField: topicViewDrills})
 	checkPublicStoreView(t, drillsView)
@@ -674,7 +674,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 		t.Fatalf("unexpected delete topic result: %+v", delRes)
 	}
 	checkPublicStoreView(t, *delRes.View)
-	if delRes.View.Tabs == nil || delRes.View.Tabs.Value != tabTopics {
+	if delRes.View.Tabs != nil || findSectionByKey(*delRes.View, "topics-hub-intro") == nil {
 		t.Fatalf("delete topic did not return to Topics Hub: %+v", delRes.View.Tabs)
 	}
 	if findTileByKey(*delRes.View, "topics-featured-grid", "topic-tile-"+appIDText(firstApp)) != nil {
