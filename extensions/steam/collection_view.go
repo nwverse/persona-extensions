@@ -334,6 +334,10 @@ func (a *app) collectionsPage(ctx context.Context, d *steamData, t *text, st pag
 	switch st.CollectionView {
 	case colViewCreate:
 		return a.collectionCreatePage(ctx, d, t, st, refresh)
+	case colViewDetail, colViewAdd, colViewItem, colViewReject, colViewTeam:
+		if st.CollectionID != "" {
+			return a.collectionDetailRouter(ctx, d, t, st, refresh)
+		}
 	}
 	return a.collectionsListPage(ctx, d, t, st, refresh)
 }
@@ -852,6 +856,70 @@ func (a *app) handleCollectionAction(ctx context.Context, r *ext.UIRequest, t *t
 			return nil, true, invalid(t.invalidAction)
 		}
 		return a.handleCollectionCreateSubmit(ctx, r, t, ct, st)
+	case collectionStateFilterAction:
+		if !st.Collections || st.CollectionID == "" {
+			return nil, true, invalid(t.invalidAction)
+		}
+		val := r.Values[colStateModelKey]
+		if !validCollectionStateFilter(val) {
+			return nil, true, invalid(t.invalidAction)
+		}
+		st.CollectionState = val
+		return &wire.ActionResult{View: a.page(ctx, t, *st, false)}, true, nil
+	case collectionArchiveCurrentAction, collectionUnarchiveCurrent:
+		if !st.Collections || st.CollectionID == "" {
+			return nil, true, invalid(t.invalidAction)
+		}
+		return a.handleCollectionArchive(ctx, t, ct, st, st.CollectionID, action == collectionArchiveCurrentAction)
+	case collectionAddOpenAction:
+		if !st.Collections || st.CollectionID == "" {
+			return nil, true, invalid(t.invalidAction)
+		}
+		st.CollectionView = colViewAdd
+		return &wire.ActionResult{View: a.page(ctx, t, *st, false)}, true, nil
+	case collectionAddSubmitAction:
+		if !st.Collections || st.CollectionID == "" {
+			return nil, true, invalid(t.invalidAction)
+		}
+		return a.handleCollectionAddSubmit(ctx, r, t, ct, st)
+	case collectionTeamOpenAction:
+		if !st.Collections || st.CollectionID == "" {
+			return nil, true, invalid(t.invalidAction)
+		}
+		caller, _, err := a.steamData.collectionCaller(ctx, false)
+		if err == nil {
+			if ref, refErr := workspace.NewObjectRef(caller, "collection", workspace.ObjectID(st.CollectionID)); refErr == nil {
+				if col, readErr := a.collectionStore().read(caller, ref); readErr == nil {
+					st.CollectionPeers = slices.Clone(col.Members)
+				}
+			}
+		}
+		st.CollectionView = colViewTeam
+		return &wire.ActionResult{View: a.page(ctx, t, *st, false)}, true, nil
+	case collectionTeamSaveAction:
+		if !st.Collections || st.CollectionID == "" {
+			return nil, true, invalid(t.invalidAction)
+		}
+		return a.handleCollectionTeamSave(ctx, r, t, ct, st)
+	case collectionItemNoteSaveAction:
+		if !st.Collections || st.CollectionID == "" || st.CollectionItemAppID == 0 {
+			return nil, true, invalid(t.invalidAction)
+		}
+		return a.handleCollectionNoteSave(ctx, r, t, ct, st)
+	case collectionItemLockToggleAction:
+		if !st.Collections || st.CollectionID == "" || st.CollectionItemAppID == 0 {
+			return nil, true, invalid(t.invalidAction)
+		}
+		return a.handleCollectionLockToggle(ctx, t, ct, st)
+	case collectionRejectSubmitAction:
+		if !st.Collections || st.CollectionID == "" || st.CollectionItemAppID == 0 {
+			return nil, true, invalid(t.invalidAction)
+		}
+		reason := strings.TrimSpace(r.Values[colFieldReason])
+		if reason == "" {
+			return nil, true, invalid(ct.rejectRequired)
+		}
+		return a.handleCollectionReject(ctx, t, ct, st, st.CollectionItemAppID, reason)
 	}
 
 	if presetID, ok := strings.CutPrefix(action, collectionCreatePresetPrefix); ok {
@@ -910,7 +978,7 @@ func (a *app) handleCollectionAction(ctx context.Context, r *ext.UIRequest, t *t
 		return a.handleCollectionArchive(ctx, t, ct, st, colID, false)
 	}
 
-	return nil, false, nil
+	return a.handleCollectionDetailAndPrefsPrefixAction(ctx, r, t, ct, st)
 }
 
 func (a *app) handleCollectionCreateSubmit(ctx context.Context, r *ext.UIRequest, t *text, ct collectionText, st *pageState) (*wire.ActionResult, bool, error) {
