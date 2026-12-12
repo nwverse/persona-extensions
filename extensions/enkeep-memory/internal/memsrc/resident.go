@@ -1472,17 +1472,46 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		wfUsed := 0
 
 		// Pass A · Step 1: Band 0 (Hot Slot).
+		promotedFromStep0 := false
 		for _, c := range hotPool {
 			if len(hotChosen) >= remAlloc.MaxHotLines || atMost() {
 				break
 			}
-			if taken[c.ID] || alike(c) {
+			// If a confirmed-hard rule was reserved in Step 0 and also qualifies for Band 0,
+			// promote it into Band 0 when room allows; if Band 0 is full, it stays in Band 2 Step 0.
+			promoteIdx := -1
+			if taken[c.ID] && c.IsConfirmedHard() {
+				for idx, hc := range hardConfirmedChosen {
+					if hc.ID == c.ID {
+						promoteIdx = idx
+						break
+					}
+				}
+				if promoteIdx < 0 {
+					continue
+				}
+			} else if taken[c.ID] {
+				continue
+			}
+			if alike(c) {
 				continue
 			}
 			size := len(c.Text) + residentOverhead
 			net := netLineBytes(c.Text)
-			if hotNetUsed+net > remAlloc.Cap0 || usedTotal()+size > total {
+			oldSize := 0
+			if promoteIdx >= 0 {
+				oldSize = len(hardConfirmedChosen[promoteIdx].Text) + residentOverhead
+			}
+			if hotNetUsed+net > remAlloc.Cap0 || usedTotal()-oldSize+size > total {
 				continue
+			}
+			if promoteIdx >= 0 {
+				oldNet := netLineBytes(hardConfirmedChosen[promoteIdx].Text)
+				hardConfirmedChosen = append(hardConfirmedChosen[:promoteIdx], hardConfirmedChosen[promoteIdx+1:]...)
+				hardUsed -= oldSize
+				hardNetUsed -= oldNet
+				hardTagged--
+				promotedFromStep0 = true
 			}
 			hotNetUsed += net
 			hotUsed += size
@@ -1490,6 +1519,11 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			chosenSlot[c.ID] = SlotBand0Hot
 			hotChosen = append(hotChosen, c)
 			allChosen = append(allChosen, c)
+		}
+		if promotedFromStep0 {
+			remAlloc = scaleStandingBudget(alloc, hardNetUsed)
+			wfCap = int(math.Floor(float64(remAlloc.Cap2) * WorkflowPolicyBand2MaxShare))
+			profRenderedCap = min(remAlloc.Cap1B+remAlloc.MaxProfileLines*StandingLineOverheadBytes, ProfileMaxBytes16K)
 		}
 
 		// Pass A · Step 2: Band 1A ([界] Anti-Misread Guardrail floor).

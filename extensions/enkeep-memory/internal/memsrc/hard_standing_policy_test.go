@@ -780,8 +780,21 @@ func TestConfirmedHardExemptFromEphemeralExpiredAndAutoHardReasons(t *testing.T)
 	st := &store.State{Entries: map[string]*entry.Entry{}}
 	extras := []Extra{{
 		LedgerItems: []entry.ResidentLedgerItem{
-			// Confirmed-hard rule misclassified as ClassEphemeral (plus RecentViol14d >= 2 so it also builds a Band 0 copy):
+			// Confirmed-hard rule misclassified as ClassEphemeral (no recent violations):
 			// MUST enter standing (SlotBand2Hard) and NEVER be excluded with ephemeral_expired.
+			{
+				ID: "lr-eeeeeeee00", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
+				CompactText:        "Always record greenhouse rain-barrel levels before opening the drip manifold.",
+				Status:             entry.LedgerStatusHard,
+				Origin:             "seed_confirmed",
+				ConfirmedBy:        "seed",
+				HardReason:         "seed_hard",
+				MemoryClassV06:     string(entry.ClassEphemeral),
+				LastEvidenceAt:     "2026-12-01",
+				PermissionPolarity: entry.PermissionRestrictOrVerify,
+			},
+			// Confirmed-hard rule misclassified as ClassEphemeral with RecentViol14d >= 2:
+			// promotes into Band 0 when room allows and NEVER hits ephemeral_expired.
 			{
 				ID: "lr-eeeeeeee01", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
 				CompactText:        "Always measure water pH in the greenhouse reservoir before mixing liquid kelp.",
@@ -869,13 +882,19 @@ func TestConfirmedHardExemptFromEphemeralExpiredAndAutoHardReasons(t *testing.T)
 		traceByID[tr.ID] = tr
 	}
 
-	for _, id := range []string{"lr-eeeeeeee01", "lr-eeeeeeee02", "lr-eeeeeeee03"} {
+	wantSlots := map[string]string{
+		"lr-eeeeeeee00": SlotBand2Hard,
+		"lr-eeeeeeee01": SlotBand0Hot,
+		"lr-eeeeeeee02": SlotBand2Hard,
+		"lr-eeeeeeee03": SlotBand2Hard,
+	}
+	for id, wantSlot := range wantSlots {
 		if !stood[id] {
 			t.Fatalf("confirmed-hard rule %s must stand (trace=%+v)", id, traceByID[id])
 		}
 		tr := traceByID[id]
-		if tr.Disposition != entry.ExitDispStanding || tr.Slot != SlotBand2Hard {
-			t.Errorf("confirmed-hard rule %s trace = %+v, want standing/%s", id, tr, SlotBand2Hard)
+		if tr.Disposition != entry.ExitDispStanding || tr.Slot != wantSlot {
+			t.Errorf("confirmed-hard rule %s trace = %+v, want standing/%s", id, tr, wantSlot)
 		}
 		if tr.ExcludeReason == entry.ExitReasonEphemeralExpired {
 			t.Errorf("confirmed-hard rule %s falsely hit ephemeral_expired", id)

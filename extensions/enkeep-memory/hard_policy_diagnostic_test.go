@@ -420,9 +420,9 @@ func TestHardevalStandingTraceKeepsDemotedTombstonedAndGuardrailCoverage(t *test
 	addRule(tombID, ledger.KindRule, ledger.StatusHard, "Synthetic tombstoned hard boundary rule")
 	guard := addRule(guardID, ledger.KindGuardrail, ledger.StatusHard, "Synthetic standalone guardrail")
 	guard.GuardrailExempt = true
-	catRule := addRule(catID, ledger.KindRule, ledger.StatusHard, "Synthetic category-gated hard rule")
+	catRule := addRule(catID, ledger.KindRule, ledger.StatusHard, "Synthetic category-gated hard rule referencing clinic prescription dosage")
 	catRule.Categories = []string{entry.CatHealth}
-	spaceRule := addRule(spaceID, ledger.KindRule, ledger.StatusHard, "Synthetic space-gated hard rule")
+	spaceRule := addRule(spaceID, ledger.KindCognitivePattern, ledger.StatusHard, "Synthetic space-gated hard pattern")
 	spaceRule.OriginSpace = "space-synthetic"
 	for _, id := range []string{coverA, coverB} {
 		r := addRule(id, ledger.KindGuardrail, ledger.StatusHard, "Synthetic duplicate guardrail wording")
