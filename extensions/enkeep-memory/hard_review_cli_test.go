@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 )
 
 // Synthetic engineering-domain fixtures only: tests hard-review -plan aggregation across
@@ -27,7 +28,7 @@ func TestHardReviewCLI_PlanApplyAndLock(t *testing.T) {
 	//   - two legacy_grandfathered hard contracts (one selected to confirm, one left unselected)
 	//   - three pending era_closed contracts recorded by a tripped monthly breaker
 	ovState := &overview.State{
-		Version:  1,
+		Version: 1,
 		Patterns: map[string]*overview.Pattern{
 			"ov:0000000101": {
 				ID: "ov:0000000101", Facet: string(entry.Interaction), Kind: overview.KindContract,
@@ -269,5 +270,270 @@ func TestHardReviewCLI_PlanApplyAndLock(t *testing.T) {
 	}
 	if r := findOverviewLedgerRule(ledAfter, "ov:0000000101"); r == nil || r.Status != ledger.StatusHard || r.HardReason != ledger.HardUserConfirmed {
 		t.Fatalf("overview:ov:0000000101 not synced to ledger as hard: %+v", r)
+	}
+
+	// 4. Repeat -apply on the same plan must be strictly idempotent (zero backups, identical hashes, zero applied).
+	outBuf.Reset()
+	if err := hardReviewCmdWithWriter([]string{"-apply", "-state", dir, "-in", planPath, "-today", "2026-12-12"}, &outBuf); err != nil {
+		t.Fatalf("repeat hard-review -apply: %v", err)
+	}
+	var repeatSum hardReviewApplySummary
+	if err := json.Unmarshal(outBuf.Bytes(), &repeatSum); err != nil {
+		t.Fatalf("parse repeat apply summary: %v", err)
+	}
+	if repeatSum.AppliedCount != 0 || repeatSum.OverviewBackupFile != "" || repeatSum.LedgerBackupFile != "" {
+		t.Fatalf("repeat -apply must be idempotent without new backups: %+v", repeatSum)
+	}
+	if repeatSum.OverviewSHA256Before != repeatSum.OverviewSHA256After || repeatSum.LedgerSHA256Before != repeatSum.LedgerSHA256After {
+		t.Fatalf("repeat -apply modified state hashes: %+v", repeatSum)
+	}
+}
+
+// Tests exit-ID normalization (ov:pattern:*, ov:guardrail:*, pt-* portrait summary),
+// monthly breaker pending closure (confirm_hard / explicit keep / era_close),
+// portrait + ledger tombstone cleanup on offline -apply, and strict validation rejections.
+func TestHardReviewCLI_ExitIDsPendingClosureTombstonesAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	textRevive := "Confirm canary latency thresholds before switching load balancers"
+	retiredRuleID := ledger.RuleID(ledger.KindRule, "global", textRevive)
+
+	ovState := &overview.State{
+		Version: 1,
+		Patterns: map[string]*overview.Pattern{
+			"ov:0000000301": {
+				ID: "ov:0000000301", Facet: string(entry.Interaction), Kind: overview.KindContract,
+				Lifecycle: overview.Core, Hard: false, Rooted: false,
+				Text: textRevive, EvidenceIDs: []string{"ev-301"}, Created: "2026-07-01T00:00:00Z", LastEvidence: "2026-07-10",
+			},
+			"ov:0000000302": {
+				ID: "ov:0000000302", Facet: string(entry.Interaction), Kind: overview.KindContract,
+				Lifecycle: overview.Core, Hard: false, Rooted: false,
+				Text: "Retain build trace logs for seven days after deploy", Created: "2026-07-01T00:00:00Z", LastEvidence: "2026-07-10",
+			},
+			"ov:0000000303": {
+				ID: "ov:0000000303", Facet: string(entry.Interaction), Kind: overview.KindContract,
+				Lifecycle: overview.Core, Hard: true, Rooted: true, HardSource: overview.HardSourceUserConfirmed,
+				Text: "Never drop staging migration tables without backup verification", Created: "2026-10-01T00:00:00Z", LastEvidence: "2026-11-20",
+			},
+			"ov:0000000304": {
+				ID: "ov:0000000304", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
+				Lifecycle: overview.Core, Hard: false, Rooted: false,
+				Text: "Prefer small reversible pull requests over monolithic rewrites", Created: "2026-10-01T00:00:00Z", LastEvidence: "2026-11-20",
+			},
+		},
+		Months: map[string]*overview.Run{
+			"2026-11": {
+				Period: "2026-11",
+				Counts: map[string]int{"era_close_breaker_tripped": 1, "era_close_breaker_pending": 2},
+				Notes:  []string{`era_close_breaker:{"month":"2026-11","active_contracts":3,"candidate_count":2,"candidate_ids":["ov:0000000301","ov:0000000302"]}`},
+			},
+		},
+	}
+	writeOverviewStateFixture(t, filepath.Join(dir, overview.File), ovState)
+
+	ledState := ledger.NewState()
+	ledState.Rules[retiredRuleID] = &ledger.LedgerRule{
+		ID: retiredRuleID, Kind: ledger.KindRule, Scope: "global", Text: textRevive,
+		Status: ledger.StatusRetired, Origin: ledger.OriginExtracted,
+		EvidenceIDs: []string{"ev-301-old"}, FirstSeen: "2026-06-01", LastEvidenceAt: "2026-06-10",
+	}
+	ledState.RejectedLineages = []entry.LineageTombstone{{
+		LedgerRef: retiredRuleID, EvidenceIDs: []string{"ev-301-old"}, MarkedBy: "ledger_retire", MarkedAt: "2026-09-01", Reason: "retired",
+	}}
+	ledState.Rules["lr-valid-01"] = &ledger.LedgerRule{
+		ID: "lr-valid-01", Kind: ledger.KindRule, Scope: "global",
+		Text: "Pin base container digests in production dockerfiles", Status: ledger.StatusActive,
+		Origin: ledger.OriginUserAuthored, ConfirmedBy: "user", FirstSeen: "2026-10-01", LastEvidenceAt: "2026-11-20",
+	}
+	if err := ledger.SaveState(dir, ledState); err != nil {
+		t.Fatalf("save ledger: %v", err)
+	}
+
+	pt := portrait.New("en")
+	pt.Sections = []portrait.DimensionSection{{
+		Dimension: entry.PortraitDimGuardrails,
+		Group:     portrait.GroupGuardrails,
+		Claims: []portrait.PortraitClaim{{
+			ID: "pt-0000000001", Dimension: entry.PortraitDimGuardrails, Text: "Verify schema diffs before applying staging migrations",
+			Status: entry.PortraitStatusConfirmed, Confidence: portrait.ConfidenceHigh,
+		}},
+	}}
+	pt.RejectedLineages = []entry.LineageTombstone{{
+		LedgerRef: retiredRuleID, EvidenceIDs: []string{"ev-301-old"}, MarkedBy: "ledger_retire", MarkedAt: "2026-09-01", Reason: "ledger_retired",
+	}}
+	if err := portrait.Save(dir, pt); err != nil {
+		t.Fatalf("save portrait: %v", err)
+	}
+
+	auditPath := filepath.Join(dir, "audit-exit-ids.json")
+	auditRaw, _ := json.MarshalIndent(exitaudit.Report{
+		MissingCarrierSituationIDs: []string{"ov:pattern:0000000301", "pt-0000000001"},
+		HardProtectedTrimmedIDs:    []string{"ov:guardrail:0000000303"},
+	}, "", "  ")
+	if err := os.WriteFile(auditPath, auditRaw, 0o600); err != nil {
+		t.Fatalf("write audit report: %v", err)
+	}
+
+	// 1. -plan resolves ov:pattern:*, ov:guardrail:*, and pt-* summaries accurately.
+	planPath := filepath.Join(dir, "plan-exit.json")
+	var outBuf bytes.Buffer
+	if err := hardReviewCmdWithWriter([]string{"-plan", "-state", dir, "-out", planPath, "-exit-audit", auditPath}, &outBuf); err != nil {
+		t.Fatalf("hard-review -plan: %v", err)
+	}
+	var plan hardReviewPlanFile
+	rawPlan, _ := os.ReadFile(planPath)
+	if err := json.Unmarshal(rawPlan, &plan); err != nil {
+		t.Fatalf("unmarshal plan: %v", err)
+	}
+	foundPattern, foundGuardrail, foundPortrait := false, false, false
+	for i := range plan.Items {
+		it := &plan.Items[i]
+		switch it.ID {
+		case "ov:pattern:0000000301":
+			if it.Layer != "overview" || !strings.Contains(it.Summary, "Confirm canary latency") {
+				t.Fatalf("ov:pattern:0000000301 resolution failed: %+v", it)
+			}
+			foundPattern = true
+			// Select via exit-ID format while leaving canonical monthly_era_close_pending item unselected.
+			it.Selected = true
+			it.Decision = hardReviewDecisionConfirmHard
+		case "ov:guardrail:0000000303":
+			if it.Layer != "overview" || !strings.Contains(it.Summary, "Never drop staging") {
+				t.Fatalf("ov:guardrail:0000000303 resolution failed: %+v", it)
+			}
+			foundGuardrail = true
+		case "pt-0000000001":
+			if it.Layer != "portrait" || !strings.Contains(it.Summary, "Verify schema diffs") {
+				t.Fatalf("pt-0000000001 resolution failed: %+v", it)
+			}
+			foundPortrait = true
+		case "ov:0000000302":
+			// Explicitly dispose pending era_close item with Decision: "keep".
+			it.Selected = true
+			it.Decision = hardReviewDecisionKeep
+		}
+	}
+	if !foundPattern || !foundGuardrail || !foundPortrait {
+		t.Fatalf("missing expected exit-ID items: pattern=%v guardrail=%v portrait=%v", foundPattern, foundGuardrail, foundPortrait)
+	}
+	editedPlan, _ := json.MarshalIndent(plan, "", "  ")
+	if err := os.WriteFile(planPath, editedPlan, 0o600); err != nil {
+		t.Fatalf("write plan: %v", err)
+	}
+
+	// 2. -apply normalizes ov:pattern:0000000301 -> ov:0000000301, clears tombstones, resolves both pending items,
+	//    and never lists applied ov:0000000301 in SkippedIDs.
+	outBuf.Reset()
+	if err := hardReviewCmdWithWriter([]string{"-apply", "-state", dir, "-in", planPath, "-today", "2026-12-12"}, &outBuf); err != nil {
+		t.Fatalf("hard-review -apply: %v", err)
+	}
+	var sum hardReviewApplySummary
+	if err := json.Unmarshal(outBuf.Bytes(), &sum); err != nil {
+		t.Fatalf("parse apply summary: %v", err)
+	}
+	if !slices.Equal(sum.AppliedIDs, []string{"ov:0000000301", "ov:0000000302"}) {
+		t.Fatalf("AppliedIDs = %v, want [ov:0000000301 ov:0000000302]", sum.AppliedIDs)
+	}
+	if slices.Contains(sum.SkippedIDs, "ov:0000000301") || slices.Contains(sum.SkippedIDs, "ov:0000000302") {
+		t.Fatalf("applied IDs must not appear in SkippedIDs: %v", sum.SkippedIDs)
+	}
+
+	ovAfter := readOverviewStateFixture(t, filepath.Join(dir, overview.File))
+	if p := ovAfter.Patterns["ov:0000000301"]; !p.Hard || !p.Rooted || p.HardSource != overview.HardSourceUserConfirmed {
+		t.Fatalf("ov:0000000301 not confirmed hard via exit ID: %+v", p)
+	}
+	if p := ovAfter.Patterns["ov:0000000302"]; p.Lifecycle != overview.Core || p.Hard {
+		t.Fatalf("ov:0000000302 keep decision unexpectedly mutated pattern: %+v", p)
+	}
+	if pending := overview.PendingEraCloseIDs(ovAfter); len(pending) != 0 {
+		t.Fatalf("expected all pending era_closed IDs resolved, got %v", pending)
+	}
+	if len(ovAfter.Months["2026-11"].Notes) != 0 {
+		t.Fatalf("expected empty breaker note removed, got %v", ovAfter.Months["2026-11"].Notes)
+	}
+
+	// Re-running -plan must report 0 monthly_era_close_pending items.
+	plan2Path := filepath.Join(dir, "plan-after.json")
+	outBuf.Reset()
+	if err := hardReviewCmdWithWriter([]string{"-plan", "-state", dir, "-out", plan2Path}, &outBuf); err != nil {
+		t.Fatalf("second -plan: %v", err)
+	}
+	var plan2Sum hardReviewPlanSummary
+	_ = json.Unmarshal(outBuf.Bytes(), &plan2Sum)
+	if plan2Sum.ByCategory[hardReviewCatMonthlyEraClosePending] != 0 {
+		t.Fatalf("expected 0 pending era_close items on re-plan, got %+v", plan2Sum.ByCategory)
+	}
+
+	// Both ledger and portrait tombstones for revived rule must be cleared.
+	ledAfter, err := ledger.LoadState(dir)
+	if err != nil {
+		t.Fatalf("reload ledger: %v", err)
+	}
+	if r := ledAfter.Rules[retiredRuleID]; r == nil || r.Status != ledger.StatusHard || len(ledAfter.RejectedLineages) != 0 {
+		t.Fatalf("expected revived ledger rule with cleared tombstones, rule=%+v tombstones=%+v", r, ledAfter.RejectedLineages)
+	}
+	ptAfter, err := portrait.LoadExisting(dir)
+	if err != nil {
+		t.Fatalf("reload portrait: %v", err)
+	}
+	if ptAfter == nil || len(ptAfter.RejectedLineages) != 0 {
+		t.Fatalf("expected portrait tombstone cleared on -apply, got %+v", ptAfter)
+	}
+
+	// 3. Strict validation rejections on -apply.
+	badCases := []struct {
+		name  string
+		items []hardReviewItem
+	}{
+		{
+			name: "conflicting_duplicate_canonical_id",
+			items: []hardReviewItem{
+				{ID: "ov:0000000301", Layer: "overview", Selected: true, Decision: hardReviewDecisionConfirmHard},
+				{ID: "ov:pattern:0000000301", Layer: "overview", Selected: true, Decision: hardReviewDecisionUnhard},
+			},
+		},
+		{
+			name: "ledger_era_close_rejected",
+			items: []hardReviewItem{
+				{ID: "lr-valid-01", Layer: "ledger", Selected: true, Decision: hardReviewDecisionEraClose},
+			},
+		},
+		{
+			name: "portrait_non_keep_rejected",
+			items: []hardReviewItem{
+				{ID: "pt-0000000001", Layer: "portrait", Selected: true, Decision: hardReviewDecisionUnhard},
+			},
+		},
+		{
+			name: "unknown_entry_non_keep_rejected",
+			items: []hardReviewItem{
+				{ID: "bad-unknown-id", Selected: true, Decision: hardReviewDecisionUnhard},
+			},
+		},
+		{
+			name: "confirm_hard_non_contract_principle_rejected",
+			items: []hardReviewItem{
+				{ID: "ov:0000000304", Layer: "overview", Selected: true, Decision: hardReviewDecisionConfirmHard},
+			},
+		},
+		{
+			name: "era_close_hard_pattern_rejected",
+			items: []hardReviewItem{
+				{ID: "ov:0000000303", Layer: "overview", Selected: true, Decision: hardReviewDecisionEraClose},
+			},
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, "bad-"+tc.name+".json")
+			raw, _ := json.Marshal(hardReviewPlanFile{Version: 1, Items: tc.items})
+			if err := os.WriteFile(p, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var sink bytes.Buffer
+			if err := hardReviewCmdWithWriter([]string{"-apply", "-state", dir, "-in", p, "-today", "2026-12-12"}, &sink); err == nil {
+				t.Fatalf("%s: expected validation error, got nil (stdout=%s)", tc.name, sink.String())
+			}
+		})
 	}
 }

@@ -185,8 +185,14 @@ func TestStepDownHard_AllHardOrigins(t *testing.T) {
 		ConfirmedBy: "seed", ConfirmedAt: "2026-09-01", HardReason: HardSeedHard,
 		DistinctDays: []string{"2026-09-01"}, FirstSeen: "2026-09-01", LastEvidenceAt: "2026-09-01",
 	}
+	s.Rules["lr-legacy-hard"] = &LedgerRule{
+		ID: "lr-legacy-hard", Kind: KindRule, Scope: "global",
+		Text: "Verify container image digests before release promotion", Status: StatusHard, Origin: OriginExtracted,
+		ConfirmedBy: "user", ConfirmedAt: "2026-09-01", HardReason: "",
+		DistinctDays: []string{"2026-09-01"}, FirstSeen: "2026-09-01", LastEvidenceAt: "2026-09-01",
+	}
 
-	for _, id := range []string{"lr-hard-a", "lr-user-hard", "lr-seed-hard"} {
+	for _, id := range []string{"lr-hard-a", "lr-user-hard", "lr-seed-hard", "lr-legacy-hard"} {
 		if !s.StepDownHard(id, "2026-10-24") {
 			t.Fatalf("%s: explicit manual StepDownHard must succeed", id)
 		}

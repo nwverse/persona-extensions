@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -147,6 +148,11 @@ func hardReviewPlan(stateDir, outPath, exitAuditPath string, out io.Writer) erro
 		return err
 	}
 
+	ptState, err := portrait.LoadExisting(stateDir)
+	if err != nil {
+		return fmt.Errorf("load portrait: %w", err)
+	}
+
 	auditRep, err := loadHardReviewExitAudit(stateDir, exitAuditPath)
 	if err != nil {
 		return err
@@ -209,7 +215,7 @@ func hardReviewPlan(stateDir, outPath, exitAuditPath string, out io.Writer) erro
 	// 3 & 4. Exit-audit missing carrier situation and trimmed protected hard clauses.
 	if auditRep != nil {
 		for _, id := range sortedUniqueStrings(auditRep.MissingCarrierSituationIDs) {
-			layer, sum := resolveReviewItemInfo(id, ovState, ledState, mainState)
+			layer, sum := resolveReviewItemInfo(id, ovState, ledState, mainState, ptState)
 			items = append(items, hardReviewItem{
 				ID:              id,
 				Layer:           layer,
@@ -221,7 +227,7 @@ func hardReviewPlan(stateDir, outPath, exitAuditPath string, out io.Writer) erro
 			})
 		}
 		for _, id := range sortedUniqueStrings(auditRep.HardProtectedTrimmedIDs) {
-			layer, sum := resolveReviewItemInfo(id, ovState, ledState, mainState)
+			layer, sum := resolveReviewItemInfo(id, ovState, ledState, mainState, ptState)
 			items = append(items, hardReviewItem{
 				ID:              id,
 				Layer:           layer,
@@ -349,6 +355,7 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 	type reviewAction struct {
 		ID       string
 		Layer    string
+		Category string
 		Decision string
 	}
 	var (
@@ -356,31 +363,56 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 		ledActions []reviewAction
 		skippedIDs []string
 	)
+	selectedByKey := map[string]reviewAction{}
 	for _, it := range plan.Items {
-		id := strings.TrimSpace(it.ID)
-		if id == "" {
+		rawID := strings.TrimSpace(it.ID)
+		if rawID == "" {
 			continue
 		}
+		layer := inferReviewLayer(rawID, it.Layer)
+		canonID := rawID
+		if layer == "overview" {
+			canonID = normalizeOverviewPatternID(rawID)
+		}
 		if !it.Selected {
-			skippedIDs = append(skippedIDs, id)
+			skippedIDs = append(skippedIDs, canonID)
 			continue
 		}
 		dec, err := resolveHardReviewDecision(it)
 		if err != nil {
-			return fmt.Errorf("item %s: %w", id, err)
+			return fmt.Errorf("item %s: %w", rawID, err)
 		}
-		if dec == hardReviewDecisionKeep {
-			skippedIDs = append(skippedIDs, id)
-			continue
+		if err := validateHardReviewLayerDecision(layer, dec); err != nil {
+			return fmt.Errorf("item %s: %w", rawID, err)
 		}
-		layer := inferReviewLayer(id, it.Layer)
+		key := layer + "|" + canonID
+		if prev, dup := selectedByKey[key]; dup {
+			if prev.Decision != dec {
+				return fmt.Errorf("item %s: conflicting selected decisions (%s vs %s)", canonID, prev.Decision, dec)
+			}
+			return fmt.Errorf("item %s: duplicate selected entry for decision %s", canonID, dec)
+		}
+		act := reviewAction{ID: canonID, Layer: layer, Category: strings.TrimSpace(it.Category), Decision: dec}
+		selectedByKey[key] = act
 		switch layer {
 		case "overview":
-			ovActions = append(ovActions, reviewAction{ID: id, Layer: layer, Decision: dec})
+			if dec == hardReviewDecisionKeep {
+				if act.Category == hardReviewCatMonthlyEraClosePending {
+					ovActions = append(ovActions, act)
+				} else {
+					skippedIDs = append(skippedIDs, canonID)
+				}
+			} else {
+				ovActions = append(ovActions, act)
+			}
 		case "ledger":
-			ledActions = append(ledActions, reviewAction{ID: id, Layer: layer, Decision: dec})
+			if dec == hardReviewDecisionKeep {
+				skippedIDs = append(skippedIDs, canonID)
+			} else {
+				ledActions = append(ledActions, act)
+			}
 		default:
-			skippedIDs = append(skippedIDs, id)
+			skippedIDs = append(skippedIDs, canonID)
 		}
 	}
 
@@ -397,7 +429,7 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 		StateDir:   stateDir,
 		PlanFile:   inPath,
 		AppliedIDs: []string{},
-		SkippedIDs: sortedUniqueStrings(skippedIDs),
+		SkippedIDs: []string{},
 		MissingIDs: []string{},
 	}
 
@@ -427,19 +459,131 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 		selectedOvIDs = sortedUniqueStrings(selectedOvIDs)
 
 		var (
-			ovChanged   bool
 			ovApplied   []string
 			ovMissing   []string
 			ovAuditLogs []entry.HardAuditEvent
 		)
-		// Preview whether anything will change and write 0600 backup before persisting.
-		snap := ovHolder.Snapshot()
-		wouldMutate := false
-		for _, act := range ovActions {
-			if p := snap.Patterns[act.ID]; p != nil && p.Lifecycle != overview.Retired {
-				wouldMutate = true
-				break
+		applyOverviewMutations := func(osState *overview.State, collect bool) (bool, error) {
+			changed := false
+			for _, act := range ovActions {
+				p := osState.Patterns[act.ID]
+				if act.Decision == hardReviewDecisionKeep {
+					resolvedPending := overview.ResolvePendingEraCloseIDs(osState, []string{act.ID})
+					if resolvedPending {
+						changed = true
+						if collect {
+							ovApplied = append(ovApplied, act.ID)
+							lc := ""
+							hardNow := false
+							if p != nil {
+								lc = p.Lifecycle
+								hardNow = p.Hard
+							}
+							ovAuditLogs = append(ovAuditLogs, entry.HardAuditEvent{
+								Layer:      "overview",
+								ID:         act.ID,
+								Op:         "hard_review_keep_resolved",
+								From:       lc,
+								To:         lc,
+								HardBefore: hardNow,
+								HardAfter:  hardNow,
+								Reason:     actor,
+							})
+						}
+					} else if p == nil {
+						if collect {
+							ovMissing = append(ovMissing, act.ID)
+						}
+					} else if collect {
+						skippedIDs = append(skippedIDs, act.ID)
+					}
+					continue
+				}
+				if p == nil || p.Lifecycle == overview.Retired {
+					if collect {
+						ovMissing = append(ovMissing, act.ID)
+					}
+					continue
+				}
+				lcBefore := p.Lifecycle
+				hardBefore := p.Hard
+				mutated := false
+				resolvedPending := false
+				switch act.Decision {
+				case hardReviewDecisionConfirmHard:
+					if !p.Used() || p.KindOf() != overview.KindContract {
+						return false, fmt.Errorf("item %s: confirm_hard requires an active contract (lifecycle=%s, kind=%s)", act.ID, p.Lifecycle, p.KindOf())
+					}
+					if !p.Hard || !p.Rooted || p.HardSource != overview.HardSourceUserConfirmed {
+						p.Hard = true
+						p.Rooted = true
+						p.HardSource = overview.HardSourceUserConfirmed
+						p.UpdatedAt = nowRFC
+						mutated = true
+					}
+					resolvedPending = overview.ResolvePendingEraCloseIDs(osState, []string{act.ID})
+					if collect {
+						cp := *p
+						cp.EvidenceIDs = slices.Clone(p.EvidenceIDs)
+						cp.Categories = slices.Clone(p.Categories)
+						cp.Subjects = slices.Clone(p.Subjects)
+						cp.Poles = slices.Clone(p.Poles)
+						syncToLedger = append(syncToLedger, ovLedgerSync{Pattern: &cp, WantHard: true})
+					}
+				case hardReviewDecisionUnhard:
+					if p.Hard || p.HardSource != overview.HardSourceNone {
+						p.Hard = false
+						p.HardSource = overview.HardSourceNone
+						p.UpdatedAt = nowRFC
+						mutated = true
+					}
+					if act.Category == hardReviewCatMonthlyEraClosePending {
+						resolvedPending = overview.ResolvePendingEraCloseIDs(osState, []string{act.ID})
+					}
+					if collect {
+						cp := *p
+						cp.EvidenceIDs = slices.Clone(p.EvidenceIDs)
+						cp.Categories = slices.Clone(p.Categories)
+						cp.Subjects = slices.Clone(p.Subjects)
+						cp.Poles = slices.Clone(p.Poles)
+						syncToLedger = append(syncToLedger, ovLedgerSync{Pattern: &cp, WantHard: false})
+					}
+				case hardReviewDecisionEraClose:
+					if p.Hard || p.HardSource != overview.HardSourceNone {
+						return false, fmt.Errorf("item %s: cannot era_close a hard pattern; unhard it first", act.ID)
+					}
+					if p.Used() {
+						p.Lifecycle = overview.EraClosed
+						p.Reason = "hard_review: user confirmed era_closed"
+						p.UpdatedAt = nowRFC
+						mutated = true
+					}
+					resolvedPending = overview.ResolvePendingEraCloseIDs(osState, []string{act.ID})
+				}
+				if mutated || resolvedPending {
+					changed = true
+					if collect {
+						ovApplied = append(ovApplied, act.ID)
+						ovAuditLogs = append(ovAuditLogs, entry.HardAuditEvent{
+							Layer:      "overview",
+							ID:         act.ID,
+							Op:         "hard_review_" + act.Decision,
+							From:       lcBefore,
+							To:         p.Lifecycle,
+							HardBefore: hardBefore,
+							HardAfter:  p.Hard,
+							Reason:     actor,
+						})
+					}
+				}
 			}
+			return changed, nil
+		}
+
+		// Preview invariants and whether anything will change before writing backup.
+		wouldMutate, err := applyOverviewMutations(ovHolder.Snapshot().Clone(), false)
+		if err != nil {
+			return err
 		}
 		if wouldMutate {
 			bp := filepath.Join(bkDir, fmt.Sprintf("overview-state.pre-hard-review-%s.json", stampStr))
@@ -450,67 +594,7 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 		}
 
 		err = ovHolder.UpdateExplicitUser(actor, selectedOvIDs, func(osState *overview.State) (bool, error) {
-			for _, act := range ovActions {
-				p := osState.Patterns[act.ID]
-				if p == nil || p.Lifecycle == overview.Retired {
-					ovMissing = append(ovMissing, act.ID)
-					continue
-				}
-				lcBefore := p.Lifecycle
-				hardBefore := p.Hard
-				mutated := false
-				switch act.Decision {
-				case hardReviewDecisionConfirmHard:
-					if !p.Hard || !p.Rooted || p.HardSource != overview.HardSourceUserConfirmed {
-						p.Hard = true
-						p.Rooted = true
-						p.HardSource = overview.HardSourceUserConfirmed
-						p.UpdatedAt = nowRFC
-						mutated = true
-					}
-					cp := *p
-					cp.EvidenceIDs = slices.Clone(p.EvidenceIDs)
-					cp.Categories = slices.Clone(p.Categories)
-					cp.Subjects = slices.Clone(p.Subjects)
-					cp.Poles = slices.Clone(p.Poles)
-					syncToLedger = append(syncToLedger, ovLedgerSync{Pattern: &cp, WantHard: true})
-				case hardReviewDecisionUnhard:
-					if p.Hard || p.HardSource != overview.HardSourceNone {
-						p.Hard = false
-						p.HardSource = overview.HardSourceNone
-						p.UpdatedAt = nowRFC
-						mutated = true
-					}
-					cp := *p
-					cp.EvidenceIDs = slices.Clone(p.EvidenceIDs)
-					cp.Categories = slices.Clone(p.Categories)
-					cp.Subjects = slices.Clone(p.Subjects)
-					cp.Poles = slices.Clone(p.Poles)
-					syncToLedger = append(syncToLedger, ovLedgerSync{Pattern: &cp, WantHard: false})
-				case hardReviewDecisionEraClose:
-					if p.Used() {
-						p.Lifecycle = overview.EraClosed
-						p.Reason = "hard_review: user confirmed era_closed"
-						p.UpdatedAt = nowRFC
-						mutated = true
-					}
-				}
-				if mutated {
-					ovChanged = true
-					ovApplied = append(ovApplied, act.ID)
-					ovAuditLogs = append(ovAuditLogs, entry.HardAuditEvent{
-						Layer:      "overview",
-						ID:         act.ID,
-						Op:         "hard_review_" + act.Decision,
-						From:       lcBefore,
-						To:         p.Lifecycle,
-						HardBefore: hardBefore,
-						HardAfter:  p.Hard,
-						Reason:     actor,
-					})
-				}
-			}
-			return ovChanged, nil
+			return applyOverviewMutations(osState, true)
 		})
 		if err != nil {
 			return err
@@ -541,9 +625,10 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 		}
 
 		var (
-			ledApplied   []string
-			ledMissing   []string
-			ledAuditLogs []entry.HardAuditEvent
+			ledApplied     []string
+			ledMissing     []string
+			ledAuditLogs   []entry.HardAuditEvent
+			portraitClears []overviewLedgerSyncResult
 		)
 
 		applyLedgerMutations := func(ls *ledger.State, collect bool) bool {
@@ -561,8 +646,21 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 				ok := false
 				switch act.Decision {
 				case hardReviewDecisionConfirmHard:
-					r.ConfirmedBy = "user"
-					ok = ls.PromoteHard(r.ID, ledger.HardUserConfirmed, today)
+					evIDs := r.BaseEvidenceIDs()
+					removed := ls.RemoveLineageTombstone(r.ID, evIDs)
+					if removed > 0 && collect {
+						portraitClears = append(portraitClears, overviewLedgerSyncResult{
+							RuleID:           r.ID,
+							EvidenceIDs:      evIDs,
+							Text:             r.EffectiveText(),
+							TombstoneCleared: true,
+						})
+					}
+					if removed > 0 || r.Status != ledger.StatusHard || r.HardReason != ledger.HardUserConfirmed || r.ConfirmedBy != "user" {
+						r.ConfirmedBy = "user"
+						promoted := ls.PromoteHard(r.ID, ledger.HardUserConfirmed, today)
+						ok = promoted || removed > 0
+					}
 				case hardReviewDecisionUnhard:
 					ok = ls.StepDownHard(r.ID, today)
 				}
@@ -584,8 +682,12 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 				}
 			}
 			for _, syn := range syncToLedger {
-				if _, ok := syncOverviewHardToLedger(ls, syn.Pattern, syn.WantHard, today); ok {
+				sr := syncOverviewHardToLedger(ls, syn.Pattern, syn.WantHard, today)
+				if sr.Changed {
 					changed = true
+				}
+				if collect && (sr.Revived || sr.TombstoneCleared) {
+					portraitClears = append(portraitClears, sr)
 				}
 			}
 			return changed
@@ -605,6 +707,29 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 		if err != nil {
 			return err
 		}
+		if len(portraitClears) > 0 && portrait.Exists(stateDir) {
+			pt, perr := portrait.LoadExisting(stateDir)
+			if perr != nil {
+				return fmt.Errorf("load portrait: %w", perr)
+			}
+			if pt != nil {
+				removedPortrait := 0
+				for _, clr := range portraitClears {
+					removedPortrait += pt.RemoveLineageTombstone(clr.RuleID, clr.EvidenceIDs, clr.Text)
+				}
+				if removedPortrait > 0 {
+					pt.Normalize()
+					ptBytes, merr := json.MarshalIndent(pt, "", "  ")
+					if merr != nil {
+						return merr
+					}
+					ptBytes = append(ptBytes, '\n')
+					if werr := writeHardRestoreAtomicBytes(filepath.Join(stateDir, portrait.FileName), ptBytes); werr != nil {
+						return fmt.Errorf("write portrait: %w", werr)
+					}
+				}
+			}
+		}
 		for _, ev := range ledAuditLogs {
 			log.Print(entry.FormatHardAuditLog(ev))
 		}
@@ -617,6 +742,20 @@ func hardReviewApply(stateDir, inPath, backupDir, todayFlag, actorFlag string, o
 
 	summary.AppliedIDs = sortedUniqueStrings(summary.AppliedIDs)
 	summary.MissingIDs = sortedUniqueStrings(summary.MissingIDs)
+	handled := make(map[string]bool, len(summary.AppliedIDs)+len(summary.MissingIDs))
+	for _, id := range summary.AppliedIDs {
+		handled[id] = true
+	}
+	for _, id := range summary.MissingIDs {
+		handled[id] = true
+	}
+	filteredSkipped := make([]string, 0, len(skippedIDs))
+	for _, id := range skippedIDs {
+		if !handled[id] {
+			filteredSkipped = append(filteredSkipped, id)
+		}
+	}
+	summary.SkippedIDs = sortedUniqueStrings(filteredSkipped)
 	summary.AppliedCount = len(summary.AppliedIDs)
 	b, _ := json.Marshal(summary)
 	_, err = fmt.Fprintln(out, string(b))
@@ -645,16 +784,63 @@ func resolveHardReviewDecision(it hardReviewItem) (string, error) {
 	}
 }
 
+func validateHardReviewLayerDecision(layer, dec string) error {
+	switch layer {
+	case "overview":
+		switch dec {
+		case hardReviewDecisionConfirmHard, hardReviewDecisionUnhard, hardReviewDecisionEraClose, hardReviewDecisionKeep:
+			return nil
+		}
+	case "ledger":
+		switch dec {
+		case hardReviewDecisionConfirmHard, hardReviewDecisionUnhard, hardReviewDecisionKeep:
+			return nil
+		}
+	case "portrait", "entry":
+		if dec == hardReviewDecisionKeep {
+			return nil
+		}
+	}
+	return fmt.Errorf("layer %q does not support decision %q", layer, dec)
+}
+
+// normalizeOverviewPatternID maps overview exit IDs (ov:pattern:<h>, ov:guardrail:<h>,
+// ov:profile:<h>, ov:runbook:<h>, ov:cat:<cat>:<h>) back to the canonical pattern key ov:<h>.
+func normalizeOverviewPatternID(id string) string {
+	id = strings.TrimSpace(id)
+	if !strings.HasPrefix(id, "ov:") {
+		return id
+	}
+	rest := strings.TrimPrefix(id, "ov:")
+	for _, pfx := range []string{"pattern:", "guardrail:", "profile:", "runbook:"} {
+		if strings.HasPrefix(rest, pfx) {
+			if h := strings.TrimSpace(strings.TrimPrefix(rest, pfx)); h != "" {
+				return "ov:" + h
+			}
+		}
+	}
+	if strings.HasPrefix(rest, "cat:") {
+		afterCat := strings.TrimPrefix(rest, "cat:")
+		if idx := strings.LastIndex(afterCat, ":"); idx >= 0 && idx+1 < len(afterCat) {
+			if h := strings.TrimSpace(afterCat[idx+1:]); h != "" {
+				return "ov:" + h
+			}
+		}
+	}
+	return id
+}
+
 func inferReviewLayer(id, explicit string) string {
-	switch strings.ToLower(strings.TrimSpace(explicit)) {
-	case "overview", "ledger", "entry":
-		return strings.ToLower(strings.TrimSpace(explicit))
+	if exp := strings.ToLower(strings.TrimSpace(explicit)); exp != "" {
+		return exp
 	}
 	switch {
 	case strings.HasPrefix(id, "ov:"):
 		return "overview"
 	case strings.HasPrefix(id, "lr-"), strings.HasPrefix(id, "lg-"), strings.HasPrefix(id, "lp-"):
 		return "ledger"
+	case strings.HasPrefix(id, "pt-"):
+		return "portrait"
 	default:
 		return "entry"
 	}
@@ -753,15 +939,20 @@ func loadHardReviewExitAudit(stateDir, explicitPath string) (*exitaudit.Report, 
 	return &rep, nil
 }
 
-func resolveReviewItemInfo(id string, ovState *overview.State, ledState *ledger.State, st *store.State) (layer, summary string) {
+func resolveReviewItemInfo(id string, ovState *overview.State, ledState *ledger.State, st *store.State, ptState *portrait.Portrait) (layer, summary string) {
 	if ledState != nil {
 		if r := ledState.Resolve(id); r != nil {
 			return "ledger", short(r.EffectiveText(), 120)
 		}
 	}
 	if ovState != nil {
-		if p := ovState.Patterns[id]; p != nil {
+		if p := ovState.Patterns[normalizeOverviewPatternID(id)]; p != nil {
 			return "overview", short(p.Text, 120)
+		}
+	}
+	if ptState != nil {
+		if cl, ok := ptState.FindClaim(id); ok {
+			return "portrait", short(cl.Shown(), 120)
 		}
 	}
 	if st != nil {

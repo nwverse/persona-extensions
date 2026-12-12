@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 )
 
 type syncLogBuffer struct {
@@ -212,6 +216,12 @@ func TestLedgerPageUnhardButtonAllHardOrigins(t *testing.T) {
 			Origin: ledger.OriginSeedConfirmed, ConfirmedBy: "seed", ConfirmedAt: "2026-11-10",
 			HardReason: ledger.HardSeedHard, FirstSeen: "2026-11-10", LastEvidenceAt: "2026-11-28",
 		}
+		ls.Rules["lr-viol-h1"] = &ledger.LedgerRule{
+			ID: "lr-viol-h1", Kind: ledger.KindRule, Scope: "global",
+			Text: "Require canary metrics before lifting deployment freezes", Status: ledger.StatusHard,
+			Origin: ledger.OriginExtracted, ConfirmedBy: "evidence_auto", ConfirmedAt: "2026-11-10",
+			HardReason: ledger.HardViolationPromoted, FirstSeen: "2026-11-10", LastEvidenceAt: "2026-11-28",
+		}
 		return true, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -227,10 +237,177 @@ func TestLedgerPageUnhardButtonAllHardOrigins(t *testing.T) {
 				t.Fatalf("%s (%s) missing demote or retire button", id, loc)
 			}
 		}
-		_, _ = act(t, a, page{Tab: tabStart, Open: "lr:" + id}, "ledger:unhard:"+id, nil, "zh-Hans")
+		res, _ := act(t, a, page{Tab: tabStart, Open: "lr:" + id}, "ledger:unhard:"+id, nil, "zh-Hans")
+		if !strings.Contains(res.Toast, "已撤出硬规则") || strings.Contains(res.Toast, "再犯升格") {
+			t.Fatalf("%s unexpected non-violation unhard toast = %q", id, res.Toast)
+		}
 		r := a.ledgerSnapshot().Rules[id]
 		if r.Status != ledger.StatusActive || r.HardReason != "" {
 			t.Fatalf("%s not stepped down to active: %+v", id, r)
 		}
+	}
+	res, _ := act(t, a, page{Tab: tabStart, Open: "lr:lr-viol-h1"}, "ledger:unhard:lr-viol-h1", nil, "zh-Hans")
+	if !strings.Contains(res.Toast, "已撤销再犯升格") {
+		t.Fatalf("violation_promoted unhard toast = %q, want escalation toast", res.Toast)
+	}
+	if r := a.ledgerSnapshot().Rules["lr-viol-h1"]; r.Status != ledger.StatusActive || r.HardReason != "" {
+		t.Fatalf("lr-viol-h1 not stepped down to active: %+v", r)
+	}
+}
+
+// Verifies payload-first write isolation: marking an overview contract hard must NOT copy
+// Categories or OriginSpace onto a newly created KindRule in the ledger.
+func TestOverviewOneTapMarkHard_PayloadFirstNoMetaLeak(t *testing.T) {
+	a, _, _ := v05UIApp(t)
+	if err := a.ov.UpdateExplicitUser("test_seed", []string{"ov:0000000020"}, func(osState *overview.State) (bool, error) {
+		osState.Patterns["ov:0000000020"] = &overview.Pattern{
+			ID:           "ov:0000000020",
+			Facet:        string(entry.Interaction),
+			Kind:         overview.KindContract,
+			Lifecycle:    overview.Core,
+			Text:         "Validate artifact signatures before publishing container images",
+			Categories:   []string{entry.CatHealth},
+			OriginSpace:  "restricted-space",
+			Subjects:     []string{"release-pipeline"},
+			Created:      "2026-11-20T00:00:00Z",
+			LastEvidence: "2026-11-26",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed overview: %v", err)
+	}
+
+	_, _ = act(t, a, page{Tab: tabStart, Open: "overview"}, "overview:hard:ov:0000000020", nil, "zh-Hans")
+	r := findOverviewLedgerRule(a.ledgerSnapshot(), "ov:0000000020")
+	if r == nil {
+		t.Fatal("expected synced ledger rule to be created")
+	}
+	if len(r.Categories) != 0 || r.OriginSpace != "" {
+		t.Fatalf("new KindRule leaked overview metadata: categories=%v origin_space=%q", r.Categories, r.OriginSpace)
+	}
+}
+
+// Verifies that marking hard an overview contract whose derived ledger rule was previously retired
+// clears both the ledger RejectedLineages tombstone and the matching portrait.json tombstone.
+func TestOverviewOneTapMarkHard_ClearsRetiredLedgerAndPortraitTombstones(t *testing.T) {
+	a, _, _ := v05UIApp(t)
+	ruleText := "Verify staging rollback scripts before releasing database migrations"
+	ruleID := ledger.RuleID(ledger.KindRule, "global", ruleText)
+
+	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
+		ls.Rules[ruleID] = &ledger.LedgerRule{
+			ID: ruleID, Kind: ledger.KindRule, Scope: "global", Text: ruleText,
+			Status: ledger.StatusRetired, Origin: ledger.OriginExtracted,
+			EvidenceIDs: []string{"ev-old-1"}, FirstSeen: "2026-10-01", LastEvidenceAt: "2026-10-10",
+		}
+		ls.RejectedLineages = append(ls.RejectedLineages, entry.LineageTombstone{
+			LedgerRef:   ruleID,
+			EvidenceIDs: []string{"ev-old-1"},
+			MarkedBy:    "ledger_retire",
+			MarkedAt:    "2026-11-01",
+			Reason:      "retired",
+		})
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed retired ledger rule: %v", err)
+	}
+
+	pt := portrait.New("zh-Hans")
+	pt.RejectedLineages = []entry.LineageTombstone{{
+		LedgerRef:   ruleID,
+		EvidenceIDs: []string{"ev-old-1"},
+		MarkedBy:    "ledger_retire",
+		MarkedAt:    "2026-11-01",
+		Reason:      "ledger_retired",
+	}}
+	if err := portrait.Save(a.c.St.Dir, pt); err != nil {
+		t.Fatalf("save portrait: %v", err)
+	}
+
+	if err := a.ov.UpdateExplicitUser("test_seed", []string{"ov:0000000021"}, func(osState *overview.State) (bool, error) {
+		osState.Patterns["ov:0000000021"] = &overview.Pattern{
+			ID:           "ov:0000000021",
+			Facet:        string(entry.Interaction),
+			Kind:         overview.KindContract,
+			Lifecycle:    overview.Core,
+			Text:         ruleText,
+			EvidenceIDs:  []string{"ev-new-1"},
+			Created:      "2026-11-20T00:00:00Z",
+			LastEvidence: "2026-11-26",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed overview: %v", err)
+	}
+
+	_, _ = act(t, a, page{Tab: tabStart, Open: "overview"}, "overview:hard:ov:0000000021", nil, "zh-Hans")
+
+	ls := a.ledgerSnapshot()
+	r := ls.Rules[ruleID]
+	if r == nil || r.Status != ledger.StatusHard || r.HardReason != ledger.HardUserConfirmed {
+		t.Fatalf("expected revived hard ledger rule %s, got %+v", ruleID, r)
+	}
+	if ls.IsRuleTombstoned(r) || len(ls.RejectedLineages) != 0 {
+		t.Fatalf("expected ledger tombstone cleared, tombstoned=%v remaining=%+v", ls.IsRuleTombstoned(r), ls.RejectedLineages)
+	}
+	ptAfter, err := portrait.LoadExisting(a.c.St.Dir)
+	if err != nil {
+		t.Fatalf("reload portrait: %v", err)
+	}
+	if ptAfter == nil || len(ptAfter.RejectedLineages) != 0 {
+		t.Fatalf("expected portrait tombstone cleared, got %+v", ptAfter)
+	}
+}
+
+// Verifies that when ledger Reload/Update fails during overview mark-hard, overview state is
+// rolled back to its pre-mutation snapshot, a text-free rollback audit log is written, and
+// the mark-hard button remains rendered for retry.
+func TestOverviewOneTapMarkHard_RollsBackOverviewOnLedgerFailure(t *testing.T) {
+	a, _, _ := v05UIApp(t)
+	if err := a.ov.UpdateExplicitUser("test_seed", []string{"ov:0000000022"}, func(osState *overview.State) (bool, error) {
+		osState.Patterns["ov:0000000022"] = &overview.Pattern{
+			ID:           "ov:0000000022",
+			Facet:        string(entry.Interaction),
+			Kind:         overview.KindContract,
+			Lifecycle:    overview.Core,
+			Text:         "Freeze staging schema edits during active benchmark runs",
+			Created:      "2026-11-20T00:00:00Z",
+			LastEvidence: "2026-11-26",
+			UpdatedAt:    "2026-11-26T00:00:00Z",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed overview: %v", err)
+	}
+
+	// Corrupt ledger-state.json on disk so h.Reload() returns a parse error.
+	if err := os.WriteFile(filepath.Join(a.c.St.Dir, ledger.File), []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatalf("corrupt ledger file: %v", err)
+	}
+
+	var logBuf syncLogBuffer
+	origLog := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origLog)
+
+	_, handled, err := a.overviewAction(context.Background(), &page{Tab: tabStart, Open: "overview"}, "overview:hard:ov:0000000022", nil, trOf("zh-Hans"))
+	if !handled || err == nil {
+		t.Fatalf("expected handled error on corrupt ledger, got handled=%v err=%v", handled, err)
+	}
+
+	p := a.ov.Snapshot().Patterns["ov:0000000022"]
+	if p == nil || p.Hard || p.Rooted || p.HardSource != overview.HardSourceNone || p.UpdatedAt != "2026-11-26T00:00:00Z" {
+		t.Fatalf("overview pattern was not rolled back cleanly: %+v", p)
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, `"op":"user_mark_hard_rolled_back"`) {
+		t.Fatalf("expected user_mark_hard_rolled_back audit log, got:\n%s", logs)
+	}
+	if strings.Contains(logs, "Freeze staging schema") {
+		t.Fatalf("rollback audit log leaked rule text:\n%s", logs)
+	}
+	_, viewJSON := render(t, a, page{Tab: tabStart, Open: "overview"}, "zh-Hans")
+	if !strings.Contains(viewJSON, "overview:hard:ov:0000000022") {
+		t.Fatalf("mark-hard button disappeared after rollback: %s", viewJSON)
 	}
 }

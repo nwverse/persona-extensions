@@ -228,4 +228,84 @@ func TestGoneByUser_DistinguishesUserRemovalFromNonUserStates(t *testing.T) {
 	if GoneByUser(state(), &Pattern{ID: "ov:0000000207", EvidenceIDs: nil}) {
 		t.Fatal("expected GoneByUser=false for empty evidence list")
 	}
+
+	// 7. User marked wrong also emits evidence_user_deleted_needs_review in RefreshWithOptions.
+	patUserWrong := &Pattern{
+		ID: "ov:0000000208", Facet: string(entry.Interaction), Kind: KindContract,
+		Lifecycle: Core, Hard: true, HardSource: HardSourceUserConfirmed, Rooted: true,
+		Text: "Pin worker queue timeout bounds before rollout", EvidenceIDs: []string{eWrong.ID},
+	}
+	logBuf.Reset()
+	sWrong := newState()
+	sWrong.Patterns[patUserWrong.ID] = patUserWrong
+	RefreshWithOptions(state(eWrong), sWrong, time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC), RefreshOptions{ApplicabilityMerge: ApplicabilityMergeOff})
+	if !strings.Contains(logBuf.String(), `"reason":"evidence_user_deleted_needs_review"`) {
+		t.Fatalf("expected evidence_user_deleted_needs_review for user wrong verdict, got:\n%s", logBuf.String())
+	}
+}
+
+// Verifies PendingEraCloseIDs excludes rooted/hard patterns and ResolvePendingEraCloseIDs
+// updates candidate_count and drops empty breaker notes cleanly.
+func TestPendingAndResolvePendingEraCloseIDs(t *testing.T) {
+	s := newState()
+	s.Patterns["ov:0000000401"] = &Pattern{ID: "ov:0000000401", Kind: KindContract, Lifecycle: Core}
+	s.Patterns["ov:0000000402"] = &Pattern{ID: "ov:0000000402", Kind: KindContract, Lifecycle: Core, Rooted: true}
+	s.Patterns["ov:0000000403"] = &Pattern{ID: "ov:0000000403", Kind: KindContract, Lifecycle: Core, Hard: true, HardSource: HardSourceUserConfirmed}
+	s.Patterns["ov:0000000404"] = &Pattern{ID: "ov:0000000404", Kind: KindContract, Lifecycle: Core}
+	s.Months["2026-11"] = &Run{
+		Period: "2026-11",
+		Counts: map[string]int{"era_close_breaker_tripped": 1, "era_close_breaker_pending": 4},
+		Notes: []string{
+			"other_note:keep_me",
+			`era_close_breaker:{"month":"2026-11","active_contracts":4,"candidate_count":4,"candidate_ids":["ov:0000000401","ov:0000000402","ov:0000000403","ov:0000000404"]}`,
+		},
+	}
+
+	got := PendingEraCloseIDs(s)
+	if !slices.Equal(got, []string{"ov:0000000401", "ov:0000000404"}) {
+		t.Fatalf("PendingEraCloseIDs = %v, want [ov:0000000401 ov:0000000404]", got)
+	}
+
+	if !ResolvePendingEraCloseIDs(s, []string{"ov:0000000401"}) {
+		t.Fatal("expected ResolvePendingEraCloseIDs to report change")
+	}
+	if got := PendingEraCloseIDs(s); !slices.Equal(got, []string{"ov:0000000404"}) {
+		t.Fatalf("PendingEraCloseIDs after first resolve = %v, want [ov:0000000404]", got)
+	}
+	if s.Months["2026-11"].Counts["era_close_breaker_pending"] != 3 {
+		t.Fatalf("era_close_breaker_pending count = %d, want 3", s.Months["2026-11"].Counts["era_close_breaker_pending"])
+	}
+
+	if !ResolvePendingEraCloseIDs(s, []string{"ov:0000000402", "ov:0000000403", "ov:0000000404"}) {
+		t.Fatal("expected final ResolvePendingEraCloseIDs to report change")
+	}
+	if !slices.Equal(s.Months["2026-11"].Notes, []string{"other_note:keep_me"}) {
+		t.Fatalf("expected only non-breaker note remaining, got %v", s.Months["2026-11"].Notes)
+	}
+	if ResolvePendingEraCloseIDs(s, []string{"ov:0000000404"}) {
+		t.Fatal("second resolve of already-cleared ID must be a no-op")
+	}
+}
+
+// Verifies Hard contracts count in the activeContracts denominator while staying excluded from era_closed candidates.
+func TestMonthlyEraCloseBreaker_HardContractsExcludedFromCandidates(t *testing.T) {
+	st, s, quietIDs := buildEraCloseFixture(10, 5)
+	// Mark 2 of the 5 quiet contracts as user_confirmed Hard -> only 3 non-hard quiet contracts remain (3/10 = 30% > 20%).
+	for _, hid := range quietIDs[:2] {
+		p := s.Patterns[hid]
+		p.Hard = true
+		p.Rooted = true
+		p.HardSource = HardSourceUserConfirmed
+	}
+	run, err := noopMonthlyRunner(ApplicabilityMergeOff).Monthly(context.Background(), st, s, "2026-11", "2026-12-01")
+	if err != nil {
+		t.Fatalf("Monthly: %v", err)
+	}
+	if run.Counts["era_close_breaker_tripped"] != 1 || run.Counts["era_close_breaker_pending"] != 3 {
+		t.Fatalf("expected 3 non-hard pending out of 10 active contracts, got counts=%+v", run.Counts)
+	}
+	pending := PendingEraCloseIDs(s)
+	if !slices.Equal(pending, quietIDs[2:]) {
+		t.Fatalf("PendingEraCloseIDs = %v, want %v (hard contracts excluded)", pending, quietIDs[2:])
+	}
 }

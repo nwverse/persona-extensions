@@ -378,7 +378,7 @@ func recordEraCloseBreaker(s *State, run *Run, month string, activeContracts int
 }
 
 // PendingEraCloseIDs returns sorted unique pattern IDs deferred by a tripped monthly
-// era_closed batch breaker that remain in use in s.
+// era_closed batch breaker that remain eligible in s (in use, unrooted, and non-hard).
 func PendingEraCloseIDs(s *State) []string {
 	if s == nil || len(s.Months) == 0 {
 		return nil
@@ -408,7 +408,7 @@ func PendingEraCloseIDs(s *State) []string {
 				if id == "" || seen[id] {
 					continue
 				}
-				if p := s.Patterns[id]; p != nil && p.Used() && p.Lifecycle != EraClosed && p.Lifecycle != Retired {
+				if p := s.Patterns[id]; p != nil && p.Used() && !p.Rooted && p.HardSource == HardSourceNone {
 					seen[id] = true
 					out = append(out, id)
 				}
@@ -417,6 +417,92 @@ func PendingEraCloseIDs(s *State) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ResolvePendingEraCloseIDs removes resolved pattern IDs from all monthly
+// era_close_breaker notes in s.Months, updating candidate_count and dropping
+// notes whose remaining candidate list becomes empty.
+func ResolvePendingEraCloseIDs(s *State, resolvedIDs []string) bool {
+	if s == nil || len(s.Months) == 0 || len(resolvedIDs) == 0 {
+		return false
+	}
+	drop := make(map[string]bool, len(resolvedIDs))
+	for _, id := range resolvedIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			drop[id] = true
+		}
+	}
+	if len(drop) == 0 {
+		return false
+	}
+	months := make([]string, 0, len(s.Months))
+	for m := range s.Months {
+		months = append(months, m)
+	}
+	sort.Strings(months)
+	changed := false
+	for _, m := range months {
+		run := s.Months[m]
+		if run == nil || len(run.Notes) == 0 {
+			continue
+		}
+		nextNotes := make([]string, 0, len(run.Notes))
+		noteChanged := false
+		remainingPending := 0
+		hadBreakerNote := false
+		for _, note := range run.Notes {
+			if !strings.HasPrefix(note, eraCloseBreakerNotePrefix) {
+				nextNotes = append(nextNotes, note)
+				continue
+			}
+			var rec eraCloseBreakerRecord
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(note, eraCloseBreakerNotePrefix)), &rec); err != nil {
+				nextNotes = append(nextNotes, note)
+				continue
+			}
+			hadBreakerNote = true
+			kept := make([]string, 0, len(rec.CandidateIDs))
+			removedHere := false
+			for _, id := range rec.CandidateIDs {
+				cid := strings.TrimSpace(id)
+				if cid == "" {
+					continue
+				}
+				if drop[cid] {
+					removedHere = true
+					continue
+				}
+				kept = append(kept, cid)
+			}
+			if len(kept) == 0 {
+				noteChanged = true
+				continue
+			}
+			remainingPending += len(kept)
+			if removedHere || len(kept) != len(rec.CandidateIDs) || rec.CandidateCount != len(kept) {
+				sort.Strings(kept)
+				rec.CandidateIDs = kept
+				rec.CandidateCount = len(kept)
+				raw, _ := json.Marshal(rec)
+				nextNotes = append(nextNotes, eraCloseBreakerNotePrefix+string(raw))
+				noteChanged = true
+			} else {
+				nextNotes = append(nextNotes, note)
+			}
+		}
+		if noteChanged {
+			if len(nextNotes) == 0 {
+				run.Notes = nil
+			} else {
+				run.Notes = nextNotes
+			}
+			if hadBreakerNote && run.Counts != nil {
+				run.Counts["era_close_breaker_pending"] = remainingPending
+			}
+			changed = true
+		}
+	}
+	return changed
 }
 
 // projectBound: every line the pattern rests on was said about a project (a principle the user holds anywhere is

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -11,9 +13,20 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 const overviewProvenancePrefix = "overview:"
+
+type overviewLedgerSyncResult struct {
+	RuleID           string
+	Changed          bool
+	Revived          bool
+	TombstoneCleared bool
+	EvidenceIDs      []string
+	Text             string
+}
 
 // overviewAction handles explicit user hard/unhard toggles on the periodic overview page.
 // Every overview mutation goes through Holder.UpdateExplicitUser scoped strictly to the single
@@ -46,12 +59,15 @@ func (a *app) overviewAction(_ context.Context, _ *page, act string, _ map[strin
 	}
 	nowUTC := time.Now().UTC().Format(time.RFC3339)
 	var (
-		patSnap    *overview.Pattern
-		lcBefore   string
-		hardBefore bool
+		patSnap          *overview.Pattern
+		lcBefore         string
+		hardBefore       bool
+		rootedBefore     bool
+		hardSourceBefore string
+		updatedAtBefore  string
 	)
-	err := a.ov.UpdateExplicitUser(actor, []string{id}, func(os *overview.State) (bool, error) {
-		p := os.Patterns[id]
+	err := a.ov.UpdateExplicitUser(actor, []string{id}, func(osState *overview.State) (bool, error) {
+		p := osState.Patterns[id]
 		if p == nil || p.Lifecycle == overview.Retired {
 			return false, fmt.Errorf("%s", t.s("找不到这条总览契约", "overview contract not found"))
 		}
@@ -60,6 +76,9 @@ func (a *app) overviewAction(_ context.Context, _ *page, act string, _ map[strin
 		}
 		lcBefore = p.Lifecycle
 		hardBefore = p.Hard
+		rootedBefore = p.Rooted
+		hardSourceBefore = p.HardSource
+		updatedAtBefore = p.UpdatedAt
 		if wantHard {
 			p.Hard = true
 			p.Rooted = true
@@ -81,15 +100,63 @@ func (a *app) overviewAction(_ context.Context, _ *page, act string, _ map[strin
 		return "", true, err
 	}
 
+	var syncRes overviewLedgerSyncResult
 	today := a.localDay()
 	if h := a.ensureLedger(); h != nil && patSnap != nil {
-		_ = h.Reload()
-		if lerr := h.Update(func(ls *ledger.State) (bool, error) {
-			_, changed := syncOverviewHardToLedger(ls, patSnap, wantHard, today)
-			return changed, nil
-		}); lerr != nil {
+		var lerr error
+		if rerr := h.Reload(); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			lerr = rerr
+		} else {
+			lerr = h.Update(func(ls *ledger.State) (bool, error) {
+				syncRes = syncOverviewHardToLedger(ls, patSnap, wantHard, today)
+				return syncRes.Changed, nil
+			})
+		}
+		if lerr != nil {
+			rbErr := a.ov.UpdateExplicitUser(actor+"_rollback", []string{id}, func(osState *overview.State) (bool, error) {
+				p := osState.Patterns[id]
+				if p == nil {
+					return false, nil
+				}
+				p.Hard = hardBefore
+				p.Rooted = rootedBefore
+				p.HardSource = hardSourceBefore
+				p.UpdatedAt = updatedAtBefore
+				return true, nil
+			})
+			if rbErr != nil {
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "overview",
+					ID:         id,
+					Op:         op + "_rollback_failed",
+					From:       lcBefore,
+					To:         patSnap.Lifecycle,
+					HardBefore: hardBefore,
+					HardAfter:  patSnap.Hard,
+					Reason:     "ledger_sync_and_overview_rollback_failed",
+				}))
+				a.invalidateMemoryCaches()
+				return "", true, fmt.Errorf("ledger sync failed (%w); overview rollback failed (%v)", lerr, rbErr)
+			}
+			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+				Layer:      "overview",
+				ID:         id,
+				Op:         op + "_rolled_back",
+				From:       patSnap.Lifecycle,
+				To:         lcBefore,
+				HardBefore: patSnap.Hard,
+				HardAfter:  hardBefore,
+				Reason:     "ledger_sync_failed",
+			}))
+			a.invalidateMemoryCaches()
 			return "", true, lerr
 		}
+	}
+
+	if syncRes.Revived || syncRes.TombstoneCleared {
+		_ = a.mutatePortrait(func(_ *store.State, pt *portrait.Portrait, _ string) (bool, error) {
+			return pt.RemoveLineageTombstone(syncRes.RuleID, syncRes.EvidenceIDs, syncRes.Text) > 0, nil
+		})
 	}
 
 	log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
@@ -145,9 +212,11 @@ func findOverviewLedgerRule(ls *ledger.State, patternID string) *ledger.LedgerRu
 
 // syncOverviewHardToLedger mirrors an explicit user mark-hard or unhard action on an overview pattern
 // into the ledger state by reusing or creating the rule with Provenance == "overview:" + p.ID.
-func syncOverviewHardToLedger(ls *ledger.State, p *overview.Pattern, wantHard bool, today string) (string, bool) {
+// New KindRule records keep Categories and OriginSpace empty to uphold payload-first sensitivity isolation.
+func syncOverviewHardToLedger(ls *ledger.State, p *overview.Pattern, wantHard bool, today string) overviewLedgerSyncResult {
+	var res overviewLedgerSyncResult
 	if ls == nil || p == nil || strings.TrimSpace(p.ID) == "" {
-		return "", false
+		return res
 	}
 	if ls.Rules == nil {
 		ls.Rules = map[string]*ledger.LedgerRule{}
@@ -156,18 +225,22 @@ func syncOverviewHardToLedger(ls *ledger.State, p *overview.Pattern, wantHard bo
 	r := findOverviewLedgerRule(ls, p.ID)
 	if !wantHard {
 		if r == nil || r.Status != ledger.StatusHard {
-			return "", false
+			return res
 		}
-		if ls.StepDownHard(r.ID, today) {
-			return r.ID, true
-		}
-		return r.ID, false
+		res.RuleID = r.ID
+		res.EvidenceIDs = r.BaseEvidenceIDs()
+		res.Text = r.EffectiveText()
+		res.Changed = ls.StepDownHard(r.ID, today)
+		return res
 	}
 
+	wasRetired := false
+	created := false
+	var retiredEvIDs []string
 	if r == nil {
 		text := strings.TrimSpace(p.Text)
 		if text == "" {
-			return "", false
+			return res
 		}
 		ruleID := ledger.RuleID(ledger.KindRule, "global", text)
 		if existing := ls.Resolve(ruleID); existing != nil && existing.Status != ledger.StatusRetired {
@@ -176,6 +249,10 @@ func syncOverviewHardToLedger(ls *ledger.State, p *overview.Pattern, wantHard bo
 				r.Provenance = prov
 			}
 		} else {
+			if existing != nil && existing.Status == ledger.StatusRetired {
+				wasRetired = true
+				retiredEvIDs = existing.BaseEvidenceIDs()
+			}
 			firstSeen := dayPart(p.Created, today)
 			lastEv := dayPart(p.LastEvidence, firstSeen)
 			var poles []ledger.Pole
@@ -196,26 +273,40 @@ func syncOverviewHardToLedger(ls *ledger.State, p *overview.Pattern, wantHard bo
 				ConfirmedAt:    today,
 				EvidenceIDs:    slices.Clone(p.EvidenceIDs),
 				EvidenceCount:  len(p.EvidenceIDs),
-				Categories:     slices.Clone(p.Categories),
-				OriginSpace:    p.OriginSpace,
 				Subjects:       slices.Clone(p.Subjects),
 				FirstSeen:      firstSeen,
 				LastEvidenceAt: lastEv,
 				Provenance:     prov,
 			}
 			ls.Rules[r.ID] = r
+			created = true
 		}
+	} else if r.Status == ledger.StatusRetired {
+		wasRetired = true
+		r.Status = ledger.StatusActive
 	}
 
-	if r.Status == ledger.StatusRetired {
-		r.Status = ledger.StatusActive
-		ls.RemoveLineageTombstone(r.ID, r.BaseEvidenceIDs())
+	evIDs := r.BaseEvidenceIDs()
+	for _, eid := range retiredEvIDs {
+		if !slices.Contains(evIDs, eid) {
+			evIDs = append(evIDs, eid)
+		}
+	}
+	removed := ls.RemoveLineageTombstone(r.ID, evIDs)
+	res.RuleID = r.ID
+	res.EvidenceIDs = evIDs
+	res.Text = r.EffectiveText()
+	res.Revived = wasRetired
+	res.TombstoneCleared = removed > 0
+
+	if !created && !wasRetired && removed == 0 &&
+		r.Status == ledger.StatusHard && r.HardReason == ledger.HardUserConfirmed && r.ConfirmedBy == "user" {
+		return res
 	}
 	r.ConfirmedBy = "user"
-	if !ls.PromoteHard(r.ID, ledger.HardUserConfirmed, today) {
-		return r.ID, false
-	}
-	return r.ID, true
+	promoted := ls.PromoteHard(r.ID, ledger.HardUserConfirmed, today)
+	res.Changed = created || wasRetired || removed > 0 || promoted
+	return res
 }
 
 func dayPart(s, fallback string) string {
