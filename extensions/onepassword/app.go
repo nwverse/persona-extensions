@@ -31,9 +31,11 @@ type app struct {
 	validate func(ctx context.Context, reference string) error // validateSDK
 	now      func() time.Time
 
-	connMu sync.Mutex // one sign-in at a time; held across the network, so never with mu
-	mu     sync.Mutex
-	token  string
+	storeMu   sync.Mutex // serialize SDK edits and one-use key consumption across reconfiguration
+	storeKeys map[string]storeKey
+	connMu    sync.Mutex // one sign-in at a time; held across the network, so never with mu
+	mu        sync.Mutex
+	token     string
 	// machine is the computer whose op the extension uses instead of the token, when one is picked (#376); nodes
 	// reaches its program there.
 	machine string
@@ -79,6 +81,11 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	if err := in.Config(&c); err != nil {
 		return nil, err
 	}
+	a.storeMu.Lock()
+	defer a.storeMu.Unlock()
+	a.storeKeys = nil
+	a.connMu.Lock()
+	defer a.connMu.Unlock()
 	a.mu.Lock()
 	a.token = strings.TrimSpace(in.Secrets[tokenSecret])
 	a.locale = in.Hub.Locale
@@ -105,6 +112,10 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 // client is op on the picked computer when there is one; otherwise it signs in with the token on first use and keeps
 // the client for the rest of the run (a new token or computer restarts the program).
 func (a *app) client(ctx context.Context) (opAPI, error) {
+	return a.openClient(ctx, a.record)
+}
+
+func (a *app) openClient(ctx context.Context, onError func(error) error) (opAPI, error) {
 	a.connMu.Lock()
 	defer a.connMu.Unlock()
 	a.mu.Lock()
@@ -121,7 +132,7 @@ func (a *app) client(ctx context.Context) (opAPI, error) {
 	}
 	api, err := a.connect(ctx, token)
 	if err != nil {
-		return nil, a.record(err)
+		return nil, onError(err)
 	}
 	a.mu.Lock()
 	a.api = api
@@ -172,7 +183,7 @@ func (a *app) status() map[string]any {
 	case a.token == "" && a.machine == "":
 		out["state"] = "not_configured"
 		out["guide"] = []string{
-			"Create a service account on 1Password.com (Developer in the sidebar), with read access to the vaults Persona may look into.",
+			"Create a service account on 1Password.com (Developer in the sidebar), with Read access for queries or Read & Write access for approved storage.",
 			"Paste its token into this extension's settings (Settings › Extensions › 1Password).",
 			"Or pick a computer in those settings where the 1Password CLI (op) is signed in through the 1Password app.",
 		}

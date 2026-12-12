@@ -180,6 +180,7 @@ func normalizeOTPValue(raw, itemTitle, fieldName string) (string, error) {
 			return "", storeFailure()
 		}
 		decoded, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+		defer clear(decoded)
 		if err != nil || len(decoded) == 0 {
 			return "", storeFailure()
 		}
@@ -194,6 +195,7 @@ func normalizeOTPValue(raw, itemTitle, fieldName string) (string, error) {
 		return "", storeFailure()
 	}
 	decoded, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	defer clear(decoded)
 	if err != nil || len(decoded) == 0 {
 		return "", storeFailure()
 	}
@@ -220,18 +222,29 @@ func builtinFieldSpec(category, fieldName, fieldType string) (id, label, purpose
 	return "", "", "", "", false
 }
 
-// store relays only public metadata/ciphertext to the selected resident node. SDK/service-account writes
-// deliberately do not fall back here: the source encrypted to a key held only by that node process.
+// A configured computer always wins. Only its process may open envelopes prepared there.
+// In token mode the extension process itself is the HPKE recipient. The manager owns approval.
 func (a *app) store(ctx context.Context, raw json.RawMessage) (any, error) {
 	var in wire.SecretStoreParams
-	if decodeStore(raw, &in) != nil || in.Target.Validate() != nil || (in.Contribution != "" && in.Contribution != providerID) {
+	if decodeStore(raw, &in) != nil || (in.Contribution != "" && in.Contribution != providerID) {
 		return nil, storeFailure()
 	}
+	a.storeMu.Lock()
+	defer a.storeMu.Unlock()
 	a.mu.Lock()
-	machine, call := a.machine, a.nodes
+	machine, call, configured := a.machine, a.nodes, a.token != ""
 	a.mu.Unlock()
-	if machine == "" || call == nil {
-		return nil, &ext.Error{Code: "refused", Message: "secret writes require the configured resident op node"}
+	if machine == "" {
+		if !configured {
+			return nil, &ext.Error{Code: codeRefused, Message: "1Password is not configured for storage"}
+		}
+		return receiveStore(ctx, in, &a.storeKeys, a)
+	}
+	if in.Target.Validate() != nil {
+		return nil, storeFailure()
+	}
+	if call == nil {
+		return nil, storeError(&ext.Error{Code: "offline"})
 	}
 	var out wire.SecretStoreResult
 	if err := call(ctx, machine, "op.store", in, &out); err != nil {
@@ -248,7 +261,21 @@ func (a *app) store(ctx context.Context, raw json.RawMessage) (any, error) {
 // storeNode runs with n.mu held, the same mutex/process as all existing op reads.
 func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, error) {
 	var in wire.SecretStoreParams
-	if decodeStore(raw, &in) != nil || in.Target.Validate() != nil || in.Machine == "" || in.Session == "" {
+	if decodeStore(raw, &in) != nil {
+		return nil, storeFailure()
+	}
+	return receiveStore(ctx, in, &n.storeKeys, n)
+}
+
+type storeRecipient interface {
+	describeStore(context.Context, wire.SecretStoreTarget) (wire.SecretStoreTarget, string, error)
+	writeStore(context.Context, wire.SecretStoreTarget, []storeValue) (any, error)
+}
+
+// Both recipients hold their own mutex across consumption and the write. A foreign caller
+// cannot burn a key. Every owner commit consumes it before target validation or decryption.
+func receiveStore(ctx context.Context, in wire.SecretStoreParams, keys *map[string]storeKey, dst storeRecipient) (any, error) {
+	if in.Machine == "" || in.Session == "" || (in.Phase != "commit" && in.Target.Validate() != nil) {
 		return nil, storeFailure()
 	}
 	switch in.Phase {
@@ -256,21 +283,21 @@ func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, erro
 		if in.KeyID != "" || len(in.Sealed) != 0 {
 			return nil, storeFailure()
 		}
-		t, vault, err := n.describeStore(ctx, in.Target)
+		t, vault, err := dst.describeStore(ctx, in.Target)
 		return wire.SecretStoreResult{Target: t, VaultName: vault}, err
 	case "prepare":
 		if in.KeyID != "" || len(in.Sealed) != 0 || !opID.MatchString(in.Target.Vault) || (in.Target.Operation == "edit" && !opID.MatchString(in.Target.Item)) {
 			return nil, storeFailure()
 		}
-		if n.storeKeys == nil {
-			n.storeKeys = map[string]storeKey{}
+		if *keys == nil {
+			*keys = map[string]storeKey{}
 		}
-		for id, k := range n.storeKeys {
+		for id, k := range *keys {
 			if time.Now().After(k.until) {
-				delete(n.storeKeys, id)
+				delete(*keys, id)
 			}
 		}
-		if len(n.storeKeys) >= 128 {
+		if len(*keys) >= 128 {
 			return nil, storeFailure()
 		}
 		priv, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -278,17 +305,17 @@ func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, erro
 			return nil, storeFailure()
 		}
 		id := storeRandom()
-		n.storeKeys[id] = storeKey{priv, in.Target, in.Machine, in.Session, time.Now().Add(2 * time.Minute)}
+		(*keys)[id] = storeKey{priv, in.Target, in.Machine, in.Session, time.Now().Add(2 * time.Minute)}
 		return wire.SecretStoreResult{Target: in.Target, Key: base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()), KeyID: id}, nil
 	case "commit":
-		k, ok := n.storeKeys[in.KeyID]
+		k, ok := (*keys)[in.KeyID]
 		if !ok || k.machine != in.Machine || k.session != in.Session {
 			return nil, storeFailure()
 		}
-		delete(n.storeKeys, in.KeyID) // every owner attempt consumes it, including malformed ciphertext
+		delete(*keys, in.KeyID) // every owner attempt consumes it, including malformed ciphertext
 		want, _ := json.Marshal(k.target)
 		got, _ := json.Marshal(in.Target)
-		if time.Now().After(k.until) || !bytes.Equal(want, got) || len(in.Sealed) == 0 || len(in.Sealed) > wire.SecretStoreSealedMost {
+		if ctx.Err() != nil || time.Now().After(k.until) || !bytes.Equal(want, got) || len(in.Sealed) == 0 || len(in.Sealed) > wire.SecretStoreSealedMost {
 			return nil, storeFailure()
 		}
 		sk, err := hpke.NewDHKEMPrivateKey(k.priv)
@@ -317,7 +344,9 @@ func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, erro
 				valueFields = append(valueFields, f)
 			}
 		}
-		if decodeStore(plain, &vals) != nil || len(vals) != len(valueFields) {
+		decodeErr := decodeStore(plain, &vals)
+		clear(plain)
+		if decodeErr != nil || len(vals) != len(valueFields) {
 			return nil, storeFailure()
 		}
 		for i, v := range vals {
@@ -325,7 +354,7 @@ func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, erro
 				return nil, storeFailure()
 			}
 		}
-		return n.writeStore(ctx, k.target, vals)
+		return dst.writeStore(ctx, k.target, vals)
 	}
 	return nil, storeFailure()
 }

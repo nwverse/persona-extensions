@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/ext"
 )
 
-// opAPI is the part of 1Password the extension uses: three reads. The official SDK's client implements it (sdkAPI);
+// opAPI is the read interface shared by both backends. The official SDK's client implements it (sdkAPI);
 // tests give a fake that answers the SDK's own types, secret values included, so they can check none gets out.
 type opAPI interface {
 	listVaults(ctx context.Context) ([]op.VaultOverview, error)
@@ -94,6 +94,7 @@ type fieldInfo struct {
 
 type itemDetail struct {
 	itemInfo
+	Version  uint32 `json:",omitempty"`
 	Fields   []fieldInfo
 	Files    int
 	HasNotes bool
@@ -124,6 +125,11 @@ func itemMetadata(it op.Item, key func(string) string) itemDetail {
 	var values []string
 	for _, f := range it.Fields {
 		values = append(values, f.Value)
+		if f.Details != nil {
+			if otp := f.Details.OTP(); otp != nil && otp.Code != nil {
+				values = append(values, *otp.Code)
+			}
+		}
 	}
 	values = append(values, it.Notes)
 	s := newScrubber(values)
@@ -131,6 +137,7 @@ func itemMetadata(it op.Item, key func(string) string) itemDetail {
 	d := itemDetail{
 		itemInfo: itemInfo{ID: it.ID, Title: s.clean(it.Title), Category: string(it.Category), VaultID: it.VaultID,
 			Updated: it.UpdatedAt},
+		Version:  it.Version,
 		Files:    len(it.Files),
 		HasNotes: strings.TrimSpace(it.Notes) != "",
 	}
