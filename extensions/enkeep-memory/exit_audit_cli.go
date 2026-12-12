@@ -411,7 +411,7 @@ func runExitAuditWithProbe(o exitAuditOpts) (*exitaudit.Report, *yieldedRecallPr
 		return nil, nil, fmt.Errorf("read applicability corrections: %w", claimsIn.CorrectionsErr)
 	}
 	lookupCache := store.NewEntryLookupCache(st)
-	defer func() { _ = lookupCache.Close() }()
+	defer lookupCache.Close()
 	readCache := exitline.NewClaimsReadCache(0)
 	defer readCache.Clear()
 	if claimsIn.Source != nil {

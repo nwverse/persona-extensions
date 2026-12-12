@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
@@ -115,9 +114,9 @@ func TestProbeYieldedRecall_IndexedParity(t *testing.T) {
 				{ID: "proj-harbor", Name: "Harbor"},
 			},
 		},
-		Graph: &graph.Graph{
-			Nodes: map[string]*graph.Node{
-				"n-orchard": {ID: "n-orchard", Name: "Orchard", Type: "project", Status: "active", Aliases: []graph.Alias{{Name: "果园项目"}}},
+		Graph: &store.Graph{
+			Nodes: map[string]*store.Node{
+				"n-orchard": {ID: "n-orchard", Name: "Orchard", Type: "project", Status: "active", Aliases: []store.Alias{{Name: "果园项目"}}},
 				"n-foundry": {ID: "n-foundry", Name: "Foundry", Type: "project", Status: "active"},
 				"n-harbor":  {ID: "n-harbor", Name: "Harbor", Type: "project", Status: "active"},
 			},

@@ -635,7 +635,7 @@ func generateReviewBundleWithProfileOptions(stateDir, outDir, lang string, resid
 		attachActivePairs(dir, &claimsIn)
 	}
 	lookupCache := store.NewEntryLookupCache(st)
-	defer func() { _ = lookupCache.Close() }()
+	defer lookupCache.Close()
 	readCache := exitline.NewClaimsReadCache(0)
 	defer readCache.Clear()
 	if claimsIn.Source != nil {

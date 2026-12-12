@@ -338,7 +338,7 @@ func applicabilityEvictionTierWithFold(
 				continue
 			}
 			hasLive = true
-			totalExcl += len(gr.App.Place.Excluded)
+			totalExcl += len(gr.App.Place.NotApplicableAt)
 			switch {
 			case gr.App.Place.Value == settle.TriUnlimited:
 				anyUnlimited = true

@@ -9,19 +9,18 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 func buildParityRecallState() *store.State {
-	g := &graph.Graph{
-		Nodes: map[string]*graph.Node{
+	g := &store.Graph{
+		Nodes: map[string]*store.Node{
 			"n-proj-alpha": {
 				ID:     "n-proj-alpha",
 				Name:   "AlphaGrid",
 				Type:   "project",
 				Status: "active",
-				Aliases: []graph.Alias{
+				Aliases: []store.Alias{
 					{Name: "阿尔法网格"},
 				},
 			},
@@ -30,7 +29,7 @@ func buildParityRecallState() *store.State {
 				Name:   "BetaQueue",
 				Type:   "project",
 				Status: "active",
-				Aliases: []graph.Alias{
+				Aliases: []store.Alias{
 					{Name: "贝塔队列"},
 				},
 			},
@@ -47,10 +46,10 @@ func buildParityRecallState() *store.State {
 				Status: "active",
 			},
 		},
-		Edges: []*graph.Edge{
-			{From: "n-proj-alpha", Predicate: "depends_on", To: "n-svc-gw", ValidFrom: "2026-10-01"},
-			{From: "n-proj-beta", Predicate: "depends_on", To: "n-svc-gw", ValidFrom: "2026-10-05"},
-			{From: "n-person-1", Predicate: "owns", To: "n-proj-alpha", ValidFrom: "2026-10-02"},
+		Assertions: map[string]*store.Assertion{
+			"a-1": {ID: "a-1", S: "n-proj-alpha", P: "depends_on", O: "n-svc-gw", ValidFrom: "2026-10-01"},
+			"a-2": {ID: "a-2", S: "n-proj-beta", P: "depends_on", O: "n-svc-gw", ValidFrom: "2026-10-05"},
+			"a-3": {ID: "a-3", S: "n-person-1", P: "owns", O: "n-proj-alpha", ValidFrom: "2026-10-02"},
 		},
 	}
 

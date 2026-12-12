@@ -229,7 +229,7 @@ func withScopedReadCaches(st *store.State, src *exitline.ClaimsSource) (*exitlin
 	return &cp, func() {
 		rc.Clear()
 		if lc != nil {
-			_ = lc.Close()
+			lc.Close()
 		}
 	}
 }
