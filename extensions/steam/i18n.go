@@ -29,6 +29,7 @@ type text struct {
 
 	recentNews, noRecentNews, communityHub string
 	aiBadge, composeHint                   string
+	ai                                     aiText
 	tabs                                   workspaceTabsText
 	overviewUI                             overviewUIText
 	libraryFilters                         libraryFilterText
@@ -269,6 +270,13 @@ type publicStoreText struct {
 	onWishlistBadge       string
 	ownershipOwnedNote    string
 	ownershipWishlistNote string
+}
+
+type aiText struct {
+	discoveryReady, libraryReady      string
+	connectorOff, promptOff, toolsOff string
+	discoveryOff, guideOff            string
+	unknown, publishFailed            string
 }
 
 type workspaceTabsText struct {
@@ -720,7 +728,18 @@ var english = text{
 	recentNews: "Recent official updates", noRecentNews: "No recent official game updates were found.",
 	communityHub: "Steam Community Hub",
 	aiBadge:      "AI",
-	composeHint:  "Opens a new Persona conversation with the quick prompt prefilled.",
+	composeHint:  "Guide skill enabled. Opens a new Persona conversation with an editable draft.",
+	ai: aiText{
+		discoveryReady: "Research tools and discovery skill enabled. Opens a new Persona conversation with an editable draft.",
+		libraryReady:   "Uses your library, not the Store. Opens a new Persona conversation with an editable draft.",
+		connectorOff:   "Steam connector is off. Open Steam settings to enable it under Contributions.",
+		promptOff:      "Quick prompt is off. Open Steam settings to enable it under Contributions.",
+		toolsOff:       "Research tools are off. Open Steam settings to enable them, then check the discovery skill under Contributions.",
+		discoveryOff:   "Research tools are on, but the discovery skill is off. Open Steam settings to enable it under Contributions.",
+		guideOff:       "Guide skill is off. Open Steam settings to enable it under Contributions.",
+		unknown:        "Skill status is unknown. Open Steam settings to check Contributions.",
+		publishFailed:  "Skill could not be published. Open Steam settings and check the extension.",
+	},
 	tabs: workspaceTabsText{
 		overview: "Overview",
 		library:  "Library",
@@ -733,7 +752,7 @@ var english = text{
 		playingCount:    "Playing",
 		dealsSpotlight:  "Wishlist deals spotlight",
 		viewAllWishlist: "View all wishlist",
-		recommend:       "Ask AI to recommend games",
+		recommend:       "Discover new games with AI",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "Progress status",
@@ -754,7 +773,7 @@ var english = text{
 	tonight: tonightText{
 		title:        "Tonight's Pick",
 		subtitle:     "Local picks from your library. No tokens used.",
-		recommend:    "Want a new game? Ask AI",
+		recommend:    "Ask AI to pick from your library",
 		budgetLabel:  "Time budget",
 		budget30m:    "30m",
 		budget2h:     "1–2h",
@@ -1034,7 +1053,7 @@ var english = text{
 		publicStoreBadge:     "Public Store",
 		setupSteps:           "Setup steps",
 		searchPlaceholder:    "Search Steam Store games",
-		recommend:            "Ask AI for games you’ll like",
+		recommend:            "Find new games on Steam with AI",
 		searchSection:        "Store search results",
 		searchSectionQuery:   "Search · %s",
 		filteredSectionTitle: "Store discovery · %s",
@@ -1511,7 +1530,18 @@ var chinese = text{
 	recentNews: "近期官方更新", noRecentNews: "暂未找到近期官方游戏更新。",
 	communityHub: "Steam 社区中心",
 	aiBadge:      "AI",
-	composeHint:  "打开全新 Persona 对话并填入对应的快捷指令。",
+	composeHint:  "攻略技能已启用。打开全新 Persona 对话，草稿可编辑。",
+	ai: aiText{
+		discoveryReady: "调研工具和游戏发现技能已启用。打开全新 Persona 对话，草稿可编辑。",
+		libraryReady:   "只从游戏库中选择，不搜索商店。打开全新 Persona 对话，草稿可编辑。",
+		connectorOff:   "Steam 连接器已关闭。打开 Steam 扩展设置，在贡献列表中启用。",
+		promptOff:      "快捷指令已关闭。打开 Steam 扩展设置，在贡献列表中启用。",
+		toolsOff:       "调研工具已关闭。打开 Steam 扩展设置启用工具，再到贡献列表检查游戏发现技能。",
+		discoveryOff:   "调研工具已开启，游戏发现技能未开启。打开 Steam 扩展设置，在贡献列表中启用技能。",
+		guideOff:       "攻略技能未开启。打开 Steam 扩展设置，在贡献列表中启用技能。",
+		unknown:        "无法确认技能状态。打开 Steam 扩展设置，检查贡献列表。",
+		publishFailed:  "技能发布失败。打开 Steam 扩展设置，检查扩展状态。",
+	},
 	tabs: workspaceTabsText{
 		overview: "总览",
 		library:  "游戏库",
@@ -1524,7 +1554,7 @@ var chinese = text{
 		playingCount:    "正在游玩",
 		dealsSpotlight:  "愿望单折扣速览",
 		viewAllWishlist: "查看全部愿望单",
-		recommend:       "让 AI 推荐游戏",
+		recommend:       "让 AI 发现新游戏",
 	},
 	libraryFilters: libraryFilterText{
 		backlogLabel:     "进度状态",
@@ -1545,7 +1575,7 @@ var chinese = text{
 	tonight: tonightText{
 		title:        "今晚玩什么",
 		subtitle:     "根据游玩记录和进度在本地挑选库中游戏，零 Token。",
-		recommend:    "想找新游戏？让 AI 推荐",
+		recommend:    "让 AI 从我的游戏库里挑",
 		budgetLabel:  "时间预算",
 		budget30m:    "30 分钟",
 		budget2h:     "1–2 小时",
@@ -1825,7 +1855,7 @@ var chinese = text{
 		publicStoreBadge:     "公开商店",
 		setupSteps:           "查看获取步骤",
 		searchPlaceholder:    "搜索 Steam 商店游戏",
-		recommend:            "让 AI 结合口味推荐游戏",
+		recommend:            "让 AI 在商店找新游戏",
 		searchSection:        "商店搜索结果",
 		searchSectionQuery:   "搜索 · %s",
 		filteredSectionTitle: "商店发现 · %s",

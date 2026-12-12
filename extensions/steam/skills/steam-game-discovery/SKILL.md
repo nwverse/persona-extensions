@@ -5,7 +5,9 @@ description: Research Steam games on request by gameplay, mood, pace, budget, pl
 
 # Steam game discovery
 
-Use this skill when the user asks for Steam games to find, compare, or shortlist. Check that the three discovery tools are available before starting. If they are absent or return `discovery_disabled`, explain that the Steam extension's `discovery_tools_enabled` setting controls research. Respect the setting and stop the research.
+Use this skill to find or compare games in the Steam Store. For a request to pick only from games the player already owns, skip Store research and use `steam_tonight_pick`, `steam_library`, and `steam_backlog_summary` instead.
+
+Check that the three discovery tools are available before starting Store research. If they are absent or return `discovery_disabled`, explain that the Steam extension's `discovery_tools_enabled` setting controls research. Respect the setting and stop the research.
 
 1. Identify the hard requirements from the user's wording. Keep budget and currency, intended platform, language support, solo or multiplayer mode, local or online co-op, minimum review score, and owned-game exclusion distinct from optional qualities such as mood and pace. Interpret budget in the Steam Store currency selected by the account or a manual override. Clarify if a budget in another currency would change the shortlist.
 2. Call `steam_store_tags` with a short query for each important concept with an uncertain tag. For a cozy, short, solo puzzle game, look up the relevant mood, length and gameplay terms individually. Use exact tag IDs where possible. A built-in catalog covers common tags. Use the indicated language and retry a shorter term if it misses a match.

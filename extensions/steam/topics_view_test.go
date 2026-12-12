@@ -54,6 +54,7 @@ func TestTopicComposeURLMatchesManifestPrompts(t *testing.T) {
 		text string
 	}{
 		{gameRecommendPromptID, gameRecommendPromptText},
+		{libraryRecommendPromptID, libraryRecommendPromptText},
 		{topicBuildPromptID, topicBuildPromptText},
 		{topicRefreshPromptID, topicRefreshPromptText},
 		{mahjongReviewPromptID, mahjongReviewPromptText},

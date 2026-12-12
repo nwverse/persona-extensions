@@ -406,21 +406,24 @@ func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 		return nil, err
 	}
 	view := a.page(ctx, t, st, false)
-	a.images.applyArtwork(view)
+	a.prepareView(t, view)
 	return view, nil
 }
 
 func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.ActionResult, err error) {
 	ctx = withUIReqMeta(ctx, r)
+	t := a.viewText(r)
 	defer func() {
 		if result != nil {
-			a.images.applyArtwork(result.View)
+			a.prepareView(t, result.View)
 		}
 	}()
-	t := a.viewText(r)
 	st, err := a.readState(r, t)
 	if err != nil {
 		return nil, err
+	}
+	if a.ai.setupHint(t, r.Action) != "" {
+		return &wire.ActionResult{OpenURL: steamSettingsURL}, nil
 	}
 	refresh := false
 	switch r.Action {
@@ -428,6 +431,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		return &wire.ActionResult{OpenURL: steamSettingsURL}, nil
 	case gameRecommendAction:
 		return &wire.ActionResult{OpenURL: topicComposeURL(gameRecommendPromptID, gameRecommendPromptText)}, nil
+	case libraryRecommendAction:
+		return &wire.ActionResult{OpenURL: topicComposeURL(libraryRecommendPromptID, libraryRecommendPromptText)}, nil
 	case tabAction:
 		tab := r.Values[tabField]
 		if !validTab(tab) {
@@ -2156,11 +2161,18 @@ func button(title, action string) wire.Component {
 }
 
 func aiComposeRow(t *text, title, action string) wire.Component {
+	hint := t.composeHint
+	switch action {
+	case gameRecommendAction:
+		hint = t.ai.discoveryReady
+	case libraryRecommendAction:
+		hint = t.ai.libraryReady
+	}
 	return wire.Component{
 		Type:      wire.ComponentRow,
 		Key:       action,
 		Title:     title,
-		Subtitle:  t.composeHint,
+		Subtitle:  hint,
 		Icon:      wire.NavIconBolt,
 		IconColor: "blue",
 		Badge:     &wire.Badge{Text: t.aiBadge, Color: "blue"},
