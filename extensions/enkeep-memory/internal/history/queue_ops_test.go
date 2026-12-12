@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -345,12 +346,35 @@ func TestSkipPendingEraKeepsReasonAndCompactionPreservesHistory(t *testing.T) {
 	}
 
 	// Generate enough terminal history to cross the automatic compaction threshold while
-	// keeping the historical item pending.
+	// keeping the historical item pending. Append the synthetic records in one write so
+	// the test does not pay over a thousand fsyncs.
 	old := qItem("bakery-old", "2025-05-01", "fp-old", "b0")
+	var bulk bytes.Buffer
 	for i := 0; i < queueCompactBaselineLines+16; i++ {
-		if err := q.Skip(old, "synthetic_terminal"); err != nil {
-			t.Fatalf("append terminal event %d: %v", i, err)
+		ev := old
+		ev.Kind = QueueKindSkipped
+		ev.Reason = "synthetic_terminal"
+		b, merr := json.Marshal(ev)
+		if merr != nil {
+			t.Fatal(merr)
 		}
+		bulk.Write(b)
+		bulk.WriteByte('\n')
+	}
+	f, err := os.OpenFile(q.Queue().Log().Path(), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(bulk.Bytes()); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 	compacted, kept, err := q.CompactIfNeeded()
 	if err != nil || !compacted || kept != 1 {

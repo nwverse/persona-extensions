@@ -490,6 +490,7 @@ func TestRunExecuteCheckpointSaveCountIndependentOfUnits(t *testing.T) {
 			cfg.Sink = sink
 			cfg.MaxUnitsPerRun = n
 			cfg.MaxConcurrency = 1
+			cfg.MaxRPM = 1000 // keep the fixed test clock below the limiter window
 			cfg.MemorySample = func() int64 { return 100 }
 			rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
 			if err != nil {
