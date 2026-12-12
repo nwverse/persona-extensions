@@ -1194,9 +1194,6 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 			}},
 		}
 		var subParts []string
-		if note := cleanText(entries[focusGame.AppID].Note, 48); note != "" {
-			subParts = append(subParts, t.backlog.note+" · "+note)
-		}
 		if focusGame.Playtime2Weeks > 0 {
 			subParts = append(subParts, t.recentTime+" · "+t.playtime(uint64(focusGame.Playtime2Weeks)))
 		}
@@ -1213,6 +1210,12 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 			focusRow.Badge = badge
 		}
 		focusItems = append(focusItems, focusRow)
+		if note := strings.Join(strings.Fields(entries[focusGame.AppID].Note), " "); note != "" {
+			focusItems = append(focusItems, wire.Component{
+				Type: wire.ComponentText, Key: "today-focus-note", Style: "secondary",
+				Text: joinWithDot(t.backlog.note, truncateRunes(note, 48)),
+			})
+		}
 
 		if steamID != "" {
 			if cached := d.progress.peek(steamID+"/"+id, maxStaleAge); cached != nil && cached.Total > 0 {
@@ -1359,20 +1362,7 @@ func todayTonightCard(t *text, games []backlogGame, entries map[uint32]BacklogEn
 	ids := make([]uint32, 0, len(picks))
 	for _, pick := range picks {
 		ids = append(ids, pick.AppID)
-		id := appIDText(pick.AppID)
-		row := wire.Component{
-			Type:      wire.ComponentRow,
-			Key:       "today-tonight-" + id,
-			Title:     t.gameName(pick.AppID, pick.Name),
-			Subtitle:  pick.Reason,
-			Value:     t.playtime(uint64(pick.PlaytimeForever)),
-			Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(pick.AppID), Aspect: wire.ThumbnailAspectWide},
-			Action:    &wire.Action{ID: tonightSection + "-game-" + id},
-		}
-		if badge := backlogBadge(t, entries[pick.AppID].Status); badge != nil {
-			row.Badge = badge
-		}
-		items = append(items, row)
+		items = append(items, tonightPickRow(t, pick, "today-tonight", 0))
 	}
 	return &wire.Section{
 		Key:       "today-tonight",

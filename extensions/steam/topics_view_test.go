@@ -108,7 +108,7 @@ func TestTopicsI18nFormatVerbsAndSegmentedLimits(t *testing.T) {
 		{"libraryTilePlaytimeFmt", english.topics.libraryTilePlaytimeFmt, chinese.topics.libraryTilePlaytimeFmt},
 		{"playtimeBadgeFmt", english.topics.playtimeBadgeFmt, chinese.topics.playtimeBadgeFmt},
 		{"landingPlaytimeDetailFmt", english.topics.landingPlaytimeDetailFmt, chinese.topics.landingPlaytimeDetailFmt},
-		{"patchStaleDetailFmt", english.topics.patchStaleDetailFmt, chinese.topics.patchStaleDetailFmt},
+		{"resumeFmt", english.topics.resumeFmt, chinese.topics.resumeFmt},
 		{"wikiQueryBannerFmt", english.topics.wikiQueryBannerFmt, chinese.topics.wikiQueryBannerFmt},
 		{"noTableMatches", english.topics.noTableMatches, chinese.topics.noTableMatches},
 		{"tableTruncatedFmt", english.topics.tableTruncatedFmt, chinese.topics.tableTruncatedFmt},
@@ -390,9 +390,10 @@ func TestGuideReadingLoop(t *testing.T) {
 			nav := dslNav(version, "en")
 			today := viewAnswer(t, host, nav)
 			focus := findComponentByKey(today, "today-focus-game")
-			contains(t, focus.Subtitle, "Find the tower")
-			if strings.Contains(focus.Subtitle, "\n") || strings.Contains(focus.Subtitle, strings.Repeat("tower ", 15)) {
-				t.Fatalf("note not compact: %s", focus.Subtitle)
+			note := findComponentByKey(today, "today-focus-note").Text
+			contains(t, note, "Find the tower")
+			if strings.Contains(note, "\n") || strings.Contains(note, strings.Repeat("tower ", 15)) {
+				t.Fatalf("note not compact: %s", note)
 			}
 			id := appIDText(firstApp)
 			open := func(parent wire.View, action string) wire.View {

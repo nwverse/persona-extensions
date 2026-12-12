@@ -489,7 +489,7 @@ func (pool tonightPool) picks(args tonightArgs, t *backlogText) []tonightPick {
 		switch g.Rating {
 		case 4, 5:
 			score += 12 + 6*(g.Rating-4)
-			reason = joinText(reason, fmt.Sprintf(t.pickRating, g.Rating))
+			reason = joinText(fmt.Sprintf(t.pickRating, g.Rating), reason)
 		case 1, 2:
 			score -= 12 + 6*(2-g.Rating)
 		}

@@ -691,7 +691,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 			Type:     wire.ComponentRow,
 			Key:      "topic-patch-stale-" + id,
 			Title:    t.topics.patchStaleTitle,
-			Subtitle: fmt.Sprintf(t.topics.patchStaleDetailFmt, truncateRunes(latest.Title, 80), time.Unix(latest.Date, 0).UTC().Format(time.DateOnly), topic.UpdatedAt.UTC().Format(time.DateOnly)),
+			Subtitle: joinWithDot(time.Unix(latest.Date, 0).UTC().Format(time.DateOnly), truncateRunes(latest.Title, 80)),
 			Icon:     wire.NavIconInfo,
 		}
 		if a.ai.setupHint(t, topicRefreshAction) == "" {
