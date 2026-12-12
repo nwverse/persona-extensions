@@ -58,6 +58,9 @@ const (
 	HideActorCorrected HideReason = "actor_corrected"
 	// HideExpired is a time bound (date interval or resolved to-do close).
 	HideExpired HideReason = "expired"
+	// HideUserRejected marks an entry whose supporting members were marked wrong
+	// or deleted by the user.
+	HideUserRejected HideReason = "user_rejected"
 )
 
 // CiteReason values explain the citation-tail decision for a shown result.

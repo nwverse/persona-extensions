@@ -63,7 +63,6 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -289,7 +288,9 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	if err != nil {
 		return nil, err
 	}
-	ovSt := overview.ExitStateFor(st, false)
+	// Pass the real store state so overview.ExitID resolves L0-backed
+	// guardrail exemptions (ov:guardrail:*) instead of misclassifying them.
+	ovSt := st
 
 	var newEvents []settle.ApplicabilityLogEvent
 	var skippedEventRows []applicabilityImportEventRow
@@ -591,13 +592,14 @@ func applicabilityMainMatchTarget(tgt carrierTarget, claimsIn sharedClaimsInput,
 		m := settle.MatchClaims(res.Reading, mainSess)
 		return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
 	}
-	members := make([]settle.ClaimsMember, 0, len(tgt.backing))
-	for _, e := range tgt.backing {
-		members = append(members, settle.ClaimsMember{
-			Entry: e,
-			Born:  entry.ClaimBirthChannel(e),
-		})
+	var lookup func(string) *entry.Entry
+	if claimsIn.Source != nil {
+		lookup = claimsIn.Source.Lookup
 	}
+	tops := settle.ContractTopEntries(tgt.backing, lookup)
+	members := settle.BuildContractMembers(tops, lookup, func(entryID string) []settle.ClaimsCorrection {
+		return idx.Select(entryID, settle.DefaultCorrectionGroupID)
+	}, entry.ClaimBirthChannel, false)
 	ctx := claimsIn.Base
 	ctx.ID = tgt.id
 	ctx.Corrections = idx.Select(tgt.id, settle.DefaultCorrectionGroupID)

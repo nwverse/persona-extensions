@@ -543,8 +543,9 @@ func TestRunClassEntryReadsItsMembers(t *testing.T) {
 
 // An abstract entry is read through its class down to the class's actions;
 // the class's own fields are never read. When every action is excluded the
-// line is not let through, and a class whose members are all gone stands
-// for nothing.
+// line is not let through, and a live class whose members are missing
+// synthesizes an unstated reading (NoGroupUnstated) instead of hiding as a
+// place mismatch.
 func TestRunAbstractReadsTwoLevels(t *testing.T) {
 	a := synthEntry("synth-shelf-a", "Shelve the returned library books by noon.")
 	b := synthEntry("synth-shelf-b", "Shelve the new library books by evening.")
@@ -562,11 +563,11 @@ func TestRunAbstractReadsTwoLevels(t *testing.T) {
 	)}}
 	in.Log = []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-shelf-a", settle.ApplicabilityByUser)}
 	x := Run(in).Exits[0]
-	if x.Checked != 2 || len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-kitchen-tidy" || x.Mismatch[0].Reason != string(settle.HidePlaceMismatch) {
+	if x.Checked != 2 || len(x.Mismatch) != 0 {
 		t.Fatalf("one action excluded: checked %d mismatch %+v", x.Checked, x.Mismatch)
 	}
-	if len(x.MemberDetail) != 1 || x.MemberDetail[0].Line != "synth-kitchen-tidy" {
-		t.Fatalf("member detail: %+v", x.MemberDetail)
+	if x.NoGroupByReason[settle.NoGroupUnstated] != 1 || len(x.NoGroupUnstatedIDs) != 1 || x.NoGroupUnstatedIDs[0] != "synth-kitchen-tidy" {
+		t.Fatalf("hollow live container should record NoGroupUnstated: reasons=%+v ids=%+v", x.NoGroupByReason, x.NoGroupUnstatedIDs)
 	}
 	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-shelf-b", settle.ApplicabilityByUser))
 	x = Run(in).Exits[0]
@@ -574,7 +575,7 @@ func TestRunAbstractReadsTwoLevels(t *testing.T) {
 	for _, m := range x.Mismatch {
 		got[m.Line] = m.Reason
 	}
-	if len(got) != 2 || got["synth-tidy"] != string(settle.HideActorCorrected) {
+	if len(got) != 1 || got["synth-tidy"] != string(settle.HideActorCorrected) {
 		t.Fatalf("every action excluded: %+v", x.Mismatch)
 	}
 	detail := map[string]string{}

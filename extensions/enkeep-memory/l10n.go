@@ -385,6 +385,8 @@ func (t tr) exitReasonLabel(r string) string {
 		return t.s("自动硬规则被安全检查拦截", "automatic hard rule blocked by safety checks")
 	case entry.ExitReasonAutoHardNoUserQuote:
 		return t.s("自动硬规则缺少用户原话依据", "automatic hard rule lacks user-quote backing")
+	case entry.ExitReasonNoGroupUserRejected:
+		return t.s("支持成员已被本人标错或删除", "supporting members marked wrong or deleted by user")
 	}
 	if r == "" {
 		return "—"
