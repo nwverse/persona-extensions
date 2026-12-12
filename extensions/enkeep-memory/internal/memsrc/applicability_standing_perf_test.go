@@ -223,8 +223,8 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		YieldStats: &ys,
 	}
 
-	// Use a moderate budget so yielding across tiers is actively exercised.
-	chosen, traces := CompileResidentWithOptions(st, extras, 4096, opts)
+	// Use a 2048 B budget (< 3271 B total candidates) so yielding across tiers is actively exercised.
+	chosen, traces := CompileResidentWithOptions(st, extras, 2048, opts)
 	folds := foldCount.Load()
 	avg := float64(folds) / float64(totalCandidates)
 	if avg > 1.2 {
@@ -234,7 +234,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		t.Fatalf("expected non-empty chosen (%d) and traces (%d)", len(chosen), len(traces))
 	}
 	if ys.Total() == 0 {
-		t.Fatalf("expected yielding under 4096B budget to exercise eviction tiers, got ys=%+v", ys)
+		t.Fatalf("expected yielding under 2048B budget to exercise eviction tiers, got ys=%+v", ys)
 	}
 
 	// Independent direct-FoldForWire parity verification on every compiled candidate:
@@ -274,7 +274,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 	var ys2 StandingYieldStats
 	opts2 := opts
 	opts2.YieldStats = &ys2
-	chosen2, traces2 := CompileResidentWithOptions(st, extras, 4096, opts2)
+	chosen2, traces2 := CompileResidentWithOptions(st, extras, 2048, opts2)
 	if len(chosen) != len(chosen2) {
 		t.Fatalf("non-deterministic chosen len: %d vs %d", len(chosen), len(chosen2))
 	}
