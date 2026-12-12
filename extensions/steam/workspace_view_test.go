@@ -139,14 +139,23 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 func TestGameRecommendComposeBilingual(t *testing.T) {
 	var manifestDoc wire.Manifest
 	requireStoreOK(t, json.Unmarshal(manifest, &manifestDoc))
-	var wantURL string
+	var storeURL, libraryURL string
 	for _, prompt := range manifestDoc.Contributes.Prompts {
-		if prompt.ID == "steam-game-recommend" && prompt.Kind == "quick" && prompt.Title == "AI 推荐游戏" {
-			wantURL = topicComposeURL(prompt.ID, prompt.Text)
+		if prompt.Kind != "quick" {
+			continue
+		}
+		switch prompt.ID {
+		case "steam-game-recommend":
+			contains(t, prompt.Text, "搜索 Steam 商店", "排除已拥有")
+			storeURL = topicComposeURL(prompt.ID, prompt.Text)
+		case "steam-library-recommend":
+			contains(t, prompt.Text, "已拥有", "steam_tonight_pick", "steam_library")
+			assertHidden(t, prompt.Text, "steam-game-discovery", "排除已拥有", "steam_store_search")
+			libraryURL = topicComposeURL(prompt.ID, prompt.Text)
 		}
 	}
-	if wantURL == "" {
-		t.Fatal("missing AI game recommendation quick prompt")
+	if storeURL == "" || libraryURL == "" {
+		t.Fatal("missing Store or library quick prompt")
 	}
 	for _, enabled := range []bool{true, false} {
 		f := newFakeSteam(t, time.Second)
@@ -156,31 +165,40 @@ func TestGameRecommendComposeBilingual(t *testing.T) {
 		active := ActiveTopicContext{Kind: "topic_build", AppID: firstApp}
 		requireStoreOK(t, steam.stores.topics.SetContext(active, time.Now()))
 		for _, tc := range []struct {
-			locale, overviewTitle, tonightTitle, storeTitle, hint string
+			locale, overviewTitle, tonightTitle, storeTitle, ready, disabled string
 		}{
-			{"en-US", "Ask AI to recommend games", "Want a new game? Ask AI", "Ask AI for games you’ll like", "a new Persona conversation"},
-			{"zh-Hans", "让 AI 推荐游戏", "想找新游戏？让 AI 推荐", "让 AI 结合口味推荐游戏", "打开全新 Persona 对话"},
+			{"en-US", "Discover new games with AI", "Ask AI to pick from your library", "Find new games on Steam with AI", "a new Persona conversation", "Research tools are off"},
+			{"zh-Hans", "让 AI 发现新游戏", "让 AI 从我的游戏库里挑", "让 AI 在商店找新游戏", "打开全新 Persona 对话", "调研工具已关闭"},
 		} {
 			t.Run(fmt.Sprintf("%s/discovery=%t", tc.locale, enabled), func(t *testing.T) {
 				nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
-				check := func(view wire.View, title string) {
+				check := func(view wire.View, key, title, wantURL string) {
 					t.Helper()
-					row := findComponentByKey(view, gameRecommendAction)
-					if row == nil || row.Type != wire.ComponentRow || row.Title != title || !strings.Contains(row.Subtitle, tc.hint) ||
-						row.Badge == nil || row.Badge.Text != "AI" || row.Action == nil {
+					row := findComponentByKey(view, key)
+					if row == nil || row.Type != wire.ComponentRow || row.Title != title || row.Badge == nil || row.Badge.Text != "AI" || row.Action == nil {
 						t.Fatalf("expected AI entry %q, got %+v", title, row)
+					}
+					if !enabled && key == gameRecommendAction {
+						contains(t, row.Subtitle, tc.disabled)
+						wantURL = steamSettingsURL
+					} else {
+						contains(t, row.Subtitle, tc.ready)
 					}
 					result := actionResult(t, host, nav, view, row.Action.ID, nil)
 					if result.OpenURL != wantURL || result.View != nil {
-						t.Fatalf("%q should only open the declared recommendation prompt, got %+v", title, result)
+						t.Fatalf("%q should open %q, got %+v", title, wantURL, result)
 					}
 				}
 				overview := viewAnswer(t, host, nav)
-				check(overview, tc.overviewTitle)
-				check(act(t, host, nav, overview, tonightAction, nil), tc.tonightTitle)
+				check(overview, gameRecommendAction, tc.overviewTitle, storeURL)
+				tonight := act(t, host, nav, overview, tonightAction, nil)
+				check(tonight, "library-recommend", tc.tonightTitle, libraryURL)
+				if findComponentByKey(tonight, gameRecommendAction) != nil {
+					t.Fatal("Tonight still offers the exclude-owned prompt")
+				}
 				store := act(t, host, nav, overview, tabAction, map[string]string{tabField: tabStore})
-				check(store, tc.storeTitle)
-				check(act(t, host, nav, store, "search", map[string]string{"q": "adventure"}), tc.storeTitle)
+				check(store, gameRecommendAction, tc.storeTitle, storeURL)
+				check(act(t, host, nav, store, "search", map[string]string{"q": "adventure"}), gameRecommendAction, tc.storeTitle, storeURL)
 				context, err := steam.stores.topics.Context()
 				requireStoreOK(t, err)
 				if context == nil || context.Kind != active.Kind || context.AppID != active.AppID {

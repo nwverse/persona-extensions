@@ -2047,6 +2047,7 @@ func collectRejectedLineages(extras []Extra) []entry.LineageTombstone {
 				LedgerRef:       x.Group,
 				EvidenceIDs:     x.CoveredIDs,
 				TextFingerprint: x.Body,
+				MarkedBy:        strings.TrimSpace(x.Dimension),
 				MarkedAt:        x.Last,
 				Reason:          x.Suffix,
 			})
@@ -2066,6 +2067,7 @@ func tombstonesFingerprint(list []entry.LineageTombstone) [16]byte {
 		hashString(h, ts.LedgerRef)
 		hashStrings(h, ts.EvidenceIDs)
 		hashString(h, ts.TextFingerprint)
+		hashString(h, ts.MarkedBy)
 	}
 	var out [16]byte
 	h.Sum(out[:0])
@@ -2256,8 +2258,11 @@ func ledgerFingerprint(items []entry.ResidentLedgerItem) [16]byte {
 		hashString(h, r.Exception)
 		hashString(h, r.Status)
 		hashString(h, r.Origin)
+		hashString(h, r.ConfirmedBy)
 		hashString(h, r.HardReason)
 		hashBool(h, r.GuardrailExempt)
+		hashBool(h, r.StandingDisqualified)
+		hashString(h, r.StandingDisqualifiedReason)
 		hashInt(h, r.EvidenceCount)
 		hashInt(h, r.ViolationCount)
 		hashInt(h, r.RecentViol14d)
@@ -2625,10 +2630,7 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 		kind := strings.ToLower(strings.TrimSpace(r.Kind))
 		ops := isLedgerOpsRunbook(r)
 		cats := ledgerEffectiveCategories(r)
-		space := ""
-		if !r.GuardrailExempt {
-			space = validSpace(r.OriginSpace)
-		}
+		space := ledgerEffectiveOriginSpace(r)
 
 		facet := string(entry.Interaction)
 		switch {

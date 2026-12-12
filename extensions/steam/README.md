@@ -55,6 +55,10 @@ Use `steam_store_tags` to find localized Store tags, `steam_store_search` to fil
 
 The **Steam game discovery** skill is an optional contribution. Enable it under **Settings › Extensions › Steam › Contributions**. Turning off **Steam game research tools and skill** hides the three tools and withdraws the skill from the assistant's next refresh.
 
+**Tonight's Pick** asks AI to choose only from games you own. This uses library tools, not Store research. **Overview** and **Store** instead ask AI to find new games and exclude owned titles. If Steam cannot confirm ownership, check the shortlist against your library.
+
+Store discovery and guide creation use separate opt-in skills. If a required contribution is off or the extension cannot publish its skill, the entry opens Steam settings instead. An enabled entry opens an editable draft in a new Persona conversation without sending it. The extension can confirm local setup, but the Hub decides which tools and skills reach that conversation.
+
 ## Friends Radar
 
 **Friends Radar** is off by default. Enable it in **Settings › Extensions › Steam** to show **Friends in game** on the Steam page and expose `steam_friends_radar` and `steam_coop_overlap`. While it is off, the extension sends zero friend requests and adds zero friend tool definitions to assistant context.
