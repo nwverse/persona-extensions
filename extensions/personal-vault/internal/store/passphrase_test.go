@@ -124,6 +124,36 @@ func TestLockUnlockAndRestart(t *testing.T) {
 	requireRestored(t, restarted, BackupInfo{VaultID: store.VaultID(), FormatVersion: 1, Version: 3}, "saved after enabling")
 }
 
+func TestUnlockAuthenticatesTheProbedVault(t *testing.T) {
+	fastKDF(t)
+	dir := t.TempDir()
+	store := passphraseStore(t, dir)
+	damaged := readVault(t, dir)
+	damaged[len(damaged)-1] ^= 1
+	if err := os.WriteFile(store.path, damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	locked, err := OpenLocked(dir)
+	if err != nil {
+		t.Fatal("header probe tried to authenticate the payload")
+	}
+	requireError(t, locked.Unlock(testPassphrase), ErrCorruptedVault)
+	_, err = store.ChangePassphrase(testPassphrase, otherPassphrase)
+	requireError(t, err, ErrCorruptedVault)
+	if !locked.IsLocked() || !bytes.Equal(damaged, readVault(t, dir)) {
+		t.Fatal("accepted or replaced a damaged snapshot")
+	}
+	other := t.TempDir()
+	passphraseStore(t, other)
+	if err := os.WriteFile(store.path, readVault(t, other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireError(t, locked.Unlock(testPassphrase), ErrCorruptedVault)
+	if !locked.IsLocked() {
+		t.Fatal("unlock silently switched vault identities")
+	}
+}
+
 func requireRotated(t *testing.T, before *snapshot, oldKey []byte, after *snapshot, raw []byte) {
 	t.Helper()
 	if before.dek == after.dek || before.id != after.id || !bytes.Equal(before.payload, after.payload) {

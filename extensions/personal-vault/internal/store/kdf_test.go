@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -64,13 +65,17 @@ func TestPassphraseHeaderAuthenticatedByBothKeys(t *testing.T) {
 	for _, offset := range []int{9, 32, 34, 49, 53, 57, 58} {
 		modified := bytes.Clone(raw)
 		modified[offset]++
-		requireRejected(t, key, modified, ErrCorruptedVault, testPassphrase)
+		requireRejected(t, key, modified, ErrInvalidKey, testPassphrase)
 		wrapper, err := newGCM(key.material)
 		if err != nil {
 			t.Fatal(err)
 		}
 		copy(modified[59:], wrapper.Seal(nil, nil, state.dek[:], modified[:59]))
-		requireRejected(t, key, modified, ErrCorruptedVault, testPassphrase)
+		got, err := decodeEnvelope(key, modified)
+		requireError(t, err, ErrCorruptedVault, testPassphrase)
+		if got != nil || errors.Is(err, ErrInvalidKey) {
+			t.Fatalf("expected the payload tag to reject the changed header at %d", offset)
+		}
 	}
 	for _, invalid := range []string{"", "\t        ", "短密码", "1234567", strings.Repeat("a", 1025)} {
 		_, err := newPassphraseKey(invalid)
