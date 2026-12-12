@@ -572,19 +572,16 @@ func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext,
 		}
 		baseCtx := mctx
 		baseCtx.Corrections = entryOwn
-		groups, unstructured := readMember(m, mctx, r.supersede)
+		groups := readMember(m, mctx, r.supersede)
 		for _, g := range groups {
 			r.Groups = append(r.Groups, memberWidenWithinRange(g, baseCtx, own))
 		}
-		if len(groups) == 0 && (unstructured || len(m.Members) == 0) {
+		if len(groups) == 0 {
 			stats.anyLiveUnstated = true
 		}
 		// Nested members get the top-level context: one without Entry reads
 		// with the top-level PersonFact, not this member's.
 		if len(m.Members) > 0 {
-			if len(groups) == 0 {
-				stats.anyLiveUnstated = true
-			}
 			collectMembers(r, m.Members, ctx, own, depth+1, visited, stats)
 		}
 		if mid != "" {
@@ -593,18 +590,15 @@ func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext,
 	}
 }
 
-// readMember reads one member's groups (see ClaimsMember.Entry) and reports
-// whether a live member without Entry carried no readable structured claims.
-func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) ([]ClaimGroupReading, bool) {
+// readMember reads one member's groups (see ClaimsMember.Entry).
+func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) []ClaimGroupReading {
 	if m.Entry != nil {
-		groups := readEntryClaimsRaw(m.Entry, m.Claims, m.Born, ctx, supersede).Groups
-		return groups, len(groups) == 0
+		return readEntryClaimsRaw(m.Entry, m.Claims, m.Born, ctx, supersede).Groups
 	}
 	if m.Claims == nil || m.Claims.Rejected() || m.Claims.V < 1 || m.Claims.V > entry.ClaimsVersion || !m.Claims.GroupsWellFormed() {
-		return nil, true
+		return nil
 	}
-	groups := readClaims(m.Claims, ctx, supersede).Groups
-	return groups, len(groups) == 0
+	return readClaims(m.Claims, ctx, supersede).Groups
 }
 
 // memberWidenWithinRange keeps a member's "applies here too" from adding

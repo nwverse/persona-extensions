@@ -1673,7 +1673,7 @@ func TestApplicabilityImportAcceptsGuardrailOverviewCarrierAndThreeLevelBacking(
 	act := &entry.Entry{
 		ID: "synth-ovg-act", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
 		Status: entry.Stable, Origin: entry.Behavior, GuardrailExempt: true,
-		Text:     "Verify hypothesis independently before agreeing.",
+		Text:     "Never run production database migrations without a verified backup.",
 		First:    "2026-12-01",
 		Last:     "2026-12-01",
 		Evidence: []entry.Evidence{{
@@ -1684,12 +1684,12 @@ func TestApplicabilityImportAcceptsGuardrailOverviewCarrierAndThreeLevelBacking(
 	}
 	cls := &entry.Entry{
 		ID: "synth-ovg-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
-		Status: entry.Stable, Origin: entry.Behavior, Text: "Independent judgement class.",
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Database migration backup guardrail class.",
 		Members: []string{act.ID},
 	}
 	abs := &entry.Entry{
 		ID: "synth-ovg-abs", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Abstract,
-		Status: entry.Stable, Origin: entry.Behavior, Text: "Independent judgement abstract.",
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Database migration safety guardrail abstract.",
 		Members: []string{cls.ID},
 	}
 
@@ -1711,7 +1711,7 @@ func TestApplicabilityImportAcceptsGuardrailOverviewCarrierAndThreeLevelBacking(
 		ID:           "ov:1122aabbcc",
 		Facet:        string(entry.Interaction),
 		Kind:         overview.KindContract,
-		Text:         "Verify hypothesis independently before agreeing.",
+		Text:         "Never run production database migrations without a verified backup.",
 		Lifecycle:    overview.Core,
 		EvidenceIDs:  []string{act.ID, abs.ID},
 		CoveredIDs:   []string{abs.ID},

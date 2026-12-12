@@ -467,7 +467,7 @@ func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsCon
 //     byte-identically with base.Corrections cleared, Corrections == nil, and
 //     PerEntryCorrections == false.
 //   - claims_read == "on": reads persisted e.Claims, expands class/abstract
-//     live members two levels deep via settle.BuildContractMembers, uses
+//     live members six levels deep via settle.BuildContractMembers, uses
 //     settle.NormalizeMainSpaceNames, and when src != nil &&
 //     src.CorrectionsLoaded selects per-entry and per-member two-grade
 //     corrections via settle.SelectClaimsCorrections (setting
