@@ -1,0 +1,121 @@
+{
+  "manifest_version": 1,
+  "id": "avatar2d",
+  "name": "2D 数字人",
+  "version": "0.1.0",
+  "description": "在 hub 这台机器的 CPU 上，用角色包画一个跟着声音说话的 2D 数字人，作为实时语音扩展的数字人服务，不用 GPU。需要关掉这个扩展的沙盒：实时语音要连到它在本机监听的端口。第一次启动会从 PyPI 安装按哈希锁定的依赖（约 130 MB），需要 Python 3.10–3.13，以及 macOS 15 或更新、或 glibc 2.28 及以上的 Linux。",
+  "publisher": "nwverse",
+  "icon": "assets/icon.png",
+  "tags": [
+    "数字人",
+    "语音"
+  ],
+  "engines": {
+    "persona": ">=202611250000",
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": "bin/avatar2d",
+    "http": true,
+    "resources": {
+      "memory_mb": 1024,
+      "cpu_percent": 200
+    }
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "contributes": {
+    "ui": [
+      {
+        "id": "packs",
+        "title": "角色包",
+        "placement": "extension_page"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "id": "avatar2d_status",
+        "description": "Read the 2D avatar engine's state on the hub: installing its dependencies, starting, ready or failed (with the reason in plain words), the active character pack and version, the output quality, the calls in progress and the loopback address the realtime voice extension connects to. Read-only; returns no pictures and no keys.",
+        "input_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "access": "read",
+        "agents": true
+      },
+      {
+        "id": "avatar2d_packs",
+        "description": "List the character packs in the 2D avatar library: id, label, version, canvas size, bytes on disk, source (upload or the local pack directory setting), whether it is the active pack, and whether the local directory setting is in force (then calls use it whatever is active). Read-only; returns no pictures.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "versions": {
+              "type": "boolean",
+              "description": "Also list every kept version of each pack."
+            }
+          },
+          "additionalProperties": false
+        },
+        "access": "read",
+        "agents": true
+      }
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "pack_path": {
+        "type": "string",
+        "title": "本机角色包目录",
+        "description": "可选。hub 这台机器上一个角色包目录的完整路径（里面有 pack.json）。填了会作为「本机」角色包列进角色库，原地读取、不复制。留空就只用上传的角色包。",
+        "maxLength": 4096,
+        "default": ""
+      },
+      "listen": {
+        "type": "string",
+        "title": "服务地址",
+        "description": "实时语音连过来的地址：只能是本机环回地址加端口，默认 127.0.0.1:18790。改了要把实时语音里的「数字人服务」一起改成 http://这个地址/launch。",
+        "pattern": "^(127\\.0\\.0\\.1|localhost):[0-9]{1,5}$",
+        "maxLength": 32,
+        "default": "127.0.0.1:18790"
+      },
+      "max_sessions": {
+        "type": "integer",
+        "title": "同时通话数",
+        "description": "最多同时画几通电话的数字人，默认 4。多出来的通话只有声音。",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 4
+      },
+      "quality": {
+        "type": "string",
+        "title": "画面",
+        "description": "通话没指定画面大小时用的方形边长，都是每秒 25 帧。自动：启动时按这台机器的速度选 512 或 720。通话指定了大小（比如竖屏 448×768）就按指定的画。",
+        "oneOf": [
+          {
+            "const": "auto",
+            "title": "自动（512 或 720）"
+          },
+          {
+            "const": "512",
+            "title": "512（省 CPU）"
+          },
+          {
+            "const": "720",
+            "title": "720"
+          }
+        ],
+        "default": "auto"
+      }
+    }
+  },
+  "settings_check": true,
+  "permissions": {
+    "network": [
+      "pypi.org",
+      "files.pythonhosted.org"
+    ]
+  }
+}

@@ -11,3 +11,5 @@
 /extensions/office/    @chyroc @szupzj18
 /extensions/voice/     @chyroc @szupzj18
 /extensions/volc/      @chyroc @szupzj18
+# Not a reserved id, but it runs beside voice with the sandbox off and serves voice's avatar: the same owners.
+/extensions/avatar2d/  @chyroc @szupzj18
