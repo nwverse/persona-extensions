@@ -214,6 +214,8 @@ func (p historySlotPopulation) SlotPopulation(_ context.Context) ([]*entry.Entry
 // after another path saved state cannot create duplicate entries or evidence rows.
 type historyStateSink struct {
 	a *app
+	// publish is an optional test seam; production uses a.c.Publish.
+	publish func()
 
 	pendingBytes    int64
 	observedSaveGen int64
@@ -301,7 +303,9 @@ func (s *historyStateSink) FlushHistory() (bool, error) {
 	} else {
 		s.observedSaveGen = gen
 	}
-	if s.a.c != nil {
+	if s.publish != nil {
+		s.publish()
+	} else if s.a.c != nil {
 		s.a.c.Publish()
 	}
 	return saved, nil

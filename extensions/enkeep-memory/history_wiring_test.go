@@ -766,13 +766,20 @@ func TestHistoryStateSinkBatchesSaveAndReplayIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	a1 := &app{c: &curate.Curator{St: st1}}
-	sink1 := &historyStateSink{a: a1}
+	publishes := 0
+	sink1 := &historyStateSink{a: a1, publish: func() { publishes++ }}
 	p := synthHistoryProjection()
 	if err := sink1.CommitHistoryUnit(context.Background(), p, history.ModePilot); err != nil {
 		t.Fatal(err)
 	}
+	if err := sink1.CommitHistoryUnit(context.Background(), p, history.ModePilot); err != nil {
+		t.Fatal(err)
+	}
+	if publishes != 0 {
+		t.Fatalf("publish calls before checkpoint = %d, want 0", publishes)
+	}
 	if got := st1.StateSaveCount(); got != 0 {
-		t.Fatalf("state saves after one unit = %d, want 0", got)
+		t.Fatalf("state saves after two units = %d, want 0", got)
 	}
 	if sink1.PendingHistoryBytes() <= 0 {
 		t.Fatal("pending byte accounting did not record the staged entry")
@@ -793,6 +800,9 @@ func TestHistoryStateSinkBatchesSaveAndReplayIsIdempotent(t *testing.T) {
 	}
 	if got := st1.StateSaveCount(); got != gen {
 		t.Fatalf("history flush added a save: count %d -> %d", gen, got)
+	}
+	if publishes != 1 {
+		t.Fatalf("publish calls after one checkpoint = %d, want 1", publishes)
 	}
 	_ = st1.Close()
 
