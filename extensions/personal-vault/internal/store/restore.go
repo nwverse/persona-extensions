@@ -1,9 +1,13 @@
 package store
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 type BackupInfo struct {
@@ -92,4 +96,65 @@ func VerifyBackupFile(path, backupKeyHex string) (BackupInfo, error) {
 		return BackupInfo{}, err
 	}
 	return VerifyBackup(raw, backupKeyHex)
+}
+
+func RestoreToNewDir(dataDir, backupPath, backupKeyHex string) (BackupInfo, error) {
+	raw, err := readBackup(backupPath)
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	info, err := VerifyBackup(raw, backupKeyHex)
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	if err := installBackup(dataDir, raw, false); err != nil {
+		return BackupInfo{}, err
+	}
+	return info, nil
+}
+
+func RestoreBackup(dataDir string, raw []byte, backupKeyHex, vaultKeyHex string) (BackupInfo, error) {
+	state, err := decodeBackup(raw, backupKeyHex)
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	if !strings.EqualFold(backupKeyHex, vaultKeyHex) {
+		key, err := parseKey(vaultKeyHex)
+		if err != nil {
+			return BackupInfo{}, err
+		}
+		rand.Read(state.dek[:])
+		raw, err = state.encode(key)
+		if err != nil {
+			return BackupInfo{}, err
+		}
+	}
+	if err := installBackup(dataDir, raw, true); err != nil {
+		return BackupInfo{}, err
+	}
+	return backupInfo(raw, state), nil
+}
+
+func installBackup(dataDir string, raw []byte, replace bool) error {
+	fileMu.Lock()
+	defer fileMu.Unlock()
+	path := filepath.Join(dataDir, "vault.pv")
+	info, err := os.Lstat(path)
+	if err == nil {
+		if !replace {
+			return ErrVaultExists
+		}
+		if !info.Mode().IsRegular() {
+			return ErrCorruptedVault
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		return err
+	}
+	return writeAtomic(path, raw)
 }

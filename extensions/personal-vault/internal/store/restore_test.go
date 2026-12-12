@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -114,4 +115,101 @@ func TestExportRejectsInvalidLiveVault(t *testing.T) {
 			t.Fatal("failed export replaced a good backup")
 		}
 	}
+}
+
+func requireRestored(t *testing.T, store *Store, info BackupInfo, want string) {
+	t.Helper()
+	payload, version, exists, err := store.Load()
+	if err != nil || !exists || version != info.Version || string(payload) != want ||
+		store.VaultID() != info.VaultID || store.FormatVersion() != info.FormatVersion {
+		t.Fatal("restored vault did not preserve identity, version and payload")
+	}
+}
+
+func TestRestoreToNewDirFromPortableFile(t *testing.T) {
+	keyHex := randomKey()
+	backup := filepath.Join(t.TempDir(), "portable.pv")
+	const payload = "\x00" + testPayload + "\xff\n"
+	var exported BackupInfo
+	t.Run("original installation", func(t *testing.T) {
+		store := openStore(t, t.TempDir(), keyHex)
+		save(t, store, 0, "first version")
+		save(t, store, 1, payload)
+		var err error
+		exported, err = store.ExportBackupFile(backup)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	dir := filepath.Join(t.TempDir(), "new-manager", "data")
+	info, err := RestoreToNewDir(dir, backup, keyHex)
+	if err != nil || info != exported || info.Version != 2 {
+		t.Fatal("cold restore did not reproduce the exported snapshot")
+	}
+	requireMode(t, dir, 0o700)
+	requireMode(t, filepath.Join(dir, "vault.pv"), 0o600)
+	raw, err := os.ReadFile(backup)
+	if err != nil || !bytes.Equal(raw, readVault(t, dir)) {
+		t.Fatal("cold restore changed the encrypted file")
+	}
+	requirePrivateBackup(t, raw, info, keyHex)
+	restarted := openStore(t, dir, keyHex)
+	requireRestored(t, restarted, exported, payload)
+	save(t, restarted, 2, "newer version")
+	newer := readVault(t, dir)
+	_, err = RestoreToNewDir(dir, backup, keyHex)
+	requireError(t, err, ErrVaultExists, keyHex)
+	if !bytes.Equal(newer, readVault(t, dir)) {
+		t.Fatal("cold restore overwrote a newer vault")
+	}
+}
+
+func TestRestoreBackupAfterKeepData(t *testing.T) {
+	dir, recoveryKey, newKey := t.TempDir(), randomKey(), randomKey()
+	initial := openStore(t, dir, recoveryKey)
+	save(t, initial, 0, "first version")
+	save(t, initial, 1, testPayload)
+	raw, exported, err := initial.ExportBackup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Open(dir, "")
+	requireError(t, err, ErrMissingKey, recoveryKey)
+	if !bytes.Equal(raw, readVault(t, dir)) {
+		t.Fatal("missing Manager secret replaced retained data")
+	}
+	reinstalled := openStore(t, dir, recoveryKey)
+	requireRestored(t, reinstalled, exported, testPayload)
+	save(t, reinstalled, 2, "later version")
+	info, err := RestoreBackup(dir, raw, recoveryKey, strings.ToUpper(recoveryKey))
+	if err != nil || info != exported || !bytes.Equal(raw, readVault(t, dir)) {
+		t.Fatal("same-key restore did not roll back to the backup")
+	}
+	requireRestored(t, reinstalled, exported, testPayload)
+	_, err = Open(dir, newKey)
+	requireError(t, err, ErrInvalidKey, recoveryKey, newKey)
+	info, err = RestoreBackup(dir, raw, recoveryKey, newKey)
+	if err != nil || info.SHA256 == exported.SHA256 {
+		t.Fatal("restore under a new Manager key did not re-encrypt")
+	}
+	rotated := readVault(t, dir)
+	verified, err := VerifyBackup(rotated, newKey)
+	if err != nil || verified != info {
+		t.Fatal("restore metadata does not describe the new ciphertext")
+	}
+	_, err = Open(dir, recoveryKey)
+	requireError(t, err, ErrInvalidKey, recoveryKey, newKey)
+	restarted := openStore(t, dir, newKey)
+	requireRestored(t, restarted, exported, testPayload)
+	original, err := decodeEnvelope(initial.key, raw)
+	if err != nil {
+		t.Fatal("restore modified the source backup")
+	}
+	restored, err := decodeEnvelope(restarted.key, rotated)
+	if err != nil || original.dek == restored.dek {
+		t.Fatal("restore reused the old data key")
+	}
+	requirePrivateBackup(t, raw, exported, recoveryKey, hex.EncodeToString(original.dek[:]))
+	requirePrivateBackup(t, rotated, info, recoveryKey, newKey, hex.EncodeToString(restored.dek[:]))
+	save(t, restarted, 2, "updated after restore")
 }
