@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 // All fixtures in this file are synthetic, neutral examples with invented identifiers.
 
-func a1cConfirmedHard(id string) *LedgerRule {
+func confirmedHardFixture(id string) *LedgerRule {
 	return &LedgerRule{
 		ID:             id,
 		Kind:           KindRule,
@@ -27,7 +28,7 @@ func a1cConfirmedHard(id string) *LedgerRule {
 	}
 }
 
-func a1cAutoHard(id string) *LedgerRule {
+func autoHardFixture(id string) *LedgerRule {
 	return &LedgerRule{
 		ID:                 id,
 		Kind:               KindRule,
@@ -44,7 +45,7 @@ func a1cAutoHard(id string) *LedgerRule {
 	}
 }
 
-func TestA1CRuleObservationDoesNotInheritEventCategoriesOrSpace(t *testing.T) {
+func TestHardRuleObservationDoesNotInheritEventCategoriesOrSpace(t *testing.T) {
 	s := NewState()
 	ev := ObservationEvent{
 		EntryID:     "ev-aaaaaaaaaa",
@@ -76,14 +77,14 @@ func TestA1CRuleObservationDoesNotInheritEventCategoriesOrSpace(t *testing.T) {
 	}
 }
 
-func TestA1CConfirmedHardTombstoneIsolationAndRulePageRetirement(t *testing.T) {
+func TestHardConfirmedHardTombstoneIsolationAndRulePageRetirement(t *testing.T) {
 	origLogOut := log.Writer()
 	var logBuf bytes.Buffer
 	log.SetOutput(&logBuf)
 	defer log.SetOutput(origLogOut)
 
 	s := NewState()
-	hard := a1cConfirmedHard("lr-aaaaaaaaaa")
+	hard := confirmedHardFixture("lr-aaaaaaaaaa")
 	s.Rules[hard.ID] = hard
 
 	retired := s.RetireByLineage("", []string{"ev-aaaaaaaaaa"}, "", "hub_mark_wrong", "2026-12-11", "wrong")
@@ -116,7 +117,7 @@ func TestA1CConfirmedHardTombstoneIsolationAndRulePageRetirement(t *testing.T) {
 		t.Fatalf("observation after isolated tombstone: result=%+v status=%q", ar, hard.Status)
 	}
 
-	explicit := a1cConfirmedHard("lr-bbbbbbbbbb")
+	explicit := confirmedHardFixture("lr-bbbbbbbbbb")
 	explicit.EvidenceIDs = []string{"ev-bbbbbbbbbb"}
 	s.Rules[explicit.ID] = explicit
 	if !s.RetireRuleWithTombstone(explicit.ID, "ledger_retire", "2026-12-11", "user_retire") {
@@ -134,9 +135,9 @@ func TestA1CConfirmedHardTombstoneIsolationAndRulePageRetirement(t *testing.T) {
 	}
 }
 
-func TestA1CRulePageRetirementMarkerSurvivesLaterLineageRejections(t *testing.T) {
+func TestHardRulePageRetirementMarkerSurvivesLaterLineageRejections(t *testing.T) {
 	s := NewState()
-	hard := a1cConfirmedHard("lr-aaaaaaaaaa")
+	hard := confirmedHardFixture("lr-aaaaaaaaaa")
 	s.Rules[hard.ID] = hard
 
 	s.AddLineageTombstone(entry.LineageTombstone{
@@ -154,7 +155,7 @@ func TestA1CRulePageRetirementMarkerSurvivesLaterLineageRejections(t *testing.T)
 		t.Fatal("later lineage rejection erased the explicit rule-page retirement marker")
 	}
 
-	other := a1cConfirmedHard("lr-bbbbbbbbbb")
+	other := confirmedHardFixture("lr-bbbbbbbbbb")
 	other.EvidenceIDs = []string{"ev-aaaaaaaaaa"}
 	s.Rules[other.ID] = other
 	s.AddLineageTombstone(entry.LineageTombstone{
@@ -166,14 +167,58 @@ func TestA1CRulePageRetirementMarkerSurvivesLaterLineageRejections(t *testing.T)
 	}
 }
 
-func TestA1CMergeRulesDoesNotAbsorbOrRewriteHardRules(t *testing.T) {
+func TestHardUntargetedRetirementMarkerDoesNotInheritTarget(t *testing.T) {
+	tests := []struct {
+		name  string
+		first entry.LineageTombstone
+		next  entry.LineageTombstone
+	}{
+		{
+			name: "targeted portrait first",
+			first: entry.LineageTombstone{
+				LedgerRef: "lr-aaaaaaaaaa", EvidenceIDs: []string{"ev-aaaaaaaaaa"},
+				MarkedBy: "portrait_reject", MarkedAt: "2026-12-10",
+			},
+			next: entry.LineageTombstone{
+				EvidenceIDs: []string{"ev-aaaaaaaaaa"}, MarkedBy: "ledger_retire", MarkedAt: "2026-12-11",
+			},
+		},
+		{
+			name: "untargeted retirement first",
+			first: entry.LineageTombstone{
+				EvidenceIDs: []string{"ev-aaaaaaaaaa"}, MarkedBy: "ledger_retire", MarkedAt: "2026-12-10",
+			},
+			next: entry.LineageTombstone{
+				LedgerRef: "lr-aaaaaaaaaa", EvidenceIDs: []string{"ev-aaaaaaaaaa"},
+				MarkedBy: "portrait_reject", MarkedAt: "2026-12-11",
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewState()
+			s.AddLineageTombstone(tc.first)
+			s.AddLineageTombstone(tc.next)
+			if len(s.RejectedLineages) != 2 {
+				t.Fatalf("untargeted retirement coalesced into another target: %+v", s.RejectedLineages)
+			}
+			for _, ts := range s.RejectedLineages {
+				if hasLedgerRetireMark(ts) && strings.TrimSpace(ts.LedgerRef) != "" {
+					t.Fatalf("untargeted retirement acquired a target: %+v", ts)
+				}
+			}
+		})
+	}
+}
+
+func TestHardMergeRulesDoesNotAbsorbOrRewriteHardRules(t *testing.T) {
 	s := NewState()
 	active := &LedgerRule{
 		ID: "lr-cccccccccc", Kind: KindRule, Scope: "global", Text: "Sort seed packets by month",
 		CompactText: "Sort seed packets", Status: StatusActive, Origin: OriginExtracted,
 		EvidenceIDs: []string{"ev-cccccccccc"},
 	}
-	hardDrop := a1cConfirmedHard("lr-aaaaaaaaaa")
+	hardDrop := confirmedHardFixture("lr-aaaaaaaaaa")
 	hardDrop.Text = "Never leave the greenhouse door open during frost"
 	hardDrop.CompactText = "Keep the greenhouse door closed in frost"
 	s.Rules[active.ID] = active
@@ -189,7 +234,7 @@ func TestA1CMergeRulesDoesNotAbsorbOrRewriteHardRules(t *testing.T) {
 		t.Fatalf("hard drop text changed: %+v", hardDrop)
 	}
 
-	hardKeep := a1cConfirmedHard("lr-bbbbbbbbbb")
+	hardKeep := confirmedHardFixture("lr-bbbbbbbbbb")
 	hardKeep.Text = "Check the library book return slot before closing"
 	hardKeep.CompactText = "Check the return slot"
 	other := &LedgerRule{
@@ -209,11 +254,11 @@ func TestA1CMergeRulesDoesNotAbsorbOrRewriteHardRules(t *testing.T) {
 	}
 }
 
-func TestA1CAutoHardStandingQualificationBoundaries(t *testing.T) {
+func TestHardAutoHardStandingQualificationBoundaries(t *testing.T) {
 	pol := DefaultPolicy() // shadow mode must not block an automatic hard rule.
 
 	t.Run("missing user quote", func(t *testing.T) {
-		r := a1cAutoHard("lr-aaaaaaaaaa")
+		r := autoHardFixture("lr-aaaaaaaaaa")
 		ok, reason := NewState().standingQualifiedWithReason(r, nil, "2026-12-11", pol, false)
 		if ok || reason != entry.ExitReasonAutoHardNoUserQuote {
 			t.Fatalf("qualified=%t reason=%q, want false/%q", ok, reason, entry.ExitReasonAutoHardNoUserQuote)
@@ -224,7 +269,7 @@ func TestA1CAutoHardStandingQualificationBoundaries(t *testing.T) {
 	})
 
 	t.Run("safety gate", func(t *testing.T) {
-		r := a1cAutoHard("lr-bbbbbbbbbb")
+		r := autoHardFixture("lr-bbbbbbbbbb")
 		r.Text = "Visitors may use the garden gate without asking"
 		r.PermissionPolarity = PermissionGrantOrRelax
 		r.PromotionBasis = &PromotionBasis{QuoteIDs: []string{"ev-bbbbbbbbbb"}}
@@ -238,7 +283,7 @@ func TestA1CAutoHardStandingQualificationBoundaries(t *testing.T) {
 	})
 
 	t.Run("breadth and shadow exempt", func(t *testing.T) {
-		r := a1cAutoHard("lr-cccccccccc")
+		r := autoHardFixture("lr-cccccccccc")
 		r.PromotionBasis = &PromotionBasis{
 			QuoteIDs: []string{"ev-cccccccccc"},
 			Method:   PromotionMethod1107Strict,
@@ -252,15 +297,15 @@ func TestA1CAutoHardStandingQualificationBoundaries(t *testing.T) {
 	})
 }
 
-func TestA1CResidentProjectionCarriesConfirmationAndDisqualificationReason(t *testing.T) {
+func TestHardResidentProjectionCarriesConfirmationAndDisqualificationReason(t *testing.T) {
 	s := NewState()
-	noQuote := a1cAutoHard("lr-aaaaaaaaaa")
-	blocked := a1cAutoHard("lr-bbbbbbbbbb")
+	noQuote := autoHardFixture("lr-aaaaaaaaaa")
+	blocked := autoHardFixture("lr-bbbbbbbbbb")
 	blocked.PermissionPolarity = PermissionGrantOrRelax
 	blocked.PromotionBasis = &PromotionBasis{QuoteIDs: []string{"ev-bbbbbbbbbb"}}
-	allowed := a1cAutoHard("lr-cccccccccc")
+	allowed := autoHardFixture("lr-cccccccccc")
 	allowed.PromotionBasis = &PromotionBasis{QuoteIDs: []string{"ev-cccccccccc"}}
-	confirmed := a1cConfirmedHard("lr-dddddddddd")
+	confirmed := confirmedHardFixture("lr-dddddddddd")
 	for _, r := range []*LedgerRule{noQuote, blocked, allowed, confirmed} {
 		s.Rules[r.ID] = r
 	}
@@ -284,9 +329,9 @@ func TestA1CResidentProjectionCarriesConfirmationAndDisqualificationReason(t *te
 	}
 }
 
-func TestA1CUnifiedLinePathsUseRuleTombstonePolicy(t *testing.T) {
+func TestHardUnifiedLinePathsUseRuleTombstonePolicy(t *testing.T) {
 	s := NewState()
-	hard := a1cConfirmedHard("lr-aaaaaaaaaa")
+	hard := confirmedHardFixture("lr-aaaaaaaaaa")
 	s.Rules[hard.ID] = hard
 	s.RejectedLineages = []entry.LineageTombstone{
 		{
@@ -320,4 +365,66 @@ func TestA1CUnifiedLinePathsUseRuleTombstonePolicy(t *testing.T) {
 	if formatted = s.FormatResidentLines(nil, day, DefaultPolicy(), opts); len(formatted) != 0 {
 		t.Fatalf("unified formatting after explicit retirement = %+v, want none", formatted)
 	}
+}
+
+func TestHardAutoQualificationUsesStoreAndV07BoundClasses(t *testing.T) {
+	pol := DefaultPolicy()
+	s := NewState()
+
+	t.Run("bound class leaves", func(t *testing.T) {
+		st := v07Fixture()
+		r := v07Rule("lr-aaaaaaaaaa", []string{"i-cls-a"}, nil)
+		r.Status = StatusHard
+		r.ConfirmedBy = "evidence_auto"
+		r.HardReason = HardViolationPromoted
+		if ok, reason := s.standingQualifiedWithReason(r, st, "2026-11-30", pol, false); !ok {
+			t.Fatalf("bound-class auto hard rejected: reason=%q", reason)
+		}
+	})
+
+	t.Run("abstract root is not inherited", func(t *testing.T) {
+		st := v07Fixture()
+		r := v07Rule("lr-bbbbbbbbbb", nil, []string{"i-abs"})
+		r.Status = StatusHard
+		r.ConfirmedBy = "evidence_auto"
+		r.HardReason = HardViolationPromoted
+		if ok, reason := s.standingQualifiedWithReason(r, st, "2026-11-30", pol, false); ok || reason != entry.ExitReasonAutoHardNoUserQuote {
+			t.Fatalf("abstract-only auto hard = (%t, %q), want false/%q", ok, reason, entry.ExitReasonAutoHardNoUserQuote)
+		}
+	})
+
+	entryWithEvidence := func(id string, ev entry.Evidence) *entry.Entry {
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Type: "correction",
+			Text:     "Verify the library sorting log before closing",
+			Evidence: []entry.Evidence{ev},
+		}
+		entry.ApplyMemoryClassV06(e, entry.ClassUniversalContract)
+		return e
+	}
+
+	t.Run("reporting-only quote", func(t *testing.T) {
+		st := &store.State{Entries: map[string]*entry.Entry{
+			"i-report": entryWithEvidence("i-report", entry.Evidence{
+				Day: "2026-12-10", Source: entry.SrcAssistant, Ref: "chats/synthetic-report",
+				Role: "assistant", Quote: "The sorting log was checked.",
+			}),
+		}}
+		r := autoHardFixture("lr-cccccccccc")
+		r.EvidenceIDs = []string{"i-report"}
+		if ok, reason := s.standingQualifiedWithReason(r, st, "2026-12-11", pol, false); ok || reason != entry.ExitReasonAutoHardNoUserQuote {
+			t.Fatalf("reporting-only auto hard = (%t, %q), want false/%q", ok, reason, entry.ExitReasonAutoHardNoUserQuote)
+		}
+	})
+
+	t.Run("direct user quote", func(t *testing.T) {
+		st := &store.State{Entries: map[string]*entry.Entry{
+			"i-direct": entryWithEvidence("i-direct", v07Ev("2026-12-10", entry.SrcAsk, "asks/synthetic-card", "verify the sorting log")),
+		}}
+		r := autoHardFixture("lr-dddddddddd")
+		r.EvidenceIDs = []string{"i-direct"}
+		if ok, reason := s.standingQualifiedWithReason(r, st, "2026-12-11", pol, false); !ok {
+			t.Fatalf("direct-quote auto hard rejected: reason=%q", reason)
+		}
+	})
 }

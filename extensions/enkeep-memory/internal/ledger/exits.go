@@ -214,7 +214,8 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 // consumer-side tombstone filter.
 func TombstonedItemExitTrace(it entry.ResidentLedgerItem) entry.ExitTraceItem {
 	kind := "ledger_rule"
-	if it.Kind == entry.LedgerKindGuardrail {
+	normalizedKind := strings.ToLower(strings.TrimSpace(it.Kind))
+	if normalizedKind == entry.LedgerKindGuardrail || it.GuardrailExempt {
 		kind = "guardrail"
 	}
 	return entry.ExitTraceItem{

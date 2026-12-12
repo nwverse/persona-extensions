@@ -13,7 +13,7 @@ import (
 
 // All fixtures in this file are synthetic, neutral examples with invented identifiers.
 
-func a1cPortraitWithClaim(t *testing.T, claimID, ruleID, text string) *portrait.Portrait {
+func portraitWithClaimFixture(t *testing.T, claimID, ruleID, text string) *portrait.Portrait {
 	t.Helper()
 	pt := portrait.New("en")
 	pt.GeneratedAt = "2026-12-11T08:00:00Z"
@@ -38,13 +38,13 @@ func a1cPortraitWithClaim(t *testing.T, claimID, ruleID, text string) *portrait.
 	return pt
 }
 
-func TestA1COnlineTombstoneFilterKeepsConfirmedHardStanding(t *testing.T) {
+func TestHardOnlineTombstoneFilterKeepsConfirmedHardStanding(t *testing.T) {
 	const (
 		ruleID  = "lr-aaaaaaaaaa"
 		claimID = "pt-aaaaaaaaaa"
 		text    = "Return library books before the listed due date"
 	)
-	pt := a1cPortraitWithClaim(t, claimID, ruleID, text)
+	pt := portraitWithClaimFixture(t, claimID, ruleID, text)
 	if !pt.RejectClaim(claimID, "2026-12-11T09:00:00Z") {
 		t.Fatal("portrait claim rejection failed")
 	}
@@ -100,7 +100,7 @@ func TestA1COnlineTombstoneFilterKeepsConfirmedHardStanding(t *testing.T) {
 	}
 }
 
-func TestA1CMergeLedgerTombstoneExitTracesPreservesStanding(t *testing.T) {
+func TestHardMergeLedgerTombstoneExitTracesPreservesStanding(t *testing.T) {
 	traces := []entry.ExitTraceItem{
 		{ID: "lr-aaaaaaaaaa", Disposition: entry.ExitDispStanding},
 		{ID: "lr-bbbbbbbbbb", Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonPendingUserConfirm},
@@ -126,12 +126,14 @@ func TestA1CMergeLedgerTombstoneExitTracesPreservesStanding(t *testing.T) {
 	}
 }
 
-func TestA1CPortraitRejectDoesNotRetireConfirmedHardRule(t *testing.T) {
+func TestHardPortraitRejectDoesNotRetireConfirmedHardRule(t *testing.T) {
 	a := newV06PR2App(t)
 	const (
-		ruleID  = "lr-bbbbbbbbbb"
-		claimID = "pt-bbbbbbbbbb"
-		text    = "Keep kitchen knives in the locked drawer"
+		ruleID     = "lr-bbbbbbbbbb"
+		ordinaryID = "lr-cccccccccc"
+		claimID    = "pt-bbbbbbbbbb"
+		text       = "Keep kitchen knives in the locked drawer"
+		ordinaryTx = "Label the library return bins by floor"
 	)
 
 	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
@@ -140,11 +142,16 @@ func TestA1CPortraitRejectDoesNotRetireConfirmedHardRule(t *testing.T) {
 			Status: ledger.StatusHard, Origin: ledger.OriginSeedConfirmed, ConfirmedBy: "seed", HardReason: ledger.HardSeedHard,
 			EvidenceIDs: []string{"ev-bbbbbbbbbb"}, FirstSeen: "2026-12-01", LastEvidenceAt: "2026-12-10",
 		}
+		ls.Rules[ordinaryID] = &ledger.LedgerRule{
+			ID: ordinaryID, Kind: ledger.KindRule, Scope: "global", Text: ordinaryTx,
+			Status: ledger.StatusActive, Origin: ledger.OriginExtracted, PermissionPolarity: ledger.PermissionRestrictOrVerify,
+			EvidenceIDs: []string{"ev-bbbbbbbbbb"}, FirstSeen: "2026-12-01", LastEvidenceAt: "2026-12-10",
+		}
 		return true, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pt := a1cPortraitWithClaim(t, claimID, ruleID, text)
+	pt := portraitWithClaimFixture(t, claimID, ruleID, text)
 	if err := portrait.Save(a.c.St.Dir, pt); err != nil {
 		t.Fatal(err)
 	}
@@ -174,4 +181,72 @@ func TestA1CPortraitRejectDoesNotRetireConfirmedHardRule(t *testing.T) {
 		t.Fatalf("portrait claim was not rejected: ok=%v claim=%+v", ok, cl)
 	}
 	waitWarmMemoryPool(t, a)
+
+	// Exercise the real merged-tombstone path: portrait state + ledger state + LiveDelta merges.
+	tombstones := a.sharedRejectedLineages()
+	if len(tombstones) == 0 {
+		t.Fatal("merged rejection lineage is empty after portrait rejection")
+	}
+	mergedPortraitReject := false
+	for _, ts := range tombstones {
+		if ts.MarkedBy == "portrait_reject" {
+			mergedPortraitReject = true
+		}
+	}
+	if !mergedPortraitReject {
+		t.Fatalf("merged tombstones lack portrait rejection: %+v", tombstones)
+	}
+
+	snap := a.c.Live.Snapshot()
+	if snap == nil || snap.State == nil {
+		t.Fatal("live snapshot unavailable")
+	}
+	cands, traces := a.exitTraces(snap.State)
+	hardChosen := false
+	for _, c := range cands {
+		if c.ID == ruleID {
+			hardChosen = true
+			break
+		}
+	}
+	if !hardChosen {
+		t.Fatalf("confirmed hard missing from standing candidates after merged tombstone path: %+v", cands)
+	}
+	byID := make(map[string]entry.ExitTraceItem, len(traces))
+	for _, tr := range traces {
+		byID[tr.ID] = tr
+	}
+	if tr := byID[ruleID]; tr.Disposition != entry.ExitDispStanding {
+		t.Fatalf("confirmed hard trace = %+v, want standing", tr)
+	}
+	ordinaryTrace, ok := byID[ordinaryID]
+	if !ok {
+		t.Fatalf("ordinary active rule %s has no exit trace", ordinaryID)
+	}
+	if ordinaryTrace.Disposition != entry.ExitDispExcluded || ordinaryTrace.ExcludeReason != entry.ExitReasonLedgerTombstoned {
+		t.Fatalf("ordinary tombstoned trace = %+v, want excluded/%s", ordinaryTrace, entry.ExitReasonLedgerTombstoned)
+	}
+	if ordinaryTrace.Text != "" {
+		t.Fatalf("tombstone trace leaked preview text: %+v", ordinaryTrace)
+	}
+
+	page, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200})
+	if err != nil {
+		t.Fatalf("memoryPage after rejection: %v", err)
+	}
+	hardOnPage := false
+	for _, item := range page.Entries {
+		switch item.ID {
+		case ruleID:
+			hardOnPage = true
+			if !item.Standing {
+				t.Fatalf("confirmed hard on page is not standing: %+v", item)
+			}
+		case ordinaryID:
+			t.Fatalf("ordinary tombstoned rule still exported on page: %+v", item)
+		}
+	}
+	if !hardOnPage {
+		t.Fatal("confirmed hard rule missing from memory page after portrait rejection")
+	}
 }

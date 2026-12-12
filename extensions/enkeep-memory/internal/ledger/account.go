@@ -1209,12 +1209,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		if d.LastViolationAt > keep.LastViolationAt {
 			keep.LastViolationAt = d.LastViolationAt
 		}
-		if d.Status == StatusHard && keep.Status != StatusHard {
-			keep.Status = StatusHard
-			if keep.HardReason == "" {
-				keep.HardReason = d.HardReason
-			}
-		} else if d.Status == StatusActive && keep.Status == StatusProposed {
+		if d.Status == StatusActive && keep.Status == StatusProposed {
 			keep.Status = StatusActive
 		}
 		if keep.Polarity == "" && d.Polarity != "" {

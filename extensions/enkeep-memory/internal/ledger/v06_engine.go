@@ -186,6 +186,13 @@ func (s *State) AddLineageTombstone(ts entry.LineageTombstone) bool {
 		}
 		curRetire := isRulePageRetirementTombstone(cur)
 		cRetire := isRulePageRetirementTombstone(c)
+		curUntargetedRetire := hasLedgerRetireMark(cur) && strings.TrimSpace(cur.LedgerRef) == ""
+		cUntargetedRetire := hasLedgerRetireMark(c) && strings.TrimSpace(c.LedgerRef) == ""
+		// An ID-less retirement marker must never inherit a target while coalescing with another tombstone.
+		if (curUntargetedRetire || cUntargetedRetire) &&
+			(strings.TrimSpace(cur.LedgerRef) != "" || strings.TrimSpace(c.LedgerRef) != "") {
+			continue
+		}
 		// Rule-page retirements are ID-specific. Do not fold two different explicit targets into one
 		// tombstone, and never let a later lineage rejection overwrite the ledger_retire marker.
 		if (curRetire || cRetire) &&
@@ -314,9 +321,14 @@ func logHardPolicyEvent(r *LedgerRule, op, reason string) {
 	}))
 }
 
-// isRulePageRetirementTombstone reports whether ts is an explicit rule-page retirement with a concrete target.
+// hasLedgerRetireMark reports whether ts carries the rule-page retirement marker, even if its target is malformed/empty.
+func hasLedgerRetireMark(ts entry.LineageTombstone) bool {
+	return strings.EqualFold(strings.TrimSpace(ts.MarkedBy), "ledger_retire")
+}
+
+// isRulePageRetirementTombstone reports whether ts is a valid rule-page retirement with a concrete target.
 func isRulePageRetirementTombstone(ts entry.LineageTombstone) bool {
-	return strings.EqualFold(strings.TrimSpace(ts.MarkedBy), "ledger_retire") && strings.TrimSpace(ts.LedgerRef) != ""
+	return entry.TombstoneBlocksConfirmedHard(ts, ts.LedgerRef)
 }
 
 // RetireByLineage writes a shared rejection tombstone for (ledgerRef, evidenceIDs, text) and retires every
@@ -1346,8 +1358,15 @@ func (s *State) standingQualifiedWithReason(r *LedgerRule, st *store.State, asOf
 		if blocked, _ := s.isRuleBlockedBySafetyGates(r, st, preserveCoreProfile); blocked {
 			return false, entry.ExitReasonAutoHardSafetyBlocked
 		}
-		prov := CollectRuleProvenance(r, st)
-		if prov.NonS6UserQuotes < 1 {
+		if UsesV07Provenance(r) {
+			if st != nil {
+				if CollectRuleProvenanceV07(r, st).Quotes < 1 {
+					return false, entry.ExitReasonAutoHardNoUserQuote
+				}
+			} else if r.PromotionBasis == nil || len(r.PromotionBasis.QuoteIDs) < 1 {
+				return false, entry.ExitReasonAutoHardNoUserQuote
+			}
+		} else if CollectRuleProvenance(r, st).NonS6UserQuotes < 1 {
 			return false, entry.ExitReasonAutoHardNoUserQuote
 		}
 		return true, ""

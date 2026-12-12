@@ -571,7 +571,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		// Apply curated compact text updates (never overwriting T0 UserEdited rules).
 		for _, cp := range out.Compacts {
 			r := s.Resolve(cp.RuleID)
-			if r == nil || r.Status == StatusRetired || r.UserEdited {
+			if r == nil || r.Status == StatusRetired || r.UserEdited || r.Status == StatusHard {
 				continue
 			}
 			ct := cleanModelText(cp.CompactText, "", lang, &res.ScriptContaminated)
