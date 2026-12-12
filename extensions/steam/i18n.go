@@ -1363,9 +1363,9 @@ var english = text{
 		modeDrills:   "Drills",
 		modeSources:  "Sources",
 
-		patchStaleBadge:     "Update",
-		patchStaleTitle:     "New patch detected — refresh topic with AI",
-		patchStaleDetailFmt: "%s (%s) is newer than the last synced update (%s).",
+		patchStaleBadge:     "Revise with AI",
+		patchStaleTitle:     "A game update came out after this guide",
+		patchStaleDetailFmt: "%s (%s) · Guide updated %s. Some details may have changed.",
 
 		sectionsListTitle: "Chapters",
 		activeSection:     "Reading",
@@ -2234,9 +2234,9 @@ var chinese = text{
 		modeDrills:   "决策练习",
 		modeSources:  "来源",
 
-		patchStaleBadge:     "有更新",
-		patchStaleTitle:     "检测到新补丁 — 建议用 AI 刷新专题",
-		patchStaleDetailFmt: "「%s」（%s）晚于本专题已同步的官方更新日期（%s）。",
+		patchStaleBadge:     "AI 修订攻略",
+		patchStaleTitle:     "攻略更新后，游戏发布了新补丁",
+		patchStaleDetailFmt: "「%s」（%s）· 攻略更新于 %s，部分内容可能需要核对。",
 
 		sectionsListTitle: "章节目录",
 		activeSection:     "阅读中",

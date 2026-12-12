@@ -284,6 +284,14 @@ func (a *app) latestCachedOfficialNews(appID uint32) *gameNewsItem {
 	return latest
 }
 
+func (a *app) newerGuidePatch(topic *GameTopic) *gameNewsItem {
+	latest := a.latestCachedOfficialNews(topic.AppID)
+	if latest == nil || topic.UpdatedAt.IsZero() || latest.Date <= topic.UpdatedAt.Unix() {
+		return nil
+	}
+	return latest
+}
+
 func mahjongPracticeSections(t *text, stats MahjongPracticeStats, meta uiReqMeta) []wire.Section {
 	var launchItems []wire.Component
 	if meta.isWeb() {
@@ -678,19 +686,19 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 		pin = button(t.topics.unpin, topicUnpinAction)
 	}
 	headerExtras := []wire.Component{pin}
-	if topic.LastSyncedNewsAt > 0 {
-		if latest := a.latestCachedOfficialNews(topic.AppID); latest != nil && latest.Date > topic.LastSyncedNewsAt {
-			headerExtras = append(headerExtras, wire.Component{
-				Type:      wire.ComponentRow,
-				Key:       "topic-patch-stale-" + id,
-				Title:     t.topics.patchStaleTitle,
-				Subtitle:  fmt.Sprintf(t.topics.patchStaleDetailFmt, truncateRunes(latest.Title, 80), time.Unix(latest.Date, 0).UTC().Format(time.DateOnly), time.Unix(topic.LastSyncedNewsAt, 0).UTC().Format(time.DateOnly)),
-				Icon:      wire.NavIconWarning,
-				IconColor: "amber",
-				Badge:     &wire.Badge{Text: t.topics.patchStaleBadge, Tone: wire.ToneCaution},
-				Action:    &wire.Action{ID: topicRefreshAction},
-			})
+	if latest := a.newerGuidePatch(topic); latest != nil {
+		hint := wire.Component{
+			Type:     wire.ComponentRow,
+			Key:      "topic-patch-stale-" + id,
+			Title:    t.topics.patchStaleTitle,
+			Subtitle: fmt.Sprintf(t.topics.patchStaleDetailFmt, truncateRunes(latest.Title, 80), time.Unix(latest.Date, 0).UTC().Format(time.DateOnly), topic.UpdatedAt.UTC().Format(time.DateOnly)),
+			Icon:     wire.NavIconInfo,
 		}
+		if a.ai.setupHint(t, topicRefreshAction) == "" {
+			hint.Badge = &wire.Badge{Text: t.topics.patchStaleBadge, Tone: wire.ToneNeutral}
+			hint.Action = &wire.Action{ID: topicRefreshAction}
+		}
+		headerExtras = append(headerExtras, hint)
 	}
 
 	var sideFacts []wire.Component
@@ -1556,12 +1564,10 @@ func (a *app) topicRefreshComposeAction(t *text, st pageState) (*wire.ActionResu
 	if a.stores.topics != nil {
 		if topic, err := a.stores.topics.Get(st.TopicAppID, ""); err == nil && topic != nil {
 			gameName = topic.GameName
-			if topic.LastSyncedNewsAt > 0 {
-				if latest := a.latestCachedOfficialNews(topic.AppID); latest != nil && latest.Date > topic.LastSyncedNewsAt {
-					notes = fmt.Sprintf("Newer official update detected: %s (%s)",
-						truncateRunes(latest.Title, 120),
-						time.Unix(latest.Date, 0).UTC().Format(time.DateOnly))
-				}
+			if latest := a.newerGuidePatch(topic); latest != nil {
+				notes = fmt.Sprintf("Newer official update detected: %s (%s)",
+					truncateRunes(latest.Title, 120),
+					time.Unix(latest.Date, 0).UTC().Format(time.DateOnly))
 			}
 		}
 	}

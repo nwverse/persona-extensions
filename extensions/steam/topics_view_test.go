@@ -530,7 +530,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 		AppID: firstApp,
 		GID:   "9001",
 		Title: "Patch 2.4 Balance Update",
-		Date:  syncedAt + 86400*10,
+		Date:  now().Add(time.Minute).Unix(),
 		URL:   "https://store.steampowered.com/news/app/100/view/9001",
 	}}
 	a.publicData.news.read(context.Background(), fmt.Sprintf("%d/true/false", firstApp), newsTTL, false, func(context.Context) (*[]gameNewsItem, problem) {
@@ -729,7 +729,7 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	}
 
 	// When LastSyncedNewsAt is already up to date with cached official news, the staleness banner must stay hidden.
-	upToDateAt := syncedAt + 86400*10
+	upToDateAt := newerNews[0].Date
 	if _, err := a.stores.topics.Upsert(GameTopicUpdate{
 		AppID:            firstApp,
 		LastSyncedNewsAt: &upToDateAt,
@@ -1010,6 +1010,62 @@ func detailActionView(t *testing.T, a *app, p wire.UIParams, prev wire.View, act
 		t.Fatalf("wire.CheckView(%s): %v", action, err)
 	}
 	return roundTripped
+}
+
+func TestGuideFreshnessUsesContentTimeAndCachedOfficialUpdates(t *testing.T) {
+	for _, version := range []int{12, 15} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			fake := newFakeSteam(t, time.Second)
+			now, _ := syntheticClock()
+			application := &app{}
+			host := startCacheHost(t, application, fake.http, fake.key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q}`, fixtureID), now)
+			patchTime := now().Add(-time.Hour)
+			_, err := application.stores.topics.Upsert(exampleTopicUpdate(firstApp), patchTime.Add(-24*time.Hour))
+			requireStoreOK(t, err)
+			id := appIDText(firstApp)
+			nav := dslNav(version, "en")
+			open := func() wire.View {
+				view := detailActionView(t, application, nav, wire.View{}, openTopicPrefix+id, nil)
+				requireStoreOK(t, checkDSLVersion(view, version))
+				contains(t, findComponentByKey(view, "topic-section-md-"+id).Text, "ryanmen")
+				return view
+			}
+			cache := func(scope, title string, date int64) {
+				application.publicData.news.read(t.Context(), id+scope, newsTTL, true, func(context.Context) (*[]gameNewsItem, problem) {
+					return &[]gameNewsItem{{AppID: firstApp, Title: title, Date: date}}, ""
+				})
+			}
+			cache("/false/false", "Unofficial", now().Unix())
+			if findComponentByKey(open(), "topic-patch-stale-"+id) != nil {
+				t.Fatal("mixed-feed news was treated as official")
+			}
+			cache("/true/false", "Old patch", patchTime.Add(-48*time.Hour).Unix())
+			cache("/true/true", "Patch 3.1", patchTime.Unix())
+			view := open()
+			hint := findComponentByKey(view, "topic-patch-stale-"+id)
+			if hint == nil || hint.Action == nil || hint.Action.ID != topicRefreshAction {
+				t.Fatalf("missing revision shortcut without synced-news metadata: %+v", hint)
+			}
+			contains(t, hint.Subtitle, "Patch 3.1", patchTime.Format(time.DateOnly))
+			if active, err := application.stores.topics.Context(); err != nil || active != nil {
+				t.Fatalf("reading triggered AI handoff: %+v, %v", active, err)
+			}
+			actionResult(t, host, nav, view, hint.Action.ID, nil)
+			active, err := application.stores.topics.Context()
+			requireStoreOK(t, err)
+			contains(t, active.Notes, "Patch 3.1")
+			for _, revised := range []time.Time{patchTime, now()} {
+				_, err = application.stores.topics.Upsert(GameTopicUpdate{AppID: firstApp, LastSyncedNewsAt: new(int64(1))}, revised)
+				requireStoreOK(t, err)
+				if findComponentByKey(open(), "topic-patch-stale-"+id) != nil {
+					t.Fatal("a current guide was marked outdated")
+				}
+			}
+			if fake.hit(newsForAppPath) != 0 {
+				t.Fatal("local guide should not request news")
+			}
+		})
+	}
 }
 
 func TestTopicDetailSplitLayoutV15LocalTabsAndV12DowngradeBilingual(t *testing.T) {
