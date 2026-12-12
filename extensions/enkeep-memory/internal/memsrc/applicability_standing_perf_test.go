@@ -15,6 +15,7 @@ import (
 func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 	ClearPagePoolCache()
 	const asOf = "2026-12-12"
+	const backingDay = "2026-11-15"
 
 	st := &store.State{
 		Entries:    map[string]*entry.Entry{},
@@ -47,7 +48,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "proj-alpha"}}, Ss: entry.ClaimStated, D: true}
 			coord = projAlphaCoord
 		}
-		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, coord)
+		e := synthAppRuleEntry(t, eid, text, "", "", backingDay, key, coord)
 		e.Origin = entry.Behavior
 		st.Entries[eid] = e
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
@@ -77,7 +78,8 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		if i%2 == 1 {
 			key = entry.ClaimKey{Ss: entry.ClaimStated, D: true}
 		}
-		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, mainCoord)
+		e := synthAppRuleEntry(t, eid, text, "", "", backingDay, key, mainCoord)
+		e.Origin = entry.Behavior
 		st.Entries[eid] = e
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
 			ID:              lid,
@@ -104,7 +106,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 		if i%2 == 0 {
 			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}
 		}
-		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, mainCoord)
+		e := synthAppRuleEntry(t, eid, text, "", "", backingDay, key, mainCoord)
 		e.Origin = entry.Behavior
 		e.Facet = entry.Persona
 		e.Type = "role"
@@ -140,7 +142,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 			key = entry.ClaimKey{Ss: entry.ClaimStated, D: true}
 			coord = mainCoord
 		}
-		e := synthAppRuleEntry(t, eid, text, "", "", asOf, key, coord)
+		e := synthAppRuleEntry(t, eid, text, "", "", backingDay, key, coord)
 		e.Origin = entry.Behavior
 		e.Facet = entry.Judgement
 		st.Entries[eid] = e
@@ -174,7 +176,7 @@ func TestApplicabilityStanding_SingleFoldPerCandidate(t *testing.T) {
 			key = entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true}
 			coord = mainCoord
 		}
-		e := synthAppRuleEntry(t, eid, text, "", exc, asOf, key, coord)
+		e := synthAppRuleEntry(t, eid, text, "", exc, backingDay, key, coord)
 		e.Origin = entry.Behavior
 		st.Entries[eid] = e
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
