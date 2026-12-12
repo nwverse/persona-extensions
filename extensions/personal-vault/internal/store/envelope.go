@@ -54,7 +54,7 @@ type wrappingKey struct {
 
 func (key *wrappingKey) wipe() {
 	clear(key.material)
-	key.material = nil
+	*key = wrappingKey{mode: key.mode}
 }
 
 type snapshot struct {

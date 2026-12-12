@@ -58,7 +58,7 @@ func (store *Store) Unlock(passphrase string) error {
 	if store.key.mode != KeyModePassphrase {
 		return ErrKeyMode
 	}
-	raw, err := readBackup(store.path)
+	raw, err := readVaultFile(store.path)
 	if err != nil {
 		return err
 	}
@@ -66,16 +66,12 @@ func (store *Store) Unlock(passphrase string) error {
 	if err != nil {
 		return err
 	}
-	state.wipe()
+	defer state.wipe()
 	if state.id != store.id {
 		key.wipe()
 		return ErrCorruptedVault
 	}
-	if err := os.Chmod(filepath.Dir(store.path), 0o700); err != nil {
-		key.wipe()
-		return err
-	}
-	if err := os.Chmod(store.path, 0o600); err != nil {
+	if err := secureVault(store.path); err != nil {
 		key.wipe()
 		return err
 	}
@@ -85,15 +81,27 @@ func (store *Store) Unlock(passphrase string) error {
 }
 
 func (store *Store) EnablePassphrase(passphrase string) (uint64, error) {
-	return store.rotate(KeyModeVaultKey, "", KeyModePassphrase, passphrase)
+	return store.rotate(credential{mode: KeyModeVaultKey}, credential{KeyModePassphrase, passphrase})
 }
 
 func (store *Store) ChangePassphrase(currentPassphrase, newPassphrase string) (uint64, error) {
-	return store.rotate(KeyModePassphrase, currentPassphrase, KeyModePassphrase, newPassphrase)
+	return store.rotate(credential{KeyModePassphrase, currentPassphrase}, credential{KeyModePassphrase, newPassphrase})
 }
 
 func (store *Store) DisablePassphrase(currentPassphrase, vaultKeyHex string) (uint64, error) {
-	return store.rotate(KeyModePassphrase, currentPassphrase, KeyModeVaultKey, vaultKeyHex)
+	return store.rotate(credential{KeyModePassphrase, currentPassphrase}, credential{KeyModeVaultKey, vaultKeyHex})
+}
+
+type credential struct {
+	mode   KeyMode
+	secret string
+}
+
+func (cred credential) newKey() (wrappingKey, error) {
+	if cred.mode == KeyModePassphrase {
+		return newPassphraseKey(cred.secret)
+	}
+	return parseKey(cred.secret)
 }
 
 func (state *snapshot) reencrypt(key wrappingKey) ([]byte, error) {
@@ -102,13 +110,13 @@ func (state *snapshot) reencrypt(key wrappingKey) ([]byte, error) {
 	return state.encode(key)
 }
 
-func (store *Store) rotate(from KeyMode, current string, to KeyMode, replacement string) (uint64, error) {
+func (store *Store) rotate(current, replacement credential) (uint64, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
 	if store.key.material == nil {
 		return 0, ErrLocked
 	}
-	if store.key.mode != from {
+	if store.key.mode != current.mode {
 		return 0, ErrKeyMode
 	}
 	state, err := store.read()
@@ -122,8 +130,8 @@ func (store *Store) rotate(from KeyMode, current string, to KeyMode, replacement
 	if state.id != store.id || state.version == math.MaxUint64 {
 		return 0, ErrVersionConflict
 	}
-	if from == KeyModePassphrase {
-		provided, err := store.key.kdf.derive(current)
+	if current.mode == KeyModePassphrase {
+		provided, err := store.key.kdf.derive(current.secret)
 		if err != nil {
 			return 0, err
 		}
@@ -133,12 +141,7 @@ func (store *Store) rotate(from KeyMode, current string, to KeyMode, replacement
 			return 0, ErrInvalidKey
 		}
 	}
-	var next wrappingKey
-	if to == KeyModePassphrase {
-		next, err = newPassphraseKey(replacement)
-	} else {
-		next, err = parseKey(replacement)
-	}
+	next, err := replacement.newKey()
 	if err != nil {
 		return 0, err
 	}

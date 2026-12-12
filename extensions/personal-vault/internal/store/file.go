@@ -46,6 +46,13 @@ func regularFile(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
+func readVaultFile(path string) ([]byte, error) {
+	if _, err := regularFile(path); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+
 func probeHeader(path string) (envelopeHeader, error) {
 	info, err := regularFile(path)
 	if err != nil {
@@ -82,11 +89,18 @@ func prepareDir(dataDir string) error {
 	return os.Chmod(dataDir, 0o700)
 }
 
+func secureVault(path string) error {
+	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
 func Open(dataDir, keyHex string) (*Store, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
 	path := filepath.Join(dataDir, "vault.pv")
-	raw, err := readBackup(path)
+	raw, err := readVaultFile(path)
 	var meta envelopeHeader
 	if err == nil {
 		meta, err = readHeader(bytes.NewReader(raw), int64(len(raw)))
@@ -106,20 +120,18 @@ func Open(dataDir, keyHex string) (*Store, error) {
 	store := &Store{path: path, key: key}
 	if raw == nil {
 		rand.Read(store.id[:])
+		err = prepareDir(dataDir)
 	} else {
-		state, err := meta.decrypt(key, raw)
-		if err != nil {
+		state, decryptErr := meta.decrypt(key, raw)
+		if decryptErr != nil {
 			key.wipe()
-			return nil, err
+			return nil, decryptErr
 		}
 		store.id = state.id
 		state.wipe()
-		if err := os.Chmod(store.path, 0o600); err != nil {
-			key.wipe()
-			return nil, err
-		}
+		err = secureVault(path)
 	}
-	if err := prepareDir(dataDir); err != nil {
+	if err != nil {
 		key.wipe()
 		return nil, err
 	}
@@ -138,7 +150,7 @@ func (store *Store) read() (*snapshot, error) {
 	if store.key.material == nil {
 		return nil, ErrLocked
 	}
-	raw, err := readBackup(store.path)
+	raw, err := readVaultFile(store.path)
 	if errors.Is(err, os.ErrNotExist) && store.key.mode == KeyModeVaultKey {
 		return nil, nil
 	}
