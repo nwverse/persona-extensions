@@ -40,6 +40,7 @@ type text struct {
 	wishTarget                             wishlistTargetText
 	wishRadar                              wishlistRadarText
 	wishHistory                            wishlistHistoryText
+	sale                                   saleBudgetText
 	recap                                  recapText
 	insights                               insightsText
 	memory                                 memoryText
@@ -421,6 +422,11 @@ type backlogText struct {
 	pickFamiliar, pickRecent, pickTime, pickPlaying, pickQueued      string
 	pickPaused, pickUnplayed, pickTried, pickLongTerm, pickCompleted string
 	pickRating, pickTags                                             string
+}
+
+type saleBudgetText struct {
+	title, amount, calculate, collapse, changed, invalid, order string
+	total, left, saved, excluded, unknown, empty                string
 }
 
 type wishlistTargetText struct {
@@ -878,6 +884,10 @@ var english = text{
 		nextSprint:     "Next easiest",
 		perfected:      "100% Perfected",
 		remainingFmt:   "%d left",
+	},
+	sale: saleBudgetText{
+		title: "Sale budget", amount: "Budget (%s)", calculate: "Plan purchases", collapse: "Collapse", changed: "Store currency changed. Enter a new budget.", invalid: "Enter a positive budget with up to two decimal places.", order: "Next in list order",
+		total: "Total (%d games)", left: "Remaining", saved: "Savings", excluded: "Excluded: %d free · %d unpriced · %d other currencies.", unknown: "%d missing original prices are not counted toward savings.", empty: "No priced games fit this budget.",
 	},
 	wishTarget: wishlistTargetText{
 		watchList: "Local price watchlist", watchAdd: "Watch price locally", watchSave: "Save and watch locally", watchRemove: "Stop watching",
@@ -1750,6 +1760,10 @@ var chinese = text{
 		nextSprint:     "最易冲刺",
 		perfected:      "全成就达成",
 		remainingFmt:   "还差 %d 项",
+	},
+	sale: saleBudgetText{
+		title: "大促预算", amount: "本次预算（%s）", calculate: "计算购买组合", collapse: "收起", changed: "商店币种已变化，请重新输入预算。", invalid: "请输入大于零的预算，最多保留两位小数。", order: "按清单顺序选入",
+		total: "合计（%d 款）", left: "剩余预算", saved: "共节省", excluded: "已排除：免费 %d 款 · 无现价 %d 款 · 跨币种 %d 款。", unknown: "另有 %d 款缺少原价，未计入节省额。", empty: "暂无符合预算的在售游戏。",
 	},
 	wishTarget: wishlistTargetText{
 		watchList: "本地价格关注清单", watchAdd: "加入本地价格关注", watchSave: "保存并加入本地关注", watchRemove: "移出本地关注",

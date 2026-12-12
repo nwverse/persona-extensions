@@ -87,6 +87,10 @@ type pageState struct {
 	WishPage           int         `json:"wishlist_page,omitempty"`
 	WatchPage          int         `json:"watch_page,omitempty"`
 	WatchScope         string      `json:"watch_scope,omitempty"`
+	SaleOpen           bool        `json:"sale_open,omitempty"`
+	SaleCurrency       string      `json:"sale_currency,omitempty"`
+	SaleBudget         uint32      `json:"sale_budget,omitempty"`
+	SalePage           int         `json:"sale_page,omitempty"`
 	AppID              uint32      `json:"appid,omitempty"`
 	From               string      `json:"from,omitempty"`
 	News               bool        `json:"news,omitempty"`
@@ -239,6 +243,7 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.RecentPage < 0 || st.RecentPage > maxGames/pageSize ||
 		st.LibraryPage < 0 || st.LibraryPage > maxGames/pageSize ||
 		st.WatchPage < 0 || st.WatchPage > maxWishlistTargetsPerAccount/pageSize ||
+		st.SalePage < 0 || st.SalePage > (maxWishlistItems+maxWishlistTargetsPerAccount)/pageSize ||
 		st.WishPage < 0 || st.WishPage > maxWishlistItems/pageSize {
 		return pageState{}, invalid(t.invalidPage)
 	}
@@ -812,6 +817,21 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WatchPage++
 	case "watch-previous":
 		st.WatchPage--
+	case saleToggleAction:
+		st.SaleOpen = !st.SaleOpen
+	case salePlanAction:
+		amount, ok := parsePriceUnits(r.Values[saleBudgetField])
+		if st.Tab != tabWishlist || !st.SaleOpen || !validCurrencyCode(st.SaleCurrency) {
+			return nil, invalid(t.invalidAction)
+		}
+		if !ok {
+			return nil, invalid(t.sale.invalid)
+		}
+		st.SaleBudget, st.SalePage = amount, 0
+	case "sale-next":
+		st.SalePage++
+	case "sale-previous":
+		st.SalePage--
 	case watchAddAction, watchRemoveAction, watchSaveAction:
 		return a.storeTargetAction(ctx, r, t, st)
 	case "backlog-save", "backlog-clear":
@@ -1811,6 +1831,16 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 		}
 	}
 	st.WatchScope = ""
+	if st.SaleOpen {
+		sections = append(sections, saleBudgetSection(t, &st, storeCurrency(wishCountry), wishTargets, histories, now, wishes, watches))
+	} else if len(items) > 0 {
+		title := t.sale.title + " · " + storeCurrency(wishCountry)
+		if len(sections) > 0 {
+			sections[0].Link = &wire.SectionLink{Title: title, Action: wire.Action{ID: saleToggleAction}}
+		} else {
+			wl.Items = append(wl.Items, button(title, saleToggleAction))
+		}
+	}
 	if watches.Data != nil {
 		st.WatchScope = steamID
 		sections = append(sections, watchSection(t, watches, &st, wishTargets, histories, d.setup == "" && d.config.AllowsInboxEvents(), now))
