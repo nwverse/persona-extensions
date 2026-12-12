@@ -608,6 +608,7 @@ func generateReviewBundleWithProfileOptions(stateDir, outDir, lang string, resid
 	ov, ledState, ptExisting := src.Overview, src.Ledger, src.Portrait
 	if withRefresh {
 		ov = refreshOverviewInMemory(st, ov, today)
+		src.Overview = ov
 	}
 
 	prof, err := profile.Load(dir)
