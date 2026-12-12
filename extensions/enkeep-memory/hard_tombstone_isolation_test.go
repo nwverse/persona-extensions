@@ -235,6 +235,10 @@ func TestHardPortraitRejectDoesNotRetireConfirmedHardRule(t *testing.T) {
 		t.Fatalf("tombstone trace leaked preview text: %+v", ordinaryTrace)
 	}
 
+	a.c.St.Lock()
+	a.c.Publish()
+	a.c.St.Unlock()
+	a.DrainPublish()
 	page, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200})
 	if err != nil {
 		t.Fatalf("memoryPage after rejection: %v", err)
