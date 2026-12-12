@@ -446,7 +446,7 @@ func TestMonthlyAndContractsHardProtection(t *testing.T) {
 			}
 		}},
 	}
-	if _, err := r.Monthly(context.Background(), st, s, "2026-11"); err != nil {
+	if _, err := r.Monthly(context.Background(), st, s, "2026-11", "2026-12-01"); err != nil {
 		t.Fatalf("Monthly: %v", err)
 	}
 	if s.Patterns["ov:0000000013"].Lifecycle != EraClosed {
