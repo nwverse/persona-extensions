@@ -67,12 +67,17 @@ func TestCollectionCoopEvidence(t *testing.T) {
 func TestCollectionGroupCoverage(t *testing.T) {
 	peers := []string{syntheticFriendID(0), syntheticFriendID(1), syntheticFriendID(2), syntheticFriendID(3)}
 	var calls atomic.Int32
+	var truncated atomic.Bool
 	client := newFriendsClient(t, "secret", func(w http.ResponseWriter, req *http.Request) {
 		calls.Add(1)
 		switch req.URL.Path {
 		case friendListPath:
 			sendFriendList(t, w, req, peers[:3])
 		case ownedPath:
+			if truncated.Load() && req.URL.Query().Get("steamid") == peers[0] {
+				fmt.Fprint(w, `{"response":{"game_count":3,"games":[{"appid":1}]}}`)
+				return
+			}
 			switch req.URL.Query().Get("steamid") {
 			case fixtureID, peers[0], peers[1]:
 				sendFriendGames(w, []game{{AppID: 1, Name: peers[0]}, {AppID: 2}, {AppID: 3}})
@@ -126,6 +131,25 @@ func TestCollectionGroupCoverage(t *testing.T) {
 	if err != nil || page.Total != 1 || page.Rejected != 1 || page.Pending != 0 {
 		t.Fatal(page, err)
 	}
+	truncated.Store(true)
+	tools := boundCollection(t)
+	tools.data = data
+	tools.sources.Friends = true
+	edit := workspace.Edit[[]collection.Operation]{ExpectedRevision: 2, RequestID: "team", Operation: []collection.Operation{
+		{Kind: collection.SetTeam, Players: 3, Members: peers[:2]}, {Kind: collection.Add, AppID: 2},
+	}}
+	if _, _, err := tools.store.apply(tools.target.Scope(), tools.target, edit, collectionOwner); err != nil {
+		t.Fatal(err)
+	}
+	result, err := tools.Query(t.Context(), json.RawMessage(`{"kind":"coop","appids":[2]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coverage := result.Coverage
+	if !coverage.Partial || !coverage.Truncated || coverage.SharedCount != 1 || coverage.Games[0].Ownership != unknownEvidence || coverage.Games[0].Owners != 2 || coverage.Matched != 0 {
+		t.Fatal(coverage)
+	}
+	assertCollectionPrivacy(t, result)
 }
 
 func TestCollectionWatchBridge(t *testing.T) {

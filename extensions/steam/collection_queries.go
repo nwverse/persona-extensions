@@ -78,6 +78,7 @@ func evaluateCandidate(summary GameSummary, item collection.CandidateItem, histo
 type collectionOffer struct {
 	Price            *storePrice  `json:"price,omitempty"`
 	Watched          bool         `json:"watched"`
+	WatchCurrency    string       `json:"watch_currency,omitempty"`
 	TargetUnits      uint32       `json:"target_units,omitempty"`
 	TargetCurrency   string       `json:"target_currency,omitempty"`
 	TargetMet        bool         `json:"target_met"`
@@ -149,19 +150,28 @@ func (data *steamData) collectionCandidates(account, language string, list colle
 		item, _ := list.Item(id)
 		result := evaluateCandidate(summary, item, backlog[id], genres, prefs)
 		if sources.Prices {
-			target := targets[id]
+			local := targets[id]
+			target := local
 			if target.MaxUnits == 0 && validSteamID(account) {
 				if legacy, ok := data.legacyWishlistTarget(id, wishlistTargetCurrency(price, country)); ok {
-					legacy.Watched = target.Watched
+					legacy.Watched = local.Watched && local.Currency == legacy.Currency
 					target = legacy
 				}
 			}
 			offer := candidateOffer(summary, price, target, histories[id], at, country, data.setup == "" && data.config.AllowsInboxEvents())
+			if local.Watched && !target.Watched {
+				offer.setWatch(local.Currency, wishlistTargetCurrency(price, country))
+			}
 			result.Offer = &offer
 		}
 		results = append(results, result)
 	}
 	return results, nil
+}
+
+func (offer *collectionOffer) setWatch(currency, quote string) {
+	offer.Watched, offer.WatchCurrency = true, currency
+	offer.CurrencyMismatch = offer.CurrencyMismatch || currency != quote
 }
 
 func candidateOffer(summary GameSummary, price *storePrice, target WishlistTarget, history PriceHistory, at time.Time, country string, inbox bool) collectionOffer {
@@ -171,10 +181,11 @@ func candidateOffer(summary GameSummary, price *storePrice, target WishlistTarge
 	offer := summary.evaluateOffer(price, &target, history, at, country, inbox)
 	result := collectionOffer{Price: offer.Price, TargetMet: offer.TargetMet, Monitored: offer.Monitored, CurrencyMismatch: offer.CurrencyMismatch, RecordedLow: offer.RecordedLow, NewLow: offer.NewLow, TiedLow: offer.TiedLow}
 	if target.AppID == summary.AppID {
-		result.Watched = target.Watched
-		result.TargetCurrency, result.TargetUnits = target.Currency, target.MaxUnits
-		if target.Watched && target.Currency != offer.Currency {
-			result.CurrencyMismatch = true
+		if target.MaxUnits > 0 {
+			result.TargetCurrency, result.TargetUnits = target.Currency, target.MaxUnits
+		}
+		if target.Watched {
+			result.setWatch(target.Currency, offer.Currency)
 		}
 	}
 	return result
