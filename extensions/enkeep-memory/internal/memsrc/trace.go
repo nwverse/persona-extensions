@@ -1,6 +1,7 @@
 package memsrc
 
 import (
+	"log"
 	"math"
 	"slices"
 	"sort"
@@ -179,6 +180,7 @@ func collectV05Views(extras []Extra) v05Views {
 					LedgerRef:       strings.TrimSpace(x.Group),
 					EvidenceIDs:     normalizeBaseLineageIDs(x.CoveredIDs),
 					TextFingerprint: strings.TrimSpace(x.Body),
+					MarkedBy:        strings.TrimSpace(x.Dimension),
 					MarkedAt:        strings.TrimSpace(x.Last),
 					Reason:          strings.TrimSpace(x.Suffix),
 				}.Canonical()
@@ -295,6 +297,9 @@ func personExportRawID(p entry.PersonPortraitExport) string {
 }
 
 func isLedgerOpsRunbook(r entry.ResidentLedgerItem) bool {
+	if r.IsConfirmedHard() && strings.EqualFold(strings.TrimSpace(r.Kind), entry.LedgerKindRule) {
+		return false
+	}
 	if strings.EqualFold(strings.TrimSpace(r.Kind), "ops_runbook") {
 		return true
 	}
@@ -326,6 +331,12 @@ func ledgerEffectiveCategories(r entry.ResidentLedgerItem) []string {
 			out = append(out, cn)
 		}
 	}
+	if strings.EqualFold(strings.TrimSpace(r.Kind), entry.LedgerKindRule) {
+		for _, c := range entry.PayloadCategories(entry.Interaction, r.EffectiveText(), r.Exception) {
+			add(c)
+		}
+		return out
+	}
 	for _, c := range r.Categories {
 		add(c)
 	}
@@ -337,6 +348,13 @@ func ledgerEffectiveCategories(r entry.ResidentLedgerItem) []string {
 		add(c)
 	}
 	return out
+}
+
+func ledgerEffectiveOriginSpace(r entry.ResidentLedgerItem) string {
+	if r.GuardrailExempt || strings.EqualFold(strings.TrimSpace(r.Kind), entry.LedgerKindRule) {
+		return ""
+	}
+	return validSpace(r.OriginSpace)
 }
 
 func ledgerExceptionSuffix(ex string) string {
@@ -443,6 +461,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		seenPerson  = map[string]bool{}
 		absorbed    = map[string]bool{}
 		contractTxt []string
+		// Tracks confirmed-hard ledger items excluded before resident selection so runtime absence alerts fire once.
+		confirmedHardPreExcluded = map[string]entry.ExitTraceItem{}
 	)
 	recordPre := func(tr entry.ExitTraceItem) {
 		if wantTrace && tr.ID != "" {
@@ -538,28 +558,44 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		default:
 			continue
 		}
+		isConfirmedHard := r.IsConfirmedHard()
+		isAutoHard := r.IsAutoHard()
+		recordLedgerPre := func(tr entry.ExitTraceItem) {
+			recordPre(tr)
+			if isConfirmedHard && tr.ID != "" {
+				confirmedHardPreExcluded[tr.ID] = tr
+			}
+		}
 		effMemoryClass := strings.TrimSpace(r.MemoryClassV06)
 		isEphemeralClass := strings.EqualFold(effMemoryClass, string(entry.ClassEphemeral))
 		if isAppProfile && isEphemeralClass && !entry.IsAdhocIncidentShellText(rawText) && ledgerBackedOnlyByCoreProfile(st, r.CoveredIDs) {
 			isEphemeralClass = false
 			effMemoryClass = string(entry.ClassCoreProfile)
 		}
-		if isEphemeralClass || entry.IsAdhocIncidentShellText(rawText) {
-			recordPre(entry.ExitTraceItem{
+		if !isConfirmedHard && (isEphemeralClass || entry.IsAdhocIncidentShellText(rawText)) {
+			reason := entry.ExitReasonEphemeralExpired
+			if isAutoHard {
+				reason = entry.ExitReasonAutoHardSafetyBlocked
+			}
+			recordLedgerPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
-				Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonEphemeralExpired,
+				Disposition: entry.ExitDispExcluded, ExcludeReason: reason,
 			})
 			continue
 		}
-		if entry.IsAssistantReportingScriptText(rawText) {
-			recordPre(entry.ExitTraceItem{
+		if !isConfirmedHard && entry.IsAssistantReportingScriptText(rawText) {
+			reason := entry.ExitReasonUntrustedAgentOnly
+			if isAutoHard {
+				reason = entry.ExitReasonAutoHardSafetyBlocked
+			}
+			recordLedgerPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
-				Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonUntrustedAgentOnly,
+				Disposition: entry.ExitDispExcluded, ExcludeReason: reason,
 			})
 			continue
 		}
 		if isLedgerOpsRunbook(r) {
-			recordPre(entry.ExitTraceItem{
+			recordLedgerPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
 				Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonOpsRunbookRecallOnly,
 			})
@@ -567,15 +603,15 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		}
 		allowScopedLedger := isAppProfile && (effOpts.WireApplicabilityActive || (effOpts.UnifiedLineOptions != nil && effOpts.UnifiedLineOptions.Session != nil))
 		if scope := strings.TrimSpace(r.Scope); scope != "" && !strings.EqualFold(scope, "global") && !allowScopedLedger {
-			recordPre(entry.ExitTraceItem{
+			recordLedgerPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
 				Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonOpsRunbookRecallOnly,
 			})
 			continue
 		}
 		if !r.GuardrailExempt {
-			if cats := ledgerEffectiveCategories(r); len(cats) > 0 || strings.TrimSpace(r.OriginSpace) != "" {
-				recordPre(entry.ExitTraceItem{
+			if cats := ledgerEffectiveCategories(r); len(cats) > 0 || ledgerEffectiveOriginSpace(r) != "" {
+				recordLedgerPre(entry.ExitTraceItem{
 					ID: id, Kind: traceKind, Text: tracePreview(rawText),
 					Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonSensitiveSceneGated,
 				})
@@ -585,6 +621,9 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 
 		bucket := BucketContract
 		maxBytes := ContractTextMost
+		if isConfirmedHard {
+			maxBytes = MaxText
+		}
 		facet := string(entry.Interaction)
 		candKind := entry.KindRules
 		switch kind {
@@ -625,6 +664,10 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			}
 			it := ledgerItemToExitItemWithSource(st, id, bucket, prefix, r, itemBacking, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 			if strings.TrimSpace(it.Body) == "" {
+				recordLedgerPre(entry.ExitTraceItem{
+					ID: id, Kind: traceKind, Text: tracePreview(rawText),
+					Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonLineOverBudget,
+				})
 				continue
 			}
 			unifiedItems[itemLaneKey(id, bucket)] = it
@@ -636,7 +679,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				line = prelim.Text
 			}
 		} else {
-			if room <= CompactModeMaxBudget && strings.TrimSpace(r.CompactText) == "" {
+			if !isConfirmedHard && room <= CompactModeMaxBudget && strings.TrimSpace(r.CompactText) == "" {
 				compactCap := min(maxBytes, len(prefix)+CompactBodyMaxBytes+len(excSuffix))
 				line = FormatResidentLine(prefix+StripStandingTag(rawText), excSuffix, compactCap)
 			}
@@ -645,6 +688,10 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			}
 		}
 		if line == "" {
+			recordLedgerPre(entry.ExitTraceItem{
+				ID: id, Kind: traceKind, Text: tracePreview(rawText),
+				Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonLineOverBudget,
+			})
 			continue
 		}
 		lastDay := r.LastEvidenceAt
@@ -686,6 +733,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			RecentViol14d:      r.RecentViol14d,
 			GuardrailExempt:    r.GuardrailExempt || bucket == BucketGuardrail,
 			HardReason:         r.HardReason,
+			ConfirmedBy:        r.ConfirmedBy,
+			Origin:             r.Origin,
 			TraceKind:          traceKind,
 			LedgerRef:          id,
 			EvidenceIDs:        expandedCov,
@@ -696,7 +745,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			DemotedByConflict:  r.DemotedByConflict,
 			Scope:              strings.TrimSpace(r.Scope),
 		}
-		hotPermOK := effPermPol != entry.PermissionGrantOrRelax && (isUserOrSeed || entry.IsPermissionPolarityAllowedForAutoStanding(effPermPol))
+		hotPermOK := effPermPol != entry.PermissionGrantOrRelax && (isUserOrSeed || isConfirmedHard || entry.IsPermissionPolarityAllowedForAutoStanding(effPermPol))
 		// Legacy StatusActive rules failing strict promotion (or proposed Band 0 hot-slot corrections)
 		// carry StandingDisqualified=true so they never enter permanent standing, while still competing for
 		// Band 0 Hot Slot ONLY when HotSlotEligible=true and passing the full hot-slot gate suite (including
@@ -714,18 +763,26 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				hotCands = append(hotCands, hc)
 			} else {
-				recordPre(entry.ExitTraceItem{
+				reason := strings.TrimSpace(r.StandingDisqualifiedReason)
+				if reason == "" {
+					reason = entry.ExitReasonPendingUserConfirm
+				}
+				recordLedgerPre(entry.ExitTraceItem{
 					ID: id, Kind: traceKind, Text: tracePreview(rawText),
-					Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonPendingUserConfirm,
+					Disposition: entry.ExitDispRecallOnly, ExcludeReason: reason,
 				})
 			}
 			continue
 		}
 		// Rules with grant_or_relax polarity never enter permanent standing without explicit user/seed confirmation.
-		if !isUserOrSeed && effPermPol == entry.PermissionGrantOrRelax {
-			recordPre(entry.ExitTraceItem{
+		if !isUserOrSeed && !isConfirmedHard && effPermPol == entry.PermissionGrantOrRelax {
+			reason := entry.ExitReasonPendingUserConfirm
+			if isAutoHard {
+				reason = entry.ExitReasonAutoHardSafetyBlocked
+			}
+			recordLedgerPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
-				Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonPendingUserConfirm,
+				Disposition: entry.ExitDispRecallOnly, ExcludeReason: reason,
 			})
 			continue
 		}
@@ -759,10 +816,14 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			// Band 0 Hot Slot: the ledger's HotSlotEligible already applies the shadow switch; the
 			// RecentViol14d >= 2 shortcut is kept only for user/seed-confirmed rules, so in shadow mode an automatic
 			// rule never reaches Band 0 through its violation count alone.
-			confirmedHot := isUserOrSeed || r.HardReason == "user_confirmed" || r.HardReason == "seed_hard"
+			confirmedHot := isUserOrSeed || isConfirmedHard || r.HardReason == "user_confirmed" || r.HardReason == "seed_hard"
 			if (r.HotSlotEligible || (r.RecentViol14d >= 2 && confirmedHot)) && hotPermOK {
 				hc := cand
 				hc.Bucket = BucketHot
+				hotCap := HotTextMost
+				if isConfirmedHard {
+					hotCap = MaxText
+				}
 				if hc.Hard && !strings.HasPrefix(hc.Text, hardTagPrefix) {
 					if effOpts.UnifiedLine {
 						hotIt := unifiedItems[itemLaneKey(id, bucket)]
@@ -773,7 +834,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 						if hotLine := exitline.FormatLine(hotIt, prelimUnifiedOpts).Text; hotLine != "" {
 							hc.Text = hotLine
 						}
-					} else if hotLine := FormatResidentLine(hardTagPrefix+StripStandingTag(rawText), excSuffix, HotTextMost); hotLine != "" {
+					} else if hotLine := FormatResidentLine(hardTagPrefix+StripStandingTag(rawText), excSuffix, hotCap); hotLine != "" {
 						hc.Text = hotLine
 					}
 				} else if effOpts.UnifiedLine {
@@ -1421,6 +1482,34 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	}
 
 	chosen, resTraces := residentWithinWithTrace(cands, room, ResidentMostFor(room), wantTrace, effOpts)
+	if len(confirmedHardPreExcluded) > 0 {
+		chosenIDs := make(map[string]bool, len(chosen))
+		for _, c := range chosen {
+			chosenIDs[c.ID] = true
+		}
+		preIDs := make([]string, 0, len(confirmedHardPreExcluded))
+		for id := range confirmedHardPreExcluded {
+			preIDs = append(preIDs, id)
+		}
+		sort.Strings(preIDs)
+		for _, id := range preIDs {
+			if chosenIDs[id] {
+				continue
+			}
+			tr := confirmedHardPreExcluded[id]
+			if !isAllowedConfirmedHardAbsence(tr.Disposition, tr.ExcludeReason, tr.CoveredBy) {
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "memsrc",
+					ID:         id,
+					Op:         "hard_absent_alert",
+					HardBefore: true,
+					HardAfter:  true,
+					Reason:     tr.ExcludeReason,
+					CoveredBy:  tr.CoveredBy,
+				}))
+			}
+		}
+	}
 	if !wantTrace {
 		return chosen, nil
 	}

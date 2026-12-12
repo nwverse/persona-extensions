@@ -141,10 +141,13 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	}
 	for i, hv := range hardVerbs {
 		reason := "violation_promoted"
+		origin := "extracted"
 		if i < 3 {
 			reason = "user_confirmed"
+			origin = "user_authored"
 		} else if i < 6 {
 			reason = "seed_hard"
+			origin = "seed_confirmed"
 		}
 		recent := 0
 		if i < 2 {
@@ -157,7 +160,7 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 			Polarity:           pols[i%len(pols)],
 			CompactText:        "Always " + hv + ".",
 			Status:             entry.LedgerStatusHard,
-			Origin:             "seed_confirmed",
+			Origin:             origin,
 			HardReason:         reason,
 			EvidenceCount:      5 + i,
 			ViolationCount:     16 - i,
@@ -284,7 +287,7 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 		}
 		renderedTotal := 0
 		profBytes, profLines := 0, 0
-		band2Hard := 0
+		band2Hard, band2AutoHard := 0, 0
 		for _, c := range chosen {
 			sz := len(c.Text) + residentOverhead
 			renderedTotal += sz
@@ -297,6 +300,9 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 			}
 			if c.Bucket == BucketContract && strings.HasPrefix(c.Text, HardTag) {
 				band2Hard++
+				if !c.IsConfirmedHard() {
+					band2AutoHard++
+				}
 			}
 		}
 		if renderedTotal > b {
@@ -306,8 +312,10 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 		if profLines > alloc.MaxProfileLines {
 			t.Fatalf("B=%d: Band 1B profile lines = %d > max %d", b, profLines, alloc.MaxProfileLines)
 		}
-		if band2Hard > alloc.HardLimit {
-			t.Fatalf("B=%d: Band 2 [硬] count = %d > HardLimit %d", b, band2Hard, alloc.HardLimit)
+		// Confirmed-hard ledger rules always keep [硬] without HardLimit stripping;
+		// auto-hard rules must never push Band 2 [硬] count above alloc.HardLimit.
+		if band2AutoHard > 0 && band2Hard > alloc.HardLimit {
+			t.Fatalf("B=%d: Band 2 [硬] count = %d (auto=%d) > HardLimit %d", b, band2Hard, band2AutoHard, alloc.HardLimit)
 		}
 		if b == BudgetTier4K {
 			if float64(profBytes)/float64(BudgetTier4K) > 0.12 {
