@@ -479,6 +479,7 @@ type ReviewBundleSummary struct {
 	// the exported fields preserves the legacy summary bytes.
 	exitTraceLines []ExitTraceIDLine
 }
+
 // reviewBundleCmd: enkeep-memory review-bundle -state <dir> -out <dir> [-lang zh-Hans] [-resident-bytes 4096] [-list legacy|applicability|core15] [-today YYYY-MM-DD] [-audit-ops-terms a,b]
 func reviewBundleCmd(args []string) error {
 	fs := flag.NewFlagSet("review-bundle", flag.ContinueOnError)

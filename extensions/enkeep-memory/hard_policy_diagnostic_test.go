@@ -33,7 +33,7 @@ func diagWriteFixtureDir(t *testing.T, proposed int, withPortrait bool) string {
 			id := fmt.Sprintf("lr-b%09d", i)
 			ls.Rules[id] = &ledger.LedgerRule{
 				ID: id, Kind: ledger.KindRule, Scope: "global", Polarity: ledger.PolarityCheck,
-				Text: fmt.Sprintf("Synthetic proposed boundary rule %02d", i),
+				Text:   fmt.Sprintf("Synthetic proposed boundary rule %02d", i),
 				Status: ledger.StatusProposed, Origin: ledger.OriginExtracted,
 			}
 		}
@@ -79,7 +79,7 @@ func diagAddGoneEvidenceOverview(t *testing.T, dir string) {
 		s.Patterns["ov:aaaaaaaaaa"] = &overview.Pattern{
 			ID: "ov:aaaaaaaaaa", Facet: string(entry.Interaction), Kind: overview.KindContract,
 			Lifecycle: overview.Core, Hard: true, Polarity: overview.PolarityCheck,
-			Text: "Synthetic contract whose backing entry is absent",
+			Text:        "Synthetic contract whose backing entry is absent",
 			EvidenceIDs: []string{"i-missing00"}, ScenesCount: 2, SourcesCount: 2,
 			UniqueQuotes: 2, ActiveWeeks: []string{"2026-W42"},
 			Created: diagTestDay, UpdatedAt: diagTestDay,
