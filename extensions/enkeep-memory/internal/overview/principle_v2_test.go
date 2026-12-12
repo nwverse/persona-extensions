@@ -750,7 +750,7 @@ func TestOverviewPrincipleV2ThreeGuards(t *testing.T) {
 		st := baseStore()
 		// Near-verbatim single-quote paraphrase rejected.
 		pPara := basePattern()
-		pPara.Text = "Bake half a tray first so we do not ruin twenty loaves if the crust browns too fast"
+		pPara.Text = "Half a tray first so we do not ruin twenty loaves if the crust browns too fast"
 		r.recountPrincipleV2(st, pPara, "")
 		if pPara.Gate != GateParaphrase {
 			t.Fatalf("paraphrase of single quote: got gate %q, want %q", pPara.Gate, GateParaphrase)
@@ -797,7 +797,7 @@ func TestOverviewPrincipleV2ThreeGuards(t *testing.T) {
 		// AssistantNote origin rejected.
 		st.Entries["bad-s6"] = &entry.Entry{
 			ID: "bad-s6", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Stable,
-			Origin: entry.AssistantNote, First: "2026-12-03", Last: "2026-12-03",
+			Origin: entry.OriginAssistantNote, First: "2026-12-03", Last: "2026-12-03",
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/s6", Day: "2026-12-03", Who: entry.WhoSelf, Quote: "Skip trials for tiny things."}},
 		}
 		pS6 := basePattern()
@@ -812,7 +812,7 @@ func TestOverviewPrincipleV2ThreeGuards(t *testing.T) {
 			ev entry.Evidence
 		}{
 			{"bad-rep", entry.Evidence{Source: entry.SrcChat, Ref: "c/r", Day: "2026-12-03", Who: entry.WhoSelf, Role: "user", Reported: true, Quote: "Someone said skip trials."}},
-			{"bad-other", entry.Evidence{Source: entry.SrcChat, Ref: "c/o", Day: "2026-12-03", Who: entry.WhoOther, Role: "user", Quote: "Other person skips trials."}},
+			{"bad-other", entry.Evidence{Source: entry.SrcChat, Ref: "c/o", Day: "2026-12-03", Who: "person:other", Role: "user", Quote: "Other person skips trials."}},
 			{"bad-src-s6", entry.Evidence{Source: entry.SrcMemory, Ref: "memory/m1", Day: "2026-12-03", Who: entry.WhoSelf, Role: "user", Quote: "Assistant memory note says skip trials."}},
 			{"bad-seed", entry.Evidence{Source: "seed", Ref: "seed/s1", Day: "2026-12-03", Who: entry.WhoSelf, Role: "user", Quote: "Seed text says skip trials."}},
 			{"bad-role", entry.Evidence{Source: entry.SrcAssistant, Ref: "c/a", Day: "2026-12-03", Who: entry.WhoSelf, Role: "assistant", Quote: "Assistant suggests skipping."}},
@@ -878,8 +878,8 @@ func TestOverviewPrincipleV2ThreeGuards(t *testing.T) {
 		if err := rDisc.counterSearchPrincipleV2(context.Background(), st, sDisc, &Run{Counts: map[string]int{}}, []string{pDisc.ID}, "2026-12-08", "", stamp(pv2Now)); err != nil {
 			t.Fatalf("counterSearchPrincipleV2: %v", err)
 		}
-		if pDisc.ContrastQuoteRef != "gc1" || pDisc.Gate != "" || !pDisc.Used() {
-			t.Fatalf("counter-search discovery failed to bind verified contrast quote: ref=%q gate=%q lifecycle=%q", pDisc.ContrastQuoteRef, pDisc.Gate, pDisc.Lifecycle)
+		if pDisc.ContrastQuoteRef != "gc1" || pDisc.Gate != "" || !slices.Contains(pDisc.CounterIDs, "gc1") {
+			t.Fatalf("counter-search discovery failed to bind verified contrast quote: ref=%q gate=%q counters=%v lifecycle=%q", pDisc.ContrastQuoteRef, pDisc.Gate, pDisc.CounterIDs, pDisc.Lifecycle)
 		}
 	})
 }
@@ -912,7 +912,7 @@ func TestOverviewPrincipleV2ReconcileAndMonthlyBranchByKindAndProtect(t *testing
 	// Protected hard contract that must never be merged, rewritten, tension-collapsed, or reclassified.
 	h1 := pv2Rule("hp1", entry.Interaction, "MapleGreenhouse", entry.SrcAssistant, "2026-11-18",
 		"In MapleGreenhouse, never skip the moisture reading before suggesting irrigation",
-		"Never skip the MapleGreenhouse moisture reading.", true)
+		"Never ask to skip the MapleGreenhouse moisture reading before suggesting irrigation.", true)
 	st.Entries[h1.ID] = h1
 
 	s := newState()

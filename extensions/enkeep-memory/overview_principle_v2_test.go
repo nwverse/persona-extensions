@@ -90,19 +90,23 @@ func TestAppOverviewPrincipleV2ConfigAndHotReload(t *testing.T) {
 func TestManifestOverviewPrincipleV2EnumOnlyOffAndShadow(t *testing.T) {
 	var m struct {
 		Configuration struct {
-			Properties map[string]struct {
-				Type    string   `json:"type"`
-				Default string   `json:"default"`
-				Enum    []string `json:"enum"`
-			} `json:"properties"`
+			Properties map[string]json.RawMessage `json:"properties"`
 		} `json:"configuration"`
 	}
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	prop, ok := m.Configuration.Properties["overview_principle_v2"]
+	raw, ok := m.Configuration.Properties["overview_principle_v2"]
 	if !ok {
 		t.Fatal("manifest missing configuration.properties.overview_principle_v2")
+	}
+	var prop struct {
+		Type    string   `json:"type"`
+		Default string   `json:"default"`
+		Enum    []string `json:"enum"`
+	}
+	if err := json.Unmarshal(raw, &prop); err != nil {
+		t.Fatalf("unmarshal overview_principle_v2 property: %v", err)
 	}
 	if prop.Type != "string" || prop.Default != "off" || !slices.Equal(prop.Enum, []string{"off", "shadow"}) {
 		t.Fatalf("manifest overview_principle_v2 = %+v, want type=string default=off enum=[off shadow]", prop)
