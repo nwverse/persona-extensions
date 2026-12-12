@@ -112,6 +112,11 @@ Each send runs at most once per `request_id` (actions) or `client_id` (replies);
 
 **Nothing is marked read.** LarkAgentX's own `lark listen` marks handled messages read; this extension does not, so unread counts in Feishu stay as they are.
 
+**Channel retries.** Each `channel.send` ref stays bound to the original account. A confirmed send returns its
+message ID on retry. Only the owning attempt can release its claim after a preparation failure or an explicit
+refusal. A timeout, disconnect or missing message ID leaves the claim in place across restarts. Check Feishu
+before sending again. A ref from an older database without a recorded account cannot be replayed.
+
 ## Markdown rich-text sending
 
 The channel advertises `capabilities.format: "markdown"`, and outbound paths (`larkx_send`, `larkx_send_dm`, `inbox.reply`, `/agent` replies, and pushes) format Markdown when syntax is present while leaving plain messages untouched:
