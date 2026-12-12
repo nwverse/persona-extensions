@@ -71,17 +71,12 @@ type OfferEvaluation struct {
 }
 
 func (summary GameSummary) evaluateOffer(price *storePrice, target *WishlistTarget, history PriceHistory, asOf time.Time, country string, inboxEnabled bool) OfferEvaluation {
-	offer := OfferEvaluation{Price: price, Currency: storeCurrency(country)}
-	if price != nil {
-		offer.Currency = price.Currency
-	}
+	offer := OfferEvaluation{Price: price, Currency: wishlistTargetCurrency(price, country)}
 	if target != nil && target.AppID == summary.AppID {
 		offer.Target = target
+		offer.TargetMet = target.metBy(price)
 		offer.CurrencyMismatch = offer.Currency != target.Currency
-		if !offer.CurrencyMismatch {
-			offer.TargetMet = price != nil && price.Final <= target.MaxUnits
-			offer.Monitored = inboxEnabled && summary.InWishlist != nil && *summary.InWishlist
-		}
+		offer.Monitored = !offer.CurrencyMismatch && inboxEnabled && summary.InWishlist != nil && *summary.InWishlist
 	}
 	if history.ObservedLowestAt.IsZero() || offer.Currency != history.Latest.Currency {
 		return offer
@@ -95,12 +90,8 @@ func (summary GameSummary) evaluateOffer(price *storePrice, target *WishlistTarg
 		offer.SampleStart = samples[0].At
 		offer.SampleEnd = samples[len(samples)-1].At
 	}
-	if price != nil && price.DiscountPercent != 100 && !asOf.Before(history.Latest.At) {
-		equal := price.Final == history.ObservedLowestFinal
-		firstAtLow := history.Latest.At.Equal(history.ObservedLowestAt)
-		offer.NewLow = price.Final < history.ObservedLowestFinal || equal && firstAtLow && history.ObservedLowestImproved
-		offer.TiedLow = equal && !firstAtLow
-	}
+	low := history.latestLow(price, asOf)
+	offer.NewLow, offer.TiedLow = low == newLow, low == tiedLow
 	return offer
 }
 

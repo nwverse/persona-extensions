@@ -75,6 +75,10 @@ func TestOfferEvaluationTargetScope(t *testing.T) {
 		})
 	}
 	game := GameSummary{AppID: 10, InWishlist: new(true)}
+	uncoded := game.evaluateOffer(&storePrice{Final: 100}, target, PriceHistory{}, time.Time{}, "US", true)
+	if uncoded.Currency != "USD" || uncoded.CurrencyMismatch || !uncoded.Monitored || uncoded.TargetMet {
+		t.Fatalf("regional fallback must not turn a quote without currency into a target hit: %+v", uncoded)
+	}
 	if moved := game.evaluateOffer(nil, target, PriceHistory{}, time.Time{}, "CN", true); !moved.CurrencyMismatch || moved.Monitored || moved.TargetMet {
 		t.Fatalf("unpriced target must still be checked against the current region: %+v", moved)
 	}
@@ -92,6 +96,10 @@ func TestOfferEvaluationObservedLows(t *testing.T) {
 		t.Fatalf("first observation isn't a price drop: %+v", initial)
 	}
 	drop := first.Add(time.Hour)
+	fresh := game.evaluateOffer(&storePrice{Currency: "USD", Final: 500}, nil, history, drop, "US", false)
+	if !fresh.NewLow || fresh.TiedLow || fresh.RecordedLow == nil || fresh.RecordedLow.Final != 800 {
+		t.Fatalf("a fresh drop must compare against the previous record: %+v", fresh)
+	}
 	if lower := observe(drop, 500); !lower.NewLow || lower.TiedLow || lower.SampleCount != 1 {
 		t.Fatalf("same-day improvement: %+v", lower)
 	}
