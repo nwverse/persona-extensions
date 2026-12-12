@@ -304,6 +304,39 @@ type PriceHistory struct {
 	ObservedLowestImproved bool          `json:"observed_lowest_improved,omitempty"`
 }
 
+type priceLow int
+
+const (
+	noLow priceLow = iota
+	newLow
+	tiedLow
+)
+
+func (h PriceHistory) compareLow(price *storePrice, at time.Time) priceLow {
+	if price == nil || price.DiscountPercent == 100 || price.Currency != h.Latest.Currency || h.ObservedLowestAt.IsZero() || h.Latest.At.After(at) {
+		return noLow
+	}
+	switch {
+	case price.Final < h.ObservedLowestFinal:
+		return newLow
+	case price.Final == h.ObservedLowestFinal:
+		return tiedLow
+	default:
+		return noLow
+	}
+}
+
+func (h PriceHistory) latestLow(price *storePrice, at time.Time) priceLow {
+	low := h.compareLow(price, at)
+	if low == tiedLow && h.Latest.At.Equal(h.ObservedLowestAt) {
+		if h.ObservedLowestImproved {
+			return newLow
+		}
+		return noLow
+	}
+	return low
+}
+
 type PriceHistoryStore struct{ file *snapshotFile[PriceHistory] }
 
 func NewPriceHistoryStore(dataDir string) *PriceHistoryStore {

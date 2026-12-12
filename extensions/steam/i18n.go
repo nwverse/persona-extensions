@@ -391,6 +391,8 @@ type wishlistTargetText struct {
 	wasPriceDiscount, sectionTitle, description, legacyHint           string
 	priceLabel, placeholder, inputDetail, save, clear, confirmClear   string
 	savedToast, cleared, invalidPrice, accountChanged                 string
+	currencyChanged, savedDevice, savedOnly, unverified               string
+	monitoring, paused                                                string
 	rowHint, metBadge, metBannerTitle, metBannerDetail                string
 }
 
@@ -403,6 +405,7 @@ type wishlistRadarText struct {
 	statFree         string
 	noDealsHint      string
 	localLowBadge    string
+	tiedLowBadge     string
 	giveawayBadge    string
 	filterAll        string
 	filterDiscounted string
@@ -415,6 +418,8 @@ type wishlistRadarText struct {
 
 type wishlistHistoryText struct {
 	sectionTitle     string
+	scope            string
+	lowDetail        string
 	observedSeries   string
 	targetSeries     string
 	chartDetail      string
@@ -780,7 +785,7 @@ var english = text{
 		detailTitle:      "Wishlist game",
 		marketOverview:   "Price & store info",
 		currentPrice:     "Current price",
-		observedLow:      "Observed local low",
+		observedLow:      "Lowest recorded here",
 		noHistory:        "No local history",
 		regionCurrency:   "Store region / currency",
 		viewInStore:      "View in Steam Store",
@@ -789,7 +794,7 @@ var english = text{
 		unpriced:         "No price listed",
 		wasPriceDiscount: "Was %s · %d%% off",
 		sectionTitle:     "Target price alert",
-		description:      "When the Steam Store price drops to or below this amount, you will receive a notification if Steam Inbox wishlist alerts are enabled. If the current price already meets your target, it is highlighted immediately here.",
+		description:      "Save a target to highlight matching prices here. Turn on Steam Inbox events for background wishlist checks.",
 		legacyHint:       "Currently loaded from legacy settings; saving stores it locally for this account.",
 		priceLabel:       "Target alert price (%s)",
 		placeholder:      "e.g. 99 or 19.99",
@@ -801,6 +806,12 @@ var english = text{
 		cleared:          "Target price cleared.",
 		invalidPrice:     "Enter a positive target price with at most two decimal places (for example, 99 or 19.99).",
 		accountChanged:   "Your Steam account changed. Reopen this game to update its target price.",
+		currencyChanged:  "The Store currency changed. Reopen this game and enter a target in the new currency.",
+		savedDevice:      "Saved only on this device. No Steam account is connected for background alerts.",
+		savedOnly:        "Saved only. This game is not on the wishlist checked by Steam Inbox.",
+		unverified:       "Paused · Your target is saved, but the wishlist could not be verified.",
+		monitoring:       "Monitoring · Steam Inbox checks this saved target when it scans your wishlist.",
+		paused:           "Paused · Your target is saved. Turn on Steam Inbox events to monitor it.",
 		rowHint:          "Target ≤ %s",
 		metBadge:         "Target met",
 		metBannerTitle:   "Target price reached",
@@ -811,10 +822,11 @@ var english = text{
 		statTotal:        "Wishlist",
 		statDiscounted:   "Discounted",
 		statTargetMet:    "Target met",
-		statLocalLow:     "Local low",
+		statLocalLow:     "New recorded lows",
 		statFree:         "Free / Giveaway",
 		noDealsHint:      "No active wishlist deals right now. Open any game below to set a target price.",
-		localLowBadge:    "Local low",
+		localLowBadge:    "New recorded low",
+		tiedLowBadge:     "Tied recorded low",
 		giveawayBadge:    "Free",
 		filterAll:        "All",
 		filterDiscounted: "Discounted",
@@ -826,6 +838,8 @@ var english = text{
 	},
 	wishHistory: wishlistHistoryText{
 		sectionTitle:     "Local price history",
+		scope:            "Only prices recorded here for this region and currency are compared. This is not Steam’s full price history.",
+		lowDetail:        "First seen %s · Daily snapshots kept: %d",
 		observedSeries:   "Observed price",
 		targetSeries:     "Target price",
 		chartDetail:      "Observed %s to %s (%s)",
@@ -836,7 +850,7 @@ var english = text{
 		setTargetHint:    "Set below to track drops",
 		targetMetBelow:   "Target met · %s below",
 		targetGap:        "%s above target",
-		currencyMismatch: "Saved in %s",
+		currencyMismatch: "Paused · Reconfirm your %s target by entering and saving a new amount in %s.",
 		observations:     "Snapshots",
 		obsNone:          "No snapshots yet",
 		obsSingle:        "Observed on %s",
@@ -1552,7 +1566,7 @@ var chinese = text{
 		detailTitle:      "愿望单游戏详情",
 		marketOverview:   "价格与商店行情",
 		currentPrice:     "当前售价",
-		observedLow:      "本机观测最低价",
+		observedLow:      "自记录以来最低价",
 		noHistory:        "暂无历史记录",
 		regionCurrency:   "商店区域 / 币种",
 		viewInStore:      "在 Steam 商店查看",
@@ -1561,7 +1575,7 @@ var chinese = text{
 		unpriced:         "暂无报价",
 		wasPriceDiscount: "原价 %s · 优惠 %d%%",
 		sectionTitle:     "目标价提醒",
-		description:      "当 Steam 商店售价降到该金额或以下时，若已开启收件箱愿望单提醒将收到通知；若当前售价已达标，也会在本页立即提示。",
+		description:      "保存目标价后，本页会标出已达标的报价。开启 Steam 收件箱事件后才会在后台检查愿望单。",
 		legacyHint:       "当前沿用旧配置中的目标价，保存后将转为本机账号独立管理。",
 		priceLabel:       "目标提醒价格（%s）",
 		placeholder:      "例如 99 或 19.99",
@@ -1573,6 +1587,12 @@ var chinese = text{
 		cleared:          "已清除目标价提醒。",
 		invalidPrice:     "请输入有效的正数金额（最多两位小数，例如 99 或 19.99）。",
 		accountChanged:   "Steam 账号已切换，请重新打开愿望单详情再修改目标价。",
+		currencyChanged:  "商店币种已变更，请重新打开游戏详情，用新币种填写目标价。",
+		savedDevice:      "已保存，未监控。目标价仅保存在本机，尚未连接 Steam 账号。",
+		savedOnly:        "已保存，未监控。这款游戏不在收件箱检查的愿望单中。",
+		unverified:       "已暂停 · 目标价已保存，暂时无法确认愿望单状态。",
+		monitoring:       "监控中 · 目标价已保存，Steam 收件箱扫描愿望单时会检查是否达标。",
+		paused:           "已暂停 · 目标价已保存，开启 Steam 收件箱事件后才会监控。",
 		rowHint:          "目标价 ≤ %s",
 		metBadge:         "已达目标价",
 		metBannerTitle:   "已达到目标价",
@@ -1583,10 +1603,11 @@ var chinese = text{
 		statTotal:        "愿望单总数",
 		statDiscounted:   "打折中",
 		statTargetMet:    "已达目标价",
-		statLocalLow:     "破本地低价",
+		statLocalLow:     "本次新低",
 		statFree:         "限时免费 / 免费",
 		noDealsHint:      "当前愿望单暂无促销，点击下方任意游戏即可设置目标价持续追踪。",
-		localLowBadge:    "破本地低价",
+		localLowBadge:    "本次新低",
+		tiedLowBadge:     "持平记录最低价",
 		giveawayBadge:    "限时免费",
 		filterAll:        "全部",
 		filterDiscounted: "打折中",
@@ -1598,6 +1619,8 @@ var chinese = text{
 	},
 	wishHistory: wishlistHistoryText{
 		sectionTitle:     "本机价格走势",
+		scope:            "仅比较本机在该地区、该币种下记录的报价，不能据此判断 Steam 历史最低价。",
+		lowDetail:        "首次出现于 %s · 保留 %d 天样本",
 		observedSeries:   "观测价格",
 		targetSeries:     "目标价",
 		chartDetail:      "观测区间 %s 至 %s（%s）",
@@ -1608,7 +1631,7 @@ var chinese = text{
 		setTargetHint:    "可在下方设置降价提醒",
 		targetMetBelow:   "已达标 · 低于目标 %s",
 		targetGap:        "距目标还差 %s",
-		currencyMismatch: "已设为 %s 目标价",
+		currencyMismatch: "已暂停 · 原 %s 目标价需重新确认，请用 %s 重新填写并保存。",
 		observations:     "观测样本",
 		obsNone:          "暂未记录",
 		obsSingle:        "已记录 %s",

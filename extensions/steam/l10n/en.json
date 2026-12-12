@@ -283,7 +283,7 @@
       "description": "Choose which wishlist notifications to receive when Steam Inbox events are on. Each sale price, release or demo version is announced once.",
       "choices": {
         "discount": "Price drops",
-        "local_low": "Local low prices",
+        "local_low": "New locally recorded lows",
         "release": "Releases",
         "demo": "Demos",
         "giveaway": "Free giveaways"
@@ -299,7 +299,7 @@
     },
     "sale_roundup_enabled": {
       "title": "Wishlist sale roundups",
-      "description": "When at least three wishlist games are discounted, replace their individual price alerts with one roundup. Requires Steam Inbox events. Off by default."
+      "description": "When at least three paid wishlist games are on sale, send personal target alerts first and group the other offers into one roundup. Requires Steam Inbox events. Off by default."
     },
     "memory_export_enabled": {
       "title": "Export gaming profile to assistant memory",

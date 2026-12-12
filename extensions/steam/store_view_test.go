@@ -400,6 +400,28 @@ func TestPublicStoreHighlightsCacheCappingAndGracefulDegradation(t *testing.T) {
 	})
 }
 
+func TestStoreTargetMonitoringRequiresWishlistMembership(t *testing.T) {
+	server := newFakeSteam(t, time.Second)
+	seedInboxWishlist(t, server, inboxFixtureGame{firstApp, 399, 0, ""})
+	server.reply(appDetailsPath, http.StatusOK, `{}`)
+	host := startInboxTestHost(t, server, &app{}, time.Now, t.TempDir(), "en", `"inbox_events_enabled":true`)
+	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
+	home := viewAnswer(t, host, nav)
+	for _, test := range []struct {
+		appID uint32
+		want  string
+	}{
+		{firstApp, "Monitoring"},
+		{secondApp, "Saved only"},
+	} {
+		detail := act(t, host, nav, home, "store-game-"+appIDText(test.appID), nil)
+		saved := act(t, host, nav, detail, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "5"})
+		raw, err := json.Marshal(saved)
+		requireStoreOK(t, err)
+		contains(t, string(raw), test.want)
+	}
+}
+
 func TestPublicStoreGameDetailAndLocalPriceTargetsBilingual(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	f.handle(appDetailsPath, func(w http.ResponseWriter, r *http.Request) {
@@ -499,6 +521,11 @@ func TestPublicStoreGameDetailAndLocalPriceTargetsBilingual(t *testing.T) {
 			checkPublicStoreView(t, saved)
 			rawSaved, _ := json.Marshal(saved)
 			contains(t, string(rawSaved), tc.metBadge, "35.00", tc.clearBtn)
+			if tc.locale == "en-US" {
+				contains(t, string(rawSaved), "Saved only")
+			} else {
+				contains(t, string(rawSaved), "已保存，未监控")
+			}
 			if !hasActionButton(saved, wishlistTargetClearAction) {
 				t.Fatal("saved detail view missing Clear target price button")
 			}

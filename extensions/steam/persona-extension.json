@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "steam",
   "name": "Steam",
-  "version": "0.3.35",
+  "version": "0.3.36",
   "icon": "assets/icon.png",
   "description": "Research Steam Store games, check public wishlist prices, and set local price targets. Add a personal Steam Web API key for read-only access to your library, recent playtime, achievements, and optional Friends Radar and gaming profile memory.",
   "publisher": "nwverse",
@@ -154,7 +154,7 @@
         "type": "boolean",
         "title": "愿望单大促汇总",
         "section": "inbox",
-        "description": "至少 3 款愿望单游戏同时打折时，将单条价格提醒合并为一条精选。需要开启收件箱事件。默认关闭。",
+        "description": "至少 3 款愿望单付费游戏同时打折时，优先单独提醒已达目标价的游戏，其余优惠合并为一条精选。需要开启收件箱事件。默认关闭。",
         "default": false
       },
       "wishlist_event_triggers": {
