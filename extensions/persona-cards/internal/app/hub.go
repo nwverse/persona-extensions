@@ -17,6 +17,12 @@ const (
 	pageMessages         = 200
 	pageKB               = 100
 	maxPeopleForScrubber = 400
+	// maxChatEntriesScanned bounds the "chats" entries a scan walks past when the ranked head is crowded with
+	// entries that are neither dm nor group (for example issue/PR tracker chats). kb.list has no chat-kind/source
+	// filter or recency order (wire.KBListParams: kind, tag, limit, offset, since only), so stopping at MaxChats
+	// entries would read only those crowding entries. Fifty full pages is generous for a tracker-heavy list while
+	// still capping one scan at a bounded number of hub calls.
+	maxChatEntriesScanned = 5000
 )
 
 func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }

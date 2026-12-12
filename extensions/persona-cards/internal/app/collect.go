@@ -132,10 +132,12 @@ type ownerLine struct {
 // Persona sent from the owner's account (sent_by), an agent's reply (its "AI 代答" footer), a forward, a voice
 // message, an attachment, a pasted block or a line copied from someone else that day.
 func collectAsOwner(ctx context.Context, s state, since time.Time, wm *watermarks, incremental bool, rep *scanReport) ([]ownerLine, error) {
-	chats, err := kbList(ctx, s.hub, "chats", since, s.cfg.MaxChats)
+	chats, skippedKind, err := kbListChats(ctx, s.hub, since, s.cfg.MaxChats)
 	if err != nil {
 		return nil, err
 	}
+	// Entries that are neither dm nor group never count toward MaxChats: kbListChats pages past them.
+	rep.count("chats_skipped_kind", skippedKind)
 	sinceDay := s.day(since)
 	var out []ownerLine
 	for _, c := range chats {
@@ -143,10 +145,6 @@ func collectAsOwner(ctx context.Context, s state, since time.Time, wm *watermark
 			return out, ctx.Err()
 		}
 		kind := chatKind(c)
-		if kind == "" {
-			rep.count("chats_skipped_kind", 1)
-			continue
-		}
 		floor := sinceDay
 		if incremental {
 			if d := wm.Chats[c.ID]; d > floor {
@@ -183,6 +181,59 @@ func chatKind(c wire.KBEntry) string {
 		return "group"
 	}
 	return ""
+}
+
+// kbListChats pages kb.list "chats" and keeps only dm/group entries. kb.list ranks by importance then relevance
+// and offers no filter on a chat's kind/source and no order by last activity (wire.KBListParams has only kind,
+// tag, limit, offset and since), so tracker entries such as issue/PR chats can fill the ranked head and crowd the
+// real dm/group chats out of the first MaxChats. Those entries are skipped and do not consume want: paging
+// continues until want dm/group chats are collected, the list is exhausted, or maxChatEntriesScanned entries
+// have been inspected. The since window (a chat's last message) is passed through unchanged. skipped is the number
+// of entries chatKind rejects.
+func kbListChats(ctx context.Context, h caller, since time.Time, want int) (chats []wire.KBEntry, skipped int, err error) {
+	if want <= 0 {
+		return nil, 0, nil
+	}
+	offset := 0
+	scanned := 0
+	for scanned < maxChatEntriesScanned {
+		limit := min(pageKB, maxChatEntriesScanned-scanned)
+		p := wire.KBListParams{Kind: "chats", Limit: limit, Offset: offset}
+		if !since.IsZero() {
+			p.Since = rfc3339(since)
+		}
+		var res wire.KBListResult
+		if err = h.Call(ctx, "kb.list", p, &res); err != nil {
+			return chats, skipped, err
+		}
+		if len(res.Items) == 0 {
+			break
+		}
+		for _, e := range res.Items {
+			if scanned >= maxChatEntriesScanned {
+				return chats, skipped, nil
+			}
+			scanned++
+			if chatKind(e) == "" {
+				skipped++
+				continue
+			}
+			chats = append(chats, e)
+			if len(chats) >= want {
+				return chats, skipped, nil
+			}
+		}
+		if res.NextOffset == nil || len(res.Items) == 0 {
+			break
+		}
+		next := *res.NextOffset
+		if next <= offset {
+			// A hub that does not advance the page must not make this walk spin; the entry cap is the backstop.
+			break
+		}
+		offset = next
+	}
+	return chats, skipped, nil
 }
 
 // readChat walks one chat's days back from its last message to floor (exclusive when incremental), at most
@@ -369,7 +420,9 @@ func scrubberFor(ctx context.Context, s state) *clean.Scrubber {
 				people = append(people, e.Name)
 			}
 		}
-		if es, err := kbList(ctx, s.hub, "chats", time.Time{}, maxPeopleForScrubber); err == nil {
+		// Same crowding as collectAsOwner: the ranked chat head can be full of tracker entries, so page past
+		// non-dm/group chats instead of letting them consume the name budget.
+		if es, _, err := kbListChats(ctx, s.hub, time.Time{}, maxPeopleForScrubber); err == nil {
 			for _, e := range es {
 				if chatKind(e) == "dm" {
 					people = append(people, e.Name)
