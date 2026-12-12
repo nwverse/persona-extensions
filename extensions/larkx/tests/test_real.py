@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 UPSTREAM = os.environ.get("LARKX_UPSTREAM", "")
 DEPS = os.environ.get("LARKX_DEPS", "")
 
-from larkx_persona.real import RealBackend, SendRejectedError, mute_state, parse_markdown_rich_text
+from larkx_persona.real import RealBackend, SendPreparationError, SendRejectedError, mute_state, parse_markdown_rich_text
 
 
 class OutboundMarkdownTest(unittest.TestCase):
@@ -514,9 +514,9 @@ class RealTest(unittest.TestCase):
         from larkx_persona.real import RealBackend
         backend = RealBackend(ROOT, self.home.name, "feishu")
         backend._client = mock_client = unittest.mock.Mock()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(SendPreparationError):
             backend.send("6001", "hello", None, mentions=[{"id": "7001", "name": "Example"}])
-        with self.assertRaises(ValueError):
+        with self.assertRaises(SendPreparationError):
             backend.send("6001", "@Example hi", None, mentions=[{"id": "ou_not_numeric", "name": "Example"}])
         mock_client.send_msg.assert_not_called()
         mock_client._gateway_post.assert_not_called()
@@ -765,6 +765,22 @@ class RealTest(unittest.TestCase):
         self.assertEqual(backend.send("6001", "@Bot regular", None, mentions=[{"id": "7002", "name": "Bot"}]), "9100")
         r = L.messages.PutMessageRequest.FromString(sent[0].payload)
         self.assertFalse(r.HasField("isThreadGroupTopic"))
+
+    def test_preparation_and_gateway_timeouts_have_distinct_outcomes(self):
+        backend = RealBackend(ROOT, self.home.name, "feishu")
+        backend._client = mock.Mock()
+        backend._client.is_thread_chat.side_effect = TimeoutError()
+        with self.assertRaises(SendPreparationError):
+            backend.send("6001", "plain", None)
+        backend._client._gateway_post.assert_not_called()
+        backend._client.send_msg.assert_not_called()
+        backend._client.is_thread_chat.side_effect = None
+        backend._client.is_thread_chat.return_value = False
+        timeout = TimeoutError()
+        timeout.response = mock.Mock(status_code=408, content=b"")
+        backend._client._gateway_post.side_effect = timeout
+        self.assertIsNone(backend.send("6001", "**message**", None))
+        backend._client._gateway_post.assert_called_once()
 
     def test_explicit_gateway_rejection_raises_send_rejected_error_while_uncertain_stays_none(self):
         from larkx_persona.real import RealBackend
