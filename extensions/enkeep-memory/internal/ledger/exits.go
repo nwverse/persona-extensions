@@ -164,7 +164,13 @@ func toResidentItemWithOptions(s *State, st *store.State, r *LedgerRule, asOfDay
 		}
 	} else {
 		standingDisqualified = true
-		standingDisqualifiedReason = entry.ExitReasonPendingUserConfirm
+	}
+	// Preserve the legacy projection byte-for-byte for ordinary active rules: detailed Scheme A
+	// diagnostics stay internal. Only shared exit reason codes are carried downstream.
+	switch standingDisqualifiedReason {
+	case entry.ExitReasonAutoHardSafetyBlocked, entry.ExitReasonAutoHardNoUserQuote, entry.ExitReasonLedgerTombstoned:
+	default:
+		standingDisqualifiedReason = ""
 	}
 	hotEligible := s.hotSlotEligible(r, st, asOfDay, pol, preserveCoreProfile)
 
