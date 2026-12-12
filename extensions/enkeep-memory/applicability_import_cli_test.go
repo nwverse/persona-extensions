@@ -1673,9 +1673,9 @@ func TestApplicabilityImportAcceptsGuardrailOverviewCarrierAndThreeLevelBacking(
 	act := &entry.Entry{
 		ID: "synth-ovg-act", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
 		Status: entry.Stable, Origin: entry.Behavior, GuardrailExempt: true,
-		Text:     "Never run production database migrations without a verified backup.",
-		First:    "2026-12-01",
-		Last:     "2026-12-01",
+		Text:  "Never run production database migrations without a verified backup.",
+		First: "2026-12-01",
+		Last:  "2026-12-01",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/synth-ovg-1", Day: "2026-12-01",
 			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
