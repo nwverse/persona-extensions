@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -71,9 +72,15 @@ const (
 	// needed to admit a single-project principle without cross-project/source spread.
 	MinPrincipleSubSituations = 2
 
-	// DefaultPrincipleParaphraseMax is the initial character-bigram Jaccard cap
-	// against any single member user quote (shadow-calibrated default).
+	// DefaultPrincipleParaphraseMax is the temporary initial character-bigram
+	// Jaccard cap against any single member user quote. It is a shadow-calibration
+	// starting point, not a final cutover threshold; override it for a shadow run
+	// with PrincipleParaphraseMax or PrincipleParaphraseMaxEnv.
 	DefaultPrincipleParaphraseMax = 0.75
+	// PrincipleParaphraseMaxEnv optionally overrides the shadow paraphrase cap
+	// (0 < value <= 1) while the threshold is being calibrated. Empty or invalid
+	// values fall back to PrincipleParaphraseMax and then the initial default.
+	PrincipleParaphraseMaxEnv = "ENKEEP_OVERVIEW_PRINCIPLE_V2_PARAPHRASE_MAX"
 
 	// principleSubSituationDedupJaccard merges near-identical sub-situation
 	// phrasings so paraphrases of one scenario do not count as two sub-situations.
@@ -207,6 +214,11 @@ func (r *Runner) resolveOverviewPrincipleV2() (string, error) {
 func (r *Runner) principleParaphraseMax() float64 {
 	if r != nil && r.PrincipleParaphraseMax > 0 && r.PrincipleParaphraseMax <= 1 {
 		return r.PrincipleParaphraseMax
+	}
+	if raw := strings.TrimSpace(os.Getenv(PrincipleParaphraseMaxEnv)); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 && v <= 1 {
+			return v
+		}
 	}
 	return DefaultPrincipleParaphraseMax
 }

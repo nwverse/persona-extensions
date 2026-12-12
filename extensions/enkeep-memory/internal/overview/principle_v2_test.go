@@ -884,6 +884,28 @@ func TestOverviewPrincipleV2ThreeGuards(t *testing.T) {
 	})
 }
 
+func TestOverviewPrincipleV2ParaphraseMaxConfig(t *testing.T) {
+	t.Setenv(PrincipleParaphraseMaxEnv, "")
+	r := &Runner{}
+	if got := r.principleParaphraseMax(); got != DefaultPrincipleParaphraseMax {
+		t.Fatalf("unset threshold = %v, want temporary default %v", got, DefaultPrincipleParaphraseMax)
+	}
+	t.Setenv(PrincipleParaphraseMaxEnv, "0.55")
+	if got := r.principleParaphraseMax(); got != 0.55 {
+		t.Fatalf("env threshold = %v, want 0.55", got)
+	}
+	r.PrincipleParaphraseMax = 0.42
+	if got := r.principleParaphraseMax(); got != 0.42 {
+		t.Fatalf("runner override = %v, want 0.42", got)
+	}
+	for _, bad := range []string{"0", "-0.2", "1.01", "not-a-number"} {
+		t.Setenv(PrincipleParaphraseMaxEnv, bad)
+		if got := (&Runner{}).principleParaphraseMax(); got != DefaultPrincipleParaphraseMax {
+			t.Fatalf("invalid env %q = %v, want fallback %v", bad, got, DefaultPrincipleParaphraseMax)
+		}
+	}
+}
+
 func TestOverviewPrincipleV2ReconcileAndMonthlyBranchByKindAndProtect(t *testing.T) {
 	st := pv2WeeklyFixture()
 	// Add workflow actions for a second principle in a different facet (cross-domain monthly merge).
