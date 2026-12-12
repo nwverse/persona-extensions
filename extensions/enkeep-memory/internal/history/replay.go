@@ -98,12 +98,16 @@ func ReplayArchiveMonth(ctx context.Context, hs *Store, month string, opts Repla
 	err = arch.StreamMonth(month, func(e RawEntry) error {
 		rep.RawEntries++
 		item := QueueItem{Chat: e.Chat, Day: e.Day, Fingerprint: "replay-" + e.Key}
+		promptVersion := e.Prompt
 		if rec, ok := doneByArchiveKey[e.Key]; ok && rec.Fingerprint != "" {
 			item.Chat = rec.Chat
 			item.Day = rec.Day
 			item.Fingerprint = rec.Fingerprint
+			if promptVersion == "" {
+				promptVersion = rec.Prompt
+			}
 		}
-		p, perr := ProjectUnit(item, e.Text, nowRFC)
+		p, perr := ProjectUnitWithPrompt(item, e.Text, nowRFC, promptVersion)
 		if perr != nil {
 			return perr
 		}

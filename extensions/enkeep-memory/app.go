@@ -152,6 +152,10 @@ type app struct {
 	// a default install creates no history/ directory and performs zero sidecar writes.
 	histMu    sync.Mutex
 	histStore *history.Store
+	// histSink is shared by executor rounds so unsaved history-entry byte accounting and
+	// the last observed state-save generation survive across rounds. Its fields are
+	// guarded by the runtime store lock.
+	histSink *historyStateSink
 	// histBundle is the mounted lane model chain (dedicated model override + private
 	// model.Limiter), rebuilt only when the lane routing/limit signature changes.
 	histBundle *historyLaneBundle

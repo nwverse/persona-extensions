@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -61,6 +62,11 @@ type memorySink struct {
 	mu      sync.Mutex
 	commits []*UnitProjection
 	modes   []RunMode
+
+	stageBytesPerCommit int64
+	pendingBytes        int64
+	flushCalls          int
+	flushErr            error
 }
 
 func (s *memorySink) CommitHistoryUnit(_ context.Context, p *UnitProjection, mode RunMode) error {
@@ -68,7 +74,25 @@ func (s *memorySink) CommitHistoryUnit(_ context.Context, p *UnitProjection, mod
 	defer s.mu.Unlock()
 	s.commits = append(s.commits, p)
 	s.modes = append(s.modes, mode)
+	s.pendingBytes += s.stageBytesPerCommit
 	return nil
+}
+
+func (s *memorySink) PendingHistoryBytes() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pendingBytes
+}
+
+func (s *memorySink) FlushHistory() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushCalls++
+	if s.flushErr != nil {
+		return false, s.flushErr
+	}
+	s.pendingBytes = 0
+	return true, nil
 }
 
 func (s *memorySink) snapshot() []*UnitProjection {
@@ -435,5 +459,201 @@ func TestRunExecuteSkipsNonHistoryQueueItems(t *testing.T) {
 	}
 	if !chats["synth-current"] {
 		t.Fatalf("current-era item must not be consumed: %+v", pending)
+	}
+}
+
+func TestHistoryCheckpointDueTriggers(t *testing.T) {
+	base := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	if !historyCheckpointDue(base, base, 1, true) {
+		t.Fatal("force must trigger")
+	}
+	if historyCheckpointDue(base.Add(time.Minute), base, 1, false) {
+		t.Fatal("one minute must not trigger below the byte cap")
+	}
+	if !historyCheckpointDue(base.Add(HistoryCheckpointInterval), base, 1, false) {
+		t.Fatal("five minutes must trigger")
+	}
+	if !historyCheckpointDue(base.Add(time.Minute), base, HistoryMaxPendingCommitBytes, false) {
+		t.Fatal("pending-byte cap must trigger")
+	}
+}
+
+func TestRunExecuteCheckpointSaveCountIndependentOfUnits(t *testing.T) {
+	for _, n := range []int{1, 3, 10} {
+		t.Run(fmt.Sprintf("units_%d", n), func(t *testing.T) {
+			hs, kb, q, _ := setupExecutorStore(t, n)
+			sink := &memorySink{stageBytesPerCommit: 1024}
+			cfg := DefaultExecConfig()
+			cfg.Mode = ModePilot
+			cfg.Now = fixedClock()
+			cfg.Model = &fakeCaller{answer: synthEduAnswer}
+			cfg.Sink = sink
+			cfg.MaxUnitsPerRun = n
+			cfg.MaxConcurrency = 1
+			cfg.MemorySample = func() int64 { return 100 }
+			rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+			if err != nil {
+				t.Fatalf("RunExecute: %v", err)
+			}
+			if rep.ModelCalls != n || rep.Acked != n {
+				t.Fatalf("model/acked = %d/%d, want %d/%d", rep.ModelCalls, rep.Acked, n, n)
+			}
+			if rep.CheckpointSaves != 1 {
+				t.Fatalf("checkpoint saves = %d, want 1 for %d units", rep.CheckpointSaves, n)
+			}
+			sink.mu.Lock()
+			calls := sink.flushCalls
+			sink.mu.Unlock()
+			if calls != 1 {
+				t.Fatalf("flush calls = %d, want 1", calls)
+			}
+			if pending, _ := q.PendingCount(); pending != 0 {
+				t.Fatalf("pending = %d, want 0", pending)
+			}
+		})
+	}
+}
+
+func TestRunExecuteCheckpointSaveFailureDoesNotAckAndRetryReplaysWithoutModel(t *testing.T) {
+	hs, kb, q, _ := setupExecutorStore(t, 2)
+	sink := &memorySink{stageBytesPerCommit: 1024, flushErr: errors.New("synthetic disk full")}
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModePilot
+	cfg.Now = fixedClock()
+	cfg.Model = &fakeCaller{answer: synthEduAnswer}
+	cfg.Sink = sink
+	cfg.MaxUnitsPerRun = 10
+	cfg.MaxConcurrency = 1
+	cfg.MemorySample = func() int64 { return 100 }
+
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+	if err != nil {
+		t.Fatalf("first RunExecute: %v", err)
+	}
+	if rep.CheckpointFlushFailures == 0 || rep.Acked != 0 {
+		t.Fatalf("failures/acked = %d/%d, want >0/0", rep.CheckpointFlushFailures, rep.Acked)
+	}
+	if pending, _ := q.PendingCount(); pending != 2 {
+		t.Fatalf("pending after failed save = %d, want 2", pending)
+	}
+	sink.mu.Lock()
+	retained := sink.pendingBytes
+	sink.mu.Unlock()
+	if retained != 2048 {
+		t.Fatalf("retained pending bytes = %d, want 2048", retained)
+	}
+
+	// A later round retries the save. Both units already have done markers and archived
+	// answers, so recovery must use zero model calls even though they were never acked.
+	sink.mu.Lock()
+	sink.flushErr = nil
+	sink.mu.Unlock()
+	replayCaller := &fakeCaller{failIfCalled: true}
+	cfg2 := cfg
+	cfg2.Model = replayCaller
+	rep2, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg2})
+	if err != nil {
+		t.Fatalf("second RunExecute: %v", err)
+	}
+	if rep2.ModelCalls != 0 || replayCaller.calls.Load() != 0 {
+		t.Fatalf("recovery called the model: report=%d caller=%d", rep2.ModelCalls, replayCaller.calls.Load())
+	}
+	if rep2.Acked != 2 {
+		t.Fatalf("acked after retry = %d, want 2", rep2.Acked)
+	}
+	if pending, _ := q.PendingCount(); pending != 0 {
+		t.Fatalf("pending after retry = %d, want 0", pending)
+	}
+}
+
+func TestRunExecuteCheckpointFailureAtCapStopsTakingNewUnits(t *testing.T) {
+	hs, kb, q, _ := setupExecutorStore(t, 4)
+	sink := &memorySink{stageBytesPerCommit: HistoryMaxPendingCommitBytes, flushErr: errors.New("synthetic save failure")}
+	caller := &fakeCaller{answer: synthEduAnswer}
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModePilot
+	cfg.Now = fixedClock()
+	cfg.Model = caller
+	cfg.Sink = sink
+	cfg.MaxUnitsPerRun = 4
+	cfg.MaxConcurrency = 1
+	cfg.MemorySample = func() int64 { return 100 }
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+	if err != nil {
+		t.Fatalf("RunExecute: %v", err)
+	}
+	if caller.calls.Load() != 1 || rep.ModelCalls != 1 {
+		t.Fatalf("model calls = %d/%d, want 1 before the cap stop", caller.calls.Load(), rep.ModelCalls)
+	}
+	if !rep.Yielded || rep.YieldReason != historyCheckpointStopReason {
+		t.Fatalf("yield = %v/%q, want %s", rep.Yielded, rep.YieldReason, historyCheckpointStopReason)
+	}
+	if pending, _ := q.PendingCount(); pending != 4 {
+		t.Fatalf("pending = %d, want all 4 unacked", pending)
+	}
+}
+
+func TestRunExecuteReplayPreservesOriginalPromptVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prompt string
+		want   string
+	}{
+		{name: "old_prompt", prompt: "daily/19", want: "daily/19@"},
+		{name: "unknown_prompt", prompt: "", want: "rules/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hs, kb, q, items := setupExecutorStore(t, 1)
+			it := items[0]
+			month := it.Day[:7]
+			archiveKey := ArchiveKeyFor(it.Chat, it.Day, it.Fingerprint)
+			arch, err := hs.RawArchive()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := arch.Append(month, RawEntry{
+				Key: archiveKey, Chat: it.Chat, Day: it.Day, At: "2026-12-05T02:00:00Z",
+				Step: "daily", Prompt: tc.prompt, Text: synthEduAnswer,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := hs.ExtractDone().Append(ExtractDoneRecord{
+				Key: QueueKey(it.Chat, it.Day, it.Fingerprint), Chat: it.Chat, Day: it.Day,
+				Fingerprint: it.Fingerprint, Mode: string(ModePilot), Prompt: tc.prompt,
+				At: "2026-12-05T02:00:00Z", Month: month, ArchiveKey: archiveKey,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sink := &memorySink{}
+			caller := &fakeCaller{failIfCalled: true}
+			cfg := DefaultExecConfig()
+			cfg.Mode = ModePilot
+			cfg.Now = fixedClock()
+			cfg.Model = caller
+			cfg.Sink = sink
+			cfg.MaxUnitsPerRun = 1
+			cfg.MemorySample = func() int64 { return 100 }
+			rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+			if err != nil {
+				t.Fatalf("RunExecute: %v", err)
+			}
+			if rep.ModelCalls != 0 || rep.Replayed != 1 || rep.DoneMarked != 0 || rep.Acked != 1 {
+				t.Fatalf("unexpected replay report: %+v", rep)
+			}
+			if doneCount, _ := hs.ExtractDone().Count(); doneCount != 1 {
+				t.Fatalf("replay appended another extraction marker: count=%d", doneCount)
+			}
+			commits := sink.snapshot()
+			if len(commits) != 1 || len(commits[0].Entries) != 1 {
+				t.Fatalf("committed projections/entries = %d/%d, want 1/1", len(commits), len(commits[0].Entries))
+			}
+			origin := commits[0].Entries[0].OriginVersion
+			if !strings.HasPrefix(origin, tc.want) {
+				t.Fatalf("OriginVersion = %q, want prefix %q", origin, tc.want)
+			}
+			if tc.prompt == "" && strings.Contains(origin, "daily/") {
+				t.Fatalf("unknown legacy prompt must not be replaced by the current version: %q", origin)
+			}
+		})
 	}
 }

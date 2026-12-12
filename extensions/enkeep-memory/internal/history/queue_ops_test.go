@@ -1,6 +1,7 @@
 package history
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -304,6 +305,132 @@ func countLines(s string) int {
 		}
 	}
 	return n
+}
+
+func TestSkipPendingEraKeepsReasonAndCompactionPreservesHistory(t *testing.T) {
+	q, _ := testTypedQueue(t)
+	hist := qItem("bakery-hist", "2025-06-15", "fp-hist", "b1")
+	current := qItem("bakery-current", "2026-03-02", "fp-current", "b1")
+	current.Era = EraCurrent
+	if added, err := q.EnqueueIfNew(hist); err != nil || !added {
+		t.Fatalf("enqueue history: added=%v err=%v", added, err)
+	}
+	if added, err := q.EnqueueIfNew(current); err != nil || !added {
+		t.Fatalf("enqueue current: added=%v err=%v", added, err)
+	}
+	skipped, err := q.SkipPendingEra(EraCurrent, SkipReasonCurrentEra)
+	if err != nil || skipped != 1 {
+		t.Fatalf("SkipPendingEra = %d, %v; want 1", skipped, err)
+	}
+	pending, err := q.Pending()
+	if err != nil || len(pending) != 1 || QueueKey(pending[0].Chat, pending[0].Day, pending[0].Fingerprint) != QueueKey(hist.Chat, hist.Day, hist.Fingerprint) {
+		t.Fatalf("pending after current cleanup = %+v, err=%v", pending, err)
+	}
+
+	foundReason := false
+	if err := q.Queue().Range(func(raw json.RawMessage) error {
+		var it QueueItem
+		if err := json.Unmarshal(raw, &it); err != nil {
+			return err
+		}
+		if it.Chat == current.Chat && it.Kind == QueueKindSkipped && it.Reason == SkipReasonCurrentEra {
+			foundReason = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !foundReason {
+		t.Fatal("distinct current-era skip reason was not retained in the event log")
+	}
+
+	// Generate enough terminal history to cross the automatic compaction threshold while
+	// keeping the historical item pending.
+	old := qItem("bakery-old", "2025-05-01", "fp-old", "b0")
+	for i := 0; i < queueCompactBaselineLines+16; i++ {
+		if err := q.Skip(old, "synthetic_terminal"); err != nil {
+			t.Fatalf("append terminal event %d: %v", i, err)
+		}
+	}
+	compacted, kept, err := q.CompactIfNeeded()
+	if err != nil || !compacted || kept != 1 {
+		t.Fatalf("CompactIfNeeded = compacted=%v kept=%d err=%v; want true/1", compacted, kept, err)
+	}
+	if n, _ := q.Queue().Len(); n != 1 {
+		t.Fatalf("queue lines after compaction = %d, want 1", n)
+	}
+	if n, _ := q.PendingCount(); n != 1 {
+		t.Fatalf("pending after compaction = %d, want 1", n)
+	}
+
+	// The compacted bytes use the original JSON envelope and kind, so an older binary can
+	// still replay them.
+	type legacyRecord struct {
+		Chat        string `json:"chat"`
+		Day         string `json:"day"`
+		Fingerprint string `json:"fingerprint"`
+		Era         string `json:"era"`
+		Kind        string `json:"kind"`
+	}
+	if err := q.Queue().Range(func(raw json.RawMessage) error {
+		var rec legacyRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		if rec.Chat != hist.Chat || rec.Day != hist.Day || rec.Fingerprint != hist.Fingerprint || rec.Kind != QueueKindEnqueued {
+			t.Fatalf("compacted record is not legacy-readable: %+v", rec)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestQueueCompactionCrashWindowsKeepPending(t *testing.T) {
+	q, path := testTypedQueue(t)
+	items := []QueueItem{
+		qItem("bakery-a", "2025-06-15", "fp-a", "b1"),
+		qItem("bakery-b", "2025-06-16", "fp-b", "b1"),
+		qItem("bakery-c", "2025-06-17", "fp-c", "b1"),
+	}
+	for _, it := range items {
+		if _, err := q.EnqueueIfNew(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A crash while writing the temporary file leaves a partial temp file and the original
+	// queue untouched. Readers ignore temp files and still see every pending item.
+	tmp := filepath.Join(filepath.Dir(path), ".tmp-jsonl-crash-simulation")
+	if err := os.WriteFile(tmp, []byte(`{"chat":"partial"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened := NewTypedQueue(NewQueue(path))
+	pending, err := reopened.Pending()
+	if err != nil || len(pending) != len(items) {
+		t.Fatalf("pending with stale temp = %d, err=%v; want %d", len(pending), err, len(items))
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("reading with a stale temp file changed the original queue")
+	}
+
+	// A crash after the atomic rename leaves the complete compacted file: all pending
+	// records are present and no terminal event is required for recovery.
+	kept, err := reopened.Compact()
+	if err != nil || kept != len(items) {
+		t.Fatalf("Compact = %d, %v; want %d", kept, err, len(items))
+	}
+	pending, err = reopened.Pending()
+	if err != nil || len(pending) != len(items) {
+		t.Fatalf("pending after rename = %d, err=%v; want %d", len(pending), err, len(items))
+	}
 }
 
 // Ensure the queue path lives under the history root as designed.

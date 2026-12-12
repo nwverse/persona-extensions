@@ -34,6 +34,29 @@ import (
 // against live incumbents. The package never writes state.json itself and never
 // implements a read-time write-back state machine: reads never mutate entries.
 
+// Checkpoint batching. The executor no longer rewrites the full memory state after every
+// unit: commits stay in the store's in-memory entry map and become durable at round end,
+// cancellation/exit, every five minutes of a long round, or when the pending serialized
+// entry bytes reach the cap. A typical projected entry with text, impact and a few evidence
+// rows is roughly 2-4 KiB of JSON, so 4 MiB represents about one to two thousand units and
+// bounds the extra heap retained while saves are failing. These are internal safety
+// limits, not configuration defaults, and do not change the unit/rate/time-window gates.
+const (
+	HistoryCheckpointInterval    = 5 * time.Minute
+	HistoryMaxPendingCommitBytes = int64(4 << 20)
+	historyCheckpointStopReason  = "checkpoint_save_failed"
+)
+
+// historyCheckpointDue decides whether one checkpoint trigger fired. Round-end and
+// cancellation pass force=true; otherwise only the elapsed interval or the pending-byte
+// cap starts a save.
+func historyCheckpointDue(now, lastAttempt time.Time, pendingBytes int64, force bool) bool {
+	if force || pendingBytes >= HistoryMaxPendingCommitBytes {
+		return true
+	}
+	return !lastAttempt.IsZero() && now.Sub(lastAttempt) >= HistoryCheckpointInterval
+}
+
 // RunMode is the safe operating mode of one executor run.
 type RunMode string
 
@@ -90,6 +113,11 @@ type ExecConfig struct {
 	// 60, aligned with the HistoryLaneConfig MaxDaysPerNight default). Remaining items stay
 	// pending for later rounds.
 	MaxUnitsPerRun int
+
+	// Horizon is the configured history/active day boundary. When non-empty, pending
+	// current-era items left by older builds are terminated at round start because this
+	// executor consumes only EraHistory. Empty keeps the legacy empty-horizon behavior.
+	Horizon string
 
 	// RankScanLimit bounds the larger deterministic SCAN window used to compute
 	// event-priority signals before the four-level ranking and the top
@@ -243,6 +271,11 @@ type ExecReport struct {
 	CurrentValues        int `json:"current_values"`
 	HistoricalValues     int `json:"historical_values"`
 	Acked                int `json:"acked"`
+	// CheckpointSaves counts full state saves performed by the history sink during this
+	// round. It is zero in shadow mode and is independent of the number of units.
+	CheckpointSaves         int `json:"checkpoint_saves"`
+	CheckpointFlushFailures int `json:"checkpoint_flush_failures"`
+	CurrentEraSkipped       int `json:"current_era_skipped"`
 
 	Yielded       bool   `json:"yielded"`
 	YieldReason   string `json:"yield_reason,omitempty"`
@@ -253,11 +286,20 @@ type ExecReport struct {
 	Errors   []string      `json:"errors,omitempty"`
 }
 
-// HistorySink persists one processed unit's projection. The production adapter
-// writes entries through the curator/store event path and applies the settle
-// decisions; tests use MemorySink.
+// HistorySink persists one processed unit's projection. The production adapter applies
+// entries to the shared in-memory store immediately but deliberately defers the expensive
+// full state save; tests use MemorySink.
 type HistorySink interface {
 	CommitHistoryUnit(ctx context.Context, p *UnitProjection, mode RunMode) error
+	// FlushHistory makes all commits since the previous flush durable with one checkpoint
+	// and publishes the updated snapshot once. saved reports that this call performed the
+	// full state write; a save completed by another path may make it unnecessary. On error
+	// the staged commits remain in memory and the executor must not acknowledge their queue
+	// items.
+	FlushHistory() (saved bool, err error)
+	// PendingHistoryBytes estimates serialized entry bytes staged since the last observed
+	// durable save. It is used only for the failure/backlog cap.
+	PendingHistoryBytes() int64
 }
 
 // SlotPopulationProvider supplies the existing entries (live lane plus
@@ -349,6 +391,25 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		rep.DoneTailRepaired = repaired
 	}
 
+	// With a horizon configured, current-era days are owned by the online lane. Terminate
+	// any stale pending current items left by older builds before loading the queue. The
+	// distinct skip reason is durable and the log line contains only counts.
+	if strings.TrimSpace(cfg.Horizon) != "" {
+		skipped, serr := queue.SkipPendingEra(EraCurrent, SkipReasonCurrentEra)
+		if serr != nil {
+			return rep, fmt.Errorf("skip current-era queue items: %w", serr)
+		}
+		rep.CurrentEraSkipped = skipped
+		if skipped > 0 {
+			logf("history queue: skipped %d pending current-era item(s), reason=%s", skipped, SkipReasonCurrentEra)
+		}
+	}
+	if compacted, kept, cerr := queue.CompactIfNeeded(); cerr != nil {
+		addError("automatic queue compaction: %v", cerr)
+	} else if compacted {
+		logf("history queue: compacted to %d pending item(s)", kept)
+	}
+
 	// Window gate: outside a configured low-peak window the round defers.
 	if cfg.InWindow != nil && !cfg.InWindow(now) {
 		rep.DeferredWindow = true
@@ -375,6 +436,23 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		if y, reason := cfg.YieldCheck(ctx); y {
 			rep.Yielded = true
 			rep.YieldReason = reason
+			return finish(), nil
+		}
+	}
+
+	// If a previous round ended with save failures and reached the staging cap, retry that
+	// cap-triggered flush before taking any new work. A persistent failure yields without
+	// model calls instead of growing the in-memory backlog further.
+	if cfg.Mode != ModeShadow && cfg.Sink != nil && cfg.Sink.PendingHistoryBytes() >= HistoryMaxPendingCommitBytes {
+		saved, ferr := cfg.Sink.FlushHistory()
+		if saved {
+			rep.CheckpointSaves++
+		}
+		if ferr != nil {
+			rep.CheckpointFlushFailures++
+			addError("history checkpoint retry at round start: %v", ferr)
+			rep.Yielded = true
+			rep.YieldReason = historyCheckpointStopReason
 			return finish(), nil
 		}
 	}
@@ -471,17 +549,89 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	var memYields atomic.Int64
 	memPeak.Store(rep.MemoryPeakMiB)
 	// commitMu serializes the state-touching tail (population read + settle +
-	// sink commit + queue Ack) across workers. The runtime store.State is
-	// not thread-safe and two workers settling the same slot must observe each
-	// other's committed population; the slow model calls and archive appends
-	// stay concurrent outside this lock.
+	// sink commit + checkpoint flush + queue Ack) across workers. The runtime store.State
+	// is not thread-safe and two workers settling the same slot must observe each other's
+	// committed population; the slow model calls and archive appends stay concurrent
+	// outside this lock.
 	var commitMu sync.Mutex
+
+	// Queue acknowledgement is deferred until the state checkpoint covering the unit is
+	// durable. pendingAcks contains committed items not yet known to be durable; all maps
+	// and the slice are guarded by commitMu until the worker pool has finished.
+	var (
+		pendingAcks           []QueueItem
+		committedKeys         = map[string]bool{}
+		ackedKeys             = map[string]bool{}
+		lastCheckpointAttempt = cfg.Now()
+		checkpointErr         error
+		checkpointStop        atomic.Bool
+	)
+	var ackPendingLocked func() error
+	var flushCheckpointLocked func(force bool, reason string) error
+
+	ackPendingLocked = func() error {
+		for i, it := range pendingAcks {
+			if err := queue.Ack(it); err != nil {
+				pendingAcks = pendingAcks[i:]
+				return fmt.Errorf("ack queue item: %w", err)
+			}
+			ackedKeys[QueueKey(it.Chat, it.Day, it.Fingerprint)] = true
+		}
+		pendingAcks = nil
+		return nil
+	}
+
+	flushCheckpointLocked = func(force bool, reason string) error {
+		pendingBytes := cfg.Sink.PendingHistoryBytes()
+		if pendingBytes == 0 {
+			// No entry mutation needs a full state write (or an external save already
+			// reset the sink): acknowledging the accumulated units is safe.
+			if err := ackPendingLocked(); err != nil {
+				checkpointErr = err
+				return err
+			}
+			checkpointErr = nil
+			return nil
+		}
+		now := cfg.Now()
+		if !historyCheckpointDue(now, lastCheckpointAttempt, pendingBytes, force) {
+			return nil
+		}
+		lastCheckpointAttempt = now
+		saved, err := cfg.Sink.FlushHistory()
+		if saved {
+			rep.CheckpointSaves++
+		}
+		if err != nil {
+			rep.CheckpointFlushFailures++
+			checkpointErr = err
+			addError("history checkpoint (%s): %v", reason, err)
+			if pendingBytes >= HistoryMaxPendingCommitBytes {
+				checkpointStop.Store(true)
+				ys.trigger(historyCheckpointStopReason)
+				logf("history executor: checkpoint save failed at the pending-byte cap; stopping new units")
+			}
+			return err
+		}
+		if err := ackPendingLocked(); err != nil {
+			checkpointErr = err
+			addError("history checkpoint acknowledgement (%s): %v", reason, err)
+			return err
+		}
+		checkpointErr = nil
+		return nil
+	}
 
 	processOne := func(r RankedQueueItem) UnitOutcome {
 		it := r.Item
 		oc := UnitOutcome{
 			Chat: it.Chat, Day: it.Day, Fingerprint: it.Fingerprint,
 			Key: QueueKey(it.Chat, it.Day, it.Fingerprint), Tier: int(r.Tier),
+		}
+		if cfg.Mode != ModeShadow && checkpointStop.Load() {
+			oc.Status = "yielded"
+			oc.Reason = historyCheckpointStopReason
+			return oc
 		}
 		// Per-unit memory check: yield and leave the item pending.
 		if yield, miB := guard.ShouldYield(); yield {
@@ -514,6 +664,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			month = month[:7]
 		}
 		var raw string
+		answerPrompt := schema.DailyPrompt
 		replayed := false
 		archiveKey := ArchiveKeyFor(it.Chat, it.Day, it.Fingerprint)
 		var existingRec ExtractDoneRecord
@@ -524,11 +675,17 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			addError("done lookup %s: %v", oc.Key, derr)
 		} else if has {
 			existingRec, hadDone = rec, true
-			if text, aerr := loadArchivedAnswer(deps.Store, rec.Month, rec.ArchiveKey); aerr == nil && text != "" {
-				raw = text
+			if archived, aerr := loadArchivedAnswer(deps.Store, rec.Month, rec.ArchiveKey); aerr == nil && archived.Text != "" {
+				raw = archived.Text
 				replayed = true
 				month = rec.Month
 				archiveKey = rec.ArchiveKey
+				// Preserve the answer's own prompt version. Missing legacy metadata stays
+				// empty (unknown) rather than being replaced by the current binary's prompt.
+				answerPrompt = archived.Prompt
+				if answerPrompt == "" {
+					answerPrompt = existingRec.Prompt
+				}
 			} else if aerr != nil {
 				addError("archive replay %s: %v", oc.Key, aerr)
 			}
@@ -585,7 +742,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 
 		// 3. Project (era stamping + entry/record build) before archiving fresh answers so
 		// unparseable or type-mismatched replies never land in history/raw/*.jsonl.gz.
-		p, perr := ProjectUnit(it, raw, nowRFCUnit)
+		p, perr := ProjectUnitWithPrompt(it, raw, nowRFCUnit, answerPrompt)
 		if perr != nil {
 			oc.Status = "error"
 			oc.Error = "project answer: " + perr.Error()
@@ -645,8 +802,8 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		// not append duplicate lines.
 		appendMarker := !replayed || (hadDone && existingRec.Mode != string(cfg.Mode))
 		if appendMarker {
-			donePrompt := schema.DailyPrompt
-			if replayed {
+			donePrompt := answerPrompt
+			if replayed && existingRec.Prompt != "" {
 				// Zero-model replay preserves the original extraction's prompt
 				// version (including "" for older shadow records) and never
 				// stamps the current binary's prompt onto an older answer.
@@ -668,7 +825,11 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			doneMarked.Add(1)
 		}
 
-		// 6. Commit to memory state only outside shadow; then Ack the queue.
+		// 6. Commit to the in-memory state outside shadow. Durability and queue Ack are
+		// deferred to the checkpoint coordinator: a full Save+Publish happens only at the
+		// round boundary, every five minutes, at the pending-byte cap, or on an external
+		// save observed by the sink. If a flush fails, this item stays pending and is
+		// replayed from its archive/done marker on a later round without a model call.
 		if cfg.Mode == ModeShadow {
 			oc.Status = "shadow"
 			return oc
@@ -683,12 +844,13 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			oc.Error = "commit unit: " + cerr.Error()
 			return oc
 		}
-		if aerr := queue.Ack(it); aerr != nil {
-			oc.Status = "error"
-			oc.Error = "ack queue: " + aerr.Error()
-			return oc
+		committedKeys[oc.Key] = true
+		pendingAcks = append(pendingAcks, it)
+		if ferr := flushCheckpointLocked(false, "periodic batch"); ferr != nil {
+			// Keep the base outcome; the round-end flush retries and finalization marks
+			// this unit unacked if no later attempt succeeds.
+			checkpointErr = ferr
 		}
-		oc.Acked = true
 		if replayed {
 			oc.Status = "replayed"
 		} else {
@@ -720,7 +882,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	}
 dispatch:
 	for _, r := range ranked {
-		if ys.stopped() {
+		if ys.stopped() || checkpointStop.Load() {
 			break
 		}
 		select {
@@ -731,6 +893,26 @@ dispatch:
 	}
 	close(jobs)
 	wg.Wait()
+
+	// Round-end / cancellation / exit checkpoint: one final Save+Publish covers every
+	// unit committed during the round, then their queue terminal events are appended.
+	commitMu.Lock()
+	if len(pendingAcks) > 0 {
+		_ = flushCheckpointLocked(true, "round end")
+	}
+	for i := range outcomes {
+		oc := &outcomes[i]
+		oc.Acked = ackedKeys[oc.Key]
+		if committedKeys[oc.Key] && !oc.Acked && oc.Status != "error" && oc.Status != "yielded" {
+			oc.Status = "error"
+			if checkpointErr != nil {
+				oc.Error = "checkpoint not durable: " + checkpointErr.Error()
+			} else {
+				oc.Error = "queue acknowledgement not completed"
+			}
+		}
+	}
+	commitMu.Unlock()
 
 	rep.Outcomes = outcomes
 	for _, oc := range outcomes {
@@ -773,27 +955,27 @@ dispatch:
 	return finish(), nil
 }
 
-// loadArchivedAnswer streams one month archive and returns the RawEntry text
-// matching archiveKey. A missing key is an error so the caller can fall back
-// to a fresh extraction.
-func loadArchivedAnswer(store *Store, month, key string) (string, error) {
+// loadArchivedAnswer streams one month archive and returns the RawEntry matching
+// archiveKey, including its original prompt metadata. A missing key is an error so the
+// caller can fall back to a fresh extraction.
+func loadArchivedAnswer(store *Store, month, key string) (RawEntry, error) {
 	arch, err := store.RawArchive()
 	if err != nil {
-		return "", err
+		return RawEntry{}, err
 	}
-	found := ""
+	var found RawEntry
 	err = arch.StreamMonth(month, func(e RawEntry) error {
 		if e.Key == key {
-			found = e.Text
+			found = e
 			return ErrStopStream
 		}
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return RawEntry{}, err
 	}
-	if found == "" {
-		return "", fmt.Errorf("archived answer key %q not found in %s", key, month)
+	if found.Key == "" {
+		return RawEntry{}, fmt.Errorf("archived answer key %q not found in %s", key, month)
 	}
 	return found, nil
 }

@@ -895,3 +895,79 @@ func TestLocateChatDeletedPreWatermarkDayAndCrashResume(t *testing.T) {
 		}
 	})
 }
+
+func TestLocateChatSkipsCurrentEraEnqueueWhenHorizonSet(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	const id = "bakery-horizon"
+	kb.setChain(id, map[string][]string{
+		"2026-02-27": {"08:00 Baker: winter rye"},
+		"2026-02-28": {"08:00 Baker: winter oat"},
+		"2026-03-01": {"08:00 Baker: spring wheat"},
+		"2026-03-05": {"08:00 Baker: spring brioche"},
+	})
+	metaV1 := KBMeta{ID: id, Source: "bakery", Messages: 4, LastAt: time.Date(2026, 3, 5, 8, 0, 0, 0, time.UTC)}
+	kb.metas[id] = metaV1
+
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	var coveredCalledDays []string
+	covered := func(_ string, day string) (bool, error) {
+		coveredCalledDays = append(coveredCalledDays, day)
+		return false, nil
+	}
+
+	r1 := locateRound(t, kb, store, q, h2Cfg(t0), metaV1, ChatWatermark{}, covered, 0, t0)
+	if !r1.Complete || r1.DaysScan != 4 || r1.NewDays != 4 || r1.CurrentSkipped != 2 || r1.Enqueued != 2 {
+		t.Fatalf("horizon current-era skip mismatch: %+v", r1)
+	}
+	for _, d := range coveredCalledDays {
+		if d >= "2026-03-01" {
+			t.Fatalf("covered callback should not run for current-era day %q", d)
+		}
+	}
+	pending, err := q.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("pending = %d, want 2 historical items only", len(pending))
+	}
+	for _, it := range pending {
+		if it.Era != EraHistory || it.Day >= "2026-03-01" {
+			t.Fatalf("current-era item leaked into history queue: %+v", it)
+		}
+	}
+
+	// Next incremental round: a new current-era day is fingerprinted and skipped without
+	// growing the queue.
+	t1 := t0.Add(time.Hour)
+	metaV2 := KBMeta{ID: id, Source: "bakery", Messages: 5, LastAt: time.Date(2026, 3, 6, 8, 0, 0, 0, time.UTC)}
+	kb.metas[id] = metaV2
+	kb.addDay(id, "2026-03-06", []string{"08:00 Baker: spring sourdough"}, "2026-03-05")
+
+	r2 := locateRound(t, kb, store, q, h2Cfg(t1), metaV2, r1.WM, covered, 0, t1)
+	if !r2.Complete || !r2.EarlyStopped || r2.CurrentSkipped != 1 || r2.Enqueued != 0 {
+		t.Fatalf("current-era incremental update mismatch: %+v", r2)
+	}
+	if n, _ := q.PendingCount(); n != 2 {
+		t.Fatalf("queue pending grew on current-era day: got %d, want 2", n)
+	}
+}
+
+func TestLocateChatEmptyHorizonKeepsLegacyEnqueue(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	kb := newFakeKB()
+	const id = "bakery-empty-horizon"
+	kb.addDay(id, "2026-03-01", []string{"08:00 Baker: spring wheat"}, "")
+	meta := KBMeta{ID: id, Source: "bakery", Messages: 1, LastAt: time.Date(2026, 3, 1, 8, 0, 0, 0, time.UTC)}
+	kb.metas[id] = meta
+	store := h2TestStore(t)
+	q := NewTypedQueue(store.QueueLog())
+	cfg := h2Cfg(t0)
+	cfg.Horizon = ""
+	res := locateRound(t, kb, store, q, cfg, meta, ChatWatermark{}, nil, 0, t0)
+	if !res.Complete || res.CurrentSkipped != 0 || res.Enqueued != 1 {
+		t.Fatalf("empty horizon must preserve legacy enqueue behavior: %+v", res)
+	}
+}
