@@ -1453,11 +1453,24 @@ def _remind_state(value):
 def _chat_info(info):
     if not isinstance(info, dict):
         info = {}
-    return {
+    out = {
         "name": info.get("name") or "",
         "last_position": int(info.get("lastMessagePosition") or 0),
         "mute": mute_state(info),
     }
+    members = _member_count(info)
+    if members:
+        out["members"] = members
+    return out
+
+
+def _member_count(info):
+    """A chat's memberCount (its members, the user included, as Feishu counts them) from its chat info, 0 when the info
+    does not say: only a positive whole number (or its decimal string) counts, never a bool or anything else."""
+    value = info.get("memberCount") if isinstance(info, dict) else None
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value.strip())
+    return value if type(value) is int and value > 0 else 0
 
 
 def mute_state(info):
