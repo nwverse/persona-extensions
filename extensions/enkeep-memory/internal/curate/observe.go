@@ -53,11 +53,16 @@ const (
 	obsSelfWord        = "SELF_WORD"             // the wording calls the user "I", "我", "owner"… even rewritten
 	obsCronPrompt      = "CRON_PROMPT"           // automated cron/scheduled/batch-patrol prompt (T3 noise)
 	obsNonRealContext  = "NON_REAL_CONTEXT"      // ctx is hypothetical|quote|test|joke|fiction; raw answer kept, no Entry
+
+	// RejRecordingSelfFactNoSelfSpeaker rejects a fact extracted from a recording unit
+	// whose subject (About) refers to the owner when none of the cited evidence lines
+	// is attributed to the owner (u.Who[e.N] == entry.WhoSelf).
+	RejRecordingSelfFactNoSelfSpeaker = "RECORDING_SELF_FACT_NO_SELF_SPEAKER"
 )
 
 // ObsRejectCodes lists the codes of this file in report order.
 var ObsRejectCodes = []string{obsFacetNotAllowed, obsNotSelf, obsAgreementOnly, obsNotToAI, obsPersonUnknown, obsUnattributed,
-	obsEvalNotSelf, obsLanguage, obsSelfWord, obsCronPrompt, obsNonRealContext, verify.SecretFound, impactMoment, impactAction, impactObject}
+	obsEvalNotSelf, obsLanguage, obsSelfWord, obsCronPrompt, obsNonRealContext, RejRecordingSelfFactNoSelfSpeaker, verify.SecretFound, impactMoment, impactAction, impactObject}
 
 // Flags an entry may carry from the daily pass.
 const (
@@ -153,6 +158,97 @@ func (c *Curator) factGate(it schema.Item, ev []store.Evidence, owner []string) 
 		cats = slices.DeleteFunc(cats, func(n string) bool { return n == entry.CatFinance })
 	}
 	return wordingCheck(factFields(&it), c.language(), owner), cats
+}
+
+// aboutRefersToOwner reports whether a fact's About field points to the owner,
+// matching explicit self labels ("self", "me", "owner", "user", "我", "本人", "用户", …)
+// as well as any name or alias in owner.
+func aboutRefersToOwner(about string, owner []string) bool {
+	s := strings.TrimSpace(about)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if rest, ok := strings.CutPrefix(low, "person:"); ok {
+		s = strings.TrimSpace(rest)
+	} else if rest, ok := strings.CutPrefix(low, "people/"); ok {
+		s = strings.TrimSpace(rest)
+	}
+	if s == "" {
+		return false
+	}
+	switch strings.ToLower(s) {
+	case entry.WhoSelf, "me", "myself", "owner", "user", "the owner", "the user",
+		norm.Me, "我自己", "自己", "本人", "用户", "主人":
+		return true
+	}
+	q := norm.Q(s)
+	if q == "" {
+		return false
+	}
+	for _, o := range owner {
+		if oq := norm.Q(o); oq != "" && oq == q {
+			return true
+		}
+	}
+	return false
+}
+
+// aboutRefersToOwnerWithKnown extends aboutRefersToOwner to also resolve KB person IDs
+// ("people/<id>" or "person:<id>") via k.people[id] when known entities are available.
+func aboutRefersToOwnerWithKnown(about string, k *known, owner []string) bool {
+	if aboutRefersToOwner(about, owner) {
+		return true
+	}
+	if k == nil || len(k.people) == 0 {
+		return false
+	}
+	s := strings.TrimSpace(about)
+	var id string
+	switch {
+	case len(s) >= len("people/") && strings.EqualFold(s[:len("people/")], "people/"):
+		id = strings.TrimSpace(s[len("people/"):])
+	case len(s) >= len("person:") && strings.EqualFold(s[:len("person:")], "person:"):
+		id = strings.TrimSpace(s[len("person:"):])
+	}
+	if id == "" {
+		return false
+	}
+	if name := strings.TrimSpace(k.people[id]); name != "" && aboutRefersToOwner(name, owner) {
+		return true
+	}
+	return false
+}
+
+// recordingFactAboutOwnerGate checks facts extracted from a recording unit
+// (u.Entity == "recordings", isRecordingUnit(u), or speaker.IsAllDayRecording(speakerUnit(u))).
+// Because store.Evidence has no Who field, speaker identity is looked up by line number in
+// u.Who[e.N]. When it.About refers to the owner, at least one cited line e in ev must satisfy
+// u.Who[e.N] == entry.WhoSelf; otherwise the fact is deterministically rejected with
+// RejRecordingSelfFactNoSelfSpeaker (never cleared and accepted).
+func recordingFactAboutOwnerGate(u *Unit, it schema.Item, ev []store.Evidence, owner []string) string {
+	return recordingFactAboutOwnerGateWithKnown(u, nil, it, ev, owner)
+}
+
+// recordingFactAboutOwnerGateWithKnown runs recordingFactAboutOwnerGate with optional known-entity
+// resolution so facts targeting a KB person ID ("people/<owner-id>" / "person:<owner-id>") that
+// maps to the owner's display name are subject to the same self-speaker citation requirement.
+func recordingFactAboutOwnerGateWithKnown(u *Unit, k *known, it schema.Item, ev []store.Evidence, owner []string) string {
+	if u == nil {
+		return ""
+	}
+	if u.Entity != "recordings" && !isRecordingUnit(u) && !speaker.IsAllDayRecording(speakerUnit(u)) {
+		return ""
+	}
+	if !aboutRefersToOwnerWithKnown(it.About, k, owner) {
+		return ""
+	}
+	for _, e := range ev {
+		if u.Who[e.N] == entry.WhoSelf {
+			return ""
+		}
+	}
+	return RejRecordingSelfFactNoSelfSpeaker
 }
 
 // maxObsField is the longest field of an observation, in characters.

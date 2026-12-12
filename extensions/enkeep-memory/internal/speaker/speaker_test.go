@@ -153,6 +153,87 @@ func TestRecordings(t *testing.T) {
 	}
 }
 
+func TestAllDayRecordingNeverWholeSelf(t *testing.T) {
+	transcript := lines(
+		"discussed deployment rollout window for storage cluster",
+		"confirmed index compaction metrics are within budget",
+		"reviewed canary alert thresholds with operations team",
+		"planned database schema migration rehearsal for thursday",
+		"checked backup verification checksums on staging node",
+	)
+
+	// Case 1: Kind "day" with no attendees or members must be recognized as an all-day
+	// recording and keep every unattributed line unresolved with AuthReportedByOther.
+	dayUnit := Unit{
+		Entity: "recordings",
+		ID:     "rec-synth-day-01",
+		Kind:   "day",
+		Lines:  transcript,
+	}
+	if !IsAllDayRecording(dayUnit) {
+		t.Fatal("IsAllDayRecording(kind=day) = false, want true")
+	}
+	r := Resolve(dayUnit, owner)
+	for n := 1; n <= len(transcript); n++ {
+		if r.Who[n] != "" {
+			t.Errorf("day recording line %d: who = %q, want empty (never WhoSelf)", n, r.Who[n])
+		}
+		if r.Authority[n] != entry.AuthReportedByOther {
+			t.Errorf("day recording line %d: authority = %q, want %q", n, r.Authority[n], entry.AuthReportedByOther)
+		}
+	}
+
+	// Case 2: Even if mis-tagged with kind "memo" and zero members, an explicit all-day tag
+	// forces whole=false so ambient speech is never attributed to the owner as a whole.
+	memoWithAllDayTag := Unit{
+		Entity: "recordings",
+		ID:     "rec-synth-day-memo-02",
+		Kind:   "memo",
+		Tags:   []string{"all_day"},
+		Lines:  transcript,
+	}
+	if !IsAllDayRecording(memoWithAllDayTag) {
+		t.Fatal("IsAllDayRecording(kind=memo, tag=all_day) = false, want true")
+	}
+	rTag := Resolve(memoWithAllDayTag, owner)
+	for n := 1; n <= len(transcript); n++ {
+		if rTag.Who[n] != "" {
+			t.Errorf("all-day-tagged memo line %d: who = %q, want empty", n, rTag.Who[n])
+		}
+		if rTag.Authority[n] != entry.AuthReportedByOther {
+			t.Errorf("all-day-tagged memo line %d: authority = %q, want %q", n, rTag.Authority[n], entry.AuthReportedByOther)
+		}
+	}
+
+	// Case 3: Non-regression for ordinary single-person voice memo (no all-day marker, no members).
+	plainMemo := Unit{
+		Entity: "recordings",
+		ID:     "rec-synth-memo-03",
+		Kind:   "memo",
+		Lines:  lines("drafted release checklist for gateway service", "verify failover latency before cutover"),
+	}
+	if IsAllDayRecording(plainMemo) {
+		t.Fatal("IsAllDayRecording(plain memo) = true, want false")
+	}
+	rMemo := Resolve(plainMemo, owner)
+	for n := 1; n <= 2; n++ {
+		if rMemo.Who[n] != entry.WhoSelf || rMemo.Authority[n] != entry.AuthDirectSelfStatement {
+			t.Errorf("plain memo line %d: who=%q auth=%q, want WhoSelf + AuthDirectSelfStatement", n, rMemo.Who[n], rMemo.Authority[n])
+		}
+	}
+
+	// Case 4: Non-recording entities (including meetings documents with day/all-day tags)
+	// are never flagged as all-day recordings.
+	chatUnit := Unit{Entity: "chats", Source: "lark", Kind: "group", Tags: []string{"day"}}
+	if IsAllDayRecording(chatUnit) {
+		t.Fatal("IsAllDayRecording(chats) = true, want false")
+	}
+	meetingDocUnit := Unit{Entity: "meetings", Kind: "day", Tags: []string{"全天"}}
+	if IsAllDayRecording(meetingDocUnit) {
+		t.Fatal("IsAllDayRecording(meetings, kind=day, tag=全天) = true, want false")
+	}
+}
+
 func TestRecordingMinutesAttendeesSelfMarkersAndAuthority(t *testing.T) {
 	minutesJSON := []byte(`{
 		"title": "Project Alpha Review",
