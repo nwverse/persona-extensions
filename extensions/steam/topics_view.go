@@ -51,7 +51,7 @@ const (
 	// Prompt IDs and texts MUST match extensions/steam/persona-extension.json
 	// contributes.prompts character-for-character for Persona Core checkOpenURL compliance.
 	gameRecommendPromptID   = "steam-game-recommend"
-	gameRecommendPromptText = "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若调研工具不可用或返回 discovery_disabled，请停止调研，提示我在 Steam 扩展中开启 discovery_tools_enabled 和该技能。"
+	gameRecommendPromptText = "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若当前对话无法使用技能或工具，请停止调研并说明限制。仅在返回 discovery_disabled 时提示我开启 Steam 扩展的 discovery_tools_enabled。"
 	topicBuildPromptID      = "steam-topic-build"
 	topicBuildPromptText    = "请用 steam_topic_context 读取 topic_build 的游戏，结合可用的 Steam 游玩进度和可靠攻略来源，用 steam_topic_upsert 保存一个结构化专题。"
 	topicRefreshPromptID    = "steam-topic-refresh"
@@ -691,7 +691,7 @@ func (a *app) topicDetailPage(ctx context.Context, d *steamData, t *text, st pag
 			Subtitle: joinWithDot(time.Unix(latest.Date, 0).UTC().Format(time.DateOnly), truncateRunes(latest.Title, 80)),
 			Icon:     wire.NavIconInfo,
 		}
-		if a.ai.setupHint(t, topicRefreshAction) == "" {
+		if a.ai.availability(topicRefreshAction).canCompose() {
 			hint.Badge = &wire.Badge{Text: t.topics.patchStaleBadge, Tone: wire.ToneNeutral}
 			hint.Action = &wire.Action{ID: topicRefreshAction}
 		}

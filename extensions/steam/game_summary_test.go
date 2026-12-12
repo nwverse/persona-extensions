@@ -32,16 +32,15 @@ func TestGameSummaryMembershipAndProgress(t *testing.T) {
 }
 
 func TestTopicCapabilitySeparatesSavedContentFromAI(t *testing.T) {
-	ready := aiCapability{ToolsEnabled: true, Skill: skillPublished}
 	game := GameSummary{AppID: 10}
-	if capability := game.topicCapability(ready); capability.Saved || !capability.CanBuild || capability.CanRefresh {
+	if capability := game.topicCapability(aiCollaborative); capability.Saved || !capability.CanBuild || capability.CanRefresh {
 		t.Fatalf("unbuilt topic: %+v", capability)
 	}
 	game.Topic = &GameTopicSummary{AppID: 10}
-	if capability := game.topicCapability(ready); !capability.Saved || capability.CanBuild || !capability.CanRefresh {
+	if capability := game.topicCapability(aiCollaborative); !capability.Saved || capability.CanBuild || !capability.CanRefresh {
 		t.Fatalf("saved topic: %+v", capability)
 	}
-	for _, guide := range []aiCapability{{ToolsEnabled: true, Skill: skillOff}, {ToolsEnabled: true}, {Skill: skillPublished}} {
+	for _, guide := range []AIAvailability{aiSkillOff, aiUnknown, aiLocalReady, aiHostRestricted, aiOffline, aiUnsupported} {
 		if capability := game.topicCapability(guide); !capability.Saved || capability.CanBuild || capability.CanRefresh || capability.Guide != guide {
 			t.Fatalf("reading a saved topic must not require AI: %+v", capability)
 		}

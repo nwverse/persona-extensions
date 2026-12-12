@@ -111,7 +111,7 @@
         "id": "steam-game-recommend",
         "kind": "quick",
         "title": "AI 发现 Steam 商店新游戏",
-        "text": "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若调研工具不可用或返回 discovery_disabled，请停止调研，提示我在 Steam 扩展中开启 discovery_tools_enabled 和该技能。"
+        "text": "请用 steam-game-discovery 技能搜索 Steam 商店，结合我的游戏库、游玩历史、评分和愿望单，按类型、心情、预算和平台（含 Steam Deck）推荐 3–5 款游戏，排除已拥有的游戏。偏好不全时，先根据可用的游戏库信息推荐，再请我补充。若当前对话无法使用技能或工具，请停止调研并说明限制。仅在返回 discovery_disabled 时提示我开启 Steam 扩展的 discovery_tools_enabled。"
       },
       {
         "id": "steam-library-recommend",

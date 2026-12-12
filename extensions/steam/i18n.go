@@ -56,7 +56,8 @@ type text struct {
 }
 
 type aiText struct {
-	discoveryReady, libraryReady      string
+	collaborative, hostRestricted     string
+	dataDenied, offline, unsupported  string
 	connectorOff, promptOff, toolsOff string
 	discoveryOff, guideOff            string
 	unknown, publishFailed            string
@@ -99,16 +100,19 @@ var english = text{
 	recentNews: "Recent official updates", noRecentNews: "No recent official game updates were found.",
 	communityHub: "Steam Community Hub",
 	aiBadge:      "AI",
-	composeHint:  "Guide skill enabled. Opens a new Persona conversation with an editable draft.",
+	composeHint:  "Opens an editable draft in a new Persona conversation. Steam tools and skills may be unavailable there.",
 	ai: aiText{
-		discoveryReady: "Research tools and discovery skill enabled. Opens a new Persona conversation with an editable draft.",
-		libraryReady:   "Uses your library, not the Store. Opens a new Persona conversation with an editable draft.",
+		collaborative:  "Steam access is confirmed for this conversation.",
+		hostRestricted: "Steam is set up, but this conversation cannot use its tools or skills.",
+		dataDenied:     "Steam cannot share this data. Check your profile privacy and account access.",
+		offline:        "Persona is offline. Reconnect to use AI. Saved guides are still available.",
+		unsupported:    "This version does not support Steam collaboration. Update Persona and the Hub.",
 		connectorOff:   "Steam connector is off. Open Steam settings to enable it under Contributions.",
 		promptOff:      "Quick prompt is off. Open Steam settings to enable it under Contributions.",
 		toolsOff:       "Research tools are off. Open Steam settings to enable them, then check the discovery skill under Contributions.",
 		discoveryOff:   "Research tools are on, but the discovery skill is off. Open Steam settings to enable it under Contributions.",
 		guideOff:       "Guide skill is off. Open Steam settings to enable it under Contributions.",
-		unknown:        "Skill status is unknown. Open Steam settings to check Contributions.",
+		unknown:        "Cannot verify Steam access right now. Try again later.",
 		publishFailed:  "Skill could not be published. Open Steam settings and check the extension.",
 	},
 	tabs: workspaceTabsText{
@@ -247,16 +251,19 @@ var chinese = text{
 	recentNews: "近期官方更新", noRecentNews: "暂未找到近期官方游戏更新。",
 	communityHub: "Steam 社区中心",
 	aiBadge:      "AI",
-	composeHint:  "攻略技能已启用。打开全新 Persona 对话，草稿可编辑。",
+	composeHint:  "打开全新 Persona 对话，草稿可编辑。新对话中可能无法使用 Steam 工具和技能。",
 	ai: aiText{
-		discoveryReady: "调研工具和游戏发现技能已启用。打开全新 Persona 对话，草稿可编辑。",
-		libraryReady:   "只从游戏库中选择，不搜索商店。打开全新 Persona 对话，草稿可编辑。",
+		collaborative:  "已确认当前对话可使用 Steam 协作功能。",
+		hostRestricted: "Steam 已在本地就绪，但当前对话无法使用其工具或技能。",
+		dataDenied:     "Steam 无法提供这项资料，请检查个人资料隐私设置和账号权限。",
+		offline:        "Persona 当前离线，重新连接后可使用 AI。已保存的攻略仍可阅读。",
+		unsupported:    "当前版本不支持 Steam 协作，请更新 Persona 客户端和 Hub。",
 		connectorOff:   "Steam 连接器已关闭。打开 Steam 扩展设置，在贡献列表中启用。",
 		promptOff:      "快捷指令已关闭。打开 Steam 扩展设置，在贡献列表中启用。",
 		toolsOff:       "调研工具已关闭。打开 Steam 扩展设置启用工具，再到贡献列表检查游戏发现技能。",
 		discoveryOff:   "调研工具已开启，游戏发现技能未开启。打开 Steam 扩展设置，在贡献列表中启用技能。",
 		guideOff:       "攻略技能未开启。打开 Steam 扩展设置，在贡献列表中启用技能。",
-		unknown:        "无法确认技能状态。打开 Steam 扩展设置，检查贡献列表。",
+		unknown:        "暂时无法确认 Steam 访问权限，请稍后再试。",
 		publishFailed:  "技能发布失败。打开 Steam 扩展设置，检查扩展状态。",
 	},
 	tabs: workspaceTabsText{

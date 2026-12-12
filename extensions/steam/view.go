@@ -437,8 +437,11 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 	if err != nil {
 		return nil, err
 	}
-	if a.ai.setupHint(t, r.Action) != "" {
-		return &wire.ActionResult{OpenURL: steamSettingsURL}, nil
+	if status := a.ai.availability(r.Action); status != aiNotEntry && !status.canCompose() {
+		if status.needsSetup() {
+			return &wire.ActionResult{OpenURL: steamSettingsURL}, nil
+		}
+		return &wire.ActionResult{Toast: status.hint(t, r.Action)}, nil
 	}
 	refresh := false
 	switch r.Action {
@@ -1017,18 +1020,10 @@ func button(title, action string) wire.Component {
 }
 
 func aiComposeRow(t *text, title, action string) wire.Component {
-	hint := t.composeHint
-	switch action {
-	case gameRecommendAction:
-		hint = t.ai.discoveryReady
-	case libraryRecommendAction:
-		hint = t.ai.libraryReady
-	}
 	return wire.Component{
 		Type:      wire.ComponentRow,
 		Key:       action,
 		Title:     title,
-		Subtitle:  hint,
 		Icon:      wire.NavIconBolt,
 		IconColor: "blue",
 		Badge:     &wire.Badge{Text: t.aiBadge, Color: "blue"},
