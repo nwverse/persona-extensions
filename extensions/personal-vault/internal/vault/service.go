@@ -1,0 +1,185 @@
+package vault
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+)
+
+type SnapshotStore interface {
+	Load() (payload []byte, version uint64, exists bool, err error)
+	Save(expectedVersion uint64, payload []byte) (newVersion uint64, err error)
+}
+
+var ErrConflict = errors.New("vault version changed")
+
+type Service struct {
+	store SnapshotStore
+	now   func() time.Time
+}
+
+func NewService(store SnapshotStore) *Service {
+	return &Service{store: store, now: time.Now}
+}
+
+type Change struct {
+	Subject *Subject `json:"subject,omitempty"`
+	Record  *Record  `json:"record,omitempty"`
+	Profile *Profile `json:"profile,omitempty"`
+}
+
+type AuditEvent struct {
+	At     time.Time `json:"at"`
+	Actor  Actor     `json:"actor"`
+	Action string    `json:"action"`
+}
+
+type snapshot struct {
+	Schema   int                `json:"schema"`
+	Subjects map[string]Subject `json:"subjects"`
+	Records  map[string]Record  `json:"records"`
+	Profiles map[string]Profile `json:"profiles"`
+	Audit    []AuditEvent       `json:"audit,omitempty"`
+}
+
+func (state *snapshot) validate() error {
+	if state.Schema != 1 || state.Subjects == nil || state.Records == nil || state.Profiles == nil {
+		return ErrInvalid
+	}
+	for id, subject := range state.Subjects {
+		if id == "" || subject.ID != id || strings.TrimSpace(subject.Title) == "" || (subject.Kind != Person && subject.Kind != Organization) {
+			return ErrInvalid
+		}
+	}
+	for id, record := range state.Records {
+		if id == "" || record.ID != id || strings.TrimSpace(record.Title) == "" || state.Subjects[record.SubjectID].ID == "" {
+			return ErrInvalid
+		}
+		if _, err := record.fields(); err != nil {
+			return err
+		}
+	}
+	for id, profile := range state.Profiles {
+		if id == "" || profile.ID != id || strings.TrimSpace(profile.Title) == "" {
+			return ErrInvalid
+		}
+		if _, err := profile.fields(state.Records); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (service *Service) load() (*snapshot, uint64, error) {
+	payload, version, exists, err := service.store.Load()
+	if err != nil {
+		return nil, 0, err
+	}
+	if !exists {
+		return &snapshot{Schema: 1, Subjects: map[string]Subject{}, Records: map[string]Record{}, Profiles: map[string]Profile{}}, version, nil
+	}
+	var state snapshot
+	if json.Unmarshal(payload, &state) != nil || state.validate() != nil {
+		return nil, 0, ErrInvalid
+	}
+	return &state, version, nil
+}
+
+func (service *Service) loadAt(expectedVersion uint64) (*snapshot, error) {
+	state, version, err := service.load()
+	if err != nil {
+		return nil, err
+	}
+	if version != expectedVersion {
+		return nil, ErrConflict
+	}
+	return state, nil
+}
+
+func (state *snapshot) apply(change Change, now time.Time) (string, error) {
+	var action string
+	switch {
+	case change.Subject != nil && change.Record == nil && change.Profile == nil:
+		state.Subjects[change.Subject.ID] = *change.Subject
+		action = "save_subject"
+	case change.Record != nil && change.Subject == nil && change.Profile == nil:
+		record := *change.Record
+		if record.Sensitivity != Inherit || len(record.FieldSensitivity) != 0 {
+			return "", ErrForbidden
+		}
+		record.CreatedAt, record.UpdatedAt = now, now
+		if prior, ok := state.Records[record.ID]; ok {
+			if prior.TemplateID != record.TemplateID {
+				return "", ErrInvalid
+			}
+			record.CreatedAt = prior.CreatedAt
+			record.Sensitivity, record.FieldSensitivity = prior.Sensitivity, prior.FieldSensitivity
+		}
+		state.Records[record.ID] = record
+		action = "save_record"
+	case change.Profile != nil && change.Subject == nil && change.Record == nil:
+		state.Profiles[change.Profile.ID] = *change.Profile
+		action = "save_profile"
+	default:
+		return "", ErrInvalid
+	}
+	return action, state.validate()
+}
+
+func (service *Service) commit(state *snapshot, expectedVersion uint64, actor Actor, action string) (uint64, error) {
+	state.Audit = append(state.Audit, AuditEvent{service.now().UTC(), actor, action})
+	const auditLimit = 100
+	if len(state.Audit) > auditLimit {
+		state.Audit = state.Audit[len(state.Audit)-auditLimit:]
+	}
+	payload, err := json.Marshal(state)
+	if err != nil {
+		return 0, ErrInvalid
+	}
+	return service.store.Save(expectedVersion, payload)
+}
+
+func (service *Service) Save(actor Actor, expectedVersion uint64, change Change) (uint64, error) {
+	if actor != ActorOwnerUI {
+		return 0, ErrForbidden
+	}
+	state, err := service.loadAt(expectedVersion)
+	if err != nil {
+		return 0, err
+	}
+	action, err := state.apply(change, service.now().UTC())
+	if err != nil {
+		return 0, err
+	}
+	return service.commit(state, expectedVersion, actor, action)
+}
+
+func (service *Service) SetSensitivity(actor Actor, expectedVersion uint64, change SensitivityChange) (uint64, error) {
+	if actor != ActorOwnerUI {
+		return 0, ErrForbidden
+	}
+	state, err := service.loadAt(expectedVersion)
+	if err != nil {
+		return 0, err
+	}
+	record, err := state.Records[change.RecordID].withSensitivity(actor, change)
+	if err != nil {
+		return 0, err
+	}
+	record.UpdatedAt = service.now().UTC()
+	state.Records[record.ID] = record
+	return service.commit(state, expectedVersion, actor, "set_sensitivity")
+}
+
+func (service *Service) Project(selection Selection, view View) (Projection, error) {
+	state, _, err := service.load()
+	if err != nil {
+		return Projection{}, err
+	}
+	fields, err := selection.resolve(state.Records, state.Profiles)
+	if err != nil {
+		return Projection{}, err
+	}
+	return project(fields, view)
+}

@@ -124,9 +124,13 @@ func project(fields []field, view View) (Projection, error) {
 	default:
 		return Projection{}, ErrForbidden
 	}
+	return Projection{Sensitivity: level, Summary: maskedSummary(fields)}, nil
+}
+
+func maskedSummary(fields []field) string {
 	parts := make([]string, 0, len(fields))
 	for _, item := range fields {
 		parts = append(parts, item.spec.Label+"："+item.masked())
 	}
-	return Projection{Sensitivity: level, Summary: strings.Join(parts, " ")}, nil
+	return strings.Join(parts, " ")
 }
