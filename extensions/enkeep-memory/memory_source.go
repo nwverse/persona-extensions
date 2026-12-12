@@ -986,15 +986,102 @@ func matchesAnyLineageTombstone(ledgerRef string, evIDs []string, texts []string
 }
 
 func filterLedgerItemsByTombstones(items []entry.ResidentLedgerItem, tombstones []entry.LineageTombstone) []entry.ResidentLedgerItem {
+	out, _ := filterLedgerItemsByTombstonesWithTraces(items, tombstones)
+	return out
+}
+
+// filterLedgerItemsByTombstonesWithTraces applies the consumer-side rule: a confirmed-hard item is blocked
+// only by an explicit rule-page retirement targeting its own ID, while other items retain lineage matching.
+// Removed items are returned as text-free exit traces instead of disappearing silently.
+func filterLedgerItemsByTombstonesWithTraces(items []entry.ResidentLedgerItem, tombstones []entry.LineageTombstone) ([]entry.ResidentLedgerItem, []entry.ExitTraceItem) {
 	out := make([]entry.ResidentLedgerItem, 0, len(items))
+	var removed []entry.ExitTraceItem
 	for _, it := range items {
-		evIDs := append([]string{it.ID}, it.CoveredIDs...)
-		if matchesAnyLineageTombstone(it.ID, evIDs, []string{it.Text, it.CompactText}, tombstones) {
+		if ledgerItemTombstoned(it, tombstones) {
+			removed = append(removed, ledger.TombstonedItemExitTrace(it))
 			continue
 		}
 		out = append(out, it)
 	}
-	return out
+	return out, removed
+}
+
+func ledgerItemTombstoned(it entry.ResidentLedgerItem, tombstones []entry.LineageTombstone) bool {
+	if len(tombstones) == 0 {
+		return false
+	}
+	evIDs := append([]string{it.ID}, it.CoveredIDs...)
+	for _, ts := range tombstones {
+		if it.IsConfirmedHard() {
+			if entry.TombstoneBlocksConfirmedHard(ts, it.ID) {
+				return true
+			}
+			continue
+		}
+		if ts.MatchesLineage(it.ID, evIDs) {
+			return true
+		}
+		if fp := norm.Q(ts.TextFingerprint); fp != "" {
+			for _, txt := range []string{it.Text, it.CompactText} {
+				if tq := norm.Q(txt); tq != "" && tq == fp {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// attachLedgerTombstoneExitTraces reconstructs the all-ledger export used by trace compilation and merges
+// the pre-filter tombstone decisions into the final trace list. The standing candidates are unchanged.
+func (a *app) attachLedgerTombstoneExitTraces(st *store.State, led *ledger.State, asOfDay string, unifiedLine bool, claimsIn sharedClaimsInput, traces []entry.ExitTraceItem) []entry.ExitTraceItem {
+	if led == nil {
+		return traces
+	}
+	tombstones := a.sharedRejectedLineages()
+	if len(tombstones) == 0 {
+		return traces
+	}
+	pol := a.ledgerPolicy()
+	var items []entry.ResidentLedgerItem
+	if unifiedLine {
+		items = led.ExportAllWithOptions(st, asOfDay, pol, ledger.ExportOptions{
+			UnifiedLine:              true,
+			PreserveCoreProfileClass: true,
+			ClaimsCtx:                claimsIn.Base,
+			ClaimsSource:             claimsIn.Source,
+		})
+	} else {
+		items = led.ExportAllWithPolicy(st, asOfDay, pol)
+	}
+	_, removed := filterLedgerItemsByTombstonesWithTraces(items, tombstones)
+	return mergeLedgerTombstoneExitTraces(traces, removed)
+}
+
+// mergeLedgerTombstoneExitTraces merges pre-filter tombstone traces without downgrading an existing
+// standing trace for the same ID.
+func mergeLedgerTombstoneExitTraces(traces, removed []entry.ExitTraceItem) []entry.ExitTraceItem {
+	if len(removed) == 0 {
+		return traces
+	}
+	index := make(map[string]int, len(traces)+len(removed))
+	for i := range traces {
+		if traces[i].ID != "" {
+			index[traces[i].ID] = i
+		}
+	}
+	for _, tr := range removed {
+		if i, ok := index[tr.ID]; ok {
+			if traces[i].Disposition == entry.ExitDispStanding {
+				continue
+			}
+			traces[i] = tr
+			continue
+		}
+		index[tr.ID] = len(traces)
+		traces = append(traces, tr)
+	}
+	return traces
 }
 
 func filterPortraitClaimsByTombstones(claims []entry.PortraitExportClaim, tombstones []entry.LineageTombstone) []entry.PortraitExportClaim {
@@ -1066,6 +1153,7 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 		compileOpts.WireApplicabilityActive = a.wireApplicabilityActive()
 	}
 	cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, compileOpts)
+	traces = a.attachLedgerTombstoneExitTraces(eff, snaps.led, asOfDay, isApp, claimsIn, traces)
 
 	a.memCacheMu.Lock()
 	if a.memCache.gen == memGen {

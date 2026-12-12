@@ -517,6 +517,10 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				seenDrop := map[string]bool{}
 				for _, rawDropID := range mg.DropIDs {
 					dr := s.Resolve(rawDropID)
+					if dr != nil && dr.ID != keep.ID && dr.Status == StatusHard {
+						logHardPolicyEvent(dr, "hard_merge_blocked", "status_hard")
+						continue
+					}
 					if dr == nil || dr.ID == keep.ID || dr.Status == StatusRetired || dr.UserEdited || seenDrop[dr.ID] {
 						continue
 					}
