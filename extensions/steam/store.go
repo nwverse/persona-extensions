@@ -31,6 +31,7 @@ const (
 	maxBacklogTags      = 8
 	maxBacklogTagRunes  = 32
 	maxBacklogRating    = 5
+	maxAchievementPins  = 5
 	maxEventCursors     = 5_000
 	eventCursorTTL      = 90 * 24 * time.Hour
 )
@@ -604,15 +605,22 @@ var backlogStatuses = [...]BacklogStatus{
 }
 
 type BacklogEntry struct {
-	Status    BacklogStatus `json:"status,omitempty"`
-	Rating    int           `json:"rating,omitempty"`
-	Note      string        `json:"note,omitempty"`
-	Tags      []string      `json:"tags,omitempty"`
-	UpdatedAt time.Time     `json:"updated_at,omitzero"`
+	Status             BacklogStatus `json:"status,omitempty"`
+	Rating             int           `json:"rating,omitempty"`
+	Note               string        `json:"note,omitempty"`
+	Tags               []string      `json:"tags,omitempty"`
+	PinnedAchievements []string      `json:"pinned_achievements,omitempty"`
+	UpdatedAt          time.Time     `json:"updated_at,omitzero"`
 }
 
-func (e BacklogEntry) empty() bool {
-	return e.Status == "" && e.Rating == 0 && e.Note == "" && len(e.Tags) == 0
+func (entry BacklogEntry) hasAnnotation() bool {
+	return entry.Status != "" || entry.Rating != 0 || entry.Note != "" || len(entry.Tags) != 0
+}
+
+func (entry BacklogEntry) clone() BacklogEntry {
+	entry.Tags = slices.Clone(entry.Tags)
+	entry.PinnedAchievements = slices.Clone(entry.PinnedAchievements)
+	return entry
 }
 
 // BacklogStore writes personal annotations to the extension's local data directory.
@@ -629,7 +637,17 @@ func backlogKey(steamID string, appID uint32) (string, error) {
 	return steamID + "/" + appIDText(appID), nil
 }
 
+var errAchievementPinLimit = errors.New("too many pinned achievements")
+
 func validateBacklogEntry(entry BacklogEntry) error {
+	if len(entry.PinnedAchievements) > maxAchievementPins {
+		return errAchievementPinLimit
+	}
+	for index, name := range entry.PinnedAchievements {
+		if !validAchievementID(name) || slices.Contains(entry.PinnedAchievements[:index], name) {
+			return errors.New("invalid or duplicate achievement name")
+		}
+	}
 	if entry.Status != "" && !slices.Contains(backlogStatuses[:], entry.Status) {
 		return errors.New("invalid Steam backlog status")
 	}
@@ -669,11 +687,11 @@ func (s *BacklogStore) edit(steamID string, appID uint32, change func(BacklogEnt
 	}
 	return s.file.update(func(entries map[string]BacklogEntry) (bool, error) {
 		current, exists := entries[key]
-		next, err := change(current)
+		next, err := change(current.clone())
 		if err != nil {
 			return false, err
 		}
-		if next == nil || next.empty() {
+		if next == nil || !next.hasAnnotation() && len(next.PinnedAchievements) == 0 {
 			delete(entries, key)
 			return exists, nil
 		}
@@ -683,8 +701,7 @@ func (s *BacklogStore) edit(steamID string, appID uint32, change func(BacklogEnt
 		if !exists && len(entries) >= maxBacklogEntries {
 			return false, errors.New("Steam backlog store is full")
 		}
-		entry := *next
-		entry.Tags = slices.Clone(entry.Tags)
+		entry := next.clone()
 		if !entry.UpdatedAt.IsZero() {
 			entry.UpdatedAt = entry.UpdatedAt.UTC()
 		}
@@ -702,7 +719,7 @@ func (s *BacklogStore) Get(steamID string, appID uint32) (BacklogEntry, bool, er
 	var exists bool
 	err = s.file.view(func(entries map[string]BacklogEntry) {
 		entry, exists = entries[key]
-		entry.Tags = slices.Clone(entry.Tags)
+		entry = entry.clone()
 	})
 	return entry, exists, err
 }
@@ -716,8 +733,7 @@ func (s *BacklogStore) List(steamID string) (map[uint32]BacklogEntry, error) {
 		for key, entry := range entries {
 			if id, ok := strings.CutPrefix(key, steamID+"/"); ok {
 				if appID, err := strconv.ParseUint(id, 10, 32); err == nil && appID != 0 {
-					entry.Tags = slices.Clone(entry.Tags)
-					out[uint32(appID)] = entry
+					out[uint32(appID)] = entry.clone()
 				}
 			}
 		}

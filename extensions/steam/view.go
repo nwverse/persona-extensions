@@ -806,6 +806,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WishPage--
 	case "backlog-save", "backlog-clear":
 		return a.backlogAction(ctx, r, t, st)
+	case achievementPinAction, achievementUnpinAction:
+		return a.changeAchievementPin(ctx, r, t, st)
 	case wishlistTargetSaveAction, wishlistTargetClearAction:
 		if st.From == storeSection {
 			return a.storeTargetAction(ctx, r, t, st)
@@ -2403,11 +2405,13 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	}
 
 	steamID, _ := d.readID(p)
+	entry, _, backlogErr := a.backlog.Get(steamID, item.AppID)
+	marked := entry.hasAnnotation()
 	var highlights achievementHighlights
 	newsRes := newGameNewsResult(d.config.TokenConfig.AllowsPatchNotesSummary())
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		highlights = a.readAchievementHighlights(ctx, p, item.AppID, t.storeLanguage, refresh)
+		highlights = a.readAchievementHighlights(ctx, p, item.AppID, t.storeLanguage, refresh, entry.PinnedAchievements)
 	})
 	reads.Go(func() {
 		if a.publicData == nil {
@@ -2427,7 +2431,6 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 	if d.stores.topics != nil {
 		savedTopic, _ = d.stores.topics.Get(item.AppID, "")
 	}
-	entry, marked, backlogErr := a.backlog.Get(steamID, item.AppID)
 	reads.Wait()
 	summary := summarizeGame(item.AppID, item.Name, games.Data, nil, highlights.progress.Data, savedTopic)
 	id := appIDText(item.AppID)
@@ -2501,13 +2504,17 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 			}
 		case len(highlights.easiestLocked) > 0:
 			next := highlights.easiestLocked[0]
+			focusTitle := t.achDetail.nextSprint
+			if len(highlights.pins) > 0 {
+				focusTitle = t.achDetail.pinned
+			}
 			val := fmt.Sprintf(t.achDetail.remainingFmt, remaining)
 			if next.GlobalPercent != nil {
 				val = fmt.Sprintf("%.1f%%", *next.GlobalPercent)
 			}
 			focusTile = wire.Tile{
 				Key:      "game-ach-focus-" + id,
-				Title:    truncateRunes(t.achDetail.nextSprint, 40),
+				Title:    truncateRunes(focusTitle, 40),
 				Subtitle: truncateRunes(achievementRowTitle(t, next), 80),
 				Value:    truncateRunes(val, 40),
 				Icon:     wire.NavIconStar,
@@ -2543,10 +2550,14 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 			})
 		}
 		if len(highlights.easiestLocked) > 0 {
+			heading := t.achDetail.easiestLocked
+			if len(highlights.pins) > 0 {
+				heading = t.achDetail.sprintTargets
+			}
 			achievement.Items = append(achievement.Items, wire.Component{
 				Type:  wire.ComponentText,
 				Key:   "ach-easiest-heading",
-				Text:  t.achDetail.easiestLocked,
+				Text:  heading,
 				Style: "headline",
 			})
 			for idx, ach := range highlights.easiestLocked {
@@ -2567,6 +2578,14 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 				}
 				if ach.GlobalPercent != nil {
 					row.Value = fmt.Sprintf("%.1f%%", *ach.GlobalPercent)
+				}
+				if backlogErr == nil {
+					label, action := t.achDetail.pin, achievementPinAction
+					if slices.Contains(highlights.pins, ach.id) {
+						row.Badge = &wire.Badge{Text: t.achDetail.pinned, Tone: wire.TonePositive}
+						label, action = t.achDetail.unpin, achievementUnpinAction
+					}
+					row.Actions = []wire.RowAction{{Title: label, Action: wire.Action{ID: action, Values: map[string]string{"target": achievementToken(ach.id)}}}}
 				}
 				achievement.Items = append(achievement.Items, row)
 			}

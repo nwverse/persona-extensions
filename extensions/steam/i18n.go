@@ -329,6 +329,8 @@ type coopViewText struct {
 }
 
 type achievementDetailText struct {
+	pin, unpin, pinned            string
+	pinLimit, sprintTargets       string
 	easiestLocked, recentUnlocked string
 	hiddenTitle, hiddenDetail     string
 	unlockedOn                    string
@@ -368,6 +370,7 @@ type insightsText struct {
 	perfectedEmptyDetail string
 	sprintTitle          string
 	sprintSubtitle       string
+	sprintPinned         string
 	sprintLeftBadge      string
 	sprintClickHint      string
 	sprintEmpty          string
@@ -863,6 +866,11 @@ var english = text{
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "Easiest locked achievements",
+		pin:            "Pin for sprint",
+		unpin:          "Unpin",
+		pinned:         "Pinned",
+		pinLimit:       "Unpin a target first. Each game can have up to %d pinned achievements.",
+		sprintTargets:  "Sprint targets and other locked achievements",
 		recentUnlocked: "Recently unlocked",
 		hiddenTitle:    "Hidden achievement",
 		hiddenDetail:   "Unlock to reveal details",
@@ -980,19 +988,20 @@ var english = text{
 		achUnlockedLabel:       "Unlocked",
 		achCompletionDetail:    "%.0f%% across scanned",
 		achPerfectedLabel:      "100% Perfected",
-		achSprintLabel:         "Sprint (≥75%)",
-		achScopeHint:           "Scans up to 12 recently played and most-played games using cached progress.",
+		achSprintLabel:         "Sprint games",
+		achScopeHint:           "Scans up to 12 games, starting with pinned targets, then recent and most-played games.",
 		achPartialNotice:       "Progress loaded for %d of %d candidate games.",
 		perfectedTitle:         "100% Perfected showcase",
 		perfectedSubtitle:      "%d achievements · %s",
 		perfectedEmpty:         "No 100% perfected games among scanned titles yet.",
 		perfectedEmptyDetail:   "Complete every achievement in a recently played or top-played game to feature it here.",
-		sprintTitle:            "Achievement sprint board (≥75%)",
+		sprintTitle:            "Achievement sprint board",
+		sprintPinned:           "%d pinned",
 		sprintSubtitle:         "%d / %d unlocked · %d left",
 		sprintLeftBadge:        "%d left",
-		sprintClickHint:        "Tap any game to open its detail page and view the easiest locked achievements.",
-		sprintEmpty:            "No games between 75% and 99% completion right now.",
-		sprintEmptyDetail:      "Play games close to completion to track your remaining achievements here.",
+		sprintClickHint:        "Pinned targets come first, followed by games at least 75% complete. Open a game to adjust your targets.",
+		sprintEmpty:            "No active sprints yet.",
+		sprintEmptyDetail:      "Pin a locked achievement in game details or reach 75% completion to start a sprint.",
 		valueTitle:             "Library value & cost per hour",
 		valuePricedLabel:       "Cached prices",
 		valueUnpricedDetail:    "%d unpriced",
@@ -1728,6 +1737,11 @@ var chinese = text{
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "最容易冲的未解锁成就",
+		pin:            "钉住冲刺",
+		unpin:          "取消钉住",
+		pinned:         "已钉住",
+		pinLimit:       "每款游戏最多钉住 %d 项成就，请先取消一个目标。",
+		sprintTargets:  "冲刺目标与其他未解锁成就",
 		recentUnlocked: "近期解锁",
 		hiddenTitle:    "隐藏成就",
 		hiddenDetail:   "解锁后查看详情",
@@ -1845,19 +1859,20 @@ var chinese = text{
 		achUnlockedLabel:       "已解锁成就",
 		achCompletionDetail:    "已扫样本达成 %.0f%%",
 		achPerfectedLabel:      "100% 完美通关",
-		achSprintLabel:         "冲刺候选（≥75%）",
-		achScopeHint:           "从近期游玩与总时长最高的游戏里精选最多 12 款统计，优先复用本地缓存。",
+		achSprintLabel:         "冲刺候选",
+		achScopeHint:           "最多统计 12 款游戏，优先查看已钉住的目标，再看近期游玩和总时长最高的游戏。",
 		achPartialNotice:       "已读取 %d / %d 款候选游戏的成就进度。",
 		perfectedTitle:         "100% 完美通关展示柜",
 		perfectedSubtitle:      "全 %d 项成就 · 游玩 %s",
 		perfectedEmpty:         "当前扫描的游戏中暂无 100% 全成就游戏。",
 		perfectedEmptyDetail:   "在近期游玩或常玩游戏中解锁全部成就后，会自动展示在这里。",
-		sprintTitle:            "成就冲刺榜（≥75%）",
+		sprintTitle:            "成就冲刺榜",
+		sprintPinned:           "已钉住 %d 项",
 		sprintSubtitle:         "已解锁 %d / %d · 还差 %d 项",
 		sprintLeftBadge:        "差 %d 项",
-		sprintClickHint:        "点击任意游戏直达详情页，即可查看全球达成率最高的最易冲刺未解锁成就。",
-		sprintEmpty:            "当前没有处于 75%–99% 冲刺区间的游戏。",
-		sprintEmptyDetail:      "当常玩或近期游戏的成就进度达到 75% 及以上时，会自动进入冲刺榜。",
+		sprintClickHint:        "已钉住的目标排在前面，其次是进度达到 75% 的游戏。点击游戏可调整目标。",
+		sprintEmpty:            "暂无冲刺目标。",
+		sprintEmptyDetail:      "在游戏详情里钉住未解锁成就，或将成就进度推进到 75%，即可开始冲刺。",
 		valueTitle:             "库值与单小时性价比",
 		valuePricedLabel:       "已缓存报价",
 		valueUnpricedDetail:    "%d 款暂无缓存价",

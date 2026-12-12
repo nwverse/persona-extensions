@@ -96,6 +96,7 @@ type achievementShowcase struct {
 
 type achievementShowcaseGame struct {
 	game
+	Pinned          int
 	Unlocked        int
 	Total           int
 	Remaining       int
@@ -120,7 +121,8 @@ func (s *achievementShowcase) warn(dataset string, appID uint32, issue problem, 
 // and games with zero achievements. CandidateCount includes failed reads.
 func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[player], refresh bool) achievementShowcase {
 	var out achievementShowcase
-	if _, issue := d.readID(p); issue != "" {
+	account, issue := d.readID(p)
+	if issue != "" {
 		out.warn("profile", 0, issue, p.Stale, p.At)
 		return out
 	}
@@ -135,14 +137,22 @@ func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[playe
 	out.warn("library", 0, gameListIssue(owned), owned.Stale, owned.At)
 	out.warn("recent", 0, gameListIssue(recent), recent.Stale, recent.At)
 
-	candidates := achievementCandidates(recent.Data, owned.Data)
+	entries, err := d.backlog.List(account)
+	if err != nil {
+		out.warn("backlog", 0, problemBacklogStore, false, time.Time{})
+	}
+	candidates := achievementCandidates(recent.Data, owned.Data, entries)
 	out.CandidateCount = len(candidates)
-	results := runBatches(ctx, candidates, 1, batchTimeout, func(ctx context.Context, games []game) (reading[achievementProgress], problem) {
-		return d.achievements(ctx, p, games[0].AppID, refresh), ""
+	results := runBatches(ctx, candidates, 1, batchTimeout, func(ctx context.Context, games []game) (achievementPersonalRead, problem) {
+		appID := games[0].AppID
+		if len(entries[appID].PinnedAchievements) > 0 {
+			return d.hunterPersonal(ctx, p, appID, refresh), ""
+		}
+		return achievementPersonalRead{progress: d.achievements(ctx, p, appID, refresh)}, ""
 	})
 	for i, result := range results {
 		candidate := candidates[i]
-		progress := result.value
+		progress := result.value.progress
 		if result.issue != "" {
 			progress.Issue = result.issue
 		}
@@ -152,17 +162,18 @@ func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[playe
 		}
 		out.ScannedCount++
 		unlocked, total := progress.Data.Unlocked, progress.Data.Total
+		pins := d.backlog.activePins(account, candidate.AppID, entries[candidate.AppID].PinnedAchievements, result.value.states())
 		out.TotalUnlocked += unlocked
 		out.TotalAchievements += total
 		if total > 0 {
 			entry := achievementShowcaseGame{
-				game: candidate, Unlocked: unlocked, Total: total,
+				game: candidate, Unlocked: unlocked, Total: total, Pinned: len(pins),
 				Remaining: total - unlocked, CompletionRatio: float64(unlocked) / float64(total),
 			}
 			switch {
 			case unlocked == total:
 				out.Perfected = append(out.Perfected, entry)
-			case unlocked < total && entry.CompletionRatio >= 0.75:
+			case unlocked < total && (entry.Pinned > 0 || entry.CompletionRatio >= 0.75):
 				out.NearCompletion = append(out.NearCompletion, entry)
 			}
 		}
@@ -171,6 +182,9 @@ func buildAchievementShowcase(ctx context.Context, d *steamData, p reading[playe
 		return cmp.Or(cmp.Compare(b.Total, a.Total), compareName(a.game, b.game))
 	})
 	slices.SortFunc(out.NearCompletion, func(a, b achievementShowcaseGame) int {
+		if (a.Pinned > 0) != (b.Pinned > 0) {
+			return cmp.Compare(b.Pinned, a.Pinned)
+		}
 		return cmp.Or(cmp.Compare(b.CompletionRatio, a.CompletionRatio), cmp.Compare(a.Remaining, b.Remaining), compareName(a.game, b.game))
 	})
 	return out
@@ -183,7 +197,7 @@ func gameListIssue(r reading[gameList]) problem {
 	return r.Issue
 }
 
-func achievementCandidates(recent, owned *gameList) []game {
+func achievementCandidates(recent, owned *gameList, entries map[uint32]BacklogEntry) []game {
 	var recentGames, ownedGames []game
 	if recent != nil {
 		recentGames = slices.Clone(recent.Games)
@@ -196,9 +210,20 @@ func achievementCandidates(recent, owned *gameList) []game {
 
 	candidates := make([]game, 0, achievementShowcaseLimit)
 	seen := make(map[uint32]bool, achievementShowcaseLimit)
+	for _, source := range [][]game{ownedGames, recentGames} {
+		for _, item := range source {
+			if !seen[item.AppID] && len(entries[item.AppID].PinnedAchievements) > 0 {
+				candidates = append(candidates, item)
+				seen[item.AppID] = true
+				if len(candidates) == achievementShowcaseLimit {
+					return candidates
+				}
+			}
+		}
+	}
 	add := func(games []game, limit int, recent bool) {
 		for _, g := range games {
-			if len(candidates) == limit {
+			if len(candidates) >= limit {
 				break
 			}
 			if g.AppID != 0 && !seen[g.AppID] && (g.PlaytimeForever > 0 || recent && g.Playtime2Weeks > 0) {

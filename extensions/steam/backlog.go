@@ -300,14 +300,14 @@ func (a *app) markBacklog(ctx context.Context, id string, args backlogMarkArgs) 
 			issue = sanitizeError(err)
 			return nil, err
 		}
-		if !args.Clear {
-			next := args.apply(entry)
-			if !next.empty() {
-				next.UpdatedAt = a.clock().UTC()
-				result = &next
-			}
+		next := args.apply(entry)
+		if args.Clear || !next.hasAnnotation() {
+			return &BacklogEntry{PinnedAchievements: entry.PinnedAchievements}, nil
 		}
-		return result, nil
+		next.UpdatedAt = a.clock().UTC()
+		result = new(next)
+		result.PinnedAchievements = nil
+		return &next, nil
 	})
 	if issue != "" {
 		return nil, issue

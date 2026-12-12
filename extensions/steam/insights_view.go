@@ -778,6 +778,10 @@ func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text
 			if g.CompletionRatio >= 0.9 {
 				barTone = wire.TonePositive
 			}
+			badge := &wire.Badge{Text: fmt.Sprintf(t.insights.sprintLeftBadge, g.Remaining), Tone: wire.ToneCaution}
+			if g.Pinned > 0 {
+				badge = &wire.Badge{Text: fmt.Sprintf(t.insights.sprintPinned, g.Pinned), Tone: wire.TonePositive}
+			}
 			sprintSection.Items = append(sprintSection.Items,
 				wire.Component{
 					Type:      wire.ComponentRow,
@@ -785,7 +789,7 @@ func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text
 					Title:     name,
 					Subtitle:  fmt.Sprintf(t.insights.sprintSubtitle, g.Unlocked, g.Total, g.Remaining),
 					Value:     pctText,
-					Badge:     &wire.Badge{Text: fmt.Sprintf(t.insights.sprintLeftBadge, g.Remaining), Tone: wire.ToneCaution},
+					Badge:     badge,
 					Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(g.AppID), Aspect: wire.ThumbnailAspectWide},
 					Action:    &wire.Action{ID: librarySection + "-game-" + id},
 				},

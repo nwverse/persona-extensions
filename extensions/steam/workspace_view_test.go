@@ -806,7 +806,7 @@ func TestEnrichedGameDetailAchievementsAndSingleGameNewsBilingual(t *testing.T) 
 				"Patch 2.1 Balance Update", "Hotfix 2.0.1",
 			)
 			// Hidden locked achievement must NEVER leak spoiler name/desc; excerpt must stay hidden when summary toggle is off.
-			assertHidden(t, string(raw), "SECRET_SPOILER_NAME", "SECRET_SPOILER_DESC", "New raid")
+			assertHidden(t, string(raw), "ACH_HIDDEN", "SECRET_SPOILER_NAME", "SECRET_SPOILER_DESC", "New raid")
 		})
 	}
 

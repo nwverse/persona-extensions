@@ -510,11 +510,12 @@ func (c steamClient) addPersonalAchievementRanks(out map[string]any, args listAr
 
 type achievementHighlights struct {
 	progress       reading[achievementProgress]
+	pins           []string
 	easiestLocked  []rankedAchievement
 	recentUnlocked []rankedAchievement
 }
 
-func (a *app) readAchievementHighlights(ctx context.Context, account reading[player], appID uint32, language string, refresh bool) achievementHighlights {
+func (a *app) readAchievementHighlights(ctx context.Context, account reading[player], appID uint32, language string, refresh bool, pins []string) achievementHighlights {
 	p := a.publicData
 	supplement, cancel := context.WithTimeout(ctx, detailSupplementBudget)
 	defer cancel()
@@ -542,6 +543,7 @@ func (a *app) readAchievementHighlights(ctx context.Context, account reading[pla
 	if states == nil {
 		return out
 	}
+	out.pins = a.backlog.activePins(account.Data.SteamID, appID, pins, states)
 	var rates map[string]float64
 	if global.Data != nil {
 		rates = *global.Data
@@ -559,14 +561,23 @@ func (a *app) readAchievementHighlights(ctx context.Context, account reading[pla
 			unlocked = append(unlocked, p.client.rankedAchievement(id, rate, state.at, schema.Data))
 		}
 	}
-	slices.SortFunc(locked, compareGlobalRate)
+	slices.SortFunc(locked, func(left, right rankedAchievement) int {
+		leftPin, rightPin := slices.Contains(out.pins, left.id), slices.Contains(out.pins, right.id)
+		if leftPin != rightPin {
+			if leftPin {
+				return -1
+			}
+			return 1
+		}
+		return compareGlobalRate(left, right)
+	})
 	slices.SortFunc(unlocked, func(a, b rankedAchievement) int {
 		if byTime := cmp.Compare(b.UnlockTime, a.UnlockTime); byTime != 0 {
 			return byTime
 		}
 		return cmp.Compare(a.id, b.id)
 	})
-	out.easiestLocked = locked[:min(len(locked), detailLockedAchLimit)]
+	out.easiestLocked = locked[:min(len(locked), detailLockedAchLimit+len(out.pins))]
 	out.recentUnlocked = unlocked[:min(len(unlocked), detailUnlockedLimit)]
 	return out
 }
