@@ -110,6 +110,9 @@ func hardRestoreCmdWithWriter(args []string, out io.Writer) error {
 	}
 
 	if *exportIDs {
+		if *apply || *rollback || *dryRun {
+			return errors.New("-export-ids cannot be combined with -apply, -rollback, or -dry-run")
+		}
 		return hardRestoreExportIDs(*fromPath, *outPath, *expect, out)
 	}
 	if *rollback {
@@ -179,6 +182,9 @@ func hardRestoreRollback(stateDir, backupPath string, out io.Writer) error {
 	if strings.TrimSpace(stateDir) == "" {
 		return errors.New("-rollback requires -state")
 	}
+	if fi, err := os.Stat(stateDir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("-state %s must be an existing directory", stateDir)
+	}
 	if strings.TrimSpace(backupPath) == "" {
 		return errors.New("-rollback requires -backup")
 	}
@@ -195,6 +201,9 @@ func hardRestoreRollback(stateDir, backupPath string, out io.Writer) error {
 	var check overview.State
 	if err := json.Unmarshal(backupRaw, &check); err != nil {
 		return fmt.Errorf("validate backup %s: %w", backupPath, err)
+	}
+	if check.Version == 0 && len(check.Patterns) == 0 {
+		return fmt.Errorf("backup %s appears empty (version=0, patterns=0); refusing rollback", backupPath)
 	}
 	stateFile := filepath.Join(stateDir, overview.File)
 	beforeSHA := ""
@@ -231,6 +240,9 @@ func hardRestoreRollback(stateDir, backupPath string, out io.Writer) error {
 func hardRestoreRun(stateDir, idsPath, fromBackupPath, backupPath string, apply bool, out io.Writer) error {
 	if strings.TrimSpace(stateDir) == "" {
 		return errors.New("-state is required")
+	}
+	if fi, err := os.Stat(stateDir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("-state %s must be an existing directory", stateDir)
 	}
 	if strings.TrimSpace(idsPath) == "" {
 		return errors.New("-ids is required")
@@ -294,10 +306,13 @@ func hardRestoreRun(stateDir, idsPath, fromBackupPath, backupPath string, apply 
 			summary.MissingIDs = append(summary.MissingIDs, id)
 			continue
 		}
-		needHard := !p.Hard || !p.Rooted || p.HardSource == overview.HardSourceNone
+		needHard := !p.Hard || !p.Rooted || p.HardSource == overview.HardSourceNone || p.Kind == overview.KindOpsRunbook
 		if needHard {
 			p.Hard = true
 			p.Rooted = true
+			if p.Kind == overview.KindOpsRunbook {
+				p.Kind = overview.KindContract
+			}
 			if p.HardSource == overview.HardSourceNone {
 				p.HardSource = overview.HardSourceLegacyGrandfathered
 			}
@@ -331,7 +346,9 @@ func hardRestoreRun(stateDir, idsPath, fromBackupPath, backupPath string, apply 
 				changedIDs[id] = true
 			}
 		}
-		if !changedIDs[id] {
+		if changedIDs[id] {
+			p.Reason = "hard_restore: restored"
+		} else {
 			summary.AlreadyHardIDs = append(summary.AlreadyHardIDs, id)
 		}
 	}
@@ -382,6 +399,9 @@ func parseHardRestoreIDsFile(path string) ([]string, error) {
 			seen[s] = true
 			ids = append(ids, s)
 		}
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("%s: no valid pattern IDs found", path)
 	}
 	sort.Strings(ids)
 	return ids, nil

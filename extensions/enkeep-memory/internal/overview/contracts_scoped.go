@@ -200,16 +200,18 @@ func (r *Runner) applyContractProposalsScoped(st *store.State, s *State, local m
 			p.Text = text
 		}
 		p.Kind = KindContract
-		if sit := strings.TrimSpace(prop.Situation); sit != "" {
+		if sit := strings.TrimSpace(prop.Situation); sit != "" && (p.HardSource == HardSourceNone || p.Situation == "") {
 			p.Situation = sit
 		}
-		if ch := strings.TrimSpace(prop.Choice); ch != "" {
+		if ch := strings.TrimSpace(prop.Choice); ch != "" && (p.HardSource == HardSourceNone || p.Choice == "") {
 			p.Choice = ch
 		}
 		if pol := normalizePolarity(prop.Polarity); pol != "" {
 			p.Polarity = pol
 		}
-		p.Exception = mergeExceptions(p.Exception, prop.Exception, members)
+		if p.HardSource == HardSourceNone || p.Exception == "" {
+			p.Exception = mergeExceptions(p.Exception, prop.Exception, members)
+		}
 		if p.RuleType == "" {
 			p.RuleType = primaryRuleType(members) // shown only; never part of a decision under on
 		}

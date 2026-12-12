@@ -2,14 +2,15 @@ package overview
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// hardSourceRank returns the authority precedence for HardSource values:
-// user_confirmed > seed_hard > legacy_grandfathered > none.
+// hardSourceRank returns the authority precedence for allowlisted HardSource values:
+// user_confirmed > seed_hard > legacy_grandfathered. Unknown or empty values return 0.
 func hardSourceRank(src string) int {
 	switch strings.TrimSpace(src) {
 	case HardSourceUserConfirmed:
@@ -18,14 +19,12 @@ func hardSourceRank(src string) int {
 		return 2
 	case HardSourceLegacyGrandfathered:
 		return 1
-	case HardSourceNone:
-		return 0
 	default:
-		return 1
+		return 0
 	}
 }
 
-// mergeHardSource preserves the stronger HardSource authority on keep when merging x into keep.
+// mergeHardSource preserves the stronger allowlisted HardSource authority on keep when merging x into keep.
 func mergeHardSource(keep, x *Pattern) {
 	if keep == nil || x == nil {
 		return
@@ -33,7 +32,7 @@ func mergeHardSource(keep, x *Pattern) {
 	if hardSourceRank(x.HardSource) > hardSourceRank(keep.HardSource) {
 		keep.HardSource = x.HardSource
 	}
-	if keep.HardSource != HardSourceNone {
+	if hardSourceRank(keep.HardSource) > 0 {
 		keep.Hard = true
 		keep.Rooted = true
 	}
@@ -137,12 +136,15 @@ func applyHardGuardWithActor(prev, next *State, actor string, allowedIDs map[str
 			np.Hard = true
 			reasons = append(reasons, "hard_stripped")
 		}
-		if hardSourceRank(np.HardSource) < hardSourceRank(pp.HardSource) {
+		if hardSourceRank(np.HardSource) < hardSourceRank(pp.HardSource) || (hardSourceRank(pp.HardSource) > 0 && hardSourceRank(np.HardSource) == 0) {
 			np.HardSource = pp.HardSource
 			reasons = append(reasons, "hard_source_downgraded")
 		}
 		if np.KindOf() != pp.KindOf() {
-			np.Kind = pp.Kind
+			np.Kind = pp.KindOf()
+			if pp.Kind == "" {
+				np.Facet = pp.Facet
+			}
 			reasons = append(reasons, "kind_changed")
 		}
 		if !np.Rooted {
@@ -160,6 +162,14 @@ func applyHardGuardWithActor(prev, next *State, actor string, allowedIDs map[str
 		if np.Text != pp.Text {
 			np.Text = pp.Text
 			reasons = append(reasons, "text_overwritten")
+		}
+		if np.Exception != pp.Exception {
+			np.Exception = pp.Exception
+			reasons = append(reasons, "exception_overwritten")
+		}
+		if !slices.Equal(np.Poles, pp.Poles) {
+			np.Poles = slices.Clone(pp.Poles)
+			reasons = append(reasons, "poles_overwritten")
 		}
 		if len(reasons) > 0 {
 			guarded++

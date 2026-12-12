@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -651,6 +652,11 @@ func recount(st *store.State, p *Pattern, cutoff string) {
 	if guardrailExempt || hasConfirmedSeedEvidence(st, live) {
 		p.Gate = ""
 	}
+	if p.HardSource != HardSourceNone {
+		p.Hard = true
+		p.Gate = ""
+		p.Rooted = true
+	}
 	p.Categories, p.OriginSpace = tags(st, p, append(live, liveIDs(st, p.CounterIDs)...))
 	if guardrailExempt {
 		p.Categories = nil
@@ -831,7 +837,9 @@ func (r *Runner) counterSearch(ctx context.Context, st *store.State, s *State, r
 			continue
 		}
 		if p.Gate != "" {
-			p.Lifecycle = Candidate
+			if p.HardSource == HardSourceNone {
+				p.Lifecycle = Candidate
+			}
 			continue
 		}
 		byFacet[p.Facet] = append(byFacet[p.Facet], p)
@@ -924,13 +932,31 @@ func (r *Runner) counterBatch(ctx context.Context, st *store.State, run *Run, ps
 // settle sets a pattern's lifecycle from its counter-search. checked is false when its counter-search could not be
 // answered: it then stays a candidate (never used unchecked).
 func settle(st *store.State, p *Pattern, counters []string, exception string, overturned bool, reason, end, cutoff string, checked bool) {
+	beforeLC := p.Lifecycle
+	wasUsed := p.Used()
 	p.CounterIDs = counters
 	recount(st, p, cutoff)
 	if p.Gate != "" {
-		p.Lifecycle = Candidate
+		if p.HardSource == HardSourceNone || !wasUsed {
+			p.Lifecycle = Candidate
+		}
 		return
 	}
 	if !checked {
+		if p.HardSource != HardSourceNone && wasUsed {
+			p.Lifecycle = beforeLC
+			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+				Layer:      "overview",
+				ID:         p.ID,
+				Op:         "settle_blocked",
+				From:       beforeLC,
+				To:         Candidate,
+				HardBefore: p.Hard,
+				HardAfter:  p.Hard,
+				Reason:     "counter_unchecked_hard_protected",
+			}))
+			return
+		}
 		p.Lifecycle, p.Reason = Candidate, "counter-search not answered"
 		return
 	}
@@ -938,6 +964,20 @@ func settle(st *store.State, p *Pattern, counters []string, exception string, ov
 		p.Reason = strings.TrimSpace(reason)
 	}
 	if overturned {
+		if p.HardSource != HardSourceNone && wasUsed {
+			p.Lifecycle = beforeLC
+			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+				Layer:      "overview",
+				ID:         p.ID,
+				Op:         "settle_blocked",
+				From:       beforeLC,
+				To:         Retired,
+				HardBefore: p.Hard,
+				HardAfter:  p.Hard,
+				Reason:     "overturned_hard_protected",
+			}))
+			return
+		}
 		p.Lifecycle = Retired
 		return
 	}
@@ -952,11 +992,25 @@ func settle(st *store.State, p *Pattern, counters []string, exception string, ov
 			recent++
 		}
 	}
-	if x := strings.TrimSpace(exception); x != "" {
+	if x := strings.TrimSpace(exception); x != "" && (p.HardSource == HardSourceNone || p.Exception == "") {
 		p.Exception = x
 	}
 	switch {
 	case !patternIsGuardrailExempt(st, p) && p.CounterRatio >= driftRatio && recent*2 >= len(counters):
+		if p.HardSource != HardSourceNone && wasUsed {
+			p.Lifecycle = beforeLC
+			log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+				Layer:      "overview",
+				ID:         p.ID,
+				Op:         "settle_blocked",
+				From:       beforeLC,
+				To:         Drifting,
+				HardBefore: p.Hard,
+				HardAfter:  p.Hard,
+				Reason:     "drifting_hard_protected",
+			}))
+			return
+		}
 		p.Lifecycle = Drifting
 	case p.Exception != "":
 		p.Lifecycle = Scoped

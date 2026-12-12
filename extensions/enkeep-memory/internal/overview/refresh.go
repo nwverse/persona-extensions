@@ -1,11 +1,13 @@
 package overview
 
 import (
+	"log"
 	"slices"
 	"sort"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -72,6 +74,17 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 		case gone(st, p):
 			if p.HardSource == HardSourceNone {
 				p.Lifecycle, p.Reason, p.Withdrawn = Retired, "its evidence is gone", ""
+			} else {
+				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+					Layer:      "overview",
+					ID:         p.ID,
+					Op:         "evidence_gone_needs_review",
+					From:       p.Lifecycle,
+					To:         p.Lifecycle,
+					HardBefore: p.Hard,
+					HardAfter:  p.Hard,
+					Reason:     "evidence_gone_hard_protected",
+				}))
 			}
 		case p.Used() && p.Gate != "":
 			if p.HardSource == HardSourceNone {
@@ -141,6 +154,17 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 			case gone(st, p):
 				if p.HardSource == HardSourceNone {
 					p.Lifecycle, p.Reason, p.Withdrawn = Retired, "its evidence is gone", ""
+				} else {
+					log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+						Layer:      "overview",
+						ID:         p.ID,
+						Op:         "evidence_gone_needs_review",
+						From:       p.Lifecycle,
+						To:         p.Lifecycle,
+						HardBefore: p.Hard,
+						HardAfter:  p.Hard,
+						Reason:     "evidence_gone_hard_protected",
+					}))
 				}
 			case p.Used() && p.Gate != "":
 				if p.HardSource == HardSourceNone {
@@ -174,8 +198,21 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 			// refresh, promotion is left to the counter-example review of the
 			// weekly and monthly passes.
 			recountScopedWithClaims(st, p, "", claimsMode, claimsSrc)
-			if gone(st, p) && p.HardSource == HardSourceNone {
-				p.Lifecycle, p.Reason = Retired, "its evidence is gone"
+			if gone(st, p) {
+				if p.HardSource == HardSourceNone {
+					p.Lifecycle, p.Reason = Retired, "its evidence is gone"
+				} else {
+					log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
+						Layer:      "overview",
+						ID:         p.ID,
+						Op:         "evidence_gone_needs_review",
+						From:       p.Lifecycle,
+						To:         p.Lifecycle,
+						HardBefore: p.Hard,
+						HardAfter:  p.Hard,
+						Reason:     "evidence_gone_hard_protected",
+					}))
+				}
 			}
 		}
 		if !samePattern(&before, p) {

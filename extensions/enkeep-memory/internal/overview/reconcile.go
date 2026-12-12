@@ -218,7 +218,7 @@ func (r *Runner) Reconcile(ctx context.Context, st *store.State, s *State, run *
 				}
 			}
 		}
-		if ex := strings.TrimSpace(g.Exception); ex != "" {
+		if ex := strings.TrimSpace(g.Exception); ex != "" && (keep.HardSource == HardSourceNone || keep.Exception == "") {
 			keep.Exception = ex
 		}
 		if rsn := strings.TrimSpace(g.Reason); rsn != "" {
@@ -256,12 +256,14 @@ func (r *Runner) Reconcile(ctx context.Context, st *store.State, s *State, run *
 		if len(poles) < 2 {
 			continue
 		}
+		merged, blocked := 0, 0
 		for _, mid := range g.Merge {
 			x := local[mid]
 			if x == nil || x == keep || x.Lifecycle == Retired {
 				continue
 			}
 			if x.HardSource != HardSourceNone {
+				blocked++
 				log.Print(entry.FormatHardAuditLog(entry.HardAuditEvent{
 					Layer:      "overview",
 					ID:         x.ID,
@@ -276,6 +278,10 @@ func (r *Runner) Reconcile(ctx context.Context, st *store.State, s *State, run *
 				continue
 			}
 			mergeInto(keep, x, "reconciled: tension resolved into "+keep.ID)
+			merged++
+		}
+		if len(g.Merge) > 0 && merged == 0 && blocked > 0 {
+			continue
 		}
 		if keep.HardSource == HardSourceNone {
 			if t := strings.TrimSpace(g.Text); t != "" {
@@ -285,9 +291,9 @@ func (r *Runner) Reconcile(ctx context.Context, st *store.State, s *State, run *
 					keep.Text = t
 				}
 			}
+			keep.Poles = poles
+			keep.Exception = "" // Poles replace one-sided exception
 		}
-		keep.Poles = poles
-		keep.Exception = "" // Poles replace one-sided exception
 		if rsn := strings.TrimSpace(g.Reason); rsn != "" {
 			keep.Reason = rsn
 		}

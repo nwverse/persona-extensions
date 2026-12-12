@@ -284,7 +284,7 @@ func syncOpsRunbookEntries(st *store.State, s *State, opsRules []*entry.Entry, c
 			} else {
 				p.Lifecycle = Core
 			}
-		} else {
+		} else if p.HardSource == HardSourceNone || !p.Used() {
 			p.Lifecycle = Candidate
 		}
 		touched = union(touched, p.ID)
@@ -460,17 +460,19 @@ func applyContractProposals(st *store.State, s *State, local map[string]*entry.E
 		if p.HardSource == HardSourceNone {
 			p.Text = text
 		}
-		if sit := strings.TrimSpace(prop.Situation); sit != "" {
+		if sit := strings.TrimSpace(prop.Situation); sit != "" && (p.HardSource == HardSourceNone || p.Situation == "") {
 			p.Situation = sit
 		}
-		if ch := strings.TrimSpace(prop.Choice); ch != "" {
+		if ch := strings.TrimSpace(prop.Choice); ch != "" && (p.HardSource == HardSourceNone || p.Choice == "") {
 			p.Choice = ch
 		}
 		if pol := normalizePolarity(prop.Polarity); pol != "" {
 			p.Polarity = pol
 		}
 		// Merge exceptions: never lose a member's or existing contract's stated exception.
-		p.Exception = mergeExceptions(p.Exception, prop.Exception, members)
+		if p.HardSource == HardSourceNone || p.Exception == "" {
+			p.Exception = mergeExceptions(p.Exception, prop.Exception, members)
+		}
 		// Pick the strongest member's Type as RuleType when unset.
 		if p.RuleType == "" {
 			p.RuleType = primaryRuleType(members)
@@ -504,7 +506,7 @@ func applyContractProposals(st *store.State, s *State, local map[string]*entry.E
 			} else {
 				p.Lifecycle = Core
 			}
-		} else {
+		} else if p.HardSource == HardSourceNone || !p.Used() {
 			p.Lifecycle = Candidate
 		}
 		touched = union(touched, p.ID)

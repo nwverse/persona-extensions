@@ -36,7 +36,7 @@ func readOverviewStateFixture(t *testing.T, path string) *overview.State {
 	return &st
 }
 
-// Case #4: hard-restore candidate recovery (both Withdrawn != "" and Withdrawn == ""),
+// Tests hard-restore candidate recovery (both Withdrawn != "" and Withdrawn == ""),
 // idempotency, strict ov:<10hex> format validation, -export-ids -expect assertion, and -rollback.
 func TestHardRestoreCLI_RecoveryIdempotencyExportAndRollback(t *testing.T) {
 	dir := t.TempDir()
@@ -161,11 +161,11 @@ func TestHardRestoreCLI_RecoveryIdempotencyExportAndRollback(t *testing.T) {
 		t.Fatalf("rollback did not restore original state bytes")
 	}
 
-	// -export-ids -expect 37 fails on 36, succeeds on 37.
+	// -export-ids -expect 4 fails on 3, succeeds on 4.
 	exportSrc := filepath.Join(dir, "cold-backup.json")
 	exportOut := filepath.Join(dir, "exported.txt")
 	expSt := &overview.State{Version: 1, Patterns: map[string]*overview.Pattern{}}
-	for i := 1; i <= 36; i++ {
+	for i := 1; i <= 3; i++ {
 		id := fmt.Sprintf("ov:%010x", i)
 		expSt.Patterns[id] = &overview.Pattern{
 			ID: id, Facet: "interaction", Kind: overview.KindContract, Lifecycle: overview.Core, Hard: true,
@@ -173,27 +173,43 @@ func TestHardRestoreCLI_RecoveryIdempotencyExportAndRollback(t *testing.T) {
 	}
 	writeOverviewStateFixture(t, exportSrc, expSt)
 	buf.Reset()
-	if err := hardRestoreCmdWithWriter([]string{"-export-ids", "-from", exportSrc, "-out", exportOut, "-expect", "37"}, &buf); err == nil {
-		t.Fatalf("expected -export-ids -expect 37 to fail when only 36 contracts exist")
+	if err := hardRestoreCmdWithWriter([]string{"-export-ids", "-from", exportSrc, "-out", exportOut, "-expect", "4"}, &buf); err == nil {
+		t.Fatalf("expected -export-ids -expect 4 to fail when only 3 contracts exist")
 	}
-	id37 := fmt.Sprintf("ov:%010x", 37)
-	expSt.Patterns[id37] = &overview.Pattern{
-		ID: id37, Facet: "interaction", Kind: overview.KindContract, Lifecycle: overview.Scoped, Hard: true,
+	id4 := fmt.Sprintf("ov:%010x", 4)
+	expSt.Patterns[id4] = &overview.Pattern{
+		ID: id4, Facet: "interaction", Kind: overview.KindContract, Lifecycle: overview.Scoped, Hard: true,
 	}
 	writeOverviewStateFixture(t, exportSrc, expSt)
 	buf.Reset()
-	if err := hardRestoreCmdWithWriter([]string{"-export-ids", "-from", exportSrc, "-out", exportOut, "-expect", "37"}, &buf); err != nil {
-		t.Fatalf("expected -export-ids -expect 37 to succeed with 37 contracts: %v", err)
+	if err := hardRestoreCmdWithWriter([]string{"-export-ids", "-from", exportSrc, "-out", exportOut, "-expect", "4"}, &buf); err != nil {
+		t.Fatalf("expected -export-ids -expect 4 to succeed with 4 contracts: %v", err)
 	}
 	exported, err := parseHardRestoreIDsFile(exportOut)
-	if err != nil || len(exported) != 37 {
-		t.Fatalf("expected 37 valid exported IDs, got len=%d err=%v", len(exported), err)
+	if err != nil || len(exported) != 4 {
+		t.Fatalf("expected 4 valid exported IDs, got len=%d err=%v", len(exported), err)
+	}
+
+	// Empty IDs file and empty {} rollback backup must be rejected.
+	emptyIDs := filepath.Join(dir, "empty-ids.txt")
+	if err := os.WriteFile(emptyIDs, []byte("# comments only\n\n"), 0o600); err != nil {
+		t.Fatalf("write empty ids: %v", err)
+	}
+	if err := hardRestoreCmdWithWriter([]string{"-state", dir, "-ids", emptyIDs, "-dry-run"}, &buf); err == nil {
+		t.Fatalf("expected empty ids file to fail")
+	}
+	emptyBackup := filepath.Join(dir, "empty-backup.json")
+	if err := os.WriteFile(emptyBackup, []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write empty backup: %v", err)
+	}
+	if err := hardRestoreCmdWithWriter([]string{"-state", dir, "-rollback", "-backup", emptyBackup}, &buf); err == nil {
+		t.Fatalf("expected empty {} rollback backup to be rejected")
 	}
 }
 
-// Case #5 (flock part): enkeep-memory.serve.lock LOCK_SH allows multiple service instances,
-// blocks hard-restore -apply and -rollback (LOCK_EX), and allows hard-restore after unlock
-// even when the empty lock file remains on disk.
+// Tests enkeep-memory.serve.lock LOCK_SH allowing multiple service instances,
+// blocking hard-restore -apply and -rollback (LOCK_EX), and allowing hard-restore
+// after unlock even when the empty lock file remains on disk.
 func TestServeLockSharedExclusiveMutualExclusion(t *testing.T) {
 	dir := t.TempDir()
 	stateFile := filepath.Join(dir, overview.File)
