@@ -1,0 +1,383 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/personal-vault/internal/vault"
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+const (
+	createArgs = `{"template_id":"address","title":"Home","fields":{"recipient":"Synthetic Person","detail":"42 Test Lane"}}`
+	updateArgs = `{"record_id":"mobile","fields":{"phone":"00022224444"}}`
+)
+
+func draftHost(test *testing.T, dir, key string) *exttest.Host {
+	test.Helper()
+	if binary := os.Getenv("PERSONAL_VAULT_BIN"); binary != "" {
+		return exttest.StartWith(test, manifest, exttest.Program(test, binary), func(params *wire.InitializeParams) {
+			params.Extension.DataDir = dir
+			params.Secrets = map[string]string{"vault_key": key}
+		})
+	}
+	return lookupHost(test, dir, key)
+}
+
+func draftRPC(test *testing.T, host *exttest.Host, method, name, args, requestID, wantCode string) string {
+	test.Helper()
+	params := map[string]any{"contribution": name, "args": json.RawMessage(args)}
+	if method == "do" {
+		params["request_id"] = requestID
+	}
+	var result struct{ Text, Summary string }
+	err := host.Call("mcp_tools."+method, params, &result)
+	if wantCode != "" {
+		var refusal *ext.Error
+		if !errors.As(err, &refusal) || refusal.Code != wantCode || refusal.Message == "" || result.Text != "" || result.Summary != "" {
+			test.Fatalf("%s %s: expected %s, got %v", method, name, wantCode, err)
+		}
+		return refusal.Message
+	}
+	if err != nil {
+		test.Fatalf("%s %s: %v", method, name, err)
+	}
+	if method == "describe" {
+		return result.Summary
+	}
+	return result.Text
+}
+
+func prepare(test *testing.T, host *exttest.Host, args string, version uint64) (string, string) {
+	test.Helper()
+	text := draftRPC(test, host, "call", prepareTool, args, "", "")
+	var draft struct {
+		DraftID         string    `json:"draft_id"`
+		ExpectedVersion *uint64   `json:"expected_version"`
+		RecordID        string    `json:"record_id"`
+		ExpiresAt       time.Time `json:"expires_at"`
+	}
+	if err := json.Unmarshal([]byte(text), &draft); err != nil || draft.DraftID == "" || draft.RecordID == "" || draft.ExpectedVersion == nil || *draft.ExpectedVersion != version || time.Until(draft.ExpiresAt) < 14*time.Minute || time.Until(draft.ExpiresAt) > 15*time.Minute {
+		test.Fatalf("incomplete draft metadata: %v", err)
+	}
+	assertRedacted(test, text)
+	return fmt.Sprintf(`{"draft_id":%q,"expected_version":%d}`, draft.DraftID, version), draft.RecordID
+}
+
+func assertRedacted(test *testing.T, text string) {
+	test.Helper()
+	for _, secret := range []string{"Synthetic Person", "42 Test Lane", "00022224444", "000000009876", "****9876", "Private phone", testVaultKey} {
+		if strings.Contains(text, secret) {
+			test.Fatal("tool response disclosed private data")
+		}
+	}
+}
+
+func ciphertext(test *testing.T, dir string) []byte {
+	test.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "vault.pv"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	return raw
+}
+
+func TestDraftApprovalRoundTrip(test *testing.T) {
+	dir := test.TempDir()
+	var recordID, args string
+	test.Run("first record", func(test *testing.T) {
+		host := draftHost(test, dir, testVaultKey)
+		args, recordID = prepare(test, host, createArgs, 0)
+		summary := draftRPC(test, host, "describe", commitTool, args, "", "")
+		assertRedacted(test, args+summary)
+		for _, part := range []string{"新建", recordID, "地址", "收件人", "详细地址", "当前版本 0", "预期版本 0", "L2"} {
+			if !strings.Contains(summary, part) || len([]rune(summary)) > 500 {
+				test.Fatalf("incomplete approval: %q", summary)
+			}
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			test.Fatal("preview initialized the vault")
+		}
+		text := draftRPC(test, host, "do", commitTool, args, "mt_first", "")
+		assertRedacted(test, text)
+		for _, part := range []string{recordID, "版本 1", "默认", "个人资料库", "L1"} {
+			if !strings.Contains(text, part) {
+				test.Fatalf("incomplete receipt: %q", text)
+			}
+		}
+		lookupCall(test, host, fmt.Sprintf(`{"record_id":%q,"recipe":"address_detail"}`, recordID), "")
+	})
+	if test.Failed() {
+		return
+	}
+	host := draftHost(test, dir, testVaultKey)
+	before := ciphertext(test, dir)
+	assertRedacted(test, string(before))
+	text := lookupCall(test, host, fmt.Sprintf(`{"record_id":%q,"recipe":"address_detail"}`, recordID), "")
+	assertRedacted(test, text)
+	if !strings.Contains(text, "L2") {
+		test.Fatal("new address did not use template sensitivity")
+	}
+	page := &uiHarness{t: test, host: host, locale: "en", viewer: testDeviceID}
+	page.render()
+	page.act("open_record:"+recordID, nil)
+	_, revealed := page.act("reveal:on", nil)
+	if !strings.Contains(viewCodeText(revealed), "42 Test Lane") {
+		test.Fatal("approved value missing after restart")
+	}
+	draftRPC(test, host, "do", commitTool, args, "mt_other", "conflict")
+	other, _ := prepare(test, host, createArgs, 1)
+	draftRPC(test, host, "do", commitTool, other, "mt_first", "replay")
+	if !bytes.Equal(before, ciphertext(test, dir)) {
+		test.Fatal("replayed approval modified the vault")
+	}
+}
+
+func TestDraftDenialAndUIConflict(test *testing.T) {
+	dir := test.TempDir()
+	_, version := seedLookup(test, dir, testVaultKey)
+	before := ciphertext(test, dir)
+	host := draftHost(test, dir, testVaultKey)
+	args, _ := prepare(test, host, updateArgs, version)
+	card := draftRPC(test, host, "describe", commitTool, args, "", "")
+	assertRedacted(test, card)
+	if !strings.Contains(card, "更新") || !strings.Contains(card, "000****4444") || card != draftRPC(test, host, "describe", commitTool, args, "", "") || !bytes.Equal(before, ciphertext(test, dir)) {
+		test.Fatal("describe was unsafe or changed the vault without do")
+	}
+	page := &uiHarness{t: test, host: host, locale: "en", viewer: testDeviceID}
+	page.render()
+	page.act("nav:record_edit:mobile", nil)
+	page.act("save_record", map[string]string{"subject_id": "self", "title": "Phone", "f_phone": "00011113333"})
+	afterUI := ciphertext(test, dir)
+	draftRPC(test, host, "describe", commitTool, args, "", "conflict")
+	draftRPC(test, host, "do", commitTool, args, "mt_stale", "conflict")
+	if !bytes.Equal(afterUI, ciphertext(test, dir)) || !strings.Contains(lookupCall(test, host, `{"record_id":"mobile","recipe":"phone_only"}`, ""), "000****3333") {
+		test.Fatal("stale approval overwrote the UI edit")
+	}
+}
+
+func TestDraftExpiresAtFifteenMinutes(test *testing.T) {
+	run := func(test *testing.T) {
+		dir := test.TempDir()
+		_, version := seedLookup(test, dir, testVaultKey)
+		before := ciphertext(test, dir)
+		host := draftHost(test, dir, testVaultKey)
+		args, _ := prepare(test, host, updateArgs, version)
+		draftRPC(test, host, "describe", commitTool, args, "", "")
+		time.Sleep(15 * time.Minute)
+		draftRPC(test, host, "describe", commitTool, args, "", "expired")
+		draftRPC(test, host, "do", commitTool, args, "mt_expired", "expired")
+		if !bytes.Equal(before, ciphertext(test, dir)) {
+			test.Fatal("expired approval modified the vault")
+		}
+	}
+	if os.Getenv("PERSONAL_VAULT_BIN") != "" {
+		run(test)
+	} else {
+		synctest.Test(test, run)
+	}
+}
+
+func TestDraftUpdatesOnlySuppliedFields(test *testing.T) {
+	dir := test.TempDir()
+	owner, version := seedLookup(test, dir, testVaultKey)
+	for _, change := range []vault.SensitivityChange{
+		{RecordID: "office", Level: vault.L2},
+		{RecordID: "office", FieldKey: "city", Level: vault.L1, ConfirmedChatDisclosure: true},
+	} {
+		var err error
+		version, err = owner.SetSensitivity(vault.ActorOwnerUI, version, change)
+		if err != nil {
+			test.Fatal(err)
+		}
+	}
+	host := draftHost(test, dir, testVaultKey)
+	args, _ := prepare(test, host, `{"record_id":"office","fields":{"detail":"42 Test Lane"}}`, version)
+	card := draftRPC(test, host, "describe", commitTool, args, "", "")
+	if !strings.Contains(card, "详细地址") || strings.Contains(card, "收件人") {
+		test.Fatal("card did not identify the patch scope")
+	}
+	assertRedacted(test, card+draftRPC(test, host, "do", commitTool, args, "mt_patch", ""))
+	committed := ciphertext(test, dir)
+	draftRPC(test, host, "do", commitTool, args, "mt_patch", "conflict")
+	state, err := owner.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI, Reveal: true, ViewerDeviceID: string(testDeviceID)})
+	record, ok := findRecord(state.Records, "office")
+	if err != nil || !ok || state.Version != version+1 || record.Sensitivity != vault.L2 || record.Title != "Office" || len(record.Fields) != 5 || !bytes.Equal(committed, ciphertext(test, dir)) {
+		test.Fatal("patch lost owner settings or was applied twice")
+	}
+	if got := lookupCall(test, host, `{"record_id":"office","fields":["city"]}`, ""); got != "乙市" {
+		test.Fatal("field override lost")
+	}
+	projection, err := owner.Project(vault.Selection{ProfileID: "work", RecipeID: "address_full"}, vault.View{Channel: vault.ChannelOwnerUI, Reveal: true, ViewerDeviceID: string(testDeviceID)})
+	if err != nil || projection.Text != "甲省乙市丙区42 Test Lane" {
+		test.Fatal("partial update broke a bound profile")
+	}
+}
+
+func TestDraftRejectsPolicyCredentialsAndSubstitution(test *testing.T) {
+	dir := test.TempDir()
+	owner, version := seedLookup(test, dir, testVaultKey)
+	version, err := owner.SetSensitivity(vault.ActorOwnerUI, version, vault.SensitivityChange{RecordID: "mobile", Level: vault.L1, ConfirmedChatDisclosure: true})
+	if err != nil {
+		test.Fatal(err)
+	}
+	before := ciphertext(test, dir)
+	host := draftHost(test, dir, testVaultKey)
+	for _, args := range []string{
+		`{"record_id":"mobile","fields":{"phone":"00022224444"},"sensitivity":1}`,
+		`{"record_id":"mobile","fields":{"phone":"00022224444"},"field_sensitivity":{"phone":1}}`,
+		`{"record_id":"mobile","fields":{"phone":"00022224444"},"confirmed_chat_disclosure":true}`,
+		`{"template_id":"address","title":"Home","fields":{"detail":"42 Test Lane"},"sensitivity":null}`,
+		`{"record_id":"mobile","fields":{"sensitivity":"1"}}`,
+		`{"record_id":"mobile","fields":{"phone":"one","phone":"two"}}`,
+		`{"record_id":"mobile","fields":{"phone":null}}`,
+		`{"record_id":"mobile","fields":{}}`,
+		`{"record_id":"absent","fields":{"phone":"00022224444"}}`,
+		`{"record_id":"mobile","fields":{"detail":"42 Test Lane"}}`,
+		`{"template_id":"contact","title":"Test","fields":{"phone":"00022224444"},"record_id":"mobile"}`,
+	} {
+		assertRedacted(test, draftRPC(test, host, "call", prepareTool, args, "", "invalid_params"))
+	}
+	for _, key := range []string{"cvv", "otp", "pin", "door_code", "wifi_password", "password", "national_id", "passport"} {
+		args := fmt.Sprintf(`{"record_id":"mobile","fields":{%q:"000000009876"}}`, key)
+		assertRedacted(test, draftRPC(test, host, "call", prepareTool, args, "", "invalid_params"))
+	}
+	for _, args := range []string{
+		`{"template_id":"invoice","title":"Billing","fields":{"bank_account":"000000009876"}}`,
+		`{"record_id":"billing","fields":{"title":"Changed"}}`,
+		`{"record_id":"mobile","fields":{"email":"test@example.org"}}`,
+		`{"template_id":"contact","title":"OTP: 123456","fields":{"phone":"00022224444"}}`,
+		`{"record_id":"office","fields":{"detail":"42 Test Lane 门禁码 1234"}}`,
+		`{"record_id":"office","fields":{"detail":"Wi-Fi password: 000000009876"}}`,
+	} {
+		assertRedacted(test, draftRPC(test, host, "call", prepareTool, args, "", "forbidden"))
+	}
+	args, _ := prepare(test, host, updateArgs, version)
+	draftRPC(test, host, "call", commitTool, args, "", "unsupported")
+	for _, method := range []string{"describe", "do"} {
+		draftRPC(test, host, method, prepareTool, updateArgs, "mt_bad", "unsupported")
+		for _, invalid := range []string{
+			`{}`, `{"draft_id":"missing"}`, `{"draft_id":"missing","expected_version":null}`,
+			`{"draft_id":"missing","expected_version":-1}`, `{"draft_id":"missing","expected_version":"0"}`,
+			args[:len(args)-1] + `,"fields":{"bank_account":"000000009876"}}`,
+			args[:len(args)-1] + `,"request_id":"approved"}`,
+			args[:len(args)-1] + `,"expected_version":0}`,
+		} {
+			assertRedacted(test, draftRPC(test, host, method, commitTool, invalid, "mt_bad", "invalid_params"))
+		}
+	}
+	draftRPC(test, host, "do", commitTool, args, "    ", "invalid_params")
+	if !bytes.Equal(before, ciphertext(test, dir)) {
+		test.Fatal("rejected input changed the vault")
+	}
+}
+
+func TestDraftRequiresHostRequestID(test *testing.T) {
+	app := newVaultApp()
+	dir := test.TempDir()
+	app.configure(dir, testVaultKey, "en")
+	result, err := app.prepareDraft(wire.MCPToolArguments(createArgs))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var draft vault.Draft
+	if err := json.Unmarshal([]byte(result.(wire.MCPToolCallResult).Text), &draft); err != nil {
+		test.Fatal(err)
+	}
+	params := fmt.Sprintf(`{"contribution":%q,"args":{"draft_id":%q,"expected_version":0}`, commitTool, draft.DraftID)
+	for _, suffix := range []string{`}`, `,"request_id":null}`, `,"request_id":""}`, `,"request_id":"` + strings.Repeat("a", 65) + `"}`} {
+		if result, err := app.commitDraft(test.Context(), json.RawMessage(params+suffix)); err == nil || result != nil {
+			test.Fatal("accepted malformed or missing host request ID")
+		}
+	}
+	if result, err := app.describeDraft(test.Context(), json.RawMessage(params+`,"request_id":"approved"}`)); err == nil || result != nil {
+		test.Fatal("describe accepted a forged request ID")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		test.Fatal("malformed host request wrote a file")
+	}
+}
+
+func TestDraftFailsClosed(test *testing.T) {
+	dir := test.TempDir()
+	_, version := seedLookup(test, dir, testVaultKey)
+	host := draftHost(test, dir, testVaultKey)
+	args, _ := prepare(test, host, updateArgs, version)
+	before := ciphertext(test, dir)
+	check := func(host *exttest.Host) {
+		test.Helper()
+		for _, message := range []string{
+			draftRPC(test, host, "call", prepareTool, createArgs, "", "not_ready"),
+			draftRPC(test, host, "describe", commitTool, args, "", "not_ready"),
+			draftRPC(test, host, "do", commitTool, args, "mt_locked", "not_ready"),
+		} {
+			assertRedacted(test, message)
+			if strings.Contains(message, dir) {
+				test.Fatal("error disclosed data directory")
+			}
+		}
+		if !bytes.Equal(before, ciphertext(test, dir)) {
+			test.Fatal("locked request replaced ciphertext")
+		}
+	}
+	for _, key := range []string{"", "bad", strings.Repeat("ef", 32)} {
+		check(draftHost(test, dir, key))
+	}
+	before[len(before)-1] ^= 1
+	if err := os.WriteFile(filepath.Join(dir, "vault.pv"), before, 0o600); err != nil {
+		test.Fatal(err)
+	}
+	check(host)
+	check(draftHost(test, dir, testVaultKey))
+}
+
+type lostAckStore struct {
+	*store.Store
+	saves int
+}
+
+func (file *lostAckStore) Save(version uint64, payload []byte) (uint64, error) {
+	file.saves++
+	if _, err := file.Store.Save(version, payload); err != nil {
+		return 0, err
+	}
+	return 0, errors.New("lost acknowledgement: 000000009876")
+}
+
+func TestDraftUncertainSaveRequiresReconciliation(test *testing.T) {
+	dir := test.TempDir()
+	_, version := seedLookup(test, dir, testVaultKey)
+	file, err := store.Open(dir, testVaultKey)
+	if err != nil {
+		test.Fatal(err)
+	}
+	fault := &lostAckStore{Store: file}
+	app := &vaultApp{state: openResult{service: vault.NewService(fault), status: vaultReady}}
+	prog := program()
+	prog.Namespaces[ext.MCPToolsNamespace] = app.mcpTools()
+	host := exttest.Start(test, manifest, exttest.Serve(test, prog))
+	args, _ := prepare(test, host, updateArgs, version)
+	draftRPC(test, host, "describe", commitTool, args, "", "")
+	message := draftRPC(test, host, "do", commitTool, args, "mt_lost", "uncertain")
+	assertRedacted(test, message)
+	if !strings.Contains(message, "核对") || !strings.Contains(message, "勿自动重试") {
+		test.Fatal("uncertain result did not require reconciliation")
+	}
+	draftRPC(test, host, "do", commitTool, args, "mt_lost", "conflict")
+	other, _ := prepare(test, host, createArgs, version+1)
+	draftRPC(test, host, "do", commitTool, other, "mt_lost", "replay")
+	if fault.saves != 1 || !strings.Contains(lookupCall(test, host, `{"record_id":"mobile","recipe":"phone_only"}`, ""), "000****4444") {
+		test.Fatal("ambiguous save was retried or could not be reconciled")
+	}
+}
