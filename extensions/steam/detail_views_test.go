@@ -283,6 +283,11 @@ func TestV06StoreDetailSplitV15LocalTabsV12DowngradeAndRegionalSortingBilingual(
 			nav12 := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Platform: wire.PlatformWeb, Locale: locale}
 			v12 := act(t, h, nav12, home, storeSection+"-game-"+id, nil)
 			requireStoreOK(t, checkDSLVersion(v12, 12))
+			for _, view := range []wire.View{v12, v15} {
+				if summary := findSectionByKey(view, "store-summary"); summary == nil || summary.Title != textFor(locale).storeUI.tabOverview {
+					t.Fatalf("expected a store overview heading, got %+v", summary)
+				}
+			}
 			seg := findComponentByKey(v12, "store-detail-tab")
 			if seg == nil || seg.Type != wire.ComponentSegmented || seg.Action == nil || seg.Action.ID != storeTabAction {
 				t.Fatalf("V06 v12 downgrade missing server-side segmented control: %+v", seg)

@@ -1557,7 +1557,7 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 
 	overviewSecs := []wire.Section{{
 		Key:   "store-summary",
-		Title: t.storeUI.reviewsLabel,
+		Title: t.storeUI.tabOverview,
 		Icon:  wire.NavIconChart,
 		Items: summaryItems,
 	}}
