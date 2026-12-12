@@ -145,3 +145,20 @@ func TestPlayerEditDoesNotChangeContentVersionOrCoverage(t *testing.T) {
 		t.Fatalf("locked resume target: %v", err)
 	}
 }
+
+func TestGuideRowRemovalAndDrillHistory(t *testing.T) {
+	book := sample()
+	drill := book.Drills[0]
+	drill.Explanation = "Wood burns"
+	patch := Patch{Rows: []RowPatch{{TableID: "gear", Row: ReferenceRow{ID: "first"}, Delete: true}}, Drills: []Drill{drill}}
+	next, err := book.Apply(1, patch, time.Now())
+	if err != nil || next.DrillStats["fire"].Correct != 1 || len(next.Tables[0].Rows) != 1 || next.Tables[0].Rows[0].ID != "second" {
+		t.Fatalf("row deletion or explanation edit: %v", err)
+	}
+	drill.Choices = []string{"Water", "Wood"}
+	drill.AnswerIndex = 1
+	next, err = next.Apply(2, Patch{Drills: []Drill{drill}}, time.Now())
+	if err != nil || len(next.DrillStats) != 0 || book.DrillStats["fire"].Correct != 1 {
+		t.Fatalf("credited old answers to a new question or modified original: %v", err)
+	}
+}

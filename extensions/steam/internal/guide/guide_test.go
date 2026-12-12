@@ -93,3 +93,17 @@ func TestValidateRejectsInvalidContent(t *testing.T) {
 		})
 	}
 }
+
+func TestAggregateCapacityIncludesAllItems(t *testing.T) {
+	book := sample()
+	for index := range 10 {
+		book.Entries = append(book.Entries, Entry{ID: "large_" + string(rune('a'+index)), Stage: "camp", Title: "Large", Kind: General, Body: strings.Repeat("x", 48<<10), Revision: 1})
+	}
+	if err := book.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	book.Entries[0].Body = strings.Repeat("y", 48<<10)
+	if err := book.Validate(); err == nil {
+		t.Fatal("accepted an oversized aggregate of individually valid entries")
+	}
+}
