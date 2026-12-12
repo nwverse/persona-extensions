@@ -69,9 +69,32 @@ The machine the hub runs on needs Python 3.9 or newer with pip. Install the exte
 
 **Custom command conversations.** Set **自定义命令独立对话** (`agent_command_threads`) to up to 20 commands, such as `/work`, `/ops`, and `/notes`. Each command starts with a slash and an ASCII letter or digit, followed by up to 31 ASCII letters, digits, underscores, or hyphens. Commands are case-insensitive. Start your message with a command, then a space, colon (`:` or `：`), or line break before the request. A command by itself asks the assistant to use the surrounding context. `/agent`, the configured `agent_prefix`, `/help`, `/new`, `/main`, `/stop`, and `/status` are reserved. An enabled command hook takes precedence over the matching custom command. The configured assistant prefix is checked before custom commands, and a self-mention is checked after them. Leave the list empty to disable custom commands.
 
-Each command sends a stable `thread` such as `cmd:work`, along with the source `chat_id`, even with `agent_group_topics` off. The hub uses that thread with legacy routing, with no explicit `thread_mode`, and in the `per_topic`, `per_group_and_topic`, and `per_chat_and_topic` modes. Explicit `channel_default` continues to send requests to the channel target. With thread routing, `/work /new` passes `/new` to the `/work` conversation. Feishu replies still follow the source message and the reply placement settings below.
+Each list item is a string in the Persona configuration form. Enter a bare command such as `/work` or a one-line JSON object as the text of the list item. For example, the following configuration mixes a legacy entry with routing rules.
 
-**Privacy.** A command shares its assistant conversation history across direct chats, groups, and topics. To keep private context out of group replies, use that command only in direct chats or configure different commands for direct and group chats.
+```json
+{
+  "agent_command_threads": [
+    "/notes",
+    "{\"command\":\"/work\",\"mode\":\"per_chat_ttl\",\"group\":\"projects\",\"reset_flag\":\"--new\",\"ack_text\":\"收到\"}",
+    "{\"command\":\"/review\",\"mode\":\"per_chat_ttl\",\"group\":\"projects\"}",
+    "{\"command\":\"/once\",\"mode\":\"per_message\"}"
+  ]
+}
+```
+
+| `mode` | Conversation |
+| --- | --- |
+| `global` (default) | All chats and topics share `cmd:<group-or-command>`. A bare `/notes` still uses `cmd:notes`. |
+| `per_chat_ttl` | Each Feishu chat ID has its own conversation. Aliases in the same group share a conversation within that chat. Direct chats and groups have separate histories. |
+| `per_message` | Each triggering message uses `cmd:<command>:<chat_id>:<message_id>`. |
+
+`group` is optional in `global` and `per_chat_ttl`. It is case-insensitive and uses the same ASCII characters and length as a command name without the slash. A matching JSON rule takes precedence over a bare entry for the same command. Each command can have one JSON rule.
+
+`per_chat_ttl` accepts an integer `ttl_hours` from 1 to 8760, defaulting to 72. Aliases that share a chat conversation use the same TTL. The window starts at `created_at` in the extension data directory's `larkx.db` and survives extension restarts. LarkX adds the routing table when opening an older database. At or after the deadline, the next request creates a fresh conversation. Activity within the window preserves the original deadline. An optional `reset_flag` such as `--new` immediately opens a fresh conversation. `/work --new summarize` submits `summarize` to that conversation. The flag is case-sensitive and must be a standalone whitespace-delimited `--flag`.
+
+Use `ack_text` in any mode for a plain-text acknowledgement under the triggering message. Supply a single line of up to 80 characters that begins with something other than a slash. Blank text disables the acknowledgement. A failed acknowledgement leaves assistant dispatch in place. LarkX rejects invalid JSON rules at initialization and identifies the list item that needs correction.
+
+Custom commands send the selected `thread` and the source `chat_id` even with `agent_group_topics` off. The hub uses that thread with legacy routing, with no explicit `thread_mode`, and in the `per_topic`, `per_group_and_topic`, and `per_chat_and_topic` modes. Explicit `channel_default` uses the channel target, so choose a thread-capable mode for isolation. With thread routing, `/work /new` passes `/new` to the selected conversation. Assistant replies follow the source message and the reply placement settings below.
 
 **Reply placement.** With **/agent 话题回复** (`agent_reply_in_thread`, enabled by default) on, answers to requests outside a topic open a thread in regular groups and direct chats (`isReplyInThread=True`). For a main-stream request that quotes another message, **/agent 引用回复落点** (`agent_quoted_reply_target`) determines the thread's root. `request` (the default) opens the thread under the user's own request. `quoted` uses the quoted message's root if available and falls back to the request. Both options apply to the configured trigger prefix (`/agent` by default), custom commands, and self-mentions.
 

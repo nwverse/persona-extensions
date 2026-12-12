@@ -66,7 +66,7 @@ class FixtureBackend:
             _message("m8", "c_done", "dm", 4, ME, "收到"),
         ]
 
-    def send(self, chat, text, root, mentions=(), reply_in_thread=True):
+    def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None):
         self.sent.append((chat, text, root))
         return "m_sent_%d" % len(self.sent)
 
