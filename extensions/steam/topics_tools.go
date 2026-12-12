@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"slices"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -102,21 +101,21 @@ func (d *steamData) enrichTopicContext(out *topicContextResult) {
 	if profile := d.profile.peek(id, maxStaleAge); profile == nil || !profile.Public || profile.SteamID != id {
 		return
 	}
-	for _, slot := range []*cacheSlot[gameList]{d.library, d.recent} {
-		if list := slot.peek(id, maxStaleAge); list != nil {
-			if i := slices.IndexFunc(list.Games, func(g game) bool { return g.AppID == appID }); i >= 0 {
-				out.Playtime = new(gameForTool(list.Games[i], 0))
-				break
-			}
-		}
-	}
 	key := id + "/" + appIDText(appID)
-	out.Achievements = d.progress.peek(key, maxStaleAge)
-	if out.Achievements == nil {
+	progress := d.progress.peek(key, maxStaleAge)
+	if progress == nil {
 		if history := d.hunter.peek(key, maxStaleAge); history != nil && history.Achievements != nil {
-			out.Achievements = history.progress(appID)
+			progress = history.progress(appID)
 		}
 	}
+	summary := summarizeGame(appID, out.Context.GameName, d.library.peek(id, maxStaleAge), nil, progress, nil)
+	if summary.Playtime == nil {
+		summary.Playtime = d.recent.peek(id, maxStaleAge).playtimeFor(appID)
+	}
+	if summary.Playtime != nil {
+		out.Playtime = new(gameForTool(*summary.Playtime, 0))
+	}
+	out.Achievements = summary.Achievements
 }
 
 func (a *app) callTopicTool(name string, raw json.RawMessage) (any, error) {
