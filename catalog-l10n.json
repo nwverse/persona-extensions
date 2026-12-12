@@ -2429,6 +2429,26 @@
       ]
     }
   },
+  "personal-vault": {
+    "en": {
+      "name": "Personal Vault",
+      "description": "Check the local encryption key format and viewing device, then try copying sample text. This version cannot store personal information.",
+      "tags": [
+        "Personal information",
+        "Privacy",
+        "Local"
+      ]
+    },
+    "ja": {
+      "name": "個人情報保管庫",
+      "description": "ローカル暗号化キーの形式と閲覧中の端末を確認し、サンプルテキストのコピーを試せます。このバージョンでは個人情報を保存できません。",
+      "tags": [
+        "個人情報",
+        "プライバシー",
+        "ローカル"
+      ]
+    }
+  },
   "persona-phone": {
     "en": {
       "name": "Persona Phone Control",
