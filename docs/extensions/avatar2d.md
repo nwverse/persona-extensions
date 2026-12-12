@@ -1,0 +1,114 @@
+# 2D Avatar (avatar2d)
+
+[Documentation](../README.md) · [Source](../../extensions/avatar2d/)
+
+This extension (id `avatar2d`) gives the [Realtime Voice](../../extensions/voice/README.md) extension an avatar service that runs on the hub's own CPU. It draws a talking 2D character from a character pack: a base picture plus eye and mouth sprites, with small mesh warps for breathing and head motion. During a call it reads the reply audio, picks mouth shapes from it, adds blinks, idle motion and expressions, and publishes the video into the call's LiveKit room as the avatar participant. It needs no GPU and no cloud service.
+
+This page describes version 0.1.0. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+
+| Extension point | Contribution | Behavior |
+| --- | --- | --- |
+| `ui` | `packs` (角色包), `extension_page` | The engine's state, the character library with the active pack, a pack's details (activate, delete), and how to upload a pack and connect the voice extension. |
+| `mcp_tools` | `avatar2d_status`, `avatar2d_packs` | Read-only tools for the assistant and coding Agents: the engine's state and the library. They return names, numbers and plain sentences, never a picture or a key. |
+
+## Before you use it
+
+- **Sandbox off.** The voice extension connects to the avatar service at a loopback address on the hub's machine, and the engine joins the LiveKit room over WebRTC. Inside the sandbox neither works: on Linux the sandbox has a network namespace of its own whose loopback is not the hub's, on macOS its profile allows no network but the egress proxy, and the proxy carries no WebRTC media. Installed from the official market, the sandbox is off by default. A package installed from a file, a URL or another market starts sandboxed; turn it off on the hub's machine with `personad extension sandbox avatar2d off`, or under Network and isolation on the extension's page in the admin UI. The voice extension needs its sandbox off for the avatar too (its own guide says so).
+- **System.** The hub's machine must run macOS 15 or later (Apple silicon or Intel) or Linux with glibc 2.28 or later (x86_64 or aarch64): some pinned wheels are built for nothing older (OpenCV headless 5.1 ships macOS 15 wheels only, LiveKit's SDK 1.2.1 `manylinux_2_28` wheels only). Alpine (musl) and Windows are not supported. On an older system pip finds no file it may install, and the page says that the system is not supported rather than blaming the network.
+- **Python.** The hub's machine needs Python 3.10, 3.11, 3.12 or 3.13 with pip. When `python3` is another version, the extension uses the first `python3.13`, `python3.12`, `python3.11` or `python3.10` on the hub's `PATH`. With none, the page says what to install (Homebrew's `python@3.12`, or the distribution's `python3.12` and `python3-pip`); restart the extension afterwards.
+- **First start.** The program answers the hub right away and then installs its dependencies from PyPI (`pypi.org`, `files.pythonhosted.org`) into its data directory: about 130 MB, a minute or two. The page shows the progress. Every package, the transitive ones too, is pinned in [`requirements.txt`](../../extensions/avatar2d/requirements.txt) with the SHA-256 of each of its files, so what runs is fixed by the release. A failed install says why and retries by itself (or press 重试).
+- **Same machine as the voice extension.** The service listens on loopback only, so the voice extension must run on the same hub.
+
+## Connect the voice extension
+
+1. Install this extension, turn its sandbox off if it is on, and wait until its page shows 运行中.
+2. Get the service key. On a device with full access, ask the hub:
+
+   ```sh
+   curl -H "Authorization: Bearer <device token>" https://<hub address>/api/v1/extensions/avatar2d/service
+   ```
+
+   The answer is `{"url": "http://127.0.0.1:18790/launch", "key": "…"}`. On the hub's machine the same key is in the extension's data directory, `keys/service.key`. The engine creates it on first start (32 random bytes, hex, mode 0600) and never logs it.
+3. In the voice extension's settings, set:
+   - **数字人服务** (`avatar_url`): `http://127.0.0.1:18790/launch` (the `url` above; it follows **服务地址** here).
+   - **数字人服务 Key** (`avatar_key`): the `key` above.
+   - **LiveKit 服务器** (`avatar_room_url`) and its API key and secret, as the voice extension's guide describes. A LiveKit server on the same machine keeps the media local.
+   - Leave **数字人形象 ID** (`avatar_id`) empty to use the active pack, or put a pack's id to always use that pack.
+4. Start a call in the app. The poster (the character at rest) shows first and the live video fades in over it.
+
+A call the service cannot take (more calls than **同时通话数**, the engine not running) goes on with voice only, as the voice extension does without an avatar.
+
+## Upload a character pack
+
+The app's own file picker for extension pages is a pending Persona change. Until it lands, upload a pack's zip through the hub from a device with full access, as the raw request body:
+
+```sh
+curl -X POST -H "Authorization: Bearer <device token>" -H "Content-Type: application/zip" \
+  --data-binary @mypack.zip "https://<hub address>/api/v1/extensions/avatar2d/packs?name=mypack.zip&activate=1"
+```
+
+- `activate=1` makes the pack the active one once it is imported (from the next call). Without it the active pack stays as it was; choose later on the page or with `PUT /api/v1/extensions/avatar2d/active` `{"pack": "<id>"}`. Until the first upload the library holds a placeholder of plain geometric shapes, so a call always has something to show.
+- `as=new_version` (the default) adds a version when the library already has a pack with that id; `as=new_pack` imports it beside the existing one.
+- A zip holds either a ready pack (`pack.json` with its pictures, at the root or in one top-level folder) or parts: `base.png`, the eye and mouth sprites, and a `rects.json` with their positions (`{"eyes": [x, y, w, h], "mouth": [x, y, w, h]}`), from which the engine builds the pack.
+- The answer is `201` with the pack, its version and any warnings, or `422` with `errors` and `warnings`. Each problem says in plain Chinese what is wrong, what happens because of it and how to fix it, for example 「眼睛图是 200×80，位置框是 180×80，两者要一样大。」. Errors block the import; warnings do not.
+
+On the page, tap a pack for its details: 设为当前 makes it active from the next call, 删除这个角色 deletes it with every kept version after a confirmation. The active pack cannot be deleted.
+
+**本机角色包目录** (`pack_path`) uses a pack directory already on the hub's machine instead of the library, read where it is. The setting is checked before it is saved: the directory must exist, hold a `pack.json` of format `rig2d-pack` version 1 and stay within the size limits below, and once the engine's dependencies are installed every picture is checked too. While it is set, calls use that pack and the library's active choice waits: the engine refuses to switch packs (`PUT /active` answers `409`), so the page offers no 设为当前 and says to clear the setting first. The directory shows in the library as 本机目录; it is changed or removed only through the setting.
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| **本机角色包目录** (`pack_path`) | empty | A pack directory on the hub's machine, used instead of the library. |
+| **服务地址** (`listen`) | `127.0.0.1:18790` | Where the contract service listens: `127.0.0.1` or `localhost` with a port from 1024 to 65535, nothing else. Change the voice extension's **数字人服务** with it. When another program already holds the port, the engine is not started: the page names the address and the extension tries again on its backoff. |
+| **同时通话数** (`max_sessions`) | 4 | At most this many calls get an avatar at once (1 to 8). |
+| **画面** (`quality`) | `auto` | The size of calls that ask for no size: square `512`, `720`, or `auto`, which picks one by a CPU self-test at start, at 25 frames a second. A call that asks for a size (below) gets that size instead. |
+
+A change restarts the extension, and with it the engine; a call in progress ends with voice only.
+
+### Picture size
+
+The launch request's `video` object may carry `width` and `height` (multiples of 16) next to `max_side`, `fps` and `codec`. With both, the call is rendered and encoded at exactly that size, for example 448 × 768 (portrait, 7:12): a crop of the character's canvas at that aspect, framed by the pack's `poster.crop`, scaled to the size. Without them the call is square as before (the size above, or `max_side` when smaller). The answer says what will be sent: `"video": {"width": 448, "height": 768}`. When the size had to change it adds `"capped": {"from": [w, h], "reason": …}`: `multiple_of_16` (rounded down), `max_size` (a side above 2048) or `cpu_budget` (the start-up self-test estimates more than half a core per call at 25 frames a second, the share of the extension's 2 cores at 4 calls; scaled down keeping the aspect). The poster takes the same `?width=&height=` and is then the first frame of such a call, pixel for pixel; without them it is square. 448 × 768 and the square size are prepared when the engine starts, so the first call at either size starts as fast as any other.
+
+## Status and the assistant
+
+`avatar2d_status` answers the extension's state (`installing` with its progress, `starting`, `ready`, `error` with the reason), the Python in use and the engine's restarts, and once the engine runs: the active pack and version, the calls in progress, the output size and the library's size. `avatar2d_packs` lists the library (`versions: true` adds every kept version) and says whether **本机角色包目录** is in force (`pack_path_in_use`). Both are read-only, offered to coding Agents too, and leave out any field named like a key or token.
+
+Through the hub, a device with full access also reaches the engine's management API at `/api/v1/extensions/avatar2d/<path>`: `GET /health`, `GET /status`, `GET /packs`, `GET /packs/{id}`, `POST /packs`, `PUT /active`, `DELETE /packs/{id}`, `GET /service`, `GET /calls`. Other callers get `403`. While the dependencies install or the engine restarts, `GET /health` answers the state and every other path `503` with the reason.
+
+## Data and limits
+
+Everything lives in the extension's data directory (`~/.persona/extensions/data/avatar2d/` with the built-in manager), with no symbolic links:
+
+| Path | What |
+| --- | --- |
+| `packs/<id>/<version>/` | Imported packs, unchanged once imported. |
+| `state.json` | The active pack, version and look. |
+| `imports/` | Uploads being checked; removed after 24 hours. |
+| `keys/service.key` | The contract service's key. |
+| `stats/`, `logs/` | Per-call numbers and the engine's event log: numbers and opaque ids only. |
+| `cache/` | Rebuildable: the installed dependencies (`deps-py3XX-<hash>/`) and scaled working copies of packs. |
+
+Limits: an upload up to 200 MB; a pack up to 300 MB and 2,000 files unpacked, pictures up to 4,096 pixels a side (larger than 2,048 are scaled to 2,048 for drawing); the whole library up to 1 GiB, with a warning at 800 MB, so that an upgrade's data snapshot can always be restored; the newest 3 versions of each pack are kept.
+
+Uninstalling deletes the data directory, packs included, unless you keep the data. Afterwards clear the voice extension's avatar settings, or calls try a service that is gone and go on with voice only. Install the extension on the hub the apps use (the center of linked hubs): each hub keeps its own library.
+
+## Privacy
+
+- Characters are private and never published: the package holds code and its icon only, and its tests use generated geometric shapes.
+- Pictures leave the hub only to the owner's devices: the poster and the video go through the voice extension's call to devices with full access; the management API answers devices with full access only.
+- Nothing goes to a model: the assistant tools return no picture bytes and no keys.
+- The contract service listens on loopback only and requires its key, so other programs on the machine cannot start sessions or read the poster.
+- Logs and statistics hold numbers and opaque ids, never pack names, text, addresses or keys.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| The page says Python is too old or too new | Install Python 3.10–3.13 with pip on the hub's machine, then restart the extension. |
+| The install fails | The page shows pip's last line. The hub's machine must reach `pypi.org` and `files.pythonhosted.org`; with the sandbox on, those are the only hosts allowed. Press 重试. |
+| Calls have no avatar | Check that this page says 运行中, that the voice extension's **数字人服务** matches **服务地址** here and its key is the current `service.key`, that both extensions have the sandbox off, and that **同时通话数** is not used up. |
+| The page says the system is not supported | The hub's machine is older than macOS 15 or glibc 2.28, or runs musl or Windows: pip finds no wheel of a pinned package for it. Run the extension on a supported hub. |
+| The page says the service address is taken | Another program listens on **服务地址**'s port. Pick another port here (and in the voice extension's **数字人服务**), or stop that program; the extension tries again by itself. |
+| The engine keeps restarting | The page shows the last exit; the extension's log in the admin UI has the engine's own lines. |

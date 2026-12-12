@@ -18,3 +18,4 @@ __pycache__/
 /extensions/*/bin/
 # A Python extension's launcher is source, not a build output.
 !/extensions/larkx/bin/
+!/extensions/avatar2d/bin/
