@@ -110,13 +110,25 @@ func (c *conversation) handOverBound(name, task, delegation string, gen int, at 
 		task, what = rest, "an answer in words"
 	}
 	c.logf("%s: %s for %s (%s)", name, what, c.target.logName(), taskSize(task))
-	c.whenSaid(name, at, reply, func(spoken bool) {
+	continuousMeeting := c.meeting != nil && c.meeting.continuous
+	acted := time.Now()
+	if continuousMeeting {
+		c.noteMeetingDelegationLocked(acted)
+	}
+	proceed := func(spoken bool) {
 		c.mu.Lock()
 		if task == "" { // the model said nothing of what to do: what the user said
 			task = c.lastUserLine()
 		}
 		recent := c.recent(recentLines)
 		anyway := c.sendsAnyway
+		if continuousMeeting {
+			if spoken && task != "" {
+				c.armMeetingHoldingLocked(acted, time.Now())
+			} else {
+				c.cancelMeetingHoldingLocked()
+			}
+		}
 		c.mu.Unlock()
 		r := c.newBoundRun(task, delegation, gen)
 		c.logf("run %s: for %s, in session %d", r.ID, name, sessionNo(gen))
@@ -136,7 +148,14 @@ func (c *conversation) handOverBound(name, task, delegation string, gen int, at 
 			r.message = c.message(task, recent)
 			c.runs.sendBound(r, sendOpts{}, true)
 		}
-	})
+	}
+	if continuousMeeting && strings.TrimSpace(task) != "" {
+		// A continuous meeting call sends task straight to the room without recent call lines (c.message),
+		// so waiting up to gateWait for an ASR caption after speech already opened the gate adds dead latency.
+		c.whenSpoken(name, at, proceed)
+		return
+	}
+	c.whenSaid(name, at, reply, proceed)
 }
 
 // newBoundRun is a run of task to the bound conversation; its words go back on delegation, of upstream session gen.
@@ -156,7 +175,13 @@ func (c *conversation) message(task string, recent []prompts.VoiceLine) string {
 	if c.meeting != nil {
 		// The room gets the question's text only, as …/ask sends a spoken one
 		// (docs/assistant/meeting-minutes.md "Asking the room"): its own rules say how it answers, and the call's lines
-		// are not the room's to keep.
+		// are not the room's to keep. A push-to-talk call's question is the owner's own (only they hold Talk); a
+		// continuous call hears the whole online meeting, so its question goes marked as said aloud there by anyone
+		// (meeting/room_speech, #30001), never as the owner's words. The hub keeps a message source to Persona's own
+		// senders, so the mark is in the text.
+		if c.meeting.continuous {
+			return prompts.RenderMeetingRoomSpeech(prompts.MeetingRoomSpeech{Question: task})
+		}
 		return task
 	}
 	l := string(c.language())
@@ -223,6 +248,10 @@ func boundFailure(err error) sendFail {
 // notSent tells the app and the model that r was not sent, and why; a resendable one (sendFail) is kept for a resend.
 func (t *tracker) notSent(r *voiceRun, f sendFail) {
 	c := t.c
+	c.mu.Lock()
+	c.cancelMeetingHoldingLocked()
+	c.cancelUnvoicedHoldingTurnLocked()
+	c.mu.Unlock()
 	r.Code, r.Message, r.Draft, r.Clearable = f.code, f.reason, f.draft, f.clearable
 	r.resendable = f.resendable
 	notify := func() {

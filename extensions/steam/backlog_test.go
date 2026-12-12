@@ -348,14 +348,19 @@ func TestBacklogViewStatusActions(t *testing.T) {
 		`{"label":"待玩","value":"1"}`, `"badge":{"text":"待玩"}`)
 
 	detail := act(t, h, nav, libView, "library-game-"+appIDText(firstApp), nil)
+	assertNoFields(t, detail)
 	raw, err = json.Marshal(detail)
 	requireStoreOK(t, err)
-	contains(t, string(raw), "本机游戏标注", "合成备注", "单人", `"id":"backlog-save","submit":true`,
-		`"id":"backlog-clear","confirm":`)
-	detail = act(t, h, nav, detail, "backlog-save", map[string]string{"backlog_status": "completed"})
+	contains(t, string(raw), "本机游戏标注", "合成备注", "单人", backlogEditToggleAction)
+	editing := act(t, h, nav, detail, backlogEditToggleAction, nil)
+	editRaw, err := json.Marshal(editing)
+	requireStoreOK(t, err)
+	contains(t, string(editRaw), `"id":"backlog-save","submit":true`, `"id":"backlog-clear","confirm":`)
+	detail = act(t, h, nav, editing, "backlog-save", map[string]string{"backlog_status": "completed"})
+	assertNoFields(t, detail)
 	raw, err = json.Marshal(detail)
 	requireStoreOK(t, err)
-	contains(t, string(raw), `"value":"completed"`)
+	contains(t, string(raw), "已通关")
 	if got, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || !ok ||
 		got.Status != BacklogCompleted || got.Note != "合成备注" || !reflect.DeepEqual(got.Tags, []string{"单人"}) {
 		t.Fatalf("UI status changed or lost the wrong fields: %+v, %t, %v", got, ok, err)
@@ -385,7 +390,9 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 
 	overview := viewAnswer(t, h, nav)
 	detail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
-	raw, err := json.Marshal(detail)
+	assertNoFields(t, detail)
+	editing := act(t, h, nav, detail, backlogEditToggleAction, nil)
+	raw, err := json.Marshal(editing)
 	requireStoreOK(t, err)
 	contains(t, string(raw),
 		`"name":"backlog_status"`, `"kind":"choice"`,
@@ -396,7 +403,7 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 
 	// Save status + multiline note + mixed separator tags with duplicates.
 	saveReq := nav
-	saveReq.Action, saveReq.State = "backlog-save", detail.State
+	saveReq.Action, saveReq.State = "backlog-save", editing.State
 	saveReq.Values = map[string]string{
 		backlogStatusField: string(BacklogPlaying),
 		backlogNoteField:   "  第一行进度\r\n第二行攻略  ",
@@ -413,8 +420,12 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 		t.Fatalf("saved backlog entry mismatch: %+v, ok=%t, err=%v", got, ok, err)
 	}
 	detail = *saveRes.View
+	assertNoFields(t, detail)
 	raw, _ = json.Marshal(detail)
-	contains(t, string(raw), `"value":"RPG, 联机, 短局, 单人"`, "第一行进度\\n第二行攻略", `"id":"backlog-clear"`)
+	contains(t, string(raw), "RPG, 联机, 短局, 单人", "第一行进度\\n第二行攻略")
+	editing = act(t, h, nav, detail, backlogEditToggleAction, nil)
+	editRaw, _ := json.Marshal(editing)
+	contains(t, string(editRaw), `"value":"RPG, 联机, 短局, 单人"`, "第一行进度\\n第二行攻略", `"id":"backlog-clear"`)
 
 	// Reject note > 240 chars, > 8 tags, and tag > 32 chars.
 	for _, values := range []map[string]string{
@@ -503,19 +514,24 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
 
-			// 1. Played game with official Steam RtimeLastPlayed: verify rating-only save & distinct timestamps.
+			// 1. Played game with official Steam RtimeLastPlayed: verify collapsed default, rating-only save & distinct timestamps.
 			detail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
+			assertNoFields(t, detail)
 			raw, _ := json.Marshal(detail)
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("detail view failed exttest.CheckView: %v", err)
 			}
 			contains(t, string(raw),
-				`"label":"`+tc.wantLastPlayed+`"`, `"value":"2025-01-02"`, `"detail":"`+tc.wantSteamDetail+`"`,
+				`"label":"`+tc.wantLastPlayed+`"`, `"value":"2025-01-02"`, tc.wantSteamDetail,
+			)
+			editing := act(t, h, nav, detail, backlogEditToggleAction, nil)
+			editRaw, _ := json.Marshal(editing)
+			contains(t, string(editRaw),
 				`"name":"backlog_rating"`, `"label":"`+tc.wantRatingLabel+`"`, `"title":"`+tc.wantUnrated+`"`, `"title":"5 ★"`, `"title":"1 ★"`,
 			)
 
 			// Rating-only save (status left unset "").
-			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+			detail = act(t, h, nav, editing, "backlog-save", map[string]string{
 				backlogStatusField: "",
 				backlogRatingField: "5",
 				backlogNoteField:   "",
@@ -525,16 +541,21 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			if err != nil || !ok || got.Status != "" || got.Rating != 5 || !got.UpdatedAt.Equal(fixedNow) {
 				t.Fatalf("rating-only save mismatch: %+v, ok=%t, err=%v", got, ok, err)
 			}
+			assertNoFields(t, detail)
 			raw, _ = json.Marshal(detail)
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("detail view after rating-only save failed exttest.CheckView: %v", err)
 			}
-			// Official Steam date (2025-01-02) stays in section 0, local annotation date (2026-11-29) stays in the backlog section.
+			// Official Steam date (2025-01-02) stays in section 0, local annotation date (2026-11-29) stays in game-backlog.
 			sec0, _ := json.Marshal(detail.Sections[0])
-			backlogSec, _ := json.Marshal(detail.Sections[len(detail.Sections)-1])
+			backlogSecObj := findSectionByKey(detail, "game-backlog")
+			if backlogSecObj == nil {
+				t.Fatal("missing game-backlog section")
+			}
+			backlogSec, _ := json.Marshal(backlogSecObj)
 			contains(t, string(sec0), "2025-01-02")
 			assertHidden(t, string(sec0), "2026-11-29")
-			contains(t, string(backlogSec), tc.wantUpdated, `"value":"5"`)
+			contains(t, string(backlogSec), tc.wantUpdated, "★ 5")
 			assertHidden(t, string(backlogSec), "2025-01-02")
 
 			// Verify library row shows positive ★ 5 badge for rating-only entry.
@@ -603,7 +624,11 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			// 2. Played game with RtimeLastPlayed == 0 + legacy annotation (no UpdatedAt).
 			detail2 := act(t, h, nav, overview, "library-game-"+appIDText(secondApp), nil)
 			sec0Unknown, _ := json.Marshal(detail2.Sections[0])
-			backlogLegacy, _ := json.Marshal(detail2.Sections[len(detail2.Sections)-1])
+			backlogLegacyObj := findSectionByKey(detail2, "game-backlog")
+			if backlogLegacyObj == nil {
+				t.Fatal("missing game-backlog section on legacy entry")
+			}
+			backlogLegacy, _ := json.Marshal(backlogLegacyObj)
 			contains(t, string(sec0Unknown), `"label":"`+tc.wantLastPlayed+`"`, `"value":"`+tc.wantUnknown+`"`)
 			contains(t, string(backlogLegacy), tc.wantUpdatedLegacy)
 

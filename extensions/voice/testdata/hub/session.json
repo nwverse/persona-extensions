@@ -366,6 +366,10 @@
   },
   "work": {
     "phase": "session.Work.Phase",
+    "running": 20,
+    "needs_you": 21,
+    "failed": 19,
+    "done_recent": 23,
     "on": "session.Work.On",
     "line": "session.Work.Line",
     "wait": "session.Work.Wait",

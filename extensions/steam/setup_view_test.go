@@ -28,6 +28,20 @@ func hasLink(v wire.View, url string) bool {
 	return slices.ContainsFunc(collectLinks(v), func(c wire.Component) bool { return c.URL == url })
 }
 
+func hasAction(v wire.View, actionID string) bool {
+	for _, s := range v.Sections {
+		if s.Link != nil && s.Link.Action.ID == actionID {
+			return true
+		}
+		for _, item := range s.Items {
+			if item.Action != nil && item.Action.ID == actionID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasActionButton(v wire.View, actionID string) bool {
 	for _, s := range v.Sections {
 		for _, item := range s.Items {
@@ -225,8 +239,12 @@ func TestPublicModeOverviewCardAndWishlistBilingual(t *testing.T) {
 				t.Fatal("public mode wishlist row is missing thumbnail or tap action")
 			}
 			detail := act(t, h, nav, wishTab, wishRows[0].Action.ID, nil)
+			assertNoFields(t, detail)
 			detailRaw, _ := json.Marshal(detail)
-			contains(t, string(detailRaw), "Synthetic Adventure", wishlistTargetSaveAction)
+			contains(t, string(detailRaw), "Synthetic Adventure", wishlistTargetEditToggleAction)
+			editing := act(t, h, nav, detail, wishlistTargetEditToggleAction, nil)
+			editRaw, _ := json.Marshal(editing)
+			contains(t, string(editRaw), wishlistTargetSaveAction)
 
 			// Compact summary card preserves discount stat and adds concise public footer.
 			card := viewAnswer(t, h, wire.UIParams{Contribution: summaryID, Size: wire.SizeCompact, Placement: wire.PlacementOverviewCard, UIVersion: 12, Locale: tc.locale})

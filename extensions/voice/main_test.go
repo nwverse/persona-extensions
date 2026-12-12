@@ -162,7 +162,7 @@ func TestManifestMatchesBuiltinContract(t *testing.T) {
 	if err := json.Unmarshal(authorManifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != voice.ExtensionID || m.Version != "1.1.1" || m.Engines.Protocol != 1 {
+	if m.ID != voice.ExtensionID || m.Version != "1.1.7" || m.Engines.Protocol != 1 {
 		t.Fatalf("id %q version %q protocol %d", m.ID, m.Version, m.Engines.Protocol)
 	}
 	build, ok := strings.CutPrefix(m.Engines.Persona, ">=")

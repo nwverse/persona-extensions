@@ -78,6 +78,7 @@ type gameDetailIdentity struct {
 	SectionKey   string
 	SectionTitle string
 	SectionIcon  string
+	Footer       string
 	HeaderKey    string
 	ExtraItems   []wire.Component
 }
@@ -131,10 +132,11 @@ func gameDetailHeaderSection(id gameDetailIdentity) wire.Section {
 	items = append(items, id.ExtraItems...)
 
 	sec := wire.Section{
-		Key:   id.SectionKey,
-		Title: id.SectionTitle,
-		Icon:  id.SectionIcon,
-		Items: items,
+		Key:    id.SectionKey,
+		Title:  id.SectionTitle,
+		Icon:   id.SectionIcon,
+		Footer: id.Footer,
+		Items:  items,
 	}
 	if id.BackTitle != "" {
 		sec.Link = &wire.SectionLink{

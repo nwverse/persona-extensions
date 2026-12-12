@@ -1046,8 +1046,8 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			// 1. Library -> gameDetail -> open-store-page-<appid> -> Back to gameDetail -> Back to Library.
 			lib := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabLibrary})
 			libDetail := act(t, h, nav, lib, librarySection+"-game-"+id, nil)
-			if !hasActionButton(libDetail, openStorePagePrefix+id) {
-				t.Fatalf("library gameDetail missing %q button", openStorePagePrefix+id)
+			if !hasAction(libDetail, openStorePagePrefix+id) {
+				t.Fatalf("library gameDetail missing %q action", openStorePagePrefix+id)
 			}
 			libDetailRaw, _ := json.Marshal(libDetail)
 			contains(t, string(libDetailRaw), tc.txt.storeUI.openStorePageBtn)
@@ -1079,8 +1079,8 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			// 3. Wishlist detail -> one-tap open-store-page-<appid> button -> Back returns to wishlistDetail.
 			wlTab := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
 			wlDetail := act(t, h, nav, wlTab, "wish-game-"+id, nil)
-			if !hasActionButton(wlDetail, openStorePagePrefix+id) {
-				t.Fatalf("wishlistDetail missing %q button", openStorePagePrefix+id)
+			if !hasAction(wlDetail, openStorePagePrefix+id) {
+				t.Fatalf("wishlistDetail missing %q action", openStorePagePrefix+id)
 			}
 			wlDetailRaw, _ := json.Marshal(wlDetail)
 			if err := exttest.CheckView(wlDetailRaw, false); err != nil {
