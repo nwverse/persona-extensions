@@ -243,6 +243,70 @@ func TestWishlistSentinelAndDealsPreferLocalTargetsWithLegacyFallback(t *testing
 	}
 }
 
+func TestWishlistRecordedLowBadgesFollowObservations(t *testing.T) {
+	now := fixtureObservationAt
+	store := NewPriceHistoryStore("")
+	for _, step := range []struct {
+		final uint32
+		want  string
+	}{
+		{900, ""}, {700, "New recorded low"}, {700, "Tied recorded low"},
+		{800, ""}, {700, "Tied recorded low"}, {500, "New recorded low"},
+	} {
+		now = now.Add(time.Hour)
+		requireStoreOK(t, store.Observe(fixtureID, "US", now, map[uint32]PriceQuote{firstApp: {Currency: "USD", Final: step.final}}))
+		histories, err := store.Histories(fixtureID, "US", firstApp)
+		requireStoreOK(t, err)
+		item := wishItem{AppID: firstApp, Price: &storePrice{Currency: "USD", Final: step.final}}
+		signals := wishlistItemSignals(item, nil, histories, now.Add(time.Minute))
+		row := wishlistRowWithSignals(&english, item, WishlistTarget{}, false, signals)
+		if step.want == "" && row.Badge != nil || step.want != "" && (row.Badge == nil || row.Badge.Text != step.want) {
+			t.Errorf("quote %d at %v: got badge %+v, want %q", step.final, now, row.Badge, step.want)
+		}
+	}
+}
+
+func TestTargetCurrencyChangeRequiresFreshAmount(t *testing.T) {
+	for _, action := range []string{"wish-game-", "store-game-"} {
+		t.Run(action, func(t *testing.T) {
+			server := newFakeSteam(t, time.Second)
+			server.handle(appDetailsPath, func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"%d":{"success":true,"data":{"steam_appid":%d,"name":"Adventure","price_overview":{"currency":%q,"final":399}}}}`, firstApp, firstApp, storeCurrency(r.URL.Query().Get("cc")))
+			})
+			dir := t.TempDir()
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
+			open := func(host *exttest.Host) wire.View {
+				return act(t, host, nav, viewAnswer(t, host, nav), action+appIDText(firstApp), nil)
+			}
+			us := startTestHost(t, server, fixtureID, "US", dir)
+			old := act(t, us, nav, open(us), wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "8"})
+			gb := startTestHost(t, server, fixtureID, "GB", dir)
+			current := open(gb)
+			raw, err := json.Marshal(current)
+			requireStoreOK(t, err)
+			contains(t, string(raw), "$8.00", "USD", "GBP", "Reconfirm")
+			assertHidden(t, string(raw), `"value":"8.00"`, english.wishTarget.metBannerTitle)
+			stale := nav
+			stale.Action, stale.State, stale.Values = wishlistTargetSaveAction, old.State, map[string]string{wishlistTargetPriceField: "8"}
+			var actionErr *ext.Error
+			if err := gb.Call("ui.action", stale, nil); !errors.As(err, &actionErr) || actionErr.Code != "invalid" {
+				t.Fatalf("accepted a stale USD form in GBP: %v", err)
+			}
+			store := NewWishlistTargetStore(dir)
+			if target, ok, err := store.Get(fixtureID, firstApp); err != nil || !ok || target.Currency != "USD" || target.MaxUnits != 800 {
+				t.Fatalf("old target changed without confirmation: %+v, %v", target, err)
+			}
+			saved := act(t, gb, nav, current, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "4"})
+			raw, err = json.Marshal(saved)
+			requireStoreOK(t, err)
+			contains(t, string(raw), english.wishTarget.metBannerTitle, `"value":"4.00"`, "Paused")
+			if target, ok, err := store.Get(fixtureID, firstApp); err != nil || !ok || target.Currency != "GBP" || target.MaxUnits != 400 {
+				t.Fatalf("new target not confirmed: %+v, %v", target, err)
+			}
+		})
+	}
+}
+
 func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	dir := t.TempDir()
@@ -354,10 +418,15 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	if err != nil || !ok || got.Currency != "CNY" || got.MaxUnits != 12800 {
 		t.Fatalf("upcoming target was not saved with regional currency: %+v, ok=%t, err=%v", got, ok, err)
 	}
+	gb := startTestHost(t, f, fixtureID, "GB", dir)
+	unpriced := act(t, gb, nav, viewAnswer(t, gb, nav), "wish-game-"+appIDText(thirdApp), nil)
+	raw, _ = json.Marshal(unpriced)
+	contains(t, string(raw), "目标提醒价格（GBP）", "CNY", "需重新确认")
+	assertHidden(t, string(raw), `"value":"128.00"`)
 }
 
 func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
-	if got := wishlistTargetCurrency(nil, nil, ""); got != "USD" {
+	if got := wishlistTargetCurrency(nil, ""); got != "USD" {
 		t.Fatalf("wishlistTargetCurrency empty country fallback = %q, want USD", got)
 	}
 
@@ -571,6 +640,8 @@ func TestWishlistDetailPriceHistoryChartAndFallbackBilingual(t *testing.T) {
 			if breakdown.Stats[1].Value != "¥79.00" || !strings.Contains(breakdown.Stats[1].Detail, "2026-11-28") {
 				t.Errorf("local low stat missing value/date: %+v", breakdown.Stats[1])
 			}
+			contains(t, breakdown.Stats[1].Detail, fmt.Sprintf(tc.txt.wishHistory.lowDetail, "2026-11-28", 3))
+			contains(t, histSec.Footer, tc.txt.wishHistory.scope)
 			if breakdown.Stats[2].Value != "¥80.00" || !strings.Contains(breakdown.Stats[2].Detail, "¥19.00") {
 				t.Errorf("target stat missing gap detail: %+v", breakdown.Stats[2])
 			}

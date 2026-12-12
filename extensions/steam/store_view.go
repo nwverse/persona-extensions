@@ -665,7 +665,7 @@ func (a *app) publicStorePage(ctx context.Context, d *steamData, t *text, st pag
 		return a.mahjongPage(d, t, st, false)
 	}
 	if st.TopicAppID != 0 {
-		return a.topicDetailPage(d, t, st)
+		return a.topicDetailPage(ctx, d, t, st)
 	}
 	ctx = context.WithValue(ctx, viewReadKey{}, true)
 	if st.AppID != 0 && st.From == storeSection {
@@ -722,8 +722,9 @@ func compactConnectSection(t *text) wire.Section {
 }
 
 type storeOwnership struct {
-	owned    map[uint32]struct{}
-	wishlist map[uint32]struct{}
+	owned               map[uint32]struct{}
+	wishlist            map[uint32]struct{}
+	wishlistUnavailable bool
 }
 
 func (a *app) loadStoreContext(ctx context.Context, d *steamData, t *text, publicOnly bool) (country, targetScope string, targets map[uint32]WishlistTarget, own storeOwnership) {
@@ -765,6 +766,7 @@ func (a *app) loadStoreContext(ctx context.Context, d *steamData, t *text, publi
 		country = d.publicStoreCountry()
 	}
 
+	own.wishlistUnavailable = wishes.Data == nil || wishes.Stale
 	if wishes.Data != nil && len(wishes.Data.Items) > 0 {
 		own.wishlist = make(map[uint32]struct{}, len(wishes.Data.Items))
 		for _, item := range wishes.Data.Items {
@@ -1284,8 +1286,8 @@ func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target Wish
 
 	targetMet := false
 	if hasTarget {
-		targetHint := fmt.Sprintf(t.wishTarget.rowHint, formatCurrencyAmount(target.Currency, target.MaxUnits))
-		if wishlistTargetMet(item.Price, target, true) {
+		targetHint := t.targetHint(target, item.Price)
+		if target.metBy(item.Price) {
 			targetMet = true
 			row.Badge = &wire.Badge{Text: t.wishTarget.metBadge, Tone: wire.TonePositive}
 			if item.Price != nil && item.Price.DiscountPercent > 0 {
@@ -1326,7 +1328,7 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 		st.TargetAccount = targetScope
 	}
 	id := appIDText(st.AppID)
-	view := &wire.View{Title: t.storeUI.detailTitle, State: ext.EncodeState(st)}
+	view := &wire.View{Title: t.storeUI.detailTitle}
 	overview := wire.Section{
 		Title: t.wishTarget.marketOverview,
 		Icon:  wire.NavIconStar,
@@ -1350,6 +1352,9 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 	fallbackUsed := false
 	if richDetail == nil && a.publicStore != nil {
 		if known, ok := a.publicStore.lookupKnown(st.AppID); ok {
+			if known.Price != nil && known.Price.Currency != storeCurrency(country) {
+				known.Price, known.OriginalUnits = nil, 0
+			}
 			richDetail = &richStoreDetail{
 				publicStoreGameDetail: publicStoreGameDetail{
 					AppID:         known.AppID,
@@ -1391,12 +1396,10 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 	if d.stores.targets != nil {
 		target, hasTarget, targetErr = d.stores.targets.Get(targetScope, st.AppID)
 	}
-	var savedPtr *WishlistTarget
-	if hasTarget {
-		savedPtr = &target
-	}
-	currency := publicStoreDetailCurrency(detail, savedPtr, country)
-	met := hasTarget && wishlistTargetMet(detail.Price, target, true)
+	currency := wishlistTargetCurrency(detail.Price, country)
+	st.TargetCurrency = currency
+	view.State = ext.EncodeState(st)
+	met := hasTarget && target.metBy(detail.Price)
 
 	overview.Items = append(overview.Items, wire.Component{
 		Type:   wire.ComponentImage,
@@ -1494,11 +1497,11 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 		targetSection.Items = []wire.Component{emptyWithIcon(t.message(problemWishlistTargetStore, false), wire.NavIconWarning)}
 	} else {
 		prefill := ""
-		if hasTarget {
-			prefill = formatPriceInput(target.MaxUnits)
-		}
 		targetDesc := t.storeUI.targetDesc
-		if d.setup == "" {
+		if hasTarget {
+			_, onWishlist := own.wishlist[st.AppID]
+			prefill, targetDesc = d.targetForm(t, target, currency, onWishlist, own.wishlistUnavailable)
+		} else if d.setup == "" {
 			targetDesc = t.storeUI.accountTargetDesc
 		}
 		targetSection.Items = append(targetSection.Items,
@@ -1982,16 +1985,6 @@ func storePCRequirementsSection(t *text, id string, req storePCRequirements) *wi
 	}
 }
 
-func publicStoreDetailCurrency(detail *publicStoreGameDetail, saved *WishlistTarget, country string) string {
-	if detail != nil && detail.Price != nil && validCurrencyCode(detail.Price.Currency) {
-		return detail.Price.Currency
-	}
-	if saved != nil && validCurrencyCode(saved.Currency) {
-		return saved.Currency
-	}
-	return storeCurrency(country)
-}
-
 func formatStorePlatforms(platforms []string) string {
 	labels := make([]string, 0, len(platforms))
 	for _, p := range platforms {
@@ -2046,26 +2039,17 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 		return nil, invalid(t.wishTarget.invalidPrice)
 	}
 
-	var detailPtr *publicStoreGameDetail
+	var price *storePrice
 	if a.publicStore != nil {
 		page := a.publicStore.fetchRichStorePage(ctx, st.AppID, country, t.storeLanguage, false)
 		if page.Detail.Data != nil {
-			d := page.Detail.Data.publicStoreGameDetail
-			detailPtr = &d
-		}
-		if detailPtr == nil {
-			if known, found := a.publicStore.lookupKnown(st.AppID); found {
-				detailPtr = &publicStoreGameDetail{AppID: known.AppID, Price: known.Price}
-			}
+			price = page.Detail.Data.Price
 		}
 	}
-	var savedPtr *WishlistTarget
-	if d.stores.targets != nil {
-		if existing, found, err := d.stores.targets.Get(targetScope, st.AppID); err == nil && found {
-			savedPtr = &existing
-		}
+	currency := wishlistTargetCurrency(price, country)
+	if currency != st.TargetCurrency {
+		return nil, invalid(t.wishTarget.currencyChanged)
 	}
-	currency := publicStoreDetailCurrency(detailPtr, savedPtr, country)
 
 	now := time.Now().UTC()
 	if a.publicStore != nil && a.publicStore.now != nil {
