@@ -582,16 +582,16 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	if clearBaseCorrections {
 		base.Corrections = nil
 	}
-	var live []*entry.Entry
-	for _, e := range entries {
-		if e != nil && e.Live() {
-			live = append(live, e)
-		}
-	}
-	if len(live) == 0 {
-		return ResolvedReading{Reading: settle.ClaimsReading{ID: id}}
-	}
 	if src.EffectiveMode() != ClaimsReadOn {
+		var live []*entry.Entry
+		for _, e := range entries {
+			if e != nil && e.Live() {
+				live = append(live, e)
+			}
+		}
+		if len(live) == 0 {
+			return ResolvedReading{Reading: settle.ClaimsReading{ID: id}}
+		}
 		return ResolvedReading{Reading: legacyReadingFromEntries(id, live, base)}
 	}
 
@@ -613,23 +613,74 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		}
 		return settle.SelectClaimsCorrectionsWithAliases(src.Corrections, src.CorrectionIndex, entryID, groupOf, src.CarrierAliases)
 	}
-	var liveFn func(string) *entry.Entry
+	var rawLookup func(string) *entry.Entry
 	if src != nil && src.Lookup != nil {
-		liveFn = func(entryID string) *entry.Entry {
-			m := src.Lookup(strings.TrimSpace(entryID))
-			if m == nil || !m.Live() {
-				return nil
+		rawLookup = func(entryID string) *entry.Entry {
+			return src.Lookup(strings.TrimSpace(entryID))
+		}
+	}
+
+	var live []*entry.Entry
+	var deadMembers []settle.ClaimsMember
+	seenLive := map[string]bool{}
+	for _, e := range entries {
+		if e == nil {
+			continue
+		}
+		if e.Live() {
+			eid := strings.TrimSpace(e.ID)
+			if eid == "" || !seenLive[eid] {
+				if eid != "" {
+					seenLive[eid] = true
+				}
+				live = append(live, e)
 			}
-			return m
+			continue
+		}
+		resolved, ok := settle.ResolveEntryMergeChain(e, rawLookup)
+		if ok && resolved != nil && resolved.Live() {
+			rid := strings.TrimSpace(resolved.ID)
+			if rid == "" || !seenLive[rid] {
+				if rid != "" {
+					seenLive[rid] = true
+				}
+				live = append(live, resolved)
+			}
+			continue
+		}
+		cause := ""
+		if ok && resolved != nil {
+			cause = settle.DeadCauseOfEntry(resolved)
+		}
+		deadMembers = append(deadMembers, settle.ClaimsMember{
+			ID:        strings.TrimSpace(e.ID),
+			Dead:      true,
+			DeadCause: cause,
+		})
+	}
+	if len(live) == 0 {
+		if len(deadMembers) == 0 {
+			return ResolvedReading{Reading: settle.ClaimsReading{ID: id}}
+		}
+		var ownCorr []settle.ClaimsCorrection
+		if perEntryCorr {
+			ownCorr = selectCorr(id)
+			ctx.Corrections = ownCorr
+		}
+		ctx.ID = id
+		return ResolvedReading{
+			Reading:             settle.ReadClaimsMembers(deadMembers, ctx),
+			Corrections:         ownCorr,
+			PerEntryCorrections: perEntryCorr,
 		}
 	}
 
 	// Contract flattened class/abstract + member lists so a member covered by a
 	// container present in live is evaluated only under its container (inheriting
 	// container exclusions) and never a second time bare.
-	live = settle.ContractTopEntries(live, liveFn)
+	live = settle.ContractTopEntries(live, rawLookup)
 
-	if len(live) == 1 && (strings.TrimSpace(id) == "" || strings.TrimSpace(id) == strings.TrimSpace(live[0].ID)) {
+	if len(live) == 1 && len(deadMembers) == 0 && (strings.TrimSpace(id) == "" || strings.TrimSpace(id) == strings.TrimSpace(live[0].ID)) {
 		e := live[0]
 		corrTarget := strings.TrimSpace(e.ID)
 		if corrTarget == "" {
@@ -644,24 +695,18 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		if id != "" {
 			entryCtx.ID = id
 		}
-		if settle.EntryIsMemberContainer(e) && liveFn != nil {
-			var tops []*entry.Entry
-			seen := map[string]bool{strings.TrimSpace(e.ID): true}
-			for _, mid := range e.Members {
-				mid = strings.TrimSpace(mid)
-				if mid == "" || seen[mid] {
-					continue
+		if settle.EntryIsMemberContainer(e) && rawLookup != nil {
+			rootID := strings.TrimSpace(e.ID)
+			childCorr := func(entryID string) []settle.ClaimsCorrection {
+				if rootID != "" && strings.TrimSpace(entryID) == rootID {
+					return nil
 				}
-				seen[mid] = true
-				if m := liveFn(mid); m != nil {
-					tops = append(tops, m)
-				}
+				return selectCorr(entryID)
 			}
-			tops = settle.ContractTopEntries(tops, liveFn)
-			// A class/abstract container is read exclusively from its live
-			// members (never from its own entry-level fields), matching the
-			// exitaudit contract even when every member is gone.
-			members := settle.BuildContractMembers(tops, liveFn, selectCorr, entry.ClaimBirthChannel, true)
+			// A class/abstract container is read exclusively from its members
+			// (never from its own entry-level fields), using the same depth and
+			// cycle-detection contract as multi-entry carriers.
+			members := settle.BuildContractMembers([]*entry.Entry{e}, rawLookup, childCorr, entry.ClaimBirthChannel, true)
 			return ResolvedReading{
 				Reading:             settle.ReadClaimsMembers(members, entryCtx),
 				Corrections:         ownCorr,
@@ -681,7 +726,10 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 		ctx.Corrections = ownCorr
 	}
 	ctx.ID = id
-	members := settle.BuildContractMembers(live, liveFn, selectCorr, entry.ClaimBirthChannel, true)
+	members := settle.BuildContractMembers(live, rawLookup, selectCorr, entry.ClaimBirthChannel, true)
+	if len(deadMembers) > 0 {
+		members = append(members, deadMembers...)
+	}
 	return ResolvedReading{
 		Reading:             settle.ReadClaimsMembers(members, ctx),
 		Corrections:         ownCorr,
@@ -1061,7 +1109,7 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 	excOrigin := cleanText(it.ExceptionOrigin)
 	poles := cleanPoles(it.Poles)
 
-	if it.Reading == nil || (opts.Session == nil && len(it.Reading.Groups) == 0) {
+	if it.Reading == nil || (opts.Session == nil && len(it.Reading.Groups) == 0 && it.Reading.NoGroupReason == settle.NoGroupNone) {
 		if it.Reading != nil {
 			ev.fallback = it.Reading.Fallback
 		}
@@ -1135,7 +1183,14 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 	ev.violations = append([]string(nil), wire.Violations...)
 	ev.noSendReason = wire.NoSendReason
 	if wire.NoSend {
-		ev.hideReason = DropNoSend
+		switch wire.NoSendReason {
+		case settle.NoGroupUserRejected:
+			ev.hideReason = string(settle.HideUserRejected)
+		case settle.NoGroupExpired:
+			ev.hideReason = string(settle.HideExpired)
+		default:
+			ev.hideReason = DropNoSend
+		}
 		if !opts.KeepHidden {
 			ev.active = false
 			return ev

@@ -585,6 +585,7 @@ const (
 	ExitReasonLedgerTombstoned      = "ledger_tombstoned"
 	ExitReasonAutoHardSafetyBlocked = "auto_hard_safety_blocked"
 	ExitReasonAutoHardNoUserQuote   = "auto_hard_no_user_quote"
+	ExitReasonNoGroupUserRejected   = "no_group_user_rejected"
 )
 
 // ExitTraceItem records the deterministic exit-routing decision for an important entry, ledger rule,

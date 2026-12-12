@@ -426,6 +426,7 @@ func TestUnifiedLineTraceDropReasons(t *testing.T) {
 		string(settle.HidePlaceCorrected): entry.ExitReasonPlaceCorrected,
 		string(settle.HideActorMismatch):  entry.ExitReasonActorMismatch,
 		string(settle.HideActorCorrected): entry.ExitReasonActorCorrected,
+		string(settle.HideUserRejected):   entry.ExitReasonNoGroupUserRejected,
 		exitline.DropNoSend:               entry.ExitReasonApplicabilityNoSend,
 		"unknown_future_reason":           entry.ExitReasonApplicabilityNoSend,
 	}
@@ -570,5 +571,174 @@ func TestUnifiedLinePageCacheIsolation(t *testing.T) {
 	}
 	if strings.Contains(sessLib, "〔出自") {
 		t.Fatalf("expected citation tail suppressed at evidenced session: %q", sessLib)
+	}
+}
+
+func TestClaimsDropReasonNoGroupClassificationAndStandingInvariants(t *testing.T) {
+	mainSess := &settle.SessionFacts{
+		Place:            settle.Place{System: settle.SystemPersona},
+		MainConversation: true,
+		Actor:            settle.ActorMain,
+		Now:              "2026-12-15",
+	}
+
+	// 1. claimsDropReason distinguishes NoGroupUserRejected, NoGroupExpired,
+	// and NoGroupUnstated in both session-agnostic and session-aware modes.
+	rejRes := exitline.ResolvedReading{
+		Reading: settle.ClaimsReading{ID: "lr-rej", NoGroupReason: settle.NoGroupUserRejected},
+	}
+	if got := claimsDropReason(rejRes, "2026-12-15", nil, true, nil, "lr-rej"); got != entry.ExitReasonNoGroupUserRejected {
+		t.Fatalf("claimsDropReason(user_rejected, nil sess) = %q, want %q", got, entry.ExitReasonNoGroupUserRejected)
+	}
+	if got := claimsDropReason(rejRes, "2026-12-15", mainSess, true, nil, "lr-rej"); got != entry.ExitReasonNoGroupUserRejected {
+		t.Fatalf("claimsDropReason(user_rejected, main sess) = %q, want %q", got, entry.ExitReasonNoGroupUserRejected)
+	}
+
+	expRes := exitline.ResolvedReading{
+		Reading: settle.ClaimsReading{ID: "lr-exp", NoGroupReason: settle.NoGroupExpired},
+	}
+	if got := claimsDropReason(expRes, "2026-12-15", nil, true, nil, "lr-exp"); got != entry.ExitReasonApplicabilityExpired {
+		t.Fatalf("claimsDropReason(expired, nil sess) = %q, want %q", got, entry.ExitReasonApplicabilityExpired)
+	}
+	if got := claimsDropReason(expRes, "2026-12-15", mainSess, true, nil, "lr-exp"); got != entry.ExitReasonApplicabilityExpired {
+		t.Fatalf("claimsDropReason(expired, main sess) = %q, want %q", got, entry.ExitReasonApplicabilityExpired)
+	}
+
+	unstatedReading := settle.ReadClaimsMembers([]settle.ClaimsMember{{ID: "synth-live-empty"}}, settle.ClaimsContext{ID: "lr-unstated"})
+	unstatedRes := exitline.ResolvedReading{Reading: unstatedReading}
+	if got := claimsDropReason(unstatedRes, "2026-12-15", nil, true, nil, "lr-unstated"); got != "" {
+		t.Fatalf("claimsDropReason(unstated, nil sess) = %q, want empty (allow)", got)
+	}
+	if got := claimsDropReason(unstatedRes, "2026-12-15", mainSess, true, nil, "lr-unstated"); got != "" {
+		t.Fatalf("claimsDropReason(unstated, main sess) = %q, want empty (allow)", got)
+	}
+
+	// 2. Legacy standing invariant: claims_read=off stays unchanged, and shared
+	// IDs between claims_read=off and claims_read=on have byte-identical Text.
+	ClearPagePoolCache()
+	evLive := []entry.Evidence{{
+		Source: entry.SrcAssistant, Ref: "chats/synth-inv-live", Day: "2026-12-01",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		Authority: entry.AuthDirectSelfStatement,
+	}}
+	cLive := entry.NewClaims()
+	obs, err := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		"", "", "chats/synth-inv-live", "2026-12-01", false,
+		[]entry.ClaimCoord{{S: entry.SrcAssistant, Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cLive.Observe(obs); err != nil {
+		t.Fatal(err)
+	}
+	cLive.SetSeen(evLive)
+
+	actLive := &entry.Entry{
+		ID: "synth-inv-act", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Confirm checklist before running backups.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, Evidence: evLive, Claims: cLive,
+	}
+	clsLive := &entry.Entry{
+		ID: "synth-inv-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Backup checklist class.",
+		Members: []string{actLive.ID},
+	}
+	absLive := &entry.Entry{
+		ID: "synth-inv-abs", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Abstract,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Backup discipline abstract.",
+		Members: []string{clsLive.ID},
+	}
+	emptyClaims := entry.NewClaims()
+	emptyClaims.SetSeen(nil)
+	liveNoClaims := &entry.Entry{
+		ID: "synth-inv-unstated", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Label jars with harvest dates.",
+		Claims: emptyClaims,
+	}
+	wrongMember := &entry.Entry{
+		ID: "synth-inv-wrong", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Rejected member.",
+		Verdicts: []entry.Verdict{{Mark: "wrong", At: "2026-12-05T00:00:00Z", By: "user"}},
+	}
+	rejectedCls := &entry.Entry{
+		ID: "synth-inv-rej-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.SelfReport, Text: "Rejected container.",
+		Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Members: []string{wrongMember.ID},
+	}
+
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			actLive.ID:      actLive,
+			clsLive.ID:      clsLive,
+			absLive.ID:      absLive,
+			liveNoClaims.ID: liveNoClaims,
+			wrongMember.ID:  wrongMember,
+			rejectedCls.ID:  rejectedCls,
+		},
+	}
+	extras := []Extra{{
+		LedgerItems: []entry.ResidentLedgerItem{
+			{
+				ID: "lr-inv-3lvl", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
+				Text: "Confirm checklist before running backups.", CompactText: "Confirm checklist before running backups.",
+				Status: entry.LedgerStatusHard, Origin: "user_authored", EvidenceCount: 3,
+				CoveredIDs: []string{absLive.ID}, LastEvidenceAt: "2026-12-01", UserEdited: true,
+			},
+			{
+				ID: "lr-inv-unstated", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "act",
+				Text: "Label jars with harvest dates.", CompactText: "Label jars with harvest dates.",
+				Status: entry.LedgerStatusHard, Origin: "user_authored", EvidenceCount: 2,
+				CoveredIDs: []string{liveNoClaims.ID}, LastEvidenceAt: "2026-12-01", UserEdited: true,
+			},
+			{
+				ID: "lr-inv-rej", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "act",
+				Text: "Rejected container rule.", CompactText: "Rejected container rule.",
+				Status: entry.LedgerStatusHard, Origin: "user_authored", EvidenceCount: 2,
+				CoveredIDs: []string{rejectedCls.ID}, LastEvidenceAt: "2026-12-01", UserEdited: true,
+			},
+		},
+	}}
+
+	lookup := func(id string) *entry.Entry { return st.Entries[id] }
+	offCands, _ := CompileResidentWithOptions(st, extras, ResidentBytes, CompileOptions{
+		AsOfDay:      "2026-12-15",
+		ClaimsSource: &exitline.ClaimsSource{Mode: exitline.ClaimsReadOff, Lookup: lookup},
+	})
+	onCands, onTraces := CompileResidentWithOptions(st, extras, ResidentBytes, CompileOptions{
+		AsOfDay:      "2026-12-15",
+		ClaimsSource: &exitline.ClaimsSource{Mode: exitline.ClaimsReadOn, Lookup: lookup, CorrectionsLoaded: true},
+	})
+
+	offText := map[string]string{}
+	for _, c := range offCands {
+		offText[c.ID] = c.Text
+	}
+	onText := map[string]string{}
+	for _, c := range onCands {
+		onText[c.ID] = c.Text
+	}
+	if _, ok := onText["lr-inv-3lvl"]; !ok {
+		t.Fatalf("claims_read=on must retain 3-level container rule lr-inv-3lvl: got %+v", onText)
+	}
+	if _, ok := onText["lr-inv-unstated"]; !ok {
+		t.Fatalf("claims_read=on must retain NoGroupUnstated rule lr-inv-unstated: got %+v", onText)
+	}
+	if _, ok := onText["lr-inv-rej"]; ok {
+		t.Fatalf("claims_read=on must exclude user-rejected container rule lr-inv-rej: got %+v", onText)
+	}
+	for id, textOn := range onText {
+		if textOff, shared := offText[id]; shared && textOn != textOff {
+			t.Fatalf("shared standing ID %s text diverged between off and on:\noff: %q\non:  %q", id, textOff, textOn)
+		}
+	}
+	traceByID := map[string]entry.ExitTraceItem{}
+	for _, tr := range onTraces {
+		traceByID[tr.ID] = tr
+	}
+	if tr := traceByID["lr-inv-rej"]; tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != entry.ExitReasonNoGroupUserRejected {
+		t.Fatalf("lr-inv-rej trace = %+v, want Excluded/%q", tr, entry.ExitReasonNoGroupUserRejected)
 	}
 }

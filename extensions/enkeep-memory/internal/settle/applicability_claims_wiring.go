@@ -84,65 +84,161 @@ func EntryIsMemberContainer(e *entry.Entry) bool {
 	return e != nil && (e.Grain == entry.Class || e.Grain == entry.Abstract) && len(e.Members) > 0
 }
 
-// ContractTopEntries prunes any entry in tops that is already covered as a
-// direct live leaf member of a class/abstract container present in tops.
-// Sub-containers and grandchildren are never marked covered because
-// BuildContractMembers expands only one container level below a top container
-// (depth 1 -> depth 2), so a sub-container nested under a top container yields
-// zero groups if pruned from tops.
-func ContractTopEntries(tops []*entry.Entry, live func(string) *entry.Entry) []*entry.Entry {
+// ContractTopEntries prunes any entry in tops that is already reachable as a
+// descendant of a retained class/abstract container in tops within
+// claimsMemberMaxDepth (with path-scoped cycle detection and merge-chain
+// resolution). Entries beyond claimsMemberMaxDepth from retained roots are
+// preserved so deep chains are never over-pruned.
+func ContractTopEntries(tops []*entry.Entry, lookup func(string) *entry.Entry) []*entry.Entry {
 	if len(tops) < 2 {
 		return tops
 	}
 	topByID := make(map[string]*entry.Entry, len(tops))
+	uniq := make([]*entry.Entry, 0, len(tops))
+	seenTop := make(map[string]bool, len(tops))
 	for _, e := range tops {
-		if e != nil {
-			if id := strings.TrimSpace(e.ID); id != "" {
-				topByID[id] = e
-			}
+		if e == nil {
+			continue
 		}
+		id := strings.TrimSpace(e.ID)
+		if id != "" {
+			if seenTop[id] {
+				continue
+			}
+			seenTop[id] = true
+			topByID[id] = e
+		}
+		uniq = append(uniq, e)
 	}
-	resolve := func(id string) *entry.Entry {
-		if live != nil {
-			if e := live(id); e != nil {
+	if len(uniq) < 2 {
+		if len(uniq) == 0 {
+			return tops
+		}
+		return uniq
+	}
+	resolveRaw := func(id string) *entry.Entry {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil
+		}
+		if lookup != nil {
+			if e := lookup(id); e != nil {
 				return e
 			}
 		}
 		return topByID[id]
 	}
-	covered := make(map[string]bool)
-	for _, e := range tops {
-		if !EntryIsMemberContainer(e) {
-			continue
-		}
-		rootID := strings.TrimSpace(e.ID)
-		for _, rawID := range e.Members {
-			mid := strings.TrimSpace(rawID)
-			if mid == "" || mid == rootID {
-				continue
-			}
-			child := resolve(mid)
-			if child == nil || EntryIsMemberContainer(child) {
-				continue
-			}
-			covered[mid] = true
-		}
-	}
-	if len(covered) == 0 {
-		return tops
-	}
-	out := make([]*entry.Entry, 0, len(tops))
-	for _, e := range tops {
+	resolveLive := func(id string) *entry.Entry {
+		e := resolveRaw(id)
 		if e == nil {
+			return nil
+		}
+		if e.Live() {
+			return e
+		}
+		resolved, ok := ResolveEntryMergeChain(e, resolveRaw)
+		if ok && resolved != nil && resolved.Live() {
+			return resolved
+		}
+		return nil
+	}
+
+	desc := make([]map[string]bool, len(uniq))
+	for i, root := range uniq {
+		if !EntryIsMemberContainer(root) {
 			continue
 		}
-		if covered[strings.TrimSpace(e.ID)] {
+		rootID := strings.TrimSpace(root.ID)
+		found := make(map[string]bool)
+		pathVisited := map[string]bool{}
+		if rootID != "" {
+			pathVisited[rootID] = true
+		}
+		var walk func(cur *entry.Entry, depth int)
+		walk = func(cur *entry.Entry, depth int) {
+			if depth >= claimsMemberMaxDepth || cur == nil || !EntryIsMemberContainer(cur) {
+				return
+			}
+			curID := strings.TrimSpace(cur.ID)
+			seenSibling := map[string]bool{}
+			if curID != "" {
+				seenSibling[curID] = true
+			}
+			for _, rawID := range cur.Members {
+				mid := strings.TrimSpace(rawID)
+				if mid == "" || seenSibling[mid] {
+					continue
+				}
+				seenSibling[mid] = true
+				child := resolveLive(mid)
+				if child == nil {
+					continue
+				}
+				cid := strings.TrimSpace(child.ID)
+				if cid == "" || pathVisited[cid] {
+					continue
+				}
+				found[cid] = true
+				if EntryIsMemberContainer(child) && depth+1 < claimsMemberMaxDepth {
+					pathVisited[cid] = true
+					walk(child, depth+1)
+					delete(pathVisited, cid)
+				}
+			}
+		}
+		walk(root, 1)
+		if len(found) > 0 {
+			desc[i] = found
+		}
+	}
+
+	// Identify non-dominated container roots first so a pruned intermediate
+	// container cannot hide a descendant beyond a retained root's depth limit.
+	dominated := make([]bool, len(uniq))
+	for j, ej := range uniq {
+		idj := strings.TrimSpace(ej.ID)
+		if idj == "" {
+			continue
+		}
+		for i, ei := range uniq {
+			if i == j || len(desc[i]) == 0 || !desc[i][idj] {
+				continue
+			}
+			idi := strings.TrimSpace(ei.ID)
+			mutual := idi != "" && len(desc[j]) > 0 && desc[j][idi]
+			if !mutual || i < j {
+				dominated[j] = true
+				break
+			}
+		}
+	}
+
+	covered := make([]bool, len(uniq))
+	for j, ej := range uniq {
+		idj := strings.TrimSpace(ej.ID)
+		if idj == "" {
+			continue
+		}
+		for i := range uniq {
+			if i == j || dominated[i] || len(desc[i]) == 0 {
+				continue
+			}
+			if desc[i][idj] {
+				covered[j] = true
+				break
+			}
+		}
+	}
+
+	out := make([]*entry.Entry, 0, len(uniq))
+	for i, e := range uniq {
+		if covered[i] {
 			continue
 		}
 		out = append(out, e)
 	}
 	if len(out) == 0 {
-		return tops
+		return uniq
 	}
 	return out
 }
@@ -404,8 +500,18 @@ func ReadingUserPartialExclusionReasons(r ClaimsReading, corrections []ClaimsCor
 // ExportAllowsReadingAtSession (no groups, wire NoSend, all expired at now)
 // so callers checking one reading across many project sessions run them once.
 func ExportPrecheckReading(r ClaimsReading, corrections []ClaimsCorrection, now string) (blocked bool, reason string) {
-	if len(r.Groups) == 0 {
-		return true, FoldNoSendNoGroups
+	switch r.NoGroupReason {
+	case NoGroupUserRejected:
+		return true, NoGroupUserRejected
+	case NoGroupExpired:
+		return true, string(HideExpired)
+	case NoGroupUnstated:
+		// Live reading with synthesized unstated group passes the no-group gate
+		// and still enforces entry-level wire exclusions via FoldForWire below.
+	default:
+		if len(r.Groups) == 0 {
+			return true, FoldNoSendNoGroups
+		}
 	}
 	w := FoldForWire(r, corrections, now, true)
 	if w.NoSend {
@@ -573,17 +679,68 @@ func sessionBlockedByUserActorExclusion(r ClaimsReading, corrections []ClaimsCor
 	return false
 }
 
-// BuildContractMembers constructs the two-level ClaimsMember tree for a line
-// or container resting on tops, shared by exitline, exitaudit.ContractMembers,
-// and curate.ReadStateEntryClaimsWithSource so every reader obeys one exact contract:
-//   - class/abstract entries with members are read only from their live
-//     members (never from their own entry-level fields), up to two levels deep;
-//   - each member carries its own corrections from corrections(id);
+// maxEntryMergeHops bounds MergedInto chain traversal to prevent infinite loops
+// on malformed cycles while covering multi-hop merge chains.
+const maxEntryMergeHops = 16
+
+// ResolveEntryMergeChain follows e.MergedInto links via lookup with cycle
+// detection until reaching either a live survivor or a terminal non-live entry.
+// It returns (resolved, true) when a live entry or terminal non-live entry is
+// reached, or (nil, false) when e is nil, lookup is nil, a target is missing,
+// or a cycle/hop limit is hit.
+func ResolveEntryMergeChain(e *entry.Entry, lookup func(string) *entry.Entry) (*entry.Entry, bool) {
+	if e == nil {
+		return nil, false
+	}
+	if e.Live() {
+		return e, true
+	}
+	nextID := strings.TrimSpace(e.MergedInto)
+	if nextID == "" {
+		return e, true
+	}
+	if lookup == nil {
+		return nil, false
+	}
+	seen := map[string]bool{}
+	if id := strings.TrimSpace(e.ID); id != "" {
+		seen[id] = true
+	}
+	for hops := 0; hops < maxEntryMergeHops; hops++ {
+		if nextID == "" || seen[nextID] {
+			return nil, false
+		}
+		seen[nextID] = true
+		cur := lookup(nextID)
+		if cur == nil {
+			return nil, false
+		}
+		if cur.Live() {
+			return cur, true
+		}
+		nextID = strings.TrimSpace(cur.MergedInto)
+		if nextID == "" {
+			return cur, true
+		}
+	}
+	return nil, false
+}
+
+// BuildContractMembers constructs the ClaimsMember tree for a line or container
+// resting on tops, shared by exitline, exitaudit.ContractMembers, and
+// applicability-import so every reader obeys one exact contract:
+//   - class/abstract entries with members are read only from their members
+//     (never from their own entry-level fields), up to claimsMemberMaxDepth
+//     levels deep with path-scoped cycle detection;
+//   - non-live entries with MergedInto are traced along their merge chain via
+//     lookup to a live survivor when reachable, otherwise marked Dead with
+//     DeadCause classified via DeadCauseOfEntry;
+//   - each live member carries its own corrections from corrections(id);
 //   - leaf members carry Entry and Born, and persisted Claims when useClaims
 //     is true.
 func BuildContractMembers(
 	tops []*entry.Entry,
-	live func(string) *entry.Entry,
+	lookup func(string) *entry.Entry,
 	corrections func(string) []ClaimsCorrection,
 	born func(*entry.Entry) string,
 	useClaims bool,
@@ -594,40 +751,73 @@ func BuildContractMembers(
 	if born == nil {
 		born = entry.ClaimBirthChannel
 	}
-	var build func(e *entry.Entry, depth int) ClaimsMember
-	build = func(e *entry.Entry, depth int) ClaimsMember {
+	pathVisited := map[string]bool{}
+	var build func(e *entry.Entry, depth int) (ClaimsMember, bool)
+	build = func(e *entry.Entry, depth int) (ClaimsMember, bool) {
+		if e == nil {
+			return ClaimsMember{}, false
+		}
+		if !e.Live() {
+			resolved, ok := ResolveEntryMergeChain(e, lookup)
+			if !ok || resolved == nil {
+				return ClaimsMember{ID: strings.TrimSpace(e.ID), Dead: true}, true
+			}
+			if !resolved.Live() {
+				return ClaimsMember{
+					ID:        strings.TrimSpace(resolved.ID),
+					Dead:      true,
+					DeadCause: DeadCauseOfEntry(resolved),
+				}, true
+			}
+			e = resolved
+		}
+		id := strings.TrimSpace(e.ID)
+		if id != "" {
+			if pathVisited[id] {
+				return ClaimsMember{}, false
+			}
+			pathVisited[id] = true
+			defer delete(pathVisited, id)
+		}
 		var mc []ClaimsCorrection
 		if corrections != nil {
 			mc = corrections(e.ID)
 		}
-		m := ClaimsMember{Corrections: mc}
+		m := ClaimsMember{ID: id, Corrections: mc}
 		if !EntryIsMemberContainer(e) {
 			m.Entry = e
 			m.Born = born(e)
 			if useClaims {
 				m.Claims = e.Claims
 			}
-			return m
+			return m, true
 		}
-		if depth < claimsMemberDepth && live != nil {
-			seen := map[string]bool{strings.TrimSpace(e.ID): true}
+		if depth < claimsMemberMaxDepth && lookup != nil {
+			seenSibling := map[string]bool{}
+			if id != "" {
+				seenSibling[id] = true
+			}
 			for _, sid := range e.Members {
 				sid = strings.TrimSpace(sid)
-				if sid == "" || seen[sid] {
+				if sid == "" || seenSibling[sid] {
 					continue
 				}
-				seen[sid] = true
-				if se := live(sid); se != nil {
-					m.Members = append(m.Members, build(se, depth+1))
+				seenSibling[sid] = true
+				se := lookup(sid)
+				if se == nil {
+					continue
+				}
+				if child, ok := build(se, depth+1); ok {
+					m.Members = append(m.Members, child)
 				}
 			}
 		}
-		return m
+		return m, true
 	}
 	out := make([]ClaimsMember, 0, len(tops))
 	for _, e := range tops {
-		if e != nil {
-			out = append(out, build(e, 1))
+		if m, ok := build(e, 1); ok {
+			out = append(out, m)
 		}
 	}
 	return out
@@ -729,8 +919,14 @@ func ClaimsEffectiveValidTime(r ClaimsReading, corrections []ClaimsCorrection, n
 }
 
 // ClaimsAllExpired evaluates per-group time expiry at now via the shared
-// ClaimsEffectiveValidTime derivation.
+// ClaimsEffectiveValidTime derivation, checking NoGroupReason first.
 func ClaimsAllExpired(r ClaimsReading, corrections []ClaimsCorrection, now string) (expired, notYetStarted bool) {
+	switch r.NoGroupReason {
+	case NoGroupExpired:
+		return true, false
+	case NoGroupUserRejected, NoGroupUnstated:
+		return false, false
+	}
 	if strings.TrimSpace(now) == "" {
 		return false, false
 	}

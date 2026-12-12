@@ -38,6 +38,8 @@ func mapUnifiedDropReason(reason string) string {
 		return entry.ExitReasonActorMismatch
 	case string(settle.HideActorCorrected):
 		return entry.ExitReasonActorCorrected
+	case string(settle.HideUserRejected):
+		return entry.ExitReasonNoGroupUserRejected
 	case exitline.DropNoSend:
 		return entry.ExitReasonApplicabilityNoSend
 	default:
@@ -861,6 +863,12 @@ func claimsDropReason(res exitline.ResolvedReading, asOfDay string, sess *settle
 		}
 	}
 	if w.NoSend {
+		if w.NoSendReason == settle.NoGroupUserRejected {
+			return entry.ExitReasonNoGroupUserRejected
+		}
+		if w.NoSendReason == settle.NoGroupExpired {
+			return entry.ExitReasonApplicabilityExpired
+		}
 		return entry.ExitReasonApplicabilityNoSend
 	}
 	if omitPartialUserExcl {
