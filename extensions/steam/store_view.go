@@ -146,6 +146,7 @@ type publicStoreSearchResult struct {
 }
 
 type publicStoreGameDetail struct {
+	CategoryIDs      []uint32 `json:"category_ids,omitempty"`
 	AppID            uint32
 	Name             string
 	ShortDescription string
@@ -593,15 +594,19 @@ func (s *publicStoreService) fetchGameDetail(ctx context.Context, appID uint32, 
 }
 
 func (s *publicStoreService) loadAppDetail(ctx context.Context, appID uint32, country, language string) (*publicStoreGameDetail, problem) {
-	raw, issue := s.readAppDetails(ctx, appID, country, language, "basic,price_overview,release_date,platforms")
+	raw, issue := s.readAppDetails(ctx, appID, country, language, "basic,price_overview,release_date,platforms,categories")
 	if issue != "" {
 		return nil, issue
 	}
-	var data storeBasicDetailsWire
-	if json.Unmarshal(raw, &data) != nil {
+	var data struct {
+		storeBasicDetailsWire
+		Categories []discoveryCategory `json:"categories"`
+	}
+	if json.Unmarshal(raw, &data) != nil || data.AppID != 0 && data.AppID != appID {
 		return nil, problemResponse
 	}
-	detail := s.basicStoreDetail(appID, country, data)
+	detail := s.basicStoreDetail(appID, country, data.storeBasicDetailsWire)
+	detail.CategoryIDs = storeCategoryIDs(data.Categories)
 	return &detail, ""
 }
 

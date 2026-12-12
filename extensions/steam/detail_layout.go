@@ -236,7 +236,7 @@ func detailRefreshLink(t *text, model *wire.DataModel) *wire.SectionLink {
 
 func detailTabBindings(model *wire.DataModel) wire.ExprBindings {
 	if model != nil {
-		for _, key := range []string{storeTabModelKey, topicViewModelKey} {
+		for _, key := range []string{storeTabModelKey, topicViewModelKey, coopModeModelKey} {
 			if _, ok := model.AdditionalProperties[key]; ok {
 				binding, _ := json.Marshal(map[string][]string{"$expr": {wire.ExprOpGet, key}})
 				return wire.ExprBindings{key: binding}

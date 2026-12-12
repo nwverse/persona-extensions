@@ -700,7 +700,8 @@ func TestFriendsRadarClickableCoopOverlapViewBilingual(t *testing.T) {
 		}
 	})
 
-	h := startFriendsHost(t, client, key, "en", fmt.Sprintf(`{"steam_id":%q,"friends_radar_enabled":true}`, fixtureID), t.TempDir(), time.Now)
+	steam := &app{}
+	h := startCacheHost(t, steam, client, key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q,"friends_radar_enabled":true}`, fixtureID), time.Now)
 
 	for _, tc := range []struct {
 		locale string
@@ -717,23 +718,32 @@ func TestFriendsRadarClickableCoopOverlapViewBilingual(t *testing.T) {
 				t.Fatalf("unexpected friends radar section: %+v", radar)
 			}
 
-			// Click public friend -> Shared Co-op Games sub-view lists Coop Quest (excludes single-player Solo Story).
 			coopView := act(t, h, nav, overview, friendCoopPrefix+friendPublic, nil)
 			raw, _ := json.Marshal(coopView)
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("coop view failed exttest.CheckView: %v", err)
 			}
 			assertNoPlayIconInView(t, "coop-"+tc.locale, &coopView)
-			contains(t, string(raw), "Coop Buddy", "Coop Quest", "Online Co-op", tc.txt.coopUI.everyonePlayed)
-			assertHidden(t, string(raw), "Solo Story")
+			contains(t, string(raw), "Coop Buddy", "Coop Quest", tc.txt.coopUI.modeOnlineCoop, tc.txt.coopUI.everyonePlayed)
+			contains(t, string(raw), "Solo Story", tc.txt.coopUI.solo)
+			multi := act(t, h, nav, coopView, coopModeAction, map[string]string{coopModeModelKey: coopModeMultiplayer})
+			if findComponentByKey(multi, "coop-game-"+appIDText(secondApp)) != nil {
+				t.Fatal("single-player game in multiplayer filter")
+			}
 			for _, version := range []int{12, 15} {
 				clientNav := dslNav(version, tc.locale)
 				row := findComponentByKey(coopView, "coop-game-"+appIDText(firstApp))
 				detail := pushedView(t, h, clientNav, actionResult(t, h, clientNav, coopView, row.Action.ID, nil))
-				back := popTo(t, h, clientNav, detail, coopView)
+				if result := actionResult(t, h, clientNav, detail, "back", nil); !result.Pop {
+					t.Fatal("expected detail pop")
+				}
+				clientNav.State = coopView.State
+				back, err := steam.render(t.Context(), &ext.UIRequest{UIParams: clientNav})
+				requireStoreOK(t, err)
+				requireStoreOK(t, checkDSLVersion(*back, version))
 				var restored pageState
 				requireStoreOK(t, json.Unmarshal([]byte(back.State), &restored))
-				if detail.Title != "Coop Quest" || restored.FriendCoopID != friendPublic || !strings.Contains(back.Title, "Coop Buddy") || findComponentByKey(back, row.Key) == nil {
+				if detail.Title != "Coop Quest" || restored.FriendCoopID != friendPublic || !strings.Contains(back.Title, "Coop Buddy") || findComponentByKey(*back, row.Key) == nil {
 					t.Fatalf("v%d: Back lost the selected friend or shared game: %s", version, back.State)
 				}
 			}

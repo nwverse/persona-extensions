@@ -101,7 +101,10 @@ type pageState struct {
 	TonightMood        string      `json:"tonight_mood,omitempty"`
 	TonightBatch       int         `json:"tonight_batch,omitempty"`
 	FriendCoopID       string      `json:"friend_coop_id,omitempty"`
-	FriendCoopName     string      `json:"friend_coop_name,omitempty"`
+	CoopPeers          []string    `json:"coop_peers,omitempty"`
+	CoopPicking        bool        `json:"coop_picking,omitempty"`
+	CoopPage           int         `json:"coop_page,omitempty"`
+	CoopMode           string      `json:"coop_mode,omitempty"`
 	BacklogAccount     string      `json:"backlog_account,omitempty"`
 	TargetAccount      string      `json:"target_account,omitempty"`
 	TargetCurrency     string      `json:"target_currency,omitempty"`
@@ -137,7 +140,7 @@ func (st *pageState) clearSubViews() {
 	st.Tonight = false
 	st.TonightBatch = 0
 	st.FriendCoopID = ""
-	st.FriendCoopName = ""
+	st.CoopPeers, st.CoopPicking, st.CoopPage, st.CoopMode = nil, false, 0, ""
 	st.BacklogAccount = ""
 	st.TargetAccount, st.TargetCurrency = "", ""
 	st.TopicAppID = 0
@@ -261,13 +264,13 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if st.Tonight {
 		subViews++
 	}
-	if st.FriendCoopID != "" {
-		if !validSteamID(st.FriendCoopID) {
+	if st.FriendCoopID != "" || st.CoopPicking || len(st.CoopPeers) > 0 {
+		selection := st.coopSelection()
+		args := coopOverlapArgs{FriendIDs: selection}
+		if len(st.CoopPeers) >= maxGroupFriends || st.FriendCoopID == "" && len(st.CoopPeers) > 0 || len(selection) > 0 && !args.normalizeSelection() || st.CoopPage < 0 || st.CoopPage > maxGames/pageSize {
 			return pageState{}, invalid(t.invalidPage)
 		}
 		subViews++
-	} else {
-		st.FriendCoopName = ""
 	}
 	if st.AppID != 0 {
 		if st.From != recentSection && st.From != librarySection && st.From != wishSection && st.From != storeSection && st.From != tonightSection {
@@ -402,7 +405,6 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	st.TopicQuery = a.viewQuery(st.TopicQuery)
 	st.TopicSection = cleanText(st.TopicSection, maxTopicIDRunes)
 	st.TagFilter = a.viewTagFilter(st.TagFilter)
-	st.FriendCoopName = cleanText(st.FriendCoopName, nameRunes)
 	return st, nil
 }
 
@@ -469,6 +471,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WishFilter, st.WishPage = wf, 0
 	case "refresh":
 		refresh = true
+		if mode := r.Values[coopModeModelKey]; st.FriendCoopID != "" && validCoopMode(mode) {
+			st.CoopMode = mode
+		}
 		if tab := r.Values[storeTabModelKey]; st.From == storeSection && validStoreTab(tab) {
 			st.StoreTab = tab
 		}
@@ -813,6 +818,34 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.WishPage++
 	case "wishlist-previous":
 		st.WishPage--
+	case coopPickAction:
+		if !a.config.FriendsRadarEnabled || !a.hasKey() {
+			return nil, invalid(t.invalidAction)
+		}
+		if st.FriendCoopID == "" {
+			return pushPage(pageState{CoopPicking: true}), nil
+		}
+		st.CoopPicking, st.CoopPage = true, 0
+	case coopCompareAction:
+		if !st.CoopPicking || st.FriendCoopID == "" {
+			return nil, invalid(t.invalidAction)
+		}
+		st.CoopPicking, st.CoopPage, st.CoopMode = false, 0, coopModeAll
+	case coopModeAction:
+		mode := r.Values[coopModeModelKey]
+		if st.FriendCoopID == "" || !validCoopMode(mode) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.CoopMode = mode
+	case "coop-next", "coop-previous":
+		if r.Action == "coop-next" {
+			st.CoopPage++
+		} else {
+			st.CoopPage--
+		}
+		if mode := r.Values[coopModeModelKey]; validCoopMode(mode) {
+			st.CoopMode = mode
+		}
 	case "watch-next":
 		st.WatchPage++
 	case "watch-previous":
@@ -866,12 +899,28 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			if err := a.setPriceWatch(scope, uint32(id), "", false); err != nil {
 				return nil, &ext.Error{Code: string(problemWishlistTargetStore), Message: t.message(problemWishlistTargetStore, false)}
 			}
+		} else if friendID, ok := strings.CutPrefix(r.Action, coopTogglePrefix); ok {
+			if !st.CoopPicking || !validSteamID(friendID) {
+				return nil, invalid(t.invalidAction)
+			}
+			selected := st.coopSelection()
+			if index := slices.Index(selected, friendID); index >= 0 {
+				selected = slices.Delete(selected, index, index+1)
+			} else {
+				if len(selected) >= maxGroupFriends {
+					return nil, invalid(t.coopUI.choose)
+				}
+				selected = append(selected, friendID)
+			}
+			st.FriendCoopID, st.CoopPeers = "", nil
+			if len(selected) > 0 {
+				st.FriendCoopID, st.CoopPeers = selected[0], selected[1:]
+			}
 		} else if friendID, ok := strings.CutPrefix(r.Action, friendCoopPrefix); ok {
 			if !validSteamID(friendID) || !a.steamData.config.FriendsRadarEnabled || !a.steamData.hasKey() {
 				return nil, invalid(t.invalidAction)
 			}
-			st.clearSubViews()
-			st.FriendCoopID = friendID
+			return pushPage(pageState{FriendCoopID: friendID}), nil
 		} else if rawID, ok := strings.CutPrefix(r.Action, openStorePagePrefix); ok {
 			id, parseErr := strconv.ParseUint(rawID, 10, 32)
 			if parseErr != nil || id == 0 {
@@ -1025,7 +1074,7 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 		return a.gameNewsPage(ctx, d, t, st)
 	case st.Tonight:
 		return a.tonightPage(ctx, d, t, st, refresh)
-	case st.FriendCoopID != "":
+	case st.FriendCoopID != "" || st.CoopPicking:
 		return a.friendCoopPage(ctx, d, t, st, refresh)
 	case st.AppID != 0 && st.From == wishSection:
 		return a.wishlistDetail(ctx, d, t, st, refresh)

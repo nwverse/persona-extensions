@@ -319,14 +319,15 @@ type tonightText struct {
 }
 
 type coopViewText struct {
-	title, titleWithFriend, subtitle          string
-	sharedCount, coopCount, listSection       string
-	combinedTime, everyonePlayed, coopUnknown string
-	noSharedGames, privateLibrary             string
-	friendsRadarTitle, friendsTapHint         string
-	noActiveFriends, moreActiveFriends        string
-	modeLabel, modeAll, modeOnlineCoop        string
-	modePvP, modeLocal                        string
+	pick, choose, compare, selected, included, skipped, unavailable, solo, emptyMode, multiplayer, coop, localCoop, groupPlayed string
+	title, titleWithFriend, subtitle                                                                                            string
+	sharedCount, coopCount, listSection                                                                                         string
+	combinedTime, everyonePlayed, coopUnknown                                                                                   string
+	noSharedGames, privateLibrary                                                                                               string
+	friendsRadarTitle, friendsTapHint                                                                                           string
+	noActiveFriends, moreActiveFriends                                                                                          string
+	modeLabel, modeAll, modeOnlineCoop                                                                                          string
+	modePvP, modeLocal, lanCoop                                                                                                 string
 }
 
 type achievementDetailText struct {
@@ -849,16 +850,17 @@ var english = text{
 		batchFooterFmt: "Set %d of %d",
 	},
 	coopUI: coopViewText{
+		pick: "Choose friends", choose: "Choose 1–4 friends", compare: "Compare libraries", selected: "Selected", included: "Compared with %d of %d friends", skipped: "Skipped: %s · %s", unavailable: "Library unavailable", solo: "Single-player", emptyMode: "No matches on this page.", multiplayer: "Multiplayer", coop: "Co-op", localCoop: "Local Co-op", groupPlayed: "All played",
 		title:             "Shared co-op games",
 		titleWithFriend:   "Shared with %s",
-		subtitle:          "Games owned by both of you with multiplayer or co-op support.",
+		subtitle:          "Shared ownership, with modes listed by the Steam Store.",
 		sharedCount:       "Shared games",
-		coopCount:         "Co-op / Multiplayer",
-		listSection:       "Play together",
+		coopCount:         "Multiplayer on this page",
+		listSection:       "Games in common",
 		combinedTime:      "Combined %s",
 		everyonePlayed:    "Both played",
-		coopUnknown:       "Multiplayer unverified",
-		noSharedGames:     "No shared multiplayer or co-op games were found with this friend.",
+		coopUnknown:       "Unclassified",
+		noSharedGames:     "No games in common across the visible libraries.",
 		privateLibrary:    "This friend's Steam game library is private or unavailable.",
 		friendsRadarTitle: "Friends Radar",
 		friendsTapHint:    "Tap a friend to view shared co-op games.",
@@ -869,6 +871,7 @@ var english = text{
 		modeOnlineCoop:    "Online Co-op",
 		modePvP:           "PvP",
 		modeLocal:         "Local",
+		lanCoop:           "LAN Co-op",
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "Easiest locked achievements",
@@ -1725,16 +1728,17 @@ var chinese = text{
 		batchFooterFmt: "第 %d / %d 组候选",
 	},
 	coopUI: coopViewText{
+		pick: "选择好友", choose: "选择 1–4 位好友", compare: "查看共同游戏", selected: "已选", included: "已对比 %d / %d 位好友的游戏库", skipped: "已跳过 %s · %s", unavailable: "暂时无法读取游戏库", solo: "单人游戏", emptyMode: "本页暂无该模式的游戏。", multiplayer: "多人联机", coop: "合作", localCoop: "本地同屏合作", groupPlayed: "所有人都玩过",
 		title:             "共同联机游戏",
 		titleWithFriend:   "与 %s 的共同游戏",
-		subtitle:          "你与对方共同拥有、且支持联机或合作的游戏。",
+		subtitle:          "按共同拥有的游戏对比，联机方式来自 Steam 商店。",
 		sharedCount:       "共同拥有",
-		coopCount:         "可联机游戏",
-		listSection:       "一起开黑",
+		coopCount:         "本页支持多人",
+		listSection:       "共同游戏",
 		combinedTime:      "合计 %s",
 		everyonePlayed:    "双方都玩过",
-		coopUnknown:       "联机支持待确认",
-		noSharedGames:     "暂未找到与这位好友共同拥有的联机或合作游戏。",
+		coopUnknown:       "未分类",
+		noSharedGames:     "可见的游戏库中暂无共同游戏。",
 		privateLibrary:    "该好友的 Steam 游戏库为私密或暂不可访问。",
 		friendsRadarTitle: "好友开黑雷达",
 		friendsTapHint:    "点击好友即可查看共同联机游戏。",
@@ -1743,8 +1747,9 @@ var chinese = text{
 		modeLabel:         "联机方式",
 		modeAll:           "全部",
 		modeOnlineCoop:    "在线合作",
-		modePvP:           "在线对战",
+		modePvP:           "对战",
 		modeLocal:         "本地多人",
+		lanCoop:           "局域网合作",
 	},
 	achDetail: achievementDetailText{
 		easiestLocked:  "最容易冲的未解锁成就",
